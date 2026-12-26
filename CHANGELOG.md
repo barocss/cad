@@ -4,6 +4,32 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.109] - 2026-12-26
+
+### New Packages (`@barocss/barocad`)
+- **`@barocss/barocad` Declarative Parametric CAD + PBR Render DSL & Compiler (#5538)**: Added the new `@barocss/barocad` package implementing the BaroCAD v2 declarative parametric CAD + PBR Render language parser, safe expression evaluator (hardened expression lookup, unary depth limits, and `//` comment preservation), and `StudioDoc` B-Rep compiler with body appearances keyed by terminal `nodeIdx`.
+
+### Core Kernel & Direct Edit
+- **Co-Translated Tangent Fillet Cylinders in `transform-face` & NURBS Knot Domain Validation (#5536, refs #5534, #5160)**: Co-translated tangent fillet cylinders during direct-edit `transform-face` operations in `@barocss/cad` and added NURBS knot domain validation in `@barocss/plugin-vcarve-text`.
+- **Trimmed SubD/NURBS Shell Patches & Freeform Fillet Section Tolerance (#5525, refs #5305)**: Added support for trimmed SubD/NURBS shell patches, clamped Greville/`meetsOf` knot domains with `splitAtVerts` knot snapping, and tightened freeform fillet section tolerance.
+- **Rail-Revolve Pole Pinching, Thicken Radial Wrinkles & Partial `angleDeg` (#5524, refs #5465)**: Eliminated rail-revolve pole pinching and thicken radial wrinkles, and added partial `angleDeg` revolve support.
+
+### Plugin Runtime & Physics
+- **Wasm `br` Meter Exit / OOM Probes, CCD / Drop-Settle CoM & Tilt, and PBF / Cloth Collisions (#5527, refs #5179, #5194, #5195)**: Fixed Wasm `br` meter-exit and OOM probes with branch label bounds validation in `@barocss/plugin-runtime`, and fixed CCD/drop-settle center-of-mass and tilt handling, PGS Coulomb friction impulse accumulation, and PBF/cloth collisions in `@barocss/physics`.
+
+### CAE & Analysis
+- **Multi-Domain Structural, Mechanical & Physics P2 Fixes (#5535, refs #5208, #5207, #5206, #5205, #5163)**: Resolved 5 structural, mechanical, and physics defects across `@barocss/cad-cae` and `@barocss/physics`, including `modal-buckling-fea` invalid material `RangeError` diagnostics.
+- **Wave 54 Multi-Domain CAE Physics & Guard Fixes (#5533, refs #5236, #5235, #5234, #5232, #5231)**: Resolved multi-domain CAE physics and numerical guard defects, including preserving the `+i * nj^2 * phaseScale` TM limit at critical angle.
+- **Reverse-Engineering, Midsurface, Tolerance-Stackup & LBM CFD Fixes (#5532, refs #5178, #5175, #5174, #5173)**: Hardened `fitCylinderRansac` against 20%+ outliers with k-NN local-normal and normal cross-product axis hypotheses, guarded Pass-2 NaN in `reconstructFlangeBrepFromScanCloud`, and fixed midsurface, tolerance-stackup, and LBM CFD defects across `@barocss/cad-cae` and `@barocss/plugin-convergent-mesh`.
+- **Piping Routing, Robotics Self-Collision, 5-Axis Pole/Plunge & CLT `Qbar16/26` Coupling (#5531, refs #5172, #5171, #5168, #5167)**: Fixed piping CoG/detours/clashes/roughness, excluded N-DOF coincident spherical wrist ancestor chains in robotics self-collision audits, fixed 5-axis southern pole/plunge paths, and corrected CLT `Qbar16/26` coupling.
+- **ECAD, BIM, Multiphysics & FDTD Correctness Fixes (#5529, refs #5184, #5183, #5181, #5180)**: Resolved ECAD, BIM, multiphysics, and FDTD correctness bugs including critical-angle ULP handling and NaN IoT threshold guards.
+- **CMM/GD&T Alignment & Bonus Cap, Cliff-Free DFM Cost & Pockets, and Unilateral Workholding (#5528, refs #5189, #5169, #5188, #5186)**: Fixed CMM/GD&T alignment, bonus cap, and QIF XML escaping, implemented cliff-free DFM cost and `+X/+Y`/tilted-mesh pocket analysis, and fixed unilateral workholding and soft-jaw exterior chain filtering.
+- **Structural CLT/SRS/Fatigue/Plates, Space-Frame DSM & Mechanical Solvers (#5526, refs #5198, #5197, #5196)**: Fixed structural CLT, SRS, fatigue, plate, and space-frame DSM solvers (with scaled partial pivoting and relative singularity guards in `solveLinearSystem`) alongside mechanical shaft, Cardan, bearing, pressure-vessel, and gear solvers.
+
+### SDKs (`cad-model`, `cad-projection`, `cad-frames`, `cad-interop`, `plugin-*`)
+- **3D Fasteners, TNP Rematch, MJCF/Stability, Tilted Contact, Section Sheets & Standalone Shell (#5537)**: Resolved core SDK defects across `@barocss/cad-model`, `@barocss/cad-projection`, `@barocss/cad-interop`, and `@barocss/cad-parts` covering 3D fasteners, TNP rematching, MJCF export/stability, tilted contact, section sheets, and standalone shell generation.
+- **Frames, Interop, Convergent Mesh & PLM Streaming P1 Fixes (#5530, refs #5192, #5182, #5177, #5176)**: Resolved P1 correctness defects across `@barocss/cad-frames`, `@barocss/cad-interop`, `@barocss/plugin-convergent-mesh`, and `@barocss/plugin-plm-streaming`.
+
 ## [0.5.108] - 2026-12-26
 
 ### Added
