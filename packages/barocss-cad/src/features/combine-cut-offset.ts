@@ -5,7 +5,7 @@
 import { finishBrepEdges } from '../blend/edge-finish.js';
 import { sameCylinder } from '../brep/cylindrical-bore.js';
 import { booleanAnalytic, faceGeometry, type FaceGeometry, type NonManifoldMode } from '../brep/analytic-boolean.js';
-import { BrepError, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, isLineCurve, isSingleClosedSolid, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, lineCurve, type Brep, type BrepEdge, type BrepFace, isLineCurve, isSingleClosedSolid, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
@@ -13,19 +13,15 @@ import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, div3 } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
-import type { Curve, Point } from '../types.js';
+import type { Point } from '../types.js';
 import {
   buildFaceVertexAdjacency,
-  projectCurveAlongConeToPlane as projectCurveAlongConeToPlaneShared,
-  projectCurveAlongCylinderToPlane as projectCurveAlongCylinderToPlaneShared,
+  projectAnalyticCurvedEdge,
   rebuildAnalyticEditedFacesAndCoedges,
-  solveAnalyticPlanarVertex,
-  solveAnalyticPlaneConeVertex,
-  solveAnalyticPlaneCylinderVertex,
+  solveAnalyticEditedVertices,
   type FaceEditFailFn,
 } from './analytic-face-edit-solvers.js';
 import { bodyScaleMM, readConeGeometry } from './transform-face.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type CombineCutOffsetFaces = 'all' | 'selected';
 export type CombineCutOffsetEdges = 'sharp' | 'round';
@@ -95,15 +91,6 @@ const failCollapsed: FaceEditFailFn = (_kind, detail) =>
 
 const sameCylinderSupport = (a: Pick<CylEq, 'c' | 'a' | 'r' | 'out'>, b: Pick<CylEq, 'c' | 'a' | 'r' | 'out'>, tol: number) => a.out === b.out && sameCylinder(a as Parameters<typeof sameCylinder>[0], b as Parameters<typeof sameCylinder>[1], 10 * tol, 1e-9);
 
-function dedupeCylinders(list: readonly CylEq[], tol: number): CylEq[] {
-  const out: CylEq[] = [];
-  for (const cy of list) {
-    const dup = out.some(q => sameCylinderSupport(q, cy, tol));
-    if (!dup) out.push(cy);
-  }
-  return out;
-}
-
 function sameConeSupport(
   a: Pick<ConeEq, 'apex' | 'a' | 'slope' | 'out'>,
   b: Pick<ConeEq, 'apex' | 'a' | 'slope' | 'out'>,
@@ -116,48 +103,6 @@ function sameConeSupport(
     && Math.abs(a.slope - b.slope) < 1e-7
     && dist(a.apex, b.apex) <= 10 * tol
   );
-}
-
-function dedupeCones(list: readonly ConeEq[], tol: number): ConeEq[] {
-  const out: ConeEq[] = [];
-  for (const cn of list) {
-    const dup = out.some(q => sameConeSupport(q, cn, tol));
-    if (!dup) out.push(cn);
-  }
-  return out;
-}
-
-function solvePlanarVertex(planes: readonly PlaneEq[], tol: number, vertexId: string, refPoint: Point): Point {
-  return solveAnalyticPlanarVertex(planes, tol, vertexId, refPoint, failCollapsed, false);
-}
-
-function solveMixedPlaneCylinderVertex(
-  planes: readonly PlaneEq[],
-  cyl: CylEq,
-  origPoint: Point,
-  tol: number,
-  scaleMM: number,
-  vertexId: string,
-): Point {
-  return solveAnalyticPlaneCylinderVertex(planes, cyl, origPoint, tol, vertexId, failCollapsed, scaleMM);
-}
-
-function solveMixedPlaneConeVertex(
-  planes: readonly PlaneEq[],
-  cone: ConeEq,
-  origPoint: Point,
-  tol: number,
-  vertexId: string,
-): Point {
-  return solveAnalyticPlaneConeVertex(planes, cone, origPoint, tol, vertexId, failCollapsed, false);
-}
-
-function projectCurveAlongCylinderToPlane(curve: Curve, cyl: CylEq, plane: PlaneEq): Curve {
-  return projectCurveAlongCylinderToPlaneShared(curve, cyl, plane, failCollapsed);
-}
-
-function projectCurveAlongConeToPlane(curve: Curve, cone: ConeEq, plane: PlaneEq, tol: number): Curve {
-  return projectCurveAlongConeToPlaneShared(curve, cone, plane, tol, failCollapsed);
 }
 
 function faceOutwardNormalAt(
@@ -362,52 +307,11 @@ export function offsetToolBodyForCut(
   const tol = linearToleranceMM(coordScaleMM);
 
   // Solve updated vertex positions.
-  const newVertexPoint = new Map<string, Point>();
-  const vertexMoved = new Set<string>();
-  for (const v of tool.vertices) {
-    const incFaces = [...(vertexFaces.get(v.id) ?? [])];
-    const anyMoved = incFaces.some(f => selectedIds.has(f.id));
-    if (!anyMoved) {
-      newVertexPoint.set(v.id, v.point);
-      continue;
-    }
-    vertexMoved.add(v.id);
-
-    const planes: PlaneEq[] = [];
-    const cyls: CylEq[] = [];
-    const cones: ConeEq[] = [];
-    for (const f of incFaces) {
-      const g = origGeo.get(f.id)!;
-      if (g.kind === 'plane') planes.push(updatedPlane.get(f.id)!);
-      else if (g.kind === 'cylinder') cyls.push(updatedCyl.get(f.id)!);
-      else if (updatedCone.has(f.id)) cones.push(updatedCone.get(f.id)!);
-      else {
-        refuse(
-          'GEOMETRY',
-          'CAPABILITY',
-          'COMBINE_OFFSET_UNSUPPORTED',
-          `adjacent face ${f.name ?? f.id} (${g.kind}) cannot be re-intersected during Combine Cut offset`,
-        );
-      }
-    }
-
-    const uniqCyls = dedupeCylinders(cyls, tol);
-    const uniqCones = dedupeCones(cones, tol);
-    if (uniqCyls.length === 0 && uniqCones.length === 0) {
-      newVertexPoint.set(v.id, solvePlanarVertex(planes, tol, v.id, v.point));
-    } else if (uniqCyls.length === 1 && uniqCones.length === 0) {
-      newVertexPoint.set(v.id, solveMixedPlaneCylinderVertex(planes, uniqCyls[0], v.point, tol, coordScaleMM, v.id));
-    } else if (uniqCyls.length === 0 && uniqCones.length === 1) {
-      newVertexPoint.set(v.id, solveMixedPlaneConeVertex(planes, uniqCones[0], v.point, tol, v.id));
-    } else {
-      refuse(
-        'GEOMETRY',
-        'CAPABILITY',
-        'COMBINE_OFFSET_UNSUPPORTED',
-        `re-intersecting multiple distinct curved surfaces at vertex ${v.id} is not supported`,
-      );
-    }
-  }
+  const { newVertexPoint, vertexMoved } = solveAnalyticEditedVertices(
+    tool, selectedIds, vertexFaces, origGeo, updatedPlane, updatedCyl, updatedCone,
+    tol, coordScaleMM, failCollapsed,
+    detail => refuse('GEOMETRY', 'CAPABILITY', 'COMBINE_OFFSET_UNSUPPORTED', detail),
+  );
 
   // Update edges and reject collapsed or direction-inverted edges.
   const newEdges: BrepEdge[] = [];
@@ -447,36 +351,14 @@ export function offsetToolBodyForCut(
       continue;
     }
 
-    const planeFace = inc.find(f => origGeo.get(f.id)?.kind === 'plane');
-    const cylFace = inc.find(f => origGeo.get(f.id)?.kind === 'cylinder');
-    const coneFace = inc.find(f => updatedCone.has(f.id));
-    if (planeFace && cylFace && inc.length === 2) {
-      const pe = updatedPlane.get(planeFace.id)!;
-      const cy = updatedCyl.get(cylFace.id)!;
-      const projCurve = projectCurveAlongCylinderToPlane(e.curve, cy, pe);
-      const [t0, t1] = curveDomain(projCurve);
-      const epTol = Math.max(1e-5, 1e3 * tol);
-      if (dist(evaluateCurve(projCurve, t0), p0) > epTol || dist(evaluateCurve(projCurve, t1), p1) > epTol) {
-        refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', `curved edge ${e.name ?? e.id} detached from endpoints after offset`);
-      }
-      const updated: BrepEdge = { ...e, curve: projCurve };
-      newEdges.push(updated);
-      newEdgeMap.set(e.id, updated);
-      continue;
-    }
-
-    if (planeFace && coneFace && inc.length === 2) {
-      const pe = updatedPlane.get(planeFace.id)!;
-      const cn = updatedCone.get(coneFace.id)!;
-      const projCurve = projectCurveAlongConeToPlane(e.curve, cn, pe, tol);
-      const [t0, t1] = curveDomain(projCurve);
-      const epTol = Math.max(1e-5, 1e3 * tol);
-      if (dist(evaluateCurve(projCurve, t0), p0) > epTol || dist(evaluateCurve(projCurve, t1), p1) > epTol) {
-        refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', `curved edge ${e.name ?? e.id} detached from cone endpoints after offset`);
-      }
-      const updated: BrepEdge = { ...e, curve: projCurve };
-      newEdges.push(updated);
-      newEdgeMap.set(e.id, updated);
+    const projected = projectAnalyticCurvedEdge(
+      e, inc, p0, p1, origGeo, updatedPlane, updatedCyl, updatedCone, tol,
+      failCollapsed,
+      detail => refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', detail),
+    );
+    if (projected) {
+      newEdges.push(projected);
+      newEdgeMap.set(e.id, projected);
       continue;
     }
 
@@ -489,24 +371,11 @@ export function offsetToolBodyForCut(
   }));
 
   // Update face surfaces, analytic descriptors, and coedge pcurves.
-  const { newFaces, newCoedges } = rebuildAnalyticEditedFacesAndCoedges({
-    brep: tool,
-    selectedIds,
-    changedEdgeIds,
-    loopById,
-    coedgeById,
-    newEdgeMap,
-    faceGeo: origGeo,
-    updatedPlane,
-    updatedCyl,
-    updatedCone,
-    tol,
-    curvedSteps: 16,
-    checkSelfAndHoleContainment: true,
-    requireAxialCylSpan: true,
-    requireAxialConeSpan: true,
-    onCollapse: detail => refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', `${detail} after offset`),
-  });
+  const { newFaces, newCoedges } = rebuildAnalyticEditedFacesAndCoedges(
+    tool, selectedIds, changedEdgeIds, loopById, coedgeById, newEdgeMap,
+    origGeo, updatedPlane, updatedCyl, updatedCone, tol, true,
+    detail => refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', `${detail} after offset`),
+  );
 
   const rebuiltRaw: Brep = {
     ...tool,
@@ -555,19 +424,8 @@ export function offsetToolBodyForCut(
     const radius = validated.roundRadius ?? Math.abs(offset);
     const postScale = bodyScaleMM(resultBrep);
     const postGeo = new Map<string, FaceGeometry>(resultBrep.faces.map(f => [f.id, faceGeometry(f, postScale)]));
-    const postLoopById = indexById(resultBrep.loops);
-    const postCoedgeById = indexById(resultBrep.coedges);
-    const postEdgeFaces = new Map<string, BrepFace[]>();
-    for (const f of resultBrep.faces) {
-      for (const lid of f.loops) {
-        for (const cid of postLoopById.get(lid)!.coedges) {
-          const eid = postCoedgeById.get(cid)!.edge;
-          let arr = postEdgeFaces.get(eid);
-          if (!arr) { arr = []; postEdgeFaces.set(eid, arr); }
-          if (!arr.includes(f)) arr.push(f);
-        }
-      }
-    }
+    const { loops: postLoopById, coedges: postCoedgeById, edges: postEdgeById } = brepMaps(resultBrep);
+    const { edgeFaces: postEdgeFaces } = buildFaceVertexAdjacency(resultBrep, postLoopById, postCoedgeById, postEdgeById);
 
     const candidates: string[] = [];
     for (const e of resultBrep.edges) {

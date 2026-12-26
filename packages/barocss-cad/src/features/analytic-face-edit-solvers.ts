@@ -26,6 +26,7 @@ export interface AnalyticCylEq {
   readonly out: 1 | -1;
   readonly selected: boolean;
   readonly origR?: number;
+  readonly shift?: Point;
 }
 
 export interface AnalyticConeEq {
@@ -47,6 +48,33 @@ export function radialScaleAboutAxis(pt: Point, c: Point, a: Point, factor: numb
   const axial = scale(a, z);
   const rad = sub(d, axial);
   return addScaled(add(c, axial), rad, factor);
+}
+
+export function dedupeCylinders<T extends AnalyticCylEq>(list: readonly T[], tol: number, checkOut = false): T[] {
+  const out: T[] = [];
+  for (const cy of list) {
+    if (!out.some(q =>
+      (!checkOut || q.out === cy.out)
+      && len(cross(q.a, cy.a)) < 1e-9
+      && Math.abs(q.r - cy.r) <= 10 * tol
+      && len(cross(sub(q.c, cy.c), cy.a)) <= 10 * tol,
+    )) out.push(cy);
+  }
+  return out;
+}
+
+export function dedupeCones<T extends AnalyticConeEq>(list: readonly T[], tol: number, checkOut = false): T[] {
+  const out: T[] = [];
+  for (const cn of list) {
+    if (!out.some(q =>
+      (!checkOut || q.out === cn.out)
+      && len(cross(q.a, cn.a)) < 1e-9
+      && dot(q.a, cn.a) > 0
+      && Math.abs(q.slope - cn.slope) < 1e-7
+      && dist(q.apex, cn.apex) <= 10 * tol,
+    )) out.push(cn);
+  }
+  return out;
 }
 
 export function dedupePlanes<T extends AnalyticPlaneEq>(list: readonly T[], tol: number, refPoint: Point): T[] {
@@ -121,6 +149,36 @@ export function solveAnalyticPlanarVertex(
   return pt;
 }
 
+function intersectBestPlanePair(
+  uniqPlanes: readonly AnalyticPlaneEq[],
+  refPt: Point,
+  kind: string,
+  vertexId: string,
+  fail: FaceEditFailFn,
+): { readonly lineDir: Point; readonly dx0: Point } {
+  let pA = uniqPlanes[0];
+  let pB = uniqPlanes[1];
+  let bestCross = len(cross(pA.n, pB.n));
+  for (let i = 0; i < uniqPlanes.length; i++) {
+    for (let j = i + 1; j < uniqPlanes.length; j++) {
+      const cLen = len(cross(uniqPlanes[i].n, uniqPlanes[j].n));
+      if (cLen > bestCross) { bestCross = cLen; pA = uniqPlanes[i]; pB = uniqPlanes[j]; }
+    }
+  }
+  if (bestCross < 1e-8) {
+    fail('parallel', `adjacent planes are parallel at ${kind} vertex ${vertexId}`);
+  }
+  const lineDir = unitCross(pA.n, pB.n);
+  const dx0 = solve3(
+    [pA.n, pB.n, lineDir],
+    [dot(pA.n, sub(pA.o, refPt)), dot(pB.n, sub(pB.o, refPt)), 0],
+  );
+  if (!dx0) {
+    fail('parallel', `failed to intersect planes at ${kind} vertex ${vertexId}`);
+  }
+  return { lineDir, dx0 };
+}
+
 export function solveAnalyticPlaneCylinderVertex(
   planes: readonly AnalyticPlaneEq[],
   cyl: AnalyticCylEq,
@@ -169,26 +227,7 @@ export function solveAnalyticPlaneCylinderVertex(
         }
       }
     }
-    let pA = uniqPlanes[0];
-    let pB = uniqPlanes[1];
-    let bestCross = len(cross(pA.n, pB.n));
-    for (let i = 0; i < uniqPlanes.length; i++) {
-      for (let j = i + 1; j < uniqPlanes.length; j++) {
-        const cLen = len(cross(uniqPlanes[i].n, uniqPlanes[j].n));
-        if (cLen > bestCross) { bestCross = cLen; pA = uniqPlanes[i]; pB = uniqPlanes[j]; }
-      }
-    }
-    if (bestCross < 1e-8) {
-      fail('parallel', `adjacent planes are parallel at cylinder vertex ${vertexId}`);
-    }
-    const lineDir = unitCross(pA.n, pB.n);
-    const dx0 = solve3(
-      [pA.n, pB.n, lineDir],
-      [dot(pA.n, sub(pA.o, radRef)), dot(pB.n, sub(pB.o, radRef)), 0],
-    );
-    if (!dx0) {
-      fail('parallel', `failed to intersect planes at cylinder vertex ${vertexId}`);
-    }
+    const { lineDir, dx0 } = intersectBestPlanePair(uniqPlanes, radRef, 'cylinder', vertexId, fail);
     const perp = (v: Point): Point => subScaled(v, cyl.a, dot(v, cyl.a));
     const q0 = perp(add(sub(radRef, cyl.c), dx0));
     const qd = perp(lineDir);
@@ -250,26 +289,7 @@ export function solveAnalyticPlaneConeVertex(
     return addScaled(cone.apex, rDir, t);
   }
   if (uniqPlanes.length >= 2) {
-    let pA = uniqPlanes[0];
-    let pB = uniqPlanes[1];
-    let bestCross = len(cross(pA.n, pB.n));
-    for (let i = 0; i < uniqPlanes.length; i++) {
-      for (let j = i + 1; j < uniqPlanes.length; j++) {
-        const cLen = len(cross(uniqPlanes[i].n, uniqPlanes[j].n));
-        if (cLen > bestCross) { bestCross = cLen; pA = uniqPlanes[i]; pB = uniqPlanes[j]; }
-      }
-    }
-    if (bestCross < 1e-8) {
-      fail('parallel', `adjacent planes are parallel at cone vertex ${vertexId}`);
-    }
-    const lineDir = unitCross(pA.n, pB.n);
-    const dx0 = solve3(
-      [pA.n, pB.n, lineDir],
-      [dot(pA.n, sub(pA.o, refPt)), dot(pB.n, sub(pB.o, refPt)), 0],
-    );
-    if (!dx0) {
-      fail('parallel', `failed to intersect planes at cone vertex ${vertexId}`);
-    }
+    const { lineDir, dx0 } = intersectBestPlanePair(uniqPlanes, refPt, 'cone', vertexId, fail);
     const x0 = add(refPt, dx0);
     const q0 = sub(x0, cone.apex);
     const z0 = dot(q0, cone.a);
@@ -360,6 +380,109 @@ export function projectCurveAlongConeToPlane(
   const wScale = rawWeights[0] / curve.weights[0];
   const weights = rawWeights.map(w => w / wScale);
   return { ...curve, controlPoints, weights };
+}
+
+export function solveAnalyticEditedVertices(
+  brep: Brep,
+  selectedIds: ReadonlySet<string>,
+  vertexFaces: ReadonlyMap<string, Set<BrepFace>>,
+  faceGeo: ReadonlyMap<string, FaceGeometry>,
+  updatedPlane: ReadonlyMap<string, AnalyticPlaneEq>,
+  updatedCyl: ReadonlyMap<string, AnalyticCylEq>,
+  updatedCone: ReadonlyMap<string, AnalyticConeEq>,
+  tol: number,
+  coordScaleMM: number,
+  fail: FaceEditFailFn,
+  onUnsupported: (detail: string) => never,
+  mapPoint?: (p: Point) => Point,
+  cylShift?: ReadonlyMap<string, Point>,
+): { readonly newVertexPoint: Map<string, Point>; readonly vertexMoved: Set<string> } {
+  const isTransform = !!mapPoint;
+  const newVertexPoint = new Map<string, Point>();
+  const vertexMoved = new Set<string>();
+  for (const v of brep.vertices) {
+    const incFaces = [...(vertexFaces.get(v.id) ?? [])];
+    if (!incFaces.some(f => selectedIds.has(f.id) || cylShift?.has(f.id))) {
+      newVertexPoint.set(v.id, v.point);
+      continue;
+    }
+    vertexMoved.add(v.id);
+    if (mapPoint && incFaces.every(f => selectedIds.has(f.id))) {
+      newVertexPoint.set(v.id, mapPoint(v.point));
+      continue;
+    }
+    const planes: AnalyticPlaneEq[] = [];
+    const cyls: AnalyticCylEq[] = [];
+    const cones: AnalyticConeEq[] = [];
+    for (const f of incFaces) {
+      const g = faceGeo.get(f.id)!;
+      if (g.kind === 'plane') planes.push(updatedPlane.get(f.id)!);
+      else if (g.kind === 'cylinder') cyls.push(updatedCyl.get(f.id)!);
+      else if (updatedCone.has(f.id)) cones.push(updatedCone.get(f.id)!);
+      else onUnsupported(`adjacent face ${f.name ?? f.id} (${g.kind}) cannot be re-intersected`);
+    }
+    const uniqCyls = dedupeCylinders(cyls, tol, !isTransform);
+    const uniqCones = dedupeCones(cones, tol, !isTransform);
+    if (!uniqCyls.length && !uniqCones.length) {
+      const refPt = mapPoint && planes.filter(p => p.selected).length >= 2 ? mapPoint(v.point) : v.point;
+      newVertexPoint.set(v.id, solveAnalyticPlanarVertex(planes, tol, v.id, refPt, fail, isTransform));
+    } else if (uniqCyls.length === 1 && !uniqCones.length) {
+      const cy = uniqCyls[0];
+      const refPt = cy.shift ? add(v.point, cy.shift) : cy.selected && mapPoint ? mapPoint(v.point) : v.point;
+      newVertexPoint.set(v.id, solveAnalyticPlaneCylinderVertex(planes, cy, refPt, tol, v.id, fail, coordScaleMM));
+    } else if (!uniqCyls.length && uniqCones.length === 1) {
+      const cn = uniqCones[0];
+      const refPt = cn.selected && mapPoint ? mapPoint(v.point) : v.point;
+      newVertexPoint.set(v.id, solveAnalyticPlaneConeVertex(planes, cn, refPt, tol, v.id, fail, isTransform));
+    } else {
+      onUnsupported(`re-intersecting multiple distinct curved surfaces at vertex ${v.id} is not supported`);
+    }
+  }
+  return { newVertexPoint, vertexMoved };
+}
+
+export function projectAnalyticCurvedEdge(
+  e: BrepEdge,
+  inc: readonly BrepFace[],
+  p0: Point,
+  p1: Point,
+  faceGeo: ReadonlyMap<string, FaceGeometry>,
+  updatedPlane: ReadonlyMap<string, AnalyticPlaneEq>,
+  updatedCyl: ReadonlyMap<string, AnalyticCylEq>,
+  updatedCone: ReadonlyMap<string, AnalyticConeEq>,
+  tol: number,
+  fail: FaceEditFailFn,
+  onEndpointMismatch: (detail: string) => never,
+  mapPoint?: (p: Point) => Point,
+): BrepEdge | null {
+  if (inc.length !== 2) return null;
+  const planeFace = inc.find(f => faceGeo.get(f.id)?.kind === 'plane');
+  const cylFace = inc.find(f => faceGeo.get(f.id)?.kind === 'cylinder');
+  const coneFace = inc.find(f => updatedCone.has(f.id));
+  if (!planeFace || (!cylFace && !coneFace)) return null;
+  const pe = updatedPlane.get(planeFace.id)!;
+  let projCurve: Curve;
+  if (cylFace) {
+    const cy = updatedCyl.get(cylFace.id)!;
+    const baseCurve = cy.shift
+      ? { ...e.curve, controlPoints: e.curve.controlPoints.map(pt => add(pt, cy.shift!)) }
+      : cy.selected && mapPoint
+        ? { ...e.curve, controlPoints: e.curve.controlPoints.map(mapPoint) }
+        : e.curve;
+    projCurve = projectCurveAlongCylinderToPlane(baseCurve, cy, pe, fail);
+  } else {
+    const cn = updatedCone.get(coneFace!.id)!;
+    const baseCurve = cn.selected && mapPoint
+      ? { ...e.curve, controlPoints: e.curve.controlPoints.map(mapPoint) }
+      : e.curve;
+    projCurve = projectCurveAlongConeToPlane(baseCurve, cn, pe, tol, fail);
+  }
+  const [t0, t1] = curveDomain(projCurve);
+  const epTol = Math.max(1e-5, 1e3 * tol);
+  if (dist(evaluateCurve(projCurve, t0), p0) > epTol || dist(evaluateCurve(projCurve, t1), p1) > epTol) {
+    onEndpointMismatch(`edge ${e.name ?? e.id} curve endpoints changed on ${cylFace ? 'cylinder' : 'cone'} trimming`);
+  }
+  return { ...e, curve: projCurve };
 }
 
 export function extendAnalyticCylinderSurface(surface: Surface, cyl: AnalyticCylEq, zMin: number, zMax: number): Surface {
@@ -506,11 +629,9 @@ export function checkAnalyticPlanarLoops(
   edgeById: ReadonlyMap<string, BrepEdge>,
   plane: AnalyticPlaneEq,
   tol: number,
-  opts: {
-    readonly curvedSteps: number;
-    readonly checkSelfAndHoleContainment: boolean;
-    readonly onFail: (detail: string) => never;
-  },
+  curvedSteps: number,
+  checkSelfAndHoleContainment: boolean,
+  onFail: (detail: string) => never,
 ): void {
   const n = plane.n;
   const e1 = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
@@ -532,14 +653,14 @@ export function checkAnalyticPlanarLoops(
       if (e.tolerance > loopEdgeTol) loopEdgeTol = e.tolerance;
       if (e.tolerance > maxFaceEdgeTol) maxFaceEdgeTol = e.tolerance;
       const [t0, t1] = curveDomain(e.curve);
-      const steps = isLineCurve(e.curve) ? 1 : opts.curvedSteps;
+      const steps = isLineCurve(e.curve) ? 1 : curvedSteps;
       for (let s = 0; s < steps; s++) {
         const u = isForward(c) ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
         rawPts.push(evaluateCurve(e.curve, u));
       }
     }
     if (rawPts.length < 3) {
-      opts.onFail(`face ${face.name ?? face.id} ${loop.kind} loop collapsed or inverted`);
+      onFail(`face ${face.name ?? face.id} ${loop.kind} loop collapsed or inverted`);
     }
     const ref3D = rawPts[0];
     const pts: XY[] = new Array(rawPts.length);
@@ -558,9 +679,9 @@ export function checkAnalyticPlanarLoops(
     const minWidth = Math.max(1e-7, 2 * tol, loopEdgeTol);
     const minArea = Math.max(1e-14, 0.5 * perimeter * minWidth);
     if (!(perimeter > 0) || !(orientedArea > minArea)) {
-      opts.onFail(`face ${face.name ?? face.id} ${loop.kind} loop collapsed or inverted`);
+      onFail(`face ${face.name ?? face.id} ${loop.kind} loop collapsed or inverted`);
     }
-    if (opts.checkSelfAndHoleContainment) {
+    if (checkSelfAndHoleContainment) {
       const m = pts.length;
       const selfEps = Math.max(1e-8, tol);
       for (let i = 0; i < m; i++) {
@@ -571,7 +692,7 @@ export function checkAnalyticPlanarLoops(
           const c = pts[j];
           const d = pts[(j + 1) % m];
           if (segmentsIntersect2D(a, b, c, d, selfEps)) {
-            opts.onFail(`face ${face.name ?? face.id} ${loop.kind} loop self-intersected`);
+            onFail(`face ${face.name ?? face.id} ${loop.kind} loop self-intersected`);
           }
         }
       }
@@ -586,17 +707,17 @@ export function checkAnalyticPlanarLoops(
     totalPerimeter += perimeter;
   }
 
-  if (opts.checkSelfAndHoleContainment && outerPoly && innerPolys.length > 0) {
+  if (checkSelfAndHoleContainment && outerPoly && innerPolys.length > 0) {
     const minWidth = Math.max(1e-7, 2 * tol, maxFaceEdgeTol);
     const minFaceArea = Math.max(1e-14, 0.5 * totalPerimeter * minWidth);
     if (!(netArea > minFaceArea)) {
-      opts.onFail(`face ${face.name ?? face.id} collapsed`);
+      onFail(`face ${face.name ?? face.id} collapsed`);
     }
     const crossEps = Math.max(1e-8, tol);
     for (const inner of innerPolys) {
       for (let i = 0; i < inner.length; i++) {
         if (!pointInPolygon2D(inner[i], outerPoly)) {
-          opts.onFail(`inner loop crossed outer boundary on face ${face.name ?? face.id}`);
+          onFail(`inner loop crossed outer boundary on face ${face.name ?? face.id}`);
         }
         const a = inner[i];
         const b = inner[(i + 1) % inner.length];
@@ -604,7 +725,7 @@ export function checkAnalyticPlanarLoops(
           const c = outerPoly[j];
           const d = outerPoly[(j + 1) % outerPoly.length];
           if (segmentsIntersect2D(a, b, c, d, crossEps)) {
-            opts.onFail(`inner loop intersected outer boundary on face ${face.name ?? face.id}`);
+            onFail(`inner loop intersected outer boundary on face ${face.name ?? face.id}`);
           }
         }
       }
@@ -615,7 +736,7 @@ export function checkAnalyticPlanarLoops(
         for (let b = a + 1; b < innerPolys.length; b++) {
           const polyB = innerPolys[b];
           if (pointInPolygon2D(polyA[0], polyB) || pointInPolygon2D(polyB[0], polyA)) {
-            opts.onFail(`inner loops overlapped on face ${face.name ?? face.id}`);
+            onFail(`inner loops overlapped on face ${face.name ?? face.id}`);
           }
           for (let i = 0; i < polyA.length; i++) {
             const p1 = polyA[i];
@@ -624,53 +745,48 @@ export function checkAnalyticPlanarLoops(
               const q1 = polyB[j];
               const q2 = polyB[(j + 1) % polyB.length];
               if (segmentsIntersect2D(p1, p2, q1, q2, crossEps)) {
-                opts.onFail(`inner loops intersected on face ${face.name ?? face.id}`);
+                onFail(`inner loops intersected on face ${face.name ?? face.id}`);
               }
             }
           }
         }
       }
     }
-  } else if (!opts.checkSelfAndHoleContainment && face.loops.length > 1) {
+  } else if (!checkSelfAndHoleContainment && face.loops.length > 1) {
     const minWidth = Math.max(1e-7, 2 * tol, maxFaceEdgeTol);
     const minFaceArea = Math.max(1e-14, 0.5 * totalPerimeter * minWidth);
     if (!(netArea > minFaceArea)) {
-      opts.onFail(`face ${face.name ?? face.id} became inverted or degenerate`);
+      onFail(`face ${face.name ?? face.id} became inverted or degenerate`);
     }
   }
 }
 
-export function rebuildAnalyticEditedFacesAndCoedges(params: {
-  readonly brep: Brep;
-  readonly selectedIds: ReadonlySet<string>;
-  readonly changedEdgeIds: ReadonlySet<string>;
-  readonly loopById: ReadonlyMap<string, BrepLoop>;
-  readonly coedgeById: ReadonlyMap<string, BrepCoedge>;
-  readonly newEdgeMap: ReadonlyMap<string, BrepEdge>;
-  readonly faceGeo: ReadonlyMap<string, FaceGeometry>;
-  readonly updatedPlane: ReadonlyMap<string, AnalyticPlaneEq>;
-  readonly updatedCyl: ReadonlyMap<string, AnalyticCylEq>;
-  readonly updatedCone: ReadonlyMap<string, AnalyticConeEq>;
-  readonly tol: number;
-  readonly curvedSteps: number;
-  readonly checkSelfAndHoleContainment: boolean;
-  readonly requireAxialCylSpan: boolean;
-  readonly requireAxialConeSpan: boolean;
-  readonly mapPoint?: (p: Point) => Point;
-  readonly mapDir?: (d: Point) => Point;
-  readonly onCollapse: (detail: string) => never;
-}): {
+export function rebuildAnalyticEditedFacesAndCoedges(
+  brep: Brep,
+  selectedIds: ReadonlySet<string>,
+  changedEdgeIds: ReadonlySet<string>,
+  loopById: ReadonlyMap<string, BrepLoop>,
+  coedgeById: ReadonlyMap<string, BrepCoedge>,
+  newEdgeMap: ReadonlyMap<string, BrepEdge>,
+  faceGeo: ReadonlyMap<string, FaceGeometry>,
+  updatedPlane: ReadonlyMap<string, AnalyticPlaneEq>,
+  updatedCyl: ReadonlyMap<string, AnalyticCylEq>,
+  updatedCone: ReadonlyMap<string, AnalyticConeEq>,
+  tol: number,
+  strictOffsetMode: boolean,
+  onCollapse: (detail: string) => never,
+  mapPoint?: (p: Point) => Point,
+  mapDir?: (d: Point) => Point,
+): {
   readonly newFaces: BrepFace[];
   readonly newCoedges: BrepCoedge[];
   readonly facesWithRebuiltSurface: Set<string>;
   readonly facesWithModifiedCurved: Set<string>;
 } {
-  const {
-    brep, selectedIds, changedEdgeIds, loopById, coedgeById, newEdgeMap,
-    faceGeo, updatedPlane, updatedCyl, updatedCone, tol,
-    curvedSteps, checkSelfAndHoleContainment, requireAxialCylSpan, requireAxialConeSpan,
-    mapPoint, mapDir, onCollapse,
-  } = params;
+  const curvedSteps = strictOffsetMode ? 16 : 8;
+  const checkSelfAndHoleContainment = strictOffsetMode;
+  const requireAxialCylSpan = strictOffsetMode;
+  const requireAxialConeSpan = strictOffsetMode;
   const newFaces: BrepFace[] = [];
   const faceNewSurface = new Map<string, Surface>();
   const facesWithRebuiltSurface = new Set<string>();
@@ -696,11 +812,7 @@ export function rebuildAnalyticEditedFacesAndCoedges(params: {
     const g = faceGeo.get(f.id)!;
     if (g.kind === 'plane') {
       const pe = updatedPlane.get(f.id)!;
-      checkAnalyticPlanarLoops(f, loopById, coedgeById, newEdgeMap, pe, tol, {
-        curvedSteps,
-        checkSelfAndHoleContainment,
-        onFail: onCollapse,
-      });
+      checkAnalyticPlanarLoops(f, loopById, coedgeById, newEdgeMap, pe, tol, curvedSteps, checkSelfAndHoleContainment, onCollapse);
       const loopPts: Point[] = [];
       for (const lid of f.loops) {
         const lp = loopById.get(lid)!;
@@ -725,9 +837,11 @@ export function rebuildAnalyticEditedFacesAndCoedges(params: {
     if (g.kind === 'cylinder') {
       const cy = updatedCyl.get(f.id)!;
       const rawSurf = f.surface as Surface;
-      const baseSurf = cy.selected && mapPoint
-        ? { ...rawSurf, controlPoints: rawSurf.controlPoints.map(row => row.map(mapPoint)) }
-        : rawSurf;
+      const baseSurf = cy.shift
+        ? { ...rawSurf, controlPoints: rawSurf.controlPoints.map(row => row.map(pt => add(pt, cy.shift!))) }
+        : cy.selected && mapPoint
+          ? { ...rawSurf, controlPoints: rawSurf.controlPoints.map(row => row.map(mapPoint)) }
+          : rawSurf;
       let zMin = Infinity, zMax = -Infinity;
       for (const lid of f.loops) {
         const lp = loopById.get(lid)!;

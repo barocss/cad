@@ -15,6 +15,8 @@ import {
   resizeCylindricalFeature,
   directMoveFaces,
   directMoveFacesWithAutoReblend,
+  transformFaceBrep,
+  transformBrep,
 } from '../dist/index.js';
 
 function makeBox(id, x0, y0, x1, y1, z0, z1) {
@@ -280,4 +282,135 @@ test('#1558 nameless STEP bracket: G1+G2 fillet & filleted pocket recognition, p
     () => directMoveFacesWithAutoReblend(imported, { faces: [pocketWallName], mode: 'offset', distanceMM: -2 }, { g2Tension: 1.5 }),
     /g2Tension/,
   );
+});
+
+test('#5534 transform-face translates fillet-adjacent plane cleanly (holed box, angled wedge, concave L-shape, tilted frame) and refuses in-plane no-op', () => {
+  // 1. Exact #5534 repro: 60x40x20 box + Ø12 through-hole + front vertical R2 fillet + right face +5 offset + front face Y=-5 translate
+  const base = makeBox('b', 0, 0, 60, 40, 0, 20);
+  const hole = makeCylinder('h', 30, 20, 6, -2, 22);
+  const holed = booleanAnalytic(base, hole, 'difference', { id: 'bh' });
+  const frontLeftEdge = holed.edges.find(e => {
+    const v0 = holed.vertices.find(v => v.id === e.vertices[0]).point;
+    const v1 = holed.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(v0[0]) < 1e-4 && Math.abs(v1[0]) < 1e-4 && Math.abs(v0[1]) < 1e-4 && Math.abs(v1[1]) < 1e-4;
+  });
+  assert.ok(frontLeftEdge?.name, 'front-left vertical edge must exist');
+  const filleted = finishBrepEdges(holed, [frontLeftEdge.name], 2, 'fillet', 'f_r2');
+
+  const rightFace = filleted.faces.find(f => f.analytic?.kind === 'plane' && f.analytic.normal[0] > 0.99);
+  assert.ok(rightFace?.name);
+  const widened = transformFaceBrep(filleted, { faces: [rightFace.name], mode: 'translate', offset: [5, 0, 0] }, 'widen_x');
+  assert.equal(checkBrep(widened, { strict: true }).valid, true);
+
+  const frontFace = widened.faces.find(f => f.analytic?.kind === 'plane' && f.analytic.normal[1] < -0.99);
+  assert.ok(frontFace?.name, 'front planar face tangent to R2 fillet must exist');
+  const filletBefore = widened.faces.find(f => f.analytic?.kind === 'cylinder' && Math.abs(f.analytic.radius - 2) < 1e-4);
+  assert.ok(filletBefore?.analytic?.kind === 'cylinder');
+
+  // Normal translate Y=-5 slides the tangent R2 fillet cylinder with the front face.
+  const movedFront = transformFaceBrep(widened, { faces: [frontFace.name], mode: 'translate', offset: [0, -5, 0] }, 'move_front_y');
+  const strictMoved = checkBrep(movedFront, { strict: true });
+  assert.equal(strictMoved.valid, true, strictMoved.issues.join('\n'));
+  const expectedVol = 65 * 45 * 20 - Math.PI * 36 * 20 - 4 * (1 - Math.PI / 4) * 20;
+  const actualVol = brepMassProperties(movedFront, 1).volume;
+  assert.ok(Math.abs(actualVol - expectedVol) < 1e-2, `expected ${expectedVol.toFixed(4)} mm³, got ${actualVol.toFixed(4)} mm³`);
+
+  const filletAfter = movedFront.faces.find(f => f.analytic?.kind === 'cylinder' && Math.abs(f.analytic.radius - 2) < 1e-4);
+  assert.ok(filletAfter?.analytic?.kind === 'cylinder');
+  assert.ok(Math.abs(filletAfter.analytic.radius - 2) < 1e-6);
+  assert.ok(Math.abs(filletAfter.analytic.origin[1] - (filletBefore.analytic.origin[1] - 5)) < 1e-5);
+  const frontAfter = movedFront.faces.find(f => f.name === frontFace.name);
+  assert.ok(frontAfter?.analytic?.kind === 'plane' && frontAfter.analytic.normal[1] < -1 + 1e-6, 'signed outward normal preserved');
+
+  // Purely in-plane translation Z=+5 on vertical front face must be refused (no silent no-op).
+  assert.throws(
+    () => transformFaceBrep(widened, { faces: [frontFace.name], mode: 'translate', offset: [0, 0, 5] }, 'noop_z'),
+    /TRANSFORM_FACE_INPUT/,
+  );
+
+  // Over-pushing front face past opposite wall must still fail cleanly.
+  assert.throws(
+    () => transformFaceBrep(widened, { faces: [frontFace.name], mode: 'translate', offset: [0, 42, 0] }, 'collapse_y'),
+    /TRANSFORM_FACE_DEGENERATE|TRANSFORM_FACE_INVALID/,
+  );
+
+  // 2. Non-orthogonal 60-degree wedge with R2 fillet: cylinder shift Δc != translateOffset!
+  const wedge = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'wsk',
+        kind: 'sketch',
+        profile: 'polygon',
+        points: [[0, 0], [40, 0], [30, 30], [10, 30]],
+      },
+      { id: 'w', kind: 'extrude', sketch: 'wsk', height: 15, from: 0 },
+    ],
+  }).outputs[0].brep;
+  const wedgeCornerEdge = wedge.edges.find(e => {
+    const v0 = wedge.vertices.find(v => v.id === e.vertices[0]).point;
+    const v1 = wedge.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(v0[0]) < 1e-4 && Math.abs(v1[0]) < 1e-4 && Math.abs(v0[1]) < 1e-4 && Math.abs(v1[1]) < 1e-4;
+  });
+  assert.ok(wedgeCornerEdge?.name);
+  const wedgeFil = finishBrepEdges(wedge, [wedgeCornerEdge.name], 2, 'fillet', 'wf');
+  const wedgeFront = wedgeFil.faces.find(f => f.analytic?.kind === 'plane' && f.analytic.normal[1] < -0.99);
+  assert.ok(wedgeFront?.name);
+  // Oblique offset [3, -4, 0] has in-plane X component 3 + normal Y component -4; cylinder must slide along angled wall!
+  const wedgeMoved = transformFaceBrep(wedgeFil, { faces: [wedgeFront.name], mode: 'translate', offset: [3, -4, 0] }, 'wm');
+  assert.equal(checkBrep(wedgeMoved, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(wedgeMoved, 1).volume > brepMassProperties(wedgeFil, 1).volume + 1000);
+
+  // 3. Concave fillet (out = -1) on non-convex L-shape: moving inner leg slides concave fillet cleanly.
+  const lSolid = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'lsk',
+        kind: 'sketch',
+        profile: 'polygon',
+        points: [[0, 0], [40, 0], [40, 15], [15, 15], [15, 40], [0, 40]],
+      },
+      { id: 'ls', kind: 'extrude', sketch: 'lsk', height: 12, from: 0 },
+    ],
+  }).outputs[0].brep;
+  const innerCornerEdge = lSolid.edges.find(e => {
+    const v0 = lSolid.vertices.find(v => v.id === e.vertices[0]).point;
+    const v1 = lSolid.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(v0[0] - 15) < 1e-4 && Math.abs(v1[0] - 15) < 1e-4 && Math.abs(v0[1] - 15) < 1e-4 && Math.abs(v1[1] - 15) < 1e-4;
+  });
+  assert.ok(innerCornerEdge?.name);
+  const lFilleted = finishBrepEdges(lSolid, [innerCornerEdge.name], 2, 'fillet', 'lf');
+  const lInnerYFace = lFilleted.faces.find(f => f.analytic?.kind === 'plane' && f.analytic.normal[1] > 0.99 && Math.abs(f.analytic.origin[1] - 15) < 1e-3);
+  assert.ok(lInnerYFace?.name);
+  const lMoved = transformFaceBrep(lFilleted, { faces: [lInnerYFace.name], mode: 'translate', offset: [0, 3, 0] }, 'lm');
+  assert.equal(checkBrep(lMoved, { strict: true }).valid, true);
+  const expectedLDelta = 25 * 3 * 12; // +900 mm³
+  const actualLDelta = brepMassProperties(lMoved, 1).volume - brepMassProperties(lFilleted, 1).volume;
+  assert.ok(Math.abs(actualLDelta - expectedLDelta) < 1e-2, `concave L-shape ΔV expected ${expectedLDelta}, got ${actualLDelta}`);
+
+  // 4. Tilted & off-origin solid with fillet R2: move along tilted face normal.
+  const ang = Math.PI / 6;
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const tilted = transformBrep(filleted, {
+    matrix: [c, -s, 0, s, c, 0, 0, 0, 1],
+    offset: [120, -80, 45],
+  });
+  const tiltedFront = tilted.faces.find(f => f.name === frontFace.name);
+  assert.ok(tiltedFront?.analytic?.kind === 'plane');
+  const nTilted = tiltedFront.analytic.normal;
+  const tiltedMoved = transformFaceBrep(
+    tilted,
+    { faces: [tiltedFront.name], mode: 'translate', offset: [nTilted[0] * 4, nTilted[1] * 4, nTilted[2] * 4] },
+    'tm',
+  );
+  assert.equal(checkBrep(tiltedMoved, { strict: true }).valid, true);
+  const tiltedDelta = brepMassProperties(tiltedMoved, 1).volume - brepMassProperties(tilted, 1).volume;
+  assert.ok(Math.abs(tiltedDelta - 60 * 4 * 20) < 1e-2, `tilted ΔV expected 4800, got ${tiltedDelta}`);
 });

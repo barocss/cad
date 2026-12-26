@@ -117,3 +117,89 @@ test('explodeTextContours & extrudeExplodedText produce strict B-Rep', () => {
   assert.equal(extruded.check.valid, true);
   assert.ok(extruded.brep.faces.length >= 10);
 });
+
+test('#5160 buildMedialAxisVCarve validates targetSurface uBounds/vBounds against NURBS knot domain', () => {
+  // Exact #5160 repro: explicit equation surface has normalized [0, 1] knot domain.
+  const eq = buildEquationSurface3D({
+    coordSystem: 'explicit',
+    zExpr: '3 * sin(x * 0.15) * cos(y * 0.15)',
+    uRange: [-20, 20],
+    vRange: [-20, 20],
+    toleranceMM: 0.05,
+  });
+  const square = [[[-10, -10], [10, -10], [10, 10], [-10, 10]]];
+
+  // Out-of-domain bounds [-16, 16] must throw structured BarocssError('INVALID_INPUT') naming [0, 1], not >1e6 mm extrapolation error.
+  assert.throws(
+    () => buildMedialAxisVCarve({
+      contours: square,
+      vBitAngleDeg: 60,
+      maxDepthMM: 2.5,
+      targetSurface: { kind: 'nurbs', surface: eq.surface, uBounds: [-16, 16], vBounds: [-16, 16] },
+    }),
+    (err) => err?.code === 'INVALID_INPUT' && /\[0,\s*1\]/.test(err.message),
+  );
+
+  // Boundary violations on each side (uMin, uMax, vMin, vMax) must all throw INVALID_INPUT.
+  for (const [uBounds, vBounds] of [
+    [[-0.01, 0.8], [0.1, 0.9]],
+    [[0.2, 1.01], [0.1, 0.9]],
+    [[0.1, 0.9], [-1e-6, 0.5]],
+    [[0.1, 0.9], [0.5, 1 + 1e-6]],
+  ]) {
+    assert.throws(
+      () => buildMedialAxisVCarve({
+        contours: square,
+        vBitAngleDeg: 60,
+        maxDepthMM: 2.5,
+        targetSurface: { kind: 'nurbs', surface: eq.surface, uBounds, vBounds },
+      }),
+      (err) => err?.code === 'INVALID_INPUT' && /\[0,\s*1\]/.test(err.message),
+    );
+  }
+
+  // Valid sub-domain within [0, 1] succeeds with strict-valid B-Rep and bounded coordinates.
+  const ok = buildMedialAxisVCarve({
+    contours: square,
+    vBitAngleDeg: 60,
+    maxDepthMM: 2.5,
+    targetSurface: { kind: 'nurbs', surface: eq.surface, uBounds: [0.1, 0.9], vBounds: [0.1, 0.9] },
+  });
+  assert.equal(ok.valid, true);
+  assert.equal(coreCad.checkBrep(ok.brep, { strict: true }).valid, true);
+  for (const v of ok.brep.vertices) {
+    assert.ok(v.point.every(c => Number.isFinite(c) && Math.abs(c) < 50), `vertex out of expected range: ${v.point}`);
+  }
+
+  // Within 1e-9 boundary tolerance is accepted and clamped safely.
+  const epsOk = buildMedialAxisVCarve({
+    contours: square,
+    vBitAngleDeg: 60,
+    maxDepthMM: 2.5,
+    targetSurface: { kind: 'nurbs', surface: eq.surface, uBounds: [-5e-10, 1 + 5e-10], vBounds: [0, 1] },
+  });
+  assert.equal(epsOk.valid, true);
+
+  // Non-[0, 1] custom knot domain ([2, 5] x [-3, 4]) enforces its exact domain bounds.
+  const scaledSurface = {
+    ...eq.surface,
+    knotsU: eq.surface.knotsU.map(k => 2 + 3 * k),
+    knotsV: eq.surface.knotsV.map(k => -3 + 7 * k),
+  };
+  assert.throws(
+    () => buildMedialAxisVCarve({
+      contours: square,
+      vBitAngleDeg: 60,
+      maxDepthMM: 2.5,
+      targetSurface: { kind: 'nurbs', surface: scaledSurface, uBounds: [1.9, 4.5], vBounds: [-2, 3] },
+    }),
+    (err) => err?.code === 'INVALID_INPUT' && /\[2,\s*5\]/.test(err.message),
+  );
+  const scaledOk = buildMedialAxisVCarve({
+    contours: square,
+    vBitAngleDeg: 60,
+    maxDepthMM: 2.5,
+    targetSurface: { kind: 'nurbs', surface: scaledSurface, uBounds: [2.5, 4.5], vBounds: [-2, 3] },
+  });
+  assert.equal(scaledOk.valid, true);
+});
