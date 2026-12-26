@@ -5,7 +5,10 @@ import {
   BAROCAD_SYSTEM_PROMPT,
   buildBarocadDownloadFilename,
   compileBarocad,
+  decompileStudioDocToBarocad,
   evaluateBarocadExpr,
+  updateBarocadParam,
+  verifyBarocadRoundTripFixedPoint,
 } from '../src/index.js';
 import { layoutVectorTextStrokes } from '../src/glyphs.js';
 import {
@@ -451,5 +454,296 @@ part p2:
     'sketch s1 on xy:\n  circle r=2\nsketch p1 on xz:\n  path [[0,0],[0,20],[15,30]]\nsweep w1 profile=s1 path=p1 bogus=1',
   ]) {
     assert.equal(compileBarocad(badOptSrc).ok, false, `expected option/bounds refusal for:\n${badOptSrc}`);
+  }
+});
+
+test('render sub-directive option strictness (camera, section, turntable, output) and modifier option typos', () => {
+  for (const [badRenderOrMod, errPattern] of [
+    ['box b1 size=[20,20,10]\nmirror m1 from b1 across xy foo=123', /Unknown option "foo" on mirror/],
+    ['box b1 size=[20,20,10]\npattern p1 from b1 linear count=3 step=[30,0,0] bar=true', /Unknown option "bar" on pattern linear/],
+    ['box b1 size=[20,20,10]\ndraft b1 angle=5 axis=z baz=1', /Unknown option "baz" on draft/],
+    ['sketch s on xy:\n  polygon [[0,0],[10,0],[0,10]] bogus=1\nextrude b from s depth=5', /Unknown option "bogus" on polygon/],
+    ['render:\n  camera iso position=[100, 100, 80]\nbox b1 size=[20,20,10]', /Unknown option "position" on render camera/],
+    ['render:\n  camera iso123\nbox b1 size=[20,20,10]', /Unknown render camera "iso123"/],
+    ['render:\n  section z offset_mm=5\nbox b1 size=[20,20,10]', /Unknown option "offset_mm" on render section/],
+    ['render:\n  turntable true duration=12\nbox b1 size=[20,20,10]', /Unknown option "duration" on render turntable/],
+    ['render:\n  turntable maybe seconds=10\nbox b1 size=[20,20,10]', /Invalid boolean render turntable="maybe"/],
+    ['render:\n  output 2k fmt=png\nbox b1 size=[20,20,10]', /Unknown option "fmt" on render output/],
+  ] as const) {
+    const res = compileBarocad(badRenderOrMod);
+    assert.equal(res.ok, false, `expected option refusal for:\n${badRenderOrMod}`);
+    if (!res.ok) {
+      assert.match(res.errors[0], errPattern);
+    }
+  }
+});
+
+test('typed param metadata, failed-param sentinel suppression, pure non-recursive fn formulas, and 0-indexed list access', () => {
+  // 1. Failed param / let / fn declarations register sentinels so downstream lines emit ZERO cascaded Unknown errors
+  for (const [cascadeSrc, rootErrRe] of [
+    ['param w = 500 [10..100]\nbox b size=[w, 20, 20]', /outside declared range \[10\.\.100\]/],
+    ['param w = -5 [10..100]\nbox b size=[w, 20, 20]', /outside declared range \[10\.\.100\]/],
+    ['param w = 1 / 0 [10..100]\nbox b size=[w, 20, 20]', /Division by zero/],
+    ['let d = ghost_q + 1\nbox b size=[d, 20, 20]', /Unknown parameter "ghost_q"/],
+    ['fn bad_rec(n) = n <= 1 ? 1 : n * bad_rec(n - 1)\nbox b size=[bad_rec(4), 20, 20]', /Recursive call to "bad_rec/],
+  ] as const) {
+    const res = compileBarocad(cascadeSrc);
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.errors.length, 1, `expected single root-cause error without cascade, got: ${res.errors.join(' | ')}`);
+      assert.match(res.errors[0], rootErrRe);
+    }
+  }
+
+  // 2. Dimension-typed param metadata (auto-inferred + explicit type/unit/label), updateBarocadParam, and StudioDoc round-trip fixed point
+  const typedSrc = [
+    'param w = 4cm [10..100] label="Bracket Width"',
+    'param draft_ang = 45deg [5..85] label="Tilt Angle"',
+    'param holes = 3 [1..8] type=count label="Hole Count"',
+    'param k_scale = 0.5 [0.2..1.5] type=ratio',
+    'param picked = [12, 24, 36][1] [10..50] type=length unit=mm label="Picked Step"',
+    'box b size=[w, picked, 10 + holes * k_scale + draft_ang * 0.1]',
+  ].join('\n');
+  const typedRes = compileBarocad(typedSrc);
+  assert.equal(typedRes.ok, true, typedRes.ok ? '' : typedRes.errors.join('; '));
+  if (typedRes.ok) {
+    assert.equal(typedRes.params.length, 5);
+    assert.deepEqual(
+      typedRes.params.map((p) => ({
+        name: p.name,
+        value: p.value,
+        min: p.min,
+        max: p.max,
+        dimensionType: p.dimensionType,
+        unit: p.unit,
+        label: p.label,
+      })),
+      [
+        { name: 'w', value: 40, min: 10, max: 100, dimensionType: 'length', unit: 'cm', label: 'Bracket Width' },
+        { name: 'draft_ang', value: 45, min: 5, max: 85, dimensionType: 'angle', unit: 'deg', label: 'Tilt Angle' },
+        { name: 'holes', value: 3, min: 1, max: 8, dimensionType: 'count', unit: undefined, label: 'Hole Count' },
+        { name: 'k_scale', value: 0.5, min: 0.2, max: 1.5, dimensionType: 'ratio', unit: undefined, label: undefined },
+        { name: 'picked', value: 24, min: 10, max: 50, dimensionType: 'length', unit: 'mm', label: 'Picked Step' },
+      ],
+    );
+    assert.equal(typedRes.doc.parameterMeta?.w?.dimensionType, 'length');
+    assert.equal(typedRes.doc.parameterMeta?.w?.unit, 'cm');
+    assert.equal(typedRes.doc.parameterMeta?.w?.label, 'Bracket Width');
+
+    // Verify 2nd-order fixed-point decompile round-trip preserves parameterMeta losslessly
+    const fp = verifyBarocadRoundTripFixedPoint(typedSrc, { requireExactTextFixedPoint: true });
+    assert.equal(fp.ok, true, fp.errors.join('; '));
+    assert.equal(fp.exactTextFixedPoint, true);
+    assert.match(fp.decompiled1, /param w = 40 \[10\.\.100\] type=length unit=cm label="Bracket Width"/);
+    assert.match(fp.decompiled1, /param holes = 3 \[1\.\.8\] type=count label="Hole Count"/);
+
+    // Verify updateBarocadParam preserves trailing metadata even without [min..max]
+    const updatedNoRange = updateBarocadParam(
+      'param w = 40 type=length label="Bracket Width"\nbox b size=[w,10,10]',
+      'w',
+      65,
+    );
+    assert.equal(updatedNoRange, 'param w = 65 type=length label="Bracket Width"\nbox b size=[w,10,10]');
+    assert.ok(decompileStudioDocToBarocad(typedRes.doc).includes('label="Bracket Width"'));
+  }
+
+  for (const badParam of [
+    'param n = 4.5 type=count\nbox b size=[10,10,10]',
+    'param w = 40mm type=angle\nbox b size=[w,10,10]',
+    'param a = 30deg type=length\nbox b size=[10,10,10]',
+    'param w = 40 type=angle unit=mm\nbox b size=[w,10,10]',
+    'param w = 40 type=bogus\nbox b size=[w,10,10]',
+    'param w = 40 unit=km\nbox b size=[w,10,10]',
+    'param w = 40 label=""\nbox b size=[w,10,10]',
+    'param w = 40 bogus_opt=1\nbox b size=[w,10,10]',
+    'param w = [10, 20]\nbox b size=[10,10,10]',
+  ]) {
+    assert.equal(compileBarocad(badParam).ok, false, `expected typed param refusal: ${badParam}`);
+  }
+
+  // 3. Pure source-order non-recursive fn formulas + 0-indexed list literals & list variables
+  assert.equal(evaluateBarocadExpr('[10, 20, 35][0] + [10, 20, 35][2]', {}), 45);
+  assert.equal(evaluateBarocadExpr('[[10, 20], [30, 40]][1][0]', {}), 30);
+  assert.equal(evaluateBarocadExpr('[1cm, 2cm, 3.5cm][2]', {}), 35);
+  for (const badIdxExpr of [
+    '[10, 20, 35][-1]',
+    '[10, 20, 35][3]',
+    '[10, 20, 35][1.5]',
+    '[10, 20, 35][1mm]',
+    '(42)[0]',
+    '[][0]',
+  ]) {
+    assert.throws(() => evaluateBarocadExpr(badIdxExpr, {}), /index|bounds|empty|scalar|Dimension/i, `expected list refusal: ${badIdxExpr}`);
+  }
+
+  const formulaModel = compileBarocad(`
+param idx = 2 [0..3] type=count
+let bolt_table = [4, 6, 8, 10]
+fn pitch_r(teeth, mod) = (teeth * mod) / 2
+fn outer_r(teeth, mod) = pitch_r(teeth, mod) + mod
+fn pick_bolt(i) = bolt_table[i]
+fn station_pos(k, span) = [k * span, 0, 5]
+
+cylinder disk r=outer_r(16, 2) h=pick_bolt(idx) at=station_pos(1, 25)
+check pitch_r(16, 2) == 16
+`);
+  assert.equal(formulaModel.ok, true, formulaModel.ok ? '' : formulaModel.errors.join('; '));
+  if (formulaModel.ok) {
+    assert.equal(formulaModel.checks[0]?.passed, true);
+    const ev = evaluateDoc(formulaModel.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // outer_r(16, 2) = 16 + 2 = 18, pick_bolt(2) = 8 -> volume = pi * 18^2 * 8
+      const expectedVol = Math.PI * 18 * 18 * 8;
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - expectedVol) / expectedVol < 1e-4);
+      assert.ok(Math.abs(ev.bodies[0].mesh.bounds.min[0] - (25 - 18)) < 1e-3);
+      assert.ok(Math.abs(ev.bodies[0].mesh.bounds.max[0] - (25 + 18)) < 1e-3);
+    }
+  }
+
+  // Part-local fn scope isolation and strict non-recursion / shadowing refusals
+  const leakedPartFn = compileBarocad(`
+part p1:
+  fn local_r(x) = x * 2
+  sphere s1 r=local_r(4)
+part p2:
+  sphere s2 r=local_r(4) at=[20, 0, 0]
+`);
+  assert.equal(leakedPartFn.ok, false);
+
+  for (const badFn of [
+    'fn rec(n) = n <= 1 ? 1 : n * rec(n - 1)\nbox b size=[10,10,10]',
+    'fn first_fn(x) = second_fn(x)\nfn second_fn(x) = x + 1\nbox b size=[first_fn(5),10,10]',
+    'fn sin(x) = x\nbox b size=[10,10,10]',
+    'fn pi() = 3\nbox b size=[10,10,10]',
+    'fn mm(x) = x\nbox b size=[10,10,10]',
+    'param dup_x = 5\nfn dup_x(a) = a\nbox b size=[10,10,10]',
+    'fn f(a, a) = a\nbox b size=[10,10,10]',
+    'fn f(a, b) = a + b\nbox b size=[f(10), 10, 10]',
+    'fn 반지름(z, m) = z * m / 2\nbox b size=[10,10,10]',
+  ]) {
+    assert.equal(compileBarocad(badFn).ok, false, `expected fn refusal for:\n${badFn}`);
+  }
+});
+
+test('List subscript kv args, ExprDim binding preservation, polymorphic sentinels, and postfix scalar units (#5493, #5583)', () => {
+  // 1. parseKvArgs supports 0-indexed list subscripts (r=table[2], h=[10,20,35][0], at=offsets[1])
+  // while keeping strict extra-bracket and stray-flag refusals
+  const subscriptModel = compileBarocad(`
+let table = [4, 6, 8]
+let offsets = [[0, 0, 0], [30, 10, 5]]
+cylinder c r=table[2] h=[10, 20, 35][0] at=offsets[1]
+box b size=[table[0], table[1], table[2]] at=[0, -25, 0]
+`);
+  assert.equal(subscriptModel.ok, true, subscriptModel.ok ? '' : subscriptModel.errors.join('; '));
+  if (subscriptModel.ok) {
+    const ev = evaluateDoc(subscriptModel.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 2);
+      const [cyl, box] = ev.bodies;
+      assert.ok(cyl && box);
+      // cylinder r=8, h=10 -> volume = pi * 64 * 10 = 640 * pi
+      const expectedCylVol = Math.PI * 8 * 8 * 10;
+      assert.ok(Math.abs((cyl.volume ?? 0) - expectedCylVol) / expectedCylVol < 1e-4);
+      assert.ok(Math.abs(cyl.mesh.bounds.min[0] - (30 - 8)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.max[0] - (30 + 8)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.min[1] - (10 - 8)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.max[1] - (10 + 8)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.min[2] - (5 - 5)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.max[2] - (5 + 5)) < 1e-3);
+      // box size=[4, 6, 8] -> volume = 192
+      assert.ok(Math.abs((box.volume ?? 0) - 192) < 1e-4);
+    }
+  }
+
+  for (const badBracketOrFlag of [
+    'box b1 size=[10,20,30]]',
+    'box b1 size=[10,20,30] ]',
+    'cylinder c r=10] h=20',
+    'box b1 size=[10, 20], 30]',
+    'material steel base="#8899aa"\nbox b1 material=steel stray_flag size=[10,20,30]',
+  ]) {
+    assert.equal(
+      compileBarocad(badBracketOrFlag).ok,
+      false,
+      `expected strict bracket/stray-flag refusal for: ${badBracketOrFlag}`,
+    );
+  }
+
+  // 2. Preserve ExprDim ('length' | 'angle') across param & let bindings and fn closures
+  const dimAngleModel = compileBarocad(`
+param ang = 30deg [0..90]
+let rad_ang = (PI / 6)rad
+fn span_x(k) = k * sin(ang)
+box b size=[span_x(20), 20 * sin(rad_ang), 10]
+`);
+  assert.equal(dimAngleModel.ok, true, dimAngleModel.ok ? '' : dimAngleModel.errors.join('; '));
+  if (dimAngleModel.ok) {
+    const ev = evaluateDoc(dimAngleModel.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // 20 * sin(30deg) = 10, 20 * sin((PI/6)rad) = 10, z = 10 -> volume = 1000
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 1000) < 1e-4);
+    }
+  }
+
+  // Untyped scalar trig remains radian-compatible for existing scripts
+  const untypedScalarTrig = compileBarocad(`
+param a = PI / 6
+let b = PI / 6
+box blk size=[20 * sin(a), 20 * sin(b), 10]
+`);
+  assert.equal(untypedScalarTrig.ok, true, untypedScalarTrig.ok ? '' : untypedScalarTrig.errors.join('; '));
+  if (untypedScalarTrig.ok) {
+    const ev = evaluateDoc(untypedScalarTrig.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 1000) < 1e-4);
+    }
+  }
+
+  const mismatchAdd = compileBarocad('param w = 10mm\nparam a = 30deg\nbox b size=[w + a, 10, 10]');
+  assert.equal(mismatchAdd.ok, false);
+  if (!mismatchAdd.ok) {
+    assert.match(mismatchAdd.errors[0] ?? '', /Dimension mismatch/i);
+  }
+
+  const mismatchSinLen = compileBarocad('param w = 10mm\nbox b size=[sin(w), 10, 10]');
+  assert.equal(mismatchSinLen.ok, false);
+  if (!mismatchSinLen.ok) {
+    assert.match(mismatchSinLen.errors[0] ?? '', /Dimension mismatch/i);
+  }
+
+  // 3. Polymorphic sentinel propagation for failed list let & failed vector fn (zero cascade errors)
+  const failedListLet = compileBarocad(
+    'let bad_list = [10, unknown_x, 30]\nbox b size=[bad_list[0], 10, 10]',
+  );
+  assert.equal(failedListLet.ok, false);
+  if (!failedListLet.ok) {
+    assert.equal(failedListLet.errors.length, 1, `unexpected cascade: ${failedListLet.errors.join(' | ')}`);
+    assert.match(failedListLet.errors[0], /Line 1:.*Unknown parameter "unknown_x"/);
+  }
+
+  const failedVecFn = compileBarocad(
+    'fn bad_pt(i) = [i * 10, unknown_x, 0]\nbox b size=[10, 10, 10] at=bad_pt(2)',
+  );
+  assert.equal(failedVecFn.ok, false);
+  if (!failedVecFn.ok) {
+    assert.equal(failedVecFn.errors.length, 1, `unexpected cascade: ${failedVecFn.errors.join(' | ')}`);
+    assert.match(failedVecFn.errors[0], /Line 1:.*Unknown parameter "unknown_x"/);
+  }
+
+  // 4. Issue #5583: Postfix unit suffixes after scalar identifiers, PI, list subscripts, and function calls
+  assert.ok(Math.abs(evaluateBarocadExpr('PI rad', {}) - 180) < 1e-9);
+  assert.ok(Math.abs(evaluateBarocadExpr('sin((PI / 6) rad) + sin(PI rad / 6)', {}) - 1) < 1e-9);
+  assert.equal(evaluateBarocadExpr('x mm + y cm', { x: 10, y: 2 }), 30);
+  assert.equal(evaluateBarocadExpr('[4, 6][0] cm + pow(2, 3) mm', {}), 48);
+
+  assert.throws(() => evaluateBarocadExpr('(10mm) cm', {}), /Dimension mismatch/i);
+  const doubleUnitParam = compileBarocad('param w = 10mm\nbox b size=[w cm, 10, 10]');
+  assert.equal(doubleUnitParam.ok, false);
+  if (!doubleUnitParam.ok) {
+    assert.match(doubleUnitParam.errors[0] ?? '', /Dimension mismatch/i);
   }
 });

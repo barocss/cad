@@ -1,5 +1,5 @@
 import type { DocPlane } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr } from '../expr.js';
+import { evaluateBarocadExpr, evaluateBarocadValue } from '../expr.js';
 import type { BarocadFaceDirection } from '../types.js';
 import {
   SHELL_OPEN_DIRS,
@@ -22,7 +22,7 @@ const STRICT_IDENT_KEYWORDS = new Set([
   'box', 'cylinder', 'sphere', 'cone', 'torus',
   'pipe', 'dome', 'strut', 'gear', 'rack', 'helix',
   'sketch', 'extrude', 'revolve', 'loft', 'sweep',
-  'param', 'let',
+  'param', 'let', 'fn',
   'fillet', 'chamfer', 'shell', 'hole', 'draft', 'thread',
   'emboss', 'engrave', 'mirror', 'pattern', 'transform', 'move',
   'union', 'subtract', 'intersect',
@@ -46,7 +46,7 @@ export function diagnoseStatementIdentifierError(text: string): string | null {
   if (!rest) {
     return `Missing identifier in ${kw} statement`;
   }
-  const firstTok = rest.split(/[\s:=]+/)[0];
+  const firstTok = rest.split(/[\s:=(]+/)[0];
   const re = isDash ? DASH_IDENT_RE : STRICT_IDENT_RE;
   const expectedDesc = isDash ? '[A-Za-z_][A-Za-z0-9_-]*' : '[A-Za-z_][A-Za-z0-9_]*';
   if (!firstTok || !re.test(firstTok)) {
@@ -104,7 +104,10 @@ export function stripBarocadBlock(markdown: string): string {
 export function updateBarocadParam(source: string, name: string, newValue: number): string {
   if (!Number.isFinite(newValue)) return source;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^(\\s*param\\s+${escaped}\\s*=\\s*)([^\\r\\n]*?)(\\s*(?:\\[|#|\\/\\/)[^\\r\\n]*)?$`, 'm');
+  const re = new RegExp(
+    `^(\\s*param\\s+${escaped}\\s*=\\s*)([^\\r\\n]*?)(\\s*(?:\\[[^\\]]*\\.\\.[^\\]]*\\]|(?:type|unit|label)\\s*=|#|\\/\\/)[^\\r\\n]*)?$`,
+    'm',
+  );
   const formatted = Number.isInteger(newValue) ? String(newValue) : String(Math.round(newValue * 1000) / 1000);
   return source.replace(re, (_m, prefix: string, _oldVal: string, rest?: string) => `${prefix}${formatted}${rest ? ` ${rest.trimStart()}` : ''}`);
 }
@@ -225,40 +228,33 @@ export function parseKvArgs(raw: string): Record<string, string> {
           `Unexpected extra "${raw[i]}" after string literal in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`,
         );
       }
-    } else if (raw[i] === '[') {
-      let depth = 0;
+    } else {
+      let paren = 0;
+      let bracket = 0;
+      let sawBracket = false;
       let inQuote: '"' | "'" | null = null;
       while (i < len) {
         const ch = raw[i];
         if (inQuote !== null) {
           if (ch === '\\') {
+            if (i + 1 >= len) {
+              throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=`);
+            }
             i += 2;
             continue;
           }
           if (ch === inQuote) inQuote = null;
-        } else if (ch === '"' || ch === "'") {
-          inQuote = ch;
-        } else if (ch === '[') {
-          depth++;
-        } else if (ch === ']') {
-          depth--;
-          if (depth === 0) {
-            i++;
-            break;
-          }
+          i++;
+          continue;
         }
-        i++;
-      }
-      if (depth !== 0) {
-        throw new Error(`Unterminated "[" in ${key}=${raw.slice(valStart)}`);
-      }
-      if (i < len && !/\s/.test(raw[i])) {
-        throw new Error(`Unexpected extra "${raw[i]}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-      }
-    } else {
-      let paren = 0;
-      while (i < len) {
-        const ch = raw[i];
+        if (ch === '"' || ch === "'") {
+          if (paren === 0 && bracket === 0) {
+            throw new Error(`Unexpected quote "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+          }
+          inQuote = ch;
+          i++;
+          continue;
+        }
         if (ch === '(') {
           paren++;
         } else if (ch === ')') {
@@ -266,15 +262,27 @@ export function parseKvArgs(raw: string): Record<string, string> {
             throw new Error(`Unexpected extra ")" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
           }
           paren--;
-        } else if (ch === '[' || ch === ']') {
-          throw new Error(`Unexpected "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-        } else if (ch === '"' || ch === "'") {
-          throw new Error(`Unexpected quote "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-        } else if (paren === 0 && /\s/.test(ch)) {
+        } else if (ch === '[') {
+          sawBracket = true;
+          bracket++;
+        } else if (ch === ']') {
+          if (bracket === 0) {
+            throw new Error(`Unexpected extra "]" in ${key}=${raw.slice(valStart, i + 1)}`);
+          }
+          bracket--;
+        } else if (ch === ',' && paren === 0 && bracket === 0 && sawBracket) {
+          throw new Error(`Unexpected "," in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+        } else if (paren === 0 && bracket === 0 && /\s/.test(ch)) {
           const rest = raw.slice(i).trimStart();
           if (/^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)/.test(rest)) break;
         }
         i++;
+      }
+      if (inQuote !== null) {
+        throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=${raw.slice(valStart)}`);
+      }
+      if (bracket !== 0) {
+        throw new Error(`Unterminated "[" in ${key}=${raw.slice(valStart)}`);
       }
       if (paren !== 0) {
         throw new Error(`Unterminated "(" in ${key}=${raw.slice(valStart)}`);
@@ -311,6 +319,20 @@ export function splitTopLevelCommas(inner: string): string[] {
   return parts;
 }
 
+function isSingleTopLevelBracketLiteral(trimmed: string): boolean {
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return false;
+  let depth = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth === 0 && i < trimmed.length - 1) return false;
+    }
+  }
+  return depth === 0;
+}
+
 export function parseVec3(
   raw: string | undefined,
   env: Readonly<Record<string, number>>,
@@ -318,18 +340,40 @@ export function parseVec3(
 ): [number, number, number] {
   if (!raw) return fallback;
   const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`Expected [x,y,z], got "${raw}"`);
-  const parts = splitTopLevelCommas(trimmed.slice(1, -1));
-  if (parts.length !== 3) throw new Error(`Expected 3 components in "${raw}"`);
-  return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env), evaluateBarocadExpr(parts[2], env)];
+  if (isSingleTopLevelBracketLiteral(trimmed)) {
+    const parts = splitTopLevelCommas(trimmed.slice(1, -1));
+    if (parts.length !== 3) throw new Error(`Expected 3 components in "${raw}"`);
+    return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env), evaluateBarocadExpr(parts[2], env)];
+  }
+  const val = evaluateBarocadValue(trimmed, env);
+  if (val.kind === 'scalar' && val.isSentinel) {
+    return [1, 1, 1];
+  }
+  if (val.kind !== 'list' || val.items.length !== 3 || val.items.some((it) => it.kind !== 'scalar' || !Number.isFinite(it.val))) {
+    throw new Error(`Expected [x,y,z] (3 finite components), got "${raw}"`);
+  }
+  return [
+    (val.items[0] as { val: number }).val,
+    (val.items[1] as { val: number }).val,
+    (val.items[2] as { val: number }).val,
+  ];
 }
 
 export function parseVec2(raw: string, env: Readonly<Record<string, number>>): [number, number] {
   const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`Expected [a,b], got "${raw}"`);
-  const parts = splitTopLevelCommas(trimmed.slice(1, -1));
-  if (parts.length !== 2) throw new Error(`Expected 2 components in "${raw}"`);
-  return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env)];
+  if (isSingleTopLevelBracketLiteral(trimmed)) {
+    const parts = splitTopLevelCommas(trimmed.slice(1, -1));
+    if (parts.length !== 2) throw new Error(`Expected 2 components in "${raw}"`);
+    return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env)];
+  }
+  const val = evaluateBarocadValue(trimmed, env);
+  if (val.kind === 'scalar' && val.isSentinel) {
+    return [1, 1];
+  }
+  if (val.kind !== 'list' || val.items.length !== 2 || val.items.some((it) => it.kind !== 'scalar' || !Number.isFinite(it.val))) {
+    throw new Error(`Expected [a,b] (2 finite components), got "${raw}"`);
+  }
+  return [(val.items[0] as { val: number }).val, (val.items[1] as { val: number }).val];
 }
 
 export function extractLeadingArrayAndRest(raw: string, label: string): { arrRaw: string; restRaw: string } {

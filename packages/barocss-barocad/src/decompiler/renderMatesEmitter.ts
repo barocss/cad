@@ -12,7 +12,31 @@ export function emitDecompiledParams(
     );
     for (const [k, v] of paramEntries) {
       params[k] = v;
-      lines.push(`param ${k} = ${fmtNum(v)}`);
+      const meta = doc.parameterMeta?.[k];
+      const parts = [`param ${k} = ${fmtNum(v)}`];
+      if (
+        meta &&
+        typeof meta.min === 'number' &&
+        typeof meta.max === 'number' &&
+        Number.isFinite(meta.min) &&
+        Number.isFinite(meta.max) &&
+        meta.min <= meta.max
+      ) {
+        const effMin = Math.min(meta.min, v);
+        const effMax = Math.max(meta.max, v);
+        parts.push(`[${fmtNum(effMin)}..${fmtNum(effMax)}]`);
+      }
+      if (meta?.dimensionType) {
+        parts.push(`type=${meta.dimensionType}`);
+      }
+      if (meta?.unit) {
+        parts.push(`unit=${meta.unit}`);
+      }
+      if (meta?.label) {
+        const escapedLabel = meta.label.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        parts.push(`label="${escapedLabel}"`);
+      }
+      lines.push(parts.join(' '));
     }
     if (paramEntries.length > 0) lines.push('');
   }

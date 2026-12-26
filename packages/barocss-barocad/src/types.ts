@@ -1,12 +1,18 @@
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { EvalResult } from '@barocss/cad-model/engine';
 
+export type BarocadParamDimensionType = 'length' | 'angle' | 'count' | 'ratio';
+export type BarocadParamUnit = 'mm' | 'cm' | 'm' | 'in' | 'deg' | 'rad';
+
 export interface BarocadParam {
   readonly name: string;
   readonly value: number;
   readonly expr: string;
   readonly min?: number;
   readonly max?: number;
+  readonly dimensionType?: BarocadParamDimensionType;
+  readonly unit?: BarocadParamUnit;
+  readonly label?: string;
 }
 
 export interface BarocadCheckResult {

@@ -1,0 +1,414 @@
+import {
+  cloneEnvWithSymbols,
+  evaluateBarocadExpr,
+  evaluateBarocadExprDetailed,
+  evaluateBarocadValue,
+  getOrAttachEnvSymbols,
+  isReservedExprIdentifier,
+  validateBarocadFormulaDeclaration,
+  type BarocadFormulaDef,
+} from '../expr.js';
+import type {
+  BarocadParam,
+  BarocadParamDimensionType,
+  BarocadParamUnit,
+} from '../types.js';
+import {
+  assertAllowedKvKeys,
+  diagnoseStatementIdentifierError,
+  parseKvArgs,
+  parseQuotedString,
+} from './parseHelpers.js';
+
+const STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VALID_PARAM_OPTION_KEYS: ReadonlySet<string> = new Set(['type', 'unit', 'label']);
+const VALID_PARAM_DIM_TYPES: ReadonlySet<BarocadParamDimensionType> = new Set([
+  'length',
+  'angle',
+  'count',
+  'ratio',
+]);
+const VALID_PARAM_UNITS: ReadonlySet<BarocadParamUnit> = new Set([
+  'mm',
+  'cm',
+  'm',
+  'in',
+  'deg',
+  'rad',
+]);
+const LENGTH_UNITS: ReadonlySet<BarocadParamUnit> = new Set(['mm', 'cm', 'm', 'in']);
+const ANGLE_UNITS: ReadonlySet<BarocadParamUnit> = new Set(['deg', 'rad']);
+
+interface SplitParamRhs {
+  readonly exprStr: string;
+  readonly rangeRaw?: readonly [minRaw: string, maxRaw: string];
+  readonly kvRaw: string;
+}
+
+function tryExtractTrailingRange(segment: string): {
+  readonly rest: string;
+  readonly rangeRaw?: readonly [string, string];
+} {
+  const trimmed = segment.trim();
+  if (!trimmed.endsWith(']')) {
+    return { rest: trimmed };
+  }
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  let openIdx = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote !== null) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '[') {
+      if (depth === 0) openIdx = i;
+      depth++;
+    } else if (ch === ']') {
+      depth--;
+    }
+  }
+  if (depth !== 0 || openIdx <= 0) {
+    return { rest: trimmed };
+  }
+  const inner = trimmed.slice(openIdx + 1, -1);
+  const dotsIdx = inner.indexOf('..');
+  if (dotsIdx < 0) {
+    return { rest: trimmed };
+  }
+  // Ensure `[min..max]` is a standalone range clause (not `key=[...]`)
+  const prefix = trimmed.slice(0, openIdx);
+  if (prefix.trimEnd().endsWith('=')) {
+    return { rest: trimmed };
+  }
+  return {
+    rest: prefix.trim(),
+    rangeRaw: [inner.slice(0, dotsIdx).trim(), inner.slice(dotsIdx + 2).trim()],
+  };
+}
+
+function splitParamRhsSpec(rhsRaw: string): SplitParamRhs {
+  let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let kvStart = -1;
+
+  for (let i = 0; i < rhsRaw.length; i++) {
+    const ch = rhsRaw[i];
+    if (quote !== null) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth++;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      continue;
+    }
+    if (parenDepth === 0 && bracketDepth === 0 && i > 0 && /\s/.test(rhsRaw[i - 1])) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)/.test(rhsRaw.slice(i))) {
+        kvStart = i;
+        break;
+      }
+    }
+  }
+
+  let preKv = (kvStart >= 0 ? rhsRaw.slice(0, kvStart) : rhsRaw).trim();
+  let kvRaw = kvStart >= 0 ? rhsRaw.slice(kvStart).trim() : '';
+  let rangeRaw: readonly [string, string] | undefined;
+
+  const fromPre = tryExtractTrailingRange(preKv);
+  if (fromPre.rangeRaw) {
+    preKv = fromPre.rest;
+    rangeRaw = fromPre.rangeRaw;
+  } else if (kvRaw) {
+    const fromKv = tryExtractTrailingRange(kvRaw);
+    if (fromKv.rangeRaw) {
+      kvRaw = fromKv.rest;
+      rangeRaw = fromKv.rangeRaw;
+    }
+  }
+
+  return {
+    exprStr: preKv,
+    ...(rangeRaw ? { rangeRaw } : {}),
+    kvRaw,
+  };
+}
+
+function cloneSymbolEnvForRhs(env: Record<string, number>): Record<string, number> {
+  return cloneEnvWithSymbols(env);
+}
+
+export function tryEmitParamLetOrFnDeclaration(
+  text: string,
+  isPartScope: boolean | undefined,
+  env: Record<string, number>,
+  paramEnv: Record<string, number>,
+  declaredVars: Set<string>,
+  params: BarocadParam[],
+): boolean {
+  if (/^param\b/i.test(text)) {
+    const paramMatch = text.match(/^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
+    if (!paramMatch) {
+      const idErr = diagnoseStatementIdentifierError(text);
+      throw new Error(idErr ?? `Invalid param syntax "${text}" (expected param <name> = <expr>)`);
+    }
+    const [, name, rhsRaw] = paramMatch;
+    if (isPartScope) {
+      throw new Error(`param "${name}" must be declared at top-level (use let inside part blocks)`);
+    }
+    if (isReservedExprIdentifier(name)) {
+      throw new Error(`Cannot declare parameter "${name}" ("${name}" is a reserved math constant or built-in function)`);
+    }
+    const sym = getOrAttachEnvSymbols(env);
+    if (declaredVars.has(name) || sym.formulas.has(name)) {
+      throw new Error(`Duplicate parameter, let, or fn name "${name}"`);
+    }
+
+    // Register polymorphic sentinel immediately so downstream lines never emit cascaded Unknown/type errors (#5493).
+    const evalSnapshot = cloneSymbolEnvForRhs(env);
+    declaredVars.add(name);
+    env[name] = 1;
+    paramEnv[name] = 1;
+    sym.sentinels.add(name);
+
+    const { exprStr, rangeRaw, kvRaw } = splitParamRhsSpec(rhsRaw);
+    const kv = kvRaw ? parseKvArgs(kvRaw) : {};
+    assertAllowedKvKeys(kv, VALID_PARAM_OPTION_KEYS, 'param');
+
+    const detailed = evaluateBarocadExprDetailed(exprStr, evalSnapshot);
+    const value = detailed.value;
+    if (Number.isFinite(value) && value > 0) {
+      env[name] = value;
+      paramEnv[name] = value;
+    }
+
+    let minVal: number | undefined;
+    let maxVal: number | undefined;
+    if (rangeRaw) {
+      const [minRaw, maxRaw] = rangeRaw;
+      if (!minRaw || !maxRaw) {
+        throw new Error(`Invalid range [${minRaw}..${maxRaw}] for parameter "${name}" (expected finite min <= max)`);
+      }
+      minVal = evaluateBarocadExpr(minRaw, evalSnapshot);
+      maxVal = evaluateBarocadExpr(maxRaw, evalSnapshot);
+      if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal > maxVal) {
+        throw new Error(
+          `Invalid range [${minRaw}..${maxRaw}] for parameter "${name}" (expected finite min <= max)`,
+        );
+      }
+      if (value < minVal - 1e-9 || value > maxVal + 1e-9) {
+        const clampedSentinel = minVal > 0 ? minVal : maxVal > 0 ? maxVal : 1;
+        env[name] = Number.isFinite(value) && value > 0 ? value : clampedSentinel;
+        paramEnv[name] = env[name];
+        throw new Error(
+          `Parameter "${name}" value ${value} is outside declared range [${minVal}..${maxVal}]`,
+        );
+      }
+    }
+
+    let dimensionType: BarocadParamDimensionType | undefined;
+    if (kv.type !== undefined) {
+      const tRaw = kv.type.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadParamDimensionType;
+      if (!VALID_PARAM_DIM_TYPES.has(tRaw)) {
+        throw new Error(`Invalid param type "${kv.type}" (expected length | angle | count | ratio)`);
+      }
+      dimensionType = tRaw;
+    } else if (detailed.dim === 'length') {
+      dimensionType = 'length';
+    } else if (detailed.dim === 'angle') {
+      dimensionType = 'angle';
+    }
+
+    if (detailed.dim === 'length' && dimensionType !== undefined && dimensionType !== 'length') {
+      throw new Error(
+        `Dimension mismatch on parameter "${name}": length expression is incompatible with type=${dimensionType}`,
+      );
+    }
+    if (detailed.dim === 'angle' && dimensionType !== undefined && dimensionType !== 'angle') {
+      throw new Error(
+        `Dimension mismatch on parameter "${name}": angle expression is incompatible with type=${dimensionType}`,
+      );
+    }
+
+    let unit: BarocadParamUnit | undefined;
+    if (kv.unit !== undefined) {
+      const uRaw = kv.unit.replace(/^["']|["']$/g, '').trim() as BarocadParamUnit;
+      if (!VALID_PARAM_UNITS.has(uRaw)) {
+        throw new Error(`Invalid param unit "${kv.unit}" (expected mm | cm | m | in | deg | rad)`);
+      }
+      unit = uRaw;
+      if (dimensionType === undefined) {
+        dimensionType = LENGTH_UNITS.has(uRaw) ? 'length' : 'angle';
+      }
+    } else if (detailed.unit) {
+      unit = detailed.unit;
+    }
+
+    if (unit !== undefined && dimensionType !== undefined) {
+      const unitIsLen = LENGTH_UNITS.has(unit);
+      const unitIsAng = ANGLE_UNITS.has(unit);
+      if ((unitIsLen && dimensionType !== 'length') || (unitIsAng && dimensionType !== 'angle')) {
+        throw new Error(
+          `Incompatible unit="${unit}" with type=${dimensionType} on parameter "${name}"`,
+        );
+      }
+    }
+
+    if (dimensionType === 'count' && Math.abs(value - Math.round(value)) > 1e-9) {
+      throw new Error(`Parameter "${name}" with type=count must evaluate to an integer, got ${value}`);
+    }
+
+    let label: string | undefined;
+    if (kv.label !== undefined) {
+      const parsedLabel = parseQuotedString(kv.label)?.trim();
+      if (!parsedLabel) {
+        throw new Error(`Invalid empty label on parameter "${name}"`);
+      }
+      label = parsedLabel;
+    }
+
+    sym.sentinels.delete(name);
+    if (dimensionType === 'length' || dimensionType === 'angle') {
+      sym.varDims.set(name, dimensionType);
+    } else {
+      sym.varDims.delete(name);
+    }
+    env[name] = value;
+    paramEnv[name] = value;
+    params.push({
+      name,
+      value,
+      expr: exprStr,
+      ...(minVal !== undefined && maxVal !== undefined ? { min: minVal, max: maxVal } : {}),
+      ...(dimensionType ? { dimensionType } : {}),
+      ...(unit ? { unit } : {}),
+      ...(label ? { label } : {}),
+    });
+    return true;
+  }
+
+  if (/^let\b/i.test(text)) {
+    const letMatch = text.match(/^let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
+    if (!letMatch) {
+      const idErr = diagnoseStatementIdentifierError(text);
+      throw new Error(idErr ?? `Invalid let syntax "${text}" (expected let <name> = <expr>)`);
+    }
+    const [, name, rhsRaw] = letMatch;
+    if (isReservedExprIdentifier(name)) {
+      throw new Error(`Cannot declare let "${name}" ("${name}" is a reserved math constant or built-in function)`);
+    }
+    const sym = getOrAttachEnvSymbols(env);
+    if (declaredVars.has(name) || sym.formulas.has(name)) {
+      throw new Error(`Duplicate let, parameter, or fn name "${name}"`);
+    }
+
+    const evalSnapshot = cloneSymbolEnvForRhs(env);
+    declaredVars.add(name);
+    env[name] = 1;
+    sym.sentinels.add(name);
+    const evaluated = evaluateBarocadValue(rhsRaw.trim(), evalSnapshot);
+    if (evaluated.kind === 'list') {
+      delete env[name];
+      sym.sentinels.delete(name);
+      sym.lists.set(name, evaluated);
+    } else {
+      env[name] = evaluated.val;
+      if (!evaluated.isSentinel) {
+        sym.sentinels.delete(name);
+        if (evaluated.dim === 'length' || evaluated.dim === 'angle') {
+          sym.varDims.set(name, evaluated.dim);
+        }
+      }
+    }
+    return true;
+  }
+
+  if (/^fn\b/i.test(text)) {
+    const fnMatch = text.match(/^fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*=\s*(.+)$/i);
+    if (!fnMatch) {
+      const idErr = diagnoseStatementIdentifierError(text);
+      throw new Error(idErr ?? `Invalid fn syntax "${text}" (expected fn <name>(<p1>, ...) = <expr>)`);
+    }
+    const [, name, rawParams, bodyRaw] = fnMatch;
+    if (isReservedExprIdentifier(name) || VALID_PARAM_UNITS.has(name as BarocadParamUnit)) {
+      throw new Error(`Cannot declare fn "${name}" ("${name}" is a reserved built-in function, constant, or unit)`);
+    }
+    const sym = getOrAttachEnvSymbols(env);
+    if (declaredVars.has(name) || sym.formulas.has(name)) {
+      throw new Error(`Duplicate fn, parameter, or let name "${name}"`);
+    }
+
+    const trimmedParams = rawParams.trim();
+    const formalParams: string[] = [];
+    if (trimmedParams.length > 0) {
+      for (const part of trimmedParams.split(',')) {
+        const p = part.trim();
+        if (!STRICT_IDENT_RE.test(p)) {
+          throw new Error(`Invalid parameter "${p}" in fn "${name}" (expected [A-Za-z_][A-Za-z0-9_]*)`);
+        }
+        if (isReservedExprIdentifier(p)) {
+          throw new Error(`Cannot name formal parameter "${p}" in fn "${name}" (reserved identifier)`);
+        }
+        if (formalParams.includes(p)) {
+          throw new Error(`Duplicate formal parameter "${p}" in fn "${name}"`);
+        }
+        formalParams.push(p);
+      }
+    }
+
+    // Frozen snapshot BEFORE registering `name`: direct & mutual recursion are impossible by construction.
+    const closureEnv: Readonly<Record<string, number>> = { ...env };
+    const closureLists = new Map(sym.lists);
+    const closureFormulas = new Map(sym.formulas);
+    const closureVarDims = new Map(sym.varDims);
+    const closureSentinels = new Set(sym.sentinels);
+
+    const def: BarocadFormulaDef = {
+      name,
+      params: formalParams,
+      bodyExpr: bodyRaw.trim(),
+      closureEnv,
+      closureLists,
+      closureFormulas,
+      closureVarDims,
+      closureSentinels,
+    };
+
+    try {
+      validateBarocadFormulaDeclaration(def);
+      sym.formulas.set(name, def);
+    } catch (fnErr) {
+      // Seed non-cascading sentinel formula with the declared arity so downstream calls do not emit "Unknown function"
+      sym.formulas.set(name, { ...def, isSentinel: true });
+      throw fnErr;
+    }
+    return true;
+  }
+
+  return false;
+}

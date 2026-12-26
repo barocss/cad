@@ -5,7 +5,7 @@ Units are millimeters (mm). Z is up, X is length (front = +X), Y is width (left 
 Organize multi-part models with \`part <name>:\` blocks and instantiate repeated sub-assemblies (e.g. wheels, legs, ribs, arches) with \`place\` or \`repeat\`.
 
 BaroCAD v10 DSL Grammar:
-  param <name> = <expr> [# comment] [min..max] | let <name> = <expr>
+  param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"] | let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
   material <name> base="#hex" [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"]
   render:
     look dark-rim | studio-white | matte-black | warm-hero | cad-clay
@@ -55,7 +55,7 @@ BaroCAD v10 DSL Grammar:
   check <exprA> <op> <exprB>   # ops: < <= > >= == !=
 
 Robustness rules:
-- Expressions support + - * / % ^ ( ) unary - !, ternary cond ? a : b, units (mm cm m in deg rad), and sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI and declared params/lets (use \`let\` for derived math so UI sliders stay clean; Identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).
+- Expressions support + - * / % ^ ( ) unary - !, ternary cond ? a : b, 0-indexed list access [a, b, c][idx], units (mm cm m in deg rad), pure non-recursive fn <name>(...) = <expr>, and sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI and declared params/lets (use \`let\`/\`fn\` for derived math so UI sliders stay clean; Identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).
 - Primitives are centered at [0,0,0] before rot (degrees) and at=[x,y,z] (\`dome\` spans z=0..r; \`rack\` pitch line is y=0 facing +Y along X). On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
 - Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay 100% manifold across parameter ranges!
 - Prefer 1-line \`gear\` (external or \`internal=true\`), \`rack\`, \`strut\` (3D round/rect beam or hollow \`wall=\`), \`pipe\`, \`dome\`, \`spline\`, \`polygon ... corner_r=\`, and \`repeat\` blocks over manual Boolean loops.

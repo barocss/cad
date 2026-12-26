@@ -131,6 +131,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     initialRenderSpec,
     matesList,
     checks,
+    params,
   );
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
 

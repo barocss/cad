@@ -37,11 +37,7 @@ export function buildPolygonSketchNode(
 ): Extract<ModelNode, { kind: 'sketch' }> {
   const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'polygon');
   const kv = restRaw ? parseKvArgs(restRaw) : {};
-  for (const key of Object.keys(kv)) {
-    if (key !== 'corner_r') {
-      throw new Error(`Unknown polygon option "${key}" (expected corner_r=<mm>)`);
-    }
-  }
+  assertAllowedKvKeys(kv, new Set(['corner_r']), 'polygon');
   const items = splitTopLevelCommas(arrRaw.slice(1, -1));
   if (items.length < 3) throw new Error('Polygon requires at least 3 points');
   const points: [number, number][] = items.map((item) => {
