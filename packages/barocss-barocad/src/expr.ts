@@ -13,6 +13,7 @@ export interface ExprScalarValue {
   readonly dim: ExprDim;
   readonly unit?: BarocadParamUnit;
   readonly isDryParam?: boolean;
+  readonly isSentinel?: boolean;
 }
 
 export interface ExprListValue {
@@ -40,12 +41,16 @@ export interface BarocadFormulaDef {
   readonly closureEnv: Readonly<Record<string, number>>;
   readonly closureLists: ReadonlyMap<string, ExprListValue>;
   readonly closureFormulas: ReadonlyMap<string, BarocadFormulaDef>;
+  readonly closureVarDims: ReadonlyMap<string, ExprDim>;
+  readonly closureSentinels: ReadonlySet<string>;
   readonly isSentinel?: boolean;
 }
 
 export interface ExprSymbolTable {
   readonly formulas: Map<string, BarocadFormulaDef>;
   readonly lists: Map<string, ExprListValue>;
+  readonly varDims: Map<string, ExprDim>;
+  readonly sentinels: Set<string>;
 }
 
 const ENV_SYMBOLS_KEY = Symbol.for('barocad.expr.symbols');
@@ -56,6 +61,8 @@ export function getOrAttachEnvSymbols(env: Record<string, number>): ExprSymbolTa
   const created: ExprSymbolTable = {
     formulas: new Map(),
     lists: new Map(),
+    varDims: new Map(),
+    sentinels: new Set(),
   };
   Object.defineProperty(env, ENV_SYMBOLS_KEY, {
     value: created,
@@ -72,6 +79,8 @@ export function cloneEnvWithSymbols(sourceEnv: Record<string, number>): Record<s
   const cloned: ExprSymbolTable = {
     formulas: new Map(parentSym?.formulas),
     lists: new Map(parentSym?.lists),
+    varDims: new Map(parentSym?.varDims),
+    sentinels: new Set(parentSym?.sentinels),
   };
   Object.defineProperty(next, ENV_SYMBOLS_KEY, {
     value: cloned,
@@ -141,11 +150,24 @@ function trigInputRadians(arg: ExprScalarValue, fnName: string): number {
   return arg.dim === 'angle' ? (arg.val * Math.PI) / 180 : arg.val;
 }
 
-const mkScalar = (val: number, dim: ExprDim, unit?: BarocadParamUnit): ExprScalarValue => ({
+const mkScalar = (
+  val: number,
+  dim: ExprDim,
+  unit?: BarocadParamUnit,
+  isSentinel?: boolean,
+): ExprScalarValue => ({
   kind: 'scalar',
   val,
   dim,
   ...(unit ? { unit } : {}),
+  ...(isSentinel ? { isSentinel: true } : {}),
+});
+
+const mkSentinelScalar = (): ExprScalarValue => ({
+  kind: 'scalar',
+  val: 1,
+  dim: 'scalar',
+  isSentinel: true,
 });
 
 const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, ExprFuncSpec>([
@@ -381,6 +403,8 @@ interface EvalContext {
   readonly env: Readonly<Record<string, number>> | ReadonlyMap<string, number>;
   readonly lists?: ReadonlyMap<string, ExprListValue>;
   readonly formulas?: ReadonlyMap<string, BarocadFormulaDef>;
+  readonly varDims?: ReadonlyMap<string, ExprDim>;
+  readonly sentinels?: ReadonlySet<string>;
   readonly localBindings?: ReadonlyMap<string, ExprValue>;
   readonly declaringFnName?: string;
   readonly callDepth: number;
@@ -413,6 +437,13 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       }
       const whenFalse = parseTernary(dryRun || takeTrue);
       depth--;
+      if (
+        (whenTrue.kind === 'scalar' && whenTrue.isSentinel) ||
+        (whenFalse.kind === 'scalar' && whenFalse.isSentinel) ||
+        cond.isSentinel
+      ) {
+        return mkSentinelScalar();
+      }
       if (whenTrue.kind === 'list' && whenFalse.kind === 'list') {
         return dryRun ? whenTrue : takeTrue ? whenTrue : whenFalse;
       }
@@ -436,6 +467,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const l = expectScalar(left, '"||"');
       const leftTrue = !dryRun && isTruthy(l.val);
       const r = expectScalar(parseAnd(dryRun || leftTrue), '"||"');
+      if (l.isSentinel || r.isSentinel) {
+        left = mkSentinelScalar();
+        continue;
+      }
       left = mkScalar(dryRun ? 0 : leftTrue || isTruthy(r.val) ? 1 : 0, 'scalar');
     }
     return left;
@@ -448,6 +483,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const l = expectScalar(left, '"&&"');
       const leftTrue = !dryRun && isTruthy(l.val);
       const r = expectScalar(parseEquality(dryRun || !leftTrue), '"&&"');
+      if (l.isSentinel || r.isSentinel) {
+        left = mkSentinelScalar();
+        continue;
+      }
       left = mkScalar(dryRun ? 0 : leftTrue && isTruthy(r.val) ? 1 : 0, 'scalar');
     }
     return left;
@@ -459,6 +498,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const op = consumeStr();
       const l = expectScalar(left, `"${op}"`);
       const r = expectScalar(parseComparison(dryRun), `"${op}"`);
+      if (l.isSentinel || r.isSentinel) {
+        left = mkSentinelScalar();
+        continue;
+      }
       combineAdditiveDim(l.dim, r.dim, op);
       const eq = Math.abs(l.val - r.val) < 1e-9;
       left = mkScalar(dryRun ? 0 : (op === '==' ? eq : !eq) ? 1 : 0, 'scalar');
@@ -475,6 +518,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const op = consumeStr();
       const l = expectScalar(left, `"${op}"`);
       const r = expectScalar(parseAdd(dryRun), `"${op}"`);
+      if (l.isSentinel || r.isSentinel) {
+        left = mkSentinelScalar();
+        continue;
+      }
       combineAdditiveDim(l.dim, r.dim, op);
       const cmp =
         op === '<'
@@ -495,6 +542,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const op = consumeStr();
       const l = expectScalar(left, `"${op}"`);
       const r = expectScalar(parseMul(dryRun), `"${op}"`);
+      if (l.isSentinel || r.isSentinel) {
+        left = mkSentinelScalar();
+        continue;
+      }
       const dim = combineAdditiveDim(l.dim, r.dim, op);
       const unit = combineUnitHint(l, r);
       left = mkScalar(dryRun ? 0 : op === '+' ? l.val + r.val : l.val - r.val, dim, unit);
@@ -511,6 +562,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const op = consumeStr();
       const l = expectScalar(left, `"${op}"`);
       const r = expectScalar(parseUnary(dryRun), `"${op}"`);
+      if (l.isSentinel || r.isSentinel) {
+        left = mkSentinelScalar();
+        continue;
+      }
       if (op === '*') {
         const dim: ExprDim =
           l.dim === 'scalar' ? r.dim : r.dim === 'scalar' ? l.dim : 'scalar';
@@ -543,6 +598,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
     let cur = parsePow(dryRun);
     for (let i = ops.length - 1; i >= 0; i--) {
       const s = expectScalar(cur, `unary "${ops[i]}"`);
+      if (s.isSentinel) {
+        cur = mkSentinelScalar();
+        continue;
+      }
       const op = ops[i];
       if (op === '-') {
         cur = mkScalar(-s.val, s.dim, s.unit);
@@ -561,6 +620,9 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const b = expectScalar(base, '"^"');
       const exp = expectScalar(parseUnary(dryRun), '"^"');
       depth--;
+      if (b.isSentinel || exp.isSentinel) {
+        return mkSentinelScalar();
+      }
       if (exp.dim !== 'scalar') {
         throw new Error(`Dimension mismatch in "^": exponent must be scalar, got ${exp.dim}`);
       }
@@ -575,9 +637,7 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
   };
 
   const parsePostfix = (dryRun: boolean): ExprValue => {
-    const primary = parsePrimary(dryRun);
-    let cur = primary.val;
-    let allowUnit = primary.allowUnit;
+    let cur = parsePrimary(dryRun);
 
     while (peek()?.kind === 'op' && peek()!.value === '[') {
       consume(); // '['
@@ -587,13 +647,16 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         throw new Error(`Missing closing "]" in list index expression "${raw}"`);
       }
       const idxScalar = expectScalar(idxRaw, 'list index');
-      if (idxScalar.dim !== 'scalar') {
+      if (!idxScalar.isSentinel && idxScalar.dim !== 'scalar') {
         throw new Error(`Dimension mismatch: list index must be scalar, got ${idxScalar.dim}`);
       }
       if (cur.kind === 'scalar') {
+        if (cur.isSentinel) {
+          cur = mkSentinelScalar();
+          continue;
+        }
         if (dryRun && cur.isDryParam) {
           cur = { kind: 'scalar', val: 1, dim: 'scalar', isDryParam: true };
-          allowUnit = true;
           continue;
         }
         throw new Error(`Cannot index scalar value in "${raw}"`);
@@ -601,9 +664,8 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       if (cur.items.length === 0) {
         throw new Error(`Cannot index empty list "[]" in "${raw}"`);
       }
-      if (dryRun) {
-        cur = cur.items[0];
-        allowUnit = true;
+      if (dryRun || idxScalar.isSentinel) {
+        cur = idxScalar.isSentinel ? mkSentinelScalar() : cur.items[0];
         continue;
       }
       const idx = Math.round(idxScalar.val);
@@ -614,12 +676,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         throw new Error(`List index ${idx} out of bounds [0..${cur.items.length - 1}]`);
       }
       cur = cur.items[idx];
-      allowUnit = true;
     }
 
     const next = peek();
     if (
-      allowUnit &&
       next?.kind === 'id' &&
       UNIT_SPECS.has(next.value) &&
       !(tokens[pos + 1]?.kind === 'op' && tokens[pos + 1]?.value === '(')
@@ -627,6 +687,9 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const unitName = consumeStr();
       const spec = UNIT_SPECS.get(unitName)!;
       const s = expectScalar(cur, `unit "${unitName}"`);
+      if (s.isSentinel) {
+        return mkSentinelScalar();
+      }
       if (s.dim !== 'scalar') {
         throw new Error(`Dimension mismatch: cannot apply unit "${unitName}" to ${s.dim} quantity`);
       }
@@ -635,14 +698,14 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
     return cur;
   };
 
-  const parsePrimary = (dryRun: boolean): { val: ExprValue; allowUnit: boolean } => {
+  const parsePrimary = (dryRun: boolean): ExprValue => {
     if (++depth > 64) throw new Error('Expression nesting too deep');
     const tok = peek();
     if (!tok) throw new Error(`Unexpected end of expression "${raw}"`);
     if (tok.kind === 'num') {
       consume();
       depth--;
-      return { val: mkScalar(tok.value, 'scalar'), allowUnit: true };
+      return mkScalar(tok.value, 'scalar');
     }
     if (tok.kind === 'op' && tok.value === '[') {
       consume();
@@ -663,7 +726,7 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         throw new Error(`Empty list literal "[]" is not allowed in "${raw}"`);
       }
       depth--;
-      return { val: { kind: 'list', items }, allowUnit: false };
+      return { kind: 'list', items };
     }
     if (tok.kind === 'op' && tok.value === '(') {
       consume();
@@ -671,7 +734,7 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const close = consume();
       if (!close || close.kind !== 'op' || close.value !== ')') throw new Error(`Missing closing ")" in "${raw}"`);
       depth--;
-      return { val: v, allowUnit: true };
+      return v;
     }
     if (tok.kind === 'id') {
       consume();
@@ -705,7 +768,7 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
           }
           if (userFn.isSentinel) {
             depth--;
-            return { val: mkScalar(1, 'scalar'), allowUnit: false };
+            return mkSentinelScalar();
           }
           const bindings = new Map<string, ExprValue>();
           for (let k = 0; k < userFn.params.length; k++) {
@@ -715,12 +778,14 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
             env: userFn.closureEnv,
             lists: userFn.closureLists,
             formulas: userFn.closureFormulas,
+            varDims: userFn.closureVarDims,
+            sentinels: userFn.closureSentinels,
             localBindings: bindings,
             callDepth: ctx.callDepth + 1,
             forceDryRun: dryRun,
           });
           depth--;
-          return { val: res, allowUnit: false };
+          return res;
         }
 
         const spec = builtinSpec!;
@@ -731,6 +796,10 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
           );
         }
         const scalarArgs = args.map((a) => expectScalar(a, `${name}(...)`));
+        if (scalarArgs.some((a) => a.isSentinel)) {
+          depth--;
+          return mkSentinelScalar();
+        }
         if (!dryRun) {
           for (const a of scalarArgs) {
             if (!Number.isFinite(a.val)) throw new Error(`Non-finite argument to ${name}(...)`);
@@ -739,28 +808,33 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         const res = spec.eval(scalarArgs, dryRun);
         if (!dryRun && !Number.isFinite(res.val)) throw new Error(`Non-finite result from ${name}(...)`);
         depth--;
-        return { val: res, allowUnit: false };
+        return res;
       }
 
       if (name.toLowerCase() === 'pi') {
         depth--;
-        return { val: mkScalar(Math.PI, 'scalar'), allowUnit: false };
+        return mkScalar(Math.PI, 'scalar');
       }
       const bound = ctx.localBindings?.get(name);
       if (bound !== undefined) {
         depth--;
-        return { val: bound, allowUnit: false };
+        return bound;
+      }
+      if (ctx.sentinels?.has(name)) {
+        depth--;
+        return mkSentinelScalar();
       }
       const listVal = ctx.lists?.get(name);
       if (listVal !== undefined) {
         depth--;
-        return { val: listVal, allowUnit: false };
+        return listVal;
       }
       const val = lookupEnvValue(ctx.env, name);
       if (val !== undefined) {
         if (!Number.isFinite(val)) throw new Error(`Non-finite value for "${name}"`);
+        const varDim = ctx.varDims?.get(name) ?? 'scalar';
         depth--;
-        return { val: mkScalar(val, 'scalar'), allowUnit: false };
+        return mkScalar(val, varDim);
       }
       throw new Error(`Unknown parameter "${name}"`);
     }
@@ -789,6 +863,8 @@ export function validateBarocadFormulaDeclaration(def: BarocadFormulaDef): void 
     env: def.closureEnv,
     lists: def.closureLists,
     formulas: def.closureFormulas,
+    varDims: def.closureVarDims,
+    sentinels: def.closureSentinels,
     localBindings: dryBindings,
     declaringFnName: def.name,
     callDepth: 1,
@@ -806,6 +882,8 @@ export function evaluateBarocadValue(
     env,
     lists: sym?.lists,
     formulas: formulasOverride ?? sym?.formulas,
+    varDims: sym?.varDims,
+    sentinels: sym?.sentinels,
     callDepth: 0,
   });
 }

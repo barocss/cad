@@ -228,40 +228,33 @@ export function parseKvArgs(raw: string): Record<string, string> {
           `Unexpected extra "${raw[i]}" after string literal in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`,
         );
       }
-    } else if (raw[i] === '[') {
-      let depth = 0;
+    } else {
+      let paren = 0;
+      let bracket = 0;
+      let sawBracket = false;
       let inQuote: '"' | "'" | null = null;
       while (i < len) {
         const ch = raw[i];
         if (inQuote !== null) {
           if (ch === '\\') {
+            if (i + 1 >= len) {
+              throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=`);
+            }
             i += 2;
             continue;
           }
           if (ch === inQuote) inQuote = null;
-        } else if (ch === '"' || ch === "'") {
-          inQuote = ch;
-        } else if (ch === '[') {
-          depth++;
-        } else if (ch === ']') {
-          depth--;
-          if (depth === 0) {
-            i++;
-            break;
-          }
+          i++;
+          continue;
         }
-        i++;
-      }
-      if (depth !== 0) {
-        throw new Error(`Unterminated "[" in ${key}=${raw.slice(valStart)}`);
-      }
-      if (i < len && !/\s/.test(raw[i])) {
-        throw new Error(`Unexpected extra "${raw[i]}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-      }
-    } else {
-      let paren = 0;
-      while (i < len) {
-        const ch = raw[i];
+        if (ch === '"' || ch === "'") {
+          if (paren === 0 && bracket === 0) {
+            throw new Error(`Unexpected quote "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+          }
+          inQuote = ch;
+          i++;
+          continue;
+        }
         if (ch === '(') {
           paren++;
         } else if (ch === ')') {
@@ -269,15 +262,27 @@ export function parseKvArgs(raw: string): Record<string, string> {
             throw new Error(`Unexpected extra ")" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
           }
           paren--;
-        } else if (ch === '[' || ch === ']') {
-          throw new Error(`Unexpected "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-        } else if (ch === '"' || ch === "'") {
-          throw new Error(`Unexpected quote "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-        } else if (paren === 0 && /\s/.test(ch)) {
+        } else if (ch === '[') {
+          sawBracket = true;
+          bracket++;
+        } else if (ch === ']') {
+          if (bracket === 0) {
+            throw new Error(`Unexpected extra "]" in ${key}=${raw.slice(valStart, i + 1)}`);
+          }
+          bracket--;
+        } else if (ch === ',' && paren === 0 && bracket === 0 && sawBracket) {
+          throw new Error(`Unexpected "," in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+        } else if (paren === 0 && bracket === 0 && /\s/.test(ch)) {
           const rest = raw.slice(i).trimStart();
           if (/^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)/.test(rest)) break;
         }
         i++;
+      }
+      if (inQuote !== null) {
+        throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=${raw.slice(valStart)}`);
+      }
+      if (bracket !== 0) {
+        throw new Error(`Unterminated "[" in ${key}=${raw.slice(valStart)}`);
       }
       if (paren !== 0) {
         throw new Error(`Unterminated "(" in ${key}=${raw.slice(valStart)}`);
@@ -341,6 +346,9 @@ export function parseVec3(
     return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env), evaluateBarocadExpr(parts[2], env)];
   }
   const val = evaluateBarocadValue(trimmed, env);
+  if (val.kind === 'scalar' && val.isSentinel) {
+    return [1, 1, 1];
+  }
   if (val.kind !== 'list' || val.items.length !== 3 || val.items.some((it) => it.kind !== 'scalar' || !Number.isFinite(it.val))) {
     throw new Error(`Expected [x,y,z] (3 finite components), got "${raw}"`);
   }
@@ -359,6 +367,9 @@ export function parseVec2(raw: string, env: Readonly<Record<string, number>>): [
     return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env)];
   }
   const val = evaluateBarocadValue(trimmed, env);
+  if (val.kind === 'scalar' && val.isSentinel) {
+    return [1, 1];
+  }
   if (val.kind !== 'list' || val.items.length !== 2 || val.items.some((it) => it.kind !== 'scalar' || !Number.isFinite(it.val))) {
     throw new Error(`Expected [a,b] (2 finite components), got "${raw}"`);
   }

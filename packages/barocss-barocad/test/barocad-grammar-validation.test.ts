@@ -625,3 +625,125 @@ part p2:
     assert.equal(compileBarocad(badFn).ok, false, `expected fn refusal for:\n${badFn}`);
   }
 });
+
+test('List subscript kv args, ExprDim binding preservation, polymorphic sentinels, and postfix scalar units (#5493, #5583)', () => {
+  // 1. parseKvArgs supports 0-indexed list subscripts (r=table[2], h=[10,20,35][0], at=offsets[1])
+  // while keeping strict extra-bracket and stray-flag refusals
+  const subscriptModel = compileBarocad(`
+let table = [4, 6, 8]
+let offsets = [[0, 0, 0], [30, 10, 5]]
+cylinder c r=table[2] h=[10, 20, 35][0] at=offsets[1]
+box b size=[table[0], table[1], table[2]] at=[0, -25, 0]
+`);
+  assert.equal(subscriptModel.ok, true, subscriptModel.ok ? '' : subscriptModel.errors.join('; '));
+  if (subscriptModel.ok) {
+    const ev = evaluateDoc(subscriptModel.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 2);
+      const [cyl, box] = ev.bodies;
+      assert.ok(cyl && box);
+      // cylinder r=8, h=10 -> volume = pi * 64 * 10 = 640 * pi
+      const expectedCylVol = Math.PI * 8 * 8 * 10;
+      assert.ok(Math.abs((cyl.volume ?? 0) - expectedCylVol) / expectedCylVol < 1e-4);
+      assert.ok(Math.abs(cyl.mesh.bounds.min[0] - (30 - 8)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.max[0] - (30 + 8)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.min[1] - (10 - 8)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.max[1] - (10 + 8)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.min[2] - (5 - 5)) < 1e-3);
+      assert.ok(Math.abs(cyl.mesh.bounds.max[2] - (5 + 5)) < 1e-3);
+      // box size=[4, 6, 8] -> volume = 192
+      assert.ok(Math.abs((box.volume ?? 0) - 192) < 1e-4);
+    }
+  }
+
+  for (const badBracketOrFlag of [
+    'box b1 size=[10,20,30]]',
+    'box b1 size=[10,20,30] ]',
+    'cylinder c r=10] h=20',
+    'box b1 size=[10, 20], 30]',
+    'material steel base="#8899aa"\nbox b1 material=steel stray_flag size=[10,20,30]',
+  ]) {
+    assert.equal(
+      compileBarocad(badBracketOrFlag).ok,
+      false,
+      `expected strict bracket/stray-flag refusal for: ${badBracketOrFlag}`,
+    );
+  }
+
+  // 2. Preserve ExprDim ('length' | 'angle') across param & let bindings and fn closures
+  const dimAngleModel = compileBarocad(`
+param ang = 30deg [0..90]
+let rad_ang = (PI / 6)rad
+fn span_x(k) = k * sin(ang)
+box b size=[span_x(20), 20 * sin(rad_ang), 10]
+`);
+  assert.equal(dimAngleModel.ok, true, dimAngleModel.ok ? '' : dimAngleModel.errors.join('; '));
+  if (dimAngleModel.ok) {
+    const ev = evaluateDoc(dimAngleModel.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // 20 * sin(30deg) = 10, 20 * sin((PI/6)rad) = 10, z = 10 -> volume = 1000
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 1000) < 1e-4);
+    }
+  }
+
+  // Untyped scalar trig remains radian-compatible for existing scripts
+  const untypedScalarTrig = compileBarocad(`
+param a = PI / 6
+let b = PI / 6
+box blk size=[20 * sin(a), 20 * sin(b), 10]
+`);
+  assert.equal(untypedScalarTrig.ok, true, untypedScalarTrig.ok ? '' : untypedScalarTrig.errors.join('; '));
+  if (untypedScalarTrig.ok) {
+    const ev = evaluateDoc(untypedScalarTrig.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 1000) < 1e-4);
+    }
+  }
+
+  const mismatchAdd = compileBarocad('param w = 10mm\nparam a = 30deg\nbox b size=[w + a, 10, 10]');
+  assert.equal(mismatchAdd.ok, false);
+  if (!mismatchAdd.ok) {
+    assert.match(mismatchAdd.errors[0] ?? '', /Dimension mismatch/i);
+  }
+
+  const mismatchSinLen = compileBarocad('param w = 10mm\nbox b size=[sin(w), 10, 10]');
+  assert.equal(mismatchSinLen.ok, false);
+  if (!mismatchSinLen.ok) {
+    assert.match(mismatchSinLen.errors[0] ?? '', /Dimension mismatch/i);
+  }
+
+  // 3. Polymorphic sentinel propagation for failed list let & failed vector fn (zero cascade errors)
+  const failedListLet = compileBarocad(
+    'let bad_list = [10, unknown_x, 30]\nbox b size=[bad_list[0], 10, 10]',
+  );
+  assert.equal(failedListLet.ok, false);
+  if (!failedListLet.ok) {
+    assert.equal(failedListLet.errors.length, 1, `unexpected cascade: ${failedListLet.errors.join(' | ')}`);
+    assert.match(failedListLet.errors[0], /Line 1:.*Unknown parameter "unknown_x"/);
+  }
+
+  const failedVecFn = compileBarocad(
+    'fn bad_pt(i) = [i * 10, unknown_x, 0]\nbox b size=[10, 10, 10] at=bad_pt(2)',
+  );
+  assert.equal(failedVecFn.ok, false);
+  if (!failedVecFn.ok) {
+    assert.equal(failedVecFn.errors.length, 1, `unexpected cascade: ${failedVecFn.errors.join(' | ')}`);
+    assert.match(failedVecFn.errors[0], /Line 1:.*Unknown parameter "unknown_x"/);
+  }
+
+  // 4. Issue #5583: Postfix unit suffixes after scalar identifiers, PI, list subscripts, and function calls
+  assert.ok(Math.abs(evaluateBarocadExpr('PI rad', {}) - 180) < 1e-9);
+  assert.ok(Math.abs(evaluateBarocadExpr('sin((PI / 6) rad) + sin(PI rad / 6)', {}) - 1) < 1e-9);
+  assert.equal(evaluateBarocadExpr('x mm + y cm', { x: 10, y: 2 }), 30);
+  assert.equal(evaluateBarocadExpr('[4, 6][0] cm + pow(2, 3) mm', {}), 48);
+
+  assert.throws(() => evaluateBarocadExpr('(10mm) cm', {}), /Dimension mismatch/i);
+  const doubleUnitParam = compileBarocad('param w = 10mm\nbox b size=[w cm, 10, 10]');
+  assert.equal(doubleUnitParam.ok, false);
+  if (!doubleUnitParam.ok) {
+    assert.match(doubleUnitParam.errors[0] ?? '', /Dimension mismatch/i);
+  }
+});

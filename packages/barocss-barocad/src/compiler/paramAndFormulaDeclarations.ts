@@ -1,4 +1,5 @@
 import {
+  cloneEnvWithSymbols,
   evaluateBarocadExpr,
   evaluateBarocadExprDetailed,
   evaluateBarocadValue,
@@ -158,6 +159,10 @@ function splitParamRhsSpec(rhsRaw: string): SplitParamRhs {
   };
 }
 
+function cloneSymbolEnvForRhs(env: Record<string, number>): Record<string, number> {
+  return cloneEnvWithSymbols(env);
+}
+
 export function tryEmitParamLetOrFnDeclaration(
   text: string,
   isPartScope: boolean | undefined,
@@ -184,16 +189,18 @@ export function tryEmitParamLetOrFnDeclaration(
       throw new Error(`Duplicate parameter, let, or fn name "${name}"`);
     }
 
-    // Register positive finite sentinel immediately so downstream lines never emit cascaded "Unknown parameter" errors (#5493).
+    // Register polymorphic sentinel immediately so downstream lines never emit cascaded Unknown/type errors (#5493).
+    const evalSnapshot = cloneSymbolEnvForRhs(env);
     declaredVars.add(name);
     env[name] = 1;
     paramEnv[name] = 1;
+    sym.sentinels.add(name);
 
     const { exprStr, rangeRaw, kvRaw } = splitParamRhsSpec(rhsRaw);
     const kv = kvRaw ? parseKvArgs(kvRaw) : {};
     assertAllowedKvKeys(kv, VALID_PARAM_OPTION_KEYS, 'param');
 
-    const detailed = evaluateBarocadExprDetailed(exprStr, env);
+    const detailed = evaluateBarocadExprDetailed(exprStr, evalSnapshot);
     const value = detailed.value;
     if (Number.isFinite(value) && value > 0) {
       env[name] = value;
@@ -207,8 +214,8 @@ export function tryEmitParamLetOrFnDeclaration(
       if (!minRaw || !maxRaw) {
         throw new Error(`Invalid range [${minRaw}..${maxRaw}] for parameter "${name}" (expected finite min <= max)`);
       }
-      minVal = evaluateBarocadExpr(minRaw, env);
-      maxVal = evaluateBarocadExpr(maxRaw, env);
+      minVal = evaluateBarocadExpr(minRaw, evalSnapshot);
+      maxVal = evaluateBarocadExpr(maxRaw, evalSnapshot);
       if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal > maxVal) {
         throw new Error(
           `Invalid range [${minRaw}..${maxRaw}] for parameter "${name}" (expected finite min <= max)`,
@@ -285,6 +292,12 @@ export function tryEmitParamLetOrFnDeclaration(
       label = parsedLabel;
     }
 
+    sym.sentinels.delete(name);
+    if (dimensionType === 'length' || dimensionType === 'angle') {
+      sym.varDims.set(name, dimensionType);
+    } else {
+      sym.varDims.delete(name);
+    }
     env[name] = value;
     paramEnv[name] = value;
     params.push({
@@ -314,14 +327,23 @@ export function tryEmitParamLetOrFnDeclaration(
       throw new Error(`Duplicate let, parameter, or fn name "${name}"`);
     }
 
+    const evalSnapshot = cloneSymbolEnvForRhs(env);
     declaredVars.add(name);
     env[name] = 1;
-    const evaluated = evaluateBarocadValue(rhsRaw.trim(), env);
+    sym.sentinels.add(name);
+    const evaluated = evaluateBarocadValue(rhsRaw.trim(), evalSnapshot);
     if (evaluated.kind === 'list') {
       delete env[name];
+      sym.sentinels.delete(name);
       sym.lists.set(name, evaluated);
     } else {
       env[name] = evaluated.val;
+      if (!evaluated.isSentinel) {
+        sym.sentinels.delete(name);
+        if (evaluated.dim === 'length' || evaluated.dim === 'angle') {
+          sym.varDims.set(name, evaluated.dim);
+        }
+      }
     }
     return true;
   }
@@ -363,6 +385,8 @@ export function tryEmitParamLetOrFnDeclaration(
     const closureEnv: Readonly<Record<string, number>> = { ...env };
     const closureLists = new Map(sym.lists);
     const closureFormulas = new Map(sym.formulas);
+    const closureVarDims = new Map(sym.varDims);
+    const closureSentinels = new Set(sym.sentinels);
 
     const def: BarocadFormulaDef = {
       name,
@@ -371,6 +395,8 @@ export function tryEmitParamLetOrFnDeclaration(
       closureEnv,
       closureLists,
       closureFormulas,
+      closureVarDims,
+      closureSentinels,
     };
 
     try {
