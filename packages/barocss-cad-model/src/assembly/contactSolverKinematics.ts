@@ -1,4 +1,4 @@
-import { evaluateSurface, type Brep } from '@barocss/cad';
+import { type Brep, type SurfaceD2Result } from '@barocss/cad';
 import { booleanAnalytic, brepEnclosingBounds, brepMassProperties, transformBrep } from '@barocss/cad/brep';
 import { add, cross, dot, len, scale, sub, type Vec3 } from '../engine/vec3';
 import type { ContactSetPair } from '../doc/types';
@@ -19,8 +19,9 @@ import {
   type NurbsSeedSample,
   type PreparedNurbsFace,
   type PreparedContactBody,
-  evaluateNurbsPointAndNormal,
-  evaluateNurbsFastWithPv,
+  wrapOrClampNurbsU,
+  nurbsUParamDistance,
+  evaluatePreparedNurbsD1Into,
 } from './contactSolverGeometry';
 import {
   pointInFaceLoops2D,
@@ -28,9 +29,110 @@ import {
   closestPointOnSegment3D,
   closestPointOnWorldPlaneFace,
   isPointStrictlyInsidePreparedBody,
+  isPointStrictlyInsidePreparedBodyXYZ,
   type RawContactCandidate,
   evalCylinderVsCylinder,
 } from './contactSolverPairs';
+
+const KIN_D1_CYL = new Float64Array(12);
+const KIN_D0_CYL = new Float64Array(3);
+const KIN_D1_PLANE = new Float64Array(12);
+const KIN_D1_PROJ = new Float64Array(12);
+const KIN_D0_PROJ = new Float64Array(3);
+const KIN_D1_NN = new Float64Array(12);
+const PLANE_V_CROSSINGS: number[] = [];
+
+const warmPlaneUvCache = new WeakMap<PreparedNurbsFace, WeakMap<PreparedPlaneFace, [number, number]>>();
+const warmCylUvCache = new WeakMap<PreparedNurbsFace, WeakMap<PreparedCylinderFace, [number, number]>>();
+
+function getWarmPlaneUv(nurbs: PreparedNurbsFace, plane: PreparedPlaneFace): [number, number] | undefined {
+  return warmPlaneUvCache.get(nurbs)?.get(plane);
+}
+
+function setWarmPlaneUv(nurbs: PreparedNurbsFace, plane: PreparedPlaneFace, u: number, v: number): void {
+  let inner = warmPlaneUvCache.get(nurbs);
+  if (!inner) {
+    inner = new WeakMap();
+    warmPlaneUvCache.set(nurbs, inner);
+  }
+  const slot = inner.get(plane);
+  if (slot) {
+    slot[0] = u;
+    slot[1] = v;
+  } else {
+    inner.set(plane, [u, v]);
+  }
+}
+
+function getWarmCylUv(nurbs: PreparedNurbsFace, cyl: PreparedCylinderFace): [number, number] | undefined {
+  return warmCylUvCache.get(nurbs)?.get(cyl);
+}
+
+function setWarmCylUv(nurbs: PreparedNurbsFace, cyl: PreparedCylinderFace, u: number, v: number): void {
+  let inner = warmCylUvCache.get(nurbs);
+  if (!inner) {
+    inner = new WeakMap();
+    warmCylUvCache.set(nurbs, inner);
+  }
+  const slot = inner.get(cyl);
+  if (slot) {
+    slot[0] = u;
+    slot[1] = v;
+  } else {
+    inner.set(cyl, [u, v]);
+  }
+}
+
+function safeEvalNurbsD2(face: PreparedNurbsFace, u: number, v: number): SurfaceD2Result | null {
+  if (!face.evalD2) return null;
+  const cu = wrapOrClampNurbsU(face, u);
+  const cv = clamp(v, face.vRange[0], face.vRange[1]);
+  try {
+    return face.evalD2(cu, cv);
+  } catch {
+    return null;
+  }
+}
+
+/** Regularized 2x2 SPD Newton step minimizing objective with gradient `(gU, gV)` and symmetric Hessian `[hUU, hUV; hUV, hVV]`. */
+function solveRegularized2x2Step(
+  gU: number,
+  gV: number,
+  hUU: number,
+  hUV: number,
+  hVV: number,
+  maxDu: number,
+  maxDv: number,
+  outStep: Float64Array,
+): void {
+  const tr = hUU + hVV;
+  const df = hUU - hVV;
+  const disc = Math.hypot(df, 2 * hUV);
+  const lambdaMin = 0.5 * (tr - disc);
+  const scaleMag = Math.max(1, 0.5 * (Math.abs(tr) + disc));
+  const reg = lambdaMin < 1e-6 * scaleMag ? (1e-6 * scaleMag - lambdaMin) + 1e-5 * scaleMag : 1e-10;
+  const a11 = hUU + reg;
+  const a22 = hVV + reg;
+  const det = a11 * a22 - hUV * hUV;
+  if (!(det > 1e-24)) {
+    outStep[0] = 0;
+    outStep[1] = 0;
+    return;
+  }
+  let du = -(a22 * gU - hUV * gV) / det;
+  let dv = -(-hUV * gU + a11 * gV) / det;
+  const sU = Math.abs(du) > maxDu ? maxDu / Math.abs(du) : 1;
+  const sV = Math.abs(dv) > maxDv ? maxDv / Math.abs(dv) : 1;
+  const s = sU < sV ? sU : sV;
+  if (s < 1) {
+    du *= s;
+    dv *= s;
+  }
+  outStep[0] = du;
+  outStep[1] = dv;
+}
+
+const NEWTON_STEP_2D = new Float64Array(2);
 
 function evalExternalCylinderVsPlane(
   cyl: PreparedCylinderFace,
@@ -313,16 +415,25 @@ function evalPlaneVsPlane(
   const boxA = worldAabbOfLocal(pA.localBounds, poseA);
   const boxB = worldAabbOfLocal(pB.localBounds, poseB);
 
-  const inBoxWithMargin = (p: Vec3, box: { readonly min: Vec3; readonly max: Vec3 }, m: number): boolean =>
-    !(
-      p[0] < box.min[0] - m || p[0] > box.max[0] + m
-      || p[1] < box.min[1] - m || p[1] > box.max[1] + m
-      || p[2] < box.min[2] - m || p[2] > box.max[2] + m
-    );
+  const MA = poseA.matrix, PA = poseA.position;
+  const MB = poseB.matrix, PB = poseB.position;
 
-  for (const vA of pA.vertices3) {
-    const vw = toWorldPoint(poseA, vA);
-    if (Number.isFinite(bestDist) && !inBoxWithMargin(vw, boxB, bestDist + 1e-4)) continue;
+  for (let i = 0; i < pA.vertices3.length; i++) {
+    const vA = pA.vertices3[i];
+    const vx = PA[0] + MA[0] * vA[0] + MA[1] * vA[1] + MA[2] * vA[2];
+    const vy = PA[1] + MA[3] * vA[0] + MA[4] * vA[1] + MA[5] * vA[2];
+    const vz = PA[2] + MA[6] * vA[0] + MA[7] * vA[1] + MA[8] * vA[2];
+    if (Number.isFinite(bestDist)) {
+      const m = bestDist + 1e-4;
+      if (
+        vx < boxB.min[0] - m || vx > boxB.max[0] + m
+        || vy < boxB.min[1] - m || vy > boxB.max[1] + m
+        || vz < boxB.min[2] - m || vz > boxB.max[2] + m
+      ) {
+        continue;
+      }
+    }
+    const vw: Vec3 = [vx, vy, vz];
     const c = closestPointOnWorldPlaneFace(vw, pB, poseB);
     if (c.dist < bestDist) {
       bestDist = c.dist;
@@ -333,9 +444,22 @@ function evalPlaneVsPlane(
       bestNormal = len(diff) > 1e-10 ? safeUnit(diff) : scale(c.worldNormal, -1);
     }
   }
-  for (const vB of pB.vertices3) {
-    const vw = toWorldPoint(poseB, vB);
-    if (Number.isFinite(bestDist) && !inBoxWithMargin(vw, boxA, bestDist + 1e-4)) continue;
+  for (let i = 0; i < pB.vertices3.length; i++) {
+    const vB = pB.vertices3[i];
+    const vx = PB[0] + MB[0] * vB[0] + MB[1] * vB[1] + MB[2] * vB[2];
+    const vy = PB[1] + MB[3] * vB[0] + MB[4] * vB[1] + MB[5] * vB[2];
+    const vz = PB[2] + MB[6] * vB[0] + MB[7] * vB[1] + MB[8] * vB[2];
+    if (Number.isFinite(bestDist)) {
+      const m = bestDist + 1e-4;
+      if (
+        vx < boxA.min[0] - m || vx > boxA.max[0] + m
+        || vy < boxA.min[1] - m || vy > boxA.max[1] + m
+        || vz < boxA.min[2] - m || vz > boxA.max[2] + m
+      ) {
+        continue;
+      }
+    }
+    const vw: Vec3 = [vx, vy, vz];
     const c = closestPointOnWorldPlaneFace(vw, pA, poseA);
     if (c.dist < bestDist) {
       bestDist = c.dist;
@@ -348,12 +472,17 @@ function evalPlaneVsPlane(
   }
 
   const edgesBWorld: { readonly b0: Vec3; readonly b1: Vec3; readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number; readonly minZ: number; readonly maxZ: number }[] = [];
-  for (const [lb0, lb1] of pB.edges3) {
-    const b0 = toWorldPoint(poseB, lb0);
-    const b1 = toWorldPoint(poseB, lb1);
-    const minX = Math.min(b0[0], b1[0]), maxX = Math.max(b0[0], b1[0]);
-    const minY = Math.min(b0[1], b1[1]), maxY = Math.max(b0[1], b1[1]);
-    const minZ = Math.min(b0[2], b1[2]), maxZ = Math.max(b0[2], b1[2]);
+  for (let i = 0; i < pB.edges3.length; i++) {
+    const [lb0, lb1] = pB.edges3[i];
+    const b0x = PB[0] + MB[0] * lb0[0] + MB[1] * lb0[1] + MB[2] * lb0[2];
+    const b0y = PB[1] + MB[3] * lb0[0] + MB[4] * lb0[1] + MB[5] * lb0[2];
+    const b0z = PB[2] + MB[6] * lb0[0] + MB[7] * lb0[1] + MB[8] * lb0[2];
+    const b1x = PB[0] + MB[0] * lb1[0] + MB[1] * lb1[1] + MB[2] * lb1[2];
+    const b1y = PB[1] + MB[3] * lb1[0] + MB[4] * lb1[1] + MB[5] * lb1[2];
+    const b1z = PB[2] + MB[6] * lb1[0] + MB[7] * lb1[1] + MB[8] * lb1[2];
+    const minX = b0x < b1x ? b0x : b1x, maxX = b0x > b1x ? b0x : b1x;
+    const minY = b0y < b1y ? b0y : b1y, maxY = b0y > b1y ? b0y : b1y;
+    const minZ = b0z < b1z ? b0z : b1z, maxZ = b0z > b1z ? b0z : b1z;
     if (
       Number.isFinite(bestDist)
       && (maxX < boxA.min[0] - bestDist || minX > boxA.max[0] + bestDist
@@ -362,16 +491,21 @@ function evalPlaneVsPlane(
     ) {
       continue;
     }
-    edgesBWorld.push({ b0, b1, minX, maxX, minY, maxY, minZ, maxZ });
+    edgesBWorld.push({ b0: [b0x, b0y, b0z], b1: [b1x, b1y, b1z], minX, maxX, minY, maxY, minZ, maxZ });
   }
 
   if (edgesBWorld.length > 0) {
-    for (const [a0, a1] of pA.edges3) {
-      const wa0 = toWorldPoint(poseA, a0);
-      const wa1 = toWorldPoint(poseA, a1);
-      const aMinX = Math.min(wa0[0], wa1[0]), aMaxX = Math.max(wa0[0], wa1[0]);
-      const aMinY = Math.min(wa0[1], wa1[1]), aMaxY = Math.max(wa0[1], wa1[1]);
-      const aMinZ = Math.min(wa0[2], wa1[2]), aMaxZ = Math.max(wa0[2], wa1[2]);
+    for (let i = 0; i < pA.edges3.length; i++) {
+      const [a0, a1] = pA.edges3[i];
+      const a0x = PA[0] + MA[0] * a0[0] + MA[1] * a0[1] + MA[2] * a0[2];
+      const a0y = PA[1] + MA[3] * a0[0] + MA[4] * a0[1] + MA[5] * a0[2];
+      const a0z = PA[2] + MA[6] * a0[0] + MA[7] * a0[1] + MA[8] * a0[2];
+      const a1x = PA[0] + MA[0] * a1[0] + MA[1] * a1[1] + MA[2] * a1[2];
+      const a1y = PA[1] + MA[3] * a1[0] + MA[4] * a1[1] + MA[5] * a1[2];
+      const a1z = PA[2] + MA[6] * a1[0] + MA[7] * a1[1] + MA[8] * a1[2];
+      const aMinX = a0x < a1x ? a0x : a1x, aMaxX = a0x > a1x ? a0x : a1x;
+      const aMinY = a0y < a1y ? a0y : a1y, aMaxY = a0y > a1y ? a0y : a1y;
+      const aMinZ = a0z < a1z ? a0z : a1z, aMaxZ = a0z > a1z ? a0z : a1z;
       if (
         Number.isFinite(bestDist)
         && (aMaxX < boxB.min[0] - bestDist || aMinX > boxB.max[0] + bestDist
@@ -380,6 +514,8 @@ function evalPlaneVsPlane(
       ) {
         continue;
       }
+      let wa0: Vec3 | null = null;
+      let wa1: Vec3 | null = null;
       for (let j = 0; j < edgesBWorld.length; j++) {
         const eb = edgesBWorld[j];
         if (
@@ -390,6 +526,8 @@ function evalPlaneVsPlane(
         ) {
           continue;
         }
+        wa0 ??= [a0x, a0y, a0z];
+        wa1 ??= [a1x, a1y, a1z];
         const seg = closestPointsSegments3D(wa0, wa1, eb.b0, eb.b1);
         if (seg.dist < bestDist) {
           bestDist = seg.dist;
@@ -424,6 +562,7 @@ function evalNurbsVsExternalCylinder(
   cylPose: ContactPose,
   nurbsIsA: boolean,
   nurbsBody: PreparedContactBody,
+  upperCutoffMm = Infinity,
 ): RawContactCandidate | null {
   if (cyl.outward < 0) return null;
 
@@ -439,78 +578,232 @@ function evalNurbsVsExternalCylinder(
   const cylAxisL = safeUnit(toLocalDir(nurbsPose, cylAxisW));
   const cylE1L = safeUnit(toLocalDir(nurbsPose, cylE1W));
   const cylE2L = safeUnit(toLocalDir(nurbsPose, cylE2W));
-  const segDir = sub(p1L, p0L);
-  const segLen2 = dot(segDir, segDir);
-
-  const projectToAxisSegment = (pt: Vec3): Vec3 => {
-    if (segLen2 <= 1e-18) return p0L;
-    const t = clamp(dot(sub(pt, p0L), segDir) / segLen2, 0, 1);
-    return add(p0L, scale(segDir, t));
-  };
-
-  const pointWithinCylSpan = (ptLocal: Vec3): boolean => {
-    if (cyl.fullCircle) return true;
-    const d = sub(ptLocal, cylCenterL);
-    const rad = sub(d, scale(cylAxisL, dot(d, cylAxisL)));
-    if (len(rad) <= 1e-9) return true;
-    const th = Math.atan2(dot(rad, cylE2L), dot(rad, cylE1L));
-    return angleWithinSpan(th, cyl.thetaMin, cyl.thetaMax, 3e-3);
-  };
-
-  const scored: { readonly sample: typeof nurbsFace.samples[number]; readonly dist: number }[] = [];
-  for (const s of nurbsFace.samples) {
-    if (!pointWithinCylSpan(s.p)) continue;
-    const q = projectToAxisSegment(s.p);
-    const diff = sub(q, s.p);
-    const dotN = dot(diff, s.n);
-    // Reject far-side flanks facing away from the cylinder axis unless the axis lies near/inside the body
-    if (dotN < 0 && len(diff) > cyl.radius + 1.0 && !isPointStrictlyInsidePreparedBody(nurbsBody, q)) {
-      continue;
-    }
-    scored.push({ sample: s, dist: len(diff) });
-  }
-  if (scored.length === 0) return null;
-  scored.sort((a, b) => a.dist - b.dist);
-  const seeds = scored.slice(0, 4);
+  const segDirX = p1L[0] - p0L[0];
+  const segDirY = p1L[1] - p0L[1];
+  const segDirZ = p1L[2] - p0L[2];
+  const segLen2 = segDirX * segDirX + segDirY * segDirY + segDirZ * segDirZ;
+  const invSegLen2 = segLen2 > 1e-18 ? 1 / segLen2 : 0;
 
   const [u0, u1] = nurbsFace.uRange;
   const [v0, v1] = nurbsFace.vRange;
+  const uSpan = u1 - u0;
+  const vSpan = v1 - v0;
+  const vMid = 0.5 * (v0 + v1);
+
+  const pointWithinCylSpanXYZ = (px: number, py: number, pz: number): boolean => {
+    if (cyl.fullCircle) return true;
+    const dx = px - cylCenterL[0];
+    const dy = py - cylCenterL[1];
+    const dz = pz - cylCenterL[2];
+    const along = dx * cylAxisL[0] + dy * cylAxisL[1] + dz * cylAxisL[2];
+    const rx = dx - cylAxisL[0] * along;
+    const ry = dy - cylAxisL[1] * along;
+    const rz = dz - cylAxisL[2] * along;
+    if (rx * rx + ry * ry + rz * rz <= 1e-18) return true;
+    const th = Math.atan2(
+      rx * cylE2L[0] + ry * cylE2L[1] + rz * cylE2L[2],
+      rx * cylE1L[0] + ry * cylE1L[1] + rz * cylE1L[2],
+    );
+    return angleWithinSpan(th, cyl.thetaMin, cyl.thetaMax, 3e-3);
+  };
+
+  // Detect parallel-extruded cam wall + parallel roller follower axis (1D u optimization at exact axial overlap v!)
+  let parallelExtrudedCyl = false;
+  let fixedVCyl = vMid;
+  if (nurbsFace.linearInV) {
+    const pv = nurbsFace.pvConst;
+    const pvLen = Math.hypot(pv[0], pv[1], pv[2]);
+    if (pvLen > 1e-9) {
+      const cx = pv[1] * cylAxisL[2] - pv[2] * cylAxisL[1];
+      const cy = pv[2] * cylAxisL[0] - pv[0] * cylAxisL[2];
+      const cz = pv[0] * cylAxisL[1] - pv[1] * cylAxisL[0];
+      if (Math.hypot(cx, cy, cz) <= 1e-5 * pvLen) {
+        const axU0 = pv[0] / pvLen, axU1 = pv[1] / pvLen, axU2 = pv[2] / pvLen;
+        const ref = nurbsFace.samples[0].p;
+        const zN0 = 0;
+        const zN1 = pvLen * (v1 - v0);
+        const zC0 = (p0L[0] - ref[0]) * axU0 + (p0L[1] - ref[1]) * axU1 + (p0L[2] - ref[2]) * axU2;
+        const zC1 = (p1L[0] - ref[0]) * axU0 + (p1L[1] - ref[1]) * axU1 + (p1L[2] - ref[2]) * axU2;
+        const ovLo = Math.max(Math.min(zN0, zN1), Math.min(zC0, zC1));
+        const ovHi = Math.min(Math.max(zN0, zN1), Math.max(zC0, zC1));
+        if (ovHi >= ovLo - 1e-7) {
+          parallelExtrudedCyl = true;
+          const zMid = 0.5 * (ovLo + ovHi);
+          fixedVCyl = clamp(v0 + zMid / pvLen, v0, v1);
+        }
+      }
+    }
+  }
+
+  // Zero-allocation top-3 distinct-lobe seed scan
+  const minBasinSep = 0.08 * uSpan;
+  let s0U = 0, s0V = 0, s0D = Infinity;
+  let s1U = 0, s1V = 0, s1D = Infinity;
+  let s2U = 0, s2V = 0, s2D = Infinity;
+
+  const insertCylSeed = (u: number, v: number, dist: number): void => {
+    if (dist < s0D) {
+      if (s0D < Infinity && nurbsUParamDistance(nurbsFace, u, s0U) >= minBasinSep) {
+        if (s1D < Infinity && nurbsUParamDistance(nurbsFace, s0U, s1U) >= minBasinSep) {
+          s2U = s1U; s2V = s1V; s2D = s1D;
+        }
+        s1U = s0U; s1V = s0V; s1D = s0D;
+      }
+      s0U = u; s0V = v; s0D = dist;
+    } else if (nurbsUParamDistance(nurbsFace, u, s0U) >= minBasinSep) {
+      if (dist < s1D) {
+        if (s1D < Infinity && nurbsUParamDistance(nurbsFace, u, s1U) >= minBasinSep) {
+          s2U = s1U; s2V = s1V; s2D = s1D;
+        }
+        s1U = u; s1V = v; s1D = dist;
+      } else if (dist < s2D && nurbsUParamDistance(nurbsFace, u, s1U) >= minBasinSep) {
+        s2U = u; s2V = v; s2D = dist;
+      }
+    }
+  };
+
+  if (parallelExtrudedCyl && nurbsFace.midSamples.length > 0) {
+    const dvShift = fixedVCyl - vMid;
+    const shX = nurbsFace.pvConst[0] * dvShift;
+    const shY = nurbsFace.pvConst[1] * dvShift;
+    const shZ = nurbsFace.pvConst[2] * dvShift;
+    for (let i = 0; i < nurbsFace.midSamples.length; i++) {
+      const s = nurbsFace.midSamples[i];
+      const px = s.p[0] + shX;
+      const py = s.p[1] + shY;
+      const pz = s.p[2] + shZ;
+      if (!pointWithinCylSpanXYZ(px, py, pz)) continue;
+      const t = invSegLen2 > 0
+        ? clamp(((px - p0L[0]) * segDirX + (py - p0L[1]) * segDirY + (pz - p0L[2]) * segDirZ) * invSegLen2, 0, 1)
+        : 0;
+      const qx = p0L[0] + segDirX * t;
+      const qy = p0L[1] + segDirY * t;
+      const qz = p0L[2] + segDirZ * t;
+      const dx = qx - px, dy = qy - py, dz = qz - pz;
+      const d = Math.hypot(dx, dy, dz);
+      const dotN = dx * s.n[0] + dy * s.n[1] + dz * s.n[2];
+      if (dotN < 0 && d > cyl.radius + 1.0 && !isPointStrictlyInsidePreparedBodyXYZ(nurbsBody, qx, qy, qz)) {
+        continue;
+      }
+      insertCylSeed(s.u, fixedVCyl, d);
+    }
+  } else {
+    for (let i = 0; i < nurbsFace.samples.length; i++) {
+      const s = nurbsFace.samples[i];
+      const px = s.p[0], py = s.p[1], pz = s.p[2];
+      if (!pointWithinCylSpanXYZ(px, py, pz)) continue;
+      const t = invSegLen2 > 0
+        ? clamp(((px - p0L[0]) * segDirX + (py - p0L[1]) * segDirY + (pz - p0L[2]) * segDirZ) * invSegLen2, 0, 1)
+        : 0;
+      const qx = p0L[0] + segDirX * t;
+      const qy = p0L[1] + segDirY * t;
+      const qz = p0L[2] + segDirZ * t;
+      const dx = qx - px, dy = qy - py, dz = qz - pz;
+      const d = Math.hypot(dx, dy, dz);
+      const dotN = dx * s.n[0] + dy * s.n[1] + dz * s.n[2];
+      if (dotN < 0 && d > cyl.radius + 1.0 && !isPointStrictlyInsidePreparedBodyXYZ(nurbsBody, qx, qy, qz)) {
+        continue;
+      }
+      insertCylSeed(s.u, s.v, d);
+    }
+  }
+
+  if (!Number.isFinite(s0D)) return null;
+  const conservativeBound = 1.5 * nurbsFace.sampleStepBound + 5e-2;
+  if (Number.isFinite(upperCutoffMm) && s0D - cyl.radius - conservativeBound > upperCutoffMm + 1e-4) {
+    return null;
+  }
+
   let bestSignedGap = Infinity;
-  let bestPtLocal: Vec3 = seeds[0].sample.p;
-  let bestNormLocal: Vec3 = seeds[0].sample.n;
+  let bestPtLocal: Vec3 = [0, 0, 0];
+  let bestNormLocal: Vec3 = [1, 0, 0];
+  let bestU = s0U;
+  let bestV = s0V;
 
-  for (const seed of seeds) {
-    let u = seed.sample.u;
-    let v = seed.sample.v;
+  const polishCylSeed = (uInit: number, vInit: number): void => {
+    let u = wrapOrClampNurbsU(nurbsFace, uInit);
+    let v = parallelExtrudedCyl ? fixedVCyl : clamp(vInit, v0, v1);
     let prevDist2 = Infinity;
+    const maxDu = 0.25 * uSpan;
+    const maxDv = 0.25 * Math.max(vSpan, 1e-9);
 
-    for (let iter = 0; iter < 20; iter++) {
-      const ev = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, u, v, nurbsFace.uRange, nurbsFace.vRange);
-      const q = projectToAxisSegment(ev.p);
-      const r = sub(ev.p, q);
-      const dist2 = dot(r, r);
+    for (let iter = 0; iter < 14; iter++) {
+      const d2 = safeEvalNurbsD2(nurbsFace, u, v);
+      let px: number, py: number, pz: number;
+      let pux: number, puy: number, puz: number;
+      let pvx: number, pvy: number, pvz: number;
+      if (d2) {
+        px = d2.point[0]; py = d2.point[1]; pz = d2.point[2];
+        pux = d2.du[0]; puy = d2.du[1]; puz = d2.du[2];
+        pvx = d2.dv[0]; pvy = d2.dv[1]; pvz = d2.dv[2];
+      } else {
+        evaluatePreparedNurbsD1Into(nurbsFace, u, v, KIN_D1_CYL);
+        px = KIN_D1_CYL[0]; py = KIN_D1_CYL[1]; pz = KIN_D1_CYL[2];
+        pux = KIN_D1_CYL[3]; puy = KIN_D1_CYL[4]; puz = KIN_D1_CYL[5];
+        pvx = KIN_D1_CYL[6]; pvy = KIN_D1_CYL[7]; pvz = KIN_D1_CYL[8];
+      }
 
-      const gU = dot(r, ev.pu);
-      const gV = dot(r, ev.pv);
+      const tRaw = invSegLen2 > 0
+        ? ((px - p0L[0]) * segDirX + (py - p0L[1]) * segDirY + (pz - p0L[2]) * segDirZ) * invSegLen2
+        : 0;
+      const t = clamp(tRaw, 0, 1);
+      const qx = p0L[0] + segDirX * t;
+      const qy = p0L[1] + segDirY * t;
+      const qz = p0L[2] + segDirZ * t;
+      const rx = px - qx, ry = py - qy, rz = pz - qz;
+      const dist2 = rx * rx + ry * ry + rz * rz;
+
+      const gU = rx * pux + ry * puy + rz * puz;
+      const gV = parallelExtrudedCyl ? 0 : rx * pvx + ry * pvy + rz * pvz;
       if (Math.hypot(gU, gV) < 1e-11) break;
 
-      const hUU = dot(ev.pu, ev.pu) + 1e-10;
-      const hUV = dot(ev.pu, ev.pv);
-      const hVV = dot(ev.pv, ev.pv) + 1e-10;
-      const det = hUU * hVV - hUV * hUV;
-      if (Math.abs(det) < 1e-18) break;
+      // Project tangent vectors orthogonal to segment axis when t is strictly interior (0 < t < 1)
+      let puxP = pux, puyP = puy, puzP = puz;
+      let pvxP = pvx, pvyP = pvy, pvzP = pvz;
+      if (tRaw > 0 && tRaw < 1 && invSegLen2 > 0) {
+        const uDotSeg = (pux * segDirX + puy * segDirY + puz * segDirZ) * invSegLen2;
+        puxP -= segDirX * uDotSeg; puyP -= segDirY * uDotSeg; puzP -= segDirZ * uDotSeg;
+        if (!parallelExtrudedCyl) {
+          const vDotSeg = (pvx * segDirX + pvy * segDirY + pvz * segDirZ) * invSegLen2;
+          pvxP -= segDirX * vDotSeg; pvyP -= segDirY * vDotSeg; pvzP -= segDirZ * vDotSeg;
+        }
+      }
 
-      const du = -(hVV * gU - hUV * gV) / det;
-      const dv = -(-hUV * gU + hUU * gV) / det;
+      let du: number;
+      let dv = 0;
+      if (parallelExtrudedCyl) {
+        let hUU = puxP * puxP + puyP * puyP + puzP * puzP;
+        if (d2) hUU += rx * d2.duu[0] + ry * d2.duu[1] + rz * d2.duu[2];
+        const denom = hUU > 1e-8 ? hUU : (puxP * puxP + puyP * puyP + puzP * puzP + 1e-8);
+        du = clamp(-gU / denom, -maxDu, maxDu);
+      } else {
+        let hUU = puxP * puxP + puyP * puyP + puzP * puzP;
+        let hUV = puxP * pvxP + puyP * pvyP + puzP * pvzP;
+        let hVV = pvxP * pvxP + pvyP * pvyP + pvzP * pvzP;
+        if (d2) {
+          hUU += rx * d2.duu[0] + ry * d2.duu[1] + rz * d2.duu[2];
+          hUV += rx * d2.duv[0] + ry * d2.duv[1] + rz * d2.duv[2];
+          hVV += rx * d2.dvv[0] + ry * d2.dvv[1] + rz * d2.dvv[2];
+        }
+        solveRegularized2x2Step(gU, gV, hUU, hUV, hVV, maxDu, maxDv, NEWTON_STEP_2D);
+        du = NEWTON_STEP_2D[0];
+        dv = NEWTON_STEP_2D[1];
+      }
 
       let step = 1.0;
       let accepted = false;
       for (let ls = 0; ls < 8; ls++) {
-        const nu = clamp(u + step * du, u0, u1);
-        const nv = clamp(v + step * dv, v0, v1);
-        const pTry = evaluateSurface(nurbsFace.surface, nu, nv) as Vec3;
-        const qTry = projectToAxisSegment(pTry);
-        const d2Try = dot(sub(pTry, qTry), sub(pTry, qTry));
+        const nu = wrapOrClampNurbsU(nurbsFace, u + step * du);
+        const nv = parallelExtrudedCyl ? fixedVCyl : clamp(v + step * dv, v0, v1);
+        nurbsFace.evalD0Into(nu, nv, KIN_D0_CYL);
+        const tx = KIN_D0_CYL[0], ty = KIN_D0_CYL[1], tz = KIN_D0_CYL[2];
+        const tt = invSegLen2 > 0
+          ? clamp(((tx - p0L[0]) * segDirX + (ty - p0L[1]) * segDirY + (tz - p0L[2]) * segDirZ) * invSegLen2, 0, 1)
+          : 0;
+        const ddx = tx - (p0L[0] + segDirX * tt);
+        const ddy = ty - (p0L[1] + segDirY * tt);
+        const ddz = tz - (p0L[2] + segDirZ * tt);
+        const d2Try = ddx * ddx + ddy * ddy + ddz * ddz;
         if (d2Try < dist2 || d2Try < prevDist2) {
           u = nu;
           v = nv;
@@ -523,35 +816,86 @@ function evalNurbsVsExternalCylinder(
       if (!accepted || (Math.abs(step * du) < 1e-12 && Math.abs(step * dv) < 1e-12)) break;
     }
 
-    const ev = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, u, v, nurbsFace.uRange, nurbsFace.vRange);
-    if (!pointWithinCylSpan(ev.p)) continue;
-    const q = projectToAxisSegment(ev.p);
-    const diff = sub(q, ev.p);
-    const eucDist = len(diff);
-    const dotN = dot(diff, ev.n);
-    // Negative axis distance is valid ONLY when the cylinder axis `q` itself lies strictly inside `nurbsBody`.
-    if (dotN < 0 && !isPointStrictlyInsidePreparedBody(nurbsBody, q)) {
-      continue;
+    evaluatePreparedNurbsD1Into(nurbsFace, u, v, KIN_D1_CYL);
+    const fx = KIN_D1_CYL[0], fy = KIN_D1_CYL[1], fz = KIN_D1_CYL[2];
+    if (!pointWithinCylSpanXYZ(fx, fy, fz)) return;
+    const nx = KIN_D1_CYL[9], ny = KIN_D1_CYL[10], nz = KIN_D1_CYL[11];
+    const tF = invSegLen2 > 0
+      ? clamp(((fx - p0L[0]) * segDirX + (fy - p0L[1]) * segDirY + (fz - p0L[2]) * segDirZ) * invSegLen2, 0, 1)
+      : 0;
+    const qx = p0L[0] + segDirX * tF;
+    const qy = p0L[1] + segDirY * tF;
+    const qz = p0L[2] + segDirZ * tF;
+    const diffX = qx - fx, diffY = qy - fy, diffZ = qz - fz;
+    const eucDist = Math.hypot(diffX, diffY, diffZ);
+    const dotN = diffX * nx + diffY * ny + diffZ * nz;
+    if (dotN < 0 && !isPointStrictlyInsidePreparedBodyXYZ(nurbsBody, qx, qy, qz)) {
+      return;
     }
-    // Also verify cylinder rim point along -diff lies inside `nurbsBody` when gap < 0 on non-convex solids
     const signedAxisDist = dotN >= 0 ? eucDist : -eucDist;
     const signedGap = signedAxisDist - cyl.radius;
     if (signedGap < -1e-9 && dotN >= 0) {
-      const rimDir = eucDist > 1e-12 ? scale(diff, -1 / eucDist) : scale(ev.n, -1);
-      const rimPtLocal = add(q, scale(rimDir, cyl.radius));
-      if (!pointWithinCylSpan(rimPtLocal) || !isPointStrictlyInsidePreparedBody(nurbsBody, rimPtLocal)) {
-        continue;
+      const invE = eucDist > 1e-12 ? -1 / eucDist : 0;
+      const rdx = invE !== 0 ? diffX * invE : -nx;
+      const rdy = invE !== 0 ? diffY * invE : -ny;
+      const rdz = invE !== 0 ? diffZ * invE : -nz;
+      const rimX = qx + rdx * cyl.radius;
+      const rimY = qy + rdy * cyl.radius;
+      const rimZ = qz + rdz * cyl.radius;
+      if (!pointWithinCylSpanXYZ(rimX, rimY, rimZ)) {
+        return;
+      }
+      // Guard against tessellated BVH chord sagitta (~0.01-0.06 mm inside convex analytic NURBS caps)
+      // when shallow analytic penetration (< 0.25 mm) lies between the true NURBS surface and its mesh chord.
+      const depth = -signedGap;
+      const probeDepth = depth < 0.25 ? Math.min(0.25, 0.25 * cyl.radius) : depth;
+      const wx = fx - nx * probeDepth;
+      const wy = fy - ny * probeDepth;
+      const wz = fz - nz * probeDepth;
+      if (
+        !isPointStrictlyInsidePreparedBodyXYZ(nurbsBody, rimX, rimY, rimZ)
+        && !(depth < 0.25 && isPointStrictlyInsidePreparedBodyXYZ(nurbsBody, wx, wy, wz))
+      ) {
+        return;
       }
     }
 
     if (signedGap < bestSignedGap) {
       bestSignedGap = signedGap;
-      bestPtLocal = ev.p;
-      bestNormLocal = eucDist > 1e-10 && dotN >= 0 ? scale(diff, 1 / eucDist) : ev.n;
+      bestPtLocal = [fx, fy, fz];
+      bestNormLocal = eucDist > 1e-10 && dotN >= 0
+        ? [diffX / eucDist, diffY / eucDist, diffZ / eucDist]
+        : [nx, ny, nz];
+      bestU = u;
+      bestV = v;
     }
+  };
+
+  const warm = getWarmCylUv(nurbsFace, cyl);
+  if (warm) {
+    polishCylSeed(warm[0], parallelExtrudedCyl ? fixedVCyl : warm[1]);
+  }
+  if (
+    !Number.isFinite(bestSignedGap)
+    || (nurbsUParamDistance(nurbsFace, s0U, bestU) > 0.025 * uSpan && (s0D - cyl.radius - conservativeBound <= bestSignedGap || bestSignedGap < 0))
+  ) {
+    polishCylSeed(s0U, s0V);
+  }
+  if (Number.isFinite(s1D) && (s1D - cyl.radius - conservativeBound <= bestSignedGap || !Number.isFinite(bestSignedGap))) {
+    polishCylSeed(s1U, s1V);
+  }
+  if (Number.isFinite(s2D) && (s2D - cyl.radius - conservativeBound <= bestSignedGap || !Number.isFinite(bestSignedGap))) {
+    polishCylSeed(s2U, s2V);
+  }
+  // Fallback to remaining seeds if the primary basin had dotN < 0 rejected outside solid
+  if (!Number.isFinite(bestSignedGap)) {
+    polishCylSeed(s0U, s0V);
+    if (Number.isFinite(s1D)) polishCylSeed(s1U, s1V);
+    if (Number.isFinite(s2D)) polishCylSeed(s2U, s2V);
   }
 
   if (!Number.isFinite(bestSignedGap)) return null;
+  setWarmCylUv(nurbsFace, cyl, bestU, bestV);
   const contactPtW = toWorldPoint(nurbsPose, bestPtLocal);
   const normNurbsToCylW = safeUnit(toWorldDir(nurbsPose, bestNormLocal));
   return {
@@ -575,6 +919,7 @@ function evalNurbsVsPlane(
   nurbsIsA: boolean,
   nurbsBody: PreparedContactBody,
   planeBody: PreparedContactBody,
+  upperCutoffMm = Infinity,
 ): RawContactCandidate | null {
   const oW = toWorldPoint(planePose, plane.origin);
   const nW = safeUnit(toWorldDir(planePose, plane.normal));
@@ -584,67 +929,263 @@ function evalNurbsVsPlane(
   const oL = toLocalPoint(nurbsPose, oW);
   const nL = safeUnit(toLocalDir(nurbsPose, nW));
 
-  // Strictly opposing surface normal filter (`dot < -0.15` rejects orthogonal side-wall vs axial cap planes)
-  const candidates: { readonly u: number; readonly v: number; readonly h: number }[] = [];
-  for (const s of nurbsFace.samples) {
-    if (dot(s.n, nL) > -0.15) continue;
-    const h = dot(sub(s.p, oL), nL);
-    const pw = toWorldPoint(nurbsPose, s.p);
-    const rel = sub(pw, oW);
-    if (pointInFaceLoops2D(plane.loops, dot(rel, e1W), dot(rel, e2W))) {
-      candidates.push({ u: s.u, v: s.v, h });
-    }
-  }
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => a.h - b.h);
-  const topSeeds = candidates.slice(0, 2);
-
   const [u0, u1] = nurbsFace.uRange;
   const [v0, v1] = nurbsFace.vRange;
   const uSpan = u1 - u0;
   const vSpan = v1 - v0;
+  const vMid = 0.5 * (v0 + v1);
+  const MN = nurbsPose.matrix;
+  const PN = nurbsPose.position;
+
+  const projectsInsidePlaneLoops = (lx: number, ly: number, lz: number): boolean => {
+    const wx = PN[0] + MN[0] * lx + MN[1] * ly + MN[2] * lz - oW[0];
+    const wy = PN[1] + MN[3] * lx + MN[4] * ly + MN[5] * lz - oW[1];
+    const wz = PN[2] + MN[6] * lx + MN[7] * ly + MN[8] * lz - oW[2];
+    const x2 = wx * e1W[0] + wy * e1W[1] + wz * e1W[2];
+    const y2 = wx * e2W[0] + wy * e2W[1] + wz * e2W[2];
+    return pointInFaceLoops2D(plane.loops, x2, y2);
+  };
+
+  const pvSlope = nurbsFace.linearInV
+    ? nurbsFace.pvConst[0] * nL[0] + nurbsFace.pvConst[1] * nL[1] + nurbsFace.pvConst[2] * nL[2]
+    : 0;
+  const perpExtrudedPlane = nurbsFace.linearInV && Math.abs(pvSlope) <= 1e-8;
+
+  // Strictly opposing surface normal filter (`dot < -0.15` rejects orthogonal side-wall vs axial cap planes)
+  // Zero-allocation top-3 distinct-lobe seed scan
+  const minBasinSep = 0.08 * uSpan;
+  let s0U = 0, s0V = 0, s0H = Infinity;
+  let s1U = 0, s1V = 0, s1H = Infinity;
+  let s2U = 0, s2V = 0, s2H = Infinity;
+
+  const insertPlaneSeed = (u: number, v: number, h: number): void => {
+    if (h < s0H) {
+      if (s0H < Infinity && nurbsUParamDistance(nurbsFace, u, s0U) >= minBasinSep) {
+        if (s1H < Infinity && nurbsUParamDistance(nurbsFace, s0U, s1U) >= minBasinSep) {
+          if (nurbsUParamDistance(nurbsFace, u, s1U) >= minBasinSep) {
+            s2U = s1U; s2V = s1V; s2H = s1H;
+          } else if (
+            s2H < Infinity
+            && (nurbsUParamDistance(nurbsFace, u, s2U) < minBasinSep
+              || nurbsUParamDistance(nurbsFace, s0U, s2U) < minBasinSep)
+          ) {
+            s2H = Infinity;
+          }
+        }
+        s1U = s0U; s1V = s0V; s1H = s0H;
+      }
+      s0U = u; s0V = v; s0H = h;
+    } else if (nurbsUParamDistance(nurbsFace, u, s0U) >= minBasinSep) {
+      if (h < s1H) {
+        if (s1H < Infinity && nurbsUParamDistance(nurbsFace, u, s1U) >= minBasinSep) {
+          s2U = s1U; s2V = s1V; s2H = s1H;
+        }
+        s1U = u; s1V = v; s1H = h;
+      } else if (h < s2H && nurbsUParamDistance(nurbsFace, u, s1U) >= minBasinSep) {
+        s2U = u; s2V = v; s2H = h;
+      }
+    }
+  };
+
+  if (perpExtrudedPlane && nurbsFace.midSamples.length > 0) {
+    const pv = nurbsFace.pvConst;
+    const pvWX = MN[0] * pv[0] + MN[1] * pv[1] + MN[2] * pv[2];
+    const pvWY = MN[3] * pv[0] + MN[4] * pv[1] + MN[5] * pv[2];
+    const pvWZ = MN[6] * pv[0] + MN[7] * pv[1] + MN[8] * pv[2];
+    const pv1 = pvWX * e1W[0] + pvWY * e1W[1] + pvWZ * e1W[2];
+    const pv2 = pvWX * e2W[0] + pvWY * e2W[1] + pvWZ * e2W[2];
+    const pv2Len = Math.hypot(pv1, pv2);
+
+    if (pv2Len > 1e-9) {
+      const invPv2Len = 1 / pv2Len;
+      const a1 = pv1 * invPv2Len;
+      const a2 = pv2 * invPv2Len;
+      let aSlabMin = Infinity;
+      let aSlabMax = -Infinity;
+      let bSlabMin = Infinity;
+      let bSlabMax = -Infinity;
+      for (let l = 0; l < plane.loops.length; l++) {
+        const pts2 = plane.loops[l].pts2;
+        for (let k = 0; k < pts2.length; k++) {
+          const px = pts2[k][0];
+          const py = pts2[k][1];
+          const aP = px * a1 + py * a2;
+          const bP = -px * a2 + py * a1;
+          if (aP < aSlabMin) aSlabMin = aP;
+          if (aP > aSlabMax) aSlabMax = aP;
+          if (bP < bSlabMin) bSlabMin = bP;
+          if (bP > bSlabMax) bSlabMax = bP;
+        }
+      }
+
+      if (Number.isFinite(aSlabMin)) {
+        for (let i = 0; i < nurbsFace.midSamples.length; i++) {
+          const s = nurbsFace.midSamples[i];
+          if (s.n[0] * nL[0] + s.n[1] * nL[1] + s.n[2] * nL[2] > -0.15) continue;
+          const lx = s.p[0], ly = s.p[1], lz = s.p[2];
+          const wx = PN[0] + MN[0] * lx + MN[1] * ly + MN[2] * lz - oW[0];
+          const wy = PN[1] + MN[3] * lx + MN[4] * ly + MN[5] * lz - oW[1];
+          const wz = PN[2] + MN[6] * lx + MN[7] * ly + MN[8] * lz - oW[2];
+          const x2Mid = wx * e1W[0] + wy * e1W[1] + wz * e1W[2];
+          const y2Mid = wx * e2W[0] + wy * e2W[1] + wz * e2W[2];
+          const bU = -x2Mid * a2 + y2Mid * a1;
+          if (bU < bSlabMin - 1e-6 || bU > bSlabMax + 1e-6) continue;
+          const aMid = x2Mid * a1 + y2Mid * a2;
+          const ovLo = Math.max(v0, vMid + (aSlabMin - aMid) * invPv2Len);
+          const ovHi = Math.min(v1, vMid + (aSlabMax - aMid) * invPv2Len);
+          if (ovHi < ovLo - 1e-7) continue;
+
+          const h = (lx - oL[0]) * nL[0] + (ly - oL[1]) * nL[1] + (lz - oL[2]) * nL[2];
+          let vSeed = clamp(0.5 * (ovLo + ovHi), v0, v1);
+          let dv = vSeed - vMid;
+          if (pointInFaceLoops2D(plane.loops, x2Mid + pv1 * dv, y2Mid + pv2 * dv)) {
+            insertPlaneSeed(s.u, vSeed, h);
+            continue;
+          }
+
+          // Exact ruling-vs-polygon crossings handle non-convex, tilted, and holed planar faces
+          PLANE_V_CROSSINGS.length = 0;
+          for (let l = 0; l < plane.loops.length; l++) {
+            const pts2 = plane.loops[l].pts2;
+            const nPts = pts2.length;
+            for (let k = 0, prev = nPts - 1; k < nPts; prev = k++) {
+              const pA = pts2[prev];
+              const pB = pts2[k];
+              const bA = -pA[0] * a2 + pA[1] * a1;
+              const bB = -pB[0] * a2 + pB[1] * a1;
+              if ((bA <= bU && bB > bU) || (bB <= bU && bA > bU)) {
+                const t = (bU - bA) / (bB - bA);
+                const aA = pA[0] * a1 + pA[1] * a2;
+                const aB = pB[0] * a1 + pB[1] * a2;
+                PLANE_V_CROSSINGS.push(aA + t * (aB - aA));
+              }
+            }
+          }
+          let foundV = false;
+          if (PLANE_V_CROSSINGS.length >= 2) {
+            PLANE_V_CROSSINGS.sort((x, y) => x - y);
+            for (let k = 0; k + 1 < PLANE_V_CROSSINGS.length; k += 2) {
+              const cLo = Math.max(ovLo, vMid + (PLANE_V_CROSSINGS[k] - aMid) * invPv2Len);
+              const cHi = Math.min(ovHi, vMid + (PLANE_V_CROSSINGS[k + 1] - aMid) * invPv2Len);
+              if (cHi >= cLo - 1e-9) {
+                const vCand = clamp(0.5 * (cLo + cHi), v0, v1);
+                dv = vCand - vMid;
+                if (pointInFaceLoops2D(plane.loops, x2Mid + pv1 * dv, y2Mid + pv2 * dv)) {
+                  vSeed = vCand;
+                  foundV = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (!foundV) {
+            const vLo = clamp(ovLo, v0, v1);
+            dv = vLo - vMid;
+            if (pointInFaceLoops2D(plane.loops, x2Mid + pv1 * dv, y2Mid + pv2 * dv)) {
+              vSeed = vLo;
+              foundV = true;
+            } else {
+              const vHi = clamp(ovHi, v0, v1);
+              dv = vHi - vMid;
+              if (pointInFaceLoops2D(plane.loops, x2Mid + pv1 * dv, y2Mid + pv2 * dv)) {
+                vSeed = vHi;
+                foundV = true;
+              }
+            }
+          }
+          if (foundV) insertPlaneSeed(s.u, vSeed, h);
+        }
+      }
+    } else {
+      for (let i = 0; i < nurbsFace.midSamples.length; i++) {
+        const s = nurbsFace.midSamples[i];
+        if (s.n[0] * nL[0] + s.n[1] * nL[1] + s.n[2] * nL[2] > -0.15) continue;
+        if (projectsInsidePlaneLoops(s.p[0], s.p[1], s.p[2])) {
+          const h = (s.p[0] - oL[0]) * nL[0] + (s.p[1] - oL[1]) * nL[1] + (s.p[2] - oL[2]) * nL[2];
+          insertPlaneSeed(s.u, vMid, h);
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < nurbsFace.samples.length; i++) {
+      const s = nurbsFace.samples[i];
+      if (s.n[0] * nL[0] + s.n[1] * nL[1] + s.n[2] * nL[2] > -0.15) continue;
+      const h = (s.p[0] - oL[0]) * nL[0] + (s.p[1] - oL[1]) * nL[1] + (s.p[2] - oL[2]) * nL[2];
+      if (projectsInsidePlaneLoops(s.p[0], s.p[1], s.p[2])) {
+        insertPlaneSeed(s.u, s.v, h);
+      }
+    }
+  }
+
+  if (!Number.isFinite(s0H)) return null;
+  const conservativeBound = 1.5 * nurbsFace.sampleStepBound + 5e-2;
+  if (Number.isFinite(upperCutoffMm) && s0H - conservativeBound > upperCutoffMm + 1e-4) {
+    return null;
+  }
+
   let bestH = Infinity;
   let bestPtLocal: Vec3 = [0, 0, 0];
   let hasBest = false;
+  let bestU = s0U;
+  let bestV = s0V;
 
-  for (const seed of topSeeds) {
-    let u = seed.u;
-    let v = seed.v;
-    let hCur = seed.h;
-    const hu = Math.max(1e-6, 1e-4 * uSpan);
-    const hv = Math.max(1e-6, 1e-4 * vSpan);
+  const polishPlaneSeed = (uInit: number, vInit: number): void => {
+    let u = wrapOrClampNurbsU(nurbsFace, uInit);
+    let v = clamp(vInit, v0, v1);
+    evaluatePreparedNurbsD1Into(nurbsFace, u, v, KIN_D1_PLANE);
+    if (KIN_D1_PLANE[9] * nL[0] + KIN_D1_PLANE[10] * nL[1] + KIN_D1_PLANE[11] * nL[2] > -0.1) return;
+    if (!projectsInsidePlaneLoops(KIN_D1_PLANE[0], KIN_D1_PLANE[1], KIN_D1_PLANE[2])) return;
+    let hCur = (KIN_D1_PLANE[0] - oL[0]) * nL[0] + (KIN_D1_PLANE[1] - oL[1]) * nL[1] + (KIN_D1_PLANE[2] - oL[2]) * nL[2];
 
-    for (let iter = 0; iter < 14; iter++) {
-      const ev = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, u, v, nurbsFace.uRange, nurbsFace.vRange);
-      const gU = dot(ev.pu, nL);
-      const gV = dot(ev.pv, nL);
+    const maxDu = 0.2 * uSpan;
+    const maxDv = 0.2 * Math.max(vSpan, 1e-9);
+
+    for (let iter = 0; iter < 12; iter++) {
+      const gU = KIN_D1_PLANE[3] * nL[0] + KIN_D1_PLANE[4] * nL[1] + KIN_D1_PLANE[5] * nL[2];
+      const gV = perpExtrudedPlane ? 0 : KIN_D1_PLANE[6] * nL[0] + KIN_D1_PLANE[7] * nL[1] + KIN_D1_PLANE[8] * nL[2];
       if (Math.hypot(gU, gV) < 1e-11) break;
 
-      const evUp = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, clamp(u + hu, u0, u1), v, nurbsFace.uRange, nurbsFace.vRange);
-      const evUm = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, clamp(u - hu, u0, u1), v, nurbsFace.uRange, nurbsFace.vRange);
-      const hUU = (dot(evUp.pu, nL) - dot(evUm.pu, nL)) / Math.max(1e-12, clamp(u + hu, u0, u1) - clamp(u - hu, u0, u1));
-
-      const evVp = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, u, clamp(v + hv, v0, v1), nurbsFace.uRange, nurbsFace.vRange);
-      const evVm = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, u, clamp(v - hv, v0, v1), nurbsFace.uRange, nurbsFace.vRange);
-      const hVV = (dot(evVp.pv, nL) - dot(evVm.pv, nL)) / Math.max(1e-12, clamp(v + hv, v0, v1) - clamp(v - hv, v0, v1));
-
-      const du = hUU > 1e-9 ? -gU / hUU : -gU * (0.05 * uSpan) / Math.max(1, Math.abs(gU));
-      const dv = hVV > 1e-9 ? -gV / hVV : -gV * (0.05 * vSpan) / Math.max(1, Math.abs(gV));
+      const d2 = safeEvalNurbsD2(nurbsFace, u, v);
+      let du: number;
+      let dv = 0;
+      if (perpExtrudedPlane) {
+        if (d2) {
+          const hUU = d2.duu[0] * nL[0] + d2.duu[1] * nL[1] + d2.duu[2] * nL[2];
+          du = hUU > 1e-8
+            ? clamp(-gU / hUU, -maxDu, maxDu)
+            : -gU * (0.05 * uSpan) / Math.max(1, Math.abs(gU));
+        } else {
+          du = -gU * (0.05 * uSpan) / Math.max(1, Math.abs(gU));
+        }
+      } else if (d2) {
+        const hUU = d2.duu[0] * nL[0] + d2.duu[1] * nL[1] + d2.duu[2] * nL[2];
+        const hUV = d2.duv[0] * nL[0] + d2.duv[1] * nL[1] + d2.duv[2] * nL[2];
+        const hVV = d2.dvv[0] * nL[0] + d2.dvv[1] * nL[1] + d2.dvv[2] * nL[2];
+        if (hUU > 1e-8 && (hVV > 1e-8 || Math.abs(gV) < 1e-11)) {
+          solveRegularized2x2Step(gU, gV, hUU, hUV, hVV, maxDu, maxDv, NEWTON_STEP_2D);
+          du = NEWTON_STEP_2D[0];
+          dv = NEWTON_STEP_2D[1];
+        } else {
+          du = hUU > 1e-8 ? clamp(-gU / hUU, -maxDu, maxDu) : -gU * (0.05 * uSpan) / Math.max(1, Math.abs(gU));
+          dv = hVV > 1e-8 ? clamp(-gV / hVV, -maxDv, maxDv) : -gV * (0.05 * vSpan) / Math.max(1, Math.abs(gV));
+        }
+      } else {
+        du = -gU * (0.05 * uSpan) / Math.max(1, Math.abs(gU));
+        dv = -gV * (0.05 * vSpan) / Math.max(1, Math.abs(gV));
+      }
 
       let step = 1.0;
       let accepted = false;
       for (let ls = 0; ls < 10; ls++) {
-        const nu = clamp(u + step * du, u0, u1);
-        const nv = clamp(v + step * dv, v0, v1);
-        const evTry = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, nu, nv, nurbsFace.uRange, nurbsFace.vRange);
-        if (dot(evTry.n, nL) > -0.1) {
+        const nu = wrapOrClampNurbsU(nurbsFace, u + step * du);
+        const nv = perpExtrudedPlane ? v : clamp(v + step * dv, v0, v1);
+        evaluatePreparedNurbsD1Into(nurbsFace, nu, nv, KIN_D1_PLANE);
+        if (KIN_D1_PLANE[9] * nL[0] + KIN_D1_PLANE[10] * nL[1] + KIN_D1_PLANE[11] * nL[2] > -0.1) {
           step *= 0.5;
           continue;
         }
-        const hTry = dot(sub(evTry.p, oL), nL);
-        const pwTry = toWorldPoint(nurbsPose, evTry.p);
-        const relTry = sub(pwTry, oW);
-        if (hTry < hCur && pointInFaceLoops2D(plane.loops, dot(relTry, e1W), dot(relTry, e2W))) {
+        const hTry = (KIN_D1_PLANE[0] - oL[0]) * nL[0] + (KIN_D1_PLANE[1] - oL[1]) * nL[1] + (KIN_D1_PLANE[2] - oL[2]) * nL[2];
+        if (hTry < hCur && projectsInsidePlaneLoops(KIN_D1_PLANE[0], KIN_D1_PLANE[1], KIN_D1_PLANE[2])) {
           u = nu;
           v = nv;
           hCur = hTry;
@@ -653,18 +1194,42 @@ function evalNurbsVsPlane(
         }
         step *= 0.5;
       }
-      if (!accepted || (Math.abs(step * du) < 1e-12 && Math.abs(step * dv) < 1e-12)) break;
+      if (!accepted) {
+        evaluatePreparedNurbsD1Into(nurbsFace, u, v, KIN_D1_PLANE);
+        break;
+      }
+      if (Math.abs(step * du) < 1e-12 && Math.abs(step * dv) < 1e-12) break;
     }
 
-    const evFinal = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, u, v, nurbsFace.uRange, nurbsFace.vRange);
-    if (dot(evFinal.n, nL) <= -0.1 && hCur < bestH) {
+    evaluatePreparedNurbsD1Into(nurbsFace, u, v, KIN_D1_PLANE);
+    if (KIN_D1_PLANE[9] * nL[0] + KIN_D1_PLANE[10] * nL[1] + KIN_D1_PLANE[11] * nL[2] <= -0.1 && hCur < bestH) {
       bestH = hCur;
-      bestPtLocal = evFinal.p;
+      bestPtLocal = [KIN_D1_PLANE[0], KIN_D1_PLANE[1], KIN_D1_PLANE[2]];
       hasBest = true;
+      bestU = u;
+      bestV = v;
     }
+  };
+
+  const warm = getWarmPlaneUv(nurbsFace, plane);
+  if (warm) {
+    polishPlaneSeed(warm[0], warm[1]);
+  }
+  if (
+    !hasBest
+    || (nurbsUParamDistance(nurbsFace, s0U, bestU) > 0.025 * uSpan && s0H - conservativeBound <= bestH)
+  ) {
+    polishPlaneSeed(s0U, s0V);
+  }
+  if (Number.isFinite(s1H) && (!hasBest || s1H - conservativeBound <= bestH)) {
+    polishPlaneSeed(s1U, s1V);
+  }
+  if (Number.isFinite(s2H) && (!hasBest || s2H - conservativeBound <= bestH)) {
+    polishPlaneSeed(s2U, s2V);
   }
 
   if (!hasBest || !Number.isFinite(bestH)) return null;
+  setWarmPlaneUv(nurbsFace, plane, bestU, bestV);
   const contactPtW = toWorldPoint(nurbsPose, bestPtLocal);
   if (bestH < -1e-9) {
     const projOnPlaneW = sub(contactPtW, scale(nW, bestH));
@@ -698,10 +1263,10 @@ function projectPointOntoNurbsLocal(
   vSeed: number,
   maxIter = 8,
 ): { readonly u: number; readonly v: number; readonly p: Vec3; readonly n: Vec3; readonly dist: number } {
-  const [u0, u1] = nurbs.uRange;
   const [v0, v1] = nurbs.vRange;
-  let u = clamp(uSeed, u0, u1);
+  let u = wrapOrClampNurbsU(nurbs, uSeed);
   let v = clamp(vSeed, v0, v1);
+  const tx = targetLocal[0], ty = targetLocal[1], tz = targetLocal[2];
 
   if (nurbs.linearInV) {
     const pv = nurbs.pvConst;
@@ -709,26 +1274,34 @@ function projectPointOntoNurbsLocal(
     for (let iter = 0; iter < maxIter; iter++) {
       // Exact closed-form v projection along the linear ruling at current u
       if (pvNorm2 > 1e-18) {
-        const pAtV = evaluateSurface(nurbs.surface, u, v) as Vec3;
-        const dv = dot(sub(targetLocal, pAtV), pv) / pvNorm2;
+        nurbs.evalD0Into(u, v, KIN_D0_PROJ);
+        const dv = ((tx - KIN_D0_PROJ[0]) * pv[0] + (ty - KIN_D0_PROJ[1]) * pv[1] + (tz - KIN_D0_PROJ[2]) * pv[2]) / pvNorm2;
         v = clamp(v + dv, v0, v1);
       }
-      const ev = evaluateNurbsFastWithPv(nurbs.surface, nurbs.sign, u, v, nurbs.uRange, nurbs.vRange, pv);
-      const r = sub(ev.p, targetLocal);
-      const dist2 = dot(r, r);
-      const gU = dot(r, ev.pu);
+      evaluatePreparedNurbsD1Into(nurbs, u, v, KIN_D1_PROJ);
+      const rx = KIN_D1_PROJ[0] - tx, ry = KIN_D1_PROJ[1] - ty, rz = KIN_D1_PROJ[2] - tz;
+      const dist2 = rx * rx + ry * ry + rz * rz;
+      const pux = KIN_D1_PROJ[3], puy = KIN_D1_PROJ[4], puz = KIN_D1_PROJ[5];
+      const gU = rx * pux + ry * puy + rz * puz;
       if (Math.abs(gU) < 1e-11) {
-        return { u, v, p: ev.p, n: ev.n, dist: Math.sqrt(dist2) };
+        return {
+          u,
+          v,
+          p: [KIN_D1_PROJ[0], KIN_D1_PROJ[1], KIN_D1_PROJ[2]],
+          n: [KIN_D1_PROJ[9], KIN_D1_PROJ[10], KIN_D1_PROJ[11]],
+          dist: Math.sqrt(dist2),
+        };
       }
-      const hUU = dot(ev.pu, ev.pu) + 1e-10;
+      const hUU = pux * pux + puy * puy + puz * puz + 1e-10;
       const du = -gU / hUU;
       let step = 1.0;
       let accepted = false;
       for (let ls = 0; ls < 5; ls++) {
-        const nu = clamp(u + step * du, u0, u1);
+        const nu = wrapOrClampNurbsU(nurbs, u + step * du);
         if (Math.abs(nu - u) < 1e-13) break;
-        const pTry = evaluateSurface(nurbs.surface, nu, v) as Vec3;
-        const d2Try = dot(sub(pTry, targetLocal), sub(pTry, targetLocal));
+        nurbs.evalD0Into(nu, v, KIN_D0_PROJ);
+        const dx = KIN_D0_PROJ[0] - tx, dy = KIN_D0_PROJ[1] - ty, dz = KIN_D0_PROJ[2] - tz;
+        const d2Try = dx * dx + dy * dy + dz * dz;
         if (d2Try < dist2 - 1e-18) {
           u = nu;
           accepted = true;
@@ -739,24 +1312,29 @@ function projectPointOntoNurbsLocal(
       if (!accepted) break;
     }
     if (pvNorm2 > 1e-18) {
-      const pAtV = evaluateSurface(nurbs.surface, u, v) as Vec3;
-      v = clamp(v + dot(sub(targetLocal, pAtV), pv) / pvNorm2, v0, v1);
+      nurbs.evalD0Into(u, v, KIN_D0_PROJ);
+      const dv = ((tx - KIN_D0_PROJ[0]) * pv[0] + (ty - KIN_D0_PROJ[1]) * pv[1] + (tz - KIN_D0_PROJ[2]) * pv[2]) / pvNorm2;
+      v = clamp(v + dv, v0, v1);
     }
-    const evFinal = evaluateNurbsFastWithPv(nurbs.surface, nurbs.sign, u, v, nurbs.uRange, nurbs.vRange, pv);
-    return { u, v, p: evFinal.p, n: evFinal.n, dist: len(sub(targetLocal, evFinal.p)) };
+    evaluatePreparedNurbsD1Into(nurbs, u, v, KIN_D1_PROJ);
+    const p: Vec3 = [KIN_D1_PROJ[0], KIN_D1_PROJ[1], KIN_D1_PROJ[2]];
+    const n: Vec3 = [KIN_D1_PROJ[9], KIN_D1_PROJ[10], KIN_D1_PROJ[11]];
+    return { u, v, p, n, dist: Math.hypot(tx - p[0], ty - p[1], tz - p[2]) };
   }
 
   for (let iter = 0; iter < maxIter; iter++) {
-    const ev = evaluateNurbsPointAndNormal(nurbs.surface, nurbs.sign, u, v, nurbs.uRange, nurbs.vRange);
-    const r = sub(ev.p, targetLocal);
-    const dist2 = dot(r, r);
-    const gU = dot(r, ev.pu);
-    const gV = dot(r, ev.pv);
+    evaluatePreparedNurbsD1Into(nurbs, u, v, KIN_D1_PROJ);
+    const rx = KIN_D1_PROJ[0] - tx, ry = KIN_D1_PROJ[1] - ty, rz = KIN_D1_PROJ[2] - tz;
+    const dist2 = rx * rx + ry * ry + rz * rz;
+    const pux = KIN_D1_PROJ[3], puy = KIN_D1_PROJ[4], puz = KIN_D1_PROJ[5];
+    const pvx = KIN_D1_PROJ[6], pvy = KIN_D1_PROJ[7], pvz = KIN_D1_PROJ[8];
+    const gU = rx * pux + ry * puy + rz * puz;
+    const gV = rx * pvx + ry * pvy + rz * pvz;
     if (Math.hypot(gU, gV) < 1e-11) break;
 
-    const hUU = dot(ev.pu, ev.pu) + 1e-10;
-    const hUV = dot(ev.pu, ev.pv);
-    const hVV = dot(ev.pv, ev.pv) + 1e-10;
+    const hUU = pux * pux + puy * puy + puz * puz + 1e-10;
+    const hUV = pux * pvx + puy * pvy + puz * pvz;
+    const hVV = pvx * pvx + pvy * pvy + pvz * pvz + 1e-10;
     const det = hUU * hVV - hUV * hUV;
     if (Math.abs(det) < 1e-18) break;
 
@@ -766,10 +1344,11 @@ function projectPointOntoNurbsLocal(
     let step = 1.0;
     let accepted = false;
     for (let ls = 0; ls < 5; ls++) {
-      const nu = clamp(u + step * du, u0, u1);
+      const nu = wrapOrClampNurbsU(nurbs, u + step * du);
       const nv = clamp(v + step * dv, v0, v1);
-      const pTry = evaluateSurface(nurbs.surface, nu, nv) as Vec3;
-      const d2Try = dot(sub(pTry, targetLocal), sub(pTry, targetLocal));
+      nurbs.evalD0Into(nu, nv, KIN_D0_PROJ);
+      const dx = KIN_D0_PROJ[0] - tx, dy = KIN_D0_PROJ[1] - ty, dz = KIN_D0_PROJ[2] - tz;
+      const d2Try = dx * dx + dy * dy + dz * dz;
       if (d2Try < dist2 - 1e-18) {
         u = nu;
         v = nv;
@@ -781,8 +1360,10 @@ function projectPointOntoNurbsLocal(
     if (!accepted || (Math.abs(step * du) < 1e-12 && Math.abs(step * dv) < 1e-12)) break;
   }
 
-  const evFinal = evaluateNurbsPointAndNormal(nurbs.surface, nurbs.sign, u, v, nurbs.uRange, nurbs.vRange);
-  return { u, v, p: evFinal.p, n: evFinal.n, dist: len(sub(targetLocal, evFinal.p)) };
+  evaluatePreparedNurbsD1Into(nurbs, u, v, KIN_D1_PROJ);
+  const p: Vec3 = [KIN_D1_PROJ[0], KIN_D1_PROJ[1], KIN_D1_PROJ[2]];
+  const n: Vec3 = [KIN_D1_PROJ[9], KIN_D1_PROJ[10], KIN_D1_PROJ[11]];
+  return { u, v, p, n, dist: Math.hypot(tx - p[0], ty - p[1], tz - p[2]) };
 }
 
 /**
@@ -918,14 +1499,16 @@ function evalNurbsVsNurbsDirected(
     }
   }
 
-  const srcPvOpt = srcFace.linearInV ? srcFace.pvConst : undefined;
-
   const evalSignedAt = (uS: number, vS: number, uDHint: number, vDHint: number) => {
-    const evS = evaluateNurbsFastWithPv(srcFace.surface, srcFace.sign, uS, vS, srcFace.uRange, srcFace.vRange, srcPvOpt);
-    const pInDst = toDstPoint(evS.p);
-    const nInDst = safeUnit(toDstDir(evS.n));
-    const puInDst = toDstDir(evS.pu);
-    const pvInDst = toDstDir(evS.pv);
+    evaluatePreparedNurbsD1Into(srcFace, uS, vS, KIN_D1_NN);
+    const pSrc: Vec3 = [KIN_D1_NN[0], KIN_D1_NN[1], KIN_D1_NN[2]];
+    const puSrc: Vec3 = [KIN_D1_NN[3], KIN_D1_NN[4], KIN_D1_NN[5]];
+    const pvSrc: Vec3 = [KIN_D1_NN[6], KIN_D1_NN[7], KIN_D1_NN[8]];
+    const nSrc: Vec3 = [KIN_D1_NN[9], KIN_D1_NN[10], KIN_D1_NN[11]];
+    const pInDst = toDstPoint(pSrc);
+    const nInDst = safeUnit(toDstDir(nSrc));
+    const puInDst = toDstDir(puSrc);
+    const pvInDst = toDstDir(pvSrc);
 
     const proj = projectPointOntoNurbsLocal(dstFace, pInDst, uDHint, vDHint, 6);
     if (dot(proj.n, nInDst) > -0.15) {
@@ -1163,31 +1746,43 @@ export function evaluateBrepContactPair(
     }
   }
 
-  // 4. NURBS Surface <-> External Cylinder & Bounded Planar Face (smooth NURBS cams & gear tips)
-  for (const nA of bodyA.nurbs) {
+  // 4. NURBS Surface <-> External Cylinder & Bounded Planar Face (ordered by AABB proximity so closest lobe prunes distant patches!)
+  const orderedNurbsA = bodyA.nurbs.length > 1
+    ? [...bodyA.nurbs].sort((x, y) =>
+        worldAabbGapBound(x.localBounds, poseA, bodyB.localBounds, poseB)
+        - worldAabbGapBound(y.localBounds, poseA, bodyB.localBounds, poseB))
+    : bodyA.nurbs;
+  for (const nA of orderedNurbsA) {
+    if (canSkipDisjointFacePair(worldAabbGapBound(nA.localBounds, poseA, bodyB.localBounds, poseB))) break;
     for (const cB of bodyB.cylinders) {
       if (cB.outward < 0) continue;
       const gap = worldAabbGapBound(nA.localBounds, poseA, cB.localBounds, poseB);
       if (canSkipDisjointFacePair(gap)) continue;
-      record(evalNurbsVsExternalCylinder(nA, poseA, cB, poseB, true, bodyA));
+      record(evalNurbsVsExternalCylinder(nA, poseA, cB, poseB, true, bodyA, currentUpperCutoff()));
     }
     for (const pB of bodyB.planes) {
       const gap = worldAabbGapBound(nA.localBounds, poseA, pB.localBounds, poseB);
       if (canSkipDisjointFacePair(gap)) continue;
-      record(evalNurbsVsPlane(nA, poseA, pB, poseB, true, bodyA, bodyB));
+      record(evalNurbsVsPlane(nA, poseA, pB, poseB, true, bodyA, bodyB, currentUpperCutoff()));
     }
   }
-  for (const nB of bodyB.nurbs) {
+  const orderedNurbsB = bodyB.nurbs.length > 1
+    ? [...bodyB.nurbs].sort((x, y) =>
+        worldAabbGapBound(x.localBounds, poseB, bodyA.localBounds, poseA)
+        - worldAabbGapBound(y.localBounds, poseB, bodyA.localBounds, poseA))
+    : bodyB.nurbs;
+  for (const nB of orderedNurbsB) {
+    if (canSkipDisjointFacePair(worldAabbGapBound(nB.localBounds, poseB, bodyA.localBounds, poseA))) break;
     for (const cA of bodyA.cylinders) {
       if (cA.outward < 0) continue;
       const gap = worldAabbGapBound(nB.localBounds, poseB, cA.localBounds, poseA);
       if (canSkipDisjointFacePair(gap)) continue;
-      record(evalNurbsVsExternalCylinder(nB, poseB, cA, poseA, false, bodyB));
+      record(evalNurbsVsExternalCylinder(nB, poseB, cA, poseA, false, bodyB, currentUpperCutoff()));
     }
     for (const pA of bodyA.planes) {
       const gap = worldAabbGapBound(nB.localBounds, poseB, pA.localBounds, poseA);
       if (canSkipDisjointFacePair(gap)) continue;
-      record(evalNurbsVsPlane(nB, poseB, pA, poseA, false, bodyB, bodyA));
+      record(evalNurbsVsPlane(nB, poseB, pA, poseA, false, bodyB, bodyA, currentUpperCutoff()));
     }
   }
 
@@ -1203,17 +1798,66 @@ export function evaluateBrepContactPair(
     }
   }
 
-  // 6. General point-in-solid penetration verification (gated by world AABB overlap!)
+  // 6. General point-in-solid penetration verification (gated by world & local overlap AABB + zero-alloc transform!)
   const bodyAabbGap = worldAabbGapBound(bodyA.localBounds, poseA, bodyB.localBounds, poseB);
   if (!bestPenetrating && bodyAabbGap <= 1e-6) {
     let maxDepth = 0;
     let penPt: Vec3 | null = null;
     let penNormal: Vec3 = [1, 0, 0];
 
-    for (const sA of bodyA.samplePoints) {
-      const pW = toWorldPoint(poseA, sA);
-      const pInB = toLocalPoint(poseB, pW);
-      if (isPointStrictlyInsidePreparedBody(bodyB, pInB)) {
+    const MA = poseA.matrix, PA = poseA.position;
+    const MB = poseB.matrix, PB = poseB.position;
+    const dpxAB = PA[0] - PB[0], dpyAB = PA[1] - PB[1], dpzAB = PA[2] - PB[2];
+
+    // M_{A->B} = MB^T * MA, t_{A->B} = MB^T * (PA - PB)
+    const ab0 = MB[0] * MA[0] + MB[3] * MA[3] + MB[6] * MA[6];
+    const ab1 = MB[0] * MA[1] + MB[3] * MA[4] + MB[6] * MA[7];
+    const ab2 = MB[0] * MA[2] + MB[3] * MA[5] + MB[6] * MA[8];
+    const abTx = MB[0] * dpxAB + MB[3] * dpyAB + MB[6] * dpzAB;
+
+    const ab3 = MB[1] * MA[0] + MB[4] * MA[3] + MB[7] * MA[6];
+    const ab4 = MB[1] * MA[1] + MB[4] * MA[4] + MB[7] * MA[7];
+    const ab5 = MB[1] * MA[2] + MB[4] * MA[5] + MB[7] * MA[8];
+    const abTy = MB[1] * dpxAB + MB[4] * dpyAB + MB[7] * dpzAB;
+
+    const ab6 = MB[2] * MA[0] + MB[5] * MA[3] + MB[8] * MA[6];
+    const ab7 = MB[2] * MA[1] + MB[5] * MA[4] + MB[8] * MA[7];
+    const ab8 = MB[2] * MA[2] + MB[5] * MA[5] + MB[8] * MA[8];
+    const abTz = MB[2] * dpxAB + MB[5] * dpyAB + MB[8] * dpzAB;
+
+    // M_{B->A} = (M_{A->B})^T, t_{B->A} = MA^T * (PB - PA)
+    const baTx = -(MA[0] * dpxAB + MA[3] * dpyAB + MA[6] * dpzAB);
+    const baTy = -(MA[1] * dpxAB + MA[4] * dpyAB + MA[7] * dpzAB);
+    const baTz = -(MA[2] * dpxAB + MA[5] * dpyAB + MA[8] * dpzAB);
+
+    // Enclosing box of bodyB mapped into bodyA's local frame (O(1) pre-filter for bodyA.samplePoints)
+    const cBx = 0.5 * (bodyB.localBounds.min[0] + bodyB.localBounds.max[0]);
+    const cBy = 0.5 * (bodyB.localBounds.min[1] + bodyB.localBounds.max[1]);
+    const cBz = 0.5 * (bodyB.localBounds.min[2] + bodyB.localBounds.max[2]);
+    const hBx = 0.5 * (bodyB.localBounds.max[0] - bodyB.localBounds.min[0]) + 1e-5;
+    const hBy = 0.5 * (bodyB.localBounds.max[1] - bodyB.localBounds.min[1]) + 1e-5;
+    const hBz = 0.5 * (bodyB.localBounds.max[2] - bodyB.localBounds.min[2]) + 1e-5;
+    const bInACx = ab0 * cBx + ab3 * cBy + ab6 * cBz + baTx;
+    const bInACy = ab1 * cBx + ab4 * cBy + ab7 * cBz + baTy;
+    const bInACz = ab2 * cBx + ab5 * cBy + ab8 * cBz + baTz;
+    const bInAEx = Math.abs(ab0) * hBx + Math.abs(ab3) * hBy + Math.abs(ab6) * hBz;
+    const bInAEy = Math.abs(ab1) * hBx + Math.abs(ab4) * hBy + Math.abs(ab7) * hBz;
+    const bInAEz = Math.abs(ab2) * hBx + Math.abs(ab5) * hBy + Math.abs(ab8) * hBz;
+    const bInAMinX = bInACx - bInAEx, bInAMaxX = bInACx + bInAEx;
+    const bInAMinY = bInACy - bInAEy, bInAMaxY = bInACy + bInAEy;
+    const bInAMinZ = bInACz - bInAEz, bInAMaxZ = bInACz + bInAEz;
+
+    for (let i = 0; i < bodyA.samplePoints.length; i++) {
+      const sA = bodyA.samplePoints[i];
+      const sx = sA[0], sy = sA[1], sz = sA[2];
+      if (sx < bInAMinX || sx > bInAMaxX || sy < bInAMinY || sy > bInAMaxY || sz < bInAMinZ || sz > bInAMaxZ) {
+        continue;
+      }
+      const lx = ab0 * sx + ab1 * sy + ab2 * sz + abTx;
+      const ly = ab3 * sx + ab4 * sy + ab5 * sz + abTy;
+      const lz = ab6 * sx + ab7 * sy + ab8 * sz + abTz;
+      if (isPointStrictlyInsidePreparedBodyXYZ(bodyB, lx, ly, lz)) {
+        const pW = toWorldPoint(poseA, sA);
         let nearest = Infinity;
         let nB: Vec3 = [1, 0, 0];
         for (const fB of bodyB.planes) {
@@ -1243,10 +1887,34 @@ export function evaluateBrepContactPair(
       }
     }
 
-    for (const sB of bodyB.samplePoints) {
-      const pW = toWorldPoint(poseB, sB);
-      const pInA = toLocalPoint(poseA, pW);
-      if (isPointStrictlyInsidePreparedBody(bodyA, pInA)) {
+    // Enclosing box of bodyA mapped into bodyB's local frame (O(1) pre-filter for bodyB.samplePoints)
+    const cAx = 0.5 * (bodyA.localBounds.min[0] + bodyA.localBounds.max[0]);
+    const cAy = 0.5 * (bodyA.localBounds.min[1] + bodyA.localBounds.max[1]);
+    const cAz = 0.5 * (bodyA.localBounds.min[2] + bodyA.localBounds.max[2]);
+    const hAx = 0.5 * (bodyA.localBounds.max[0] - bodyA.localBounds.min[0]) + 1e-5;
+    const hAy = 0.5 * (bodyA.localBounds.max[1] - bodyA.localBounds.min[1]) + 1e-5;
+    const hAz = 0.5 * (bodyA.localBounds.max[2] - bodyA.localBounds.min[2]) + 1e-5;
+    const aInBCx = ab0 * cAx + ab1 * cAy + ab2 * cAz + abTx;
+    const aInBCy = ab3 * cAx + ab4 * cAy + ab5 * cAz + abTy;
+    const aInBCz = ab6 * cAx + ab7 * cAy + ab8 * cAz + abTz;
+    const aInBEx = Math.abs(ab0) * hAx + Math.abs(ab1) * hAy + Math.abs(ab2) * hAz;
+    const aInBEy = Math.abs(ab3) * hAx + Math.abs(ab4) * hAy + Math.abs(ab5) * hAz;
+    const aInBEz = Math.abs(ab6) * hAx + Math.abs(ab7) * hAy + Math.abs(ab8) * hAz;
+    const aInBMinX = aInBCx - aInBEx, aInBMaxX = aInBCx + aInBEx;
+    const aInBMinY = aInBCy - aInBEy, aInBMaxY = aInBCy + aInBEy;
+    const aInBMinZ = aInBCz - aInBEz, aInBMaxZ = aInBCz + aInBEz;
+
+    for (let i = 0; i < bodyB.samplePoints.length; i++) {
+      const sB = bodyB.samplePoints[i];
+      const sx = sB[0], sy = sB[1], sz = sB[2];
+      if (sx < aInBMinX || sx > aInBMaxX || sy < aInBMinY || sy > aInBMaxY || sz < aInBMinZ || sz > aInBMaxZ) {
+        continue;
+      }
+      const lx = ab0 * sx + ab3 * sy + ab6 * sz + baTx;
+      const ly = ab1 * sx + ab4 * sy + ab7 * sz + baTy;
+      const lz = ab2 * sx + ab5 * sy + ab8 * sz + baTz;
+      if (isPointStrictlyInsidePreparedBodyXYZ(bodyA, lx, ly, lz)) {
+        const pW = toWorldPoint(poseB, sB);
         let nearest = Infinity;
         let nA: Vec3 = [1, 0, 0];
         for (const fA of bodyA.planes) {

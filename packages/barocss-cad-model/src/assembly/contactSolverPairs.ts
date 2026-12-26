@@ -1,4 +1,4 @@
-import { surfaceDomain, rayHit, triangleBvh, type Brep } from '@barocss/cad';
+import { surfaceDomain, surfaceEvaluatorInto, surfaceD1Into, surfaceD2Evaluator, rayHit, triangleBvh, type Brep, type SurfaceD2Result } from '@barocss/cad';
 import { brepEnclosingBounds, brepMassProperties, faceGeometry, tessellateBrep } from '@barocss/cad/brep';
 import { partBreps } from '../engine/evaluate';
 import { add, cross, dot, len, scale, sub, type Vec3 } from '../engine/vec3';
@@ -133,22 +133,71 @@ export function prepareContactBody(id: string, brep: Brep): PreparedContactBody 
       const S = face.surface;
       const { u: uRange, v: vRange } = surfaceDomain(S);
       const sign: 1 | -1 = face.sense === 'forward' ? 1 : -1;
+      const evalD0Into = surfaceEvaluatorInto(S);
+      const evalD1Into = surfaceD1Into(S);
+      let evalD2: ((u: number, v: number) => SurfaceD2Result) | null = null;
+      try {
+        evalD2 = surfaceD2Evaluator(S);
+      } catch {
+        evalD2 = null;
+      }
+
+      const seamA = new Float64Array(3);
+      const seamB = new Float64Array(3);
+      let uPeriodic = false;
+      if (uRange[1] - uRange[0] > 1e-9) {
+        const v0 = vRange[0];
+        const vSpanSeam = vRange[1] - v0;
+        uPeriodic = true;
+        for (const vf of [0, 0.25, 0.5, 0.75, 1]) {
+          const vTest = v0 + vSpanSeam * vf;
+          evalD0Into(uRange[0], vTest, seamA);
+          evalD0Into(uRange[1], vTest, seamB);
+          const d = Math.hypot(seamA[0] - seamB[0], seamA[1] - seamB[1], seamA[2] - seamB[2]);
+          if (d > 1e-5 || !Number.isFinite(d)) {
+            uPeriodic = false;
+            break;
+          }
+        }
+      }
+
       const nu = 32;
       const nv = 4;
       const midJ = 2;
       const samples: NurbsSeedSample[] = [];
       const midSamples: NurbsSeedSample[] = [];
+      const d1Scratch = new Float64Array(9);
       for (let i = 0; i <= nu; i++) {
         const u = uRange[0] + ((uRange[1] - uRange[0]) * i) / nu;
         for (let j = 0; j <= nv; j++) {
           const v = vRange[0] + ((vRange[1] - vRange[0]) * j) / nv;
-          const ev = evaluateNurbsPointAndNormal(S, sign, u, v, uRange, vRange);
-          const samp = { u, v, p: ev.p, n: ev.n };
+          let p: Vec3;
+          let n: Vec3;
+          if (evalD1Into(u, v, d1Scratch)) {
+            p = [d1Scratch[0], d1Scratch[1], d1Scratch[2]];
+            const cx = d1Scratch[4] * d1Scratch[8] - d1Scratch[5] * d1Scratch[7];
+            const cy = d1Scratch[5] * d1Scratch[6] - d1Scratch[3] * d1Scratch[8];
+            const cz = d1Scratch[3] * d1Scratch[7] - d1Scratch[4] * d1Scratch[6];
+            const cl = Math.hypot(cx, cy, cz);
+            if (cl > 1e-12) {
+              const inv = sign / cl;
+              n = [cx * inv, cy * inv, cz * inv];
+            } else {
+              const ev = evaluateNurbsPointAndNormal(S, sign, u, v, uRange, vRange);
+              p = ev.p;
+              n = ev.n;
+            }
+          } else {
+            const ev = evaluateNurbsPointAndNormal(S, sign, u, v, uRange, vRange);
+            p = ev.p;
+            n = ev.n;
+          }
+          const samp = { u, v, p, n };
           samples.push(samp);
           if (j === midJ) {
             midSamples.push(samp);
             if (i % 4 === 0 && samplePoints.length < 1024) {
-              samplePoints.push(ev.p);
+              samplePoints.push(p);
             }
           }
         }
@@ -194,12 +243,16 @@ export function prepareContactBody(id: string, brep: Brep): PreparedContactBody 
         sign,
         uRange,
         vRange,
+        uPeriodic,
         samples,
         midSamples,
         sampleStepBound,
         linearInV,
         pvConst,
         localBounds: aabbFromPoints(nurbsPts, aabbPad),
+        evalD0Into,
+        evalD1Into,
+        evalD2,
       });
     }
   }
@@ -412,28 +465,46 @@ const CONTAINMENT_RAYS: readonly Vec3[] = [
 const RAY_ORIGIN_BUF = new Float64Array(3);
 const RAY_DIR_BUF = new Float64Array(3);
 
-export function isPointStrictlyInsidePreparedBody(body: PreparedContactBody, localPt: Vec3, surfaceTol = 1e-6): boolean {
+export function isPointStrictlyInsidePreparedBodyXYZ(
+  body: PreparedContactBody,
+  lx: number,
+  ly: number,
+  lz: number,
+  surfaceTol = 1e-6,
+): boolean {
   const bMin = body.localBounds.min;
   const bMax = body.localBounds.max;
   if (
-    localPt[0] < bMin[0] - surfaceTol || localPt[0] > bMax[0] + surfaceTol
-    || localPt[1] < bMin[1] - surfaceTol || localPt[1] > bMax[1] + surfaceTol
-    || localPt[2] < bMin[2] - surfaceTol || localPt[2] > bMax[2] + surfaceTol
+    lx < bMin[0] - surfaceTol || lx > bMax[0] + surfaceTol
+    || ly < bMin[1] - surfaceTol || ly > bMax[1] + surfaceTol
+    || lz < bMin[2] - surfaceTol || lz > bMax[2] + surfaceTol
   ) {
     return false;
   }
-  if (len(sub(localPt, body.centerLocal)) > body.boundingRadius + surfaceTol) return false;
+  const cdx = lx - body.centerLocal[0];
+  const cdy = ly - body.centerLocal[1];
+  const cdz = lz - body.centerLocal[2];
+  const rMax = body.boundingRadius + surfaceTol;
+  if (cdx * cdx + cdy * cdy + cdz * cdz > rMax * rMax) return false;
   // Exact analytic bore/cavity exclusion: never let tessellated bore chords falsely mark a point inside an empty circular bore/slot as solid!
-  for (const cyl of body.cylinders) {
+  for (let ci = 0; ci < body.cylinders.length; ci++) {
+    const cyl = body.cylinders[ci];
     if (cyl.outward >= 0) continue;
-    const d = sub(localPt, cyl.center);
-    const v = dot(d, cyl.axis);
+    const dx = lx - cyl.center[0];
+    const dy = ly - cyl.center[1];
+    const dz = lz - cyl.center[2];
+    const v = dx * cyl.axis[0] + dy * cyl.axis[1] + dz * cyl.axis[2];
     if (v < cyl.vMin - 1e-6 || v > cyl.vMax + 1e-6) continue;
-    const rad = sub(d, scale(cyl.axis, v));
-    const r = len(rad);
+    const rx = dx - cyl.axis[0] * v;
+    const ry = dy - cyl.axis[1] * v;
+    const rz = dz - cyl.axis[2] * v;
+    const r = Math.hypot(rx, ry, rz);
     if (r < cyl.radius - 1e-7) {
       if (cyl.fullCircle || r <= 1e-9) return false;
-      const th = Math.atan2(dot(rad, cyl.e2), dot(rad, cyl.e1));
+      const th = Math.atan2(
+        rx * cyl.e2[0] + ry * cyl.e2[1] + rz * cyl.e2[2],
+        rx * cyl.e1[0] + ry * cyl.e1[1] + rz * cyl.e1[2],
+      );
       if (angleWithinSpan(th, cyl.thetaMin, cyl.thetaMax, 1e-3)) return false;
     }
   }
@@ -441,11 +512,12 @@ export function isPointStrictlyInsidePreparedBody(body: PreparedContactBody, loc
   const oBuf = RAY_ORIGIN_BUF;
   const dBuf = RAY_DIR_BUF;
 
-  for (const dir of CONTAINMENT_RAYS) {
+  for (let ri = 0; ri < CONTAINMENT_RAYS.length; ri++) {
+    const dir = CONTAINMENT_RAYS[ri];
     let hits = 0;
-    let ox = localPt[0];
-    let oy = localPt[1];
-    let oz = localPt[2];
+    let ox = lx;
+    let oy = ly;
+    let oz = lz;
     dBuf[0] = dir[0];
     dBuf[1] = dir[1];
     dBuf[2] = dir[2];
@@ -461,9 +533,15 @@ export function isPointStrictlyInsidePreparedBody(body: PreparedContactBody, loc
       oy += dir[1] * advance;
       oz += dir[2] * advance;
     }
-    if (hits % 2 === 1) insideVotes++;
+    if ((hits & 1) === 1) insideVotes++;
+    // Majority of 3 rays is already decided after 2 rays whenever rays 0 and 1 agree (insideVotes === 0 or 2).
+    if (ri === 1 && insideVotes !== 1) break;
   }
   return insideVotes >= 2;
+}
+
+export function isPointStrictlyInsidePreparedBody(body: PreparedContactBody, localPt: Vec3, surfaceTol = 1e-6): boolean {
+  return isPointStrictlyInsidePreparedBodyXYZ(body, localPt[0], localPt[1], localPt[2], surfaceTol);
 }
 
 // ---------------------------------------------------------------------------
