@@ -16,6 +16,7 @@ import {
   type Point,
   type Surface,
 } from '@barocss/cad';
+import { kernelRefusal } from '@barocss/cad/plugin';
 
 export type MoldFaceCategory = 'cavity' | 'core' | 'vertical' | 'straddle' | 'undercut';
 
@@ -155,8 +156,39 @@ const CATEGORY_COLORS: Readonly<Record<MoldFaceCategory, string>> = Object.freez
   undercut: '#ef4444',
 });
 
+const fmtMoldVal = (v: unknown): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' || v == null ? String(v) : '[object]';
+
 function failInvalid(detail: string): never {
-  throw new Error(`[INVALID_INPUT] ${detail}`);
+  throw kernelRefusal('mold-tooling-split', 'INPUT', `[INVALID_INPUT] ${detail}`, undefined, {
+    diagnosticCode: 'MOLD_INVALID_INPUT',
+    recoveryHint: 'Provide a valid non-empty B-Rep part and finite mold tooling split parameters.',
+  });
+}
+
+function failMoldBoolean(detail: string): never {
+  throw kernelRefusal('mold-tooling-split', 'GEOMETRY', `[MOLD_BOOLEAN_FAILED] ${detail}`, undefined, {
+    diagnosticCode: 'MOLD_BOOLEAN_FAILED',
+    recoveryHint: 'Adjust pullDirection, partingMode, or sideCoreDirections so mold blanks intersect cleanly.',
+  });
+}
+
+function assertMoldBrepPart(part: unknown, caller: string): asserts part is Brep {
+  if (
+    !part
+    || typeof part !== 'object'
+    || Array.isArray(part)
+    || !Array.isArray((part as Brep).bodies)
+    || !Array.isArray((part as Brep).shells)
+    || !Array.isArray((part as Brep).faces)
+    || !Array.isArray((part as Brep).loops)
+    || !Array.isArray((part as Brep).coedges)
+    || !Array.isArray((part as Brep).edges)
+    || !Array.isArray((part as Brep).vertices)
+    || (part as Brep).faces.length === 0
+  ) {
+    failInvalid(`${caller} requires a non-empty B-Rep`);
+  }
 }
 
 function vAdd(a: Point, b: Point): Point {
@@ -199,8 +231,14 @@ function vDist(a: Point, b: Point): number {
 
 function buildPullFrame(pullDirection?: Point): OrthoFrame {
   const raw = pullDirection ?? [0, 0, 1];
-  if (!Array.isArray(raw) || raw.length !== 3) {
-    failInvalid('pullDirection must be a 3D vector [x, y, z]');
+  if (
+    !Array.isArray(raw)
+    || raw.length !== 3
+    || !Number.isFinite(raw[0])
+    || !Number.isFinite(raw[1])
+    || !Number.isFinite(raw[2])
+  ) {
+    failInvalid('pullDirection must be a finite 3D vector [x, y, z]');
   }
   const len = vLen(raw);
   if (!Number.isFinite(len) || len <= 1e-12) {
@@ -694,9 +732,7 @@ export function classifyMoldFaces(
   pullDirection: Point = [0, 0, 1],
   minDraftAngleDeg = 1.5,
 ): readonly MoldFaceClassification[] {
-  if (!part || !Array.isArray(part.faces) || part.faces.length === 0) {
-    failInvalid('classifyMoldFaces requires a non-empty B-Rep');
-  }
+  assertMoldBrepPart(part, 'classifyMoldFaces');
   if (!Number.isFinite(minDraftAngleDeg) || minDraftAngleDeg < 0 || minDraftAngleDeg >= 89) {
     failInvalid('minDraftAngleDeg must be in [0, 89)');
   }
@@ -1123,6 +1159,7 @@ export function extractPartingLine(
   minDraftAngleDeg = 1.5,
   partingZOverride?: number,
 ): MoldPartingLineChain {
+  assertMoldBrepPart(part, 'extractPartingLine');
   const frame = buildPullFrame(pullDirection);
   return extractPartingLineInternal(part, frame, minDraftAngleDeg, partingZOverride);
 }
@@ -1582,6 +1619,7 @@ export function buildMoldPartingAndShutOffs(
   partingZOverride?: number,
   minDraftAngleDeg = 1.5,
 ): MoldPartingSurfaceResult {
+  assertMoldBrepPart(part, 'buildMoldPartingAndShutOffs');
   const frame = buildPullFrame(pullDirection);
   return buildMoldPartingAndShutOffsInternal(
     part,
@@ -1838,7 +1876,7 @@ function subtractSolidIfOverlapping(
     if (interVol !== null && targetVol > 0 && interVol >= targetVol - 1e-4) {
       return { kind: 'empty' };
     }
-    throw new Error(`[MOLD_BOOLEAN_FAILED] difference "${id}" produced an invalid B-Rep on overlapping solids`);
+    failMoldBoolean(`difference "${id}" produced an invalid B-Rep on overlapping solids`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.startsWith('[MOLD_BOOLEAN_FAILED]')) throw err;
@@ -1856,7 +1894,7 @@ function subtractSolidIfOverlapping(
     if (/disjoint|do\s+not\s+overlap|no\s+intersection/i.test(msg)) {
       return { kind: 'disjoint', brep: target };
     }
-    throw new Error(`[MOLD_BOOLEAN_FAILED] difference "${id}" failed on overlapping solids: ${msg}`);
+    failMoldBoolean(`difference "${id}" failed on overlapping solids: ${msg}`);
   }
 }
 
@@ -2523,8 +2561,32 @@ function inferOrthogonalSideCoreDirections(
  *    exact measured B-Rep volumes.
  */
 export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToolingSplitResult {
-  if (!options || !options.part || !Array.isArray(options.part.faces)) {
-    failInvalid('buildMoldToolingSplit requires a valid part B-Rep');
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    failInvalid('buildMoldToolingSplit requires an options object with a valid part B-Rep');
+  }
+  assertMoldBrepPart(options.part, 'buildMoldToolingSplit');
+  if (options.id !== undefined && typeof options.id !== 'string') {
+    failInvalid('buildMoldToolingSplit id must be a string');
+  }
+  if (options.partingMode !== undefined && options.partingMode !== 'radiated' && options.partingMode !== 'ruled') {
+    failInvalid(`partingMode must be 'radiated' or 'ruled' (got ${fmtMoldVal(options.partingMode)})`);
+  }
+  if (options.sideCoreDirections !== undefined) {
+    if (!Array.isArray(options.sideCoreDirections)) {
+      failInvalid('sideCoreDirections must be an array of 3D vectors');
+    }
+    for (const dir of options.sideCoreDirections) {
+      if (
+        !Array.isArray(dir)
+        || dir.length !== 3
+        || !Number.isFinite(dir[0])
+        || !Number.isFinite(dir[1])
+        || !Number.isFinite(dir[2])
+        || Math.hypot(dir[0], dir[1], dir[2]) <= 1e-12
+      ) {
+        failInvalid('sideCoreDirections entries must be finite non-zero 3D vectors');
+      }
+    }
   }
   const id = options.id ?? 'mold_split';
   const pullDirection = options.pullDirection ?? [0, 0, 1];
@@ -2535,11 +2597,7 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
   if (!Number.isFinite(padXY) || padXY <= 0) failInvalid('moldBlockPaddingMM must be positive');
   if (!Number.isFinite(padZ) || padZ <= 0) failInvalid('moldBlockMarginZMM must be positive');
   if (options.partingZOverride !== undefined && !Number.isFinite(options.partingZOverride)) {
-    failInvalid(`partingZOverride must be a finite number (got ${options.partingZOverride})`);
-  }
-
-  if (options.part.faces.length === 0) {
-    failInvalid('classifyMoldFaces requires a non-empty B-Rep');
+    failInvalid(`partingZOverride must be a finite number (got ${fmtMoldVal(options.partingZOverride)})`);
   }
   if (!Number.isFinite(minDraftAngleDeg) || minDraftAngleDeg < 0 || minDraftAngleDeg >= 89) {
     failInvalid('minDraftAngleDeg must be in [0, 89)');
@@ -2983,17 +3041,17 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
 
       const cavHadSteel = processHalfSlabs(cavLevels, 'cavity', cavSliders, true);
       if (!cavHadSteel) {
-        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider completely consumed cavity half "${id}_cavity"`);
+        failMoldBoolean(`side-core slider completely consumed cavity half "${id}_cavity"`);
       }
       const coreHadSteel = processHalfSlabs(coreLevels, 'core', coreSliders, true);
       if (!coreHadSteel) {
-        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider completely consumed core half "${id}_core"`);
+        failMoldBoolean(`side-core slider completely consumed core half "${id}_core"`);
       }
       if (cavityLumps.length === 0) {
-        throw new Error(`[MOLD_BOOLEAN_FAILED] cavity blank "${id}_cavity_part" was completely consumed by part`);
+        failMoldBoolean(`cavity blank "${id}_cavity_part" was completely consumed by part`);
       }
       if (coreLumps.length === 0) {
-        throw new Error(`[MOLD_BOOLEAN_FAILED] core blank "${id}_core_part" was completely consumed by part`);
+        failMoldBoolean(`core blank "${id}_core_part" was completely consumed by part`);
       }
 
       cavitySolid = unionMoldLumps(cavityLumps, `${id}_cavity`);
@@ -3006,11 +3064,11 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       // Straddling slider crosses partingW: compute per-half part pockets before sliders, then subtract planar slider envelopes.
       const cavPre = subtractSolidIfOverlapping(cavityBlank, options.part, `${id}_cavity_part_pre`, false);
       if (cavPre.kind === 'empty') {
-        throw new Error(`[MOLD_BOOLEAN_FAILED] cavity blank "${id}_cavity_part" was completely consumed by part`);
+        failMoldBoolean(`cavity blank "${id}_cavity_part" was completely consumed by part`);
       }
       const corePre = subtractSolidIfOverlapping(coreBlank, options.part, `${id}_core_part_pre`, false);
       if (corePre.kind === 'empty') {
-        throw new Error(`[MOLD_BOOLEAN_FAILED] core blank "${id}_core_part" was completely consumed by part`);
+        failMoldBoolean(`core blank "${id}_core_part" was completely consumed by part`);
       }
       cavityPocket = Math.max(0, cavityBlankVol - (cavPre.kind === 'subtracted' ? cavPre.volume : cavityBlankVol));
       corePocket = Math.max(0, coreBlankVol - (corePre.kind === 'subtracted' ? corePre.volume : coreBlankVol));
@@ -3018,10 +3076,10 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       processHalfSlabs(cavLevels, 'cavity', activeSliders, false);
       processHalfSlabs(coreLevels, 'core', activeSliders, false);
       if (cavityLumps.length === 0) {
-        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider completely consumed cavity half "${id}_cavity"`);
+        failMoldBoolean(`side-core slider completely consumed cavity half "${id}_cavity"`);
       }
       if (coreLumps.length === 0) {
-        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider completely consumed core half "${id}_core"`);
+        failMoldBoolean(`side-core slider completely consumed core half "${id}_core"`);
       }
       cavitySolid = unionMoldLumps(cavityLumps, `${id}_cavity`);
       coreSolid = unionMoldLumps(coreLumps, `${id}_core`);

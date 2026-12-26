@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { meshClearance, triangleBvh, voxelInsideFlags } from '../dist/index.js';
+import { BarocssError, meshClearance, triangleBvh, voxelInsideFlags } from '../dist/index.js';
 
 function unitCubeMesh() {
   const positions = new Float64Array([
@@ -30,14 +30,18 @@ test('#3875 meshClearance never leaks stale module BEST coordinates on NaN meshe
   assert.equal(valid.triangleA, 0);
   assert.equal(valid.triangleB, 0);
 
-  // 2. Call with NaN mesh coordinates -> must NOT return 0 or leak prior BEST coordinates
+  // 2. Call with NaN mesh coordinates -> refused upfront with BarocssError('INPUT'); empty mesh never leaks prior BEST coordinates
   const pNaN = [Number.NaN, 0, 0,  1, 0, 0,  0, 1, 0];
-  const nanRes = meshClearance(pNaN, iA, pB, iB);
-  assert.equal(nanRes.distance, Infinity);
-  assert.equal(nanRes.pointA, null);
-  assert.equal(nanRes.pointB, null);
-  assert.equal(nanRes.triangleA, -1);
-  assert.equal(nanRes.triangleB, -1);
+  assert.throws(
+    () => meshClearance(pNaN, iA, pB, iB),
+    err => err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INPUT',
+  );
+  const emptyMeshRes = meshClearance([], [], pB, iB);
+  assert.equal(emptyMeshRes.distance, Infinity);
+  assert.equal(emptyMeshRes.pointA, null);
+  assert.equal(emptyMeshRes.pointB, null);
+  assert.equal(emptyMeshRes.triangleA, -1);
+  assert.equal(emptyMeshRes.triangleB, -1);
 
   // 3. Call with empty prebuilt BVH -> must NOT leak prior BEST coordinates or hang
   const emptyBvh = triangleBvh([], []);
@@ -109,4 +113,44 @@ test('#3875 voxelInsideFlags rejects invalid spacing/grid dimensions and truncat
   const actual = voxelInsideFlags(positions, trailing, origin, 2.5, [6, 6, 6]);
   assert.deepEqual(actual, expected);
   assert.ok(actual.some(v => v === 1), 'interior cube voxels must be flagged inside');
+});
+
+test('meshClearance admission guard rejects non-array arguments, DataView, non-multiple-of-3 buffers, and malformed options with BarocssError', () => {
+  const { positions, indices } = unitCubeMesh();
+  const isMeshClearanceInputError = err =>
+    err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INPUT';
+  const dv = new DataView(new ArrayBuffer(24));
+
+  assert.throws(() => meshClearance({ positions, indices }, { positions, indices }), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(null, indices, positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, undefined, positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, 'bad', indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, positions, { length: 3 }), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(dv, indices, positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance([0, 0], [0, 1, 2], positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, [0, 1], positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, [0, 0, 0, 1], indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, positions, [0, 1, 2, 0]), isMeshClearanceInputError);
+  assert.throws(() => meshClearance([], [0, 1, 2], positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, [], [0, 1, 2]), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, positions, indices, null), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, positions, indices, []), isMeshClearanceInputError);
+
+  const nullProto = () => Object.create(null);
+  assert.throws(() => meshClearance([Infinity, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2], positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance([nullProto(), 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2], positions, indices), isMeshClearanceInputError);
+  for (const badTri of [[-1, 1, 2], [0, 1.7, 2], [0, Number.NaN, 2], [0, 1, 999], [0, nullProto(), 2]]) {
+    assert.throws(() => meshClearance(positions, badTri, positions, indices), isMeshClearanceInputError);
+    assert.throws(() => meshClearance(positions, indices, positions, badTri), isMeshClearanceInputError);
+  }
+  for (const badBvh of [
+    null,
+    42,
+    nullProto(),
+    { order: [], box: [] },
+    { positions, indices, order: new Uint32Array([0]), box: new Float64Array(3), left: new Int32Array([-1]), start: new Int32Array([0]), count: new Int32Array([1]) },
+  ]) {
+    assert.throws(() => meshClearance(positions, indices, positions, indices, { bvhA: badBvh }), isMeshClearanceInputError);
+    assert.throws(() => meshClearance(positions, indices, positions, indices, { bvhB: badBvh }), isMeshClearanceInputError);
+  }
 });

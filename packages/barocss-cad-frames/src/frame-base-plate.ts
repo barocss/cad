@@ -1,4 +1,12 @@
-import { circleHoleProfile } from './profile-helpers.js';
+import {
+  assertFrameObject,
+  assertFramePlacement,
+  assertFrameSpecObject,
+  circleHoleProfile,
+  fmtVal,
+  resolveFrameFail,
+  resolveFrameTag,
+} from './profile-helpers.js';
 // Structural weldment bolted base plate / mounting foot builder (#2785).
 //
 // Builds an exact analytical rounded-rectangle plate with optional 4-bolt or 2-bolt anchor clearance holes
@@ -62,6 +70,10 @@ export function buildFrameBasePlate(
   at: string,
   fail: EnclosureFail,
 ): Brep {
+  fail = resolveFrameFail(fail, 'frame-base-plate');
+  assertFrameObject(frame, 'frame-base-plate', fail);
+  assertFrameSpecObject<FrameBasePlateParams>(params, 'frame-base-plate', fail);
+  at = resolveFrameTag(at, 'base_plate', 'frame-base-plate', fail);
   const {
     center,
     width,
@@ -88,7 +100,7 @@ export function buildFrameBasePlate(
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-base-plate angle must be a finite number');
   if (!Number.isFinite(embed) || embed < 0) fail('PARAMETER', 'frame-base-plate embed must be a finite non-negative number');
   if (boltPattern !== '4-bolt' && boltPattern !== '2-bolt' && boltPattern !== 'none') {
-    fail('PARAMETER', `frame-base-plate boltPattern must be 4-bolt, 2-bolt, or none (got ${String(boltPattern)})`);
+    fail('PARAMETER', `frame-base-plate boltPattern must be 4-bolt, 2-bolt, or none (got ${fmtVal(boltPattern)})`);
   }
 
   const holes: ProfileSegmentInput[][] = [];
@@ -156,6 +168,7 @@ export function buildFrameBasePlate(
       top: `${at}.face`,
     },
   });
+  assertFramePlacement(frame, 'frame-base-plate', fail);
   const localBrep = brepFromPrismatic(prism, { id: `${at}_base_plate` });
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
   const placement = frameAffine(frame, center[0], center[1], angleRad);

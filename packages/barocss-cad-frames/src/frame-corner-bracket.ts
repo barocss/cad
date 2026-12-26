@@ -7,6 +7,13 @@
 // - `none`: clean monolithic bent/machined 90° L-bracket
 // - Both perpendicular legs support 1 or 2 circular clearance holes or obround adjustment slots.
 import {
+  assertFrameSpecObject,
+  fmtVal,
+  resolveFrameFail,
+  resolveFrameTag,
+  type FrameHardwareFail,
+} from './profile-helpers.js';
+import {
   booleanAnalytic,
   brepFromPrismatic,
   checkBrep,
@@ -173,8 +180,12 @@ function legHolePositions(
 export function buildFrameCornerBracket(
   spec: FrameCornerBracketSpec,
   at: string,
-  fail: (code: 'INPUT' | 'PARAMETER' | 'GEOMETRY', message: string) => never,
+  fail: FrameHardwareFail,
 ): Brep {
+  const resolvedFail: FrameHardwareFail = resolveFrameFail(fail, 'frame-corner-bracket');
+  fail = resolvedFail;
+  assertFrameSpecObject<FrameCornerBracketSpec>(spec, 'frame-corner-bracket', fail);
+  at = resolveFrameTag(at, 'corner_bracket', 'frame-corner-bracket', fail);
   const {
     gussetStyle,
     legLength,
@@ -188,7 +199,7 @@ export function buildFrameCornerBracket(
   } = spec;
 
   if (gussetStyle !== 'twin-side' && gussetStyle !== 'center' && gussetStyle !== 'none') {
-    fail('PARAMETER', `frame-corner-bracket gussetStyle must be twin-side, center, or none (got ${String(gussetStyle)})`);
+    fail('PARAMETER', `frame-corner-bracket gussetStyle must be twin-side, center, or none (got ${fmtVal(gussetStyle)})`);
   }
   if (!Number.isFinite(legLength) || legLength < 18) {
     fail('PARAMETER', 'frame-corner-bracket legLength must be a finite number at least 18 mm');
@@ -226,7 +237,7 @@ export function buildFrameCornerBracket(
     fail('PARAMETER', 'frame-corner-bracket slotLength must be a finite non-negative number');
   }
   if (holesPerLeg !== 1 && holesPerLeg !== 2) {
-    fail('PARAMETER', `frame-corner-bracket holesPerLeg must be 1 or 2 (got ${String(holesPerLeg)})`);
+    fail('PARAMETER', `frame-corner-bracket holesPerLeg must be 1 or 2 (got ${fmtVal(holesPerLeg)})`);
   }
 
   // Compute Y offsets for mounting holes so bolts clear side gussets or straddle a center rib cleanly.

@@ -1,4 +1,12 @@
-import { circleHoleProfile } from './profile-helpers.js';
+import {
+  assertFrameObject,
+  assertFramePlacement,
+  assertFrameSpecObject,
+  circleHoleProfile,
+  fmtVal,
+  resolveFrameFail,
+  resolveFrameTag,
+} from './profile-helpers.js';
 // Structural weldment bolted splice / fish plate builder (#2837).
 //
 // Builds an exact analytical B-rep rectangular or corner-chamfered structural splice plate
@@ -68,6 +76,8 @@ export function computeFrameSpliceBoltCenters(
   >,
   fail: EnclosureFail,
 ): XY[] {
+  fail = resolveFrameFail(fail, 'frame-splice');
+  assertFrameSpecObject(params, 'frame-splice', fail);
   const {
     length,
     width,
@@ -88,10 +98,10 @@ export function computeFrameSpliceBoltCenters(
   }
   if (!Number.isFinite(boltDiameter) || boltDiameter < 1) fail('PARAMETER', 'frame-splice boltDiameter must be a finite number at least 1 mm');
   if (!Number.isInteger(boltsPerSide) || boltsPerSide < 1 || boltsPerSide > 4) {
-    fail('PARAMETER', `frame-splice boltsPerSide must be an integer between 1 and 4 (got ${String(boltsPerSide)})`);
+    fail('PARAMETER', `frame-splice boltsPerSide must be an integer between 1 and 4 (got ${fmtVal(boltsPerSide)})`);
   }
   if (boltRows !== 1 && boltRows !== 2) {
-    fail('PARAMETER', `frame-splice boltRows must be 1 or 2 (got ${String(boltRows)})`);
+    fail('PARAMETER', `frame-splice boltRows must be 1 or 2 (got ${fmtVal(boltRows)})`);
   }
 
   const r = boltDiameter / 2;
@@ -150,6 +160,10 @@ export function buildFrameSplicePlate(
   at: string,
   fail: EnclosureFail,
 ): Brep {
+  fail = resolveFrameFail(fail, 'frame-splice');
+  assertFrameObject(frame, 'frame-splice', fail);
+  assertFrameSpecObject<FrameSpliceParams>(params, 'frame-splice', fail);
+  at = resolveFrameTag(at, 'splice', 'frame-splice', fail);
   const { center, length, width, thickness, chamfer, boltDiameter, angleDeg, embed } = params;
   if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
     fail('PARAMETER', 'frame-splice center must be finite [u, v] coordinates');
@@ -170,6 +184,7 @@ export function buildFrameSplicePlate(
     height: thickness + embed,
     tag: `${at}.splice`,
   });
+  assertFramePlacement(frame, 'frame-splice', fail);
   const local = brepFromPrismatic(prism, { id: `${at}_splice` });
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
   const placed = transformBrep(local, frameAffine(frame, center[0], center[1], angleRad));

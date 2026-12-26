@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { BarocssError } from '@barocss/cad';
+import { makeNonFiniteValues } from '../../barocss-cad/test/helpers/adversarial-fixtures.mjs';
 import {
+  CutListError,
   EN_IPE_SECTIONS,
+  cutList,
+  cutListCsv,
+  cutListToReport,
+  cutPiece,
+  exportCutListCsv,
+  exportCutListJson,
   frameSection,
   isFrameSectionError,
   listStandardSectionCodes,
@@ -25,6 +34,8 @@ const xyFrame = {
   origin: [0, 0, 0],
   uAxis: [1, 0, 0],
   vAxis: [0, 1, 0],
+  basisX: [1, 0, 0],
+  basisY: [0, 1, 0],
   normal: [0, 0, 1],
   vSign: 1,
   cardinalAxis: 'z',
@@ -130,4 +141,113 @@ test('Sweep #6 computeFrameSpliceBoltCenters avoids 0*Infinity=NaN for boltsPerS
     center: [0, 0], style: 'clevis', width: 24, height: 20, thickness: 6,
     holeDiameter: 8, clevisGap: Number.NaN, angleDeg: 0, embed: 0,
   }, 'lg', fail), /PARAMETER/);
+});
+
+test('Public entrypoint admission guards reject null, undefined, non-object, malformed arrays, and makeNonFiniteValues() with structured BarocssError', () => {
+  const isTypedCutListInputError = (err) =>
+    err instanceof CutListError && err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INVALID_INPUT';
+  const isTypedFrameError = (err) =>
+    err instanceof BarocssError && !(err instanceof TypeError) && (err.code === 'INPUT' || err.code === 'PARAMETER');
+
+  for (const bad of [null, undefined, 42, 'bad', true, []]) {
+    assert.throws(() => cutPiece(bad), isTypedCutListInputError);
+    if (!Array.isArray(bad)) {
+      assert.throws(() => cutList(bad, { density: 7.85 }), isTypedCutListInputError);
+    }
+    assert.throws(() => cutList([], bad), isTypedCutListInputError);
+    assert.throws(() => cutList([bad], { density: 7.85 }), isTypedCutListInputError);
+    assert.throws(() => cutListToReport(bad), isTypedCutListInputError);
+    assert.throws(() => cutListCsv(bad), isTypedCutListInputError);
+    assert.throws(() => exportCutListJson(bad), isTypedCutListInputError);
+    assert.throws(() => exportCutListCsv(bad), isTypedCutListInputError);
+
+    // Omitted fail callback AND null/non-object spec/frame must throw structured BarocssError, never raw TypeError
+    assert.throws(() => buildFrameCornerBracket(bad), isTypedFrameError);
+    assert.throws(() => buildFrameBasePlate(bad, null), isTypedFrameError);
+    assert.throws(() => buildFrameBasePlate(xyFrame, bad), isTypedFrameError);
+    assert.throws(() => buildFrameLugSolids(bad, null), isTypedFrameError);
+    assert.throws(() => buildFrameLugSolids(xyFrame, bad), isTypedFrameError);
+    assert.throws(() => buildFrameClampSolid(bad, null), isTypedFrameError);
+    assert.throws(() => buildFrameClampSolid(xyFrame, bad), isTypedFrameError);
+    assert.throws(() => buildFrameSplicePlate(bad, null), isTypedFrameError);
+    assert.throws(() => buildFrameSplicePlate(xyFrame, bad), isTypedFrameError);
+    assert.throws(() => computeFrameSpliceBoltCenters(bad), isTypedFrameError);
+  }
+
+  // Non-member output still throws NOT_A_MEMBER CutListError; malformed member/options throw INPUT CutListError
+  assert.throws(() => cutPiece({ id: 'box1' }), err => err instanceof CutListError && err.code === 'NOT_A_MEMBER');
+  assert.throws(() => cutPiece({ id: 'm1', member: {} }), isTypedCutListInputError);
+  assert.throws(() => cutPiece({ id: 'm1', member: { section: 'SHS', area: 100, axis: [1, 0, 0], xAxis: [0, 1, 0], yAxis: [0, 0, 1], centroidLine: { start: [0, 0, 0] } } }, null), isTypedCutListInputError);
+  for (const nf of makeNonFiniteValues()) {
+    if (!Number.isFinite(nf) || nf < 0) {
+      assert.throws(() => cutPiece({ id: 'm1' }, { volume: nf }), isTypedCutListInputError);
+    }
+    assert.throws(
+      () => cutList([], { density: nf }),
+      err => err instanceof CutListError && err instanceof BarocssError && err.code === 'DENSITY',
+    );
+  }
+
+  // Malformed CutList rows / export options / frame tag
+  const emptyValidList = cutList([], { density: 7.85, material: 'S235' });
+  assert.throws(() => exportCutListJson(emptyValidList, null), isTypedCutListInputError);
+  assert.throws(() => exportCutListCsv(emptyValidList, null), isTypedCutListInputError);
+  assert.throws(() => cutListToReport({ rows: [null], totals: { quantity: 1, axisLength: 10, mass: 1 }, density: 7.85 }), isTypedCutListInputError);
+  assert.throws(() => cutListToReport({ rows: [{ item: 1, section: 'SHS', pieces: ['a'], ends: [null, null], axisLength: 10, longPoint: 10, mass: 1, totalMass: 1, quantity: 1 }], totals: { quantity: 1, axisLength: 10, mass: 1 }, density: 7.85 }), isTypedCutListInputError);
+  assert.throws(() => buildFrameCornerBracket({
+    gussetStyle: 'twin-side', legLength: 40, legHeight: 40, width: 30,
+    wallThickness: 4, gussetThickness: 3, boltDiameter: 6, slotLength: 0, holesPerLeg: 1,
+  }, ''), isTypedFrameError);
+  assert.throws(() => buildFrameBasePlate({ ...xyFrame, vSign: 0 }, {
+    center: [0, 0], width: 60, length: 60, thickness: 8, cornerRadius: 4,
+    boltPattern: '4-bolt', boltHoleDiameter: 8, boltMargin: 10, angleDeg: 0, embed: 0,
+  }), isTypedFrameError);
+
+  // Object.create(null) fields & nested member.length / member.ends guards must never throw raw TypeError
+  const nullProto = () => Object.create(null);
+  assert.throws(() => cutPiece(Object.assign(nullProto(), { id: nullProto() })), err => err instanceof CutListError && err.code === 'NOT_A_MEMBER');
+  assert.throws(() => cutList([], Object.assign(nullProto(), { density: nullProto() })), err => err instanceof CutListError && err.code === 'DENSITY');
+  assert.throws(() => buildFrameCornerBracket(Object.assign(nullProto(), { gussetStyle: nullProto() })), isTypedFrameError);
+  assert.throws(() => buildFrameCornerBracket({
+    gussetStyle: 'none', legLength: 40, legHeight: 40, width: 30,
+    wallThickness: 4, gussetThickness: 3, boltDiameter: 6, slotLength: 0, holesPerLeg: nullProto(),
+  }), isTypedFrameError);
+  assert.throws(() => buildFrameBasePlate(xyFrame, {
+    center: [0, 0], width: 60, length: 60, thickness: 8, cornerRadius: 4,
+    boltPattern: nullProto(), boltHoleDiameter: 8, boltMargin: 10, angleDeg: 0, embed: 0,
+  }), isTypedFrameError);
+  assert.throws(() => buildFrameClampSolid(xyFrame, Object.assign(nullProto(), { center: [0, 0], style: nullProto() })), isTypedFrameError);
+  assert.throws(() => buildFrameLugSolids(xyFrame, Object.assign(nullProto(), { center: [0, 0], style: nullProto() })), isTypedFrameError);
+  assert.throws(() => computeFrameSpliceBoltCenters({
+    length: 80, width: 40, chamfer: 4, boltDiameter: 8, boltsPerSide: nullProto(), boltRows: 1, seamSpan: 24, boltPitch: 20, rowGauge: 16,
+  }), isTypedFrameError);
+  assert.throws(() => computeFrameSpliceBoltCenters({
+    length: 80, width: 40, chamfer: 4, boltDiameter: 8, boltsPerSide: 1, boltRows: nullProto(), seamSpan: 24, boltPitch: 20, rowGauge: 16,
+  }), isTypedFrameError);
+
+  const validMemberBase = {
+    section: 'SHS 40x40x3',
+    area: 444,
+    length: 200,
+    axis: [1, 0, 0],
+    xAxis: [0, 1, 0],
+    yAxis: [0, 0, 1],
+    centroidLine: { start: [0, 0, 0], end: [200, 0, 0] },
+  };
+  const dummyBrep = { vertices: [], edges: [], faces: [] };
+  for (const badLen of [undefined, Number.NaN, Infinity, 0, -10, nullProto()]) {
+    assert.throws(() => cutPiece({ id: 'm1', brep: dummyBrep, member: { ...validMemberBase, length: badLen } }, { volume: 1000 }), isTypedCutListInputError);
+  }
+  for (const badEnd of [
+    null,
+    {},
+    { end: 'start', kind: 'square', point: Number.NaN },
+    { end: 'start', kind: 'through', point: 0, extended: Number.NaN },
+    { end: 'start', kind: 'mitre', point: 0, gap: Infinity },
+    { end: 'start', kind: 'mitre', point: 0, plane: null },
+    { end: 'start', kind: 'mitre', point: 0, plane: { origin: [0, 0, 0], normal: [0, 0, 0] } },
+    { end: 'start', kind: 'mitre', point: 0, plane: { origin: [Number.NaN, 0, 0], normal: [1, 0, 0] } },
+  ]) {
+    assert.throws(() => cutPiece({ id: 'm1', brep: dummyBrep, member: { ...validMemberBase, ends: [badEnd] } }, { volume: 1000 }), isTypedCutListInputError);
+  }
 });

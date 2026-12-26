@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BarocssError,
   booleanAnalytic,
   brepFromPrismatic,
   checkBrep,
@@ -8,13 +9,21 @@ import {
   faceGeometry,
   prismaticFromProfile,
 } from '@barocss/cad';
+import { makeNonFiniteValues } from '../../barocss-cad/test/helpers/adversarial-fixtures.mjs';
 
 import {
+  analyzeDraftTangentChain,
   buildMoldPartingAndShutOffs,
   buildMoldToolingSplit,
+  classifyMoldFaces,
+  draftFromPartingLine,
+  draftPreFilletedWalls,
+  draftWallsNeutralPlane,
   extractPartingLine,
+  plasticLipGroove,
   plasticMountingBoss,
   plasticRibNetwork,
+  plasticSnapCatch,
   plasticSnapFit,
 } from '../src/index.ts';
 
@@ -331,4 +340,68 @@ test('#3841 [4]: buildAnnularSnapHookBrep rejects negative/non-integer reliefSlo
   // Valid annular snap with 4 relief slots of width 2 mm (8 mm < 31.42 mm) succeeds strictly!
   const ok = plasticSnapFit(shell, { ...baseAnnular, reliefSlotCount: 4, reliefSlotWidth: 2.0 });
   assert.equal(checkBrep(ok.brep, { strict: true }).valid, true);
+});
+
+test('Public mold-plastics & draft entrypoint admission guards reject null, undefined, non-B-Rep targets, and malformed options with structured BarocssError', () => {
+  const shell = makeShelledBoxEnclosure();
+  const isTypedInputError = (err) =>
+    err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INPUT';
+
+  for (const bad of [null, undefined, 42, 'bad', true, [], {}, { faces: [] }]) {
+    assert.throws(() => plasticRibNetwork(bad, null), isTypedInputError);
+    assert.throws(() => plasticMountingBoss(bad, null), isTypedInputError);
+    assert.throws(() => plasticSnapFit(bad, null), isTypedInputError);
+    assert.throws(() => plasticSnapCatch(bad, null), isTypedInputError);
+    assert.throws(() => plasticLipGroove(bad, null), isTypedInputError);
+
+    assert.throws(() => buildMoldToolingSplit(bad), isTypedInputError);
+    assert.throws(() => buildMoldToolingSplit({ part: bad }), isTypedInputError);
+    assert.throws(() => classifyMoldFaces(bad), isTypedInputError);
+    assert.throws(() => extractPartingLine(bad), isTypedInputError);
+    assert.throws(() => buildMoldPartingAndShutOffs(bad), isTypedInputError);
+
+    assert.throws(() => analyzeDraftTangentChain(bad, null), isTypedInputError);
+    assert.throws(() => draftWallsNeutralPlane(bad, null), isTypedInputError);
+    assert.throws(() => draftFromPartingLine(bad, null), isTypedInputError);
+    assert.throws(() => draftPreFilletedWalls(bad, null), isTypedInputError);
+  }
+
+  for (const badOpt of [null, undefined, 42, 'bad', [], { id: 123 }, { face: 99 }, { plane: null }]) {
+    assert.throws(() => plasticRibNetwork(shell, badOpt), isTypedInputError);
+    assert.throws(() => plasticMountingBoss(shell, badOpt), isTypedInputError);
+    assert.throws(() => plasticSnapFit(shell, badOpt), isTypedInputError);
+    assert.throws(() => plasticSnapCatch(shell, badOpt), isTypedInputError);
+    assert.throws(() => plasticLipGroove(shell, badOpt), isTypedInputError);
+  }
+
+  for (const badOpt of [null, undefined, 42, 'bad', []]) {
+    assert.throws(() => analyzeDraftTangentChain(shell, badOpt), isTypedInputError);
+    assert.throws(() => draftWallsNeutralPlane(shell, badOpt), isTypedInputError);
+    assert.throws(() => draftFromPartingLine(shell, badOpt), isTypedInputError);
+    assert.throws(() => draftPreFilletedWalls(shell, badOpt), isTypedInputError);
+  }
+
+  assert.throws(() => buildMoldToolingSplit({ part: shell, id: 123 }), isTypedInputError);
+  assert.throws(() => buildMoldToolingSplit({ part: shell, partingMode: 'bogus' }), isTypedInputError);
+  assert.throws(() => buildMoldToolingSplit({ part: shell, sideCoreDirections: 'not-array' }), isTypedInputError);
+  for (const nf of makeNonFiniteValues()) {
+    assert.throws(() => buildMoldToolingSplit({ part: shell, moldBlockPaddingMM: nf }), isTypedInputError);
+    assert.throws(() => buildMoldToolingSplit({ part: shell, moldBlockMarginZMM: nf }), isTypedInputError);
+  }
+
+  // Object.create(null) option objects and fields must throw structured BarocssError, never TypeError
+  const nullProto = () => Object.create(null);
+  const isTypedPlasticOrDraftError = err => err instanceof BarocssError && !(err instanceof TypeError);
+  assert.throws(() => plasticRibNetwork(shell, nullProto()), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticRibNetwork(shell, Object.assign(nullProto(), { direction: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticRibNetwork(shell, Object.assign(nullProto(), { lines: [[[0, 0], [5, 0]]], thickness: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticMountingBoss(shell, nullProto()), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticMountingBoss(shell, Object.assign(nullProto(), { center: [0, 0], height: nullProto(), outerDiameter: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticSnapFit(shell, nullProto()), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticSnapFit(shell, Object.assign(nullProto(), { style: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticSnapCatch(shell, Object.assign(nullProto(), { style: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticLipGroove(shell, Object.assign(nullProto(), { mode: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => buildMoldToolingSplit(Object.assign(nullProto(), { part: shell, partingMode: nullProto() })), isTypedInputError);
+  assert.throws(() => buildMoldToolingSplit(Object.assign(nullProto(), { part: shell, partingZOverride: nullProto() })), isTypedInputError);
+  assert.throws(() => draftFromPartingLine(shell, Object.assign(nullProto(), { mode: nullProto() })), isTypedInputError);
 });

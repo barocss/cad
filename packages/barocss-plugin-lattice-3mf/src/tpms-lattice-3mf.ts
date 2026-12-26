@@ -165,6 +165,9 @@ function resolveValidatedCellSize(
  * Evaluates a canonical Triply Periodic Minimal Surface (TPMS) implicit function f(x, y, z)
  * with periodic cell dimensions `(cx, cy, cz)` in mm. Zero-level set f = 0 is the minimal surface.
  */
+const fmtL = (v: unknown): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' || v == null ? String(v) : '[object]';
+
 export function evaluateTpmsField(
   kind: TpmsKind,
   x: number,
@@ -173,10 +176,10 @@ export function evaluateTpmsField(
   cellSizeMM: number | readonly [number, number, number],
 ): number {
   if (!VALID_TPMS_KINDS.has(kind)) {
-    throw new RangeError(`Unknown TPMS kind "${String(kind)}" (expected gyroid, schwarz-p, schwarz-d, or lidinoid)`);
+    throw new RangeError(`Unknown TPMS kind "${fmtL(kind)}" (expected gyroid, schwarz-p, schwarz-d, or lidinoid)`);
   }
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-    throw new RangeError(`TPMS evaluation coordinates (x, y, z) must be finite (got ${x}, ${y}, ${z})`);
+    throw new RangeError(`TPMS evaluation coordinates (x, y, z) must be finite (got ${fmtL(x)}, ${fmtL(y)}, ${fmtL(z)})`);
   }
   const [cx, cy, cz] = resolveValidatedCellSize(cellSizeMM);
   const X = (2 * Math.PI * x) / cx;
@@ -220,17 +223,68 @@ const CUBE_TETS: readonly (readonly [number, number, number, number])[] = [
   [0, 4, 5, 7],
 ];
 
+function latticeInputRefusal(detail: string): never {
+  throw kernelRefusal('lattice-3mf', 'INPUT', `[INVALID_INPUT] ${detail}`, undefined, {
+    diagnosticCode: 'LATTICE_INVALID_INPUT',
+    recoveryHint: 'Provide a non-null specification object and numeric array or TypedArray triangle mesh buffers.',
+  });
+}
+
+function isNumericMeshBuffer(value: unknown): value is ArrayLike<number> {
+  return (
+    Array.isArray(value)
+    || (
+      ArrayBuffer.isView(value)
+      && !(value instanceof DataView)
+      && !(value instanceof BigInt64Array)
+      && !(value instanceof BigUint64Array)
+    )
+  );
+}
+
+function assertAmMeshAndOptions(
+  mesh: unknown,
+  options: unknown,
+  caller: string,
+): asserts mesh is IndexedTriangleMesh3D {
+  if (!mesh || typeof mesh !== 'object' || Array.isArray(mesh)) {
+    latticeInputRefusal(`${caller} requires a mesh object with positions and indices`);
+  }
+  const m = mesh as { positions?: unknown; indices?: unknown };
+  if (!isNumericMeshBuffer(m.positions) || m.positions.length < 3 || m.positions.length % 3 !== 0) {
+    latticeInputRefusal(`${caller} requires mesh.positions as an array or TypedArray of length >= 3 divisible by 3`);
+  }
+  if (!isNumericMeshBuffer(m.indices) || m.indices.length < 3 || m.indices.length % 3 !== 0) {
+    latticeInputRefusal(`${caller} requires mesh.indices as an array or TypedArray of length >= 3 divisible by 3`);
+  }
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+    latticeInputRefusal(`${caller} options must be an object`);
+  }
+}
+
 /**
  * Generates an indexed watertight triangle mesh of a TPMS lattice inside `spec.bounds`
  * (optionally clipped by `spec.domainSdf <= 0`) using ambiguity-free Marching Tetrahedra.
  */
 export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResult {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    latticeInputRefusal('generateTpmsLatticeMesh requires a TpmsLatticeSpec object');
+  }
+  if (spec.kind === undefined) {
+    latticeInputRefusal('generateTpmsLatticeMesh requires spec.kind');
+  }
+  if (spec.thresholdFn !== undefined && typeof spec.thresholdFn !== 'function') {
+    latticeInputRefusal('generateTpmsLatticeMesh spec.thresholdFn must be a function');
+  }
+  if (spec.domainSdf !== undefined && typeof spec.domainSdf !== 'function') {
+    latticeInputRefusal('generateTpmsLatticeMesh spec.domainSdf must be a function');
+  }
   if (!VALID_TPMS_KINDS.has(spec.kind)) {
-    throw new RangeError(`Unknown TPMS kind "${String(spec.kind)}" (expected gyroid, schwarz-p, schwarz-d, or lidinoid)`);
+    throw new RangeError(`Unknown TPMS kind "${fmtL(spec.kind)}" (expected gyroid, schwarz-p, schwarz-d, or lidinoid)`);
   }
   const mode: TpmsSolidMode = spec.mode ?? 'sheet';
   if (!VALID_TPMS_MODES.has(mode)) {
-    throw new RangeError(`Unknown TPMS solid mode "${String(mode)}" (expected sheet or network)`);
+    throw new RangeError(`Unknown TPMS solid mode "${fmtL(mode)}" (expected sheet or network)`);
   }
   if (
     !Array.isArray(spec.bounds)
@@ -252,7 +306,7 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
     || !Number.isInteger(res[1]) || res[1] < 2
     || !Number.isInteger(res[2]) || res[2] < 2
   ) {
-    throw new RangeError(`spec.resolution must be 3 finite integers >= 2 (got [${String(res)}])`);
+    throw new RangeError(`spec.resolution must be 3 finite integers >= 2 (got [${fmtL(res)}])`);
   }
   const [gx, gy, gz] = res;
   const totalNodes = (gx + 1) * (gy + 1) * (gz + 1);
@@ -263,7 +317,7 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
   }
   const defaultThresh = spec.isoThreshold ?? (mode === 'sheet' ? 0.35 : 0.0);
   if (!Number.isFinite(defaultThresh)) {
-    throw new RangeError(`spec.isoThreshold must be finite (got ${defaultThresh})`);
+    throw new RangeError(`spec.isoThreshold must be finite (got ${fmtL(defaultThresh)})`);
   }
 
   const sx = (maxX - minX) / gx;
@@ -592,7 +646,7 @@ function resolveAmPrintabilityOptions(options: AmPrintabilityOptions): {
     || !Number.isFinite(bRaw[1])
     || !Number.isFinite(bRaw[2])
   ) {
-    throw new RangeError(`AM analysis buildDirection must be a finite 3-element vector (got ${String(bRaw)}).`);
+    throw new RangeError(`AM analysis buildDirection must be a finite 3-element vector (got ${fmtL(bRaw)}).`);
   }
   const bLen = Math.hypot(bRaw[0], bRaw[1], bRaw[2]);
   if (!Number.isFinite(bLen) || bLen <= 1e-12) {
@@ -612,12 +666,12 @@ function resolveAmPrintabilityOptions(options: AmPrintabilityOptions): {
     || maxOverhangDeg < 0
     || maxOverhangDeg > 90
   ) {
-    throw new RangeError(`AM analysis maxOverhangDeg must be a finite number in [0, 90] (got ${String(maxOverhangDeg)}).`);
+    throw new RangeError(`AM analysis maxOverhangDeg must be a finite number in [0, 90] (got ${fmtL(maxOverhangDeg)}).`);
   }
 
   const bedTol = options.bedToleranceMM ?? 0.2;
   if (typeof bedTol !== 'number' || !Number.isFinite(bedTol) || bedTol < 0) {
-    throw new RangeError(`AM analysis bedToleranceMM must be a finite non-negative number (got ${String(bedTol)}).`);
+    throw new RangeError(`AM analysis bedToleranceMM must be a finite non-negative number (got ${fmtL(bedTol)}).`);
   }
 
   return {
@@ -638,6 +692,7 @@ export function analyzeAmPrintability(
   mesh: IndexedTriangleMesh3D,
   options: AmPrintabilityOptions = {},
 ): AmPrintabilityReport {
+  assertAmMeshAndOptions(mesh, options, 'analyzeAmPrintability');
   const { bx, by, bz, cosOverhang, bedTol } = resolveAmPrintabilityOptions(options);
 
   const pos = mesh.positions;
@@ -651,7 +706,7 @@ export function analyzeAmPrintability(
   for (let i = 0; i < idx.length; i++) {
     const vi = idx[i];
     if (!Number.isInteger(vi) || vi < 0 || vi >= vertCount) {
-      throw new RangeError(`analyzeAmPrintability: triangle index ${vi} out of bounds for ${vertCount} vertices`);
+      throw new RangeError(`analyzeAmPrintability: triangle index ${fmtL(vi)} out of bounds for ${vertCount} vertices`);
     }
   }
   let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -1171,9 +1226,10 @@ export function analyzeAmManifoldAndSupports(
   mesh: IndexedTriangleMesh3D,
   options: AmPrintabilityOptions & { readonly supportSpacingMM?: number } = {},
 ): AmManifoldDfmReport {
+  assertAmMeshAndOptions(mesh, options, 'analyzeAmManifoldAndSupports');
   const rawSpacing = options.supportSpacingMM ?? 8;
   if (typeof rawSpacing !== 'number' || !Number.isFinite(rawSpacing) || rawSpacing <= 0) {
-    throw new RangeError(`AM support analysis supportSpacingMM must be a positive finite number (got ${String(rawSpacing)}).`);
+    throw new RangeError(`AM support analysis supportSpacingMM must be a positive finite number (got ${fmtL(rawSpacing)}).`);
   }
   const { bx, by, bz, cosOverhang: cosOver, bedTol } = resolveAmPrintabilityOptions(options);
   const spacing = Math.max(2, rawSpacing);
@@ -1390,11 +1446,17 @@ function unitQuadPlaneStressK0(nu = 0.3): Float64Array {
  * optimization with sensitivity filtering and Optimality Criteria (OC) updates.
  */
 export function runSimpTopologyOptimization2D(spec: SimpTopoOptSpec): SimpTopoOptResult {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    latticeInputRefusal('runSimpTopologyOptimization2D requires a SimpTopoOptSpec object');
+  }
+  if (spec.nx === undefined || spec.ny === undefined || spec.targetVolumeFraction === undefined) {
+    latticeInputRefusal('runSimpTopologyOptimization2D requires nx, ny, and targetVolumeFraction');
+  }
   if (!Number.isInteger(spec.nx) || spec.nx < 4 || spec.nx > MAX_SIMP_GRID_AXIS) {
-    throw new RangeError(`nx must be an integer in [4, ${MAX_SIMP_GRID_AXIS}] (got ${spec.nx})`);
+    throw new RangeError(`nx must be an integer in [4, ${MAX_SIMP_GRID_AXIS}] (got ${fmtL(spec.nx)})`);
   }
   if (!Number.isInteger(spec.ny) || spec.ny < 4 || spec.ny > MAX_SIMP_GRID_AXIS) {
-    throw new RangeError(`ny must be an integer in [4, ${MAX_SIMP_GRID_AXIS}] (got ${spec.ny})`);
+    throw new RangeError(`ny must be an integer in [4, ${MAX_SIMP_GRID_AXIS}] (got ${fmtL(spec.ny)})`);
   }
   const nx = spec.nx;
   const ny = spec.ny;
@@ -1406,27 +1468,27 @@ export function runSimpTopologyOptimization2D(spec: SimpTopoOptSpec): SimpTopoOp
   }
   const volFrac = spec.targetVolumeFraction;
   if (!(Number.isFinite(volFrac) && volFrac >= 0.15 && volFrac <= 0.9)) {
-    throw new RangeError(`targetVolumeFraction must lie in [0.15, 0.90] (got ${volFrac})`);
+    throw new RangeError(`targetVolumeFraction must lie in [0.15, 0.90] (got ${fmtL(volFrac)})`);
   }
   const penal = spec.penalization ?? 3.0;
   if (!Number.isFinite(penal) || penal <= 0 || penal > MAX_SIMP_PENALIZATION) {
-    throw new RangeError(`penalization must be a finite number in (0, ${MAX_SIMP_PENALIZATION}] (got ${penal})`);
+    throw new RangeError(`penalization must be a finite number in (0, ${MAX_SIMP_PENALIZATION}] (got ${fmtL(penal)})`);
   }
   const rawFilterRadius = spec.filterRadius ?? 1.5;
   if (!Number.isFinite(rawFilterRadius) || rawFilterRadius <= 0 || rawFilterRadius > MAX_SIMP_FILTER_RADIUS) {
     throw new RangeError(
-      `filterRadius must be a finite number in (0, ${MAX_SIMP_FILTER_RADIUS}] (got ${rawFilterRadius})`,
+      `filterRadius must be a finite number in (0, ${MAX_SIMP_FILTER_RADIUS}] (got ${fmtL(rawFilterRadius)})`,
     );
   }
   const rmin = Math.max(1.05, rawFilterRadius);
   const rawMaxIter = spec.maxIterations ?? 22;
   if (!Number.isInteger(rawMaxIter) || rawMaxIter < 1 || rawMaxIter > MAX_SIMP_ITERATIONS) {
-    throw new RangeError(`maxIterations must be an integer in [1, ${MAX_SIMP_ITERATIONS}] (got ${rawMaxIter})`);
+    throw new RangeError(`maxIterations must be an integer in [1, ${MAX_SIMP_ITERATIONS}] (got ${fmtL(rawMaxIter)})`);
   }
   const maxIter = Math.max(5, Math.min(60, rawMaxIter));
   const loadCase = spec.loadCase ?? 'cantilever';
   if (!VALID_SIMP_LOAD_CASES.has(loadCase)) {
-    throw new RangeError(`Unknown SIMP loadCase "${String(loadCase)}" (expected cantilever or mbb-bracket)`);
+    throw new RangeError(`Unknown SIMP loadCase "${fmtL(loadCase)}" (expected cantilever or mbb-bracket)`);
   }
 
   const nNodes = (nx + 1) * (ny + 1);

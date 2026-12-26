@@ -7,6 +7,7 @@
 // distances (Ericson 5.1.5 and 5.1.9). It replaces the studio's box-pruned all-pairs search (RM6) and its vertex-only
 // clearance (A2.2). No allocation per pair.
 import { triangleBvh, type TriangleBvh } from './triangle-bvh.js';
+import { kernelRefusal } from '../core/barocss-error.js';
 import { clamp } from '../core/vec3.js';
 
 export interface MeshClearance {
@@ -26,8 +27,47 @@ export interface MeshClearanceOptions {
 const TA = new Float64Array(9), TB = new Float64Array(9), CP = new Float64Array(6), BEST = new Float64Array(6);
 let stack = new Int32Array(512);
 
+const isMeshBuf = (v: unknown): v is ArrayLike<number> =>
+  Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView) && !(v instanceof BigInt64Array) && !(v instanceof BigUint64Array));
+
+const isValidPosBuf = (p: unknown): p is ArrayLike<number> => {
+  if (!isMeshBuf(p) || p.length % 3 !== 0) return false;
+  for (let i = 0; i < p.length; i++) if (typeof p[i] !== 'number' || !Number.isFinite(p[i])) return false;
+  return true;
+};
+
+const isValidIdxBuf = (idx: unknown, nv: number): idx is ArrayLike<number> => {
+  if (!isMeshBuf(idx) || idx.length % 3 !== 0 || (idx.length > 0 && nv < 1)) return false;
+  for (let i = 0; i < idx.length; i++) {
+    const v = idx[i];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v >= nv) return false;
+  }
+  return true;
+};
+
+const isValidBvh = (b: unknown): b is TriangleBvh => {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return false;
+  const t = b as Partial<TriangleBvh>;
+  if (
+    !isValidPosBuf(t.positions) || !isValidIdxBuf(t.indices, (t.positions as ArrayLike<number>).length / 3)
+    || !isMeshBuf(t.order) || !isMeshBuf(t.box) || !isMeshBuf(t.left) || !isMeshBuf(t.start) || !isMeshBuf(t.count)
+  ) return false;
+  const nn = t.left.length;
+  if (t.order.length > 0 && (nn < 1 || t.box.length < 6 * nn || t.start.length < nn || t.count.length < nn)) return false;
+  return t.order.length === 0 || t.box.length >= 6;
+};
+
 /** The least distance between two meshes' surfaces (squared internally; exact up to rounding), with the closest points. */
 export function meshClearance(pa: ArrayLike<number>, ia: ArrayLike<number>, pb: ArrayLike<number>, ib: ArrayLike<number>, options: MeshClearanceOptions = {}): MeshClearance {
+  if (
+    !isValidPosBuf(pa) || !isValidIdxBuf(ia, pa.length / 3)
+    || !isValidPosBuf(pb) || !isValidIdxBuf(ib, pb.length / 3)
+    || (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)))
+    || (options?.bvhA !== undefined && !isValidBvh(options.bvhA))
+    || (options?.bvhB !== undefined && !isValidBvh(options.bvhB))
+  ) {
+    throw kernelRefusal('mesh-clearance', 'INPUT', '[INVALID_INPUT] meshClearance requires finite positions, valid in-range integer triangle indices, and valid optional BVHs.');
+  }
   if (!(ia.length >= 3 && ib.length >= 3)) return { distance: Infinity, pointA: null, pointB: null, triangleA: -1, triangleB: -1 };
   const A = options.bvhA ?? triangleBvh(pa, ia), B = options.bvhB ?? triangleBvh(pb, ib);
   if (A.order.length === 0 || B.order.length === 0 || A.box.length < 6 || B.box.length < 6) {

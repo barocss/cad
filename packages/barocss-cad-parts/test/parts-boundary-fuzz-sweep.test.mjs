@@ -1,17 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkBrep } from '@barocss/cad';
+import { BarocssError, checkBrep } from '@barocss/cad';
+import { makeNonFiniteValues } from '../../barocss-cad/test/helpers/adversarial-fixtures.mjs';
 import {
   bearingRowProblem,
+  bevelGear,
+  bevelGearDimensions,
   buildHexStandoff,
   createAnchoredBearing,
   createAnchoredHexBolt,
   createAnchoredHexNut,
+  internalGear,
+  internalGearDimensions,
+  isGearError,
   lookupFit,
   openBeltLength,
+  spurGear,
   spurGearDimensions,
+  spurRack,
+  spurRackDimensions,
   throatedWheelGeom,
+  worm,
   wormDimensions,
+  wormWheelSpec,
 } from '../src/index.ts';
 import { buildBellcrank } from '../src/bellcrank.ts';
 import { buildClevisFork } from '../src/clevis-fork.ts';
@@ -469,4 +480,81 @@ test('package-wide sweep: anchored-parts prototype safety & core families reject
     assert.throws(() => lookupFit([], 'H7', bad));
   }
   assert.ok(bearingRowProblem({ id: 'x', bore: Number.NaN, outside: 30, width: 10, estimate: true }) !== null);
+});
+
+test('Public gear entrypoint admission guards reject null, undefined, non-object specs/options, and makeNonFiniteValues() with structured gearError', () => {
+  const isInvalidGearInput = (err) =>
+    isGearError(err) && err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INVALID_INPUT';
+
+  const validSpur = { module: 2, teeth: 20, faceWidth: 10 };
+  const validRack = { module: 2, teeth: 8, faceWidth: 10, height: 10 };
+  const validBevel = { module: 2, teeth: 20, mateTeeth: 30, faceWidth: 8 };
+  const validRing = { module: 2, teeth: 40, faceWidth: 10, rimDiameter: 100 };
+  const validWorm = { axialModule: 3, starts: 2, diameter: 44, hand: 'right', length: 40 };
+
+  for (const bad of [null, undefined, 30, 'bad', false, []]) {
+    assert.throws(() => spurGear(bad), isInvalidGearInput);
+    assert.throws(() => spurGearDimensions(bad), isInvalidGearInput);
+    assert.throws(() => spurRack(bad), isInvalidGearInput);
+    assert.throws(() => spurRackDimensions(bad), isInvalidGearInput);
+    assert.throws(() => bevelGear(bad), isInvalidGearInput);
+    assert.throws(() => bevelGearDimensions(bad), isInvalidGearInput);
+    assert.throws(() => internalGear(bad), isInvalidGearInput);
+    assert.throws(() => internalGearDimensions(bad), isInvalidGearInput);
+    assert.throws(() => worm(bad), isInvalidGearInput);
+    assert.throws(() => wormDimensions(bad), isInvalidGearInput);
+    assert.throws(() => wormWheelSpec(bad, 30), isInvalidGearInput);
+    assert.throws(() => wormWheelSpec(validWorm, bad), isInvalidGearInput);
+  }
+
+  for (const badOpt of [null, 42, 'id', [], { id: 123 }]) {
+    assert.throws(() => spurGear(validSpur, badOpt), isInvalidGearInput);
+    assert.throws(() => spurRack(validRack, badOpt), isInvalidGearInput);
+    assert.throws(() => bevelGear(validBevel, badOpt), isInvalidGearInput);
+    assert.throws(() => internalGear(validRing, badOpt), isInvalidGearInput);
+    assert.throws(() => worm(validWorm, badOpt), isInvalidGearInput);
+  }
+
+  assert.throws(() => bevelGear({ ...validBevel, spiral: null }), isInvalidGearInput);
+  assert.throws(() => internalGear({ ...validRing, rootPolicy: 'shaper-cut', cutter: null }), isInvalidGearInput);
+
+  for (const nf of makeNonFiniteValues()) {
+    assert.throws(() => spurGear({ ...validSpur, module: nf }), isInvalidGearInput);
+    assert.throws(() => spurRack({ ...validRack, module: nf }), isInvalidGearInput);
+    assert.throws(() => bevelGear({ ...validBevel, module: nf }), isInvalidGearInput);
+    assert.throws(() => internalGear({ ...validRing, module: nf }), isInvalidGearInput);
+    assert.throws(() => worm({ ...validWorm, axialModule: nf }), isInvalidGearInput);
+    assert.throws(() => wormWheelSpec(validWorm, { teeth: nf, faceWidth: 12 }), isInvalidGearInput);
+    assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: nf }), isInvalidGearInput);
+    if (!Number.isFinite(nf)) {
+      assert.throws(() => spurGear({ ...validSpur, minimumRim: nf }), isInvalidGearInput);
+      assert.throws(() => spurRack({ ...validRack, pressureAngle: nf }), isInvalidGearInput);
+      assert.throws(() => bevelGear({ ...validBevel, profileShiftCoefficient: nf }), isInvalidGearInput);
+      assert.throws(() => bevelGear({ ...validBevel, offset: nf }), isInvalidGearInput);
+      assert.throws(() => bevelGear({ ...validBevel, minimumRim: nf }), isInvalidGearInput);
+      assert.throws(() => internalGear({ ...validRing, minimumRim: nf }), isInvalidGearInput);
+      assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, profileShiftCoefficient: nf }), isInvalidGearInput);
+    }
+  }
+
+  // Object.create(null) specs/fields and wormWheelSpec rootPolicy/toolTipRadius guards
+  const nullProto = () => Object.create(null);
+  const isAnyGearError = err => isGearError(err) && err instanceof BarocssError && !(err instanceof TypeError);
+  assert.throws(() => spurGear(nullProto()), isInvalidGearInput);
+  assert.throws(() => spurGear({ ...validSpur, rootPolicy: nullProto() }), isInvalidGearInput);
+  assert.throws(() => spurRack({ ...validRack, rootPolicy: nullProto() }), isInvalidGearInput);
+  assert.throws(() => bevelGear({ ...validBevel, pressureAngle: nullProto() }), isAnyGearError);
+  assert.throws(() => bevelGear({ ...validBevel, system: nullProto() }), isAnyGearError);
+  assert.throws(() => internalGear({ ...validRing, rootPolicy: nullProto() }), isInvalidGearInput);
+  assert.throws(() => worm({ ...validWorm, form: nullProto() }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, nullProto()), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'bogus' }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: nullProto() }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, toolTipRadius: 0.5 }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'generated', toolTipRadius: -0.1 }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'generated', toolTipRadius: Number.NaN }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'generated', toolTipRadius: nullProto() }), isInvalidGearInput);
+  const validGenWheel = wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'generated', toolTipRadius: 0.6 });
+  assert.equal(validGenWheel.rootPolicy, 'generated');
+  assert.equal(validGenWheel.toolTipRadius, 0.6);
 });
