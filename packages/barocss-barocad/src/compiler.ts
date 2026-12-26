@@ -205,18 +205,349 @@ function parseVec2(raw: string, env: Readonly<Record<string, number>>): [number,
   return [evaluateBarocadExpr(parts[0], env), evaluateBarocadExpr(parts[1], env)];
 }
 
-function parsePolygon2D(raw: string, env: Readonly<Record<string, number>>): [number, number][] {
+function extractLeadingArrayAndRest(raw: string, label: string): { arrRaw: string; restRaw: string } {
   const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`Expected polygon [[x,y], ...], got "${raw}"`);
-  const items = splitTopLevelCommas(trimmed.slice(1, -1));
+  if (!trimmed.startsWith('[')) throw new Error(`Expected ${label} [[x,y], ...], got "${raw}"`);
+  let depth = 0;
+  let endIdx = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  if (endIdx < 0) throw new Error(`Unterminated ${label} array in "${raw}"`);
+  return {
+    arrRaw: trimmed.slice(0, endIdx + 1),
+    restRaw: trimmed.slice(endIdx + 1).trim(),
+  };
+}
+
+function arcCenterFromBulge2D(
+  a: readonly [number, number],
+  b: readonly [number, number],
+  bulge: number,
+): [number, number] {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const c = Math.hypot(dx, dy);
+  if (!(c > 0) || !Number.isFinite(bulge) || bulge === 0) {
+    throw new Error('Invalid corner arc chord or bulge');
+  }
+  const mx = (a[0] + b[0]) / 2;
+  const my = (a[1] + b[1]) / 2;
+  const nx = -dy / c;
+  const ny = dx / c;
+  const d = ((c / 2) * (1 - bulge * bulge)) / (2 * bulge);
+  return [mx + nx * d, my + ny * d];
+}
+
+function buildPolygonSketchNode(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  plane: DocPlane,
+): Extract<ModelNode, { kind: 'sketch' }> {
+  const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'polygon');
+  const kv = restRaw ? parseKvArgs(restRaw) : {};
+  for (const key of Object.keys(kv)) {
+    if (key !== 'corner_r') {
+      throw new Error(`Unknown polygon option "${key}" (expected corner_r=<mm>)`);
+    }
+  }
+  const items = splitTopLevelCommas(arrRaw.slice(1, -1));
   if (items.length < 3) throw new Error('Polygon requires at least 3 points');
-  return items.map((item) => {
+  const points: [number, number][] = items.map((item) => {
     const t = item.trim();
     if (!t.startsWith('[') || !t.endsWith(']')) throw new Error(`Expected [x,y] point, got "${item}"`);
     const coords = splitTopLevelCommas(t.slice(1, -1));
     if (coords.length !== 2) throw new Error(`Expected 2 coordinates in "${item}"`);
-    return [evaluateBarocadExpr(coords[0], env), evaluateBarocadExpr(coords[1], env)];
+    const x = evaluateBarocadExpr(coords[0], env);
+    const y = evaluateBarocadExpr(coords[1], env);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error('Polygon coordinates must be finite');
+    }
+    return [x, y];
   });
+
+  if (
+    points.length >= 4 &&
+    Math.hypot(points[points.length - 1][0] - points[0][0], points[points.length - 1][1] - points[0][1]) <= 1e-7
+  ) {
+    points.pop();
+  }
+  if (points.length < 3) {
+    throw new Error('Polygon requires at least 3 distinct vertices');
+  }
+
+  if (kv.corner_r === undefined) {
+    return { kind: 'sketch', profile: 'polygon', points, plane };
+  }
+
+  const cornerR = evaluateBarocadExpr(kv.corner_r, env);
+  if (!Number.isFinite(cornerR) || cornerR <= 0) {
+    throw new Error(`polygon corner_r must be a positive finite number, got "${kv.corner_r}"`);
+  }
+
+  const n = points.length;
+  const segLens: number[] = new Array(n);
+  const segDirs: [number, number][] = new Array(n);
+  let twiceArea = 0;
+  for (let i = 0; i < n; i++) {
+    const p0 = points[i];
+    const p1 = points[(i + 1) % n];
+    const dx = p1[0] - p0[0];
+    const dy = p1[1] - p0[1];
+    const len = Math.hypot(dx, dy);
+    if (!(len > 1e-6)) {
+      throw new Error(`polygon with corner_r requires distinct consecutive vertices (degenerate edge ${i})`);
+    }
+    segLens[i] = len;
+    segDirs[i] = [dx / len, dy / len];
+    twiceArea += p0[0] * p1[1] - p1[0] * p0[1];
+  }
+  if (!(Math.abs(twiceArea) > 1e-6)) {
+    throw new Error('polygon with corner_r must enclose non-zero area');
+  }
+
+  interface PolygonCornerArcSpec {
+    readonly turnAngle: number;
+    readonly setback: number;
+    readonly bulge: number;
+    readonly uIn: [number, number];
+    readonly uOut: [number, number];
+  }
+  const corners: (PolygonCornerArcSpec | null)[] = new Array(n).fill(null);
+  const setbacks: number[] = new Array(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    const uIn = segDirs[(i - 1 + n) % n];
+    const uOut = segDirs[i];
+    const crossZ = uIn[0] * uOut[1] - uIn[1] * uOut[0];
+    const dotXY = clamp(uIn[0] * uOut[0] + uIn[1] * uOut[1], -1, 1);
+    const signedTurn = Math.atan2(crossZ, dotXY);
+    const turnAngle = Math.abs(signedTurn);
+    if (turnAngle >= Math.PI - 1e-3) {
+      throw new Error(`polygon corner_r cannot fillet a 180-degree spike reversal at vertex ${i}`);
+    }
+    if (turnAngle <= 1e-4) {
+      continue;
+    }
+    const setback = cornerR * Math.tan(turnAngle / 2);
+    // Exact DXF/sketch arc bulge = signedSign * tan(turnAngle / 4) = tan(signedTurn / 4)
+    const bulge = Math.tan(signedTurn / 4);
+    corners[i] = { turnAngle, setback, bulge, uIn, uOut };
+    setbacks[i] = setback;
+  }
+
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    const needed = setbacks[i] + setbacks[next];
+    if (needed > segLens[i] + 1e-6) {
+      throw new Error(
+        `polygon corner_r=${cornerR} mm is too large for edge ${i} of length ${segLens[i].toFixed(2)} mm (requires >= ${needed.toFixed(2)} mm)`,
+      );
+    }
+  }
+
+  const tIn: [number, number][] = new Array(n);
+  const tOut: [number, number][] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = corners[i];
+    const p = points[i];
+    if (c) {
+      tIn[i] = [p[0] - c.setback * c.uIn[0], p[1] - c.setback * c.uIn[1]];
+      tOut[i] = [p[0] + c.setback * c.uOut[0], p[1] + c.setback * c.uOut[1]];
+    } else {
+      tIn[i] = [p[0], p[1]];
+      tOut[i] = [p[0], p[1]];
+    }
+  }
+
+  const hasLineAfter: boolean[] = new Array(n).fill(true);
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    const remLen = segLens[i] - setbacks[i] - setbacks[next];
+    if (remLen <= 1e-6 || Math.hypot(tIn[next][0] - tOut[i][0], tIn[next][1] - tOut[i][1]) <= 1e-6) {
+      hasLineAfter[i] = false;
+      tIn[next] = [tOut[i][0], tOut[i][1]];
+    }
+  }
+
+  const segments: LoopSegment[] = [];
+  for (let i = 0; i < n; i++) {
+    const c = corners[i];
+    if (c) {
+      const center = arcCenterFromBulge2D(tIn[i], tOut[i], c.bulge);
+      segments.push({
+        kind: 'arc',
+        start: tIn[i],
+        center,
+        direction: c.bulge > 0 ? 'ccw' : 'cw',
+      });
+    }
+    if (hasLineAfter[i]) {
+      segments.push({
+        kind: 'line',
+        start: tOut[i],
+      });
+    }
+  }
+  if (segments.length < 2) {
+    throw new Error('polygon corner_r collapsed to fewer than 2 profile segments');
+  }
+  return { kind: 'sketch', profile: 'loop', segments, plane };
+}
+
+function parsePipePathPoints3D(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+  requireThreePoints: boolean,
+): [number, number, number][] {
+  if (!raw) throw new Error('pipe requires path=[[x,y,z], ...]');
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    throw new Error(`Expected pipe path=[[x,y,z], ...], got "${raw}"`);
+  }
+  const items = splitTopLevelCommas(trimmed.slice(1, -1));
+  if (items.length < 2) throw new Error('pipe path requires at least 2 points');
+  if (requireThreePoints && items.length < 3) {
+    throw new Error('pipe path with corner_r requires at least 3 points');
+  }
+  let arity: 2 | 3 | null = null;
+  const pts: [number, number, number][] = [];
+  for (const item of items) {
+    const t = item.trim();
+    if (!t.startsWith('[') || !t.endsWith(']')) {
+      throw new Error(`Expected [x,y,z] point in pipe path, got "${item}"`);
+    }
+    const coords = splitTopLevelCommas(t.slice(1, -1));
+    if (coords.length !== 2 && coords.length !== 3) {
+      throw new Error(`Expected 2 or 3 coordinates in pipe path point "${item}"`);
+    }
+    if (arity === null) arity = coords.length as 2 | 3;
+    else if (arity !== coords.length) {
+      throw new Error('pipe path points must all be 2D [x,y] or all 3D [x,y,z]');
+    }
+    const x = evaluateBarocadExpr(coords[0], env);
+    const y = evaluateBarocadExpr(coords[1], env);
+    const z = arity === 3 ? evaluateBarocadExpr(coords[2], env) : 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new Error('pipe path coordinates must be finite');
+    }
+    pts.push([x, y, z]);
+  }
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]);
+    if (d <= 1e-6) {
+      throw new Error('pipe path requires distinct consecutive points');
+    }
+  }
+  return pts;
+}
+
+const VALID_GEAR_KEYS: ReadonlySet<string> = new Set([
+  'teeth',
+  'n',
+  'module',
+  'm',
+  'h',
+  'thickness',
+  'height',
+  'depth',
+  'bore',
+  'pressure_angle',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
+const VALID_PIPE_KEYS: ReadonlySet<string> = new Set([
+  'path',
+  'r',
+  'radius',
+  'wall',
+  't',
+  'thickness',
+  'corner_r',
+  'smooth',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
+const VALID_DOME_KEYS: ReadonlySet<string> = new Set([
+  'r',
+  'radius',
+  'wall',
+  't',
+  'thickness',
+  'angle',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
+function assertAllowedKvKeys(
+  kv: Readonly<Record<string, string>>,
+  allowed: ReadonlySet<string>,
+  construct: string,
+): void {
+  for (const key of Object.keys(kv)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Unknown option "${key}" on ${construct}`);
+    }
+  }
+}
+
+function buildInvoluteGearLoopSegments(
+  teeth: number,
+  mod: number,
+  pressureAngleDeg: number,
+): { segments: LoopSegment[]; pitchR: number; outerR: number; rootR: number } {
+  const pitchR = (teeth * mod) / 2;
+  const outerR = pitchR + mod;
+  const rootR = pitchR - 1.25 * mod;
+  const alpha = (pressureAngleDeg * Math.PI) / 180;
+  const baseR = pitchR * Math.cos(alpha);
+  const inv = (phi: number): number => Math.tan(phi) - phi;
+  const invAlpha = inv(alpha);
+  const dTheta = (2 * Math.PI) / teeth;
+  const psiPitch = Math.PI / (2 * teeth);
+  const psiAt = (r: number): number => {
+    const rc = Math.max(baseR, r);
+    const phi = Math.acos(clamp(baseR / rc, -1, 1));
+    return psiPitch + invAlpha - inv(phi);
+  };
+  const midR = 0.5 * (Math.max(rootR, baseR) + outerR);
+  const psiRoot = clamp(psiAt(Math.max(rootR, baseR)), 0.18 * dTheta, 0.38 * dTheta);
+  const psiMid = clamp(psiAt(midR), 0.1 * dTheta, psiRoot - 0.02 * dTheta);
+  const psiTip = clamp(psiAt(outerR), 0.04 * dTheta, psiMid - 0.02 * dTheta);
+  // Keep total segment count strictly <= 1024 (CadPartLimits.points) for all teeth in [6, 200]:
+  // 6 segments/tooth when teeth <= 170 (<= 1020), 4 segments/tooth when teeth in [171, 200] (<= 800).
+  const useMidFlank = teeth <= 170;
+  const pt = (r: number, ang: number): [number, number] => [r * Math.cos(ang), r * Math.sin(ang)];
+  const segments: LoopSegment[] = [];
+  for (let k = 0; k < teeth; k++) {
+    const tc = k * dTheta;
+    segments.push({ kind: 'line', start: pt(rootR, tc - psiRoot) });
+    if (useMidFlank) {
+      segments.push({ kind: 'line', start: pt(midR, tc - psiMid) });
+    }
+    segments.push({ kind: 'arc', start: pt(outerR, tc - psiTip), center: [0, 0], direction: 'ccw' });
+    segments.push({ kind: 'line', start: pt(outerR, tc + psiTip) });
+    if (useMidFlank) {
+      segments.push({ kind: 'line', start: pt(midR, tc + psiMid) });
+    }
+    segments.push({ kind: 'arc', start: pt(rootR, tc + psiRoot), center: [0, 0], direction: 'ccw' });
+  }
+  return { segments, pitchR, outerR, rootR };
 }
 
 interface ParsedPathSpec {
@@ -628,7 +959,15 @@ function buildSmoothSweepCurvePath(points3D: readonly [number, number, number][]
   const totalLen = cumLen[n - 1];
   if (!(totalLen > 1e-6)) throw new Error('sweep path must have positive length');
 
-  // Unit C1 chord-balanced tangents at interior waypoints (Catmull-Rom style, bounded inside convex hull).
+  // Unit C1 chord-balanced tangents at interior waypoints (Catmull-Rom style, bounded inside convex hull),
+  // plus periodic wrap-around C1 tangent when the polyline is a closed loop (`P_{n-1} === P_0`).
+  const isClosed =
+    n >= 4 &&
+    Math.hypot(
+      points3D[n - 1][0] - points3D[0][0],
+      points3D[n - 1][1] - points3D[0][1],
+      points3D[n - 1][2] - points3D[0][2],
+    ) <= 1e-6;
   const tangents: [number, number, number][] = new Array(n);
   for (let i = 1; i < n - 1; i++) {
     const dPrev: [number, number, number] = [
@@ -647,6 +986,25 @@ function buildSmoothSweepCurvePath(points3D: readonly [number, number, number][]
     const tLen = Math.hypot(tx, ty, tz);
     tangents[i] = tLen > 1e-9 ? [tx / tLen, ty / tLen, tz / tLen] : dNext;
   }
+  if (isClosed) {
+    const dPrev: [number, number, number] = [
+      (points3D[n - 1][0] - points3D[n - 2][0]) / segLens[n - 2],
+      (points3D[n - 1][1] - points3D[n - 2][1]) / segLens[n - 2],
+      (points3D[n - 1][2] - points3D[n - 2][2]) / segLens[n - 2],
+    ];
+    const dNext: [number, number, number] = [
+      (points3D[1][0] - points3D[0][0]) / segLens[0],
+      (points3D[1][1] - points3D[0][1]) / segLens[0],
+      (points3D[1][2] - points3D[0][2]) / segLens[0],
+    ];
+    const tx = dPrev[0] + dNext[0];
+    const ty = dPrev[1] + dNext[1];
+    const tz = dPrev[2] + dNext[2];
+    const tLen = Math.hypot(tx, ty, tz);
+    const wrapTangent: [number, number, number] = tLen > 1e-9 ? [tx / tLen, ty / tLen, tz / tLen] : dNext;
+    tangents[0] = wrapTangent;
+    tangents[n - 1] = wrapTangent;
+  }
 
   const controlPoints: [number, number, number][] = [[points3D[0][0], points3D[0][1], points3D[0][2]]];
   const weights: number[] = [1];
@@ -654,16 +1012,16 @@ function buildSmoothSweepCurvePath(points3D: readonly [number, number, number][]
 
   for (let i = 0; i < n - 1; i++) {
     const p0 = points3D[i];
-    const p1 = points3D[i + 1];
+    const p1 = isClosed && i === n - 2 ? points3D[0] : points3D[i + 1];
     const len = segLens[i];
     let c1: [number, number, number];
     let c2: [number, number, number];
-    if (i === 0) {
+    if (!isClosed && i === 0) {
       const t1 = tangents[1];
       c2 = [p1[0] - (len / 3) * t1[0], p1[1] - (len / 3) * t1[1], p1[2] - (len / 3) * t1[2]];
       // Natural zero-curvature start handle
       c1 = [(p0[0] + c2[0]) / 2, (p0[1] + c2[1]) / 2, (p0[2] + c2[2]) / 2];
-    } else if (i === n - 2) {
+    } else if (!isClosed && i === n - 2) {
       const t0 = tangents[i];
       c1 = [p0[0] + (len / 3) * t0[0], p0[1] + (len / 3) * t0[1], p0[2] + (len / 3) * t0[2]];
       // Natural zero-curvature end handle
@@ -1383,6 +1741,50 @@ interface PlaceStatement {
   readonly materialName?: string;
 }
 
+interface RepeatBlock {
+  readonly kind: 'repeat';
+  readonly lineNo: number;
+  readonly countRaw: string;
+  readonly mode: 'circular' | 'linear';
+  readonly kv: Record<string, string>;
+  readonly places: PlaceStatement[];
+}
+
+type PlacementEntry = ({ readonly kind: 'place' } & PlaceStatement) | RepeatBlock;
+
+function parseRepeatHeader(text: string, lineNo: number): Omit<RepeatBlock, 'places'> {
+  const m = text.match(/^repeat\s+(.+?)\s+(circular|linear)\b(.*):\s*$/i);
+  if (!m) {
+    throw new Error(
+      `Invalid repeat syntax "${text}" (expected "repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]:" or "repeat <count> linear step=[dx,dy,dz]:")`,
+    );
+  }
+  const [, countRaw, modeRaw, restRaw] = m;
+  const mode = modeRaw.toLowerCase() as 'circular' | 'linear';
+  const kv = parseKvArgs(restRaw);
+  const validKeys = mode === 'circular'
+    ? new Set(['axis', 'span', 'angle', 'start', 'center'])
+    : new Set(['step']);
+  for (const key of Object.keys(kv)) {
+    if (!validKeys.has(key)) {
+      throw new Error(`Unknown option "${key}" on repeat ${mode}`);
+    }
+  }
+  if (mode === 'linear' && kv.step === undefined) {
+    throw new Error('repeat linear requires step=[dx,dy,dz]');
+  }
+  return { kind: 'repeat', lineNo, countRaw: countRaw.trim(), mode, kv };
+}
+
+function collectPlacedPartNames(entries: readonly PlacementEntry[]): PlaceStatement[] {
+  const out: PlaceStatement[] = [];
+  for (const entry of entries) {
+    if (entry.kind === 'place') out.push(entry);
+    else out.push(...entry.places);
+  }
+  return out;
+}
+
 interface SubassemblyTemplate {
   readonly name: string;
   readonly lineNo: number;
@@ -1390,7 +1792,7 @@ interface SubassemblyTemplate {
   readonly materialName?: string;
   readonly atRaw?: string;
   readonly rotRaw?: string;
-  readonly places: PlaceStatement[];
+  readonly entries: PlacementEntry[];
   readonly mates: SourceLine[];
 }
 
@@ -1475,6 +1877,37 @@ function computeProfileRadialExtent(profileSk: SketchRecord): number {
     }
     return maxR;
   }
+  if (node.profile === 'loop' && node.segments && node.segments.length >= 2) {
+    const pts: [number, number][] = [];
+    for (let i = 0; i < node.segments.length; i++) {
+      const seg = node.segments[i];
+      const nextSeg = node.segments[(i + 1) % node.segments.length];
+      const sx = Number(seg.start[0]);
+      const sy = Number(seg.start[1]);
+      pts.push([sx, sy]);
+      if (seg.kind === 'arc') {
+        const cx = Number(seg.center[0]);
+        const cy = Number(seg.center[1]);
+        const r = Math.hypot(sx - cx, sy - cy);
+        const ex = Number(nextSeg.start[0]);
+        const ey = Number(nextSeg.start[1]);
+        const a0 = Math.atan2(sy - cy, sx - cx);
+        let a1 = Math.atan2(ey - cy, ex - cx);
+        if (seg.direction === 'ccw' && a1 <= a0) a1 += Math.PI * 2;
+        if (seg.direction === 'cw' && a1 >= a0) a1 -= Math.PI * 2;
+        const aMid = (a0 + a1) / 2;
+        pts.push([cx + r * Math.cos(aMid), cy + r * Math.sin(aMid)]);
+      }
+    }
+    const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+    const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    let maxR = 0;
+    for (const [x, y] of pts) {
+      const r = Math.hypot(x - cx, y - cy);
+      if (r > maxR) maxR = r;
+    }
+    return maxR;
+  }
   return 0;
 }
 
@@ -1484,7 +1917,7 @@ interface StudyBlock {
   readonly bodyLines: SourceLine[];
 }
 
-/** Compiles a BaroCAD v6 DSL script (`material`, `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`, `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`. */
+/** Compiles a BaroCAD v8 DSL script (`let`, `gear`, `pipe`, `dome`, rounded-corner `polygon`, `repeat`, `material`, `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`, `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`. */
 export function compileBarocad(source: string, _baseDocName?: string): BarocadCompileResult {
   const errors: string[] = [];
   const kernelErrors: string[] = [];
@@ -1495,7 +1928,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const materialsList: BarocadMaterialDef[] = [];
   const matesList: BarocadMateSpec[] = [];
   const studiesList: BarocadStudySpec[] = [];
-  const env: Record<string, number> = {};
+  const topEnv: Record<string, number> = {};
+  const paramEnv: Record<string, number> = {};
+  const declaredTopVars = new Set<string>();
   const nodes: ModelNode[] = [];
   const emittedBodies = new Map<string, BodyRecord>();
   const partsList: string[] = [];
@@ -1503,7 +1938,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const partOrder: PartTemplate[] = [];
   const subassemblyTemplates = new Map<string, SubassemblyTemplate>();
   const subassemblyOrder: SubassemblyTemplate[] = [];
-  const places: PlaceStatement[] = [];
+  const placementEntries: PlacementEntry[] = [];
   const rawMateLines: ScopedMateLine[] = [];
   const studyBlocks: StudyBlock[] = [];
   const renderLines: SourceLine[] = [];
@@ -1553,7 +1988,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     } else {
       targetIdx = oldToNew.get(rootIndices[0])!;
     }
-    const subDoc = prefixDoc({ ...emptyDoc(), parameters: { ...env }, nodes: subNodes }, subNodes.length);
+    const subDoc = prefixDoc({ ...emptyDoc(), parameters: { ...paramEnv }, nodes: subNodes }, subNodes.length);
     const targetKey = bodyKey({ node: targetIdx, side: 'solid' }, subDoc.nodes);
     return { subDoc, targetIdx, targetKey };
   };
@@ -1676,13 +2111,33 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     return { color, material: resolvedMat };
   };
 
-  // Pass 1: Separate top-level declarations, `render:` block, `study <name>:` blocks, `part <name>:` blocks, `subassembly <name>:` blocks, `mate`, and `place` statements.
+  // Pass 1: Separate top-level declarations, `render:` block, `study <name>:` blocks, `part <name>:` blocks, `subassembly <name>:` blocks, `repeat` blocks, `mate`, and `place` statements.
   const rawLines = source.split(/\r?\n/);
   let currentPart: PartTemplate | null = null;
   let currentSubassembly: SubassemblyTemplate | null = null;
+  let currentSubRepeat: { block: RepeatBlock; indent: number } | null = null;
+  let currentTopRepeat: { block: RepeatBlock; indent: number } | null = null;
+  let skipRejectedSubRepeatIndent: number | null = null;
   let currentStudy: StudyBlock | null = null;
   let inRenderBlock = false;
   let skipRejectedBlock = false;
+  const allRepeatBlocks: RepeatBlock[] = [];
+
+  const parsePlaceLine = (lineNo: number, text: string): PlaceStatement | null => {
+    const m = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b(.*)$/i);
+    if (!m) return null;
+    const [, partName, alias, rest] = m;
+    const kv = parseKvArgs(rest);
+    return {
+      lineNo,
+      partName,
+      alias,
+      atRaw: kv.at,
+      rotRaw: kv.rot,
+      color: parseColor(kv.color),
+      materialName: parseIdent(kv.material),
+    };
+  };
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNo = i + 1;
@@ -1712,30 +2167,65 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     }
     currentPart = null;
 
+    if (currentTopRepeat && indent > currentTopRepeat.indent) {
+      const pl = parsePlaceLine(lineNo, text);
+      if (pl) {
+        currentTopRepeat.block.places.push(pl);
+      } else {
+        errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside repeat block (expected place ...)`);
+      }
+      continue;
+    }
+    currentTopRepeat = null;
+
     if (currentSubassembly && indent > 0) {
-      const subPlaceMatch = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b(.*)$/i);
-      if (subPlaceMatch) {
-        const [, partName, alias, rest] = subPlaceMatch;
-        const kv = parseKvArgs(rest);
-        currentSubassembly.places.push({
-          lineNo,
-          partName,
-          alias,
-          atRaw: kv.at,
-          rotRaw: kv.rot,
-          color: parseColor(kv.color),
-          materialName: parseIdent(kv.material),
-        });
+      if (skipRejectedSubRepeatIndent !== null && indent > skipRejectedSubRepeatIndent) {
+        continue;
+      }
+      skipRejectedSubRepeatIndent = null;
+
+      if (currentSubRepeat && indent > currentSubRepeat.indent) {
+        const pl = parsePlaceLine(lineNo, text);
+        if (pl) {
+          currentSubRepeat.block.places.push(pl);
+        } else {
+          errors.push(
+            `Line ${lineNo}: Unrecognized statement "${text}" inside repeat block in subassembly "${currentSubassembly.name}" (expected place ...)`,
+          );
+        }
+        continue;
+      }
+      currentSubRepeat = null;
+
+      if (/^repeat\b/i.test(text)) {
+        try {
+          const hdr = parseRepeatHeader(text, lineNo);
+          const block: RepeatBlock = { ...hdr, places: [] };
+          currentSubassembly.entries.push(block);
+          allRepeatBlocks.push(block);
+          currentSubRepeat = { block, indent };
+        } catch (err) {
+          errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+          skipRejectedSubRepeatIndent = indent;
+        }
+        continue;
+      }
+
+      const subPl = parsePlaceLine(lineNo, text);
+      if (subPl) {
+        currentSubassembly.entries.push({ kind: 'place', ...subPl });
         continue;
       }
       if (/^mate\s+/i.test(text)) {
         currentSubassembly.mates.push({ lineNo, indent, text });
         continue;
       }
-      errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside subassembly "${currentSubassembly.name}" (expected place or mate)`);
+      errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside subassembly "${currentSubassembly.name}" (expected place, repeat, or mate)`);
       continue;
     }
     currentSubassembly = null;
+    currentSubRepeat = null;
+    skipRejectedSubRepeatIndent = null;
 
     if (/^render\s*:$/i.test(text)) {
       inRenderBlock = true;
@@ -1751,6 +2241,20 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
 
     if (/^mate\s+/i.test(text)) {
       rawMateLines.push({ lineNo, text });
+      continue;
+    }
+
+    if (/^repeat\b/i.test(text)) {
+      try {
+        const hdr = parseRepeatHeader(text, lineNo);
+        const block: RepeatBlock = { ...hdr, places: [] };
+        placementEntries.push(block);
+        allRepeatBlocks.push(block);
+        currentTopRepeat = { block, indent };
+      } catch (err) {
+        errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+        skipRejectedBlock = true;
+      }
       continue;
     }
 
@@ -1771,7 +2275,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         materialName: parseIdent(kv.material),
         atRaw: kv.at,
         rotRaw: kv.rot,
-        places: [],
+        entries: [],
         mates: [],
       };
       subassemblyTemplates.set(name, currentSubassembly);
@@ -1803,23 +2307,19 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       continue;
     }
 
-    const placeMatch = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b(.*)$/i);
-    if (placeMatch) {
-      const [, partName, alias, rest] = placeMatch;
-      const kv = parseKvArgs(rest);
-      places.push({
-        lineNo,
-        partName,
-        alias,
-        atRaw: kv.at,
-        rotRaw: kv.rot,
-        color: parseColor(kv.color),
-        materialName: parseIdent(kv.material),
-      });
+    const topPl = parsePlaceLine(lineNo, text);
+    if (topPl) {
+      placementEntries.push({ kind: 'place', ...topPl });
       continue;
     }
 
     topLevelLines.push({ lineNo, indent, text });
+  }
+
+  for (const rb of allRepeatBlocks) {
+    if (rb.places.length === 0) {
+      errors.push(`Line ${rb.lineNo}: repeat block requires at least one indented place statement`);
+    }
   }
 
   // Helper to emit geometry lines in a local scope (either top-level or inside a `part` / `place` instance).
@@ -1827,12 +2327,15 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     lines: readonly SourceLine[],
     scope: {
       prefix?: string;
+      isPartScope?: boolean;
       defaultColor?: string;
       defaultMaterial?: BarocadMaterialDef;
       instanceAt: [number, number, number];
       instanceRot: [number, number, number];
     },
   ) => {
+    const env: Record<string, number> = scope.isPartScope ? { ...topEnv } : topEnv;
+    const declaredVars: Set<string> = scope.isPartScope ? new Set(declaredTopVars) : declaredTopVars;
     const sketches = new Map<string, SketchRecord>();
     const localBodies = new Map<string, BodyRecord>();
     let activeSketch: {
@@ -1929,14 +2432,14 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
               ...(parsedPath.cornerR !== undefined ? { pathCornerR: parsedPath.cornerR } : {}),
             });
           } else if (/^polygon\b/i.test(text)) {
-            const points = parsePolygon2D(text.replace(/^polygon\b\s*/i, ''), env);
+            const profileNode = buildPolygonSketchNode(text.replace(/^polygon\b\s*/i, ''), env, plane);
             sketches.set(activeSketch.id, {
               planeName: activeSketch.planeName,
               origin: activeSketch.origin,
               rot: activeSketch.rot,
               tilt: activeSketch.tilt,
               plane,
-              profileNode: { kind: 'sketch', profile: 'polygon', points, plane },
+              profileNode,
             });
           } else {
             throw new Error(`Unknown sketch primitive "${text}"`);
@@ -1945,14 +2448,46 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         }
         activeSketch = null;
 
-        const paramMatch = text.match(/^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
-        if (paramMatch) {
+        if (/^param\b/i.test(text)) {
+          const paramMatch = text.match(/^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
+          if (!paramMatch) {
+            throw new Error(`Invalid param syntax "${text}" (expected param <name> = <expr>)`);
+          }
+          if (scope.isPartScope) {
+            throw new Error(`param "${paramMatch[1]}" must be declared at top-level (use let inside part blocks)`);
+          }
           const [, name, rhsRaw] = paramMatch;
+          if (name.toLowerCase() === 'pi') {
+            throw new Error(`Cannot declare parameter "${name}" (PI is a reserved math constant)`);
+          }
+          if (declaredVars.has(name)) {
+            throw new Error(`Duplicate parameter or let name "${name}"`);
+          }
           const rangeMatch = rhsRaw.match(/\[\s*([+-]?[0-9.]+)\s*\.\.\s*([+-]?[0-9.]+)\s*\]\s*$/);
           const exprStr = (rangeMatch ? rhsRaw.slice(0, rangeMatch.index) : rhsRaw).trim();
           const value = evaluateBarocadExpr(exprStr, env);
+          declaredVars.add(name);
           env[name] = value;
+          paramEnv[name] = value;
           params.push({ name, value, expr: exprStr, ...(rangeMatch ? { min: Number(rangeMatch[1]), max: Number(rangeMatch[2]) } : {}) });
+          continue;
+        }
+
+        if (/^let\b/i.test(text)) {
+          const letMatch = text.match(/^let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
+          if (!letMatch) {
+            throw new Error(`Invalid let syntax "${text}" (expected let <name> = <expr>)`);
+          }
+          const [, name, rhsRaw] = letMatch;
+          if (name.toLowerCase() === 'pi') {
+            throw new Error(`Cannot declare let "${name}" (PI is a reserved math constant)`);
+          }
+          if (declaredVars.has(name)) {
+            throw new Error(`Duplicate let or parameter name "${name}"`);
+          }
+          const value = evaluateBarocadExpr(rhsRaw.trim(), env);
+          declaredVars.add(name);
+          env[name] = value;
           continue;
         }
 
@@ -2372,6 +2907,181 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           const axis = (kv.axis?.toLowerCase() as 'x' | 'y' | 'z') || 'z';
           const skIdx = pushNode({ kind: 'sketch', profile: 'circle', center: [majorR, 0], radius: minorR, plane: revolvePlaneForAxis(axis) });
           const revIdx = pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
+          const finalIdx = applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const gearMatch = text.match(/^gear\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (gearMatch) {
+          const [, id, rest] = gearMatch;
+          const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_GEAR_KEYS, 'gear');
+          const teethRaw = evaluateBarocadExpr(kv.teeth ?? kv.n ?? '', env);
+          const teeth = Math.round(teethRaw);
+          if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < 6 || teeth > 200) {
+            throw new Error('gear requires integer teeth in [6, 200]');
+          }
+          const mod = evaluateBarocadExpr(kv.module ?? kv.m ?? '', env);
+          if (!Number.isFinite(mod) || mod < 0.05) {
+            throw new Error('gear requires finite module >= 0.05 mm');
+          }
+          const h = evaluateBarocadExpr(kv.h ?? kv.thickness ?? kv.height ?? kv.depth ?? '', env);
+          if (!Number.isFinite(h) || h <= 0) {
+            throw new Error('gear requires positive finite h');
+          }
+          const pressureAngle = kv.pressure_angle !== undefined
+            ? evaluateBarocadExpr(kv.pressure_angle, env)
+            : 20;
+          if (!Number.isFinite(pressureAngle) || pressureAngle < 5 || pressureAngle > 35) {
+            throw new Error('gear pressure_angle must be in [5, 35] degrees');
+          }
+          const { segments, rootR } = buildInvoluteGearLoopSegments(teeth, mod, pressureAngle);
+          let bore = 0;
+          if (kv.bore !== undefined) {
+            bore = evaluateBarocadExpr(kv.bore, env);
+            if (!Number.isFinite(bore) || bore < 0) {
+              throw new Error('gear bore must be a non-negative finite diameter');
+            }
+            const minRimMargin = Math.min(0.8, 0.8 * mod);
+            const maxBore = 2 * rootR - minRimMargin;
+            if (bore > 0 && bore >= maxBore) {
+              throw new Error(
+                `gear bore (${bore} mm) must be strictly less than 2 * Rf - ${minRimMargin.toFixed(2)} (${maxBore.toFixed(2)} mm)`,
+              );
+            }
+          }
+          const skIdx = pushNode({
+            kind: 'sketch',
+            profile: 'loop',
+            segments,
+            ...(bore > 0
+              ? { holes: [[{ kind: 'arc', start: [bore / 2, 0], center: [0, 0], direction: 'ccw' }]] }
+              : {}),
+            plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+          });
+          const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: h });
+          const finalIdx = applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const pipeMatch = text.match(/^pipe\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (pipeMatch) {
+          const [, id, rest] = pipeMatch;
+          const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_PIPE_KEYS, 'pipe');
+          const outerR = evaluateBarocadExpr(kv.r ?? kv.radius ?? '', env);
+          if (!Number.isFinite(outerR) || outerR <= 0) {
+            throw new Error('pipe requires positive finite outer radius r');
+          }
+          const pipeWallRaw = kv.wall ?? kv.t ?? kv.thickness;
+          let wall: number | undefined;
+          if (pipeWallRaw !== undefined) {
+            wall = evaluateBarocadExpr(pipeWallRaw, env);
+            if (!Number.isFinite(wall) || wall <= 0 || wall >= outerR - 0.1) {
+              throw new Error(
+                `pipe wall (${wall} mm) must satisfy 0 < wall < r - 0.1 (${(outerR - 0.1).toFixed(2)} mm)`,
+              );
+            }
+          }
+          let smooth = false;
+          if (kv.smooth !== undefined) {
+            const sVal = kv.smooth.replace(/^["']|["']$/g, '').trim().toLowerCase();
+            if (sVal !== 'true' && sVal !== 'false') {
+              throw new Error(`Invalid pipe smooth="${kv.smooth}" (expected true | false)`);
+            }
+            smooth = sVal === 'true';
+          }
+          let cornerR: number | undefined;
+          if (kv.corner_r !== undefined) {
+            cornerR = evaluateBarocadExpr(kv.corner_r, env);
+            if (!Number.isFinite(cornerR) || cornerR <= 0) {
+              throw new Error(`pipe corner_r must be a positive finite number, got "${kv.corner_r}"`);
+            }
+            if (smooth) {
+              throw new Error('pipe cannot combine smooth=true with corner_r');
+            }
+            if (cornerR <= outerR + 1e-3) {
+              throw new Error(
+                `pipe corner_r (${cornerR} mm) must exceed outer radius r (${outerR} mm) to prevent elbow self-intersection`,
+              );
+            }
+          }
+          const points3D = parsePipePathPoints3D(kv.path, env, cornerR !== undefined);
+          const curvePath: SweepCurvePath = cornerR !== undefined
+            ? buildFilletedPolylineSweepCurvePath(points3D, cornerR)
+            : smooth
+              ? buildSmoothSweepCurvePath(points3D)
+              : buildPolylineSweepCurvePath(points3D);
+          const innerR = wall !== undefined ? outerR - wall : undefined;
+          const skIdx = pushNode({
+            kind: 'sketch',
+            profile: 'circle',
+            center: [0, 0],
+            radius: outerR,
+            ...(innerR !== undefined
+              ? { holes: [[{ kind: 'arc', start: [innerR, 0], center: [0, 0], direction: 'ccw' }]] }
+              : {}),
+            plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+          });
+          const sweepIdx = pushNode({
+            kind: 'sweep-curve',
+            sketch: skIdx,
+            name: id,
+            path: curvePath,
+          });
+          const finalIdx = applyTransforms(sweepIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const domeMatch = text.match(/^dome\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (domeMatch) {
+          const [, id, rest] = domeMatch;
+          const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_DOME_KEYS, 'dome');
+          const r = evaluateBarocadExpr(kv.r ?? kv.radius ?? '', env);
+          if (!Number.isFinite(r) || r <= 0) {
+            throw new Error('dome requires positive finite radius r');
+          }
+          const wallRaw = kv.wall ?? kv.t ?? kv.thickness;
+          let wall: number | undefined;
+          if (wallRaw !== undefined) {
+            wall = evaluateBarocadExpr(wallRaw, env);
+            if (!Number.isFinite(wall) || wall <= 0 || wall >= r - 0.2) {
+              throw new Error(
+                `dome wall (${wall} mm) must satisfy 0 < wall < r - 0.2 (${(r - 0.2).toFixed(2)} mm)`,
+              );
+            }
+          }
+          const angle = kv.angle !== undefined ? evaluateBarocadExpr(kv.angle, env) : 360;
+          if (!Number.isFinite(angle) || angle <= 0 || angle > 360) {
+            throw new Error('dome angle must be in (0, 360] degrees');
+          }
+          const domePlane = revolvePlaneForAxis('z');
+          const segments: LoopSegment[] = wall !== undefined
+            ? [
+                { kind: 'line', start: [r - wall, 0] },
+                { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+                { kind: 'line', start: [0, r] },
+                { kind: 'arc', start: [0, r - wall], center: [0, 0], direction: 'cw' },
+              ]
+            : [
+                { kind: 'line', start: [0, 0] },
+                { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+                { kind: 'line', start: [0, r] },
+              ];
+          const skIdx = pushNode({
+            kind: 'sketch',
+            profile: 'loop',
+            segments,
+            plane: domePlane,
+          });
+          const revIdx = pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle });
           const finalIdx = applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
           const look = resolveAppearance(kv, scope);
           localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
@@ -3025,8 +3735,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     }
   };
 
-  // Pass 2: Evaluate top-level params/materials/checks/flat geometry first so params & materials are available to all parts & render.
+  // Pass 2: Evaluate top-level params/lets/materials/checks/flat geometry first so params, lets & materials are available to all parts, repeats & render.
   emitGeometryLines(topLevelLines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] });
+  const env = topEnv;
 
   // Parse `render:` block after params are evaluated.
   let renderSpec: BarocadRenderSpec | undefined;
@@ -3181,11 +3892,11 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     material: overrideLook.material ?? baseLook.material,
   });
 
-  // Collect all template names referenced by any `place` (top-level or inside any `subassembly`)
+  // Collect all template names referenced by any `place` or `repeat` (top-level or inside any `subassembly`)
   // so referenced parts & subassemblies act as reusable templates rather than emitting at the origin.
-  const placedNames = new Set<string>(places.map((p) => p.partName));
+  const placedNames = new Set<string>(collectPlacedPartNames(placementEntries).map((p) => p.partName));
   for (const sub of subassemblyOrder) {
-    for (const pl of sub.places) {
+    for (const pl of collectPlacedPartNames(sub.entries)) {
       placedNames.add(pl.partName);
     }
   }
@@ -3199,7 +3910,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     if (!sub) return false;
     cycleVisitState.set(subName, 'visiting');
     stack.push(subName);
-    for (const pl of sub.places) {
+    for (const pl of collectPlacedPartNames(sub.entries)) {
       if (!subassemblyTemplates.has(pl.partName)) continue;
       const idx = stack.indexOf(pl.partName);
       if (idx >= 0) {
@@ -3226,6 +3937,117 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   }
   if (errors.length > 0) return { ok: false, errors, kernelErrors };
 
+  interface UnrolledPlacement {
+    readonly lineNo: number;
+    readonly partName: string;
+    readonly instanceId: string;
+    readonly at: [number, number, number];
+    readonly rot: [number, number, number];
+    readonly color?: string;
+    readonly materialName?: string;
+  }
+
+  const unrollRepeatBlock = (
+    rb: RepeatBlock,
+    unaliasedCounts: Map<string, number>,
+    usedInstanceIds: Set<string>,
+  ): UnrolledPlacement[] => {
+    const countRaw = evaluateBarocadExpr(rb.countRaw, env);
+    const count = Math.round(countRaw);
+    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 128) {
+      throw new Error(`repeat requires integer count between 1 and 128, got "${rb.countRaw}" (${countRaw})`);
+    }
+
+    let axis: 'x' | 'y' | 'z' = 'z';
+    let span = 360;
+    let start = 0;
+    let center: [number, number, number] = [0, 0, 0];
+    let step: [number, number, number] = [0, 0, 0];
+
+    if (rb.mode === 'circular') {
+      if (rb.kv.axis !== undefined) {
+        const a = rb.kv.axis.replace(/^["']|["']$/g, '').trim().toLowerCase();
+        if (a !== 'x' && a !== 'y' && a !== 'z') {
+          throw new Error(`Invalid repeat circular axis "${rb.kv.axis}" (expected x | y | z)`);
+        }
+        axis = a;
+      }
+      const spanRaw = rb.kv.span ?? rb.kv.angle;
+      if (spanRaw !== undefined) {
+        span = evaluateBarocadExpr(spanRaw, env);
+        if (!Number.isFinite(span) || Math.abs(span) <= 1e-6 || Math.abs(span) > 360) {
+          throw new Error('repeat circular span must be non-zero and in [-360, 360]');
+        }
+      }
+      if (rb.kv.start !== undefined) {
+        start = evaluateBarocadExpr(rb.kv.start, env);
+        if (!Number.isFinite(start)) {
+          throw new Error(`Invalid repeat circular start "${rb.kv.start}"`);
+        }
+      }
+      center = parseVec3(rb.kv.center, env, [0, 0, 0]);
+    } else {
+      step = parseVec3(rb.kv.step, env, [0, 0, 0]);
+      if (!(Math.hypot(step[0], step[1], step[2]) > 1e-6)) {
+        throw new Error('repeat linear requires non-zero step=[dx,dy,dz]');
+      }
+    }
+
+    const isFullTurn = Math.abs(Math.abs(span) - 360) <= 1e-6;
+    const stepDeg = span / (isFullTurn ? count : Math.max(1, count - 1));
+    const out: UnrolledPlacement[] = [];
+
+    for (const pl of rb.places) {
+      const plAt = parseVec3(pl.atRaw, env, [0, 0, 0]);
+      const plRot = parseVec3(pl.rotRaw, env, [0, 0, 0]);
+      const plRotMat = eulerXYZToMat3(plRot);
+      const baseOffset = pl.alias ? 0 : (unaliasedCounts.get(pl.partName) ?? 0);
+      if (!pl.alias) {
+        unaliasedCounts.set(pl.partName, baseOffset + count);
+      }
+      const baseName = pl.alias ?? pl.partName;
+
+      for (let i = 0; i < count; i++) {
+        const instanceId = `${baseName}_${baseOffset + i + 1}`;
+        if (usedInstanceIds.has(instanceId)) {
+          throw new Error(`Duplicate placement instance ID "${instanceId}"`);
+        }
+        usedInstanceIds.add(instanceId);
+
+        let instAt: [number, number, number];
+        let instRot: [number, number, number];
+        if (rb.mode === 'circular') {
+          const theta = start + i * stepDeg;
+          const axisRotDeg: [number, number, number] =
+            axis === 'x' ? [theta, 0, 0] : axis === 'y' ? [0, theta, 0] : [0, 0, theta];
+          const axisMat = eulerXYZToMat3(axisRotDeg);
+          const relAt: [number, number, number] = [
+            plAt[0] - center[0],
+            plAt[1] - center[1],
+            plAt[2] - center[2],
+          ];
+          const rotRel = mulMat3Vec3(axisMat, relAt);
+          instAt = [center[0] + rotRel[0], center[1] + rotRel[1], center[2] + rotRel[2]];
+          instRot = mat3ToEulerXYZ(mulMat3(axisMat, plRotMat));
+        } else {
+          instAt = [plAt[0] + i * step[0], plAt[1] + i * step[1], plAt[2] + i * step[2]];
+          instRot = [plRot[0], plRot[1], plRot[2]];
+        }
+
+        out.push({
+          lineNo: pl.lineNo,
+          partName: pl.partName,
+          instanceId,
+          at: instAt,
+          rot: instRot,
+          color: pl.color,
+          materialName: pl.materialName,
+        });
+      }
+    }
+    return out;
+  };
+
   const instantiateTarget = (
     targetName: string,
     instancePrefix: string,
@@ -3244,6 +4066,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       partsList.push(instancePrefix);
       emitGeometryLines(partTpl.bodyLines, {
         prefix: instancePrefix,
+        isPartScope: true,
         defaultColor: finalLook.color,
         defaultMaterial: finalLook.material,
         instanceAt: composed.at,
@@ -3265,40 +4088,68 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       const inheritedLook = mergeAppearance(overrideLook, subLook);
       partsList.push(instancePrefix);
 
-      // Count unaliased occurrences per target name inside this subassembly:
+      // Count direct unaliased `place` occurrences per target name inside this subassembly:
       // single unaliased `place rim` gets local name `rim`; repeated unaliased placements get `rim_1`, `rim_2`.
       const unaliasedTotals = new Map<string, number>();
-      for (const pl of subTpl.places) {
-        if (!pl.alias) {
-          unaliasedTotals.set(pl.partName, (unaliasedTotals.get(pl.partName) ?? 0) + 1);
+      for (const entry of subTpl.entries) {
+        if (entry.kind === 'place' && !entry.alias) {
+          unaliasedTotals.set(entry.partName, (unaliasedTotals.get(entry.partName) ?? 0) + 1);
+        } else if (entry.kind === 'repeat') {
+          for (const pl of entry.places) {
+            if (!pl.alias) {
+              unaliasedTotals.set(pl.partName, (unaliasedTotals.get(pl.partName) ?? 0) + 2);
+            }
+          }
         }
       }
       const unaliasedSeen = new Map<string, number>();
+      const subUsedIds = new Set<string>();
       const nextStack = [...callStack, targetName];
 
-      for (const pl of subTpl.places) {
-        let localId: string;
-        if (pl.alias) {
-          localId = pl.alias;
+      for (const entry of subTpl.entries) {
+        if (entry.kind === 'place') {
+          let localId: string;
+          if (entry.alias) {
+            localId = entry.alias;
+          } else {
+            const total = unaliasedTotals.get(entry.partName) ?? 1;
+            const idx = (unaliasedSeen.get(entry.partName) ?? 0) + 1;
+            unaliasedSeen.set(entry.partName, idx);
+            localId = total === 1 ? entry.partName : `${entry.partName}_${idx}`;
+          }
+          if (subUsedIds.has(localId)) {
+            throw new Error(`Duplicate placement instance ID "${localId}" inside subassembly "${subTpl.name}"`);
+          }
+          subUsedIds.add(localId);
+          const plAt = parseVec3(entry.atRaw, env, [0, 0, 0]);
+          const plRot = parseVec3(entry.rotRaw, env, [0, 0, 0]);
+          const childAffine = composeAffine(composedSub.rot, composedSub.at, plRot, plAt);
+          const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
+          const childLook = mergeAppearance(plLook, inheritedLook);
+          instantiateTarget(
+            entry.partName,
+            `${instancePrefix}.${localId}`,
+            childAffine.rot,
+            childAffine.at,
+            childLook,
+            nextStack,
+          );
         } else {
-          const total = unaliasedTotals.get(pl.partName) ?? 1;
-          const idx = (unaliasedSeen.get(pl.partName) ?? 0) + 1;
-          unaliasedSeen.set(pl.partName, idx);
-          localId = total === 1 ? pl.partName : `${pl.partName}_${idx}`;
+          const unrolled = unrollRepeatBlock(entry, unaliasedSeen, subUsedIds);
+          for (const up of unrolled) {
+            const childAffine = composeAffine(composedSub.rot, composedSub.at, up.rot, up.at);
+            const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
+            const childLook = mergeAppearance(plLook, inheritedLook);
+            instantiateTarget(
+              up.partName,
+              `${instancePrefix}.${up.instanceId}`,
+              childAffine.rot,
+              childAffine.at,
+              childLook,
+              nextStack,
+            );
+          }
         }
-        const plAt = parseVec3(pl.atRaw, env, [0, 0, 0]);
-        const plRot = parseVec3(pl.rotRaw, env, [0, 0, 0]);
-        const childAffine = composeAffine(composedSub.rot, composedSub.at, plRot, plAt);
-        const plLook = resolveTemplateMaterial(pl, `place "${pl.partName}"`);
-        const childLook = mergeAppearance(plLook, inheritedLook);
-        instantiateTarget(
-          pl.partName,
-          `${instancePrefix}.${localId}`,
-          childAffine.rot,
-          childAffine.at,
-          childLook,
-          nextStack,
-        );
       }
 
       for (const mateLine of subTpl.mates) {
@@ -3335,17 +4186,38 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   }
 
   const placeCounts = new Map<string, number>();
-  for (const pl of places) {
-    try {
-      const n = (placeCounts.get(pl.partName) ?? 0) + 1;
-      placeCounts.set(pl.partName, n);
-      const instanceId = pl.alias ?? `${pl.partName}_${n}`;
-      const plAt = parseVec3(pl.atRaw, env, [0, 0, 0]);
-      const plRot = parseVec3(pl.rotRaw, env, [0, 0, 0]);
-      const plLook = resolveTemplateMaterial(pl, `place "${pl.partName}"`);
-      instantiateTarget(pl.partName, instanceId, plRot, plAt, plLook, []);
-    } catch (err) {
-      errors.push(`Line ${pl.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+  const topUsedIds = new Set<string>(partsList);
+  for (const entry of placementEntries) {
+    if (entry.kind === 'place') {
+      try {
+        const n = (placeCounts.get(entry.partName) ?? 0) + 1;
+        placeCounts.set(entry.partName, n);
+        const instanceId = entry.alias ?? `${entry.partName}_${n}`;
+        if (topUsedIds.has(instanceId)) {
+          throw new Error(`Duplicate placement instance ID "${instanceId}"`);
+        }
+        topUsedIds.add(instanceId);
+        const plAt = parseVec3(entry.atRaw, env, [0, 0, 0]);
+        const plRot = parseVec3(entry.rotRaw, env, [0, 0, 0]);
+        const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
+        instantiateTarget(entry.partName, instanceId, plRot, plAt, plLook, []);
+      } catch (err) {
+        errors.push(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else {
+      try {
+        const unrolled = unrollRepeatBlock(entry, placeCounts, topUsedIds);
+        for (const up of unrolled) {
+          try {
+            const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
+            instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, []);
+          } catch (err) {
+            errors.push(`Line ${up.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      } catch (err) {
+        errors.push(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 
@@ -3478,7 +4350,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   }
 
   const base = emptyDoc();
-  base.parameters = { ...env };
+  base.parameters = { ...paramEnv };
   base.nodes = nodes;
   const doc = prefixDoc(base, nodes.length);
   const bodyLooks: Record<string, { name: string; color?: string }> = {};
