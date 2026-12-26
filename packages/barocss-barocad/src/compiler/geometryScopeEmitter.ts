@@ -1,8 +1,9 @@
 import type { DocPlane, LoftSection, SweepCurvePath } from '@barocss/cad-model/doc';
-import { evaluateBarocadExpr } from '../expr.js';
+import { cloneEnvWithSymbols, evaluateBarocadExpr, getOrAttachEnvSymbols } from '../expr.js';
 import type { BarocadCheckResult, BarocadMaterialDef, BarocadParam } from '../types.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
+import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
   buildSketchPlane,
@@ -125,7 +126,10 @@ export function emitGeometryLines(
     return;
   }
 
-  const env: Record<string, number> = scope.isPartScope ? { ...state.topEnv } : state.topEnv;
+  getOrAttachEnvSymbols(state.topEnv);
+  const env: Record<string, number> = scope.isPartScope
+    ? cloneEnvWithSymbols(state.topEnv)
+    : state.topEnv;
   const declaredVars: Set<string> = scope.isPartScope ? new Set(state.declaredTopVars) : state.declaredTopVars;
   const sketches = new Map<string, SketchRecord>();
   const failedSketches = new Set<string>();
@@ -300,69 +304,16 @@ export function emitGeometryLines(
       }
       activeSketch = null;
 
-      if (/^param\b/i.test(text)) {
-        const paramMatch = text.match(/^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
-        if (!paramMatch) {
-          const idErr = diagnoseStatementIdentifierError(text);
-          throw new Error(idErr ?? `Invalid param syntax "${text}" (expected param <name> = <expr>)`);
-        }
-        if (scope.isPartScope) {
-          throw new Error(`param "${paramMatch[1]}" must be declared at top-level (use let inside part blocks)`);
-        }
-        const [, name, rhsRaw] = paramMatch;
-        if (name.toLowerCase() === 'pi') {
-          throw new Error(`Cannot declare parameter "${name}" (PI is a reserved math constant)`);
-        }
-        if (declaredVars.has(name)) {
-          throw new Error(`Duplicate parameter or let name "${name}"`);
-        }
-        const rangeMatch = rhsRaw.match(/\[\s*([^\]]*?)\s*\.\.\s*([^\]]+?)\s*\]\s*$/);
-        const exprStr = (rangeMatch ? rhsRaw.slice(0, rangeMatch.index) : rhsRaw).trim();
-        const value = evaluateBarocadExpr(exprStr, env);
-        let minVal: number | undefined;
-        let maxVal: number | undefined;
-        if (rangeMatch) {
-          minVal = evaluateBarocadExpr(rangeMatch[1].trim(), env);
-          maxVal = evaluateBarocadExpr(rangeMatch[2].trim(), env);
-          if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal > maxVal) {
-            throw new Error(
-              `Invalid range [${rangeMatch[1].trim()}..${rangeMatch[2].trim()}] for parameter "${name}" (expected finite min <= max)`,
-            );
-          }
-          if (value < minVal - 1e-9 || value > maxVal + 1e-9) {
-            throw new Error(
-              `Parameter "${name}" value ${value} is outside declared range [${minVal}..${maxVal}]`,
-            );
-          }
-        }
-        declaredVars.add(name);
-        env[name] = value;
-        state.paramEnv[name] = value;
-        state.params.push({
-          name,
-          value,
-          expr: exprStr,
-          ...(minVal !== undefined && maxVal !== undefined ? { min: minVal, max: maxVal } : {}),
-        });
-        continue;
-      }
-
-      if (/^let\b/i.test(text)) {
-        const letMatch = text.match(/^let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
-        if (!letMatch) {
-          const idErr = diagnoseStatementIdentifierError(text);
-          throw new Error(idErr ?? `Invalid let syntax "${text}" (expected let <name> = <expr>)`);
-        }
-        const [, name, rhsRaw] = letMatch;
-        if (name.toLowerCase() === 'pi') {
-          throw new Error(`Cannot declare let "${name}" (PI is a reserved math constant)`);
-        }
-        if (declaredVars.has(name)) {
-          throw new Error(`Duplicate let or parameter name "${name}"`);
-        }
-        const value = evaluateBarocadExpr(rhsRaw.trim(), env);
-        declaredVars.add(name);
-        env[name] = value;
+      if (
+        tryEmitParamLetOrFnDeclaration(
+          text,
+          scope.isPartScope,
+          env,
+          state.paramEnv,
+          declaredVars,
+          state.params,
+        )
+      ) {
         continue;
       }
 

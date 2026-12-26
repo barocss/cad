@@ -7,6 +7,7 @@ import {
   type SimulationLoadDirection,
   type SimulationMaterialId,
   type StudioDoc,
+  type StudioDocParameterMeta,
 } from '@barocss/cad-model/doc';
 import { evaluateBarocadExpr } from '../expr.js';
 import type {
@@ -15,6 +16,7 @@ import type {
   BarocadFaceDirection,
   BarocadMateKind,
   BarocadMateSpec,
+  BarocadParam,
   BarocadRenderCamera,
   BarocadRenderFormat,
   BarocadRenderLook,
@@ -33,6 +35,7 @@ import {
   dot3,
   parseColor,
   parseKvArgs,
+  parseStrictBool,
   parseVec2,
   parseVec3,
   rotateEulerXYZ,
@@ -52,6 +55,11 @@ import {
   type SourceLine,
   type StudyBlock,
 } from './types.js';
+
+const VALID_RENDER_CAMERA_KEYS: ReadonlySet<string> = new Set(['pos', 'target']);
+const VALID_RENDER_SECTION_KEYS: ReadonlySet<string> = new Set(['offset']);
+const VALID_RENDER_TURNTABLE_KEYS: ReadonlySet<string> = new Set(['seconds']);
+const VALID_RENDER_OUTPUT_KEYS: ReadonlySet<string> = new Set(['format']);
 
 export function parseRenderSpec(
   renderLines: readonly SourceLine[],
@@ -106,7 +114,7 @@ export function parseRenderSpec(
         }
         roughness = val;
       } else if (key === 'camera') {
-        const camMatch = rawRest.match(/^([A-Za-z_-]+)(.*)$/);
+        const camMatch = rawRest.match(/^([^\s]+)(.*)$/);
         if (!camMatch) throw new Error(`Invalid render camera "${rawRest}"`);
         const cand = camMatch[1].toLowerCase() as BarocadRenderCamera;
         if (!VALID_RENDER_CAMERAS.has(cand)) {
@@ -114,6 +122,7 @@ export function parseRenderSpec(
         }
         camera = cand;
         const camKv = parseKvArgs(camMatch[2]);
+        assertAllowedKvKeys(camKv, VALID_RENDER_CAMERA_KEYS, 'render camera');
         if (camKv.pos !== undefined) cameraPos = parseVec3(camKv.pos, env, [0, 0, 0]);
         if (camKv.target !== undefined) cameraTarget = parseVec3(camKv.target, env, [0, 0, 0]);
       } else if (key === 'background') {
@@ -127,19 +136,16 @@ export function parseRenderSpec(
         }
         fov = val;
       } else if (key === 'ground_shadow' || key === 'groundshadow') {
-        const lower = rawVal.toLowerCase();
-        if (lower !== 'true' && lower !== 'false') {
-          throw new Error(`Invalid render ground_shadow "${rawVal}" (expected true | false)`);
-        }
-        groundShadow = lower === 'true';
+        groundShadow = parseStrictBool(rawVal, 'render ground_shadow', true);
       } else if (key === 'section') {
-        const secMatch = rawRest.match(/^([A-Za-z]+)\b(.*)$/);
+        const secMatch = rawRest.match(/^([^\s]+)(.*)$/);
         if (!secMatch) throw new Error(`Invalid render section "${rawRest}" (expected section <x|y|z> offset=<mm>)`);
         const axis = secMatch[1].toLowerCase() as 'x' | 'y' | 'z';
         if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
           throw new Error(`Invalid render section axis "${secMatch[1]}" (expected x | y | z)`);
         }
         const secKv = parseKvArgs(secMatch[2]);
+        assertAllowedKvKeys(secKv, VALID_RENDER_SECTION_KEYS, 'render section');
         if (secKv.offset === undefined) {
           throw new Error('render section requires offset=<mm>');
         }
@@ -149,10 +155,11 @@ export function parseRenderSpec(
         }
         section = { axis, offset };
       } else if (key === 'turntable') {
-        const ttMatch = rawRest.match(/^(true|false)\b(.*)$/i);
+        const ttMatch = rawRest.match(/^([^\s]+)(.*)$/);
         if (!ttMatch) throw new Error(`Invalid render turntable "${rawRest}" (expected true | false [seconds=<1..60>])`);
-        const enabled = ttMatch[1].toLowerCase() === 'true';
+        const enabled = parseStrictBool(ttMatch[1], 'render turntable', false);
         const ttKv = parseKvArgs(ttMatch[2]);
+        assertAllowedKvKeys(ttKv, VALID_RENDER_TURNTABLE_KEYS, 'render turntable');
         let seconds: number | undefined;
         if (ttKv.seconds !== undefined) {
           const s = evaluateBarocadExpr(ttKv.seconds, env);
@@ -163,13 +170,14 @@ export function parseRenderSpec(
         }
         turntable = { enabled, ...(seconds !== undefined ? { seconds } : {}) };
       } else if (key === 'output') {
-        const outMatch = rawRest.match(/^([A-Za-z0-9]+)\b(.*)$/);
+        const outMatch = rawRest.match(/^([^\s]+)(.*)$/);
         if (!outMatch) throw new Error(`Invalid render output "${rawRest}" (expected 1k | 2k | 4k [format=png|webp|mp4])`);
         const res = outMatch[1].toLowerCase() as BarocadRenderResolution;
         if (!VALID_RENDER_RESOLUTIONS.has(res)) {
           throw new Error(`Invalid render output resolution "${outMatch[1]}" (expected 1k | 2k | 4k)`);
         }
         const outKv = parseKvArgs(outMatch[2]);
+        assertAllowedKvKeys(outKv, VALID_RENDER_OUTPUT_KEYS, 'render output');
         let format: BarocadRenderFormat | undefined;
         if (outKv.format !== undefined) {
           const fmt = outKv.format.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadRenderFormat;
@@ -429,7 +437,29 @@ export function attachBodiesRenderAndMatesToDoc(
   initialRenderSpec: BarocadRenderSpec | undefined,
   matesList: readonly BarocadMateSpec[],
   checksList: readonly BarocadCheckResult[] = [],
+  paramsList: readonly BarocadParam[] = [],
 ): { expectedBodyCount: number; renderSpec: BarocadRenderSpec | undefined } {
+  const paramMetaEntries: Record<string, StudioDocParameterMeta> = {};
+  for (const p of paramsList) {
+    if (
+      p.min !== undefined ||
+      p.max !== undefined ||
+      p.dimensionType !== undefined ||
+      p.unit !== undefined ||
+      p.label !== undefined
+    ) {
+      paramMetaEntries[p.name] = {
+        ...(p.min !== undefined ? { min: p.min } : {}),
+        ...(p.max !== undefined ? { max: p.max } : {}),
+        ...(p.dimensionType ? { dimensionType: p.dimensionType } : {}),
+        ...(p.unit ? { unit: p.unit } : {}),
+        ...(p.label ? { label: p.label } : {}),
+      };
+    }
+  }
+  if (Object.keys(paramMetaEntries).length > 0) {
+    doc.parameterMeta = paramMetaEntries;
+  }
   if (checksList.length > 0) {
     doc.checks = checksList.map((c) => ({
       expr: c.expr,

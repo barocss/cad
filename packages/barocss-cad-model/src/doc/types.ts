@@ -274,6 +274,18 @@ export interface StudioDocCheckSpec {
   readonly rhs?: number;
 }
 
+export type StudioDocParamDimensionType = 'length' | 'angle' | 'count' | 'ratio';
+export type StudioDocParamUnit = 'mm' | 'cm' | 'm' | 'in' | 'deg' | 'rad';
+
+/** Optional physical dimension, slider bounds, unit, and UI label metadata for a `StudioDoc` parameter (#5493). */
+export interface StudioDocParameterMeta {
+  readonly min?: number;
+  readonly max?: number;
+  readonly dimensionType?: StudioDocParamDimensionType;
+  readonly unit?: StudioDocParamUnit;
+  readonly label?: string;
+}
+
 /** Lossless BaroCAD simulation study metadata preserved across decompile/recompile round-trips (#5554, #5560). */
 export interface StudioDocBarocadStudySpec {
   readonly name: string;
@@ -348,6 +360,8 @@ export interface StudioDoc {
   nextId?: number;
   units: 'mm';
   parameters: Record<string, number>;
+  /** Optional physical dimension, slider bounds, unit, and UI display label metadata keyed by parameter name (#5493). */
+  parameterMeta?: Record<string, StudioDocParameterMeta>;
   /** Symbolic formulas for derived parameters (evaluated topologically into `parameters`). */
   parameterExpressions?: Record<string, string>;
   /** Named read-only model measurements (e.g., face-to-face distance, edge length) usable in downstream expressions. */
@@ -506,7 +520,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'linkedDesigns', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'instanceMirrors', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'checks', 'barocadStudies', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'displayStates', 'activeDisplayStateId', 'assemblyPositions', 'activeAssemblyPositionId', 'explodedViews', 'manufacturingSetups', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterMeta', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'linkedDesigns', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'instanceMirrors', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'checks', 'barocadStudies', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'displayStates', 'activeDisplayStateId', 'assemblyPositions', 'activeAssemblyPositionId', 'explodedViews', 'manufacturingSetups', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

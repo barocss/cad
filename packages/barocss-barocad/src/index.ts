@@ -13,6 +13,8 @@ export type {
   BarocadMaterial,
   BarocadMaterialDef,
   BarocadParam,
+  BarocadParamDimensionType,
+  BarocadParamUnit,
   BarocadRenderCamera,
   BarocadRenderFormat,
   BarocadRenderLook,
