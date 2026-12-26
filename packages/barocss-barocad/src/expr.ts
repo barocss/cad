@@ -10,6 +10,7 @@ import {
   mkScalar,
   mkSentinelScalar,
   scaleDimExponents,
+  unifyScalarDims,
   type ExprDim,
   type ExprScalarValue,
 } from './exprDimensions.js';
@@ -189,24 +190,57 @@ function unifyIndexedListItems(
     const leaves: ExprScalarValue[] = [];
     for (const it of items) collectScalarLeaves(it, leaves);
     if (leaves.length === 0) return items[chosenIdx];
-    let acc = leaves[0];
-    for (let k = 1; k < leaves.length; k++) {
-      const d = combineScalarAdditiveDim(acc, leaves[k], 'list');
-      const u = combineUnitHint(acc, leaves[k], d);
-      acc = mkScalar(0, d, u, acc.isDryParam || leaves[k].isDryParam);
-    }
-    return promoteExprValueLeaves(items[chosenIdx], acc.dim, acc.unit, isDry);
+    const unified = unifyScalarDims(leaves, 'list');
+    return promoteExprValueLeaves(items[chosenIdx], unified.dim, unified.unit, isDry || unified.hasDryParam);
   }
-  let acc = items[0] as ExprScalarValue;
-  for (let k = 1; k < items.length; k++) {
-    const s = items[k] as ExprScalarValue;
-    const d = combineScalarAdditiveDim(acc, s, 'list');
-    const u = combineUnitHint(acc, s, d);
-    acc = mkScalar(0, d, u, acc.isDryParam || s.isDryParam);
-  }
+  const unified = unifyScalarDims(items as readonly ExprScalarValue[], 'list');
   const chosen = items[chosenIdx] as ExprScalarValue;
-  const outUnit = chosen.unit ?? acc.unit;
-  return mkScalar(chosen.val, acc.dim, outUnit, isDry || chosen.isDryParam);
+  const outUnit = chosen.unit ?? unified.unit;
+  return mkScalar(chosen.val, unified.dim, outUnit, isDry || unified.hasDryParam);
+}
+
+/**
+ * Recursively validates and unifies physical dimensions across ternary `cond ? a : b` list
+ * branches so `(c ? [10mm, 20mm] : [30deg, 40deg])[0]` fails even when `c = 1`, while keeping
+ * concrete leaves unmarked during dry-run so outer subscripts can still catch conflicts.
+ */
+function unifyTernaryValues(
+  whenTrue: ExprValue,
+  whenFalse: ExprValue,
+  takeTrue: boolean,
+  isDry: boolean,
+): ExprValue {
+  if (hasAnySentinelValue(whenTrue) || hasAnySentinelValue(whenFalse)) {
+    return mkSentinelScalar();
+  }
+  if (whenTrue.kind === 'list' && whenFalse.kind === 'list') {
+    if (whenTrue.items.length === whenFalse.items.length) {
+      return {
+        kind: 'list',
+        items: whenTrue.items.map((itemTrue, i) =>
+          unifyTernaryValues(itemTrue, whenFalse.items[i], takeTrue, isDry),
+        ),
+      };
+    }
+    const leaves: ExprScalarValue[] = [];
+    collectScalarLeaves(whenTrue, leaves);
+    collectScalarLeaves(whenFalse, leaves);
+    const chosen = takeTrue ? whenTrue : whenFalse;
+    if (leaves.length === 0) return chosen;
+    const unified = unifyScalarDims(leaves, '?:');
+    return promoteExprValueLeaves(chosen, unified.dim, unified.unit, isDry || unified.hasDryParam);
+  }
+  if (whenTrue.kind !== whenFalse.kind) {
+    if (whenTrue.kind === 'scalar' && whenTrue.isDryParam) return whenFalse;
+    if (whenFalse.kind === 'scalar' && whenFalse.isDryParam) return whenTrue;
+    throw new Error('Type mismatch in "?:": cannot mix list and scalar branches');
+  }
+  const sTrue = whenTrue as ExprScalarValue;
+  const sFalse = whenFalse as ExprScalarValue;
+  const dim = combineScalarAdditiveDim(sTrue, sFalse, '?:');
+  const unit = combineUnitHint(sTrue, sFalse, dim);
+  const chosen = takeTrue ? sTrue : sFalse;
+  return mkScalar(chosen.val, dim, unit, isDry || sTrue.isDryParam || sFalse.isDryParam);
 }
 
 function expectScalar(v: ExprValue, context: string): ExprScalarValue {
@@ -327,28 +361,24 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       const whenFalse = parseTernary(dryRun || takeTrue);
       depth--;
       if (
-        (whenTrue.kind === 'scalar' && whenTrue.isSentinel) ||
-        (whenFalse.kind === 'scalar' && whenFalse.isSentinel) ||
+        hasAnySentinelValue(whenTrue) ||
+        hasAnySentinelValue(whenFalse) ||
         cond.isSentinel
       ) {
         return mkSentinelScalar();
       }
-      if (whenTrue.kind === 'list' && whenFalse.kind === 'list') {
-        return dryRun ? whenTrue : takeTrue ? whenTrue : whenFalse;
+      if (whenTrue.kind === 'list' || whenFalse.kind === 'list') {
+        const pickTrue = dryRun ? (cond.isDryParam ? true : isTruthy(cond.val)) : takeTrue;
+        return unifyTernaryValues(whenTrue, whenFalse, pickTrue, false);
       }
-      if (whenTrue.kind !== whenFalse.kind && !(whenTrue.kind === 'scalar' && whenTrue.isDryParam) && !(whenFalse.kind === 'scalar' && whenFalse.isDryParam)) {
-        throw new Error('Type mismatch in "?:": cannot mix list and scalar branches');
-      }
-      const sTrue = whenTrue.kind === 'scalar' ? whenTrue : mkScalar(0, 'scalar');
-      const sFalse = whenFalse.kind === 'scalar' ? whenFalse : mkScalar(0, 'scalar');
-      const dim = combineScalarAdditiveDim(sTrue, sFalse, '?:');
-      const unit = combineUnitHint(sTrue, sFalse, dim);
+      const dim = combineScalarAdditiveDim(whenTrue, whenFalse, '?:');
+      const unit = combineUnitHint(whenTrue, whenFalse, dim);
       if (!dryRun) {
-        const chosen = takeTrue ? sTrue : sFalse;
+        const chosen = takeTrue ? whenTrue : whenFalse;
         return mkScalar(chosen.val, dim, unit, chosen.isDryParam);
       }
       if (!cond.isDryParam) {
-        const chosen = isTruthy(cond.val) ? sTrue : sFalse;
+        const chosen = isTruthy(cond.val) ? whenTrue : whenFalse;
         return mkScalar(chosen.val, dim, unit, chosen.isDryParam);
       }
       return mkScalar(1, dim, unit, true);

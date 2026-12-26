@@ -1090,6 +1090,18 @@ test('call-site expected ExprDim enforcement (length vs angle vs scalar) and het
     'param i = 0 [0..1] type=count\nlet sizes = [[10, 20, 30], [10, 30deg, 5]]\nbox b1 size=sizes[i]',
     'let v = [10mm, 30deg, 5mm]\nbox b1 size=v',
     'fn make_sz(x) = [x, 30deg, 5mm]\nbox b1 size=make_sz(10mm)',
+    // isDryParam accumulator poisoning & ternary list unification regressions (#5595)
+    'fn f0(x, k) = [x, 10mm, 30deg][k]\nbox b1 size=[10, 10, 10]',
+    'fn f1(x, k) = [10mm, x, 30deg][k]\nbox b1 size=[10, 10, 10]',
+    'fn f_nested0(x, k) = [[x, 10mm], [30deg]][k]\nbox b1 size=[10, 10, 10]',
+    'fn g(x) = min(x, 10mm, 30deg)\nbox b1 size=[10, 10, 10]',
+    'fn h(x) = max(10mm, x, 30deg)\nbox b1 size=[10, 10, 10]',
+    'param c = 1\nbox b size=[(c ? [10mm, 20mm] : [30deg, 40deg])[0], 10, 10]',
+    'param c = 1\nbox b size=[(c ? [10, 20] : [30deg, 40deg])[0], 10, 10]',
+    'param c = 1\nbox b size=[(c ? [10mm, 20mm] : [30deg])[0], 10, 10]',
+    'fn f_tern_het(c, k) = (c ? [10mm, 20deg] : [30mm, 40deg])[k]\nbox b size=[10, 10, 10]',
+    'fn f_tern_dry(x, c) = (c ? x : [10mm, 30deg])[0]\nbox b size=[10, 10, 10]',
+    'fn pickWithDefault(x, k) = [x, 10mm, 20mm][k]\nbox b size=[pickWithDefault(5deg, 0), 10, 10]',
   ]) {
     const res = compileBarocad(badListDimSrc);
     assert.equal(res.ok, false, `expected list/vector Dimension mismatch for:\n${badListDimSrc}`);
@@ -1098,18 +1110,25 @@ test('call-site expected ExprDim enforcement (length vs angle vs scalar) and het
     }
   }
 
-  // 5. Valid physical dimensions (including homogeneous indexed unit lists & algebraically cancelled ratios) pass cleanly
+  // 5. Valid physical dimensions (including homogeneous indexed unit lists, polymorphic fn lists, & algebraically cancelled ratios) pass cleanly
   const validDimModel = compileBarocad(`
 param i = 0 [0..2] type=count
+param c = 1
 let widths = [10mm, 2cm, 35mm]
 let angles = [0, 30deg, 45deg]
+fn pick(x, y, k) = [x, y][k]
+fn pickWithDefault(x, k) = [x, 10mm, 20mm][k]
+fn poly_scaled(x, k) = [x * 10mm, (5mm) ^ 2][k]
 gear g1 teeth=24mm / 2mm module=2mm h=8mm phase=15deg rot=[0, 0, angles[1]] at=[widths[i], 0, 0]
-box plate size=[sqrt((6mm) ^ 2 + (8mm) ^ 2), (100mm * 20mm) / 50mm, 5mm] at=[0, -40mm, 0]
+box plate size=[sqrt((6mm) ^ 2 + (8mm) ^ 2), (100mm * 20mm) / 50mm, pickWithDefault(5mm, 0)] at=[0, -40mm, 0]
+box poly_box size=[pick(10mm, 20mm, 1), (c ? [12mm, 14mm] : [16mm, 18mm])[0], 5mm] at=[0, 40mm, 0]
 check widths[1] == 20mm
+check poly_scaled(5mm, 0) == 50mm * 1mm
 `);
   assert.equal(validDimModel.ok, true, validDimModel.ok ? '' : validDimModel.errors.join('; '));
   if (validDimModel.ok) {
     assert.equal(validDimModel.checks[0]?.passed, true);
+    assert.equal(validDimModel.checks[1]?.passed, true);
     assert.equal(validDimModel.gears[0]?.teeth, 12);
   }
 });

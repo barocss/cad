@@ -111,6 +111,44 @@ export function combineScalarAdditiveDim(
   return combineAdditiveDim(a.dim, b.dim, opLabel);
 }
 
+/**
+ * Unifies additive dimensions across a variadic group of scalars while keeping dry-run formal
+ * parameters (`isDryParam`) out of the concrete accumulator so `[x, 10mm, 30deg]` and
+ * `min(x, 10mm, 30deg)` still catch concrete `length` vs `angle` conflicts.
+ */
+export function unifyScalarDims(
+  scalars: readonly ExprScalarValue[],
+  opLabel: string,
+): { readonly dim: ExprDim; readonly unit?: BarocadParamUnit; readonly hasDryParam: boolean } {
+  let concreteAcc: ExprScalarValue | undefined;
+  let hasDryParam = false;
+  for (const s of scalars) {
+    if (s.isDryParam) {
+      hasDryParam = true;
+      continue;
+    }
+    if (!concreteAcc) {
+      concreteAcc = s;
+    } else {
+      const d = combineAdditiveDim(concreteAcc.dim, s.dim, opLabel);
+      const u = combineUnitHint(concreteAcc, s, d);
+      concreteAcc = mkScalar(0, d, u);
+    }
+  }
+  if (!concreteAcc) {
+    return {
+      dim: scalars[0]?.dim ?? 'scalar',
+      ...(scalars[0]?.unit ? { unit: scalars[0].unit } : {}),
+      hasDryParam,
+    };
+  }
+  return {
+    dim: concreteAcc.dim,
+    ...(concreteAcc.unit ? { unit: concreteAcc.unit } : {}),
+    hasDryParam,
+  };
+}
+
 export function combineUnitHint(
   a: ExprScalarValue,
   b: ExprScalarValue,
@@ -285,12 +323,8 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
       minArgs: 1,
       maxArgs: Infinity,
       eval: (xs) => {
-        let acc = xs[0];
-        for (let i = 1; i < xs.length; i++) {
-          const d = combineScalarAdditiveDim(acc, xs[i], 'min');
-          acc = mkScalar(0, d, acc.unit, acc.isDryParam || xs[i].isDryParam);
-        }
-        return mkScalar(Math.min(...xs.map((a) => a.val)), acc.dim, xs[0].unit, acc.isDryParam);
+        const unified = unifyScalarDims(xs, 'min');
+        return mkScalar(Math.min(...xs.map((a) => a.val)), unified.dim, xs[0].unit ?? unified.unit, unified.hasDryParam);
       },
     },
   ],
@@ -300,12 +334,8 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
       minArgs: 1,
       maxArgs: Infinity,
       eval: (xs) => {
-        let acc = xs[0];
-        for (let i = 1; i < xs.length; i++) {
-          const d = combineScalarAdditiveDim(acc, xs[i], 'max');
-          acc = mkScalar(0, d, acc.unit, acc.isDryParam || xs[i].isDryParam);
-        }
-        return mkScalar(Math.max(...xs.map((a) => a.val)), acc.dim, xs[0].unit, acc.isDryParam);
+        const unified = unifyScalarDims(xs, 'max');
+        return mkScalar(Math.max(...xs.map((a) => a.val)), unified.dim, xs[0].unit ?? unified.unit, unified.hasDryParam);
       },
     },
   ],
