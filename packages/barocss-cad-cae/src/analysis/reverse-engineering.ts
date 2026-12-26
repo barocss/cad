@@ -444,22 +444,9 @@ export function fitCylinderRansac(
   const medX = xsSorted[midIdx];
   const medY = ysSorted[midIdx];
   const medZ = zsSorted[midIdx];
-  const byDist = points
-    .map((p, idx) => ({ idx, d2: (p[0] - medX) ** 2 + (p[1] - medY) ** 2 + (p[2] - medZ) ** 2 }))
-    .sort((a, b) => a.d2 - b.d2);
-  for (const frac of [0.5, 0.7]) {
-    const k = Math.floor(n * frac);
-    if (k >= 6 && k < n) {
-      const trimmed: ScanPoint3[] = [];
-      for (let i = 0; i < k; i++) trimmed.push(points[byDist[i].idx]);
-      const trimPca = pcaCovariance3D(trimmed);
-      for (const ax of trimPca.axes) pushAxisIfNew(ax);
-    }
-  }
 
-  // Outlier-proof local-normal cross-product axis hypotheses:
-  // every cylinder surface normal is orthogonal to the cylinder axis, so n_i x n_j = +/- axis
-  // regardless of outlier distribution, cylinder length, or ring aspect ratio.
+  // Outlier-proof local-normal & cross-product axis hypotheses (evaluated before trimmed PCA
+  // with tight 0.9999 (~0.8 deg) deduplication so a slightly skewed PCA axis cannot mask an exact k-NN axis).
   const poolStride = Math.max(1, Math.floor(n / 1000));
   const pool: ScanPoint3[] = [];
   for (let i = 0; i < n; i += poolStride) pool.push(points[i]);
@@ -471,7 +458,6 @@ export function fitCylinderRansac(
     for (let s = 0; s < numSamples; s++) {
       const idx = Math.floor(((s + 0.5) * poolLen) / numSamples);
       const sp = pool[idx];
-      // Find kNN nearest neighbors in pool (simple top-k insertion)
       const bestD2 = new Float64Array(kNN).fill(Infinity);
       const bestIdx = new Int32Array(kNN).fill(-1);
       for (let m = 0; m < poolLen; m++) {
@@ -496,7 +482,7 @@ export function fitCylinderRansac(
         const localNormal = pcaCovariance3D(patch).axes[0];
         localNormals.push(localNormal);
         // For ring-sampled cylinders where k-NN stays within one ring, localNormal IS the cylinder axis directly.
-        pushAxisIfNew(localNormal, 0.995);
+        pushAxisIfNew(localNormal, 0.9999);
       }
     }
     const maxNormalAxes = candidateAxes.length + 24;
@@ -508,9 +494,22 @@ export function fitCylinderRansac(
         const cy = na[2] * nb[0] - na[0] * nb[2];
         const cz = na[0] * nb[1] - na[1] * nb[0];
         if (Math.hypot(cx, cy, cz) > 0.25) {
-          pushAxisIfNew([cx, cy, cz], 0.995);
+          pushAxisIfNew([cx, cy, cz], 0.9999);
         }
       }
+    }
+  }
+
+  const byDist = points
+    .map((p, idx) => ({ idx, d2: (p[0] - medX) ** 2 + (p[1] - medY) ** 2 + (p[2] - medZ) ** 2 }))
+    .sort((a, b) => a.d2 - b.d2);
+  for (const frac of [0.5, 0.7]) {
+    const k = Math.floor(n * frac);
+    if (k >= 6 && k < n) {
+      const trimmed: ScanPoint3[] = [];
+      for (let i = 0; i < k; i++) trimmed.push(points[byDist[i].idx]);
+      const trimPca = pcaCovariance3D(trimmed);
+      for (const ax of trimPca.axes) pushAxisIfNew(ax);
     }
   }
 

@@ -539,6 +539,19 @@ test('#5178 reconstructFlangeBrepFromScanCloud and fitCylinderRansac are invaria
   assert.ok(Math.abs(fitNoisyTilt.radiusMM - 14.5) < 0.05, `noisy tilted radius=${fitNoisyTilt.radiusMM}`);
   assert.ok(fitNoisyTilt.inlierRatio >= 0.78, `expected inlierRatio >= 0.78, got ${fitNoisyTilt.inlierRatio}`);
 
+  // 3c) Same 5-ring tilted cylinder with 50 symmetric gross outliers 60 mm away
+  const symOutlierPts = noisyTiltPts.slice(0, 200);
+  for (let i = 0; i < 50; i++) {
+    const phi = (i * 2 * Math.PI) / 50;
+    const sign = i % 2 === 0 ? 1 : -1;
+    symOutlierPts.push([15 + 60 * Math.cos(phi), -20 + 60 * Math.sin(phi), 8 + sign * 60 * 0.5]);
+  }
+  const fitSymTilt = fitCylinderRansac(symOutlierPts, 0.1);
+  const symAxisDot = Math.abs(fitSymTilt.axis[0] * 0.6 + fitSymTilt.axis[1] * 0.8);
+  assert.ok(symAxisDot > 0.999, `60mm symmetric outlier axis=${JSON.stringify(fitSymTilt.axis)}`);
+  assert.ok(Math.abs(fitSymTilt.radiusMM - 14.5) < 0.05, `60mm symmetric outlier radius=${fitSymTilt.radiusMM}`);
+  assert.ok(fitSymTilt.inlierRatio >= 0.78, `60mm symmetric outlier inlierRatio=${fitSymTilt.inlierRatio}`);
+
   // 4) Non-finite guards (including non-strided NaN at odd index in N=50,000 cloud where stride=2)
   assert.throws(() => fitCylinderRansac([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [NaN, 0, 0]]), RangeError);
   const badCloud = new Float32Array(150);
