@@ -1140,6 +1140,22 @@ test('call-site expected ExprDim enforcement (length vs angle vs scalar) and het
     }
   }
 
+  // Chained and compound top-level comparisons in `check` must fail cleanly (#5597 critic)
+  for (const badCheckSrc of [
+    'box b size=[10, 10, 10]\ncheck 10mm < 20mm < 30mm',
+    'box b size=[10, 10, 10]\ncheck 10 < 20 < 30',
+    'box b size=[10, 10, 10]\ncheck 0 < 20 < 30',
+    'box b size=[10, 10, 10]\ncheck 10mm < 20mm && 30deg < 40deg',
+    'box b size=[10, 10, 10]\ncheck 10mm < 20mm || 30deg < 40deg',
+    'box b size=[10, 10, 10]\ncheck 10mm < 20mm ? 1 : 0',
+  ]) {
+    const res = compileBarocad(badCheckSrc);
+    assert.equal(res.ok, false, `expected chained/compound check refusal for:\n${badCheckSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0] ?? '', /Chained or compound comparison in check/i);
+    }
+  }
+
   // 5. Valid physical dimensions (including homogeneous indexed unit lists, polymorphic fn lists, & algebraically cancelled ratios) pass cleanly
   const validDimModel = compileBarocad(`
 param i = 0 [0..2] type=count
@@ -1160,6 +1176,8 @@ box poly_box size=[pick(10mm, 20mm, 1), (c ? [12mm, 14mm] : [16mm, 18mm])[0], of
 check widths[1] == 20mm
 check 10 mm == 1 cm
 check w_len <= 50
+check (10mm < 20mm) == 1
+check (1 < 2 ? 10mm : 20mm) <= 30mm
 check (1 < 2 ? 10mm : 20mm) == 1cm
 check add(10mm, 20mm) == 3cm
 check scaled_area(5mm) == 75mm * 1mm

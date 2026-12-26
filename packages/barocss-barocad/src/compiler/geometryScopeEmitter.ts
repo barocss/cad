@@ -56,13 +56,17 @@ import type {
 export const MAX_TOTAL_DOC_NODES = 4096;
 
 /**
- * Splits a `check <lhs> <op> <rhs>` body at the first top-level relational operator
+ * Splits a `check <lhs> <op> <rhs>` body at the unique top-level relational operator
  * (depth 0 across `(...)` and `[...]`) so parenthesized comparisons/ternaries like
- * `check (10mm < 30deg) == 1` and `check (10mm < 20mm ? 10mm : 20mm) <= 30deg` split cleanly.
+ * `check (10mm < 30deg) == 1` and `check (10mm < 20mm ? 10mm : 20mm) <= 30deg` split cleanly,
+ * while rejecting chained or compound expressions like `check 10mm < 20mm < 30mm`,
+ * `check 10mm < 20mm && 30deg < 40deg`, and `check 10mm < 20mm ? 1 : 0`.
  */
 function splitTopLevelComparison(raw: string): readonly [string, string, string] | null {
   let paren = 0;
   let bracket = 0;
+  const ops: { idx: number; op: string; len: number }[] = [];
+  let hasCompoundOrTernary = false;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
     if (ch === '(') paren++;
@@ -72,18 +76,35 @@ function splitTopLevelComparison(raw: string): readonly [string, string, string]
     else if (paren === 0 && bracket === 0) {
       const two = raw.slice(i, i + 2);
       if (two === '<=' || two === '>=' || two === '==' || two === '!=') {
-        const lhs = raw.slice(0, i).trim();
-        const rhs = raw.slice(i + 2).trim();
-        return lhs && rhs ? [lhs, two, rhs] : null;
-      }
-      if (ch === '<' || ch === '>') {
-        const lhs = raw.slice(0, i).trim();
-        const rhs = raw.slice(i + 1).trim();
-        return lhs && rhs ? [lhs, ch, rhs] : null;
+        ops.push({ idx: i, op: two, len: 2 });
+        i++;
+      } else if (two === '&&' || two === '||') {
+        hasCompoundOrTernary = true;
+        i++;
+      } else if (ch === '<' || ch === '>') {
+        ops.push({ idx: i, op: ch, len: 1 });
+      } else if (ch === '?' || ch === ':' || ch === '=') {
+        hasCompoundOrTernary = true;
       }
     }
   }
-  return null;
+  if (ops.length > 1 || (ops.length > 0 && hasCompoundOrTernary)) {
+    throw new Error(
+      `Chained or compound comparison in check "${raw}" is not supported; parenthesize sub-expressions into a single <lhs> <op> <rhs>`,
+    );
+  }
+  if (ops.length === 0) {
+    if (hasCompoundOrTernary) {
+      throw new Error(
+        `Chained or compound comparison in check "${raw}" is not supported; parenthesize sub-expressions into a single <lhs> <op> <rhs>`,
+      );
+    }
+    return null;
+  }
+  const { idx, op, len } = ops[0];
+  const lhs = raw.slice(0, idx).trim();
+  const rhs = raw.slice(idx + len).trim();
+  return lhs && rhs ? [lhs, op, rhs] : null;
 }
 
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
