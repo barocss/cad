@@ -375,11 +375,16 @@ export function buildBrep(input: BrepBuildInput): Brep {
     ...(input.toleranceLedger === undefined ? {} : { toleranceLedger: input.toleranceLedger }),
   };
   setPreindexedBrepTopology(outBrep, {
+    bodiesRef: bodies,
+    shellsRef: shells,
     facesRef: faces,
     loopsRef: loops,
     coedgesRef: mutable,
     edgesRef: edgesOut,
     verticesRef: vertsOut,
+    bodiesCount: bodies.length,
+    shellsCount: shells.length,
+    verticesCount: vertsOut.length,
     fLoopStart,
     fLoopLen,
     lCoedgeStart,
