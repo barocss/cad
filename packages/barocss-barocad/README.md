@@ -1,6 +1,6 @@
 # `@barocss/barocad`
 
-BaroCAD v5 declarative parametric CAD + Assembly + Simulation + PBR Render DSL parser, safe zero-`eval` expression evaluator, `StudioDoc` B-Rep compiler, decompiler, and headless benchmark verifier.
+BaroCAD v6 declarative parametric CAD + Assembly + Simulation + PBR Render DSL parser, safe zero-`eval` expression evaluator, `StudioDoc` B-Rep compiler, decompiler, and headless benchmark verifier.
 
 Zero DOM, zero React, zero Node built-ins — runs identically in browsers, Web Workers, Cloudflare Workers, and Node.js on top of `@barocss/cad-model`.
 
@@ -66,22 +66,48 @@ const updated = updateBarocadParam(source, 'wheel_r', 20);
 const recompiled = compileBarocad(updated);
 ```
 
-## BaroCAD v5 Grammar Summary
+## BaroCAD v6 Grammar Summary
 
 | Construct | Syntax |
 | --- | --- |
 | Parameter | `param <name> = <expr> [min..max]` |
 | Material | `material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"]` |
 | Render | `render:` block with `look`, `exposure`, `rim`, `roughness`, `camera [pos=...] [target=...]`, `background`, `fov`, `ground_shadow`, `section <x\|y\|z> offset=<mm>`, `turntable <true\|false> [seconds=1..60]`, `output <1k\|2k\|4k> [format=png\|webp\|mp4]` |
-| Part / Place | `part <name> [color="#hex"] [material=<mat>] [at=...] [rot=...]:` and `place <partName> [as <alias>] [at=...] [rot=...]` |
+| Part / Subassembly / Place | `part <name> [color="#hex"] [material=<mat>] [at=...] [rot=...]:`, `subassembly <name>:` (nested `place` + `mate` with affine composition & cycle guard), and `place <partOrSubasm> [as <alias>] [at=...] [rot=...] [material=<mat>]` |
 | Assembly Mate | `mate <id> <fastened\|revolute\|slider\|cylindrical> <partA> <partB> [axis=x\|y\|z] [at=[x,y,z]] [limits=[min,max]]` |
 | Simulation Study | `study <name>:` with `material <steel\|aluminum\|pla\|abs\|titanium\|carbon>`, `fix <face>`, `load <forceN> on <face> [dir=[dx,dy,dz]]` |
 | Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:` with `rect`, `circle`, `slot`, `ellipse` (`rx`, `ry`), `polygon`, or `path` (`[[x1,y1[,z1]], ...] [smooth=true]`) |
-| Features | `extrude`, `revolve`, `sweep` (`profile=... path=... [smooth=true]`), `loft` (`smooth=true`), `draft` (`angle=-45..45 [axis=x\|y\|z]`), `mirror`, `shell` (fast watertight inner-loft hollowing on analytic lofts), `hole` |
+| Features | `extrude`, `revolve`, `sweep` (`profile=... path=... [smooth=true]`), `loft` (`smooth=true`), `draft` (`angle=-45..45 [axis=x\|y\|z]`), `mirror`, `shell` (fast watertight inner-loft hollowing on analytic lofts), `hole`, `thread` (`d=... pitch=... length=... [internal=true\|false] [axis=x\|y\|z]`), `emboss` / `engrave` (`text="..." depth=... [size=...] [face=...] [at=[u,v]]`) |
 | Patterns | `pattern <id> from <target> linear count=<n> step=[dx,dy,dz] [separate=true]` and `circular count=<n> [axis=x\|y\|z] [angle=360] [center=...]` |
-| Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus` |
+| Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus`, `helix` (`r=... pitch=... turns=... wire=... [left=true\|false]`) |
 | Booleans & Edges | `union`, `subtract`, `intersect`, `fillet` (`edges=all\|top\|bottom\|vertical\|outer`), `chamfer` (`edges=all\|top\|bottom\|vertical\|outer`), `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
 | Assertions | `check <exprA> <op> <exprB>` (`<`, `<=`, `>`, `>=`, `==`, `!=`) |
+
+### BaroCAD v6 Examples
+
+```barocad
+# Helical coil spring & external/internal metric threads
+helix spring r=10 pitch=6 turns=3 wire=1.5
+cylinder bolt r=5 h=12 at=[35, 0, 0]
+thread bolt d=10 pitch=2 length=8 at=[35, 0, 0]
+
+# Vector text emboss & engrave (zero font/DOM dependencies)
+box badge size=[44, 18, 6] at=[0, 35, 0]
+emboss badge text="V6" depth=1.2 size=6 face=top
+engrave badge text="01" depth=0.8 size=4 face=front
+
+# Hierarchical subassembly with mate propagation
+part rim:
+  cylinder hub r=10 h=8 axis=y
+part tire:
+  torus tread R=16 r=4 axis=y
+subassembly wheel_unit:
+  place rim at=[0, 0, 0]
+  place tire at=[0, 0, 0]
+  mate axle revolute rim tire axis=y limits=[-180, 180]
+place wheel_unit as front_left at=[80, 50, 20] rot=[0, 0, 0]
+place wheel_unit as front_right at=[80, -50, 20] rot=[0, 0, 180]
+```
 
 ## Public Exports
 
@@ -93,7 +119,7 @@ const recompiled = compileBarocad(updated);
 - `updateBarocadParam(source, name, newValue)` — rewrites a single `param` declaration in place.
 - `buildBarocadDownloadFilename(fileName)` — normalizes `.barocad` download filenames.
 - `formatKernelEvalError(rawErr)` — formats kernel `FriendlyError` payloads concisely.
-- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 120` lines) canonical LLM system prompt for BaroCAD v5 generation.
+- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 120` lines) canonical LLM system prompt for BaroCAD v6 generation.
 
 ## Verification
 
