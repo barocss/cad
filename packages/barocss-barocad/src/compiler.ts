@@ -595,7 +595,7 @@ function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter): string
       const dy = b[1] - a[1];
       const dz = b[2] - a[2];
       const len = Math.hypot(dx, dy, dz);
-      match = len > 1e-6 && Math.abs(dz) / len >= 0.9;
+      match = len > 1e-6 && Math.abs(dz) / len >= 0.985;
     } else if (filter === 'outer') {
       if (e.straight) {
         const mid: [number, number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
@@ -678,30 +678,25 @@ function buildOffsetAnalyticSectionSketch(
   const xyPlane: DocPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
   const minHalf = 0.55;
   if (sec.kind === 'circle') {
-    if (sec.r <= minHalf) throw new Error(`shell thickness ${thickness} mm too large for loft circle section (r=${sec.r} mm)`);
-    const innerR = Math.max(minHalf, sec.r - thickness);
-    if (innerR >= sec.r - 1e-6) throw new Error(`shell thickness ${thickness} mm too large for loft circle section (r=${sec.r} mm)`);
+    const innerR = sec.r - thickness;
+    if (!Number.isFinite(innerR) || innerR < minHalf) {
+      throw new Error(`shell thickness ${thickness} mm too large for loft circle section (r=${sec.r} mm; inner radius must be >= ${minHalf} mm)`);
+    }
     return { kind: 'sketch', profile: 'circle', center: [sec.cx, sec.cy], radius: innerR, plane: xyPlane };
   }
   if (sec.kind === 'ellipse') {
-    if (sec.rx <= minHalf || sec.ry <= minHalf) {
-      throw new Error(`shell thickness ${thickness} mm too large for loft ellipse section (rx=${sec.rx}, ry=${sec.ry} mm)`);
-    }
-    const innerRx = Math.max(minHalf, sec.rx - thickness);
-    const innerRy = Math.max(minHalf, sec.ry - thickness);
-    if (innerRx >= sec.rx - 1e-6 || innerRy >= sec.ry - 1e-6) {
-      throw new Error(`shell thickness ${thickness} mm too large for loft ellipse section`);
+    const innerRx = sec.rx - thickness;
+    const innerRy = sec.ry - thickness;
+    if (!Number.isFinite(innerRx) || !Number.isFinite(innerRy) || innerRx < minHalf || innerRy < minHalf) {
+      throw new Error(`shell thickness ${thickness} mm too large for loft ellipse section (rx=${sec.rx}, ry=${sec.ry} mm; inner radii must be >= ${minHalf} mm)`);
     }
     return buildEllipseSketchNode(innerRx, innerRy, sec.cx, sec.cy, xyPlane);
   }
   const minDim = minHalf * 2;
-  if (sec.w <= minDim || sec.h <= minDim) {
-    throw new Error(`shell thickness ${thickness} mm too large for loft ${sec.kind} section (${sec.w}x${sec.h} mm)`);
-  }
-  const innerW = Math.max(minDim, sec.w - 2 * thickness);
-  const innerH = Math.max(minDim, sec.h - 2 * thickness);
-  if (innerW >= sec.w - 1e-6 || innerH >= sec.h - 1e-6) {
-    throw new Error(`shell thickness ${thickness} mm too large for loft ${sec.kind} section`);
+  const innerW = sec.w - 2 * thickness;
+  const innerH = sec.h - 2 * thickness;
+  if (!Number.isFinite(innerW) || !Number.isFinite(innerH) || innerW < minDim || innerH < minDim) {
+    throw new Error(`shell thickness ${thickness} mm too large for loft ${sec.kind} section (${sec.w}x${sec.h} mm; inner dims must be >= ${minDim} mm)`);
   }
   if (sec.kind === 'rect') {
     return {
@@ -1755,9 +1750,15 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             }
           }
 
-          // Fast watertight shell path for analytic smooth/linear NURBS lofts (circle/ellipse/rect/slot):
+          // Fast watertight shell path for unrotated XY analytic smooth/linear NURBS lofts (circle/ellipse/rect/slot):
           // compiles directly to an exact offset inner loft + boolean subtract (~47x faster & 100% watertight).
-          if (target.loftMeta && openTokens.every((tok) => tok === 'top' || tok === 'bottom')) {
+          // Non-XY or X/Y-rotated lofts fall through to the world-normal B-Rep shell path so `open=top|bottom` matches world +Z/-Z.
+          const canUseLoftShellFastPath =
+            target.loftMeta !== undefined &&
+            target.loftMeta.planeName === 'xy' &&
+            target.loftMeta.transforms.every((tr) => Math.abs(tr.rot[0]) <= 1e-6 && Math.abs(tr.rot[1]) <= 1e-6) &&
+            openTokens.every((tok) => tok === 'top' || tok === 'bottom');
+          if (canUseLoftShellFastPath && target.loftMeta) {
             const lm = target.loftMeta;
             const sorted = [...lm.sections].sort((a, b) => a.z - b.z);
             const openTop = openTokens.includes('top');

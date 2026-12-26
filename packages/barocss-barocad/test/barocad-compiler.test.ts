@@ -1347,4 +1347,92 @@ loft vase from [s1, s2, s3] smooth=true
   const tooThick = compileBarocad(`${outerLoftSrc}shell vase t=95 open=top\n`);
   assert.equal(tooThick.ok, false);
   if (!tooThick.ok) assert.match(tooThick.errors[0], /exceeds loft height/);
+
+  // Adversarial (P1): shell thickness exceeding narrowest section radius is refused (no silent clamp!)
+  const narrowLoftSrc = `
+sketch s1 on xy at=[0, 0, 0]:
+  circle r=25
+sketch s2 on xy at=[0, 0, 60]:
+  circle r=10
+loft cone_vase from [s1, s2] smooth=true
+shell cone_vase t=12 open=top
+`;
+  const tooThickRadial = compileBarocad(narrowLoftSrc);
+  assert.equal(tooThickRadial.ok, false, 'shell t=12 on r=10 loft section must be refused instead of silently clamped');
+  if (!tooThickRadial.ok) assert.match(tooThickRadial.errors[0], /too large for loft circle section/);
+
+  // Adversarial (P1): xz-plane loft with shell open=top must NOT take the XY inner-loft fast path (must open world +Z, not -Y)
+  const xzLoftRes = compileBarocad(`
+sketch s1 on xz at=[0, 0, 0]:
+  rect w=30 h=20
+sketch s2 on xz at=[0, -40, 0]:
+  rect w=30 h=20
+loft beam from [s1, s2] smooth=false
+shell beam t=2 open=top
+`);
+  assert.equal(xzLoftRes.ok, true, xzLoftRes.ok ? '' : xzLoftRes.errors.join('; '));
+  if (xzLoftRes.ok) {
+    assert.ok(
+      xzLoftRes.doc.nodes.some((n) => n.kind === 'shell'),
+      'xz-plane loft with open=top must use world-normal B-Rep shell rather than XY-axis inner loft subtract',
+    );
+    const xzEval = evaluateDoc(xzLoftRes.doc, 1);
+    assert.equal(xzEval.ok, true);
+    if (xzEval.ok) {
+      assert.equal(xzEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+    }
+  }
+});
+
+test('v5 critic regressions: tilted sketch decompile round-trip parity and strict vertical edge threshold', () => {
+  // 1. Tilted sketch (rot=[0, 25, 0]) decompile -> recompile round-trip preserves exact 3D bbox & volume
+  const tiltedSrc = `
+sketch s on xy at=[5, -3, 10] rot=[0, 25, 0]:
+  rect w=24 h=12
+extrude bar from s depth=35
+`;
+  const c1 = compileBarocad(tiltedSrc);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (!c1.ok) return;
+  const e1 = evaluateDoc(c1.doc, 1);
+  assert.equal(e1.ok, true);
+  if (!e1.ok) return;
+
+  const decompiled = decompileStudioDocToBarocad(c1.doc);
+  assert.match(decompiled, /rot=\[/, `decompiled tilted sketch must emit rot=[...], got:\n${decompiled}`);
+  const c2 = compileBarocad(decompiled);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+  if (!c2.ok) return;
+  const e2 = evaluateDoc(c2.doc, 1);
+  assert.equal(e2.ok, true);
+  if (!e2.ok) return;
+
+  assert.ok(
+    Math.abs(e1.bodies[0].volume - e2.bodies[0].volume) < 1e-2,
+    `tilted sketch round-trip volume mismatch: ${e1.bodies[0].volume} vs ${e2.bodies[0].volume}`,
+  );
+  for (let axis = 0; axis < 3; axis++) {
+    assert.ok(
+      Math.abs(e1.bodies[0].mesh.bounds.min[axis] - e2.bodies[0].mesh.bounds.min[axis]) < 1e-2,
+      `tilted sketch round-trip min[${axis}] mismatch`,
+    );
+    assert.ok(
+      Math.abs(e1.bodies[0].mesh.bounds.max[axis] - e2.bodies[0].mesh.bounds.max[axis]) < 1e-2,
+      `tilted sketch round-trip max[${axis}] mismatch`,
+    );
+  }
+
+  // 2. Slanted 20-degree drafted side edges must NOT be classified as vertical (threshold >= 0.985 / ~10 deg)
+  const slantedRes = compileBarocad(`
+box b size=[40, 40, 20]
+draft b angle=20 axis=z
+fillet b r=1 edges=vertical
+`);
+  assert.equal(slantedRes.ok, true, slantedRes.ok ? '' : slantedRes.errors.join('; '));
+  if (slantedRes.ok) {
+    assert.ok(
+      slantedRes.warnings.some((w) => /edges=vertical matched 0 edges/.test(w)),
+      `20-degree slanted edges must not match edges=vertical, got warnings: ${slantedRes.warnings.join('; ')}`,
+    );
+  }
 });

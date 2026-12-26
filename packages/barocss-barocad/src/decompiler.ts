@@ -73,12 +73,55 @@ function sanitizeId(raw: string | undefined, used: Set<string>, fallback: string
   return unique;
 }
 
-function detectPlaneName(plane: DocPlane | undefined): 'xy' | 'xz' | 'yz' {
-  if (!plane) return 'xy';
+function cross3(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function vec3Near(a: readonly [number, number, number], b: readonly [number, number, number], eps = 1e-5): boolean {
+  return Math.abs(a[0] - b[0]) <= eps && Math.abs(a[1] - b[1]) <= eps && Math.abs(a[2] - b[2]) <= eps;
+}
+
+function detectPlaneSpec(plane: DocPlane | undefined): { planeName: 'xy' | 'xz' | 'yz'; rot: [number, number, number]; isCanonical: boolean } {
+  if (!plane) return { planeName: 'xy', rot: [0, 0, 0], isCanonical: true };
+  const n = plane.normal;
+  const x = plane.xAxis;
+  if (vec3Near(n, [0, 0, 1]) && vec3Near(x, [1, 0, 0])) return { planeName: 'xy', rot: [0, 0, 0], isCanonical: true };
+  if (vec3Near(n, [0, -1, 0]) && vec3Near(x, [1, 0, 0])) return { planeName: 'xz', rot: [0, 0, 0], isCanonical: true };
+  if (vec3Near(n, [1, 0, 0]) && vec3Near(x, [0, 1, 0])) return { planeName: 'yz', rot: [0, 0, 0], isCanonical: true };
+
+  // Decompose orthonormal frame [xAxis, yAxis, normal] = Rz(rz) * Ry(ry) * Rx(rx) into Euler XYZ degrees.
+  const y = cross3(n, x);
+  const sinY = Math.max(-1, Math.min(1, -x[2]));
+  const ry = Math.asin(sinY);
+  let rx: number;
+  let rz: number;
+  if (Math.abs(Math.cos(ry)) > 1e-6) {
+    rx = Math.atan2(y[2], n[2]);
+    rz = Math.atan2(x[1], x[0]);
+  } else {
+    rz = 0;
+    rx = Math.atan2(-n[1], y[1]);
+  }
+  const toDeg = 180 / Math.PI;
+  return {
+    planeName: 'xy',
+    rot: [rx * toDeg, ry * toDeg, rz * toDeg],
+    isCanonical: false,
+  };
+}
+
+function isAxisAlignedNormal(plane: DocPlane | undefined): boolean {
+  if (!plane) return true;
   const [nx, ny, nz] = plane.normal;
-  if (Math.abs(nz) >= Math.abs(nx) && Math.abs(nz) >= Math.abs(ny)) return 'xy';
-  if (Math.abs(ny) >= Math.abs(nx)) return 'xz';
-  return 'yz';
+  return (
+    (Math.abs(Math.abs(nx) - 1) <= 1e-5 && Math.abs(ny) <= 1e-5 && Math.abs(nz) <= 1e-5) ||
+    (Math.abs(Math.abs(ny) - 1) <= 1e-5 && Math.abs(nx) <= 1e-5 && Math.abs(nz) <= 1e-5) ||
+    (Math.abs(Math.abs(nz) - 1) <= 1e-5 && Math.abs(nx) <= 1e-5 && Math.abs(ny) <= 1e-5)
+  );
 }
 
 function detectRevolveAxis(plane: DocPlane | undefined): 'x' | 'y' | 'z' {
@@ -492,8 +535,8 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const plane = skNode.plane;
       const origin: [number, number, number] = plane ? [plane.origin[0], plane.origin[1], plane.origin[2]] : [0, 0, 0];
 
-      // Exact cylinder match (handles axis=x, y, z cleanly including +Y normal)
-      if (skNode.profile === 'circle') {
+      // Exact cylinder match (handles axis=x, y, z cleanly including +Y normal; skip tilted planes)
+      if (skNode.profile === 'circle' && isAxisAlignedNormal(plane)) {
         const r = numDim(skNode.radius, params, 5);
         const cx = numDim(skNode.center[0], params, 0);
         const cy = numDim(skNode.center[1], params, 0);
@@ -529,9 +572,10 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       }
 
       const skId = `sk_${sketchSeq++}`;
-      const planeName = detectPlaneName(plane);
+      const planeSpec = detectPlaneSpec(plane);
       const atArg = !isZeroVec3(origin) ? ` at=${fmtVec3(origin)}` : '';
-      lines.push(`sketch ${skId} on ${planeName}${atArg}:`);
+      const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
+      lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
       lines.push(...emitSketchPrimitiveLines(skNode, params));
       lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${transformSuffix(rot, at)}${suffix}`);
       continue;
@@ -560,10 +604,11 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
 
       const skId = `sk_${sketchSeq++}`;
       const plane = skNode.plane;
-      const planeName = detectPlaneName(plane);
+      const planeSpec = detectPlaneSpec(plane);
       const origin: [number, number, number] = plane ? [plane.origin[0], plane.origin[1], plane.origin[2]] : [0, 0, 0];
       const atArg = !isZeroVec3(origin) ? ` at=${fmtVec3(origin)}` : '';
-      lines.push(`sketch ${skId} on ${planeName}${atArg}:`);
+      const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
+      lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
       lines.push(...emitSketchPrimitiveLines(skNode, params));
       const axis = node.axis === 'x' ? 'x' : 'y';
       lines.push(`revolve ${id} from ${skId} axis=${axis} angle=${fmtNum(angle)}${transformSuffix(rot, at)}${suffix}`);
@@ -604,11 +649,13 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
 
       const profId = `sk_${sketchSeq++}`;
       const profPlane = skNode.plane;
+      const profPlaneSpec = detectPlaneSpec(profPlane);
       const profOrigin: [number, number, number] = profPlane
         ? [profPlane.origin[0], profPlane.origin[1], profPlane.origin[2]]
         : [0, 0, 0];
       const profAtArg = !isZeroVec3(profOrigin) ? ` at=${fmtVec3(profOrigin)}` : '';
-      lines.push(`sketch ${profId} on ${detectPlaneName(profPlane)}${profAtArg}:`);
+      const profRotArg = !isZeroVec3(profPlaneSpec.rot) ? ` rot=${fmtVec3(profPlaneSpec.rot)}` : '';
+      lines.push(`sketch ${profId} on ${profPlaneSpec.planeName}${profAtArg}${profRotArg}:`);
       lines.push(...emitSketchPrimitiveLines(skNode, params));
 
       const rawPts3 = node.path.controlPoints;
