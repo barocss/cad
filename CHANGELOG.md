@@ -4,6 +4,21 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.118] - 2026-12-26
+
+### Added (`@barocss/cad`, `@barocss/cad-model`)
+- **Oblique, Drafted & SubD Tangent Holes and Double-Curved / SubD Open-Face Shells (#5599, fixes #5284)**: Extended hole and open-face shell modeling to oblique, drafted, and SubD tangent holes plus double-curved and SubD open-face shells, unifying counterbore callout node references and rejecting `Shell` selections that open every face of a solid.
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`)
+- **Rect-Cylinder `R3` Fillet Square-Cap Fallback & Exterior Cylinder Chord/Flank Guards (#5598, fixes #5268)**: Fixed spurious square-cap fallback on split-body rectangle-cylinder union `R3` fillets by comparing exterior cylinder clip diameter against full tool run, and added `exteriorCylinderProtrusionIssue` vertex/control-point chord and flank overhang guards across clipped and concave unclipped tool ends to eliminate oblique far-side punch-through and lateral phantom fins.
+- **Explicit SSI Seed Coverage, Pole-Adjacent Hermite Refinement & Seam-Lens Sliver Collapse (#5600, fixes #5158, #5261, #5114)**: Improved explicit surface-surface intersection seed coverage, pole-adjacent Hermite refinement, and seam-lens sliver collapse.
+- **Non-Orthogonal Skewed & Drafted 3-Arm Setback Vertex Blends (#5590, refs #5103)**: Generalized hemisphere Hermite height-graph setback corners to skewed and drafted 3-arm stars with balanced trim/arc slope weights, curvature-adaptive knots, polar-cone loop duality and razor-wedge permutations, and multi-start ravine-aware unseeded projection with 195-station audit alignment.
+- **BaroCAD `check` Top-Level Comparison Parsing, Call-Site/List `ExprDim`, `param` Range/`unit=` Scaling & Negative-Normal AABB (#5595, #5597, fixes #5589, #5591, #5593, #5596)**: Enforced call-site/list `ExprDim` unification without `isDryParam` accumulator poisoning, ternary list branch unification, `param` range/`unit=` scaling, negative-normal AABB correctness, pinned `isDryDim` dry-run parity, and explicit rejection of chained/compound/ternary top-level `check` comparisons.
+
+### Performance (`@barocss/cad`, `@barocss/cad-model`)
+- **Fast `copyCadData`/SubD Cloning & Dirty-Neighborhood Post-Boolean Validation (#5592, fixes #5155, #5148)**: Replaced `Object.fromEntries`/`Object.entries` cloning hotspots with primitive/tuple fast paths and prototype-getter lazy views, and scoped post-boolean validation to dirty/AABB-overlapping neighborhoods with 7-array B-Rep cache identity guards (SubD L4 `copyCadData`+`copyOwn`+GC reduced from ~39.5% to 12.7% CPU; 400-hole plate reduced from 26.7s to ~1.8–2.0s).
+- **Accelerated Cam-Follower Contact Sweep (#5594, fixes #5099)**: Accelerated cam-follower contact sweep using analytic NURBS second derivatives, warm-start tracking, and zero-allocation culling with axial `v`-overlap, polar `uPeriodic`, outermost scan, and seed deduplication guards.
+
 ## [0.5.117] - 2026-12-26
 
 ### Added (`@barocss/barocad`)
