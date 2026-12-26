@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.116] - 2026-12-26
+
+### Added (`@barocss/barocad`)
+- **BaroCAD v10 Internal Ring Gears, Linear `rack`, Unified Bipartite Gear+Rack Phase BFS, 2D Freeform `spline`, 2-Point 3D `strut` & Multi-Open-Face `shell` (#5571)**: Added internal ring gear modeling (`gear ... internal=true [rim=...]`), linear `rack` gears, unified bipartite gear+rack spanning-tree mesh phase BFS delivering `0.000000 mm³` B-Rep intersection, 2D freeform closed and open NURBS `spline` profiles with planar open-spline sweep round-trip parity, 2-point 3D `strut` members, and multi-open-face `shell open=[...]` hollowing.
+
 ## [0.5.115] - 2026-12-26
 
 ### Added (`@barocss/barocad`)
