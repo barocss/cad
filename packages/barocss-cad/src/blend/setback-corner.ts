@@ -109,19 +109,20 @@ function selectHemisphereChartNormal(
     const L = len(raw);
     if (!(L > 1e-8)) return;
     const u = scale(raw, 1 / L);
-    candidates.push(dot(u, star.avgNormal) >= 0 ? u : neg(u));
+    const negU = neg(u);
+    candidates.push(minDotOf(u) >= minDotOf(negU) ? u : negU);
   };
 
   const N = star.arms.length;
-  if (N === 3) {
-    const n0 = star.arms[0].nCurr;
-    const n1 = star.arms[1].nCurr;
-    const n2 = star.arms[2].nCurr;
-    pushOrientedUnit(add(add(cross(n1, n2), cross(n2, n0)), cross(n0, n1)));
-  }
   for (let i = 0; i < N; i++) {
     for (let j = i + 1; j < N; j++) {
       pushOrientedUnit(add(star.arms[i].nCurr, star.arms[j].nCurr));
+      for (let k = j + 1; k < N; k++) {
+        const ni = star.arms[i].nCurr;
+        const nj = star.arms[j].nCurr;
+        const nk = star.arms[k].nCurr;
+        pushOrientedUnit(add(add(cross(nj, nk), cross(nk, ni)), cross(ni, nj)));
+      }
     }
   }
 
@@ -138,10 +139,38 @@ function selectHemisphereChartNormal(
     return { normal: star.avgNormal, minNz: avgMinNz, isRazorWedge: true };
   }
 
-  // Blend halfway between `star.avgNormal` and `bestCand` on razor wedges (`avgMinNz < 0.2`),
-  // lifting `minNz` to keep wall slopes moderate without foreshortening the acute fillet arc.
-  const chosen = unit(add(star.avgNormal, bestCand));
-  return { normal: chosen, minNz: minDotOf(chosen), isRazorWedge: true };
+  // Project `star.avgNormal` onto the bisector plane `(n_a - n_b)^perp` of the sharpest-opposed
+  // razor wall pair (`dot(n_a, n_b) < -0.5`) so blending lifts the bevel/roof face out of grazing
+  // foreshortening while keeping both razor walls equally balanced (`dot(n_a, chosen) = dot(n_b, chosen)`).
+  let minPairDot = Infinity;
+  let razorDiff: Point | null = null;
+  for (let i = 0; i < N; i++) {
+    for (let j = i + 1; j < N; j++) {
+      const d = dot(star.arms[i].nCurr, star.arms[j].nCurr);
+      if (d < minPairDot) {
+        minPairDot = d;
+        razorDiff = sub(star.arms[i].nCurr, star.arms[j].nCurr);
+      }
+    }
+  }
+  let blendTarget = star.avgNormal;
+  if (razorDiff && minPairDot < -0.5 && len(razorDiff) > 1e-6) {
+    const bisectorNormal = unit(razorDiff);
+    const projected = subScaled(star.avgNormal, bisectorNormal, dot(star.avgNormal, bisectorNormal));
+    if (len(projected) > 1e-6) blendTarget = unit(projected);
+  }
+
+  const floorNz = Math.min(0.22, 0.76 * bestCandNz);
+  for (const t of [0.5, 0.25, 0.1]) {
+    const raw = add(scale(bestCand, 1 - t), scale(blendTarget, t));
+    if (!(len(raw) > 1e-8)) continue;
+    const chosen = unit(raw);
+    const chosenNz = minDotOf(chosen);
+    if (chosenNz >= floorNz) {
+      return { normal: chosen, minNz: chosenNz, isRazorWedge: true };
+    }
+  }
+  return { normal: bestCand, minNz: bestCandNz, isRazorWedge: true };
 }
 
 /**
@@ -489,14 +518,17 @@ export function tryBuildLocalSetbackSolid(
       ? { positionWeight: 4096, fairnessWeight: 0.005, g2Curvature: useG2Corner }
       : isRazorWedge
         ? {
-            positionWeight: 4096,
+            positionWeight: 16384,
             arcPositionBoost: 2,
-            arcSlopeScale: 64,
-            trimSlopeScale: 16,
-            fairnessWeight: 0.015,
-            membraneWeight: 0.08,
-            knotQuantileBlend: 0.55,
+            junctionPositionBoost: 3.6,
+            arcSlopeScale: 256,
+            trimSlopeScale: 68,
+            radiusWeightedArcs: true,
+            fairnessWeight: 0.05,
+            membraneWeight: 0.72,
+            knotQuantileBlend: 0.562,
             arcKnotCopies: 2,
+            denseBoundary: true,
             alignSharpestArc: true,
             g2Curvature: useG2Corner,
           }

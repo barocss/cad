@@ -1188,3 +1188,245 @@ test('skewed setback corner blend: skew=16 acute & obtuse 3:1 permutations and S
     }
   }
 });
+
+test('general-trihedral & razor-sharp 20-deg beveled/vertical wedge setback corners: polar cone duality, hemisphere clamp, all 6 [0.6, 0.9, 1.25] permutations, and STEP round-trip (#5103)', () => {
+  const perms = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ];
+
+  // 1. Symmetric 20-deg wedge intersected with oblique bevel roof (`n0·avgNormal = n1·avgNormal = -0.01265 < 0`):
+  //    verifies polar-cone circumcone cyclic arm sorting (no CW loop inversion) in both forward & reversed edge orders.
+  const s10 = Math.tan((10 * pi) / 180);
+  const slope1 = 0.4138 / 0.9104;
+  const symBevelWedge = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'skWedge',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [50, -50 * s10] },
+          { kind: 'line', start: [50, 50 * s10] },
+        ],
+      },
+      { id: 'wedge', kind: 'extrude', sketch: 'skWedge', height: 40 },
+      {
+        id: 'skRoof',
+        kind: 'sketch',
+        profile: 'loop',
+        plane: { origin: [0, -25, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] },
+        segments: [
+          { kind: 'line', start: [0, -10] },
+          { kind: 'line', start: [32 + 10 * slope1, -10] },
+          { kind: 'line', start: [32 - 60 * slope1, 60] },
+          { kind: 'line', start: [0, 60] },
+        ],
+      },
+      { id: 'roof', kind: 'extrude', sketch: 'skRoof', height: 50 },
+      { id: 'cut', kind: 'intersect', target: 'wedge', tool: 'roof' },
+    ],
+  }).outputs.at(-1).brep;
+  const symBaseMass = brepMassProperties(symBevelWedge, 1);
+  const tip1 = symBevelWedge.vertices.find(v => Math.abs(v.point[0]) < 1e-3 && v.point[2] > 10);
+  assert.ok(tip1);
+  const e1 = symBevelWedge.edges.filter(e => e.vertices.includes(tip1.id)).map(e => e.name ?? e.id);
+  assert.equal(e1.length, 3);
+
+  const res1Fwd = filletSetbackVertexBlend(symBevelWedge, e1, 0.6, { setbackFactor: 1.4 });
+  const res1Rev = filletSetbackVertexBlend(symBevelWedge, [...e1].reverse(), 0.6, { setbackFactor: 1.4 });
+  for (const res of [res1Fwd, res1Rev]) {
+    assert.equal(res.checkReport.valid, true);
+    assert.equal(res.cornerAudit.valid, true, JSON.stringify(res.cornerAudit));
+    assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+    assert.ok(res.cornerAudit.worstEdgeGapMM < 1e-3);
+    assertSignedOutwardCornerNormal(res.brep, tip1.point, symBaseMass.centroid);
+  }
+  const vol1 = volume(res1Fwd.brep);
+  assert.ok(vol1 > 0 && vol1 < symBaseMass.volume);
+  assert.ok(Math.abs(vol1 - volume(res1Rev.brep)) < 1e-8, 'forward vs reversed edge order must match volume identically');
+  const step1 = importStep(exportStep(res1Fwd.brep, { name: 'sym20_bevel' }));
+  assert.equal(checkBrep(step1, { strict: true }).valid, true);
+
+  // 2. Asymmetric 20-deg wedge intersected with beveled roofs:
+  //    - 22-deg Y-beveled roof (`avgMinNz = -0.3031 < 0`, `bestCandNz = +0.1682`: clamps blend weight to `t = 0` `bestCand`),
+  //    - 10-deg Y-beveled roof (`t = 0.1` blend tier), and
+  //    - 22-deg X-beveled roof (`t = 0.25` blend tier).
+  for (const [tag, roofPlane, roofSegs] of [
+    [
+      'asym20_Y22',
+      { origin: [-10, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] },
+      (() => {
+        const s22 = Math.tan((22 * pi) / 180);
+        return [
+          { kind: 'line', start: [-10, 0] },
+          { kind: 'line', start: [35, 0] },
+          { kind: 'line', start: [35, 30 - 35 * s22] },
+          { kind: 'line', start: [-10, 30 + 10 * s22] },
+        ];
+      })(),
+    ],
+    [
+      'asym20_Y10',
+      { origin: [-10, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] },
+      (() => {
+        const s10y = Math.tan((10 * pi) / 180);
+        return [
+          { kind: 'line', start: [-10, 0] },
+          { kind: 'line', start: [35, 0] },
+          { kind: 'line', start: [35, 30 - 35 * s10y] },
+          { kind: 'line', start: [-10, 30 + 10 * s10y] },
+        ];
+      })(),
+    ],
+    [
+      'asym20_X22',
+      { origin: [0, -25, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] },
+      (() => {
+        const s22 = Math.tan((22 * pi) / 180);
+        return [
+          { kind: 'line', start: [0, -10] },
+          { kind: 'line', start: [30 + 10 * s22, -10] },
+          { kind: 'line', start: [30 - 65 * s22, 65] },
+          { kind: 'line', start: [0, 65] },
+        ];
+      })(),
+    ],
+  ]) {
+    const asymBrep = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        {
+          id: 'skW2',
+          kind: 'sketch',
+          profile: 'loop',
+          segments: [
+            { kind: 'line', start: [0, 0] },
+            { kind: 'line', start: [55, 0] },
+            { kind: 'line', start: [55, 55 * Math.tan((20 * pi) / 180)] },
+          ],
+        },
+        { id: 'w2', kind: 'extrude', sketch: 'skW2', height: 45 },
+        { id: 'skR2', kind: 'sketch', profile: 'loop', plane: roofPlane, segments: roofSegs },
+        { id: 'r2', kind: 'extrude', sketch: 'skR2', height: 80 },
+        { id: 'cut2', kind: 'intersect', target: 'w2', tool: 'r2' },
+      ],
+    }).outputs.at(-1).brep;
+    const asymBaseMass = brepMassProperties(asymBrep, 1);
+    const tip2 = asymBrep.vertices.find(
+      v => Math.abs(v.point[0]) < 1e-3 && Math.abs(v.point[1]) < 1e-3 && v.point[2] > 10,
+    );
+    assert.ok(tip2, `${tag}: expected apex vertex`);
+    const e2 = asymBrep.edges.filter(e => e.vertices.includes(tip2.id)).map(e => e.name ?? e.id);
+    const r2 = filletSetbackVertexBlend(asymBrep, e2, 0.8, { setbackFactor: 1.4 });
+    assert.equal(r2.checkReport.valid, true, tag);
+    assert.equal(r2.cornerAudit.valid, true, `${tag}: ${JSON.stringify(r2.cornerAudit)}`);
+    assert.ok(r2.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG, tag);
+    assert.ok(r2.cornerAudit.worstEdgeGapMM < 2e-3, tag);
+    assertSignedOutwardCornerNormal(r2.brep, tip2.point, asymBaseMass.centroid);
+    const v2 = volume(r2.brep);
+    assert.ok(v2 > 0 && v2 < asymBaseMass.volume, tag);
+    const re2 = importStep(exportStep(r2.brep, { name: tag }));
+    assert.equal(checkBrep(re2, { strict: true }).valid, true, `${tag} STEP round-trip`);
+  }
+
+  // 3. Vertical 20-deg razor wedge (height = 28) across ALL 6 physical radius-to-edge permutations of [0.6, 0.9, 1.25]
+  //    AND [0.6, 0.8, 1.1] AND uniform 0.6 / 0.8 (setbackFactor = 1.4) + mirror-pair volume symmetry + STEP round-trip.
+  const wedgeY = 60 * Math.tan((20 * pi) / 180);
+  const razorWedge = extrudeProfileWithHoles({
+    id: 'razor20_p6',
+    height: 28,
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [60, 0] },
+      { kind: 'line', start: [60, wedgeY] },
+    ],
+  });
+  const razorBaseMass = brepMassProperties(razorWedge, 1);
+  const razorTip = razorWedge.vertices.find(
+    v => Math.hypot(v.point[0], v.point[1], v.point[2] - 28) < 1e-5,
+  );
+  assert.ok(razorTip);
+  const razorEdges = razorWedge.edges
+    .filter(e => e.vertices.includes(razorTip.id))
+    .map(e => e.name ?? e.id);
+  assert.equal(razorEdges.length, 3);
+
+  const permVols = [];
+  for (const perm of perms) {
+    for (const triplet of [[0.6, 0.9, 1.25], [0.6, 0.8, 1.1]]) {
+      const assigned = perm.map(i => triplet[i]);
+      const edgeRadii = Object.fromEntries(razorEdges.map((eid, idx) => [eid, assigned[idx]]));
+      const res = filletSetbackVertexBlend(razorWedge, razorEdges, 0.9, {
+        edgeRadii,
+        setbackFactor: 1.4,
+      });
+      assert.equal(res.checkReport.valid, true, `razor20 [${assigned}]`);
+      assert.equal(res.cornerAudit.valid, true, `razor20 [${assigned}]: ${JSON.stringify(res.cornerAudit)}`);
+      assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+      assert.ok(res.cornerAudit.worstEdgeGapMM < 2e-3);
+      assertSignedOutwardCornerNormal(res.brep, razorTip.point, razorBaseMass.centroid);
+
+      if (triplet[2] === 1.25) {
+        const vOut = volume(res.brep);
+        assert.ok(vOut > 0 && vOut < razorBaseMass.volume);
+        permVols.push({ assigned, vOut });
+        const reStep = importStep(exportStep(res.brep, { name: `rz_${assigned.join('_')}` }));
+        assert.equal(checkBrep(reStep, { strict: true }).valid, true);
+      }
+    }
+  }
+  // Because the right-triangle wedge has leg L = 60 mm vs hypotenuse L / cos(20 deg) = 63.8505 mm,
+  // assigning the larger roof radius to the longer hypotenuse removes strictly more material (~0.60 mm^3
+  // for 1.25 vs 0.90) than assigning it to the 60 mm horizontal leg.
+  const vertIdx = razorEdges.findIndex(eid => {
+    const e = razorWedge.edges.find(x => (x.name ?? x.id) === eid);
+    const p0 = razorWedge.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = razorWedge.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.hypot(p0[0] - p1[0], p0[1] - p1[1]) < 1e-6;
+  });
+  const hypIdx = razorEdges.findIndex((eid, idx) => {
+    if (idx === vertIdx) return false;
+    const e = razorWedge.edges.find(x => (x.name ?? x.id) === eid);
+    const p0 = razorWedge.vertices.find(v => v.id === e.vertices[0]).point;
+    const p1 = razorWedge.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.hypot(p0[0] - p1[0], p0[1] - p1[1]) > 61;
+  });
+  const legIdx = [0, 1, 2].find(idx => idx !== vertIdx && idx !== hypIdx);
+  assert.ok(vertIdx >= 0 && hypIdx >= 0 && legIdx !== undefined);
+  for (const rv of [0.6, 0.9, 1.25]) {
+    const matching = permVols.filter(p => p.assigned[vertIdx] === rv);
+    assert.equal(matching.length, 2);
+    const hypLarger = matching.find(p => p.assigned[hypIdx] > p.assigned[legIdx]);
+    const legLarger = matching.find(p => p.assigned[legIdx] > p.assigned[hypIdx]);
+    assert.ok(hypLarger && legLarger);
+    const rHi = hypLarger.assigned[hypIdx];
+    const rLo = hypLarger.assigned[legIdx];
+    const analyticDelta = (60 / Math.cos((20 * pi) / 180) - 60) * (1 - pi / 4) * (rHi * rHi - rLo * rLo);
+    const actualDelta = legLarger.vOut - hypLarger.vOut;
+    assert.ok(
+      actualDelta > 0.7 * analyticDelta && actualDelta < 1.3 * analyticDelta,
+      `r_vert=${rv}: expected hyp-vs-leg volume delta ~${analyticDelta.toFixed(4)}, got ${actualDelta.toFixed(4)}`,
+    );
+  }
+
+  for (const uniformR of [0.6, 0.8]) {
+    const uRes = filletSetbackVertexBlend(razorWedge, razorEdges, uniformR, { setbackFactor: 1.4 });
+    assert.equal(uRes.checkReport.valid, true);
+    assert.equal(uRes.cornerAudit.valid, true);
+    assert.ok(uRes.cornerAudit.worstNormalDevDeg < 1.2);
+    assert.ok(uRes.cornerAudit.worstEdgeGapMM < 1e-3);
+  }
+});

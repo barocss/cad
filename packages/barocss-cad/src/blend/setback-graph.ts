@@ -25,6 +25,7 @@ interface HeightGraphSample {
   /** Smooth interior taper sin(π*t)^2 so G2 Hessian matches cleanly away from arc/plane junction corners. */
   readonly interiorWeight: number;
   readonly isArc: boolean;
+  readonly radiusRatio: number;
   readonly nearJunction: boolean;
   readonly knotCopies: number;
 }
@@ -35,6 +36,7 @@ export interface CornerHeightGraphFitOptions {
   readonly junctionPositionBoost?: number;
   readonly arcSlopeScale?: number;
   readonly trimSlopeScale?: number;
+  readonly radiusWeightedArcs?: boolean;
   readonly fairnessWeight?: number;
   readonly membraneWeight?: number;
   readonly knotQuantileBlend?: number;
@@ -131,6 +133,7 @@ export function fitCornerHeightGraph(
     junctionPositionBoost = 1,
     arcSlopeScale = 1,
     trimSlopeScale = 1,
+    radiusWeightedArcs = false,
     fairnessWeight = 1e-5,
     membraneWeight = 0,
     knotQuantileBlend = 0.5,
@@ -155,7 +158,10 @@ export function fitCornerHeightGraph(
       const p0 = cand.curve.controlPoints[0];
       const p1 = cand.curve.controlPoints.at(-1)!;
       const arcSweepWeight = Math.max(1e-3, 1 - dot(cand.adjFaceNormal(p0), cand.adjFaceNormal(p1)));
-      const score = arcSweepWeight / Math.max(1e-6, cand.adjCylinder.radius);
+      // Prioritize razor-wedge arcs (`> 120°` normal turn, `1 - cos > 1.5`) over `<= 90°` roof arcs
+      // even when the razor edge carries the largest fillet radius (`2.08:1` ratio).
+      const sweepFactor = arcSweepWeight > 1.5 ? arcSweepWeight * 4 : arcSweepWeight;
+      const score = sweepFactor / Math.max(1e-6, cand.adjCylinder.radius);
       if (score > bestScore + 1e-9) {
         bestScore = score;
         anchorEdge = cand;
@@ -206,6 +212,7 @@ export function fitCornerHeightGraph(
         slopeX, slopeY, hessXX, hessXY, hessYY,
         interiorWeight: sTap * sTap,
         isArc,
+        radiusRatio,
         nearJunction,
         knotCopies: copies,
       };
@@ -228,8 +235,9 @@ export function fitCornerHeightGraph(
   const curvWeight = 0.004 / (count - degree) ** 4;
   for (const p of samples) {
     const u = (p.x - xMin) / width, v = (p.y - yMin) / height;
-    const effPosWeight = basePosWeight * (p.isArc ? arcPositionBoost : 1) * (p.nearJunction ? junctionPositionBoost : 1);
-    const slopeWeight = baseSlopeWeight * (p.isArc ? arcSlopeScale : trimSlopeScale);
+    const rBoost = radiusWeightedArcs && p.isArc ? p.radiusRatio : 1;
+    const effPosWeight = basePosWeight * (p.isArc ? arcPositionBoost * rBoost : 1) * (p.nearJunction ? junctionPositionBoost : 1);
+    const slopeWeight = baseSlopeWeight * (p.isArc ? arcSlopeScale * rBoost : trimSlopeScale);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 0), effPosWeight, p.height);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 1, 0), slopeWeight, p.slopeX * width);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 1), slopeWeight, p.slopeY * height);

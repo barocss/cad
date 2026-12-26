@@ -366,23 +366,45 @@ export function buildCornerStar(
   // Compute outward average normal across all faces adjacent to these strips at V.
   let sumN: Point = [0, 0, 0];
   const seenFaces = new Set<string>();
+  const faceNormals: Point[] = [];
   for (const a of armDrafts) {
     for (const fid of [a.strip.f0Id, a.strip.f1Id]) {
       if (seenFaces.has(fid)) continue;
       seenFaces.add(fid);
       const n = a.strip.f0Id === fid ? a.strip.n0 : a.strip.n1;
+      faceNormals.push(n);
       sumN = add(sumN, n);
     }
   }
   const sumLen = len(sumN);
   if (!(sumLen > 1e-6)) return null;
   const avgNormal = div3(sumN, sumLen);
+  let sortNormal: Point = avgNormal;
+  // By polar cone duality, `(u_k x u_{k+1}) . w` has the sign of `n_k . w`. When any trihedral
+  // face normal approaches or crosses `avgNormal^perp` (`min_k dot(n_k, avgNormal) <= 0.05`), sort
+  // arms around the oriented 3-plane circumcone axis `c` (`dot(n0, c) = dot(n1, c) = dot(n2, c) > 0`).
+  if (
+    faceNormals.length === 3
+    && Math.min(
+      dot(faceNormals[0], avgNormal),
+      dot(faceNormals[1], avgNormal),
+      dot(faceNormals[2], avgNormal),
+    ) <= 0.05
+  ) {
+    const [n0, n1, n2] = faceNormals;
+    const cRaw = add(add(cross(n1, n2), cross(n2, n0)), cross(n0, n1));
+    const cLen = len(cRaw);
+    const det = dot(n0, cRaw);
+    if (cLen > 1e-8 && Math.abs(det) > 1e-10) {
+      sortNormal = scale(cRaw, (det >= 0 ? 1 : -1) / cLen);
+    }
+  }
 
-  // Order cyclically around avgNormal using signed planar angles in avgNormal^perp.
-  const ref0 = subScaled(armDrafts[0].uOut, avgNormal, dot(armDrafts[0].uOut, avgNormal));
+  // Order cyclically around sortNormal using signed planar angles in sortNormal^perp.
+  const ref0 = subScaled(armDrafts[0].uOut, sortNormal, dot(armDrafts[0].uOut, sortNormal));
   if (!(len(ref0) > 1e-8)) return null;
   const e1 = unit(ref0);
-  const e2 = unitCross(avgNormal, e1);
+  const e2 = unitCross(sortNormal, e1);
 
   const sortedDrafts = [...armDrafts].sort((a, b) => {
     const aa = Math.atan2(dot(a.uOut, e2), dot(a.uOut, e1));
