@@ -117,7 +117,176 @@ test('Hole distinguishes missing and multiple entry faces without changing selec
   assert.equal(hole.available!(ctx).ok, true);
   const tilted = { ...ctx, bodies: [{ ...ctx.bodies[0], mesh: { ...ctx.bodies[0].mesh,
     faces: ctx.bodies[0].mesh.faces.map(face => ({ ...face, normal: [0.5, 0, 0.866] as [number, number, number] })) } }] };
-  const curved = { ...ctx, bodies: [{ ...ctx.bodies[0], mesh: { ...ctx.bodies[0].mesh, faces: ctx.bodies[0].mesh.faces.map(face => ({ ...face, kind: 'curved' as const })) } }] };
-  assert.deepEqual(hole.available!(curved), { ok: false, reason: 'The selected face is not flat. Select a flat face facing ±X, ±Y or ±Z instead.' });
+  const curved = { ...ctx, bodies: [{ ...ctx.bodies[0], mesh: { ...ctx.bodies[0].mesh, faces: ctx.bodies[0].mesh.faces.map(face => {
+    const copy = { ...face, kind: 'curved' as const };
+    delete (copy as { exact?: unknown }).exact;
+    return copy;
+  }) } }] };
+  const degenerateNormal = { ...ctx, bodies: [{ ...ctx.bodies[0], mesh: { ...ctx.bodies[0].mesh,
+    normals: new Float32Array(ctx.bodies[0].mesh.normals.length),
+    faces: ctx.bodies[0].mesh.faces.map(face => {
+      const copy = { ...face, kind: 'curved' as const, normal: [0, 0, 0] as [number, number, number] };
+      delete (copy as { exact?: unknown }).exact;
+      return copy;
+    }) } }] };
+  assert.deepEqual(hole.available!(curved), { ok: true });
+  assert.deepEqual(hole.available!(degenerateNormal), { ok: false, reason: 'Could not resolve a valid drilling frame on the selected face. Select a flat or smooth curved solid face.' });
   assert.deepEqual(hole.available!(tilted), { ok: true });
+});
+
+test('Oblique tilted, drafted, curved/SubD holes and double-curved/SubD open-face shells work end-to-end with strict B-Rep validity', async () => {
+  const { checkBrep, brepMassProperties } = await import('@barocss/cad');
+  const { emptyDoc, withNode } = await import('../src/engine/doc');
+  const { evaluatePart, partBreps } = await import('../src/engine/evaluate');
+  const { boxCage } = await import('../src/app/primitivesSketchAndSolidBuilders');
+  const { shellCommand } = await import('../src/app/shellCommand');
+
+  const runHole = (
+    doc: StudioDoc,
+    matchFace: (n: string) => boolean,
+    values: Record<string, unknown> = {},
+    pick?: [number, number, number],
+  ) => {
+    const ev = evaluatePart(doc, 1);
+    assert.equal(ev.ok, true);
+    const body = ev.bodies[0];
+    const fi = body.mesh.faces.findIndex(f => matchFace(f.name));
+    assert.ok(fi >= 0, `Face not found in ${body.mesh.faces.map(f => f.name).join(', ')}`);
+    const ctx = {
+      doc,
+      bodies: ev.bodies,
+      selection: { bodies: [], faces: [{ body: 0, face: fi }], edges: [] },
+      ...(pick ? { pick } : {}),
+    };
+    assert.deepEqual(hole.available!(ctx), { ok: true });
+    const next = hole.build!(ctx, { ...hole.defaults!(ctx), ...values });
+    const ev2 = evaluatePart(next, 1);
+    assert.equal(ev2.ok, true);
+    const b0 = partBreps(doc)[0].brep;
+    const b2 = partBreps(next)[0].brep;
+    assert.equal(checkBrep(b2, { strict: true }).valid, true);
+    return {
+      v0: brepMassProperties(b0, 1).volume,
+      v2: brepMassProperties(b2, 1).volume,
+      brep: b2,
+      doc: next,
+    };
+  };
+
+  // 1. 37-deg rotated box: through, blind, counterbore, countersink
+  let rotBox = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-15, -15], max: [15, 15] });
+  rotBox = withNode(rotBox, { kind: 'extrude', sketch: 0, height: 10 });
+  rotBox = withNode(rotBox, { kind: 'rotate', parent: { node: 1, side: 'solid' }, axis: 'y', angle: 37 } as ModelNode);
+  const rotThru = runHole(rotBox, n => n === 'n1.top', { d: 6 });
+  assert.ok(Math.abs((rotThru.v0 - rotThru.v2) - Math.PI * 9 * 10) < 1e-3);
+  const rotBlind = runHole(rotBox, n => n === 'n1.top', { type: 'blind', d: 6, depth: 5 });
+  assert.ok(Math.abs((rotBlind.v0 - rotBlind.v2) - Math.PI * 9 * 5) < 1e-3);
+  const rotCb = runHole(rotBox, n => n === 'n1.top', { type: 'counterbore', d: 6, cd: 10, ch: 2.5, tend: 'through' });
+  assert.ok(Math.abs((rotCb.v0 - rotCb.v2) - (Math.PI * 9 * 10 + Math.PI * (25 - 9) * 2.5)) < 1e-3);
+  const rotCsk = runHole(rotBox, n => n === 'n1.top', { type: 'countersink', d: 6, csd: 10, csa: 90, tend: 'through' });
+  assert.ok(Math.abs((rotCsk.v0 - rotCsk.v2) - (Math.PI * 9 * 10 + (Math.PI * 2 / 3) * (25 + 15 + 9) - Math.PI * 9 * 2)) < 1e-3);
+
+  // 2. Drafted prism side face (mesh.kind === 'curved', mesh.exact.kind === 'plane')
+  let drafted = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-15, -15], max: [15, 15] });
+  drafted = withNode(drafted, { kind: 'extrude', sketch: 0, height: 20, draft: 12 } as ModelNode);
+  const draftThru = runHole(drafted, n => n === 'n1.side0', { d: 4 });
+  assert.ok(draftThru.v2 < draftThru.v0 && draftThru.v2 > 0);
+  const draftBlind = runHole(drafted, n => n === 'n1.side0', { type: 'blind', d: 4, depth: 5 });
+  assert.ok(Math.abs((draftBlind.v0 - draftBlind.v2) - Math.PI * 4 * 5) < 1e-2);
+
+  // 3. Cage-edited SubD box: Hole without & with pick + Shell open curved face + over-thick OFFSET_FOLDS
+  const cage = boxCage(20, 20, 20, 1, [0, 0, 0]);
+  cage.positions[cage.positions.length - 1] += 4.8;
+  const subdDoc = withNode(emptyDoc(), { kind: 'subd', name: 'box', cage } as ModelNode);
+  const subdNoPick = runHole(subdDoc, n => n === 'n0.cap0_0', { d: 4 });
+  assert.ok(subdNoPick.v0 - subdNoPick.v2 > 100);
+  const subdEv = evaluatePart(subdDoc, 1);
+  assert.equal(subdEv.ok, true);
+  const subdFace0 = subdEv.bodies[0].mesh.faces[0];
+  const subdBlind = runHole(subdDoc, n => n === subdFace0.name, { type: 'blind', d: 4, depth: 4 }, subdFace0.centroid as [number, number, number]);
+  assert.ok(Math.abs((subdBlind.v0 - subdBlind.v2) - Math.PI * 4 * 4) < 0.25);
+
+  const subdShellCtx = {
+    doc: subdDoc,
+    bodies: subdEv.bodies,
+    selection: { bodies: [], faces: [{ body: 0, face: 0 }], edges: [] },
+  };
+  assert.deepEqual(shellCommand.available!(subdShellCtx), { ok: true });
+  const subdShelledDoc = shellCommand.build!(subdShellCtx, { t: 1.5 });
+  const subdShelledEv = evaluatePart(subdShelledDoc, 1);
+  assert.equal(subdShelledEv.ok, true);
+  assert.equal(checkBrep(partBreps(subdShelledDoc)[0].brep, { strict: true }).valid, true);
+  const subdOverThick = evaluatePart(shellCommand.build!(subdShellCtx, { t: 50 }), 1);
+  assert.equal(subdOverThick.ok, false);
+  assert.equal(subdOverThick.error.code, 'OFFSET_FOLDS');
+
+  // 4. Shell command allows sphere / torus / hemisphere / face-dome double-curved faces while refusing fillet blend faces
+  let sphDoc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [
+      { kind: 'line', start: [0, -15] },
+      { kind: 'arc', start: [0, 15], center: [0, 0], direction: 'cw' },
+    ],
+  } as ModelNode);
+  sphDoc = withNode(sphDoc, { kind: 'revolve', sketch: 0, axis: 'y', origin: [0, 0], angle: 360 } as ModelNode);
+  const sphEv = evaluatePart(sphDoc, 1);
+  assert.equal(sphEv.ok, true);
+  const sphShellCtx = {
+    doc: sphDoc,
+    bodies: sphEv.bodies,
+    selection: { bodies: [], faces: [{ body: 0, face: 0 }], edges: [] },
+  };
+  assert.deepEqual(shellCommand.available!(sphShellCtx), { ok: true });
+  // Selecting the sole grouped display face of a closed sphere opens every native face -> clean SHELL_NO_HOLLOW refusal
+  const sphOpenAll = evaluatePart(shellCommand.build!(sphShellCtx, { t: 2 }), 1);
+  assert.equal(sphOpenAll.ok, false);
+  assert.equal(sphOpenAll.error.code, 'SHELL_NO_HOLLOW');
+  const sphHoleNoPick = runHole(sphDoc, n => n.includes('side0'), { d: 6 });
+  assert.ok(sphHoleNoPick.v0 - sphHoleNoPick.v2 > 500);
+
+  let hemiDoc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'arc', start: [15, 0], center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: [0, 15] },
+    ],
+  } as ModelNode);
+  hemiDoc = withNode(hemiDoc, { kind: 'revolve', sketch: 0, axis: 'y', origin: [0, 0], angle: 360 } as ModelNode);
+  const hemiEv = evaluatePart(hemiDoc, 1);
+  assert.equal(hemiEv.ok, true);
+  const hemiDomeFi = hemiEv.bodies[0].mesh.faces.findIndex(f => f.name.includes('side1'));
+  assert.ok(hemiDomeFi >= 0);
+  const hemiCtx = {
+    doc: hemiDoc,
+    bodies: hemiEv.bodies,
+    selection: { bodies: [], faces: [{ body: 0, face: hemiDomeFi }], edges: [] },
+  };
+  assert.deepEqual(shellCommand.available!(hemiCtx), { ok: true });
+  const hemiShelledDoc = shellCommand.build!(hemiCtx, { t: 2 });
+  const hemiShelledEv = evaluatePart(hemiShelledDoc, 1);
+  assert.equal(hemiShelledEv.ok, true);
+  assert.equal(checkBrep(partBreps(hemiShelledDoc)[0].brep, { strict: true }).valid, true);
+  const hemiExpected = Math.PI * 15 ** 2 * 2;
+  assert.ok(Math.abs(hemiShelledEv.bodies[0].volume - hemiExpected) / hemiExpected < 0.02);
+  const hemiOverThick = evaluatePart(shellCommand.build!(hemiCtx, { t: 16 }), 1);
+  assert.equal(hemiOverThick.ok, false);
+  assert.equal(hemiOverThick.error.code, 'SHELL_NO_HOLLOW');
+
+  let filletBox = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] });
+  filletBox = withNode(filletBox, { kind: 'extrude', sketch: 0, height: 10 });
+  filletBox = withNode(filletBox, { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: ['n1.side0|n1.top'], radius: 2 } as ModelNode);
+  const fbEv = evaluatePart(filletBox, 1);
+  assert.equal(fbEv.ok, true);
+  const blendFi = fbEv.bodies[0].mesh.faces.findIndex(f => f.name.startsWith('n2.'));
+  assert.ok(blendFi >= 0);
+  const fbAvail = shellCommand.available!({
+    doc: filletBox,
+    bodies: fbEv.bodies,
+    selection: { bodies: [], faces: [{ body: 0, face: blendFi }], edges: [] },
+  });
+  assert.equal(fbAvail.ok, false);
+  assert.match(fbAvail.reason, /Fillet or chamfer blend face/i);
 });

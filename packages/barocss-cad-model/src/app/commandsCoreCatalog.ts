@@ -95,6 +95,7 @@ function sampleFaceVertex(
 ): { point: V3; normal: V3 } | null {
   const m = body.mesh;
   const P = m.positions, N = m.normals, fov = m.faceOfVertex;
+  const centroid = m.faces[faceIndex]?.centroid;
   let bestPoint: V3 | null = null;
   let bestNormal: V3 | null = null;
   let bestScore = Infinity;
@@ -127,6 +128,9 @@ function sampleFaceVertex(
         + (pt[1] - axisRef.c[1]) * axisRef.a[1]
         + (pt[2] - axisRef.c[2]) * axisRef.a[2];
       score = Math.abs(s - midS) - 1e-4 * pt[0];
+    } else if (centroid) {
+      const dx = pt[0] - centroid[0], dy = pt[1] - centroid[1], dz = pt[2] - centroid[2];
+      score = dx * dx + dy * dy + dz * dz;
     } else {
       score = -pt[0];
     }
@@ -139,6 +143,10 @@ function sampleFaceVertex(
   return bestPoint && bestNormal ? { point: bestPoint, normal: bestNormal } : null;
 }
 
+function isPlanarHoleFace(face: { kind: string; exact?: { readonly kind: string } }): boolean {
+  return face.kind === 'plane' || face.exact?.kind === 'plane';
+}
+
 function resolveCurvedHolePlane(
   body: BodyResult,
   faceIndex: number,
@@ -146,7 +154,7 @@ function resolveCurvedHolePlane(
   angleDeg = 0,
 ): CurvedHoleFrame | null {
   const face = body.mesh.faces[faceIndex];
-  if (!face || face.kind === 'plane') return null;
+  if (!face || isPlanarHoleFace(face)) return null;
 
   if (face.exact?.kind === 'cylinder') {
     const axis = holeUnit3(face.exact.a);
@@ -243,19 +251,22 @@ function resolveCurvedHolePlane(
     return { plane: { origin, normal, xAxis }, uAxis: xAxis, vAxis, normal, faceKind: 'cone' };
   }
 
-  if (pick) {
+  {
     const sample = sampleFaceVertex(body, faceIndex, pick);
     if (!sample) return null;
-    const res = resolveHoleSupportPlane({ kind: 'freeform', pickPoint: pick, surfaceNormal: sample.normal });
+    const pt: V3 = pick ? [pick[0], pick[1], pick[2]] : sample.point;
+    const res = resolveHoleSupportPlane({ kind: 'freeform', pickPoint: pt, surfaceNormal: sample.normal });
     if (!res.ok) return null;
     const origin: V3 = [res.plane.origin[0], res.plane.origin[1], res.plane.origin[2]];
     const normal: V3 = [res.plane.normal[0], res.plane.normal[1], res.plane.normal[2]];
-    const xAxis: V3 = [res.plane.uAxis[0], res.plane.uAxis[1], res.plane.uAxis[2]];
-    const vAxis: V3 = [res.plane.vAxis[0], res.plane.vAxis[1], res.plane.vAxis[2]];
+    let xAxis: V3 = [res.plane.uAxis[0], res.plane.uAxis[1], res.plane.uAxis[2]];
+    let vAxis: V3 = [res.plane.vAxis[0], res.plane.vAxis[1], res.plane.vAxis[2]];
+    if (Number.isFinite(angleDeg) && Math.abs(angleDeg) > 1e-12) {
+      xAxis = holeRotateAroundAxis(xAxis, normal, angleDeg);
+      vAxis = holeUnit3(holeCross3(normal, xAxis)) ?? vAxis;
+    }
     return { plane: { origin, normal, xAxis }, uAxis: xAxis, vAxis, normal, faceKind: 'freeform' };
   }
-
-  return null;
 }
 import { holeAxis, edgeHandle, clampBodyWideEdgeSize, edgesOfOneBody, ellipseSideRefusal, chainEnds, sectionOf, edgeSteps, inferredTiltedPull, draftOf, selectedDraftEnd, selectedDraftMid, buildDraft, faceFilletOf, buildFaceFillet, fullRoundOf, buildFullRound, threadFaceOf, threadSizeOf, THREAD_CLEARANCE, buildFaceThread, domeFaceOf, buildFaceDome } from './commandsFaceAndBlendBuilders';
 import { BOX_FIELDS, CYLINDER_FIELDS, FACE_FILLET_FIELDS, FULL_ROUND_FIELDS, DECIMATE_FIELDS, CONVERT_MESH_TO_CAD_FIELDS, FIT_MESH_SECTION_FIELDS, FACE_FILLET_DEFAULTS, FULL_ROUND_DEFAULTS, CHAMFER_DEFAULTS, FILLET_DEFAULTS, CONVERT_MESH_TO_CAD_DEFAULTS, FACE_THREAD_FALLBACK_DEFAULTS, FACE_KNURL_FIELDS, FACE_KNURL_DEFAULTS, knurlFaceOf, buildFaceKnurl, FACE_DOME_FIELDS, FACE_DOME_DEFAULTS, CRUSH_RIB_FIELDS, CRUSH_RIB_DEFAULTS, crushRibFaceOf, buildCrushRib, HOLE_TYPE_BASE_OPTIONS, HOLE_TYPE_WITH_DRILL_OPTIONS, HOLE_TEND_OPTIONS, HOLE_PAT_OPTIONS, FACE_THREAD_EXTERNAL_FIELDS, FACE_THREAD_INTERNAL_FIELDS, CHAMFER_EQUAL_FIELDS, CHAMFER_TWO_DIST_FIELDS, FILLET_STATION_MODE_OPTIONS, FILLET_TAIL_FIELDS, FILLET_SIMPLE_FIELDS, NO_MESH_BODY, NO_SLICE_BODY, NO_HOLE_NO_FACE, NO_HOLE_MULTI_FACE, NO_HOLE_SHEET, NO_HOLE_NOT_FLAT, NO_CHAMFER_EDGES, NO_CHAMFER_SHEET, NO_FILLET_EDGES } from './commandsFieldSchemas';
@@ -418,7 +429,7 @@ export const coreModelingAndBlendCommands: Command[] = [
       if (ctx.selection.faces.length > 1) return NO_HOLE_MULTI_FACE;
       const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body.mesh.faces[f.face];
       if (body.topology?.kind === 'sheet') return NO_HOLE_SHEET;
-      if (face.kind !== 'plane') {
+      if (!isPlanarHoleFace(face)) {
         return resolveCurvedHolePlane(body, f.face, ctx.pick) ? ok : NO_HOLE_NOT_FLAT;
       }
       if (!holeFaceFrame(face)) return NO_HOLE_NOT_FLAT;
@@ -426,7 +437,7 @@ export const coreModelingAndBlendCommands: Command[] = [
     },
     fields: ctx => {
       const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body.mesh.faces[f.face];
-      if (face.kind !== 'plane') {
+      if (!isPlanarHoleFace(face)) {
         return [{ key: 'type', label: 'Type', kind: 'choice', options: HOLE_TYPE_BASE_OPTIONS },
           { key: 'd', label: 'Diameter', kind: 'mm', min: 0.5 },
           { key: 'thread', label: 'Thread', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch} (drill Ø${s.tap})` })), empty: NO_SIZES, when: v => v.type === 'tapped' },
@@ -460,7 +471,7 @@ export const coreModelingAndBlendCommands: Command[] = [
     },
     defaults: (ctx): Values => {
       const f = ctx.selection.faces[0]; const body = ctx.bodies[f.body]; const face = body.mesh.faces[f.face];
-      if (face.kind !== 'plane') {
+      if (!isPlanarHoleFace(face)) {
         return { type: 'through', d: 6, depth: 6, drillDepth: 6, pointAngle: 118, cd: 10, ch: 3, csd: 12, csa: 90, thread: 'M6', tend: 'through', angleDeg: 0, x: 0, y: 0, pat: 'one', pn: 4, pa: 10, pb: 0, qa: 0, qb: 0 };
       }
       const frame = holeFaceFrame(face)!;
@@ -505,7 +516,7 @@ export const coreModelingAndBlendCommands: Command[] = [
     // The centre (a puck that slides it on the face) and the diameter, at the rim along the face's first axis.
     handles: (ctx, v) => {
       const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body.mesh.faces[f.face];
-      if (face.kind !== 'plane') {
+      if (!isPlanarHoleFace(face)) {
         const curved = resolveCurvedHolePlane(body, f.face, ctx.pick, Number(v.angleDeg ?? 0));
         if (!curved) return [];
         const { plane, uAxis, vAxis, normal } = curved;
@@ -613,7 +624,7 @@ export const coreModelingAndBlendCommands: Command[] = [
         }
         return nextDoc;
       };
-      if (picked.kind !== 'plane') {
+      if (!isPlanarHoleFace(picked)) {
         const angleDeg = v.angleDeg === undefined ? 0 : Number(v.angleDeg);
         const curved = resolveCurvedHolePlane(body, f.face, ctx.pick, Number.isFinite(angleDeg) ? angleDeg : 0);
         if (!curved) throw refusal('VALUE', 'Could not resolve a tangent plane on the selected curved face.');
