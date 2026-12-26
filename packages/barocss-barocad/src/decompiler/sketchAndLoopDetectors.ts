@@ -193,6 +193,86 @@ export function tryDecompileOpenPlanarSplinePath(
   };
 }
 
+export function tryDecompileHelixSweepPath(
+  path: SweepCurvePath,
+): {
+  readonly majorR: number;
+  readonly pitch: number;
+  readonly turns: number;
+  readonly left: boolean;
+} | null {
+  const cp = path.controlPoints;
+  const w = path.weights;
+  if (
+    path.degree !== 3 ||
+    cp.length < 13 ||
+    (cp.length - 1) % 3 !== 0 ||
+    w.length !== cp.length ||
+    w.some((wk) => Math.abs(wk - 1) > 1e-5)
+  ) {
+    return null;
+  }
+  const nSeg = (cp.length - 1) / 3;
+  if (path.knots.length !== cp.length + 4) return null;
+  for (let i = 0; i < nSeg - 1; i++) {
+    const expectedU = (i + 1) / nSeg;
+    for (let m = 0; m < 3; m++) {
+      if (Math.abs(path.knots[4 + i * 3 + m] - expectedU) > 1e-4) return null;
+    }
+  }
+  const majorR = cp[0][0];
+  if (!(majorR > 1e-5) || Math.abs(cp[0][1]) > 1e-4 * Math.max(1, majorR)) return null;
+  const zStart = cp[0][2];
+  const zEnd = cp[cp.length - 1][2];
+  const totalH = zEnd - zStart;
+  if (!(totalH > 1e-5) || Math.abs(zStart + zEnd) > 1e-3 * Math.max(1, totalH)) return null;
+
+  const s = cp[1][1] >= 0 ? 1 : -1;
+  const left = s < 0;
+  let dTheta = Math.atan2(s * cp[3][1], cp[3][0]);
+  if (dTheta <= 0) dTheta += 2 * Math.PI;
+  if (!(dTheta > 1e-4 && dTheta < Math.PI - 1e-3)) return null;
+
+  const totalAngle = nSeg * dTheta;
+  const turns = Math.round((totalAngle / (2 * Math.PI)) * 1e6) / 1e6;
+  if (!(turns > 0 && turns <= 50)) return null;
+  if (nSeg !== Math.max(4, Math.ceil(turns * 6))) return null;
+  const pitch = Math.round((totalH / turns) * 1e6) / 1e6;
+  if (!(pitch > 0)) return null;
+
+  const exactDTheta = (2 * Math.PI * turns) / nSeg;
+  const alpha = (4 / 3) * Math.tan(exactDTheta / 4);
+  const dz = (pitch * turns) / nSeg;
+  const exactZStart = -(pitch * turns) / 2;
+  const tol = 1e-3 * Math.max(1, majorR, totalH);
+
+  for (let i = 0; i < nSeg; i++) {
+    const t0 = i * exactDTheta;
+    const t1 = (i + 1) * exactDTheta;
+    const z0 = exactZStart + i * dz;
+    const z1 = exactZStart + (i + 1) * dz;
+    const c0 = Math.cos(s * t0);
+    const s0 = Math.sin(s * t0);
+    const c1 = Math.cos(s * t1);
+    const s1 = Math.sin(s * t1);
+    const expected: readonly [number, number, number][] = [
+      [majorR * c0, majorR * s0, z0],
+      [majorR * c0 - s * alpha * majorR * s0, majorR * s0 + s * alpha * majorR * c0, z0 + dz / 3],
+      [majorR * c1 + s * alpha * majorR * s1, majorR * s1 - s * alpha * majorR * c1, z1 - dz / 3],
+      [majorR * c1, majorR * s1, z1],
+    ];
+    for (let m = 0; m < 4; m++) {
+      const actual = cp[i * 3 + m];
+      const exp = expected[m];
+      if (Math.hypot(actual[0] - exp[0], actual[1] - exp[1], actual[2] - exp[2]) > tol) {
+        return null;
+      }
+    }
+  }
+
+  return { majorR, pitch, turns, left };
+}
+
 export function tryDecompileFilletedPolylinePath(
   path: SweepCurvePath,
 ): { readonly points: [number, number, number][]; readonly cornerR: number } | null {

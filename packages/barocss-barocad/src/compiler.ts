@@ -1,11 +1,10 @@
 import { emptyDoc, prefixDoc, type ModelNode } from '@barocss/cad-model/doc';
-import { evaluateDoc } from '@barocss/cad-model/engine';
 import {
   detectSubassemblyCycles,
   instantiateAssemblyAndRepeats,
   partitionBarocadSourceLines,
 } from './compiler/assemblyAndRepeat.js';
-import { createSliceEvaluatorContext } from './compiler/featureModifiers.js';
+import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import { buildCompiledGearsList, solveGearAndRackPhases } from './compiler/gearRackPhaseSolver.js';
 import { emitGeometryLines, type GeometryEmitterState } from './compiler/geometryScopeEmitter.js';
 import {
@@ -112,7 +111,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   );
 
   // Validate assembly mates and simulation study blocks.
-  const matesList = parseMateSpecs(partitioned.rawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors);
+  const matesList = parseMateSpecs(partitioned.rawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors, warnings);
   const studiesList = parseStudySpecs(partitioned.studyBlocks, topEnv, errors);
 
   if (errors.length > 0) return { ok: false, errors, kernelErrors };
@@ -131,10 +130,11 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     emittedBodies,
     initialRenderSpec,
     matesList,
+    checks,
   );
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
 
-  const evalRes = evaluateDoc(doc, 1);
+  const evalRes = evaluateBarocadDocCached(doc);
   if (!evalRes.ok || evalRes.bodies.length === 0) {
     const evalErr = !evalRes.ok
       ? formatKernelEvalError(evalRes.error)
@@ -174,6 +174,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     ...(renderSpec ? { render: renderSpec } : {}),
     nodeCount: doc.nodes.length,
     evaluatedBodyCount: evalRes.bodies.length,
+    evalResult: evalRes,
     warnings,
     kernelErrors,
   };

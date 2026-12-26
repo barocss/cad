@@ -132,10 +132,21 @@ export function emitDecompiledMates(
   lines: string[],
 ): void {
   if (!doc.mates || doc.mates.length === 0) return;
+  const resolvePartId = (raw: string): string | undefined => {
+    if (usedIds.has(raw)) return raw;
+    const mapped = partPrefixToBodyId.get(raw);
+    if (mapped) return mapped;
+    const sanitized = raw
+      .trim()
+      .replace(/[^A-Za-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (sanitized && usedIds.has(sanitized)) return sanitized;
+    return undefined;
+  };
   const mateLines: string[] = [];
   for (const m of doc.mates) {
-    const partA = usedIds.has(m.a.part) ? m.a.part : partPrefixToBodyId.get(m.a.part);
-    const partB = usedIds.has(m.b.part) ? m.b.part : partPrefixToBodyId.get(m.b.part);
+    const partA = resolvePartId(m.a.part);
+    const partB = resolvePartId(m.b.part);
     if (!partA || !partB || partA === partB) continue;
     const barocadKind = m.expressions?.barocadKind
       ?? (m.kind === 'fastened'
@@ -172,10 +183,46 @@ export function emitDecompiledMates(
   }
 }
 
+export function emitDecompiledChecks(
+  doc: StudioDoc,
+  lines: string[],
+): void {
+  if (!doc.checks || doc.checks.length === 0) return;
+  const checkLines: string[] = [];
+  for (const chk of doc.checks) {
+    if (typeof chk.expr === 'string' && chk.expr.trim().length > 0) {
+      checkLines.push(`check ${chk.expr.trim()}`);
+    }
+  }
+  if (checkLines.length > 0) {
+    lines.push('');
+    lines.push(...checkLines);
+  }
+}
+
 export function emitDecompiledSimulationStudy(
   doc: StudioDoc,
   lines: string[],
 ): void {
+  if (doc.barocadStudies && doc.barocadStudies.length > 0) {
+    for (const st of doc.barocadStudies) {
+      const studyLines: string[] = [];
+      if (st.material) studyLines.push(`  material ${st.material}`);
+      for (const fix of st.fixes) {
+        studyLines.push(`  fix ${fix}`);
+      }
+      for (const ld of st.loads) {
+        const dirArg = ld.dir ? ` dir=${fmtVec3([ld.dir[0], ld.dir[1], ld.dir[2]])}` : '';
+        studyLines.push(`  load ${fmtNum(ld.forceN)} on ${ld.on}${dirArg}`);
+      }
+      if (studyLines.length > 0) {
+        lines.push('');
+        lines.push(`study ${st.name}:`);
+        lines.push(...studyLines);
+      }
+    }
+    return;
+  }
   if (!doc.simulation) return;
   const sim = doc.simulation;
   const matMap: Record<string, string> = {

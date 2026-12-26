@@ -114,6 +114,100 @@ export const VALID_SHELL_KEYS: ReadonlySet<string> = new Set([
   'open',
 ]);
 
+export const VALID_DRAFT_KEYS: ReadonlySet<string> = new Set([
+  'angle',
+  'axis',
+]);
+
+export const VALID_MIRROR_KEYS: ReadonlySet<string> = new Set([
+  'keep',
+  'rot',
+  'at',
+  'color',
+  'material',
+]);
+
+export const VALID_THREAD_KEYS: ReadonlySet<string> = new Set([
+  'd',
+  'diameter',
+  'pitch',
+  'p',
+  'length',
+  'len',
+  'l',
+  'internal',
+  'axis',
+  'at',
+]);
+
+export const VALID_TEXT_OP_KEYS: ReadonlySet<string> = new Set([
+  'text',
+  'depth',
+  'd',
+  'size',
+  'face',
+  'at',
+]);
+
+export const VALID_HOLE_KEYS: ReadonlySet<string> = new Set([
+  'd',
+  'diameter',
+  'r',
+  'radius',
+  'axis',
+  'at',
+  'through',
+  'depth',
+  'cb_d',
+  'cb_depth',
+  'side',
+]);
+
+export const VALID_LINEAR_PATTERN_KEYS: ReadonlySet<string> = new Set([
+  'count',
+  'step',
+  'separate',
+  'rot',
+  'at',
+  'color',
+  'material',
+]);
+
+export const VALID_CIRCULAR_PATTERN_KEYS: ReadonlySet<string> = new Set([
+  'count',
+  'axis',
+  'angle',
+  'center',
+  'separate',
+  'rot',
+  'at',
+  'color',
+  'material',
+]);
+
+export const VALID_TRANSFORM_KEYS: ReadonlySet<string> = new Set([
+  'rot',
+  'at',
+  'color',
+  'material',
+]);
+
+export const VALID_FILLET_KEYS: ReadonlySet<string> = new Set([
+  'r',
+  'radius',
+  'edges',
+]);
+
+export const VALID_CHAMFER_KEYS: ReadonlySet<string> = new Set([
+  'd',
+  'distance',
+  'edges',
+]);
+
+export const VALID_STUDY_LOAD_KEYS: ReadonlySet<string> = new Set([
+  'dir',
+]);
+
 export const VALID_PIPE_KEYS: ReadonlySet<string> = new Set([
   'path',
   'r',

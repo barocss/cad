@@ -1,4 +1,5 @@
 import type { StudioDoc } from '@barocss/cad-model/doc';
+import type { EvalResult } from '@barocss/cad-model/engine';
 
 export interface BarocadParam {
   readonly name: string;
@@ -218,6 +219,8 @@ export interface BarocadCompileSuccess {
   readonly render?: BarocadRenderSpec;
   readonly nodeCount: number;
   readonly evaluatedBodyCount: number;
+  /** Cached B-Rep evaluation result produced during compilation (#5553). */
+  readonly evalResult?: EvalResult;
   readonly warnings: readonly string[];
   readonly kernelErrors: readonly string[];
 }

@@ -1,5 +1,7 @@
-import { bodyKey, prefixDoc, type StudioDoc } from '@barocss/cad-model/doc';
-import { evaluateDoc } from '@barocss/cad-model/engine';
+import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { filterTargetEdges } from './compiler/pathAndSweepBuilders.js';
+import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
+import type { BarocadEdgeFilter } from './compiler/types.js';
 import {
   tryDetectDomeLoop,
   tryDetectGearLoop,
@@ -8,6 +10,7 @@ import {
   tryDetectStrutExtrude,
 } from './decompiler/gearRackPipeStrutDetectors.js';
 import {
+  emitDecompiledChecks,
   emitDecompiledMaterialsAndRender,
   emitDecompiledMates,
   emitDecompiledParams,
@@ -16,6 +19,7 @@ import {
 import {
   emitSketchPrimitiveLines,
   tryDecompileFilletedPolylinePath,
+  tryDecompileHelixSweepPath,
   tryDecompileOpenPlanarSplinePath,
   tryDetectConcentricHoleRadius,
 } from './decompiler/sketchAndLoopDetectors.js';
@@ -33,6 +37,35 @@ import {
   rotateVec3,
   transformSuffix,
 } from './decompiler/transformFolding.js';
+
+const EDGE_FILTER_CANDIDATES: readonly BarocadEdgeFilter[] = [
+  'all',
+  'top',
+  'bottom',
+  'vertical',
+  'outer',
+];
+
+function inferDecompiledEdgeFilterArg(
+  doc: StudioDoc,
+  node: Extract<ModelNode, { kind: 'fillet' | 'chamfer' }>,
+): string {
+  if (!node.edges || node.edges.length === 0) return '';
+  const probeDoc = prefixDoc(doc, node.parent.node + 1);
+  const probeEval = evaluateBarocadDocCached(probeDoc);
+  if (!probeEval.ok) return '';
+  const parentKey = bodyKey(node.parent, probeDoc.nodes);
+  const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
+  if (!parentBody) return '';
+  const selected = new Set(node.edges);
+  for (const cand of EDGE_FILTER_CANDIDATES) {
+    const candEdges = filterTargetEdges(parentBody.mesh, cand);
+    if (candEdges.length === selected.size && candEdges.every((e) => selected.has(e))) {
+      return cand === 'all' ? '' : ` edges=${cand}`;
+    }
+  }
+  return '';
+}
 
 /**
  * Decompiles a `StudioDoc` JSON document (sketches, extrude, revolve, loft, fillet, chamfer,
@@ -302,6 +335,32 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
 
       const rawPts3 = node.path.controlPoints;
       const innerHoleR = skNode.profile === 'circle' ? tryDetectConcentricHoleRadius(skNode, params) : null;
+      if (skNode.profile === 'circle' && innerHoleR === null && !skNode.holes?.length) {
+        const cx = numDim(skNode.center[0], params);
+        const cy = numDim(skNode.center[1], params);
+        const wireR = numDim(skNode.radius, params);
+        const profPlane = skNode.plane;
+        const profPlaneSpec = detectPlaneSpec(profPlane);
+        const profOrigin: [number, number, number] = profPlane
+          ? [profPlane.origin[0], profPlane.origin[1], profPlane.origin[2]]
+          : [0, 0, 0];
+        if (
+          Math.hypot(cx, cy) <= 1e-5 &&
+          wireR > 0 &&
+          profPlaneSpec.planeName === 'xy' &&
+          isZeroVec3(profOrigin) &&
+          isZeroVec3(profPlaneSpec.rot)
+        ) {
+          const helix = tryDecompileHelixSweepPath(node.path);
+          if (helix && helix.majorR > wireR && helix.pitch > wireR * 2 * 1.02) {
+            const leftArg = helix.left ? ' left=true' : '';
+            lines.push(
+              `helix ${id} r=${fmtNum(helix.majorR)} pitch=${fmtNum(helix.pitch)} turns=${fmtNum(helix.turns)} wire=${fmtNum(wireR)}${leftArg}${transformSuffix(rot, at)}${suffix}`,
+            );
+            continue;
+          }
+        }
+      }
       if (skNode.profile === 'circle' && innerHoleR !== null && rawPts3.length >= 2) {
         const outerR = numDim(skNode.radius, params, 5);
         const wall = outerR - innerHoleR;
@@ -425,6 +484,22 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       continue;
     }
 
+    const threadSpec = tf.threadOpByBoolNodeIdx.get(i);
+    if (threadSpec && (node.kind === 'union' || node.kind === 'difference')) {
+      const parentNodeIdx = node.kind === 'difference' ? node.parent.node : node.left.node;
+      const parentId = bodyIdOfNode.get(parentNodeIdx);
+      if (parentId) {
+        const internalArg = threadSpec.internal ? ' internal=true' : '';
+        const axisArg = threadSpec.axis !== 'z' ? ` axis=${threadSpec.axis}` : '';
+        const atArg = threadSpec.at ? ` at=${fmtVec3(threadSpec.at)}` : '';
+        lines.push(
+          `thread ${parentId} d=${fmtNum(threadSpec.d)} pitch=${fmtNum(threadSpec.pitch)} length=${fmtNum(threadSpec.length)}${internalArg}${axisArg}${atArg}`,
+        );
+        tf.emitTrailingTransformIfNeeded(parentId, i, lines);
+        continue;
+      }
+    }
+
     if (node.kind === 'union' || node.kind === 'intersect') {
       const leftId = bodyIdOfNode.get(node.left.node);
       const rightId = bodyIdOfNode.get(node.right.node);
@@ -457,7 +532,8 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const parentId = bodyIdOfNode.get(node.parent.node);
       if (!parentId) continue;
       const r = numDim(node.radius, params, 1);
-      lines.push(`fillet ${parentId} r=${fmtNum(r)}`);
+      const edgesArg = inferDecompiledEdgeFilterArg(doc, node);
+      lines.push(`fillet ${parentId} r=${fmtNum(r)}${edgesArg}`);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;
     }
@@ -466,7 +542,8 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const parentId = bodyIdOfNode.get(node.parent.node);
       if (!parentId) continue;
       const d = numDim(node.distance, params, 1);
-      lines.push(`chamfer ${parentId} d=${fmtNum(d)}`);
+      const edgesArg = inferDecompiledEdgeFilterArg(doc, node);
+      lines.push(`chamfer ${parentId} d=${fmtNum(d)}${edgesArg}`);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;
     }
@@ -478,7 +555,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const openDirs: string[] = [];
       if (node.open && node.open.length > 0) {
         const probeDoc = prefixDoc(doc, node.parent.node + 1);
-        const probeEval = evaluateDoc(probeDoc, 1);
+        const probeEval = evaluateBarocadDocCached(probeDoc);
         const parentKey = bodyKey(node.parent, probeDoc.nodes);
         const parentBody = probeEval.ok ? probeEval.bodies.find((b) => b.key === parentKey) : undefined;
         if (parentBody) {
@@ -611,9 +688,10 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     }
   }
 
-  // 5. Assembly mates & 6. Simulation study
+  // 5. Assembly mates, 6. Simulation studies, & 7. Design checks
   emitDecompiledMates(doc, usedIds, partPrefixToBodyId, lines);
   emitDecompiledSimulationStudy(doc, lines);
+  emitDecompiledChecks(doc, lines);
 
   return `${lines.join('\n').trimEnd()}\n`;
 }

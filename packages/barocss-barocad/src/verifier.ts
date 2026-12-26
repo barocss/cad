@@ -1,5 +1,5 @@
 import { bodyKey, emptyDoc, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine';
+import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
 import { compileBarocad, formatKernelEvalError } from './compiler.js';
 import { decompileStudioDocToBarocad } from './decompiler.js';
 import { tryDetectRackPolygon } from './decompiler/gearRackPipeStrutDetectors.js';
@@ -375,7 +375,7 @@ export function verifyBarocadRoundTripFixedPoint(
     }
   }
 
-  const eval1 = evaluateDoc(compiled1.doc, 1);
+  const eval1 = compiled1.evalResult ?? evaluateDoc(compiled1.doc, 1);
   if (!eval1.ok || eval1.bodies.length === 0) {
     errors.push(`Stage 1 evaluateDoc: ${!eval1.ok ? formatKernelEvalError(eval1.error) : '0 solid bodies'}`);
     return failReport({ gearCount: compiled1.gears.length });
@@ -411,6 +411,21 @@ export function verifyBarocadRoundTripFixedPoint(
       errors.push(
         `Stage 1 watertight mesh failure on "${body.key}": boundary=${welded.boundaryEdges}, nonManifold=${welded.nonManifoldEdges}`,
       );
+    }
+  }
+
+  if (strictBrep) {
+    try {
+      for (const { key, brep } of partBreps(compiled1.doc)) {
+        const rep = checkBrep(brep, { strict: true });
+        if (!rep.valid) {
+          for (const issue of rep.issues) {
+            errors.push(`Stage 1 strict checkBrep [${key}]: ${issue}`);
+          }
+        }
+      }
+    } catch (err) {
+      errors.push(`Stage 1 strict checkBrep failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -458,7 +473,7 @@ export function verifyBarocadRoundTripFixedPoint(
     errors.push(`Stage 2 kernel(D1): ${ke}`);
   }
 
-  const eval2 = evaluateDoc(compiled2.doc, 1);
+  const eval2 = compiled2.evalResult ?? evaluateDoc(compiled2.doc, 1);
   if (!eval2.ok || eval2.bodies.length === 0) {
     errors.push(`Stage 2 evaluateDoc(D1): ${!eval2.ok ? formatKernelEvalError(eval2.error) : '0 solid bodies'}`);
     return failReport({
@@ -506,6 +521,21 @@ export function verifyBarocadRoundTripFixedPoint(
       errors.push(
         `Stage 2 watertight mesh failure on "${body.key}": boundary=${welded2.boundaryEdges}, nonManifold=${welded2.nonManifoldEdges}`,
       );
+    }
+  }
+
+  if (strictBrep) {
+    try {
+      for (const { key, brep } of partBreps(compiled2.doc)) {
+        const rep = checkBrep(brep, { strict: true });
+        if (!rep.valid) {
+          for (const issue of rep.issues) {
+            errors.push(`Stage 2 strict checkBrep [${key}]: ${issue}`);
+          }
+        }
+      }
+    } catch (err) {
+      errors.push(`Stage 2 strict checkBrep failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -559,7 +589,7 @@ export function verifyBarocadRoundTripFixedPoint(
       fixedPointVolRelErr = Number.POSITIVE_INFINITY;
       stage3AabbDiffMm = Number.POSITIVE_INFINITY;
     } else {
-      const eval3 = evaluateDoc(compiled3.doc, 1);
+      const eval3 = compiled3.evalResult ?? evaluateDoc(compiled3.doc, 1);
       if (!eval3.ok || eval3.bodies.length !== bodies2.length) {
         errors.push(
           `Stage 3 evaluateDoc(D2): ${!eval3.ok ? formatKernelEvalError(eval3.error) : `body count ${eval3.bodies.length} !== ${bodies2.length}`}`,

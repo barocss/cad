@@ -266,6 +266,26 @@ export interface SimulationStudyDoc {
   telemetryBindings?: SimulationTelemetryBindingDoc[];
 }
 
+/** Declarative design invariant check (`check <lhs> <op> <rhs>`) preserved on a `StudioDoc` (#5493, #5554). */
+export interface StudioDocCheckSpec {
+  readonly expr: string;
+  readonly passed?: boolean;
+  readonly lhs?: number;
+  readonly rhs?: number;
+}
+
+/** Lossless BaroCAD simulation study metadata preserved across decompile/recompile round-trips (#5554, #5560). */
+export interface StudioDocBarocadStudySpec {
+  readonly name: string;
+  readonly material?: 'steel' | 'aluminum' | 'pla' | 'abs' | 'titanium' | 'carbon';
+  readonly fixes: readonly ('top' | 'bottom' | 'front' | 'back' | 'left' | 'right')[];
+  readonly loads: readonly {
+    readonly forceN: number;
+    readonly on: 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right';
+    readonly dir?: readonly [number, number, number];
+  }[];
+}
+
 export type PartFrameIsolation = 'shared' | 'local-only';
 
 export type PublishedElementKind = 'sketch' | 'plane' | 'datum' | 'body' | 'axis' | 'point' | 'parameter';
@@ -395,6 +415,10 @@ export interface StudioDoc {
   pcb?: KicadPcbDocState;
   pcbFitBinding?: PcbFitBinding;
   simulation?: SimulationStudyDoc;
+  /** Declarative design invariant checks (`check <lhs> <op> <rhs>`) (#5493, #5554). */
+  checks?: StudioDocCheckSpec[];
+  /** Lossless BaroCAD simulation study declarations (#5554, #5560). */
+  barocadStudies?: StudioDocBarocadStudySpec[];
   derivedLinks?: DerivedPartLink[];
   mateConnectors?: PartMateConnector[];
   /** Part coordinate-frame isolation mode in a single-file assembly (`'shared'` default, or `'local-only'`, #3903). */
@@ -482,7 +506,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'linkedDesigns', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'instanceMirrors', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'displayStates', 'activeDisplayStateId', 'assemblyPositions', 'activeAssemblyPositionId', 'explodedViews', 'manufacturingSetups', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'linkedDesigns', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'instanceMirrors', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'checks', 'barocadStudies', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'displayStates', 'activeDisplayStateId', 'assemblyPositions', 'activeAssemblyPositionId', 'explodedViews', 'manufacturingSetups', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

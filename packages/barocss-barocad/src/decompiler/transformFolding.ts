@@ -227,10 +227,21 @@ export function transformSuffix(rot: [number, number, number], at: [number, numb
   return parts.length > 0 ? ` ${parts.join(' ')}` : '';
 }
 
+export interface DecompiledThreadOpSpec {
+  readonly d: number;
+  readonly pitch: number;
+  readonly length: number;
+  readonly internal: boolean;
+  readonly axis: 'x' | 'y' | 'z';
+  readonly at?: readonly [number, number, number];
+  readonly toolNodeIndices: readonly number[];
+}
+
 export interface DecompileTransformContext {
   readonly folded: Set<number>;
   readonly bodyIdOfNode: Map<number, string>;
   readonly partPrefixToBodyId: Map<string, string>;
+  readonly threadOpByBoolNodeIdx: ReadonlyMap<number, DecompiledThreadOpSpec>;
   foldTransformChain(startIdx: number): {
     terminalIdx: number;
     rot: [number, number, number];
@@ -260,6 +271,100 @@ export function createDecompileTransformContext(
   const folded = new Set<number>();
   const bodyIdOfNode = new Map<number, string>();
   const partPrefixToBodyId = new Map<string, string>();
+  const threadOpByBoolNodeIdx = new Map<number, DecompiledThreadOpSpec>();
+
+  const tryExtractThreadTool = (
+    toolStartIdx: number,
+    boolKind: 'union' | 'difference',
+  ): DecompiledThreadOpSpec | null => {
+    const chain: number[] = [];
+    let cur = toolStartIdx;
+    let tx = 0;
+    let ty = 0;
+    let tz = 0;
+    let hasTranslate = false;
+    let inferredAxis: 'x' | 'y' | 'z' = 'z';
+    const seen = new Set<number>();
+    while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+      seen.add(cur);
+      const n = nodes[cur];
+      if (!n) return null;
+      if (n.kind === 'translate' && n.parent.side === 'solid') {
+        chain.push(cur);
+        tx += numDim(n.offset[0], params);
+        ty += numDim(n.offset[1], params);
+        tz += numDim(n.offset[2], params);
+        hasTranslate = true;
+        cur = n.parent.node;
+        continue;
+      }
+      if (n.kind === 'rotate' && !n.axisVector && n.parent.side === 'solid') {
+        chain.push(cur);
+        if (n.axis === 'y' && Math.abs(n.angle - 90) < 1e-3) inferredAxis = 'x';
+        else if (n.axis === 'x' && Math.abs(n.angle + 90) < 1e-3) inferredAxis = 'y';
+        cur = n.parent.node;
+        continue;
+      }
+      if (n.kind === 'revolve' && n.made?.command === 'thread') {
+        const vals = n.made.values ?? {};
+        const d = Number(vals.d);
+        const pitch = Number(vals.pitch);
+        const length = Number(vals.length);
+        if (!Number.isFinite(d) || !Number.isFinite(pitch) || !Number.isFinite(length)) return null;
+        const internal = Number(vals.internal) === 1 || boolKind === 'difference';
+        const axis = vals.axis === 'x' || vals.axis === 'y' || vals.axis === 'z' ? vals.axis : 'z';
+        const hasExplicitAt =
+          vals.atX !== undefined && vals.atY !== undefined && vals.atZ !== undefined;
+        const at: readonly [number, number, number] | undefined = hasExplicitAt
+          ? [Number(vals.atX), Number(vals.atY), Number(vals.atZ)]
+          : undefined;
+        return {
+          d,
+          pitch,
+          length,
+          internal,
+          axis,
+          ...(at ? { at } : {}),
+          toolNodeIndices: [n.sketch, cur, ...chain],
+        };
+      }
+      if (n.kind === 'thread') {
+        const d = numDim(n.diameter, params, 10);
+        const pitch = numDim(n.pitch, params, 1.5);
+        const length = numDim(n.length, params, 10);
+        const at: readonly [number, number, number] | undefined =
+          hasTranslate && !isZeroVec3([tx, ty, tz]) ? [tx, ty, tz] : undefined;
+        return {
+          d,
+          pitch,
+          length,
+          internal: boolKind === 'difference',
+          axis: inferredAxis,
+          ...(at ? { at } : {}),
+          toolNodeIndices: [cur, ...chain],
+        };
+      }
+      return null;
+    }
+    return null;
+  };
+
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n?.kind === 'union' && n.left.side === 'solid' && n.right.side === 'solid') {
+      const spec = tryExtractThreadTool(n.right.node, 'union');
+      if (spec) {
+        threadOpByBoolNodeIdx.set(i, spec);
+        for (const tIdx of spec.toolNodeIndices) folded.add(tIdx);
+      }
+    } else if (n?.kind === 'difference' && n.parent.side === 'solid' && n.tool.side === 'solid') {
+      const spec = tryExtractThreadTool(n.tool.node, 'difference');
+      if (spec) {
+        threadOpByBoolNodeIdx.set(i, spec);
+        for (const tIdx of spec.toolNodeIndices) folded.add(tIdx);
+      }
+    }
+  }
 
   const findModifierTerminalIdx = (startIdx: number): number => {
     let cur = startIdx;
@@ -270,7 +375,12 @@ export function createDecompileTransformContext(
       const nextIdx = nextList[0];
       if (seen.has(nextIdx)) break;
       const nextNode = nodes[nextIdx];
-      if (!nextNode || !IN_PLACE_MODIFIER_KINDS.has(nextNode.kind)) break;
+      if (!nextNode) break;
+      const isThreadModifier =
+        threadOpByBoolNodeIdx.has(nextIdx) &&
+        ((nextNode.kind === 'union' && nextNode.left.node === cur) ||
+          (nextNode.kind === 'difference' && nextNode.parent.node === cur));
+      if (!IN_PLACE_MODIFIER_KINDS.has(nextNode.kind) && !isThreadModifier) break;
       seen.add(nextIdx);
       cur = nextIdx;
     }
@@ -348,12 +458,18 @@ export function createDecompileTransformContext(
     }
     const id = sanitizeId(bodyMeta?.name, usedIds, `body_${terminalIdx}`);
     if (bodyMeta?.name) {
-      const dotIdx = bodyMeta.name.indexOf('.');
-      if (dotIdx > 0) {
+      if (!partPrefixToBodyId.has(bodyMeta.name)) {
+        partPrefixToBodyId.set(bodyMeta.name, id);
+      }
+      let searchFrom = 0;
+      while (true) {
+        const dotIdx = bodyMeta.name.indexOf('.', searchFrom);
+        if (dotIdx <= 0) break;
         const prefix = bodyMeta.name.slice(0, dotIdx);
         if (!partPrefixToBodyId.has(prefix)) {
           partPrefixToBodyId.set(prefix, id);
         }
+        searchFrom = dotIdx + 1;
       }
     }
     return { id, suffix: appearanceSuffixFor(terminalIdx) };
@@ -378,6 +494,7 @@ export function createDecompileTransformContext(
     folded,
     bodyIdOfNode,
     partPrefixToBodyId,
+    threadOpByBoolNodeIdx,
     foldTransformChain,
     appearanceSuffixFor,
     lookSuffixFor,
