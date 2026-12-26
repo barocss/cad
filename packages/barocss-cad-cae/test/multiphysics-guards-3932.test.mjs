@@ -569,7 +569,7 @@ test('#5234: evanescent FTIR TMM unitarity & exponential decay, and paraxial ABC
   assert.ok(gap100.transmittanceTE > gap300.transmittanceTE && gap300.transmittanceTE > thickAirGap.transmittanceTE);
   assert.ok(gap100.transmittanceTM > gap300.transmittanceTM && gap300.transmittanceTM > thickAirGap.transmittanceTM);
 
-  // Exact critical angle (kappa -> 0) stays finite and lossless
+  // Exact critical angle (kappa -> 0) stays finite, lossless, and continuous across propagating/evanescent sides
   const critAngleDeg = (Math.asin(1 / 1.52) * 180) / Math.PI;
   const atCritical = evaluateThinFilmStack({
     incidentIndex: 1.52,
@@ -580,6 +580,30 @@ test('#5234: evanescent FTIR TMM unitarity & exponential decay, and paraxial ABC
   });
   assert.ok(Number.isFinite(atCritical.reflectanceTE) && Number.isFinite(atCritical.reflectanceTM));
   assert.ok(Math.abs(atCritical.reflectanceTE + atCritical.transmittanceTE - 1) < 1e-12);
+
+  // 2-layer TM critical-angle continuity check (n0=2, ns=2, 30 deg => exact sinThetaJ === 1.0 in layer 1)
+  const twoLayerBase = {
+    incidentIndex: 2.0,
+    substrateIndex: 2.0,
+    layers: [
+      { refractiveIndex: 1.0, thicknessNm: 200 },
+      { refractiveIndex: 1.6, thicknessNm: 150 },
+    ],
+    wavelengthNm: 600,
+  };
+  const rProp = evaluateThinFilmStack({ ...twoLayerBase, incidenceAngleDeg: 30 - 1e-6 });
+  const rCrit = evaluateThinFilmStack({ ...twoLayerBase, incidenceAngleDeg: 30 });
+  const rEvan = evaluateThinFilmStack({ ...twoLayerBase, incidenceAngleDeg: 30 + 1e-6 });
+  assert.ok(
+    Math.abs(rCrit.reflectanceTM - rProp.reflectanceTM) < 1e-5,
+    `TM propagating continuity failed: crit=${rCrit.reflectanceTM} vs prop=${rProp.reflectanceTM}`,
+  );
+  assert.ok(
+    Math.abs(rCrit.reflectanceTM - rEvan.reflectanceTM) < 1e-5,
+    `TM evanescent continuity failed: crit=${rCrit.reflectanceTM} vs evan=${rEvan.reflectanceTM}`,
+  );
+  assert.ok(Math.abs(rCrit.reflectanceTE - rProp.reflectanceTE) < 1e-5);
+  assert.ok(Math.abs(rCrit.reflectanceTE - rEvan.reflectanceTE) < 1e-5);
 
   // 2. Paraxial ABCD rejects NaN radiusMm and NaN scalars while preserving null / +/-Infinity flat surfaces
   assert.throws(

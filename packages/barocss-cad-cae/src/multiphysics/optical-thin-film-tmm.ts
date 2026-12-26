@@ -140,7 +140,7 @@ function solvePolarizationTmm(
         const phaseScale = (2 * Math.PI * layer.thicknessNm) / wavelengthNm;
         l00 = { re: 1, im: 0 };
         l01 = pol === 'TE' ? { re: 0, im: phaseScale } : { re: 0, im: 0 };
-        l10 = pol === 'TE' ? { re: 0, im: 0 } : { re: 0, im: -nj * nj * phaseScale };
+        l10 = pol === 'TE' ? { re: 0, im: 0 } : { re: 0, im: nj * nj * phaseScale };
         l11 = { re: 1, im: 0 };
       } else {
         const alpha = Math.min(150, (2 * Math.PI * nj * layer.thicknessNm * kappa) / wavelengthNm);
