@@ -187,8 +187,9 @@ export function resolveShellOpenFaceNames(doc: StudioDoc, body: BodyResult, mesh
 }
 
 /**
- * Checks whether a display face can be opened by `Shell` (planar faces and straight-ruled cylindrical faces are
- * supported; double-curved surfaces such as spheres, tori, and non-cylindrical freeform caps cannot be left open).
+ * Checks whether a display face can be opened by `Shell`. Planar faces, straight-ruled walls,
+ * and double-curved / freeform / SubD faces are allowed provided they map to valid B-rep face(s)
+ * on the solid; fillet/chamfer blend faces remain rejected.
  */
 export function shellOpenFaceProblem(doc: StudioDoc, body: BodyResult, meshFace: DisplayFace): string | null {
   // Fillet/chamfer blend faces (e.g. n2.face) cannot be left open as Shell caps
@@ -198,24 +199,37 @@ export function shellOpenFaceProblem(doc: StudioDoc, body: BodyResult, meshFace:
     const ownerIdx = ownerId ? nodeIndexOf(doc.nodes, ownerId) : -1;
     const ownerNode = ownerIdx >= 0 ? doc.nodes[ownerIdx] : undefined;
     if (ownerNode && (ownerNode.kind === 'fillet' || ownerNode.kind === 'chamfer')) {
-      return `Fillet or chamfer blend face "${name}" cannot be left open in Shell; select a flat or cylindrical body face instead.`;
+      return `Fillet or chamfer blend face "${name}" cannot be left open in Shell; select a flat or curved body face instead.`;
     }
   }
   if (meshFace.kind === 'plane' || meshFace.exact?.kind === 'plane') return null;
-  // Curved face: allow straight cylinders / straight-ruled prismatic walls, reject double-curved sphere/torus/capsule/freeform walls
-  const isStraightWall = meshFace.exact?.kind === 'cylinder' || meshFace.rulingAxis !== undefined;
-  if (!isStraightWall) {
-    return 'Select flat or straight cylindrical faces to open: double-curved faces (sphere, torus, dome, capsule) cannot be left open in Shell.';
-  }
   const brep = brepForBody(doc, body);
   if (brep) {
     const names = resolveShellOpenFaceNames(doc, body, meshFace);
     const brepNames = new Set(brep.faces.map(f => f.name).filter((n): n is string => typeof n === 'string'));
     if (names.length === 0 || names.some(n => !brepNames.has(n))) {
-      return `Selected curved face "${meshFace.name}" does not map to a shell-openable B-rep wall.`;
+      return `Selected curved face "${meshFace.name}" does not map to a shell-openable B-rep face.`;
     }
   }
   return null;
+}
+
+/**
+ * Returns true when opening the selected display faces would remove every B-rep face on the solid,
+ * leaving no surviving wall to thicken.
+ */
+export function shellSelectionLeavesNoWall(doc: StudioDoc, body: BodyResult, selectedFaces: readonly DisplayFace[]): boolean {
+  if (selectedFaces.length === 0) return false;
+  const brep = brepForBody(doc, body);
+  if (!brep || brep.faces.length === 0) return false;
+  const opened = new Set<string>();
+  for (const face of selectedFaces) {
+    for (const name of resolveShellOpenFaceNames(doc, body, face)) {
+      opened.add(name);
+    }
+  }
+  if (opened.size < brep.faces.length) return false;
+  return brep.faces.every(f => typeof f.name === 'string' && opened.has(f.name));
 }
 
 function unit3(v: readonly [number, number, number]): [number, number, number] | null {

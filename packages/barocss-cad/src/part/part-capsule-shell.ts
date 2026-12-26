@@ -89,6 +89,11 @@ function wallSection(source: NonNullable<ReturnType<typeof capsule>>, inner: num
   };
 }
 
+/** True when `input` matches a canonical full-revolution capsule meridian (`openRevolvedCapsuleShell`). */
+export function isCanonicalCapsuleRevolve(input: RevolveInput): boolean {
+  return capsule(input) !== undefined;
+}
+
 /** Open one or both complete bare hemispheres of an original full capsule Revolve.
  * The caller owns the Revolve provenance; unsupported selections retain the existing Shell path.
  */

@@ -204,7 +204,11 @@ test('an open capsule refuses an axis collapse or a partial native chart selecti
   }
   assert.throws(() => evaluate(sketch, { ...revolve, angle: 180 }, shell(1)), error => error.code === 'CAPABILITY' && /full turn/.test(error.message));
   const distinctArc = { ...sketch, segments: [{ ...sketch.segments[0], center: [1, -1] }, ...sketch.segments.slice(1)] };
-  assert.throws(() => evaluate(distinctArc, revolve, shell(1)), error => error.code === 'CAPABILITY' && /straight walls/.test(error.message));
+  const distinctSrc = evaluate(distinctArc, revolve);
+  const distinctOut = evaluate(distinctArc, revolve, shell(1));
+  assert.equal(checkBrep(distinctOut.brep, { strict: true }).valid, true);
+  const distinctVol = brepMassProperties(distinctOut.brep, 1).volume;
+  assert.ok(distinctVol > 0 && distinctVol < brepMassProperties(distinctSrc.brep, 1).volume, `distinctArc shell volume: ${distinctVol}`);
 });
 
 test('opening the two original capsule hemispheres retains the exact barrel as a through Shell', () => {
@@ -246,4 +250,110 @@ test('opening the two original capsule hemispheres retains the exact barrel as a
   for (const open of [['n1.side0', 'n1.side2#1'], ['n1.side0', 'n1.side1'], ['n1.side0', 'n1.side0']]) {
     assert.throws(() => evaluate(sketch, revolve, shell(1, open)), error => error.code === 'CAPABILITY');
   }
+});
+
+test('double-curved open-face shell supports sphere, hemisphere, torus, half-sphere, and face-dome with strict topology, signed outward normals & over-thick refusal', () => {
+  // 1. Sphere (R=15) with one azimuth half opened (side0#1), t=2 mm vs over-thick t=15/20 mm & open-all
+  const sphSk = {
+    id: 'sk_sph',
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [
+      { kind: 'line', start: [0, -15] },
+      { kind: 'arc', start: [0, 15], center: [0, 0], direction: 'cw' },
+    ],
+  };
+  const sphRev = { id: 'sph', kind: 'revolve', sketch: 'sk_sph', axis: { origin: [0, 0], direction: 'y' }, angle: 360 };
+  const sphSolid = evaluate(sphSk, sphRev);
+  const sphFaces = sphSolid.brep.faces.map(f => f.name);
+  const sphShell = evaluate(sphSk, sphRev, { id: 'sh', kind: 'shell', target: 'sph', thickness: 2, open: [sphFaces[0]] });
+  assert.equal(checkBrep(sphShell.brep, { strict: true }).valid, true);
+  const sphVol = brepMassProperties(sphShell.brep, 1).volume;
+  const sphExpected = (2 / 3) * Math.PI * (15 ** 3 - 13 ** 3);
+  assert.ok(Math.abs(sphVol - sphExpected) / sphExpected < 0.03, `sphere half-shell volume ${sphVol} vs ${sphExpected}`);
+  assert.ok(sphVol > 0 && sphVol < brepMassProperties(sphSolid.brep, 1).volume);
+  // Signed outward normal check on outer (r ~ 15) vs inner (r ~ 13) sphere wall faces
+  let outerChecked = 0, innerChecked = 0;
+  for (const f of sphShell.brep.faces) {
+    if (f.surface.kind !== 'surface') continue;
+    const pts = f.surface.controlPoints.flat();
+    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+    const cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    const cz = pts.reduce((a, p) => a + p[2], 0) / pts.length;
+    const rMean = Math.hypot(cx, cy, cz);
+    if (rMean > 14.7 || rMean < 13.3) {
+      const p0 = f.surface.controlPoints[0][0], p1 = f.surface.controlPoints[1][0], p2 = f.surface.controlPoints[0][1];
+      const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+      const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+      const sign = f.sense === 'reversed' ? -1 : 1;
+      const nx = sign * (uy * vz - uz * vy), ny = sign * (uz * vx - ux * vz), nz = sign * (ux * vy - uy * vx);
+      const radialDot = (nx * cx + ny * cy + nz * cz) / (Math.hypot(nx, ny, nz) * rMean);
+      if (rMean > 14.7) { assert.ok(radialDot > 0.9, `outer normal inverted: ${radialDot}`); outerChecked++; }
+      else { assert.ok(radialDot < -0.9, `inner normal inverted: ${radialDot}`); innerChecked++; }
+    }
+  }
+  assert.ok(outerChecked >= 10 && innerChecked >= 10);
+  for (const badT of [15, 20]) {
+    assert.throws(
+      () => evaluate(sphSk, sphRev, { id: 'sh', kind: 'shell', target: 'sph', thickness: badT, open: [sphFaces[0]] }),
+      err => err?.code === 'OFFSET_FOLDS',
+    );
+  }
+  assert.throws(
+    () => evaluate(sphSk, sphRev, { id: 'sh', kind: 'shell', target: 'sph', thickness: 2, open: sphFaces }),
+    err => err?.code === 'SHELL_NO_HOLLOW',
+  );
+
+  // 2. Hemisphere (R=15) with curved dome opened (leaving flat circular base disk), t=2 mm vs over-thick t=16 mm
+  const hemiSk = {
+    id: 'sk_hemi',
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'arc', start: [15, 0], center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: [0, 15] },
+    ],
+  };
+  const hemiRev = { id: 'hemi', kind: 'revolve', sketch: 'sk_hemi', axis: { origin: [0, 0], direction: 'y' }, angle: 360 };
+  const hemiShell = evaluate(hemiSk, hemiRev, { id: 'sh', kind: 'shell', target: 'hemi', thickness: 2, open: ['hemi.side1'] });
+  assert.equal(checkBrep(hemiShell.brep, { strict: true }).valid, true);
+  const hemiVol = brepMassProperties(hemiShell.brep, 1).volume;
+  const hemiDiskExpected = Math.PI * 15 ** 2 * 2;
+  assert.ok(Math.abs(hemiVol - hemiDiskExpected) / hemiDiskExpected < 0.02, `hemi dome-open volume ${hemiVol} vs ${hemiDiskExpected}`);
+  assert.throws(
+    () => evaluate(hemiSk, hemiRev, { id: 'sh', kind: 'shell', target: 'hemi', thickness: 16, open: ['hemi.side1'] }),
+    err => err?.code === 'SHELL_NO_HOLLOW',
+  );
+
+  // 3. Torus (R=20, r=6) with partial (side0#1) and half-tube (side0#1 + side0#2) opened, t=1.5 mm vs over-thick t=8 mm
+  const torSk = { id: 'sk_tor', kind: 'sketch', profile: 'circle', center: [20, 0], radius: 6 };
+  const torRev = { id: 'tor', kind: 'revolve', sketch: 'sk_tor', axis: { origin: [0, 0], direction: 'y' }, angle: 360 };
+  const torSolid = evaluate(torSk, torRev);
+  const torFaces = torSolid.brep.faces.map(f => f.name);
+  const torQuarter = evaluate(torSk, torRev, { id: 'sh', kind: 'shell', target: 'tor', thickness: 1.5, open: [torFaces[0]] });
+  assert.equal(checkBrep(torQuarter.brep, { strict: true }).valid, true);
+  const torQuarterVol = brepMassProperties(torQuarter.brep, 1).volume;
+  assert.ok(torQuarterVol > 0 && torQuarterVol < brepMassProperties(torSolid.brep, 1).volume);
+  const torHalf = evaluate(torSk, torRev, { id: 'sh', kind: 'shell', target: 'tor', thickness: 1.5, open: ['tor.side0'] });
+  assert.equal(checkBrep(torHalf.brep, { strict: true }).valid, true);
+  const torHalfVol = brepMassProperties(torHalf.brep, 1).volume;
+  assert.ok(Math.abs(torHalfVol / torQuarterVol - 2 / 3) < 0.05, `half vs 3/4 torus volume ratio: ${torHalfVol / torQuarterVol}`);
+  assert.throws(
+    () => evaluate(torSk, torRev, { id: 'sh', kind: 'shell', target: 'tor', thickness: 8, open: [torFaces[0]] }),
+    err => err?.code === 'OFFSET_FOLDS',
+  );
+
+  // 4. Partial 180-deg half-sphere opened at curved face (side0) and at flat face (start)
+  const hsRev = { id: 'hs', kind: 'revolve', sketch: 'sk_sph', axis: { origin: [0, 0], direction: 'y' }, angle: 180 };
+  const hsOpenSph = evaluate(sphSk, hsRev, { id: 'sh', kind: 'shell', target: 'hs', thickness: 2, open: ['hs.side0'] });
+  assert.equal(checkBrep(hsOpenSph.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(hsOpenSph.brep, 1).volume - hemiDiskExpected) / hemiDiskExpected < 0.02);
+  const hsOpenFlat = evaluate(sphSk, hsRev, { id: 'sh', kind: 'shell', target: 'hs', thickness: 2, open: ['hs.start'] });
+  assert.equal(checkBrep(hsOpenFlat.brep, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(hsOpenFlat.brep, 1).volume > 2500);
+  assert.throws(
+    () => evaluate(sphSk, hsRev, { id: 'sh', kind: 'shell', target: 'hs', thickness: 20, open: ['hs.start'] }),
+    err => err?.code === 'OFFSET_FOLDS',
+  );
 });

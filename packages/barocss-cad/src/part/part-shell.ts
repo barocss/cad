@@ -24,12 +24,12 @@ import { generalShell } from '../blend/general-shell.js';
 import { closedLShellWallLimit } from '../features/closed-l-shell-profile.js';
 import { closedBoxShellWithWalls, threeOrFourOpeningBoxShellWithWalls, twoOpeningBoxShellWithWalls, boxShellWallLimit, boxShellWithWalls } from './part-box-shell.js';
 import { originalCylinderCaps, closedCylinderCaps, topOpenCylinderFloor, bottomOpenCylinderCeiling } from './part-cylinder-shell-caps.js';
-import { openRevolvedCapsuleShell } from './part-capsule-shell.js';
+import { isCanonicalCapsuleRevolve, openRevolvedCapsuleShell } from './part-capsule-shell.js';
 import { perFaceShellOperation } from './part-per-face-shell.js';
 import { offsetCavity, offsetShell, smoothOffsetBody, type OffsetCavityReport } from '../blend/offset-cavity.js';
 import { regionShellWithReport } from '../blend/region-shell.js';
 import { meshInnerOffset } from '../mesh/mesh-offset.js';
-import { type MassProperties } from '../brep/solid-mass.js';
+import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { cross, dot, len, scale, sub, unit, addScaled, dotSub, clamp, dir3, neg, triCross, unitCross, sub2, dot2, lineSeg2 } from '../core/vec3.js';
 import { type Point } from '../types.js';
 import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
@@ -44,6 +44,281 @@ import { checkExpected, expectOf } from './part-expect.js';
 import { indexById, appendToMapArray, addToMapSet } from '../core/kernel-ssot-utils.js';
 
 const IDENTITY_MATRIX_3X3 = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1] as const);
+const MAX_SHELL_OPEN_FACES = 512;
+const SKIP_OPEN_SHEET_FALLBACK_RE = /\[(?:OFFSET_FOLDS|WALL_TOO_THIN|WALL_NEAR_RADIUS|APPROX_TOLERANCE_NOT_MET|SHELL_FACE_KIND)\]/;
+
+function brepControlBounds(brep: Brep): { min: Point; max: Point; scale: number } {
+  const min: Point = [Infinity, Infinity, Infinity];
+  const max: Point = [-Infinity, -Infinity, -Infinity];
+  const take = (p: readonly number[]) => {
+    for (let k = 0; k < 3; k++) {
+      if (p[k] < min[k]) min[k] = p[k];
+      if (p[k] > max[k]) max[k] = p[k];
+    }
+  };
+  for (const v of brep.vertices) take(v.point);
+  for (const e of brep.edges) for (const cp of e.curve.controlPoints) take(cp);
+  for (const f of brep.faces) {
+    if (f.surface.kind === 'facets') {
+      const b = f.surface.bounds;
+      take([b[0], b[1], b[2]]);
+      take([b[3], b[4], b[5]]);
+    } else {
+      for (const row of f.surface.controlPoints) for (const cp of row) take(cp);
+    }
+  }
+  const scaleMM = Math.max(1, max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+  return { min, max, scale: scaleMM };
+}
+
+/**
+ * Remove `openSet` faces from a closed solid B-Rep and partition the surviving faces into
+ * edge-connected sheet shells (preserving all inner hole loops and pruning orphaned topology).
+ */
+function extractOpenSheetComponents(body: Brep, openSet: ReadonlySet<string>, id: string): Brep[] {
+  const survivors = body.faces.filter(f => !(f.name && openSet.has(f.name)));
+  if (!survivors.length) return [];
+
+  const { loops, coedges, edges } = brepEdgeMaps(body);
+  const vertexById = indexById(body.vertices);
+  const faceEdges = new Map<string, string[]>();
+  const edgeFaces = new Map<string, string[]>();
+  const survivorById = indexById(survivors);
+
+  for (const f of survivors) {
+    const eIds: string[] = [];
+    for (const lid of f.loops) {
+      const lp = loops.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const ce = coedges.get(cid);
+        if (!ce) continue;
+        eIds.push(ce.edge);
+        appendToMapArray(edgeFaces, ce.edge, f.id);
+      }
+    }
+    faceEdges.set(f.id, eIds);
+  }
+
+  const visited = new Set<string>();
+  const components: Brep[] = [];
+  for (const seed of survivors) {
+    if (visited.has(seed.id)) continue;
+    const queue = [seed.id];
+    visited.add(seed.id);
+    const compFaces: Brep['faces'][number][] = [];
+    while (queue.length) {
+      const fid = queue.shift()!;
+      compFaces.push(survivorById.get(fid)!);
+      for (const eid of faceEdges.get(fid) ?? []) {
+        for (const nb of edgeFaces.get(eid) ?? []) {
+          if (!visited.has(nb)) {
+            visited.add(nb);
+            queue.push(nb);
+          }
+        }
+      }
+    }
+
+    const usedLoopIds = new Set<string>();
+    const usedCoedgeIds = new Set<string>();
+    const usedEdgeIds = new Set<string>();
+    const usedVertexIds = new Set<string>();
+    const edgeUseCount = new Map<string, number>();
+
+    for (const f of compFaces) {
+      for (const lid of f.loops) {
+        usedLoopIds.add(lid);
+        const lp = loops.get(lid);
+        if (!lp) continue;
+        for (const cid of lp.coedges) {
+          usedCoedgeIds.add(cid);
+          const ce = coedges.get(cid);
+          if (!ce) continue;
+          usedEdgeIds.add(ce.edge);
+          edgeUseCount.set(ce.edge, (edgeUseCount.get(ce.edge) ?? 0) + 1);
+          const e = edges.get(ce.edge);
+          if (e) {
+            usedVertexIds.add(e.vertices[0]);
+            usedVertexIds.add(e.vertices[1]);
+          }
+        }
+      }
+    }
+
+    const closed = [...usedEdgeIds].every(eid => (edgeUseCount.get(eid) ?? 0) === 2);
+    const shellId = `${id}_open_sh${components.length}`;
+    const bodyId = `${id}_open_bd${components.length}`;
+    const compBrep: Brep = {
+      format: 'barocss-brep',
+      version: body.version,
+      lengthUnit: body.lengthUnit,
+      source: { family: 'shell', id: shellId },
+      bodies: [{ id: bodyId, kind: 'sheet', shells: [shellId] }],
+      shells: [{ id: shellId, body: bodyId, faces: compFaces.map(f => f.id), closed }],
+      faces: compFaces.map(f => ({ ...f, shell: shellId })),
+      loops: [...usedLoopIds].map(lid => loops.get(lid)!),
+      coedges: [...usedCoedgeIds].map(cid => {
+        const ce = coedges.get(cid)!;
+        return ce.twin && !usedCoedgeIds.has(ce.twin) ? { ...ce, twin: null } : ce;
+      }),
+      edges: [...usedEdgeIds].map(eid => edges.get(eid)!),
+      vertices: [...usedVertexIds].map(vid => vertexById.get(vid)!),
+    };
+    components.push(compBrep);
+  }
+  return components;
+}
+
+/**
+ * Fallback shell for solids whose opened faces include double-curved surfaces (sphere, torus,
+ * hemisphere, dome, capsule, or partial revolved walls) that analytic slab / revolve erosion
+ * cannot open directly. Removes `open` faces to form connected survivor sheet(s) and thickens
+ * inward (`side: 'reverse'`), verifying strict B-Rep validity, positive enclosed volume strictly
+ * smaller than the source, and bounding containment (refusing over-thick walls cleanly).
+ */
+function shellOpenDoubleCurvedSheet(
+  body: Brep,
+  t: number,
+  open: readonly string[],
+  at: string,
+  fail: Tools['fail'],
+  onInvalidWall?: () => never,
+): Brep {
+  const names = new Set(body.faces.map(f => f.name ?? ''));
+  const expandedOpen = new Set<string>();
+  for (const n of open) {
+    if (names.has(n)) {
+      expandedOpen.add(n);
+      continue;
+    }
+    const prefix = `${n}#`;
+    const parts = body.faces.map(f => f.name ?? '').filter(fn => fn.startsWith(prefix));
+    if (parts.length > 0) {
+      for (const p of parts) expandedOpen.add(p);
+    } else {
+      fail('SELECTION', `no face named ${n} to open; faces: ${[...names].slice(0, 12).join(', ')}`, buildBrokenReferenceDiagnostic(body, 'face', n, { featureKind: 'shell' }));
+    }
+  }
+  const components = extractOpenSheetComponents(body, expandedOpen, at);
+  if (!components.length) {
+    fail(
+      'PARAMETER',
+      '[SHELL_NO_HOLLOW] opening every face leaves no wall to shell; keep at least one face closed',
+      makeDiagnostic('SHELL_NO_HOLLOW', [...open], 'Keep at least one face closed to form the shell wall.', open.length, Math.max(0, body.faces.length - 1), 'count'),
+    );
+  }
+
+  const origBounds = brepControlBounds(body);
+  const origVol = brepMassVolumeSafe(body);
+  const singlePlanarSurvivor = components.length === 1 && components[0].faces.every(f => {
+    try { return faceGeometry(f, origBounds.scale).kind === 'plane'; } catch { return false; }
+  });
+  if (singlePlanarSurvivor) {
+    let pNorm: Point | null = null;
+    let samePlane = true;
+    for (const f of components[0].faces) {
+      const g = faceGeometry(f, origBounds.scale);
+      if (g.kind !== 'plane') { samePlane = false; break; }
+      const n = unit(g.n);
+      if (!pNorm) pNorm = n;
+      else if (dot(n, pNorm) < 1 - 1e-6) { samePlane = false; break; }
+    }
+    if (samePlane && pNorm) {
+      let lo = Infinity, hi = -Infinity;
+      const takeProj = (pt: readonly number[]) => {
+        const s = dot(pt, pNorm!);
+        if (s < lo) lo = s;
+        if (s > hi) hi = s;
+      };
+      for (const v of body.vertices) takeProj(v.point);
+      for (const e of body.edges) for (const cp of e.curve.controlPoints) takeProj(cp);
+      for (const f of body.faces) {
+        if (f.surface.kind === 'facets') {
+          const b = f.surface.bounds;
+          takeProj([b[0], b[1], b[2]]);
+          takeProj([b[3], b[4], b[5]]);
+        } else {
+          for (const row of f.surface.controlPoints) for (const cp of row) takeProj(cp);
+        }
+      }
+      const span = hi - lo;
+      if (Number.isFinite(span) && span > 1e-6 && t >= span - 1e-6) {
+        fail(
+          'PARAMETER',
+          `[SHELL_NO_HOLLOW] a wall of ${t} mm leaves no hollow inside this body (available depth ${span.toFixed(3)} mm)`,
+          makeDiagnostic('SHELL_NO_HOLLOW', [...open], `Enter Wall less than ${span.toFixed(3)} mm.`, t, span, 'mm'),
+        );
+      }
+    }
+  }
+
+  const thickened: Brep[] = [];
+  for (let i = 0; i < components.length; i++) {
+    const compId = components.length === 1 ? at : `${at}_c${i}`;
+    try {
+      const piece = thickenSheetBrep({ id: compId, brep: components[i], thickness: t, side: 'reverse' });
+      const rep = checkBrepStrict(piece);
+      if (!rep.valid) {
+        if (onInvalidWall) onInvalidWall();
+        fail(
+          'GEOMETRY',
+          `[OFFSET_FOLDS] shell produced an invalid wall: ${rep.issues[0] ?? 'topology check failed'}`,
+          makeDiagnostic('OFFSET_FOLDS', [...open], 'Reduce Wall thickness below the tightest inward curvature radius.', t, undefined, 'mm'),
+        );
+      }
+      thickened.push(piece);
+    } catch (cause) {
+      if (cause instanceof CadPartError) throw cause;
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      if (/\[OFFSET_FOLDS\]|folds|inverts|non-positive volume|curvature|radius/i.test(msg)) {
+        const clean = msg.replace(/^B-rep:\s*(?:CAPABILITY:\s*(?:thicken|shell):\s*)?/, '').replace(/^\[OFFSET_FOLDS\]\s*/, '');
+        fail(
+          'GEOMETRY',
+          `[OFFSET_FOLDS] ${clean}`,
+          makeDiagnostic('OFFSET_FOLDS', [...open], 'Reduce Wall thickness below the tightest inward curvature radius.', t, undefined, 'mm'),
+        );
+      }
+      if (cause instanceof RangeError || isMeshBrepError(cause)) {
+        fail('GEOMETRY', `[OFFSET_FOLDS] ${msg}`, makeDiagnostic('OFFSET_FOLDS', [...open], 'Reduce Wall thickness below the tightest inward curvature radius.', t, undefined, 'mm'));
+      }
+      throw cause;
+    }
+  }
+
+  const out = thickened.length === 1 ? thickened[0] : mergeBreps(thickened, { family: 'shell', id: at });
+  const outBounds = brepControlBounds(out);
+  const pad = Math.max(0.25, 0.05 * origBounds.scale);
+  if (
+    outBounds.min[0] < origBounds.min[0] - pad || outBounds.max[0] > origBounds.max[0] + pad
+    || outBounds.min[1] < origBounds.min[1] - pad || outBounds.max[1] > origBounds.max[1] + pad
+    || outBounds.min[2] < origBounds.min[2] - pad || outBounds.max[2] > origBounds.max[2] + pad
+  ) {
+    fail(
+      'PARAMETER',
+      `[SHELL_NO_HOLLOW] a wall of ${t} mm extends outside this body`,
+      makeDiagnostic('SHELL_NO_HOLLOW', [...open], 'Reduce Wall thickness so the shell stays inside the body.', t, undefined, 'mm'),
+    );
+  }
+  const outVol = brepMassVolumeSafe(out);
+  if (!(outVol > 1e-9) || (origVol > 1e-9 && outVol >= origVol * 1.005)) {
+    fail(
+      'PARAMETER',
+      `[SHELL_NO_HOLLOW] a wall of ${t} mm leaves no valid hollow inside this body`,
+      makeDiagnostic('SHELL_NO_HOLLOW', [...open], 'Reduce Wall thickness below the body thickness.', t, undefined, 'mm'),
+    );
+  }
+  return out;
+}
+
+function brepMassVolumeSafe(brep: Brep): number {
+  try {
+    const v = brepMassProperties(brep, 1).volume;
+    return Number.isFinite(v) ? v : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /** A shell or thicken feature's evaluation (part-model.ts's operation() for these kinds). */
 export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: PartHelpers): () => Result {
@@ -97,7 +372,7 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const target = solids(f.target, 'target'), thickness = dim(f.thickness as CadPartDim, 'thickness', true);
       if (thickness < 1e-6) fail('PARAMETER', `shell thickness must be at least 1e-6 mm (got ${thickness})`);
       const open = f.open === undefined ? [] : f.open as unknown;
-      if (!Array.isArray(open) || open.length > CadPartLimits.edges || !open.every(x => typeof x === 'string')) fail('INPUT', 'open must list up to 64 face names');
+      if (!Array.isArray(open) || open.length > MAX_SHELL_OPEN_FACES || !open.every(x => typeof x === 'string')) fail('INPUT', `open must list up to ${MAX_SHELL_OPEN_FACES} face names`);
       if (target.length !== 1) fail('REFERENCE', 'shell one part at a time (name it as id/k)');
       const names = open as string[], part = target[0], expect = expectOf(f, fail);
       const join = f.join;
@@ -1035,7 +1310,20 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
         const built = offsetCavity(body, t, `${at}_in`, at);
         return { solid: { kind: 'brep', brep: withCavities(body, built.cavity, { family: 'shell', id: at }) }, shellOffset: built.report };
       }
-      catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
+      catch (inner) {
+        const msg = inner instanceof BrepError ? inner.message : '';
+        const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(msg) : null;
+        if (m && open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(msg)) {
+          return {
+            solid: {
+              kind: 'brep',
+              brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', m[1], kernelDiagnosticOf(inner))),
+            },
+          };
+        }
+        if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner));
+        throw inner;
+      }
     }
     // Sharp edges between such faces' smooth regions and the planes that bound the body: bands and regions' slabs (R11.2c-2, D113).
     if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message)) {
@@ -1043,13 +1331,48 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
         const built = regionShellWithReport(body, t, new Set(open), at);
         return { solid: { kind: 'brep', brep: built.brep }, shellOffset: built.report };
       }
-      catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
+      catch (inner) {
+        const msg = inner instanceof BrepError ? inner.message : '';
+        const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(msg) : null;
+        if (m && open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(msg)) {
+          return {
+            solid: {
+              kind: 'brep',
+              brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', m[1], kernelDiagnosticOf(inner))),
+            },
+          };
+        }
+        if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner));
+        throw inner;
+      }
     }
     const pm = cause instanceof BrepError ? /PARAMETER: shell: (.*)$/s.exec(cause.message) : null;
     if (pm) fail('PARAMETER', pm[1], kernelDiagnosticOf(cause));
     const m = cause instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(cause.message) : null;
-    if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(cause));
-    if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''), kernelDiagnosticOf(cause));
+    if (m) {
+      const msg = cause instanceof BrepError ? cause.message : '';
+      if (open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(msg)) {
+        return {
+          solid: {
+            kind: 'brep',
+            brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', m[1], kernelDiagnosticOf(cause))),
+          },
+        };
+      }
+      fail('CAPABILITY', m[1], kernelDiagnosticOf(cause));
+    }
+    if (cause instanceof BrepError && /not supported yet/.test(cause.message)) {
+      if (open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(cause.message)) {
+        const fallbackMsg = cause.message.replace(/^B-rep: (analytic Boolean: )?/, '');
+        return {
+          solid: {
+            kind: 'brep',
+            brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', fallbackMsg, kernelDiagnosticOf(cause))),
+          },
+        };
+      }
+      fail('CAPABILITY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''), kernelDiagnosticOf(cause));
+    }
     throw cause;
   }
 }
@@ -1423,6 +1746,9 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
  * its mass the body's less the hollow's part inside it (also turned: closed form).
  */
 function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[], at: string, fail: Tools['fail']): Part {
+  const tryOpenSheetFallback = (onInvalidWall?: () => never): Part => ({
+    solid: { kind: 'brep', brep: shellOpenDoubleCurvedSheet(brepOf(part, 'target'), t, open, at, fail, onInvalidWall) },
+  });
   if (input.angle !== 360) {
     if (input.profile.every(seg => seg.kind === 'line')) {
       const fallback = tryShellGeneral(part, t, open, at, fail);
@@ -1430,10 +1756,14 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
     }
     const partial = shellPartialRevolved(part, input, t, open, at, fail);
     if (partial) return partial;
+    if (open.length) {
+      return tryOpenSheetFallback(() => fail('CAPABILITY', 'shell works on bodies turned a full turn yet (this one stops at its start and end faces)'));
+    }
     fail('CAPABILITY', 'shell works on bodies turned a full turn yet (this one stops at its start and end faces)');
   }
   const capsule = openRevolvedCapsuleShell(input, t, open, at, fail);
   if (capsule) return capsule;
+  const canonicalCapsule = isCanonicalCapsuleRevolve(input);
   const id = input.id!, ring = sectionRing(input.profile, input.sideTags), tags = new Set(ring.map(g => g.tag!)), tol = curveTolerance([ring]);
   const chartHalves = new Map<string, Set<string>>();
   const openTags = new Set(open.map(n => {
@@ -1446,7 +1776,8 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   }));
   for (const [tag, set] of chartHalves) {
     if (!set.has('*') && !(set.size === 2 && set.has('#1') && set.has('#2'))) {
-      fail('CAPABILITY', `only whole turned walls can be left open (${id}.${tag})`);
+      if (canonicalCapsule) fail('CAPABILITY', `only whole turned walls can be left open (${id}.${tag})`);
+      return tryOpenSheetFallback(() => fail('CAPABILITY', `only whole turned walls can be left open (${id}.${tag})`));
     }
   }
   // The axis, its side the profile is on, and the mirror across it.
@@ -1464,7 +1795,14 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   }
   let inner: CurveRegion2[] = [];
   try { inner = erodeSection(whole, t, tag => !!tag && openTags.has(tag), () => 'wall', tol, false); }
-  catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
+  catch (cause) {
+    if (cause instanceof Error && /only straight walls/.test(cause.message)) {
+      const msg = cause.message;
+      if (open.length && !canonicalCapsule) return tryOpenSheetFallback(() => fail('CAPABILITY', msg));
+      fail('CAPABILITY', msg);
+    }
+    throw cause;
+  }
   // The profile's half of it.
   const L = 4 * Math.max(1, ...ring.flatMap(g => g.kind === 'line' ? [...g.a, ...g.b].map(Math.abs) : [Math.abs(g.c[0]) + g.r, Math.abs(g.c[1]) + g.r]), Math.abs(A[0]), Math.abs(A[1]));
   const at2 = (u: number, w: number): XY => [A[0] + u * d[0] + w * side * nrm[0], A[1] + u * d[1] + w * side * nrm[1]];
