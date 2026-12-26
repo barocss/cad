@@ -21,6 +21,8 @@ export interface ExprScalarValue {
   readonly dim: ExprDim;
   readonly unit?: BarocadParamUnit;
   readonly isDryParam?: boolean;
+  /** True only when the expression's physical dimension (not merely its numeric value) is unknown during dry-run. */
+  readonly isDryDim?: boolean;
   readonly isSentinel?: boolean;
 }
 
@@ -100,31 +102,52 @@ export function combineAdditiveDim(d1: ExprDim, d2: ExprDim, opLabel: string): E
   throw new Error(`Dimension mismatch in "${opLabel}": cannot combine ${d1} and ${d2}`);
 }
 
+export function combineScalarAdditiveDimDetailed(
+  a: ExprScalarValue,
+  b: ExprScalarValue,
+  opLabel: string,
+): { readonly dim: ExprDim; readonly isDryDim: boolean } {
+  if (a.isDryDim && b.isDryDim) {
+    return { dim: 'scalar', isDryDim: true };
+  }
+  if (a.isDryDim) {
+    return { dim: b.dim, isDryDim: b.dim === 'scalar' };
+  }
+  if (b.isDryDim) {
+    return { dim: a.dim, isDryDim: a.dim === 'scalar' };
+  }
+  return { dim: combineAdditiveDim(a.dim, b.dim, opLabel), isDryDim: false };
+}
+
 export function combineScalarAdditiveDim(
   a: ExprScalarValue,
   b: ExprScalarValue,
   opLabel: string,
 ): ExprDim {
-  if (a.isDryParam || b.isDryParam) {
-    return a.isDryParam ? b.dim : a.dim;
-  }
-  return combineAdditiveDim(a.dim, b.dim, opLabel);
+  return combineScalarAdditiveDimDetailed(a, b, opLabel).dim;
 }
 
 /**
- * Unifies additive dimensions across a variadic group of scalars while keeping dry-run formal
- * parameters (`isDryParam`) out of the concrete accumulator so `[x, 10mm, 30deg]` and
- * `min(x, 10mm, 30deg)` still catch concrete `length` vs `angle` conflicts.
+ * Unifies additive dimensions across a variadic group of scalars while keeping unknown-dimension
+ * dry-run parameters (`isDryDim`) out of the concrete accumulator so `[x, 10mm, 30deg]`,
+ * `[x + 10mm, 30deg]`, and `min(x, 10mm, 30deg)` still catch concrete dimension conflicts.
  */
 export function unifyScalarDims(
   scalars: readonly ExprScalarValue[],
   opLabel: string,
-): { readonly dim: ExprDim; readonly unit?: BarocadParamUnit; readonly hasDryParam: boolean } {
+): {
+  readonly dim: ExprDim;
+  readonly unit?: BarocadParamUnit;
+  readonly hasDryParam: boolean;
+  readonly hasDryDim: boolean;
+} {
   let concreteAcc: ExprScalarValue | undefined;
   let hasDryParam = false;
+  let hasDryDim = false;
   for (const s of scalars) {
-    if (s.isDryParam) {
-      hasDryParam = true;
+    if (s.isDryParam) hasDryParam = true;
+    if (s.isDryDim) {
+      hasDryDim = true;
       continue;
     }
     if (!concreteAcc) {
@@ -140,12 +163,14 @@ export function unifyScalarDims(
       dim: scalars[0]?.dim ?? 'scalar',
       ...(scalars[0]?.unit ? { unit: scalars[0].unit } : {}),
       hasDryParam,
+      hasDryDim,
     };
   }
   return {
     dim: concreteAcc.dim,
     ...(concreteAcc.unit ? { unit: concreteAcc.unit } : {}),
     hasDryParam,
+    hasDryDim: hasDryDim && concreteAcc.dim === 'scalar',
   };
 }
 
@@ -184,12 +209,14 @@ export const mkScalar = (
   dim: ExprDim,
   unit?: BarocadParamUnit,
   isDryParam?: boolean,
+  isDryDim?: boolean,
 ): ExprScalarValue => ({
   kind: 'scalar',
   val,
   dim,
   ...(unit && !isCompoundDim(dim) && dim !== 'scalar' ? { unit } : {}),
   ...(isDryParam ? { isDryParam: true } : {}),
+  ...(isDryDim ? { isDryDim: true } : {}),
 });
 
 export const mkSentinelScalar = (): ExprScalarValue => ({
@@ -309,14 +336,14 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
       eval: ([x], dryRun) => {
         const outDim = scaleDimExponents(x.dim, 0.5);
         if (x.val < 0) {
-          if (dryRun) return mkScalar(1, outDim, undefined, true);
+          if (dryRun) return mkScalar(1, outDim, undefined, true, x.isDryDim);
           throw new Error(`Domain error in sqrt(${x.val}): argument must be >= 0`);
         }
-        return mkScalar(Math.sqrt(x.val), outDim, undefined, x.isDryParam);
+        return mkScalar(Math.sqrt(x.val), outDim, undefined, x.isDryParam, x.isDryDim);
       },
     },
   ],
-  ['abs', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.abs(x.val), x.dim, x.unit, x.isDryParam) }],
+  ['abs', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.abs(x.val), x.dim, x.unit, x.isDryParam, x.isDryDim) }],
   [
     'min',
     {
@@ -324,7 +351,13 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
       maxArgs: Infinity,
       eval: (xs) => {
         const unified = unifyScalarDims(xs, 'min');
-        return mkScalar(Math.min(...xs.map((a) => a.val)), unified.dim, xs[0].unit ?? unified.unit, unified.hasDryParam);
+        return mkScalar(
+          Math.min(...xs.map((a) => a.val)),
+          unified.dim,
+          xs[0].unit ?? unified.unit,
+          unified.hasDryParam,
+          unified.hasDryDim,
+        );
       },
     },
   ],
@@ -335,13 +368,19 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
       maxArgs: Infinity,
       eval: (xs) => {
         const unified = unifyScalarDims(xs, 'max');
-        return mkScalar(Math.max(...xs.map((a) => a.val)), unified.dim, xs[0].unit ?? unified.unit, unified.hasDryParam);
+        return mkScalar(
+          Math.max(...xs.map((a) => a.val)),
+          unified.dim,
+          xs[0].unit ?? unified.unit,
+          unified.hasDryParam,
+          unified.hasDryDim,
+        );
       },
     },
   ],
-  ['floor', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.floor(x.val), x.dim, x.unit, x.isDryParam) }],
-  ['ceil', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.ceil(x.val), x.dim, x.unit, x.isDryParam) }],
-  ['round', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.round(x.val), x.dim, x.unit, x.isDryParam) }],
+  ['floor', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.floor(x.val), x.dim, x.unit, x.isDryParam, x.isDryDim) }],
+  ['ceil', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.ceil(x.val), x.dim, x.unit, x.isDryParam, x.isDryDim) }],
+  ['round', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.round(x.val), x.dim, x.unit, x.isDryParam, x.isDryDim) }],
   [
     'rad',
     {
@@ -379,15 +418,15 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
           throw new Error(`Dimension mismatch in pow(...): exponent must be scalar, got ${formatDimLabel(exp.dim)}`);
         }
         if (exp.isDryParam) {
-          return mkScalar(1, base.dim, undefined, true);
+          return mkScalar(1, base.dim, undefined, true, true);
         }
         const outDim = scaleDimExponents(base.dim, exp.val);
         const res = Math.pow(base.val, exp.val);
         if (!Number.isFinite(res)) {
-          if (dryRun) return mkScalar(1, outDim, undefined, true);
+          if (dryRun) return mkScalar(1, outDim, undefined, true, base.isDryDim);
           throw new Error(`Domain error in pow(${base.val}, ${exp.val})`);
         }
-        return mkScalar(res, outDim, outDim === base.dim ? base.unit : undefined, base.isDryParam);
+        return mkScalar(res, outDim, outDim === base.dim ? base.unit : undefined, base.isDryParam, base.isDryDim);
       },
     },
   ],

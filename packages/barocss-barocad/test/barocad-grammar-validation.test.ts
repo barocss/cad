@@ -1102,6 +1102,23 @@ test('call-site expected ExprDim enforcement (length vs angle vs scalar) and het
     'fn f_tern_het(c, k) = (c ? [10mm, 20deg] : [30mm, 40deg])[k]\nbox b size=[10, 10, 10]',
     'fn f_tern_dry(x, c) = (c ? x : [10mm, 30deg])[0]\nbox b size=[10, 10, 10]',
     'fn pickWithDefault(x, k) = [x, 10mm, 20mm][k]\nbox b size=[pickWithDefault(5deg, 0), 10, 10]',
+    // Check statement & pinned dry-run dimension consistency regressions (#5596)
+    'box b1 size=[20, 20, 10]\ncheck 10 mm <= 30 deg',
+    'box b1 size=[20, 20, 10]\ncheck (10mm) ^ 2 == 100mm',
+    'box b1 size=[20, 20, 10]\ncheck (10mm < 30deg) == 1',
+    'box b1 size=[20, 20, 10]\ncheck (10mm < 20mm ? 10mm : 20mm) <= 30deg',
+    'fn f_add_pin(x) = x + 10mm + 30deg\nbox b size=[10, 10, 10]',
+    'fn f_add_pin_rev(x) = 10mm + x + 30deg\nbox b size=[10, 10, 10]',
+    'fn f_mod_pin(x) = (x % 10mm) + 30deg\nbox b size=[10, 10, 10]',
+    'fn f_cmp_pin(x) = (x + 10mm) <= 30deg\nbox b size=[10, 10, 10]',
+    'fn f_tern_pin(x, c) = (c ? 10mm : x) + 30deg\nbox b size=[10, 10, 10]',
+    'fn f_tern_pin_list(x, c) = (c ? [10, 20deg] : [30mm, x])[0]\nbox b size=[10, 10, 10]',
+    'fn f_list_pin(x) = [x, 10mm, 20mm][1] + 30deg\nbox b size=[10, 10, 10]',
+    'fn f_min_pin(x) = min(x, 10mm) + 30deg\nbox b size=[10, 10, 10]',
+    'fn f_abs_pin(x) = abs(x + 10mm) + 30deg\nbox b size=[10, 10, 10]',
+    'fn f_pow_pin(x) = (x + 10mm) ^ 2 + 5deg\nbox b size=[10, 10, 10]',
+    'fn f_sin_pin(x) = sin(x) + 10mm + 30deg\nbox b size=[10, 10, 10]',
+    'fn f_unit_pin(x) = (x + 10mm) mm\nbox b size=[10, 10, 10]',
   ]) {
     const res = compileBarocad(badListDimSrc);
     assert.equal(res.ok, false, `expected list/vector Dimension mismatch for:\n${badListDimSrc}`);
@@ -1110,25 +1127,66 @@ test('call-site expected ExprDim enforcement (length vs angle vs scalar) and het
     }
   }
 
+  // Scalar-vs-list dry-run rejections when a dry operand is already pinned to a scalar dimension
+  for (const badTypeSrc of [
+    'fn f_idx_pin(x) = (x + 10mm)[0]\nbox b size=[10, 10, 10]',
+    'fn f_mix_tern_pin(x, c) = c ? (x + 10mm) : [10mm, 20mm]\nbox b size=[10, 10, 10]',
+    'fn f_mix_list_pin(x, k) = [x + 10mm, [10mm, 20mm]][k]\nbox b size=[10, 10, 10]',
+  ]) {
+    const res = compileBarocad(badTypeSrc);
+    assert.equal(res.ok, false, `expected scalar/list type mismatch for:\n${badTypeSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0] ?? '', /Cannot index scalar|Type mismatch/i);
+    }
+  }
+
+  // Chained and compound top-level comparisons in `check` must fail cleanly (#5597 critic)
+  for (const badCheckSrc of [
+    'box b size=[10, 10, 10]\ncheck 10mm < 20mm < 30mm',
+    'box b size=[10, 10, 10]\ncheck 10 < 20 < 30',
+    'box b size=[10, 10, 10]\ncheck 0 < 20 < 30',
+    'box b size=[10, 10, 10]\ncheck 10mm < 20mm && 30deg < 40deg',
+    'box b size=[10, 10, 10]\ncheck 10mm < 20mm || 30deg < 40deg',
+    'box b size=[10, 10, 10]\ncheck 10mm < 20mm ? 1 : 0',
+  ]) {
+    const res = compileBarocad(badCheckSrc);
+    assert.equal(res.ok, false, `expected chained/compound check refusal for:\n${badCheckSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0] ?? '', /Chained or compound comparison in check/i);
+    }
+  }
+
   // 5. Valid physical dimensions (including homogeneous indexed unit lists, polymorphic fn lists, & algebraically cancelled ratios) pass cleanly
   const validDimModel = compileBarocad(`
 param i = 0 [0..2] type=count
 param c = 1
+param w_len = 20mm
 let widths = [10mm, 2cm, 35mm]
 let angles = [0, 30deg, 45deg]
+fn add(x, y) = x + y
+fn offset(x) = x + 10
+fn scaled_area(x) = x * 10mm + (5mm) ^ 2
+fn poly_sq(x) = x ^ 2 + (5mm) ^ 2
 fn pick(x, y, k) = [x, y][k]
 fn pickWithDefault(x, k) = [x, 10mm, 20mm][k]
 fn poly_scaled(x, k) = [x * 10mm, (5mm) ^ 2][k]
 gear g1 teeth=24mm / 2mm module=2mm h=8mm phase=15deg rot=[0, 0, angles[1]] at=[widths[i], 0, 0]
 box plate size=[sqrt((6mm) ^ 2 + (8mm) ^ 2), (100mm * 20mm) / 50mm, pickWithDefault(5mm, 0)] at=[0, -40mm, 0]
-box poly_box size=[pick(10mm, 20mm, 1), (c ? [12mm, 14mm] : [16mm, 18mm])[0], 5mm] at=[0, 40mm, 0]
+box poly_box size=[pick(10mm, 20mm, 1), (c ? [12mm, 14mm] : [16mm, 18mm])[0], offset(5mm)] at=[0, 40mm, 0]
 check widths[1] == 20mm
+check 10 mm == 1 cm
+check w_len <= 50
+check (10mm < 20mm) == 1
+check (1 < 2 ? 10mm : 20mm) <= 30mm
+check (1 < 2 ? 10mm : 20mm) == 1cm
+check add(10mm, 20mm) == 3cm
+check scaled_area(5mm) == 75mm * 1mm
+check poly_sq(3mm) == 34mm * 1mm
 check poly_scaled(5mm, 0) == 50mm * 1mm
 `);
   assert.equal(validDimModel.ok, true, validDimModel.ok ? '' : validDimModel.errors.join('; '));
   if (validDimModel.ok) {
-    assert.equal(validDimModel.checks[0]?.passed, true);
-    assert.equal(validDimModel.checks[1]?.passed, true);
+    assert.ok(validDimModel.checks.every((chk) => chk.passed), JSON.stringify(validDimModel.checks));
     assert.equal(validDimModel.gears[0]?.teeth, 12);
   }
 });
