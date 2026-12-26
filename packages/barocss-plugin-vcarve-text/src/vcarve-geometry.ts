@@ -134,6 +134,7 @@ export function vcarveMinDistToEdges(px: number, py: number, edges: readonly VCa
 function vcarveValidateUvBounds(
   bounds: readonly [number, number],
   label: string,
+  knotDomain?: readonly [number, number],
 ): readonly [number, number] {
   if (
     !Array.isArray(bounds)
@@ -145,6 +146,18 @@ function vcarveValidateUvBounds(
     || bounds[1] <= bounds[0]
   ) {
     eqSurfFail(`${label} must be finite [min, max] with max > min`);
+  }
+  if (knotDomain) {
+    const [kMin, kMax] = knotDomain;
+    if (!Number.isFinite(kMin) || !Number.isFinite(kMax) || kMax <= kMin) {
+      eqSurfFail(`${label} NURBS knot domain must be finite [min, max] with max > min`);
+    }
+    const domainTol = 1e-9;
+    if (bounds[0] < kMin - domainTol || bounds[1] > kMax + domainTol) {
+      eqSurfFail(
+        `${label} [${bounds[0]}, ${bounds[1]}] lies outside NURBS surface knot domain [${kMin}, ${kMax}]`,
+      );
+    }
   }
   return bounds;
 }
@@ -177,12 +190,12 @@ export function vcarveValidateTargetSurface(target: VCarveSurfaceTarget): void {
     ) {
       eqSurfFail('targetSurface.surface must be a valid NURBS surface');
     }
-    const uBounds: readonly [number, number] = target.uBounds
-      ?? [surf.knotsU[0], surf.knotsU[surf.knotsU.length - 1]];
-    const vBounds: readonly [number, number] = target.vBounds
-      ?? [surf.knotsV[0], surf.knotsV[surf.knotsV.length - 1]];
-    vcarveValidateUvBounds(uBounds, 'targetSurface.uBounds');
-    vcarveValidateUvBounds(vBounds, 'targetSurface.vBounds');
+    const uDomain: readonly [number, number] = [surf.knotsU[0], surf.knotsU[surf.knotsU.length - 1]];
+    const vDomain: readonly [number, number] = [surf.knotsV[0], surf.knotsV[surf.knotsV.length - 1]];
+    const uBounds: readonly [number, number] = target.uBounds ?? uDomain;
+    const vBounds: readonly [number, number] = target.vBounds ?? vDomain;
+    vcarveValidateUvBounds(uBounds, 'targetSurface.uBounds', uDomain);
+    vcarveValidateUvBounds(vBounds, 'targetSurface.vBounds', vDomain);
     return;
   }
   eqSurfFail(`Unsupported targetSurface.kind '${String((target as { kind?: unknown }).kind)}'`);
@@ -238,20 +251,30 @@ export function vcarveMapTo3D(
     const z0 = target.zOffsetMM ?? 0;
     return [x, y, z0 - depthMM];
   }
+  const uDomain: readonly [number, number] = [
+    target.surface.knotsU[0],
+    target.surface.knotsU[target.surface.knotsU.length - 1],
+  ];
+  const vDomain: readonly [number, number] = [
+    target.surface.knotsV[0],
+    target.surface.knotsV[target.surface.knotsV.length - 1],
+  ];
   const uBounds = vcarveValidateUvBounds(
-    target.uBounds ?? [target.surface.knotsU[0], target.surface.knotsU[target.surface.knotsU.length - 1]],
+    target.uBounds ?? uDomain,
     'targetSurface.uBounds',
+    uDomain,
   );
   const vBounds = vcarveValidateUvBounds(
-    target.vBounds ?? [target.surface.knotsV[0], target.surface.knotsV[target.surface.knotsV.length - 1]],
+    target.vBounds ?? vDomain,
     'targetSurface.vBounds',
+    vDomain,
   );
   const sx = Math.max(1e-9, maxX - minX);
   const sy = Math.max(1e-9, maxY - minY);
   const tu = Math.min(1, Math.max(0, (x - minX) / sx));
   const tv = Math.min(1, Math.max(0, (y - minY) / sy));
-  const u = uBounds[0] + (uBounds[1] - uBounds[0]) * tu;
-  const v = vBounds[0] + (vBounds[1] - vBounds[0]) * tv;
+  const u = Math.min(uDomain[1], Math.max(uDomain[0], uBounds[0] + (uBounds[1] - uBounds[0]) * tu));
+  const v = Math.min(vDomain[1], Math.max(vDomain[0], vBounds[0] + (vBounds[1] - vBounds[0]) * tv));
   const p = eqSurfEvaluateKernelSurface(target.surface, u, v);
 
   // Use the coherent parametric surface normal `du × dv` without any discontinuous `nz >= 0` sign flip (#3700).

@@ -1,21 +1,19 @@
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { BrepError, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, isLineCurve, isSingleClosedSolid, brepMaps, senseSign, coedgeStartVertex, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, lineCurve, type Brep, type BrepEdge, type BrepFace, isLineCurve, isSingleClosedSolid, brepMaps, senseSign, coedgeStartVertex, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
+import { pointInPolygon } from '../brep/curved-arrangement.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { curveDomain, evaluateCurve, surfaceD1Into, surfaceDomain } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, unitCross, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solve3, sub, unit, dist, addScaled, subScaled, dotSub, neg, unitCross, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import type { Curve, Point } from '../types.js';
+import type { Point } from '../types.js';
 import {
   buildFaceVertexAdjacency,
-  projectCurveAlongConeToPlane as projectCurveAlongConeToPlaneShared,
-  projectCurveAlongCylinderToPlane as projectCurveAlongCylinderToPlaneShared,
+  projectAnalyticCurvedEdge,
   rebuildAnalyticEditedFacesAndCoedges,
-  solveAnalyticPlanarVertex,
-  solveAnalyticPlaneConeVertex,
-  solveAnalyticPlaneCylinderVertex,
+  solveAnalyticEditedVertices,
   type FaceEditFailFn,
 } from './analytic-face-edit-solvers.js';
 import { indexById, indexFieldById, addToMapSet } from '../core/kernel-ssot-utils.js';
@@ -37,7 +35,7 @@ export type TransformFaceSpec =
 
 type Matrix3 = readonly [number, number, number, number, number, number, number, number, number];
 type PlaneEq = { readonly o: Point; readonly n: Point; readonly selected: boolean };
-type CylEq = { readonly c: Point; readonly a: Point; readonly r: number; readonly out: 1 | -1; readonly selected: boolean };
+type CylEq = { readonly c: Point; readonly a: Point; readonly r: number; readonly out: 1 | -1; readonly selected: boolean; readonly shift?: Point };
 type ConeEq = {
   readonly apex: Point;
   readonly a: Point;
@@ -46,7 +44,6 @@ type ConeEq = {
   readonly out: 1 | -1;
   readonly selected: boolean;
 };
-type XY = readonly [number, number];
 
 const _coneD1Buf = new Float64Array(9);
 
@@ -145,71 +142,13 @@ function applyMat(m: Matrix3, v: Point): Point {
 }
 
 const failTransformSolver: FaceEditFailFn = (kind, detail) => {
-  const code: TransformFaceRefusal =
-    kind === 'parallel' ? 'TRANSFORM_FACE_PARALLEL'
-      : kind === 'degenerate' ? 'TRANSFORM_FACE_DEGENERATE'
-        : 'TRANSFORM_FACE_TOPOLOGY';
-  refuse('GEOMETRY', 'GEOMETRY', code, detail);
+  refuse(
+    'GEOMETRY',
+    'GEOMETRY',
+    kind === 'parallel' ? 'TRANSFORM_FACE_PARALLEL' : kind === 'degenerate' ? 'TRANSFORM_FACE_DEGENERATE' : 'TRANSFORM_FACE_TOPOLOGY',
+    detail,
+  );
 };
-
-function dedupeCylinders(list: readonly CylEq[], tol: number): CylEq[] {
-  const out: CylEq[] = [];
-  for (const cy of list) {
-    const dup = out.some(q =>
-      len(cross(q.a, cy.a)) < 1e-9
-      && Math.abs(q.r - cy.r) <= 10 * tol
-      && len(cross(sub(q.c, cy.c), cy.a)) <= 10 * tol,
-    );
-    if (!dup) out.push(cy);
-  }
-  return out;
-}
-
-function dedupeCones(list: readonly ConeEq[], tol: number): ConeEq[] {
-  const out: ConeEq[] = [];
-  for (const cn of list) {
-    const dup = out.some(q =>
-      len(cross(q.a, cn.a)) < 1e-9
-      && dot(q.a, cn.a) > 0
-      && Math.abs(q.slope - cn.slope) < 1e-7
-      && dist(q.apex, cn.apex) <= 10 * tol,
-    );
-    if (!dup) out.push(cn);
-  }
-  return out;
-}
-
-function solvePlanarVertex(planes: readonly PlaneEq[], tol: number, vertexId: string, refPoint: Point): Point {
-  return solveAnalyticPlanarVertex(planes, tol, vertexId, refPoint, failTransformSolver, true);
-}
-
-function solveMixedPlaneCylinderVertex(
-  planes: readonly PlaneEq[],
-  cyl: CylEq,
-  mappedRefPoint: Point,
-  tol: number,
-  vertexId: string,
-): Point {
-  return solveAnalyticPlaneCylinderVertex(planes, cyl, mappedRefPoint, tol, vertexId, failTransformSolver);
-}
-
-function projectCurveAlongCylinderToPlane(curve: Curve, cyl: CylEq, plane: PlaneEq): Curve {
-  return projectCurveAlongCylinderToPlaneShared(curve, cyl, plane, failTransformSolver);
-}
-
-function solveMixedPlaneConeVertex(
-  planes: readonly PlaneEq[],
-  cone: ConeEq,
-  mappedRefPoint: Point,
-  tol: number,
-  vertexId: string,
-): Point {
-  return solveAnalyticPlaneConeVertex(planes, cone, mappedRefPoint, tol, vertexId, failTransformSolver, true);
-}
-
-function projectCurveAlongConeToPlane(curve: Curve, cone: ConeEq, plane: PlaneEq, tol: number): Curve {
-  return projectCurveAlongConeToPlaneShared(curve, cone, plane, tol, failTransformSolver);
-}
 
 function adjacentPlaneDisplacement(brep: Brep, names: readonly string[], distance: number): Point {
   if (!Number.isFinite(distance) || distance === 0) {
@@ -338,8 +277,55 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     }
   }
 
+  // Refuse purely in-plane translation of planar faces that produces no geometric change (#5534).
+  if (spec.mode === 'translate' && len(translateOffset) > tol && [...selectedIds].every(fid => {
+    const pe = updatedPlane.get(fid);
+    return pe !== undefined && Math.abs(dot(translateOffset, pe.n)) <= tol;
+  })) {
+    refuse('INPUT', 'PARAMETER', 'TRANSFORM_FACE_INPUT', 'translate offset is parallel to selected planar face(s)');
+  }
+
   // Adjacency: edge -> incident faces; vertex -> incident faces & edges.
   const { edgeFaces, vertexFaces } = buildFaceVertexAdjacency(brep, loopById, coedgeById, edgeById);
+
+  // Co-translate unselected tangent fillet cylinders when adjacent support planes translate (#5534).
+  const cylShift = new Map<string, Point>();
+  if (spec.mode !== 'rotate') {
+    const rTol = Math.max(1e-5, 1e3 * tol);
+    const tTol = rTol * Math.max(1, coordScaleMM * 1e-3);
+    for (const f of brep.faces) {
+      const cy = !selectedIds.has(f.id) ? updatedCyl.get(f.id) : undefined;
+      if (!cy) continue;
+      const tPlanes: { readonly n: Point; readonly d: number }[] = [];
+      const seen = new Set<string>([f.id]);
+      let moved = false;
+      for (const lid of f.loops) {
+        for (const cid of loopById.get(lid)!.coedges) {
+          for (const af of edgeFaces.get(coedgeById.get(cid)!.edge) ?? []) {
+            if (seen.has(af.id)) continue;
+            seen.add(af.id);
+            const ag = faceGeo.get(af.id);
+            if (ag?.kind !== 'plane' || Math.abs(dot(ag.n, cy.a)) > 1e-6 || Math.abs(dotSub(ag.o, cy.c, ag.n) - cy.out * cy.r) > tTol) continue;
+            const d = selectedIds.has(af.id) ? dot(translateOffset, ag.n) : 0;
+            if (Math.abs(d) > tol) moved = true;
+            tPlanes.push({ n: ag.n, d });
+          }
+        }
+      }
+      if (!moved || tPlanes.length < 2) continue;
+      let pA = tPlanes[0], pB = tPlanes[1], best = 0;
+      for (let i = 0; i < tPlanes.length; i++) {
+        for (let j = i + 1; j < tPlanes.length; j++) {
+          const c = len(cross(tPlanes[i].n, tPlanes[j].n));
+          if (c > best) { best = c; pA = tPlanes[i]; pB = tPlanes[j]; }
+        }
+      }
+      const shift = best > 1e-6 ? solve3([pA.n, pB.n, cy.a], [pA.d, pB.d, 0]) : null;
+      if (!shift || len(shift) <= tol || !tPlanes.every(p => Math.abs(dot(shift, p.n) - p.d) <= rTol)) continue;
+      cylShift.set(f.id, shift);
+      updatedCyl.set(f.id, { ...cy, c: add(cy.c, shift), shift });
+    }
+  }
 
   // Validate supported face pairs on every affected mixed boundary.
   for (const f of brep.faces) {
@@ -351,52 +337,12 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   }
 
   // Solve updated vertex positions.
-  const newVertexPoint = new Map<string, Point>();
-  const vertexMoved = new Set<string>();
-  for (const v of brep.vertices) {
-    const incFaces = [...(vertexFaces.get(v.id) ?? [])];
-    const anyMoved = incFaces.some(f => selectedIds.has(f.id));
-    if (!anyMoved) {
-      newVertexPoint.set(v.id, v.point);
-      continue;
-    }
-    vertexMoved.add(v.id);
-    const allMoved = incFaces.every(f => selectedIds.has(f.id));
-    if (allMoved) {
-      newVertexPoint.set(v.id, mapPoint(v.point));
-      continue;
-    }
-
-    const planes: PlaneEq[] = [];
-    const cyls: CylEq[] = [];
-    const cones: ConeEq[] = [];
-    for (const f of incFaces) {
-      const g = faceGeo.get(f.id)!;
-      if (g.kind === 'plane') planes.push(updatedPlane.get(f.id)!);
-      else if (g.kind === 'cylinder') cyls.push(updatedCyl.get(f.id)!);
-      else if (updatedCone.has(f.id)) cones.push(updatedCone.get(f.id)!);
-      else {
-        refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `adjacent face ${f.name ?? f.id} (${g.kind}) cannot be re-intersected by transform-face`);
-      }
-    }
-
-    const uniqCyls = dedupeCylinders(cyls, tol);
-    const uniqCones = dedupeCones(cones, tol);
-    if (uniqCyls.length === 0 && uniqCones.length === 0) {
-      const refPt = planes.filter(p => p.selected).length >= 2 ? mapPoint(v.point) : v.point;
-      newVertexPoint.set(v.id, solvePlanarVertex(planes, tol, v.id, refPt));
-    } else if (uniqCyls.length === 1 && uniqCones.length === 0) {
-      const cy = uniqCyls[0];
-      const refPt = cy.selected ? mapPoint(v.point) : v.point;
-      newVertexPoint.set(v.id, solveMixedPlaneCylinderVertex(planes, cy, refPt, tol, v.id));
-    } else if (uniqCyls.length === 0 && uniqCones.length === 1) {
-      const cn = uniqCones[0];
-      const refPt = cn.selected ? mapPoint(v.point) : v.point;
-      newVertexPoint.set(v.id, solveMixedPlaneConeVertex(planes, cn, refPt, tol, v.id));
-    } else {
-      refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `re-intersecting multiple distinct curved surfaces at vertex ${v.id} is not supported`);
-    }
-  }
+  const { newVertexPoint, vertexMoved } = solveAnalyticEditedVertices(
+    brep, selectedIds, vertexFaces, faceGeo, updatedPlane, updatedCyl, updatedCone,
+    tol, coordScaleMM, failTransformSolver,
+    detail => refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', detail),
+    mapPoint, cylShift,
+  );
 
   // Update edges.
   const newEdges: BrepEdge[] = [];
@@ -408,7 +354,7 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     const p1 = newVertexPoint.get(e.vertices[1]) ?? vertexById.get(e.vertices[1])!.point;
     const vChanged = vertexMoved.has(e.vertices[0]) || vertexMoved.has(e.vertices[1]);
     const inc = edgeFaces.get(e.id) ?? [];
-    const anyFaceMoved = inc.some(f => selectedIds.has(f.id));
+    const anyFaceMoved = inc.some(f => selectedIds.has(f.id) || cylShift.has(f.id));
     const allFacesMoved = inc.length > 0 && inc.every(f => selectedIds.has(f.id));
 
     if (!vChanged && !anyFaceMoved) {
@@ -447,38 +393,15 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
       continue;
     }
 
-    const planeFace = inc.find(f => faceGeo.get(f.id)?.kind === 'plane');
-    const cylFace = inc.find(f => faceGeo.get(f.id)?.kind === 'cylinder');
-    const coneFace = inc.find(f => updatedCone.has(f.id));
-    if (planeFace && cylFace && inc.length === 2) {
-      const pe = updatedPlane.get(planeFace.id)!;
-      const cy = updatedCyl.get(cylFace.id)!;
-      const baseCurve = cy.selected ? { ...e.curve, controlPoints: e.curve.controlPoints.map(mapPoint) } : e.curve;
-      const projCurve = projectCurveAlongCylinderToPlane(baseCurve, cy, pe);
-      const [t0, t1] = curveDomain(projCurve);
-      const epTol = Math.max(1e-5, 1e3 * tol);
-      if (dist(evaluateCurve(projCurve, t0), p0) > epTol || dist(evaluateCurve(projCurve, t1), p1) > epTol) {
-        refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `edge ${e.name ?? e.id} curve endpoints changed on cylinder trimming`);
-      }
-      const updated = { ...e, curve: projCurve };
-      newEdges.push(updated);
-      newEdgeMap.set(e.id, updated);
-      continue;
-    }
-
-    if (planeFace && coneFace && inc.length === 2) {
-      const pe = updatedPlane.get(planeFace.id)!;
-      const cn = updatedCone.get(coneFace.id)!;
-      const baseCurve = cn.selected ? { ...e.curve, controlPoints: e.curve.controlPoints.map(mapPoint) } : e.curve;
-      const projCurve = projectCurveAlongConeToPlane(baseCurve, cn, pe, tol);
-      const [t0, t1] = curveDomain(projCurve);
-      const epTol = Math.max(1e-5, 1e3 * tol);
-      if (dist(evaluateCurve(projCurve, t0), p0) > epTol || dist(evaluateCurve(projCurve, t1), p1) > epTol) {
-        refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', `edge ${e.name ?? e.id} curve endpoints changed on cone trimming`);
-      }
-      const updated = { ...e, curve: projCurve };
-      newEdges.push(updated);
-      newEdgeMap.set(e.id, updated);
+    const projected = projectAnalyticCurvedEdge(
+      e, inc, p0, p1, faceGeo, updatedPlane, updatedCyl, updatedCone, tol,
+      failTransformSolver,
+      detail => refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', detail),
+      mapPoint,
+    );
+    if (projected) {
+      newEdges.push(projected);
+      newEdgeMap.set(e.id, projected);
       continue;
     }
 
@@ -491,26 +414,12 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   }));
 
   // Update face surfaces, analytics, senses, and coedge pcurves.
-  const { newFaces, newCoedges, facesWithRebuiltSurface, facesWithModifiedCurved: facesWithModifiedCyl } = rebuildAnalyticEditedFacesAndCoedges({
-    brep,
-    selectedIds,
-    changedEdgeIds,
-    loopById,
-    coedgeById,
-    newEdgeMap,
-    faceGeo,
-    updatedPlane,
-    updatedCyl,
-    updatedCone,
-    tol,
-    curvedSteps: 8,
-    checkSelfAndHoleContainment: false,
-    requireAxialCylSpan: false,
-    requireAxialConeSpan: false,
-    mapPoint,
-    mapDir,
-    onCollapse: detail => refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', detail),
-  });
+  const { newFaces, newCoedges, facesWithRebuiltSurface, facesWithModifiedCurved: facesWithModifiedCyl } = rebuildAnalyticEditedFacesAndCoedges(
+    brep, selectedIds, changedEdgeIds, loopById, coedgeById, newEdgeMap,
+    faceGeo, updatedPlane, updatedCyl, updatedCone, tol, false,
+    detail => refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', detail),
+    mapPoint, mapDir,
+  );
 
   const rebuilt: Brep = {
     ...brep,
@@ -550,23 +459,10 @@ function pointInPlanarLoops2D(
     const d = sub(p, origin);
     return [dot(d, uAxis), dot(d, vAxis)];
   };
-  const [px, py] = proj(pt);
-  const inRing = (ring: readonly Point[]): boolean => {
-    let inside = false;
-    const n = ring.length;
-    for (let i = 0, j = n - 1; i < n; j = i++) {
-      const [xi, yi] = proj(ring[i]);
-      const [xj, yj] = proj(ring[j]);
-      if ((yi > py) !== (yj > py)) {
-        const xInt = ((xj - xi) * (py - yi)) / (yj - yi) + xi;
-        if (px < xInt) inside = !inside;
-      }
-    }
-    return inside;
-  };
-  if (rings.length === 0 || !inRing(rings[0])) return false;
+  const p2 = proj(pt);
+  if (!rings.length || !pointInPolygon(p2, rings[0].map(proj))) return false;
   for (let r = 1; r < rings.length; r++) {
-    if (inRing(rings[r])) return false;
+    if (pointInPolygon(p2, rings[r].map(proj))) return false;
   }
   return true;
 }
@@ -688,42 +584,20 @@ function assertNoNonAdjacentSelfIntersection(
         continue;
       }
       // 1) Coplanar self-contact between non-adjacent planar faces (e.g. pocket floor reaching outer floor z=0)
-      if (A.plane && B.plane && Math.abs(dot(A.plane.n, B.plane.n)) > 1 - 1e-5) {
-        const planeGap = Math.abs(dotSub(A.plane.o, B.plane.o, B.plane.n));
-        if (planeGap <= tol) {
-          const aCentroid = A.rings[0].reduce<Point>(
-            (acc, p) => add(acc, p),
-            [0, 0, 0],
-          );
-          const cA = scale(aCentroid, 1 / A.rings[0].length);
-          const bCentroid = B.rings[0].reduce<Point>(
-            (acc, p) => add(acc, p),
-            [0, 0, 0],
-          );
-          const cB = scale(bCentroid, 1 / B.rings[0].length);
-          if (
-            pointInPlanarLoops2D(cA, B.plane.o, B.plane.u, B.plane.v, B.rings)
-            || pointInPlanarLoops2D(cB, A.plane.o, A.plane.u, A.plane.v, A.rings)
-            || A.rings[0].some(p => pointInPlanarLoops2D(p, B.plane!.o, B.plane!.u, B.plane!.v, B.rings))
-            || B.rings[0].some(p => pointInPlanarLoops2D(p, A.plane!.o, A.plane!.u, A.plane!.v, A.rings))
-          ) {
-            refuse(
-              'GEOMETRY',
-              'GEOMETRY',
-              'TRANSFORM_FACE_INVALID',
-              `transform-face caused coplanar self-contact between non-adjacent faces ${A.face.name ?? A.face.id} and ${B.face.name ?? B.face.id}`,
-            );
-          }
+      if (A.plane && B.plane && Math.abs(dot(A.plane.n, B.plane.n)) > 1 - 1e-5 && Math.abs(dotSub(A.plane.o, B.plane.o, B.plane.n)) <= tol) {
+        const avg = (r: readonly Point[]) => scale(r.reduce<Point>((acc, p) => add(acc, p), [0, 0, 0]), 1 / r.length);
+        if (
+          pointInPlanarLoops2D(avg(A.rings[0]), B.plane.o, B.plane.u, B.plane.v, B.rings)
+          || pointInPlanarLoops2D(avg(B.rings[0]), A.plane.o, A.plane.u, A.plane.v, A.rings)
+          || A.rings[0].some(p => pointInPlanarLoops2D(p, B.plane!.o, B.plane!.u, B.plane!.v, B.rings))
+          || B.rings[0].some(p => pointInPlanarLoops2D(p, A.plane!.o, A.plane!.u, A.plane!.v, A.rings))
+        ) {
+          refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_INVALID', `coplanar self-contact between ${A.face.name ?? A.face.id} and ${B.face.name ?? B.face.id}`);
         }
       }
       // 2) Edge breakthrough piercing a non-adjacent planar face
       if (checkEdgePiercesPlane(A, B) || checkEdgePiercesPlane(B, A)) {
-        refuse(
-          'GEOMETRY',
-          'GEOMETRY',
-          'TRANSFORM_FACE_INVALID',
-          `transform-face caused self-intersection between non-adjacent faces ${A.face.name ?? A.face.id} and ${B.face.name ?? B.face.id}`,
-        );
+        refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_INVALID', `self-intersection between ${A.face.name ?? A.face.id} and ${B.face.name ?? B.face.id}`);
       }
     }
   }
