@@ -146,14 +146,18 @@ export function prepareContactBody(id: string, brep: Brep): PreparedContactBody 
       const seamB = new Float64Array(3);
       let uPeriodic = false;
       if (uRange[1] - uRange[0] > 1e-9) {
-        evalD0Into(uRange[0], vRange[0], seamA);
-        evalD0Into(uRange[1], vRange[0], seamB);
-        const d0 = Math.hypot(seamA[0] - seamB[0], seamA[1] - seamB[1], seamA[2] - seamB[2]);
-        if (d0 <= 1e-5) {
-          evalD0Into(uRange[0], vRange[1], seamA);
-          evalD0Into(uRange[1], vRange[1], seamB);
-          const d1 = Math.hypot(seamA[0] - seamB[0], seamA[1] - seamB[1], seamA[2] - seamB[2]);
-          uPeriodic = d1 <= 1e-5;
+        const v0 = vRange[0];
+        const vSpanSeam = vRange[1] - v0;
+        uPeriodic = true;
+        for (const vf of [0, 0.25, 0.5, 0.75, 1]) {
+          const vTest = v0 + vSpanSeam * vf;
+          evalD0Into(uRange[0], vTest, seamA);
+          evalD0Into(uRange[1], vTest, seamB);
+          const d = Math.hypot(seamA[0] - seamB[0], seamA[1] - seamB[1], seamA[2] - seamB[2]);
+          if (d > 1e-5 || !Number.isFinite(d)) {
+            uPeriodic = false;
+            break;
+          }
         }
       }
 

@@ -40,6 +40,7 @@ const KIN_D1_PLANE = new Float64Array(12);
 const KIN_D1_PROJ = new Float64Array(12);
 const KIN_D0_PROJ = new Float64Array(3);
 const KIN_D1_NN = new Float64Array(12);
+const PLANE_V_CROSSINGS: number[] = [];
 
 const warmPlaneUvCache = new WeakMap<PreparedNurbsFace, WeakMap<PreparedPlaneFace, [number, number]>>();
 const warmCylUvCache = new WeakMap<PreparedNurbsFace, WeakMap<PreparedCylinderFace, [number, number]>>();
@@ -961,7 +962,15 @@ function evalNurbsVsPlane(
     if (h < s0H) {
       if (s0H < Infinity && nurbsUParamDistance(nurbsFace, u, s0U) >= minBasinSep) {
         if (s1H < Infinity && nurbsUParamDistance(nurbsFace, s0U, s1U) >= minBasinSep) {
-          s2U = s1U; s2V = s1V; s2H = s1H;
+          if (nurbsUParamDistance(nurbsFace, u, s1U) >= minBasinSep) {
+            s2U = s1U; s2V = s1V; s2H = s1H;
+          } else if (
+            s2H < Infinity
+            && (nurbsUParamDistance(nurbsFace, u, s2U) < minBasinSep
+              || nurbsUParamDistance(nurbsFace, s0U, s2U) < minBasinSep)
+          ) {
+            s2H = Infinity;
+          }
         }
         s1U = s0U; s1V = s0V; s1H = s0H;
       }
@@ -980,21 +989,120 @@ function evalNurbsVsPlane(
 
   if (perpExtrudedPlane && nurbsFace.midSamples.length > 0) {
     const pv = nurbsFace.pvConst;
-    for (let i = 0; i < nurbsFace.midSamples.length; i++) {
-      const s = nurbsFace.midSamples[i];
-      if (s.n[0] * nL[0] + s.n[1] * nL[1] + s.n[2] * nL[2] > -0.15) continue;
-      const h = (s.p[0] - oL[0]) * nL[0] + (s.p[1] - oL[1]) * nL[1] + (s.p[2] - oL[2]) * nL[2];
-      if (projectsInsidePlaneLoops(s.p[0], s.p[1], s.p[2])) {
-        insertPlaneSeed(s.u, vMid, h);
-      } else {
-        const dv0 = v0 - vMid;
-        if (projectsInsidePlaneLoops(s.p[0] + pv[0] * dv0, s.p[1] + pv[1] * dv0, s.p[2] + pv[2] * dv0)) {
-          insertPlaneSeed(s.u, v0, h);
-        } else {
-          const dv1 = v1 - vMid;
-          if (projectsInsidePlaneLoops(s.p[0] + pv[0] * dv1, s.p[1] + pv[1] * dv1, s.p[2] + pv[2] * dv1)) {
-            insertPlaneSeed(s.u, v1, h);
+    const pvWX = MN[0] * pv[0] + MN[1] * pv[1] + MN[2] * pv[2];
+    const pvWY = MN[3] * pv[0] + MN[4] * pv[1] + MN[5] * pv[2];
+    const pvWZ = MN[6] * pv[0] + MN[7] * pv[1] + MN[8] * pv[2];
+    const pv1 = pvWX * e1W[0] + pvWY * e1W[1] + pvWZ * e1W[2];
+    const pv2 = pvWX * e2W[0] + pvWY * e2W[1] + pvWZ * e2W[2];
+    const pv2Len = Math.hypot(pv1, pv2);
+
+    if (pv2Len > 1e-9) {
+      const invPv2Len = 1 / pv2Len;
+      const a1 = pv1 * invPv2Len;
+      const a2 = pv2 * invPv2Len;
+      let aSlabMin = Infinity;
+      let aSlabMax = -Infinity;
+      let bSlabMin = Infinity;
+      let bSlabMax = -Infinity;
+      for (let l = 0; l < plane.loops.length; l++) {
+        const pts2 = plane.loops[l].pts2;
+        for (let k = 0; k < pts2.length; k++) {
+          const px = pts2[k][0];
+          const py = pts2[k][1];
+          const aP = px * a1 + py * a2;
+          const bP = -px * a2 + py * a1;
+          if (aP < aSlabMin) aSlabMin = aP;
+          if (aP > aSlabMax) aSlabMax = aP;
+          if (bP < bSlabMin) bSlabMin = bP;
+          if (bP > bSlabMax) bSlabMax = bP;
+        }
+      }
+
+      if (Number.isFinite(aSlabMin)) {
+        for (let i = 0; i < nurbsFace.midSamples.length; i++) {
+          const s = nurbsFace.midSamples[i];
+          if (s.n[0] * nL[0] + s.n[1] * nL[1] + s.n[2] * nL[2] > -0.15) continue;
+          const lx = s.p[0], ly = s.p[1], lz = s.p[2];
+          const wx = PN[0] + MN[0] * lx + MN[1] * ly + MN[2] * lz - oW[0];
+          const wy = PN[1] + MN[3] * lx + MN[4] * ly + MN[5] * lz - oW[1];
+          const wz = PN[2] + MN[6] * lx + MN[7] * ly + MN[8] * lz - oW[2];
+          const x2Mid = wx * e1W[0] + wy * e1W[1] + wz * e1W[2];
+          const y2Mid = wx * e2W[0] + wy * e2W[1] + wz * e2W[2];
+          const bU = -x2Mid * a2 + y2Mid * a1;
+          if (bU < bSlabMin - 1e-6 || bU > bSlabMax + 1e-6) continue;
+          const aMid = x2Mid * a1 + y2Mid * a2;
+          const ovLo = Math.max(v0, vMid + (aSlabMin - aMid) * invPv2Len);
+          const ovHi = Math.min(v1, vMid + (aSlabMax - aMid) * invPv2Len);
+          if (ovHi < ovLo - 1e-7) continue;
+
+          const h = (lx - oL[0]) * nL[0] + (ly - oL[1]) * nL[1] + (lz - oL[2]) * nL[2];
+          let vSeed = clamp(0.5 * (ovLo + ovHi), v0, v1);
+          let dv = vSeed - vMid;
+          if (pointInFaceLoops2D(plane.loops, x2Mid + pv1 * dv, y2Mid + pv2 * dv)) {
+            insertPlaneSeed(s.u, vSeed, h);
+            continue;
           }
+
+          // Exact ruling-vs-polygon crossings handle non-convex, tilted, and holed planar faces
+          PLANE_V_CROSSINGS.length = 0;
+          for (let l = 0; l < plane.loops.length; l++) {
+            const pts2 = plane.loops[l].pts2;
+            const nPts = pts2.length;
+            for (let k = 0, prev = nPts - 1; k < nPts; prev = k++) {
+              const pA = pts2[prev];
+              const pB = pts2[k];
+              const bA = -pA[0] * a2 + pA[1] * a1;
+              const bB = -pB[0] * a2 + pB[1] * a1;
+              if ((bA <= bU && bB > bU) || (bB <= bU && bA > bU)) {
+                const t = (bU - bA) / (bB - bA);
+                const aA = pA[0] * a1 + pA[1] * a2;
+                const aB = pB[0] * a1 + pB[1] * a2;
+                PLANE_V_CROSSINGS.push(aA + t * (aB - aA));
+              }
+            }
+          }
+          let foundV = false;
+          if (PLANE_V_CROSSINGS.length >= 2) {
+            PLANE_V_CROSSINGS.sort((x, y) => x - y);
+            for (let k = 0; k + 1 < PLANE_V_CROSSINGS.length; k += 2) {
+              const cLo = Math.max(ovLo, vMid + (PLANE_V_CROSSINGS[k] - aMid) * invPv2Len);
+              const cHi = Math.min(ovHi, vMid + (PLANE_V_CROSSINGS[k + 1] - aMid) * invPv2Len);
+              if (cHi >= cLo - 1e-9) {
+                const vCand = clamp(0.5 * (cLo + cHi), v0, v1);
+                dv = vCand - vMid;
+                if (pointInFaceLoops2D(plane.loops, x2Mid + pv1 * dv, y2Mid + pv2 * dv)) {
+                  vSeed = vCand;
+                  foundV = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (!foundV) {
+            const vLo = clamp(ovLo, v0, v1);
+            dv = vLo - vMid;
+            if (pointInFaceLoops2D(plane.loops, x2Mid + pv1 * dv, y2Mid + pv2 * dv)) {
+              vSeed = vLo;
+              foundV = true;
+            } else {
+              const vHi = clamp(ovHi, v0, v1);
+              dv = vHi - vMid;
+              if (pointInFaceLoops2D(plane.loops, x2Mid + pv1 * dv, y2Mid + pv2 * dv)) {
+                vSeed = vHi;
+                foundV = true;
+              }
+            }
+          }
+          if (foundV) insertPlaneSeed(s.u, vSeed, h);
+        }
+      }
+    } else {
+      for (let i = 0; i < nurbsFace.midSamples.length; i++) {
+        const s = nurbsFace.midSamples[i];
+        if (s.n[0] * nL[0] + s.n[1] * nL[1] + s.n[2] * nL[2] > -0.15) continue;
+        if (projectsInsidePlaneLoops(s.p[0], s.p[1], s.p[2])) {
+          const h = (s.p[0] - oL[0]) * nL[0] + (s.p[1] - oL[1]) * nL[1] + (s.p[2] - oL[2]) * nL[2];
+          insertPlaneSeed(s.u, vMid, h);
         }
       }
     }

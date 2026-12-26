@@ -1039,13 +1039,17 @@ export function solveCamFollowerContactSweep(
         let gp = pProbe.ev.signedClearanceMm - clearanceMm;
         let gs = sProbe.ev.signedClearanceMm - clearanceMm;
 
-        // Expand outward (2x, 4x, 8x, 16x, 32x) toward whichever side has not yet crossed zero,
-        // keeping the tightest adjacent sign-change sub-interval!
+        // Expand outward (2.5x per step) toward whichever side has not yet crossed zero,
+        // keeping the tightest adjacent sign-change sub-interval — but abort to the 24-probe
+        // outermost inward scan before a multi-step expansion (exp >= 1) makes a stride wider
+        // than fullSpan / 6 that could leap over a thin overhanging lobe or interior air gap.
+        const maxExpandStride = fullSpan / 6;
         for (let exp = 0; exp < 5 && !(gp < 0 && gs >= 0) && !(gs < 0 && gp >= 0); exp++) {
           halfW = Math.min(fullSpan, halfW * 2.5);
           if (gp >= 0 && gs >= 0) {
             const nextPen = clamp(pred - sepDirSign * halfW, lowBound, highBound);
-            if (Math.abs(nextPen - curPenVal) <= 1e-12) break;
+            const stride = Math.abs(nextPen - curPenVal);
+            if (stride <= 1e-12 || (exp >= 1 && stride > maxExpandStride)) break;
             const nextProbe = evalAt(warmBodies, camAngleDeg, nextPen);
             const gNext = nextProbe.ev.signedClearanceMm - clearanceMm;
             if (gNext < 0) {
@@ -1063,7 +1067,8 @@ export function solveCamFollowerContactSweep(
             gp = gNext;
           } else if (gp < 0 && gs < 0) {
             const nextSep = clamp(pred + sepDirSign * halfW, lowBound, highBound);
-            if (Math.abs(nextSep - curSepVal) <= 1e-12) break;
+            const stride = Math.abs(nextSep - curSepVal);
+            if (stride <= 1e-12 || (exp >= 1 && stride > maxExpandStride)) break;
             const nextProbe = evalAt(warmBodies, camAngleDeg, nextSep);
             const gNext = nextProbe.ev.signedClearanceMm - clearanceMm;
             if (gNext >= 0) {
@@ -1113,53 +1118,46 @@ export function solveCamFollowerContactSweep(
       const gMin0 = atMin.ev.signedClearanceMm - clearanceMm;
       const gMax0 = atMax.ev.signedClearanceMm - clearanceMm;
 
-      if (gMin0 < 0 && gMax0 >= 0) {
-        loVal = fMin;
-        hiVal = fMax;
-        gLo = gMin0;
-        gHi = gMax0;
-        hiSolved = atMax.solved;
-        hiEval = atMax.ev;
-        sepDirSign = Math.sign(hiVal - loVal) || 1;
-        bracketed = true;
-      } else if (gMin0 >= 0 && gMax0 < 0) {
-        loVal = fMax;
-        hiVal = fMin;
-        gLo = gMax0;
-        gHi = gMin0;
-        hiSolved = atMin.solved;
-        hiEval = atMin.ev;
-        sepDirSign = Math.sign(hiVal - loVal) || 1;
-        bracketed = true;
-      } else {
-        // Scan INWARD from the retracted/separated bound toward the approaching bound so the
-        // outermost physical envelope contact is always bracketed first on tight [probeVal, lastSepVal]!
+      if (gMin0 >= 0 || gMax0 >= 0) {
+        // Scan INWARD from the retracted/separated bound toward the approaching bound even when
+        // the opposite bound penetrates so the outermost physical envelope contact is always
+        // bracketed first on a tight [probeVal, lastSepVal] interval (never bisecting into an
+        // interior pocket or overhang air gap).
         const probeN = 24;
-        const sepAtMax = gMax0 >= 0;
+        const sepAtMax = gMax0 >= 0 && (gMin0 < 0 || fMax >= fMin);
         const sepEnd = sepAtMax ? fMax : fMin;
         const penEnd = sepAtMax ? fMin : fMax;
+        const penG = sepAtMax ? gMin0 : gMax0;
         let lastSepProbe = sepAtMax ? atMax : atMin;
         let lastSepG = sepAtMax ? gMax0 : gMin0;
-        if (lastSepG >= 0) {
-          for (let p = 1; p < probeN; p++) {
-            const probeVal = sepEnd + ((penEnd - sepEnd) * p) / probeN;
-            const probe = evalAt(warmBodies, camAngleDeg, probeVal);
-            fallbackGrid.push(probe);
-            const gProbe = probe.ev.signedClearanceMm - clearanceMm;
-            if (gProbe < 0) {
-              loVal = probeVal;
-              hiVal = lastSepProbe.val;
-              gLo = gProbe;
-              gHi = lastSepG;
-              hiSolved = lastSepProbe.solved;
-              hiEval = lastSepProbe.ev;
-              sepDirSign = Math.sign(hiVal - loVal) || 1;
-              bracketed = true;
-              break;
-            }
-            lastSepProbe = probe;
-            lastSepG = gProbe;
+        for (let p = 1; p < probeN; p++) {
+          const probeVal = sepEnd + ((penEnd - sepEnd) * p) / probeN;
+          const probe = evalAt(warmBodies, camAngleDeg, probeVal);
+          fallbackGrid.push(probe);
+          const gProbe = probe.ev.signedClearanceMm - clearanceMm;
+          if (gProbe < 0) {
+            loVal = probeVal;
+            hiVal = lastSepProbe.val;
+            gLo = gProbe;
+            gHi = lastSepG;
+            hiSolved = lastSepProbe.solved;
+            hiEval = lastSepProbe.ev;
+            sepDirSign = Math.sign(hiVal - loVal) || 1;
+            bracketed = true;
+            break;
           }
+          lastSepProbe = probe;
+          lastSepG = gProbe;
+        }
+        if (!bracketed && penG < 0) {
+          loVal = penEnd;
+          hiVal = lastSepProbe.val;
+          gLo = penG;
+          gHi = lastSepG;
+          hiSolved = lastSepProbe.solved;
+          hiEval = lastSepProbe.ev;
+          sepDirSign = Math.sign(hiVal - loVal) || 1;
+          bracketed = true;
         }
       }
     }

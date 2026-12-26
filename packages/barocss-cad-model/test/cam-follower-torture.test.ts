@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Brep } from '@barocss/cad';
+import type { Brep, Surface } from '@barocss/cad';
 import { emptyDoc, rectanglePart, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
 import { evaluatePart, partBreps } from '../src/engine/evaluate';
 import { faceTableOf } from '../src/assembly/faces';
@@ -10,6 +10,11 @@ import {
   buildMotionLoadCaseFromContactStudy,
   solveCamFollowerContactSweep,
 } from '../src/assembly/contactSolver';
+import { prepareContactBody } from '../src/assembly/contactSolverPairs';
+import {
+  evaluateBrepContactPair,
+  measureBrepInterferenceVolumeMm3,
+} from '../src/assembly/contactSolverKinematics';
 import type { MechanismBody, MechanismJoint } from '../src/assembly/mechanismSolver';
 import { add, cross, len, sub, type Vec3 } from '../src/engine/vec3';
 import { forwardKinematics } from '../src/robot/fk';
@@ -933,6 +938,397 @@ test('Cam-Follower Torture 5: True NURBS & eccentric cam sweeps (flat + roller),
     assert.ok(
       Math.abs(directTiltedSweep.steps[i].pressureAngleDeg - lmTiltedSweep.steps[i].pressureAngleDeg) < 1e-3,
       `Reversed-polarity pressure angle mismatch at step ${i}`,
+    );
+  }
+});
+
+test('Cam-Follower Torture 6: Critic #5594 regressions — perpExtrudedPlane axial v-overlap & holed face crossing, open polar patch uPeriodic=false, overhanging C-hook outermost envelope & narrow-follower stride guard, and multi-lobe seed dedup', () => {
+  const camJoint: MechanismJoint = {
+    id: 'cam_rev',
+    kind: 'revolute',
+    bodyA: 'ground',
+    bodyB: 'cam',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+  };
+  const folJoint: MechanismJoint = {
+    id: 'fol_slide',
+    kind: 'slider',
+    bodyA: 'ground',
+    bodyB: 'follower',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 1, 0] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 1, 0] },
+  };
+  const bodies: MechanismBody[] = [
+    { id: 'ground', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'cam', position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'follower', position: [0, 42, 0], rotation: [0, 0, 0] },
+  ];
+
+  // 1A. Thin flat follower strictly between v0=0, vMid=5, v1=10 (z in [2, 3]) vs height=10 harmonic equation-curve NURBS cam
+  const nurbsCam = buildEquationNurbsCamBrep(
+    '(20 + 5 * (1 - cos(t))) * cos(t)',
+    '(20 + 5 * (1 - cos(t))) * sin(t)',
+    10,
+    64,
+  );
+  const thinFlatFol = buildRectBrep(-32, 32, 0, 8, 1.0);
+  const shiftedBodies: MechanismBody[] = [
+    { id: 'ground', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'cam', position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'follower', position: [0, 42, 2.0], rotation: [0, 0, 0] },
+  ];
+  const shiftedFolJoint: MechanismJoint = {
+    ...folJoint,
+    frameA: { origin: [0, 0, 2.0], xAxis: [1, 0, 0], zAxis: [0, 1, 0] },
+  };
+  const thinSweep = solveCamFollowerContactSweep({
+    bodies: shiftedBodies,
+    joints: [camJoint, shiftedFolJoint],
+    geometries: [{ id: 'cam', brep: nurbsCam }, { id: 'follower', brep: thinFlatFol }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [10, 45],
+    camAngleRangeDeg: [0, 360],
+    steps: 12,
+    verifyInterferenceVolume: true,
+  });
+  assert.equal(thinSweep.ok, true);
+  assert.ok(
+    Math.abs(thinSweep.steps[0].followerValue - 25.47751) < 1e-4,
+    `Expected exact ~25.47751 mm lift for z in [2,3] thin follower at 0 deg, got ${thinSweep.steps[0].followerValue}`,
+  );
+  assert.ok(Math.abs(thinSweep.minFollowerValue - 20) < 1e-3, `Expected min ~20 mm, got ${thinSweep.minFollowerValue}`);
+  assert.ok(Math.abs(thinSweep.maxFollowerValue - 30) < 1e-3, `Expected max ~30 mm, got ${thinSweep.maxFollowerValue}`);
+  assert.equal(thinSweep.maxInterferenceVolumeMm3, 0);
+
+  const prepNurbsCam = prepareContactBody('cam', nurbsCam)!;
+  const prepThinFol = prepareContactBody('follower', thinFlatFol)!;
+  const evThin0 = evaluateBrepContactPair(
+    prepNurbsCam,
+    { position: [0, 0, 0], matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+    prepThinFol,
+    { position: [0, thinSweep.steps[0].followerValue, 2.0], matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  );
+  assert.equal(evThin0.method, 'analytic-nurbs', `Expected analytic-nurbs method, got ${evThin0.method}`);
+  assert.ok(
+    evThin0.contactPoint[2] >= 2 - 1e-6 && evThin0.contactPoint[2] <= 3 + 1e-6,
+    `Expected contactPoint.z inside [2, 3], got ${evThin0.contactPoint[2]}`,
+  );
+  for (const s of thinSweep.steps) {
+    const pC = s.poses.find(p => p.id === 'cam')!;
+    const pF = s.poses.find(p => p.id === 'follower')!;
+    const vol = measureBrepInterferenceVolumeMm3(nurbsCam, pC, thinFlatFol, pF);
+    assert.ok(vol < 1e-6, `Expected 0 interference volume at ${s.camAngleDeg} deg, got ${vol}`);
+  }
+
+  // 1B. Holed flat follower spanning z in [0, 10] with an inner-loop cutout removing z in [2, 8] on y=0
+  // so vMid = 5 falls strictly inside the hole, exercising the exact ruling-vs-polygon crossing fallback!
+  let holedDoc = emptyDoc();
+  holedDoc = withNode(holedDoc, { kind: 'sketch', profile: 'rectangle', min: [-32, 0], max: [32, 8] });
+  holedDoc = withNode(holedDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  holedDoc = withNode(holedDoc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [-28, -8],
+    max: [28, -2],
+    plane: { origin: [0, 0, 0], xAxis: [1, 0, 0], normal: [0, 1, 0] },
+  } as never);
+  holedDoc = withNode(holedDoc, { kind: 'extrude', sketch: 2, height: 4 });
+  holedDoc = withNode(holedDoc, {
+    kind: 'difference',
+    parent: { node: 1, side: 'solid' },
+    tool: { node: 3, side: 'solid' },
+  } as never);
+  const holedFol = partBreps(holedDoc)[0].brep;
+  const prepHoledFol = prepareContactBody('follower', holedFol)!;
+  const holedBottomPlane = prepHoledFol.planes.find(p => p.normal[1] < -0.99 && Math.abs(p.origin[1]) < 1e-6);
+  assert.ok(holedBottomPlane && holedBottomPlane.loops.length >= 2, 'Expected holed follower y=0 face with inner hole loop');
+  const holedSweep = solveCamFollowerContactSweep({
+    bodies,
+    joints: [camJoint, folJoint],
+    geometries: [{ id: 'cam', brep: nurbsCam }, { id: 'follower', brep: holedFol }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [10, 45],
+    camAngleRangeDeg: [0, 0],
+    steps: 1,
+    verifyInterferenceVolume: true,
+  });
+  assert.equal(holedSweep.ok, true);
+  assert.ok(
+    Math.abs(holedSweep.steps[0].followerValue - 25.47751) < 1e-4,
+    `Expected exact ~25.47751 mm lift on holed follower at 0 deg, got ${holedSweep.steps[0].followerValue}`,
+  );
+  const evHoled0 = evaluateBrepContactPair(
+    prepNurbsCam,
+    { position: [0, 0, 0], matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+    prepHoledFol,
+    { position: [0, holedSweep.steps[0].followerValue, 0], matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  );
+  assert.equal(evHoled0.method, 'analytic-nurbs');
+  assert.ok(
+    evHoled0.contactPoint[2] <= 2.001 || evHoled0.contactPoint[2] >= 7.999,
+    `Expected holed contactPoint.z on solid rim [0,2] or [8,10], got ${evHoled0.contactPoint[2]}`,
+  );
+  assert.ok(
+    measureBrepInterferenceVolumeMm3(
+      nurbsCam,
+      holedSweep.steps[0].poses.find(p => p.id === 'cam')!,
+      holedFol,
+      holedSweep.steps[0].poses.find(p => p.id === 'follower')!,
+    ) < 1e-6,
+  );
+
+  // 2. Open polar patch (90-deg rational quadratic quarter-sphere spanning south pole to north pole)
+  // must report uPeriodic === false, while a closed periodic oval NURBS face still reports uPeriodic === true.
+  const w = Math.SQRT1_2;
+  const R = 10;
+  const qSphere: Surface = {
+    kind: 'surface',
+    id: 'qsphere_open_polar',
+    degreeU: 2,
+    degreeV: 2,
+    knotsU: [0, 0, 0, 1, 1, 1],
+    knotsV: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+    controlPoints: [
+      [[0, 0, -R], [R, 0, -R], [R, 0, 0], [R, 0, R], [0, 0, R]],
+      [[0, 0, -R], [R, R, -R], [R, R, 0], [R, R, R], [0, 0, R]],
+      [[0, 0, -R], [0, R, -R], [0, R, 0], [0, R, R], [0, 0, R]],
+    ],
+    weights: [
+      [1, w, 1, w, 1],
+      [w, w * w, w, w * w, w],
+      [1, w, 1, w, 1],
+    ],
+  };
+  const rectTmpl = buildRectBrep(0, 10, 0, 10, 10);
+  const openPolarBrep: Brep = {
+    ...rectTmpl,
+    faces: rectTmpl.faces.map((f, idx) => {
+      if (idx === 0) {
+        const rest = { ...f } as Brep['faces'][number] & { analytic?: unknown };
+        delete rest.analytic;
+        return { ...rest, surface: qSphere };
+      }
+      return f;
+    }),
+  };
+  const prepQS = prepareContactBody('qs', openPolarBrep)!;
+  assert.equal(prepQS.nurbs.length, 1);
+  assert.equal(prepQS.nurbs[0].uPeriodic, false, 'Open quarter-sphere polar patch must not be flagged uPeriodic');
+
+  const cx = 7;
+  const rOval = 20;
+  const hOval = 10;
+  const ovalPts: [number, number][] = [
+    [cx + rOval + 3, 0], [cx + rOval + 2, rOval], [cx, rOval - 2], [cx - rOval, rOval],
+    [cx - rOval, 0], [cx - rOval, -rOval], [cx, -rOval], [cx + rOval + 2, -rOval], [cx + rOval + 3, 0],
+  ];
+  const ovalWts = ovalPts.map((_, i) => (i % 2 === 0 ? 1 : w));
+  const ovalSurf: Surface = {
+    kind: 'surface',
+    id: 'oval_periodic_closed',
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: ovalPts.map(([x, y]) => [[x, y, 0], [x, y, hOval]]),
+    weights: ovalWts.map(wt => [wt, wt]),
+  };
+  const cylTmpl = buildCylinderBrep(cx, 0, rOval, hOval);
+  const closedPeriodicBrep: Brep = {
+    ...cylTmpl,
+    faces: cylTmpl.faces.map(f => {
+      if (f.analytic?.kind === 'cylinder') {
+        const rest = { ...f } as Brep['faces'][number] & { analytic?: unknown };
+        delete rest.analytic;
+        return { ...rest, surface: ovalSurf };
+      }
+      return f;
+    }),
+  };
+  const prepOval = prepareContactBody('oval', closedPeriodicBrep)!;
+  assert.ok(prepOval.nurbs.length >= 1);
+  assert.equal(prepOval.nurbs[0].uPeriodic, true, 'Closed periodic oval NURBS face must remain flagged uPeriodic');
+
+  // 3. Overhanging C-hook cam (R=14 hub + air gap y in (14, 24) + overhang y in [24, 28])
+  // must always converge to outermost 28.0000 mm on cold single-pose (forward & reversed range)
+  // and match cold within < 1e-4 mm across warm 180..0 sweeps for both wide and narrow followers.
+  let hookDoc = emptyDoc();
+  hookDoc = withNode(hookDoc, { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 14 });
+  hookDoc = withNode(hookDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  hookDoc = withNode(hookDoc, { kind: 'sketch', profile: 'rectangle', min: [12, -4], max: [16, 28] });
+  hookDoc = withNode(hookDoc, { kind: 'extrude', sketch: 2, height: 10 });
+  hookDoc = withNode(hookDoc, { kind: 'union', left: { node: 1, side: 'solid' }, right: { node: 3, side: 'solid' } });
+  hookDoc = withNode(hookDoc, { kind: 'sketch', profile: 'rectangle', min: [-6, 24], max: [16, 28] });
+  hookDoc = withNode(hookDoc, { kind: 'extrude', sketch: 5, height: 10 });
+  hookDoc = withNode(hookDoc, { kind: 'union', left: { node: 4, side: 'solid' }, right: { node: 6, side: 'solid' } });
+  const hookCam = partBreps(hookDoc)[0].brep;
+  const flatFol = buildRectBrep(-32, 32, 0, 8, 10);
+  const narrowFol = buildRectBrep(-2, 2, 0, 8, 10);
+
+  for (const [label, fol, range] of [
+    ['hook wide forward', flatFol, [-10, 45] as [number, number]],
+    ['hook narrow forward', narrowFol, [-10, 45] as [number, number]],
+    ['hook narrow reversed', narrowFol, [45, -10] as [number, number]],
+  ] as const) {
+    const cold0 = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: hookCam }, { id: 'follower', brep: fol }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: range,
+      camAngleRangeDeg: [0, 0],
+      steps: 1,
+      verifyInterferenceVolume: true,
+    });
+    assert.equal(cold0.ok, true);
+    assert.ok(
+      Math.abs(cold0.steps[0].followerValue - 28) < 1e-4,
+      `${label}: expected outermost 28.0000 mm at 0 deg, got ${cold0.steps[0].followerValue}`,
+    );
+    assert.equal(cold0.maxInterferenceVolumeMm3, 0);
+  }
+
+  for (const [label, fol] of [
+    ['hook wide 180..0', flatFol],
+    ['hook narrow 180..0', narrowFol],
+  ] as const) {
+    const warm = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: hookCam }, { id: 'follower', brep: fol }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: [-10, 45],
+      camAngleRangeDeg: [180, 0],
+      steps: 12,
+      verifyInterferenceVolume: true,
+    });
+    assert.equal(warm.ok, true);
+    assert.equal(warm.maxInterferenceVolumeMm3, 0);
+    assert.ok(Math.abs(warm.steps[warm.steps.length - 1].followerValue - 28) < 1e-4);
+    for (const s of warm.steps) {
+      const cold = solveCamFollowerContactSweep({
+        bodies,
+        joints: [camJoint, folJoint],
+        geometries: [{ id: 'cam', brep: hookCam }, { id: 'follower', brep: fol }],
+        camBodyId: 'cam',
+        followerBodyId: 'follower',
+        camJointId: 'cam_rev',
+        followerJointId: 'fol_slide',
+        followerParameter: 'positionMm',
+        followerRange: [-10, 45],
+        camAngleRangeDeg: [s.camAngleDeg, s.camAngleDeg],
+        steps: 1,
+      });
+      assert.ok(
+        Math.abs(s.followerValue - cold.steps[0].followerValue) < 1e-4,
+        `${label} warm vs cold mismatch at ${s.camAngleDeg} deg: ${s.followerValue} vs ${cold.steps[0].followerValue}`,
+      );
+    }
+  }
+
+  // Thin overhang pin cam (y in [25, 28], 3 mm thick lip) on 180..0 sweep
+  let pinHookDoc = emptyDoc();
+  pinHookDoc = withNode(pinHookDoc, { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 14 });
+  pinHookDoc = withNode(pinHookDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  pinHookDoc = withNode(pinHookDoc, { kind: 'sketch', profile: 'rectangle', min: [10, 0], max: [14, 28] });
+  pinHookDoc = withNode(pinHookDoc, { kind: 'extrude', sketch: 2, height: 10 });
+  pinHookDoc = withNode(pinHookDoc, { kind: 'union', left: { node: 1, side: 'solid' }, right: { node: 3, side: 'solid' } });
+  pinHookDoc = withNode(pinHookDoc, { kind: 'sketch', profile: 'rectangle', min: [-1, 25], max: [14, 28] });
+  pinHookDoc = withNode(pinHookDoc, { kind: 'extrude', sketch: 5, height: 10 });
+  pinHookDoc = withNode(pinHookDoc, { kind: 'union', left: { node: 4, side: 'solid' }, right: { node: 6, side: 'solid' } });
+  const pinHookCam = partBreps(pinHookDoc)[0].brep;
+  const pinWarm = solveCamFollowerContactSweep({
+    bodies,
+    joints: [camJoint, folJoint],
+    geometries: [{ id: 'cam', brep: pinHookCam }, { id: 'follower', brep: narrowFol }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [-10, 45],
+    camAngleRangeDeg: [180, 0],
+    steps: 18,
+  });
+  assert.equal(pinWarm.ok, true);
+  for (const s of pinWarm.steps) {
+    const cold = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: pinHookCam }, { id: 'follower', brep: narrowFol }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: [-10, 45],
+      camAngleRangeDeg: [s.camAngleDeg, s.camAngleDeg],
+      steps: 1,
+    });
+    assert.ok(
+      Math.abs(s.followerValue - cold.steps[0].followerValue) < 1e-4,
+      `thin overhang warm vs cold mismatch at ${s.camAngleDeg} deg: ${s.followerValue} vs ${cold.steps[0].followerValue}`,
+    );
+  }
+
+  // 4. Multi-lobe asymmetric NURBS cam with adjacent sharp spike (exercises insertPlaneSeed basin dedup)
+  const spikeCam = buildEquationNurbsCamBrep(
+    '(16 + 12 * exp(-((t - 1.5708) / 0.14)^2) + 8 * exp(-((t - 3.6) / 0.18)^2)) * cos(t)',
+    '(16 + 12 * exp(-((t - 1.5708) / 0.14)^2) + 8 * exp(-((t - 3.6) / 0.18)^2)) * sin(t)',
+    10,
+    64,
+  );
+  const spikeSweep = solveCamFollowerContactSweep({
+    bodies,
+    joints: [camJoint, folJoint],
+    geometries: [{ id: 'cam', brep: spikeCam }, { id: 'follower', brep: flatFol }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [-10, 40],
+    camAngleRangeDeg: [0, 360],
+    steps: 36,
+    verifyInterferenceVolume: true,
+  });
+  assert.equal(spikeSweep.ok, true);
+  assert.equal(spikeSweep.maxInterferenceVolumeMm3, 0);
+  assert.ok(Math.abs(spikeSweep.steps[0].followerValue - 28) < 1e-3, `Expected spike peak ~28 mm at 0 deg, got ${spikeSweep.steps[0].followerValue}`);
+  for (const s of spikeSweep.steps) {
+    const cold = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: spikeCam }, { id: 'follower', brep: flatFol }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: [-10, 40],
+      camAngleRangeDeg: [s.camAngleDeg, s.camAngleDeg],
+      steps: 1,
+    });
+    assert.ok(
+      Math.abs(s.followerValue - cold.steps[0].followerValue) < 1e-4,
+      `dual-spike warm vs cold mismatch at ${s.camAngleDeg} deg: ${s.followerValue} vs ${cold.steps[0].followerValue}`,
     );
   }
 });
