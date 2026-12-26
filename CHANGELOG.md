@@ -4,6 +4,12 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.110] - 2026-12-26
+
+### Added (`@barocss/barocad`)
+- **BaroCAD v4 Complete Grammar, Full Render Spec & Headless Benchmark Verifier (#5541)**: Completed the `@barocss/barocad` v4 language grammar and compiler with `ellipse`, `sweep`, `draft`, `mate`, and `study:` constructs, full `material` (`clearcoat`/`emissive`) and `render:` (`background`, `fov`, `ground_shadow`, `section`, `turntable`, `output`, `camera pos/target`) specifications, and the `verifyBarocadScript` headless benchmark verifier.
+- **BaroCAD v3 Modeling Features, Extended Render & Lossless `StudioDoc` Decompiler (#5540)**: Added `shell`, `hole`, `pattern linear`/`circular`, `slot`, and `transform` modeling features, extended material/render grammar support, and `decompileStudioDocToBarocad` for lossless `StudioDoc` ↔ BaroCAD round-trip conversion.
+
 ## [0.5.109] - 2026-12-26
 
 ### New Packages (`@barocss/barocad`)
