@@ -505,7 +505,9 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
     return clipNearEnd(tool, sph, inside, size, id, opId, end);
   }
   const a = unit(clip.a), d = sub(kept, clip.c), inside = dist(d, scale(a, dot(d, a))) < clip.r;
-  if (!inside && 2 * clip.r < 2 * run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
+  // Compare the exterior cylinder diameter (`2 * clip.r`) against the tool's full end protrusion `run`
+  // (e.g. `ends1[i] * 4 * size`), not `clip.r`, to avoid spurious square-cap fallbacks (#5268).
+  if (!inside && 2 * clip.r < run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
   // (Its faces split where the body's faces on that cylinder are — at their seams — so the pieces the tool lays on the
   // body's cylinder match the body's own, not straddle a seam of it.)
   const e1 = clip.seams.length ? unit(subScaled(clip.seams[0], a, dot(clip.seams[0], a))) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1), dc = dotSub(kept, clip.c, a);
