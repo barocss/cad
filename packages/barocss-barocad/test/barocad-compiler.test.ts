@@ -5,6 +5,7 @@ import {
   BAROCAD_SYSTEM_PROMPT,
   buildBarocadDownloadFilename,
   compileBarocad,
+  decompileStudioDocToBarocad,
   evaluateBarocadExpr,
   extractBarocadBlock,
   stripBarocadBlock,
@@ -281,4 +282,355 @@ test('refuses invalid syntax, unknown references, and degenerate geometry cleanl
   const badRender = compileBarocad('render:\n  look neon-disco\nbox b size=[10,10,10]');
   assert.equal(badRender.ok, false);
   if (!badRender.ok) assert.match(badRender.errors[0], /Unknown render look/);
+});
+
+test('compiles shell enclosure with open=top to exact hollow B-Rep volume', () => {
+  const src = `
+material abs base="#e5e7eb" metalness=0.05 roughness=0.4
+box enclosure size=[60, 40, 30] material=abs
+shell enclosure t=2 open=top
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 1);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  assert.equal(evalRes.bodies.length, 1);
+  const expectedVol = 60 * 40 * 30 - 56 * 36 * 28; // 72000 - 56448 = 15552 mm^3
+  assert.ok(
+    Math.abs(evalRes.bodies[0].volume - expectedVol) < 1e-1,
+    `expected hollow shell volume ${expectedVol}, got ${evalRes.bodies[0].volume}`,
+  );
+  assert.ok(res.doc.bodies?.[evalRes.bodies[0].key], 'doc.bodies must key shelled body');
+  assert.ok(res.render?.bodyAppearances?.[evalRes.bodies[0].key], 'render.bodyAppearances must key shelled body');
+
+  // Open top & bottom (hollow rectangular tube)
+  const tubeRes = compileBarocad(`
+box tube size=[60, 40, 30]
+shell tube t=2 open=top,bottom
+`);
+  assert.equal(tubeRes.ok, true, tubeRes.ok ? '' : tubeRes.errors.join('; '));
+  if (tubeRes.ok) {
+    const tubeEval = evaluateDoc(tubeRes.doc, 1);
+    assert.equal(tubeEval.ok, true);
+    if (tubeEval.ok) {
+      const expectedTube = 60 * 40 * 30 - 56 * 36 * 30; // 11520 mm^3
+      assert.ok(
+        Math.abs(tubeEval.bodies[0].volume - expectedTube) < 1e-1,
+        `expected open top+bottom shell volume ${expectedTube}, got ${tubeEval.bodies[0].volume}`,
+      );
+    }
+  }
+
+  // Invalid shell inputs are refused cleanly
+  const badShellOpen = compileBarocad('box b size=[20,20,20]\nshell b t=2 open=diagonal');
+  assert.equal(badShellOpen.ok, false);
+  const badShellT = compileBarocad('box b size=[20,20,20]\nshell b t=0 open=top');
+  assert.equal(badShellT.ok, false);
+});
+
+test('compiles hole (through, blind, and counterbore) with exact B-Rep volume', () => {
+  const throughSrc = `
+box plate size=[40, 40, 10]
+hole plate d=10 through=true at=[0, 0, 0] axis=z
+`;
+  const throughRes = compileBarocad(throughSrc);
+  assert.equal(throughRes.ok, true, throughRes.ok ? '' : throughRes.errors.join('; '));
+  if (!throughRes.ok) return;
+  assert.equal(throughRes.kernelErrors.length, 0);
+  const throughEval = evaluateDoc(throughRes.doc, 1);
+  assert.equal(throughEval.ok, true);
+  if (!throughEval.ok) return;
+  assert.equal(throughEval.bodies.length, 1);
+  const expectedThrough = 40 * 40 * 10 - Math.PI * 25 * 10;
+  assert.ok(
+    Math.abs(throughEval.bodies[0].volume - expectedThrough) < 15,
+    `expected through-hole volume ~${expectedThrough.toFixed(2)}, got ${throughEval.bodies[0].volume.toFixed(2)}`,
+  );
+
+  const cbSrc = `
+box plate size=[40, 40, 12]
+hole plate d=8 through=true at=[0, 0, 0] axis=z cb_d=14 cb_depth=4
+`;
+  const cbRes = compileBarocad(cbSrc);
+  assert.equal(cbRes.ok, true, cbRes.ok ? '' : cbRes.errors.join('; '));
+  if (!cbRes.ok) return;
+  const cbEval = evaluateDoc(cbRes.doc, 1);
+  assert.equal(cbEval.ok, true);
+  if (!cbEval.ok) return;
+  const expectedCb = 40 * 40 * 12 - Math.PI * 16 * 8 - Math.PI * 49 * 4;
+  assert.ok(
+    Math.abs(cbEval.bodies[0].volume - expectedCb) < 25,
+    `expected counterbore plate volume ~${expectedCb.toFixed(2)}, got ${cbEval.bodies[0].volume.toFixed(2)}`,
+  );
+
+  // Blind hole
+  const blindRes = compileBarocad(`
+box plate size=[40, 40, 10]
+hole plate d=10 depth=5 at=[0, 0, 0] axis=z
+`);
+  assert.equal(blindRes.ok, true, blindRes.ok ? '' : blindRes.errors.join('; '));
+  if (blindRes.ok) {
+    const blindEval = evaluateDoc(blindRes.doc, 1);
+    assert.equal(blindEval.ok, true);
+    if (blindEval.ok) {
+      const expectedBlind = 40 * 40 * 10 - Math.PI * 25 * 5;
+      assert.ok(
+        Math.abs(blindEval.bodies[0].volume - expectedBlind) < 15,
+        `expected blind hole volume ~${expectedBlind.toFixed(2)}, got ${blindEval.bodies[0].volume.toFixed(2)}`,
+      );
+    }
+  }
+
+  // Invalid hole inputs
+  assert.equal(compileBarocad('box p size=[20,20,10]\nhole p d=0 through=true at=[0,0,0]').ok, false);
+  assert.equal(compileBarocad('box p size=[20,20,10]\nhole p d=10 through=true at=[0,0,0] cb_d=8 cb_depth=2').ok, false);
+});
+
+test('compiles pattern linear (count=4) and pattern circular (count=5 wheel spokes) with 1:1 body key matching', () => {
+  const linearSrc = `
+material steel base="#94a3b8" metalness=0.85 roughness=0.25
+box fin size=[6, 20, 15] material=steel
+pattern fins from fin linear count=4 step=[12, 0, 0]
+`;
+  const linRes = compileBarocad(linearSrc);
+  assert.equal(linRes.ok, true, linRes.ok ? '' : linRes.errors.join('; '));
+  if (!linRes.ok) return;
+  assert.equal(linRes.kernelErrors.length, 0);
+  const linEval = evaluateDoc(linRes.doc, 1);
+  assert.equal(linEval.ok, true);
+  if (!linEval.ok) return;
+  assert.ok(linEval.bodies.length >= 1);
+  const linTotalVol = linEval.bodies.reduce((acc, b) => acc + (b.volume ?? 0), 0);
+  const expectedLinVol = 4 * 6 * 20 * 15;
+  assert.ok(
+    Math.abs(linTotalVol - expectedLinVol) < 1e-1,
+    `expected linear pattern volume ${expectedLinVol}, got ${linTotalVol}`,
+  );
+  for (const body of linEval.bodies) {
+    assert.ok(linRes.doc.bodies?.[body.key], `expected doc.bodies key "${body.key}" for linear pattern`);
+    assert.ok(linRes.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances key "${body.key}" for linear pattern`);
+  }
+
+  const linearSepSrc = `
+material steel base="#94a3b8" metalness=0.85 roughness=0.25
+box fin size=[6, 20, 15] material=steel
+pattern fins from fin linear count=4 step=[12, 0, 0] separate=true
+`;
+  const sepRes = compileBarocad(linearSepSrc);
+  assert.equal(sepRes.ok, true, sepRes.ok ? '' : sepRes.errors.join('; '));
+  if (!sepRes.ok) return;
+  assert.equal(sepRes.kernelErrors.length, 0);
+  assert.equal(sepRes.evaluatedBodyCount, 4);
+  const sepEval = evaluateDoc(sepRes.doc, 1);
+  assert.equal(sepEval.ok, true);
+  if (!sepEval.ok) return;
+  assert.equal(sepEval.bodies.length, 4);
+  for (const body of sepEval.bodies) {
+    assert.ok(sepRes.doc.bodies?.[body.key], `expected doc.bodies key "${body.key}" for separate linear pattern`);
+    assert.ok(sepRes.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances key "${body.key}" for separate linear pattern`);
+  }
+
+  const circularSrc = `
+material alloy base="#d1d5db" metalness=0.92 roughness=0.18
+box spoke size=[24, 4, 5] at=[16, 0, 0] material=alloy
+pattern spokes from spoke circular count=5 axis=z angle=360 center=[0, 0, 0]
+`;
+  const circRes = compileBarocad(circularSrc);
+  assert.equal(circRes.ok, true, circRes.ok ? '' : circRes.errors.join('; '));
+  if (!circRes.ok) return;
+  assert.equal(circRes.kernelErrors.length, 0);
+  const circEval = evaluateDoc(circRes.doc, 1);
+  assert.equal(circEval.ok, true);
+  if (!circEval.ok) return;
+  assert.ok(circEval.bodies.length >= 1);
+  const circTotalVol = circEval.bodies.reduce((acc, b) => acc + (b.volume ?? 0), 0);
+  const expectedCircVol = 5 * 24 * 4 * 5;
+  assert.ok(
+    Math.abs(circTotalVol - expectedCircVol) < 1e-1,
+    `expected 5-spoke circular pattern volume ${expectedCircVol}, got ${circTotalVol}`,
+  );
+  for (const body of circEval.bodies) {
+    assert.ok(circRes.doc.bodies?.[body.key], `expected doc.bodies key "${body.key}" for circular pattern`);
+    assert.ok(circRes.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances key "${body.key}" for circular pattern`);
+  }
+});
+
+test('compiles sketch slot primitive and extrude into exact analytic B-Rep volume', () => {
+  const src = `
+sketch s_h on xy:
+  slot w=40 h=14 cx=0 cy=0
+extrude link_h from s_h depth=6
+
+sketch s_v on xy at=[0, 30, 0]:
+  slot w=12 h=30 cx=0 cy=0
+extrude link_v from s_v depth=6
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 2);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  const expectedH = ((40 - 14) * 14 + Math.PI * 7 * 7) * 6;
+  const expectedV = ((30 - 12) * 12 + Math.PI * 6 * 6) * 6;
+  const totalVol = evalRes.bodies.reduce((acc, b) => acc + (b.volume ?? 0), 0);
+  assert.ok(
+    Math.abs(totalVol - (expectedH + expectedV)) < 20,
+    `expected slot extrude volume ~${(expectedH + expectedV).toFixed(2)}, got ${totalVol.toFixed(2)}`,
+  );
+});
+
+test('compiles extended render keys (background, fov, ground_shadow)', () => {
+  const src = `
+render:
+  look studio-white
+  exposure 1.2
+  rim 0.75
+  roughness 0.3
+  camera front
+  background="#f8fafc"
+  fov=38
+  ground_shadow=false
+
+box b size=[20, 20, 20]
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.ok(res.render);
+  assert.equal(res.render.look, 'studio-white');
+  assert.equal(res.render.exposure, 1.2);
+  assert.equal(res.render.rim, 0.75);
+  assert.equal(res.render.roughness, 0.3);
+  assert.equal(res.render.camera, 'front');
+  assert.equal(res.render.background, '#f8fafc');
+  assert.equal(res.render.fov, 38);
+  assert.equal(res.render.groundShadow, false);
+
+  const badBg = compileBarocad('render:\n  background="not-a-hex"\nbox b size=[10,10,10]');
+  assert.equal(badBg.ok, false);
+  const badShadow = compileBarocad('render:\n  ground_shadow maybe\nbox b size=[10,10,10]');
+  assert.equal(badShadow.ok, false);
+});
+
+test('decompileStudioDocToBarocad round-trips compile -> decompile -> compile -> evaluateDoc with volume parity', () => {
+  const cases = [
+    {
+      name: 'shell + hole + slot + pattern',
+      src: `
+param wall = 2
+box enclosure size=[60, 40, 30] color="#3b82f6"
+shell enclosure t=wall open=top
+
+box plate size=[40, 40, 10] at=[80, 0, 0] color="#64748b"
+hole plate d=10 through=true at=[80, 0, 0] axis=z
+
+sketch sl on xy at=[-80, 0, 0]:
+  slot w=36 h=12
+extrude bracket from sl depth=8 color="#f59e0b"
+
+box spoke size=[20, 4, 4] at=[15, 60, 0] color="#d1d5db"
+pattern wheel_spokes from spoke circular count=5 axis=z angle=360 center=[0, 60, 0]
+`,
+    },
+    {
+      name: 'multi-part Bugatti',
+      src: BUGATTI_MULTI_PART,
+    },
+    {
+      name: 'loft + mirror',
+      src: `
+sketch s1 on xy at=[0, 20, 0]:
+  rect w=30 h=16
+sketch s2 on xy at=[0, 20, 25]:
+  rect w=20 h=12
+loft pod from [s1, s2] smooth=true color="#111827"
+mirror full_pod from pod across xz
+`,
+    },
+  ];
+
+  for (const tc of cases) {
+    const first = compileBarocad(tc.src);
+    assert.equal(first.ok, true, `${tc.name} initial compile failed: ${first.ok ? '' : first.errors.join('; ')}`);
+    if (!first.ok) continue;
+
+    const firstEval = evaluateDoc(first.doc, 1);
+    assert.equal(firstEval.ok, true);
+    if (!firstEval.ok) continue;
+    const firstVol = firstEval.bodies.reduce((sum, b) => sum + (b.volume ?? 0), 0);
+
+    const decompiled = decompileStudioDocToBarocad(first.doc);
+    assert.ok(decompiled.length > 0, `${tc.name} decompiled text should be non-empty`);
+
+    const second = compileBarocad(decompiled);
+    assert.equal(
+      second.ok,
+      true,
+      `${tc.name} recompile failed: ${second.ok ? '' : second.errors.join('; ')}\n--- decompiled ---\n${decompiled}`,
+    );
+    if (!second.ok) continue;
+
+    const secondEval = evaluateDoc(second.doc, 1);
+    assert.equal(secondEval.ok, true);
+    if (!secondEval.ok) continue;
+    const secondVol = secondEval.bodies.reduce((sum, b) => sum + (b.volume ?? 0), 0);
+    const relErr = Math.abs(secondVol - firstVol) / Math.max(1, firstVol);
+    assert.ok(
+      relErr < 1e-3,
+      `${tc.name} volume parity mismatch: first=${firstVol.toFixed(2)}, second=${secondVol.toFixed(2)} (relErr=${relErr.toExponential(2)})\n--- decompiled ---\n${decompiled}`,
+    );
+  }
+
+  // Also verify decompiling a StudioDoc with explicit `doc.render` settings & appearances
+  const base = compileBarocad('box b size=[20, 20, 20]');
+  assert.equal(base.ok, true);
+  if (base.ok) {
+    const docWithRender = {
+      ...base.doc,
+      render: {
+        version: 1 as const,
+        appearances: {
+          b0: { color: '#ef4444' as const, metallic: 0.7, roughness: 0.25, opacity: 1 },
+        },
+        defaultAppearance: { color: '#94a3b8' as const, metallic: 0.1, roughness: 0.35, opacity: 1 },
+        lights: [],
+        environment: {
+          top: '#1e293b' as const,
+          bottom: '#0f172a' as const,
+          ambient: 0.4,
+          exposure: 1.15,
+          toneMapping: 'aces' as const,
+          occlusion: true,
+          ground: false,
+          grid: false,
+          edges: false,
+        },
+        camera: { target: [0, 0, 0] as [number, number, number], distance: 100, yaw: 45, pitch: 30, fovY: 42, ortho: false },
+        materials: {},
+        scene: 'studio',
+        sceneScale: 1,
+        animation: { duration: 1, tracks: {}, turntable: false },
+      },
+    };
+    const text = decompileStudioDocToBarocad(docWithRender);
+    const recompiled = compileBarocad(text);
+    assert.equal(recompiled.ok, true, recompiled.ok ? '' : recompiled.errors.join('; '));
+    if (recompiled.ok) {
+      assert.equal(recompiled.render?.exposure, 1.15);
+      assert.equal(recompiled.render?.background, '#1e293b');
+      assert.equal(recompiled.render?.groundShadow, false);
+      assert.equal(recompiled.render?.fov, 42);
+      assert.equal(recompiled.materials.length, 1);
+      assert.equal(recompiled.materials[0].base, '#ef4444');
+    }
+  }
 });

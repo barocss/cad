@@ -22,4 +22,5 @@ export {
   stripBarocadBlock,
   updateBarocadParam,
 } from './compiler.js';
+export { decompileStudioDocToBarocad } from './decompiler.js';
 export { BAROCAD_SYSTEM_PROMPT } from './prompt.js';

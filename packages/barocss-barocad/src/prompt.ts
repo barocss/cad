@@ -13,22 +13,30 @@ BaroCAD v2 DSL Grammar:
     rim <0..3>
     roughness <0.02..1>
     camera iso | front | side | top
+    background "#hex"
+    fov <10..120>
+    ground_shadow true | false
   part <name> [color="#hex"] [material=<matName>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
     <indented geometry statements>
   place <partName> [as <instanceId>] [at=[x,y,z]] [rot=[rx,ry,rz]]
   sketch <id> on <xy|xz|yz> [at=[x,y,z]]:
     rect w=<e> h=<e> [cx=<e> cy=<e>]
     circle r=<e> [cx=<e> cy=<e>]
+    slot w=<e> h=<e> [cx=<e> cy=<e>]
     polygon [[x1,y1], [x2,y2], ...]
   extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
   revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
   loft <id> from [<s1>, <s2>, ...] [smooth=true] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
   mirror <id> from <targetId> across <xy|xz|yz> [color="#hex"] [material=<matName>]
+  pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true] [color="#hex"] [material=<matName>]
+  pattern <id> from <targetId> circular count=<n> [axis=x|y|z] [angle=360] [center=[cx,cy,cz]] [color="#hex"] [material=<matName>]
   box <id> size=[w,d,h] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
   cylinder <id> r=<e> h=<e> [axis=x|y|z] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
   sphere <id> r=<e> [at=[x,y,z]] [color="#hex"] [material=<matName>]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
   torus <id> R=<e> r=<e> [axis=x|y|z] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
+  shell <targetId> t=<e> [open=top|bottom|front|back|left|right]
+  hole <targetId> d=<e> [depth=<e>] [through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
   fillet <targetId> r=<e>
   chamfer <targetId> d=<e>
   union <aId> <bId>

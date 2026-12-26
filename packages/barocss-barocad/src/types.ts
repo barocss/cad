@@ -45,6 +45,9 @@ export interface BarocadRenderSpec {
   readonly rim?: number;
   readonly roughness?: number;
   readonly camera?: BarocadRenderCamera;
+  readonly background?: string;
+  readonly fov?: number;
+  readonly groundShadow?: boolean;
   readonly bodyAppearances?: Readonly<Record<string, BarocadBodyAppearanceSpec>>;
 }
 
