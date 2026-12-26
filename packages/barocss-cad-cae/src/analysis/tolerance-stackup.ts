@@ -609,7 +609,12 @@ export function analyzeToleranceStackUp3D(
   const eps = Math.max(1e-9, options.sensitivityStep ?? 1e-5);
 
   const sensitivities: number[] = [];
+  const nonlinMeanShifts: number[] = [];
+  const nonlinVars: number[] = [];
   const workMap: Record<string, number> = { ...meanMap };
+  const SQRT_2_OVER_PI = Math.sqrt(2 / Math.PI);
+  const HALF_NORMAL_VAR_FACTOR = 1 - 2 / Math.PI;
+
   for (const v of norms) {
     const base = meanMap[v.id];
     const h = Math.max(eps, v.halfTol * 1e-3);
@@ -618,20 +623,55 @@ export function analyzeToleranceStackUp3D(
     workMap[v.id] = base - h;
     const fMinus = requireFinite(measure(workMap), `negative sensitivity probe for "${v.id}"`);
     workMap[v.id] = base;
-    sensitivities.push((fPlus - fMinus) / (2 * h));
+    const s = (fPlus - fMinus) / (2 * h);
+    sensitivities.push(s);
+
+    // Detect second-order curvature or V-shaped cusps (e.g. hypot / |x| at stationary points)
+    // using the symmetric second-difference dy1 = 0.5*(fPlus + fMinus) - meanAtCenter.
+    const dy1 = 0.5 * (fPlus + fMinus) - meanAtCenter;
+    const scaleRef = Math.max(1, Math.abs(meanAtCenter), Math.abs(fPlus - fMinus));
+    if (v.sigma > 0 && Math.abs(dy1) > 1e-12 * scaleRef) {
+      // Distinguish O(h) cusp (ratio ~ 2) from smooth O(h^2) quadratic curvature (ratio ~ 4)
+      const h2 = 2 * h;
+      workMap[v.id] = base + h2;
+      const fPlus2 = requireFinite(measure(workMap), `second-order positive probe for "${v.id}"`);
+      workMap[v.id] = base - h2;
+      const fMinus2 = requireFinite(measure(workMap), `second-order negative probe for "${v.id}"`);
+      workMap[v.id] = base;
+      const dy2 = 0.5 * (fPlus2 + fMinus2) - meanAtCenter;
+      const ratio = dy2 / dy1;
+      if (Number.isFinite(ratio) && ratio > 0 && ratio < 3.0) {
+        // Cusp f(base + dx) ≈ f(base) + s*dx + k*|dx| -> half-normal moments
+        const k = dy1 / h;
+        nonlinMeanShifts.push(k * v.sigma * SQRT_2_OVER_PI);
+        nonlinVars.push(k * k * v.sigma * v.sigma * HALF_NORMAL_VAR_FACTOR);
+      } else {
+        // Smooth curvature f(base + dx) ≈ f(base) + s*dx + 0.5*f''*dx^2 -> second-order Taylor moments
+        const f2 = (2 * dy1) / (h * h);
+        const shift = 0.5 * f2 * v.sigma * v.sigma;
+        nonlinMeanShifts.push(shift);
+        nonlinVars.push(2 * shift * shift);
+      }
+    } else {
+      nonlinMeanShifts.push(0);
+      nonlinVars.push(0);
+    }
   }
 
   // Sensitivity-signed nonlinear worst-case endpoints
   const wcMinMap: Record<string, number> = {};
   const wcMaxMap: Record<string, number> = {};
   let totalVar = 0;
+  let rssMeanShift = 0;
   for (let i = 0; i < norms.length; i++) {
     const v = norms[i];
     const s = sensitivities[i];
     wcMinMap[v.id] = s >= 0 ? v.minVal : v.maxVal;
     wcMaxMap[v.id] = s >= 0 ? v.maxVal : v.minVal;
-    totalVar += (s * v.sigma) ** 2;
+    totalVar += (s * v.sigma) ** 2 + nonlinVars[i];
+    rssMeanShift += nonlinMeanShifts[i];
   }
+  const rssMean = meanAtCenter + rssMeanShift;
   const fWcLow = requireFinite(measure(wcMinMap), 'lower tolerance endpoint');
   const fWcHigh = requireFinite(measure(wcMaxMap), 'upper tolerance endpoint');
   // An arbitrary measurement need not be monotonic. The nominal pose is always
@@ -657,7 +697,7 @@ export function analyzeToleranceStackUp3D(
     (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
     && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
 
-  const capability = computeProcessCapability(meanAtCenter, sigma, spec);
+  const capability = computeProcessCapability(rssMean, sigma, spec);
 
   const sampleCount = options.samples ?? 10_000;
   assertIntegerRange(sampleCount, 'options.samples', 0, MAX_MONTE_CARLO_SAMPLES);
@@ -685,7 +725,7 @@ export function analyzeToleranceStackUp3D(
 
   const reports: ContributorSensitivityReport[] = norms.map((v, i) => {
     const s = sensitivities[i];
-    const varContrib = (s * v.sigma) ** 2;
+    const varContrib = (s * v.sigma) ** 2 + nonlinVars[i];
     return {
       id: v.id,
       name: v.name,
@@ -704,7 +744,7 @@ export function analyzeToleranceStackUp3D(
 
   return {
     nominal,
-    mean: meanAtCenter,
+    mean: rssMean,
     worstCase: {
       coverage: 'sampled-nonlinear',
       min: wcMin,
@@ -715,12 +755,12 @@ export function analyzeToleranceStackUp3D(
     rss: {
       sigma,
       threeSigmaHalfBand,
-      min3Sigma: meanAtCenter - threeSigmaHalfBand,
-      max3Sigma: meanAtCenter + threeSigmaHalfBand,
+      min3Sigma: rssMean - threeSigmaHalfBand,
+      max3Sigma: rssMean + threeSigmaHalfBand,
       modifiedRssFactor: modFactor,
       modifiedHalfBand,
-      modifiedMin: meanAtCenter - modifiedHalfBand,
-      modifiedMax: meanAtCenter + modifiedHalfBand,
+      modifiedMin: rssMean - modifiedHalfBand,
+      modifiedMax: rssMean + modifiedHalfBand,
       capability,
     },
     monteCarlo,
@@ -895,36 +935,72 @@ export function optimizeToleranceAllocation(
   const targetSigma = halfMargin / (3 * targetCpk);
   const targetVar = targetSigma * targetSigma;
 
-  // For Cost = sum(c_i / t_i^2) s.t. sum(a_i * t_i^2) = targetVar where a_i = (s_i / (3 * Cp_i))^2:
-  // Optimal t_i^2 = targetVar * sqrt(c_i / a_i) / sum(sqrt(c_j * a_j))
+  // For Cost = sum(c_i / t_i^2) s.t. sum(a_i * t_i^2) = targetVar where a_i matches normalizeVariable:
+  //   uniform: a_i = s_i^2 / 3; triangular: a_i = s_i^2 / 6; normal: a_i = (s_i / (3 * Cp_i))^2.
+  // Optimal free t_i^2 = remVar * sqrt(c_i / a_i) / sum_{j free}(sqrt(c_j * a_j)).
   const aCoeffs = items.map(it => {
     const s = Math.abs(it.sensitivity ?? 1);
+    const dist: ToleranceDistribution = it.distribution ?? 'normal';
+    if (dist === 'uniform') return (s * s) / 3;
+    if (dist === 'triangular') return (s * s) / 6;
     const cp = Math.max(1e-6, it.processCp ?? 1.0);
     return (s / (3 * cp)) ** 2;
   });
   const cWeights = items.map(it => Math.max(0.05, it.costWeight ?? 1.0));
-  let denom = 0;
+  const loBounds = items.map(it => it.minHalfTolMM ?? 0.005);
+  const hiBounds = items.map(it => it.maxHalfTolMM ?? 0.5);
+  const allocHalfTols = new Array<number>(items.length).fill(0);
+  const fixed = new Uint8Array(items.length);
+
+  // Zero-sensitivity contributors cannot affect variance -> relax to maxHalfTolMM
   for (let i = 0; i < items.length; i++) {
-    denom += Math.sqrt(cWeights[i] * aCoeffs[i]);
-  }
-  denom = Math.max(1e-18, denom);
-
-  const allocHalfTols = items.map((it, i) => {
-    const rawT = Math.sqrt((targetVar * Math.sqrt(cWeights[i] / Math.max(1e-18, aCoeffs[i]))) / denom);
-    const lo = it.minHalfTolMM ?? 0.005;
-    const hi = it.maxHalfTolMM ?? 0.5;
-    return Math.max(lo, Math.min(hi, rawT));
-  });
-
-  // One renormalization pass if clamping pushed variance above targetVar
-  let curVar = 0;
-  for (let i = 0; i < items.length; i++) curVar += aCoeffs[i] * allocHalfTols[i] ** 2;
-  if (curVar > targetVar && curVar > 1e-18) {
-    const scale = Math.sqrt(targetVar / curVar);
-    for (let i = 0; i < items.length; i++) {
-      const lo = items[i].minHalfTolMM ?? 0.005;
-      allocHalfTols[i] = Math.max(lo, allocHalfTols[i] * scale);
+    if (aCoeffs[i] <= 1e-18) {
+      allocHalfTols[i] = hiBounds[i];
+      fixed[i] = 1;
     }
+  }
+
+  // Active-set Lagrange iteration until all free variables satisfy [lo, hi]
+  for (let iter = 0; iter <= items.length; iter++) {
+    let fixedVar = 0;
+    let denom = 0;
+    let freeCount = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (fixed[i]) {
+        fixedVar += aCoeffs[i] * allocHalfTols[i] * allocHalfTols[i];
+      } else {
+        denom += Math.sqrt(cWeights[i] * aCoeffs[i]);
+        freeCount++;
+      }
+    }
+    if (freeCount === 0 || denom <= 1e-18) break;
+    const remVar = targetVar - fixedVar;
+    if (remVar <= 1e-18) {
+      for (let i = 0; i < items.length; i++) {
+        if (!fixed[i]) {
+          allocHalfTols[i] = loBounds[i];
+          fixed[i] = 1;
+        }
+      }
+      break;
+    }
+    let anyClamped = false;
+    for (let i = 0; i < items.length; i++) {
+      if (fixed[i]) continue;
+      const rawT = Math.sqrt((remVar * Math.sqrt(cWeights[i] / aCoeffs[i])) / denom);
+      if (rawT < loBounds[i]) {
+        allocHalfTols[i] = loBounds[i];
+        fixed[i] = 1;
+        anyClamped = true;
+      } else if (rawT > hiBounds[i]) {
+        allocHalfTols[i] = hiBounds[i];
+        fixed[i] = 1;
+        anyClamped = true;
+      } else {
+        allocHalfTols[i] = rawT;
+      }
+    }
+    if (!anyClamped) break;
   }
 
   let totalCostBefore = 0;
@@ -951,11 +1027,23 @@ export function optimizeToleranceAllocation(
       costBefore: +cBefore.toFixed(1),
       costAfter: +cAfter.toFixed(1),
     });
-    allocatedContributors.push({
-      ...it,
-      plusTol: newT,
-      minusTol: newT,
-    });
+    // Preserve original tolerance midpoint (nominal + deltaMid) so asymmetric bilateral tolerances
+    // do not shift the assembly mean outside [lsl, usl].
+    const deltaMid = 0.5 * (it.plusTol - it.minusTol);
+    if (Math.abs(deltaMid) <= newT + 1e-12) {
+      allocatedContributors.push({
+        ...it,
+        plusTol: Math.max(0, +(newT + deltaMid).toFixed(6)),
+        minusTol: Math.max(0, +(newT - deltaMid).toFixed(6)),
+      });
+    } else {
+      allocatedContributors.push({
+        ...it,
+        nominal: +(it.nominal + deltaMid).toFixed(6),
+        plusTol: newT,
+        minusTol: newT,
+      });
+    }
   }
 
   const after = analyzeToleranceStackUp1D(allocatedContributors, { spec, samples: 0 });

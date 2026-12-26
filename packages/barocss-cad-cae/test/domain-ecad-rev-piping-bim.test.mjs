@@ -449,3 +449,115 @@ test('#5172 routeSkidPipingNetwork & routePipe3D compute exact CoG, enforce minB
   const dp5 = routePipe3D([0, 0, 0], [10000, 0, 0], { ...STANDARD_PIPE_SPECS['DN25-SCH40'], roughnessMM: 5 }).pressureDropPa;
   assert.ok(dp5 > dp0 * 4, `expected rough pipe dp5 (${dp5} Pa) >> smooth pipe dp0 (${dp0} Pa)`);
 });
+
+test('#5178 reconstructFlangeBrepFromScanCloud and fitCylinderRansac are invariant to arbitrary 3D translation and rotation', () => {
+  // 1) Translated 100k industrial flange scan cloud (+120, +80, +50 mm)
+  const translated = generateIndustrialFlangeScanCloud({ pointCount: 100_000, noiseSigmaMM: 0.014, outlierRatio: 0.015 });
+  for (let i = 0; i < translated.length; i += 3) {
+    translated[i] += 120;
+    translated[i + 1] += 80;
+    translated[i + 2] += 50;
+  }
+  const reconT = reconstructFlangeBrepFromScanCloud(translated, 0.05);
+  assert.equal(reconT.brepCheck.valid, true);
+  assert.ok(Math.abs(reconT.outerCylinder.radiusMM - 44.0) < 0.15, `outerR=${reconT.outerCylinder.radiusMM}`);
+  assert.ok(Math.abs(reconT.innerBoreCylinder.radiusMM - 15.0) < 0.15, `innerR=${reconT.innerBoreCylinder.radiusMM}`);
+  assert.equal(reconT.boltHoles.length, 4, `expected 4 bolt holes, got ${reconT.boltHoles.length}`);
+  assert.ok(Math.hypot(reconT.outerCylinder.centerXY[0] - 120, reconT.outerCylinder.centerXY[1] - 80) < 0.2);
+  assert.ok(reconT.rmsDeviationMM < 0.03, `rms=${reconT.rmsDeviationMM}`);
+  assert.ok(reconT.inToleranceRatio > 0.95, `inTol=${reconT.inToleranceRatio}`);
+
+  // 2) Tilted (30 deg around X) + translated (+50, -30, +40 mm) flange scan cloud
+  const tilted = generateIndustrialFlangeScanCloud({ pointCount: 60_000, noiseSigmaMM: 0.012, outlierRatio: 0.01 });
+  const c30 = Math.cos(Math.PI / 6), s30 = Math.sin(Math.PI / 6);
+  for (let i = 0; i < tilted.length; i += 3) {
+    const x = tilted[i], y = tilted[i + 1], z = tilted[i + 2];
+    tilted[i] = x + 50;
+    tilted[i + 1] = c30 * y - s30 * z - 30;
+    tilted[i + 2] = s30 * y + c30 * z + 40;
+  }
+  const reconR = reconstructFlangeBrepFromScanCloud(tilted, 0.05);
+  assert.equal(reconR.brepCheck.valid, true);
+  assert.ok(Math.abs(reconR.outerCylinder.radiusMM - 44.0) < 0.2, `tilted outerR=${reconR.outerCylinder.radiusMM}`);
+  assert.ok(Math.abs(reconR.innerBoreCylinder.radiusMM - 15.0) < 0.2, `tilted innerR=${reconR.innerBoreCylinder.radiusMM}`);
+  assert.equal(reconR.boltHoles.length, 4, `tilted holes=${reconR.boltHoles.length}`);
+  assert.ok(reconR.rmsDeviationMM < 0.03, `tilted rms=${reconR.rmsDeviationMM}`);
+
+  // 3) fitCylinderRansac on X-axis cylinder (R = 20 mm) & tilted 3D cylinder (axis [0, 0.6, 0.8], R = 18 mm)
+  const xCylPts = [];
+  for (let i = 0; i < 60; i++) {
+    const th = (i * 2 * Math.PI) / 60;
+    const xPos = (i % 6) * 15 - 30;
+    xCylPts.push([xPos, 10 + 20 * Math.cos(th), -5 + 20 * Math.sin(th)]);
+  }
+  xCylPts.push([0, 45, 0], [10, -25, 18]); // outliers
+  const fitX = fitCylinderRansac(xCylPts, 0.1);
+  assert.ok(Math.abs(fitX.axis[0]) > 0.999, `expected X-axis, got ${JSON.stringify(fitX.axis)}`);
+  assert.ok(Math.abs(fitX.radiusMM - 20.0) < 0.05, `X-cyl radius=${fitX.radiusMM}`);
+  assert.ok(fitX.rmsErrorMM < 0.05, `X-cyl rms=${fitX.rmsErrorMM}`);
+  assert.ok(fitX.inlierRatio > 0.9);
+
+  const tiltCylPts = [];
+  // Orthonormal basis for axis a = [0, 0.6, 0.8]: u = [1, 0, 0], v = [0, -0.8, 0.6]
+  for (let i = 0; i < 60; i++) {
+    const th = (i * 2 * Math.PI) / 60;
+    const s = (i % 6) * 12;
+    const ru = 18 * Math.cos(th), rv = 18 * Math.sin(th);
+    tiltCylPts.push([
+      5 + ru,
+      -4 + 0.6 * s - 0.8 * rv,
+      12 + 0.8 * s + 0.6 * rv,
+    ]);
+  }
+  const fitTilt = fitCylinderRansac(tiltCylPts, 0.1);
+  const axisDot = Math.abs(fitTilt.axis[1] * 0.6 + fitTilt.axis[2] * 0.8);
+  assert.ok(axisDot > 0.999, `expected axis [0,0.6,0.8], got ${JSON.stringify(fitTilt.axis)}`);
+  assert.ok(Math.abs(fitTilt.radiusMM - 18.0) < 0.05, `tilted radius=${fitTilt.radiusMM}`);
+  assert.ok(fitTilt.rmsErrorMM < 0.05);
+
+  // 3b) Tilted [0.6, 0.8, 0] R=14.5 mm cylinder: 200 inliers across 5 rings (h in [-25, +25]) + 50 asymmetric gross outliers
+  // Orthonormal basis for axis a = [0.6, 0.8, 0]: u = [-0.8, 0.6, 0], v = [0, 0, 1]
+  const noisyTiltPts = [];
+  for (let ring = 0; ring < 5; ring++) {
+    const s = -25 + ring * 12.5;
+    for (let k = 0; k < 40; k++) {
+      const th = (k * 2 * Math.PI) / 40;
+      const ru = 14.5 * Math.cos(th), rv = 14.5 * Math.sin(th);
+      noisyTiltPts.push([
+        15 + 0.6 * s - 0.8 * ru,
+        -20 + 0.8 * s + 0.6 * ru,
+        8 + rv,
+      ]);
+    }
+  }
+  for (let i = 0; i < 50; i++) {
+    noisyTiltPts.push([200 + 2 * i, -150 + i, 180 - 1.5 * i]); // 20% asymmetric gross outliers
+  }
+  const fitNoisyTilt = fitCylinderRansac(noisyTiltPts, 0.1);
+  const noisyAxisDot = Math.abs(fitNoisyTilt.axis[0] * 0.6 + fitNoisyTilt.axis[1] * 0.8);
+  assert.ok(noisyAxisDot > 0.999, `expected axis [0.6,0.8,0], got ${JSON.stringify(fitNoisyTilt.axis)}`);
+  assert.ok(Math.abs(fitNoisyTilt.radiusMM - 14.5) < 0.05, `noisy tilted radius=${fitNoisyTilt.radiusMM}`);
+  assert.ok(fitNoisyTilt.inlierRatio >= 0.78, `expected inlierRatio >= 0.78, got ${fitNoisyTilt.inlierRatio}`);
+
+  // 3c) Same 5-ring tilted cylinder with 50 symmetric gross outliers 60 mm away
+  const symOutlierPts = noisyTiltPts.slice(0, 200);
+  for (let i = 0; i < 50; i++) {
+    const phi = (i * 2 * Math.PI) / 50;
+    const sign = i % 2 === 0 ? 1 : -1;
+    symOutlierPts.push([15 + 60 * Math.cos(phi), -20 + 60 * Math.sin(phi), 8 + sign * 60 * 0.5]);
+  }
+  const fitSymTilt = fitCylinderRansac(symOutlierPts, 0.1);
+  const symAxisDot = Math.abs(fitSymTilt.axis[0] * 0.6 + fitSymTilt.axis[1] * 0.8);
+  assert.ok(symAxisDot > 0.999, `60mm symmetric outlier axis=${JSON.stringify(fitSymTilt.axis)}`);
+  assert.ok(Math.abs(fitSymTilt.radiusMM - 14.5) < 0.05, `60mm symmetric outlier radius=${fitSymTilt.radiusMM}`);
+  assert.ok(fitSymTilt.inlierRatio >= 0.78, `60mm symmetric outlier inlierRatio=${fitSymTilt.inlierRatio}`);
+
+  // 4) Non-finite guards (including non-strided NaN at odd index in N=50,000 cloud where stride=2)
+  assert.throws(() => fitCylinderRansac([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [NaN, 0, 0]]), RangeError);
+  const badCloud = new Float32Array(150);
+  badCloud[0] = Number.POSITIVE_INFINITY;
+  assert.throws(() => reconstructFlangeBrepFromScanCloud(badCloud), RangeError);
+  const oddNanCloud = generateIndustrialFlangeScanCloud({ pointCount: 50_000 });
+  oddNanCloud[3] = Number.NaN; // index 1 (odd), skipped by Pass 1 stride=2, caught in Pass 2
+  assert.throws(() => reconstructFlangeBrepFromScanCloud(oddNanCloud), RangeError);
+});

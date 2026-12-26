@@ -252,3 +252,64 @@ test('#1571 100k Monte Carlo (<200ms, <0.5% vs analytical RSS), Cost-Optimal Tol
   const svg = renderToleranceHistogramSvg(res, spec, 'SHAFT-BEARING-HOUSING');
   assert.ok(svg.startsWith('<svg') && svg.includes('PARETO VARIANCE CONTRIBUTION'));
 });
+
+test('#5174 optimizeToleranceAllocation preserves asymmetric midpoints & uniform/triangular variance; 3D stack-up handles stationary points', () => {
+  // 1) Asymmetric bilateral tolerance (+0.4/-0.0 around 10.0 -> midpoint 10.20 inside [10.05, 10.35])
+  const asym = optimizeToleranceAllocation(
+    [{ id: 'a1', nominal: 10.0, plusTol: 0.4, minusTol: 0.0, costWeight: 1 }],
+    { lsl: 10.05, usl: 10.35 },
+    1.67,
+  );
+  assert.ok(asym.achievedCpk >= 1.65 && asym.achievedCpk <= 1.69, `asymmetric achievedCpk=${asym.achievedCpk}`);
+  const a1 = asym.allocatedContributors[0];
+  assert.ok(a1.plusTol >= 0 && a1.minusTol >= 0);
+  const a1Mid = a1.nominal + 0.5 * (a1.plusTol - a1.minusTol);
+  assert.ok(Math.abs(a1Mid - 10.2) < 1e-5, `expected preserved midpoint 10.2, got ${a1Mid}`);
+
+  // 2) Uniform and triangular distributions achieve targetCpk = 1.67
+  const unif = optimizeToleranceAllocation(
+    [
+      { id: 'u1', nominal: 10, plusTol: 0.2, minusTol: 0.2, distribution: 'uniform' },
+      { id: 'u2', nominal: 10, plusTol: 0.2, minusTol: 0.2, distribution: 'uniform' },
+    ],
+    { lsl: 19.7, usl: 20.3 },
+    1.67,
+  );
+  assert.ok(unif.achievedCpk >= 1.65 && unif.achievedCpk <= 1.70, `uniform achievedCpk=${unif.achievedCpk}`);
+
+  const tri = optimizeToleranceAllocation(
+    [
+      { id: 't1', nominal: 10, plusTol: 0.2, minusTol: 0.2, distribution: 'triangular', minHalfTolMM: 0.09 },
+      { id: 't2', nominal: 10, plusTol: 0.2, minusTol: 0.2, distribution: 'triangular' },
+    ],
+    { lsl: 19.7, usl: 20.3 },
+    1.67,
+  );
+  // Active-set Lagrange renormalization absorbs clamped t1 into t2
+  assert.ok(tri.achievedCpk >= 1.65 && tri.achievedCpk <= 1.70, `triangular active-set achievedCpk=${tri.achievedCpk}`);
+
+  // 3) 3D stationary cusp: radial eccentricity Math.hypot(dx, dy) around (0, 0)
+  const rad = analyzeToleranceStackUp3D(
+    [
+      { id: 'dx', nominal: 0, plusTol: 0.1, minusTol: 0.1 },
+      { id: 'dy', nominal: 0, plusTol: 0.1, minusTol: 0.1 },
+    ],
+    v => Math.hypot(v.dx, v.dy),
+    { spec: { usl: 0.10 }, samples: 10_000, seed: 5174 },
+  );
+  assert.ok(rad.rss.sigma > 0.015 && rad.rss.sigma < 0.05, `expected non-zero cusp rss.sigma, got ${rad.rss.sigma}`);
+  assert.ok(rad.rss.capability.yieldRate < 0.999, `expected <100% RSS yield, got ${rad.rss.capability.yieldRate}`);
+  assert.equal(rad.rss.capability.passesSpec, false);
+  assert.ok(Math.abs(rad.contributors[0].percentContribution - 50) < 1e-6);
+  assert.ok(Math.abs(rad.contributors[1].percentContribution - 50) < 1e-6);
+
+  // 4) 3D smooth stationary quadratic: f(x) = x^2 at x = 0 matches closed-form E[X^2]=sigma^2, Std[X^2]=sqrt(2)*sigma^2
+  const sigX = 0.1 / 3;
+  const quad = analyzeToleranceStackUp3D(
+    [{ id: 'x', nominal: 0, plusTol: 0.1, minusTol: 0.1 }],
+    v => v.x * v.x,
+    { samples: 0 },
+  );
+  assert.ok(Math.abs(quad.mean - sigX * sigX) < 1e-8, `quad mean=${quad.mean} vs ${sigX * sigX}`);
+  assert.ok(Math.abs(quad.rss.sigma - Math.SQRT2 * sigX * sigX) < 1e-8, `quad sigma=${quad.rss.sigma}`);
+});

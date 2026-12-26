@@ -91,6 +91,9 @@ interface PlanarFacePatch {
   readonly points3D: readonly Vec3[];
 }
 
+type Vec2 = readonly [number, number];
+type Tri3 = readonly [Vec3, Vec3, Vec3];
+
 interface CoplanarSheet {
   readonly id: number;
   readonly normal: Vec3;
@@ -100,7 +103,8 @@ interface CoplanarSheet {
   readonly vAxis: Vec3;
   readonly faceIds: readonly string[];
   readonly bounds2D: MidsurfaceBounds2D;
-  readonly areaMm2: number;
+  readonly triangles: Tri3[];
+  areaMm2: number;
 }
 
 const DEFAULT_MIN_THICKNESS_MM = 0.1;
@@ -154,6 +158,177 @@ function basisFromNormal(n: Vec3): { readonly uAxis: Vec3; readonly vAxis: Vec3 
   const uAxis = unit3(cross3(ref, n));
   const vAxis = unit3(cross3(n, uAxis));
   return { uAxis, vAxis };
+}
+
+function cross2(o: Vec2, a: Vec2, b: Vec2): number {
+  return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+}
+
+/** Andrew's monotone chain 2D convex hull in CCW order. */
+function convexHull2D(pts: readonly Vec2[]): Vec2[] {
+  if (pts.length <= 2) return pts.slice();
+  const sorted = pts.slice().sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+  const lower: Vec2[] = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross2(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-12) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper: Vec2[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross2(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-12) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+/**
+ * Computes a rotation-invariant minimum-area OBB tangent frame `(uAxis, vAxis)` in the sheet's
+ * plane using the 2D convex hull of its projected boundary vertices.
+ */
+function obbBasisFromPoints(
+  points: readonly Vec3[],
+  origin: Vec3,
+  normal: Vec3,
+): { readonly uAxis: Vec3; readonly vAxis: Vec3; readonly bounds2D: MidsurfaceBounds2D } {
+  const base = basisFromNormal(normal);
+  const pts2D: Vec2[] = points.map(p => {
+    const d = sub3(p, origin);
+    return [dot3(d, base.uAxis), dot3(d, base.vAxis)];
+  });
+  const hull = convexHull2D(pts2D);
+  if (hull.length < 2) {
+    return {
+      uAxis: base.uAxis,
+      vAxis: base.vAxis,
+      bounds2D: boundsOfProjected(points, origin, base.uAxis, base.vAxis),
+    };
+  }
+
+  let bestArea = Infinity;
+  let bestCos = 1;
+  let bestSin = 0;
+
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const edgeLen = Math.hypot(dx, dy);
+    if (edgeLen < 1e-9) continue;
+    const c = dx / edgeLen;
+    const s = dy / edgeLen;
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (const h of hull) {
+      const u = c * h[0] + s * h[1];
+      const v = -s * h[0] + c * h[1];
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    const area = (maxU - minU) * (maxV - minV);
+    if (area < bestArea - 1e-9) {
+      bestArea = area;
+      bestCos = c;
+      bestSin = s;
+    }
+  }
+
+  let uAxis = unit3(add3(scale3(base.uAxis, bestCos), scale3(base.vAxis, bestSin)));
+  let vAxis = unit3(cross3(normal, uAxis));
+  let bounds2D = boundsOfProjected(points, origin, uAxis, vAxis);
+
+  // Canonicalize so spanU >= spanV and uAxis has a deterministic positive leading component
+  if (bounds2D.maxV - bounds2D.minV > bounds2D.maxU - bounds2D.minU + 1e-7) {
+    const nextU = vAxis;
+    const nextV = scale3(uAxis, -1);
+    uAxis = nextU;
+    vAxis = nextV;
+    bounds2D = boundsOfProjected(points, origin, uAxis, vAxis);
+  }
+  if (
+    uAxis[0] < -1e-9 ||
+    (Math.abs(uAxis[0]) <= 1e-9 && uAxis[1] < -1e-9) ||
+    (Math.abs(uAxis[0]) <= 1e-9 && Math.abs(uAxis[1]) <= 1e-9 && uAxis[2] < 0)
+  ) {
+    uAxis = scale3(uAxis, -1);
+    vAxis = scale3(vAxis, -1);
+    bounds2D = boundsOfProjected(points, origin, uAxis, vAxis);
+  }
+
+  return { uAxis, vAxis, bounds2D };
+}
+
+/** Sutherland-Hodgman clip of a 2D convex polygon against the left half-plane of directed edge A -> B. */
+function clipPolyHalfPlane2D(poly: readonly Vec2[], a: Vec2, b: Vec2): Vec2[] {
+  if (poly.length === 0) return [];
+  const out: Vec2[] = [];
+  const ex = b[0] - a[0];
+  const ey = b[1] - a[1];
+  const side = (p: Vec2): number => ex * (p[1] - a[1]) - ey * (p[0] - a[0]);
+
+  let prev = poly[poly.length - 1];
+  let prevS = side(prev);
+  for (const cur of poly) {
+    const curS = side(cur);
+    const prevIn = prevS >= -1e-12;
+    const curIn = curS >= -1e-12;
+    if (curIn) {
+      if (!prevIn) {
+        const denom = prevS - curS;
+        const t = Math.abs(denom) > 1e-18 ? prevS / denom : 0.5;
+        out.push([prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])]);
+      }
+      out.push(cur);
+    } else if (prevIn) {
+      const denom = prevS - curS;
+      const t = Math.abs(denom) > 1e-18 ? prevS / denom : 0.5;
+      out.push([prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])]);
+    }
+    prev = cur;
+    prevS = curS;
+  }
+  return out;
+}
+
+/** Exact 2D intersection area and area-weighted centroid of two triangles. */
+function intersectTriangles2D(
+  t1: readonly [Vec2, Vec2, Vec2],
+  t2: readonly [Vec2, Vec2, Vec2],
+): { readonly area: number; readonly cu: number; readonly cv: number } {
+  const ccw1: Vec2[] = cross2(t1[0], t1[1], t1[2]) >= 0 ? [t1[0], t1[1], t1[2]] : [t1[0], t1[2], t1[1]];
+  const ccw2: readonly [Vec2, Vec2, Vec2] =
+    cross2(t2[0], t2[1], t2[2]) >= 0 ? [t2[0], t2[1], t2[2]] : [t2[0], t2[2], t2[1]];
+
+  let poly: Vec2[] = ccw1;
+  poly = clipPolyHalfPlane2D(poly, ccw2[0], ccw2[1]);
+  if (poly.length < 3) return { area: 0, cu: 0, cv: 0 };
+  poly = clipPolyHalfPlane2D(poly, ccw2[1], ccw2[2]);
+  if (poly.length < 3) return { area: 0, cu: 0, cv: 0 };
+  poly = clipPolyHalfPlane2D(poly, ccw2[2], ccw2[0]);
+  if (poly.length < 3) return { area: 0, cu: 0, cv: 0 };
+
+  let area2 = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    const q = poly[(i + 1) % poly.length];
+    const cr = p[0] * q[1] - q[0] * p[1];
+    area2 += cr;
+    cx += (p[0] + q[0]) * cr;
+    cy += (p[1] + q[1]) * cr;
+  }
+  const area = 0.5 * Math.abs(area2);
+  if (area < 1e-10) return { area: 0, cu: 0, cv: 0 };
+  return { area, cu: cx / (3 * area2), cv: cy / (3 * area2) };
 }
 
 function extractFaceVertices3D(brep: Brep, face: BrepFace): Vec3[] {
@@ -371,15 +546,14 @@ export function analyzeMidsurface(
     const n = grp[0].normal;
     const offset = grp.reduce((s, p) => s + p.offset, 0) / grp.length;
     const origin = scale3(n, offset);
-    const { uAxis, vAxis } = basisFromNormal(n);
     const allPts: Vec3[] = [];
     const faceIds: string[] = [];
     for (const p of grp) {
       faceIds.push(p.faceId);
       for (const pt of p.points3D) allPts.push(pt);
     }
-    const bounds2D = boundsOfProjected(allPts, origin, uAxis, vAxis);
-    const areaMm2 = Math.max(0, bounds2D.maxU - bounds2D.minU) * Math.max(0, bounds2D.maxV - bounds2D.minV);
+    const { uAxis, vAxis, bounds2D } = obbBasisFromPoints(allPts, origin, n);
+    const bboxAreaMm2 = Math.max(0, bounds2D.maxU - bounds2D.minU) * Math.max(0, bounds2D.maxV - bounds2D.minV);
     return {
       id: idx,
       normal: n,
@@ -389,12 +563,46 @@ export function analyzeMidsurface(
       vAxis,
       faceIds: faceIds.sort(),
       bounds2D,
-      areaMm2,
+      triangles: [],
+      areaMm2: bboxAreaMm2,
     };
   });
 
-  // Tessellate B-rep once for exact solid-interior occupancy certification
+  // Tessellate B-rep once for exact triangulated face areas, 2D overlap, and solid-interior certification
   const mesh = tessellateBrep(brep);
+  const meshTriCount = Math.floor(mesh.indices.length / 3);
+  const sheetTriArea = new Float64Array(sheets.length);
+  for (let t = 0; t < meshTriCount; t++) {
+    const i0 = mesh.indices[t * 3] * 3;
+    const i1 = mesh.indices[t * 3 + 1] * 3;
+    const i2 = mesh.indices[t * 3 + 2] * 3;
+    const p0: Vec3 = [mesh.positions[i0], mesh.positions[i0 + 1], mesh.positions[i0 + 2]];
+    const p1: Vec3 = [mesh.positions[i1], mesh.positions[i1 + 1], mesh.positions[i1 + 2]];
+    const p2: Vec3 = [mesh.positions[i2], mesh.positions[i2 + 1], mesh.positions[i2 + 2]];
+    const cr = cross3(sub3(p1, p0), sub3(p2, p0));
+    const crLen = len3(cr);
+    if (crLen < 1e-10) continue;
+    const triNormal: Vec3 = [cr[0] / crLen, cr[1] / crLen, cr[2] / crLen];
+    const triArea = 0.5 * crLen;
+    for (let si = 0; si < sheets.length; si++) {
+      const sh = sheets[si];
+      if (dot3(sh.normal, triNormal) < cosNormalTol) continue;
+      if (
+        Math.abs(dot3(sh.normal, p0) - sh.offset) <= coplanarTolMm &&
+        Math.abs(dot3(sh.normal, p1) - sh.offset) <= coplanarTolMm &&
+        Math.abs(dot3(sh.normal, p2) - sh.offset) <= coplanarTolMm
+      ) {
+        sh.triangles.push([p0, p1, p2]);
+        sheetTriArea[si] += triArea;
+        break;
+      }
+    }
+  }
+  for (let si = 0; si < sheets.length; si++) {
+    if (sheets[si].triangles.length > 0) {
+      sheets[si].areaMm2 = sheetTriArea[si];
+    }
+  }
 
   // 3. Pair opposing thin-wall coplanar sheets
   interface CandidateWallPair {
@@ -407,6 +615,27 @@ export function analyzeMidsurface(
     readonly uAxis: Vec3;
     readonly vAxis: Vec3;
   }
+
+  const projectTri2D = (
+    tri: Tri3,
+    origin: Vec3,
+    uAxis: Vec3,
+    vAxis: Vec3,
+  ): { readonly verts: readonly [Vec2, Vec2, Vec2]; readonly minU: number; readonly maxU: number; readonly minV: number; readonly maxV: number } => {
+    const p0 = sub3(tri[0], origin);
+    const p1 = sub3(tri[1], origin);
+    const p2 = sub3(tri[2], origin);
+    const u0 = dot3(p0, uAxis), v0 = dot3(p0, vAxis);
+    const u1 = dot3(p1, uAxis), v1 = dot3(p1, vAxis);
+    const u2 = dot3(p2, uAxis), v2 = dot3(p2, vAxis);
+    return {
+      verts: [[u0, v0], [u1, v1], [u2, v2]],
+      minU: Math.min(u0, u1, u2),
+      maxU: Math.max(u0, u1, u2),
+      minV: Math.min(v0, v1, v2),
+      maxV: Math.max(v0, v1, v2),
+    };
+  };
 
   const candidates: CandidateWallPair[] = [];
   for (let i = 0; i < sheets.length; i++) {
@@ -422,7 +651,7 @@ export function analyzeMidsurface(
       const thickness = dot3(sub3(a.origin, b.origin), a.normal);
       if (thickness < minThicknessMm || thickness > maxThicknessMm) continue;
 
-      // Project B's 4 bbox corners into A's (uAxis, vAxis) frame
+      // Project B's 4 OBB corners into A's (uAxis, vAxis) frame
       const bCorners3D: Vec3[] = [
         add3(add3(b.origin, scale3(b.uAxis, b.bounds2D.minU)), scale3(b.vAxis, b.bounds2D.minV)),
         add3(add3(b.origin, scale3(b.uAxis, b.bounds2D.maxU)), scale3(b.vAxis, b.bounds2D.minV)),
@@ -434,25 +663,53 @@ export function analyzeMidsurface(
       const maxU = Math.min(a.bounds2D.maxU, bInA.maxU);
       const minV = Math.max(a.bounds2D.minV, bInA.minV);
       const maxV = Math.min(a.bounds2D.maxV, bInA.maxV);
-      if (maxU <= minU + 1e-4 || maxV <= minV + 1e-4) continue;
+      const spanU = maxU - minU;
+      const spanV = maxV - minV;
+      if (spanU <= 1e-4 || spanV <= 1e-4) continue;
 
-      const overlapArea = (maxU - minU) * (maxV - minV);
-      const refArea = Math.min(a.areaMm2, b.areaMm2);
-      if (overlapArea / Math.max(1e-9, refArea) < minOverlapRatio) continue;
+      // Reject narrow side thickness faces (slenderness aspect ratio < 1.25 -> not a thin wall)
+      if (thickness >= 0.8 * Math.min(spanU, spanV)) continue;
 
-      // Verify solid-interior occupancy at a 3x3 sample grid on the mid-plane (rejects open air channels!)
       const midOrigin = sub3(a.origin, scale3(a.normal, 0.5 * thickness));
+      const refArea = Math.min(a.areaMm2, b.areaMm2);
+      let overlapArea = 0;
+      let insideArea = 0;
       let insideHits = 0;
-      const sampleFracs = [0.2, 0.5, 0.8];
-      for (const fu of sampleFracs) {
-        for (const fv of sampleFracs) {
-          const su = minU + fu * (maxU - minU);
-          const sv = minV + fv * (maxV - minV);
-          const probe = add3(add3(midOrigin, scale3(a.uAxis, su)), scale3(a.vAxis, sv));
-          if (isPointInsideMesh(probe, mesh.positions, mesh.indices)) insideHits++;
+
+      if (a.triangles.length > 0 && b.triangles.length > 0) {
+        const trisA = a.triangles.map(t => projectTri2D(t, a.origin, a.uAxis, a.vAxis));
+        const trisB = b.triangles.map(t => projectTri2D(t, a.origin, a.uAxis, a.vAxis));
+        for (const ta of trisA) {
+          for (const tb of trisB) {
+            if (ta.maxU < tb.minU - 1e-6 || tb.maxU < ta.minU - 1e-6 || ta.maxV < tb.minV - 1e-6 || tb.maxV < ta.minV - 1e-6) {
+              continue;
+            }
+            const inter = intersectTriangles2D(ta.verts, tb.verts);
+            if (inter.area <= 1e-6) continue;
+            overlapArea += inter.area;
+            const probe = add3(add3(midOrigin, scale3(a.uAxis, inter.cu)), scale3(a.vAxis, inter.cv));
+            if (isPointInsideMesh(probe, mesh.positions, mesh.indices)) {
+              insideArea += inter.area;
+              insideHits++;
+            }
+          }
         }
+        if (overlapArea / Math.max(1e-9, refArea) < minOverlapRatio) continue;
+        if (insideHits < 1 || insideArea < 0.5 * overlapArea) continue;
+      } else {
+        overlapArea = spanU * spanV;
+        if (overlapArea / Math.max(1e-9, refArea) < minOverlapRatio) continue;
+        const sampleFracs = [0.2, 0.5, 0.8];
+        for (const fu of sampleFracs) {
+          for (const fv of sampleFracs) {
+            const su = minU + fu * spanU;
+            const sv = minV + fv * spanV;
+            const probe = add3(add3(midOrigin, scale3(a.uAxis, su)), scale3(a.vAxis, sv));
+            if (isPointInsideMesh(probe, mesh.positions, mesh.indices)) insideHits++;
+          }
+        }
+        if (insideHits < 3) continue;
       }
-      if (insideHits < 3) continue;
 
       candidates.push({
         a,
