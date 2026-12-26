@@ -1,20 +1,33 @@
 import type { BarocadParamUnit } from './types.js';
+import {
+  EXPR_FUNCS,
+  UNIT_SPECS,
+  combineDivDim,
+  combineMulDim,
+  combineScalarAdditiveDim,
+  combineUnitHint,
+  formatDimLabel,
+  isCompoundDim,
+  mkScalar,
+  mkSentinelScalar,
+  scaleDimExponents,
+  type ExprCompoundDim,
+  type ExprDim,
+  type ExprScalarValue,
+} from './exprDimensions.js';
+
+export {
+  formatDimLabel,
+  isCompoundDim,
+  type ExprCompoundDim,
+  type ExprDim,
+  type ExprScalarValue,
+};
 
 type ExprToken =
   | { kind: 'num'; value: number }
   | { kind: 'id'; value: string }
   | { kind: 'op'; value: string };
-
-export type ExprDim = 'scalar' | 'length' | 'angle';
-
-export interface ExprScalarValue {
-  readonly kind: 'scalar';
-  readonly val: number;
-  readonly dim: ExprDim;
-  readonly unit?: BarocadParamUnit;
-  readonly isDryParam?: boolean;
-  readonly isSentinel?: boolean;
-}
 
 export interface ExprListValue {
   readonly kind: 'list';
@@ -98,234 +111,12 @@ function readEnvSymbols(
   return (env as Record<symbol, unknown>)[ENV_SYMBOLS_KEY] as ExprSymbolTable | undefined;
 }
 
-interface UnitSpec {
-  readonly scale: number;
-  readonly dim: ExprDim;
-  readonly unit: BarocadParamUnit;
-}
-
-const UNIT_SPECS: ReadonlyMap<string, UnitSpec> = new Map<string, UnitSpec>([
-  ['mm', { scale: 1, dim: 'length', unit: 'mm' }],
-  ['cm', { scale: 10, dim: 'length', unit: 'cm' }],
-  ['m', { scale: 1000, dim: 'length', unit: 'm' }],
-  ['in', { scale: 25.4, dim: 'length', unit: 'in' }],
-  ['deg', { scale: 1, dim: 'angle', unit: 'deg' }],
-  ['rad', { scale: 180 / Math.PI, dim: 'angle', unit: 'rad' }],
-]);
-
-interface ExprFuncSpec {
-  readonly minArgs: number;
-  readonly maxArgs: number;
-  readonly eval: (args: readonly ExprScalarValue[], dryRun: boolean) => ExprScalarValue;
-}
-
-function combineAdditiveDim(d1: ExprDim, d2: ExprDim, opLabel: string): ExprDim {
-  if (d1 === d2) return d1;
-  if (d1 === 'scalar') return d2;
-  if (d2 === 'scalar') return d1;
-  throw new Error(`Dimension mismatch in "${opLabel}": cannot combine ${d1} and ${d2}`);
-}
-
-function combineUnitHint(
-  a: ExprScalarValue,
-  b: ExprScalarValue,
-): BarocadParamUnit | undefined {
-  if (a.unit && !b.unit) return a.unit;
-  if (b.unit && !a.unit) return b.unit;
-  if (a.unit && b.unit && a.unit === b.unit) return a.unit;
-  return undefined;
-}
-
 function expectScalar(v: ExprValue, context: string): ExprScalarValue {
   if (v.kind !== 'scalar') {
     throw new Error(`Cannot use list of ${v.items.length} items as scalar in ${context}`);
   }
   return v;
 }
-
-function trigInputRadians(arg: ExprScalarValue, fnName: string): number {
-  if (arg.dim === 'length') {
-    throw new Error(`Dimension mismatch in ${fnName}(...): cannot pass length quantity to trigonometric function`);
-  }
-  return arg.dim === 'angle' ? (arg.val * Math.PI) / 180 : arg.val;
-}
-
-const mkScalar = (
-  val: number,
-  dim: ExprDim,
-  unit?: BarocadParamUnit,
-  isSentinel?: boolean,
-): ExprScalarValue => ({
-  kind: 'scalar',
-  val,
-  dim,
-  ...(unit ? { unit } : {}),
-  ...(isSentinel ? { isSentinel: true } : {}),
-});
-
-const mkSentinelScalar = (): ExprScalarValue => ({
-  kind: 'scalar',
-  val: 1,
-  dim: 'scalar',
-  isSentinel: true,
-});
-
-const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, ExprFuncSpec>([
-  [
-    'sin',
-    {
-      minArgs: 1,
-      maxArgs: 1,
-      eval: ([x], dryRun) => {
-        const r = trigInputRadians(x, 'sin');
-        return mkScalar(dryRun ? 0 : Math.sin(r), 'scalar');
-      },
-    },
-  ],
-  [
-    'cos',
-    {
-      minArgs: 1,
-      maxArgs: 1,
-      eval: ([x], dryRun) => {
-        const r = trigInputRadians(x, 'cos');
-        return mkScalar(dryRun ? 1 : Math.cos(r), 'scalar');
-      },
-    },
-  ],
-  [
-    'tan',
-    {
-      minArgs: 1,
-      maxArgs: 1,
-      eval: ([x], dryRun) => {
-        const r = trigInputRadians(x, 'tan');
-        if (dryRun) return mkScalar(0, 'scalar');
-        const c = Math.cos(r);
-        if (Math.abs(c) < 1e-12) throw new Error(`Domain error in tan(${x.val}): undefined at odd multiples of PI/2`);
-        return mkScalar(Math.sin(r) / c, 'scalar');
-      },
-    },
-  ],
-  [
-    'asin',
-    {
-      minArgs: 1,
-      maxArgs: 1,
-      eval: ([x], dryRun) => {
-        if (x.dim !== 'scalar') throw new Error(`Dimension mismatch in asin(...): expected scalar, got ${x.dim}`);
-        if (dryRun) return mkScalar(0, 'scalar');
-        if (x.val < -1 || x.val > 1) throw new Error(`Domain error in asin(${x.val}): argument must be in [-1, 1]`);
-        return mkScalar(Math.asin(x.val), 'scalar');
-      },
-    },
-  ],
-  [
-    'acos',
-    {
-      minArgs: 1,
-      maxArgs: 1,
-      eval: ([x], dryRun) => {
-        if (x.dim !== 'scalar') throw new Error(`Dimension mismatch in acos(...): expected scalar, got ${x.dim}`);
-        if (dryRun) return mkScalar(0, 'scalar');
-        if (x.val < -1 || x.val > 1) throw new Error(`Domain error in acos(${x.val}): argument must be in [-1, 1]`);
-        return mkScalar(Math.acos(x.val), 'scalar');
-      },
-    },
-  ],
-  [
-    'atan2',
-    {
-      minArgs: 2,
-      maxArgs: 2,
-      eval: ([y, x], dryRun) => {
-        combineAdditiveDim(y.dim, x.dim, 'atan2');
-        return mkScalar(dryRun ? 0 : Math.atan2(y.val, x.val), 'scalar');
-      },
-    },
-  ],
-  [
-    'sqrt',
-    {
-      minArgs: 1,
-      maxArgs: 1,
-      eval: ([x], dryRun) => {
-        if (dryRun) return mkScalar(0, 'scalar');
-        if (x.val < 0) throw new Error(`Domain error in sqrt(${x.val}): argument must be >= 0`);
-        return mkScalar(Math.sqrt(x.val), 'scalar');
-      },
-    },
-  ],
-  ['abs', { minArgs: 1, maxArgs: 1, eval: ([x], dryRun) => mkScalar(dryRun ? 0 : Math.abs(x.val), x.dim, x.unit) }],
-  [
-    'min',
-    {
-      minArgs: 1,
-      maxArgs: Infinity,
-      eval: (xs, dryRun) => {
-        let dim: ExprDim = xs[0].dim;
-        for (let i = 1; i < xs.length; i++) dim = combineAdditiveDim(dim, xs[i].dim, 'min');
-        return mkScalar(dryRun ? 0 : Math.min(...xs.map((a) => a.val)), dim, xs[0].unit);
-      },
-    },
-  ],
-  [
-    'max',
-    {
-      minArgs: 1,
-      maxArgs: Infinity,
-      eval: (xs, dryRun) => {
-        let dim: ExprDim = xs[0].dim;
-        for (let i = 1; i < xs.length; i++) dim = combineAdditiveDim(dim, xs[i].dim, 'max');
-        return mkScalar(dryRun ? 0 : Math.max(...xs.map((a) => a.val)), dim, xs[0].unit);
-      },
-    },
-  ],
-  ['floor', { minArgs: 1, maxArgs: 1, eval: ([x], dryRun) => mkScalar(dryRun ? 0 : Math.floor(x.val), x.dim, x.unit) }],
-  ['ceil', { minArgs: 1, maxArgs: 1, eval: ([x], dryRun) => mkScalar(dryRun ? 0 : Math.ceil(x.val), x.dim, x.unit) }],
-  ['round', { minArgs: 1, maxArgs: 1, eval: ([x], dryRun) => mkScalar(dryRun ? 0 : Math.round(x.val), x.dim, x.unit) }],
-  [
-    'rad',
-    {
-      minArgs: 1,
-      maxArgs: 1,
-      eval: ([deg], dryRun) => {
-        if (deg.dim === 'length') throw new Error('Dimension mismatch in rad(...): cannot convert length to radians');
-        return mkScalar(dryRun ? 0 : (deg.val * Math.PI) / 180, 'scalar');
-      },
-    },
-  ],
-  [
-    'deg',
-    {
-      minArgs: 1,
-      maxArgs: 1,
-      eval: ([rad], dryRun) => {
-        if (rad.dim === 'length') throw new Error('Dimension mismatch in deg(...): cannot convert length to degrees');
-        const val = rad.dim === 'angle' ? rad.val : (rad.val * 180) / Math.PI;
-        return mkScalar(dryRun ? 0 : val, 'scalar');
-      },
-    },
-  ],
-  [
-    'pow',
-    {
-      minArgs: 2,
-      maxArgs: 2,
-      eval: ([base, exp], dryRun) => {
-        if (exp.dim !== 'scalar') {
-          throw new Error(`Dimension mismatch in pow(...): exponent must be scalar, got ${exp.dim}`);
-        }
-        if (dryRun) return mkScalar(1, 'scalar');
-        const res = Math.pow(base.val, exp.val);
-        if (!Number.isFinite(res)) {
-          throw new Error(`Domain error in pow(${base.val}, ${exp.val})`);
-        }
-        return mkScalar(res, 'scalar');
-      },
-    },
-  ],
-]);
 
 export function isReservedExprIdentifier(name: string): boolean {
   const lower = name.toLowerCase();
@@ -452,9 +243,14 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       }
       const sTrue = whenTrue.kind === 'scalar' ? whenTrue : mkScalar(0, 'scalar');
       const sFalse = whenFalse.kind === 'scalar' ? whenFalse : mkScalar(0, 'scalar');
-      const dim = combineAdditiveDim(sTrue.dim, sFalse.dim, '?:');
-      const unit = combineUnitHint(sTrue, sFalse);
-      return mkScalar(dryRun ? 0 : takeTrue ? sTrue.val : sFalse.val, dim, unit);
+      const dim = combineScalarAdditiveDim(sTrue, sFalse, '?:', dryRun);
+      const unit = combineUnitHint(sTrue, sFalse, dim);
+      return mkScalar(
+        dryRun ? 0 : takeTrue ? sTrue.val : sFalse.val,
+        dim,
+        unit,
+        cond.isDryParam || sTrue.isDryParam || sFalse.isDryParam,
+      );
     }
     depth--;
     return condOrVal;
@@ -502,9 +298,9 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         left = mkSentinelScalar();
         continue;
       }
-      combineAdditiveDim(l.dim, r.dim, op);
+      combineScalarAdditiveDim(l, r, op, dryRun);
       const eq = Math.abs(l.val - r.val) < 1e-9;
-      left = mkScalar(dryRun ? 0 : (op === '==' ? eq : !eq) ? 1 : 0, 'scalar');
+      left = mkScalar(dryRun ? 0 : (op === '==' ? eq : !eq) ? 1 : 0, 'scalar', undefined, l.isDryParam || r.isDryParam);
     }
     return left;
   };
@@ -522,7 +318,7 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         left = mkSentinelScalar();
         continue;
       }
-      combineAdditiveDim(l.dim, r.dim, op);
+      combineScalarAdditiveDim(l, r, op, dryRun);
       const cmp =
         op === '<'
           ? l.val < r.val
@@ -531,7 +327,7 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
             : op === '>'
               ? l.val > r.val
               : l.val >= r.val;
-      left = mkScalar(dryRun ? 0 : cmp ? 1 : 0, 'scalar');
+      left = mkScalar(dryRun ? 0 : cmp ? 1 : 0, 'scalar', undefined, l.isDryParam || r.isDryParam);
     }
     return left;
   };
@@ -546,9 +342,14 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         left = mkSentinelScalar();
         continue;
       }
-      const dim = combineAdditiveDim(l.dim, r.dim, op);
-      const unit = combineUnitHint(l, r);
-      left = mkScalar(dryRun ? 0 : op === '+' ? l.val + r.val : l.val - r.val, dim, unit);
+      const dim = combineScalarAdditiveDim(l, r, op, dryRun);
+      const unit = combineUnitHint(l, r, dim);
+      left = mkScalar(
+        dryRun ? 0 : op === '+' ? l.val + r.val : l.val - r.val,
+        dim,
+        unit,
+        l.isDryParam || r.isDryParam,
+      );
     }
     return left;
   };
@@ -566,21 +367,20 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         left = mkSentinelScalar();
         continue;
       }
+      const isDry = l.isDryParam || r.isDryParam;
       if (op === '*') {
-        const dim: ExprDim =
-          l.dim === 'scalar' ? r.dim : r.dim === 'scalar' ? l.dim : 'scalar';
+        const dim = combineMulDim(l.dim, r.dim);
         const unit = l.dim === 'scalar' ? r.unit : r.dim === 'scalar' ? l.unit : undefined;
-        left = mkScalar(dryRun ? 0 : l.val * r.val, dim, dim !== 'scalar' ? unit : undefined);
+        left = mkScalar(dryRun ? 0 : l.val * r.val, dim, unit, isDry);
       } else if (op === '/') {
         if (!dryRun && Math.abs(r.val) < 1e-12) throw new Error('Division by zero');
-        const dim: ExprDim =
-          l.dim === r.dim ? 'scalar' : r.dim === 'scalar' ? l.dim : 'scalar';
-        const unit = dim !== 'scalar' && r.dim === 'scalar' ? l.unit : undefined;
-        left = mkScalar(dryRun ? 0 : l.val / r.val, dim, unit);
+        const dim = combineDivDim(l.dim, r.dim);
+        const unit = r.dim === 'scalar' ? l.unit : undefined;
+        left = mkScalar(dryRun ? 0 : l.val / r.val, dim, unit, isDry);
       } else {
-        const dim = combineAdditiveDim(l.dim, r.dim, '%');
+        const dim = combineScalarAdditiveDim(l, r, '%', dryRun);
         if (!dryRun && Math.abs(r.val) < 1e-12) throw new Error('Division by zero in modulo');
-        left = mkScalar(dryRun ? 0 : l.val % r.val, dim, combineUnitHint(l, r));
+        left = mkScalar(dryRun ? 0 : l.val % r.val, dim, combineUnitHint(l, r, dim), isDry);
       }
     }
     return left;
@@ -604,9 +404,9 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
       }
       const op = ops[i];
       if (op === '-') {
-        cur = mkScalar(-s.val, s.dim, s.unit);
+        cur = mkScalar(-s.val, s.dim, s.unit, s.isDryParam);
       } else if (op === '!') {
-        cur = mkScalar(dryRun ? 0 : isTruthy(s.val) ? 0 : 1, 'scalar');
+        cur = mkScalar(dryRun ? 0 : isTruthy(s.val) ? 0 : 1, 'scalar', undefined, s.isDryParam);
       }
     }
     return cur;
@@ -624,14 +424,15 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         return mkSentinelScalar();
       }
       if (exp.dim !== 'scalar') {
-        throw new Error(`Dimension mismatch in "^": exponent must be scalar, got ${exp.dim}`);
+        throw new Error(`Dimension mismatch in "^": exponent must be scalar, got ${formatDimLabel(exp.dim)}`);
       }
-      if (dryRun) return mkScalar(1, 'scalar');
+      const outDim = dryRun && exp.isDryParam ? b.dim : scaleDimExponents(b.dim, exp.val);
+      if (dryRun) return mkScalar(1, outDim, undefined, b.isDryParam || exp.isDryParam);
       const res = Math.pow(b.val, exp.val);
       if (!Number.isFinite(res)) {
         throw new Error(`Domain error in "${b.val} ^ ${exp.val}"`);
       }
-      return mkScalar(res, 'scalar');
+      return mkScalar(res, outDim, outDim === b.dim ? b.unit : undefined);
     }
     return base;
   };

@@ -747,3 +747,131 @@ box blk size=[20 * sin(a), 20 * sin(b), 10]
     assert.match(doubleUnitParam.errors[0] ?? '', /Dimension mismatch/i);
   }
 });
+
+test('Explicit mate gear module/pressure_angle warnings outside pitch contact and exact (L, A) dimension algebra (#5585, #5586)', () => {
+  // 1. #5585: Explicit `mate ... gear` emits module & pressure_angle mismatch warnings even outside pitch-contact distance,
+  // while deduplicating when already warned by pitch-contact auto-phase solver
+  const offContactModMismatch = compileBarocad(`
+gear ring teeth=36 module=2 h=10 internal=true rim=6
+gear p1 teeth=12 module=3 h=10 at=[24, 0, 0]
+mate m1 gear ring p1
+`);
+  assert.equal(offContactModMismatch.ok, true, offContactModMismatch.ok ? '' : offContactModMismatch.errors.join('; '));
+  if (offContactModMismatch.ok) {
+    const modWarnings = offContactModMismatch.warnings.filter((w) => /Gear module mismatch/i.test(w));
+    assert.equal(modWarnings.length, 1, `expected 1 module mismatch warning, got: ${JSON.stringify(offContactModMismatch.warnings)}`);
+  }
+
+  // At exact pitch-contact distance (18mm), pitch-contact warning and mate gear check must deduplicate to 1 warning
+  const onContactModMismatch = compileBarocad(`
+gear ring teeth=36 module=2 h=10 internal=true rim=6
+gear p1 teeth=12 module=3 h=10 at=[18, 0, 0]
+mate m1 gear ring p1
+`);
+  assert.equal(onContactModMismatch.ok, true);
+  if (onContactModMismatch.ok) {
+    const modWarnings = onContactModMismatch.warnings.filter((w) => /module mismatch/i.test(w));
+    assert.equal(modWarnings.length, 1, `expected deduplicated 1 warning, got: ${JSON.stringify(onContactModMismatch.warnings)}`);
+  }
+
+  // Gear-rack explicit mate outside pitch contact with module and pressure_angle mismatch (even with explicit ratio=)
+  const offContactRackMismatch = compileBarocad(`
+gear g1 teeth=14 module=2 pressure_angle=20 h=8 at=[0, 30, 0]
+rack rk teeth=10 module=3 pressure_angle=25 h=8
+mate mrk gear g1 rk ratio=-1.4
+`);
+  assert.equal(offContactRackMismatch.ok, true);
+  if (offContactRackMismatch.ok) {
+    assert.ok(
+      offContactRackMismatch.warnings.some((w) => /Gear-rack module mismatch/i.test(w)),
+      `expected Gear-rack module mismatch warning, got: ${JSON.stringify(offContactRackMismatch.warnings)}`,
+    );
+    assert.ok(
+      offContactRackMismatch.warnings.some((w) => /Gear-rack pressure_angle mismatch/i.test(w)),
+      `expected Gear-rack pressure_angle mismatch warning, got: ${JSON.stringify(offContactRackMismatch.warnings)}`,
+    );
+  }
+
+  // Compatible explicit mate gear emits 0 warnings
+  const validGearMate = compileBarocad(`
+gear ring teeth=36 module=2 h=10 internal=true rim=6
+gear p1 teeth=12 module=2 h=10 at=[24, 0, 0]
+mate m1 gear ring p1
+`);
+  assert.equal(validGearMate.ok, true);
+  if (validGearMate.ok) {
+    assert.equal(validGearMate.warnings.length, 0);
+  }
+
+  // 2. #5586 Part A: Chained right-associative exponentiation ^ and unary precedence identities
+  assert.equal(evaluateBarocadExpr('2 ^ 3 ^ 2', {}), 512);
+  assert.equal(evaluateBarocadExpr('-2 ^ 2', {}), -4);
+  assert.equal(evaluateBarocadExpr('2 ^ -3', {}), 0.125);
+  assert.equal(evaluateBarocadExpr('2 ^ -3 ^ 2', {}), 1 / 512);
+
+  const chainedPowModel = compileBarocad(`
+param a = 2 ^ 3 ^ 2
+let neg_sq = -2 ^ 2
+let neg_exp = 2 ^ -3
+let neg_chain = 2 ^ -3 ^ 2
+box b size=[a / 32, -neg_sq * 4, 80 * neg_exp]
+check neg_chain == 1 / 512
+`);
+  assert.equal(chainedPowModel.ok, true, chainedPowModel.ok ? '' : chainedPowModel.errors.join('; '));
+  if (chainedPowModel.ok) {
+    assert.equal(chainedPowModel.params[0]?.value, 512);
+    assert.equal(chainedPowModel.checks[0]?.passed, true);
+    const ev = evaluateDoc(chainedPowModel.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // 16 * 16 * 10 = 2560
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 2560) < 1e-4);
+    }
+  }
+
+  // 3. #5586 Part B: Exact (L, A) physical dimension algebra across *, /, ^, pow, sqrt
+  // Valid derived physical expressions:
+  // - sqrt((3mm)^2 + (4mm)^2) -> 5mm (L=1, A=0), + 5mm -> 10mm
+  // - (100mm * 20mm) / 50mm -> 40mm (L=1, A=0), + 1cm -> 50mm
+  // - 20mm / 5mm -> 4 (L=0, A=0 scalar)
+  // - (10mm / 2deg) * 6deg -> 30mm (L=1, A=0), + 5mm -> 35mm
+  assert.equal(evaluateBarocadExpr('sqrt((3mm) ^ 2 + pow(4mm, 2)) + 5mm', {}), 10);
+  assert.equal(evaluateBarocadExpr('(100mm * 20mm) / 50mm + 1cm', {}), 50);
+  assert.equal(evaluateBarocadExpr('sin((20mm / 40mm) * 60deg)', {}), Math.sin(Math.PI / 6));
+  assert.equal(evaluateBarocadExpr('(10mm / 2deg) * 6deg + 5mm', {}), 35);
+
+  const hypotFnModel = compileBarocad(`
+fn hypot_len(x, y) = sqrt(x ^ 2 + y ^ 2)
+let diag = hypot_len(6mm, 8mm) + 5mm
+box b size=[diag, 10, 10]
+`);
+  assert.equal(hypotFnModel.ok, true, hypotFnModel.ok ? '' : hypotFnModel.errors.join('; '));
+  if (hypotFnModel.ok) {
+    const ev = evaluateDoc(hypotFnModel.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // diag = 10 + 5 = 15 -> 15 * 10 * 10 = 1500
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 1500) < 1e-4);
+    }
+  }
+
+  // Compound dimension mismatches that previously collapsed to 'scalar' must now fail with Dimension mismatch!
+  for (const badDimSrc of [
+    'param b = 10mm * 2deg + 5mm\nbox blk size=[10, 10, 10]',
+    'param c = 10mm / 2deg + 5deg\nbox blk size=[10, 10, 10]',
+    'param d = (10mm) ^ 2 + 5deg\nbox blk size=[10, 10, 10]',
+    'param e = (10mm) ^ 2 + 5mm\nbox blk size=[10, 10, 10]',
+    'param f = pow(10mm, 2) + 5\nbox blk size=[10, 10, 10]',
+    'param g = sqrt(10mm) + 5mm\nbox blk size=[10, 10, 10]',
+    'let area = 10mm * 20mm\nbox blk size=[area + 5mm, 10, 10]',
+    'let area = (10mm) ^ 2\nbox blk size=[sin(area), 10, 10]',
+    'param area = 10mm * 20mm type=length\nbox blk size=[10, 10, 10]',
+    'param rate = 10mm / 2deg type=ratio\nbox blk size=[10, 10, 10]',
+  ]) {
+    const res = compileBarocad(badDimSrc);
+    assert.equal(res.ok, false, `expected Dimension mismatch for:\n${badDimSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0] ?? '', /Dimension mismatch/i);
+    }
+  }
+});
