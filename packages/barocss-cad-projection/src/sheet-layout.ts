@@ -1420,16 +1420,18 @@ function pickStandardScale(rawScale: number): number {
  * Compute deterministic, Y-up (bottom-left origin, mm) multi-view drawing sheet placements shared
  * identically by both `/pdf` and `/dxf` exporters.
  */
+const MAX_SHEET_VIEWS = 16;
+
 export function computeSheetLayout(
   doc: ProjectionDocument,
   options: SheetLayoutOptions = {},
 ): SheetLayout {
-  if (!doc.views.length || doc.views.length > 6) {
+  if (!doc.views.length || doc.views.length > MAX_SHEET_VIEWS) {
     throw projectionDiagnosticError(
       'SHEET_VIEW_COUNT_INVALID',
-      'Drawing sheet supports 1 to 6 projected views.',
-      'Provide a ProjectionDocument containing between 1 and 6 views.',
-      { measured: doc.views.length, limit: 6, unit: 'count' },
+      `Drawing sheet supports 1 to ${MAX_SHEET_VIEWS} projected views.`,
+      `Provide a ProjectionDocument containing between 1 and ${MAX_SHEET_VIEWS} views.`,
+      { measured: doc.views.length, limit: MAX_SHEET_VIEWS, unit: 'count' },
     );
   }
   const { widthMm: sheetWidthMm, heightMm: sheetHeightMm } = resolveSheetSizeMm(
@@ -1558,7 +1560,16 @@ export function computeSheetLayout(
     return fit;
   };
 
-  const cols = ordered.length === 1 ? 1 : ordered.length <= 4 ? 2 : 3;
+  const cols =
+    ordered.length === 1
+      ? 1
+      : ordered.length <= 4
+        ? 2
+        : ordered.length <= 6
+          ? 3
+          : ordered.length === 9
+            ? 3
+            : 4;
   const rows = Math.ceil(ordered.length / cols);
 
   // Single-view beside-title-block auto-scale optimization (SolidCraft #30741):

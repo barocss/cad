@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   booleanAnalytic,
+  evaluateCadPart,
   extrudeProfileWithHoles,
   projectBrepHiddenLines,
 } from '@barocss/cad';
@@ -16,6 +17,7 @@ import {
   createBrokenOutSectionView,
   createSteppedSectionView,
   exportDrawingDxf,
+  projectFourViews,
   renderDrawingSheetSvg,
   renderPdf,
   sampleClosedSpline2D,
@@ -264,4 +266,98 @@ test('section-views.ts contains zero node:* imports or DOM globals', () => {
   const src = fs.readFileSync(srcPath, 'utf8');
   assert.ok(!src.includes('node:'), 'Library code must not import node:* modules');
   assert.ok(!/\b(window|document|HTMLElement)\b/.test(src), 'Library code must not reference DOM globals');
+});
+
+test('#5162: composeSectionDrawingSheet merges brokenOut in place & computeSheetLayout/renderPdfBytes support >6 views on composed A3 sheets', () => {
+  const part = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+      { id: 'bx', kind: 'extrude', sketch: 'sk', height: 30 },
+      { id: 'ch', kind: 'chamfer', target: 'bx', distance: 10, edges: ['bx.side1|bx.top'] },
+      { id: 'h1', kind: 'hole', target: 'ch', face: 'bx.top', center: [-18, -10], radius: 6, throughAll: true },
+    ],
+  }).outputs[0].brep;
+
+  const topView = { toward: [0, 0, -1] as [number, number, number], up: [0, 1, 0] as [number, number, number] };
+  const frontViewYPos = { toward: [0, 1, 0] as [number, number, number], up: [0, 0, 1] as [number, number, number] };
+  const frontViewYNeg = { toward: [0, -1, 0] as [number, number, number], up: [0, 0, 1] as [number, number, number] };
+  const four = projectFourViews([part]);
+
+  // 1. Exact #5162 repro: 4 base + aux + stepped + aligned + brokenOut (non-matching basis -> 8 views) renders PDF cleanly!
+  const aux = createAuxiliaryView([part], { parentViewId: 'front', parentView: frontViewYPos, label: 'A' });
+  const stepped = createSteppedSectionView([part], {
+    label: 'B',
+    parentViewId: 'top',
+    parentView: topView,
+    path: [[-45, -10], [0, -10], [0, 12], [45, 12]],
+  });
+  const aligned = createAlignedSectionView([part], {
+    label: 'C',
+    parentViewId: 'top',
+    parentView: topView,
+    armA: [-42, -10],
+    pivot: [0, 0],
+    armB: [32, 26],
+  });
+  const brokenOutExtra = createBrokenOutSectionView([part], {
+    view: frontViewYPos,
+    boundaryPoints: [[-30, 5], [-5, 5], [-5, 25], [-30, 25]],
+    depthMm: 15,
+  });
+
+  const sheet8 = composeSectionDrawingSheet(four, {
+    auxiliary: [aux],
+    stepped: [stepped],
+    aligned: [aligned],
+    brokenOut: [brokenOutExtra],
+  });
+  assert.equal(sheet8.projection.views.length, 8);
+  const pdf8 = renderPdf(sheet8, { sheet: 'A3', titleBlock: { title: '8-VIEW COMPOSED SHEET' } });
+  assert.equal(pdf8.layout.views.length, 8);
+  assert.ok(pdf8.bytes.byteLength > 2000);
+  // Verify non-overlapping view cells
+  for (let i = 0; i < pdf8.layout.views.length; i++) {
+    for (let j = i + 1; j < pdf8.layout.views.length; j++) {
+      const a = pdf8.layout.views[i].cell;
+      const b = pdf8.layout.views[j].cell;
+      const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+      assert.ok(overlapX <= 1e-6 || overlapY <= 1e-6, `Views ${i} and ${j} overlap`);
+    }
+  }
+
+  // 2. Broken-out section matching base 'front' view basis (or parentViewId='front') replaces 'front' in place -> 7 views!
+  const brokenOutMatchingBasis = createBrokenOutSectionView([part], {
+    view: frontViewYNeg,
+    boundaryPoints: [[-30, 5], [-5, 5], [-5, 25], [-30, 25]],
+    depthMm: 15,
+  });
+  const sheet7 = composeSectionDrawingSheet(four, {
+    auxiliary: [aux],
+    stepped: [stepped],
+    aligned: [aligned],
+    brokenOut: [brokenOutMatchingBasis],
+  });
+  assert.equal(sheet7.projection.views.length, 7, 'brokenOut matching front basis must replace front in place');
+  assert.ok(sheet7.projection.views.some(v => v.id === 'front'), 'preserved front view id');
+  assert.ok(!sheet7.projection.views.some(v => v.id === 'broken-out'), 'no duplicate broken-out view cell');
+  const boCallout = sheet7.sectionCallouts.find(c => c.kind === 'broken-out-boundary');
+  assert.equal(boCallout?.viewId, 'front', 'broken-out callout remapped to replaced front view id');
+  const pdf7 = renderPdf(sheet7, { sheet: 'A3' });
+  assert.equal(pdf7.layout.views.length, 7);
+
+  // 3. Explicit parentViewId also replaces in place even if view direction differs
+  const brokenOutParentId = createBrokenOutSectionView([part], {
+    parentViewId: 'front',
+    view: frontViewYPos,
+    boundaryPoints: [[-30, 5], [-5, 5], [-5, 25], [-30, 25]],
+    depthMm: 15,
+  });
+  const sheetReplaced = composeSectionDrawingSheet(four, { brokenOut: [brokenOutParentId] });
+  assert.equal(sheetReplaced.projection.views.length, 4);
+  assert.equal(sheetReplaced.sectionCallouts[0]?.viewId, 'front');
 });

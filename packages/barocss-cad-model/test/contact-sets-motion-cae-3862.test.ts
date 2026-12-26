@@ -37,6 +37,7 @@ import { withNode } from '../src/doc/graph';
 import { emptyDoc, type StudioDoc } from '../src/doc/types';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { partBreps } from '../src/engine/evaluate';
+import { rotationMatrix } from '../src/engine/placement';
 
 function buildRectBrep(x0: number, x1: number, y0: number, y1: number, height: number, id = 'rect'): Brep {
   let doc = emptyDoc();
@@ -1168,4 +1169,78 @@ test('#4041: contactSets caps untrusted pat.count (CPU/OOM DoS guard) and filter
     assert.ok(!a.startsWith('pin_pat-') && !b.startsWith('pin_pat-'), 'hidden pattern copy must not appear in allComponents');
     assert.ok(!a.startsWith('pin_chain-') && !b.startsWith('pin_chain-'), 'chained hidden pattern copy must not appear in allComponents');
   }
+});
+
+test('#5258: Tilted cylinder-plane rim contact, edge overhang, deep penetration & 10-deg slotted C-ring collar bounds', () => {
+  // 1. 45-deg tilted R=20mm cylinder touching top plane (z=0) of a 200x200x100 solid block (z in [-100, 0]).
+  // Axis pitched +45 deg around Y: axisW = [sin(45), 0, cos(45)], rimOffset = [-R*cos(45), 0, -R*sin(45)] = [-14.1421, 0, -14.1421].
+  // Placing cylinder origin at [0, 0, +14.1421356] makes the lowest rim point touch z=0 at [-14.1421356, 0, 0] with gap = 0!
+  const blockBrep = buildRectBrep(-100, 100, -100, 100, 100, 'block');
+  const cylBrep = buildCylinderBrep(0, 0, 20, 60);
+  const blockPrep = prepareContactBody('block', blockBrep);
+  const cylPrep = prepareContactBody('cyl', cylBrep);
+  const idMat = rotationMatrix([0, 0, 0]);
+  const rotY45 = rotationMatrix([0, 45, 0]);
+  const blockPose = { position: [0, 0, -100] as [number, number, number], matrix: idMat };
+  const s45 = Math.SQRT1_2;
+
+  const touchEval = evaluateBrepContactPair(
+    cylPrep,
+    { position: [0, 0, 20 * s45], matrix: rotY45 },
+    blockPrep,
+    blockPose,
+  );
+  assert.ok(Math.abs(touchEval.signedClearanceMm) < 1e-4, `expected 0 gap, got ${touchEval.signedClearanceMm}`);
+  assert.ok(
+    Math.abs(touchEval.contactPoint[0] - 20 * s45) < 1e-3 && Math.abs(touchEval.contactPoint[2]) < 1e-3,
+    `expected rim contact at [+14.1421, 0, 0], got ${JSON.stringify(touchEval.contactPoint)}`,
+  );
+
+  // 2. Edge overhang: cylinder axis at X = -105 (outside block X >= -100), while rim at X = -105 + 14.1421 = -90.858 touches inside!
+  const overhangEval = evaluateBrepContactPair(
+    cylPrep,
+    { position: [-105, 0, 20 * s45], matrix: rotY45 },
+    blockPrep,
+    blockPose,
+  );
+  assert.ok(Math.abs(overhangEval.signedClearanceMm) < 1e-4, `overhang gap=${overhangEval.signedClearanceMm}`);
+  assert.ok(Math.abs(overhangEval.contactPoint[0] - (-105 + 20 * s45)) < 1e-3);
+
+  // 3. Deep penetration: push tilted cylinder 25mm into solid block (p0.z = 14.1421 - 25 = -10.8579, rimPt.z = -25.0 inside block)
+  const deepEval = evaluateBrepContactPair(
+    cylPrep,
+    { position: [0, 0, 20 * s45 - 25], matrix: rotY45 },
+    blockPrep,
+    blockPose,
+  );
+  assert.equal(deepEval.penetrating, true);
+  assert.ok(
+    Math.abs(deepEval.signedClearanceMm - -25.0) < 1e-3,
+    `expected exact -25.0 mm deep penetration, got ${deepEval.signedClearanceMm}`,
+  );
+
+  // 4. Slotted C-ring collar with ~9.3-deg radial open slot centered at +X:
+  // Build hollow tube (rOut=30, rIn=22, h=12) minus a thin slot box along +X (y in [-2.1, +2.1], x in [18, 35]) using exact analytic boolean.
+  const outerCyl = buildCylinderBrep(0, 0, 30, 12);
+  const innerCyl = buildCylinderBrep(0, 0, 22, 12);
+  const tubeBrep = booleanAnalytic(outerCyl, innerCyl, 'difference')!;
+  assert.ok(tubeBrep, 'hollow tube B-Rep built');
+  const slotBox = buildRectBrep(18, 35, -2.1, 2.1, 12, 'slot_cut');
+  const collarBrep = booleanAnalytic(tubeBrep, slotBox, 'difference')!;
+  assert.ok(collarBrep, 'slotted collar B-Rep built');
+  const collarPrep = prepareContactBody('collar', collarBrep)!;
+  assert.ok(collarPrep && collarPrep.cylinders.length >= 2, 'slotted collar has inner and outer cylindrical faces');
+  for (const cylFace of collarPrep.cylinders) {
+    assert.equal(cylFace.fullCircle, false, 'narrow slotted collar cylinder must NOT be promoted to fullCircle=true');
+  }
+  // Thin pin (R=1.0mm) centered right in the 10-deg open slot at [26, 0, 0] (slot width at r=26 is 2*26*sin(5 deg) = 4.53mm > 2mm dia!)
+  const slotPinPrep = prepareContactBody('pin', buildCylinderBrep(0, 0, 1.0, 12));
+  const slotEval = evaluateBrepContactPair(
+    slotPinPrep,
+    { position: [26, 0, 0], matrix: idMat },
+    collarPrep,
+    { position: [0, 0, 0], matrix: idMat },
+  );
+  assert.equal(slotEval.penetrating, false, `pin in open slot must not falsely penetrate (dist=${slotEval.signedClearanceMm})`);
+  assert.ok(slotEval.signedClearanceMm > 0.5, `expected positive clearance in open slot, got ${slotEval.signedClearanceMm}`);
 });

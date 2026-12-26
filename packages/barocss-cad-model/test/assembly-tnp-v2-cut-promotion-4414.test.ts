@@ -240,7 +240,7 @@ test('#4414 20-mate 10-part dimension, fillet, and hole mutation benchmark achie
   const priorTopoKeys = captureAssemblyMateTopoKeysV2(beforeDoc);
 
   // Mutate dimensions, add fillets, and shift/resize holes across base and all 4 brackets
-  let afterDoc: StudioDoc = {
+  const afterDoc: StudioDoc = {
     ...rectanglePart(170, 128, 14),
     instances: beforeDoc.instances!.map(inst => {
       if (inst.id === bracketIds[0]) {
@@ -363,4 +363,82 @@ test('#4414 broken mate reference emits ASM_TNP_BROKEN_REFERENCE with Top-3 conf
   assert.ok(diag.topCandidates[0].confidence >= diag.topCandidates[1].confidence);
   assert.ok(diag.topCandidates[1].confidence >= diag.topCandidates[2].confidence);
   assert.ok(diag.topCandidates[0].confidence > 0 && diag.topCandidates[0].confidence < 0.85);
+});
+
+test('#5267: Stage 1 & Stage 2 TNP mate rematch refuse deleted-face distant impostors instead of hijacking onto shifted slots or 990mm planes', () => {
+  // Case A: Deleted planar face at z=10mm; only remaining parallel plane is at z=1000mm (990mm away).
+  // Stage 2 digest match must NOT inflate confidence to 0.86; must emit ASM_TNP_BROKEN_REFERENCE.
+  let beforePlane = rectanglePart(40, 40, 10);
+  const blockA = addPart(beforePlane, { name: 'Block', doc: rectanglePart(40, 40, 10), position: [0, 0, 0] });
+  beforePlane = blockA.doc;
+  const cap = addPart(beforePlane, { name: 'Cap', doc: rectanglePart(20, 20, 5), position: [0, 0, 10] });
+  beforePlane = cap.doc;
+  beforePlane = addMate(beforePlane, {
+    kind: 'coincident',
+    a: { part: blockA.id, face: 'n1.top' },
+    b: { part: cap.id, face: 'n1.bottom' },
+  }).doc;
+
+  // Replace Block with a distant box at z=990..1000 (same positional key n1.top and identical +Z normal digest, 990mm away!)
+  let farBox = emptyDoc();
+  farBox = withNode(farBox, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [0, 0],
+    max: [40, 40],
+    plane: { origin: [0, 0, 990], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+  });
+  farBox = withNode(farBox, { kind: 'extrude', sketch: 0, height: 10 });
+  const afterPlane: StudioDoc = {
+    ...beforePlane,
+    instances: beforePlane.instances!.map(i => (i.id === blockA.id ? { ...i, doc: farBox } : i)),
+  };
+  const planeRes = rematchAssemblyMatesV2(beforePlane, afterPlane);
+  assert.equal(planeRes.brokenDiagnostics.length, 1, '990mm distant plane must be reported broken, not hijacked');
+  assert.equal(planeRes.brokenDiagnostics[0].code, 'ASM_TNP_BROKEN_REFERENCE');
+  assert.ok(
+    planeRes.brokenDiagnostics[0].topCandidates[0].confidence < 0.2,
+    `expected decayed confidence < 0.2, got ${planeRes.brokenDiagnostics[0].topCandidates[0].confidence}`,
+  );
+
+  // Case B: Deleted cylindrical bore at X=20mm; second bore at X=220mm shifts down into deleted bore's positional n<idx> slot (200mm away).
+  // Stage 1 must NOT report status='preserved', confidence=1.0!
+  let twoBorePlate = plateWithHole(260, 60, 10, 20, 30, 5);
+  const s2 = twoBorePlate.nodes.length;
+  twoBorePlate = withNode(twoBorePlate, {
+    kind: 'sketch',
+    profile: 'circle',
+    center: [220, 30],
+    radius: 5,
+    plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+  });
+  const e2 = twoBorePlate.nodes.length;
+  twoBorePlate = withNode(twoBorePlate, { kind: 'extrude', sketch: s2, height: 10 });
+  twoBorePlate = withNode(twoBorePlate, {
+    kind: 'difference',
+    parent: { node: 4, side: 'solid' },
+    tool: { node: e2, side: 'solid' },
+  });
+
+  let beforeBore = rectanglePart(260, 60, 10);
+  const bp = addPart(beforeBore, { name: 'Plate', doc: twoBorePlate, position: [0, 0, 10] });
+  beforeBore = bp.doc;
+  const pin = addPart(beforeBore, { name: 'Pin', doc: cylinderPart(5, 16), position: [20, 30, 10] });
+  beforeBore = pin.doc;
+  beforeBore = addMate(beforeBore, {
+    kind: 'concentric',
+    a: { part: bp.id, face: 'n3.side0' },
+    b: { part: pin.id, face: 'n1.side0' },
+  }).doc;
+
+  // Delete the first bore (X=20) so the second bore (X=220) shifts into n3.side0!
+  const shiftedPlate = plateWithHole(260, 60, 10, 220, 30, 5);
+  const afterBore: StudioDoc = {
+    ...beforeBore,
+    instances: beforeBore.instances!.map(i => (i.id === bp.id ? { ...i, doc: shiftedPlate } : i)),
+  };
+  const boreRes = rematchAssemblyMatesV2(beforeBore, afterBore);
+  assert.equal(boreRes.brokenDiagnostics.length, 1, 'shifted positional n3.side0 200mm away must emit ASM_TNP_BROKEN_REFERENCE');
+  assert.equal(boreRes.brokenDiagnostics[0].code, 'ASM_TNP_BROKEN_REFERENCE');
+  assert.ok(boreRes.brokenDiagnostics[0].topCandidates[0].confidence < 0.2);
 });
