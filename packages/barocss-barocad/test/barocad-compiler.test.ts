@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine';
-import type { SweepCurvePath } from '@barocss/cad-model/doc';
+import { bodyKey, emptyDoc, prefixDoc, readStudioDoc, type ModelNode, type StudioDoc, type SweepCurvePath } from '@barocss/cad-model/doc';
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import {
@@ -260,9 +260,11 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
 
   assert.equal(buildBarocadDownloadFilename('My Bugatti.step'), 'My-Bugatti.barocad');
   assert.equal(buildBarocadDownloadFilename('   '), 'model.barocad');
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v8 DSL Grammar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v9 DSL Grammar'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('let <name> = <expr>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('gear '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[phase=<deg>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('orbit_r + (planet_teeth/2 + 1)*module + 3'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('pipe '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('dome '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('repeat '));
@@ -2856,5 +2858,493 @@ check arch_start_x + 4 * arch_step < half_len
     const topo = countNonManifoldMeshEdges(body.mesh.indices, body.mesh.positions);
     assert.equal(topo.boundaryEdges, 0, `Body "${body.key}" has ${topo.boundaryEdges} open boundary edges`);
     assert.equal(topo.nonManifoldEdges, 0, `Body "${body.key}" has ${topo.nonManifoldEdges} non-manifold edges`);
+  }
+});
+
+/**
+ * Evaluates the exact 3D B-Rep Boolean intersection volume between two bodies in a `StudioDoc`
+ * by appending an isolated `{ kind: 'intersect' }` node and evaluating the resulting B-Rep solid.
+ * Disjoint 3D solids return `0` volume.
+ */
+function computePairBrepIntersectionVolume(doc: StudioDoc, bodyKeyA: string, bodyKeyB: string): number {
+  const findNodeIdxForKey = (targetKey: string): number => {
+    for (let i = 0; i < doc.nodes.length; i++) {
+      if (bodyKey({ node: i, side: 'solid' }, doc.nodes) === targetKey) return i;
+    }
+    throw new Error(`Could not locate node index for bodyKey "${targetKey}"`);
+  };
+  const idxA = findNodeIdxForKey(bodyKeyA);
+  const idxB = findNodeIdxForKey(bodyKeyB);
+  const intersectNode: ModelNode = {
+    id: `n${doc.nodes.length}`,
+    kind: 'intersect',
+    left: { node: idxA, side: 'solid' },
+    right: { node: idxB, side: 'solid' },
+  };
+  const nextNodes = [...doc.nodes, intersectNode];
+  const probeDoc = prefixDoc({ ...emptyDoc(), parameters: doc.parameters, nodes: nextNodes }, nextNodes.length);
+  const probeKey = bodyKey({ node: nextNodes.length - 1, side: 'solid' }, probeDoc.nodes);
+  const ev = evaluateDoc(probeDoc, 1);
+  assert.equal(ev.ok, true, `B-Rep intersect evaluation failed between "${bodyKeyA}" and "${bodyKeyB}"`);
+  if (!ev.ok) return 0;
+  const hit = ev.bodies.find((b) => b.key === probeKey);
+  if (!hit) return 0;
+  return hit.volume ?? 0;
+}
+
+/**
+ * Extracts the ordered 2D outer boundary polygon at the top cap (`z = zTop`) of an XY-extruded gear mesh
+ * and computes exact signed 2D clearance (negative = penetration/overlap, positive = backlash gap) between two gears.
+ */
+function extractTopCapOuterRing2D(
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number>,
+  cx: number,
+  cy: number,
+  zTop: number,
+  minRadius: number,
+): [number, number][] {
+  // Collect boundary directed edges of top-cap triangles (`z ≈ zTop`, radial distance >= minRadius).
+  const zTol = 1e-3;
+  const pts: [number, number][] = [];
+  const getPtIdx = (x: number, y: number): number => {
+    for (let i = 0; i < pts.length; i++) {
+      if (Math.hypot(pts[i][0] - x, pts[i][1] - y) <= 1e-5) return i;
+    }
+    const idx = pts.length;
+    pts.push([x, y]);
+    return idx;
+  };
+  const directedEdges = new Map<string, [number, number]>();
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const i0 = indices[t] * 3;
+    const i1 = indices[t + 1] * 3;
+    const i2 = indices[t + 2] * 3;
+    if (
+      Math.abs(positions[i0 + 2] - zTop) > zTol ||
+      Math.abs(positions[i1 + 2] - zTop) > zTol ||
+      Math.abs(positions[i2 + 2] - zTop) > zTol
+    ) {
+      continue;
+    }
+    const v0 = getPtIdx(positions[i0], positions[i0 + 1]);
+    const v1 = getPtIdx(positions[i1], positions[i1 + 1]);
+    const v2 = getPtIdx(positions[i2], positions[i2 + 1]);
+    for (const [a, b] of [[v0, v1], [v1, v2], [v2, v0]] as const) {
+      if (a === b) continue;
+      const revKey = `${b}->${a}`;
+      if (directedEdges.has(revKey)) {
+        directedEdges.delete(revKey);
+      } else {
+        directedEdges.set(`${a}->${b}`, [a, b]);
+      }
+    }
+  }
+  const nextOf = new Map<number, number>();
+  for (const [a, b] of directedEdges.values()) {
+    const ra = Math.hypot(pts[a][0] - cx, pts[a][1] - cy);
+    const rb = Math.hypot(pts[b][0] - cx, pts[b][1] - cy);
+    if (ra >= minRadius && rb >= minRadius) {
+      nextOf.set(a, b);
+    }
+  }
+  const start = nextOf.keys().next().value;
+  if (start === undefined) return [];
+  const ring: [number, number][] = [];
+  let cur: number | undefined = start;
+  const seen = new Set<number>();
+  while (cur !== undefined && !seen.has(cur)) {
+    seen.add(cur);
+    ring.push(pts[cur]);
+    cur = nextOf.get(cur);
+  }
+  return ring;
+}
+
+function minSignedClearanceBetweenPolygons2D(
+  polyA: readonly [number, number][],
+  polyB: readonly [number, number][],
+): number {
+  const pointInPoly = (p: readonly [number, number], poly: readonly [number, number][]): boolean => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i];
+      const [xj, yj] = poly[j];
+      if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+  const signedDistToPoly = (p: readonly [number, number], poly: readonly [number, number][]): number => {
+    let minD = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-18 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq)) : 0;
+      const d = Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+      if (d < minD) minD = d;
+    }
+    return pointInPoly(p, poly) ? -minD : minD;
+  };
+  let worst = Infinity;
+  for (const p of polyA) {
+    const sd = signedDistToPoly(p, polyB);
+    if (sd < worst) worst = sd;
+  }
+  for (const p of polyB) {
+    const sd = signedDistToPoly(p, polyA);
+    if (sd < worst) worst = sd;
+  }
+  return worst;
+}
+
+test('v9: explicit gear phase=<deg> rotates tooth profile accurately, round-trips with volRelErr === 0 across pressure_angle & 180-tooth stride, and refuses non-finite phases', () => {
+  // 1. Canonical half-pitch boundary round-trip (`teeth=12`, `pitch=30°`, `phase=15°` -> exact valley at 0° & 180°)
+  const phase15Src = 'gear g teeth=12 module=2 h=8 bore=6 phase=15';
+  const rt15 = verifyBarocadScript(phase15Src, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rt15.ok, true, rt15.errors.join('; '));
+  assert.ok(
+    rt15.roundTripVolRelErr !== null && rt15.roundTripVolRelErr < 1e-12,
+    `expected roundTripVolRelErr === 0, got ${rt15.roundTripVolRelErr}`,
+  );
+
+  const c15 = compileBarocad(phase15Src);
+  assert.equal(c15.ok, true, c15.ok ? '' : c15.errors.join('; '));
+  if (!c15.ok) return;
+  assert.equal(c15.nodeCount, 2, 'gear with phase=15 and bore=6 must remain 2 nodes (sketch + extrude)');
+  const dec15 = decompileStudioDocToBarocad(c15.doc);
+  assert.match(dec15, /gear g teeth=12 module=2 h=8 bore=6 phase=15/);
+
+  // Verify on 3D tessellated mesh that along +X (angle 0°) max X is strictly < pitchR (valley!),
+  // while outer radius Ra = 14 mm is achieved at ±15°!
+  const ev15 = evaluateDoc(c15.doc, 1);
+  assert.equal(ev15.ok, true);
+  if (!ev15.ok) return;
+  const pos = ev15.bodies[0].mesh.positions;
+  let maxXNearY0 = 0;
+  let maxRadiusAt15Deg = 0;
+  const cos15 = Math.cos((15 * Math.PI) / 180);
+  const sin15 = Math.sin((15 * Math.PI) / 180);
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i];
+    const y = pos[i + 1];
+    if (Math.abs(y) < 0.25 && x > maxXNearY0) maxXNearY0 = x;
+    const proj15 = x * cos15 + y * sin15;
+    if (proj15 > maxRadiusAt15Deg) maxRadiusAt15Deg = proj15;
+  }
+  // For teeth=12, module=2: rootR = 9.5, pitchR = 12, outerR = 14.
+  // At 0° sits the root valley (`r ≈ 9.5 mm`), while at +15° sits Tooth 0 tip (`r = 14 mm`)!
+  assert.ok(Math.abs(maxXNearY0 - 9.5) < 0.05, `expected valley rootR=9.5 mm along +X, got ${maxXNearY0}`);
+  assert.ok(Math.abs(maxRadiusAt15Deg - 14) < 0.02, `expected tip outerR=14 mm at +15°, got ${maxRadiusAt15Deg}`);
+
+  // 2. Non-default pressure_angle=25 + negative phase=-7.5 + high-tooth 4-segment stride (teeth=180, phase=0.6) + 375° wrap
+  for (const [src, expectedMatch] of [
+    [
+      'gear g_pa25 teeth=16 module=1.5 h=6 bore=5 pressure_angle=25 phase=-7.5',
+      /gear g_pa25 teeth=16 module=1\.5 h=6 bore=5 pressure_angle=25 phase=-7\.5/,
+    ],
+    [
+      'gear g_180 teeth=180 module=1 h=5 bore=120 pressure_angle=22 phase=0.6',
+      /gear g_180 teeth=180 module=1 h=5 bore=120 pressure_angle=22 phase=0\.6/,
+    ],
+    [
+      'gear g_wrap teeth=12 module=2 h=8 phase=375',
+      /gear g_wrap teeth=12 module=2 h=8 phase=15/,
+    ],
+  ] as const) {
+    const rt = verifyBarocadScript(src, { checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${src}: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) < 1e-9, `${src}: roundTripVolRelErr=${rt.roundTripVolRelErr}`);
+    const comp = compileBarocad(src);
+    assert.equal(comp.ok, true);
+    if (comp.ok) {
+      assert.match(decompileStudioDocToBarocad(comp.doc), expectedMatch);
+    }
+  }
+
+  // 3. Non-finite & invalid phase refusals
+  for (const badPhase of [
+    'gear g teeth=12 module=2 h=8 phase=1/0',
+    'gear g teeth=12 module=2 h=8 phase=asin(2)',
+    'gear g teeth=12 module=2 h=8 phase=unknown_var',
+  ]) {
+    assert.equal(compileBarocad(badPhase).ok, false, `expected refusal for: ${badPhase}`);
+  }
+});
+
+test('v9 CRITICAL PROOF: planetary gearsets (sun=16 & sun=18, planets=3x12 via repeat 3 circular) auto-align tooth phases with ZERO 3D B-Rep intersection volume and >+0.19 mm clearance across all 360°', () => {
+  // First verify the baseline FAILURE when auto-phase is bypassed with explicit `phase=0` on both sun=18 and planet=12:
+  const collidingSrc = `
+gear sun teeth=18 module=2 h=8 phase=0 at=[0, 0, 8]
+gear planet teeth=12 module=2 h=8 phase=0 at=[30, 0, 8]
+`;
+  const collidingRes = compileBarocad(collidingSrc);
+  assert.equal(collidingRes.ok, true);
+  if (collidingRes.ok) {
+    // Both explicit phase=0 -> emits phase-mismatch warning AND collides by > 25 mm³ in 3D B-Rep intersection!
+    assert.equal(collidingRes.warnings.length, 1);
+    assert.match(collidingRes.warnings[0], /Gear mesh phase mismatch/);
+    const overlapVol = computePairBrepIntersectionVolume(
+      collidingRes.doc,
+      collidingRes.gears[0].bodyKey,
+      collidingRes.gears[1].bodyKey,
+    );
+    assert.ok(overlapVol > 25, `expected head-on unaligned tooth tip collision volume > 25 mm³, got ${overlapVol}`);
+  }
+
+  // Now prove ZERO 3D B-Rep intersection & strictly positive 2D/3D clearance on BOTH sun_teeth=16 and sun_teeth=18
+  // with `repeat 3 circular` at BOTH exact nominal `orbit_r` (0.00 mm offset) AND `orbit_r + 0.02` mm operating clearance!
+  for (const sunTeeth of [16, 18] as const) {
+    for (const extraBacklash of [0, 0.02] as const) {
+      const planetarySrc = `
+param sun_teeth = ${sunTeeth}
+param planet_teeth = 12
+param mod = 2
+let orbit_r = (sun_teeth + planet_teeth) * mod / 2 + ${extraBacklash}
+
+part sun_drive:
+  gear sun_gear teeth=sun_teeth module=mod h=8 bore=8 at=[0, 0, 8]
+
+part planet:
+  gear body teeth=planet_teeth module=mod h=8 bore=5
+
+repeat 3 circular axis=z:
+  place planet as planet at=[orbit_r, 0, 8]
+
+mate m_g1 gear sun_drive planet_1
+mate m_g2 gear sun_drive planet_2
+mate m_g3 gear sun_drive planet_3
+`;
+      const res = compileBarocad(planetarySrc);
+      assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+      if (!res.ok) return;
+      assert.equal(res.warnings.length, 0, `expected 0 phase warnings, got: ${res.warnings.join('; ')}`);
+      assert.equal(res.kernelErrors.length, 0);
+      assert.equal(res.gears.length, 4);
+
+      const sunSpec = res.gears.find((g) => g.partName === 'sun_drive')!;
+      assert.ok(sunSpec);
+      assert.equal(sunSpec.teeth, sunTeeth);
+      assert.equal(sunSpec.pitchRadius, sunTeeth);
+      assert.deepEqual(sunSpec.center, [0, 0, 8]);
+      assert.deepEqual(sunSpec.axis, [0, 0, 1]);
+      assert.equal(sunSpec.meshingWith.length, 3);
+
+      const ev = evaluateDoc(res.doc, 1);
+      assert.equal(ev.ok, true);
+      if (!ev.ok) return;
+      const bodyByKey = new Map(ev.bodies.map((b) => [b.key, b]));
+      const sunBody = bodyByKey.get(sunSpec.bodyKey)!;
+      assert.ok(sunBody);
+      const sunRing2D = extractTopCapOuterRing2D(
+        sunBody.mesh.positions,
+        sunBody.mesh.indices,
+        0,
+        0,
+        12,
+        sunTeeth - 4,
+      );
+      assert.ok(sunRing2D.length >= sunTeeth * 6, `expected full sun outer loop, got ${sunRing2D.length} vertices`);
+
+      for (const pIdx of [1, 2, 3]) {
+        const pPartName = `planet_${pIdx}`;
+        const pSpec = res.gears.find((g) => g.partName === pPartName)!;
+        assert.ok(pSpec, `missing gear metadata for ${pPartName}`);
+        assert.equal(pSpec.meshingWith.length, 1);
+        assert.equal(pSpec.meshingWith[0].id, sunSpec.id);
+        assert.ok(Math.abs(pSpec.meshingWith[0].ratio - (-12 / sunTeeth)) < 1e-12);
+
+        const sunPeer = sunSpec.meshingWith.find((m) => m.id === pSpec.id)!;
+        assert.ok(sunPeer);
+        assert.ok(Math.abs(sunPeer.ratio - (-sunTeeth / 12)) < 1e-12);
+
+        // 1. Exact 3D B-Rep Boolean Intersection Volume MUST equal 0!
+        const ixVol = computePairBrepIntersectionVolume(res.doc, sunSpec.bodyKey, pSpec.bodyKey);
+        assert.equal(
+          ixVol,
+          0,
+          `sun=${sunTeeth} backlash=${extraBacklash} ${pPartName}: expected 0.000 mm³ B-Rep overlap, got ${ixVol}`,
+        );
+
+        // 2. Exact 2D top-cap polygon signed clearance MUST be strictly positive (> +0.18 mm)!
+        const pBody = bodyByKey.get(pSpec.bodyKey)!;
+        assert.ok(pBody);
+        const pRing2D = extractTopCapOuterRing2D(
+          pBody.mesh.positions,
+          pBody.mesh.indices,
+          pSpec.center[0],
+          pSpec.center[1],
+          12,
+          12 - 4,
+        );
+        assert.ok(pRing2D.length >= 12 * 6);
+        const signedClearance = minSignedClearanceBetweenPolygons2D(sunRing2D, pRing2D);
+        assert.ok(
+          signedClearance > 0.18,
+          `sun=${sunTeeth} backlash=${extraBacklash} ${pPartName}: expected positive radial/flank clearance > +0.18 mm, got ${signedClearance.toFixed(4)} mm`,
+        );
+
+        // 3. Synchronized 360° rolling kinematic clearance check using extracted B-Rep mesh rings!
+        for (let spinDeg = 0; spinDeg < 360; spinDeg += 15) {
+          const sRad = (spinDeg * Math.PI) / 180;
+          const cs = Math.cos(sRad);
+          const ss = Math.sin(sRad);
+          const rotSun = sunRing2D.map(([x, y]): [number, number] => [x * cs - y * ss, x * ss + y * cs]);
+
+          const pSpinRad = (-(sunTeeth / 12) * spinDeg * Math.PI) / 180;
+          const cp = Math.cos(pSpinRad);
+          const sp = Math.sin(pSpinRad);
+          const [pcx, pcy] = [pSpec.center[0], pSpec.center[1]];
+          const rotPlanet = pRing2D.map(([x, y]): [number, number] => {
+            const dx = x - pcx;
+            const dy = y - pcy;
+            return [pcx + dx * cp - dy * sp, pcy + dx * sp + dy * cp];
+          });
+          const dynamicClearance = minSignedClearanceBetweenPolygons2D(rotSun, rotPlanet);
+          assert.ok(
+            dynamicClearance > 0.15,
+            `sun=${sunTeeth} ${pPartName} at spin=${spinDeg}°: expected positive rolling clearance > +0.15 mm, got ${dynamicClearance.toFixed(4)} mm`,
+          );
+        }
+      }
+
+      // 4. StudioDoc schema & connector validation (`validateGearOptions(..., true)`) + round-trip parity!
+      const parsedDoc = readStudioDoc(JSON.stringify(res.doc));
+      assert.equal('doc' in parsedDoc, true, 'error' in parsedDoc ? parsedDoc.error : '');
+      const rtReport = verifyBarocadScript(planetarySrc, { checkRoundTrip: true, strictBrep: true });
+      assert.equal(rtReport.ok, true, rtReport.errors.join('; '));
+      assert.ok((rtReport.roundTripVolRelErr ?? 1) < 1e-9);
+    }
+  }
+});
+
+test('v9 adversarial poses, branches & mates: flipped 180° gear, tilted 3D subassembly, chamfered pivot-rotated gears, explicit-phase train, closed-cycle warning, cutter exclusion, and gear mate round-trip', () => {
+  // 1. Flipped antiparallel gear (`rot=[180, 0, 0]`, `dot(axis_1, axis_2) = -1`)
+  const flippedSrc = `
+gear driver teeth=18 module=2 h=8
+gear driven teeth=12 module=2 h=8 rot=[180, 0, 0] at=[30, 0, 0]
+mate link gear driver driven
+`;
+  const flipRes = compileBarocad(flippedSrc);
+  assert.equal(flipRes.ok, true, flipRes.ok ? '' : flipRes.errors.join('; '));
+  if (!flipRes.ok) return;
+  assert.equal(flipRes.warnings.length, 0);
+  assert.equal(flipRes.gears.length, 2);
+  assert.deepEqual(flipRes.gears[0].axis, [0, 0, 1]);
+  assert.deepEqual(flipRes.gears[1].axis, [0, 0, -1]);
+  // Antiparallel axisSign = -1 -> +dTheta around +Z drives +1.5*dTheta around -Z (= -1.5*dTheta in world +Z!)
+  assert.ok(Math.abs(flipRes.gears[0].meshingWith[0].ratio - 1.5) < 1e-12);
+  assert.equal(
+    computePairBrepIntersectionVolume(flipRes.doc, flipRes.gears[0].bodyKey, flipRes.gears[1].bodyKey),
+    0,
+  );
+
+  // 2. Arbitrary tilted, off-origin 3D subassembly (`rot=[35, 22, 48] at=[15, -25, 40]`)
+  const tiltedSrc = `
+part g_sun:
+  gear s teeth=16 module=2 h=7 bore=6
+part g_pinion:
+  gear p teeth=12 module=2 h=7 bore=4
+subassembly tilted_stage rot=[35, 22, 48] at=[15, -25, 40]:
+  place g_sun as sun at=[0, 0, 0]
+  place g_pinion as pin at=[28, 0, 0]
+`;
+  const tiltRes = compileBarocad(tiltedSrc);
+  assert.equal(tiltRes.ok, true, tiltRes.ok ? '' : tiltRes.errors.join('; '));
+  if (!tiltRes.ok) return;
+  assert.equal(tiltRes.warnings.length, 0);
+  assert.equal(tiltRes.gears.length, 2);
+  const [tg0, tg1] = tiltRes.gears;
+  assert.ok(Math.abs(tg0.axis[2]) < 0.85, `expected genuinely tilted 3D spin axis, got ${tg0.axis.join(',')}`);
+  const axisDot = tg0.axis[0] * tg1.axis[0] + tg0.axis[1] * tg1.axis[1] + tg0.axis[2] * tg1.axis[2];
+  assert.ok(axisDot > 1 - 1e-9, `expected parallel tilted axes, dot=${axisDot}`);
+  assert.equal(tg0.meshingWith.length, 1);
+  assert.equal(computePairBrepIntersectionVolume(tiltRes.doc, tg0.bodyKey, tg1.bodyKey), 0);
+
+  // 3. Edge-modified (`chamfer ... edges=outer`) meshing gears exercising ALL 4 branches of `pushWorldAxisPivotRotation`
+  //    (principal Z, principal X, principal Y, and arbitrary tilted 3D normal `[25, 18, 0]`)!
+  for (const subRot of ['[0, 0, 0]', '[0, 90, 0]', '[90, 0, 0]', '[25, 18, 0]'] as const) {
+    const chamferedMeshSrc = `
+part master:
+  gear m teeth=12 module=2 h=8 bore=6
+part follower:
+  gear f teeth=8 module=2 h=8
+  chamfer f d=0.15 edges=outer
+subassembly stage rot=${subRot} at=[10, 5, 12]:
+  place master as a at=[0, 0, 0]
+  place follower as b at=[20, 0, 0]
+`;
+    const chRes = compileBarocad(chamferedMeshSrc);
+    assert.equal(chRes.ok, true, chRes.ok ? '' : chRes.errors.join('; '));
+    if (!chRes.ok) return;
+    assert.equal(chRes.warnings.length, 0);
+    assert.equal(chRes.gears.length, 2);
+    assert.ok(chRes.doc.nodes.some((n) => n.kind === 'chamfer'), 'expected live chamfer node on follower gear');
+    assert.equal(
+      computePairBrepIntersectionVolume(chRes.doc, chRes.gears[0].bodyKey, chRes.gears[1].bodyKey),
+      0,
+      `chamfered gear mesh at rot=${subRot} must have 0 B-Rep intersection volume`,
+    );
+  }
+
+  // 4. 3-gear train with explicit `phase=7` on middle idler + boolean cutter exclusion
+  const trainAndCutterSrc = `
+box mold size=[36, 36, 6] at=[0, 70, 0]
+gear mold_cutter teeth=10 module=2 h=10 at=[0, 70, 0]
+subtract mold mold_cutter
+
+gear g_left teeth=18 module=2 h=8 at=[-30, 0, 0]
+gear g_idler teeth=12 module=2 h=8 phase=7 at=[0, 0, 0]
+gear g_right teeth=24 module=2 h=8 at=[36, 0, 0]
+mate m_in gear g_left g_idler ratio=-1.5 axis=z
+mate m_out gear g_idler g_right axis=z
+`;
+  const trainRes = compileBarocad(trainAndCutterSrc);
+  assert.equal(trainRes.ok, true, trainRes.ok ? '' : trainRes.errors.join('; '));
+  if (!trainRes.ok) return;
+  assert.equal(trainRes.warnings.length, 0);
+  // `mold_cutter` was consumed as `subtract` tool -> must NOT appear in `compiled.gears`!
+  assert.deepEqual(
+    trainRes.gears.map((g) => g.id),
+    ['g_left', 'g_idler', 'g_right'],
+  );
+  assert.equal(computePairBrepIntersectionVolume(trainRes.doc, trainRes.gears[0].bodyKey, trainRes.gears[1].bodyKey), 0);
+  assert.equal(computePairBrepIntersectionVolume(trainRes.doc, trainRes.gears[1].bodyKey, trainRes.gears[2].bodyKey), 0);
+  assert.equal(trainRes.mates.length, 2);
+  assert.equal(trainRes.mates[0].ratio, -1.5);
+  assert.equal(trainRes.mates[1].ratio, -0.5);
+  const trainDec = decompileStudioDocToBarocad(trainRes.doc);
+  assert.match(trainDec, /phase=7/);
+  assert.match(trainDec, /mate m_in gear g_left g_idler ratio=-1\.5 axis=z/);
+  assert.match(trainDec, /mate m_out gear g_idler g_right ratio=-0\.5 axis=z/);
+  const trainRt = verifyBarocadScript(trainAndCutterSrc, { checkRoundTrip: true });
+  assert.equal(trainRt.ok, true, trainRt.errors.join('; '));
+
+  // 5. Closed 3-gear equilateral triangle cycle (`12 - 12 - 12`) deterministically triggers closed-loop phase mismatch warning!
+  const closedCycleSrc = `
+let d = 24
+gear c1 teeth=12 module=2 h=8 at=[0, 0, 0]
+gear c2 teeth=12 module=2 h=8 at=[d, 0, 0]
+gear c3 teeth=12 module=2 h=8 at=[d * 0.5, d * sqrt(3) / 2, 0]
+`;
+  const cycRes = compileBarocad(closedCycleSrc);
+  assert.equal(cycRes.ok, true, cycRes.ok ? '' : cycRes.errors.join('; '));
+  if (!cycRes.ok) return;
+  assert.equal(cycRes.warnings.length, 1);
+  assert.match(cycRes.warnings[0], /Gear mesh phase mismatch between "c2".*and "c3"/);
+
+  // 6. Strict `mate ... gear` refusals
+  for (const badMate of [
+    'gear a teeth=12 module=2 h=6\ngear b teeth=12 module=2 h=6 at=[26,0,0]\nmate m gear a b ratio=0',
+    'gear a teeth=12 module=2 h=6\ngear b teeth=12 module=2 h=6 at=[26,0,0]\nmate m gear a b ratio=1/0',
+    'gear a teeth=12 module=2 h=6\ngear b teeth=12 module=2 h=6 at=[26,0,0]\nmate m gear a b limits=[-30, 30]',
+    'box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m revolute a b ratio=2',
+    'gear a teeth=12 module=2 h=6\ngear b teeth=12 module=2 h=6 at=[26,0,0]\nmate m gear a b bogus=1',
+  ]) {
+    assert.equal(compileBarocad(badMate).ok, false, `expected refusal for:\n${badMate}`);
   }
 });

@@ -4,7 +4,7 @@ When modifying an existing model, output the complete updated \`\`\`barocad code
 Units are millimeters (mm). Z is up, X is length (front = +X), Y is width (left = +Y, right = -Y).
 Organize multi-part models with \`part <name>:\` blocks and instantiate repeated sub-assemblies (e.g. wheels, legs, ribs, arches) with \`place\` or \`repeat\`.
 
-BaroCAD v8 DSL Grammar:
+BaroCAD v9 DSL Grammar:
   param <name> = <expr> [# comment] [min..max] | let <name> = <expr>
   material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0..1] [clearcoat=0..1] [emissive="#hex"]
   render:
@@ -17,11 +17,11 @@ BaroCAD v8 DSL Grammar:
   subassembly <name> [color="#hex"] [material=<matName>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
     place <partOrSubasm> [as <alias>] [at=[x,y,z]] [rot=[rx,ry,rz]] [material=<matName>]
     repeat <count> circular|linear ...:   # indented place ...
-    mate <id> <fastened|revolute|slider|cylindrical> <partA> <partB> [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
+    mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
   place <partOrSubasm> [as <instanceId>] [at=[x,y,z]] [rot=[rx,ry,rz]] [material=<matName>]
   repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]:   # indented place <tpl> [as <base>] ...
   repeat <count> linear step=[dx,dy,dz]:   # indented place <tpl> [as <base>] ... -> <base>_1 .. <base>_<count>
-  mate <id> <fastened|revolute|slider|cylindrical> <partA> <partB> [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
+  mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
   study <name>:
     material steel | aluminum | pla | abs | titanium | carbon
     fix top | bottom | front | back | left | right
@@ -41,7 +41,7 @@ BaroCAD v8 DSL Grammar:
   sphere <id> r=<e> [at=...] [color=...] [material=...] | dome <id> r=<e> [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  gear <id> teeth=<N> module=<m> h=<e> [bore=<d>] [pressure_angle=20] [at=...] [rot=...] [color=...] [material=...]
+  gear <id> teeth=<N> module=<m> h=<e> [bore=<d>] [pressure_angle=20] [phase=<deg>] [at=...] [rot=...] [color=...] [material=...]
   pipe <id> path=[[x,y,z], ...] r=<e> [wall=<t>] [corner_r=<e> | smooth=true] [at=...] [rot=...] [color=...] [material=...]
   helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false] [at=...] [rot=...] [color=...] [material=...]
   thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]
@@ -59,6 +59,8 @@ Robustness rules:
 - Primitives are centered at [0,0,0] before rot (degrees) and at=[x,y,z] (\`dome\` spans z=0..r). On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
 - Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay 100% manifold across parameter ranges!
 - Prefer 1-line \`gear\`, \`pipe\` (solid or hollow \`wall=\` with \`corner_r=\` / \`smooth=true\`), \`dome\` (solid or hollow \`wall=\`), \`polygon ... corner_r=\`, and \`repeat\` blocks over manual Boolean loops.
+- Gear meshing: \`gear\` auto-aligns meshing tooth phases when center distance equals \`(teeth1 + teeth2) * module / 2\` (override via \`phase=<deg>\`, couple via \`mate <id> gear <partA> <partB> [ratio=<e>]\`).
+- Enclosure/dome clearance: when covering orbiting gears or internal parts with \`dome\` or \`shell\`, always set inner radius \`r - wall > orbit_r + (planet_teeth/2 + 1)*module + 3\` so covers never slice through gears.
 - For internal threads (\`thread ... internal=true\`), apply directly to a solid or tap-drilled (\`d - pitch\`) hole rather than pre-drilling at exact nominal diameter \`d\`.
 - If a \`part\` is referenced by \`place\` or \`repeat\`, it acts as a reusable template; otherwise it is emitted in place.
 - PBR realism: use low \`metalness=0.06..0.18\` (with optional \`clearcoat=0.3..0.5\`) for painted/powder-coated/plastic/ceramic materials and high \`metalness=0.82..0.96\` with \`clearcoat=0\` for bare metals (never combine \`metalness >= 0.5\` with \`clearcoat >= 0.35\`, which causes double-specular color washout).

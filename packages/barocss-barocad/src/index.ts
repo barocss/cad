@@ -6,6 +6,8 @@ export type {
   BarocadCompileResult,
   BarocadCompileSuccess,
   BarocadFaceDirection,
+  BarocadGearInstanceSpec,
+  BarocadGearMeshingPeerSpec,
   BarocadMateKind,
   BarocadMateSpec,
   BarocadMaterial,
