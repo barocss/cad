@@ -258,4 +258,86 @@ test('R10.3c (#5268): split rect+cylinder union exterior cylinder-clip keeps smo
     assert.ok(vo > prevOblVol, `oblique concave R=${r}: volume must grow monotonically (${vo} vs ${prevOblVol})`);
     prevOblVol = vo;
   }
+
+  // Oblique far-side punch-through guard (`dual-cx`, y0 = 0.88 * 12.9 = 11.352 mm, chord = 12.254 mm < 2 * r = 25.8 mm):
+  // The unselected left rib (x <= -5) must never be gouged by a protruding tool across R=1.0..3.1 (including R=1.50).
+  const y0 = 0.88 * 12.9;
+  const xEntry = Math.sqrt(12.9 * 12.9 - y0 * y0);
+  const dualCxOut = evaluateCadPart(
+    part('dual-convex-punch-guard')
+      .box({ w: 50, d: 18, h: 2 }).moved(Location.at([-25, -9, 0]))
+      .union(t => t.cylinder({ r: 12.9, h: 14 }).moved(Location.at([0, 0, 0])))
+      .union(t => t.box({ w: 20, d: 5, h: 14 }).moved(Location.at([5, -y0, 0])))
+      .union(t => t.box({ w: 20, d: 5, h: 14 }).moved(Location.at([-25, -y0, 0]))).doc,
+  ).outputs[0];
+  const dualCxEdge = dualCxOut.brep.edges.find(e => {
+    const cps = e.curve.controlPoints;
+    return cps.length === 2 && Math.abs(cps[0][2] - 14) < 0.05 && Math.abs(cps[1][2] - 14) < 0.05
+      && Math.abs(cps[0][1] + y0) < 0.05 && Math.min(cps[0][0], cps[1][0]) > 4;
+  }).name;
+  const dualCxBaseVol = brepMassProperties(dualCxOut.brep, 1).volume;
+  const dualCxEdgeLen = 25 - xEntry;
+  for (const r of [1.0, 1.5, 2.0, 2.5, 3.0, 3.1]) {
+    const fc = finishBrepEdges(dualCxOut.brep, [dualCxEdge], r, 'fillet', 'fillet1');
+    assert.equal(checkBrep(fc, { strict: true }).valid, true, `dual-cx R=${r}`);
+    assert.equal(fc.bodies.length, 1, `dual-cx R=${r}`);
+    const filFaces = fc.faces.filter(f => (f.name ?? '').includes('fillet1'));
+    const loopMap = new Map(fc.loops.map(l => [l.id, l]));
+    const ceMap = new Map(fc.coedges.map(c => [c.id, c]));
+    const edgeMap = new Map(fc.edges.map(e => [e.id, e]));
+    let filMinX = Infinity;
+    for (const ff of filFaces) {
+      for (const lid of ff.loops) {
+        for (const cid of loopMap.get(lid).coedges) {
+          for (const cp of edgeMap.get(ceMap.get(cid).edge).curve.controlPoints) {
+            if (cp[0] < filMinX) filMinX = cp[0];
+          }
+        }
+      }
+    }
+    assert.ok(filMinX >= xEntry - 1e-3, `dual-cx R=${r}: fillet punched past entry (${filMinX} < ${xEntry})`);
+    const removed = dualCxBaseVol - brepMassProperties(fc, 1).volume;
+    const expected = (1 - Math.PI / 4) * r * r * dualCxEdgeLen;
+    assert.ok(removed <= expected + 0.05, `dual-cx R=${r}: excess removal ${removed} vs ${expected}`);
+  }
+
+  // Oblique concave flank overhang guard (`dual-conc`, y0 = 0.88 * 12.9 = 11.352 mm):
+  // Unclipped concave tool must never leave a lateral phantom fin or punch out the far wall across R=1.0..3.1.
+  const dualConcOut = evaluateCadPart(
+    part('dual-concave-flank-guard')
+      .box({ w: 50, d: 28, h: 6 }).moved(Location.at([-25, -16, 0]))
+      .union(t => t.box({ w: 20, d: 16 - y0, h: 12 }).moved(Location.at([5, -16, 0])))
+      .union(t => t.box({ w: 20, d: 16 - y0, h: 12 }).moved(Location.at([-25, -16, 0])))
+      .union(t => t.cylinder({ r: 12.9, h: 12 }).moved(Location.at([0, 0, 0]))).doc,
+  ).outputs[0];
+  const dualConcEdge = dualConcOut.brep.edges.find(e => {
+    const cps = e.curve.controlPoints;
+    return cps.length === 2 && Math.abs(cps[0][2] - 6) < 0.05 && Math.abs(cps[1][2] - 6) < 0.05
+      && Math.abs(cps[0][1] + y0) < 0.05 && Math.abs(cps[1][1] + y0) < 0.05
+      && Math.min(cps[0][0], cps[1][0]) > 4;
+  }).name;
+  const dualConcBaseVol = brepMassProperties(dualConcOut.brep, 1).volume;
+  for (const r of [1.0, 1.5, 2.0, 2.5, 2.8, 3.0, 3.1]) {
+    const fk = finishBrepEdges(dualConcOut.brep, [dualConcEdge], r, 'fillet', 'fillet1');
+    assert.equal(checkBrep(fk, { strict: true }).valid, true, `dual-conc R=${r}`);
+    assert.equal(fk.bodies.length, 1, `dual-conc R=${r}`);
+    const filFaces = fk.faces.filter(f => (f.name ?? '').includes('fillet1'));
+    const loopMap = new Map(fk.loops.map(l => [l.id, l]));
+    const ceMap = new Map(fk.coedges.map(c => [c.id, c]));
+    const edgeMap = new Map(fk.edges.map(e => [e.id, e]));
+    let filMinX = Infinity;
+    for (const ff of filFaces) {
+      for (const lid of ff.loops) {
+        for (const cid of loopMap.get(lid).coedges) {
+          for (const cp of edgeMap.get(ceMap.get(cid).edge).curve.controlPoints) {
+            if (cp[0] < filMinX) filMinX = cp[0];
+          }
+        }
+      }
+    }
+    assert.ok(filMinX >= -xEntry + 1e-3, `dual-conc R=${r}: concave tool punched through far wall (${filMinX})`);
+    const added = brepMassProperties(fk, 1).volume - dualConcBaseVol;
+    const expected = (1 - Math.PI / 4) * r * r * dualCxEdgeLen;
+    assert.ok(added > 0 && added <= expected + 0.05, `dual-conc R=${r}: phantom fin excess added=${added} vs ${expected}`);
+  }
 });
