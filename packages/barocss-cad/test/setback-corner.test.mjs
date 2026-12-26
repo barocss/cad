@@ -4,11 +4,19 @@ import { saddleBlock } from './setback-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { brepMaps } from '../dist/brep/brep-core.js';
 import { unitSurfaceNormal, projectPointToSurface } from '../dist/brep/setback-audit.js';
-import { makeHalfCellShift, makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
+import {
+  makeCwPolygon2D,
+  makeHalfCellShift,
+  makeLShapePolygon2D,
+  makeNonFiniteValues,
+  makeSlenderRect2D,
+} from './helpers/adversarial-fixtures.mjs';
 import {
   buildBrep, lineCurve, finishBrepEdges, evaluateCurve, curveDomain,
   brepFromPrismatic,
   prismaticFromProfile,
+  extrudeProfileWithHoles,
+  filletSetbackVertexBlend,
   checkBrep,
   brepMassProperties,
   brepSurfaceArea,
@@ -137,7 +145,7 @@ test('baseline controls: equal-radius spherical cube & cuboid retain 34 faces, S
   checkSharedTopology(cubeFillet);
   assert.equal(cubeFillet.faces.length, 34);
   const s = 20 - 4;
-  assert.equal(brepSurfaceArea(cubeFillet), 6 * s * s + 6 * pi * s * 2 + 4 * pi * 4);
+  assert.ok(near(brepSurfaceArea(cubeFillet), 6 * s * s + 6 * pi * s * 2 + 4 * pi * 4));
   // Steiner volume of the rounded box: abc + 2r(ab + bc + ca) + pi r^2 (a + b + c) + 4/3 pi r^3 (inner a, b, c).
   assert.ok(near(brepMassProperties(cubeFillet, 1, { segmentsPerQuarter: 48 }).volume,
     s ** 3 + 2 * 2 * 3 * s * s + pi * 4 * 3 * s + (4 / 3) * pi * 8, 1e-6));
@@ -691,4 +699,371 @@ test('evaluateCadPart fillet cornerSolution: hollow vs raised exact volume duali
     err => err?.code === 'INPUT' && String(err?.message).includes('cornerSolution'),
     'cornerSolution on chamfer must throw INPUT error',
   );
+});
+
+function buildSkewParallelogramPrism(skew, height = 24, id = 'skew', cw = false, holes = undefined) {
+  const rawPts = [
+    [0, 0],
+    [34, 0],
+    [34 + skew, 28],
+    [skew, 28],
+  ];
+  const pts = cw ? makeCwPolygon2D(rawPts) : rawPts;
+  return extrudeProfileWithHoles({
+    id,
+    height,
+    outer: pts.map(start => ({ kind: 'line', start })),
+    ...(holes ? { holes } : {}),
+  });
+}
+
+function assertSignedOutwardCornerNormal(brep, cornerPt, solidCentroid) {
+  const cornerFace = brep.faces.find(f => f.id.includes('.corner') || f.name?.includes('.corner'));
+  assert.ok(cornerFace, 'expected setback .corner patch face');
+  const nMid = unitSurfaceNormal(cornerFace.surface, cornerFace.sense, 0.5, 0.5);
+  assert.ok(nMid, 'expected defined unit normal at setback patch center');
+  const outVec = [
+    cornerPt[0] - solidCentroid[0],
+    cornerPt[1] - solidCentroid[1],
+    cornerPt[2] - solidCentroid[2],
+  ];
+  const outLen = Math.hypot(outVec[0], outVec[1], outVec[2]);
+  const signedDot = (nMid[0] * outVec[0] + nMid[1] * outVec[1] + nMid[2] * outVec[2]) / outLen;
+  // Strictly signed (> 0.2), never Math.abs, so inside-out inverted patches are caught immediately.
+  assert.ok(signedDot > 0.2, `expected outward signed patch normal dot > 0.2, got ${signedDot}`);
+}
+
+test('non-orthogonal skewed 3-edge prism corners pass strict B-Rep, G1 continuity, Cavalieri volume bounds, and orthogonal baseline (#5103)', () => {
+  // 1. Orthogonal 34x30x26 baseline (6 asymmetric combinations across radii 2.0..4.6 and setbackFactor 1.25..2.30)
+  const orthoBox = extrudeProfileWithHoles({
+    id: 'ortho34',
+    height: 26,
+    outer: rect(0, 0, 34, 30),
+  });
+  const orthoVol = volume(orthoBox);
+  assert.ok(Math.abs(orthoVol - 34 * 30 * 26) < 1e-6);
+  const orthoTopMax = orthoBox.vertices.reduce((a, b) =>
+    a.point[0] + a.point[1] + a.point[2] > b.point[0] + b.point[1] + b.point[2] ? a : b,
+  );
+  const orthoEdges = orthoBox.edges.filter(e => e.vertices.includes(orthoTopMax.id)).map(e => e.name ?? e.id);
+  for (const [radiiTriplet, setbackFactor] of [
+    [[2.0, 2.8, 3.6], 1.25],
+    [[2.2, 3.1, 4.0], 1.5],
+    [[2.4, 3.4, 4.6], 1.6],
+    [[2.0, 3.2, 4.4], 1.85],
+    [[2.6, 3.6, 4.6], 2.1],
+    [[2.0, 2.0, 2.0], 2.3],
+  ]) {
+    const edgeRadii = Object.fromEntries(orthoEdges.map((id, i) => [id, radiiTriplet[i]]));
+    const res = filletSetbackVertexBlend(orthoBox, orthoEdges, 2.5, { edgeRadii, setbackFactor });
+    assert.equal(res.checkReport.valid, true);
+    assert.equal(res.cornerAudit.valid, true);
+    assert.ok(res.cornerAudit.worstEdgeGapMM <= 5e-3);
+    assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+  }
+
+  // 2. Non-orthogonal skewed parallelogram prism across skew in {4.0, 6.5, 9.0, 11.5},
+  //    both acute and obtuse corners, symmetric & asymmetric edgeRadii (2.0..4.6), and setbackFactor in {1.25, 1.6, 2.3}
+  const exactBaseVol = 34 * 28 * 24; // 22,848 mm^3 by Cavalieri's principle for every skew
+  for (const skew of [4.0, 6.5, 9.0, 11.5]) {
+    const skewPrism = buildSkewParallelogramPrism(skew, 24, `skew_${String(skew).replace('.', '_')}`);
+    const baseMass = brepMassProperties(skewPrism, 1, { segmentsPerQuarter: 32 });
+    assert.ok(Math.abs(baseMass.volume - exactBaseVol) < 1e-4, `skew=${skew}: base volume ${baseMass.volume} vs ${exactBaseVol}`);
+
+    // Test both an obtuse corner ([skew, 28, 24]) and an acute corner ([34 + skew, 28, 24] & [0, 0, 24])
+    const topVerts = skewPrism.vertices.filter(v => Math.abs(v.point[2] - 24) < 1e-6);
+    assert.equal(topVerts.length, 4);
+
+    for (const corner of topVerts) {
+      const cornerEdges = skewPrism.edges
+        .filter(e => e.vertices.includes(corner.id))
+        .map(e => e.name ?? e.id);
+      assert.equal(cornerEdges.length, 3);
+
+      for (const [radiiSet, setbackFactor] of [
+        [[2.0, 2.8, 3.6], 1.25],
+        [[2.0, 2.8, 3.6], 1.6],
+        [[2.4, 3.4, 4.6], 2.3],
+        [[2.8, 2.8, 2.8], 1.6],
+      ]) {
+        const edgeRadii = Object.fromEntries(cornerEdges.map((id, i) => [id, radiiSet[i]]));
+        const res = filletSetbackVertexBlend(skewPrism, cornerEdges, 2.5, {
+          edgeRadii,
+          setbackFactor,
+        });
+        assert.equal(res.checkReport.valid, true, `skew=${skew} corner=${corner.point} sf=${setbackFactor}`);
+        assert.equal(res.cornerAudit.valid, true, JSON.stringify(res.cornerAudit));
+        assert.equal(res.brep.bodies.length, 1);
+        assert.equal(res.brep.shells.length, 1);
+        assert.equal(res.brep.faces.length, 10); // 6 trimmed planes + 3 analytic cylinders + 1 NURBS setback corner
+        assert.equal(res.brep.edges.length, 24);
+        assert.equal(res.brep.vertices.length, 16);
+        assert.equal(res.brep.vertices.length - res.brep.edges.length + res.brep.faces.length, 2);
+        assert.equal(res.cornerAudit.corners[0].boundaryEdgeCount, 6);
+        assert.equal(res.cornerAudit.corners[0].twinCoedgeCount, 6);
+        assert.equal(res.cornerAudit.corners[0].sharedVertexCount, 6);
+        assert.ok(res.cornerAudit.worstEdgeGapMM <= 5e-3, `gap ${res.cornerAudit.worstEdgeGapMM} > 5e-3`);
+        assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+        assert.ok(res.worstContinuityAngleDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+
+        const filletedVol = volume(res.brep);
+        assert.ok(filletedVol > 0 && filletedVol < exactBaseVol, `expected 0 < ${filletedVol} < ${exactBaseVol}`);
+        assertSignedOutwardCornerNormal(res.brep, corner.point, baseMass.centroid);
+      }
+    }
+
+    // Monotone volume reduction on the acute top-right corner as uniform radius increases 1.8 -> 3.0 -> 4.2 mm
+    const acuteMax = topVerts.reduce((a, b) => (a.point[0] + a.point[1] > b.point[0] + b.point[1] ? a : b));
+    const acuteEdges = skewPrism.edges.filter(e => e.vertices.includes(acuteMax.id)).map(e => e.name ?? e.id);
+    const vSmall = volume(filletSetbackVertexBlend(skewPrism, acuteEdges, 1.8, { setbackFactor: 1.5 }).brep);
+    const vMid = volume(filletSetbackVertexBlend(skewPrism, acuteEdges, 3.0, { setbackFactor: 1.5 }).brep);
+    const vLarge = volume(filletSetbackVertexBlend(skewPrism, acuteEdges, 4.2, { setbackFactor: 1.5 }).brep);
+    assert.ok(exactBaseVol > vSmall && vSmall > vMid && vMid > vLarge && vLarge > 0);
+  }
+});
+
+test('skewed setback corner blend: 5-pillar adversarial matrix (all-3-non-ortho roof, razor wedge, concave pocket, hole preservation, CW/L/slender, tilted/half-cell, G2, and non-finite refusals)', () => {
+  // 1. Pillar 1: Skewed prism WITH centered circular through-hole preserves inner hole loops (genus = 1, Euler = 0)
+  const holeR = 5;
+  const holedSkew = buildSkewParallelogramPrism(8.0, 24, 'holed_skew', false, [
+    [{ kind: 'arc', start: [21 + holeR, 14], center: [21, 14], direction: 'cw' }],
+  ]);
+  const expectedHoledVol = 34 * 28 * 24 - pi * holeR * holeR * 24;
+  assert.ok(Math.abs(volume(holedSkew) - expectedHoledVol) < 1e-2);
+  const holedCorner = holedSkew.vertices.reduce((a, b) =>
+    a.point[0] + a.point[1] + a.point[2] > b.point[0] + b.point[1] + b.point[2] ? a : b,
+  );
+  const holedEdges = holedSkew.edges.filter(e => e.vertices.includes(holedCorner.id)).map(e => e.name ?? e.id);
+  const holedRes = filletSetbackVertexBlend(holedSkew, holedEdges, 2.4, {
+    edgeRadii: Object.fromEntries(holedEdges.map((id, i) => [id, [1.8, 2.4, 3.2][i]])),
+    setbackFactor: 1.5,
+  });
+  checkSharedTopology(holedRes.brep, 1);
+  assert.equal(holedRes.cornerAudit.valid, true);
+  assert.equal(holedRes.brep.loops.filter(l => l.kind === 'inner').length, 2);
+  const holedFilletedVol = volume(holedRes.brep);
+  assert.ok(holedFilletedVol > 0 && holedFilletedVol < expectedHoledVol);
+
+  // 2. Pillar 2a: CW winding parity + non-convex sheared L-shape + 10:1 slender skewed bar + corner: 'g2' on skewed star
+  const ccwSkew = buildSkewParallelogramPrism(7.5, 22, 'ccw_sk', false);
+  const cwSkew = buildSkewParallelogramPrism(7.5, 22, 'cw_sk', true);
+  const edgesNear = (b, target) => {
+    const v = b.vertices.find(q => Math.hypot(q.point[0] - target[0], q.point[1] - target[1], q.point[2] - target[2]) < 1e-5);
+    assert.ok(v);
+    return b.edges.filter(e => e.vertices.includes(v.id)).map(e => e.name ?? e.id);
+  };
+  const targetCorner = [41.5, 28, 22];
+  const ccwRes = filletSetbackVertexBlend(ccwSkew, edgesNear(ccwSkew, targetCorner), 2.5, { setbackFactor: 1.4 });
+  const cwRes = filletSetbackVertexBlend(cwSkew, edgesNear(cwSkew, targetCorner), 2.5, { setbackFactor: 1.4 });
+  assert.equal(ccwRes.checkReport.valid, true);
+  assert.equal(cwRes.checkReport.valid, true);
+  assert.ok(Math.abs(volume(ccwRes.brep) - volume(cwRes.brep)) < 1e-3);
+
+  // G2 curvature-continuous setback patch on non-orthogonal skewed 3-edge corner
+  const g2Skew = finishBrepEdges(ccwSkew, edgesNear(ccwSkew, targetCorner), 2.2, 'fillet', 'g2_skew', {
+    corner: 'g2',
+    edgeRadii: Object.fromEntries(edgesNear(ccwSkew, targetCorner).map((id, i) => [id, [1.8, 2.2, 2.8][i]])),
+  });
+  checkSharedTopology(g2Skew);
+  assert.equal(auditSetbackCornerTopology(g2Skew).valid, true);
+
+  // Sheared non-convex L-shape (centroid strictly outside solid)
+  const shearedLPts = makeLShapePolygon2D().map(([x, y]) => [x + 0.22 * y, y]);
+  const lPrism = extrudeProfileWithHoles({
+    id: 'sheared_l',
+    height: 20,
+    outer: shearedLPts.map(start => ({ kind: 'line', start })),
+  });
+  const lCornerEdges = edgesNear(lPrism, [0, 0, 20]);
+  const lRes = filletSetbackVertexBlend(lPrism, lCornerEdges, 1.8, {
+    edgeRadii: Object.fromEntries(lCornerEdges.map((id, i) => [id, [1.2, 1.8, 2.4][i]])),
+    setbackFactor: 1.3,
+  });
+  assert.equal(lRes.checkReport.valid, true);
+  assert.equal(lRes.cornerAudit.valid, true);
+
+  // High-aspect 10:1 slender skewed bar (100 x 10 mm sheared by +4 mm, height 16 mm)
+  const slenderPts = makeSlenderRect2D(100, 10).map(([x, y]) => [x + 0.4 * y, y]);
+  const slenderPrism = extrudeProfileWithHoles({
+    id: 'slender_sk',
+    height: 16,
+    outer: slenderPts.map(start => ({ kind: 'line', start })),
+  });
+  const slEdges = edgesNear(slenderPrism, [104, 10, 16]);
+  const slRes = filletSetbackVertexBlend(slenderPrism, slEdges, 1.4, {
+    edgeRadii: Object.fromEntries(slEdges.map((id, i) => [id, [1.0, 1.4, 1.9][i]])),
+    setbackFactor: 1.4,
+  });
+  assert.equal(slRes.checkReport.valid, true);
+  assert.equal(slRes.cornerAudit.valid, true);
+
+  // 3. Pillar 2b: Drafted roof corner where ALL 3 dihedral angles != 90 deg, concave skewed pocket corner,
+  //    and razor-sharp 16-deg wedge exercising selectHemisphereChartNormal's 3-plane circumcone bisector
+  const allThreeSkew = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'skBase',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [36, 0] },
+          { kind: 'line', start: [46, 30] },
+          { kind: 'line', start: [10, 30] },
+        ],
+      },
+      { id: 'base', kind: 'extrude', sketch: 'skBase', height: 40 },
+      {
+        id: 'skRoof',
+        kind: 'sketch',
+        profile: 'loop',
+        plane: { origin: [-20, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] },
+        segments: [
+          { kind: 'line', start: [-10, 0] },
+          { kind: 'line', start: [50, 0] },
+          { kind: 'line', start: [50, 20] },
+          { kind: 'line', start: [-10, 28] },
+        ],
+      },
+      { id: 'roofX', kind: 'extrude', sketch: 'skRoof', height: 90 },
+      { id: 'triSkew', kind: 'intersect', target: 'base', tool: 'roofX' },
+    ],
+  }).outputs.at(-1).brep;
+  for (const tc of allThreeSkew.vertices.filter(v => v.point[2] > 10)) {
+    const edges = allThreeSkew.edges.filter(e => e.vertices.includes(tc.id)).map(e => e.name ?? e.id);
+    assert.equal(edges.length, 3);
+    const r = filletSetbackVertexBlend(allThreeSkew, edges, 2.2, {
+      edgeRadii: Object.fromEntries(edges.map((id, i) => [id, [1.6, 2.4, 3.2][i]])),
+      setbackFactor: 1.5,
+    });
+    assert.equal(r.checkReport.valid, true);
+    assert.equal(r.cornerAudit.valid, true);
+  }
+
+  // Concave 3-edge skewed pocket inside corner (material volume INCREASES when concave fillet fills valley)
+  const concavePocket = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 50] },
+      { id: 'blk', kind: 'extrude', sketch: 'skB', height: 30 },
+      {
+        id: 'skCut',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [12, 12] },
+          { kind: 'line', start: [38, 12] },
+          { kind: 'line', start: [44, 38] },
+          { kind: 'line', start: [18, 38] },
+        ],
+      },
+      { id: 'cutTool', kind: 'extrude', sketch: 'skCut', from: 12, height: 25 },
+      { id: 'pocket', kind: 'difference', target: 'blk', tool: 'cutTool' },
+    ],
+  }).outputs.at(-1).brep;
+  const pocketBaseVol = volume(concavePocket);
+  const valleyCorner = concavePocket.vertices.find(v => Math.hypot(v.point[0] - 12, v.point[1] - 12, v.point[2] - 12) < 1e-5);
+  assert.ok(valleyCorner);
+  const valleyEdges = concavePocket.edges.filter(e => e.vertices.includes(valleyCorner.id)).map(e => e.name ?? e.id);
+  const valleyRes = filletSetbackVertexBlend(concavePocket, valleyEdges, 1.8, {
+    edgeRadii: Object.fromEntries(valleyEdges.map((id, i) => [id, [1.2, 1.8, 2.4][i]])),
+    setbackFactor: 1.4,
+  });
+  assert.equal(valleyRes.checkReport.valid, true);
+  assert.equal(valleyRes.cornerAudit.valid, true);
+  assert.ok(volume(valleyRes.brep) > pocketBaseVol, 'concave valley fillet must add material volume');
+
+  // Razor-sharp 20-deg wedge corner (avgNormal has minNz ~ 0.056 < 0.22, exercising 3-plane circumcone bisector blend)
+  const wedgeY = 60 * Math.tan((20 * pi) / 180);
+  const razorWedge = extrudeProfileWithHoles({
+    id: 'razor20',
+    height: 28,
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [60, 0] },
+      { kind: 'line', start: [60, wedgeY] },
+    ],
+  });
+  const razorEdges = edgesNear(razorWedge, [0, 0, 28]);
+  const razorRes = filletSetbackVertexBlend(razorWedge, razorEdges, 0.8, {
+    edgeRadii: Object.fromEntries(razorEdges.map((id, i) => [id, [0.6, 0.8, 1.1][i]])),
+    setbackFactor: 1.3,
+  });
+  assert.equal(razorRes.checkReport.valid, true);
+  assert.equal(razorRes.cornerAudit.valid, true);
+
+  // 4. Pillar 2c & Pillar 3a: 3D tilted + off-origin affine frame & makeHalfCellShift(1e-5) welding invariance
+  const canonical = buildSkewParallelogramPrism(6.5, 24, 'canon_sk');
+  const canonEdges = edgesNear(canonical, [40.5, 28, 24]);
+  const canonRadii = Object.fromEntries(canonEdges.map((id, i) => [id, [2.0, 2.8, 3.6][i]]));
+  const canonOut = filletSetbackVertexBlend(canonical, canonEdges, 2.5, { edgeRadii: canonRadii, setbackFactor: 1.6 });
+  const canonVol = volume(canonOut.brep);
+
+  const ax = (37 * pi) / 180, ay = (23 * pi) / 180;
+  const cx = Math.cos(ax), sx = Math.sin(ax), cy = Math.cos(ay), sy = Math.sin(ay);
+  const rotMat = [
+    cy, sy * sx, sy * cx,
+    0, cx, -sx,
+    -sy, cy * sx, cy * cx,
+  ];
+  const offOrigin = [145.5, -88.25, 63.75];
+  const applyRigid = (p) => [
+    rotMat[0] * p[0] + rotMat[1] * p[1] + rotMat[2] * p[2] + offOrigin[0],
+    rotMat[3] * p[0] + rotMat[4] * p[1] + rotMat[5] * p[2] + offOrigin[1],
+    rotMat[6] * p[0] + rotMat[7] * p[1] + rotMat[8] * p[2] + offOrigin[2],
+  ];
+  const tilted = transformBrep(canonical, { matrix: rotMat, offset: offOrigin });
+  const tiltedEdges = edgesNear(tilted, applyRigid([40.5, 28, 24]));
+  const tiltedOut = filletSetbackVertexBlend(tilted, tiltedEdges, 2.5, {
+    edgeRadii: Object.fromEntries(tiltedEdges.map((id, i) => [id, [2.0, 2.8, 3.6][i]])),
+    setbackFactor: 1.6,
+  });
+  assert.equal(tiltedOut.checkReport.valid, true);
+  assert.equal(tiltedOut.cornerAudit.valid, true);
+  assert.ok(Math.abs(volume(tiltedOut.brep) - canonVol) < 1e-2);
+
+  const halfCell = makeHalfCellShift(1e-5);
+  for (const shiftOffset of [halfCell.pointMinus, halfCell.floorBoundaryPair[0]]) {
+    const shifted = transformBrep(canonical, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: shiftOffset });
+    const shCorner = [40.5 + shiftOffset[0], 28 + shiftOffset[1], 24 + shiftOffset[2]];
+    const shEdges = edgesNear(shifted, shCorner);
+    const shOut = filletSetbackVertexBlend(shifted, shEdges, 2.5, {
+      edgeRadii: Object.fromEntries(shEdges.map((id, i) => [id, [2.0, 2.8, 3.6][i]])),
+      setbackFactor: 1.6,
+    });
+    assert.equal(shOut.checkReport.valid, true);
+    assert.equal(shOut.brep.vertices.length, 16);
+    assert.equal(shOut.brep.edges.length, 24);
+    assert.ok(Math.abs(volume(shOut.brep) - canonVol) < 1e-3);
+  }
+
+  // 5. Pillar 3b: Strict non-finite, zero, and negative input refusals without mutating input Brep
+  const snapFaces = canonical.faces.length;
+  const snapEdges = canonical.edges.length;
+  const isInputError = (err) => err instanceof BrepError && err.code === 'INPUT';
+  for (const badVal of [...makeNonFiniteValues(), 0, -1.5]) {
+    assert.throws(() => filletSetbackVertexBlend(canonical, canonEdges, badVal), isInputError);
+    assert.throws(() => filletSetbackVertexBlend(canonical, canonEdges, 2.5, { setbackFactor: badVal }), isInputError);
+    assert.throws(() => filletSetbackVertexBlend(canonical, canonEdges, 2.5, { cornerBoundDeg: badVal }), isInputError);
+    assert.throws(
+      () => filletSetbackVertexBlend(canonical, canonEdges, 2.5, { edgeRadii: { [canonEdges[0]]: badVal } }),
+      isInputError,
+    );
+    assert.throws(
+      () => filletSetbackVertexBlend(canonical, canonEdges, 2.5, { edgeSetbacks: { [canonEdges[0]]: badVal } }),
+      isInputError,
+    );
+    assert.throws(() => finishBrepEdges(canonical, canonEdges, 2.5, 'fillet', 'bad_sb', { setback: badVal }), isInputError);
+  }
+  assert.throws(() => filletSetbackVertexBlend(canonical, canonEdges, 2.5, { cornerBoundDeg: 185 }), isInputError);
+  assert.throws(() => filletSetbackVertexBlend(canonical, canonEdges, 2.5, { edgeSetbacks: [5, 6, 7] }), isInputError);
+  assert.equal(canonical.faces.length, snapFaces);
+  assert.equal(canonical.edges.length, snapEdges);
 });

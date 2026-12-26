@@ -10,7 +10,7 @@ import {
   convexAt, normalOf, onCurve, Overflow,
   type EdgeFinishKind, type Geo, type Use,
 } from './edge-finish-reach.js';
-import { tryBuildLocalSetbackSolid } from './setback-corner.js';
+import { tryBuildLocalSetbackSolid, validateSetbackNumericOptions } from './setback-corner.js';
 import { tryBuildAlternatingCornerSolid } from './alternating-vertex-corner.js';
 import { refuse, validateEdgeNames, validateRadiiSchedule, contactLeavesFaceDiagnostic, vertexBlendDiagnostic, sheetNormal, type Edge, type Ends, type FinishOptions } from './edge-finish-diagnostics.js';
 import { isFiniteNum, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
@@ -43,6 +43,12 @@ export function tryPhasedMixedOrSetbackFillet(params: {
   runFinishBrepEdges: FinishBrepEdgesRunner;
 }): Brep | null {
   const { body, names, size, kind, id, options, scaleMM, chain, perEdgeRadii, usesOf, atVertex, ends, facesOf, geom, runFinishBrepEdges } = params;
+  validateSetbackNumericOptions({
+    ...(options.cornerBoundDeg !== undefined ? { cornerBoundDeg: options.cornerBoundDeg } : {}),
+    ...(options.setbackFactor !== undefined ? { setbackFactor: options.setbackFactor } : {}),
+    ...(options.edgeSetbacks !== undefined ? { edgeSetbacks: options.edgeSetbacks } : {}),
+    ...(options.setback !== undefined ? { setback: options.setback } : {}),
+  });
   // R10.3b (D93) + multi-wave DAG mixed-convexity vertex blending:
   // Corners where convex and concave finished edges meet (2-edge inside/step corners, 3-edge boss/L-plate corners,
   // multi-corner precedence chains, and constant-radius circular 4+ edge mixed corners) are blended in topological

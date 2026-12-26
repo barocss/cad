@@ -1,7 +1,7 @@
 // Hermite height fit for a planar-face corner with normals in a common hemisphere.
 import { bsplineBasisDers, clampedUniformKnots, solveSpdSystem } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve, validateSurface } from '../core/math.js';
-import { add, cross, dot, scale, sub, unit, addScaled, subScaled, lenSq, reject3 } from '../core/vec3.js';
+import { add, cross, dot, scale, sub, unit, addScaled, lenSq, reject3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 interface Boundary {
@@ -24,6 +24,21 @@ interface HeightGraphSample {
   readonly hessYY: number;
   /** Smooth interior taper sin(π*t)^2 so G2 Hessian matches cleanly away from arc/plane junction corners. */
   readonly interiorWeight: number;
+  readonly isArc: boolean;
+  readonly knotCopies: number;
+}
+
+export interface CornerHeightGraphFitOptions {
+  readonly positionWeight?: number;
+  readonly arcPositionBoost?: number;
+  readonly arcSlopeScale?: number;
+  readonly trimSlopeScale?: number;
+  readonly fairnessWeight?: number;
+  readonly membraneWeight?: number;
+  readonly knotQuantileBlend?: number;
+  readonly arcKnotCopies?: number;
+  readonly alignSharpestArc?: boolean;
+  readonly g2Curvature?: boolean;
 }
 
 function sampleInterval(samples: readonly HeightGraphSample[], key: 'x' | 'y'): [number, number] {
@@ -44,13 +59,19 @@ function blendedBoundaryKnots(
   span: number,
   count: number,
   degree: number,
+  quantileBlend: number,
 ): number[] {
-  const values = samples.map(p => (p[key] - low) / span).sort((a, b) => a - b);
+  const values: number[] = [];
+  for (const p of samples) {
+    const norm = (p[key] - low) / span;
+    for (let c = 0; c < p.knotCopies; c++) values.push(norm);
+  }
+  values.sort((a, b) => a - b);
   const knots = clampedUniformKnots(count, degree);
   for (let i = degree + 1; i < count; i++) {
     const q = knots[i], rank = q * (values.length - 1), j = Math.floor(rank);
     const quantile = values[j] + (rank - j) * (values[j + 1] - values[j]);
-    knots[i] = (q + quantile) / 2;
+    knots[i] = (1 - quantileBlend) * q + quantileBlend * quantile;
   }
   return knots;
 }
@@ -93,22 +114,54 @@ function basisDerivativeRow(
 
 /**
  * The cylinder arcs and planar trims have positive outward normal components along the
- * bisector. Keep their two planar coordinates affine across the carrier and fit only the height.
- * The exact shared edges trim the resulting surface inside its rectangular parameter domain.
+ * hemisphere chart normal. Keep their two planar coordinates affine across the carrier and fit
+ * only the height. The exact shared edges trim the resulting surface inside its rectangular domain.
  */
 export function fitCornerHeightGraph(
-  id: string, edges: readonly Boundary[], normal: Point, count: number,
-  { positionWeight = 1, fairnessWeight = 1e-5, g2Curvature = false }: { positionWeight?: number; fairnessWeight?: number; g2Curvature?: boolean } = {},
+  id: string,
+  edges: readonly Boundary[],
+  normal: Point,
+  count: number,
+  {
+    positionWeight = 1,
+    arcPositionBoost = 1,
+    arcSlopeScale = 1,
+    trimSlopeScale = 1,
+    fairnessWeight = 1e-5,
+    membraneWeight = 0,
+    knotQuantileBlend = 0.5,
+    arcKnotCopies = 1,
+    alignSharpestArc = false,
+    g2Curvature = false,
+  }: CornerHeightGraphFitOptions = {},
 ): { surface: Surface; parametersOf: (point: Point) => readonly [number, number] } {
   const degree = 3;
-  const origin = edges[0].curve.controlPoints[0];
-  const chord = sub(edges[0].curve.controlPoints.at(-1)!, origin);
+  let anchorEdge = edges[0];
+  if (alignSharpestArc) {
+    let minArcCos = Infinity;
+    for (const cand of edges) {
+      if (!cand.adjCylinder) continue;
+      const p0 = cand.curve.controlPoints[0];
+      const p1 = cand.curve.controlPoints.at(-1)!;
+      const arcCos = dot(cand.adjFaceNormal(p0), cand.adjFaceNormal(p1));
+      if (arcCos < minArcCos - 1e-9) {
+        minArcCos = arcCos;
+        anchorEdge = cand;
+      }
+    }
+  }
+  const origin = anchorEdge.curve.controlPoints[0];
+  const chord = sub(anchorEdge.curve.controlPoints.at(-1)!, origin);
   const x = unit(reject3(chord, normal));
   const y = cross(normal, x);
   const samples = edges.flatMap(({ curve, adjFaceNormal, adjCylinder }) => {
     const [start, end] = curveDomain(curve);
-    return Array.from({ length: 61 }, (_, i) => {
-      const point = evaluateCurve(curve, start + (end - start) * i / 60);
+    const isArc = Boolean(adjCylinder);
+    const sampleCount = isArc && arcKnotCopies > 1 ? 91 : 61;
+    const copies = isArc ? arcKnotCopies : 1;
+    return Array.from({ length: sampleCount }, (_, i) => {
+      const frac = i / (sampleCount - 1);
+      const point = evaluateCurve(curve, start + (end - start) * frac);
       const offset = sub(point, origin), adjacent = adjFaceNormal(point);
       const nz = dot(adjacent, normal);
       const slopeX = -dot(adjacent, x) / nz;
@@ -130,32 +183,35 @@ export function fitCornerHeightGraph(
           hessYY = -lenSq(pY) / rDotN;
         }
       }
-      const frac = i / 60;
       const sTap = Math.sin(Math.PI * frac);
       return {
         x: dot(offset, x), y: dot(offset, y), height: dot(offset, normal),
         slopeX, slopeY, hessXX, hessXY, hessYY,
         interiorWeight: sTap * sTap,
+        isArc,
+        knotCopies: copies,
       };
     });
   });
   const [xMin, width] = sampleInterval(samples, 'x');
   const [yMin, height] = sampleInterval(samples, 'y');
 
-  // Allocate more resolution where boundary data cluster. Blending each empirical quantile with
-  // its uniform station keeps spans positive even when multiple projected samples coincide.
-  const knotsU = blendedBoundaryKnots(samples, 'x', xMin, width, count, degree);
-  const knotsV = blendedBoundaryKnots(samples, 'y', yMin, height, count, degree);
+  // Allocate more resolution where high-curvature circular arcs cluster. Blending each empirical
+  // quantile with its uniform station keeps all knot spans strictly positive.
+  const knotsU = blendedBoundaryKnots(samples, 'x', xMin, width, count, degree, knotQuantileBlend);
+  const knotsV = blendedBoundaryKnots(samples, 'y', yMin, height, count, degree, knotQuantileBlend);
 
   const total = count * count;
   const matrix = new Float64Array(total * total), rhs = new Float64Array(total);
 
   // Compare position, slope, and optional G2 curvature errors scaled consistently over one knot span.
-  const effPosWeight = g2Curvature ? Math.max(positionWeight, 4) : positionWeight;
-  const slopeWeight = 1 / (count - degree) ** 2;
+  const basePosWeight = g2Curvature ? Math.max(positionWeight, 4) : positionWeight;
+  const baseSlopeWeight = 1 / (count - degree) ** 2;
   const curvWeight = 0.004 / (count - degree) ** 4;
   for (const p of samples) {
     const u = (p.x - xMin) / width, v = (p.y - yMin) / height;
+    const effPosWeight = p.isArc ? basePosWeight * arcPositionBoost : basePosWeight;
+    const slopeWeight = baseSlopeWeight * (p.isArc ? arcSlopeScale : trimSlopeScale);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 0), effPosWeight, p.height);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 1, 0), slopeWeight, p.slopeX * width);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 1), slopeWeight, p.slopeY * height);
@@ -166,12 +222,15 @@ export function fitCornerHeightGraph(
       addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 2), cw, p.hessYY * height * height);
     }
   }
-  // Resolve the interior and carrier extension by minimizing second differences of the heights.
+  // Resolve the interior and carrier extension by minimizing second differences (plus optional first-difference
+  // membrane damping so untrimmed exterior poles decay smoothly instead of extrapolating linearly back across the rim).
   for (let i = 0; i < count; i++) {
     for (let j = 0; j < count; j++) {
       const k = i * count + j;
       if (i > 0 && i + 1 < count) addWeightedEquation(matrix, rhs, total, [[k - count, 1], [k, -2], [k + count, 1]], fairnessWeight, 0);
       if (j > 0 && j + 1 < count) addWeightedEquation(matrix, rhs, total, [[k - 1, 1], [k, -2], [k + 1, 1]], fairnessWeight, 0);
+      if (membraneWeight > 0 && i + 1 < count) addWeightedEquation(matrix, rhs, total, [[k, 1], [k + count, -1]], membraneWeight, 0);
+      if (membraneWeight > 0 && j + 1 < count) addWeightedEquation(matrix, rhs, total, [[k, 1], [k + 1, -1]], membraneWeight, 0);
     }
   }
 

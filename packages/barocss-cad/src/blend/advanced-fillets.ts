@@ -13,6 +13,7 @@ import type { Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { computeChordWidthStations } from './blend-laws.js';
 import { finishBrepEdges } from './edge-finish.js';
+import { validateSetbackNumericOptions } from './setback-corner.js';
 import { bodyScaleMM, validateEdgeNames, validateRadiiSchedule } from './edge-finish-diagnostics.js';
 import type { FilletReport, RadiusAt } from './rolling-ball.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
@@ -1088,15 +1089,38 @@ export function filletSetbackVertexBlend(
   options: SetbackVertexBlendOptions = {},
 ): SetbackVertexBlendResult {
   if (!Number.isFinite(radiusMM) || radiusMM <= 0) {
-    throw new BrepError('INPUT', `PARAMETER: radiusMM must be finite and positive (got ${radiusMM})`);
+    throw new BrepError(
+      'INPUT',
+      `PARAMETER: [INVALID_INPUT] radiusMM must be finite and positive (got ${radiusMM})`,
+      undefined,
+      undefined,
+      {
+        diagnosticCode: 'INVALID_INPUT',
+        ...(Number.isFinite(radiusMM) ? { measured: radiusMM } : {}),
+        unit: 'mm',
+      },
+    );
   }
   if (!Array.isArray(edgeNames) || edgeNames.length < 3) {
     throw new BrepError(
       'INPUT',
-      `SELECTION: setback vertex blend requires at least 3 edges meeting at a vertex (got ${Array.isArray(edgeNames) ? edgeNames.length : String(edgeNames)})`,
+      `SELECTION: [INVALID_INPUT] setback vertex blend requires at least 3 edges meeting at a vertex (got ${Array.isArray(edgeNames) ? edgeNames.length : String(edgeNames)})`,
+      undefined,
+      undefined,
+      {
+        diagnosticCode: 'INVALID_INPUT',
+        ...(Array.isArray(edgeNames) ? { measured: edgeNames.length } : {}),
+        limit: 3,
+        unit: 'count',
+      },
     );
   }
   validateEdgeNames(edgeNames);
+  validateSetbackNumericOptions({
+    ...(options.edgeSetbacks !== undefined ? { edgeSetbacks: options.edgeSetbacks } : {}),
+    ...(options.setbackFactor !== undefined ? { setbackFactor: options.setbackFactor } : {}),
+    ...(options.cornerBoundDeg !== undefined ? { cornerBoundDeg: options.cornerBoundDeg } : {}),
+  });
 
   const baseId = options.id ?? 'setback_blend';
   // Auto-disambiguate default/colliding id prefix against existing face/edge names on chained calls (#4334).

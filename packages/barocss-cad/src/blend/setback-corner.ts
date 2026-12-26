@@ -1,4 +1,4 @@
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFaceInput, type BrepLoopInput, isSingleClosedSolid, brepMaps, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepEdge, type BrepFaceInput, type BrepLoopInput, isSingleClosedSolid, brepMaps, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import type { BrepEdgeInput, BrepVertexInput } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
@@ -9,11 +9,140 @@ import { isStraightCurve, normalOf } from './edge-finish-reach.js';
 import { fitCornerHeightGraph } from './setback-graph.js';
 import type { FilletCornerReport } from './rolling-ball.js';
 import { SETBACK_G1_ANGULAR_BOUND_DEG, SETBACK_MAX_POLE_GRID, unitSurfaceNormal, projectPointToSurface } from '../brep/setback-audit.js';
-import { type BoundarySegmentInfo, fitSetbackG1Patch } from './setback-fit.js';
+import { type BoundarySegmentInfo } from './setback-fit.js';
 import { type SetbackTopologyContext, type SetbackFinishOptions, type EdgeStripData, type FreeEndCap, type CornerStar, setbackRefuse, gid, closestParamOnSegment, buildStripData, filletArcAt, buildFreeEndCap, buildCornerStar, finalizeCornerStarSectors, buildFilletCylinderSurface } from './setback-strip.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
+
+/**
+ * Validate numeric setback options (`setbackFactor`, `setback`, `cornerBoundDeg`, `edgeSetbacks`) up front so
+ * `NaN`, `Infinity`, `0`, and negative values deterministically refuse with `INPUT` / `INVALID_INPUT`.
+ */
+export function validateSetbackNumericOptions(options: SetbackFinishOptions): void {
+  if (options.setbackFactor !== undefined && (!Number.isFinite(options.setbackFactor) || options.setbackFactor <= 0)) {
+    setbackRefuse(
+      'INVALID_INPUT',
+      'PARAMETER',
+      `setbackFactor must be finite and positive (got ${String(options.setbackFactor)})`,
+      makeDiagnostic('INVALID_INPUT', [], 'Use a positive finite setbackFactor (e.g. 0.45 .. 2.5).', Number.isFinite(options.setbackFactor) ? options.setbackFactor : undefined, undefined, 'ratio'),
+    );
+  }
+  if (options.setback !== undefined && (!Number.isFinite(options.setback) || options.setback <= 0)) {
+    setbackRefuse(
+      'INVALID_INPUT',
+      'PARAMETER',
+      `setback must be finite and positive (got ${String(options.setback)})`,
+      makeDiagnostic('INVALID_INPUT', [], 'Use a positive finite setback distance in mm.', Number.isFinite(options.setback) ? options.setback : undefined, undefined, 'mm'),
+    );
+  }
+  if (
+    options.cornerBoundDeg !== undefined
+    && (!Number.isFinite(options.cornerBoundDeg) || options.cornerBoundDeg <= 0 || options.cornerBoundDeg > 180)
+  ) {
+    setbackRefuse(
+      'INVALID_INPUT',
+      'PARAMETER',
+      `cornerBoundDeg must be finite and in (0, 180] (got ${String(options.cornerBoundDeg)})`,
+      makeDiagnostic('INVALID_INPUT', [], 'Use a positive G1 angular bound in degrees (default 2.0).', Number.isFinite(options.cornerBoundDeg) ? options.cornerBoundDeg : undefined, 180, 'deg'),
+    );
+  }
+  if (options.edgeSetbacks !== undefined) {
+    if (typeof options.edgeSetbacks !== 'object' || options.edgeSetbacks === null || Array.isArray(options.edgeSetbacks)) {
+      setbackRefuse(
+        'INVALID_INPUT',
+        'PARAMETER',
+        'edgeSetbacks must be a plain record mapping edge names/ids to positive setback distances in mm',
+        makeDiagnostic('INVALID_INPUT', []),
+      );
+    }
+    for (const [edgeKey, val] of Object.entries(options.edgeSetbacks)) {
+      if (val !== undefined && (!Number.isFinite(val) || val <= 0)) {
+        setbackRefuse(
+          'INVALID_INPUT',
+          'PARAMETER',
+          `edgeSetbacks["${edgeKey}"] must be finite and positive (got ${String(val)})`,
+          makeDiagnostic('INVALID_INPUT', [edgeKey], 'Use positive finite per-edge setback distances in mm.', Number.isFinite(val) ? val : undefined, undefined, 'mm'),
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Select the outward hemisphere unit normal for the height-graph carrier of `star`:
+ * - When `star.avgNormal` already keeps every boundary normal well inside the hemisphere
+ *   (`min(adjFaceNormal · avgNormal) >= 0.2`), retain `star.avgNormal` so no acute fillet arc is
+ *   foreshortened in `(x, y)` chart coordinates.
+ * - On razor-sharp wedges (`minNz < 0.2`), switch to the candidate among the 3-plane circumcone
+ *   bisector `(n1×n2 + n2×n0 + n0×n1)` and pairwise spherical midpoints that maximizes `minNz`.
+ */
+function selectHemisphereChartNormal(
+  star: CornerStar,
+  segInfos: readonly BoundarySegmentInfo[],
+): { readonly normal: Point; readonly minNz: number; readonly isRazorWedge: boolean } {
+  const sampleNormals: Point[] = [];
+  for (const seg of segInfos) {
+    const [t0, t1] = curveDomain(seg.curve);
+    for (let s = 0; s <= 4; s++) {
+      const pt = evaluateCurve(seg.curve, t0 + ((t1 - t0) * s) / 4);
+      sampleNormals.push(seg.adjFaceNormal(pt));
+    }
+  }
+
+  const minDotOf = (u: Point): number => {
+    let m = Infinity;
+    for (const n of sampleNormals) {
+      const d = dot(n, u);
+      if (d < m) m = d;
+    }
+    return m;
+  };
+
+  const avgMinNz = minDotOf(star.avgNormal);
+  if (avgMinNz >= 0.2) {
+    return { normal: star.avgNormal, minNz: avgMinNz, isRazorWedge: false };
+  }
+
+  const candidates: Point[] = [];
+  const pushOrientedUnit = (raw: Point): void => {
+    const L = len(raw);
+    if (!(L > 1e-8)) return;
+    const u = scale(raw, 1 / L);
+    candidates.push(dot(u, star.avgNormal) >= 0 ? u : neg(u));
+  };
+
+  const N = star.arms.length;
+  if (N === 3) {
+    const n0 = star.arms[0].nCurr;
+    const n1 = star.arms[1].nCurr;
+    const n2 = star.arms[2].nCurr;
+    pushOrientedUnit(add(add(cross(n1, n2), cross(n2, n0)), cross(n0, n1)));
+  }
+  for (let i = 0; i < N; i++) {
+    for (let j = i + 1; j < N; j++) {
+      pushOrientedUnit(add(star.arms[i].nCurr, star.arms[j].nCurr));
+    }
+  }
+
+  let bestCand = star.avgNormal;
+  let bestCandNz = avgMinNz;
+  for (const cand of candidates) {
+    const m = minDotOf(cand);
+    if (m > bestCandNz + 1e-9) {
+      bestCandNz = m;
+      bestCand = cand;
+    }
+  }
+  if (bestCand === star.avgNormal) {
+    return { normal: star.avgNormal, minNz: avgMinNz, isRazorWedge: true };
+  }
+
+  // Blend halfway between `star.avgNormal` and `bestCand` on razor wedges (`avgMinNz < 0.2`),
+  // lifting `minNz` to keep wall slopes moderate without foreshortening the acute fillet arc.
+  const chosen = unit(add(star.avgNormal, bestCand));
+  return { normal: chosen, minNz: minDotOf(chosen), isRazorWedge: true };
+}
 
 /**
  * Resolve per-edge fillet radii from explicit `edgeRadii` map or interior `radii` station entries.
@@ -91,6 +220,7 @@ export function tryBuildLocalSetbackSolid(
     return null;
   }
   throwIfCancelled();
+  validateSetbackNumericOptions(options);
 
   const perEdgeRadii = resolvePerEdgeRadii(body, chain, defaultSize, options);
   const radiusOf = (eid: string) => perEdgeRadii?.get(eid) ?? defaultSize;
@@ -340,32 +470,62 @@ export function tryBuildLocalSetbackSolid(
     const patchId = `${id}.corner${stars.length > 1 ? `#${idx + 1}` : ''}`;
     const orthogonal = N === 3 && star.convex && star.arms.every((arm, i) =>
       Math.abs(dot(arm.nCurr, star.arms[(i + 1) % N].nCurr)) <= 1e-10);
-    // On a convex or concave N-arm (N >= 4) star each minor cylinder arc interpolates
-    // between the sector normals. Positive hemisphere components keep local slopes finite.
-    const multiArmGraph = N >= 4 && star.arms.every(arm => dot(arm.nCurr, star.avgNormal) > 0.125);
-    // Prioritize positional agreement on long multi-arm rims. Their exact shared edges must
-    // still bind to the fitted carrier after STEP has replaced individual edge tolerances
-    // with bounded file accuracy. Keep the existing right-angle three-arm fit unchanged.
-    // Stronger second-difference smoothing also limits interior oscillation: a
-    // boundary-only accuracy improvement can otherwise raise a spike at the apex.
+    const { normal: chartNormal, minNz, isRazorWedge } = orthogonal
+      ? { normal: star.avgNormal, minNz: 1 / Math.sqrt(3), isRazorWedge: false }
+      : selectHemisphereChartNormal(star, segInfos);
+    if (!(minNz > 1e-3)) {
+      setbackRefuse(
+        'APPROX_TOLERANCE_NOT_MET',
+        'GEOMETRY',
+        'Setback corner faces do not admit a common outward hemisphere normal',
+        makeDiagnostic('APPROX_TOLERANCE_NOT_MET', star.arms.map(a => a.strip.edge.name ?? a.strip.edge.id), undefined, minNz, 1e-3, 'ratio', star.vertexPoint),
+      );
+    }
+    // Keep the existing right-angle three-arm fit weights unchanged; on skewed/drafted 3-arm stars,
+    // concentrate interior B-spline knots and Hermite weights across the high-curvature fillet arcs
+    // (adding stronger membrane damping on razor-sharp `< 25°` wedges so untrimmed exterior poles stay flat).
     const useG2Corner = options.corner === 'g2';
-    const graphFit = multiArmGraph
-      ? { positionWeight: 4096, fairnessWeight: 0.005, g2Curvature: useG2Corner }
+    const graphFit = !orthogonal
+      ? (N >= 4
+        ? { positionWeight: 4096, fairnessWeight: 0.005, g2Curvature: useG2Corner }
+        : isRazorWedge
+          ? {
+              positionWeight: 4096,
+              arcPositionBoost: 2,
+              arcSlopeScale: 64,
+              trimSlopeScale: 16,
+              fairnessWeight: 0.015,
+              membraneWeight: 0.08,
+              knotQuantileBlend: 0.55,
+              arcKnotCopies: 2,
+              alignSharpestArc: true,
+              g2Curvature: useG2Corner,
+            }
+          : {
+              positionWeight: 4096,
+              arcPositionBoost: 2,
+              arcSlopeScale: 32,
+              trimSlopeScale: 8,
+              fairnessWeight: 0.002,
+              membraneWeight: 0.002,
+              knotQuantileBlend: 0.65,
+              arcKnotCopies: 2,
+              alignSharpestArc: true,
+              g2Curvature: useG2Corner,
+            })
       : useG2Corner
         ? { g2Curvature: true }
         : undefined;
-    const graph = orthogonal || multiArmGraph
-      ? fitCornerHeightGraph(gid(patchId), segInfos, star.avgNormal, SETBACK_MAX_POLE_GRID, graphFit)
-      : undefined;
-    const patchSurface = graph?.surface ?? fitSetbackG1Patch(gid(patchId), segInfos, star.avgNormal, useG2Corner);
-    const project = (p: Point) => projectPointToSurface(patchSurface, p, graph?.parametersOf(p));
+    const graph = fitCornerHeightGraph(gid(patchId), segInfos, chartNormal, SETBACK_MAX_POLE_GRID, graphFit);
+    const patchSurface = graph.surface;
+    const project = (p: Point) => projectPointToSurface(patchSurface, p, graph.parametersOf(p));
 
     // Measure gap & G1 normal deviation independently at non-fit midpoint samples before constructing B-rep edges.
     let maxGapMM = 0;
     let maxDeg = 0;
     const segGap: number[] = new Array(2 * N).fill(0);
     const segDeg: number[] = new Array(2 * N).fill(0);
-    const indepSamples = graph ? 5 * (SETBACK_MAX_POLE_GRID - patchSurface.degreeU) : 17;
+    const indepSamples = 5 * (SETBACK_MAX_POLE_GRID - patchSurface.degreeU);
     for (let sIdx = 0; sIdx < 2 * N; sIdx++) {
       const seg = segInfos[sIdx];
       const [t0, t1] = curveDomain(seg.curve);
