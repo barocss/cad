@@ -27,6 +27,8 @@ import {
   transformBrep,
   booleanAnalytic,
   tessellateBrep,
+  exportStep,
+  importStep,
 } from '../dist/index.js';
 
 const pi = Math.PI;
@@ -1066,4 +1068,82 @@ test('skewed setback corner blend: 5-pillar adversarial matrix (all-3-non-ortho 
   assert.throws(() => filletSetbackVertexBlend(canonical, canonEdges, 2.5, { edgeSetbacks: [5, 6, 7] }), isInputError);
   assert.equal(canonical.faces.length, snapFaces);
   assert.equal(canonical.edges.length, snapEdges);
+});
+
+test('skewed setback corner blend: skew=16 3:1 [1.5, 3.0, 4.5] 6-permutation audit parity and STEP export/import round-trip (#5103)', () => {
+  // 1. All 6 input edge permutations on skew = 16.0 acute corner with 3:1 [1.5, 3.0, 4.5] radii
+  const prism16 = buildSkewParallelogramPrism(16.0, 24, 'sk_16');
+  const topAcute16 = prism16.vertices.find(
+    v => Math.hypot(v.point[0] - 50, v.point[1] - 28, v.point[2] - 24) < 1e-5,
+  );
+  assert.ok(topAcute16);
+  const base16 = prism16.edges
+    .filter(e => e.vertices.includes(topAcute16.id))
+    .map(e => e.name ?? e.id);
+  assert.equal(base16.length, 3);
+  const radii16 = Object.fromEntries(base16.map((eid, idx) => [eid, [1.5, 3.0, 4.5][idx]]));
+
+  let refVol16 = null;
+  for (const perm of [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ]) {
+    const permEdges = perm.map(i => base16[i]);
+    const res = filletSetbackVertexBlend(prism16, permEdges, 2.5, {
+      edgeRadii: radii16,
+      setbackFactor: 1.5,
+    });
+    assert.equal(res.checkReport.valid, true);
+    assert.equal(res.cornerAudit.valid, true, JSON.stringify(res.cornerAudit));
+    assert.ok(res.cornerAudit.worstEdgeGapMM < 3.5e-4, `gap ${res.cornerAudit.worstEdgeGapMM} >= 3.5e-4`);
+    assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+    const vPerm = volume(res.brep);
+    if (refVol16 === null) refVol16 = vPerm;
+    else assert.ok(Math.abs(vPerm - refVol16) < 1e-8, `permutation volume drift ${Math.abs(vPerm - refVol16)}`);
+  }
+
+  // 2. Full STEP round-trip (exportStep -> importStep -> checkBrep(strict:true) + brepMassProperties)
+  //    across orthogonal and skewed prisms skew in {0, 4.0, 6.5, 9.0, 11.5, 16.0}
+  for (const skew of [0, 4.0, 6.5, 9.0, 11.5, 16.0]) {
+    const tag = `step_sk_${String(skew).replace('.', '_')}`;
+    const prism = buildSkewParallelogramPrism(skew, 24, tag);
+    const topAcute = prism.vertices.find(
+      v => Math.hypot(v.point[0] - (34 + skew), v.point[1] - 28, v.point[2] - 24) < 1e-5,
+    );
+    assert.ok(topAcute);
+    const cornerEdges = prism.edges
+      .filter(e => e.vertices.includes(topAcute.id))
+      .map(e => e.name ?? e.id);
+
+    for (const radii of [
+      [1.8, 2.7, 3.6],
+      [1.5, 3.0, 4.5],
+      [2.5, 2.5, 2.5],
+    ]) {
+      const edgeRadii = Object.fromEntries(cornerEdges.map((eid, idx) => [eid, radii[idx]]));
+      const res = filletSetbackVertexBlend(prism, cornerEdges, 2.5, {
+        edgeRadii,
+        setbackFactor: 1.5,
+      });
+      assert.equal(res.checkReport.valid, true);
+      assert.equal(res.cornerAudit.valid, true);
+      assert.ok(
+        res.cornerAudit.worstEdgeGapMM < 3.0e-4,
+        `skew=${skew} radii=${radii}: expected sub-3e-4 mm STEP-ready gap, got ${res.cornerAudit.worstEdgeGapMM}`,
+      );
+
+      const origVol = brepMassProperties(res.brep, 1).volume;
+      const stepText = exportStep(res.brep, { name: tag });
+      const reimported = importStep(stepText);
+      const reChk = checkBrep(reimported, { strict: true });
+      assert.equal(reChk.valid, true, `STEP reimport strict check failed (skew=${skew}): ${reChk.issues.join('; ')}`);
+      const reVol = brepMassProperties(reimported, 1).volume;
+      const relVolDiff = Math.abs(reVol - origVol) / origVol;
+      assert.ok(relVolDiff < 1e-4, `STEP round-trip volume drift ${relVolDiff} >= 1e-4 on skew=${skew}`);
+    }
+  }
 });

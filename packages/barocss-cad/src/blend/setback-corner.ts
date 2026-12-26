@@ -481,51 +481,51 @@ export function tryBuildLocalSetbackSolid(
         makeDiagnostic('APPROX_TOLERANCE_NOT_MET', star.arms.map(a => a.strip.edge.name ?? a.strip.edge.id), undefined, minNz, 1e-3, 'ratio', star.vertexPoint),
       );
     }
-    // Keep the existing right-angle three-arm fit weights unchanged; on skewed/drafted 3-arm stars,
-    // concentrate interior B-spline knots and Hermite weights across the high-curvature fillet arcs
-    // (adding stronger membrane damping on razor-sharp `< 25°` wedges so untrimmed exterior poles stay flat).
+    // Prioritize sub-100nm..200um boundary positional agreement across all N >= 3 stars so shared
+    // boundary edges remain bound to the fitted carrier after STEP round-trip replaces per-edge
+    // tolerances with global `1e-5 * extent` model tolerance.
     const useG2Corner = options.corner === 'g2';
-    const graphFit = !orthogonal
-      ? (N >= 4
-        ? { positionWeight: 4096, fairnessWeight: 0.005, g2Curvature: useG2Corner }
-        : isRazorWedge
-          ? {
-              positionWeight: 4096,
-              arcPositionBoost: 2,
-              arcSlopeScale: 64,
-              trimSlopeScale: 16,
-              fairnessWeight: 0.015,
-              membraneWeight: 0.08,
-              knotQuantileBlend: 0.55,
-              arcKnotCopies: 2,
-              alignSharpestArc: true,
-              g2Curvature: useG2Corner,
-            }
-          : {
-              positionWeight: 4096,
-              arcPositionBoost: 2,
-              arcSlopeScale: 32,
-              trimSlopeScale: 8,
-              fairnessWeight: 0.002,
-              membraneWeight: 0.002,
-              knotQuantileBlend: 0.65,
-              arcKnotCopies: 2,
-              alignSharpestArc: true,
-              g2Curvature: useG2Corner,
-            })
-      : useG2Corner
-        ? { g2Curvature: true }
-        : undefined;
+    const graphFit = N >= 4
+      ? { positionWeight: 4096, fairnessWeight: 0.005, g2Curvature: useG2Corner }
+      : isRazorWedge
+        ? {
+            positionWeight: 4096,
+            arcPositionBoost: 2,
+            arcSlopeScale: 64,
+            trimSlopeScale: 16,
+            fairnessWeight: 0.015,
+            membraneWeight: 0.08,
+            knotQuantileBlend: 0.55,
+            arcKnotCopies: 2,
+            alignSharpestArc: true,
+            g2Curvature: useG2Corner,
+          }
+        : {
+            positionWeight: 131072,
+            arcPositionBoost: 1,
+            junctionPositionBoost: 4,
+            arcSlopeScale: 6,
+            trimSlopeScale: 2,
+            fairnessWeight: 0.001,
+            membraneWeight: 0,
+            knotQuantileBlend: 0.72,
+            arcKnotCopies: 2,
+            denseBoundary: true,
+            alignSharpestArc: !orthogonal,
+            g2Curvature: useG2Corner,
+          };
     const graph = fitCornerHeightGraph(gid(patchId), segInfos, chartNormal, SETBACK_MAX_POLE_GRID, graphFit);
     const patchSurface = graph.surface;
     const project = (p: Point) => projectPointToSurface(patchSurface, p, graph.parametersOf(p));
 
-    // Measure gap & G1 normal deviation independently at non-fit midpoint samples before constructing B-rep edges.
+    // Measure gap & G1 normal deviation independently at 195 = 15 * 13 midpoint samples per segment
+    // (hitting every exact 15-station auditSetbackCornerTopology point `(13*i + 6.5)/195 === (i + 0.5)/15`
+    // plus 12 intermediate sub-stations per span so `segGap` never underestimates an audit station peak).
     let maxGapMM = 0;
     let maxDeg = 0;
     const segGap: number[] = new Array(2 * N).fill(0);
     const segDeg: number[] = new Array(2 * N).fill(0);
-    const indepSamples = 5 * (SETBACK_MAX_POLE_GRID - patchSurface.degreeU);
+    const indepSamples = 15 * (SETBACK_MAX_POLE_GRID - patchSurface.degreeU);
     for (let sIdx = 0; sIdx < 2 * N; sIdx++) {
       const seg = segInfos[sIdx];
       const [t0, t1] = curveDomain(seg.curve);

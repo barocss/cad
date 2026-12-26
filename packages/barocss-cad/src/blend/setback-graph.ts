@@ -25,18 +25,21 @@ interface HeightGraphSample {
   /** Smooth interior taper sin(π*t)^2 so G2 Hessian matches cleanly away from arc/plane junction corners. */
   readonly interiorWeight: number;
   readonly isArc: boolean;
+  readonly nearJunction: boolean;
   readonly knotCopies: number;
 }
 
 export interface CornerHeightGraphFitOptions {
   readonly positionWeight?: number;
   readonly arcPositionBoost?: number;
+  readonly junctionPositionBoost?: number;
   readonly arcSlopeScale?: number;
   readonly trimSlopeScale?: number;
   readonly fairnessWeight?: number;
   readonly membraneWeight?: number;
   readonly knotQuantileBlend?: number;
   readonly arcKnotCopies?: number;
+  readonly denseBoundary?: boolean;
   readonly alignSharpestArc?: boolean;
   readonly g2Curvature?: boolean;
 }
@@ -125,12 +128,14 @@ export function fitCornerHeightGraph(
   {
     positionWeight = 1,
     arcPositionBoost = 1,
+    junctionPositionBoost = 1,
     arcSlopeScale = 1,
     trimSlopeScale = 1,
     fairnessWeight = 1e-5,
     membraneWeight = 0,
     knotQuantileBlend = 0.5,
     arcKnotCopies = 1,
+    denseBoundary = false,
     alignSharpestArc = false,
     g2Curvature = false,
   }: CornerHeightGraphFitOptions = {},
@@ -157,10 +162,11 @@ export function fitCornerHeightGraph(
   const samples = edges.flatMap(({ curve, adjFaceNormal, adjCylinder }) => {
     const [start, end] = curveDomain(curve);
     const isArc = Boolean(adjCylinder);
-    const sampleCount = isArc && arcKnotCopies > 1 ? 91 : 61;
-    const copies = isArc ? arcKnotCopies : 1;
+    const sampleCount = denseBoundary ? 121 : (isArc && arcKnotCopies > 1 ? 91 : 61);
     return Array.from({ length: sampleCount }, (_, i) => {
       const frac = i / (sampleCount - 1);
+      const nearJunction = frac <= 0.08 || frac >= 0.92;
+      const copies = (isArc ? arcKnotCopies : 1) + (denseBoundary && nearJunction ? 2 : 0);
       const point = evaluateCurve(curve, start + (end - start) * frac);
       const offset = sub(point, origin), adjacent = adjFaceNormal(point);
       const nz = dot(adjacent, normal);
@@ -189,6 +195,7 @@ export function fitCornerHeightGraph(
         slopeX, slopeY, hessXX, hessXY, hessYY,
         interiorWeight: sTap * sTap,
         isArc,
+        nearJunction,
         knotCopies: copies,
       };
     });
@@ -210,7 +217,7 @@ export function fitCornerHeightGraph(
   const curvWeight = 0.004 / (count - degree) ** 4;
   for (const p of samples) {
     const u = (p.x - xMin) / width, v = (p.y - yMin) / height;
-    const effPosWeight = p.isArc ? basePosWeight * arcPositionBoost : basePosWeight;
+    const effPosWeight = basePosWeight * (p.isArc ? arcPositionBoost : 1) * (p.nearJunction ? junctionPositionBoost : 1);
     const slopeWeight = baseSlopeWeight * (p.isArc ? arcSlopeScale : trimSlopeScale);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 0), effPosWeight, p.height);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 1, 0), slopeWeight, p.slopeX * width);

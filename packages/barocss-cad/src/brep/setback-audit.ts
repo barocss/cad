@@ -3,7 +3,7 @@ import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../c
 import { cross, dot, len, scale, sub, dist, dotSub, clamp, neg, div3, lenSq } from '../core/vec3.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { Point, Surface } from '../types.js';
-import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
+import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 import { brepMaps, isNurbsFace } from './brep-core.js';
 
@@ -114,7 +114,7 @@ export function projectPointToSurface(surface: Surface, target: Point, seed?: re
       bestV = nextV;
     } else {
       bestU = clamp(bestU + 0.5 * stepU, u0, u1);
-      bestV = clamp(bestV + 0.5 * stepV, v0, u1);
+      bestV = clamp(bestV + 0.5 * stepV, v0, v1);
     }
     if (Math.hypot(stepU, stepV) < 1e-10) break;
   }
