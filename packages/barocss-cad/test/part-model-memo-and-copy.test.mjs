@@ -162,3 +162,181 @@ test('resolvedDefinition strips id, resolves parameters, and preserves structure
   );
   assert.deepEqual(res, { kind: 'extrude', height: 15, list: [30, 7, { x: 1 }] });
 });
+
+test('copyCadData, copyPoint3, copyNumberArray, copyPointGrid2D, and ownSnapshot preserve -0, __proto__ own property, and full isolation', async () => {
+  const { copyCadData, copyPoint3, copyNumberArray, copyPointGrid2D } = await import('../dist/data-copy.js');
+  const { ownSnapshot } = await import('../dist/core/own-data.js');
+
+  // 1. Preserve IEEE-754 -0 across specialized fast paths.
+  const pt = [-0, 1.5, -0];
+  const ptCopy = copyPoint3(pt);
+  assert.ok(Object.is(ptCopy[0], -0));
+  assert.ok(Object.is(ptCopy[2], -0));
+  ptCopy[0] = 42;
+  assert.ok(Object.is(pt[0], -0));
+
+  const nums = [0, -0, 3.25, -0];
+  const numsCopy = copyNumberArray(nums);
+  assert.ok(Object.is(numsCopy[0], 0));
+  assert.ok(Object.is(numsCopy[1], -0));
+  assert.ok(Object.is(numsCopy[3], -0));
+  numsCopy[1] = 99;
+  assert.ok(Object.is(nums[1], -0));
+
+  const grid = [
+    [[-0, 2, 3], [4, -0, 6]],
+    [[7, 8, -0], [-0, -0, 12]],
+  ];
+  const gridCopy = copyPointGrid2D(grid);
+  assert.ok(Object.is(gridCopy[0][0][0], -0));
+  assert.ok(Object.is(gridCopy[0][1][1], -0));
+  assert.ok(Object.is(gridCopy[1][0][2], -0));
+  assert.ok(Object.is(gridCopy[1][1][0], -0));
+  gridCopy[0][0][0] = 100;
+  assert.ok(Object.is(grid[0][0][0], -0));
+
+  // 2. copyCadData fast paths: 2-tuple, 3-tuple, flat numeric array, nested mixed array, and __proto__ own data key.
+  const payload = Object.defineProperty(
+    {
+      uv: [-0, 0.75],
+      xyz: [1, -0, 3],
+      knots: [0, 0, -0, 1, 1],
+      mixed: [1, 'two', { nested: [-0, 5] }],
+      empty: [],
+    },
+    '__proto__',
+    { value: { safe: -0 }, enumerable: true, configurable: true, writable: true },
+  );
+  const cloned = copyCadData(payload);
+  assert.equal(Object.getPrototypeOf(cloned), Object.prototype);
+  assert.equal(Object.hasOwn(cloned, '__proto__'), true);
+  assert.equal(({}).safe, undefined, 'must never pollute Object.prototype');
+  const ownProtoDesc = Object.getOwnPropertyDescriptor(cloned, '__proto__');
+  assert.ok(ownProtoDesc && Object.is(ownProtoDesc.value.safe, -0));
+  assert.ok(Object.is(cloned.uv[0], -0));
+  assert.ok(Object.is(cloned.xyz[1], -0));
+  assert.ok(Object.is(cloned.knots[2], -0));
+  assert.ok(Object.is(cloned.mixed[2].nested[0], -0));
+
+  // Mutating cloned branches leaves payload untouched.
+  cloned.uv[0] = 9;
+  cloned.xyz[2] = -9;
+  cloned.knots[0] = 5;
+  cloned.mixed[2].nested[1] = 88;
+  assert.ok(Object.is(payload.uv[0], -0));
+  assert.equal(payload.xyz[2], 3);
+  assert.equal(payload.knots[0], 0);
+  assert.equal(payload.mixed[2].nested[1], 5);
+
+  // 3. ownSnapshot fast descriptor loop preserves -0 and __proto__ own field while refusing getters, symbols, non-finite, and cycles.
+  const spec = {
+    input: 'INPUT',
+    owned: 'OWNED',
+    budget: 'BUDGET',
+    fail(code, detail) { throw new Error(`${code}:${detail}`); },
+    wrap(code, detail, cause) { throw new Error(`${code}:${detail}:${String(cause)}`); },
+    isRefusal(e) { return e instanceof Error && /^(INPUT|OWNED|BUDGET):/.test(e.message); },
+  };
+  const snap = ownSnapshot(payload, false, spec);
+  assert.equal(Object.getPrototypeOf(snap), Object.prototype);
+  assert.equal(Object.hasOwn(snap, '__proto__'), true);
+  assert.ok(Object.is(snap.xyz[1], -0));
+
+  const withGetter = {};
+  Object.defineProperty(withGetter, 'x', { enumerable: true, get: () => 1 });
+  assert.throws(() => ownSnapshot(withGetter, false, spec), /INPUT:/);
+
+  const withSymbol = { [Symbol('secret')]: 1 };
+  assert.throws(() => ownSnapshot(withSymbol, false, spec), /INPUT:/);
+
+  assert.throws(() => ownSnapshot({ bad: Number.NaN }, false, spec), /INPUT:/);
+  const cyclic = { a: 1 };
+  cyclic.self = cyclic;
+  assert.throws(() => ownSnapshot(cyclic, false, spec), /INPUT:/);
+
+  // 4. Zero-[[Get]] Proxy TOCTOU isolation for both plain objects and arrays:
+  // `ownSnapshot` must read values strictly from the validated own property descriptors in a single pass
+  // and NEVER invoke Proxy `get` traps (`object[key]`, `array[index]`, or `array.length`).
+  let objectGetTrapCalls = 0;
+  const poisonedObject = new Proxy(
+    Object.defineProperty(
+      { x: 1, label: 'ok', negZero: -0 },
+      '__proto__',
+      { value: { inner: 7 }, enumerable: true, configurable: true, writable: true },
+    ),
+    {
+      get() {
+        objectGetTrapCalls++;
+        return 999;
+      },
+    },
+  );
+  const snapObj = ownSnapshot(poisonedObject, false, spec);
+  assert.equal(objectGetTrapCalls, 0, 'ownSnapshot must never invoke [[Get]] on plain-object inputs');
+  assert.equal(snapObj.x, 1);
+  assert.equal(snapObj.label, 'ok');
+  assert.ok(Object.is(snapObj.negZero, -0));
+  assert.equal(Object.hasOwn(snapObj, '__proto__'), true);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(snapObj, '__proto__')?.value, { inner: 7 });
+
+  let arrayGetTrapCalls = 0;
+  const poisonedArray = new Proxy(
+    [10, -0, poisonedObject],
+    {
+      get(_target, prop) {
+        arrayGetTrapCalls++;
+        return prop === 'length' ? 0 : Number.NaN;
+      },
+    },
+  );
+  const snapArr = ownSnapshot(poisonedArray, false, spec);
+  assert.equal(arrayGetTrapCalls, 0, 'ownSnapshot must never invoke [[Get]] on array length or indices');
+  assert.equal(objectGetTrapCalls, 0, 'nested Proxy object inside array must also observe zero [[Get]] calls');
+  assert.equal(Array.isArray(snapArr), true);
+  assert.equal(snapArr.length, 3);
+  assert.equal(snapArr[0], 10);
+  assert.ok(Object.is(snapArr[1], -0));
+  assert.equal(snapArr[2].x, 1);
+
+  // Sparse array disguised with an extra string field so `keys.length === length + 1` (e.g. ['0', '2', 'extra', 'length'])
+  // and non-canonical index strings ('01') must still be refused with SPARSE_ARRAY_FIELDS_REFUSED without [[Get]].
+  const disguisedSparse = new Array(3);
+  disguisedSparse[0] = 1;
+  disguisedSparse[2] = 3;
+  disguisedSparse.extra = 2;
+  assert.throws(() => ownSnapshot(disguisedSparse, false, spec), /INPUT:Sparse\/extra array fields are refused/);
+
+  const leadingZeroKeySparse = new Array(2);
+  leadingZeroKeySparse[0] = 10;
+  leadingZeroKeySparse['01'] = 20;
+  assert.throws(() => ownSnapshot(leadingZeroKeySparse, false, spec), /INPUT:Sparse\/extra array fields are refused/);
+
+  // End-to-end native admission (`evaluateCurveD2`, backed by `ownSnapshot`) with [[Get]]-poisoned Proxy objects and arrays:
+  const { evaluateCurveD2 } = await import('../dist/core/second-derivatives.js');
+  let d2GetCalls = 0;
+  const poisonGet = (target) => new Proxy(target, {
+    get() {
+      d2GetCalls++;
+      return 999;
+    },
+  });
+  // Parabolic degree-2 Bezier C(t) = [10*t, 20*t^2, 0] over [0, 1]:
+  // controlPoints = [[0, 0, 0], [5, 0, 0], [10, 20, 0]], C(0.5) = [5, 5, 0], C'(0.5) = [10, 20, 0], C''(0.5) = [0, 40, 0].
+  const proxyCurve = poisonGet({
+    kind: 'curve',
+    id: 'parabola',
+    degree: 2,
+    knots: poisonGet([0, 0, 0, 1, 1, 1]),
+    controlPoints: poisonGet([
+      poisonGet([0, 0, 0]),
+      poisonGet([5, 0, 0]),
+      poisonGet([10, 20, 0]),
+    ]),
+    weights: poisonGet([1, 1, 1]),
+  });
+  const d2 = evaluateCurveD2(proxyCurve, 0.5);
+  assert.equal(d2GetCalls, 0, 'evaluateCurveD2 admission via ownSnapshot must trigger zero [[Get]] Proxy traps');
+  assert.deepEqual(d2.point, [5, 5, 0]);
+  assert.deepEqual(d2.derivative, [10, 20, 0]);
+  assert.deepEqual(d2.secondDerivative, [0, 40, 0]);
+});

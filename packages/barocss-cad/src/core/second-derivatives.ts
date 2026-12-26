@@ -113,9 +113,17 @@ function admitParameter(knots: number[], degree: number, count: number, paramete
 }
 
 /** Reuse the native basis on trimmed knots, including degree zero. */
-function derivativeBasis(knots: number[], degree: number, count: number, parameter: number, order: number): LocalBasis | null {
+function derivativeBasis(
+  knots: number[],
+  degree: number,
+  count: number,
+  parameter: number,
+  order: number,
+  preTrimmed?: number[],
+): LocalBasis | null {
   if (order > degree) return null;
-  const trimmed = knots.slice(order, knots.length - order), reducedDegree = degree - order;
+  const trimmed = preTrimmed ?? (order === 0 ? knots : knots.slice(order, knots.length - order));
+  const reducedDegree = degree - order;
   const local = native(() => basis(trimmed, reducedDegree, count - order, parameter), 'Native basis evaluation failed');
   const span = local.start + reducedDegree;
   const scale = Math.max(1, Math.abs(trimmed[reducedDegree]), Math.abs(trimmed[count - order]));
@@ -137,16 +145,22 @@ function homogeneous(point: Point, weight: number): Homogeneous {
   return [product(weight, point[0]), product(weight, point[1]), product(weight, point[2]), weight];
 }
 function difference(high: Homogeneous, low: Homogeneous, degree: number, distance: number): Homogeneous {
-  return high.map((value, axis) => quotient(product(degree, finite(value - low[axis])), distance)) as Homogeneous;
+  const f0 = quotient(product(degree, finite(high[0] - low[0])), distance);
+  const f1 = quotient(product(degree, finite(high[1] - low[1])), distance);
+  const f2 = quotient(product(degree, finite(high[2] - low[2])), distance);
+  const f3 = quotient(product(degree, finite(high[3] - low[3])), distance);
+  return [f0, f1, f2, f3];
 }
 function accumulate(sum: Homogeneous, coefficient: Homogeneous, factor: number): void {
   for (let axis = 0; axis < 4; axis++) sum[axis] = finite(sum[axis] + product(factor, coefficient[axis]));
 }
 function curveCoefficients(curve: Curve): (order: number, index: number, active?: boolean) => Homogeneous {
-  const cache = new Map<string, Homogeneous>();
+  const stride = curve.controlPoints.length + 1;
+  const cache = new Array<Homogeneous | undefined>(3 * stride);
   const get = (order: number, index: number, active = false): Homogeneous => {
-    const key = `${order}:${index}`, saved = cache.get(key);
-    if (saved) return saved;
+    const slot = order * stride + index;
+    const saved = cache[slot];
+    if (saved !== undefined) return saved;
     let value: Homogeneous;
     if (order === 0) value = homogeneous(curve.controlPoints[index], curve.weights[index]);
     else {
@@ -158,7 +172,7 @@ function curveCoefficients(curve: Curve): (order: number, index: number, active?
         value = zero();
       } else value = difference(get(order - 1, index + 1), get(order - 1, index), curve.degree - order + 1, distance);
     }
-    cache.set(key, value);
+    cache[slot] = value;
     return value;
   };
   return get;
@@ -172,10 +186,14 @@ function curveSum(local: LocalBasis | null, order: number, get: ReturnType<typeo
   return sum;
 }
 function surfaceCoefficients(surface: Surface): (orderU: number, orderV: number, row: number, column: number, active?: boolean) => Homogeneous {
-  const cache = new Map<string, Homogeneous>();
+  const strideU = surface.controlPoints.length + 1;
+  const strideV = surface.controlPoints[0].length + 1;
+  const planeStride = strideU * strideV;
+  const cache = new Array<Homogeneous | undefined>(9 * planeStride);
   const get = (orderU: number, orderV: number, row: number, column: number, active = false): Homogeneous => {
-    const key = `${orderU}:${orderV}:${row}:${column}`, saved = cache.get(key);
-    if (saved) return saved;
+    const slot = (orderU * 3 + orderV) * planeStride + row * strideV + column;
+    const saved = cache[slot];
+    if (saved !== undefined) return saved;
     let value: Homogeneous;
     if (orderU === 0 && orderV === 0) value = homogeneous(surface.controlPoints[row][column], surface.weights[row][column]);
     else {
@@ -192,7 +210,7 @@ function surfaceCoefficients(surface: Surface): (orderU: number, orderV: number,
         value = difference(high, low, degree - order + 1, distance);
       }
     }
-    cache.set(key, value);
+    cache[slot] = value;
     return value;
   };
   return get;
@@ -209,11 +227,46 @@ function surfaceSum(bu: LocalBasis | null, bv: LocalBasis | null, orderU: number
 function secondPartial(second: Homogeneous, firstWeight: number, otherWeight: number,
   first: Point, other: Point, point: Point, weight: number): Point {
   check(weight > 0, CODE.ARITHMETIC, 'The homogeneous weight must be positive');
-  return [0, 1, 2].map(axis => quotient(finite(finite(finite(second[axis]
-    - product(firstWeight, other[axis])) - product(otherWeight, first[axis]))
-    - product(second[3], point[axis])), weight)) as Point;
+  const p0 = quotient(finite(finite(finite(second[0] - product(firstWeight, other[0])) - product(otherWeight, first[0])) - product(second[3], point[0])), weight);
+  const p1 = quotient(finite(finite(finite(second[1] - product(firstWeight, other[1])) - product(otherWeight, first[1])) - product(second[3], point[1])), weight);
+  const p2 = quotient(finite(finite(finite(second[2] - product(firstWeight, other[2])) - product(otherWeight, first[2])) - product(second[3], point[2])), weight);
+  return [p0, p1, p2];
 }
 function copyPoint(point: Point): Point { return [point[0], point[1], point[2]]; }
+
+function buildSurfaceD2Closure(surface: Surface): (u: number, v: number) => SurfaceD2Result {
+  const countU = surface.controlPoints.length, countV = surface.controlPoints[0].length;
+  const get = surfaceCoefficients(surface), d1Of = surfaceD1Evaluator(surface);
+  const trimmedU: (number[] | undefined)[] = [
+    surface.knotsU,
+    1 <= surface.degreeU ? surface.knotsU.slice(1, surface.knotsU.length - 1) : undefined,
+    2 <= surface.degreeU ? surface.knotsU.slice(2, surface.knotsU.length - 2) : undefined,
+  ];
+  const trimmedV: (number[] | undefined)[] = [
+    surface.knotsV,
+    1 <= surface.degreeV ? surface.knotsV.slice(1, surface.knotsV.length - 1) : undefined,
+    2 <= surface.degreeV ? surface.knotsV.slice(2, surface.knotsV.length - 2) : undefined,
+  ];
+  return (u, v) => {
+    admitParameter(surface.knotsU, surface.degreeU, countU, u);
+    admitParameter(surface.knotsV, surface.degreeV, countV, v);
+    const d1 = native(() => d1Of(u, v), 'Native Surface D1 evaluation failed');
+    const bu0 = derivativeBasis(surface.knotsU, surface.degreeU, countU, u, 0, trimmedU[0]);
+    const bu1 = derivativeBasis(surface.knotsU, surface.degreeU, countU, u, 1, trimmedU[1]);
+    const bu2 = derivativeBasis(surface.knotsU, surface.degreeU, countU, u, 2, trimmedU[2]);
+    const bv0 = derivativeBasis(surface.knotsV, surface.degreeV, countV, v, 0, trimmedV[0]);
+    const bv1 = derivativeBasis(surface.knotsV, surface.degreeV, countV, v, 1, trimmedV[1]);
+    const bv2 = derivativeBasis(surface.knotsV, surface.degreeV, countV, v, 2, trimmedV[2]);
+    const h = surfaceSum(bu0, bv0, 0, 0, get);
+    const hu = surfaceSum(bu1, bv0, 1, 0, get), hv = surfaceSum(bu0, bv1, 0, 1, get);
+    const huu = surfaceSum(bu2, bv0, 2, 0, get), huv = surfaceSum(bu1, bv1, 1, 1, get);
+    const hvv = surfaceSum(bu0, bv2, 0, 2, get);
+    return { point: copyPoint(d1.point), du: copyPoint(d1.du), dv: copyPoint(d1.dv),
+      duu: secondPartial(huu, hu[3], hu[3], d1.du, d1.du, d1.point, h[3]),
+      duv: secondPartial(huv, hu[3], hv[3], d1.du, d1.dv, d1.point, h[3]),
+      dvv: secondPartial(hvv, hv[3], hv[3], d1.dv, d1.dv, d1.point, h[3]) };
+  };
+}
 
 /** Analytic second derivative in original knot units. Endpoints use the interior span. */
 export function evaluateCurveD2(curveInput: Curve, parameter: number): CurveD2Result {
@@ -236,21 +289,13 @@ export function evaluateSurfaceD2(surfaceInput: Surface, u: number, v: number): 
  * parameters, the same arithmetic bit for bit (K8, D185: a point's foot asks for second derivatives some 12 times).
  */
 export function surfaceD2Evaluator(surfaceInput: Surface): (u: number, v: number) => SurfaceD2Result {
-  const surface = admittedSurface(surfaceInput), countU = surface.controlPoints.length, countV = surface.controlPoints[0].length;
-  const get = surfaceCoefficients(surface), d1Of = surfaceD1Evaluator(surface);
-  return (u, v) => {
-    admitParameter(surface.knotsU, surface.degreeU, countU, u);
-    admitParameter(surface.knotsV, surface.degreeV, countV, v);
-    const d1 = native(() => d1Of(u, v), 'Native Surface D1 evaluation failed');
-    const bu = [0, 1, 2].map(order => derivativeBasis(surface.knotsU, surface.degreeU, countU, u, order));
-    const bv = [0, 1, 2].map(order => derivativeBasis(surface.knotsV, surface.degreeV, countV, v, order));
-    const h = surfaceSum(bu[0], bv[0], 0, 0, get);
-    const hu = surfaceSum(bu[1], bv[0], 1, 0, get), hv = surfaceSum(bu[0], bv[1], 0, 1, get);
-    const huu = surfaceSum(bu[2], bv[0], 2, 0, get), huv = surfaceSum(bu[1], bv[1], 1, 1, get);
-    const hvv = surfaceSum(bu[0], bv[2], 0, 2, get);
-    return { point: copyPoint(d1.point), du: copyPoint(d1.du), dv: copyPoint(d1.dv),
-      duu: secondPartial(huu, hu[3], hu[3], d1.du, d1.du, d1.point, h[3]),
-      duv: secondPartial(huv, hu[3], hv[3], d1.du, d1.dv, d1.point, h[3]),
-      dvv: secondPartial(hvv, hv[3], hv[3], d1.dv, d1.dv, d1.point, h[3]) };
-  };
+  return buildSurfaceD2Closure(admittedSurface(surfaceInput));
+}
+
+/**
+ * Internal fast-path D2 evaluator for kernel-owned `Surface` records already validated by `validateSurface`
+ * (e.g. `checkBrepEdgesContinuityBatch` in `surface-diagnostics.ts`), avoiding redundant `ownSnapshot` cloning (#5155).
+ */
+export function trustedSurfaceD2Evaluator(surface: Surface): (u: number, v: number) => SurfaceD2Result {
+  return buildSurfaceD2Closure(surface);
 }

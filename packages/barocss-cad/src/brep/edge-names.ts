@@ -112,13 +112,19 @@ export function assignBrepEdgeNames(brep: Brep): Brep {
   }
 
   const edges: BrepEdge[] = new Array(brep.edges.length);
+  let changed = false;
   for (let i = 0; i < brep.edges.length; i++) {
     const edge = brep.edges[i];
     const nextName = finalNames[i];
-    edges[i] = edge.name === nextName ? edge : withEdgeName(edge, nextName);
+    if (edge.name === nextName) {
+      edges[i] = edge;
+    } else {
+      changed = true;
+      edges[i] = withEdgeName(edge, nextName);
+    }
   }
 
-  return { ...brep, edges };
+  return changed ? { ...brep, edges } : brep;
 }
 
 /**

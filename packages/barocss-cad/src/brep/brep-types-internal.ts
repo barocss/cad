@@ -272,12 +272,100 @@ export function coedgeVertices(brep: Brep, coedge: BrepCoedge, edges = indexById
 /** True when `c` is a degree-1 2-pole straight line segment curve. */
 export const isLineCurve = (c: Curve): boolean => c.degree === 1 && c.controlPoints.length === 2;
 
+function indexPosOnly<T extends { readonly id: string }>(items: readonly T[]): Map<string, number> {
+  const idxById = new Map<string, number>();
+  for (let i = 0; i < items.length; i++) idxById.set(items[i].id, i);
+  return idxById;
+}
+
+/** Reference identity snapshot of all 7 entity arrays of a `Brep` (#5148). */
+export interface BrepEntityArrayRefs {
+  readonly bodiesRef: readonly BrepBody[];
+  readonly shellsRef: readonly BrepShell[];
+  readonly facesRef: readonly BrepFace[];
+  readonly loopsRef: readonly BrepLoop[];
+  readonly coedgesRef: readonly BrepCoedge[];
+  readonly edgesRef: readonly BrepEdge[];
+  readonly verticesRef: readonly BrepVertex[];
+}
+
+function matchesAllBrepEntityArrays(refs: BrepEntityArrayRefs, brep: Brep): boolean {
+  return (
+    refs.bodiesRef === brep.bodies &&
+    refs.shellsRef === brep.shells &&
+    refs.facesRef === brep.faces &&
+    refs.loopsRef === brep.loops &&
+    refs.coedgesRef === brep.coedges &&
+    refs.edgesRef === brep.edges &&
+    refs.verticesRef === brep.vertices
+  );
+}
+
+/** Cached id lookup maps for immutable B-rep entity arrays (#5148). */
+export interface CachedBrepEntityMaps extends BrepEntityArrayRefs {
+  readonly bodies: Map<string, BrepBody>;
+  readonly shells: Map<string, BrepShell>;
+  readonly faces: Map<string, BrepFace>;
+  readonly loops: Map<string, BrepLoop>;
+  readonly coedges: Map<string, BrepCoedge>;
+  readonly edges: Map<string, BrepEdge>;
+  readonly vertices: Map<string, BrepVertex>;
+  readonly faceIdx: Map<string, number>;
+  readonly loopIdx: Map<string, number>;
+  readonly coedgeIdx: Map<string, number>;
+  readonly edgeIdx: Map<string, number>;
+  readonly vertIdx: Map<string, number>;
+}
+
+const _brepEntityMapsCache = new WeakMap<readonly BrepCoedge[], CachedBrepEntityMaps>();
+
+export function cachedBrepEntityMaps(brep: Brep): CachedBrepEntityMaps {
+  const hit = _brepEntityMapsCache.get(brep.coedges);
+  if (hit && matchesAllBrepEntityArrays(hit, brep)) {
+    return hit;
+  }
+  let _bodies: Map<string, BrepBody> | undefined;
+  let _shells: Map<string, BrepShell> | undefined;
+  let _faces: Map<string, BrepFace> | undefined;
+  let _loops: Map<string, BrepLoop> | undefined;
+  let _coedges: Map<string, BrepCoedge> | undefined;
+  let _edges: Map<string, BrepEdge> | undefined;
+  let _vertices: Map<string, BrepVertex> | undefined;
+  let _fIdx: Map<string, number> | undefined;
+  let _lIdx: Map<string, number> | undefined;
+  let _cIdx: Map<string, number> | undefined;
+  let _eIdx: Map<string, number> | undefined;
+  let _vIdx: Map<string, number> | undefined;
+  const entry: CachedBrepEntityMaps = {
+    bodiesRef: brep.bodies,
+    shellsRef: brep.shells,
+    facesRef: brep.faces,
+    loopsRef: brep.loops,
+    coedgesRef: brep.coedges,
+    edgesRef: brep.edges,
+    verticesRef: brep.vertices,
+    get bodies() { return (_bodies ??= indexById(brep.bodies)); },
+    get shells() { return (_shells ??= indexById(brep.shells)); },
+    get faces() { return (_faces ??= indexById(brep.faces)); },
+    get loops() { return (_loops ??= indexById(brep.loops)); },
+    get coedges() { return (_coedges ??= indexById(brep.coedges)); },
+    get edges() { return (_edges ??= indexById(brep.edges)); },
+    get vertices() { return (_vertices ??= indexById(brep.vertices)); },
+    get faceIdx() { return (_fIdx ??= indexPosOnly(brep.faces)); },
+    get loopIdx() { return (_lIdx ??= indexPosOnly(brep.loops)); },
+    get coedgeIdx() { return (_cIdx ??= indexPosOnly(brep.coedges)); },
+    get edgeIdx() { return (_eIdx ??= indexPosOnly(brep.edges)); },
+    get vertIdx() { return (_vIdx ??= indexPosOnly(brep.vertices)); },
+  };
+  _brepEntityMapsCache.set(brep.coedges, entry);
+  return entry;
+}
+
 /** Build `{ loops, coedges, edges }` id lookup maps for a B-rep. */
-export const brepEdgeMaps = (brep: Brep) => ({
-  loops: indexById(brep.loops),
-  coedges: indexById(brep.coedges),
-  edges: indexById(brep.edges),
-});
+export const brepEdgeMaps = (brep: Brep) => {
+  const m = cachedBrepEntityMaps(brep);
+  return { loops: m.loops, coedges: m.coedges, edges: m.edges };
+};
 
 /** Orient vector `v` according to topological sense (`v` when `'forward'`, `-v` when `'reversed'`). */
 export const orientSense = (v: Point, s: 'forward' | 'reversed'): Point => (s === 'forward' ? v : neg(v));
@@ -297,3 +385,298 @@ export const isNurbsFace = <T extends { readonly surface: Surface | FacetPatch }
 /** True when a topological entity has `'forward'` sense. */
 export const isForward = (entity: { readonly sense: string }): boolean =>
   entity.sense === 'forward';
+
+/**
+ * Sound dirty/frozen scope for an `analytic-boolean` stitched output whose input operand(s) were
+ * already certified valid manifold solids (#5148). Public `checkBrep` never uses this scope; only
+ * internal `stitchWith` and `touchChecked` skip `(frozenFromSameOperand × frozenFromSameOperand)`
+ * pairs while validating 100% of global topology and `(dirty ∪ cross-operand) × (all AABB-overlapping)`.
+ */
+export interface BooleanCertifiedFrozenScope {
+  /** Per-output-face index origin: `0` = certified frozen from operand A, `1` = certified frozen from operand B, `-1` = dirty/modified/new. */
+  readonly frozenFaceOrigin: Int8Array;
+  /**
+   * Per-output-face subset origin: `0` or `1` when the output face is either certified frozen from that operand OR an
+   * unflipped trimmed subset of a single certified face of that operand (`Interior(F_out) ⊆ Interior(F_in)`), else `-1`.
+   */
+  readonly subsetFaceOrigin?: Int8Array;
+  /** Per-output-edge index origin: `0` = preserved verbatim from operand A, `1` = preserved verbatim from operand B, `-1` = dirty/modified/new. */
+  readonly preservedEdgeOrigin: Int8Array;
+  readonly hasFrozenA: boolean;
+  readonly hasFrozenB: boolean;
+  readonly dirtyFaceIndices: readonly number[];
+  readonly dirtyEdgeIndices: readonly number[];
+  readonly inheritedMaxVertexGap?: number;
+  readonly activeFacesA?: readonly BrepFace[];
+  readonly activeFaceIndicesA?: readonly number[];
+  readonly activeFacesB?: readonly BrepFace[];
+  readonly activeFaceIndicesB?: readonly number[];
+  readonly activeEdgesA?: readonly BrepEdge[];
+  readonly activeEdgeIndicesA?: readonly number[];
+  readonly activeEdgesB?: readonly BrepEdge[];
+  readonly activeEdgeIndicesB?: readonly number[];
+  /** Parallel to `dirtyFaceIndices`: complete face-source entries for each dirty output face, or `null` when unknown. */
+  readonly dirtyFaceSources?: readonly (readonly { readonly operand: 0 | 1; readonly faceId: string }[] | null)[];
+  /** True when every output vertex came from a unique `PointSet3(vertexMergeTol)` index with `vertexMergeTol > brepVertexTol`. */
+  readonly distinctPointVerticesCertified?: boolean;
+}
+
+export interface CertifiedBrepMetrics {
+  readonly scaleMM: number;
+  readonly maxEntityTol: number;
+  readonly maxVertexGap: number;
+  readonly hasFacetFace: boolean;
+}
+
+interface CertifiedBrepStamp extends CertifiedBrepMetrics, BrepEntityArrayRefs {
+  readonly bodyCount: number;
+  readonly shellCount: number;
+  readonly faceCount: number;
+  readonly loopCount: number;
+  readonly coedgeCount: number;
+  readonly edgeCount: number;
+  readonly vertexCount: number;
+}
+
+interface BooleanFrozenScopeStamp extends BrepEntityArrayRefs {
+  readonly bodyCount: number;
+  readonly shellCount: number;
+  readonly faceCount: number;
+  readonly loopCount: number;
+  readonly coedgeCount: number;
+  readonly edgeCount: number;
+  readonly vertexCount: number;
+  readonly scope: BooleanCertifiedFrozenScope;
+}
+
+interface CertifiedVertexSeparationStamp extends BrepEntityArrayRefs {
+  readonly vertexCount: number;
+  readonly minPairwiseDistMM: number;
+}
+
+const certifiedBooleanShells = new WeakMap<readonly BrepCoedge[], CertifiedBrepStamp>();
+const booleanFrozenScopes = new WeakMap<readonly BrepCoedge[], BooleanFrozenScopeStamp>();
+const certifiedVertexSeparations = new WeakMap<readonly BrepVertex[], CertifiedVertexSeparationStamp>();
+
+export function setCertifiedVertexSeparation(brep: Brep, minPairwiseDistMM: number): void {
+  if (brep && Array.isArray(brep.vertices) && minPairwiseDistMM > 0) {
+    certifiedVertexSeparations.set(brep.vertices, {
+      bodiesRef: brep.bodies,
+      shellsRef: brep.shells,
+      facesRef: brep.faces,
+      loopsRef: brep.loops,
+      coedgesRef: brep.coedges,
+      edgesRef: brep.edges,
+      verticesRef: brep.vertices,
+      vertexCount: brep.vertices.length,
+      minPairwiseDistMM,
+    });
+  }
+}
+
+export function getCertifiedVertexSeparation(brep: Brep): number {
+  if (!brep || !Array.isArray(brep.vertices)) return 0;
+  const hit = certifiedVertexSeparations.get(brep.vertices);
+  if (
+    hit !== undefined &&
+    matchesAllBrepEntityArrays(hit, brep) &&
+    hit.vertexCount === brep.vertices.length
+  ) {
+    return hit.minPairwiseDistMM;
+  }
+  return 0;
+}
+
+export function markCertifiedBooleanBrep(
+  brep: Brep,
+  priorA?: CertifiedBrepMetrics,
+  priorB?: CertifiedBrepMetrics,
+  maxVertexGap = 0,
+): void {
+  if (!brep || !Array.isArray(brep.coedges) || !Array.isArray(brep.shells)) return;
+  const scope = getBooleanCertifiedFrozenScope(brep);
+  const pre = getPreindexedBrepTopology(brep);
+  let hasFacetFace = false;
+  let scaleMM = pre?.maxVertexCoordAbs ?? 0;
+  let maxEntityTol = 0;
+  if (
+    scope &&
+    pre &&
+    pre.maxVertexCoordAbs !== undefined &&
+    (!scope.hasFrozenA || priorA !== undefined) &&
+    (!scope.hasFrozenB || priorB !== undefined)
+  ) {
+    if (scope.hasFrozenA && priorA) {
+      if (priorA.hasFacetFace) hasFacetFace = true;
+      if (priorA.maxEntityTol > maxEntityTol) maxEntityTol = priorA.maxEntityTol;
+    }
+    if (scope.hasFrozenB && priorB) {
+      if (priorB.hasFacetFace) hasFacetFace = true;
+      if (priorB.maxEntityTol > maxEntityTol) maxEntityTol = priorB.maxEntityTol;
+    }
+    for (let i = 0; i < scope.dirtyFaceIndices.length && !hasFacetFace; i++) {
+      if (brep.faces[scope.dirtyFaceIndices[i]].surface.kind === 'facets') hasFacetFace = true;
+    }
+    for (let i = 0; i < scope.dirtyEdgeIndices.length; i++) {
+      const e = brep.edges[scope.dirtyEdgeIndices[i]];
+      if (e.tolerance > maxEntityTol) maxEntityTol = e.tolerance;
+      const t0 = brep.vertices[pre.eV0Idx[scope.dirtyEdgeIndices[i]]].tolerance;
+      const t1 = brep.vertices[pre.eV1Idx[scope.dirtyEdgeIndices[i]]].tolerance;
+      if (t0 > maxEntityTol) maxEntityTol = t0;
+      if (t1 > maxEntityTol) maxEntityTol = t1;
+    }
+    if (brep.vertices.length > 0 && brep.vertices[0].tolerance > maxEntityTol) {
+      maxEntityTol = brep.vertices[0].tolerance;
+    }
+  } else {
+    for (let i = 0; i < brep.faces.length; i++) {
+      if (brep.faces[i].surface.kind === 'facets') { hasFacetFace = true; break; }
+    }
+    scaleMM = 0;
+    for (let i = 0; i < brep.vertices.length; i++) {
+      const v = brep.vertices[i], p = v.point;
+      if (Math.abs(p[0]) > scaleMM) scaleMM = Math.abs(p[0]);
+      if (Math.abs(p[1]) > scaleMM) scaleMM = Math.abs(p[1]);
+      if (Math.abs(p[2]) > scaleMM) scaleMM = Math.abs(p[2]);
+      if (v.tolerance > maxEntityTol) maxEntityTol = v.tolerance;
+    }
+    for (let i = 0; i < brep.edges.length; i++) {
+      const t = brep.edges[i].tolerance;
+      if (t > maxEntityTol) maxEntityTol = t;
+    }
+  }
+  certifiedBooleanShells.set(brep.coedges, {
+    bodiesRef: brep.bodies,
+    shellsRef: brep.shells,
+    facesRef: brep.faces,
+    loopsRef: brep.loops,
+    coedgesRef: brep.coedges,
+    edgesRef: brep.edges,
+    verticesRef: brep.vertices,
+    bodyCount: brep.bodies.length,
+    shellCount: brep.shells.length,
+    faceCount: brep.faces.length,
+    loopCount: brep.loops.length,
+    coedgeCount: brep.coedges.length,
+    edgeCount: brep.edges.length,
+    vertexCount: brep.vertices.length,
+    scaleMM,
+    maxEntityTol,
+    maxVertexGap,
+    hasFacetFace,
+  });
+}
+
+export function getCertifiedBooleanBrepMetrics(brep: Brep): CertifiedBrepMetrics | undefined {
+  if (!brep || !Array.isArray(brep.coedges)) return undefined;
+  const stamp = certifiedBooleanShells.get(brep.coedges);
+  if (
+    stamp !== undefined &&
+    matchesAllBrepEntityArrays(stamp, brep) &&
+    stamp.bodyCount === brep.bodies.length &&
+    stamp.shellCount === brep.shells.length &&
+    stamp.faceCount === brep.faces.length &&
+    stamp.loopCount === brep.loops.length &&
+    stamp.coedgeCount === brep.coedges.length &&
+    stamp.edgeCount === brep.edges.length &&
+    stamp.vertexCount === brep.vertices.length
+  ) {
+    return stamp;
+  }
+  return undefined;
+}
+
+export function isCertifiedBooleanBrep(brep: Brep): boolean {
+  return getCertifiedBooleanBrepMetrics(brep) !== undefined;
+}
+
+export function setBooleanCertifiedFrozenScope(brep: Brep, scope: BooleanCertifiedFrozenScope): void {
+  if (!brep || !Array.isArray(brep.coedges)) return;
+  booleanFrozenScopes.set(brep.coedges, {
+    bodiesRef: brep.bodies,
+    shellsRef: brep.shells,
+    facesRef: brep.faces,
+    loopsRef: brep.loops,
+    coedgesRef: brep.coedges,
+    edgesRef: brep.edges,
+    verticesRef: brep.vertices,
+    bodyCount: brep.bodies.length,
+    shellCount: brep.shells.length,
+    faceCount: brep.faces.length,
+    loopCount: brep.loops.length,
+    coedgeCount: brep.coedges.length,
+    edgeCount: brep.edges.length,
+    vertexCount: brep.vertices.length,
+    scope,
+  });
+}
+
+export function getBooleanCertifiedFrozenScope(brep: Brep): BooleanCertifiedFrozenScope | undefined {
+  if (!brep || !Array.isArray(brep.coedges)) return undefined;
+  const hit = booleanFrozenScopes.get(brep.coedges);
+  if (
+    hit !== undefined &&
+    matchesAllBrepEntityArrays(hit, brep) &&
+    hit.bodyCount === brep.bodies.length &&
+    hit.shellCount === brep.shells.length &&
+    hit.faceCount === brep.faces.length &&
+    hit.loopCount === brep.loops.length &&
+    hit.coedgeCount === brep.coedges.length &&
+    hit.edgeCount === brep.edges.length &&
+    hit.vertexCount === brep.vertices.length &&
+    hit.scope.frozenFaceOrigin.length === brep.faces.length &&
+    hit.scope.preservedEdgeOrigin.length === brep.edges.length
+  ) {
+    return hit.scope;
+  }
+  return undefined;
+}
+
+/** Dense integer incidence arrays recorded during `buildBrep` for zero-Map manifold validation (#5148). */
+export interface PreindexedBrepTopology extends BrepEntityArrayRefs {
+  readonly bodiesCount?: number;
+  readonly shellsCount?: number;
+  readonly verticesCount?: number;
+  readonly fLoopStart: Int32Array;
+  readonly fLoopLen: Int32Array;
+  readonly lCoedgeStart: Int32Array;
+  readonly lCoedgeLen: Int32Array;
+  readonly cEdgeIdx: Int32Array;
+  readonly cLoopIdx: Int32Array;
+  readonly cFaceIdx: Int32Array;
+  readonly cNextIdx: Int32Array;
+  readonly cPrevIdx: Int32Array;
+  readonly cTwinIdx: Int32Array;
+  readonly eV0Idx: Int32Array;
+  readonly eV1Idx: Int32Array;
+  readonly allBackpointersAndLoopsValid: boolean;
+  readonly hasCoedgePcurve?: boolean;
+  readonly hasTolGrowthOrInvalidTol?: boolean;
+  readonly maxVertexCoordAbs?: number;
+}
+
+const preindexedTopologies = new WeakMap<readonly BrepCoedge[], PreindexedBrepTopology>();
+
+export function setPreindexedBrepTopology(brep: Brep, topo: PreindexedBrepTopology): void {
+  if (!brep || !Array.isArray(brep.coedges)) return;
+  preindexedTopologies.set(brep.coedges, topo);
+}
+
+export function getPreindexedBrepTopology(brep: Brep): PreindexedBrepTopology | undefined {
+  if (!brep || !Array.isArray(brep.coedges)) return undefined;
+  const hit = preindexedTopologies.get(brep.coedges);
+  if (!hit) return undefined;
+  if (
+    !matchesAllBrepEntityArrays(hit, brep) ||
+    (hit.bodiesCount !== undefined && hit.bodiesCount !== brep.bodies.length) ||
+    (hit.shellsCount !== undefined && hit.shellsCount !== brep.shells.length) ||
+    hit.fLoopStart.length !== brep.faces.length ||
+    hit.lCoedgeStart.length !== brep.loops.length ||
+    hit.cEdgeIdx.length !== brep.coedges.length ||
+    hit.eV0Idx.length !== brep.edges.length ||
+    (hit.verticesCount !== undefined && hit.verticesCount !== brep.vertices.length)
+  ) {
+    return undefined;
+  }
+  return hit;
+}

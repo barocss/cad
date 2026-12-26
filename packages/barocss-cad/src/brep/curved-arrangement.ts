@@ -705,6 +705,39 @@ export function locateInRegion(p: XY, region: CurveRegion2, tolerance: number): 
   return (right & 1) === 1 ? 'in' : 'out';
 }
 const INTERIOR_SCAN_FS: readonly number[] = [0.5, 0.3819660112501051, 0.6180339887498949, 0.2360679774997897, 0.7639320225002103, 0.1458980337503155, 0.8541019662496845, 0.0901699437494742, 0.9098300562505258];
+const ringYRanges = new WeakMap<readonly CurveSegment2[], { len: number; first: CurveSegment2 | undefined; last: CurveSegment2 | undefined; y0: number; y1: number }>();
+function ringYRange(ring: readonly CurveSegment2[]): { readonly y0: number; readonly y1: number } {
+  const n = ring.length;
+  if (n === 0) return { y0: Infinity, y1: -Infinity };
+  const first = ring[0], last = ring[n - 1];
+  const hit = ringYRanges.get(ring);
+  if (hit && hit.len === n && hit.first === first && hit.last === last) return hit;
+  let y0 = Infinity, y1 = -Infinity;
+  for (let gi = 0; gi < n; gi++) {
+    const g = ring[gi];
+    if (g.kind === 'line') {
+      const ay = g.a[1], by = g.b[1];
+      if (ay < y0) y0 = ay; if (ay > y1) y1 = ay;
+      if (by < y0) y0 = by; if (by > y1) y1 = by;
+    } else if (g.kind === 'curve') {
+      const ps = polyline(g, CURVE_SAMPLES);
+      for (let k = 0; k < ps.length; k++) { const yk = ps[k][1]; if (yk < y0) y0 = yk; if (yk > y1) y1 = yk; }
+    } else {
+      const cy = g.c[1], r = g.r, t0 = g.t0, t1 = t0 + g.sweep;
+      const sy0 = cy + r * Math.sin(t0), sy1 = cy + r * Math.sin(t1);
+      if (sy0 < y0) y0 = sy0; if (sy0 > y1) y1 = sy0;
+      if (sy1 < y0) y0 = sy1; if (sy1 > y1) y1 = sy1;
+      const uBot = paramOf(g, [g.c[0], cy - r]);
+      if (uBot >= 0 && uBot <= 1) { if (cy - r < y0) y0 = cy - r; if (cy - r > y1) y1 = cy - r; }
+      const uTop = paramOf(g, [g.c[0], cy + r]);
+      if (uTop >= 0 && uTop <= 1) { if (cy + r < y0) y0 = cy + r; if (cy + r > y1) y1 = cy + r; }
+    }
+  }
+  const entry = { len: n, first, last, y0, y1 };
+  ringYRanges.set(ring, entry);
+  return entry;
+}
+
 /**
  * A point strictly inside a region: on a few horizontal lines through it, the exact crossings with
  * its lines and arcs (no sampling, so tangent cusps cannot fold the boundary), and the middle of the
@@ -715,27 +748,9 @@ export function regionInteriorPoint(region: CurveRegion2): XY | null {
   const ringCount = rings.length;
   let y0 = Infinity, y1 = -Infinity;
   for (let ri = 0; ri < ringCount; ri++) {
-    const ring = rings[ri];
-    for (let gi = 0; gi < ring.length; gi++) {
-      const g = ring[gi];
-      if (g.kind === 'line') {
-        const ay = g.a[1], by = g.b[1];
-        if (ay < y0) y0 = ay; if (ay > y1) y1 = ay;
-        if (by < y0) y0 = by; if (by > y1) y1 = by;
-      } else if (g.kind === 'curve') {
-        const ps = polyline(g, CURVE_SAMPLES);
-        for (let k = 0; k < ps.length; k++) { const yk = ps[k][1]; if (yk < y0) y0 = yk; if (yk > y1) y1 = yk; }
-      } else {
-        const cy = g.c[1], r = g.r, t0 = g.t0, t1 = t0 + g.sweep;
-        const sy0 = cy + r * Math.sin(t0), sy1 = cy + r * Math.sin(t1);
-        if (sy0 < y0) y0 = sy0; if (sy0 > y1) y1 = sy0;
-        if (sy1 < y0) y0 = sy1; if (sy1 > y1) y1 = sy1;
-        const uBot = paramOf(g, [g.c[0], cy - r]);
-        if (uBot >= 0 && uBot <= 1) { if (cy - r < y0) y0 = cy - r; if (cy - r > y1) y1 = cy - r; }
-        const uTop = paramOf(g, [g.c[0], cy + r]);
-        if (uTop >= 0 && uTop <= 1) { if (cy + r < y0) y0 = cy + r; if (cy + r > y1) y1 = cy + r; }
-      }
-    }
+    const yr = ringYRange(rings[ri]);
+    if (yr.y0 < y0) y0 = yr.y0;
+    if (yr.y1 > y1) y1 = yr.y1;
   }
   // Candidates: the middles of the inside intervals on several lines; the one farthest from the boundary
   // wins (a line along an edge or through a vertex gives a candidate on the boundary, never chosen).

@@ -321,3 +321,347 @@ test('closestPointOnSurface cache returns bit-exact results across repeated quer
     assert.deepEqual(second[i].point, first[i].point);
   }
 });
+
+test('chained booleanAnalytic multi-hole scaling, TNP lineage integrity, and boundary self-touch refusals against certified frozen faces', async () => {
+  const { BrepError } = await import('../dist/index.js');
+  const { validateLineageTable } = await import('../dist/brep/brep-lineage.js');
+  const {
+    makeLShapePolygon2D,
+    makeUShapePolygon2D,
+    makeCwPolygon2D,
+    makeThroughHolePlate,
+    makeHalfCellShift,
+    makeNonFiniteValues,
+  } = await import('./helpers/adversarial-fixtures.mjs');
+
+  const makeBoxPlate = (w, d, h, id = 'plate') => brepFromPrismatic(prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [w, 0] },
+      { kind: 'line', start: [w, d] },
+      { kind: 'line', start: [0, d] },
+    ],
+    height: h,
+    from: 0,
+    tag: id,
+  }), { id });
+
+  const makeHoleCyl = (id, cx, cy, r, z0 = -2, h = 14) => brepFromPrismatic(prismaticFromProfile({
+    outer: [{ kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' }],
+    height: h,
+    from: z0,
+    tag: id,
+  }), { id });
+
+  // 1. Chained sequential 80-hole difference plate: closed-form volume, strict B-Rep validity, TNP lineage validity.
+  const W = 110, D = 90, H = 10, R = 2.0, COLS = 10, ROWS = 8, N = COLS * ROWS;
+  let plate = makeBoxPlate(W, D, H, 'chained_plate');
+  const tStart = performance.now();
+  for (let i = 0; i < N; i++) {
+    const cx = 10 + (i % COLS) * 10;
+    const cy = 10 + Math.floor(i / COLS) * 10;
+    plate = booleanAnalytic(plate, makeHoleCyl(`hole_${i}`, cx, cy, R), 'difference', { id: `cut_${i}` });
+  }
+  const chainMs = performance.now() - tStart;
+  const strictRep = checkBrep(plate, { strict: true });
+  assert.equal(strictRep.valid, true, `80-hole plate strict check failed: ${strictRep.issues.join('; ')}`);
+  assert.equal(plate.bodies.length, 1);
+  assert.equal(plate.shells.length, 1);
+  assert.equal(plate.faces.length, 6 + 2 * N, '6 box faces + 2 half-cylinder faces per hole');
+  const expectedVol = (W * D - N * Math.PI * R * R) * H;
+  assert.ok(near(brepMassProperties(plate, 1).volume, expectedVol, 1e-6), '80-hole closed-form volume mismatch');
+  assert.ok(plate.lineage, 'expected TNP lineage table on chained boolean output');
+  assert.equal(validateLineageTable(plate.lineage), null);
+  assert.ok(chainMs < 5000, `80-hole sequential booleanAnalytic regressed: ${chainMs.toFixed(1)} ms`);
+
+  // 2. Adversarial Counterexample A: Curved-surface boundary tangency against a certified frozen hole cylinder!
+  // Hole 0 is centered at (10, 10) with radius 2.0 (certified frozen since step 1). Subtracting a new cylinder of
+  // radius 2.0 at (14, 10) creates an externally tangent zero-thickness internal wall pinch at (12, 10, z in [0, 10]).
+  // Dirty × certified-frozen curved-surface self-touch MUST still be caught and refused with BrepError!
+  assert.throws(
+    () => booleanAnalytic(plate, makeHoleCyl('tangent_to_frozen_hole', 14, 10, 2.0), 'difference', { id: 'bad_tangent_hole' }),
+    (err) => err instanceof BrepError,
+    'externally tangent hole grazing a certified frozen hole must be refused',
+  );
+
+  // 3. Adversarial Counterexample B: Edge-on-face / 1D line pinch against a certified frozen planar outer wall!
+  // `chained_plate`'s x = 0 outer wall is a certified frozen planar face. Subtracting an interior tilted diamond prism
+  // touching x = 0 ONLY along the vertical 1D edge (0, 30, z) creates a closed-shell edge-on-face self-touch against
+  // the certified frozen planar wall (`edge ... lies on interior of face ...`) and MUST throw BrepError!
+  const interiorGrazingPrism = brepFromPrismatic(prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [0, 30] },
+      { kind: 'line', start: [6, 25] },
+      { kind: 'line', start: [12, 30] },
+      { kind: 'line', start: [6, 35] },
+    ],
+    height: H,
+    from: 0,
+    tag: 'graze_prism_in',
+  }), { id: 'graze_prism_in' });
+  assert.throws(
+    () => booleanAnalytic(plate, interiorGrazingPrism, 'difference', { id: 'bad_edge_graze' }),
+    (err) => err instanceof BrepError && /lies on interior of face|not a manifold solid/.test(err.message),
+    '1D vertical edge grazing certified frozen planar side wall must be refused',
+  );
+
+  // 3b. Adversarial Counterexample B2: Coplanar merged planar face (sources.length === 2 -> subsetFaceOrigin = -1)
+  // expanding underneath an existing certified frozen edge of operand A!
+  // Build certified solid A: base [0, 30] x [0, 20] x [0, 10] + tower [0, 10] x [0, 20] x [10, 25] + overhang
+  // prism over x in [12, 24] whose bottom triangular ridge edge lies at z = 10 above the step [10, 30] x [0, 20] x [0, 5].
+  let steppedA = makeBoxPlate(30, 20, 5, 'step_base');
+  const leftTower = brepFromPrismatic(prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [10, 0] },
+      { kind: 'line', start: [10, 20] },
+      { kind: 'line', start: [0, 20] },
+    ],
+    height: 20,
+    from: 5,
+    tag: 'tower',
+  }), { id: 'tower' });
+  steppedA = booleanAnalytic(steppedA, leftTower, 'union', { id: 'step_tower' });
+  // Overhanging V-beam connected to tower at x in [8, 22], y in [6, 14], with bottom knife-edge at (x=18, z=10, y in [6, 14])
+  // strictly in empty air (5 mm above the z = 5 step floor), so `steppedA` is a certified 2-manifold solid.
+  // Transform maps [x, zProf, yExt] -> [x, yExt, 22 - zProf] (det = +1), so zProf=12 -> z=10 knife-edge, zProf=6 -> z=16 top.
+  const vBeamKnifeAt10 = transformBrep(
+    brepFromPrismatic(prismaticFromProfile({
+      outer: [
+        { kind: 'line', start: [8, 6] },
+        { kind: 'line', start: [18, 12] },
+        { kind: 'line', start: [22, 6] },
+      ],
+      height: 8,
+      from: 6,
+      tag: 'vknife',
+    }), { id: 'vknife' }),
+    { matrix: [1, 0, 0, 0, 0, 1, 0, -1, 0], offset: [0, 0, 22] },
+  );
+  steppedA = booleanAnalytic(steppedA, vBeamKnifeAt10, 'union', { id: 'cert_overhang' });
+  assert.equal(checkBrep(steppedA, { strict: true }).valid, true);
+  // Now union filler slab [10, 30] x [0, 20] x [5, 10] whose z = 10 top merges coplanarly with tower's z = 10 level
+  // AND grazes `vknife`'s certified frozen bottom edge at (x=18, y in [6, 14], z=10) along a 1D non-manifold line!
+  const fillerSlab = brepFromPrismatic(prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [10, 0] },
+      { kind: 'line', start: [30, 0] },
+      { kind: 'line', start: [30, 20] },
+      { kind: 'line', start: [10, 20] },
+    ],
+    height: 5,
+    from: 5,
+    tag: 'filler',
+  }), { id: 'filler' });
+  assert.throws(
+    () => booleanAnalytic(steppedA, fillerSlab, 'union', { id: 'bad_coplanar_expand_graze' }),
+    (err) => err instanceof BrepError,
+    'coplanar planar union expanding under a certified frozen edge of A must be refused',
+  );
+
+  // 4. Adversarial Counterexample C: 5-Pillar non-convex L-shape, empty-kernel U-shape, CW winding, through-hole plate,
+  // half-cell shift, and non-finite sentinel refusals.
+  const polyToLines = (pts) => pts.map((pt) => ({ kind: 'line', start: pt }));
+  const lPoly = makeLShapePolygon2D(); // exact area = 700 mm^2, centroid (13.57, 13.57) strictly outside!
+  const lCw = makeCwPolygon2D(lPoly);
+  const lSolid = brepFromPrismatic(prismaticFromProfile({ outer: polyToLines(lPoly), height: 12, from: 0, tag: 'l_ccw' }), { id: 'l_ccw' });
+  const lCwSolid = brepFromPrismatic(prismaticFromProfile({ outer: polyToLines(lCw), height: 12, from: 0, tag: 'l_cw' }), { id: 'l_cw' });
+  assert.ok(near(brepMassProperties(lSolid, 1).volume, 700 * 12, 1e-6));
+  assert.ok(near(brepMassProperties(lCwSolid, 1).volume, 700 * 12, 1e-6));
+
+  let lDrilled = lSolid;
+  const lHoles = [[5, 5], [20, 5], [35, 5], [5, 20], [5, 35]];
+  for (let i = 0; i < lHoles.length; i++) {
+    lDrilled = booleanAnalytic(lDrilled, makeHoleCyl(`lh_${i}`, lHoles[i][0], lHoles[i][1], 1.5, -2, 16), 'difference', { id: `lcut_${i}` });
+  }
+  assert.equal(checkBrep(lDrilled, { strict: true }).valid, true);
+  assert.ok(near(brepMassProperties(lDrilled, 1).volume, (700 - lHoles.length * Math.PI * 1.5 * 1.5) * 12, 1e-6));
+
+  const uPoly = makeUShapePolygon2D(); // exact area = 1400 mm^2, empty star kernel
+  let uSolid = brepFromPrismatic(prismaticFromProfile({ outer: polyToLines(uPoly), height: 10, from: 0, tag: 'u_chan' }), { id: 'u_chan' });
+  const uBoss = makeHoleCyl('uboss', 30, 5, 2.0, 10, 6);
+  const uHole = makeHoleCyl('uhole', 5, 30, 1.8, -2, 14);
+  uSolid = booleanAnalytic(uSolid, uBoss, 'union', { id: 'u_add_boss' });
+  uSolid = booleanAnalytic(uSolid, uHole, 'difference', { id: 'u_cut_hole' });
+  assert.equal(checkBrep(uSolid, { strict: true }).valid, true);
+  assert.ok(near(brepMassProperties(uSolid, 1).volume, 1400 * 10 + Math.PI * 4 * 6 - Math.PI * 1.8 * 1.8 * 10, 1e-6));
+
+  // Through-hole plate + half-cell shifted hole center (`(k + 0.5) * tol +/- 1e-9`)
+  const shift = makeHalfCellShift(1e-4);
+  const basePlate = makeThroughHolePlate(60, 40, 8, 6);
+  const shiftedHole = makeHoleCyl('half_cell_hole', 12 + shift.roundBoundaryPair[0][0], 12 + shift.floorBoundaryPair[1][1], 2.5, -1, 10);
+  const drilledBase = booleanAnalytic(basePlate, shiftedHole, 'difference', { id: 'half_cell_cut' });
+  assert.equal(checkBrep(drilledBase, { strict: true }).valid, true);
+  assert.ok(near(brepMassProperties(drilledBase, 1).volume, (60 * 40 - Math.PI * 36 - Math.PI * 6.25) * 8, 1e-6));
+
+  // Non-finite option refusal
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -1e-4]) {
+    assert.ok(makeNonFiniteValues().includes(bad) || bad <= 0);
+    assert.throws(
+      () => booleanAnalytic(basePlate, shiftedHole, 'difference', { edgeFitTolerance: bad }),
+      (err) => err instanceof BrepError,
+    );
+  }
+});
+
+test('all-7-entity-array === reference identity guards on certifiedBooleanShells, booleanFrozenScopes, and preindexedTopologies', async () => {
+  const { BrepError } = await import('../dist/index.js');
+  const {
+    getCertifiedBooleanBrepMetrics,
+    getBooleanCertifiedFrozenScope,
+    getPreindexedBrepTopology,
+    getCertifiedVertexSeparation,
+  } = await import('../dist/brep/brep-types-internal.js');
+  const { checkBrepWithFrozenScope } = await import('../dist/brep/brep-check-internal.js');
+  const { growEdgeTolerance, growVertexTolerance } = await import('../dist/brep/brep-build-internal.js');
+
+  const W = 60, D = 40, H = 10, R = 3;
+  const rawPlate = brepFromPrismatic(prismaticFromProfile({
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [W, 0] },
+      { kind: 'line', start: [W, D] },
+      { kind: 'line', start: [0, D] },
+    ],
+    height: H,
+    from: 0,
+    tag: 'guard_plate',
+  }), { id: 'guard_plate' });
+
+  const makeHole = (id, cx, cy) => brepFromPrismatic(prismaticFromProfile({
+    outer: [{ kind: 'arc', start: [cx + R, cy], center: [cx, cy], direction: 'ccw' }],
+    height: H + 4,
+    from: -2,
+    tag: id,
+  }), { id });
+
+  // Step 1 stamps certified metrics; Step 2 consumes a certified operand so ALL FOUR WeakMap caches
+  // (`certifiedBooleanShells`, `booleanFrozenScopes`, `preindexedTopologies`, `certifiedVertexSeparations`) are populated!
+  const step1 = booleanAnalytic(rawPlate, makeHole('h0', 12, 20), 'difference', { id: 'cert_step1' });
+  const plate = booleanAnalytic(step1, makeHole('h1', 27, 20), 'difference', { id: 'cert_step2' });
+  assert.ok(getCertifiedBooleanBrepMetrics(plate) !== undefined, 'certified metrics present');
+  assert.ok(getBooleanCertifiedFrozenScope(plate) !== undefined, 'frozen scope present');
+  assert.ok(getPreindexedBrepTopology(plate) !== undefined, 'preindexed topology present');
+  assert.ok(getCertifiedVertexSeparation(plate) > 0, 'certified vertex separation present');
+
+  const metadataOnlyClone = { ...plate, lineage: undefined };
+  assert.ok(getCertifiedBooleanBrepMetrics(metadataOnlyClone) !== undefined, '{ ...brep, lineage } must still hit certified metrics');
+  assert.ok(getBooleanCertifiedFrozenScope(metadataOnlyClone) !== undefined, '{ ...brep, lineage } must still hit frozen scope');
+  assert.ok(getPreindexedBrepTopology(metadataOnlyClone) !== undefined, '{ ...brep, lineage } must still hit preindexed topology');
+  assert.ok(getCertifiedVertexSeparation(metadataOnlyClone) > 0, '{ ...brep, lineage } must still hit vertex separation');
+
+  const assertAllCachesMiss = (candidate, label) => {
+    assert.equal(getCertifiedBooleanBrepMetrics(candidate), undefined, `${label}: certifiedBooleanShells must miss`);
+    assert.equal(getBooleanCertifiedFrozenScope(candidate), undefined, `${label}: booleanFrozenScopes must miss`);
+    assert.equal(getPreindexedBrepTopology(candidate), undefined, `${label}: preindexedTopologies must miss`);
+    assert.equal(getCertifiedVertexSeparation(candidate), 0, `${label}: certifiedVertexSeparations must miss`);
+  };
+
+  // 1. `bodies` shallow replacement with dangling shell reference
+  const badBodies = { ...plate, bodies: [{ ...plate.bodies[0], shells: ['NON_EXISTENT_SHELL'] }] };
+  assertAllCachesMiss(badBodies, 'bodies');
+  assert.equal(checkBrep(badBodies).valid, false);
+  assert.equal(checkBrepWithFrozenScope(badBodies, {}, getBooleanCertifiedFrozenScope(plate)).valid, false);
+
+  // 2. `shells` shallow replacement with non-existent `body` backpointer (must NOT hit stale allBackpointersAndLoopsValid)
+  const badShells = {
+    ...plate,
+    lineage: undefined,
+    shells: [{ ...plate.shells[0], body: 'NON_EXISTENT_BODY' }],
+  };
+  assertAllCachesMiss(badShells, 'shells');
+  const badShellsRep = checkBrep(badShells);
+  assert.equal(badShellsRep.valid, false, 'dangling shell.body must fail checkBrep');
+  const badShellsFrozenRep = checkBrepWithFrozenScope(badShells, {}, getBooleanCertifiedFrozenScope(plate));
+  assert.equal(badShellsFrozenRep.valid, false, 'dangling shell.body must fail checkBrepWithFrozenScope too');
+
+  // 3a. `faces` shallow replacement with flipped `sense` (inverts shell orientation -> must NOT poison booleanAnalytic / checkBrep)
+  const flippedFaces = {
+    ...plate,
+    faces: plate.faces.map((f, i) => (i === 0 ? { ...f, sense: f.sense === 'forward' ? 'reversed' : 'forward' } : f)),
+  };
+  assertAllCachesMiss(flippedFaces, 'faces(flipped)');
+  assert.equal(checkBrep(flippedFaces).valid, false, 'single flipped face breaks closed shell edge-twin / orientation invariants');
+
+  // 3b. `faces` shallow replacement with a `facets` surface (must NOT hit stale `hasFacetFace: false`)
+  const facetFaces = {
+    ...plate,
+    faces: plate.faces.map((f, i) => (
+      i === 0
+        ? {
+            ...f,
+            surface: {
+              kind: 'facets',
+              id: 'injected_facets',
+              vertices: [[0, 0, 0], [10, 0, 0], [0, 10, 0]],
+              triangles: [[0, 1, 2]],
+            },
+          }
+        : f
+    )),
+  };
+  assertAllCachesMiss(facetFaces, 'faces(facets)');
+  assert.throws(
+    () => booleanAnalytic(facetFaces, makeHole('h_facet', 45, 20), 'difference', { id: 'reject_facets' }),
+    (err) => err instanceof BrepError && /faceted \(mesh\) faces are not supported/.test(err.message),
+    'booleanAnalytic must detect faceted face after shallow faces replacement',
+  );
+
+  // 4. `loops` shallow replacement with dangling `face` backpointer
+  const badLoops = {
+    ...plate,
+    loops: plate.loops.map((l, i) => (i === 0 ? { ...l, face: 'NON_EXISTENT_FACE' } : l)),
+  };
+  assertAllCachesMiss(badLoops, 'loops');
+  assert.equal(checkBrep(badLoops).valid, false);
+
+  // 5. `coedges` shallow replacement with dangling `twin`
+  const badCoedges = {
+    ...plate,
+    coedges: plate.coedges.map((c, i) => (i === 0 ? { ...c, twin: 'NON_EXISTENT_COEDGE' } : c)),
+  };
+  assertAllCachesMiss(badCoedges, 'coedges');
+  assert.equal(checkBrep(badCoedges).valid, false);
+
+  // 6. `edges` shallow replacement via `growEdgeTolerance(..., 0.04, ...)` must NOT hit stale `maxEntityTol = 1e-6`
+  // and must preserve the `0.04 mm` worst-input tolerance across subsequent `booleanAnalytic`!
+  const grownEdgesPlate = {
+    ...plate,
+    edges: plate.edges.map((e, i) => (
+      i === 0 ? growEdgeTolerance(e, 0.04, { measuredGapMM: 0.025, reason: 'tolerant-ssi-edge-fit' }) : e
+    )),
+  };
+  assertAllCachesMiss(grownEdgesPlate, 'edges(growEdgeTolerance)');
+  assert.equal(checkBrep(grownEdgesPlate, { strict: true }).valid, true);
+  const hole2 = makeHole('h_after_edge_grow', 45, 20);
+  const afterEdgeGrowBool = booleanAnalytic(grownEdgesPlate, hole2, 'difference', { id: 'cut_after_edge_grow' });
+  assert.equal(checkBrep(afterEdgeGrowBool, { strict: true }).valid, true);
+  const expectedThreeHoleVol = (W * D - 3 * Math.PI * R * R) * H;
+  assert.ok(near(brepMassProperties(afterEdgeGrowBool, 1).volume, expectedThreeHoleVol, 1e-6));
+  const preservedInputEdges = new Set(grownEdgesPlate.edges);
+  const newlyBuiltEdges = afterEdgeGrowBool.edges.filter((e) => !preservedInputEdges.has(e));
+  assert.ok(newlyBuiltEdges.length > 0, 'expected newly constructed intersection edges from hole2');
+  for (const ne of newlyBuiltEdges) {
+    assert.ok(ne.tolerance >= 0.04 - 1e-12, `new boolean edge ${ne.id} lost 0.04 mm input tolerance (got ${ne.tolerance})`);
+  }
+  const certAfterEdgeGrow = getCertifiedBooleanBrepMetrics(afterEdgeGrowBool);
+  assert.ok(certAfterEdgeGrow && certAfterEdgeGrow.maxEntityTol >= 0.04 - 1e-12, 'certified metrics on output must record >= 0.04 mm');
+
+  // 7. `vertices` shallow replacement via `growVertexTolerance(..., 0.05, ...)` must invalidate caches and propagate 0.05 mm tolerance
+  const grownVerticesPlate = {
+    ...plate,
+    vertices: plate.vertices.map((v, i) => (
+      i === 0 ? growVertexTolerance(v, 0.05, { measuredGapMM: 0.03, reason: 'tolerant-ssi-vertex-weld' }) : v
+    )),
+  };
+  assertAllCachesMiss(grownVerticesPlate, 'vertices(growVertexTolerance)');
+  assert.equal(checkBrep(grownVerticesPlate, { strict: true }).valid, true);
+  const afterVertGrowBool = booleanAnalytic(grownVerticesPlate, hole2, 'difference', { id: 'cut_after_vert_grow' });
+  assert.equal(checkBrep(afterVertGrowBool, { strict: true }).valid, true);
+  assert.ok(near(brepMassProperties(afterVertGrowBool, 1).volume, expectedThreeHoleVol, 1e-6));
+  const newVertEdges = afterVertGrowBool.edges.filter((e) => !grownVerticesPlate.edges.includes(e));
+  assert.ok(newVertEdges.length > 0);
+  for (const ne of newVertEdges) {
+    assert.ok(ne.tolerance >= 0.05 - 1e-12, `new boolean edge ${ne.id} lost 0.05 mm vertex tolerance (got ${ne.tolerance})`);
+  }
+});

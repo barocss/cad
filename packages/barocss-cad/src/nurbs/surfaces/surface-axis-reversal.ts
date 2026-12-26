@@ -6,7 +6,7 @@ import { reverseCurve, CurveReversalError } from '../curves/curve-reversal.js';
 import type { ReversedCurveResult } from '../curves/curve-reversal.js';
 import { compileCadModel } from '../../model-compiler.js';
 import { curveDecimal } from '../curves/curve-source.js';
-import { copyCadData } from '../../data-copy.js';
+import { copyCadData, copyNumberArray, copyPoint3 } from '../../data-copy.js';
 import type { Curve, Surface, Model, Point, SurfaceDomain } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
@@ -219,8 +219,8 @@ export function reverseSurfaceAxis(surfaceInput:Surface,inputOptions:SurfaceAxis
   const fixedParameters=otherParameters(otherKnots,domain[other]);
   const strips:SurfaceAxisReversalStrip[]=[];
   const makeStrip=(fixed:number):SurfaceAxisReversalStrip=>{
-    const strip:Curve={kind:'curve',id:roles[fixed][0],degree:selectedDegree,knots:copyCadData(selectedKnots),
-      controlPoints:Array.from({length:dimensions[axis]},(_,varying)=>copyCadData(axis==='u'
+    const strip:Curve={kind:'curve',id:roles[fixed][0],degree:selectedDegree,knots:copyNumberArray(selectedKnots),
+      controlPoints:Array.from({length:dimensions[axis]},(_,varying)=>copyPoint3(axis==='u'
         ?original.controlPoints[varying][fixed]:original.controlPoints[fixed][varying])),
       weights:Array.from({length:dimensions[axis]},(_,varying)=>axis==='u'?original.weights[varying][fixed]:original.weights[fixed][varying])};
     try {return {fixedPoleIndex:fixed,result:reverseCurve(strip,{curveId:roles[fixed][1]})};}
@@ -238,9 +238,9 @@ export function reverseSurfaceAxis(surfaceInput:Surface,inputOptions:SurfaceAxis
     strips.push(strip);
   }
   const surface:Surface={kind:'surface',id:surfaceId,degreeU:original.degreeU,degreeV:original.degreeV,
-    knotsU:copyCadData(axis==='u'?first.result.curve.knots:original.knotsU),
-    knotsV:copyCadData(axis==='v'?first.result.curve.knots:original.knotsV),
-    controlPoints:Array.from({length:dimensions.u},(_,u)=>Array.from({length:dimensions.v},(_,v)=>copyCadData(axis==='u'
+    knotsU:copyNumberArray(axis==='u'?first.result.curve.knots:original.knotsU),
+    knotsV:copyNumberArray(axis==='v'?first.result.curve.knots:original.knotsV),
+    controlPoints:Array.from({length:dimensions.u},(_,u)=>Array.from({length:dimensions.v},(_,v)=>copyPoint3(axis==='u'
       ?strips[v].result.curve.controlPoints[u]:strips[u].result.curve.controlPoints[v]))),
     weights:Array.from({length:dimensions.u},(_,u)=>Array.from({length:dimensions.v},(_,v)=>axis==='u'
       ?strips[v].result.curve.weights[u]:strips[u].result.curve.weights[v]))};

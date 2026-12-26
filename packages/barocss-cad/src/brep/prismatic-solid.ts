@@ -866,16 +866,27 @@ function nameFaces(faces: { base: string; key: Point; name?: string }[]): void {
 }
 /** Edge names from their face names; several edges between the same two faces are numbered by midpoint. */
 export function nameEdges(edges: { curve: Curve; name?: string }[]): void {
-  const groups = new Map<string, typeof edges>();
+  const firstByName = new Map<string, (typeof edges)[number]>();
+  let multiGroups: Map<string, typeof edges> | null = null;
   for (let i = 0; i < edges.length; i++) {
     const e = edges[i], name = e.name!;
-    let list = groups.get(name);
-    if (!list) groups.set(name, list = []);
-    list.push(e);
+    const first = firstByName.get(name);
+    if (first === undefined) {
+      firstByName.set(name, e);
+      continue;
+    }
+    if (!multiGroups) multiGroups = new Map();
+    let list = multiGroups.get(name);
+    if (!list) {
+      list = [first, e];
+      multiGroups.set(name, list);
+    } else {
+      list.push(e);
+    }
   }
+  if (!multiGroups) return;
   const mid = (c: Curve): Point => { const p = c.controlPoints, a = p[0], b = p[p.length - 1], m = p[Math.floor(p.length / 2)]; return [(a[0] + b[0] + m[0]) / 3, (a[1] + b[1] + m[1]) / 3, (a[2] + b[2] + m[2]) / 3]; };
-  for (const [base, list] of groups) {
-    if (list.length <= 1) continue;
+  for (const [base, list] of multiGroups) {
     list.sort((a, b) => byPosition(mid(a.curve), mid(b.curve)));
     for (let k = 0; k < list.length; k++) list[k].name = `${base}#${k + 1}`;
   }

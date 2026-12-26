@@ -7,7 +7,8 @@ import { scale, sub, unit, cross, dot, len, addScaled, subScaled, dist2, neg, un
 import { Bvh3, Bvh2 } from '../core/bvh.js';
 import { type P3, to2, type GFace, to3, normalOut, type Nurbs, type Cylinder, TWO_PI } from './analytic-surface.js';
 import { facesOf, offSurface, buildFaceBvh, DegenerateRays, type Where, appendAll, _abP1, _abP0, _abP2, type FrozenFaceMeta, type Piece, type SourcedCut, type BooleanFaceSourceTrace, curve2, curve3Of, sourcesOfCluster, sourcesOfPiece, frozenFaceCache, type FrozenFace } from './boolean-geometry.js';
-import { indexById, indexFieldById, incMapCount } from '../core/kernel-ssot-utils.js';
+import { cachedBrepEntityMaps, isCertifiedBooleanBrep } from './brep-types-internal.js';
+import { indexFieldById, incMapCount } from '../core/kernel-ssot-utils.js';
 
 /**
  * Whether a result's boundary touches itself at x (normal n of a surface there): the points a step either side along n
@@ -366,9 +367,8 @@ function rayMissesBox(lo: P3, hi: P3, x: P3, dir: P3, pad: number): boolean {
   }
   return false;
 }
-/** A B-rep's faces by id (made once a B-rep). */
-const faceMaps = new WeakMap<Brep, Map<string, Brep['faces'][number]>>();
-export function faceById(b: Brep): Map<string, Brep['faces'][number]> { let m = faceMaps.get(b); if (!m) { m = indexById(b.faces); faceMaps.set(b, m); } return m; }
+/** A B-rep's faces by id (shared via `cachedBrepEntityMaps`). */
+export function faceById(b: Brep): Map<string, Brep['faces'][number]> { return cachedBrepEntityMaps(b).faces; }
 /** The box of a set of faces. */
 export function facesBox(F: readonly GFace[]): { min: P3; max: P3 } {
   const min: P3 = [Infinity, Infinity, Infinity], max: P3 = [-Infinity, -Infinity, -Infinity];
@@ -377,36 +377,83 @@ export function facesBox(F: readonly GFace[]): { min: P3; max: P3 } {
 }
 /** Whether two boxes lie more than `gap` apart along some axis. */
 export const boxesApart = (a: { min: P3; max: P3 }, b: { min: P3; max: P3 }, gap: number) => a.max[0] + gap < b.min[0] || b.max[0] + gap < a.min[0] || a.max[1] + gap < b.min[1] || b.max[1] + gap < a.min[1] || a.max[2] + gap < b.min[2] || b.max[2] + gap < a.min[2];
+class LazyFarPiece {
+  readonly face: GFace;
+  readonly out = 1 as const;
+  where: Where = 'out';
+  private _key: P3 | null;
+  private readonly _meta?: FrozenFaceMeta;
+  constructor(face: GFace, meta?: FrozenFaceMeta) {
+    this.face = face;
+    this._key = meta?.key ?? null;
+    this._meta = meta;
+  }
+  get region(): CurveRegion2 {
+    return this.face.region;
+  }
+  get key(): P3 {
+    let k = this._key;
+    if (k === null) {
+      k = to3(this.face, regionInteriorPoint(this.face.region) ?? [0, 0]);
+      this._key = k;
+      if (this._meta && this._meta.key === undefined) this._meta.key = k;
+    }
+    return k;
+  }
+}
+
+class LazyKeptPiece {
+  readonly face: GFace;
+  readonly out = 1 as const;
+  private readonly _src: Piece & { where: Where };
+  constructor(src: Piece & { where: Where }) {
+    this.face = src.face;
+    this._src = src;
+  }
+  get region(): CurveRegion2 {
+    return this._src.region;
+  }
+  get key(): P3 {
+    return this._src.key;
+  }
+}
+
+class LazyFaceView {
+  readonly solid: 0 | 1;
+  readonly surf: GFace['surf'];
+  readonly out: 1 | -1;
+  readonly min: P3;
+  readonly max: P3;
+  cuts: CurveSegment2[];
+  readonly id: string;
+  private readonly _piece: Piece;
+  constructor(p: Piece) {
+    const src = p.face;
+    this.solid = src.solid;
+    this.surf = src.surf;
+    this.out = p.out;
+    this.min = src.min;
+    this.max = src.max;
+    this.cuts = src.cuts;
+    this.id = src.id;
+    this._piece = p;
+  }
+  get region(): CurveRegion2 {
+    return this._piece.region;
+  }
+}
+
 /** A far piece whose region and interior key are both read lazily (untouched frozen faces avoid building 2D curves). */
 export function lazyFarPiece(face: GFace, meta?: FrozenFaceMeta): Piece & { where: Where } {
-  let key: P3 | null = meta?.key ?? null;
-  const p = { face, out: 1 as const, where: 'out' as Where } as Piece & { where: Where };
-  Object.defineProperty(p, 'region', { get: () => face.region, enumerable: true });
-  Object.defineProperty(p, 'key', {
-    get: () => {
-      if (key === null) {
-        key = to3(face, regionInteriorPoint(face.region) ?? [0, 0]);
-        if (meta && meta.key === undefined) meta.key = key;
-      }
-      return key;
-    },
-    enumerable: true,
-  });
-  return p;
+  return new LazyFarPiece(face, meta) as unknown as Piece & { where: Where };
 }
 /** A kept far piece preserving lazy region and key getters without eagerly materializing them. */
 export function lazyKeptPiece(p: Piece & { where: Where }): Piece {
-  const q = { face: p.face, out: 1 as const } as Piece;
-  Object.defineProperty(q, 'region', { get: () => p.region, enumerable: true });
-  Object.defineProperty(q, 'key', { get: () => p.key, enumerable: true });
-  return q;
+  return new LazyKeptPiece(p) as unknown as Piece;
 }
 /** A shell face view for BVH ray casting that keeps min/max eager and region lazy. */
 export function faceViewOf(p: Piece): GFace {
-  const src = p.face;
-  const f = { solid: src.solid, surf: src.surf, out: p.out, min: src.min, max: src.max, cuts: src.cuts, id: src.id } as GFace;
-  Object.defineProperty(f, 'region', { get: () => p.region, enumerable: true });
-  return f;
+  return new LazyFaceView(p) as unknown as GFace;
 }
 
 /** The part of a segment between fractions u0 and u1. */
@@ -533,24 +580,88 @@ export function mergePieces(pieces: Piece[], tols: BooleanTolerances, trace?: Bo
   };
   // (Planes indexed by facing normal & offset; cylinders indexed by axis foot & radius, quantized coarsely:
   // each piece checks its bucket and neighbours and joins the earliest matching group; NURBS pieces never merge.)
-  const groups: Piece[][] = [], planes = new Map<number, number[]>(), cylinders = new Map<number, number[]>();
   let planeSize = 1, cylSize = 1;
-  for (const p of pieces) {
-    const S = p.face.surf;
+  let primaryCertBrep: Brep | null = null;
+  let certFrozenCount = 0;
+  if (frozen && frozen.size >= 16) {
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const z = frozen.get(pieces[pi]);
+      if (!z) continue;
+      if (primaryCertBrep === null) {
+        if (isCertifiedBooleanBrep(z.brep)) {
+          primaryCertBrep = z.brep;
+          certFrozenCount = 1;
+        }
+      } else if (z.brep === primaryCertBrep) {
+        certFrozenCount++;
+      }
+    }
+    if (certFrozenCount < 16) primaryCertBrep = null;
+  }
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const S = pieces[pi].face.surf;
     if (S.kind === 'plane') planeSize = Math.max(planeSize, Math.abs(dot(S.n, S.o)));
     else if (S.kind === 'cylinder') cylSize = Math.max(cylSize, Math.abs(S.c[0]), Math.abs(S.c[1]), Math.abs(S.c[2]), S.r);
   }
   const qn = 1e-4, qc = Math.max(1e-4 * planeSize, tols.broadPhasePadTol);
   const qCylFoot = Math.max(1e-3 * cylSize, tols.broadPhasePadTol), qCylR = Math.max(1e-4 * cylSize, tols.broadPhasePadTol);
-  for (const p of pieces) {
+
+  // Pre-collect the 3^4 neighbor buckets of all pieces NOT frozen from `primaryCertBrep`. Any frozen piece from
+  // `primaryCertBrep` outside these buckets can only ever meet other frozen pieces of `primaryCertBrep` (which
+  // `joinPieces` preserves unmerged), skipping per-hole `same(...)` math and `[p]` group array allocations (#5148).
+  let activePlaneBuckets: Set<number> | null = null;
+  let activeCylBuckets: Set<number> | null = null;
+  if (primaryCertBrep !== null && frozen) {
+    activePlaneBuckets = new Set<number>();
+    activeCylBuckets = new Set<number>();
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const p = pieces[pi];
+      if (frozen.get(p)?.brep === primaryCertBrep) continue;
+      const S = p.face.surf;
+      if (S.kind === 'cylinder') {
+        const ca = dot(S.c, S.a);
+        const fx = Math.round((S.c[0] - S.a[0] * ca) / qCylFoot);
+        const fy = Math.round((S.c[1] - S.a[1] * ca) / qCylFoot);
+        const fz = Math.round((S.c[2] - S.a[2] * ca) / qCylFoot);
+        const fr = Math.round(S.r / qCylR);
+        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let d = -1; d <= 1; d++) for (let e = -1; e <= 1; e++) {
+          activeCylBuckets.add(planeKey(fx + a, fy + b, fz + d, fr + e));
+        }
+      } else if (S.kind === 'plane') {
+        const f = facing(p), c = dot(f, S.o);
+        const kx = Math.round(f[0] / qn), ky = Math.round(f[1] / qn), kz = Math.round(f[2] / qn), kc = Math.round(c / qc);
+        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let d = -1; d <= 1; d++) for (let e = -1; e <= 1; e++) {
+          activePlaneBuckets.add(planeKey(kx + a, ky + b, kz + d, kc + e));
+        }
+      }
+    }
+  }
+
+  const groupFirst: Piece[] = [];
+  let groupExtra: Map<number, Piece[]> | null = null;
+  const planes = new Map<number, number[]>(), cylinders = new Map<number, number[]>();
+  const pushToGroup = (g: number, p: Piece): void => {
+    if (!groupExtra) groupExtra = new Map();
+    let list = groupExtra.get(g);
+    if (!list) { list = [groupFirst[g], p]; groupExtra.set(g, list); }
+    else list.push(p);
+  };
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const p = pieces[pi];
     const S = p.face.surf;
-    if (S.kind === 'nurbs') { groups.push([p]); continue; }
+    if (S.kind === 'nurbs') { groupFirst.push(p); continue; }
+    const isPrimaryCert = primaryCertBrep !== null && frozen!.get(p)?.brep === primaryCertBrep;
     if (S.kind === 'cylinder') {
       const ca = dot(S.c, S.a);
       const vx = (S.c[0] - S.a[0] * ca) / qCylFoot, fx = Math.round(vx);
       const vy = (S.c[1] - S.a[1] * ca) / qCylFoot, fy = Math.round(vy);
       const vz = (S.c[2] - S.a[2] * ca) / qCylFoot, fz = Math.round(vz);
       const vr = S.r / qCylR, fr = Math.round(vr);
+      const k = planeKey(fx, fy, fz, fr);
+      if (isPrimaryCert && !activeCylBuckets!.has(k)) {
+        groupFirst.push(p);
+        continue;
+      }
       const ax0 = vx - fx < -0.4 ? -1 : 0, ax1 = vx - fx > 0.4 ? 1 : 0;
       const ay0 = vy - fy < -0.4 ? -1 : 0, ay1 = vy - fy > 0.4 ? 1 : 0;
       const az0 = vz - fz < -0.4 ? -1 : 0, az1 = vz - fz > 0.4 ? 1 : 0;
@@ -558,16 +669,21 @@ export function mergePieces(pieces: Piece[], tols: BooleanTolerances, trace?: Bo
       let g = -1;
       for (let a = ax0; a <= ax1; a++) for (let b = ay0; b <= ay1; b++) for (let d = az0; d <= az1; d++) for (let e = ar0; e <= ar1; e++) {
         const list = cylinders.get(planeKey(fx + a, fy + b, fz + d, fr + e)); if (!list) continue;
-        for (const i of list) if ((g < 0 || i < g) && same(groups[i][0], p)) g = i;
+        for (const i of list) if ((g < 0 || i < g) && same(groupFirst[i], p)) g = i;
       }
-      if (g >= 0) { groups[g].push(p); continue; }
-      const k = planeKey(fx, fy, fz, fr), list = cylinders.get(k);
-      if (list) list.push(groups.length); else cylinders.set(k, [groups.length]);
-      groups.push([p]);
+      if (g >= 0) { pushToGroup(g, p); continue; }
+      const list = cylinders.get(k);
+      if (list) list.push(groupFirst.length); else cylinders.set(k, [groupFirst.length]);
+      groupFirst.push(p);
       continue;
     }
     const f = facing(p), c = dot(f, S.o);
     const vx = f[0] / qn, kx = Math.round(vx), vy = f[1] / qn, ky = Math.round(vy), vz = f[2] / qn, kz = Math.round(vz), vc = c / qc, kc = Math.round(vc);
+    const k = planeKey(kx, ky, kz, kc);
+    if (isPrimaryCert && !activePlaneBuckets!.has(k)) {
+      groupFirst.push(p);
+      continue;
+    }
     const ax0 = vx - kx < -0.4 ? -1 : 0, ax1 = vx - kx > 0.4 ? 1 : 0;
     const ay0 = vy - ky < -0.4 ? -1 : 0, ay1 = vy - ky > 0.4 ? 1 : 0;
     const az0 = vz - kz < -0.4 ? -1 : 0, az1 = vz - kz > 0.4 ? 1 : 0;
@@ -575,28 +691,49 @@ export function mergePieces(pieces: Piece[], tols: BooleanTolerances, trace?: Bo
     let g = -1;
     for (let a = ax0; a <= ax1; a++) for (let b = ay0; b <= ay1; b++) for (let d = az0; d <= az1; d++) for (let e = ac0; e <= ac1; e++) {
       const list = planes.get(planeKey(kx + a, ky + b, kz + d, kc + e)); if (!list) continue;
-      for (const i of list) if ((g < 0 || i < g) && same(groups[i][0], p)) g = i;
+      for (const i of list) if ((g < 0 || i < g) && same(groupFirst[i], p)) g = i;
     }
-    if (g >= 0) { groups[g].push(p); continue; }
-    const k = planeKey(kx, ky, kz, kc), list = planes.get(k);
-    if (list) list.push(groups.length); else planes.set(k, [groups.length]);
-    groups.push([p]);
+    if (g >= 0) { pushToGroup(g, p); continue; }
+    const list = planes.get(k);
+    if (list) list.push(groupFirst.length); else planes.set(k, [groupFirst.length]);
+    groupFirst.push(p);
   }
-  return groups.flatMap(group => joinPieces(group, tols, true, trace, frozen));
+  if (!groupExtra) return groupFirst;
+  const mergedOut: Piece[] = [];
+  for (let gi = 0; gi < groupFirst.length; gi++) {
+    const multi = (groupExtra as Map<number, Piece[]>).get(gi);
+    if (!multi) {
+      mergedOut.push(groupFirst[gi]);
+    } else {
+      const joined = joinPieces(multi, tols, true, trace, frozen);
+      for (let ji = 0; ji < joined.length; ji++) mergedOut.push(joined[ji]);
+    }
+  }
+  return mergedOut;
 }
 /** Clone a GFace with an updated bounding box (helper outside iteration callbacks for code-shape). */
 function withFaceBox(face: GFace, min: P3, max: P3): GFace {
-  return { ...face, min, max };
+  return { ...face, region: face.region, min, max };
 }
 /** Clone a GFace with a different name (helper outside iteration callbacks for code-shape). */
 function withFaceName(face: GFace, name: string | undefined): GFace {
-  return name === face.name ? face : { ...face, name };
+  return name === face.name ? face : { ...face, region: face.region, name };
 }
 /** One group's pieces (one plane or cylinder) joined into as few faces as their union makes. */
 function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, trace?: BooleanFaceSourceTrace, frozen?: ReadonlyMap<Piece, FrozenFace>): Piece[] {
   if (group.length === 1) return group;
+  if (frozen) {
+    const z0 = frozen.get(group[0]);
+    if (z0 && isCertifiedBooleanBrep(z0.brep)) {
+      let allSameFrozen = true;
+      for (let i = 1; i < group.length; i++) {
+        if (frozen.get(group[i])?.brep !== z0.brep) { allSameFrozen = false; break; }
+      }
+      if (allSameFrozen) return group;
+    }
+  }
   const tol = tols.baseTol, first = group[0], s0 = first.face.surf;
-  let host: GFace = { ...first.face, cuts: [] };
+  let host: GFace = { ...first.face, region: first.face.region, cuts: [] };
   if (s0.kind === 'cylinder') {
     // Angular coverage: each piece's θ interval (exact in its own domain), joined around the circle;
     // the domain's seam goes in the middle of the largest uncovered gap.

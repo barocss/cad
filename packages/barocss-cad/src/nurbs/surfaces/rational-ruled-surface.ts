@@ -2,7 +2,7 @@ import { basis, validateCurve, validateSurface, curveDomain, surfaceDomain, eval
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../../core/derivatives.js';
 import { compileNurbsObjectsSource, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, snapshotNurbsData } from '../curves/curve-source.js';
-import { copyCadData } from '../../data-copy.js';
+import { copyCadData, copyNumberArray, copyPoint3 } from '../../data-copy.js';
 import type { Curve, Surface, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
 import { dist } from '../../core/vec3.js';
@@ -100,7 +100,7 @@ export function buildRationalRuledSurface(firstInput: Curve, secondInput: Curve,
     check(first.degree === second.degree && first.controlPoints.length === second.controlPoints.length && sameData(first.knots, second.knots), 'equal degree/count and Object.is original knot basis required; automatic compatibility repair unsupported');
     const domain = curveDomain(first), span = domain[1] - domain[0];
     check(Number.isFinite(span) && span > 0 && sameData(curveDomain(second), domain), 'finite positive represented common domain with retained endpoint bits required');
-    const candidate: Surface = makeSurface(surfaceId, first.degree, 1, copyCadData(first.knots), [0, 0, 1, 1], first.controlPoints.map((point, i) => [copyCadData(point), copyCadData(second.controlPoints[i])]), first.weights.map((w, i) => [w, second.weights[i]]));
+    const candidate: Surface = makeSurface(surfaceId, first.degree, 1, copyNumberArray(first.knots), [0, 0, 1, 1], first.controlPoints.map((point, i) => [copyPoint3(point), copyPoint3(second.controlPoints[i])]), first.weights.map((w, i) => [w, second.weights[i]]));
     validateSurface(candidate);
     const { source, model } = compileNurbsObjectsSource(surfaceId, [first, second, candidate], LABEL);
     const adoptedFirst = model.objects[0] as Curve, adoptedSecond = model.objects[1] as Curve, surface = model.objects[2] as Surface;

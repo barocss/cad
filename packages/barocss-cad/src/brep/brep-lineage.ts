@@ -11,7 +11,13 @@ import { clamp, midpoint3, dot, clone3 } from '../core/vec3.js';
 
 import { appendToMapArray, addToMapSet } from '../core/kernel-ssot-utils.js';
 
-import { isForward } from './brep-types-internal.js';
+import {
+  cachedBrepEntityMaps,
+  getBooleanCertifiedFrozenScope,
+  getPreindexedBrepTopology,
+  isForward,
+  type BooleanCertifiedFrozenScope,
+} from './brep-types-internal.js';
 
 export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'merged' | 'generated' | 'deleted';
 export type BrepLineageEntityKind = 'face' | 'edge';
@@ -93,9 +99,54 @@ function entryDedupeKey(e: BrepLineageEntry): string {
 interface LineageTableMeta {
   readonly opIds: ReadonlySet<string>;
   readonly entryCount: number;
-  readonly prefixTables: readonly BrepLineageTable[];
+  readonly prefixTables: readonly WeakRef<BrepLineageTable>[];
+  keysByOpId?: Map<string, Set<string>>;
+  compactedAtLength?: number;
+  seenFaces?: Set<string>;
+  seenEdges?: Set<string>;
+  seenOther?: Set<string>;
+  seenConsumed?: boolean;
 }
 const lineageTableMeta = new WeakMap<BrepLineageTable, LineageTableMeta>();
+const fullyTrackedLineageBreps = new WeakSet<Brep>();
+
+function isIdentityRetainedEntry(e: BrepLineageEntry): boolean {
+  return (
+    e.relation === 'retained'
+    && e.sourceEntityIds.length === 1
+    && e.targetEntityIds.length === 1
+    && e.sourceEntityIds[0] === e.targetEntityIds[0]
+  );
+}
+
+function recordEntryInSeenSets(
+  e: BrepLineageEntry,
+  seenFaces: Set<string>,
+  seenEdges: Set<string>,
+  seenOther: Set<string>,
+): void {
+  const seen = e.entityKind === 'face' ? seenFaces : e.entityKind === 'edge' ? seenEdges : seenOther;
+  if (isIdentityRetainedEntry(e)) {
+    seen.add(e.sourceEntityIds[0]);
+    return;
+  }
+  for (let s = 0; s < e.sourceEntityIds.length; s++) seen.add(e.sourceEntityIds[s]);
+  for (let t = 0; t < e.targetEntityIds.length; t++) seen.add(e.targetEntityIds[t]);
+}
+
+function getOrBuildOpIdKeySet(table: BrepLineageTable, meta: LineageTableMeta, opId: string): Set<string> {
+  if (!meta.keysByOpId) meta.keysByOpId = new Map<string, Set<string>>();
+  let set = meta.keysByOpId.get(opId);
+  if (!set) {
+    set = new Set<string>();
+    const entries = table.entries;
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].opId === opId) set.add(entryDedupeKey(entries[i]));
+    }
+    meta.keysByOpId.set(opId, set);
+  }
+  return set;
+}
 
 /** Merges lineage tables chronologically, deduplicating identical entries from shared DAG ancestors. */
 export function mergeLineageTables(...tables: readonly (BrepLineageTable | undefined)[]): BrepLineageTable | undefined {
@@ -119,26 +170,36 @@ export function mergeLineageTables(...tables: readonly (BrepLineageTable | undef
   if (lastMeta && lastMeta.entryCount === last.entries.length && lastMeta.prefixTables.length === nonEmpty.length - 1) {
     let prefixMatches = true;
     for (let i = 0; i < lastMeta.prefixTables.length; i++) {
-      if (lastMeta.prefixTables[i] !== nonEmpty[i]) { prefixMatches = false; break; }
+      if (lastMeta.prefixTables[i].deref() !== nonEmpty[i]) { prefixMatches = false; break; }
     }
     if (prefixMatches) return last;
   }
 
-  // Fast path 3: first table is already deduplicated — copy it directly and only hash entries whose opIds overlap.
+  // Fast path 3: first table is already deduplicated — copy it directly and reuse cached per-opId key sets (#5148).
   const first = nonEmpty[0];
   const m0 = lineageTableMeta.get(first);
   if (m0 && m0.entryCount === first.entries.length) {
     const entries: BrepLineageEntry[] = first.entries.slice();
     const seenOpIds = new Set<string>(m0.opIds);
-    let seenKeys: Set<string> | null = null;
-    const hashedOpIds = new Set<string>();
-    const ensureOpIdHashed = (opId: string) => {
-      if (hashedOpIds.has(opId)) return;
-      hashedOpIds.add(opId);
-      if (!seenKeys) seenKeys = new Set<string>();
-      for (let i = 0; i < entries.length; i++) {
-        if (entries[i].opId === opId) seenKeys.add(entryDedupeKey(entries[i]));
+    const nextKeysByOpId = new Map<string, Set<string>>();
+    if (m0.keysByOpId) {
+      for (const [k, v] of m0.keysByOpId) nextKeysByOpId.set(k, v);
+    }
+    const ownedOpSets = new Set<string>();
+    const ensureMutableOpSet = (opId: string): Set<string> => {
+      let existing = nextKeysByOpId.get(opId);
+      if (!existing) {
+        existing = new Set<string>(getOrBuildOpIdKeySet(first, m0, opId));
+        nextKeysByOpId.set(opId, existing);
+        ownedOpSets.add(opId);
+        return existing;
       }
+      if (!ownedOpSets.has(opId)) {
+        existing = new Set<string>(existing);
+        nextKeysByOpId.set(opId, existing);
+        ownedOpSets.add(opId);
+      }
+      return existing;
     };
     for (let t = 1; t < nonEmpty.length; t++) {
       const tbl = nonEmpty[t];
@@ -156,13 +217,13 @@ export function mergeLineageTables(...tables: readonly (BrepLineageTable | undef
           for (let i = 0; i < tbl.entries.length; i++) entries.push(tbl.entries[i]);
           for (const op of mt.opIds) seenOpIds.add(op);
         } else {
-          for (const op of overlapOps) ensureOpIdHashed(op);
           for (let i = 0; i < tbl.entries.length; i++) {
             const entry = tbl.entries[i];
             if (overlapOps.has(entry.opId)) {
+              const opSet = ensureMutableOpSet(entry.opId);
               const key = entryDedupeKey(entry);
-              if (seenKeys!.has(key)) continue;
-              seenKeys!.add(key);
+              if (opSet.has(key)) continue;
+              opSet.add(key);
             }
             entries.push(entry);
           }
@@ -170,19 +231,24 @@ export function mergeLineageTables(...tables: readonly (BrepLineageTable | undef
         }
       } else {
         // Untracked table: dedupe within itself (and against prior entries only if an opId overlaps).
-        const localKeys = new Set<string>();
         const newOps = new Set<string>();
         for (let i = 0; i < tbl.entries.length; i++) {
           const entry = tbl.entries[i];
           const opId = entry.opId;
           const key = entryDedupeKey(entry);
           if (seenOpIds.has(opId)) {
-            ensureOpIdHashed(opId);
-            if (seenKeys!.has(key)) continue;
-            seenKeys!.add(key);
+            const opSet = ensureMutableOpSet(opId);
+            if (opSet.has(key)) continue;
+            opSet.add(key);
           } else {
-            if (localKeys.has(key)) continue;
-            localKeys.add(key);
+            let localSet = nextKeysByOpId.get(opId);
+            if (!localSet) {
+              localSet = new Set<string>();
+              nextKeysByOpId.set(opId, localSet);
+              ownedOpSets.add(opId);
+            }
+            if (localSet.has(key)) continue;
+            localSet.add(key);
             newOps.add(opId);
           }
           entries.push(entry);
@@ -190,11 +256,31 @@ export function mergeLineageTables(...tables: readonly (BrepLineageTable | undef
         for (const op of newOps) seenOpIds.add(op);
       }
     }
+    const prevLen = first.entries.length;
+    let seenFaces: Set<string> | undefined;
+    let seenEdges: Set<string> | undefined;
+    let seenOther: Set<string> | undefined;
+    if (m0.seenFaces && m0.seenEdges && m0.seenOther) {
+      // Linear chain fast path (#5148): transfer ownership of seen sets in O(1) without cloning 3,000+ strings.
+      // Clearing `m0.seen*` guarantees any second DAG branch on `first` rebuilds its own independent snapshot.
+      seenFaces = m0.seenFaces;
+      seenEdges = m0.seenEdges;
+      seenOther = m0.seenOther;
+      m0.seenFaces = undefined;
+      m0.seenEdges = undefined;
+      m0.seenOther = undefined;
+      for (let i = prevLen; i < entries.length; i++) {
+        recordEntryInSeenSets(entries[i], seenFaces, seenEdges, seenOther);
+      }
+    }
     const result: BrepLineageTable = { version: 1, entries };
     lineageTableMeta.set(result, {
       opIds: seenOpIds,
       entryCount: entries.length,
-      prefixTables: nonEmpty.slice(0, nonEmpty.length - 1),
+      prefixTables: nonEmpty.slice(0, nonEmpty.length - 1).map(t => new WeakRef(t)),
+      ...(nextKeysByOpId.size > 0 ? { keysByOpId: nextKeysByOpId } : {}),
+      ...(m0.compactedAtLength !== undefined ? { compactedAtLength: m0.compactedAtLength } : {}),
+      ...(seenFaces ? { seenFaces, seenEdges, seenOther } : {}),
     });
     return result;
   }
@@ -218,7 +304,7 @@ export function mergeLineageTables(...tables: readonly (BrepLineageTable | undef
   lineageTableMeta.set(result, {
     opIds,
     entryCount: entries.length,
-    prefixTables: nonEmpty.length > 1 ? nonEmpty.slice(0, nonEmpty.length - 1) : [],
+    prefixTables: nonEmpty.length > 1 ? nonEmpty.slice(0, nonEmpty.length - 1).map(t => new WeakRef(t)) : [],
   });
   return result;
 }
@@ -242,22 +328,51 @@ export function appendLineage(
   entries: readonly BrepLineageEntry[],
   ...priorTables: readonly (BrepLineageTable | undefined)[]
 ): Brep {
-  const nextTable: BrepLineageTable | undefined = entries.length ? { version: 1, entries } : undefined;
+  let effectivePriors = priorTables;
+  let effectiveEntries = entries;
+  if (priorTables.length > 0 && priorTables[0] && priorTables[0].entries.length >= AUTO_COMPACT_LINEAGE_THRESHOLD) {
+    let p0 = priorTables[0];
+    let p0Meta = lineageTableMeta.get(p0);
+    if (!p0Meta?.seenFaces || !p0Meta.seenEdges || !p0Meta.seenOther) {
+      p0 = compactLineageTable(p0);
+      p0Meta = lineageTableMeta.get(p0);
+      if (p0 !== priorTables[0]) {
+        const copy = priorTables.slice();
+        copy[0] = p0;
+        effectivePriors = copy;
+      }
+    }
+    if (p0Meta?.seenFaces && p0Meta.seenEdges && p0Meta.seenOther && entries.length > 0) {
+      const sf = p0Meta.seenFaces, se = p0Meta.seenEdges, so = p0Meta.seenOther;
+      const filtered: BrepLineageEntry[] = [];
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (isIdentityRetainedEntry(e)) {
+          const seen = e.entityKind === 'face' ? sf : e.entityKind === 'edge' ? se : so;
+          if (seen.has(e.sourceEntityIds[0])) continue;
+        }
+        filtered.push(e);
+      }
+      effectiveEntries = filtered;
+    }
+  }
+  const nextTable: BrepLineageTable | undefined = effectiveEntries.length ? { version: 1, entries: effectiveEntries } : undefined;
   if (nextTable) {
     const opIds = new Set<string>();
     let allDistinct = true;
     // Fast check: deriveOperationLineage emits unique entries for a single opId; register meta if single-op.
-    const firstOp = entries[0].opId;
+    const firstOp = effectiveEntries[0].opId;
     opIds.add(firstOp);
-    for (let i = 1; i < entries.length; i++) {
-      if (entries[i].opId !== firstOp) { allDistinct = false; break; }
+    for (let i = 1; i < effectiveEntries.length; i++) {
+      if (effectiveEntries[i].opId !== firstOp) { allDistinct = false; break; }
     }
     if (allDistinct) {
-      lineageTableMeta.set(nextTable, { opIds, entryCount: entries.length, prefixTables: [] });
+      lineageTableMeta.set(nextTable, { opIds, entryCount: effectiveEntries.length, prefixTables: [] });
     }
   }
-  let merged = mergeLineageTables(...priorTables, nextTable);
-  if (merged && merged.entries.length > AUTO_COMPACT_LINEAGE_THRESHOLD) {
+  let merged = mergeLineageTables(...effectivePriors, nextTable);
+  const mergedMeta = merged ? lineageTableMeta.get(merged) : undefined;
+  if (merged && merged.entries.length > AUTO_COMPACT_LINEAGE_THRESHOLD && !mergedMeta?.seenFaces) {
     merged = compactLineageTable(merged);
   }
   return merged ? withLineage(brep, merged) : brep;
@@ -296,6 +411,8 @@ interface BrepTopologyIndex {
 interface BrepFingerprint {
   readonly faces: readonly FaceFingerprint[];
   readonly edges: readonly EdgeFingerprint[];
+  readonly faceByKey: ReadonlyMap<string, FaceFingerprint>;
+  readonly edgeByKey: ReadonlyMap<string, EdgeFingerprint>;
   readonly topology: BrepTopologyIndex;
 }
 
@@ -347,7 +464,7 @@ const brepFingerprintCache = new WeakMap<Brep, BrepFingerprint>();
 const curveSamples8Cache = new WeakMap<Curve, readonly Point[]>();
 
 function sampledCurvePoints8(curve: Curve): readonly Point[] {
-  let pts = curveSamples8Cache.get(curve);
+  const pts = curveSamples8Cache.get(curve);
   if (pts) return pts;
   const [t0, t1] = curveDomain(curve);
   const ev = curveEvaluator(curve);
@@ -493,15 +610,16 @@ function faceCentroid(fp: FaceFingerprint): Point {
 function fingerprintBrep(brep: Brep): BrepFingerprint {
   const cached = brepFingerprintCache.get(brep);
   if (cached) return cached;
-  const vertices = new Map<string, Point>();
+  const cm = cachedBrepEntityMaps(brep);
+  const loops = cm.loops;
+  const coedgeById = cm.coedges;
   let maxTol = 1e-6;
+  const vertices = new Map<string, Point>();
   for (let i = 0; i < brep.vertices.length; i++) {
     const v = brep.vertices[i];
     vertices.set(v.id, v.point);
     if (v.tolerance > maxTol) maxTol = v.tolerance;
   }
-  const loops = new Map<string, Brep['loops'][number]>();
-  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
   const edgeCountTotal = brep.edges.length;
   const edgeIndex = new Map<string, number>();
   const edgeV0: (Point | undefined)[] = new Array(edgeCountTotal);
@@ -522,10 +640,8 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
   const edgeFace1: (string | undefined)[] = new Array(edgeCountTotal);
   let edgeFaceExtra: Map<number, string[]> | null = null;
   const coedgeV0 = new Map<string, Point>();
-  const coedgeById = new Map<string, Brep['coedges'][number]>();
   for (let i = 0; i < brep.coedges.length; i++) {
     const c = brep.coedges[i];
-    coedgeById.set(c.id, c);
     const ei = edgeIndex.get(c.edge);
     if (ei !== undefined) {
       const p0 = c.sense === 'reversed' ? edgeV1[ei] : edgeV0[ei];
@@ -558,6 +674,7 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
   const topology: BrepTopologyIndex = { brep, loops, coedgeV0, coedgeById, edgeIndex };
   const q = Math.max(1e-5, maxTol * 20);
   const faces: FaceFingerprint[] = new Array(brep.faces.length);
+  const faceByKey = new Map<string, FaceFingerprint>();
   for (let i = 0; i < brep.faces.length; i++) {
     const f: BrepFace = brep.faces[i];
     const key = faceKeyById.get(f.id)!;
@@ -566,10 +683,10 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
       const loop = loops.get(f.loops[li]);
       if (loop) edgeCount += loop.coedges.length;
     }
-    faces[i] = {
+    const ffp: FaceFingerprint = {
       key,
       id: f.id,
-      base: stripPieceSuffix(key),
+      base: key.indexOf('#') < 0 ? key : stripPieceSuffix(key),
       loopCount: f.loops.length,
       edgeCount,
       tolerance: maxTol,
@@ -577,8 +694,11 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
       faceLoops: f.loops,
       topology,
     };
+    faces[i] = ffp;
+    if (!faceByKey.has(key)) faceByKey.set(key, ffp);
   }
   const edges: EdgeFingerprint[] = new Array(edgeCountTotal);
+  const edgeByKey = new Map<string, EdgeFingerprint>();
   for (let i = 0; i < edgeCountTotal; i++) {
     const e = brep.edges[i];
     const key = entityIdOf(e);
@@ -603,9 +723,19 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
         }
       }
     }
-    edges[i] = { key, id: e.id, base: stripPieceSuffix(key), faces: adjList, p0, p1, tolerance: Math.max(maxTol, e.tolerance) };
+    const efp: EdgeFingerprint = {
+      key,
+      id: e.id,
+      base: key.indexOf('#') < 0 ? key : stripPieceSuffix(key),
+      faces: adjList,
+      p0,
+      p1,
+      tolerance: Math.max(maxTol, e.tolerance),
+    };
+    edges[i] = efp;
+    if (!edgeByKey.has(key)) edgeByKey.set(key, efp);
   }
-  const fp: BrepFingerprint = { faces, edges, topology };
+  const fp: BrepFingerprint = { faces, edges, faceByKey, edgeByKey, topology };
   brepFingerprintCache.set(brep, fp);
   return fp;
 }
@@ -656,7 +786,16 @@ function faceSameCurveReferences(a: FaceFingerprint, b: FaceFingerprint): boolea
       const eia = topA.edgeIndex.get(ca.edge);
       const eib = topB.edgeIndex.get(cb.edge);
       if (eia === undefined || eib === undefined) return false;
-      if (edgesA[eia].curve !== edgesB[eib].curve) return false;
+      const curA = edgesA[eia].curve, curB = edgesB[eib].curve;
+      if (
+        curA !== curB &&
+        !(
+          curA.degree === curB.degree &&
+          curA.controlPoints === curB.controlPoints &&
+          curA.knots === curB.knots &&
+          curA.weights === curB.weights
+        )
+      ) return false;
     }
   }
   return true;
@@ -702,43 +841,103 @@ export interface DeriveOperationLineageOptions {
  * falling back to persistent name & face-adjacency provenance for upright/composite operations.
  */
 export function deriveOperationLineage(options: DeriveOperationLineageOptions): readonly BrepLineageEntry[] {
+  return deriveOperationLineageInternal(options);
+}
+
+function deriveOperationLineageInternal(
+  options: DeriveOperationLineageOptions,
+  elideSeen?: { readonly seenFaces: ReadonlySet<string>; readonly seenEdges: ReadonlySet<string> },
+): readonly BrepLineageEntry[] {
   const { opId, opKind, inputs, output, pieceFaceOrigins, generatedSourceEdges, pattern } = options;
   const entries: BrepLineageEntry[] = [];
 
-  // Index all input faces and edges.
-  const inFaceByKey = new Map<string, FaceFingerprint>();
-  const inFacesByBase = new Map<string, FaceFingerprint[]>();
-  const inEdgeByKey = new Map<string, EdgeFingerprint>();
-  const inEdgesByBase = new Map<string, EdgeFingerprint[]>();
-  const inEdgesByFacePair = new Map<string, EdgeFingerprint[]>();
-
-  for (let bi = 0; bi < inputs.length; bi++) {
-    const fp = fingerprintBrep(inputs[bi]);
-    for (let i = 0; i < fp.faces.length; i++) {
-      const f = fp.faces[i];
-      if (inFaceByKey.has(f.key)) continue;
-      inFaceByKey.set(f.key, f);
-      appendToMapArray(inFacesByBase, f.base, f);
-    }
-    for (let i = 0; i < fp.edges.length; i++) {
-      const e = fp.edges[i];
-      const isNew = !inEdgeByKey.has(e.key);
-      if (isNew) {
-        inEdgeByKey.set(e.key, e);
-        appendToMapArray(inEdgesByBase, e.base, e);
-      }
-      if (e.faces.length === 2) {
-        const pairKey = `${e.faces[0]}\0${e.faces[1]}`;
-        let plist = inEdgesByFacePair.get(pairKey);
-        if (!plist) { plist = []; inEdgesByFacePair.set(pairKey, plist); }
-        let dup = false;
-        if (!isNew) {
-          for (let j = 0; j < plist.length; j++) if (plist[j].key === e.key) { dup = true; break; }
-        }
-        if (!dup) plist.push(e);
+  // Index all input faces and edges (reusing cached faceByKey/edgeByKey directly for single/dominant input #5148).
+  const inputFps: BrepFingerprint[] = new Array(inputs.length);
+  for (let bi = 0; bi < inputs.length; bi++) inputFps[bi] = fingerprintBrep(inputs[bi]);
+  let inFaceByKey: ReadonlyMap<string, FaceFingerprint>;
+  let inEdgeByKey: ReadonlyMap<string, EdgeFingerprint>;
+  if (inputFps.length === 1) {
+    inFaceByKey = inputFps[0].faceByKey;
+    inEdgeByKey = inputFps[0].edgeByKey;
+  } else if (inputFps.length === 2 && inputFps[1].faces.length <= 16 && inputFps[1].edges.length <= 48) {
+    // Fast 2-operand Boolean lookup without copying 3,000+ entries from inputs[0]'s cached maps!
+    const f0 = inputFps[0].faceByKey, f1 = inputFps[1].faceByKey;
+    const e0 = inputFps[0].edgeByKey, e1 = inputFps[1].edgeByKey;
+    let mergedF: Map<string, FaceFingerprint> | null = null;
+    for (const [k, v] of f1) {
+      if (!f0.has(k)) {
+        if (!mergedF) mergedF = new Map(f0);
+        mergedF.set(k, v);
       }
     }
+    inFaceByKey = mergedF ?? f0;
+    let mergedE: Map<string, EdgeFingerprint> | null = null;
+    for (const [k, v] of e1) {
+      if (!e0.has(k)) {
+        if (!mergedE) mergedE = new Map(e0);
+        mergedE.set(k, v);
+      }
+    }
+    inEdgeByKey = mergedE ?? e0;
+  } else {
+    const mf = new Map<string, FaceFingerprint>();
+    const me = new Map<string, EdgeFingerprint>();
+    for (let bi = 0; bi < inputFps.length; bi++) {
+      const fp = inputFps[bi];
+      for (let i = 0; i < fp.faces.length; i++) {
+        const f = fp.faces[i];
+        if (!mf.has(f.key)) mf.set(f.key, f);
+      }
+      for (let i = 0; i < fp.edges.length; i++) {
+        const e = fp.edges[i];
+        if (!me.has(e.key)) me.set(e.key, e);
+      }
+    }
+    inFaceByKey = mf;
+    inEdgeByKey = me;
   }
+  let _inFacesByBase: Map<string, FaceFingerprint[]> | null = null;
+  const getInFacesByBase = (): Map<string, FaceFingerprint[]> => {
+    if (!_inFacesByBase) {
+      _inFacesByBase = new Map<string, FaceFingerprint[]>();
+      for (const f of inFaceByKey.values()) appendToMapArray(_inFacesByBase, f.base, f);
+    }
+    return _inFacesByBase;
+  };
+  let _inEdgesByBase: Map<string, EdgeFingerprint[]> | null = null;
+  const getInEdgesByBase = (): Map<string, EdgeFingerprint[]> => {
+    if (!_inEdgesByBase) {
+      _inEdgesByBase = new Map<string, EdgeFingerprint[]>();
+      for (const e of inEdgeByKey.values()) appendToMapArray(_inEdgesByBase, e.base, e);
+    }
+    return _inEdgesByBase;
+  };
+  let _inEdgesByFacePair: Map<string, EdgeFingerprint[]> | null = null;
+  const getInEdgesByFacePair = (): Map<string, EdgeFingerprint[]> => {
+    if (!_inEdgesByFacePair) {
+      _inEdgesByFacePair = new Map<string, EdgeFingerprint[]>();
+      const seenKeys = new Set<string>();
+      for (let bi = 0; bi < inputFps.length; bi++) {
+        const edges = inputFps[bi].edges;
+        for (let i = 0; i < edges.length; i++) {
+          const e = edges[i];
+          const isNew = !seenKeys.has(e.key);
+          if (isNew) seenKeys.add(e.key);
+          if (e.faces.length === 2) {
+            const pairKey = `${e.faces[0]}\0${e.faces[1]}`;
+            let plist = _inEdgesByFacePair.get(pairKey);
+            if (!plist) { plist = []; _inEdgesByFacePair.set(pairKey, plist); }
+            let dup = false;
+            if (!isNew) {
+              for (let j = 0; j < plist.length; j++) if (plist[j].key === e.key) { dup = true; break; }
+            }
+            if (!dup) plist.push(e);
+          }
+        }
+      }
+    }
+    return _inEdgesByFacePair;
+  };
 
   // Scale-invariant bounding boxes for disambiguating same-base multi-face / multi-edge ties (#1544), computed lazily.
   let inBoxCache: ReturnType<typeof brepBoundingBoxOfMany> | undefined;
@@ -767,7 +966,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     if (!srcs && pattern) {
       const stripped = stripPatternSuffix(outF.key);
       if (stripped.patterned) {
-        const seed = inFaceByKey.get(stripped.base) ?? inFacesByBase.get(stripped.base)?.[0];
+        const seed = inFaceByKey.get(stripped.base) ?? getInFacesByBase().get(stripped.base)?.[0];
         if (seed) {
           patternFaceCopies.push({ src: seed.key, dst: outF.key });
           outFaceSources.set(outF.key, [seed.key]);
@@ -782,7 +981,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
       } else if (inFaceByKey.has(outF.base)) {
         srcs = [outF.base];
       } else {
-        const sameBase = inFacesByBase.get(outF.base);
+        const sameBase = getInFacesByBase().get(outF.base);
         if (sameBase && sameBase.length === 1) {
           srcs = [sameBase[0].key];
         } else if (sameBase && sameBase.length > 1) {
@@ -844,7 +1043,9 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     } else if (targets.length === 1) {
       const dst = targets[0];
       const relation: BrepLineageRelation = dst.key === srcKey && faceUnchanged(inF, dst) ? 'retained' : 'modified';
-      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [srcKey], relation, targetEntityIds: [dst.key] });
+      if (relation === 'retained' && dst.key === srcKey && elideSeen?.seenFaces.has(srcKey)) continue;
+      const single = dst.key === srcKey ? [srcKey] : undefined;
+      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: single ?? [srcKey], relation, targetEntityIds: single ?? [dst.key] });
     } else {
       const ids = targets.map(t => t.key);
       entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [srcKey], relation: 'split', targetEntityIds: ids });
@@ -867,8 +1068,9 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: sources, relation: 'generated', targetEntityIds: generatedFaces });
   }
 
-  // ---- Edge lineage ----
-  const edgeTargetsBySrc = new Map<string, EdgeFingerprint[]>();
+  // ---- Edge lineage (zero-array single-target fast path #5148) ----
+  const edgeFirstTarget = new Map<string, EdgeFingerprint>();
+  let edgeExtraTargets: Map<string, EdgeFingerprint[]> | null = null;
   const patternEdgeCopies: { readonly src: string; readonly dst: string }[] = [];
   const generatedEdges: string[] = [];
 
@@ -878,7 +1080,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     if (pattern) {
       const stripped = stripPatternSuffix(outE.key);
       if (stripped.patterned) {
-        const seed = inEdgeByKey.get(stripped.base) ?? inEdgesByBase.get(stripped.base)?.[0];
+        const seed = inEdgeByKey.get(stripped.base) ?? getInEdgesByBase().get(stripped.base)?.[0];
         if (seed) {
           patternEdgeCopies.push({ src: seed.key, dst: outE.key });
           continue;
@@ -899,6 +1101,7 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
       const s0 = outFaceSources.get(outE.faces[0]);
       const s1 = outFaceSources.get(outE.faces[1]);
       if (s0 && s1) {
+        const inEdgesByFacePair = getInEdgesByFacePair();
         let candidates: readonly EdgeFingerprint[] | undefined;
         if (s0.length === 1 && s1.length === 1) {
           const fA = s0[0], fB = s1[0];
@@ -942,29 +1145,41 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
 
     // 3. Fallback to base-name match (e.g. edge split into #1, #2).
     if (!matchedSrc) {
-      const byBase = inEdgesByBase.get(outE.base);
+      const byBase = getInEdgesByBase().get(outE.base);
       if (byBase && byBase.length === 1) matchedSrc = byBase[0];
     }
 
     if (matchedSrc) {
-      appendToMapArray(edgeTargetsBySrc, matchedSrc.key, outE);
+      const prev = edgeFirstTarget.get(matchedSrc.key);
+      if (!prev) {
+        edgeFirstTarget.set(matchedSrc.key, outE);
+      } else {
+        if (!edgeExtraTargets) edgeExtraTargets = new Map<string, EdgeFingerprint[]>();
+        let list = edgeExtraTargets.get(matchedSrc.key);
+        if (!list) { list = [prev]; edgeExtraTargets.set(matchedSrc.key, list); }
+        list.push(outE);
+      }
     } else {
       generatedEdges.push(outE.key);
     }
   }
 
   for (const [srcKey, inE] of inEdgeByKey) {
-    const targets = edgeTargetsBySrc.get(srcKey);
-    if (!targets || targets.length === 0) {
+    const firstDst = edgeFirstTarget.get(srcKey);
+    if (!firstDst) {
       entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [srcKey], relation: 'deleted', targetEntityIds: [] });
-    } else if (targets.length === 1) {
-      const dst = targets[0];
-      const tol = Math.max(1e-5, inE.tolerance * 20, dst.tolerance * 20);
-      const relation: BrepLineageRelation = dst.key === srcKey && sameEndpoints(inE.p0, inE.p1, dst.p0, dst.p1, tol) ? 'retained' : 'modified';
-      entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [srcKey], relation, targetEntityIds: [dst.key] });
     } else {
-      const ids = targets.map(t => t.key);
-      entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [srcKey], relation: 'split', targetEntityIds: ids });
+      const multi = edgeExtraTargets?.get(srcKey);
+      if (!multi) {
+        const tol = Math.max(1e-5, inE.tolerance * 20, firstDst.tolerance * 20);
+        const relation: BrepLineageRelation = firstDst.key === srcKey && sameEndpoints(inE.p0, inE.p1, firstDst.p0, firstDst.p1, tol) ? 'retained' : 'modified';
+        if (relation === 'retained' && firstDst.key === srcKey && elideSeen?.seenEdges.has(srcKey)) continue;
+        const single = firstDst.key === srcKey ? [srcKey] : undefined;
+        entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: single ?? [srcKey], relation, targetEntityIds: single ?? [firstDst.key] });
+      } else {
+        const ids = multi.map(t => t.key);
+        entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [srcKey], relation: 'split', targetEntityIds: ids });
+      }
     }
   }
 
@@ -1017,6 +1232,581 @@ export function pieceFaceOriginsFromTrace(
  * Thin hook for analytic/polyhedral Booleans: attaches serialized lineage for `opId` onto `result`,
  * preserving any upstream lineage tables from `a` and `b`.
  */
+type RawBooleanFaceSources = ReadonlyMap<
+  string,
+  { readonly complete: boolean; readonly sources: readonly { readonly operand: 0 | 1; readonly faceId: string }[] }
+>;
+
+function collectFaceCoedgeStartPoints(
+  brep: Brep,
+  face: BrepFace,
+  faceIdx?: number,
+): { readonly pts: readonly Point[]; readonly maxTol: number } {
+  const preRaw = faceIdx !== undefined && faceIdx >= 0 ? getPreindexedBrepTopology(brep) : undefined;
+  const pre = preRaw?.allBackpointersAndLoopsValid && brep.faces[faceIdx!] === face ? preRaw : undefined;
+  if (pre && faceIdx !== undefined) {
+    const ls = pre.fLoopStart[faceIdx], ll = pre.fLoopLen[faceIdx];
+    const pts: Point[] = [];
+    let maxTol = 1e-6;
+    const bCoedges = brep.coedges, bEdges = brep.edges, bVerts = brep.vertices;
+    for (let k = 0; k < ll; k++) {
+      const lIdx = ls + k, cs = pre.lCoedgeStart[lIdx], cl = pre.lCoedgeLen[lIdx];
+      for (let ci = 0; ci < cl; ci++) {
+        const ce = bCoedges[cs + ci], ei = pre.cEdgeIdx[cs + ci], e = bEdges[ei];
+        if (e.tolerance > maxTol) maxTol = e.tolerance;
+        const vi = ce.sense === 'reversed' ? pre.eV1Idx[ei] : pre.eV0Idx[ei];
+        const v = bVerts[vi];
+        if (v.tolerance > maxTol) maxTol = v.tolerance;
+        pts.push(v.point);
+      }
+    }
+    return { pts, maxTol };
+  }
+  const cm = cachedBrepEntityMaps(brep);
+  const pts: Point[] = [];
+  let maxTol = 1e-6;
+  for (let li = 0; li < face.loops.length; li++) {
+    const lp = cm.loops.get(face.loops[li]);
+    if (!lp) continue;
+    for (let ci = 0; ci < lp.coedges.length; ci++) {
+      const ce = cm.coedges.get(lp.coedges[ci]);
+      const e = ce ? cm.edges.get(ce.edge) : undefined;
+      if (!ce || !e) continue;
+      if (e.tolerance > maxTol) maxTol = e.tolerance;
+      const vid = ce.sense === 'reversed' ? e.vertices[1] : e.vertices[0];
+      const v = cm.vertices.get(vid);
+      if (v) {
+        if (v.tolerance > maxTol) maxTol = v.tolerance;
+        pts.push(v.point);
+      }
+    }
+  }
+  return { pts, maxTol };
+}
+
+/**
+ * Sound classification of same-key 1-target face evolution without full-solid fingerprinting:
+ * returns `'retained'` if curve refs are shared, `'modified'` if loop/coedge counts or <=32 vertex
+ * multiset clearly differ, or `null` when subtle same-vertex curved geometry requires `faceCentroid`.
+ */
+function classifySingleFaceEvolutionFast(
+  a: Brep,
+  fa: BrepFace,
+  faIdx: number | undefined,
+  b: Brep,
+  fb: BrepFace,
+  fbIdx: number | undefined,
+): 'retained' | 'modified' | null {
+  if (fa.loops.length !== fb.loops.length) return 'modified';
+  if (faceLoopsShareExactCurveRefs(a, fa, faIdx, b, fb, fbIdx)) return 'retained';
+  const pa = collectFaceCoedgeStartPoints(a, fa, faIdx);
+  const pb = collectFaceCoedgeStartPoints(b, fb, fbIdx);
+  if (pa.pts.length !== pb.pts.length) return 'modified';
+  if (pa.pts.length <= 32) {
+    const tol = Math.max(1e-5, pa.maxTol * 20, pb.maxTol * 20);
+    const used = new Uint8Array(pb.pts.length);
+    for (let i = 0; i < pa.pts.length; i++) {
+      let matched = false;
+      for (let j = 0; j < pb.pts.length; j++) {
+        if (!used[j] && samePoint(pa.pts[i], pb.pts[j], tol)) {
+          used[j] = 1;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return 'modified';
+    }
+  }
+  return null;
+}
+function faceLoopsShareExactCurveRefs(
+  a: Brep,
+  fa: BrepFace,
+  faIdx: number | undefined,
+  b: Brep,
+  fb: BrepFace,
+  fbIdx: number | undefined,
+): boolean {
+  const nLoops = fa.loops.length;
+  if (nLoops !== fb.loops.length) return false;
+  const preARaw = faIdx !== undefined && faIdx >= 0 ? getPreindexedBrepTopology(a) : undefined;
+  const preBRaw = fbIdx !== undefined && fbIdx >= 0 ? getPreindexedBrepTopology(b) : undefined;
+  const preA = preARaw?.allBackpointersAndLoopsValid && a.faces[faIdx!] === fa ? preARaw : undefined;
+  const preB = preBRaw?.allBackpointersAndLoopsValid && b.faces[fbIdx!] === fb ? preBRaw : undefined;
+  const cmA = preA ? null : cachedBrepEntityMaps(a);
+  const cmB = preB ? null : cachedBrepEntityMaps(b);
+  const lsA = preA ? preA.fLoopStart[faIdx!] : 0;
+  const lsB = preB ? preB.fLoopStart[fbIdx!] : 0;
+  if (preA && preA.fLoopLen[faIdx!] !== nLoops) return false;
+  if (preB && preB.fLoopLen[fbIdx!] !== nLoops) return false;
+  for (let li = 0; li < nLoops; li++) {
+    const la = preA ? a.loops[lsA + li] : cmA!.loops.get(fa.loops[li]);
+    const lb = preB ? b.loops[lsB + li] : cmB!.loops.get(fb.loops[li]);
+    if (!la || !lb || la.kind !== lb.kind) return false;
+    const clA = preA ? preA.lCoedgeLen[lsA + li] : la.coedges.length;
+    const clB = preB ? preB.lCoedgeLen[lsB + li] : lb.coedges.length;
+    if (clA !== clB) return false;
+    const csA = preA ? preA.lCoedgeStart[lsA + li] : 0;
+    const csB = preB ? preB.lCoedgeStart[lsB + li] : 0;
+    for (let ci = 0; ci < clA; ci++) {
+      const ca = preA ? a.coedges[csA + ci] : cmA!.coedges.get(la.coedges[ci]);
+      const cb = preB ? b.coedges[csB + ci] : cmB!.coedges.get(lb.coedges[ci]);
+      if (!ca || !cb || ca.sense !== cb.sense) return false;
+      const ea = preA ? a.edges[preA.cEdgeIdx[csA + ci]] : cmA!.edges.get(ca.edge);
+      const eb = preB ? b.edges[preB.cEdgeIdx[csB + ci]] : cmB!.edges.get(cb.edge);
+      if (!ea || !eb) return false;
+      if (
+        ea.curve.degree !== eb.curve.degree ||
+        ea.curve.controlPoints !== eb.curve.controlPoints ||
+        ea.curve.knots !== eb.curve.knots ||
+        ea.curve.weights !== eb.curve.weights
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function fastBrepVertexBounds(brep: Brep): { readonly min: Point; readonly max: Point } {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity;
+  let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < brep.vertices.length; i++) {
+    const p = brep.vertices[i].point;
+    if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+    if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+    if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2];
+  }
+  return x0 <= x1 ? { min: [x0, y0, z0], max: [x1, y1, z1] } : { min: [0, 0, 0], max: [0, 0, 0] };
+}
+
+function fastUnionBounds(
+  a: { readonly min: Point; readonly max: Point },
+  b: { readonly min: Point; readonly max: Point },
+): { readonly min: Point; readonly max: Point } {
+  return {
+    min: [Math.min(a.min[0], b.min[0]), Math.min(a.min[1], b.min[1]), Math.min(a.min[2], b.min[2])],
+    max: [Math.max(a.max[0], b.max[0]), Math.max(a.max[1], b.max[1]), Math.max(a.max[2], b.max[2])],
+  };
+}
+
+function isBrepFullyTrackedBySeenSets(
+  brep: Brep,
+  seenFaces: ReadonlySet<string>,
+  seenEdges: ReadonlySet<string>,
+): boolean {
+  for (let i = 0; i < brep.faces.length; i++) {
+    const n = brep.faces[i].name;
+    if (!n || !seenFaces.has(n)) return false;
+  }
+  for (let i = 0; i < brep.edges.length; i++) {
+    const n = brep.edges[i].name;
+    if (!n || !seenEdges.has(n)) return false;
+  }
+  return true;
+}
+
+/**
+ * Sound O(|dirty|) incremental Boolean lineage derivation when `result` carries a
+ * `BooleanCertifiedFrozenScope` with pre-extracted `activeFaces/Edges` and `elideSeen`
+ * is active (#5148). Zero loops over frozen faces/edges; bails out (`return null` -> full
+ * `deriveOperationLineageInternal`) on any split/ambiguous/non-isolated boundary interaction.
+ */
+function tryDeriveCertifiedIncrementalBooleanLineage(
+  result: Brep,
+  a: Brep,
+  b: Brep,
+  opId: string,
+  opKind: string,
+  pieceFaceOrigins: ReadonlyMap<string, readonly string[]> | undefined,
+  getRawFaceSources: (() => RawBooleanFaceSources | undefined) | undefined,
+  scope: BooleanCertifiedFrozenScope,
+  elideSeen: { readonly seenFaces: ReadonlySet<string>; readonly seenEdges: ReadonlySet<string> },
+  aFullyTracked: boolean,
+  bFullyTracked: boolean,
+): readonly BrepLineageEntry[] | null {
+  if (scope.hasFrozenA && (!aFullyTracked || !scope.activeFacesA || !scope.activeEdgesA)) return null;
+  if (scope.hasFrozenB && (!bFullyTracked || !scope.activeFacesB || !scope.activeEdgesB)) return null;
+  if (!scope.hasFrozenA && !scope.hasFrozenB) return null;
+
+  const dirtyOutFaces: BrepFace[] = new Array(scope.dirtyFaceIndices.length);
+  const dirtyOutFaceIdxByFace = new Map<BrepFace, number>();
+  for (let i = 0; i < scope.dirtyFaceIndices.length; i++) {
+    const fi = scope.dirtyFaceIndices[i], f = result.faces[fi];
+    dirtyOutFaces[i] = f;
+    dirtyOutFaceIdxByFace.set(f, fi);
+  }
+  const dirtyOutEdges: Brep['edges'][number][] = new Array(scope.dirtyEdgeIndices.length);
+  const dirtyOutEdgeIdxByEdge = new Map<Brep['edges'][number], number>();
+  for (let i = 0; i < scope.dirtyEdgeIndices.length; i++) {
+    const ei = scope.dirtyEdgeIndices[i], e = result.edges[ei];
+    dirtyOutEdges[i] = e;
+    dirtyOutEdgeIdxByEdge.set(e, ei);
+  }
+
+  const rawActiveFacesA = scope.hasFrozenA ? scope.activeFacesA! : a.faces;
+  const rawActiveFaceIdxA = scope.hasFrozenA ? scope.activeFaceIndicesA : undefined;
+  const rawActiveFacesB = scope.hasFrozenB ? scope.activeFacesB! : b.faces;
+  const rawActiveFaceIdxB = scope.hasFrozenB ? scope.activeFaceIndicesB : undefined;
+  const activeInFaces = new Map<string, { readonly brep: Brep; readonly face: BrepFace; readonly faceIdx?: number }>();
+  const activeInFaceBases = new Set<string>();
+  const activeFaceKeyByIdA = new Map<string, string>();
+  const activeFaceKeyByIdB = new Map<string, string>();
+  for (let i = 0; i < rawActiveFacesA.length; i++) {
+    const f = rawActiveFacesA[i], key = entityIdOf(f);
+    activeFaceKeyByIdA.set(f.id, key);
+    if (!activeInFaces.has(key)) {
+      activeInFaces.set(key, { brep: a, face: f, faceIdx: rawActiveFaceIdxA ? rawActiveFaceIdxA[i] : i });
+      activeInFaceBases.add(key.indexOf('#') < 0 ? key : stripPieceSuffix(key));
+    }
+  }
+  for (let i = 0; i < rawActiveFacesB.length; i++) {
+    const f = rawActiveFacesB[i], key = entityIdOf(f);
+    activeFaceKeyByIdB.set(f.id, key);
+    if (!activeInFaces.has(key)) {
+      activeInFaces.set(key, { brep: b, face: f, faceIdx: rawActiveFaceIdxB ? rawActiveFaceIdxB[i] : i });
+      activeInFaceBases.add(key.indexOf('#') < 0 ? key : stripPieceSuffix(key));
+    }
+  }
+
+  const cmA = cachedBrepEntityMaps(a);
+  const cmB = cachedBrepEntityMaps(b);
+  const dirtyFaceOrigins = new Map<string, readonly string[]>();
+  let lazyRawSources: RawBooleanFaceSources | undefined | null = null;
+  for (let i = 0; i < dirtyOutFaces.length; i++) {
+    const f = dirtyOutFaces[i];
+    const key = entityIdOf(f);
+    const base = key.indexOf('#') < 0 ? key : stripPieceSuffix(key);
+    // If a dirty output face collides with an already-seen frozen face name/base NOT in activeInFaces, bail out.
+    if (!activeInFaces.has(key) && !activeInFaceBases.has(base) && (elideSeen.seenFaces.has(key) || elideSeen.seenFaces.has(base))) {
+      return null;
+    }
+    let origins: readonly string[] | undefined = pieceFaceOrigins?.get(f.id);
+    if (!origins) {
+      let srcEntries: readonly { readonly operand: 0 | 1; readonly faceId: string }[] | null | undefined;
+      if (scope.dirtyFaceSources) {
+        srcEntries = scope.dirtyFaceSources[i];
+      } else if (getRawFaceSources) {
+        if (lazyRawSources === null) lazyRawSources = getRawFaceSources();
+        const set = lazyRawSources?.get(f.id);
+        srcEntries = set?.complete ? set.sources : null;
+      }
+      if (srcEntries) {
+        const list: string[] = [];
+        for (let si = 0; si < srcEntries.length; si++) {
+          const s = srcEntries[si];
+          // If a dirty piece merged with a frozen face outside activeInFaces, `nm` won't be in `activeFaceKeyByIdA/B` -> bail out!
+          const nm = s.operand === 0 ? activeFaceKeyByIdA.get(s.faceId) : activeFaceKeyByIdB.get(s.faceId);
+          if (!nm) return null;
+          if (!list.includes(nm)) list.push(nm);
+        }
+        if (list.length > 0) origins = list;
+      }
+    }
+    if (origins) {
+      for (let oi = 0; oi < origins.length; oi++) {
+        if (!activeInFaces.has(origins[oi])) return null;
+      }
+      dirtyFaceOrigins.set(f.id, origins);
+    }
+  }
+
+  const outFaceSources = new Map<string, readonly string[]>();
+  const faceTargetsBySrc = new Map<string, BrepFace[]>();
+  const generatedFaces: string[] = [];
+  for (let i = 0; i < dirtyOutFaces.length; i++) {
+    const outF = dirtyOutFaces[i];
+    const outKey = entityIdOf(outF);
+    const outBase = outKey.indexOf('#') < 0 ? outKey : stripPieceSuffix(outKey);
+    let srcs: string[] | null = null;
+    const exact = dirtyFaceOrigins.get(outF.id);
+    if (exact && exact.length > 0) {
+      const known = exact.filter(id => activeInFaces.has(id));
+      if (known.length > 0) srcs = Array.from(new Set(known));
+    }
+    if (!srcs) {
+      if (activeInFaces.has(outKey)) srcs = [outKey];
+      else if (activeInFaces.has(outBase)) srcs = [outBase];
+      else {
+        let uniqueMatch: string | null = null;
+        for (const k of activeInFaces.keys()) {
+          const kb = k.indexOf('#') < 0 ? k : stripPieceSuffix(k);
+          if (kb === outBase) {
+            if (uniqueMatch !== null) return null;
+            uniqueMatch = k;
+          }
+        }
+        if (uniqueMatch !== null) srcs = [uniqueMatch];
+      }
+    }
+    if (srcs && srcs.length > 0) {
+      outFaceSources.set(outKey, srcs);
+      for (let s = 0; s < srcs.length; s++) appendToMapArray(faceTargetsBySrc, srcs[s], outF);
+    } else {
+      generatedFaces.push(outKey);
+    }
+  }
+
+  const entries: BrepLineageEntry[] = [];
+  const mergedSrcKeys = new Set<string>();
+  for (const [dstKey, srcs] of outFaceSources) {
+    if (srcs.length < 2) continue;
+    let allExclusive = true;
+    for (let s = 0; s < srcs.length; s++) {
+      const targets = faceTargetsBySrc.get(srcs[s]);
+      if (!targets || targets.length !== 1 || entityIdOf(targets[0]) !== dstKey) {
+        allExclusive = false;
+        break;
+      }
+    }
+    if (allExclusive) {
+      for (let s = 0; s < srcs.length; s++) mergedSrcKeys.add(srcs[s]);
+      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: srcs.slice(), relation: 'merged', targetEntityIds: [dstKey] });
+    }
+  }
+
+  for (const [srcKey, inRec] of activeInFaces) {
+    if (mergedSrcKeys.has(srcKey)) continue;
+    const targets = faceTargetsBySrc.get(srcKey);
+    if (!targets || targets.length === 0) {
+      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [srcKey], relation: 'deleted', targetEntityIds: [] });
+    } else if (targets.length === 1) {
+      const dst = targets[0], dstKey = entityIdOf(dst);
+      let relation: BrepLineageRelation;
+      if (dstKey !== srcKey) {
+        relation = 'modified';
+      } else {
+        const fastRel = classifySingleFaceEvolutionFast(
+          inRec.brep,
+          inRec.face,
+          inRec.faceIdx,
+          result,
+          dst,
+          dirtyOutFaceIdxByFace.get(dst),
+        );
+        if (!fastRel) return null;
+        relation = fastRel;
+      }
+      if (relation === 'retained' && dstKey === srcKey && elideSeen.seenFaces.has(srcKey)) continue;
+      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [srcKey], relation, targetEntityIds: [dstKey] });
+    } else {
+      entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [srcKey], relation: 'split', targetEntityIds: targets.map(entityIdOf) });
+    }
+  }
+  if (generatedFaces.length > 0) {
+    entries.push({ opId, entityKind: 'face', opKind, sourceEntityIds: [], relation: 'generated', targetEntityIds: generatedFaces });
+  }
+
+  // ---- O(|dirty|) Edge lineage ----
+  interface ActiveEdgeRec {
+    readonly key: string;
+    readonly base: string;
+    readonly brep: Brep;
+    readonly edge: Brep['edges'][number];
+    readonly p0: Point;
+    readonly p1: Point;
+    readonly adjFaces: readonly string[];
+  }
+  const activeInEdges = new Map<string, ActiveEdgeRec>();
+  const activeInEdgesByBase = new Map<string, ActiveEdgeRec[]>();
+  const activeInEdgesByFacePair = new Map<string, ActiveEdgeRec[]>();
+
+  const registerActiveOperandEdges = (
+    owner: Brep,
+    cm: ReturnType<typeof cachedBrepEntityMaps>,
+    rawActive: readonly Brep['edges'][number][],
+    rawActiveIndices: readonly number[] | undefined,
+  ): void => {
+    if (rawActive.length === 0) return;
+    const preInRaw = getPreindexedBrepTopology(owner);
+    const preIn = preInRaw?.allBackpointersAndLoopsValid ? preInRaw : undefined;
+    let adjByEdgeId: Map<string, string[]> | null = null;
+    for (let i = 0; i < rawActive.length; i++) {
+      const e = rawActive[i];
+      const ei = rawActiveIndices ? rawActiveIndices[i] : i;
+      const key = entityIdOf(e);
+      const base = key.indexOf('#') < 0 ? key : stripPieceSuffix(key);
+      let adj: string[] | undefined;
+      if (e.name) {
+        const bar = base.indexOf('|');
+        if (bar > 0 && base.indexOf('|', bar + 1) < 0) {
+          const f0 = base.slice(0, bar), f1 = base.slice(bar + 1);
+          adj = f0 <= f1 ? [f0, f1] : [f1, f0];
+        }
+      }
+      if (!adj) {
+        if (!adjByEdgeId) {
+          adjByEdgeId = new Map<string, string[]>();
+          const activeIds = new Set(rawActive.map(x => x.id));
+          if (preIn) {
+            for (let ci = 0; ci < owner.coedges.length; ci++) {
+              const c = owner.coedges[ci];
+              if (!activeIds.has(c.edge)) continue;
+              const fc = owner.faces[preIn.cFaceIdx[ci]];
+              const fk = entityIdOf(fc);
+              let list = adjByEdgeId.get(c.edge);
+              if (!list) { list = [fk]; adjByEdgeId.set(c.edge, list); }
+              else if (!list.includes(fk)) list.push(fk);
+            }
+          } else {
+            for (let ci = 0; ci < owner.coedges.length; ci++) {
+              const c = owner.coedges[ci];
+              if (!activeIds.has(c.edge)) continue;
+              const lp = cm.loops.get(c.loop);
+              const fc = lp ? cm.faces.get(lp.face) : undefined;
+              if (!fc) continue;
+              const fk = entityIdOf(fc);
+              let list = adjByEdgeId.get(c.edge);
+              if (!list) { list = [fk]; adjByEdgeId.set(c.edge, list); }
+              else if (!list.includes(fk)) list.push(fk);
+            }
+          }
+          for (const list of adjByEdgeId.values()) list.sort();
+        }
+        adj = adjByEdgeId.get(e.id) ?? [];
+      }
+      let p0: Point, p1: Point;
+      if (preIn && owner.edges[ei] === e) {
+        p0 = owner.vertices[preIn.eV0Idx[ei]].point;
+        p1 = owner.vertices[preIn.eV1Idx[ei]].point;
+      } else {
+        p0 = cm.vertices.get(e.vertices[0])?.point ?? (e.curve.controlPoints[0] as Point);
+        p1 = cm.vertices.get(e.vertices[1])?.point ?? (e.curve.controlPoints[e.curve.controlPoints.length - 1] as Point);
+      }
+      const rec: ActiveEdgeRec = { key, base, brep: owner, edge: e, p0, p1, adjFaces: adj };
+      const isNew = !activeInEdges.has(key);
+      if (isNew) {
+        activeInEdges.set(key, rec);
+        appendToMapArray(activeInEdgesByBase, base, rec);
+      }
+      if (adj.length === 2) {
+        const pairKey = `${adj[0]}\0${adj[1]}`;
+        let plist = activeInEdgesByFacePair.get(pairKey);
+        if (!plist) { plist = []; activeInEdgesByFacePair.set(pairKey, plist); }
+        if (isNew || !plist.some(x => x.key === key)) plist.push(rec);
+      }
+    }
+  };
+
+  registerActiveOperandEdges(a, cmA, scope.hasFrozenA ? scope.activeEdgesA! : a.edges, scope.hasFrozenA ? scope.activeEdgeIndicesA : undefined);
+  registerActiveOperandEdges(b, cmB, scope.hasFrozenB ? scope.activeEdgesB! : b.edges, scope.hasFrozenB ? scope.activeEdgeIndicesB : undefined);
+
+  for (let i = 0; i < dirtyOutEdges.length; i++) {
+    const key = entityIdOf(dirtyOutEdges[i]);
+    const base = key.indexOf('#') < 0 ? key : stripPieceSuffix(key);
+    if (!activeInEdges.has(key) && !activeInEdgesByBase.has(base) && (elideSeen.seenEdges.has(key) || elideSeen.seenEdges.has(base))) {
+      return null;
+    }
+  }
+
+  let inBoxCache: { readonly min: Point; readonly max: Point } | null = null;
+  let outBoxCache: { readonly min: Point; readonly max: Point } | null = null;
+  const getInBox = () => (inBoxCache ??= fastUnionBounds(fastBrepVertexBounds(a), fastBrepVertexBounds(b)));
+  const getOutBox = () => (outBoxCache ??= fastBrepVertexBounds(result));
+  const preOutRaw = getPreindexedBrepTopology(result);
+  const preOut = preOutRaw?.allBackpointersAndLoopsValid ? preOutRaw : undefined;
+  let cmOutLazy: ReturnType<typeof cachedBrepEntityMaps> | null = null;
+  const outEdgeEndpoints = (e: Brep['edges'][number]): readonly [Point, Point] => {
+    if (preOut) {
+      const ei = dirtyOutEdgeIdxByEdge.get(e);
+      if (ei !== undefined && result.edges[ei] === e) {
+        return [result.vertices[preOut.eV0Idx[ei]].point, result.vertices[preOut.eV1Idx[ei]].point];
+      }
+    }
+    cmOutLazy ??= cachedBrepEntityMaps(result);
+    const p0 = cmOutLazy.vertices.get(e.vertices[0])?.point ?? (e.curve.controlPoints[0] as Point);
+    const p1 = cmOutLazy.vertices.get(e.vertices[1])?.point ?? (e.curve.controlPoints[e.curve.controlPoints.length - 1] as Point);
+    return [p0, p1];
+  };
+
+  const resolveOutFaceSources = (faceKey: string): readonly string[] | undefined => {
+    const dirtySrc = outFaceSources.get(faceKey);
+    if (dirtySrc) return dirtySrc;
+    if (!activeInFaces.has(faceKey) && elideSeen.seenFaces.has(faceKey)) return [faceKey];
+    return undefined;
+  };
+
+  const edgeTargetsBySrc = new Map<string, Brep['edges'][number][]>();
+  const generatedEdges: string[] = [];
+  for (let i = 0; i < dirtyOutEdges.length; i++) {
+    const outE = dirtyOutEdges[i];
+    const key = entityIdOf(outE);
+    const base = key.indexOf('#') < 0 ? key : stripPieceSuffix(key);
+    let matched: ActiveEdgeRec | undefined = activeInEdges.get(key);
+    if (!matched && outE.name) {
+      const bar = base.indexOf('|');
+      if (bar <= 0 || base.indexOf('|', bar + 1) >= 0) return null;
+      const f0 = base.slice(0, bar), f1 = base.slice(bar + 1);
+      if (f0 !== f1) {
+        const s0 = resolveOutFaceSources(f0), s1 = resolveOutFaceSources(f1);
+        if (s0 && s1) {
+          let candidates: readonly ActiveEdgeRec[] | undefined;
+          if (s0.length === 1 && s1.length === 1) {
+            const fa = s0[0], fb = s1[0];
+            candidates = activeInEdgesByFacePair.get(fa <= fb ? `${fa}\0${fb}` : `${fb}\0${fa}`);
+          } else {
+            const collected: ActiveEdgeRec[] = [];
+            for (let ia = 0; ia < s0.length; ia++) {
+              for (let ib = 0; ib < s1.length; ib++) {
+                const fa = s0[ia], fb = s1[ib];
+                const found = activeInEdgesByFacePair.get(fa <= fb ? `${fa}\0${fb}` : `${fb}\0${fa}`);
+                if (found) for (let k = 0; k < found.length; k++) if (!collected.includes(found[k])) collected.push(found[k]);
+              }
+            }
+            candidates = collected;
+          }
+          if (candidates && candidates.length === 1) {
+            matched = candidates[0];
+          } else if (candidates && candidates.length > 1) {
+            const inBox = getInBox(), outBox = getOutBox();
+            const [op0, op1] = outEdgeEndpoints(outE);
+            const outRel = normalizePointInBox(midpoint3(op0, op1), outBox);
+            let best = candidates[0], bestDist = Infinity;
+            for (let c = 0; c < candidates.length; c++) {
+              const cand = candidates[c];
+              const candRel = normalizePointInBox(midpoint3(cand.p0, cand.p1), inBox);
+              const d = Math.hypot(candRel[0] - outRel[0], candRel[1] - outRel[1], candRel[2] - outRel[2]);
+              if (d < bestDist) { bestDist = d; best = cand; }
+            }
+            matched = best;
+          }
+        }
+      }
+    } else if (!matched && !outE.name) {
+      return null;
+    }
+    if (!matched) {
+      const byBase = activeInEdgesByBase.get(base);
+      if (byBase && byBase.length === 1) matched = byBase[0];
+    }
+    if (matched) {
+      appendToMapArray(edgeTargetsBySrc, matched.key, outE);
+    } else {
+      generatedEdges.push(key);
+    }
+  }
+
+  for (const [srcKey, inRec] of activeInEdges) {
+    const targets = edgeTargetsBySrc.get(srcKey);
+    if (!targets || targets.length === 0) {
+      entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [srcKey], relation: 'deleted', targetEntityIds: [] });
+    } else if (targets.length === 1) {
+      const dst = targets[0], dstKey = entityIdOf(dst);
+      const [b0, b1] = outEdgeEndpoints(dst);
+      const tol = Math.max(1e-5, inRec.edge.tolerance * 20, dst.tolerance * 20);
+      const relation: BrepLineageRelation = dstKey === srcKey && sameEndpoints(inRec.p0, inRec.p1, b0, b1, tol) ? 'retained' : 'modified';
+      if (relation === 'retained' && dstKey === srcKey && elideSeen.seenEdges.has(srcKey)) continue;
+      entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [srcKey], relation, targetEntityIds: [dstKey] });
+    } else {
+      entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [srcKey], relation: 'split', targetEntityIds: targets.map(entityIdOf) });
+    }
+  }
+  if (generatedEdges.length > 0) {
+    entries.push({ opId, entityKind: 'edge', opKind, sourceEntityIds: [], relation: 'generated', targetEntityIds: generatedEdges });
+  }
+  return entries;
+}
+
 export function attachBooleanLineage(
   result: Brep,
   a: Brep,
@@ -1024,10 +1814,83 @@ export function attachBooleanLineage(
   opId: string,
   opKind: string,
   pieceFaceOrigins?: ReadonlyMap<string, readonly string[]>,
+  rawFaceSources?: RawBooleanFaceSources | (() => RawBooleanFaceSources | undefined),
 ): Brep {
+  const resolveRawFaceSources =
+    typeof rawFaceSources === 'function' ? rawFaceSources : rawFaceSources ? () => rawFaceSources : undefined;
   const normalizedKind = opKind === 'intersection' ? 'intersect' : opKind;
-  const entries = deriveOperationLineage({ opId, opKind: normalizedKind, inputs: [a, b], output: result, pieceFaceOrigins });
-  return appendLineage(result, entries, a.lineage, b.lineage);
+  let aLin = a.lineage;
+  let elideSeen: { readonly seenFaces: ReadonlySet<string>; readonly seenEdges: ReadonlySet<string> } | undefined;
+  let aFullyTracked = false;
+  if (aLin && aLin.entries.length >= AUTO_COMPACT_LINEAGE_THRESHOLD) {
+    let aMeta = lineageTableMeta.get(aLin);
+    if (!aMeta?.seenFaces || !aMeta.seenEdges || !aMeta.seenOther) {
+      aLin = compactLineageTable(aLin);
+      aMeta = lineageTableMeta.get(aLin);
+    }
+    if (aMeta?.seenFaces && aMeta.seenEdges) {
+      elideSeen = { seenFaces: aMeta.seenFaces, seenEdges: aMeta.seenEdges };
+      if (fullyTrackedLineageBreps.has(a)) {
+        aFullyTracked = true;
+      } else if (isBrepFullyTrackedBySeenSets(a, aMeta.seenFaces, aMeta.seenEdges)) {
+        fullyTrackedLineageBreps.add(a);
+        aFullyTracked = true;
+      }
+    }
+  }
+  const scope = elideSeen ? getBooleanCertifiedFrozenScope(result) : undefined;
+  let bFullyTracked = false;
+  if (scope?.hasFrozenB && elideSeen) {
+    bFullyTracked = isBrepFullyTrackedBySeenSets(b, elideSeen.seenFaces, elideSeen.seenEdges);
+  }
+  const incremental = scope && elideSeen
+    ? tryDeriveCertifiedIncrementalBooleanLineage(
+        result,
+        a,
+        b,
+        opId,
+        normalizedKind,
+        pieceFaceOrigins,
+        resolveRawFaceSources,
+        scope,
+        elideSeen,
+        aFullyTracked,
+        bFullyTracked,
+      )
+    : null;
+  let entries = incremental;
+  if (!entries) {
+    const resolvedSources = resolveRawFaceSources ? resolveRawFaceSources() : undefined;
+    entries = deriveOperationLineageInternal(
+      {
+        opId,
+        opKind: normalizedKind,
+        inputs: [a, b],
+        output: result,
+        pieceFaceOrigins: pieceFaceOrigins ?? (resolvedSources ? pieceFaceOriginsFromTrace(a, b, resolvedSources) : undefined),
+      },
+      elideSeen,
+    );
+  }
+  const out = appendLineage(result, entries, aLin, b.lineage);
+  if (incremental !== null && out.lineage) {
+    const outMeta = lineageTableMeta.get(out.lineage);
+    if (outMeta?.seenFaces && outMeta.seenEdges) {
+      let dirtyNamed = true;
+      for (let i = 0; i < scope!.dirtyFaceIndices.length; i++) {
+        const nm = out.faces[scope!.dirtyFaceIndices[i]].name;
+        if (!nm || !outMeta.seenFaces.has(nm)) { dirtyNamed = false; break; }
+      }
+      if (dirtyNamed) {
+        for (let i = 0; i < scope!.dirtyEdgeIndices.length; i++) {
+          const nm = out.edges[scope!.dirtyEdgeIndices[i]].name;
+          if (!nm || !outMeta.seenEdges.has(nm)) { dirtyNamed = false; break; }
+        }
+      }
+      if (dirtyNamed) fullyTrackedLineageBreps.add(out);
+    }
+  }
+  return out;
 }
 
 /**
@@ -2056,10 +2919,46 @@ export function compactLineageTable(table: BrepLineageTable): BrepLineageTable {
     compacted.push(e);
   }
   const out: BrepLineageTable = compacted.length === table.entries.length ? table : { version: 1, entries: compacted };
+  const prevMeta = lineageTableMeta.get(table);
   if (out !== table) {
     const opIds = new Set<string>();
-    for (let i = 0; i < compacted.length; i++) opIds.add(compacted[i].opId);
-    lineageTableMeta.set(out, { opIds, entryCount: compacted.length, prefixTables: [] });
+    const keptKeysByOpId = prevMeta?.keysByOpId ? new Map<string, Set<string>>() : undefined;
+    for (let i = 0; i < compacted.length; i++) {
+      const e = compacted[i];
+      opIds.add(e.opId);
+      if (keptKeysByOpId && prevMeta!.keysByOpId!.has(e.opId)) {
+        let s = keptKeysByOpId.get(e.opId);
+        if (!s) { s = new Set<string>(); keptKeysByOpId.set(e.opId, s); }
+        s.add(entryDedupeKey(e));
+      }
+    }
+    lineageTableMeta.set(out, {
+      opIds,
+      entryCount: compacted.length,
+      prefixTables: [],
+      compactedAtLength: compacted.length,
+      seenFaces,
+      seenEdges,
+      seenOther,
+      ...(keptKeysByOpId && keptKeysByOpId.size > 0 ? { keysByOpId: keptKeysByOpId } : {}),
+    });
+  } else if (prevMeta) {
+    prevMeta.compactedAtLength = out.entries.length;
+    prevMeta.seenFaces = seenFaces;
+    prevMeta.seenEdges = seenEdges;
+    prevMeta.seenOther = seenOther;
+  } else {
+    const opIds = new Set<string>();
+    for (let i = 0; i < out.entries.length; i++) opIds.add(out.entries[i].opId);
+    lineageTableMeta.set(out, {
+      opIds,
+      entryCount: out.entries.length,
+      prefixTables: [],
+      compactedAtLength: out.entries.length,
+      seenFaces,
+      seenEdges,
+      seenOther,
+    });
   }
   return out;
 }

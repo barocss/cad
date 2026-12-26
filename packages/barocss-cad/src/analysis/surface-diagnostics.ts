@@ -5,7 +5,7 @@ import { planar } from '../brep/brep-tessellate.js';
 import { measureBrepEdgeContinuity } from '../brep/edge-continuity.js';
 import { curveD1Evaluator, nudgeOffSingularInteriorKnot, surfaceD1Evaluator, type SurfaceD1Result } from '../core/derivatives.js';
 import { curveD1Into, curveDomain, curveEvaluator, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
-import { surfaceD2Evaluator, type SurfaceD2Result } from '../core/second-derivatives.js';
+import { surfaceD2Evaluator, trustedSurfaceD2Evaluator, type SurfaceD2Result } from '../core/second-derivatives.js';
 import { add, cross, dist, dot, len, scale, unit, addScaled, clamp, dir3, neg } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
@@ -413,47 +413,63 @@ function evalPreparedD1Into(prep: PreparedSurfaceEval, u: number, v: number, out
 }
 
 function getPreparedD2(prep: PreparedSurfaceEval): (u: number, v: number) => SurfaceD2Result {
-  prep.d2Eval ??= surfaceD2Evaluator(prep.surface);
+  prep.d2Eval ??= trustedSurfaceD2Evaluator(prep.surface);
   return prep.d2Eval;
 }
 
 const PROJ_TMP_PT = new Float64Array(3);
 const PROJ_TMP_D1 = new Float64Array(9);
 
-/** Fast deterministic closest-point UV inversion on a NURBS surface (coarse grid + damped Gauss-Newton). */
-function projectPointOnSurface(prep: PreparedSurfaceEval, target: Point, seed?: readonly [number, number]): readonly [number, number] {
+/** Fast deterministic closest-point UV inversion on a NURBS surface (boundary probe + coarse grid + damped Gauss-Newton). */
+function projectPointOnSurface(
+  prep: PreparedSurfaceEval,
+  target: Point,
+  seed?: readonly [number, number],
+  edgeFrac?: number,
+): readonly [number, number] {
   const { surface, u0, u1, v0, v1, evalInto } = prep;
   const tx = target[0], ty = target[1], tz = target[2];
+  const spanU = u1 - u0;
+  const spanV = v1 - v0;
 
   let bestU = u0;
   let bestV = v0;
   let bestDist2 = Infinity;
 
-  if (seed) {
-    evalInto(seed[0], seed[1], PROJ_TMP_PT);
+  const probe = (pu: number, pv: number): void => {
+    evalInto(pu, pv, PROJ_TMP_PT);
     const rx = PROJ_TMP_PT[0] - tx, ry = PROJ_TMP_PT[1] - ty, rz = PROJ_TMP_PT[2] - tz;
-    bestDist2 = rx * rx + ry * ry + rz * rz;
-    bestU = seed[0];
-    bestV = seed[1];
+    const d2 = rx * rx + ry * ry + rz * rz;
+    if (d2 < bestDist2) {
+      bestDist2 = d2;
+      bestU = pu;
+      bestV = pv;
+    }
+  };
+
+  if (seed) {
+    probe(seed[0], seed[1]);
+  } else if (edgeFrac !== undefined) {
+    // Natural patch edges (e.g. SubD / sewSolid / untrimmed NURBS faces) lie along u=u0|u1 or v=v0|v1.
+    const uf0 = u0 + spanU * edgeFrac, uf1 = u0 + spanU * (1 - edgeFrac);
+    const vf0 = v0 + spanV * edgeFrac, vf1 = v0 + spanV * (1 - edgeFrac);
+    probe(uf0, v0);
+    if (bestDist2 > 1e-16) probe(uf1, v0);
+    if (bestDist2 > 1e-16) probe(u1, vf0);
+    if (bestDist2 > 1e-16) probe(u1, vf1);
+    if (bestDist2 > 1e-16) probe(uf0, v1);
+    if (bestDist2 > 1e-16) probe(uf1, v1);
+    if (bestDist2 > 1e-16) probe(u0, vf0);
+    if (bestDist2 > 1e-16) probe(u0, vf1);
   }
 
   // Always do a small grid probe if no tight seed is available
   if (bestDist2 > 1e-4) {
     const N = 8;
-    const spanU = u1 - u0;
-    const spanV = v1 - v0;
     for (let i = 0; i <= N; i++) {
       const u = u0 + (spanU * i) / N;
       for (let j = 0; j <= N; j++) {
-        const v = v0 + (spanV * j) / N;
-        evalInto(u, v, PROJ_TMP_PT);
-        const rx = PROJ_TMP_PT[0] - tx, ry = PROJ_TMP_PT[1] - ty, rz = PROJ_TMP_PT[2] - tz;
-        const d2 = rx * rx + ry * ry + rz * rz;
-        if (d2 < bestDist2) {
-          bestDist2 = d2;
-          bestU = u;
-          bestV = v;
-        }
+        probe(u, v0 + (spanV * j) / N);
       }
     }
   }
@@ -668,7 +684,7 @@ function checkEdgeContinuityInternal(
           // Fall back to direct closest-point surface projection when pcurve parameterization differs from edge.
         }
       }
-      return projectPointOnSurface(prep, pt, seed);
+      return projectPointOnSurface(prep, pt, seed, evalFrac);
     };
     const uvA = resolveUv(prepA, prepPcurveA, coedges[0].sense, seedA);
     const uvB = resolveUv(prepB, prepPcurveB, coedges[1].sense, seedB);
@@ -741,8 +757,10 @@ function checkEdgeContinuityInternal(
     return makeUnsupported('derivative-unavailable');
   }
 
-  // Consult exact native pcurve continuity lazily only when sampled curvature was unavailable.
-  if (maxCurvJump === null) {
+  const maxAngleDeg = maxAngleRad * RAD_TO_DEG;
+
+  // Consult exact native pcurve continuity lazily only when sampled curvature was unavailable on a tangent-candidate edge.
+  if (maxCurvJump === null && maxAngleDeg <= g1TolDeg) {
     const nativeMeasured = measureBrepEdgeContinuity(brep, edge.id, { curvature: true });
     if (
       nativeMeasured.status === 'measured'
@@ -752,7 +770,6 @@ function checkEdgeContinuityInternal(
     }
   }
 
-  const maxAngleDeg = maxAngleRad * RAD_TO_DEG;
   const isG0 = maxGap <= g0TolMM;
   const isG1 = isG0 && maxAngleDeg <= g1TolDeg;
   const isG2 = isG1 && maxCurvJump !== null && maxCurvJump <= g2TolPerMM;

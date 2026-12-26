@@ -1,6 +1,7 @@
 // Shared tolerances, types, 2D/3D curve & surface mapping utilities, face extraction, and source tracing for analytic booleans.
-import { resolveCollapseTolerance, indexById, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
+import { resolveCollapseTolerance, indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 import { type BrepFace, type Brep, BrepError, nurbsOf as surfaceOfFace, isLineCurve, brepGeometry, isNurbsFace, isForward } from './brep-core.js';
+import { cachedBrepEntityMaps, getPreindexedBrepTopology, type PreindexedBrepTopology } from './brep-types-internal.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { nativeRulingMatches } from './native-chart-boundary.js';
@@ -10,13 +11,24 @@ import { type CurveSegment2, type XY, type CurveEval2, segAt as segAtAny, type C
 import { baseName } from './polyhedral-boolean.js';
 import { curveDomain, evaluateCurve, curveEvaluator } from '../core/math.js';
 import { booleanTolerancesFromBase, linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
-import { scale, cross, unit, sub, dot, len, add, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, lenSq, clone3, lineSeg2 } from '../core/vec3.js';
+import { scale, cross, unit, sub, dot, len, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, lenSq, clone3, lineSeg2 } from '../core/vec3.js';
 import { Bvh3, hashCell3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
 import { minAt, maxAt } from '../core/extent.js';
 import { type FaceGeometry, readFaceGeometry, type P3, type Curve3, type Surf, nurbsParam, to2, to2XYZInto, arcAt, type Plane, type Nurbs, to3, type GFace, surfaceOf, paramAt, TWO_PI } from './analytic-surface.js';
 
 export function faceGeometry(face: BrepFace, scaleMM = 1): FaceGeometry { return readFaceGeometry(face, scaleMM); }
+const _baseNameCache = /* @__PURE__ */ new Map<string, string>();
+function cachedBaseName(name: string): string {
+  const hash = name.lastIndexOf('#');
+  if (hash <= 0) return name;
+  let hit = _baseNameCache.get(name);
+  if (hit !== undefined) return hit;
+  hit = baseName(name);
+  if (_baseNameCache.size >= 4096) _baseNameCache.clear();
+  _baseNameCache.set(name, hit);
+  return hit;
+}
 export type AnalyticBooleanOperation = 'union' | 'intersection' | 'difference';
 
 // Fractions along a curve where it is checked (sample points, fixed).
@@ -38,16 +50,85 @@ export function maxInputTolerance(...breps: readonly Brep[]): number {
   return m;
 }
 
+interface CachedEdgeCurve3 {
+  readonly degree: number;
+  readonly knots: readonly number[];
+  readonly weights: readonly number[];
+  readonly cp0: Curve['controlPoints'][number];
+  readonly cpLast: Curve['controlPoints'][number];
+  readonly kind: 'line' | 'arc' | 'param';
+  readonly p: P3;
+  readonly q: P3;
+  readonly arc?: {
+    readonly c: P3;
+    readonly n: P3;
+    readonly negN: P3;
+    readonly r: number;
+    readonly uFwd: P3;
+    readonly uRev: P3;
+    readonly sweep: number;
+  };
+  readonly t0?: number;
+  readonly t1?: number;
+}
+const _edgeCurve3Cache = new WeakMap<Curve['controlPoints'], CachedEdgeCurve3>();
+
+function cachedCurve3Pair(c: Curve): { fwd: Curve3; rev: Curve3 } {
+  const deg = c.degree, cp = c.controlPoints, w = c.weights, last = cp.length - 1;
+  const hit = last >= 0 ? _edgeCurve3Cache.get(cp) : undefined;
+  if (hit && hit.degree === deg && hit.knots === c.knots && hit.weights === w && hit.cp0 === cp[0] && hit.cpLast === cp[last]) {
+    if (hit.kind === 'line') {
+      const p = clone3(hit.p), q = clone3(hit.q);
+      return { fwd: { kind: 'line', p, q }, rev: { kind: 'line', p: q, q: p } };
+    }
+    if (hit.kind === 'arc' && hit.arc) {
+      const a = hit.arc;
+      return {
+        fwd: { kind: 'arc', c: a.c, n: a.n, r: a.r, u: a.uFwd, sweep: a.sweep },
+        rev: { kind: 'arc', c: a.c, n: a.negN, r: a.r, u: a.uRev, sweep: a.sweep },
+      };
+    }
+    const at = curveEvaluator(c), t0 = hit.t0!, t1 = hit.t1!;
+    return { fwd: { kind: 'param', at, t0, t1, src: c }, rev: { kind: 'param', at, t0: t1, t1: t0, src: c } };
+  }
+  let t0: number, t1: number, p: P3, q: P3;
+  if (c.kind === 'curve' && deg >= 1 && last >= deg && c.knots.length === last + deg + 2 && w.length === last + 1
+    && c.knots[0] === c.knots[deg] && c.knots[last + 1] === c.knots[last + deg + 1]
+    && w[0] === 1 && w[last] === 1) {
+    t0 = c.knots[deg]; t1 = c.knots[last + 1];
+    p = clone3(cp[0]);
+    q = clone3(cp[last]);
+  } else {
+    [t0, t1] = curveDomain(c); p = evaluateCurve(c, t0); q = evaluateCurve(c, t1);
+  }
+  if (isLineCurve(c)) {
+    if (last >= 0) _edgeCurve3Cache.set(cp, { degree: deg, knots: c.knots, weights: w, cp0: cp[0], cpLast: cp[last], kind: 'line', p, q });
+    return { fwd: { kind: 'line', p, q }, rev: { kind: 'line', p: q, q: p } };
+  }
+  const k = circleOf(c);
+  if (!k) {
+    const at = curveEvaluator(c);
+    if (last >= 0) _edgeCurve3Cache.set(cp, { degree: deg, knots: c.knots, weights: w, cp0: cp[0], cpLast: cp[last], kind: 'param', p, q, t0, t1 });
+    return { fwd: { kind: 'param', at, t0, t1, src: c }, rev: { kind: 'param', at, t0: t1, t1: t0, src: c } };
+  }
+  const total = k.spans.reduce((s, x) => s + x.phi, 0), n = scale(cross(k.e1, k.e2), k.sign), negN = neg(n);
+  const uFwd = dir3(p, k.c), uRev = dir3(q, k.c);
+  if (last >= 0) {
+    _edgeCurve3Cache.set(cp, {
+      degree: deg, knots: c.knots, weights: w, cp0: cp[0], cpLast: cp[last], kind: 'arc', p, q,
+      arc: { c: k.c, n, negN, r: k.r, uFwd, uRev, sweep: total },
+    });
+  }
+  return {
+    fwd: { kind: 'arc', c: k.c, n, r: k.r, u: uFwd, sweep: total },
+    rev: { kind: 'arc', c: k.c, n: negN, r: k.r, u: uRev, sweep: total },
+  };
+}
+
 /** A B-rep edge (oriented by a coedge) as a 3D line or arc. */
 export function curve3(c: Curve, forward: boolean): Curve3 {
-  const [t0, t1] = curveDomain(c), p = evaluateCurve(c, t0), q = evaluateCurve(c, t1);
-  if (isLineCurve(c)) return forward ? { kind: 'line', p, q } : { kind: 'line', p: q, q: p };
-  const k = circleOf(c);
-  if (!k) { const at = curveEvaluator(c); return { kind: 'param', at, t0: forward ? t0 : t1, t1: forward ? t1 : t0, src: c }; }
-  // The turning direction from the circle's own frame (robust for a full turn, where start = end).
-  const total = k.spans.reduce((s, x) => s + x.phi, 0), n = scale(cross(k.e1, k.e2), k.sign);
-  const from = forward ? p : q;
-  return { kind: 'arc', c: k.c, n: forward ? n : neg(n), r: k.r, u: dir3(from, k.c), sweep: total };
+  const pair = cachedCurve3Pair(c);
+  return forward ? pair.fwd : pair.rev;
 }
 /** A 3D curve in a face's 2D domain. */
 export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string): CurveSegment2 {
@@ -567,23 +648,32 @@ export function curve3Of(f: { surf: Surf }, g: CurveSegment2, tol = 1e-6): Curve
   return { kind: 'line', p: to3(f, [u, g.a[1]]), q: to3(f, [u, g.b[1]]) };
 }
 
-/** Cached analytic surface, AABB, area sign, and interior key for untouched frozen faces across Boolean chains. */
+/** Cached analytic surface, AABB, area sign, volume/length integrals, and interior key for untouched frozen faces across Boolean chains. */
 export interface FrozenFaceMeta {
   readonly tol: number;
   readonly exactDomainMap: boolean;
   readonly surf: Surf;
   readonly initRef?: number;
+  readonly seamRef?: number;
   readonly min: P3;
   readonly max: P3;
   nonZeroArea?: boolean;
   key?: P3;
   cylSpan?: [number, number];
+  signedVol?: number;
+  regLen?: number;
+  keepsLoopsExactFalse?: boolean;
+  keepsLoopsExactTrue?: boolean;
 }
 export const frozenFaceCache = new WeakMap<BrepFaceRecord, FrozenFaceMeta>();
 function cloneCachedSurf(meta: FrozenFaceMeta, face: BrepFaceRecord): Surf {
   const s = meta.surf;
   if (s.kind === 'plane') return s;
-  if (s.kind === 'cylinder') return { kind: 'cylinder', ...(s.mappedChord ? { mappedChord: true } : {}), c: s.c, a: s.a, e1: s.e1, e2: s.e2, r: s.r, s: s.s, ref: meta.initRef! };
+  if (s.kind === 'cylinder') {
+    const targetRef = meta.seamRef ?? meta.initRef!;
+    if (s.ref === targetRef && !s.mappedChord) return s;
+    return { kind: 'cylinder', ...(s.mappedChord ? { mappedChord: true } : {}), c: s.c, a: s.a, e1: s.e1, e2: s.e2, r: s.r, s: s.s, ref: targetRef };
+  }
   return {
     kind: 'nurbs', S: surfaceOfFace(face, 'analytic Boolean'), ev: s.ev,
     ...(s.evInto ? { evInto: s.evInto } : {}),
@@ -602,11 +692,16 @@ function cloneFrozenMeta(prev: FrozenFaceMeta): FrozenFaceMeta {
     exactDomainMap: prev.exactDomainMap,
     surf: prev.surf,
     ...(prev.initRef === undefined ? {} : { initRef: prev.initRef }),
+    ...(prev.seamRef === undefined ? {} : { seamRef: prev.seamRef }),
     min: prev.min,
     max: prev.max,
     ...(prev.nonZeroArea === undefined ? {} : { nonZeroArea: prev.nonZeroArea }),
     ...(prev.key === undefined ? {} : { key: prev.key }),
     ...(prev.cylSpan === undefined ? {} : { cylSpan: prev.cylSpan }),
+    ...(prev.signedVol === undefined ? {} : { signedVol: prev.signedVol }),
+    ...(prev.regLen === undefined ? {} : { regLen: prev.regLen }),
+    ...(prev.keepsLoopsExactFalse === undefined ? {} : { keepsLoopsExactFalse: prev.keepsLoopsExactFalse }),
+    ...(prev.keepsLoopsExactTrue === undefined ? {} : { keepsLoopsExactTrue: prev.keepsLoopsExactTrue }),
   };
 }
 export function propagateFrozenFaceCache(
@@ -624,116 +719,201 @@ export function propagateFrozenFaceCache(
         const pi = members[mi], outFace = result.faces[at++], z = frozenAt[pi];
         if (!z || !outFace) continue;
         const prev = frozenFaceCache.get(z.face);
-        if (prev && prev.tol === tol) frozenFaceCache.set(outFace, cloneFrozenMeta(prev));
+        if (!prev || prev.tol !== tol) continue;
+        frozenFaceCache.set(outFace, prev.surf.kind === 'cylinder' && prev.surf.mappedChord ? cloneFrozenMeta(prev) : prev);
       }
     }
+  }
+}
+
+class LazyGFace {
+  readonly solid: 0 | 1;
+  readonly surf: Surf;
+  readonly out: 1 | -1 = 1;
+  readonly min: P3;
+  readonly max: P3;
+  cuts: CurveSegment2[] = [];
+  readonly id: string;
+  readonly srcIdx?: number;
+  readonly name?: string;
+  readonly analytic?: AnalyticSurfaceDescriptor;
+  readonly nativeRulings?: readonly Curve[];
+  readonly rawEdges3?: readonly Curve3[];
+  private readonly _buildRegion: () => CurveRegion2;
+  private _region: CurveRegion2 | null = null;
+  constructor(
+    solid: 0 | 1, surf: Surf, buildRegion: () => CurveRegion2, min: P3, max: P3,
+    id: string, name: string | undefined, nativeRulings: readonly Curve[],
+    analytic?: AnalyticSurfaceDescriptor, rawEdges3?: readonly Curve3[], srcIdx?: number,
+  ) {
+    this.solid = solid;
+    this.surf = surf;
+    this.min = min;
+    this.max = max;
+    this.id = id;
+    this._buildRegion = buildRegion;
+    if (srcIdx !== undefined) this.srcIdx = srcIdx;
+    if (name !== undefined) this.name = name;
+    if (analytic !== undefined) this.analytic = analytic;
+    if (nativeRulings.length) this.nativeRulings = nativeRulings;
+    if (rawEdges3?.length) this.rawEdges3 = rawEdges3;
+  }
+  get region(): CurveRegion2 {
+    return this._region ?? (this._region = this._buildRegion());
   }
 }
 
 function makeLazyGFace(
   solid: 0 | 1, surf: Surf, buildRegion: () => CurveRegion2, min: P3, max: P3,
   id: string, name: string | undefined, nativeRulings: readonly Curve[],
-  analytic?: AnalyticSurfaceDescriptor, rawEdges3?: readonly Curve3[],
+  analytic?: AnalyticSurfaceDescriptor, rawEdges3?: readonly Curve3[], srcIdx?: number,
 ): GFace {
-  let cachedRegion: CurveRegion2 | null = null;
-  const f = {
-    solid, surf, out: 1 as const, min, max, cuts: [] as CurveSegment2[], id,
-    ...(name === undefined ? {} : { name }),
-    ...(analytic === undefined ? {} : { analytic }),
-    ...(nativeRulings.length ? { nativeRulings } : {}),
-    ...(rawEdges3?.length ? { rawEdges3 } : {}),
-  } as GFace;
-  Object.defineProperty(f, 'region', {
-    get: () => cachedRegion ?? (cachedRegion = buildRegion()),
-    enumerable: true,
-    configurable: true,
-  });
-  return f;
+  return new LazyGFace(solid, surf, buildRegion, min, max, id, name, nativeRulings, analytic, rawEdges3, srcIdx) as unknown as GFace;
 }
 
+export interface UntouchedHoleLoopOrigin {
+  readonly brep: Brep;
+  readonly coedges?: readonly Brep['coedges'][number][];
+  readonly edgeIndices?: Int32Array;
+  readonly pre?: PreindexedBrepTopology;
+  readonly coedgeStart?: number;
+  readonly coedgeLen?: number;
+}
+const _holeLoopOriginCache = new WeakMap<readonly CurveSegment2[], UntouchedHoleLoopOrigin>();
+export function getUntouchedHoleLoopOrigin(ring: readonly CurveSegment2[]): UntouchedHoleLoopOrigin | undefined {
+  return _holeLoopOriginCache.get(ring);
+}
+
+interface CachedPlanarHoleRing {
+  readonly tol: number;
+  readonly o0: number; readonly o1: number; readonly o2: number;
+  readonly e10: number; readonly e11: number; readonly e12: number;
+  readonly e20: number; readonly e21: number; readonly e22: number;
+  readonly n0: number; readonly n1: number; readonly n2: number;
+  readonly cpRefs: readonly Curve['controlPoints'][];
+  readonly knotRefs: readonly (readonly number[])[];
+  readonly weightRefs: readonly (readonly number[])[];
+  readonly degrees: readonly number[];
+  readonly senses: readonly ('forward' | 'reversed')[];
+  readonly ring: readonly CurveSegment2[];
+}
+const _planarHoleRingCache = new WeakMap<Curve['controlPoints'], [CachedPlanarHoleRing, CachedPlanarHoleRing | null]>();
+
 export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = false): GFace[] {
-  const edges = indexById(brep.edges), coedges = indexById(brep.coedges), loops = indexById(brep.loops);
+  const pre = getPreindexedBrepTopology(brep);
+  const usePre = Boolean(pre?.allBackpointersAndLoopsValid);
+  const cm = usePre ? null : cachedBrepEntityMaps(brep);
   const nativeSource = brep.source.family === 'sweep-curve';
   const owners = nativeSource ? new Map(brep.faces.flatMap(face => face.loops.map(loop => [loop, face] as const))) : undefined;
   const roundoff = nativeSource ? 512 * Number.EPSILON * Math.max(1, geometryScaleMM(brep.vertices.map(vertex => vertex.point))) : 0;
   // Each edge is shared by two faces: parse its domain, endpoints, and circle fit once per edge.
-  const edgeCache = new Map<string, { fwd: Curve3; rev: Curve3 }>();
-  const edgeCurve3 = (edgeId: string, forward: boolean): Curve3 => {
-    let pair = edgeCache.get(edgeId);
+  const edgePairArr = usePre ? new Array<{ fwd: Curve3; rev: Curve3 } | undefined>(brep.edges.length) : null;
+  const edgeCache = usePre ? null : new Map<string, { fwd: Curve3; rev: Curve3 }>();
+  const edgeCurve3ByIdx = (ei: number, forward: boolean): Curve3 => {
+    let pair = edgePairArr![ei];
     if (!pair) {
-      const c = edges.get(edgeId)!.curve;
-      const deg = c.degree, cp = c.controlPoints, w = c.weights, last = cp.length - 1;
-      let t0: number, t1: number, p: P3, q: P3;
-      if (c.kind === 'curve' && deg >= 1 && last >= deg && c.knots.length === last + deg + 2 && w.length === last + 1
-        && c.knots[0] === c.knots[deg] && c.knots[last + 1] === c.knots[last + deg + 1]
-        && w[0] === 1 && w[last] === 1) {
-        t0 = c.knots[deg]; t1 = c.knots[last + 1];
-        const p0 = cp[0], p1 = cp[last];
-        p = clone3(p0);
-        q = clone3(p1);
-      } else {
-        [t0, t1] = curveDomain(c); p = evaluateCurve(c, t0); q = evaluateCurve(c, t1);
-      }
-      if (isLineCurve(c)) {
-        pair = { fwd: { kind: 'line', p, q }, rev: { kind: 'line', p: q, q: p } };
-      } else {
-        const k = circleOf(c);
-        if (!k) {
-          const at = curveEvaluator(c);
-          pair = { fwd: { kind: 'param', at, t0, t1, src: c }, rev: { kind: 'param', at, t0: t1, t1: t0, src: c } };
-        } else {
-          const total = k.spans.reduce((s, x) => s + x.phi, 0), n = scale(cross(k.e1, k.e2), k.sign);
-          pair = {
-            fwd: { kind: 'arc', c: k.c, n, r: k.r, u: dir3(p, k.c), sweep: total },
-            rev: { kind: 'arc', c: k.c, n: neg(n), r: k.r, u: dir3(q, k.c), sweep: total },
-          };
-        }
-      }
-      edgeCache.set(edgeId, pair);
+      pair = cachedCurve3Pair(brep.edges[ei].curve);
+      edgePairArr![ei] = pair;
     }
     return forward ? pair.fwd : pair.rev;
   };
-  return brep.faces.map(face => {
+  const edgeCurve3ById = (edgeId: string, forward: boolean): Curve3 => {
+    let pair = edgeCache!.get(edgeId);
+    if (!pair) {
+      pair = cachedCurve3Pair(cm!.edges.get(edgeId)!.curve);
+      edgeCache!.set(edgeId, pair);
+    }
+    return forward ? pair.fwd : pair.rev;
+  };
+  return brep.faces.map((face, srcIdx) => {
     const cachedMeta = frozenFaceCache.get(face);
     const cacheHit = cachedMeta && cachedMeta.tol === tol && cachedMeta.exactDomainMap === exactDomainMap ? cachedMeta : undefined;
     const surf = cacheHit ? cloneCachedSurf(cacheHit, face) : surfaceOf(face, tol, true), g = { surf };
     const initRef = !cacheHit && surf.kind === 'cylinder' ? surf.ref : undefined;
     if (!cacheHit && surf.kind === 'nurbs' && exactDomainMap) surf.exactDomainMap = true;
-    const outer = face.loops.find(l => loops.get(l)!.kind === 'outer')!, ordered = [outer, ...face.loops.filter(l => l !== outer)];
+    let cachedOrdIdx: Int32Array | null = null;
+    const getOrderedLoopIndices = (): Int32Array => {
+      if (cachedOrdIdx) return cachedOrdIdx;
+      const ls = pre!.fLoopStart[srcIdx], ll = pre!.fLoopLen[srcIdx];
+      const out = new Int32Array(ll);
+      if (ll === 1 || brep.loops[ls].kind === 'outer') {
+        for (let k = 0; k < ll; k++) out[k] = ls + k;
+      } else {
+        let outerLi = ls;
+        for (let k = 1; k < ll; k++) {
+          if (brep.loops[ls + k].kind === 'outer') { outerLi = ls + k; break; }
+        }
+        out[0] = outerLi;
+        let w = 1;
+        for (let k = 0; k < ll; k++) {
+          const idx = ls + k;
+          if (idx !== outerLi) out[w++] = idx;
+        }
+      }
+      cachedOrdIdx = out;
+      return out;
+    };
+    let cachedOrdered: string[] | null = null;
+    const getOrdered = (): readonly string[] => {
+      if (cachedOrdered) return cachedOrdered;
+      if (usePre) {
+        const ordIdx = getOrderedLoopIndices();
+        cachedOrdered = new Array(ordIdx.length);
+        for (let k = 0; k < ordIdx.length; k++) cachedOrdered[k] = brep.loops[ordIdx[k]].id;
+        return cachedOrdered;
+      }
+      const loops = cm!.loops;
+      if (face.loops.length === 1) {
+        cachedOrdered = [face.loops[0]];
+      } else {
+        const outer = face.loops.find(l => loops.get(l)!.kind === 'outer')!;
+        cachedOrdered = [outer, ...face.loops.filter(l => l !== outer)];
+      }
+      return cachedOrdered;
+    };
     // A full-turn wall uses its seam (a generator) twice. Its domain is centred opposite the seam, so the
     // seam lies on both domain edges: the coedge going up (V increasing) on the right, down on the left
     // (loops run counter-clockwise in the domain), and curves leaving the seam start on the side they run into.
-    const seam = new Set<string>();
-    if (surf.kind === 'cylinder') for (const lid of ordered) { const used = loops.get(lid)!.coedges.map(cid => coedges.get(cid)!.edge); for (const e of used) if (used.indexOf(e) !== used.lastIndexOf(e)) seam.add(e); }
-    if (surf.kind === 'cylinder' && seam.size) {
-      const e = edges.get([...seam][0])!, d = sub(evaluateCurve(e.curve, curveDomain(e.curve)[0]), surf.c);
-      surf.ref = Math.atan2(dot(d, surf.e2), dot(d, surf.e1)) + Math.PI;
-    }
-    const window = surf.kind === 'cylinder' ? [surf.s * surf.r * (surf.ref - Math.PI), surf.s * surf.r * (surf.ref + Math.PI)].sort((a, b) => a - b) : [0, 0];
-    const onSeam = (u: number) => seam.size > 0 && (Math.abs(u - window[0]) <= tol || Math.abs(u - window[1]) <= tol);
-    const map = (k: Curve3, edge: string): CurveSegment2 => {
-      const g2 = curve2(g, k, tol);
-      if (!seam.size) return g2;
-      if (seam.has(edge) && g2.kind === 'line') { const u = g2.b[1] > g2.a[1] ? window[1] : window[0]; return { ...g2, a: [u, g2.a[1]], b: [u, g2.b[1]] }; }
-      if (g2.kind === 'line' && onSeam(g2.a[0]) && (g2.b[0] < window[0] - tol || g2.b[0] > window[1] + tol)) {
-        const shift = g2.b[0] > window[1] ? -(window[1] - window[0]) : window[1] - window[0];
-        return { ...g2, a: [g2.a[0] + shift, g2.a[1]], b: [g2.b[0] + shift, g2.b[1]] };
-      }
-      if (g2.kind === 'arc') {
-        const mid = segAtAny(g2, 0.5), W = window[1] - window[0];
-        if (mid[0] < window[0] - tol || mid[0] > window[1] + tol) {
-          const shift = Math.round(((window[0] + window[1]) * 0.5 - mid[0]) / W) * W;
-          return shift ? { ...g2, c: [g2.c[0] + shift, g2.c[1]] } : g2;
+    let cachedSeam: Set<string> | null = null;
+    const getSeam = (): Set<string> => {
+      if (cachedSeam) return cachedSeam;
+      cachedSeam = new Set<string>();
+      if (surf.kind === 'cylinder') {
+        if (usePre) {
+          const ordIdx = getOrderedLoopIndices();
+          for (let li = 0; li < ordIdx.length; li++) {
+            const loopIdx = ordIdx[li];
+            const cs = pre!.lCoedgeStart[loopIdx], cl = pre!.lCoedgeLen[loopIdx];
+            for (let a = 0; a < cl; a++) {
+              const ea = pre!.cEdgeIdx[cs + a];
+              for (let b = a + 1; b < cl; b++) {
+                if (pre!.cEdgeIdx[cs + b] === ea) {
+                  cachedSeam.add(brep.edges[ea].id);
+                  break;
+                }
+              }
+            }
+          }
+        } else {
+          const { loops, coedges } = cm!;
+          for (const lid of getOrdered()) {
+            const used = loops.get(lid)!.coedges.map(cid => coedges.get(cid)!.edge);
+            for (const e of used) if (used.indexOf(e) !== used.lastIndexOf(e)) cachedSeam.add(e);
+          }
         }
-        return g2;
       }
-      if (g2.kind === 'curve') {
-        // Points on the seam take the side of their neighbours along the curve (using normalized fraction so reversed spans step inward).
-        const f0 = g2.f, span = g2.t1 - g2.t0;
-        return { ...g2, f: t => { const q = f0(t); if (!onSeam(q[0])) return q; const frac = span !== 0 ? (t - g2.t0) / span : 0; const n = f0(t + (frac < 0.5 ? 1 : -1) * 1e-4 * span); return [Math.abs(n[0] - window[0]) < Math.abs(n[0] - window[1]) ? window[0] : window[1], q[1]]; } };
-      }
-      return g2;
+      return cachedSeam;
     };
+    if (!cacheHit && surf.kind === 'cylinder') {
+      const seam = getSeam();
+      if (seam.size) {
+        const seamId = [...seam][0];
+        const e = usePre ? brep.edges.find(ed => ed.id === seamId)! : cm!.edges.get(seamId)!;
+        const d = sub(evaluateCurve(e.curve, curveDomain(e.curve)[0]), surf.c);
+        surf.ref = Math.atan2(dot(d, surf.e2), dot(d, surf.e1)) + Math.PI;
+      }
+    }
+    const seamRef = !cacheHit && surf.kind === 'cylinder' ? surf.ref : undefined;
     let min: P3, max: P3;
     if (cacheHit) {
       min = cacheHit.min;
@@ -741,40 +921,237 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
     } else {
       min = [Infinity, Infinity, Infinity];
       max = [-Infinity, -Infinity, -Infinity];
-      for (const lid of ordered) for (const cid of loops.get(lid)!.coedges) for (const p of edges.get(coedges.get(cid)!.edge)!.curve.controlPoints) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], p[k]); max[k] = Math.max(max[k], p[k]); }
+      if (usePre) {
+        const ordIdx = getOrderedLoopIndices();
+        // By convex-hull containment on a flat plane, outer-loop NURBS control points bound the entire trimmed planar face.
+        const boundLoopLimit = surf.kind === 'plane' && ordIdx.length > 0 ? 1 : ordIdx.length;
+        for (let li = 0; li < boundLoopLimit; li++) {
+          const loopIdx = ordIdx[li];
+          const cs = pre!.lCoedgeStart[loopIdx], cl = pre!.lCoedgeLen[loopIdx];
+          for (let ci = 0; ci < cl; ci++) {
+            const cps = brep.edges[pre!.cEdgeIdx[cs + ci]].curve.controlPoints;
+            for (let pi = 0; pi < cps.length; pi++) {
+              const p = cps[pi];
+              if (p[0] < min[0]) min[0] = p[0]; if (p[0] > max[0]) max[0] = p[0];
+              if (p[1] < min[1]) min[1] = p[1]; if (p[1] > max[1]) max[1] = p[1];
+              if (p[2] < min[2]) min[2] = p[2]; if (p[2] > max[2]) max[2] = p[2];
+            }
+          }
+        }
+      } else {
+        const { loops, coedges, edges } = cm!;
+        const ord = getOrdered();
+        const boundLoopLimit = surf.kind === 'plane' && ord.length > 0 ? 1 : ord.length;
+        for (let li = 0; li < boundLoopLimit; li++) {
+          const lid = ord[li];
+          for (const cid of loops.get(lid)!.coedges) {
+            for (const p of edges.get(coedges.get(cid)!.edge)!.curve.controlPoints) {
+              for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], p[k]); max[k] = Math.max(max[k], p[k]); }
+            }
+          }
+        }
+      }
       // A general patch bulges past its edges (a hemisphere bounded by two meridians in one plane): its
       // control net bounds it.
       if (surf.kind === 'nurbs') for (const row of surfaceOfFace(face).controlPoints) for (const p of row) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], p[k]); max[k] = Math.max(max[k], p[k]); }
-      frozenFaceCache.set(face, { tol, exactDomainMap, surf, ...(initRef === undefined ? {} : { initRef }), min, max });
+      frozenFaceCache.set(face, {
+        tol,
+        exactDomainMap,
+        surf,
+        ...(initRef === undefined ? {} : { initRef }),
+        ...(seamRef === undefined ? {} : { seamRef }),
+        min,
+        max,
+      });
     }
-    const rawLoops = ordered.map(lid => loops.get(lid)!.coedges.map(cid => {
-      const c = coedges.get(cid)!;
-      return { k: edgeCurve3(c.edge, isForward(c)), edge: c.edge };
-    }));
-    const rawEdges3: Curve3[] = [];
-    for (let li = 0; li < rawLoops.length; li++) {
-      const loop = rawLoops[li];
-      for (let ci = 0; ci < loop.length; ci++) rawEdges3.push(loop[ci].k);
+    let cachedRawLoops: { k: Curve3; edge: string }[][] | null = null;
+    const getRawLoops = () => {
+      if (cachedRawLoops) return cachedRawLoops;
+      if (usePre) {
+        const ordIdx = getOrderedLoopIndices();
+        cachedRawLoops = new Array(ordIdx.length);
+        for (let li = 0; li < ordIdx.length; li++) {
+          const loopIdx = ordIdx[li];
+          const cs = pre!.lCoedgeStart[loopIdx], cl = pre!.lCoedgeLen[loopIdx];
+          const row: { k: Curve3; edge: string }[] = new Array(cl);
+          for (let ci = 0; ci < cl; ci++) {
+            const c = brep.coedges[cs + ci], ei = pre!.cEdgeIdx[cs + ci];
+            row[ci] = { k: edgeCurve3ByIdx(ei, isForward(c)), edge: c.edge };
+          }
+          cachedRawLoops[li] = row;
+        }
+        return cachedRawLoops;
+      }
+      const { loops, coedges } = cm!;
+      cachedRawLoops = getOrdered().map(lid =>
+        loops.get(lid)!.coedges.map(cid => {
+          const c = coedges.get(cid)!;
+          return { k: edgeCurve3ById(c.edge, isForward(c)), edge: c.edge };
+        }),
+      );
+      return cachedRawLoops;
+    };
+    let rawEdges3: Curve3[] | undefined;
+    if (surf.kind === 'nurbs') {
+      const rl = getRawLoops();
+      rawEdges3 = [];
+      for (let li = 0; li < rl.length; li++) {
+        const loop = rl[li];
+        for (let ci = 0; ci < loop.length; ci++) rawEdges3.push(loop[ci].k);
+      }
     }
     const buildRegion = (): CurveRegion2 => {
-      let rings = rawLoops.map(loop => loop.map(({ k, edge }) => map(k, edge)));
+      const seam = getSeam();
+      const window = surf.kind === 'cylinder' ? [surf.s * surf.r * (surf.ref - Math.PI), surf.s * surf.r * (surf.ref + Math.PI)].sort((a, b) => a - b) : [0, 0];
+      const onSeam = (u: number) => seam.size > 0 && (Math.abs(u - window[0]) <= tol || Math.abs(u - window[1]) <= tol);
+      const map = (k: Curve3, edge: string): CurveSegment2 => {
+        const g2 = curve2(g, k, tol);
+        if (!seam.size) return g2;
+        if (seam.has(edge) && g2.kind === 'line') { const u = g2.b[1] > g2.a[1] ? window[1] : window[0]; return { ...g2, a: [u, g2.a[1]], b: [u, g2.b[1]] }; }
+        if (g2.kind === 'line' && onSeam(g2.a[0]) && (g2.b[0] < window[0] - tol || g2.b[0] > window[1] + tol)) {
+          const shift = g2.b[0] > window[1] ? -(window[1] - window[0]) : window[1] - window[0];
+          return { ...g2, a: [g2.a[0] + shift, g2.a[1]], b: [g2.b[0] + shift, g2.b[1]] };
+        }
+        if (g2.kind === 'arc') {
+          const mid = segAtAny(g2, 0.5), W = window[1] - window[0];
+          if (mid[0] < window[0] - tol || mid[0] > window[1] + tol) {
+            const shift = Math.round(((window[0] + window[1]) * 0.5 - mid[0]) / W) * W;
+            return shift ? { ...g2, c: [g2.c[0] + shift, g2.c[1]] } : g2;
+          }
+          return g2;
+        }
+        if (g2.kind === 'curve') {
+          // Points on the seam take the side of their neighbours along the curve (using normalized fraction so reversed spans step inward).
+          const f0 = g2.f, span = g2.t1 - g2.t0;
+          return { ...g2, f: t => { const q = f0(t); if (!onSeam(q[0])) return q; const frac = span !== 0 ? (t - g2.t0) / span : 0; const n = f0(t + (frac < 0.5 ? 1 : -1) * 1e-4 * span); return [Math.abs(n[0] - window[0]) < Math.abs(n[0] - window[1]) ? window[0] : window[1], q[1]]; } };
+        }
+        return g2;
+      };
+      if (usePre && surf.kind === 'plane') {
+        const ordIdx = getOrderedLoopIndices();
+        const outerLoopIdx = ordIdx[0];
+        const ocs = pre!.lCoedgeStart[outerLoopIdx], ocl = pre!.lCoedgeLen[outerLoopIdx];
+        const outerRing: CurveSegment2[] = new Array(ocl);
+        for (let ci = 0; ci < ocl; ci++) {
+          const c = brep.coedges[ocs + ci], ei = pre!.cEdgeIdx[ocs + ci];
+          outerRing[ci] = curve2(g, edgeCurve3ByIdx(ei, isForward(c)), tol);
+        }
+        const nHoles = ordIdx.length - 1;
+        const holes: (readonly CurveSegment2[])[] = new Array(nHoles);
+        for (let hi = 0; hi < nHoles; hi++) {
+          const hLoopIdx = ordIdx[hi + 1];
+          const cs = pre!.lCoedgeStart[hLoopIdx], cl = pre!.lCoedgeLen[hLoopIdx];
+          let holeRing: readonly CurveSegment2[] | undefined;
+          if (cl > 0) {
+            const firstCp = brep.edges[pre!.cEdgeIdx[cs]].curve.controlPoints;
+            const pairSlots = _planarHoleRingCache.get(firstCp);
+            const matchesSlot = (slot: CachedPlanarHoleRing | null | undefined): boolean => {
+              if (
+                !slot ||
+                slot.tol !== tol ||
+                slot.cpRefs.length !== cl ||
+                slot.o0 !== surf.o[0] || slot.o1 !== surf.o[1] || slot.o2 !== surf.o[2] ||
+                slot.e10 !== surf.e1[0] || slot.e11 !== surf.e1[1] || slot.e12 !== surf.e1[2] ||
+                slot.e20 !== surf.e2[0] || slot.e21 !== surf.e2[1] || slot.e22 !== surf.e2[2] ||
+                slot.n0 !== surf.n[0] || slot.n1 !== surf.n[1] || slot.n2 !== surf.n[2]
+              ) {
+                return false;
+              }
+              for (let ci = 0; ci < cl; ci++) {
+                const c = brep.coedges[cs + ci], cv = brep.edges[pre!.cEdgeIdx[cs + ci]].curve;
+                if (
+                  slot.cpRefs[ci] !== cv.controlPoints ||
+                  slot.knotRefs[ci] !== cv.knots ||
+                  slot.weightRefs[ci] !== cv.weights ||
+                  slot.degrees[ci] !== cv.degree ||
+                  slot.senses[ci] !== c.sense
+                ) {
+                  return false;
+                }
+              }
+              return true;
+            };
+            if (pairSlots) {
+              if (matchesSlot(pairSlots[0])) holeRing = pairSlots[0].ring;
+              else if (matchesSlot(pairSlots[1])) holeRing = pairSlots[1]!.ring;
+            }
+            if (!holeRing) {
+              const built: CurveSegment2[] = new Array(cl);
+              const cpRefs: Curve['controlPoints'][] = new Array(cl);
+              const knotRefs: (readonly number[])[] = new Array(cl);
+              const weightRefs: (readonly number[])[] = new Array(cl);
+              const degrees: number[] = new Array(cl);
+              const senses: ('forward' | 'reversed')[] = new Array(cl);
+              for (let ci = 0; ci < cl; ci++) {
+                const c = brep.coedges[cs + ci], ei = pre!.cEdgeIdx[cs + ci], cv = brep.edges[ei].curve;
+                built[ci] = curve2(g, edgeCurve3ByIdx(ei, isForward(c)), tol);
+                cpRefs[ci] = cv.controlPoints;
+                knotRefs[ci] = cv.knots;
+                weightRefs[ci] = cv.weights;
+                degrees[ci] = cv.degree;
+                senses[ci] = c.sense;
+              }
+              holeRing = built;
+              const newSlot: CachedPlanarHoleRing = {
+                tol,
+                o0: surf.o[0], o1: surf.o[1], o2: surf.o[2],
+                e10: surf.e1[0], e11: surf.e1[1], e12: surf.e1[2],
+                e20: surf.e2[0], e21: surf.e2[1], e22: surf.e2[2],
+                n0: surf.n[0], n1: surf.n[1], n2: surf.n[2],
+                cpRefs, knotRefs, weightRefs, degrees, senses,
+                ring: holeRing,
+              };
+              _planarHoleRingCache.set(firstCp, pairSlots ? [newSlot, pairSlots[0]] : [newSlot, null]);
+            }
+          } else {
+            holeRing = [];
+          }
+          holes[hi] = holeRing;
+          _holeLoopOriginCache.set(holeRing, { brep, pre: pre!, coedgeStart: cs, coedgeLen: cl });
+        }
+        return { outer: outerRing, holes };
+      }
+      let rings = getRawLoops().map(loop => loop.map(({ k, edge }) => map(k, edge)));
       // A loop through a pole jumps along that side of the domain: the side joins the two ends.
       if (surf.kind === 'nurbs' && surf.poles.length) rings = rings.map(ring => ring.flatMap((seg, i) => {
         const a = segAtAny(seg, 1), b = segAtAny(ring[(i + 1) % ring.length], 0);
         return dist2(a, b) > tol ? [seg, lineSeg2(a, b)] : [seg];
       }));
-      return { outer: rings[0], holes: rings.slice(1) };
+      const holes = rings.slice(1);
+      if (holes.length > 0 && !(surf.kind === 'nurbs' && surf.poles.length)) {
+        if (usePre) {
+          const ordIdx = getOrderedLoopIndices();
+          for (let hi = 0; hi < holes.length; hi++) {
+            const hLoopIdx = ordIdx[hi + 1];
+            const cs = pre!.lCoedgeStart[hLoopIdx], cl = pre!.lCoedgeLen[hLoopIdx];
+            _holeLoopOriginCache.set(holes[hi], { brep, pre: pre!, coedgeStart: cs, coedgeLen: cl });
+          }
+        } else {
+          const { loops, coedges } = cm!;
+          const ord = getOrdered();
+          for (let hi = 0; hi < holes.length; hi++) {
+            const coIds = loops.get(ord[hi + 1])!.coedges;
+            const coList: Brep['coedges'][number][] = new Array(coIds.length);
+            for (let ci = 0; ci < coIds.length; ci++) coList[ci] = coedges.get(coIds[ci])!;
+            _holeLoopOriginCache.set(holes[hi], { brep, coedges: coList });
+          }
+        }
+      }
+      return { outer: rings[0], holes };
     };
     const nativeRulings = owners && (surf.kind === 'cylinder' || surf.kind === 'plane') && isNurbsFace(face)
-      ? ordered.flatMap(lid => loops.get(lid)!.coedges.flatMap(cid => {
-        const use = coedges.get(cid)!, edge = edges.get(use.edge)!, twin = use.twin ? coedges.get(use.twin) : undefined;
-        const peer = twin ? owners.get(twin.loop) : undefined;
-        return twin && peer?.surface.kind === 'surface'
-          && (surf.kind === 'cylinder' || surfaceOf(peer, tol).kind === 'cylinder')
-          && nativeRulingMatches(edge.curve, face.surface as Surface, use.pcurve, roundoff)
-          && nativeRulingMatches(edge.curve, peer.surface, twin.pcurve, roundoff) ? [edge.curve] : [];
-      })) : [];
-    return makeLazyGFace(solid, surf, buildRegion, min, max, face.id, face.name === undefined ? undefined : baseName(face.name), nativeRulings, face.analytic, rawEdges3);
+      ? (() => {
+        const rcm = cm ?? cachedBrepEntityMaps(brep);
+        return getOrdered().flatMap(lid => rcm.loops.get(lid)!.coedges.flatMap(cid => {
+          const use = rcm.coedges.get(cid)!, edge = rcm.edges.get(use.edge)!, twin = use.twin ? rcm.coedges.get(use.twin) : undefined;
+          const peer = twin ? owners.get(twin.loop) : undefined;
+          return twin && peer?.surface.kind === 'surface'
+            && (surf.kind === 'cylinder' || surfaceOf(peer, tol).kind === 'cylinder')
+            && nativeRulingMatches(edge.curve, face.surface as Surface, use.pcurve, roundoff)
+            && nativeRulingMatches(edge.curve, peer.surface, twin.pcurve, roundoff) ? [edge.curve] : [];
+        }));
+      })() : [];
+    return makeLazyGFace(solid, surf, buildRegion, min, max, face.id, face.name === undefined ? undefined : cachedBaseName(face.name), nativeRulings, face.analytic, rawEdges3, srcIdx);
   });
 }
 export const inBox = (p: XY, box: readonly [XY, XY], tol: number) => p[0] >= box[0][0] - tol && p[0] <= box[1][0] + tol && p[1] >= box[0][1] - tol && p[1] <= box[1][1] + tol;
@@ -903,10 +1280,20 @@ export interface BooleanFaceSourceTrace {
 interface SourceShell { readonly members: readonly number[] }
 interface SourceBody { readonly outer: SourceShell; readonly cavities: readonly SourceShell[] }
 export function faceSourceTrace(a: Brep, b: Brep, withEdges = false): BooleanFaceSourceTrace {
-  const all: BooleanFaceSource[] = [];
-  for (const face of a.faces) all.push({ operand: 0, faceId: face.id });
-  for (const face of b.faces) all.push({ operand: 1, faceId: face.id });
-  const trace: BooleanFaceSourceTrace = { inputs: new WeakMap(), pieces: new WeakMap(), results: new WeakMap(), unknown: { sources: all, complete: false } };
+  let _all: BooleanFaceSource[] | undefined;
+  const unknown: BooleanFaceSourceSet = {
+    complete: false,
+    get sources() {
+      if (!_all) {
+        _all = new Array<BooleanFaceSource>(a.faces.length + b.faces.length);
+        let w = 0;
+        for (let i = 0; i < a.faces.length; i++) _all[w++] = { operand: 0, faceId: a.faces[i].id };
+        for (let i = 0; i < b.faces.length; i++) _all[w++] = { operand: 1, faceId: b.faces[i].id };
+      }
+      return _all;
+    },
+  };
+  const trace: BooleanFaceSourceTrace = { inputs: new WeakMap(), pieces: new WeakMap(), results: new WeakMap(), unknown };
   if (!withEdges) return trace;
   const edgeOwners = new WeakMap<Curve, BooleanEdgeSourceOwner[]>();
   for (const [operand, brep] of [[0, a], [1, b]] as const) for (const edge of brep.edges) {
@@ -937,24 +1324,34 @@ export function sourcesOfCluster(group: readonly Piece[], cluster: readonly numb
   return { sources, complete };
 }
 export function recordFaceSources(result: Brep, pieces: readonly Piece[], bodies: readonly SourceBody[], id: string, trace: BooleanFaceSourceTrace, edgeSources?: ReadonlyMap<string, BooleanEdgeSource>): void {
-  const faceSources = new Map<string, BooleanFaceSourceSet>();
-  let at = 0, complete = true;
-  // Check the body/shell/face ids supplied to buildBrep as well as its visitation order.
-  for (let body = 0; body < bodies.length; body++) {
-    const group = bodies[body];
-    for (let shell = 0; shell <= group.cavities.length; shell++) {
-      const own = shell === 0 ? group.outer : group.cavities[shell - 1];
-      for (const member of own.members) {
-        const face = result.faces[at++], expected = `${id}_body${body}/s${shell}/f${member}`;
-        const sources = face?.id === expected ? sourcesOfPiece(pieces[member], trace) : trace.unknown;
-        if (!face || !sources.complete) complete = false;
-        if (face) faceSources.set(face.id, sources);
+  let _built: { faceSources: Map<string, BooleanFaceSourceSet>; complete: boolean } | undefined;
+  const materialize = () => {
+    if (_built) return _built;
+    const faceSources = new Map<string, BooleanFaceSourceSet>();
+    let at = 0, complete = true;
+    // Check the body/shell/face ids supplied to buildBrep as well as its visitation order.
+    for (let body = 0; body < bodies.length; body++) {
+      const group = bodies[body];
+      for (let shell = 0; shell <= group.cavities.length; shell++) {
+        const own = shell === 0 ? group.outer : group.cavities[shell - 1];
+        for (const member of own.members) {
+          const face = result.faces[at++], expected = `${id}_body${body}/s${shell}/f${member}`;
+          const sources = face?.id === expected ? sourcesOfPiece(pieces[member], trace) : trace.unknown;
+          if (!face || !sources.complete) complete = false;
+          if (face) faceSources.set(face.id, sources);
+        }
       }
     }
-  }
-  if (at !== result.faces.length || faceSources.size !== result.faces.length) complete = false;
-  for (const face of result.faces) if (!faceSources.has(face.id)) faceSources.set(face.id, trace.unknown);
-  trace.results.set(result, { faceSources, complete, ...(edgeSources ? { edgeSources } : {}) });
+    if (at !== result.faces.length || faceSources.size !== result.faces.length) complete = false;
+    for (const face of result.faces) if (!faceSources.has(face.id)) faceSources.set(face.id, trace.unknown);
+    _built = { faceSources, complete };
+    return _built;
+  };
+  trace.results.set(result, {
+    get faceSources() { return materialize().faceSources; },
+    get complete() { return materialize().complete; },
+    ...(edgeSources ? { edgeSources } : {}),
+  });
 }
 /** A post-stitch binding may change pcurves, but cannot transfer a carrier receipt to changed edge coefficients. */
 export function unchangedEdgeSources(stitched: Brep, result: Brep, sources: ReadonlyMap<string, BooleanEdgeSource>): ReadonlyMap<string, BooleanEdgeSource> {
@@ -1060,6 +1457,21 @@ export class PointSet3 {
     const v = P.length, k = hashCell3(gx, gy, gz);
     P.push(p); appendToMapArray(this.grid, k, v); return v;
   }
+  /**
+   * Look up `p` against already-indexed active points in `this.grid`, or append `p` to `this.points`
+   * without indexing it in `this.grid`. Sound ONLY when all active points have already been added via
+   * `add()` and all subsequent `findOrAppendCertified` points belong to one certified vertex set whose
+   * pairwise separation strictly exceeds `this.eps` (#5148).
+   */
+  findOrAppendCertified(p: P3): number {
+    if (this.grid.size > 0) {
+      const hit = this.find(p);
+      if (hit >= 0) return hit;
+    }
+    const v = this.points.length;
+    this.points.push(p);
+    return v;
+  }
 }
 export const pointOf = (k: Curve3, u: number): P3 => k.kind === 'line' ? addScaled(k.p, sub(k.q, k.p), u) : k.kind === 'param' ? paramAt(k, u) : arcAt(k, k.sweep * u);
 export const startOf = (k: Curve3): P3 => k.kind === 'line' ? k.p : k.kind === 'param' ? k.at(k.t0) : arcAt(k, 0);
@@ -1067,6 +1479,36 @@ export const endOf = (k: Curve3): P3 => k.kind === 'line' ? k.q : k.kind === 'pa
 export const midOf = (k: Curve3): P3 => k.kind === 'line' ? midpoint3(k.p, k.q) : k.kind === 'param' ? paramAt(k, 0.5) : arcAt(k, k.sweep / 2);
 /** The box lo–hi grown to take p padded by pad. */
 function widen(lo: P3, hi: P3, p: P3, pad: number): void { for (let i = 0; i < 3; i++) { if (p[i] - pad < lo[i]) lo[i] = p[i] - pad; if (p[i] + pad > hi[i]) hi[i] = p[i] + pad; } }
+/** Writes `k`'s `eps`-padded 3D AABB `[loX, loY, loZ, hiX, hiY, hiZ]` into `out[offset .. offset + 5]`. */
+export function curve3BoxInto(k: Curve3, eps: number, out: Float64Array, offset: number): void {
+  if (k.kind === 'line') {
+    const p = k.p, q = k.q;
+    out[offset] = (p[0] < q[0] ? p[0] : q[0]) - eps;
+    out[offset + 1] = (p[1] < q[1] ? p[1] : q[1]) - eps;
+    out[offset + 2] = (p[2] < q[2] ? p[2] : q[2]) - eps;
+    out[offset + 3] = (p[0] > q[0] ? p[0] : q[0]) + eps;
+    out[offset + 4] = (p[1] > q[1] ? p[1] : q[1]) + eps;
+    out[offset + 5] = (p[2] > q[2] ? p[2] : q[2]) + eps;
+    return;
+  }
+  if (k.kind === 'arc') {
+    const c = k.c, pad = k.r + eps;
+    out[offset] = c[0] - pad;
+    out[offset + 1] = c[1] - pad;
+    out[offset + 2] = c[2] - pad;
+    out[offset + 3] = c[0] + pad;
+    out[offset + 4] = c[1] + pad;
+    out[offset + 5] = c[2] + pad;
+    return;
+  }
+  const pre = sampledOf(k), lo = pre.min, hi = pre.max;
+  out[offset] = lo[0] - eps;
+  out[offset + 1] = lo[1] - eps;
+  out[offset + 2] = lo[2] - eps;
+  out[offset + 3] = hi[0] + eps;
+  out[offset + 4] = hi[1] + eps;
+  out[offset + 5] = hi[2] + eps;
+}
 /** The vertices whose positions fall in the curve's box widened by eps (every vertex onCurve could take). */
 export function nearCurve(bvh: Bvh3, k: Curve3, eps: number, out: number[]): number[] {
   const lo: P3 = [Infinity, Infinity, Infinity], hi: P3 = [-Infinity, -Infinity, -Infinity];

@@ -1,5 +1,5 @@
 import { type Revolution } from '../nurbs/surfaces/surface-revolution.js';
-import { BrepError, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type BrepFace, senseSign, isNurbsFace } from './brep-core.js';
+import { nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type BrepFace, senseSign, isNurbsFace } from './brep-core.js';
 import { facetPlane } from '../mesh/facet-patch.js';
 import { circleOf, polesOf } from './brep-tessellate.js';
 import type { CurveRegion2, CurveSegment2, XY } from './curved-arrangement.js';
@@ -39,6 +39,8 @@ export interface GFace {
   isolatedSeam?: boolean;
   /** The source face's id. */
   id: string;
+  /** Index of the source face in `brep.faces` when extracted by `facesOf` (#5148). */
+  srcIdx?: number;
   /** First-class analytic descriptor carried from the source BrepFace when present. */
   analytic?: AnalyticSurfaceDescriptor;
   /** Whole, natively bound cylinder joins inherited from an Exact Sweep, including their planar peers. */
