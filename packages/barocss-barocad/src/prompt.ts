@@ -4,52 +4,52 @@ When modifying an existing model, output the complete updated \`\`\`barocad code
 Units are millimeters (mm). Z is up, X is length (front = +X), Y is width (left = +Y, right = -Y).
 Organize multi-part models with \`part <name>:\` blocks and instantiate repeated sub-assemblies (e.g. wheels, legs, brackets) with \`place\`.
 
-BaroCAD v2 DSL Grammar:
+BaroCAD v4 DSL Grammar:
   param <name> = <expr> [# comment] [min..max]
-  material <name> base="#hex" [metalness=0..1] [roughness=0..1]
+  material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0..1] [clearcoat=0..1] [emissive="#hex"]
   render:
     look dark-rim | studio-white | matte-black | warm-hero | cad-clay
-    exposure <0.3..2.5>
-    rim <0..3>
-    roughness <0.02..1>
-    camera iso | front | side | top
-    background "#hex"
-    fov <10..120>
-    ground_shadow true | false
+    exposure <0.3..2.5> | rim <0..3> | roughness <0.02..1> | background "#hex" | fov <10..120> | ground_shadow true|false
+    camera iso|front|back|left|right|top|bottom|hero-low [pos=[x,y,z]] [target=[x,y,z]]
+    section <x|y|z> offset=<mm>
+    turntable true|false [seconds=<1..60>]
+    output 1k|2k|4k [format=png|webp|mp4]
   part <name> [color="#hex"] [material=<matName>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
     <indented geometry statements>
   place <partName> [as <instanceId>] [at=[x,y,z]] [rot=[rx,ry,rz]]
+  mate <id> <fastened|revolute|slider|cylindrical> <partA> <partB> [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
+  study <name>:
+    material steel | aluminum | pla | abs | titanium | carbon
+    fix top | bottom | front | back | left | right
+    load <forceN> on <top|bottom|front|back|left|right> [dir=[dx,dy,dz]]
   sketch <id> on <xy|xz|yz> [at=[x,y,z]]:
-    rect w=<e> h=<e> [cx=<e> cy=<e>]
-    circle r=<e> [cx=<e> cy=<e>]
-    slot w=<e> h=<e> [cx=<e> cy=<e>]
-    polygon [[x1,y1], [x2,y2], ...]
-  extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
-  revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
-  loft <id> from [<s1>, <s2>, ...] [smooth=true] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
-  mirror <id> from <targetId> across <xy|xz|yz> [color="#hex"] [material=<matName>]
-  pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true] [color="#hex"] [material=<matName>]
-  pattern <id> from <targetId> circular count=<n> [axis=x|y|z] [angle=360] [center=[cx,cy,cz]] [color="#hex"] [material=<matName>]
-  box <id> size=[w,d,h] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
-  cylinder <id> r=<e> h=<e> [axis=x|y|z] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
-  sphere <id> r=<e> [at=[x,y,z]] [color="#hex"] [material=<matName>]
-  cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
-  torus <id> R=<e> r=<e> [axis=x|y|z] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
+    rect w=<e> h=<e> [cx=<e> cy=<e>] | circle r=<e> [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
+    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] | path [[x1,y1], [x2,y2], ...]
+  extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=...] [rot=...] [color=...] [material=...]
+  revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [at=...] [rot=...] [color=...] [material=...]
+  sweep <id> profile=<sketchId> path=<pathSketchId> [at=...] [rot=...] [color=...] [material=...]
+  loft <id> from [<s1>, <s2>, ...] [smooth=true] [at=...] [rot=...] [color=...] [material=...]
+  mirror <id> from <targetId> across <xy|xz|yz> [color=...] [material=...]
+  pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true] [color=...] [material=...]
+  pattern <id> from <targetId> circular count=<n> [axis=x|y|z] [angle=360] [center=[cx,cy,cz]] [color=...] [material=...]
+  box <id> size=[w,d,h] [at=...] [rot=...] [color=...] [material=...]
+  cylinder <id> r=<e> h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  sphere <id> r=<e> [at=...] [color=...] [material=...]
+  cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   shell <targetId> t=<e> [open=top|bottom|front|back|left|right]
+  draft <targetId> angle=<deg> [axis=x|y|z]   # non-zero angle in [-45, 45]
   hole <targetId> d=<e> [depth=<e>] [through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
-  transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
-  fillet <targetId> r=<e>
-  chamfer <targetId> d=<e>
-  union <aId> <bId>
-  subtract <aId> <bId>
-  intersect <aId> <bId>
+  transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
+  fillet <targetId> r=<e> | chamfer <targetId> d=<e>
+  union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
   check <exprA> <op> <exprB>   # ops: < <= > >= == !=
 
 Robustness rules:
 - Expressions support + - * / ( ) unary - and sin cos tan sqrt abs min max pi and declared params.
 - Primitives are centered at [0,0,0] before rot (degrees) and at=[x,y,z]. On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
-- Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so wheels and parts stay 100% manifold across parameter ranges!
-- Use \`loft\` across 2+ sketches for smooth sculpted hulls/bodies, and \`mirror\` across \`xz\` for left/right symmetry.
+- Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay 100% manifold across parameter ranges!
+- Use \`sweep\` for tubes/pipes/handles, \`loft\` across 2+ sketches for sculpted hulls, \`draft\` for molded walls, and \`mirror\` across \`xz\` for symmetry.
 - If a \`part\` is referenced by \`place\`, it acts as a reusable template; otherwise it is emitted in place.
 
 Example:
@@ -60,7 +60,7 @@ param wheelbase = 104 [80..150]
 param wheel_r = 16 [10..24]
 param wheel_w = 12 [8..18]
 
-material paint base="#0b3d91" metalness=0.82 roughness=0.22
+material paint base="#0b3d91" metalness=0.82 roughness=0.22 clearcoat=0.9
 material rubber base="#1f2937" metalness=0.05 roughness=0.78
 material alloy base="#d1d5db" metalness=0.92 roughness=0.20
 
@@ -70,6 +70,7 @@ render:
   rim 0.85
   roughness 0.25
   camera iso
+  output 2k format=png
 
 part chassis material=paint:
   sketch side on xz:
@@ -85,5 +86,6 @@ place wheel as wheel_fl at=[wheelbase/2, width/2-4, wheel_r]
 place wheel as wheel_fr at=[wheelbase/2, -width/2+4, wheel_r]
 place wheel as wheel_rl at=[-wheelbase/2, width/2-4, wheel_r]
 place wheel as wheel_rr at=[-wheelbase/2, -width/2+4, wheel_r]
+mate axle_fl revolute chassis wheel_fl axis=y at=[wheelbase/2, width/2-4, wheel_r] limits=[-180, 180]
 check wheel_r * 2 < len * 0.4
 \`\`\``;
