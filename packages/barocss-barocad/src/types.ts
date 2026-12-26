@@ -155,6 +155,56 @@ export interface BarocadVerificationReport {
   readonly errors: readonly string[];
 }
 
+export interface BarocadVerifyOptions {
+  readonly strictBrep?: boolean;
+  readonly checkStepManifold?: boolean;
+  readonly checkGearClash?: boolean;
+  readonly requireExactTextFixedPoint?: boolean;
+  readonly maxVolumeRelErr?: number;
+  readonly maxAabbDiffMm?: number;
+  readonly maxFixedPointVolRelErr?: number;
+  /** Optional stage-aware decompiler hook for adversarial differential testing. */
+  readonly decompileStageFn?: (doc: StudioDoc, stage: 1 | 2) => string;
+}
+
+export interface BarocadStepManifoldSummary {
+  readonly valid: boolean;
+  readonly closedShellCount: number;
+  readonly faceCount: number;
+  readonly loopCount: number;
+  readonly edgeCurveCount: number;
+  readonly openBoundaryEdgeCount: number;
+  readonly unbalancedEdgeCount: number;
+  readonly nonTwoManifoldEdgeCount: number;
+  readonly brokenLoopCount: number;
+  readonly danglingRefCount: number;
+}
+
+export interface BarocadRoundTripReport {
+  readonly ok: boolean;
+  readonly bodyCount: number;
+  readonly roundTripBodyCount: number;
+  readonly totalVolumeMm3: number;
+  readonly roundTripVolumeMm3: number;
+  readonly volRelErr: number;
+  readonly maxAabbDiffMm: number;
+  readonly gearCount: number;
+  readonly roundTripGearCount: number;
+  readonly gearClashPairsChecked: number;
+  readonly maxGearClashVolumeMm3: number;
+  readonly meshBoundaryEdges: number;
+  readonly meshNonManifoldEdges: number;
+  readonly stepManifold: BarocadStepManifoldSummary | null;
+  readonly decompiled1: string;
+  readonly decompiled2: string;
+  readonly exactTextFixedPoint: boolean;
+  readonly fixedPointSatisfied: boolean;
+  readonly fixedPointVolRelErr: number;
+  readonly astLineCountDiff: number;
+  readonly elapsedMs: number;
+  readonly errors: readonly string[];
+}
+
 export interface BarocadCompileSuccess {
   readonly ok: true;
   readonly doc: StudioDoc;

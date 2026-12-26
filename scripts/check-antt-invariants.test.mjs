@@ -12,6 +12,7 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
   const res = auditAnttSpecDirectory(undefined, { skipNative: true });
   assert.equal(res.ok, true, `unexpected spec audit issues: ${res.issues.join('; ')}`);
   assert.deepEqual(res.modulesChecked, [
+    'BarocadGearPhase',
     'BernsteinBounds',
     'BooleanAndDepth',
     'BooleanStitchAndCurvature',
@@ -22,7 +23,7 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'RevolveShellAndFeatureDag',
     'SubdCrdtAndHlrCache',
   ]);
-  assert.equal(res.theoremsVerified, 94);
+  assert.equal(res.theoremsVerified, 105);
 });
 
 test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
@@ -31,7 +32,7 @@ test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is s
   assert.equal(res.ok, true, `native antt check failed: ${res.issues.join('; ')}`);
   assert.equal(res.nativeChecker.ran, true);
   assert.equal(res.nativeChecker.exitCode, 0);
-  assert.ok(res.nativeChecker.admittedDeclarations >= 164, `expected >= 164 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
+  assert.ok(res.nativeChecker.admittedDeclarations >= 178, `expected >= 178 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
   assert.equal(res.nativeChecker.rejectedDeclarations, 0);
 });
 
@@ -72,6 +73,7 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
     eulerSeeds: 120,
     bernsteinSeeds: 300,
     rasterTriangles: 50,
+    gearTreeSeeds: 4,
     skipNative: true,
   });
   assert.equal(report.ok, true, `conformance violations: ${report.violations.join('; ')}`);
@@ -112,4 +114,7 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.equal(report.waves4a5a.wave4cOpenSheetFilletChecks, 1);
   assert.equal(report.waves4a5a.wave4dWatertightVCarveChecks, 1);
   assert.equal(report.waves4a5a.wave5aDirectEditChecks, 3);
+  assert.equal(report.barocadGearAndShell.gearTreeTrialsVerified, 4);
+  assert.equal(report.barocadGearAndShell.epicyclicRingsVerified, 3);
+  assert.equal(report.barocadGearAndShell.multiOpenShellsVerified, 4);
 });

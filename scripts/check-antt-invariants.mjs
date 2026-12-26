@@ -33,6 +33,7 @@ const DEFAULT_SPEC_DIR = join(ROOT, 'packages/barocss-cad/specs/antt');
 const PACKAGES_DIR = join(ROOT, 'packages');
 
 const PACKAGE_DIST_MAP = new Map([
+  ['@barocss/barocad', join(PACKAGES_DIR, 'barocss-barocad/dist')],
   ['@barocss/cad', join(PACKAGES_DIR, 'barocss-cad/dist')],
   ['@barocss/cad-cae', join(PACKAGES_DIR, 'barocss-cad-cae/dist')],
   ['@barocss/cad-frames', join(PACKAGES_DIR, 'barocss-cad-frames/dist')],
@@ -183,6 +184,19 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'trochoidal_slot_center_in_bounds',
     'hollomon_hardening_monotonic',
     'forming_unloading_step_count',
+  ]),
+  BarocadGearPhase: Object.freeze([
+    'external_gear_phase_sum_conserved',
+    'external_gear_half_pitch_interleave',
+    'rack_pinion_rolling_phase_conserved',
+    'internal_ring_planet_phase_diff_conserved',
+    'epicyclic_radial_teeth_consistency',
+    'sector_budget_monotone',
+    'epicyclic_symmetric_planet_divisibility',
+    'gear_spanning_tree_zero_cycle_residual',
+    'shell_closed_cavity_two_shells_euler',
+    'shell_k_disjoint_openings_genus_euler',
+    'shell_b_rim_components_glued_euler',
   ]),
 });
 
@@ -408,10 +422,18 @@ export async function runAnttConformanceSuite(options = {}) {
   const cadModelInvDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/engine/inverseEditResolver.js');
   const cadModelCmdDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/app/commands.js');
   const vcarveDistIndex = join(PACKAGES_DIR, 'barocss-plugin-vcarve-text/dist/index.js');
+  const barocadDistIndex = join(PACKAGES_DIR, 'barocss-barocad/dist/index.js');
 
-  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex) || !existsSync(cadModelOffsetDist) || !existsSync(vcarveDistIndex)) {
+  if (!existsSync(barocadDistIndex) && existsSync(cadModelEvalDist)) {
+    spawnSync('pnpm', ['--filter', '@barocss/barocad', 'build:library'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    });
+  }
+
+  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex) || !existsSync(cadModelOffsetDist) || !existsSync(vcarveDistIndex) || !existsSync(barocadDistIndex)) {
     violations.push(
-      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-model/dist, packages/barocss-cad-projection/dist, packages/barocss-physics/dist, packages/barocss-cad-cae/dist, or packages/barocss-plugin-vcarve-text/dist. Run `pnpm build:library` first.',
+      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-model/dist, packages/barocss-cad-projection/dist, packages/barocss-physics/dist, packages/barocss-cad-cae/dist, packages/barocss-plugin-vcarve-text/dist, or packages/barocss-barocad/dist. Run `pnpm build:library` first.',
     );
     return {
       ok: false,
@@ -425,6 +447,7 @@ export async function runAnttConformanceSuite(options = {}) {
       kinematicsAndContact: null,
       dec24Waves: null,
       waves4a5a: null,
+      barocadGearAndShell: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -474,6 +497,7 @@ export async function runAnttConformanceSuite(options = {}) {
   const { resolveDirectEditInverse } = await import(pathToFileURL(cadModelInvDist).href);
   const { commandById } = await import(pathToFileURL(cadModelCmdDist).href);
   const { buildMedialAxisVCarve } = await import(pathToFileURL(vcarveDistIndex).href);
+  const { compileBarocad, verifyBarocadRoundTripFixedPoint } = await import(pathToFileURL(barocadDistIndex).href);
   const { createBoxBrep, createCylinderBrep, part } = await import(pathToFileURL(cadApiDistIndex).href);
   const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
   const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
@@ -2254,6 +2278,143 @@ export async function runAnttConformanceSuite(options = {}) {
     );
   }
 
+  // 10. Differential Conformance: BarocadGearPhase.antt vs @barocss/barocad Spanning-Tree Gear+Rack Solver & Multi-Open Shell
+  const gearTreeSeeds = options.gearTreeSeeds ?? 10;
+  let gearTreeTrialsVerified = 0;
+  let epicyclicRingsVerified = 0;
+  let multiOpenShellsVerified = 0;
+  try {
+    const gearRng = mulberry32(0x6ea2b45e);
+    for (let tIdx = 0; tIdx < gearTreeSeeds && violations.length === 0; tIdx++) {
+      const mod = Math.round((1.4 + gearRng() * 1.0) * 100) / 100;
+      const zRoot = 12 + 2 * Math.floor(gearRng() * 6);
+      const zBranchA = 10 + 2 * Math.floor(gearRng() * 5);
+      const zBranchB = 8 + 2 * Math.floor(gearRng() * 5);
+      const rRoot = 0.5 * zRoot * mod;
+      const rA = 0.5 * zBranchA * mod;
+      const rB = 0.5 * zBranchB * mod;
+      // Place Branch A along +Y (or angled ray) and Branch B branching off Branch A along +X so no unintended cycle forms!
+      const thetaA = ((20 + gearRng() * 50) * Math.PI) / 180;
+      const ax = Math.round((rRoot + rA) * Math.cos(thetaA) * 10000) / 10000;
+      const ay = Math.round((rRoot + rA) * Math.sin(thetaA) * 10000) / 10000;
+      const thetaB = thetaA + ((gearRng() * 50 - 25) * Math.PI) / 180;
+      const bx = Math.round((ax + (rA + rB) * Math.cos(thetaB)) * 10000) / 10000;
+      const by = Math.round((ay + (rA + rB) * Math.sin(thetaB)) * 10000) / 10000;
+      const rootPhase = Math.round((gearRng() * 24 - 12) * 100) / 100;
+      const withRack = tIdx % 2 === 0;
+      const treeLines = [
+        `gear g_root teeth=${zRoot} module=${mod} h=6 phase=${rootPhase} at=[0, 0, 0]`,
+        `gear g_a teeth=${zBranchA} module=${mod} h=6 at=[${ax}, ${ay}, 0]`,
+        `gear g_b teeth=${zBranchB} module=${mod} h=6 at=[${bx}, ${by}, 0]`,
+      ];
+      if (withRack) {
+        // Mesh an involute rack underneath g_root at y = -rRoot (Wait: rack teeth point +Y, so g_root at [0, 0, 0] meshes with rack at [0, -rRoot, 0]!)
+        treeLines.push(`rack rk_base teeth=10 module=${mod} h=6 at=[0, ${-rRoot}, 0]`);
+      }
+      const treeSrc = treeLines.join('\n');
+      const rtTree = verifyBarocadRoundTripFixedPoint(treeSrc, {
+        strictBrep: true,
+        checkStepManifold: tIdx === 0,
+        checkGearClash: true,
+        requireExactTextFixedPoint: true,
+      });
+      const compTree = compileBarocad(treeSrc);
+      if (!compTree.ok || compTree.warnings.length > 0 || !rtTree.ok || rtTree.maxGearClashVolumeMm3 !== 0) {
+        violations.push(
+          `[BarocadGearPhase.external_gear_phase_sum_conserved] seed=${tIdx} failed: warnings=${compTree.ok ? compTree.warnings.join(';') : 'compileFail'} errors=${rtTree.errors.join(';')}`,
+        );
+        break;
+      }
+      gearTreeTrialsVerified++;
+    }
+
+    // Epicyclic symmetric planet assembly divisibility & co-rotating internal ring-planet conservation:
+    for (const [zSun, zPlanet, zRing, nPlanets, shouldBeClean] of [
+      [18, 12, 42, 3, true],
+      [16, 12, 40, 4, true],
+      [16, 12, 40, 3, false],
+    ]) {
+      const orbitR = (zSun + zPlanet);
+      const epiSrc = [
+        `gear sun teeth=${zSun} module=2 h=6 phase=4`,
+        `part planet_tpl:`,
+        `  gear p teeth=${zPlanet} module=2 h=6`,
+        `repeat ${nPlanets} circular axis=z:`,
+        `  place planet_tpl as planet at=[${orbitR}, 0, 0]`,
+        `gear ring teeth=${zRing} module=2 h=6 internal=true rim=4`,
+      ].join('\n');
+      const compEpi = compileBarocad(epiSrc);
+      if (!compEpi.ok) {
+        violations.push(
+          `[BarocadGearPhase.epicyclic_symmetric_planet_divisibility] compile failed for (${zSun},${zRing},N=${nPlanets}): ${compEpi.errors.join(';')}`,
+        );
+        break;
+      }
+      if (shouldBeClean) {
+        const rtEpi = verifyBarocadRoundTripFixedPoint(epiSrc, {
+          strictBrep: true,
+          checkStepManifold: false,
+          checkGearClash: true,
+          requireExactTextFixedPoint: true,
+        });
+        if (compEpi.warnings.length !== 0 || !rtEpi.ok || rtEpi.maxGearClashVolumeMm3 !== 0) {
+          violations.push(
+            `[BarocadGearPhase.internal_ring_planet_phase_diff_conserved] divisible epicyclic (${zSun},${zRing},N=${nPlanets}) failed: warnings=${compEpi.warnings.join(';')} errors=${rtEpi.errors.join(';')}`,
+          );
+          break;
+        }
+      } else if (compEpi.warnings.length === 0) {
+        violations.push(
+          `[BarocadGearPhase.epicyclic_symmetric_planet_divisibility] non-divisible (${zSun}+${zRing})%${nPlanets}!=0 failed to emit closed-loop phase residual warning`,
+        );
+        break;
+      }
+      epicyclicRingsVerified++;
+    }
+
+    // Multi-open-face shell Euler-Poincaré & genus relation (`open=none` S=2 G=0, `open=top` S=1 G=0, `open=[top,bottom]` S=1 G=1, `open=[top,front,right]` b=1 S=1 G=0):
+    for (const [openSpec, expectedShells, expectedGenus, thmTag] of [
+      ['open=none', 2, 0, 'BarocadGearPhase.shell_closed_cavity_two_shells_euler'],
+      ['open=top', 1, 0, 'BarocadGearPhase.shell_k_disjoint_openings_genus_euler'],
+      ['open=[top, bottom]', 1, 1, 'BarocadGearPhase.shell_k_disjoint_openings_genus_euler'],
+      ['open=[top, front, right]', 1, 0, 'BarocadGearPhase.shell_b_rim_components_glued_euler'],
+    ]) {
+      const shComp = compileBarocad(`box b size=[36, 28, 20]\nshell b t=2 ${openSpec}`);
+      if (!shComp.ok) {
+        violations.push(`[${thmTag}] shell (${openSpec}) failed to compile: ${shComp.errors.join(';')}`);
+        break;
+      }
+      const shBrep = partSnapshot(shComp.doc).outputs[0].brep;
+      if (!checkBrep(shBrep, { strict: true }).valid) {
+        violations.push(`[${thmTag}] shell (${openSpec}) failed strict checkBrep`);
+        break;
+      }
+      if (expectedShells === 1) {
+        if (verifyClosedManifold(`barocad_shell_${openSpec}`, thmTag, shBrep, expectedGenus) !== expectedGenus) {
+          break;
+        }
+      } else {
+        const V = shBrep.vertices.length;
+        const E = shBrep.edges.length;
+        const C = shBrep.coedges.length;
+        const L = shBrep.loops.length;
+        const F = shBrep.faces.length;
+        const S = shBrep.shells.length;
+        if (S !== expectedShells || C !== 2 * E || V + 2 * F + 2 * expectedGenus !== E + L + 2 * S) {
+          violations.push(
+            `[${thmTag}] shell (${openSpec}) Euler balance failed: V=${V},E=${E},C=${C},L=${L},F=${F},S=${S},G=${expectedGenus}`,
+          );
+          break;
+        }
+      }
+      multiOpenShellsVerified++;
+    }
+  } catch (err) {
+    violations.push(
+      `[BarocadGearPhase] conformance check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -2317,6 +2478,11 @@ export async function runAnttConformanceSuite(options = {}) {
       wave4dWatertightVCarveChecks,
       wave5aDirectEditChecks,
     },
+    barocadGearAndShell: {
+      gearTreeTrialsVerified,
+      epicyclicRingsVerified,
+      multiOpenShellsVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -2361,6 +2527,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.waves4a5a
         ? `  Waves4A5A:  w4aBezCres=${report.waves4a5a.wave4aBezierAndCrescentChecks} w4bPipeSph=${report.waves4a5a.wave4bCurvedPipeAndSphereSplitChecks} w4cOpenFil=${report.waves4a5a.wave4cOpenSheetFilletChecks} w4dVCarve=${report.waves4a5a.wave4dWatertightVCarveChecks} w5aDirect=${report.waves4a5a.wave5aDirectEditChecks}\n`
+        : '')
+      + (report.barocadGearAndShell
+        ? `  BarocadGP:  gearTrees=${report.barocadGearAndShell.gearTreeTrialsVerified} epicyclicRings=${report.barocadGearAndShell.epicyclicRingsVerified} multiOpenShells=${report.barocadGearAndShell.multiOpenShellsVerified}\n`
         : ''),
     );
     if (!report.ok) {

@@ -1,0 +1,207 @@
+-- Formalization & Machine-Checked Proofs of @barocss/barocad Gear/Rack Phase Conservation,
+-- Epicyclic Symmetric Planet Divisibility, Spanning-Tree BFS Solver Budget, and Multi-Open-Face
+-- Shell Genus / Euler-Poincaré Relations (`packages/barocss-barocad/src/compiler/`).
+--
+-- All theorems are proved in non-negative natural arithmetic (ℕ) with ZERO axioms or proof escapes.
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from barocss-cad-invariants.Prelude use refl, ◌≡◌
+from barocss-cad-invariants.BrepEuler use EulerBalanced, TopoCounts
+
+-- ============================================================================
+-- 1. Counter-Rotating External Gear & Rack–Pinion Phase Sum Conservation
+-- ============================================================================
+
+-- External spur gear pair rolling conservation:
+-- When Gear 1 advances by `d` pitch units (`u1' = u1 + d`) and counter-rotating Gear 2
+-- retreats by `d` pitch units (`u2' = u2 - d` for `d ≤ u2`), their contact phase sum
+-- `u1' + u2' ≡ u1 + u2` is strictly invariant (along with the underflow-free natural identity
+-- `(u1 + d) + u2 ≡ u1 + (u2 + d)`).
+pub external_gear_phase_sum_conserved :
+    (u1 u2 d : ℕ)
+    → d ≤ u2
+    → ((u1 + d) + (u2 - d) ≡ u1 + u2)
+      × ((u1 + d) + u2 ≡ u1 + (u2 + d))
+external_gear_phase_sum_conserved u1 u2 d hd = (omega, omega)
+
+-- Half-pitch tooth-in-valley interleave preservation:
+-- In scaled natural pitch units (`fullPitch = 2 * halfPitch`), if two external meshing gears
+-- satisfy the half-pitch interleave `u1 + u2 ≡ 2 * (k * halfPitch) + halfPitch` (`u1 + u2 ≡ 0.5 mod 1`),
+-- rolling by any `d ≤ u2` preserves the exact half-pitch tooth-in-valley interleave.
+pub external_gear_half_pitch_interleave :
+    (u1 u2 d k halfPitch : ℕ)
+    → 1 ≤ halfPitch
+    → d ≤ u2
+    → u1 + u2 ≡ 2 * (k * halfPitch) + halfPitch
+    → (u1 + d) + (u2 - d) ≡ 2 * (k * halfPitch) + halfPitch
+external_gear_half_pitch_interleave u1 u2 d k halfPitch hp hd hsum = omega
+
+-- Rack and pinion rolling phase conservation:
+-- Translating an involute rack by `d` pitch units while counter-rotating its meshing external
+-- pinion by `d` pitch units conserves `uPinion + uRack`.
+pub rack_pinion_rolling_phase_conserved :
+    (uPinion uRack d : ℕ)
+    → d ≤ uRack
+    → ((uPinion + d) + (uRack - d) ≡ uPinion + uRack)
+      × ((uPinion + d) + uRack ≡ uPinion + (uRack + d))
+rack_pinion_rolling_phase_conserved uPinion uRack d hd = (omega, omega)
+
+-- ============================================================================
+-- 2. Co-Rotating Internal Ring–Planet Phase Difference Conservation
+-- ============================================================================
+
+-- Internal ring gear + external planet co-rotation conservation:
+-- Because internal ring teeth face inward and planet teeth face outward along the same radial
+-- contact ray `theta_RP`, advancing the contact point by `d` pitch units shifts both phases in
+-- the SAME sign (`uRing' = uRing + d`, `uPlanet' = uPlanet + d`), conserving both the
+-- underflow-free cross-sum `(uRing + d) + uPlanet ≡ uRing + (uPlanet + d)` and the exact
+-- natural phase difference `(uRing + d) - (uPlanet + d) ≡ uRing - uPlanet` (when `uPlanet ≤ uRing`).
+pub internal_ring_planet_phase_diff_conserved :
+    (uRing uPlanet d : ℕ)
+    → uPlanet ≤ uRing
+    → ((uRing + d) + uPlanet ≡ uRing + (uPlanet + d))
+      × ((uRing + d) - (uPlanet + d) ≡ uRing - uPlanet)
+internal_ring_planet_phase_diff_conserved uRing uPlanet d hle = (omega, omega)
+
+-- ============================================================================
+-- 3. Epicyclic Symmetric Planet Assembly Divisibility & Spanning-Tree Solver
+-- ============================================================================
+
+-- Concentric epicyclic radial pitch consistency:
+-- When planets orbit at `rOrbit = rSun + rPlanet = rRing - rPlanet` (`zRing ≡ zSun + 2 * zPlanet`),
+-- `zSun + zRing ≡ 2 * (zSun + zPlanet)` is always even and `zSun + 2 ≤ zRing` for `1 ≤ zPlanet`.
+pub epicyclic_radial_teeth_consistency :
+    (zSun zPlanet zRing : ℕ)
+    → 1 ≤ zPlanet
+    → zRing ≡ zSun + 2 * zPlanet
+    → (zSun + zRing ≡ 2 * (zSun + zPlanet))
+      × (zSun + 2 ≤ zRing)
+epicyclic_radial_teeth_consistency zSun zPlanet zRing hp hring = (omega, omega)
+
+-- Inductive monotonicity of natural multiplication on the left factor (`k ≤ n → k * q ≤ n * q`):
+pub sector_budget_monotone : (k n q : ℕ) → k ≤ n → k * q ≤ n * q
+sector_budget_monotone zero n q hle = omega
+sector_budget_monotone (suc k) zero q hle = omega
+sector_budget_monotone (suc k) (suc n) q hle =
+  let ih = sector_budget_monotone k n q omega in
+  omega
+
+-- Symmetric `nPlanets`-planet epicyclic assembly divisibility invariant:
+-- When `(zSun + zRing)` is divisible by `nPlanets` (`zSun + zRing ≡ nPlanets * sectorTeeth`),
+-- stepping through each symmetric planet index `planetIdx ∈ [0, nPlanets]` accumulates an exact
+-- integer tooth shift `planetIdx * sectorTeeth ≤ zSun + zRing` that closes cleanly at `nPlanets`
+-- with zero fractional pitch residual.
+pub epicyclic_symmetric_planet_divisibility :
+    (zSun zRing nPlanets sectorTeeth planetIdx : ℕ)
+    → 1 ≤ nPlanets
+    → 1 ≤ sectorTeeth
+    → planetIdx ≤ nPlanets
+    → zSun + zRing ≡ nPlanets * sectorTeeth
+    → (planetIdx * sectorTeeth ≤ zSun + zRing)
+      × ((nPlanets * sectorTeeth ≡ zSun + zRing) × (1 ≤ zSun + zRing))
+epicyclic_symmetric_planet_divisibility zSun zRing nPlanets sectorTeeth planetIdx hn hq hidx hdiv =
+  let hStep = sector_budget_monotone planetIdx nPlanets sectorTeeth hidx in
+  let hPos = sector_budget_monotone 1 nPlanets sectorTeeth hn in
+  (omega, (omega, omega))
+
+-- Spanning-tree BFS gear+rack phase solver edge & chord decomposition:
+-- On any connected meshing component of `nNodes ≥ 1` gears/racks, the BFS spanning tree aligns
+-- `eTree = nNodes - 1` tree edges uniquely without conflict, leaving `eTotal - eTree` independent
+-- cycle-chord residual checks (`0` chords iff the meshing graph is a tree `eTotal + 1 ≡ nNodes`).
+pub gear_spanning_tree_zero_cycle_residual :
+    (nNodes eTree eTotal : ℕ)
+    → 1 ≤ nNodes
+    → eTree + 1 ≡ nNodes
+    → eTree ≤ eTotal
+    → (eTree ≡ nNodes - 1)
+      × ((eTotal - eTree) + nNodes ≡ eTotal + 1)
+gear_spanning_tree_zero_cycle_residual nNodes eTree eTotal hn htree hle = (omega, omega)
+
+-- ============================================================================
+-- 4. Multi-Open-Face Shell Genus & Euler-Poincaré Relation (linked to BrepEuler)
+-- ============================================================================
+
+-- Closed hollow cavity shell (`shell ... open=none`, `0` open faces):
+-- Doubling a closed single-shell B-Rep `t` (`t.S ≡ 1`) into an outer shell and an enclosed inner
+-- cavity shell yields `S' = 2` disconnected manifold shells with `G' = 2 * t.G`, preserving
+-- both Euler-Poincaré balance (`V + 2F + 2G ≡ E + L + 2S`) and twin coedge conservation (`C ≡ 2E`).
+pub shell_closed_cavity_counts : TopoCounts → TopoCounts
+shell_closed_cavity_counts t = record {
+  V = 2 * t.V;
+  E = 2 * t.E;
+  C = 2 * (2 * t.E);
+  L = 2 * t.L;
+  F = 2 * t.F;
+  S = 2;
+  G = 2 * t.G
+}
+
+pub shell_closed_cavity_two_shells_euler :
+    (t : TopoCounts)
+    → t.S ≡ 1
+    → EulerBalanced t
+    → t.C ≡ 2 * t.E
+    → EulerBalanced (shell_closed_cavity_counts t)
+      × ((shell_closed_cavity_counts t).C ≡ 2 * (shell_closed_cavity_counts t).E)
+unfolding shell_closed_cavity_counts
+shell_closed_cavity_two_shells_euler t hS hBal hTwin = (omega, omega)
+
+-- `$k$-opening` disjoint-face shell hollowing (`1 ≤ k`, e.g. `open=top` `k=1 -> G'=0`,
+-- `open=[top, bottom]` `k=2 -> G'=1` through-tube, `k=3` disjoint ports `-> G'=2`):
+-- Removing `k` pairwise non-adjacent simply-connected faces from outer and inner copies of a
+-- single-shell solid `t` (`t.S ≡ 1`) and bridging the `k` open rims with `rTotal` quad wall faces
+-- yields a single closed manifold shell (`S' = 1`) of exact topological genus `G' = 2 * t.G + (k - 1)`.
+pub shell_k_openings_counts : TopoCounts → ℕ → ℕ → TopoCounts
+shell_k_openings_counts t k rTotal = record {
+  V = 2 * t.V;
+  E = 2 * t.E + rTotal;
+  C = 2 * (2 * t.E + rTotal);
+  L = 2 * (t.L - k) + rTotal;
+  F = 2 * (t.F - k) + rTotal;
+  S = 1;
+  G = 2 * t.G + (k - 1)
+}
+
+pub shell_k_disjoint_openings_genus_euler :
+    (t : TopoCounts) → (k rTotal : ℕ)
+    → t.S ≡ 1
+    → 1 ≤ k
+    → k ≤ t.F
+    → k ≤ t.L
+    → EulerBalanced t
+    → EulerBalanced (shell_k_openings_counts t k rTotal)
+      × (((shell_k_openings_counts t k rTotal).C ≡ 2 * (shell_k_openings_counts t k rTotal).E)
+        × ((shell_k_openings_counts t k rTotal).G ≡ 2 * t.G + (k - 1)))
+unfolding shell_k_openings_counts
+shell_k_disjoint_openings_genus_euler t k rTotal hS hk hF hL hBal = (omega, (refl, refl))
+
+-- General `$b$-rim-component` punctured-patch shell gluing theorem:
+-- Unifies disjoint multi-open shells (`b = k`, e.g. `open=[top, bottom]` -> `b = 2, G' = 1`)
+-- and adjacent merged-opening shells (e.g. `open=[top, front, right]` where 3 adjacent open faces
+-- coalesce into `b = 1` single boundary rim loop -> `G' = 0`).
+-- Any outer patch `(vOut, eOut, fOut, lOut)` and inner offset patch `(vIn, eIn, fIn, lIn)` of base
+-- genus `gBase` with `b ≥ 1` boundary rim components satisfy `V + 2F + 2*gBase + b ≡ E + L + 2`;
+-- bridging all `b` rims with `rTotal` quad faces produces a closed `S = 1` solid of genus `2*gBase + (b - 1)`.
+pub shell_b_rims_glued_counts :
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → TopoCounts
+shell_b_rims_glued_counts vOut eOut fOut lOut vIn eIn fIn lIn rTotal gBase b = record {
+  V = vOut + vIn;
+  E = eOut + eIn + rTotal;
+  C = 2 * (eOut + eIn + rTotal);
+  L = lOut + lIn + rTotal;
+  F = fOut + fIn + rTotal;
+  S = 1;
+  G = 2 * gBase + (b - 1)
+}
+
+pub shell_b_rim_components_glued_euler :
+    (vOut eOut fOut lOut vIn eIn fIn lIn rTotal gBase b : ℕ)
+    → 1 ≤ b
+    → vOut + 2 * fOut + 2 * gBase + b ≡ eOut + lOut + 2
+    → vIn + 2 * fIn + 2 * gBase + b ≡ eIn + lIn + 2
+    → EulerBalanced (shell_b_rims_glued_counts vOut eOut fOut lOut vIn eIn fIn lIn rTotal gBase b)
+      × ((shell_b_rims_glued_counts vOut eOut fOut lOut vIn eIn fIn lIn rTotal gBase b).C
+          ≡ 2 * (shell_b_rims_glued_counts vOut eOut fOut lOut vIn eIn fIn lIn rTotal gBase b).E)
+unfolding shell_b_rims_glued_counts
+shell_b_rim_components_glued_euler vOut eOut fOut lOut vIn eIn fIn lIn rTotal gBase b hb hOut hIn =
+  (omega, refl)

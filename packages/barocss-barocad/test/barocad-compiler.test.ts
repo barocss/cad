@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import type * as TsApi from 'typescript';
 import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine';
 import { bodyKey, emptyDoc, prefixDoc, readStudioDoc, type ModelNode, type StudioDoc, type SweepCurvePath } from '@barocss/cad-model/doc';
 // @ts-expect-error shared .mjs test helper
@@ -13,7 +17,9 @@ import {
   extractBarocadBlock,
   stripBarocadBlock,
   updateBarocadParam,
+  verifyBarocadRoundTripFixedPoint,
   verifyBarocadScript,
+  verifyStepClosedShellManifoldText,
 } from '../src/index.ts';
 
 const BUGATTI_MULTI_PART = `
@@ -4037,4 +4043,514 @@ shell tray t=2 open=[top, front]
   ]) {
     assert.equal(compileBarocad(badShell).ok, false, `expected refusal for:\n${badShell}`);
   }
+});
+
+test('architecture guard: every .ts file under packages/barocss-barocad/src/ is <= 980 lines (<= 1,000 cap) and has 0 circular imports (0 SCC cycles)', () => {
+  const pkgRoot = existsSync(resolve(process.cwd(), 'src/compiler.ts'))
+    ? process.cwd()
+    : resolve(process.cwd(), 'packages/barocss-barocad');
+  const srcRoot = resolve(pkgRoot, 'src');
+  const ts = createRequire(join(pkgRoot, 'package.json'))('typescript') as typeof TsApi;
+  const collectTsFiles = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...collectTsFiles(full));
+      else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) out.push(full);
+    }
+    return out;
+  };
+
+  const files = collectTsFiles(srcRoot);
+  assert.ok(files.length >= 18, `expected modular split (>= 18 .ts files), found ${files.length}`);
+
+  const fileSet = new Set(files);
+  const toRel = (abs: string): string => relative(srcRoot, abs).split(sep).join('/');
+
+  const resolveLocalSpec = (fromFile: string, spec: string): string | null => {
+    if (!spec.startsWith('.')) return null;
+    const raw = resolve(dirname(fromFile), spec);
+    const stripped = raw.replace(/\.(mjs|cjs|js|ts|tsx)$/, '');
+    for (const cand of [raw, `${stripped}.ts`, join(stripped, 'index.ts')]) {
+      if (existsSync(cand) && fileSet.has(cand)) return toRel(cand);
+    }
+    return null;
+  };
+
+  const adj = new Map<string, string[]>();
+  const lineLimitViolations: string[] = [];
+  const selfLoops: string[] = [];
+
+  for (const file of files) {
+    const rel = toRel(file);
+    const text = readFileSync(file, 'utf8');
+    const lineCount = text.split(/\r?\n/).length;
+    if (lineCount > 980) {
+      lineLimitViolations.push(`${rel} (${lineCount} lines > 980 hard cap)`);
+    }
+    assert.ok(lineCount <= 1000, `${rel} exceeded 1,000-line monolith guard (${lineCount} lines)`);
+
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+    const deps = new Set<string>();
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+        const target = resolveLocalSpec(file, node.moduleSpecifier.text);
+        if (target) deps.add(target);
+      } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        const target = resolveLocalSpec(file, node.moduleSpecifier.text);
+        if (target) deps.add(target);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    if (deps.has(rel)) {
+      selfLoops.push(rel);
+      deps.delete(rel);
+    }
+    adj.set(rel, [...deps].sort());
+  }
+
+  assert.deepEqual(lineLimitViolations, [], `files exceeding 980-line hard cap: ${lineLimitViolations.join(', ')}`);
+  assert.deepEqual(selfLoops, [], `self-import loops detected: ${selfLoops.join(', ')}`);
+
+  // Tarjan's Strongly Connected Components across ALL edges (runtime + type-only)
+  let indexCounter = 0;
+  const indices = new Map<string, number>();
+  const lowlink = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const cycles: string[][] = [];
+
+  const strongConnect = (v: string): void => {
+    indices.set(v, indexCounter);
+    lowlink.set(v, indexCounter);
+    indexCounter++;
+    stack.push(v);
+    onStack.add(v);
+
+    for (const w of adj.get(v) ?? []) {
+      if (!indices.has(w)) {
+        strongConnect(w);
+        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!));
+      } else if (onStack.has(w)) {
+        lowlink.set(v, Math.min(lowlink.get(v)!, indices.get(w)!));
+      }
+    }
+
+    if (lowlink.get(v) === indices.get(v)) {
+      const scc: string[] = [];
+      while (stack.length > 0) {
+        const w = stack.pop()!;
+        onStack.delete(w);
+        scc.push(w);
+        if (w === v) break;
+      }
+      if (scc.length > 1) {
+        cycles.push(scc.sort());
+      }
+    }
+  };
+
+  for (const v of adj.keys()) {
+    if (!indices.has(v)) strongConnect(v);
+  }
+
+  assert.deepEqual(
+    cycles,
+    [],
+    `circular import SCC cycles detected in packages/barocss-barocad/src/: ${JSON.stringify(cycles)}`,
+  );
+});
+
+test('Studio-free headless round-trip fixed-point oracle (verifyBarocadRoundTripFixedPoint) verifies v1-v10 construct corpus, seeded PRNG fuzz scripts, and adversarial clash/error refusals', () => {
+  const corpus: readonly { readonly name: string; readonly source: string }[] = [
+    {
+      name: 'v1-v4 box + counterbore hole + chamfer + fillet',
+      source: `
+param w = 44
+param d = 32
+param h = 18
+box block size=[w, d, h] color="#38bdf8"
+hole block d=8 through=true at=[0, 0, 0] cb_d=14 cb_depth=4
+chamfer block d=1.2
+`,
+    },
+    {
+      name: 'v8 non-convex L-shape & stadium polygon corner_r extrude',
+      source: `
+sketch l_sec on xy:
+  polygon [[0, 0], [36, 0], [36, 12], [14, 12], [14, 30], [0, 30]] corner_r=3
+extrude bracket from l_sec depth=10
+`,
+    },
+    {
+      name: 'v10.3 closed non-convex spline extrude',
+      source: `
+sketch cam_sec on xy:
+  spline [[22, 0], [10, 14], [-14, 12], [-6, 0], [-14, -12], [10, -14]]
+extrude cam_lobe from cam_sec depth=10
+`,
+    },
+    {
+      name: 'v10.3 3-section twisted smooth spline loft',
+      source: `
+sketch s0 on xy at=[0, 0, 0]:
+  spline [[18, 0], [6, 6.5], [-8, 4.5], [-16, 0], [-8, -3.5], [6, -4]]
+sketch s1 on xy at=[0, 0, 18]:
+  spline [[14.5, 5.2], [3.2, 7.6], [-8.4, 1.2], [-13, -4.8], [-5.8, -5.1], [6.4, -1.5]]
+sketch s2 on xy at=[0, 0, 36]:
+  spline [[9.8, 8.2], [0.5, 6.3], [-6.5, -1.4], [-8.8, -7.4], [-3, -5.6], [5.3, 0.8]]
+loft blade from [s0, s1, s2] smooth=true
+`,
+    },
+    {
+      name: 'v10.3 closed spline profile swept along open spline path',
+      source: `
+sketch sec on yz:
+  spline [[0, 2.6], [2.2, 0.9], [1.4, -2.2], [-1.4, -2.2], [-2.2, 0.9]]
+sketch spine on xy at=[0, 0, 4]:
+  spline [[0, 0], [18, 7], [40, -5], [64, 4]] closed=false
+sweep manifold_duct profile=sec path=spine
+`,
+    },
+    {
+      name: 'v8 hollow 3D pipe with analytic corner_r elbows',
+      source: `
+pipe manifold path=[[0, 0, 0], [32, 0, 0], [32, 28, 0], [32, 28, 26]] r=4 wall=1.2 corner_r=9
+`,
+    },
+    {
+      name: 'v8 hollow 3D pipe with smooth=true C1 cubic spline',
+      source: `
+pipe flex_hose path=[[0, 0, 0], [20, 12, 8], [44, -6, 18], [66, 8, 24]] r=3.2 wall=1 smooth=true
+`,
+    },
+    {
+      name: 'v8 hollow partial dome + full cupola dome',
+      source: `
+dome apse r=22 wall=2.2 angle=180
+dome cupola r=18 wall=2 at=[56, 0, 0]
+`,
+    },
+    {
+      name: 'v10.4 hollow round & hollow rectangular 3D struts',
+      source: `
+strut brace_round from=[0, -15, 4] to=[30, 25, 124] r=5 wall=1.4
+strut brace_rect from=[-25, -10, 0] to=[-25, 30, 60] size=[12, 8] wall=1.6
+`,
+    },
+    {
+      name: 'v10.5 multi-open-face shell open=[top, bottom] through-tube',
+      source: `
+box chimney size=[38, 28, 22]
+shell chimney t=2.5 open=[top, bottom]
+`,
+    },
+    {
+      name: 'v10.1 full 5-gear external/internal epicyclic planetary gearbox + repeat',
+      source: `
+param sun_z = 18
+param planet_z = 12
+param ring_z = 42
+param mod = 2
+let orbit_r = (sun_z + planet_z) * mod / 2
+
+part sun:
+  gear g teeth=sun_z module=mod h=8 bore=8 phase=6
+
+part planet:
+  gear g teeth=planet_z module=mod h=8 bore=5
+
+part ring_housing:
+  gear g teeth=ring_z module=mod h=8 internal=true rim=5
+
+repeat 3 circular axis=z:
+  place planet as planet at=[orbit_r, 0, 0]
+
+mate m_sp gear sun planet_1
+mate m_rp gear ring_housing planet_1
+`,
+    },
+    {
+      name: 'v10.2 linear involute rack + dual pinion gear train',
+      source: `
+let dx = 2.75 * 2 * PI
+rack rail teeth=16 module=2 h=8 base_h=5
+gear pinion_a teeth=12 module=2 h=8 bore=5 at=[-dx, 12, 0]
+gear pinion_b teeth=12 module=2 h=8 bore=5 at=[dx, 12, 0]
+gear idler teeth=16 module=2 h=8 bore=6 at=[dx, 40, 0]
+`,
+    },
+  ];
+
+  for (const entry of corpus) {
+    const rep = verifyBarocadRoundTripFixedPoint(entry.source, {
+      strictBrep: true,
+      checkStepManifold: true,
+      checkGearClash: true,
+      requireExactTextFixedPoint: true,
+    });
+    assert.equal(rep.ok, true, `[${entry.name}] round-trip oracle failed: ${rep.errors.join('; ')}`);
+    assert.equal(rep.roundTripBodyCount, rep.bodyCount, `[${entry.name}] body count mismatch`);
+    assert.equal(rep.roundTripGearCount, rep.gearCount, `[${entry.name}] gear count mismatch`);
+    assert.equal(rep.meshBoundaryEdges, 0, `[${entry.name}] expected 0 mesh boundary edges`);
+    assert.equal(rep.meshNonManifoldEdges, 0, `[${entry.name}] expected 0 mesh non-manifold edges`);
+    assert.equal(rep.stepManifold?.valid, true, `[${entry.name}] expected valid STEP CLOSED_SHELL`);
+    assert.ok(rep.volRelErr <= 1e-5, `[${entry.name}] volRelErr=${rep.volRelErr} > 1e-5`);
+    assert.ok(rep.maxAabbDiffMm <= 1e-3, `[${entry.name}] maxAabbDiffMm=${rep.maxAabbDiffMm} > 1e-3`);
+    assert.equal(rep.maxGearClashVolumeMm3, 0, `[${entry.name}] expected 0 gear/rack clash`);
+    assert.equal(rep.exactTextFixedPoint, true, `[${entry.name}] expected exact D2.trim() === D1.trim()`);
+    assert.equal(rep.fixedPointSatisfied, true);
+    assert.equal(rep.fixedPointVolRelErr, 0);
+    assert.equal(rep.astLineCountDiff, 0);
+  }
+
+  // Deterministic PRNG (`mulberry32`) seeded fuzzing across 12 randomized parametric scripts!
+  const mulberry32 = (seed: number) => {
+    let a = seed >>> 0;
+    return (): number => {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  const rng = mulberry32(0x20261226);
+  const rFixed = (lo: number, hi: number): number => Math.round((lo + rng() * (hi - lo)) * 100) / 100;
+
+  for (let seedIdx = 0; seedIdx < 12; seedIdx++) {
+    const kind = seedIdx % 4;
+    let fuzzSrc: string;
+    if (kind === 0) {
+      // Randomized external gear + rack + idler train
+      const z1 = 10 + Math.floor(rng() * 10);
+      const z2 = 8 + Math.floor(rng() * 10);
+      const rkTeeth = 8 + Math.floor(rng() * 8);
+      const mod = rFixed(1.2, 2.4);
+      const h = rFixed(5, 10);
+      const xOff = rFixed(-mod * 2, mod * 2);
+      const r1 = 0.5 * z1 * mod;
+      const r2 = 0.5 * z2 * mod;
+      const ph = rFixed(-10, 10);
+      fuzzSrc = [
+        `rack rk teeth=${rkTeeth} module=${mod} h=${h} phase=${rFixed(-1, 1)}`,
+        `gear g1 teeth=${z1} module=${mod} h=${h} at=[${xOff}, ${r1}, 0]`,
+        `gear g2 teeth=${z2} module=${mod} h=${h} at=[${xOff}, ${r1 + r1 + r2}, 0]`,
+        `gear solo teeth=12 module=${mod} h=${h} phase=${ph} at=[${xOff + 75}, 0, 0]`,
+      ].join('\n');
+    } else if (kind === 1) {
+      // Randomized multi-open shell + oblique hollow strut
+      const w = rFixed(28, 48);
+      const d = rFixed(24, 42);
+      const h = rFixed(16, 28);
+      const t = rFixed(1.5, 2.8);
+      const openSpec = seedIdx % 8 === 1 ? 'open=[top, bottom]' : 'open=[top, front]';
+      const sx = rFixed(40, 55);
+      const sy = rFixed(-20, 20);
+      const sz = rFixed(30, 55);
+      fuzzSrc = [
+        `box enclosure size=[${w}, ${d}, ${h}]`,
+        `shell enclosure t=${t} ${openSpec}`,
+        `strut arm from=[${sx}, 0, 0] to=[${sx + 18}, ${sy}, ${sz}] r=${rFixed(3.5, 5.5)} wall=1.1`,
+      ].join('\n');
+    } else if (kind === 2) {
+      // Randomized rounded polygon extrude + hollow partial dome
+      const w = rFixed(24, 38);
+      const h = rFixed(20, 32);
+      const cr = rFixed(2, 4.5);
+      const domeR = rFixed(14, 22);
+      const domeWall = rFixed(1.5, 2.8);
+      const ang = [90, 180, 270, 360][Math.floor(rng() * 4)];
+      fuzzSrc = [
+        `sketch base_sk on xy:`,
+        `  polygon [[0, 0], [${w}, 0], [${w}, ${h}], [0, ${h}]] corner_r=${cr}`,
+        `extrude plate from base_sk depth=${rFixed(6, 12)}`,
+        `dome hood r=${domeR} wall=${domeWall} angle=${ang} at=[${w + domeR + 15}, 0, 0]`,
+      ].join('\n');
+    } else {
+      // Randomized hollow corner_r pipe + internal ring & planet pair
+      const mod = rFixed(1.4, 2.2);
+      const zp = 12;
+      const zr = 28 + 2 * Math.floor(rng() * 8);
+      const cd = 0.5 * (zr - zp) * mod;
+      const pr = rFixed(2.2, 3.4);
+      const pcr = rFixed(pr + 2.5, pr + 6);
+      fuzzSrc = [
+        `gear ring teeth=${zr} module=${mod} h=7 internal=true rim=4`,
+        `gear planet teeth=${zp} module=${mod} h=7 phase=${rFixed(-12, 12)} at=[${cd}, 0, 0]`,
+        `pipe conduit path=[[0, 55, 0], [32, 55, 0], [32, 85, 22]] r=${pr} wall=0.9 corner_r=${pcr}`,
+      ].join('\n');
+    }
+
+    const rep = verifyBarocadRoundTripFixedPoint(fuzzSrc, {
+      strictBrep: true,
+      checkStepManifold: true,
+      checkGearClash: true,
+      requireExactTextFixedPoint: true,
+    });
+    assert.equal(rep.ok, true, `[PRNG fuzz #${seedIdx}] failed: ${rep.errors.join('; ')}\nsource:\n${fuzzSrc}`);
+    assert.equal(rep.exactTextFixedPoint, true, `[PRNG fuzz #${seedIdx}] D2 !== D1`);
+    assert.equal(rep.maxGearClashVolumeMm3, 0);
+  }
+
+  // Adversarial negative oracle proofs: deliberate gear-gear clash, gear-rack clash, and failed check MUST fail!
+  const clashingGearsReport = verifyBarocadRoundTripFixedPoint(
+    'gear g1 teeth=18 module=2 h=8 phase=0\ngear g2 teeth=12 module=2 h=8 phase=0 at=[30, 0, 0]',
+  );
+  assert.equal(clashingGearsReport.ok, false);
+  assert.ok(clashingGearsReport.maxGearClashVolumeMm3 > 20);
+  assert.ok(clashingGearsReport.errors.some((e) => e.includes('B-Rep boolean gear/rack clash detected')));
+
+  const clashingRackReport = verifyBarocadRoundTripFixedPoint(
+    'gear pin teeth=14 module=2 h=8 phase=0 at=[0, 14, 0]\nrack bar teeth=12 module=2 h=8 phase=0',
+  );
+  assert.equal(clashingRackReport.ok, false);
+  assert.ok(clashingRackReport.maxGearClashVolumeMm3 > 5);
+  assert.ok(clashingRackReport.errors.some((e) => e.includes('B-Rep boolean gear/rack clash detected')));
+
+  const failedCheckReport = verifyBarocadRoundTripFixedPoint(
+    'param x = 10\nbox b size=[x, 10, 10]\ncheck x > 20',
+  );
+  assert.equal(failedCheckReport.ok, false);
+  assert.ok(failedCheckReport.errors.some((e) => e.includes('check failed')));
+
+  // Critic Regression #1: Half-pitch branch-cut fmtNum rounding stability at +halfPitch (D1 vs D2 sign-flip prevention)
+  for (const [label, halfPitchSrc] of [
+    [
+      '180-deg rotated rack + pinion at halfP = pi (3.141593)',
+      'rack rk teeth=12 module=2 h=8 rot=[0, 0, 180]\ngear pin teeth=14 module=2 h=8 at=[0, -14, 0]',
+    ],
+    [
+      '27-tooth internal ring + 13-tooth planet at halfPitch = 180/13 (13.846154)',
+      'gear ring teeth=27 module=2 h=8 internal=true rim=5 phase=0\ngear planet teeth=13 module=2 h=8 at=[-14, 0, 0]',
+    ],
+    [
+      '13-tooth internal ring at explicit +halfPitch (180/13)',
+      'gear ring13 teeth=13 module=2 h=8 internal=true rim=4 phase=180/13',
+    ],
+  ] as const) {
+    const hpRep = verifyBarocadRoundTripFixedPoint(halfPitchSrc, {
+      strictBrep: true,
+      checkStepManifold: true,
+      checkGearClash: true,
+      requireExactTextFixedPoint: true,
+    });
+    assert.equal(hpRep.ok, true, `[Critic #1: ${label}] failed: ${hpRep.errors.join('; ')}\nD1:\n${hpRep.decompiled1}\nD2:\n${hpRep.decompiled2}`);
+    assert.equal(hpRep.exactTextFixedPoint, true, `[Critic #1: ${label}] expected exact D2.trim() === D1.trim()`);
+    assert.equal(hpRep.maxGearClashVolumeMm3, 0);
+  }
+
+  // Critic Regression #2: ISO 10303-42 FACE_OUTER_BOUND .F. effective sense, VERTEX_LOOP pole bound, & ADVANCED_FACE same_sense validation
+  const cubeComp = compileBarocad('box cube size=[20, 20, 20]');
+  assert.equal(cubeComp.ok, true);
+  if (cubeComp.ok) {
+    const baseStep = exportStudioStep(cubeComp.doc, { name: 'critic_cube' }).text;
+    assert.equal(verifyStepClosedShellManifoldText(baseStep).valid, true);
+
+    // Find the first FACE_OUTER_BOUND -> EDGE_LOOP and construct:
+    //  (a) Valid ISO 10303-42 reversed EDGE_LOOP + FACE_OUTER_BOUND(..., .F.)
+    //  (b) Sneaky Möbius defect: FACE_OUTER_BOUND(..., .F.) WITHOUT flipping ORIENTED_EDGE senses (raw .T./.F. still 1+1, effective 0+2!)
+    const fobMatch = baseStep.match(/(#\d+)\s*=\s*FACE_OUTER_BOUND\s*\(\s*'[^']*'\s*,\s*(#\d+)\s*,\s*\.T\.\s*\)\s*;/);
+    assert.ok(fobMatch, 'expected FACE_OUTER_BOUND in exported cube STEP');
+    const [fobFull, fobId, loopId] = fobMatch;
+    const loopRe = new RegExp(`(${loopId})\\s*=\\s*EDGE_LOOP\\s*\\(\\s*'([^']*)'\\s*,\\s*\\(([^)]+)\\)\\s*\\)\\s*;`);
+    const loopMatch = baseStep.match(loopRe);
+    assert.ok(loopMatch, 'expected matching EDGE_LOOP in exported cube STEP');
+    const oeIds = loopMatch[3].split(',').map((s) => s.trim());
+
+    // (b) Möbius defect: flip ONLY FACE_OUTER_BOUND .T. -> .F. (raw counts stay 1 .T. + 1 .F., effective counts become 2 vs 0!)
+    const mobiusStep = baseStep.replace(fobFull, `${fobId}=FACE_OUTER_BOUND('',${loopId},.F.);`);
+    const mobiusSummary = verifyStepClosedShellManifoldText(mobiusStep);
+    assert.equal(mobiusSummary.valid, false, 'expected Möbius FACE_OUTER_BOUND .F. defect to be rejected');
+    assert.ok(mobiusSummary.unbalancedEdgeCount > 0);
+
+    // (a) Valid ISO 10303-42 face bound reversal: reverse EDGE_LOOP order, flip each ORIENTED_EDGE sense in that loop, AND set FACE_OUTER_BOUND .F.
+    let validRevStep = mobiusStep.replace(
+      loopMatch[0],
+      `${loopId}=EDGE_LOOP('${loopMatch[2]}',(${[...oeIds].reverse().join(',')}));`,
+    );
+    for (const oeId of oeIds) {
+      const oeRe = new RegExp(`(${oeId}\\s*=\\s*ORIENTED_EDGE\\s*\\([^;]*?,\\s*)\\.(T|F)\\.(\\s*\\)\\s*;)`);
+      validRevStep = validRevStep.replace(oeRe, (_m, pre: string, tf: string, post: string) => `${pre}.${tf === 'T' ? 'F' : 'T'}.${post}`);
+    }
+    const validRevSummary = verifyStepClosedShellManifoldText(validRevStep);
+    assert.equal(validRevSummary.valid, true, `expected valid ISO 10303-42 FACE_OUTER_BOUND .F. cube to pass: ${JSON.stringify(validRevSummary)}`);
+
+    // (c) Raw .T. + .T. non-orientable defect on a single ORIENTED_EDGE must still be rejected
+    const firstOeRe = new RegExp(`(${oeIds[0]}\\s*=\\s*ORIENTED_EDGE\\s*\\([^;]*?,\\s*)\\.(T|F)\\.(\\s*\\)\\s*;)`);
+    const rawSameSenseStep = baseStep.replace(firstOeRe, (_m, pre: string, tf: string, post: string) => `${pre}.${tf === 'T' ? 'F' : 'T'}.${post}`);
+    const rawSameSummary = verifyStepClosedShellManifoldText(rawSameSenseStep);
+    assert.equal(rawSameSummary.valid, false);
+    assert.ok(rawSameSummary.unbalancedEdgeCount > 0);
+
+    // (d) Invalid ADVANCED_FACE same_sense boolean (.U.) must fail with danglingRefCount > 0
+    const badFaceSenseStep = baseStep.replace(
+      /(#\d+\s*=\s*ADVANCED_FACE\s*\([^;]*?,\s*)\.(T|F)\.(\s*\)\s*;)/,
+      '$1.U.$3',
+    );
+    const badFaceSenseSummary = verifyStepClosedShellManifoldText(badFaceSenseStep);
+    assert.equal(badFaceSenseSummary.valid, false);
+    assert.ok(badFaceSenseSummary.danglingRefCount > 0);
+
+    // (e) VERTEX_LOOP degenerate pole bound on ADVANCED_FACE must validate cleanly when vertex exists and fail when dangling
+    const vpMatch = baseStep.match(/(#\d+)\s*=\s*VERTEX_POINT\s*\(/);
+    assert.ok(vpMatch);
+    const existingVpId = vpMatch[1];
+    const afMatch = baseStep.match(/(#\d+\s*=\s*ADVANCED_FACE\s*\(\s*'[^']*'\s*,\s*\()([^)]+)(\)\s*,[^;]+;)/);
+    assert.ok(afMatch);
+    const withVertexLoopStep = baseStep
+      .replace(afMatch[0], `${afMatch[1]}${afMatch[2]},#999902${afMatch[3]}`)
+      .replace(
+        /(\bENDSEC\s*;\s*END-ISO-10303-21)/,
+        `#999901=VERTEX_LOOP('pole',${existingVpId});\n#999902=FACE_BOUND('pole_bound',#999901,.T.);\n$1`,
+      );
+    const vlSummary = verifyStepClosedShellManifoldText(withVertexLoopStep);
+    assert.equal(vlSummary.valid, true, `expected VERTEX_LOOP pole bound to pass: ${JSON.stringify(vlSummary)}`);
+
+    const badVertexLoopStep = withVertexLoopStep.replace(
+      `#999901=VERTEX_LOOP('pole',${existingVpId});`,
+      `#999901=VERTEX_LOOP('pole',#999999);`,
+    );
+    const badVlSummary = verifyStepClosedShellManifoldText(badVertexLoopStep);
+    assert.equal(badVlSummary.valid, false);
+    assert.ok(badVlSummary.danglingRefCount > 0);
+  }
+
+  // Critic Regression #3: Per-matched-body volume parity (+dV / -dV void swap at identical outer AABBs & identical total volume)
+  // and Stage 3 AABB drift detection when D2 !== D1 with 0 volume error and 0 line-count diff!
+  const twoHollowBoxesSrc = [
+    'box left_b size=[20, 20, 20] at=[0, 0, 0]',
+    'shell left_b t=2 open=none',
+    'box right_b size=[20, 20, 20] at=[50, 0, 0]',
+    'shell right_b t=4 open=none',
+  ].join('\n');
+  const swappedHollowBoxesDsl = [
+    'box left_b size=[20, 20, 20] at=[0, 0, 0]',
+    'shell left_b t=4 open=none',
+    'box right_b size=[20, 20, 20] at=[50, 0, 0]',
+    'shell right_b t=2 open=none',
+  ].join('\n');
+  const voidSwapReport = verifyBarocadRoundTripFixedPoint(twoHollowBoxesSrc, {
+    decompileStageFn: () => swappedHollowBoxesDsl,
+  });
+  assert.equal(voidSwapReport.ok, false, 'expected internal void swap (+dV/-dV with identical outer AABBs and total volume) to fail');
+  // Global total volumes are identical, AABBs are identical (maxAabbDiffMm === 0), but per-body volume diff is caught!
+  assert.ok(Math.abs(voidSwapReport.totalVolumeMm3 - voidSwapReport.roundTripVolumeMm3) < 1e-6);
+  assert.ok(voidSwapReport.maxAabbDiffMm < 1e-6);
+  assert.ok(voidSwapReport.volRelErr > 0.2, `expected per-matched-body volRelErr > 0.2, got ${voidSwapReport.volRelErr}`);
+  assert.ok(voidSwapReport.errors.some((e) => e.includes('Stage 2 volume relative diff')));
+
+  const stage3DriftReport = verifyBarocadRoundTripFixedPoint('box b size=[20, 20, 20] at=[1, 0, 0]', {
+    decompileStageFn: (doc, stage) => {
+      const dsl = decompileStudioDocToBarocad(doc);
+      if (stage === 1) return dsl;
+      return dsl.replace('at=[1, 0, 0]', 'at=[6, 0, 0]');
+    },
+  });
+  assert.equal(stage3DriftReport.ok, false, 'expected Stage 3 pure-translation AABB drift in D2 to fail fixedPointSatisfied');
+  assert.equal(stage3DriftReport.exactTextFixedPoint, false);
+  assert.equal(stage3DriftReport.fixedPointSatisfied, false);
+  assert.equal(stage3DriftReport.astLineCountDiff, 0);
+  assert.ok(stage3DriftReport.fixedPointVolRelErr < 1e-12);
+  assert.ok(stage3DriftReport.errors.some((e) => e.includes('stage3AabbDiffMm')));
 });
