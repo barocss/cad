@@ -24,19 +24,50 @@ export interface BarocadMaterialDef {
   readonly metalness?: number;
   readonly roughness?: number;
   readonly opacity?: number;
+  readonly clearcoat?: number;
+  readonly emissive?: string;
 }
 
 /** Compatibility alias for `BarocadMaterialDef`. */
 export type BarocadMaterial = BarocadMaterialDef;
 
 export type BarocadRenderLook = 'dark-rim' | 'studio-white' | 'matte-black' | 'warm-hero' | 'cad-clay';
-export type BarocadRenderCamera = 'iso' | 'front' | 'side' | 'top';
+export type BarocadRenderCamera =
+  | 'iso'
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'top'
+  | 'bottom'
+  | 'side'
+  | 'hero-low';
+
+export type BarocadRenderResolution = '1k' | '2k' | '4k';
+export type BarocadRenderFormat = 'png' | 'webp' | 'mp4';
+
+export interface BarocadRenderSectionSpec {
+  readonly axis: 'x' | 'y' | 'z';
+  readonly offset: number;
+}
+
+export interface BarocadRenderTurntableSpec {
+  readonly enabled: boolean;
+  readonly seconds?: number;
+}
+
+export interface BarocadRenderOutputSpec {
+  readonly resolution: BarocadRenderResolution;
+  readonly format?: BarocadRenderFormat;
+}
 
 export interface BarocadBodyAppearanceSpec {
   readonly color: string;
   readonly metallic?: number;
   readonly roughness?: number;
   readonly opacity?: number;
+  readonly clearcoat?: number;
+  readonly emissive?: string;
 }
 
 export interface BarocadRenderSpec {
@@ -45,10 +76,63 @@ export interface BarocadRenderSpec {
   readonly rim?: number;
   readonly roughness?: number;
   readonly camera?: BarocadRenderCamera;
+  readonly cameraPos?: readonly [number, number, number];
+  readonly cameraTarget?: readonly [number, number, number];
   readonly background?: string;
   readonly fov?: number;
   readonly groundShadow?: boolean;
+  readonly section?: BarocadRenderSectionSpec;
+  readonly turntable?: BarocadRenderTurntableSpec;
+  readonly output?: BarocadRenderOutputSpec;
   readonly bodyAppearances?: Readonly<Record<string, BarocadBodyAppearanceSpec>>;
+}
+
+export type BarocadMateKind = 'fastened' | 'revolute' | 'slider' | 'cylindrical';
+
+export interface BarocadMateSpec {
+  readonly id: string;
+  readonly kind: BarocadMateKind;
+  readonly partA: string;
+  readonly partB: string;
+  readonly axis?: 'x' | 'y' | 'z';
+  readonly at?: readonly [number, number, number];
+  readonly limits?: readonly [number, number];
+}
+
+export type BarocadStudyMaterial = 'steel' | 'aluminum' | 'pla' | 'abs' | 'titanium' | 'carbon';
+export type BarocadFaceDirection = 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right';
+
+export interface BarocadStudyLoadSpec {
+  readonly forceN: number;
+  readonly on: BarocadFaceDirection;
+  readonly dir?: readonly [number, number, number];
+}
+
+export interface BarocadStudySpec {
+  readonly name: string;
+  readonly material?: BarocadStudyMaterial;
+  readonly fixes: readonly BarocadFaceDirection[];
+  readonly loads: readonly BarocadStudyLoadSpec[];
+}
+
+export interface BarocadVerificationOptions {
+  readonly checkRoundTrip?: boolean;
+  readonly strictBrep?: boolean;
+}
+
+export interface BarocadVerificationReport {
+  readonly ok: boolean;
+  readonly compileMs: number;
+  readonly evalMs: number;
+  readonly bodyCount: number;
+  readonly totalVolumeMm3: number;
+  readonly partsCount: number;
+  readonly paramsCount: number;
+  readonly checksPassed: number;
+  readonly checksTotal: number;
+  readonly hasRenderSpec: boolean;
+  readonly roundTripVolRelErr: number | null;
+  readonly errors: readonly string[];
 }
 
 export interface BarocadCompileSuccess {
@@ -58,6 +142,8 @@ export interface BarocadCompileSuccess {
   readonly parts: readonly string[];
   readonly checks: readonly BarocadCheckResult[];
   readonly materials: readonly BarocadMaterialDef[];
+  readonly mates: readonly BarocadMateSpec[];
+  readonly studies: readonly BarocadStudySpec[];
   readonly render?: BarocadRenderSpec;
   readonly nodeCount: number;
   readonly evaluatedBodyCount: number;

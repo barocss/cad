@@ -90,6 +90,38 @@ function detectRevolveAxis(plane: DocPlane | undefined): 'x' | 'y' | 'z' {
   return 'y';
 }
 
+function tryDetectEllipseLoop(
+  sk: Extract<SketchNode, { profile: 'loop' }>,
+  params: Readonly<Record<string, number>>,
+): { rx: number; ry: number; cx: number; cy: number } | null {
+  if (sk.segments.length !== 4) return null;
+  if (!sk.segments.every((s) => s.kind === 'nurbs' && s.degree === 2 && s.controlPoints.length === 3)) {
+    return null;
+  }
+  const s0 = sk.segments[0] as Extract<typeof sk.segments[number], { kind: 'nurbs' }>;
+  const s1 = sk.segments[1] as Extract<typeof sk.segments[number], { kind: 'nurbs' }>;
+  const s2 = sk.segments[2] as Extract<typeof sk.segments[number], { kind: 'nurbs' }>;
+  const s3 = sk.segments[3] as Extract<typeof sk.segments[number], { kind: 'nurbs' }>;
+  const p0 = [numDim(s0.controlPoints[0][0], params), numDim(s0.controlPoints[0][1], params)];
+  const p1 = [numDim(s1.controlPoints[0][0], params), numDim(s1.controlPoints[0][1], params)];
+  const p2 = [numDim(s2.controlPoints[0][0], params), numDim(s2.controlPoints[0][1], params)];
+  const p3 = [numDim(s3.controlPoints[0][0], params), numDim(s3.controlPoints[0][1], params)];
+  const cx = (p0[0] + p2[0]) / 2;
+  const cy = (p1[1] + p3[1]) / 2;
+  const rx = (p0[0] - p2[0]) / 2;
+  const ry = (p1[1] - p3[1]) / 2;
+  if (!(rx > 1e-6 && ry > 1e-6)) return null;
+  if (
+    Math.abs(p0[1] - cy) < 1e-4 &&
+    Math.abs(p2[1] - cy) < 1e-4 &&
+    Math.abs(p1[0] - cx) < 1e-4 &&
+    Math.abs(p3[0] - cx) < 1e-4
+  ) {
+    return { rx, ry, cx, cy };
+  }
+  return null;
+}
+
 function emitSketchPrimitiveLines(
   sk: SketchNode,
   params: Readonly<Record<string, number>>,
@@ -126,6 +158,13 @@ function emitSketchPrimitiveLines(
       const cy = (a[1] + b[1]) / 2;
       const centerArgs = Math.abs(cx) > 1e-6 || Math.abs(cy) > 1e-6 ? ` cx=${fmtNum(cx)} cy=${fmtNum(cy)}` : '';
       return [`  slot w=${fmtNum(w)} h=${fmtNum(h)}${centerArgs}`];
+    }
+    const ellipse = tryDetectEllipseLoop(sk, params);
+    if (ellipse) {
+      const centerArgs = Math.abs(ellipse.cx) > 1e-6 || Math.abs(ellipse.cy) > 1e-6
+        ? ` cx=${fmtNum(ellipse.cx)} cy=${fmtNum(ellipse.cy)}`
+        : '';
+      return [`  ellipse rx=${fmtNum(ellipse.rx)} ry=${fmtNum(ellipse.ry)}${centerArgs}`];
     }
     const pts: [number, number][] = [];
     for (const seg of sk.segments) {
@@ -195,22 +234,27 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     if (paramEntries.length > 0) lines.push('');
   }
 
-  // 2. Materials & Render settings from `doc.render`
+  // 2. Materials & Render settings from `doc.render` & `doc.sectionViews`
   const materialByKey = new Map<string, string>();
   if (doc.render) {
+    const matMeta = doc.render.materials ?? {};
     const matDedupe = new Map<string, string>();
     let matSeq = 1;
     if (doc.render.appearances) {
       for (const [bKey, app] of Object.entries(doc.render.appearances)) {
         if (!app || typeof app.color !== 'string') continue;
-        const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}`;
+        const cc = typeof app.clearcoat === 'number' && Number.isFinite(app.clearcoat) ? app.clearcoat : undefined;
+        const emissive = typeof matMeta[`barocad:emissive:${bKey}`] === 'string' ? matMeta[`barocad:emissive:${bKey}`] : undefined;
+        const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${emissive ?? ''}`;
         let matName = matDedupe.get(sig);
         if (!matName) {
           matName = `mat_${matSeq++}`;
           matDedupe.set(sig, matName);
           const opacityArg = app.opacity < 0.999 ? ` opacity=${fmtNum(app.opacity)}` : '';
+          const clearcoatArg = cc !== undefined ? ` clearcoat=${fmtNum(cc)}` : '';
+          const emissiveArg = emissive ? ` emissive="${emissive}"` : '';
           lines.push(
-            `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}`,
+            `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}${clearcoatArg}${emissiveArg}`,
           );
         }
         materialByKey.set(bKey, matName);
@@ -219,10 +263,16 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     }
 
     const renderBlock: string[] = [];
+    if (typeof matMeta['barocad:look'] === 'string' && matMeta['barocad:look'].length > 0) {
+      renderBlock.push(`  look ${matMeta['barocad:look']}`);
+    }
     if (doc.render.environment) {
       const env = doc.render.environment;
       if (typeof env.exposure === 'number' && Number.isFinite(env.exposure)) {
         renderBlock.push(`  exposure ${fmtNum(env.exposure)}`);
+      }
+      if (typeof matMeta['barocad:rim'] === 'string' && Number.isFinite(Number(matMeta['barocad:rim']))) {
+        renderBlock.push(`  rim ${fmtNum(Number(matMeta['barocad:rim']))}`);
       }
       if (typeof env.top === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(env.top)) {
         renderBlock.push(`  background "${env.top}"`);
@@ -234,8 +284,46 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     if (doc.render.defaultAppearance && typeof doc.render.defaultAppearance.roughness === 'number') {
       renderBlock.push(`  roughness ${fmtNum(doc.render.defaultAppearance.roughness)}`);
     }
+    if (typeof matMeta['barocad:camera'] === 'string' && matMeta['barocad:camera'].length > 0) {
+      const camParts = [`  camera ${matMeta['barocad:camera']}`];
+      if (typeof matMeta['barocad:cameraPos'] === 'string') {
+        const p = matMeta['barocad:cameraPos'].split(',').map(Number);
+        if (p.length === 3 && p.every(Number.isFinite)) camParts.push(`pos=${fmtVec3([p[0], p[1], p[2]])}`);
+      }
+      if (typeof matMeta['barocad:cameraTarget'] === 'string') {
+        const t = matMeta['barocad:cameraTarget'].split(',').map(Number);
+        if (t.length === 3 && t.every(Number.isFinite)) camParts.push(`target=${fmtVec3([t[0], t[1], t[2]])}`);
+      }
+      renderBlock.push(camParts.join(' '));
+    }
     if (doc.render.camera && typeof doc.render.camera.fovY === 'number' && Number.isFinite(doc.render.camera.fovY)) {
       renderBlock.push(`  fov ${fmtNum(doc.render.camera.fovY)}`);
+    }
+    if (doc.sectionViews && doc.sectionViews.length > 0) {
+      const secPlane = doc.sectionViews[0]?.planes?.[0];
+      if (secPlane && Number.isFinite(secPlane.offset)) {
+        const secAxis = secPlane.axis
+          ?? (Math.abs(secPlane.normal[0]) > 0.5 ? 'x' : Math.abs(secPlane.normal[1]) > 0.5 ? 'y' : 'z');
+        renderBlock.push(`  section ${secAxis} offset=${fmtNum(secPlane.offset)}`);
+      }
+    }
+    if (doc.render.animation?.turntable || typeof matMeta['barocad:turntable'] === 'string') {
+      const enabled = typeof matMeta['barocad:turntable'] === 'string'
+        ? matMeta['barocad:turntable'] === 'true'
+        : Boolean(doc.render.animation?.turntable);
+      const secRaw = typeof matMeta['barocad:turntableSeconds'] === 'string'
+        ? Number(matMeta['barocad:turntableSeconds'])
+        : doc.render.animation?.duration;
+      const secArg = typeof secRaw === 'number' && Number.isFinite(secRaw) && secRaw >= 1 && secRaw <= 60
+        ? ` seconds=${fmtNum(secRaw)}`
+        : '';
+      renderBlock.push(`  turntable ${enabled ? 'true' : 'false'}${secArg}`);
+    }
+    if (typeof matMeta['barocad:output'] === 'string' && matMeta['barocad:output'].length > 0) {
+      const [res, fmt] = matMeta['barocad:output'].split(':');
+      if (res) {
+        renderBlock.push(`  output ${res}${fmt ? ` format=${fmt}` : ''}`);
+      }
     }
     if (renderBlock.length > 0) {
       lines.push('render:');
@@ -463,6 +551,65 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       continue;
     }
 
+    if (node.kind === 'sweep-curve') {
+      const skNode = nodes[node.sketch];
+      if (!skNode || skNode.kind !== 'sketch') continue;
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+
+      const profId = `sk_${sketchSeq++}`;
+      const profPlane = skNode.plane;
+      const profOrigin: [number, number, number] = profPlane
+        ? [profPlane.origin[0], profPlane.origin[1], profPlane.origin[2]]
+        : [0, 0, 0];
+      const profAtArg = !isZeroVec3(profOrigin) ? ` at=${fmtVec3(profOrigin)}` : '';
+      lines.push(`sketch ${profId} on ${detectPlaneName(profPlane)}${profAtArg}:`);
+      lines.push(...emitSketchPrimitiveLines(skNode, params));
+
+      const pts3 = node.path.controlPoints;
+      if (pts3.length >= 2) {
+        const pathId = `sk_${sketchSeq++}`;
+        const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
+        const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
+        const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
+        let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
+        let pathOrigin: [number, number, number] = [0, 0, 0];
+        let pts2: [number, number][];
+        if (spanZ <= spanX && spanZ <= spanY) {
+          pathPlane = 'xy';
+          pathOrigin = [0, 0, pts3[0][2]];
+          pts2 = pts3.map((p) => [p[0], p[1]]);
+        } else if (spanY <= spanX && spanY <= spanZ) {
+          pathPlane = 'xz';
+          pathOrigin = [0, pts3[0][1], 0];
+          pts2 = pts3.map((p) => [p[0], p[2]]);
+        } else {
+          pathPlane = 'yz';
+          pathOrigin = [pts3[0][0], 0, 0];
+          pts2 = pts3.map((p) => [p[1], p[2]]);
+        }
+        const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
+        lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
+        lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]`);
+        lines.push(`sweep ${id} profile=${profId} path=${pathId}${transformSuffix(rot, at)}${suffix}`);
+      }
+      continue;
+    }
+
+    if (node.kind === 'draft') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const pullAxis = typeof node.pull === 'string'
+        ? (node.pull.replace(/^-/, '') as 'x' | 'y' | 'z')
+        : 'z';
+      const axisArg = pullAxis !== 'z' ? ` axis=${pullAxis}` : '';
+      lines.push(`draft ${parentId} angle=${fmtNum(node.angle)}${axisArg}`);
+      emitTrailingTransformIfNeeded(parentId, i);
+      continue;
+    }
+
     if (node.kind === 'mirror') {
       const parentId = bodyIdOfNode.get(node.parent.node);
       if (!parentId) continue;
@@ -658,6 +805,66 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
         `pattern ${id} from ${parentId} circular count=${node.count} axis=${axis} angle=${fmtNum(span)}${centerArg}${transformSuffix(rot, at)}${suffix}`,
       );
       continue;
+    }
+  }
+
+  // 5. Assembly mates (emit when both referenced parts match emitted IDs)
+  if (doc.mates && doc.mates.length > 0) {
+    const mateLines: string[] = [];
+    for (const m of doc.mates) {
+      if (!usedIds.has(m.a.part) || !usedIds.has(m.b.part) || m.a.part === m.b.part) continue;
+      const barocadKind = m.expressions?.barocadKind
+        ?? (m.kind === 'fastened' ? 'fastened' : m.kind === 'cylindrical' ? 'cylindrical' : m.kind === 'concentric' ? 'revolute' : 'slider');
+      const parts = [`mate ${m.id} ${barocadKind} ${m.a.part} ${m.b.part}`];
+      const axisMatch = m.a.face.match(/^axis:(x|y|z)$/);
+      if (axisMatch) parts.push(`axis=${axisMatch[1]}`);
+      if (m.a.at?.offset) parts.push(`at=${fmtVec3(m.a.at.offset)}`);
+      if (m.expressions?.limitsMin !== undefined && m.expressions?.limitsMax !== undefined) {
+        parts.push(`limits=[${fmtNum(Number(m.expressions.limitsMin))}, ${fmtNum(Number(m.expressions.limitsMax))}]`);
+      }
+      mateLines.push(parts.join(' '));
+    }
+    if (mateLines.length > 0) {
+      lines.push('');
+      lines.push(...mateLines);
+    }
+  }
+
+  // 6. Simulation study
+  if (doc.simulation) {
+    const sim = doc.simulation;
+    const matMap: Record<string, string> = {
+      'steel-a36': 'steel',
+      'stainless-304': 'steel',
+      'aluminum-6061': 'aluminum',
+      'titanium-ti6al4v': 'titanium',
+      abs: 'abs',
+    };
+    const validFaces = new Set(['top', 'bottom', 'front', 'back', 'left', 'right']);
+    const studyLines: string[] = [];
+    if (matMap[sim.material]) studyLines.push(`  material ${matMap[sim.material]}`);
+    for (const fix of sim.fixedFaces) {
+      if (validFaces.has(fix.face)) studyLines.push(`  fix ${fix.face}`);
+    }
+    const dirVecMap: Record<string, [number, number, number]> = {
+      '+x': [1, 0, 0],
+      '-x': [-1, 0, 0],
+      '+y': [0, 1, 0],
+      '-y': [0, -1, 0],
+      '+z': [0, 0, 1],
+      '-z': [0, 0, -1],
+    };
+    for (const ld of sim.loads) {
+      if (validFaces.has(ld.target.face) && Number.isFinite(ld.magnitudeN) && ld.magnitudeN > 0) {
+        const dirVec = dirVecMap[ld.direction];
+        const dirArg = dirVec ? ` dir=${fmtVec3(dirVec)}` : '';
+        studyLines.push(`  load ${fmtNum(ld.magnitudeN)} on ${ld.target.face}${dirArg}`);
+      }
+    }
+    if (studyLines.length > 0) {
+      lines.push('');
+      lines.push('study primary:');
+      lines.push(...studyLines);
     }
   }
 

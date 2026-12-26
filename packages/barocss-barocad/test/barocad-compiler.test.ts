@@ -10,6 +10,7 @@ import {
   extractBarocadBlock,
   stripBarocadBlock,
   updateBarocadParam,
+  verifyBarocadScript,
 } from '../src/index.ts';
 
 const BUGATTI_MULTI_PART = `
@@ -256,7 +257,7 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
 
   assert.equal(buildBarocadDownloadFilename('My Bugatti.step'), 'My-Bugatti.barocad');
   assert.equal(buildBarocadDownloadFilename('   '), 'model.barocad');
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v2 DSL Grammar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v4 DSL Grammar'));
 });
 
 test('refuses invalid syntax, unknown references, and degenerate geometry cleanly', () => {
@@ -727,4 +728,286 @@ place pair at=[100, 0, 0]
       }
     }
   }
+});
+
+test('compiles sketch ellipse + extrude to exact analytic elliptic cylinder volume and round-trips', () => {
+  const src = `
+material glass base="#38bdf8" metalness=0.1 roughness=0.08 opacity=0.6 clearcoat=0.95
+sketch oval on xy:
+  ellipse rx=20 ry=10 cx=5 cy=-3
+extrude lens from oval depth=15 material=glass
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 1);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  const expectedVol = Math.PI * 20 * 10 * 15;
+  const relErr = Math.abs(evalRes.bodies[0].volume - expectedVol) / expectedVol;
+  assert.ok(relErr < 1e-4, `expected elliptic cylinder volume ${expectedVol.toFixed(2)}, got ${evalRes.bodies[0].volume.toFixed(2)} (relErr=${relErr.toExponential(2)})`);
+
+  // Round-trip decompile -> recompile preserves ellipse primitive and volume
+  const decompiled = decompileStudioDocToBarocad(res.doc);
+  assert.match(decompiled, /ellipse rx=20 ry=10 cx=5 cy=-3/);
+  const rt = compileBarocad(decompiled);
+  assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+  if (!rt.ok) return;
+  const rtEval = evaluateDoc(rt.doc, 1);
+  assert.equal(rtEval.ok, true);
+  if (!rtEval.ok) return;
+  assert.ok(Math.abs(rtEval.bodies[0].volume - expectedVol) / expectedVol < 1e-4);
+
+  // Refuses invalid ellipse radii
+  const bad = compileBarocad('sketch s on xy:\n  ellipse rx=-5 ry=10\nextrude e from s depth=5');
+  assert.equal(bad.ok, false);
+});
+
+test('compiles sweep along polyline path with 100% terminal nodeIdx body key parity and round-trips', () => {
+  const src = `
+material steel base="#94a3b8" metalness=0.9 roughness=0.25
+sketch sec on xy:
+  circle r=4
+sketch spine on xy:
+  path [[0, 0], [40, 0], [40, 30]]
+sweep pipe profile=sec path=spine at=[10, 0, 0] material=steel
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 1);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  assert.equal(evalRes.bodies.length, 1);
+  const body = evalRes.bodies[0];
+  assert.ok(body.volume > 2500 && body.volume < 4500, `expected swept pipe volume ~3500, got ${body.volume}`);
+  assert.ok(res.doc.bodies?.[body.key], `expected doc.bodies entry for sweep key "${body.key}"`);
+  assert.ok(res.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances entry for sweep key "${body.key}"`);
+
+  // Round-trip decompile -> compile -> evaluateDoc
+  const decompiled = decompileStudioDocToBarocad(res.doc);
+  assert.match(decompiled, /sweep /);
+  const rt = compileBarocad(decompiled);
+  assert.equal(rt.ok, true, rt.ok ? '' : `${rt.errors.join('; ')}\n${decompiled}`);
+  if (!rt.ok) return;
+  const rtEval = evaluateDoc(rt.doc, 1);
+  assert.equal(rtEval.ok, true);
+  if (!rtEval.ok) return;
+  const relErr = Math.abs(rtEval.bodies[0].volume - body.volume) / body.volume;
+  assert.ok(relErr < 1e-3, `sweep round-trip volume mismatch: ${relErr.toExponential(2)}`);
+
+  // Refuses extruding an open path sketch or sweeping along a closed sketch
+  const badExt = compileBarocad('sketch p on xy:\n  path [[0,0],[20,0]]\nextrude e from p depth=5');
+  assert.equal(badExt.ok, false);
+  const badPath = compileBarocad('sketch c on xy:\n  circle r=4\nsweep s profile=c path=c');
+  assert.equal(badPath.ok, false);
+});
+
+test('compiles draft angle on box with 100% terminal nodeIdx body key parity and refuses invalid angles', () => {
+  const src = `
+material abs_red base="#dc2626" metalness=0.05 roughness=0.4
+box housing size=[40, 30, 20] material=abs_red
+draft housing angle=5 axis=z
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 1);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  const body = evalRes.bodies[0];
+  assert.ok(body.volume > 0 && body.volume !== 40 * 30 * 20, `expected drafted volume != 24000, got ${body.volume}`);
+  assert.ok(res.doc.bodies?.[body.key], `expected doc.bodies entry for draft key "${body.key}"`);
+  assert.ok(res.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances entry for draft key "${body.key}"`);
+
+  // Round-trip decompile -> compile -> evaluateDoc
+  const decompiled = decompileStudioDocToBarocad(res.doc);
+  assert.match(decompiled, /draft /);
+  const rt = compileBarocad(decompiled);
+  assert.equal(rt.ok, true, rt.ok ? '' : `${rt.errors.join('; ')}\n${decompiled}`);
+  if (!rt.ok) return;
+  const rtEval = evaluateDoc(rt.doc, 1);
+  assert.equal(rtEval.ok, true);
+  if (!rtEval.ok) return;
+  assert.ok(Math.abs(rtEval.bodies[0].volume - body.volume) / body.volume < 1e-3);
+
+  // Refuses zero or out-of-range draft angles
+  assert.equal(compileBarocad('box b size=[20,20,20]\ndraft b angle=0').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,20]\ndraft b angle=50').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,20]\ndraft b angle=-50').ok, false);
+});
+
+test('compiles assembly mate declarations, attaches StudioDoc mates, and refuses invalid part/limits', () => {
+  const src = `
+${BUGATTI_MULTI_PART}
+mate axle_fl revolute chassis wheel_fl axis=y at=[wheelbase/2, width/2-4, wheel_r] limits=[-180, 180]
+mate axle_fr revolute chassis wheel_fr axis=y limits=[-180, 180]
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.mates.length, 2);
+  assert.equal(res.mates[0].id, 'axle_fl');
+  assert.equal(res.mates[0].kind, 'revolute');
+  assert.equal(res.mates[0].partA, 'chassis');
+  assert.equal(res.mates[0].partB, 'wheel_fl');
+  assert.equal(res.mates[0].axis, 'y');
+  assert.deepEqual(res.mates[0].limits, [-180, 180]);
+  assert.ok(res.doc.mates && res.doc.mates.length === 2);
+  assert.equal(res.doc.mates[0].id, 'axle_fl');
+
+  // Refuses unknown part, self-mate, and invalid limits (min >= max)
+  const badPart = compileBarocad('box a size=[10,10,10]\nmate m1 fastened a ghost');
+  assert.equal(badPart.ok, false);
+  if (!badPart.ok) assert.match(badPart.errors[0], /Unknown part "ghost"/);
+
+  const selfMate = compileBarocad('box a size=[10,10,10]\nmate m1 fastened a a');
+  assert.equal(selfMate.ok, false);
+
+  const badLimits = compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 slider a b axis=x limits=[10, 10]');
+  assert.equal(badLimits.ok, false);
+  if (!badLimits.ok) assert.match(badLimits.errors[0], /Invalid mate limits/);
+});
+
+test('compiles simulation study block, attaches doc.simulation, and refuses invalid load/dir', () => {
+  const src = `
+box bracket size=[80, 30, 12]
+study cantilever_load:
+  material aluminum
+  fix left
+  load 450 on right dir=[0, 0, -1]
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.studies.length, 1);
+  assert.equal(res.studies[0].name, 'cantilever_load');
+  assert.equal(res.studies[0].material, 'aluminum');
+  assert.deepEqual(res.studies[0].fixes, ['left']);
+  assert.equal(res.studies[0].loads.length, 1);
+  assert.equal(res.studies[0].loads[0].forceN, 450);
+  assert.equal(res.studies[0].loads[0].on, 'right');
+  assert.deepEqual(res.studies[0].loads[0].dir, [0, 0, -1]);
+  assert.ok(res.doc.simulation);
+  assert.equal(res.doc.simulation.material, 'aluminum-6061');
+  assert.equal(res.doc.simulation.loads[0].magnitudeN, 450);
+
+  // Refuses load <= 0 and zero direction vector
+  assert.equal(compileBarocad('box b size=[10,10,10]\nstudy s:\n  load 0 on top').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nstudy s:\n  load -100 on top').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nstudy s:\n  load 100 on top dir=[0,0,0]').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nstudy s:\n  material unobtanium').ok, false);
+});
+
+test('compiles extended material (clearcoat, emissive) and render (camera pos/target, section, turntable, output) with round-trip and validation', () => {
+  const src = `
+material headlight base="#ffffff" metalness=0.1 roughness=0.05 clearcoat=0.95 emissive="#fef08a"
+
+render:
+  look dark-rim
+  exposure 1.2
+  rim 0.9
+  roughness 0.2
+  camera hero-low pos=[180, -140, 65] target=[0, 0, 20]
+  background "#090d16"
+  fov 38
+  ground_shadow true
+  section y offset=0
+  turntable true seconds=12
+  output 4k format=mp4
+
+box lamp size=[20, 12, 8] material=headlight
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.materials[0].clearcoat, 0.95);
+  assert.equal(res.materials[0].emissive, '#fef08a');
+  assert.ok(res.render);
+  assert.equal(res.render.camera, 'hero-low');
+  assert.deepEqual(res.render.cameraPos, [180, -140, 65]);
+  assert.deepEqual(res.render.cameraTarget, [0, 0, 20]);
+  assert.deepEqual(res.render.section, { axis: 'y', offset: 0 });
+  assert.deepEqual(res.render.turntable, { enabled: true, seconds: 12 });
+  assert.deepEqual(res.render.output, { resolution: '4k', format: 'mp4' });
+
+  // Round-trip decompile -> compile preserves extended material & render fields
+  const decompiled = decompileStudioDocToBarocad(res.doc);
+  const rt = compileBarocad(decompiled);
+  assert.equal(rt.ok, true, rt.ok ? '' : `${rt.errors.join('; ')}\n${decompiled}`);
+  if (!rt.ok) return;
+  assert.equal(rt.materials[0].clearcoat, 0.95);
+  assert.equal(rt.materials[0].emissive, '#fef08a');
+  assert.equal(rt.render?.camera, 'hero-low');
+  assert.deepEqual(rt.render?.cameraPos, [180, -140, 65]);
+  assert.deepEqual(rt.render?.cameraTarget, [0, 0, 20]);
+  assert.deepEqual(rt.render?.section, { axis: 'y', offset: 0 });
+  assert.deepEqual(rt.render?.turntable, { enabled: true, seconds: 12 });
+  assert.deepEqual(rt.render?.output, { resolution: '4k', format: 'mp4' });
+
+  // Refuses out-of-range clearcoat, invalid emissive, invalid turntable seconds, invalid section axis, invalid output
+  assert.equal(compileBarocad('material m base="#fff" clearcoat=1.5\nbox b size=[10,10,10]').ok, false);
+  assert.equal(compileBarocad('material m base="#fff" emissive="yellow"\nbox b size=[10,10,10]').ok, false);
+  assert.equal(compileBarocad('render:\n  turntable true seconds=99\nbox b size=[10,10,10]').ok, false);
+  assert.equal(compileBarocad('render:\n  section w offset=0\nbox b size=[10,10,10]').ok, false);
+  assert.equal(compileBarocad('render:\n  output 8k\nbox b size=[10,10,10]').ok, false);
+});
+
+test('verifyBarocadScript headless benchmark helper passes on Bugatti, Enclosure, and Bracket scripts within 2000ms', () => {
+  const ENCLOSURE = `
+param w = 80 [50..120]
+param d = 50 [30..80]
+param h = 30 [20..60]
+param wall = 2.5 [1.5..5]
+material abs_case base="#334155" metalness=0.05 roughness=0.45
+render:
+  look studio-white
+  camera iso
+box case_body size=[w, d, h] material=abs_case
+shell case_body t=wall open=top
+hole case_body d=8 through=true at=[0, 0, 0] axis=x
+check wall * 4 < h
+`;
+  const BRACKET = `
+param span = 70 [40..120]
+material alu base="#cbd5e1" metalness=0.88 roughness=0.22
+sketch base_slot on xy:
+  slot w=span h=24
+extrude flange from base_slot depth=8 material=alu
+hole flange d=8 through=true at=[-span/2+12, 0, 0] axis=z
+hole flange d=8 through=true at=[span/2-12, 0, 0] axis=z
+check span > 30
+`;
+
+  for (const [label, script] of [
+    ['Bugatti', BUGATTI_MULTI_PART],
+    ['Enclosure', ENCLOSURE],
+    ['Bracket', BRACKET],
+  ] as const) {
+    const report = verifyBarocadScript(script, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(report.ok, true, `${label} verifyBarocadScript failed: ${report.errors.join('; ')}`);
+    assert.ok(report.bodyCount > 0, `${label} expected bodyCount > 0`);
+    assert.ok(report.totalVolumeMm3 > 0, `${label} expected totalVolumeMm3 > 0`);
+    assert.equal(report.checksPassed, report.checksTotal, `${label} checks passed`);
+    assert.ok(report.roundTripVolRelErr !== null && report.roundTripVolRelErr < 1e-3, `${label} roundTripVolRelErr=${report.roundTripVolRelErr}`);
+    assert.ok(report.compileMs + report.evalMs < 2000, `${label} latency ${report.compileMs + report.evalMs}ms exceeded 2000ms`);
+  }
+
+  // Fails cleanly on failed check assertion
+  const failedCheck = verifyBarocadScript('box b size=[10,10,10]\ncheck 10 < 5');
+  assert.equal(failedCheck.ok, false);
+  assert.equal(failedCheck.checksPassed, 0);
+  assert.equal(failedCheck.checksTotal, 1);
+
+  // Prompt stays compact (<= 120 lines)
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 120, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.split('\n').length} lines`);
 });
