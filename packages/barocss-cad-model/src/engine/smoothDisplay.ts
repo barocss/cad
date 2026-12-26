@@ -3,8 +3,8 @@ import { bodyMesh, type DisplayBuffers, type DisplayMesh } from './mesh';
 
 const cache = new WeakMap<DisplayMesh, DisplayMesh>();
 const MAX_SMOOTH_FACES = 160;
-const MAX_SMOOTH_BYTES = 1024 * 1024;
-const SMOOTH_QUALITIES = [24, 16] as const;
+const MAX_SMOOTH_BYTES = 4 * 1024 * 1024;
+const SMOOTH_QUALITIES = [24, 16, 12] as const;
 
 function sameOwners(base: DisplayMesh, next: DisplayMesh): boolean {
   return next.faces.length === base.faces.length && next.edges.length === base.edges.length

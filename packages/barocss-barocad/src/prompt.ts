@@ -59,6 +59,7 @@ Robustness rules:
 - Use \`sweep\` for tubes/pipes/handles, \`loft\` across 2+ sketches for sculpted hulls, \`draft\` for molded walls, and \`mirror\` across \`xz\` for symmetry.
 - For internal threads (\`thread ... internal=true\`), apply directly to a solid or tap-drilled (\`d - pitch\`) hole rather than pre-drilling at exact nominal diameter \`d\`.
 - If a \`part\` is referenced by \`place\`, it acts as a reusable template; otherwise it is emitted in place.
+- PBR realism: use low \`metalness=0.06..0.18\` (with optional \`clearcoat=0.3..0.5\`) for painted/powder-coated/plastic/ceramic materials and high \`metalness=0.82..0.96\` with \`clearcoat=0\` for bare metals (never combine \`metalness >= 0.5\` with \`clearcoat >= 0.35\`, which causes double-specular color washout).
 
 Example:
 \`\`\`barocad
@@ -68,7 +69,7 @@ param wheelbase = 104 [80..150]
 param wheel_r = 16 [10..24]
 param wheel_w = 12 [8..18]
 
-material paint base="#0b3d91" metalness=0.82 roughness=0.22 clearcoat=0.9
+material paint base="#0b3d91" metalness=0.12 roughness=0.22 clearcoat=0.45
 material rubber base="#1f2937" metalness=0.05 roughness=0.78
 material alloy base="#d1d5db" metalness=0.92 roughness=0.20
 
