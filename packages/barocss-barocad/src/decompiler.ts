@@ -111,32 +111,79 @@ function tryDecompileFilletedPolylinePath(
     return [dx / l, dy / l, dz / l];
   };
 
-  const points: [number, number, number][] = [[cp[0][0], cp[0][1], cp[0][2]]];
+  interface ArcSpanGeometry {
+    readonly alpha: number;
+    readonly radius: number;
+    readonly center: [number, number, number];
+    readonly uIn: [number, number, number];
+    readonly uOut: [number, number, number];
+  }
+  const inspectArcSpan = (s: number): ArcSpanGeometry | null => {
+    if (!isArcSpan(s)) return null;
+    const w1 = w[s * 3 + 1];
+    const wq = (3 * w1 - 1) / 2;
+    if (!(wq > 1e-6 && wq < 1 - 1e-7)) return null;
+    const q0 = cp[s * 3];
+    const p1 = cp[s * 3 + 1];
+    const p2 = cp[s * 3 + 2];
+    const q2 = cp[s * 3 + 3];
+    const uIn = unitVec(q0, p1);
+    const uOut = unitVec(p2, q2);
+    if (!uIn || !uOut) return null;
+    const cosAlpha = Math.max(-1, Math.min(1, dot3(uIn, uOut)));
+    const alpha = Math.acos(cosAlpha);
+    const alphaFromWeight = 2 * Math.acos(Math.max(-1, Math.min(1, wq)));
+    if (!(alpha > 1e-4 && alpha < Math.PI - 1e-3) || Math.abs(alpha - alphaFromWeight) > 1e-2) {
+      return null;
+    }
+    const sinHalf = Math.sin(alpha / 2);
+    if (!(sinHalf > 1e-7)) return null;
+    const chord = Math.hypot(q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]);
+    const radius = chord / (2 * sinHalf);
+    if (!Number.isFinite(radius) || radius <= 0) return null;
+    const nx = uOut[0] - cosAlpha * uIn[0];
+    const ny = uOut[1] - cosAlpha * uIn[1];
+    const nz = uOut[2] - cosAlpha * uIn[2];
+    const nLen = Math.hypot(nx, ny, nz);
+    if (!(nLen > 1e-9)) return null;
+    const center: [number, number, number] = [
+      q0[0] + (radius * nx) / nLen,
+      q0[1] + (radius * ny) / nLen,
+      q0[2] + (radius * nz) / nLen,
+    ];
+    return { alpha, radius, center, uIn, uOut };
+  };
+
+  const cornerVertices: [number, number, number][] = [];
   let inferredR: number | null = null;
   let s = 0;
   while (s < spanCount) {
-    if (!isArcSpan(s)) {
+    const firstArc = inspectArcSpan(s);
+    if (!firstArc) {
       s++;
       continue;
     }
     const startSpan = s;
-    while (s + 1 < spanCount && isArcSpan(s + 1)) {
-      const endPrev = cp[s * 3 + 3];
-      const p2Prev = cp[s * 3 + 2];
-      const p1Next = cp[(s + 1) * 3 + 1];
-      const tL = unitVec(p2Prev, endPrev);
-      const tR = unitVec(endPrev, p1Next);
-      if (!tL || !tR || dot3(tL, tR) < 1 - 1e-5) break;
+    let prevArc = firstArc;
+    while (s + 1 < spanCount && s - startSpan < 1) {
+      const nextArc = inspectArcSpan(s + 1);
+      if (!nextArc) break;
+      if (dot3(prevArc.uOut, nextArc.uIn) < 1 - 1e-5) break;
+      if (prevArc.alpha + nextArc.alpha >= Math.PI - 1e-3) break;
+      const centerDist = Math.hypot(
+        nextArc.center[0] - prevArc.center[0],
+        nextArc.center[1] - prevArc.center[1],
+        nextArc.center[2] - prevArc.center[2],
+      );
+      if (centerDist > 1e-3 * Math.max(1, prevArc.radius)) break;
+      prevArc = nextArc;
       s++;
     }
     const endSpan = s;
     const tStart = cp[startSpan * 3];
-    const p1Start = cp[startSpan * 3 + 1];
-    const p2End = cp[endSpan * 3 + 2];
     const tEnd = cp[endSpan * 3 + 3];
-    const uIn = unitVec(tStart, p1Start);
-    const uOut = unitVec(p2End, tEnd);
-    if (!uIn || !uOut) return null;
+    const uIn = firstArc.uIn;
+    const uOut = prevArc.uOut;
     const cosTheta = Math.max(-1, Math.min(1, dot3(uIn, uOut)));
     const theta = Math.acos(cosTheta);
     if (!(theta > 1e-4 && theta < Math.PI - 1e-3)) return null;
@@ -148,16 +195,32 @@ function tryDecompileFilletedPolylinePath(
     if (!Number.isFinite(r) || r <= 0) return null;
     if (inferredR === null) inferredR = r;
     else if (Math.abs(r - inferredR) > 1e-2 * Math.max(1, inferredR)) return null;
-    points.push([
+    cornerVertices.push([
       tStart[0] + setback * uIn[0],
       tStart[1] + setback * uIn[1],
       tStart[2] + setback * uIn[2],
     ]);
     s++;
   }
+  if (inferredR === null || cornerVertices.length === 0) return null;
+
+  const firstPt = cp[0];
   const lastPt = cp[cp.length - 1];
-  points.push([lastPt[0], lastPt[1], lastPt[2]]);
-  if (inferredR === null || points.length < 3) return null;
+  const isClosedCurve =
+    Math.hypot(lastPt[0] - firstPt[0], lastPt[1] - firstPt[1], lastPt[2] - firstPt[2]) <= 1e-5;
+  let points: [number, number, number][];
+  if (isClosedCurve && isArcSpan(spanCount - 1)) {
+    if (cornerVertices.length < 3) return null;
+    const wrapOrigin = cornerVertices[cornerVertices.length - 1];
+    points = [wrapOrigin, ...cornerVertices.slice(0, -1), [wrapOrigin[0], wrapOrigin[1], wrapOrigin[2]]];
+  } else {
+    points = [
+      [firstPt[0], firstPt[1], firstPt[2]],
+      ...cornerVertices,
+      [lastPt[0], lastPt[1], lastPt[2]],
+    ];
+  }
+  if (points.length < 3) return null;
   return { points, cornerR: inferredR };
 }
 

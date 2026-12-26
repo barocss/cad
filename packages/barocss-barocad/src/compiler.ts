@@ -358,6 +358,16 @@ function buildFilletedPolylineSweepCurvePath(
     }
   }
 
+  const isClosed =
+    Math.hypot(
+      points3D[n - 1][0] - points3D[0][0],
+      points3D[n - 1][1] - points3D[0][1],
+      points3D[n - 1][2] - points3D[0][2],
+    ) <= 1e-6;
+  if (isClosed && n < 4) {
+    throw new Error('closed path with corner_r requires at least 4 points (3 distinct vertices)');
+  }
+
   const segLens: number[] = new Array(n - 1);
   const segDirs: [number, number, number][] = new Array(n - 1);
   for (let i = 0; i < n - 1; i++) {
@@ -379,73 +389,98 @@ function buildFilletedPolylineSweepCurvePath(
     readonly uIn: [number, number, number];
     readonly uOut: [number, number, number];
   }
+  const computeCornerSpec = (
+    uIn: [number, number, number],
+    uOut: [number, number, number],
+    vertexIdx: number,
+  ): CornerFilletSpec | null => {
+    const cosTheta = clamp(dot3(uIn, uOut), -1, 1);
+    const theta = Math.acos(cosTheta);
+    if (theta >= Math.PI - 1e-3) {
+      throw new Error(`path corner_r cannot fillet a 180-degree hairpin reversal at vertex ${vertexIdx}`);
+    }
+    if (theta <= 1e-4) {
+      return null;
+    }
+    const setback = cornerR * Math.tan(theta / 2);
+    return { theta, cosTheta, setback, uIn, uOut };
+  };
+
   const corners: (CornerFilletSpec | null)[] = new Array(n).fill(null);
   const setbacks: number[] = new Array(n).fill(0);
 
   for (let i = 1; i <= n - 2; i++) {
-    const uIn = segDirs[i - 1];
-    const uOut = segDirs[i];
-    const cosTheta = clamp(dot3(uIn, uOut), -1, 1);
-    const theta = Math.acos(cosTheta);
-    if (theta >= Math.PI - 1e-3) {
-      throw new Error(`path corner_r cannot fillet a 180-degree hairpin reversal at vertex ${i}`);
-    }
-    if (theta <= 1e-4) {
-      corners[i] = null;
-      setbacks[i] = 0;
-      continue;
-    }
-    const setback = cornerR * Math.tan(theta / 2);
-    corners[i] = { theta, cosTheta, setback, uIn, uOut };
-    setbacks[i] = setback;
+    const c = computeCornerSpec(segDirs[i - 1], segDirs[i], i);
+    corners[i] = c;
+    setbacks[i] = c?.setback ?? 0;
+  }
+  if (isClosed) {
+    const wrapCorner = computeCornerSpec(segDirs[n - 2], segDirs[0], 0);
+    corners[0] = wrapCorner;
+    corners[n - 1] = wrapCorner;
+    const wrapSetback = wrapCorner?.setback ?? 0;
+    setbacks[0] = wrapSetback;
+    setbacks[n - 1] = wrapSetback;
   }
 
   for (let i = 0; i < n - 1; i++) {
-    if (setbacks[i] + setbacks[i + 1] > segLens[i] - 1e-3) {
+    if (setbacks[i] + setbacks[i + 1] > segLens[i] + 1e-6) {
       throw new Error(
         `corner_r=${cornerR} mm is too large for segment ${i} of length ${segLens[i].toFixed(2)} mm`,
       );
     }
   }
 
+  const initialStart: [number, number, number] = [
+    points3D[0][0] + setbacks[0] * segDirs[0][0],
+    points3D[0][1] + setbacks[0] * segDirs[0][1],
+    points3D[0][2] + setbacks[0] * segDirs[0][2],
+  ];
+  let curPos: [number, number, number] = initialStart;
+
   const spans: RationalCubicSpan3D[] = [];
   for (let i = 0; i < n - 1; i++) {
     const dir = segDirs[i];
-    const pStart = points3D[i];
     const pEnd = points3D[i + 1];
-    const a: [number, number, number] = [
-      pStart[0] + setbacks[i] * dir[0],
-      pStart[1] + setbacks[i] * dir[1],
-      pStart[2] + setbacks[i] * dir[2],
-    ];
-    const b: [number, number, number] = [
-      pEnd[0] - setbacks[i + 1] * dir[0],
-      pEnd[1] - setbacks[i + 1] * dir[1],
-      pEnd[2] - setbacks[i + 1] * dir[2],
-    ];
-    const legLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const a: [number, number, number] = curPos;
+    const isClosingCollinearLeg = isClosed && i === n - 2 && !corners[0];
+    const bRaw: [number, number, number] = isClosingCollinearLeg
+      ? initialStart
+      : [
+          pEnd[0] - setbacks[i + 1] * dir[0],
+          pEnd[1] - setbacks[i + 1] * dir[1],
+          pEnd[2] - setbacks[i + 1] * dir[2],
+        ];
+    const remLen = segLens[i] - setbacks[i] - setbacks[i + 1];
+    const legLen = remLen > 0 ? Math.hypot(bRaw[0] - a[0], bRaw[1] - a[1], bRaw[2] - a[2]) : 0;
     if (legLen > 1e-5) {
       spans.push({
         p0: a,
-        p1: [a[0] + (b[0] - a[0]) / 3, a[1] + (b[1] - a[1]) / 3, a[2] + (b[2] - a[2]) / 3],
-        p2: [a[0] + (2 * (b[0] - a[0])) / 3, a[1] + (2 * (b[1] - a[1])) / 3, a[2] + (2 * (b[2] - a[2])) / 3],
-        p3: b,
+        p1: [a[0] + (bRaw[0] - a[0]) / 3, a[1] + (bRaw[1] - a[1]) / 3, a[2] + (bRaw[2] - a[2]) / 3],
+        p2: [a[0] + (2 * (bRaw[0] - a[0])) / 3, a[1] + (2 * (bRaw[1] - a[1])) / 3, a[2] + (2 * (bRaw[2] - a[2])) / 3],
+        p3: bRaw,
         w1: 1,
         w2: 1,
         spanWidth: legLen,
       });
+      curPos = bRaw;
     }
 
-    const corner = i + 1 <= n - 2 ? corners[i + 1] : null;
+    const isClosingCorner = isClosed && i === n - 2;
+    const corner = i + 1 <= n - 2 ? corners[i + 1] : isClosingCorner ? corners[0] : null;
     if (corner) {
-      const pCorner = points3D[i + 1];
+      const pCorner = isClosingCorner ? points3D[0] : points3D[i + 1];
       const { theta, cosTheta, setback, uIn, uOut } = corner;
-      const tStart: [number, number, number] = b;
-      const tEnd: [number, number, number] = [
-        pCorner[0] + setback * uOut[0],
-        pCorner[1] + setback * uOut[1],
-        pCorner[2] + setback * uOut[2],
-      ];
+      // Snap tStart bit-exact to curPos (which equals corners[i].tEnd when legLen <= 1e-5),
+      // and snap the closing corner's tEnd bit-exact to initialStart so C(0) === C(1).
+      const tStart: [number, number, number] = curPos;
+      const tEnd: [number, number, number] = isClosingCorner
+        ? initialStart
+        : [
+            pCorner[0] + setback * uOut[0],
+            pCorner[1] + setback * uOut[1],
+            pCorner[2] + setback * uOut[2],
+          ];
       const nIn = normalize3([
         uOut[0] - cosTheta * uIn[0],
         uOut[1] - cosTheta * uIn[1],
@@ -493,6 +528,7 @@ function buildFilletedPolylineSweepCurvePath(
         ];
         spans.push({ p0: q0, p1, p2, p3: q2, w1: wElev, w2: wElev, spanWidth: arcSpanWidth });
       }
+      curPos = tEnd;
     }
   }
 

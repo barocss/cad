@@ -2069,6 +2069,87 @@ sweep frame_bar profile=l_sec path=route_obtuse
   if (!obtuseEval.ok) return;
   assert.ok((obtuseEval.bodies[0].volume ?? 0) > 100);
   assert.ok(obtuseEval.bodies[0].mesh.faces.every((f) => !f.facet));
+  const obtuseRt = verifyBarocadScript(obtuseLShapeSrc, { checkRoundTrip: true });
+  assert.equal(obtuseRt.ok, true, obtuseRt.errors.join('; '));
+  assert.ok((obtuseRt.roundTripVolRelErr ?? 1) < 1e-9);
+
+  // 3b. [P1-1] Zero-straight-leg back-to-back S-curve elbows (d_1 + d_2 === 8 + 8 === 16 mm middle segment)
+  const sCurveZeroLegSrc = `
+sketch sec on yz:
+  circle r=2
+sketch s_route on xy:
+  path [[0, 0, 0], [20, 0, 0], [20, 16, 0], [40, 16, 0]] corner_r=8
+sweep s_pipe profile=sec path=s_route
+`;
+  const sCurveRes = compileBarocad(sCurveZeroLegSrc);
+  assert.equal(sCurveRes.ok, true, sCurveRes.ok ? '' : sCurveRes.errors.join('; '));
+  if (!sCurveRes.ok) return;
+  const sCurveEval = evaluateDoc(sCurveRes.doc, 1);
+  assert.equal(sCurveEval.ok, true);
+  if (!sCurveEval.ok) return;
+  assert.equal(sCurveEval.bodies[0].family, 'curved', 'zero-leg S-curve must skin via smooth NURBS B-Rep');
+  assert.ok(sCurveEval.bodies[0].mesh.faces.every((f) => !f.facet), 'zero-leg S-curve must have 0 faceted triangles');
+  const sCurveExpectedVol = Math.PI * 4 * (12 + 12 + 2 * (8 * Math.PI / 2));
+  assert.ok(
+    Math.abs((sCurveEval.bodies[0].volume ?? 0) - sCurveExpectedVol) / sCurveExpectedVol < 2e-3,
+    `zero-leg S-curve volume ${sCurveEval.bodies[0].volume} vs expected ${sCurveExpectedVol}`,
+  );
+  const sCurveDecompiled = decompileStudioDocToBarocad(sCurveRes.doc);
+  assert.match(sCurveDecompiled, /\[\[0, 0\], \[20, 0\], \[20, 16\], \[40, 16\]\] corner_r=8/);
+  const sCurveRt = verifyBarocadScript(sCurveZeroLegSrc, { checkRoundTrip: true });
+  assert.equal(sCurveRt.ok, true, sCurveRt.errors.join('; '));
+  assert.ok((sCurveRt.roundTripVolRelErr ?? 1) < 1e-9, `expected exact S-curve round-trip, got ${sCurveRt.roundTripVolRelErr}`);
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(sCurveRes.doc, { name: 's_pipe' }).text).valid, true);
+
+  // Also verify zero-straight-leg 180-deg U-turn (`d_1 + d_2 === 16 mm`, same osculating center) round-trips without merging two 90-deg elbows
+  const uTurnZeroLegSrc = `
+sketch sec on yz:
+  circle r=2
+sketch u_route on xy:
+  path [[0, 0, 0], [20, 0, 0], [20, 16, 0], [0, 16, 0]] corner_r=8
+sweep u_return profile=sec path=u_route
+`;
+  const uTurnRt = verifyBarocadScript(uTurnZeroLegSrc, { checkRoundTrip: true });
+  assert.equal(uTurnRt.ok, true, uTurnRt.errors.join('; '));
+  assert.ok((uTurnRt.roundTripVolRelErr ?? 1) < 1e-9);
+
+  // 3c. [P1-2] Closed `corner_r` polyline loop (`P_0 === P_{n-1}`, 4 filleted corners including wrap-around start/end corner)
+  const closedLoopSrc = `
+sketch sec on yz:
+  circle r=2
+sketch loop_route on xy:
+  path [[0, 0], [40, 0], [40, 30], [0, 30], [0, 0]] corner_r=6
+sweep ring_frame profile=sec path=loop_route
+`;
+  const closedRes = compileBarocad(closedLoopSrc);
+  assert.equal(closedRes.ok, true, closedRes.ok ? '' : closedRes.errors.join('; '));
+  if (!closedRes.ok) return;
+  const closedEval = evaluateDoc(closedRes.doc, 1);
+  assert.equal(closedEval.ok, true);
+  if (!closedEval.ok) return;
+  const closedBody = closedEval.bodies[0];
+  assert.equal(closedBody.family, 'curved', 'closed corner_r loop must skin as smooth curved B-Rep');
+  assert.ok(closedBody.mesh.faces.every((f) => !f.facet), 'closed corner_r loop must have 0 faceted triangles');
+  const closedTopo = countNonManifoldMeshEdges(closedBody.mesh.indices, closedBody.mesh.positions);
+  assert.equal(closedTopo.boundaryEdges, 0);
+  assert.equal(closedTopo.nonManifoldEdges, 0);
+  // Theoretical Pappus volume: pi * 2^2 * (2*(40-12) + 2*(30-12) + 2*pi*6) = 4*pi*(92 + 12*pi) ≈ 1629.84714 mm^3
+  const closedExpectedVol = Math.PI * 4 * (92 + 12 * Math.PI);
+  assert.ok(
+    Math.abs((closedBody.volume ?? 0) - closedExpectedVol) / closedExpectedVol < 1e-3,
+    `closed corner_r frame volume ${closedBody.volume} must match ${closedExpectedVol} within 1e-3`,
+  );
+  const closedDecompiled = decompileStudioDocToBarocad(closedRes.doc);
+  assert.match(
+    closedDecompiled,
+    /\[\[0, 0\], \[40, 0\], \[40, 30\], \[0, 30\], \[0, 0\]\] corner_r=6/,
+    `expected 1:1 closed corner_r decompile, got:\n${closedDecompiled}`,
+  );
+  const closedRt = verifyBarocadScript(closedLoopSrc, { checkRoundTrip: true });
+  assert.equal(closedRt.ok, true, closedRt.errors.join('; '));
+  assert.ok((closedRt.roundTripVolRelErr ?? 1) < 1e-9, `expected exact closed loop round-trip, got ${closedRt.roundTripVolRelErr}`);
+  const closedStepRep = verifyStepClosedShellManifold(exportStudioStep(closedRes.doc, { name: 'ring_frame' }).text);
+  assert.equal(closedStepRep.valid, true, `closed corner_r loop STEP manifold failed: ${JSON.stringify(closedStepRep)}`);
 
   // 4. Strict refusal tests: corner_r <= profileR, overlapping corner_r on U-turn, 180-deg reversal, smooth+corner_r, 2-point path, non-positive/NaN
   const tooTightProfile = compileBarocad(`
