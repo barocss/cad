@@ -17,6 +17,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { evaluateDoc, type DisplayMesh } from '@barocss/cad-model/engine';
 import { evaluateBarocadExpr } from './expr.js';
+import { layoutVectorTextStrokes } from './glyphs.js';
 import type {
   BarocadBodyAppearanceSpec,
   BarocadCheckResult,
@@ -428,6 +429,194 @@ function buildSmoothSweepCurvePath(points3D: readonly [number, number, number][]
     controlPoints,
     weights,
   };
+}
+
+/**
+ * Builds a C1-continuous cubic NURBS 3D helix centered along Z in `[-pitch * turns / 2, +pitch * turns / 2]`.
+ * Each segment uses the exact circular arc Bézier tangent factor `(4/3) * tan(dTheta / 4)` in XY
+ * and exact linear Z progression (`z0 + dz/3`, `z1 - dz/3`) for constant pitch rate.
+ */
+function buildHelixSweepCurvePath(
+  majorR: number,
+  pitch: number,
+  turns: number,
+  left: boolean,
+  segsPerTurn = 6,
+): SweepCurvePath {
+  const s = left ? -1 : 1;
+  const totalAngle = 2 * Math.PI * turns;
+  const nSeg = Math.max(4, Math.ceil(turns * segsPerTurn));
+  const dTheta = totalAngle / nSeg;
+  const alpha = (4 / 3) * Math.tan(dTheta / 4);
+  const totalH = pitch * turns;
+  const zStart = -totalH / 2;
+  const dz = totalH / nSeg;
+
+  const controlPoints: [number, number, number][] = [[majorR, 0, zStart]];
+  const weights: number[] = [1];
+  const knots: number[] = [0, 0, 0, 0];
+
+  for (let i = 0; i < nSeg; i++) {
+    const t0 = i * dTheta;
+    const t1 = (i + 1) * dTheta;
+    const z0 = zStart + i * dz;
+    const z1 = zStart + (i + 1) * dz;
+    const c0 = Math.cos(s * t0);
+    const s0 = Math.sin(s * t0);
+    const c1 = Math.cos(s * t1);
+    const s1 = Math.sin(s * t1);
+    controlPoints.push(
+      [majorR * c0 - s * alpha * majorR * s0, majorR * s0 + s * alpha * majorR * c0, z0 + dz / 3],
+      [majorR * c1 + s * alpha * majorR * s1, majorR * s1 - s * alpha * majorR * c1, z1 - dz / 3],
+      [majorR * c1, majorR * s1, z1],
+    );
+    weights.push(1, 1, 1);
+    if (i === nSeg - 1) {
+      knots.push(1, 1, 1, 1);
+    } else {
+      const u = (i + 1) / nSeg;
+      knots.push(u, u, u);
+    }
+  }
+
+  return {
+    degree: 3,
+    knots,
+    controlPoints,
+    weights,
+  };
+}
+
+/**
+ * Builds a right-handed `DocPlane` (`xAxis × yAxis = normal`) on the specified bounding-box face,
+ * shifted along the outward normal by `normalShift` (mm).
+ */
+function buildFacePlane(
+  bounds: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] },
+  face: BarocadFaceDirection,
+  normalShift: number,
+): DocPlane {
+  const cx = (bounds.min[0] + bounds.max[0]) / 2;
+  const cy = (bounds.min[1] + bounds.max[1]) / 2;
+  const cz = (bounds.min[2] + bounds.max[2]) / 2;
+  switch (face) {
+    case 'top':
+      return { origin: [cx, cy, bounds.max[2] + normalShift], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+    case 'bottom':
+      return { origin: [cx, cy, bounds.min[2] - normalShift], normal: [0, 0, -1], xAxis: [1, 0, 0] };
+    case 'front':
+      return { origin: [bounds.max[0] + normalShift, cy, cz], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+    case 'back':
+      return { origin: [bounds.min[0] - normalShift, cy, cz], normal: [-1, 0, 0], xAxis: [0, -1, 0] };
+    case 'left':
+      return { origin: [cx, bounds.max[1] + normalShift, cz], normal: [0, 1, 0], xAxis: [-1, 0, 0] };
+    case 'right':
+      return { origin: [cx, bounds.min[1] - normalShift, cz], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+  }
+}
+
+function parseQuotedString(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const t = raw.trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    return t.slice(1, -1);
+  }
+  return t;
+}
+
+type Mat3 = readonly [
+  number, number, number,
+  number, number, number,
+  number, number, number,
+];
+
+function eulerXYZToMat3(rotDeg: readonly [number, number, number]): Mat3 {
+  const rx = (rotDeg[0] * Math.PI) / 180;
+  const ry = (rotDeg[1] * Math.PI) / 180;
+  const rz = (rotDeg[2] * Math.PI) / 180;
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const cz = Math.cos(rz), sz = Math.sin(rz);
+  // R = Rz(rz) * Ry(ry) * Rx(rx)
+  return [
+    cy * cz, sx * sy * cz - cx * sz, cx * sy * cz + sx * sz,
+    cy * sz, sx * sy * sz + cx * cz, cx * sy * sz - sx * cz,
+    -sy, sx * cy, cx * cy,
+  ];
+}
+
+function mulMat3(a: Mat3, b: Mat3): Mat3 {
+  return [
+    a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+    a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+    a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+    a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+    a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+    a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+    a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+    a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+    a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+  ];
+}
+
+function mulMat3Vec3(m: Mat3, v: readonly [number, number, number]): [number, number, number] {
+  return [
+    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+    m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+  ];
+}
+
+function mat3ToEulerXYZ(m: Mat3): [number, number, number] {
+  const sinY = clamp(-m[6], -1, 1);
+  const ry = Math.asin(sinY);
+  let rx: number;
+  let rz: number;
+  if (Math.abs(Math.cos(ry)) > 1e-6) {
+    rx = Math.atan2(m[7], m[8]);
+    rz = Math.atan2(m[3], m[0]);
+  } else {
+    rz = 0;
+    rx = sinY > 0 ? Math.atan2(m[1], m[4]) : Math.atan2(-m[1], m[4]);
+  }
+  const toDeg = 180 / Math.PI;
+  const clean = (deg: number) => (Math.abs(deg) < 1e-9 ? 0 : deg);
+  return [clean(rx * toDeg), clean(ry * toDeg), clean(rz * toDeg)];
+}
+
+function composeAffine(
+  parentRot: readonly [number, number, number],
+  parentAt: readonly [number, number, number],
+  childRot: readonly [number, number, number],
+  childAt: readonly [number, number, number],
+): { rot: [number, number, number]; at: [number, number, number] } {
+  const rp = eulerXYZToMat3(parentRot);
+  const rc = eulerXYZToMat3(childRot);
+  const r = mulMat3(rp, rc);
+  const rotatedChildAt = mulMat3Vec3(rp, childAt);
+  return {
+    rot: mat3ToEulerXYZ(r),
+    at: [
+      rotatedChildAt[0] + parentAt[0],
+      rotatedChildAt[1] + parentAt[1],
+      rotatedChildAt[2] + parentAt[2],
+    ],
+  };
+}
+
+function rotatePrincipalAxis(
+  axis: 'x' | 'y' | 'z',
+  rotDeg: readonly [number, number, number],
+): 'x' | 'y' | 'z' {
+  const vec: readonly [number, number, number] =
+    axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+  const r = rotateEulerXYZ(vec, rotDeg);
+  const ax = Math.abs(r[0]);
+  const ay = Math.abs(r[1]);
+  const az = Math.abs(r[2]);
+  if (ax >= ay && ax >= az) return 'x';
+  if (ay >= az) return 'y';
+  return 'z';
 }
 
 function buildEllipseSketchNode(
@@ -929,6 +1118,27 @@ interface PlaceStatement {
   readonly alias?: string;
   readonly atRaw?: string;
   readonly rotRaw?: string;
+  readonly color?: string;
+  readonly materialName?: string;
+}
+
+interface SubassemblyTemplate {
+  readonly name: string;
+  readonly lineNo: number;
+  readonly color?: string;
+  readonly materialName?: string;
+  readonly atRaw?: string;
+  readonly rotRaw?: string;
+  readonly places: PlaceStatement[];
+  readonly mates: SourceLine[];
+}
+
+interface ScopedMateLine {
+  readonly lineNo: number;
+  readonly text: string;
+  readonly prefix?: string;
+  readonly parentRot?: readonly [number, number, number];
+  readonly parentAt?: readonly [number, number, number];
 }
 
 interface BodyRecord {
@@ -961,7 +1171,7 @@ interface StudyBlock {
   readonly bodyLines: SourceLine[];
 }
 
-/** Compiles a BaroCAD v4 DSL script (`material`, `render:`, `part`/`place`, `sweep`, `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`. */
+/** Compiles a BaroCAD v6 DSL script (`material`, `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`, `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`. */
 export function compileBarocad(source: string, _baseDocName?: string): BarocadCompileResult {
   const errors: string[] = [];
   const kernelErrors: string[] = [];
@@ -978,8 +1188,10 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const partsList: string[] = [];
   const partTemplates = new Map<string, PartTemplate>();
   const partOrder: PartTemplate[] = [];
+  const subassemblyTemplates = new Map<string, SubassemblyTemplate>();
+  const subassemblyOrder: SubassemblyTemplate[] = [];
   const places: PlaceStatement[] = [];
-  const rawMateLines: SourceLine[] = [];
+  const rawMateLines: ScopedMateLine[] = [];
   const studyBlocks: StudyBlock[] = [];
   const renderLines: SourceLine[] = [];
   const topLevelLines: SourceLine[] = [];
@@ -1094,9 +1306,10 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     return { color, material: resolvedMat };
   };
 
-  // Pass 1: Separate top-level declarations, `render:` block, `study <name>:` blocks, `part <name>:` blocks, `mate`, and `place` statements.
+  // Pass 1: Separate top-level declarations, `render:` block, `study <name>:` blocks, `part <name>:` blocks, `subassembly <name>:` blocks, `mate`, and `place` statements.
   const rawLines = source.split(/\r?\n/);
   let currentPart: PartTemplate | null = null;
+  let currentSubassembly: SubassemblyTemplate | null = null;
   let currentStudy: StudyBlock | null = null;
   let inRenderBlock = false;
 
@@ -1125,6 +1338,31 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     }
     currentPart = null;
 
+    if (currentSubassembly && indent > 0) {
+      const subPlaceMatch = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b(.*)$/i);
+      if (subPlaceMatch) {
+        const [, partName, alias, rest] = subPlaceMatch;
+        const kv = parseKvArgs(rest);
+        currentSubassembly.places.push({
+          lineNo,
+          partName,
+          alias,
+          atRaw: kv.at,
+          rotRaw: kv.rot,
+          color: parseColor(kv.color),
+          materialName: parseIdent(kv.material),
+        });
+        continue;
+      }
+      if (/^mate\s+/i.test(text)) {
+        currentSubassembly.mates.push({ lineNo, indent, text });
+        continue;
+      }
+      errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside subassembly "${currentSubassembly.name}" (expected place or mate)`);
+      continue;
+    }
+    currentSubassembly = null;
+
     if (/^render\s*:$/i.test(text)) {
       inRenderBlock = true;
       continue;
@@ -1138,13 +1376,40 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     }
 
     if (/^mate\s+/i.test(text)) {
-      rawMateLines.push({ lineNo, indent, text });
+      rawMateLines.push({ lineNo, text });
+      continue;
+    }
+
+    const subasmMatch = text.match(/^subassembly\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+    if (subasmMatch) {
+      const [, name, restRaw] = subasmMatch;
+      if (partTemplates.has(name)) {
+        errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a part)`);
+        continue;
+      }
+      const kv = parseKvArgs(restRaw.replace(/:$/, ''));
+      currentSubassembly = {
+        name,
+        lineNo,
+        color: parseColor(kv.color),
+        materialName: parseIdent(kv.material),
+        atRaw: kv.at,
+        rotRaw: kv.rot,
+        places: [],
+        mates: [],
+      };
+      subassemblyTemplates.set(name, currentSubassembly);
+      subassemblyOrder.push(currentSubassembly);
       continue;
     }
 
     const partMatch = text.match(/^part\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
     if (partMatch) {
       const [, name, restRaw] = partMatch;
+      if (subassemblyTemplates.has(name)) {
+        errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a subassembly)`);
+        continue;
+      }
       const kv = parseKvArgs(restRaw.replace(/:$/, ''));
       currentPart = {
         name,
@@ -1164,7 +1429,15 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     if (placeMatch) {
       const [, partName, alias, rest] = placeMatch;
       const kv = parseKvArgs(rest);
-      places.push({ lineNo, partName, alias, atRaw: kv.at, rotRaw: kv.rot });
+      places.push({
+        lineNo,
+        partName,
+        alias,
+        atRaw: kv.at,
+        rotRaw: kv.rot,
+        color: parseColor(kv.color),
+        materialName: parseIdent(kv.material),
+      });
       continue;
     }
 
@@ -1709,6 +1982,213 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           const finalIdx = applyTransforms(revIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
           const look = resolveAppearance(kv, scope);
           localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const helixMatch = text.match(/^helix\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (helixMatch) {
+          const [, id, rest] = helixMatch;
+          const kv = parseKvArgs(rest);
+          const majorR = evaluateBarocadExpr(kv.r ?? kv.R ?? kv.radius ?? '', env);
+          const pitch = evaluateBarocadExpr(kv.pitch ?? kv.p ?? '', env);
+          const turns = evaluateBarocadExpr(kv.turns ?? kv.n ?? '', env);
+          const wireR = evaluateBarocadExpr(kv.wire ?? kv.wire_r ?? '', env);
+          if (
+            !Number.isFinite(majorR) ||
+            !Number.isFinite(pitch) ||
+            !Number.isFinite(turns) ||
+            !Number.isFinite(wireR)
+          ) {
+            throw new Error('helix requires finite r, pitch, turns, and wire');
+          }
+          if (wireR <= 0) throw new Error('helix requires positive wire radius');
+          if (turns <= 0) throw new Error('helix requires positive turns');
+          if (turns > 50) throw new Error('helix turns must not exceed 50');
+          if (majorR <= wireR) {
+            throw new Error(`helix major radius r (${majorR}) must be strictly greater than wire radius (${wireR})`);
+          }
+          if (pitch <= wireR * 2 * 1.02) {
+            throw new Error(
+              `helix pitch (${pitch}) must exceed 2.04 * wire (${(wireR * 2.04).toFixed(3)}) to prevent adjacent coil self-intersection`,
+            );
+          }
+          let left = false;
+          if (kv.left !== undefined) {
+            const lVal = kv.left.replace(/^["']|["']$/g, '').trim().toLowerCase();
+            if (lVal !== 'true' && lVal !== 'false') {
+              throw new Error(`Invalid helix left="${kv.left}" (expected true | false)`);
+            }
+            left = lVal === 'true';
+          }
+          const helixPath = buildHelixSweepCurvePath(majorR, pitch, turns, left, 6);
+          const skIdx = pushNode({
+            kind: 'sketch',
+            profile: 'circle',
+            center: [0, 0],
+            radius: wireR,
+            plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+          });
+          const sweepIdx = pushNode({
+            kind: 'sweep-curve',
+            sketch: skIdx,
+            name: id,
+            path: helixPath,
+          });
+          const finalIdx = applyTransforms(sweepIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const threadMatch = text.match(/^thread\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (threadMatch) {
+          const [, targetId, rest] = threadMatch;
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}" in thread`);
+          const kv = parseKvArgs(rest);
+          const d = evaluateBarocadExpr(kv.d ?? kv.diameter ?? '', env);
+          const pitch = evaluateBarocadExpr(kv.pitch ?? kv.p ?? '', env);
+          const length = evaluateBarocadExpr(kv.length ?? kv.len ?? kv.l ?? '', env);
+          if (!Number.isFinite(d) || !Number.isFinite(pitch) || !Number.isFinite(length)) {
+            throw new Error('thread requires finite d, pitch, and length');
+          }
+          if (d <= 0 || pitch <= 0 || length <= 0) {
+            throw new Error('thread requires positive d, pitch, and length');
+          }
+          if (pitch >= d * 0.5) {
+            throw new Error(`thread pitch (${pitch}) must be strictly less than d * 0.5 (${d * 0.5})`);
+          }
+          if (length < pitch) {
+            throw new Error(`thread length (${length}) must be at least one full pitch (${pitch})`);
+          }
+          const turns = length / pitch;
+          if (turns > 40) {
+            throw new Error('thread length / pitch must not exceed 40 turns');
+          }
+          let internal = false;
+          if (kv.internal !== undefined) {
+            const iv = kv.internal.replace(/^["']|["']$/g, '').trim().toLowerCase();
+            if (iv !== 'true' && iv !== 'false') {
+              throw new Error(`Invalid thread internal="${kv.internal}" (expected true | false)`);
+            }
+            internal = iv === 'true';
+          }
+          const axisRaw = (kv.axis?.toLowerCase() ?? 'z') as 'x' | 'y' | 'z';
+          if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
+            throw new Error(`Invalid thread axis "${kv.axis}" (expected x | y | z)`);
+          }
+          const at = parseVec3(kv.at, env, [0, 0, 0]);
+          const axisRot: [number, number, number] =
+            axisRaw === 'x' ? [0, 90, 0] : axisRaw === 'y' ? [-90, 0, 0] : [0, 0, 0];
+
+          let nextIdx: number;
+          if (internal) {
+            const threadNodeIdx = pushNode({
+              kind: 'thread',
+              diameter: d,
+              pitch,
+              center: [0, 0],
+              seat: length / 2,
+              length,
+              form: 'helical',
+            });
+            const orientedThreadIdx = applyTransforms(threadNodeIdx, axisRot, at);
+            nextIdx = pushNode({
+              kind: 'difference',
+              parent: { node: target.nodeIdx, side: 'solid' },
+              tool: { node: orientedThreadIdx, side: 'solid' },
+            });
+          } else {
+            const majorR = d / 2;
+            const wireR = Math.min(pitch * 0.28, majorR * 0.45);
+            const ridgePath = buildHelixSweepCurvePath(majorR, pitch, turns, false, 4);
+            const skIdx = pushNode({
+              kind: 'sketch',
+              profile: 'circle',
+              center: [0, 0],
+              radius: wireR,
+              plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+            });
+            const ridgeIdx = pushNode({
+              kind: 'sweep-curve',
+              sketch: skIdx,
+              name: `${targetId}_thread`,
+              path: ridgePath,
+            });
+            const orientedRidgeIdx = applyTransforms(ridgeIdx, axisRot, at);
+            nextIdx = pushNode({
+              kind: 'union',
+              left: { node: target.nodeIdx, side: 'solid' },
+              right: { node: orientedRidgeIdx, side: 'solid' },
+            });
+          }
+          localBodies.set(targetId, { ...target, nodeIdx: nextIdx, loftMeta: undefined });
+          continue;
+        }
+
+        const textOpMatch = text.match(/^(emboss|engrave)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (textOpMatch) {
+          const [, opRaw, targetId, rest] = textOpMatch;
+          const op = opRaw.toLowerCase() as 'emboss' | 'engrave';
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}" in ${op}`);
+          const kv = parseKvArgs(rest);
+          const label = parseQuotedString(kv.text);
+          if (!label || label.trim().length === 0) {
+            throw new Error(`${op} requires non-empty text="..."`);
+          }
+          const depth = evaluateBarocadExpr(kv.depth ?? kv.d ?? '', env);
+          if (!Number.isFinite(depth) || depth <= 0) {
+            throw new Error(`${op} requires positive finite depth`);
+          }
+          const size = kv.size !== undefined ? evaluateBarocadExpr(kv.size, env) : 6;
+          if (!Number.isFinite(size) || size <= 0) {
+            throw new Error(`${op} requires positive finite size`);
+          }
+          const faceRaw = (kv.face ? kv.face.replace(/^["']|["']$/g, '').trim().toLowerCase() : 'top') as BarocadFaceDirection;
+          if (!VALID_FACE_DIRECTIONS.has(faceRaw)) {
+            throw new Error(`Invalid ${op} face "${kv.face}" (expected top | bottom | front | back | left | right)`);
+          }
+          const offset2D: [number, number] = kv.at !== undefined ? parseVec2(kv.at, env) : [0, 0];
+          const strokes = layoutVectorTextStrokes(label, size, offset2D);
+          if (strokes.length === 0) {
+            throw new Error(`${op} text "${label}" produced no drawable strokes`);
+          }
+          const slice = evaluateTargetSlice(target.nodeIdx);
+          if (!slice.ok) {
+            throw new Error(`Could not evaluate "${targetId}" for ${op} face placement: ${slice.errorMessage}`);
+          }
+          const bounds = slice.body.mesh.bounds;
+          const margin = Math.min(0.2, Math.max(0.05, depth * 0.5));
+          const plane = op === 'emboss'
+            ? buildFacePlane(bounds, faceRaw, -margin)
+            : buildFacePlane(bounds, faceRaw, -depth);
+          const extHeight = depth + margin;
+
+          let curIdx = target.nodeIdx;
+          for (const stroke of strokes) {
+            const skNode: Extract<ModelNode, { kind: 'sketch' }> =
+              stroke.kind === 'rect'
+                ? {
+                    kind: 'sketch',
+                    profile: 'rectangle',
+                    min: [stroke.min[0], stroke.min[1]],
+                    max: [stroke.max[0], stroke.max[1]],
+                    plane,
+                  }
+                : {
+                    kind: 'sketch',
+                    profile: 'polygon',
+                    points: stroke.points.map((p) => [p[0], p[1]] as [number, number]),
+                    plane,
+                  };
+            const skIdx = pushNode(skNode);
+            const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: extHeight });
+            curIdx = op === 'emboss'
+              ? pushNode({ kind: 'union', left: { node: curIdx, side: 'solid' }, right: { node: extIdx, side: 'solid' } })
+              : pushNode({ kind: 'difference', parent: { node: curIdx, side: 'solid' }, tool: { node: extIdx, side: 'solid' } });
+          }
+          localBodies.set(targetId, { ...target, nodeIdx: curIdx, loftMeta: undefined });
           continue;
         }
 
@@ -2268,73 +2748,206 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     };
   }
 
-  const resolvePartMaterial = (part: PartTemplate): { color?: string; material?: BarocadMaterialDef } => {
-    if (part.materialName) {
-      const mat = materialsMap.get(part.materialName);
-      if (!mat) throw new Error(`Unknown material "${part.materialName}" on part "${part.name}"`);
-      return { color: part.color ?? mat.base, material: mat };
+  const resolveTemplateMaterial = (
+    spec: { readonly name?: string; readonly color?: string; readonly materialName?: string },
+    label: string,
+  ): { color?: string; material?: BarocadMaterialDef } => {
+    if (spec.materialName) {
+      const mat = materialsMap.get(spec.materialName);
+      if (!mat) throw new Error(`Unknown material "${spec.materialName}" on ${label}`);
+      return { color: spec.color ?? mat.base, material: mat };
     }
-    return { color: part.color };
+    return { color: spec.color };
   };
 
-  const placedNames = new Set(places.map((p) => p.partName));
+  const mergeAppearance = (
+    overrideLook: { color?: string; material?: BarocadMaterialDef },
+    baseLook: { color?: string; material?: BarocadMaterialDef },
+  ): { color?: string; material?: BarocadMaterialDef } => ({
+    color: overrideLook.color ?? baseLook.color,
+    material: overrideLook.material ?? baseLook.material,
+  });
+
+  // Collect all template names referenced by any `place` (top-level or inside any `subassembly`)
+  // so referenced parts & subassemblies act as reusable templates rather than emitting at the origin.
+  const placedNames = new Set<string>(places.map((p) => p.partName));
+  for (const sub of subassemblyOrder) {
+    for (const pl of sub.places) {
+      placedNames.add(pl.partName);
+    }
+  }
+
+  // Upfront DFS cycle detection across all declared subassemblies (catches cycles even when unplaced).
+  const cycleVisitState = new Map<string, 'visiting' | 'done'>();
+  const detectSubassemblyCycle = (subName: string, stack: string[]): boolean => {
+    const state = cycleVisitState.get(subName);
+    if (state === 'done') return false;
+    const sub = subassemblyTemplates.get(subName);
+    if (!sub) return false;
+    cycleVisitState.set(subName, 'visiting');
+    stack.push(subName);
+    for (const pl of sub.places) {
+      if (!subassemblyTemplates.has(pl.partName)) continue;
+      const idx = stack.indexOf(pl.partName);
+      if (idx >= 0) {
+        const cycle = [...stack.slice(idx), pl.partName].join(' -> ');
+        errors.push(`Line ${pl.lineNo}: Cyclic subassembly reference detected: ${cycle}`);
+        stack.pop();
+        cycleVisitState.set(subName, 'done');
+        return true;
+      }
+      if (detectSubassemblyCycle(pl.partName, stack)) {
+        stack.pop();
+        cycleVisitState.set(subName, 'done');
+        return true;
+      }
+    }
+    stack.pop();
+    cycleVisitState.set(subName, 'done');
+    return false;
+  };
+  for (const sub of subassemblyOrder) {
+    if (!cycleVisitState.has(sub.name)) {
+      detectSubassemblyCycle(sub.name, []);
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors, kernelErrors };
+
+  const instantiateTarget = (
+    targetName: string,
+    instancePrefix: string,
+    parentRot: [number, number, number],
+    parentAt: [number, number, number],
+    overrideLook: { color?: string; material?: BarocadMaterialDef },
+    callStack: readonly string[],
+  ): void => {
+    const partTpl = partTemplates.get(targetName);
+    if (partTpl) {
+      const tplAt = parseVec3(partTpl.atRaw, env, [0, 0, 0]);
+      const tplRot = parseVec3(partTpl.rotRaw, env, [0, 0, 0]);
+      const composed = composeAffine(parentRot, parentAt, tplRot, tplAt);
+      const tplLook = resolveTemplateMaterial(partTpl, `part "${partTpl.name}"`);
+      const finalLook = mergeAppearance(overrideLook, tplLook);
+      partsList.push(instancePrefix);
+      emitGeometryLines(partTpl.bodyLines, {
+        prefix: instancePrefix,
+        defaultColor: finalLook.color,
+        defaultMaterial: finalLook.material,
+        instanceAt: composed.at,
+        instanceRot: composed.rot,
+      });
+      return;
+    }
+
+    const subTpl = subassemblyTemplates.get(targetName);
+    if (subTpl) {
+      if (callStack.includes(targetName)) {
+        const cycle = [...callStack, targetName].join(' -> ');
+        throw new Error(`Cyclic subassembly reference detected: ${cycle}`);
+      }
+      const subAt = parseVec3(subTpl.atRaw, env, [0, 0, 0]);
+      const subRot = parseVec3(subTpl.rotRaw, env, [0, 0, 0]);
+      const composedSub = composeAffine(parentRot, parentAt, subRot, subAt);
+      const subLook = resolveTemplateMaterial(subTpl, `subassembly "${subTpl.name}"`);
+      const inheritedLook = mergeAppearance(overrideLook, subLook);
+      partsList.push(instancePrefix);
+
+      // Count unaliased occurrences per target name inside this subassembly:
+      // single unaliased `place rim` gets local name `rim`; repeated unaliased placements get `rim_1`, `rim_2`.
+      const unaliasedTotals = new Map<string, number>();
+      for (const pl of subTpl.places) {
+        if (!pl.alias) {
+          unaliasedTotals.set(pl.partName, (unaliasedTotals.get(pl.partName) ?? 0) + 1);
+        }
+      }
+      const unaliasedSeen = new Map<string, number>();
+      const nextStack = [...callStack, targetName];
+
+      for (const pl of subTpl.places) {
+        let localId: string;
+        if (pl.alias) {
+          localId = pl.alias;
+        } else {
+          const total = unaliasedTotals.get(pl.partName) ?? 1;
+          const idx = (unaliasedSeen.get(pl.partName) ?? 0) + 1;
+          unaliasedSeen.set(pl.partName, idx);
+          localId = total === 1 ? pl.partName : `${pl.partName}_${idx}`;
+        }
+        const plAt = parseVec3(pl.atRaw, env, [0, 0, 0]);
+        const plRot = parseVec3(pl.rotRaw, env, [0, 0, 0]);
+        const childAffine = composeAffine(composedSub.rot, composedSub.at, plRot, plAt);
+        const plLook = resolveTemplateMaterial(pl, `place "${pl.partName}"`);
+        const childLook = mergeAppearance(plLook, inheritedLook);
+        instantiateTarget(
+          pl.partName,
+          `${instancePrefix}.${localId}`,
+          childAffine.rot,
+          childAffine.at,
+          childLook,
+          nextStack,
+        );
+      }
+
+      for (const mateLine of subTpl.mates) {
+        rawMateLines.push({
+          lineNo: mateLine.lineNo,
+          text: mateLine.text,
+          prefix: instancePrefix,
+          parentRot: composedSub.rot,
+          parentAt: composedSub.at,
+        });
+      }
+      return;
+    }
+
+    throw new Error(`Unknown part "${targetName}" (no matching part or subassembly) in place statement`);
+  };
+
   for (const part of partOrder) {
     if (placedNames.has(part.name)) continue;
     try {
-      const partAt = parseVec3(part.atRaw, env, [0, 0, 0]);
-      const partRot = parseVec3(part.rotRaw, env, [0, 0, 0]);
-      const partLook = resolvePartMaterial(part);
-      partsList.push(part.name);
-      emitGeometryLines(part.bodyLines, {
-        prefix: part.name,
-        defaultColor: partLook.color,
-        defaultMaterial: partLook.material,
-        instanceAt: partAt,
-        instanceRot: partRot,
-      });
+      instantiateTarget(part.name, part.name, [0, 0, 0], [0, 0, 0], {}, []);
     } catch (err) {
       errors.push(`Line ${part.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
+  for (const sub of subassemblyOrder) {
+    if (placedNames.has(sub.name)) continue;
+    try {
+      instantiateTarget(sub.name, sub.name, [0, 0, 0], [0, 0, 0], {}, []);
+    } catch (err) {
+      errors.push(`Line ${sub.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   const placeCounts = new Map<string, number>();
   for (const pl of places) {
-    const tpl = partTemplates.get(pl.partName);
-    if (!tpl) {
-      errors.push(`Line ${pl.lineNo}: Unknown part "${pl.partName}" in place statement`);
-      continue;
-    }
     try {
       const n = (placeCounts.get(pl.partName) ?? 0) + 1;
       placeCounts.set(pl.partName, n);
       const instanceId = pl.alias ?? `${pl.partName}_${n}`;
-      const tplAt = parseVec3(tpl.atRaw, env, [0, 0, 0]);
-      const tplRot = parseVec3(tpl.rotRaw, env, [0, 0, 0]);
       const plAt = parseVec3(pl.atRaw, env, [0, 0, 0]);
       const plRot = parseVec3(pl.rotRaw, env, [0, 0, 0]);
-      const tplLook = resolvePartMaterial(tpl);
-      partsList.push(instanceId);
-      emitGeometryLines(tpl.bodyLines, {
-        prefix: instanceId,
-        defaultColor: tplLook.color,
-        defaultMaterial: tplLook.material,
-        instanceAt: [tplAt[0] + plAt[0], tplAt[1] + plAt[1], tplAt[2] + plAt[2]],
-        instanceRot: [tplRot[0] + plRot[0], tplRot[1] + plRot[1], tplRot[2] + plRot[2]],
-      });
+      const plLook = resolveTemplateMaterial(pl, `place "${pl.partName}"`);
+      instantiateTarget(pl.partName, instanceId, plRot, plAt, plLook, []);
     } catch (err) {
       errors.push(`Line ${pl.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  // Validate assembly `mate` declarations against emitted parts & bodies.
+  // Validate assembly `mate` declarations (top-level and expanded subassembly mates) against emitted parts & bodies.
   const validPartRefs = new Set<string>([...partsList, ...emittedBodies.keys()]);
-  for (const { lineNo, text } of rawMateLines) {
+  for (const { lineNo, text, prefix, parentRot, parentAt } of rawMateLines) {
     try {
       const m = text.match(/^mate\s+([A-Za-z_][A-Za-z0-9_-]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\b(.*)$/i);
       if (!m) {
         throw new Error('Invalid mate syntax (expected mate <id> <fastened|revolute|slider|cylindrical> <partA> <partB> [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]])');
       }
-      const [, id, kindRaw, partA, partB, rest] = m;
+      const [, rawId, kindRaw, rawPartA, rawPartB, rest] = m;
+      const id = prefix ? `${prefix}.${rawId}` : rawId;
+      const partA = prefix ? `${prefix}.${rawPartA}` : rawPartA;
+      const partB = prefix ? `${prefix}.${rawPartB}` : rawPartB;
       const kind = kindRaw.toLowerCase() as BarocadMateKind;
       if (!VALID_MATE_KINDS.has(kind)) {
         throw new Error(`Invalid mate kind "${kindRaw}" (expected fastened | revolute | slider | cylindrical)`);
@@ -2355,9 +2968,13 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         if (a !== 'x' && a !== 'y' && a !== 'z') {
           throw new Error(`Invalid mate axis "${kv.axis}" (expected x | y | z)`);
         }
-        axis = a;
+        axis = parentRot ? rotatePrincipalAxis(a, parentRot) : a;
       }
-      const at = kv.at !== undefined ? parseVec3(kv.at, env, [0, 0, 0]) : undefined;
+      let at = kv.at !== undefined ? parseVec3(kv.at, env, [0, 0, 0]) : undefined;
+      if (at && parentRot && parentAt) {
+        const rotatedAt = rotateEulerXYZ(at, parentRot);
+        at = [rotatedAt[0] + parentAt[0], rotatedAt[1] + parentAt[1], rotatedAt[2] + parentAt[2]];
+      }
       let limits: readonly [number, number] | undefined;
       if (kv.limits !== undefined) {
         const [minVal, maxVal] = parseVec2(kv.limits, env);

@@ -257,7 +257,12 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
 
   assert.equal(buildBarocadDownloadFilename('My Bugatti.step'), 'My-Bugatti.barocad');
   assert.equal(buildBarocadDownloadFilename('   '), 'model.barocad');
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v5 DSL Grammar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v6 DSL Grammar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('helix '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('thread '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('emboss '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('engrave '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('subassembly '));
 });
 
 test('refuses invalid syntax, unknown references, and degenerate geometry cleanly', () => {
@@ -1434,5 +1439,300 @@ fillet b r=1 edges=vertical
       slantedRes.warnings.some((w) => /edges=vertical matched 0 edges/.test(w)),
       `20-degree slanted edges must not match edges=vertical, got warnings: ${slantedRes.warnings.join('; ')}`,
     );
+  }
+});
+
+test('v6: helix compiles watertight right/left-handed 3D coil springs with closed-form volume & refusal guards', () => {
+  const springSrc = `
+material steel base="#94a3b8" metalness=0.9 roughness=0.2
+helix rh r=10 pitch=6 turns=3 wire=1.5 material=steel
+helix lh r=8 pitch=5 turns=2 wire=1 left=true at=[30, 0, 5]
+`;
+  const res = compileBarocad(springSrc);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 2);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+
+  const rhBody = evalRes.bodies.find((b) => res.doc.bodies?.[b.key]?.name === 'rh');
+  const lhBody = evalRes.bodies.find((b) => res.doc.bodies?.[b.key]?.name === 'lh');
+  assert.ok(rhBody && lhBody, 'expected both rh and lh helix bodies');
+
+  // Watertight (0 boundary edges)
+  assert.equal(rhBody.mesh.edges.filter((e) => e.boundary).length, 0, 'rh helix must be watertight');
+  assert.equal(lhBody.mesh.edges.filter((e) => e.boundary).length, 0, 'lh helix must be watertight');
+
+  // Exact Pappus/Guldinus closed-form volume: pi * wire^2 * (turns * sqrt((2*pi*R)^2 + pitch^2))
+  const expectedRhVol = Math.PI * 1.5 * 1.5 * (3 * Math.hypot(2 * Math.PI * 10, 6));
+  const rhRelErr = Math.abs(rhBody.volume - expectedRhVol) / expectedRhVol;
+  assert.ok(rhRelErr < 2e-3, `rh helix volume relErr too large: ${rhRelErr} (got ${rhBody.volume}, expected ${expectedRhVol})`);
+
+  // Exact XY bounds: [-R - wire, +R + wire] = [-11.5, 11.5]
+  assert.ok(Math.abs(rhBody.mesh.bounds.min[0] - (-11.5)) < 0.05);
+  assert.ok(Math.abs(rhBody.mesh.bounds.max[0] - 11.5) < 0.05);
+  assert.ok(Math.abs(rhBody.mesh.bounds.min[1] - (-11.5)) < 0.05);
+  assert.ok(Math.abs(rhBody.mesh.bounds.max[1] - 11.5) < 0.05);
+
+  // Translated LH coil center around [30, 0, 5] with R+wire = 9
+  assert.ok(Math.abs(lhBody.mesh.bounds.min[0] - 21) < 0.05);
+  assert.ok(Math.abs(lhBody.mesh.bounds.max[0] - 39) < 0.05);
+  assert.ok(Math.abs((lhBody.mesh.bounds.min[2] + lhBody.mesh.bounds.max[2]) / 2 - 5) < 0.05);
+
+  // Strict refusal guards
+  const badHelices = [
+    'helix bad r=2 pitch=6 turns=2 wire=2',      // r <= wire
+    'helix bad r=10 pitch=3 turns=2 wire=1.5',   // pitch <= wire * 2 * 1.02 (3 <= 3.06)
+    'helix bad r=10 pitch=6 turns=0 wire=1.5',   // turns <= 0
+    'helix bad r=10 pitch=6 turns=2 wire=0',     // wire <= 0
+    'helix bad r=10 pitch=6 turns=2 wire=1 left=sideways',
+  ];
+  for (const bad of badHelices) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for: ${bad}`);
+  }
+});
+
+test('v6: thread builds watertight external & internal metric threads with volume deltas and refusal guards', () => {
+  // 1. External thread on cylinder (r=5, h=12 -> base vol = pi*25*12 = 942.48)
+  const extBaseVol = Math.PI * 5 * 5 * 12;
+  const extRes = compileBarocad(`
+cylinder bolt r=5 h=12
+thread bolt d=10 pitch=2 length=6
+`);
+  assert.equal(extRes.ok, true, extRes.ok ? '' : extRes.errors.join('; '));
+  if (!extRes.ok) return;
+  const extEval = evaluateDoc(extRes.doc, 1);
+  assert.equal(extEval.ok, true);
+  if (!extEval.ok) return;
+  assert.equal(extEval.bodies.length, 1);
+  assert.equal(extEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0, 'external thread must be watertight');
+  assert.ok(
+    extEval.bodies[0].volume > extBaseVol + 15,
+    `external thread must strictly increase cylinder volume (${extEval.bodies[0].volume} vs base ${extBaseVol})`,
+  );
+
+  // 2. Internal thread in plate (20x20x10 -> base vol = 4000) along Z and along X
+  const intRes = compileBarocad(`
+box plate size=[20, 20, 10]
+thread plate d=10 pitch=2 length=10 internal=true
+`);
+  assert.equal(intRes.ok, true, intRes.ok ? '' : intRes.errors.join('; '));
+  if (!intRes.ok) return;
+  const intEval = evaluateDoc(intRes.doc, 1);
+  assert.equal(intEval.ok, true);
+  if (!intEval.ok) return;
+  assert.equal(intEval.bodies.length, 1);
+  assert.equal(intEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0, 'internal thread must be watertight');
+  assert.ok(
+    intEval.bodies[0].volume < 4000 - 400,
+    `internal thread must strictly decrease plate volume (${intEval.bodies[0].volume} vs 4000)`,
+  );
+
+  // 3. Internal thread along axis=x with offset
+  const intXRes = compileBarocad(`
+box block size=[10, 20, 20]
+thread block d=8 pitch=1.5 length=10 internal=true axis=x at=[0, 2, 0]
+`);
+  assert.equal(intXRes.ok, true, intXRes.ok ? '' : intXRes.errors.join('; '));
+  if (intXRes.ok) {
+    const intXEval = evaluateDoc(intXRes.doc, 1);
+    assert.equal(intXEval.ok, true);
+    if (intXEval.ok) {
+      assert.ok(intXEval.bodies[0].volume < 4000 - 200);
+    }
+  }
+
+  // 4. Strict refusal guards
+  const badThreads = [
+    'cylinder c r=5 h=12\nthread c d=10 pitch=5 length=10',     // pitch >= d * 0.5
+    'cylinder c r=5 h=12\nthread c d=10 pitch=2 length=1.5',    // length < pitch
+    'cylinder c r=5 h=12\nthread c d=0 pitch=2 length=10',      // d <= 0
+    'cylinder c r=5 h=12\nthread c d=10 pitch=0 length=10',     // pitch <= 0
+    'cylinder c r=5 h=12\nthread c d=10 pitch=2 length=0',      // length <= 0
+    'cylinder c r=5 h=12\nthread c d=10 pitch=2 length=6 axis=w',
+    'cylinder c r=5 h=12\nthread c d=10 pitch=2 length=6 internal=yes',
+  ];
+  for (const bad of badThreads) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for: ${bad}`);
+  }
+});
+
+test('v6: emboss and engrave build watertight 3D vector text on top & front faces with exact volume deltas and refusal guards', () => {
+  const baseVol = 40 * 20 * 10; // 8000 mm^3
+
+  // 1. Emboss on top face -> strictly increases volume & raises maxZ by +1.5mm
+  const embossRes = compileBarocad(`
+box plate size=[40, 20, 10]
+emboss plate text="V6" depth=1.5 size=6 face=top
+`);
+  assert.equal(embossRes.ok, true, embossRes.ok ? '' : embossRes.errors.join('; '));
+  if (!embossRes.ok) return;
+  const embossEval = evaluateDoc(embossRes.doc, 1);
+  assert.equal(embossEval.ok, true);
+  if (!embossEval.ok) return;
+  assert.equal(embossEval.bodies.length, 1);
+  assert.equal(embossEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0, 'embossed plate must be watertight');
+  assert.ok(
+    embossEval.bodies[0].volume > baseVol + 10,
+    `emboss must strictly increase volume (${embossEval.bodies[0].volume} vs ${baseVol})`,
+  );
+  assert.ok(
+    Math.abs(embossEval.bodies[0].mesh.bounds.max[2] - 6.5) < 0.05,
+    `emboss on top face must raise maxZ from 5 to 6.5, got ${embossEval.bodies[0].mesh.bounds.max[2]}`,
+  );
+
+  // 2. Engrave on front (+X) face with offset at=[0, 1] -> strictly decreases volume, keeps maxX=20
+  const engraveRes = compileBarocad(`
+box plate size=[40, 20, 10]
+engrave plate text="A-1" depth=1.0 size=5 face=front at=[0, 1]
+`);
+  assert.equal(engraveRes.ok, true, engraveRes.ok ? '' : engraveRes.errors.join('; '));
+  if (!engraveRes.ok) return;
+  const engraveEval = evaluateDoc(engraveRes.doc, 1);
+  assert.equal(engraveEval.ok, true);
+  if (!engraveEval.ok) return;
+  assert.equal(engraveEval.bodies.length, 1);
+  assert.equal(engraveEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0, 'engraved plate must be watertight');
+  assert.ok(
+    engraveEval.bodies[0].volume < baseVol - 5,
+    `engrave must strictly decrease volume (${engraveEval.bodies[0].volume} vs ${baseVol})`,
+  );
+  assert.ok(
+    Math.abs(engraveEval.bodies[0].mesh.bounds.max[0] - 20) < 0.05,
+    `engrave must not protrude past front face maxX=20, got ${engraveEval.bodies[0].mesh.bounds.max[0]}`,
+  );
+
+  // 3. Strict refusal guards
+  const badTextOps = [
+    'box b size=[20, 20, 10]\nemboss b text="" depth=1',
+    'box b size=[20, 20, 10]\nemboss b text="   " depth=1',
+    'box b size=[20, 20, 10]\nengrave b text="A!" depth=1',
+    'box b size=[20, 20, 10]\nemboss b text="OK" depth=0',
+    'box b size=[20, 20, 10]\nemboss b text="OK" depth=1 size=-2',
+    'box b size=[20, 20, 10]\nemboss b text="OK" depth=1 face=diagonal',
+  ];
+  for (const bad of badTextOps) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for: ${bad}`);
+  }
+});
+
+test('v6: subassembly supports hierarchical instancing, exact affine composition, mate propagation, material overrides, and cycle refusal', () => {
+  // 1. Wheel unit subassembly placed at 2 positions/rotations + nested axle_pair with 90-deg parent rotation
+  const subasmSrc = `
+material rubber base="#1f2937" metalness=0.05 roughness=0.8
+material alloy base="#d1d5db" metalness=0.9 roughness=0.2
+material gold base="#eab308" metalness=0.95 roughness=0.15
+
+part rim material=alloy:
+  cylinder hub r=8 h=8 axis=y
+
+part tire material=rubber:
+  torus tread R=14 r=3 axis=y
+
+subassembly wheel_unit:
+  place rim at=[0, 0, 0]
+  place tire at=[0, 0, 0]
+  mate axle revolute rim tire axis=y at=[0, 0, 0] limits=[-180, 180]
+
+subassembly axle_pair:
+  place wheel_unit as left at=[0, 30, 0]
+  place wheel_unit as right at=[0, -30, 0] rot=[0, 0, 180]
+
+place wheel_unit as front_left at=[80, 50, 20] rot=[0, 0, 0]
+place wheel_unit as front_right at=[80, -50, 20] rot=[0, 0, 180] material=gold
+place axle_pair as rear_axle at=[-80, 0, 20] rot=[0, 0, 90]
+`;
+  const res = compileBarocad(subasmSrc);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+
+  // 2 standalone wheel_units (4 bodies) + 1 axle_pair containing 2 wheel_units (4 bodies) = 8 bodies total (templates NOT emitted at origin!)
+  assert.equal(res.evaluatedBodyCount, 8);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  const bodyByName = new Map(
+    evalRes.bodies.map((b) => [res.doc.bodies?.[b.key]?.name ?? '', b]),
+  );
+
+  // Verify body naming & material override
+  assert.ok(bodyByName.has('front_left.rim.hub'));
+  assert.ok(bodyByName.has('front_left.tire.tread'));
+  assert.ok(bodyByName.has('front_right.rim.hub'));
+  assert.ok(bodyByName.has('front_right.tire.tread'));
+  assert.ok(bodyByName.has('rear_axle.left.rim.hub'));
+  assert.ok(bodyByName.has('rear_axle.right.rim.hub'));
+
+  // Verify front_right material=gold override applied to its child bodies
+  const frHubKey = bodyByName.get('front_right.rim.hub')!.key;
+  assert.equal(res.render?.bodyAppearances?.[frHubKey]?.color, '#eab308');
+
+  // Verify exact affine composition R_parent * p_child + t_parent on nested `rear_axle`:
+  // rear_axle is at [-80, 0, 20] with rot=[0, 0, 90] (90 deg around Z: (0, 30, 0) -> (-30, 0, 0)).
+  // So `rear_axle.left` center must be at [-80 - 30, 0, 20] = [-110, 0, 20]!
+  const rearLeftHub = bodyByName.get('rear_axle.left.rim.hub')!;
+  const rearLeftCx = (rearLeftHub.mesh.bounds.min[0] + rearLeftHub.mesh.bounds.max[0]) / 2;
+  const rearLeftCy = (rearLeftHub.mesh.bounds.min[1] + rearLeftHub.mesh.bounds.max[1]) / 2;
+  const rearLeftCz = (rearLeftHub.mesh.bounds.min[2] + rearLeftHub.mesh.bounds.max[2]) / 2;
+  assert.ok(Math.abs(rearLeftCx - (-110)) < 0.05, `expected rear_axle.left cx=-110, got ${rearLeftCx}`);
+  assert.ok(Math.abs(rearLeftCy - 0) < 0.05, `expected rear_axle.left cy=0, got ${rearLeftCy}`);
+  assert.ok(Math.abs(rearLeftCz - 20) < 0.05, `expected rear_axle.left cz=20, got ${rearLeftCz}`);
+
+  // Verify mate propagation, prefixing, transformed `at`, and rotated `axis`!
+  const mateById = new Map(res.mates.map((m) => [m.id, m]));
+  assert.equal(res.mates.length, 4);
+  const flMate = mateById.get('front_left.axle');
+  assert.ok(flMate);
+  assert.equal(flMate.partA, 'front_left.rim');
+  assert.equal(flMate.partB, 'front_left.tire');
+  assert.equal(flMate.axis, 'y');
+  assert.deepEqual(flMate.at, [80, 50, 20]);
+
+  const rlMate = mateById.get('rear_axle.left.axle');
+  assert.ok(rlMate);
+  assert.equal(rlMate.partA, 'rear_axle.left.rim');
+  assert.equal(rlMate.partB, 'rear_axle.left.tire');
+  assert.equal(rlMate.axis, 'x', 'rot=[0,0,90] must rotate local axis=y to world axis=x');
+  assert.ok(rlMate.at && Math.abs(rlMate.at[0] - (-110)) < 1e-6 && Math.abs(rlMate.at[1]) < 1e-6 && Math.abs(rlMate.at[2] - 20) < 1e-6);
+
+  // 2. Cyclic subassembly references must be refused cleanly (placed, unplaced, and self-cycle)
+  const placedCycle = compileBarocad(`
+subassembly a:
+  place b at=[0, 0, 0]
+subassembly b:
+  place a at=[0, 0, 0]
+place a as inst at=[0, 0, 0]
+`);
+  assert.equal(placedCycle.ok, false);
+  if (!placedCycle.ok) {
+    assert.match(placedCycle.errors.join(' '), /Cyclic subassembly reference detected/i);
+  }
+
+  const unplacedCycle = compileBarocad(`
+subassembly a:
+  place b at=[0, 0, 0]
+subassembly b:
+  place a at=[0, 0, 0]
+`);
+  assert.equal(unplacedCycle.ok, false);
+  if (!unplacedCycle.ok) {
+    assert.match(unplacedCycle.errors.join(' '), /Cyclic subassembly reference detected/i);
+  }
+
+  const selfCycle = compileBarocad(`
+subassembly loop:
+  place loop at=[10, 0, 0]
+`);
+  assert.equal(selfCycle.ok, false);
+  if (!selfCycle.ok) {
+    assert.match(selfCycle.errors.join(' '), /Cyclic subassembly reference detected/i);
   }
 });

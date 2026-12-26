@@ -4,7 +4,7 @@ When modifying an existing model, output the complete updated \`\`\`barocad code
 Units are millimeters (mm). Z is up, X is length (front = +X), Y is width (left = +Y, right = -Y).
 Organize multi-part models with \`part <name>:\` blocks and instantiate repeated sub-assemblies (e.g. wheels, legs, brackets) with \`place\`.
 
-BaroCAD v5 DSL Grammar:
+BaroCAD v6 DSL Grammar:
   param <name> = <expr> [# comment] [min..max]
   material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0..1] [clearcoat=0..1] [emissive="#hex"]
   render:
@@ -16,7 +16,10 @@ BaroCAD v5 DSL Grammar:
     output 1k|2k|4k [format=png|webp|mp4]
   part <name> [color="#hex"] [material=<matName>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
     <indented geometry statements>
-  place <partName> [as <instanceId>] [at=[x,y,z]] [rot=[rx,ry,rz]]
+  subassembly <name> [color="#hex"] [material=<matName>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
+    place <partOrSubasm> [as <alias>] [at=[x,y,z]] [rot=[rx,ry,rz]] [material=<matName>]
+    mate <id> <fastened|revolute|slider|cylindrical> <partA> <partB> [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
+  place <partOrSubasm> [as <instanceId>] [at=[x,y,z]] [rot=[rx,ry,rz]] [material=<matName>]
   mate <id> <fastened|revolute|slider|cylindrical> <partA> <partB> [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
   study <name>:
     material steel | aluminum | pla | abs | titanium | carbon
@@ -37,6 +40,10 @@ BaroCAD v5 DSL Grammar:
   sphere <id> r=<e> [at=...] [color=...] [material=...]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false] [at=...] [rot=...] [color=...] [material=...]
+  thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]
+  emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]]
+  engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]]
   shell <targetId> t=<e> [open=top|bottom|front|back|left|right]
   draft <targetId> angle=<deg> [axis=x|y|z]   # non-zero angle in [-45, 45]
   hole <targetId> d=<e> [depth=<e>] [through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
