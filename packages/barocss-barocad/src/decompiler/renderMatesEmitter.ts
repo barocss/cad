@@ -1,0 +1,214 @@
+import type { StudioDoc } from '@barocss/cad-model/doc';
+import { fmtNum, fmtVec3 } from './transformFolding.js';
+
+export function emitDecompiledParams(
+  doc: StudioDoc,
+  lines: string[],
+): Record<string, number> {
+  const params: Record<string, number> = {};
+  if (doc.parameters) {
+    const paramEntries = Object.entries(doc.parameters).filter(
+      ([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'number' && Number.isFinite(v),
+    );
+    for (const [k, v] of paramEntries) {
+      params[k] = v;
+      lines.push(`param ${k} = ${fmtNum(v)}`);
+    }
+    if (paramEntries.length > 0) lines.push('');
+  }
+  return params;
+}
+
+export function emitDecompiledMaterialsAndRender(
+  doc: StudioDoc,
+  lines: string[],
+): Map<string, string> {
+  const materialByKey = new Map<string, string>();
+  if (!doc.render) return materialByKey;
+
+  const matMeta = doc.render.materials ?? {};
+  const matDedupe = new Map<string, string>();
+  let matSeq = 1;
+  if (doc.render.appearances) {
+    for (const [bKey, app] of Object.entries(doc.render.appearances)) {
+      if (!app || typeof app.color !== 'string') continue;
+      const cc = typeof app.clearcoat === 'number' && Number.isFinite(app.clearcoat) ? app.clearcoat : undefined;
+      const emissive = typeof matMeta[`barocad:emissive:${bKey}`] === 'string'
+        ? matMeta[`barocad:emissive:${bKey}`]
+        : undefined;
+      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${emissive ?? ''}`;
+      let matName = matDedupe.get(sig);
+      if (!matName) {
+        matName = `mat_${matSeq++}`;
+        matDedupe.set(sig, matName);
+        const opacityArg = app.opacity < 0.999 ? ` opacity=${fmtNum(app.opacity)}` : '';
+        const clearcoatArg = cc !== undefined ? ` clearcoat=${fmtNum(cc)}` : '';
+        const emissiveArg = emissive ? ` emissive="${emissive}"` : '';
+        lines.push(
+          `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}${clearcoatArg}${emissiveArg}`,
+        );
+      }
+      materialByKey.set(bKey, matName);
+    }
+    if (matDedupe.size > 0) lines.push('');
+  }
+
+  const renderBlock: string[] = [];
+  if (typeof matMeta['barocad:look'] === 'string' && matMeta['barocad:look'].length > 0) {
+    renderBlock.push(`  look ${matMeta['barocad:look']}`);
+  }
+  if (doc.render.environment) {
+    const env = doc.render.environment;
+    if (typeof env.exposure === 'number' && Number.isFinite(env.exposure)) {
+      renderBlock.push(`  exposure ${fmtNum(env.exposure)}`);
+    }
+    if (typeof matMeta['barocad:rim'] === 'string' && Number.isFinite(Number(matMeta['barocad:rim']))) {
+      renderBlock.push(`  rim ${fmtNum(Number(matMeta['barocad:rim']))}`);
+    }
+    if (typeof env.top === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(env.top)) {
+      renderBlock.push(`  background "${env.top}"`);
+    }
+    if (typeof env.ground === 'boolean') {
+      renderBlock.push(`  ground_shadow ${env.ground ? 'true' : 'false'}`);
+    }
+  }
+  if (doc.render.defaultAppearance && typeof doc.render.defaultAppearance.roughness === 'number') {
+    renderBlock.push(`  roughness ${fmtNum(doc.render.defaultAppearance.roughness)}`);
+  }
+  if (typeof matMeta['barocad:camera'] === 'string' && matMeta['barocad:camera'].length > 0) {
+    const camParts = [`  camera ${matMeta['barocad:camera']}`];
+    if (typeof matMeta['barocad:cameraPos'] === 'string') {
+      const p = matMeta['barocad:cameraPos'].split(',').map(Number);
+      if (p.length === 3 && p.every(Number.isFinite)) camParts.push(`pos=${fmtVec3([p[0], p[1], p[2]])}`);
+    }
+    if (typeof matMeta['barocad:cameraTarget'] === 'string') {
+      const t = matMeta['barocad:cameraTarget'].split(',').map(Number);
+      if (t.length === 3 && t.every(Number.isFinite)) camParts.push(`target=${fmtVec3([t[0], t[1], t[2]])}`);
+    }
+    renderBlock.push(camParts.join(' '));
+  }
+  if (doc.render.camera && typeof doc.render.camera.fovY === 'number' && Number.isFinite(doc.render.camera.fovY)) {
+    renderBlock.push(`  fov ${fmtNum(doc.render.camera.fovY)}`);
+  }
+  if (doc.sectionViews && doc.sectionViews.length > 0) {
+    const secPlane = doc.sectionViews[0]?.planes?.[0];
+    if (secPlane && Number.isFinite(secPlane.offset)) {
+      const secAxis = secPlane.axis
+        ?? (Math.abs(secPlane.normal[0]) > 0.5 ? 'x' : Math.abs(secPlane.normal[1]) > 0.5 ? 'y' : 'z');
+      renderBlock.push(`  section ${secAxis} offset=${fmtNum(secPlane.offset)}`);
+    }
+  }
+  if (doc.render.animation?.turntable || typeof matMeta['barocad:turntable'] === 'string') {
+    const enabled = typeof matMeta['barocad:turntable'] === 'string'
+      ? matMeta['barocad:turntable'] === 'true'
+      : Boolean(doc.render.animation?.turntable);
+    const secRaw = typeof matMeta['barocad:turntableSeconds'] === 'string'
+      ? Number(matMeta['barocad:turntableSeconds'])
+      : doc.render.animation?.duration;
+    const secArg = typeof secRaw === 'number' && Number.isFinite(secRaw) && secRaw >= 1 && secRaw <= 60
+      ? ` seconds=${fmtNum(secRaw)}`
+      : '';
+    renderBlock.push(`  turntable ${enabled ? 'true' : 'false'}${secArg}`);
+  }
+  if (typeof matMeta['barocad:output'] === 'string' && matMeta['barocad:output'].length > 0) {
+    const [res, fmt] = matMeta['barocad:output'].split(':');
+    if (res) {
+      renderBlock.push(`  output ${res}${fmt ? ` format=${fmt}` : ''}`);
+    }
+  }
+  if (renderBlock.length > 0) {
+    lines.push('render:');
+    lines.push(...renderBlock);
+    lines.push('');
+  }
+
+  return materialByKey;
+}
+
+export function emitDecompiledMates(
+  doc: StudioDoc,
+  usedIds: ReadonlySet<string>,
+  partPrefixToBodyId: ReadonlyMap<string, string>,
+  lines: string[],
+): void {
+  if (!doc.mates || doc.mates.length === 0) return;
+  const mateLines: string[] = [];
+  for (const m of doc.mates) {
+    const partA = usedIds.has(m.a.part) ? m.a.part : partPrefixToBodyId.get(m.a.part);
+    const partB = usedIds.has(m.b.part) ? m.b.part : partPrefixToBodyId.get(m.b.part);
+    if (!partA || !partB || partA === partB) continue;
+    const barocadKind = m.expressions?.barocadKind
+      ?? (m.kind === 'fastened'
+        ? 'fastened'
+        : m.kind === 'cylindrical'
+          ? 'cylindrical'
+          : m.kind === 'gear'
+            ? 'gear'
+            : m.kind === 'concentric'
+              ? 'revolute'
+              : 'slider');
+    const parts = [`mate ${m.id} ${barocadKind} ${partA} ${partB}`];
+    if (barocadKind === 'gear') {
+      const rawRatio = m.expressions?.ratio !== undefined
+        ? Number(m.expressions.ratio)
+        : m.ratio !== undefined
+          ? (m.reverse ? 1 : -1) * m.ratio
+          : undefined;
+      if (rawRatio !== undefined && Number.isFinite(rawRatio) && Math.abs(rawRatio) > 1e-9) {
+        parts.push(`ratio=${fmtNum(rawRatio)}`);
+      }
+    }
+    const axisMatch = m.a.face.match(/^axis:(x|y|z)$/);
+    if (axisMatch) parts.push(`axis=${axisMatch[1]}`);
+    if (m.a.at?.offset) parts.push(`at=${fmtVec3(m.a.at.offset)}`);
+    if (m.expressions?.limitsMin !== undefined && m.expressions?.limitsMax !== undefined) {
+      parts.push(`limits=[${fmtNum(Number(m.expressions.limitsMin))}, ${fmtNum(Number(m.expressions.limitsMax))}]`);
+    }
+    mateLines.push(parts.join(' '));
+  }
+  if (mateLines.length > 0) {
+    lines.push('');
+    lines.push(...mateLines);
+  }
+}
+
+export function emitDecompiledSimulationStudy(
+  doc: StudioDoc,
+  lines: string[],
+): void {
+  if (!doc.simulation) return;
+  const sim = doc.simulation;
+  const matMap: Record<string, string> = {
+    'steel-a36': 'steel',
+    'stainless-304': 'steel',
+    'aluminum-6061': 'aluminum',
+    'titanium-ti6al4v': 'titanium',
+    abs: 'abs',
+  };
+  const validFaces = new Set(['top', 'bottom', 'front', 'back', 'left', 'right']);
+  const studyLines: string[] = [];
+  if (matMap[sim.material]) studyLines.push(`  material ${matMap[sim.material]}`);
+  for (const fix of sim.fixedFaces) {
+    if (validFaces.has(fix.face)) studyLines.push(`  fix ${fix.face}`);
+  }
+  const dirVecMap: Record<string, [number, number, number]> = {
+    '+x': [1, 0, 0],
+    '-x': [-1, 0, 0],
+    '+y': [0, 1, 0],
+    '-y': [0, -1, 0],
+    '+z': [0, 0, 1],
+    '-z': [0, 0, -1],
+  };
+  for (const ld of sim.loads) {
+    if (validFaces.has(ld.target.face) && Number.isFinite(ld.magnitudeN) && ld.magnitudeN > 0) {
+      const dirVec = dirVecMap[ld.direction];
+      const dirArg = dirVec ? ` dir=${fmtVec3(dirVec)}` : '';
+      studyLines.push(`  load ${fmtNum(ld.magnitudeN)} on ${ld.target.face}${dirArg}`);
+    }
+  }
+  if (studyLines.length > 0) {
+    lines.push('');
+    lines.push('study primary:');
+    lines.push(...studyLines);
+  }
+}

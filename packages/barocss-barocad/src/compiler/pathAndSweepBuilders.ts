@@ -1,0 +1,722 @@
+import type { DocPlane, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
+import type { DisplayMesh } from '@barocss/cad-model/engine';
+import { evaluateBarocadExpr } from '../expr.js';
+import {
+  clamp,
+  dot3,
+  normalize3,
+  parseKvArgs,
+  projectSketchPointTo3D,
+  rotateEulerXYZ,
+  splitTopLevelCommas,
+} from './parseHelpers.js';
+import type { BarocadEdgeFilter, ParsedPathSpec } from './types.js';
+
+export function parsePipePathPoints3D(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+  requireThreePoints: boolean,
+): [number, number, number][] {
+  if (!raw) throw new Error('pipe requires path=[[x,y,z], ...]');
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    throw new Error(`Expected pipe path=[[x,y,z], ...], got "${raw}"`);
+  }
+  const items = splitTopLevelCommas(trimmed.slice(1, -1));
+  if (items.length < 2) throw new Error('pipe path requires at least 2 points');
+  if (requireThreePoints && items.length < 3) {
+    throw new Error('pipe path with corner_r requires at least 3 points');
+  }
+  let arity: 2 | 3 | null = null;
+  const pts: [number, number, number][] = [];
+  for (const item of items) {
+    const t = item.trim();
+    if (!t.startsWith('[') || !t.endsWith(']')) {
+      throw new Error(`Expected [x,y,z] point in pipe path, got "${item}"`);
+    }
+    const coords = splitTopLevelCommas(t.slice(1, -1));
+    if (coords.length !== 2 && coords.length !== 3) {
+      throw new Error(`Expected 2 or 3 coordinates in pipe path point "${item}"`);
+    }
+    if (arity === null) arity = coords.length as 2 | 3;
+    else if (arity !== coords.length) {
+      throw new Error('pipe path points must all be 2D [x,y] or all 3D [x,y,z]');
+    }
+    const x = evaluateBarocadExpr(coords[0], env);
+    const y = evaluateBarocadExpr(coords[1], env);
+    const z = arity === 3 ? evaluateBarocadExpr(coords[2], env) : 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new Error('pipe path coordinates must be finite');
+    }
+    pts.push([x, y, z]);
+  }
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]);
+    if (d <= 1e-6) {
+      throw new Error('pipe path requires distinct consecutive points');
+    }
+  }
+  return pts;
+}
+
+export function parsePathSpec(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  plane: DocPlane,
+  sketchRot: readonly [number, number, number],
+): ParsedPathSpec {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[')) throw new Error(`Expected path [[x,y], ...] or [[x,y,z], ...], got "${raw}"`);
+  let depth = 0;
+  let endIdx = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  if (endIdx < 0) throw new Error(`Unterminated path array in "${raw}"`);
+  const arrRaw = trimmed.slice(0, endIdx + 1);
+  const restRaw = trimmed.slice(endIdx + 1).trim();
+  const kv = restRaw ? parseKvArgs(restRaw) : {};
+  let smooth = false;
+  if (kv.smooth !== undefined) {
+    const s = kv.smooth.replace(/^["']|["']$/g, '').trim().toLowerCase();
+    if (s !== 'true' && s !== 'false') {
+      throw new Error(`Invalid path smooth="${kv.smooth}" (expected true | false)`);
+    }
+    smooth = s === 'true';
+  }
+  let cornerR: number | undefined;
+  if (kv.corner_r !== undefined) {
+    const cr = evaluateBarocadExpr(kv.corner_r, env);
+    if (!Number.isFinite(cr) || cr <= 0) {
+      throw new Error(`path corner_r must be a positive finite number, got "${kv.corner_r}"`);
+    }
+    if (smooth) {
+      throw new Error('path cannot combine smooth=true with corner_r');
+    }
+    cornerR = cr;
+  }
+  const items = splitTopLevelCommas(arrRaw.slice(1, -1));
+  if (items.length < 2) throw new Error('path requires at least 2 points');
+  if (cornerR !== undefined && items.length < 3) {
+    throw new Error('path with corner_r requires at least 3 points');
+  }
+  let arity: 2 | 3 | null = null;
+  const points2D: [number, number][] = [];
+  const points3D: [number, number, number][] = [];
+  for (const item of items) {
+    const t = item.trim();
+    if (!t.startsWith('[') || !t.endsWith(']')) throw new Error(`Expected [x,y] or [x,y,z] point, got "${item}"`);
+    const coords = splitTopLevelCommas(t.slice(1, -1));
+    if (coords.length !== 2 && coords.length !== 3) {
+      throw new Error(`Expected 2 or 3 coordinates in "${item}"`);
+    }
+    if (arity === null) arity = coords.length as 2 | 3;
+    else if (arity !== coords.length) {
+      throw new Error('path points must all be 2D [x,y] or all 3D [x,y,z]');
+    }
+    if (arity === 2) {
+      const x = evaluateBarocadExpr(coords[0], env);
+      const y = evaluateBarocadExpr(coords[1], env);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('path coordinates must be finite');
+      points2D.push([x, y]);
+      points3D.push(projectSketchPointTo3D([x, y], plane));
+    } else {
+      const x = evaluateBarocadExpr(coords[0], env);
+      const y = evaluateBarocadExpr(coords[1], env);
+      const z = evaluateBarocadExpr(coords[2], env);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        throw new Error('path coordinates must be finite');
+      }
+      points2D.push([x, y]);
+      const r = rotateEulerXYZ([x, y, z], sketchRot);
+      points3D.push([plane.origin[0] + r[0], plane.origin[1] + r[1], plane.origin[2] + r[2]]);
+    }
+  }
+  for (let i = 1; i < points3D.length; i++) {
+    const d = Math.hypot(
+      points3D[i][0] - points3D[i - 1][0],
+      points3D[i][1] - points3D[i - 1][1],
+      points3D[i][2] - points3D[i - 1][2],
+    );
+    if (d <= 1e-6) {
+      throw new Error('path requires distinct consecutive points');
+    }
+  }
+  return { is3D: arity === 3, points2D, points3D, smooth, ...(cornerR !== undefined ? { cornerR } : {}) };
+}
+
+interface RationalCubicSpan3D {
+  readonly p0: [number, number, number];
+  readonly p1: [number, number, number];
+  readonly p2: [number, number, number];
+  readonly p3: [number, number, number];
+  readonly w1: number;
+  readonly w2: number;
+  readonly spanWidth: number;
+}
+
+/**
+ * Builds a G1/C1-continuous exact rational degree-3 NURBS `SweepCurvePath` consisting of exact
+ * degree-elevated linear cubic straight legs joined by exact degree-elevated rational quadratic
+ * circular corner arcs of radius `cornerR` (split into 2 sub-arcs whenever turn angle `θ > π / 2`).
+ */
+export function buildFilletedPolylineSweepCurvePath(
+  points3D: readonly (readonly [number, number, number])[],
+  cornerR: number,
+): SweepCurvePath {
+  if (!Number.isFinite(cornerR) || cornerR <= 0) {
+    throw new Error(`path corner_r must be a positive finite number, got ${cornerR}`);
+  }
+  const n = points3D.length;
+  if (n < 3) {
+    throw new Error('path with corner_r requires at least 3 points');
+  }
+  for (const pt of points3D) {
+    if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) {
+      throw new Error('path coordinates must be finite');
+    }
+  }
+
+  const isClosed =
+    Math.hypot(
+      points3D[n - 1][0] - points3D[0][0],
+      points3D[n - 1][1] - points3D[0][1],
+      points3D[n - 1][2] - points3D[0][2],
+    ) <= 1e-6;
+  if (isClosed && n < 4) {
+    throw new Error('closed path with corner_r requires at least 4 points (3 distinct vertices)');
+  }
+
+  const segLens: number[] = new Array(n - 1);
+  const segDirs: [number, number, number][] = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = points3D[i + 1][0] - points3D[i][0];
+    const dy = points3D[i + 1][1] - points3D[i][1];
+    const dz = points3D[i + 1][2] - points3D[i][2];
+    const d = Math.hypot(dx, dy, dz);
+    if (!(d > 1e-6)) {
+      throw new Error('path requires distinct consecutive points');
+    }
+    segLens[i] = d;
+    segDirs[i] = [dx / d, dy / d, dz / d];
+  }
+
+  interface CornerFilletSpec {
+    readonly theta: number;
+    readonly cosTheta: number;
+    readonly setback: number;
+    readonly uIn: [number, number, number];
+    readonly uOut: [number, number, number];
+  }
+  const computeCornerSpec = (
+    uIn: [number, number, number],
+    uOut: [number, number, number],
+    vertexIdx: number,
+  ): CornerFilletSpec | null => {
+    const cosTheta = clamp(dot3(uIn, uOut), -1, 1);
+    const theta = Math.acos(cosTheta);
+    if (theta >= Math.PI - 1e-3) {
+      throw new Error(`path corner_r cannot fillet a 180-degree hairpin reversal at vertex ${vertexIdx}`);
+    }
+    if (theta <= 1e-4) {
+      return null;
+    }
+    const setback = cornerR * Math.tan(theta / 2);
+    return { theta, cosTheta, setback, uIn, uOut };
+  };
+
+  const corners: (CornerFilletSpec | null)[] = new Array(n).fill(null);
+  const setbacks: number[] = new Array(n).fill(0);
+
+  for (let i = 1; i <= n - 2; i++) {
+    const c = computeCornerSpec(segDirs[i - 1], segDirs[i], i);
+    corners[i] = c;
+    setbacks[i] = c?.setback ?? 0;
+  }
+  if (isClosed) {
+    const wrapCorner = computeCornerSpec(segDirs[n - 2], segDirs[0], 0);
+    corners[0] = wrapCorner;
+    corners[n - 1] = wrapCorner;
+    const wrapSetback = wrapCorner?.setback ?? 0;
+    setbacks[0] = wrapSetback;
+    setbacks[n - 1] = wrapSetback;
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    if (setbacks[i] + setbacks[i + 1] > segLens[i] + 1e-6) {
+      throw new Error(
+        `corner_r=${cornerR} mm is too large for segment ${i} of length ${segLens[i].toFixed(2)} mm`,
+      );
+    }
+  }
+
+  const initialStart: [number, number, number] = [
+    points3D[0][0] + setbacks[0] * segDirs[0][0],
+    points3D[0][1] + setbacks[0] * segDirs[0][1],
+    points3D[0][2] + setbacks[0] * segDirs[0][2],
+  ];
+  let curPos: [number, number, number] = initialStart;
+
+  const spans: RationalCubicSpan3D[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const dir = segDirs[i];
+    const pEnd = points3D[i + 1];
+    const a: [number, number, number] = curPos;
+    const isClosingCollinearLeg = isClosed && i === n - 2 && !corners[0];
+    const bRaw: [number, number, number] = isClosingCollinearLeg
+      ? initialStart
+      : [
+          pEnd[0] - setbacks[i + 1] * dir[0],
+          pEnd[1] - setbacks[i + 1] * dir[1],
+          pEnd[2] - setbacks[i + 1] * dir[2],
+        ];
+    const remLen = segLens[i] - setbacks[i] - setbacks[i + 1];
+    const legLen = remLen > 0 ? Math.hypot(bRaw[0] - a[0], bRaw[1] - a[1], bRaw[2] - a[2]) : 0;
+    if (legLen > 1e-5) {
+      spans.push({
+        p0: a,
+        p1: [a[0] + (bRaw[0] - a[0]) / 3, a[1] + (bRaw[1] - a[1]) / 3, a[2] + (bRaw[2] - a[2]) / 3],
+        p2: [a[0] + (2 * (bRaw[0] - a[0])) / 3, a[1] + (2 * (bRaw[1] - a[1])) / 3, a[2] + (2 * (bRaw[2] - a[2])) / 3],
+        p3: bRaw,
+        w1: 1,
+        w2: 1,
+        spanWidth: legLen,
+      });
+      curPos = bRaw;
+    }
+
+    const isClosingCorner = isClosed && i === n - 2;
+    const corner = i + 1 <= n - 2 ? corners[i + 1] : isClosingCorner ? corners[0] : null;
+    if (corner) {
+      const pCorner = isClosingCorner ? points3D[0] : points3D[i + 1];
+      const { theta, cosTheta, setback, uIn, uOut } = corner;
+      const tStart: [number, number, number] = curPos;
+      const tEnd: [number, number, number] = isClosingCorner
+        ? initialStart
+        : [
+            pCorner[0] + setback * uOut[0],
+            pCorner[1] + setback * uOut[1],
+            pCorner[2] + setback * uOut[2],
+          ];
+      const nIn = normalize3([
+        uOut[0] - cosTheta * uIn[0],
+        uOut[1] - cosTheta * uIn[1],
+        uOut[2] - cosTheta * uIn[2],
+      ]);
+      const center: [number, number, number] = [
+        tStart[0] + cornerR * nIn[0],
+        tStart[1] + cornerR * nIn[1],
+        tStart[2] + cornerR * nIn[2],
+      ];
+      const e1: [number, number, number] = [-nIn[0], -nIn[1], -nIn[2]];
+      const e2: [number, number, number] = uIn;
+      const subCount = theta > Math.PI / 2 ? 2 : 1;
+      const alpha = theta / subCount;
+      const wq = Math.cos(alpha / 2);
+      const denom = 1 + 2 * wq;
+      const wElev = denom / 3;
+      const rMid = cornerR / wq;
+      const arcSpanWidth = 2 * cornerR * Math.sin(alpha / 2);
+      const arcPointAt = (phi: number, r: number): [number, number, number] => {
+        const c = Math.cos(phi);
+        const s = Math.sin(phi);
+        return [
+          center[0] + r * (c * e1[0] + s * e2[0]),
+          center[1] + r * (c * e1[1] + s * e2[1]),
+          center[2] + r * (c * e1[2] + s * e2[2]),
+        ];
+      };
+      for (let m = 0; m < subCount; m++) {
+        const phi0 = m * alpha;
+        const phi1 = (m + 1) * alpha;
+        const phiMid = (phi0 + phi1) / 2;
+        const q0 = m === 0 ? tStart : arcPointAt(phi0, cornerR);
+        const q2 = m === subCount - 1 ? tEnd : arcPointAt(phi1, cornerR);
+        const q1 = subCount === 1
+          ? ([pCorner[0], pCorner[1], pCorner[2]] as [number, number, number])
+          : arcPointAt(phiMid, rMid);
+        const p1: [number, number, number] = [
+          (q0[0] + 2 * wq * q1[0]) / denom,
+          (q0[1] + 2 * wq * q1[1]) / denom,
+          (q0[2] + 2 * wq * q1[2]) / denom,
+        ];
+        const p2: [number, number, number] = [
+          (q2[0] + 2 * wq * q1[0]) / denom,
+          (q2[1] + 2 * wq * q1[1]) / denom,
+          (q2[2] + 2 * wq * q1[2]) / denom,
+        ];
+        spans.push({ p0: q0, p1, p2, p3: q2, w1: wElev, w2: wElev, spanWidth: arcSpanWidth });
+      }
+      curPos = tEnd;
+    }
+  }
+
+  let totalWidth = 0;
+  for (const sp of spans) totalWidth += sp.spanWidth;
+  if (!(totalWidth > 1e-6)) {
+    throw new Error('sweep path must have positive length');
+  }
+
+  const controlPoints: [number, number, number][] = [[spans[0].p0[0], spans[0].p0[1], spans[0].p0[2]]];
+  const weights: number[] = [1];
+  const knots: number[] = [0, 0, 0, 0];
+  let accum = 0;
+  for (let i = 0; i < spans.length; i++) {
+    const sp = spans[i];
+    controlPoints.push(
+      [sp.p1[0], sp.p1[1], sp.p1[2]],
+      [sp.p2[0], sp.p2[1], sp.p2[2]],
+      [sp.p3[0], sp.p3[1], sp.p3[2]],
+    );
+    weights.push(sp.w1, sp.w2, 1);
+    accum += sp.spanWidth;
+    if (i === spans.length - 1) {
+      knots.push(1, 1, 1, 1);
+    } else {
+      const u = accum / totalWidth;
+      knots.push(u, u, u);
+    }
+  }
+
+  return {
+    degree: 3,
+    knots,
+    controlPoints,
+    weights,
+  };
+}
+
+export function buildPolylineSweepCurvePath(points3D: readonly [number, number, number][]): SweepCurvePath {
+  const n = points3D.length;
+  const cumLen: number[] = [0];
+  for (let i = 1; i < n; i++) {
+    const d = Math.hypot(
+      points3D[i][0] - points3D[i - 1][0],
+      points3D[i][1] - points3D[i - 1][1],
+      points3D[i][2] - points3D[i - 1][2],
+    );
+    cumLen.push(cumLen[i - 1] + d);
+  }
+  const totalLen = cumLen[n - 1];
+  if (!(totalLen > 1e-6)) throw new Error('sweep path must have positive length');
+  const knots: number[] = [0, 0];
+  for (let i = 1; i < n - 1; i++) {
+    knots.push(cumLen[i] / totalLen);
+  }
+  knots.push(1, 1);
+  return {
+    degree: 1,
+    knots,
+    controlPoints: points3D.map((p) => [p[0], p[1], p[2]]),
+    weights: points3D.map(() => 1),
+  };
+}
+
+export function buildSmoothSweepCurvePath(points3D: readonly [number, number, number][]): SweepCurvePath {
+  const n = points3D.length;
+  if (n <= 2) return buildPolylineSweepCurvePath(points3D);
+  const segLens: number[] = [];
+  const cumLen: number[] = [0];
+  for (let i = 0; i < n - 1; i++) {
+    const d = Math.hypot(
+      points3D[i + 1][0] - points3D[i][0],
+      points3D[i + 1][1] - points3D[i][1],
+      points3D[i + 1][2] - points3D[i][2],
+    );
+    if (!(d > 1e-6)) throw new Error('sweep path requires distinct consecutive points');
+    segLens.push(d);
+    cumLen.push(cumLen[i] + d);
+  }
+  const totalLen = cumLen[n - 1];
+  if (!(totalLen > 1e-6)) throw new Error('sweep path must have positive length');
+
+  const isClosed =
+    n >= 4 &&
+    Math.hypot(
+      points3D[n - 1][0] - points3D[0][0],
+      points3D[n - 1][1] - points3D[0][1],
+      points3D[n - 1][2] - points3D[0][2],
+    ) <= 1e-6;
+  const tangents: [number, number, number][] = new Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    const dPrev: [number, number, number] = [
+      (points3D[i][0] - points3D[i - 1][0]) / segLens[i - 1],
+      (points3D[i][1] - points3D[i - 1][1]) / segLens[i - 1],
+      (points3D[i][2] - points3D[i - 1][2]) / segLens[i - 1],
+    ];
+    const dNext: [number, number, number] = [
+      (points3D[i + 1][0] - points3D[i][0]) / segLens[i],
+      (points3D[i + 1][1] - points3D[i][1]) / segLens[i],
+      (points3D[i + 1][2] - points3D[i][2]) / segLens[i],
+    ];
+    const tx = dPrev[0] + dNext[0];
+    const ty = dPrev[1] + dNext[1];
+    const tz = dPrev[2] + dNext[2];
+    const tLen = Math.hypot(tx, ty, tz);
+    tangents[i] = tLen > 1e-9 ? [tx / tLen, ty / tLen, tz / tLen] : dNext;
+  }
+  if (isClosed) {
+    const dPrev: [number, number, number] = [
+      (points3D[n - 1][0] - points3D[n - 2][0]) / segLens[n - 2],
+      (points3D[n - 1][1] - points3D[n - 2][1]) / segLens[n - 2],
+      (points3D[n - 1][2] - points3D[n - 2][2]) / segLens[n - 2],
+    ];
+    const dNext: [number, number, number] = [
+      (points3D[1][0] - points3D[0][0]) / segLens[0],
+      (points3D[1][1] - points3D[0][1]) / segLens[0],
+      (points3D[1][2] - points3D[0][2]) / segLens[0],
+    ];
+    const tx = dPrev[0] + dNext[0];
+    const ty = dPrev[1] + dNext[1];
+    const tz = dPrev[2] + dNext[2];
+    const tLen = Math.hypot(tx, ty, tz);
+    const wrapTangent: [number, number, number] = tLen > 1e-9 ? [tx / tLen, ty / tLen, tz / tLen] : dNext;
+    tangents[0] = wrapTangent;
+    tangents[n - 1] = wrapTangent;
+  }
+
+  const controlPoints: [number, number, number][] = [[points3D[0][0], points3D[0][1], points3D[0][2]]];
+  const weights: number[] = [1];
+  const knots: number[] = [0, 0, 0, 0];
+
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = points3D[i];
+    const p1 = isClosed && i === n - 2 ? points3D[0] : points3D[i + 1];
+    const len = segLens[i];
+    let c1: [number, number, number];
+    let c2: [number, number, number];
+    if (!isClosed && i === 0) {
+      const t1 = tangents[1];
+      c2 = [p1[0] - (len / 3) * t1[0], p1[1] - (len / 3) * t1[1], p1[2] - (len / 3) * t1[2]];
+      c1 = [(p0[0] + c2[0]) / 2, (p0[1] + c2[1]) / 2, (p0[2] + c2[2]) / 2];
+    } else if (!isClosed && i === n - 2) {
+      const t0 = tangents[i];
+      c1 = [p0[0] + (len / 3) * t0[0], p0[1] + (len / 3) * t0[1], p0[2] + (len / 3) * t0[2]];
+      c2 = [(p1[0] + c1[0]) / 2, (p1[1] + c1[1]) / 2, (p1[2] + c1[2]) / 2];
+    } else {
+      const t0 = tangents[i];
+      const t1 = tangents[i + 1];
+      c1 = [p0[0] + (len / 3) * t0[0], p0[1] + (len / 3) * t0[1], p0[2] + (len / 3) * t0[2]];
+      c2 = [p1[0] - (len / 3) * t1[0], p1[1] - (len / 3) * t1[1], p1[2] - (len / 3) * t1[2]];
+    }
+    controlPoints.push(c1, c2, [p1[0], p1[1], p1[2]]);
+    weights.push(1, 1, 1);
+    if (i === n - 2) {
+      knots.push(1, 1, 1, 1);
+    } else {
+      const u = cumLen[i + 1] / totalLen;
+      knots.push(u, u, u);
+    }
+  }
+
+  return {
+    degree: 3,
+    knots,
+    controlPoints,
+    weights,
+  };
+}
+
+/**
+ * Builds a C1-continuous cubic NURBS 3D helix centered along Z in `[-pitch * turns / 2, +pitch * turns / 2]`.
+ */
+export function buildHelixSweepCurvePath(
+  majorR: number,
+  pitch: number,
+  turns: number,
+  left: boolean,
+  segsPerTurn = 6,
+): SweepCurvePath {
+  const s = left ? -1 : 1;
+  const totalAngle = 2 * Math.PI * turns;
+  const nSeg = Math.max(4, Math.ceil(turns * segsPerTurn));
+  const dTheta = totalAngle / nSeg;
+  const alpha = (4 / 3) * Math.tan(dTheta / 4);
+  const totalH = pitch * turns;
+  const zStart = -totalH / 2;
+  const dz = totalH / nSeg;
+
+  const controlPoints: [number, number, number][] = [[majorR, 0, zStart]];
+  const weights: number[] = [1];
+  const knots: number[] = [0, 0, 0, 0];
+
+  for (let i = 0; i < nSeg; i++) {
+    const t0 = i * dTheta;
+    const t1 = (i + 1) * dTheta;
+    const z0 = zStart + i * dz;
+    const z1 = zStart + (i + 1) * dz;
+    const c0 = Math.cos(s * t0);
+    const s0 = Math.sin(s * t0);
+    const c1 = Math.cos(s * t1);
+    const s1 = Math.sin(s * t1);
+    controlPoints.push(
+      [majorR * c0 - s * alpha * majorR * s0, majorR * s0 + s * alpha * majorR * c0, z0 + dz / 3],
+      [majorR * c1 + s * alpha * majorR * s1, majorR * s1 - s * alpha * majorR * c1, z1 - dz / 3],
+      [majorR * c1, majorR * s1, z1],
+    );
+    weights.push(1, 1, 1);
+    if (i === nSeg - 1) {
+      knots.push(1, 1, 1, 1);
+    } else {
+      const u = (i + 1) / nSeg;
+      knots.push(u, u, u);
+    }
+  }
+
+  return {
+    degree: 3,
+    knots,
+    controlPoints,
+    weights,
+  };
+}
+
+export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter): string[] {
+  const edges = mesh.edges ?? [];
+  if (edges.length === 0) return [];
+  if (filter === 'all') {
+    const out: string[] = [];
+    for (const e of edges) {
+      const name = e.names?.[0];
+      if (name && !out.includes(name)) out.push(name);
+    }
+    return out;
+  }
+
+  const tol = 1e-3;
+  const { min, max } = mesh.bounds;
+  const minX = min[0];
+  const maxX = max[0];
+  const minY = min[1];
+  const maxY = max[1];
+  const minZ = min[2];
+  const maxZ = max[2];
+
+  let curvedPointsByEdge: Map<number, [number, number, number][]> | null = null;
+  const getCurvedPoints = (edgeIndex: number): readonly [number, number, number][] => {
+    if (!curvedPointsByEdge) {
+      curvedPointsByEdge = new Map();
+      const lines = mesh.edgeLines;
+      const segOf = mesh.edgeOfSegment;
+      const segCount = Math.min(Math.floor(lines.length / 6), Math.floor(segOf.length / 2));
+      for (let s = 0; s < segCount; s++) {
+        const eIdx = segOf[s * 2];
+        let arr = curvedPointsByEdge.get(eIdx);
+        if (!arr) {
+          arr = [];
+          curvedPointsByEdge.set(eIdx, arr);
+        }
+        const off = s * 6;
+        arr.push([lines[off], lines[off + 1], lines[off + 2]]);
+        arr.push([lines[off + 3], lines[off + 4], lines[off + 5]]);
+      }
+    }
+    return curvedPointsByEdge.get(edgeIndex) ?? [];
+  };
+
+  const onOuterXY = (p: readonly [number, number, number]): boolean =>
+    Math.abs(p[0] - minX) <= tol ||
+    Math.abs(p[0] - maxX) <= tol ||
+    Math.abs(p[1] - minY) <= tol ||
+    Math.abs(p[1] - maxY) <= tol;
+
+  const out: string[] = [];
+  for (const e of edges) {
+    const name = e.names?.[0];
+    if (!name) continue;
+    const a = e.a;
+    const b = e.b;
+    let match = false;
+    if (filter === 'top') {
+      if (a[2] >= maxZ - tol && b[2] >= maxZ - tol) {
+        if (e.straight) {
+          match = true;
+        } else {
+          const pts = getCurvedPoints(e.index);
+          match = pts.length === 0 || pts.every((p) => p[2] >= maxZ - tol);
+        }
+      }
+    } else if (filter === 'bottom') {
+      if (a[2] <= minZ + tol && b[2] <= minZ + tol) {
+        if (e.straight) {
+          match = true;
+        } else {
+          const pts = getCurvedPoints(e.index);
+          match = pts.length === 0 || pts.every((p) => p[2] <= minZ + tol);
+        }
+      }
+    } else if (filter === 'vertical') {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const dz = b[2] - a[2];
+      const len = Math.hypot(dx, dy, dz);
+      match = len > 1e-6 && Math.abs(dz) / len >= 0.985;
+    } else if (filter === 'outer') {
+      if (e.straight) {
+        const mid: [number, number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+        match = onOuterXY(a) && onOuterXY(b) && onOuterXY(mid);
+      } else {
+        if (onOuterXY(a) || onOuterXY(b)) {
+          match = true;
+        } else {
+          const pts = getCurvedPoints(e.index);
+          match = pts.some(onOuterXY);
+        }
+      }
+    }
+    if (match && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+export function getUpstreamNodeRefs(node: ModelNode): number[] {
+  const refs: number[] = [];
+  const obj = node as Record<string, unknown>;
+  if (typeof obj.sketch === 'number') refs.push(obj.sketch);
+  if (Array.isArray(obj.sections)) {
+    for (const sec of obj.sections) {
+      if (sec && typeof sec === 'object' && typeof (sec as { sketch?: unknown }).sketch === 'number') {
+        refs.push((sec as { sketch: number }).sketch);
+      }
+    }
+  }
+  for (const field of ['parent', 'tool', 'left', 'right'] as const) {
+    const val = obj[field];
+    if (val && typeof val === 'object' && typeof (val as { node?: unknown }).node === 'number') {
+      refs.push((val as { node: number }).node);
+    }
+  }
+  return refs;
+}
+
+export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, number>): ModelNode {
+  const mapIdx = (idx: number): number => {
+    const mapped = oldToNew.get(idx);
+    if (mapped === undefined) throw new Error(`Internal slice remap error: missing node index ${idx}`);
+    return mapped;
+  };
+  const clone: Record<string, unknown> = { ...(node as Record<string, unknown>) };
+  if (typeof clone.sketch === 'number') clone.sketch = mapIdx(clone.sketch);
+  if (Array.isArray(clone.sections)) {
+    clone.sections = clone.sections.map((sec) =>
+      sec && typeof sec === 'object' && typeof (sec as { sketch?: unknown }).sketch === 'number'
+        ? { ...(sec as Record<string, unknown>), sketch: mapIdx((sec as { sketch: number }).sketch) }
+        : sec,
+    );
+  }
+  for (const field of ['parent', 'tool', 'left', 'right'] as const) {
+    const val = clone[field];
+    if (val && typeof val === 'object' && typeof (val as { node?: unknown }).node === 'number') {
+      clone[field] = { ...(val as Record<string, unknown>), node: mapIdx((val as { node: number }).node) };
+    }
+  }
+  return clone as ModelNode;
+}
