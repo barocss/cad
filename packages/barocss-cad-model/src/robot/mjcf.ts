@@ -193,15 +193,20 @@ export function exportMjcf(
     const actKind = ctrl?.actuatorKind ?? options?.defaultActuatorKind;
     if (!actKind) continue;
     const k = j.type === 'prismatic' ? 1e-3 : 1;
+    const gear = ctrl?.gear ?? 1;
     const gearAttr = ctrl?.gear !== undefined ? ` gear="${num(ctrl.gear)}"` : '';
     let range: readonly [number, number] | undefined = ctrl?.ctrlRange;
     if (!range && j.limit) {
       if (actKind === 'motor' && j.limit.effort !== undefined && j.limit.effort > 0) {
-        range = [-j.limit.effort, j.limit.effort];
+        const maxCtrl = j.limit.effort / Math.abs(gear);
+        range = [-maxCtrl, maxCtrl];
       } else if (actKind === 'position' && j.limit.lower !== undefined && j.limit.upper !== undefined) {
-        range = [j.limit.lower * k, j.limit.upper * k];
+        const lo = j.limit.lower * k * gear;
+        const hi = j.limit.upper * k * gear;
+        range = [Math.min(lo, hi), Math.max(lo, hi)];
       } else if (actKind === 'velocity' && j.limit.velocity !== undefined && j.limit.velocity > 0) {
-        range = [-j.limit.velocity * k, j.limit.velocity * k];
+        const maxCtrl = j.limit.velocity * k * Math.abs(gear);
+        range = [-maxCtrl, maxCtrl];
       }
     }
     const ctrlAttr = range ? ` ctrllimited="true" ctrlrange="${num(range[0])} ${num(range[1])}"` : '';

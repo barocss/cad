@@ -42,7 +42,6 @@ function evalExternalCylinderVsPlane(
   planeBody: PreparedContactBody,
   upperCutoffMm = Infinity,
 ): RawContactCandidate | null {
-  void planeBody;
   if (cyl.outward < 0) return null;
 
   const p0 = toWorldPoint(cylPose, add(cyl.center, scale(cyl.axis, cyl.vMin)));
@@ -63,8 +62,6 @@ function evalExternalCylinderVsPlane(
     const th = Math.atan2(dot(rad, e2CylW), dot(rad, e1CylW));
     return angleWithinSpan(th, cyl.thetaMin, cyl.thetaMax, 1e-5);
   };
-
-  const sinAxisPlane = Math.sqrt(Math.max(0, 1 - Math.min(1, dot(axisW, nW) ** 2)));
 
   const d0 = dot(sub(p0, oW), nW);
   const d1 = dot(sub(p1, oW), nW);
@@ -125,25 +122,35 @@ function evalExternalCylinderVsPlane(
         }
       }
     }
-  } else if (!cylParallelToPlane && dirWithinCylArc(scale(nW, -1))) {
-    const candidates: Vec3[] = [p0, p1];
-    if (d0 * d1 <= 0 && Math.abs(d1 - d0) > 1e-12) {
-      const tCross = clamp(-d0 / (d1 - d0), 0, 1);
-      candidates.push(add(p0, scale(sub(p1, p0), tCross)));
-    }
-    const radialReach = cyl.radius * sinAxisPlane;
-    for (const pt of candidates) {
-      const rel = sub(pt, oW);
-      const sd = dot(rel, nW);
-      if (sd < -radialReach - 1e-4) continue;
-      if (!pointInFaceLoops2D(plane.loops, dot(rel, e1W), dot(rel, e2W))) continue;
-      const gap = sd - radialReach;
-      if (gap < bestGap) {
-        bestGap = gap;
+  } else if (!cylParallelToPlane) {
+    const axisDotN = dot(axisW, nW);
+    const perp = sub(scale(axisW, axisDotN), nW);
+    const lenPerp = len(perp);
+    const rimDir: Vec3 = lenPerp > 1e-9 ? scale(perp, 1 / lenPerp) : scale(nW, -1);
+    if (dirWithinCylArc(rimDir)) {
+      const rimOffset: Vec3 = lenPerp > 1e-9 ? scale(rimDir, cyl.radius) : [0, 0, 0];
+      const candidates: Vec3[] = [p0, p1];
+      if (d0 * d1 <= 0 && Math.abs(d1 - d0) > 1e-12) {
+        const tCross = clamp(-d0 / (d1 - d0), 0, 1);
+        candidates.push(add(p0, scale(sub(p1, p0), tCross)));
+      }
+      for (const pt of candidates) {
+        const rimPt = add(pt, rimOffset);
+        const relRim = sub(rimPt, oW);
+        if (!pointInFaceLoops2D(plane.loops, dot(relRim, e1W), dot(relRim, e2W))) continue;
+        const gap = dot(relRim, nW);
+        let penetrating = false;
+        if (gap < -1e-9) {
+          penetrating = isPointStrictlyInsidePreparedBody(planeBody, toLocalPoint(planePose, rimPt));
+          if (!penetrating) continue;
+        }
+        if (gap < bestGap) {
+          bestGap = gap;
           hasBest = true;
-        bestContactPt = sub(pt, scale(nW, radialReach));
-        bestNormalAtoB = cylIsA ? scale(nW, -1) : nW;
-        bestPenetrating = gap < -1e-9 && sd >= -1e-6;
+          bestContactPt = rimPt;
+          bestNormalAtoB = cylIsA ? scale(nW, -1) : nW;
+          bestPenetrating = penetrating;
+        }
       }
     }
   }

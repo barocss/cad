@@ -125,3 +125,85 @@ test('#1311 Studio end-to-end: 5-hole two-plate preview, Cancel unchanged, stale
   assert.equal(postPreview?.readyCount, 0, 'all standard aligned holes are now occupied after reopen');
   assert.equal(postPreview?.occupiedCount, 3);
 });
+
+test('#5267: 3D-rotated two-plate batch fasteners transform hole frames, orient inverted/vertical plates, gate 3D occupancy, and invalidate on rotation', () => {
+  // 1. Horizontal plates rotated +90 deg around Z at pos=[10, 20, 6] with local hole [30, 0] -> world [10, 50, 12]
+  const circles = [{ c: [30, 0] as [number, number], r: 2.75 }];
+  const zRotDoc: StudioDoc = {
+    ...emptyDoc(),
+    parameters: { batchFastenerScope: 1 },
+    instances: [
+      { id: 'plate_bottom', name: 'Bottom', position: [10, 20, 0], rotation: [0, 0, 90], doc: plateDoc(circles, 6) },
+      { id: 'plate_top', name: 'Top', position: [10, 20, 6], rotation: [0, 0, 90], doc: plateDoc(circles, 6) },
+    ],
+  };
+  const zPrev = previewDocBatchFasteners(zRotDoc)!;
+  assert.equal(zPrev.readyCount, 1);
+  const zOrigin = zPrev.rows[0].placementOriginMM!;
+  assert.ok(Math.hypot(zOrigin[0] - 10, zOrigin[1] - 50, zOrigin[2] - 12) < 1e-4, `got ${JSON.stringify(zOrigin)}`);
+
+  // Rotation revision invalidation: rotating a plate after preview must fail with BATCH_FASTENER_STALE_REVISION
+  const rotatedAfter: StudioDoc = {
+    ...zRotDoc,
+    instances: zRotDoc.instances!.map(i => (i.id === 'plate_top' ? { ...i, rotation: [0, 0, 45] as [number, number, number] } : i)),
+  };
+  const staleRot = applyDocBatchFasteners(rotatedAfter, zPrev, [zPrev.rows[0].rowId]);
+  assert.equal(staleRot.ok, false);
+  if (!staleRot.ok) assert.equal(staleRot.code, 'BATCH_FASTENER_STALE_REVISION');
+
+  // 2. Vertical flange plates pitched +90 deg around Y -> axis [+1, 0, 0], placed fastener Euler aligns local +Z to [+1, 0, 0]
+  const flangeDoc: StudioDoc = {
+    ...emptyDoc(),
+    parameters: { batchFastenerScope: 1 },
+    instances: [
+      { id: 'plate_bottom', name: 'Flange B', position: [0, 0, 0], rotation: [0, 90, 0], doc: plateDoc(circles, 6) },
+      { id: 'plate_top', name: 'Flange A', position: [6, 0, 0], rotation: [0, 90, 0], doc: plateDoc(circles, 6) },
+    ],
+  };
+  const flangePrev = previewDocBatchFasteners(flangeDoc)!;
+  assert.equal(flangePrev.readyCount, 1);
+  assert.ok(Math.abs(flangePrev.rows[0].placementAxis![0] - 1) < 1e-5, `axis=${JSON.stringify(flangePrev.rows[0].placementAxis)}`);
+  const flangeApplied = applyDocBatchFasteners(flangeDoc, flangePrev, [flangePrev.rows[0].rowId]);
+  assert.equal(flangeApplied.ok, true);
+  if (flangeApplied.ok) {
+    const bolt = flangeApplied.doc.instances!.find(i => i.id === flangeApplied.placedInstanceIds[0])!;
+    assert.ok(Math.abs(bolt.rotation[1] - 90) < 1e-4, `expected bolt pitch ~90 deg, got ${JSON.stringify(bolt.rotation)}`);
+    const recheck = previewDocBatchFasteners(flangeApplied.doc)!;
+    assert.equal(recheck.occupiedCount, 1, 'placed rotated fastener marks its own 3D hole occupied');
+  }
+
+  // 3. Inverted clamping plate (flipped 180 deg around X at z=12) still orients bolt outward (+Z) with head at z=12
+  const invDoc: StudioDoc = {
+    ...emptyDoc(),
+    parameters: { batchFastenerScope: 1 },
+    instances: [
+      { id: 'plate_bottom', name: 'Bottom', position: [0, 0, 0], rotation: [0, 0, 0], doc: plateDoc([{ c: [20, 0], r: 2.75 }], 6) },
+      { id: 'plate_top', name: 'Inverted Top', position: [0, 0, 12], rotation: [180, 0, 0], doc: plateDoc([{ c: [20, 0], r: 2.75 }], 6) },
+    ],
+  };
+  const invPrev = previewDocBatchFasteners(invDoc)!;
+  assert.equal(invPrev.readyCount, 1);
+  assert.ok(Math.abs(invPrev.rows[0].placementOriginMM![2] - 12) < 1e-4);
+  assert.ok(Math.abs(invPrev.rows[0].placementAxis![2] - 1) < 1e-4);
+
+  // 4. Multi-deck 3D occupancy: bolt 100 mm higher on an upper deck must NOT mark lower-deck coaxial holes as occupied
+  const deckDoc: StudioDoc = {
+    ...emptyDoc(),
+    parameters: { batchFastenerScope: 1 },
+    instances: [
+      { id: 'plate_bottom', name: 'Lower B', position: [0, 0, 0], rotation: [0, 0, 0], doc: plateDoc([{ c: [20, 20], r: 2.75 }], 6) },
+      { id: 'plate_top', name: 'Lower A', position: [0, 0, 6], rotation: [0, 0, 0], doc: plateDoc([{ c: [20, 20], r: 2.75 }], 6) },
+      {
+        id: 'fastener_upper_deck',
+        name: 'Upper Deck Bolt',
+        position: [20, 20, 112],
+        rotation: [0, 0, 0],
+        part: { id: 'fastener:M5x18', rev: 'upper', source: 'upper' },
+        doc: plateDoc([], 18),
+      },
+    ],
+  };
+  const deckPrev = previewDocBatchFasteners(deckDoc)!;
+  assert.equal(deckPrev.readyCount, 1, 'upper-deck bolt 100mm above must not occupy lower-deck hole');
+  assert.equal(deckPrev.occupiedCount, 0);
+});

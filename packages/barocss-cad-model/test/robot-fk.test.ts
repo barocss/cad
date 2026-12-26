@@ -9,7 +9,8 @@ import { solveDoc } from '../src/assembly/edit';
 import { dispatchTool } from '../src/chat/tools';
 import { treeOfDoc } from '../src/chat/robot';
 import { jointTreeOf, type Joint, type JointTree } from '../src/robot/joints';
-import { applyTo, composeInto, forwardKinematics, gearPairAt, screwInto, sliderRange, type Motion } from '../src/robot/fk';
+import { applyTo, composeInto, followersInto, forwardKinematics, gearPairAt, rootOf, screwInto, sliderRange, type Motion } from '../src/robot/fk';
+import { modelFk, type RobotModel } from '../src/robot/modelCheck';
 import { posedInstances } from '../src/robot/preview';
 
 // RM2 (O15): forward kinematics over the joint tree — the planar 2R closed form to 1e-9, the product of exponentials
@@ -140,4 +141,53 @@ test('the RM2 conformance cases: the 2R tip by its closed form, the gear followe
     const fk = forwardKinematics(gt, s.values), at = gearPairAt(gt.couplings[0], fk.values), d = Math.abs(at.phase - home.phase);
     assert.ok(Math.abs(fk.values[s.follower] - s.expect_follower) < 1e-12 && Math.min(d, 12 - d) <= g.tol_deg, JSON.stringify(s));
   }
+});
+
+test('#5258: Cyclic mimic joint graphs throw deterministic JOINT_MIMIC / MODEL_READ refusals at q=0 and non-zero q', () => {
+  const cyclicTree: JointTree = {
+    base: 'base',
+    joints: [
+      {
+        key: 'A',
+        parent: 'base',
+        child: 'linkA',
+        type: 'revolute',
+        origin: [0, 0, 0],
+        axis: [0, 0, 1],
+        mimic: { joint: 'B', multiplier: 2, offset: 0 },
+      },
+      {
+        key: 'B',
+        parent: 'linkA',
+        child: 'linkB',
+        type: 'revolute',
+        origin: [10, 0, 0],
+        axis: [0, 0, 1],
+        mimic: { joint: 'A', multiplier: 2, offset: 0 },
+      },
+    ],
+    closures: [],
+    couplings: [],
+  };
+
+  assert.throws(() => followersInto(cyclicTree, { A: 0, B: 0 }), (err: unknown) => (err as { code?: string })?.code === 'JOINT_MIMIC');
+  assert.throws(() => followersInto(cyclicTree, { A: 1, B: 0 }), (err: unknown) => (err as { code?: string })?.code === 'JOINT_MIMIC');
+  assert.throws(() => forwardKinematics(cyclicTree, { A: 0 }), (err: unknown) => (err as { code?: string })?.code === 'JOINT_MIMIC');
+  assert.throws(() => rootOf(cyclicTree, 'A', { A: 1, B: 0 }), (err: unknown) => (err as { code?: string })?.code === 'JOINT_MIMIC');
+
+  const I: [number, number, number, number, number, number, number, number, number] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const cyclicModel: RobotModel = {
+    links: [
+      { name: 'base', R: I, o: [0, 0, 0], mass: 1, com: [0, 0, 0] },
+      { name: 'linkA', R: I, o: [0, 0, 0], mass: 1, com: [0, 0, 0] },
+      { name: 'linkB', R: I, o: [0.1, 0, 0], mass: 1, com: [0, 0, 0] },
+    ],
+    joints: [
+      { name: 'A', type: 'revolute', parent: 'base', child: 'linkA', axis: [0, 0, 1], mimic: { joint: 'B', multiplier: 2, offset: 0 } },
+      { name: 'B', type: 'revolute', parent: 'linkA', child: 'linkB', axis: [0, 0, 1], mimic: { joint: 'A', multiplier: 2, offset: 0 } },
+    ],
+    closures: [],
+  };
+  assert.throws(() => modelFk(cyclicModel, { A: 0 }), (err: unknown) => (err as { code?: string })?.code === 'MODEL_READ');
+  assert.throws(() => modelFk(cyclicModel, { A: 1 }), (err: unknown) => (err as { code?: string })?.code === 'MODEL_READ');
 });

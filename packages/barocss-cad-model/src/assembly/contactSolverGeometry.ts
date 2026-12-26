@@ -633,6 +633,7 @@ export function computeCylinderBounds(
   const edgeById = new Map(brep.edges.map(e => [e.id, e]));
   let hasClosedRingEdge = false;
   const pts: Vec3[] = [];
+  const coedgePointLists: Vec3[][] = [];
 
   for (const loopId of face.loops) {
     const loop = loopById.get(loopId);
@@ -645,7 +646,10 @@ export function computeCylinderBounds(
         hasClosedRingEdge = true;
       }
       const segPts = sampleEdgeCurveLocal(brep, ce.edge, ce.sense === 'forward', 48);
-      for (const p of segPts) pts.push(p);
+      if (segPts.length > 0) {
+        coedgePointLists.push(segPts);
+        for (const p of segPts) pts.push(p);
+      }
     }
   }
 
@@ -653,31 +657,27 @@ export function computeCylinderBounds(
   if (pts.length === 0 && face.surface.kind === 'surface') {
     const S = face.surface;
     const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
+    const uRow: Vec3[] = [];
     for (let i = 0; i <= 24; i++) {
+      const u = u0 + (u1 - u0) * (i / 24);
       for (let j = 0; j <= 4; j++) {
-        const u = u0 + (u1 - u0) * (i / 24);
         const v = v0 + (v1 - v0) * (j / 4);
         const p = evaluateSurface(S, u, v);
-        pts.push([p[0], p[1], p[2]]);
+        const pt: Vec3 = [p[0], p[1], p[2]];
+        pts.push(pt);
+        if (j === 0) uRow.push(pt);
       }
     }
+    if (uRow.length > 0) coedgePointLists.push(uRow);
   }
 
   let vMin = Infinity;
   let vMax = -Infinity;
-  const angles: number[] = [];
   for (const p of pts) {
     const d = sub(p, c);
     const v = dot(d, a);
     if (v < vMin) vMin = v;
     if (v > vMax) vMax = v;
-    const rx = dot(d, e1);
-    const ry = dot(d, e2);
-    if (Math.hypot(rx, ry) > 1e-8) {
-      let ang = Math.atan2(ry, rx);
-      if (ang < 0) ang += 2 * Math.PI;
-      angles.push(ang);
-    }
   }
 
   if (!Number.isFinite(vMin) || !Number.isFinite(vMax)) {
@@ -685,33 +685,59 @@ export function computeCylinderBounds(
     vMax = 0;
   }
 
-  if (hasClosedRingEdge || angles.length < 2) {
-    const p0 = add(c, scale(a, vMin));
-    const p1 = add(c, scale(a, vMax));
-    return {
-      vMin,
-      vMax,
-      fullCircle: true,
-      thetaMin: 0,
-      thetaMax: 2 * Math.PI,
-      localBounds: aabbFromPoints([p0, p1], r + 1e-3),
-    };
-  }
+  const TWO_PI = 2 * Math.PI;
+  const wrapMod = (ang: number): number => {
+    let t = ang % TWO_PI;
+    if (t < 0) t += TWO_PI;
+    return t;
+  };
+  const wrapSigned = (delta: number): number => {
+    let d = delta % TWO_PI;
+    if (d > Math.PI) d -= TWO_PI;
+    if (d <= -Math.PI) d += TWO_PI;
+    return d;
+  };
 
-  angles.sort((x, y) => x - y);
-  let maxGap = 0;
-  let maxGapIdx = 0;
-  for (let i = 0; i < angles.length; i++) {
-    const next = i + 1 < angles.length ? angles[i + 1] : angles[0] + 2 * Math.PI;
-    const gap = next - angles[i];
-    if (gap > maxGap) {
-      maxGap = gap;
-      maxGapIdx = i;
+  // Compute exact union of per-coedge angular intervals so narrow (1..15 deg) slotted collars remain partial arcs (#5258).
+  const intervals: [number, number][] = [];
+  let hasFullWrapCoedge = false;
+
+  for (const segPts of coedgePointLists) {
+    const segAngles: number[] = [];
+    for (const p of segPts) {
+      const d = sub(p, c);
+      const rx = dot(d, e1);
+      const ry = dot(d, e2);
+      if (Math.hypot(rx, ry) > 1e-8) {
+        segAngles.push(wrapMod(Math.atan2(ry, rx)));
+      }
+    }
+    if (segAngles.length === 0) continue;
+    let cur = segAngles[0];
+    let uMin = cur;
+    let uMax = cur;
+    for (let i = 1; i < segAngles.length; i++) {
+      const step = wrapSigned(segAngles[i] - segAngles[i - 1]);
+      cur += step;
+      if (cur < uMin) uMin = cur;
+      if (cur > uMax) uMax = cur;
+    }
+    const span = uMax - uMin;
+    if (span >= TWO_PI - 1e-3) {
+      hasFullWrapCoedge = true;
+      break;
+    }
+    const s = wrapMod(uMin);
+    const e = s + span;
+    if (e <= TWO_PI) {
+      intervals.push([s, e]);
+    } else {
+      intervals.push([s, TWO_PI]);
+      intervals.push([0, e - TWO_PI]);
     }
   }
 
-  // With 48 samples per curved trim edge (7.5 deg spacing), maxGap < 16 deg indicates a full 360-deg seam cylinder.
-  if (maxGap < (16 * Math.PI) / 180) {
+  if (hasClosedRingEdge || hasFullWrapCoedge || intervals.length === 0) {
     const p0 = add(c, scale(a, vMin));
     const p1 = add(c, scale(a, vMax));
     return {
@@ -719,14 +745,50 @@ export function computeCylinderBounds(
       vMax,
       fullCircle: true,
       thetaMin: 0,
-      thetaMax: 2 * Math.PI,
+      thetaMax: TWO_PI,
       localBounds: aabbFromPoints([p0, p1], r + 1e-3),
     };
   }
 
-  const startIdx = (maxGapIdx + 1) % angles.length;
-  const thetaMin = angles[startIdx];
-  const thetaMax = thetaMin + (2 * Math.PI - maxGap);
+  intervals.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const merged: [number, number][] = [];
+  for (const [s, e] of intervals) {
+    if (merged.length === 0 || s > merged[merged.length - 1][1] + 1e-4) {
+      merged.push([s, e]);
+    } else if (e > merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = e;
+    }
+  }
+
+  // Find largest uncovered angular gap around the circle [0, 2*PI).
+  let maxGap = 0;
+  let maxGapNextStart = 0;
+  for (let i = 0; i < merged.length; i++) {
+    const curEnd = merged[i][1];
+    const nextStart = i + 1 < merged.length ? merged[i + 1][0] : merged[0][0] + TWO_PI;
+    const gap = Math.max(0, nextStart - curEnd);
+    if (gap > maxGap) {
+      maxGap = gap;
+      maxGapNextStart = i + 1 < merged.length ? merged[i + 1][0] : merged[0][0];
+    }
+  }
+
+  // Only genuine seam-wrapped 360-deg cylinders (gap < 1e-3 rad ≈ 0.057 deg) are promoted to fullCircle.
+  if (maxGap < 1e-3) {
+    const p0 = add(c, scale(a, vMin));
+    const p1 = add(c, scale(a, vMax));
+    return {
+      vMin,
+      vMax,
+      fullCircle: true,
+      thetaMin: 0,
+      thetaMax: TWO_PI,
+      localBounds: aabbFromPoints([p0, p1], r + 1e-3),
+    };
+  }
+
+  const thetaMin = wrapMod(maxGapNextStart);
+  const thetaMax = thetaMin + (TWO_PI - maxGap);
   // Build tight local AABB over the partial cylindrical arc (including cardinal extrema inside [thetaMin, thetaMax])
   const arcPts: Vec3[] = [...pts];
   for (const card of [0, 0.5 * Math.PI, Math.PI, 1.5 * Math.PI]) {

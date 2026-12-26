@@ -7,6 +7,7 @@
 import { camRate, camValue } from './cam';
 import { type GearPlacement } from '@barocss/cad';
 import { checkPlacedSpurGears } from '@barocss/cad-parts';
+import { refusal } from '../engine/refusal';
 import type { Joint, JointTree } from './joints';
 
 /** A rigid motion: x ↦ R x + t (R row-major). */
@@ -61,17 +62,31 @@ const scratch = identity();
 /** Every link's motion for the joint values `q` (by joint key; absent: 0), the base link still. */
 /**
  * The followers' values from their leaders, in place: a gear's or a pushed follower's linear, a cam's follower by its
- * lobe's lift (O24 a). A follower may lead another (crank → gear → cam → follower → valve): passes until settled.
+ * lobe's lift (O24 a). A follower may lead another (crank → gear → cam → follower → valve).
+ * Detects any cyclic mimic dependency deterministically via 3-color DFS (#5258).
  */
 export function followersInto(tree: JointTree, values: Record<string, number>): void {
-  for (let pass = 0; pass < tree.joints.length; pass++) {
-    let changed = false;
-    for (const j of tree.joints) {
-      if (!j.mimic) continue;
-      const lead = values[j.mimic.joint] ?? 0, v = j.cam ? camValue(j.cam, lead) : j.mimic.multiplier * lead + j.mimic.offset;
-      if (v !== values[j.key]) { values[j.key] = v; changed = true; }
+  const byKey = new Map(tree.joints.map(j => [j.key, j]));
+  const color = new Map<string, 0 | 1 | 2>();
+  const resolve = (key: string): void => {
+    const state = color.get(key) ?? 0;
+    if (state === 2) return;
+    if (state === 1) {
+      throw refusal('JOINT_MIMIC', `Cyclic mimic joint graph detected at "${key}".`);
     }
-    if (!changed) return;
+    const j = byKey.get(key);
+    if (!j || !j.mimic) {
+      color.set(key, 2);
+      return;
+    }
+    color.set(key, 1);
+    resolve(j.mimic.joint);
+    const lead = values[j.mimic.joint] ?? 0;
+    values[j.key] = j.cam ? camValue(j.cam, lead) : j.mimic.multiplier * lead + j.mimic.offset;
+    color.set(key, 2);
+  };
+  for (const j of tree.joints) {
+    if (j.mimic) resolve(j.key);
   }
 }
 /**
@@ -79,10 +94,20 @@ export function followersInto(tree: JointTree, values: Record<string, number>): 
  * the product of the multipliers, a cam's lift rate where one is on the way. A free joint is its own root, rate 1.
  */
 export function rootOf(tree: JointTree, key: string, values: Readonly<Record<string, number>>): { key: string; rate: number } {
-  let j = tree.joints.find(x => x.key === key), rate = 1;
-  for (let guard = 0; j?.mimic && guard < tree.joints.length; guard++) {
+  const byKey = new Map(tree.joints.map(x => [x.key, x]));
+  const visiting = new Set<string>();
+  let j = byKey.get(key), rate = 1;
+  while (j?.mimic) {
+    if (visiting.has(j.key)) {
+      throw refusal('JOINT_MIMIC', `Cyclic mimic joint graph detected at "${j.key}".`);
+    }
+    visiting.add(j.key);
     rate *= j.cam ? camRate(j.cam, values[j.mimic.joint] ?? 0) : j.mimic.multiplier;
-    const lead = j.mimic.joint; j = tree.joints.find(x => x.key === lead);
+    const lead = j.mimic.joint;
+    if (visiting.has(lead)) {
+      throw refusal('JOINT_MIMIC', `Cyclic mimic joint graph detected involving "${j.key}" -> "${lead}".`);
+    }
+    j = byKey.get(lead);
   }
   return { key: j?.key ?? key, rate };
 }

@@ -104,11 +104,27 @@ export function readUsda(text: string): RobotModel {
 export function modelFk(model: RobotModel, q: Readonly<Record<string, number>>): Map<string, { R: Mat3; o: V3 }> {
   const byName = new Map(model.links.map(l => [l.name, l])), out = new Map<string, { R: Mat3; o: V3 }>(), parentOf = new Map(model.joints.map(j => [j.child, j]));
   const byJoint = new Map(model.joints.map(j => [j.name, j]));
-  const value = (j: ModelJoint, depth = 0): number => {
-    if (!j.mimic || depth > model.joints.length) return q[j.name] ?? 0;
+  const color = new Map<string, 0 | 1 | 2>();
+  const resolved = new Map<string, number>();
+  const value = (j: ModelJoint): number => {
+    const state = color.get(j.name) ?? 0;
+    if (state === 2) return resolved.get(j.name)!;
+    if (state === 1) throw refusal('MODEL_READ', `Cyclic mimic joint graph detected at "${j.name}".`);
+    if (!j.mimic) {
+      const v = q[j.name] ?? 0;
+      resolved.set(j.name, v);
+      color.set(j.name, 2);
+      return v;
+    }
+    color.set(j.name, 1);
     const lead = byJoint.get(j.mimic.joint);
-    return j.mimic.multiplier * (lead ? value(lead, depth + 1) : (q[j.mimic.joint] ?? 0)) + j.mimic.offset;
+    const leadVal = lead ? value(lead) : (q[j.mimic.joint] ?? 0);
+    const v = j.mimic.multiplier * leadVal + j.mimic.offset;
+    resolved.set(j.name, v);
+    color.set(j.name, 2);
+    return v;
   };
+  for (const j of model.joints) value(j);
   const pose = (name: string): { R: Mat3; o: V3 } => {
     const have = out.get(name); if (have) return have;
     const L = byName.get(name)!, j = parentOf.get(name);

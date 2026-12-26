@@ -273,3 +273,78 @@ test('Public DualScalar helpers & [INVALID_INPUT] refusal handling (#3505)', () 
     /\[INVALID_INPUT\]/,
   );
 });
+
+test('#5161: Standalone DifferentiableShellFeature with explicit outerWidth/outerDepth/outerHeight matches closed-form volume, CoM, surface area, and central FD gradients', () => {
+  for (const openTopFace of [true, false]) {
+    const W = 60;
+    const D = 40;
+    const H = 30;
+    const T = 2.5;
+    const standaloneInput = {
+      parameters: [
+        { name: 'W', value: W },
+        { name: 'D', value: D },
+        { name: 'H', value: H },
+        { name: 'T', value: T },
+      ],
+      features: [
+        {
+          kind: 'shell',
+          id: 'standalone_sh',
+          outerWidth: 'W',
+          outerDepth: 'D',
+          outerHeight: 'H',
+          wallThickness: 'T',
+          openTopFace,
+        },
+      ],
+    };
+
+    const res = evaluateWithGradients(standaloneInput);
+    const iw = W - 2 * T;
+    const id = D - 2 * T;
+    const ih = openTopFace ? H - T : H - 2 * T;
+    const outerVol = W * D * H;
+    const cavVol = iw * id * ih;
+    const expectedVol = outerVol - cavVol;
+    const outerArea = 2 * (W * D + W * H + D * H);
+    const expectedArea = openTopFace
+      ? outerArea + 2 * (iw + id) * ih
+      : outerArea + 2 * iw * id + 2 * (iw + id) * ih;
+    const expectedComZ = (outerVol * (H / 2) - cavVol * (T + ih / 2)) / expectedVol;
+
+    assertRelClose(res.volumeMM3, expectedVol, 1e-12, `openTop=${openTopFace} net volume`);
+    assertRelClose(res.surfaceAreaMM2, expectedArea, 1e-12, `openTop=${openTopFace} surface area`);
+    assertRelClose(res.centerOfMassMM[0], W / 2, 1e-12, `openTop=${openTopFace} com.x`);
+    assertRelClose(res.centerOfMassMM[1], D / 2, 1e-12, `openTop=${openTopFace} com.y`);
+    assertRelClose(res.centerOfMassMM[2], expectedComZ, 1e-12, `openTop=${openTopFace} com.z`);
+
+    // Must match Extrude + Shell identically
+    const pairedRes = evaluateWithGradients({
+      parameters: standaloneInput.parameters,
+      features: [
+        { kind: 'extrude', id: 'base', profile: { kind: 'rectangle', width: 'W', depth: 'D' }, height: 'H' },
+        { kind: 'shell', id: 'sh', wallThickness: 'T', openTopFace },
+      ],
+    });
+    assertRelClose(res.volumeMM3, pairedRes.volumeMM3, 1e-12, 'matches extrude+shell volume');
+    assertRelClose(res.surfaceAreaMM2, pairedRes.surfaceAreaMM2, 1e-12, 'matches extrude+shell area');
+    assertRelClose(res.centerOfMassMM[2], pairedRes.centerOfMassMM[2], 1e-12, 'matches extrude+shell com.z');
+
+    // Verify all 4 parameter AD gradients against central finite differences
+    const eps = 1e-5;
+    for (const pName of ['W', 'D', 'H', 'T']) {
+      const plus = evaluateWithGradients(standaloneInput, { [pName]: standaloneInput.parameters.find(p => p.name === pName).value + eps });
+      const minus = evaluateWithGradients(standaloneInput, { [pName]: standaloneInput.parameters.find(p => p.name === pName).value - eps });
+      const fdVol = (plus.volumeMM3 - minus.volumeMM3) / (2 * eps);
+      const fdArea = (plus.surfaceAreaMM2 - minus.surfaceAreaMM2) / (2 * eps);
+      const fdComZ = (plus.centerOfMassMM[2] - minus.centerOfMassMM[2]) / (2 * eps);
+      assertRelClose(res.dVolumeDp[pName], fdVol, 1e-6, `openTop=${openTopFace} dV/d${pName}`);
+      assertRelClose(res.dSurfaceAreaDp[pName], fdArea, 1e-6, `openTop=${openTopFace} dA/d${pName}`);
+      assert.ok(
+        Math.abs(res.dCenterOfMassDp[pName][2] - fdComZ) <= 1e-6,
+        `openTop=${openTopFace} dCoMz/d${pName}: ad=${res.dCenterOfMassDp[pName][2]} fd=${fdComZ}`,
+      );
+    }
+  }
+});

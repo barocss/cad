@@ -548,8 +548,11 @@ export function importMjcfToUnifiedAssembly(mjcfXml: string): ImportedRobotUnifi
     let velocity: number | undefined;
     if (act?.ctrlRange) {
       const mag = Math.max(Math.abs(act.ctrlRange[0]), Math.abs(act.ctrlRange[1]));
-      if (act.kind === 'motor') effort = mag;
-      else if (act.kind === 'velocity') velocity = mag;
+      const absGear = act.gear !== undefined && Number.isFinite(act.gear) && Math.abs(act.gear) > 0
+        ? Math.abs(act.gear)
+        : 1;
+      if (act.kind === 'motor') effort = mag * absGear;
+      else if (act.kind === 'velocity') velocity = mag / absGear;
     }
     const hasLimit = mj.range !== undefined || effort !== undefined || velocity !== undefined;
     const limitSI = hasLimit
@@ -746,13 +749,31 @@ function buildStudioDocFromImportedRobot(imported: ImportedRobotUnifiedAssembly)
   const rootLink = linkById.get(UNIFIED_BASE_ID)!;
   let doc: StudioDoc = makeLinkPartDoc(rootLink);
   if (rootLink?.inertial) {
-    const outRef = Object.values(doc.outputs)[0];
-    const bKey = outRef ? bodyKeyFor(doc.nodes, outRef.node) : 'b1';
-    doc = setBodyPhysicalOverride(
-      doc,
-      bKey,
-      toPhysicalOverride(rootLink.inertial, `Imported ${imported.format.toUpperCase()} link ${rootLink.name}`),
-    );
+    const outRefs = Object.values(doc.outputs);
+    const nBodies = Math.max(1, outRefs.length);
+    const splitInertial: ImportedLinkInertial = nBodies === 1
+      ? rootLink.inertial
+      : {
+          massKg: rootLink.inertial.massKg / nBodies,
+          comLocalMM: rootLink.inertial.comLocalMM,
+          inertiaTensorKgM2: rootLink.inertial.inertiaTensorKgM2.map(v => v / nBodies) as [
+            number,
+            number,
+            number,
+            number,
+            number,
+            number,
+          ],
+        };
+    const override = toPhysicalOverride(splitInertial, `Imported ${imported.format.toUpperCase()} link ${rootLink.name}`);
+    if (outRefs.length === 0) {
+      doc = setBodyPhysicalOverride(doc, 'b1', override);
+    } else {
+      for (const outRef of outRefs) {
+        const bKey = bodyKeyFor(doc.nodes, outRef.node);
+        doc = setBodyPhysicalOverride(doc, bKey, override);
+      }
+    }
   }
 
   const idMap = new Map<string, string>([[UNIFIED_BASE_ID, UNIFIED_BASE_ID]]);

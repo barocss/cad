@@ -188,6 +188,8 @@ export interface AlignedSectionViewResult {
 
 export interface BrokenOutSectionViewOptions {
   readonly id?: string;
+  /** Optional parent view ID in a base sheet that this broken-out cutout replaces in place. */
+  readonly parentViewId?: string;
   /** Primary orthographic view on which the local breakout is cut and projected. */
   readonly view: HiddenLineView;
   /** 2D control points in the primary view coordinates defining the closed freehand spline breakout (`>= 3` points). */
@@ -206,6 +208,7 @@ export interface BrokenOutSectionViewOptions {
 
 export interface BrokenOutSectionViewResult {
   readonly view: ProjectionView;
+  readonly parentViewId?: string;
   readonly hiddenLineView: HiddenLineView;
   readonly hatches: readonly DrawingSectionHatch[];
   readonly callout: SectionViewCallout;
@@ -1324,6 +1327,7 @@ export function createBrokenOutSectionView(
 
   return {
     view: { id, projection },
+    ...(options.parentViewId !== undefined ? { parentViewId: options.parentViewId } : {}),
     hiddenLineView,
     hatches,
     callout,
@@ -1532,11 +1536,29 @@ export function composeSectionDrawingSheet(
     callouts.push(al.callout);
   }
   for (const bo of additions.brokenOut ?? []) {
-    const idx = views.findIndex(v => v.id === bo.view.id);
-    if (idx >= 0) views[idx] = bo.view;
-    else views.push(bo.view);
-    hatches.push(...bo.hatches);
-    callouts.push(bo.callout);
+    let idx = bo.parentViewId !== undefined ? views.findIndex(v => v.id === bo.parentViewId) : -1;
+    if (idx < 0) idx = views.findIndex(v => v.id === bo.view.id);
+    if (idx < 0) {
+      const boToward = sv_normalize3(bo.view.projection.toward);
+      const boUp = sv_normalize3(bo.view.projection.up);
+      idx = views.findIndex(v => {
+        const vToward = sv_normalize3(v.projection.toward);
+        const vUp = sv_normalize3(v.projection.up);
+        return sv_dot3(vToward, boToward) > 1 - 1e-4 && sv_dot3(vUp, boUp) > 1 - 1e-4;
+      });
+    }
+    if (idx >= 0) {
+      const targetId = views[idx].id;
+      views[idx] = { ...bo.view, id: targetId };
+      for (const h of bo.hatches) {
+        hatches.push(h.viewId === bo.view.id ? { ...h, viewId: targetId } : h);
+      }
+      callouts.push(bo.callout.viewId === bo.view.id ? { ...bo.callout, viewId: targetId } : bo.callout);
+    } else {
+      views.push(bo.view);
+      hatches.push(...bo.hatches);
+      callouts.push(bo.callout);
+    }
   }
 
   return {

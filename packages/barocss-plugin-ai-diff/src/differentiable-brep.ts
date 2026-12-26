@@ -1145,6 +1145,9 @@ function diffBrepEvalShell(
   if (!w || !d || !h) {
     diffBrepFail(`Shell '${feat.id}' requires outerWidth/outerDepth/outerHeight or a preceding rectangular extrude`);
   }
+  if (w.v <= 0 || d.v <= 0 || h.v <= 0) {
+    diffBrepFail(`Shell '${feat.id}' outerWidth, outerDepth, and outerHeight must be positive`);
+  }
   const origin = feat.origin !== undefined
     ? diffBrepEvalOrigin(feat.origin, env, n)
     : (lastEnvelope ? lastEnvelope.origin : diffBrepVec3Const(0, 0, 0, n));
@@ -1159,22 +1162,15 @@ function diffBrepEvalShell(
   }
 
   const cavityVol = diffBrepMul(diffBrepMul(iw, id), ih);
-  const signedVol = diffBrepNeg(cavityVol);
-
   const half = diffBrepConst(0.5, n);
   const cx = diffBrepAdd(origin.x, diffBrepMul(w, half));
   const cy = diffBrepAdd(origin.y, diffBrepMul(d, half));
   const cz = diffBrepAdd(diffBrepAdd(origin.z, t), diffBrepMul(ih, half));
-  const firstMoment = diffBrepVec3(
-    diffBrepMul(signedVol, cx),
-    diffBrepMul(signedVol, cy),
-    diffBrepMul(signedVol, cz),
-  );
 
-  // Inner cavity surface area added (minus removed top opening if openTop)
+  // Inner cavity surface area added (for openTop, removed top opening iw*id cancels inner floor iw*id)
   const innerFloorArea = diffBrepMul(iw, id);
   const innerWallsArea = diffBrepScale(diffBrepMul(diffBrepAdd(iw, id), ih), 2);
-  const areaDelta = openTop
+  const innerAreaDelta = openTop
     ? innerWallsArea
     : diffBrepAdd(diffBrepScale(innerFloorArea, 2), innerWallsArea);
 
@@ -1182,26 +1178,83 @@ function diffBrepEvalShell(
   const one = diffBrepConst(1, n);
   const negOne = diffBrepConst(-1, n);
 
-  return {
-    signedVolume: signedVol,
-    firstMoment,
-    surfaceAreaDelta: areaDelta,
-    faces: [
+  const innerFaces: InternalFaceDual[] = [
+    {
+      faceId: `${feat.id}:inner_floor`,
+      featureId: feat.id,
+      featureKind: 'shell',
+      point: diffBrepVec3(cx, cy, diffBrepAdd(origin.z, t)),
+      normal: diffBrepVec3(zero, zero, one),
+    },
+    {
+      faceId: `${feat.id}:inner_wall_x_pos`,
+      featureId: feat.id,
+      featureKind: 'shell',
+      point: diffBrepVec3(diffBrepSub(diffBrepAdd(origin.x, w), t), cy, cz),
+      normal: diffBrepVec3(negOne, zero, zero),
+    },
+  ];
+
+  // Standalone shell without a preceding rectangular extrude (#5161):
+  // emit the outer rectangular box minus the inner cavity, preserving exact dual-number AD derivatives.
+  if (lastEnvelope === undefined) {
+    const outerVol = diffBrepMul(diffBrepMul(w, d), h);
+    const outerZMid = diffBrepAdd(origin.z, diffBrepMul(h, half));
+    const netVol = diffBrepSub(outerVol, cavityVol);
+    const firstMoment = diffBrepVec3(
+      diffBrepSub(diffBrepMul(outerVol, cx), diffBrepMul(cavityVol, cx)),
+      diffBrepSub(diffBrepMul(outerVol, cy), diffBrepMul(cavityVol, cy)),
+      diffBrepSub(diffBrepMul(outerVol, outerZMid), diffBrepMul(cavityVol, cz)),
+    );
+    const outerArea = diffBrepScale(
+      diffBrepAdd(diffBrepAdd(diffBrepMul(w, d), diffBrepMul(w, h)), diffBrepMul(d, h)),
+      2,
+    );
+    const totalArea = diffBrepAdd(outerArea, innerAreaDelta);
+    const outerFaces: InternalFaceDual[] = [
       {
-        faceId: `${feat.id}:inner_floor`,
+        faceId: `${feat.id}:outer_top`,
         featureId: feat.id,
         featureKind: 'shell',
-        point: diffBrepVec3(cx, cy, diffBrepAdd(origin.z, t)),
+        point: diffBrepVec3(cx, cy, diffBrepAdd(origin.z, h)),
         normal: diffBrepVec3(zero, zero, one),
       },
       {
-        faceId: `${feat.id}:inner_wall_x_pos`,
+        faceId: `${feat.id}:outer_side_x_pos`,
         featureId: feat.id,
         featureKind: 'shell',
-        point: diffBrepVec3(diffBrepSub(diffBrepAdd(origin.x, w), t), cy, cz),
-        normal: diffBrepVec3(negOne, zero, zero),
+        point: diffBrepVec3(diffBrepAdd(origin.x, w), cy, outerZMid),
+        normal: diffBrepVec3(one, zero, zero),
       },
-    ],
+      {
+        faceId: `${feat.id}:outer_side_y_pos`,
+        featureId: feat.id,
+        featureKind: 'shell',
+        point: diffBrepVec3(cx, diffBrepAdd(origin.y, d), outerZMid),
+        normal: diffBrepVec3(zero, one, zero),
+      },
+    ];
+    return {
+      signedVolume: netVol,
+      firstMoment,
+      surfaceAreaDelta: totalArea,
+      faces: [...outerFaces, ...innerFaces],
+      envelope: { width: w, depth: d, height: h, origin },
+    };
+  }
+
+  const signedVol = diffBrepNeg(cavityVol);
+  const firstMoment = diffBrepVec3(
+    diffBrepMul(signedVol, cx),
+    diffBrepMul(signedVol, cy),
+    diffBrepMul(signedVol, cz),
+  );
+
+  return {
+    signedVolume: signedVol,
+    firstMoment,
+    surfaceAreaDelta: innerAreaDelta,
+    faces: innerFaces,
   };
 }
 

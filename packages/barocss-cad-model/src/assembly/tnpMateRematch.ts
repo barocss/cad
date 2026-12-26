@@ -437,14 +437,45 @@ export function rematchMateReferenceV2(params: {
     };
   }
 
+  // Deduplicate raw positional `n<idx>.<suffix>` aliases that duplicate a promoted `assembly-cut:<cutId>.<suffix>` face (#5267).
+  const promotedCutEntries: { readonly suffix: string; readonly face: MateFace }[] = [];
+  for (const [k, f] of Object.entries(newTable)) {
+    const parsed = parseAssemblyCutPrefix(stripFragmentSuffix(k));
+    if (parsed.cutId) promotedCutEntries.push({ suffix: parsed.suffix, face: f });
+  }
+  const isDuplicateRawCutAlias = (candKey: string, candFace: MateFace): boolean => {
+    if (!/^n\d+\./.test(candKey)) return false;
+    const suffix = parseAssemblyCutPrefix(stripFragmentSuffix(candKey)).suffix;
+    for (const p of promotedCutEntries) {
+      if (p.suffix !== suffix || p.face.kind !== candFace.kind) continue;
+      if (dist3(p.face.point, candFace.point) > 1e-4) continue;
+      const d1 = directionOfFace(p.face);
+      const d2 = directionOfFace(candFace);
+      if (d1 && d2 && Math.abs(dot3(d1, d2)) < 1 - 1e-5) continue;
+      if (
+        (p.face.kind === 'cylinder' && candFace.kind === 'cylinder' && Math.abs(p.face.radius - candFace.radius) > 1e-4)
+        || (p.face.kind === 'circle' && candFace.kind === 'circle' && Math.abs(p.face.radius - candFace.radius) > 1e-4)
+      ) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  };
+
   // Stage 1: Exact persistent face/TopoKey ID check
+  // Guard positional `n<idx>.*` keys against deleted-feature index-shift hijacking (#5267).
+  const isPositionalOldKey = /^n\d+\./.test(oldFaceKey);
   if (Object.prototype.hasOwnProperty.call(newTable, oldFaceKey)) {
     const exactFace = newTable[oldFaceKey];
     if (isFaceCompatibleWithMate(exactFace, mateKind, end, peerFace)) {
       const dist = priorTk || oldFace
         ? scoreGeometricDissimilarity(oldFace, priorTk, oldFaceKey, exactFace, maxTiltCos)
         : 0;
-      if (Number.isFinite(dist)) {
+      const stage1Allowed =
+        Number.isFinite(dist)
+        && (!isPositionalOldKey || !(priorTk || oldFace) || scoreToConfidence(dist * 0.25) >= minConfidence);
+      if (stage1Allowed) {
         const tk = buildMateTopoKeyV2(partId, oldFaceKey, exactFace);
         return {
           mateId,
@@ -480,6 +511,7 @@ export function rematchMateReferenceV2(params: {
 
   for (const [candKey, candFace] of Object.entries(newTable)) {
     if (candKey.startsWith('origin:')) continue;
+    if (isDuplicateRawCutAlias(candKey, candFace)) continue;
     if (!isFaceCompatibleWithMate(candFace, mateKind, end, peerFace)) continue;
     const strippedCand = stripFragmentSuffix(candKey);
     const candCutParsed = parseAssemblyCutPrefix(strippedCand);
@@ -491,6 +523,8 @@ export function rematchMateReferenceV2(params: {
       Boolean(candCutParsed.cutId)
       && candCutParsed.suffix === oldCutParsed.suffix
       && (!oldCutParsed.cutId || oldCutParsed.cutId === candCutParsed.cutId);
+    const isExplicitCutIdMatch =
+      Boolean(oldCutParsed.cutId) && Boolean(candCutParsed.cutId) && oldCutParsed.cutId === candCutParsed.cutId;
     const isDigestSignatureMatch =
       priorTk !== undefined && candTk.digest === priorTk.digest;
 
@@ -502,11 +536,14 @@ export function rematchMateReferenceV2(params: {
         : 0.02;
     if (!Number.isFinite(dist)) continue;
 
-    const rawConf = isAssemblyCutPromotion
+    // Gate non-explicit-ID Stage 2 matches on spatially decayed confidence without unconditional floors (#5267).
+    const rawConf = isExplicitCutIdMatch
       ? Math.max(0.92, scoreToConfidence(dist * 0.25))
-      : isFragmentLineage
-        ? Math.max(0.90, scoreToConfidence(dist * 0.3))
-        : Math.max(0.86, scoreToConfidence(dist * 0.5));
+      : isAssemblyCutPromotion
+        ? scoreToConfidence(dist * 0.35)
+        : isFragmentLineage
+          ? scoreToConfidence(dist * 0.4)
+          : scoreToConfidence(dist * 0.75);
     const confidence = Math.min(0.99, Math.round(rawConf * 1e4) / 1e4);
     stage2Matches.push({
       faceKey: candKey,
@@ -525,8 +562,12 @@ export function rematchMateReferenceV2(params: {
 
   stage2Matches.sort((a, b) => b.confidence - a.confidence || a.distanceScore - b.distanceScore);
   if (
-    stage2Matches.length === 1
-    || (stage2Matches.length > 1 && stage2Matches[0].distanceScore + 0.05 < stage2Matches[1].distanceScore)
+    stage2Matches.length > 0
+    && stage2Matches[0].confidence >= minConfidence
+    && (
+      stage2Matches.length === 1
+      || stage2Matches[0].distanceScore + 0.05 < stage2Matches[1].distanceScore
+    )
   ) {
     const winner = stage2Matches[0];
     return {
@@ -548,6 +589,7 @@ export function rematchMateReferenceV2(params: {
   if (oldFace || priorTk) {
     for (const [candKey, candFace] of Object.entries(newTable)) {
       if (candKey.startsWith('origin:')) continue;
+      if (isDuplicateRawCutAlias(candKey, candFace)) continue;
       if (!isFaceCompatibleWithMate(candFace, mateKind, end, peerFace)) continue;
       const dist = scoreGeometricDissimilarity(oldFace, priorTk, candKey, candFace, maxTiltCos);
       if (!Number.isFinite(dist)) continue;
