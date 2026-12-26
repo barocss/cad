@@ -451,6 +451,49 @@ function clipNearEnd(
   }
 }
 
+/**
+ * Checks whether the protruding portion of `tool` (on the `-end.out` side of `end.x`) lies strictly
+ * within an exterior cylinder's cross-section (`|v| < r` and `u > -sqrt(r^2 - v^2)`), using every
+ * vertex and NURBS edge control point (convex-hull bound). Returns a refusal message if any point
+ * overhangs a flank or punches past the far wall; `null` when strictly contained.
+ */
+export function exteriorCylinderProtrusionIssue(
+  tool: Brep,
+  clip: Extract<EndClip, { kind: 'cylinder' }>,
+  end: { x: Point; out: Point; back: number },
+): string | null {
+  const a = unit(clip.a), outPerp = reject3(end.out, a), outPerpLen = len(outPerp);
+  if (outPerpLen <= 1e-9) {
+    return `the fillet ends parallel to a cylinder of radius ${+clip.r.toFixed(6)} mm; that end is not supported yet`;
+  }
+  const uPerp = scale(outPerp, 1 / outPerpLen), vPerp = cross(a, uPerp);
+  const endTol = Math.max(1e-6, 1e-6 * clip.r);
+  const checkPoint = (p: Point): string | null => {
+    if (dotSub(p, end.x, end.out) > endTol) return null;
+    const rel = sub(p, clip.c);
+    const u = dot(rel, uPerp), v = dot(rel, vPerp);
+    if (Math.abs(v) >= clip.r - endTol) {
+      return `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm and overhangs its flank; that end is not supported yet`;
+    }
+    const uFar = -Math.sqrt(clip.r * clip.r - v * v);
+    if (u <= uFar + endTol) {
+      return `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow along the approach chord for its end to be cut there; that end is not supported yet`;
+    }
+    return null;
+  };
+  for (const vtx of tool.vertices) {
+    const issue = checkPoint(vtx.point);
+    if (issue) return issue;
+  }
+  for (const edge of tool.edges) {
+    for (const cp of edge.curve.controlPoints) {
+      const issue = checkPoint(cp as Point);
+      if (issue) return issue;
+    }
+  }
+  return null;
+}
+
 export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, run: number, id: string, opId: string, end?: { x: Point; out: Point; back: number }): Brep {
   if (clip.kind === 'plane') {
     const away = dot(clip.n, sub(kept, clip.o)) < 0 ? clip.n : neg(clip.n);
@@ -505,7 +548,16 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
     return clipNearEnd(tool, sph, inside, size, id, opId, end);
   }
   const a = unit(clip.a), d = sub(kept, clip.c), inside = dist(d, scale(a, dot(d, a))) < clip.r;
-  if (!inside && 2 * clip.r < 2 * run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
+  // Exterior cylinder clip (`remove = beyond ∩ cyl`) only trims tool material strictly inside the
+  // cylinder cross-section along the approach chord (#5268).
+  if (!inside) {
+    if (!end) {
+      if (2 * clip.r < run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
+    } else {
+      const issue = exteriorCylinderProtrusionIssue(tool, clip, end);
+      if (issue) refuse('CAPABILITY', issue);
+    }
+  }
   // (Its faces split where the body's faces on that cylinder are — at their seams — so the pieces the tool lays on the
   // body's cylinder match the body's own, not straddle a seam of it.)
   const e1 = clip.seams.length ? unit(subScaled(clip.seams[0], a, dot(clip.seams[0], a))) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1), dc = dotSub(kept, clip.c, a);

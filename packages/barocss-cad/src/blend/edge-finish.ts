@@ -62,7 +62,7 @@ import {
 } from './edge-finish-diagnostics.js';
 import {
   finishTopology, supportsQuarterRimFillet, curvedEndTurnsAcrossVertex, straightEndRuns, validateStraightPlanarFillets,
-  radialRimTangents, radialEndTangents, components, openChain, clipTool, generalInto, cornerJoin, closedLoop,
+  radialRimTangents, radialEndTangents, components, openChain, clipTool, exteriorCylinderProtrusionIssue, generalInto, cornerJoin, closedLoop,
   generalRing, renumbered, touchingGroups, combine, solve3, halfSpace, type EndClip, type CornerJoin, type GeneralRingOptions,
 } from './edge-finish-rings.js';
 import {
@@ -821,10 +821,27 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const run = (convex ? reach : reach.map((_, i) => sharedCorner[i] || blocked[i] || miterClip[i] ? 1 : 0)).map((x, i) => clipAt[i] ? ends1[i] : x);
     const trim = trims.get(e.id), runs = trim ? run.map((r, i) => trim[i] ? 0 : r) : run;
     const cliffPlan = cliffPlans.get(e.id);
-    const tool = pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, runs, size, kind, id, trim, options.chamfer, cliffPlan)
-      : pair === 'translational' ? translationalTool(body, e, uses, E0.x, E1.x, runs, size, kind, id, scaleMM, options.chamfer)
+    const buildTool = (rVec: number[]) => pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, rVec, size, kind, id, trim, options.chamfer, cliffPlan)
+      : pair === 'translational' ? translationalTool(body, e, uses, E0.x, E1.x, rVec, size, kind, id, scaleMM, options.chamfer)
       : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, options.chamfer, allowCliff, geom)
       : coaxialTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, closedCircle.has(e.id), options.chamfer);
+    let tool = buildTool(runs);
+    // Unclipped concave tools running into an exterior cylinder wall must stop at the vertex when their
+    // protruding end overhangs the cylinder flank or punches past the far wall (avoids phantom fins).
+    if (!convex && (pair === 'planes' || pair === 'translational')) {
+      const clamped = runs.slice();
+      let needRebuild = false;
+      for (const i of [0, 1] as const) {
+        const pl = endPlanes[i];
+        if (!pl || pl.kind !== 'cylinder' || clipAt[i] || (trim && trim[i]) || !blocked[i] || !(clamped[i] > 0)) continue;
+        const end = i === 0 ? E0 : E1;
+        if (exteriorCylinderProtrusionIssue(tool.brep, pl, { x: end.x, out: end.out, back: Math.min(0.45 * dist(E1.x, E0.x), 4 * size) })) {
+          clamped[i] = 0;
+          needRebuild = true;
+        }
+      }
+      if (needRebuild) tool = buildTool(clamped);
+    }
     for (const [i, pl] of clipAt.entries()) if (pl && !(trim && trim[i])) {
       const end = i === 0 ? E0 : E1, kept = addScaled(end.x, end.out, 1e-3 * dist(E1.x, E0.x));
       tool.brep = clipTool(tool.brep, pl.kind === 'plane' ? { kind: 'plane', o: end.x, n: pl.n } : pl, kept, 4 * scaleMM + 10, ends1[i] * 4 * size, id, `${id}_t`, { x: end.x, out: end.out, back: Math.min(0.45 * dist(E1.x, E0.x), 4 * size) });
