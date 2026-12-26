@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.114] - 2026-12-26
+
+### Added (`@barocss/barocad`)
+- **BaroCAD v8 Derived `let` Constants, CAD Math/Trig, Rounded-Corner `polygon`, 0-Boolean `gear`/`pipe`/`dome` Primitives & `repeat` Placement Loops (#5556)**: Added `let` derived constants alongside CAD math and trigonometry functions (`PI`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `sqrt`, `rad`, `deg`), analytic rounded-corner `polygon ... corner_r=<mm>` profiles, 2-node 0-boolean high-order parametric `gear`, `pipe`, and `dome` primitives with `1:1` decompiler round-trip parity across `teeth=6..200`, and `repeat circular` / `repeat linear` block placement loops.
+
 ## [0.5.113] - 2026-12-26
 
 ### Added (`@barocss/barocad`, `@barocss/cad`)
