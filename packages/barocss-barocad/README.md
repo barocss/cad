@@ -76,16 +76,23 @@ const recompiled = compileBarocad(updated);
 | Part / Subassembly / Place | `part <name> [color="#hex"] [material=<mat>] [at=...] [rot=...]:`, `subassembly <name>:` (nested `place` + `mate` with affine composition & cycle guard), and `place <partOrSubasm> [as <alias>] [at=...] [rot=...] [material=<mat>]` |
 | Assembly Mate | `mate <id> <fastened\|revolute\|slider\|cylindrical> <partA> <partB> [axis=x\|y\|z] [at=[x,y,z]] [limits=[min,max]]` |
 | Simulation Study | `study <name>:` with `material <steel\|aluminum\|pla\|abs\|titanium\|carbon>`, `fix <face>`, `load <forceN> on <face> [dir=[dx,dy,dz]]` |
-| Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:` with `rect`, `circle`, `slot`, `ellipse` (`rx`, `ry`), `polygon`, or `path` (`[[x1,y1[,z1]], ...] [smooth=true]`) |
-| Features | `extrude`, `revolve`, `sweep` (`profile=... path=... [smooth=true]`), `loft` (`smooth=true`), `draft` (`angle=-45..45 [axis=x\|y\|z]`), `mirror`, `shell` (fast watertight inner-loft hollowing on analytic lofts), `hole`, `thread` (`d=... pitch=... length=... [internal=true\|false] [axis=x\|y\|z]`), `emboss` / `engrave` (`text="..." depth=... [size=...] [face=...] [at=[u,v]]`) |
+| Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:` with `rect`, `circle`, `slot`, `ellipse` (`rx`, `ry`), `polygon`, or `path` (`[[x1,y1[,z1]], ...] [smooth=true \| corner_r=<mm>]`) |
+| Features | `extrude`, `revolve`, `sweep` (`profile=... path=... [smooth=true]`, exact C1 rational straight + circular-elbow pipe sweep via `corner_r=<mm>`), `loft` (`smooth=true`), `draft` (`angle=-45..45 [axis=x\|y\|z]`), `mirror`, `shell` (fast watertight inner-loft hollowing on analytic lofts), `hole`, `thread` (`d=... pitch=... length=... [internal=true\|false] [axis=x\|y\|z]`), `emboss` / `engrave` (`text="..." depth=... [size=...] [face=...] [at=[u,v]]`) |
 | Patterns | `pattern <id> from <target> linear count=<n> step=[dx,dy,dz] [separate=true]` and `circular count=<n> [axis=x\|y\|z] [angle=360] [center=...]` |
 | Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus`, `helix` (`r=... pitch=... turns=... wire=... [left=true\|false]`) |
-| Booleans & Edges | `union`, `subtract`, `intersect`, `fillet` (`edges=all\|top\|bottom\|vertical\|outer`), `chamfer` (`edges=all\|top\|bottom\|vertical\|outer`), `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
+| Booleans & Edges | `union`, `subtract` (with `0.025 mm` grazing/tangent micro-shift recovery & warning), `intersect`, `fillet` (`edges=all\|top\|bottom\|vertical\|outer`), `chamfer` (`edges=all\|top\|bottom\|vertical\|outer`), `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
 | Assertions | `check <exprA> <op> <exprB>` (`<`, `<=`, `>`, `>=`, `==`, `!=`) |
 
 ### BaroCAD v6 Examples
 
 ```barocad
+# Exact straight + circular-elbow 3D pipe sweep (G1/C1 rational NURBS B-Rep, 0 Boolean unions)
+sketch pipe_sec on yz:
+  circle r=2.5
+sketch pipe_route on xy:
+  path [[0, 0, 0], [40, 0, 0], [40, 30, 0], [40, 30, 25]] corner_r=8
+sweep u_pipe profile=pipe_sec path=pipe_route
+
 # Helical coil spring & external/internal metric threads
 helix spring r=10 pitch=6 turns=3 wire=1.5
 cylinder bolt r=5 h=12 at=[35, 0, 0]

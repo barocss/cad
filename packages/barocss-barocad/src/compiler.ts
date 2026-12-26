@@ -224,6 +224,7 @@ interface ParsedPathSpec {
   readonly points2D: [number, number][];
   readonly points3D: [number, number, number][];
   readonly smooth: boolean;
+  readonly cornerR?: number;
 }
 
 function parsePathSpec(
@@ -259,8 +260,22 @@ function parsePathSpec(
     }
     smooth = s === 'true';
   }
+  let cornerR: number | undefined;
+  if (kv.corner_r !== undefined) {
+    const cr = evaluateBarocadExpr(kv.corner_r, env);
+    if (!Number.isFinite(cr) || cr <= 0) {
+      throw new Error(`path corner_r must be a positive finite number, got "${kv.corner_r}"`);
+    }
+    if (smooth) {
+      throw new Error('path cannot combine smooth=true with corner_r');
+    }
+    cornerR = cr;
+  }
   const items = splitTopLevelCommas(arrRaw.slice(1, -1));
   if (items.length < 2) throw new Error('path requires at least 2 points');
+  if (cornerR !== undefined && items.length < 3) {
+    throw new Error('path with corner_r requires at least 3 points');
+  }
   let arity: 2 | 3 | null = null;
   const points2D: [number, number][] = [];
   const points3D: [number, number, number][] = [];
@@ -303,7 +318,217 @@ function parsePathSpec(
       throw new Error('path requires distinct consecutive points');
     }
   }
-  return { is3D: arity === 3, points2D, points3D, smooth };
+  return { is3D: arity === 3, points2D, points3D, smooth, ...(cornerR !== undefined ? { cornerR } : {}) };
+}
+
+interface RationalCubicSpan3D {
+  readonly p0: [number, number, number];
+  readonly p1: [number, number, number];
+  readonly p2: [number, number, number];
+  readonly p3: [number, number, number];
+  readonly w1: number;
+  readonly w2: number;
+  readonly spanWidth: number;
+}
+
+/**
+ * Builds a G1/C1-continuous exact rational degree-3 NURBS `SweepCurvePath` consisting of exact
+ * degree-elevated linear cubic straight legs joined by exact degree-elevated rational quadratic
+ * circular corner arcs of radius `cornerR` (split into 2 sub-arcs whenever turn angle `θ > π / 2`).
+ *
+ * Knot intervals are parameterized proportional to exact endpoint tangent speeds (`L` on straight
+ * legs, `2 * cornerR * sin(α / 2)` on circular sub-arcs) so `C'(u)` is C1-continuous in both
+ * direction and magnitude across every junction while preserving exact straight lines and circles
+ * to machine precision (`~1e-15 mm`).
+ */
+function buildFilletedPolylineSweepCurvePath(
+  points3D: readonly (readonly [number, number, number])[],
+  cornerR: number,
+): SweepCurvePath {
+  if (!Number.isFinite(cornerR) || cornerR <= 0) {
+    throw new Error(`path corner_r must be a positive finite number, got ${cornerR}`);
+  }
+  const n = points3D.length;
+  if (n < 3) {
+    throw new Error('path with corner_r requires at least 3 points');
+  }
+  for (const pt of points3D) {
+    if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) {
+      throw new Error('path coordinates must be finite');
+    }
+  }
+
+  const segLens: number[] = new Array(n - 1);
+  const segDirs: [number, number, number][] = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = points3D[i + 1][0] - points3D[i][0];
+    const dy = points3D[i + 1][1] - points3D[i][1];
+    const dz = points3D[i + 1][2] - points3D[i][2];
+    const d = Math.hypot(dx, dy, dz);
+    if (!(d > 1e-6)) {
+      throw new Error('path requires distinct consecutive points');
+    }
+    segLens[i] = d;
+    segDirs[i] = [dx / d, dy / d, dz / d];
+  }
+
+  interface CornerFilletSpec {
+    readonly theta: number;
+    readonly cosTheta: number;
+    readonly setback: number;
+    readonly uIn: [number, number, number];
+    readonly uOut: [number, number, number];
+  }
+  const corners: (CornerFilletSpec | null)[] = new Array(n).fill(null);
+  const setbacks: number[] = new Array(n).fill(0);
+
+  for (let i = 1; i <= n - 2; i++) {
+    const uIn = segDirs[i - 1];
+    const uOut = segDirs[i];
+    const cosTheta = clamp(dot3(uIn, uOut), -1, 1);
+    const theta = Math.acos(cosTheta);
+    if (theta >= Math.PI - 1e-3) {
+      throw new Error(`path corner_r cannot fillet a 180-degree hairpin reversal at vertex ${i}`);
+    }
+    if (theta <= 1e-4) {
+      corners[i] = null;
+      setbacks[i] = 0;
+      continue;
+    }
+    const setback = cornerR * Math.tan(theta / 2);
+    corners[i] = { theta, cosTheta, setback, uIn, uOut };
+    setbacks[i] = setback;
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    if (setbacks[i] + setbacks[i + 1] > segLens[i] - 1e-3) {
+      throw new Error(
+        `corner_r=${cornerR} mm is too large for segment ${i} of length ${segLens[i].toFixed(2)} mm`,
+      );
+    }
+  }
+
+  const spans: RationalCubicSpan3D[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const dir = segDirs[i];
+    const pStart = points3D[i];
+    const pEnd = points3D[i + 1];
+    const a: [number, number, number] = [
+      pStart[0] + setbacks[i] * dir[0],
+      pStart[1] + setbacks[i] * dir[1],
+      pStart[2] + setbacks[i] * dir[2],
+    ];
+    const b: [number, number, number] = [
+      pEnd[0] - setbacks[i + 1] * dir[0],
+      pEnd[1] - setbacks[i + 1] * dir[1],
+      pEnd[2] - setbacks[i + 1] * dir[2],
+    ];
+    const legLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (legLen > 1e-5) {
+      spans.push({
+        p0: a,
+        p1: [a[0] + (b[0] - a[0]) / 3, a[1] + (b[1] - a[1]) / 3, a[2] + (b[2] - a[2]) / 3],
+        p2: [a[0] + (2 * (b[0] - a[0])) / 3, a[1] + (2 * (b[1] - a[1])) / 3, a[2] + (2 * (b[2] - a[2])) / 3],
+        p3: b,
+        w1: 1,
+        w2: 1,
+        spanWidth: legLen,
+      });
+    }
+
+    const corner = i + 1 <= n - 2 ? corners[i + 1] : null;
+    if (corner) {
+      const pCorner = points3D[i + 1];
+      const { theta, cosTheta, setback, uIn, uOut } = corner;
+      const tStart: [number, number, number] = b;
+      const tEnd: [number, number, number] = [
+        pCorner[0] + setback * uOut[0],
+        pCorner[1] + setback * uOut[1],
+        pCorner[2] + setback * uOut[2],
+      ];
+      const nIn = normalize3([
+        uOut[0] - cosTheta * uIn[0],
+        uOut[1] - cosTheta * uIn[1],
+        uOut[2] - cosTheta * uIn[2],
+      ]);
+      const center: [number, number, number] = [
+        tStart[0] + cornerR * nIn[0],
+        tStart[1] + cornerR * nIn[1],
+        tStart[2] + cornerR * nIn[2],
+      ];
+      const e1: [number, number, number] = [-nIn[0], -nIn[1], -nIn[2]];
+      const e2: [number, number, number] = uIn;
+      const subCount = theta > Math.PI / 2 ? 2 : 1;
+      const alpha = theta / subCount;
+      const wq = Math.cos(alpha / 2);
+      const denom = 1 + 2 * wq;
+      const wElev = denom / 3;
+      const rMid = cornerR / wq;
+      const arcSpanWidth = 2 * cornerR * Math.sin(alpha / 2);
+      const arcPointAt = (phi: number, r: number): [number, number, number] => {
+        const c = Math.cos(phi);
+        const s = Math.sin(phi);
+        return [
+          center[0] + r * (c * e1[0] + s * e2[0]),
+          center[1] + r * (c * e1[1] + s * e2[1]),
+          center[2] + r * (c * e1[2] + s * e2[2]),
+        ];
+      };
+      for (let m = 0; m < subCount; m++) {
+        const phi0 = m * alpha;
+        const phi1 = (m + 1) * alpha;
+        const phiMid = (phi0 + phi1) / 2;
+        const q0 = m === 0 ? tStart : arcPointAt(phi0, cornerR);
+        const q2 = m === subCount - 1 ? tEnd : arcPointAt(phi1, cornerR);
+        const q1 = subCount === 1 ? [pCorner[0], pCorner[1], pCorner[2]] as [number, number, number] : arcPointAt(phiMid, rMid);
+        const p1: [number, number, number] = [
+          (q0[0] + 2 * wq * q1[0]) / denom,
+          (q0[1] + 2 * wq * q1[1]) / denom,
+          (q0[2] + 2 * wq * q1[2]) / denom,
+        ];
+        const p2: [number, number, number] = [
+          (q2[0] + 2 * wq * q1[0]) / denom,
+          (q2[1] + 2 * wq * q1[1]) / denom,
+          (q2[2] + 2 * wq * q1[2]) / denom,
+        ];
+        spans.push({ p0: q0, p1, p2, p3: q2, w1: wElev, w2: wElev, spanWidth: arcSpanWidth });
+      }
+    }
+  }
+
+  let totalWidth = 0;
+  for (const sp of spans) totalWidth += sp.spanWidth;
+  if (!(totalWidth > 1e-6)) {
+    throw new Error('sweep path must have positive length');
+  }
+
+  const controlPoints: [number, number, number][] = [[spans[0].p0[0], spans[0].p0[1], spans[0].p0[2]]];
+  const weights: number[] = [1];
+  const knots: number[] = [0, 0, 0, 0];
+  let accum = 0;
+  for (let i = 0; i < spans.length; i++) {
+    const sp = spans[i];
+    controlPoints.push(
+      [sp.p1[0], sp.p1[1], sp.p1[2]],
+      [sp.p2[0], sp.p2[1], sp.p2[2]],
+      [sp.p3[0], sp.p3[1], sp.p3[2]],
+    );
+    weights.push(sp.w1, sp.w2, 1);
+    accum += sp.spanWidth;
+    if (i === spans.length - 1) {
+      knots.push(1, 1, 1, 1);
+    } else {
+      const u = accum / totalWidth;
+      knots.push(u, u, u);
+    }
+  }
+
+  return {
+    degree: 3,
+    knots,
+    controlPoints,
+    weights,
+  };
 }
 
 function cross3(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
@@ -1152,6 +1377,16 @@ interface BodyRecord {
   loftMeta?: LoftShellMeta;
 }
 
+const GRAZING_SUBTRACT_ERROR_RE = /touches itself|only touches another|not a manifold solid|non-manifold/i;
+const GRAZING_MICRO_SHIFTS_MM: readonly [number, number, number][] = [
+  [0.025, 0, 0],
+  [-0.025, 0, 0],
+  [0, 0.025, 0],
+  [0, -0.025, 0],
+  [0, 0, 0.025],
+  [0, 0, -0.025],
+];
+
 interface SketchRecord {
   planeName: 'xy' | 'xz' | 'yz';
   origin: [number, number, number];
@@ -1163,6 +1398,48 @@ interface SketchRecord {
   isPath?: boolean;
   pathPoints3D?: [number, number, number][];
   pathSmooth?: boolean;
+  pathCornerR?: number;
+}
+
+function computeProfileRadialExtent(profileSk: SketchRecord): number {
+  const spec = profileSk.analyticSpec;
+  if (spec) {
+    if (spec.kind === 'circle') return spec.r;
+    if (spec.kind === 'ellipse') return Math.max(spec.rx, spec.ry);
+    if (spec.kind === 'rect') return Math.hypot(spec.w / 2, spec.h / 2);
+    if (spec.kind === 'slot') return Math.max(spec.w, spec.h) / 2;
+  }
+  const node = profileSk.profileNode;
+  if (node.profile === 'polygon' && node.points && node.points.length >= 3) {
+    const pts = node.points.map(([x, y]) => [Number(x), Number(y)] as const);
+    let twiceArea = 0;
+    let cxAcc = 0;
+    let cyAcc = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, y0] = pts[i];
+      const [x1, y1] = pts[(i + 1) % pts.length];
+      const cross = x0 * y1 - x1 * y0;
+      twiceArea += cross;
+      cxAcc += (x0 + x1) * cross;
+      cyAcc += (y0 + y1) * cross;
+    }
+    let cx: number;
+    let cy: number;
+    if (Math.abs(twiceArea) > 1e-9) {
+      cx = cxAcc / (3 * twiceArea);
+      cy = cyAcc / (3 * twiceArea);
+    } else {
+      cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+      cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    }
+    let maxR = 0;
+    for (const [x, y] of pts) {
+      const r = Math.hypot(x - cx, y - cy);
+      if (r > maxR) maxR = r;
+    }
+    return maxR;
+  }
+  return 0;
 }
 
 interface StudyBlock {
@@ -1265,8 +1542,8 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     return result;
   };
 
-  const tryExtraNodeSlice = (extraNode: ModelNode): { ok: true } | { ok: false; errorMessage: string } => {
-    const { subDoc } = buildNodeSliceDoc([], extraNode);
+  const tryExtraNodeSlice = (extraNode: ModelNode): { ok: true; body: SliceBody } | { ok: false; errorMessage: string } => {
+    const { subDoc, targetKey } = buildNodeSliceDoc([], extraNode);
     const probeEval = evaluateDoc(subDoc, 1);
     if (!probeEval.ok) {
       return { ok: false, errorMessage: formatKernelEvalError(probeEval.error) };
@@ -1274,7 +1551,64 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     if (probeEval.bodies.length === 0) {
       return { ok: false, errorMessage: 'Operation produced 0 solid bodies' };
     }
-    return { ok: true };
+    const targetBody =
+      probeEval.bodies.find((b) => b.key === targetKey) ??
+      probeEval.bodies[0];
+    return { ok: true, body: targetBody };
+  };
+
+  const isWatertightSliceBody = (body: SliceBody): boolean =>
+    Boolean(
+      body.mesh &&
+        body.mesh.positions.length > 0 &&
+        (body.volume === null || (Number.isFinite(body.volume) && body.volume > 0)) &&
+        body.mesh.edges.every((e) => !e.boundary),
+    );
+
+  const pushRobustDifferenceNode = (
+    parentNodeIdx: number,
+    toolNodeIdx: number,
+    toolId: string,
+  ): number => {
+    const baseDiffNode: ModelNode = {
+      kind: 'difference',
+      parent: { node: parentNodeIdx, side: 'solid' },
+      tool: { node: toolNodeIdx, side: 'solid' },
+    };
+    const baseProbe = tryExtraNodeSlice(baseDiffNode);
+    if (baseProbe.ok && isWatertightSliceBody(baseProbe.body)) {
+      const diffIdx = pushNode(baseDiffNode);
+      sliceCache.set(diffIdx, { ok: true, body: baseProbe.body });
+      return diffIdx;
+    }
+    if (!baseProbe.ok && GRAZING_SUBTRACT_ERROR_RE.test(baseProbe.errorMessage)) {
+      const parentSlice = evaluateTargetSlice(parentNodeIdx);
+      if (parentSlice.ok) {
+        for (const delta of GRAZING_MICRO_SHIFTS_MM) {
+          const shiftedToolIdx = pushNode({
+            kind: 'translate',
+            parent: { node: toolNodeIdx, side: 'solid' },
+            offset: [delta[0], delta[1], delta[2]],
+          });
+          const shiftedDiffNode: ModelNode = {
+            kind: 'difference',
+            parent: { node: parentNodeIdx, side: 'solid' },
+            tool: { node: shiftedToolIdx, side: 'solid' },
+          };
+          const shiftedProbe = tryExtraNodeSlice(shiftedDiffNode);
+          if (shiftedProbe.ok && isWatertightSliceBody(shiftedProbe.body)) {
+            const diffIdx = pushNode(shiftedDiffNode);
+            sliceCache.set(diffIdx, { ok: true, body: shiftedProbe.body });
+            warnings.push(
+              `Auto-shifted grazing subtract tool "${toolId}" by 0.025 mm to resolve tangent boundary contact`,
+            );
+            return diffIdx;
+          }
+          nodes.pop();
+        }
+      }
+    }
+    return pushNode(baseDiffNode);
   };
 
   const applyTransforms = (startIdx: number, rot: [number, number, number], at: [number, number, number]): number => {
@@ -1556,6 +1890,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
               isPath: true,
               pathPoints3D: parsedPath.points3D,
               pathSmooth: parsedPath.smooth,
+              ...(parsedPath.cornerR !== undefined ? { pathCornerR: parsedPath.cornerR } : {}),
             });
           } else if (/^polygon\b/i.test(text)) {
             const points = parsePolygon2D(text.replace(/^polygon\b\s*/i, ''), env);
@@ -1825,10 +2160,24 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           if (!pathSk.isPath || !pathSk.pathPoints3D || pathSk.pathPoints3D.length < 2) {
             throw new Error(`sweep path "${pathId}" must be a sketch containing a path [[x1,y1], ...]`);
           }
-          const useSmoothPath = Boolean(pathSk.pathSmooth) || kv.smooth === 'true';
-          const curvePath = useSmoothPath
-            ? buildSmoothSweepCurvePath(pathSk.pathPoints3D)
-            : buildPolylineSweepCurvePath(pathSk.pathPoints3D);
+          let curvePath: SweepCurvePath;
+          if (pathSk.pathCornerR !== undefined) {
+            if (kv.smooth === 'true') {
+              throw new Error('sweep cannot combine smooth=true with a corner_r path');
+            }
+            const profileR = computeProfileRadialExtent(profileSk);
+            if (pathSk.pathCornerR <= profileR + 1e-3) {
+              throw new Error(
+                `corner_r (${pathSk.pathCornerR} mm) must exceed profile radius (${profileR.toFixed(2)} mm) to prevent elbow self-intersection`,
+              );
+            }
+            curvePath = buildFilletedPolylineSweepCurvePath(pathSk.pathPoints3D, pathSk.pathCornerR);
+          } else {
+            const useSmoothPath = Boolean(pathSk.pathSmooth) || kv.smooth === 'true';
+            curvePath = useSmoothPath
+              ? buildSmoothSweepCurvePath(pathSk.pathPoints3D)
+              : buildPolylineSweepCurvePath(pathSk.pathPoints3D);
+          }
           const skIdx = pushNode(profileSk.profileNode);
           const sweepIdx = pushNode({
             kind: 'sweep-curve',
@@ -2233,7 +2582,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           if (!b) throw new Error(`Unknown body "${bId}"`);
           const op = opRaw.toLowerCase();
           const nodeIdx = op === 'subtract'
-            ? pushNode({ kind: 'difference', parent: { node: a.nodeIdx, side: 'solid' }, tool: { node: b.nodeIdx, side: 'solid' } })
+            ? pushRobustDifferenceNode(a.nodeIdx, b.nodeIdx, bId)
             : pushNode({ kind: op === 'union' ? 'union' : 'intersect', left: { node: a.nodeIdx, side: 'solid' }, right: { node: b.nodeIdx, side: 'solid' } });
           b.consumed = true;
           if (asId && asId !== aId) a.consumed = true;
@@ -2436,11 +2785,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
               plane: axisPlane(axisRaw, cylOrigin),
             });
             const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: cylHeight });
-            let curIdx = pushNode({
-              kind: 'difference',
-              parent: { node: target.nodeIdx, side: 'solid' },
-              tool: { node: extIdx, side: 'solid' },
-            });
+            let curIdx = pushRobustDifferenceNode(target.nodeIdx, extIdx, `${targetId}_hole`);
             if (cbD !== undefined && cbDepth !== undefined) {
               const cbStart = side === 'min' ? minBound - margin : maxBound - cbDepth;
               const cbOrigin: [number, number, number] = axisRaw === 'x'

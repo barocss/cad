@@ -6,6 +6,7 @@ import {
   type ModelNode,
   type SketchNode,
   type StudioDoc,
+  type SweepCurvePath,
 } from '@barocss/cad-model/doc';
 import { evaluateDoc } from '@barocss/cad-model/engine';
 
@@ -83,6 +84,81 @@ function cross3(a: readonly [number, number, number], b: readonly [number, numbe
 
 function vec3Near(a: readonly [number, number, number], b: readonly [number, number, number], eps = 1e-5): boolean {
   return Math.abs(a[0] - b[0]) <= eps && Math.abs(a[1] - b[1]) <= eps && Math.abs(a[2] - b[2]) <= eps;
+}
+
+function tryDecompileFilletedPolylinePath(
+  path: SweepCurvePath,
+): { readonly points: [number, number, number][]; readonly cornerR: number } | null {
+  const cp = path.controlPoints;
+  const w = path.weights;
+  if (path.degree !== 3 || cp.length < 4 || (cp.length - 1) % 3 !== 0 || w.length !== cp.length) {
+    return null;
+  }
+  const hasRational = w.some((wk) => Math.abs(wk - 1) > 1e-6);
+  if (!hasRational) return null;
+  const spanCount = (cp.length - 1) / 3;
+  const isArcSpan = (s: number): boolean => {
+    const w1 = w[s * 3 + 1];
+    const w2 = w[s * 3 + 2];
+    return w1 < 1 - 1e-6 && Math.abs(w1 - w2) < 1e-5;
+  };
+  const unitVec = (a: readonly number[], b: readonly number[]): [number, number, number] | null => {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const dz = b[2] - a[2];
+    const l = Math.hypot(dx, dy, dz);
+    if (!(l > 1e-9)) return null;
+    return [dx / l, dy / l, dz / l];
+  };
+
+  const points: [number, number, number][] = [[cp[0][0], cp[0][1], cp[0][2]]];
+  let inferredR: number | null = null;
+  let s = 0;
+  while (s < spanCount) {
+    if (!isArcSpan(s)) {
+      s++;
+      continue;
+    }
+    const startSpan = s;
+    while (s + 1 < spanCount && isArcSpan(s + 1)) {
+      const endPrev = cp[s * 3 + 3];
+      const p2Prev = cp[s * 3 + 2];
+      const p1Next = cp[(s + 1) * 3 + 1];
+      const tL = unitVec(p2Prev, endPrev);
+      const tR = unitVec(endPrev, p1Next);
+      if (!tL || !tR || dot3(tL, tR) < 1 - 1e-5) break;
+      s++;
+    }
+    const endSpan = s;
+    const tStart = cp[startSpan * 3];
+    const p1Start = cp[startSpan * 3 + 1];
+    const p2End = cp[endSpan * 3 + 2];
+    const tEnd = cp[endSpan * 3 + 3];
+    const uIn = unitVec(tStart, p1Start);
+    const uOut = unitVec(p2End, tEnd);
+    if (!uIn || !uOut) return null;
+    const cosTheta = Math.max(-1, Math.min(1, dot3(uIn, uOut)));
+    const theta = Math.acos(cosTheta);
+    if (!(theta > 1e-4 && theta < Math.PI - 1e-3)) return null;
+    const sumLen = Math.hypot(uIn[0] + uOut[0], uIn[1] + uOut[1], uIn[2] + uOut[2]);
+    if (!(sumLen > 1e-6)) return null;
+    const chord = Math.hypot(tEnd[0] - tStart[0], tEnd[1] - tStart[1], tEnd[2] - tStart[2]);
+    const setback = chord / sumLen;
+    const r = setback / Math.tan(theta / 2);
+    if (!Number.isFinite(r) || r <= 0) return null;
+    if (inferredR === null) inferredR = r;
+    else if (Math.abs(r - inferredR) > 1e-2 * Math.max(1, inferredR)) return null;
+    points.push([
+      tStart[0] + setback * uIn[0],
+      tStart[1] + setback * uIn[1],
+      tStart[2] + setback * uIn[2],
+    ]);
+    s++;
+  }
+  const lastPt = cp[cp.length - 1];
+  points.push([lastPt[0], lastPt[1], lastPt[2]]);
+  if (inferredR === null || points.length < 3) return null;
+  return { points, cornerR: inferredR };
 }
 
 function detectPlaneSpec(plane: DocPlane | undefined): { planeName: 'xy' | 'xz' | 'yz'; rot: [number, number, number]; isCanonical: boolean } {
@@ -661,17 +737,29 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const rawPts3 = node.path.controlPoints;
       if (rawPts3.length >= 2) {
         const pathId = `sk_${sketchSeq++}`;
-        const isSmoothCubic = node.path.degree === 3 && (rawPts3.length - 1) % 3 === 0 && rawPts3.length >= 4;
-        const pts3 = isSmoothCubic
-          ? rawPts3.filter((_, idx) => idx % 3 === 0)
-          : rawPts3;
+        const filleted = tryDecompileFilletedPolylinePath(node.path);
+        const isSmoothCubic =
+          !filleted &&
+          node.path.degree === 3 &&
+          (rawPts3.length - 1) % 3 === 0 &&
+          rawPts3.length >= 4 &&
+          node.path.weights.every((w) => Math.abs(w - 1) < 1e-6);
+        const pts3 = filleted
+          ? filleted.points
+          : isSmoothCubic
+            ? rawPts3.filter((_, idx) => idx % 3 === 0)
+            : rawPts3;
         const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
         const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
         const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
-        const smoothArg = isSmoothCubic ? ' smooth=true' : '';
+        const pathOptArg = filleted
+          ? ` corner_r=${fmtNum(filleted.cornerR)}`
+          : isSmoothCubic
+            ? ' smooth=true'
+            : '';
         if (Math.min(spanX, spanY, spanZ) > 1e-4) {
           lines.push(`sketch ${pathId} on xy:`);
-          lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${smoothArg}`);
+          lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${pathOptArg}`);
         } else {
           let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
           let pathOrigin: [number, number, number] = [0, 0, 0];
@@ -691,7 +779,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
           }
           const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
           lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
-          lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${smoothArg}`);
+          lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${pathOptArg}`);
         }
         lines.push(`sweep ${id} profile=${profId} path=${pathId}${transformSuffix(rot, at)}${suffix}`);
       }

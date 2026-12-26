@@ -27,7 +27,7 @@ BaroCAD v6 DSL Grammar:
     load <forceN> on <top|bottom|front|back|left|right> [dir=[dx,dy,dz]]
   sketch <id> on <xy|xz|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
     rect w=<e> h=<e> [cx=<e> cy=<e>] | circle r=<e> [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
-    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] | path [[x1,y1[,z1]], ...] [smooth=true]
+    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
   extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=...] [rot=...] [color=...] [material=...]
   revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [at=...] [rot=...] [color=...] [material=...]
   sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [at=...] [rot=...] [color=...] [material=...]
