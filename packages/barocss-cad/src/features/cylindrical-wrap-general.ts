@@ -6,7 +6,7 @@ import { brepMassProperties, solidMassFromIntegrals, type MassProperties } from 
 import { evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
-import { splitSurfaceAtParameter } from '../nurbs/surfaces/surface-parameter-split.js';
+import { splitSurfaceAtParameterGeometry } from '../nurbs/surfaces/surface-parameter-split.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { composeCylindricalWrapCurve, isCylindricalWrapCurveError } from './cylindrical-wrap-curve.js';
 import type { CylindricalWrapReport } from './cylindrical-wrap-feature.js';
@@ -176,8 +176,8 @@ function extractGeneralSource(source: GeneralWrapSourcePart, id: string, fail: F
     carrier = f;
   }
   if (!carrier || !isNurbsFace(carrier)) fail('GEOMETRY', 'cylindrical wrap: the original positive-Y native cylinder carrier is missing');
-  const split = splitSurfaceAtParameter(carrier.surface, { axis: 'u', parameter: 0.5, lowerSurfaceId: `${id}_quarter`, upperSurfaceId: `${id}_unused` });
-  if (split.provenance.refinement.kind !== 'direct-copy' || split.provenance.refinement.insertions !== 0 || !sameData(split.lower.knotsU, [0, 0, 0, 0.5, 0.5, 0.5])) {
+  const split = splitSurfaceAtParameterGeometry(carrier.surface, { axis: 'u', parameter: 0.5, lowerSurfaceId: `${id}_quarter`, upperSurfaceId: `${id}_unused` });
+  if (split.requiredInsertions !== 0 || !sameData(split.lower.knotsU, [0, 0, 0, 0.5, 0.5, 0.5])) {
     fail('GEOMETRY', 'cylindrical wrap: quarter extraction must directly copy original rows in [0, 0.5]');
   }
   return { brep, prismatic: solid, face: carrier, quarter: split.lower, center: [cx, cy], radius, z: [z0, z1] };

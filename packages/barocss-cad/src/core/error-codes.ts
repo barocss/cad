@@ -4,7 +4,7 @@
 // category (INPUT, PARAMETER …) otherwise, the category in `details.category` either way (D278).
 
 /** The bracketed codes the kernel's messages carry (`[FIT_TABLE_MISS] …`): the specific refusals. */
-export const CAD_REFUSAL_CODES = Object.freeze([
+export const CAD_REFUSAL_CODES = /* @__PURE__ */ Object.freeze([
   'AMBIGUOUS_INTERSECTION', 'APPROX_TOLERANCE_NOT_MET', 'ARC_MEMBER', 'BAND_CHAIN', 'BAND_DEGENERATE', 'BAND_EDGE_LOST', 'BAND_OBLIQUE', 'BAND_PROFILE', 'BAND_TOUCH', 'BEAD_ANGLE', 'BEAD_KIND', 'BEAD_OUT_OF_FACE', 'BEAD_SEAM_NOT_PLANAR', 'BEAD_SHARED_UNSUPPORTED', 'BEAD_SIZE', 'BEAD_TOO_NARROW', 'BEND_ANGLE',
   'BEND_DOES_NOT_FIT', 'BEND_RADIUS', 'BEND_TABLE', 'BEND_TABLE_MISS', 'BUTT_NOT_ON_A_FACE', 'BUTT_ON_CURVED_MEMBER', 'BUTT_ON_OPEN_SIDE', 'CAP_END',
   'CELL_GRID_BOUNDS', 'CELL_GRID_CELL_LIMIT', 'CELL_GRID_FACES', 'CELL_GRID_GEOMETRY', 'CELL_GRID_INPUT', 'CELL_GRID_PARAMETER', 'CELL_GRID_UNSUPPORTED_FACE', 'CHAMFER_ANGLE_EXCEEDS_CORNER', 'CHECK_BREP', 'CLEARANCE_TOO_LARGE',
@@ -24,7 +24,7 @@ export const CAD_REFUSAL_CODES = Object.freeze([
 export type CadRefusalCode = typeof CAD_REFUSAL_CODES[number];
 
 /** Every code a kernel error can carry: its classes' codes and the bracketed refusal codes. */
-export const CAD_ERROR_CODES = Object.freeze([
+export const CAD_ERROR_CODES = /* @__PURE__ */ Object.freeze([
   'ABORT_ERR', 'AFFINE', 'AMBIGUOUS_INTERSECTION', 'APPROX_TOLERANCE_NOT_MET', 'ARC', 'ARC_MEMBER', 'ARITHMETIC', 'ASSOCIATION', 'AXIS', 'BAD_DIRECTORY', 'BAD_ENTITY', 'BAD_GLOBAL',
   'BAD_NAME', 'BAD_PARAMETER', 'BAD_TEXT', 'BAND', 'BAND_CHAIN', 'BAND_DEGENERATE', 'BAND_EDGE_LOST', 'BAND_OBLIQUE', 'BAND_PROFILE', 'BAND_TOUCH', 'BASIS', 'BEAD_ANGLE', 'BEAD_KIND', 'BEAD_OUT_OF_FACE', 'BEAD_SEAM_NOT_PLANAR', 'BEAD_SHARED_UNSUPPORTED',
   'BEAD_SIZE', 'BEAD_TOO_NARROW', 'BELT_GEOMETRY', 'BEND_ANGLE', 'BEND_DOES_NOT_FIT', 'BEND_NOT_CYLINDRICAL', 'BEND_RADIUS', 'BEND_TABLE', 'BEND_TABLE_MISS',
@@ -66,7 +66,7 @@ export const CAD_ERROR_CODES = Object.freeze([
 ] as const);
 export type CadErrorCode = typeof CAD_ERROR_CODES[number];
 
-const REFUSALS: ReadonlySet<string> = new Set(CAD_REFUSAL_CODES);
+const REFUSALS: ReadonlySet<string> = /* @__PURE__ */ new Set(CAD_REFUSAL_CODES);
 /** The first known bracketed refusal code in a message, if any. */
 export function refusalCodeOf(message: string): CadRefusalCode | undefined {
   for (const m of message.matchAll(/\[([A-Z][A-Z0-9_]+)\]/g)) if (REFUSALS.has(m[1])) return m[1] as CadRefusalCode;

@@ -47,11 +47,11 @@ export class Plane {
   }
 
   /** The XY plane: sketch X along X, sketch Y along Y, solids grow along +Z. A sketch on it stores no plane. */
-  static readonly XY = new Plane([0, 0, 0], [0, 0, 1], [1, 0, 0]);
+  static readonly XY = /* @__PURE__ */ new Plane([0, 0, 0], [0, 0, 1], [1, 0, 0]);
   /** The XZ plane: sketch X along X, sketch Y along Z (its normal −Y, so Y = normal × X). */
-  static readonly XZ = new Plane([0, 0, 0], [0, -1, 0], [1, 0, 0]);
+  static readonly XZ = /* @__PURE__ */ new Plane([0, 0, 0], [0, -1, 0], [1, 0, 0]);
   /** The YZ plane: sketch X along Y, sketch Y along Z (its normal +X). */
-  static readonly YZ = new Plane([0, 0, 0], [1, 0, 0], [0, 1, 0]);
+  static readonly YZ = /* @__PURE__ */ new Plane([0, 0, 0], [1, 0, 0], [0, 1, 0]);
 
   /** A plane of your own; its normal and X axis unit vectors, square to each other. */
   static of(data: PlaneData): Plane {
@@ -92,7 +92,7 @@ export class Location {
   }
 
   /** Where nothing moves. */
-  static readonly IDENTITY = new Location([0, 0, 0], [0, 0, 0]);
+  static readonly IDENTITY = /* @__PURE__ */ new Location([0, 0, 0], [0, 0, 0]);
   /** A placement of your own, either part left out at zero. */
   static of(pose: Partial<PoseData>): Location {
     record('location', pose);

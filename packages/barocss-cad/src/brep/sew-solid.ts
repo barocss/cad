@@ -10,8 +10,8 @@ import { tessellateBrep } from './brep-tessellate.js';
 import { brepMassProperties } from './solid-mass.js';
 import { bindSymmetricMate, indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
-import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
+import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
+import { splitCurveAtParameterGeometry } from '../nurbs/curves/curve-parameter-split.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { dist, clamp, cross2 } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError, makeDiagnostic } from '../core/barocss-error.js';
@@ -533,7 +533,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     for (const tp of dedupParams) {
       const [c0, c1] = curveDomain(curCurve);
       if (tp <= c0 + (c1 - c0) * 1e-6 || tp >= c1 - (c1 - c0) * 1e-6) continue;
-      const sp = splitCurveAtParameter(curCurve, {
+      const sp = splitCurveAtParameterGeometry(curCurve, {
         parameter: tp,
         lowerCurveId: `${id}_sp_${splitSeq++}_lo`,
         upperCurveId: `${id}_sp_${splitSeq++}_hi`,
@@ -797,5 +797,5 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   return brep;
 }
 
-const isoCurve = (s: Surface, axis: 'u' | 'v', t: number, curveId: string) => extractSurfaceIsoCurve(s, { fixedAxis: axis, parameter: t, curveId }).curve;
+const isoCurve = (s: Surface, axis: 'u' | 'v', t: number, curveId: string) => extractSurfaceIsoCurveGeometry(s, { fixedAxis: axis, parameter: t, curveId });
 const collapsed = (ps: readonly Point[], tol: number) => { for (const p of ps) if (dist(p, ps[0]) > tol) return false; return true; };

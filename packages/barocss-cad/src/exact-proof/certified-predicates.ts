@@ -144,7 +144,7 @@ export interface ToleranceMultiplierEntry {
   readonly replaceableByEntityTol: boolean;
 }
 
-export const TOLERANCE_MULTIPLIER_TABLE: readonly ToleranceMultiplierEntry[] = Object.freeze([
+export const TOLERANCE_MULTIPLIER_TABLE: readonly ToleranceMultiplierEntry[] = /* @__PURE__ */ (() => Object.freeze([
   {
     id: 'CA_SEGMENTS_APART_4X',
     file: 'brep/curved-arrangement.ts',
@@ -310,7 +310,7 @@ export const TOLERANCE_MULTIPLIER_TABLE: readonly ToleranceMultiplierEntry[] = O
     fuzzCase: 'Commutativity check 20261024 #96 and broad-phase culling',
     replaceableByEntityTol: false,
   },
-]);
+]))();
 
 // ---------------------------------------------------------------------------
 // Explicit Tolerance Growth Policy & Recorded Ledger (Increment 1 & 2)

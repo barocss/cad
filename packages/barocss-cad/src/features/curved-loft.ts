@@ -3,10 +3,10 @@
 // intermediate section an ellipse with positive linear radii. Its centre is linear without
 // a guide, or gains the admitted two-section guide's transverse Bezier displacement. Strictly ordered
 // section planes and positive radii certify a simple closed solid.
-import { buildBrep, BrepError, lineCurve, type BrepFaceInput, brepInput, brepGeometry, isNurbsFace, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, type BrepFaceInput, brepInput, brepGeometry, isNurbsFace, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { solidMassFromIntegrals } from '../brep/solid-mass.js';
 import { gauss } from '../core/quadrature.js';
-import { buildXYArc } from '../xy-arc.js';
+import { buildXYArcCurve } from '../xy-arc.js';
 import { buildProfileLoop, capSurface, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
 import { admitLoftGuide } from './loft-guide.js';
 import type { LoftInput, LoftSectionInput } from './loft.js';
@@ -67,7 +67,7 @@ export function curvedLoftSolid(input: LoftInput, frames: readonly Frame[]) {
   const vertex = (k: number, i: number) => `v${k}_${i % 4}`, ring = (k: number, i: number) => `r${k}_${i % 4}`, ruling = (k: number, i: number) => `l${k}_${i % 4}`;
   // Reuse the existing exact, source-backed conic factory; affine scaling maps its rational
   // quadratic quarter circle to an ellipse without fitting, sampling or changing the weights.
-  const unit = ([0, 1, 2, 3] as const).map(quadrant => buildXYArc({ kind: 'quarter-arc', id: `loft_quarter_${quadrant}`, center: [0, 0], radius: 1, quadrant }).curve);
+  const unit = ([0, 1, 2, 3] as const).map(quadrant => buildXYArcCurve({ kind: 'quarter-arc', id: `loft_quarter_${quadrant}`, center: [0, 0], radius: 1, quadrant }));
   const curves = sections.map((s, k) => unit.map((q, i): Curve => ({ ...q, id: ring(k, i), knots: [...q.knots], weights: [...q.weights], controlPoints: q.controlPoints.map(p => map(frames[k], [s.center[0] + s.radii[0] * p[0], s.center[1] + s.radii[1] * p[1]])) })));
   if (curves.flat().some(q => q.controlPoints.some(p => p.some(x => !Number.isFinite(x) || Math.abs(x) > ExtrudedProfileLimits.coordinateMM)))) return fail('leave the existing modeling coordinate range');
   const positions = curves.map(row => row.map(q => q.controlPoints[0]));

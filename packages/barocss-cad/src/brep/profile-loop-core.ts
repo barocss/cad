@@ -17,7 +17,7 @@ import { indexFieldById } from '../core/kernel-ssot-utils.js';
 // (vertices, edges with curves, faces with surfaces and oriented edge-use loops) that is validated
 // on construction, measured by boundary integrals, and tessellated watertight.
 
-export const ExtrudedProfileDiagnosticCode = Object.freeze({
+export const ExtrudedProfileDiagnosticCode = /* @__PURE__ */ Object.freeze({
   INPUT: 'INPUT', BUDGET: 'BUDGET', GEOMETRY: 'GEOMETRY', TOPOLOGY: 'TOPOLOGY', SELF_INTERSECTION: 'SELF_INTERSECTION',
 } as const);
 export type ExtrudedProfileDiagnosticCode = typeof ExtrudedProfileDiagnosticCode[keyof typeof ExtrudedProfileDiagnosticCode];

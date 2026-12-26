@@ -4,14 +4,14 @@
 // every pair becomes one exact ruled NURBS patch (the aligned rational ruled surface of section-knot-alignment.ts), and
 // the patches are one sheet body (band-sheet.ts). Nothing is approximated: splits are exact knot insertions, a common
 // degree is exact elevation, the parameter of each piece is an affine map to [0, 1]. `boundaryDeviation` measures it.
-import { curveEvaluator, surfaceEvaluator, makeCurve } from '../core/math.js';
+import { curveEvaluator, surfaceEvaluator, makeCurve, makeSurface, validateCurve, validateSurface } from '../core/math.js';
 import { KernelError } from '../core/barocss-error.js';
 import { isFacetFace, type Brep, type BrepEdge } from '../brep/brep-core.js';
 import { bandSheetBrep } from '../brep/band-sheet.js';
-import { buildAlignedRationalRuledSurface, SectionKnotAlignmentError } from './section-knot-alignment.js';
+import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { cross, dist, dot, len, sub, dotSub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexFieldById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
+import { indexFieldById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 /** A band's report (the output's `band`): what was joined, how exactly, and the measured distance of the patches' boundary from the source edges. */
 export interface CadBandReport {
@@ -341,26 +341,122 @@ function leastRuling(S: (u: number, v: number) => Point, a: number, b: number): 
   const u = (x + y) / 2;
   return { length: f(u), at: S(u, 0) };
 }
+/** Align interior knot multiplicities of two equal-degree [0, 1] curves and build their exact rational ruled surface. */
+function alignRationalRuledPatch(first: Curve, second: Curve, surfaceId: string, where: string): { surface: Surface; first: Curve; second: Curve } {
+  const checkCoordsAndWeights = (c: Curve) => {
+    for (const p of c.controlPoints) {
+      if (!p.every(v => Number.isFinite(v) && Math.abs(v) <= 10000)) {
+        refuse('CAPABILITY', 'BAND_PROFILE', `${where}: coordinates beyond ±10000 mm`);
+      }
+    }
+    for (const w of c.weights) {
+      if (!Number.isFinite(w) || w < 1e-6 || w > 1e6) {
+        refuse('CAPABILITY', 'BAND_PROFILE', `${where}: the two profiles cannot be joined as one exact patch`);
+      }
+    }
+  };
+  checkCoordsAndWeights(first);
+  checkCoordsAndWeights(second);
+  try {
+    validateCurve(first);
+    validateCurve(second);
+  } catch {
+    refuse('CAPABILITY', 'BAND_PROFILE', `${where}: the two profiles cannot be joined as one exact patch`);
+  }
+  const degree = first.degree;
+  const values: { value: number; counts: [number, number] }[] = [];
+  for (const [sectionIndex, curve] of ([first, second] as const).entries()) {
+    for (const knot of curve.knots) {
+      const entry = values.find(v => v.value === knot);
+      if (entry) {
+        if (!Object.is(entry.value, knot)) {
+          refuse('CAPABILITY', 'BAND_PROFILE', `${where}: the two profiles cannot be joined as one exact patch`);
+        }
+        entry.counts[sectionIndex]++;
+      } else {
+        const counts: [number, number] = [0, 0];
+        counts[sectionIndex] = 1;
+        values.push({ value: knot, counts });
+      }
+    }
+  }
+  values.sort((x, y) => (x.value < y.value ? -1 : x.value > y.value ? 1 : 0));
+  const interior = values.filter(v => v.value > 0 && v.value < 1);
+  const reqA: { parameter: number; count: number }[] = [];
+  const reqB: { parameter: number; count: number }[] = [];
+  const commonInterior: number[] = [];
+  for (const entry of interior) {
+    const targetMult = Math.max(entry.counts[0], entry.counts[1]);
+    if (targetMult > degree) {
+      refuse('CAPABILITY', 'BAND_PROFILE', `${where}: the two profiles cannot be joined as one exact patch`);
+    }
+    for (let i = 0; i < targetMult; i++) commonInterior.push(entry.value);
+    if (targetMult > entry.counts[0]) reqA.push({ parameter: entry.value, count: targetMult - entry.counts[0] });
+    if (targetMult > entry.counts[1]) reqB.push({ parameter: entry.value, count: targetMult - entry.counts[1] });
+  }
+  const commonKnots = [
+    ...first.knots.slice(0, degree + 1),
+    ...commonInterior,
+    ...first.knots.slice(first.controlPoints.length),
+  ];
+  const targetPoleCount = commonKnots.length - degree - 1;
+  const plannedInsertions =
+    reqA.reduce((s, r) => s + r.count, 0) + reqB.reduce((s, r) => s + r.count, 0);
+  const plannedOperations = reqA.length + reqB.length;
+  if (
+    targetPoleCount > MAX_POLES ||
+    commonKnots.length > 20 ||
+    plannedInsertions > 15 - degree ||
+    plannedInsertions > 14 ||
+    plannedOperations > 14 ||
+    reqA.length > 16 ||
+    reqB.length > 16
+  ) {
+    refuse('CAPABILITY', 'BAND_PROFILE', `${where}: the band would need more than ${MAX_POLES} poles per direction`);
+  }
+  const refineSide = (orig: Curve, reqs: readonly { parameter: number; count: number }[], nextId: string): Curve => {
+    if (!reqs.length) return orig;
+    let cur = orig;
+    for (const req of reqs) {
+      try {
+        cur = insertCurveKnotCoefficientsTrusted(cur, req.parameter, req.count).candidate;
+      } catch (cause) {
+        const msg = cause instanceof Error ? cause.message : String(cause);
+        refuse('CAPABILITY', 'BAND_PROFILE', `${where}: ${plainAlignment(msg)}`);
+      }
+      checkCoordsAndWeights(cur);
+    }
+    return { ...cur, id: nextId };
+  };
+  const alignedA = refineSide(first, reqA, 'ca2');
+  const alignedB = refineSide(second, reqB, 'cb2');
+  const surface = makeSurface(
+    surfaceId,
+    degree,
+    1,
+    commonKnots,
+    [0, 0, 1, 1],
+    Array.from({ length: targetPoleCount }, (_, i) => [[...alignedA.controlPoints[i]] as Point, [...alignedB.controlPoints[i]] as Point]),
+    Array.from({ length: targetPoleCount }, (_, i) => [alignedA.weights[i], alignedB.weights[i]]),
+  );
+  try {
+    validateSurface(surface);
+  } catch {
+    refuse('CAPABILITY', 'BAND_PROFILE', `${where}: the two profiles cannot be joined as one exact patch`);
+  }
+  return { surface, first: alignedA, second: alignedB };
+}
+
 /** One exact ruled patch between two pieces. */
 function patchOf(a: Piece, b: Piece, id: string, k: number): Patch {
   const where = `pair ${k}`, q = Math.max(a.degree, b.degree);
   if (q > 3) refuse('CAPABILITY', 'BAND_PROFILE', `${where}: degree ${q} is above the exact profile (3)`);
   const ea = elevatePiece(a, q), eb = elevatePiece(b, q);
-  const inner = (c: Curve) => { const m = new Map<number, number>(); for (const x of c.knots) if (x > 0 && x < 1) incMapCount(m, x); return m; };
   let ca = curveOf(ea, 'ca'), cb = curveOf(eb, 'cb');
   if (ca.controlPoints.length > MAX_POLES || cb.controlPoints.length > MAX_POLES) refuse('CAPABILITY', 'BAND_PROFILE', `${where}: more than ${MAX_POLES} poles on a side (exact bands take at most ${MAX_POLES})`);
-  // Which side the knot union refines (its aligned id must then differ from the original one).
-  const ma = inner(ca), mb = inner(cb), keys = new Set([...ma.keys(), ...mb.keys()]);
-  let refineA = false, refineB = false;
-  for (const x of keys) { const u = Math.max(ma.get(x) ?? 0, mb.get(x) ?? 0); if ((ma.get(x) ?? 0) < u) refineA = true; if ((mb.get(x) ?? 0) < u) refineB = true; }
-  let result;
-  try { result = buildAlignedRationalRuledSurface(ca, cb, { surfaceId: 'srf', firstAlignedId: refineA ? 'ca2' : 'ca', secondAlignedId: refineB ? 'cb2' : 'cb', resultIdPrefix: 'br', maximumInsertedKnots: 14, maximumRefinementOperations: 14 }); }
-  catch (cause) {
-    if (cause instanceof SectionKnotAlignmentError) return refuse('CAPABILITY', 'BAND_PROFILE', `${where}: ${plainAlignment(cause.message)}`);
-    throw cause;
-  }
-  const surface: Surface = { ...result.ruled.surface, id: `${id}_s${k}` };
-  ca = result.sections[0].curve; cb = result.sections[1].curve;
+  const aligned = alignRationalRuledPatch(ca, cb, `${id}_s${k}`, where);
+  const surface = aligned.surface;
+  ca = aligned.first; cb = aligned.second;
   const S = surfaceEvaluator(surface);
   let deviation = 0, previous: Point | null = null, previousNormal: Point | null = null;
   for (let i = 0; i < SAMPLES; i++) {

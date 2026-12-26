@@ -3,12 +3,10 @@
 import { KernelError } from '../../core/barocss-error.js';
 import { curveD1Evaluator } from '../../core/derivatives.js';
 import { curveDomain, curveEvaluator, evaluateCurve, validateCurve } from '../../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, neg, unitCross, div3, lenSq, reject3 } from '../../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, neg, unitCross, div3, lenSq, reject3 } from '../../core/vec3.js';
 import type { Curve, Point } from '../../types.js';
 
-import { isPlainRecord } from '../../core/kernel-ssot-utils.js';
-
-export const PlaneAlongPathDiagnosticCode = Object.freeze({
+export const PlaneAlongPathDiagnosticCode = /* @__PURE__ */ Object.freeze({
   INPUT: 'INPUT',
   RANGE: 'RANGE',
   DEGENERATE: 'DEGENERATE',

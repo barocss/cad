@@ -9,7 +9,7 @@ import { SubdError, buildSubd, subdSummary } from '../features/subd.js';
 import { subdToNurbsBridge, type SemiSharpCrease } from '../features/subd-nurbs-bridge.js';
 import { decimateMesh } from '../mesh/mesh-decimate.js';
 import { facetBrepFromTriangles, facetBrepsFromTriangles } from '../mesh/facet-brep.js';
-import { importStep } from '../io/step.js';
+import { importStepRaw } from '../io/step-import.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { validateSurface, makeSurface } from '../core/math.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
@@ -30,7 +30,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       const tooLarge = stepSizeProblem(f.step as string); if (tooLarge) fail('INPUT', tooLarge);
       return () => {
         let brep: Brep;
-        try { brep = importStep(f.step as string, { id: at }); }
+        try { brep = importStepRaw(f.step as string, at); }
         catch (cause) { if (cause instanceof BrepError) fail(/not supported/.test(cause.message) ? 'CAPABILITY' : 'INPUT', cause.message.replace(/^B-rep: STEP: /, '')); throw cause; }
         let triangles = 0;
         for (const x of brep!.faces) if (isFacetFace(x)) triangles += (x.surface as FacetPatch).indices.length / 3;
