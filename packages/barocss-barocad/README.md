@@ -66,18 +66,20 @@ const recompiled = compileBarocad(updated);
 | --- | --- |
 | Parameter | `param <name> = <expr> [min..max]` |
 | Material | `material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0.05..1]` |
-| Render | `render:` block with `look`, `exposure`, `rim`, `roughness`, `camera` |
+| Render | `render:` block with `look`, `exposure`, `rim`, `roughness`, `camera`, `background`, `fov`, `ground_shadow` |
 | Part | `part <name> [color="#hex"] [material=<mat>] [at=[x,y,z]] [rot=[rx,ry,rz]]:` |
 | Place | `place <partName> [as <alias>] [at=[x,y,z]] [rot=[rx,ry,rz]]` |
-| Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]]:` with `rect`, `circle`, or `polygon` |
-| Features | `extrude`, `revolve`, `loft` (`smooth=true`), `mirror` (`across xy\|xz\|yz`) |
+| Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]]:` with `rect`, `circle`, `slot`, or `polygon` |
+| Features | `extrude`, `revolve`, `loft` (`smooth=true`), `mirror` (`across xy\|xz\|yz`), `shell` (`t=<e> open=...`), `hole` (`d=<e> depth\|through at=[x,y,z] cb_d/cb_depth`) |
+| Patterns | `pattern <id> from <target> linear count=<n> step=[dx,dy,dz]` and `pattern <id> from <target> circular count=<n> [axis=x\|y\|z] [angle=360] [center=[cx,cy,cz]]` |
 | Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus` |
-| Booleans & Edges | `union`, `subtract`, `intersect`, `fillet`, `chamfer` |
+| Booleans & Edges | `union`, `subtract`, `intersect`, `fillet`, `chamfer`, `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
 | Assertions | `check <exprA> <op> <exprB>` (`<`, `<=`, `>`, `>=`, `==`, `!=`) |
 
 ## Public Exports
 
 - `compileBarocad(source, baseDocName?)` — parses, compiles to `StudioDoc`, evaluates B-Rep solids via `evaluateDoc`, and returns `BarocadCompileResult`.
+- `decompileStudioDocToBarocad(doc)` — decompiles an existing `StudioDoc` JSON document back into clean, round-trip compilable `.barocad` DSL text.
 - `evaluateBarocadExpr(raw, env)` — safe zero-`eval` recursive-descent arithmetic evaluator (`+ - * / ( )`, unary `+/-`, `sin`, `cos`, `tan`, `sqrt`, `abs`, `min`, `max`, `pi`).
 - `extractBarocadBlock(markdown)` / `stripBarocadBlock(markdown)` — extracts or strips fenced `barocad` / `cad` / `partdown` code blocks.
 - `updateBarocadParam(source, name, newValue)` — rewrites a single `param` declaration in place.

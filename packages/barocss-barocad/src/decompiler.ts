@@ -1,0 +1,665 @@
+import {
+  bodyKey,
+  prefixDoc,
+  type Dim,
+  type DocPlane,
+  type ModelNode,
+  type SketchNode,
+  type StudioDoc,
+} from '@barocss/cad-model/doc';
+import { evaluateDoc } from '@barocss/cad-model/engine';
+
+const SHELL_DIR_NAMES: readonly [string, readonly [number, number, number]][] = [
+  ['top', [0, 0, 1]],
+  ['bottom', [0, 0, -1]],
+  ['front', [1, 0, 0]],
+  ['back', [-1, 0, 0]],
+  ['left', [0, 1, 0]],
+  ['right', [0, -1, 0]],
+];
+
+function fmtNum(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 1e6) / 1e6;
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+function numDim(d: Dim | undefined, params: Readonly<Record<string, number>>, fallback = 0): number {
+  if (typeof d === 'number') return Number.isFinite(d) ? d : fallback;
+  if (d && typeof d === 'object' && 'parameter' in d && typeof d.parameter === 'string') {
+    const val = params[d.parameter];
+    return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+  }
+  return fallback;
+}
+
+function fmtVec3(v: readonly [number, number, number]): string {
+  return `[${fmtNum(v[0])}, ${fmtNum(v[1])}, ${fmtNum(v[2])}]`;
+}
+
+function isZeroVec3(v: readonly [number, number, number]): boolean {
+  return Math.abs(v[0]) < 1e-6 && Math.abs(v[1]) < 1e-6 && Math.abs(v[2]) < 1e-6;
+}
+
+function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function rotateVec3(v: readonly [number, number, number], axis: 'x' | 'y' | 'z', angleDeg: number): [number, number, number] {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const [x, y, z] = v;
+  if (axis === 'x') return [x, y * c - z * s, y * s + z * c];
+  if (axis === 'y') return [x * c + z * s, y, -x * s + z * c];
+  return [x * c - y * s, x * s + y * c, z];
+}
+
+function sanitizeId(raw: string | undefined, used: Set<string>, fallback: string): string {
+  let base = (raw ?? '')
+    .trim()
+    .replace(/[^A-Za-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!base) base = fallback;
+  if (/^[0-9]/.test(base)) base = `b_${base}`;
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  let k = 2;
+  while (used.has(`${base}_${k}`)) k++;
+  const unique = `${base}_${k}`;
+  used.add(unique);
+  return unique;
+}
+
+function detectPlaneName(plane: DocPlane | undefined): 'xy' | 'xz' | 'yz' {
+  if (!plane) return 'xy';
+  const [nx, ny, nz] = plane.normal;
+  if (Math.abs(nz) >= Math.abs(nx) && Math.abs(nz) >= Math.abs(ny)) return 'xy';
+  if (Math.abs(ny) >= Math.abs(nx)) return 'xz';
+  return 'yz';
+}
+
+function detectRevolveAxis(plane: DocPlane | undefined): 'x' | 'y' | 'z' {
+  if (!plane) return 'z';
+  const [nx, ny, nz] = plane.normal;
+  const [xx, xy] = plane.xAxis;
+  if (Math.abs(ny + 1) < 1e-4 && Math.abs(nx) < 1e-4 && Math.abs(nz) < 1e-4) return 'z';
+  if (Math.abs(nz - 1) < 1e-4 && Math.abs(xx) < 1e-4 && Math.abs(xy + 1) < 1e-4) return 'x';
+  return 'y';
+}
+
+function emitSketchPrimitiveLines(
+  sk: SketchNode,
+  params: Readonly<Record<string, number>>,
+): string[] {
+  if (sk.profile === 'rectangle') {
+    const x0 = numDim(sk.min[0], params);
+    const y0 = numDim(sk.min[1], params);
+    const x1 = numDim(sk.max[0], params);
+    const y1 = numDim(sk.max[1], params);
+    const w = Math.abs(x1 - x0);
+    const h = Math.abs(y1 - y0);
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    const centerArgs = Math.abs(cx) > 1e-6 || Math.abs(cy) > 1e-6 ? ` cx=${fmtNum(cx)} cy=${fmtNum(cy)}` : '';
+    return [`  rect w=${fmtNum(w)} h=${fmtNum(h)}${centerArgs}`];
+  }
+  if (sk.profile === 'circle') {
+    const cx = numDim(sk.center[0], params);
+    const cy = numDim(sk.center[1], params);
+    const r = numDim(sk.radius, params);
+    const centerArgs = Math.abs(cx) > 1e-6 || Math.abs(cy) > 1e-6 ? ` cx=${fmtNum(cx)} cy=${fmtNum(cy)}` : '';
+    return [`  circle r=${fmtNum(r)}${centerArgs}`];
+  }
+  if (sk.profile === 'polygon') {
+    const pts = sk.points.map(([x, y]) => `[${fmtNum(numDim(x, params))}, ${fmtNum(numDim(y, params))}]`);
+    return [`  polygon [${pts.join(', ')}]`];
+  }
+  if (sk.profile === 'loop') {
+    if (sk.slot) {
+      const { a, b, r } = sk.slot;
+      const w = Math.abs(b[0] - a[0]) + 2 * r;
+      const h = Math.abs(b[1] - a[1]) + 2 * r;
+      const cx = (a[0] + b[0]) / 2;
+      const cy = (a[1] + b[1]) / 2;
+      const centerArgs = Math.abs(cx) > 1e-6 || Math.abs(cy) > 1e-6 ? ` cx=${fmtNum(cx)} cy=${fmtNum(cy)}` : '';
+      return [`  slot w=${fmtNum(w)} h=${fmtNum(h)}${centerArgs}`];
+    }
+    const pts: [number, number][] = [];
+    for (const seg of sk.segments) {
+      const sx = numDim(seg.start[0], params);
+      const sy = numDim(seg.start[1], params);
+      pts.push([sx, sy]);
+      if (seg.kind === 'arc' && seg.end) {
+        const ex = numDim(seg.end[0], params);
+        const ey = numDim(seg.end[1], params);
+        const cx = numDim(seg.center[0], params);
+        const cy = numDim(seg.center[1], params);
+        const a0 = Math.atan2(sy - cy, sx - cx);
+        let a1 = Math.atan2(ey - cy, ex - cx);
+        const r = Math.hypot(sx - cx, sy - cy);
+        if (seg.direction === 'ccw' && a1 <= a0) a1 += Math.PI * 2;
+        if (seg.direction === 'cw' && a1 >= a0) a1 -= Math.PI * 2;
+        const steps = 6;
+        for (let k = 1; k < steps; k++) {
+          const a = a0 + ((a1 - a0) * k) / steps;
+          pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+        }
+      }
+    }
+    if (pts.length >= 3) {
+      return [`  polygon [${pts.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]`];
+    }
+  }
+  return ['  rect w=10 h=10'];
+}
+
+function parentIndicesOf(node: ModelNode): number[] {
+  const out: number[] = [];
+  if ('parent' in node && node.parent && typeof node.parent === 'object' && 'node' in node.parent) {
+    out.push((node.parent as { node: number }).node);
+  }
+  if ('left' in node && node.left && typeof node.left === 'object' && 'node' in node.left) {
+    out.push((node.left as { node: number }).node);
+  }
+  if ('right' in node && node.right && typeof node.right === 'object' && 'node' in node.right) {
+    out.push((node.right as { node: number }).node);
+  }
+  if ('tool' in node && node.tool && typeof node.tool === 'object' && 'node' in node.tool) {
+    out.push((node.tool as { node: number }).node);
+  }
+  return out;
+}
+
+/**
+ * Decompiles a `StudioDoc` JSON document (sketches, extrude, revolve, loft, fillet, chamfer,
+ * shell, hole, mirror, linear/circular pattern, booleans, transforms, body colors, and render
+ * settings) into clean, compilable BaroCAD DSL source text.
+ */
+export function decompileStudioDocToBarocad(doc: StudioDoc): string {
+  const lines: string[] = [];
+  const params: Record<string, number> = {};
+  const usedIds = new Set<string>();
+
+  // 1. Parameters
+  if (doc.parameters) {
+    const paramEntries = Object.entries(doc.parameters).filter(
+      ([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === 'number' && Number.isFinite(v),
+    );
+    for (const [k, v] of paramEntries) {
+      params[k] = v;
+      lines.push(`param ${k} = ${fmtNum(v)}`);
+    }
+    if (paramEntries.length > 0) lines.push('');
+  }
+
+  // 2. Materials & Render settings from `doc.render`
+  const materialByKey = new Map<string, string>();
+  if (doc.render) {
+    const matDedupe = new Map<string, string>();
+    let matSeq = 1;
+    if (doc.render.appearances) {
+      for (const [bKey, app] of Object.entries(doc.render.appearances)) {
+        if (!app || typeof app.color !== 'string') continue;
+        const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}`;
+        let matName = matDedupe.get(sig);
+        if (!matName) {
+          matName = `mat_${matSeq++}`;
+          matDedupe.set(sig, matName);
+          const opacityArg = app.opacity < 0.999 ? ` opacity=${fmtNum(app.opacity)}` : '';
+          lines.push(
+            `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}`,
+          );
+        }
+        materialByKey.set(bKey, matName);
+      }
+      if (matDedupe.size > 0) lines.push('');
+    }
+
+    const renderBlock: string[] = [];
+    if (doc.render.environment) {
+      const env = doc.render.environment;
+      if (typeof env.exposure === 'number' && Number.isFinite(env.exposure)) {
+        renderBlock.push(`  exposure ${fmtNum(env.exposure)}`);
+      }
+      if (typeof env.top === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(env.top)) {
+        renderBlock.push(`  background "${env.top}"`);
+      }
+      if (typeof env.ground === 'boolean') {
+        renderBlock.push(`  ground_shadow ${env.ground ? 'true' : 'false'}`);
+      }
+    }
+    if (doc.render.defaultAppearance && typeof doc.render.defaultAppearance.roughness === 'number') {
+      renderBlock.push(`  roughness ${fmtNum(doc.render.defaultAppearance.roughness)}`);
+    }
+    if (doc.render.camera && typeof doc.render.camera.fovY === 'number' && Number.isFinite(doc.render.camera.fovY)) {
+      renderBlock.push(`  fov ${fmtNum(doc.render.camera.fovY)}`);
+    }
+    if (renderBlock.length > 0) {
+      lines.push('render:');
+      lines.push(...renderBlock);
+      lines.push('');
+    }
+  }
+
+  // 3. Build consumer graph for transform folding
+  const nodes = doc.nodes ?? [];
+  const consumers = new Map<number, number[]>();
+  for (let i = 0; i < nodes.length; i++) {
+    for (const pIdx of parentIndicesOf(nodes[i])) {
+      const arr = consumers.get(pIdx);
+      if (arr) arr.push(i);
+      else consumers.set(pIdx, [i]);
+    }
+  }
+
+  const folded = new Set<number>();
+  const bodyIdOfNode = new Map<number, string>();
+  let sketchSeq = 1;
+
+  const foldTransformChain = (
+    startIdx: number,
+  ): { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] } => {
+    let cur = startIdx;
+    let rot: [number, number, number] = [0, 0, 0];
+    let at: [number, number, number] = [0, 0, 0];
+    while (true) {
+      const nextList = consumers.get(cur);
+      if (!nextList || nextList.length !== 1) break;
+      const nextIdx = nextList[0];
+      const nextNode = nodes[nextIdx];
+      if (!nextNode) break;
+      if (nextNode.kind === 'translate') {
+        const dx = numDim(nextNode.offset[0], params);
+        const dy = numDim(nextNode.offset[1], params);
+        const dz = numDim(nextNode.offset[2], params);
+        at = [at[0] + dx, at[1] + dy, at[2] + dz];
+        folded.add(nextIdx);
+        cur = nextIdx;
+        continue;
+      }
+      if (nextNode.kind === 'rotate' && !nextNode.axisVector) {
+        const pivot = nextNode.pivot
+          ? [numDim(nextNode.pivot[0], params), numDim(nextNode.pivot[1], params), numDim(nextNode.pivot[2], params)]
+          : [0, 0, 0];
+        if (!isZeroVec3([pivot[0], pivot[1], pivot[2]])) break;
+        const axis = nextNode.axis;
+        const angle = nextNode.angle;
+        if (!isZeroVec3(at)) {
+          at = rotateVec3(at, axis, angle);
+        }
+        if (axis === 'x') rot = [rot[0] + angle, rot[1], rot[2]];
+        else if (axis === 'y') rot = [rot[0], rot[1] + angle, rot[2]];
+        else rot = [rot[0], rot[1], rot[2] + angle];
+        folded.add(nextIdx);
+        cur = nextIdx;
+        continue;
+      }
+      break;
+    }
+    return { terminalIdx: cur, rot, at };
+  };
+
+  const appearanceSuffixFor = (terminalIdx: number): string => {
+    const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
+    const bodyMeta = doc.bodies?.[key];
+    const matName = materialByKey.get(key);
+    const parts: string[] = [];
+    if (matName) {
+      parts.push(`material=${matName}`);
+    } else if (bodyMeta?.color && /^#[0-9a-fA-F]{3,8}$/.test(bodyMeta.color)) {
+      parts.push(`color="${bodyMeta.color}"`);
+    }
+    return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+  };
+
+  const lookSuffixFor = (terminalIdx: number): { id: string; suffix: string } => {
+    const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
+    const bodyMeta = doc.bodies?.[key];
+    const id = sanitizeId(bodyMeta?.name, usedIds, `body_${terminalIdx}`);
+    return { id, suffix: appearanceSuffixFor(terminalIdx) };
+  };
+
+  const emitTrailingTransformIfNeeded = (
+    targetId: string,
+    nodeIdx: number,
+  ): void => {
+    const { terminalIdx, rot, at } = foldTransformChain(nodeIdx);
+    bodyIdOfNode.set(nodeIdx, targetId);
+    bodyIdOfNode.set(terminalIdx, targetId);
+    const tSuffix = transformSuffix(rot, at);
+    const aSuffix = appearanceSuffixFor(terminalIdx);
+    if (tSuffix || aSuffix) {
+      lines.push(`transform ${targetId}${tSuffix}${aSuffix}`);
+    }
+  };
+
+  const transformSuffix = (rot: [number, number, number], at: [number, number, number]): string => {
+    const parts: string[] = [];
+    if (!isZeroVec3(rot)) parts.push(`rot=${fmtVec3(rot)}`);
+    if (!isZeroVec3(at)) parts.push(`at=${fmtVec3(at)}`);
+    return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+  };
+
+  // 4. Walk nodes in topological order
+  for (let i = 0; i < nodes.length; i++) {
+    if (folded.has(i)) continue;
+    const node = nodes[i];
+    if (!node || node.kind === 'sketch') continue;
+
+    if (node.kind === 'extrude') {
+      const skNode = nodes[node.sketch];
+      if (!skNode || skNode.kind !== 'sketch') continue;
+      const height = numDim(node.height, params, 10);
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+
+      const plane = skNode.plane;
+      const origin: [number, number, number] = plane ? [plane.origin[0], plane.origin[1], plane.origin[2]] : [0, 0, 0];
+
+      // Exact cylinder match (handles axis=x, y, z cleanly including +Y normal)
+      if (skNode.profile === 'circle') {
+        const r = numDim(skNode.radius, params, 5);
+        const cx = numDim(skNode.center[0], params, 0);
+        const cy = numDim(skNode.center[1], params, 0);
+        const nx = plane ? plane.normal[0] : 0;
+        const ny = plane ? plane.normal[1] : 0;
+        const nz = plane ? plane.normal[2] : 1;
+        let axis: 'x' | 'y' | 'z' = 'z';
+        let localCenter: [number, number, number] = [origin[0] + cx, origin[1] + cy, origin[2] + height / 2];
+        if (Math.abs(nx) >= Math.abs(ny) && Math.abs(nx) >= Math.abs(nz)) {
+          axis = 'x';
+          const dir = nx >= 0 ? 1 : -1;
+          localCenter = [origin[0] + (dir * height) / 2, origin[1] + cx, origin[2] + cy];
+        } else if (Math.abs(ny) >= Math.abs(nx) && Math.abs(ny) >= Math.abs(nz)) {
+          axis = 'y';
+          const dir = ny >= 0 ? 1 : -1;
+          localCenter = [origin[0] + cx, origin[1] + (dir * height) / 2, origin[2] + cy];
+        } else {
+          axis = 'z';
+          const dir = nz >= 0 ? 1 : -1;
+          localCenter = [origin[0] + cx, origin[1] + cy, origin[2] + (dir * height) / 2];
+        }
+        let rotatedCenter = localCenter;
+        if (Math.abs(rot[0]) > 1e-6) rotatedCenter = rotateVec3(rotatedCenter, 'x', rot[0]);
+        if (Math.abs(rot[1]) > 1e-6) rotatedCenter = rotateVec3(rotatedCenter, 'y', rot[1]);
+        if (Math.abs(rot[2]) > 1e-6) rotatedCenter = rotateVec3(rotatedCenter, 'z', rot[2]);
+        const finalAt: [number, number, number] = [
+          rotatedCenter[0] + at[0],
+          rotatedCenter[1] + at[1],
+          rotatedCenter[2] + at[2],
+        ];
+        lines.push(`cylinder ${id} r=${fmtNum(r)} h=${fmtNum(height)} axis=${axis}${transformSuffix(rot, finalAt)}${suffix}`);
+        continue;
+      }
+
+      const skId = `sk_${sketchSeq++}`;
+      const planeName = detectPlaneName(plane);
+      const atArg = !isZeroVec3(origin) ? ` at=${fmtVec3(origin)}` : '';
+      lines.push(`sketch ${skId} on ${planeName}${atArg}:`);
+      lines.push(...emitSketchPrimitiveLines(skNode, params));
+      lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${transformSuffix(rot, at)}${suffix}`);
+      continue;
+    }
+
+    if (node.kind === 'revolve') {
+      const skNode = nodes[node.sketch];
+      if (!skNode || skNode.kind !== 'sketch') continue;
+      const angle = numDim(node.angle, params, 360);
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+
+      // Recognize full torus emitted by compiler (`circle` at `[R, 0]` revolved 360°)
+      if (skNode.profile === 'circle' && Math.abs(angle - 360) < 1e-4) {
+        const majorR = numDim(skNode.center[0], params, 0);
+        const cy = numDim(skNode.center[1], params, 0);
+        const minorR = numDim(skNode.radius, params, 0);
+        if (majorR > minorR && minorR > 0 && Math.abs(cy) < 1e-6) {
+          const revAxis = detectRevolveAxis(skNode.plane);
+          lines.push(`torus ${id} R=${fmtNum(majorR)} r=${fmtNum(minorR)} axis=${revAxis}${transformSuffix(rot, at)}${suffix}`);
+          continue;
+        }
+      }
+
+      const skId = `sk_${sketchSeq++}`;
+      const plane = skNode.plane;
+      const planeName = detectPlaneName(plane);
+      const origin: [number, number, number] = plane ? [plane.origin[0], plane.origin[1], plane.origin[2]] : [0, 0, 0];
+      const atArg = !isZeroVec3(origin) ? ` at=${fmtVec3(origin)}` : '';
+      lines.push(`sketch ${skId} on ${planeName}${atArg}:`);
+      lines.push(...emitSketchPrimitiveLines(skNode, params));
+      const axis = node.axis === 'x' ? 'x' : 'y';
+      lines.push(`revolve ${id} from ${skId} axis=${axis} angle=${fmtNum(angle)}${transformSuffix(rot, at)}${suffix}`);
+      continue;
+    }
+
+    if (node.kind === 'loft') {
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+
+      const sectionIds: string[] = [];
+      for (const sec of node.sections) {
+        const skNode = nodes[sec.sketch];
+        if (!skNode || skNode.kind !== 'sketch') continue;
+        const skId = `sk_${sketchSeq++}`;
+        sectionIds.push(skId);
+        const z = numDim(sec.z, params, 0);
+        const atArg = Math.abs(z) > 1e-6 ? ` at=[0, 0, ${fmtNum(z)}]` : '';
+        lines.push(`sketch ${skId} on xy${atArg}:`);
+        lines.push(...emitSketchPrimitiveLines(skNode, params));
+      }
+      if (sectionIds.length >= 2) {
+        const smoothArg = node.smooth === false ? ' smooth=false' : ' smooth=true';
+        lines.push(`loft ${id} from [${sectionIds.join(', ')}]${smoothArg}${transformSuffix(rot, at)}${suffix}`);
+      }
+      continue;
+    }
+
+    if (node.kind === 'mirror') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+      const plane = typeof node.plane === 'string' ? node.plane : 'xz';
+      lines.push(`mirror ${id} from ${parentId} across ${plane}${transformSuffix(rot, at)}${suffix}`);
+      continue;
+    }
+
+    if (node.kind === 'union' || node.kind === 'intersect') {
+      const leftId = bodyIdOfNode.get(node.left.node);
+      const rightId = bodyIdOfNode.get(node.right.node);
+      if (!leftId || !rightId) continue;
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+      lines.push(`${node.kind} ${leftId} ${rightId} as ${id}`);
+      const tSuffix = transformSuffix(rot, at);
+      if (tSuffix || suffix) {
+        lines.push(`transform ${id}${tSuffix}${suffix}`);
+      }
+      continue;
+    }
+
+    if (node.kind === 'difference') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      const toolId = bodyIdOfNode.get(node.tool.node);
+      if (!parentId || !toolId) continue;
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+      lines.push(`subtract ${parentId} ${toolId} as ${id}`);
+      const tSuffix = transformSuffix(rot, at);
+      if (tSuffix || suffix) {
+        lines.push(`transform ${id}${tSuffix}${suffix}`);
+      }
+      continue;
+    }
+
+    if (node.kind === 'fillet') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const r = numDim(node.radius, params, 1);
+      lines.push(`fillet ${parentId} r=${fmtNum(r)}`);
+      emitTrailingTransformIfNeeded(parentId, i);
+      continue;
+    }
+
+    if (node.kind === 'chamfer') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const d = numDim(node.distance, params, 1);
+      lines.push(`chamfer ${parentId} d=${fmtNum(d)}`);
+      emitTrailingTransformIfNeeded(parentId, i);
+      continue;
+    }
+
+    if (node.kind === 'shell') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const thickness = numDim(node.thickness, params, 1);
+      const openDirs: string[] = [];
+      if (node.open && node.open.length > 0) {
+        const probeDoc = prefixDoc(doc, node.parent.node + 1);
+        const probeEval = evaluateDoc(probeDoc, 1);
+        const parentKey = bodyKey(node.parent, probeDoc.nodes);
+        const parentBody = probeEval.ok ? probeEval.bodies.find((b) => b.key === parentKey) : undefined;
+        if (parentBody) {
+          for (const faceName of node.open) {
+            const face = parentBody.mesh.faces.find((f) => f.name === faceName);
+            if (!face?.normal) continue;
+            let bestDir: string | undefined;
+            let bestDot = 0.85;
+            for (const [dirName, dirVec] of SHELL_DIR_NAMES) {
+              const d = dot3(face.normal, dirVec);
+              if (d > bestDot) {
+                bestDot = d;
+                bestDir = dirName;
+              }
+            }
+            if (bestDir && !openDirs.includes(bestDir)) openDirs.push(bestDir);
+          }
+        }
+      }
+      const openArg = openDirs.length > 0 ? ` open=${openDirs.join(',')}` : '';
+      lines.push(`shell ${parentId} t=${fmtNum(thickness)}${openArg}`);
+      emitTrailingTransformIfNeeded(parentId, i);
+      continue;
+    }
+
+    if (node.kind === 'hole') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const r = numDim(node.radius, params, 2);
+      const axis = node.axis ?? 'z';
+      const c0 = numDim(node.center[0], params, 0);
+      const c1 = numDim(node.center[1], params, 0);
+      const at: [number, number, number] = axis === 'x'
+        ? [0, c0, c1]
+        : axis === 'y'
+          ? [c0, 0, c1]
+          : [c0, c1, 0];
+      const parts = [`hole ${parentId} d=${fmtNum(r * 2)}`];
+      if (node.to === 'through' || node.depth === undefined) {
+        parts.push('through=true');
+      } else {
+        parts.push(`depth=${fmtNum(numDim(node.depth, params, 10))}`);
+      }
+      parts.push(`at=${fmtVec3(at)}`);
+      if (axis !== 'z') parts.push(`axis=${axis}`);
+      if (node.side) parts.push(`side=${node.side}`);
+      if (node.counterbore) {
+        parts.push(`cb_d=${fmtNum(numDim(node.counterbore.diameter, params, r * 3))}`);
+        parts.push(`cb_depth=${fmtNum(numDim(node.counterbore.depth, params, 2))}`);
+      }
+      lines.push(parts.join(' '));
+      emitTrailingTransformIfNeeded(parentId, i);
+      continue;
+    }
+
+    if (node.kind === 'translate') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const at: [number, number, number] = [
+        numDim(node.offset[0], params),
+        numDim(node.offset[1], params),
+        numDim(node.offset[2], params),
+      ];
+      const aSuffix = appearanceSuffixFor(i);
+      if (!isZeroVec3(at) || aSuffix) {
+        lines.push(`transform ${parentId}${transformSuffix([0, 0, 0], at)}${aSuffix}`);
+      }
+      bodyIdOfNode.set(i, parentId);
+      continue;
+    }
+
+    if (node.kind === 'rotate' && !node.axisVector) {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const rot: [number, number, number] = [
+        node.axis === 'x' ? node.angle : 0,
+        node.axis === 'y' ? node.angle : 0,
+        node.axis === 'z' ? node.angle : 0,
+      ];
+      const aSuffix = appearanceSuffixFor(i);
+      if (!isZeroVec3(rot) || aSuffix) {
+        lines.push(`transform ${parentId}${transformSuffix(rot, [0, 0, 0])}${aSuffix}`);
+      }
+      bodyIdOfNode.set(i, parentId);
+      continue;
+    }
+
+    if (node.kind === 'linear-pattern') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+      const spacing = numDim(node.spacing, params, 10);
+      const dir: [number, number, number] = node.direction
+        ? [node.direction[0], node.direction[1], node.direction[2]]
+        : node.axis === 'x'
+          ? [1, 0, 0]
+          : node.axis === 'y'
+            ? [0, 1, 0]
+            : [0, 0, 1];
+      const step: [number, number, number] = [dir[0] * spacing, dir[1] * spacing, dir[2] * spacing];
+      const sepArg = node.result === 'separate' ? ' separate=true' : '';
+      lines.push(`pattern ${id} from ${parentId} linear count=${node.count} step=${fmtVec3(step)}${sepArg}${transformSuffix(rot, at)}${suffix}`);
+      continue;
+    }
+
+    if (node.kind === 'circular-pattern') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+      const axis = node.axis ?? 'z';
+      const inferredSpan = node.span ?? Math.round(node.angle * node.count * 1e6) / 1e6;
+      const span = Math.abs(inferredSpan - 360) < 1e-3 ? 360 : inferredSpan;
+      const centerArg = node.pivot
+        ? ` center=${fmtVec3([numDim(node.pivot[0], params), numDim(node.pivot[1], params), numDim(node.pivot[2], params)])}`
+        : '';
+      lines.push(
+        `pattern ${id} from ${parentId} circular count=${node.count} axis=${axis} angle=${fmtNum(span)}${centerArg}${transformSuffix(rot, at)}${suffix}`,
+      );
+      continue;
+    }
+  }
+
+  return `${lines.join('\n').trimEnd()}\n`;
+}

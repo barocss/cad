@@ -1,4 +1,4 @@
-import { bodyKey, emptyDoc, prefixDoc, type DocPlane, type LoftSection, type ModelNode } from '@barocss/cad-model/doc';
+import { bodyKey, emptyDoc, prefixDoc, type DocPlane, type LoftSection, type LoopSegment, type ModelNode } from '@barocss/cad-model/doc';
 import { evaluateDoc } from '@barocss/cad-model/engine';
 import { evaluateBarocadExpr } from './expr.js';
 import type {
@@ -192,6 +192,78 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+const SHELL_OPEN_DIRS: Readonly<Record<string, readonly [number, number, number]>> = {
+  top: [0, 0, 1],
+  bottom: [0, 0, -1],
+  front: [1, 0, 0],
+  back: [-1, 0, 0],
+  left: [0, 1, 0],
+  right: [0, -1, 0],
+};
+
+function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function rotateEulerXYZ(v: readonly [number, number, number], rotDeg: readonly [number, number, number]): [number, number, number] {
+  let [x, y, z] = v;
+  if (Math.abs(rotDeg[0]) > 1e-6) {
+    const r = (rotDeg[0] * Math.PI) / 180;
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    [y, z] = [y * c - z * s, y * s + z * c];
+  }
+  if (Math.abs(rotDeg[1]) > 1e-6) {
+    const r = (rotDeg[1] * Math.PI) / 180;
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    [x, z] = [x * c + z * s, -x * s + z * c];
+  }
+  if (Math.abs(rotDeg[2]) > 1e-6) {
+    const r = (rotDeg[2] * Math.PI) / 180;
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    [x, y] = [x * c - y * s, x * s + y * c];
+  }
+  return [x, y, z];
+}
+
+function buildSlotSketchNode(
+  w: number,
+  h: number,
+  cx: number,
+  cy: number,
+  plane: DocPlane,
+): Extract<ModelNode, { kind: 'sketch' }> {
+  if (Math.abs(w - h) < 1e-6) {
+    return { kind: 'sketch', profile: 'circle', center: [cx, cy], radius: w / 2, plane };
+  }
+  if (w > h) {
+    const r = h / 2;
+    const halfL = (w - h) / 2;
+    const ax = cx - halfL;
+    const bx = cx + halfL;
+    const segments: LoopSegment[] = [
+      { kind: 'line', start: [ax, cy - r], end: [bx, cy - r] },
+      { kind: 'arc', start: [bx, cy - r], end: [bx, cy + r], center: [bx, cy], direction: 'ccw' },
+      { kind: 'line', start: [bx, cy + r], end: [ax, cy + r] },
+      { kind: 'arc', start: [ax, cy + r], end: [ax, cy - r], center: [ax, cy], direction: 'ccw' },
+    ];
+    return { kind: 'sketch', profile: 'loop', segments, slot: { a: [ax, cy], b: [bx, cy], r }, plane };
+  }
+  const r = w / 2;
+  const halfL = (h - w) / 2;
+  const ay = cy - halfL;
+  const by = cy + halfL;
+  const segments: LoopSegment[] = [
+    { kind: 'line', start: [cx + r, ay], end: [cx + r, by] },
+    { kind: 'arc', start: [cx + r, by], end: [cx - r, by], center: [cx, by], direction: 'ccw' },
+    { kind: 'line', start: [cx - r, by], end: [cx - r, ay] },
+    { kind: 'arc', start: [cx - r, ay], end: [cx + r, ay], center: [cx, ay], direction: 'ccw' },
+  ];
+  return { kind: 'sketch', profile: 'loop', segments, slot: { a: [cx, ay], b: [cx, by], r }, plane };
+}
+
 function offsetSketchToXYPlane(
   profileNode: Extract<ModelNode, { kind: 'sketch' }>,
   dx: number,
@@ -218,6 +290,45 @@ function offsetSketchToXYPlane(
       ...profileNode,
       plane: xyPlane,
       points: profileNode.points.map(([x, y]) => [Number(x) + dx, Number(y) + dy]),
+    };
+  }
+  if (profileNode.profile === 'loop' && profileNode.segments) {
+    const segments: LoopSegment[] = profileNode.segments.map((seg) => {
+      if (seg.kind === 'line') {
+        return {
+          kind: 'line',
+          start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
+          ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
+        };
+      }
+      if (seg.kind === 'arc') {
+        return {
+          kind: 'arc',
+          start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
+          ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
+          center: [Number(seg.center[0]) + dx, Number(seg.center[1]) + dy],
+          direction: seg.direction,
+        };
+      }
+      return {
+        ...seg,
+        start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
+        controlPoints: seg.controlPoints.map(([x, y]) => [Number(x) + dx, Number(y) + dy] as [number, number]),
+      };
+    });
+    return {
+      ...profileNode,
+      plane: xyPlane,
+      segments,
+      ...(profileNode.slot
+        ? {
+            slot: {
+              ...profileNode.slot,
+              a: [profileNode.slot.a[0] + dx, profileNode.slot.a[1] + dy],
+              b: [profileNode.slot.b[0] + dx, profileNode.slot.b[1] + dy],
+            },
+          }
+        : {}),
     };
   }
   return { ...profileNode, plane: xyPlane };
@@ -274,6 +385,8 @@ interface BodyRecord {
   color?: string;
   material?: BarocadMaterialDef;
   consumed?: boolean;
+  partCount?: number;
+  instanceTransformed?: boolean;
 }
 
 interface SketchRecord {
@@ -431,6 +544,18 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
               planeName: activeSketch.planeName,
               origin: activeSketch.origin,
               profileNode: { kind: 'sketch', profile: 'circle', center: [cx, cy], radius: r, plane },
+            });
+          } else if (/^slot\b/i.test(text)) {
+            const kv = parseKvArgs(text.replace(/^slot\b/i, ''));
+            const w = evaluateBarocadExpr(kv.w ?? kv.width ?? '', env);
+            const h = evaluateBarocadExpr(kv.h ?? kv.height ?? '', env);
+            const cx = kv.cx ? evaluateBarocadExpr(kv.cx, env) : 0;
+            const cy = kv.cy ? evaluateBarocadExpr(kv.cy, env) : 0;
+            if (w <= 0 || h <= 0) throw new Error('slot requires positive w and h');
+            sketches.set(activeSketch.id, {
+              planeName: activeSketch.planeName,
+              origin: activeSketch.origin,
+              profileNode: buildSlotSketchNode(w, h, cx, cy, plane),
             });
           } else if (/^polygon\b/i.test(text)) {
             const points = parsePolygon2D(text.replace(/^polygon\b\s*/i, ''), env);
@@ -717,6 +842,278 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           continue;
         }
 
+        const shellMatch = text.match(/^shell\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (shellMatch) {
+          const [, targetId, rest] = shellMatch;
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}" in shell`);
+          const kv = parseKvArgs(rest);
+          const thickness = evaluateBarocadExpr(kv.t ?? kv.thickness ?? '', env);
+          if (!Number.isFinite(thickness) || thickness <= 0) throw new Error('shell requires positive t');
+          const openFaces: string[] = [];
+          if (kv.open) {
+            const tokens = kv.open
+              .replace(/^[["']+|[\]"']+$/g, '')
+              .split(/[,\s]+/)
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean);
+            const probeDoc = prefixDoc({ ...emptyDoc(), parameters: { ...env }, nodes: [...nodes] }, nodes.length);
+            const probeEval = evaluateDoc(probeDoc, 1);
+            const targetKey = bodyKey({ node: target.nodeIdx, side: 'solid' }, probeDoc.nodes);
+            const targetBody = probeEval.ok ? probeEval.bodies.find((b) => b.key === targetKey) : undefined;
+            if (!targetBody) throw new Error(`Could not evaluate "${targetId}" for shell face selection`);
+            for (const tok of tokens) {
+              const dir = SHELL_OPEN_DIRS[tok];
+              if (!dir) {
+                throw new Error(`Unknown shell open face "${tok}" (expected top | bottom | front | back | left | right)`);
+              }
+              let bestFaceName: string | undefined;
+              let bestProj = -Infinity;
+              for (const face of targetBody.mesh.faces) {
+                if (!face.name || !face.normal || !face.centroid) continue;
+                if (dot3(face.normal, dir) > 0.85) {
+                  const proj = dot3(face.centroid, dir);
+                  if (proj > bestProj) {
+                    bestProj = proj;
+                    bestFaceName = face.name;
+                  }
+                }
+              }
+              if (!bestFaceName) {
+                throw new Error(`Could not find "${tok}" face on "${targetId}" for shell`);
+              }
+              if (!openFaces.includes(bestFaceName)) openFaces.push(bestFaceName);
+            }
+          }
+          const shellIdx = pushNode({
+            kind: 'shell',
+            parent: { node: target.nodeIdx, side: 'solid' },
+            thickness,
+            open: openFaces,
+          });
+          localBodies.set(targetId, { ...target, nodeIdx: shellIdx });
+          continue;
+        }
+
+        const holeMatch = text.match(/^hole\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (holeMatch) {
+          const [, targetId, rest] = holeMatch;
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}" in hole`);
+          const kv = parseKvArgs(rest);
+          const d = kv.d ?? kv.diameter
+            ? evaluateBarocadExpr(kv.d ?? kv.diameter, env)
+            : kv.r ?? kv.radius
+              ? evaluateBarocadExpr(kv.r ?? kv.radius, env) * 2
+              : NaN;
+          if (!Number.isFinite(d) || d <= 0) throw new Error('hole requires positive d');
+          const radius = d / 2;
+          const axisRaw = (kv.axis?.toLowerCase() ?? 'z') as 'x' | 'y' | 'z';
+          if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
+            throw new Error(`Invalid hole axis "${kv.axis}" (expected x | y | z)`);
+          }
+          const at = parseVec3(kv.at, env, [0, 0, 0]);
+          const through = kv.through === 'true' || kv.depth === undefined;
+          const depth = kv.depth !== undefined ? evaluateBarocadExpr(kv.depth, env) : undefined;
+          if (depth !== undefined && (!Number.isFinite(depth) || depth <= 0)) {
+            throw new Error('hole requires positive depth');
+          }
+          const cbD = kv.cb_d !== undefined ? evaluateBarocadExpr(kv.cb_d, env) : undefined;
+          const cbDepth = kv.cb_depth !== undefined ? evaluateBarocadExpr(kv.cb_depth, env) : undefined;
+          if ((cbD !== undefined) !== (cbDepth !== undefined)) {
+            throw new Error('hole counterbore requires both cb_d and cb_depth');
+          }
+          if (cbD !== undefined && cbDepth !== undefined && (cbD <= d || cbDepth <= 0)) {
+            throw new Error('hole counterbore requires cb_d > d and cb_depth > 0');
+          }
+          const center: [number, number] = axisRaw === 'x'
+            ? [at[1], at[2]]
+            : axisRaw === 'y'
+              ? [at[0], at[2]]
+              : [at[0], at[1]];
+          const side = kv.side === 'min' || kv.side === 'max' ? kv.side : undefined;
+          const holeNode: ModelNode = {
+            kind: 'hole',
+            parent: { node: target.nodeIdx, side: 'solid' },
+            center,
+            radius,
+            axis: axisRaw,
+            ...(side ? { side } : {}),
+            ...(through ? { to: 'through' } : { depth }),
+            ...(cbD !== undefined && cbDepth !== undefined ? { counterbore: { diameter: cbD, depth: cbDepth } } : {}),
+          };
+          const tryHoleDoc = prefixDoc({ ...emptyDoc(), parameters: { ...env }, nodes: [...nodes, holeNode] }, nodes.length + 1);
+          const tryHoleEval = evaluateDoc(tryHoleDoc, 1);
+          if (tryHoleEval.ok) {
+            localBodies.set(targetId, { ...target, nodeIdx: pushNode(holeNode) });
+          } else {
+            // Exact analytic cylinder subtract fallback verified via evaluateDoc
+            const probeDoc = prefixDoc({ ...emptyDoc(), parameters: { ...env }, nodes: [...nodes] }, nodes.length);
+            const probeEval = evaluateDoc(probeDoc, 1);
+            const targetKey = bodyKey({ node: target.nodeIdx, side: 'solid' }, probeDoc.nodes);
+            const targetBody = probeEval.ok ? probeEval.bodies.find((b) => b.key === targetKey) : undefined;
+            const bounds = targetBody?.mesh.bounds;
+            const axisIdx = axisRaw === 'x' ? 0 : axisRaw === 'y' ? 1 : 2;
+            const minBound = bounds ? bounds.min[axisIdx] : at[axisIdx] - 50;
+            const maxBound = bounds ? bounds.max[axisIdx] : at[axisIdx] + 50;
+            const span = Math.max(1, maxBound - minBound);
+            const margin = 2;
+            const startCoord = through
+              ? minBound - margin
+              : side === 'min'
+                ? minBound - margin
+                : maxBound - (depth ?? span);
+            const cylHeight = through ? span + margin * 2 : (depth ?? span) + margin;
+            const cylOrigin: [number, number, number] = axisRaw === 'x'
+              ? [startCoord, at[1], at[2]]
+              : axisRaw === 'y'
+                ? [at[0], startCoord, at[2]]
+                : [at[0], at[1], startCoord];
+            const skIdx = pushNode({
+              kind: 'sketch',
+              profile: 'circle',
+              center: [0, 0],
+              radius,
+              plane: axisPlane(axisRaw, cylOrigin),
+            });
+            const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: cylHeight });
+            let curIdx = pushNode({
+              kind: 'difference',
+              parent: { node: target.nodeIdx, side: 'solid' },
+              tool: { node: extIdx, side: 'solid' },
+            });
+            if (cbD !== undefined && cbDepth !== undefined) {
+              const cbStart = side === 'min' ? minBound - margin : maxBound - cbDepth;
+              const cbOrigin: [number, number, number] = axisRaw === 'x'
+                ? [cbStart, at[1], at[2]]
+                : axisRaw === 'y'
+                  ? [at[0], cbStart, at[2]]
+                  : [at[0], at[1], cbStart];
+              const cbSkIdx = pushNode({
+                kind: 'sketch',
+                profile: 'circle',
+                center: [0, 0],
+                radius: cbD / 2,
+                plane: axisPlane(axisRaw, cbOrigin),
+              });
+              const cbExtIdx = pushNode({ kind: 'extrude', sketch: cbSkIdx, height: cbDepth + margin });
+              curIdx = pushNode({
+                kind: 'difference',
+                parent: { node: curIdx, side: 'solid' },
+                tool: { node: cbExtIdx, side: 'solid' },
+              });
+            }
+            localBodies.set(targetId, { ...target, nodeIdx: curIdx });
+          }
+          continue;
+        }
+
+        const patternMatch = text.match(/^pattern\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:from\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+(linear|circular)\b(.*)$/i);
+        if (patternMatch) {
+          const [, id, targetId, modeRaw, rest] = patternMatch;
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}" in pattern`);
+          const kv = parseKvArgs(rest);
+          const mode = modeRaw.toLowerCase() as 'linear' | 'circular';
+          const countRaw = evaluateBarocadExpr(kv.count ?? '', env);
+          const count = Math.round(countRaw);
+          if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 64) {
+            throw new Error('pattern requires integer count between 2 and 64');
+          }
+          const localRot = parseVec3(kv.rot, env, [0, 0, 0]);
+          const localAt = parseVec3(kv.at, env, [0, 0, 0]);
+          let patIdx: number;
+          let partCount: number | undefined;
+          let instanceTransformed = false;
+          if (mode === 'linear') {
+            const rawStep = parseVec3(kv.step, env, [0, 0, 0]);
+            const separate = kv.separate === 'true';
+            let seedNodeIdx = target.nodeIdx;
+            let step = rawStep;
+            if (separate) {
+              // Apply local and enclosing instance transforms to the seed body & rotate step vector
+              // so `separate=true` preserves `at=`/`rot=` and `place` transforms across all generated parts.
+              seedNodeIdx = applyTransforms(seedNodeIdx, localRot, localAt);
+              step = rotateEulerXYZ(step, localRot);
+              seedNodeIdx = applyTransforms(seedNodeIdx, scope.instanceRot, scope.instanceAt);
+              step = rotateEulerXYZ(step, scope.instanceRot);
+              instanceTransformed = true;
+            }
+            const spacing = Math.hypot(step[0], step[1], step[2]);
+            if (!(spacing > 1e-6)) throw new Error('pattern linear requires non-zero step=[dx,dy,dz]');
+            const ax = Math.abs(step[0]);
+            const ay = Math.abs(step[1]);
+            const az = Math.abs(step[2]);
+            const axis: 'x' | 'y' | 'z' = ax >= ay && ax >= az ? 'x' : ay >= az ? 'y' : 'z';
+            const purePosX = axis === 'x' && step[0] > 0 && ay < 1e-9 && az < 1e-9;
+            const purePosY = axis === 'y' && step[1] > 0 && ax < 1e-9 && az < 1e-9;
+            const purePosZ = axis === 'z' && step[2] > 0 && ax < 1e-9 && ay < 1e-9;
+            patIdx = pushNode({
+              kind: 'linear-pattern',
+              parent: { node: seedNodeIdx, side: 'solid' },
+              axis,
+              ...(!(purePosX || purePosY || purePosZ)
+                ? { direction: [step[0] / spacing, step[1] / spacing, step[2] / spacing] as [number, number, number] }
+                : {}),
+              spacing,
+              count,
+              ...(separate ? { result: 'separate' as const } : {}),
+            });
+            if (separate) partCount = count;
+          } else {
+            const axisRaw = (kv.axis?.toLowerCase() ?? 'z') as 'x' | 'y' | 'z';
+            if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
+              throw new Error(`Invalid pattern circular axis "${kv.axis}" (expected x | y | z)`);
+            }
+            const span = kv.angle !== undefined ? evaluateBarocadExpr(kv.angle, env) : 360;
+            if (!Number.isFinite(span) || Math.abs(span) <= 1e-6 || Math.abs(span) > 360) {
+              throw new Error('pattern circular requires angle in (0, 360]');
+            }
+            const stepAngle = Math.round((Math.abs(span) >= 360 ? (span >= 0 ? 360 : -360) / count : span / (count - 1)) * 1e6) / 1e6;
+            const pivot = kv.center ? parseVec3(kv.center, env, [0, 0, 0]) : undefined;
+            patIdx = pushNode({
+              kind: 'circular-pattern',
+              parent: { node: target.nodeIdx, side: 'solid' },
+              axis: axisRaw,
+              angle: stepAngle,
+              count,
+              ...(span > 0 ? { span } : {}),
+              ...(pivot ? { pivot } : {}),
+            });
+          }
+          target.consumed = true;
+          const finalIdx = instanceTransformed ? patIdx : applyTransforms(patIdx, localRot, localAt);
+          const look = kv.color || kv.material ? resolveAppearance(kv, scope) : { color: target.color, material: target.material };
+          localBodies.set(id, {
+            nodeIdx: finalIdx,
+            rootIdx: target.rootIdx,
+            color: look.color,
+            material: look.material,
+            ...(partCount ? { partCount } : {}),
+            ...(instanceTransformed ? { instanceTransformed: true } : {}),
+          });
+          continue;
+        }
+
+        const transformMatch = text.match(/^(?:transform|move)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (transformMatch) {
+          const [, targetId, rest] = transformMatch;
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}" in transform`);
+          const kv = parseKvArgs(rest);
+          const rot = parseVec3(kv.rot, env, [0, 0, 0]);
+          const at = parseVec3(kv.at, env, [0, 0, 0]);
+          const nextIdx = applyTransforms(target.nodeIdx, rot, at);
+          const look = kv.color || kv.material ? resolveAppearance(kv, scope) : { color: target.color, material: target.material };
+          localBodies.set(targetId, {
+            ...target,
+            nodeIdx: nextIdx,
+            color: look.color,
+            material: look.material,
+          });
+          continue;
+        }
+
         const edgeOpMatch = text.match(/^(fillet|chamfer)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
         if (edgeOpMatch) {
           const [, opRaw, targetId, rest] = edgeOpMatch;
@@ -757,9 +1154,15 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
 
     for (const [childId, rec] of localBodies) {
       if (rec.consumed) continue;
-      const finalIdx = applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt);
+      const finalIdx = rec.instanceTransformed ? rec.nodeIdx : applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt);
       const fullName = scope.prefix ? `${scope.prefix}.${childId}` : childId;
-      emittedBodies.set(fullName, { nodeIdx: finalIdx, rootIdx: rec.rootIdx, color: rec.color, material: rec.material });
+      emittedBodies.set(fullName, {
+        nodeIdx: finalIdx,
+        rootIdx: rec.rootIdx,
+        color: rec.color,
+        material: rec.material,
+        ...(rec.partCount ? { partCount: rec.partCount } : {}),
+      });
     }
   };
 
@@ -774,6 +1177,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     let rim: number | undefined;
     let roughness: number | undefined;
     let camera: BarocadRenderCamera | undefined;
+    let background: string | undefined;
+    let fov: number | undefined;
+    let groundShadow: boolean | undefined;
     for (const { lineNo, text } of renderLines) {
       try {
         const kvMatch = text.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|\s)\s*(.+)$/);
@@ -798,6 +1204,22 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             throw new Error(`Unknown render camera "${rawVal}" (expected iso | front | side | top)`);
           }
           camera = cand;
+        } else if (key === 'background') {
+          const hex = parseColor(rawVal);
+          if (!hex) throw new Error(`Invalid render background "${rawVal}" (expected #hex)`);
+          background = hex;
+        } else if (key === 'fov') {
+          const val = evaluateBarocadExpr(rawVal, env);
+          if (!Number.isFinite(val) || val < 10 || val > 120) {
+            throw new Error(`Invalid render fov "${rawVal}" (expected 10..120)`);
+          }
+          fov = val;
+        } else if (key === 'ground_shadow' || key === 'groundshadow') {
+          const lower = rawVal.toLowerCase();
+          if (lower !== 'true' && lower !== 'false') {
+            throw new Error(`Invalid render ground_shadow "${rawVal}" (expected true | false)`);
+          }
+          groundShadow = lower === 'true';
         } else {
           warnings.push(`Line ${lineNo}: ignored unknown render property "${key}"`);
         }
@@ -811,6 +1233,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       ...(rim !== undefined ? { rim } : {}),
       ...(roughness !== undefined ? { roughness } : {}),
       ...(camera ? { camera } : {}),
+      ...(background ? { background } : {}),
+      ...(fov !== undefined ? { fov } : {}),
+      ...(groundShadow !== undefined ? { groundShadow } : {}),
     };
   }
 
@@ -884,16 +1309,25 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const doc = prefixDoc(base, nodes.length);
   const bodyLooks: Record<string, { name: string; color?: string }> = {};
   const bodyAppearances: Record<string, BarocadBodyAppearanceSpec> = {};
+  let expectedBodyCount = 0;
   for (const [id, rec] of emittedBodies) {
-    const key = bodyKey({ node: rec.nodeIdx, side: 'solid' }, doc.nodes);
-    bodyLooks[key] = { name: id, ...(rec.color ? { color: rec.color } : {}) };
-    if (rec.material) {
-      bodyAppearances[key] = {
-        color: rec.color ?? rec.material.base,
-        ...(rec.material.metalness !== undefined ? { metallic: rec.material.metalness } : {}),
-        ...(rec.material.roughness !== undefined ? { roughness: rec.material.roughness } : {}),
-        ...(rec.material.opacity !== undefined ? { opacity: rec.material.opacity } : {}),
-      };
+    const sides: readonly ('solid' | `part${number}`)[] = rec.partCount && rec.partCount > 1
+      ? Array.from({ length: rec.partCount }, (_, k) => `part${k}` as const)
+      : ['solid'];
+    expectedBodyCount += sides.length;
+    for (let k = 0; k < sides.length; k++) {
+      const side = sides[k];
+      const key = bodyKey({ node: rec.nodeIdx, side }, doc.nodes);
+      const label = sides.length > 1 ? `${id}_${k + 1}` : id;
+      bodyLooks[key] = { name: label, ...(rec.color ? { color: rec.color } : {}) };
+      if (rec.material) {
+        bodyAppearances[key] = {
+          color: rec.color ?? rec.material.base,
+          ...(rec.material.metalness !== undefined ? { metallic: rec.material.metalness } : {}),
+          ...(rec.material.roughness !== undefined ? { roughness: rec.material.roughness } : {}),
+          ...(rec.material.opacity !== undefined ? { opacity: rec.material.opacity } : {}),
+        };
+      }
     }
   }
   if (Object.keys(bodyLooks).length > 0) doc.bodies = bodyLooks;
@@ -919,9 +1353,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     }
   }
 
-  if (evalRes.bodies.length < emittedBodies.size) {
-    const missing = emittedBodies.size - evalRes.bodies.length;
-    const msg = `Expected ${emittedBodies.size} solid bodies but B-Rep kernel produced ${evalRes.bodies.length} (${missing} missing).`;
+  if (evalRes.bodies.length < expectedBodyCount) {
+    const missing = expectedBodyCount - evalRes.bodies.length;
+    const msg = `Expected ${expectedBodyCount} solid bodies but B-Rep kernel produced ${evalRes.bodies.length} (${missing} missing).`;
     kernelErrors.push(msg);
     warnings.push(msg);
   }
