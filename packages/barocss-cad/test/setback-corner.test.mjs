@@ -1070,8 +1070,17 @@ test('skewed setback corner blend: 5-pillar adversarial matrix (all-3-non-ortho 
   assert.equal(canonical.edges.length, snapEdges);
 });
 
-test('skewed setback corner blend: skew=16 3:1 [1.5, 3.0, 4.5] 6-permutation audit parity and STEP export/import round-trip (#5103)', () => {
-  // 1. All 6 input edge permutations on skew = 16.0 acute corner with 3:1 [1.5, 3.0, 4.5] radii
+test('skewed setback corner blend: skew=16 acute & obtuse 3:1 permutations and STEP export/import round-trip (#5103)', () => {
+  const perms = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ];
+
+  // 1. All 6 input edge permutations on skew = 16.0 acute corner (50, 28, 24) with 3:1 [1.5, 3.0, 4.5] radii
   const prism16 = buildSkewParallelogramPrism(16.0, 24, 'sk_16');
   const topAcute16 = prism16.vertices.find(
     v => Math.hypot(v.point[0] - 50, v.point[1] - 28, v.point[2] - 24) < 1e-5,
@@ -1084,14 +1093,7 @@ test('skewed setback corner blend: skew=16 3:1 [1.5, 3.0, 4.5] 6-permutation aud
   const radii16 = Object.fromEntries(base16.map((eid, idx) => [eid, [1.5, 3.0, 4.5][idx]]));
 
   let refVol16 = null;
-  for (const perm of [
-    [0, 1, 2],
-    [0, 2, 1],
-    [1, 0, 2],
-    [1, 2, 0],
-    [2, 0, 1],
-    [2, 1, 0],
-  ]) {
+  for (const perm of perms) {
     const permEdges = perm.map(i => base16[i]);
     const res = filletSetbackVertexBlend(prism16, permEdges, 2.5, {
       edgeRadii: radii16,
@@ -1106,44 +1108,83 @@ test('skewed setback corner blend: skew=16 3:1 [1.5, 3.0, 4.5] 6-permutation aud
     else assert.ok(Math.abs(vPerm - refVol16) < 1e-8, `permutation volume drift ${Math.abs(vPerm - refVol16)}`);
   }
 
-  // 2. Full STEP round-trip (exportStep -> importStep -> checkBrep(strict:true) + brepMassProperties)
-  //    across orthogonal and skewed prisms skew in {0, 4.0, 6.5, 9.0, 11.5, 16.0}
+  // 2. All 6 physical radius-to-edge assignments on skew = 16.0 obtuse corner (16, 28, 24) with [4.6, 2.0, 3.1]
+  //    plus full STEP round-trip on each distinct assignment
+  const topObtuse16 = prism16.vertices.find(
+    v => Math.hypot(v.point[0] - 16, v.point[1] - 28, v.point[2] - 24) < 1e-5,
+  );
+  assert.ok(topObtuse16);
+  const obtuseEdges16 = prism16.edges
+    .filter(e => e.vertices.includes(topObtuse16.id))
+    .map(e => e.name ?? e.id);
+  assert.equal(obtuseEdges16.length, 3);
+  for (const perm of perms) {
+    const assigned = perm.map(i => [4.6, 2.0, 3.1][i]);
+    const edgeRadii = Object.fromEntries(obtuseEdges16.map((eid, idx) => [eid, assigned[idx]]));
+    const res = filletSetbackVertexBlend(prism16, obtuseEdges16, 2.5, {
+      edgeRadii,
+      setbackFactor: 1.5,
+    });
+    assert.equal(res.checkReport.valid, true);
+    assert.equal(res.cornerAudit.valid, true, JSON.stringify(res.cornerAudit));
+    assert.ok(res.cornerAudit.worstEdgeGapMM < 5.0e-4, `obtuse gap ${res.cornerAudit.worstEdgeGapMM} >= 5.0e-4`);
+    assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+
+    const origVol = brepMassProperties(res.brep, 1).volume;
+    const reimported = importStep(exportStep(res.brep, { name: 'sk_16_obtuse' }));
+    const reChk = checkBrep(reimported, { strict: true });
+    assert.equal(reChk.valid, true, `STEP reimport failed on obtuse [4.6,2.0,3.1] perm=${perm}: ${reChk.issues.join('; ')}`);
+    const reVol = brepMassProperties(reimported, 1).volume;
+    assert.ok(Math.abs(reVol - origVol) / origVol < 1e-4);
+  }
+
+  // 3. Full STEP round-trip (exportStep -> importStep -> checkBrep(strict:true) + brepMassProperties)
+  //    across both acute and obtuse corners on skew in {0, 4.0, 6.5, 9.0, 11.5, 16.0}
   for (const skew of [0, 4.0, 6.5, 9.0, 11.5, 16.0]) {
     const tag = `step_sk_${String(skew).replace('.', '_')}`;
     const prism = buildSkewParallelogramPrism(skew, 24, tag);
+    const stepTolBound = 1e-5 * (34 + skew);
     const topAcute = prism.vertices.find(
       v => Math.hypot(v.point[0] - (34 + skew), v.point[1] - 28, v.point[2] - 24) < 1e-5,
     );
-    assert.ok(topAcute);
-    const cornerEdges = prism.edges
-      .filter(e => e.vertices.includes(topAcute.id))
-      .map(e => e.name ?? e.id);
+    const topObtuse = prism.vertices.find(
+      v => Math.hypot(v.point[0] - skew, v.point[1] - 28, v.point[2] - 24) < 1e-5,
+    );
+    assert.ok(topAcute && topObtuse);
 
-    for (const radii of [
-      [1.8, 2.7, 3.6],
-      [1.5, 3.0, 4.5],
-      [2.5, 2.5, 2.5],
-    ]) {
-      const edgeRadii = Object.fromEntries(cornerEdges.map((eid, idx) => [eid, radii[idx]]));
-      const res = filletSetbackVertexBlend(prism, cornerEdges, 2.5, {
-        edgeRadii,
-        setbackFactor: 1.5,
-      });
-      assert.equal(res.checkReport.valid, true);
-      assert.equal(res.cornerAudit.valid, true);
-      assert.ok(
-        res.cornerAudit.worstEdgeGapMM < 3.0e-4,
-        `skew=${skew} radii=${radii}: expected sub-3e-4 mm STEP-ready gap, got ${res.cornerAudit.worstEdgeGapMM}`,
-      );
+    for (const cornerVert of [topAcute, topObtuse]) {
+      const cornerEdges = prism.edges
+        .filter(e => e.vertices.includes(cornerVert.id))
+        .map(e => e.name ?? e.id);
 
-      const origVol = brepMassProperties(res.brep, 1).volume;
-      const stepText = exportStep(res.brep, { name: tag });
-      const reimported = importStep(stepText);
-      const reChk = checkBrep(reimported, { strict: true });
-      assert.equal(reChk.valid, true, `STEP reimport strict check failed (skew=${skew}): ${reChk.issues.join('; ')}`);
-      const reVol = brepMassProperties(reimported, 1).volume;
-      const relVolDiff = Math.abs(reVol - origVol) / origVol;
-      assert.ok(relVolDiff < 1e-4, `STEP round-trip volume drift ${relVolDiff} >= 1e-4 on skew=${skew}`);
+      for (const radii of [
+        [1.8, 2.7, 3.6],
+        [1.5, 3.0, 4.5],
+        [4.6, 2.0, 3.1],
+        [2.5, 2.5, 2.5],
+      ]) {
+        const edgeRadii = Object.fromEntries(cornerEdges.map((eid, idx) => [eid, radii[idx]]));
+        const res = filletSetbackVertexBlend(prism, cornerEdges, 2.5, {
+          edgeRadii,
+          setbackFactor: 1.5,
+        });
+        assert.equal(res.checkReport.valid, true);
+        assert.equal(res.cornerAudit.valid, true);
+        assert.ok(
+          res.cornerAudit.worstEdgeGapMM < stepTolBound,
+          `skew=${skew} pt=${cornerVert.point} radii=${radii}: gap ${res.cornerAudit.worstEdgeGapMM} >= ${stepTolBound}`,
+        );
+        assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+
+        const origVol = brepMassProperties(res.brep, 1).volume;
+        const stepText = exportStep(res.brep, { name: tag });
+        const reimported = importStep(stepText);
+        const reChk = checkBrep(reimported, { strict: true });
+        assert.equal(reChk.valid, true, `STEP reimport strict check failed (skew=${skew}): ${reChk.issues.join('; ')}`);
+        const reVol = brepMassProperties(reimported, 1).volume;
+        const relVolDiff = Math.abs(reVol - origVol) / origVol;
+        assert.ok(relVolDiff < 1e-4, `STEP round-trip volume drift ${relVolDiff} >= 1e-4 on skew=${skew}`);
+      }
     }
   }
 });

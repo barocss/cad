@@ -141,16 +141,23 @@ export function fitCornerHeightGraph(
   }: CornerHeightGraphFitOptions = {},
 ): { surface: Surface; parametersOf: (point: Point) => readonly [number, number] } {
   const degree = 3;
+  let maxArcRadius = 0;
+  for (const cand of edges) {
+    if (cand.adjCylinder && cand.adjCylinder.radius > maxArcRadius) {
+      maxArcRadius = cand.adjCylinder.radius;
+    }
+  }
   let anchorEdge = edges[0];
   if (alignSharpestArc) {
-    let minArcCos = Infinity;
+    let bestScore = -Infinity;
     for (const cand of edges) {
       if (!cand.adjCylinder) continue;
       const p0 = cand.curve.controlPoints[0];
       const p1 = cand.curve.controlPoints.at(-1)!;
-      const arcCos = dot(cand.adjFaceNormal(p0), cand.adjFaceNormal(p1));
-      if (arcCos < minArcCos - 1e-9) {
-        minArcCos = arcCos;
+      const arcSweepWeight = Math.max(1e-3, 1 - dot(cand.adjFaceNormal(p0), cand.adjFaceNormal(p1)));
+      const score = arcSweepWeight / Math.max(1e-6, cand.adjCylinder.radius);
+      if (score > bestScore + 1e-9) {
+        bestScore = score;
         anchorEdge = cand;
       }
     }
@@ -162,11 +169,15 @@ export function fitCornerHeightGraph(
   const samples = edges.flatMap(({ curve, adjFaceNormal, adjCylinder }) => {
     const [start, end] = curveDomain(curve);
     const isArc = Boolean(adjCylinder);
+    const radiusRatio = adjCylinder && maxArcRadius > 0
+      ? Math.min(4, Math.max(1, maxArcRadius / Math.max(1e-6, adjCylinder.radius)))
+      : 1;
     const sampleCount = denseBoundary ? 121 : (isArc && arcKnotCopies > 1 ? 91 : 61);
     return Array.from({ length: sampleCount }, (_, i) => {
       const frac = i / (sampleCount - 1);
       const nearJunction = frac <= 0.08 || frac >= 0.92;
-      const copies = (isArc ? arcKnotCopies : 1) + (denseBoundary && nearJunction ? 2 : 0);
+      const copies = (isArc ? Math.round(arcKnotCopies * radiusRatio) : 1)
+        + (denseBoundary && nearJunction ? 2 : 0);
       const point = evaluateCurve(curve, start + (end - start) * frac);
       const offset = sub(point, origin), adjacent = adjFaceNormal(point);
       const nz = dot(adjacent, normal);

@@ -503,9 +503,9 @@ export function tryBuildLocalSetbackSolid(
         : {
             positionWeight: 131072,
             arcPositionBoost: 1,
-            junctionPositionBoost: 4,
-            arcSlopeScale: 6,
-            trimSlopeScale: 2,
+            junctionPositionBoost: 3,
+            arcSlopeScale: 24,
+            trimSlopeScale: 16,
             fairnessWeight: 0.001,
             membraneWeight: 0,
             knotQuantileBlend: 0.72,
