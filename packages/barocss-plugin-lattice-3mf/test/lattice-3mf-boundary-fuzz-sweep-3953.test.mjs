@@ -157,4 +157,23 @@ test('Public lattice-3mf & meshClearance entrypoint admission guards reject null
   for (const nf of makeNonFiniteValues()) {
     assert.throws(() => runSimpTopologyOptimization2D({ nx: nf, ny: 8, targetVolumeFraction: 0.4 }), RangeError);
   }
+
+  // Empty / Object.create(null) specs throw structured BarocssError('INPUT'), while invalid values keep RangeError without TypeError
+  const nullProto = () => Object.create(null);
+  assert.throws(() => generateTpmsLatticeMesh({}), isTypedInputError);
+  assert.throws(() => generateTpmsLatticeMesh(nullProto()), isTypedInputError);
+  assert.throws(() => runSimpTopologyOptimization2D({}), isTypedInputError);
+  assert.throws(() => runSimpTopologyOptimization2D(nullProto()), isTypedInputError);
+  assert.throws(() => generateTpmsLatticeMesh(Object.assign(nullProto(), { kind: nullProto() })), RangeError);
+  assert.throws(() => runSimpTopologyOptimization2D(Object.assign(nullProto(), { nx: nullProto(), ny: 8, targetVolumeFraction: 0.4 })), RangeError);
+
+  // meshClearance element, index, and bvhA/bvhB admission validation
+  assert.throws(() => meshClearance([Number.NaN, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2], validMesh.positions, validMesh.indices), isTypedInputError);
+  assert.throws(() => meshClearance([nullProto(), 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2], validMesh.positions, validMesh.indices), isTypedInputError);
+  assert.throws(() => meshClearance(validMesh.positions, [-1, 1, 2], validMesh.positions, validMesh.indices), isTypedInputError);
+  assert.throws(() => meshClearance(validMesh.positions, [0, 1.7, 2], validMesh.positions, validMesh.indices), isTypedInputError);
+  assert.throws(() => meshClearance(validMesh.positions, [0, Number.NaN, 2], validMesh.positions, validMesh.indices), isTypedInputError);
+  assert.throws(() => meshClearance(validMesh.positions, [0, 1, 9], validMesh.positions, validMesh.indices), isTypedInputError);
+  assert.throws(() => meshClearance(validMesh.positions, validMesh.indices, validMesh.positions, validMesh.indices, { bvhA: null }), isTypedInputError);
+  assert.throws(() => meshClearance(validMesh.positions, validMesh.indices, validMesh.positions, validMesh.indices, { bvhB: {} }), isTypedInputError);
 });

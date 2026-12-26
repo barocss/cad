@@ -21,7 +21,7 @@
 // same plane (each section point of the worm's transverse outline carried to where its helix crosses the plane).
 import type { Brep } from '@barocss/cad/plugin';
 import type { Curve, Point } from '@barocss/cad/plugin';
-import { assertGearObject, gearError, inv, resolveGearOptionsId, arcCurve, reversed, lineCurve, safeId, bezierKnots, flankPoles, flankDeviation, extrudedProfile, twistDeviation, exactProfile, spurGearDimensions, segmentsCross, pointSegment, type GearDiagnostic, type SpurGearSpec, type ProfileTwist } from './gear.js';
+import { assertGearObject, fmtGearVal, gearError, inv, resolveGearOptionsId, arcCurve, reversed, lineCurve, safeId, bezierKnots, flankPoles, flankDeviation, extrudedProfile, twistDeviation, exactProfile, spurGearDimensions, segmentsCross, pointSegment, type GearDiagnostic, type SpurGearSpec, type ProfileTwist } from './gear.js';
 
 /** Version 0 of a cylindrical worm's inputs (lengths in mm). */
 export interface WormSpec {
@@ -69,10 +69,10 @@ export function wormDimensions(spec: WormSpec) {
   assertGearObject(spec, 'worm spec');
   const m = spec.axialModule, z1 = spec.starts, d1 = spec.diameter, L = spec.length, form = spec.form ?? 'ZI';
   if (form === 'ZN' || form === 'ZK' || form === 'ZC') throw gearError('UNSUPPORTED_GEAR_KIND', `a ${form} worm (${form === 'ZN' ? 'straight in the normal section' : form === 'ZK' ? 'cut by a disc' : 'concave, circular in the axial section'}): ZI and ZA only in this stage`);
-  if (form !== 'ZI' && form !== 'ZA') throw gearError('INVALID_INPUT', `worm form ${String(form)}: 'ZI' or 'ZA'`);
+  if (form !== 'ZI' && form !== 'ZA') throw gearError('INVALID_INPUT', `worm form ${fmtGearVal(form)}: 'ZI' or 'ZA'`);
   if (spec.envelope !== undefined && spec.envelope !== 'cylindrical') throw gearError('UNSUPPORTED_GEAR_KIND', 'a double-enveloping (globoid) worm: cylindrical worms only in this stage');
   const alphaDeg = spec.pressureAngle ?? 20;
-  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: must be between 12° and 35° (normal, at the reference cylinder)`);
+  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35° (normal, at the reference cylinder)`);
   if (!(Number.isFinite(m) && m > 0 && m <= 100)) throw gearError('INVALID_INPUT', 'axialModule must be a number of mm above 0, at most 100');
   if (!(Number.isInteger(z1) && z1 >= 1 && z1 <= 4)) throw gearError('INVALID_INPUT', 'starts must be a whole number from 1 to 4');
   if (spec.hand !== 'right' && spec.hand !== 'left') throw gearError('INVALID_INPUT', "a worm needs its hand, 'right' or 'left'");
@@ -209,6 +209,21 @@ export function wormWheelSpec(w: WormSpec, wheel: { readonly teeth: number; read
   }
   if (wheel.minimumRim !== undefined && !(Number.isFinite(wheel.minimumRim) && wheel.minimumRim >= 0)) {
     throw gearError('INVALID_INPUT', 'wheel.minimumRim must be a number of mm, 0 or more');
+  }
+  if (
+    wheel.rootPolicy !== undefined
+    && wheel.rootPolicy !== 'schematic-radial'
+    && wheel.rootPolicy !== 'generated'
+  ) {
+    throw gearError('INVALID_INPUT', `root policy ${fmtGearVal(wheel.rootPolicy)}: 'schematic-radial' or 'generated'`);
+  }
+  if (wheel.toolTipRadius !== undefined) {
+    if (!(typeof wheel.toolTipRadius === 'number' && Number.isFinite(wheel.toolTipRadius) && wheel.toolTipRadius >= 0)) {
+      throw gearError('INVALID_INPUT', 'wheel.toolTipRadius must be a finite number of mm, 0 or more');
+    }
+    if (wheel.rootPolicy !== 'generated') {
+      throw gearError('INVALID_INPUT', "toolTipRadius belongs to a generated root (rootPolicy 'generated')");
+    }
   }
   return { ...(w.pressureAngle !== undefined ? { pressureAngle: w.pressureAngle } : {}), ...wheel, normalModule: g.mn, helixAngle: g.gamma * 180 / Math.PI, hand: w.hand };
 }

@@ -10,7 +10,7 @@
 // same hand as its space gear; an internal pair is of one hand).
 import type { Brep } from '@barocss/cad/plugin';
 import type { Curve } from '@barocss/cad/plugin';
-import { assertGearObject, gearError, isGearError, inv, resolveGearOptionsId, spurGearDimensions, spurGearProfile, extrudedProfile, helixTwist, arcCurve, reversed, safeId, exactProfile, segmentsCross, pointSegment, orient, flankPoles, flankDeviation, bezierKnots, envelopeBreaks, envelopePoles, envelopeDeviation, type Envelope, type GearDiagnostic, type SpurGearSpec, type SpurGearReport } from './gear.js';
+import { assertGearObject, fmtGearVal, gearError, isGearError, inv, resolveGearOptionsId, spurGearDimensions, spurGearProfile, extrudedProfile, helixTwist, arcCurve, reversed, safeId, exactProfile, segmentsCross, pointSegment, orient, flankPoles, flankDeviation, bezierKnots, envelopeBreaks, envelopePoles, envelopeDeviation, type Envelope, type GearDiagnostic, type SpurGearSpec, type SpurGearReport } from './gear.js';
 import type { Point } from '@barocss/cad/plugin';
 
 /** Version 0 of the internal gear's inputs (lengths in mm). */
@@ -224,7 +224,7 @@ export function internalGearDimensions(spec: InternalGearSpec): {
   }
   const r = sd.r, rb = sd.rb, mn = sd.mn, ra = r - (1 - x) * mn;
   const shaperCut = spec.rootPolicy === 'shaper-cut';
-  if (spec.rootPolicy !== undefined && spec.rootPolicy !== 'schematic-corner' && !shaperCut) throw gearError('INVALID_INPUT', `root policy ${String(spec.rootPolicy)}: 'schematic-corner' or 'shaper-cut'`);
+  if (spec.rootPolicy !== undefined && spec.rootPolicy !== 'schematic-corner' && !shaperCut) throw gearError('INVALID_INPUT', `root policy ${fmtGearVal(spec.rootPolicy)}: 'schematic-corner' or 'shaper-cut'`);
   if (!shaperCut && spec.cutter !== undefined) throw gearError('INVALID_INPUT', "a cutter belongs to a shaper-cut root (rootPolicy 'shaper-cut')");
   if (shaperCut && sd.beta !== 0) throw gearError('UNSUPPORTED_GEAR_KIND', 'a shaper-cut root on a helical ring is not in this stage: give it the schematic root');
   // The ring's tip must stand on the involute: above its base circle (K1: z2 > 34 unshifted at 20°).

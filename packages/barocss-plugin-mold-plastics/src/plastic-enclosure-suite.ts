@@ -51,6 +51,9 @@ const SOURCE = 'plastic-enclosure';
 const DEG2RAD = Math.PI / 180;
 const MAX_MOUNTING_BOSS_GUSSETS = 16;
 
+const fmtP = (v: unknown): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' || v == null ? String(v) : '[object]';
+
 function plasticFail(
   code: 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'CAPABILITY',
   message: string,
@@ -520,7 +523,7 @@ export function plasticRibNetwork(
   const maxWallRatio = options.maxWallRatio ?? 0.75;
   const enforceDfm = options.enforceDfm ?? true;
   if (options.direction !== undefined && options.direction !== 'positive' && options.direction !== 'negative') {
-    plasticFail('PARAMETER', `rib-network direction ("${String(options.direction)}") must be 'positive' or 'negative'`, {
+    plasticFail('PARAMETER', `rib-network direction ("${fmtP(options.direction)}") must be 'positive' or 'negative'`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       recoveryHint: "Use direction: 'positive' or 'negative'.",
     });
@@ -534,7 +537,7 @@ export function plasticRibNetwork(
     });
   }
   if (!(Number.isFinite(thickness) && thickness >= 0.25)) {
-    plasticFail('PARAMETER', `rib-network thickness (${thickness} mm) must be at least 0.25 mm`, {
+    plasticFail('PARAMETER', `rib-network thickness (${fmtP(thickness)} mm) must be at least 0.25 mm`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: thickness,
       limit: 0.25,
@@ -543,7 +546,7 @@ export function plasticRibNetwork(
     });
   }
   if (!(Number.isFinite(draftDeg) && draftDeg >= 0 && draftDeg <= 15)) {
-    plasticFail('PARAMETER', `rib-network draftDeg (${draftDeg}°) must be between 0° and 15°`, {
+    plasticFail('PARAMETER', `rib-network draftDeg (${fmtP(draftDeg)}°) must be between 0° and 15°`, {
       diagnosticCode: 'PLASTIC_DRAFT_COLLAPSE',
       measured: draftDeg,
       limit: 15,
@@ -552,7 +555,7 @@ export function plasticRibNetwork(
     });
   }
   if (!(Number.isFinite(rootFilletRadius) && rootFilletRadius >= 0)) {
-    plasticFail('PARAMETER', `rib-network rootFilletRadius (${rootFilletRadius} mm) must be non-negative`, {
+    plasticFail('PARAMETER', `rib-network rootFilletRadius (${fmtP(rootFilletRadius)} mm) must be non-negative`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: rootFilletRadius,
       limit: 0,
@@ -561,7 +564,7 @@ export function plasticRibNetwork(
     });
   }
   if (!(Number.isFinite(maxWallRatio) && maxWallRatio > 0)) {
-    plasticFail('PARAMETER', `rib-network maxWallRatio (${maxWallRatio}) must be a positive finite number`, {
+    plasticFail('PARAMETER', `rib-network maxWallRatio (${fmtP(maxWallRatio)}) must be a positive finite number`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: maxWallRatio,
       recoveryHint: 'Set maxWallRatio to a positive value such as 0.5–0.75.',
@@ -842,7 +845,7 @@ export function plasticMountingBoss(
   ) {
     plasticFail(
       'PARAMETER',
-      `mounting-boss insertSize ("${String(options.insertSize)}") is not a supported preset (${Object.keys(HEAT_SET_INSERT_PRESETS).join(', ')})`,
+      `mounting-boss insertSize ("${fmtP(options.insertSize)}") is not a supported preset (${Object.keys(HEAT_SET_INSERT_PRESETS).join(', ')})`,
       {
         diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
         recoveryHint: `Use one of ${Object.keys(HEAT_SET_INSERT_PRESETS).join(', ')}, or omit insertSize for a custom boss.`,
@@ -850,7 +853,7 @@ export function plasticMountingBoss(
     );
   }
   if (options.boreMode !== undefined && options.boreMode !== 'screw' && options.boreMode !== 'heat-set') {
-    plasticFail('PARAMETER', `mounting-boss boreMode ("${String(options.boreMode)}") must be 'screw' or 'heat-set'`, {
+    plasticFail('PARAMETER', `mounting-boss boreMode ("${fmtP(options.boreMode)}") must be 'screw' or 'heat-set'`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       recoveryHint: "Use boreMode: 'screw' or 'heat-set'.",
     });
@@ -862,9 +865,6 @@ export function plasticMountingBoss(
   const holeDiameter = options.holeDiameter ?? preset?.boreDiameter ?? 3.0;
   const draftDeg = options.draftDeg ?? 1.5;
   const gussetCount = options.gussetCount ?? 4;
-  const gussetThickness = options.gussetThickness ?? Math.max(0.8, Math.min(outerDiameter * 0.16, 1.5));
-  const gussetHeight = options.gussetHeight ?? height * 0.7;
-  const gussetLength = options.gussetLength ?? outerDiameter * 0.45;
   const gussetAngleDeg = options.gussetAngleDeg ?? 0;
   const enforceDfm = options.enforceDfm ?? true;
   const maxWallRatio = options.maxWallRatio ?? 0.75;
@@ -876,7 +876,7 @@ export function plasticMountingBoss(
     });
   }
   if (!(Number.isFinite(height) && height > 0)) {
-    plasticFail('PARAMETER', `mounting-boss height (${height} mm) must be a positive finite number`, {
+    plasticFail('PARAMETER', `mounting-boss height (${fmtP(height)} mm) must be a positive finite number`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: height,
       unit: 'mm',
@@ -901,15 +901,18 @@ export function plasticMountingBoss(
   }
   const holeDepth = options.holeDepth ?? (preset ? preset.minBoreDepth : height * 0.85);
   if (!(Number.isFinite(outerDiameter) && outerDiameter > 0)) {
-    plasticFail('PARAMETER', `mounting-boss outerDiameter (${outerDiameter} mm) must be a positive finite number`, {
+    plasticFail('PARAMETER', `mounting-boss outerDiameter (${fmtP(outerDiameter)} mm) must be a positive finite number`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: outerDiameter,
       unit: 'mm',
       recoveryHint: 'Specify a positive boss outerDiameter.',
     });
   }
+  const gussetThickness = options.gussetThickness ?? Math.max(0.8, Math.min(outerDiameter * 0.16, 1.5));
+  const gussetHeight = options.gussetHeight ?? height * 0.7;
+  const gussetLength = options.gussetLength ?? outerDiameter * 0.45;
   if (!(Number.isFinite(holeDiameter) && holeDiameter > 0)) {
-    plasticFail('PARAMETER', `mounting-boss holeDiameter (${holeDiameter} mm) must be a positive finite number`, {
+    plasticFail('PARAMETER', `mounting-boss holeDiameter (${fmtP(holeDiameter)} mm) must be a positive finite number`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: holeDiameter,
       unit: 'mm',
@@ -917,7 +920,7 @@ export function plasticMountingBoss(
     });
   }
   if (!(Number.isFinite(holeDepth) && holeDepth > 0)) {
-    plasticFail('PARAMETER', `mounting-boss holeDepth (${holeDepth} mm) must be positive (increase boss height or specify positive holeDepth)`, {
+    plasticFail('PARAMETER', `mounting-boss holeDepth (${fmtP(holeDepth)} mm) must be positive (increase boss height or specify positive holeDepth)`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: holeDepth,
       unit: 'mm',
@@ -938,7 +941,7 @@ export function plasticMountingBoss(
     );
   }
   if (!(Number.isFinite(draftDeg) && draftDeg >= 0 && draftDeg <= 15)) {
-    plasticFail('PARAMETER', `mounting-boss draftDeg (${draftDeg}°) must be finite and in [0, 15]`, {
+    plasticFail('PARAMETER', `mounting-boss draftDeg (${fmtP(draftDeg)}°) must be finite and in [0, 15]`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: draftDeg,
       limit: 15,
@@ -947,7 +950,7 @@ export function plasticMountingBoss(
     });
   }
   if (!Number.isInteger(gussetCount) || gussetCount < 0 || gussetCount > MAX_MOUNTING_BOSS_GUSSETS) {
-    plasticFail('PARAMETER', `mounting-boss gussetCount (${gussetCount}) must be an integer between 0 and ${MAX_MOUNTING_BOSS_GUSSETS}`, {
+    plasticFail('PARAMETER', `mounting-boss gussetCount (${fmtP(gussetCount)}) must be an integer between 0 and ${MAX_MOUNTING_BOSS_GUSSETS}`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: gussetCount,
       limit: MAX_MOUNTING_BOSS_GUSSETS,
@@ -956,7 +959,7 @@ export function plasticMountingBoss(
     });
   }
   if (!(Number.isFinite(gussetThickness) && gussetThickness > 0)) {
-    plasticFail('PARAMETER', `mounting-boss gussetThickness (${gussetThickness} mm) must be a positive finite number`, {
+    plasticFail('PARAMETER', `mounting-boss gussetThickness (${fmtP(gussetThickness)} mm) must be a positive finite number`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: gussetThickness,
       unit: 'mm',
@@ -970,7 +973,7 @@ export function plasticMountingBoss(
     });
   }
   if (!(Number.isFinite(maxWallRatio) && maxWallRatio > 0)) {
-    plasticFail('PARAMETER', `mounting-boss maxWallRatio (${maxWallRatio}) must be a positive finite number`, {
+    plasticFail('PARAMETER', `mounting-boss maxWallRatio (${fmtP(maxWallRatio)}) must be a positive finite number`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: maxWallRatio,
       recoveryHint: 'Set maxWallRatio to a positive value such as 0.5–0.75.',
@@ -1161,7 +1164,6 @@ function buildAnnularSnapHookBrep(
   const entryAngleDeg = options.entryAngleDeg ?? 30;
   const retentionAngleDeg = options.retentionAngleDeg ?? 60;
   const reliefSlotCount = options.reliefSlotCount ?? 0;
-  const reliefSlotWidth = options.reliefSlotWidth ?? Math.max(1.0, wallThickness * 0.8);
 
   if (
     !Array.isArray(options.center)
@@ -1176,7 +1178,7 @@ function buildAnnularSnapHookBrep(
   }
 
   if (!(Number.isFinite(innerRadius) && innerRadius >= 1.5)) {
-    plasticFail('PARAMETER', `annular snap-fit innerRadius (${innerRadius} mm) must be finite and at least 1.5 mm`, {
+    plasticFail('PARAMETER', `annular snap-fit innerRadius (${fmtP(innerRadius)} mm) must be finite and at least 1.5 mm`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: innerRadius,
       limit: 1.5,
@@ -1185,7 +1187,7 @@ function buildAnnularSnapHookBrep(
     });
   }
   if (!(Number.isFinite(wallThickness) && wallThickness >= 0.4)) {
-    plasticFail('PARAMETER', `annular snap-fit wallThickness (${wallThickness} mm) must be finite and at least 0.4 mm`, {
+    plasticFail('PARAMETER', `annular snap-fit wallThickness (${fmtP(wallThickness)} mm) must be finite and at least 0.4 mm`, {
       diagnosticCode: 'PLASTIC_WALL_THICKNESS_VIOLATION',
       measured: wallThickness,
       limit: 0.4,
@@ -1193,6 +1195,7 @@ function buildAnnularSnapHookBrep(
       recoveryHint: 'Increase annular snap wallThickness to at least 0.4 mm.',
     });
   }
+  const reliefSlotWidth = options.reliefSlotWidth ?? Math.max(1.0, wallThickness * 0.8);
   if (!(Number.isFinite(beamLength) && beamLength >= 1.0 && Number.isFinite(hookUndercut) && hookUndercut >= 0.15)) {
     plasticFail('PARAMETER', 'annular snap-fit requires finite beamLength >= 1.0 mm and hookUndercut >= 0.15 mm', {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
@@ -1211,7 +1214,7 @@ function buildAnnularSnapHookBrep(
   if (!(Number.isInteger(reliefSlotCount) && (reliefSlotCount === 0 || (reliefSlotCount >= 2 && reliefSlotCount <= 12)))) {
     plasticFail(
       'PARAMETER',
-      `annular snap-fit reliefSlotCount (${reliefSlotCount}) must be 0 or an integer between 2 and 12`,
+      `annular snap-fit reliefSlotCount (${fmtP(reliefSlotCount)}) must be 0 or an integer between 2 and 12`,
       {
         diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
         measured: reliefSlotCount,
@@ -1223,7 +1226,7 @@ function buildAnnularSnapHookBrep(
   }
   if (reliefSlotCount > 0) {
     if (!(Number.isFinite(reliefSlotWidth) && reliefSlotWidth > 0.2)) {
-      plasticFail('PARAMETER', `annular snap-fit reliefSlotWidth (${reliefSlotWidth} mm) must be finite and greater than 0.2 mm`, {
+      plasticFail('PARAMETER', `annular snap-fit reliefSlotWidth (${fmtP(reliefSlotWidth)} mm) must be finite and greater than 0.2 mm`, {
         diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
         measured: reliefSlotWidth,
         limit: 0.2,
@@ -1325,7 +1328,7 @@ export function plasticSnapFit(
   assertPlasticEntryArgs<PlasticSnapFitOptions>(target, options, 'snap-fit');
   const id = options.id ?? 'snap_fit';
   if (options.style !== 'cantilever' && options.style !== 'annular') {
-    plasticFail('PARAMETER', `snap-fit style ("${String((options as { style?: unknown }).style)}") must be 'cantilever' or 'annular'`, {
+    plasticFail('PARAMETER', `snap-fit style ("${fmtP((options as { style?: unknown }).style)}") must be 'cantilever' or 'annular'`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       recoveryHint: "Use style: 'cantilever' or 'annular'.",
     });
@@ -1352,7 +1355,7 @@ export function plasticSnapFit(
       && options.catchStyle !== 'window'
       && options.catchStyle !== 'loop'
     ) {
-      plasticFail('PARAMETER', `snap-fit catchStyle ("${String(options.catchStyle)}") must be 'pocket', 'window', or 'loop'`, {
+      plasticFail('PARAMETER', `snap-fit catchStyle ("${fmtP(options.catchStyle)}") must be 'pocket', 'window', or 'loop'`, {
         diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
         recoveryHint: "Use catchStyle: 'pocket', 'window', or 'loop'.",
       });
@@ -1361,7 +1364,7 @@ export function plasticSnapFit(
       options.catchClearance !== undefined
       && !(Number.isFinite(options.catchClearance) && options.catchClearance >= 0 && options.catchClearance <= 5.0)
     ) {
-      plasticFail('PARAMETER', `snap-fit catchClearance (${options.catchClearance} mm) must be finite and in [0, 5.0] mm`, {
+      plasticFail('PARAMETER', `snap-fit catchClearance (${fmtP(options.catchClearance)} mm) must be finite and in [0, 5.0] mm`, {
         diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
         measured: options.catchClearance,
         limit: 5.0,
@@ -1372,6 +1375,21 @@ export function plasticSnapFit(
     const directionDeg = options.directionDeg ?? 0;
     const entryAngleDeg = options.entryAngleDeg ?? 30;
     const retentionAngleDeg = options.retentionAngleDeg ?? 85;
+    if (
+      !Number.isFinite(directionDeg)
+      || !Number.isFinite(entryAngleDeg)
+      || !Number.isFinite(retentionAngleDeg)
+      || !Number.isFinite(options.baseThickness)
+      || !Number.isFinite(options.tipThickness)
+      || !Number.isFinite(options.beamLength)
+      || !Number.isFinite(options.width)
+      || !Number.isFinite(options.hookUndercut)
+    ) {
+      plasticFail('PARAMETER', 'cantilever snap-fit numeric dimensions and angles must be finite numbers', {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        recoveryHint: 'Provide finite numbers for baseThickness, tipThickness, beamLength, width, hookUndercut, and angles.',
+      });
+    }
     hookSolid = buildSnapFitTool(
       target,
       frame,
@@ -1484,19 +1502,46 @@ export function plasticSnapCatch(
 ): Brep {
   assertPlasticEntryArgs<PlasticSnapCatchOptions>(target, options, 'snap-catch');
   const id = options.id ?? 'snap_catch';
+  const catchStyle = options.style ?? 'pocket';
+  if (catchStyle !== 'pocket' && catchStyle !== 'window' && catchStyle !== 'loop') {
+    plasticFail('PARAMETER', `snap-catch style ("${fmtP(options.style)}") must be 'pocket', 'window', or 'loop'`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: "Use style: 'pocket', 'window', or 'loop'.",
+    });
+  }
+  const wallThickness = options.wallThickness ?? 2.0;
+  const leadIn = options.leadIn ?? 1.2;
+  const angleDeg = options.angleDeg ?? 0;
+  if (
+    !Array.isArray(options.center)
+    || options.center.length !== 2
+    || !Number.isFinite(options.center[0])
+    || !Number.isFinite(options.center[1])
+    || !Number.isFinite(options.width)
+    || !Number.isFinite(options.height)
+    || !Number.isFinite(options.depth)
+    || !Number.isFinite(wallThickness)
+    || !Number.isFinite(leadIn)
+    || !Number.isFinite(angleDeg)
+  ) {
+    plasticFail('PARAMETER', 'snap-catch center and dimensions must be finite numbers', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Provide finite [u, v] center and finite width, height, depth, wallThickness, leadIn, and angleDeg.',
+    });
+  }
   const frame = resolvePlasticFrame(target, options.face, options.plane, 'snap-catch');
   const built = buildSnapGrooveTools(
     target,
     frame,
     {
       center: options.center,
-      style: options.style ?? 'pocket',
+      style: catchStyle,
       width: options.width,
       height: options.height,
       depth: options.depth,
-      wallThickness: options.wallThickness ?? 2.0,
-      leadIn: options.leadIn ?? 1.2,
-      angleDeg: options.angleDeg ?? 0,
+      wallThickness,
+      leadIn,
+      angleDeg,
     },
     id,
     makeDiagnosticFail('snap-catch'),
@@ -1537,6 +1582,24 @@ export function plasticLipGroove(
   const id = options.id ?? 'lip_groove';
   const side = options.side ?? 'inner';
   const clearance = options.clearance ?? 0.15;
+  if (options.mode !== 'lip' && options.mode !== 'groove') {
+    plasticFail('PARAMETER', `lip-groove mode ("${fmtP(options.mode)}") must be 'lip' or 'groove'`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: "Use mode: 'lip' or 'groove'.",
+    });
+  }
+  if (side !== 'inner' && side !== 'outer') {
+    plasticFail('PARAMETER', `lip-groove side ("${fmtP(side)}") must be 'inner' or 'outer'`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: "Use side: 'inner' or 'outer'.",
+    });
+  }
+  if (!Number.isFinite(options.lipHeight) || !Number.isFinite(options.lipThickness) || !Number.isFinite(clearance)) {
+    plasticFail('PARAMETER', 'lip-groove lipHeight, lipThickness, and clearance must be finite numbers', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Provide finite positive lipHeight/lipThickness and finite clearance.',
+    });
+  }
   const frame = resolvePlasticFrame(target, options.face, undefined, 'lip-groove');
   const built = buildLipGrooveTool(
     target,

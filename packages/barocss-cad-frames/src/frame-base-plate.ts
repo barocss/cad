@@ -3,6 +3,7 @@ import {
   assertFramePlacement,
   assertFrameSpecObject,
   circleHoleProfile,
+  fmtVal,
   resolveFrameFail,
   resolveFrameTag,
 } from './profile-helpers.js';
@@ -99,7 +100,7 @@ export function buildFrameBasePlate(
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-base-plate angle must be a finite number');
   if (!Number.isFinite(embed) || embed < 0) fail('PARAMETER', 'frame-base-plate embed must be a finite non-negative number');
   if (boltPattern !== '4-bolt' && boltPattern !== '2-bolt' && boltPattern !== 'none') {
-    fail('PARAMETER', `frame-base-plate boltPattern must be 4-bolt, 2-bolt, or none (got ${String(boltPattern)})`);
+    fail('PARAMETER', `frame-base-plate boltPattern must be 4-bolt, 2-bolt, or none (got ${fmtVal(boltPattern)})`);
   }
 
   const holes: ProfileSegmentInput[][] = [];

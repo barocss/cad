@@ -94,6 +94,13 @@ interface Piece { readonly role: 'flankL' | 'flankR' | 'tip' | 'root' | 'rootL' 
 const MAX_PIECES = 5, MAX_FILLET_PIECES = 15, MAX_SEGMENTS = 64, MAX_TEETH = 200, MIN_SHIFT = -0.5, MAX_SHIFT = 1, MIN_TEETH_GENERATED = 6;
 export const inv = (phi: number) => Math.tan(phi) - phi;
 
+export const fmtGearVal = (v: unknown): string =>
+  typeof v === 'string'
+    ? v
+    : typeof v === 'number' || typeof v === 'boolean' || v == null
+      ? String(v)
+      : '[object]';
+
 export function assertGearObject<T extends object>(value: unknown, label: string): asserts value is T {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw gearError('INVALID_INPUT', `${label} must be an object`);
@@ -119,7 +126,7 @@ export function spurGearDimensions(spec: SpurGearSpec): SpurGearDimensions & { a
   if (helical) {
     const bd = spec.helixAngle!;
     if (spec.module !== undefined) throw gearError('INVALID_INPUT', 'a helical gear takes normalModule (the normal module), not module');
-    if (!(Number.isFinite(bd) && bd > 0 && bd <= 45)) throw gearError('UNSUPPORTED_GEAR_KIND', `helix angle ${bd}°: from above 0 to 45° in this stage (the hand gives the sense)`);
+    if (!(Number.isFinite(bd) && bd > 0 && bd <= 45)) throw gearError('UNSUPPORTED_GEAR_KIND', `helix angle ${fmtGearVal(bd)}°: from above 0 to 45° in this stage (the hand gives the sense)`);
     if (spec.hand !== 'right' && spec.hand !== 'left') throw gearError('INVALID_INPUT', "a helical gear needs its hand, 'right' or 'left'");
     m = spec.normalModule as number; beta = (spec.hand === 'right' ? 1 : -1) * bd * Math.PI / 180;
   } else {
@@ -130,12 +137,12 @@ export function spurGearDimensions(spec: SpurGearSpec): SpurGearDimensions & { a
   if (!(Number.isInteger(z) && z >= 1)) throw gearError('INVALID_INPUT', 'teeth must be a whole number');
   if (!(Number.isFinite(b) && b > 0 && b <= 10000)) throw gearError('INVALID_INPUT', 'faceWidth must be a number of mm above 0');
   const alphaDeg = spec.pressureAngle ?? 20;
-  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: must be between 12° and 35°`);
+  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35°`);
   const x = spec.profileShiftCoefficient ?? 0;
   if (!Number.isFinite(x)) throw gearError('INVALID_INPUT', 'profileShiftCoefficient must be a number');
   // (R12b.1a, R12b.1b: the generated root, spur and helical.)
   const generated = spec.rootPolicy === 'generated';
-  if (spec.rootPolicy !== undefined && spec.rootPolicy !== 'schematic-radial' && !generated) throw gearError('INVALID_INPUT', `root policy ${String(spec.rootPolicy)}: 'schematic-radial' or 'generated'`);
+  if (spec.rootPolicy !== undefined && spec.rootPolicy !== 'schematic-radial' && !generated) throw gearError('INVALID_INPUT', `root policy ${fmtGearVal(spec.rootPolicy)}: 'schematic-radial' or 'generated'`);
   if (!generated && spec.toolTipRadius !== undefined) throw gearError('INVALID_INPUT', "toolTipRadius belongs to a generated root (rootPolicy 'generated')");
   if (generated && z < MIN_TEETH_GENERATED) throw gearError('INVALID_INPUT', `a generated root takes at least ${MIN_TEETH_GENERATED} teeth in this stage`);
   if (!(x >= MIN_SHIFT && x <= MAX_SHIFT)) throw gearError('UNSUPPORTED_PROFILE_SHIFT', `profile shift ${x}: from ${MIN_SHIFT} to ${MAX_SHIFT} in this stage`);

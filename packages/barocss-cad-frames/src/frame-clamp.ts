@@ -3,6 +3,7 @@ import {
   assertFramePlacement,
   assertFrameSpecObject,
   circleHoleProfile as circleProfile,
+  fmtVal,
   resolveFrameFail,
   resolveFrameTag,
 } from './profile-helpers.js';
@@ -114,7 +115,7 @@ export function buildFrameClampSolid(
     fail('PARAMETER', 'frame-clamp center must be finite [u, v] coordinates');
   }
   if (style !== 'u-strap' && style !== 'p-clip') {
-    fail('PARAMETER', `frame-clamp style must be u-strap or p-clip (got ${String(style)})`);
+    fail('PARAMETER', `frame-clamp style must be u-strap or p-clip (got ${fmtVal(style)})`);
   }
   if (!Number.isFinite(tubeDiameter) || tubeDiameter < 6) fail('PARAMETER', 'frame-clamp tubeDiameter must be a finite number at least 6 mm');
   if (!Number.isFinite(bandWidth) || bandWidth < 4) fail('PARAMETER', 'frame-clamp bandWidth must be a finite number at least 4 mm');

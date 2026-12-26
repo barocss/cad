@@ -22,11 +22,19 @@ function isFiniteVec3(v: unknown): v is readonly [number, number, number] {
   );
 }
 
+export const fmtVal = (v: unknown): string =>
+  typeof v === 'string'
+    ? v
+    : typeof v === 'number' || typeof v === 'boolean' || v == null
+      ? String(v)
+      : '[object]';
+
 /** Ensures frame hardware builders always have a structured `KernelError`/`BarocssError` refusal sink even when `fail` is omitted. */
 export function resolveFrameFail(fail: unknown, source: string): EnclosureFail {
   if (typeof fail === 'function') return fail as EnclosureFail;
   return (code, message) => {
-    throw kernelRefusal(source, code, `[${code}] ${source}: ${message}`, undefined, {
+    const prefix = code === 'INPUT' ? '[INVALID_INPUT] ' : '';
+    throw kernelRefusal(source, code, `${prefix}${source}: ${message}`, undefined, {
       diagnosticCode: `${source.replace(/-/g, '_').toUpperCase()}_${code}`,
       recoveryHint: `Provide valid ${source} frame, specification object, and finite positive dimensions.`,
     });

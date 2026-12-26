@@ -156,6 +156,9 @@ const CATEGORY_COLORS: Readonly<Record<MoldFaceCategory, string>> = Object.freez
   undercut: '#ef4444',
 });
 
+const fmtMoldVal = (v: unknown): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' || v == null ? String(v) : '[object]';
+
 function failInvalid(detail: string): never {
   throw kernelRefusal('mold-tooling-split', 'INPUT', `[INVALID_INPUT] ${detail}`, undefined, {
     diagnosticCode: 'MOLD_INVALID_INPUT',
@@ -228,8 +231,14 @@ function vDist(a: Point, b: Point): number {
 
 function buildPullFrame(pullDirection?: Point): OrthoFrame {
   const raw = pullDirection ?? [0, 0, 1];
-  if (!Array.isArray(raw) || raw.length !== 3) {
-    failInvalid('pullDirection must be a 3D vector [x, y, z]');
+  if (
+    !Array.isArray(raw)
+    || raw.length !== 3
+    || !Number.isFinite(raw[0])
+    || !Number.isFinite(raw[1])
+    || !Number.isFinite(raw[2])
+  ) {
+    failInvalid('pullDirection must be a finite 3D vector [x, y, z]');
   }
   const len = vLen(raw);
   if (!Number.isFinite(len) || len <= 1e-12) {
@@ -2560,7 +2569,7 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
     failInvalid('buildMoldToolingSplit id must be a string');
   }
   if (options.partingMode !== undefined && options.partingMode !== 'radiated' && options.partingMode !== 'ruled') {
-    failInvalid(`partingMode must be 'radiated' or 'ruled' (got ${String(options.partingMode)})`);
+    failInvalid(`partingMode must be 'radiated' or 'ruled' (got ${fmtMoldVal(options.partingMode)})`);
   }
   if (options.sideCoreDirections !== undefined) {
     if (!Array.isArray(options.sideCoreDirections)) {
@@ -2588,7 +2597,7 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
   if (!Number.isFinite(padXY) || padXY <= 0) failInvalid('moldBlockPaddingMM must be positive');
   if (!Number.isFinite(padZ) || padZ <= 0) failInvalid('moldBlockMarginZMM must be positive');
   if (options.partingZOverride !== undefined && !Number.isFinite(options.partingZOverride)) {
-    failInvalid(`partingZOverride must be a finite number (got ${options.partingZOverride})`);
+    failInvalid(`partingZOverride must be a finite number (got ${fmtMoldVal(options.partingZOverride)})`);
   }
   if (!Number.isFinite(minDraftAngleDeg) || minDraftAngleDeg < 0 || minDraftAngleDeg >= 89) {
     failInvalid('minDraftAngleDeg must be in [0, 89)');

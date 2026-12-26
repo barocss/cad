@@ -388,4 +388,20 @@ test('Public mold-plastics & draft entrypoint admission guards reject null, unde
     assert.throws(() => buildMoldToolingSplit({ part: shell, moldBlockPaddingMM: nf }), isTypedInputError);
     assert.throws(() => buildMoldToolingSplit({ part: shell, moldBlockMarginZMM: nf }), isTypedInputError);
   }
+
+  // Object.create(null) option objects and fields must throw structured BarocssError, never TypeError
+  const nullProto = () => Object.create(null);
+  const isTypedPlasticOrDraftError = err => err instanceof BarocssError && !(err instanceof TypeError);
+  assert.throws(() => plasticRibNetwork(shell, nullProto()), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticRibNetwork(shell, Object.assign(nullProto(), { direction: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticRibNetwork(shell, Object.assign(nullProto(), { lines: [[[0, 0], [5, 0]]], thickness: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticMountingBoss(shell, nullProto()), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticMountingBoss(shell, Object.assign(nullProto(), { center: [0, 0], height: nullProto(), outerDiameter: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticSnapFit(shell, nullProto()), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticSnapFit(shell, Object.assign(nullProto(), { style: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticSnapCatch(shell, Object.assign(nullProto(), { style: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => plasticLipGroove(shell, Object.assign(nullProto(), { mode: nullProto() })), isTypedPlasticOrDraftError);
+  assert.throws(() => buildMoldToolingSplit(Object.assign(nullProto(), { part: shell, partingMode: nullProto() })), isTypedInputError);
+  assert.throws(() => buildMoldToolingSplit(Object.assign(nullProto(), { part: shell, partingZOverride: nullProto() })), isTypedInputError);
+  assert.throws(() => draftFromPartingLine(shell, Object.assign(nullProto(), { mode: nullProto() })), isTypedInputError);
 });

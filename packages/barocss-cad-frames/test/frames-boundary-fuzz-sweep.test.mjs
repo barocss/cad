@@ -145,7 +145,7 @@ test('Sweep #6 computeFrameSpliceBoltCenters avoids 0*Infinity=NaN for boltsPerS
 
 test('Public entrypoint admission guards reject null, undefined, non-object, malformed arrays, and makeNonFiniteValues() with structured BarocssError', () => {
   const isTypedCutListInputError = (err) =>
-    err instanceof CutListError && err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INPUT';
+    err instanceof CutListError && err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INVALID_INPUT';
   const isTypedFrameError = (err) =>
     err instanceof BarocssError && !(err instanceof TypeError) && (err.code === 'INPUT' || err.code === 'PARAMETER');
 
@@ -202,4 +202,52 @@ test('Public entrypoint admission guards reject null, undefined, non-object, mal
     center: [0, 0], width: 60, length: 60, thickness: 8, cornerRadius: 4,
     boltPattern: '4-bolt', boltHoleDiameter: 8, boltMargin: 10, angleDeg: 0, embed: 0,
   }), isTypedFrameError);
+
+  // Object.create(null) fields & nested member.length / member.ends guards must never throw raw TypeError
+  const nullProto = () => Object.create(null);
+  assert.throws(() => cutPiece(Object.assign(nullProto(), { id: nullProto() })), err => err instanceof CutListError && err.code === 'NOT_A_MEMBER');
+  assert.throws(() => cutList([], Object.assign(nullProto(), { density: nullProto() })), err => err instanceof CutListError && err.code === 'DENSITY');
+  assert.throws(() => buildFrameCornerBracket(Object.assign(nullProto(), { gussetStyle: nullProto() })), isTypedFrameError);
+  assert.throws(() => buildFrameCornerBracket({
+    gussetStyle: 'none', legLength: 40, legHeight: 40, width: 30,
+    wallThickness: 4, gussetThickness: 3, boltDiameter: 6, slotLength: 0, holesPerLeg: nullProto(),
+  }), isTypedFrameError);
+  assert.throws(() => buildFrameBasePlate(xyFrame, {
+    center: [0, 0], width: 60, length: 60, thickness: 8, cornerRadius: 4,
+    boltPattern: nullProto(), boltHoleDiameter: 8, boltMargin: 10, angleDeg: 0, embed: 0,
+  }), isTypedFrameError);
+  assert.throws(() => buildFrameClampSolid(xyFrame, Object.assign(nullProto(), { center: [0, 0], style: nullProto() })), isTypedFrameError);
+  assert.throws(() => buildFrameLugSolids(xyFrame, Object.assign(nullProto(), { center: [0, 0], style: nullProto() })), isTypedFrameError);
+  assert.throws(() => computeFrameSpliceBoltCenters({
+    length: 80, width: 40, chamfer: 4, boltDiameter: 8, boltsPerSide: nullProto(), boltRows: 1, seamSpan: 24, boltPitch: 20, rowGauge: 16,
+  }), isTypedFrameError);
+  assert.throws(() => computeFrameSpliceBoltCenters({
+    length: 80, width: 40, chamfer: 4, boltDiameter: 8, boltsPerSide: 1, boltRows: nullProto(), seamSpan: 24, boltPitch: 20, rowGauge: 16,
+  }), isTypedFrameError);
+
+  const validMemberBase = {
+    section: 'SHS 40x40x3',
+    area: 444,
+    length: 200,
+    axis: [1, 0, 0],
+    xAxis: [0, 1, 0],
+    yAxis: [0, 0, 1],
+    centroidLine: { start: [0, 0, 0], end: [200, 0, 0] },
+  };
+  const dummyBrep = { vertices: [], edges: [], faces: [] };
+  for (const badLen of [undefined, Number.NaN, Infinity, 0, -10, nullProto()]) {
+    assert.throws(() => cutPiece({ id: 'm1', brep: dummyBrep, member: { ...validMemberBase, length: badLen } }, { volume: 1000 }), isTypedCutListInputError);
+  }
+  for (const badEnd of [
+    null,
+    {},
+    { end: 'start', kind: 'square', point: Number.NaN },
+    { end: 'start', kind: 'through', point: 0, extended: Number.NaN },
+    { end: 'start', kind: 'mitre', point: 0, gap: Infinity },
+    { end: 'start', kind: 'mitre', point: 0, plane: null },
+    { end: 'start', kind: 'mitre', point: 0, plane: { origin: [0, 0, 0], normal: [0, 0, 0] } },
+    { end: 'start', kind: 'mitre', point: 0, plane: { origin: [Number.NaN, 0, 0], normal: [1, 0, 0] } },
+  ]) {
+    assert.throws(() => cutPiece({ id: 'm1', brep: dummyBrep, member: { ...validMemberBase, ends: [badEnd] } }, { volume: 1000 }), isTypedCutListInputError);
+  }
 });

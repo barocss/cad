@@ -177,6 +177,9 @@ export interface PreFilletedWallDraftResult {
 
 type XY = readonly [number, number];
 
+const fmtD = (v: unknown): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' || v == null ? String(v) : '[object]';
+
 function safeId(raw: unknown): string {
   if (typeof raw !== 'string') throw new BrepError('INPUT', '[INVALID_INPUT] Draft id must be a string.');
   const s = raw.replace(/[^A-Za-z0-9_-]/g, '_');
@@ -241,8 +244,8 @@ function normalizePullDir(pullDirection: Point): Point {
 }
 
 function validateAngleDeg(angleDeg: number, label = 'angleDeg'): number {
-  if (!Number.isFinite(angleDeg) || Math.abs(angleDeg) < 1e-6 || Math.abs(angleDeg) >= 89) {
-    throw new BrepError('INPUT', `[INVALID_INPUT] ${label} must be finite with 0 < |angle| < 89 degrees (got ${angleDeg}).`);
+  if (typeof angleDeg !== 'number' || !Number.isFinite(angleDeg) || Math.abs(angleDeg) < 1e-6 || Math.abs(angleDeg) >= 89) {
+    throw new BrepError('INPUT', `[INVALID_INPUT] ${label} must be finite with 0 < |angle| < 89 degrees (got ${fmtD(angleDeg)}).`);
   }
   return (angleDeg * Math.PI) / 180;
 }
@@ -266,12 +269,15 @@ function resolveFaceMatches(brep: Brep, refs: readonly string[]): BrepFace[] {
   const out: BrepFace[] = [];
   const seen = new Set<string>();
   for (const ref of refs) {
+    if (typeof ref !== 'string') {
+      throw new BrepError('INPUT', '[INVALID_INPUT] Face name must be a string.');
+    }
     const exact = brep.faces.filter(f => f.name === ref || f.id === ref || stableFaceName(f) === ref);
     const matches = exact.length > 0
       ? exact
       : brep.faces.filter(f => (f.name ?? '').split('#')[0] === ref);
     if (matches.length === 0) {
-      throw new BrepError('INPUT', `[INVALID_INPUT] No face named '${ref}' found on the target B-rep.`);
+      throw new BrepError('INPUT', `[INVALID_INPUT] No face named '${fmtD(ref)}' found on the target B-rep.`);
     }
     for (const m of matches) {
       if (!seen.has(m.id)) {
@@ -547,7 +553,7 @@ export function analyzeDraftTangentChain(
   const pullDir = normalizePullDir(options.pullDirection);
   const tolDeg = options.tangentToleranceDeg ?? 2.0;
   if (!Number.isFinite(tolDeg) || tolDeg < 0 || tolDeg > 45) {
-    throw new BrepError('INPUT', `[INVALID_INPUT] tangentToleranceDeg must be in [0, 45] (got ${tolDeg}).`);
+    throw new BrepError('INPUT', `[INVALID_INPUT] tangentToleranceDeg must be in [0, 45] (got ${fmtD(tolDeg)}).`);
   }
   const propagate = options.propagate ?? true;
   const scaleMM = geometryScaleMM(brep.vertices.map(v => v.point));
@@ -789,9 +795,12 @@ function samplePartingPoints(brep: Brep, options: PartingLineDraftOptions): read
     if (options.partingEdges.length > 0) {
       const pts: Point[] = [];
       for (const ref of options.partingEdges) {
+        if (typeof ref !== 'string') {
+          throw new BrepError('INPUT', '[INVALID_INPUT] partingEdges entries must be strings.');
+        }
         const ed = brep.edges.find(e => e.name === ref || e.id === ref || stableEdgeName(e) === ref);
         if (!ed) {
-          throw new BrepError('INPUT', `[INVALID_INPUT] No parting edge named '${ref}' found on B-rep.`);
+          throw new BrepError('INPUT', `[INVALID_INPUT] No parting edge named '${fmtD(ref)}' found on B-rep.`);
         }
         const [t0, t1] = curveDomain(ed.curve);
         const steps = isLineCurve(ed.curve) ? 4 : 24;
@@ -1448,7 +1457,22 @@ export function draftFromPartingLine(
 ): PartingLineDraftResult {
   assertDraftArgs<PartingLineDraftOptions>(brep, options);
   if (options.mode !== undefined && options.mode !== 'one-sided' && options.mode !== 'two-sided' && options.mode !== 'step') {
-    throw new BrepError('INPUT', `[INVALID_INPUT] mode must be 'one-sided', 'two-sided', or 'step' (got ${String(options.mode)}).`);
+    throw new BrepError('INPUT', `[INVALID_INPUT] mode must be 'one-sided', 'two-sided', or 'step' (got ${fmtD(options.mode)}).`);
+  }
+  if (options.side !== undefined && options.side !== 'upper' && options.side !== 'lower') {
+    throw new BrepError('INPUT', `[INVALID_INPUT] side must be 'upper' or 'lower' (got ${fmtD(options.side)}).`);
+  }
+  if (
+    options.samplesPerSegment !== undefined
+    && !(typeof options.samplesPerSegment === 'number' && Number.isFinite(options.samplesPerSegment) && options.samplesPerSegment >= 2)
+  ) {
+    throw new BrepError('INPUT', `[INVALID_INPUT] samplesPerSegment must be a finite number >= 2 (got ${fmtD(options.samplesPerSegment)}).`);
+  }
+  if (options.partingCoordinate !== undefined && !Number.isFinite(options.partingCoordinate)) {
+    throw new BrepError('INPUT', `[INVALID_INPUT] partingCoordinate must be finite (got ${fmtD(options.partingCoordinate)}).`);
+  }
+  if (options.stepOffsetMM !== undefined && !Number.isFinite(options.stepOffsetMM)) {
+    throw new BrepError('INPUT', `[INVALID_INPUT] stepOffsetMM must be finite (got ${fmtD(options.stepOffsetMM)}).`);
   }
   const working = ensureNamedFacesAndEdges(brep);
   const pullDir = normalizePullDir(options.pullDirection);
@@ -2349,14 +2373,14 @@ export function draftPreFilletedWalls(
   validateAngleDeg(options.angleDeg, 'angleDeg');
   const g2Tension = options.g2Tension ?? 0.5;
   if (!(Number.isFinite(g2Tension) && g2Tension > 0 && g2Tension < 1)) {
-    throw new BrepError('INPUT', `[INVALID_INPUT] g2Tension must lie in (0, 1) (got ${g2Tension}).`);
+    throw new BrepError('INPUT', `[INVALID_INPUT] g2Tension must lie in (0, 1) (got ${fmtD(g2Tension)}).`);
   }
   const radiusScale = options.filletRadiusScale ?? 1.0;
   if (!(Number.isFinite(radiusScale) && radiusScale > 0)) {
-    throw new BrepError('INPUT', `[INVALID_INPUT] filletRadiusScale must be positive (got ${radiusScale}).`);
+    throw new BrepError('INPUT', `[INVALID_INPUT] filletRadiusScale must be positive (got ${fmtD(radiusScale)}).`);
   }
   if (options.overrideFilletRadiusMM !== undefined && !(Number.isFinite(options.overrideFilletRadiusMM) && options.overrideFilletRadiusMM > 0)) {
-    throw new BrepError('INPUT', `[INVALID_INPUT] overrideFilletRadiusMM must be positive (got ${options.overrideFilletRadiusMM}).`);
+    throw new BrepError('INPUT', `[INVALID_INPUT] overrideFilletRadiusMM must be positive (got ${fmtD(options.overrideFilletRadiusMM)}).`);
   }
 
   const includeChamfers = options.includeChamfers ?? true;

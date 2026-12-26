@@ -3,6 +3,7 @@ import {
   assertFramePlacement,
   assertFrameSpecObject,
   circleHoleProfile,
+  fmtVal,
   resolveFrameFail,
   resolveFrameTag,
 } from './profile-helpers.js';
@@ -97,10 +98,10 @@ export function computeFrameSpliceBoltCenters(
   }
   if (!Number.isFinite(boltDiameter) || boltDiameter < 1) fail('PARAMETER', 'frame-splice boltDiameter must be a finite number at least 1 mm');
   if (!Number.isInteger(boltsPerSide) || boltsPerSide < 1 || boltsPerSide > 4) {
-    fail('PARAMETER', `frame-splice boltsPerSide must be an integer between 1 and 4 (got ${String(boltsPerSide)})`);
+    fail('PARAMETER', `frame-splice boltsPerSide must be an integer between 1 and 4 (got ${fmtVal(boltsPerSide)})`);
   }
   if (boltRows !== 1 && boltRows !== 2) {
-    fail('PARAMETER', `frame-splice boltRows must be 1 or 2 (got ${String(boltRows)})`);
+    fail('PARAMETER', `frame-splice boltRows must be 1 or 2 (got ${fmtVal(boltRows)})`);
   }
 
   const r = boltDiameter / 2;

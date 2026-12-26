@@ -3,6 +3,7 @@ import {
   assertFramePlacement,
   assertFrameSpecObject,
   circleHoleProfile,
+  fmtVal,
   resolveFrameFail,
   resolveFrameTag,
 } from './profile-helpers.js';
@@ -112,7 +113,7 @@ export function buildFrameLugSolids(
     fail('PARAMETER', 'frame-lug center must be finite [u, v] coordinates');
   }
   if (style !== 'single' && style !== 'clevis') {
-    fail('PARAMETER', `frame-lug style must be single or clevis (got ${String(style)})`);
+    fail('PARAMETER', `frame-lug style must be single or clevis (got ${fmtVal(style)})`);
   }
   if (!Number.isFinite(width) || width < 6) fail('PARAMETER', 'frame-lug width must be a finite number at least 6 mm');
   if (!Number.isFinite(height) || height < 4) fail('PARAMETER', 'frame-lug height must be a finite number at least 4 mm');

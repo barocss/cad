@@ -30,7 +30,7 @@
 import { buildBrep, type Brep, type BrepFaceInput } from '@barocss/cad/plugin';
 import { assignBrepEdgeNames } from '@barocss/cad/plugin';
 import type { Curve, Point, Surface } from '@barocss/cad/plugin';
-import { assertGearObject, gearError, resolveGearOptionsId, arcCurve, reversed, safeId, segmentsCross, orient, pointSegment, bezierKnots, type GearDiagnostic } from './gear.js';
+import { assertGearObject, fmtGearVal, gearError, resolveGearOptionsId, arcCurve, reversed, safeId, segmentsCross, orient, pointSegment, bezierKnots, type GearDiagnostic } from './gear.js';
 import { cross as cross3, dot as dot3 } from '@barocss/cad/plugin';
 
 /** Version 0 of the straight bevel gear's inputs (lengths in mm, at the heel). */
@@ -224,8 +224,8 @@ export function bevelGearDimensions(spec: BevelGearSpec) {
   if (!(Number.isInteger(zm) && zm >= MIN_TEETH && zm <= MAX_TEETH)) throw gearError('INVALID_INPUT', `mateTeeth must be a whole number from ${MIN_TEETH} to ${MAX_TEETH}`);
   if (!(Number.isFinite(SigmaDeg) && SigmaDeg > 0 && SigmaDeg < 180)) throw gearError('INVALID_INPUT', 'shaftAngle must be above 0 and below 180°');
   const alphaDeg = spec.pressureAngle ?? 20;
-  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: must be between 12° and 35°`);
-  if (spec.system !== undefined && spec.system !== 'standard') throw gearError('UNSUPPORTED_GEAR_KIND', `the ${String(spec.system)} system: only the standard proportions (addendum m, dedendum 1.25 m, the cones through the apex) in this stage — the Gleason uniform-clearance system and its shifts are not built`);
+  if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35°`);
+  if (spec.system !== undefined && spec.system !== 'standard') throw gearError('UNSUPPORTED_GEAR_KIND', `the ${fmtGearVal(spec.system)} system: only the standard proportions (addendum m, dedendum 1.25 m, the cones through the apex) in this stage — the Gleason uniform-clearance system and its shifts are not built`);
   if (spec.profileShiftCoefficient !== undefined && !Number.isFinite(spec.profileShiftCoefficient)) throw gearError('INVALID_INPUT', 'profileShiftCoefficient must be a number');
   if ((spec.profileShiftCoefficient ?? 0) !== 0) throw gearError('UNSUPPORTED_GEAR_KIND', `profile shift ${spec.profileShiftCoefficient}: a bevel gear's shifts belong to the Gleason system, not built in this stage`);
   if (spec.offset !== undefined && !Number.isFinite(spec.offset)) throw gearError('INVALID_INPUT', 'offset must be a number');
@@ -233,8 +233,8 @@ export function bevelGearDimensions(spec: BevelGearSpec) {
   const sp = spec.spiral;
   if (sp !== undefined) {
     assertGearObject(sp, 'bevelGear spiral');
-    if (sp.trace !== undefined && sp.trace !== 'circular') throw gearError('UNSUPPORTED_GEAR_KIND', `a${sp.trace === 'epicycloidal' ? 'n epicycloidal (face-hobbed)' : ` ${String(sp.trace)}`} tooth trace: only the circular (face-milled) one in this stage`);
-    if (!(Number.isFinite(sp.angle) && sp.angle > 0 && sp.angle <= 45)) throw gearError('INVALID_INPUT', `spiral angle ${sp.angle}°: above 0, at most 45° in this stage`);
+    if (sp.trace !== undefined && sp.trace !== 'circular') throw gearError('UNSUPPORTED_GEAR_KIND', `a${sp.trace === 'epicycloidal' ? 'n epicycloidal (face-hobbed)' : ` ${fmtGearVal(sp.trace)}`} tooth trace: only the circular (face-milled) one in this stage`);
+    if (!(Number.isFinite(sp.angle) && sp.angle > 0 && sp.angle <= 45)) throw gearError('INVALID_INPUT', `spiral angle ${fmtGearVal(sp.angle)}°: above 0, at most 45° in this stage`);
     if (sp.hand !== 'right' && sp.hand !== 'left') throw gearError('INVALID_INPUT', "a spiral bevel gear needs its hand, 'right' or 'left'");
     if (!(Number.isFinite(sp.cutterRadius) && sp.cutterRadius > 0)) throw gearError('INVALID_INPUT', 'the spiral\'s cutterRadius must be a number of mm above 0');
   }

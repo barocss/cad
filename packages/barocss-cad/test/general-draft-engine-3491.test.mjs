@@ -551,5 +551,15 @@ test('Structured refusals reject invalid pull direction, angles, missing faces, 
   for (const nf of makeNonFiniteValues()) {
     if (nf === -1) continue;
     assert.throws(() => draftWallsNeutralPlane(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: nf }), isDraftInputError);
+    assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, samplesPerSegment: nf }), isDraftInputError);
   }
+
+  const nullProto = () => Object.create(null);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, samplesPerSegment: 1 }), isDraftInputError);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, samplesPerSegment: nullProto() }), isDraftInputError);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, side: 'bogus' }), isDraftInputError);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, side: nullProto() }), isDraftInputError);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, mode: nullProto() }), isDraftInputError);
+  assert.throws(() => draftWallsNeutralPlane(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: nullProto() }), isDraftInputError);
+  assert.throws(() => draftPreFilletedWalls(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, g2Tension: nullProto() }), isDraftInputError);
 });

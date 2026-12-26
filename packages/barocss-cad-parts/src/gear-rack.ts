@@ -14,7 +14,7 @@
 // ellipse a = ρ / cos β along the rack, b = ρ across (the normal section's circle, cut at β), exact as a rational arc.
 import type { Brep } from '@barocss/cad/plugin';
 import type { Curve } from '@barocss/cad/plugin';
-import { assertGearObject, gearError, inv, resolveGearOptionsId, spurGearDimensions, extrudedProfile, safeId, lineCurve, exactProfile, teethNear, nearSegments, segmentsCross, segmentDistance, pointSegment, orient, type GearDiagnostic, type SpurGearSpec } from './gear.js';
+import { assertGearObject, fmtGearVal, gearError, inv, resolveGearOptionsId, spurGearDimensions, extrudedProfile, safeId, lineCurve, exactProfile, teethNear, nearSegments, segmentsCross, segmentDistance, pointSegment, orient, type GearDiagnostic, type SpurGearSpec } from './gear.js';
 
 /** Version 0 of the rack's inputs (lengths in mm). */
 export interface SpurRackSpec {
@@ -62,7 +62,7 @@ export function spurRackDimensions(spec: SpurRackSpec): SpurRackReport & { alpha
   if (helical) {
     const bd = spec.helixAngle!;
     if (spec.module !== undefined) throw gearError('INVALID_INPUT', 'a helical rack takes normalModule (the normal module), not module');
-    if (!(Number.isFinite(bd) && bd > 0 && bd <= 45)) throw gearError('UNSUPPORTED_GEAR_KIND', `helix angle ${bd}°: from above 0 to 45° in this stage`);
+    if (!(Number.isFinite(bd) && bd > 0 && bd <= 45)) throw gearError('UNSUPPORTED_GEAR_KIND', `helix angle ${fmtGearVal(bd)}°: from above 0 to 45° in this stage`);
     if (spec.hand !== 'right' && spec.hand !== 'left') throw gearError('INVALID_INPUT', "a helical rack needs its hand, 'right' or 'left'");
     m = spec.normalModule as number; beta = (spec.hand === 'right' ? 1 : -1) * bd * Math.PI / 180;
   } else {
@@ -85,7 +85,7 @@ export function spurRackDimensions(spec: SpurRackSpec): SpurRackReport & { alpha
   if (!(tip > 0)) throw gearError('SELF_INTERSECTION', 'the rack tooth comes to a point below its tip line');
   if (!(root > 0)) throw gearError('SELF_INTERSECTION', 'neighbouring rack teeth meet at the root');
   const filleted = spec.rootPolicy === 'filleted';
-  if (spec.rootPolicy !== undefined && spec.rootPolicy !== 'schematic-corner' && !filleted) throw gearError('INVALID_INPUT', `root policy ${String(spec.rootPolicy)}: 'schematic-corner' or 'filleted'`);
+  if (spec.rootPolicy !== undefined && spec.rootPolicy !== 'schematic-corner' && !filleted) throw gearError('INVALID_INPUT', `root policy ${fmtGearVal(spec.rootPolicy)}: 'schematic-corner' or 'filleted'`);
   if (!filleted && spec.rootFilletRadius !== undefined) throw gearError('INVALID_INPUT', "rootFilletRadius belongs to a filleted root (rootPolicy 'filleted')");
   const fillet = filleted ? rackFillet(spec.rootFilletRadius ?? 0.38 * m, beta, alpha, hf, root) : undefined;
   return { generator: filleted ? 'spur-rack@1' : 'spur-rack@0', length: n * p, pitch: p, toothThickness: s, tipWidth: tip, rootWidth: root, addendum: ha, dedendum: hf,

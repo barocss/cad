@@ -536,4 +536,25 @@ test('Public gear entrypoint admission guards reject null, undefined, non-object
       assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, profileShiftCoefficient: nf }), isInvalidGearInput);
     }
   }
+
+  // Object.create(null) specs/fields and wormWheelSpec rootPolicy/toolTipRadius guards
+  const nullProto = () => Object.create(null);
+  const isAnyGearError = err => isGearError(err) && err instanceof BarocssError && !(err instanceof TypeError);
+  assert.throws(() => spurGear(nullProto()), isInvalidGearInput);
+  assert.throws(() => spurGear({ ...validSpur, rootPolicy: nullProto() }), isInvalidGearInput);
+  assert.throws(() => spurRack({ ...validRack, rootPolicy: nullProto() }), isInvalidGearInput);
+  assert.throws(() => bevelGear({ ...validBevel, pressureAngle: nullProto() }), isAnyGearError);
+  assert.throws(() => bevelGear({ ...validBevel, system: nullProto() }), isAnyGearError);
+  assert.throws(() => internalGear({ ...validRing, rootPolicy: nullProto() }), isInvalidGearInput);
+  assert.throws(() => worm({ ...validWorm, form: nullProto() }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, nullProto()), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'bogus' }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: nullProto() }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, toolTipRadius: 0.5 }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'generated', toolTipRadius: -0.1 }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'generated', toolTipRadius: Number.NaN }), isInvalidGearInput);
+  assert.throws(() => wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'generated', toolTipRadius: nullProto() }), isInvalidGearInput);
+  const validGenWheel = wormWheelSpec(validWorm, { teeth: 30, faceWidth: 12, rootPolicy: 'generated', toolTipRadius: 0.6 });
+  assert.equal(validGenWheel.rootPolicy, 'generated');
+  assert.equal(validGenWheel.toolTipRadius, 0.6);
 });
