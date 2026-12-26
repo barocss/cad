@@ -1,8 +1,9 @@
 import { basis, validateCurve, surfaceDomain, curveDomain, evaluateSurface, evaluateCurve, makeCurve } from '../../core/math.js';
-import { admitNurbsSurface, compileCurveSource, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from '../curves/curve-source.js';
+import { admitNurbsSurface, compileCurveSource, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, snapshotNurbsData } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
+import { dist } from '../../core/vec3.js';
 
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
@@ -44,7 +45,7 @@ const admit = (input: unknown): Surface => admitNurbsSurface(input, LABEL);
 function finite(n: number): number { check(Number.isFinite(n), 'homogeneous construction must be finite'); return n; }
 /** Native increasing-parameter Curve from an original rational Surface at fixed U or V. */
 export function extractSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveOptions): SurfaceIsoCurveResult {
-  try {
+  return runLabeledNurbs(LABEL, 'invalid original Surface/iso-Curve options', () => {
     const originalData = snapshot(input), optionData = snapshot(options), original = admit(originalData);
     const settings = record(optionData, ['fixedAxis', 'parameter', 'curveId']);
     check(settings.fixedAxis === 'u' || settings.fixedAxis === 'v', 'fixed axis must be u or v');
@@ -90,7 +91,7 @@ export function extractSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveO
     check(parameters.length <= 32, 'native observation bound exceeded');
     const observations = parameters.map(varyingParameter => {
       const u = fixedAxis === 'u' ? parameter : varyingParameter, v = fixedAxis === 'u' ? varyingParameter : parameter;
-      const surfacePoint = evaluateSurface(original, u, v), curvePoint = evaluateCurve(curve, varyingParameter), difference = Math.hypot(...curvePoint.map((n, i) => n - surfacePoint[i]));
+      const surfacePoint = evaluateSurface(original, u, v), curvePoint = evaluateCurve(curve, varyingParameter), difference = dist(curvePoint, surfacePoint);
       check(Number.isFinite(difference) && difference <= 1e-7, 'local Surface/Curve point observation exceeds 1e-7 mm');
       return { varyingParameter, u, v, surfacePoint: surfacePoint, curvePoint: curvePoint, difference: difference };
     });
@@ -102,8 +103,5 @@ export function extractSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveO
         derivativeSemantics: 'native-guards-unchanged', observations, maximumObservedDifference: Math.max(...observations.map(o => o.difference)), authority: 'original-surface-coefficients',
         geometricValidity: 'not-certified', topologyCertified: false, solid: false,
         limits: { maximumGridAxis: 16, maximumPoles: 256, maximumDegree: 3, authoredIdCharacters: 48, snapshotValues: 4096, snapshotDepth: 8, arrayElements: 64, recordFields: 8, stringCharacters: 128, maximumObservations: 32, observationComparison: 1e-7 } } });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'invalid original Surface/iso-Curve options';
-    throw new Error((message.startsWith(LABEL) ? message : LABEL + ': ' + message).slice(0, 1024), { cause: error });
-  }
+  });
 }

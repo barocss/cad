@@ -1,6 +1,7 @@
 import { compileCadModel } from '../../model-compiler.js';
 import { validateCurve, validateSurface } from '../../core/math.js';
 import { hasExactOwnFields, isOwnRecord, ownSnapshot } from '../../core/own-data.js';
+import { same as sameData } from '../../core/structural-equality.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import type { Curve, Model, Point, Surface } from '../../types.js';
 
@@ -96,6 +97,13 @@ export function admitNurbsCurve(input: unknown, label: string): Curve {
   return curve;
 }
 
+export function curveSourceLiteral(c: Pick<Curve, 'id' | 'degree' | 'knots' | 'controlPoints' | 'weights'>, label: string): string {
+  const decimal = (n: number) => curveDecimal(n, label);
+  const list = (values: readonly number[]) => '[' + values.map(decimal).join(',') + ']';
+  return '@curve #' + c.id + ' { type:nurbs; degree:' + decimal(c.degree) + '; knots:' + list(c.knots)
+    + '; control-points:[' + c.controlPoints.map(list).join(',') + ']; weights:' + list(c.weights) + '; }';
+}
+
 export function surfaceSourceLiteral(s: Surface, label: string): string {
   const decimal = (n: number) => curveDecimal(n, label);
   const list = (values: readonly number[]) => '[' + values.map(decimal).join(',') + ']';
@@ -104,6 +112,30 @@ export function surfaceSourceLiteral(s: Surface, label: string): string {
     + '; control-points:[' + s.controlPoints.map(row => '[' + row.map(list).join(',') + ']').join(',')
     + ']; weights:[' + s.weights.map(list).join(',') + ']; }';
 }
+
+export function surfaceGridCount(surface: Surface): { u: number; v: number; total: number } {
+  const u = surface.controlPoints.length, v = surface.controlPoints[0].length;
+  return { u, v, total: u * v };
+}
+
+export function compileNurbsObjectsSource(name: string, objects: readonly (Curve | Surface)[], label: string): { source: string; model: Model } {
+  const body = objects.map(o => o.kind === 'curve' ? curveSourceLiteral(o, label) : surfaceSourceLiteral(o, label)).join(' ');
+  const source = '@model ' + name + ' { version:0; length-unit:mm; ' + body + ' }\n';
+  requireCurveValue(source.length <= 262144, 'generated source exceeds compiler bound', label);
+  const compiled = compileCadModel(source, { sourceVersion: 0 });
+  requireCurveValue(compiled.ok, 'actual source0 compilation required' + (compiled.ok ? '' : ': ' + compiled.diagnostics.map(d => d.message).join('; ')), label);
+  const expected: Model = { name, version: 0, lengthUnit: 'mm', objects: [...objects] };
+  requireCurveValue(sameData(compiled.model, expected), 'actual source0 must preserve complete Model/order/IDs/knot/pole/weight bits', label);
+  return { source, model: compiled.model };
+}
+
+export function runLabeledNurbs<T>(label: string, fallback: string, fn: () => T): T {
+  try { return fn(); } catch (error) {
+    const message = error instanceof Error ? error.message : fallback;
+    throw new Error((message.startsWith(label) ? message : label + ': ' + message).slice(0, 1024), { cause: error });
+  }
+}
+
 /** Expand the shortest round-trippable binary64 spelling into current decimals. */
 export function curveDecimal(value: number, label = 'XY profile'): string {
   requireCurveValue(Number.isFinite(value), 'finite source literal required', label);
@@ -129,8 +161,7 @@ function sameNumbers(actual: number[], expected: number[]): boolean {
 export function compileCurveSource(id: string, degree: number, controlPoints: Point[], knots: number[], weights: number[], label = 'XY profile'): { source: string; model: Model; curve: Curve } {
   requireCurveValue(typeof id === 'string' && id.length <= 128 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(id), 'supported ASCII ID within 128 characters required', label);
   requireCurveValue(controlPoints.length >= 2 && controlPoints.length <= 64 && knots.length <= 70 && weights.length === controlPoints.length, 'bounded native coefficients required', label);
-  const decimal = (value: number) => curveDecimal(value, label);
-  const source = '@model profile { version:0; length-unit:mm; @curve #' + id + ' { type:nurbs; degree:' + decimal(degree) + '; knots:[' + knots.map(decimal).join(',') + ']; control-points:[' + controlPoints.map(point => '[' + point.map(decimal).join(',') + ']').join(',') + ']; weights:[' + weights.map(decimal).join(',') + ']; } }\n';
+  const source = '@model profile { version:0; length-unit:mm; ' + curveSourceLiteral({ id, degree, knots, controlPoints, weights }, label) + ' }\n';
   requireCurveValue(source.length <= 262144, 'generated source exceeds compiler byte bound', label);
   const compiled = compileCadModel(source, { sourceVersion: 0 });
   requireCurveValue(compiled.ok, 'generated source must compile through the actual source0 compiler', label);

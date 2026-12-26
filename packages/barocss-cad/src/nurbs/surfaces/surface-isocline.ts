@@ -8,7 +8,7 @@
 import { surfaceDomain, surfaceEvaluator, validateSurface } from '../../core/math.js';
 import { surfaceD1Near } from './surface-closest.js';
 import type { Point, Surface } from '../../types.js';
-import { cross, dot, len, dist, dist2, div3, lerp2 } from '../../core/vec3.js';
+import { cross, dot, len, dist, dist2, div3, lerp2, clamp } from '../../core/vec3.js';
 
 import { appendToMapArray } from '../../core/kernel-ssot-utils.js';
 
@@ -63,7 +63,7 @@ function onIsocline(F: Field, q: UV): UV {
     const gu = (fieldAt(F, ua, v) - g) / (ua - u), gv = (fieldAt(F, u, va) - g) / (va - v), g2 = gu * gu + gv * gv;
     if (!(g2 > 0)) break;
     const du = -g * gu / g2, dv = -g * gv / g2;
-    u = Math.min(F.U[1], Math.max(F.U[0], u + du)); v = Math.min(F.V[1], Math.max(F.V[0], v + dv));
+    u = clamp(u + du, F.U[0], F.U[1]); v = clamp(v + dv, F.V[0], F.V[1]);
     if (Math.abs(du) <= 1e-15 * (F.U[1] - F.U[0]) && Math.abs(dv) <= 1e-15 * (F.V[1] - F.V[0])) break;
   }
   return [u, v];
@@ -79,16 +79,9 @@ export function catmullRom(p0: readonly number[], p1: readonly number[], p2: rea
   const t2 = t1 + d12;
   const t3 = t2 + (d23 > 1e-15 ? d23 : d12);
   const t = t1 + s * d12;
-  const lerp = (a: readonly number[], b: readonly number[], ta: number, tb: number): UV => {
-    const w = (t - ta) / (tb - ta);
-    return lerp2(a, b, w);
-  };
-  const A1 = lerp(p0, p1, t0, t1);
-  const A2 = lerp(p1, p2, t1, t2);
-  const A3 = lerp(p2, p3, t2, t3);
-  const B1 = lerp(A1, A2, t0, t2);
-  const B2 = lerp(A2, A3, t1, t3);
-  return lerp(B1, B2, t1, t2);
+  const lerp = (a: readonly number[], b: readonly number[], ta: number, tb: number): UV => lerp2(a, b, (t - ta) / (tb - ta));
+  const A1 = lerp(p0, p1, t0, t1), A2 = lerp(p1, p2, t1, t2), A3 = lerp(p2, p3, t2, t3);
+  return lerp(lerp(A1, A2, t0, t2), lerp(A2, A3, t1, t3), t1, t2);
 }
 /** The neighbours of interval i of a point chain (an open one's ends mirrored). */
 export function chainNeighbours(P: readonly (readonly number[])[], i: number, closed: boolean): [readonly number[], readonly number[], readonly number[], readonly number[]] {
@@ -123,47 +116,76 @@ function traceFieldZero(
 ): SurfaceIsocline[] {
   const N = options.grid ?? 32, tol = options.tolerance ?? 1e-7, maxPoints = options.maxPoints ?? 20000;
   if (!Number.isInteger(N) || N < 4 || N > 256) throw new RangeError('surfaceIsoclines: grid must be a whole number from 4 to 256');
-  if (!(tol > 0)) throw new RangeError('surfaceIsoclines: tolerance must be above 0');
+  if (!Number.isFinite(tol) || !(tol > 0)) throw new RangeError('surfaceIsoclines: tolerance must be above 0');
+  if (!Number.isInteger(maxPoints) || maxPoints < 2) throw new RangeError('surfaceIsoclines: maxPoints must be a whole number of at least 2');
   const D = surfaceDomain(surface), F: Field = { S: surface, d, U: D.u, V: D.v, at: surfaceEvaluator(surface), ...(evalFn ? { eval: evalFn } : {}) };
   const us = gridLine(D.u[0], D.u[1], N), vs = gridLine(D.v[0], D.v[1], N);
-  // A degenerate domain side — collapsed to a point (a pole), or along which n·d is 0 throughout (a flat edge square to the
-  // pull) — takes its nodes' sides, and its edges' crossings, from the row just inside it: the field there says nothing (no
-  // normal at a pole; zero all along the other), and an isocline reaching it ends where it is extrapolated to (below).
-  const size = dist(F.at(D.u[1], D.v[1]), F.at(D.u[0], D.v[0])) + dist(F.at(D.u[1], D.v[0]), F.at(D.u[0], D.v[1]));
-  const degenerate = (fixed: 0 | 1, at: number) => {
-    const p = (t: number): UV => fixed ? [D.u[0] + (D.u[1] - D.u[0]) * t, at] : [at, D.v[0] + (D.v[1] - D.v[0]) * t], o = F.at(...p(0)), ts = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1];
-    return ts.every(t => dist(F.at(...p(t)), o) <= 1e-12 * (size + 1)) || [0, ...ts].every(t => Math.abs(fieldAt(F, ...p(t))) <= 1e-9);
+  const lo3 = [Infinity, Infinity, Infinity], hi3 = [-Infinity, -Infinity, -Infinity];
+  for (let a = 0; a <= 4; a++) for (let b = 0; b <= 4; b++) {
+    const p = F.at(us[(a * N) >> 2], vs[(b * N) >> 2]);
+    for (let c = 0; c < 3; c++) { if (p[c] < lo3[c]) lo3[c] = p[c]; if (p[c] > hi3[c]) hi3[c] = p[c]; }
+  }
+  const size = dist(hi3, lo3), PHI = 0.618033988749895, Z = 1e-9;
+  const inspect = (fixed: 0 | 1, at: number, inner: number) => {
+    const ts = fixed ? us : vs, pt = (t: number): UV => fixed ? [t, at] : [at, t], o = F.at(...pt(ts[0]));
+    const mids = Array.from({ length: N }, (_, k) => ts[k] + PHI * (ts[k + 1] - ts[k]));
+    if (!evalFn && [...ts, ...mids].every(t => dist(F.at(...pt(t)), o) <= 1e-11 * (size + 1))) {
+      return { pole: true, cz: new Array<boolean>(N).fill(false), runs: [] as UV[][] };
+    }
+    const gn = ts.map(t => Math.abs(fieldAt(F, ...pt(t))) <= Z);
+    const cz = mids.map((m, k) => gn[k] && gn[k + 1] && Math.abs(fieldAt(F, ...pt(m))) <= Z), runs: UV[][] = [];
+    const bi = (l0: number, h0: number, zLo: boolean) => {
+      let lo = l0, hi = h0;
+      for (let it = 0; it < 50; it++) { const m = (lo + hi) / 2; if ((Math.abs(fieldAt(F, ...pt(m))) <= Z) === zLo) lo = m; else hi = m; }
+      return pt((lo + hi) / 2);
+    };
+    for (let a = 0; a < N; a++) if (cz[a]) {
+      let b = a; while (b + 1 < N && cz[b + 1]) b++;
+      if ([...ts.slice(a, b + 2), ...mids.slice(a, b + 1)].some(t => Math.abs(fixed ? fieldAt(F, t, inner) : fieldAt(F, inner, t)) > 1e-8)) {
+        const r = ts.slice(a, b + 2).map(pt);
+        if (a > 0) r.unshift(bi(ts[a - 1], ts[a], false));
+        if (b + 1 < N) r.push(bi(ts[b + 1], ts[b + 2], true));
+        runs.push(r);
+      }
+      a = b;
+    }
+    return { pole: false, cz, runs };
   };
-  const degV = [degenerate(1, D.v[0]), degenerate(1, D.v[1])], degU = [degenerate(0, D.u[0]), degenerate(0, D.u[1])];
-  const inI = (i: number) => i === 0 && degU[0] ? 1 : i === N && degU[1] ? N - 1 : i, inJ = (j: number) => j === 0 && degV[0] ? 1 : j === N && degV[1] ? N - 1 : j;
+  const bV0 = inspect(1, D.v[0], vs[1]), bV1 = inspect(1, D.v[1], vs[N - 1]);
+  const bU0 = inspect(0, D.u[0], us[1]), bU1 = inspect(0, D.u[1], us[N - 1]);
+  const nodeDeg = (b: ReturnType<typeof inspect>, k: number) => b.pole || (k < N && b.cz[k]) || (k > 0 && b.cz[k - 1]);
+  const edgeDeg = (b: ReturnType<typeof inspect>, k: number) => b.pole || b.cz[k];
+  const coordDeg = (b: ReturnType<typeof inspect>, ts: readonly number[], t: number) =>
+    b.pole || b.cz.some((z, k) => z && t >= ts[k] - 1e-12 && t <= ts[k + 1] + 1e-12);
   const side: boolean[] = [];
-  for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) side.push(sideOf(fieldAt(F, us[inI(i)], vs[inJ(j)])));
+  for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) {
+    const ii = i === 0 && nodeDeg(bU0, j) ? 1 : i === N && nodeDeg(bU1, j) ? N - 1 : i;
+    const jj = j === 0 && nodeDeg(bV0, i) ? 1 : j === N && nodeDeg(bV1, i) ? N - 1 : j;
+    side.push(sideOf(fieldAt(F, us[ii], vs[jj])));
+  }
   const s = (i: number, j: number) => side[i * (N + 1) + j];
-  // Crossings by grid edge: horizontal (i, j)–(i + 1, j) as 2·(i·(N + 1) + j), vertical (i, j)–(i, j + 1) as that + 1.
   const crossing = new Map<number, UV>();
   const crossAt = (id: number): UV => {
     let q = crossing.get(id); if (q) return q;
     const k = id >> 1, i = Math.floor(k / (N + 1)), j = k % (N + 1), vertical = (id & 1) === 1;
-    // (An edge along a degenerate side: bisected along the row inside it, then put on that side.)
-    const ii = vertical ? inI(i) : i, jj = vertical ? j : inJ(j), a: UV = [us[ii], vs[jj]], b: UV = vertical ? [us[ii], vs[jj + 1]] : [us[ii + 1], vs[jj]];
+    const ii = vertical ? (i === 0 && edgeDeg(bU0, j) ? 1 : i === N && edgeDeg(bU1, j) ? N - 1 : i) : i;
+    const jj = vertical ? j : (j === 0 && edgeDeg(bV0, i) ? 1 : j === N && edgeDeg(bV1, i) ? N - 1 : j);
+    const a: UV = [us[ii], vs[jj]], b: UV = vertical ? [us[ii], vs[jj + 1]] : [us[ii + 1], vs[jj]];
     q = bisect(F, a, b, s(i, j));
     if (ii !== i) q = [us[i], q[1]]; else if (jj !== j) q = [q[0], vs[j]];
     crossing.set(id, q); return q;
   };
-  const links = new Map<number, number[]>(), link = (a: number, b: number) => { for (const [x, y] of [[a, b], [b, a]]) { appendToMapArray(links, x, y); } };
+  const links = new Map<number, number[]>(), link = (a: number, b: number) => { for (const [x, y] of [[a, b], [b, a]]) appendToMapArray(links, x, y); };
   for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-    // The cell's edges counter-clockwise: bottom, right, top, left; each with a crossing where its corners' sides differ.
     const c = [s(i, j), s(i + 1, j), s(i + 1, j + 1), s(i, j + 1)];
     const ids = [2 * (i * (N + 1) + j), 2 * ((i + 1) * (N + 1) + j) + 1, 2 * (i * (N + 1) + j + 1), 2 * (i * (N + 1) + j) + 1];
     const hit = [0, 1, 2, 3].filter(e => c[e] !== c[(e + 1) % 4]);
     if (hit.length === 2) link(ids[hit[0]], ids[hit[1]]);
     else if (hit.length === 4) {
-      // A saddle: the centre's side decides which corners join.
       const centre = sideOf(fieldAt(F, (us[i] + us[i + 1]) / 2, (vs[j] + vs[j + 1]) / 2));
       if (centre === c[0]) { link(ids[0], ids[1]); link(ids[2], ids[3]); } else { link(ids[3], ids[0]); link(ids[1], ids[2]); }
     }
   }
-  // Chains: from each end (one link: a crossing on the domain's edge), then the closed ones left.
   const used = new Set<number>(), chains: { closed: boolean; ids: number[] }[] = [];
   const walk = (start: number): number[] => {
     const out = [start]; used.add(start);
@@ -174,19 +196,27 @@ function traceFieldZero(
   for (const id of links.keys()) if (!used.has(id)) chains.push({ closed: true, ids: walk(id) });
   let total = 0;
   const out: SurfaceIsocline[] = [];
+  const pushCapped = (closed: boolean, P: UV[]) => {
+    const minLen = closed ? 3 : 2, rem = maxPoints - total;
+    if (P.length < minLen || rem < minLen) return;
+    const pts = P.length <= rem ? P : closed
+      ? Array.from({ length: rem }, (_, k) => P[Math.floor((k * P.length) / rem)])
+      : Array.from({ length: rem }, (_, k) => P[Math.round((k * (P.length - 1)) / (rem - 1))]);
+    total += pts.length;
+    out.push({ closed, uv: pts });
+  };
   for (const ch of chains) {
+    if (maxPoints - total < (ch.closed ? 3 : 2)) break;
     let P: UV[] = ch.ids.map(crossAt);
     if (P.length < 2) continue;
-    // An end on a degenerate side: its free coordinate extrapolated from the next two points (the row inside gave it as theirs).
     if (!ch.closed && P.length >= 3) for (const [e, n1, n2] of [[0, 1, 2], [P.length - 1, P.length - 2, P.length - 3]]) {
       const q = P[e], a = P[n1], b = P[n2];
-      const onV = (q[1] === D.v[0] && degV[0]) || (q[1] === D.v[1] && degV[1]), onU = (q[0] === D.u[0] && degU[0]) || (q[0] === D.u[1] && degU[1]);
-      if (onV && a[1] !== b[1]) P[e] = [Math.min(D.u[1], Math.max(D.u[0], a[0] + (a[0] - b[0]) * (q[1] - a[1]) / (a[1] - b[1]))), q[1]];
-      else if (onU && a[0] !== b[0]) P[e] = [q[0], Math.min(D.v[1], Math.max(D.v[0], a[1] + (a[1] - b[1]) * (q[0] - a[0]) / (a[0] - b[0])))];
+      const onV = (q[1] === D.v[0] && coordDeg(bV0, us, q[0])) || (q[1] === D.v[1] && coordDeg(bV1, us, q[0]));
+      const onU = (q[0] === D.u[0] && coordDeg(bU0, vs, q[1])) || (q[0] === D.u[1] && coordDeg(bU1, vs, q[1]));
+      if (onV && a[1] !== b[1]) P[e] = [clamp(a[0] + (a[0] - b[0]) * (q[1] - a[1]) / (a[1] - b[1]), D.u[0], D.u[1]), q[1]];
+      else if (onU && a[0] !== b[0]) P[e] = [q[0], clamp(a[1] + (a[1] - b[1]) * (q[0] - a[0]) / (a[0] - b[0]), D.v[0], D.v[1])];
     }
-    // Deduplicate grid-vertex double crossings before refinement so Catmull-Rom never sees zero-length chords (#4367).
-    const domSpan = Math.max(F.U[1] - F.U[0], F.V[1] - F.V[0], 1e-9);
-    const minInitGap = 1e-7 * domSpan;
+    const domSpan = Math.max(F.U[1] - F.U[0], F.V[1] - F.V[0], 1e-9), minInitGap = 1e-7 * domSpan;
     if (P.length > 2) {
       const dedup: UV[] = [P[0]];
       for (let i = 1; i < P.length - 1; i++) {
@@ -195,51 +225,34 @@ function traceFieldZero(
       }
       const last = P[P.length - 1];
       if (!ch.closed || Math.hypot(last[0] - P[0][0], last[1] - P[0][1]) >= minInitGap) {
-        if (dedup.length > 1 && Math.hypot(last[0] - dedup[dedup.length - 1][0], last[1] - dedup[dedup.length - 1][1]) < minInitGap) {
-          dedup[dedup.length - 1] = last;
-        } else {
-          dedup.push(last);
-        }
+        if (dedup.length > 1 && Math.hypot(last[0] - dedup[dedup.length - 1][0], last[1] - dedup[dedup.length - 1][1]) < minInitGap) dedup[dedup.length - 1] = last;
+        else dedup.push(last);
       }
       P = dedup;
       if (P.length < 2) continue;
     }
-    // Points added where the curve through them leaves the isocline (its middle against the middle moved onto it).
     for (let pass = 0; pass < 12; pass++) {
       const next: UV[] = [], intervals = ch.closed ? P.length : P.length - 1;
       let added = 0;
       for (let i = 0; i < P.length; i++) {
         next.push(P[i]);
         if (i >= intervals || total + P.length + added >= maxPoints) continue;
-        // (Points already this close in space — by a pole, where the domain's sides shrink — need nothing between them.)
         const a = P[i], b = P[(i + 1) % P.length]; if (dist(F.at(a[0], a[1]), F.at(b[0], b[1])) <= 4 * tol) continue;
-        // (The curve's middle clamped to the domain: near its edge the curve can bulge past it.)
         const [p0, p1, p2, p3] = chainNeighbours(P, i, ch.closed), c = catmullRom(p0, p1, p2, p3, 0.5);
-        const m: UV = [Math.min(F.U[1], Math.max(F.U[0], c[0])), Math.min(F.V[1], Math.max(F.V[0], c[1]))];
+        const m: UV = [clamp(c[0], F.U[0], F.U[1]), clamp(c[1], F.V[0], F.V[1])];
         const abx = b[0] - a[0], aby = b[1] - a[1], ab2 = abx * abx + aby * aby;
         const projOnChord = (pt: UV) => (ab2 > 1e-24 ? ((pt[0] - a[0]) * abx + (pt[1] - a[1]) * aby) / ab2 : 0.5);
-        let q = onIsocline(F, m);
-        const offCurve = dist(F.at(m[0], m[1]), F.at(q[0], q[1])) > tol;
-        // Guard against non-uniform chord Catmull-Rom overshoot projecting behind `a` or past `b` (#4367).
-        const tq = projOnChord(q);
+        const q = onIsocline(F, m), offCurve = dist(F.at(m[0], m[1]), F.at(q[0], q[1])) > tol, tq = projOnChord(q);
         if (!(tq > 0.05 && tq < 0.95)) {
-          const midUv: UV = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-          const qMid = onIsocline(F, midUv);
-          const tMid = projOnChord(qMid);
-          if (tMid > 0.05 && tMid < 0.95 && (offCurve || dist(F.at(midUv[0], midUv[1]), F.at(qMid[0], qMid[1])) > tol)) {
-            next.push(qMid);
-            added++;
-          }
-        } else if (offCurve) {
-          next.push(q);
-          added++;
-        }
+          const midUv: UV = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])], qMid = onIsocline(F, midUv), tMid = projOnChord(qMid);
+          if (tMid > 0.05 && tMid < 0.95 && (offCurve || dist(F.at(midUv[0], midUv[1]), F.at(qMid[0], qMid[1])) > tol)) { next.push(qMid); added++; }
+        } else if (offCurve) { next.push(q); added++; }
       }
       P = next;
       if (!added) break;
     }
-    total += P.length;
-    out.push({ closed: ch.closed, uv: P });
+    pushCapped(ch.closed, P);
   }
+  for (const b of [bV0, bV1, bU0, bU1]) for (const run of b.runs) pushCapped(false, run);
   return out;
 }

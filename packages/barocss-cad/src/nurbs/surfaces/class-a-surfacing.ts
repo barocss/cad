@@ -679,6 +679,21 @@ export function matchSurfaceBoundary(
       `Class-A matchSurfaceBoundary requires matching boundary pole counts (ref=${refCount}, target=${tgtCount})`,
     );
   }
+  if (options.tangentScale !== undefined && (!Number.isFinite(options.tangentScale) || !(options.tangentScale > 0))) {
+    throw new KernelError('Class-A tangentScale must be a finite positive number');
+  }
+
+  const order = options.continuity;
+  const minDeg = order === 'G3' ? 3 : order === 'G2' ? 2 : 1;
+  const probeTgtIso = surfaceIsoCurveAcrossBoundary(targetSurface, options.targetEdge, 0);
+  if (!isNonRationalClamped(probeTgtIso)) {
+    throw new KernelError('Class-A matchSurfaceBoundary requires a clamped non-rational B-spline or Bézier target surface');
+  }
+  if (probeTgtIso.degree < minDeg || probeTgtIso.controlPoints.length < minDeg + 1) {
+    throw new KernelError(
+      `Class-A ${order} surface boundary matching requires cross-boundary degree >= ${minDeg} and at least ${minDeg + 1} control points`,
+    );
+  }
 
   const nU = targetSurface.controlPoints.length;
   const nV = targetSurface.controlPoints[0].length;
@@ -686,22 +701,67 @@ export function matchSurfaceBoundary(
     Array.from({ length: nV }, (_, j) => [...targetSurface.controlPoints[i][j]] as Point),
   );
 
-  for (let k = 0; k < refCount; k++) {
+  // Couple cross-seam rows via a uniform along-seam Jacobian scale λ so S_tgt(u~, v) matches the
+  // 3-jet of S_ref(u_ref + σ_ref * λ * u~, v) across all (u~, v) — preserving mixed twist S_uv and
+  // variable Jacobian orientation on fan/trapezoidal/sheared non-orthogonal patches (#5210).
+  const rowData = Array.from({ length: refCount }, (_, k) => {
     const tgtIdx = options.reverseTarget ? (tgtCount - 1 - k) : k;
-    const refIsoStart = surfaceIsoCurveAcrossBoundary(refSurface, options.refEdge, k);
-    const refIso = reverseCurveParam(refIsoStart);
+    const refIso = surfaceIsoCurveAcrossBoundary(refSurface, options.refEdge, k);
     const tgtIso = surfaceIsoCurveAcrossBoundary(targetSurface, options.targetEdge, tgtIdx);
+    const rRaw = curveEndpointDerivativesAtStart(refIso);
+    const origD = curveEndpointDerivativesAtStart(tgtIso);
+    return {
+      tgtIdx,
+      tgtIso,
+      p: rRaw.p,
+      d1: neg(rRaw.d1),
+      d2: rRaw.d2,
+      d3: neg(rRaw.d3),
+      origSpeed: len(origD.d1),
+    };
+  });
 
-    const matchedIso = matchCurveContinuity(refIso, tgtIso, {
-      refEnd: 'end',
-      targetEnd: 'start',
-      continuity: options.continuity,
-      ...(options.tangentScale !== undefined ? { tangentScale: options.tangentScale } : {}),
-    }).curve;
+  let sumRefSpeed = 0;
+  let sumOrigSpeed = 0;
+  for (let k = 0; k < refCount; k++) {
+    sumRefSpeed += len(rowData[k].d1);
+    sumOrigSpeed += rowData[k].origSpeed;
+  }
+  const lambda = options.tangentScale !== undefined
+    ? options.tangentScale
+    : (sumRefSpeed > 1e-12 && sumOrigSpeed > 1e-6 ? Math.max(1e-4, sumOrigSpeed / sumRefSpeed) : 1);
+
+  const deg = probeTgtIso.degree;
+  const U = probeTgtIso.knots;
+  const a = U[deg];
+  const d1Span = U[deg + 1] - a;
+  const d2Span = deg >= 2 ? U[deg + 2] - a : 1;
+  const d3Span = deg >= 3 ? U[deg + 3] - a : 1;
+
+  for (let k = 0; k < refCount; k++) {
+    const { tgtIdx, tgtIso, p, d1, d2, d3 } = rowData[k];
+    const pts: Point[] = tgtIso.controlPoints.map(pt => [pt[0], pt[1], pt[2]] as Point);
+    pts[0] = [p[0], p[1], p[2]];
+
+    if (order !== 'G0') {
+      const qD1 = scale(d1, lambda);
+      pts[1] = addScaled(pts[0], qD1, d1Span / deg);
+      if (order === 'G2' || order === 'G3') {
+        const qD2 = scale(d2, lambda * lambda);
+        const p1_1 = addScaled(qD1, qD2, d1Span / (deg - 1));
+        pts[2] = addScaled(pts[1], p1_1, d2Span / deg);
+        if (order === 'G3') {
+          const qD3 = scale(d3, lambda * lambda * lambda);
+          const p1_2 = addScaled(qD2, qD3, d1Span / (deg - 2));
+          const p2_1 = addScaled(p1_1, p1_2, d2Span / (deg - 1));
+          pts[3] = addScaled(pts[2], p2_1, d3Span / deg);
+        }
+      }
+    }
 
     const restoredPts = (options.targetEdge === 'u1' || options.targetEdge === 'v1')
-      ? [...matchedIso.controlPoints].reverse()
-      : matchedIso.controlPoints;
+      ? [...pts].reverse()
+      : pts;
 
     if (options.targetEdge === 'u0' || options.targetEdge === 'u1') {
       for (let i = 0; i < nU; i++) newCP[i][tgtIdx] = restoredPts[i];
@@ -730,6 +790,30 @@ export function matchSurfaceBoundary(
 // ---- 3. Curvature Comb & Zebra Highlight Diagnostics ----
 
 /**
+ * Nudges an exact C0/C1 interior knot parameter (`degree - multiplicity < 2`) into the wider adjacent
+ * open elementary knot span so second-derivative evaluation computes a well-defined span-interior limit (#5210).
+ */
+function safeKnotParam(knots: readonly number[], degree: number, count: number, param: number): number {
+  const left = knots[degree], right = knots[count];
+  if (!(param > left && param < right)) return param;
+  let mult = 0, prev = left, next = right;
+  for (let i = 0; i < knots.length; i++) {
+    const k = knots[i];
+    if (k === param) mult++;
+    else if (k < param && k > prev) prev = k;
+    else if (k > param && k < next) next = k;
+  }
+  if (mult === 0 || degree - mult >= 2) return param;
+  const spanR = next - param, spanL = param - prev;
+  if (spanR >= spanL && spanR > 0) {
+    const d = Math.max(1e-9 * spanR, 64 * Number.EPSILON * Math.max(1, Math.abs(param), Math.abs(next)));
+    return d < 0.5 * spanR ? param + d : 0.5 * (param + next);
+  }
+  const d = Math.max(1e-9 * spanL, 64 * Number.EPSILON * Math.max(1, Math.abs(param), Math.abs(prev)));
+  return d < 0.5 * spanL ? param - d : 0.5 * (prev + param);
+}
+
+/**
  * Evaluates a Class-A curvature comb along a curve, reporting curvature extrema,
  * inflection point count, discrete bending energy, and 3D comb tip coordinates.
  */
@@ -741,6 +825,9 @@ export function sampleCurvatureComb(
   const [t0, t1] = curveDomain(curve);
   const count = countInRange(options.samples ?? 41, 5, 16_384, 'comb sample count');
   const combScale = options.combScale ?? 10.0;
+  if (!Number.isFinite(combScale) || !(combScale > 0)) {
+    throw new KernelError('Class-A combScale must be a finite positive number');
+  }
 
   const samples: CurvatureCombSample[] = [];
   let maxCurv = 0;
@@ -749,10 +836,12 @@ export function sampleCurvatureComb(
   let inflectionCount = 0;
   let prevKVec: Point | null = null;
   let prevPt: Point | null = null;
+  const nPoles = curve.controlPoints.length;
 
   for (let i = 0; i < count; i++) {
     const t = t0 + ((t1 - t0) * i) / (count - 1);
-    const c = evaluateCurveCurvature(curve, t);
+    const tEval = safeKnotParam(curve.knots, curve.degree, nPoles, t);
+    const c = evaluateCurveCurvature(curve, tEval);
     const pt = c.derivatives.point;
     const k = c.curvaturePer;
     const kVec = c.curvatureVectorPer;
@@ -799,12 +888,25 @@ export function evaluateZebraField(surface: Surface, options: ZebraFieldOptions 
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
   const nu = countInRange(options.samplesU ?? 16, 4, 512, 'zebra U count');
   const nv = countInRange(options.samplesV ?? 16, 4, 512, 'zebra V count');
-  const V = unit(options.viewDirection ?? [0, 0, 1]);
-  const axis = unit(options.stripeAxis ?? [0, 1, 0]);
-  const stripeCount = Math.max(1, options.stripeCount ?? 12);
+  const rawView = options.viewDirection ?? [0, 0, 1];
+  const rawAxis = options.stripeAxis ?? [0, 1, 0];
+  if (!rawView.every(Number.isFinite) || !(len(rawView) > 0)) {
+    throw new KernelError('Class-A zebra viewDirection must be a finite nonzero vector');
+  }
+  if (!rawAxis.every(Number.isFinite) || !(len(rawAxis) > 0)) {
+    throw new KernelError('Class-A zebra stripeAxis must be a finite nonzero vector');
+  }
+  const V = unit(rawView);
+  const axis = unit(rawAxis);
+  const stripeCount = options.stripeCount ?? 12;
+  if (!Number.isFinite(stripeCount) || !(stripeCount > 0)) {
+    throw new KernelError('Class-A stripeCount must be a finite positive number');
+  }
 
   const duStep = (u1 - u0) / (nu - 1);
   const dvStep = (v1 - v0) / (nv - 1);
+  const nPolesU = surface.controlPoints.length;
+  const nPolesV = surface.controlPoints[0].length;
   const samples: ZebraSample[] = [];
   let maxMean = 0;
   let maxGauss = 0;
@@ -812,9 +914,11 @@ export function evaluateZebraField(surface: Surface, options: ZebraFieldOptions 
 
   for (let i = 0; i < nu; i++) {
     const u = u0 + duStep * i;
+    const uEval = safeKnotParam(surface.knotsU, surface.degreeU, nPolesU, u);
     for (let j = 0; j < nv; j++) {
       const v = v0 + dvStep * j;
-      const c = evaluateSurfaceCurvature(surface, u, v);
+      const vEval = safeKnotParam(surface.knotsV, surface.degreeV, nPolesV, v);
+      const c = evaluateSurfaceCurvature(surface, uEval, vEval);
       const N = c.unitNormal;
       const vn = dot(V, N);
       const R = dir3(scale(N, 2 * vn), V);
@@ -882,14 +986,21 @@ function discreteBendingEnergy(cp: readonly (readonly Point[])[]): number {
 }
 
 /**
- * Smooths interior control points of a NURBS surface by minimizing discrete thin-plate bending
- * and twist energy while strictly locking boundary rings to preserve G0, G1, or G2 continuity.
+ * Smooths interior control points of a NURBS surface by minimizing discrete 4th-order thin-plate
+ * bending and mixed-twist energy while strictly locking boundary rings to preserve G0, G1, or G2 continuity.
  */
 export function fairSurface(surface: Surface, options: SurfaceFairingOptions = {}): SurfaceFairingResult {
   validateSurface(surface);
   const iters = countInRange(options.iterations ?? 20, 1, 10_000, 'fairing iteration count');
-  const alpha = clamp(options.stepFactor ?? 0.22, 0.01, 0.45);
-  const fidelity = Math.max(0, options.fidelityWeight ?? 0.05);
+  const rawStep = options.stepFactor ?? 0.22;
+  if (!Number.isFinite(rawStep) || !(rawStep > 0)) {
+    throw new KernelError('Class-A fairing stepFactor must be a finite positive number');
+  }
+  const alpha = clamp(rawStep, 0.01, 0.45);
+  const fidelity = options.fidelityWeight ?? 0.05;
+  if (!Number.isFinite(fidelity) || fidelity < 0) {
+    throw new KernelError('Class-A fairing fidelityWeight must be a finite nonnegative number');
+  }
   const lockRings = options.preserveContinuity === 'G2' ? 3 : options.preserveContinuity === 'G0' ? 1 : 2;
 
   const nU = surface.controlPoints.length;
@@ -914,32 +1025,111 @@ export function fairSurface(surface: Surface, options: SurfaceFairingOptions = {
     Array.from({ length: nV }, (_, j) => [orig[i][j][0], orig[i][j][1], orig[i][j][2]] as Point),
   );
 
-  const energyBefore = discreteBendingEnergy(cur);
-
-  for (let it = 0; it < iters; it++) {
-    const next: Point[][] = Array.from({ length: nU }, (_, i) =>
-      Array.from({ length: nV }, (_, j) => [cur[i][j][0], cur[i][j][1], cur[i][j][2]] as Point),
-    );
+  const wFid = 13 * fidelity;
+  const fidelityEnergy = (cp: readonly (readonly Point[])[]): number => {
+    if (wFid === 0) return 0;
+    let sum = 0;
     for (let i = lockRings; i < nU - lockRings; i++) {
       for (let j = lockRings; j < nV - lockRings; j++) {
-        const lap: Point = [
-          0.25 * (cur[i - 1][j][0] + cur[i + 1][j][0] + cur[i][j - 1][0] + cur[i][j + 1][0]) - cur[i][j][0],
-          0.25 * (cur[i - 1][j][1] + cur[i + 1][j][1] + cur[i][j - 1][1] + cur[i][j + 1][1]) - cur[i][j][1],
-          0.25 * (cur[i - 1][j][2] + cur[i + 1][j][2] + cur[i][j - 1][2] + cur[i][j + 1][2]) - cur[i][j][2],
-        ];
-        const pull: Point = [
-          orig[i][j][0] - cur[i][j][0],
-          orig[i][j][1] - cur[i][j][1],
-          orig[i][j][2] - cur[i][j][2],
-        ];
-        next[i][j] = [
-          cur[i][j][0] + alpha * (lap[0] + fidelity * pull[0]),
-          cur[i][j][1] + alpha * (lap[1] + fidelity * pull[1]),
-          cur[i][j][2] + alpha * (lap[2] + fidelity * pull[2]),
-        ];
+        const d = sub(cp[i][j], orig[i][j]);
+        sum += dot(d, d);
       }
     }
-    cur = next;
+    return wFid * sum;
+  };
+
+  const energyBefore = discreteBendingEnergy(cur);
+  let curObj = energyBefore;
+
+  const uDiff = (cp: readonly (readonly Point[])[], a: number, b: number): Point =>
+    subScaled(add(cp[a - 1][b], cp[a + 1][b]), cp[a][b], 2);
+  const vDiff = (cp: readonly (readonly Point[])[], a: number, b: number): Point =>
+    subScaled(add(cp[a][b - 1], cp[a][b + 1]), cp[a][b], 2);
+  const twistDiff = (cp: readonly (readonly Point[])[], a: number, b: number): Point =>
+    sub(add(cp[a + 1][b + 1], cp[a - 1][b - 1]), add(cp[a + 1][b - 1], cp[a - 1][b + 1]));
+
+  for (let it = 0; it < iters; it++) {
+    const grad: Point[][] = Array.from({ length: nU }, () =>
+      Array.from({ length: nV }, () => [0, 0, 0] as Point),
+    );
+    const diag: number[][] = Array.from({ length: nU }, () => new Array<number>(nV).fill(1));
+    let maxGrad2 = 0;
+
+    for (let i = lockRings; i < nU - lockRings; i++) {
+      for (let j = lockRings; j < nV - lockRings; j++) {
+        let gx = 0, gy = 0, gz = 0, d = wFid;
+        // Exact ∂(1/2 E_bend)/∂P_{i,j} across U-bending, V-bending, and mixed-twist stencils (#5210).
+        if (i - 1 >= 1) {
+          const u = uDiff(cur, i - 1, j);
+          gx += u[0]; gy += u[1]; gz += u[2]; d += 1;
+        }
+        if (i >= 1 && i + 1 < nU) {
+          const u = uDiff(cur, i, j);
+          gx -= 2 * u[0]; gy -= 2 * u[1]; gz -= 2 * u[2]; d += 4;
+        }
+        if (i + 1 <= nU - 2) {
+          const u = uDiff(cur, i + 1, j);
+          gx += u[0]; gy += u[1]; gz += u[2]; d += 1;
+        }
+        if (j - 1 >= 1) {
+          const v = vDiff(cur, i, j - 1);
+          gx += v[0]; gy += v[1]; gz += v[2]; d += 1;
+        }
+        if (j >= 1 && j + 1 < nV) {
+          const v = vDiff(cur, i, j);
+          gx -= 2 * v[0]; gy -= 2 * v[1]; gz -= 2 * v[2]; d += 4;
+        }
+        if (j + 1 <= nV - 2) {
+          const v = vDiff(cur, i, j + 1);
+          gx += v[0]; gy += v[1]; gz += v[2]; d += 1;
+        }
+        for (const [di, dj, sgn] of [[-1, -1, 0.25], [1, 1, 0.25], [-1, 1, -0.25], [1, -1, -0.25]] as const) {
+          const a = i + di, b = j + dj;
+          if (a >= 1 && a + 1 < nU && b >= 1 && b + 1 < nV) {
+            const tw = twistDiff(cur, a, b);
+            gx += sgn * tw[0]; gy += sgn * tw[1]; gz += sgn * tw[2]; d += 0.25;
+          }
+        }
+        if (wFid > 0) {
+          gx += wFid * (cur[i][j][0] - orig[i][j][0]);
+          gy += wFid * (cur[i][j][1] - orig[i][j][1]);
+          gz += wFid * (cur[i][j][2] - orig[i][j][2]);
+        }
+        grad[i][j] = [gx, gy, gz];
+        diag[i][j] = d;
+        const g2 = gx * gx + gy * gy + gz * gz;
+        if (g2 > maxGrad2) maxGrad2 = g2;
+      }
+    }
+    if (!(maxGrad2 > 1e-24)) break;
+
+    let step = 2 * alpha;
+    let accepted = false;
+    while (step > 1e-9) {
+      const next: Point[][] = Array.from({ length: nU }, (_, i) =>
+        Array.from({ length: nV }, (_, j) => [cur[i][j][0], cur[i][j][1], cur[i][j][2]] as Point),
+      );
+      for (let i = lockRings; i < nU - lockRings; i++) {
+        for (let j = lockRings; j < nV - lockRings; j++) {
+          const s = step / diag[i][j];
+          const g = grad[i][j];
+          next[i][j] = [
+            cur[i][j][0] - s * g[0],
+            cur[i][j][1] - s * g[1],
+            cur[i][j][2] - s * g[2],
+          ];
+        }
+      }
+      const nextObj = discreteBendingEnergy(next) + fidelityEnergy(next);
+      if (nextObj <= curObj) {
+        cur = next;
+        curObj = nextObj;
+        accepted = true;
+        break;
+      }
+      step *= 0.5;
+    }
+    if (!accepted) break;
   }
 
   let maxDisplacementMM = 0;

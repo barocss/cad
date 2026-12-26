@@ -5,7 +5,7 @@ import { circleOf } from '../../brep/brep-tessellate.js';
 import { cross, dot, len, sub, unit, subScaled, clamp, len2, unitCross } from '../../core/vec3.js';
 import type { Point, Surface, XY } from '../../types.js';
 
-import { makeCurve } from '../../core/math.js';
+import { evaluateCurve, makeCurve } from '../../core/math.js';
 
 /** About the axis through c along a (frame e1, e2): the meridian profile in (ρ, h), h along a from c. */
 export interface Revolution {
@@ -15,42 +15,33 @@ export interface Revolution {
   readonly patch?: { readonly th0: number; readonly span: number; readonly s0: number; readonly s1: number };
 }
 const TAU = 2 * Math.PI, wrap = (x: number) => ((x % TAU) + TAU) % TAU;
+const proj = (R: Revolution, x0: number, x1: number, x2: number) => {
+  const dx = x0 - R.c[0], dy = x1 - R.c[1], dz = x2 - R.c[2], [ax, ay, az] = R.a, h = dx * ax + dy * ay + dz * az;
+  const rho = Math.hypot(dx - ax * h, dy - ay * h, dz - az * h), pr = R.profile;
+  const sc = Math.max(1, Math.abs(x0), Math.abs(x1), Math.abs(x2), Math.abs(h),
+    pr.kind === 'line' ? Math.hypot(pr.p[0], pr.p[1]) + Math.hypot(pr.q[0], pr.q[1]) : pr.r + Math.hypot(pr.c[0], pr.c[1]));
+  const axial = rho <= 1e-12 * sc;
+  const th = axial ? (R.patch ? R.patch.th0 + 0.5 * R.patch.span : 0)
+    : Math.atan2(dx * R.e2[0] + dy * R.e2[1] + dz * R.e2[2], dx * R.e1[0] + dy * R.e1[1] + dz * R.e1[2]);
+  const s = pr.kind === 'line'
+    ? ((rho - pr.p[0]) * (pr.q[0] - pr.p[0]) + (h - pr.p[1]) * (pr.q[1] - pr.p[1])) / ((pr.q[0] - pr.p[0]) ** 2 + (pr.q[1] - pr.p[1]) ** 2)
+    : Math.atan2(h - pr.c[1], rho - pr.c[0]);
+  return { axial, th, s };
+};
 /** A point's place on a surface of revolution: its angle about the axis and its profile coordinate. */
 export function revolutionCoords(R: Revolution, x: Point): [number, number] {
-  const dx = x[0] - R.c[0], dy = x[1] - R.c[1], dz = x[2] - R.c[2];
-  const ax = R.a[0], ay = R.a[1], az = R.a[2];
-  const h = dx * ax + dy * ay + dz * az;
-  const rx = dx - ax * h, ry = dy - ay * h, rz = dz - az * h;
-  const rho = Math.hypot(rx, ry, rz);
-  const th = Math.atan2(dx * R.e2[0] + dy * R.e2[1] + dz * R.e2[2], dx * R.e1[0] + dy * R.e1[1] + dz * R.e1[2]);
-  const pr = R.profile;
-  if (pr.kind === 'line') {
-    const px = pr.q[0] - pr.p[0], py = pr.q[1] - pr.p[1];
-    return [th, ((rho - pr.p[0]) * px + (h - pr.p[1]) * py) / (px * px + py * py)];
-  }
-  return [th, Math.atan2(h - pr.c[1], rho - pr.c[0])];
+  const q = proj(R, x[0], x[1], x[2]);
+  return [q.th, q.s];
 }
 /** Zero-allocation patch margin at world coordinates (x, y, z). */
 export function patchMarginXYZ(R: Revolution, x0: number, x1: number, x2: number): number {
   const P = R.patch;
   if (!P) return Infinity;
-  const dx = x0 - R.c[0], dy = x1 - R.c[1], dz = x2 - R.c[2];
-  const ax = R.a[0], ay = R.a[1], az = R.a[2];
-  const h = dx * ax + dy * ay + dz * az;
-  const rx = dx - ax * h, ry = dy - ay * h, rz = dz - az * h;
-  const rho = Math.hypot(rx, ry, rz);
-  const th = Math.atan2(dx * R.e2[0] + dy * R.e2[1] + dz * R.e2[2], dx * R.e1[0] + dy * R.e1[1] + dz * R.e1[2]);
+  const { axial, th, s } = proj(R, x0, x1, x2);
   const a = wrap(th - P.th0);
-  const angle = a <= P.span ? Math.min(a, P.span - a) : -Math.min(a - P.span, TAU - a);
-  const pr = R.profile;
-  if (pr.kind === 'line') {
-    const px = pr.q[0] - pr.p[0], py = pr.q[1] - pr.p[1];
-    const s = ((rho - pr.p[0]) * px + (h - pr.p[1]) * py) / (px * px + py * py);
-    return Math.min(angle, Math.min(s - P.s0, P.s1 - s));
-  }
-  const s = Math.atan2(h - pr.c[1], rho - pr.c[0]);
-  const lo = P.s0 < P.s1 ? P.s0 : P.s1, hi = P.s0 < P.s1 ? P.s1 : P.s0, w = wrap(s - lo);
-  const span = hi - lo;
+  const angle = P.span <= 0 ? -Infinity : axial ? Infinity : a <= P.span ? Math.min(a, P.span - a) : -Math.min(a - P.span, TAU - a);
+  if (R.profile.kind === 'line') return Math.min(angle, Math.min(s - P.s0, P.s1 - s));
+  const lo = P.s0 < P.s1 ? P.s0 : P.s1, span = Math.abs(P.s1 - P.s0), w = wrap(s - lo);
   return Math.min(angle, w <= span ? Math.min(w, span - w) : -Math.min(w - span, TAU - w));
 }
 /** Whether a point's coordinates lie on the patch (with a margin in angle and profile). */
@@ -68,6 +59,11 @@ export function patchMargin(R: Revolution, x: Point): number {
 }
 
 export function revolutionOf(S: Surface, size: number): Revolution | null {
+  const arcSpan = (crv: ReturnType<typeof makeCurve>, a0: number, a1: number, fn: (p: Point) => number): [number, number] => {
+    const f0 = fn(evaluateCurve(crv, a0)), fE = wrap(fn(evaluateCurve(crv, a1)) - f0) || TAU, fM = wrap(fn(evaluateCurve(crv, 0.5 * (a0 + a1))) - f0);
+    const sp = fM <= fE ? fE : TAU - fE;
+    return [fM <= fE ? f0 : f0 - sp, sp];
+  };
   for (const along of [0, 1] as const) {
     const rows = along === 0 ? S.controlPoints[0].map((_, j) => S.controlPoints.map(r => r[j])) : S.controlPoints;
     const wts = along === 0 ? S.weights[0].map((_, j) => S.weights.map(r => r[j])) : S.weights;
@@ -83,17 +79,24 @@ export function revolutionOf(S: Surface, size: number): Revolution | null {
     if (!real.every(q => len(cross(unitCross(q.e1, q.e2), a)) < 1e-9 && len(cross(sub(q.c, c), a)) < 1e-7 * size)) continue;
     const prof: Point[] = rows.map(r => r[0] as Point), pw = wts.map(w => w[0]), pk = along === 0 ? S.knotsV : S.knotsU, pd = along === 0 ? S.degreeV : S.degreeU;
     const e1 = unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1);
-    const mer = (p: Point): XY => { const d = sub(p, c), h = dot(d, a); return [len(subScaled(d, a, h)), h]; };
-    // The patch's angles: those of a circle across it, from its start through its middle to its end.
-    const row = circles.findIndex(q => q !== 'pole'), cps = rows[row], ang = (p: Point) => { const d = sub(p, c); return Math.atan2(dot(d, e2), dot(d, e1)); };
-    const th0 = ang(cps[0] as Point), thE = wrap(ang(cps[cps.length - 1] as Point) - th0) || TAU, thM = wrap(ang(cps[Math.floor(cps.length / 2)] as Point) - th0);
-    const span = thM <= thE ? thE : TAU - thE, start = thM <= thE ? th0 : th0 - span;
-    if (pd === 1 && prof.length === 2) return { c, a, e1, e2, profile: { kind: 'line', p: mer(prof[0]), q: mer(prof[1]) }, patch: { th0: start, span, s0: 0, s1: 1 } };
-    const k = circleOf(makeCurve('p', pd, [...pk], prof, pw.map(w => w / pw[0])));
+    const mc = makeCurve('p', pd, [...pk], prof, pw.map(w => w / pw[0])), t0 = pk[pd], t1 = pk[prof.length];
+    let bestR = -1, ur: Point = e1;
+    for (let m = 0; m <= 4; m++) {
+      const d = sub(evaluateCurve(mc, t0 + ((t1 - t0) * m) / 4), c), rv = subScaled(d, a, dot(d, a)), rl = len(rv);
+      if (rl > bestR) { bestR = rl; if (rl > 0) ur = unit(rv); }
+    }
+    const mer = (p: Point): XY => { const d = sub(p, c); return [dot(d, ur), dot(d, a)]; };
+    let row = circles.findIndex((q, j) => q !== 'pole' && dot(sub(rows[j][0] as Point, c), ur) > 0);
+    if (row < 0) row = circles.findIndex(q => q !== 'pole');
+    const cps = rows[row], mcRow = makeCurve('r', 2, [...knots], cps, wts[row].map(w => w / wts[row][0]));
+    const [start, span] = arcSpan(mcRow, knots[2], knots[cps.length], p => { const d = sub(p, c); return Math.atan2(dot(d, e2), dot(d, e1)); });
+    if (pd === 1 && prof.length === 2) {
+      const p0 = mer(prof[0]), p1 = mer(prof[1]);
+      return { c, a, e1, e2, profile: { kind: 'line', p: [Math.max(0, p0[0]), p0[1]], q: [Math.max(0, p1[0]), p1[1]] }, patch: { th0: start, span, s0: 0, s1: 1 } };
+    }
+    const k = circleOf(mc);
     if (k && Math.abs(dot(unitCross(k.e1, k.e2), a)) < 1e-9) {
-      const C = mer(k.c), phi = (p: Point) => { const m = mer(p); return Math.atan2(m[1] - C[1], m[0] - C[0]); };
-      const f0 = phi(prof[0]), fE = wrap(phi(prof[prof.length - 1]) - f0) || TAU, fM = wrap(phi(prof[Math.floor(prof.length / 2)]) - f0);
-      const fs = fM <= fE ? fE : TAU - fE, fstart = fM <= fE ? f0 : f0 - fs;
+      const C = mer(k.c), [fstart, fs] = arcSpan(mc, t0, t1, p => { const m = mer(p); return Math.atan2(m[1] - C[1], m[0] - C[0]); });
       return { c, a, e1, e2, profile: { kind: 'arc', c: C, r: k.r }, patch: { th0: start, span, s0: fstart, s1: fstart + fs } };
     }
   }

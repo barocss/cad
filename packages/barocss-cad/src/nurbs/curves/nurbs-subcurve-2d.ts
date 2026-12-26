@@ -40,23 +40,7 @@ export function findSpan(n: number, p: number, u: number, U: readonly number[]):
 }
 
 export function basisFuns(span: number, u: number, p: number, U: readonly number[]): number[] {
-  const N = new Array<number>(p + 1).fill(0);
-  const left = new Array<number>(p + 1).fill(0);
-  const right = new Array<number>(p + 1).fill(0);
-  N[0] = 1;
-  for (let j = 1; j <= p; j++) {
-    left[j] = u - U[span + 1 - j];
-    right[j] = U[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      const denom = right[r + 1] + left[j - r];
-      const temp = denom === 0 ? 0 : N[r] / denom;
-      N[r] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    N[j] = saved;
-  }
-  return N;
+  return bsplineBasisDersAtSpan(span, u, p, U, 0)[0];
 }
 
 /** Basis functions N_{i,p}(u) and first derivatives dN_{i,p}/du (NURBS Book A2.3). */

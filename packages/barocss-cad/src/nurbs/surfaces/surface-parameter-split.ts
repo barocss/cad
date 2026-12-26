@@ -1,11 +1,11 @@
 import { surfaceDomain, evaluateSurface, makeSurface } from '../../core/math.js';
 import { insertSurfaceKnot } from './surface-knot-insertion.js';
 import type { SurfaceKnotInsertionProvenance, SurfaceKnotUnchangedPole, SurfaceKnotGridCount } from './surface-knot-insertion.js';
-import { compileCadModel } from '../../model-compiler.js';
-import { admitNurbsSurface, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, safeMidpoint as midpoint, snapshotNurbsData, surfaceSourceLiteral } from '../curves/curve-source.js';
+import { admitNurbsSurface, compileNurbsObjectsSource, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, safeMidpoint as midpoint, snapshotNurbsData, surfaceGridCount as grid } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Model, Point, SurfaceDomain } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
+import { dist } from '../../core/vec3.js';
 
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
@@ -53,12 +53,9 @@ const snapshot = (input: unknown): unknown => snapshotNurbsData(input, LABEL, 40
 const record = (input: unknown, fields: string[]): Record<string, unknown> => requireExactRecord(input, fields, LABEL);
 const id = (input: unknown): string => requireAsciiId48(input, LABEL);
 const admit = (input: unknown): Surface => admitNurbsSurface(input, LABEL);
-function grid(surface: Surface): SurfaceKnotGridCount {
-  const u = surface.controlPoints.length, v = surface.controlPoints[0].length; return { u, v, total: u * v };
-}
 /** Two increasing-parameter native patches, split through existing Surface refinement. */
 export function splitSurfaceAtParameter(input: Surface, options: SurfaceParameterSplitOptions): SurfaceParameterSplitResult {
-  try {
+  return runLabeledNurbs(LABEL, 'invalid original Surface/split options', () => {
     const originalData = snapshot(input), optionData = snapshot(options), original = admit(originalData);
     const settings = record(optionData, ['axis', 'parameter', 'lowerSurfaceId', 'upperSurfaceId']);
     check(settings.axis === 'u' || settings.axis === 'v', 'selected axis must be u or v');
@@ -97,13 +94,8 @@ export function splitSurfaceAtParameter(input: Surface, options: SurfaceParamete
       return { surface, provenance: { side, surfaceId, poleMappings, selectedKnots, nonselectedKnots: nonselected.map((value, i) => ({ childKnotIndex: i, refinedKnotIndex: i, value, origin: 'refined-copy' })) } };
     };
     const stagedLower = makeChild('lower', lowerId), stagedUpper = makeChild('upper', upperId);
-    const source = '@model ' + original.id + ' { version:0; length-unit:mm; ' + surfaceSourceLiteral(stagedLower.surface, LABEL) + ' ' + surfaceSourceLiteral(stagedUpper.surface, LABEL) + ' }\n';
-    check(source.length <= 262144, 'generated source exceeds compiler bound');
-    const compiled = compileCadModel(source, { sourceVersion: 0 });
-    check(compiled.ok, 'actual two-Surface source0 compilation required' + (compiled.ok ? '' : ': ' + compiled.diagnostics.map(d => d.message).join('; ')));
-    const expected: Model = { name: original.id, version: 0, lengthUnit: 'mm', objects: [stagedLower.surface, stagedUpper.surface] };
-    check(sameData(compiled.model, expected), 'actual source0 must preserve complete two-Surface Model/order/IDs/knot/weight/coordinate bits');
-    const [lower, upper] = compiled.model.objects as Surface[], lowerDomain = surfaceDomain(lower), upperDomain = surfaceDomain(upper);
+    const { source, model } = compileNurbsObjectsSource(original.id, [stagedLower.surface, stagedUpper.surface], LABEL);
+    const [lower, upper] = model.objects as Surface[], lowerDomain = surfaceDomain(lower), upperDomain = surfaceDomain(upper);
     check(Object.is(lowerDomain[axis][0], originalDomain[axis][0]) && Object.is(upperDomain[axis][1], originalDomain[axis][1]) && lowerDomain[axis][1] === parameter && upperDomain[axis][0] === parameter
       && sameData(lowerDomain[other], originalDomain[other]) && sameData(upperDomain[other], originalDomain[other]), 'actual child domains must partition original numeric parameter and retain outer/nonselected endpoint bits');
     for (const child of [{ surface: lower, provenance: stagedLower.provenance }, { surface: upper, provenance: stagedUpper.provenance }]) {
@@ -118,13 +110,13 @@ export function splitSurfaceAtParameter(input: Surface, options: SurfaceParamete
     const [min, max] = originalDomain[other], mid = midpoint(min, max), perpendicular = mid > min && mid < max ? [min, mid, max] : [min, max];
     const observations = ([{ side: 'lower' as const, surface: lower, domain: lowerDomain }, { side: 'upper' as const, surface: upper, domain: upperDomain }]).flatMap(child =>
       samples(axis === 'u' ? child.surface.knotsU : child.surface.knotsV, child.domain[axis]).flatMap(parameter => perpendicular.map(fixed => {
-        const u = axis === 'u' ? parameter : fixed, v = axis === 'u' ? fixed : parameter, originalPointMM = evaluateSurface(original, u, v), childPointMM = evaluateSurface(child.surface, u, v), differenceMM = Math.hypot(...childPointMM.map((n, i) => n - originalPointMM[i]));
+        const u = axis === 'u' ? parameter : fixed, v = axis === 'u' ? fixed : parameter, originalPointMM = evaluateSurface(original, u, v), childPointMM = evaluateSurface(child.surface, u, v), differenceMM = dist(childPointMM, originalPointMM);
         check(Number.isFinite(differenceMM) && differenceMM <= 1e-7, 'local original/child point observation exceeds 1e-7 mm');
         return { side: child.side, surfaceId: child.surface.id, u, v, originalPoint: originalPointMM, childPoint: childPointMM, difference: differenceMM };
       })));
     check(observations.length <= 128, 'native observation bound exceeded');
     const lowerCut = lowerDomain[axis][1], upperCut = upperDomain[axis][0];
-    return copyCadData({ original, refined, lower, upper, source, sourceVersion: 0, model: compiled.model,
+    return copyCadData({ original, refined, lower, upper, source, sourceVersion: 0, model,
       provenance: { kind: 'surface-parameter-split', sourceSurfaceId: original.id, axis, parameter, firstRefinedKnotIndex: first, refinement, lower: stagedLower.provenance, upper: stagedUpper.provenance, shared },
       report: { kind: 'surface-parameter-split', surfaceId: original.id, lengthUnit: 'mm', axis, parameter, selectedDegree: degree, originalMultiplicity, requiredInsertions, refinedMultiplicity: degree,
         grids: { original: grid(original), refined: refinedGrid, lower: grid(lower), upper: grid(upper) }, domains: { original: originalDomain, refined: refinedDomain, lower: lowerDomain, upper: upperDomain },
@@ -133,8 +125,5 @@ export function splitSurfaceAtParameter(input: Surface, options: SurfaceParamete
         derivativeSemantics: 'native-guards-unchanged', shared, observations, maximumObservedDifference: Math.max(...observations.map(o => o.difference)), authority: 'original-surface-coefficients',
         geometricValidity: 'not-certified', topologyCertified: false, solid: false,
         limits: { maximumGridAxis: 16, maximumPoles: 256, maximumDegree: 3, authoredIdCharacters: 48, snapshotValues: 4096, snapshotDepth: 8, arrayElements: 64, recordFields: 8, stringCharacters: 128, maximumObservations: 128, observationComparison: 1e-7 } } });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'invalid original Surface/split options';
-    throw new Error((message.startsWith(LABEL) ? message : LABEL + ': ' + message).slice(0, 1024), { cause: error });
-  }
+  });
 }
