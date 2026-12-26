@@ -4,7 +4,7 @@ When modifying an existing model, output the complete updated \`\`\`barocad code
 Units are millimeters (mm). Z is up, X is length (front = +X), Y is width (left = +Y, right = -Y).
 Organize multi-part models with \`part <name>:\` blocks and instantiate repeated sub-assemblies (e.g. wheels, legs, ribs, arches) with \`place\` or \`repeat\`.
 
-BaroCAD v9 DSL Grammar:
+BaroCAD v10 DSL Grammar:
   param <name> = <expr> [# comment] [min..max] | let <name> = <expr>
   material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0..1] [clearcoat=0..1] [emissive="#hex"]
   render:
@@ -28,7 +28,8 @@ BaroCAD v9 DSL Grammar:
     load <forceN> on <top|bottom|front|back|left|right> [dir=[dx,dy,dz]]
   sketch <id> on <xy|xz|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
     rect w=<e> h=<e> [cx=<e> cy=<e>] | circle r=<e> [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
-    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] [corner_r=<e>] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
+    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] [corner_r=<e>]
+    spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
   extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=...] [rot=...] [color=...] [material=...]
   revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [at=...] [rot=...] [color=...] [material=...]
   sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [at=...] [rot=...] [color=...] [material=...]
@@ -36,18 +37,17 @@ BaroCAD v9 DSL Grammar:
   mirror <id> from <targetId> across <xy|xz|yz> [color=...] [material=...]
   pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true] [color=...] [material=...]
   pattern <id> from <targetId> circular count=<n> [axis=x|y|z] [angle=360] [center=[cx,cy,cz]] [color=...] [material=...]
-  box <id> size=[w,d,h] [at=...] [rot=...] [color=...] [material=...]
-  cylinder <id> r=<e> h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  box <id> size=[w,d,h] [at=...] [rot=...] [color=...] [material=...] | cylinder <id> r=<e> h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   sphere <id> r=<e> [at=...] [color=...] [material=...] | dome <id> r=<e> [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]
-  cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  gear <id> teeth=<N> module=<m> h=<e> [bore=<d>] [pressure_angle=20] [phase=<deg>] [at=...] [rot=...] [color=...] [material=...]
+  cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...] | torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  strut <id> from=[x1,y1,z1] to=[x2,y2,z2] {r=<e> | size=[w,h]} [wall=<t>] [color=...] [material=...]
+  gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>] [at=...] [rot=...] [color=...] [material=...]
+  rack <id> teeth=<N> module=<m> h=<e> [base_h=<e>] [pressure_angle=20] [phase=<mm>] [at=...] [rot=...] [color=...] [material=...]
   pipe <id> path=[[x,y,z], ...] r=<e> [wall=<t>] [corner_r=<e> | smooth=true] [at=...] [rot=...] [color=...] [material=...]
   helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false] [at=...] [rot=...] [color=...] [material=...]
   thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]
-  emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]]
-  engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]]
-  shell <targetId> t=<e> [open=top|bottom|front|back|left|right] | draft <targetId> angle=<deg> [axis=x|y|z]
+  emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] | engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]]
+  shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
   hole <targetId> d=<e> [depth=<e>] [through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
   transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
   fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [edges=all|top|bottom|vertical|outer]
@@ -56,10 +56,10 @@ BaroCAD v9 DSL Grammar:
 
 Robustness rules:
 - Expressions support + - * / ( ) unary - and sin cos tan asin acos atan2 sqrt abs min max floor ceil round rad deg PI and declared params/lets (use \`let\` for derived math so UI sliders stay clean).
-- Primitives are centered at [0,0,0] before rot (degrees) and at=[x,y,z] (\`dome\` spans z=0..r). On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
+- Primitives are centered at [0,0,0] before rot (degrees) and at=[x,y,z] (\`dome\` spans z=0..r; \`rack\` pitch line is y=0 facing +Y along X). On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
 - Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay 100% manifold across parameter ranges!
-- Prefer 1-line \`gear\`, \`pipe\` (solid or hollow \`wall=\` with \`corner_r=\` / \`smooth=true\`), \`dome\` (solid or hollow \`wall=\`), \`polygon ... corner_r=\`, and \`repeat\` blocks over manual Boolean loops.
-- Gear meshing: \`gear\` auto-aligns meshing tooth phases when center distance equals \`(teeth1 + teeth2) * module / 2\` (override via \`phase=<deg>\`, couple via \`mate <id> gear <partA> <partB> [ratio=<e>]\`).
+- Prefer 1-line \`gear\` (external or \`internal=true\`), \`rack\`, \`strut\` (3D round/rect beam or hollow \`wall=\`), \`pipe\`, \`dome\`, \`spline\`, \`polygon ... corner_r=\`, and \`repeat\` blocks over manual Boolean loops.
+- Gear & rack meshing: \`gear\` and \`rack\` auto-align tooth phases for external pairs (\`C = (Z1+Z2)*m/2\`), internal ring+planet (\`C = (Zr-Zp)*m/2\`, epicyclic 3-planet rule \`(Zs+Zr)%3 == 0\`), and pinion+rack (\`y_gear - y_rack = Zp*m/2\`, override via \`phase=\`, couple via \`mate ... gear\`).
 - Enclosure/dome clearance: when covering orbiting gears or internal parts with \`dome\` or \`shell\`, always set inner radius \`r - wall > orbit_r + (planet_teeth/2 + 1)*module + 3\` so covers never slice through gears.
 - For internal threads (\`thread ... internal=true\`), apply directly to a solid or tap-drilled (\`d - pitch\`) hole rather than pre-drilling at exact nominal diameter \`d\`.
 - If a \`part\` is referenced by \`place\` or \`repeat\`, it acts as a reusable template; otherwise it is emitted in place.

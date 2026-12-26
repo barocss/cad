@@ -461,12 +461,51 @@ const VALID_GEAR_KEYS: ReadonlySet<string> = new Set([
   'height',
   'depth',
   'bore',
+  'internal',
+  'rim',
   'pressure_angle',
   'phase',
   'at',
   'rot',
   'color',
   'material',
+]);
+
+const VALID_RACK_KEYS: ReadonlySet<string> = new Set([
+  'teeth',
+  'n',
+  'module',
+  'm',
+  'h',
+  'thickness',
+  'height',
+  'depth',
+  'base_h',
+  'pressure_angle',
+  'phase',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
+const VALID_STRUT_KEYS: ReadonlySet<string> = new Set([
+  'from',
+  'to',
+  'r',
+  'radius',
+  'size',
+  'wall',
+  't',
+  'thickness',
+  'color',
+  'material',
+]);
+
+const VALID_SHELL_KEYS: ReadonlySet<string> = new Set([
+  't',
+  'thickness',
+  'open',
 ]);
 
 const VALID_PIPE_KEYS: ReadonlySet<string> = new Set([
@@ -525,6 +564,384 @@ function normalizeHalfPitchDeg(rawDeg: number, teeth: number): number {
   if (Math.abs(d - halfPitch) <= 1e-9) d = halfPitch;
   if (Math.abs(d) <= 1e-12) return 0;
   return d;
+}
+
+function normalizeHalfPitchMm(rawMm: number, pitchMm: number): number {
+  const halfPitch = pitchMm / 2;
+  let d = ((rawMm % pitchMm) + pitchMm) % pitchMm;
+  if (d > halfPitch + 1e-9) d -= pitchMm;
+  if (Math.abs(d - halfPitch) <= 1e-9) d = halfPitch;
+  if (Math.abs(d) <= 1e-12) return 0;
+  return d;
+}
+
+function buildInternalInvoluteGearHoleSegments(
+  teeth: number,
+  mod: number,
+  pressureAngleDeg: number,
+  phaseDeg = 0,
+): { segments: LoopSegment[]; pitchR: number; tipInR: number; rootOutR: number } {
+  const pitchR = (teeth * mod) / 2;
+  const tipInR = pitchR - mod;
+  const rootOutR = pitchR + 1.25 * mod;
+  const alpha = (pressureAngleDeg * Math.PI) / 180;
+  const baseR = pitchR * Math.cos(alpha);
+  const inv = (phi: number): number => Math.tan(phi) - phi;
+  const invAlpha = inv(alpha);
+  const dTheta = (2 * Math.PI) / teeth;
+  // Solid inward tooth thickness s_tooth = 0.48 * pi * mod at pitchR gives 0.02 * pi * mod operating backlash
+  const psiPitch = (0.48 * Math.PI) / teeth;
+  const psiAt = (r: number): number => {
+    const rc = Math.max(baseR, r);
+    const phi = Math.acos(clamp(baseR / rc, -1, 1));
+    return psiPitch - invAlpha + inv(phi);
+  };
+  const midR = 0.5 * (Math.max(tipInR, baseR) + rootOutR);
+  const psiRootOut = clamp(psiAt(rootOutR), 0.16 * dTheta, 0.46 * dTheta);
+  const psiMid = clamp(psiAt(midR), 0.08 * dTheta, psiRootOut - 0.015 * dTheta);
+  const psiTipIn = clamp(psiAt(tipInR), 0.03 * dTheta, psiMid - 0.015 * dTheta);
+  const useMidFlank = teeth <= 170;
+  const phaseRad = (phaseDeg * Math.PI) / 180;
+  const pt = (r: number, ang: number): [number, number] => [r * Math.cos(ang), r * Math.sin(ang)];
+  const segments: LoopSegment[] = [];
+  for (let k = 0; k < teeth; k++) {
+    const tc = phaseRad + k * dTheta;
+    segments.push({ kind: 'line', start: pt(rootOutR, tc - psiRootOut) });
+    if (useMidFlank) {
+      segments.push({ kind: 'line', start: pt(midR, tc - psiMid) });
+    }
+    segments.push({ kind: 'arc', start: pt(tipInR, tc - psiTipIn), center: [0, 0], direction: 'ccw' });
+    segments.push({ kind: 'line', start: pt(tipInR, tc + psiTipIn) });
+    if (useMidFlank) {
+      segments.push({ kind: 'line', start: pt(midR, tc + psiMid) });
+    }
+    segments.push({ kind: 'arc', start: pt(rootOutR, tc + psiRootOut), center: [0, 0], direction: 'ccw' });
+  }
+  return { segments, pitchR, tipInR, rootOutR };
+}
+
+function buildInvoluteRackPolygonPoints(
+  teeth: number,
+  mod: number,
+  baseH: number,
+  pressureAngleDeg: number,
+  phaseMm = 0,
+): [number, number][] {
+  const p = Math.PI * mod;
+  const L = teeth * p;
+  const xMin = -L / 2;
+  const xMax = L / 2;
+  const alpha = (pressureAngleDeg * Math.PI) / 180;
+  const tanA = Math.tan(alpha);
+  const halfPitch = 0.24 * p;
+  const yTip = mod;
+  const halfTip = Math.max(0.01 * p, halfPitch - mod * tanA);
+  const yValley = Math.max(-1.25 * mod, -(0.47 * p - halfPitch) / tanA);
+  const halfRoot = halfPitch - yValley * tanA;
+  const yFloor = -1.25 * mod - baseH;
+  const tooth0Origin = xMin + 0.5 * p + phaseMm;
+
+  const yAt = (x: number): number => {
+    let u = (((x - tooth0Origin) % p) + p) % p;
+    if (u > p / 2) u -= p;
+    const au = Math.abs(u);
+    if (au <= halfTip) return yTip;
+    if (au >= halfRoot) return yValley;
+    const t = (au - halfTip) / (halfRoot - halfTip);
+    return yTip + t * (yValley - yTip);
+  };
+
+  const kStart = Math.floor((xMin - tooth0Origin) / p) - 1;
+  const kEnd = Math.ceil((xMax - tooth0Origin) / p) + 1;
+  const breaks: [number, number][] = [];
+  for (let k = kStart; k <= kEnd; k++) {
+    const xc = tooth0Origin + k * p;
+    breaks.push(
+      [xc - halfRoot, yValley],
+      [xc - halfTip, yTip],
+      [xc + halfTip, yTip],
+      [xc + halfRoot, yValley],
+    );
+  }
+  breaks.sort((a, b) => a[0] - b[0]);
+  const upper: [number, number][] = [[xMin, yAt(xMin)]];
+  for (const [bx, by] of breaks) {
+    if (bx <= xMin + 1e-6 || bx >= xMax - 1e-6) continue;
+    if (bx - upper[upper.length - 1][0] <= 1e-6) continue;
+    upper.push([bx, by]);
+  }
+  upper.push([xMax, yAt(xMax)]);
+
+  const pts: [number, number][] = [[xMin, yFloor], [xMax, yFloor]];
+  for (let i = upper.length - 1; i >= 0; i--) {
+    pts.push(upper[i]);
+  }
+  return pts;
+}
+
+interface BuiltSplineSpec {
+  readonly closed: boolean;
+  readonly profileNode: Extract<ModelNode, { kind: 'sketch' }>;
+  readonly openPoints3D?: [number, number, number][];
+  readonly openSweepPath?: SweepCurvePath;
+}
+
+function buildSplineSketchSpec(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  plane: DocPlane,
+): BuiltSplineSpec {
+  const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'spline');
+  const kv = restRaw ? parseKvArgs(restRaw) : {};
+  for (const key of Object.keys(kv)) {
+    if (key !== 'closed') {
+      throw new Error(`Unknown spline option "${key}" (expected closed=true|false)`);
+    }
+  }
+  let closed = true;
+  if (kv.closed !== undefined) {
+    const cVal = kv.closed.replace(/^["']|["']$/g, '').trim().toLowerCase();
+    if (cVal !== 'true' && cVal !== 'false') {
+      throw new Error(`Invalid spline closed="${kv.closed}" (expected true | false)`);
+    }
+    closed = cVal === 'true';
+  }
+
+  const items = splitTopLevelCommas(arrRaw.slice(1, -1));
+  if (items.length < 2) {
+    throw new Error('spline requires at least 2 points');
+  }
+  const points: [number, number][] = items.map((item) => {
+    const t = item.trim();
+    if (!t.startsWith('[') || !t.endsWith(']')) {
+      throw new Error(`Expected [x,y] point in spline, got "${item}"`);
+    }
+    const coords = splitTopLevelCommas(t.slice(1, -1));
+    if (coords.length !== 2) {
+      throw new Error(`Expected 2 coordinates in spline point "${item}"`);
+    }
+    const x = evaluateBarocadExpr(coords[0], env);
+    const y = evaluateBarocadExpr(coords[1], env);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error('spline coordinates must be finite');
+    }
+    return [x, y];
+  });
+
+  if (
+    closed &&
+    points.length >= 4 &&
+    Math.hypot(points[points.length - 1][0] - points[0][0], points[points.length - 1][1] - points[0][1]) <= 1e-7
+  ) {
+    points.pop();
+  }
+  if (points.length > 256) {
+    throw new Error(`spline supports at most 256 points, got ${points.length}`);
+  }
+  if (closed && points.length < 3) {
+    throw new Error('closed spline requires at least 3 distinct points');
+  }
+  if (!closed && points.length < 2) {
+    throw new Error('open spline requires at least 2 distinct points');
+  }
+
+  const n = points.length;
+  const spanCount = closed ? n : n - 1;
+  const chords: number[] = new Array(spanCount);
+  const dt: number[] = new Array(spanCount);
+  for (let i = 0; i < spanCount; i++) {
+    const p0 = points[i];
+    const p1 = points[(i + 1) % n];
+    const d = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    if (!(d > 1e-6)) {
+      throw new Error(`spline requires distinct consecutive points (degenerate span ${i})`);
+    }
+    chords[i] = d;
+    dt[i] = Math.sqrt(d);
+  }
+
+  if (closed) {
+    let twiceArea = 0;
+    let maxCross = 0;
+    for (let i = 0; i < n; i++) {
+      const pPrev = points[(i - 1 + n) % n];
+      const pCur = points[i];
+      const pNext = points[(i + 1) % n];
+      twiceArea += pCur[0] * pNext[1] - pNext[0] * pCur[1];
+      const c = Math.abs(
+        (pCur[0] - pPrev[0]) * (pNext[1] - pCur[1]) - (pCur[1] - pPrev[1]) * (pNext[0] - pCur[0]),
+      );
+      if (c > maxCross) maxCross = c;
+    }
+    if (!(maxCross > 1e-6 && Math.abs(twiceArea) > 1e-6)) {
+      throw new Error('closed spline must enclose non-zero area (points cannot be collinear)');
+    }
+  }
+
+  // Centripetal Catmull-Rom velocity dP/dtau at waypoints (cusp-free across arbitrary chord-length ratios)
+  const vel: [number, number][] = new Array(n);
+  const computeInteriorVel = (iPrev: number, iCur: number, iNext: number, tPrev: number, tNext: number): [number, number] => {
+    const pPrev = points[iPrev];
+    const pCur = points[iCur];
+    const pNext = points[iNext];
+    const wPrev = tNext / (tPrev + tNext);
+    const wNext = tPrev / (tPrev + tNext);
+    return [
+      wPrev * ((pCur[0] - pPrev[0]) / tPrev) + wNext * ((pNext[0] - pCur[0]) / tNext),
+      wPrev * ((pCur[1] - pPrev[1]) / tPrev) + wNext * ((pNext[1] - pCur[1]) / tNext),
+    ];
+  };
+
+  if (closed) {
+    for (let i = 0; i < n; i++) {
+      const prev = (i - 1 + n) % n;
+      const next = (i + 1) % n;
+      vel[i] = computeInteriorVel(prev, i, next, dt[prev], dt[i]);
+    }
+  } else {
+    for (let i = 1; i < n - 1; i++) {
+      vel[i] = computeInteriorVel(i - 1, i, i + 1, dt[i - 1], dt[i]);
+    }
+    vel[0] = [(points[1][0] - points[0][0]) / dt[0], (points[1][1] - points[0][1]) / dt[0]];
+    vel[n - 1] = [
+      (points[n - 1][0] - points[n - 2][0]) / dt[n - 2],
+      (points[n - 1][1] - points[n - 2][1]) / dt[n - 2],
+    ];
+  }
+
+  const segments: LoopSegment[] = [];
+  for (let i = 0; i < spanCount; i++) {
+    const next = (i + 1) % n;
+    const p0 = points[i];
+    const p1 = points[next];
+    const tSpan = dt[i];
+    let c1: [number, number];
+    let c2: [number, number];
+    if (!closed && n === 2) {
+      c1 = [p0[0] + (p1[0] - p0[0]) / 3, p0[1] + (p1[1] - p0[1]) / 3];
+      c2 = [p1[0] - (p1[0] - p0[0]) / 3, p1[1] - (p1[1] - p0[1]) / 3];
+    } else if (!closed && i === 0) {
+      c2 = [p1[0] - (tSpan * vel[1][0]) / 3, p1[1] - (tSpan * vel[1][1]) / 3];
+      c1 = [(p0[0] + c2[0]) / 2, (p0[1] + c2[1]) / 2];
+    } else if (!closed && i === spanCount - 1) {
+      c1 = [p0[0] + (tSpan * vel[i][0]) / 3, p0[1] + (tSpan * vel[i][1]) / 3];
+      c2 = [(p1[0] + c1[0]) / 2, (p1[1] + c1[1]) / 2];
+    } else {
+      c1 = [p0[0] + (tSpan * vel[i][0]) / 3, p0[1] + (tSpan * vel[i][1]) / 3];
+      c2 = [p1[0] - (tSpan * vel[next][0]) / 3, p1[1] - (tSpan * vel[next][1]) / 3];
+    }
+    segments.push({
+      kind: 'nurbs',
+      start: [p0[0], p0[1]],
+      degree: 3,
+      knots: [0, 0, 0, 0, 1, 1, 1, 1],
+      controlPoints: [[p0[0], p0[1]], c1, c2, [p1[0], p1[1]]],
+      weights: [1, 1, 1, 1],
+    });
+  }
+
+  if (closed) {
+    return {
+      closed: true,
+      profileNode: { kind: 'sketch', profile: 'loop', segments, plane },
+    };
+  }
+
+  const openPoints3D = points.map((p) => projectSketchPointTo3D(p, plane));
+  let totalDt = 0;
+  for (const t of dt) totalDt += t;
+  const controlPoints3D: [number, number, number][] = [projectSketchPointTo3D(points[0], plane)];
+  const weights3D: number[] = [1];
+  const knots3D: number[] = [0, 0, 0, 0];
+  let accum = 0;
+  for (let i = 0; i < spanCount; i++) {
+    const seg = segments[i] as Extract<LoopSegment, { kind: 'nurbs' }>;
+    const c1 = projectSketchPointTo3D([Number(seg.controlPoints[1][0]), Number(seg.controlPoints[1][1])], plane);
+    const c2 = projectSketchPointTo3D([Number(seg.controlPoints[2][0]), Number(seg.controlPoints[2][1])], plane);
+    const p1 = projectSketchPointTo3D([Number(seg.controlPoints[3][0]), Number(seg.controlPoints[3][1])], plane);
+    controlPoints3D.push(c1, c2, p1);
+    weights3D.push(1, 1, 1);
+    accum += dt[i];
+    if (i === spanCount - 1) {
+      knots3D.push(1, 1, 1, 1);
+    } else {
+      const u = accum / totalDt;
+      knots3D.push(u, u, u);
+    }
+  }
+
+  return {
+    closed: false,
+    profileNode: {
+      kind: 'sketch',
+      profile: 'loop',
+      segments,
+      end: [points[n - 1][0], points[n - 1][1]],
+      closed: false,
+      plane,
+    },
+    openPoints3D,
+    openSweepPath: {
+      degree: 3,
+      knots: knots3D,
+      controlPoints: controlPoints3D,
+      weights: weights3D,
+    },
+  };
+}
+
+function buildStrutXAxis(u: readonly [number, number, number]): [number, number, number] {
+  const xy = Math.hypot(u[0], u[1]);
+  if (xy > 1e-6) {
+    return [-u[1] / xy, u[0] / xy, 0];
+  }
+  return [1, 0, 0];
+}
+
+function parseShellOpenTokens(rawOpen: string | undefined): string[] {
+  if (rawOpen === undefined) return [];
+  const trimmed = rawOpen.trim().replace(/^["']|["']$/g, '').trim();
+  if (trimmed.length === 0) {
+    throw new Error('shell open cannot be empty');
+  }
+  const hasLeft = trimmed.startsWith('[');
+  const hasRight = trimmed.endsWith(']');
+  if (hasLeft !== hasRight) {
+    throw new Error(`Invalid shell open list "${rawOpen}" (unbalanced brackets)`);
+  }
+  const inner = hasLeft ? trimmed.slice(1, -1).trim() : trimmed;
+  if (inner.includes('[') || inner.includes(']')) {
+    throw new Error(`Invalid shell open list "${rawOpen}"`);
+  }
+  if (hasLeft && inner.length === 0) {
+    return [];
+  }
+  const tokens = inner
+    .split(/[,\s]+/)
+    .map((s) => s.replace(/^["']|["']$/g, '').trim().toLowerCase())
+    .filter(Boolean);
+  if (tokens.length === 1 && tokens[0] === 'none' && !hasLeft) {
+    return [];
+  }
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    if (tok === 'none') {
+      throw new Error(`Invalid shell open="${rawOpen}" ("none" cannot be bracketed or combined with face directions)`);
+    }
+    if (!SHELL_OPEN_DIRS[tok]) {
+      throw new Error(
+        `Unknown shell open face "${tok}" (expected top | bottom | front | back | left | right | none)`,
+      );
+    }
+    if (seen.has(tok)) {
+      throw new Error(`Duplicate shell open face "${tok}"`);
+    }
+    seen.add(tok);
+  }
+  if (tokens.length > 5) {
+    throw new Error(`shell open accepts at most 5 distinct face directions (got ${tokens.length})`);
+  }
+  return tokens;
 }
 
 function rodriguesRotate3(
@@ -1694,6 +2111,7 @@ function offsetSketchToXYPlane(
   profileNode: Extract<ModelNode, { kind: 'sketch' }>,
   dx: number,
   dy: number,
+  forLoft = false,
 ): Extract<ModelNode, { kind: 'sketch' }> {
   const xyPlane: DocPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
   if (profileNode.profile === 'rectangle' && profileNode.min && profileNode.max) {
@@ -1719,28 +2137,59 @@ function offsetSketchToXYPlane(
     };
   }
   if (profileNode.profile === 'loop' && profileNode.segments) {
-    const segments: LoopSegment[] = profileNode.segments.map((seg) => {
+    const segments: LoopSegment[] = profileNode.segments.flatMap((seg): LoopSegment[] => {
       if (seg.kind === 'line') {
-        return {
+        return [{
           kind: 'line',
           start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
           ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
-        };
+        }];
       }
       if (seg.kind === 'arc') {
-        return {
+        return [{
           kind: 'arc',
           start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
           ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
           center: [Number(seg.center[0]) + dx, Number(seg.center[1]) + dy],
           direction: seg.direction,
-        };
+        }];
       }
-      return {
+      const shiftedCps = seg.controlPoints.map(([x, y]) => [Number(x) + dx, Number(y) + dy] as [number, number]);
+      if (
+        forLoft &&
+        seg.degree === 3 &&
+        shiftedCps.length === 4 &&
+        (!seg.weights || seg.weights.every((w) => Math.abs(w - 1) <= 1e-6))
+      ) {
+        // Exact C1-continuous bi-quadratic Hermite split (hits cubic endpoints + exact cubic midpoint C(1/2) & endpoint tangents)
+        const [p0, c1, c2, p1] = shiftedCps;
+        const q0: [number, number] = [(p0[0] + 3 * c1[0]) / 4, (p0[1] + 3 * c1[1]) / 4];
+        const q1: [number, number] = [(3 * c2[0] + p1[0]) / 4, (3 * c2[1] + p1[1]) / 4];
+        const mid: [number, number] = [(q0[0] + q1[0]) / 2, (q0[1] + q1[1]) / 2];
+        return [
+          {
+            kind: 'nurbs',
+            start: p0,
+            degree: 2,
+            knots: [0, 0, 0, 1, 1, 1],
+            controlPoints: [p0, q0, mid],
+            weights: [1, 1, 1],
+          },
+          {
+            kind: 'nurbs',
+            start: mid,
+            degree: 2,
+            knots: [0, 0, 0, 1, 1, 1],
+            controlPoints: [mid, q1, p1],
+            weights: [1, 1, 1],
+          },
+        ];
+      }
+      return [{
         ...seg,
         start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
-        controlPoints: seg.controlPoints.map(([x, y]) => [Number(x) + dx, Number(y) + dy] as [number, number]),
-      };
+        controlPoints: shiftedCps,
+      }];
     });
     return {
       ...profileNode,
@@ -1903,6 +2352,7 @@ interface SketchRecord {
   pathPoints3D?: [number, number, number][];
   pathSmooth?: boolean;
   pathCornerR?: number;
+  splineSweepPath?: SweepCurvePath;
 }
 
 function computeProfileRadialExtent(profileSk: SketchRecord): number {
@@ -1963,6 +2413,10 @@ function computeProfileRadialExtent(profileSk: SketchRecord): number {
         if (seg.direction === 'cw' && a1 >= a0) a1 -= Math.PI * 2;
         const aMid = (a0 + a1) / 2;
         pts.push([cx + r * Math.cos(aMid), cy + r * Math.sin(aMid)]);
+      } else if (seg.kind === 'nurbs') {
+        for (const cp of seg.controlPoints) {
+          pts.push([Number(cp[0]), Number(cp[1])]);
+        }
       }
     }
     const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
@@ -1992,12 +2446,28 @@ interface PendingGearPrim {
   readonly module: number;
   readonly height: number;
   readonly bore: number;
+  readonly internal: boolean;
+  readonly rim: number;
   readonly pressureAngle: number;
   readonly explicitPhase: boolean;
   localPhaseDeg: number;
 }
 
-/** Compiles a BaroCAD v9 DSL script (`let`, `gear` with auto-phase, `pipe`, `dome`, rounded-corner `polygon`, `repeat`, `material`, `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`, `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`. */
+interface PendingRackPrim {
+  readonly localRackId: string;
+  readonly partPrefix?: string;
+  readonly sketchIdx: number;
+  readonly extrudeIdx: number;
+  readonly teeth: number;
+  readonly module: number;
+  readonly height: number;
+  readonly baseH: number;
+  readonly pressureAngle: number;
+  readonly explicitPhase: boolean;
+  localPhaseMm: number;
+}
+
+/** Compiles a BaroCAD v10 DSL script (`gear` external + `internal=true`, `rack`, `spline`, `strut`, multi-open `shell`, `let`, `pipe`, `dome`, rounded-corner `polygon`, `repeat`, `material`, `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`, `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`. */
 export function compileBarocad(source: string, _baseDocName?: string): BarocadCompileResult {
   const errors: string[] = [];
   const kernelErrors: string[] = [];
@@ -2014,6 +2484,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const nodes: ModelNode[] = [];
   const emittedBodies = new Map<string, BodyRecord>();
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
+  const pendingRacksByExtrudeIdx = new Map<number, PendingRackPrim>();
   const partsList: string[] = [];
   const partTemplates = new Map<string, PartTemplate>();
   const partOrder: PartTemplate[] = [];
@@ -2522,6 +2993,24 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
               plane,
               profileNode,
             });
+          } else if (/^spline\b/i.test(text)) {
+            const built = buildSplineSketchSpec(text.replace(/^spline\b\s*/i, ''), env, plane);
+            sketches.set(activeSketch.id, {
+              planeName: activeSketch.planeName,
+              origin: activeSketch.origin,
+              rot: activeSketch.rot,
+              tilt: activeSketch.tilt,
+              plane,
+              profileNode: built.profileNode,
+              ...(!built.closed
+                ? {
+                    isPath: true,
+                    pathPoints3D: built.openPoints3D,
+                    pathSmooth: true,
+                    splineSweepPath: built.openSweepPath,
+                  }
+                : {}),
+            });
           } else {
             throw new Error(`Unknown sketch primitive "${text}"`);
           }
@@ -2745,7 +3234,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
               throw new Error('loft sections must be placed at distinct offsets along the loft axis');
             }
             seenZ.push(zHeight);
-            const skIdx = pushNode(offsetSketchToXYPlane(rec.profileNode, dx, dy));
+            const skIdx = pushNode(offsetSketchToXYPlane(rec.profileNode, dx, dy, true));
             sections.push({ sketch: skIdx, z: zHeight });
             if (allAnalytic && rec.analyticSpec) {
               analyticSections.push({
@@ -2813,7 +3302,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             throw new Error(`sweep path "${pathId}" must be a sketch containing a path [[x1,y1], ...]`);
           }
           let curvePath: SweepCurvePath;
-          if (pathSk.pathCornerR !== undefined) {
+          if (pathSk.splineSweepPath) {
+            curvePath = pathSk.splineSweepPath;
+          } else if (pathSk.pathCornerR !== undefined) {
             if (kv.smooth === 'true') {
               throw new Error('sweep cannot combine smooth=true with a corner_r path');
             }
@@ -2999,10 +3490,23 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           const [, id, rest] = gearMatch;
           const kv = parseKvArgs(rest);
           assertAllowedKvKeys(kv, VALID_GEAR_KEYS, 'gear');
+          let internal = false;
+          if (kv.internal !== undefined) {
+            const iv = kv.internal.replace(/^["']|["']$/g, '').trim().toLowerCase();
+            if (iv !== 'true' && iv !== 'false') {
+              throw new Error(`Invalid gear internal="${kv.internal}" (expected true | false)`);
+            }
+            internal = iv === 'true';
+          }
           const teethRaw = evaluateBarocadExpr(kv.teeth ?? kv.n ?? '', env);
           const teeth = Math.round(teethRaw);
-          if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < 6 || teeth > 200) {
-            throw new Error('gear requires integer teeth in [6, 200]');
+          const minTeeth = internal ? 12 : 6;
+          if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < minTeeth || teeth > 200) {
+            throw new Error(
+              internal
+                ? 'gear with internal=true requires integer teeth in [12, 200]'
+                : 'gear requires integer teeth in [6, 200]',
+            );
           }
           const mod = evaluateBarocadExpr(kv.module ?? kv.m ?? '', env);
           if (!Number.isFinite(mod) || mod < 0.05) {
@@ -3027,30 +3531,62 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             }
           }
           const localPhaseDeg = normalizeAngle180(rawPhaseDeg);
-          const { segments, rootR } = buildInvoluteGearLoopSegments(teeth, mod, pressureAngle, localPhaseDeg);
+
           let bore = 0;
-          if (kv.bore !== undefined) {
-            bore = evaluateBarocadExpr(kv.bore, env);
-            if (!Number.isFinite(bore) || bore < 0) {
-              throw new Error('gear bore must be a non-negative finite diameter');
+          let rim = 0;
+          let skIdx: number;
+          if (internal) {
+            if (kv.bore !== undefined) {
+              throw new Error('gear bore cannot be combined with internal=true (use rim=<mm> for outer housing wall)');
             }
-            const minRimMargin = Math.min(0.8, 0.8 * mod);
-            const maxBore = 2 * rootR - minRimMargin;
-            if (bore > 0 && bore >= maxBore) {
-              throw new Error(
-                `gear bore (${bore} mm) must be strictly less than 2 * Rf - ${minRimMargin.toFixed(2)} (${maxBore.toFixed(2)} mm)`,
-              );
+            const minRim = Math.min(0.8, 0.8 * mod);
+            rim = kv.rim !== undefined ? evaluateBarocadExpr(kv.rim, env) : Math.max(2.5, 2.5 * mod);
+            if (!Number.isFinite(rim) || rim < minRim) {
+              throw new Error(`gear rim (${rim} mm) must be >= ${minRim.toFixed(2)} mm`);
             }
+            const { segments: holeSegments, rootOutR } = buildInternalInvoluteGearHoleSegments(
+              teeth,
+              mod,
+              pressureAngle,
+              localPhaseDeg,
+            );
+            const outerHousingR = rootOutR + rim;
+            skIdx = pushNode({
+              kind: 'sketch',
+              profile: 'circle',
+              center: [0, 0],
+              radius: outerHousingR,
+              holes: [holeSegments],
+              plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+            });
+          } else {
+            if (kv.rim !== undefined) {
+              throw new Error('gear rim is only valid when internal=true');
+            }
+            const { segments, rootR } = buildInvoluteGearLoopSegments(teeth, mod, pressureAngle, localPhaseDeg);
+            if (kv.bore !== undefined) {
+              bore = evaluateBarocadExpr(kv.bore, env);
+              if (!Number.isFinite(bore) || bore < 0) {
+                throw new Error('gear bore must be a non-negative finite diameter');
+              }
+              const minRimMargin = Math.min(0.8, 0.8 * mod);
+              const maxBore = 2 * rootR - minRimMargin;
+              if (bore > 0 && bore >= maxBore) {
+                throw new Error(
+                  `gear bore (${bore} mm) must be strictly less than 2 * Rf - ${minRimMargin.toFixed(2)} (${maxBore.toFixed(2)} mm)`,
+                );
+              }
+            }
+            skIdx = pushNode({
+              kind: 'sketch',
+              profile: 'loop',
+              segments,
+              ...(bore > 0
+                ? { holes: [[{ kind: 'arc', start: [bore / 2, 0], center: [0, 0], direction: 'ccw' }]] }
+                : {}),
+              plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+            });
           }
-          const skIdx = pushNode({
-            kind: 'sketch',
-            profile: 'loop',
-            segments,
-            ...(bore > 0
-              ? { holes: [[{ kind: 'arc', start: [bore / 2, 0], center: [0, 0], direction: 'ccw' }]] }
-              : {}),
-            plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
-          });
           const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: h });
           pendingGearsByExtrudeIdx.set(extIdx, {
             localGearId: id,
@@ -3061,6 +3597,8 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             module: mod,
             height: h,
             bore,
+            internal,
+            rim,
             pressureAngle,
             explicitPhase,
             localPhaseDeg,
@@ -3068,6 +3606,174 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           const finalIdx = applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
           const look = resolveAppearance(kv, scope);
           localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const rackMatch = text.match(/^rack\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (rackMatch) {
+          const [, id, rest] = rackMatch;
+          const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_RACK_KEYS, 'rack');
+          const teethRaw = evaluateBarocadExpr(kv.teeth ?? kv.n ?? '', env);
+          const teeth = Math.round(teethRaw);
+          if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < 4 || teeth > 200) {
+            throw new Error('rack requires integer teeth in [4, 200]');
+          }
+          const mod = evaluateBarocadExpr(kv.module ?? kv.m ?? '', env);
+          if (!Number.isFinite(mod) || mod < 0.05) {
+            throw new Error('rack requires finite module >= 0.05 mm');
+          }
+          const h = evaluateBarocadExpr(kv.h ?? kv.thickness ?? kv.height ?? kv.depth ?? '', env);
+          if (!Number.isFinite(h) || h <= 0) {
+            throw new Error('rack requires positive finite h');
+          }
+          const minBaseH = 0.5 * mod;
+          const baseH = kv.base_h !== undefined ? evaluateBarocadExpr(kv.base_h, env) : Math.max(2.0, 2.0 * mod);
+          if (!Number.isFinite(baseH) || baseH < minBaseH) {
+            throw new Error(`rack base_h (${baseH} mm) must be >= 0.5 * module (${minBaseH.toFixed(2)} mm)`);
+          }
+          const pressureAngle = kv.pressure_angle !== undefined
+            ? evaluateBarocadExpr(kv.pressure_angle, env)
+            : 20;
+          if (!Number.isFinite(pressureAngle) || pressureAngle < 5 || pressureAngle > 35) {
+            throw new Error('rack pressure_angle must be in [5, 35] degrees');
+          }
+          const explicitPhase = kv.phase !== undefined;
+          let rawPhaseMm = 0;
+          if (explicitPhase) {
+            rawPhaseMm = evaluateBarocadExpr(kv.phase, env);
+            if (!Number.isFinite(rawPhaseMm)) {
+              throw new Error('rack phase must be a finite linear shift in mm');
+            }
+          }
+          const pitchMm = Math.PI * mod;
+          const localPhaseMm = normalizeHalfPitchMm(rawPhaseMm, pitchMm);
+          const points = buildInvoluteRackPolygonPoints(teeth, mod, baseH, pressureAngle, localPhaseMm);
+          const skIdx = pushNode({
+            kind: 'sketch',
+            profile: 'polygon',
+            points,
+            plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+          });
+          const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: h });
+          pendingRacksByExtrudeIdx.set(extIdx, {
+            localRackId: id,
+            partPrefix: scope.prefix,
+            sketchIdx: skIdx,
+            extrudeIdx: extIdx,
+            teeth,
+            module: mod,
+            height: h,
+            baseH,
+            pressureAngle,
+            explicitPhase,
+            localPhaseMm,
+          });
+          const finalIdx = applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
+          continue;
+        }
+
+        const strutMatch = text.match(/^strut\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (strutMatch) {
+          const [, id, rest] = strutMatch;
+          const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_STRUT_KEYS, 'strut');
+          if (!kv.from || !kv.to) {
+            throw new Error('strut requires from=[x1,y1,z1] and to=[x2,y2,z2]');
+          }
+          const fromPt = parseVec3(kv.from, env, [0, 0, 0]);
+          const toPt = parseVec3(kv.to, env, [0, 0, 0]);
+          if (
+            !Number.isFinite(fromPt[0]) || !Number.isFinite(fromPt[1]) || !Number.isFinite(fromPt[2]) ||
+            !Number.isFinite(toPt[0]) || !Number.isFinite(toPt[1]) || !Number.isFinite(toPt[2])
+          ) {
+            throw new Error('strut from and to coordinates must be finite');
+          }
+          const dx = toPt[0] - fromPt[0];
+          const dy = toPt[1] - fromPt[1];
+          const dz = toPt[2] - fromPt[2];
+          const length = Math.hypot(dx, dy, dz);
+          if (!Number.isFinite(length) || length < 1e-3) {
+            throw new Error(`strut length |to - from| must be >= 0.001 mm, got ${length}`);
+          }
+          const hasR = kv.r !== undefined || kv.radius !== undefined;
+          const hasSize = kv.size !== undefined;
+          if ((hasR && hasSize) || (!hasR && !hasSize)) {
+            throw new Error('strut requires either r=<outerR> or size=[w,h] (not both)');
+          }
+          const wallRaw = kv.wall ?? kv.t ?? kv.thickness;
+          let wall: number | undefined;
+          if (wallRaw !== undefined) {
+            wall = evaluateBarocadExpr(wallRaw, env);
+            if (!Number.isFinite(wall) || wall <= 0) {
+              throw new Error('strut wall must be a positive finite thickness');
+            }
+          }
+          const u: [number, number, number] = [dx / length, dy / length, dz / length];
+          const xAxis = buildStrutXAxis(u);
+          const strutPlane: DocPlane = { origin: fromPt, normal: u, xAxis };
+          let skIdx: number;
+          if (hasR) {
+            const outerR = evaluateBarocadExpr(kv.r ?? kv.radius ?? '', env);
+            if (!Number.isFinite(outerR) || outerR <= 0) {
+              throw new Error('strut requires positive finite outer radius r');
+            }
+            if (wall !== undefined && wall >= outerR - 0.1) {
+              throw new Error(
+                `strut wall (${wall} mm) must satisfy 0 < wall < r - 0.1 (${(outerR - 0.1).toFixed(2)} mm)`,
+              );
+            }
+            skIdx = pushNode({
+              kind: 'sketch',
+              profile: 'circle',
+              center: [0, 0],
+              radius: outerR,
+              ...(wall !== undefined
+                ? { holes: [[{ kind: 'arc', start: [outerR - wall, 0], center: [0, 0], direction: 'ccw' }]] }
+                : {}),
+              plane: strutPlane,
+            });
+          } else {
+            const [w, h] = parseVec2(kv.size!, env);
+            if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+              throw new Error('strut size=[w,h] requires positive finite w and h');
+            }
+            const maxWall = 0.5 * Math.min(w, h) - 0.1;
+            if (wall !== undefined && wall >= maxWall) {
+              throw new Error(
+                `strut wall (${wall} mm) must satisfy 0 < wall < 0.5 * min(w, h) - 0.1 (${maxWall.toFixed(2)} mm)`,
+              );
+            }
+            const hw = w / 2;
+            const hh = h / 2;
+            skIdx = pushNode({
+              kind: 'sketch',
+              profile: 'rectangle',
+              min: [-hw, -hh],
+              max: [hw, hh],
+              ...(wall !== undefined
+                ? {
+                    holes: [[
+                      { kind: 'line', start: [-(hw - wall), -(hh - wall)] },
+                      { kind: 'line', start: [hw - wall, -(hh - wall)] },
+                      { kind: 'line', start: [hw - wall, hh - wall] },
+                      { kind: 'line', start: [-(hw - wall), hh - wall] },
+                    ]],
+                  }
+                : {}),
+              plane: strutPlane,
+            });
+          }
+          const extIdx = pushNode({
+            kind: 'extrude',
+            sketch: skIdx,
+            height: length,
+            made: { command: 'strut', values: {} },
+          });
+          const look = resolveAppearance(kv, scope);
+          localBodies.set(id, { nodeIdx: extIdx, rootIdx: extIdx, color: look.color, material: look.material });
           continue;
         }
 
@@ -3445,25 +4151,16 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           const target = localBodies.get(targetId);
           if (!target) throw new Error(`Unknown body "${targetId}" in shell`);
           const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_SHELL_KEYS, 'shell');
           const thickness = evaluateBarocadExpr(kv.t ?? kv.thickness ?? '', env);
           if (!Number.isFinite(thickness) || thickness <= 0) throw new Error('shell requires positive t');
-          const openTokens = kv.open
-            ? kv.open
-                .replace(/^[["']+|[\]"']+$/g, '')
-                .split(/[,\s]+/)
-                .map((s) => s.trim().toLowerCase())
-                .filter(Boolean)
-            : [];
-          for (const tok of openTokens) {
-            if (!SHELL_OPEN_DIRS[tok]) {
-              throw new Error(`Unknown shell open face "${tok}" (expected top | bottom | front | back | left | right)`);
-            }
-          }
+          const openTokens = parseShellOpenTokens(kv.open);
 
           // Fast watertight shell path for unrotated XY analytic smooth/linear NURBS lofts (circle/ellipse/rect/slot):
           // compiles directly to an exact offset inner loft + boolean subtract (~47x faster & 100% watertight).
-          // Non-XY or X/Y-rotated lofts fall through to the world-normal B-Rep shell path so `open=top|bottom` matches world +Z/-Z.
+          // Closed hollow cavities (openTokens.length === 0) and non-XY / X/Y-rotated lofts use the native B-Rep shell path.
           const canUseLoftShellFastPath =
+            openTokens.length > 0 &&
             target.loftMeta !== undefined &&
             target.loftMeta.planeName === 'xy' &&
             target.loftMeta.transforms.every((tr) => Math.abs(tr.rot[0]) <= 1e-6 && Math.abs(tr.rot[1]) <= 1e-6) &&
@@ -3526,6 +4223,10 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
               throw new Error(`Could not evaluate "${targetId}" for shell face selection: ${slice.errorMessage}`);
             }
             const targetBody = slice.body;
+            const distinctBodyFaceNames = new Set<string>();
+            for (const face of targetBody.mesh.faces) {
+              if (face.name) distinctBodyFaceNames.add(face.name);
+            }
             for (const tok of openTokens) {
               const dir = SHELL_OPEN_DIRS[tok];
               let bestFaceName: string | undefined;
@@ -3541,9 +4242,33 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
                 }
               }
               if (!bestFaceName) {
+                let bestFallScore = -Infinity;
+                for (const face of targetBody.mesh.faces) {
+                  if (!face.name || !face.normal || !face.centroid) continue;
+                  const nd = dot3(face.normal, dir);
+                  if (nd > 0.55) {
+                    const score = nd * 1e4 + dot3(face.centroid, dir);
+                    if (score > bestFallScore) {
+                      bestFallScore = score;
+                      bestFaceName = face.name;
+                    }
+                  }
+                }
+              }
+              if (!bestFaceName) {
                 throw new Error(`Could not find "${tok}" face on "${targetId}" for shell`);
               }
-              if (!openFaces.includes(bestFaceName)) openFaces.push(bestFaceName);
+              if (openFaces.includes(bestFaceName)) {
+                throw new Error(
+                  `shell open face "${tok}" resolved to already-selected face "${bestFaceName}" on "${targetId}"`,
+                );
+              }
+              openFaces.push(bestFaceName);
+            }
+            if (distinctBodyFaceNames.size > 0 && openFaces.length >= distinctBodyFaceNames.size) {
+              throw new Error(
+                `shell cannot open all ${distinctBodyFaceNames.size} faces of "${targetId}"`,
+              );
             }
           }
           const shellIdx = pushNode({
@@ -4343,11 +5068,39 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     readonly module: number;
     readonly height: number;
     readonly pitchRadius: number;
+    readonly internal: boolean;
     readonly explicitPhase: boolean;
+    seededPhase?: boolean;
     readonly center: [number, number, number];
     readonly axis: [number, number, number];
     tooth0Dir: [number, number, number];
     readonly canRotateSketchInPlace: boolean;
+  }
+
+  interface ExtractedRackPose {
+    readonly prim: PendingRackPrim;
+    readonly center: [number, number, number];
+    readonly pitchDir: [number, number, number];
+    readonly toothUpDir: [number, number, number];
+    readonly axis: [number, number, number];
+    readonly hasEdgeModifier: boolean;
+  }
+
+  interface ResolvedRackInstance {
+    readonly id: string;
+    readonly partName: string;
+    readonly bodyId: string;
+    readonly prim: PendingRackPrim;
+    readonly teeth: number;
+    readonly module: number;
+    readonly height: number;
+    readonly length: number;
+    readonly explicitPhase: boolean;
+    readonly center: [number, number, number];
+    readonly pitchDir: [number, number, number];
+    readonly toothUpDir: [number, number, number];
+    readonly axis: [number, number, number];
+    readonly canRebuildInPlace: boolean;
   }
 
   const collectBodyGears = (nodeIdx: number, visitedDag = new Set<number>()): ExtractedGearPose[] => {
@@ -4431,6 +5184,83 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     return [];
   };
 
+  const collectBodyRacks = (nodeIdx: number, visitedDag = new Set<number>()): ExtractedRackPose[] => {
+    if (nodeIdx < 0 || nodeIdx >= nodes.length || visitedDag.has(nodeIdx)) return [];
+    const nextVisited = new Set(visitedDag);
+    nextVisited.add(nodeIdx);
+    const prim = pendingRacksByExtrudeIdx.get(nodeIdx);
+    if (prim) {
+      return [
+        {
+          prim,
+          center: [0, 0, 0],
+          pitchDir: [1, 0, 0],
+          toothUpDir: [0, 1, 0],
+          axis: [0, 0, 1],
+          hasEdgeModifier: false,
+        },
+      ];
+    }
+    const node = nodes[nodeIdx];
+    if (!node) return [];
+    if (node.kind === 'translate') {
+      if (node.parent.side !== 'solid') return [];
+      const dx = Number(node.offset[0]);
+      const dy = Number(node.offset[1]);
+      const dz = Number(node.offset[2]);
+      return collectBodyRacks(node.parent.node, nextVisited).map((r) => ({
+        ...r,
+        center: [r.center[0] + dx, r.center[1] + dy, r.center[2] + dz],
+      }));
+    }
+    if (node.kind === 'rotate') {
+      if (node.parent.side !== 'solid') return [];
+      const pivot: [number, number, number] = node.pivot
+        ? [Number(node.pivot[0]), Number(node.pivot[1]), Number(node.pivot[2])]
+        : [0, 0, 0];
+      const unitAxis: [number, number, number] = node.axisVector
+        ? normalize3([node.axisVector[0], node.axisVector[1], node.axisVector[2]])
+        : node.axis === 'x'
+          ? [1, 0, 0]
+          : node.axis === 'y'
+            ? [0, 1, 0]
+            : [0, 0, 1];
+      const angle = node.angle;
+      return collectBodyRacks(node.parent.node, nextVisited).map((r) => {
+        const rel: [number, number, number] = [
+          r.center[0] - pivot[0],
+          r.center[1] - pivot[1],
+          r.center[2] - pivot[2],
+        ];
+        const rotRel = rodriguesRotate3(rel, unitAxis, angle);
+        return {
+          ...r,
+          center: [pivot[0] + rotRel[0], pivot[1] + rotRel[1], pivot[2] + rotRel[2]],
+          pitchDir: normalize3(rodriguesRotate3(r.pitchDir, unitAxis, angle)),
+          toothUpDir: normalize3(rodriguesRotate3(r.toothUpDir, unitAxis, angle)),
+          axis: normalize3(rodriguesRotate3(r.axis, unitAxis, angle)),
+        };
+      });
+    }
+    if (node.kind === 'union') {
+      const leftRacks = node.left.side === 'solid' ? collectBodyRacks(node.left.node, nextVisited) : [];
+      const rightRacks = node.right.side === 'solid' ? collectBodyRacks(node.right.node, nextVisited) : [];
+      return [...leftRacks, ...rightRacks];
+    }
+    if (node.kind === 'difference' || node.kind === 'hole' || node.kind === 'draft' || node.kind === 'shell') {
+      if (node.parent.side !== 'solid') return [];
+      return collectBodyRacks(node.parent.node, nextVisited);
+    }
+    if (node.kind === 'fillet' || node.kind === 'chamfer') {
+      if (node.parent.side !== 'solid') return [];
+      return collectBodyRacks(node.parent.node, nextVisited).map((r) => ({
+        ...r,
+        hasEdgeModifier: true,
+      }));
+    }
+    return [];
+  };
+
   const cleanCoord = (v: number): number => (Math.abs(v) < 1e-12 ? 0 : v);
   const cleanVec3 = (v: readonly [number, number, number]): [number, number, number] => [
     cleanCoord(v[0]),
@@ -4472,11 +5302,49 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           module: prim.module,
           height: prim.height,
           pitchRadius: 0.5 * prim.teeth * prim.module,
+          internal: prim.internal,
           explicitPhase: prim.explicitPhase,
           center: cleanVec3(pose.center),
           axis: cleanVec3(pose.axis),
           tooth0Dir,
           canRotateSketchInPlace: !(bodyGears.length === 1 && pose.hasEdgeModifier),
+        });
+      }
+    }
+  }
+
+  const resolvedRacks: ResolvedRackInstance[] = [];
+  const usedRackIds = new Set<string>();
+  if (pendingRacksByExtrudeIdx.size > 0) {
+    for (const [bodyId, rec] of emittedBodies) {
+      if (rec.partCount && rec.partCount > 1) continue;
+      const bodyRacks = collectBodyRacks(rec.nodeIdx);
+      if (bodyRacks.length === 0) continue;
+      for (const pose of bodyRacks) {
+        const { prim } = pose;
+        const baseId = prim.partPrefix ? `${prim.partPrefix}.${prim.localRackId}` : prim.localRackId;
+        let rackId = baseId;
+        if (usedRackIds.has(rackId)) {
+          let sfx = 2;
+          while (usedRackIds.has(`${baseId}_${sfx}`)) sfx++;
+          rackId = `${baseId}_${sfx}`;
+        }
+        usedRackIds.add(rackId);
+        resolvedRacks.push({
+          id: rackId,
+          partName: prim.partPrefix ?? bodyId,
+          bodyId,
+          prim,
+          teeth: prim.teeth,
+          module: prim.module,
+          height: prim.height,
+          length: prim.teeth * Math.PI * prim.module,
+          explicitPhase: prim.explicitPhase,
+          center: cleanVec3(pose.center),
+          pitchDir: cleanVec3(pose.pitchDir),
+          toothUpDir: cleanVec3(pose.toothUpDir),
+          axis: cleanVec3(pose.axis),
+          canRebuildInPlace: !(bodyRacks.length === 1 && pose.hasEdgeModifier),
         });
       }
     }
@@ -4488,6 +5356,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     const gi = resolvedGears[i];
     for (let j = i + 1; j < resolvedGears.length; j++) {
       const gj = resolvedGears[j];
+      if (gi.internal && gj.internal) continue;
       if (Math.abs(gi.module - gj.module) > 1e-3 * Math.max(1, gi.module)) continue;
       if (Math.abs(dot3(gi.axis, gj.axis)) < 1 - 1e-4) continue;
       const n = gi.axis;
@@ -4508,11 +5377,47 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       const ipy = dy - axialDelta * n[1];
       const ipz = dz - axialDelta * n[2];
       const dPerp = Math.hypot(ipx, ipy, ipz);
-      const dNominal = gi.pitchRadius + gj.pitchRadius;
+      let dNominal: number;
+      if (gi.internal !== gj.internal) {
+        const rGear = gi.internal ? gi : gj;
+        const pGear = gi.internal ? gj : gi;
+        if (rGear.teeth <= pGear.teeth + 2) continue;
+        dNominal = rGear.pitchRadius - pGear.pitchRadius;
+      } else {
+        dNominal = gi.pitchRadius + gj.pitchRadius;
+      }
       if (dPerp <= 1e-6 || Math.abs(dPerp - dNominal) > 0.22 * Math.max(gi.module, gj.module)) continue;
       gearAdj[i].push(j);
       gearAdj[j].push(i);
       meshingPairs.push([i, j]);
+    }
+  }
+
+  const meshingGearRackPairs: [number, number][] = [];
+  for (let giIdx = 0; giIdx < resolvedGears.length; giIdx++) {
+    const g = resolvedGears[giIdx];
+    if (g.internal) continue;
+    for (let rkIdx = 0; rkIdx < resolvedRacks.length; rkIdx++) {
+      const rk = resolvedRacks[rkIdx];
+      if (Math.abs(g.module - rk.module) > 1e-3 * Math.max(1, g.module)) continue;
+      if (Math.abs(dot3(g.axis, rk.axis)) < 1 - 1e-4) continue;
+      const n = rk.axis;
+      const cProjG = dot3(g.center, n);
+      const cProjR = dot3(rk.center, n);
+      const axialOverlap =
+        Math.min(cProjG + g.height / 2, cProjR + rk.height / 2) -
+        Math.max(cProjG - g.height / 2, cProjR - rk.height / 2);
+      if (axialOverlap < 0.2 * Math.min(g.height, rk.height)) continue;
+      const rel: [number, number, number] = [
+        g.center[0] - rk.center[0],
+        g.center[1] - rk.center[1],
+        g.center[2] - rk.center[2],
+      ];
+      const dUp = dot3(rel, rk.toothUpDir);
+      if (Math.abs(dUp - g.pitchRadius) > 0.22 * Math.max(g.module, rk.module)) continue;
+      const xProj = dot3(rel, rk.pitchDir);
+      if (Math.abs(xProj) > rk.length / 2 + 0.25 * g.pitchRadius) continue;
+      meshingGearRackPairs.push([giIdx, rkIdx]);
     }
   }
 
@@ -4558,6 +5463,70 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     return applyTransforms(shiftedIdx, euler, [pivot[0], pivot[1], pivot[2]]);
   };
 
+  const applyGearPhaseDelta = (
+    gj: ResolvedGearInstance,
+    unitNormal: readonly [number, number, number],
+    deltaDeg: number,
+  ): void => {
+    if (Math.abs(deltaDeg) <= 1e-5) return;
+    gj.tooth0Dir = normalize3(rodriguesRotate3(gj.tooth0Dir, unitNormal, deltaDeg));
+    if (gj.canRotateSketchInPlace) {
+      const axisSign = dot3(gj.axis, unitNormal) >= 0 ? 1 : -1;
+      gj.prim.localPhaseDeg = normalizeAngle180(gj.prim.localPhaseDeg + axisSign * deltaDeg);
+      if (gj.internal) {
+        const rebuilt = buildInternalInvoluteGearHoleSegments(
+          gj.teeth,
+          gj.module,
+          gj.prim.pressureAngle,
+          gj.prim.localPhaseDeg,
+        );
+        const skNode = nodes[gj.prim.sketchIdx] as Extract<ModelNode, { kind: 'sketch'; profile: 'circle' }>;
+        nodes[gj.prim.sketchIdx] = { ...skNode, holes: [rebuilt.segments] };
+      } else {
+        const rebuilt = buildInvoluteGearLoopSegments(
+          gj.teeth,
+          gj.module,
+          gj.prim.pressureAngle,
+          gj.prim.localPhaseDeg,
+        );
+        const skNode = nodes[gj.prim.sketchIdx] as Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>;
+        nodes[gj.prim.sketchIdx] = { ...skNode, segments: rebuilt.segments };
+      }
+    } else {
+      const bodyRec = emittedBodies.get(gj.bodyId);
+      if (bodyRec) {
+        bodyRec.nodeIdx = pushWorldAxisPivotRotation(bodyRec.nodeIdx, unitNormal, deltaDeg, gj.center);
+      }
+    }
+  };
+
+  // Pre-seed pinions meshing with explicit-phase racks so gear-train BFS propagates rack phase cleanly
+  if (meshingGearRackPairs.length > 0 && errors.length === 0) {
+    for (const [gIdx, rkIdx] of meshingGearRackPairs) {
+      const g = resolvedGears[gIdx];
+      const rk = resolvedRacks[rkIdx];
+      if (!rk.explicitPhase || g.explicitPhase || g.seededPhase) continue;
+      const n = g.axis;
+      const { ex, ey } = buildOrthonormalPlaneBasis(n);
+      const contactDir: [number, number, number] = [-rk.toothUpDir[0], -rk.toothUpDir[1], -rk.toothUpDir[2]];
+      const thetaContact = (Math.atan2(dot3(contactDir, ey), dot3(contactDir, ex)) * 180) / Math.PI;
+      const phiG = (Math.atan2(dot3(g.tooth0Dir, ey), dot3(g.tooth0Dir, ex)) * 180) / Math.PI;
+      const tangentDir = cross3(n, contactDir);
+      const sDir = dot3(tangentDir, rk.pitchDir) >= 0 ? 1 : -1;
+      const xProj = dot3(
+        [g.center[0] - rk.center[0], g.center[1] - rk.center[1], g.center[2] - rk.center[2]],
+        rk.pitchDir,
+      );
+      const p = Math.PI * rk.module;
+      const xMin = -rk.length / 2;
+      const deltaU = sDir * ((xMin + rk.prim.localPhaseMm - xProj) / p);
+      const phiGTarget = thetaContact + deltaU * (360 / g.teeth);
+      const deltaDeg = normalizeHalfPitchDeg(phiGTarget - phiG, g.teeth);
+      applyGearPhaseDelta(g, n, deltaDeg);
+      g.seededPhase = true;
+    }
+  }
+
   if (meshingPairs.length > 0 && errors.length === 0) {
     const compVisited = new Uint8Array(resolvedGears.length);
     const phaseAligned = new Uint8Array(resolvedGears.length);
@@ -4577,7 +5546,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         }
       }
 
-      const explicitRoots = comp.filter((idx) => resolvedGears[idx].explicitPhase);
+      const explicitRoots = comp.filter((idx) => resolvedGears[idx].explicitPhase || resolvedGears[idx].seededPhase);
       const bfsQueue: number[] = [];
       if (explicitRoots.length > 0) {
         for (const rIdx of explicitRoots) {
@@ -4613,39 +5582,43 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           phaseAligned[j] = 1;
           bfsQueue.push(j);
           const gj = resolvedGears[j];
-          const dx = gj.center[0] - gi.center[0];
-          const dy = gj.center[1] - gi.center[1];
-          const dz = gj.center[2] - gi.center[2];
-          const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
-          const inPlane: [number, number, number] = [
-            dx - axialDelta * n[0],
-            dy - axialDelta * n[1],
-            dz - axialDelta * n[2],
-          ];
-          const thetaIJ = (Math.atan2(dot3(inPlane, ey), dot3(inPlane, ex)) * 180) / Math.PI;
           const phiJ = (Math.atan2(dot3(gj.tooth0Dir, ey), dot3(gj.tooth0Dir, ex)) * 180) / Math.PI;
-          const phiJTarget = thetaIJ + 180 + (gi.teeth / gj.teeth) * (thetaIJ - phiI) - 180 / gj.teeth;
-          const deltaDeg = normalizeHalfPitchDeg(phiJTarget - phiJ, gj.teeth);
-          if (Math.abs(deltaDeg) > 1e-5) {
-            gj.tooth0Dir = normalize3(rodriguesRotate3(gj.tooth0Dir, n, deltaDeg));
-            if (gj.canRotateSketchInPlace) {
-              const axisSign = dot3(gj.axis, n) >= 0 ? 1 : -1;
-              gj.prim.localPhaseDeg = normalizeAngle180(gj.prim.localPhaseDeg + axisSign * deltaDeg);
-              const rebuilt = buildInvoluteGearLoopSegments(
-                gj.teeth,
-                gj.module,
-                gj.prim.pressureAngle,
-                gj.prim.localPhaseDeg,
-              );
-              const skNode = nodes[gj.prim.sketchIdx] as Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>;
-              nodes[gj.prim.sketchIdx] = { ...skNode, segments: rebuilt.segments };
+          let phiJTarget: number;
+          if (gi.internal !== gj.internal) {
+            const rGear = gi.internal ? gi : gj;
+            const pGear = gi.internal ? gj : gi;
+            const dxRP = pGear.center[0] - rGear.center[0];
+            const dyRP = pGear.center[1] - rGear.center[1];
+            const dzRP = pGear.center[2] - rGear.center[2];
+            const axialRP = dxRP * n[0] + dyRP * n[1] + dzRP * n[2];
+            const inPlaneRP: [number, number, number] = [
+              dxRP - axialRP * n[0],
+              dyRP - axialRP * n[1],
+              dzRP - axialRP * n[2],
+            ];
+            const thetaRP = (Math.atan2(dot3(inPlaneRP, ey), dot3(inPlaneRP, ex)) * 180) / Math.PI;
+            if (gi.internal) {
+              // Given internal ring gi (phiI), solve for external planet gj: u_R - u_P = 0.5
+              phiJTarget = thetaRP - (gi.teeth / gj.teeth) * (thetaRP - phiI) + 180 / gj.teeth;
             } else {
-              const bodyRec = emittedBodies.get(gj.bodyId);
-              if (bodyRec) {
-                bodyRec.nodeIdx = pushWorldAxisPivotRotation(bodyRec.nodeIdx, n, deltaDeg, gj.center);
-              }
+              // Given external planet gi (phiI), solve for internal ring gj: u_R - u_P = 0.5
+              phiJTarget = thetaRP - (gi.teeth / gj.teeth) * (thetaRP - phiI) - 180 / gj.teeth;
             }
+          } else {
+            const dx = gj.center[0] - gi.center[0];
+            const dy = gj.center[1] - gi.center[1];
+            const dz = gj.center[2] - gi.center[2];
+            const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
+            const inPlane: [number, number, number] = [
+              dx - axialDelta * n[0],
+              dy - axialDelta * n[1],
+              dz - axialDelta * n[2],
+            ];
+            const thetaIJ = (Math.atan2(dot3(inPlane, ey), dot3(inPlane, ex)) * 180) / Math.PI;
+            phiJTarget = thetaIJ + 180 + (gi.teeth / gj.teeth) * (thetaIJ - phiI) - 180 / gj.teeth;
           }
+          const deltaDeg = normalizeHalfPitchDeg(phiJTarget - phiJ, gj.teeth);
+          applyGearPhaseDelta(gj, n, deltaDeg);
         }
       }
     }
@@ -4655,25 +5628,94 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       const gj = resolvedGears[j];
       const n = gi.axis;
       const { ex, ey } = buildOrthonormalPlaneBasis(n);
-      const dx = gj.center[0] - gi.center[0];
-      const dy = gj.center[1] - gi.center[1];
-      const dz = gj.center[2] - gi.center[2];
-      const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
-      const inPlane: [number, number, number] = [
-        dx - axialDelta * n[0],
-        dy - axialDelta * n[1],
-        dz - axialDelta * n[2],
-      ];
-      const thetaIJ = (Math.atan2(dot3(inPlane, ey), dot3(inPlane, ex)) * 180) / Math.PI;
       const phiI = (Math.atan2(dot3(gi.tooth0Dir, ey), dot3(gi.tooth0Dir, ex)) * 180) / Math.PI;
       const phiJ = (Math.atan2(dot3(gj.tooth0Dir, ey), dot3(gj.tooth0Dir, ex)) * 180) / Math.PI;
-      const uI = (thetaIJ - phiI) / (360 / gi.teeth);
-      const uJ = (thetaIJ + 180 - phiJ) / (360 / gj.teeth);
-      const sumMinusHalf = uI + uJ - 0.5;
-      const residual = sumMinusHalf - Math.round(sumMinusHalf);
+      let residual: number;
+      if (gi.internal !== gj.internal) {
+        const rGear = gi.internal ? gi : gj;
+        const pGear = gi.internal ? gj : gi;
+        const phiR = gi.internal ? phiI : phiJ;
+        const phiP = gi.internal ? phiJ : phiI;
+        const dxRP = pGear.center[0] - rGear.center[0];
+        const dyRP = pGear.center[1] - rGear.center[1];
+        const dzRP = pGear.center[2] - rGear.center[2];
+        const axialRP = dxRP * n[0] + dyRP * n[1] + dzRP * n[2];
+        const inPlaneRP: [number, number, number] = [
+          dxRP - axialRP * n[0],
+          dyRP - axialRP * n[1],
+          dzRP - axialRP * n[2],
+        ];
+        const thetaRP = (Math.atan2(dot3(inPlaneRP, ey), dot3(inPlaneRP, ex)) * 180) / Math.PI;
+        const uR = (thetaRP - phiR) / (360 / rGear.teeth);
+        const uP = (thetaRP - phiP) / (360 / pGear.teeth);
+        const diffMinusHalf = uR - uP - 0.5;
+        residual = diffMinusHalf - Math.round(diffMinusHalf);
+      } else {
+        const dx = gj.center[0] - gi.center[0];
+        const dy = gj.center[1] - gi.center[1];
+        const dz = gj.center[2] - gi.center[2];
+        const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
+        const inPlane: [number, number, number] = [
+          dx - axialDelta * n[0],
+          dy - axialDelta * n[1],
+          dz - axialDelta * n[2],
+        ];
+        const thetaIJ = (Math.atan2(dot3(inPlane, ey), dot3(inPlane, ex)) * 180) / Math.PI;
+        const uI = (thetaIJ - phiI) / (360 / gi.teeth);
+        const uJ = (thetaIJ + 180 - phiJ) / (360 / gj.teeth);
+        const sumMinusHalf = uI + uJ - 0.5;
+        residual = sumMinusHalf - Math.round(sumMinusHalf);
+      }
       if (Math.abs(residual) > 1e-3) {
         warnings.push(
           `Gear mesh phase mismatch between "${gi.id}" (teeth=${gi.teeth}) and "${gj.id}" (teeth=${gj.teeth}): closed-loop or explicit-phase tooth offset residual is ${(residual * 100).toFixed(1)}% of a pitch.`,
+        );
+      }
+    }
+  }
+
+  // Align non-explicit racks to their meshing pinions and verify pinion-rack phase residuals
+  if (meshingGearRackPairs.length > 0 && errors.length === 0) {
+    const rackAligned = new Uint8Array(resolvedRacks.length);
+    for (const [gIdx, rkIdx] of meshingGearRackPairs) {
+      const g = resolvedGears[gIdx];
+      const rk = resolvedRacks[rkIdx];
+      const n = g.axis;
+      const { ex, ey } = buildOrthonormalPlaneBasis(n);
+      const contactDir: [number, number, number] = [-rk.toothUpDir[0], -rk.toothUpDir[1], -rk.toothUpDir[2]];
+      const thetaContact = (Math.atan2(dot3(contactDir, ey), dot3(contactDir, ex)) * 180) / Math.PI;
+      const phiG = (Math.atan2(dot3(g.tooth0Dir, ey), dot3(g.tooth0Dir, ex)) * 180) / Math.PI;
+      const tangentDir = cross3(n, contactDir);
+      const sDir = dot3(tangentDir, rk.pitchDir) >= 0 ? 1 : -1;
+      const xProj = dot3(
+        [g.center[0] - rk.center[0], g.center[1] - rk.center[1], g.center[2] - rk.center[2]],
+        rk.pitchDir,
+      );
+      const p = Math.PI * rk.module;
+      const xMin = -rk.length / 2;
+      const deltaUG = (phiG - thetaContact) / (360 / g.teeth);
+      const targetPhaseMm = normalizeHalfPitchMm(xProj - xMin + sDir * deltaUG * p, p);
+
+      if (!rk.explicitPhase && !rackAligned[rkIdx] && rk.canRebuildInPlace) {
+        rackAligned[rkIdx] = 1;
+        if (Math.abs(normalizeHalfPitchMm(targetPhaseMm - rk.prim.localPhaseMm, p)) > 1e-5) {
+          rk.prim.localPhaseMm = targetPhaseMm;
+          const rebuiltPts = buildInvoluteRackPolygonPoints(
+            rk.teeth,
+            rk.module,
+            rk.prim.baseH,
+            rk.prim.pressureAngle,
+            rk.prim.localPhaseMm,
+          );
+          const skNode = nodes[rk.prim.sketchIdx] as Extract<ModelNode, { kind: 'sketch'; profile: 'polygon' }>;
+          nodes[rk.prim.sketchIdx] = { ...skNode, points: rebuiltPts };
+        }
+      }
+
+      const phaseResidualRatio = normalizeHalfPitchMm(rk.prim.localPhaseMm - targetPhaseMm, p) / p;
+      if (Math.abs(phaseResidualRatio) > 1e-3) {
+        warnings.push(
+          `Gear-rack mesh phase mismatch between "${g.id}" (teeth=${g.teeth}) and "${rk.id}" (teeth=${rk.teeth}): tooth offset residual is ${(phaseResidualRatio * 100).toFixed(1)}% of a pitch.`,
         );
       }
     }
@@ -4750,7 +5792,8 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         const gB = findGearForPartRef(partB);
         if (gA && gB) {
           const axisSign = dot3(gA.axis, gB.axis) >= 0 ? 1 : -1;
-          ratio = -axisSign * (gA.teeth / gB.teeth);
+          const senseSign = gA.internal !== gB.internal ? 1 : -1;
+          ratio = senseSign * axisSign * (gA.teeth / gB.teeth);
         } else {
           ratio = -1;
         }
@@ -4876,10 +5919,11 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     const meshingWith: BarocadGearMeshingPeerSpec[] = gearAdj[i].map((j) => {
       const peer = resolvedGears[j];
       const axisSign = dot3(g.axis, peer.axis) >= 0 ? 1 : -1;
+      const senseSign = g.internal !== peer.internal ? 1 : -1;
       return {
         id: peer.id,
         bodyKey: gearBodyKeys[j],
-        ratio: -axisSign * (g.teeth / peer.teeth),
+        ratio: senseSign * axisSign * (g.teeth / peer.teeth),
       };
     });
     return {
@@ -4889,6 +5933,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       teeth: g.teeth,
       module: g.module,
       pitchRadius: g.pitchRadius,
+      internal: g.internal,
       center: g.center,
       axis: g.axis,
       meshingWith,
