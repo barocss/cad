@@ -1,11 +1,13 @@
+import { buildHangulGlyphDef, type WeightedGlyphSeg } from './glyphsHangul.js';
+
 /**
  * Pure, deterministic, framework-free 2D vector block-stroke glyph builder for BaroCAD `emboss` & `engrave`.
  * Zero DOM, zero font files, zero external dependencies.
  *
- * Each glyph is defined on a normalized unit-height grid:
- *   - Height: [0, 1]
- *   - Nominal width: [0, 0.62] (narrower for I, 1, ., :, space)
- *   - Stroke thickness: 0.13 (scaled by `size`)
+ * Supports:
+ *   - ASCII `A-Z` (case-insensitive) and `0-9`
+ *   - Korean Hangul syllables (`가-힣`, U+AC00..U+D7A3) & Compatibility Jamo (`ㄱ-ㅣ`, U+3131..U+3163)
+ *   - Engineering / CAD symbols: `°`, `Ø`/`ø`, `±`, `×`, `#`, `(`, `)`, `[`, `]`, `=`, `+`, `-`, `*`, `/`, `.`, `,`, `:`, `%`, `_`, `'`, `"`, space
  *
  * Every stroke is emitted as either an axis-aligned rectangle (`kind: 'rect'`) or a clean CCW
  * 4-vertex oriented bar polygon (`kind: 'poly'`) so B-Rep extrusion + boolean union/difference
@@ -18,8 +20,8 @@ export type GlyphStroke2D =
 
 interface GlyphDef {
   readonly width: number;
-  /** Segment list `[x0, y0, x1, y1]` in normalized glyph coordinates `[0..width] x [0..1]`. */
-  readonly segs: readonly (readonly [number, number, number, number])[];
+  /** Segment list `[x0, y0, x1, y1, thicknessScale?]` in normalized glyph coordinates `[0..width] x [0..1]`. */
+  readonly segs: readonly WeightedGlyphSeg[];
 }
 
 const W = 0.6;
@@ -27,10 +29,6 @@ const MX = W / 2; // 0.30
 const T = 0.13;   // stroke thickness
 const HALF_T = T / 2;
 
-/**
- * Normalized centerline stroke definitions for `A-Z`, `0-9`, `-`, `_`, `.`, `/`, `+`, `:`, and space.
- * Centerlines are inset by `HALF_T` from `[0..W] x [0..1]` so stroked glyphs fit cleanly within bounds.
- */
 const L = HALF_T;
 const R = W - HALF_T;
 const B = HALF_T;
@@ -371,6 +369,10 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
     width: 0.24,
     segs: [[0.12, B, 0.12, B + 0.06]],
   },
+  ',': {
+    width: 0.24,
+    segs: [[0.14, B + 0.08, 0.09, B - 0.02, 0.85]],
+  },
   '/': {
     width: 0.52,
     segs: [[L, B, 0.52 - HALF_T, TOP]],
@@ -389,9 +391,132 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
       [0.12, Q3 - 0.06, 0.12, Q3],
     ],
   },
+  '=': {
+    width: 0.5,
+    segs: [
+      [L, 0.36, 0.5 - HALF_T, 0.36],
+      [L, 0.64, 0.5 - HALF_T, 0.64],
+    ],
+  },
+  '*': {
+    width: 0.5,
+    segs: [
+      [0.25, 0.28, 0.25, 0.72, 0.8],
+      [0.08, 0.36, 0.42, 0.64, 0.8],
+      [0.08, 0.64, 0.42, 0.36, 0.8],
+    ],
+  },
+  '×': {
+    width: 0.52,
+    segs: [
+      [L, Q1, 0.52 - HALF_T, Q3, 0.85],
+      [L, Q3, 0.52 - HALF_T, Q1, 0.85],
+    ],
+  },
+  '±': {
+    width: 0.54,
+    segs: [
+      [L, 0.64, 0.54 - HALF_T, 0.64, 0.82],
+      [0.27, 0.44, 0.27, 0.84, 0.82],
+      [L, 0.18, 0.54 - HALF_T, 0.18, 0.82],
+    ],
+  },
+  '°': {
+    width: 0.34,
+    segs: [
+      [0.07, 0.7, 0.07, 0.9, 0.7],
+      [0.07, 0.9, 0.27, 0.9, 0.7],
+      [0.27, 0.9, 0.27, 0.7, 0.7],
+      [0.27, 0.7, 0.07, 0.7, 0.7],
+    ],
+  },
+  'Ø': {
+    width: 0.64,
+    segs: [
+      [0.1, 0.16, 0.1, 0.84, 0.82],
+      [0.1, 0.84, 0.54, 0.84, 0.82],
+      [0.54, 0.84, 0.54, 0.16, 0.82],
+      [0.54, 0.16, 0.1, 0.16, 0.82],
+      [0.05, 0.08, 0.59, 0.92, 0.8],
+    ],
+  },
+  '#': {
+    width: 0.62,
+    segs: [
+      [0.21, B, 0.21, TOP, 0.78],
+      [0.41, B, 0.41, TOP, 0.78],
+      [L, 0.36, 0.62 - HALF_T, 0.36, 0.78],
+      [L, 0.64, 0.62 - HALF_T, 0.64, 0.78],
+    ],
+  },
+  '%': {
+    width: 0.62,
+    segs: [
+      [0.08, B, 0.54, TOP, 0.78],
+      [0.08, 0.72, 0.22, 0.72, 0.72],
+      [0.08, 0.88, 0.22, 0.88, 0.72],
+      [0.08, 0.72, 0.08, 0.88, 0.72],
+      [0.22, 0.72, 0.22, 0.88, 0.72],
+      [0.4, 0.12, 0.54, 0.12, 0.72],
+      [0.4, 0.28, 0.54, 0.28, 0.72],
+      [0.4, 0.12, 0.4, 0.28, 0.72],
+      [0.54, 0.12, 0.54, 0.28, 0.72],
+    ],
+  },
+  '(': {
+    width: 0.32,
+    segs: [
+      [0.23, TOP, 0.11, Q3, 0.85],
+      [0.11, Q3, 0.11, Q1, 0.85],
+      [0.11, Q1, 0.23, B, 0.85],
+    ],
+  },
+  ')': {
+    width: 0.32,
+    segs: [
+      [0.09, TOP, 0.21, Q3, 0.85],
+      [0.21, Q3, 0.21, Q1, 0.85],
+      [0.21, Q1, 0.09, B, 0.85],
+    ],
+  },
+  '[': {
+    width: 0.32,
+    segs: [
+      [0.24, TOP, 0.1, TOP, 0.85],
+      [0.1, TOP, 0.1, B, 0.85],
+      [0.1, B, 0.24, B, 0.85],
+    ],
+  },
+  ']': {
+    width: 0.32,
+    segs: [
+      [0.08, TOP, 0.22, TOP, 0.85],
+      [0.22, TOP, 0.22, B, 0.85],
+      [0.22, B, 0.08, B, 0.85],
+    ],
+  },
+  "'": {
+    width: 0.22,
+    segs: [[0.11, 0.7, 0.11, TOP, 0.8]],
+  },
+  '"': {
+    width: 0.34,
+    segs: [
+      [0.1, 0.7, 0.1, TOP, 0.75],
+      [0.24, 0.7, 0.24, TOP, 0.75],
+    ],
+  },
 };
 
 const CHAR_SPACING = 0.18;
+
+function resolveGlyphDef(rawChar: string): GlyphDef | null {
+  if (rawChar === 'ø') return GLYPHS['Ø'];
+  const upper = rawChar >= 'a' && rawChar <= 'z' ? rawChar.toUpperCase() : rawChar;
+  const staticDef = GLYPHS[upper];
+  if (staticDef) return staticDef;
+  return buildHangulGlyphDef(rawChar);
+}
 
 /**
  * Converts a string into centered 2D vector stroke shapes scaled by `size` (mm) and shifted by `offset`.
@@ -412,14 +537,14 @@ export function layoutVectorTextStrokes(
     throw new Error('Text offset must be finite');
   }
 
-  const upper = text.toUpperCase();
+  const normalized = text.normalize('NFC');
+  const chars = Array.from(normalized);
   const defs: GlyphDef[] = [];
-  for (let i = 0; i < upper.length; i++) {
-    const ch = upper[i];
-    const def = GLYPHS[ch];
+  for (const ch of chars) {
+    const def = resolveGlyphDef(ch);
     if (!def) {
       throw new Error(
-        `Unsupported character "${ch}" in text "${text}" (supported: A-Z, 0-9, -, _, ., /, +, :, space)`,
+        `Unsupported character "${ch}" in text "${text}" (supported: A-Z, 0-9, Korean Hangul 가-힣/ㄱ-ㅣ, and CAD symbols ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " space)`,
       );
     }
     defs.push(def);
@@ -433,14 +558,16 @@ export function layoutVectorTextStrokes(
 
   const xOrigin = offset[0] - (totalNormW * size) / 2;
   const yOrigin = offset[1] - size / 2;
-  const halfT = HALF_T * size;
+  const baseHalfT = HALF_T * size;
 
   const strokes: GlyphStroke2D[] = [];
   let cursor = 0;
 
   for (let i = 0; i < defs.length; i++) {
     const def = defs[i];
-    for (const [ax, ay, bx, by] of def.segs) {
+    for (const seg of def.segs) {
+      const [ax, ay, bx, by, tScale] = seg;
+      const halfT = baseHalfT * (tScale ?? 1);
       const x0 = xOrigin + (cursor + ax) * size;
       const y0 = yOrigin + ay * size;
       const x1 = xOrigin + (cursor + bx) * size;
@@ -449,14 +576,12 @@ export function layoutVectorTextStrokes(
       const dy = y1 - y0;
       const len = Math.hypot(dx, dy);
       if (len < 1e-6) {
-        // Square dot
         strokes.push({
           kind: 'rect',
           min: [x0 - halfT, y0 - halfT],
           max: [x0 + halfT, y0 + halfT],
         });
       } else if (Math.abs(dy) < 1e-6) {
-        // Horizontal axis-aligned stroke
         const minX = Math.min(x0, x1) - halfT;
         const maxX = Math.max(x0, x1) + halfT;
         strokes.push({
@@ -465,7 +590,6 @@ export function layoutVectorTextStrokes(
           max: [maxX, y0 + halfT],
         });
       } else if (Math.abs(dx) < 1e-6) {
-        // Vertical axis-aligned stroke
         const minY = Math.min(y0, y1) - halfT;
         const maxY = Math.max(y0, y1) + halfT;
         strokes.push({
@@ -474,7 +598,6 @@ export function layoutVectorTextStrokes(
           max: [x0 + halfT, maxY],
         });
       } else {
-        // Diagonal stroke: CCW oriented rectangle with square end-caps (halfT extension)
         const ux = dx / len;
         const uy = dy / len;
         const nx = -uy * halfT;
@@ -485,7 +608,6 @@ export function layoutVectorTextStrokes(
         const sy0 = y0 - ey;
         const sx1 = x1 + ex;
         const sy1 = y1 + ey;
-        // CCW order: (s0 - n) -> (s1 - n) -> (s1 + n) -> (s0 + n)
         strokes.push({
           kind: 'poly',
           points: [

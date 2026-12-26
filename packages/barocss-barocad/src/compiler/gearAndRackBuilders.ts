@@ -6,6 +6,7 @@ import {
   normalizeAngle180,
   normalizeHalfPitchMm,
   parseKvArgs,
+  parseStrictBool,
   parseVec3,
 } from './parseHelpers.js';
 import {
@@ -178,17 +179,25 @@ export function tryEmitGearOrRackStatement(
   const gearMatch = text.match(/^gear\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (gearMatch) {
     const [, id, rest] = gearMatch;
+    if (localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_GEAR_KEYS, 'gear');
-    let internal = false;
-    if (kv.internal !== undefined) {
-      const iv = kv.internal.replace(/^["']|["']$/g, '').trim().toLowerCase();
-      if (iv !== 'true' && iv !== 'false') {
-        throw new Error(`Invalid gear internal="${kv.internal}" (expected true | false)`);
-      }
-      internal = iv === 'true';
+    const internal = parseStrictBool(kv.internal, 'internal', false);
+    const teethExpr = kv.teeth ?? kv.n;
+    if (teethExpr === undefined) {
+      throw new Error('gear requires teeth=<count>');
     }
-    const teethRaw = evaluateBarocadExpr(kv.teeth ?? kv.n ?? '', env);
+    const modExpr = kv.module ?? kv.m;
+    if (modExpr === undefined) {
+      throw new Error('gear requires module=<mm>');
+    }
+    const hExpr = kv.h ?? kv.thickness ?? kv.height ?? kv.depth;
+    if (hExpr === undefined) {
+      throw new Error('gear requires positive height h=<mm>');
+    }
+    const teethRaw = evaluateBarocadExpr(teethExpr, env);
     const teeth = Math.round(teethRaw);
     const minTeeth = internal ? 12 : 6;
     if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < minTeeth || teeth > 200) {
@@ -198,13 +207,13 @@ export function tryEmitGearOrRackStatement(
           : 'gear requires integer teeth in [6, 200]',
       );
     }
-    const mod = evaluateBarocadExpr(kv.module ?? kv.m ?? '', env);
+    const mod = evaluateBarocadExpr(modExpr, env);
     if (!Number.isFinite(mod) || mod < 0.05) {
       throw new Error('gear requires finite module >= 0.05 mm');
     }
-    const h = evaluateBarocadExpr(kv.h ?? kv.thickness ?? kv.height ?? kv.depth ?? '', env);
+    const h = evaluateBarocadExpr(hExpr, env);
     if (!Number.isFinite(h) || h <= 0) {
-      throw new Error('gear requires positive finite h');
+      throw new Error('gear requires positive height h=<mm>');
     }
     const pressureAngle = kv.pressure_angle !== undefined
       ? evaluateBarocadExpr(kv.pressure_angle, env)
@@ -302,20 +311,35 @@ export function tryEmitGearOrRackStatement(
   const rackMatch = text.match(/^rack\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (rackMatch) {
     const [, id, rest] = rackMatch;
+    if (localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_RACK_KEYS, 'rack');
-    const teethRaw = evaluateBarocadExpr(kv.teeth ?? kv.n ?? '', env);
+    const teethExpr = kv.teeth ?? kv.n;
+    if (teethExpr === undefined) {
+      throw new Error('rack requires teeth=<count>');
+    }
+    const modExpr = kv.module ?? kv.m;
+    if (modExpr === undefined) {
+      throw new Error('rack requires module=<mm>');
+    }
+    const hExpr = kv.h ?? kv.thickness ?? kv.height ?? kv.depth;
+    if (hExpr === undefined) {
+      throw new Error('rack requires positive height h=<mm>');
+    }
+    const teethRaw = evaluateBarocadExpr(teethExpr, env);
     const teeth = Math.round(teethRaw);
     if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < 4 || teeth > 200) {
       throw new Error('rack requires integer teeth in [4, 200]');
     }
-    const mod = evaluateBarocadExpr(kv.module ?? kv.m ?? '', env);
+    const mod = evaluateBarocadExpr(modExpr, env);
     if (!Number.isFinite(mod) || mod < 0.05) {
       throw new Error('rack requires finite module >= 0.05 mm');
     }
-    const h = evaluateBarocadExpr(kv.h ?? kv.thickness ?? kv.height ?? kv.depth ?? '', env);
+    const h = evaluateBarocadExpr(hExpr, env);
     if (!Number.isFinite(h) || h <= 0) {
-      throw new Error('rack requires positive finite h');
+      throw new Error('rack requires positive height h=<mm>');
     }
     const minBaseH = 0.5 * mod;
     const baseH = kv.base_h !== undefined ? evaluateBarocadExpr(kv.base_h, env) : Math.max(2.0, 2.0 * mod);

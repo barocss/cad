@@ -2,10 +2,13 @@ import type { DocPlane, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc
 import type { DisplayMesh } from '@barocss/cad-model/engine';
 import { evaluateBarocadExpr } from '../expr.js';
 import {
+  assertAllowedKvKeys,
   clamp,
   dot3,
+  extractLeadingArrayAndRest,
   normalize3,
   parseKvArgs,
+  parseStrictBool,
   projectSketchPointTo3D,
   rotateEulerXYZ,
   splitTopLevelCommas,
@@ -65,33 +68,10 @@ export function parsePathSpec(
   plane: DocPlane,
   sketchRot: readonly [number, number, number],
 ): ParsedPathSpec {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('[')) throw new Error(`Expected path [[x,y], ...] or [[x,y,z], ...], got "${raw}"`);
-  let depth = 0;
-  let endIdx = -1;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (ch === '[') depth++;
-    else if (ch === ']') {
-      depth--;
-      if (depth === 0) {
-        endIdx = i;
-        break;
-      }
-    }
-  }
-  if (endIdx < 0) throw new Error(`Unterminated path array in "${raw}"`);
-  const arrRaw = trimmed.slice(0, endIdx + 1);
-  const restRaw = trimmed.slice(endIdx + 1).trim();
+  const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'path');
   const kv = restRaw ? parseKvArgs(restRaw) : {};
-  let smooth = false;
-  if (kv.smooth !== undefined) {
-    const s = kv.smooth.replace(/^["']|["']$/g, '').trim().toLowerCase();
-    if (s !== 'true' && s !== 'false') {
-      throw new Error(`Invalid path smooth="${kv.smooth}" (expected true | false)`);
-    }
-    smooth = s === 'true';
-  }
+  assertAllowedKvKeys(kv, new Set(['smooth', 'corner_r']), 'path');
+  const smooth = parseStrictBool(kv.smooth, 'smooth', false);
   let cornerR: number | undefined;
   if (kv.corner_r !== undefined) {
     const cr = evaluateBarocadExpr(kv.corner_r, env);
