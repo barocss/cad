@@ -453,10 +453,50 @@ function tryDetectConcentricHoleRadius(
   return r > 0 ? r : null;
 }
 
+function composeEulerWithAxisRot(
+  prevRotDeg: readonly [number, number, number],
+  axis: 'x' | 'y' | 'z',
+  angleDeg: number,
+): [number, number, number] {
+  if (axis === 'z') {
+    return [prevRotDeg[0], prevRotDeg[1], prevRotDeg[2] + angleDeg];
+  }
+  if (axis === 'y' && Math.abs(prevRotDeg[2]) < 1e-6) {
+    return [prevRotDeg[0], prevRotDeg[1] + angleDeg, prevRotDeg[2]];
+  }
+  if (axis === 'x' && Math.abs(prevRotDeg[1]) < 1e-6 && Math.abs(prevRotDeg[2]) < 1e-6) {
+    return [prevRotDeg[0] + angleDeg, prevRotDeg[1], prevRotDeg[2]];
+  }
+  const applyPrev = (v: [number, number, number]): [number, number, number] => {
+    let out = v;
+    if (Math.abs(prevRotDeg[0]) > 1e-6) out = rotateVec3(out, 'x', prevRotDeg[0]);
+    if (Math.abs(prevRotDeg[1]) > 1e-6) out = rotateVec3(out, 'y', prevRotDeg[1]);
+    if (Math.abs(prevRotDeg[2]) > 1e-6) out = rotateVec3(out, 'z', prevRotDeg[2]);
+    return out;
+  };
+  const c0 = rotateVec3(applyPrev([1, 0, 0]), axis, angleDeg);
+  const c1 = rotateVec3(applyPrev([0, 1, 0]), axis, angleDeg);
+  const c2 = rotateVec3(applyPrev([0, 0, 1]), axis, angleDeg);
+  const sinY = Math.max(-1, Math.min(1, -c0[2]));
+  const ry = Math.asin(sinY);
+  let rx: number;
+  let rz: number;
+  if (Math.abs(Math.cos(ry)) > 1e-6) {
+    rx = Math.atan2(c1[2], c2[2]);
+    rz = Math.atan2(c0[1], c0[0]);
+  } else {
+    rz = 0;
+    rx = sinY > 0 ? Math.atan2(c1[0], c1[1]) : Math.atan2(-c1[0], c1[1]);
+  }
+  const toDeg = 180 / Math.PI;
+  const clean = (d: number) => (Math.abs(d) < 1e-9 ? 0 : d);
+  return [clean(rx * toDeg), clean(ry * toDeg), clean(rz * toDeg)];
+}
+
 function tryDetectGearLoop(
   sk: SketchNode,
   params: Readonly<Record<string, number>>,
-): { teeth: number; mod: number; bore: number; pressureAngleDeg: number } | null {
+): { teeth: number; mod: number; bore: number; pressureAngleDeg: number; phaseDeg: number } | null {
   if (sk.profile !== 'loop' || sk.regions?.length) return null;
   if (sk.holes && sk.holes.length > 1) return null;
   let bore = 0;
@@ -519,13 +559,37 @@ function tryDetectGearLoop(
     }
   }
 
-  const actualTooth0: [number, number][] = [];
-  for (let j = 0; j < stride; j++) {
-    actualTooth0.push([numDim(segs[j].start[0], params), numDim(segs[j].start[1], params)]);
-  }
+  const firstTipEnd = segs[(tipOffset + 1) % segs.length];
+  const tipMidX = numDim(firstTip.start[0], params) + numDim(firstTipEnd.start[0], params);
+  const tipMidY = numDim(firstTip.start[1], params) + numDim(firstTipEnd.start[1], params);
+  if (Math.hypot(tipMidX, tipMidY) <= 1e-6) return null;
+  const theta0 = Math.atan2(tipMidY, tipMidX);
 
   const pitchR = (teeth * mod) / 2;
   const dTheta = (2 * Math.PI) / teeth;
+
+  // Verify uniform angular periodicity across all teeth so arbitrary loops cannot false-positive.
+  for (let k = 1; k < teeth; k++) {
+    const tSeg = segs[k * stride + tipOffset];
+    const tNext = segs[(k * stride + tipOffset + 1) % segs.length];
+    const mx = numDim(tSeg.start[0], params) + numDim(tNext.start[0], params);
+    const my = numDim(tSeg.start[1], params) + numDim(tNext.start[1], params);
+    if (Math.hypot(mx, my) <= 1e-6) return null;
+    const angK = Math.atan2(my, mx);
+    const expectedK = theta0 + k * dTheta;
+    const angDiff = Math.atan2(Math.sin(angK - expectedK), Math.cos(angK - expectedK));
+    if (Math.abs(angDiff) > 1e-3) return null;
+  }
+
+  const cos0 = Math.cos(theta0);
+  const sin0 = Math.sin(theta0);
+  const actualTooth0: [number, number][] = [];
+  for (let j = 0; j < stride; j++) {
+    const px = numDim(segs[j].start[0], params);
+    const py = numDim(segs[j].start[1], params);
+    actualTooth0.push([px * cos0 + py * sin0, -px * sin0 + py * cos0]);
+  }
+
   const psiPitch = Math.PI / (2 * teeth);
   const inv = (phi: number): number => Math.tan(phi) - phi;
   const clampVal = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
@@ -608,7 +672,15 @@ function tryDetectGearLoop(
     pressureAngleDeg = fitAlpha;
   }
 
-  return { teeth, mod, bore, pressureAngleDeg };
+  const rawPhaseDeg = (theta0 * 180) / Math.PI;
+  const pitchDeg = 360 / teeth;
+  const halfPitch = pitchDeg / 2;
+  let phaseDeg = ((rawPhaseDeg % pitchDeg) + pitchDeg) % pitchDeg;
+  if (phaseDeg > halfPitch + 1e-9) phaseDeg -= pitchDeg;
+  if (Math.abs(phaseDeg - halfPitch) <= 1e-9) phaseDeg = halfPitch;
+  if (Math.abs(phaseDeg) <= 1e-9) phaseDeg = 0;
+
+  return { teeth, mod, bore, pressureAngleDeg, phaseDeg };
 }
 
 function tryDetectEllipseLoop(
@@ -933,18 +1005,21 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
         continue;
       }
       if (nextNode.kind === 'rotate' && !nextNode.axisVector) {
-        const pivot = nextNode.pivot
+        const pivot: [number, number, number] = nextNode.pivot
           ? [numDim(nextNode.pivot[0], params), numDim(nextNode.pivot[1], params), numDim(nextNode.pivot[2], params)]
           : [0, 0, 0];
-        if (!isZeroVec3([pivot[0], pivot[1], pivot[2]])) break;
         const axis = nextNode.axis;
         const angle = nextNode.angle;
-        if (!isZeroVec3(at)) {
-          at = rotateVec3(at, axis, angle);
+        if (isZeroVec3(pivot)) {
+          if (!isZeroVec3(at)) {
+            at = rotateVec3(at, axis, angle);
+          }
+        } else {
+          const shifted: [number, number, number] = [at[0] - pivot[0], at[1] - pivot[1], at[2] - pivot[2]];
+          const rotShifted = rotateVec3(shifted, axis, angle);
+          at = [rotShifted[0] + pivot[0], rotShifted[1] + pivot[1], rotShifted[2] + pivot[2]];
         }
-        if (axis === 'x') rot = [rot[0] + angle, rot[1], rot[2]];
-        else if (axis === 'y') rot = [rot[0], rot[1] + angle, rot[2]];
-        else rot = [rot[0], rot[1], rot[2] + angle];
+        rot = composeEulerWithAxisRot(rot, axis, angle);
         folded.add(nextIdx);
         cur = nextIdx;
         continue;
@@ -1083,8 +1158,11 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
           const paArg = Math.abs(gear.pressureAngleDeg - 20) > 1e-4
             ? ` pressure_angle=${fmtNum(gear.pressureAngleDeg)}`
             : '';
+          const phaseArg = Math.abs(gear.phaseDeg) > 1e-4
+            ? ` phase=${fmtNum(gear.phaseDeg)}`
+            : '';
           lines.push(
-            `gear ${id} teeth=${gear.teeth} module=${fmtNum(gear.mod)} h=${fmtNum(height)}${boreArg}${paArg}${transformSuffix(rot, finalAt)}${suffix}`,
+            `gear ${id} teeth=${gear.teeth} module=${fmtNum(gear.mod)} h=${fmtNum(height)}${boreArg}${paArg}${phaseArg}${transformSuffix(rot, finalAt)}${suffix}`,
           );
           continue;
         }
@@ -1494,8 +1572,26 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const partB = usedIds.has(m.b.part) ? m.b.part : partPrefixToBodyId.get(m.b.part);
       if (!partA || !partB || partA === partB) continue;
       const barocadKind = m.expressions?.barocadKind
-        ?? (m.kind === 'fastened' ? 'fastened' : m.kind === 'cylindrical' ? 'cylindrical' : m.kind === 'concentric' ? 'revolute' : 'slider');
+        ?? (m.kind === 'fastened'
+          ? 'fastened'
+          : m.kind === 'cylindrical'
+            ? 'cylindrical'
+            : m.kind === 'gear'
+              ? 'gear'
+              : m.kind === 'concentric'
+                ? 'revolute'
+                : 'slider');
       const parts = [`mate ${m.id} ${barocadKind} ${partA} ${partB}`];
+      if (barocadKind === 'gear') {
+        const rawRatio = m.expressions?.ratio !== undefined
+          ? Number(m.expressions.ratio)
+          : m.ratio !== undefined
+            ? (m.reverse ? 1 : -1) * m.ratio
+            : undefined;
+        if (rawRatio !== undefined && Number.isFinite(rawRatio) && Math.abs(rawRatio) > 1e-9) {
+          parts.push(`ratio=${fmtNum(rawRatio)}`);
+        }
+      }
       const axisMatch = m.a.face.match(/^axis:(x|y|z)$/);
       if (axisMatch) parts.push(`axis=${axisMatch[1]}`);
       if (m.a.at?.offset) parts.push(`at=${fmtVec3(m.a.at.offset)}`);

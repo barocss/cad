@@ -87,7 +87,7 @@ export interface BarocadRenderSpec {
   readonly bodyAppearances?: Readonly<Record<string, BarocadBodyAppearanceSpec>>;
 }
 
-export type BarocadMateKind = 'fastened' | 'revolute' | 'slider' | 'cylindrical';
+export type BarocadMateKind = 'fastened' | 'revolute' | 'slider' | 'cylindrical' | 'gear';
 
 export interface BarocadMateSpec {
   readonly id: string;
@@ -97,6 +97,25 @@ export interface BarocadMateSpec {
   readonly axis?: 'x' | 'y' | 'z';
   readonly at?: readonly [number, number, number];
   readonly limits?: readonly [number, number];
+  readonly ratio?: number;
+}
+
+export interface BarocadGearMeshingPeerSpec {
+  readonly id: string;
+  readonly bodyKey: string;
+  readonly ratio: number;
+}
+
+export interface BarocadGearInstanceSpec {
+  readonly id: string;
+  readonly partName: string;
+  readonly bodyKey: string;
+  readonly teeth: number;
+  readonly module: number;
+  readonly pitchRadius: number;
+  readonly center: readonly [number, number, number];
+  readonly axis: readonly [number, number, number];
+  readonly meshingWith: readonly BarocadGearMeshingPeerSpec[];
 }
 
 export type BarocadStudyMaterial = 'steel' | 'aluminum' | 'pla' | 'abs' | 'titanium' | 'carbon';
@@ -143,6 +162,7 @@ export interface BarocadCompileSuccess {
   readonly checks: readonly BarocadCheckResult[];
   readonly materials: readonly BarocadMaterialDef[];
   readonly mates: readonly BarocadMateSpec[];
+  readonly gears: readonly BarocadGearInstanceSpec[];
   readonly studies: readonly BarocadStudySpec[];
   readonly render?: BarocadRenderSpec;
   readonly nodeCount: number;

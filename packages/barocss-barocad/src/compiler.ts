@@ -23,6 +23,8 @@ import type {
   BarocadCheckResult,
   BarocadCompileResult,
   BarocadFaceDirection,
+  BarocadGearInstanceSpec,
+  BarocadGearMeshingPeerSpec,
   BarocadMateKind,
   BarocadMateSpec,
   BarocadMaterialDef,
@@ -62,7 +64,7 @@ const VALID_RENDER_CAMERAS: ReadonlySet<BarocadRenderCamera> = new Set([
 
 const VALID_RENDER_RESOLUTIONS: ReadonlySet<BarocadRenderResolution> = new Set(['1k', '2k', '4k']);
 const VALID_RENDER_FORMATS: ReadonlySet<BarocadRenderFormat> = new Set(['png', 'webp', 'mp4']);
-const VALID_MATE_KINDS: ReadonlySet<BarocadMateKind> = new Set(['fastened', 'revolute', 'slider', 'cylindrical']);
+const VALID_MATE_KINDS: ReadonlySet<BarocadMateKind> = new Set(['fastened', 'revolute', 'slider', 'cylindrical', 'gear']);
 const VALID_STUDY_MATERIALS: ReadonlySet<BarocadStudyMaterial> = new Set([
   'steel',
   'aluminum',
@@ -460,6 +462,7 @@ const VALID_GEAR_KEYS: ReadonlySet<string> = new Set([
   'depth',
   'bore',
   'pressure_angle',
+  'phase',
   'at',
   'rot',
   'color',
@@ -506,10 +509,72 @@ function assertAllowedKvKeys(
   }
 }
 
+function normalizeAngle180(rawDeg: number): number {
+  let d = ((rawDeg % 360) + 360) % 360;
+  if (d > 180 + 1e-9) d -= 360;
+  if (Math.abs(d - 180) <= 1e-9) d = 180;
+  if (Math.abs(d) <= 1e-12) return 0;
+  return d;
+}
+
+function normalizeHalfPitchDeg(rawDeg: number, teeth: number): number {
+  const pitchDeg = 360 / teeth;
+  const halfPitch = pitchDeg / 2;
+  let d = ((rawDeg % pitchDeg) + pitchDeg) % pitchDeg;
+  if (d > halfPitch + 1e-9) d -= pitchDeg;
+  if (Math.abs(d - halfPitch) <= 1e-9) d = halfPitch;
+  if (Math.abs(d) <= 1e-12) return 0;
+  return d;
+}
+
+function rodriguesRotate3(
+  v: readonly [number, number, number],
+  unitAxis: readonly [number, number, number],
+  angleDeg: number,
+): [number, number, number] {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const kCrossV = cross3(unitAxis, v);
+  const kDotV = dot3(unitAxis, v);
+  return [
+    v[0] * c + kCrossV[0] * s + unitAxis[0] * kDotV * (1 - c),
+    v[1] * c + kCrossV[1] * s + unitAxis[1] * kDotV * (1 - c),
+    v[2] * c + kCrossV[2] * s + unitAxis[2] * kDotV * (1 - c),
+  ];
+}
+
+function axisAngleToMat3(unitAxis: readonly [number, number, number], angleDeg: number): Mat3 {
+  const c0 = rodriguesRotate3([1, 0, 0], unitAxis, angleDeg);
+  const c1 = rodriguesRotate3([0, 1, 0], unitAxis, angleDeg);
+  const c2 = rodriguesRotate3([0, 0, 1], unitAxis, angleDeg);
+  return [
+    c0[0], c1[0], c2[0],
+    c0[1], c1[1], c2[1],
+    c0[2], c1[2], c2[2],
+  ];
+}
+
+function buildOrthonormalPlaneBasis(
+  unitNormal: readonly [number, number, number],
+): { readonly ex: [number, number, number]; readonly ey: [number, number, number] } {
+  const ref: readonly [number, number, number] =
+    Math.abs(unitNormal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const proj = dot3(ref, unitNormal);
+  const ex = normalize3([
+    ref[0] - proj * unitNormal[0],
+    ref[1] - proj * unitNormal[1],
+    ref[2] - proj * unitNormal[2],
+  ]);
+  const ey = normalize3(cross3(unitNormal, ex));
+  return { ex, ey };
+}
+
 function buildInvoluteGearLoopSegments(
   teeth: number,
   mod: number,
   pressureAngleDeg: number,
+  phaseDeg = 0,
 ): { segments: LoopSegment[]; pitchR: number; outerR: number; rootR: number } {
   const pitchR = (teeth * mod) / 2;
   const outerR = pitchR + mod;
@@ -532,10 +597,11 @@ function buildInvoluteGearLoopSegments(
   // Keep total segment count strictly <= 1024 (CadPartLimits.points) for all teeth in [6, 200]:
   // 6 segments/tooth when teeth <= 170 (<= 1020), 4 segments/tooth when teeth in [171, 200] (<= 800).
   const useMidFlank = teeth <= 170;
+  const phaseRad = (phaseDeg * Math.PI) / 180;
   const pt = (r: number, ang: number): [number, number] => [r * Math.cos(ang), r * Math.sin(ang)];
   const segments: LoopSegment[] = [];
   for (let k = 0; k < teeth; k++) {
-    const tc = k * dTheta;
+    const tc = phaseRad + k * dTheta;
     segments.push({ kind: 'line', start: pt(rootR, tc - psiRoot) });
     if (useMidFlank) {
       segments.push({ kind: 'line', start: pt(midR, tc - psiMid) });
@@ -1917,7 +1983,21 @@ interface StudyBlock {
   readonly bodyLines: SourceLine[];
 }
 
-/** Compiles a BaroCAD v8 DSL script (`let`, `gear`, `pipe`, `dome`, rounded-corner `polygon`, `repeat`, `material`, `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`, `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`. */
+interface PendingGearPrim {
+  readonly localGearId: string;
+  readonly partPrefix?: string;
+  readonly sketchIdx: number;
+  readonly extrudeIdx: number;
+  readonly teeth: number;
+  readonly module: number;
+  readonly height: number;
+  readonly bore: number;
+  readonly pressureAngle: number;
+  readonly explicitPhase: boolean;
+  localPhaseDeg: number;
+}
+
+/** Compiles a BaroCAD v9 DSL script (`let`, `gear` with auto-phase, `pipe`, `dome`, rounded-corner `polygon`, `repeat`, `material`, `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`, `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`. */
 export function compileBarocad(source: string, _baseDocName?: string): BarocadCompileResult {
   const errors: string[] = [];
   const kernelErrors: string[] = [];
@@ -1933,6 +2013,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const declaredTopVars = new Set<string>();
   const nodes: ModelNode[] = [];
   const emittedBodies = new Map<string, BodyRecord>();
+  const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
   const partsList: string[] = [];
   const partTemplates = new Map<string, PartTemplate>();
   const partOrder: PartTemplate[] = [];
@@ -2937,7 +3018,16 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           if (!Number.isFinite(pressureAngle) || pressureAngle < 5 || pressureAngle > 35) {
             throw new Error('gear pressure_angle must be in [5, 35] degrees');
           }
-          const { segments, rootR } = buildInvoluteGearLoopSegments(teeth, mod, pressureAngle);
+          const explicitPhase = kv.phase !== undefined;
+          let rawPhaseDeg = 0;
+          if (explicitPhase) {
+            rawPhaseDeg = evaluateBarocadExpr(kv.phase, env);
+            if (!Number.isFinite(rawPhaseDeg)) {
+              throw new Error('gear phase must be a finite angle in degrees');
+            }
+          }
+          const localPhaseDeg = normalizeAngle180(rawPhaseDeg);
+          const { segments, rootR } = buildInvoluteGearLoopSegments(teeth, mod, pressureAngle, localPhaseDeg);
           let bore = 0;
           if (kv.bore !== undefined) {
             bore = evaluateBarocadExpr(kv.bore, env);
@@ -2962,6 +3052,19 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
           });
           const extIdx = pushNode({ kind: 'extrude', sketch: skIdx, height: h });
+          pendingGearsByExtrudeIdx.set(extIdx, {
+            localGearId: id,
+            partPrefix: scope.prefix,
+            sketchIdx: skIdx,
+            extrudeIdx: extIdx,
+            teeth,
+            module: mod,
+            height: h,
+            bore,
+            pressureAngle,
+            explicitPhase,
+            localPhaseDeg,
+          });
           const finalIdx = applyTransforms(extIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
           const look = resolveAppearance(kv, scope);
           localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
@@ -4221,13 +4324,373 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     }
   }
 
+  // Extract all emitted solid gear instances & run Spanning-Tree Contact-Gear Tooth Phase Solver (u_i + u_j ≡ 0.5 mod 1).
+  interface ExtractedGearPose {
+    readonly prim: PendingGearPrim;
+    readonly center: [number, number, number];
+    readonly xAxis: [number, number, number];
+    readonly yAxis: [number, number, number];
+    readonly axis: [number, number, number];
+    readonly hasEdgeModifier: boolean;
+  }
+
+  interface ResolvedGearInstance {
+    readonly id: string;
+    readonly partName: string;
+    readonly bodyId: string;
+    readonly prim: PendingGearPrim;
+    readonly teeth: number;
+    readonly module: number;
+    readonly height: number;
+    readonly pitchRadius: number;
+    readonly explicitPhase: boolean;
+    readonly center: [number, number, number];
+    readonly axis: [number, number, number];
+    tooth0Dir: [number, number, number];
+    readonly canRotateSketchInPlace: boolean;
+  }
+
+  const collectBodyGears = (nodeIdx: number, visitedDag = new Set<number>()): ExtractedGearPose[] => {
+    if (nodeIdx < 0 || nodeIdx >= nodes.length || visitedDag.has(nodeIdx)) return [];
+    const nextVisited = new Set(visitedDag);
+    nextVisited.add(nodeIdx);
+    const prim = pendingGearsByExtrudeIdx.get(nodeIdx);
+    if (prim) {
+      return [
+        {
+          prim,
+          center: [0, 0, 0],
+          xAxis: [1, 0, 0],
+          yAxis: [0, 1, 0],
+          axis: [0, 0, 1],
+          hasEdgeModifier: false,
+        },
+      ];
+    }
+    const node = nodes[nodeIdx];
+    if (!node) return [];
+    if (node.kind === 'translate') {
+      if (node.parent.side !== 'solid') return [];
+      const dx = Number(node.offset[0]);
+      const dy = Number(node.offset[1]);
+      const dz = Number(node.offset[2]);
+      return collectBodyGears(node.parent.node, nextVisited).map((g) => ({
+        ...g,
+        center: [g.center[0] + dx, g.center[1] + dy, g.center[2] + dz],
+      }));
+    }
+    if (node.kind === 'rotate') {
+      if (node.parent.side !== 'solid') return [];
+      const pivot: [number, number, number] = node.pivot
+        ? [Number(node.pivot[0]), Number(node.pivot[1]), Number(node.pivot[2])]
+        : [0, 0, 0];
+      const unitAxis: [number, number, number] = node.axisVector
+        ? normalize3([node.axisVector[0], node.axisVector[1], node.axisVector[2]])
+        : node.axis === 'x'
+          ? [1, 0, 0]
+          : node.axis === 'y'
+            ? [0, 1, 0]
+            : [0, 0, 1];
+      const angle = node.angle;
+      return collectBodyGears(node.parent.node, nextVisited).map((g) => {
+        const rel: [number, number, number] = [
+          g.center[0] - pivot[0],
+          g.center[1] - pivot[1],
+          g.center[2] - pivot[2],
+        ];
+        const rotRel = rodriguesRotate3(rel, unitAxis, angle);
+        return {
+          ...g,
+          center: [pivot[0] + rotRel[0], pivot[1] + rotRel[1], pivot[2] + rotRel[2]],
+          xAxis: normalize3(rodriguesRotate3(g.xAxis, unitAxis, angle)),
+          yAxis: normalize3(rodriguesRotate3(g.yAxis, unitAxis, angle)),
+          axis: normalize3(rodriguesRotate3(g.axis, unitAxis, angle)),
+        };
+      });
+    }
+    if (node.kind === 'union') {
+      const leftGears = node.left.side === 'solid' ? collectBodyGears(node.left.node, nextVisited) : [];
+      const rightGears = node.right.side === 'solid' ? collectBodyGears(node.right.node, nextVisited) : [];
+      return [...leftGears, ...rightGears];
+    }
+    if (node.kind === 'difference') {
+      if (node.parent.side !== 'solid') return [];
+      return collectBodyGears(node.parent.node, nextVisited);
+    }
+    if (node.kind === 'hole' || node.kind === 'draft' || node.kind === 'shell') {
+      if (node.parent.side !== 'solid') return [];
+      return collectBodyGears(node.parent.node, nextVisited);
+    }
+    if (node.kind === 'fillet' || node.kind === 'chamfer') {
+      if (node.parent.side !== 'solid') return [];
+      return collectBodyGears(node.parent.node, nextVisited).map((g) => ({
+        ...g,
+        hasEdgeModifier: true,
+      }));
+    }
+    return [];
+  };
+
+  const cleanCoord = (v: number): number => (Math.abs(v) < 1e-12 ? 0 : v);
+  const cleanVec3 = (v: readonly [number, number, number]): [number, number, number] => [
+    cleanCoord(v[0]),
+    cleanCoord(v[1]),
+    cleanCoord(v[2]),
+  ];
+
+  const resolvedGears: ResolvedGearInstance[] = [];
+  const usedGearIds = new Set<string>();
+  if (pendingGearsByExtrudeIdx.size > 0) {
+    for (const [bodyId, rec] of emittedBodies) {
+      if (rec.partCount && rec.partCount > 1) continue;
+      const bodyGears = collectBodyGears(rec.nodeIdx);
+      if (bodyGears.length === 0) continue;
+      for (const pose of bodyGears) {
+        const { prim } = pose;
+        const baseId = prim.partPrefix ? `${prim.partPrefix}.${prim.localGearId}` : prim.localGearId;
+        let gearId = baseId;
+        if (usedGearIds.has(gearId)) {
+          let sfx = 2;
+          while (usedGearIds.has(`${baseId}_${sfx}`)) sfx++;
+          gearId = `${baseId}_${sfx}`;
+        }
+        usedGearIds.add(gearId);
+        const phaseRad = (prim.localPhaseDeg * Math.PI) / 180;
+        const c = Math.cos(phaseRad);
+        const s = Math.sin(phaseRad);
+        const tooth0Dir = normalize3([
+          pose.xAxis[0] * c + pose.yAxis[0] * s,
+          pose.xAxis[1] * c + pose.yAxis[1] * s,
+          pose.xAxis[2] * c + pose.yAxis[2] * s,
+        ]);
+        resolvedGears.push({
+          id: gearId,
+          partName: prim.partPrefix ?? bodyId,
+          bodyId,
+          prim,
+          teeth: prim.teeth,
+          module: prim.module,
+          height: prim.height,
+          pitchRadius: 0.5 * prim.teeth * prim.module,
+          explicitPhase: prim.explicitPhase,
+          center: cleanVec3(pose.center),
+          axis: cleanVec3(pose.axis),
+          tooth0Dir,
+          canRotateSketchInPlace: !(bodyGears.length === 1 && pose.hasEdgeModifier),
+        });
+      }
+    }
+  }
+
+  const gearAdj: number[][] = Array.from({ length: resolvedGears.length }, () => []);
+  const meshingPairs: [number, number][] = [];
+  for (let i = 0; i < resolvedGears.length; i++) {
+    const gi = resolvedGears[i];
+    for (let j = i + 1; j < resolvedGears.length; j++) {
+      const gj = resolvedGears[j];
+      if (Math.abs(gi.module - gj.module) > 1e-3 * Math.max(1, gi.module)) continue;
+      if (Math.abs(dot3(gi.axis, gj.axis)) < 1 - 1e-4) continue;
+      const n = gi.axis;
+      const cProjI = dot3(gi.center, n);
+      const cProjJ = dot3(gj.center, n);
+      const zMinI = cProjI - gi.height / 2;
+      const zMaxI = cProjI + gi.height / 2;
+      const zMinJ = cProjJ - gj.height / 2;
+      const zMaxJ = cProjJ + gj.height / 2;
+      const axialOverlap = Math.min(zMaxI, zMaxJ) - Math.max(zMinI, zMinJ);
+      if (axialOverlap < 0.2 * Math.min(gi.height, gj.height)) continue;
+      if (Math.abs(cProjJ - cProjI) > 0.8 * (gi.height + gj.height)) continue;
+      const dx = gj.center[0] - gi.center[0];
+      const dy = gj.center[1] - gi.center[1];
+      const dz = gj.center[2] - gi.center[2];
+      const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
+      const ipx = dx - axialDelta * n[0];
+      const ipy = dy - axialDelta * n[1];
+      const ipz = dz - axialDelta * n[2];
+      const dPerp = Math.hypot(ipx, ipy, ipz);
+      const dNominal = gi.pitchRadius + gj.pitchRadius;
+      if (dPerp <= 1e-6 || Math.abs(dPerp - dNominal) > 0.22 * Math.max(gi.module, gj.module)) continue;
+      gearAdj[i].push(j);
+      gearAdj[j].push(i);
+      meshingPairs.push([i, j]);
+    }
+  }
+
+  const pushWorldAxisPivotRotation = (
+    startIdx: number,
+    unitNormal: readonly [number, number, number],
+    angleDeg: number,
+    pivot: readonly [number, number, number],
+  ): number => {
+    if (Math.abs(unitNormal[0]) >= 1 - 1e-6) {
+      const sign = unitNormal[0] >= 0 ? 1 : -1;
+      return pushNode({
+        kind: 'rotate',
+        parent: { node: startIdx, side: 'solid' },
+        axis: 'x',
+        angle: sign * angleDeg,
+        pivot: [pivot[0], pivot[1], pivot[2]],
+      });
+    }
+    if (Math.abs(unitNormal[1]) >= 1 - 1e-6) {
+      const sign = unitNormal[1] >= 0 ? 1 : -1;
+      return pushNode({
+        kind: 'rotate',
+        parent: { node: startIdx, side: 'solid' },
+        axis: 'y',
+        angle: sign * angleDeg,
+        pivot: [pivot[0], pivot[1], pivot[2]],
+      });
+    }
+    if (Math.abs(unitNormal[2]) >= 1 - 1e-6) {
+      const sign = unitNormal[2] >= 0 ? 1 : -1;
+      return pushNode({
+        kind: 'rotate',
+        parent: { node: startIdx, side: 'solid' },
+        axis: 'z',
+        angle: sign * angleDeg,
+        pivot: [pivot[0], pivot[1], pivot[2]],
+      });
+    }
+    const rotMat = axisAngleToMat3(unitNormal, angleDeg);
+    const euler = mat3ToEulerXYZ(rotMat);
+    const shiftedIdx = applyTransforms(startIdx, [0, 0, 0], [-pivot[0], -pivot[1], -pivot[2]]);
+    return applyTransforms(shiftedIdx, euler, [pivot[0], pivot[1], pivot[2]]);
+  };
+
+  if (meshingPairs.length > 0 && errors.length === 0) {
+    const compVisited = new Uint8Array(resolvedGears.length);
+    const phaseAligned = new Uint8Array(resolvedGears.length);
+    for (let seed = 0; seed < resolvedGears.length; seed++) {
+      if (compVisited[seed] || gearAdj[seed].length === 0) continue;
+      const comp: number[] = [];
+      const cQueue: number[] = [seed];
+      compVisited[seed] = 1;
+      for (let qh = 0; qh < cQueue.length; qh++) {
+        const u = cQueue[qh];
+        comp.push(u);
+        for (const v of gearAdj[u]) {
+          if (!compVisited[v]) {
+            compVisited[v] = 1;
+            cQueue.push(v);
+          }
+        }
+      }
+
+      const explicitRoots = comp.filter((idx) => resolvedGears[idx].explicitPhase);
+      const bfsQueue: number[] = [];
+      if (explicitRoots.length > 0) {
+        for (const rIdx of explicitRoots) {
+          phaseAligned[rIdx] = 1;
+          bfsQueue.push(rIdx);
+        }
+      } else {
+        let bestRoot = comp[0];
+        for (let k = 1; k < comp.length; k++) {
+          const cand = comp[k];
+          const degDiff = gearAdj[cand].length - gearAdj[bestRoot].length;
+          if (degDiff > 0) {
+            bestRoot = cand;
+          } else if (degDiff === 0) {
+            const teethDiff = resolvedGears[cand].teeth - resolvedGears[bestRoot].teeth;
+            if (teethDiff > 0 || (teethDiff === 0 && cand < bestRoot)) {
+              bestRoot = cand;
+            }
+          }
+        }
+        phaseAligned[bestRoot] = 1;
+        bfsQueue.push(bestRoot);
+      }
+
+      for (let qh = 0; qh < bfsQueue.length; qh++) {
+        const i = bfsQueue[qh];
+        const gi = resolvedGears[i];
+        const n = gi.axis;
+        const { ex, ey } = buildOrthonormalPlaneBasis(n);
+        const phiI = (Math.atan2(dot3(gi.tooth0Dir, ey), dot3(gi.tooth0Dir, ex)) * 180) / Math.PI;
+        for (const j of gearAdj[i]) {
+          if (phaseAligned[j]) continue;
+          phaseAligned[j] = 1;
+          bfsQueue.push(j);
+          const gj = resolvedGears[j];
+          const dx = gj.center[0] - gi.center[0];
+          const dy = gj.center[1] - gi.center[1];
+          const dz = gj.center[2] - gi.center[2];
+          const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
+          const inPlane: [number, number, number] = [
+            dx - axialDelta * n[0],
+            dy - axialDelta * n[1],
+            dz - axialDelta * n[2],
+          ];
+          const thetaIJ = (Math.atan2(dot3(inPlane, ey), dot3(inPlane, ex)) * 180) / Math.PI;
+          const phiJ = (Math.atan2(dot3(gj.tooth0Dir, ey), dot3(gj.tooth0Dir, ex)) * 180) / Math.PI;
+          const phiJTarget = thetaIJ + 180 + (gi.teeth / gj.teeth) * (thetaIJ - phiI) - 180 / gj.teeth;
+          const deltaDeg = normalizeHalfPitchDeg(phiJTarget - phiJ, gj.teeth);
+          if (Math.abs(deltaDeg) > 1e-5) {
+            gj.tooth0Dir = normalize3(rodriguesRotate3(gj.tooth0Dir, n, deltaDeg));
+            if (gj.canRotateSketchInPlace) {
+              const axisSign = dot3(gj.axis, n) >= 0 ? 1 : -1;
+              gj.prim.localPhaseDeg = normalizeAngle180(gj.prim.localPhaseDeg + axisSign * deltaDeg);
+              const rebuilt = buildInvoluteGearLoopSegments(
+                gj.teeth,
+                gj.module,
+                gj.prim.pressureAngle,
+                gj.prim.localPhaseDeg,
+              );
+              const skNode = nodes[gj.prim.sketchIdx] as Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>;
+              nodes[gj.prim.sketchIdx] = { ...skNode, segments: rebuilt.segments };
+            } else {
+              const bodyRec = emittedBodies.get(gj.bodyId);
+              if (bodyRec) {
+                bodyRec.nodeIdx = pushWorldAxisPivotRotation(bodyRec.nodeIdx, n, deltaDeg, gj.center);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    for (const [i, j] of meshingPairs) {
+      const gi = resolvedGears[i];
+      const gj = resolvedGears[j];
+      const n = gi.axis;
+      const { ex, ey } = buildOrthonormalPlaneBasis(n);
+      const dx = gj.center[0] - gi.center[0];
+      const dy = gj.center[1] - gi.center[1];
+      const dz = gj.center[2] - gi.center[2];
+      const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
+      const inPlane: [number, number, number] = [
+        dx - axialDelta * n[0],
+        dy - axialDelta * n[1],
+        dz - axialDelta * n[2],
+      ];
+      const thetaIJ = (Math.atan2(dot3(inPlane, ey), dot3(inPlane, ex)) * 180) / Math.PI;
+      const phiI = (Math.atan2(dot3(gi.tooth0Dir, ey), dot3(gi.tooth0Dir, ex)) * 180) / Math.PI;
+      const phiJ = (Math.atan2(dot3(gj.tooth0Dir, ey), dot3(gj.tooth0Dir, ex)) * 180) / Math.PI;
+      const uI = (thetaIJ - phiI) / (360 / gi.teeth);
+      const uJ = (thetaIJ + 180 - phiJ) / (360 / gj.teeth);
+      const sumMinusHalf = uI + uJ - 0.5;
+      const residual = sumMinusHalf - Math.round(sumMinusHalf);
+      if (Math.abs(residual) > 1e-3) {
+        warnings.push(
+          `Gear mesh phase mismatch between "${gi.id}" (teeth=${gi.teeth}) and "${gj.id}" (teeth=${gj.teeth}): closed-loop or explicit-phase tooth offset residual is ${(residual * 100).toFixed(1)}% of a pitch.`,
+        );
+      }
+    }
+  }
+
+  const findGearForPartRef = (partRef: string): ResolvedGearInstance | undefined =>
+    resolvedGears.find((g) => g.id === partRef || g.partName === partRef || g.bodyId === partRef);
+
+  const VALID_MATE_KEYS: ReadonlySet<string> = new Set(['axis', 'at', 'limits', 'ratio']);
+
   // Validate assembly `mate` declarations (top-level and expanded subassembly mates) against emitted parts & bodies.
-  const validPartRefs = new Set<string>([...partsList, ...emittedBodies.keys()]);
+  const validPartRefs = new Set<string>([...partsList, ...emittedBodies.keys(), ...resolvedGears.map((g) => g.id)]);
   for (const { lineNo, text, prefix, parentRot, parentAt } of rawMateLines) {
     try {
       const m = text.match(/^mate\s+([A-Za-z_][A-Za-z0-9_-]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\b(.*)$/i);
       if (!m) {
-        throw new Error('Invalid mate syntax (expected mate <id> <fastened|revolute|slider|cylindrical> <partA> <partB> [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]])');
+        throw new Error('Invalid mate syntax (expected mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<expr>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]])');
       }
       const [, rawId, kindRaw, rawPartA, rawPartB, rest] = m;
       const id = prefix ? `${prefix}.${rawId}` : rawId;
@@ -4235,7 +4698,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       const partB = prefix ? `${prefix}.${rawPartB}` : rawPartB;
       const kind = kindRaw.toLowerCase() as BarocadMateKind;
       if (!VALID_MATE_KINDS.has(kind)) {
-        throw new Error(`Invalid mate kind "${kindRaw}" (expected fastened | revolute | slider | cylindrical)`);
+        throw new Error(`Invalid mate kind "${kindRaw}" (expected fastened | revolute | slider | cylindrical | gear)`);
       }
       if (!validPartRefs.has(partA)) {
         throw new Error(`Unknown part "${partA}" in mate "${id}"`);
@@ -4247,6 +4710,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         throw new Error(`mate "${id}" cannot connect part "${partA}" to itself`);
       }
       const kv = parseKvArgs(rest);
+      assertAllowedKvKeys(kv, VALID_MATE_KEYS, 'mate');
       let axis: 'x' | 'y' | 'z' | undefined;
       if (kv.axis !== undefined) {
         const a = kv.axis.replace(/^["']|["']$/g, '').trim().toLowerCase();
@@ -4262,11 +4726,34 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       }
       let limits: readonly [number, number] | undefined;
       if (kv.limits !== undefined) {
+        if (kind === 'gear') {
+          throw new Error('gear mate does not support limits=[min,max]');
+        }
         const [minVal, maxVal] = parseVec2(kv.limits, env);
         if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || !(minVal < maxVal)) {
           throw new Error(`Invalid mate limits "${kv.limits}" (expected [min, max] with min < max)`);
         }
         limits = [minVal, maxVal];
+      }
+      let ratio: number | undefined;
+      if (kv.ratio !== undefined) {
+        if (kind !== 'gear') {
+          throw new Error(`Option "ratio" is only valid on gear mates (got "${kind}")`);
+        }
+        const rVal = evaluateBarocadExpr(kv.ratio, env);
+        if (!Number.isFinite(rVal) || Math.abs(rVal) <= 1e-9) {
+          throw new Error(`Invalid gear mate ratio "${kv.ratio}" (expected non-zero finite number)`);
+        }
+        ratio = rVal;
+      } else if (kind === 'gear') {
+        const gA = findGearForPartRef(partA);
+        const gB = findGearForPartRef(partB);
+        if (gA && gB) {
+          const axisSign = dot3(gA.axis, gB.axis) >= 0 ? 1 : -1;
+          ratio = -axisSign * (gA.teeth / gB.teeth);
+        } else {
+          ratio = -1;
+        }
       }
       matesList.push({
         id,
@@ -4276,6 +4763,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         ...(axis ? { axis } : {}),
         ...(at ? { at } : {}),
         ...(limits ? { limits } : {}),
+        ...(ratio !== undefined ? { ratio } : {}),
       });
     } catch (err) {
       errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
@@ -4380,6 +4868,33 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   }
   if (Object.keys(bodyLooks).length > 0) doc.bodies = bodyLooks;
 
+  const gearBodyKeys: string[] = resolvedGears.map((g) => {
+    const rec = emittedBodies.get(g.bodyId)!;
+    return bodyKey({ node: rec.nodeIdx, side: 'solid' }, doc.nodes);
+  });
+  const gearsList: BarocadGearInstanceSpec[] = resolvedGears.map((g, i) => {
+    const meshingWith: BarocadGearMeshingPeerSpec[] = gearAdj[i].map((j) => {
+      const peer = resolvedGears[j];
+      const axisSign = dot3(g.axis, peer.axis) >= 0 ? 1 : -1;
+      return {
+        id: peer.id,
+        bodyKey: gearBodyKeys[j],
+        ratio: -axisSign * (g.teeth / peer.teeth),
+      };
+    });
+    return {
+      id: g.id,
+      partName: g.partName,
+      bodyKey: gearBodyKeys[i],
+      teeth: g.teeth,
+      module: g.module,
+      pitchRadius: g.pitchRadius,
+      center: g.center,
+      axis: g.axis,
+      meshingWith,
+    };
+  });
+
   if (Object.keys(bodyAppearances).length > 0) {
     renderSpec = { ...(renderSpec ?? {}), bodyAppearances };
   }
@@ -4481,14 +4996,19 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         ? 'fastened'
         : m.kind === 'cylindrical'
           ? 'cylindrical'
-          : m.kind === 'revolute'
-            ? 'concentric'
-            : 'coincident';
+          : m.kind === 'gear'
+            ? 'gear'
+            : m.kind === 'revolute'
+              ? 'concentric'
+              : 'coincident';
       const faceRef = m.axis ? `axis:${m.axis}` : 'origin';
       const expressions: Record<string, string> = { barocadKind: m.kind };
-      if (m.limits) {
+      if (m.limits && m.kind !== 'gear') {
         expressions.limitsMin = String(m.limits[0]);
         expressions.limitsMax = String(m.limits[1]);
+      }
+      if (m.kind === 'gear' && m.ratio !== undefined) {
+        expressions.ratio = String(m.ratio);
       }
       return {
         id: m.id,
@@ -4502,6 +5022,12 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           part: m.partB,
           face: faceRef,
         },
+        ...(m.kind === 'gear'
+          ? {
+              ratio: Math.abs(m.ratio ?? 1),
+              ...(m.ratio !== undefined && m.ratio > 0 ? { reverse: true } : {}),
+            }
+          : {}),
         expressions,
       };
     });
@@ -4577,6 +5103,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     checks,
     materials: materialsList,
     mates: matesList,
+    gears: gearsList,
     studies: studiesList,
     ...(renderSpec ? { render: renderSpec } : {}),
     nodeCount: doc.nodes.length,
