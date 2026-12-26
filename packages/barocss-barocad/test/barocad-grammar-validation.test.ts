@@ -874,4 +874,33 @@ box b size=[diag, 10, 10]
       assert.match(res.errors[0] ?? '', /Dimension mismatch/i);
     }
   }
+
+  // 4. Critic edge cases: fractional cube-root / sixth-root exponent round-trip & untaken ternary branch computed exponents
+  // ((8mm)^(1/3))^3 = 8mm -> 8mm + 5mm = 13; ((64mm)^(1/6))^6 = 64mm -> 64mm + 5mm = 69
+  assert.ok(Math.abs(evaluateBarocadExpr('((8mm) ^ (1 / 3)) ^ 3 + 5mm', {}) - 13) < 1e-9);
+  assert.ok(Math.abs(evaluateBarocadExpr('((64mm) ^ (1 / 6)) ^ 6 + 5mm', {}) - 69) < 1e-9);
+  assert.throws(() => evaluateBarocadExpr('(8mm) ^ (1 / 3) + 5mm', {}), /Dimension mismatch/i);
+
+  // Untaken ternary branch with computed constant exponent `(1 + 1)` preserves `length^2` dimension
+  assert.equal(evaluateBarocadExpr('(1 < 2 ? (10mm) ^ 2 : (20mm) ^ (1 + 1)) + (5mm) ^ 2', {}), 125);
+  assert.equal(evaluateBarocadExpr('(1 > 2 ? (20mm) ^ (1 + 1) : (10mm) ^ 2) + (5mm) ^ 2', {}), 125);
+  assert.equal(evaluateBarocadExpr('(1 < 2 ? (10mm) ^ 2 : pow(20mm, 3 - 1)) + (5mm) ^ 2', {}), 125);
+
+  // Untaken ternary branch with genuine runtime div-by-zero `(1 / 0)` short-circuits safely while keeping taken `length^2`
+  assert.equal(evaluateBarocadExpr('1 < 2 ? (10mm) ^ 2 : (20mm) ^ (1 / 0)', {}), 100);
+  assert.equal(evaluateBarocadExpr('(1 < 2 ? (10mm) ^ 2 : (20mm) ^ (1 / 0)) + (5mm) ^ 2', {}), 125);
+  assert.throws(
+    () => evaluateBarocadExpr('(1 < 2 ? (10mm) ^ 2 : (20mm) ^ (1 / 0)) + 5deg', {}),
+    /Dimension mismatch/i,
+  );
+
+  // Untaken ternary branch with dimension mismatch inside or across branches must still be rejected
+  assert.throws(
+    () => evaluateBarocadExpr('1 < 2 ? 10 : (20mm) ^ (1 + 1) + 5deg', {}),
+    /Dimension mismatch/i,
+  );
+  assert.throws(
+    () => evaluateBarocadExpr('1 < 2 ? 10 : (20mm) ^ (1 + 1)', {}),
+    /Dimension mismatch/i,
+  );
 });

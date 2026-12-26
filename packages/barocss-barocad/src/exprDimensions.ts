@@ -38,10 +38,10 @@ export interface ExprFuncSpec {
 
 function snapExponent(v: number): number {
   const rounded = Math.round(v);
-  if (Math.abs(v - rounded) <= 1e-9) {
+  if (Math.abs(v - rounded) <= 1e-7) {
     return rounded === 0 ? 0 : rounded;
   }
-  const fixed = Number(v.toFixed(6));
+  const fixed = Number(v.toFixed(12));
   return fixed === 0 ? 0 : fixed;
 }
 
@@ -74,9 +74,10 @@ export function formatDimLabel(dim: ExprDim): string {
   const { L, A } = dimToExponents(dim);
   if (L === 1 && A === -1) return 'length/angle';
   if (L === -1 && A === 1) return 'angle/length';
+  const fmtExp = (e: number): string => String(Number(e.toFixed(6)));
   const factors: string[] = [];
-  if (L !== 0) factors.push(L === 1 ? 'length' : `length^${L}`);
-  if (A !== 0) factors.push(A === 1 ? 'angle' : `angle^${A}`);
+  if (L !== 0) factors.push(L === 1 ? 'length' : `length^${fmtExp(L)}`);
+  if (A !== 0) factors.push(A === 1 ? 'angle' : `angle^${fmtExp(A)}`);
   return factors.length > 0 ? factors.join('*') : 'scalar';
 }
 
@@ -103,9 +104,8 @@ export function combineScalarAdditiveDim(
   a: ExprScalarValue,
   b: ExprScalarValue,
   opLabel: string,
-  dryRun: boolean,
 ): ExprDim {
-  if (dryRun && (a.isDryParam || b.isDryParam)) {
+  if (a.isDryParam || b.isDryParam) {
     return a.isDryParam ? b.dim : a.dim;
   }
   return combineAdditiveDim(a.dim, b.dim, opLabel);
@@ -185,9 +185,9 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
     {
       minArgs: 1,
       maxArgs: 1,
-      eval: ([x], dryRun) => {
+      eval: ([x]) => {
         const r = trigInputRadians(x, 'sin');
-        return mkScalar(dryRun ? 0 : Math.sin(r), 'scalar', undefined, x.isDryParam);
+        return mkScalar(Math.sin(r), 'scalar', undefined, x.isDryParam);
       },
     },
   ],
@@ -196,9 +196,9 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
     {
       minArgs: 1,
       maxArgs: 1,
-      eval: ([x], dryRun) => {
+      eval: ([x]) => {
         const r = trigInputRadians(x, 'cos');
-        return mkScalar(dryRun ? 1 : Math.cos(r), 'scalar', undefined, x.isDryParam);
+        return mkScalar(Math.cos(r), 'scalar', undefined, x.isDryParam);
       },
     },
   ],
@@ -209,10 +209,12 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
       maxArgs: 1,
       eval: ([x], dryRun) => {
         const r = trigInputRadians(x, 'tan');
-        if (dryRun) return mkScalar(0, 'scalar', undefined, x.isDryParam);
         const c = Math.cos(r);
-        if (Math.abs(c) < 1e-12) throw new Error(`Domain error in tan(${x.val}): undefined at odd multiples of PI/2`);
-        return mkScalar(Math.sin(r) / c, 'scalar');
+        if (Math.abs(c) < 1e-12) {
+          if (dryRun) return mkScalar(0, 'scalar', undefined, true);
+          throw new Error(`Domain error in tan(${x.val}): undefined at odd multiples of PI/2`);
+        }
+        return mkScalar(Math.sin(r) / c, 'scalar', undefined, x.isDryParam);
       },
     },
   ],
@@ -225,9 +227,11 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
         if (x.dim !== 'scalar') {
           throw new Error(`Dimension mismatch in asin(...): expected scalar, got ${formatDimLabel(x.dim)}`);
         }
-        if (dryRun) return mkScalar(0, 'scalar', undefined, x.isDryParam);
-        if (x.val < -1 || x.val > 1) throw new Error(`Domain error in asin(${x.val}): argument must be in [-1, 1]`);
-        return mkScalar(Math.asin(x.val), 'scalar');
+        if (x.val < -1 || x.val > 1) {
+          if (dryRun) return mkScalar(0, 'scalar', undefined, true);
+          throw new Error(`Domain error in asin(${x.val}): argument must be in [-1, 1]`);
+        }
+        return mkScalar(Math.asin(x.val), 'scalar', undefined, x.isDryParam);
       },
     },
   ],
@@ -240,9 +244,11 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
         if (x.dim !== 'scalar') {
           throw new Error(`Dimension mismatch in acos(...): expected scalar, got ${formatDimLabel(x.dim)}`);
         }
-        if (dryRun) return mkScalar(0, 'scalar', undefined, x.isDryParam);
-        if (x.val < -1 || x.val > 1) throw new Error(`Domain error in acos(${x.val}): argument must be in [-1, 1]`);
-        return mkScalar(Math.acos(x.val), 'scalar');
+        if (x.val < -1 || x.val > 1) {
+          if (dryRun) return mkScalar(0, 'scalar', undefined, true);
+          throw new Error(`Domain error in acos(${x.val}): argument must be in [-1, 1]`);
+        }
+        return mkScalar(Math.acos(x.val), 'scalar', undefined, x.isDryParam);
       },
     },
   ],
@@ -251,9 +257,9 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
     {
       minArgs: 2,
       maxArgs: 2,
-      eval: ([y, x], dryRun) => {
-        combineScalarAdditiveDim(y, x, 'atan2', dryRun);
-        return mkScalar(dryRun ? 0 : Math.atan2(y.val, x.val), 'scalar', undefined, y.isDryParam || x.isDryParam);
+      eval: ([y, x]) => {
+        combineScalarAdditiveDim(y, x, 'atan2');
+        return mkScalar(Math.atan2(y.val, x.val), 'scalar', undefined, y.isDryParam || x.isDryParam);
       },
     },
   ],
@@ -264,25 +270,27 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
       maxArgs: 1,
       eval: ([x], dryRun) => {
         const outDim = scaleDimExponents(x.dim, 0.5);
-        if (dryRun) return mkScalar(0, outDim, undefined, x.isDryParam);
-        if (x.val < 0) throw new Error(`Domain error in sqrt(${x.val}): argument must be >= 0`);
-        return mkScalar(Math.sqrt(x.val), outDim);
+        if (x.val < 0) {
+          if (dryRun) return mkScalar(1, outDim, undefined, true);
+          throw new Error(`Domain error in sqrt(${x.val}): argument must be >= 0`);
+        }
+        return mkScalar(Math.sqrt(x.val), outDim, undefined, x.isDryParam);
       },
     },
   ],
-  ['abs', { minArgs: 1, maxArgs: 1, eval: ([x], dryRun) => mkScalar(dryRun ? 0 : Math.abs(x.val), x.dim, x.unit, x.isDryParam) }],
+  ['abs', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.abs(x.val), x.dim, x.unit, x.isDryParam) }],
   [
     'min',
     {
       minArgs: 1,
       maxArgs: Infinity,
-      eval: (xs, dryRun) => {
+      eval: (xs) => {
         let acc = xs[0];
         for (let i = 1; i < xs.length; i++) {
-          const d = combineScalarAdditiveDim(acc, xs[i], 'min', dryRun);
+          const d = combineScalarAdditiveDim(acc, xs[i], 'min');
           acc = mkScalar(0, d, acc.unit, acc.isDryParam || xs[i].isDryParam);
         }
-        return mkScalar(dryRun ? 0 : Math.min(...xs.map((a) => a.val)), acc.dim, xs[0].unit, acc.isDryParam);
+        return mkScalar(Math.min(...xs.map((a) => a.val)), acc.dim, xs[0].unit, acc.isDryParam);
       },
     },
   ],
@@ -291,29 +299,29 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
     {
       minArgs: 1,
       maxArgs: Infinity,
-      eval: (xs, dryRun) => {
+      eval: (xs) => {
         let acc = xs[0];
         for (let i = 1; i < xs.length; i++) {
-          const d = combineScalarAdditiveDim(acc, xs[i], 'max', dryRun);
+          const d = combineScalarAdditiveDim(acc, xs[i], 'max');
           acc = mkScalar(0, d, acc.unit, acc.isDryParam || xs[i].isDryParam);
         }
-        return mkScalar(dryRun ? 0 : Math.max(...xs.map((a) => a.val)), acc.dim, xs[0].unit, acc.isDryParam);
+        return mkScalar(Math.max(...xs.map((a) => a.val)), acc.dim, xs[0].unit, acc.isDryParam);
       },
     },
   ],
-  ['floor', { minArgs: 1, maxArgs: 1, eval: ([x], dryRun) => mkScalar(dryRun ? 0 : Math.floor(x.val), x.dim, x.unit, x.isDryParam) }],
-  ['ceil', { minArgs: 1, maxArgs: 1, eval: ([x], dryRun) => mkScalar(dryRun ? 0 : Math.ceil(x.val), x.dim, x.unit, x.isDryParam) }],
-  ['round', { minArgs: 1, maxArgs: 1, eval: ([x], dryRun) => mkScalar(dryRun ? 0 : Math.round(x.val), x.dim, x.unit, x.isDryParam) }],
+  ['floor', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.floor(x.val), x.dim, x.unit, x.isDryParam) }],
+  ['ceil', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.ceil(x.val), x.dim, x.unit, x.isDryParam) }],
+  ['round', { minArgs: 1, maxArgs: 1, eval: ([x]) => mkScalar(Math.round(x.val), x.dim, x.unit, x.isDryParam) }],
   [
     'rad',
     {
       minArgs: 1,
       maxArgs: 1,
-      eval: ([deg], dryRun) => {
+      eval: ([deg]) => {
         if (deg.dim !== 'scalar' && deg.dim !== 'angle') {
           throw new Error(`Dimension mismatch in rad(...): expected angle or scalar, got ${formatDimLabel(deg.dim)}`);
         }
-        return mkScalar(dryRun ? 0 : (deg.val * Math.PI) / 180, 'scalar', undefined, deg.isDryParam);
+        return mkScalar((deg.val * Math.PI) / 180, 'scalar', undefined, deg.isDryParam);
       },
     },
   ],
@@ -322,12 +330,12 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
     {
       minArgs: 1,
       maxArgs: 1,
-      eval: ([rad], dryRun) => {
+      eval: ([rad]) => {
         if (rad.dim !== 'scalar' && rad.dim !== 'angle') {
           throw new Error(`Dimension mismatch in deg(...): expected angle or scalar, got ${formatDimLabel(rad.dim)}`);
         }
         const val = rad.dim === 'angle' ? rad.val : (rad.val * 180) / Math.PI;
-        return mkScalar(dryRun ? 0 : val, 'scalar', undefined, rad.isDryParam);
+        return mkScalar(val, 'scalar', undefined, rad.isDryParam);
       },
     },
   ],
@@ -340,13 +348,16 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
         if (exp.dim !== 'scalar') {
           throw new Error(`Dimension mismatch in pow(...): exponent must be scalar, got ${formatDimLabel(exp.dim)}`);
         }
-        const outDim = dryRun && exp.isDryParam ? base.dim : scaleDimExponents(base.dim, exp.val);
-        if (dryRun) return mkScalar(1, outDim, undefined, base.isDryParam || exp.isDryParam);
+        if (exp.isDryParam) {
+          return mkScalar(1, base.dim, undefined, true);
+        }
+        const outDim = scaleDimExponents(base.dim, exp.val);
         const res = Math.pow(base.val, exp.val);
         if (!Number.isFinite(res)) {
+          if (dryRun) return mkScalar(1, outDim, undefined, true);
           throw new Error(`Domain error in pow(${base.val}, ${exp.val})`);
         }
-        return mkScalar(res, outDim, outDim === base.dim ? base.unit : undefined);
+        return mkScalar(res, outDim, outDim === base.dim ? base.unit : undefined, base.isDryParam);
       },
     },
   ],
