@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateDoc } from '@barocss/cad-model/engine';
+import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine';
+import type { SweepCurvePath } from '@barocss/cad-model/doc';
+// @ts-expect-error shared .mjs test helper
+import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import {
   BAROCAD_SYSTEM_PROMPT,
   buildBarocadDownloadFilename,
@@ -1814,5 +1817,496 @@ emboss sheet text="V6" depth=0.6 size=5 face=top
       assert.equal(r.errors.length, 1, `rejected block body lines must not leak extra errors, got: ${r.errors.join(' | ')}`);
       assert.match(r.errors[0], /Duplicate template name/i);
     }
+  }
+});
+
+/** Independent Cox-de Boor rational NURBS evaluator for quantitative curve & C1 velocity assertions. */
+function evalRationalNurbs3D(path: SweepCurvePath, uRaw: number): [number, number, number] {
+  const p = path.degree;
+  const U = path.knots;
+  const P = path.controlPoints;
+  const W = path.weights;
+  const n = P.length - 1;
+  const u = Math.max(U[0], Math.min(U[U.length - 1], uRaw));
+  if (u <= U[p]) return [P[0][0], P[0][1], P[0][2]];
+  if (u >= U[n + 1]) return [P[n][0], P[n][1], P[n][2]];
+
+  let span = p;
+  for (let i = p; i <= n; i++) {
+    if (u >= U[i] && u < U[i + 1]) {
+      span = i;
+      break;
+    }
+  }
+  // De Boor in 4D homogeneous space [w*x, w*y, w*z, w]
+  const d: [number, number, number, number][] = [];
+  for (let j = 0; j <= p; j++) {
+    const idx = span - p + j;
+    const w = W[idx];
+    d.push([w * P[idx][0], w * P[idx][1], w * P[idx][2], w]);
+  }
+  for (let r = 1; r <= p; r++) {
+    for (let j = p; j >= r; j--) {
+      const i = span - p + j;
+      const denom = U[i + p - r + 1] - U[i];
+      const alpha = denom > 0 ? (u - U[i]) / denom : 0;
+      d[j] = [
+        (1 - alpha) * d[j - 1][0] + alpha * d[j][0],
+        (1 - alpha) * d[j - 1][1] + alpha * d[j][1],
+        (1 - alpha) * d[j - 1][2] + alpha * d[j][2],
+        (1 - alpha) * d[j - 1][3] + alpha * d[j][3],
+      ];
+    }
+  }
+  const hw = d[p][3];
+  return [d[p][0] / hw, d[p][1] / hw, d[p][2] / hw];
+}
+
+function countNonManifoldMeshEdges(indices: Uint32Array, positions: Float32Array | Float64Array): {
+  boundaryEdges: number;
+  nonManifoldEdges: number;
+} {
+  // Weld vertices within 1e-5 mm using 27-neighbor buckets so straddling coordinates never split.
+  const tol = 1e-5;
+  const tol2 = tol * tol;
+  const buckets = new Map<string, number[]>();
+  const canonPts: [number, number, number][] = [];
+  const vertToCanon = new Int32Array(positions.length / 3);
+  for (let v = 0; v < vertToCanon.length; v++) {
+    const x = positions[v * 3];
+    const y = positions[v * 3 + 1];
+    const z = positions[v * 3 + 2];
+    const bx = Math.floor(x / tol);
+    const by = Math.floor(y / tol);
+    const bz = Math.floor(z / tol);
+    let found = -1;
+    for (let dx = -1; dx <= 1 && found < 0; dx++) {
+      for (let dy = -1; dy <= 1 && found < 0; dy++) {
+        for (let dz = -1; dz <= 1 && found < 0; dz++) {
+          const list = buckets.get(`${bx + dx},${by + dy},${bz + dz}`);
+          if (!list) continue;
+          for (const cid of list) {
+            const cp = canonPts[cid];
+            const d2 = (cp[0] - x) ** 2 + (cp[1] - y) ** 2 + (cp[2] - z) ** 2;
+            if (d2 <= tol2) {
+              found = cid;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (found < 0) {
+      found = canonPts.length;
+      canonPts.push([x, y, z]);
+      const key = `${bx},${by},${bz}`;
+      const list = buckets.get(key);
+      if (list) list.push(found);
+      else buckets.set(key, [found]);
+    }
+    vertToCanon[v] = found;
+  }
+
+  const edgeIncidence = new Map<string, number>();
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const a = vertToCanon[indices[t]];
+    const b = vertToCanon[indices[t + 1]];
+    const c = vertToCanon[indices[t + 2]];
+    if (a === b || b === c || c === a) continue;
+    for (const [u, v] of [[a, b], [b, c], [c, a]] as const) {
+      const k = u < v ? `${u}:${v}` : `${v}:${u}`;
+      edgeIncidence.set(k, (edgeIncidence.get(k) ?? 0) + 1);
+    }
+  }
+  let boundaryEdges = 0;
+  let nonManifoldEdges = 0;
+  for (const count of edgeIncidence.values()) {
+    if (count < 2) boundaryEdges++;
+    else if (count > 2) nonManifoldEdges++;
+  }
+  return { boundaryEdges, nonManifoldEdges };
+}
+
+test('path corner_r analytic pipe/frame sweep builds C1 rational NURBS B-Rep with <1e-9 mm straightness, <1e-6 mm elbow circularity, exact volume, round-trip parity, and strict refusals', () => {
+  assert.ok(
+    BAROCAD_SYSTEM_PROMPT.split('\n').length <= 106,
+    `BAROCAD_SYSTEM_PROMPT must remain <= 106 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`,
+  );
+  assert.match(BAROCAD_SYSTEM_PROMPT, /corner_r=/);
+
+  const uPipeSrc = `
+sketch sec on yz:
+  circle r=2.5
+sketch route on xy:
+  path [[0, 0, 0], [40, 0, 0], [40, 30, 0], [40, 30, 25]] corner_r=8
+sweep pipe profile=sec path=route
+`;
+  const res = compileBarocad(uPipeSrc);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 1);
+
+  // 1. Inspect generated rational degree-3 SweepCurvePath directly
+  const sweepNode = res.doc.nodes.find((n) => n.kind === 'sweep-curve');
+  assert.ok(sweepNode && sweepNode.kind === 'sweep-curve');
+  const curvePath = sweepNode.path;
+  assert.equal(curvePath.degree, 3);
+  assert.ok(curvePath.weights.some((w) => w < 1 - 1e-3), 'corner_r path must carry exact rational circular weights');
+
+  // Distinct knot values: [0, u1, u2, u3, u4, 1] -> 5 spans: Leg0, Arc1, Leg1, Arc2, Leg2
+  const distinctKnots: number[] = [];
+  for (const u of curvePath.knots) {
+    if (distinctKnots.length === 0 || Math.abs(u - distinctKnots[distinctKnots.length - 1]) > 1e-12) {
+      distinctKnots.push(u);
+    }
+  }
+  assert.equal(distinctKnots.length, 6, `expected 5 spans (6 distinct knots), got ${distinctKnots.length}`);
+
+  // Straight leg 0 ([0,0,0] -> [32,0,0]): midpoint at [16, 0, 0], bow < 1e-9 mm
+  const midLeg0 = evalRationalNurbs3D(curvePath, (distinctKnots[0] + distinctKnots[1]) / 2);
+  const bowLeg0 = Math.hypot(midLeg0[1] - 0, midLeg0[2] - 0);
+  assert.ok(bowLeg0 < 1e-9, `straight leg 0 bow must be < 1e-9 mm, got ${bowLeg0}`);
+  assert.ok(Math.abs(midLeg0[0] - 16) < 1e-9, `straight leg 0 midpoint X must be 16, got ${midLeg0[0]}`);
+
+  // Straight leg 1 ([40,8,0] -> [40,22,0]): midpoint at [40, 15, 0], bow < 1e-9 mm
+  const midLeg1 = evalRationalNurbs3D(curvePath, (distinctKnots[2] + distinctKnots[3]) / 2);
+  const bowLeg1 = Math.hypot(midLeg1[0] - 40, midLeg1[2] - 0);
+  assert.ok(bowLeg1 < 1e-9, `straight leg 1 bow must be < 1e-9 mm, got ${bowLeg1}`);
+  assert.ok(Math.abs(midLeg1[1] - 15) < 1e-9, `straight leg 1 midpoint Y must be 15, got ${midLeg1[1]}`);
+
+  // Straight leg 2 ([40,30,8] -> [40,30,25]): midpoint at [40, 30, 16.5], bow < 1e-9 mm
+  const midLeg2 = evalRationalNurbs3D(curvePath, (distinctKnots[4] + distinctKnots[5]) / 2);
+  const bowLeg2 = Math.hypot(midLeg2[0] - 40, midLeg2[1] - 30);
+  assert.ok(bowLeg2 < 1e-9, `straight leg 2 bow must be < 1e-9 mm, got ${bowLeg2}`);
+  assert.ok(Math.abs(midLeg2[2] - 16.5) < 1e-9, `straight leg 2 midpoint Z must be 16.5, got ${midLeg2[2]}`);
+
+  // Corner 1 (center [32, 8, 0], R = 8) & Corner 2 (center [40, 22, 8], R = 8): radial error < 1e-6 mm across entire arc & midpoint
+  for (let k = 0; k <= 16; k++) {
+    const t = k / 16;
+    const pt1 = evalRationalNurbs3D(curvePath, distinctKnots[1] + t * (distinctKnots[2] - distinctKnots[1]));
+    const r1 = Math.hypot(pt1[0] - 32, pt1[1] - 8, pt1[2] - 0);
+    assert.ok(Math.abs(r1 - 8) < 1e-6, `corner 1 radial error at t=${t} must be < 1e-6 mm, got ${Math.abs(r1 - 8)}`);
+
+    const pt2 = evalRationalNurbs3D(curvePath, distinctKnots[3] + t * (distinctKnots[4] - distinctKnots[3]));
+    const r2 = Math.hypot(pt2[0] - 40, pt2[1] - 22, pt2[2] - 8);
+    assert.ok(Math.abs(r2 - 8) < 1e-6, `corner 2 radial error at t=${t} must be < 1e-6 mm, got ${Math.abs(r2 - 8)}`);
+  }
+
+  // Verify C1 velocity continuity across every interior straight-to-arc and arc-to-straight knot
+  const eps = 1e-7;
+  for (let ki = 1; ki < distinctKnots.length - 1; ki++) {
+    const uk = distinctKnots[ki];
+    const pMinus = evalRationalNurbs3D(curvePath, uk - eps);
+    const pAt = evalRationalNurbs3D(curvePath, uk);
+    const pPlus = evalRationalNurbs3D(curvePath, uk + eps);
+    const vLeft = [(pAt[0] - pMinus[0]) / eps, (pAt[1] - pMinus[1]) / eps, (pAt[2] - pMinus[2]) / eps];
+    const vRight = [(pPlus[0] - pAt[0]) / eps, (pPlus[1] - pAt[1]) / eps, (pPlus[2] - pAt[2]) / eps];
+    const dv = Math.hypot(vRight[0] - vLeft[0], vRight[1] - vLeft[1], vRight[2] - vLeft[2]);
+    const speed = Math.hypot(vLeft[0], vLeft[1], vLeft[2]);
+    assert.ok(dv / speed < 1e-4, `C1 velocity jump at knot ${ki} (${uk}) must be ~0, got relJump=${dv / speed}`);
+  }
+
+  // 2. Verify trySmoothSweepSolid smooth NURBS B-Rep solid (NOT faceted triangles!), manifoldness, signed cap normals, and exact theoretical volume
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  const pipeBody = evalRes.bodies[0];
+  assert.equal(pipeBody.family, 'curved', 'smooth sweep must produce a curved NURBS B-Rep body');
+  assert.ok(
+    pipeBody.mesh.faces.some((f) => f.kind === 'curved'),
+    'pipe must contain curved NURBS wall faces',
+  );
+  assert.ok(
+    pipeBody.mesh.faces.every((f) => !f.facet),
+    'pipe must have 0 faceted fallback mesh faces',
+  );
+  assert.equal(
+    pipeBody.mesh.edges.filter((e) => e.boundary).length,
+    0,
+    'pipe B-Rep display edges must have 0 open boundary edges',
+  );
+  const meshTopo = countNonManifoldMeshEdges(pipeBody.mesh.indices, pipeBody.mesh.positions);
+  assert.equal(meshTopo.boundaryEdges, 0, 'tessellated pipe mesh must have 0 open boundary edges');
+  assert.equal(meshTopo.nonManifoldEdges, 0, 'tessellated pipe mesh must have 0 non-manifold edges');
+
+  // Signed outward planar end-cap normals: start cap at x=0 faces -X ([-1,0,0]); end cap at z=25 faces +Z ([0,0,1])
+  const startCap = pipeBody.mesh.faces.find((f) => f.kind === 'plane' && Math.abs(f.centroid[0]) < 1e-3);
+  const endCap = pipeBody.mesh.faces.find((f) => f.kind === 'plane' && Math.abs(f.centroid[2] - 25) < 1e-3);
+  assert.ok(startCap && startCap.normal[0] < -0.999999, `start cap outward normal must be [-1,0,0], got ${JSON.stringify(startCap?.normal)}`);
+  assert.ok(endCap && endCap.normal[2] > 0.999999, `end cap outward normal must be [0,0,1], got ${JSON.stringify(endCap?.normal)}`);
+
+  // Exact theoretical volume: V = pi * r^2 * totalArcLength, where totalArcLength = (40 - 8) + (30 - 16) + (25 - 8) + 2 * (8 * pi / 2) = 63 + 8 * pi
+  const totalArcLength = 63 + 8 * Math.PI;
+  const expectedVol = Math.PI * 2.5 * 2.5 * totalArcLength;
+  assert.ok(pipeBody.volume !== null);
+  const volRelErr = Math.abs((pipeBody.volume ?? 0) - expectedVol) / expectedVol;
+  assert.ok(
+    volRelErr < 2e-3,
+    `pipe volume ${pipeBody.volume} must match theoretical ${expectedVol} within 2e-3 (relErr=${volRelErr})`,
+  );
+
+  // Decompiler round-trip parity
+  const decompiledPipe = decompileStudioDocToBarocad(res.doc);
+  assert.match(decompiledPipe, /corner_r=8/);
+  const rtReport = verifyBarocadScript(uPipeSrc, { checkRoundTrip: true });
+  assert.equal(rtReport.ok, true, rtReport.errors.join('; '));
+  assert.ok((rtReport.roundTripVolRelErr ?? 1) < 1e-6, `expected exact corner_r round-trip parity, got ${rtReport.roundTripVolRelErr}`);
+
+  // 3. Adversarial > 90-deg obtuse turn (120 deg -> 2 sub-arcs) + collinear intermediate waypoint (0 deg turn) + non-convex L-shape & CW polygon profiles
+  const obtuseLShapeSrc = `
+sketch l_sec on xy:
+  polygon [[0, 0], [3, 0], [3, 0.8], [0.8, 0.8], [0.8, 3], [0, 3]]
+sketch route_obtuse on xy:
+  path [[0, 0, 0], [15, 0, 0], [30, 0, 0], [15, 25.980762, 0]] corner_r=6
+sweep frame_bar profile=l_sec path=route_obtuse
+`;
+  const obtuseRes = compileBarocad(obtuseLShapeSrc);
+  assert.equal(obtuseRes.ok, true, obtuseRes.ok ? '' : obtuseRes.errors.join('; '));
+  if (!obtuseRes.ok) return;
+  const obtuseEval = evaluateDoc(obtuseRes.doc, 1);
+  assert.equal(obtuseEval.ok, true);
+  if (!obtuseEval.ok) return;
+  assert.ok((obtuseEval.bodies[0].volume ?? 0) > 100);
+  assert.ok(obtuseEval.bodies[0].mesh.faces.every((f) => !f.facet));
+  const obtuseRt = verifyBarocadScript(obtuseLShapeSrc, { checkRoundTrip: true });
+  assert.equal(obtuseRt.ok, true, obtuseRt.errors.join('; '));
+  assert.ok((obtuseRt.roundTripVolRelErr ?? 1) < 1e-9);
+
+  // 3b. [P1-1] Zero-straight-leg back-to-back S-curve elbows (d_1 + d_2 === 8 + 8 === 16 mm middle segment)
+  const sCurveZeroLegSrc = `
+sketch sec on yz:
+  circle r=2
+sketch s_route on xy:
+  path [[0, 0, 0], [20, 0, 0], [20, 16, 0], [40, 16, 0]] corner_r=8
+sweep s_pipe profile=sec path=s_route
+`;
+  const sCurveRes = compileBarocad(sCurveZeroLegSrc);
+  assert.equal(sCurveRes.ok, true, sCurveRes.ok ? '' : sCurveRes.errors.join('; '));
+  if (!sCurveRes.ok) return;
+  const sCurveEval = evaluateDoc(sCurveRes.doc, 1);
+  assert.equal(sCurveEval.ok, true);
+  if (!sCurveEval.ok) return;
+  assert.equal(sCurveEval.bodies[0].family, 'curved', 'zero-leg S-curve must skin via smooth NURBS B-Rep');
+  assert.ok(sCurveEval.bodies[0].mesh.faces.every((f) => !f.facet), 'zero-leg S-curve must have 0 faceted triangles');
+  const sCurveExpectedVol = Math.PI * 4 * (12 + 12 + 2 * (8 * Math.PI / 2));
+  assert.ok(
+    Math.abs((sCurveEval.bodies[0].volume ?? 0) - sCurveExpectedVol) / sCurveExpectedVol < 2e-3,
+    `zero-leg S-curve volume ${sCurveEval.bodies[0].volume} vs expected ${sCurveExpectedVol}`,
+  );
+  const sCurveDecompiled = decompileStudioDocToBarocad(sCurveRes.doc);
+  assert.match(sCurveDecompiled, /\[\[0, 0\], \[20, 0\], \[20, 16\], \[40, 16\]\] corner_r=8/);
+  const sCurveRt = verifyBarocadScript(sCurveZeroLegSrc, { checkRoundTrip: true });
+  assert.equal(sCurveRt.ok, true, sCurveRt.errors.join('; '));
+  assert.ok((sCurveRt.roundTripVolRelErr ?? 1) < 1e-9, `expected exact S-curve round-trip, got ${sCurveRt.roundTripVolRelErr}`);
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(sCurveRes.doc, { name: 's_pipe' }).text).valid, true);
+
+  // Also verify zero-straight-leg 180-deg U-turn (`d_1 + d_2 === 16 mm`, same osculating center) round-trips without merging two 90-deg elbows
+  const uTurnZeroLegSrc = `
+sketch sec on yz:
+  circle r=2
+sketch u_route on xy:
+  path [[0, 0, 0], [20, 0, 0], [20, 16, 0], [0, 16, 0]] corner_r=8
+sweep u_return profile=sec path=u_route
+`;
+  const uTurnRt = verifyBarocadScript(uTurnZeroLegSrc, { checkRoundTrip: true });
+  assert.equal(uTurnRt.ok, true, uTurnRt.errors.join('; '));
+  assert.ok((uTurnRt.roundTripVolRelErr ?? 1) < 1e-9);
+
+  // 3c. [P1-2] Closed `corner_r` polyline loop (`P_0 === P_{n-1}`, 4 filleted corners including wrap-around start/end corner)
+  const closedLoopSrc = `
+sketch sec on yz:
+  circle r=2
+sketch loop_route on xy:
+  path [[0, 0], [40, 0], [40, 30], [0, 30], [0, 0]] corner_r=6
+sweep ring_frame profile=sec path=loop_route
+`;
+  const closedRes = compileBarocad(closedLoopSrc);
+  assert.equal(closedRes.ok, true, closedRes.ok ? '' : closedRes.errors.join('; '));
+  if (!closedRes.ok) return;
+  const closedEval = evaluateDoc(closedRes.doc, 1);
+  assert.equal(closedEval.ok, true);
+  if (!closedEval.ok) return;
+  const closedBody = closedEval.bodies[0];
+  assert.equal(closedBody.family, 'curved', 'closed corner_r loop must skin as smooth curved B-Rep');
+  assert.ok(closedBody.mesh.faces.every((f) => !f.facet), 'closed corner_r loop must have 0 faceted triangles');
+  const closedTopo = countNonManifoldMeshEdges(closedBody.mesh.indices, closedBody.mesh.positions);
+  assert.equal(closedTopo.boundaryEdges, 0);
+  assert.equal(closedTopo.nonManifoldEdges, 0);
+  // Theoretical Pappus volume: pi * 2^2 * (2*(40-12) + 2*(30-12) + 2*pi*6) = 4*pi*(92 + 12*pi) ≈ 1629.84714 mm^3
+  const closedExpectedVol = Math.PI * 4 * (92 + 12 * Math.PI);
+  assert.ok(
+    Math.abs((closedBody.volume ?? 0) - closedExpectedVol) / closedExpectedVol < 1e-3,
+    `closed corner_r frame volume ${closedBody.volume} must match ${closedExpectedVol} within 1e-3`,
+  );
+  const closedDecompiled = decompileStudioDocToBarocad(closedRes.doc);
+  assert.match(
+    closedDecompiled,
+    /\[\[0, 0\], \[40, 0\], \[40, 30\], \[0, 30\], \[0, 0\]\] corner_r=6/,
+    `expected 1:1 closed corner_r decompile, got:\n${closedDecompiled}`,
+  );
+  const closedRt = verifyBarocadScript(closedLoopSrc, { checkRoundTrip: true });
+  assert.equal(closedRt.ok, true, closedRt.errors.join('; '));
+  assert.ok((closedRt.roundTripVolRelErr ?? 1) < 1e-9, `expected exact closed loop round-trip, got ${closedRt.roundTripVolRelErr}`);
+  const closedStepRep = verifyStepClosedShellManifold(exportStudioStep(closedRes.doc, { name: 'ring_frame' }).text);
+  assert.equal(closedStepRep.valid, true, `closed corner_r loop STEP manifold failed: ${JSON.stringify(closedStepRep)}`);
+
+  // 4. Strict refusal tests: corner_r <= profileR, overlapping corner_r on U-turn, 180-deg reversal, smooth+corner_r, 2-point path, non-positive/NaN
+  const tooTightProfile = compileBarocad(`
+sketch sec on yz:
+  circle r=2.5
+sketch route on xy:
+  path [[0, 0, 0], [40, 0, 0], [40, 30, 0]] corner_r=2
+sweep p profile=sec path=route
+`);
+  assert.equal(tooTightProfile.ok, false);
+  if (!tooTightProfile.ok) {
+    assert.match(tooTightProfile.errors.join(' '), /corner_r \(2 mm\) must exceed profile radius \(2\.50 mm\)/);
+  }
+
+  const overlappingSetbacks = compileBarocad(`
+sketch sec on yz:
+  circle r=2.5
+sketch route on xy:
+  path [[0, 0, 0], [40, 0, 0], [40, 40, 0], [0, 40, 0]] corner_r=30
+sweep p profile=sec path=route
+`);
+  assert.equal(overlappingSetbacks.ok, false);
+  if (!overlappingSetbacks.ok) {
+    assert.match(overlappingSetbacks.errors.join(' '), /corner_r=30 mm is too large for segment 1 of length 40\.00 mm/);
+  }
+
+  const hairpinReversal = compileBarocad(`
+sketch sec on yz:
+  circle r=2.5
+sketch route on xy:
+  path [[0, 0, 0], [40, 0, 0], [10, 0, 0]] corner_r=5
+sweep p profile=sec path=route
+`);
+  assert.equal(hairpinReversal.ok, false);
+  if (!hairpinReversal.ok) {
+    assert.match(hairpinReversal.errors.join(' '), /180-degree hairpin reversal/i);
+  }
+
+  const conflictAndDegenerateCases = [
+    'sketch s on xy:\n  circle r=1\nsketch p on xy:\n  path [[0,0],[20,0],[20,20]] smooth=true corner_r=5\nsweep w profile=s path=p',
+    'sketch s on xy:\n  circle r=1\nsketch p on xy:\n  path [[0,0],[20,0],[20,20]] corner_r=5\nsweep w profile=s path=p smooth=true',
+    'sketch s on xy:\n  circle r=1\nsketch p on xy:\n  path [[0,0],[20,0]] corner_r=5\nsweep w profile=s path=p',
+    'sketch s on xy:\n  circle r=1\nsketch p on xy:\n  path [[0,0],[20,0],[20,20]] corner_r=0\nsweep w profile=s path=p',
+    'sketch s on xy:\n  circle r=1\nsketch p on xy:\n  path [[0,0],[20,0],[20,20]] corner_r=-4\nsweep w profile=s path=p',
+  ];
+  for (const bad of conflictAndDegenerateCases) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for:\n${bad}`);
+  }
+});
+
+test('grazing tangent subtract recovers watertight manifold B-Rep via 0.025 mm micro-shift with explicit diagnostic warning', () => {
+  // 1. Cylindrical hole tool tangent to r=23 cylinder outer wall at x=23 (19 + 4 = 23)
+  const tangentCylSrc = `
+cylinder cyl r=23 h=16
+cylinder hole_cut r=4 h=20 at=[19, 0, 0]
+subtract cyl hole_cut
+`;
+  const cylRes = compileBarocad(tangentCylSrc);
+  assert.equal(cylRes.ok, true, cylRes.ok ? '' : cylRes.errors.join('; '));
+  if (!cylRes.ok) return;
+  assert.equal(cylRes.kernelErrors.length, 0);
+  assert.equal(cylRes.evaluatedBodyCount, 1);
+  assert.ok(
+    cylRes.warnings.includes(
+      'Auto-shifted grazing subtract tool "hole_cut" by 0.025 mm to resolve tangent boundary contact',
+    ),
+    `expected explicit 0.025 mm shift warning, got: ${JSON.stringify(cylRes.warnings)}`,
+  );
+  const cylEval = evaluateDoc(cylRes.doc, 1);
+  assert.equal(cylEval.ok, true);
+  if (!cylEval.ok) return;
+  const cylTopo = countNonManifoldMeshEdges(cylEval.bodies[0].mesh.indices, cylEval.bodies[0].mesh.positions);
+  assert.equal(cylTopo.boundaryEdges, 0);
+  assert.equal(cylTopo.nonManifoldEdges, 0);
+  const expectedVol = Math.PI * (23 * 23 - 4 * 4) * 16;
+  assert.ok(
+    Math.abs((cylEval.bodies[0].volume ?? 0) - expectedVol) / expectedVol < 5e-3,
+    `recovered volume ${cylEval.bodies[0].volume} must stay within 0.5% of ${expectedVol}`,
+  );
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(cylRes.doc, { name: 'grazing_cyl' }).text).valid, true);
+
+  // 2. Box tool tangent to cylindrical wall at x=23 (`box` width 46 -> x in [-23, 23], cylinder at x=18, r=5 -> tangent at x=23; and box tangent to bored r=23 ring)
+  const tangentBoxOnRingSrc = `
+cylinder ring r=23 h=16
+hole ring d=20 through=true at=[0, 0, 0]
+box slot_box size=[16, 10, 20] at=[0, 15, 0]
+subtract ring slot_box
+`;
+  const boxRes = compileBarocad(tangentBoxOnRingSrc);
+  assert.equal(boxRes.ok, true, boxRes.ok ? '' : boxRes.errors.join('; '));
+  if (!boxRes.ok) return;
+  assert.ok(
+    boxRes.warnings.includes(
+      'Auto-shifted grazing subtract tool "slot_box" by 0.025 mm to resolve tangent boundary contact',
+    ),
+    `expected explicit 0.025 mm shift warning for slot_box, got: ${JSON.stringify(boxRes.warnings)}`,
+  );
+  const boxEval = evaluateDoc(boxRes.doc, 1);
+  assert.equal(boxEval.ok, true);
+  if (!boxEval.ok) return;
+  const boxTopo = countNonManifoldMeshEdges(boxEval.bodies[0].mesh.indices, boxEval.bodies[0].mesh.positions);
+  assert.equal(boxTopo.boundaryEdges, 0);
+  assert.equal(boxTopo.nonManifoldEdges, 0);
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(boxRes.doc, { name: 'grazing_box' }).text).valid, true);
+
+  // 3. Direct `hole` feature tangent to outer wall at x=23 on r=23 cylinder (`19 + 8/2 = 23`) also recovers via fallback subtract
+  const tangentHoleRes = compileBarocad(`
+cylinder hub r=23 h=16
+hole hub d=8 through=true at=[19, 0, 0]
+`);
+  assert.equal(tangentHoleRes.ok, true, tangentHoleRes.ok ? '' : tangentHoleRes.errors.join('; '));
+  if (!tangentHoleRes.ok) return;
+  assert.ok(
+    tangentHoleRes.warnings.some((w) => /Auto-shifted grazing subtract tool "hub_hole" by 0\.025 mm/.test(w)),
+    `expected explicit 0.025 mm shift warning for tangent hole fallback, got: ${JSON.stringify(tangentHoleRes.warnings)}`,
+  );
+
+  // 4. Clean non-grazing subtract emits 0 shift warnings and 0 extra micro-shift translate nodes
+  const cleanRes = compileBarocad(`
+cylinder cyl r=23 h=16
+cylinder cut r=4 h=20
+subtract cyl cut
+`);
+  assert.equal(cleanRes.ok, true);
+  if (!cleanRes.ok) return;
+  assert.equal(cleanRes.warnings.length, 0);
+  assert.equal(cleanRes.doc.nodes.filter((n) => n.kind === 'translate').length, 0);
+});
+
+test('STEP CLOSED_SHELL .T./.F. dual-use & head-to-tail loop continuity holds across all 7 BaroCAD B-Rep shapes', () => {
+  const shapeScripts: readonly [string, string][] = [
+    ['prismatic_box', 'box b size=[24, 16, 10]'],
+    ['filleted_box', 'box b size=[24, 16, 10]\nfillet b r=2 edges=top'],
+    ['cylinder', 'cylinder c r=9 h=18'],
+    ['sphere', 'sphere s r=10'],
+    ['torus', 'torus t R=16 r=4'],
+    ['holed_plate', 'box plate size=[40, 30, 8]\ncylinder pin r=6 h=14\nsubtract plate pin'],
+    [
+      'corner_r_u_pipe',
+      'sketch sec on yz:\n  circle r=2.5\nsketch route on xy:\n  path [[0, 0, 0], [40, 0, 0], [40, 30, 0], [40, 30, 25]] corner_r=8\nsweep pipe profile=sec path=route',
+    ],
+  ];
+
+  for (const [name, script] of shapeScripts) {
+    const compiled = compileBarocad(script);
+    assert.equal(compiled.ok, true, `${name} compile failed: ${compiled.ok ? '' : compiled.errors.join('; ')}`);
+    if (!compiled.ok) continue;
+    const stepText = exportStudioStep(compiled.doc, { name }).text;
+    const report = verifyStepClosedShellManifold(stepText);
+    assert.equal(report.valid, true, `${name} STEP CLOSED_SHELL manifold check failed: ${JSON.stringify(report)}`);
+    assert.equal(report.closedShellCount, 1);
+    assert.equal(report.danglingRefs.length, 0);
+    assert.equal(report.openBoundaryEdges.length, 0);
+    assert.equal(report.unbalancedEdges.length, 0);
+    assert.equal(report.nonTwoManifoldEdges.length, 0);
+    assert.equal(report.brokenLoops.length, 0);
+    assert.equal(report.orientedEdgeCount, report.edgeCurveCount * 2);
   }
 });

@@ -6,6 +6,7 @@ import {
   type ModelNode,
   type SketchNode,
   type StudioDoc,
+  type SweepCurvePath,
 } from '@barocss/cad-model/doc';
 import { evaluateDoc } from '@barocss/cad-model/engine';
 
@@ -83,6 +84,144 @@ function cross3(a: readonly [number, number, number], b: readonly [number, numbe
 
 function vec3Near(a: readonly [number, number, number], b: readonly [number, number, number], eps = 1e-5): boolean {
   return Math.abs(a[0] - b[0]) <= eps && Math.abs(a[1] - b[1]) <= eps && Math.abs(a[2] - b[2]) <= eps;
+}
+
+function tryDecompileFilletedPolylinePath(
+  path: SweepCurvePath,
+): { readonly points: [number, number, number][]; readonly cornerR: number } | null {
+  const cp = path.controlPoints;
+  const w = path.weights;
+  if (path.degree !== 3 || cp.length < 4 || (cp.length - 1) % 3 !== 0 || w.length !== cp.length) {
+    return null;
+  }
+  const hasRational = w.some((wk) => Math.abs(wk - 1) > 1e-6);
+  if (!hasRational) return null;
+  const spanCount = (cp.length - 1) / 3;
+  const isArcSpan = (s: number): boolean => {
+    const w1 = w[s * 3 + 1];
+    const w2 = w[s * 3 + 2];
+    return w1 < 1 - 1e-6 && Math.abs(w1 - w2) < 1e-5;
+  };
+  const unitVec = (a: readonly number[], b: readonly number[]): [number, number, number] | null => {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const dz = b[2] - a[2];
+    const l = Math.hypot(dx, dy, dz);
+    if (!(l > 1e-9)) return null;
+    return [dx / l, dy / l, dz / l];
+  };
+
+  interface ArcSpanGeometry {
+    readonly alpha: number;
+    readonly radius: number;
+    readonly center: [number, number, number];
+    readonly uIn: [number, number, number];
+    readonly uOut: [number, number, number];
+  }
+  const inspectArcSpan = (s: number): ArcSpanGeometry | null => {
+    if (!isArcSpan(s)) return null;
+    const w1 = w[s * 3 + 1];
+    const wq = (3 * w1 - 1) / 2;
+    if (!(wq > 1e-6 && wq < 1 - 1e-7)) return null;
+    const q0 = cp[s * 3];
+    const p1 = cp[s * 3 + 1];
+    const p2 = cp[s * 3 + 2];
+    const q2 = cp[s * 3 + 3];
+    const uIn = unitVec(q0, p1);
+    const uOut = unitVec(p2, q2);
+    if (!uIn || !uOut) return null;
+    const cosAlpha = Math.max(-1, Math.min(1, dot3(uIn, uOut)));
+    const alpha = Math.acos(cosAlpha);
+    const alphaFromWeight = 2 * Math.acos(Math.max(-1, Math.min(1, wq)));
+    if (!(alpha > 1e-4 && alpha < Math.PI - 1e-3) || Math.abs(alpha - alphaFromWeight) > 1e-2) {
+      return null;
+    }
+    const sinHalf = Math.sin(alpha / 2);
+    if (!(sinHalf > 1e-7)) return null;
+    const chord = Math.hypot(q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]);
+    const radius = chord / (2 * sinHalf);
+    if (!Number.isFinite(radius) || radius <= 0) return null;
+    const nx = uOut[0] - cosAlpha * uIn[0];
+    const ny = uOut[1] - cosAlpha * uIn[1];
+    const nz = uOut[2] - cosAlpha * uIn[2];
+    const nLen = Math.hypot(nx, ny, nz);
+    if (!(nLen > 1e-9)) return null;
+    const center: [number, number, number] = [
+      q0[0] + (radius * nx) / nLen,
+      q0[1] + (radius * ny) / nLen,
+      q0[2] + (radius * nz) / nLen,
+    ];
+    return { alpha, radius, center, uIn, uOut };
+  };
+
+  const cornerVertices: [number, number, number][] = [];
+  let inferredR: number | null = null;
+  let s = 0;
+  while (s < spanCount) {
+    const firstArc = inspectArcSpan(s);
+    if (!firstArc) {
+      s++;
+      continue;
+    }
+    const startSpan = s;
+    let prevArc = firstArc;
+    while (s + 1 < spanCount && s - startSpan < 1) {
+      const nextArc = inspectArcSpan(s + 1);
+      if (!nextArc) break;
+      if (dot3(prevArc.uOut, nextArc.uIn) < 1 - 1e-5) break;
+      if (prevArc.alpha + nextArc.alpha >= Math.PI - 1e-3) break;
+      const centerDist = Math.hypot(
+        nextArc.center[0] - prevArc.center[0],
+        nextArc.center[1] - prevArc.center[1],
+        nextArc.center[2] - prevArc.center[2],
+      );
+      if (centerDist > 1e-3 * Math.max(1, prevArc.radius)) break;
+      prevArc = nextArc;
+      s++;
+    }
+    const endSpan = s;
+    const tStart = cp[startSpan * 3];
+    const tEnd = cp[endSpan * 3 + 3];
+    const uIn = firstArc.uIn;
+    const uOut = prevArc.uOut;
+    const cosTheta = Math.max(-1, Math.min(1, dot3(uIn, uOut)));
+    const theta = Math.acos(cosTheta);
+    if (!(theta > 1e-4 && theta < Math.PI - 1e-3)) return null;
+    const sumLen = Math.hypot(uIn[0] + uOut[0], uIn[1] + uOut[1], uIn[2] + uOut[2]);
+    if (!(sumLen > 1e-6)) return null;
+    const chord = Math.hypot(tEnd[0] - tStart[0], tEnd[1] - tStart[1], tEnd[2] - tStart[2]);
+    const setback = chord / sumLen;
+    const r = setback / Math.tan(theta / 2);
+    if (!Number.isFinite(r) || r <= 0) return null;
+    if (inferredR === null) inferredR = r;
+    else if (Math.abs(r - inferredR) > 1e-2 * Math.max(1, inferredR)) return null;
+    cornerVertices.push([
+      tStart[0] + setback * uIn[0],
+      tStart[1] + setback * uIn[1],
+      tStart[2] + setback * uIn[2],
+    ]);
+    s++;
+  }
+  if (inferredR === null || cornerVertices.length === 0) return null;
+
+  const firstPt = cp[0];
+  const lastPt = cp[cp.length - 1];
+  const isClosedCurve =
+    Math.hypot(lastPt[0] - firstPt[0], lastPt[1] - firstPt[1], lastPt[2] - firstPt[2]) <= 1e-5;
+  let points: [number, number, number][];
+  if (isClosedCurve && isArcSpan(spanCount - 1)) {
+    if (cornerVertices.length < 3) return null;
+    const wrapOrigin = cornerVertices[cornerVertices.length - 1];
+    points = [wrapOrigin, ...cornerVertices.slice(0, -1), [wrapOrigin[0], wrapOrigin[1], wrapOrigin[2]]];
+  } else {
+    points = [
+      [firstPt[0], firstPt[1], firstPt[2]],
+      ...cornerVertices,
+      [lastPt[0], lastPt[1], lastPt[2]],
+    ];
+  }
+  if (points.length < 3) return null;
+  return { points, cornerR: inferredR };
 }
 
 function detectPlaneSpec(plane: DocPlane | undefined): { planeName: 'xy' | 'xz' | 'yz'; rot: [number, number, number]; isCanonical: boolean } {
@@ -661,17 +800,29 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const rawPts3 = node.path.controlPoints;
       if (rawPts3.length >= 2) {
         const pathId = `sk_${sketchSeq++}`;
-        const isSmoothCubic = node.path.degree === 3 && (rawPts3.length - 1) % 3 === 0 && rawPts3.length >= 4;
-        const pts3 = isSmoothCubic
-          ? rawPts3.filter((_, idx) => idx % 3 === 0)
-          : rawPts3;
+        const filleted = tryDecompileFilletedPolylinePath(node.path);
+        const isSmoothCubic =
+          !filleted &&
+          node.path.degree === 3 &&
+          (rawPts3.length - 1) % 3 === 0 &&
+          rawPts3.length >= 4 &&
+          node.path.weights.every((w) => Math.abs(w - 1) < 1e-6);
+        const pts3 = filleted
+          ? filleted.points
+          : isSmoothCubic
+            ? rawPts3.filter((_, idx) => idx % 3 === 0)
+            : rawPts3;
         const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
         const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
         const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
-        const smoothArg = isSmoothCubic ? ' smooth=true' : '';
+        const pathOptArg = filleted
+          ? ` corner_r=${fmtNum(filleted.cornerR)}`
+          : isSmoothCubic
+            ? ' smooth=true'
+            : '';
         if (Math.min(spanX, spanY, spanZ) > 1e-4) {
           lines.push(`sketch ${pathId} on xy:`);
-          lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${smoothArg}`);
+          lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${pathOptArg}`);
         } else {
           let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
           let pathOrigin: [number, number, number] = [0, 0, 0];
@@ -691,7 +842,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
           }
           const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
           lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
-          lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${smoothArg}`);
+          lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${pathOptArg}`);
         }
         lines.push(`sweep ${id} profile=${profId} path=${pathId}${transformSuffix(rot, at)}${suffix}`);
       }
