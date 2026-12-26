@@ -37,6 +37,7 @@ BaroCAD v2 DSL Grammar:
   torus <id> R=<e> r=<e> [axis=x|y|z] [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
   shell <targetId> t=<e> [open=top|bottom|front|back|left|right]
   hole <targetId> d=<e> [depth=<e>] [through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
+  transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color="#hex"] [material=<matName>]
   fillet <targetId> r=<e>
   chamfer <targetId> d=<e>
   union <aId> <bId>

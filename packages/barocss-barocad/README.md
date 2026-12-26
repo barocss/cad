@@ -73,7 +73,7 @@ const recompiled = compileBarocad(updated);
 | Features | `extrude`, `revolve`, `loft` (`smooth=true`), `mirror` (`across xy\|xz\|yz`), `shell` (`t=<e> open=...`), `hole` (`d=<e> depth\|through at=[x,y,z] cb_d/cb_depth`) |
 | Patterns | `pattern <id> from <target> linear count=<n> step=[dx,dy,dz]` and `pattern <id> from <target> circular count=<n> [axis=x\|y\|z] [angle=360] [center=[cx,cy,cz]]` |
 | Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus` |
-| Booleans & Edges | `union`, `subtract`, `intersect`, `fillet`, `chamfer` |
+| Booleans & Edges | `union`, `subtract`, `intersect`, `fillet`, `chamfer`, `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
 | Assertions | `check <exprA> <op> <exprB>` (`<`, `<=`, `>`, `>=`, `==`, `!=`) |
 
 ## Public Exports

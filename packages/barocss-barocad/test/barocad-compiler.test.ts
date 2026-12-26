@@ -435,6 +435,39 @@ pattern fins from fin linear count=4 step=[12, 0, 0] separate=true
     assert.ok(sepRes.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances key "${body.key}" for separate linear pattern`);
   }
 
+  // `separate=true` preserves explicit `at=` AND enclosing `place` transforms
+  const sepAtRes = compileBarocad(`
+box fin size=[5, 10, 10]
+pattern fins from fin linear count=2 step=[10, 0, 0] separate=true at=[100, 0, 0]
+`);
+  assert.equal(sepAtRes.ok, true, sepAtRes.ok ? '' : sepAtRes.errors.join('; '));
+  if (sepAtRes.ok) {
+    const sepAtEval = evaluateDoc(sepAtRes.doc, 1);
+    assert.equal(sepAtEval.ok, true);
+    if (sepAtEval.ok) {
+      assert.equal(sepAtEval.bodies.length, 2);
+      const mins = sepAtEval.bodies.map((b) => Math.round(b.mesh.bounds.min[0] * 100) / 100).sort((a, b) => a - b);
+      assert.deepEqual(mins, [97.5, 107.5]);
+    }
+  }
+
+  const sepPlaceRes = compileBarocad(`
+part row:
+  box fin size=[5, 10, 10]
+  pattern fins from fin linear count=2 step=[10, 0, 0] separate=true
+place row at=[100, 0, 0]
+`);
+  assert.equal(sepPlaceRes.ok, true, sepPlaceRes.ok ? '' : sepPlaceRes.errors.join('; '));
+  if (sepPlaceRes.ok) {
+    const sepPlaceEval = evaluateDoc(sepPlaceRes.doc, 1);
+    assert.equal(sepPlaceEval.ok, true);
+    if (sepPlaceEval.ok) {
+      assert.equal(sepPlaceEval.bodies.length, 2);
+      const mins = sepPlaceEval.bodies.map((b) => Math.round(b.mesh.bounds.min[0] * 100) / 100).sort((a, b) => a - b);
+      assert.deepEqual(mins, [97.5, 107.5]);
+    }
+  }
+
   const circularSrc = `
 material alloy base="#d1d5db" metalness=0.92 roughness=0.18
 box spoke size=[24, 4, 5] at=[16, 0, 0] material=alloy
@@ -519,6 +552,12 @@ box b size=[20, 20, 20]
   assert.equal(badBg.ok, false);
   const badShadow = compileBarocad('render:\n  ground_shadow maybe\nbox b size=[10,10,10]');
   assert.equal(badShadow.ok, false);
+  const badFovLow = compileBarocad('render:\n  fov 5\nbox b size=[10,10,10]');
+  assert.equal(badFovLow.ok, false);
+  if (!badFovLow.ok) assert.match(badFovLow.errors[0], /Invalid render fov/);
+  const badFovHigh = compileBarocad('render:\n  fov 150\nbox b size=[10,10,10]');
+  assert.equal(badFovHigh.ok, false);
+  if (!badFovHigh.ok) assert.match(badFovHigh.errors[0], /Invalid render fov/);
 });
 
 test('decompileStudioDocToBarocad round-trips compile -> decompile -> compile -> evaluateDoc with volume parity', () => {
@@ -631,6 +670,61 @@ mirror full_pod from pod across xz
       assert.equal(recompiled.render?.fov, 42);
       assert.equal(recompiled.materials.length, 1);
       assert.equal(recompiled.materials[0].base, '#ef4444');
+    }
+  }
+
+  // Round-trip trailing transforms & terminal colors after shell+hole and union via `place`
+  const placedHousing = compileBarocad(`
+part housing color="#2563eb":
+  box body size=[60, 40, 30]
+  shell body t=2 open=top
+  hole body d=10 through=true at=[0, 0, 0] axis=z
+place housing at=[100, 0, 0]
+`);
+  assert.equal(placedHousing.ok, true, placedHousing.ok ? '' : placedHousing.errors.join('; '));
+  if (placedHousing.ok) {
+    const origEval = evaluateDoc(placedHousing.doc, 1);
+    assert.equal(origEval.ok, true);
+    const text = decompileStudioDocToBarocad(placedHousing.doc);
+    const recomp = compileBarocad(text);
+    assert.equal(recomp.ok, true, recomp.ok ? '' : `${recomp.errors.join('; ')}\n${text}`);
+    if (origEval.ok && recomp.ok) {
+      const recompEval = evaluateDoc(recomp.doc, 1);
+      assert.equal(recompEval.ok, true);
+      if (recompEval.ok) {
+        assert.equal(recompEval.bodies.length, 1);
+        assert.ok(Math.abs(recompEval.bodies[0].volume - origEval.bodies[0].volume) < 1e-1);
+        assert.ok(Math.abs(recompEval.bodies[0].mesh.bounds.max[0] - 130) < 1e-3, `expected maxX=130, got ${recompEval.bodies[0].mesh.bounds.max[0]}`);
+        assert.ok(Math.abs(recompEval.bodies[0].mesh.bounds.min[0] - 70) < 1e-3, `expected minX=70, got ${recompEval.bodies[0].mesh.bounds.min[0]}`);
+        assert.equal(recomp.doc.bodies?.[recompEval.bodies[0].key]?.color, '#2563eb');
+      }
+    }
+  }
+
+  const placedPair = compileBarocad(`
+part pair color="#10b981":
+  box a size=[10, 10, 10] at=[0, 0, 0]
+  box b size=[10, 10, 10] at=[5, 0, 0]
+  union a b as joined
+place pair at=[100, 0, 0]
+`);
+  assert.equal(placedPair.ok, true, placedPair.ok ? '' : placedPair.errors.join('; '));
+  if (placedPair.ok) {
+    const origEval = evaluateDoc(placedPair.doc, 1);
+    assert.equal(origEval.ok, true);
+    const text = decompileStudioDocToBarocad(placedPair.doc);
+    const recomp = compileBarocad(text);
+    assert.equal(recomp.ok, true, recomp.ok ? '' : `${recomp.errors.join('; ')}\n${text}`);
+    if (origEval.ok && recomp.ok) {
+      const recompEval = evaluateDoc(recomp.doc, 1);
+      assert.equal(recompEval.ok, true);
+      if (recompEval.ok) {
+        assert.equal(recompEval.bodies.length, 1);
+        assert.ok(Math.abs(recompEval.bodies[0].volume - origEval.bodies[0].volume) < 1e-1);
+        assert.ok(Math.abs(recompEval.bodies[0].mesh.bounds.min[0] - 95) < 1e-3, `expected minX=95, got ${recompEval.bodies[0].mesh.bounds.min[0]}`);
+        assert.ok(Math.abs(recompEval.bodies[0].mesh.bounds.max[0] - 110) < 1e-3, `expected maxX=110, got ${recompEval.bodies[0].mesh.bounds.max[0]}`);
+        assert.equal(recomp.doc.bodies?.[recompEval.bodies[0].key]?.color, '#10b981');
+      }
     }
   }
 });

@@ -205,6 +205,29 @@ function dot3(a: readonly [number, number, number], b: readonly [number, number,
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+function rotateEulerXYZ(v: readonly [number, number, number], rotDeg: readonly [number, number, number]): [number, number, number] {
+  let [x, y, z] = v;
+  if (Math.abs(rotDeg[0]) > 1e-6) {
+    const r = (rotDeg[0] * Math.PI) / 180;
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    [y, z] = [y * c - z * s, y * s + z * c];
+  }
+  if (Math.abs(rotDeg[1]) > 1e-6) {
+    const r = (rotDeg[1] * Math.PI) / 180;
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    [x, z] = [x * c + z * s, -x * s + z * c];
+  }
+  if (Math.abs(rotDeg[2]) > 1e-6) {
+    const r = (rotDeg[2] * Math.PI) / 180;
+    const c = Math.cos(r);
+    const s = Math.sin(r);
+    [x, y] = [x * c - y * s, x * s + y * c];
+  }
+  return [x, y, z];
+}
+
 function buildSlotSketchNode(
   w: number,
   h: number,
@@ -363,6 +386,7 @@ interface BodyRecord {
   material?: BarocadMaterialDef;
   consumed?: boolean;
   partCount?: number;
+  instanceTransformed?: boolean;
 }
 
 interface SketchRecord {
@@ -996,10 +1020,25 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 64) {
             throw new Error('pattern requires integer count between 2 and 64');
           }
+          const localRot = parseVec3(kv.rot, env, [0, 0, 0]);
+          const localAt = parseVec3(kv.at, env, [0, 0, 0]);
           let patIdx: number;
           let partCount: number | undefined;
+          let instanceTransformed = false;
           if (mode === 'linear') {
-            const step = parseVec3(kv.step, env, [0, 0, 0]);
+            const rawStep = parseVec3(kv.step, env, [0, 0, 0]);
+            const separate = kv.separate === 'true';
+            let seedNodeIdx = target.nodeIdx;
+            let step = rawStep;
+            if (separate) {
+              // Apply local and enclosing instance transforms to the seed body & rotate step vector
+              // so `separate=true` preserves `at=`/`rot=` and `place` transforms across all generated parts.
+              seedNodeIdx = applyTransforms(seedNodeIdx, localRot, localAt);
+              step = rotateEulerXYZ(step, localRot);
+              seedNodeIdx = applyTransforms(seedNodeIdx, scope.instanceRot, scope.instanceAt);
+              step = rotateEulerXYZ(step, scope.instanceRot);
+              instanceTransformed = true;
+            }
             const spacing = Math.hypot(step[0], step[1], step[2]);
             if (!(spacing > 1e-6)) throw new Error('pattern linear requires non-zero step=[dx,dy,dz]');
             const ax = Math.abs(step[0]);
@@ -1009,10 +1048,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             const purePosX = axis === 'x' && step[0] > 0 && ay < 1e-9 && az < 1e-9;
             const purePosY = axis === 'y' && step[1] > 0 && ax < 1e-9 && az < 1e-9;
             const purePosZ = axis === 'z' && step[2] > 0 && ax < 1e-9 && ay < 1e-9;
-            const separate = kv.separate === 'true';
             patIdx = pushNode({
               kind: 'linear-pattern',
-              parent: { node: target.nodeIdx, side: 'solid' },
+              parent: { node: seedNodeIdx, side: 'solid' },
               axis,
               ...(!(purePosX || purePosY || purePosZ)
                 ? { direction: [step[0] / spacing, step[1] / spacing, step[2] / spacing] as [number, number, number] }
@@ -1044,7 +1082,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             });
           }
           target.consumed = true;
-          const finalIdx = partCount ? patIdx : applyTransforms(patIdx, parseVec3(kv.rot, env, [0, 0, 0]), parseVec3(kv.at, env, [0, 0, 0]));
+          const finalIdx = instanceTransformed ? patIdx : applyTransforms(patIdx, localRot, localAt);
           const look = kv.color || kv.material ? resolveAppearance(kv, scope) : { color: target.color, material: target.material };
           localBodies.set(id, {
             nodeIdx: finalIdx,
@@ -1052,6 +1090,26 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             color: look.color,
             material: look.material,
             ...(partCount ? { partCount } : {}),
+            ...(instanceTransformed ? { instanceTransformed: true } : {}),
+          });
+          continue;
+        }
+
+        const transformMatch = text.match(/^(?:transform|move)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+        if (transformMatch) {
+          const [, targetId, rest] = transformMatch;
+          const target = localBodies.get(targetId);
+          if (!target) throw new Error(`Unknown body "${targetId}" in transform`);
+          const kv = parseKvArgs(rest);
+          const rot = parseVec3(kv.rot, env, [0, 0, 0]);
+          const at = parseVec3(kv.at, env, [0, 0, 0]);
+          const nextIdx = applyTransforms(target.nodeIdx, rot, at);
+          const look = kv.color || kv.material ? resolveAppearance(kv, scope) : { color: target.color, material: target.material };
+          localBodies.set(targetId, {
+            ...target,
+            nodeIdx: nextIdx,
+            color: look.color,
+            material: look.material,
           });
           continue;
         }
@@ -1096,7 +1154,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
 
     for (const [childId, rec] of localBodies) {
       if (rec.consumed) continue;
-      const finalIdx = rec.partCount ? rec.nodeIdx : applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt);
+      const finalIdx = rec.instanceTransformed ? rec.nodeIdx : applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt);
       const fullName = scope.prefix ? `${scope.prefix}.${childId}` : childId;
       emittedBodies.set(fullName, {
         nodeIdx: finalIdx,
@@ -1151,7 +1209,11 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           if (!hex) throw new Error(`Invalid render background "${rawVal}" (expected #hex)`);
           background = hex;
         } else if (key === 'fov') {
-          fov = clamp(evaluateBarocadExpr(rawVal, env), 10, 120);
+          const val = evaluateBarocadExpr(rawVal, env);
+          if (!Number.isFinite(val) || val < 10 || val > 120) {
+            throw new Error(`Invalid render fov "${rawVal}" (expected 10..120)`);
+          }
+          fov = val;
         } else if (key === 'ground_shadow' || key === 'groundshadow') {
           const lower = rawVal.toLowerCase();
           if (lower !== 'true' && lower !== 'false') {

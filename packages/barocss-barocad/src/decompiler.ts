@@ -302,10 +302,9 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     return { terminalIdx: cur, rot, at };
   };
 
-  const lookSuffixFor = (terminalIdx: number): { id: string; suffix: string } => {
+  const appearanceSuffixFor = (terminalIdx: number): string => {
     const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
     const bodyMeta = doc.bodies?.[key];
-    const id = sanitizeId(bodyMeta?.name, usedIds, `body_${terminalIdx}`);
     const matName = materialByKey.get(key);
     const parts: string[] = [];
     if (matName) {
@@ -313,7 +312,28 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     } else if (bodyMeta?.color && /^#[0-9a-fA-F]{3,8}$/.test(bodyMeta.color)) {
       parts.push(`color="${bodyMeta.color}"`);
     }
-    return { id, suffix: parts.length > 0 ? ` ${parts.join(' ')}` : '' };
+    return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+  };
+
+  const lookSuffixFor = (terminalIdx: number): { id: string; suffix: string } => {
+    const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
+    const bodyMeta = doc.bodies?.[key];
+    const id = sanitizeId(bodyMeta?.name, usedIds, `body_${terminalIdx}`);
+    return { id, suffix: appearanceSuffixFor(terminalIdx) };
+  };
+
+  const emitTrailingTransformIfNeeded = (
+    targetId: string,
+    nodeIdx: number,
+  ): void => {
+    const { terminalIdx, rot, at } = foldTransformChain(nodeIdx);
+    bodyIdOfNode.set(nodeIdx, targetId);
+    bodyIdOfNode.set(terminalIdx, targetId);
+    const tSuffix = transformSuffix(rot, at);
+    const aSuffix = appearanceSuffixFor(terminalIdx);
+    if (tSuffix || aSuffix) {
+      lines.push(`transform ${targetId}${tSuffix}${aSuffix}`);
+    }
   };
 
   const transformSuffix = (rot: [number, number, number], at: [number, number, number]): string => {
@@ -459,11 +479,15 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const leftId = bodyIdOfNode.get(node.left.node);
       const rightId = bodyIdOfNode.get(node.right.node);
       if (!leftId || !rightId) continue;
-      const { terminalIdx } = foldTransformChain(i);
-      const { id } = lookSuffixFor(terminalIdx);
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
       lines.push(`${node.kind} ${leftId} ${rightId} as ${id}`);
+      const tSuffix = transformSuffix(rot, at);
+      if (tSuffix || suffix) {
+        lines.push(`transform ${id}${tSuffix}${suffix}`);
+      }
       continue;
     }
 
@@ -471,11 +495,15 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const parentId = bodyIdOfNode.get(node.parent.node);
       const toolId = bodyIdOfNode.get(node.tool.node);
       if (!parentId || !toolId) continue;
-      const { terminalIdx } = foldTransformChain(i);
-      const { id } = lookSuffixFor(terminalIdx);
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { id, suffix } = lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
       lines.push(`subtract ${parentId} ${toolId} as ${id}`);
+      const tSuffix = transformSuffix(rot, at);
+      if (tSuffix || suffix) {
+        lines.push(`transform ${id}${tSuffix}${suffix}`);
+      }
       continue;
     }
 
@@ -484,7 +512,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       if (!parentId) continue;
       const r = numDim(node.radius, params, 1);
       lines.push(`fillet ${parentId} r=${fmtNum(r)}`);
-      bodyIdOfNode.set(i, parentId);
+      emitTrailingTransformIfNeeded(parentId, i);
       continue;
     }
 
@@ -493,7 +521,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       if (!parentId) continue;
       const d = numDim(node.distance, params, 1);
       lines.push(`chamfer ${parentId} d=${fmtNum(d)}`);
-      bodyIdOfNode.set(i, parentId);
+      emitTrailingTransformIfNeeded(parentId, i);
       continue;
     }
 
@@ -526,7 +554,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       }
       const openArg = openDirs.length > 0 ? ` open=${openDirs.join(',')}` : '';
       lines.push(`shell ${parentId} t=${fmtNum(thickness)}${openArg}`);
-      bodyIdOfNode.set(i, parentId);
+      emitTrailingTransformIfNeeded(parentId, i);
       continue;
     }
 
@@ -556,6 +584,38 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
         parts.push(`cb_depth=${fmtNum(numDim(node.counterbore.depth, params, 2))}`);
       }
       lines.push(parts.join(' '));
+      emitTrailingTransformIfNeeded(parentId, i);
+      continue;
+    }
+
+    if (node.kind === 'translate') {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const at: [number, number, number] = [
+        numDim(node.offset[0], params),
+        numDim(node.offset[1], params),
+        numDim(node.offset[2], params),
+      ];
+      const aSuffix = appearanceSuffixFor(i);
+      if (!isZeroVec3(at) || aSuffix) {
+        lines.push(`transform ${parentId}${transformSuffix([0, 0, 0], at)}${aSuffix}`);
+      }
+      bodyIdOfNode.set(i, parentId);
+      continue;
+    }
+
+    if (node.kind === 'rotate' && !node.axisVector) {
+      const parentId = bodyIdOfNode.get(node.parent.node);
+      if (!parentId) continue;
+      const rot: [number, number, number] = [
+        node.axis === 'x' ? node.angle : 0,
+        node.axis === 'y' ? node.angle : 0,
+        node.axis === 'z' ? node.angle : 0,
+      ];
+      const aSuffix = appearanceSuffixFor(i);
+      if (!isZeroVec3(rot) || aSuffix) {
+        lines.push(`transform ${parentId}${transformSuffix(rot, [0, 0, 0])}${aSuffix}`);
+      }
       bodyIdOfNode.set(i, parentId);
       continue;
     }
