@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.112] - 2026-12-26
+
+### Added (`@barocss/barocad`)
+- **BaroCAD v6 Helical Coil Springs, ISO 68-1 Metric Threads, 3D Vector Emboss/Engrave & Recursive Subassemblies (#5545)**: Added C1 cubic NURBS 3D `helix` coil springs (right/left-handed with closed-form volume and refusal guards), external and internal ISO 68-1 helical B-Rep `thread` modeling with target-center defaults and disjoint overlap refusal guards, zero-DOM/zero-font 3D vector `emboss` and `engrave` across all 6 faces with thin-sheet back-face protection, and recursive `subassembly` instancing with exact 3D affine transform composition, mate propagation, material overrides, and cycle/duplicate template isolation guards.
+
 ## [0.5.111] - 2026-12-26
 
 ### Added (`@barocss/barocad`)

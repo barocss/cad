@@ -1,6 +1,6 @@
 {
   "name": "@barocss/cad-sheet",
-  "version": "0.5.111",
+  "version": "0.5.112",
   "private": false,
   "type": "module",
   "sideEffects": false,
