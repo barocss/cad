@@ -741,13 +741,9 @@ function buildSplineSketchSpec(
   if (closed && points.length < 3) {
     throw new Error('closed spline requires at least 3 distinct points');
   }
-  if (!closed && points.length < 2) {
-    throw new Error('open spline requires at least 2 distinct points');
-  }
 
   const n = points.length;
   const spanCount = closed ? n : n - 1;
-  const chords: number[] = new Array(spanCount);
   const dt: number[] = new Array(spanCount);
   for (let i = 0; i < spanCount; i++) {
     const p0 = points[i];
@@ -756,7 +752,6 @@ function buildSplineSketchSpec(
     if (!(d > 1e-6)) {
       throw new Error(`spline requires distinct consecutive points (degenerate span ${i})`);
     }
-    chords[i] = d;
     dt[i] = Math.sqrt(d);
   }
 
@@ -802,11 +797,6 @@ function buildSplineSketchSpec(
     for (let i = 1; i < n - 1; i++) {
       vel[i] = computeInteriorVel(i - 1, i, i + 1, dt[i - 1], dt[i]);
     }
-    vel[0] = [(points[1][0] - points[0][0]) / dt[0], (points[1][1] - points[0][1]) / dt[0]];
-    vel[n - 1] = [
-      (points[n - 1][0] - points[n - 2][0]) / dt[n - 2],
-      (points[n - 1][1] - points[n - 2][1]) / dt[n - 2],
-    ];
   }
 
   const segments: LoopSegment[] = [];
@@ -5070,7 +5060,6 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     readonly pitchRadius: number;
     readonly internal: boolean;
     readonly explicitPhase: boolean;
-    seededPhase?: boolean;
     readonly center: [number, number, number];
     readonly axis: [number, number, number];
     tooth0Dir: [number, number, number];
@@ -5500,45 +5489,44 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     }
   };
 
-  // Pre-seed pinions meshing with explicit-phase racks so gear-train BFS propagates rack phase cleanly
-  if (meshingGearRackPairs.length > 0 && errors.length === 0) {
-    for (const [gIdx, rkIdx] of meshingGearRackPairs) {
-      const g = resolvedGears[gIdx];
-      const rk = resolvedRacks[rkIdx];
-      if (!rk.explicitPhase || g.explicitPhase || g.seededPhase) continue;
-      const n = g.axis;
-      const { ex, ey } = buildOrthonormalPlaneBasis(n);
-      const contactDir: [number, number, number] = [-rk.toothUpDir[0], -rk.toothUpDir[1], -rk.toothUpDir[2]];
-      const thetaContact = (Math.atan2(dot3(contactDir, ey), dot3(contactDir, ex)) * 180) / Math.PI;
-      const phiG = (Math.atan2(dot3(g.tooth0Dir, ey), dot3(g.tooth0Dir, ex)) * 180) / Math.PI;
-      const tangentDir = cross3(n, contactDir);
-      const sDir = dot3(tangentDir, rk.pitchDir) >= 0 ? 1 : -1;
-      const xProj = dot3(
-        [g.center[0] - rk.center[0], g.center[1] - rk.center[1], g.center[2] - rk.center[2]],
-        rk.pitchDir,
-      );
-      const p = Math.PI * rk.module;
-      const xMin = -rk.length / 2;
-      const deltaU = sDir * ((xMin + rk.prim.localPhaseMm - xProj) / p);
-      const phiGTarget = thetaContact + deltaU * (360 / g.teeth);
-      const deltaDeg = normalizeHalfPitchDeg(phiGTarget - phiG, g.teeth);
-      applyGearPhaseDelta(g, n, deltaDeg);
-      g.seededPhase = true;
+  // Unified Bipartite/General Gear + Rack Spanning-Tree Phase BFS:
+  // Nodes 0 .. G-1 are gears (`resolvedGears`); nodes G .. G+R-1 are racks (`resolvedRacks`).
+  const G = resolvedGears.length;
+  const R = resolvedRacks.length;
+  if ((meshingPairs.length > 0 || meshingGearRackPairs.length > 0) && errors.length === 0) {
+    const unifiedAdj: number[][] = Array.from({ length: G + R }, () => []);
+    for (const [i, j] of meshingPairs) {
+      unifiedAdj[i].push(j);
+      unifiedAdj[j].push(i);
     }
-  }
+    for (const [gIdx, rkIdx] of meshingGearRackPairs) {
+      const rNode = G + rkIdx;
+      unifiedAdj[gIdx].push(rNode);
+      unifiedAdj[rNode].push(gIdx);
+    }
 
-  if (meshingPairs.length > 0 && errors.length === 0) {
-    const compVisited = new Uint8Array(resolvedGears.length);
-    const phaseAligned = new Uint8Array(resolvedGears.length);
-    for (let seed = 0; seed < resolvedGears.length; seed++) {
-      if (compVisited[seed] || gearAdj[seed].length === 0) continue;
+    const isPinnedNode = (nodeId: number): boolean => {
+      if (nodeId < G) {
+        return resolvedGears[nodeId].explicitPhase;
+      }
+      const rk = resolvedRacks[nodeId - G];
+      return rk.explicitPhase || !rk.canRebuildInPlace;
+    };
+
+    const nodeTeethWeight = (nodeId: number): number =>
+      nodeId < G ? resolvedGears[nodeId].teeth : resolvedRacks[nodeId - G].teeth;
+
+    const compVisited = new Uint8Array(G + R);
+    const phaseAligned = new Uint8Array(G + R);
+    for (let seed = 0; seed < G + R; seed++) {
+      if (compVisited[seed] || unifiedAdj[seed].length === 0) continue;
       const comp: number[] = [];
       const cQueue: number[] = [seed];
       compVisited[seed] = 1;
       for (let qh = 0; qh < cQueue.length; qh++) {
         const u = cQueue[qh];
         comp.push(u);
-        for (const v of gearAdj[u]) {
+        for (const v of unifiedAdj[u]) {
           if (!compVisited[v]) {
             compVisited[v] = 1;
             cQueue.push(v);
@@ -5546,10 +5534,10 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         }
       }
 
-      const explicitRoots = comp.filter((idx) => resolvedGears[idx].explicitPhase || resolvedGears[idx].seededPhase);
+      const pinnedRoots = comp.filter(isPinnedNode);
       const bfsQueue: number[] = [];
-      if (explicitRoots.length > 0) {
-        for (const rIdx of explicitRoots) {
+      if (pinnedRoots.length > 0) {
+        for (const rIdx of pinnedRoots) {
           phaseAligned[rIdx] = 1;
           bfsQueue.push(rIdx);
         }
@@ -5557,11 +5545,11 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         let bestRoot = comp[0];
         for (let k = 1; k < comp.length; k++) {
           const cand = comp[k];
-          const degDiff = gearAdj[cand].length - gearAdj[bestRoot].length;
+          const degDiff = unifiedAdj[cand].length - unifiedAdj[bestRoot].length;
           if (degDiff > 0) {
             bestRoot = cand;
           } else if (degDiff === 0) {
-            const teethDiff = resolvedGears[cand].teeth - resolvedGears[bestRoot].teeth;
+            const teethDiff = nodeTeethWeight(cand) - nodeTeethWeight(bestRoot);
             if (teethDiff > 0 || (teethDiff === 0 && cand < bestRoot)) {
               bestRoot = cand;
             }
@@ -5572,57 +5560,122 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       }
 
       for (let qh = 0; qh < bfsQueue.length; qh++) {
-        const i = bfsQueue[qh];
-        const gi = resolvedGears[i];
-        const n = gi.axis;
-        const { ex, ey } = buildOrthonormalPlaneBasis(n);
-        const phiI = (Math.atan2(dot3(gi.tooth0Dir, ey), dot3(gi.tooth0Dir, ex)) * 180) / Math.PI;
-        for (const j of gearAdj[i]) {
-          if (phaseAligned[j]) continue;
-          phaseAligned[j] = 1;
-          bfsQueue.push(j);
-          const gj = resolvedGears[j];
-          const phiJ = (Math.atan2(dot3(gj.tooth0Dir, ey), dot3(gj.tooth0Dir, ex)) * 180) / Math.PI;
-          let phiJTarget: number;
-          if (gi.internal !== gj.internal) {
-            const rGear = gi.internal ? gi : gj;
-            const pGear = gi.internal ? gj : gi;
-            const dxRP = pGear.center[0] - rGear.center[0];
-            const dyRP = pGear.center[1] - rGear.center[1];
-            const dzRP = pGear.center[2] - rGear.center[2];
-            const axialRP = dxRP * n[0] + dyRP * n[1] + dzRP * n[2];
-            const inPlaneRP: [number, number, number] = [
-              dxRP - axialRP * n[0],
-              dyRP - axialRP * n[1],
-              dzRP - axialRP * n[2],
-            ];
-            const thetaRP = (Math.atan2(dot3(inPlaneRP, ey), dot3(inPlaneRP, ex)) * 180) / Math.PI;
-            if (gi.internal) {
-              // Given internal ring gi (phiI), solve for external planet gj: u_R - u_P = 0.5
-              phiJTarget = thetaRP - (gi.teeth / gj.teeth) * (thetaRP - phiI) + 180 / gj.teeth;
+        const u = bfsQueue[qh];
+        if (u < G) {
+          const gi = resolvedGears[u];
+          const n = gi.axis;
+          const { ex, ey } = buildOrthonormalPlaneBasis(n);
+          const phiI = (Math.atan2(dot3(gi.tooth0Dir, ey), dot3(gi.tooth0Dir, ex)) * 180) / Math.PI;
+          for (const v of unifiedAdj[u]) {
+            if (phaseAligned[v]) continue;
+            phaseAligned[v] = 1;
+            bfsQueue.push(v);
+            if (v < G) {
+              // Gear -> Gear
+              const gj = resolvedGears[v];
+              const phiJ = (Math.atan2(dot3(gj.tooth0Dir, ey), dot3(gj.tooth0Dir, ex)) * 180) / Math.PI;
+              let phiJTarget: number;
+              if (gi.internal !== gj.internal) {
+                const rGear = gi.internal ? gi : gj;
+                const pGear = gi.internal ? gj : gi;
+                const dxRP = pGear.center[0] - rGear.center[0];
+                const dyRP = pGear.center[1] - rGear.center[1];
+                const dzRP = pGear.center[2] - rGear.center[2];
+                const axialRP = dxRP * n[0] + dyRP * n[1] + dzRP * n[2];
+                const inPlaneRP: [number, number, number] = [
+                  dxRP - axialRP * n[0],
+                  dyRP - axialRP * n[1],
+                  dzRP - axialRP * n[2],
+                ];
+                const thetaRP = (Math.atan2(dot3(inPlaneRP, ey), dot3(inPlaneRP, ex)) * 180) / Math.PI;
+                if (gi.internal) {
+                  phiJTarget = thetaRP - (gi.teeth / gj.teeth) * (thetaRP - phiI) + 180 / gj.teeth;
+                } else {
+                  phiJTarget = thetaRP - (gi.teeth / gj.teeth) * (thetaRP - phiI) - 180 / gj.teeth;
+                }
+              } else {
+                const dx = gj.center[0] - gi.center[0];
+                const dy = gj.center[1] - gi.center[1];
+                const dz = gj.center[2] - gi.center[2];
+                const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
+                const inPlane: [number, number, number] = [
+                  dx - axialDelta * n[0],
+                  dy - axialDelta * n[1],
+                  dz - axialDelta * n[2],
+                ];
+                const thetaIJ = (Math.atan2(dot3(inPlane, ey), dot3(inPlane, ex)) * 180) / Math.PI;
+                phiJTarget = thetaIJ + 180 + (gi.teeth / gj.teeth) * (thetaIJ - phiI) - 180 / gj.teeth;
+              }
+              const deltaDeg = normalizeHalfPitchDeg(phiJTarget - phiJ, gj.teeth);
+              applyGearPhaseDelta(gj, n, deltaDeg);
             } else {
-              // Given external planet gi (phiI), solve for internal ring gj: u_R - u_P = 0.5
-              phiJTarget = thetaRP - (gi.teeth / gj.teeth) * (thetaRP - phiI) - 180 / gj.teeth;
+              // Gear -> Rack (`v >= G`, unvisited so `!rk.explicitPhase && rk.canRebuildInPlace`)
+              const rk = resolvedRacks[v - G];
+              const contactDir: [number, number, number] = [
+                -rk.toothUpDir[0],
+                -rk.toothUpDir[1],
+                -rk.toothUpDir[2],
+              ];
+              const thetaContact = (Math.atan2(dot3(contactDir, ey), dot3(contactDir, ex)) * 180) / Math.PI;
+              const tangentDir = cross3(n, contactDir);
+              const sDir = dot3(tangentDir, rk.pitchDir) >= 0 ? 1 : -1;
+              const xProj = dot3(
+                [gi.center[0] - rk.center[0], gi.center[1] - rk.center[1], gi.center[2] - rk.center[2]],
+                rk.pitchDir,
+              );
+              const p = Math.PI * rk.module;
+              const xMin = -rk.length / 2;
+              const deltaUG = (phiI - thetaContact) / (360 / gi.teeth);
+              const targetPhaseMm = normalizeHalfPitchMm(xProj - xMin + sDir * deltaUG * p, p);
+              if (Math.abs(normalizeHalfPitchMm(targetPhaseMm - rk.prim.localPhaseMm, p)) > 1e-5) {
+                rk.prim.localPhaseMm = targetPhaseMm;
+                const rebuiltPts = buildInvoluteRackPolygonPoints(
+                  rk.teeth,
+                  rk.module,
+                  rk.prim.baseH,
+                  rk.prim.pressureAngle,
+                  rk.prim.localPhaseMm,
+                );
+                const skNode = nodes[rk.prim.sketchIdx] as Extract<ModelNode, { kind: 'sketch'; profile: 'polygon' }>;
+                nodes[rk.prim.sketchIdx] = { ...skNode, points: rebuiltPts };
+              }
             }
-          } else {
-            const dx = gj.center[0] - gi.center[0];
-            const dy = gj.center[1] - gi.center[1];
-            const dz = gj.center[2] - gi.center[2];
-            const axialDelta = dx * n[0] + dy * n[1] + dz * n[2];
-            const inPlane: [number, number, number] = [
-              dx - axialDelta * n[0],
-              dy - axialDelta * n[1],
-              dz - axialDelta * n[2],
-            ];
-            const thetaIJ = (Math.atan2(dot3(inPlane, ey), dot3(inPlane, ex)) * 180) / Math.PI;
-            phiJTarget = thetaIJ + 180 + (gi.teeth / gj.teeth) * (thetaIJ - phiI) - 180 / gj.teeth;
           }
-          const deltaDeg = normalizeHalfPitchDeg(phiJTarget - phiJ, gj.teeth);
-          applyGearPhaseDelta(gj, n, deltaDeg);
+        } else {
+          // Rack -> Gear (`u >= G`, every neighbor `v` of a rack is an external gear `v < G`)
+          const rk = resolvedRacks[u - G];
+          const p = Math.PI * rk.module;
+          const xMin = -rk.length / 2;
+          const contactDir: [number, number, number] = [
+            -rk.toothUpDir[0],
+            -rk.toothUpDir[1],
+            -rk.toothUpDir[2],
+          ];
+          for (const v of unifiedAdj[u]) {
+            if (phaseAligned[v]) continue;
+            phaseAligned[v] = 1;
+            bfsQueue.push(v);
+            const g = resolvedGears[v];
+            const n = g.axis;
+            const { ex, ey } = buildOrthonormalPlaneBasis(n);
+            const thetaContact = (Math.atan2(dot3(contactDir, ey), dot3(contactDir, ex)) * 180) / Math.PI;
+            const phiG = (Math.atan2(dot3(g.tooth0Dir, ey), dot3(g.tooth0Dir, ex)) * 180) / Math.PI;
+            const tangentDir = cross3(n, contactDir);
+            const sDir = dot3(tangentDir, rk.pitchDir) >= 0 ? 1 : -1;
+            const xProj = dot3(
+              [g.center[0] - rk.center[0], g.center[1] - rk.center[1], g.center[2] - rk.center[2]],
+              rk.pitchDir,
+            );
+            const deltaU = sDir * ((xMin + rk.prim.localPhaseMm - xProj) / p);
+            const phiGTarget = thetaContact + deltaU * (360 / g.teeth);
+            const deltaDeg = normalizeHalfPitchDeg(phiGTarget - phiG, g.teeth);
+            applyGearPhaseDelta(g, n, deltaDeg);
+          }
         }
       }
     }
 
+    // Verify all gear-gear meshing residuals (emits warnings only on over-constrained cycles or conflicting explicit phases)
     for (const [i, j] of meshingPairs) {
       const gi = resolvedGears[i];
       const gj = resolvedGears[j];
@@ -5672,11 +5725,8 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         );
       }
     }
-  }
 
-  // Align non-explicit racks to their meshing pinions and verify pinion-rack phase residuals
-  if (meshingGearRackPairs.length > 0 && errors.length === 0) {
-    const rackAligned = new Uint8Array(resolvedRacks.length);
+    // Verify all gear-rack meshing residuals
     for (const [gIdx, rkIdx] of meshingGearRackPairs) {
       const g = resolvedGears[gIdx];
       const rk = resolvedRacks[rkIdx];
@@ -5695,23 +5745,6 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       const xMin = -rk.length / 2;
       const deltaUG = (phiG - thetaContact) / (360 / g.teeth);
       const targetPhaseMm = normalizeHalfPitchMm(xProj - xMin + sDir * deltaUG * p, p);
-
-      if (!rk.explicitPhase && !rackAligned[rkIdx] && rk.canRebuildInPlace) {
-        rackAligned[rkIdx] = 1;
-        if (Math.abs(normalizeHalfPitchMm(targetPhaseMm - rk.prim.localPhaseMm, p)) > 1e-5) {
-          rk.prim.localPhaseMm = targetPhaseMm;
-          const rebuiltPts = buildInvoluteRackPolygonPoints(
-            rk.teeth,
-            rk.module,
-            rk.prim.baseH,
-            rk.prim.pressureAngle,
-            rk.prim.localPhaseMm,
-          );
-          const skNode = nodes[rk.prim.sketchIdx] as Extract<ModelNode, { kind: 'sketch'; profile: 'polygon' }>;
-          nodes[rk.prim.sketchIdx] = { ...skNode, points: rebuiltPts };
-        }
-      }
-
       const phaseResidualRatio = normalizeHalfPitchMm(rk.prim.localPhaseMm - targetPhaseMm, p) / p;
       if (Math.abs(phaseResidualRatio) > 1e-3) {
         warnings.push(

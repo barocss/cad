@@ -3628,6 +3628,49 @@ gear driver teeth=10 module=2 h=8 pressure_angle=25 at=[-4, 38, 0]
   assert.equal(pa35RackRt.ok, true, pa35RackRt.errors.join('; '));
   assert.ok((pa35RackRt.roundTripVolRelErr ?? 1) < 1e-12);
 
+  // Unified Bipartite Gear+Rack BFS Regressions:
+  // (a) Dual-pinion rack (`p1 — rack — p2 — follower`) at non-integer-pitch spacing `x = +/-1.25 * 2 * PI` with 0 explicit phases!
+  const dualPinionRackSrc = `
+let x_off = 1.25 * 2 * PI
+rack slider teeth=16 module=2 h=8
+gear p1 teeth=12 module=2 h=8 at=[-x_off, 12, 0]
+gear p2 teeth=12 module=2 h=8 at=[x_off, 12, 0]
+gear follower teeth=18 module=2 h=8 at=[x_off, 42, 0]
+`;
+  const dualRes = compileBarocad(dualPinionRackSrc);
+  assert.equal(dualRes.ok, true, dualRes.ok ? '' : dualRes.errors.join('; '));
+  if (dualRes.ok) {
+    assert.equal(dualRes.warnings.length, 0, `expected 0 warnings on dual-pinion rack, got: ${dualRes.warnings.join('; ')}`);
+    const dEv = evaluateDoc(dualRes.doc, 1);
+    assert.equal(dEv.ok, true);
+    if (dEv.ok) {
+      // bodies[0]=slider, bodies[1]=p1, bodies[2]=p2, bodies[3]=follower
+      assert.equal(computePairBrepIntersectionVolume(dualRes.doc, dEv.bodies[0].key, dEv.bodies[1].key), 0);
+      assert.equal(computePairBrepIntersectionVolume(dualRes.doc, dEv.bodies[0].key, dEv.bodies[2].key), 0);
+      assert.equal(computePairBrepIntersectionVolume(dualRes.doc, dEv.bodies[2].key, dEv.bodies[3].key), 0);
+    }
+    const rtDual = verifyBarocadScript(dualPinionRackSrc, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rtDual.ok, true, rtDual.errors.join('; '));
+    assert.ok((rtDual.roundTripVolRelErr ?? 1) < 1e-9);
+  }
+
+  // (b) Chamfered un-phased rack (`!canRebuildInPlace`, `!explicitPhase`) pins rack root and rotates un-phased pinion cleanly!
+  const chamferedRackSrc = `
+rack slider teeth=12 module=2 h=8
+chamfer slider d=0.2 edges=outer
+gear pinion teeth=14 module=2 h=8 at=[5, 14, 0]
+`;
+  const chamfRackRes = compileBarocad(chamferedRackSrc);
+  assert.equal(chamfRackRes.ok, true, chamfRackRes.ok ? '' : chamfRackRes.errors.join('; '));
+  if (chamfRackRes.ok) {
+    assert.equal(chamfRackRes.warnings.length, 0, `expected 0 warnings on chamfered rack, got: ${chamfRackRes.warnings.join('; ')}`);
+    const crEv = evaluateDoc(chamfRackRes.doc, 1);
+    assert.equal(crEv.ok, true);
+    if (crEv.ok) {
+      assert.equal(computePairBrepIntersectionVolume(chamfRackRes.doc, crEv.bodies[0].key, crEv.bodies[1].key), 0);
+    }
+  }
+
   // Conflicting explicit phases on both pinion & rack (50% pitch tooth-on-tooth collision!) deterministically emit warning
   const conflictRack = compileBarocad(`
 gear pinion teeth=14 module=2 h=8 phase=0 at=[0, 14, 0]
@@ -3711,7 +3754,7 @@ revolve goblet from goblet_sec axis=y angle=360
   const sweepOpenSplineSrc = `
 sketch sec on yz:
   spline [[0, 3], [2.5, 1], [1.5, -2.5], [-1.5, -2.5], [-2.5, 1]]
-sketch spine on xy:
+sketch spine on xy at=[0, 0, 4]:
   spline [[0, 0], [20, 8], [45, -6], [70, 5]] closed=false
 sweep duct profile=sec path=spine
 `;
@@ -3723,6 +3766,39 @@ sweep duct profile=sec path=spine
     if (swEv.ok) {
       assert.equal(swEv.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
       assert.ok((swEv.bodies[0].volume ?? 0) > 800);
+    }
+    const swDec = decompileStudioDocToBarocad(swSplineRes.doc);
+    assert.match(swDec, /spline \[\[0, 0\], \[20, 8\], \[45, -6\], \[70, 5\]\] closed=false/);
+    const rtSwSpline = verifyBarocadScript(sweepOpenSplineSrc, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rtSwSpline.ok, true, rtSwSpline.errors.join('; '));
+    assert.ok(
+      (rtSwSpline.roundTripVolRelErr ?? 1) < 1e-9,
+      `expected open-spline sweep roundTripVolRelErr < 1e-9, got ${rtSwSpline.roundTripVolRelErr}`,
+    );
+  }
+
+  // Also verify xz, yz, and 2-point open-spline sweeps achieve < 1e-12 round-trip error, and 3D tilted plane achieves < 1e-8 (6-decimal Euler fmtNum)!
+  for (const [planeCaseSrc, tol] of [
+    [
+      'sketch c on xy:\n  circle r=1.5\nsketch p on xz at=[0, 5, 0]:\n  spline [[0, 0], [18, 10], [40, 2]] closed=false\nsweep s profile=c path=p',
+      1e-12,
+    ],
+    [
+      'sketch c on xy:\n  circle r=1.5\nsketch p on yz at=[3, 0, 0]:\n  spline [[0, 0], [25, 12]] closed=false\nsweep s profile=c path=p',
+      1e-12,
+    ],
+    [
+      'sketch c on yz at=[5, -3, 8] rot=[25, -15, 30]:\n  circle r=1.5\nsketch p on xy at=[5, -3, 8] rot=[25, -15, 30]:\n  spline [[0, 0], [20, 8], [45, -6], [70, 5]] closed=false\nsweep s profile=c path=p',
+      1e-8,
+    ],
+  ] as const) {
+    const pcRes = compileBarocad(planeCaseSrc);
+    assert.equal(pcRes.ok, true, pcRes.ok ? '' : pcRes.errors.join('; '));
+    if (pcRes.ok) {
+      assert.match(decompileStudioDocToBarocad(pcRes.doc), /spline \[\[.*\]\] closed=false/);
+      const rtPc = verifyBarocadScript(planeCaseSrc, { checkRoundTrip: true });
+      assert.equal(rtPc.ok, true, rtPc.errors.join('; '));
+      assert.ok((rtPc.roundTripVolRelErr ?? 1) < tol, `expected roundTripVolRelErr < ${tol}, got ${rtPc.roundTripVolRelErr}`);
     }
   }
 
