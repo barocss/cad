@@ -3,7 +3,9 @@ import {
   evaluateBarocadExpr,
   evaluateBarocadExprDetailed,
   evaluateBarocadValue,
+  formatDimLabel,
   getOrAttachEnvSymbols,
+  isCompoundDim,
   isReservedExprIdentifier,
   validateBarocadFormulaDeclaration,
   type BarocadFormulaDef,
@@ -244,6 +246,11 @@ export function tryEmitParamLetOrFnDeclaration(
       dimensionType = 'angle';
     }
 
+    if (isCompoundDim(detailed.dim) && dimensionType !== undefined) {
+      throw new Error(
+        `Dimension mismatch on parameter "${name}": ${formatDimLabel(detailed.dim)} expression is incompatible with type=${dimensionType}`,
+      );
+    }
     if (detailed.dim === 'length' && dimensionType !== undefined && dimensionType !== 'length') {
       throw new Error(
         `Dimension mismatch on parameter "${name}": length expression is incompatible with type=${dimensionType}`,
@@ -295,6 +302,8 @@ export function tryEmitParamLetOrFnDeclaration(
     sym.sentinels.delete(name);
     if (dimensionType === 'length' || dimensionType === 'angle') {
       sym.varDims.set(name, dimensionType);
+    } else if (detailed.dim !== 'scalar') {
+      sym.varDims.set(name, detailed.dim);
     } else {
       sym.varDims.delete(name);
     }
@@ -340,7 +349,7 @@ export function tryEmitParamLetOrFnDeclaration(
       env[name] = evaluated.val;
       if (!evaluated.isSentinel) {
         sym.sentinels.delete(name);
-        if (evaluated.dim === 'length' || evaluated.dim === 'angle') {
+        if (evaluated.dim !== 'scalar') {
           sym.varDims.set(name, evaluated.dim);
         }
       }

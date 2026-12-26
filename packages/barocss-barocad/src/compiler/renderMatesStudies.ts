@@ -290,37 +290,64 @@ export function parseMateSpecs(
           throw new Error(`Invalid gear mate ratio "${kv.ratio}" (expected non-zero finite number)`);
         }
         ratio = rVal;
-      } else if (kind === 'gear') {
+      }
+      if (kind === 'gear') {
         const gA = gearNetwork.findGearForPartRef(partA);
         const gB = gearNetwork.findGearForPartRef(partB);
         const rkA = gearNetwork.findRackForPartRef(partA);
         const rkB = gearNetwork.findRackForPartRef(partB);
-        if (gA && gB) {
-          if (Math.abs(dot3(gA.axis, gB.axis)) < 1 - 1e-4) {
-            warnings.push(
-              `Line ${lineNo}: gear mate "${id}" connects non-parallel gears "${partA}" and "${partB}" without explicit ratio=.`,
-            );
+        const elemA = gA ?? rkA;
+        const elemB = gB ?? rkB;
+        if (elemA && elemB) {
+          const isRackPair = Boolean(rkA || rkB);
+          const pairLabel = isRackPair ? 'Gear-rack' : 'Gear';
+          const matchesPairWarning = (w: string): boolean =>
+            (w.includes(`"${elemA.id}"`) || w.includes(`"${elemA.partName}"`) || w.includes(`"${partA}"`)) &&
+            (w.includes(`"${elemB.id}"`) || w.includes(`"${elemB.partName}"`) || w.includes(`"${partB}"`));
+
+          if (Math.abs(elemA.module - elemB.module) > 1e-3 * Math.max(1, elemA.module, elemB.module)) {
+            if (!warnings.some((w) => /module mismatch/i.test(w) && matchesPairWarning(w))) {
+              warnings.push(
+                `Line ${lineNo}: ${pairLabel} module mismatch in mate "${id}" between "${partA}" (module=${elemA.module}) and "${partB}" (module=${elemB.module}).`,
+              );
+            }
           }
-          const axisSign = dot3(gA.axis, gB.axis) >= 0 ? 1 : -1;
-          const senseSign = gA.internal !== gB.internal ? 1 : -1;
-          ratio = senseSign * axisSign * (gA.teeth / gB.teeth);
-        } else if ((gA && rkB) || (rkA && gB)) {
-          const g = gA ?? gB!;
-          const rk = rkB ?? rkA!;
-          if (Math.abs(dot3(g.axis, rk.axis)) < 1 - 1e-4) {
-            warnings.push(
-              `Line ${lineNo}: gear mate "${id}" connects non-parallel gear/rack "${partA}" and "${partB}" without explicit ratio=.`,
-            );
+          if (Math.abs(elemA.prim.pressureAngle - elemB.prim.pressureAngle) > 0.1) {
+            if (!warnings.some((w) => /pressure_angle mismatch/i.test(w) && matchesPairWarning(w))) {
+              warnings.push(
+                `Line ${lineNo}: ${pairLabel} pressure_angle mismatch in mate "${id}" between "${partA}" (pressure_angle=${elemA.prim.pressureAngle}°) and "${partB}" (pressure_angle=${elemB.prim.pressureAngle}°).`,
+              );
+            }
           }
-          const tA = gA ? gA.teeth : rkA!.teeth;
-          const tB = gB ? gB.teeth : rkB!.teeth;
-          ratio = -(tA / tB);
-        } else {
-          const nonGearPart = !gA && !rkA ? partA : partB;
-          warnings.push(
-            `Line ${lineNo}: gear mate "${id}" references non-gear part "${nonGearPart}" without explicit ratio=; defaulting to ratio=-1.`,
-          );
-          ratio = -1;
+        }
+        if (ratio === undefined) {
+          if (gA && gB) {
+            if (Math.abs(dot3(gA.axis, gB.axis)) < 1 - 1e-4) {
+              warnings.push(
+                `Line ${lineNo}: gear mate "${id}" connects non-parallel gears "${partA}" and "${partB}" without explicit ratio=.`,
+              );
+            }
+            const axisSign = dot3(gA.axis, gB.axis) >= 0 ? 1 : -1;
+            const senseSign = gA.internal !== gB.internal ? 1 : -1;
+            ratio = senseSign * axisSign * (gA.teeth / gB.teeth);
+          } else if ((gA && rkB) || (rkA && gB)) {
+            const g = gA ?? gB!;
+            const rk = rkB ?? rkA!;
+            if (Math.abs(dot3(g.axis, rk.axis)) < 1 - 1e-4) {
+              warnings.push(
+                `Line ${lineNo}: gear mate "${id}" connects non-parallel gear/rack "${partA}" and "${partB}" without explicit ratio=.`,
+              );
+            }
+            const tA = gA ? gA.teeth : rkA!.teeth;
+            const tB = gB ? gB.teeth : rkB!.teeth;
+            ratio = -(tA / tB);
+          } else {
+            const nonGearPart = !gA && !rkA ? partA : partB;
+            warnings.push(
+              `Line ${lineNo}: gear mate "${id}" references non-gear part "${nonGearPart}" without explicit ratio=; defaulting to ratio=-1.`,
+            );
+            ratio = -1;
+          }
         }
       }
       if (kind === 'gear' && ratio !== undefined && (Math.abs(ratio) > 1000 || Math.abs(ratio) < 1e-3)) {
