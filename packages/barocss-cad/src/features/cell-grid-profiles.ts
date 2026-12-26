@@ -14,7 +14,7 @@ type CellGridRefusal =
   | 'CELL_GRID_PARAMETER'
   | 'CELL_GRID_UNSUPPORTED_FACE';
 
-export const CELL_GRID_ERROR_CODES = Object.freeze([
+export const CELL_GRID_ERROR_CODES = /* @__PURE__ */ Object.freeze([
   'CELL_GRID_BOUNDS',
   'CELL_GRID_CELL_LIMIT',
   'CELL_GRID_FACES',

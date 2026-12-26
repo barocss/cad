@@ -6,8 +6,8 @@
 // NURBS with strict `OFFSET_FOLDS` refusal) while preserving outer and inner hole trim loops.
 import { KernelError, isFrom } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
-import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
-import { add, cross, dot, len, scale, sub, dist, addScaled, dotSub, div3, clone3, reject3, unit } from '../core/vec3.js';
+import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
+import { add, cross, len, scale, sub, dist, addScaled, dotSub, div3, clone3, reject3, unit } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { buildBrep, flipSense, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, brepGeometry, brepInput, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
@@ -171,7 +171,7 @@ function mapCurveToOffsetSurface(
     if (fHi - fLo > 1e-4 * fSpan) return null;
     const avg = 0.5 * (fLo + fHi);
     const param = Math.abs(avg - fMin) <= 1e-4 * fSpan ? fMin : Math.abs(avg - fMax) <= 1e-4 * fSpan ? fMax : avg;
-    let iso = extractSurfaceIsoCurve(offSurf, { fixedAxis: axis, parameter: param, curveId: newCurveId }).curve;
+    let iso = extractSurfaceIsoCurveGeometry(offSurf, { fixedAxis: axis, parameter: param, curveId: newCurveId });
     if (vLo > vMin + 1e-5 * varSpan || vHi < vMax - 1e-5 * varSpan) {
       if (vHi - vLo <= 1e-6 * varSpan) return null;
       iso = curvePiece(iso, Math.max(vMin, vLo), Math.min(vMax, vHi), newCurveId);

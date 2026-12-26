@@ -3,7 +3,7 @@ import { evaluateCurve, curveDomain, makeCurve } from '../core/math.js';
 import { kernelDiagnosticOf, type KernelDiagnostic, makeDiagnostic } from '../core/barocss-error.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { canonicalFrame } from '../brep/analytic-surface.js';
-import { BrepError, buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type Brep, type BrepFaceInput, type BrepLoopInput, brepGeometry, isForward, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type Brep, type BrepFaceInput, type BrepLoopInput, brepGeometry, isForward, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepSignedVolumeFast, brepSurfaceArea } from '../brep/solid-mass.js';
 import { facetVectorArea, boundsOf } from './facet-patch.js';
@@ -2255,6 +2255,6 @@ export function meshConvert(
 }
 
 /** Namespace entrypoint `mesh.convert(...)` for watertight triangle-mesh → analytic B-Rep conversion (#3608). */
-export const mesh = Object.freeze({
+export const mesh = /* @__PURE__ */ Object.freeze({
   convert: meshConvert,
 });

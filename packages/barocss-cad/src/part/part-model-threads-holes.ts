@@ -1,6 +1,6 @@
 import { equationCurveParameters, evaluateEquationCurve, type EquationCurveCloseMode, type EquationCurveRangeUnit } from '../sketch/equation-curve.js';
 import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.js';
-import { checkBrep, type Brep, type BrepCheckReport, checkBrepStrict } from '../brep/brep-core.js';
+import { type Brep, type BrepCheckReport, checkBrepStrict } from '../brep/brep-core.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
 import { priorCutRectangle } from './part-prior-rectangular-cut.js';
@@ -485,6 +485,12 @@ export function surfaceAreaOf(output: CadPartOutput): number { const st = stateO
  * slivers, tolerances under the cap. Worked out once; an imported STEP body is reported here rather than refused.
  */
 export function checkOutput(output: CadPartOutput): BrepCheckReport { const st = stateOf(output); return st.validated ??= checkBrepStrict(output.brep); }
+/** Tree-shakeable binary STL of an output's display tessellation (without ASCII/OpenFOAM group writers). */
+export function exportBinaryStl(output: CadPartOutput, segmentsPerQuarter = 16): Uint8Array {
+  const mesh = tessellateBrep(output.brep, { segmentsPerQuarter });
+  return encodeBinaryStl(mesh.positions, mesh.indices, 'barocss part (mm)');
+}
+
 /** Binary or named-face ASCII STL of an output's display tessellation. */
 export function exportStl(
   output: CadPartOutput,

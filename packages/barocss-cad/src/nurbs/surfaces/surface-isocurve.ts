@@ -43,47 +43,58 @@ const record = (input: unknown, fields: string[]): Record<string, unknown> => re
 const id = (input: unknown): string => requireAsciiId48(input, LABEL);
 const admit = (input: unknown): Surface => admitNurbsSurface(input, LABEL);
 function finite(n: number): number { check(Number.isFinite(n), 'homogeneous construction must be finite'); return n; }
+function computeSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveOptions) {
+  const originalData = snapshot(input), optionData = snapshot(options), original = admit(originalData);
+  const settings = record(optionData, ['fixedAxis', 'parameter', 'curveId']);
+  check(settings.fixedAxis === 'u' || settings.fixedAxis === 'v', 'fixed axis must be u or v');
+  const fixedAxis: 'u' | 'v' = settings.fixedAxis, varyingAxis: 'u' | 'v' = fixedAxis === 'u' ? 'v' : 'u', parameter = settings.parameter as number, curveId = id(settings.curveId);
+  check(curveId !== original.id, 'Surface and Curve IDs must differ');
+  const domain = surfaceDomain(original), fixedDomain = domain[fixedAxis], varyingDomain = domain[varyingAxis];
+  check(isFiniteNum(parameter) && parameter >= fixedDomain[0] && parameter <= fixedDomain[1], 'finite parameter inside inclusive original fixed domain required');
+  const fixedKnots = fixedAxis === 'u' ? original.knotsU : original.knotsV, fixedDegree = fixedAxis === 'u' ? original.degreeU : original.degreeV;
+  const varyingKnots = varyingAxis === 'u' ? original.knotsU : original.knotsV, varyingDegree = varyingAxis === 'u' ? original.degreeU : original.degreeV;
+  const countU = original.controlPoints.length, countV = original.controlPoints[0].length, fixedCount = fixedAxis === 'u' ? countU : countV, varyingCount = varyingAxis === 'u' ? countU : countV;
+  const local = basis(fixedKnots, fixedDegree, fixedCount, parameter);
+  check(local.values.every(Number.isFinite) && Number.isInteger(local.start) && local.start >= 0 && local.start + local.values.length <= fixedCount, 'native fixed basis indices and values required');
+  const usedBasis: SurfaceIsoCurveBasis = { start: local.start, poleIndices: local.values.map((_, i) => local.start + i), values: local.values };
+  const endpoint: 'min' | 'max' | null = parameter === fixedDomain[0] ? 'min' : parameter === fixedDomain[1] ? 'max' : null;
+  const poles: SurfaceIsoCurvePole[] = Array.from({ length: varyingCount }, (_, curvePoleIndex): SurfaceIsoCurvePole => {
+    if (endpoint !== null) {
+      const fixed = endpoint === 'min' ? 0 : fixedCount - 1, uIndex = fixedAxis === 'u' ? fixed : curvePoleIndex, vIndex = fixedAxis === 'u' ? curvePoleIndex : fixed;
+      const point = copyCadData(original.controlPoints[uIndex][vIndex]), weight = original.weights[uIndex][vIndex], weightedPoint = point.map(n => finite(n * weight)) as Point;
+      return { curvePoleIndex, construction: 'endpoint-direct-copy', endpointSourcePole: { uIndex, vIndex }, homogeneous: [...weightedPoint, weight], point: point, weight,
+        contributions: [{ sourceUIndex: uIndex, sourceVIndex: vIndex, basisValue: 1, factor: weight, weightedPoint: weightedPoint }] };
+    }
+    const homogeneous: [number, number, number, number] = [0, 0, 0, 0];
+    const contributions = local.values.map((basisValue, i) => {
+      const fixed = local.start + i, sourceUIndex = fixedAxis === 'u' ? fixed : curvePoleIndex, sourceVIndex = fixedAxis === 'u' ? curvePoleIndex : fixed;
+      const factor = finite(basisValue * original.weights[sourceUIndex][sourceVIndex]), point = original.controlPoints[sourceUIndex][sourceVIndex];
+      const weightedPoint = point.map(n => finite(factor * n)) as Point;
+      for (let axis = 0; axis < 3; axis++) homogeneous[axis] = finite(homogeneous[axis] + weightedPoint[axis]);
+      homogeneous[3] = finite(homogeneous[3] + factor);
+      return { sourceUIndex, sourceVIndex, basisValue, factor, weightedPoint: weightedPoint };
+    });
+    const weight = homogeneous[3]; check(weight > 0, 'positive finite contracted denominator required');
+    const point = [finite(homogeneous[0] / weight), finite(homogeneous[1] / weight), finite(homogeneous[2] / weight)] as Point;
+    return { curvePoleIndex, construction: 'homogeneous-contraction', endpointSourcePole: null, homogeneous, point: point, weight, contributions };
+  });
+  const candidate: Curve = makeCurve(curveId, varyingDegree, copyCadData(varyingKnots), poles.map(p => p.point), poles.map(p => p.weight));
+  validateCurve(candidate);
+  check(candidate.controlPoints.every(p => p.every(n => Math.abs(n) <= 10000)), 'generated Cartesian coefficients exceed native family range');
+  check(sameData(curveDomain(candidate), varyingDomain), 'original varying domain bits must remain');
+  return { original, curveId, fixedAxis, varyingAxis, parameter, fixedDomain, varyingDomain, fixedKnots, fixedDegree, varyingKnots, varyingDegree, endpoint, usedBasis, poles, candidate };
+}
+
+/** Pure geometry extraction without Source-0 DSL compilation or observation DTO allocation. */
+export function extractSurfaceIsoCurveGeometry(input: Surface, options: SurfaceIsoCurveOptions): Curve {
+  return runLabeledNurbs(LABEL, 'invalid original Surface/iso-Curve options', () =>
+    copyCadData(computeSurfaceIsoCurve(input, options).candidate));
+}
+
 /** Native increasing-parameter Curve from an original rational Surface at fixed U or V. */
 export function extractSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveOptions): SurfaceIsoCurveResult {
   return runLabeledNurbs(LABEL, 'invalid original Surface/iso-Curve options', () => {
-    const originalData = snapshot(input), optionData = snapshot(options), original = admit(originalData);
-    const settings = record(optionData, ['fixedAxis', 'parameter', 'curveId']);
-    check(settings.fixedAxis === 'u' || settings.fixedAxis === 'v', 'fixed axis must be u or v');
-    const fixedAxis = settings.fixedAxis, varyingAxis = fixedAxis === 'u' ? 'v' : 'u', parameter = settings.parameter, curveId = id(settings.curveId);
-    check(curveId !== original.id, 'Surface and Curve IDs must differ');
-    const domain = surfaceDomain(original), fixedDomain = domain[fixedAxis], varyingDomain = domain[varyingAxis];
-    check(isFiniteNum(parameter) && parameter >= fixedDomain[0] && parameter <= fixedDomain[1], 'finite parameter inside inclusive original fixed domain required');
-    const fixedKnots = fixedAxis === 'u' ? original.knotsU : original.knotsV, fixedDegree = fixedAxis === 'u' ? original.degreeU : original.degreeV;
-    const varyingKnots = varyingAxis === 'u' ? original.knotsU : original.knotsV, varyingDegree = varyingAxis === 'u' ? original.degreeU : original.degreeV;
-    const countU = original.controlPoints.length, countV = original.controlPoints[0].length, fixedCount = fixedAxis === 'u' ? countU : countV, varyingCount = varyingAxis === 'u' ? countU : countV;
-    const local = basis(fixedKnots, fixedDegree, fixedCount, parameter);
-    check(local.values.every(Number.isFinite) && Number.isInteger(local.start) && local.start >= 0 && local.start + local.values.length <= fixedCount, 'native fixed basis indices and values required');
-    const usedBasis: SurfaceIsoCurveBasis = { start: local.start, poleIndices: local.values.map((_, i) => local.start + i), values: local.values };
-    const endpoint = parameter === fixedDomain[0] ? 'min' : parameter === fixedDomain[1] ? 'max' : null;
-    const poles: SurfaceIsoCurvePole[] = Array.from({ length: varyingCount }, (_, curvePoleIndex): SurfaceIsoCurvePole => {
-      if (endpoint !== null) {
-        const fixed = endpoint === 'min' ? 0 : fixedCount - 1, uIndex = fixedAxis === 'u' ? fixed : curvePoleIndex, vIndex = fixedAxis === 'u' ? curvePoleIndex : fixed;
-        const point = copyCadData(original.controlPoints[uIndex][vIndex]), weight = original.weights[uIndex][vIndex], weightedPoint = point.map(n => finite(n * weight)) as Point;
-        return { curvePoleIndex, construction: 'endpoint-direct-copy', endpointSourcePole: { uIndex, vIndex }, homogeneous: [...weightedPoint, weight], point: point, weight,
-          contributions: [{ sourceUIndex: uIndex, sourceVIndex: vIndex, basisValue: 1, factor: weight, weightedPoint: weightedPoint }] };
-      }
-      const homogeneous: [number, number, number, number] = [0, 0, 0, 0];
-      const contributions = local.values.map((basisValue, i) => {
-        const fixed = local.start + i, sourceUIndex = fixedAxis === 'u' ? fixed : curvePoleIndex, sourceVIndex = fixedAxis === 'u' ? curvePoleIndex : fixed;
-        const factor = finite(basisValue * original.weights[sourceUIndex][sourceVIndex]), point = original.controlPoints[sourceUIndex][sourceVIndex];
-        const weightedPoint = point.map(n => finite(factor * n)) as Point;
-        for (let axis = 0; axis < 3; axis++) homogeneous[axis] = finite(homogeneous[axis] + weightedPoint[axis]);
-        homogeneous[3] = finite(homogeneous[3] + factor);
-        return { sourceUIndex, sourceVIndex, basisValue, factor, weightedPoint: weightedPoint };
-      });
-      const weight = homogeneous[3]; check(weight > 0, 'positive finite contracted denominator required');
-      const point = [finite(homogeneous[0] / weight), finite(homogeneous[1] / weight), finite(homogeneous[2] / weight)] as Point;
-      return { curvePoleIndex, construction: 'homogeneous-contraction', endpointSourcePole: null, homogeneous, point: point, weight, contributions };
-    });
-    const candidate: Curve = makeCurve(curveId, varyingDegree, copyCadData(varyingKnots), poles.map(p => p.point), poles.map(p => p.weight));
-    validateCurve(candidate);
-    check(candidate.controlPoints.every(p => p.every(n => Math.abs(n) <= 10000)), 'generated Cartesian coefficients exceed native family range');
-    check(sameData(curveDomain(candidate), varyingDomain), 'original varying domain bits must remain');
+    const { original, curveId, fixedAxis, varyingAxis, parameter, fixedDomain, varyingDomain, fixedKnots, fixedDegree, varyingKnots, varyingDegree, endpoint, usedBasis, poles, candidate } = computeSurfaceIsoCurve(input, options);
     const compiled = compileCurveSource(candidate.id, candidate.degree, candidate.controlPoints, candidate.knots, candidate.weights, LABEL);
     const expected: Model = { name: 'profile', version: 0, lengthUnit: 'mm', objects: [candidate] };
     check(sameData(compiled.model, expected) && sameData(curveDomain(compiled.curve), varyingDomain), 'actual source0 must preserve complete Curve/Model/degree/knot/domain/coefficient bits');

@@ -29,6 +29,7 @@ import { prefixBrepIds, renumberDuplicateNames, stepFrameOf } from './step-geom-
 import { resolveStepLengthScaleToMM, scaleStepDataToMillimetres } from './step-length-unit-internal.js';
 import { parseStepData, stepGeometryRecipeKey, stepRefuse, type StepEntity, type StepValue } from './step-parse-internal.js';
 import {
+  importStepSolidsCore,
   importStepSolidsFromData,
   type ResolvedPatchSplitProfile,
   type SplitCollector,
@@ -89,9 +90,9 @@ export interface StepPresentationLossSummary {
   readonly semanticPmi: number;
 }
 
-const stepPresentationCandidates = /* @__PURE__ */ new RegExp(
+const stepPresentationCandidates = /* @__PURE__ */ (() => new RegExp(
   `\\b(?:PRESENTATION_LAYER_ASSIGNMENT|${[...STEP_PMI_LOSS_TYPES].join('|')})\\s*(?:\\(|/\\*)`, 'i',
-);
+))();
 
 /** Scan explicit unapplied metadata without evaluating geometry. Counts are records, not numbers of features. */
 export function inspectStepPresentationLosses(source: string): StepPresentationLossSummary {
@@ -282,6 +283,59 @@ function importStepGeometryCore(
     : null;
   const finalBrep = healReport ? healReport.brep : brep;
   return { finalBrep, data: scaledData, faceIdByStepEntity, splitReport, offsetApproximations, healReport };
+}
+
+/** Tree-shakeable raw STEP geometry importer for `CadPartDocument` (`import` feature) without `autoHeal` or `splitPatches`. */
+export function importStepRaw(source: string, id = 'step'): Brep {
+  if (typeof source !== 'string') {
+    stepRefuse('expected a STEP string source');
+  }
+  if (source.length > DEFAULT_STEP_MAX_BYTES) {
+    throw kernelRefusal('step-import', 'BUDGET', `STEP input size ${source.length} bytes exceeds limit ${DEFAULT_STEP_MAX_BYTES} bytes.`, undefined, makeDiagnostic('STEP_BUDGET_EXCEEDED', undefined, `Reduce STEP payload size or raise maxBytes above ${source.length}.`, source.length, DEFAULT_STEP_MAX_BYTES, 'count', undefined, { howToRaise: `Pass { maxBytes: ${source.length} } in StepImportOptions.` }));
+  }
+  return withOperationCancel({}, () => {
+    const rawData = parseStepData(source);
+    if (rawData.size > DEFAULT_STEP_MAX_ENTITIES) {
+      throw kernelRefusal('step-import', 'BUDGET', `STEP entity count ${rawData.size} exceeds limit ${DEFAULT_STEP_MAX_ENTITIES}.`, undefined, makeDiagnostic('STEP_BUDGET_EXCEEDED', undefined, `Reduce STEP entity count or raise maxEntities above ${rawData.size}.`, rawData.size, DEFAULT_STEP_MAX_ENTITIES, 'count', undefined, { howToRaise: `Pass { maxEntities: ${rawData.size} } in StepImportOptions.` }));
+    }
+    const data = scaleStepDataToMillimetres(rawData, resolveStepLengthScaleToMM(rawData));
+    if (hasStepAssemblyStructure(data)) {
+      const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), stepRefuse);
+      const cache = new Map<number, Brep | null>();
+      const defBrep = (key: number): Brep | null => {
+        throwIfCancelled();
+        if (cache.has(key)) return cache.get(key)!;
+        const node = graph.nodes.get(key)!;
+        if (!node.solidRefs.length && !node.meshRefs.length) { cache.set(key, null); return null; }
+        const b = importStepSolidsCore(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) });
+        cache.set(key, b);
+        return b;
+      };
+      const placed: Brep[] = [];
+      let occIndex = 0;
+      const totalDefs = Math.max(1, graph.order.length);
+      let visited = 0;
+      const visit = (key: number, world: StepPlacement) => {
+        throwIfCancelled();
+        reportStageProgress('Importing STEP assembly', visited++, totalDefs);
+        const node = graph.nodes.get(key)!;
+        const own = defBrep(key);
+        if (own) {
+          const suffix = occIndex++;
+          const moved = transformBrep(own, { matrix: world.matrix, offset: world.offset });
+          placed.push(suffix === 0 ? moved : prefixBrepIds(moved, `i${suffix}_`));
+        }
+        for (const occ of node.occurrences) visit(occ.childKey, composeStepPlacement(world, occ.placement));
+      };
+      visit(graph.rootKey, STEP_IDENTITY_PLACEMENT);
+      if (!placed.length) stepRefuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
+      reportStageProgress('Complete', totalDefs, totalDefs);
+      return placed.length === 1 ? placed[0] : renumberDuplicateNames(mergeBreps(placed, { family: 'step', id }));
+    }
+    const result = importStepSolidsCore(data, id);
+    reportStageProgress('Complete', 1, 1);
+    return result;
+  });
 }
 
 /** Reads the solids of a STEP file as one B-rep. */

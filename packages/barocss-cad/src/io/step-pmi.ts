@@ -1,7 +1,7 @@
 // ISO 10303-242 (AP242) semantic Flatness PMI writer, Part 21 / EXPRESS reader, and independent face-binding verifier (#1672, #806).
 // Scope: FLATNESS_TOLERANCE bound to exact ADVANCED_FACE entities via SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE
 // + LENGTH_MEASURE_WITH_UNIT (or MEASURE_WITH_UNIT). Unsupported PMI types and malformed chains are reported explicitly.
-import { BrepError, brepInput } from '../brep/brep-core.js';
+import { brepInput } from '../brep/brep-core.js';
 import type { CadPartCosmeticThread, ThreadHand, ThreadStandardSeries } from '../features/thread-standards.js';
 import { readSurfaceColours } from './step-colours.js';
 import type { StepEntity, StepValue } from './step-import.js';
@@ -715,6 +715,60 @@ export function cosmeticThreadsToStepPmi(
   }));
 }
 
+/** Writes ISO 10303-242 cosmetic thread specifications linked to exact ADVANCED_FACE entities. */
+export function writeCosmeticThreadPmi(
+  add: (entity: string) => string,
+  productDefShape: string,
+  context: string,
+  threads: readonly StepThreadPmiTarget[],
+): void {
+  for (const { spec, faceRefs, representationRef } of threads) {
+    const desig = spec.designation.trim();
+    if (!desig) brepInput('STEP PMI: cosmetic thread designation must be non-empty');
+    if (!Number.isFinite(spec.majorDiameterMM) || spec.majorDiameterMM <= 0) {
+      brepInput(`STEP PMI: cosmetic thread "${desig}" majorDiameterMM must be positive finite`);
+    }
+    if (!Number.isFinite(spec.pitchMM) || spec.pitchMM <= 0) {
+      brepInput(`STEP PMI: cosmetic thread "${desig}" pitchMM must be positive finite`);
+    }
+    if (!Number.isFinite(spec.effectiveDepthMM) || spec.effectiveDepthMM <= 0) {
+      brepInput(`STEP PMI: cosmetic thread "${desig}" effectiveDepthMM must be positive finite`);
+    }
+    const aspectLabel = unicodeNameText(spec.id ?? desig);
+    const desigText = unicodeNameText(desig);
+    const sa = add(`SHAPE_ASPECT(${aspectLabel},'cosmetic thread target face',${productDefShape},.T.)`);
+    for (const faceRef of faceRefs) {
+      add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
+    }
+    const items: string[] = [
+      add(`DESCRIPTIVE_REPRESENTATION_ITEM('designation',${desigText})`),
+      add(`DESCRIPTIVE_REPRESENTATION_ITEM('thread_side',${unicodeNameText(spec.internal ? 'internal' : 'external')})`),
+      add(`DESCRIPTIVE_REPRESENTATION_ITEM('hand',${unicodeNameText(spec.hand ?? 'right')})`),
+      add(`VALUE_REPRESENTATION_ITEM('major_diameter_mm',REAL_MEASURE(${real(spec.majorDiameterMM)}))`),
+      add(`VALUE_REPRESENTATION_ITEM('pitch_mm',REAL_MEASURE(${real(spec.pitchMM)}))`),
+      add(`VALUE_REPRESENTATION_ITEM('effective_depth_mm',REAL_MEASURE(${real(spec.effectiveDepthMM)}))`),
+    ];
+    if (spec.standard) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('standard',${unicodeNameText(spec.standard)})`));
+    }
+    if (spec.toleranceClass) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('tolerance_class',${unicodeNameText(spec.toleranceClass)})`));
+    }
+    if (spec.fullLength !== undefined) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('full_length',${unicodeNameText(spec.fullLength ? 'true' : 'false')})`));
+    }
+    if (spec.minorDiameterMM !== undefined && Number.isFinite(spec.minorDiameterMM) && spec.minorDiameterMM > 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('minor_diameter_mm',REAL_MEASURE(${real(spec.minorDiameterMM)}))`));
+    }
+    if (spec.startOffsetMM !== undefined && Number.isFinite(spec.startOffsetMM) && spec.startOffsetMM >= 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('start_offset_mm',REAL_MEASURE(${real(spec.startOffsetMM)}))`));
+    }
+    const pd = add(`PROPERTY_DEFINITION('cosmetic_thread',${desigText},${sa})`);
+    const rep = add(`REPRESENTATION('cosmetic thread specification',(${items.join(',')}),${context})`);
+    add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
+  }
+}
+
 /**
  * Writes ISO 10303-242 semantic datums, geometric tolerances (with datum references, diameter zone, and MMC/LMC),
  * dimensional size tolerances (nominal + bilateral +/-), cosmetic thread specifications, and material properties
@@ -871,50 +925,8 @@ export function writeSemanticPmi(
   }
 
   // 5. Cosmetic Thread PMI (SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE + PROPERTY_DEFINITION_REPRESENTATION)
-  for (const { spec, faceRefs, representationRef } of targets.threads ?? []) {
-    const desig = spec.designation.trim();
-    if (!desig) brepInput('STEP PMI: cosmetic thread designation must be non-empty');
-    if (!Number.isFinite(spec.majorDiameterMM) || spec.majorDiameterMM <= 0) {
-      brepInput(`STEP PMI: cosmetic thread "${desig}" majorDiameterMM must be positive finite`);
-    }
-    if (!Number.isFinite(spec.pitchMM) || spec.pitchMM <= 0) {
-      brepInput(`STEP PMI: cosmetic thread "${desig}" pitchMM must be positive finite`);
-    }
-    if (!Number.isFinite(spec.effectiveDepthMM) || spec.effectiveDepthMM <= 0) {
-      brepInput(`STEP PMI: cosmetic thread "${desig}" effectiveDepthMM must be positive finite`);
-    }
-    const aspectLabel = unicodeNameText(spec.id ?? desig);
-    const desigText = unicodeNameText(desig);
-    const sa = add(`SHAPE_ASPECT(${aspectLabel},'cosmetic thread target face',${productDefShape},.T.)`);
-    for (const faceRef of faceRefs) {
-      add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
-    }
-    const items: string[] = [
-      add(`DESCRIPTIVE_REPRESENTATION_ITEM('designation',${desigText})`),
-      add(`DESCRIPTIVE_REPRESENTATION_ITEM('thread_side',${unicodeNameText(spec.internal ? 'internal' : 'external')})`),
-      add(`DESCRIPTIVE_REPRESENTATION_ITEM('hand',${unicodeNameText(spec.hand ?? 'right')})`),
-      add(`VALUE_REPRESENTATION_ITEM('major_diameter_mm',REAL_MEASURE(${real(spec.majorDiameterMM)}))`),
-      add(`VALUE_REPRESENTATION_ITEM('pitch_mm',REAL_MEASURE(${real(spec.pitchMM)}))`),
-      add(`VALUE_REPRESENTATION_ITEM('effective_depth_mm',REAL_MEASURE(${real(spec.effectiveDepthMM)}))`),
-    ];
-    if (spec.standard) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('standard',${unicodeNameText(spec.standard)})`));
-    }
-    if (spec.toleranceClass) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('tolerance_class',${unicodeNameText(spec.toleranceClass)})`));
-    }
-    if (spec.fullLength !== undefined) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('full_length',${unicodeNameText(spec.fullLength ? 'true' : 'false')})`));
-    }
-    if (spec.minorDiameterMM !== undefined && Number.isFinite(spec.minorDiameterMM) && spec.minorDiameterMM > 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('minor_diameter_mm',REAL_MEASURE(${real(spec.minorDiameterMM)}))`));
-    }
-    if (spec.startOffsetMM !== undefined && Number.isFinite(spec.startOffsetMM) && spec.startOffsetMM >= 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('start_offset_mm',REAL_MEASURE(${real(spec.startOffsetMM)}))`));
-    }
-    const pd = add(`PROPERTY_DEFINITION('cosmetic_thread',${desigText},${sa})`);
-    const rep = add(`REPRESENTATION('cosmetic thread specification',(${items.join(',')}),${context})`);
-    add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
+  if (targets.threads?.length) {
+    writeCosmeticThreadPmi(add, productDefShape, context, targets.threads);
   }
 
   // 6. Manufacturing Process Callout PMI (SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE + PROPERTY_DEFINITION_REPRESENTATION, #3901)

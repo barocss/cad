@@ -3,13 +3,13 @@
 // part-face-fillet, part-frame, part-cylinder-shell-caps) never import part-model.ts at runtime.
 import { cadPartDimParameters, isCadPartDimObject, resolveCadPartDim } from './part-dim.js';
 import { equationCurveParameters } from '../sketch/equation-curve.js';
-import { BrepError, checkBrep, isFacetFace, mergeBreps, nurbsOf, type Brep, isLineCurve, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, isFacetFace, mergeBreps, nurbsOf, type Brep, isLineCurve, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, booleanPrismatic, hasNonCrescentPinchRegion, isFastDisjointDifferenceSolid, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import { booleanPolyhedra } from '../brep/polyhedral-boolean.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
-import { stepTessellatedChars } from '../io/step.js';
+import { stepTessellatedChars } from '../io/step-import.js';
 import { brepFromTriangles, isMeshBrepError } from '../mesh/mesh-brep.js';
 import { weldVertices } from '../mesh/facet-brep.js';
 import { splitFacetBrep, type FacetSplitResult } from '../mesh/facet-split.js';

@@ -1,5 +1,5 @@
 import { surfaceDomain, evaluateSurface, makeSurface } from '../../core/math.js';
-import { insertSurfaceKnot } from './surface-knot-insertion.js';
+import { insertSurfaceKnot, insertSurfaceKnotCoefficientsTrusted } from './surface-knot-insertion.js';
 import type { SurfaceKnotInsertionProvenance, SurfaceKnotUnchangedPole, SurfaceKnotGridCount } from './surface-knot-insertion.js';
 import { admitNurbsSurface, compileNurbsObjectsSource, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, safeMidpoint as midpoint, snapshotNurbsData, surfaceGridCount as grid } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
@@ -53,6 +53,54 @@ const snapshot = (input: unknown): unknown => snapshotNurbsData(input, LABEL, 40
 const record = (input: unknown, fields: string[]): Record<string, unknown> => requireExactRecord(input, fields, LABEL);
 const id = (input: unknown): string => requireAsciiId48(input, LABEL);
 const admit = (input: unknown): Surface => admitNurbsSurface(input, LABEL);
+/** Pure geometry surface parameter split without Source-0 DSL compilation or observation DTO allocation. */
+export function splitSurfaceAtParameterGeometry(input: Surface, options: SurfaceParameterSplitOptions): { lower: Surface; upper: Surface; requiredInsertions: number } {
+  return runLabeledNurbs(LABEL, 'invalid original Surface/split options', () => {
+    const originalData = snapshot(input), optionData = snapshot(options), original = admit(originalData);
+    const settings = record(optionData, ['axis', 'parameter', 'lowerSurfaceId', 'upperSurfaceId']);
+    check(settings.axis === 'u' || settings.axis === 'v', 'selected axis must be u or v');
+    const axis = settings.axis, parameter = settings.parameter as number;
+    const lowerId = id(settings.lowerSurfaceId), upperId = id(settings.upperSurfaceId);
+    check(new Set([original.id, lowerId, upperId]).size === 3, 'original and two child Surface IDs must differ');
+    const originalDomain = surfaceDomain(original), originalKnots = axis === 'u' ? original.knotsU : original.knotsV, degree = axis === 'u' ? original.degreeU : original.degreeV;
+    check(isFiniteNum(parameter) && parameter > originalDomain[axis][0] && parameter < originalDomain[axis][1], 'finite strictly interior original-axis split parameter required');
+    const originalMultiplicity = originalKnots.filter(k => k === parameter).length, requiredInsertions = degree - originalMultiplicity;
+    check(requiredInsertions >= 0 && requiredInsertions <= 3, 'native selected multiplicity must not exceed degree');
+    const refined = requiredInsertions === 0 ? copyCadData(original) : insertSurfaceKnotCoefficientsTrusted(original, axis, parameter, requiredInsertions);
+    const refinedGrid = grid(refined);
+    const knots = axis === 'u' ? refined.knotsU : refined.knotsV, nonselected = axis === 'u' ? refined.knotsV : refined.knotsU;
+    const first = knots.findIndex(k => k === parameter), common = first - 1;
+    check(first >= degree + 1 && common >= 1 && common < refinedGrid[axis] - 1 && knots.filter(k => k === parameter).length === degree, 'refined interior degree-multiplicity cut and common pole required');
+    const buildChild = (side: 'lower' | 'upper', surfaceId: string): Surface => {
+      const offset = side === 'lower' ? 0 : common, count = side === 'lower' ? common + 1 : refinedGrid[axis] - common;
+      const selectedKnots = side === 'lower'
+        ? [...knots.slice(0, first + degree), parameter]
+        : [parameter, ...knots.slice(first)];
+      const countU = axis === 'u' ? count : refinedGrid.u, countV = axis === 'v' ? count : refinedGrid.v;
+      const controlPoints = Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) =>
+        copyCadData(refined.controlPoints[axis === 'u' ? u + offset : u][axis === 'v' ? v + offset : v])));
+      const weights = Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) =>
+        refined.weights[axis === 'u' ? u + offset : u][axis === 'v' ? v + offset : v]));
+      const surface: Surface = makeSurface(
+        surfaceId,
+        refined.degreeU,
+        refined.degreeV,
+        copyCadData(axis === 'u' ? selectedKnots : nonselected),
+        copyCadData(axis === 'v' ? selectedKnots : nonselected),
+        controlPoints,
+        weights,
+      );
+      admit(surface);
+      return surface;
+    };
+    return {
+      lower: copyCadData(buildChild('lower', lowerId)),
+      upper: copyCadData(buildChild('upper', upperId)),
+      requiredInsertions,
+    };
+  });
+}
+
 /** Two increasing-parameter native patches, split through existing Surface refinement. */
 export function splitSurfaceAtParameter(input: Surface, options: SurfaceParameterSplitOptions): SurfaceParameterSplitResult {
   return runLabeledNurbs(LABEL, 'invalid original Surface/split options', () => {

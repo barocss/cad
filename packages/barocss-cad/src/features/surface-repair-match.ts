@@ -8,7 +8,7 @@
 
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, dotSub, clamp, neg, midpoint3, div3 } from '../core/vec3.js';
-import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
+import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
 import {
   BrepError, buildBrep, checkBrep,
   type AnalyticSurfaceKind, type Brep, type BrepCheckReport, type BrepFace,
@@ -474,11 +474,11 @@ function srmSewOpenSheet(id: string, surfaces: readonly Surface[], tolerance: nu
 
     for (let si = 0; si < isoSpecs.length; si++) {
       const spec = isoSpecs[si];
-      const iso = extractSurfaceIsoCurve(surf, {
+      const iso = extractSurfaceIsoCurveGeometry(surf, {
         fixedAxis: spec.axis,
         parameter: spec.param,
         curveId: `${id}_f${fi}_iso${si}`,
-      }).curve;
+      });
       const [t0, t1] = curveDomain(iso);
       const pStart = evaluateCurve(iso, t0);
       const pEnd = evaluateCurve(iso, t1);
@@ -589,11 +589,11 @@ function srmBuildFullDomainFaceBrep(
 
   for (let i = 0; i < isoSpecs.length; i++) {
     const spec = isoSpecs[i];
-    const iso = extractSurfaceIsoCurve(surf, {
+    const iso = extractSurfaceIsoCurveGeometry(surf, {
       fixedAxis: spec.axis,
       parameter: spec.param,
       curveId: `${id}_iso_${i}`,
-    }).curve;
+    });
     const [t0, t1] = curveDomain(iso);
     const pStart = evaluateCurve(iso, t0);
     const pEnd = evaluateCurve(iso, t1);

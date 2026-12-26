@@ -103,21 +103,21 @@ export interface FaceInfo {
 }
 
 const AXIS_INDEX: Record<AxisName, 0 | 1 | 2> = { x: 0, y: 1, z: 2 };
-const AXIS_VECTOR: Readonly<Record<AxisName, Vec3>> = Object.freeze({
-  x: Object.freeze([1, 0, 0] as const),
-  y: Object.freeze([0, 1, 0] as const),
-  z: Object.freeze([0, 0, 1] as const),
+const AXIS_VECTOR: Readonly<Record<AxisName, Vec3>> = /* @__PURE__ */ Object.freeze({
+  x: /* @__PURE__ */ Object.freeze([1, 0, 0] as const),
+  y: /* @__PURE__ */ Object.freeze([0, 1, 0] as const),
+  z: /* @__PURE__ */ Object.freeze([0, 0, 1] as const),
 });
-const DIRECTION_VECTOR: Readonly<Record<Direction, Vec3>> = Object.freeze({
-  '+x': Object.freeze([1, 0, 0] as const),
-  '-x': Object.freeze([-1, 0, 0] as const),
-  '+y': Object.freeze([0, 1, 0] as const),
-  '-y': Object.freeze([0, -1, 0] as const),
-  '+z': Object.freeze([0, 0, 1] as const),
-  '-z': Object.freeze([0, 0, -1] as const),
+const DIRECTION_VECTOR: Readonly<Record<Direction, Vec3>> = /* @__PURE__ */ Object.freeze({
+  '+x': /* @__PURE__ */ Object.freeze([1, 0, 0] as const),
+  '-x': /* @__PURE__ */ Object.freeze([-1, 0, 0] as const),
+  '+y': /* @__PURE__ */ Object.freeze([0, 1, 0] as const),
+  '-y': /* @__PURE__ */ Object.freeze([0, -1, 0] as const),
+  '+z': /* @__PURE__ */ Object.freeze([0, 0, 1] as const),
+  '-z': /* @__PURE__ */ Object.freeze([0, 0, -1] as const),
 });
-const FACE_SORT_KEYS: ReadonlySet<string> = new Set(['x', 'y', 'z', 'area', 'radius']);
-const EDGE_SORT_KEYS: ReadonlySet<string> = new Set(['x', 'y', 'z', 'length', 'radius']);
+const FACE_SORT_KEYS: ReadonlySet<string> = /* @__PURE__ */ new Set(['x', 'y', 'z', 'area', 'radius']);
+const EDGE_SORT_KEYS: ReadonlySet<string> = /* @__PURE__ */ new Set(['x', 'y', 'z', 'length', 'radius']);
 
 const checkedAxis = (axis: AxisName): AxisName => {
   if (axis !== 'x' && axis !== 'y' && axis !== 'z') throw refuse('VALUE', `an axis is x, y or z, not ${String(axis)}`);

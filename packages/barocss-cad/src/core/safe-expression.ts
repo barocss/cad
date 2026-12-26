@@ -56,11 +56,11 @@ const BINARY_FUNCTIONS: Readonly<Record<string, (a: number, b: number) => number
 
 const VARIADIC_FUNCTIONS = new Set(['min', 'max']);
 
-export const SAFE_EXPR_FUNCTIONS: readonly string[] = Object.freeze([
+export const SAFE_EXPR_FUNCTIONS: readonly string[] = /* @__PURE__ */ (() => Object.freeze([
   ...Object.keys(UNARY_FUNCTIONS),
   ...Object.keys(BINARY_FUNCTIONS),
   ...VARIADIC_FUNCTIONS,
-]);
+]))();
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
 const MAX_CACHE = 512;

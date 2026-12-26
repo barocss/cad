@@ -122,3 +122,101 @@ test('queryBrepDisplayMetadata and queryEdgeFilletCapability report clean defaul
   assert.equal(brepSubpath.tessellateRefinedDisplay(box), undefined);
   assert.equal(brepSubpath.queryEdgeFilletCapability(box, 'e.top|e.side0', [0, 0, 10], [10, 0, 10]).supportsQuarterRimFillet, false);
 });
+
+test('@barocss/cad/api part() tree-shakes DSL compiler, B-Rep heal stitch, STEP UCS, and diagnostic tables while preserving exact parity', async () => {
+  const { createRequire } = await import('node:module');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, resolve } = await import('node:path');
+  const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const rootReq = createRequire(resolve(pkgDir, '../../package.json'));
+  const { build } = rootReq('esbuild');
+
+  const bundled = await build({
+    stdin: {
+      contents: `
+        import { part } from './dist/api/index.js';
+        export function make(w, d, h) {
+          const p = part().box({ w, d, h });
+          return { mass: p.mass({ density: 2.7 }), step: p.step(), stl: p.stl() };
+        }
+      `,
+      resolveDir: pkgDir,
+      loader: 'js',
+    },
+    bundle: true,
+    minify: false,
+    treeShaking: true,
+    metafile: true,
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2022',
+    write: false,
+    logLevel: 'silent',
+  });
+
+  const outMeta = Object.values(bundled.metafile.outputs)[0];
+  const retainedFiles = Object.entries(outMeta.inputs)
+    .filter(([, info]) => info.bytesInOutput > 0)
+    .map(([file]) => file);
+
+  for (const excluded of [
+    'dist/model-compiler.js',
+    'dist/language/source-ast.js',
+    'dist/language/expression-parser.js',
+    'dist/language/semantic-model.js',
+    'dist/language/lower-model.js',
+    'dist/document/function-quantity-semantics.js',
+    'dist/document/parameter-semantics.js',
+    'dist/features/section-knot-alignment.js',
+    'dist/nurbs/source-wide/curve-wide-refinement.js',
+    'dist/nurbs/surfaces/rational-ruled-surface.js',
+    'dist/brep/brep-heal-stitch.js',
+    'dist/io/step-ucs.js',
+  ]) {
+    assert.equal(
+      retainedFiles.some(f => f.endsWith(excluded)),
+      false,
+      `expected ${excluded} to be tree-shaken out of @barocss/cad/api#part`,
+    );
+  }
+
+  const bundleSource = bundled.outputFiles[0].text;
+  assert.equal(/\bTOLERANCE_MULTIPLIER_TABLE\b/.test(bundleSource), false);
+  assert.equal(/\bCAD_ERROR_CODES\b/.test(bundleSource), false);
+
+  // Verify binary STL and STEP AP214/AP242 parity (including cosmetic-thread PMI & holed STEP re-import).
+  const { exportStl, massPropertiesOf } = await import('../dist/index.js');
+  const holedDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'p', kind: 'extrude', sketch: 's', height: 5 },
+      { id: 'h1', kind: 'hole', target: 'p', center: [15, 20], radius: 3, axis: 'z', side: 'max' },
+      { id: 'h2', kind: 'hole', target: 'h1', center: [45, 20], radius: 4, axis: 'z', side: 'max' },
+      { id: 'ft1', kind: 'face-thread', target: 'h2', face: 'h1.side0', designation: 'M6x1', mode: 'cosmetic' },
+    ],
+  };
+  const holedSnap = evaluateCadPart(holedDoc);
+  const holedOut = outputOf(holedSnap, 'ft1');
+  const kp = apiSubpath.part('holed_plate', holedDoc);
+  assert.deepEqual(kp.stl(), exportStl(holedOut));
+
+  const stepText = kp.step('holed_plate');
+  assert.match(stepText, /AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF/);
+  assert.match(stepText, /PROPERTY_DEFINITION\('cosmetic_thread','M6x1\.0'/);
+
+  // Re-import via `import` feature (`importStepRaw`) and verify closed-form through-hole plate volume!
+  const importedSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [{ id: 'imp1', kind: 'import', step: stepText }],
+  });
+  const importedMass = massPropertiesOf(outputOf(importedSnap, 'imp1'), 1);
+  const expectedVolume = (60 * 40 - Math.PI * 3 * 3 - Math.PI * 4 * 4) * 5;
+  assert.ok(Math.abs(importedMass.volume - expectedVolume) < 1e-3, `expected ${expectedVolume}, got ${importedMass.volume}`);
+});

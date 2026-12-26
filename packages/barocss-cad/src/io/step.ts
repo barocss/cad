@@ -8,6 +8,7 @@
 import { writeSurfaceColours } from './step-colours.js';
 import {
   cosmeticThreadsToStepPmi,
+  writeCosmeticThreadPmi,
   writeFlatnessPmi,
   writeSemanticPmi,
   type StepDatumTarget,
@@ -88,6 +89,113 @@ export interface StepExportOptions {
    */
   readonly meshes?: 'auto' | 'tessellated' | 'planar';
 }
+/** Tree-shakeable STEP exporter for `part().step(name)` (B-rep solids/sheets + cosmeticThreads PMI, without full GD&T/UCS/colour writers). */
+export function exportPartStep(
+  input: readonly Brep[] | { readonly id: string; readonly brep: Brep; readonly cosmeticThreads?: readonly CadPartCosmeticThread[] },
+  explicitName?: string,
+): string {
+  const singleOutput = !Array.isArray(input) && 'brep' in input ? input : null;
+  const autoThreads = singleOutput?.cosmeticThreads?.length
+    ? cosmeticThreadsToStepPmi(singleOutput.cosmeticThreads)
+    : undefined;
+  const originals: readonly Brep[] = singleOutput ? [singleOutput.brep] : (input as readonly Brep[]);
+  for (let i = 0; i < originals.length; i++) {
+    const item = originals[i];
+    if (!item || typeof item !== 'object' || !Array.isArray(item.bodies) || !Array.isArray(item.faces)) {
+      brepInput(`STEP export: expected a valid B-rep at index ${i}`);
+    }
+  }
+  const { given, breps, meshes } = prepareStepBreps(originals, 'auto', MESH_PLANAR_TRIANGLES, MESH_PLANAR_LIMIT);
+  const name = explicitName ?? singleOutput?.id ?? given[0]?.source.id ?? 'part';
+  const b = createStepEntityBuilder(estimateStepPointCap(breps));
+  const { lines, add_, placement } = b;
+  const hasThreads = (autoThreads?.length ?? 0) > 0;
+  const schema = meshes.some(mesh => mesh.bodies.length > 0) || hasThreads ? AP242 : AP214;
+  const appContext = writeStepApplicationContext(add_, schema);
+  const productContext = add_(`PRODUCT_CONTEXT('',${appContext},'mechanical')`);
+  const productLabel = unicodeNameText(name);
+  const product = add_(`PRODUCT(${productLabel},${productLabel},'',(${productContext}))`);
+  add_(`PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(${product}))`);
+  const formation = add_(`PRODUCT_DEFINITION_FORMATION('','',${product})`);
+  const definitionContext = add_(`PRODUCT_DEFINITION_CONTEXT('part definition',${appContext},'design')`);
+  const definition = add_(`PRODUCT_DEFINITION('design','',${formation},${definitionContext})`);
+  const shape = add_(`PRODUCT_DEFINITION_SHAPE('','',${definition})`);
+  const mm = add_(`(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))`);
+  const radian = add_(`(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))`);
+  const steradian = add_(`(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())`);
+  let accuracy = STEP_BASE_ACCURACY_MM;
+  for (const br of given) for (const x of [...br.edges, ...br.vertices]) if (x.tolerance > accuracy) accuracy = x.tolerance;
+  const uncertainty = add_(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(${accuracy === STEP_BASE_ACCURACY_MM ? '1.E-06' : real(accuracy)}),${mm},'distance_accuracy_value','confusion accuracy')`);
+  const context = add_(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${uncertainty}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${mm},${radian},${steradian}))REPRESENTATION_CONTEXT('Context3D','3D Context with UNIT and UNCERTAINTY'))`);
+
+  const solids: string[] = [];
+  const surfaces: string[] = [];
+  const generalLossNotes: string[] = [];
+  const exportedFaces: { readonly brepIndex: number; readonly faceId: string; readonly faceName?: string; readonly stepRef: string; readonly isSurface: boolean }[] = [];
+  for (let bi = 0; bi < breps.length; bi++) {
+    const brep = breps[bi];
+    const shapes = b.shapesOf(brep);
+    if (shapes.lossNotes?.length) generalLossNotes.push(...shapes.lossNotes);
+    const isSurfaceBody = shapes.solids.length === 0 && shapes.surfaces.length > 0;
+    if (hasThreads) {
+      for (const face of brep.faces) {
+        const stepRef = shapes.faceIds.get(face.id);
+        if (stepRef) {
+          exportedFaces.push({ brepIndex: bi, faceId: face.id, ...(face.name ? { faceName: face.name } : {}), stepRef, isSurface: isSurfaceBody });
+        }
+      }
+    }
+    solids.push(...shapes.solids);
+    surfaces.push(...shapes.surfaces);
+  }
+  const tessellated = meshes.flatMap(m => b.tessellatedOf(m));
+  if (!solids.length && !surfaces.length && !tessellated.length) brepInput('STEP: the B-rep has no solid body');
+
+  const origin = placement([0, 0, 0], [0, 0, 1], [1, 0, 0]);
+  const advanced = solids.length ? add_(`ADVANCED_BREP_SHAPE_REPRESENTATION(${productLabel},(${[...solids, origin].join(',')}),${context})`) : null;
+  const surfaceRep = surfaces.length ? add_(`MANIFOLD_SURFACE_SHAPE_REPRESENTATION(${productLabel},(${[...surfaces, origin].join(',')}),${context})`) : null;
+  const meshRep = tessellated.length ? add_(`TESSELLATED_SHAPE_REPRESENTATION(${productLabel},(${tessellated.join(',')}),${context})`) : null;
+  const primaryRep = advanced ?? surfaceRep ?? meshRep!;
+  add_(`SHAPE_DEFINITION_REPRESENTATION(${shape},${primaryRep})`);
+  if (advanced && surfaceRep) add_(`SHAPE_REPRESENTATION_RELATIONSHIP('','surface bodies',${advanced},${surfaceRep})`);
+  if (primaryRep !== meshRep && meshRep) add_(`SHAPE_REPRESENTATION_RELATIONSHIP('','tessellated bodies',${primaryRep},${meshRep})`);
+  writeValidationProperties(given, add_, shape, context, mm, name);
+
+  if (hasThreads && autoThreads) {
+    const threadTargets: StepThreadPmiTarget[] = autoThreads.map(spec => {
+      const targetFaceId = spec.targetFaceId;
+      if (typeof targetFaceId !== 'string' || !targetFaceId.trim()) {
+        brepInput(`STEP PMI: cosmetic thread "${spec.designation}" targetFaceId must be a non-empty string`);
+      }
+      const targetBase = targetFaceId.split('#')[0];
+      const exact = exportedFaces.filter(
+        f => (spec.brepIndex === undefined || f.brepIndex === spec.brepIndex)
+          && (f.faceName === targetFaceId || f.faceId === targetFaceId),
+      );
+      const matched = exact.length > 0
+        ? exact
+        : exportedFaces.filter(
+            f => (spec.brepIndex === undefined || f.brepIndex === spec.brepIndex)
+              && Boolean(targetBase)
+              && (f.faceName ?? '').split('#')[0] === targetBase,
+          );
+      if (matched.length === 0) {
+        brepInput(`STEP PMI: cosmetic thread "${spec.designation}" target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
+      }
+      const repRef = matched[0].isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
+      return { spec, faceRefs: matched.map(m => m.stepRef), representationRef: repRef };
+    });
+    writeCosmeticThreadPmi(add_, shape, context, threadTargets);
+  }
+
+  const stamp = new Date().toISOString().slice(0, 19);
+  const descBase = ['BaroCSS CAD part'];
+  if (generalLossNotes.length) descBase.push(...generalLossNotes);
+  const description = descBase.map(text).join(',');
+  return ['ISO-10303-21;', 'HEADER;', `FILE_DESCRIPTION((${description}),'2;1');`, `FILE_NAME(${unicodeNameText(name + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,
+    `FILE_SCHEMA(('${schema}'));`, 'ENDSEC;', 'DATA;', ...lines, 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
+}
+
 /**
  * One STEP file of every solid and sheet of the given B-reps (a part's bodies), as one product. A part output
  * (`{ id, brep }`, R7.3b) is its B-rep, named by its id unless `name` is given.

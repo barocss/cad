@@ -1,7 +1,8 @@
 // Facade adapters over the R7 MMGS core contract. Results are plain data; expensive work stays explicit.
-import { evaluateCadPart, reevaluate, exportStl, massPropertiesOf, CadPartError, type CadPartDocument, type CadPartOutput, type CadPartSnapshot } from '../part/part-model.js';
+import { evaluateCadPart, reevaluate, massPropertiesOf, CadPartError, type CadPartDocument, type CadPartOutput, type CadPartSnapshot } from '../part/part-model.js';
+import { exportBinaryStl } from '../part/part-model-threads-holes.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
-import { exportStep } from '../io/step.js';
+import { exportPartStep } from '../io/step.js';
 import { brepLines, brepSelection, type BodyQuery } from './select.js';
 import { BarocssError, bracketedCode, kernelDiagnosticOf, refuse } from './refusal.js';
 
@@ -49,8 +50,8 @@ interface CachedPartEval {
 }
 
 const MAX_PART_EVAL_CACHE = 8;
-const partEvalCache = new Map<string, CachedPartEval>();
-const selectionCache = new WeakMap<CadPartOutput, BodyQuery>();
+const partEvalCache = /* @__PURE__ */ new Map<string, CachedPartEval>();
+const selectionCache = /* @__PURE__ */ new WeakMap<CadPartOutput, BodyQuery>();
 
 function serializePartCacheKeys(doc: CadPartDocument): { key: string; paramKey: string; featureKeys: string[] } | null {
   try {
@@ -118,12 +119,12 @@ export function massOf(output: CadPartOutput, density: number): MassResult {
 /** The outputs as one STEP AP214 file: one through its own export, several as the kernel writes a list of bodies. */
 export function stepOf(outputs: readonly CadPartOutput[], name: string): string {
   if (!outputs.length) throw refuse('NO_BODY', 'the part has no body to export');
-  try { return outputs.length === 1 ? exportStep(outputs[0], { name }) : exportStep(outputs.map(o => o.brep), { name }); } catch (e) { throw new BarocssError(bracketedCode(String(e)) ?? 'EXPORT', e instanceof Error ? e.message : String(e), 'export'); }
+  try { return outputs.length === 1 ? exportPartStep(outputs[0], name) : exportPartStep(outputs.map(o => o.brep), name); } catch (e) { throw new BarocssError(bracketedCode(String(e)) ?? 'EXPORT', e instanceof Error ? e.message : String(e), 'export'); }
 }
 
 /** An output as binary STL (its display tessellation). */
 export function stlOf(output: CadPartOutput): Uint8Array {
-  try { return exportStl(output); } catch (e) { throw new BarocssError(bracketedCode(String(e)) ?? 'EXPORT', e instanceof Error ? e.message : String(e), 'export'); }
+  try { return exportBinaryStl(output); } catch (e) { throw new BarocssError(bracketedCode(String(e)) ?? 'EXPORT', e instanceof Error ? e.message : String(e), 'export'); }
 }
 
 /** An output's display triangles, from the kernel's tessellation (its Float64 positions and normals as the common shape's Float32). */

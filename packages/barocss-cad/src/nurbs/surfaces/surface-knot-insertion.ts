@@ -1,5 +1,5 @@
 import { surfaceDomain, evaluateSurface, makeCurve, makeSurface } from '../../core/math.js';
-import { insertCurveKnot } from '../curves/curve-knot-insertion.js';
+import { insertCurveKnot, insertCurveKnotCoefficientsTrusted } from '../curves/curve-knot-insertion.js';
 import type { CurveKnotInsertionProvenance } from '../curves/curve-knot-insertion.js';
 import { admitNurbsSurface, compileNurbsObjectsSource, knotSpanSamples as samples, requireCurveValue, requireExactRecord, runLabeledNurbs, safeMidpoint as midpoint, snapshotNurbsData, surfaceGridCount as grid } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
@@ -48,6 +48,41 @@ function guardKnots(surface: Surface): { u: number[]; v: number[] } {
   const guards = (knots: number[], degree: number, d: [number, number]) => [...new Set(knots)].filter(k => k > d[0] && k < d[1] && knots.filter(x => x === k).length >= degree);
   return { u: guards(surface.knotsU, surface.degreeU, domain.u), v: guards(surface.knotsV, surface.degreeV, domain.v) };
 }
+/** INTERNAL: refine one Surface axis directly via trusted Curve coefficient insertion without Source-0 compilation. */
+export function insertSurfaceKnotCoefficientsTrusted(original: Surface, axis: 'u' | 'v', knot: number, insertions: number): Surface {
+  const other = axis === 'u' ? 'v' : 'u', domain = surfaceDomain(original), originalGrid = grid(original);
+  const selectedKnots = axis === 'u' ? original.knotsU : original.knotsV, degree = axis === 'u' ? original.degreeU : original.degreeV;
+  check(isFiniteNum(knot) && knot > domain[axis][0] && knot < domain[axis][1], 'finite strictly interior original-axis knot required');
+  check(typeof insertions === 'number' && Number.isInteger(insertions) && insertions >= 1 && insertions <= 3, 'explicit insertion count 1..3 required');
+  const originalMultiplicity = selectedKnots.filter(k => k === knot).length;
+  check(originalMultiplicity + insertions <= degree, 'final numeric multiplicity must not exceed selected degree');
+  check(originalGrid[axis] + insertions <= 16 && (originalGrid[axis] + insertions) * originalGrid[other] <= 256, 'final grid exceeds 16 per axis or 256 poles');
+  const strips = Array.from({ length: originalGrid[other] }, (_, fixedPoleIndex) => {
+    const controlPoints = axis === 'u' ? original.controlPoints.map(row => row[fixedPoleIndex]) : original.controlPoints[fixedPoleIndex];
+    const weights = axis === 'u' ? original.weights.map(row => row[fixedPoleIndex]) : original.weights[fixedPoleIndex];
+    const curve: Curve = makeCurve('surface_strip_' + fixedPoleIndex, degree, selectedKnots, controlPoints, weights);
+    return insertCurveKnotCoefficientsTrusted(curve, knot, insertions);
+  });
+  const first = strips[0];
+  for (const strip of strips) {
+    check(sameData(strip.candidate.knots, first.candidate.knots) && sameData(strip.unchangedKnots, first.unchangedKnots)
+      && sameData(strip.unchangedPoles, first.unchangedPoles) && sameData(strip.steps, first.steps), 'strip knot bits/order and insertion maps must agree');
+  }
+  const countU = originalGrid.u + (axis === 'u' ? insertions : 0), countV = originalGrid.v + (axis === 'v' ? insertions : 0);
+  const candidate: Surface = makeSurface(
+    original.id,
+    original.degreeU,
+    original.degreeV,
+    copyCadData(axis === 'u' ? first.candidate.knots : original.knotsU),
+    copyCadData(axis === 'v' ? first.candidate.knots : original.knotsV),
+    Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => copyCadData(axis === 'u' ? strips[v].candidate.controlPoints[u] : strips[u].candidate.controlPoints[v]))),
+    Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => axis === 'u' ? strips[v].candidate.weights[u] : strips[u].candidate.weights[v])),
+  );
+  admit(candidate);
+  check(sameData(surfaceDomain(candidate), domain), 'original U/V domain bits must remain');
+  return candidate;
+}
+
 /** Refine one original Surface axis through the existing rational Curve insertion API. */
 export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionOptions): SurfaceKnotInsertionResult {
   return runLabeledNurbs(LABEL, 'invalid original Surface/insertion options', () => {

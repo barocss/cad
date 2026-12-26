@@ -1,11 +1,11 @@
-import { checkBrep, type Brep, type BrepFace, isSingleClosedSolid, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { type Brep, type BrepFace, isSingleClosedSolid, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import type { CurveRegion2 } from '../brep/curved-arrangement.js';
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
 import { same as sameData } from '../core/structural-equality.js';
 import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
-import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
-import { splitSurfaceAtParameter } from '../nurbs/surfaces/surface-parameter-split.js';
+import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
+import { splitSurfaceAtParameterGeometry } from '../nurbs/surfaces/surface-parameter-split.js';
 import type { Part } from '../part/part-model.js';
 import type { Curve, Surface } from '../types.js';
 import { buildCylindricalWrapMap, certifyCylindricalWrapCarrier, type CylindricalWrapMap, type CylindricalWrapCarrierCertificate } from './cylindrical-wrap-map.js';
@@ -54,8 +54,7 @@ function fail(code: CylindricalWrapSourceCode, detail: string): never {
 export function isCylindricalWrapSourceError(error: unknown): error is CylindricalWrapSourceError {
   try { return isFrom<CylindricalWrapSourceCode>(error, SOURCE); } catch { return false; }
 }
-function wrap(code: CylindricalWrapSourceCode, detail: string): never { return fail(code, detail); }
-const SNAPSHOT: OwnSnapshotSpec<CylindricalWrapSourceCode> = standardOwnSpec(fail, isCylindricalWrapSourceError);
+const SNAPSHOT: OwnSnapshotSpec<CylindricalWrapSourceCode> = /* @__PURE__ */ standardOwnSpec(fail, isCylindricalWrapSourceError);
 function record(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
   if (!isPlainRecord(value)) fail('INPUT', 'plain own source records are required');
   const data = value as Record<string, unknown>, keys = Object.keys(data);
@@ -164,11 +163,11 @@ function sourceCore(input: Part, id: string): CylindricalWrapSourceData {
   if (!checked.valid || !isSingleClosedSolid(brep) || brep.faces.length !== 4) fail('SOURCE', 'one strict-valid closed original cylinder is required');
   const face = positiveCarrier(brep, radius, z);
   if (!isNurbsFace(face)) fail('SOURCE', 'an original NURBS carrier is required');
-  const split = splitSurfaceAtParameter(face.surface, { axis: 'u', parameter: 0.5, lowerSurfaceId: `${id}_quarter`, upperSurfaceId: `${id}_unused` });
-  if (split.provenance.refinement.kind !== 'direct-copy' || split.provenance.refinement.insertions !== 0) fail('SOURCE', 'quarter extraction must directly copy original rows');
+  const split = splitSurfaceAtParameterGeometry(face.surface, { axis: 'u', parameter: 0.5, lowerSurfaceId: `${id}_quarter`, upperSurfaceId: `${id}_unused` });
+  if (split.requiredInsertions !== 0) fail('SOURCE', 'quarter extraction must directly copy original rows');
   const quarter = split.lower;
   if (!sameData(quarter.knotsU, [0, 0, 0, 0.5, 0.5, 0.5])) fail('SOURCE', 'the original quarter domain must remain [0,0.5]');
-  const boundary = extractSurfaceIsoCurve(quarter, { fixedAxis: 'v', parameter: quarter.knotsV[1], curveId: `${id}_boundary` }).curve;
+  const boundary = extractSurfaceIsoCurveGeometry(quarter, { fixedAxis: 'v', parameter: quarter.knotsV[1], curveId: `${id}_boundary` });
   return { brep, prismatic: solid, face, quarter, boundary, radius, z,
     proof: { authority: 'native-prismatic-source-and-full-stored-brep-consistency', comparison: 'all-own-fields-with-binary64-bits-and-array-order',
       sourceId: brep.source.id, sourceBody: brep.bodies[0].id, sourceShell: face.shell,

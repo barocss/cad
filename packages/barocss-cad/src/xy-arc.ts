@@ -1,3 +1,4 @@
+import { makeCurve, validateCurve } from './core/math.js';
 import { requireCurveValue, snapshotCurveRequest, compileCurveSource } from './nurbs/curves/curve-source.js';
 import { copyCadData } from './data-copy.js';
 import type { Curve, Model, Point } from './types.js';
@@ -19,8 +20,7 @@ function point(value: unknown): XYPoint {
   return [value[0] as number, value[1] as number];
 }
 
-/** Original rational quadratic coefficients, actual source0, no topology proof. */
-export function buildXYArc(request: XYArcRequest): XYArcResult {
+function computeXYArcGeometry(request: XYArcRequest) {
   const owned = snapshotCurveRequest(request, 'XY arc');
   check(owned !== null && typeof owned === 'object' && !Array.isArray(owned), 'request record required');
   const data = owned as Record<string, unknown>, kind = data.kind;
@@ -49,10 +49,24 @@ export function buildXYArc(request: XYArcRequest): XYArcResult {
   }
   const w = Math.SQRT1_2, weights = kind === 'circle' ? [1, w, 1, w, 1, w, 1, w, 1] : [1, w, 1];
   const knots = kind === 'circle' ? [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4] : [0, 0, 0, 1, 1, 1];
-  const compiled = compileCurveSource(data.id, 2, poles, knots, weights, 'XY arc');
+  return { id: data.id, kind: kind as XYArcRequest['kind'], center, radius, quadrant: quadrant as 0 | 1 | 2 | 3, spanCount, poles, weights, knots };
+}
+
+/** Pure rational quadratic XY arc/circle Curve without Source-0 DSL compilation. */
+export function buildXYArcCurve(request: XYArcRequest): Curve {
+  const { id, poles, knots, weights } = computeXYArcGeometry(request);
+  const curve = makeCurve(id, 2, knots, poles, weights);
+  validateCurve(curve);
+  return copyCadData(curve);
+}
+
+/** Original rational quadratic coefficients, actual source0, no topology proof. */
+export function buildXYArc(request: XYArcRequest): XYArcResult {
+  const { id, kind, center, radius, quadrant, spanCount, poles, weights, knots } = computeXYArcGeometry(request);
+  const compiled = compileCurveSource(id, 2, poles, knots, weights, 'XY arc');
   return { source: compiled.source, sourceVersion: 0, model: copyCadData(compiled.model), curve: copyCadData(compiled.curve), report: {
     kind, plane: 'xy', lengthUnit: 'mm', centerMM: [...center], radiusMM: radius,
-    startQuadrant: quadrant as 0 | 1 | 2 | 3, spanCount, controlPointCount: poles.length,
+    startQuadrant: quadrant, spanCount, controlPointCount: poles.length,
     parameterDomain: { min: 0, max: spanCount }, endpointClosed: kind === 'circle', periodic: false, regionCertified: false, solid: false,
   } };
 }

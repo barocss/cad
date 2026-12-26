@@ -7,15 +7,15 @@
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
 import { dist, clone3 } from '../core/vec3.js';
-import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
+import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, checkBrepStrict, brepOuterLoop } from '../brep/brep-core.js';
+import { buildBrep, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, checkBrepStrict, brepOuterLoop } from '../brep/brep-core.js';
 import {
   normalizeBrepEdgeNames,
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import type { Curve, Point } from '../types.js';
-import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type UntrimSurfaceMode = 'internal' | 'all';
 
@@ -220,10 +220,10 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
       }
       const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(s);
       const rawSides: { curve: Curve; reversed: boolean }[] = [
-        { curve: extractSurfaceIsoCurve(s, { fixedAxis: 'v', parameter: v0, curveId: `${id}_f${fi}_v0` }).curve, reversed: false },
-        { curve: extractSurfaceIsoCurve(s, { fixedAxis: 'u', parameter: u1, curveId: `${id}_f${fi}_u1` }).curve, reversed: false },
-        { curve: extractSurfaceIsoCurve(s, { fixedAxis: 'v', parameter: v1, curveId: `${id}_f${fi}_v1` }).curve, reversed: true },
-        { curve: extractSurfaceIsoCurve(s, { fixedAxis: 'u', parameter: u0, curveId: `${id}_f${fi}_u0` }).curve, reversed: true },
+        { curve: extractSurfaceIsoCurveGeometry(s, { fixedAxis: 'v', parameter: v0, curveId: `${id}_f${fi}_v0` }), reversed: false },
+        { curve: extractSurfaceIsoCurveGeometry(s, { fixedAxis: 'u', parameter: u1, curveId: `${id}_f${fi}_u1` }), reversed: false },
+        { curve: extractSurfaceIsoCurveGeometry(s, { fixedAxis: 'v', parameter: v1, curveId: `${id}_f${fi}_v1` }), reversed: true },
+        { curve: extractSurfaceIsoCurveGeometry(s, { fixedAxis: 'u', parameter: u0, curveId: `${id}_f${fi}_u0` }), reversed: true },
       ];
 
       const activeSides = rawSides.filter(side => !collapsedCurve(side.curve, weldTol));

@@ -1,6 +1,6 @@
 import { linearToleranceMM, geometryScaleMM } from '../../numeric-policy.js';
 import { curveDomain, evaluateCurve, makeCurve } from '../../core/math.js';
-import { insertCurveKnot } from './curve-knot-insertion.js';
+import { insertCurveKnot, insertCurveKnotCoefficientsTrusted } from './curve-knot-insertion.js';
 import type { CurveKnotInsertionProvenance, CurveKnotUnchangedPole, CurveKnotUnchangedKnot } from './curve-knot-insertion.js';
 import { admitNurbsCurve, compileNurbsObjectsSource, isGuardedKnot, knotSpanSamples, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, snapshotNurbsData } from './curve-source.js';
 import { copyCadData } from '../../data-copy.js';
@@ -56,6 +56,39 @@ let observationTolerance = 1e-7;
 function difference(a: Point, b: Point): number {
   const d = dist(a, b); check(Number.isFinite(d) && d <= observationTolerance, 'local native point observation exceeds ' + observationTolerance + ' mm'); return d;
 }
+/** Pure geometry curve parameter split without Source-0 DSL compilation or observation DTO allocation. */
+export function splitCurveAtParameterGeometry(input: Curve, options: CurveParameterSplitOptions): { lower: Curve; upper: Curve } {
+  return runLabeledNurbs(LABEL, 'invalid original Curve/split options', () => {
+    const originalData = snapshot(input), optionData = snapshot(options), original = admit(originalData);
+    const settings = record(optionData, ['parameter', 'lowerCurveId', 'upperCurveId']);
+    const parameter = settings.parameter as number, lowerId = id(settings.lowerCurveId), upperId = id(settings.upperCurveId), originalDomain = curveDomain(original);
+    check(new Set([original.id, lowerId, upperId]).size === 3, 'original and child Curve IDs must differ');
+    check(isFiniteNum(parameter) && parameter > originalDomain[0] && parameter < originalDomain[1], 'finite strictly interior original-domain split parameter required');
+    const originalMultiplicity = original.knots.filter(k => k === parameter).length, requiredInsertions = original.degree - originalMultiplicity;
+    check(requiredInsertions >= 0 && requiredInsertions <= 3, 'native numeric multiplicity must not exceed degree');
+    check(original.controlPoints.length + requiredInsertions <= 16, 'final pole count must not exceed16');
+    const refined = requiredInsertions === 0 ? copyCadData(original) : insertCurveKnotCoefficientsTrusted(original, parameter, requiredInsertions).candidate;
+    const first = refined.knots.findIndex(k => k === parameter), common = first - 1;
+    check(first >= refined.degree + 1 && common >= 1 && common < refined.controlPoints.length - 1 && refined.knots.filter(k => k === parameter).length === refined.degree, 'degree-multiplicity interior cut and shared pole required');
+    const buildChild = (side: 'lower' | 'upper', curveId: string): Curve => {
+      const offset = side === 'lower' ? 0 : common, count = side === 'lower' ? common + 1 : refined.controlPoints.length - common;
+      const knots = side === 'lower'
+        ? [...refined.knots.slice(0, first + refined.degree), parameter]
+        : [parameter, ...refined.knots.slice(first)];
+      const curve: Curve = makeCurve(
+        curveId,
+        refined.degree,
+        knots,
+        Array.from({ length: count }, (_, i) => copyCadData(refined.controlPoints[i + offset])),
+        Array.from({ length: count }, (_, i) => refined.weights[i + offset]),
+      );
+      admit(curve);
+      return curve;
+    };
+    return { lower: copyCadData(buildChild('lower', lowerId)), upper: copyCadData(buildChild('upper', upperId)) };
+  });
+}
+
 /** Two increasing-parameter native Curves through actual original knot refinement. */
 export function splitCurveAtParameter(input: Curve, options: CurveParameterSplitOptions): CurveParameterSplitResult {
   return runLabeledNurbs(LABEL, 'invalid original Curve/split options', () => {
