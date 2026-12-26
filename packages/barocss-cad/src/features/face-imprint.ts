@@ -3,12 +3,13 @@
 // footprints without altering solid volume, while preserving persistent sub-face IDs, lineage,
 // and strict B-Rep manifold validity for FEA loads, thermal pads, decals, and two-tone appearances.
 import { curveDomain, curveEvaluator, evaluateSurface, surfaceDomain, validateCurve } from '../core/math.js';
-import { dot, sub, dist, dotSub } from '../core/vec3.js';
+import { dot, sub, dist, dotSub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
   BrepError,
   checkBrep,
   isFacetFace,
+  isLineCurve,
   type Brep,
   type BrepCheckReport,
   type BrepEdge,
@@ -22,7 +23,23 @@ import {
   stripPieceSuffix,
 } from '../brep/brep-lineage.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { splitFaceAlongCurve, type FaceSplit } from '../brep/analytic-boolean.js';
+import {
+  buildAnalyticFaces,
+  curve2,
+  regionRings,
+  splitFaceAlongCurve,
+  splitFaceAlongCurvesPartial,
+  type FaceSplit,
+} from '../brep/analytic-boolean.js';
+import { curve3Of } from '../brep/boolean-geometry.js';
+import {
+  booleanCurveRegions,
+  regionArea,
+  ringArea,
+  segReverse,
+  type CurveSegment2,
+} from '../brep/curved-arrangement.js';
+import type { Curve3, GFace, P3 } from '../brep/analytic-surface.js';
 import { solveFacePairSSI } from '../brep/tolerant-ssi-boolean.js';
 import { projectCurvesOntoFaces } from './project-curve.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -278,7 +295,7 @@ function imprintFaceEdgeIds(
 function imprintSampleLoopPoints(
   brep: Brep,
   loop: BrepLoop,
-  samplesPerEdge: number,
+  curvedSamplesPerEdge: number,
 ): Point[] {
   const coedgeMap = new Map<string, (typeof brep.coedges)[number]>();
   for (let i = 0; i < brep.coedges.length; i++) coedgeMap.set(brep.coedges[i].id, brep.coedges[i]);
@@ -292,8 +309,9 @@ function imprintSampleLoopPoints(
     if (!edge) continue;
     const [t0, t1] = curveDomain(edge.curve);
     const evalCurve = curveEvaluator(edge.curve);
-    for (let s = 0; s < samplesPerEdge; s++) {
-      const frac = s / samplesPerEdge;
+    const count = isLineCurve(edge.curve) ? 1 : curvedSamplesPerEdge;
+    for (let s = 0; s < count; s++) {
+      const frac = s / count;
       const t = co.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
       pts.push(evalCurve(t));
     }
@@ -310,10 +328,6 @@ function imprintPolygonArea3D(pts: readonly Point[]): { readonly area: number; r
   let nx = 0;
   let ny = 0;
   let nz = 0;
-  let cx = 0;
-  let cy = 0;
-  let cz = 0;
-  let weightSum = 0;
   for (let i = 1; i < pts.length - 1; i++) {
     const a = pts[i];
     const b = pts[i + 1];
@@ -323,23 +337,34 @@ function imprintPolygonArea3D(pts: readonly Point[]): { readonly area: number; r
     const vx = b[0] - p0[0];
     const vy = b[1] - p0[1];
     const vz = b[2] - p0[2];
-    const tx = uy * vz - uz * vy;
-    const ty = uz * vx - ux * vz;
-    const tz = ux * vy - uy * vx;
-    nx += tx;
-    ny += ty;
-    nz += tz;
-    const triArea = 0.5 * Math.hypot(tx, ty, tz);
-    if (triArea > 0) {
-      cx += ((p0[0] + a[0] + b[0]) / 3) * triArea;
-      cy += ((p0[1] + a[1] + b[1]) / 3) * triArea;
-      cz += ((p0[2] + a[2] + b[2]) / 3) * triArea;
-      weightSum += triArea;
-    }
+    nx += uy * vz - uz * vy;
+    ny += uz * vx - ux * vz;
+    nz += ux * vy - uy * vx;
   }
-  const area = 0.5 * Math.hypot(nx, ny, nz);
-  if (weightSum > 1e-12) {
-    return { area, centroid: [cx / weightSum, cy / weightSum, cz / weightSum] };
+  const normLen = Math.hypot(nx, ny, nz);
+  const area = 0.5 * normLen;
+  if (normLen > 1e-12) {
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const ux = a[0] - p0[0];
+      const uy = a[1] - p0[1];
+      const uz = a[2] - p0[2];
+      const vx = b[0] - p0[0];
+      const vy = b[1] - p0[1];
+      const vz = b[2] - p0[2];
+      const tx = uy * vz - uz * vy;
+      const ty = uz * vx - ux * vz;
+      const tz = ux * vy - uy * vx;
+      const signedTri2 = (tx * nx + ty * ny + tz * nz) / normLen;
+      cx += ((p0[0] + a[0] + b[0]) / 3) * signedTri2;
+      cy += ((p0[1] + a[1] + b[1]) / 3) * signedTri2;
+      cz += ((p0[2] + a[2] + b[2]) / 3) * signedTri2;
+    }
+    return { area, centroid: [cx / normLen, cy / normLen, cz / normLen] };
   }
   let sx = 0;
   let sy = 0;
@@ -359,26 +384,36 @@ function imprintFaceAreaAndCentroid(
 ): { readonly area: number; readonly centroid: Point; readonly hasInnerLoop: boolean } {
   let outerArea = 0;
   let innerArea = 0;
-  let centroid: Point = [0, 0, 0];
+  let mx = 0;
+  let my = 0;
+  let mz = 0;
+  let fallbackCentroid: Point = [0, 0, 0];
   let hasOuter = false;
   let hasInnerLoop = false;
   for (let li = 0; li < face.loops.length; li++) {
     const loop = loopMap.get(face.loops[li]);
     if (!loop) continue;
-    const pts = imprintSampleLoopPoints(brep, loop, 8);
+    const pts = imprintSampleLoopPoints(brep, loop, 32);
     const poly = imprintPolygonArea3D(pts);
     if (loop.kind === 'inner') {
       hasInnerLoop = true;
       innerArea += poly.area;
+      mx -= poly.area * poly.centroid[0];
+      my -= poly.area * poly.centroid[1];
+      mz -= poly.area * poly.centroid[2];
     } else {
       outerArea += poly.area;
+      mx += poly.area * poly.centroid[0];
+      my += poly.area * poly.centroid[1];
+      mz += poly.area * poly.centroid[2];
       if (!hasOuter) {
-        centroid = poly.centroid;
+        fallbackCentroid = poly.centroid;
         hasOuter = true;
       }
     }
   }
   const netArea = Math.max(0, outerArea - innerArea);
+  const centroid: Point = netArea > 1e-12 ? [mx / netArea, my / netArea, mz / netArea] : fallbackCentroid;
   return { area: netArea, centroid, hasInnerLoop };
 }
 
@@ -409,7 +444,18 @@ function imprintApplyColors(
 
 function imprintIsOffSurfaceError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return msg.includes('OFF_SURFACE') || msg.includes('OFF_SURFACE');
+  return msg.includes('OFF_SURFACE');
+}
+
+function imprintIsOffFaceError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('OFF_FACE');
+}
+
+function imprintValidatePositiveTolerance(value: number | undefined, label: string): void {
+  if (value !== undefined && !(isFiniteNum(value) && value > 0)) {
+    throw imprintInputError(`${label} must be a finite positive number`);
+  }
 }
 
 function imprintProjectToFace(
@@ -643,6 +689,7 @@ export function imprintCurvesOnFace(
   options: ImprintFaceOptions = {},
 ): ImprintFaceResult {
   imprintAssertSolidBrep(brep);
+  imprintValidatePositiveTolerance(options.volumeTolerance, 'volumeTolerance');
   const targetFace = imprintResolveTargetFace(brep, face);
   const validatedCurves = imprintValidateCurves(curves);
 
@@ -673,43 +720,52 @@ export function imprintCurvesOnFace(
     projectedCurvesCount = preparedCurves.length;
   }
 
+  const applySplitWithFallbacks = (curvesToSplit: readonly Curve[]): { readonly brep: Brep; readonly pieceFaceIds: readonly string[]; readonly passes: number } => {
+    try {
+      const splitRes: FaceSplit = splitFaceAlongCurve(brep, targetFace.id, curvesToSplit, {
+        id: opId,
+        names: options.names,
+      });
+      return { brep: splitRes.brep, pieceFaceIds: splitRes.pieces.flatMap((p) => p.faces), passes: 1 };
+    } catch (splitErr) {
+      if (curvesToSplit.length > 1 && imprintIsOffFaceError(splitErr)) {
+        try {
+          const partialRes: FaceSplit = splitFaceAlongCurvesPartial(brep, targetFace.id, curvesToSplit, {
+            id: opId,
+            names: options.names,
+          });
+          return { brep: partialRes.brep, pieceFaceIds: partialRes.pieces.flatMap((p) => p.faces), passes: 1 };
+        } catch (partialErr) {
+          if (imprintIsOffFaceError(partialErr)) throw partialErr;
+          const seq = imprintTrySequentialCellularSplit(brep, targetFace.id, curvesToSplit, opId);
+          return { brep: seq.brep, pieceFaceIds: seq.pieceFaceIds, passes: seq.passes };
+        }
+      }
+      if (curvesToSplit.length > 1 && !imprintIsOffSurfaceError(splitErr)) {
+        const seq = imprintTrySequentialCellularSplit(brep, targetFace.id, curvesToSplit, opId);
+        return { brep: seq.brep, pieceFaceIds: seq.pieceFaceIds, passes: seq.passes };
+      }
+      throw splitErr;
+    }
+  };
+
   let workingBrep: Brep;
   let pieceFaceIds: readonly string[];
   let cellularPasses = 1;
 
   try {
-    const splitRes: FaceSplit = splitFaceAlongCurve(brep, targetFace.id, preparedCurves, {
-      id: opId,
-      names: options.names,
-    });
-    workingBrep = splitRes.brep;
-    pieceFaceIds = splitRes.pieces.flatMap((p) => p.faces);
+    const firstTry = applySplitWithFallbacks(preparedCurves);
+    workingBrep = firstTry.brep;
+    pieceFaceIds = firstTry.pieceFaceIds;
+    cellularPasses = firstTry.passes;
   } catch (err) {
     if (projection === 'on-surface' && autoProject && imprintIsOffSurfaceError(err)) {
       preparedCurves = imprintProjectToFace(brep, targetFace.id, validatedCurves, 'closest-point');
       projectedCurvesCount = preparedCurves.length;
-      try {
-        const retryRes = splitFaceAlongCurve(brep, targetFace.id, preparedCurves, {
-          id: opId,
-          names: options.names,
-        });
-        workingBrep = retryRes.brep;
-        pieceFaceIds = retryRes.pieces.flatMap((p) => p.faces);
-      } catch (retryErr) {
-        if (preparedCurves.length > 1) {
-          const seq = imprintTrySequentialCellularSplit(brep, targetFace.id, preparedCurves, opId);
-          workingBrep = seq.brep;
-          pieceFaceIds = seq.pieceFaceIds;
-          cellularPasses = seq.passes;
-        } else {
-          throw retryErr;
-        }
-      }
-    } else if (preparedCurves.length > 1) {
-      const seq = imprintTrySequentialCellularSplit(brep, targetFace.id, preparedCurves, opId);
-      workingBrep = seq.brep;
-      pieceFaceIds = seq.pieceFaceIds;
-      cellularPasses = seq.passes;
+      const retryTry = applySplitWithFallbacks(preparedCurves);
+      workingBrep = retryTry.brep;
+      pieceFaceIds = retryTry.pieceFaceIds;
+      cellularPasses = retryTry.passes;
     } else {
       throw err;
     }
@@ -770,6 +826,7 @@ export function imprintCurvesOnFaces(
   options: ImprintMultiFaceOptions = {},
 ): ImprintMultiFaceResult {
   imprintAssertSolidBrep(brep);
+  imprintValidatePositiveTolerance(options.volumeTolerance, 'volumeTolerance');
   if (!Array.isArray(faces) || faces.length === 0) {
     throw imprintInputError('faces must be a non-empty list of face selectors');
   }
@@ -929,26 +986,121 @@ function imprintPlanesCoplanar(a: ImprintPlaneInfo, b: ImprintPlaneInfo, tol: nu
   return distPlane <= tol;
 }
 
-function imprintExtractOuterLoopCurves(
+function imprintProjectPointToPlane(p: readonly number[], plane: ImprintPlaneInfo): Point {
+  const d = (p[0] - plane.origin[0]) * plane.normal[0]
+    + (p[1] - plane.origin[1]) * plane.normal[1]
+    + (p[2] - plane.origin[2]) * plane.normal[2];
+  if (Math.abs(d) <= 1e-14) return [p[0], p[1], p[2]];
+  return [
+    p[0] - d * plane.normal[0],
+    p[1] - d * plane.normal[1],
+    p[2] - d * plane.normal[2],
+  ];
+}
+
+function imprintProjectCurveToPlane(curve: Curve, plane: ImprintPlaneInfo): Curve {
+  return {
+    ...curve,
+    controlPoints: curve.controlPoints.map((p) => imprintProjectPointToPlane(p, plane)),
+  };
+}
+
+function imprintExtractProjectedLoopCurves(
   brep: Brep,
   face: BrepFace,
   loopMap: Map<string, BrepLoop>,
   edgeMap: Map<string, BrepEdge>,
   coedgeEdgeMap: Map<string, string>,
+  targetPlane: ImprintPlaneInfo,
 ): readonly Curve[] {
   const curves: Curve[] = [];
+  const seenEdges = new Set<string>();
   for (let li = 0; li < face.loops.length; li++) {
     const loop = loopMap.get(face.loops[li]);
-    if (!loop || loop.kind !== 'outer') continue;
+    if (!loop) continue;
     for (let ci = 0; ci < loop.coedges.length; ci++) {
       const edgeId = coedgeEdgeMap.get(loop.coedges[ci]);
-      if (!edgeId) continue;
+      if (!edgeId || seenEdges.has(edgeId)) continue;
       const edge = edgeMap.get(edgeId);
       if (!edge) continue;
-      curves.push(edge.curve);
+      seenEdges.add(edgeId);
+      curves.push(imprintProjectCurveToPlane(edge.curve, targetPlane));
     }
   }
   return curves;
+}
+
+function imprintProjectCurve3ToPlane(k: Curve3, plane: ImprintPlaneInfo, targetNormal: P3): Curve3 {
+  if (k.kind === 'line') {
+    return {
+      kind: 'line',
+      p: imprintProjectPointToPlane(k.p, plane),
+      q: imprintProjectPointToPlane(k.q, plane),
+    };
+  }
+  if (k.kind === 'arc') {
+    const uDotN = k.u[0] * plane.normal[0] + k.u[1] * plane.normal[1] + k.u[2] * plane.normal[2];
+    const uProj: P3 = unit([
+      k.u[0] - uDotN * plane.normal[0],
+      k.u[1] - uDotN * plane.normal[1],
+      k.u[2] - uDotN * plane.normal[2],
+    ]);
+    const sign = dot(k.n, targetNormal) >= 0 ? 1 : -1;
+    return {
+      kind: 'arc',
+      c: imprintProjectPointToPlane(k.c, plane),
+      n: [targetNormal[0] * sign, targetNormal[1] * sign, targetNormal[2] * sign],
+      r: k.r,
+      u: uProj,
+      sweep: k.sweep,
+    };
+  }
+  return {
+    ...k,
+    at: (t: number): P3 => imprintProjectPointToPlane(k.at(t), plane),
+  };
+}
+
+function imprintCoplanarOverlapArea(
+  targetGFace: GFace,
+  toolGFace: GFace,
+  targetPlane: ImprintPlaneInfo,
+  tol: number,
+): number {
+  if (targetGFace.surf.kind !== 'plane') return 0;
+  const targetNormal = targetGFace.surf.n;
+  const mapRing = (ring: readonly CurveSegment2[]): CurveSegment2[] =>
+    ring.map((seg) => curve2(targetGFace, imprintProjectCurve3ToPlane(curve3Of(toolGFace, seg, tol), targetPlane, targetNormal), tol));
+
+  const rawOuter = mapRing(toolGFace.region.outer);
+  const flip = ringArea(rawOuter) < 0;
+  const orient = (ring: CurveSegment2[]): CurveSegment2[] => (flip ? [...ring].reverse().map(segReverse) : ring);
+  const mappedToolRings: CurveSegment2[][] = [orient(rawOuter)];
+  for (let hi = 0; hi < toolGFace.region.holes.length; hi++) {
+    mappedToolRings.push(orient(mapRing(toolGFace.region.holes[hi])));
+  }
+
+  const overlap = booleanCurveRegions(regionRings(targetGFace.region), mappedToolRings, 'intersection', tol, true);
+  let totalArea = 0;
+  for (let i = 0; i < overlap.length; i++) {
+    totalArea += Math.abs(regionArea(overlap[i]));
+  }
+  return totalArea;
+}
+
+function imprintBrepScaleTol(...breps: readonly Brep[]): number {
+  let scaleMM = 1;
+  for (let bi = 0; bi < breps.length; bi++) {
+    const verts = breps[bi].vertices;
+    for (let vi = 0; vi < verts.length; vi++) {
+      const pt = verts[vi].point;
+      for (let k = 0; k < 3; k++) {
+        const a = Math.abs(pt[k]);
+        if (a > scaleMM) scaleMM = a;
+      }
+    }
+  }
+  return Math.max(1e-6, 10 * linearToleranceMM(scaleMM));
 }
 
 function imprintSelectFaces(brep: Brep, selectors: readonly string[] | undefined): readonly BrepFace[] {
@@ -977,14 +1129,29 @@ export function imprintContactFootprint(
 ): ImprintContactFootprintResult {
   imprintAssertSolidBrep(targetBrep);
   imprintAssertSolidBrep(toolBrep);
+  imprintValidatePositiveTolerance(options.contactTolerance, 'contactTolerance');
+  imprintValidatePositiveTolerance(options.volumeTolerance, 'volumeTolerance');
 
   const opId = imprintSafeTag(options.id ?? 'contact_imprint');
   const purpose: ImprintRegionPurpose = options.purpose ?? 'contact-footprint';
   const imprintTag = imprintSafeTag(options.imprintTag ?? 'contact');
   const contactTol =
-    isFiniteNum(options.contactTolerance) && options.contactTolerance > 0
+    options.contactTolerance !== undefined
       ? options.contactTolerance
       : Math.max(0.05, 10 * linearToleranceMM(100));
+
+  const gTol = imprintBrepScaleTol(targetBrep, toolBrep);
+  const overlapAreaMin = Math.max(gTol * gTol * 100, 1e-6);
+  const targetGFaces = !targetBrep.faces.some(isFacetFace) ? buildAnalyticFaces(targetBrep, gTol) : null;
+  const toolGFaces = !toolBrep.faces.some(isFacetFace) ? buildAnalyticFaces(toolBrep, gTol) : null;
+  const targetGFaceById = new Map<string, GFace>();
+  if (targetGFaces) {
+    for (let i = 0; i < targetBrep.faces.length; i++) targetGFaceById.set(targetBrep.faces[i].id, targetGFaces[i]);
+  }
+  const toolGFaceById = new Map<string, GFace>();
+  if (toolGFaces) {
+    for (let i = 0; i < toolBrep.faces.length; i++) toolGFaceById.set(toolBrep.faces[i].id, toolGFaces[i]);
+  }
 
   const volumeBefore = brepMassProperties(targetBrep, 1).volume;
   const targetCandidates = imprintSelectFaces(targetBrep, options.targetFaces);
@@ -1016,6 +1183,21 @@ export function imprintContactFootprint(
 
     const extractedCurves: Curve[] = [];
     const matchedTools: { readonly toolFaceId: string; readonly mode: 'coplanar-footprint' | 'ssi-intersection'; readonly count: number }[] = [];
+    const targetGFace = targetGFaceById.get(targetFace.id);
+    const targetFaceArea = targetGFace ? Math.abs(regionArea(targetGFace.region)) : 0;
+    let coplanarOverlapAreaSum = 0;
+
+    const coplanarToolEdges = new Set<string>();
+    if (targetPlane) {
+      for (let ji = 0; ji < toolCandidates.length; ji++) {
+        const tf = toolCandidates[ji];
+        const tp = toolPlanes.get(tf.id) ?? null;
+        if (tp && imprintPlanesCoplanar(targetPlane, tp, contactTol)) {
+          const fEdges = imprintFaceEdgeIds(tf, toolMaps.loopMap, toolMaps.coedgeEdgeMap);
+          for (const eid of fEdges) coplanarToolEdges.add(eid);
+        }
+      }
+    }
 
     for (let ji = 0; ji < toolCandidates.length; ji++) {
       const toolFace = toolCandidates[ji];
@@ -1025,12 +1207,19 @@ export function imprintContactFootprint(
 
       const toolPlane = toolPlanes.get(toolFace.id) ?? null;
       if (targetPlane && toolPlane && imprintPlanesCoplanar(targetPlane, toolPlane, contactTol)) {
-        const loopCurves = imprintExtractOuterLoopCurves(
+        const toolGFace = toolGFaceById.get(toolFace.id);
+        if (targetGFace && toolGFace) {
+          const overlapArea = imprintCoplanarOverlapArea(targetGFace, toolGFace, targetPlane, gTol);
+          if (!(overlapArea > overlapAreaMin)) continue;
+          coplanarOverlapAreaSum += overlapArea;
+        }
+        const loopCurves = imprintExtractProjectedLoopCurves(
           toolBrep,
           toolFace,
           toolMaps.loopMap,
           toolMaps.edgeMap,
           toolMaps.coedgeEdgeMap,
+          targetPlane,
         );
         if (loopCurves.length > 0) {
           for (let k = 0; k < loopCurves.length; k++) extractedCurves.push(loopCurves[k]);
@@ -1044,6 +1233,17 @@ export function imprintContactFootprint(
       }
 
       if (!targetPlane || !toolPlane) {
+        if (coplanarToolEdges.size > 0) {
+          const tfEdges = imprintFaceEdgeIds(toolFace, toolMaps.loopMap, toolMaps.coedgeEdgeMap);
+          let bordersCoplanarCap = false;
+          for (const eid of tfEdges) {
+            if (coplanarToolEdges.has(eid)) {
+              bordersCoplanarCap = true;
+              break;
+            }
+          }
+          if (bordersCoplanarCap) continue;
+        }
         try {
           const ssi = solveFacePairSSI(targetFace, toolFace, {
             tolerance: Math.min(contactTol, 1e-2),
@@ -1083,10 +1283,11 @@ export function imprintContactFootprint(
 
     if (extractedCurves.length === 0) continue;
 
+    const liveTargetSelector = targetFace.name ?? targetFace.id;
+    const stepOpId = `${opId}_p${pairIndex}`;
     try {
-      const liveTargetSelector = targetFace.name ?? targetFace.id;
       const res = imprintCurvesOnFace(workingBrep, liveTargetSelector, extractedCurves, {
-        id: `${opId}_p${pairIndex}`,
+        id: stepOpId,
         purpose,
         imprintTag,
         projection: 'on-surface',
@@ -1111,8 +1312,53 @@ export function imprintContactFootprint(
         allPersistentIds.push(res.subFaces[k].persistentId);
         allRegionTags[res.subFaces[k].faceId] = res.subFaces[k].purpose;
       }
-    } catch {
-      // Tool face boundary may lie completely outside target face domain: continue to next pair.
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isNoInteriorSplit =
+        msg.includes('OFF_FACE') ||
+        msg.includes('ON_BOUNDARY') ||
+        msg.includes('NO_SPLIT') ||
+        msg.includes('did not partition any active sub-face');
+      const fullCoverTol = Math.max(overlapAreaMin, 1e-3 * Math.max(1, targetFaceArea));
+      if (
+        isNoInteriorSplit &&
+        targetFaceArea > overlapAreaMin &&
+        coplanarOverlapAreaSum >= targetFaceArea - fullCoverTol
+      ) {
+        const liveFace = imprintResolveTargetFace(workingBrep, liveTargetSelector);
+        const baseName = stripPieceSuffix(liveFace.name ?? liveFace.id);
+        const { records, colorByFaceId } = imprintClassifySubFaces(
+          workingBrep,
+          [liveFace.id],
+          targetFace.id,
+          `${baseName}#${imprintTag}`,
+          purpose,
+          options.regionColors,
+        );
+        workingBrep = attachOperationLineage(
+          imprintApplyColors(workingBrep, colorByFaceId),
+          [workingBrep],
+          stepOpId,
+          'imprint-face',
+        );
+        pairIndex++;
+        const createdIds = records.map((sf) => sf.faceId);
+        for (let m = 0; m < matchedTools.length; m++) {
+          if (matchedTools[m].mode !== 'coplanar-footprint') continue;
+          contactPairs.push({
+            targetFaceId: targetFace.id,
+            toolFaceId: matchedTools[m].toolFaceId,
+            contactMode: matchedTools[m].mode,
+            extractedCurveCount: matchedTools[m].count,
+            createdSubFaceIds: createdIds,
+          });
+        }
+        for (let k = 0; k < records.length; k++) {
+          allSubFaces.push(records[k]);
+          allPersistentIds.push(records[k].persistentId);
+          allRegionTags[records[k].faceId] = records[k].purpose;
+        }
+      }
     }
   }
 
