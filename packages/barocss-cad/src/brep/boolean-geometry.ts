@@ -163,7 +163,7 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
     const t0 = k.kind === 'param' ? k.t0 : 0, t1 = k.kind === 'param' ? k.t1 : k.kind === 'line' ? 1 : k.sweep, span = t1 - t0;
     // Projections warm-start from the curve's interior midpoint (stays safely away from endpoint poles).
     const hint = { p: nurbsParam(s, at3((t0 + t1) / 2)) };
-    const poleTol = 1e-9 * (s.size + 1);
+    const poleTol = Math.max(1e-9 * (s.size + 1), Math.min(tol, 1e-6 * (s.size + 1)));
     const poleTol2 = poleTol * poleTol;
     const gAt = (x: number, P: P3): XY => {
       if (s.poles.length) {
@@ -468,9 +468,42 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       }
       return out;
     };
-    const L = hadNullRate ? fill(dl) : (dl as XY[]);
-    const R = hadNullRate ? fill(dr) : (dr as XY[]);
+    let L = hadNullRate ? fill(dl) : (dl as XY[]);
+    let R = hadNullRate ? fill(dr) : (dr as XY[]);
     if (!L || !R) return false;
+    // Refine pole-adjacent intervals whose endpoint rate is singular (#5261) so the one-sided Hermite cubic stays
+    // within fit3dTol smoothly instead of leaving a coarse arc or triggering noisy near-pole Newton evaluations.
+    if (hadNullRate && hasPoles) {
+      for (let pass = 0; pass < 6 && F.length < 2048; pass++) {
+        let added = 0;
+        for (let i = n - 1; i >= 0 && F.length < 2048; i--) {
+          const hFrac = F[i + 1] - F[i];
+          if ((!dr[i] || !dl[i + 1]) && hFrac > 1 / 4096) {
+            const fm = 0.5 * (F[i] + F[i + 1]), pm = at3(t0 + span * fm);
+            let nearP = false;
+            for (let pi = 0; pi < poles.length; pi++) {
+              const op = poles[pi].point;
+              const dx = pm[0] - op[0], dy = pm[1] - op[1], dz = pm[2] - op[2];
+              if (dx * dx + dy * dy + dz * dz <= samplePoleTol2) { nearP = true; break; }
+            }
+            if (!nearP) {
+              const H = hFrac * span;
+              const qm0 = 0.5 * (p[i][0] + p[i + 1][0]) + 0.125 * (R[i][0] - L[i + 1][0]) * H;
+              const qm1 = 0.5 * (p[i][1] + p[i + 1][1]) + 0.125 * (R[i][1] - L[i + 1][1]) * H;
+              if (!inDomain(qm0, qm1) || eval3Err2(qm0, qm1, pm) > fit3dTol2) {
+                sampleInto(fm, false, i + 1);
+                added++;
+              }
+            }
+          }
+        }
+        if (!added) break;
+        n = F.length - 1;
+        const nL = fill(dl), nR = fill(dr);
+        if (!nL || !nR) return false;
+        L = nL; R = nR;
+      }
+    }
     // Only re-check intervals whose rates were filled via one-sided differences or where subdivision hit the cap.
     let exactMask: Uint8Array | null = null;
     if (hadNullRate || hitCap) {

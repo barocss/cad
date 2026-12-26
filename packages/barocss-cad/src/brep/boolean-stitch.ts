@@ -64,7 +64,7 @@ function inRing(p: XY, ring: readonly number[], pts: readonly XY[]): boolean {
 }
 import { buildVertexBvh, touchChecked } from './boolean-stitch-self-touch.js';
 import { GL3_U, GL3_W, fitPieces, nurbs } from './boolean-stitch-curve-fit.js';
-import { clusterSortAxis, collapseThinLensEdges, frozenFaceKeepsLoops, frozenFaceKeepsLoopsPre, regionLength, splitTouchingEdges, twicePassed, unspike } from './boolean-stitch-cleanup.js';
+import { clusterSortAxis, collapseSameSurfaceSeamLenses, collapseThinLensEdges, frozenFaceKeepsLoops, frozenFaceKeepsLoopsPre, regionLength, splitTouchingEdges, twicePassed, unspike } from './boolean-stitch-cleanup.js';
 import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
@@ -690,6 +690,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const sheetMode = nonManifold === 'sheet';
   const droppedSpurPieces = new Set<number>();
   const collapsedLensEdges = new Set<number>();
+  const extendedSurfaces = new Map<number, { surface: Surface; sense: 'forward' | 'reversed' }>();
   if (!keepNonManifold && !sheetMode) {
     const lensDropTol = Math.max(marchTol, 2 * Math.max(curveSnapTol, inputTol));
     const isSelfCancelingLensPiece = (pi: number): boolean => {
@@ -867,7 +868,32 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
   }
-  if (!keepNonManifold && !sheetMode) collapsed += collapseThinLensEdges(edges, loops, useCount, usePiece0, usePiece1, useSense0, useSense1, fwdCount, revCount, e => edgeCurveOf(edges[e]), 2 * Math.max(curveSnapTol, inputTol));
+  if (!keepNonManifold && !sheetMode) {
+    collapsed += collapseThinLensEdges(edges, loops, useCount, usePiece0, usePiece1, useSense0, useSense1, fwdCount, revCount, e => edgeCurveOf(edges[e]), 2 * Math.max(curveSnapTol, inputTol));
+    collapsed += collapseSameSurfaceSeamLenses(
+      pieces,
+      frozenAt,
+      edges,
+      loops,
+      useCount,
+      usePiece0,
+      usePiece1,
+      useSense0,
+      useSense1,
+      fwdCount,
+      revCount,
+      droppedSpurPieces,
+      extendedSurfaces,
+      e => edgeCurveOf(edges[e]),
+      Math.max(tol, inputTol),
+      pi => {
+        const z = frozenAt[pi];
+        if (z) return { surface: z.face.surface as Surface, sense: z.face.sense };
+        const s = pieces[pi].face.surf;
+        return s.kind === 'nurbs' ? { surface: s.S, sense: s.sense * pieces[pi].out > 0 ? 'forward' : 'reversed' } : null;
+      },
+    );
+  }
   let hasNonManifoldEdge = false;
   for (let e = 0; e < edgeLen; e++) {
     const cnt = useCount[e];
@@ -1350,6 +1376,8 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     });
   }
   const surface = (pi: number): { surface: Surface; sense: 'forward' | 'reversed' } => {
+    const ext = extendedSurfaces.get(pi);
+    if (ext) return { surface: { ...ext.surface, id: `${id}_s${pi}` }, sense: ext.sense };
     const p = pieces[pi], s = p.face.surf, z = frozenAt[pi];
     if (z) {
       const s0 = z.face.surface as Surface;

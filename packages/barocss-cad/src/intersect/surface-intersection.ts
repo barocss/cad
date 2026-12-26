@@ -1193,6 +1193,28 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     return false;
   };
   const covered = (x: Point) => near(x, h);
+  // Explicit seeds (neighbor cut endpoints) may sit slightly off a marched chord by its sagitta (~0.02–0.05 * segLen),
+  // whereas an uncovered branch starting 0.05+ mm past an open chain end must NOT be suppressed by `near`'s 2*h vertex ball (#5158).
+  const coveredExplicit = (x: Point): boolean => {
+    const endTol = Math.min(h, Math.max(4 * tol, 1e-2 * h));
+    const searchR = Math.min(h, Math.max(endTol, 0.1 * h));
+    const xx = x[0], xy = x[1], xz = x[2];
+    for (let ci = 0; ci < chains.length; ci++) {
+      const pts = chains[ci].points;
+      if (chainBvhs[ci].queryPointAny(xx, xy, xz, searchR + h, i => {
+        const p = pts[i], q = pts[i + 1];
+        const px = p[0], py = p[1], pz = p[2];
+        if (!q) return Math.hypot(px - xx, py - xy, pz - xz) <= endTol;
+        const dx = q[0] - px, dy = q[1] - py, dz = q[2] - pz;
+        const dd = dx * dx + dy * dy + dz * dz;
+        const t = dd > 0 ? clamp(((xx - px) * dx + (xy - py) * dy + (xz - pz) * dz) / dd, 0, 1) : 0;
+        const d = Math.hypot(px + dx * t - xx, py + dy * t - xy, pz + dz * t - xz);
+        if (t > 0 && t < 1) return d <= Math.min(h, Math.max(4 * tol, 0.1 * Math.sqrt(dd)));
+        return d <= endTol;
+      })) return true;
+    }
+    return false;
+  };
   // Given points first: each from the nearest grid point of either patch.
   const nearest = (G: FlatPatchGrid, x: Point): XY => {
     const data = G.data, xx = x[0], xy = x[1], xz = x[2];
@@ -1204,20 +1226,21 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     }
     return [data[bestOff], data[bestOff + 1]];
   };
-  function* seeds() {
+  function* seeds(): Generator<{ hit: Hit; explicit: boolean }> {
     for (const x of options.seeds ?? []) {
       const s = onBoth(A, B, project(A, x, nearest(GA, x), scratch), project(B, x, nearest(GB, x), scratch), scratch);
-      if (s && withinTolerance(s) && len(sub(s.x, x)) <= 100 * tol && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield s;
+      if (s && withinTolerance(s) && len(sub(s.x, x)) <= 100 * tol && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield { hit: s, explicit: true };
     }
     for (const c of raw) {
       // A crossing well within a traced chain's reach refines onto that chain: skipped unrefined.
       if (near(c.x, h / 2) || options.skipNear?.(c.x, h / 2)) continue;
       const s = onBoth(A, B, project(A, c.x, c.ua, scratch), project(B, c.x, c.ub, scratch), scratch);
-      if (s && withinTolerance(s) && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield s;
+      if (s && withinTolerance(s) && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield { hit: s, explicit: false };
     }
   }
-  for (const initial of seeds()) {
-    if (covered(initial.x) || options.skip?.(initial.x)) continue;
+  for (const { hit: initial, explicit } of seeds()) {
+    const isCovered = explicit ? coveredExplicit : covered;
+    if (isCovered(initial.x) || options.skip?.(initial.x)) continue;
     let seed = initial;
     // Tangent contact (normals within about 0.006°, above the differencing noise at a domain edge): not traced.
     if (len(cross(normalOf(A, seed.pa, scratch), normalOf(B, seed.pb, scratch))) < 1e-4) continue;
@@ -1246,7 +1269,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       if (!recovered && passesBy) continue;
       if (!recovered) throw new SurfaceIntersectionError('boundary bracket has no inside starting point');
       seed = recovered;
-      if (covered(seed.x) || options.skip?.(seed.x)) continue;
+      if (isCovered(seed.x) || options.skip?.(seed.x)) continue;
     }
     const march = (dir: 1 | -1) => {
       const pts: Point[] = [seed.x], tans: Point[] = [], uvA: XY[] = [seed.pa], uvB: XY[] = [seed.pb], touched: Point[] = [];
