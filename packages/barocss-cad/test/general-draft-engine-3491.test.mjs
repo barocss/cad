@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BarocssError,
   analyzeDraftTangentChain,
   draftWallsNeutralPlane,
   draftFromPartingLine,
@@ -11,6 +12,7 @@ import {
   checkBrep,
   BrepError,
 } from '../dist/index.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 
 function makeBox(id, w = 40, d = 30, h = 20) {
   const hw = w / 2;
@@ -520,4 +522,34 @@ test('Structured refusals reject invalid pull direction, angles, missing faces, 
     () => draftPreFilletedWalls(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, g2Tension: 1.5 }),
     err => err instanceof BrepError && err.code === 'INPUT',
   );
+
+  const isDraftInputError = err =>
+    err instanceof BrepError && err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INPUT';
+
+  for (const badBrep of [null, undefined, 42, 'bad', [], {}, { bodies: [], shells: [], faces: [], loops: [], coedges: [], edges: [], vertices: [] }]) {
+    assert.throws(() => analyzeDraftTangentChain(badBrep, { seedFaces: [wall], pullDirection: [0, 0, 1] }), isDraftInputError);
+    assert.throws(() => draftWallsNeutralPlane(badBrep, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5 }), isDraftInputError);
+    assert.throws(() => draftFromPartingLine(badBrep, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5 }), isDraftInputError);
+    assert.throws(() => draftPreFilletedWalls(badBrep, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5 }), isDraftInputError);
+  }
+
+  for (const badOpt of [null, undefined, 42, 'bad', []]) {
+    assert.throws(() => analyzeDraftTangentChain(box, badOpt), isDraftInputError);
+    assert.throws(() => draftWallsNeutralPlane(box, badOpt), isDraftInputError);
+    assert.throws(() => draftFromPartingLine(box, badOpt), isDraftInputError);
+    assert.throws(() => draftPreFilletedWalls(box, badOpt), isDraftInputError);
+  }
+
+  assert.throws(() => draftWallsNeutralPlane(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, id: 123 }), isDraftInputError);
+  assert.throws(() => draftWallsNeutralPlane(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, neutralPlane: null }), isDraftInputError);
+  assert.throws(() => draftWallsNeutralPlane(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, neutralPlane: {} }), isDraftInputError);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, mode: 'bogus' }), isDraftInputError);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, partingCurve: 42 }), isDraftInputError);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, partingCurve: [[0, 0, 0]] }), isDraftInputError);
+  assert.throws(() => draftFromPartingLine(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: 5, partingEdges: 'not-array' }), isDraftInputError);
+
+  for (const nf of makeNonFiniteValues()) {
+    if (nf === -1) continue;
+    assert.throws(() => draftWallsNeutralPlane(box, { faces: [wall], pullDirection: [0, 0, 1], angleDeg: nf }), isDraftInputError);
+  }
 });

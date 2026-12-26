@@ -110,12 +110,101 @@ function extentAlong(brep: Brep, u: V3): number {
   return hi - lo;
 }
 
+function isFiniteVec3(v: unknown): v is V3 {
+  return (
+    Array.isArray(v)
+    && v.length >= 3
+    && Number.isFinite(v[0])
+    && Number.isFinite(v[1])
+    && Number.isFinite(v[2])
+  );
+}
+
+function assertValidCutEnd(end: unknown, caller: string): asserts end is CutEnd {
+  if (!end || typeof end !== 'object' || Array.isArray(end)) {
+    throw new CutListError(`[INPUT] ${caller} end entry must be an object`);
+  }
+  const e = end as Partial<CutEnd>;
+  if ((e.end !== 'start' && e.end !== 'end') || typeof e.kind !== 'string') {
+    throw new CutListError(`[INPUT] ${caller} end entry must carry valid end ('start'|'end') and kind`);
+  }
+  if ((e.mitre !== null && !Number.isFinite(e.mitre)) || (e.bevel !== null && !Number.isFinite(e.bevel))) {
+    throw new CutListError(`[INPUT] ${caller} end mitre/bevel angles must be finite numbers or null`);
+  }
+}
+
+function assertValidCutList(list: unknown, caller: string): asserts list is CutList {
+  if (!list || typeof list !== 'object' || Array.isArray(list)) {
+    throw new CutListError(`[INPUT] ${caller} requires a CutList object`);
+  }
+  const l = list as Partial<CutList>;
+  if (
+    !Array.isArray(l.rows)
+    || !l.totals
+    || typeof l.totals !== 'object'
+    || Array.isArray(l.totals)
+    || !(typeof l.density === 'number' && Number.isFinite(l.density) && l.density > 0)
+    || !Number.isFinite(l.totals.quantity)
+    || !Number.isFinite(l.totals.axisLength)
+    || !Number.isFinite(l.totals.mass)
+  ) {
+    throw new CutListError(`[INPUT] ${caller} requires a valid CutList with rows, positive finite density, and finite totals`);
+  }
+  for (let i = 0; i < l.rows.length; i++) {
+    const r = l.rows[i] as Partial<CutRow> | null | undefined;
+    if (
+      !r
+      || typeof r !== 'object'
+      || Array.isArray(r)
+      || !Number.isFinite(r.item)
+      || typeof r.section !== 'string'
+      || !Array.isArray(r.pieces)
+      || !Array.isArray(r.ends)
+      || r.ends.length < 2
+      || !Number.isFinite(r.axisLength)
+      || !Number.isFinite(r.longPoint)
+      || !Number.isFinite(r.mass)
+      || !Number.isFinite(r.totalMass)
+      || !Number.isFinite(r.quantity)
+    ) {
+      throw new CutListError(`[INPUT] ${caller} row[${i}] is not a valid CutRow`);
+    }
+    assertValidCutEnd(r.ends[0], caller);
+    assertValidCutEnd(r.ends[1], caller);
+  }
+}
+
 /** A frame member's output as a piece to cut; refused `[NOT_A_MEMBER]` for a body that is no member. */
 export function cutPiece(output: CadPartOutput & { readonly member?: FrameMemberReport }, options?: { readonly volume?: number }): CutPiece {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) {
+    throw new CutListError('[INPUT] cutPiece requires a CadPartOutput object');
+  }
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+    throw new CutListError('[INPUT] cutPiece options must be an object');
+  }
+  if (options?.volume !== undefined && (!Number.isFinite(options.volume) || options.volume < 0)) {
+    throw new CutListError('[INPUT] cutPiece options.volume must be a finite non-negative number');
+  }
   const m = output.member;
-  if (!m) throw new CutListError(`[NOT_A_MEMBER] ${output.id} is not a frame member`);
+  if (!m) throw new CutListError(`[NOT_A_MEMBER] ${String(output.id ?? '<unnamed>')} is not a frame member`);
+  if (typeof m !== 'object' || Array.isArray(m)) {
+    throw new CutListError('[INPUT] cutPiece output.member must be a FrameMemberReport object');
+  }
+  if (typeof output.id !== 'string' || typeof m.section !== 'string' || !Number.isFinite(m.area) || !(m.area > 0)) {
+    throw new CutListError('[INPUT] cutPiece requires string id, member.section, and positive finite member.area');
+  }
+  if (!isFiniteVec3(m.axis) || !isFiniteVec3(m.xAxis) || !isFiniteVec3(m.yAxis) || !m.centroidLine || typeof m.centroidLine !== 'object' || !isFiniteVec3(m.centroidLine.start)) {
+    throw new CutListError('[INPUT] cutPiece member requires finite axis, xAxis, yAxis, and centroidLine.start');
+  }
+  if (m.ends !== undefined && !Array.isArray(m.ends)) {
+    throw new CutListError('[INPUT] cutPiece member.ends must be an array when provided');
+  }
+  const needsBrep = options?.volume === undefined || !m.curve;
+  if (needsBrep && (!output.brep || typeof output.brep !== 'object' || !Array.isArray(output.brep.vertices) || !Array.isArray(output.brep.edges) || !Array.isArray(output.brep.faces))) {
+    throw new CutListError('[INPUT] cutPiece requires a valid output.brep');
+  }
   // (The volume when the caller has it already: the body's own mass, worked out once.)
-  const ends = m.ends ?? [], start = ends.find(e => e.end === 'start'), end = ends.find(e => e.end === 'end'), volume = (typeof options === 'object' ? options?.volume : undefined) ?? massPropertiesOf(output).volume;
+  const ends = m.ends ?? [], start = ends.find(e => e.end === 'start'), end = ends.find(e => e.end === 'end'), volume = options?.volume ?? massPropertiesOf(output).volume;
   const s0 = endAt(start, m, 0), s1 = endAt(end, m, 1), planar = s0 !== null && s1 !== null && ends.every(e => PLANE_KINDS.has(e.kind) || (e.kind === 'trim' && !!e.plane));
   const square = (which: 'start' | 'end', point: number): FrameEndReport => ({ end: which, kind: 'square', point });
   return {
@@ -158,6 +247,32 @@ const endPairKey = (ends: readonly [CutEnd, CutEnd], reversible: boolean): strin
  * else `density` (g/cm³), the caller's.
  */
 export function cutList(pieces: readonly CutPiece[], options: { readonly density: number; readonly material?: string }): CutList {
+  if (!Array.isArray(pieces)) {
+    throw new CutListError('[INPUT] cutList pieces must be an array of CutPiece objects');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new CutListError('[INPUT] cutList options must be an object with positive finite density');
+  }
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i] as Partial<CutPiece> | null | undefined;
+    if (
+      !p
+      || typeof p !== 'object'
+      || Array.isArray(p)
+      || typeof p.id !== 'string'
+      || typeof p.section !== 'string'
+      || !Number.isFinite(p.area)
+      || !Number.isFinite(p.axisLength)
+      || !Number.isFinite(p.longPoint)
+      || !Number.isFinite(p.volume)
+      || !Array.isArray(p.ends)
+      || p.ends.length < 2
+    ) {
+      throw new CutListError(`[INPUT] cutList pieces[${i}] must be a valid CutPiece object`);
+    }
+    assertValidCutEnd(p.ends[0], 'cutList');
+    assertValidCutEnd(p.ends[1], 'cutList');
+  }
   const rhoOf = (p: CutPiece) => p.density ?? options.density;
   for (const r of [options.density, ...pieces.map(rhoOf)]) if (!(r > 0) || !Number.isFinite(r)) throw new CutListError(`[DENSITY] a density above 0 g/cm³ is needed (${r})`);
   const rows: { key: string; row: { item: number; section: string; mirrored: boolean; material?: string; pieces: string[]; axisLength: number; fromVolume: boolean; longPoint: number; ends: readonly [CutEnd, CutEnd]; mass: number } }[] = [];
@@ -179,6 +294,7 @@ export function cutList(pieces: readonly CutPiece[], options: { readonly density
 
 /** A cut list as CSV (RFC 4180 quoting; lengths in mm to 1e-3, angles to 1e-3°, mass shown in kg to 1e-6, a person's unit for a cut list). */
 export function cutListCsv(list: CutList): string {
+  assertValidCutList(list, 'cutListCsv');
   const q = (s: string) => /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   const n = (x: number | null, d: number) => x === null ? '' : String(Math.round(x * 10 ** d) / 10 ** d);
   const originalCut = (e: CutEnd) => e.kind === 'square' || e.kind === 'through' ? 'square' : e.mitre === null ? e.kind : `${e.kind} ${n(e.mitre, 3)}°${e.bevel ? ` / bevel ${n(e.bevel, 3)}°` : ''}`;
@@ -266,6 +382,7 @@ function csvCell(value: string): string {
  * containing per-member cut rows, grouped BOM rows, miter/bevel angles, and mass totals (kg).
  */
 export function cutListToReport(list: CutList): CutListJsonReport {
+  assertValidCutList(list, 'cutListToReport');
   const members: CutListMemberEntry[] = [];
   const bom: CutListBomEntry[] = [];
   const uniqueProfiles = new Set<string>();
@@ -344,6 +461,9 @@ export function cutListToReport(list: CutList): CutListJsonReport {
  * Exports a deterministic structured Cut-List JSON string (with per-member rows, grouped BOM, and totals).
  */
 export function exportCutListJson(list: CutList, options: CutListExportOptions = {}): string {
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+    throw new CutListError('[INPUT] exportCutListJson options must be an object');
+  }
   const indent = options.indent ?? 2;
   return `${JSON.stringify(cutListToReport(list), null, indent)}\n`;
 }
@@ -353,6 +473,9 @@ export function exportCutListJson(list: CutList, options: CutListExportOptions =
  * cut length (mm), long point (mm), miter & bevel start/end angles (deg), mass (kg), and BOM totals.
  */
 export function exportCutListCsv(list: CutList, options: CutListExportOptions = {}): string {
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+    throw new CutListError('[INPUT] exportCutListCsv options must be an object');
+  }
   const mode = options.mode ?? 'per-member';
   const report = cutListToReport(list);
   const numStr = (v: number | null) => (v === null ? '' : String(v));

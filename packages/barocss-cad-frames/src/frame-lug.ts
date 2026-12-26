@@ -1,4 +1,11 @@
-import { circleHoleProfile } from './profile-helpers.js';
+import {
+  assertFrameObject,
+  assertFramePlacement,
+  assertFrameSpecObject,
+  circleHoleProfile,
+  resolveFrameFail,
+  resolveFrameTag,
+} from './profile-helpers.js';
 // Structural weldment lifting lug / mounting ear & twin clevis bracket builder (#2801).
 //
 // Builds exact analytical B-rep rounded-tip mounting lugs (single ear or twin-ear clevis bracket with
@@ -85,6 +92,10 @@ export function buildFrameLugSolids(
   at: string,
   fail: EnclosureFail,
 ): FrameLugBuildResult {
+  fail = resolveFrameFail(fail, 'frame-lug');
+  assertFrameObject(frame, 'frame-lug', fail);
+  assertFrameSpecObject<FrameLugParams>(params, 'frame-lug', fail);
+  at = resolveFrameTag(at, 'lug', 'frame-lug', fail);
   const {
     center,
     style,
@@ -122,6 +133,7 @@ export function buildFrameLugSolids(
     fail('PARAMETER', 'frame-lug clevisGap must be a finite number at least 2 mm in clevis style');
   }
 
+  assertFramePlacement(frame, 'frame-lug', fail);
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
   const placement = frameAffine(frame, center[0], center[1], angleRad);
   const holes = [circleHoleProfile([0, height], rHole)];

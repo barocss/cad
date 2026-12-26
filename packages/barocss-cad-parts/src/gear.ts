@@ -94,8 +94,25 @@ interface Piece { readonly role: 'flankL' | 'flankR' | 'tip' | 'root' | 'rootL' 
 const MAX_PIECES = 5, MAX_FILLET_PIECES = 15, MAX_SEGMENTS = 64, MAX_TEETH = 200, MIN_SHIFT = -0.5, MAX_SHIFT = 1, MIN_TEETH_GENERATED = 6;
 export const inv = (phi: number) => Math.tan(phi) - phi;
 
+export function assertGearObject<T extends object>(value: unknown, label: string): asserts value is T {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw gearError('INVALID_INPUT', `${label} must be an object`);
+  }
+}
+
+export function resolveGearOptionsId(options: { readonly id?: string } | undefined, fallback: string): string {
+  if (options !== undefined) {
+    assertGearObject(options, 'options');
+    if (options.id !== undefined && typeof options.id !== 'string') {
+      throw gearError('INVALID_INPUT', 'options.id must be a string');
+    }
+  }
+  return options?.id ?? fallback;
+}
+
 /** The gear's dimensions and the checks of this stage's inputs (refusals thrown, as gearError). */
 export function spurGearDimensions(spec: SpurGearSpec): SpurGearDimensions & { alpha: number; rb: number; ra: number; rf: number; r: number; psi: number; mn: number; mt: number; beta: number; alphaN: number; rs: number; root?: RackRoot } {
+  assertGearObject(spec, 'spurGear spec');
   const z = spec.teeth, b = spec.faceWidth, helical = spec.helixAngle !== undefined && spec.helixAngle !== 0;
   // Spur: `module`. Helical: the normal module, β and the hand, named so (a transverse module is never taken for it).
   let m: number, beta = 0;
@@ -501,6 +518,7 @@ export function spurGearProfile(spec: SpurGearSpec): { pieces: Piece[]; bore: Pi
   // The bore: two half circles clockwise (a hole in the face).
   const bd = spec.boreDiameter ?? 0, rim = spec.minimumRim ?? m, bore: Piece[] = [];
   if (!(Number.isFinite(bd) && bd >= 0)) throw gearError('INVALID_INPUT', 'boreDiameter must be a number of mm, 0 or more');
+  if (!(Number.isFinite(rim) && rim >= 0)) throw gearError('INVALID_INPUT', 'minimumRim must be a number of mm, 0 or more');
   if (bd > 0) {
     if (!(bd / 2 <= g.rf - rim)) throw gearError('BORE_INTERSECTION', `a bore of ${bd} mm leaves less than the ${rim} mm rim below the root circle (Ø${(2 * g.rf).toFixed(3)} mm): at most Ø${(2 * (g.rf - rim)).toFixed(3)} (a geometric margin, not a strength check)`);
     bore.push({ role: 'bore', tooth: 1, curve: arcCurve('b', bd / 2, 0, -Math.PI) }, { role: 'bore', tooth: 2, curve: arcCurve('b', bd / 2, -Math.PI, -Math.PI) });
@@ -522,7 +540,8 @@ export function spurGearProfile(spec: SpurGearSpec): { pieces: Piece[]; bore: Pi
  * the far face), `.bore#1`/`#2`.
  */
 export function spurGear(spec: SpurGearSpec, options: { readonly id?: string } = {}): { brep: Brep; report: SpurGearReport } {
-  const id = safeId(options.id ?? 'gear');
+  assertGearObject(spec, 'spurGear spec');
+  const id = safeId(resolveGearOptionsId(options, 'gear'));
   const { pieces, bore, report: flat } = spurGearProfile(spec);
   // (A fillet's later faces: `filletL2#k`, `filletL3#k` — the tooth last, so a helical gear's axial segments, `#k.2`, stay apart, D131.)
   const nameOf = (p: Piece) => p.role === 'bore' ? `${id}.bore#${p.tooth}` : `${id}.${p.role}${p.part ? p.part + 1 : ''}#${p.tooth}`;

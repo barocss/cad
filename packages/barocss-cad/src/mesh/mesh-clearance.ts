@@ -7,6 +7,7 @@
 // distances (Ericson 5.1.5 and 5.1.9). It replaces the studio's box-pruned all-pairs search (RM6) and its vertex-only
 // clearance (A2.2). No allocation per pair.
 import { triangleBvh, type TriangleBvh } from './triangle-bvh.js';
+import { kernelRefusal } from '../core/barocss-error.js';
 import { clamp } from '../core/vec3.js';
 
 export interface MeshClearance {
@@ -26,8 +27,19 @@ export interface MeshClearanceOptions {
 const TA = new Float64Array(9), TB = new Float64Array(9), CP = new Float64Array(6), BEST = new Float64Array(6);
 let stack = new Int32Array(512);
 
+const isMeshBuf = (v: unknown): v is ArrayLike<number> =>
+  Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView) && !(v instanceof BigInt64Array) && !(v instanceof BigUint64Array));
+
 /** The least distance between two meshes' surfaces (squared internally; exact up to rounding), with the closest points. */
 export function meshClearance(pa: ArrayLike<number>, ia: ArrayLike<number>, pb: ArrayLike<number>, ib: ArrayLike<number>, options: MeshClearanceOptions = {}): MeshClearance {
+  if (
+    !isMeshBuf(pa) || !isMeshBuf(ia) || !isMeshBuf(pb) || !isMeshBuf(ib)
+    || pa.length % 3 !== 0 || ia.length % 3 !== 0 || pb.length % 3 !== 0 || ib.length % 3 !== 0
+    || (ia.length > 0 && pa.length < 3) || (ib.length > 0 && pb.length < 3)
+    || (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)))
+  ) {
+    throw kernelRefusal('mesh-clearance', 'INPUT', '[INPUT] meshClearance requires positions and indices as numeric arrays or typed arrays divisible by 3.');
+  }
   if (!(ia.length >= 3 && ib.length >= 3)) return { distance: Infinity, pointA: null, pointB: null, triangleA: -1, triangleB: -1 };
   const A = options.bvhA ?? triangleBvh(pa, ia), B = options.bvhB ?? triangleBvh(pb, ib);
   if (A.order.length === 0 || B.order.length === 0 || A.box.length < 6 || B.box.length < 6) {

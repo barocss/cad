@@ -7,6 +7,12 @@
 // - `none`: clean monolithic bent/machined 90° L-bracket
 // - Both perpendicular legs support 1 or 2 circular clearance holes or obround adjustment slots.
 import {
+  assertFrameSpecObject,
+  resolveFrameFail,
+  resolveFrameTag,
+  type FrameHardwareFail,
+} from './profile-helpers.js';
+import {
   booleanAnalytic,
   brepFromPrismatic,
   checkBrep,
@@ -173,8 +179,12 @@ function legHolePositions(
 export function buildFrameCornerBracket(
   spec: FrameCornerBracketSpec,
   at: string,
-  fail: (code: 'INPUT' | 'PARAMETER' | 'GEOMETRY', message: string) => never,
+  fail: FrameHardwareFail,
 ): Brep {
+  const resolvedFail: FrameHardwareFail = resolveFrameFail(fail, 'frame-corner-bracket');
+  fail = resolvedFail;
+  assertFrameSpecObject<FrameCornerBracketSpec>(spec, 'frame-corner-bracket', fail);
+  at = resolveFrameTag(at, 'corner_bracket', 'frame-corner-bracket', fail);
   const {
     gussetStyle,
     legLength,

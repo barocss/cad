@@ -14,7 +14,7 @@
 // ellipse a = ρ / cos β along the rack, b = ρ across (the normal section's circle, cut at β), exact as a rational arc.
 import type { Brep } from '@barocss/cad/plugin';
 import type { Curve } from '@barocss/cad/plugin';
-import { gearError, inv, spurGearDimensions, extrudedProfile, safeId, lineCurve, exactProfile, teethNear, nearSegments, segmentsCross, segmentDistance, pointSegment, orient, type GearDiagnostic, type SpurGearSpec } from './gear.js';
+import { assertGearObject, gearError, inv, resolveGearOptionsId, spurGearDimensions, extrudedProfile, safeId, lineCurve, exactProfile, teethNear, nearSegments, segmentsCross, segmentDistance, pointSegment, orient, type GearDiagnostic, type SpurGearSpec } from './gear.js';
 
 /** Version 0 of the rack's inputs (lengths in mm). */
 export interface SpurRackSpec {
@@ -56,6 +56,7 @@ const MAX_RACK_TEETH = 500;
 
 /** The rack's dimensions and its input checks (refusals thrown, as gearError). */
 export function spurRackDimensions(spec: SpurRackSpec): SpurRackReport & { alpha: number; alphaN: number; s: number; mn: number; beta: number; shear: number; fillet?: RackFillet } {
+  assertGearObject(spec, 'spurRack spec');
   const n = spec.teeth, H = spec.height, helical = spec.helixAngle !== undefined && spec.helixAngle !== 0;
   let m: number, beta = 0;
   if (helical) {
@@ -72,6 +73,7 @@ export function spurRackDimensions(spec: SpurRackSpec): SpurRackReport & { alpha
   if (!(Number.isInteger(n) && n >= 1 && n <= MAX_RACK_TEETH)) throw gearError('INVALID_INPUT', `teeth must be a whole number from 1 to ${MAX_RACK_TEETH}`);
   if (!(Number.isFinite(spec.faceWidth) && spec.faceWidth > 0 && spec.faceWidth <= 10000)) throw gearError('INVALID_INPUT', 'faceWidth must be a number of mm above 0');
   const alphaDeg = spec.pressureAngle ?? 20;
+  if (!Number.isFinite(alphaDeg)) throw gearError('INVALID_INPUT', 'pressureAngle must be a finite number');
   if (alphaDeg !== 20) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${alphaDeg}°: only 20° in this stage`);
   // (Helical: the transverse section — pitch π m_t, pressure angle α_t, heights in m_n — sliding along the rack as it
   // rises: −tan β for a right-hand label, +tan β for a left.)
@@ -120,7 +122,8 @@ function ellipseArc(cx: number, cy: number, a: number, b: number, t0: number, sw
  * root's `.filletL#k`, `.filletR#k` (R12b.1b).
  */
 export function spurRack(spec: SpurRackSpec, options: { readonly id?: string } = {}): { brep: Brep; report: SpurRackReport } {
-  const id = safeId(options.id ?? 'rack'), d = spurRackDimensions(spec), m = d.mn, H = spec.height, n = spec.teeth;
+  assertGearObject(spec, 'spurRack spec');
+  const id = safeId(resolveGearOptionsId(options, 'rack')), d = spurRackDimensions(spec), m = d.mn, H = spec.height, n = spec.teeth;
   const p = d.pitch, t = Math.tan(d.alpha), ha = d.addendum, hf = d.dedendum, L = d.length;
   const out: { name: string; curve: Curve }[] = [], line = (name: string, a: [number, number], b: [number, number]) => out.push({ name, curve: lineCurve('l', [a[0], a[1], 0], [b[0], b[1], 0]) });
   // Counter-clockwise: along the back, up the far end, the teeth from the far end back to x 0, down the near end.

@@ -21,7 +21,7 @@
 // same plane (each section point of the worm's transverse outline carried to where its helix crosses the plane).
 import type { Brep } from '@barocss/cad/plugin';
 import type { Curve, Point } from '@barocss/cad/plugin';
-import { gearError, inv, arcCurve, reversed, lineCurve, safeId, bezierKnots, flankPoles, flankDeviation, extrudedProfile, twistDeviation, exactProfile, spurGearDimensions, segmentsCross, pointSegment, type GearDiagnostic, type SpurGearSpec, type ProfileTwist } from './gear.js';
+import { assertGearObject, gearError, inv, resolveGearOptionsId, arcCurve, reversed, lineCurve, safeId, bezierKnots, flankPoles, flankDeviation, extrudedProfile, twistDeviation, exactProfile, spurGearDimensions, segmentsCross, pointSegment, type GearDiagnostic, type SpurGearSpec, type ProfileTwist } from './gear.js';
 
 /** Version 0 of a cylindrical worm's inputs (lengths in mm). */
 export interface WormSpec {
@@ -66,6 +66,7 @@ const MAX_FLANK = 20, PER_FACE = 5, MAX_SEGMENTS = 128, PER_SEGMENT = 4;
 
 /** The worm's dimensions and the values the solid and the pair need; refusals typed. */
 export function wormDimensions(spec: WormSpec) {
+  assertGearObject(spec, 'worm spec');
   const m = spec.axialModule, z1 = spec.starts, d1 = spec.diameter, L = spec.length, form = spec.form ?? 'ZI';
   if (form === 'ZN' || form === 'ZK' || form === 'ZC') throw gearError('UNSUPPORTED_GEAR_KIND', `a ${form} worm (${form === 'ZN' ? 'straight in the normal section' : form === 'ZK' ? 'cut by a disc' : 'concave, circular in the axial section'}): ZI and ZA only in this stage`);
   if (form !== 'ZI' && form !== 'ZA') throw gearError('INVALID_INPUT', `worm form ${String(form)}: 'ZI' or 'ZA'`);
@@ -135,7 +136,8 @@ interface Side { readonly name: string; readonly curve: Curve }
  * `.bore#1/2`; along the axis in segments `.2` … as a helical gear's.
  */
 export function worm(spec: WormSpec, options: { readonly id?: string } = {}): { brep: Brep; report: WormReport } {
-  const id = safeId(options.id ?? 'worm'), g = wormDimensions(spec), tol = spec.profileTolerance ?? 1e-4 * g.mn;
+  assertGearObject(spec, 'worm spec');
+  const id = safeId(resolveGearOptionsId(options, 'worm')), g = wormDimensions(spec), tol = spec.profileTolerance ?? 1e-4 * g.mn;
   if (!(Number.isFinite(tol) && tol > 0)) throw gearError('INVALID_INPUT', 'profileTolerance must be a number of mm above 0');
   const secTol = 0.75 * tol, twistTol = tol - secTol;
   // The flank: ZI the involute's roll t0 → t1, ZA the spiral's radius; as few pieces as the section's share asks.
@@ -183,6 +185,31 @@ export function worm(spec: WormSpec, options: { readonly id?: string } = {}): { 
 /** The cylindrical worm wheel's spec (R12b.5): a helical gear at β = γ of the worm's hand, its normal module m_x cos γ. */
 export function wormWheelSpec(w: WormSpec, wheel: { readonly teeth: number; readonly faceWidth: number } & Omit<SpurGearSpec, 'teeth' | 'faceWidth' | 'module' | 'normalModule' | 'helixAngle' | 'hand'>): SpurGearSpec {
   const g = wormDimensions(w);
+  assertGearObject(wheel, 'wormWheelSpec wheel');
+  if (!(Number.isInteger(wheel.teeth) && wheel.teeth >= 1 && wheel.teeth <= 200)) {
+    throw gearError('INVALID_INPUT', 'wheel.teeth must be a whole number from 1 to 200');
+  }
+  if (!(Number.isFinite(wheel.faceWidth) && wheel.faceWidth > 0 && wheel.faceWidth <= 10000)) {
+    throw gearError('INVALID_INPUT', 'wheel.faceWidth must be a number of mm above 0');
+  }
+  if (wheel.pressureAngle !== undefined && !(Number.isFinite(wheel.pressureAngle) && wheel.pressureAngle >= 12 && wheel.pressureAngle <= 35)) {
+    throw gearError('INVALID_INPUT', 'wheel.pressureAngle must be a finite number between 12° and 35°');
+  }
+  if (wheel.profileShiftCoefficient !== undefined && !Number.isFinite(wheel.profileShiftCoefficient)) {
+    throw gearError('INVALID_INPUT', 'wheel.profileShiftCoefficient must be a number');
+  }
+  if (wheel.boreDiameter !== undefined && !(Number.isFinite(wheel.boreDiameter) && wheel.boreDiameter >= 0)) {
+    throw gearError('INVALID_INPUT', 'wheel.boreDiameter must be a number of mm, 0 or more');
+  }
+  if (wheel.toothThicknessReduction !== undefined && !(Number.isFinite(wheel.toothThicknessReduction) && wheel.toothThicknessReduction >= 0)) {
+    throw gearError('INVALID_INPUT', 'wheel.toothThicknessReduction must be a number of mm, 0 or more');
+  }
+  if (wheel.profileTolerance !== undefined && !(Number.isFinite(wheel.profileTolerance) && wheel.profileTolerance > 0)) {
+    throw gearError('INVALID_INPUT', 'wheel.profileTolerance must be a number of mm above 0');
+  }
+  if (wheel.minimumRim !== undefined && !(Number.isFinite(wheel.minimumRim) && wheel.minimumRim >= 0)) {
+    throw gearError('INVALID_INPUT', 'wheel.minimumRim must be a number of mm, 0 or more');
+  }
   return { ...(w.pressureAngle !== undefined ? { pressureAngle: w.pressureAngle } : {}), ...wheel, normalModule: g.mn, helixAngle: g.gamma * 180 / Math.PI, hand: w.hand };
 }
 

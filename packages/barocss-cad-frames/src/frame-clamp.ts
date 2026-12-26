@@ -1,4 +1,11 @@
-import { circleHoleProfile as circleProfile } from './profile-helpers.js';
+import {
+  assertFrameObject,
+  assertFramePlacement,
+  assertFrameSpecObject,
+  circleHoleProfile as circleProfile,
+  resolveFrameFail,
+  resolveFrameTag,
+} from './profile-helpers.js';
 // Structural bolted Tube Clamp / Pipe Saddle (U-strap & single-ear P-clip) builder (#2833).
 //
 // Builds exact watertight analytical B-rep DIN 3567-style bolted U-strap and P-clip clamps with
@@ -86,6 +93,10 @@ export function buildFrameClampSolid(
   at: string,
   fail: EnclosureFail,
 ): Brep {
+  fail = resolveFrameFail(fail, 'frame-clamp');
+  assertFrameObject(frame, 'frame-clamp', fail);
+  assertFrameSpecObject<FrameClampParams>(params, 'frame-clamp', fail);
+  at = resolveFrameTag(at, 'clamp', 'frame-clamp', fail);
   const {
     center,
     style,
@@ -131,6 +142,7 @@ export function buildFrameClampSolid(
     }
   }
 
+  assertFramePlacement(frame, 'frame-clamp', fail);
   // Extrude the (u, z) cross-section symmetrically along v in [-bandWidth/2, +bandWidth/2].
   const section = clampSectionProfile(style, rIn, thickness, earLength, zC, -embed);
   const strapPrism = prismaticFromProfile({

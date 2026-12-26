@@ -1,4 +1,11 @@
-import { circleHoleProfile } from './profile-helpers.js';
+import {
+  assertFrameObject,
+  assertFramePlacement,
+  assertFrameSpecObject,
+  circleHoleProfile,
+  resolveFrameFail,
+  resolveFrameTag,
+} from './profile-helpers.js';
 // Structural weldment bolted splice / fish plate builder (#2837).
 //
 // Builds an exact analytical B-rep rectangular or corner-chamfered structural splice plate
@@ -68,6 +75,8 @@ export function computeFrameSpliceBoltCenters(
   >,
   fail: EnclosureFail,
 ): XY[] {
+  fail = resolveFrameFail(fail, 'frame-splice');
+  assertFrameSpecObject(params, 'frame-splice', fail);
   const {
     length,
     width,
@@ -150,6 +159,10 @@ export function buildFrameSplicePlate(
   at: string,
   fail: EnclosureFail,
 ): Brep {
+  fail = resolveFrameFail(fail, 'frame-splice');
+  assertFrameObject(frame, 'frame-splice', fail);
+  assertFrameSpecObject<FrameSpliceParams>(params, 'frame-splice', fail);
+  at = resolveFrameTag(at, 'splice', 'frame-splice', fail);
   const { center, length, width, thickness, chamfer, boltDiameter, angleDeg, embed } = params;
   if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
     fail('PARAMETER', 'frame-splice center must be finite [u, v] coordinates');
@@ -170,6 +183,7 @@ export function buildFrameSplicePlate(
     height: thickness + embed,
     tag: `${at}.splice`,
   });
+  assertFramePlacement(frame, 'frame-splice', fail);
   const local = brepFromPrismatic(prism, { id: `${at}_splice` });
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
   const placed = transformBrep(local, frameAffine(frame, center[0], center[1], angleRad));

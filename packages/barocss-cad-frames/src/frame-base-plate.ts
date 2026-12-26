@@ -1,4 +1,11 @@
-import { circleHoleProfile } from './profile-helpers.js';
+import {
+  assertFrameObject,
+  assertFramePlacement,
+  assertFrameSpecObject,
+  circleHoleProfile,
+  resolveFrameFail,
+  resolveFrameTag,
+} from './profile-helpers.js';
 // Structural weldment bolted base plate / mounting foot builder (#2785).
 //
 // Builds an exact analytical rounded-rectangle plate with optional 4-bolt or 2-bolt anchor clearance holes
@@ -62,6 +69,10 @@ export function buildFrameBasePlate(
   at: string,
   fail: EnclosureFail,
 ): Brep {
+  fail = resolveFrameFail(fail, 'frame-base-plate');
+  assertFrameObject(frame, 'frame-base-plate', fail);
+  assertFrameSpecObject<FrameBasePlateParams>(params, 'frame-base-plate', fail);
+  at = resolveFrameTag(at, 'base_plate', 'frame-base-plate', fail);
   const {
     center,
     width,
@@ -156,6 +167,7 @@ export function buildFrameBasePlate(
       top: `${at}.face`,
     },
   });
+  assertFramePlacement(frame, 'frame-base-plate', fail);
   const localBrep = brepFromPrismatic(prism, { id: `${at}_base_plate` });
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
   const placement = frameAffine(frame, center[0], center[1], angleRad);

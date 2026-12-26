@@ -10,7 +10,7 @@
 // same hand as its space gear; an internal pair is of one hand).
 import type { Brep } from '@barocss/cad/plugin';
 import type { Curve } from '@barocss/cad/plugin';
-import { gearError, isGearError, inv, spurGearDimensions, spurGearProfile, extrudedProfile, helixTwist, arcCurve, reversed, safeId, exactProfile, segmentsCross, pointSegment, orient, flankPoles, flankDeviation, bezierKnots, envelopeBreaks, envelopePoles, envelopeDeviation, type Envelope, type GearDiagnostic, type SpurGearSpec, type SpurGearReport } from './gear.js';
+import { assertGearObject, gearError, isGearError, inv, resolveGearOptionsId, spurGearDimensions, spurGearProfile, extrudedProfile, helixTwist, arcCurve, reversed, safeId, exactProfile, segmentsCross, pointSegment, orient, flankPoles, flankDeviation, bezierKnots, envelopeBreaks, envelopePoles, envelopeDeviation, type Envelope, type GearDiagnostic, type SpurGearSpec, type SpurGearReport } from './gear.js';
 import type { Point } from '@barocss/cad/plugin';
 
 /** Version 0 of the internal gear's inputs (lengths in mm). */
@@ -118,13 +118,15 @@ function largestTipRadius(rb0: number, ra0: number, psi0: number, m: number): nu
 interface Shaper { readonly z0: number; readonly x0: number; readonly rho: number; readonly ac: number; readonly alphaC: number; readonly ra0: number; readonly rf: number; readonly S: ShaperRoot; readonly rStart: number; readonly crossing: boolean; readonly thetaJ: number }
 function shaperOf(spec: InternalGearSpec, m: number, z2: number, r2: number, rb2: number, ra2: number, psiS: number, alpha: number): Shaper {
   const c = spec.cutter;
-  if (!c || !(Number.isInteger(c.teeth) && c.teeth >= 8 && c.teeth <= z2 - 4)) throw gearError('INVALID_INPUT', `a shaper-cut ring needs its cutter's teeth: a whole number from 8 to ${z2 - 4}`);
+  if (!c || typeof c !== 'object' || Array.isArray(c) || !(Number.isInteger(c.teeth) && c.teeth >= 8 && c.teeth <= z2 - 4)) throw gearError('INVALID_INPUT', `a shaper-cut ring needs its cutter's teeth: a whole number from 8 to ${z2 - 4}`);
   const z0 = c.teeth, x0 = c.profileShiftCoefficient ?? 0;
-  if (!(Number.isFinite(x0) && x0 >= MIN_SHIFT && x0 <= MAX_SHIFT)) throw gearError('UNSUPPORTED_PROFILE_SHIFT', `the cutter's shift ${x0}: from ${MIN_SHIFT} to ${MAX_SHIFT}`);
+  if (!Number.isFinite(x0)) throw gearError('INVALID_INPUT', 'cutter.profileShiftCoefficient must be a number');
+  if (!(x0 >= MIN_SHIFT && x0 <= MAX_SHIFT)) throw gearError('UNSUPPORTED_PROFILE_SHIFT', `the cutter's shift ${x0}: from ${MIN_SHIFT} to ${MAX_SHIFT}`);
   const r0 = m * z0 / 2, rb0 = r0 * Math.cos(alpha), ra0 = r0 + (1.25 + x0) * m, psi0 = m * (Math.PI / 2 + 2 * x0 * Math.tan(alpha)) / (2 * r0) + inv(alpha);
   // (The tip radius: the toolmaker's; by default the basic rack's 0.38 m, or 80% of the largest the cutter's tip holds
   // when that is less — a pinion cutter's 1.25 m addendum leaves a narrow tip. Either way an estimate, said so.)
   const rho = c.tipRadius ?? Math.min(0.38 * m, 0.8 * largestTipRadius(rb0, ra0, psi0, m));
+  if (!Number.isFinite(rho)) throw gearError('INVALID_INPUT', 'cutter.tipRadius must be a finite number');
   // The cutting distance, the cutter's tooth filling the ring's space on their pitch circles: z2 (ψ_s − inv α_c) =
   // z0 (ψ0 − inv α_c), so inv α_c = (z2 ψ_s − z0 ψ0)/(z2 − z0); a_c = m (z2 − z0) cos α / (2 cos α_c).
   const target = (z2 * psiS - z0 * psi0) / (z2 - z0);
@@ -198,6 +200,7 @@ export function internalGearDimensions(spec: InternalGearSpec): {
   r: number; rb: number; ra: number; rf: number; rim: number; mn: number; mt: number; alpha: number; alphaN: number; beta: number; x: number;
   space: SpurGearSpec; sd: ReturnType<typeof spurGearDimensions>; spaceWidth: number; pitch: number; shaper?: Shaper;
 } {
+  assertGearObject(spec, 'internalGear spec');
   const z = spec.teeth, x = spec.profileShiftCoefficient ?? 0;
   if (!(Number.isInteger(z) && z >= 8 && z <= 200)) throw gearError('INVALID_INPUT', 'an internal gear takes a whole number of teeth from 8 to 200');
   if (!Number.isFinite(x)) throw gearError('INVALID_INPUT', 'profileShiftCoefficient must be a number');
@@ -230,6 +233,7 @@ export function internalGearDimensions(spec: InternalGearSpec): {
   const shaper = shaperCut ? shaperOf(spec, mn, z, r, rb, ra, sd.psi, sd.alpha) : undefined, rf = shaper ? shaper.rf : r + (1.25 + x) * mn;
   const R = spec.rimDiameter / 2, rimMin = spec.minimumRim ?? mn;
   if (!(Number.isFinite(R) && R > 0)) throw gearError('INVALID_INPUT', 'rimDiameter must be a number of mm above 0');
+  if (!(Number.isFinite(rimMin) && rimMin >= 0)) throw gearError('INVALID_INPUT', 'minimumRim must be a number of mm, 0 or more');
   if (!(R >= rf + rimMin)) throw gearError('RIM_INTERSECTION', `a rim of Ø${spec.rimDiameter} mm leaves less than the ${rimMin} mm rim beyond the root circle (Ø${(2 * rf).toFixed(3)} mm): at least Ø${(2 * (rf + rimMin)).toFixed(3)} (a geometric margin, not a strength check)`);
   return { r, rb, ra, rf, rim: R, mn, mt: sd.mt, alpha: sd.alpha, alphaN: sd.alphaN, beta: sd.beta, x, space, sd, spaceWidth: sd.toothThickness, pitch: sd.circularPitch, ...(shaper ? { shaper } : {}) };
 }
@@ -247,7 +251,8 @@ function turned(c: Curve, a: number): Curve {
  * helical gear's (`#k.2` …).
  */
 export function internalGear(spec: InternalGearSpec, options: { readonly id?: string } = {}): { brep: Brep; report: InternalGearReport } {
-  const id = safeId(options.id ?? 'ring'), d = internalGearDimensions(spec), z = spec.teeth;
+  assertGearObject(spec, 'internalGear spec');
+  const id = safeId(resolveGearOptionsId(options, 'ring')), d = internalGearDimensions(spec), z = spec.teeth;
   if (d.shaper) return shaperCutRing(spec, d, id);
   let prof: ReturnType<typeof spurGearProfile>;
   try { prof = spurGearProfile(d.space); }

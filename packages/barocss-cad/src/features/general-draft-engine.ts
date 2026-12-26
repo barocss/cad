@@ -177,9 +177,25 @@ export interface PreFilletedWallDraftResult {
 
 type XY = readonly [number, number];
 
-function safeId(raw: string): string {
+function safeId(raw: unknown): string {
+  if (typeof raw !== 'string') throw new BrepError('INPUT', '[INVALID_INPUT] Draft id must be a string.');
   const s = raw.replace(/[^A-Za-z0-9_-]/g, '_');
   return /^[A-Za-z_]/.test(s) ? s : `_${s}`;
+}
+
+function assertDraftArgs<T extends object>(brep: unknown, options: unknown): asserts options is T {
+  const b = brep as Partial<Brep> | null | undefined;
+  if (
+    !b || typeof b !== 'object' || Array.isArray(b)
+    || !Array.isArray(b.bodies) || !Array.isArray(b.shells) || !Array.isArray(b.faces)
+    || !Array.isArray(b.loops) || !Array.isArray(b.coedges) || !Array.isArray(b.edges)
+    || !Array.isArray(b.vertices) || b.faces.length === 0
+  ) {
+    throw new BrepError('INPUT', '[INVALID_INPUT] Draft requires a valid non-empty B-rep.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new BrepError('INPUT', '[INVALID_INPUT] Draft options must be an object.');
+  }
 }
 
 function stableFaceName(face: BrepFace): string {
@@ -378,6 +394,13 @@ function resolveNeutralCoord(brep: Brep, pullDir: Point, neutralPlane?: number |
     }
     return neutralPlane;
   }
+  if (
+    !neutralPlane || typeof neutralPlane !== 'object' || Array.isArray(neutralPlane)
+    || !Array.isArray(neutralPlane.origin) || neutralPlane.origin.length !== 3
+    || neutralPlane.origin.some(v => !Number.isFinite(v))
+  ) {
+    throw new BrepError('INPUT', '[INVALID_INPUT] neutralPlane must be a finite number or { origin, normal? }.');
+  }
   if (neutralPlane.normal) {
     const nn = normalizePullDir(neutralPlane.normal);
     if (Math.abs(dot(nn, pullDir)) < 0.999) {
@@ -520,6 +543,7 @@ export function analyzeDraftTangentChain(
   brep: Brep,
   options: DraftTangentChainOptions,
 ): DraftTangentChainReport {
+  assertDraftArgs<DraftTangentChainOptions>(brep, options);
   const pullDir = normalizePullDir(options.pullDirection);
   const tolDeg = options.tangentToleranceDeg ?? 2.0;
   if (!Number.isFinite(tolDeg) || tolDeg < 0 || tolDeg > 45) {
@@ -632,6 +656,7 @@ export function draftWallsNeutralPlane(
   brep: Brep,
   options: NeutralPlaneDraftOptions,
 ): NeutralPlaneDraftResult {
+  assertDraftArgs<NeutralPlaneDraftOptions>(brep, options);
   const working = ensureNamedFacesAndEdges(brep);
   const pullDir = normalizePullDir(options.pullDirection);
   const angleRad = validateAngleDeg(options.angleDeg, 'angleDeg');
@@ -736,11 +761,19 @@ function buildPartingHeightField(
 }
 
 function samplePartingPoints(brep: Brep, options: PartingLineDraftOptions): readonly Point[] | null {
-  if (options.partingCurve) {
+  if (options.partingCurve !== undefined) {
     if (Array.isArray(options.partingCurve)) {
-      return options.partingCurve as readonly Point[];
+      const arr = options.partingCurve as readonly Point[];
+      if (arr.length < 2 || arr.some(p => !Array.isArray(p) || p.length !== 3 || p.some(v => !Number.isFinite(v)))) {
+        throw new BrepError('INPUT', '[INVALID_INPUT] partingCurve point array must have >= 2 finite 3D points.');
+      }
+      return arr;
     }
     const curve = options.partingCurve as Curve;
+    if (!curve || typeof curve !== 'object' || !Array.isArray(curve.knots) || !Array.isArray(curve.controlPoints)) {
+      throw new BrepError('INPUT', '[INVALID_INPUT] partingCurve must be a 3D point array or NURBS Curve.');
+    }
+    validateCurve(curve);
     const [t0, t1] = curveDomain(curve);
     const n = 96;
     const pts: Point[] = [];
@@ -749,20 +782,25 @@ function samplePartingPoints(brep: Brep, options: PartingLineDraftOptions): read
     }
     return pts;
   }
-  if (options.partingEdges && options.partingEdges.length > 0) {
-    const pts: Point[] = [];
-    for (const ref of options.partingEdges) {
-      const ed = brep.edges.find(e => e.name === ref || e.id === ref || stableEdgeName(e) === ref);
-      if (!ed) {
-        throw new BrepError('INPUT', `[INVALID_INPUT] No parting edge named '${ref}' found on B-rep.`);
-      }
-      const [t0, t1] = curveDomain(ed.curve);
-      const steps = isLineCurve(ed.curve) ? 4 : 24;
-      for (let i = 0; i <= steps; i++) {
-        pts.push(evaluateCurve(ed.curve, t0 + ((t1 - t0) * i) / steps));
-      }
+  if (options.partingEdges !== undefined) {
+    if (!Array.isArray(options.partingEdges)) {
+      throw new BrepError('INPUT', '[INVALID_INPUT] partingEdges must be an array of edge names.');
     }
-    return pts;
+    if (options.partingEdges.length > 0) {
+      const pts: Point[] = [];
+      for (const ref of options.partingEdges) {
+        const ed = brep.edges.find(e => e.name === ref || e.id === ref || stableEdgeName(e) === ref);
+        if (!ed) {
+          throw new BrepError('INPUT', `[INVALID_INPUT] No parting edge named '${ref}' found on B-rep.`);
+        }
+        const [t0, t1] = curveDomain(ed.curve);
+        const steps = isLineCurve(ed.curve) ? 4 : 24;
+        for (let i = 0; i <= steps; i++) {
+          pts.push(evaluateCurve(ed.curve, t0 + ((t1 - t0) * i) / steps));
+        }
+      }
+      return pts;
+    }
   }
   return null;
 }
@@ -1408,6 +1446,10 @@ export function draftFromPartingLine(
   brep: Brep,
   options: PartingLineDraftOptions,
 ): PartingLineDraftResult {
+  assertDraftArgs<PartingLineDraftOptions>(brep, options);
+  if (options.mode !== undefined && options.mode !== 'one-sided' && options.mode !== 'two-sided' && options.mode !== 'step') {
+    throw new BrepError('INPUT', `[INVALID_INPUT] mode must be 'one-sided', 'two-sided', or 'step' (got ${String(options.mode)}).`);
+  }
   const working = ensureNamedFacesAndEdges(brep);
   const pullDir = normalizePullDir(options.pullDirection);
   const angle1Rad = validateAngleDeg(options.angleDeg, 'angleDeg');
@@ -2301,6 +2343,7 @@ export function draftPreFilletedWalls(
   brep: Brep,
   options: PreFilletedWallDraftOptions,
 ): PreFilletedWallDraftResult {
+  assertDraftArgs<PreFilletedWallDraftOptions>(brep, options);
   const working = ensureNamedFacesAndEdges(brep);
   const pullDir = normalizePullDir(options.pullDirection);
   validateAngleDeg(options.angleDeg, 'angleDeg');

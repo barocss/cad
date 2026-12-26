@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { meshClearance, triangleBvh, voxelInsideFlags } from '../dist/index.js';
+import { BarocssError, meshClearance, triangleBvh, voxelInsideFlags } from '../dist/index.js';
 
 function unitCubeMesh() {
   const positions = new Float64Array([
@@ -109,4 +109,26 @@ test('#3875 voxelInsideFlags rejects invalid spacing/grid dimensions and truncat
   const actual = voxelInsideFlags(positions, trailing, origin, 2.5, [6, 6, 6]);
   assert.deepEqual(actual, expected);
   assert.ok(actual.some(v => v === 1), 'interior cube voxels must be flagged inside');
+});
+
+test('meshClearance admission guard rejects non-array arguments, DataView, non-multiple-of-3 buffers, and malformed options with BarocssError', () => {
+  const { positions, indices } = unitCubeMesh();
+  const isMeshClearanceInputError = err =>
+    err instanceof BarocssError && !(err instanceof TypeError) && err.code === 'INPUT';
+  const dv = new DataView(new ArrayBuffer(24));
+
+  assert.throws(() => meshClearance({ positions, indices }, { positions, indices }), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(null, indices, positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, undefined, positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, 'bad', indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, positions, { length: 3 }), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(dv, indices, positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance([0, 0], [0, 1, 2], positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, [0, 1], positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, [0, 0, 0, 1], indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, positions, [0, 1, 2, 0]), isMeshClearanceInputError);
+  assert.throws(() => meshClearance([], [0, 1, 2], positions, indices), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, [], [0, 1, 2]), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, positions, indices, null), isMeshClearanceInputError);
+  assert.throws(() => meshClearance(positions, indices, positions, indices, []), isMeshClearanceInputError);
 });

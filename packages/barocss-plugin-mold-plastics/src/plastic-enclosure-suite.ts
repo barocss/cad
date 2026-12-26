@@ -80,6 +80,59 @@ function makeDiagnosticFail(featureLabel: string): EnclosureFail {
   };
 }
 
+function isPlasticBrepLike(value: unknown): value is Brep {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const b = value as Record<string, unknown>;
+  return (
+    Array.isArray(b.bodies)
+    && Array.isArray(b.shells)
+    && Array.isArray(b.faces)
+    && Array.isArray(b.loops)
+    && Array.isArray(b.coedges)
+    && Array.isArray(b.edges)
+    && Array.isArray(b.vertices)
+    && b.faces.length > 0
+  );
+}
+
+function assertPlasticEntryArgs<T extends object>(
+  target: unknown,
+  options: unknown,
+  label: string,
+): asserts options is T {
+  if (!isPlasticBrepLike(target)) {
+    plasticFail('INPUT', `${label}: target must be a valid non-empty B-Rep`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Pass a valid closed or shelled host enclosure B-Rep as `target`.',
+    });
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    plasticFail('INPUT', `${label}: options must be an object`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: `Pass a valid options object to ${label}.`,
+    });
+  }
+  const opts = options as { id?: unknown; face?: unknown; plane?: unknown };
+  if (opts.id !== undefined && typeof opts.id !== 'string') {
+    plasticFail('INPUT', `${label}: options.id must be a string`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Pass a string feature ID or omit `id`.',
+    });
+  }
+  if (opts.face !== undefined && typeof opts.face !== 'string') {
+    plasticFail('INPUT', `${label}: options.face must be a string face name`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Pass a named planar host face string or omit `face`.',
+    });
+  }
+  if (opts.plane !== undefined && (!opts.plane || typeof opts.plane !== 'object' || Array.isArray(opts.plane))) {
+    plasticFail('INPUT', `${label}: options.plane must be an object with origin and normal`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Pass `plane: { origin: [x, y, z], normal: [nx, ny, nz] }` or omit `plane`.',
+    });
+  }
+}
+
 function verifyStrictPlasticBrep(brep: Brep, label: string): Brep {
   const report = checkBrep(brep, { strict: true });
   if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
@@ -459,6 +512,7 @@ export function plasticRibNetwork(
   target: Brep,
   options: PlasticRibNetworkOptions,
 ): PlasticRibNetworkResult {
+  assertPlasticEntryArgs<PlasticRibNetworkOptions>(target, options, 'rib-network');
   const id = options.id ?? 'rib_net';
   const { lines, thickness } = options;
   const draftDeg = options.draftDeg ?? 1.5;
@@ -780,6 +834,7 @@ export function plasticMountingBoss(
   target: Brep,
   options: PlasticMountingBossOptions,
 ): PlasticMountingBossResult {
+  assertPlasticEntryArgs<PlasticMountingBossOptions>(target, options, 'mounting-boss');
   const id = options.id ?? 'mounting_boss';
   if (
     options.insertSize !== undefined
@@ -1267,6 +1322,7 @@ export function plasticSnapFit(
   target: Brep,
   options: PlasticSnapFitOptions,
 ): PlasticSnapFitResult {
+  assertPlasticEntryArgs<PlasticSnapFitOptions>(target, options, 'snap-fit');
   const id = options.id ?? 'snap_fit';
   if (options.style !== 'cantilever' && options.style !== 'annular') {
     plasticFail('PARAMETER', `snap-fit style ("${String((options as { style?: unknown }).style)}") must be 'cantilever' or 'annular'`, {
@@ -1426,6 +1482,7 @@ export function plasticSnapCatch(
   target: Brep,
   options: PlasticSnapCatchOptions,
 ): Brep {
+  assertPlasticEntryArgs<PlasticSnapCatchOptions>(target, options, 'snap-catch');
   const id = options.id ?? 'snap_catch';
   const frame = resolvePlasticFrame(target, options.face, options.plane, 'snap-catch');
   const built = buildSnapGrooveTools(
@@ -1476,6 +1533,7 @@ export function plasticLipGroove(
   target: Brep,
   options: PlasticLipGrooveOptions,
 ): PlasticLipGrooveResult {
+  assertPlasticEntryArgs<PlasticLipGrooveOptions>(target, options, 'lip-groove');
   const id = options.id ?? 'lip_groove';
   const side = options.side ?? 'inner';
   const clearance = options.clearance ?? 0.15;

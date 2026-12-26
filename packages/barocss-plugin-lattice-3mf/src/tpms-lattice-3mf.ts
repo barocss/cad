@@ -220,11 +220,59 @@ const CUBE_TETS: readonly (readonly [number, number, number, number])[] = [
   [0, 4, 5, 7],
 ];
 
+function latticeInputRefusal(detail: string): never {
+  throw kernelRefusal('lattice-3mf', 'INPUT', `[INPUT] ${detail}`, undefined, {
+    diagnosticCode: 'LATTICE_INVALID_INPUT',
+    recoveryHint: 'Provide a non-null specification object and numeric array or TypedArray triangle mesh buffers.',
+  });
+}
+
+function isNumericMeshBuffer(value: unknown): value is ArrayLike<number> {
+  return (
+    Array.isArray(value)
+    || (
+      ArrayBuffer.isView(value)
+      && !(value instanceof DataView)
+      && !(value instanceof BigInt64Array)
+      && !(value instanceof BigUint64Array)
+    )
+  );
+}
+
+function assertAmMeshAndOptions(
+  mesh: unknown,
+  options: unknown,
+  caller: string,
+): asserts mesh is IndexedTriangleMesh3D {
+  if (!mesh || typeof mesh !== 'object' || Array.isArray(mesh)) {
+    latticeInputRefusal(`${caller} requires a mesh object with positions and indices`);
+  }
+  const m = mesh as { positions?: unknown; indices?: unknown };
+  if (!isNumericMeshBuffer(m.positions) || m.positions.length < 3 || m.positions.length % 3 !== 0) {
+    latticeInputRefusal(`${caller} requires mesh.positions as an array or TypedArray of length >= 3 divisible by 3`);
+  }
+  if (!isNumericMeshBuffer(m.indices) || m.indices.length < 3 || m.indices.length % 3 !== 0) {
+    latticeInputRefusal(`${caller} requires mesh.indices as an array or TypedArray of length >= 3 divisible by 3`);
+  }
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
+    latticeInputRefusal(`${caller} options must be an object`);
+  }
+}
+
 /**
  * Generates an indexed watertight triangle mesh of a TPMS lattice inside `spec.bounds`
  * (optionally clipped by `spec.domainSdf <= 0`) using ambiguity-free Marching Tetrahedra.
  */
 export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResult {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    latticeInputRefusal('generateTpmsLatticeMesh requires a TpmsLatticeSpec object');
+  }
+  if (spec.thresholdFn !== undefined && typeof spec.thresholdFn !== 'function') {
+    latticeInputRefusal('generateTpmsLatticeMesh spec.thresholdFn must be a function');
+  }
+  if (spec.domainSdf !== undefined && typeof spec.domainSdf !== 'function') {
+    latticeInputRefusal('generateTpmsLatticeMesh spec.domainSdf must be a function');
+  }
   if (!VALID_TPMS_KINDS.has(spec.kind)) {
     throw new RangeError(`Unknown TPMS kind "${String(spec.kind)}" (expected gyroid, schwarz-p, schwarz-d, or lidinoid)`);
   }
@@ -638,6 +686,7 @@ export function analyzeAmPrintability(
   mesh: IndexedTriangleMesh3D,
   options: AmPrintabilityOptions = {},
 ): AmPrintabilityReport {
+  assertAmMeshAndOptions(mesh, options, 'analyzeAmPrintability');
   const { bx, by, bz, cosOverhang, bedTol } = resolveAmPrintabilityOptions(options);
 
   const pos = mesh.positions;
@@ -1171,6 +1220,7 @@ export function analyzeAmManifoldAndSupports(
   mesh: IndexedTriangleMesh3D,
   options: AmPrintabilityOptions & { readonly supportSpacingMM?: number } = {},
 ): AmManifoldDfmReport {
+  assertAmMeshAndOptions(mesh, options, 'analyzeAmManifoldAndSupports');
   const rawSpacing = options.supportSpacingMM ?? 8;
   if (typeof rawSpacing !== 'number' || !Number.isFinite(rawSpacing) || rawSpacing <= 0) {
     throw new RangeError(`AM support analysis supportSpacingMM must be a positive finite number (got ${String(rawSpacing)}).`);
@@ -1390,6 +1440,9 @@ function unitQuadPlaneStressK0(nu = 0.3): Float64Array {
  * optimization with sensitivity filtering and Optimality Criteria (OC) updates.
  */
 export function runSimpTopologyOptimization2D(spec: SimpTopoOptSpec): SimpTopoOptResult {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    latticeInputRefusal('runSimpTopologyOptimization2D requires a SimpTopoOptSpec object');
+  }
   if (!Number.isInteger(spec.nx) || spec.nx < 4 || spec.nx > MAX_SIMP_GRID_AXIS) {
     throw new RangeError(`nx must be an integer in [4, ${MAX_SIMP_GRID_AXIS}] (got ${spec.nx})`);
   }
