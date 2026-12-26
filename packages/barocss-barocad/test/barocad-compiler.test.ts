@@ -1011,3 +1011,52 @@ check span > 30
   // Prompt stays compact (<= 120 lines)
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 120, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.split('\n').length} lines`);
 });
+
+test('decompileStudioDocToBarocad preserves body names across in-place modifiers and round-trips mates on drafted bodies and part/place names', () => {
+  // 1. Drafted body preserves its real name (`block`) and retains `mate m_draft fastened block base`
+  const draftedMateSrc = `
+box block size=[30, 20, 15]
+draft block angle=5 axis=z
+box base size=[50, 40, 6] at=[0, 0, -10.5]
+mate m_draft fastened block base
+`;
+  const c1 = compileBarocad(draftedMateSrc);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (!c1.ok) return;
+  assert.equal(c1.mates.length, 1);
+
+  const dec1 = decompileStudioDocToBarocad(c1.doc);
+  assert.match(dec1, /draft block angle=5/);
+  assert.match(dec1, /mate m_draft fastened block base/);
+
+  const rt1 = compileBarocad(dec1);
+  assert.equal(rt1.ok, true, rt1.ok ? '' : `${rt1.errors.join('; ')}\n${dec1}`);
+  if (!rt1.ok) return;
+  assert.equal(rt1.mates.length, 1);
+  assert.equal(rt1.mates[0].id, 'm_draft');
+  assert.equal(rt1.mates[0].partA, 'block');
+  assert.equal(rt1.mates[0].partB, 'base');
+
+  // 2. BAROCAD_SYSTEM_PROMPT example with `mate axle_fl revolute chassis wheel_fl` round-trips mates cleanly
+  const promptExample = extractBarocadBlock(BAROCAD_SYSTEM_PROMPT);
+  assert.ok(promptExample, 'expected fenced barocad example inside BAROCAD_SYSTEM_PROMPT');
+  if (!promptExample) return;
+
+  const c2 = compileBarocad(promptExample);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+  if (!c2.ok) return;
+  assert.equal(c2.mates.length, 1);
+  assert.equal(c2.mates[0].id, 'axle_fl');
+
+  const dec2 = decompileStudioDocToBarocad(c2.doc);
+  assert.match(dec2, /mate axle_fl revolute /);
+
+  const rt2 = compileBarocad(dec2);
+  assert.equal(rt2.ok, true, rt2.ok ? '' : `${rt2.errors.join('; ')}\n${dec2}`);
+  if (!rt2.ok) return;
+  assert.equal(rt2.mates.length, 1);
+  assert.equal(rt2.mates[0].id, 'axle_fl');
+  assert.equal(rt2.mates[0].kind, 'revolute');
+  assert.equal(rt2.mates[0].axis, 'y');
+  assert.deepEqual(rt2.mates[0].limits, [-180, 180]);
+});

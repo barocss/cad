@@ -345,7 +345,34 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
 
   const folded = new Set<number>();
   const bodyIdOfNode = new Map<number, string>();
+  const partPrefixToBodyId = new Map<string, string>();
   let sketchSeq = 1;
+
+  const IN_PLACE_MODIFIER_KINDS = new Set([
+    'draft',
+    'fillet',
+    'chamfer',
+    'shell',
+    'hole',
+    'translate',
+    'rotate',
+  ]);
+
+  const findModifierTerminalIdx = (startIdx: number): number => {
+    let cur = startIdx;
+    const seen = new Set<number>([cur]);
+    while (true) {
+      const nextList = consumers.get(cur);
+      if (!nextList || nextList.length !== 1) break;
+      const nextIdx = nextList[0];
+      if (seen.has(nextIdx)) break;
+      const nextNode = nodes[nextIdx];
+      if (!nextNode || !IN_PLACE_MODIFIER_KINDS.has(nextNode.kind)) break;
+      seen.add(nextIdx);
+      cur = nextIdx;
+    }
+    return cur;
+  };
 
   const foldTransformChain = (
     startIdx: number,
@@ -405,8 +432,24 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
 
   const lookSuffixFor = (terminalIdx: number): { id: string; suffix: string } => {
     const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
-    const bodyMeta = doc.bodies?.[key];
+    let bodyMeta = doc.bodies?.[key];
+    if (!bodyMeta?.name) {
+      const modTerminalIdx = findModifierTerminalIdx(terminalIdx);
+      if (modTerminalIdx !== terminalIdx) {
+        const modKey = bodyKey({ node: modTerminalIdx, side: 'solid' }, nodes);
+        bodyMeta = doc.bodies?.[modKey] ?? bodyMeta;
+      }
+    }
     const id = sanitizeId(bodyMeta?.name, usedIds, `body_${terminalIdx}`);
+    if (bodyMeta?.name) {
+      const dotIdx = bodyMeta.name.indexOf('.');
+      if (dotIdx > 0) {
+        const prefix = bodyMeta.name.slice(0, dotIdx);
+        if (!partPrefixToBodyId.has(prefix)) {
+          partPrefixToBodyId.set(prefix, id);
+        }
+      }
+    }
     return { id, suffix: appearanceSuffixFor(terminalIdx) };
   };
 
@@ -808,14 +851,16 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     }
   }
 
-  // 5. Assembly mates (emit when both referenced parts match emitted IDs)
+  // 5. Assembly mates (emit when both referenced parts match emitted IDs or part prefixes)
   if (doc.mates && doc.mates.length > 0) {
     const mateLines: string[] = [];
     for (const m of doc.mates) {
-      if (!usedIds.has(m.a.part) || !usedIds.has(m.b.part) || m.a.part === m.b.part) continue;
+      const partA = usedIds.has(m.a.part) ? m.a.part : partPrefixToBodyId.get(m.a.part);
+      const partB = usedIds.has(m.b.part) ? m.b.part : partPrefixToBodyId.get(m.b.part);
+      if (!partA || !partB || partA === partB) continue;
       const barocadKind = m.expressions?.barocadKind
         ?? (m.kind === 'fastened' ? 'fastened' : m.kind === 'cylindrical' ? 'cylindrical' : m.kind === 'concentric' ? 'revolute' : 'slider');
-      const parts = [`mate ${m.id} ${barocadKind} ${m.a.part} ${m.b.part}`];
+      const parts = [`mate ${m.id} ${barocadKind} ${partA} ${partB}`];
       const axisMatch = m.a.face.match(/^axis:(x|y|z)$/);
       if (axisMatch) parts.push(`axis=${axisMatch[1]}`);
       if (m.a.at?.offset) parts.push(`at=${fmtVec3(m.a.at.offset)}`);

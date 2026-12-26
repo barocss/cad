@@ -100,7 +100,7 @@ export function verifyBarocadScript(
     } else {
       totalVolumeMm3 += body.volume;
     }
-    if (opts?.strictBrep && compiled.doc.bodies && !compiled.doc.bodies[body.key]) {
+    if (opts?.strictBrep && (!compiled.doc.bodies || !compiled.doc.bodies[body.key])) {
       errors.push(`Strict B-Rep parity failure: missing doc.bodies metadata for "${body.key}"`);
     }
   }
