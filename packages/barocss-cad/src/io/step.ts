@@ -207,10 +207,13 @@ export function exportStep(
   if (options.namedCoordinateSystems?.length) {
     writeNamedCoordinateSystems(add_, primaryRep, context, options.namedCoordinateSystems);
   }
-  const resolveExportedFaceTarget = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
-    if (typeof targetFaceId !== 'string' || targetFaceId.trim().length === 0) {
+  const requireTargetFaceId = (targetFaceId: string, contextLabel: string) => {
+    if (typeof targetFaceId !== 'string' || !targetFaceId.trim()) {
       brepInput(`STEP PMI: ${contextLabel} targetFaceId must be a non-empty string`);
     }
+  };
+  const resolveExportedFaceTarget = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
+    requireTargetFaceId(targetFaceId, contextLabel);
     const matched = exportedFaces.filter(
       f => (brepIndex === undefined || f.brepIndex === brepIndex)
         && (f.faceName === targetFaceId || f.faceId === targetFaceId),
@@ -226,9 +229,7 @@ export function exportStep(
     return { faceRef: target.stepRef, representationRef: repRef };
   };
   const resolveExportedFaceTargetsForThread = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
-    if (typeof targetFaceId !== 'string' || targetFaceId.trim().length === 0) {
-      brepInput(`STEP PMI: ${contextLabel} targetFaceId must be a non-empty string`);
-    }
+    requireTargetFaceId(targetFaceId, contextLabel);
     const targetBase = targetFaceId.split('#')[0];
     const exact = exportedFaces.filter(
       f => (brepIndex === undefined || f.brepIndex === brepIndex)

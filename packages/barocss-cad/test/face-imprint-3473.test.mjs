@@ -401,6 +401,42 @@ test('#5204: imprintContactFootprint clips overhanging planar tool faces (1-edge
     assert.ok(Math.abs(sf.area - 400) < 1e-6, `expected 400 mm^2 strip, got ${sf.area}`);
   }
   assertOutwardPlaneNormals(resBridge.brep, resBridge.subFaces.map((s) => s.faceId), [0, 0, 1]);
+
+  // 4. Complete 4-edge enclosure: 40x40x10 tool enclosing 20x20x10 target at z=10 -> full 400 mm^2 unsplit face classified
+  const smallTarget = makeCenteredBox(0, 0, 5, 20, 20, 10, 'encl_tgt');
+  const enclosingTool = makeCenteredBox(0, 0, 15, 40, 40, 10, 'encl_tl');
+  const resEncl = imprintContactFootprint(smallTarget, enclosingTool, {
+    id: 'fp_encl',
+    purpose: 'thermal-pad',
+    imprintTag: 'full_pad',
+    regionColors: ['#e76f51'],
+  });
+  assert.equal(resEncl.strictCheck.valid, true, resEncl.strictCheck.issues.join('; '));
+  assert.equal(checkBrep(resEncl.brep, { strict: true }).valid, true);
+  assert.equal(resEncl.volumeDelta, 0);
+  assert.equal(resEncl.contactPairs.length, 1);
+  assert.equal(resEncl.contactPairs[0].contactMode, 'coplanar-footprint');
+  assert.equal(resEncl.subFaces.length, 1);
+  assert.ok(Math.abs(resEncl.subFaces[0].area - 400) < 1e-6, `expected 400 mm^2 full cover, got ${resEncl.subFaces[0].area}`);
+  assert.equal(resEncl.subFaces[0].color, '#e76f51');
+  assert.equal(resEncl.lineageAttached, true);
+  assertOutwardPlaneNormals(resEncl.brep, [resEncl.subFaces[0].faceId], [0, 0, 1]);
+
+  // 5. Exact 1:1 flush stack: 20x20x10 tool flush on 20x20x10 target at z=10 -> full 400 mm^2 unsplit face classified
+  const flushTool = makeCenteredBox(0, 0, 15, 20, 20, 10, 'flush_tl');
+  const resFlush = imprintContactFootprint(smallTarget, flushTool, {
+    id: 'fp_flush',
+    regionColors: { partition: '#2a9d8f' },
+  });
+  assert.equal(resFlush.strictCheck.valid, true, resFlush.strictCheck.issues.join('; '));
+  assert.equal(checkBrep(resFlush.brep, { strict: true }).valid, true);
+  assert.equal(resFlush.volumeDelta, 0);
+  assert.equal(resFlush.contactPairs.length, 1);
+  assert.equal(resFlush.subFaces.length, 1);
+  assert.ok(Math.abs(resFlush.subFaces[0].area - 400) < 1e-6, `expected 400 mm^2 flush contact, got ${resFlush.subFaces[0].area}`);
+  assert.equal(resFlush.subFaces[0].color, '#2a9d8f');
+  assert.equal(resFlush.lineageAttached, true);
+  assertOutwardPlaneNormals(resFlush.brep, [resFlush.subFaces[0].faceId], [0, 0, 1]);
 });
 
 test('#5204: imprintContactFootprint handles L-shape reflex step, U-shape dual-leg span, through-hole plate, and curved overhanging bosses', () => {

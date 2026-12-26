@@ -1183,6 +1183,9 @@ export function imprintContactFootprint(
 
     const extractedCurves: Curve[] = [];
     const matchedTools: { readonly toolFaceId: string; readonly mode: 'coplanar-footprint' | 'ssi-intersection'; readonly count: number }[] = [];
+    const targetGFace = targetGFaceById.get(targetFace.id);
+    const targetFaceArea = targetGFace ? Math.abs(regionArea(targetGFace.region)) : 0;
+    let coplanarOverlapAreaSum = 0;
 
     const coplanarToolEdges = new Set<string>();
     if (targetPlane) {
@@ -1204,11 +1207,11 @@ export function imprintContactFootprint(
 
       const toolPlane = toolPlanes.get(toolFace.id) ?? null;
       if (targetPlane && toolPlane && imprintPlanesCoplanar(targetPlane, toolPlane, contactTol)) {
-        const targetGFace = targetGFaceById.get(targetFace.id);
         const toolGFace = toolGFaceById.get(toolFace.id);
         if (targetGFace && toolGFace) {
           const overlapArea = imprintCoplanarOverlapArea(targetGFace, toolGFace, targetPlane, gTol);
           if (!(overlapArea > overlapAreaMin)) continue;
+          coplanarOverlapAreaSum += overlapArea;
         }
         const loopCurves = imprintExtractProjectedLoopCurves(
           toolBrep,
@@ -1280,10 +1283,11 @@ export function imprintContactFootprint(
 
     if (extractedCurves.length === 0) continue;
 
+    const liveTargetSelector = targetFace.name ?? targetFace.id;
+    const stepOpId = `${opId}_p${pairIndex}`;
     try {
-      const liveTargetSelector = targetFace.name ?? targetFace.id;
       const res = imprintCurvesOnFace(workingBrep, liveTargetSelector, extractedCurves, {
-        id: `${opId}_p${pairIndex}`,
+        id: stepOpId,
         purpose,
         imprintTag,
         projection: 'on-surface',
@@ -1308,8 +1312,53 @@ export function imprintContactFootprint(
         allPersistentIds.push(res.subFaces[k].persistentId);
         allRegionTags[res.subFaces[k].faceId] = res.subFaces[k].purpose;
       }
-    } catch {
-      // Tool face boundary may lie completely outside target face domain: continue to next pair.
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isNoInteriorSplit =
+        msg.includes('OFF_FACE') ||
+        msg.includes('ON_BOUNDARY') ||
+        msg.includes('NO_SPLIT') ||
+        msg.includes('did not partition any active sub-face');
+      const fullCoverTol = Math.max(overlapAreaMin, 1e-3 * Math.max(1, targetFaceArea));
+      if (
+        isNoInteriorSplit &&
+        targetFaceArea > overlapAreaMin &&
+        coplanarOverlapAreaSum >= targetFaceArea - fullCoverTol
+      ) {
+        const liveFace = imprintResolveTargetFace(workingBrep, liveTargetSelector);
+        const baseName = stripPieceSuffix(liveFace.name ?? liveFace.id);
+        const { records, colorByFaceId } = imprintClassifySubFaces(
+          workingBrep,
+          [liveFace.id],
+          targetFace.id,
+          `${baseName}#${imprintTag}`,
+          purpose,
+          options.regionColors,
+        );
+        workingBrep = attachOperationLineage(
+          imprintApplyColors(workingBrep, colorByFaceId),
+          [workingBrep],
+          stepOpId,
+          'imprint-face',
+        );
+        pairIndex++;
+        const createdIds = records.map((sf) => sf.faceId);
+        for (let m = 0; m < matchedTools.length; m++) {
+          if (matchedTools[m].mode !== 'coplanar-footprint') continue;
+          contactPairs.push({
+            targetFaceId: targetFace.id,
+            toolFaceId: matchedTools[m].toolFaceId,
+            contactMode: matchedTools[m].mode,
+            extractedCurveCount: matchedTools[m].count,
+            createdSubFaceIds: createdIds,
+          });
+        }
+        for (let k = 0; k < records.length; k++) {
+          allSubFaces.push(records[k]);
+          allPersistentIds.push(records[k].persistentId);
+          allRegionTags[records[k].faceId] = records[k].purpose;
+        }
+      }
     }
   }
 
