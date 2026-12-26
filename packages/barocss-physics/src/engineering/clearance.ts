@@ -592,6 +592,78 @@ function sphereMeshDistance(
   return { distanceMM: signedDistMM, contactPointMM, faceAId: null, faceBId: bestFaceId };
 }
 
+function pushUniqueAxis(axes: MutVec3[], v: MutVec3, maxAxes: number): void {
+  if (axes.length >= maxAxes) return;
+  const len = Math.hypot(v[0], v[1], v[2]);
+  if (!(len > 1e-9)) return;
+  const nx = v[0] / len;
+  const ny = v[1] / len;
+  const nz = v[2] / len;
+  for (let i = 0; i < axes.length; i++) {
+    const a = axes[i];
+    if (Math.abs(a[0] * nx + a[1] * ny + a[2] * nz) > 1 - 1e-6) return;
+  }
+  axes.push([nx, ny, nz]);
+}
+
+function collectMeshAxes(mesh: WorldMeshView, maxFaceAxes: number, maxEdgeDirs: number): {
+  readonly faceNormals: MutVec3[];
+  readonly edgeDirs: MutVec3[];
+} {
+  const faceNormals: MutVec3[] = [];
+  const edgeDirs: MutVec3[] = [];
+  const triCount = mesh.indices.length / 3;
+  for (let t = 0; t < triCount; t++) {
+    const v0 = mesh.vertices[mesh.indices[t * 3]];
+    const v1 = mesh.vertices[mesh.indices[t * 3 + 1]];
+    const v2 = mesh.vertices[mesh.indices[t * 3 + 2]];
+    const e1 = sub(v1, v0);
+    const e2 = sub(v2, v0);
+    pushUniqueAxis(faceNormals, cross(e1, e2), maxFaceAxes);
+    if (edgeDirs.length < maxEdgeDirs) {
+      pushUniqueAxis(edgeDirs, e1, maxEdgeDirs);
+      pushUniqueAxis(edgeDirs, e2, maxEdgeDirs);
+      pushUniqueAxis(edgeDirs, sub(v2, v1), maxEdgeDirs);
+    }
+  }
+  return { faceNormals, edgeDirs };
+}
+
+function computeMeshMeshPenetrationDepth(a: WorldMeshView, b: WorldMeshView): number {
+  const axesA = collectMeshAxes(a, 64, 24);
+  const axesB = collectMeshAxes(b, 64, 24);
+  const candidateAxes: MutVec3[] = [];
+  for (const n of axesA.faceNormals) pushUniqueAxis(candidateAxes, n, 128);
+  for (const n of axesB.faceNormals) pushUniqueAxis(candidateAxes, n, 192);
+  for (const ea of axesA.edgeDirs) {
+    for (const eb of axesB.edgeDirs) {
+      pushUniqueAxis(candidateAxes, cross(ea, eb), 256);
+    }
+  }
+  if (candidateAxes.length === 0) return 0;
+
+  let minOverlap = Infinity;
+  for (const axis of candidateAxes) {
+    let minA = Infinity;
+    let maxA = -Infinity;
+    for (let i = 0; i < a.vertices.length; i++) {
+      const p = dot(a.vertices[i], axis);
+      if (p < minA) minA = p;
+      if (p > maxA) maxA = p;
+    }
+    let minB = Infinity;
+    let maxB = -Infinity;
+    for (let i = 0; i < b.vertices.length; i++) {
+      const p = dot(b.vertices[i], axis);
+      if (p < minB) minB = p;
+      if (p > maxB) maxB = p;
+    }
+    const overlap = Math.min(maxA, maxB) - Math.max(minA, minB);
+    if (overlap < minOverlap) minOverlap = overlap;
+  }
+  return Number.isFinite(minOverlap) && minOverlap > 0 ? minOverlap : 0;
+}
+
 function meshMeshDistance(a: WorldMeshView, b: WorldMeshView, aabbA: Aabb3, aabbB: Aabb3): PairDistanceResult {
   const triCountA = a.indices.length / 3;
   const triCountB = b.indices.length / 3;
@@ -613,8 +685,9 @@ function meshMeshDistance(a: WorldMeshView, b: WorldMeshView, aabbA: Aabb3, aabb
       const b2 = b.vertices[b.indices[tb * 3 + 2]];
       const res = closestPointsTriangleTriangle3D(a0, a1, a2, b0, b1, b2);
       if (res.intersecting) {
+        const depth = computeMeshMeshPenetrationDepth(a, b);
         return {
-          distanceMM: 0,
+          distanceMM: depth > 1e-9 ? -depth : 0,
           contactPointMM: res.pointA,
           faceAId: a.triangleFaceIds[ta],
           faceBId: b.triangleFaceIds[tb],
@@ -766,6 +839,86 @@ export function checkMotionClearance(input: MotionClearanceInput): MotionClearan
   let narrowPhasePairsEvaluated = 0;
   const stepSummaries: MotionClearanceStepSummary[] = [];
 
+function slerpQuat(q0: Quat, q1: Quat, u: number): Quat {
+  let dotQ = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3];
+  let x1 = q1[0], y1 = q1[1], z1 = q1[2], w1 = q1[3];
+  if (dotQ < 0) {
+    dotQ = -dotQ;
+    x1 = -x1; y1 = -y1; z1 = -z1; w1 = -w1;
+  }
+  if (dotQ > 0.999995) {
+    const rx = q0[0] + u * (x1 - q0[0]);
+    const ry = q0[1] + u * (y1 - q0[1]);
+    const rz = q0[2] + u * (z1 - q0[2]);
+    const rw = q0[3] + u * (w1 - q0[3]);
+    const invLen = 1 / Math.hypot(rx, ry, rz, rw);
+    return [rx * invLen, ry * invLen, rz * invLen, rw * invLen];
+  }
+  const theta0 = Math.acos(clamp(dotQ, -1, 1));
+  const sinTheta0 = Math.sin(theta0);
+  const s0 = Math.sin((1 - u) * theta0) / sinTheta0;
+  const s1 = Math.sin(u * theta0) / sinTheta0;
+  return [
+    s0 * q0[0] + s1 * x1,
+    s0 * q0[1] + s1 * y1,
+    s0 * q0[2] + s1 * z1,
+    s0 * q0[3] + s1 * w1,
+  ];
+}
+
+function quatAngleRad(q0: Quat, q1: Quat): number {
+  const d = Math.abs(q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3]);
+  return 2 * Math.acos(clamp(d, 0, 1));
+}
+
+function interpolatePose(
+  p0: { positionMM: MutVec3; orientationXYZW: Quat },
+  p1: { positionMM: MutVec3; orientationXYZW: Quat },
+  u: number,
+): { positionMM: MutVec3; orientationXYZW: Quat } {
+  return {
+    positionMM: [
+      p0.positionMM[0] + u * (p1.positionMM[0] - p0.positionMM[0]),
+      p0.positionMM[1] + u * (p1.positionMM[1] - p0.positionMM[1]),
+      p0.positionMM[2] + u * (p1.positionMM[2] - p0.positionMM[2]),
+    ],
+    orientationXYZW: slerpQuat(p0.orientationXYZW, p1.orientationXYZW, u),
+  };
+}
+
+function sweptPartAabb(a0: Aabb3, a1: Aabb3, rotAngleRad: number): Aabb3 {
+  const halfDiag = 0.5 * Math.hypot(
+    a0.max[0] - a0.min[0],
+    a0.max[1] - a0.min[1],
+    a0.max[2] - a0.min[2],
+  );
+  const pad = rotAngleRad > 1e-9 ? halfDiag * Math.sin(Math.min(Math.PI / 2, 0.5 * rotAngleRad)) : 0;
+  return {
+    min: [
+      Math.min(a0.min[0], a1.min[0]) - pad,
+      Math.min(a0.min[1], a1.min[1]) - pad,
+      Math.min(a0.min[2], a1.min[2]) - pad,
+    ],
+    max: [
+      Math.max(a0.max[0], a1.max[0]) + pad,
+      Math.max(a0.max[1], a1.max[1]) + pad,
+      Math.max(a0.max[2], a1.max[2]) + pad,
+    ],
+  };
+}
+
+function aabbMinExtent(a: Aabb3): number {
+  return Math.min(a.max[0] - a.min[0], a.max[1] - a.min[1], a.max[2] - a.min[2]);
+}
+
+function aabbHalfDiag(a: Aabb3): number {
+  return 0.5 * Math.hypot(a.max[0] - a.min[0], a.max[1] - a.min[1], a.max[2] - a.min[2]);
+}
+
+  let prevPoses: Array<{ positionMM: MutVec3; orientationXYZW: Quat }> | null = null;
+  let prevAabbs: Aabb3[] | null = null;
+  let prevT = 0;
+
   for (let stepIndex = 0; stepIndex < input.steps.length; stepIndex++) {
     const step = input.steps[stepIndex];
     if (!step || typeof step !== 'object') {
@@ -834,6 +987,81 @@ export function checkMotionClearance(input: MotionClearanceInput): MotionClearan
         }
       }
     }
+
+    // Continuous inter-step swept collision / clearance check to prevent discrete keyframe tunneling
+    if (prevPoses !== null && prevAabbs !== null) {
+      const partRotAngles = preparedParts.map((_, idx) =>
+        quatAngleRad(prevPoses![idx].orientationXYZW, stepPoses[idx].orientationXYZW),
+      );
+      const sweptAabbs = preparedParts.map((_, idx) =>
+        sweptPartAabb(prevAabbs![idx], stepAabbs[idx], partRotAngles[idx]),
+      );
+
+      for (const [i, j] of eligiblePairs) {
+        const dPosI = sub(stepPoses[i].positionMM, prevPoses[i].positionMM);
+        const dPosJ = sub(stepPoses[j].positionMM, prevPoses[j].positionMM);
+        const relTrans = Math.hypot(dPosI[0] - dPosJ[0], dPosI[1] - dPosJ[1], dPosI[2] - dPosJ[2]);
+        const relRotDisp =
+          aabbHalfDiag(stepAabbs[i]) * partRotAngles[i] +
+          aabbHalfDiag(stepAabbs[j]) * partRotAngles[j];
+        const relDisp = relTrans + relRotDisp;
+        if (relDisp <= 1e-9) continue;
+
+        const sweptLb = aabbDistance3D(sweptAabbs[i], sweptAabbs[j]);
+        if (sweptLb > collisionToleranceMM && sweptLb >= stepMinClearanceMM && sweptLb >= globalMinClearanceMM) {
+          continue;
+        }
+
+        const minChar = Math.max(1e-3, Math.min(aabbMinExtent(stepAabbs[i]), aabbMinExtent(stepAabbs[j])));
+        const subSteps = Math.max(4, Math.min(64, Math.ceil((2 * relDisp) / minChar)));
+        const pair: readonly [string, string] = [preparedParts[i].id, preparedParts[j].id];
+
+        for (let k = 1; k < subSteps; k++) {
+          const u = k / subSteps;
+          const subPoseI = interpolatePose(prevPoses[i], stepPoses[i], u);
+          const subPoseJ = interpolatePose(prevPoses[j], stepPoses[j], u);
+          const subAabbI = worldPartAabb(preparedParts[i], subPoseI);
+          const subAabbJ = worldPartAabb(preparedParts[j], subPoseJ);
+          const subLb = aabbDistance3D(subAabbI, subAabbJ);
+          if (subLb > collisionToleranceMM && subLb >= stepMinClearanceMM) {
+            continue;
+          }
+          narrowPhasePairsEvaluated++;
+          const subMeshCache = new Map<string, WorldMeshView>();
+          const subRes = evaluatePairNarrowPhase(
+            preparedParts[i], subPoseI, subAabbI,
+            preparedParts[j], subPoseJ, subAabbJ,
+            subMeshCache,
+          );
+          const subT = prevT + u * (t - prevT);
+          if (subRes.distanceMM < stepMinClearanceMM) {
+            stepMinClearanceMM = subRes.distanceMM;
+            stepClosestPair = pair;
+            stepContactPointMM = subRes.contactPointMM;
+            stepFaceAId = subRes.faceAId;
+            stepFaceBId = subRes.faceBId;
+          }
+          if (subRes.distanceMM <= collisionToleranceMM) {
+            stepCollides = true;
+            if (!firstCollision || subT < firstCollision.t) {
+              firstCollision = {
+                stepIndex,
+                t: subT,
+                pair,
+                clearanceMM: subRes.distanceMM,
+                contactPointMM: subRes.contactPointMM,
+                faceAId: subRes.faceAId,
+                faceBId: subRes.faceBId,
+              };
+            }
+          }
+        }
+      }
+    }
+
+    prevPoses = stepPoses;
+    prevAabbs = stepAabbs;
+    prevT = t;
 
     if (stepMinClearanceMM < globalMinClearanceMM) {
       globalMinClearanceMM = stepMinClearanceMM;

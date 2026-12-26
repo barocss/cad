@@ -354,8 +354,8 @@ export function analyzeColdFormedSteelCSection(
   const pnKn = (aeMm2 * fy) / 1e3;
   const phiPnKn = phiCompression * pnKn;
 
-  const flexuralUtil = appliedMomentKnM > 0 ? appliedMomentKnM / Math.max(1e-9, phiMnKnM) : 0;
-  const axialUtil = appliedAxialKn > 0 ? appliedAxialKn / Math.max(1e-9, phiPnKn) : 0;
+  const flexuralUtil = Math.abs(appliedMomentKnM) / Math.max(1e-9, phiMnKnM);
+  const axialUtil = Math.abs(appliedAxialKn) / Math.max(1e-9, phiPnKn);
   const combinedUtil = flexuralUtil + axialUtil;
 
   return {

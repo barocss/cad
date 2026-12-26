@@ -174,15 +174,20 @@ export function analyzeAdhesiveLapJoint(
 
   // Normalized Volkersen shear stress profile tau(xi) for xi in [-1, 1]:
   // tau(xi) / tau_avg = (beta * cosh(beta*xi) / sinh(beta)) + ((psi - 1)/(psi + 1)) * (beta * sinh(beta*xi) / cosh(beta))
-  // For large beta (> 20), compute stably via exponentials to avoid cosh/sinh overflow!
+  // Exact overflow-free exponential identity valid across all beta >= 1e-4 without any discontinuity:
+  //   cosh(beta*xi)/sinh(beta) = (exp(beta*(xi - 1)) + exp(-beta*(xi + 1))) / (1 - exp(-2*beta))
+  //   sinh(beta*xi)/cosh(beta) = (exp(beta*(xi - 1)) - exp(-beta*(xi + 1))) / (1 + exp(-2*beta))
   const evalVolkersenRatio = (xi: number): number => {
-    if (beta > 20) {
-      const sym = beta * Math.exp(beta * (Math.abs(xi) - 1));
-      const asym = ((psi - 1) / (psi + 1)) * Math.sign(xi) * beta * Math.exp(beta * (Math.abs(xi) - 1));
+    if (beta < 1e-4) {
+      const sym = beta < 1e-7 ? 1 : (beta * Math.cosh(beta * xi)) / Math.sinh(beta);
+      const asym = beta < 1e-7 ? 0 : ((psi - 1) / (psi + 1)) * ((beta * Math.sinh(beta * xi)) / Math.cosh(beta));
       return sym + asym;
     }
-    const sym = (beta * Math.cosh(beta * xi)) / Math.sinh(beta);
-    const asym = ((psi - 1) / (psi + 1)) * ((beta * Math.sinh(beta * xi)) / Math.cosh(beta));
+    const ePos = Math.exp(beta * (xi - 1));
+    const eNeg = Math.exp(-beta * (xi + 1));
+    const e2b = Math.exp(-2 * beta);
+    const sym = (beta * (ePos + eNeg)) / (1 - e2b);
+    const asym = ((psi - 1) / (psi + 1)) * ((beta * (ePos - eNeg)) / (1 + e2b));
     return sym + asym;
   };
 
@@ -242,15 +247,33 @@ export function analyzeAdhesiveLapJoint(
     if (lamC < 3) {
       peakPeelStressMPa *= 1 / Math.tanh(Math.max(0.3, lamC));
     }
+  } else {
+    // Unbalanced double-lap joint (E1*t1/2 != E2*t2) develops transverse peel due to axial stiffness mismatch
+    const imbalance = Math.abs(et1 - et2) / (et1 + et2);
+    if (imbalance > 1e-6) {
+      const nuOuter = a2.poissonRatio ?? 0.33;
+      const dOuter = (a2.modulusMPa * Math.pow(t2Eff, 3)) / (12 * (1 - nuOuter * nuOuter));
+      const betaFDouble = Math.pow(adh.modulusMPa / (2 * adh.thicknessMM * dOuter), 0.25);
+      const m0Unbal = 0.5 * imbalance * loadPerPlaneNPerMM * (t2Eff + adh.thicknessMM);
+      const v0Unbal = imbalance * loadPerPlaneNPerMM * Math.min(0.25, t2Eff / Math.max(1e-6, L));
+      peakPeelStressMPa = 2 * betaFDouble * (betaFDouble * m0Unbal + v0Unbal);
+    }
   }
 
-  // Adherend peak stress: axial P/(b*t) + eccentric bending 6*M0/t^2 (for single-lap)
+  // Per-adherend peak stress: axial + eccentric bending evaluated independently for Adherend 1 and Adherend 2
   const axialStress1 = loadPerUnitWidth / a1.thicknessMM;
   const axialStress2 = loadPerUnitWidth / (isDouble ? 2 * a2.thicknessMM : a2.thicknessMM);
-  const bendingStressSingle = isDouble
+  const bendingStress1 = isDouble
     ? 0
-    : (3 * golandReissnerBendingFactorK * loadPerUnitWidth * (tRef + adh.thicknessMM)) / (tRef * tRef);
-  const peakAdherendStressMPa = Math.max(axialStress1, axialStress2) + bendingStressSingle;
+    : (3 * golandReissnerBendingFactorK * loadPerUnitWidth * (a1.thicknessMM + adh.thicknessMM)) /
+      (a1.thicknessMM * a1.thicknessMM);
+  const bendingStress2 = isDouble
+    ? 0
+    : (3 * golandReissnerBendingFactorK * loadPerUnitWidth * (a2.thicknessMM + adh.thicknessMM)) /
+      (a2.thicknessMM * a2.thicknessMM);
+  const peakStress1 = axialStress1 + bendingStress1;
+  const peakStress2 = axialStress2 + bendingStress2;
+  const peakAdherendStressMPa = Math.max(peakStress1, peakStress2);
 
   // Hart-Smith (1973) elastic-plastic ultimate adhesive shear capacity:
   // Per shear plane: P_max/b = sqrt(2 * tau_p * t_a * (0.5 * gamma_e + gamma_p) * E_min * t_eff)
@@ -283,12 +306,11 @@ export function analyzeAdhesiveLapJoint(
     peakPeelStressMPa > 1e-9 ? adh.peelStrengthMPa / peakPeelStressMPa : Number.POSITIVE_INFINITY;
   const hartSmithSafetyFactor = hartSmithUltimateLoadN / P;
 
-  const minAdherendYield = Math.min(
-    a1.yieldStrengthMPa ?? Number.POSITIVE_INFINITY,
-    a2.yieldStrengthMPa ?? Number.POSITIVE_INFINITY,
-  );
-  const adherendSF =
-    Number.isFinite(minAdherendYield) ? minAdherendYield / peakAdherendStressMPa : Number.POSITIVE_INFINITY;
+  const adherend1SF =
+    a1.yieldStrengthMPa !== undefined ? a1.yieldStrengthMPa / peakStress1 : Number.POSITIVE_INFINITY;
+  const adherend2SF =
+    a2.yieldStrengthMPa !== undefined ? a2.yieldStrengthMPa / peakStress2 : Number.POSITIVE_INFINITY;
+  const adherendSF = Math.min(adherend1SF, adherend2SF);
 
   let governingMode: AdhesiveLapJointResult['governingMode'] = 'adhesive-shear';
   let minSF = elasticShearSafetyFactor;

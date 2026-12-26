@@ -85,8 +85,10 @@ export interface AssemblyStabilityResult {
   readonly supportPolygonMM: readonly Vec3[];
   readonly supportPolygon2D: readonly Vec2[];
   readonly supportAreaMM2: number;
-  /** Signed distance (mm) from projected CoM to support polygon boundary (>0 inside, <0 outside/tipping). */
+  /** Signed perpendicular gravity tipping lever arm (mm) from CoM gravity line to support polygon boundary (>0 inside, <0 outside/tipping). */
   readonly marginMM: number;
+  /** Signed in-plane distance (mm) along the support plane from projected CoM to support polygon boundary. */
+  readonly inPlaneMarginMM: number;
   /** Unit 3D vector in the support plane pointing in the tipping / minimum-margin direction. */
   readonly tippingDirection: Vec3;
   readonly tippingEdge: StabilityTippingEdge | null;

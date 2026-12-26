@@ -103,6 +103,11 @@ export function interpolatePsdLogLog(
     throw new Error('PSD profile must be non-empty and frequencyHz must be positive.');
   }
   const sorted = profile.slice().sort((a, b) => a.frequencyHz - b.frequencyHz);
+  for (let i = 0; i < sorted.length; i++) {
+    if (sorted[i].frequencyHz <= 0 || sorted[i].psdG2PerHz <= 0) {
+      throw new RangeError('PSD frequencies and PSD values must be positive.');
+    }
+  }
   if (frequencyHz <= sorted[0].frequencyHz) return sorted[0].psdG2PerHz;
   const last = sorted[sorted.length - 1];
   if (frequencyHz >= last.frequencyHz) return last.psdG2PerHz;
@@ -145,11 +150,13 @@ export function analyzeRandomVibrationMiles(
 
   let psdAtFn: number;
   let overallInputGrms: number | null = null;
-  if (input.psdProfile && input.psdProfile.length >= 2) {
-    overallInputGrms = integratePsdProfileGrms(input.psdProfile).overallInputGrms;
+  if (input.psdProfile && input.psdProfile.length >= 1) {
+    if (input.psdProfile.length >= 2) {
+      overallInputGrms = integratePsdProfileGrms(input.psdProfile).overallInputGrms;
+    }
     psdAtFn = interpolatePsdLogLog(input.psdProfile, input.naturalFrequencyHz);
   } else if (input.psdAtFnG2PerHz !== undefined) {
-    if (input.psdAtFnG2PerHz <= 0) throw new Error('psdAtFnG2PerHz must be positive.');
+    if (input.psdAtFnG2PerHz <= 0) throw new RangeError('psdAtFnG2PerHz must be positive.');
     psdAtFn = input.psdAtFnG2PerHz;
   } else {
     throw new Error('Provide either psdProfile or psdAtFnG2PerHz.');
@@ -164,20 +171,34 @@ export function analyzeRandomVibrationMiles(
   const peak3SigmaDisplacementMm = 3 * rmsDisplacementMm;
 
   const durationS = input.durationS ?? 180;
+  if (durationS <= 0) {
+    throw new RangeError('durationS must be positive.');
+  }
   const totalCycles = input.naturalFrequencyHz * durationS;
 
   let rmsStressMpa: number | null = null;
   let peak3SigmaStressMpa: number | null = null;
   let steinbergCumulativeDamage: number | null = null;
   const damageLimit = input.allowableDamageLimit ?? 0.7;
+  if (damageLimit <= 0) {
+    throw new RangeError('allowableDamageLimit must be positive.');
+  }
 
   if (input.stressPerGMpa !== undefined) {
+    if (input.stressPerGMpa <= 0) {
+      throw new RangeError('stressPerGMpa must be positive.');
+    }
     rmsStressMpa = responseGrms * input.stressPerGMpa;
     peak3SigmaStressMpa = 3 * rmsStressMpa;
 
-    if (input.snReferenceStressMpa !== undefined && rmsStressMpa > 0) {
+    if (input.snReferenceStressMpa !== undefined) {
+      if (input.snReferenceStressMpa <= 0) {
+        throw new RangeError('snReferenceStressMpa must be positive.');
+      }
       const nRef = input.snReferenceCycles ?? 1e6;
       const b = input.snSlopeB ?? 6.4;
+      if (nRef <= 0) throw new RangeError('snReferenceCycles must be positive.');
+      if (b <= 0) throw new RangeError('snSlopeB must be positive.');
       const lifeAt = (sigma: number) => nRef * Math.pow(input.snReferenceStressMpa! / sigma, b);
 
       const d1 = (0.6831 * totalCycles) / lifeAt(rmsStressMpa);

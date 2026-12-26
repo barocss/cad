@@ -53,4 +53,55 @@ test('Wave 28 Item 1 (#2423) — Random-Vibration PSD (Miles Equation) & Steinbe
     assert.ok(fail.steinbergCumulativeDamage !== null && fail.steinbergCumulativeDamage > 1.0);
     assert.equal(fail.fatigueSafe, false);
   });
+
+  await t.test('#5208: rejects negative duration/stress/SN/damageLimit and accepts 1-point flat white-noise psdProfile', () => {
+    assert.throws(
+      () => analyzeRandomVibrationMiles({
+        naturalFrequencyHz: 200,
+        qualityFactorQ: 10,
+        psdProfile: nasaGevsProfile,
+        durationS: -600,
+        stressPerGMpa: 1.5,
+        snReferenceStressMpa: 150,
+      }),
+      /durationS/,
+    );
+    assert.throws(
+      () => analyzeRandomVibrationMiles({
+        naturalFrequencyHz: 200,
+        qualityFactorQ: 10,
+        psdAtFnG2PerHz: 0.1,
+        stressPerGMpa: -2,
+      }),
+      /stressPerGMpa/,
+    );
+    assert.throws(
+      () => analyzeRandomVibrationMiles({
+        naturalFrequencyHz: 200,
+        qualityFactorQ: 10,
+        psdAtFnG2PerHz: 0.1,
+        stressPerGMpa: 1.5,
+        snReferenceStressMpa: 0,
+      }),
+      /snReferenceStressMpa/,
+    );
+    assert.throws(
+      () => analyzeRandomVibrationMiles({
+        naturalFrequencyHz: 200,
+        qualityFactorQ: 10,
+        psdAtFnG2PerHz: 0.1,
+        allowableDamageLimit: -0.5,
+      }),
+      /allowableDamageLimit/,
+    );
+
+    const flatWhite = analyzeRandomVibrationMiles({
+      naturalFrequencyHz: 200,
+      qualityFactorQ: 10,
+      psdProfile: [{ frequencyHz: 100, psdG2PerHz: 0.16 }],
+    });
+    assert.equal(flatWhite.overallInputGrms, null);
+    assert.ok(Math.abs(flatWhite.psdAtFnG2PerHz - 0.16) < 1e-12);
+    assert.ok(Math.abs(flatWhite.responseGrms - Math.sqrt((Math.PI / 2) * 200 * 10 * 0.16)) < 1e-9);
+  });
 });

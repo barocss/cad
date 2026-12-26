@@ -114,3 +114,50 @@ test('cam-follower valvetrain MBD detects overspeed valve float (follower jump s
   assert.ok(res.maxJumpSeparationMM > 0.2, `expected visible jump > 0.2mm, got ${res.maxJumpSeparationMM}mm`);
   assert.equal(res.peakFeaLoadCase.jumpDetected, true);
 });
+
+test('#5205: simulateCamFollowerMbd enforces 360-deg lift periodicity, computes exact offset cam-roller contact point, clamps return spring & balances Hertzian energy', () => {
+  // 1. Non-periodic 360-deg cam profile (ends at 12 mm instead of returning to 0 mm) must throw RangeError
+  assert.throws(
+    () => simulateCamFollowerMbd({
+      baseRadiusMM: 30,
+      rollerRadiusMM: 10,
+      rpm: 600,
+      followerMassKg: 0.2,
+      springStiffnessNPerM: 20000,
+      springPreloadN: 100,
+      segments: [
+        { angleDeg: 180, toLiftMM: 12, law: 'cycloidal' },
+        { angleDeg: 180, toLiftMM: 12, law: 'polynomial-345' },
+      ],
+    }),
+    /periodic/i,
+  );
+
+  // 2. Offset cam-follower (Rb=30, Rr=10, e=20, pure dwell at lift=0) -> exact contact point [15.000, 25.981, 0]
+  const offsetDwell = simulateCamFollowerMbd({
+    baseRadiusMM: 30,
+    rollerRadiusMM: 10,
+    offsetMM: 20,
+    rpm: 300,
+    followerMassKg: 0.2,
+    springStiffnessNPerM: 20000,
+    springPreloadN: 100,
+    hertzStiffnessNPerM15: 1e10,
+    segments: [{ angleDeg: 360, toLiftMM: 0, law: 'polynomial-345' }],
+    outputSamples: 72,
+    substepsPerSample: 16,
+    revolutions: 1,
+  });
+  const normalLoad = offsetDwell.peakFeaLoadCase.boundaryLoads.find(l => l.kind === 'contact-normal');
+  assert.ok(normalLoad);
+  assert.ok(
+    Math.abs(normalLoad.applicationPointMM[0] - 15.0) < 0.05 &&
+    Math.abs(normalLoad.applicationPointMM[1] - 25.981) < 0.05,
+    `expected offset contact point ~[15.000, 25.981, 0], got [${normalLoad.applicationPointMM.join(', ')}]`,
+  );
+  // Clamped compression return spring must never go negative across all samples
+  for (const s of offsetDwell.samples) {
+    assert.ok(s.springForceN >= 0, `springForceN must be >= 0, got ${s.springForceN}`);
+  }
+  assert.ok(offsetDwell.energyBalanceErrorPct < 1.0);
+});

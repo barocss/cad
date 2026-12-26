@@ -162,9 +162,11 @@ export function analyzeAsmeBoltedFlange(
     throw new Error('AsmeBoltedFlangeSpec requires non-negative designPressureMPa and positive allowable stresses & nutFactorK.');
   }
 
-  // ASME Appendix 2 Table 2-5.2 raised-face flat gasket seating width rules
+  // ASME Appendix 2 Table 2-5.2 gasket seating width rules:
+  // Octagonal / oval metallic ring-joint (RTJ) uses b0 = w / 8 (where w = N); raised-face flat gaskets use b0 = N / 2.
   const N = 0.5 * (dgo - dgi);
-  const b0 = 0.5 * N;
+  const isRingJoint = gasket.id === 'ring-joint-metallic';
+  const b0 = isRingJoint ? N / 8 : 0.5 * N;
   const b = b0 <= 6.35 ? b0 : 2.52 * Math.sqrt(b0);
   const G = b0 <= 6.35 ? 0.5 * (dgi + dgo) : dgo - 2 * b;
 
@@ -189,8 +191,10 @@ export function analyzeAsmeBoltedFlange(
   const Wdesign = 0.5 * (Am + Ab) * Sa;
 
   // Full gasket contact area for crush verification
+  // At elevated operating temperature (Sb < Sa), ambient assembly preload must be scaled by Sa / Sb
+  // (i.e. Am * Sa >= Wm1 * Sa / Sb) so hot creep/relaxation retains the required operating load Wm1.
   const fullGasketAreaMM2 = 0.25 * Math.PI * (dgo * dgo - dgi * dgi);
-  const targetTotalBoltLoad = Math.max(Wm1, Wm2);
+  const targetTotalBoltLoad = Math.max(Wm1, Wm2, Wm1 * (Sa / Sb));
   const gasketSeatingStressMPa = Math.max(Wdesign, targetTotalBoltLoad) / fullGasketAreaMM2;
   const gasketCrushSafetyFactor = gasketSeatingStressMPa > 1e-12
     ? gasket.maxCrushStressMPa / gasketSeatingStressMPa

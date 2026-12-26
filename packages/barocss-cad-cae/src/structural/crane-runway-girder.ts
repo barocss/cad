@@ -160,30 +160,34 @@ function buildWheelOffsets(wheelsOnGirder: 2 | 4, wheelSpacingM: number): readon
 }
 
 /**
- * Exact Eddy's influence-line maximum bending moment for N equal moving point loads at
- * fixed relative offsets `offsets` on a simply supported span `spanM`.
+ * Exact combined live + dead maximum bending moment for N equal moving point loads at
+ * fixed relative offsets `offsets` plus uniform dead load `deadLoadKNPerM` on span `spanM`.
+ * Maximizes M_live(x_k; s) + M_dead(x_k) in closed form across all on-span wheel subsets
+ * and target wheels, bounded below by the empty midspan dead-load moment w_dl * L^2 / 8.
  */
-function computeMultiWheelMaxMoment(
+function computeMultiWheelMaxCombinedMoment(
   spanM: number,
   wheelLoadKN: number,
   offsets: readonly number[],
-): { readonly maxMomentKNM: number; readonly criticalWheelPosM: number } {
+  deadLoadKNPerM: number,
+): { readonly totalMomentKNM: number; readonly criticalWheelPosM: number } {
   const n = offsets.length;
-  let bestMoment = 0;
+  let bestTotalMoment = (deadLoadKNPerM * spanM * spanM) / 8;
   let bestCritPos = spanM / 2;
 
-  const evalMomentAt = (shift: number, targetIdx: number): number => {
+  const evalCombinedAt = (shift: number, targetIdx: number): number => {
     const xTarget = shift + offsets[targetIdx];
     if (!(xTarget > 0 && xTarget < spanM)) return 0;
-    let m = 0;
+    let mLive = 0;
     for (let j = 0; j < n; j++) {
       const xj = shift + offsets[j];
       if (xj <= 0 || xj >= spanM) continue;
-      m += xj <= xTarget
+      mLive += xj <= xTarget
         ? wheelLoadKN * xj * (spanM - xTarget) / spanM
         : wheelLoadKN * xTarget * (spanM - xj) / spanM;
     }
-    return m;
+    const mDead = 0.5 * deadLoadKNPerM * xTarget * (spanM - xTarget);
+    return mLive + mDead;
   };
 
   for (let start = 0; start < n; start++) {
@@ -204,26 +208,52 @@ function computeMultiWheelMaxMoment(
       );
       if (sLo > sHi + 1e-12) continue;
 
+      const coeffLive = (count * wheelLoadKN) / spanM;
+      const denom = 2 * coeffLive + deadLoadKNPerM;
+
       for (let k = start; k <= end; k++) {
         const dk = offsets[k] - offsets[start];
-        // Eddy's optimum: midspan bisects wheel k and subset resultant centroid
-        const sOpt = 0.5 * (spanM - dBar - dk) - offsets[start];
+        // Exact stationary point of M_live(x_k) + M_dead(x_k):
+        // d/dx_k [ -(coeffLive + w/2) * x_k^2 + (coeffLive*(L + dk - dBar) + w*L/2) * x_k ] = 0
+        const xOpt =
+          denom > 0
+            ? (coeffLive * (spanM + dk - dBar) + 0.5 * deadLoadKNPerM * spanM) / denom
+            : 0.5 * spanM;
+        const sOpt = xOpt - offsets[k];
         const candidates = [
           Math.max(sLo, Math.min(sHi, sOpt)),
           sLo,
           sHi,
         ];
         for (const s of candidates) {
-          const mom = evalMomentAt(s, k);
-          if (mom > bestMoment + 1e-12) {
-            bestMoment = mom;
+          const mom = evalCombinedAt(s, k);
+          if (mom > bestTotalMoment + 1e-12) {
+            bestTotalMoment = mom;
             bestCritPos = s + offsets[k];
           }
         }
       }
     }
   }
-  return { maxMomentKNM: bestMoment, criticalWheelPosM: bestCritPos };
+  return { totalMomentKNM: bestTotalMoment, criticalWheelPosM: bestCritPos };
+}
+
+/**
+ * Exact Eddy's influence-line maximum bending moment for N equal moving point loads at
+ * fixed relative offsets `offsets` on a simply supported span `spanM`.
+ */
+function computeMultiWheelMaxMoment(
+  spanM: number,
+  wheelLoadKN: number,
+  offsets: readonly number[],
+): { readonly maxMomentKNM: number; readonly criticalWheelPosM: number } {
+  const { totalMomentKNM, criticalWheelPosM } = computeMultiWheelMaxCombinedMoment(
+    spanM,
+    wheelLoadKN,
+    offsets,
+    0,
+  );
+  return { maxMomentKNM: totalMomentKNM, criticalWheelPosM };
 }
 
 /**
@@ -343,10 +373,15 @@ export function analyzeCraneRunwayGirder(
     : computeMultiWheelMaxMoment(input.spanM, wheelLoadWithImpactKN, wheelOffsets);
   const maxLiveMomentXKNM = vertMom.maxMomentKNM;
   const deadLoadMomentXKNM = (wDl * input.spanM * input.spanM) / 8;
-  // Combine live moment at critical wheel position with dead load moment at same position
-  const xCrit = vertMom.criticalWheelPosM;
-  const deadAtCritKNM = 0.5 * wDl * xCrit * (input.spanM - xCrit);
-  const totalMomentXKNM = maxLiveMomentXKNM + deadAtCritKNM;
+  // Maximize combined M_live(x) + M_dead(x) across all valid wheel positions (never < deadLoadMomentXKNM)
+  const combinedMom = computeMultiWheelMaxCombinedMoment(
+    input.spanM,
+    wheelLoadWithImpactKN,
+    wheelOffsets,
+    wDl,
+  );
+  const xCrit = combinedMom.criticalWheelPosM;
+  const totalMomentXKNM = combinedMom.totalMomentKNM;
 
   // Maximum end reaction / shear across all on-span wheels
   const liveShearKN = computeMultiWheelMaxShearKN(input.spanM, wheelLoadWithImpactKN, wheelOffsets);

@@ -2084,7 +2084,19 @@ export function selectFeaNodesOnPlane(
   tolMM = 1e-2,
   filter?: (x: number, y: number, z: number) => boolean,
 ): number[] {
-  const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  if (!Array.isArray(origin) || origin.length !== 3 || !origin.every(Number.isFinite)) {
+    throw new RangeError('selectFeaNodesOnPlane: origin must have three finite components');
+  }
+  if (!Array.isArray(normal) || normal.length !== 3 || !normal.every(Number.isFinite)) {
+    throw new RangeError('selectFeaNodesOnPlane: normal must have three finite components');
+  }
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+  if (!(nLen > 1e-12)) {
+    throw new RangeError('selectFeaNodesOnPlane: normal must be non-zero');
+  }
+  if (!Number.isFinite(tolMM) || tolMM < 0) {
+    throw new RangeError(`selectFeaNodesOnPlane: tolMM must be finite and >= 0 (got ${String(tolMM)})`);
+  }
   const nx = normal[0] / nLen, ny = normal[1] / nLen, nz = normal[2] / nLen;
   const out: number[] = [];
   for (let i = 0; i < mesh.nodeCount; i++) {

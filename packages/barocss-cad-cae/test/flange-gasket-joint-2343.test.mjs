@@ -90,4 +90,46 @@ describe('Wave 15 Item 3 (#2343) — ASME BPVC Sec. VIII Div. 1 App. 2 Bolted Fl
     assert.equal(crushed.passesGasketCrushCheck, false);
     assert.ok(crushed.gasketCrushSafetyFactor < 1.0);
   });
+
+  it('#5206: enforces ASME Table 2-5.2 RTJ b = w/8 width and high-temp ambient preload scaling Sa/Sb', () => {
+    // Octagonal RTJ gasket with N = 11.1 mm -> b0 = b = 11.1 / 8 = 1.3875 mm (NOT 5.550 mm)
+    const rtj = analyzeAsmeBoltedFlange({
+      gasket: 'ring-joint-metallic',
+      gasketInnerDiameterMM: 150,
+      gasketOuterDiameterMM: 172.2, // N = (172.2 - 150)/2 = 11.1 mm
+      boltCircleDiameterMM: 230,
+      boltCount: 12,
+      boltNominalDiameterMM: 20,
+      singleBoltRootAreaMM2: 245,
+      designPressureMPa: 6.0,
+      boltAllowableAmbientMPa: 172,
+      boltAllowableOperatingMPa: 172,
+    });
+    assert.ok(Math.abs(rtj.gasketWidthNMM - 11.1) < 1e-9);
+    assert.ok(Math.abs(rtj.basicSeatingWidthB0MM - 11.1 / 8) < 1e-9);
+    assert.ok(Math.abs(rtj.effectiveSeatingWidthBMM - 1.3875) < 1e-9);
+
+    // High-temperature creep regime: Sa = 172 MPa ambient, Sb = 58 MPa hot -> preload scales by Sa / Sb = 2.9655x
+    const hot = analyzeAsmeBoltedFlange({
+      gasket: 'spiral-wound-graphite',
+      gasketInnerDiameterMM: 200,
+      gasketOuterDiameterMM: 224,
+      boltCircleDiameterMM: 290,
+      boltCount: 16,
+      boltNominalDiameterMM: 24,
+      singleBoltRootAreaMM2: 353,
+      designPressureMPa: 8.0,
+      boltAllowableAmbientMPa: 172,
+      boltAllowableOperatingMPa: 58,
+    });
+    const expectedMinTotalPreload = Math.max(
+      hot.operatingBoltLoadWm1N * (172 / 58),
+      hot.seatingBoltLoadWm2N,
+    );
+    assert.ok(
+      Math.abs(hot.targetPreloadPerBoltN * 16 - expectedMinTotalPreload) < 1e-6,
+      `expected ambient total preload ${expectedMinTotalPreload} N, got ${hot.targetPreloadPerBoltN * 16} N`,
+    );
+    assert.ok(hot.targetPreloadPerBoltN * 16 > hot.operatingBoltLoadWm1N * 2.9);
+  });
 });

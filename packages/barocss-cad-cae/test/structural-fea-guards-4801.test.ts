@@ -2,9 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   generateHexBoxFeaMesh,
+  selectFeaNodesOnPlane,
   solveStructuralFea3D,
   type FeaSolveInput,
 } from '../src/analysis/structural-fea.ts';
+import {
+  solveLinearBuckling,
+  solveStructuralModal,
+} from '../src/analysis/modal-buckling-fea.ts';
 
 const baseMaterial = {
   youngsModulusMPa: 210000,
@@ -61,6 +66,30 @@ describe('solveStructuralFea3D input guards (#4801)', () => {
           loads: [{ nodeIndex: 0, forceN: undefined as unknown as [number, number, number] }],
         }),
       /FEA loads\[0\]\.forceN needs three finite components/,
+    );
+  });
+
+  it('#5163: selectFeaNodesOnPlane rejects invalid vectors/tolMM and modal/buckling reject empty fixedConstraints upfront', () => {
+    const { mesh } = generateHexBoxFeaMesh([[0, 0, 0], [100, 20, 20]], [2, 1, 1]);
+
+    assert.throws(() => selectFeaNodesOnPlane(mesh, [Number.NaN, 0, 0], [1, 0, 0]), RangeError);
+    assert.throws(() => selectFeaNodesOnPlane(mesh, [0, 0, 0], [0, 0, 0]), RangeError);
+    assert.throws(() => selectFeaNodesOnPlane(mesh, [0, 0, 0], [Number.NaN, 0, 1]), RangeError);
+    assert.throws(() => selectFeaNodesOnPlane(mesh, [0, 0, 0], [1, 0, 0], -0.1), RangeError);
+    assert.throws(() => selectFeaNodesOnPlane(mesh, [0, 0, 0], [1, 0, 0], Number.NaN), RangeError);
+
+    assert.throws(
+      () => solveStructuralModal({ mesh, material: baseMaterial, fixedConstraints: [] }),
+      RangeError,
+    );
+    assert.throws(
+      () => solveLinearBuckling({
+        mesh,
+        material: baseMaterial,
+        fixedConstraints: [],
+        referenceLoads: [{ nodeIndex: 0, forceN: [-100, 0, 0] }],
+      }),
+      RangeError,
     );
   });
 });

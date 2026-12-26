@@ -73,4 +73,49 @@ test('Wave 20 Item 2 (#2376) — ISO 4308 Wire-Rope Hoist, Sheave Bending & Drum
     });
     assert.equal(badFleet.fleetAnglePass, false);
   });
+
+  await t.test('#5207: avoids Layer-1 +d double-count, blocks zero-usable-turn Layer-1 multi-layer spooling, and clamps fatigue SF >= 0', () => {
+    // 400 mm pitch diameter, 20 mm rope, groovePitch = 20 * 1.12 = 22.4 mm -> 15 turns/layer, 3 dead + 2 reserve = 10 usable turns
+    // Exact Layer-1 capacity = 10 * pi * 400 / 1000 = 12.56637 m (NOT 13.195 m from +d double-count)
+    const drum1 = analyzeHoistDrumCapacity({
+      ropeDiameterMm: 20,
+      drumPitchDiameterMm: 400,
+      drumFaceWidthMm: 336.5, // Math.floor(336.5 / 22.4) = 15 turns/layer
+      activeRopeLengthM: 12.8,
+      leadDistanceMm: 6000,
+      groovePitchFactor: 1.12,
+      deadTurns: 3,
+      reserveTurns: 2,
+      maxLayers: 1,
+    });
+    assert.equal(drum1.turnsPerLayer, 15);
+    assert.ok(Math.abs(drum1.maxRopeCapacityM - (10 * Math.PI * 400) / 1000) < 1e-6);
+    assert.equal(drum1.capacityPass, false, '12.8 m exceeds exact 12.566 m Layer-1 capacity');
+
+    // Zero-usable-turn Layer 1 (turnsPerLayer = 5 <= dead 3 + reserve 2) cannot spool Layers 2 & 3
+    const zeroLayer1 = analyzeHoistDrumCapacity({
+      ropeDiameterMm: 20,
+      drumPitchDiameterMm: 400,
+      drumFaceWidthMm: 112, // 112 / 22.4 = 5 turns/layer
+      activeRopeLengthM: 10,
+      leadDistanceMm: 6000,
+      groovePitchFactor: 1.12,
+      deadTurns: 3,
+      reserveTurns: 2,
+      maxLayers: 3,
+    });
+    assert.equal(zeroLayer1.maxRopeCapacityM, 0);
+    assert.equal(zeroLayer1.capacityPass, false);
+
+    // Tight sheave where equivalentBendingLoadN > fBreak clamps fatigueAdjustedSafetyFactor at 0
+    const tightSheave = analyzeWireRopeHoist({
+      ropeDiameterMm: 20,
+      construction: '6x19',
+      loadMassKg: 1000,
+      sheavePitchDiameterMm: 40,
+      drumPitchDiameterMm: 400,
+    });
+    assert.ok(tightSheave.equivalentBendingLoadN > tightSheave.minimumBreakingLoadN);
+    assert.equal(tightSheave.fatigueAdjustedSafetyFactor, 0);
+  });
 });

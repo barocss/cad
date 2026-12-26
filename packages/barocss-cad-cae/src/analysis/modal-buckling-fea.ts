@@ -882,6 +882,9 @@ export function solveStructuralModal(input: StructuralModalInput): StructuralMod
     throw new RangeError(`solveStructuralModal: maxIterations must be finite and >= 1 (got ${String(input.maxIterations)})`);
   }
   const { mesh } = input;
+  if (!Array.isArray(input.fixedConstraints) || input.fixedConstraints.length === 0) {
+    throw new RangeError('solveStructuralModal: fixedConstraints must not be empty');
+  }
   const hexFormulation = input.hexFormulation ?? 'sri';
   const massFormulation = input.massFormulation ?? 'consistent';
   const tol = input.tolerance ?? 1e-7;
@@ -1121,6 +1124,9 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
     throw new RangeError(`solveLinearBuckling: maxIterations must be finite and >= 1 (got ${String(input.maxIterations)})`);
   }
   const { mesh } = input;
+  if (!Array.isArray(input.fixedConstraints) || input.fixedConstraints.length === 0) {
+    throw new RangeError('solveLinearBuckling: fixedConstraints must not be empty');
+  }
   const hexFormulation = input.hexFormulation ?? 'sri';
   const tol = input.tolerance ?? 1e-6;
   const maxIter = Math.max(5, Math.floor(input.maxIterations ?? 60));

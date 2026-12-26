@@ -60,4 +60,9 @@ test('sizeFilletWeld computes throat and leg sizes for AISC 360-22, Eurocode 3, 
   assert.ok(Math.abs(aws.designStrengthMpa - 147) < 1e-6);
   assert.ok(Math.abs(aws.throatThicknessMm - 5.0) < 1e-6);
   assert.throws(() => sizeFilletWeld({ code: 'AWS_D1_1', forceN: -1, weldLengthMm: 100 }));
+  // #5208: unrecognized weld design code must throw instead of silently falling through to AWS ASD
+  assert.throws(
+    () => sizeFilletWeld({ code: 'ISO_5817_LRFD', forceN: 100000, weldLengthMm: 100 }),
+    /Unsupported weld design code/,
+  );
 });
