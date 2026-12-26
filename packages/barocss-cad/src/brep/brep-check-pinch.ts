@@ -1,12 +1,19 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, scale, solve3, sub, unit, addScaled, subScaled, dotSub, dir3, len, unitCross, div3, neg, lenSq, reject3 } from '../core/vec3.js';
+import { add, cross, dist, dot, scale, solve3, sub, unit, addScaled, subScaled, dotSub, dir3, len, unitCross, div3, lenSq, reject3 } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Maps } from './brep-check-geometry.js';
 
 import { appendToMapArray, isFiniteNum, incMapCount } from '../core/kernel-ssot-utils.js';
 
-import { orientSense, coedgeEndVertex, isNurbsFace } from './brep-types-internal.js';
+import {
+  cachedBrepEntityMaps,
+  getPreindexedBrepTopology,
+  orientSense,
+  coedgeEndVertex,
+  isNurbsFace,
+  type BooleanCertifiedFrozenScope,
+} from './brep-types-internal.js';
 
 let _pinchDeps!: PinchCheckDeps;
 export interface PinchCheckDeps {
@@ -19,6 +26,28 @@ export interface PinchCheckDeps {
 const BCG_X_AXIS: Point = [1, 0, 0];
 const BCG_Y_AXIS: Point = [0, 1, 0];
 const BCG_GRID_3 = [0.2, 0.5, 0.8] as const;
+const _curvedCpBoxCache = new WeakMap<readonly (readonly Point[])[], Float64Array>();
+
+function surfaceControlNetBox(cps: readonly (readonly Point[])[], cacheable: boolean): Float64Array {
+  if (cacheable) {
+    const hit = _curvedCpBoxCache.get(cps);
+    if (hit) return hit;
+  }
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let ri = 0; ri < cps.length; ri++) {
+    const row = cps[ri];
+    for (let ci = 0; ci < row.length; ci++) {
+      const p = row[ci];
+      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
+    }
+  }
+  const box = new Float64Array([minX, minY, minZ, maxX, maxY, maxZ]);
+  if (cacheable) _curvedCpBoxCache.set(cps, box);
+  return box;
+}
 
 type CurvedCarrier =
   | { readonly kind: 'sphere'; readonly center: Point; readonly radius: number; readonly outward: 1 | -1 }
@@ -404,65 +433,148 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
   maps: Maps,
   report: (kind: string, detail: string) => void,
   vertexMap?: ReadonlyMap<string, BrepVertex>,
+  frozenScope?: BooleanCertifiedFrozenScope,
 ): void {
   _pinchDeps = deps;
-  let vertices = vertexMap;
-  if (!vertices) {
-    const built = new Map<string, BrepVertex>();
-    for (let vi = 0; vi < brep.vertices.length; vi++) built.set(brep.vertices[vi].id, brep.vertices[vi]);
-    vertices = built;
-  }
-  const shellById = new Map<string, Brep['shells'][number]>();
-  for (let si = 0; si < brep.shells.length; si++) shellById.set(brep.shells[si].id, brep.shells[si]);
-  const faceById = new Map<string, BrepFace>();
-  for (let fi = 0; fi < brep.faces.length; fi++) faceById.set(brep.faces[fi].id, brep.faces[fi]);
+  const cm = cachedBrepEntityMaps(brep);
+  const singleShellAligned =
+    brep.bodies.length === 1 &&
+    brep.shells.length === 1 &&
+    brep.bodies[0].shells.length === 1 &&
+    brep.bodies[0].shells[0] === brep.shells[0].id &&
+    brep.shells[0].faces.length === brep.faces.length;
+  const preRaw = singleShellAligned ? getPreindexedBrepTopology(brep) : undefined;
+  const pre = preRaw?.allBackpointersAndLoopsValid ? preRaw : undefined;
+  let _vertices: ReadonlyMap<string, BrepVertex> | undefined = vertexMap;
+  const getVertices = (): ReadonlyMap<string, BrepVertex> => (_vertices ??= cm.vertices);
+
+  const edgeUses = new Map<string, number>();
+  const nonSeamEndCount = new Map<string, number>();
+  const shortEdges: string[] = new Array(8);
+  const shortEnds: string[] = new Array(8);
+  const shortEdgeIdx = new Int32Array(8);
+  const shortEndIdx = new Int32Array(8);
 
   for (let bi = 0; bi < brep.bodies.length; bi++) {
     const body = brep.bodies[bi];
     if (body.kind !== 'solid') continue;
     const bodyShells: Brep['shells'][number][] = [];
     let allClosed = body.shells.length > 0;
-    for (let si = 0; si < body.shells.length; si++) {
-      const sh = shellById.get(body.shells[si]);
-      if (!sh || !sh.closed) { allClosed = false; break; }
-      bodyShells.push(sh);
+    if (singleShellAligned) {
+      if (!brep.shells[0].closed) continue;
+      bodyShells.push(brep.shells[0]);
+    } else {
+      const shellById = cm.shells;
+      for (let si = 0; si < body.shells.length; si++) {
+        const sh = shellById.get(body.shells[si]);
+        if (!sh || !sh.closed) { allClosed = false; break; }
+        bodyShells.push(sh);
+      }
+      if (!allClosed) continue;
     }
-    if (!allClosed) continue;
 
     // 1. Single-loop non-manifold pinch detection on each closed shell of the solid body.
+    // Lazily build shell-wide `loopToFace` and `endingAt` only when at least one loop repeats a non-seam vertex (#5148).
     for (let si = 0; si < bodyShells.length; si++) {
       const sh = bodyShells[si];
-      const loopToFace = new Map<string, BrepFace>();
-      const endingAt = new Map<string, BrepCoedge[]>();
-      for (let fi = 0; fi < sh.faces.length; fi++) {
-        const f = faceById.get(sh.faces[fi]);
-        if (!f) continue;
-        for (let li = 0; li < f.loops.length; li++) {
-          const lp = maps.loops.get(f.loops[li]);
-          if (!lp) continue;
-          loopToFace.set(lp.id, f);
-          for (let ci = 0; ci < lp.coedges.length; ci++) {
-            const ce = maps.coedges.get(lp.coedges[ci]);
-            const e = ce ? maps.edges.get(ce.edge) : undefined;
-            if (!ce || !e) continue;
-            const endVid = coedgeEndVertex(ce, e);
-            appendToMapArray(endingAt, endVid, ce);
-          }
-        }
-      }
+      let loopToFace: Map<string, BrepFace> | null = null;
+      let endingAt: Map<string, BrepCoedge[]> | null = null;
 
       for (let fi = 0; fi < sh.faces.length; fi++) {
-        const f = faceById.get(sh.faces[fi]);
+        const f = pre ? brep.faces[fi] : cm.faces.get(sh.faces[fi]);
         if (!f) continue;
-        for (let li = 0; li < f.loops.length; li++) {
-          const lp = maps.loops.get(f.loops[li]);
-          if (!lp || lp.coedges.length < 4) continue;
-          const edgeUses = new Map<string, number>();
+        const pLs = pre ? pre.fLoopStart[fi] : 0;
+        const nLoops = pre ? pre.fLoopLen[fi] : f.loops.length;
+        for (let li = 0; li < nLoops; li++) {
+          const lp = pre ? brep.loops[pLs + li] : maps.loops.get(f.loops[li]);
+          if (!lp) continue;
+          const nCe = pre ? pre.lCoedgeLen[pLs + li] : lp.coedges.length;
+          if (nCe < 4) continue;
+          if (pre && nCe <= 8) {
+            const cs = pre.lCoedgeStart[pLs + li];
+            for (let ci = 0; ci < nCe; ci++) {
+              const ei = pre.cEdgeIdx[cs + ci];
+              shortEdgeIdx[ci] = ei;
+              shortEndIdx[ci] = brep.coedges[cs + ci].sense === 'forward' ? pre.eV1Idx[ei] : pre.eV0Idx[ei];
+            }
+            let shortRepeat = false;
+            for (let i = 0; i < nCe && !shortRepeat; i++) {
+              const ei = shortEdgeIdx[i];
+              let isSeam = false;
+              for (let j = 0; j < nCe; j++) {
+                if (j !== i && shortEdgeIdx[j] === ei) { isSeam = true; break; }
+              }
+              if (isSeam) continue;
+              const vi = shortEndIdx[i];
+              for (let j = 0; j < i; j++) {
+                if (shortEndIdx[j] !== vi) continue;
+                const ej = shortEdgeIdx[j];
+                let jSeam = false;
+                for (let k = 0; k < nCe; k++) {
+                  if (k !== j && shortEdgeIdx[k] === ej) { jSeam = true; break; }
+                }
+                if (!jSeam) { shortRepeat = true; break; }
+              }
+            }
+            if (!shortRepeat) continue;
+          } else if (nCe <= 8) {
+            let shortLen = 0;
+            for (let ci = 0; ci < nCe; ci++) {
+              const ce = maps.coedges.get(lp.coedges[ci]);
+              const e = ce ? maps.edges.get(ce.edge) : undefined;
+              if (!ce || !e) continue;
+              shortEdges[shortLen] = ce.edge;
+              shortEnds[shortLen] = coedgeEndVertex(ce, e);
+              shortLen++;
+            }
+            let shortRepeat = false;
+            for (let i = 0; i < shortLen && !shortRepeat; i++) {
+              const ei = shortEdges[i];
+              let isSeam = false;
+              for (let j = 0; j < shortLen; j++) {
+                if (j !== i && shortEdges[j] === ei) { isSeam = true; break; }
+              }
+              if (isSeam) continue;
+              const vi = shortEnds[i];
+              for (let j = 0; j < i; j++) {
+                if (shortEnds[j] !== vi) continue;
+                const ej = shortEdges[j];
+                let jSeam = false;
+                for (let k = 0; k < shortLen; k++) {
+                  if (k !== j && shortEdges[k] === ej) { jSeam = true; break; }
+                }
+                if (!jSeam) { shortRepeat = true; break; }
+              }
+            }
+            if (!shortRepeat) continue;
+          }
+          if (pre) {
+            // Even on >8-coedge loops (such as holed planar outer loops or multi-arc loops), integer index scan
+            // quickly skips pinch-free loops without building `cm.coedges` / `cm.edges` string maps (#5148).
+            const cs = pre.lCoedgeStart[pLs + li];
+            let hasPreRepeat = false;
+            const seenV = new Map<number, number>();
+            const eCnt = new Map<number, number>();
+            for (let ci = 0; ci < nCe; ci++) {
+              const ei = pre.cEdgeIdx[cs + ci];
+              eCnt.set(ei, (eCnt.get(ei) ?? 0) + 1);
+            }
+            for (let ci = 0; ci < nCe; ci++) {
+              const ei = pre.cEdgeIdx[cs + ci];
+              if ((eCnt.get(ei) ?? 0) >= 2) continue;
+              const endVi = brep.coedges[cs + ci].sense === 'forward' ? pre.eV1Idx[ei] : pre.eV0Idx[ei];
+              const next = (seenV.get(endVi) ?? 0) + 1;
+              if (next >= 2) { hasPreRepeat = true; break; }
+              seenV.set(endVi, next);
+            }
+            if (!hasPreRepeat) continue;
+          }
+          edgeUses.clear();
           for (let ci = 0; ci < lp.coedges.length; ci++) {
             const ce = maps.coedges.get(lp.coedges[ci]);
             if (ce) incMapCount(edgeUses, ce.edge);
           }
-          const nonSeamEndCount = new Map<string, number>();
+          nonSeamEndCount.clear();
           let hasRepeat = false;
           for (let ci = 0; ci < lp.coedges.length; ci++) {
             const ce = maps.coedges.get(lp.coedges[ci]);
@@ -476,6 +588,27 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
           }
           if (!hasRepeat) continue;
 
+          if (!loopToFace || !endingAt) {
+            loopToFace = new Map<string, BrepFace>();
+            endingAt = new Map<string, BrepCoedge[]>();
+            for (let sfi = 0; sfi < sh.faces.length; sfi++) {
+              const sf = cm.faces.get(sh.faces[sfi]);
+              if (!sf) continue;
+              for (let sli = 0; sli < sf.loops.length; sli++) {
+                const slp = maps.loops.get(sf.loops[sli]);
+                if (!slp) continue;
+                loopToFace.set(slp.id, sf);
+                for (let sci = 0; sci < slp.coedges.length; sci++) {
+                  const sce = maps.coedges.get(slp.coedges[sci]);
+                  const se = sce ? maps.edges.get(sce.edge) : undefined;
+                  if (!sce || !se) continue;
+                  appendToMapArray(endingAt, coedgeEndVertex(sce, se), sce);
+                }
+              }
+            }
+          }
+
+          const vertices = getVertices();
           for (const [vid, passes] of nonSeamEndCount) {
             if (passes < 2) continue;
             if (passes >= 3) {
@@ -622,48 +755,125 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
       readonly tol: number;
       readonly minX: number; readonly minY: number; readonly minZ: number;
       readonly maxX: number; readonly maxY: number; readonly maxZ: number;
+      readonly frozenOrigin: 0 | 1 | -1;
     };
+
+    const hasScopedFrozenA = Boolean(frozenScope?.hasFrozenA);
+
+    // When `frozenScope` is provided, precompute the 3D AABB of curved faces NOT frozen from operand A
+    // (newly created/cut faces + any faces from operand B) so distant frozen faces from operand A
+    // can be culled by their control-point AABB before calling `inferCurvedCarrier` (#5148).
+    let activeMinX = Infinity, activeMinY = Infinity, activeMinZ = Infinity;
+    let activeMaxX = -Infinity, activeMaxY = -Infinity, activeMaxZ = -Infinity;
+    let hasActiveCurvedCandidate = !hasScopedFrozenA;
+    if (hasScopedFrozenA && frozenScope) {
+      if (singleShellAligned && !frozenScope.hasFrozenB) {
+        for (let di = 0; di < frozenScope.dirtyFaceIndices.length; di++) {
+          const f = brep.faces[frozenScope.dirtyFaceIndices[di]];
+          if (!f || !isNurbsFace(f) || f.analytic?.kind === 'plane') continue;
+          const s = f.surface;
+          if (s.degreeU === 1 && s.degreeV === 1) continue;
+          hasActiveCurvedCandidate = true;
+          const cps = s.controlPoints;
+          for (let ri = 0; ri < cps.length; ri++) {
+            const row = cps[ri];
+            for (let ci = 0; ci < row.length; ci++) {
+              const p = row[ci];
+              if (p[0] < activeMinX) activeMinX = p[0]; if (p[0] > activeMaxX) activeMaxX = p[0];
+              if (p[1] < activeMinY) activeMinY = p[1]; if (p[1] > activeMaxY) activeMaxY = p[1];
+              if (p[2] < activeMinZ) activeMinZ = p[2]; if (p[2] > activeMaxZ) activeMaxZ = p[2];
+            }
+          }
+        }
+      } else {
+        for (let si = 0; si < bodyShells.length; si++) {
+          const sh = bodyShells[si];
+          for (let fi = 0; fi < sh.faces.length; fi++) {
+            const f = singleShellAligned ? brep.faces[fi] : cm.faces.get(sh.faces[fi]);
+            if (!f || !isNurbsFace(f) || f.analytic?.kind === 'plane') continue;
+            const s = f.surface;
+            if (s.degreeU === 1 && s.degreeV === 1) continue;
+            const gfi = singleShellAligned && sh.faces[fi] === f.id ? fi : (cm.faceIdx.get(f.id) ?? -1);
+            if (gfi >= 0 && frozenScope.frozenFaceOrigin[gfi] === 0) continue;
+            hasActiveCurvedCandidate = true;
+            const cps = s.controlPoints;
+            for (let ri = 0; ri < cps.length; ri++) {
+              const row = cps[ri];
+              for (let ci = 0; ci < row.length; ci++) {
+                const p = row[ci];
+                if (p[0] < activeMinX) activeMinX = p[0]; if (p[0] > activeMaxX) activeMaxX = p[0];
+                if (p[1] < activeMinY) activeMinY = p[1]; if (p[1] > activeMaxY) activeMaxY = p[1];
+                if (p[2] < activeMinZ) activeMinZ = p[2]; if (p[2] > activeMaxZ) activeMaxZ = p[2];
+              }
+            }
+          }
+        }
+      }
+      if (!hasActiveCurvedCandidate) continue;
+    }
+
     const curvedFaces: CurvedFaceInfo[] = [];
     let maxCurvedTol = 1e-6;
+    const activePad = 1e-2;
     for (let si = 0; si < bodyShells.length; si++) {
       const sh = bodyShells[si];
       for (let fi = 0; fi < sh.faces.length; fi++) {
-        const f = faceById.get(sh.faces[fi]);
-        if (!f || !isNurbsFace(f)) continue;
+        const f = singleShellAligned ? brep.faces[fi] : cm.faces.get(sh.faces[fi]);
+        if (!f || !isNurbsFace(f) || f.analytic?.kind === 'plane') continue;
+        const s = f.surface;
+        if (s.degreeU === 1 && s.degreeV === 1) continue;
+        const gfi = singleShellAligned && sh.faces[fi] === f.id ? fi : (cm.faceIdx.get(f.id) ?? -1);
+        const frozenOrigin: 0 | 1 | -1 = frozenScope && gfi >= 0
+          ? (frozenScope.frozenFaceOrigin[gfi] as 0 | 1 | -1)
+          : -1;
+        const cpBox = surfaceControlNetBox(s.controlPoints, frozenScope !== undefined);
+        const minX = cpBox[0], minY = cpBox[1], minZ = cpBox[2];
+        const maxX = cpBox[3], maxY = cpBox[4], maxZ = cpBox[5];
+        if (
+          hasScopedFrozenA &&
+          frozenOrigin === 0 &&
+          (maxX + activePad < activeMinX || minX - activePad > activeMaxX ||
+            maxY + activePad < activeMinY || minY - activePad > activeMaxY ||
+            maxZ + activePad < activeMinZ || minZ - activePad > activeMaxZ)
+        ) {
+          continue;
+        }
         const carrier = inferCurvedCarrier(f);
         if (!carrier) continue;
         const edgeIds = new Set<string>();
         const vertIds = new Set<string>();
         let maxTol = 1e-6;
-        for (let li = 0; li < f.loops.length; li++) {
-          const lp = maps.loops.get(f.loops[li]);
-          if (!lp) continue;
-          for (let ci = 0; ci < lp.coedges.length; ci++) {
-            const ce = maps.coedges.get(lp.coedges[ci]);
-            const e = ce ? maps.edges.get(ce.edge) : undefined;
-            if (!e) continue;
-            edgeIds.add(e.id);
-            vertIds.add(e.vertices[0]);
-            vertIds.add(e.vertices[1]);
-            if (isFiniteNum(e.tolerance) && e.tolerance > maxTol) {
-              maxTol = e.tolerance;
+        if (pre) {
+          const ls = pre.fLoopStart[fi], ll = pre.fLoopLen[fi];
+          for (let k = 0; k < ll; k++) {
+            const lIdx = ls + k, cs = pre.lCoedgeStart[lIdx], cl = pre.lCoedgeLen[lIdx];
+            for (let ci = 0; ci < cl; ci++) {
+              const e = brep.edges[pre.cEdgeIdx[cs + ci]];
+              edgeIds.add(e.id);
+              vertIds.add(e.vertices[0]);
+              vertIds.add(e.vertices[1]);
+              if (isFiniteNum(e.tolerance) && e.tolerance > maxTol) maxTol = e.tolerance;
+            }
+          }
+        } else {
+          for (let li = 0; li < f.loops.length; li++) {
+            const lp = maps.loops.get(f.loops[li]);
+            if (!lp) continue;
+            for (let ci = 0; ci < lp.coedges.length; ci++) {
+              const ce = maps.coedges.get(lp.coedges[ci]);
+              const e = ce ? maps.edges.get(ce.edge) : undefined;
+              if (!e) continue;
+              edgeIds.add(e.id);
+              vertIds.add(e.vertices[0]);
+              vertIds.add(e.vertices[1]);
+              if (isFiniteNum(e.tolerance) && e.tolerance > maxTol) {
+                maxTol = e.tolerance;
+              }
             }
           }
         }
-        let minX = Infinity, minY = Infinity, minZ = Infinity;
-        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-        const cps = f.surface.controlPoints;
-        for (let ri = 0; ri < cps.length; ri++) {
-          const row = cps[ri];
-          for (let ci = 0; ci < row.length; ci++) {
-            const p = row[ci];
-            if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
-            if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
-            if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
-          }
-        }
         if (maxTol > maxCurvedTol) maxCurvedTol = maxTol;
-        curvedFaces.push({ face: f, carrier, edgeIds, vertIds, tol: maxTol, minX, minY, minZ, maxX, maxY, maxZ });
+        curvedFaces.push({ face: f, carrier, edgeIds, vertIds, tol: maxTol, minX, minY, minZ, maxX, maxY, maxZ, frozenOrigin });
       }
     }
 
@@ -680,6 +890,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
           const idx1 = order[oj], F1 = curvedFaces[idx1];
           if (F1.minX > xLimit) break;
           if (F0.carrier.kind !== F1.carrier.kind) continue;
+          if (F0.frozenOrigin >= 0 && F0.frozenOrigin === F1.frozenOrigin) continue;
           const origI = idx0 < idx1 ? idx0 : idx1, origJ = idx0 < idx1 ? idx1 : idx0;
           if (origI > bestI || (origI === bestI && origJ >= bestJ)) continue;
           const A = curvedFaces[origI], B = curvedFaces[origJ];
@@ -714,7 +925,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             let atSharedVertex = false;
             for (const vid of A.vertIds) {
               if (!B.vertIds.has(vid)) continue;
-              const sv = vertices.get(vid);
+              const sv = getVertices().get(vid);
               if (sv && dist(sv.point, P) <= bndTol) { atSharedVertex = true; break; }
             }
             if (atSharedVertex) continue;
@@ -755,7 +966,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
                 let atSharedVertex = false;
                 for (const vid of A.vertIds) {
                   if (!B.vertIds.has(vid)) continue;
-                  const sv = vertices.get(vid);
+                  const sv = getVertices().get(vid);
                   if (sv && dist(sv.point, P) <= bndTol) { atSharedVertex = true; break; }
                 }
                 if (atSharedVertex) continue;

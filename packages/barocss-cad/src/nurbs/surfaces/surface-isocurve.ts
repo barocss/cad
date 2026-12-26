@@ -1,6 +1,6 @@
 import { basis, validateCurve, surfaceDomain, curveDomain, evaluateSurface, evaluateCurve, makeCurve } from '../../core/math.js';
 import { admitNurbsSurface, compileCurveSource, isGuardedKnot as guarded, knotSpanSamples as samples, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, snapshotNurbsData } from '../curves/curve-source.js';
-import { copyCadData } from '../../data-copy.js';
+import { copyCadData, copyNumberArray, copyPoint3 } from '../../data-copy.js';
 import type { Surface, Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
 import { dist } from '../../core/vec3.js';
@@ -88,7 +88,74 @@ function computeSurfaceIsoCurve(input: Surface, options: SurfaceIsoCurveOptions)
 /** Pure geometry extraction without Source-0 DSL compilation or observation DTO allocation. */
 export function extractSurfaceIsoCurveGeometry(input: Surface, options: SurfaceIsoCurveOptions): Curve {
   return runLabeledNurbs(LABEL, 'invalid original Surface/iso-Curve options', () =>
-    copyCadData(computeSurfaceIsoCurve(input, options).candidate));
+    computeSurfaceIsoCurve(input, options).candidate);
+}
+
+/**
+ * Extracts all four natural boundary curves `[v=v0, u=u1, v=v1, u=u0]` of an admitted rational Surface
+ * in a single `snapshot` + `admit` pass without allocating discarded per-pole provenance DTOs (#5155).
+ */
+export function extractSurfaceNaturalBoundaryCurves(
+  input: Surface,
+  curveIds: readonly [string, string, string, string],
+): [Curve, Curve, Curve, Curve] {
+  return runLabeledNurbs(LABEL, 'invalid original Surface/iso-Curve options', () => {
+    const original = admit(snapshot(input));
+    const cid0 = id(curveIds[0]), cid1 = id(curveIds[1]), cid2 = id(curveIds[2]), cid3 = id(curveIds[3]);
+    check(
+      cid0 !== original.id && cid1 !== original.id && cid2 !== original.id && cid3 !== original.id,
+      'Surface and Curve IDs must differ',
+    );
+    const domain = surfaceDomain(original);
+    const [u0, u1] = domain.u, [v0, v1] = domain.v;
+    const cp = original.controlPoints, wt = original.weights;
+    const countU = cp.length, countV = cp[0].length;
+    for (const [knots, deg, cnt, p] of [
+      [original.knotsV, original.degreeV, countV, v0],
+      [original.knotsU, original.degreeU, countU, u1],
+      [original.knotsV, original.degreeV, countV, v1],
+      [original.knotsU, original.degreeU, countU, u0],
+    ] as const) {
+      const local = basis(knots, deg, cnt, p);
+      check(
+        local.values.every(Number.isFinite) && Number.isInteger(local.start) && local.start >= 0 && local.start + local.values.length <= cnt,
+        'native fixed basis indices and values required',
+      );
+    }
+    const buildVFixed = (vIdx: number, cid: string): Curve => {
+      const pts: Point[] = new Array(countU);
+      const ws: number[] = new Array(countU);
+      for (let ui = 0; ui < countU; ui++) {
+        const pt = copyPoint3(cp[ui][vIdx]), w = wt[ui][vIdx];
+        finite(pt[0] * w); finite(pt[1] * w); finite(pt[2] * w);
+        pts[ui] = pt;
+        ws[ui] = w;
+      }
+      const c = makeCurve(cid, original.degreeU, copyNumberArray(original.knotsU), pts, ws);
+      validateCurve(c);
+      return c;
+    };
+    const buildUFixed = (uIdx: number, cid: string): Curve => {
+      const rowCp = cp[uIdx], rowWt = wt[uIdx];
+      const pts: Point[] = new Array(countV);
+      const ws: number[] = new Array(countV);
+      for (let vi = 0; vi < countV; vi++) {
+        const pt = copyPoint3(rowCp[vi]), w = rowWt[vi];
+        finite(pt[0] * w); finite(pt[1] * w); finite(pt[2] * w);
+        pts[vi] = pt;
+        ws[vi] = w;
+      }
+      const c = makeCurve(cid, original.degreeV, copyNumberArray(original.knotsV), pts, ws);
+      validateCurve(c);
+      return c;
+    };
+    return [
+      buildVFixed(0, cid0),
+      buildUFixed(countU - 1, cid1),
+      buildVFixed(countV - 1, cid2),
+      buildUFixed(0, cid3),
+    ];
+  });
 }
 
 /** Native increasing-parameter Curve from an original rational Surface at fixed U or V. */

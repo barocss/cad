@@ -315,8 +315,24 @@ export function segArea(s: CurveSegment2): number {
   const t1 = s.t0 + s.sweep;
   return (s.r * s.r * s.sweep + s.c[0] * s.r * (Math.sin(t1) - Math.sin(s.t0)) - s.c[1] * s.r * (Math.cos(t1) - Math.cos(s.t0))) / 2;
 }
-export const ringArea = (ring: readonly CurveSegment2[]) => ring.reduce((a, s) => a + segArea(s), 0);
-export const regionArea = (r: CurveRegion2) => ringArea(r.outer) + r.holes.reduce((a, h) => a + ringArea(h), 0);
+const ringAreas = new WeakMap<readonly CurveSegment2[], { len: number; first: CurveSegment2 | undefined; last: CurveSegment2 | undefined; area: number }>();
+export function ringArea(ring: readonly CurveSegment2[]): number {
+  const n = ring.length;
+  if (n === 0) return 0;
+  const first = ring[0], last = ring[n - 1];
+  const hit = ringAreas.get(ring);
+  if (hit && hit.len === n && hit.first === first && hit.last === last) return hit.area;
+  let area = 0;
+  for (let i = 0; i < n; i++) area += segArea(ring[i]);
+  ringAreas.set(ring, { len: n, first, last, area });
+  return area;
+}
+export function regionArea(r: CurveRegion2): number {
+  let area = ringArea(r.outer);
+  const holes = r.holes;
+  for (let i = 0; i < holes.length; i++) area += ringArea(holes[i]);
+  return area;
+}
 /** Points along a ring (arcs every ≤ 5°), end points excluded. */
 export function sampleRing(ring: readonly CurveSegment2[], step = Math.PI / 36): XY[] {
   const out: XY[] = [];

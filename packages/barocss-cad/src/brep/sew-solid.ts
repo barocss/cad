@@ -10,7 +10,7 @@ import { tessellateBrep } from './brep-tessellate.js';
 import { brepMassProperties } from './solid-mass.js';
 import { bindSymmetricMate, indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
+import { extractSurfaceNaturalBoundaryCurves } from '../nurbs/surfaces/surface-isocurve.js';
 import { splitCurveAtParameterGeometry } from '../nurbs/curves/curve-parameter-split.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { dist, clamp, cross2 } from '../core/vec3.js';
@@ -281,8 +281,9 @@ export function sewSolid(req: SewSolidRequest): Brep {
   };
   const sides: Side[] = [], loops: number[][] = [];
   for (let k = 0; k < surfaces.length; k++) {
-    const s: Surface = { ...surfaces[k], id: `${id}_s${k}` }, { u: [u0, u1], v: [v0, v1] } = surfaceDomain(s);
-    const around: [Curve, boolean][] = [[isoCurve(s, 'v', v0, `${id}_c${k}_0`), false], [isoCurve(s, 'u', u1, `${id}_c${k}_1`), false], [isoCurve(s, 'v', v1, `${id}_c${k}_2`), true], [isoCurve(s, 'u', u0, `${id}_c${k}_3`), true]];
+    const s: Surface = { ...surfaces[k], id: `${id}_s${k}` };
+    const [c0, c1, c2, c3] = extractSurfaceNaturalBoundaryCurves(s, [`${id}_c${k}_0`, `${id}_c${k}_1`, `${id}_c${k}_2`, `${id}_c${k}_3`]);
+    const around: [Curve, boolean][] = [[c0, false], [c1, false], [c2, true], [c3, true]];
     const loop: number[] = [];
     for (const [curve, reversed] of around) {
       // (A side that shrinks to a point — a surface's pole — is no edge.)
@@ -313,8 +314,9 @@ export function sewSolid(req: SewSolidRequest): Brep {
   const edgeOf = new Int32Array(sides.length), edges: { id: string; curve: Curve; vertices: [string, string]; tolerance?: number }[] = [];
   for (let i = 0; i < sides.length; i++) {
     if (mate[i] >= 0 && i > mate[i]) continue;
-    const e = edges.length, curve: Curve = { ...sides[i].curve, id: `${id}_e${e}` }, [t0, t1] = curveDomain(curve);
-    const v0 = weldTrack(evaluateCurve(curve, t0)), v1 = weldTrack(evaluateCurve(curve, t1));
+    const s0 = sides[i];
+    const e = edges.length, curve: Curve = { ...s0.curve, id: `${id}_e${e}` };
+    const v0 = weldTrack(s0.at(s0.t0)), v1 = weldTrack(s0.at(s0.t1));
     if (mate[i] >= 0 && maxGap[i] > maxObservedGap) maxObservedGap = maxGap[i];
     const edgeTol = mate[i] >= 0 && maxGap[i] > 1e-7 ? maxGap[i] * 2 : 0;
     edges.push({ id: curve.id, curve, vertices: [`${id}_v${v0}`, `${id}_v${v1}`], ...(edgeTol > 0 ? { tolerance: edgeTol } : {}) });
@@ -797,5 +799,4 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   return brep;
 }
 
-const isoCurve = (s: Surface, axis: 'u' | 'v', t: number, curveId: string) => extractSurfaceIsoCurveGeometry(s, { fixedAxis: axis, parameter: t, curveId });
 const collapsed = (ps: readonly Point[], tol: number) => { for (const p of ps) if (dist(p, ps[0]) > tol) return false; return true; };

@@ -557,19 +557,20 @@ export function evaluateSurface(surface: Surface, u: number, v: number): Point {
 export function curveEvaluator(curve: Curve): (t: number) => Point {
   validateCurve(curve);
   const P = curve.controlPoints, W = curve.weights, p = curve.degree, n = P.length;
-  const knots = Float64Array.from(curve.knots);
+  const knots = new Float64Array(curve.knots);
   const left = knots[p], right = knots[n], scale = Math.max(1, Math.abs(left), Math.abs(right));
   const pw = new Float64Array(n * 4);
   let rational = false;
+  const k0 = P[0][0], k1 = P[0][1], k2 = P[0][2];
+  let c0 = true, c1 = true, c2 = true;
   for (let i = 0; i < n; i++) {
     const o = i * 4, pole = P[i], w = W[i];
     if (w !== 1) rational = true;
     pw[o] = w; pw[o + 1] = pole[0]; pw[o + 2] = pole[1]; pw[o + 3] = pole[2];
+    if (c0 && !Object.is(pole[0], k0)) c0 = false;
+    if (c1 && !Object.is(pole[1], k1)) c1 = false;
+    if (c2 && !Object.is(pole[2], k2)) c2 = false;
   }
-  const c0 = P.every(pole => Object.is(pole[0], P[0][0]));
-  const c1 = P.every(pole => Object.is(pole[1], P[0][1]));
-  const c2 = P.every(pole => Object.is(pole[2], P[0][2]));
-  const k0 = P[0][0], k1 = P[0][1], k2 = P[0][2];
   const b = new Float64Array(p + 1), l = new Float64Array(p + 1), r = new Float64Array(p + 1);
   let hintSpan = p;
   // The same arithmetic as evaluateCurve (bit-identical points), without its per-call allocation and
@@ -606,21 +607,22 @@ export function curveEvaluator(curve: Curve): (t: number) => Point {
 export function curveD1Into(curve: Curve): (t: number, out: Float64Array | number[]) => boolean {
   validateCurve(curve);
   const P = curve.controlPoints, W = curve.weights, p = curve.degree, n = P.length;
-  const knots = Float64Array.from(curve.knots);
+  const knots = new Float64Array(curve.knots);
   const left = knots[p], right = knots[n], scale = Math.max(1, Math.abs(left), Math.abs(right));
   const invSpan = right > left ? 1 / (right - left) : 0;
   const bezier = isClampedSingleSpanBezier(knots, p, n, left, right);
   const pw = new Float64Array(n * 4);
   let rational = false;
+  const k0 = P[0][0], k1 = P[0][1], k2 = P[0][2];
+  let c0 = true, c1 = true, c2 = true;
   for (let i = 0; i < n; i++) {
     const o = i * 4, pole = P[i], w = W[i];
     if (w !== 1) rational = true;
     pw[o] = w; pw[o + 1] = pole[0]; pw[o + 2] = pole[1]; pw[o + 3] = pole[2];
+    if (c0 && !Object.is(pole[0], k0)) c0 = false;
+    if (c1 && !Object.is(pole[1], k1)) c1 = false;
+    if (c2 && !Object.is(pole[2], k2)) c2 = false;
   }
-  const c0 = P.every(pole => Object.is(pole[0], P[0][0]));
-  const c1 = P.every(pole => Object.is(pole[1], P[0][1]));
-  const c2 = P.every(pole => Object.is(pole[2], P[0][2]));
-  const k0 = P[0][0], k1 = P[0][1], k2 = P[0][2];
   const b = new Float64Array(p + 1), db = new Float64Array(p + 1), low = new Float64Array(p);
   const l = new Float64Array(p + 1), r = new Float64Array(p + 1);
   let hintSpan = p;

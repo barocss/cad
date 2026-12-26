@@ -1,18 +1,29 @@
 // Analytic boolean stitching, cubic/NURBS curve fitting, surface chart unwrapping, and self-touch checks.
-import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
-import { BrepError, type Brep, checkBrep, lineCurve, buildBrep, flipSense, bilinearSurface, brepGeometry, senseSign, isForward, checkBrepStrict, brepSolidBody } from './brep-core.js';
+import { BrepError, type Brep, buildBrep, flipSense, bilinearSurface, brepGeometry, senseSign, isForward, checkBrepStrict, brepSolidBody } from './brep-core.js';
+import { checkBrepWithFrozenScope } from './brep-check-internal.js';
+import {
+  cachedBrepEntityMaps,
+  getCertifiedBooleanBrepMetrics,
+  getCertifiedVertexSeparation,
+  getPreindexedBrepTopology,
+  isCertifiedBooleanBrep,
+  setBooleanCertifiedFrozenScope,
+  setCertifiedVertexSeparation,
+  type BooleanCertifiedFrozenScope,
+  type PreindexedBrepTopology,
+} from './brep-types-internal.js';
 import { analyticDescriptorForPiece } from './analytic-descriptor.js';
 import { rulingDirection, cylinderRulingBinding, planarRulingBinding } from './native-chart-boundary.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
-import { type XY, type CurveRegion2, regionRings, segAt as segAtAny, regionArea, type CurveSegment2, segIntegral } from './curved-arrangement.js';
+import { type XY, regionRings, segAt as segAtAny, regionArea, type CurveSegment2, segIntegral } from './curved-arrangement.js';
 import { nameEdges } from './prismatic-solid.js';
 import { curveEvaluator, curveDomain, makeSurface } from '../core/math.js';
-import { type BooleanTolerances, geometryScaleMM } from '../numeric-policy.js';
-import { scale, unit, len, dot, cross, dist, addScaled, clamp, dir3, midpoint3 } from '../core/vec3.js';
-import { Bvh3, SpatialHash3 } from '../core/bvh.js';
+import { booleanTolerancesMM, type BooleanTolerances, geometryScaleMM } from '../numeric-policy.js';
+import { scale, unit, dot, cross, dist, addScaled, clamp, dir3, midpoint3 } from '../core/vec3.js';
+import { Bvh3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
-import { type P3, type Curve3, arcAt, paramAt, type Surf, wrap, nurbsParam, to3, type GFace, normalOut, TWO_PI } from './analytic-surface.js';
-import { Refused, INNER_QUARTERS, midOf, curve3, onCurve, offSurface, pointOf, type Piece, type FrozenFace, type BooleanFaceSourceTrace, type NonManifoldMode, PointSet3, startOf, endOf, curve3Of, exactly, hypotWithin3, nearCurve, part, StitchIncidenceError, nonManifoldContactDiagnostic, buildFaceBvh, DegenerateRays, propagateFrozenFaceCache, type BooleanEdgeSource, recordFaceSources } from './boolean-geometry.js';
+import { type P3, type Curve3, arcAt, wrap, to3, type GFace, normalOut, TWO_PI } from './analytic-surface.js';
+import { midOf, curve3, curve3BoxInto, onCurve, offSurface, pointOf, type Piece, type FrozenFace, type BooleanFaceSourceTrace, type NonManifoldMode, PointSet3, startOf, endOf, curve3Of, exactly, hypotWithin3, part, StitchIncidenceError, nonManifoldContactDiagnostic, buildFaceBvh, DegenerateRays, frozenFaceCache, propagateFrozenFaceCache, type BooleanEdgeSource, recordFaceSources, sourcesOfPiece, getUntouchedHoleLoopOrigin, type UntouchedHoleLoopOrigin } from './boolean-geometry.js';
 import { faceViewOf, classify, clearWhere } from './boolean-regions.js';
 
 const _volP: [number, number] = [0, 0], _volA: [number, number] = [0, 0], _volB: [number, number] = [0, 0];
@@ -53,7 +64,7 @@ function inRing(p: XY, ring: readonly number[], pts: readonly XY[]): boolean {
 }
 import { buildVertexBvh, touchChecked } from './boolean-stitch-self-touch.js';
 import { GL3_U, GL3_W, fitPieces, nurbs } from './boolean-stitch-curve-fit.js';
-import { clusterSortAxis, collapseThinLensEdges, frozenFaceKeepsLoops, regionLength, splitTouchingEdges, twicePassed, unspike } from './boolean-stitch-cleanup.js';
+import { clusterSortAxis, collapseThinLensEdges, frozenFaceKeepsLoops, frozenFaceKeepsLoopsPre, regionLength, splitTouchingEdges, twicePassed, unspike } from './boolean-stitch-cleanup.js';
 import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
@@ -69,7 +80,8 @@ export function stitch(pieces: Piece[], id: string, tols: BooleanTolerances, exa
 }
 function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace, nonManifold: NonManifoldMode | 'sheet' = 'refuse'): Brep {
   const tol = tols.baseTol, { solveTol, edgeFitTol, curveSnapTol, vertexMergeTol, marchTol, broadPhasePadTol } = tols;
-  const frozenAt = pieces.map(p => frozen?.get(p) ?? null);
+  const frozenAt: (FrozenFace | null)[] = new Array(pieces.length);
+  for (let pi = 0; pi < pieces.length; pi++) frozenAt[pi] = frozen?.get(pieces[pi]) ?? null;
   // Vertices merge a little more loosely than curves are fitted: an edge meeting a surface it touches
   // (a double root, as where a fillet meets a sloping side) lands within √ε of its true point.
   const set = new PointSet3(vertexMergeTol);
@@ -86,46 +98,240 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const fitTol = edgeFitTolerance ?? edgeFitTol;
   const ringsOf = (p: Piece) => regionRings(p.region).map(r => r.flatMap(g => { const k = curve3Of(p.face, g, solveTol); return point(k) ? [] : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(x => x.kind === 'param' && x.src ? [x] : fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined)); }));
   // (A frozen face's input records, its loops outer first.)
-  const recordsOf = new Map<Brep, { edges: Map<string, Brep['edges'][number]>; vertices: Map<string, Brep['vertices'][number]>; loops: Map<string, Brep['loops'][number]>; coedges: Map<string, Brep['coedges'][number]> }>();
-  const records = (b: Brep) => {
-    let r = recordsOf.get(b);
-    if (!r) {
-      const eMap = new Map<string, Brep['edges'][number]>();
-      for (let i = 0; i < b.edges.length; i++) { const e = b.edges[i]; eMap.set(e.id, e); }
-      const vMap = new Map<string, Brep['vertices'][number]>();
-      for (let i = 0; i < b.vertices.length; i++) { const v = b.vertices[i]; vMap.set(v.id, v); }
-      const lMap = new Map<string, Brep['loops'][number]>();
-      for (let i = 0; i < b.loops.length; i++) { const l = b.loops[i]; lMap.set(l.id, l); }
-      const cMap = new Map<string, Brep['coedges'][number]>();
-      for (let i = 0; i < b.coedges.length; i++) { const c = b.coedges[i]; cMap.set(c.id, c); }
-      r = { edges: eMap, vertices: vMap, loops: lMap, coedges: cMap };
-      recordsOf.set(b, r);
+  const records = (b: Brep) => cachedBrepEntityMaps(b);
+  const preTopoCache = new Map<Brep, PreindexedBrepTopology | null>();
+  const preTopoOf = (b: Brep): PreindexedBrepTopology | null => {
+    let t = preTopoCache.get(b);
+    if (t === undefined) {
+      const got = getPreindexedBrepTopology(b);
+      t = got?.allBackpointersAndLoopsValid ? got : null;
+      preTopoCache.set(b, t);
     }
-    return r;
+    return t;
+  };
+  const preFaceSrcIdx = (pi: number, z: FrozenFace): number => {
+    const pre = preTopoOf(z.brep);
+    if (!pre) return -1;
+    const si = pieces[pi].face.srcIdx;
+    return si !== undefined && z.brep.faces[si] === z.face ? si : -1;
+  };
+  const forEachPreFaceCoedge = (
+    b: Brep,
+    pre: PreindexedBrepTopology,
+    srcIdx: number,
+    visit: (ci: number, ei: number) => void,
+  ): void => {
+    const ls = pre.fLoopStart[srcIdx], ll = pre.fLoopLen[srcIdx];
+    if (ll === 1 || b.loops[ls].kind === 'outer') {
+      for (let k = 0; k < ll; k++) {
+        const lIdx = ls + k, cs = pre.lCoedgeStart[lIdx], cl = pre.lCoedgeLen[lIdx];
+        for (let ci = 0; ci < cl; ci++) visit(cs + ci, pre.cEdgeIdx[cs + ci]);
+      }
+      return;
+    }
+    let outerIdx = ls;
+    for (let k = 1; k < ll; k++) {
+      if (b.loops[ls + k].kind === 'outer') { outerIdx = ls + k; break; }
+    }
+    const ocs = pre.lCoedgeStart[outerIdx], ocl = pre.lCoedgeLen[outerIdx];
+    for (let ci = 0; ci < ocl; ci++) visit(ocs + ci, pre.cEdgeIdx[ocs + ci]);
+    for (let k = 0; k < ll; k++) {
+      const lIdx = ls + k;
+      if (lIdx === outerIdx) continue;
+      const cs = pre.lCoedgeStart[lIdx], cl = pre.lCoedgeLen[lIdx];
+      for (let ci = 0; ci < cl; ci++) visit(cs + ci, pre.cEdgeIdx[cs + ci]);
+    }
   };
   const loopsOf = new Map<FrozenFace, Brep['coedges'][number][][]>();
-  const frozenLoops = (z: FrozenFace) => { let L = loopsOf.get(z); if (!L) { const R = records(z.brep), outer = z.face.loops.find(l => R.loops.get(l)!.kind === 'outer')!; L = [outer, ...z.face.loops.filter(l => l !== outer)].map(l => R.loops.get(l)!.coedges.map(c => R.coedges.get(c)!)); loopsOf.set(z, L); } return L; };
+  const frozenLoops = (z: FrozenFace) => {
+    let L = loopsOf.get(z);
+    if (!L) {
+      const R = records(z.brep);
+      const fl = z.face.loops;
+      if (fl.length === 1) {
+        const coIds = R.loops.get(fl[0])!.coedges;
+        const row: Brep['coedges'][number][] = new Array(coIds.length);
+        for (let i = 0; i < coIds.length; i++) row[i] = R.coedges.get(coIds[i])!;
+        L = [row];
+      } else {
+        const outer = fl.find(l => R.loops.get(l)!.kind === 'outer')!;
+        L = [outer, ...fl.filter(l => l !== outer)].map(l => R.loops.get(l)!.coedges.map(c => R.coedges.get(c)!));
+      }
+      loopsOf.set(z, L);
+    }
+    return L;
+  };
   // (A frozen face stays frozen only where its rebuilt boundary would be its input loops one for one — no curve left out,
   // halved or fitted in pieces — so the result's edges are the full rebuild's.)
-  const rings = pieces.map((p, pi) => {
+  const rings: Curve3[][][] = new Array(pieces.length);
+  const frozenOwnedEdges = new Map<Brep, Set<string>>();
+  const frozenOwnedEdgeMask = new Map<Brep, Uint8Array>();
+  let anyFrozenOwned = false;
+  for (let pi = 0; pi < pieces.length; pi++) {
     const z = frozenAt[pi];
-    if (!z) return ringsOf(p);
-    const L = frozenLoops(z);
-    if (edgeFitTolerance === undefined && frozenFaceKeepsLoops(p.face.surf, L, records(z.brep), tol, exactEdges)) return [];
-    const rs = ringsOf(p);
-    if (rs.length !== L.length || rs.some((r, i) => r.length !== L[i].length)) { frozenAt[pi] = null; return rs; }
-    return [];
-  });
-  // (Frozen faces' vertices go in as their pieces come, at their input points. Non-frozen curve endpoint IDs are cached
-  // in ringEnds so alias merging and loop building avoid redundant startOf/endOf + PointSet3.find calls.)
+    if (!z) continue;
+    const p = pieces[pi];
+    const srcIdx = preFaceSrcIdx(pi, z);
+    const pre = srcIdx >= 0 ? preTopoOf(z.brep) : null;
+    let stayedFrozen = false;
+    let L: Brep['coedges'][number][][] | undefined;
+    if (edgeFitTolerance === undefined) {
+      const meta = frozenFaceCache.get(z.face);
+      const validMeta = meta && meta.tol === tol ? meta : undefined;
+      let keeps: boolean | undefined = validMeta ? (exactEdges ? validMeta.keepsLoopsExactTrue : validMeta.keepsLoopsExactFalse) : undefined;
+      if (keeps === undefined) {
+        if (pre) {
+          keeps = frozenFaceKeepsLoopsPre(p.face.surf, z.brep, pre, srcIdx, tol, exactEdges);
+        } else {
+          L = frozenLoops(z);
+          keeps = frozenFaceKeepsLoops(p.face.surf, L, records(z.brep), tol, exactEdges);
+        }
+        if (validMeta) {
+          if (exactEdges) validMeta.keepsLoopsExactTrue = keeps;
+          else validMeta.keepsLoopsExactFalse = keeps;
+        }
+      }
+      if (keeps) { rings[pi] = []; stayedFrozen = true; }
+    }
+    if (!stayedFrozen) {
+      L ??= frozenLoops(z);
+      const rs = ringsOf(p);
+      if (rs.length !== L.length || rs.some((r, i) => r.length !== L![i].length)) {
+        frozenAt[pi] = null;
+        rings[pi] = rs;
+      } else {
+        rings[pi] = [];
+        stayedFrozen = true;
+      }
+    }
+    if (stayedFrozen) {
+      anyFrozenOwned = true;
+      if (pre) {
+        let mask = frozenOwnedEdgeMask.get(z.brep);
+        if (!mask) { mask = new Uint8Array(z.brep.edges.length); frozenOwnedEdgeMask.set(z.brep, mask); }
+        forEachPreFaceCoedge(z.brep, pre, srcIdx, (_ci, ei) => { mask![ei] = 1; });
+      } else {
+        L ??= frozenLoops(z);
+        let owned = frozenOwnedEdges.get(z.brep);
+        if (!owned) { owned = new Set<string>(); frozenOwnedEdges.set(z.brep, owned); }
+        for (let li = 0; li < L.length; li++) {
+          const row = L[li];
+          for (let ci = 0; ci < row.length; ci++) owned.add(row[ci].edge);
+        }
+      }
+    }
+  }
+  const certifiedHoleOperand = new Map<Brep, boolean>();
+  const isHoleOperandCertified = (b: Brep): boolean => {
+    let ok = certifiedHoleOperand.get(b);
+    if (ok === undefined) { ok = isCertifiedBooleanBrep(b); certifiedHoleOperand.set(b, ok); }
+    return ok;
+  };
+  const frozenHoleOrigins: ((UntouchedHoleLoopOrigin | null)[] | null)[] = new Array(pieces.length).fill(null);
+  const mapSingleRing = (f: GFace, r: readonly CurveSegment2[]): Curve3[] =>
+    r.flatMap(g => {
+      const k = curve3Of(f, g, solveTol);
+      return point(k)
+        ? []
+        : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(x =>
+            x.kind === 'param' && x.src ? [x] : fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined),
+          );
+    });
+  for (let pi = 0; pi < pieces.length; pi++) {
+    if (frozenAt[pi] || rings[pi] !== undefined) continue;
+    const p = pieces[pi];
+    const reg = p.region;
+    if (edgeFitTolerance !== undefined || p.out !== 1 || reg.holes.length === 0 || !anyFrozenOwned) {
+      rings[pi] = ringsOf(p);
+      continue;
+    }
+    const rawRings = regionRings(reg);
+    const pieceRings: Curve3[][] = new Array(rawRings.length);
+    pieceRings[0] = mapSingleRing(p.face, rawRings[0]);
+    let pieceHoleOrigins: (UntouchedHoleLoopOrigin | null)[] | null = null;
+    for (let ri = 1; ri < rawRings.length; ri++) {
+      const hRing = rawRings[ri];
+      const origin = getUntouchedHoleLoopOrigin(hRing);
+      let allTwinsFrozen = false;
+      const origLen = origin ? (origin.coedgeLen ?? origin.coedges?.length ?? 0) : 0;
+      if (origin && origLen > 0 && isHoleOperandCertified(origin.brep)) {
+        const mask = frozenOwnedEdgeMask.get(origin.brep);
+        if (mask && origin.pre && origin.coedgeStart !== undefined && origin.coedgeLen !== undefined) {
+          allTwinsFrozen = true;
+          const cs = origin.coedgeStart, cl = origin.coedgeLen, cEdge = origin.pre.cEdgeIdx;
+          for (let ci = 0; ci < cl; ci++) {
+            if (!mask[cEdge[cs + ci]]) { allTwinsFrozen = false; break; }
+          }
+        } else if (mask && origin.edgeIndices) {
+          allTwinsFrozen = true;
+          const eIdxs = origin.edgeIndices;
+          for (let ci = 0; ci < eIdxs.length; ci++) {
+            if (!mask[eIdxs[ci]]) { allTwinsFrozen = false; break; }
+          }
+        } else if (origin.coedges) {
+          const owned = frozenOwnedEdges.get(origin.brep);
+          if (owned) {
+            allTwinsFrozen = true;
+            const coList = origin.coedges;
+            for (let ci = 0; ci < coList.length; ci++) {
+              if (!owned.has(coList[ci].edge)) { allTwinsFrozen = false; break; }
+            }
+          } else if (mask) {
+            const em = records(origin.brep).edgeIdx;
+            allTwinsFrozen = true;
+            const coList = origin.coedges;
+            for (let ci = 0; ci < coList.length; ci++) {
+              const ei = em.get(coList[ci].edge);
+              if (ei === undefined || !mask[ei]) { allTwinsFrozen = false; break; }
+            }
+          }
+        }
+      }
+      if (allTwinsFrozen) {
+        if (!pieceHoleOrigins) pieceHoleOrigins = new Array(rawRings.length).fill(null);
+        pieceHoleOrigins[ri] = origin!;
+        pieceRings[ri] = [];
+      } else {
+        pieceRings[ri] = mapSingleRing(p.face, hRing);
+      }
+    }
+    frozenHoleOrigins[pi] = pieceHoleOrigins;
+    rings[pi] = pieceRings;
+  }
+  // (Non-frozen curve endpoints and non-primary-certified frozen operands go into PointSet3.grid first; then a single
+  // primary frozen operand whose certified vertex separation exceeds vertexMergeTol probes PointSet3.grid via
+  // findOrAppendCertified without allocating grid buckets for untouched vertices, #5148.)
+  let certSeparatedBrep: Brep | null = null;
+  for (let pi = 0; pi < rings.length; pi++) {
+    const z = frozenAt[pi];
+    if (z && getCertifiedVertexSeparation(z.brep) >= vertexMergeTol && preFaceSrcIdx(pi, z) >= 0) {
+      certSeparatedBrep = z.brep;
+      break;
+    }
+  }
   const addedVertex = new Map<Brep, Map<string, number>>();
+  const addedVertIdx = new Map<Brep, Int32Array>();
   const ringEnds: (Int32Array[] | null)[] = new Array(rings.length);
   for (let pi = 0; pi < rings.length; pi++) {
     const z = frozenAt[pi];
     if (z) {
       ringEnds[pi] = null;
-      const R = records(z.brep); let seen = addedVertex.get(z.brep); if (!seen) { seen = new Map(); addedVertex.set(z.brep, seen); }
-      for (const loop of frozenLoops(z)) for (const c of loop) for (const v of R.edges.get(c.edge)!.vertices) if (!seen.has(v)) seen.set(v, set.add(R.vertices.get(v)!.point as P3));
+      if (z.brep === certSeparatedBrep && preFaceSrcIdx(pi, z) >= 0) continue;
+      const srcIdx = preFaceSrcIdx(pi, z);
+      const pre = srcIdx >= 0 ? preTopoOf(z.brep) : null;
+      if (pre) {
+        let vArr = addedVertIdx.get(z.brep);
+        if (!vArr) { vArr = new Int32Array(z.brep.vertices.length).fill(-1); addedVertIdx.set(z.brep, vArr); }
+        const bVerts = z.brep.vertices;
+        forEachPreFaceCoedge(z.brep, pre, srcIdx, (_ci, ei) => {
+          const v0 = pre.eV0Idx[ei], v1 = pre.eV1Idx[ei];
+          if (vArr![v0] < 0) vArr![v0] = set.add(bVerts[v0].point as P3);
+          if (vArr![v1] < 0) vArr![v1] = set.add(bVerts[v1].point as P3);
+        });
+      } else {
+        const R = records(z.brep); let seen = addedVertex.get(z.brep); if (!seen) { seen = new Map(); addedVertex.set(z.brep, seen); }
+        for (const loop of frozenLoops(z)) for (const c of loop) for (const v of R.edges.get(c.edge)!.vertices) if (!seen.has(v)) seen.set(v, set.add(R.vertices.get(v)!.point as P3));
+      }
       continue;
     }
     const ps = rings[pi];
@@ -140,6 +346,23 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       re[ri] = ev;
     }
     ringEnds[pi] = re;
+  }
+  if (certSeparatedBrep !== null) {
+    const pre = preTopoOf(certSeparatedBrep)!;
+    let vArr = addedVertIdx.get(certSeparatedBrep);
+    if (!vArr) { vArr = new Int32Array(certSeparatedBrep.vertices.length).fill(-1); addedVertIdx.set(certSeparatedBrep, vArr); }
+    const bVerts = certSeparatedBrep.vertices;
+    for (let pi = 0; pi < rings.length; pi++) {
+      const z = frozenAt[pi];
+      if (!z || z.brep !== certSeparatedBrep) continue;
+      const srcIdx = preFaceSrcIdx(pi, z);
+      if (srcIdx < 0) continue;
+      forEachPreFaceCoedge(certSeparatedBrep, pre, srcIdx, (_ci, ei) => {
+        const v0 = pre.eV0Idx[ei], v1 = pre.eV1Idx[ei];
+        if (vArr![v0] < 0) vArr![v0] = set.findOrAppendCertified(bVerts[v0].point as P3);
+        if (vArr![v1] < 0) vArr![v1] = set.findOrAppendCertified(bVerts[v1].point as P3);
+      });
+    }
   }
   const P = set.points;
   // Consecutive pieces of one ring meet at one vertex: a traced curve's end lands within its tracing
@@ -159,76 +382,285 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
   }
-  const vertexOf = (x: P3) => canon(set.find(x));
   // Split at every vertex lying on a curve (T-junctions between neighbouring pieces).
-  const edges: { id: string; k?: Curve3; v: [number, number]; mid?: P3; by: number; curve?: Curve }[] = [], between = new Map<number, number[]>();
+  const edges: { id: string; k?: Curve3; v: [number, number]; mid?: P3; by: number; curve?: Curve; srcEdge?: Brep['edges'][number] }[] = [];
+  const betweenFirst = new Map<number, number>();
+  let betweenExtra: Map<number, number[]> | null = null;
   const edgeCurveOf = (rec: { k?: Curve3; curve?: Curve }): Curve3 => rec.k ?? (rec.k = curve3(rec.curve!, true));
   const edgeMidOf = (rec: { k?: Curve3; mid?: P3; curve?: Curve }): P3 => rec.mid ?? (rec.mid = midOf(edgeCurveOf(rec)));
   let piece = -1, collapsed = 0;
   const EDGE_KEY_STRIDE = 67108864;
+  const matchesBetweenCandidate = (i: number, k: Curve3, kLoose: boolean, getMid: () => P3): boolean => {
+    const ek = edgeCurveOf(edges[i]);
+    const eps = kLoose || (ek.kind === 'param' && !ek.exact) ? marchTol : curveSnapTol;
+    const mid = getMid();
+    const em = edgeMidOf(edges[i]);
+    return hypotWithin3(em[0] - mid[0], em[1] - mid[1], em[2] - mid[2], eps) || onCurve(ek, mid, eps) !== null;
+  };
+  const insertBetween = (key: number, idx: number): void => {
+    const first = betweenFirst.get(key);
+    if (first === undefined) {
+      betweenFirst.set(key, idx);
+      return;
+    }
+    if (!betweenExtra) betweenExtra = new Map<number, number[]>();
+    let list = betweenExtra.get(key);
+    if (!list) { list = []; betweenExtra.set(key, list); }
+    list.push(idx);
+  };
   const edgeOf = (k: Curve3, a: number, b: number) => {
-    const lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
+    const lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi;
+    const first = betweenFirst.get(key);
     let e = -1;
     let mid: P3 | undefined;
-    if (list !== undefined) {
+    if (first !== undefined) {
       const kLoose = k.kind === 'param' && !k.exact;
-      for (let li = 0; li < list.length; li++) {
-        const i = list[li], ek = edgeCurveOf(edges[i]);
-        const eps = kLoose || (ek.kind === 'param' && !ek.exact) ? marchTol : curveSnapTol;
-        if (mid === undefined) mid = midOf(k);
-        const em = edgeMidOf(edges[i]);
-        if (hypotWithin3(em[0] - mid[0], em[1] - mid[1], em[2] - mid[2], eps) || onCurve(ek, mid, eps) !== null) {
-          e = i;
-          break;
+      const getMid = (): P3 => (mid ??= midOf(k));
+      if (matchesBetweenCandidate(first, k, kLoose, getMid)) {
+        e = first;
+      } else if (betweenExtra !== null) {
+        const list = betweenExtra.get(key);
+        if (list !== undefined) {
+          for (let li = 0; li < list.length; li++) {
+            if (matchesBetweenCandidate(list[li], k, kLoose, getMid)) { e = list[li]; break; }
+          }
         }
       }
     }
     if (e < 0) {
       e = edges.length;
       edges.push(mid !== undefined ? { id: `${id}_e${e}`, k, v: [a, b], mid, by: piece } : { id: `${id}_e${e}`, k, v: [a, b], by: piece });
-      if (list) list.push(e); else between.set(key, [e]);
+      insertBetween(key, e);
     } else if (edges[e].by === piece && (k.kind === 'param' || edgeCurveOf(edges[e]).kind === 'param')) collapsed++;
-    return { edge: edges[e].id, sense: (edges[e].v[0] === a ? 'forward' : 'reversed') as 'forward' | 'reversed', index: e };
+    return { edge: edges[e].id, edgeIndex: -1, sense: (edges[e].v[0] === a ? 'forward' : 'reversed') as 'forward' | 'reversed', index: e };
   };
-  // (Frozen faces' edges first, each once: their input curves, between their vertices; k/mid materialized lazily on collision.)
-  const frozenEdge = new Map<Brep, Map<string, number>>();
-  pieces.forEach((_, pi) => {
-    const z = frozenAt[pi]; if (!z) return;
-    const R = records(z.brep), vIdx = addedVertex.get(z.brep)!; let seen = frozenEdge.get(z.brep); if (!seen) { seen = new Map(); frozenEdge.set(z.brep, seen); }
-    for (const loop of frozenLoops(z)) for (const c of loop) {
-      if (seen.has(c.edge)) continue;
-      const e = R.edges.get(c.edge)!, a = vertexOf(R.vertices.get(e.vertices[0])!.point as P3), b = vertexOf(R.vertices.get(e.vertices[1])!.point as P3);
-      if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
-      const i = edges.length, lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
-      edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve });
-      if (list) list.push(i); else between.set(key, [i]);
-      seen.set(c.edge, i);
+  // (Only canonical vertices overlapping at least one active non-frozen curve's tol-padded 3D AABB can split an active curve.)
+  let activeCurveCount = 0;
+  for (let pi = 0; pi < rings.length; pi++) {
+    if (frozenAt[pi]) continue;
+    const ps = rings[pi], holeOrigs = frozenHoleOrigins[pi];
+    for (let ri = 0; ri < ps.length; ri++) {
+      if (holeOrigs?.[ri]) continue;
+      activeCurveCount += ps[ri].length;
     }
-  });
-  // (Only the vertices in a curve's box can lie on it: a 3D point BVH over P, so flat/elongated bodies are O(log V).)
-  const vertexBvh = buildVertexBvh(P), nearHits: number[] = [];
-  const loops = rings.map((ps, pi) => {
+  }
+  const activeCurveBoxes = new Float64Array(activeCurveCount * 6);
+  let uLo0 = Infinity, uLo1 = Infinity, uLo2 = Infinity, uHi0 = -Infinity, uHi1 = -Infinity, uHi2 = -Infinity;
+  let acCursor = 0;
+  const activeEndpointMask = new Uint8Array(P.length);
+  for (let pi = 0; pi < rings.length; pi++) {
+    if (frozenAt[pi]) continue;
+    const ps = rings[pi], holeOrigs = frozenHoleOrigins[pi], re = ringEnds[pi]!;
+    for (let ri = 0; ri < ps.length; ri++) {
+      if (holeOrigs?.[ri]) continue;
+      const ring = ps[ri], ev = re[ri];
+      for (let ki = 0; ki < ring.length; ki++) {
+        activeEndpointMask[canon(ev[ki * 2])] = 1;
+        activeEndpointMask[canon(ev[ki * 2 + 1])] = 1;
+        const bo = acCursor * 6;
+        curve3BoxInto(ring[ki], tol, activeCurveBoxes, bo);
+        if (activeCurveBoxes[bo] < uLo0) uLo0 = activeCurveBoxes[bo];
+        if (activeCurveBoxes[bo + 1] < uLo1) uLo1 = activeCurveBoxes[bo + 1];
+        if (activeCurveBoxes[bo + 2] < uLo2) uLo2 = activeCurveBoxes[bo + 2];
+        if (activeCurveBoxes[bo + 3] > uHi0) uHi0 = activeCurveBoxes[bo + 3];
+        if (activeCurveBoxes[bo + 4] > uHi1) uHi1 = activeCurveBoxes[bo + 4];
+        if (activeCurveBoxes[bo + 5] > uHi2) uHi2 = activeCurveBoxes[bo + 5];
+        acCursor++;
+      }
+    }
+  }
+  const candidateVerts: number[] = [];
+  if (activeCurveCount > 0 && uLo0 <= uHi0) {
+    const checkIndividualBoxes = activeCurveCount <= 32;
+    const boxEnd = activeCurveCount * 6;
+    for (let vi = 0; vi < P.length; vi++) {
+      if (alias[vi] !== vi) continue;
+      const pt = P[vi], px = pt[0], py = pt[1], pz = pt[2];
+      if (px < uLo0 || px > uHi0 || py < uLo1 || py > uHi1 || pz < uLo2 || pz > uHi2) continue;
+      if (checkIndividualBoxes) {
+        let hitAny = false;
+        for (let bo = 0; bo < boxEnd; bo += 6) {
+          if (
+            px >= activeCurveBoxes[bo] && px <= activeCurveBoxes[bo + 3] &&
+            py >= activeCurveBoxes[bo + 1] && py <= activeCurveBoxes[bo + 4] &&
+            pz >= activeCurveBoxes[bo + 2] && pz <= activeCurveBoxes[bo + 5]
+          ) {
+            hitAny = true;
+            break;
+          }
+        }
+        if (!hitAny) continue;
+      }
+      candidateVerts.push(vi);
+      activeEndpointMask[vi] = 1;
+    }
+  }
+  // (Frozen faces' edges first, each once: their input curves, between their vertices; only frozen edges whose both
+  // endpoints are active endpoints can ever be queried by edgeOf, skipping thousands of betweenFirst Map.sets, #5148.)
+  const frozenEdge = new Map<Brep, Map<string, number>>();
+  const frozenEdgeIdx = new Map<Brep, Int32Array>();
+  const skippedBetween = { count: 0 };
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const z = frozenAt[pi]; if (!z) continue;
+    const srcIdx = preFaceSrcIdx(pi, z);
+    const pre = srcIdx >= 0 ? preTopoOf(z.brep) : null;
+    if (pre) {
+      const vArr = addedVertIdx.get(z.brep)!;
+      let eArr = frozenEdgeIdx.get(z.brep);
+      if (!eArr) { eArr = new Int32Array(z.brep.edges.length).fill(-1); frozenEdgeIdx.set(z.brep, eArr); }
+      const bEdges = z.brep.edges;
+      forEachPreFaceCoedge(z.brep, pre, srcIdx, (_ci, ei) => {
+        if (eArr![ei] >= 0) return;
+        const e = bEdges[ei], a = canon(vArr[pre.eV0Idx[ei]]), b = canon(vArr[pre.eV1Idx[ei]]);
+        if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
+        const i = edges.length;
+        edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve, srcEdge: e });
+        if (activeEndpointMask[a] && activeEndpointMask[b]) {
+          const lo = a < b ? a : b, hi = a < b ? b : a;
+          insertBetween(lo * EDGE_KEY_STRIDE + hi, i);
+        } else {
+          skippedBetween.count++;
+        }
+        eArr![ei] = i;
+      });
+    } else {
+      const R = records(z.brep), vIdx = addedVertex.get(z.brep)!; let seen = frozenEdge.get(z.brep); if (!seen) { seen = new Map(); frozenEdge.set(z.brep, seen); }
+      for (const loop of frozenLoops(z)) for (const c of loop) {
+        if (seen.has(c.edge)) continue;
+        const e = R.edges.get(c.edge)!, a = canon(vIdx.get(e.vertices[0])!), b = canon(vIdx.get(e.vertices[1])!);
+        if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
+        const i = edges.length;
+        edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve, srcEdge: e });
+        if (activeEndpointMask[a] && activeEndpointMask[b]) {
+          const lo = a < b ? a : b, hi = a < b ? b : a;
+          insertBetween(lo * EDGE_KEY_STRIDE + hi, i);
+        } else {
+          skippedBetween.count++;
+        }
+        seen.set(c.edge, i);
+      }
+    }
+  }
+  let filteredVertexBvh: Bvh3 | null = null;
+  if (candidateVerts.length > 64) {
+    const subPts: P3[] = new Array(candidateVerts.length);
+    for (let ci = 0; ci < candidateVerts.length; ci++) subPts[ci] = P[candidateVerts[ci]];
+    filteredVertexBvh = buildVertexBvh(subPts);
+  }
+  const nearHits: number[] = [];
+  let acQueryCursor = 0;
+  const loops: { edge: string; edgeIndex: number; sense: 'forward' | 'reversed'; index: number }[][][] = new Array(rings.length);
+  for (let pi = 0; pi < rings.length; pi++) {
+    const ps = rings[pi];
     const z = frozenAt[pi];
     if (z) {
-      const fMap = frozenEdge.get(z.brep)!;
-      return frozenLoops(z).map(loop => loop.map(c => { const i = fMap.get(c.edge)!; return { edge: edges[i].id, sense: c.sense, index: i }; }));
+      const srcIdx = preFaceSrcIdx(pi, z);
+      const pre = srcIdx >= 0 ? preTopoOf(z.brep) : null;
+      const eArr = pre ? frozenEdgeIdx.get(z.brep) : undefined;
+      if (pre && eArr) {
+        const ls = pre.fLoopStart[srcIdx], ll = pre.fLoopLen[srcIdx];
+        const bLoops = z.brep.loops, bCoedges = z.brep.coedges;
+        const faceOut: { edge: string; edgeIndex: number; sense: 'forward' | 'reversed'; index: number }[][] = new Array(ll);
+        const buildLoopRow = (lIdx: number) => {
+          const cs = pre.lCoedgeStart[lIdx], cl = pre.lCoedgeLen[lIdx];
+          const row: { edge: string; edgeIndex: number; sense: 'forward' | 'reversed'; index: number }[] = new Array(cl);
+          for (let ci = 0; ci < cl; ci++) {
+            const c = bCoedges[cs + ci], idx = eArr[pre.cEdgeIdx[cs + ci]];
+            row[ci] = { edge: edges[idx].id, edgeIndex: -1, sense: c.sense, index: idx };
+          }
+          return row;
+        };
+        if (ll === 1 || bLoops[ls].kind === 'outer') {
+          for (let k = 0; k < ll; k++) faceOut[k] = buildLoopRow(ls + k);
+        } else {
+          let outerIdx = ls;
+          for (let k = 1; k < ll; k++) if (bLoops[ls + k].kind === 'outer') { outerIdx = ls + k; break; }
+          faceOut[0] = buildLoopRow(outerIdx);
+          let w = 1;
+          for (let k = 0; k < ll; k++) if (ls + k !== outerIdx) faceOut[w++] = buildLoopRow(ls + k);
+        }
+        loops[pi] = faceOut;
+      } else {
+        const fMap = frozenEdge.get(z.brep)!;
+        loops[pi] = frozenLoops(z).map(loop => loop.map(c => { const i = fMap.get(c.edge)!; return { edge: edges[i].id, edgeIndex: -1, sense: c.sense, index: i }; }));
+      }
+      continue;
     }
     piece = pi;
     const re = ringEnds[pi]!;
-    return ps.map((ring, ri) => {
+    const holeOrigs = frozenHoleOrigins[pi];
+    const pieceOut: ReturnType<typeof edgeOf>[][] = new Array(ps.length);
+    for (let ri = 0; ri < ps.length; ri++) {
+      const ring = ps[ri];
+      const hOrig = holeOrigs ? holeOrigs[ri] : null;
+      if (hOrig) {
+        const eArr = frozenEdgeIdx.get(hOrig.brep);
+        if (eArr && hOrig.pre && hOrig.coedgeStart !== undefined && hOrig.coedgeLen !== undefined) {
+          const cs = hOrig.coedgeStart, cl = hOrig.coedgeLen, cEdge = hOrig.pre.cEdgeIdx;
+          const bCoedges = hOrig.brep.coedges;
+          const fastLoop: ReturnType<typeof edgeOf>[] = new Array(cl);
+          for (let ci = 0; ci < cl; ci++) {
+            const idx = eArr[cEdge[cs + ci]];
+            fastLoop[ci] = { edge: edges[idx].id, edgeIndex: -1, sense: bCoedges[cs + ci].sense, index: idx };
+          }
+          pieceOut[ri] = fastLoop;
+          continue;
+        }
+        const coList = hOrig.coedges!;
+        const fastLoop: ReturnType<typeof edgeOf>[] = new Array(coList.length);
+        if (eArr && hOrig.edgeIndices) {
+          const eIdxs = hOrig.edgeIndices;
+          for (let ci = 0; ci < coList.length; ci++) {
+            const idx = eArr[eIdxs[ci]];
+            fastLoop[ci] = { edge: edges[idx].id, edgeIndex: -1, sense: coList[ci].sense, index: idx };
+          }
+        } else {
+          const fMap = frozenEdge.get(hOrig.brep);
+          const em = fMap ? null : records(hOrig.brep).edgeIdx;
+          const fallbackArr = fMap ? null : eArr!;
+          for (let ci = 0; ci < coList.length; ci++) {
+            const c = coList[ci];
+            const idx = fMap ? fMap.get(c.edge)! : fallbackArr![em!.get(c.edge)!];
+            fastLoop[ci] = { edge: edges[idx].id, edgeIndex: -1, sense: c.sense, index: idx };
+          }
+        }
+        pieceOut[ri] = fastLoop;
+        continue;
+      }
       const ev = re[ri];
       const out: ReturnType<typeof edgeOf>[] = [];
       for (let ki = 0; ki < ring.length; ki++) {
         const k = ring[ki], a = canon(ev[ki * 2]), b = canon(ev[ki * 2 + 1]);
-        const hits = nearCurve(vertexBvh, k, tol, nearHits);
+        const bo = acQueryCursor * 6;
+        acQueryCursor++;
         let stops: { t: number; v: number }[] | null = null;
-        for (let hi = 0; hi < hits.length; hi++) {
-          const v = hits[hi];
-          if (v === a || v === b || alias[v] !== v) continue;
-          const t = onCurve(k, P[v], tol);
-          if (t !== null) {
-            if (stops === null) stops = [{ t: 0, v: a }];
-            stops.push({ t, v });
+        if (candidateVerts.length > 0) {
+          const lo0 = activeCurveBoxes[bo], lo1 = activeCurveBoxes[bo + 1], lo2 = activeCurveBoxes[bo + 2];
+          const hi0 = activeCurveBoxes[bo + 3], hi1 = activeCurveBoxes[bo + 4], hi2 = activeCurveBoxes[bo + 5];
+          if (filteredVertexBvh !== null) {
+            nearHits.length = 0;
+            filteredVertexBvh.queryBox(lo0, lo1, lo2, hi0, hi1, hi2, 0, nearHits);
+            for (let hi = 0; hi < nearHits.length; hi++) {
+              const v = candidateVerts[nearHits[hi]];
+              if (v === a || v === b) continue;
+              const t = onCurve(k, P[v], tol);
+              if (t !== null) {
+                if (stops === null) stops = [{ t: 0, v: a }];
+                stops.push({ t, v });
+              }
+            }
+          } else {
+            for (let ci = 0; ci < candidateVerts.length; ci++) {
+              const v = candidateVerts[ci];
+              if (v === a || v === b) continue;
+              const pt = P[v];
+              if (pt[0] < lo0 || pt[0] > hi0 || pt[1] < lo1 || pt[1] > hi1 || pt[2] < lo2 || pt[2] > hi2) continue;
+              const t = onCurve(k, pt, tol);
+              if (t !== null) {
+                if (stops === null) stops = [{ t: 0, v: a }];
+                stops.push({ t, v });
+              }
+            }
           }
         }
         if (stops === null) {
@@ -241,15 +673,19 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
           }
         }
       }
-      return out;
-    });
-  });
-  loops.forEach((ls, pi) => {
-    const f = pieces[pi].face;
-    if (frozenAt[pi]) return;
-    ls.forEach((ring, k) => unspike(ring, k > 0 ? 0 : 3, f.surf.kind !== 'plane' ? f : undefined, edges, marchTol));
+      pieceOut[ri] = out;
+    }
+    loops[pi] = pieceOut;
+  }
+  for (let pi = 0; pi < loops.length; pi++) {
+    if (frozenAt[pi]) continue;
+    const f = pieces[pi].face, ls = loops[pi], holeOrigs = frozenHoleOrigins[pi];
+    for (let k = 0; k < ls.length; k++) {
+      if (holeOrigs?.[k]) continue;
+      unspike(ls[k], k > 0 ? 0 : 3, f.surf.kind !== 'plane' ? f : undefined, edges, marchTol);
+    }
     for (let k = ls.length - 1; k > 0; k--) if (!ls[k].length) ls.splice(k, 1);
-  });
+  }
   const keepNonManifold = nonManifold === 'keep';
   const sheetMode = nonManifold === 'sheet';
   const droppedSpurPieces = new Set<number>();
@@ -306,6 +742,17 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
     if (openVerts.size > 0) {
+      if (skippedBetween.count > 0) {
+        for (let ei = 0; ei < edges.length; ei++) {
+          const rec = edges[ei];
+          if (rec.by !== -1) break;
+          const a = rec.v[0], b = rec.v[1];
+          if (!(activeEndpointMask[a] && activeEndpointMask[b])) {
+            const lo = a < b ? a : b, hi = a < b ? b : a;
+            insertBetween(lo * EDGE_KEY_STRIDE + hi, ei);
+          }
+        }
+      }
       const openVertList = [...openVerts];
       for (let pi = 0; pi < loops.length; pi++) {
         if (frozenAt[pi]) continue;
@@ -347,7 +794,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
               for (let si = 0; si < subs.length; si++) nextRing.push(subs[si]);
             } else {
               for (let si = subs.length - 1; si >= 0; si--) {
-                nextRing.push({ edge: subs[si].edge, sense: flipSense(subs[si].sense), index: subs[si].index });
+                nextRing.push({ edge: subs[si].edge, edgeIndex: -1, sense: flipSense(subs[si].sense), index: subs[si].index });
               }
             }
           }
@@ -370,21 +817,35 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         const ring = ls[li], rLen = ring.length;
         for (let k = 0; k < rLen; k++) {
           const u = ring[k], n = ring[k + 1 < rLen ? k + 1 : 0];
-          const uv = edges[u.index].v, nv = edges[n.index].v;
-          const pu = isForward(u) ? uv[1] : uv[0];
-          const pn = isForward(n) ? nv[0] : nv[1];
-          const ra = vfind(slotOf(pu, u.index)), rb = vfind(slotOf(pn, n.index));
+          const uIdx = u.index, nIdx = n.index;
+          const uv = edges[uIdx].v, nv = edges[nIdx].v;
+          const slotA = u.sense === 'forward' && uv[1] !== uv[0] ? (uIdx << 1) | 1 : (uIdx << 1);
+          const slotB = n.sense === 'forward' || nv[1] === nv[0] ? (nIdx << 1) : (nIdx << 1) | 1;
+          const ra = vfind(slotA), rb = vfind(slotB);
           if (ra !== rb) vparent[ra] = rb;
         }
       }
     }
   }
-  const vertexIds = new Array<string | undefined>(keepNonManifold ? P.length : vSlots), vertexList: { id: string; point: P3 }[] = [];
-  const vertexAt = (p: number, e: number) => {
+  const entityTol = Math.max(tol, inputTol);
+  const vertexSlotIdx = new Int32Array(keepNonManifold ? P.length : vSlots).fill(-1);
+  const pointVertexCount = new Uint8Array(P.length);
+  let hasMultiDiscPoint = false;
+  const vertexList: { id: string; point: P3; tolerance: number }[] = [];
+  const vertexPIdx: number[] = [];
+  const vertexAtIdx = (p: number, e: number): number => {
     const r = keepNonManifold ? p : vfind(slotOf(p, e));
-    let v = vertexIds[r];
-    if (v === undefined) { v = `${id}_v${vertexList.length}`; vertexIds[r] = v; vertexList.push({ id: v, point: P[p] }); }
-    return v;
+    let vi = vertexSlotIdx[r];
+    if (vi < 0) {
+      vi = vertexList.length;
+      vertexSlotIdx[r] = vi;
+      const pt = P[p];
+      vertexList.push({ id: `${id}_v${vi}`, point: [pt[0], pt[1], pt[2]], tolerance: entityTol });
+      vertexPIdx.push(p);
+      if (pointVertexCount[p] > 0) hasMultiDiscPoint = true;
+      else pointVertexCount[p] = 1;
+    }
+    return vi;
   };
   // Every edge is used once in each direction (or 2k balanced uses in `keep` mode).
   const edgeLen = edges.length;
@@ -449,9 +910,14 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
   for (let e = 0; e < edgeLen; e++) if (useCount[e] === 2) root[find(usePiece0[e])] = find(usePiece1[e]);
   const volume = (pi: number) => {
-    const p = pieces[pi], s = p.face.surf, region = p.region;
-    if (s.kind === 'plane') return dot(s.n, s.o) * regionArea(region) / 3;
-    if (s.kind === 'nurbs') {
+    const p = pieces[pi], z = frozenAt[pi];
+    const cachedMeta = z && p.out === 1 ? frozenFaceCache.get(z.face) : undefined;
+    const validMeta = cachedMeta && cachedMeta.tol === tol ? cachedMeta : undefined;
+    if (validMeta?.signedVol !== undefined) return validMeta.signedVol;
+    const s = p.face.surf, region = p.region;
+    let computed: number;
+    if (s.kind === 'plane') computed = dot(s.n, s.o) * regionArea(region) / 3;
+    else if (s.kind === 'nurbs') {
       // Tetrahedra from the origin over the piece triangulated in its domain (the shell's sign and size).
       const sample = (r: readonly CurveSegment2[]) => r.flatMap(g => Array.from({ length: 16 }, (_, k) => segAtAny(g, k / 16)));
       let outer = sample(region.outer), holes = region.holes.map(sample);
@@ -459,44 +925,61 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       const flip = area < 0; if (flip) { outer = outer.slice().reverse(); holes = holes.map(h => h.slice().reverse()); }
       const pts = outer.concat(holes.flat()).map(q => to3(p.face, q)); let v = 0;
       for (const [a, b, c] of triangulatePinched(outer, holes, tol)) v += dot(pts[a], cross(pts[b], pts[c])) / 6;
-      return flip ? -v : v;
-    }
-    // ∫ x·n dA over the piece by Green's theorem in (U, V): ∮ F(U) dV for lines, arcs, and parametric curves.
-    const cperpA = dot(s.c, s.e1), cperpB = dot(s.c, s.e2);
-    const F = (U: number) => { const th = U / (s.s * s.r); return s.s * s.r * (cperpA * Math.sin(th) - cperpB * Math.cos(th)) + s.r * U; };
-    const G = (U: number) => { const th = U / (s.s * s.r); return s.r * s.r * (-cperpA * Math.cos(th) - cperpB * Math.sin(th)) + 0.5 * s.r * U * U; };
-    let acc = 0;
-    for (const ring of [region.outer, ...region.holes]) for (const g of ring) {
-      if (g.kind === 'line') {
-        const dv = g.b[1] - g.a[1];
-        if (dv === 0) continue;
-        const du = g.b[0] - g.a[0];
-        if (Math.abs(du) <= 1e-12 * Math.max(1, s.r)) acc += F(0.5 * (g.a[0] + g.b[0])) * dv;
-        else if (Math.abs(du) >= 1e-3 * s.r) acc += (dv / du) * (G(g.b[0]) - G(g.a[0]));
-        else {
-          for (let qi = 0; qi < 3; qi++) acc += F(g.a[0] + du * GL3_U[qi]) * dv * GL3_W[qi];
-        }
-      } else if (g.kind === 'curve' && g.f.into) {
-        // Fast 4-piece × 8-point Gauss divergence integral for shell sign/volume (exact to <1e-12 on smooth curves).
-        const fInto = g.f.into, gt0 = g.t0, gdt = g.t1 - gt0;
-        const piecesN = 4, h = 1e-6;
-        for (let k = 0; k < piecesN; k++) {
-          for (let gi = 0; gi < VOL_GL8.length; gi++) {
-            const u = (k + VOL_GL8[gi][0]) / piecesN;
-            const ua = u > h ? u - h : 0, ub = u + h < 1 ? u + h : 1;
-            fInto(gt0 + gdt * u, _volP);
-            fInto(gt0 + gdt * ua, _volA);
-            fInto(gt0 + gdt * ub, _volB);
-            acc += F(_volP[0]) * ((_volB[1] - _volA[1]) / (ub - ua)) * VOL_GL8[gi][1] / piecesN;
+      computed = flip ? -v : v;
+    } else {
+      // ∫ x·n dA over the piece by Green's theorem in (U, V): ∮ F(U) dV for lines, arcs, and parametric curves.
+      const cperpA = dot(s.c, s.e1), cperpB = dot(s.c, s.e2);
+      const F = (U: number) => { const th = U / (s.s * s.r); return s.s * s.r * (cperpA * Math.sin(th) - cperpB * Math.cos(th)) + s.r * U; };
+      const G = (U: number) => { const th = U / (s.s * s.r); return s.r * s.r * (-cperpA * Math.cos(th) - cperpB * Math.sin(th)) + 0.5 * s.r * U * U; };
+      let acc = 0;
+      for (const ring of [region.outer, ...region.holes]) for (const g of ring) {
+        if (g.kind === 'line') {
+          const dv = g.b[1] - g.a[1];
+          if (dv === 0) continue;
+          const du = g.b[0] - g.a[0];
+          if (Math.abs(du) <= 1e-12 * Math.max(1, s.r)) acc += F(0.5 * (g.a[0] + g.b[0])) * dv;
+          else if (Math.abs(du) >= 1e-3 * s.r) acc += (dv / du) * (G(g.b[0]) - G(g.a[0]));
+          else {
+            for (let qi = 0; qi < 3; qi++) acc += F(g.a[0] + du * GL3_U[qi]) * dv * GL3_W[qi];
           }
+        } else if (g.kind === 'curve' && g.f.into) {
+          // Fast 4-piece × 8-point Gauss divergence integral for shell sign/volume (exact to <1e-12 on smooth curves).
+          const fInto = g.f.into, gt0 = g.t0, gdt = g.t1 - gt0;
+          const piecesN = 4, h = 1e-6;
+          for (let k = 0; k < piecesN; k++) {
+            for (let gi = 0; gi < VOL_GL8.length; gi++) {
+              const u = (k + VOL_GL8[gi][0]) / piecesN;
+              const ua = u > h ? u - h : 0, ub = u + h < 1 ? u + h : 1;
+              fInto(gt0 + gdt * u, _volP);
+              fInto(gt0 + gdt * ua, _volA);
+              fInto(gt0 + gdt * ub, _volB);
+              acc += F(_volP[0]) * ((_volB[1] - _volA[1]) / (ub - ua)) * VOL_GL8[gi][1] / piecesN;
+            }
+          }
+        } else {
+          acc += segIntegral(g, (x, dx) => F(x[0]) * dx[1]);
         }
-      } else {
-        acc += segIntegral(g, (x, dx) => F(x[0]) * dx[1]);
       }
+      computed = s.s * acc / 3;
     }
-    return s.s * acc / 3;
+    if (validMeta) validMeta.signedVol = computed;
+    return computed;
   };
-  const shells = new Map<number, number[]>(); pieces.forEach((_, i) => { if (droppedSpurPieces.has(i)) return; const r = find(i), list = shells.get(r); if (list) list.push(i); else shells.set(r, [i]); });
+  const pieceRegionLength = (pi: number): number => {
+    const z = frozenAt[pi];
+    const cachedMeta = z ? frozenFaceCache.get(z.face) : undefined;
+    const validMeta = cachedMeta && cachedMeta.tol === tol ? cachedMeta : undefined;
+    if (validMeta?.regLen !== undefined) return validMeta.regLen;
+    const rl = regionLength(pieces[pi].region);
+    if (validMeta) validMeta.regLen = rl;
+    return rl;
+  };
+  const shells = new Map<number, number[]>();
+  for (let i = 0; i < pieces.length; i++) {
+    if (droppedSpurPieces.has(i)) continue;
+    const r = find(i), list = shells.get(r);
+    if (list) list.push(i); else shells.set(r, [i]);
+  }
   // Drop detached 0-volume degenerate 1-face spur shells (#4368) when real shells exist.
   if (!sheetMode && shells.size > 1) {
     const spurRoots: number[] = [];
@@ -527,12 +1010,26 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     if (!entry) { const faces = asFaces(members); entry = { faces, bvh: buildFaceBvh(faces) }; shellIndexCache.set(members, entry); }
     return entry;
   };
-  const reach = P.reduce((r, x) => Math.max(r, len(x)), 1);
+  let maxReachSq = 1;
+  for (let i = 0; i < P.length; i++) {
+    const x = P[i], r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
+    if (r2 > maxReachSq) maxReachSq = r2;
+  }
+  const reach = maxReachSq > 1 ? Math.sqrt(maxReachSq) : 1;
   interface ShellGroup { readonly members: number[]; volume: number; unsure: boolean; readonly getVolume?: () => number }
   const groups: ShellGroup[] = sheetMode ? [] : [...shells.values()].map(m => {
-    if (!m.some(i => pieces[i].face.surf.kind === 'nurbs')) {
-      const v = m.reduce((acc, i) => acc + volume(i), 0);
-      return { members: m, volume: v, unsure: Math.abs(v) <= tol * reach * m.reduce((acc, i) => acc + regionLength(pieces[i].region), 0) };
+    let hasNurbs = false;
+    for (let k = 0; k < m.length; k++) {
+      if (pieces[m[k]].face.surf.kind === 'nurbs') { hasNurbs = true; break; }
+    }
+    if (!hasNurbs) {
+      let v = 0, totalLen = 0;
+      for (let k = 0; k < m.length; k++) {
+        const idx = m[k];
+        v += volume(idx);
+        totalLen += pieceRegionLength(idx);
+      }
+      return { members: m, volume: v, unsure: Math.abs(v) <= tol * reach * totalLen };
     }
     const { faces, bvh } = shellIndex(m), voters = m.filter((_, k) => k % Math.max(1, Math.floor(m.length / 7)) === 0).slice(0, 7);
     const votes = voters.reduce((acc, i) => { const p = pieces[i], x = p.key, n = normalOut(Object.assign({}, p.face, { out: p.out }), x); return acc + (classify(addScaled(x, n, broadPhasePadTol), null, faces, tols, bvh) === 'in' ? 1 : -1); }, 0);
@@ -565,7 +1062,25 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     bodies[best].cavities.push(c);
   }
   // Names: the piece's face name (numbered canonically by edge bbox centre, falling back to key on ties); edges by their two faces.
-  const edgeCurves = edges.map(e => e.curve ? Object.assign({}, e.curve, { id: e.id }) : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined, vertexMergeTol));
+  const edgeCurves: Curve[] = new Array(edges.length);
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    edgeCurves[i] = e.curve
+      ? { kind: e.curve.kind, id: e.id, degree: e.curve.degree, knots: e.curve.knots, controlPoints: e.curve.controlPoints, weights: e.curve.weights }
+      : nurbs(e.k!, e.id, P[e.v[0]], P[e.v[1]], fitTol, edgeFitTolerance !== undefined, vertexMergeTol);
+  }
+  let primaryNamedCertA: Brep | null = null;
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const z = frozenAt[pi];
+    if (z && pieces[pi].face.solid === 0 && isHoleOperandCertified(z.brep) && frozenEdgeIdx.has(z.brep)) {
+      primaryNamedCertA = z.brep;
+      break;
+    }
+  }
+  const certAMarchTolMatches = primaryNamedCertA !== null && (() => {
+    const m = getCertifiedBooleanBrepMetrics(primaryNamedCertA);
+    return m !== undefined && booleanTolerancesMM(m.scaleMM).marchTol === marchTol;
+  })();
   const pieceCenters: (P3 | undefined)[] = new Array(pieces.length);
   const centerAt = (pi: number): P3 => {
     let c = pieceCenters[pi];
@@ -590,62 +1105,259 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   };
   const keyAt = (pi: number): P3 => pieces[pi].key;
   const fallbackByKey = (group: readonly number[]) => clusterSortAxis(group, keyAt, 0, marchTol);
-  const faceNames: string[] = [], byName = new Map<string, number[]>();
-  pieces.forEach((p, i) => { const n = p.face.name ?? `${id}.face`, list = byName.get(n); if (list) list.push(i); else byName.set(n, [i]); });
-  for (const [n, list] of byName) {
-    if (list.length === 1) { faceNames[list[0]] = n; continue; }
-    clusterSortAxis(list, centerAt, 0, marchTol, fallbackByKey).forEach((i, k) => { faceNames[i] = `${n}#${k + 1}`; });
+  const faceNames: string[] = new Array(pieces.length);
+  const firstFaceByName = new Map<string, number>();
+  let multiFaceByName: Map<string, number[]> | null = null;
+  for (let i = 0; i < pieces.length; i++) {
+    const n = pieces[i].face.name ?? `${id}.face`;
+    const first = firstFaceByName.get(n);
+    if (first === undefined) {
+      firstFaceByName.set(n, i);
+      faceNames[i] = n;
+    } else {
+      if (!multiFaceByName) multiFaceByName = new Map();
+      let list = multiFaceByName.get(n);
+      if (!list) {
+        list = [first, i];
+        multiFaceByName.set(n, list);
+      } else {
+        list.push(i);
+      }
+    }
+  }
+  if (multiFaceByName) {
+    for (const [n, list] of multiFaceByName) {
+      if (certAMarchTolMatches && list.length <= 32) {
+        const prefixLen = n.length + 1;
+        let seenMask = 0;
+        let canKeepFrozenNumbers = true;
+        for (let li = 0; li < list.length; li++) {
+          const pi = list[li];
+          const z = frozenAt[pi];
+          const origName = z?.face.name;
+          if (!z || z.brep !== primaryNamedCertA || pieces[pi].face.solid !== 0 || !origName || origName.length <= prefixLen || origName.charCodeAt(n.length) !== 35 || !origName.startsWith(n)) {
+            canKeepFrozenNumbers = false;
+            break;
+          }
+          let num = 0;
+          for (let ci = prefixLen; ci < origName.length; ci++) {
+            const cc = origName.charCodeAt(ci) - 48;
+            if (cc < 0 || cc > 9) { num = 0; break; }
+            num = num * 10 + cc;
+          }
+          if (num < 1 || num > list.length) { canKeepFrozenNumbers = false; break; }
+          const bit = 1 << (num - 1);
+          if (seenMask & bit) { canKeepFrozenNumbers = false; break; }
+          seenMask |= bit;
+        }
+        if (canKeepFrozenNumbers) {
+          for (let li = 0; li < list.length; li++) {
+            const pi = list[li];
+            faceNames[pi] = frozenAt[pi]!.face.name!;
+          }
+          continue;
+        }
+      }
+      clusterSortAxis(list, centerAt, 0, marchTol, fallbackByKey).forEach((i, k) => { faceNames[i] = `${n}#${k + 1}`; });
+    }
   }
   if (names) names.forEach((n, i) => { if (n !== undefined) faceNames[i] = n; });
   const baseEdgeTol = Math.max(tol, inputTol);
   const lensTolCap = Math.max(marchTol, 2 * Math.max(curveSnapTol, inputTol));
+  const edgeV0Idx = new Int32Array(edges.length);
+  const edgeV1Idx = new Int32Array(edges.length);
+  let pieceKeptExactNameFromA: Uint8Array | null = null;
+  if (primaryNamedCertA !== null && !names) {
+    pieceKeptExactNameFromA = new Uint8Array(pieces.length);
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const gf = pieces[pi].face;
+      if (gf.solid !== 0 || gf.srcIdx === undefined) continue;
+      const srcF = primaryNamedCertA.faces[gf.srcIdx];
+      if (srcF?.name !== undefined && srcF.name === faceNames[pi]) pieceKeptExactNameFromA[pi] = 1;
+    }
+  }
+  const canKeepCertAEdgeName = pieceKeptExactNameFromA ? new Uint8Array(edges.length) : null;
   const edgeList = edges.map((e, i) => {
     let edgeName = '';
     let edgeTolerance: number | undefined;
     if (useCount[i] === 2) {
-      const n0 = faceNames[usePiece0[i]], n1 = faceNames[usePiece1[i]];
-      edgeName = n0 === n1 ? n0 : n0 < n1 ? `${n0}|${n1}` : `${n1}|${n0}`;
-      if (collapsedLensEdges.has(i)) {
-        // Record true tolerant-edge gap (bounded by lensTolCap) when a degenerate lens collapsed onto this edge (#5290).
-        const ev = curveEvaluator(edgeCurves[i]);
-        const [t0, t1] = curveDomain(edgeCurves[i]);
-        const f0 = pieces[usePiece0[i]].face, f1 = pieces[usePiece1[i]].face;
-        let maxGap = 0;
-        for (let s = 0; s <= 8; s++) {
-          const pt = ev(t0 + (t1 - t0) * (s / 8));
-          const g0 = offSurface(f0, pt, lensTolCap), g1 = offSurface(f1, pt, lensTolCap);
-          if (g0 > maxGap) maxGap = g0;
-          if (g1 > maxGap) maxGap = g1;
+      const p0 = usePiece0[i], p1 = usePiece1[i];
+      if (
+        canKeepCertAEdgeName !== null &&
+        e.by === -1 &&
+        e.srcEdge?.name &&
+        !collapsedLensEdges.has(i) &&
+        pieceKeptExactNameFromA![p0] &&
+        pieceKeptExactNameFromA![p1]
+      ) {
+        edgeName = e.srcEdge.name;
+        canKeepCertAEdgeName[i] = 1;
+      } else {
+        const n0 = faceNames[p0], n1 = faceNames[p1];
+        edgeName = n0 === n1 ? n0 : n0 < n1 ? `${n0}|${n1}` : `${n1}|${n0}`;
+        if (collapsedLensEdges.has(i)) {
+          // Record true tolerant-edge gap (bounded by lensTolCap) when a degenerate lens collapsed onto this edge (#5290).
+          const ev = curveEvaluator(edgeCurves[i]);
+          const [t0, t1] = curveDomain(edgeCurves[i]);
+          const f0 = pieces[p0].face, f1 = pieces[p1].face;
+          let maxGap = 0;
+          for (let s = 0; s <= 8; s++) {
+            const pt = ev(t0 + (t1 - t0) * (s / 8));
+            const g0 = offSurface(f0, pt, lensTolCap), g1 = offSurface(f1, pt, lensTolCap);
+            if (g0 > maxGap) maxGap = g0;
+            if (g1 > maxGap) maxGap = g1;
+          }
+          if (maxGap > 10 * baseEdgeTol && maxGap <= lensTolCap) edgeTolerance = clamp(maxGap / 8, baseEdgeTol, lensTolCap);
         }
-        if (maxGap > 10 * baseEdgeTol && maxGap <= lensTolCap) edgeTolerance = clamp(maxGap / 8, baseEdgeTol, lensTolCap);
       }
     } else if (useCount[i] === 1) {
       edgeName = faceNames[usePiece0[i]];
     }
+    const v0i = vertexAtIdx(e.v[0], i), v1i = vertexAtIdx(e.v[1], i);
+    edgeV0Idx[i] = v0i;
+    edgeV1Idx[i] = v1i;
     return {
       id: e.id,
       curve: edgeCurves[i],
-      vertices: [vertexAt(e.v[0], i), vertexAt(e.v[1], i)] as [string, string],
+      vertices: [vertexList[v0i].id, vertexList[v1i].id] as [string, string],
+      tolerance: edgeTolerance !== undefined ? Math.max(entityTol, edgeTolerance) : entityTol,
       name: edgeName,
-      ...(edgeTolerance !== undefined ? { tolerance: edgeTolerance } : {}),
     };
   });
-  nameEdges(edgeList);
-  const vertexPoints = new Map<string, P3>();
-  for (let vi = 0; vi < vertexList.length; vi++) vertexPoints.set(vertexList[vi].id, vertexList[vi].point);
-  let hadPinchedFace = false;
-  loops.forEach((ls, pi) => {
-    if (!frozenAt[pi] && pieces[pi].face.surf.kind === 'plane') {
-      const at = twicePassed(ls, edgeList, vertexPoints, vertexMergeTol);
-      if (at) {
-        if (keepNonManifold) { hadPinchedFace = true; }
-        else brepGeometry(`analytic Boolean: the result touches itself at (${at.map(x => +x.toFixed(4))}): a face's boundary passes that point twice; the inputs touch along a line there`);
+  if (canKeepCertAEdgeName !== null && primaryNamedCertA !== null) {
+    const stripEdgeMult = (nm: string): string => {
+      const bar = nm.indexOf('|');
+      if (bar > 0) {
+        const h = nm.lastIndexOf('#');
+        if (h > bar + 1) {
+          let allDigits = h + 1 < nm.length;
+          for (let c = h + 1; c < nm.length; c++) {
+            const cc = nm.charCodeAt(c);
+            if (cc < 48 || cc > 57) { allDigits = false; break; }
+          }
+          if (allDigits) {
+            const segBNoHash = nm.slice(bar + 1, h);
+            // Distinguish trailing edge-multiplicity `#k` from split-face `#k` (e.g. `plate.top|h_0.wall#1`):
+            // if `segBNoHash` is itself a face name on `primaryNamedCertA` or `faceNames`, `#k` is edge multiplicity;
+            // conservatively also include both `nm` and `nm.slice(0, h)` in `dirtyBases` so neither can ever be missed!
+            void segBNoHash;
+            return nm.slice(0, h);
+          }
+        }
+      } else {
+        const h = nm.lastIndexOf('#');
+        if (h > 0) return nm.slice(0, h);
+      }
+      return nm;
+    };
+    const dirtyBases = new Set<string>();
+    const feArr = frozenEdgeIdx.get(primaryNamedCertA)!;
+    const aEdges = primaryNamedCertA.edges;
+    for (let k = 0; k < aEdges.length; k++) {
+      const outIdx = feArr[k];
+      if (outIdx < 0 || !canKeepCertAEdgeName[outIdx]) {
+        const nm = aEdges[k].name;
+        if (nm) {
+          dirtyBases.add(nm);
+          const stripped = stripEdgeMult(nm);
+          if (stripped !== nm) dirtyBases.add(stripped);
+        }
       }
     }
-  });
+    const activeEdgeSubset: (typeof edgeList)[number][] = [];
+    for (let i = 0; i < edgeList.length; i++) {
+      if (useCount[i] === 0) continue;
+      if (!canKeepCertAEdgeName[i]) {
+        const nm = edgeList[i].name!;
+        dirtyBases.add(nm);
+        activeEdgeSubset.push(edgeList[i]);
+      }
+    }
+    if (dirtyBases.size > 0) {
+      const dirtyFaceAtoms = new Set<string>();
+      for (const db of dirtyBases) {
+        const bar = db.indexOf('|');
+        if (bar > 0) {
+          dirtyFaceAtoms.add(db.slice(0, bar));
+          dirtyFaceAtoms.add(db.slice(bar + 1));
+        } else {
+          dirtyFaceAtoms.add(db);
+        }
+      }
+      const pieceInDirtyAtoms = new Uint8Array(pieces.length);
+      for (let pi = 0; pi < pieces.length; pi++) {
+        if (dirtyFaceAtoms.has(faceNames[pi])) pieceInDirtyAtoms[pi] = 1;
+      }
+      for (let i = 0; i < edgeList.length; i++) {
+        if (!canKeepCertAEdgeName[i]) continue;
+        const p0 = usePiece0[i], p1 = usePiece1[i];
+        if (!pieceInDirtyAtoms[p0] || !pieceInDirtyAtoms[p1]) continue;
+        const n0 = faceNames[p0], n1 = faceNames[p1];
+        const base = n0 === n1 ? n0 : n0 < n1 ? `${n0}|${n1}` : `${n1}|${n0}`;
+        if (dirtyBases.has(base)) {
+          edgeList[i].name = base;
+          activeEdgeSubset.push(edgeList[i]);
+        }
+      }
+    }
+    if (activeEdgeSubset.length > 0) nameEdges(activeEdgeSubset);
+  } else {
+    nameEdges(edgeList);
+  }
+  let hadPinchedFace = false;
+  if (vertexMergeTol > 0) {
+    // By PointSet3(vertexMergeTol)'s invariant, two distinct entries in P always lie > vertexMergeTol apart,
+    // so two distinct vertexList entries lie within vertexMergeTol iff they share the same PointSet3 index p.
+    const seenVertStamp = new Int32Array(vertexList.length);
+    const seenPointStamp = new Int32Array(P.length);
+    let stamp = 0;
+    for (let pi = 0; pi < loops.length; pi++) {
+      if (frozenAt[pi] || pieces[pi].face.surf.kind !== 'plane') continue;
+      stamp++;
+      const ls = loops[pi];
+      let pinchedAt: P3 | null = null;
+      outerPinch: for (let r = 0; r < ls.length; r++) {
+        const ring = ls[r];
+        for (let i = 0; i < ring.length; i++) {
+          const u = ring[i];
+          const vi = isForward(u) ? edgeV0Idx[u.index] : edgeV1Idx[u.index];
+          if (seenVertStamp[vi] === stamp) continue;
+          seenVertStamp[vi] = stamp;
+          const pIdx = vertexPIdx[vi];
+          if (seenPointStamp[pIdx] === stamp) {
+            pinchedAt = P[pIdx];
+            break outerPinch;
+          }
+          seenPointStamp[pIdx] = stamp;
+        }
+      }
+      if (pinchedAt) {
+        if (keepNonManifold) { hadPinchedFace = true; }
+        else brepGeometry(`analytic Boolean: the result touches itself at (${pinchedAt.map(x => +x.toFixed(4))}): a face's boundary passes that point twice; the inputs touch along a line there`);
+      }
+    }
+  } else {
+    const vertexPoints = new Map<string, P3>();
+    for (let vi = 0; vi < vertexList.length; vi++) vertexPoints.set(vertexList[vi].id, vertexList[vi].point);
+    loops.forEach((ls, pi) => {
+      if (!frozenAt[pi] && pieces[pi].face.surf.kind === 'plane') {
+        const at = twicePassed(ls, edgeList, vertexPoints, vertexMergeTol);
+        if (at) {
+          if (keepNonManifold) { hadPinchedFace = true; }
+          else brepGeometry(`analytic Boolean: the result touches itself at (${at.map(x => +x.toFixed(4))}): a face's boundary passes that point twice; the inputs touch along a line there`);
+        }
+      }
+    });
+  }
   const surface = (pi: number): { surface: Surface; sense: 'forward' | 'reversed' } => {
     const p = pieces[pi], s = p.face.surf, z = frozenAt[pi];
-    if (z) return { surface: { ...(z.face.surface as Surface), id: `${id}_s${pi}` }, sense: z.face.sense };
+    if (z) {
+      const s0 = z.face.surface as Surface;
+      return {
+        surface: { kind: 'surface', id: `${id}_s${pi}`, degreeU: s0.degreeU, degreeV: s0.degreeV, knotsU: s0.knotsU, knotsV: s0.knotsV, controlPoints: s0.controlPoints, weights: s0.weights },
+        sense: z.face.sense,
+      };
+    }
     if (s.kind === 'nurbs') return { surface: s.S, sense: s.sense * p.out > 0 ? 'forward' : 'reversed' };
     // (A plane or cylinder piece is spanned over its edges' control points in its own coordinates.)
     let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
@@ -654,7 +1366,8 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       const ox = s.o[0], oy = s.o[1], oz = s.o[2];
       const e1x = s.e1[0], e1y = s.e1[1], e1z = s.e1[2];
       const e2x = s.e2[0], e2y = s.e2[1], e2z = s.e2[2];
-      for (let li = 0; li < faceLoops.length; li++) {
+      const nSpanLoops = p.face.nativeRulings?.length ? faceLoops.length : Math.min(1, faceLoops.length);
+      for (let li = 0; li < nSpanLoops; li++) {
         const ring = faceLoops[li];
         for (let ui = 0; ui < ring.length; ui++) {
           const cps = edgeList[ring[ui].index].curve.controlPoints;
@@ -691,7 +1404,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
     // An arc of the cylinder from the smallest to the largest θ (CCW about a) extruded along a: ∂u × ∂v is radial.
-    let th0 = Math.min(u0, u1) / (s.s * s.r), th1 = Math.max(u0, u1) / (s.s * s.r);
+    const th0 = Math.min(u0, u1) / (s.s * s.r), th1 = Math.max(u0, u1) / (s.s * s.r);
     let lo = Math.min(th0, th1), hi = Math.max(th0, th1);
     if (faceLoops.length > 0 && faceLoops[0].length > 0) {
       const unwrapRing = (ring: readonly (typeof faceLoops)[number][number][], seedTh: number | null): { lo: number; hi: number; delta: number } | null => {
@@ -754,20 +1467,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     const curve = nurbs(base, `${id}_b${pi}`, arcAt(base, 0), arcAt(base, base.sweep));
     return { surface: makeSurface(`${id}_s${pi}`, curve.degree, 1, [...curve.knots], [0, 0, 1, 1], curve.controlPoints.map(q => [q, addScaled(q, s.a, v1 - v0)]), curve.weights.map(w => [w, w])), sense: s.s * p.out > 0 ? 'forward' : 'reversed' };
   };
-  const faceInput = (pi: number) => {
-    const chart = surface(pi), inherited = pieces[pi].face.nativeRulings, z = frozenAt[pi];
-    const analytic = z ? z.face.analytic : analyticDescriptorForPiece(pieces[pi].face.surf, pieces[pi].out, pieces[pi].face.analytic, chart.surface);
-    const roundoff = inherited ? 512 * Number.EPSILON * Math.max(1, geometryScaleMM(chart.surface.controlPoints.flat())) : 0;
-    return { id: 'f' + pi, name: faceNames[pi], ...chart, ...(analytic ? { analytic } : {}), loops: loops[pi].map((uses2, li) => ({
-      kind: li === 0 ? 'outer' as const : 'inner' as const,
-      uses: uses2.map(u => {
-        const edge = edgeList[u.index].curve;
-        const pcurve = inherited?.some(source => rulingDirection(edge, source.controlPoints, roundoff) !== undefined)
-          ? cylinderRulingBinding(edge, chart.surface, roundoff) ?? planarRulingBinding(edge, chart.surface, roundoff) : undefined;
-        return pcurve ? { edge: u.edge, sense: u.sense, pcurve } : { edge: u.edge, sense: u.sense };
-      }),
-    })) };
-  };
   if (droppedSpurPieces.size > 0) {
     for (const pi of droppedSpurPieces) {
       for (const ring of loops[pi]) {
@@ -776,14 +1475,60 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     }
   }
   const usedEdges: (typeof edgeList)[number][] = [];
-  const usedVertices = new Set<string>();
+  const usedEdgePos = new Int32Array(edgeList.length).fill(-1);
+  const usedVertMask = new Uint8Array(vertexList.length);
   for (let i = 0; i < edgeList.length; i++) {
     if (useCount[i] === 0) continue;
-    const e = edgeList[i];
-    usedEdges.push(e);
-    usedVertices.add(e.vertices[0]);
-    usedVertices.add(e.vertices[1]);
+    usedEdgePos[i] = usedEdges.length;
+    usedEdges.push(edgeList[i]);
+    usedVertMask[edgeV0Idx[i]] = 1;
+    usedVertMask[edgeV1Idx[i]] = 1;
   }
+  const usedVerticesList: (typeof vertexList)[number][] = [];
+  const usedVertPos = new Int32Array(vertexList.length).fill(-1);
+  for (let vi = 0; vi < vertexList.length; vi++) {
+    if (!usedVertMask[vi]) continue;
+    usedVertPos[vi] = usedVerticesList.length;
+    usedVerticesList.push(vertexList[vi]);
+  }
+  const edgeVertexIndices = new Int32Array(usedEdges.length * 2);
+  let outEdgeAt = 0;
+  for (let i = 0; i < edgeList.length; i++) {
+    if (useCount[i] === 0) continue;
+    edgeVertexIndices[outEdgeAt * 2] = usedVertPos[edgeV0Idx[i]];
+    edgeVertexIndices[outEdgeAt * 2 + 1] = usedVertPos[edgeV1Idx[i]];
+    outEdgeAt++;
+  }
+  const faceInput = (pi: number) => {
+    const chart = surface(pi), inherited = pieces[pi].face.nativeRulings, z = frozenAt[pi];
+    const analytic = z ? z.face.analytic : analyticDescriptorForPiece(pieces[pi].face.surf, pieces[pi].out, pieces[pi].face.analytic, chart.surface);
+    const faceLoops = loops[pi];
+    if (!inherited?.length) {
+      const builtLoops: { kind: 'outer' | 'inner'; uses: (typeof faceLoops)[number] }[] = new Array(faceLoops.length);
+      for (let li = 0; li < faceLoops.length; li++) {
+        const uses2 = faceLoops[li];
+        for (let ui = 0; ui < uses2.length; ui++) {
+          const u = uses2[ui];
+          u.edgeIndex = usedEdgePos[u.index];
+        }
+        builtLoops[li] = { kind: li === 0 ? 'outer' : 'inner', uses: uses2 };
+      }
+      return analytic
+        ? { id: 'f' + pi, name: faceNames[pi], surface: chart.surface, sense: chart.sense, analytic, loops: builtLoops }
+        : { id: 'f' + pi, name: faceNames[pi], surface: chart.surface, sense: chart.sense, loops: builtLoops };
+    }
+    const roundoff = 512 * Number.EPSILON * Math.max(1, geometryScaleMM(chart.surface.controlPoints.flat()));
+    return { id: 'f' + pi, name: faceNames[pi], ...chart, ...(analytic ? { analytic } : {}), loops: faceLoops.map((uses2, li) => ({
+      kind: li === 0 ? 'outer' as const : 'inner' as const,
+      uses: uses2.map(u => {
+        const edge = edgeList[u.index].curve;
+        const edgeIndex = usedEdgePos[u.index];
+        const pcurve = inherited.some(source => rulingDirection(edge, source.controlPoints, roundoff) !== undefined)
+          ? cylinderRulingBinding(edge, chart.surface, roundoff) ?? planarRulingBinding(edge, chart.surface, roundoff) : undefined;
+        return pcurve ? { edge: u.edge, edgeIndex, sense: u.sense, pcurve } : { edge: u.edge, edgeIndex, sense: u.sense };
+      }),
+    })) };
+  };
   let builtBodies: { id: string; kind: 'solid' | 'general' | 'sheet'; shells: { id: string; closed: boolean; faces: ReturnType<typeof faceInput>[] }[] }[];
   if (sheetMode) {
     builtBodies = [{
@@ -840,13 +1585,210 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     }
   }
   const result = buildBrep({ source: { family: 'analytic-boolean', id },
-    vertices: vertexList.filter(v => usedVertices.has(v.id)),
+    vertices: usedVerticesList,
     edges: usedEdges,
     bodies: builtBodies,
-    tolerance: Math.max(tol, inputTol) });
+    tolerance: entityTol,
+    edgeVertexIndices,
+    uniqueIdsCertified: true,
+    entitiesPreNormalized: true });
+  let certifiedScope: BooleanCertifiedFrozenScope | undefined;
+  if (!sheetMode && !keepNonManifold && frozen?.size) {
+    const certifiedOperandCache = new Map<Brep, boolean>();
+    const checkOperandCertified = (b: Brep): boolean => {
+      let ok = certifiedOperandCache.get(b);
+      if (ok === undefined) {
+        ok = isCertifiedBooleanBrep(b);
+        certifiedOperandCache.set(b, ok);
+      }
+      return ok;
+    };
+    const nOutFaces = result.faces.length, nOutEdges = result.edges.length;
+    const frozenFaceOrigin = new Int8Array(nOutFaces).fill(-1);
+    const subsetFaceOrigin = new Int8Array(nOutFaces).fill(-1);
+    const preservedEdgeOrigin = new Int8Array(nOutEdges).fill(-1);
+    const dirtyFaceIndices: number[] = [];
+    const dirtyFacePieces: number[] = [];
+    let hasFrozenA = false, hasFrozenB = false;
+    let bA: Brep | null = null;
+    let bB: Brep | null = null;
+    let seenFaceA: Uint8Array | null = null;
+    let seenFaceB: Uint8Array | null = null;
+    let faceAt = 0;
+    for (let bi = 0; bi < bodies.length; bi++) {
+      const bd = bodies[bi];
+      for (let si = 0; si <= bd.cavities.length; si++) {
+        const members = (si === 0 ? bd.outer : bd.cavities[si - 1]).members;
+        for (let mi = 0; mi < members.length; mi++) {
+          const pi = members[mi];
+          const fi = faceAt++;
+          const outFace = result.faces[fi];
+          if (!outFace || droppedSpurPieces.has(pi)) { dirtyFaceIndices.push(fi); dirtyFacePieces.push(pi); continue; }
+          const z = frozenAt[pi];
+          const gFace = pieces[pi].face;
+          if (
+            !z ||
+            pieces[pi].out !== 1 ||
+            !z.face.name ||
+            outFace.name !== z.face.name ||
+            gFace.srcIdx === undefined ||
+            !checkOperandCertified(z.brep)
+          ) {
+            dirtyFaceIndices.push(fi);
+            dirtyFacePieces.push(pi);
+            continue;
+          }
+          const fl = loops[pi];
+          let allEdgesPreserved = true;
+          for (let li = 0; li < fl.length && allEdgesPreserved; li++) {
+            const ring = fl[li];
+            for (let ui = 0; ui < ring.length; ui++) {
+              const eIdx = ring[ui].index;
+              if (!edges[eIdx].curve || collapsedLensEdges.has(eIdx)) {
+                allEdgesPreserved = false;
+                break;
+              }
+            }
+          }
+          if (!allEdgesPreserved) { dirtyFaceIndices.push(fi); dirtyFacePieces.push(pi); continue; }
+          const isA = gFace.solid === 0;
+          const origin: 0 | 1 = isA ? 0 : 1;
+          frozenFaceOrigin[fi] = origin;
+          subsetFaceOrigin[fi] = origin;
+          if (isA) {
+            hasFrozenA = true;
+            if (!bA) { bA = z.brep; seenFaceA = new Uint8Array(bA.faces.length); }
+            if (z.brep === bA && seenFaceA) seenFaceA[gFace.srcIdx] = 1;
+          } else {
+            hasFrozenB = true;
+            if (!bB) { bB = z.brep; seenFaceB = new Uint8Array(bB.faces.length); }
+            if (z.brep === bB && seenFaceB) seenFaceB[gFace.srcIdx] = 1;
+          }
+          for (let li = 0; li < fl.length; li++) {
+            const ring = fl[li];
+            for (let ui = 0; ui < ring.length; ui++) {
+              const eIdx = ring[ui].index;
+              const pos = usedEdgePos[eIdx];
+              const srcEdge = edges[eIdx].srcEdge;
+              if (pos >= 0 && srcEdge?.name && usedEdges[pos].name === srcEdge.name) {
+                preservedEdgeOrigin[pos] = origin;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (hasFrozenA || hasFrozenB) {
+      const dirtyEdgeIndices: number[] = [];
+      for (let ei = 0; ei < nOutEdges; ei++) {
+        if (preservedEdgeOrigin[ei] < 0) dirtyEdgeIndices.push(ei);
+      }
+      let activeFacesA: Brep['faces'][number][] | undefined;
+      let activeFaceIndicesA: number[] | undefined;
+      let activeEdgesA: Brep['edges'][number][] | undefined;
+      let activeEdgeIndicesA: number[] | undefined;
+      if (hasFrozenA && bA !== null && seenFaceA !== null) {
+        const curA: Brep = bA;
+        const maskA: Uint8Array = seenFaceA;
+        activeFacesA = [];
+        activeFaceIndicesA = [];
+        for (let k = 0; k < curA.faces.length; k++) {
+          if (!maskA[k]) {
+            activeFacesA.push(curA.faces[k]);
+            activeFaceIndicesA.push(k);
+          }
+        }
+        activeEdgesA = [];
+        activeEdgeIndicesA = [];
+        const feArrA = frozenEdgeIdx.get(curA);
+        const feA = feArrA ? undefined : frozenEdge.get(curA);
+        for (let k = 0; k < curA.edges.length; k++) {
+          const eIn: Brep['edges'][number] = curA.edges[k];
+          const eIdx: number = feArrA ? feArrA[k] : (feA?.get(eIn.id) ?? -1);
+          const pos = eIdx >= 0 ? usedEdgePos[eIdx] : -1;
+          if (pos < 0 || preservedEdgeOrigin[pos] !== 0) {
+            activeEdgesA.push(eIn);
+            activeEdgeIndicesA.push(k);
+          }
+        }
+      }
+      let activeFacesB: Brep['faces'][number][] | undefined;
+      let activeFaceIndicesB: number[] | undefined;
+      let activeEdgesB: Brep['edges'][number][] | undefined;
+      let activeEdgeIndicesB: number[] | undefined;
+      if (hasFrozenB && bB !== null && seenFaceB !== null) {
+        const curB: Brep = bB;
+        const maskB: Uint8Array = seenFaceB;
+        activeFacesB = [];
+        activeFaceIndicesB = [];
+        for (let k = 0; k < curB.faces.length; k++) {
+          if (!maskB[k]) {
+            activeFacesB.push(curB.faces[k]);
+            activeFaceIndicesB.push(k);
+          }
+        }
+        activeEdgesB = [];
+        activeEdgeIndicesB = [];
+        const feArrB = frozenEdgeIdx.get(curB);
+        const feB = feArrB ? undefined : frozenEdge.get(curB);
+        for (let k = 0; k < curB.edges.length; k++) {
+          const eIn: Brep['edges'][number] = curB.edges[k];
+          const eIdx: number = feArrB ? feArrB[k] : (feB?.get(eIn.id) ?? -1);
+          const pos = eIdx >= 0 ? usedEdgePos[eIdx] : -1;
+          if (pos < 0 || preservedEdgeOrigin[pos] !== 1) {
+            activeEdgesB.push(eIn);
+            activeEdgeIndicesB.push(k);
+          }
+        }
+      }
+      let dirtyFaceSources: (readonly { readonly operand: 0 | 1; readonly faceId: string }[] | null)[] | undefined;
+      if (trace) {
+        dirtyFaceSources = new Array(dirtyFacePieces.length);
+        for (let di = 0; di < dirtyFacePieces.length; di++) {
+          const pi = dirtyFacePieces[di];
+          const set = pi >= 0 && pi < pieces.length ? sourcesOfPiece(pieces[pi], trace) : trace.unknown;
+          const srcs = set.complete ? set.sources : null;
+          dirtyFaceSources[di] = srcs;
+          const fi = dirtyFaceIndices[di];
+          if (
+            srcs &&
+            srcs.length === 1 &&
+            pi >= 0 &&
+            pi < pieces.length &&
+            pieces[pi].out === 1
+          ) {
+            const op = srcs[0].operand;
+            const opBrep = op === 0 ? bA : bB;
+            if (opBrep && checkOperandCertified(opBrep)) {
+              subsetFaceOrigin[fi] = op;
+            }
+          }
+        }
+      }
+      certifiedScope = {
+        frozenFaceOrigin,
+        subsetFaceOrigin,
+        preservedEdgeOrigin,
+        hasFrozenA,
+        hasFrozenB,
+        dirtyFaceIndices,
+        dirtyEdgeIndices,
+        distinctPointVerticesCertified: vertexMergeTol > Math.max(tol, inputTol) && !hasMultiDiscPoint,
+        ...(dirtyFaceSources ? { dirtyFaceSources } : {}),
+        ...(activeFacesA ? { activeFacesA, activeFaceIndicesA } : {}),
+        ...(activeFacesB ? { activeFacesB, activeFaceIndicesB } : {}),
+        ...(activeEdgesA ? { activeEdgesA, activeEdgeIndicesA } : {}),
+        ...(activeEdgesB ? { activeEdgesB, activeEdgeIndicesB } : {}),
+      };
+    }
+  }
   // Solids that touch at a vertex give a non-manifold result; refuse it plainly (unless `nonManifold: 'keep'`).
-  const report = checkBrep(result, keepNonManifold ? { allowNonManifold: true } : undefined);
+  const report = checkBrepWithFrozenScope(result, keepNonManifold ? { allowNonManifold: true } : undefined, certifiedScope);
   if (!report.valid) throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report, undefined, nonManifoldContactDiagnostic('non-manifold-edge-pinch'));
+  if (certifiedScope) setBooleanCertifiedFrozenScope(result, certifiedScope);
+  if (!keepNonManifold && !sheetMode && !hasMultiDiscPoint && vertexMergeTol > 0) {
+    setCertifiedVertexSeparation(result, vertexMergeTol);
+  }
   if (collapsed && !keepNonManifold) {
     const strict = checkBrepStrict(result);
     if (!strict.valid) brepGeometry(`analytic Boolean: the inputs graze within ${+(vertexMergeTol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);

@@ -20,7 +20,16 @@ import {
 import { checkClosedSolidPinchAndCurvedSelfTouch } from './brep-check-pinch.js';
 import { indexById, appendToMapArray, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
-import { isLineCurve, brepEdgeMaps, coedgeStartVertex, isNurbsFace, isForward } from './brep-types-internal.js';
+import {
+  isLineCurve,
+  brepEdgeMaps,
+  cachedBrepEntityMaps,
+  coedgeStartVertex,
+  getPreindexedBrepTopology,
+  isNurbsFace,
+  isForward,
+  type BooleanCertifiedFrozenScope,
+} from './brep-types-internal.js';
 
 /** Every polyline edge vertex of a facet face is one of its patch's vertices (exactly). */
 function facetEdgesOnPatch(face: BrepFace, P: Float64Array, maps: Maps, add: (kind: string, detail: string) => void): void {
@@ -413,13 +422,18 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
  * the same shell (e.g. mirroring a drafted/chamfered body across its neutral plane merges the two
  * coplanar bottom faces while the two drafted walls pinch along a 1D interior edge, #4493).
  */
+const _edgeOnFaceMidPt: Point = [0, 0, 0];
+
 function checkClosedShellEdgeOnFaceSelfTouch(
   brep: Brep,
   maps: Maps,
   add: (kind: string, detail: string) => void,
+  frozenScope?: BooleanCertifiedFrozenScope,
 ): void {
-  const faceById = new Map<string, BrepFace>();
-  for (let fi = 0; fi < brep.faces.length; fi++) faceById.set(brep.faces[fi].id, brep.faces[fi]);
+  const cm = cachedBrepEntityMaps(brep);
+  const singleShell = brep.shells.length === 1;
+  const preRaw = singleShell ? getPreindexedBrepTopology(brep) : undefined;
+  const pre = preRaw?.allBackpointersAndLoopsValid && brep.shells[0].faces.length === brep.faces.length ? preRaw : undefined;
 
   for (let si = 0; si < brep.shells.length; si++) {
     const sh = brep.shells[si];
@@ -428,6 +442,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
     type PlanarFaceInfo = {
       readonly face: BrepFace;
       readonly faceId: string;
+      readonly faceIndex: number;
       readonly hasCurvedTrim: boolean;
       readonly origin: Point;
       readonly normal: Point;
@@ -436,37 +451,33 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       readonly tol: number;
       readonly minX: number; readonly minY: number; readonly minZ: number;
       readonly maxX: number; readonly maxY: number; readonly maxZ: number;
-      readonly edgeIds: Set<string>;
+      readonly frozenOrigin: 0 | 1 | -1;
+      edgeIds: Set<string> | null;
+      edgeMask: Uint8Array | null;
       outer: XY[] | null;
       inners: XY[][] | null;
       innerBoxes: Float64Array | null;
     };
 
     const planarFaces: PlanarFaceInfo[] = [];
-    const shellEdges = new Map<string, Brep['edges'][number]>();
+    const shellEdgesMap = singleShell ? null : new Map<string, Brep['edges'][number]>();
 
     for (let fi = 0; fi < sh.faces.length; fi++) {
-      const f = faceById.get(sh.faces[fi]);
+      const f = pre ? brep.faces[fi] : cm.faces.get(sh.faces[fi]);
       if (!f) continue;
-      const edgeIds = new Set<string>();
-      let maxFaceEdgeTol = 0;
-      for (let li = 0; li < f.loops.length; li++) {
-        const lp = maps.loops.get(f.loops[li]);
-        if (!lp) continue;
-        for (let ci = 0; ci < lp.coedges.length; ci++) {
-          const ce = maps.coedges.get(lp.coedges[ci]);
-          const e = ce ? maps.edges.get(ce.edge) : undefined;
-          if (!e) continue;
-          edgeIds.add(e.id);
-          if (isFiniteNum(e.tolerance) && e.tolerance > maxFaceEdgeTol) {
-            maxFaceEdgeTol = e.tolerance;
+      if (shellEdgesMap !== null) {
+        for (let li = 0; li < f.loops.length; li++) {
+          const lp = maps.loops.get(f.loops[li]);
+          if (!lp) continue;
+          for (let ci = 0; ci < lp.coedges.length; ci++) {
+            const ce = maps.coedges.get(lp.coedges[ci]);
+            const e = ce ? maps.edges.get(ce.edge) : undefined;
+            if (e && !shellEdgesMap.has(e.id)) shellEdgesMap.set(e.id, e);
           }
-          if (!shellEdges.has(e.id)) shellEdges.set(e.id, e);
         }
       }
       if (!isNurbsFace(f)) continue;
       const s = f.surface;
-      // Detect planar face (either explicit analytic plane or flat degree-1x1 NURBS patch).
       let origin: Point | null = null;
       let normal: Point | null = null;
       const fTol = 1e-6;
@@ -500,42 +511,122 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       const uAxis = unitCross(normal, ref);
       const vAxis = unitCross(normal, uAxis);
 
+      let maxFaceEdgeTol = 0;
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
       let hasCurvedTrim = false;
       let hasOuterLoop = false;
 
-      // Conservative 3D AABB from NURBS curve control points (convex hull property):
-      // avoids sampling every curved hole loop at 32 steps when no non-incident edge is coplanar (#5040).
-      for (let li = 0; li < f.loops.length; li++) {
-        const lp = maps.loops.get(f.loops[li]);
-        if (!lp) continue;
-        if (lp.kind === 'outer') hasOuterLoop = true;
-        for (let ci = 0; ci < lp.coedges.length; ci++) {
-          const ce = maps.coedges.get(lp.coedges[ci]);
-          const e = ce ? maps.edges.get(ce.edge) : undefined;
-          if (!e) continue;
-          const c = e.curve;
-          if (!(c.degree <= 1 && c.controlPoints.length <= 2)) hasCurvedTrim = true;
-          for (let cpi = 0; cpi < c.controlPoints.length; cpi++) {
-            const cp = c.controlPoints[cpi];
-            if (cp[0] < minX) minX = cp[0]; if (cp[0] > maxX) maxX = cp[0];
-            if (cp[1] < minY) minY = cp[1]; if (cp[1] > maxY) maxY = cp[1];
-            if (cp[2] < minZ) minZ = cp[2]; if (cp[2] > maxZ) maxZ = cp[2];
+      if (pre) {
+        const ls = pre.fLoopStart[fi], ll = pre.fLoopLen[fi];
+        const uniformTol =
+          !pre.hasTolGrowthOrInvalidTol &&
+          brep.edges.length > 0 &&
+          brep.vertices.length > 0 &&
+          brep.edges[0].tolerance === brep.vertices[0].tolerance
+            ? brep.edges[0].tolerance
+            : 0;
+        if (uniformTol > 0) maxFaceEdgeTol = uniformTol;
+        for (let k = 0; k < ll; k++) {
+          const lIdx = ls + k;
+          const isOuter = brep.loops[lIdx].kind === 'outer';
+          if (isOuter) hasOuterLoop = true;
+          else if (uniformTol > 0 && hasCurvedTrim) continue;
+          const cs = pre.lCoedgeStart[lIdx], cl = pre.lCoedgeLen[lIdx];
+          for (let ci = 0; ci < cl; ci++) {
+            const e = brep.edges[pre.cEdgeIdx[cs + ci]];
+            if (uniformTol === 0 && isFiniteNum(e.tolerance) && e.tolerance > maxFaceEdgeTol) {
+              maxFaceEdgeTol = e.tolerance;
+            }
+            const c = e.curve;
+            if (!(c.degree <= 1 && c.controlPoints.length <= 2)) {
+              hasCurvedTrim = true;
+              if (!isOuter && uniformTol > 0) break;
+            }
+            if (isOuter) {
+              for (let cpi = 0; cpi < c.controlPoints.length; cpi++) {
+                const cp = c.controlPoints[cpi];
+                if (cp[0] < minX) minX = cp[0]; if (cp[0] > maxX) maxX = cp[0];
+                if (cp[1] < minY) minY = cp[1]; if (cp[1] > maxY) maxY = cp[1];
+                if (cp[2] < minZ) minZ = cp[2]; if (cp[2] > maxZ) maxZ = cp[2];
+              }
+            }
+          }
+        }
+      } else {
+        for (let li = 0; li < f.loops.length; li++) {
+          const lp = maps.loops.get(f.loops[li]);
+          if (!lp) continue;
+          const isOuter = lp.kind === 'outer';
+          if (isOuter) hasOuterLoop = true;
+          for (let ci = 0; ci < lp.coedges.length; ci++) {
+            const ce = maps.coedges.get(lp.coedges[ci]);
+            const e = ce ? maps.edges.get(ce.edge) : undefined;
+            if (!e) continue;
+            if (isFiniteNum(e.tolerance) && e.tolerance > maxFaceEdgeTol) {
+              maxFaceEdgeTol = e.tolerance;
+            }
+            const c = e.curve;
+            if (!(c.degree <= 1 && c.controlPoints.length <= 2)) hasCurvedTrim = true;
+            if (isOuter) {
+              for (let cpi = 0; cpi < c.controlPoints.length; cpi++) {
+                const cp = c.controlPoints[cpi];
+                if (cp[0] < minX) minX = cp[0]; if (cp[0] > maxX) maxX = cp[0];
+                if (cp[1] < minY) minY = cp[1]; if (cp[1] > maxY) maxY = cp[1];
+                if (cp[2] < minZ) minZ = cp[2]; if (cp[2] > maxZ) maxZ = cp[2];
+              }
+            }
           }
         }
       }
       if (hasOuterLoop && minX <= maxX) {
+        const globalFi = pre ? fi : (singleShell && sh.faces[fi] === f.id ? fi : (cm.faceIdx.get(f.id) ?? -1));
+        const originArr = frozenScope?.subsetFaceOrigin ?? frozenScope?.frozenFaceOrigin;
+        const frozenOrigin: 0 | 1 | -1 = originArr && globalFi >= 0
+          ? (originArr[globalFi] as 0 | 1 | -1)
+          : -1;
         planarFaces.push({
-          face: f, faceId: f.id, hasCurvedTrim, origin, normal, uAxis, vAxis,
+          face: f, faceId: f.id, faceIndex: globalFi, hasCurvedTrim, origin, normal, uAxis, vAxis,
           tol: maxFaceEdgeTol > 0 ? maxFaceEdgeTol : 1e-6,
-          minX, minY, minZ, maxX, maxY, maxZ, edgeIds,
+          minX, minY, minZ, maxX, maxY, maxZ, frozenOrigin,
+          edgeIds: null, edgeMask: null,
           outer: null, inners: null, innerBoxes: null,
         });
       }
     }
 
     if (!planarFaces.length) continue;
+
+    const faceOwnsEdge = (pf: PlanarFaceInfo, e: Brep['edges'][number], globalEi: number): boolean => {
+      if (pre && pf.faceIndex >= 0 && globalEi >= 0) {
+        let mask = pf.edgeMask;
+        if (mask === null) {
+          mask = new Uint8Array(brep.edges.length);
+          const ls = pre.fLoopStart[pf.faceIndex], ll = pre.fLoopLen[pf.faceIndex];
+          for (let k = 0; k < ll; k++) {
+            const lIdx = ls + k, cs = pre.lCoedgeStart[lIdx], cl = pre.lCoedgeLen[lIdx];
+            for (let ci = 0; ci < cl; ci++) mask[pre.cEdgeIdx[cs + ci]] = 1;
+          }
+          pf.edgeMask = mask;
+        }
+        return mask[globalEi] === 1;
+      }
+      let set = pf.edgeIds;
+      if (set === null) {
+        set = new Set<string>();
+        const f = pf.face;
+        for (let li = 0; li < f.loops.length; li++) {
+          const lp = maps.loops.get(f.loops[li]);
+          if (!lp) continue;
+          for (let ci = 0; ci < lp.coedges.length; ci++) {
+            const ce = maps.coedges.get(lp.coedges[ci]);
+            if (ce) set.add(ce.edge);
+          }
+        }
+        pf.edgeIds = set;
+      }
+      return set.has(e.id);
+    };
 
     const ensureFaceLoops = (pf: PlanarFaceInfo): { outer: XY[]; inners: XY[][]; innerBoxes: Float64Array } => {
       if (pf.outer !== null && pf.inners !== null && pf.innerBoxes !== null) {
@@ -680,11 +771,22 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       return { outer: fineOuter.length >= 3 ? fineOuter : ensureFaceLoops(pf).outer, inners: fineInners };
     };
 
-    for (const e of shellEdges.values()) {
-      const mid = evalEdgeMidpointFast(e.curve);
+    const edgeList = singleShell ? brep.edges : Array.from(shellEdgesMap!.values());
+    for (let ei = 0; ei < edgeList.length; ei++) {
+      const e = edgeList[ei];
+      const globalEi = singleShell ? ei : (cm.edgeIdx.get(e.id) ?? -1);
+      const edgeOrigin: 0 | 1 | -1 = frozenScope && globalEi >= 0
+        ? (frozenScope.preservedEdgeOrigin[globalEi] as 0 | 1 | -1)
+        : -1;
+      let midReady = false;
+      const mid = _edgeOnFaceMidPt;
       for (let fi = 0; fi < planarFaces.length; fi++) {
         const pf = planarFaces[fi];
-        if (pf.edgeIds.has(e.id)) continue;
+        if (edgeOrigin >= 0 && edgeOrigin === pf.frozenOrigin) continue;
+        if (!midReady) {
+          evalEdgeMidpointInto(e.curve, mid);
+          midReady = true;
+        }
         const eTolRaw = isFiniteNum(e.tolerance) ? e.tolerance : 1e-6;
         const eTol = Math.max(pf.tol, eTolRaw, 1e-10);
         if (
@@ -694,6 +796,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
         ) continue;
         const dVec = sub(mid, pf.origin);
         if (Math.abs(dot(dVec, pf.normal)) > eTol) continue;
+        if (faceOwnsEdge(pf, e, globalEi)) continue;
         const mu = dot(dVec, pf.uAxis), mv = dot(dVec, pf.vAxis);
         const bndTol = Math.max(eTol * 2, 1e-4);
         const bndTolSq = bndTol * bndTol;
@@ -817,9 +920,30 @@ function canEvalClampedFast(c: Curve): boolean {
     && c.weights[0] === 1 && c.weights[1] === 1 && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && c.knots[1] < c.knots[2]) {
     return true;
   }
-  return c.degree === 2 && c.controlPoints.length === 3 && c.weights.length === 3 && c.knots.length === 6
+  if (c.degree === 2 && c.controlPoints.length === 3 && c.weights.length === 3 && c.knots.length === 6
     && c.weights[0] === 1 && c.weights[2] === 1 && c.weights[1] > 0
-    && c.knots[0] === c.knots[2] && c.knots[3] === c.knots[5] && c.knots[2] < c.knots[3];
+    && c.knots[0] === c.knots[2] && c.knots[3] === c.knots[5] && c.knots[2] < c.knots[3]) {
+    return true;
+  }
+  return c.degree === 2 && c.controlPoints.length === 5 && c.weights.length === 5 && c.knots.length === 8
+    && c.weights[0] === 1 && c.weights[2] === 1 && c.weights[4] === 1 && c.weights[1] > 0 && c.weights[3] > 0
+    && c.knots[0] === c.knots[1] && c.knots[1] === c.knots[2]
+    && c.knots[3] === c.knots[4]
+    && c.knots[5] === c.knots[6] && c.knots[6] === c.knots[7]
+    && c.knots[2] < c.knots[3] && c.knots[4] < c.knots[5];
+}
+
+function evalQuadBezierSpan(p0: Point, p1: Point, p2: Point, w1: number, s: number): Point {
+  if (s <= 0) return p0;
+  if (s >= 1) return p2;
+  const u = 1 - s;
+  const b0 = u * u, b1 = 2 * u * s * w1, b2 = s * s;
+  const invW = 1 / (b0 + b1 + b2);
+  return [
+    (b0 * p0[0] + b1 * p1[0] + b2 * p2[0]) * invW,
+    (b0 * p0[1] + b1 * p1[1] + b2 * p2[1]) * invW,
+    (b0 * p0[2] + b1 * p1[2] + b2 * p2[2]) * invW,
+  ];
 }
 
 function evalClampedFast(c: Curve, frac: number): Point {
@@ -830,28 +954,57 @@ function evalClampedFast(c: Curve, frac: number): Point {
     if (frac >= 1) return p1;
     return lerp(p0, p1, frac);
   }
-  const p0 = cp[0], p1 = cp[1], p2 = cp[2];
-  if (frac <= 0) return p0;
-  if (frac >= 1) return p2;
-  const u = 1 - frac;
-  const b0 = u * u, b1 = 2 * u * frac * c.weights[1], b2 = frac * frac;
-  const invW = 1 / (b0 + b1 + b2);
-  return [
-    (b0 * p0[0] + b1 * p1[0] + b2 * p2[0]) * invW,
-    (b0 * p0[1] + b1 * p1[1] + b2 * p2[1]) * invW,
-    (b0 * p0[2] + b1 * p1[2] + b2 * p2[2]) * invW,
-  ];
+  if (cp.length === 3) {
+    return evalQuadBezierSpan(cp[0], cp[1], cp[2], c.weights[1], frac);
+  }
+  if (frac <= 0) return cp[0];
+  if (frac >= 1) return cp[4];
+  const k0 = c.knots[2], km = c.knots[3], k1 = c.knots[5];
+  const t = k0 + (k1 - k0) * frac;
+  if (t <= km) {
+    return evalQuadBezierSpan(cp[0], cp[1], cp[2], c.weights[1], (t - k0) / (km - k0));
+  }
+  return evalQuadBezierSpan(cp[2], cp[3], cp[4], c.weights[3], (t - km) / (k1 - km));
 }
 
-function evalEdgeMidpointFast(c: Curve): Point {
-  if (canEvalClampedFast(c)) return evalClampedFast(c, 0.5);
+function evalEdgeMidpointInto(c: Curve, out: Point): void {
+  if (canEvalClampedFast(c)) {
+    const cp = c.controlPoints;
+    if (c.degree === 1) {
+      const p0 = cp[0], p1 = cp[1];
+      out[0] = 0.5 * (p0[0] + p1[0]);
+      out[1] = 0.5 * (p0[1] + p1[1]);
+      out[2] = 0.5 * (p0[2] + p1[2]);
+      return;
+    }
+    if (cp.length === 3) {
+      const p0 = cp[0], p1 = cp[1], p2 = cp[2];
+      const b1 = 0.5 * c.weights[1];
+      const invW = 1 / (0.5 + b1);
+      out[0] = (0.25 * (p0[0] + p2[0]) + b1 * p1[0]) * invW;
+      out[1] = (0.25 * (p0[1] + p2[1]) + b1 * p1[1]) * invW;
+      out[2] = (0.25 * (p0[2] + p2[2]) + b1 * p1[2]) * invW;
+      return;
+    }
+    const k0 = c.knots[2], km = c.knots[3], k1 = c.knots[5];
+    const tMid = 0.5 * (k0 + k1);
+    if (Math.abs(tMid - km) <= 1e-15 * (k1 - k0)) {
+      const pm = cp[2];
+      out[0] = pm[0]; out[1] = pm[1]; out[2] = pm[2];
+      return;
+    }
+    const pt = evalClampedFast(c, 0.5);
+    out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
+    return;
+  }
   const [t0, t1] = curveDomain(c);
-  return curveEvaluator(c)(0.5 * (t0 + t1));
+  const pt = curveEvaluator(c)(0.5 * (t0 + t1));
+  out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
 }
 
 /** Combined self-touch and pinch check for untouched analytic Boolean outputs, sharing topology index maps once. */
-export function untouchedBooleanSelfTouchIssue(brep: Brep): string | null {
-  const vIssue = coincidentShellVertexIssue(brep);
+export function untouchedBooleanSelfTouchIssue(brep: Brep, frozenScope?: BooleanCertifiedFrozenScope): string | null {
+  const vIssue = coincidentShellVertexIssue(brep, frozenScope);
   if (vIssue !== null) return vIssue;
   let hasClosedShell = false;
   for (let i = 0; i < brep.shells.length; i++) {
@@ -864,20 +1017,23 @@ export function untouchedBooleanSelfTouchIssue(brep: Brep): string | null {
   const needEdgeOnFace = hasClosedShell && brep.faces.length >= 4;
   const needPinch = hasClosedSolid && brep.faces.length >= 2;
   if (!needEdgeOnFace && !needPinch) return null;
-  const loops = indexById(brep.loops), coedges = indexById(brep.coedges), edges = indexById(brep.edges), vertices = indexById(brep.vertices);
+  // Pass `cm` directly as `Maps` so its lazy `.loops`/`.coedges`/`.edges`/`.vertices` getters are only
+  // materialized if a non-preindexed fallback actually reads them (#5148).
+  const cm = cachedBrepEntityMaps(brep);
   let issue: string | null = null;
   const capture = (_kind: string, detail: string) => { if (issue === null) issue = detail; };
   if (needEdgeOnFace) {
-    checkClosedShellEdgeOnFaceSelfTouch(brep, { loops, coedges, edges }, capture);
+    checkClosedShellEdgeOnFaceSelfTouch(brep, cm, capture, frozenScope);
     if (issue !== null) return issue;
   }
   if (needPinch) {
     checkClosedSolidPinchAndCurvedSelfTouch(
       { normalAt, planeMapper, segmentDistance, surfaceMapper },
       brep,
-      { loops, coedges, edges },
+      cm,
       capture,
-      vertices,
+      undefined,
+      frozenScope,
     );
   }
   return issue;
@@ -919,8 +1075,9 @@ export function edgeOnFaceShellSelfTouchIssue(brep: Brep): string | null {
 }
 
 /** Returns the first closed-shell coincident non-adjacent vertex self-touch detail, or null if manifold. */
-export function coincidentShellVertexIssue(brep: Brep): string | null {
+export function coincidentShellVertexIssue(brep: Brep, frozenScope?: BooleanCertifiedFrozenScope): string | null {
   if (brep.shells.length === 1 && brep.shells[0].closed) {
+    if (frozenScope?.distinctPointVerticesCertified) return null;
     const verts = brep.vertices;
     const n = verts.length;
     if (n < 2) return null;

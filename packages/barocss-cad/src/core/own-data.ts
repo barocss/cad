@@ -79,24 +79,41 @@ function copyOwn<C>(st: CopyState<C>, value: unknown, depth: number): unknown {
     return value;
   }
   if (!(value !== null && typeof value === 'object' && !st.ancestors.has(value))) spec.fail(code, ACYCLIC_OWN_DATA_REQUIRED);
-  const object = value as object, array = Array.isArray(object), prototype = Object.getPrototypeOf(object), keys = Reflect.ownKeys(object), descriptors = Object.getOwnPropertyDescriptors(object);
+  const object = value as object, array = Array.isArray(object), prototype = Object.getPrototypeOf(object);
   if (!(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null)) spec.fail(code, PLAIN_OWN_DATA_PROTOTYPES_REQUIRED);
-  if (!(keys.length <= (array ? maxArray + 1 : maxFields) && keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable === true)))) spec.fail(code, BOUNDED_OWN_FIELDS_REQUIRED);
+  if (Object.getOwnPropertySymbols(object).length > 0) spec.fail(code, BOUNDED_OWN_FIELDS_REQUIRED);
+  const names = Object.getOwnPropertyNames(object);
+  if (!(names.length <= (array ? maxArray + 1 : maxFields))) spec.fail(code, BOUNDED_OWN_FIELDS_REQUIRED);
+  for (let i = 0; i < names.length; i++) {
+    const key = names[i];
+    if (key.length > 128) spec.fail(code, BOUNDED_OWN_FIELDS_REQUIRED);
+    const desc = Object.getOwnPropertyDescriptor(object, key);
+    if (!desc || !('value' in desc) || !(array && key === 'length' || desc.enumerable === true)) {
+      spec.fail(code, BOUNDED_OWN_FIELDS_REQUIRED);
+    }
+  }
   st.ancestors.add(object); let result: unknown;
   if (array) {
-    const length = descriptors.length.value as number;
-    if (!(Number.isInteger(length) && length >= 0 && length <= maxArray && keys.length === length + 1)) spec.fail(code, spec.dense ?? DENSE_BOUNDED_OWN_ARRAYS_REQUIRED);
+    const length = (object as unknown[]).length;
+    if (!(Number.isInteger(length) && length >= 0 && length <= maxArray && names.length === length + 1)) spec.fail(code, spec.dense ?? DENSE_BOUNDED_OWN_ARRAYS_REQUIRED);
     const out: unknown[] = new Array(length);
     for (let index = 0; index < length; index++) {
-      if (!Object.hasOwn(descriptors, String(index))) spec.fail(code, spec.sparse ?? SPARSE_ARRAY_FIELDS_REFUSED);
-      out[index] = copyOwn(st, descriptors[String(index)].value, depth + 1);
+      if (!Object.hasOwn(object, index)) spec.fail(code, spec.sparse ?? SPARSE_ARRAY_FIELDS_REFUSED);
+      out[index] = copyOwn(st, (object as unknown[])[index], depth + 1);
     }
     result = out;
   } else {
-    // (Object.fromEntries, as the copies had: a `__proto__` field stays an own field.)
-    const entries: [string, unknown][] = [];
-    for (const key of keys as string[]) entries.push([key, copyOwn(st, descriptors[key].value, depth + 1)]);
-    result = Object.fromEntries(entries);
+    const out: Record<string, unknown> = {};
+    for (let i = 0; i < names.length; i++) {
+      const key = names[i];
+      const copied = copyOwn(st, (object as Record<string, unknown>)[key], depth + 1);
+      if (key === '__proto__') {
+        Object.defineProperty(out, key, { value: copied, writable: true, enumerable: true, configurable: true });
+      } else {
+        out[key] = copied;
+      }
+    }
+    result = out;
   }
   st.ancestors.delete(object); return result;
 }

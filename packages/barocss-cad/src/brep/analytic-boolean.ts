@@ -21,14 +21,15 @@
 // Works in binary64 with the numeric policy's tolerance at the inputs' scale.
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { assertBrepShape, type Brep, mergeBreps, BrepError, isFacetFace, checkBrep, type BrepFace, brepEdgeMaps, brepInput, brepGeometry, isNurbsFace, checkBrepStrict } from './brep-core.js';
+import { getCertifiedBooleanBrepMetrics, markCertifiedBooleanBrep } from './brep-types-internal.js';
 import { sameAnalyticCarrier as sameCarrierDesc } from './analytic-descriptor.js';
 import { MESH_FACE_CONVERT_DIAGNOSTIC, makeDiagnostic } from '../core/barocss-error.js';
 import { transformBrep } from './brep-transform.js';
 import { brepEnclosingBounds } from './brep-enclosing-bounds.js';
 import { throwIfCancelled, reportStageProgress } from '../core/cancel.js';
-import { attachBooleanLineage, pieceFaceOriginsFromTrace, attachOperationLineage } from './brep-lineage.js';
+import { attachBooleanLineage, attachOperationLineage } from './brep-lineage.js';
 import { needsStrategyFaceTrace, runPreBooleanStrategies, prepareFiniteContactStrategy, runPostBooleanStrategies } from './boolean-strategies.js';
-import { regionRings, segAt as segAtAny, type CurveSegment2, locateInRegion, regionBox, outsideBy, regionArea, type CurveRegion2, curveFaceRegions, regionInteriorPoint, segReverse, type XY, segmentsApart, intersectSegments, paramOf as paramOfCurve, segDistance, boxInto } from './curved-arrangement.js';
+import { regionRings, segAt as segAtAny, type CurveSegment2, locateInRegion, regionBox, outsideBy, regionArea, ringArea, type CurveRegion2, curveFaceRegions, regionInteriorPoint, segReverse, type XY, segmentsApart, intersectSegments, paramOf as paramOfCurve, segDistance, boxInto } from './curved-arrangement.js';
 import { baseName } from './polyhedral-boolean.js';
 import { validateCurve, curveDomain, curveEvaluator } from '../core/math.js';
 import { surfaceIsoclines, chainNeighbours, catmullRom } from '../nurbs/surfaces/surface-isocline.js';
@@ -39,7 +40,7 @@ import type { Curve } from '../types.js';
 import { type P3, readFaceGeometry, type GFace, to3, to2, normalOut, nurbsNormal, type Curve3, TWO_PI } from './analytic-surface.js';
 import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, type BooleanFaceSourceSet, type BooleanEdgeSource, type BooleanFaceSourceTrace, facesOf, registerFaceSources, curve3, offSurface, onCurve, buildFaceBvh, type Where, type Piece, frozenFaceCache, DegenerateRays, type FrozenFace, maxInputTolerance, StitchIncidenceError, nonManifoldContactDiagnostic, unchangedEdgeSources, Refused, type SourcedCut, intoWindow, curve2, exactly, curve3Of, startOf, endOf, pointOf, NEAR_ENDS_3, hypotWithin3 } from './boolean-geometry.js';
 import { cutPair, lastCutPairUsedMarch, finiteContactOn, edgeOnSurface, dedupeCuts, intervals, seamRanges, insideIntervals } from './boolean-intersections.js';
-import { offBoundary, facesBox, boxesApart, faceById, lazyFarPiece, classify, clearWhere, lazyKeptPiece, openByBody, mergePieces, selfTouch } from './boolean-regions.js';
+import { offBoundary, facesBox, boxesApart, faceById, lazyFarPiece, classify, clearWhere, openByBody, mergePieces, selfTouch } from './boolean-regions.js';
 import { stitch, touchChecked } from './boolean-stitch.js';
 
 const _holeSampleBoxCache = new WeakMap<readonly CurveSegment2[], readonly [number, number, number, number]>();
@@ -152,7 +153,11 @@ export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOper
   const trace = faceSourceTrace(a, b);
   const brep = analyticBoolean(a, b, operation, safeOptions, true, trace);
   const receipt = trace.results.get(brep);
-  return attachBooleanLineage(brep, a, b, safeOptions.id ?? `analytic-${operation}`, operation, receipt ? pieceFaceOriginsFromTrace(a, b, receipt.faceSources) : undefined);
+  const priorA = getCertifiedBooleanBrepMetrics(a);
+  const priorB = getCertifiedBooleanBrepMetrics(b);
+  const out = attachBooleanLineage(brep, a, b, safeOptions.id ?? `analytic-${operation}`, operation, undefined, receipt ? () => receipt.faceSources : undefined);
+  if (safeOptions.nonManifold !== 'keep') markCertifiedBooleanBrep(out, priorA, priorB);
+  return out;
 }
 
 /**
@@ -236,10 +241,12 @@ export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBoole
   const receipt = trace.results.get(raw);
   const opId = options.id ?? `analytic-${operation}`;
   if (receipt) {
-    const brep = attachBooleanLineage(raw, a, b, opId, operation, pieceFaceOriginsFromTrace(a, b, receipt.faceSources));
+    const brep = attachBooleanLineage(raw, a, b, opId, operation, undefined, receipt.faceSources);
+    if (options.nonManifold !== 'keep') markCertifiedBooleanBrep(brep);
     return { brep, faceSources: receipt.faceSources, edgeSources: receipt.edgeSources ?? new Map(), complete: receipt.complete };
   }
   const brep = attachBooleanLineage(raw, a, b, opId, operation);
+  if (options.nonManifold !== 'keep') markCertifiedBooleanBrep(brep);
   // A future shortcut that does not pass through stitch cannot silently claim complete provenance.
   const faceSources = new Map<string, BooleanFaceSourceSet>();
   for (const face of brep.faces) faceSources.set(face.id, trace.unknown);
@@ -438,8 +445,32 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // (An operation not named exactly is refused: it would otherwise fall through to another one's selection.)
   if (operation !== 'union' && operation !== 'intersection' && operation !== 'difference') brepInput(`analytic Boolean: operation must be union, intersection or difference, not ${String(operation)}`);
   const id = options.id ?? `analytic-${operation}`;
-  for (const br of [a, b]) if (br.faces.some(isFacetFace)) brepGeometry('analytic Boolean: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
-  let scale = 1; for (const br of [a, b]) for (const v of br.vertices) for (const x of v.point) scale = Math.max(scale, Math.abs(x));
+  const certA = getCertifiedBooleanBrepMetrics(a);
+  const certB = getCertifiedBooleanBrepMetrics(b);
+  if ((certA ? certA.hasFacetFace : a.faces.some(isFacetFace)) || (certB ? certB.hasFacetFace : b.faces.some(isFacetFace))) {
+    brepGeometry('analytic Boolean: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
+  }
+  let scale = 1;
+  if (certA) {
+    if (certA.scaleMM > scale) scale = certA.scaleMM;
+  } else {
+    for (let vi = 0; vi < a.vertices.length; vi++) {
+      const p = a.vertices[vi].point;
+      if (Math.abs(p[0]) > scale) scale = Math.abs(p[0]);
+      if (Math.abs(p[1]) > scale) scale = Math.abs(p[1]);
+      if (Math.abs(p[2]) > scale) scale = Math.abs(p[2]);
+    }
+  }
+  if (certB) {
+    if (certB.scaleMM > scale) scale = certB.scaleMM;
+  } else {
+    for (let vi = 0; vi < b.vertices.length; vi++) {
+      const p = b.vertices[vi].point;
+      if (Math.abs(p[0]) > scale) scale = Math.abs(p[0]);
+      if (Math.abs(p[1]) > scale) scale = Math.abs(p[1]);
+      if (Math.abs(p[2]) > scale) scale = Math.abs(p[2]);
+    }
+  }
   const tols = baseTolOverride !== undefined ? booleanTolerancesFromBase(baseTolOverride) : booleanTolerancesMM(scale), tol = tols.baseTol, span = 4 * scale + 1;
   const exactEdges = options.exactEdges !== false;
   // Qualified rebinds need the actual stitched face sources, including merged planar owners.
@@ -545,12 +576,17 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     return true;
   };
   const cleanCuts = (faces: readonly GFace[]) => {
-    for (const f of faces) f.cuts = f.cuts.flatMap(g => isNurbsCutWhollyOnBoundary3D(f, g, tols.curveSnapTol) ? []
-      : !ON_BOUNDARY_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [g]
-      : PARTLY_OFF_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? (isTransverseCornerCut(f, g) ? [g] : []) : offBoundary(f, { source: 0, seg: g }, tols).map(c => c.seg));
-    for (const f of faces) f.cuts = dedupeCuts(f.cuts, tol, f.surf.kind === 'plane');
+    for (let fi = 0; fi < faces.length; fi++) {
+      const f = faces[fi];
+      if (f.cuts.length === 0) continue;
+      f.cuts = f.cuts.flatMap(g => isNurbsCutWhollyOnBoundary3D(f, g, tols.curveSnapTol) ? []
+        : !ON_BOUNDARY_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [g]
+        : PARTLY_OFF_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? (isTransverseCornerCut(f, g) ? [g] : []) : offBoundary(f, { source: 0, seg: g }, tols).map(c => c.seg));
+      f.cuts = dedupeCuts(f.cuts, tol, f.surf.kind === 'plane');
+    }
   };
-  cleanCuts([...A, ...B]);
+  cleanCuts(A);
+  cleanCuts(B);
   // Revisit only non-planar pairs with no surviving cut of their own when a neighbour later placed an uncovered
   // cut endpoint on both faces within marchTol (eliminates face-order misses between coarse grid samples).
   const hasCutEndNear = (f: GFace, p: P3, r: number): boolean => f.cuts.some(g =>
@@ -624,14 +660,17 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   };
   const pieces: (Piece & { where: Where })[] = [], touches: { x: P3; n: P3 }[] = surfaceTouches.slice();
   const boxA = facesBox(A), boxB = facesBox(B), far = new Set<Piece>();
-  for (const f of [...A, ...B]) {
+  const allInputFaces = A.concat(B);
+  for (let fi = 0; fi < allInputFaces.length; fi++) {
+    const f = allInputFaces[fi];
     throwIfCancelled();
     // (Broad phase: a face with no cut whose box lies broadPhasePadTol clear of the other solid's box is outside it,
     // whole: no ray is cast, and its 2D region & point inside are materialized only if asked for.)
     if (!f.cuts.length && boxesApart(f, f.solid === 0 ? boxB : boxA, tols.broadPhasePadTol)) {
       const kFar = keep({ face: f, where: 'out' });
       if (!booleanTrace && kFar === null) continue;
-      const srcFace = faceById(f.solid === 0 ? a : b).get(f.id);
+      const srcOp = f.solid === 0 ? a : b;
+      const srcFace = f.srcIdx !== undefined && srcOp.faces[f.srcIdx]?.id === f.id ? srcOp.faces[f.srcIdx] : faceById(srcOp).get(f.id);
       const cachedMeta = srcFace ? frozenFaceCache.get(srcFace) : undefined;
       const meta = cachedMeta && cachedMeta.tol === tol && cachedMeta.exactDomainMap === exactDomainMap ? cachedMeta : undefined;
       const deferNurbsArea = kFar === 'keep' && stitchFreezing.on && !booleanTrace && f.surf.kind === 'nurbs' && !f.surf.poles.length
@@ -644,6 +683,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       continue;
     }
     let regions: CurveRegion2[];
+    let fastWitnesses: (XY | null | undefined)[] | null = null;
+    let fastAreas: (number | undefined)[] | null = null;
     if (!f.cuts.length) {
       regions = [f.region];
     } else if (!f.region.holes.length) {
@@ -656,6 +697,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       const cutBoxes = f.cuts.map(segSampleBoxSingle);
       const touchedHoles: (readonly CurveSegment2[])[] = [];
       const untouchedHoles: (readonly CurveSegment2[])[] = [];
+      const untouchedBoxes: (readonly [number, number, number, number])[] = [];
       for (const h of f.region.holes) {
         const hb = holeSampleBoxOf(h);
         let overlapsCut = false;
@@ -666,33 +708,66 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
             break;
           }
         }
-        if (overlapsCut) touchedHoles.push(h);
-        else untouchedHoles.push(h);
+        if (overlapsCut) {
+          touchedHoles.push(h);
+        } else {
+          untouchedHoles.push(h);
+          untouchedBoxes.push(hb);
+        }
       }
       const splitRegions = curveFaceRegions([f.region.outer, ...touchedHoles], f.cuts, tol);
       if (untouchedHoles.length) {
-        const holeMid: XY[] = new Array(untouchedHoles.length);
-        for (let hi = 0; hi < untouchedHoles.length; hi++) {
+        const nUntouched = untouchedHoles.length;
+        const holeMid: XY[] = new Array(nUntouched);
+        const holeAreas = new Float64Array(nUntouched);
+        for (let hi = 0; hi < nUntouched; hi++) {
           const h = untouchedHoles[hi];
           holeMid[hi] = h.length > 0 ? segAtAny(h[0], 0.5) : [NaN, NaN];
+          holeAreas[hi] = ringArea(h);
         }
-        regions = splitRegions.map(r => {
+        regions = new Array(splitRegions.length);
+        fastWitnesses = new Array(splitRegions.length);
+        fastAreas = new Array(splitRegions.length);
+        for (let ri = 0; ri < splitRegions.length; ri++) {
+          const r = splitRegions[ri];
           const rb = regionBox(r);
+          const splitP2 = regionInteriorPoint(r);
+          let p2OutsideExtra = splitP2 !== null;
           const extra: (readonly CurveSegment2[])[] = [];
-          for (let hi = 0; hi < untouchedHoles.length; hi++) {
+          let extraArea = 0;
+          for (let hi = 0; hi < nUntouched; hi++) {
             const h = untouchedHoles[hi];
             if (h.length > 0 && !outsideBy(rb, holeMid[hi], tol) && locateInRegion(holeMid[hi], r, tol) === 'in') {
               extra.push(h);
+              extraArea += holeAreas[hi];
+              if (p2OutsideExtra && !outsideBy(untouchedBoxes[hi], splitP2!, tol)) {
+                if (locateInRegion(splitP2!, { outer: h, holes: [] }, tol) !== 'out') {
+                  p2OutsideExtra = false;
+                }
+              }
             }
           }
-          return extra.length ? { outer: r.outer, holes: r.holes.concat(extra) } : r;
-        });
+          if (extra.length > 0) {
+            regions[ri] = { outer: r.outer, holes: r.holes.concat(extra) };
+            fastWitnesses[ri] = p2OutsideExtra ? splitP2 : undefined;
+            fastAreas[ri] = regionArea(r) + extraArea;
+          } else {
+            regions[ri] = r;
+            fastWitnesses[ri] = splitP2;
+            fastAreas[ri] = regionArea(r);
+          }
+        }
       } else {
         regions = splitRegions;
       }
     }
-    for (const region of regions) {
-      const p2 = regionInteriorPoint(region); if (!p2 || Math.abs(regionArea(region)) <= tol * tol) continue;
+    for (let ri = 0; ri < regions.length; ri++) {
+      const region = regions[ri];
+      const cachedP2 = fastWitnesses ? fastWitnesses[ri] : undefined;
+      const p2 = cachedP2 === undefined ? regionInteriorPoint(region) : cachedP2;
+      if (!p2) continue;
+      const areaVal = fastAreas && fastAreas[ri] !== undefined ? fastAreas[ri]! : regionArea(region);
+      if (Math.abs(areaVal) <= tol * tol) continue;
       const x = to3(f, p2), other = f.solid === 0 ? B : A, otherBvh = f.solid === 0 ? bvhB : bvhA;
       let where: Where;
       try { where = classify(x, normalOut(f, x), other, tols, otherBvh); }
@@ -719,23 +794,38 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // 4. Keep, flip, stitch.
   const reverse = (ring: readonly CurveSegment2[]) => [...ring].reverse().map(segReverse);
   const frozen = new Map<Piece, FrozenFace>();
-  const kept: Piece[] = pieces.flatMap(p => { const k = keep(p); if (!k) return [];
-    // (The key and far region passed on lazily, found when first read.)
+  const kept: Piece[] = [];
+  for (let pi = 0; pi < pieces.length; pi++) {
+    const p = pieces[pi];
+    const k = keep(p);
+    if (!k) continue;
     let q: Piece;
-    if (k === 'keep' && far.has(p)) {
-      q = lazyKeptPiece(p);
+    const isFar = k === 'keep' && far.has(p);
+    if (isFar) {
+      q = p;
     } else {
-      q = { face: p.face, out: (k === 'flip' ? -1 : 1) as 1 | -1, region: k === 'flip' ? { outer: reverse(p.region.outer), holes: p.region.holes.map(reverse) } : p.region } as Piece;
-      Object.defineProperty(q, 'key', { get: () => p.key, enumerable: true });
+      q = {
+        face: p.face,
+        out: (k === 'flip' ? -1 : 1) as 1 | -1,
+        region: k === 'flip' ? { outer: reverse(p.region.outer), holes: p.region.holes.map(reverse) } : p.region,
+        key: p.key,
+      };
     }
     if (trace) trace.pieces.set(q, trace.inputs.get(p.face) ?? trace.unknown);
-    // (A far face kept as it is is frozen: stitch takes its loops and edges from its input; not one through a pole,
-    // and not during a tightened micro-gap retry where all edges must carry the tightened tolerance, #4587.)
-    if (k === 'keep' && stitchFreezing.on && baseTolOverride === undefined && far.has(p) && !(p.face.surf.kind === 'nurbs' && p.face.surf.poles.length)) { const src = p.face.solid === 0 ? a : b, face = faceById(src).get(p.face.id); if (face) frozen.set(q, { face, brep: src }); }
-    return [q]; });
+    if (isFar && stitchFreezing.on && baseTolOverride === undefined && !(p.face.surf.kind === 'nurbs' && p.face.surf.poles.length)) {
+      const src = p.face.solid === 0 ? a : b;
+      const face = p.face.srcIdx !== undefined && src.faces[p.face.srcIdx]?.id === p.face.id ? src.faces[p.face.srcIdx] : faceById(src).get(p.face.id);
+      if (face) frozen.set(q, { face, brep: src });
+    }
+    kept.push(q);
+  }
   // (A tolerant input's — a fitted offset's, D110, D113 — pieces keep its tolerance: the result is tolerant as its worst.)
   const nonManifold: NonManifoldMode = options.nonManifold ?? 'refuse';
-  const inputTol = baseTolOverride !== undefined ? Math.min(maxInputTolerance(a, b), tol) : maxInputTolerance(a, b);
+  const rawMaxInTol = Math.max(
+    certA ? certA.maxEntityTol : maxInputTolerance(a),
+    certB ? certB.maxEntityTol : maxInputTolerance(b),
+  );
+  const inputTol = baseTolOverride !== undefined ? Math.min(rawMaxInTol, tol) : rawMaxInTol;
   const tryTightenedMicroGapRetry = (includeGrazingVertices = false): Brep | null => {
     if (baseTolOverride !== undefined) return null;
     for (const minFloor of [1e-9, 1e-11] as const) {

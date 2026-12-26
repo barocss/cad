@@ -3,7 +3,7 @@ import type { CurveKnotCoefficientResult } from './curve-knot-insertion.js';
 import { compileCadModel } from '../../model-compiler.js';
 import { curveDomain, validateCurve } from '../../core/math.js';
 import { curveDecimal } from './curve-source.js';
-import { copyCadData } from '../../data-copy.js';
+import { copyCadData, copyPoint3 } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 
@@ -73,7 +73,7 @@ export function splitBezierCurveTrusted(curve: Curve, parameter: number,
         : [{ childKnotIndex: 0, refinedKnotIndex: null, value: parameter, origin: 'requested-clamp' },
           ...refined.knots.slice(first).map((value, index): KnotMap => ({ childKnotIndex: index + 1, refinedKnotIndex: first + index, value, origin: 'refined-copy' }))];
       const staged: Curve = { kind: 'curve', id: curveId, degree: p, knots: knots.map(knot => knot.value),
-        controlPoints: poleMappings.map(mapping => copyCadData(refined.controlPoints[mapping.refinedPoleIndex])),
+        controlPoints: poleMappings.map(mapping => copyPoint3(refined.controlPoints[mapping.refinedPoleIndex])),
         weights: poleMappings.map(mapping => refined.weights[mapping.refinedPoleIndex]) };
       check(staged.controlPoints.length <= 6 && staged.knots.length === 2 * (p + 1) && staged.knots.length <= 12,
         'Indexed child dimensions exceed the private profile');
@@ -107,7 +107,7 @@ export function splitBezierCurveTrusted(curve: Curve, parameter: number,
     return copyCadData({ input, parameter, coefficientResult, lower, upper, source, sourceVersion: 0 as const, model: compiled.model,
       provenance: { firstRefinedKnotIndex: first, lower: stagedLower.map, upper: stagedUpper.map,
         shared: { refinedPoleIndex: common, lowerPoleIndex: common, upperPoleIndex: 0 as const,
-          pointMM: copyCadData(refined.controlPoints[common]), weight: refined.weights[common] } }, directCounts });
+          pointMM: copyPoint3(refined.controlPoints[common]), weight: refined.weights[common] } }, directCounts });
   } catch (cause) {
     throw new Error((LABEL + ': ' + (cause instanceof Error ? cause.message : 'Private coefficient/source subdivision refused')).slice(0, 1024), { cause });
   }

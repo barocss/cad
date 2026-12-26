@@ -305,3 +305,71 @@ test('#5096: T-junction-free conforming strip partitioning eliminates double sew
     `merged torus volume (${volMerged.toFixed(2)}) diverged from unmerged (${volUnmerged.toFixed(2)})`,
   );
 });
+
+test('L4 SubD-to-NURBS conversion (1,536f cube & non-convex L-cage) preserves strict validity, signed outward volume, and caller mutation isolation', () => {
+  const cube = makeBoxCage(20);
+  const cubeSnap = structuredClone(cube);
+  const t0 = performance.now();
+  const res1 = convertSubdToMinimalNurbsBrep(cube, {
+    id: 'cube_l4_perf',
+    subdivisionLevels: 4,
+    mergeRegularStrips: true,
+  });
+  const dtMs = performance.now() - t0;
+
+  assert.deepEqual(cube, cubeSnap, 'convertSubdToMinimalNurbsBrep must not mutate caller cage');
+  assert.equal(res1.strictCheck.valid, true, `cube L4 strict check failed: ${res1.strictCheck.issues.join('; ')}`);
+  assert.equal(checkBrep(res1.brep, { strict: true }).valid, true);
+  assert.equal(res1.rawQuadCount, 1536);
+  const vol1 = brepMassProperties(res1.brep, 1).volume;
+  assert.ok(vol1 > 2000 && vol1 < 8000, `expected positive smooth Catmull-Clark limit volume inside 20^3 box, got ${vol1}`);
+  assert.ok(dtMs < 8000, `cube L4 (1,536f) conversion regressed: ${dtMs.toFixed(1)} ms`);
+
+  // Mutating returned B-Rep control points and caller cage must not corrupt subsequent conversion.
+  const firstFace = res1.brep.faces[0];
+  if (firstFace.surface.kind === 'surface') {
+    firstFace.surface.controlPoints[0][0][0] = 999999;
+  }
+  cube.positions[0][0] = -999999;
+  const res2 = convertSubdToMinimalNurbsBrep(cubeSnap, {
+    id: 'cube_l4_perf',
+    subdivisionLevels: 4,
+    mergeRegularStrips: true,
+  });
+  assert.equal(res2.strictCheck.valid, true);
+  assert.ok(Math.abs(brepMassProperties(res2.brep, 1).volume - vol1) < 1e-9);
+
+  // Non-convex 3-block L-shaped cage with extraordinary valence-5/6 saddle vertices at L3.
+  const lCage = {
+    id: 'nonconvex_l_subd',
+    positions: [
+      [0, 0, 0], [10, 0, 0], [20, 0, 0],
+      [0, 10, 0], [10, 10, 0], [20, 10, 0],
+      [0, 20, 0], [10, 20, 0],
+      [0, 0, 10], [10, 0, 10], [20, 0, 10],
+      [0, 10, 10], [10, 10, 10], [20, 10, 10],
+      [0, 20, 10], [10, 20, 10],
+    ],
+    faces: [
+      // Bottom (3 quads, outward -Z)
+      [0, 3, 4, 1], [1, 4, 5, 2], [3, 6, 7, 4],
+      // Top (3 quads, outward +Z)
+      [8, 9, 12, 11], [9, 10, 13, 12], [11, 12, 15, 14],
+      // Outer + re-entrant side walls (8 quads)
+      [0, 1, 9, 8], [1, 2, 10, 9],
+      [2, 5, 13, 10],
+      [5, 4, 12, 13], [4, 7, 15, 12],
+      [7, 6, 14, 15],
+      [6, 3, 11, 14], [3, 0, 8, 11],
+    ],
+  };
+  const lRes = convertSubdToMinimalNurbsBrep(lCage, {
+    id: 'nonconvex_l_l3',
+    subdivisionLevels: 3,
+    mergeRegularStrips: true,
+  });
+  assert.equal(lRes.strictCheck.valid, true, `non-convex L SubD strict check failed: ${lRes.strictCheck.issues.join('; ')}`);
+  assert.equal(checkBrep(lRes.brep, { strict: true }).valid, true);
+  const lVol = brepMassProperties(lRes.brep, 1).volume;
+  assert.ok(lVol > 1200 && lVol < 3000, `expected positive outward volume for non-convex L SubD solid, got ${lVol}`);
+});

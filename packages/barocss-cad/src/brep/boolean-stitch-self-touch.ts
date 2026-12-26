@@ -1,4 +1,5 @@
 import { BrepError, type Brep, checkBrep, checkBrepStrict } from './brep-core.js';
+import { getBooleanCertifiedFrozenScope } from './brep-types-internal.js';
 import { untouchedBooleanSelfTouchIssue } from './brep-check-geometry.js';
 import { Bvh3 } from '../core/bvh.js';
 import type { P3 } from './analytic-surface.js';
@@ -7,7 +8,7 @@ import { Refused, nonManifoldContactDiagnostic } from './boolean-geometry.js';
 /** Validates self-touching Boolean results (D205, D238, D248), checking coincident vertices, edge-on-face, and solid pinches per shell/body when `touchedAt` is empty. */
 export function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
   if (!touchedAt.length) {
-    const pinch = untouchedBooleanSelfTouchIssue(result);
+    const pinch = untouchedBooleanSelfTouchIssue(result, getBooleanCertifiedFrozenScope(result));
     if (pinch) {
       const report = checkBrep(result);
       throw new BrepError(

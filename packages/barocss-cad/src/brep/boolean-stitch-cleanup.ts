@@ -1,7 +1,7 @@
 import type { Brep } from './brep-core.js';
-import { type CurveRegion2, type CurveSegment2, regionRings, segAt as segAtAny } from './curved-arrangement.js';
-import { cross, dot, scale, sub, dist, dotSub, dist2 } from '../core/vec3.js';
-import { TWO_PI, type Curve3, type P3, type Surf, nurbsParam, to3, wrap } from './analytic-surface.js';
+import { type CurveRegion2, type CurveSegment2, segAt as segAtAny } from './curved-arrangement.js';
+import { dot, scale, sub, dist, dotSub, dist2 } from '../core/vec3.js';
+import { type Curve3, type P3, type Surf, nurbsParam, wrap } from './analytic-surface.js';
 import { INNER_QUARTERS, curve3, midOf, onCurve, pointOf } from './boolean-geometry.js';
 import { SpatialHash3 } from '../core/bvh.js';
 import type { Curve } from '../types.js';
@@ -9,16 +9,32 @@ import type { Curve } from '../types.js';
 import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 import { isLineCurve, isForward } from './brep-core.js';
+import type { PreindexedBrepTopology } from './brep-types-internal.js';
+
+const _ringLengths = new WeakMap<readonly CurveSegment2[], { len: number; first: CurveSegment2 | undefined; last: CurveSegment2 | undefined; val: number }>();
+function ringLength(ring: readonly CurveSegment2[]): number {
+  const n = ring.length;
+  if (n === 0) return 0;
+  const first = ring[0], last = ring[n - 1];
+  const hit = _ringLengths.get(ring);
+  if (hit && hit.len === n && hit.first === first && hit.last === last) return hit.val;
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const g = ring[i];
+    if (g.kind === 'line') { total += dist2(g.b, g.a); continue; }
+    if (g.kind === 'arc') { total += Math.abs(g.sweep) * g.r; continue; }
+    let lastPt = segAtAny(g, 0);
+    for (let k = 1; k <= 16; k++) { const q = segAtAny(g, k / 16); total += dist2(q, lastPt); lastPt = q; }
+  }
+  _ringLengths.set(ring, { len: n, first, last, val: total });
+  return total;
+}
 
 /** A region's boundary length (exact for lines and arcs; 16 chords for general curves). */
 export function regionLength(region: CurveRegion2): number {
-  let total = 0;
-  for (const ring of regionRings(region)) for (const g of ring) {
-    if (g.kind === 'line') { total += dist2(g.b, g.a); continue; }
-    if (g.kind === 'arc') { total += Math.abs(g.sweep) * g.r; continue; }
-    let last = segAtAny(g, 0);
-    for (let k = 1; k <= 16; k++) { const q = segAtAny(g, k / 16); total += dist2(q, last); last = q; }
-  }
+  let total = ringLength(region.outer);
+  const holes = region.holes;
+  for (let i = 0; i < holes.length; i++) total += ringLength(holes[i]);
   return total;
 }
 
@@ -58,6 +74,53 @@ export function frozenFaceKeepsLoops(
           const cps = e.curve.controlPoints, h0 = dot(cps[0], surf.a);
           for (let ci = 1; ci < cps.length; ci++) {
             if (Math.abs(dot(cps[ci], surf.a) - h0) > tol) return false;
+          }
+        } else {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/** Zero-Map pre-indexed variant of `frozenFaceKeepsLoops` for `buildBrep`-backed operands (#5148). */
+export function frozenFaceKeepsLoopsPre(
+  surf: Surf,
+  brep: Brep,
+  pre: PreindexedBrepTopology,
+  srcIdx: number,
+  tol: number,
+  exactEdges: boolean,
+): boolean {
+  if (surf.kind === 'cylinder' && surf.mappedChord) return false;
+  if (surf.kind === 'nurbs' && (!exactEdges || surf.poles.length > 0)) return false;
+  const minChord = 2 * tol;
+  const ls = pre.fLoopStart[srcIdx], ll = pre.fLoopLen[srcIdx];
+  const bEdges = brep.edges, bVerts = brep.vertices;
+  for (let k = 0; k < ll; k++) {
+    const lIdx = ls + k, cs = pre.lCoedgeStart[lIdx], cl = pre.lCoedgeLen[lIdx];
+    for (let ci = 0; ci < cl; ci++) {
+      const ei = pre.cEdgeIdx[cs + ci];
+      const v0 = pre.eV0Idx[ei], v1 = pre.eV1Idx[ei];
+      if (v0 === v1) return false;
+      const p0 = bVerts[v0].point as P3, p1 = bVerts[v1].point as P3;
+      if (!(dist(p0, p1) > minChord)) return false;
+      const e = bEdges[ei];
+      if (surf.kind === 'plane' && e.curve.degree === 2) {
+        const cps = e.curve.controlPoints;
+        for (let pi = 0; pi < cps.length; pi++) {
+          if (Math.abs(dotSub(cps[pi], surf.o, surf.n)) > tol) return false;
+        }
+      }
+      if (surf.kind === 'cylinder') {
+        if (isLineCurve(e.curve)) {
+          const d = sub(p1, p0), axial = dot(d, surf.a);
+          if (dist(d, scale(surf.a, axial)) > Math.max(tol, 1e-9 * surf.r)) return false;
+        } else if (e.curve.degree === 2) {
+          const cps = e.curve.controlPoints, h0 = dot(cps[0], surf.a);
+          for (let pi = 1; pi < cps.length; pi++) {
+            if (Math.abs(dot(cps[pi], surf.a) - h0) > tol) return false;
           }
         } else {
           return false;
