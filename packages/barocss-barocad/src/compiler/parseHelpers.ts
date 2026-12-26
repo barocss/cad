@@ -200,31 +200,25 @@ export function assertAllowedKvKeys(
   }
 }
 
-export function normalizeAngle180(rawDeg: number): number {
-  let d = ((rawDeg % 360) + 360) % 360;
-  if (d > 180 + 1e-9) d -= 360;
-  if (Math.abs(d - 180) <= 1e-9) d = 180;
-  if (Math.abs(d) <= 1e-12) return 0;
+function canonicalizeSignedHalfPeriod(raw: number, period: number, tol = 1e-5): number {
+  const half = period / 2;
+  let d = ((raw % period) + period) % period;
+  if (d > half) d -= period;
+  if (Math.abs(Math.abs(d) - half) <= tol) return half;
+  if (Math.abs(d) <= tol) return 0;
   return d;
+}
+
+export function normalizeAngle180(rawDeg: number): number {
+  return canonicalizeSignedHalfPeriod(rawDeg, 360, 1e-5);
 }
 
 export function normalizeHalfPitchDeg(rawDeg: number, teeth: number): number {
-  const pitchDeg = 360 / teeth;
-  const halfPitch = pitchDeg / 2;
-  let d = ((rawDeg % pitchDeg) + pitchDeg) % pitchDeg;
-  if (d > halfPitch + 1e-9) d -= pitchDeg;
-  if (Math.abs(d - halfPitch) <= 1e-9) d = halfPitch;
-  if (Math.abs(d) <= 1e-12) return 0;
-  return d;
+  return canonicalizeSignedHalfPeriod(rawDeg, 360 / teeth, 1e-5);
 }
 
 export function normalizeHalfPitchMm(rawMm: number, pitchMm: number): number {
-  const halfPitch = pitchMm / 2;
-  let d = ((rawMm % pitchMm) + pitchMm) % pitchMm;
-  if (d > halfPitch + 1e-9) d -= pitchMm;
-  if (Math.abs(d - halfPitch) <= 1e-9) d = halfPitch;
-  if (Math.abs(d) <= 1e-12) return 0;
-  return d;
+  return canonicalizeSignedHalfPeriod(rawMm, pitchMm, 1e-5);
 }
 
 export function parseQuotedString(raw: string | undefined): string | undefined {

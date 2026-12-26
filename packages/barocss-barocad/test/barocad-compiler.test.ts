@@ -19,6 +19,7 @@ import {
   updateBarocadParam,
   verifyBarocadRoundTripFixedPoint,
   verifyBarocadScript,
+  verifyStepClosedShellManifoldText,
 } from '../src/index.ts';
 
 const BUGATTI_MULTI_PART = `
@@ -4412,4 +4413,144 @@ gear idler teeth=16 module=2 h=8 bore=6 at=[dx, 40, 0]
   );
   assert.equal(failedCheckReport.ok, false);
   assert.ok(failedCheckReport.errors.some((e) => e.includes('check failed')));
+
+  // Critic Regression #1: Half-pitch branch-cut fmtNum rounding stability at +halfPitch (D1 vs D2 sign-flip prevention)
+  for (const [label, halfPitchSrc] of [
+    [
+      '180-deg rotated rack + pinion at halfP = pi (3.141593)',
+      'rack rk teeth=12 module=2 h=8 rot=[0, 0, 180]\ngear pin teeth=14 module=2 h=8 at=[0, -14, 0]',
+    ],
+    [
+      '27-tooth internal ring + 13-tooth planet at halfPitch = 180/13 (13.846154)',
+      'gear ring teeth=27 module=2 h=8 internal=true rim=5 phase=0\ngear planet teeth=13 module=2 h=8 at=[-14, 0, 0]',
+    ],
+    [
+      '13-tooth internal ring at explicit +halfPitch (180/13)',
+      'gear ring13 teeth=13 module=2 h=8 internal=true rim=4 phase=180/13',
+    ],
+  ] as const) {
+    const hpRep = verifyBarocadRoundTripFixedPoint(halfPitchSrc, {
+      strictBrep: true,
+      checkStepManifold: true,
+      checkGearClash: true,
+      requireExactTextFixedPoint: true,
+    });
+    assert.equal(hpRep.ok, true, `[Critic #1: ${label}] failed: ${hpRep.errors.join('; ')}\nD1:\n${hpRep.decompiled1}\nD2:\n${hpRep.decompiled2}`);
+    assert.equal(hpRep.exactTextFixedPoint, true, `[Critic #1: ${label}] expected exact D2.trim() === D1.trim()`);
+    assert.equal(hpRep.maxGearClashVolumeMm3, 0);
+  }
+
+  // Critic Regression #2: ISO 10303-42 FACE_OUTER_BOUND .F. effective sense, VERTEX_LOOP pole bound, & ADVANCED_FACE same_sense validation
+  const cubeComp = compileBarocad('box cube size=[20, 20, 20]');
+  assert.equal(cubeComp.ok, true);
+  if (cubeComp.ok) {
+    const baseStep = exportStudioStep(cubeComp.doc, { name: 'critic_cube' }).text;
+    assert.equal(verifyStepClosedShellManifoldText(baseStep).valid, true);
+
+    // Find the first FACE_OUTER_BOUND -> EDGE_LOOP and construct:
+    //  (a) Valid ISO 10303-42 reversed EDGE_LOOP + FACE_OUTER_BOUND(..., .F.)
+    //  (b) Sneaky Möbius defect: FACE_OUTER_BOUND(..., .F.) WITHOUT flipping ORIENTED_EDGE senses (raw .T./.F. still 1+1, effective 0+2!)
+    const fobMatch = baseStep.match(/(#\d+)\s*=\s*FACE_OUTER_BOUND\s*\(\s*'[^']*'\s*,\s*(#\d+)\s*,\s*\.T\.\s*\)\s*;/);
+    assert.ok(fobMatch, 'expected FACE_OUTER_BOUND in exported cube STEP');
+    const [fobFull, fobId, loopId] = fobMatch;
+    const loopRe = new RegExp(`(${loopId})\\s*=\\s*EDGE_LOOP\\s*\\(\\s*'([^']*)'\\s*,\\s*\\(([^)]+)\\)\\s*\\)\\s*;`);
+    const loopMatch = baseStep.match(loopRe);
+    assert.ok(loopMatch, 'expected matching EDGE_LOOP in exported cube STEP');
+    const oeIds = loopMatch[3].split(',').map((s) => s.trim());
+
+    // (b) Möbius defect: flip ONLY FACE_OUTER_BOUND .T. -> .F. (raw counts stay 1 .T. + 1 .F., effective counts become 2 vs 0!)
+    const mobiusStep = baseStep.replace(fobFull, `${fobId}=FACE_OUTER_BOUND('',${loopId},.F.);`);
+    const mobiusSummary = verifyStepClosedShellManifoldText(mobiusStep);
+    assert.equal(mobiusSummary.valid, false, 'expected Möbius FACE_OUTER_BOUND .F. defect to be rejected');
+    assert.ok(mobiusSummary.unbalancedEdgeCount > 0);
+
+    // (a) Valid ISO 10303-42 face bound reversal: reverse EDGE_LOOP order, flip each ORIENTED_EDGE sense in that loop, AND set FACE_OUTER_BOUND .F.
+    let validRevStep = mobiusStep.replace(
+      loopMatch[0],
+      `${loopId}=EDGE_LOOP('${loopMatch[2]}',(${[...oeIds].reverse().join(',')}));`,
+    );
+    for (const oeId of oeIds) {
+      const oeRe = new RegExp(`(${oeId}\\s*=\\s*ORIENTED_EDGE\\s*\\([^;]*?,\\s*)\\.(T|F)\\.(\\s*\\)\\s*;)`);
+      validRevStep = validRevStep.replace(oeRe, (_m, pre: string, tf: string, post: string) => `${pre}.${tf === 'T' ? 'F' : 'T'}.${post}`);
+    }
+    const validRevSummary = verifyStepClosedShellManifoldText(validRevStep);
+    assert.equal(validRevSummary.valid, true, `expected valid ISO 10303-42 FACE_OUTER_BOUND .F. cube to pass: ${JSON.stringify(validRevSummary)}`);
+
+    // (c) Raw .T. + .T. non-orientable defect on a single ORIENTED_EDGE must still be rejected
+    const firstOeRe = new RegExp(`(${oeIds[0]}\\s*=\\s*ORIENTED_EDGE\\s*\\([^;]*?,\\s*)\\.(T|F)\\.(\\s*\\)\\s*;)`);
+    const rawSameSenseStep = baseStep.replace(firstOeRe, (_m, pre: string, tf: string, post: string) => `${pre}.${tf === 'T' ? 'F' : 'T'}.${post}`);
+    const rawSameSummary = verifyStepClosedShellManifoldText(rawSameSenseStep);
+    assert.equal(rawSameSummary.valid, false);
+    assert.ok(rawSameSummary.unbalancedEdgeCount > 0);
+
+    // (d) Invalid ADVANCED_FACE same_sense boolean (.U.) must fail with danglingRefCount > 0
+    const badFaceSenseStep = baseStep.replace(
+      /(#\d+\s*=\s*ADVANCED_FACE\s*\([^;]*?,\s*)\.(T|F)\.(\s*\)\s*;)/,
+      '$1.U.$3',
+    );
+    const badFaceSenseSummary = verifyStepClosedShellManifoldText(badFaceSenseStep);
+    assert.equal(badFaceSenseSummary.valid, false);
+    assert.ok(badFaceSenseSummary.danglingRefCount > 0);
+
+    // (e) VERTEX_LOOP degenerate pole bound on ADVANCED_FACE must validate cleanly when vertex exists and fail when dangling
+    const vpMatch = baseStep.match(/(#\d+)\s*=\s*VERTEX_POINT\s*\(/);
+    assert.ok(vpMatch);
+    const existingVpId = vpMatch[1];
+    const afMatch = baseStep.match(/(#\d+\s*=\s*ADVANCED_FACE\s*\(\s*'[^']*'\s*,\s*\()([^)]+)(\)\s*,[^;]+;)/);
+    assert.ok(afMatch);
+    const withVertexLoopStep = baseStep
+      .replace(afMatch[0], `${afMatch[1]}${afMatch[2]},#999902${afMatch[3]}`)
+      .replace(
+        /(\bENDSEC\s*;\s*END-ISO-10303-21)/,
+        `#999901=VERTEX_LOOP('pole',${existingVpId});\n#999902=FACE_BOUND('pole_bound',#999901,.T.);\n$1`,
+      );
+    const vlSummary = verifyStepClosedShellManifoldText(withVertexLoopStep);
+    assert.equal(vlSummary.valid, true, `expected VERTEX_LOOP pole bound to pass: ${JSON.stringify(vlSummary)}`);
+
+    const badVertexLoopStep = withVertexLoopStep.replace(
+      `#999901=VERTEX_LOOP('pole',${existingVpId});`,
+      `#999901=VERTEX_LOOP('pole',#999999);`,
+    );
+    const badVlSummary = verifyStepClosedShellManifoldText(badVertexLoopStep);
+    assert.equal(badVlSummary.valid, false);
+    assert.ok(badVlSummary.danglingRefCount > 0);
+  }
+
+  // Critic Regression #3: Per-matched-body volume parity (+dV / -dV void swap at identical outer AABBs & identical total volume)
+  // and Stage 3 AABB drift detection when D2 !== D1 with 0 volume error and 0 line-count diff!
+  const twoHollowBoxesSrc = [
+    'box left_b size=[20, 20, 20] at=[0, 0, 0]',
+    'shell left_b t=2 open=none',
+    'box right_b size=[20, 20, 20] at=[50, 0, 0]',
+    'shell right_b t=4 open=none',
+  ].join('\n');
+  const swappedHollowBoxesDsl = [
+    'box left_b size=[20, 20, 20] at=[0, 0, 0]',
+    'shell left_b t=4 open=none',
+    'box right_b size=[20, 20, 20] at=[50, 0, 0]',
+    'shell right_b t=2 open=none',
+  ].join('\n');
+  const voidSwapReport = verifyBarocadRoundTripFixedPoint(twoHollowBoxesSrc, {
+    decompileStageFn: () => swappedHollowBoxesDsl,
+  });
+  assert.equal(voidSwapReport.ok, false, 'expected internal void swap (+dV/-dV with identical outer AABBs and total volume) to fail');
+  // Global total volumes are identical, AABBs are identical (maxAabbDiffMm === 0), but per-body volume diff is caught!
+  assert.ok(Math.abs(voidSwapReport.totalVolumeMm3 - voidSwapReport.roundTripVolumeMm3) < 1e-6);
+  assert.ok(voidSwapReport.maxAabbDiffMm < 1e-6);
+  assert.ok(voidSwapReport.volRelErr > 0.2, `expected per-matched-body volRelErr > 0.2, got ${voidSwapReport.volRelErr}`);
+  assert.ok(voidSwapReport.errors.some((e) => e.includes('Stage 2 volume relative diff')));
+
+  const stage3DriftReport = verifyBarocadRoundTripFixedPoint('box b size=[20, 20, 20] at=[1, 0, 0]', {
+    decompileStageFn: (doc, stage) => {
+      const dsl = decompileStudioDocToBarocad(doc);
+      if (stage === 1) return dsl;
+      return dsl.replace('at=[1, 0, 0]', 'at=[6, 0, 0]');
+    },
+  });
+  assert.equal(stage3DriftReport.ok, false, 'expected Stage 3 pure-translation AABB drift in D2 to fail fixedPointSatisfied');
+  assert.equal(stage3DriftReport.exactTextFixedPoint, false);
+  assert.equal(stage3DriftReport.fixedPointSatisfied, false);
+  assert.equal(stage3DriftReport.astLineCountDiff, 0);
+  assert.ok(stage3DriftReport.fixedPointVolRelErr < 1e-12);
+  assert.ok(stage3DriftReport.errors.some((e) => e.includes('stage3AabbDiffMm')));
 });

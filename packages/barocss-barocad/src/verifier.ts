@@ -61,27 +61,107 @@ function boxLInfDiff(a: BoundsBox, b: BoundsBox): number {
   );
 }
 
-function computeMaxMatchedBodyAabbDiff(bodies1: EvaluatedBodies, bodies2: EvaluatedBodies): number {
-  let maxDiff = boxLInfDiff(unionAabb(bodies1), unionAabb(bodies2));
-  if (bodies1.length !== bodies2.length) return maxDiff;
-  const used2 = new Uint8Array(bodies2.length);
-  for (let i = 0; i < bodies1.length; i++) {
-    let bestJ = -1;
-    let bestD = Infinity;
-    for (let j = 0; j < bodies2.length; j++) {
-      if (used2[j]) continue;
-      const d = boxLInfDiff(bodies1[i].mesh.bounds, bodies2[j].mesh.bounds);
-      if (d < bestD) {
-        bestD = d;
-        bestJ = j;
-      }
-    }
-    if (bestJ >= 0) {
-      used2[bestJ] = 1;
-      if (bestD > maxDiff) maxDiff = bestD;
+interface MatchedBodyComparison {
+  readonly maxAabbDiffMm: number;
+  readonly maxVolRelErr: number;
+}
+
+/**
+ * Computes an optimal 1-to-1 min-cost body assignment (Hungarian / shortest augmenting path)
+ * between `bodies1` and `bodies2` using joint AABB + relative-volume cost normalized by
+ * `(aabbScaleMm, volRelScale)`, returning both:
+ *   - `maxAabbDiffMm`: max of union-scene AABB diff and worst matched-pair AABB L-infinity diff,
+ *   - `maxVolRelErr`: max of global total volume relErr and worst matched-pair volume relErr.
+ */
+function compareMatchedBodySets(
+  bodies1: EvaluatedBodies,
+  bodies2: EvaluatedBodies,
+  aabbScaleMm: number,
+  volRelScale: number,
+): MatchedBodyComparison {
+  let maxAabbDiffMm = boxLInfDiff(unionAabb(bodies1), unionAabb(bodies2));
+  const totalVol1 = bodies1.reduce((s, b) => s + Math.max(0, b.volume ?? 0), 0);
+  const totalVol2 = bodies2.reduce((s, b) => s + Math.max(0, b.volume ?? 0), 0);
+  let maxVolRelErr = Math.abs(totalVol2 - totalVol1) / Math.max(1e-9, totalVol1);
+
+  const n = bodies1.length;
+  if (n === 0 || n !== bodies2.length) {
+    return { maxAabbDiffMm, maxVolRelErr };
+  }
+
+  const safeAabbScale = Math.max(1e-9, aabbScaleMm);
+  const safeVolScale = Math.max(1e-12, volRelScale);
+  const aabbMat: number[][] = Array.from({ length: n }, () => new Array<number>(n));
+  const volMat: number[][] = Array.from({ length: n }, () => new Array<number>(n));
+  const costMat: number[][] = Array.from({ length: n }, () => new Array<number>(n));
+
+  for (let i = 0; i < n; i++) {
+    const v1 = Math.max(1e-9, bodies1[i].volume ?? 0);
+    for (let j = 0; j < n; j++) {
+      const ad = boxLInfDiff(bodies1[i].mesh.bounds, bodies2[j].mesh.bounds);
+      const v2 = Math.max(0, bodies2[j].volume ?? 0);
+      const vd = Math.abs(v2 - v1) / v1;
+      aabbMat[i][j] = ad;
+      volMat[i][j] = vd;
+      const na = ad / safeAabbScale;
+      const nv = vd / safeVolScale;
+      costMat[i][j] = Math.max(na, nv) + 1e-3 * (na + nv);
     }
   }
-  return maxDiff;
+
+  // Exact O(n^3) Hungarian assignment (1-indexed potentials u, v and match array p)
+  const u = new Float64Array(n + 1);
+  const v = new Float64Array(n + 1);
+  const p = new Int32Array(n + 1);
+  const way = new Int32Array(n + 1);
+  for (let i = 1; i <= n; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Float64Array(n + 1).fill(Number.POSITIVE_INFINITY);
+    const used = new Uint8Array(n + 1);
+    do {
+      used[j0] = 1;
+      const i0 = p[j0];
+      let delta = Number.POSITIVE_INFINITY;
+      let j1 = 0;
+      for (let j = 1; j <= n; j++) {
+        if (used[j]) continue;
+        const cur = costMat[i0 - 1][j - 1] - u[i0] - v[j];
+        if (cur < minv[j]) {
+          minv[j] = cur;
+          way[j] = j0;
+        }
+        if (minv[j] < delta) {
+          delta = minv[j];
+          j1 = j;
+        }
+      }
+      for (let j = 0; j <= n; j++) {
+        if (used[j]) {
+          u[p[j]] += delta;
+          v[j] -= delta;
+        } else {
+          minv[j] -= delta;
+        }
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+    do {
+      const j1 = way[j0];
+      p[j0] = p[j1];
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+
+  for (let j = 1; j <= n; j++) {
+    const i = p[j] - 1;
+    if (i >= 0 && i < n) {
+      if (aabbMat[i][j - 1] > maxAabbDiffMm) maxAabbDiffMm = aabbMat[i][j - 1];
+      if (volMat[i][j - 1] > maxVolRelErr) maxVolRelErr = volMat[i][j - 1];
+    }
+  }
+
+  return { maxAabbDiffMm, maxVolRelErr };
 }
 
 function boxesOverlap3D(a: BoundsBox, b: BoundsBox, margin = 1e-4): boolean {
@@ -251,6 +331,7 @@ export function verifyBarocadRoundTripFixedPoint(
   const maxVolumeRelErr = options?.maxVolumeRelErr ?? 1e-5;
   const maxAabbDiffMm = options?.maxAabbDiffMm ?? 1e-3;
   const maxFixedPointVolRelErr = options?.maxFixedPointVolRelErr ?? 1e-9;
+  const decompileFn = options?.decompileStageFn ?? ((doc: StudioDoc) => decompileStudioDocToBarocad(doc));
   const errors: string[] = [];
 
   const failReport = (partial?: Partial<BarocadRoundTripReport>): BarocadRoundTripReport => ({
@@ -357,7 +438,7 @@ export function verifyBarocadRoundTripFixedPoint(
   }
 
   // Stage 2: Decompile D1 = decompileStudioDocToBarocad(doc1) -> compile & evaluate (doc2, bodies2)
-  const decompiled1 = decompileStudioDocToBarocad(compiled1.doc);
+  const decompiled1 = decompileFn(compiled1.doc, 1);
   const compiled2 = compileBarocad(decompiled1);
   if (!compiled2.ok) {
     errors.push(...compiled2.errors.map((e) => `Stage 2 recompile(D1): ${e}`));
@@ -443,14 +524,15 @@ export function verifyBarocadRoundTripFixedPoint(
     }
   }
 
-  const volRelErr = Math.abs(totalVolume2 - totalVolume1) / Math.max(1e-9, totalVolume1);
+  const stage2Cmp = compareMatchedBodySets(bodies1, bodies2, maxAabbDiffMm, maxVolumeRelErr);
+  const volRelErr = stage2Cmp.maxVolRelErr;
   if (!Number.isFinite(volRelErr) || volRelErr > maxVolumeRelErr) {
     errors.push(
       `Stage 2 volume relative diff ${volRelErr.toExponential(3)} exceeds maxVolumeRelErr ${maxVolumeRelErr.toExponential(1)}`,
     );
   }
 
-  const actualMaxAabbDiffMm = computeMaxMatchedBodyAabbDiff(bodies1, bodies2);
+  const actualMaxAabbDiffMm = stage2Cmp.maxAabbDiffMm;
   if (!Number.isFinite(actualMaxAabbDiffMm) || actualMaxAabbDiffMm > maxAabbDiffMm) {
     errors.push(
       `Stage 2 max AABB bound diff ${actualMaxAabbDiffMm.toExponential(3)} mm exceeds maxAabbDiffMm ${maxAabbDiffMm.toExponential(1)} mm`,
@@ -464,16 +546,18 @@ export function verifyBarocadRoundTripFixedPoint(
   }
 
   // Stage 3: 2nd-Order Decompile Fixed-Point Idempotence D2 = decompileStudioDocToBarocad(doc2)
-  const decompiled2 = decompileStudioDocToBarocad(compiled2.doc);
+  const decompiled2 = decompileFn(compiled2.doc, 2);
   const exactTextFixedPoint = decompiled2.trim() === decompiled1.trim();
   const astLineCountDiff = Math.abs(countActiveDslLines(decompiled2) - countActiveDslLines(decompiled1));
   let fixedPointVolRelErr = 0;
+  let stage3AabbDiffMm = 0;
 
   if (!exactTextFixedPoint) {
     const compiled3 = compileBarocad(decompiled2);
     if (!compiled3.ok) {
       errors.push(...compiled3.errors.map((e) => `Stage 3 recompile(D2): ${e}`));
       fixedPointVolRelErr = Number.POSITIVE_INFINITY;
+      stage3AabbDiffMm = Number.POSITIVE_INFINITY;
     } else {
       const eval3 = evaluateDoc(compiled3.doc, 1);
       if (!eval3.ok || eval3.bodies.length !== bodies2.length) {
@@ -481,20 +565,25 @@ export function verifyBarocadRoundTripFixedPoint(
           `Stage 3 evaluateDoc(D2): ${!eval3.ok ? formatKernelEvalError(eval3.error) : `body count ${eval3.bodies.length} !== ${bodies2.length}`}`,
         );
         fixedPointVolRelErr = Number.POSITIVE_INFINITY;
+        stage3AabbDiffMm = Number.POSITIVE_INFINITY;
       } else {
-        const totalVolume3 = eval3.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
-        fixedPointVolRelErr = Math.abs(totalVolume3 - totalVolume2) / Math.max(1e-9, totalVolume2);
+        const stage3Cmp = compareMatchedBodySets(bodies2, eval3.bodies, maxAabbDiffMm, maxFixedPointVolRelErr);
+        fixedPointVolRelErr = stage3Cmp.maxVolRelErr;
+        stage3AabbDiffMm = stage3Cmp.maxAabbDiffMm;
       }
     }
   }
 
   const fixedPointSatisfied =
-    exactTextFixedPoint || (fixedPointVolRelErr <= maxFixedPointVolRelErr && astLineCountDiff === 0);
+    exactTextFixedPoint ||
+    (fixedPointVolRelErr <= maxFixedPointVolRelErr &&
+      stage3AabbDiffMm <= maxAabbDiffMm &&
+      astLineCountDiff === 0);
   if (requireExactTextFixedPoint && !exactTextFixedPoint) {
     errors.push('Stage 3 fixed-point failure: D2.trim() !== D1.trim() under requireExactTextFixedPoint=true');
   } else if (!fixedPointSatisfied) {
     errors.push(
-      `Stage 3 2nd-order fixed-point idempotence failure: exactTextFixedPoint=${exactTextFixedPoint}, fixedPointVolRelErr=${fixedPointVolRelErr.toExponential(3)}, astLineCountDiff=${astLineCountDiff}`,
+      `Stage 3 2nd-order fixed-point idempotence failure: exactTextFixedPoint=${exactTextFixedPoint}, fixedPointVolRelErr=${fixedPointVolRelErr.toExponential(3)}, stage3AabbDiffMm=${stage3AabbDiffMm.toExponential(3)}, astLineCountDiff=${astLineCountDiff}`,
     );
   }
 

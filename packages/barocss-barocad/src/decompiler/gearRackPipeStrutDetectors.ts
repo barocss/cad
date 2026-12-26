@@ -10,6 +10,15 @@ import {
   vec3Near,
 } from './transformFolding.js';
 
+function canonicalizeDecompiledHalfPeriod(raw: number, period: number, tol = 1e-5): number {
+  const half = period / 2;
+  let d = ((raw % period) + period) % period;
+  if (d > half) d -= period;
+  if (Math.abs(Math.abs(d) - half) <= tol) return half;
+  if (Math.abs(d) <= tol) return 0;
+  return d;
+}
+
 export function tryDetectDomeLoop(
   sk: SketchNode,
   params: Readonly<Record<string, number>>,
@@ -256,12 +265,7 @@ export function tryDetectGearLoop(
   }
 
   const rawPhaseDeg = (theta0 * 180) / Math.PI;
-  const pitchDeg = 360 / teeth;
-  const halfPitch = pitchDeg / 2;
-  let phaseDeg = ((rawPhaseDeg % pitchDeg) + pitchDeg) % pitchDeg;
-  if (phaseDeg > halfPitch + 1e-9) phaseDeg -= pitchDeg;
-  if (Math.abs(phaseDeg - halfPitch) <= 1e-9) phaseDeg = halfPitch;
-  if (Math.abs(phaseDeg) <= 1e-9) phaseDeg = 0;
+  const phaseDeg = canonicalizeDecompiledHalfPeriod(rawPhaseDeg, 360 / teeth, 1e-5);
 
   return { teeth, mod, bore, pressureAngleDeg, phaseDeg };
 }
@@ -446,12 +450,7 @@ export function tryDetectInternalGearSketch(
   }
 
   const rawPhaseDeg = (theta0 * 180) / Math.PI;
-  const pitchDeg = 360 / teeth;
-  const halfPitch = pitchDeg / 2;
-  let phaseDeg = ((rawPhaseDeg % pitchDeg) + pitchDeg) % pitchDeg;
-  if (phaseDeg > halfPitch + 1e-9) phaseDeg -= pitchDeg;
-  if (Math.abs(phaseDeg - halfPitch) <= 1e-9) phaseDeg = halfPitch;
-  if (Math.abs(phaseDeg) <= 1e-9) phaseDeg = 0;
+  const phaseDeg = canonicalizeDecompiledHalfPeriod(rawPhaseDeg, 360 / teeth, 1e-5);
 
   return { teeth, mod, rim, pressureAngleDeg, phaseDeg };
 }
@@ -580,11 +579,7 @@ export function tryDetectRackPolygon(
 
   const p = Math.PI * mod;
   const rawPhase = fullTipMidX - (xMin + 0.5 * p);
-  const halfP = p / 2;
-  let phaseMm = ((rawPhase % p) + p) % p;
-  if (phaseMm > halfP + 1e-9) phaseMm -= p;
-  if (Math.abs(phaseMm - halfP) <= 1e-9) phaseMm = halfP;
-  if (Math.abs(phaseMm) <= 1e-7) phaseMm = 0;
+  const phaseMm = canonicalizeDecompiledHalfPeriod(rawPhase, p, 1e-5);
 
   const candPts = buildReferenceRackPoints(teeth, mod, baseH, cleanPa, phaseMm);
   if (candPts.length !== pts.length) return null;

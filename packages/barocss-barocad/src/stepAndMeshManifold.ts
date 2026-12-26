@@ -338,6 +338,9 @@ export function verifyStepClosedShellManifoldText(stepText: string): BarocadStep
       const faceArgs = splitTopLevelStepArgs(faceEnt.rawArgs);
       const boundRefs = parseTupleRefs(faceArgs[1] ?? '');
       verifyReachable(faceArgs[2] ?? '');
+      if (parseStepBoolean(faceArgs[3] ?? '') === null) {
+        danglingRefCount++;
+      }
 
       for (const boundRef of boundRefs) {
         const boundEnt = verifyReachable(boundRef);
@@ -352,8 +355,17 @@ export function verifyStepClosedShellManifoldText(stepText: string): BarocadStep
           continue;
         }
         const loopEnt = verifyReachable(boundArgs[1] ?? '');
-        if (!loopEnt || loopEnt.type !== 'EDGE_LOOP') {
-          if (loopEnt) danglingRefCount++;
+        if (!loopEnt) {
+          continue;
+        }
+        if (loopEnt.type === 'VERTEX_LOOP') {
+          loopCount++;
+          const vlArgs = splitTopLevelStepArgs(loopEnt.rawArgs);
+          verifyVertex(vlArgs[1] ?? '');
+          continue;
+        }
+        if (loopEnt.type !== 'EDGE_LOOP') {
+          danglingRefCount++;
           continue;
         }
         loopCount++;
@@ -422,10 +434,10 @@ export function verifyStepClosedShellManifoldText(stepText: string): BarocadStep
     }
 
     for (const u of shellEdgeUses.values()) {
-      if (u.trueCount + u.falseCount < 2) openBoundaryEdgeCount++;
-      if (u.trueCount !== u.falseCount || u.effTrueCount !== u.effFalseCount) {
+      if (u.effTrueCount + u.effFalseCount < 2) openBoundaryEdgeCount++;
+      if (u.effTrueCount !== u.effFalseCount) {
         unbalancedEdgeCount++;
-      } else if (u.trueCount !== 1 || u.falseCount !== 1) {
+      } else if (u.effTrueCount !== 1 || u.effFalseCount !== 1) {
         nonTwoManifoldEdgeCount++;
       }
     }

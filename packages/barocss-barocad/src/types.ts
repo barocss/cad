@@ -163,6 +163,8 @@ export interface BarocadVerifyOptions {
   readonly maxVolumeRelErr?: number;
   readonly maxAabbDiffMm?: number;
   readonly maxFixedPointVolRelErr?: number;
+  /** Optional stage-aware decompiler hook for adversarial differential testing. */
+  readonly decompileStageFn?: (doc: StudioDoc, stage: 1 | 2) => string;
 }
 
 export interface BarocadStepManifoldSummary {
