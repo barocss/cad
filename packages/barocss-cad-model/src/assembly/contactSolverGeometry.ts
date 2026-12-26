@@ -1,4 +1,4 @@
-import { evaluateCurve, evaluateSurface, curveDomain, surfaceDomain, type Brep, type BrepFace, type Surface, type TriangleBvh } from '@barocss/cad';
+import { evaluateCurve, evaluateSurface, curveDomain, surfaceDomain, type Brep, type BrepFace, type Surface, type SurfaceD2Result, type TriangleBvh } from '@barocss/cad';
 import type { MotionCaeLoadCase, MotionCaeLoadVector } from '@barocss/cad-cae';
 import type { Mat3 } from '../engine/placement';
 import { add, cross, dot, len, scale, sub, type Vec3 } from '../engine/vec3';
@@ -408,12 +408,19 @@ export interface PreparedNurbsFace {
   readonly sign: 1 | -1;
   readonly uRange: readonly [number, number];
   readonly vRange: readonly [number, number];
+  readonly uPeriodic: boolean;
   readonly samples: readonly NurbsSeedSample[];
   readonly midSamples: readonly NurbsSeedSample[];
   readonly sampleStepBound: number;
   readonly linearInV: boolean;
   readonly pvConst: Vec3;
   readonly localBounds: LocalAabb;
+  /** Pre-validated zero-allocation D0 evaluator writing `[x, y, z]` into `out[0..2]`. */
+  readonly evalD0Into: (u: number, v: number, out: Float64Array | number[]) => void;
+  /** Pre-validated zero-allocation D1 evaluator writing `[x, y, z, pux, puy, puz, pvx, pvy, pvz]` into `out[0..8]`. */
+  readonly evalD1Into: (u: number, v: number, out: Float64Array | number[]) => boolean;
+  /** Pre-admitted exact analytic D2 evaluator returning `{ point, du, dv, duu, duv, dvv }` (or `null` if unavailable). */
+  readonly evalD2: ((u: number, v: number) => SurfaceD2Result) | null;
 }
 
 export interface PreparedContactBody {
@@ -554,6 +561,136 @@ export function collectFaceLoopPoints(brep: Brep, face: BrepFace): Vec3[][] {
     if (ring.length >= 3) allLoops.push(ring);
   }
   return allLoops;
+}
+
+const NURBS_FD_P0 = new Float64Array(3);
+const NURBS_FD_PP = new Float64Array(3);
+const NURBS_FD_PM = new Float64Array(3);
+
+export function wrapOrClampNurbsU(face: PreparedNurbsFace, u: number): number {
+  const [u0, u1] = face.uRange;
+  if (!face.uPeriodic) return clamp(u, u0, u1);
+  const span = u1 - u0;
+  if (span <= 1e-12) return u0;
+  if (u >= u0 && u <= u1) return u;
+  let t = (u - u0) % span;
+  if (t < 0) t += span;
+  return clamp(u0 + t, u0, u1);
+}
+
+export function nurbsUParamDistance(face: PreparedNurbsFace, uA: number, uB: number): number {
+  const d = Math.abs(uA - uB);
+  if (!face.uPeriodic) return d;
+  const span = face.uRange[1] - face.uRange[0];
+  return d > 0.5 * span ? Math.abs(span - d) : d;
+}
+
+/**
+ * Evaluate point, first partials, and signed unit outward normal of a `PreparedNurbsFace` into
+ * caller-supplied `out12` (`[px, py, pz, pux, puy, puz, pvx, pvy, pvz, nx, ny, nz]`) with zero heap allocations.
+ */
+export function evaluatePreparedNurbsD1Into(
+  face: PreparedNurbsFace,
+  u: number,
+  v: number,
+  out12: Float64Array,
+): void {
+  const [u0, u1] = face.uRange;
+  const [v0, v1] = face.vRange;
+  const cu = wrapOrClampNurbsU(face, u);
+  const cv = clamp(v, v0, v1);
+
+  if (face.evalD1Into(cu, cv, out12)) {
+    if (face.linearInV) {
+      out12[6] = face.pvConst[0];
+      out12[7] = face.pvConst[1];
+      out12[8] = face.pvConst[2];
+    }
+    const pux = out12[3], puy = out12[4], puz = out12[5];
+    const pvx = out12[6], pvy = out12[7], pvz = out12[8];
+    const cx = puy * pvz - puz * pvy;
+    const cy = puz * pvx - pux * pvz;
+    const cz = pux * pvy - puy * pvx;
+    const cl = Math.hypot(cx, cy, cz);
+    if (cl > 1e-12) {
+      const inv = face.sign / cl;
+      out12[9] = cx * inv;
+      out12[10] = cy * inv;
+      out12[11] = cz * inv;
+      return;
+    }
+  }
+
+  // C0 interior crease knot or pole/apex fallback using pre-compiled `evalD0Into` (zero validateSurface overhead)
+  const uSpan = u1 - u0;
+  const vSpan = v1 - v0;
+  const hu = Math.max(1e-7, 1e-5 * uSpan);
+  const hv = Math.max(1e-7, 1e-5 * vSpan);
+  face.evalD0Into(cu, cv, NURBS_FD_P0);
+  out12[0] = NURBS_FD_P0[0];
+  out12[1] = NURBS_FD_P0[1];
+  out12[2] = NURBS_FD_P0[2];
+
+  if (cu + hu <= u1 && cu - hu >= u0) {
+    face.evalD0Into(cu + hu, cv, NURBS_FD_PP);
+    face.evalD0Into(cu - hu, cv, NURBS_FD_PM);
+    const inv = 1 / (2 * hu);
+    out12[3] = (NURBS_FD_PP[0] - NURBS_FD_PM[0]) * inv;
+    out12[4] = (NURBS_FD_PP[1] - NURBS_FD_PM[1]) * inv;
+    out12[5] = (NURBS_FD_PP[2] - NURBS_FD_PM[2]) * inv;
+  } else if (cu + hu <= u1) {
+    face.evalD0Into(cu + hu, cv, NURBS_FD_PP);
+    const inv = 1 / hu;
+    out12[3] = (NURBS_FD_PP[0] - out12[0]) * inv;
+    out12[4] = (NURBS_FD_PP[1] - out12[1]) * inv;
+    out12[5] = (NURBS_FD_PP[2] - out12[2]) * inv;
+  } else {
+    face.evalD0Into(cu - hu, cv, NURBS_FD_PM);
+    const inv = 1 / hu;
+    out12[3] = (out12[0] - NURBS_FD_PM[0]) * inv;
+    out12[4] = (out12[1] - NURBS_FD_PM[1]) * inv;
+    out12[5] = (out12[2] - NURBS_FD_PM[2]) * inv;
+  }
+
+  if (face.linearInV) {
+    out12[6] = face.pvConst[0];
+    out12[7] = face.pvConst[1];
+    out12[8] = face.pvConst[2];
+  } else if (cv + hv <= v1 && cv - hv >= v0) {
+    face.evalD0Into(cu, cv + hv, NURBS_FD_PP);
+    face.evalD0Into(cu, cv - hv, NURBS_FD_PM);
+    const inv = 1 / (2 * hv);
+    out12[6] = (NURBS_FD_PP[0] - NURBS_FD_PM[0]) * inv;
+    out12[7] = (NURBS_FD_PP[1] - NURBS_FD_PM[1]) * inv;
+    out12[8] = (NURBS_FD_PP[2] - NURBS_FD_PM[2]) * inv;
+  } else if (cv + hv <= v1) {
+    face.evalD0Into(cu, cv + hv, NURBS_FD_PP);
+    const inv = 1 / hv;
+    out12[6] = (NURBS_FD_PP[0] - out12[0]) * inv;
+    out12[7] = (NURBS_FD_PP[1] - out12[1]) * inv;
+    out12[8] = (NURBS_FD_PP[2] - out12[2]) * inv;
+  } else {
+    face.evalD0Into(cu, cv - hv, NURBS_FD_PM);
+    const inv = 1 / hv;
+    out12[6] = (out12[0] - NURBS_FD_PM[0]) * inv;
+    out12[7] = (out12[1] - NURBS_FD_PM[1]) * inv;
+    out12[8] = (out12[2] - NURBS_FD_PM[2]) * inv;
+  }
+
+  const cx = out12[4] * out12[8] - out12[5] * out12[7];
+  const cy = out12[5] * out12[6] - out12[3] * out12[8];
+  const cz = out12[3] * out12[7] - out12[4] * out12[6];
+  const cl = Math.hypot(cx, cy, cz);
+  if (cl > 1e-12) {
+    const inv = face.sign / cl;
+    out12[9] = cx * inv;
+    out12[10] = cy * inv;
+    out12[11] = cz * inv;
+  } else {
+    out12[9] = 0;
+    out12[10] = 0;
+    out12[11] = face.sign;
+  }
 }
 
 export function evaluateNurbsFastWithPv(

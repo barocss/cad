@@ -29,7 +29,7 @@ export {
   type Aabb3,
   type OrthonormalBasis3,
 } from './core/vec3.js';
-export { MAX_SAMPLES, validateCurve, validateSurface, validateModel, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, curveEvaluator, surfaceEvaluator, sampleCurve, sampleSurface } from './core/math.js';
+export { MAX_SAMPLES, validateCurve, validateSurface, validateModel, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto, surfaceD1Into, sampleCurve, sampleSurface } from './core/math.js';
 export { binary64Dyadic } from './core/dyadic.js';
 export { exportIGES, type IGESBrepExportOptions, type IGESObjectReport, type IGESExportReport } from './io/iges.js';
 export { validatePreviewPacket, copyPreviewPacket, type PreviewPacket } from './core/packet.js';
@@ -228,7 +228,7 @@ export type { LinearGeometryPatternOptions, LinearGeometryPatternInstance, Linea
 export { buildCircularGeometryPattern, validateCircularGeometryPattern, CircularGeometryPatternError, CircularGeometryPatternDiagnosticCode } from './features/circular-geometry-pattern.js';
 export type { CircularGeometryPatternOptions, CircularGeometryPatternInstance, CircularGeometryPatternReport, CircularGeometryPatternResult } from './features/circular-geometry-pattern.js';
 
-export { evaluateCurveD2, evaluateSurfaceD2, NativeSecondDerivativeError, NativeSecondDerivativeDiagnosticCode } from './core/second-derivatives.js';
+export { evaluateCurveD2, evaluateSurfaceD2, surfaceD2Evaluator, NativeSecondDerivativeError, NativeSecondDerivativeDiagnosticCode } from './core/second-derivatives.js';
 export type { CurveD2Result, SurfaceD2Result } from './core/second-derivatives.js';
 
 export { evaluateCurveCurvature, evaluateSurfaceCurvature, NativeCurvatureError, NativeCurvatureDiagnosticCode } from './nurbs/surfaces/local-curvature.js';

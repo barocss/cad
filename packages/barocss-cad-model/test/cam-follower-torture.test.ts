@@ -556,3 +556,383 @@ test('Cam-Follower Torture 4: Warm-bracketed 36-step NURBS harmonic cam sweep ac
     'Expected SELF_LOCKING_FRICTION warning on steep pressure angle with mu = 1.5',
   );
 });
+
+function buildEquationNurbsCamBrep(xExpr: string, yExpr: string, height: number, samples = 64): Brep {
+  let doc = emptyDoc();
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'equation-curve',
+    mode: 'parametric',
+    xExpr,
+    yExpr,
+    tMin: 0,
+    tMax: 2 * Math.PI,
+    rangeUnit: 'rad',
+    samples,
+    close: 'none',
+  } as never);
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height });
+  const breps = partBreps(doc);
+  assert.ok(breps.length >= 1, 'Expected equation-curve NURBS cam B-Rep');
+  return breps[0].brep;
+}
+
+test('Cam-Follower Torture 5: True NURBS & eccentric cam sweeps (flat + roller), non-convex 3-lobe concave-pocket handoff, discontinuous step-cam fallback, tilted/reversed-polarity direct poser & coupled LM fallback', () => {
+  // 1. True freeform cubic NURBS harmonic cam (r(t) = 20 + 5*(1 - cos(t))) vs flat & cylindrical roller followers:
+  // verify pre-compiled analytic D0/D1/D2 evaluators, |delta lift| < 1e-4 mm vs cold full-range oracle, and fast throughput.
+  const baseR = 20;
+  const lift = 10;
+  const trueNurbsCam = buildEquationNurbsCamBrep(
+    `(${baseR} + ${0.5 * lift} * (1 - cos(t))) * cos(t)`,
+    `(${baseR} + ${0.5 * lift} * (1 - cos(t))) * sin(t)`,
+    10,
+  );
+  const flatFol = buildRectBrep(-32, 32, 0, 8, 10);
+  const rollerR = 6;
+  const rollerFol = buildCylinderBrep(0, 0, rollerR, 10);
+
+  const camJoint: MechanismJoint = {
+    id: 'cam_rev',
+    kind: 'revolute',
+    bodyA: 'ground',
+    bodyB: 'cam',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+  };
+  const folJoint: MechanismJoint = {
+    id: 'fol_slide',
+    kind: 'slider',
+    bodyA: 'ground',
+    bodyB: 'follower',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 1, 0] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 1, 0] },
+  };
+  const bodies: MechanismBody[] = [
+    { id: 'ground', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'cam', position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'follower', position: [0, 42, 0], rotation: [0, 0, 0] },
+  ];
+
+  const tFlat0 = performance.now();
+  const nurbsFlatSweep = solveCamFollowerContactSweep({
+    bodies,
+    joints: [camJoint, folJoint],
+    geometries: [
+      { id: 'cam', brep: trueNurbsCam },
+      { id: 'follower', brep: flatFol },
+    ],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [10, 45],
+    camAngleRangeDeg: [0, 360],
+    steps: 36,
+    verifyInterferenceVolume: true,
+  });
+  const nurbsFlatMs = performance.now() - tFlat0;
+  assert.equal(nurbsFlatSweep.ok, true);
+  assert.equal(nurbsFlatSweep.steps.length, 37);
+  assert.equal(nurbsFlatSweep.maxInterferenceVolumeMm3, 0);
+  assert.ok(nurbsFlatMs < 600, `Expected 36-step NURBS flat-follower sweep < 600 ms, took ${nurbsFlatMs.toFixed(2)} ms`);
+
+  const tRoller0 = performance.now();
+  const nurbsRollerSweep = solveCamFollowerContactSweep({
+    bodies,
+    joints: [camJoint, folJoint],
+    geometries: [
+      { id: 'cam', brep: trueNurbsCam },
+      { id: 'follower', brep: rollerFol },
+    ],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [14, 52],
+    camAngleRangeDeg: [0, 360],
+    steps: 36,
+    verifyInterferenceVolume: true,
+  });
+  const nurbsRollerMs = performance.now() - tRoller0;
+  assert.equal(nurbsRollerSweep.ok, true);
+  assert.equal(nurbsRollerSweep.steps.length, 37);
+  assert.equal(nurbsRollerSweep.maxInterferenceVolumeMm3, 0);
+  assert.ok(nurbsRollerMs < 600, `Expected 36-step NURBS roller-follower sweep < 600 ms, took ${nurbsRollerMs.toFixed(2)} ms`);
+
+  // Verify |delta lift| < 1e-4 mm against cold full-range single-pose solves across all 37 angles
+  for (let i = 0; i < 37; i++) {
+    const deg = nurbsFlatSweep.steps[i].camAngleDeg;
+    const coldFlat = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: trueNurbsCam }, { id: 'follower', brep: flatFol }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: [10, 45],
+      camAngleRangeDeg: [deg, deg],
+      steps: 1,
+    });
+    assert.ok(
+      Math.abs(nurbsFlatSweep.steps[i].followerValue - coldFlat.steps[0].followerValue) < 1e-4,
+      `Warm vs cold NURBS flat lift mismatch at ${deg} deg: ${nurbsFlatSweep.steps[i].followerValue} vs ${coldFlat.steps[0].followerValue}`,
+    );
+
+    const coldRoller = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: trueNurbsCam }, { id: 'follower', brep: rollerFol }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: [14, 52],
+      camAngleRangeDeg: [deg, deg],
+      steps: 1,
+    });
+    assert.ok(
+      Math.abs(nurbsRollerSweep.steps[i].followerValue - coldRoller.steps[0].followerValue) < 1e-4,
+      `Warm vs cold NURBS roller lift mismatch at ${deg} deg: ${nurbsRollerSweep.steps[i].followerValue} vs ${coldRoller.steps[0].followerValue}`,
+    );
+  }
+
+  // 2. Adversarial Non-Convex 3-Lobe Concave-Pocket NURBS Cam: r(t) = 18 + 6*cos(3*t) (r in [12, 24] mm).
+  // Flat follower bridges across two lobes simultaneously at 30/150/270 deg (discontinuous jump in contact parameter u*!),
+  // while roller follower tracks into and out of the 3 concave valleys without getting trapped in a receding lobe basin.
+  const triLobeCam = buildEquationNurbsCamBrep(
+    '(18 + 6 * cos(3 * t)) * cos(t)',
+    '(18 + 6 * cos(3 * t)) * sin(t)',
+    10,
+    60,
+  );
+  const triFlatSweep = solveCamFollowerContactSweep({
+    bodies,
+    joints: [camJoint, folJoint],
+    geometries: [{ id: 'cam', brep: triLobeCam }, { id: 'follower', brep: flatFol }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [8, 36],
+    camAngleRangeDeg: [0, 360],
+    steps: 36,
+    verifyInterferenceVolume: true,
+  });
+  assert.equal(triFlatSweep.ok, true);
+  assert.equal(triFlatSweep.maxInterferenceVolumeMm3, 0);
+  // Peak lobe height at 90/210/330 deg is 24 mm; at 30/150/270 deg the concave valley sits at y = 12 mm, while the
+  // flat follower bridges across both flanking lobes at exact root 16*s^3 - 6*s - 3 = 0 (s* = 0.784752 => y* = 16.10849 mm)!
+  assert.ok(Math.abs(triFlatSweep.maxFollowerValue - 24) < 0.03, `Expected 3-lobe peak ~24 mm, got ${triFlatSweep.maxFollowerValue}`);
+  assert.ok(
+    Math.abs(triFlatSweep.minFollowerValue - 16.10849) < 0.02,
+    `Flat follower must bridge across y=12 mm concave pocket at exact 16.10849 mm dual-lobe tangent height, got ${triFlatSweep.minFollowerValue}`,
+  );
+
+  const triRollerSweep = solveCamFollowerContactSweep({
+    bodies,
+    joints: [camJoint, folJoint],
+    geometries: [{ id: 'cam', brep: triLobeCam }, { id: 'follower', brep: buildCylinderBrep(0, 0, 3, 10) }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [8, 36],
+    camAngleRangeDeg: [0, 360],
+    steps: 36,
+  });
+  assert.equal(triRollerSweep.ok, true);
+  assert.ok(Math.abs(triRollerSweep.maxFollowerValue - 27) < 0.03, `Expected 3-lobe + R3 roller peak ~27 mm, got ${triRollerSweep.maxFollowerValue}`);
+  assert.ok(Math.abs(triRollerSweep.minFollowerValue - 15) < 0.05, `Expected 3-lobe valley + R3 roller ~15 mm, got ${triRollerSweep.minFollowerValue}`);
+
+  // 120-deg 3-fold rotational symmetry (within 8-patch equation-curve fit tolerance) & exact < 1e-4 mm warm-vs-cold parity
+  for (let k = 0; k < 12; k++) {
+    const f0 = triFlatSweep.steps[k].followerValue;
+    const f120 = triFlatSweep.steps[k + 12].followerValue;
+    const f240 = triFlatSweep.steps[k + 24].followerValue;
+    assert.ok(Math.abs(f0 - f120) < 2e-3 && Math.abs(f0 - f240) < 2e-3, `3-lobe flat symmetry broken at step ${k}: ${f0}, ${f120}, ${f240}`);
+
+    const r0 = triRollerSweep.steps[k].followerValue;
+    const r120 = triRollerSweep.steps[k + 12].followerValue;
+    const r240 = triRollerSweep.steps[k + 24].followerValue;
+    assert.ok(Math.abs(r0 - r120) < 1.5e-2 && Math.abs(r0 - r240) < 1.5e-2, `3-lobe roller symmetry broken at step ${k}: ${r0}, ${r120}, ${r240}`);
+  }
+  const smallRoller = buildCylinderBrep(0, 0, 3, 10);
+  for (const checkIdx of [3, 6, 9, 15, 21, 27, 33]) {
+    const deg = triFlatSweep.steps[checkIdx].camAngleDeg;
+    const coldTriFlat = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: triLobeCam }, { id: 'follower', brep: flatFol }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: [8, 36],
+      camAngleRangeDeg: [deg, deg],
+      steps: 1,
+    });
+    assert.ok(
+      Math.abs(triFlatSweep.steps[checkIdx].followerValue - coldTriFlat.steps[0].followerValue) < 1e-4,
+      `3-lobe flat warm vs cold mismatch at ${deg} deg`,
+    );
+
+    const coldTriRoller = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: triLobeCam }, { id: 'follower', brep: smallRoller }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: [8, 36],
+      camAngleRangeDeg: [deg, deg],
+      steps: 1,
+    });
+    assert.ok(
+      Math.abs(triRollerSweep.steps[checkIdx].followerValue - coldTriRoller.steps[0].followerValue) < 1e-4,
+      `3-lobe roller warm vs cold mismatch at ${deg} deg: ${triRollerSweep.steps[checkIdx].followerValue} vs ${coldTriRoller.steps[0].followerValue}`,
+    );
+  }
+
+  // 3. Adversarial Discontinuous Step-Cam (abrupt 12 mm cliff jump + pass-through negative fMin range [-8, 42])
+  let stepCamDoc = emptyDoc();
+  stepCamDoc = withNode(stepCamDoc, { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 16 });
+  stepCamDoc = withNode(stepCamDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  stepCamDoc = withNode(stepCamDoc, { kind: 'sketch', profile: 'rectangle', min: [-5, 0], max: [5, 28] });
+  stepCamDoc = withNode(stepCamDoc, { kind: 'extrude', sketch: 2, height: 10 });
+  stepCamDoc = withNode(stepCamDoc, {
+    kind: 'union',
+    left: { node: 1, side: 'solid' },
+    right: { node: 3, side: 'solid' },
+  });
+  const stepCamBrep = partBreps(stepCamDoc)[0].brep;
+
+  const stepSweep = solveCamFollowerContactSweep({
+    bodies,
+    joints: [camJoint, folJoint],
+    geometries: [{ id: 'cam', brep: stepCamBrep }, { id: 'follower', brep: flatFol }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'cam_rev',
+    followerJointId: 'fol_slide',
+    followerParameter: 'positionMm',
+    followerRange: [-8, 42],
+    camAngleRangeDeg: [0, 360],
+    steps: 36,
+    verifyInterferenceVolume: true,
+  });
+  assert.equal(stepSweep.ok, true);
+  assert.equal(stepSweep.maxInterferenceVolumeMm3, 0);
+  // At 0 deg, rectangular lobe [x in -5..5, y in 0..28] points straight up (+Y) => followerValue = 28 mm;
+  // at 180 deg, lobe points down (-Y) and R=16 base circle faces +Y => followerValue = 16 mm!
+  assert.ok(Math.abs(stepSweep.steps[0].followerValue - 28) < 1e-4);
+  assert.ok(Math.abs(stepSweep.steps[18].followerValue - 16) < 1e-4);
+  for (const idx of [0, 4, 8, 9, 10, 18, 26, 27, 28, 36]) {
+    const deg = stepSweep.steps[idx].camAngleDeg;
+    const coldStep = solveCamFollowerContactSweep({
+      bodies,
+      joints: [camJoint, folJoint],
+      geometries: [{ id: 'cam', brep: stepCamBrep }, { id: 'follower', brep: flatFol }],
+      camBodyId: 'cam',
+      followerBodyId: 'follower',
+      camJointId: 'cam_rev',
+      followerJointId: 'fol_slide',
+      followerParameter: 'positionMm',
+      followerRange: [-8, 42],
+      camAngleRangeDeg: [deg, deg],
+      steps: 1,
+    });
+    assert.ok(
+      Math.abs(stepSweep.steps[idx].followerValue - coldStep.steps[0].followerValue) < 1e-4,
+      `Step-cam warm vs cold mismatch at ${deg} deg: ${stepSweep.steps[idx].followerValue} vs ${coldStep.steps[0].followerValue}`,
+    );
+  }
+
+  // 4. Tilted off-origin 3D base + reversed joint polarities (bodyA = moving, bodyB = base) + fastened guide subassembly
+  // vs forced LM path (identical lift within < 1e-5 mm!).
+  const eccCam = buildCylinderBrep(0, 7, 22, 10);
+  const tiltedBodies: MechanismBody[] = [
+    { id: 'world_base', grounded: true, position: [12, -8, 5], rotation: [22, -14, 33] },
+    { id: 'guide_rail', position: [12, -8, 5], rotation: [22, -14, 33] },
+    { id: 'cam', position: [12, -8, 5], rotation: [22, -14, 33] },
+    { id: 'follower', position: [12, -8, 5], rotation: [22, -14, 33] },
+  ];
+  const guideFasten: MechanismJoint = {
+    id: 'j_guide_fix',
+    kind: 'fastened',
+    bodyA: 'world_base',
+    bodyB: 'guide_rail',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+  };
+  // Deliberately reverse bodyA/bodyB polarity on both cam and follower joints!
+  const revPolCamJoint: MechanismJoint = {
+    id: 'j_cam_rev_pol',
+    kind: 'revolute',
+    bodyA: 'cam',
+    bodyB: 'world_base',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+  };
+  const revPolFolJoint: MechanismJoint = {
+    id: 'j_fol_rev_pol',
+    kind: 'slider',
+    bodyA: 'follower',
+    bodyB: 'guide_rail',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, -1, 0] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, -1, 0] },
+  };
+
+  const directTiltedSweep = solveCamFollowerContactSweep({
+    bodies: tiltedBodies,
+    joints: [guideFasten, revPolCamJoint, revPolFolJoint],
+    geometries: [{ id: 'cam', brep: eccCam }, { id: 'follower', brep: flatFol }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'j_cam_rev_pol',
+    followerJointId: 'j_fol_rev_pol',
+    followerParameter: 'positionMm',
+    followerRange: [10, 38],
+    steps: 18,
+  });
+  // Force LM solver path on the exact same mechanism via wide non-binding limits + enforceLimits: true
+  const lmTiltedSweep = solveCamFollowerContactSweep({
+    bodies: tiltedBodies,
+    joints: [
+      guideFasten,
+      { ...revPolCamJoint, angleLimitsDeg: [-720, 720] },
+      { ...revPolFolJoint, positionLimitsMm: [-200, 200] },
+    ],
+    geometries: [{ id: 'cam', brep: eccCam }, { id: 'follower', brep: flatFol }],
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJointId: 'j_cam_rev_pol',
+    followerJointId: 'j_fol_rev_pol',
+    followerParameter: 'positionMm',
+    followerRange: [10, 38],
+    steps: 18,
+    solveOptions: { enforceLimits: true },
+  });
+  assert.equal(directTiltedSweep.ok, true);
+  assert.equal(lmTiltedSweep.ok, true);
+  assert.ok(Math.abs(directTiltedSweep.totalLift - 14) < 1e-4);
+  for (let i = 0; i < directTiltedSweep.steps.length; i++) {
+    assert.ok(
+      Math.abs(directTiltedSweep.steps[i].followerValue - lmTiltedSweep.steps[i].followerValue) < 1e-4,
+      `Reversed-polarity tilted direct poser vs LM mismatch at step ${i}: ${directTiltedSweep.steps[i].followerValue} vs ${lmTiltedSweep.steps[i].followerValue}`,
+    );
+    assert.ok(
+      Math.abs(directTiltedSweep.steps[i].pressureAngleDeg - lmTiltedSweep.steps[i].pressureAngleDeg) < 1e-3,
+      `Reversed-polarity pressure angle mismatch at step ${i}`,
+    );
+  }
+});

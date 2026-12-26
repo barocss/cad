@@ -177,19 +177,30 @@ function composeColumnsMat3(c0: Vec3, c1: Vec3, c2: Vec3): Mat3 {
   ];
 }
 
+interface DirectCamFollowerPoser {
+  readonly evalPosesFast: (camAngleDeg: number, followerVal: number) => { readonly camPose: ContactPose; readonly folPose: ContactPose };
+  readonly materializeSolved: (camAngleDeg: number, followerVal: number) => MechanismSolveResult;
+}
+
 /**
- * Closed-form SE(3) pose evaluator for acyclic grounded 1-DOF cam + 1-DOF follower mechanisms.
- * Produces the exact zero-residual joint pose in O(1) without iterative Levenberg-Marquardt matrix solves,
- * and returns `null` whenever intermediate links, coupled joints, or closed loops require `solveClosedLoopMechanism`.
+ * Closed-form SE(3) pose evaluator for acyclic 1-DOF cam + 1-DOF follower mechanisms mounted on
+ * grounded or rigidly fastened-to-ground base bodies (supporting both `bodyA->bodyB` and `bodyB->bodyA` joint polarities).
+ * Produces the exact zero-residual joint pose in O(1) without per-probe Levenberg-Marquardt matrix solves,
+ * caches the cam pose across all follower probes at the same `camAngleDeg`, and defers `eulerOf` / `poses`
+ * array allocation until the single converged pose per sweep step.
+ * Returns `null` whenever intermediate moving links, coupled joints, active limit sets, or closed loops require `solveClosedLoopMechanism`.
  */
 function tryBuildDirectCamFollowerPoser(
   bodies: readonly MechanismBody[],
   joints: readonly MechanismJoint[],
+  camBodyId: string,
+  followerBodyId: string,
   camJointId: string,
   followerJointId: string,
   followerParameter: 'positionMm' | 'angleDeg',
-): ((camAngleDeg: number, followerVal: number) => MechanismSolveResult) | null {
-  if (joints.length !== 2 || camJointId === followerJointId) return null;
+  solveOptions?: MechanismSolveOptions,
+): DirectCamFollowerPoser | null {
+  if (joints.length < 2 || camJointId === followerJointId || camBodyId === followerBodyId) return null;
   const camJoint = joints.find(j => j.id === camJointId);
   const folJoint = joints.find(j => j.id === followerJointId);
   if (!camJoint || !folJoint) return null;
@@ -198,107 +209,201 @@ function tryBuildDirectCamFollowerPoser(
     (followerParameter === 'positionMm' && folJoint.kind === 'slider')
     || (followerParameter === 'angleDeg' && folJoint.kind === 'revolute');
   if (!folKindOk) return null;
-
-  const byId = new Map(bodies.map(b => [b.id, b]));
-  const camBase = byId.get(camJoint.bodyA);
-  const camBody = byId.get(camJoint.bodyB);
-  const folBase = byId.get(folJoint.bodyA);
-  const folBody = byId.get(folJoint.bodyB);
-  if (!camBase?.grounded || !folBase?.grounded || !camBody || !folBody) return null;
-  if (camBody.grounded || folBody.grounded || camBody.id === folBody.id) return null;
-
-  for (const b of bodies) {
-    if (b.id !== camBody.id && b.id !== folBody.id && !b.grounded) return null;
+  if (
+    solveOptions?.enforceLimits
+    && (camJoint.angleLimitsDeg !== undefined || folJoint.angleLimitsDeg !== undefined || folJoint.positionLimitsMm !== undefined)
+  ) {
+    return null;
   }
 
-  const groundedPoseById = new Map<string, SolvedBodyPose>();
+  const camIsB = camJoint.bodyB === camBodyId;
+  const camIsA = camJoint.bodyA === camBodyId;
+  if (camIsA === camIsB) return null;
+  const camBaseId = camIsB ? camJoint.bodyA : camJoint.bodyB;
+
+  const folIsB = folJoint.bodyB === followerBodyId;
+  const folIsA = folJoint.bodyA === followerBodyId;
+  if (folIsA === folIsB) return null;
+  const folBaseId = folIsB ? folJoint.bodyA : folJoint.bodyB;
+
+  if (
+    camBaseId === camBodyId || camBaseId === followerBodyId
+    || folBaseId === camBodyId || folBaseId === followerBodyId
+  ) {
+    return null;
+  }
+
+  const byId = new Map(bodies.map(b => [b.id, b]));
+  const camBody = byId.get(camBodyId);
+  const folBody = byId.get(followerBodyId);
+  const camBase = byId.get(camBaseId);
+  const folBase = byId.get(folBaseId);
+  if (!camBody || !folBody || !camBase || !folBase) return null;
+  if (camBody.grounded || folBody.grounded) return null;
+
+  // Verify no additional joint touches camBodyId or followerBodyId, and any extra joints are rigid `fastened` links
+  // forming a 0-DOF tree rooted at grounded bodies.
+  const otherJoints: MechanismJoint[] = [];
+  for (const j of joints) {
+    if (j.id === camJointId || j.id === followerJointId) continue;
+    if (
+      j.bodyA === camBodyId || j.bodyB === camBodyId
+      || j.bodyA === followerBodyId || j.bodyB === followerBodyId
+    ) {
+      return null;
+    }
+    if (j.kind !== 'fastened') return null;
+    otherJoints.push(j);
+  }
+
+  const fixedIds = new Set<string>();
   for (const b of bodies) {
-    if (b.grounded) {
-      groundedPoseById.set(b.id, {
+    if (b.grounded) fixedIds.add(b.id);
+  }
+  let progressed = true;
+  while (progressed) {
+    progressed = false;
+    for (const j of otherJoints) {
+      if (fixedIds.has(j.bodyA) && !fixedIds.has(j.bodyB)) {
+        fixedIds.add(j.bodyB);
+        progressed = true;
+      } else if (fixedIds.has(j.bodyB) && !fixedIds.has(j.bodyA)) {
+        fixedIds.add(j.bodyA);
+        progressed = true;
+      }
+    }
+  }
+  for (const b of bodies) {
+    if (b.id !== camBodyId && b.id !== followerBodyId && !fixedIds.has(b.id)) {
+      return null;
+    }
+  }
+
+  const fixedPoseById = new Map<string, SolvedBodyPose>();
+  if (otherJoints.length === 0) {
+    for (const b of bodies) {
+      if (b.id === camBodyId || b.id === followerBodyId) continue;
+      fixedPoseById.set(b.id, {
         id: b.id,
         position: [b.position[0], b.position[1], b.position[2]],
         rotation: [b.rotation[0], b.rotation[1], b.rotation[2]],
         matrix: rotationMatrix(b.rotation),
       });
     }
+  } else {
+    const subBodies = bodies.filter(b => b.id !== camBodyId && b.id !== followerBodyId);
+    const subSolved = solveClosedLoopMechanism(subBodies, otherJoints, solveOptions);
+    if (!subSolved.converged || subSolved.maxResidual > 1e-8) return null;
+    for (const p of subSolved.poses) {
+      fixedPoseById.set(p.id, p);
+    }
   }
 
-  const camBasePose = groundedPoseById.get(camBase.id)!;
-  const folBasePose = groundedPoseById.get(folBase.id)!;
+  const camBasePose = fixedPoseById.get(camBaseId);
+  const folBasePose = fixedPoseById.get(folBaseId);
+  if (!camBasePose || !folBasePose) return null;
+
   const camFA = buildDirectOrthoFrame(camJoint.frameA);
   const camFB = buildDirectOrthoFrame(camJoint.frameB);
   const folFA = buildDirectOrthoFrame(folJoint.frameA);
   const folFB = buildDirectOrthoFrame(folJoint.frameB);
 
-  const camWAo = add(camBasePose.position, applyMat3Vec(camBasePose.matrix, camFA.o));
-  const camWAx = applyMat3Vec(camBasePose.matrix, camFA.x);
-  const camWAy = applyMat3Vec(camBasePose.matrix, camFA.y);
-  const camWAz = applyMat3Vec(camBasePose.matrix, camFA.z);
+  const camBaseF = camIsB ? camFA : camFB;
+  const camMovF = camIsB ? camFB : camFA;
+  const camSign = camIsB ? 1 : -1;
 
-  const folWAo = add(folBasePose.position, applyMat3Vec(folBasePose.matrix, folFA.o));
-  const folWAx = applyMat3Vec(folBasePose.matrix, folFA.x);
-  const folWAy = applyMat3Vec(folBasePose.matrix, folFA.y);
-  const folWAz = applyMat3Vec(folBasePose.matrix, folFA.z);
+  const folBaseF = folIsB ? folFA : folFB;
+  const folMovF = folIsB ? folFB : folFA;
+  const folSign = folIsB ? 1 : -1;
 
-  const folSliderR = matMul(composeColumnsMat3(folWAx, folWAy, folWAz), folFB.basisT);
+  const camWBaseO = add(camBasePose.position, applyMat3Vec(camBasePose.matrix, camBaseF.o));
+  const camWBaseX = applyMat3Vec(camBasePose.matrix, camBaseF.x);
+  const camWBaseY = applyMat3Vec(camBasePose.matrix, camBaseF.y);
+  const camWBaseZ = applyMat3Vec(camBasePose.matrix, camBaseF.z);
+
+  const folWBaseO = add(folBasePose.position, applyMat3Vec(folBasePose.matrix, folBaseF.o));
+  const folWBaseX = applyMat3Vec(folBasePose.matrix, folBaseF.x);
+  const folWBaseY = applyMat3Vec(folBasePose.matrix, folBaseF.y);
+  const folWBaseZ = applyMat3Vec(folBasePose.matrix, folBaseF.z);
+
+  const folSliderR = matMul(composeColumnsMat3(folWBaseX, folWBaseY, folWBaseZ), folMovF.basisT);
   const folSliderRot = eulerOf(folSliderR);
-  const folSliderBoW = applyMat3Vec(folSliderR, folFB.o);
+  const folSliderMovOW = applyMat3Vec(folSliderR, folMovF.o);
 
-  return (camAngleDeg: number, followerVal: number): MechanismSolveResult => {
-    const camRad = (camAngleDeg * Math.PI) / 180;
+  let cachedCamDeg = NaN;
+  let cachedCamPose: ContactPose = { position: [0, 0, 0], matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+
+  const computeCamContactPose = (camAngleDeg: number): ContactPose => {
+    if (Object.is(camAngleDeg, cachedCamDeg)) return cachedCamPose;
+    const camRad = (camSign * camAngleDeg * Math.PI) / 180;
     const cc = Math.cos(camRad);
     const cs = Math.sin(camRad);
-    const camWBx = add(scale(camWAx, cc), scale(camWAy, cs));
-    const camWBy = add(scale(camWAx, -cs), scale(camWAy, cc));
-    const camR = matMul(composeColumnsMat3(camWBx, camWBy, camWAz), camFB.basisT);
-    const camPos = sub(camWAo, applyMat3Vec(camR, camFB.o));
-    const camPose: SolvedBodyPose = {
-      id: camBody.id,
-      position: camPos,
-      rotation: eulerOf(camR),
-      matrix: camR,
-    };
+    const camWMx = add(scale(camWBaseX, cc), scale(camWBaseY, cs));
+    const camWMy = add(scale(camWBaseX, -cs), scale(camWBaseY, cc));
+    const camR = matMul(composeColumnsMat3(camWMx, camWMy, camWBaseZ), camMovF.basisT);
+    const camPos = sub(camWBaseO, applyMat3Vec(camR, camMovF.o));
+    cachedCamDeg = camAngleDeg;
+    cachedCamPose = { position: camPos, matrix: camR };
+    return cachedCamPose;
+  };
 
-    let folPose: SolvedBodyPose;
+  const computeFolContactPose = (followerVal: number): ContactPose => {
     if (folJoint.kind === 'slider') {
-      const folPos = sub(add(folWAo, scale(folWAz, followerVal)), folSliderBoW);
-      folPose = {
-        id: folBody.id,
-        position: folPos,
-        rotation: folSliderRot,
-        matrix: folSliderR,
-      };
-    } else {
-      const folRad = (followerVal * Math.PI) / 180;
-      const fc = Math.cos(folRad);
-      const fs = Math.sin(folRad);
-      const folWBx = add(scale(folWAx, fc), scale(folWAy, fs));
-      const folWBy = add(scale(folWAx, -fs), scale(folWAy, fc));
-      const folR = matMul(composeColumnsMat3(folWBx, folWBy, folWAz), folFB.basisT);
-      const folPos = sub(folWAo, applyMat3Vec(folR, folFB.o));
-      folPose = {
-        id: folBody.id,
-        position: folPos,
-        rotation: eulerOf(folR),
-        matrix: folR,
-      };
+      const disp = folSign * followerVal;
+      const folPos: Vec3 = [
+        folWBaseO[0] + folWBaseZ[0] * disp - folSliderMovOW[0],
+        folWBaseO[1] + folWBaseZ[1] * disp - folSliderMovOW[1],
+        folWBaseO[2] + folWBaseZ[2] * disp - folSliderMovOW[2],
+      ];
+      return { position: folPos, matrix: folSliderR };
     }
+    const folRad = (folSign * followerVal * Math.PI) / 180;
+    const fc = Math.cos(folRad);
+    const fs = Math.sin(folRad);
+    const folWMx = add(scale(folWBaseX, fc), scale(folWBaseY, fs));
+    const folWMy = add(scale(folWBaseX, -fs), scale(folWBaseY, fc));
+    const folR = matMul(composeColumnsMat3(folWMx, folWMy, folWBaseZ), folMovF.basisT);
+    const folPos = sub(folWBaseO, applyMat3Vec(folR, folMovF.o));
+    return { position: folPos, matrix: folR };
+  };
 
-    const poses: SolvedBodyPose[] = bodies.map((b) => {
-      if (b.id === camBody.id) return camPose;
-      if (b.id === folBody.id) return folPose;
-      return groundedPoseById.get(b.id)!;
-    });
-
-    return {
-      converged: true,
-      iterations: 0,
-      maxResidual: 0,
-      rmsResidual: 0,
-      poses,
-      joints: [],
-      limitViolations: [],
-    };
+  return {
+    evalPosesFast(camAngleDeg: number, followerVal: number) {
+      return {
+        camPose: computeCamContactPose(camAngleDeg),
+        folPose: computeFolContactPose(followerVal),
+      };
+    },
+    materializeSolved(camAngleDeg: number, followerVal: number): MechanismSolveResult {
+      const cp = computeCamContactPose(camAngleDeg);
+      const fp = computeFolContactPose(followerVal);
+      const camSolvedPose: SolvedBodyPose = {
+        id: camBodyId,
+        position: cp.position,
+        rotation: eulerOf(cp.matrix),
+        matrix: cp.matrix,
+      };
+      const folSolvedPose: SolvedBodyPose = {
+        id: followerBodyId,
+        position: fp.position,
+        rotation: folJoint.kind === 'slider' ? folSliderRot : eulerOf(fp.matrix),
+        matrix: fp.matrix,
+      };
+      const poses: SolvedBodyPose[] = bodies.map((b) => {
+        if (b.id === camBodyId) return camSolvedPose;
+        if (b.id === followerBodyId) return folSolvedPose;
+        return fixedPoseById.get(b.id)!;
+      });
+      return {
+        converged: true,
+        iterations: 0,
+        maxResidual: 0,
+        rmsResidual: 0,
+        poses,
+        joints: [],
+        limitViolations: [],
+      };
+    },
   };
 }
 
@@ -318,13 +423,18 @@ function followerKinematicsAtContact(
   followerJoint: MechanismJoint,
   folBasePose: ContactPose | null,
   contactPointW: Vec3,
+  followerBodyId?: string,
 ): FollowerContactKinematics {
-  const jointAxisW = folBasePose
-    ? safeUnit(toWorldDir(folBasePose, followerJoint.frameA.zAxis))
-    : safeUnit(followerJoint.frameA.zAxis);
+  const folIsA = followerBodyId !== undefined && followerJoint.bodyA === followerBodyId && followerJoint.bodyB !== followerBodyId;
+  const baseFrame = folIsA ? followerJoint.frameB : followerJoint.frameA;
+  const polarity = folIsA ? -1 : 1;
+  const rawAxisW = folBasePose
+    ? safeUnit(toWorldDir(folBasePose, baseFrame.zAxis))
+    : safeUnit(baseFrame.zAxis);
+  const jointAxisW = polarity < 0 ? scale(rawAxisW, -1) : rawAxisW;
   const jointOriginW = folBasePose
-    ? toWorldPoint(folBasePose, followerJoint.frameA.origin)
-    : followerJoint.frameA.origin;
+    ? toWorldPoint(folBasePose, baseFrame.origin)
+    : baseFrame.origin;
   if (followerJoint.kind === 'revolute') {
     const rFol = sub(contactPointW, jointOriginW);
     const tang = cross(jointAxisW, rFol);
@@ -837,32 +947,46 @@ export function solveCamFollowerContactSweep(
   const directPoser = tryBuildDirectCamFollowerPoser(
     input.bodies,
     input.joints,
+    input.camBodyId,
+    input.followerBodyId,
     input.camJointId,
     input.followerJointId,
     input.followerParameter,
+    input.solveOptions,
   );
 
-  const evalAt = (warm: readonly MechanismBody[], camAngleDeg: number, followerVal: number) => {
-    let solved: MechanismSolveResult;
+  interface ProbeResult {
+    readonly val: number;
+    readonly solved: MechanismSolveResult | null;
+    readonly ev: ContactPairEvaluation;
+  }
+
+  const evalAt = (warm: readonly MechanismBody[], camAngleDeg: number, followerVal: number): ProbeResult => {
     if (directPoser) {
-      solved = directPoser(camAngleDeg, followerVal);
-    } else {
-      const stepJoints = input.joints.map((j) => {
-        if (j.id === input.camJointId) return { ...j, angleDeg: camAngleDeg };
-        if (j.id === input.followerJointId) {
-          return input.followerParameter === 'positionMm'
-            ? { ...j, positionMm: followerVal }
-            : { ...j, angleDeg: followerVal };
-        }
-        return j;
-      });
-      solved = solveClosedLoopMechanism(warm, stepJoints, input.solveOptions);
+      const { camPose, folPose } = directPoser.evalPosesFast(camAngleDeg, followerVal);
+      const ev = evaluateBrepContactPair(prepCam, camPose, prepFol, folPose);
+      return { val: followerVal, solved: null, ev };
     }
+    const stepJoints = input.joints.map((j) => {
+      if (j.id === input.camJointId) return { ...j, angleDeg: camAngleDeg };
+      if (j.id === input.followerJointId) {
+        return input.followerParameter === 'positionMm'
+          ? { ...j, positionMm: followerVal }
+          : { ...j, angleDeg: followerVal };
+      }
+      return j;
+    });
+    const solved = solveClosedLoopMechanism(warm, stepJoints, input.solveOptions);
     const poseCam = poseOfBody(solved.poses, input.camBodyId)!;
     const poseFol = poseOfBody(solved.poses, input.followerBodyId)!;
     const ev = evaluateBrepContactPair(prepCam, poseCam, prepFol, poseFol);
-    return { solved, ev };
+    return { val: followerVal, solved, ev };
   };
+
+  const resolveSolved = (probeSolved: MechanismSolveResult | null, camAngleDeg: number, followerVal: number): MechanismSolveResult =>
+    probeSolved ?? directPoser!.materializeSolved(camAngleDeg, followerVal);
+
+  const folBaseBodyId = followerJoint.bodyA === input.followerBodyId ? followerJoint.bodyB : followerJoint.bodyA;
 
   let warmBodies: MechanismBody[] = input.bodies.map(b => ({ ...b, position: [...b.position], rotation: [...b.rotation] }));
   const steps: CamFollowerSweepStep[] = [];
@@ -871,8 +995,9 @@ export function solveCamFollowerContactSweep(
   let maxPressureAngleDeg = 0;
   let maxInterferenceVolumeMm3 = 0;
 
-  let prevFollowerVal: number | null = null;
-  let prevFollowerDelta = 0;
+  let prevVal1: number | null = null;
+  let prevVal2: number | null = null;
+  let prevVal3: number | null = null;
   // Direction sign from penetrating bound toward separated bound (+1 if lowBound penetrates, -1 if highBound penetrates)
   let sepDirSign = fMax >= fMin ? 1 : -1;
 
@@ -888,93 +1013,103 @@ export function solveCamFollowerContactSweep(
     let hiEval: ContactPairEvaluation | null = null;
     let bracketed = false;
 
-    // Continuity warm-bracketing around extrapolated follower coordinate for step i > 0
-    if (prevFollowerVal !== null) {
-      const pred = clamp(prevFollowerVal + prevFollowerDelta, lowBound, highBound);
-      let halfW = Math.max(Math.abs(prevFollowerDelta) * 1.5, 0.035 * fullSpan, 1e-2);
-      const candPen = clamp(pred - sepDirSign * halfW, lowBound, highBound);
-      const candSep = clamp(pred + sepDirSign * halfW, lowBound, highBound);
-      if (Math.abs(candSep - candPen) > fTol) {
-        const candPenEval = evalAt(warmBodies, camAngleDeg, candPen);
-        const candSepEval = evalAt(warmBodies, camAngleDeg, candSep);
-        let pEval = candPenEval;
-        let sEval = candSepEval;
-        let gp = pEval.ev.signedClearanceMm - clearanceMm;
-        let gs = sEval.ev.signedClearanceMm - clearanceMm;
-        const gCandPen = gp;
-        const gCandSep = gs;
+    // Continuity warm-bracketing around secant / 3-point quadratic prediction for step i > 0
+    if (prevVal1 !== null) {
+      let pred = prevVal1;
+      if (prevVal2 !== null) {
+        const d1 = prevVal1 - prevVal2;
+        if (prevVal3 !== null) {
+          const d2 = d1 - (prevVal2 - prevVal3);
+          pred = Math.abs(d2) <= 1.5 * Math.abs(d1) + 0.04 * fullSpan
+            ? prevVal1 + d1 + 0.5 * d2
+            : prevVal1 + d1;
+        } else {
+          pred = prevVal1 + d1;
+        }
+      }
+      pred = clamp(pred, lowBound, highBound);
+      const stepDelta = Math.abs(pred - prevVal1);
+      let halfW = Math.max(0.45 * stepDelta, 0.008 * fullSpan, 1e-3);
+      let curPenVal = clamp(pred - sepDirSign * halfW, lowBound, highBound);
+      let curSepVal = clamp(pred + sepDirSign * halfW, lowBound, highBound);
 
-        // Expand up to 3 times toward whichever side has not yet crossed zero
-        for (let exp = 0; exp < 3 && !(gp < 0 && gs >= 0) && !(gs < 0 && gp >= 0); exp++) {
-          halfW = Math.min(fullSpan, halfW * 3);
+      if (Math.abs(curSepVal - curPenVal) > fTol) {
+        let pProbe = evalAt(warmBodies, camAngleDeg, curPenVal);
+        let sProbe = evalAt(warmBodies, camAngleDeg, curSepVal);
+        let gp = pProbe.ev.signedClearanceMm - clearanceMm;
+        let gs = sProbe.ev.signedClearanceMm - clearanceMm;
+
+        // Expand outward (2x, 4x, 8x, 16x, 32x) toward whichever side has not yet crossed zero,
+        // keeping the tightest adjacent sign-change sub-interval!
+        for (let exp = 0; exp < 5 && !(gp < 0 && gs >= 0) && !(gs < 0 && gp >= 0); exp++) {
+          halfW = Math.min(fullSpan, halfW * 2.5);
           if (gp >= 0 && gs >= 0) {
             const nextPen = clamp(pred - sepDirSign * halfW, lowBound, highBound);
-            if (Math.abs(nextPen - candPen) <= 1e-12) break;
-            pEval = evalAt(warmBodies, camAngleDeg, nextPen);
-            gp = pEval.ev.signedClearanceMm - clearanceMm;
-            if (gp < 0) {
+            if (Math.abs(nextPen - curPenVal) <= 1e-12) break;
+            const nextProbe = evalAt(warmBodies, camAngleDeg, nextPen);
+            const gNext = nextProbe.ev.signedClearanceMm - clearanceMm;
+            if (gNext < 0) {
               loVal = nextPen;
-              hiVal = candPen;
-              gLo = gp;
-              gHi = gCandPen;
-              if (gHi >= 0) {
-                hiSolved = candPenEval.solved;
-                hiEval = candPenEval.ev;
-                bracketed = true;
-              }
+              hiVal = curPenVal;
+              gLo = gNext;
+              gHi = gp;
+              hiSolved = pProbe.solved;
+              hiEval = pProbe.ev;
+              bracketed = true;
               break;
             }
+            curPenVal = nextPen;
+            pProbe = nextProbe;
+            gp = gNext;
           } else if (gp < 0 && gs < 0) {
             const nextSep = clamp(pred + sepDirSign * halfW, lowBound, highBound);
-            if (Math.abs(nextSep - candSep) <= 1e-12) break;
-            sEval = evalAt(warmBodies, camAngleDeg, nextSep);
-            gs = sEval.ev.signedClearanceMm - clearanceMm;
-            if (gs >= 0) {
-              loVal = candSep;
+            if (Math.abs(nextSep - curSepVal) <= 1e-12) break;
+            const nextProbe = evalAt(warmBodies, camAngleDeg, nextSep);
+            const gNext = nextProbe.ev.signedClearanceMm - clearanceMm;
+            if (gNext >= 0) {
+              loVal = curSepVal;
               hiVal = nextSep;
-              gLo = gCandSep;
-              gHi = gs;
-              hiSolved = sEval.solved;
-              hiEval = sEval.ev;
-              if (gLo < 0) bracketed = true;
+              gLo = gs;
+              gHi = gNext;
+              hiSolved = nextProbe.solved;
+              hiEval = nextProbe.ev;
+              bracketed = true;
               break;
             }
+            curSepVal = nextSep;
+            sProbe = nextProbe;
+            gs = gNext;
           }
         }
 
         if (!bracketed) {
           if (gp < 0 && gs >= 0) {
-            loVal = candPen;
-            hiVal = candSep;
+            loVal = curPenVal;
+            hiVal = curSepVal;
             gLo = gp;
             gHi = gs;
-            hiSolved = sEval.solved;
-            hiEval = sEval.ev;
+            hiSolved = sProbe.solved;
+            hiEval = sProbe.ev;
             bracketed = true;
           } else if (gs < 0 && gp >= 0) {
-            loVal = candSep;
-            hiVal = candPen;
+            loVal = curSepVal;
+            hiVal = curPenVal;
             gLo = gs;
             gHi = gp;
-            hiSolved = pEval.solved;
-            hiEval = pEval.ev;
+            hiSolved = pProbe.solved;
+            hiEval = pProbe.ev;
             bracketed = true;
           }
         }
       }
     }
 
-    // Full-range fallback bracketing on step 0 or discontinuous jump
-    const fallbackGrid: Array<{
-      readonly val: number;
-      readonly solved: MechanismSolveResult;
-      readonly ev: ContactPairEvaluation;
-    }> = [];
+    // Full-range fallback bracketing on step 0 or discontinuous / multi-lobe jump
+    const fallbackGrid: ProbeResult[] = [];
     if (!bracketed) {
       const atMin = evalAt(warmBodies, camAngleDeg, fMin);
       const atMax = evalAt(warmBodies, camAngleDeg, fMax);
-      fallbackGrid.push({ val: fMin, solved: atMin.solved, ev: atMin.ev });
-      fallbackGrid.push({ val: fMax, solved: atMax.solved, ev: atMax.ev });
+      fallbackGrid.push(atMin, atMax);
       const gMin0 = atMin.ev.signedClearanceMm - clearanceMm;
       const gMax0 = atMax.ev.signedClearanceMm - clearanceMm;
 
@@ -997,34 +1132,39 @@ export function solveCamFollowerContactSweep(
         sepDirSign = Math.sign(hiVal - loVal) || 1;
         bracketed = true;
       } else {
-        const probeN = 16;
+        // Scan INWARD from the retracted/separated bound toward the approaching bound so the
+        // outermost physical envelope contact is always bracketed first on tight [probeVal, lastSepVal]!
+        const probeN = 24;
         const sepAtMax = gMax0 >= 0;
-        const sepVal = sepAtMax ? fMax : fMin;
-        const sepEvalObj = sepAtMax ? atMax : atMin;
-        const sepG = sepAtMax ? gMax0 : gMin0;
-        if (sepG >= 0) {
+        const sepEnd = sepAtMax ? fMax : fMin;
+        const penEnd = sepAtMax ? fMin : fMax;
+        let lastSepProbe = sepAtMax ? atMax : atMin;
+        let lastSepG = sepAtMax ? gMax0 : gMin0;
+        if (lastSepG >= 0) {
           for (let p = 1; p < probeN; p++) {
-            const probeVal = fMin + ((fMax - fMin) * p) / probeN;
+            const probeVal = sepEnd + ((penEnd - sepEnd) * p) / probeN;
             const probe = evalAt(warmBodies, camAngleDeg, probeVal);
-            fallbackGrid.push({ val: probeVal, solved: probe.solved, ev: probe.ev });
+            fallbackGrid.push(probe);
             const gProbe = probe.ev.signedClearanceMm - clearanceMm;
             if (gProbe < 0) {
               loVal = probeVal;
-              hiVal = sepVal;
+              hiVal = lastSepProbe.val;
               gLo = gProbe;
-              gHi = sepG;
-              hiSolved = sepEvalObj.solved;
-              hiEval = sepEvalObj.ev;
+              gHi = lastSepG;
+              hiSolved = lastSepProbe.solved;
+              hiEval = lastSepProbe.ev;
               sepDirSign = Math.sign(hiVal - loVal) || 1;
               bracketed = true;
               break;
             }
+            lastSepProbe = probe;
+            lastSepG = gProbe;
           }
         }
       }
     }
 
-    if (!bracketed || !hiSolved || !hiEval) {
+    if (!bracketed || !hiEval) {
       if (input.allowDisengagement === true) {
         const atFMin = fallbackGrid.find(s => s.val === fMin);
         let resting = atFMin && atFMin.ev.signedClearanceMm >= clearanceMm && !atFMin.ev.penetrating
@@ -1040,8 +1180,9 @@ export function solveCamFollowerContactSweep(
           }
         }
         if (resting) {
-          const folBasePose = poseOfBody(resting.solved.poses, followerJoint.bodyA);
-          const folKin = followerKinematicsAtContact(followerJoint, folBasePose, resting.ev.contactPoint);
+          const restingSolved = resolveSolved(resting.solved, camAngleDeg, resting.val);
+          const folBasePose = poseOfBody(restingSolved.poses, folBaseBodyId);
+          const folKin = followerKinematicsAtContact(followerJoint, folBasePose, resting.ev.contactPoint, input.followerBodyId);
           const cosAlpha = clamp(Math.abs(dot(resting.ev.contactNormal, folKin.travelDirW)), 0, 1);
           const pressureAngleDeg = (Math.acos(cosAlpha) * 180) / Math.PI;
           if (pressureAngleDeg > maxPressureAngleDeg) maxPressureAngleDeg = pressureAngleDeg;
@@ -1059,7 +1200,7 @@ export function solveCamFollowerContactSweep(
             pressureAngleDeg,
             signedClearanceMm: resting.ev.signedClearanceMm,
             ...(stepInterference !== undefined ? { interferenceVolumeMm3: stepInterference } : {}),
-            poses: resting.solved.poses,
+            poses: restingSolved.poses,
           });
           diagnostics.push({
             code: 'NO_CONTACT',
@@ -1068,10 +1209,11 @@ export function solveCamFollowerContactSweep(
             pair: [input.camBodyId, input.followerBodyId],
             message: `Follower disengaged at camAngleDeg=${camAngleDeg.toFixed(2)}; holding non-penetrating resting value ${resting.val.toFixed(6)}.`,
           });
-          prevFollowerVal = null;
-          prevFollowerDelta = 0;
-          if (!directPoser && resting.solved.converged) {
-            const pm = new Map(resting.solved.poses.map(p => [p.id, p]));
+          prevVal1 = null;
+          prevVal2 = null;
+          prevVal3 = null;
+          if (!directPoser && restingSolved.converged) {
+            const pm = new Map(restingSolved.poses.map(p => [p.id, p]));
             warmBodies = warmBodies.map(b => {
               const p = pm.get(b.id)!;
               return { ...b, position: [...p.position], rotation: [...p.rotation] };
@@ -1128,12 +1270,12 @@ export function solveCamFollowerContactSweep(
       }
     }
 
-    const bestSolved = hiSolved;
+    const bestSolved = resolveSolved(hiSolved, camAngleDeg, hiVal);
     const bestEval = hiEval;
 
     // Follower instantaneous travel direction in world space (handles both slider and revolute rocker-arm followers)
-    const folBasePose = poseOfBody(bestSolved.poses, followerJoint.bodyA);
-    const folKin = followerKinematicsAtContact(followerJoint, folBasePose, bestEval.contactPoint);
+    const folBasePose = poseOfBody(bestSolved.poses, folBaseBodyId);
+    const folKin = followerKinematicsAtContact(followerJoint, folBasePose, bestEval.contactPoint, input.followerBodyId);
     const cosAlpha = clamp(Math.abs(dot(bestEval.contactNormal, folKin.travelDirW)), 0, 1);
     const pressureAngleDeg = (Math.acos(cosAlpha) * 180) / Math.PI;
     if (pressureAngleDeg > maxPressureAngleDeg) maxPressureAngleDeg = pressureAngleDeg;
@@ -1165,10 +1307,9 @@ export function solveCamFollowerContactSweep(
       poses: bestSolved.poses,
     });
 
-    if (prevFollowerVal !== null) {
-      prevFollowerDelta = hiVal - prevFollowerVal;
-    }
-    prevFollowerVal = hiVal;
+    prevVal3 = prevVal2;
+    prevVal2 = prevVal1;
+    prevVal1 = hiVal;
 
     if (!directPoser && bestSolved.converged) {
       const pm = new Map(bestSolved.poses.map(p => [p.id, p]));
