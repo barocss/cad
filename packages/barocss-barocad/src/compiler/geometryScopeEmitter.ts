@@ -55,6 +55,37 @@ import type {
 
 export const MAX_TOTAL_DOC_NODES = 4096;
 
+/**
+ * Splits a `check <lhs> <op> <rhs>` body at the first top-level relational operator
+ * (depth 0 across `(...)` and `[...]`) so parenthesized comparisons/ternaries like
+ * `check (10mm < 30deg) == 1` and `check (10mm < 20mm ? 10mm : 20mm) <= 30deg` split cleanly.
+ */
+function splitTopLevelComparison(raw: string): readonly [string, string, string] | null {
+  let paren = 0;
+  let bracket = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '(') paren++;
+    else if (ch === ')' && paren > 0) paren--;
+    else if (ch === '[') bracket++;
+    else if (ch === ']' && bracket > 0) bracket--;
+    else if (paren === 0 && bracket === 0) {
+      const two = raw.slice(i, i + 2);
+      if (two === '<=' || two === '>=' || two === '==' || two === '!=') {
+        const lhs = raw.slice(0, i).trim();
+        const rhs = raw.slice(i + 2).trim();
+        return lhs && rhs ? [lhs, two, rhs] : null;
+      }
+      if (ch === '<' || ch === '>') {
+        const lhs = raw.slice(0, i).trim();
+        const rhs = raw.slice(i + 1).trim();
+        return lhs && rhs ? [lhs, ch, rhs] : null;
+      }
+    }
+  }
+  return null;
+}
+
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
   'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive',
 ]);
@@ -389,9 +420,10 @@ export function emitGeometryLines(
         continue;
       }
 
-      const checkMatch = text.match(/^check\s+(.+?)\s*(<=|>=|==|!=|<|>)\s*(.+)$/i);
-      if (checkMatch) {
-        const [, lhsRaw, op, rhsRaw] = checkMatch;
+      const checkHeader = text.match(/^check\s+(.+)$/i);
+      const checkParts = checkHeader ? splitTopLevelComparison(checkHeader[1]) : null;
+      if (checkParts) {
+        const [lhsRaw, op, rhsRaw] = checkParts;
         const lhsDet = evaluateBarocadExprDetailed(lhsRaw, env);
         const rhsDet = evaluateBarocadExprDetailed(rhsRaw, env);
         combineAdditiveDim(lhsDet.dim, rhsDet.dim, `check ${op}`);
@@ -408,7 +440,7 @@ export function emitGeometryLines(
                 : op === '=='
                   ? Math.abs(lhs - rhs) < 1e-6
                   : Math.abs(lhs - rhs) >= 1e-6;
-        state.checks.push({ expr: `${lhsRaw.trim()} ${op} ${rhsRaw.trim()}`, passed, lhs, rhs });
+        state.checks.push({ expr: `${lhsRaw} ${op} ${rhsRaw}`, passed, lhs, rhs });
         continue;
       }
 
