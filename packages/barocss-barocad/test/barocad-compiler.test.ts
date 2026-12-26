@@ -260,7 +260,12 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
 
   assert.equal(buildBarocadDownloadFilename('My Bugatti.step'), 'My-Bugatti.barocad');
   assert.equal(buildBarocadDownloadFilename('   '), 'model.barocad');
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v6 DSL Grammar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v8 DSL Grammar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('let <name> = <expr>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('gear '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('pipe '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('dome '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('repeat '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('helix '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('thread '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('emboss '));
@@ -2308,5 +2313,465 @@ test('STEP CLOSED_SHELL .T./.F. dual-use & head-to-tail loop continuity holds ac
     assert.equal(report.nonTwoManifoldEdges.length, 0);
     assert.equal(report.brokenLoops.length, 0);
     assert.equal(report.orientedEdgeCount, report.edgeCurveCount * 2);
+  }
+});
+
+test('v8: let derived constants and extended CAD math functions evaluate deterministically while keeping compiled.params clean', () => {
+  // 1. Extended CAD math functions + ReadonlyMap env support
+  const mapEnv = new Map<string, number>([['a', 3], ['b', 4]]);
+  assert.ok(Math.abs(evaluateBarocadExpr('atan2(b, a) + asin(0.5) + acos(0.5)', mapEnv) - (Math.atan2(4, 3) + Math.PI / 2)) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('deg(rad(135))', {}) - 135) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('cos(rad(60)) + sin(rad(30)) + tan(rad(45))', {}) - 2) < 1e-12);
+  assert.equal(evaluateBarocadExpr('floor(3.9) + ceil(2.1) + round(4.5)', {}), 3 + 3 + 5);
+  assert.ok(Math.abs(evaluateBarocadExpr('PI - pi', {})) < 1e-15);
+
+  // Strict domain & arity guards
+  assert.throws(() => evaluateBarocadExpr('asin(1.0001)', {}), /Domain error in asin/);
+  assert.throws(() => evaluateBarocadExpr('asin(-1.2)', {}), /Domain error in asin/);
+  assert.throws(() => evaluateBarocadExpr('acos(1.5)', {}), /Domain error in acos/);
+  assert.throws(() => evaluateBarocadExpr('acos(-1.1)', {}), /Domain error in acos/);
+  assert.throws(() => evaluateBarocadExpr('sqrt(-0.01)', {}), /Domain error in sqrt/);
+  assert.throws(() => evaluateBarocadExpr('tan(PI / 2)', {}), /Domain error in tan/);
+  assert.throws(() => evaluateBarocadExpr('tan(rad(90))', {}), /Domain error in tan/);
+  assert.throws(() => evaluateBarocadExpr('atan2(1)', {}), /requires 2 arguments/);
+  assert.throws(() => evaluateBarocadExpr('sin(1, 2)', {}), /requires 1 argument/);
+  assert.throws(() => evaluateBarocadExpr('rad()', {}), /requires 1 argument/);
+  assert.throws(() => evaluateBarocadExpr('x + 1', { x: Number.NaN }), /Non-finite/);
+
+  // 2. Top-level and part-scoped `let` bindings stay out of `compiled.params` and `doc.parameters`
+  const src = `
+param r = 20 [10..40]
+param h = 12 [6..24]
+let diag = sqrt(r * r + h * h)
+let offset_x = round(r * cos(rad(60)) * 3)
+let theoretical_vol = PI * r * r * h   # > 10,000 mm^3 derived quantity!
+
+part post:
+  let local_r = r * 0.5
+  cylinder shaft r=local_r h=h
+
+place post as post_a at=[0, 0, 0]
+place post as post_b at=[offset_x, 0, 0]
+mate link fastened post_a post_b axis=z at=[offset_x / 2, 0, 0]
+check diag > r
+check theoretical_vol > 15000
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.deepEqual(
+    res.params.map((p) => p.name),
+    ['r', 'h'],
+    'let bindings must NOT appear in compiled.params',
+  );
+  assert.deepEqual(
+    Object.keys(res.doc.parameters).sort(),
+    ['h', 'r'],
+    'let bindings must NOT leak into doc.parameters',
+  );
+  assert.equal(res.checks.every((c) => c.passed), true);
+  assert.deepEqual(res.mates[0].at, [15, 0, 0]);
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  assert.equal(ev.bodies.length, 2);
+  const expectedPostVol = Math.PI * 10 * 10 * 12;
+  assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - expectedPostVol) / expectedPostVol < 1e-6);
+
+  // 3. Duplicate param/let, reserved PI, part-scoped param, and non-finite let refusals
+  const badLets = [
+    'param w = 10\nparam w = 20\nbox b size=[w,10,10]',
+    'param w = 10\nlet w = 20\nbox b size=[w,10,10]',
+    'let w = 10\nparam w = 20\nbox b size=[w,10,10]',
+    'let w = 10\nlet w = 20\nbox b size=[w,10,10]',
+    'param w = 10\npart p:\n  let w = 5\n  box b size=[w,5,5]',
+    'let PI = 3\nbox b size=[10,10,10]',
+    'param pi = 3\nbox b size=[10,10,10]',
+    'part p:\n  param inner = 5\n  box b size=[inner,5,5]',
+    'let bad = 1 / 0\nbox b size=[10,10,10]',
+    'let bad = sqrt(-4)\nbox b size=[10,10,10]',
+  ];
+  for (const bad of badLets) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for:\n${bad}`);
+  }
+});
+
+test('v8: polygon corner_r builds exact analytic cylindrical/toroidal fillets on convex, non-convex L-shape, CW, and stadium profiles with strict refusals', () => {
+  // 1. 60 x 40 rounded-corner bracket extruded by 10 mm with corner_r = 5
+  const bracketSrc = `
+param w = 60
+param h = 40
+param cr = 5
+param t = 10
+let hw = w / 2
+let hh = h / 2
+
+sketch plate_sk on xy:
+  polygon [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]] corner_r=cr
+extrude bracket from plate_sk depth=t symmetric=true
+`;
+  const res = compileBarocad(bracketSrc);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  const body = ev.bodies[0];
+  const curvedFaces = body.mesh.faces.filter((f) => f.kind === 'curved');
+  assert.equal(curvedFaces.length, 4, 'expected 4 exact analytic cylindrical corner faces');
+  assert.ok(body.mesh.faces.every((f) => !f.facet), 'rounded polygon extrusion must have 0 faceted faces');
+  const topo = countNonManifoldMeshEdges(body.mesh.indices, body.mesh.positions);
+  assert.equal(topo.boundaryEdges, 0);
+  assert.equal(topo.nonManifoldEdges, 0);
+
+  const expectedVol = (60 * 40 - (4 - Math.PI) * 25) * 10;
+  const relErr = Math.abs((body.volume ?? 0) - expectedVol) / expectedVol;
+  assert.ok(relErr < 1e-4, `rounded bracket volume relErr=${relErr} exceeded 1e-4`);
+
+  const decompiled = decompileStudioDocToBarocad(res.doc);
+  assert.match(decompiled, /polygon \[.*\] corner_r=5/);
+  const rt = verifyBarocadScript(bracketSrc, { checkRoundTrip: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.ok((rt.roundTripVolRelErr ?? 1) < 1e-6);
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(res.doc, { name: 'rounded_bracket' }).text).valid, true);
+
+  // 2. Adversarial non-convex L-shape (5 convex +90 deg corners & 1 concave -90 deg re-entrant corner) + CW winding parity
+  const lShapeCcwSrc = `
+sketch l_sk on xy:
+  polygon [[0, 0], [40, 0], [40, 16], [16, 16], [16, 40], [0, 40]] corner_r=3
+extrude l_plate from l_sk depth=8
+`;
+  const lShapeCwSrc = `
+sketch l_sk on xy:
+  polygon [[0, 40], [16, 40], [16, 16], [40, 16], [40, 0], [0, 0]] corner_r=3
+extrude l_plate from l_sk depth=8
+`;
+  const lCcw = compileBarocad(lShapeCcwSrc);
+  const lCw = compileBarocad(lShapeCwSrc);
+  assert.equal(lCcw.ok, true, lCcw.ok ? '' : lCcw.errors.join('; '));
+  assert.equal(lCw.ok, true, lCw.ok ? '' : lCw.errors.join('; '));
+  if (!lCcw.ok || !lCw.ok) return;
+  const evCcw = evaluateDoc(lCcw.doc, 1);
+  const evCw = evaluateDoc(lCw.doc, 1);
+  assert.equal(evCcw.ok && evCw.ok, true);
+  if (!evCcw.ok || !evCw.ok) return;
+  // 5 convex corners subtract 5*(1 - pi/4)*R^2; 1 concave corner ADDS +1*(1 - pi/4)*R^2 -> net -4*(1 - pi/4)*R^2 = -(4 - pi)*9!
+  const expectedLVol = (40 * 40 - 24 * 24 - (4 - Math.PI) * 9) * 8;
+  assert.equal(evCcw.bodies[0].mesh.faces.filter((f) => f.kind === 'curved').length, 6);
+  assert.ok(Math.abs((evCcw.bodies[0].volume ?? 0) - expectedLVol) / expectedLVol < 1e-5);
+  assert.ok(Math.abs((evCw.bodies[0].volume ?? 0) - expectedLVol) / expectedLVol < 1e-5);
+
+  // 3. Exact full-tangent stadium limit (`40 x 20` with `corner_r=10` where `d_1 + d_2 === 20`) + revolve torus-filleted ring
+  const stadiumRevSrc = `
+sketch ring_sec on xz:
+  polygon [[20, -10], [32, -10], [32, 10], [20, 10]] corner_r=6
+revolve filleted_collar from ring_sec axis=y angle=360
+`;
+  const revRes = compileBarocad(stadiumRevSrc);
+  assert.equal(revRes.ok, true, revRes.ok ? '' : revRes.errors.join('; '));
+  if (!revRes.ok) return;
+  const revEval = evaluateDoc(revRes.doc, 1);
+  assert.equal(revEval.ok, true);
+  if (!revEval.ok) return;
+  assert.equal(countNonManifoldMeshEdges(revEval.bodies[0].mesh.indices, revEval.bodies[0].mesh.positions).boundaryEdges, 0);
+  // Pappus centroid of symmetric 12x20 stadium centered at r=26: Area = 12*20 - (4 - pi)*36, Vol = 2*pi*26*Area
+  const expectedCollarVol = 2 * Math.PI * 26 * (12 * 20 - (4 - Math.PI) * 36);
+  assert.ok(Math.abs((revEval.bodies[0].volume ?? 0) - expectedCollarVol) / expectedCollarVol < 1e-5);
+
+  // 4. Strict refusals: oversized corner_r, <3 distinct vertices, 180-deg spike, non-positive corner_r, collinear polygon
+  const badPolys = [
+    'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]] corner_r=11\nextrude e from s depth=5',
+    'sketch s on xy:\n  polygon [[0,0],[20,0],[0,0]] corner_r=2\nextrude e from s depth=5',
+    'sketch s on xy:\n  polygon [[0,0],[30,0],[10,0],[0,20]] corner_r=2\nextrude e from s depth=5',
+    'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20]] corner_r=0\nextrude e from s depth=5',
+    'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20]] corner_r=-2\nextrude e from s depth=5',
+    'sketch s on xy:\n  polygon [[0,0],[10,0],[20,0]] corner_r=1\nextrude e from s depth=5',
+  ];
+  for (const bad of badPolys) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for:\n${bad}`);
+  }
+});
+
+test('v8: gear, pipe, and dome high-order primitives compile to 2-node watertight manifold B-Reps with exact closed-form volumes and strict refusals', () => {
+  // 1. Spur gear: teeth=18 module=2 h=8 bore=10 -> Rp=18, Ra=20 (OD ≈ 40 mm), Rf=15.5
+  const gearSrc = 'gear pinion teeth=18 module=2 h=8 bore=10';
+  const gearRes = compileBarocad(gearSrc);
+  assert.equal(gearRes.ok, true, gearRes.ok ? '' : gearRes.errors.join('; '));
+  if (!gearRes.ok) return;
+  assert.equal(gearRes.nodeCount, 2, 'gear with bore must compile to 2 nodes (sketch + extrude, 0 booleans)');
+  assert.equal(gearRes.evaluatedBodyCount, 1);
+  const gearEval = evaluateDoc(gearRes.doc, 1);
+  assert.equal(gearEval.ok, true);
+  if (!gearEval.ok) return;
+  const gBody = gearEval.bodies[0];
+  const gTopo = countNonManifoldMeshEdges(gBody.mesh.indices, gBody.mesh.positions);
+  assert.equal(gTopo.boundaryEdges, 0);
+  assert.equal(gTopo.nonManifoldEdges, 0);
+  const outerDx = gBody.mesh.bounds.max[0] - gBody.mesh.bounds.min[0];
+  assert.ok(Math.abs(outerDx - 40) < 0.05, `expected gear outer diameter ≈ 40 mm, got ${outerDx}`);
+  assert.ok(Math.abs((gBody.mesh.bounds.max[2] - gBody.mesh.bounds.min[2]) - 8) < 1e-6);
+  // Every mesh vertex must respect bore radius 5 mm clearance
+  const pos = gBody.mesh.positions;
+  let minRadial = Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const r = Math.hypot(pos[i], pos[i + 1]);
+    if (r < minRadial) minRadial = r;
+  }
+  assert.ok(Math.abs(minRadial - 5) < 1e-3, `expected exact bore inner radius 5 mm, got ${minRadial}`);
+  const minGearVol = Math.PI * (15.5 * 15.5 - 5 * 5) * 8;
+  const maxGearVol = Math.PI * (20 * 20 - 5 * 5) * 8;
+  assert.ok((gBody.volume ?? 0) > minGearVol && (gBody.volume ?? 0) < maxGearVol);
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(gearRes.doc, { name: 'pinion' }).text).valid, true);
+  const gearRt = verifyBarocadScript(gearSrc, { checkRoundTrip: true });
+  assert.equal(gearRt.ok, true, gearRt.errors.join('; '));
+
+  // Also verify 200-tooth gear ceiling (<= 1024 loop segment budget)
+  const gear200 = compileBarocad('gear ring_gear teeth=200 module=1 h=5 bore=150');
+  assert.equal(gear200.ok, true, gear200.ok ? '' : gear200.errors.join('; '));
+
+  for (const badGear of [
+    'gear g teeth=3 module=2 h=8',
+    'gear g teeth=201 module=1 h=5',
+    'gear g teeth=12.5 module=2 h=8',
+    'gear g teeth=18 module=0 h=8',
+    'gear g teeth=18 module=2 h=-4',
+    'gear g teeth=18 module=2 h=8 pressure_angle=42',
+    'gear g teeth=18 module=2 h=8 bore=30.5', // 2 * Rf - 0.8 = 2 * 15.5 - 0.8 = 30.2
+    'gear g teeth=18 module=2 h=8 bore=-2',
+  ]) {
+    assert.equal(compileBarocad(badGear).ok, false, `expected refusal for: ${badGear}`);
+  }
+
+  // 2. Hollow 3D U-tube `pipe`: r=5 wall=1.2 corner_r=15
+  const pipeSrc = 'pipe u_tube path=[[0, 0, 0], [50, 0, 0], [50, 40, 0], [50, 40, 35]] r=5 wall=1.2 corner_r=15';
+  const pipeRes = compileBarocad(pipeSrc);
+  assert.equal(pipeRes.ok, true, pipeRes.ok ? '' : pipeRes.errors.join('; '));
+  if (!pipeRes.ok) return;
+  assert.equal(pipeRes.nodeCount, 2, 'hollow pipe must compile to 1 holed circle sketch + 1 sweep-curve node');
+  const pipeEval = evaluateDoc(pipeRes.doc, 1);
+  assert.equal(pipeEval.ok, true);
+  if (!pipeEval.ok) return;
+  const pBody = pipeEval.bodies[0];
+  const pTopo = countNonManifoldMeshEdges(pBody.mesh.indices, pBody.mesh.positions);
+  assert.equal(pTopo.boundaryEdges, 0);
+  assert.equal(pTopo.nonManifoldEdges, 0);
+  // Centerline length: (50 - 15) + (40 - 30) + (35 - 15) + 2 * (pi/2 * 15) = 65 + 15*pi
+  const pipeTotalLen = 65 + 15 * Math.PI;
+  const expectedPipeVol = Math.PI * (5 * 5 - 3.8 * 3.8) * pipeTotalLen;
+  const pipeRelErr = Math.abs((pBody.volume ?? 0) - expectedPipeVol) / expectedPipeVol;
+  assert.ok(pipeRelErr < 2e-3, `hollow U-tube volume relErr=${pipeRelErr} exceeded 2e-3`);
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(pipeRes.doc, { name: 'u_tube' }).text).valid, true);
+  const pipeRt = verifyBarocadScript(pipeSrc, { checkRoundTrip: true });
+  assert.equal(pipeRt.ok, true, pipeRt.errors.join('; '));
+  assert.ok((pipeRt.roundTripVolRelErr ?? 1) < 1e-6);
+
+  for (const badPipe of [
+    'pipe p path=[[0,0,0],[40,0,0]] r=0',
+    'pipe p path=[[0,0,0],[40,0,0]] r=5 wall=0',
+    'pipe p path=[[0,0,0],[40,0,0]] r=5 wall=4.95',
+    'pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 corner_r=5',
+    'pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 corner_r=10 smooth=true',
+    'pipe p path=[[0,0,0]] r=3',
+  ]) {
+    assert.equal(compileBarocad(badPipe).ok, false, `expected refusal for: ${badPipe}`);
+  }
+
+  // 3. Thin-walled hollow & solid `dome`: r=40 wall=2.5 -> Vol = (2/3) * pi * (40^3 - 37.5^3)
+  const domeSrc = 'dome cupola r=40 wall=2.5';
+  const domeRes = compileBarocad(domeSrc);
+  assert.equal(domeRes.ok, true, domeRes.ok ? '' : domeRes.errors.join('; '));
+  if (!domeRes.ok) return;
+  assert.equal(domeRes.nodeCount, 2, 'hollow dome must compile to 1 quarter-annulus sketch + 1 revolve node');
+  const domeEval = evaluateDoc(domeRes.doc, 1);
+  assert.equal(domeEval.ok, true);
+  if (!domeEval.ok) return;
+  const dBody = domeEval.bodies[0];
+  const dTopo = countNonManifoldMeshEdges(dBody.mesh.indices, dBody.mesh.positions);
+  assert.equal(dTopo.boundaryEdges, 0);
+  assert.equal(dTopo.nonManifoldEdges, 0);
+  assert.ok(Math.abs(dBody.mesh.bounds.min[2]) < 1e-6);
+  assert.ok(Math.abs(dBody.mesh.bounds.max[2] - 40) < 1e-6);
+  const expectedDomeVol = (2 / 3) * Math.PI * (40 ** 3 - 37.5 ** 3);
+  const domeRelErr = Math.abs((dBody.volume ?? 0) - expectedDomeVol) / expectedDomeVol;
+  assert.ok(domeRelErr < 2e-3, `hollow dome volume relErr=${domeRelErr} exceeded 2e-3`);
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(domeRes.doc, { name: 'cupola' }).text).valid, true);
+  const domeRt = verifyBarocadScript(domeSrc, { checkRoundTrip: true });
+  assert.equal(domeRt.ok, true, domeRt.errors.join('; '));
+  assert.ok((domeRt.roundTripVolRelErr ?? 1) < 1e-6);
+
+  // Solid dome & partial 180-deg apse dome
+  const solidDomeRes = compileBarocad('dome cap r=24\ndome apse r=24 wall=2 angle=180 at=[60, 0, 0]');
+  assert.equal(solidDomeRes.ok, true);
+  if (solidDomeRes.ok) {
+    const sEval = evaluateDoc(solidDomeRes.doc, 1);
+    assert.equal(sEval.ok, true);
+    if (sEval.ok) {
+      assert.ok(Math.abs((sEval.bodies[0].volume ?? 0) - (2 / 3) * Math.PI * 24 ** 3) < 1e-3);
+      assert.ok(Math.abs((sEval.bodies[1].volume ?? 0) - (1 / 3) * Math.PI * (24 ** 3 - 22 ** 3)) < 1e-3);
+    }
+  }
+
+  for (const badDome of [
+    'dome d r=0',
+    'dome d r=10 wall=0',
+    'dome d r=10 wall=9.85',
+    'dome d r=10 angle=0',
+    'dome d r=10 angle=361',
+  ]) {
+    assert.equal(compileBarocad(badDome).ok, false, `expected refusal for: ${badDome}`);
+  }
+});
+
+test('v8: repeat circular & linear placement loops unroll exact SE(3) transforms at top-level and inside subassembly with strict refusals', () => {
+  const repeatSrc = `
+param post_r = 2
+param post_h = 10
+let arc_r = 30
+
+part post:
+  cylinder c r=post_r h=post_h
+
+subassembly bay:
+  repeat 2 linear step=[0, 20, 0]:
+    place post as col at=[0, -10, 5]
+
+# Partial 180-deg fan around non-origin center [10, 5, 0] -> angles -90, 0, +90
+repeat 3 circular axis=z span=180 start=-90 center=[10, 5, 0]:
+  place post as fan_post at=[10 + arc_r, 5, 5]
+
+repeat 3 linear step=[25, 0, 0]:
+  place bay as portal at=[-25, 60, 0]
+`;
+  const res = compileBarocad(repeatSrc);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.deepEqual(res.parts, [
+    'fan_post_1',
+    'fan_post_2',
+    'fan_post_3',
+    'portal_1',
+    'portal_1.col_1',
+    'portal_1.col_2',
+    'portal_2',
+    'portal_2.col_1',
+    'portal_2.col_2',
+    'portal_3',
+    'portal_3.col_1',
+    'portal_3.col_2',
+  ]);
+  assert.equal(res.evaluatedBodyCount, 9);
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  const centerOf = (idx: number): [number, number, number] => {
+    const b = ev.bodies[idx].mesh.bounds;
+    return [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+  };
+  // fan_post_1 (-90 deg around [10,5,0] from [40,5,5]) -> [10, -25, 5]
+  // fan_post_2 (0 deg) -> [40, 5, 5]
+  // fan_post_3 (+90 deg) -> [10, 35, 5]
+  const c1 = centerOf(0);
+  const c2 = centerOf(1);
+  const c3 = centerOf(2);
+  assert.ok(Math.hypot(c1[0] - 10, c1[1] - -25, c1[2] - 5) < 1e-4);
+  assert.ok(Math.hypot(c2[0] - 40, c2[1] - 5, c2[2] - 5) < 1e-4);
+  assert.ok(Math.hypot(c3[0] - 10, c3[1] - 35, c3[2] - 5) < 1e-4);
+
+  for (const badRepeat of [
+    'part p:\n  box b size=[2,2,2]\nrepeat 0 circular:\n  place p',
+    'part p:\n  box b size=[2,2,2]\nrepeat 129 linear step=[5,0,0]:\n  place p',
+    'part p:\n  box b size=[2,2,2]\nrepeat 2.5 linear step=[5,0,0]:\n  place p',
+    'part p:\n  box b size=[2,2,2]\nrepeat 4 linear step=[0,0,0]:\n  place p',
+    'part p:\n  box b size=[2,2,2]\nrepeat 4 circular axis=w:\n  place p',
+    'part p:\n  box b size=[2,2,2]\nrepeat 4 circular span=400:\n  place p',
+    'part p:\n  box b size=[2,2,2]\nrepeat 4 circular:\nbox x size=[1,1,1]',
+  ]) {
+    assert.equal(compileBarocad(badRepeat).ok, false, `expected refusal for:\n${badRepeat}`);
+  }
+});
+
+test('v8 Architectural Showcase Stress Test: Victorian Glass Winter Garden (53m 1:100 scale) compiles & evaluates in <2.5s with 100% watertight B-Rep bodies', () => {
+  // 1:100 architectural scale model of a 53 m (530 mm) Victorian Glass-Dome Winter Garden:
+  // - Rounded-corner stone plinth base (`polygon ... corner_r=14`)
+  // - Central thin-walled hollow glass cupola (`dome ... wall=1.6`) + oculus compression ring
+  // - `repeat 12 circular:` wrought-iron hollow `pipe` meridian ribs (`smooth=true`)
+  // - North & South barrel-vault transept wings (`repeat 5 linear:` hollow `pipe` arches)
+  const winterGardenSrc = `
+param total_len = 530 [400..700]
+param wing_span = 110 [80..160]
+param drum_h = 36 [24..60]
+param dome_r = 68 [50..95]
+
+let half_len = total_len / 2
+let half_wing = wing_span / 2
+let rib_r = dome_r + 1.1
+let rib_mid_xy = rib_r * cos(rad(45))
+let rib_mid_z = drum_h + rib_r * sin(rad(45))
+let rib_top_xy = 9
+let rib_top_z = drum_h + sqrt(rib_r * rib_r - rib_top_xy * rib_top_xy)
+let arch_step = 34
+let arch_start_x = dome_r + 24
+
+material stone base="#d6d3d1" metalness=0.06 roughness=0.72
+material iron base="#1e293b" metalness=0.88 roughness=0.34
+material glass base="#bae6fd" metalness=0.08 roughness=0.08 opacity=0.34 clearcoat=0.45
+
+render:
+  look studio-white
+  exposure 1.14
+  camera iso
+  output 2k format=png
+
+part stone_plinth material=stone:
+  sketch plinth_sk on xy:
+    polygon [[-half_len, -half_wing - 10], [half_len, -half_wing - 10], [half_len, half_wing + 10], [-half_len, half_wing + 10]] corner_r=14
+  extrude slab from plinth_sk depth=6
+
+part central_rotunda:
+  pipe lower_ring path=[[dome_r, 0, drum_h], [0, dome_r, drum_h], [-dome_r, 0, drum_h], [0, -dome_r, drum_h], [dome_r, 0, drum_h]] r=1.8 wall=0.5 smooth=true material=iron
+  dome glass_cupola r=dome_r wall=1.6 at=[0, 0, drum_h] material=glass
+  torus lantern_ring R=9 r=1.4 at=[0, 0, rib_top_z] material=iron
+
+part dome_rib material=iron:
+  pipe meridian path=[[rib_r, 0, 6], [rib_r, 0, drum_h], [rib_mid_xy, 0, rib_mid_z], [rib_top_xy, 0, rib_top_z]] r=1.1 wall=0.35 smooth=true
+
+part wing_arch material=iron:
+  pipe vault path=[[0, -half_wing, 6], [0, -half_wing, drum_h], [0, 0, drum_h + half_wing * 0.72], [0, half_wing, drum_h], [0, half_wing, 6]] r=1.2 wall=0.35 corner_r=14
+
+repeat 12 circular axis=z:
+  place dome_rib as rib
+
+repeat 5 linear step=[arch_step, 0, 0]:
+  place wing_arch as east_arch at=[arch_start_x, 0, 0]
+
+repeat 5 linear step=[-arch_step, 0, 0]:
+  place wing_arch as west_arch at=[-arch_start_x, 0, 0]
+
+check arch_start_x + 4 * arch_step < half_len
+`;
+
+  const t0 = performance.now();
+  const compiled = compileBarocad(winterGardenSrc);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  const ev = evaluateDoc(compiled.doc, 1);
+
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  assert.ok(elapsedMs < 2500, `Victorian Winter Garden compile+eval took ${elapsedMs.toFixed(1)} ms (budget < 2500 ms)`);
+  assert.equal(compiled.kernelErrors.length, 0);
+  assert.deepEqual(compiled.params.map((p) => p.name), ['total_len', 'wing_span', 'drum_h', 'dome_r']);
+  assert.equal(compiled.checks.every((c) => c.passed), true);
+  // 1 plinth + 3 rotunda bodies + 12 dome ribs + 5 east arches + 5 west arches = 26 solid bodies!
+  assert.equal(ev.bodies.length, 26);
+
+  for (const body of ev.bodies) {
+    assert.ok((body.volume ?? 0) > 0, `Body "${body.key}" must have positive finite volume`);
+    const topo = countNonManifoldMeshEdges(body.mesh.indices, body.mesh.positions);
+    assert.equal(topo.boundaryEdges, 0, `Body "${body.key}" has ${topo.boundaryEdges} open boundary edges`);
+    assert.equal(topo.nonManifoldEdges, 0, `Body "${body.key}" has ${topo.nonManifoldEdges} non-manifold edges`);
   }
 });

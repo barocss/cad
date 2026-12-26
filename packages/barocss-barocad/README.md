@@ -1,6 +1,6 @@
 # `@barocss/barocad`
 
-BaroCAD v6 declarative parametric CAD + Assembly + Simulation + PBR Render DSL parser, safe zero-`eval` expression evaluator, `StudioDoc` B-Rep compiler, decompiler, and headless benchmark verifier.
+BaroCAD v8 declarative parametric CAD + Assembly + Simulation + PBR Render DSL parser, safe zero-`eval` expression evaluator, `StudioDoc` B-Rep compiler, decompiler, and headless benchmark verifier.
 
 Zero DOM, zero React, zero Node built-ins — runs identically in browsers, Web Workers, Cloudflare Workers, and Node.js on top of `@barocss/cad-model`.
 
@@ -16,45 +16,34 @@ pnpm add @barocss/barocad
 import { compileBarocad, updateBarocadParam, verifyBarocadScript } from '@barocss/barocad';
 
 const source = `
-param len = 180 [120..260]
-param width = 84 [60..120]
-param wheelbase = 104 [80..150]
-param wheel_r = 16 [10..24]
-param wheel_w = 12 [8..18]
+param dome_r = 40 [25..80]
+param rib_count = 12 [6..24]
+let arch_r = dome_r + 1.2
 
-material paint base="#0b3d91" metalness=0.82 roughness=0.22 clearcoat=0.9
-material rubber base="#1f2937" metalness=0.05 roughness=0.78
-material alloy base="#d1d5db" metalness=0.92 roughness=0.20
+material glass base="#bfdbfe" metalness=0.08 roughness=0.08 opacity=0.35 clearcoat=0.45
+material iron base="#334155" metalness=0.88 roughness=0.32
 
 render:
-  look dark-rim
-  exposure 1.12
-  rim 0.85
-  roughness 0.25
+  look studio-white
+  exposure 1.15
   camera iso
   output 2k format=png
 
-part chassis material=paint:
-  sketch side on xz:
-    polygon [[-90,10], [-82,28], [-30,34], [15,48], [62,36], [90,18], [90,10]]
-  extrude hull from side depth=width symmetric=true
-  box rear_wing size=[14, width*0.92, 4] at=[-78, 0, 44] material=rubber
+part central_dome:
+  dome cupola r=dome_r wall=2.2 material=glass
 
-part wheel:
-  cylinder tire r=wheel_r h=wheel_w axis=y material=rubber
-  cylinder rim r=wheel_r*0.62 h=wheel_w+1 axis=y material=alloy
+part meridian_rib:
+  pipe rib path=[[arch_r, 0, 0], [arch_r * cos(rad(45)), 0, arch_r * sin(rad(45))], [4, 0, arch_r]] r=1.1 wall=0.35 smooth=true material=iron
 
-place wheel as wheel_fl at=[wheelbase/2, width/2-4, wheel_r]
-place wheel as wheel_fr at=[wheelbase/2, -width/2+4, wheel_r]
-place wheel as wheel_rl at=[-wheelbase/2, width/2-4, wheel_r]
-place wheel as wheel_rr at=[-wheelbase/2, -width/2+4, wheel_r]
-mate axle_fl revolute chassis wheel_fl axis=y limits=[-180, 180]
-check wheel_r * 2 < len * 0.4
+repeat rib_count circular axis=z:
+  place meridian_rib as rib
+
+check arch_r > dome_r
 `;
 
 const result = compileBarocad(source);
 if (result.ok) {
-  console.log(result.evaluatedBodyCount, result.params, result.mates, result.render);
+  console.log(result.evaluatedBodyCount, result.params, result.parts, result.render);
 }
 
 // Headless verification & benchmark report (compile + B-Rep eval + round-trip parity)
@@ -62,58 +51,41 @@ const report = verifyBarocadScript(source, { checkRoundTrip: true, strictBrep: t
 console.log(report.ok, report.compileMs, report.evalMs, report.roundTripVolRelErr);
 
 // Instant live parameter update round-trip
-const updated = updateBarocadParam(source, 'wheel_r', 20);
+const updated = updateBarocadParam(source, 'dome_r', 48);
 const recompiled = compileBarocad(updated);
 ```
 
-## BaroCAD v6 Grammar Summary
+## BaroCAD v8 Grammar Summary
 
 | Construct | Syntax |
 | --- | --- |
-| Parameter | `param <name> = <expr> [min..max]` |
+| Parameter & Derived Constant | `param <name> = <expr> [min..max]` (emitted in `compiled.params` for UI sliders) and `let <name> = <expr>` (derived constant available to downstream expressions, omitted from `compiled.params`) |
+| Safe Math Functions | `PI`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `round`, `rad(deg)`, `deg(rad)` |
 | Material | `material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"]` |
 | Render | `render:` block with `look`, `exposure`, `rim`, `roughness`, `camera [pos=...] [target=...]`, `background`, `fov`, `ground_shadow`, `section <x\|y\|z> offset=<mm>`, `turntable <true\|false> [seconds=1..60]`, `output <1k\|2k\|4k> [format=png\|webp\|mp4]` |
-| Part / Subassembly / Place | `part <name> [color="#hex"] [material=<mat>] [at=...] [rot=...]:`, `subassembly <name>:` (nested `place` + `mate` with affine composition & cycle guard), and `place <partOrSubasm> [as <alias>] [at=...] [rot=...] [material=<mat>]` |
+| Part / Subassembly / Place | `part <name> [color="#hex"] [material=<mat>] [at=...] [rot=...]:`, `subassembly <name>:` (nested `place`, `repeat`, + `mate` with affine composition & cycle guard), and `place <partOrSubasm> [as <alias>] [at=...] [rot=...] [material=<mat>]` |
+| Repeat Placement Loops | `repeat <count> circular [axis=z\|x\|y] [span=360] [start=0] [center=[cx,cy,cz]]:` and `repeat <count> linear step=[dx,dy,dz]:` with indented `place <tpl> [as <base>] ...` (`1 <= count <= 128`, unrolling `<base>_1 .. <base>_<count>`) |
 | Assembly Mate | `mate <id> <fastened\|revolute\|slider\|cylindrical> <partA> <partB> [axis=x\|y\|z] [at=[x,y,z]] [limits=[min,max]]` |
 | Simulation Study | `study <name>:` with `material <steel\|aluminum\|pla\|abs\|titanium\|carbon>`, `fix <face>`, `load <forceN> on <face> [dir=[dx,dy,dz]]` |
-| Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:` with `rect`, `circle`, `slot`, `ellipse` (`rx`, `ry`), `polygon`, or `path` (`[[x1,y1[,z1]], ...] [smooth=true \| corner_r=<mm>]`) |
+| Sketch | `sketch <id> on <xy\|xz\|yz> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:` with `rect`, `circle`, `slot`, `ellipse` (`rx`, `ry`), `polygon [[x1,y1], ...] [corner_r=<mm>]` (exact analytic circular corner fillets), or `path` (`[[x1,y1[,z1]], ...] [smooth=true \| corner_r=<mm>]`) |
 | Features | `extrude`, `revolve`, `sweep` (`profile=... path=... [smooth=true]`, exact C1 rational straight + circular-elbow pipe sweep via `corner_r=<mm>`), `loft` (`smooth=true`), `draft` (`angle=-45..45 [axis=x\|y\|z]`), `mirror`, `shell` (fast watertight inner-loft hollowing on analytic lofts), `hole`, `thread` (`d=... pitch=... length=... [internal=true\|false] [axis=x\|y\|z]`), `emboss` / `engrave` (`text="..." depth=... [size=...] [face=...] [at=[u,v]]`) |
 | Patterns | `pattern <id> from <target> linear count=<n> step=[dx,dy,dz] [separate=true]` and `circular count=<n> [axis=x\|y\|z] [angle=360] [center=...]` |
-| Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus`, `helix` (`r=... pitch=... turns=... wire=... [left=true\|false]`) |
+| Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus`, `gear` (`teeth=6..200 module=... h=... [bore=...] [pressure_angle=5..35]`), `pipe` (`path=[[x,y,z],...] r=... [wall=...] [corner_r=...\|smooth=true]`), `dome` (`r=... [wall=...] [angle=0..360]`), `helix` (`r=... pitch=... turns=... wire=... [left=true\|false]`) |
 | Booleans & Edges | `union`, `subtract` (with `0.025 mm` grazing/tangent micro-shift recovery & warning), `intersect`, `fillet` (`edges=all\|top\|bottom\|vertical\|outer`), `chamfer` (`edges=all\|top\|bottom\|vertical\|outer`), `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
 | Assertions | `check <exprA> <op> <exprB>` (`<`, `<=`, `>`, `>=`, `==`, `!=`) |
 
-### BaroCAD v6 Examples
+### BaroCAD v8 Examples
 
 ```barocad
-# Exact straight + circular-elbow 3D pipe sweep (G1/C1 rational NURBS B-Rep, 0 Boolean unions)
-sketch pipe_sec on yz:
-  circle r=2.5
-sketch pipe_route on xy:
-  path [[0, 0, 0], [40, 0, 0], [40, 30, 0], [40, 30, 25]] corner_r=8
-sweep u_pipe profile=pipe_sec path=pipe_route
+# Analytic rounded-corner 2D polygon bracket + involute spur gear
+sketch plate_sk on xy:
+  polygon [[-30, -20], [30, -20], [30, 20], [-30, 20]] corner_r=5
+extrude plate from plate_sk depth=6 symmetric=true
+gear pinion teeth=18 module=2 h=8 bore=10 at=[0, 0, 7]
 
-# Helical coil spring & external/internal metric threads
-helix spring r=10 pitch=6 turns=3 wire=1.5
-cylinder bolt r=5 h=12 at=[35, 0, 0]
-thread bolt d=10 pitch=2 length=8 at=[35, 0, 0]
-
-# Vector text emboss & engrave (zero font/DOM dependencies)
-box badge size=[44, 18, 6] at=[0, 35, 0]
-emboss badge text="V6" depth=1.2 size=6 face=top
-engrave badge text="01" depth=0.8 size=4 face=front
-
-# Hierarchical subassembly with mate propagation
-part rim:
-  cylinder hub r=10 h=8 axis=y
-part tire:
-  torus tread R=16 r=4 axis=y
-subassembly wheel_unit:
-  place rim at=[0, 0, 0]
-  place tire at=[0, 0, 0]
-  mate axle revolute rim tire axis=y limits=[-180, 180]
-place wheel_unit as front_left at=[80, 50, 20] rot=[0, 0, 0]
-place wheel_unit as front_right at=[80, -50, 20] rot=[0, 0, 180]
+# 1-line hollow 3D structural pipe with exact rational circular elbows + thin-walled dome
+pipe frame_arch path=[[0, 0, 0], [0, 0, 40], [50, 0, 40], [50, 0, 0]] r=4 wall=1 corner_r=12
+dome skylight r=25 wall=1.8 at=[25, 0, 40]
 ```
 
 ## Public Exports
@@ -121,12 +93,12 @@ place wheel_unit as front_right at=[80, -50, 20] rot=[0, 0, 180]
 - `compileBarocad(source, baseDocName?)` — parses, compiles to `StudioDoc`, evaluates B-Rep solids via `evaluateDoc`, and returns `BarocadCompileResult`.
 - `decompileStudioDocToBarocad(doc)` — decompiles an existing `StudioDoc` JSON document back into clean, round-trip compilable `.barocad` DSL text.
 - `verifyBarocadScript(source, opts?)` — headless compiler + B-Rep + round-trip parity verifier & benchmark helper returning `BarocadVerificationReport`.
-- `evaluateBarocadExpr(raw, env)` — safe zero-`eval` recursive-descent arithmetic evaluator (`+ - * / ( )`, unary `+/-`, `sin`, `cos`, `tan`, `sqrt`, `abs`, `min`, `max`, `pi`).
+- `evaluateBarocadExpr(raw, env)` — safe zero-`eval` recursive-descent arithmetic evaluator (`+ - * / ( )`, unary `+/-`, `PI`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `round`, `rad`, `deg`).
 - `extractBarocadBlock(markdown)` / `stripBarocadBlock(markdown)` — extracts or strips fenced `barocad` / `cad` / `partdown` code blocks.
 - `updateBarocadParam(source, name, newValue)` — rewrites a single `param` declaration in place.
 - `buildBarocadDownloadFilename(fileName)` — normalizes `.barocad` download filenames.
 - `formatKernelEvalError(rawErr)` — formats kernel `FriendlyError` payloads concisely.
-- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 120` lines) canonical LLM system prompt for BaroCAD v6 generation.
+- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 112` lines) canonical LLM system prompt for BaroCAD v8 generation.
 
 ## Verification
 

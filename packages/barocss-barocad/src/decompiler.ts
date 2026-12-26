@@ -272,6 +272,142 @@ function detectRevolveAxis(plane: DocPlane | undefined): 'x' | 'y' | 'z' {
   return 'y';
 }
 
+function tryDetectRoundedPolygonLoop(
+  sk: Extract<SketchNode, { profile: 'loop' }>,
+  params: Readonly<Record<string, number>>,
+): { points: [number, number][]; cornerR: number } | null {
+  const segs = sk.segments;
+  if (segs.length < 3 || segs.some((s) => s.kind === 'nurbs')) return null;
+  const arcIndices: number[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    if (segs[i].kind === 'arc') arcIndices.push(i);
+  }
+  if (arcIndices.length < 3) return null;
+
+  let inferredR: number | null = null;
+  const points: [number, number][] = [];
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    const nextSeg = segs[(i + 1) % segs.length];
+    if (seg.kind === 'arc') {
+      const sx = numDim(seg.start[0], params);
+      const sy = numDim(seg.start[1], params);
+      const ex = numDim(nextSeg.start[0], params);
+      const ey = numDim(nextSeg.start[1], params);
+      const cx = numDim(seg.center[0], params);
+      const cy = numDim(seg.center[1], params);
+      const r0x = sx - cx;
+      const r0y = sy - cy;
+      const r1x = ex - cx;
+      const r1y = ey - cy;
+      const r = Math.hypot(r0x, r0y);
+      const rEnd = Math.hypot(r1x, r1y);
+      if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-3 * Math.max(1, r)) return null;
+      if (inferredR === null) inferredR = r;
+      else if (Math.abs(r - inferredR) > 1e-3 * Math.max(1, inferredR)) return null;
+      const sgn = seg.direction === 'ccw' ? 1 : -1;
+      const uIn: [number, number] = [(-sgn * r0y) / r, (sgn * r0x) / r];
+      const uOut: [number, number] = [(-sgn * r1y) / r, (sgn * r1x) / r];
+      const cosTheta = Math.max(-1, Math.min(1, uIn[0] * uOut[0] + uIn[1] * uOut[1]));
+      const theta = Math.acos(cosTheta);
+      if (!(theta > 1e-4 && theta < Math.PI - 1e-3)) return null;
+      const setback = r * Math.tan(theta / 2);
+      points.push([sx + setback * uIn[0], sy + setback * uIn[1]]);
+    } else if (seg.kind === 'line') {
+      // Only collinear intermediate line-to-line vertices produce an extra sharp vertex;
+      // line segments ending at an arc have their corner reconstructed by that arc.
+      if (nextSeg.kind === 'line') {
+        points.push([numDim(nextSeg.start[0], params), numDim(nextSeg.start[1], params)]);
+      }
+    }
+  }
+  if (inferredR === null || points.length < 3) return null;
+  return { points, cornerR: inferredR };
+}
+
+function tryDetectDomeLoop(
+  sk: SketchNode,
+  params: Readonly<Record<string, number>>,
+): { r: number; wall?: number } | null {
+  if (sk.profile !== 'loop' || sk.holes?.length || sk.regions?.length) return null;
+  const plane = sk.plane;
+  if (detectRevolveAxis(plane) !== 'z') return null;
+  if (plane && !isZeroVec3(plane.origin)) return null;
+  const segs = sk.segments;
+  if (segs.length === 3) {
+    const [s0, s1, s2] = segs;
+    if (s0.kind !== 'line' || s1.kind !== 'arc' || s2.kind !== 'line' || s1.direction !== 'ccw') return null;
+    const p0: [number, number] = [numDim(s0.start[0], params), numDim(s0.start[1], params)];
+    const p1: [number, number] = [numDim(s1.start[0], params), numDim(s1.start[1], params)];
+    const p2: [number, number] = [numDim(s2.start[0], params), numDim(s2.start[1], params)];
+    const c1: [number, number] = [numDim(s1.center[0], params), numDim(s1.center[1], params)];
+    const r = p1[0];
+    if (
+      r > 0 &&
+      Math.hypot(p0[0], p0[1]) < 1e-5 &&
+      Math.abs(p1[1]) < 1e-5 &&
+      Math.abs(p2[0]) < 1e-5 &&
+      Math.abs(p2[1] - r) < 1e-5 &&
+      Math.hypot(c1[0], c1[1]) < 1e-5
+    ) {
+      return { r };
+    }
+  } else if (segs.length === 4) {
+    const [s0, s1, s2, s3] = segs;
+    if (
+      s0.kind !== 'line' ||
+      s1.kind !== 'arc' ||
+      s2.kind !== 'line' ||
+      s3.kind !== 'arc' ||
+      s1.direction !== 'ccw' ||
+      s3.direction !== 'cw'
+    ) {
+      return null;
+    }
+    const p0: [number, number] = [numDim(s0.start[0], params), numDim(s0.start[1], params)];
+    const p1: [number, number] = [numDim(s1.start[0], params), numDim(s1.start[1], params)];
+    const p2: [number, number] = [numDim(s2.start[0], params), numDim(s2.start[1], params)];
+    const p3: [number, number] = [numDim(s3.start[0], params), numDim(s3.start[1], params)];
+    const c1: [number, number] = [numDim(s1.center[0], params), numDim(s1.center[1], params)];
+    const c3: [number, number] = [numDim(s3.center[0], params), numDim(s3.center[1], params)];
+    const ri = p0[0];
+    const r = p1[0];
+    const wall = r - ri;
+    if (
+      r > ri &&
+      ri > 0.2 - 1e-5 &&
+      wall > 0 &&
+      Math.abs(p0[1]) < 1e-5 &&
+      Math.abs(p1[1]) < 1e-5 &&
+      Math.abs(p2[0]) < 1e-5 &&
+      Math.abs(p2[1] - r) < 1e-5 &&
+      Math.abs(p3[0]) < 1e-5 &&
+      Math.abs(p3[1] - ri) < 1e-5 &&
+      Math.hypot(c1[0], c1[1]) < 1e-5 &&
+      Math.hypot(c3[0], c3[1]) < 1e-5
+    ) {
+      return { r, wall };
+    }
+  }
+  return null;
+}
+
+function tryDetectConcentricHoleRadius(
+  sk: SketchNode,
+  params: Readonly<Record<string, number>>,
+): number | null {
+  if (!sk.holes || sk.holes.length !== 1 || sk.holes[0].length !== 1) return null;
+  const h = sk.holes[0][0];
+  if (h.kind !== 'arc') return null;
+  const cx = numDim(h.center[0], params);
+  const cy = numDim(h.center[1], params);
+  if (Math.hypot(cx, cy) > 1e-5) return null;
+  const sx = numDim(h.start[0], params);
+  const sy = numDim(h.start[1], params);
+  const r = Math.hypot(sx - cx, sy - cy);
+  return r > 0 ? r : null;
+}
+
 function tryDetectEllipseLoop(
   sk: Extract<SketchNode, { profile: 'loop' }>,
   params: Readonly<Record<string, number>>,
@@ -348,14 +484,22 @@ function emitSketchPrimitiveLines(
         : '';
       return [`  ellipse rx=${fmtNum(ellipse.rx)} ry=${fmtNum(ellipse.ry)}${centerArgs}`];
     }
+    const roundedPoly = tryDetectRoundedPolygonLoop(sk, params);
+    if (roundedPoly) {
+      const ptsStr = roundedPoly.points.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
+      return [`  polygon [${ptsStr}] corner_r=${fmtNum(roundedPoly.cornerR)}`];
+    }
     const pts: [number, number][] = [];
-    for (const seg of sk.segments) {
+    for (let sIdx = 0; sIdx < sk.segments.length; sIdx++) {
+      const seg = sk.segments[sIdx];
+      const nextSeg = sk.segments[(sIdx + 1) % sk.segments.length];
       const sx = numDim(seg.start[0], params);
       const sy = numDim(seg.start[1], params);
       pts.push([sx, sy]);
-      if (seg.kind === 'arc' && seg.end) {
-        const ex = numDim(seg.end[0], params);
-        const ey = numDim(seg.end[1], params);
+      if (seg.kind === 'arc') {
+        const endPt = seg.end ?? nextSeg.start;
+        const ex = numDim(endPt[0], params);
+        const ey = numDim(endPt[1], params);
         const cx = numDim(seg.center[0], params);
         const cy = numDim(seg.center[1], params);
         const a0 = Math.atan2(sy - cy, sx - cx);
@@ -363,7 +507,7 @@ function emitSketchPrimitiveLines(
         const r = Math.hypot(sx - cx, sy - cy);
         if (seg.direction === 'ccw' && a1 <= a0) a1 += Math.PI * 2;
         if (seg.direction === 'cw' && a1 >= a0) a1 -= Math.PI * 2;
-        const steps = 6;
+        const steps = Math.max(3, Math.min(8, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 12))));
         for (let k = 1; k < steps; k++) {
           const a = a0 + ((a1 - a0) * k) / steps;
           pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
@@ -716,7 +860,15 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
       lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
       lines.push(...emitSketchPrimitiveLines(skNode, params));
-      lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${transformSuffix(rot, at)}${suffix}`);
+      const boreR = tryDetectConcentricHoleRadius(skNode, params);
+      if (boreR !== null && planeSpec.planeName === 'xy' && isZeroVec3(planeSpec.rot)) {
+        lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${suffix}`);
+        lines.push(`hole ${id} d=${fmtNum(boreR * 2)} through=true at=${fmtVec3([origin[0], origin[1], 0])}`);
+        const tSuffix = transformSuffix(rot, at);
+        if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
+      } else {
+        lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${transformSuffix(rot, at)}${suffix}`);
+      }
       continue;
     }
 
@@ -728,6 +880,16 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const { id, suffix } = lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
+
+      if (node.axis !== 'x') {
+        const dome = tryDetectDomeLoop(skNode, params);
+        if (dome) {
+          const wallArg = dome.wall !== undefined ? ` wall=${fmtNum(dome.wall)}` : '';
+          const angleArg = Math.abs(angle - 360) > 1e-4 ? ` angle=${fmtNum(angle)}` : '';
+          lines.push(`dome ${id} r=${fmtNum(dome.r)}${wallArg}${angleArg}${transformSuffix(rot, at)}${suffix}`);
+          continue;
+        }
+      }
 
       // Recognize full torus emitted by compiler (`circle` at `[R, 0]` revolved 360°)
       if (skNode.profile === 'circle' && Math.abs(angle - 360) < 1e-4) {
@@ -786,6 +948,37 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
 
+      const rawPts3 = node.path.controlPoints;
+      const innerHoleR = skNode.profile === 'circle' ? tryDetectConcentricHoleRadius(skNode, params) : null;
+      if (skNode.profile === 'circle' && innerHoleR !== null && rawPts3.length >= 2) {
+        const outerR = numDim(skNode.radius, params, 5);
+        const wall = outerR - innerHoleR;
+        if (wall > 0 && outerR > wall + 0.1 - 1e-5) {
+          const filleted = tryDecompileFilletedPolylinePath(node.path);
+          const isSmoothCubic =
+            !filleted &&
+            node.path.degree === 3 &&
+            (rawPts3.length - 1) % 3 === 0 &&
+            rawPts3.length >= 4 &&
+            node.path.weights.every((w) => Math.abs(w - 1) < 1e-6);
+          const pts3 = filleted
+            ? filleted.points
+            : isSmoothCubic
+              ? rawPts3.filter((_, idx) => idx % 3 === 0)
+              : rawPts3;
+          const pathOptArg = filleted
+            ? ` corner_r=${fmtNum(filleted.cornerR)}`
+            : isSmoothCubic
+              ? ' smooth=true'
+              : '';
+          const ptsStr = pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ');
+          lines.push(
+            `pipe ${id} path=[${ptsStr}] r=${fmtNum(outerR)} wall=${fmtNum(wall)}${pathOptArg}${transformSuffix(rot, at)}${suffix}`,
+          );
+          continue;
+        }
+      }
+
       const profId = `sk_${sketchSeq++}`;
       const profPlane = skNode.plane;
       const profPlaneSpec = detectPlaneSpec(profPlane);
@@ -797,7 +990,6 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       lines.push(`sketch ${profId} on ${profPlaneSpec.planeName}${profAtArg}${profRotArg}:`);
       lines.push(...emitSketchPrimitiveLines(skNode, params));
 
-      const rawPts3 = node.path.controlPoints;
       if (rawPts3.length >= 2) {
         const pathId = `sk_${sketchSeq++}`;
         const filleted = tryDecompileFilletedPolylinePath(node.path);

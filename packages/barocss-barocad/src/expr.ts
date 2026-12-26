@@ -3,14 +3,69 @@ type ExprToken =
   | { kind: 'id'; value: string }
   | { kind: 'op'; value: string };
 
-const EXPR_FUNCS: ReadonlyMap<string, (...args: number[]) => number> = new Map([
-  ['sin', (x) => Math.sin(x)],
-  ['cos', (x) => Math.cos(x)],
-  ['tan', (x) => Math.tan(x)],
-  ['sqrt', (x) => Math.sqrt(x)],
-  ['abs', (x) => Math.abs(x)],
-  ['min', (...xs) => Math.min(...xs)],
-  ['max', (...xs) => Math.max(...xs)],
+interface ExprFuncSpec {
+  readonly minArgs: number;
+  readonly maxArgs: number;
+  readonly eval: (...args: number[]) => number;
+}
+
+const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, ExprFuncSpec>([
+  ['sin', { minArgs: 1, maxArgs: 1, eval: (x) => Math.sin(x) }],
+  ['cos', { minArgs: 1, maxArgs: 1, eval: (x) => Math.cos(x) }],
+  [
+    'tan',
+    {
+      minArgs: 1,
+      maxArgs: 1,
+      eval: (x) => {
+        const c = Math.cos(x);
+        if (Math.abs(c) < 1e-12) throw new Error(`Domain error in tan(${x}): undefined at odd multiples of PI/2`);
+        return Math.sin(x) / c;
+      },
+    },
+  ],
+  [
+    'asin',
+    {
+      minArgs: 1,
+      maxArgs: 1,
+      eval: (x) => {
+        if (x < -1 || x > 1) throw new Error(`Domain error in asin(${x}): argument must be in [-1, 1]`);
+        return Math.asin(x);
+      },
+    },
+  ],
+  [
+    'acos',
+    {
+      minArgs: 1,
+      maxArgs: 1,
+      eval: (x) => {
+        if (x < -1 || x > 1) throw new Error(`Domain error in acos(${x}): argument must be in [-1, 1]`);
+        return Math.acos(x);
+      },
+    },
+  ],
+  ['atan2', { minArgs: 2, maxArgs: 2, eval: (y, x) => Math.atan2(y, x) }],
+  [
+    'sqrt',
+    {
+      minArgs: 1,
+      maxArgs: 1,
+      eval: (x) => {
+        if (x < 0) throw new Error(`Domain error in sqrt(${x}): argument must be >= 0`);
+        return Math.sqrt(x);
+      },
+    },
+  ],
+  ['abs', { minArgs: 1, maxArgs: 1, eval: (x) => Math.abs(x) }],
+  ['min', { minArgs: 1, maxArgs: Infinity, eval: (...xs) => Math.min(...xs) }],
+  ['max', { minArgs: 1, maxArgs: Infinity, eval: (...xs) => Math.max(...xs) }],
+  ['floor', { minArgs: 1, maxArgs: 1, eval: (x) => Math.floor(x) }],
+  ['ceil', { minArgs: 1, maxArgs: 1, eval: (x) => Math.ceil(x) }],
+  ['round', { minArgs: 1, maxArgs: 1, eval: (x) => Math.round(x) }],
+  ['rad', { minArgs: 1, maxArgs: 1, eval: (deg) => (deg * Math.PI) / 180 }],
+  ['deg', { minArgs: 1, maxArgs: 1, eval: (rad) => (rad * 180) / Math.PI }],
 ]);
 
 function tokenizeExpr(raw: string): ExprToken[] {
@@ -48,8 +103,22 @@ function tokenizeExpr(raw: string): ExprToken[] {
   return out;
 }
 
+function lookupEnvValue(
+  env: Readonly<Record<string, number>> | ReadonlyMap<string, number>,
+  name: string,
+): number | undefined {
+  if (env instanceof Map) {
+    return env.has(name) ? env.get(name) : undefined;
+  }
+  const rec = env as Readonly<Record<string, number>>;
+  return Object.prototype.hasOwnProperty.call(rec, name) ? rec[name] : undefined;
+}
+
 /** Pure recursive-descent arithmetic evaluator (zero `eval` / `Function`). */
-export function evaluateBarocadExpr(raw: string, env: Readonly<Record<string, number>>): number {
+export function evaluateBarocadExpr(
+  raw: string,
+  env: Readonly<Record<string, number>> | ReadonlyMap<string, number>,
+): number {
   const tokens = tokenizeExpr(raw.trim());
   if (tokens.length === 0) throw new Error('Empty expression');
   let pos = 0;
@@ -109,8 +178,8 @@ export function evaluateBarocadExpr(raw: string, env: Readonly<Record<string, nu
       consume();
       const name = tok.value;
       if (peek()?.kind === 'op' && peek()!.value === '(') {
-        const fn = EXPR_FUNCS.get(name.toLowerCase());
-        if (!fn) throw new Error(`Unknown function "${name}"`);
+        const spec = EXPR_FUNCS.get(name.toLowerCase());
+        if (!spec) throw new Error(`Unknown function "${name}"`);
         consume();
         const args: number[] = [];
         if (!(peek()?.kind === 'op' && peek()!.value === ')')) {
@@ -122,14 +191,25 @@ export function evaluateBarocadExpr(raw: string, env: Readonly<Record<string, nu
         }
         const close = consume();
         if (!close || close.kind !== 'op' || close.value !== ')') throw new Error(`Missing ")" after ${name}(...)`);
-        if (args.length === 0) throw new Error(`Function "${name}" requires at least 1 argument`);
-        const res = fn(...args);
+        if (args.length < spec.minArgs || args.length > spec.maxArgs) {
+          const expected = spec.minArgs === spec.maxArgs ? `${spec.minArgs}` : `at least ${spec.minArgs}`;
+          throw new Error(`Function "${name}" requires ${expected} argument${spec.minArgs === 1 && spec.maxArgs === 1 ? '' : 's'}, got ${args.length}`);
+        }
+        for (const a of args) {
+          if (!Number.isFinite(a)) throw new Error(`Non-finite argument to ${name}(...)`);
+        }
+        const res = spec.eval(...args);
         if (!Number.isFinite(res)) throw new Error(`Non-finite result from ${name}(...)`);
         depth--;
         return res;
       }
       if (name.toLowerCase() === 'pi') { depth--; return Math.PI; }
-      if (Object.prototype.hasOwnProperty.call(env, name)) { depth--; return env[name]; }
+      const val = lookupEnvValue(env, name);
+      if (val !== undefined) {
+        if (!Number.isFinite(val)) throw new Error(`Non-finite value for "${name}"`);
+        depth--;
+        return val;
+      }
       throw new Error(`Unknown parameter "${name}"`);
     }
     throw new Error(`Unexpected token "${tok.value}" in "${raw}"`);
