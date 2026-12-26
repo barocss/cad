@@ -75,6 +75,8 @@ test('compiles multi-part Bugatti script with material, render, part/place, and 
   for (const body of evalRes.bodies) {
     assert.ok(body.mesh.positions.length > 0, `expected mesh for ${body.key}`);
     assert.ok(Number.isFinite(body.volume) && body.volume > 0, `expected positive volume for ${body.key}, got ${body.volume}`);
+    assert.ok(res.doc.bodies?.[body.key], `expected doc.bodies entry for evaluated body key "${body.key}"`);
+    assert.ok(res.render.bodyAppearances?.[body.key], `expected render.bodyAppearances entry for evaluated body key "${body.key}"`);
   }
 });
 
@@ -107,6 +109,16 @@ test('updateBarocadParam round-trips wheel_r and increases evaluated B-Rep volum
   // Non-finite parameter updates are ignored safely
   assert.equal(updateBarocadParam(BUGATTI_MULTI_PART, 'wheel_r', Number.NaN), BUGATTI_MULTI_PART);
   assert.equal(updateBarocadParam(BUGATTI_MULTI_PART, 'wheel_r', Number.POSITIVE_INFINITY), BUGATTI_MULTI_PART);
+
+  // Preserves `//` comments, `#` comments, and `[min..max]` ranges
+  assert.equal(
+    updateBarocadParam('param offset = 10 // wheel offset\nbox b size=[10,10,10]', 'offset', 15),
+    'param offset = 15 // wheel offset\nbox b size=[10,10,10]',
+  );
+  assert.equal(
+    updateBarocadParam('param wall = 4 # min thickness\nbox b size=[10,10,10]', 'wall', 6.5),
+    'param wall = 6.5 # min thickness\nbox b size=[10,10,10]',
+  );
 });
 
 test('compiles smooth loft and mirror across xz into valid B-Rep solids', () => {
@@ -135,6 +147,10 @@ mirror full_pod from half_pod across xz
   assert.ok(evalRes.bodies.length >= 1);
   const totalVol = evalRes.bodies.reduce((acc, b) => acc + (b.volume ?? 0), 0);
   assert.ok(totalVol > 1000, `expected mirrored loft total volume > 1000, got ${totalVol}`);
+  for (const body of evalRes.bodies) {
+    assert.ok(res.doc.bodies?.[body.key], `expected doc.bodies entry for mirrored loft key "${body.key}"`);
+    assert.ok(res.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances entry for mirrored loft key "${body.key}"`);
+  }
 });
 
 test('compiles revolve and all solid primitives (box, cylinder, sphere, cone, torus)', () => {
@@ -224,8 +240,11 @@ test('evaluateBarocadExpr is safe (zero eval) and rejects invalid/malicious expr
   assert.throws(() => evaluateBarocadExpr('evil(1)', {}), /Unknown function/);
   assert.throws(() => evaluateBarocadExpr('process.exit(1)', {}), /Unexpected character|Unknown/);
   assert.throws(() => evaluateBarocadExpr('constructor', {}), /Unknown parameter/);
+  assert.throws(() => evaluateBarocadExpr('constructor(1)', {}), /Unknown function "constructor"/);
+  assert.throws(() => evaluateBarocadExpr('toString(1)', {}), /Unknown function "toString"/);
   assert.throws(() => evaluateBarocadExpr('1; 2', {}), /Unexpected character/);
   assert.throws(() => evaluateBarocadExpr('('.repeat(70) + '1' + ')'.repeat(70), {}), /nesting too deep/);
+  assert.throws(() => evaluateBarocadExpr('-'.repeat(20000) + '1', {}), /nesting too deep/);
 });
 
 test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and BAROCAD_SYSTEM_PROMPT work cleanly', () => {

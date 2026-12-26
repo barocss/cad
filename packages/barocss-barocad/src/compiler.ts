@@ -44,9 +44,9 @@ export function stripBarocadBlock(markdown: string): string {
 export function updateBarocadParam(source: string, name: string, newValue: number): string {
   if (!Number.isFinite(newValue)) return source;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^(\\s*param\\s+${escaped}\\s*=\\s*)([^\\[#\\r\\n]+)(.*)$`, 'm');
+  const re = new RegExp(`^(\\s*param\\s+${escaped}\\s*=\\s*)([^\\r\\n]*?)(\\s*(?:\\[|#|\\/\\/)[^\\r\\n]*)?$`, 'm');
   const formatted = Number.isInteger(newValue) ? String(newValue) : String(Math.round(newValue * 1000) / 1000);
-  return source.replace(re, (_m, prefix: string, _oldVal: string, rest: string) => `${prefix}${formatted}${rest ? ` ${rest.trimStart()}` : ''}`);
+  return source.replace(re, (_m, prefix: string, _oldVal: string, rest?: string) => `${prefix}${formatted}${rest ? ` ${rest.trimStart()}` : ''}`);
 }
 
 /** Builds a clean `.barocad` download filename from a document name. */
@@ -885,7 +885,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const bodyLooks: Record<string, { name: string; color?: string }> = {};
   const bodyAppearances: Record<string, BarocadBodyAppearanceSpec> = {};
   for (const [id, rec] of emittedBodies) {
-    const key = bodyKey({ node: rec.rootIdx, side: 'solid' }, doc.nodes);
+    const key = bodyKey({ node: rec.nodeIdx, side: 'solid' }, doc.nodes);
     bodyLooks[key] = { name: id, ...(rec.color ? { color: rec.color } : {}) };
     if (rec.material) {
       bodyAppearances[key] = {

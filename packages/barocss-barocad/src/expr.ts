@@ -3,15 +3,15 @@ type ExprToken =
   | { kind: 'id'; value: string }
   | { kind: 'op'; value: string };
 
-const EXPR_FUNCS: Readonly<Record<string, (...args: number[]) => number>> = {
-  sin: (x) => Math.sin(x),
-  cos: (x) => Math.cos(x),
-  tan: (x) => Math.tan(x),
-  sqrt: (x) => Math.sqrt(x),
-  abs: (x) => Math.abs(x),
-  min: (...xs) => Math.min(...xs),
-  max: (...xs) => Math.max(...xs),
-};
+const EXPR_FUNCS: ReadonlyMap<string, (...args: number[]) => number> = new Map([
+  ['sin', (x) => Math.sin(x)],
+  ['cos', (x) => Math.cos(x)],
+  ['tan', (x) => Math.tan(x)],
+  ['sqrt', (x) => Math.sqrt(x)],
+  ['abs', (x) => Math.abs(x)],
+  ['min', (...xs) => Math.min(...xs)],
+  ['max', (...xs) => Math.max(...xs)],
+]);
 
 function tokenizeExpr(raw: string): ExprToken[] {
   const out: ExprToken[] = [];
@@ -83,12 +83,13 @@ export function evaluateBarocadExpr(raw: string, env: Readonly<Record<string, nu
   };
 
   const parseUnary = (): number => {
-    if (peek()?.kind === 'op' && (peek()!.value === '+' || peek()!.value === '-')) {
-      const op = consume()!.value;
-      const val = parseUnary();
-      return op === '-' ? -val : val;
+    let sign = 1;
+    let unaryCount = 0;
+    while (peek()?.kind === 'op' && (peek()!.value === '+' || peek()!.value === '-')) {
+      if (++unaryCount > 64) throw new Error('Expression nesting too deep');
+      if (consume()!.value === '-') sign = -sign;
     }
-    return parsePrimary();
+    return sign * parsePrimary();
   };
 
   const parsePrimary = (): number => {
@@ -108,7 +109,7 @@ export function evaluateBarocadExpr(raw: string, env: Readonly<Record<string, nu
       consume();
       const name = tok.value;
       if (peek()?.kind === 'op' && peek()!.value === '(') {
-        const fn = EXPR_FUNCS[name.toLowerCase()];
+        const fn = EXPR_FUNCS.get(name.toLowerCase());
         if (!fn) throw new Error(`Unknown function "${name}"`);
         consume();
         const args: number[] = [];
