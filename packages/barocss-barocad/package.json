@@ -1,0 +1,55 @@
+{
+  "name": "@barocss/barocad",
+  "version": "0.5.108",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "BaroCAD v2 declarative parametric CAD + PBR Render DSL parser, safe expression evaluator, and StudioDoc B-Rep compiler",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-barocad"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-barocad#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:library": "node ../../scripts/build-workspace-tsc.mjs --clean-dist",
+    "type-check": "tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-barocad.tsbuildinfo",
+    "lint": "eslint src test",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad-model": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.4",
+    "typescript": "5.9.2"
+  }
+}

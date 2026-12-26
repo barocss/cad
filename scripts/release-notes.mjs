@@ -29,6 +29,7 @@ export const PUBLISHABLE_PACKAGES = Object.freeze([
   'packages/barocss-cad-model',
   'packages/barocss-cad-drawing',
   'packages/barocss-cad-agent',
+  'packages/barocss-barocad',
   'packages/barocss-plugin-runtime',
   'packages/barocss-cad-cli',
 ]);

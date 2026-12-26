@@ -76,6 +76,7 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', tsconfig: 'tsconfig.src.json', deps: ['barocss-cad', 'barocss-cad-solver', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics'] },
   { id: 'barocss-cad-drawing', dir: 'packages/barocss-cad-drawing', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-cad-model'] },
   { id: 'barocss-cad-agent', dir: 'packages/barocss-cad-agent', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-drawing'] },
+  { id: 'barocss-barocad', dir: 'packages/barocss-barocad', tsconfig: 'tsconfig.json', deps: ['barocss-cad-model'] },
   { id: 'barocss-plugin-plm-streaming', dir: 'packages/barocss-plugin-plm-streaming', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-ai-diff', dir: 'packages/barocss-plugin-ai-diff', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-mold-plastics', dir: 'packages/barocss-plugin-mold-plastics', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },

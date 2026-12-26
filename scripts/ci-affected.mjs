@@ -77,7 +77,7 @@ const SUITE_PATH_TRIGGERS = Object.freeze([
   { suite: 'cad-cli-1', prefixes: ['packages/barocss-cad-cli/', 'packages/barocss-cad-agent/'] },
   { suite: 'cad-cli-2', prefixes: ['packages/barocss-cad-cli/', 'packages/barocss-cad-agent/'] },
   { suite: 'cad-cli-3', prefixes: ['packages/barocss-cad-cli/', 'packages/barocss-cad-agent/'] },
-  { suite: 'cad-separated-packages', prefixes: ['packages/barocss-cad-solver/', 'packages/barocss-cad-drawing/', 'packages/barocss-cad-agent/', 'packages/barocss-cad-cae/'] },
+  { suite: 'cad-separated-packages', prefixes: ['packages/barocss-cad-solver/', 'packages/barocss-cad-drawing/', 'packages/barocss-cad-agent/', 'packages/barocss-barocad/', 'packages/barocss-cad-cae/'] },
   { suite: 'plugin-plm-streaming', prefixes: ['packages/barocss-plugin-plm-streaming/'] },
   { suite: 'plugin-wave2', prefixes: ['packages/barocss-plugin-ai-diff/', 'packages/barocss-plugin-mold-plastics/'] },
   { suite: 'plugin-convergent-mesh', prefixes: ['packages/barocss-plugin-convergent-mesh/'] },

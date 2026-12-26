@@ -5,7 +5,8 @@ import { auditSdkManifests, NODE_ONLY_SDKS, PUBLIC_BROWSER_SDKS, PUBLIC_SDKS } f
 test('#2918 #3229 auditSdkManifests verifies all 20 public MIT SDK & plugin packages are publish-ready, lockstep non-0.0.0 SemVer, dependency-clean, and layer-safe', () => {
   const report = auditSdkManifests();
   assert.equal(report.results.length, PUBLIC_SDKS.length);
-  assert.equal(PUBLIC_SDKS.length, 23);
+  assert.equal(PUBLIC_SDKS.length, 24);
+  assert.ok(PUBLIC_SDKS.includes('packages/barocss-barocad'));
   assert.ok(PUBLIC_SDKS.includes('packages/barocss-plugin-runtime'));
   assert.deepEqual(NODE_ONLY_SDKS, ['packages/barocss-cad-cli']);
   assert.equal(report.ok, true, `Expected all public SDK manifests to pass, got: ${report.errors.join('; ')}`);
