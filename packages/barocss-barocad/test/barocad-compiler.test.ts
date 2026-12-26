@@ -1736,3 +1736,68 @@ subassembly loop:
     assert.match(selfCycle.errors.join(' '), /Cyclic subassembly reference detected/i);
   }
 });
+
+test('v6 critic regressions: off-origin thread default/disjoint refusal, thin-sheet emboss back-face guard, and duplicate template isolation', () => {
+  // 1. Off-origin shaft with omitted `at=` threads at shaft bbox center (single connected solid, +dVol)
+  const offOriginVol = Math.PI * 5 * 5 * 12;
+  const offOriginRes = compileBarocad(`
+cylinder shaft r=5 h=12 at=[40, 0, 0]
+thread shaft d=10 pitch=2 length=6
+`);
+  assert.equal(offOriginRes.ok, true, offOriginRes.ok ? '' : offOriginRes.errors.join('; '));
+  if (!offOriginRes.ok) return;
+  const offOriginEval = evaluateDoc(offOriginRes.doc, 1);
+  assert.equal(offOriginEval.ok, true);
+  if (!offOriginEval.ok) return;
+  assert.equal(offOriginEval.bodies.length, 1);
+  assert.equal(offOriginEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+  assert.ok(offOriginEval.bodies[0].volume > offOriginVol + 15, 'off-origin thread must strictly increase shaft volume');
+  const cx = (offOriginEval.bodies[0].mesh.bounds.min[0] + offOriginEval.bodies[0].mesh.bounds.max[0]) / 2;
+  assert.ok(Math.abs(cx - 40) < 0.1, `off-origin threaded shaft must stay centered at x=40, got ${cx}`);
+
+  // 2. Disjoint thread `at=[200, 0, 0]` refused cleanly
+  const disjointRes = compileBarocad(`
+cylinder shaft r=5 h=12 at=[40, 0, 0]
+thread shaft d=10 pitch=2 length=6 at=[200, 0, 0]
+`);
+  assert.equal(disjointRes.ok, false);
+  if (!disjointRes.ok) {
+    assert.match(disjointRes.errors.join(' '), /does not intersect target body bounds/i);
+  }
+
+  // 3. Thin-sheet (0.15 mm) emboss on top face must NOT punch through back face (minZ stays -0.075)
+  const thinRes = compileBarocad(`
+box sheet size=[30, 15, 0.15]
+emboss sheet text="V6" depth=0.6 size=5 face=top
+`);
+  assert.equal(thinRes.ok, true, thinRes.ok ? '' : thinRes.errors.join('; '));
+  if (!thinRes.ok) return;
+  const thinEval = evaluateDoc(thinRes.doc, 1);
+  assert.equal(thinEval.ok, true);
+  if (!thinEval.ok) return;
+  assert.equal(thinEval.bodies.length, 1);
+  assert.equal(thinEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+  assert.ok(
+    Math.abs(thinEval.bodies[0].mesh.bounds.min[2] - (-0.075)) < 1e-4,
+    `thin-sheet emboss must preserve minZ=-0.075 (zero back-face punch-through), got ${thinEval.bodies[0].mesh.bounds.min[2]}`,
+  );
+  assert.ok(
+    Math.abs(thinEval.bodies[0].mesh.bounds.max[2] - 0.675) < 1e-3,
+    `thin-sheet emboss must raise maxZ to 0.675, got ${thinEval.bodies[0].mesh.bounds.max[2]}`,
+  );
+
+  // 4. Duplicate part/part, subassembly/subassembly, and colliding part/subassembly refused with zero leaked statements
+  const dupCases = [
+    `part dup:\n  box a size=[10, 10, 10]\npart dup:\n  box b size=[20, 20, 20]`,
+    `part p:\n  box a size=[10, 10, 10]\nsubassembly s:\n  place p at=[0, 0, 0]\nsubassembly s:\n  place p at=[20, 0, 0]`,
+    `part dup:\n  box a size=[10, 10, 10]\nsubassembly dup:\n  place a at=[0, 0, 0]\n  mate m fastened a a`,
+  ];
+  for (const src of dupCases) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected duplicate template refusal for:\n${src}`);
+    if (!r.ok) {
+      assert.equal(r.errors.length, 1, `rejected block body lines must not leak extra errors, got: ${r.errors.join(' | ')}`);
+      assert.match(r.errors[0], /Duplicate template name/i);
+    }
+  }
+});

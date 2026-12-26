@@ -57,6 +57,7 @@ Robustness rules:
 - Primitives are centered at [0,0,0] before rot (degrees) and at=[x,y,z]. On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
 - Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay 100% manifold across parameter ranges!
 - Use \`sweep\` for tubes/pipes/handles, \`loft\` across 2+ sketches for sculpted hulls, \`draft\` for molded walls, and \`mirror\` across \`xz\` for symmetry.
+- For internal threads (\`thread ... internal=true\`), apply directly to a solid or tap-drilled (\`d - pitch\`) hole rather than pre-drilling at exact nominal diameter \`d\`.
 - If a \`part\` is referenced by \`place\`, it acts as a reusable template; otherwise it is emitted in place.
 
 Example:

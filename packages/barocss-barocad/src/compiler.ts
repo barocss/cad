@@ -1312,6 +1312,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   let currentSubassembly: SubassemblyTemplate | null = null;
   let currentStudy: StudyBlock | null = null;
   let inRenderBlock = false;
+  let skipRejectedBlock = false;
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNo = i + 1;
@@ -1319,6 +1320,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     const text = uncommented.trim();
     if (!text) continue;
     const indent = uncommented.length - uncommented.trimStart().length;
+
+    if (skipRejectedBlock && indent > 0) continue;
+    skipRejectedBlock = false;
 
     if (inRenderBlock && indent > 0) {
       renderLines.push({ lineNo, indent, text });
@@ -1383,8 +1387,10 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     const subasmMatch = text.match(/^subassembly\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
     if (subasmMatch) {
       const [, name, restRaw] = subasmMatch;
-      if (partTemplates.has(name)) {
-        errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a part)`);
+      if (partTemplates.has(name) || subassemblyTemplates.has(name)) {
+        const existingKind = partTemplates.has(name) ? 'part' : 'subassembly';
+        errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a ${existingKind})`);
+        skipRejectedBlock = true;
         continue;
       }
       const kv = parseKvArgs(restRaw.replace(/:$/, ''));
@@ -1406,8 +1412,10 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     const partMatch = text.match(/^part\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
     if (partMatch) {
       const [, name, restRaw] = partMatch;
-      if (subassemblyTemplates.has(name)) {
-        errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a subassembly)`);
+      if (partTemplates.has(name) || subassemblyTemplates.has(name)) {
+        const existingKind = partTemplates.has(name) ? 'part' : 'subassembly';
+        errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a ${existingKind})`);
+        skipRejectedBlock = true;
         continue;
       }
       const kv = parseKvArgs(restRaw.replace(/:$/, ''));
@@ -2077,7 +2085,27 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
           if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
             throw new Error(`Invalid thread axis "${kv.axis}" (expected x | y | z)`);
           }
-          const at = parseVec3(kv.at, env, [0, 0, 0]);
+          const slice = evaluateTargetSlice(target.nodeIdx);
+          if (!slice.ok) {
+            throw new Error(`Could not evaluate "${targetId}" for thread placement: ${slice.errorMessage}`);
+          }
+          const b = slice.body.mesh.bounds;
+          const at: [number, number, number] = kv.at !== undefined
+            ? parseVec3(kv.at, env, [0, 0, 0])
+            : [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+          const halfX = axisRaw === 'x' ? length / 2 : d / 2;
+          const halfY = axisRaw === 'y' ? length / 2 : d / 2;
+          const halfZ = axisRaw === 'z' ? length / 2 : d / 2;
+          const overlapsTarget =
+            at[0] + halfX > b.min[0] + 1e-6 &&
+            at[0] - halfX < b.max[0] - 1e-6 &&
+            at[1] + halfY > b.min[1] + 1e-6 &&
+            at[1] - halfY < b.max[1] - 1e-6 &&
+            at[2] + halfZ > b.min[2] + 1e-6 &&
+            at[2] - halfZ < b.max[2] - 1e-6;
+          if (!overlapsTarget) {
+            throw new Error(`thread on "${targetId}" does not intersect target body bounds`);
+          }
           const axisRot: [number, number, number] =
             axisRaw === 'x' ? [0, 90, 0] : axisRaw === 'y' ? [-90, 0, 0] : [0, 0, 0];
 
@@ -2159,7 +2187,11 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             throw new Error(`Could not evaluate "${targetId}" for ${op} face placement: ${slice.errorMessage}`);
           }
           const bounds = slice.body.mesh.bounds;
-          const margin = Math.min(0.2, Math.max(0.05, depth * 0.5));
+          const normalAxisIdx: 0 | 1 | 2 =
+            faceRaw === 'front' || faceRaw === 'back' ? 0 : faceRaw === 'left' || faceRaw === 'right' ? 1 : 2;
+          const faceSpan = Math.max(1e-6, bounds.max[normalAxisIdx] - bounds.min[normalAxisIdx]);
+          const baseMargin = Math.min(0.2, Math.max(0.05, depth * 0.5));
+          const margin = op === 'emboss' ? Math.min(baseMargin, faceSpan * 0.45) : baseMargin;
           const plane = op === 'emboss'
             ? buildFacePlane(bounds, faceRaw, -margin)
             : buildFacePlane(bounds, faceRaw, -depth);
