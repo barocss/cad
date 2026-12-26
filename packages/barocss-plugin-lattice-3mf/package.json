@@ -1,6 +1,6 @@
 {
   "name": "@barocss/plugin-lattice-3mf",
-  "version": "0.5.114",
+  "version": "0.5.115",
   "private": false,
   "type": "module",
   "sideEffects": false,

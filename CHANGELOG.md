@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.115] - 2026-12-26
+
+### Added (`@barocss/barocad`)
+- **BaroCAD v9 Involute Gear Tooth `phase=<deg>`, Automatic Spanning-Tree Contact-Gear Mesh Phase Solver, `compiled.gears` Metadata & `mate ... gear` (#5564)**: Added involute gear tooth angular `phase=<deg>` rotation, an automatic spanning-tree contact-gear mesh tooth phase solver ($u_1 + u_2 \equiv 0.5 \pmod 1$) delivering `0.000000 mm³` B-Rep intersection across planetary and prime gear trains, `compiled.gears` pitch/axis/phase metadata export, and `mate ... gear` kinematic gear coupling with lossless `StudioDoc` ↔ BaroCAD round-trip parity.
+
 ## [0.5.114] - 2026-12-26
 
 ### Added (`@barocss/barocad`)
