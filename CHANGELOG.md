@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.113] - 2026-12-26
+
+### Added (`@barocss/barocad`, `@barocss/cad`)
+- **BaroCAD v7 Analytic `corner_r` Pipe/Frame Sweep, Grazing `subtract` Micro-Shift Recovery & STEP `CLOSED_SHELL` Manifold Gate (#5550)**: Added `path ... corner_r=<mm>` exact straight + circular torus-elbow `O(N)` analytic pipe/frame sweep supporting open paths, zero-leg S/C/3D-twist transitions, and closed wrap-around loops with `1:1` decompiler round-trip parity, added `25 µm` grazing/tangent `subtract` micro-shift recovery with explicit shift warning diagnostics, and enforced a STEP AP214/AP242 `CLOSED_SHELL` `.T.`/`.F.` dual-use `EDGE_CURVE` manifold verification gate.
+
+### Fixed (`@barocss/cad`, `@barocss/cad-model`, `@barocss/barocad`)
+- **`smoothDisplayMesh` 4 MB Packet Budget Cascade & Dielectric-vs-Metal PBR Prompt Realism (#5549)**: Raised `@barocss/cad-model` `smoothDisplayMesh` packet budget to 4 MB with a `q = 24 / 16 / 12` tier cascade and enforced the `@barocss/barocad` dielectric-vs-metal PBR prompt realism rule.
+- **NURBS `surface-revolution` Poles/Signed Arc Center, Boundary `surfaceIsoclines` & Class-A Biharmonic/`G2`/`G3` Surfacing (#5548, refs #5233, #5209, #5210)**: Accepted axial poles on partial wedges with signed meridian arc centers in `surface-revolution`, added domain-boundary mold parting lines and fair per-component `maxPoints` budgeting in `surfaceIsoclines`, and added Class-A `fairSurface` 4th-order biharmonic descent, `C0`/`C1` interior multi-knot curvature comb/zebra diagnostics, and fan-patch `G2`/`G3` boundary matching.
+- **STEP Missing/Empty PMI `targetFaceId` Guard & Coplanar `imprintContactFootprint` Clipping (#5547, refs #5203, #5204)**: Guarded missing or empty PMI `targetFaceId` references in `exportStep` with `BrepError('INPUT')` and clipped overhanging, enclosing, and flush coplanar mating footprints in `imprintContactFootprint`.
+
 ## [0.5.112] - 2026-12-26
 
 ### Added (`@barocss/barocad`)
