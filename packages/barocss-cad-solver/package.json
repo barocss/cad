@@ -1,6 +1,6 @@
 {
   "name": "@barocss/cad-solver",
-  "version": "0.5.110",
+  "version": "0.5.111",
   "private": false,
   "type": "module",
   "sideEffects": false,

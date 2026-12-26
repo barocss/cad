@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.111] - 2026-12-26
+
+### Added (`@barocss/barocad`)
+- **BaroCAD v5 Selective Edge Filters, Smooth 3D Spline Paths, Angled Sketch Planes, Incremental Evaluation & Fast Watertight Shell Fallback (#5543)**: Added selective edge filters (`edges=all|top|bottom|vertical|outer`) on `fillet` and `chamfer` with strict vertical edge thresholds and 0-match diagnostics, smooth 3D spline `path` sweeps and angled sketch planes (`rot`/`tilt`) with exact `decompileStudioDocToBarocad` round-trip parity, incremental minimal-dependency sub-doc slice evaluation with root-cause kernel error surfacing, and a fast watertight offset-loft `shell` fallback with strict thickness and plane orientation guards.
+
 ## [0.5.110] - 2026-12-26
 
 ### Added (`@barocss/barocad`)
