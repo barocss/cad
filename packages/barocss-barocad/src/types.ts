@@ -113,6 +113,7 @@ export interface BarocadGearInstanceSpec {
   readonly teeth: number;
   readonly module: number;
   readonly pitchRadius: number;
+  readonly internal?: boolean;
   readonly center: readonly [number, number, number];
   readonly axis: readonly [number, number, number];
   readonly meshingWith: readonly BarocadGearMeshingPeerSpec[];

@@ -260,9 +260,14 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
 
   assert.equal(buildBarocadDownloadFilename('My Bugatti.step'), 'My-Bugatti.barocad');
   assert.equal(buildBarocadDownloadFilename('   '), 'model.barocad');
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v9 DSL Grammar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('BaroCAD v10 DSL Grammar'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('let <name> = <expr>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('gear '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('internal=true'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('rack '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('spline '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('strut '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('open=[top, bottom]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[phase=<deg>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('orbit_r + (planet_teeth/2 + 1)*module + 3'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('pipe '));
@@ -275,7 +280,7 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('subassembly '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.06..0.18'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.82..0.96'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 105, `expected BAROCAD_SYSTEM_PROMPT <= 105 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 106, `expected BAROCAD_SYSTEM_PROMPT <= 106 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`);
   const exBlock = extractBarocadBlock(BAROCAD_SYSTEM_PROMPT);
   assert.ok(exBlock);
   const exCompiled = compileBarocad(exBlock);
@@ -3346,5 +3351,690 @@ gear c3 teeth=12 module=2 h=8 at=[d * 0.5, d * sqrt(3) / 2, 0]
     'gear a teeth=12 module=2 h=6\ngear b teeth=12 module=2 h=6 at=[26,0,0]\nmate m gear a b bogus=1',
   ]) {
     assert.equal(compileBarocad(badMate).ok, false, `expected refusal for:\n${badMate}`);
+  }
+});
+
+test('v10.1: internal ring gear (gear ... internal=true) + full 5-gear epicyclic planetary gearbox (sun=18, 3x planet=12, ring=42) achieve 0.000000 mm³ B-Rep overlap across all 360° and 6/6 pairs', () => {
+  // 1. Standalone 2-node 0-boolean lowering & quantitative annular volume bounds + round-trip parity
+  const ringSrc = 'gear housing_ring teeth=42 module=2 h=8 internal=true rim=6 pressure_angle=22 phase=-3.2';
+  const ringRes = compileBarocad(ringSrc);
+  assert.equal(ringRes.ok, true, ringRes.ok ? '' : ringRes.errors.join('; '));
+  if (!ringRes.ok) return;
+  assert.equal(ringRes.nodeCount, 2, 'internal ring gear must compile to 2 nodes (circle sketch with hole + extrude)');
+  assert.equal(ringRes.doc.nodes[0].kind, 'sketch');
+  if (ringRes.doc.nodes[0].kind === 'sketch') {
+    assert.equal(ringRes.doc.nodes[0].profile, 'circle');
+    assert.equal(ringRes.doc.nodes[0].holes?.length, 1);
+  }
+  assert.equal(ringRes.gears.length, 1);
+  assert.equal(ringRes.gears[0].internal, true);
+  assert.equal(ringRes.gears[0].pitchRadius, 42);
+
+  const ringEv = evaluateDoc(ringRes.doc, 1);
+  assert.equal(ringEv.ok, true);
+  if (!ringEv.ok) return;
+  const ringBody = ringEv.bodies[0];
+  assert.equal(ringBody.mesh.edges.filter((e) => e.boundary).length, 0, 'internal ring gear must have 0 boundary edges');
+  // R_tip_in = 42 - 2 = 40, R_root_out = 42 + 2.5 = 44.5, R_outer = 44.5 + 6 = 50.5, h = 8
+  const minSolidVol = Math.PI * (50.5 ** 2 - 44.5 ** 2) * 8;
+  const maxSolidVol = Math.PI * (50.5 ** 2 - 40 ** 2) * 8;
+  assert.ok(
+    (ringBody.volume ?? 0) > minSolidVol + 1500 && (ringBody.volume ?? 0) < maxSolidVol - 1500,
+    `expected ring volume strictly inside (${minSolidVol.toFixed(1)}, ${maxSolidVol.toFixed(1)}), got ${ringBody.volume}`,
+  );
+  assert.ok(Math.abs(ringBody.mesh.bounds.max[0] - 50.5) < 0.05);
+  assert.ok(Math.abs(ringBody.mesh.bounds.max[2] - 4) < 1e-6);
+
+  const decRing = decompileStudioDocToBarocad(ringRes.doc);
+  assert.match(decRing, /gear housing_ring teeth=42 module=2 h=8 internal=true rim=6 pressure_angle=22 phase=-3\.2/);
+  const rtRing = verifyBarocadScript(ringSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rtRing.ok, true, rtRing.errors.join('; '));
+  assert.ok((rtRing.roundTripVolRelErr ?? 1) < 1e-12);
+
+  // High-tooth 4-segment stride (teeth=180 internal=true, default rim) round-trip
+  const ring180Src = 'gear big_ring teeth=180 module=1 h=5 internal=true phase=0.4';
+  const rt180 = verifyBarocadScript(ring180Src, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rt180.ok, true, rt180.errors.join('; '));
+  assert.ok((rt180.roundTripVolRelErr ?? 1) < 1e-12);
+
+  // 2. Conjugate 360° synchronized rotation proof between external 12-tooth planet & internal 42-tooth ring (AND 24-tooth ring where tipInR < baseR!)
+  for (const ringTeeth of [42, 24] as const) {
+    const mod = 2;
+    const planetTeeth = 12;
+    const centerDist = 0.5 * (ringTeeth - planetTeeth) * mod;
+    for (let spinDeg = 0; spinDeg < 360; spinDeg += 30) {
+      const pairSrc = `
+gear planet teeth=${planetTeeth} module=${mod} h=8 phase=${spinDeg} at=[${centerDist}, 0, 0]
+gear ring teeth=${ringTeeth} module=${mod} h=8 internal=true
+`;
+      const pairRes = compileBarocad(pairSrc);
+      assert.equal(pairRes.ok, true, pairRes.ok ? '' : pairRes.errors.join('; '));
+      if (!pairRes.ok) return;
+      assert.equal(pairRes.warnings.length, 0);
+      const ixVol = computePairBrepIntersectionVolume(
+        pairRes.doc,
+        pairRes.gears[0].bodyKey,
+        pairRes.gears[1].bodyKey,
+      );
+      assert.equal(
+        ixVol,
+        0,
+        `ring=${ringTeeth} planet=${planetTeeth} spin=${spinDeg}°: expected 0.000000 mm³ B-Rep overlap, got ${ixVol}`,
+      );
+    }
+  }
+
+  // 3. FULL 5-GEAR EPICYCLIC PLANETARY GEARBOX (`sun=18`, `3 x planet=12`, `ring=42 internal=true`)
+  //    Exercise BOTH BFS directions: auto-root (`ring` -> `planets` -> `sun`) AND explicit-sun-root (`sun phase=9` -> `planets` -> `ring` in-place holes rebuild)!
+  for (const sunPhaseClause of ['', ' phase=9'] as const) {
+    const epicyclicSrc = `
+param sun_z = 18
+param planet_z = 12
+param ring_z = 42
+param mod = 2
+let orbit_r = (sun_z + planet_z) * mod / 2
+
+part sun:
+  gear g teeth=sun_z module=mod h=8 bore=8${sunPhaseClause}
+
+part planet:
+  gear g teeth=planet_z module=mod h=8 bore=5
+
+part ring_housing:
+  gear g teeth=ring_z module=mod h=8 internal=true rim=5
+
+repeat 3 circular axis=z:
+  place planet as planet at=[orbit_r, 0, 0]
+
+mate m_sp1 gear sun planet_1
+mate m_rp1 gear ring_housing planet_1
+`;
+    const epiRes = compileBarocad(epicyclicSrc);
+    assert.equal(epiRes.ok, true, epiRes.ok ? '' : epiRes.errors.join('; '));
+    if (!epiRes.ok) return;
+    assert.equal(epiRes.warnings.length, 0, `expected 0 warnings, got ${epiRes.warnings.join('; ')}`);
+    assert.equal(epiRes.kernelErrors.length, 0);
+    assert.equal(epiRes.gears.length, 5);
+
+    const sunG = epiRes.gears.find((g) => g.partName === 'sun')!;
+    const ringG = epiRes.gears.find((g) => g.partName === 'ring_housing')!;
+    assert.equal(sunG.internal, false);
+    assert.equal(ringG.internal, true);
+    assert.equal(sunG.meshingWith.length, 3);
+    assert.equal(ringG.meshingWith.length, 3);
+
+    // Positive ratio for internal-external, negative ratio for external-external!
+    assert.ok(Math.abs(epiRes.mates[0].ratio! - (-18 / 12)) < 1e-12);
+    assert.ok(Math.abs(epiRes.mates[1].ratio! - (+42 / 12)) < 1e-12);
+
+    for (const pIdx of [1, 2, 3]) {
+      const pG = epiRes.gears.find((g) => g.partName === `planet_${pIdx}`)!;
+      assert.ok(pG);
+      assert.equal(pG.meshingWith.length, 2);
+      const ringPeer = ringG.meshingWith.find((m) => m.id === pG.id)!;
+      assert.ok(Math.abs(ringPeer.ratio - (+42 / 12)) < 1e-12);
+      const pToRing = pG.meshingWith.find((m) => m.id === ringG.id)!;
+      assert.ok(Math.abs(pToRing.ratio - (+12 / 42)) < 1e-12);
+
+      const spVol = computePairBrepIntersectionVolume(epiRes.doc, sunG.bodyKey, pG.bodyKey);
+      const rpVol = computePairBrepIntersectionVolume(epiRes.doc, ringG.bodyKey, pG.bodyKey);
+      assert.equal(spVol, 0, `sun-planet_${pIdx} (${sunPhaseClause}): expected 0.000000 mm³ overlap, got ${spVol}`);
+      assert.equal(rpVol, 0, `ring-planet_${pIdx} (${sunPhaseClause}): expected 0.000000 mm³ overlap, got ${rpVol}`);
+    }
+
+    const rtEpi = verifyBarocadScript(epicyclicSrc, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rtEpi.ok, true, rtEpi.errors.join('; '));
+    assert.ok((rtEpi.roundTripVolRelErr ?? 1) < 1e-9);
+  }
+
+  // 4. Adversarial: chamfered internal ring in tilted 3D subassembly + flipped 180° internal ring + incompatible epicyclic warning
+  const tiltedInternalSrc = `
+part p_tpl:
+  gear p teeth=12 module=2 h=7 phase=5
+part r_tpl:
+  gear r teeth=28 module=2 h=7 internal=true rim=4
+  chamfer r d=0.2 edges=outer
+subassembly stage rot=[28, -19, 40] at=[12, -18, 30]:
+  place p_tpl as planet at=[16, 0, 0]
+  place r_tpl as ring at=[0, 0, 0]
+`;
+  const tiltIntRes = compileBarocad(tiltedInternalSrc);
+  assert.equal(tiltIntRes.ok, true, tiltIntRes.ok ? '' : tiltIntRes.errors.join('; '));
+  if (tiltIntRes.ok) {
+    assert.equal(tiltIntRes.warnings.length, 0);
+    assert.equal(
+      computePairBrepIntersectionVolume(tiltIntRes.doc, tiltIntRes.gears[0].bodyKey, tiltIntRes.gears[1].bodyKey),
+      0,
+    );
+  }
+
+  const badEpicyclic = compileBarocad(`
+gear sun teeth=16 module=2 h=8
+part planet:
+  gear g teeth=12 module=2 h=8
+repeat 3 circular axis=z:
+  place planet as p at=[28, 0, 0]
+gear ring teeth=40 module=2 h=8 internal=true
+`);
+  assert.equal(badEpicyclic.ok, true);
+  if (badEpicyclic.ok) {
+    assert.ok(badEpicyclic.warnings.length >= 1, 'expected closed-loop warning when (Zs + Zr) % 3 !== 0');
+    assert.match(badEpicyclic.warnings[0], /Gear mesh phase mismatch/);
+  }
+
+  // 5. Strict refusals for internal gear
+  for (const badSrc of [
+    'gear r teeth=10 module=2 h=8 internal=true',
+    'gear r teeth=201 module=2 h=8 internal=true',
+    'gear r teeth=24 module=2 h=8 internal=true bore=10',
+    'gear r teeth=24 module=2 h=8 rim=5',
+    'gear r teeth=24 module=2 h=8 internal=true rim=0.5',
+    'gear r teeth=24 module=2 h=8 internal=maybe',
+    'gear r teeth=24 module=2 h=8 internal=true rim=1/0',
+  ]) {
+    assert.equal(compileBarocad(badSrc).ok, false, `expected refusal for: ${badSrc}`);
+  }
+});
+
+test('v10.2: linear involute gear rack (rack ...) compiles to 2-node 0-boolean B-Rep, auto-meshes out-of-the-box with +Z pinion with 0.000000 mm³ overlap across travel, and round-trips 1:1', () => {
+  // 1. Standalone quantitative bounds, 2-node count, closed-form volume, and round-trip
+  const rackSrc = 'rack rail teeth=10 module=2 h=8 base_h=5 pressure_angle=20 phase=1.4';
+  const rackRes = compileBarocad(rackSrc);
+  assert.equal(rackRes.ok, true, rackRes.ok ? '' : rackRes.errors.join('; '));
+  if (!rackRes.ok) return;
+  assert.equal(rackRes.nodeCount, 2, 'rack must compile to 2 nodes (polygon sketch + extrude)');
+  const rackEv = evaluateDoc(rackRes.doc, 1);
+  assert.equal(rackEv.ok, true);
+  if (!rackEv.ok) return;
+  const rackBody = rackEv.bodies[0];
+  assert.equal(rackBody.mesh.edges.filter((e) => e.boundary).length, 0);
+
+  const p = Math.PI * 2;
+  const L = 10 * p;
+  assert.ok(Math.abs(rackBody.mesh.bounds.min[0] - (-L / 2)) < 1e-4);
+  assert.ok(Math.abs(rackBody.mesh.bounds.max[0] - (L / 2)) < 1e-4);
+  assert.ok(Math.abs(rackBody.mesh.bounds.min[1] - (-2.5 - 5)) < 1e-4);
+  assert.ok(Math.abs(rackBody.mesh.bounds.max[1] - 2.0) < 1e-4);
+  assert.ok(Math.abs(rackBody.mesh.bounds.min[2] - (-4)) < 1e-4);
+  assert.ok(Math.abs(rackBody.mesh.bounds.max[2] - 4) < 1e-4);
+
+  // Closed-form trapezoidal rack volume:
+  // Each period p has backing rectangle above yFloor up to yValley=-2.5 of height 5.0 -> area = 5.0 * p,
+  // plus trapezoid of height 4.5 (from -2.5 to +2.0) with width at pitch y=0 equal to 0.48*p!
+  // Note: trapezoid width is linear in y: w(y) = 2*(0.24*p - y*tan(20°)), so average width over y in [-2.5, +2.0] (midpoint y = -0.25)
+  // is w(-0.25) = 2 * (0.24 * p + 0.25 * tan(20°))!
+  const tan20 = Math.tan((20 * Math.PI) / 180);
+  const toothArea = 4.5 * 2 * (0.24 * p + 0.25 * tan20);
+  const expectedRackVol = 10 * (5.0 * p + toothArea) * 8;
+  assert.ok(
+    Math.abs((rackBody.volume ?? 0) - expectedRackVol) / expectedRackVol < 1e-9,
+    `expected exact closed-form rack volume ${expectedRackVol.toFixed(4)}, got ${rackBody.volume}`,
+  );
+
+  const decRack = decompileStudioDocToBarocad(rackRes.doc);
+  assert.match(decRack, /rack rail teeth=10 module=2 h=8 base_h=5 phase=1\.4/);
+  const rtRack = verifyBarocadScript(rackSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rtRack.ok, true, rtRack.errors.join('; '));
+  assert.ok((rtRack.roundTripVolRelErr ?? 1) < 1e-12);
+
+  // 2. Out-of-the-box pinion + rack meshing (zero rot= needed) across synchronized travel + odd/even teeth + explicit rack phase seeding a gear train!
+  for (const rackTeeth of [11, 12] as const) {
+    for (const spinDeg of [-60, -25, 0, 35, 75] as const) {
+      const prSrc = `
+gear pinion teeth=14 module=2 h=8 phase=${spinDeg} at=[6.5, 14, 0]
+rack slider teeth=${rackTeeth} module=2 h=8
+`;
+      const prRes = compileBarocad(prSrc);
+      assert.equal(prRes.ok, true, prRes.ok ? '' : prRes.errors.join('; '));
+      if (!prRes.ok) return;
+      assert.equal(prRes.warnings.length, 0);
+      const prEv = evaluateDoc(prRes.doc, 1);
+      assert.equal(prEv.ok, true);
+      if (!prEv.ok) return;
+      const ixVol = computePairBrepIntersectionVolume(prRes.doc, prEv.bodies[0].key, prEv.bodies[1].key);
+      assert.equal(
+        ixVol,
+        0,
+        `rackTeeth=${rackTeeth} spin=${spinDeg}°: expected 0.000000 mm³ pinion-rack B-Rep overlap, got ${ixVol}`,
+      );
+    }
+  }
+
+  // Explicit rack phase seeding pinion + driver gear train (pressure_angle=25) + standalone pressure_angle=35 V-valley clamp round-trip!
+  const seededTrainSrc = `
+rack bar teeth=12 module=2 h=8 pressure_angle=25 phase=1.9
+gear pinion teeth=14 module=2 h=8 pressure_angle=25 at=[-4, 14, 0]
+gear driver teeth=10 module=2 h=8 pressure_angle=25 at=[-4, 38, 0]
+`;
+  const seededRes = compileBarocad(seededTrainSrc);
+  assert.equal(seededRes.ok, true, seededRes.ok ? '' : seededRes.errors.join('; '));
+  if (seededRes.ok) {
+    assert.equal(seededRes.warnings.length, 0);
+    const sEv = evaluateDoc(seededRes.doc, 1);
+    assert.equal(sEv.ok, true);
+    if (sEv.ok) {
+      assert.equal(computePairBrepIntersectionVolume(seededRes.doc, sEv.bodies[0].key, sEv.bodies[1].key), 0);
+      assert.equal(computePairBrepIntersectionVolume(seededRes.doc, sEv.bodies[1].key, sEv.bodies[2].key), 0);
+    }
+    const rtSeeded = verifyBarocadScript(seededTrainSrc, { checkRoundTrip: true });
+    assert.equal(rtSeeded.ok, true, rtSeeded.errors.join('; '));
+    assert.ok((rtSeeded.roundTripVolRelErr ?? 1) < 1e-9);
+  }
+
+  const pa35RackRt = verifyBarocadScript('rack steep teeth=8 module=2 h=6 pressure_angle=35 phase=-0.9', {
+    checkRoundTrip: true,
+    strictBrep: true,
+  });
+  assert.equal(pa35RackRt.ok, true, pa35RackRt.errors.join('; '));
+  assert.ok((pa35RackRt.roundTripVolRelErr ?? 1) < 1e-12);
+
+  // Unified Bipartite Gear+Rack BFS Regressions:
+  // (a) Dual-pinion rack (`p1 — rack — p2 — follower`) at non-integer-pitch spacing `x = +/-1.25 * 2 * PI` with 0 explicit phases!
+  const dualPinionRackSrc = `
+let x_off = 1.25 * 2 * PI
+rack slider teeth=16 module=2 h=8
+gear p1 teeth=12 module=2 h=8 at=[-x_off, 12, 0]
+gear p2 teeth=12 module=2 h=8 at=[x_off, 12, 0]
+gear follower teeth=18 module=2 h=8 at=[x_off, 42, 0]
+`;
+  const dualRes = compileBarocad(dualPinionRackSrc);
+  assert.equal(dualRes.ok, true, dualRes.ok ? '' : dualRes.errors.join('; '));
+  if (dualRes.ok) {
+    assert.equal(dualRes.warnings.length, 0, `expected 0 warnings on dual-pinion rack, got: ${dualRes.warnings.join('; ')}`);
+    const dEv = evaluateDoc(dualRes.doc, 1);
+    assert.equal(dEv.ok, true);
+    if (dEv.ok) {
+      // bodies[0]=slider, bodies[1]=p1, bodies[2]=p2, bodies[3]=follower
+      assert.equal(computePairBrepIntersectionVolume(dualRes.doc, dEv.bodies[0].key, dEv.bodies[1].key), 0);
+      assert.equal(computePairBrepIntersectionVolume(dualRes.doc, dEv.bodies[0].key, dEv.bodies[2].key), 0);
+      assert.equal(computePairBrepIntersectionVolume(dualRes.doc, dEv.bodies[2].key, dEv.bodies[3].key), 0);
+    }
+    const rtDual = verifyBarocadScript(dualPinionRackSrc, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rtDual.ok, true, rtDual.errors.join('; '));
+    assert.ok((rtDual.roundTripVolRelErr ?? 1) < 1e-9);
+  }
+
+  // (b) Chamfered un-phased rack (`!canRebuildInPlace`, `!explicitPhase`) pins rack root and rotates un-phased pinion cleanly!
+  const chamferedRackSrc = `
+rack slider teeth=12 module=2 h=8
+chamfer slider d=0.2 edges=outer
+gear pinion teeth=14 module=2 h=8 at=[5, 14, 0]
+`;
+  const chamfRackRes = compileBarocad(chamferedRackSrc);
+  assert.equal(chamfRackRes.ok, true, chamfRackRes.ok ? '' : chamfRackRes.errors.join('; '));
+  if (chamfRackRes.ok) {
+    assert.equal(chamfRackRes.warnings.length, 0, `expected 0 warnings on chamfered rack, got: ${chamfRackRes.warnings.join('; ')}`);
+    const crEv = evaluateDoc(chamfRackRes.doc, 1);
+    assert.equal(crEv.ok, true);
+    if (crEv.ok) {
+      assert.equal(computePairBrepIntersectionVolume(chamfRackRes.doc, crEv.bodies[0].key, crEv.bodies[1].key), 0);
+    }
+  }
+
+  // Conflicting explicit phases on both pinion & rack (50% pitch tooth-on-tooth collision!) deterministically emit warning
+  const conflictRack = compileBarocad(`
+gear pinion teeth=14 module=2 h=8 phase=0 at=[0, 14, 0]
+rack slider teeth=12 module=2 h=8 phase=0
+`);
+  assert.equal(conflictRack.ok, true);
+  if (conflictRack.ok) {
+    assert.equal(conflictRack.warnings.length, 1);
+    assert.match(conflictRack.warnings[0], /Gear-rack mesh phase mismatch/);
+  }
+
+  // 3. Strict refusals for rack
+  for (const badRack of [
+    'rack r teeth=3 module=2 h=8',
+    'rack r teeth=201 module=2 h=8',
+    'rack r teeth=10 module=0.02 h=8',
+    'rack r teeth=10 module=2 h=0',
+    'rack r teeth=10 module=2 h=8 base_h=0.5',
+    'rack r teeth=10 module=2 h=8 pressure_angle=40',
+    'rack r teeth=10 module=2 h=8 phase=1/0',
+    'rack r teeth=10 module=2 h=8 bogus=1',
+  ]) {
+    assert.equal(compileBarocad(badRack).ok, false, `expected refusal for: ${badRack}`);
+  }
+});
+
+test('v10.3: 2D freeform spline compiles C1 centripetal Catmull-Rom degree-3 NURBS across extrude, revolve, sweep, and 3-section twisted smooth loft with 1:1 round-trip parity', () => {
+  // 1. Extrude on non-convex kidney/boomerang spline: CCW vs CW winding invariance, signed cap normals, STEP manifold check
+  const ccwPts = '[[22, 0], [10, 14], [-14, 12], [-6, 0], [-14, -12], [10, -14]]';
+  const cwPts = '[[22, 0], [10, -14], [-14, -12], [-6, 0], [-14, 12], [10, 14]]';
+  const extCcw = compileBarocad(`sketch s on xy:\n  spline ${ccwPts}\nextrude cam from s depth=12`);
+  const extCw = compileBarocad(`sketch s on xy:\n  spline ${cwPts}\nextrude cam from s depth=12`);
+  assert.equal(extCcw.ok, true, extCcw.ok ? '' : extCcw.errors.join('; '));
+  assert.equal(extCw.ok, true, extCw.ok ? '' : extCw.errors.join('; '));
+  if (!extCcw.ok || !extCw.ok) return;
+
+  const sk0 = extCcw.doc.nodes[0];
+  assert.equal(sk0.kind, 'sketch');
+  if (sk0.kind === 'sketch' && sk0.profile === 'loop') {
+    assert.equal(sk0.segments.length, 6);
+    for (const seg of sk0.segments) {
+      assert.equal(seg.kind, 'nurbs');
+      if (seg.kind === 'nurbs') {
+        assert.equal(seg.degree, 3);
+        assert.deepEqual(seg.knots, [0, 0, 0, 0, 1, 1, 1, 1]);
+        assert.equal(seg.controlPoints.length, 4);
+        assert.deepEqual(seg.weights, [1, 1, 1, 1]);
+      }
+    }
+  }
+
+  const evCcw = evaluateDoc(extCcw.doc, 1);
+  const evCw = evaluateDoc(extCw.doc, 1);
+  assert.equal(evCcw.ok && evCw.ok, true);
+  if (!evCcw.ok || !evCw.ok) return;
+  const volCcw = evCcw.bodies[0].volume ?? 0;
+  const volCw = evCw.bodies[0].volume ?? 0;
+  assert.ok(volCcw > 4000);
+  assert.ok(Math.abs(volCcw - volCw) / volCcw < 1e-9, `CCW (${volCcw}) vs CW (${volCw}) spline volume mismatch`);
+  assert.equal(evCcw.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+
+  // Signed cap normals (strictly +Z on top cap, -Z on bottom cap — no Math.abs!)
+  const topCap = evCcw.bodies[0].mesh.faces.find((f) => f.centroid && Math.abs(f.centroid[2] - 12) < 1e-3)!;
+  const botCap = evCcw.bodies[0].mesh.faces.find((f) => f.centroid && Math.abs(f.centroid[2]) < 1e-3)!;
+  assert.ok(topCap?.normal && topCap.normal[2] > 1 - 1e-6, `expected +Z top cap normal, got ${topCap?.normal}`);
+  assert.ok(botCap?.normal && botCap.normal[2] < -1 + 1e-6, `expected -Z bottom cap normal, got ${botCap?.normal}`);
+
+  const manifold = verifyStepClosedShellManifold(exportStudioStep(extCcw.doc, { name: 'spline_cam' }).text);
+  assert.equal(manifold.valid, true, JSON.stringify(manifold));
+
+  // 2. Revolve + Sweep (closed spline profile swept along open `spline ... closed=false` path!)
+  const revSplineSrc = `
+sketch goblet_sec on xz:
+  spline [[12, 0], [18, 12], [9, 26], [15, 40], [8, 42], [6, 20]]
+revolve goblet from goblet_sec axis=y angle=360
+`;
+  const rtRev = verifyBarocadScript(revSplineSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rtRev.ok, true, rtRev.errors.join('; '));
+  assert.ok((rtRev.roundTripVolRelErr ?? 1) < 1e-9);
+
+  const sweepOpenSplineSrc = `
+sketch sec on yz:
+  spline [[0, 3], [2.5, 1], [1.5, -2.5], [-1.5, -2.5], [-2.5, 1]]
+sketch spine on xy at=[0, 0, 4]:
+  spline [[0, 0], [20, 8], [45, -6], [70, 5]] closed=false
+sweep duct profile=sec path=spine
+`;
+  const swSplineRes = compileBarocad(sweepOpenSplineSrc);
+  assert.equal(swSplineRes.ok, true, swSplineRes.ok ? '' : swSplineRes.errors.join('; '));
+  if (swSplineRes.ok) {
+    const swEv = evaluateDoc(swSplineRes.doc, 1);
+    assert.equal(swEv.ok, true);
+    if (swEv.ok) {
+      assert.equal(swEv.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+      assert.ok((swEv.bodies[0].volume ?? 0) > 800);
+    }
+    const swDec = decompileStudioDocToBarocad(swSplineRes.doc);
+    assert.match(swDec, /spline \[\[0, 0\], \[20, 8\], \[45, -6\], \[70, 5\]\] closed=false/);
+    const rtSwSpline = verifyBarocadScript(sweepOpenSplineSrc, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rtSwSpline.ok, true, rtSwSpline.errors.join('; '));
+    assert.ok(
+      (rtSwSpline.roundTripVolRelErr ?? 1) < 1e-9,
+      `expected open-spline sweep roundTripVolRelErr < 1e-9, got ${rtSwSpline.roundTripVolRelErr}`,
+    );
+  }
+
+  // Also verify xz, yz, and 2-point open-spline sweeps achieve < 1e-12 round-trip error, and 3D tilted plane achieves < 1e-8 (6-decimal Euler fmtNum)!
+  for (const [planeCaseSrc, tol] of [
+    [
+      'sketch c on xy:\n  circle r=1.5\nsketch p on xz at=[0, 5, 0]:\n  spline [[0, 0], [18, 10], [40, 2]] closed=false\nsweep s profile=c path=p',
+      1e-12,
+    ],
+    [
+      'sketch c on xy:\n  circle r=1.5\nsketch p on yz at=[3, 0, 0]:\n  spline [[0, 0], [25, 12]] closed=false\nsweep s profile=c path=p',
+      1e-12,
+    ],
+    [
+      'sketch c on yz at=[5, -3, 8] rot=[25, -15, 30]:\n  circle r=1.5\nsketch p on xy at=[5, -3, 8] rot=[25, -15, 30]:\n  spline [[0, 0], [20, 8], [45, -6], [70, 5]] closed=false\nsweep s profile=c path=p',
+      1e-8,
+    ],
+  ] as const) {
+    const pcRes = compileBarocad(planeCaseSrc);
+    assert.equal(pcRes.ok, true, pcRes.ok ? '' : pcRes.errors.join('; '));
+    if (pcRes.ok) {
+      assert.match(decompileStudioDocToBarocad(pcRes.doc), /spline \[\[.*\]\] closed=false/);
+      const rtPc = verifyBarocadScript(planeCaseSrc, { checkRoundTrip: true });
+      assert.equal(rtPc.ok, true, rtPc.errors.join('; '));
+      assert.ok((rtPc.roundTripVolRelErr ?? 1) < tol, `expected roundTripVolRelErr < ${tol}, got ${rtPc.roundTripVolRelErr}`);
+    }
+  }
+
+  // 3. 3-Section Twisted Impeller Blade `loft ... smooth=true` (`z = 0, 20, 40`) + 1:1 `spline` Decompile Round-Trip!
+  const twistedBladeSrc = `
+sketch root_sec on xy at=[0, 0, 0]:
+  spline [[20, 0], [7, 7], [-9, 5], [-18, 0], [-9, -3.5], [7, -4.5]]
+sketch mid_sec on xy at=[0, 0, 20]:
+  spline [[15.97, 5.81], [3.63, 8.37], [-9.16, 1.38], [-14.37, -5.23], [-6.27, -5.68], [7.01, -1.66]]
+sketch tip_sec on xy at=[0, 0, 40]:
+  spline [[10.72, 9.00], [0.52, 6.91], [-7.08, -1.56], [-9.65, -8.10], [-3.23, -6.12], [5.79, 0.90]]
+loft impeller_blade from [root_sec, mid_sec, tip_sec] smooth=true
+`;
+  const bladeRes = compileBarocad(twistedBladeSrc);
+  assert.equal(bladeRes.ok, true, bladeRes.ok ? '' : bladeRes.errors.join('; '));
+  if (!bladeRes.ok) return;
+  const bladeEv = evaluateDoc(bladeRes.doc, 1);
+  assert.equal(bladeEv.ok, true);
+  if (!bladeEv.ok) return;
+  assert.equal(bladeEv.bodies.length, 1);
+  assert.equal(bladeEv.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+  assert.ok((bladeEv.bodies[0].volume ?? 0) > 5500);
+
+  const bladeDec = decompileStudioDocToBarocad(bladeRes.doc);
+  const splineMatches = bladeDec.match(/^\s*spline\s+\[\[/gm) ?? [];
+  assert.equal(splineMatches.length, 3, `expected all 3 loft sections to decompile back to spline [[...]], got:\n${bladeDec}`);
+  const rtBlade = verifyBarocadScript(twistedBladeSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rtBlade.ok, true, rtBlade.errors.join('; '));
+  assert.ok((rtBlade.roundTripVolRelErr ?? 1) < 1e-12);
+
+  // 4. Strict refusals for spline
+  for (const badSpline of [
+    'sketch s on xy:\n  spline [[0, 0], [10, 0]]\nextrude e from s depth=5',
+    'sketch s on xy:\n  spline [[0, 0]] closed=false',
+    'sketch s on xy:\n  spline [[0, 0], [5, 0], [10, 0]]\nextrude e from s depth=5',
+    'sketch s on xy:\n  spline [[0, 0], [0, 0], [10, 5]]\nextrude e from s depth=5',
+    'sketch s on xy:\n  spline [[0, 0], [10, 5], [20, 0]] closed=false\nextrude e from s depth=5',
+    'sketch s on xy:\n  spline [[0, 0], [10, 5], [20, 0]] corner_r=2\nextrude e from s depth=5',
+    'sketch s on xy:\n  spline [[0, 0], [10, 5], [20, 0]] closed=maybe\nextrude e from s depth=5',
+    'sketch s on xy:\n  spline [[0, 1/0], [10, 5], [20, 0]]\nextrude e from s depth=5',
+  ]) {
+    assert.equal(compileBarocad(badSpline).ok, false, `expected refusal for:\n${badSpline}`);
+  }
+});
+
+test('v10.4: 2-point 3D structural member (strut ...) lowers to 2-node 0-boolean gimbal-lock-free B-Rep with exact closed-form volumes and tryDetectStrutExtrude round-trip', () => {
+  // Exact 3D Pythagorean quadruple [30, 40, 120] -> L = 130.000000 mm!
+  const cases: readonly {
+    readonly label: string;
+    readonly src: string;
+    readonly expectedVol: number;
+    readonly matchRe: RegExp;
+  }[] = [
+    {
+      label: 'solid oblique round bar',
+      src: 'strut rod from=[10, -15, 5] to=[40, 25, 125] r=5',
+      expectedVol: Math.PI * 25 * 130,
+      matchRe: /strut rod from=\[10, -15, 5\] to=\[40, 25, 125\] r=5/,
+    },
+    {
+      label: 'hollow oblique round tube',
+      src: 'strut pipe_member from=[10, -15, 5] to=[40, 25, 125] r=8 wall=2',
+      expectedVol: Math.PI * (64 - 36) * 130,
+      matchRe: /strut pipe_member from=\[10, -15, 5\] to=\[40, 25, 125\] r=8 wall=2/,
+    },
+    {
+      label: 'solid 10:1 slender rectangular beam',
+      src: 'strut slat from=[10, -15, 5] to=[40, 25, 125] size=[20, 2]',
+      expectedVol: 20 * 2 * 130,
+      matchRe: /strut slat from=\[10, -15, 5\] to=\[40, 25, 125\] size=\[20, 2\]/,
+    },
+    {
+      label: 'hollow rectangular box tube',
+      src: 'strut rhs from=[10, -15, 5] to=[40, 25, 125] size=[16, 10] wall=2',
+      expectedVol: (16 * 10 - 12 * 6) * 130,
+      matchRe: /strut rhs from=\[10, -15, 5\] to=\[40, 25, 125\] size=\[16, 10\] wall=2/,
+    },
+    {
+      label: 'pure +Z vertical hollow tube (zero gimbal lock)',
+      src: 'strut col_up from=[5, -5, 10] to=[5, -5, 60] r=6 wall=1.5',
+      expectedVol: Math.PI * (36 - 20.25) * 50,
+      matchRe: /strut col_up from=\[5, -5, 10\] to=\[5, -5, 60\] r=6 wall=1\.5/,
+    },
+    {
+      label: 'pure -Z downward hollow box column (zero gimbal lock)',
+      src: 'strut col_dn from=[5, -5, 60] to=[5, -5, 10] size=[12, 8] wall=1.5',
+      expectedVol: (96 - 9 * 5) * 50,
+      matchRe: /strut col_dn from=\[5, -5, 60\] to=\[5, -5, 10\] size=\[12, 8\] wall=1\.5/,
+    },
+  ];
+
+  for (const tc of cases) {
+    const res = compileBarocad(tc.src);
+    assert.equal(res.ok, true, `${tc.label}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) return;
+    assert.equal(res.nodeCount, 2, `${tc.label}: strut must compile to 2 nodes (sketch + extrude)`);
+    const ev = evaluateDoc(res.doc, 1);
+    assert.equal(ev.ok, true);
+    if (!ev.ok) return;
+    const vol = ev.bodies[0].volume ?? 0;
+    const relErr = Math.abs(vol - tc.expectedVol) / tc.expectedVol;
+    assert.ok(relErr < 1e-9, `${tc.label}: expected ${tc.expectedVol}, got ${vol} (relErr=${relErr})`);
+    assert.equal(ev.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+
+    const dec = decompileStudioDocToBarocad(res.doc);
+    assert.match(dec, tc.matchRe, `${tc.label}: unexpected decompiled output:\n${dec}`);
+    const rt = verifyBarocadScript(tc.src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rt.ok, true, `${tc.label}: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) < 1e-12);
+  }
+
+  // 4-leg pyramidal space-frame truss via `part` + `repeat 4 circular` round-trips as 4 `strut` primitives!
+  const trussSrc = `
+part leg:
+  strut tube from=[30, 0, 0] to=[12, 0, 60] size=[8, 6] wall=1.2
+repeat 4 circular axis=z:
+  place leg as leg
+`;
+  const trussRes = compileBarocad(trussSrc);
+  assert.equal(trussRes.ok, true, trussRes.ok ? '' : trussRes.errors.join('; '));
+  if (trussRes.ok) {
+    const trussDec = decompileStudioDocToBarocad(trussRes.doc);
+    assert.equal((trussDec.match(/^strut /gm) ?? []).length, 4, `expected 4 decompiled strut lines:\n${trussDec}`);
+    const rtTruss = verifyBarocadScript(trussSrc, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rtTruss.ok, true, rtTruss.errors.join('; '));
+    assert.ok((rtTruss.roundTripVolRelErr ?? 1) < 1e-12);
+  }
+
+  // Strict refusals for strut
+  for (const badStrut of [
+    'strut s from=[0,0,0] r=5',
+    'strut s to=[0,0,10] r=5',
+    'strut s from=[0,0,0] to=[0,0,10]',
+    'strut s from=[0,0,0] to=[0,0,10] r=5 size=[10,10]',
+    'strut s from=[1,2,3] to=[1,2,3.0005] r=5',
+    'strut s from=[0,0,0] to=[0,0,20] r=5 wall=0',
+    'strut s from=[0,0,0] to=[0,0,20] r=5 wall=4.95',
+    'strut s from=[0,0,0] to=[0,0,20] size=[10,6] wall=2.95',
+    'strut s from=[0,0,0] to=[0,0,20] r=5 at=[10,0,0]',
+    'strut s from=[0,0,1/0] to=[0,0,20] r=5',
+  ]) {
+    assert.equal(compileBarocad(badStrut).ok, false, `expected refusal for: ${badStrut}`);
+  }
+});
+
+test('v10.5: multi-open-face shell (open=none, open=[], open=top, open=[top, bottom], open=[top, front, right], 5-face tray, and drafted fallback) matches exact closed-form volumes and round-trips 1:1', () => {
+  const shellCases: readonly {
+    readonly openClause: string;
+    readonly expectedVol: number;
+    readonly expectedDecompRe: RegExp;
+    readonly expectedInnerShells: number;
+  }[] = [
+    {
+      openClause: 'open=none',
+      expectedVol: 40 * 30 * 20 - 36 * 26 * 16, // 9024
+      expectedDecompRe: /shell b t=2 open=none/,
+      expectedInnerShells: 1,
+    },
+    {
+      openClause: 'open=[]',
+      expectedVol: 40 * 30 * 20 - 36 * 26 * 16, // 9024
+      expectedDecompRe: /shell b t=2 open=none/,
+      expectedInnerShells: 1,
+    },
+    {
+      openClause: 'open=top',
+      expectedVol: 40 * 30 * 20 - 36 * 26 * 18, // 7152
+      expectedDecompRe: /shell b t=2 open=top\b/,
+      expectedInnerShells: 0,
+    },
+    {
+      openClause: 'open=[top, bottom]',
+      expectedVol: (40 * 30 - 36 * 26) * 20, // 5280
+      expectedDecompRe: /shell b t=2 open=\[top, bottom\]/,
+      expectedInnerShells: 0,
+    },
+    {
+      openClause: 'open=[top, front, right]',
+      expectedVol: 40 * 30 * 20 - 38 * 28 * 18, // 4848
+      expectedDecompRe: /shell b t=2 open=\[top, front, right\]/,
+      expectedInnerShells: 0,
+    },
+    {
+      openClause: 'open=[top, front, back, left, right]',
+      expectedVol: 40 * 30 * 2, // 2400 (only bottom floor plate remains!)
+      expectedDecompRe: /shell b t=2 open=\[top, front, back, left, right\]/,
+      expectedInnerShells: 0,
+    },
+  ];
+
+  for (const tc of shellCases) {
+    const src = `box b size=[40, 30, 20]\nshell b t=2 ${tc.openClause}`;
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${tc.openClause}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) return;
+    const shellNode = res.doc.nodes.find((n) => n.kind === 'shell');
+    assert.ok(shellNode && shellNode.kind === 'shell');
+    const ev = evaluateDoc(res.doc, 1);
+    assert.equal(ev.ok, true);
+    if (!ev.ok) return;
+    const body = ev.bodies[0];
+    assert.ok(
+      Math.abs((body.volume ?? 0) - tc.expectedVol) < 1e-6,
+      `${tc.openClause}: expected ${tc.expectedVol}, got ${body.volume}`,
+    );
+    assert.equal(body.innerShells ?? 0, tc.expectedInnerShells);
+    assert.equal(body.mesh.edges.filter((e) => e.boundary).length, 0);
+
+    const dec = decompileStudioDocToBarocad(res.doc);
+    assert.match(dec, tc.expectedDecompRe, `${tc.openClause}: unexpected decompile:\n${dec}`);
+    const rt = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rt.ok, true, `${tc.openClause}: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) < 1e-12);
+  }
+
+  // Drafted box with 35° wall angle (cos(35°)=0.819 < 0.85) deterministically exercises the `nd > 0.55` fallback in compiler & decompiler!
+  const draftedShellSrc = `
+box tray size=[50, 40, 16]
+draft tray angle=32 axis=z
+shell tray t=2 open=[top, front]
+`;
+  const rtDraftShell = verifyBarocadScript(draftedShellSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rtDraftShell.ok, true, rtDraftShell.errors.join('; '));
+  assert.ok((rtDraftShell.roundTripVolRelErr ?? 1) < 1e-9);
+
+  // Strict refusals for multi-open shell
+  for (const badShell of [
+    'box b size=[20,20,20]\nshell b t=2 open=[top, top]',
+    'box b size=[20,20,20]\nshell b t=2 open=[top, bottom, front, back, left, right]',
+    'box b size=[20,20,20]\nshell b t=2 open=[top, bottom',
+    'box b size=[20,20,20]\nshell b t=2 open=top]',
+    'box b size=[20,20,20]\nshell b t=2 open=[none]',
+    'box b size=[20,20,20]\nshell b t=2 open=[top, none]',
+    'cylinder c r=10 h=20\nshell c t=2 open=[top, bottom, front]',
+    'box b size=[20,20,20]\nshell b t=2 open=top bogus=1',
+  ]) {
+    assert.equal(compileBarocad(badShell).ok, false, `expected refusal for:\n${badShell}`);
   }
 });
