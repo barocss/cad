@@ -156,7 +156,7 @@ export const cadPartsPluginV3: Readonly<CadPluginV3> = defineCadPluginV3({
   apiVersion: 3,
   id: 'com.barocss.cad-parts',
   name: 'BaroCSS Standard Mechanical Parts',
-  version: '0.5.113',
+  version: '0.5.114',
   channel: 'stable',
   description: 'Standard mechanical parts: gears, drives, shafts, bearings, springs, cams, O-rings, and hex standoffs.',
   permissions: ['brep:read', 'brep:write', 'catalog:read'],

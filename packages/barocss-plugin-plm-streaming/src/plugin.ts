@@ -29,7 +29,7 @@ import {
 } from './assembly-streaming-hlod.js';
 
 export const PLM_STREAMING_PLUGIN_ID = 'barocss.plugin.plm-streaming' as const;
-export const PLM_STREAMING_PLUGIN_VERSION = '0.5.113' as const;
+export const PLM_STREAMING_PLUGIN_VERSION = '0.5.114' as const;
 
 export const PLM_STREAMING_ACTION_IDS = Object.freeze({
   ecoImpactAnalysis: 'barocss.plm.eco-impact-analysis',
