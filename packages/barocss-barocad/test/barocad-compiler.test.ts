@@ -263,6 +263,21 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('emboss '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('engrave '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('subassembly '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.06..0.18'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.82..0.96'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 105, `expected BAROCAD_SYSTEM_PROMPT <= 105 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`);
+  const exBlock = extractBarocadBlock(BAROCAD_SYSTEM_PROMPT);
+  assert.ok(exBlock);
+  const exCompiled = compileBarocad(exBlock);
+  assert.equal(exCompiled.ok, true);
+  if (exCompiled.ok) {
+    for (const mat of exCompiled.materials) {
+      assert.ok(
+        !(mat.metalness >= 0.5 && (mat.clearcoat ?? 0) >= 0.35),
+        `example material "${mat.name}" violates PBR metalness/clearcoat washout guard`,
+      );
+    }
+  }
 });
 
 test('refuses invalid syntax, unknown references, and degenerate geometry cleanly', () => {
