@@ -2,12 +2,12 @@ import { linearToleranceMM, geometryScaleMM } from '../../numeric-policy.js';
 import { curveDomain, evaluateCurve, makeCurve } from '../../core/math.js';
 import { insertCurveKnot } from './curve-knot-insertion.js';
 import type { CurveKnotInsertionProvenance, CurveKnotUnchangedPole, CurveKnotUnchangedKnot } from './curve-knot-insertion.js';
-import { compileCadModel } from '../../model-compiler.js';
-import { admitNurbsCurve, curveDecimal, isGuardedKnot, knotSpanSamples, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from './curve-source.js';
+import { admitNurbsCurve, compileNurbsObjectsSource, isGuardedKnot, knotSpanSamples, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, snapshotNurbsData } from './curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
 import { guardKnots } from './knot-guard.js';
+import { dist } from '../../core/vec3.js';
 
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
@@ -54,11 +54,11 @@ const guarded = (curve: Curve, parameter: number): boolean => isGuardedKnot(curv
 /** Observation tolerance of the current split: CadNumericPolicy.linearTolerance of the curve (1e-7 mm within the modeling range). */
 let observationTolerance = 1e-7;
 function difference(a: Point, b: Point): number {
-  const d = Math.hypot(...a.map((n, i) => n - b[i])); check(Number.isFinite(d) && d <= observationTolerance, 'local native point observation exceeds ' + observationTolerance + ' mm'); return d;
+  const d = dist(a, b); check(Number.isFinite(d) && d <= observationTolerance, 'local native point observation exceeds ' + observationTolerance + ' mm'); return d;
 }
 /** Two increasing-parameter native Curves through actual original knot refinement. */
 export function splitCurveAtParameter(input: Curve, options: CurveParameterSplitOptions): CurveParameterSplitResult {
-  try {
+  return runLabeledNurbs(LABEL, 'invalid original Curve/split options', () => {
     const originalData = snapshot(input), optionData = snapshot(options), original = admit(originalData);
     observationTolerance = linearToleranceMM(geometryScaleMM(original.controlPoints));
     const settings = record(optionData, ['parameter', 'lowerCurveId', 'upperCurveId']);
@@ -87,15 +87,8 @@ export function splitCurveAtParameter(input: Curve, options: CurveParameterSplit
       return { curve, provenance: { side, curveId, poleMappings, knots } };
     };
     const stagedLower = makeChild('lower', lowerId), stagedUpper = makeChild('upper', upperId);
-    const decimal = (n: number) => curveDecimal(n, LABEL), list = (values: number[]) => '[' + values.map(decimal).join(',') + ']';
-    const literal = (c: Curve) => '@curve #' + c.id + ' { type:nurbs; degree:' + decimal(c.degree) + '; knots:' + list(c.knots) + '; control-points:[' + c.controlPoints.map(list).join(',') + ']; weights:' + list(c.weights) + '; }';
-    const source = '@model ' + original.id + ' { version:0; length-unit:mm; ' + literal(stagedLower.curve) + ' ' + literal(stagedUpper.curve) + ' }\n';
-    check(source.length <= 262144, 'generated source exceeds compiler bound');
-    const compiled = compileCadModel(source, { sourceVersion: 0 });
-    check(compiled.ok, 'actual two-Curve source0 compilation required' + (compiled.ok ? '' : ': ' + compiled.diagnostics.map(d => d.message).join('; ')));
-    const expected: Model = { name: original.id, version: 0, lengthUnit: 'mm', objects: [stagedLower.curve, stagedUpper.curve] };
-    check(sameData(compiled.model, expected), 'actual source0 must preserve complete two-Curve Model/order/IDs/knot/pole/weight bits');
-    const [lower, upper] = compiled.model.objects as Curve[], lowerDomain = curveDomain(lower), upperDomain = curveDomain(upper);
+    const { source, model } = compileNurbsObjectsSource(original.id, [stagedLower.curve, stagedUpper.curve], LABEL);
+    const [lower, upper] = model.objects as Curve[], lowerDomain = curveDomain(lower), upperDomain = curveDomain(upper);
     check(Object.is(lowerDomain[0], originalDomain[0]) && Object.is(upperDomain[1], originalDomain[1]) && lowerDomain[1] === parameter && upperDomain[0] === parameter, 'child domains must partition numeric cut and retain original outer endpoint bits');
     for (const child of [{ curve: lower, provenance: stagedLower.provenance }, { curve: upper, provenance: stagedUpper.provenance }]) {
       for (const m of child.provenance.poleMappings) check(sameData(child.curve.controlPoints[m.childPoleIndex], refined.controlPoints[m.refinedPoleIndex]) && Object.is(child.curve.weights[m.childPoleIndex], refined.weights[m.refinedPoleIndex]), 'direct child pole/weight bits must remain');
@@ -112,7 +105,7 @@ export function splitCurveAtParameter(input: Curve, options: CurveParameterSplit
     const sharedCutPoints = { originalPoint: originalPointMM, refinedPoint: refinedPointMM, lowerPoint: lowerPointMM, upperPoint: upperPointMM,
       maximumObservedDifference: Math.max(difference(originalPointMM, lowerPointMM), difference(originalPointMM, upperPointMM), difference(refinedPointMM, lowerPointMM), difference(refinedPointMM, upperPointMM), difference(lowerPointMM, upperPointMM)) };
     const guards = (curve: Curve) => guardKnots(curve.knots, curve.degree, ...curveDomain(curve));
-    return copyCadData({ original, refined, lower, upper, source, sourceVersion: 0, model: compiled.model,
+    return copyCadData({ original, refined, lower, upper, source, sourceVersion: 0, model,
       provenance: { kind: 'curve-parameter-split', sourceCurveId: original.id, parameter, firstRefinedKnotIndex: first, refinement, lower: stagedLower.provenance, upper: stagedUpper.provenance, shared },
       report: { kind: 'curve-parameter-split', curveId: original.id, lengthUnit: 'mm', parameter, degree: original.degree, originalMultiplicity, requiredInsertions, refinedMultiplicity: refined.degree,
         poleCounts: { original: original.controlPoints.length, refined: refined.controlPoints.length, lower: lower.controlPoints.length, upper: upper.controlPoints.length }, domains: { original: originalDomain, refined: refinedDomain, lower: lowerDomain, upper: upperDomain },
@@ -122,8 +115,5 @@ export function splitCurveAtParameter(input: Curve, options: CurveParameterSplit
         maximumObservedDifference: Math.max(sharedCutPoints.maximumObservedDifference, ...observations.flatMap(o => [o.originalDifference, o.refinedDifference])), authority: 'original-curve-coefficients',
         geometricValidity: 'not-certified', topologyCertified: false, solid: false,
         limits: { maximumPoles: 16, maximumDegree: 3, authoredIdCharacters: 48, snapshotValues: 1024, snapshotDepth: 6, arrayElements: 64, recordFields: 8, stringCharacters: 128, maximumObservations: 64, observationComparison: observationTolerance } } });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'invalid original Curve/split options';
-    throw new Error((message.startsWith(LABEL) ? message : LABEL + ': ' + message).slice(0, 1024), { cause: error });
-  }
+  });
 }

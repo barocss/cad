@@ -1,11 +1,11 @@
 import { basis, validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, makeSurface } from '../../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../../core/derivatives.js';
-import { compileCadModel } from '../../model-compiler.js';
-import { curveDecimal, requireAsciiId48, requireCurveValue, requireExactRecord, snapshotNurbsData } from '../curves/curve-source.js';
+import { compileNurbsObjectsSource, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, snapshotNurbsData } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Surface, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
+import { dist } from '../../core/vec3.js';
 
 export interface RationalRuledSurfaceOptions { surfaceId: string }
 export interface RationalRuledSurfaceConstruction {
@@ -79,9 +79,9 @@ function observe(first: Curve, second: Curve, surface: Surface, u: number, v: nu
     check(surfaceDenominator > 0, 'positive rational Surface observation denominator required');
     const secondFraction = finite(secondFactor / surfaceDenominator); check(secondFraction >= 0 && secondFraction <= 1, 'native rational segment fraction must be within 0..1');
     const expectedPointMM = firstPointMM.map((n, i) => finite(finite(finite(firstFactor * n) + finite(secondFactor * secondPointMM[i])) / surfaceDenominator)) as Point;
-    const actualPointMM = evaluateSurface(surface, u, v), differenceMM = finite(Math.hypot(...actualPointMM.map((n, i) => n - expectedPointMM[i])));
+    const actualPointMM = evaluateSurface(surface, u, v), differenceMM = finite(dist(actualPointMM, expectedPointMM));
     const naiveCartesianPointMM = firstPointMM.map((n, i) => finite((1 - v) * n + v * secondPointMM[i])) as Point;
-    const naiveCartesianDifferenceMM = finite(Math.hypot(...actualPointMM.map((n, i) => n - naiveCartesianPointMM[i])));
+    const naiveCartesianDifferenceMM = finite(dist(actualPointMM, naiveCartesianPointMM));
     return { kind: 'evaluated', u, v, firstPointMM, secondPointMM, firstDenominator, secondDenominator, surfaceDenominator, secondFraction, expectedPointMM, actualPointMM, differenceMM, naiveCartesianPointMM, naiveCartesianDifferenceMM };
   } catch (error) { return { kind: 'refused', u, v, message: message(error) }; }
 }
@@ -93,7 +93,7 @@ function surfaceDerivative(surface: Surface, u: number, v: number): RationalRule
 }
 /** Native rational ruled tensor Surface from equal-basis, independently weighted sections. */
 export function buildRationalRuledSurface(firstInput: Curve, secondInput: Curve, options: RationalRuledSurfaceOptions): RationalRuledSurfaceResult {
-  try {
+  return runLabeledNurbs(LABEL, 'invalid original sections/options', () => {
     const firstData = snapshot(firstInput), secondData = snapshot(secondInput), settingsData = snapshot(options);
     const first = admitCurve(firstData), second = admitCurve(secondData), settings = record(settingsData, ['surfaceId']), surfaceId = id(settings.surfaceId);
     check(new Set([first.id, second.id, surfaceId]).size === 3, 'first/second/Surface IDs must be distinct');
@@ -102,15 +102,8 @@ export function buildRationalRuledSurface(firstInput: Curve, secondInput: Curve,
     check(Number.isFinite(span) && span > 0 && sameData(curveDomain(second), domain), 'finite positive represented common domain with retained endpoint bits required');
     const candidate: Surface = makeSurface(surfaceId, first.degree, 1, copyCadData(first.knots), [0, 0, 1, 1], first.controlPoints.map((point, i) => [copyCadData(point), copyCadData(second.controlPoints[i])]), first.weights.map((w, i) => [w, second.weights[i]]));
     validateSurface(candidate);
-    const decimal = (n: number) => curveDecimal(n, LABEL), list = (values: number[]) => '[' + values.map(decimal).join(',') + ']', poles = (points: Point[]) => '[' + points.map(list).join(',') + ']';
-    const curveSource = (c: Curve) => '@curve #' + c.id + ' { type:nurbs; degree:' + decimal(c.degree) + '; knots:' + list(c.knots) + '; control-points:' + poles(c.controlPoints) + '; weights:' + list(c.weights) + '; } ';
-    const source = '@model ' + surfaceId + ' { version:0; length-unit:mm; ' + curveSource(first) + curveSource(second) + '@surface #' + surfaceId + ' { type:nurbs; degree-u:' + decimal(candidate.degreeU) + '; degree-v:1; knots-u:' + list(candidate.knotsU) + '; knots-v:' + list(candidate.knotsV) + '; control-points:[' + candidate.controlPoints.map(poles).join(',') + ']; weights:[' + candidate.weights.map(list).join(',') + ']; } }\n';
-    check(source.length <= 262144, 'generated source exceeds compiler bound');
-    const compiled = compileCadModel(source, { sourceVersion: 0 });
-    check(compiled.ok, 'actual three-object source0 compilation required' + (compiled.ok ? '' : ': ' + compiled.diagnostics.map(d => d.message).join('; ')));
-    const expected: Model = { name: surfaceId, version: 0, lengthUnit: 'mm', objects: [first, second, candidate] };
-    check(sameData(compiled.model, expected), 'actual source0 must preserve complete three-object Model/IDs/degrees/order/knots/poles/weights/signed zero');
-    const adoptedFirst = compiled.model.objects[0] as Curve, adoptedSecond = compiled.model.objects[1] as Curve, surface = compiled.model.objects[2] as Surface;
+    const { source, model } = compileNurbsObjectsSource(surfaceId, [first, second, candidate], LABEL);
+    const adoptedFirst = model.objects[0] as Curve, adoptedSecond = model.objects[1] as Curve, surface = model.objects[2] as Surface;
     const domains = { first: curveDomain(adoptedFirst), second: curveDomain(adoptedSecond), surface: surfaceDomain(surface) };
     check(sameData(domains.first, domain) && sameData(domains.second, domain) && sameData(domains.surface, { u: domain, v: [0, 1] }), 'actual section and Surface domain bits must remain');
     const samples = parameters(adoptedFirst), observations = samples.flatMap(u => [0, 0.5, 1].map(v => observe(adoptedFirst, adoptedSecond, surface, u, v)));
@@ -122,7 +115,7 @@ export function buildRationalRuledSurface(firstInput: Curve, secondInput: Curve,
     const queries: [number, number][] = [[domain[0], 0], [domain[0], 1], [domain[1], 0], [domain[1], 1]];
     if (interior !== undefined) queries.push([interior, 0.5]);
     const derivativeObservations = queries.map(([u, v]) => ({ u, v, first: curveDerivative(adoptedFirst, u), second: curveDerivative(adoptedSecond, u), surface: surfaceDerivative(surface, u, v) }));
-    return copyCadData({ first: adoptedFirst, second: adoptedSecond, surface, source, sourceVersion: 0, model: compiled.model,
+    return copyCadData({ first: adoptedFirst, second: adoptedSecond, surface, source, sourceVersion: 0, model,
       construction: { kind: 'independent-weight-two-curve-ruled', firstCurveId: first.id, secondCurveId: second.id, surfaceId, lengthUnit: 'mm', uRole: 'common-section-parameter', vRole: 'rational-section-interpolation',
         rows: first.controlPoints.map((_, i) => ({ surfaceRowIndex: i, firstCurveId: first.id, firstPoleIndex: i, firstColumn: 0, firstWeight: first.weights[i], secondCurveId: second.id, secondPoleIndex: i, secondColumn: 1, secondWeight: second.weights[i] })),
         knotsU: first.knots.map((value, i) => ({ surfaceKnotIndex: i, firstKnotIndex: i, secondKnotIndex: i, value })), knotsV: [0, 0, 1, 1].map((value, i) => ({ surfaceKnotIndex: i, value, origin: 'cross-section-clamp' })) },
@@ -132,8 +125,5 @@ export function buildRationalRuledSurface(firstInput: Curve, secondInput: Curve,
         derivativeObservations, guardedUKnots, derivativeSemantics: 'native-guards-and-arithmetic-refusals-retained', parameterBoundarySemantics: 'original-extractSurfaceBoundary-convention', periodic: false, authority: 'original-section-coefficients',
         geometricValidity: 'not-certified', topologyCertified: false, solid: false,
         limits: { maximumSectionPoles: 16, maximumSectionDegree: 3, maximumSurfacePoles: 32, authoredIdCharacters: 48, snapshotValues: 1024, snapshotDepth: 6, arrayElements: 64, recordFields: 8, stringCharacters: 128, maximumObservations: 15, maximumSurfaceDerivativeObservations: 5, observationComparisonMM: 1e-7 } } });
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : 'invalid original sections/options';
-    throw new Error((detail.startsWith(LABEL) ? detail : LABEL + ': ' + detail).slice(0, 1024), { cause: error });
-  }
+  });
 }

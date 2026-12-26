@@ -966,8 +966,9 @@ function isoclineCuts(f: GFace, d: P3, tols: BooleanTolerances, span: number): S
     for (const ring of regionRings(f.region)) for (const g of ring) if (!segmentsApart(seg, g, tol)) for (const x of intersectSegments(seg, g, tol)) params.push(M * paramOfCurve(seg, x));
     for (const [a, b] of insideIntervals(f, params, at3, tol, true)) out.push({ source, seg: Object.assign({}, seg, { t0: a, t1: b }) });
   });
-  if (!out.length) throw splitError('GEOMETRY', 'NO_ISOCLINE', 'n·d keeps one sign over the face: it lies wholly on one side');
-  return out;
+  const valid = out.flatMap(c => offBoundary(f, c, tols));
+  if (!valid.length) throw splitError('GEOMETRY', 'NO_ISOCLINE', 'n·d keeps one sign over the face: it lies wholly on one side');
+  return valid;
 }
 /** A 3D tangent of a domain segment at u (∈ [0, 1]), by a central difference through the face's map. */
 function tangent3(f: GFace, g: CurveSegment2, u: number): P3 {

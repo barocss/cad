@@ -5,7 +5,7 @@ import type { CurveD1Result } from '../../core/derivatives.js';
 import { insertCurveKnotCoefficientsTrusted } from '../curves/curve-knot-insertion.js';
 import type { CurveKnotUnchangedPole, CurveKnotUnchangedKnot, CurveKnotInsertionStep, CurveHomogeneousInsertionStep } from '../curves/curve-knot-insertion.js';
 import { compileCadModel } from '../../model-compiler.js';
-import { curveDecimal } from '../curves/curve-source.js';
+import { curveSourceLiteral } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
@@ -134,11 +134,8 @@ function distance(a: Point, b: Point): number {
     'native binding subtraction overflow'))), CODE.BINDING, 'native binding norm overflow');
 }
 function sourceCurve(curve: Curve, name: string): { curve: Curve; source: string; model: Model } {
-  const decimal = (value: number) => native(() => curveDecimal(value, 'Wide Curve refinement'), 'native source decimal');
-  const list = (values: number[]) => '[' + values.map(decimal).join(',') + ']';
-  const source = '@model ' + name + ' { version:0; length-unit:mm; @curve #' + curve.id
-    + ' { type:nurbs; degree:' + decimal(curve.degree) + '; knots:' + list(curve.knots)
-    + '; control-points:[' + curve.controlPoints.map(list).join(',') + ']; weights:' + list(curve.weights) + '; } }\n';
+  const literal = native(() => curveSourceLiteral(curve, 'Wide Curve refinement'), 'native source decimal');
+  const source = '@model ' + name + ' { version:0; length-unit:mm; ' + literal + ' }\n';
   requireValue(source.length <= 262144, CODE.NATIVE, 'native source byte budget exceeded');
   const compiled = native(() => compileCadModel(source, { sourceVersion: 0 }), 'native source0 compilation');
   if (!compiled.ok) throw new WideCurveRefinementError(CODE.NATIVE, 'actual original/stage/final Curve source0 must compile', compiled);

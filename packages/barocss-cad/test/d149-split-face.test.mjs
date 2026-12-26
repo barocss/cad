@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { evaluateCadPart, splitFaceAlongCurve, splitFaceAlongIsocline, brepFromPrismatic, prismaticFromProfile, revolveProfile, sewSolid, checkBrep, brepMassProperties, brepSurfaceArea, evaluateSurface, curveEvaluator, curveDomain, surfaceDomain } from '../dist/index.js';
+import { evaluateCadPart, splitFaceAlongCurve, splitFaceAlongIsocline, brepFromPrismatic, prismaticFromProfile, revolveProfile, sewSolid, checkBrep, brepMassProperties, brepSurfaceArea, evaluateSurface, curveEvaluator, curveDomain, surfaceDomain, surfaceIsoclines } from '../dist/index.js';
+import { surfaceD1Near } from '../dist/nurbs/surfaces/surface-closest.js';
+import { traceSurfaceScalarZero } from '../dist/nurbs/surfaces/surface-isocline.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 import { faceIntegrals, oracleVolume, domainArea, distanceToSurface, bezierThrough } from './d149-oracle.mjs';
 const load = name => JSON.parse(readFileSync(new URL(`./fixtures/legacy-inputs/${name}.json`, import.meta.url), 'utf8'));
 
@@ -22,7 +25,7 @@ const circle = (c, r, a0 = 0) => {
   return { kind: 'curve', id: 'k', degree: 2, knots: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1], controlPoints: Array.from({ length: 9 }, (_, k) => at(k)), weights: Array.from({ length: 9 }, (_, k) => k % 2 ? W : 1) };
 };
 const volume = b => brepMassProperties(b, 1).volume;
-const code = f => { try { f(); return 'ok'; } catch (e) { return (/\[([A-Z_]+)\]/.exec(e.message) ?? [, e.message])[1]; } };
+const code = f => { try { f(); return 'ok'; } catch (e) { return (/\[([A-Z_]+)\]/.exec(e.message) ?? [null, e.message])[1]; } };
 const near = (a, b, rel, what) => assert.ok(Math.abs(a - b) <= rel * Math.max(1, Math.abs(b)), `${what}: ${a} vs ${b}`);
 /** The result's faces named as the input's, except the split face's pieces. */
 const keptNames = (before, after, split, pieces) => assert.deepEqual(after.faces.map(f => f.name).filter(n => !pieces.includes(n)).sort(), before.faces.map(f => f.name).filter(n => n !== split).sort());
@@ -189,7 +192,7 @@ test('D149: refusals — off the surface, off the face, along the boundary, an o
   // Inputs.
   assert.equal(code(() => splitFaceAlongCurve(b, 'b.nope', line([10, 0, 10], [25, 30, 10]))), 'NO_FACE');
   const cyl = revolveProfile({ id: 'r', profile: rect(0, 0, 10, 20), axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
-  assert.equal(code(() => splitFaceAlongIsocline(cyl, 'r.side1', [1, 0, 0])), 'AMBIGUOUS');
+  assert.equal(code(() => splitFaceAlongIsocline(cyl, 'r.side1', [1, 0, 0], { names: ['a', 'b'] })), 'AMBIGUOUS');
   assert.equal(code(() => splitFaceAlongIsocline(b, 'b.top', [0, 0, 0])), 'PULL');
   assert.equal(code(() => splitFaceAlongCurve(b, 'b.top', [])), 'CURVES');
   assert.equal(code(() => splitFaceAlongCurve(b, 'b.top', line([10, 0, 10], [25, 30, 10]), { names: ['one'] })), 'NAMES');
@@ -261,4 +264,194 @@ test('D149: split-face works on open sheet bodies (planar sheet curve, cylindric
     { id: 'loft', kind: 'surface-loft', sections: ['s1', 's2'], smooth: true },
   ])).outputs[0].brep;
   assert.equal(code(() => splitFaceAlongCurve(loftBrep, 'loft.face0_0', line([-20, -25, 15], [20, -25, 15]))), 'OFF_SURFACE');
+});
+
+test('#5209: surfaceIsoclines preserves regular domain-boundary parting lines (hemisphere equator & half-cylinder edges) without emitting poles', () => {
+  const R = 50;
+  // 4-quarter rational quadratic circle control weights & directions in XY
+  const azPts = Array.from({ length: 9 }, (_, k) => {
+    const a = (k * Math.PI) / 4;
+    const s = k % 2 ? 1 / W : 1;
+    return [Math.cos(a) * s, Math.sin(a) * s];
+  });
+  const azW = Array.from({ length: 9 }, (_, k) => (k % 2 ? W : 1));
+  const azKnots = [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1];
+
+  // 1. NURBS upper hemisphere: v = 0 is regular equator (z = 0, r = 50), v = 1 is north pole (z = 50, r = 0)
+  const hemiMer = [[R, 0], [R, R], [0, R]];
+  const hemiW = [1, W, 1];
+  const hemi = {
+    kind: 'surface',
+    id: 'hemi_5209',
+    degreeU: 2,
+    degreeV: 2,
+    knotsU: azKnots,
+    knotsV: [0, 0, 0, 1, 1, 1],
+    controlPoints: azPts.map(([cx, cy]) => hemiMer.map(([rho, z]) => [cx * rho, cy * rho, z])),
+    weights: azW.map(wu => hemiW.map(wv => wu * wv)),
+  };
+
+  for (const pull of [[0, 0, 1], [0, 0, -1]]) {
+    const lines = surfaceIsoclines(hemi, pull);
+    assert.equal(lines.length, 1, `hemisphere pull ${pull} must emit exactly 1 equator parting line (no pole curve)`);
+    assert.equal(lines[0].closed, false);
+    assert.ok(lines[0].uv.length >= 16);
+    assert.equal(lines[0].uv[0][0], 0);
+    assert.equal(lines[0].uv[lines[0].uv.length - 1][0], 1);
+    for (const [u, v] of lines[0].uv) {
+      assert.equal(v, 0, 'hemisphere parting line must lie along regular boundary v = 0');
+      const d1 = surfaceD1Near(hemi, u, v, [0, 1], [0, 1]);
+      assert.ok(Math.abs(Math.hypot(d1.point[0], d1.point[1]) - R) < 1e-9 && Math.abs(d1.point[2]) < 1e-12);
+      const nx = d1.du[1] * d1.dv[2] - d1.du[2] * d1.dv[1];
+      const ny = d1.du[2] * d1.dv[0] - d1.du[0] * d1.dv[2];
+      const nz = d1.du[0] * d1.dv[1] - d1.du[1] * d1.dv[0];
+      const nl = Math.hypot(nx, ny, nz);
+      assert.ok(nl > 1, 'equator boundary is non-singular (|du x dv| > 0)');
+      assert.ok(Math.abs((nz * pull[2]) / nl) < 1e-12);
+    }
+  }
+
+  // 2. Extruded NURBS half-cylinder (y >= 0, u in [0, 1] over [0, pi], v in [0, 1] over z in [0, 40]):
+  //    u = 0 (x = 50, y = 0, n = [1, 0, 0]) and u = 1 (x = -50, y = 0, n = [-1, 0, 0]) are both regular parting lines for pull = [0, ±1, 0].
+  const halfPts = azPts.slice(0, 5);
+  const halfW = azW.slice(0, 5);
+  const halfCyl = {
+    kind: 'surface',
+    id: 'half_cyl_5209',
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: halfPts.map(([cx, cy]) => [[cx * R, cy * R, 0], [cx * R, cy * R, 40]]),
+    weights: halfW.map(wu => [wu, wu]),
+  };
+
+  for (const pull of [[0, 1, 0], [0, -1, 0]]) {
+    const lines = surfaceIsoclines(halfCyl, pull);
+    assert.equal(lines.length, 2, `half-cylinder pull ${pull} must emit both u = 0 and u = 1 side parting lines`);
+    const uCoords = lines.map(l => l.uv[0][0]).sort((a, b) => a - b);
+    assert.deepEqual(uCoords, [0, 1]);
+    for (const lineIso of lines) {
+      assert.equal(lineIso.uv[0][1], 0);
+      assert.equal(lineIso.uv[lineIso.uv.length - 1][1], 1);
+      for (const [u, v] of lineIso.uv) {
+        const d1 = surfaceD1Near(halfCyl, u, v, [0, 1], [0, 1]);
+        assert.ok(Math.abs(d1.point[1]) < 1e-12);
+        const nx = d1.du[1] * d1.dv[2] - d1.du[2] * d1.dv[1];
+        const ny = d1.du[2] * d1.dv[0] - d1.du[0] * d1.dv[2];
+        const nz = d1.du[0] * d1.dv[1] - d1.du[1] * d1.dv[0];
+        const nl = Math.hypot(nx, ny, nz);
+        assert.ok(Math.abs(ny / nl) < 1e-12);
+      }
+    }
+  }
+});
+
+test('#5209: doubly-closed full torus (4 corners at one seam point), anti-aliased sin(8*pi*u) boundary field, and maxPoints guards', () => {
+  // 1. Full torus (major R = 5000 mm, minor r = 1000 mm): all 4 UV corners meet at [6000, 0, 0] so corner diagonal === 0!
+  const Rmaj = 5000, rMin = 1000;
+  const azPts = Array.from({ length: 9 }, (_, k) => {
+    const a = (k * Math.PI) / 4;
+    const s = k % 2 ? 1 / W : 1;
+    return [Math.cos(a) * s, Math.sin(a) * s];
+  });
+  const azW = Array.from({ length: 9 }, (_, k) => (k % 2 ? W : 1));
+  const azKnots = [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1];
+  const torus = {
+    kind: 'surface',
+    id: 'torus_5000',
+    degreeU: 2,
+    degreeV: 2,
+    knotsU: azKnots,
+    knotsV: azKnots,
+    controlPoints: azPts.map(([cu, su]) =>
+      azPts.map(([cv, sv]) => {
+        const rhoCtrl = Rmaj + rMin * cv;
+        const zCtrl = rMin * sv;
+        return [cu * rhoCtrl, su * rhoCtrl, zCtrl];
+      }),
+    ),
+    weights: azW.map(wu => azW.map(wv => wu * wv)),
+  };
+  // Verify all 4 corners collapse to the single 3D seam point [6000, 0, 0]
+  for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    const p = evaluateSurface(torus, u, v);
+    assert.ok(Math.hypot(p[0] - 6000, p[1], p[2]) < 1e-9);
+  }
+  // Pull along Z -> parting lines at v = 0.25 (top crown rho = 5000, z = +1000) and v = 0.75 (bottom crown rho = 5000, z = -1000)
+  // Wait: at v = 0.25 (b = pi/2), minor normal points +Z, so n·[0,0,1] = +1; n·[0,0,1] = 0 at outer equator v = 0,1 (rho = 6000, z = 0) and inner equator v = 0.5 (rho = 4000, z = 0)!
+  const torusLines = surfaceIsoclines(torus, [0, 0, 1]);
+  // Outer equator sits along BOTH regular periodic seam boundaries v = 0 and v = 1, plus inner equator at v = 0.5!
+  assert.equal(torusLines.length, 3, `expected inner v=0.5 + outer v=0,1 seam parting curves on torus, got ${torusLines.length}`);
+  for (const lineIso of torusLines) {
+    for (const [u, v] of lineIso.uv) {
+      const p = evaluateSurface(torus, u, v);
+      assert.ok(Math.abs(p[2]) < 1e-4, `torus parting point z=${p[2]} must lie on z=0`);
+      const rho = Math.hypot(p[0], p[1]);
+      assert.ok(Math.abs(rho - 6000) < 1e-4 || Math.abs(rho - 4000) < 1e-4, `unexpected torus parting radius ${rho}`);
+    }
+  }
+
+  // 2. Anti-aliasing test: scalar field f(u, v) = v - 0.15 * sin(8 * pi * u) vanishes at all 9 dyadic boundary points
+  //    u = 0, 1/8, 2/8, ..., 1 on v = 0, yet crosses v = 0 transversely 9 times!
+  const flatPatch = bil([0, 0, 0], [100, 0, 0], [0, 100, 0], [100, 100, 0]);
+  const waveFn = (u, v) => v - 0.15 * Math.sin(8 * Math.PI * u);
+  const waveContours = traceSurfaceScalarZero(flatPatch, waveFn, { grid: 64, tolerance: 1e-6 });
+  assert.equal(waveContours.length, 4, `expected 4 positive-lobe arches over v >= 0, got ${waveContours.length}`);
+  for (const arch of waveContours) {
+    assert.equal(arch.closed, false);
+    assert.ok(Math.abs(arch.uv[0][1]) < 1e-6 && Math.abs(arch.uv[arch.uv.length - 1][1]) < 1e-6, 'arch endpoints must land cleanly on v = 0');
+    for (const [u, v] of arch.uv) {
+      assert.ok(Math.abs(waveFn(u, v)) < 1e-5, `contour residual ${waveFn(u, v)} at (${u}, ${v})`);
+    }
+  }
+
+  // 3. Admission guards on maxPoints and tolerance (Pillar 3) & fair multi-component point budgeting (Critic P1-1)
+  for (const bad of [...makeNonFiniteValues(), 1, 2.5]) {
+    assert.throws(() => surfaceIsoclines(TOP, [1, 0, 0], { maxPoints: bad }), RangeError);
+  }
+  assert.throws(() => surfaceIsoclines(TOP, [1, 0, 0], { tolerance: Infinity }), RangeError);
+  const capped = surfaceIsoclines(torus, [0, 0, 1], { maxPoints: 12 });
+  const totalPts = capped.reduce((sum, l) => sum + l.uv.length, 0);
+  assert.equal(capped.length, 3, 'all 3 torus parting curves preserved under maxPoints: 12');
+  assert.ok(totalPts <= 12 && totalPts >= 6, `expected totalPts in 6..12, got ${totalPts}`);
+
+  const capped30 = surfaceIsoclines(torus, [0, 0, 1], { maxPoints: 30 });
+  assert.equal(capped30.length, 3, 'all 3 torus parting curves (1 inner + 2 outer boundary runs) preserved under maxPoints: 30');
+  assert.ok(capped30.every(l => l.uv.length >= 2));
+  assert.ok(capped30.reduce((sum, l) => sum + l.uv.length, 0) <= 30);
+
+  // Tilted pull d = [0.6, 0, 0.8] on rational tori (R = 50, r = 5) and (R = 5000, r = 500) must return all 4 domain curves
+  // (1 inner parting loop + 3 domain branches of the outer parting loop crossing v = 0/1) without starving trailing branches!
+  const makeTorus = (Rm, rm) => ({
+    kind: 'surface',
+    id: `torus_${Rm}_${rm}`,
+    degreeU: 2,
+    degreeV: 2,
+    knotsU: azKnots,
+    knotsV: azKnots,
+    controlPoints: azPts.map(([cu, su]) => azPts.map(([cv, sv]) => [cu * (Rm + rm * cv), su * (Rm + rm * cv), rm * sv])),
+    weights: azW.map(wu => azW.map(wv => wu * wv)),
+  });
+  const tiltedPull = [0.6, 0, 0.8];
+  for (const [Rm, rm] of [[50, 5], [5000, 500]]) {
+    const tSurf = makeTorus(Rm, rm);
+    for (const opts of [{}, { tolerance: 1e-8, maxPoints: 20000 }]) {
+      const branches = surfaceIsoclines(tSurf, tiltedPull, opts);
+      assert.equal(branches.length, 4, `torus (${Rm}, ${rm}) tilted pull must emit all 4 domain curves, got ${branches.length}`);
+      assert.ok(branches.every(b => b.uv.length >= 2));
+      const sumPts = branches.reduce((sum, b) => sum + b.uv.length, 0);
+      assert.ok(sumPts <= (opts.maxPoints ?? 20000), `sumPts ${sumPts} exceeded maxPoints`);
+      for (const br of branches) {
+        for (const [u, v] of br.uv) {
+          const d1 = surfaceD1Near(tSurf, u, v, [0, 1], [0, 1]);
+          const nx = d1.du[1] * d1.dv[2] - d1.du[2] * d1.dv[1];
+          const ny = d1.du[2] * d1.dv[0] - d1.du[0] * d1.dv[2];
+          const nz = d1.du[0] * d1.dv[1] - d1.du[1] * d1.dv[0];
+          const nl = Math.hypot(nx, ny, nz);
+          assert.ok(Math.abs((nx * 0.6 + nz * 0.8) / nl) < 1e-6);
+        }
+      }
+    }
+  }
 });

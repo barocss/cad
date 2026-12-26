@@ -1,11 +1,11 @@
 import { surfaceDomain, evaluateSurface, makeCurve, makeSurface } from '../../core/math.js';
 import { insertCurveKnot } from '../curves/curve-knot-insertion.js';
 import type { CurveKnotInsertionProvenance } from '../curves/curve-knot-insertion.js';
-import { compileCadModel } from '../../model-compiler.js';
-import { admitNurbsSurface, knotSpanSamples as samples, requireCurveValue, requireExactRecord, safeMidpoint as midpoint, snapshotNurbsData, surfaceSourceLiteral } from '../curves/curve-source.js';
+import { admitNurbsSurface, compileNurbsObjectsSource, knotSpanSamples as samples, requireCurveValue, requireExactRecord, runLabeledNurbs, safeMidpoint as midpoint, snapshotNurbsData, surfaceGridCount as grid } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
+import { dist } from '../../core/vec3.js';
 
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
@@ -48,13 +48,9 @@ function guardKnots(surface: Surface): { u: number[]; v: number[] } {
   const guards = (knots: number[], degree: number, d: [number, number]) => [...new Set(knots)].filter(k => k > d[0] && k < d[1] && knots.filter(x => x === k).length >= degree);
   return { u: guards(surface.knotsU, surface.degreeU, domain.u), v: guards(surface.knotsV, surface.degreeV, domain.v) };
 }
-function grid(surface: Surface): SurfaceKnotGridCount {
-  const u = surface.controlPoints.length, v = surface.controlPoints[0].length;
-  return { u, v, total: u * v };
-}
 /** Refine one original Surface axis through the existing rational Curve insertion API. */
 export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionOptions): SurfaceKnotInsertionResult {
-  try {
+  return runLabeledNurbs(LABEL, 'invalid original Surface/insertion options', () => {
     const originalData = snapshot(input), optionData = snapshot(options), original = admit(originalData);
     const settings = record(optionData, ['axis', 'knot', 'insertions']);
     check(settings.axis === 'u' || settings.axis === 'v', 'selected axis must be u or v');
@@ -81,13 +77,8 @@ export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionO
     const candidate: Surface = makeSurface(original.id, original.degreeU, original.degreeV, copyCadData(axis === 'u' ? first.refined.knots : original.knotsU), copyCadData(axis === 'v' ? first.refined.knots : original.knotsV), Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => copyCadData(axis === 'u' ? strips[v].result.refined.controlPoints[u] : strips[u].result.refined.controlPoints[v]))), Array.from({ length: countU }, (_, u) => Array.from({ length: countV }, (_, v) => axis === 'u' ? strips[v].result.refined.weights[u] : strips[u].result.refined.weights[v])));
     admit(candidate);
     check(sameData(surfaceDomain(candidate), domain), 'original U/V domain bits must remain');
-    const source = '@model ' + candidate.id + ' { version:0; length-unit:mm; ' + surfaceSourceLiteral(candidate, LABEL) + ' }\n';
-    check(source.length <= 262144, 'generated source exceeds compiler bound');
-    const compiled = compileCadModel(source, { sourceVersion: 0 });
-    check(compiled.ok, 'actual refined source0 compilation required' + (compiled.ok ? '' : ': ' + compiled.diagnostics.map(d => d.message).join('; ')));
-    const expected: Model = { name: candidate.id, version: 0, lengthUnit: 'mm', objects: [candidate] };
-    check(sameData(compiled.model, expected), 'actual refined source0 must preserve complete net/ID/order/knot/weight bits');
-    const refined = compiled.model.objects[0] as Surface;
+    const { source, model } = compileNurbsObjectsSource(candidate.id, [candidate], LABEL);
+    const refined = model.objects[0] as Surface;
     check(sameData(surfaceDomain(refined), domain), 'compiled U/V domain bits must remain');
     const unchangedPoles: SurfaceKnotUnchangedPole[] = strips.flatMap(strip => strip.result.provenance.unchangedPoles.map(m => axis === 'u'
       ? { originalUIndex: m.originalPoleIndex, originalVIndex: strip.fixedPoleIndex, refinedUIndex: m.refinedPoleIndex, refinedVIndex: strip.fixedPoleIndex }
@@ -102,12 +93,12 @@ export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionO
     check(selectedSamples.length * perpendicular.length <= 128, 'native observation bound exceeded');
     const observations = selectedSamples.flatMap(parameter => perpendicular.map(fixed => {
       const u = axis === 'u' ? parameter : fixed, v = axis === 'u' ? fixed : parameter;
-      const originalPointMM = evaluateSurface(original, u, v), refinedPointMM = evaluateSurface(refined, u, v), differenceMM = Math.hypot(...refinedPointMM.map((n, i) => n - originalPointMM[i]));
+      const originalPointMM = evaluateSurface(original, u, v), refinedPointMM = evaluateSurface(refined, u, v), differenceMM = dist(refinedPointMM, originalPointMM);
       check(Number.isFinite(differenceMM) && differenceMM <= 1e-7, 'local original/refined point observation exceeds 1e-7 mm');
       return { u, v, originalPointMM, refinedPointMM, differenceMM };
     }));
     const refinedGrid = grid(refined);
-    return copyCadData({ original, refined, source, sourceVersion: 0, model: compiled.model,
+    return copyCadData({ original, refined, source, sourceVersion: 0, model,
       provenance: { kind: 'strip-curve-surface-knot-insertion', surfaceId: original.id, axis, unchangedPoles, unchangedKnots: first.provenance.unchangedKnots,
         strips: strips.map(strip => ({ fixedPoleIndex: strip.fixedPoleIndex, curve: strip.result.provenance })) },
       report: { kind: 'surface-knot-insertion', surfaceId: original.id, lengthUnit: 'mm', axis, knot, insertions, domain, degrees: { u: original.degreeU, v: original.degreeV }, originalGrid, refinedGrid,
@@ -115,8 +106,5 @@ export function insertSurfaceKnot(input: Surface, options: SurfaceKnotInsertionO
         observations, maximumObservedDifferenceMM: Math.max(...observations.map(o => o.differenceMM)), guardedKnots: { original: guardKnots(original), refined: guardKnots(refined) },
         authority: 'direct-surface-coefficients', geometricValidity: 'not-certified', topologyCertified: false, solid: false,
         limits: { maximumGridAxis: 16, maximumPoles: 256, maximumDegree: 3, maximumInsertions: 3, authoredIdCharacters: 48, snapshotValues: 4096, snapshotDepth: 8, arrayElements: 64, recordFields: 8, stringCharacters: 128, maximumObservations: 128, observationComparisonMM: 1e-7 } } });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'invalid original Surface/insertion options';
-    throw new Error((message.startsWith(LABEL) ? message : LABEL + ': ' + message).slice(0, 1024), { cause: error });
-  }
+  });
 }

@@ -13,17 +13,11 @@ export interface NurbsCurve2 {
   readonly weights?: readonly number[];
 }
 
-// 12-point Gauss-Legendre rule on [-1, 1].
-const GL_X = [
-  -0.9815606342467192, -0.9041172563704749, -0.7699026741943047, -0.5873179542866175,
-  -0.3678314989981802, -0.1252334085114689, 0.1252334085114689, 0.3678314989981802,
-  0.5873179542866175, 0.7699026741943047, 0.9041172563704749, 0.9815606342467192,
-] as const;
-const GL_W = [
-  0.0471753363865118, 0.1069393259953184, 0.1600783285433462, 0.2031674267230659,
-  0.2334925365383548, 0.2491470458134028, 0.2491470458134028, 0.2334925365383548,
-  0.2031674267230659, 0.1600783285433462, 0.1069393259953184, 0.0471753363865118,
-] as const;
+// 12-point Gauss-Legendre rule on [-1, 1] (mirrored from the 6 positive nodes/weights).
+const GL_P = [0.1252334085114689, 0.3678314989981802, 0.5873179542866175, 0.7699026741943047, 0.9041172563704749, 0.9815606342467192];
+const GL_PW = [0.2491470458134028, 0.2334925365383548, 0.2031674267230659, 0.1600783285433462, 0.1069393259953184, 0.0471753363865118];
+const GL_X = [...[...GL_P].reverse().map(x => -x), ...GL_P];
+const GL_W = [...[...GL_PW].reverse(), ...GL_PW];
 
 export function nurbs2Domain(c: Pick<NurbsCurve2, 'degree' | 'knots' | 'controlPoints'>): [number, number] {
   return [c.knots[c.degree], c.knots[c.controlPoints.length]];
@@ -40,23 +34,7 @@ export function findSpan(n: number, p: number, u: number, U: readonly number[]):
 }
 
 export function basisFuns(span: number, u: number, p: number, U: readonly number[]): number[] {
-  const N = new Array<number>(p + 1).fill(0);
-  const left = new Array<number>(p + 1).fill(0);
-  const right = new Array<number>(p + 1).fill(0);
-  N[0] = 1;
-  for (let j = 1; j <= p; j++) {
-    left[j] = u - U[span + 1 - j];
-    right[j] = U[span + j] - u;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      const denom = right[r + 1] + left[j - r];
-      const temp = denom === 0 ? 0 : N[r] / denom;
-      N[r] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    N[j] = saved;
-  }
-  return N;
+  return bsplineBasisDersAtSpan(span, u, p, U, 0)[0];
 }
 
 /** Basis functions N_{i,p}(u) and first derivatives dN_{i,p}/du (NURBS Book A2.3). */

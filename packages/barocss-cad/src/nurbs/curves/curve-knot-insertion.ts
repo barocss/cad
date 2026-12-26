@@ -1,11 +1,12 @@
 import { blendPositiveHomogeneous } from './positive-rational-bezier.js';
 import { CadNumericPolicy, linearToleranceMM, geometryScaleMM } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve, makeCurve } from '../../core/math.js';
-import { admitNurbsCurve, compileCurveSource, knotSpanSamples, requireCurveValue, requireExactRecord, snapshotNurbsData } from './curve-source.js';
+import { admitNurbsCurve, compileCurveSource, knotSpanSamples, requireCurveValue, requireExactRecord, runLabeledNurbs, snapshotNurbsData } from './curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
 import { guardKnots } from './knot-guard.js';
+import { dist } from '../../core/vec3.js';
 
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
@@ -89,7 +90,7 @@ export function insertCurveKnotCoefficientsTrusted(original: Curve, knot: number
 }
 /** Local homogeneous convex knot insertion; original evaluator remains authority. */
 export function insertCurveKnot(input: Curve, options: CurveKnotInsertionOptions): CurveKnotInsertionResult {
-  try {
+  return runLabeledNurbs(LABEL, 'invalid original curve/insertion options', () => {
     const originalData = snapshot(input), optionData = snapshot(options);
     const original = admitNurbsCurve(originalData, LABEL), settings = record(optionData, ['knot', 'insertions']);
     // CadNumericPolicy: observations use this curve's linear tolerance (1e-7 mm within the modeling range).
@@ -108,7 +109,7 @@ export function insertCurveKnot(input: Curve, options: CurveKnotInsertionOptions
     for (const m of unchangedKnots) check(Object.is(original.knots[m.originalKnotIndex], refined.knots[m.refinedKnotIndex]), 'original knot bits/order must remain');
     const parameters = [...new Set([...samples(original), ...samples(refined)])].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
     const observations = parameters.map(parameter => {
-      const originalPointMM = evaluateCurve(original, parameter), refinedPointMM = evaluateCurve(refined, parameter), differenceMM = Math.hypot(...refinedPointMM.map((n, i) => n - originalPointMM[i]));
+      const originalPointMM = evaluateCurve(original, parameter), refinedPointMM = evaluateCurve(refined, parameter), differenceMM = dist(refinedPointMM, originalPointMM);
       check(Number.isFinite(differenceMM) && differenceMM <= observationTolerance, 'local original/refined point observation exceeds ' + observationTolerance + 'mm');
       return { parameter, originalPointMM, refinedPointMM, differenceMM };
     });
@@ -119,8 +120,5 @@ export function insertCurveKnot(input: Curve, options: CurveKnotInsertionOptions
         guardedKnots: { original: guardKnots(original.knots, original.degree, ...domain), refined: guardKnots(refined.knots, refined.degree, ...domain) },
         geometricValidity: 'not-certified', topologyCertified: false, solid: false,
         limits: { maximumPoles: 16, maximumDegree: 3, maximumInsertions: 3, authoredIdCharacters: 48, snapshotValues: 1024, snapshotDepth: 6, arrayElements: 64, recordFields: 8, stringCharacters: 128, observationComparisonMM: observationTolerance } } });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'invalid original curve/insertion options';
-    throw new Error((message.startsWith(LABEL) ? message : LABEL + ': ' + message).slice(0, 1024), { cause: error });
-  }
+  });
 }
