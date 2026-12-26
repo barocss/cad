@@ -449,6 +449,63 @@ function parsePipePathPoints3D(
   return pts;
 }
 
+const VALID_GEAR_KEYS: ReadonlySet<string> = new Set([
+  'teeth',
+  'n',
+  'module',
+  'm',
+  'h',
+  'thickness',
+  'height',
+  'depth',
+  'bore',
+  'pressure_angle',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
+const VALID_PIPE_KEYS: ReadonlySet<string> = new Set([
+  'path',
+  'r',
+  'radius',
+  'wall',
+  't',
+  'thickness',
+  'corner_r',
+  'smooth',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
+const VALID_DOME_KEYS: ReadonlySet<string> = new Set([
+  'r',
+  'radius',
+  'wall',
+  't',
+  'thickness',
+  'angle',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
+function assertAllowedKvKeys(
+  kv: Readonly<Record<string, string>>,
+  allowed: ReadonlySet<string>,
+  construct: string,
+): void {
+  for (const key of Object.keys(kv)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Unknown option "${key}" on ${construct}`);
+    }
+  }
+}
+
 function buildInvoluteGearLoopSegments(
   teeth: number,
   mod: number,
@@ -456,7 +513,7 @@ function buildInvoluteGearLoopSegments(
 ): { segments: LoopSegment[]; pitchR: number; outerR: number; rootR: number } {
   const pitchR = (teeth * mod) / 2;
   const outerR = pitchR + mod;
-  const rootR = Math.max(0.5, pitchR - 1.25 * mod);
+  const rootR = pitchR - 1.25 * mod;
   const alpha = (pressureAngleDeg * Math.PI) / 180;
   const baseR = pitchR * Math.cos(alpha);
   const inv = (phi: number): number => Math.tan(phi) - phi;
@@ -2860,14 +2917,15 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         if (gearMatch) {
           const [, id, rest] = gearMatch;
           const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_GEAR_KEYS, 'gear');
           const teethRaw = evaluateBarocadExpr(kv.teeth ?? kv.n ?? '', env);
           const teeth = Math.round(teethRaw);
           if (!Number.isFinite(teethRaw) || Math.abs(teethRaw - teeth) > 1e-6 || teeth < 6 || teeth > 200) {
             throw new Error('gear requires integer teeth in [6, 200]');
           }
           const mod = evaluateBarocadExpr(kv.module ?? kv.m ?? '', env);
-          if (!Number.isFinite(mod) || mod <= 0) {
-            throw new Error('gear requires positive finite module');
+          if (!Number.isFinite(mod) || mod < 0.05) {
+            throw new Error('gear requires finite module >= 0.05 mm');
           }
           const h = evaluateBarocadExpr(kv.h ?? kv.thickness ?? kv.height ?? kv.depth ?? '', env);
           if (!Number.isFinite(h) || h <= 0) {
@@ -2886,10 +2944,11 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
             if (!Number.isFinite(bore) || bore < 0) {
               throw new Error('gear bore must be a non-negative finite diameter');
             }
-            const maxBore = 2 * rootR - 0.8;
+            const minRimMargin = Math.min(0.8, 0.8 * mod);
+            const maxBore = 2 * rootR - minRimMargin;
             if (bore > 0 && bore >= maxBore) {
               throw new Error(
-                `gear bore (${bore} mm) must be strictly less than 2 * Rf - 0.8 (${maxBore.toFixed(2)} mm)`,
+                `gear bore (${bore} mm) must be strictly less than 2 * Rf - ${minRimMargin.toFixed(2)} (${maxBore.toFixed(2)} mm)`,
               );
             }
           }
@@ -2913,13 +2972,15 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         if (pipeMatch) {
           const [, id, rest] = pipeMatch;
           const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_PIPE_KEYS, 'pipe');
           const outerR = evaluateBarocadExpr(kv.r ?? kv.radius ?? '', env);
           if (!Number.isFinite(outerR) || outerR <= 0) {
             throw new Error('pipe requires positive finite outer radius r');
           }
+          const pipeWallRaw = kv.wall ?? kv.t ?? kv.thickness;
           let wall: number | undefined;
-          if (kv.wall !== undefined) {
-            wall = evaluateBarocadExpr(kv.wall, env);
+          if (pipeWallRaw !== undefined) {
+            wall = evaluateBarocadExpr(pipeWallRaw, env);
             if (!Number.isFinite(wall) || wall <= 0 || wall >= outerR - 0.1) {
               throw new Error(
                 `pipe wall (${wall} mm) must satisfy 0 < wall < r - 0.1 (${(outerR - 0.1).toFixed(2)} mm)`,
@@ -2982,6 +3043,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
         if (domeMatch) {
           const [, id, rest] = domeMatch;
           const kv = parseKvArgs(rest);
+          assertAllowedKvKeys(kv, VALID_DOME_KEYS, 'dome');
           const r = evaluateBarocadExpr(kv.r ?? kv.radius ?? '', env);
           if (!Number.isFinite(r) || r <= 0) {
             throw new Error('dome requires positive finite radius r');
