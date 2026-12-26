@@ -4,6 +4,7 @@ import { saddleBlock } from './setback-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { brepMaps } from '../dist/brep/brep-core.js';
 import { unitSurfaceNormal, projectPointToSurface } from '../dist/brep/setback-audit.js';
+import { buildCornerStar } from '../dist/blend/setback-strip.js';
 import {
   makeCwPolygon2D,
   makeHalfCellShift,
@@ -1429,4 +1430,298 @@ test('general-trihedral & razor-sharp 20-deg beveled/vertical wedge setback corn
     assert.ok(uRes.cornerAudit.worstNormalDevDeg < 1.2);
     assert.ok(uRes.cornerAudit.worstEdgeGapMM < 1e-3);
   }
+});
+
+test('setback vertex blend: multi-start unseeded projection, beveled unequal-radius razor wedges, setbackFactor floor, and 4-edge polar cone (#5103)', () => {
+  const pi = Math.PI;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const unit = (a) => {
+    const l = Math.hypot(a[0], a[1], a[2]);
+    return [a[0] / l, a[1] / l, a[2] / l];
+  };
+
+  const makeBeveledWedge = (wedgeDeg, bevelDeg, mode = 'X', sym = false, height = 60, length = 55) => {
+    const outer = sym
+      ? (() => {
+          const s = Math.tan(((wedgeDeg / 2) * pi) / 180);
+          return [
+            { kind: 'line', start: [0, 0] },
+            { kind: 'line', start: [length, -length * s] },
+            { kind: 'line', start: [length, length * s] },
+          ];
+        })()
+      : [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [length, 0] },
+          { kind: 'line', start: [length, length * Math.tan((wedgeDeg * pi) / 180)] },
+        ];
+    const sB = Math.tan((bevelDeg * pi) / 180);
+    const nRoof = mode === 'X'
+      ? unit([sB, 0, 1])
+      : mode === 'Y'
+        ? unit([0, -sB, 1])
+        : unit([sB * 0.7, -sB * 0.7, 1]);
+    const xAxis = unit(cross(Math.abs(nRoof[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], nRoof));
+    return evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'skW', kind: 'sketch', profile: 'loop', segments: outer },
+        { id: 'w', kind: 'extrude', sketch: 'skW', height },
+        {
+          id: 'skR',
+          kind: 'sketch',
+          profile: 'loop',
+          plane: { origin: [0, 0, 30], normal: nRoof.map(c => -c), xAxis },
+          segments: [
+            { kind: 'line', start: [-120, -120] },
+            { kind: 'line', start: [120, -120] },
+            { kind: 'line', start: [120, 120] },
+            { kind: 'line', start: [-120, 120] },
+          ],
+        },
+        { id: 'r', kind: 'extrude', sketch: 'skR', height: 100 },
+        { id: 'cut', kind: 'intersect', target: 'w', tool: 'r' },
+      ],
+    }).outputs.at(-1).brep;
+  };
+
+  // 1. Vertical 20-deg razor wedge: extreme 3:1 unequal radii & setbackFactor = 1.0 + ravine station check
+  const wedgeY = 60 * Math.tan((20 * pi) / 180);
+  const w20 = extrudeProfileWithHoles({
+    id: 'rz20_multistart',
+    height: 28,
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [60, 0] },
+      { kind: 'line', start: [60, wedgeY] },
+    ],
+  });
+  const w20BaseMass = brepMassProperties(w20, 1);
+  const w20Tip = w20.vertices.find(v => Math.hypot(v.point[0], v.point[1], v.point[2] - 28) < 1e-4);
+  assert.ok(w20Tip);
+  const w20Edges = w20.edges.filter(e => e.vertices.includes(w20Tip.id)).map(e => e.name ?? e.id);
+  for (const [label, triplet, sf] of [
+    ['rz20_[1.2,0.6,1.8]_sf1.4', [1.2, 0.6, 1.8], 1.4],
+    ['rz20_[1.8,0.6,1.2]_sf1.4', [1.8, 0.6, 1.2], 1.4],
+    ['rz20_[0.6,0.9,1.25]_sf1.0', [0.6, 0.9, 1.25], 1.0],
+    ['rz20_[0.6,0.9,1.25]_sf1.4', [0.6, 0.9, 1.25], 1.4],
+  ]) {
+    const res = filletSetbackVertexBlend(w20, w20Edges, triplet[0], {
+      edgeRadii: Object.fromEntries(w20Edges.map((id, i) => [id, triplet[i]])),
+      setbackFactor: sf,
+    });
+    assert.equal(res.checkReport.valid, true, label);
+    assert.equal(res.cornerAudit.valid, true, `${label}: ${JSON.stringify(res.cornerAudit)}`);
+    assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG, label);
+    assert.ok(res.worstContinuityAngleDeg <= SETBACK_G1_ANGULAR_BOUND_DEG, label);
+    assert.ok(res.cornerAudit.worstEdgeGapMM < 3e-3, `${label}: gap ${res.cornerAudit.worstEdgeGapMM}`);
+    assertSignedOutwardCornerNormal(res.brep, w20Tip.point, w20BaseMass.centroid);
+    const vOut = volume(res.brep);
+    assert.ok(vOut > 0 && vOut < w20BaseMass.volume, label);
+
+    // Confirm unseeded projectPointToSurface finds the exact steep-cliff/ravine minimum (not an overhang fold).
+    const cf = res.brep.faces.find(f => f.id.includes('.corner'));
+    assert.ok(cf);
+    for (const eName of ['setback_blend.trim_0_1', 'setback_blend.trim_0_2']) {
+      const e = res.brep.edges.find(ed => ed.name === eName);
+      assert.ok(e, `${label}: missing ${eName}`);
+      const [t0, t1] = curveDomain(e.curve);
+      for (let i = 0; i < 15; i++) {
+        const pt = evaluateCurve(e.curve, t0 + (t1 - t0) * ((i + 0.5) / 15));
+        const proj = projectPointToSurface(cf.surface, pt);
+        assert.ok(proj.gap <= e.tolerance, `${label} ${eName} st${i}: gap ${proj.gap} > tol ${e.tolerance}`);
+      }
+    }
+  }
+
+  // 2. Oblique beveled razor wedges (including 2-negative avgNormal dots) & unequal-radius permutations
+  const sym22Vols = [];
+  for (const [label, wDeg, bDeg, mode, sym, r] of [
+    ['w20_b26_X_sym', 20, 26, 'X', true, 0.6],
+    ['w20_b30_X_sym', 20, 30, 'X', true, 0.5],
+    ['w20_b24_XY_asym', 20, 24, 'XY', false, 0.6],
+    ['w18_b24_X_sym', 18, 24, 'X', true, 0.5],
+    ['w15_b22_X_sym', 15, 22, 'X', true, 0.4],
+    ['w22_b26_X_sym', 22, 26, 'X', true, 0.6],
+    ['sym20_b22_X_[0.6,0.9,1.25]', 20, 22, 'X', true, [0.6, 0.9, 1.25]],
+    ['sym20_b22_X_[1.25,0.9,0.6]', 20, 22, 'X', true, [1.25, 0.9, 0.6]],
+    ['asym20_b22_X_[0.9,0.6,1.25]', 20, 22, 'X', false, [0.9, 0.6, 1.25]],
+    ['asym20_b22_X_[0.9,1.25,0.6]', 20, 22, 'X', false, [0.9, 1.25, 0.6]],
+    ['asym20_b22_X_[1.25,0.9,0.6]', 20, 22, 'X', false, [1.25, 0.9, 0.6]],
+  ]) {
+    const bw = makeBeveledWedge(wDeg, bDeg, mode, sym);
+    const baseMass = brepMassProperties(bw, 1);
+    const tip = bw.vertices.find(v => Math.hypot(v.point[0], v.point[1]) < 1e-2 && v.point[2] > 5);
+    assert.ok(tip, label);
+    const es = bw.edges.filter(e => e.vertices.includes(tip.id)).map(e => e.name ?? e.id);
+    const res = Array.isArray(r)
+      ? filletSetbackVertexBlend(bw, es, r[0], {
+          edgeRadii: Object.fromEntries(es.map((id, i) => [id, r[i]])),
+          setbackFactor: 1.4,
+        })
+      : filletSetbackVertexBlend(bw, es, r, { setbackFactor: 1.4 });
+    assert.equal(res.checkReport.valid, true, label);
+    assert.equal(res.cornerAudit.valid, true, `${label}: ${JSON.stringify(res.cornerAudit)}`);
+    assert.ok(res.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG, label);
+    assert.ok(res.worstContinuityAngleDeg <= SETBACK_G1_ANGULAR_BOUND_DEG, label);
+    assert.ok(res.cornerAudit.worstEdgeGapMM < 2e-3, `${label}: gap ${res.cornerAudit.worstEdgeGapMM}`);
+    assertSignedOutwardCornerNormal(res.brep, tip.point, baseMass.centroid);
+    const vOut = volume(res.brep);
+    assert.ok(vOut > 0 && vOut < baseMass.volume, label);
+    if (label.startsWith('sym20_b22_X_')) {
+      sym22Vols.push(vOut);
+      const reStep = importStep(exportStep(res.brep, { name: 'sym20_b22_mr' }));
+      assert.equal(checkBrep(reStep, { strict: true }).valid, true, `${label} STEP`);
+    }
+  }
+  assert.equal(sym22Vols.length, 2);
+  assert.ok(Math.abs(sym22Vols[0] - sym22Vols[1]) < 1e-6, `mirror volume mismatch: ${sym22Vols}`);
+
+  // 3. Concave 20-deg wedge with 26-deg beveled floor (forward vs reversed edge order)
+  const s26 = Math.tan((26 * pi) / 180);
+  const s10 = Math.tan((10 * pi) / 180);
+  const nFloor = unit([-s26, 0, 1]);
+  const xAxisFloor = unit(cross([0, 1, 0], nFloor));
+  const concavePocket = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [-10, -25], max: [70, 25] },
+      { id: 'blk', kind: 'extrude', sketch: 'skB', height: 60 },
+      {
+        id: 'skCut',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [50, -50 * s10] },
+          { kind: 'line', start: [50, 50 * s10] },
+        ],
+      },
+      { id: 'cutRaw', kind: 'extrude', sketch: 'skCut', from: -10, height: 90 },
+      {
+        id: 'skFloor',
+        kind: 'sketch',
+        profile: 'loop',
+        plane: { origin: [0, 0, 25], normal: nFloor, xAxis: xAxisFloor },
+        segments: [
+          { kind: 'line', start: [-100, -100] },
+          { kind: 'line', start: [100, -100] },
+          { kind: 'line', start: [100, 100] },
+          { kind: 'line', start: [-100, 100] },
+        ],
+      },
+      { id: 'floorKeep', kind: 'extrude', sketch: 'skFloor', height: 90 },
+      { id: 'cutFinal', kind: 'intersect', target: 'cutRaw', tool: 'floorKeep' },
+      { id: 'pocket', kind: 'difference', target: 'blk', tool: 'cutFinal' },
+    ],
+  }).outputs.at(-1).brep;
+  const concTip = concavePocket.vertices.find(
+    v => Math.abs(v.point[0]) < 1e-2 && Math.abs(v.point[1]) < 1e-2 && v.point[2] > 5 && v.point[2] < 55,
+  );
+  assert.ok(concTip);
+  const concEdges = concavePocket.edges.filter(e => e.vertices.includes(concTip.id)).map(e => e.name ?? e.id);
+  const concBaseVol = volume(concavePocket);
+  const concFwd = filletSetbackVertexBlend(concavePocket, concEdges, 0.6, { setbackFactor: 1.4 });
+  const concRev = filletSetbackVertexBlend(concavePocket, [...concEdges].reverse(), 0.6, { setbackFactor: 1.4 });
+  assert.equal(concFwd.checkReport.valid, true);
+  assert.equal(concFwd.cornerAudit.valid, true);
+  assert.equal(concRev.checkReport.valid, true);
+  assert.equal(concRev.cornerAudit.valid, true);
+  assert.ok(concFwd.cornerAudit.worstNormalDevDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+  assert.ok(concFwd.worstContinuityAngleDeg <= SETBACK_G1_ANGULAR_BOUND_DEG);
+  assert.ok(volume(concFwd.brep) > concBaseVol);
+  assert.ok(Math.abs(volume(concFwd.brep) - volume(concRev.brep)) < 1e-6);
+
+  // 4. Reject absurdly small setbackFactor (< 0.05) cleanly with BrepError('INPUT') without mutating input
+  const snapF = w20.faces.length;
+  const snapE = w20.edges.length;
+  for (const tinySf of [1e-12, 0.049]) {
+    assert.throws(
+      () => filletSetbackVertexBlend(w20, w20Edges, 0.8, { setbackFactor: tinySf }),
+      err => err instanceof BrepError && err.code === 'INPUT',
+    );
+  }
+  assert.equal(w20.faces.length, snapF);
+  assert.equal(w20.edges.length, snapE);
+
+  // 5. Oblique N >= 4 convex cone polar-cone arm sorting is invariant across input permutations
+  const mkMockStar = (ns, us) => {
+    const N = ns.length;
+    const vertices = [
+      { id: 'v0', point: [0, 0, 0] },
+      ...us.map((u, i) => ({ id: `v${i + 1}`, point: [20 * u[0], 20 * u[1], 20 * u[2]] })),
+    ];
+    const strips = us.map((u, i) => ({
+      edge: { id: `e${i}`, name: `e${i}` },
+      convex: true,
+      radius: 1,
+      v0: 'v0',
+      v1: `v${i + 1}`,
+      p0: [0, 0, 0],
+      p1: vertices[i + 1].point,
+      u,
+      length: 20,
+      f0Id: `f${i}`,
+      f1Id: `f${(i + 1) % N}`,
+      n0: ns[i],
+      n1: ns[(i + 1) % N],
+      w0: unit(cross(ns[i], u)),
+      w1: unit(cross(ns[(i + 1) % N], u)),
+      t0: 1,
+      t1: 1,
+    }));
+    return { body: { vertices }, strips, ctx: { geom: () => ({ kind: 'plane' }) } };
+  };
+  const canonCycle = (arr) => {
+    const idx = arr.indexOf('e0');
+    return [...arr.slice(idx), ...arr.slice(0, idx)].join(',');
+  };
+  const n4Neg = [
+    unit([-0.25, 1, -0.02]),
+    unit([0.1, 0.2, 1]),
+    unit([0.1, -0.2, 1]),
+    unit([-0.25, -1, -0.02]),
+  ];
+  const wPos = unit([-0.6, 0, 1]);
+  const u4Neg = n4Neg.map((_, i) => {
+    const c = unit(cross(n4Neg[i], n4Neg[(i + 1) % 4]));
+    return dot(c, wPos) < 0 ? c : [-c[0], -c[1], -c[2]];
+  });
+  const m4 = mkMockStar(n4Neg, u4Neg);
+  const stFwd = buildCornerStar(m4.body, 'v0', m4.strips, m4.ctx, { setbackFactor: 1.4 });
+  const stRev = buildCornerStar(m4.body, 'v0', [...m4.strips].reverse(), m4.ctx, { setbackFactor: 1.4 });
+  const stScramble = buildCornerStar(m4.body, 'v0', [m4.strips[2], m4.strips[0], m4.strips[3], m4.strips[1]], m4.ctx, { setbackFactor: 1.4 });
+  assert.ok(stFwd && stRev && stScramble);
+  const cFwd = canonCycle(stFwd.arms.map(a => a.strip.edge.id));
+  assert.equal(canonCycle(stRev.arms.map(a => a.strip.edge.id)), cFwd);
+  assert.equal(canonCycle(stScramble.arms.map(a => a.strip.edge.id)), cFwd);
+
+  // Also exercise N = 13 > 12 consecutive-triple fallback path on a valid shallow 13-sided convex pyramid
+  // (`dot(n_i, avgNormal) === 0.04 <= 0.05` for all 13 faces).
+  const h13 = 0.04;
+  const r13 = Math.sqrt(1 - h13 * h13);
+  const n13 = Array.from({ length: 13 }, (_, i) => {
+    const ang = (2 * pi * i) / 13;
+    return [r13 * Math.cos(ang), r13 * Math.sin(ang), h13];
+  });
+  const u13 = n13.map((_, i) => {
+    const c = unit(cross(n13[i], n13[(i + 1) % 13]));
+    return c[2] < 0 ? c : [-c[0], -c[1], -c[2]];
+  });
+  const m13 = mkMockStar(n13, u13);
+  const st13 = buildCornerStar(m13.body, 'v0', m13.strips, m13.ctx, { setbackFactor: 1.4 });
+  const st13Rev = buildCornerStar(m13.body, 'v0', [...m13.strips].reverse(), m13.ctx, { setbackFactor: 1.4 });
+  assert.ok(st13 && st13Rev && st13.arms.length === 13);
+  assert.equal(canonCycle(st13Rev.arms.map(a => a.strip.edge.id)), canonCycle(st13.arms.map(a => a.strip.edge.id)));
 });

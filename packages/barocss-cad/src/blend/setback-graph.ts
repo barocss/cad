@@ -39,11 +39,26 @@ export interface CornerHeightGraphFitOptions {
   readonly radiusWeightedArcs?: boolean;
   readonly fairnessWeight?: number;
   readonly membraneWeight?: number;
+  readonly exteriorMembraneWeight?: number;
   readonly knotQuantileBlend?: number;
   readonly arcKnotCopies?: number;
   readonly denseBoundary?: boolean;
   readonly alignSharpestArc?: boolean;
   readonly g2Curvature?: boolean;
+}
+
+function isInsideClosedPolygonUV(u: number, v: number, polygon: readonly (readonly [number, number])[]): boolean {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i][0];
+    const yi = polygon[i][1];
+    const xj = polygon[j][0];
+    const yj = polygon[j][1];
+    if ((yi > v) !== (yj > v) && u < ((xj - xi) * (v - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
 }
 
 function sampleInterval(samples: readonly HeightGraphSample[], key: 'x' | 'y'): [number, number] {
@@ -136,6 +151,7 @@ export function fitCornerHeightGraph(
     radiusWeightedArcs = false,
     fairnessWeight = 1e-5,
     membraneWeight = 0,
+    exteriorMembraneWeight = 0,
     knotQuantileBlend = 0.5,
     arcKnotCopies = 1,
     denseBoundary = false,
@@ -233,12 +249,19 @@ export function fitCornerHeightGraph(
   const basePosWeight = g2Curvature ? Math.max(positionWeight, 4) : positionWeight;
   const baseSlopeWeight = 1 / (count - degree) ** 2;
   const curvWeight = 0.004 / (count - degree) ** 4;
+  const boundarySupport = new Float64Array(total);
+  const polyUV: (readonly [number, number])[] = [];
   for (const p of samples) {
     const u = (p.x - xMin) / width, v = (p.y - yMin) / height;
+    polyUV.push([u, v]);
     const rBoost = radiusWeightedArcs && p.isArc ? p.radiusRatio : 1;
     const effPosWeight = basePosWeight * (p.isArc ? arcPositionBoost * rBoost : 1) * (p.nearJunction ? junctionPositionBoost : 1);
     const slopeWeight = baseSlopeWeight * (p.isArc ? arcSlopeScale * rBoost : trimSlopeScale);
-    addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 0), effPosWeight, p.height);
+    const posTerms = basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 0);
+    if (exteriorMembraneWeight > 0) {
+      for (const [pole, basisVal] of posTerms) boundarySupport[pole] += basisVal;
+    }
+    addWeightedEquation(matrix, rhs, total, posTerms, effPosWeight, p.height);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 1, 0), slopeWeight, p.slopeX * width);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 1), slopeWeight, p.slopeY * height);
     if (g2Curvature && p.interiorWeight > 1e-3) {
@@ -248,20 +271,42 @@ export function fitCornerHeightGraph(
       addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 2), cw, p.hessYY * height * height);
     }
   }
+  const greville = (knots: readonly number[], i: number) => (knots[i + 1] + knots[i + 2] + knots[i + 3]) / degree;
+  const unconstrainedExt = new Uint8Array(total);
+  if (exteriorMembraneWeight > membraneWeight) {
+    for (let i = 0; i < count; i++) {
+      const gu = greville(knotsU, i);
+      for (let j = 0; j < count; j++) {
+        const k = i * count + j;
+        if (boundarySupport[k] <= 1e-12 && !isInsideClosedPolygonUV(gu, greville(knotsV, j), polyUV)) {
+          unconstrainedExt[k] = 1;
+        }
+      }
+    }
+  }
   // Resolve the interior and carrier extension by minimizing second differences (plus optional first-difference
-  // membrane damping so untrimmed exterior poles decay smoothly instead of extrapolating linearly back across the rim).
+  // membrane damping and strictly unsupported exterior pole damping so untrimmed corners stay bounded).
   for (let i = 0; i < count; i++) {
     for (let j = 0; j < count; j++) {
       const k = i * count + j;
       if (i > 0 && i + 1 < count) addWeightedEquation(matrix, rhs, total, [[k - count, 1], [k, -2], [k + count, 1]], fairnessWeight, 0);
       if (j > 0 && j + 1 < count) addWeightedEquation(matrix, rhs, total, [[k - 1, 1], [k, -2], [k + 1, 1]], fairnessWeight, 0);
-      if (membraneWeight > 0 && i + 1 < count) addWeightedEquation(matrix, rhs, total, [[k, 1], [k + count, -1]], membraneWeight, 0);
-      if (membraneWeight > 0 && j + 1 < count) addWeightedEquation(matrix, rhs, total, [[k, 1], [k + 1, -1]], membraneWeight, 0);
+      if (i + 1 < count) {
+        const mw = unconstrainedExt[k] && unconstrainedExt[k + count]
+          ? Math.max(membraneWeight, exteriorMembraneWeight)
+          : membraneWeight;
+        if (mw > 0) addWeightedEquation(matrix, rhs, total, [[k, 1], [k + count, -1]], mw, 0);
+      }
+      if (j + 1 < count) {
+        const mw = unconstrainedExt[k] && unconstrainedExt[k + 1]
+          ? Math.max(membraneWeight, exteriorMembraneWeight)
+          : membraneWeight;
+        if (mw > 0) addWeightedEquation(matrix, rhs, total, [[k, 1], [k + 1, -1]], mw, 0);
+      }
     }
   }
 
   const heights = solveSpdSystem(matrix, rhs, total);
-  const greville = (knots: readonly number[], i: number) => (knots[i + 1] + knots[i + 2] + knots[i + 3]) / degree;
   const controlPoints = Array.from({ length: count }, (_, i) => Array.from({ length: count }, (_, j) =>
     add(origin, add(scale(x, xMin + width * greville(knotsU, i)),
       addScaled(scale(y, yMin + height * greville(knotsV, j)), normal, heights[i * count + j])))));

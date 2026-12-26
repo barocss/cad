@@ -380,23 +380,70 @@ export function buildCornerStar(
   if (!(sumLen > 1e-6)) return null;
   const avgNormal = div3(sumN, sumLen);
   let sortNormal: Point = avgNormal;
-  // By polar cone duality, `(u_k x u_{k+1}) . w` has the sign of `n_k . w`. When any trihedral
-  // face normal approaches or crosses `avgNormal^perp` (`min_k dot(n_k, avgNormal) <= 0.05`), sort
-  // arms around the oriented 3-plane circumcone axis `c` (`dot(n0, c) = dot(n1, c) = dot(n2, c) > 0`).
-  if (
-    faceNormals.length === 3
-    && Math.min(
-      dot(faceNormals[0], avgNormal),
-      dot(faceNormals[1], avgNormal),
-      dot(faceNormals[2], avgNormal),
-    ) <= 0.05
-  ) {
-    const [n0, n1, n2] = faceNormals;
-    const cRaw = add(add(cross(n1, n2), cross(n2, n0)), cross(n0, n1));
-    const cLen = len(cRaw);
-    const det = dot(n0, cRaw);
-    if (cLen > 1e-8 && Math.abs(det) > 1e-10) {
-      sortNormal = scale(cRaw, (det >= 0 ? 1 : -1) / cLen);
+  // By polar cone duality, `(u_k x u_{k+1}) . w` has the sign of `n_k . w`. When any face normal
+  // approaches or crosses `avgNormal^perp` (`min_k dot(n_k, avgNormal) <= 0.05`), sort arms around
+  // a strictly positive polar-cone axis: the oriented 3-plane circumcone axis for `N = 3`, or the
+  // best oriented triple circumcone axis / normalized sum for convex `N >= 4` cones.
+  const minDotWith = (axis: Point): number => {
+    let minD = Infinity;
+    for (const n of faceNormals) {
+      const d = dot(n, axis);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  };
+  if (minDotWith(avgNormal) <= 0.05) {
+    if (faceNormals.length === 3) {
+      const [n0, n1, n2] = faceNormals;
+      const cRaw = add(add(cross(n1, n2), cross(n2, n0)), cross(n0, n1));
+      const cLen = len(cRaw);
+      const det = dot(n0, cRaw);
+      if (cLen > 1e-8 && Math.abs(det) > 1e-10) {
+        sortNormal = scale(cRaw, (det >= 0 ? 1 : -1) / cLen);
+      }
+    } else if (faceNormals.length >= 4) {
+      const fnLen = faceNormals.length;
+      const candidates: Point[] = [];
+      let sumAxes: Point = [0, 0, 0];
+      const pushTripleAxis = (ni: Point, nj: Point, nk: Point): void => {
+        const cRaw = add(add(cross(nj, nk), cross(nk, ni)), cross(ni, nj));
+        const cLen = len(cRaw);
+        const det = dot(ni, cRaw);
+        if (cLen > 1e-8 && Math.abs(det) > 1e-10) {
+          const axis = scale(cRaw, (det >= 0 ? 1 : -1) / cLen);
+          candidates.push(axis);
+          sumAxes = add(sumAxes, axis);
+        }
+      };
+      if (fnLen <= 12) {
+        for (let i = 0; i < fnLen; i++) {
+          for (let j = i + 1; j < fnLen; j++) {
+            for (let k = j + 1; k < fnLen; k++) {
+              pushTripleAxis(faceNormals[i], faceNormals[j], faceNormals[k]);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < fnLen; i++) {
+          pushTripleAxis(faceNormals[i], faceNormals[(i + 1) % fnLen], faceNormals[(i + 2) % fnLen]);
+        }
+      }
+      const sumAxesLen = len(sumAxes);
+      if (sumAxesLen > 1e-8) {
+        candidates.push(div3(sumAxes, sumAxesLen));
+      }
+      let bestAxis: Point | null = null;
+      let bestMinDot = 1e-3;
+      for (const cand of candidates) {
+        const md = minDotWith(cand);
+        if (md > bestMinDot) {
+          bestMinDot = md;
+          bestAxis = cand;
+        }
+      }
+      if (bestAxis) {
+        sortNormal = bestAxis;
+      }
     }
   }
 

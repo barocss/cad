@@ -1,7 +1,7 @@
 import { buildBrep, lineCurve, type Brep, type BrepEdge, type BrepFaceInput, type BrepLoopInput, isSingleClosedSolid, brepMaps, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import type { BrepEdgeInput, BrepVertexInput } from '../brep/freeform-surface-utils.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, unitCross } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
@@ -20,12 +20,12 @@ import { makeDiagnostic } from '../core/barocss-error.js';
  * `NaN`, `Infinity`, `0`, and negative values deterministically refuse with `INPUT` / `INVALID_INPUT`.
  */
 export function validateSetbackNumericOptions(options: SetbackFinishOptions): void {
-  if (options.setbackFactor !== undefined && (!Number.isFinite(options.setbackFactor) || options.setbackFactor <= 0)) {
+  if (options.setbackFactor !== undefined && (!Number.isFinite(options.setbackFactor) || options.setbackFactor < 0.05)) {
     setbackRefuse(
       'INVALID_INPUT',
       'PARAMETER',
-      `setbackFactor must be finite and positive (got ${String(options.setbackFactor)})`,
-      makeDiagnostic('INVALID_INPUT', [], 'Use a positive finite setbackFactor (e.g. 0.45 .. 2.5).', Number.isFinite(options.setbackFactor) ? options.setbackFactor : undefined, undefined, 'ratio'),
+      `setbackFactor must be finite and >= 0.05 (got ${String(options.setbackFactor)})`,
+      makeDiagnostic('INVALID_INPUT', [], 'Use a finite setbackFactor >= 0.05 (e.g. 0.45 .. 2.5).', Number.isFinite(options.setbackFactor) ? options.setbackFactor : undefined, 0.05, 'ratio'),
     );
   }
   if (options.setback !== undefined && (!Number.isFinite(options.setback) || options.setback <= 0)) {
@@ -515,7 +515,7 @@ export function tryBuildLocalSetbackSolid(
     // tolerances with global `1e-5 * extent` model tolerance.
     const useG2Corner = options.corner === 'g2';
     const graphFit = N >= 4
-      ? { positionWeight: 4096, fairnessWeight: 0.005, g2Curvature: useG2Corner }
+      ? { positionWeight: 4096, fairnessWeight: 0.005, exteriorMembraneWeight: 0.025, g2Curvature: useG2Corner }
       : isRazorWedge
         ? {
             positionWeight: 16384,
@@ -540,6 +540,7 @@ export function tryBuildLocalSetbackSolid(
             trimSlopeScale: 16,
             fairnessWeight: 0.001,
             membraneWeight: 0,
+            exteriorMembraneWeight: 0.005,
             knotQuantileBlend: 0.72,
             arcKnotCopies: 2,
             denseBoundary: true,
@@ -586,6 +587,42 @@ export function tryBuildLocalSetbackSolid(
     }
     if (!(maxDeg <= angularBoundDeg + 1e-9)) {
       setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', `setback corner at (${star.vertexPoint.map(x => +x.toFixed(3)).join(', ')}) exceeds G1 bound (${+maxDeg.toFixed(3)}° vs ${angularBoundDeg}° limit, gap ${+maxGapMM.toExponential(2)} mm; per boundary arc/trim ${segDeg.map(d => +d.toFixed(2)).join('/')}°)`, makeDiagnostic('APPROX_TOLERANCE_NOT_MET', star.arms.map(a => a.strip.edge.name ?? a.strip.edge.id), 'Reduce radius imbalance or widen the declared angular bound.', +maxDeg.toFixed(6), angularBoundDeg, 'deg', [...star.vertexPoint]));
+    }
+
+    // Verify carrier surface normals remain strictly positively oriented with chartNormal across [u0..u1]x[v0..v1].
+    const { u: [cu0, cu1], v: [cv0, cv1] } = surfaceDomain(patchSurface);
+    for (let gi = 0; gi <= 16; gi++) {
+      const uu = cu0 + ((cu1 - cu0) * gi) / 16;
+      for (let gj = 0; gj <= 16; gj++) {
+        const vv = cv0 + ((cv1 - cv0) * gj) / 16;
+        const nGrid = unitSurfaceNormal(patchSurface, 'forward', uu, vv);
+        if (nGrid && !(dot(nGrid, chartNormal) > 0)) {
+          setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', 'Setback carrier normal flipped relative to chart normal', makeDiagnostic('APPROX_TOLERANCE_NOT_MET', star.arms.map(a => a.strip.edge.name ?? a.strip.edge.id), undefined, dot(nGrid, chartNormal), 0, 'ratio', star.vertexPoint));
+        }
+      }
+    }
+
+    // Verify unseeded audit projection consistency across all 15 stations per boundary segment
+    // so no accepted patch can pass seeded validation while failing unseeded auditSetbackCornerTopology.
+    for (let sIdx = 0; sIdx < 2 * N; sIdx++) {
+      const seg = segInfos[sIdx];
+      const [t0, t1] = curveDomain(seg.curve);
+      const edgeTol = clamp(segGap[sIdx] * 1.25, 1e-5, 1e-3 * scaleMM);
+      for (let m = 0; m < 15; m++) {
+        const pt = evaluateCurve(seg.curve, t0 + (t1 - t0) * ((m + 0.5) / 15));
+        const unseeded = projectPointToSurface(patchSurface, pt);
+        if (!(unseeded.gap <= edgeTol)) {
+          setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', `Setback boundary ${boundaryNames[sIdx]} failed unseeded projection tolerance`, makeDiagnostic('APPROX_TOLERANCE_NOT_MET', [boundaryNames[sIdx]], undefined, unseeded.gap, edgeTol, 'mm', pt));
+        }
+        const nUnseeded = unitSurfaceNormal(patchSurface, 'forward', unseeded.u, unseeded.v);
+        if (!nUnseeded) {
+          setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', 'Setback boundary has an undefined unseeded normal', makeDiagnostic('APPROX_TOLERANCE_NOT_MET', [boundaryNames[sIdx]], undefined, undefined, undefined, undefined, pt));
+        }
+        const angUnseeded = Math.acos(clamp(dot(nUnseeded, seg.adjFaceNormal(pt)), -1, 1)) * (180 / Math.PI);
+        if (!(angUnseeded <= angularBoundDeg + 1e-9)) {
+          setbackRefuse('APPROX_TOLERANCE_NOT_MET', 'GEOMETRY', `Setback boundary ${boundaryNames[sIdx]} failed unseeded G1 continuity (${+angUnseeded.toFixed(3)}° vs ${angularBoundDeg}° limit)`, makeDiagnostic('APPROX_TOLERANCE_NOT_MET', [boundaryNames[sIdx]], 'Reduce radius imbalance or widen the declared angular bound.', +angUnseeded.toFixed(6), angularBoundDeg, 'deg', pt));
+        }
+      }
     }
 
     // Materialize shared boundary edges & corner patch face.
