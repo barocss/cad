@@ -1,4 +1,4 @@
-import { assertAllFiniteFields } from '../internal/validation.js';
+import { assertAllFiniteFields, assertPositive } from '../internal/validation.js';
 
 /**
  * Wave 29 Item 3 (#2431): Thermoelectric Cooler (Peltier TEC) & Coupled Heatsink Solver.
@@ -181,7 +181,11 @@ export function solveCoupledTecHeatsink(input: CoupledTecHeatsinkInput): Coupled
 
   const maxHotTempC = input.maxHotSideTempC ?? 85;
   const tAmbK = ambientTempC + 273.15;
+  if (tAmbK <= 0) throw new RangeError('ambientTempC must be above absolute zero');
   const { seebeckVPerK: alpha, resistanceOhm: R, conductanceWPerK: K } = params;
+  assertPositive(alpha, 'params.seebeckVPerK');
+  assertPositive(R, 'params.resistanceOhm');
+  assertPositive(K, 'params.conductanceWPerK');
   const invRhs = 1 / heatsinkResistanceKPerW;
 
   // Exact 2x2 linear equilibrium system:
@@ -197,10 +201,27 @@ export function solveCoupledTecHeatsink(input: CoupledTecHeatsinkInput): Coupled
 
   const det = a11 * a22 - a12 * a21;
   // Physical stability requires negative determinant (heatsink conductance dominates Peltier feedback)
-  const thermallyStable = det < -1e-9;
+  let thermallyStable = det < -1e-9;
 
-  const tcK = (b1 * a22 - a12 * b2) / det;
-  const thK = (a11 * b2 - b1 * a21) / det;
+  let tcK: number;
+  let thK: number;
+  if (thermallyStable) {
+    tcK = (b1 * a22 - a12 * b2) / det;
+    thK = (a11 * b2 - b1 * a21) / det;
+    if (!Number.isFinite(tcK) || !Number.isFinite(thK) || tcK <= 0 || thK <= 0) {
+      thermallyStable = false;
+    }
+  } else {
+    tcK = 0;
+    thK = 0;
+  }
+
+  if (!thermallyStable) {
+    // Guard thermal runaway states strictly above absolute zero using passive Joule-heating floor
+    const jouleW = currentA * currentA * R;
+    thK = Math.max(tAmbK, tAmbK + (coldSideLoadW + jouleW) * heatsinkResistanceKPerW);
+    tcK = Math.max(thK, thK + (coldSideLoadW + 0.5 * jouleW) / K);
+  }
 
   const coldSideTempC = tcK - 273.15;
   const hotSideTempC = thK - 273.15;
@@ -208,9 +229,19 @@ export function solveCoupledTecHeatsink(input: CoupledTecHeatsinkInput): Coupled
   const deltaTK = thK - tcK;
 
   const voltageV = alpha * deltaTK + currentA * R;
-  const electricalPowerW = voltageV * currentA;
+  const electricalPowerW = Math.max(0, voltageV * currentA);
   const hotSideRejectionW = coldSideLoadW + electricalPowerW;
-  const cop = coldSideLoadW > 0 && electricalPowerW > 0 ? coldSideLoadW / electricalPowerW : 0;
+  // Net active Peltier cooling capacity at (Tc, Th); active refrigeration also requires Tc <= Th (deltaTK >= 0)
+  // so passive reverse heat-leak with Seebeck back-EMF cancellation cannot produce spurious high COP.
+  const netActiveCoolingW = alpha * currentA * tcK - 0.5 * currentA * currentA * R;
+  const cop =
+    thermallyStable &&
+    deltaTK >= 0 &&
+    netActiveCoolingW > 0 &&
+    coldSideLoadW > 0 &&
+    electricalPowerW > 0
+      ? coldSideLoadW / electricalPowerW
+      : 0;
 
   return {
     coldSideTempC,

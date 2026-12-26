@@ -2,7 +2,12 @@
 // Mechanics Calculator (tapered beam exact integration, wall-flexibility Q-factor, base fillet
 // stress concentration, mating insertion & pull-out retention forces).
 
-import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+import {
+  assertAllFiniteFields,
+  assertFiniteRange,
+  assertNonNegative,
+  assertOwnKey,
+} from '../internal/validation.js';
 
 export type PolymerSnapMaterialId =
   | 'abs'
@@ -209,7 +214,17 @@ export function analyzeCantileverSnapFit(spec: CantileverSnapFitSpec): Cantileve
 
   const mat = resolvePolymer(spec.material);
   const E = mat.flexuralModulusMPa;
-  const mu = spec.frictionMu ?? mat.frictionMu;
+  const mu = assertNonNegative(spec.frictionMu ?? mat.frictionMu, 'frictionMu');
+  const leadInDeg = assertFiniteRange(spec.leadInAngleDeg, 'leadInAngleDeg', 0, 90, {
+    minExclusive: true,
+  });
+  const betaDeg = assertFiniteRange(spec.returnAngleDeg ?? 90, 'returnAngleDeg', 0, 90, {
+    minExclusive: true,
+  });
+  const rootFilletR = assertNonNegative(
+    spec.rootFilletRadiusMM ?? 0.5 * h0,
+    'rootFilletRadiusMM',
+  );
   const aspectRatio = L / h0;
 
   // BASF supporting-wall flexibility magnification factor Q (accounts for elastic rotation at root wall)
@@ -257,7 +272,6 @@ export function analyzeCantileverSnapFit(spec: CantileverSnapFitSpec): Cantileve
     if (strainX > peakNominalStrain) peakNominalStrain = strainX;
   }
 
-  const rootFilletR = spec.rootFilletRadiusMM ?? 0.5 * h0;
   const rootStressConcentrationKt = computeRootFilletKt(rootFilletR / h0);
   const rootStrain = (lateralForceN * L * (h0 * 0.5)) / (E * I0);
   const peakLocalStrain = Math.max(peakNominalStrain, rootStrain * rootStressConcentrationKt);
@@ -270,18 +284,22 @@ export function analyzeCantileverSnapFit(spec: CantileverSnapFitSpec): Cantileve
   const localStrainSafetyFactor = peakLocalStrain > 1e-12 ? mat.yieldStrain / peakLocalStrain : Infinity;
 
   // Axial mating insertion force W = P * (mu + tan(alpha)) / (1 - mu * tan(alpha))
-  const alphaRad = (Math.max(1, Math.min(85, spec.leadInAngleDeg)) * Math.PI) / 180;
-  const tanAlpha = Math.tan(alphaRad);
-  const denomIns = 1 - mu * tanAlpha;
-  const matingInsertionForceN =
-    denomIns > 1e-6 ? lateralForceN * ((mu + tanAlpha) / denomIns) : Infinity;
+  // Self-locks (Infinity) when alpha >= 90 deg or 1 - mu * tan(alpha) <= 0
+  let matingInsertionForceN = Infinity;
+  if (leadInDeg < 90) {
+    const alphaRad = (leadInDeg * Math.PI) / 180;
+    const tanAlpha = Math.tan(alphaRad);
+    const denomIns = 1 - mu * tanAlpha;
+    if (denomIns > 1e-6) {
+      matingInsertionForceN = lateralForceN * ((mu + tanAlpha) / denomIns);
+    }
+  }
 
   // Return / pull-out retention force
-  const betaDeg = spec.returnAngleDeg ?? 90;
   let isPermanentLock = betaDeg >= 89.5;
   let retentionPullOutForceN = Infinity;
   if (!isPermanentLock) {
-    const betaRad = (Math.max(0, betaDeg) * Math.PI) / 180;
+    const betaRad = (betaDeg * Math.PI) / 180;
     const tanBeta = Math.tan(betaRad);
     const denomPull = 1 - mu * tanBeta;
     if (denomPull <= 1e-6) {
@@ -311,7 +329,7 @@ export function analyzeCantileverSnapFit(spec: CantileverSnapFitSpec): Cantileve
     matingInsertionForceN,
     retentionPullOutForceN,
     isPermanentLock,
-    passesStrainCheck: strainSafetyFactor >= 1.0,
+    passesStrainCheck: strainSafetyFactor >= 1.0 && localStrainSafetyFactor >= 1.0,
   };
 }
 
@@ -367,7 +385,13 @@ export function analyzeAnnularSnapFit(spec: AnnularSnapFitSpec): AnnularSnapFitR
   const mat = resolvePolymer(spec.material);
   const E = mat.flexuralModulusMPa;
   const nu = mat.poissonsRatio;
-  const mu = spec.frictionMu ?? mat.frictionMu;
+  const mu = assertNonNegative(spec.frictionMu ?? mat.frictionMu, 'frictionMu');
+  const leadInDeg = assertFiniteRange(spec.leadInAngleDeg, 'leadInAngleDeg', 0, 90, {
+    minExclusive: true,
+  });
+  const betaDeg = assertFiniteRange(spec.returnAngleDeg ?? 45, 'returnAngleDeg', 0, 90, {
+    minExclusive: true,
+  });
 
   // Circumferential hoop strain at inner mating diameter
   const hoopStrain = (2 * y) / D;
@@ -383,16 +407,18 @@ export function analyzeAnnularSnapFit(spec: AnnularSnapFitSpec): AnnularSnapFitR
   const radialPressureMPa = E * hoopStrain * geometryFactorX;
   const radialExpansionForceN = Math.PI * D * L * radialPressureMPa;
 
-  const alphaRad = (Math.max(1, Math.min(85, spec.leadInAngleDeg)) * Math.PI) / 180;
-  const tanA = Math.tan(alphaRad);
-  const denomIns = 1 - mu * tanA;
-  const matingInsertionForceN =
-    denomIns > 1e-6 ? radialExpansionForceN * ((mu + tanA) / denomIns) : Infinity;
+  let matingInsertionForceN = Infinity;
+  if (leadInDeg < 90) {
+    const tanA = Math.tan((leadInDeg * Math.PI) / 180);
+    const denomIns = 1 - mu * tanA;
+    if (denomIns > 1e-6) {
+      matingInsertionForceN = radialExpansionForceN * ((mu + tanA) / denomIns);
+    }
+  }
 
-  const betaDeg = spec.returnAngleDeg ?? 45;
   let retentionPullOffForceN = Infinity;
   if (betaDeg < 89.5) {
-    const tanB = Math.tan((Math.max(0, betaDeg) * Math.PI) / 180);
+    const tanB = Math.tan((betaDeg * Math.PI) / 180);
     const denomPull = 1 - mu * tanB;
     retentionPullOffForceN =
       denomPull > 1e-6 ? radialExpansionForceN * ((mu + tanB) / denomPull) : Infinity;

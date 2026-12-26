@@ -139,4 +139,47 @@ test('Wave 24 Item 4 (#2398) — Discrete Mesh Curvature (Meyer et al.) & Geodes
       RangeError,
     );
   });
+
+  await t.test('subdivided 10x10 flat open sheet has exact K=0, H=0 and open hemisphere preserves interior curvature (#5232)', () => {
+    // 10x10 mm flat planar sheet subdivided 6x6 (49 vertices: 25 interior + 24 boundary)
+    const gridN = 6;
+    const flatVerts = [];
+    const flatTris = [];
+    for (let iy = 0; iy <= gridN; iy++) {
+      for (let ix = 0; ix <= gridN; ix++) {
+        flatVerts.push([(ix * 10) / gridN, (iy * 10) / gridN, 0]);
+      }
+    }
+    for (let iy = 0; iy < gridN; iy++) {
+      for (let ix = 0; ix < gridN; ix++) {
+        const a = iy * (gridN + 1) + ix;
+        const b = a + 1;
+        const c = a + (gridN + 1) + 1;
+        const d = a + (gridN + 1);
+        flatTris.push([a, b, c], [a, c, d]);
+      }
+    }
+    const flatGrid = computeMeshDiscreteCurvature({ vertices: flatVerts, triangles: flatTris });
+    assert.ok(Math.abs(flatGrid.totalGaussianCurvature) < 1e-12);
+    for (const v of flatGrid.vertices) {
+      assert.ok(Math.abs(v.gaussianCurvatureK) < 1e-12);
+      assert.ok(Math.abs(v.meanCurvatureH) < 1e-12);
+    }
+
+    // Open upper hemisphere (R = 10 mm, z >= 0) extracted from subdivided icosphere
+    const R = 10.0;
+    const fullSphere = buildIcosphere(R, 2);
+    const hemiTris = fullSphere.triangles.filter(([a, b, c]) => {
+      const cz = (fullSphere.vertices[a][2] + fullSphere.vertices[b][2] + fullSphere.vertices[c][2]) / 3;
+      return cz > 0;
+    });
+    const hemi = computeMeshDiscreteCurvature({ vertices: fullSphere.vertices, triangles: hemiTris });
+    // Interior north-pole vertices must retain K ~= 1/R^2 = 0.01 and H ~= 1/R = 0.1 without boundary blow-up
+    const northVerts = hemi.vertices.filter((v) => fullSphere.vertices[v.index][2] > 0.7 * R && v.mixedVoronoiArea > 0);
+    assert.ok(northVerts.length >= 5);
+    for (const v of northVerts) {
+      assert.ok(Math.abs(v.gaussianCurvatureK - 1 / (R * R)) < 0.002, `expected K~=0.01, got ${v.gaussianCurvatureK}`);
+      assert.ok(Math.abs(v.meanCurvatureH - 1 / R) < 0.01, `expected H~=0.1, got ${v.meanCurvatureH}`);
+    }
+  });
 });

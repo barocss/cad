@@ -1,4 +1,4 @@
-import { assertAllFiniteFields, assertFinite } from '../internal/validation.js';
+import { assertAllFiniteFields, assertEnumValue, assertFinite } from '../internal/validation.js';
 
 /**
  * ISO 5167-2 Orifice Plate Differential-Pressure Flowmeter Solver
@@ -74,8 +74,9 @@ export function computeReaderHarrisGallagherC(
   assertFinite(betaRatio, 'betaRatio');
   assertFinite(pipeReynoldsNumber, 'pipeReynoldsNumber');
   assertFinite(pipeInnerDiameterMm, 'pipeInnerDiameterMm');
+  assertEnumValue(tappingType, ['corner', 'flange', 'd_and_d2'] as const, 'tappingType');
   if (betaRatio <= 0 || betaRatio >= 1 || pipeReynoldsNumber <= 0 || pipeInnerDiameterMm <= 0) {
-    throw new Error('Beta ratio must lie in (0, 1), and Re_D and pipe diameter must be > 0');
+    throw new RangeError('Beta ratio must lie in (0, 1), and Re_D and pipe diameter must be > 0');
   }
 
   let l1: number;
@@ -137,12 +138,8 @@ export function analyzeOrificePlateIso5167(
     isentropicExponentKappa: kappa = 1.4,
   } = input;
 
-  if (tappingType !== 'corner' && tappingType !== 'flange' && tappingType !== 'd_and_d2') {
-    throw new RangeError(`tappingType must be 'corner', 'flange', or 'd_and_d2' (got ${String(tappingType)})`);
-  }
-  if (fluidPhase !== 'liquid' && fluidPhase !== 'gas') {
-    throw new RangeError(`fluidPhase must be 'liquid' or 'gas' (got ${String(fluidPhase)})`);
-  }
+  assertEnumValue(tappingType, ['corner', 'flange', 'd_and_d2'] as const, 'tappingType');
+  assertEnumValue(fluidPhase, ['liquid', 'gas'] as const, 'fluidPhase');
   if (dPipeMm <= 0 || dBoreMm <= 0 || dBoreMm >= dPipeMm) {
     throw new RangeError('Pipe and bore diameters must satisfy 0 < d < D');
   }
@@ -189,17 +186,25 @@ export function analyzeOrificePlateIso5167(
   const volumetricFlowM3PerS = qm / rho1;
   const volumetricFlowRateM3PerHr = volumetricFlowM3PerS * 3600;
   const pipeVelocityMPerS = volumetricFlowM3PerS / pipeAreaM2;
-  const orificeVelocityMPerS = volumetricFlowM3PerS / boreAreaM2;
+  // For compressible gases, evaluate throat velocity using isentropically expanded density rho_2 = rho_1 * (p_2 / p_1)^(1 / kappa)
+  const throatDensityKgPerM3 =
+    fluidPhase === 'gas' ? rho1 * Math.pow(pressureRatioTau, 1 / kappa) : rho1;
+  const orificeVelocityMPerS = qm / (throatDensityKgPerM3 * boreAreaM2);
 
   const radTerm = Math.sqrt(1 - b4 * (1 - c * c));
   const cBeta2 = c * betaRatio * betaRatio;
   const permanentLossFraction = (radTerm - cBeta2) / (radTerm + cBeta2);
   const permanentPressureLossKpa = dpKpa * permanentLossFraction;
 
+  // ISO 5167-2 §5.3.2.1 minimum Reynolds number limits by tapping arrangement:
+  // - Flange taps: Re_D >= max(5000, 170 * beta^2 * D_mm)
+  // - Corner & D-D/2 taps: Re_D >= 5000 (0.10 <= beta <= 0.56), Re_D >= 16000 * beta^2 (beta > 0.56)
   const minRe =
     tappingType === 'flange'
       ? Math.max(5000, 170 * betaRatio * betaRatio * dPipeMm)
-      : Math.max(5000, 170 * betaRatio * betaRatio * dPipeMm);
+      : betaRatio <= 0.56
+        ? 5000
+        : 16000 * betaRatio * betaRatio;
   const withinIso5167Bounds =
     dPipeMm >= 50 &&
     dPipeMm <= 1000 &&

@@ -1,4 +1,4 @@
-import { assertAllFiniteFields, assertOwnKey, assertPositive } from '../internal/validation.js';
+import { assertAllFiniteFields, assertNonNegative, assertOwnKey, assertPositive } from '../internal/validation.js';
 /**
  * Gasketed Chevron Plate-and-Frame Heat Exchanger (PHE) Thermal & Hydraulic Sizing
  *
@@ -176,7 +176,24 @@ export function analyzePlateHeatExchanger(
   const hot = input.hotStream;
   const cold = input.coldStream;
   assertPositive(hot.massFlowKgPerS, 'hotStream.massFlowKgPerS');
+  assertPositive(hot.densityKgPerM3, 'hotStream.densityKgPerM3');
+  assertPositive(hot.specificHeatJPerKgK, 'hotStream.specificHeatJPerKgK');
+  assertPositive(hot.viscosityPaS, 'hotStream.viscosityPaS');
+  assertPositive(hot.thermalConductivityWPerMK, 'hotStream.thermalConductivityWPerMK');
+  if (hot.foulingResistanceM2KPerW !== undefined) {
+    assertNonNegative(hot.foulingResistanceM2KPerW, 'hotStream.foulingResistanceM2KPerW');
+  }
   assertPositive(cold.massFlowKgPerS, 'coldStream.massFlowKgPerS');
+  assertPositive(cold.densityKgPerM3, 'coldStream.densityKgPerM3');
+  assertPositive(cold.specificHeatJPerKgK, 'coldStream.specificHeatJPerKgK');
+  assertPositive(cold.viscosityPaS, 'coldStream.viscosityPaS');
+  assertPositive(cold.thermalConductivityWPerMK, 'coldStream.thermalConductivityWPerMK');
+  if (cold.foulingResistanceM2KPerW !== undefined) {
+    assertNonNegative(cold.foulingResistanceM2KPerW, 'coldStream.foulingResistanceM2KPerW');
+  }
+  if (input.portDiameterMM !== undefined) {
+    assertPositive(input.portDiameterMM, 'portDiameterMM');
+  }
 
   let tHotOut: number;
   let tColdOut: number;
@@ -207,14 +224,36 @@ export function analyzePlateHeatExchanger(
   const dhM = (2 * bM) / phi;
   const portDiaM = (input.portDiameterMM ?? input.plateWidthM * 250) * 1e-3;
 
-  // Total channels = activePlateCount + 1; split evenly between hot and cold sides & passes
-  const totalChannelsPerSide = Math.max(1, Math.floor((input.activePlateCount + 1) / 2));
-  const channelsPerPass = Math.max(1, totalChannelsPerSide / passes);
+  // Total inter-plate channels N_ch = activePlateCount + 1.
+  // Single-pass counterflow preserves exact asymmetric split when activePlateCount is even
+  // (outer-bounded cold side = ceil(N_ch/2), inner hot side = floor(N_ch/2)).
+  // Multi-pass configurations (passes > 1) require symmetric integer channels per pass.
+  const totalChannels = input.activePlateCount + 1;
+  let hotChannelsPerPass: number;
+  let coldChannelsPerPass: number;
+  if (passes === 1) {
+    coldChannelsPerPass = Math.ceil(totalChannels / 2);
+    hotChannelsPerPass = Math.floor(totalChannels / 2);
+  } else {
+    if (totalChannels % 2 !== 0) {
+      throw new RangeError(
+        `Multi-pass PHE (passesPerSide=${passes}) requires an odd activePlateCount so total channels (${totalChannels}) split symmetrically between sides`,
+      );
+    }
+    const totalChannelsPerSide = totalChannels / 2;
+    if (totalChannelsPerSide < passes || totalChannelsPerSide % passes !== 0) {
+      throw new RangeError(
+        `Multi-pass PHE requires channels per side (${totalChannelsPerSide}) to be an integer multiple of passesPerSide (${passes})`,
+      );
+    }
+    hotChannelsPerPass = totalChannelsPerSide / passes;
+    coldChannelsPerPass = totalChannelsPerSide / passes;
+  }
 
   const hotSide = evaluatePheSide(
     hot,
     tHotOut,
-    channelsPerPass,
+    hotChannelsPerPass,
     passes,
     input.plateWidthM,
     input.plateLengthM,
@@ -226,7 +265,7 @@ export function analyzePlateHeatExchanger(
   const coldSide = evaluatePheSide(
     cold,
     tColdOut,
-    channelsPerPass,
+    coldChannelsPerPass,
     passes,
     input.plateWidthM,
     input.plateLengthM,

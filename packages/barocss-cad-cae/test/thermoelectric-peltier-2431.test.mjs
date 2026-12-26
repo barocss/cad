@@ -91,4 +91,33 @@ describe('Wave 29 Item 3 (#2431) — Thermoelectric Cooler (Peltier TEC) & Coupl
     const expectedTh = 25 + goodSink.hotSideRejectionW * 0.4;
     assert.ok(Math.abs(goodSink.hotSideTempC - expectedTh) < 1e-6);
   });
+
+  it('guards thermal runaway above absolute zero and zeroes COP in runaway or reverse heat-leak regimes (#5234)', () => {
+    // 1. Electro-thermal positive feedback runaway (R_hs = 10 K/W, I = 6.0 A => det >= 0)
+    const runaway = solveCoupledTecHeatsink({
+      params: tec12706,
+      currentA: 6.0,
+      coldSideLoadW: 10,
+      ambientTempC: 25,
+      heatsinkResistanceKPerW: 10.0,
+    });
+    assert.equal(runaway.thermallyStable, false);
+    assert.equal(runaway.withinHotSideLimit, false);
+    assert.equal(runaway.cop, 0);
+    assert.ok(Number.isFinite(runaway.coldSideTempC) && runaway.coldSideTempC > -273.15);
+    assert.ok(Number.isFinite(runaway.hotSideTempC) && runaway.hotSideTempC > 25);
+
+    // 2. Reverse heat-leak regime (Tc > Th, deltaTK < 0) where Seebeck back-EMF cancels I*R
+    const reverseLeak = solveCoupledTecHeatsink({
+      params: tec12706,
+      currentA: 0.5,
+      coldSideLoadW: 18,
+      ambientTempC: 25,
+      heatsinkResistanceKPerW: 0.4,
+    });
+    assert.equal(reverseLeak.thermallyStable, true);
+    assert.ok(reverseLeak.coldSideTempC > reverseLeak.hotSideTempC);
+    assert.ok(reverseLeak.deltaTK < 0);
+    assert.equal(reverseLeak.cop, 0);
+  });
 });
