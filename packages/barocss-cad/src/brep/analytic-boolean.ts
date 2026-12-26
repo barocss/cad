@@ -1018,9 +1018,12 @@ function checkCuts(f: GFace, cuts: readonly SourcedCut[], tols: BooleanTolerance
       const p = segAtAny(c.seg, u);
       if (locateInRegion(p, region, eps) === 'boundary') {
         const t1 = tangent3(f, c.seg, u);
+        const inwardCut = u === 0 ? t1 : scale(t1, -1);
         for (const ring of rings) for (const g of ring) if (segDistance(g, p) <= eps) {
           // (A domain side collapsed to a point — a pole — has no direction: nothing to meet at an angle.)
           const t2 = tangent3(f, g, clamp(paramOfCurve(g, p), 0, 1)); if (len(t2) <= 1e-9 * len(t1)) continue;
+          const nearStart = dist2(p, segAtAny(g, 0)) <= eps, nearEnd = dist2(p, segAtAny(g, 1)) <= eps;
+          if (nearStart !== nearEnd && dot(inwardCut, nearStart ? t2 : scale(t2, -1)) < 0) continue;
           const sine = len(cross(t1, t2)) / (len(t1) * len(t2));
           if (!(sine >= 1e-3)) throw splitError('GEOMETRY', 'TANGENT', `the ${what} meets the face's boundary at ${fmt3(to3(f, p))} at ${(Math.asin(Math.min(1, sine)) * 180 / Math.PI).toPrecision(3)}° (under 0.057°: a sliver)`);
         }

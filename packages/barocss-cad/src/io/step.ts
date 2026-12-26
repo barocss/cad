@@ -25,7 +25,7 @@ import {
   writeNamedCoordinateSystems,
   type StepNamedCoordinateSystemSpec,
 } from './step-ucs.js';
-import { BrepError, type Brep, brepInput } from '../brep/brep-core.js';
+import { type Brep, brepInput } from '../brep/brep-core.js';
 import {
   AP214,
   AP242,
@@ -208,6 +208,9 @@ export function exportStep(
     writeNamedCoordinateSystems(add_, primaryRep, context, options.namedCoordinateSystems);
   }
   const resolveExportedFaceTarget = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
+    if (typeof targetFaceId !== 'string' || targetFaceId.trim().length === 0) {
+      brepInput(`STEP PMI: ${contextLabel} targetFaceId must be a non-empty string`);
+    }
     const matched = exportedFaces.filter(
       f => (brepIndex === undefined || f.brepIndex === brepIndex)
         && (f.faceName === targetFaceId || f.faceId === targetFaceId),
@@ -223,6 +226,9 @@ export function exportStep(
     return { faceRef: target.stepRef, representationRef: repRef };
   };
   const resolveExportedFaceTargetsForThread = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
+    if (typeof targetFaceId !== 'string' || targetFaceId.trim().length === 0) {
+      brepInput(`STEP PMI: ${contextLabel} targetFaceId must be a non-empty string`);
+    }
     const targetBase = targetFaceId.split('#')[0];
     const exact = exportedFaces.filter(
       f => (brepIndex === undefined || f.brepIndex === brepIndex)

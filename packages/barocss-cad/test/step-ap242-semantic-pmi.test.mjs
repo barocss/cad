@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BrepError,
+  brepFromPrismatic,
   checkBrep,
   evaluateCadPart,
   exportStep,
   faceGeometry,
   importStepWithReport,
   inspectStepSemanticPmi,
+  prismaticFromProfile,
   verifyAp242SemanticPmi,
 } from '../dist/index.js';
 
@@ -175,4 +178,105 @@ test('#3371 AP242 surfaceColour upgrades schema cleanly without flatnessPmi and 
   const reportPos = inspectStepSemanticPmi(positiveStyleStep);
   assert.equal(reportPos.faceColors[bottomName], '#16a34a');
   assert.deepEqual(reportPos.bodyColors, ['#334155']);
+});
+
+test('#5203 exportStep refuses missing, empty, or whitespace PMI targetFaceId with BrepError(INPUT) instead of TypeError', () => {
+  const unnamedPrism = brepFromPrismatic(prismaticFromProfile({
+    outer: [[-10, -10], [10, -10], [10, 10], [-10, 10]].map(([x, y]) => ({ kind: 'line', start: [x, y] })),
+    height: 10,
+    from: 0,
+  }));
+
+  const expectInputRefusal = (fn, label) => {
+    assert.throws(
+      fn,
+      (err) =>
+        err instanceof BrepError &&
+        err.code === 'INPUT' &&
+        /STEP PMI: .* targetFaceId must be a non-empty string/.test(err.message),
+      `expected BrepError('INPUT') for ${label}`,
+    );
+  };
+
+  for (const badId of [undefined, '', '   ', null, 42]) {
+    expectInputRefusal(
+      () =>
+        exportStep(unnamedPrism, {
+          timestamp: STAMP,
+          semanticPmi: {
+            manufacturingCallouts: [{ kind: 'weld-note', label: 'WN1', note: 'fillet weld', targetFaceId: badId }],
+          },
+        }),
+      `manufacturingCallouts targetFaceId=${String(badId)}`,
+    );
+
+    expectInputRefusal(
+      () =>
+        exportStep(unnamedPrism, {
+          timestamp: STAMP,
+          semanticPmi: {
+            threads: [{ designation: 'M8x1.25', majorDiameterMM: 8, pitchMM: 1.25, effectiveDepthMM: 10, internal: true, targetFaceId: badId }],
+          },
+        }),
+      `threads targetFaceId=${String(badId)}`,
+    );
+
+    expectInputRefusal(
+      () =>
+        exportStep(unnamedPrism, {
+          timestamp: STAMP,
+          semanticPmi: {
+            datums: [{ label: 'A', targetFaceId: badId }],
+          },
+        }),
+      `datums targetFaceId=${String(badId)}`,
+    );
+
+    expectInputRefusal(
+      () =>
+        exportStep(unnamedPrism, {
+          timestamp: STAMP,
+          semanticPmi: {
+            tolerances: [{ name: 'Flat-A', kind: 'flatness', toleranceMM: 0.05, targetFaceId: badId }],
+          },
+        }),
+      `tolerances targetFaceId=${String(badId)}`,
+    );
+
+    expectInputRefusal(
+      () =>
+        exportStep(unnamedPrism, {
+          timestamp: STAMP,
+          semanticPmi: {
+            dimensions: [{ name: 'Height', kind: 'linear', nominalMM: 10, targetFaceId: badId }],
+          },
+        }),
+      `dimensions targetFaceId=${String(badId)}`,
+    );
+
+    expectInputRefusal(
+      () =>
+        exportStep(unnamedPrism, {
+          timestamp: STAMP,
+          flatnessPmi: [{ name: 'Flatness-1', toleranceMM: 0.02, targetFaceId: badId }],
+        }),
+      `flatnessPmi targetFaceId=${String(badId)}`,
+    );
+  }
+
+  // Valid targetFaceId on manufacturingCallouts and threads continues to roundtrip cleanly
+  const { brep, topName, boreName } = buildMachinedFlangePlate();
+  const validStep = exportStep(brep, {
+    name: 'Callout Flange',
+    timestamp: STAMP,
+    semanticPmi: {
+      threads: [{ designation: 'M20x2.5', majorDiameterMM: 20, pitchMM: 2.5, effectiveDepthMM: 14, internal: true, targetFaceId: boreName }],
+      manufacturingCallouts: [{ kind: 'weld-note', label: 'WN1', note: 'tig weld all around', targetFaceId: topName }],
+    },
+  });
+  const report = inspectStepSemanticPmi(validStep);
+  assert.equal(report.threads?.length, 1);
+  assert.equal(report.threads?.[0].designation, 'M20x2.5');
+  assert.equal(report.manufacturingCallouts?.length, 1);
+  assert.equal(report.manufacturingCallouts?.[0].label, 'WN1');
 });
