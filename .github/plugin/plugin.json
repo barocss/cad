@@ -1,6 +1,6 @@
 {
   "name": "barocss-cad",
-  "version": "0.5.110",
+  "version": "0.5.111",
   "description": "Official BaroCSS CAD core & outcome workflow skills (parametric 3D B-rep modeling, assemblies, sheet metal, FEA/DFM verification, and STEP/STL/DXF/PDF manufacturing exports) plus stdio MCP server configuration.",
   "license": "MIT",
   "skills": [
