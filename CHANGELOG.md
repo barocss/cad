@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.117] - 2026-12-26
+
+### Added (`@barocss/barocad`)
+- **Exact `(L, A)` Expression Dimension Algebra, Typed `ExprDim` Bindings, Pure `fn`/List Subscripts, Postfix Units & `render:` Guards (#5584, #5587, refs #5493, #5583, #5585, #5586)**: Added exact `(L, A)` physical length/angle expression dimension algebra with 12-decimal fractional exponent preservation, typed `param` `ExprDim` bindings, polymorphic sentinels, pure user-defined `fn` formulas and list subscripts in key-value arguments, postfix scalar units, strict `render:` sub-directive key-value validation, and explicit `mate ... gear` module/pressure-angle mismatch warnings even outside pitch contact.
+
+### Performance & Architecture (`@barocss/cad`, `@barocss/barocad`)
+- **`@barocss/cad/api#part` `-43.7 KB` Gzip Tree-Shaking Reduction (#5576)**: Slimmed the `@barocss/cad/api#part` bundle by `43.7 KB` gzip (`L9`) via pure NURBS and STEP module tree-shaking annotations.
+- **Structural Eval LRU Cache, Fast Analytic `thread` & Lossless Round-Trip Solver Guards (#5581)**: Added a structural evaluation LRU cache, accelerated analytic `thread` synthesis, and hardened lossless `StudioDoc` ↔ BaroCAD round-trip and gear-phase solver guards.
+- **Acyclic Compiler/Decompiler Split, Fixed-Point Round-Trip Oracle & AnTT Gear/Shell Proofs (#5577)**: Refactored `@barocss/barocad` into acyclic compiler/decompiler modules, added a Hungarian body-volume fixed-point round-trip oracle and STEP `FACE_BOUND` orientation verification, and proved AnTT formal gear-mesh and multi-open shell invariants.
+
+### Fixed (`@barocss/barocad`)
+- **Lexer, Unit/Ternary Expressions, Hangul/CAD Vector Glyphs, DoS Budgets & Statement Diagnostics (#5580)**: Hardened the BaroCAD lexer (`parseColor`/`parseIdent`), unit and ternary expression parsing, Hangul and CAD symbol vector glyphs, node/DoS evaluation budgets, and `mirror`/`pattern`/`loft` target ID diagnostics.
+
 ## [0.5.116] - 2026-12-26
 
 ### Added (`@barocss/barocad`)
