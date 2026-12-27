@@ -9,7 +9,7 @@
  *   node scripts/barocad-gpu-verify.mjs <input.barocad> [--out <dir>] [--views iso,front,right,top]
  *     [--size 800x600] [--backend auto|webgpu|cpu] [--json]
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
@@ -36,7 +36,15 @@ import {
   renderWithCpuMode,
 } from './barocad-cpu-render.mjs';
 
-export { ALLOWED_CPU_MODES, DEFAULT_CPU_MODE, computeNonBackgroundRatio, hexToRgb };
+import {
+  DEFAULT_RENDER_STYLE,
+  buildHarnessHtml,
+  buildViewerRigConfig,
+  parseRenderStyle,
+  resolveStudioStyle,
+} from './barocad-gpu-style.mjs';
+
+export { ALLOWED_CPU_MODES, DEFAULT_CPU_MODE, computeNonBackgroundRatio, hexToRgb, parseRenderStyle, resolveStudioStyle };
 export const decodePngToRgba = (pngBytes) => decodePngBytesToRgba(pngBytes, inflateSync);
 
 class ExplicitOverrideError extends Error {}
@@ -79,6 +87,7 @@ const USAGE = [
   '  --size <WxH>                   Render size in pixels (default: 800x600)',
   '  --backend <auto|webgpu|cpu>    Rendering backend (default: auto)',
   '  --cpu-mode <flat|shaded|studio> CPU render mode (default: flat)',
+  '  --render-style <cad|product>   Visual PBR style preset (default: cad)',
   '  --motion                       Sweep articulated params across keyframes',
   '  --motion-frames <N>            Keyframe count, clamped 2..8 (default: 4)',
   '  --motion-view <view>           View for motion strip (default: iso)',
@@ -130,6 +139,7 @@ export function parseCliArgs(argv) {
     height: DEFAULT_SIZE.height,
     backend: 'auto',
     cpuMode: DEFAULT_CPU_MODE,
+    renderStyle: DEFAULT_RENDER_STYLE,
     motion: false,
     motionFrames: DEFAULT_MOTION_FRAMES,
     motionView: DEFAULT_MOTION_VIEW,
@@ -179,6 +189,11 @@ export function parseCliArgs(argv) {
       const val = argv[++i];
       if (!val || val.startsWith('-')) throw new Error('Missing value for --cpu-mode.');
       args.cpuMode = parseCpuMode(val); continue;
+    }
+    if (token === '--render-style') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --render-style.');
+      args.renderStyle = parseRenderStyle(val); continue;
     }
     if (token.startsWith('-')) throw new Error(`Unknown option: ${token}`);
     if (args.input) throw new Error(`Unexpected extra positional argument: ${token}`);
@@ -355,18 +370,7 @@ function loadPlaywrightChromium() {
   return null;
 }
 
-function resolveStudioStyle(renderSpec) {
-  const look = renderSpec?.look ?? 'dark-rim';
-  const isBright = look === 'studio-white' || look === 'cad-clay';
-  const background = renderSpec?.background ?? (isBright ? '#eef2f6' : '#182234');
-  const envPreset = isBright ? 'cyclorama' : 'softbox';
-  const edgeColor = isBright ? '#0f172a' : '#475569';
-  const exposure = renderSpec?.exposure ?? (isBright ? 1.05 : 1.24);
-  const rimScale = renderSpec?.rim ?? 1.1;
-  return { look, isBright, background, envPreset, edgeColor, exposure, rimScale };
-}
-
-function buildScenePayload(compiled, bodies) {
+function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
   const sceneBodies = bodies.map((body, idx) => {
@@ -394,24 +398,8 @@ function buildScenePayload(compiled, bodies) {
   });
   return {
     bodies: sceneBodies,
-    studio: resolveStudioStyle(compiled.render),
+    studio: resolveStudioStyle(compiled.render, renderStyle),
   };
-}
-
-function buildHarnessHtml(width, height, background) {
-  return `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-  html, body { margin: 0; padding: 0; width: ${width}px; height: ${height}px; overflow: hidden; background: ${background}; }
-  canvas { display: block; width: ${width}px; height: ${height}px; }
-</style>
-</head>
-<body>
-  <canvas id="viewport" width="${width}" height="${height}"></canvas>
-</body>
-</html>`;
 }
 
 async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
@@ -426,7 +414,8 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
 
   const viewerBundle = await loadGpuViewerBundle();
   const html = buildHarnessHtml(width, height, scenePayload.studio.background);
-  const sceneJson = Buffer.from(JSON.stringify(scenePayload), 'utf8');
+  const rigConfig = buildViewerRigConfig(scenePayload.studio);
+  const sceneJson = Buffer.from(JSON.stringify({ ...scenePayload, rig: rigConfig }), 'utf8');
   const bgRgb = hexToRgb(scenePayload.studio.background);
 
   const server = createServer((req, res) => {
@@ -491,9 +480,10 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
           }
         : {};
 
-      const { createViewer, studioEnvironment } = await import('/gpu-viewer.js');
+      const { createViewer, productGroundShadow, studioEnvironment } = await import('/gpu-viewer.js');
       const sceneData = await (await fetch('/scene.json')).json();
       const studio = sceneData.studio;
+      const isProduct = studio.renderStyle === 'product';
       const canvas = document.getElementById('viewport');
       canvas.width = opts.width;
       canvas.height = opts.height;
@@ -502,25 +492,12 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
         antialias: true,
         pixelRatio: 1,
         background: studio.background,
+        renderStyle: studio.renderStyle,
       });
 
-      const envTex = viewer.createTexture(studioEnvironment(studio.envPreset, 512), { srgb: true, mipmaps: true });
-      viewer.environment = {
-        map: envTex,
-        sky: studio.isBright ? [0.96, 0.97, 0.99] : [0.22, 0.27, 0.36],
-        ground: studio.isBright ? [0.76, 0.80, 0.86] : [0.06, 0.08, 0.12],
-        ambient: studio.isBright ? 0.36 : 0.28,
-        exposure: studio.exposure,
-        toneMapping: 'aces',
-        ambientOcclusion: true,
-      };
-      // High-contrast automotive softbox 3-point + rim lighting rig
-      viewer.lights = [
-        { kind: 'directional', direction: [-0.52, 0.58, -0.78], intensity: 2.35, color: '#ffffff', castShadow: true },
-        { kind: 'directional', direction: [0.78, -0.32, -0.45], intensity: 0.85, color: '#dbeafe' },
-        { kind: 'directional', direction: [0.18, 0.82, 0.48], intensity: 1.35 * studio.rimScale, color: '#fef3c7' },
-        { kind: 'directional', direction: [-0.25, -0.75, 0.35], intensity: 0.55 * studio.rimScale, color: '#cbd5e1' },
-      ];
+      const envTex = isProduct ? null : viewer.createTexture(studioEnvironment(studio.envPreset, 512), { srgb: true, mipmaps: true });
+      viewer.environment = envTex ? { ...sceneData.rig.environment, map: envTex } : sceneData.rig.environment;
+      viewer.lights = sceneData.rig.lights;
       viewer.grid = { visible: false };
 
       for (const body of sceneData.bodies) {
@@ -539,7 +516,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
             },
           },
         );
-        if (body.edgeSegments && body.edgeSegments.length >= 6) {
+        if (studio.edgeOverlay && body.edgeSegments && body.edgeSegments.length >= 6) {
           viewer.add(
             { topology: 'lines', positions: new Float64Array(body.edgeSegments) },
             { material: { color: studio.edgeColor, unlit: true, lineWidth: studio.isBright ? 1.2 : 0.9, opacity: studio.isBright ? 0.85 : 0.45 } },
@@ -551,6 +528,10 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
       if (!bounds) {
         viewer.dispose();
         throw new Error('Scene has empty bounds.');
+      }
+      if (sceneData.rig.shadowCatcher) {
+        const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);
+        viewer.add(catcher.geometry, catcher.options);
       }
 
       const fitBoxToCamera = (camera, box, unitDir, up, aspect, fill = 0.8) => {
@@ -767,11 +748,13 @@ export async function verifyAndRenderBarocad(options) {
   const compiled = core.compileBarocad(source, basename(absInput));
   const compileMs = Number((performance.now() - compileT0).toFixed(3));
 
+  const renderStyle = parseRenderStyle(options.renderStyle ?? DEFAULT_RENDER_STYLE);
   if (!compiled.ok) {
     const report = {
       ok: false,
       input: absInput,
       backend: 'none',
+      renderStyle,
       fallbackReason: null,
       adapterInfo: null,
       compileMs,
@@ -831,7 +814,7 @@ export async function verifyAndRenderBarocad(options) {
         cpuMode,
       );
     } else {
-      const scenePayload = buildScenePayload(compiled, bodies);
+      const scenePayload = buildScenePayload(compiled, bodies, renderStyle);
       try {
         renderResult = await renderWithWebGpu(scenePayload, options.views, options.width, options.height, outDir);
       } catch (err) {
@@ -878,7 +861,7 @@ export async function verifyAndRenderBarocad(options) {
         loadPlaywrightChromium,
         loadGpuViewerBundle,
         buildHarnessHtml,
-        buildScenePayload,
+        buildScenePayload: (c, b) => buildScenePayload(c, b, renderStyle),
         defaultPalette: DEFAULT_PALETTE,
         renderMotionWithCpuStudio,
         hexToRgb,
@@ -904,6 +887,7 @@ export async function verifyAndRenderBarocad(options) {
     input: absInput,
     backend: renderResult?.backend ?? 'none',
     cpuMode: renderResult?.backend === 'cpu-fallback' ? (renderResult.cpuMode ?? cpuMode) : cpuMode,
+    renderStyle,
     fallbackReason: renderResult?.fallbackReason ?? null,
     adapterInfo: renderResult?.adapterInfo ?? null,
     compileMs,
@@ -965,7 +949,11 @@ async function main() {
   }
 }
 
-const isCliEntry = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isCliEntry = (() => {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return resolve(process.argv[1]) === fileURLToPath(import.meta.url); }
+})();
 if (isCliEntry) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.stack ?? err.message : String(err));

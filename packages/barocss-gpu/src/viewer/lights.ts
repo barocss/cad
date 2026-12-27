@@ -3,7 +3,7 @@ import { ViewerError } from './viewer-error.js';
 import type { Camera } from './camera.js';
 import { invert, normalize, srgbToLinear, sub, type Mat4, type Vec3 } from './math.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SPOT, MAX_SHADOWS, POINT_SHADOW_START, POINT_SHADOW_FACES, OUTPUT_BYTES } from './shaders.js';
-import type { SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, SurfaceAnalysisPullAxis } from './viewer-types.js';
+import type { RenderStyle, SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, SurfaceAnalysisPullAxis } from './viewer-types.js';
 
 const PULL_AXIS_CODE: Readonly<Record<SurfaceAnalysisPullAxis, number>> = {
   z: 0,
@@ -61,6 +61,8 @@ export interface Environment {
   map?: { readonly width: number; readonly height: number } | null;
   /** The environment's brightness (default 1). */
   mapIntensity?: number;
+  /** Rendering style: `'cad'` (default, legacy lighting) or `'product'` (procedural WGSL studio softbox IBL & crevice AO). */
+  renderStyle?: RenderStyle;
 }
 
 /**
@@ -217,24 +219,27 @@ export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly
   }
   u[shadowStart + MAX_SHADOWS * 20] = shadowMask;
   u[shadowStart + MAX_SHADOWS * 20 + 1] = pointActive ? pointCaster + 1 : 0;
+  const styleBit = env.renderStyle === 'product' ? (1 << 16) : 0;
   if (surfaceAnalysis && surfaceAnalysis.mode !== 'none') {
     if (surfaceAnalysis.mode === 'zebra') {
       const axisCode = surfaceAnalysis.axis === 'vertical' ? 1 : surfaceAnalysis.axis === 'diagonal' ? 2 : 0;
       const stripesFixed = Math.max(1, Math.min(0xffff, Math.round(surfaceAnalysis.stripeCount * 256)));
       const contrastFixed = Math.max(0, Math.min(0xffff, Math.round(surfaceAnalysis.contrast * 65535)));
-      u[shadowStart + MAX_SHADOWS * 20 + 2] = (1 | (axisCode << 8)) >>> 0;
+      u[shadowStart + MAX_SHADOWS * 20 + 2] = (1 | (axisCode << 8) | styleBit) >>> 0;
       u[shadowStart + MAX_SHADOWS * 20 + 3] = (stripesFixed | (contrastFixed << 16)) >>> 0;
     } else if (surfaceAnalysis.mode === 'draft') {
       const pullCode = PULL_AXIS_CODE[surfaceAnalysis.pullAxis];
       const sinThreshFixed = Math.max(1, Math.min(0xffff, Math.round(Math.sin((surfaceAnalysis.draftAngle * Math.PI) / 180) * 65535)));
-      u[shadowStart + MAX_SHADOWS * 20 + 2] = (2 | (pullCode << 8)) >>> 0;
+      u[shadowStart + MAX_SHADOWS * 20 + 2] = (2 | (pullCode << 8) | styleBit) >>> 0;
       u[shadowStart + MAX_SHADOWS * 20 + 3] = sinThreshFixed >>> 0;
     } else if (surfaceAnalysis.mode === 'curvature') {
       const metricCode = CURVATURE_METRIC_CODE[surfaceAnalysis.curvatureMetric];
       const scaleFixed = Math.max(1, Math.min(0xffff, Math.round(surfaceAnalysis.curvatureScale * 256)));
-      u[shadowStart + MAX_SHADOWS * 20 + 2] = (3 | (metricCode << 8)) >>> 0;
+      u[shadowStart + MAX_SHADOWS * 20 + 2] = (3 | (metricCode << 8) | styleBit) >>> 0;
       u[shadowStart + MAX_SHADOWS * 20 + 3] = scaleFixed >>> 0;
     }
+  } else if (styleBit !== 0) {
+    u[shadowStart + MAX_SHADOWS * 20 + 2] = styleBit >>> 0;
   }
   const spotParamsStart = shadowStart + MAX_SHADOWS * 20 + 4;
   for (let i = 0; i < spots.length; i++) {
@@ -275,12 +280,15 @@ export function packOutput(env: Environment, outlines: readonly Vec3[] = [], out
   // (G15d.2: the bloom's strength; 0 off.)
   if (env.bloom) f[o + 28] = Math.max(0, env.bloom.strength ?? 0.05);
   // (G15b: the contact shadows' projection, direction and length, strength and thickness; none: zeros.)
+  const isProduct = env.renderStyle === 'product';
   if (contact && contact.strength > 0 && contact.length > 0) {
     // (It reads view positions as the occlusion does: the inverse projection, set here when the occlusion is off.)
     if (!(ao && env.ambientOcclusion)) f.set(contact.inverseProjection, o + 8);
     f.set(contact.projection, o + 32);
     f.set([contact.direction[0], contact.direction[1], contact.direction[2], contact.length], o + 48);
-    f.set([Math.min(1, contact.strength), contact.thickness, 0, 0], o + 52);
+    f.set([Math.min(1, contact.strength), contact.thickness, isProduct ? 1 : 0, 0], o + 52);
+  } else if (isProduct) {
+    f[o + 54] = 1;
   }
   // (G15d.1: balance and contrast, lift and saturation, gamma and on, gain; then the vignette. Off: zeros, and the
   // pass skips them.)

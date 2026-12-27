@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
+import { buildViewerRigConfig } from './barocad-gpu-style.mjs';
 
 export const DEFAULT_MOTION_FRAMES = 4;
 export const MIN_MOTION_FRAMES = 2;
@@ -556,7 +557,7 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
   const html = deps.buildHarnessHtml(width, height, studio.background);
   const bgRgb = deps.hexToRgb(studio.background);
   const unionBounds = computeUnionBounds(scenePayloads);
-  const sceneBuffers = scenePayloads.map((p) => (p ? Buffer.from(JSON.stringify(p), 'utf8') : null));
+  const sceneBuffers = scenePayloads.map((p) => (p ? Buffer.from(JSON.stringify({ ...p, rig: buildViewerRigConfig(p.studio) }), 'utf8') : null));
 
   const server = createServer((req, res) => {
     if (req.url === '/') {
@@ -612,7 +613,7 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
     const rendered = await page.evaluate(async (opts) => {
       const adapter = await navigator.gpu?.requestAdapter();
       if (!adapter) throw new Error('WebGPU adapter unavailable in headless Chromium.');
-      const { createViewer, studioEnvironment } = await import('/gpu-viewer.js');
+      const { createViewer, productGroundShadow, studioEnvironment } = await import('/gpu-viewer.js');
       const canvas = document.getElementById('viewport');
       canvas.width = opts.width;
       canvas.height = opts.height;
@@ -673,23 +674,11 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
         }
         const sceneData = await (await fetch(`/motion-scene/${idx}.json`)).json();
         const st = sceneData.studio;
-        const viewer = await createViewer(canvas, { antialias: true, pixelRatio: 1, background: st.background });
-        const envTex = viewer.createTexture(studioEnvironment(st.envPreset, 512), { srgb: true, mipmaps: true });
-        viewer.environment = {
-          map: envTex,
-          sky: st.isBright ? [0.96, 0.97, 0.99] : [0.22, 0.27, 0.36],
-          ground: st.isBright ? [0.76, 0.80, 0.86] : [0.06, 0.08, 0.12],
-          ambient: st.isBright ? 0.36 : 0.28,
-          exposure: st.exposure,
-          toneMapping: 'aces',
-          ambientOcclusion: true,
-        };
-        viewer.lights = [
-          { kind: 'directional', direction: [-0.52, 0.58, -0.78], intensity: 2.35, color: '#ffffff', castShadow: true },
-          { kind: 'directional', direction: [0.78, -0.32, -0.45], intensity: 0.85, color: '#dbeafe' },
-          { kind: 'directional', direction: [0.18, 0.82, 0.48], intensity: 1.35 * st.rimScale, color: '#fef3c7' },
-          { kind: 'directional', direction: [-0.25, -0.75, 0.35], intensity: 0.55 * st.rimScale, color: '#cbd5e1' },
-        ];
+        const isProduct = st.renderStyle === 'product';
+        const viewer = await createViewer(canvas, { antialias: true, pixelRatio: 1, background: st.background, renderStyle: st.renderStyle ?? 'cad' });
+        const envTex = isProduct ? null : viewer.createTexture(studioEnvironment(st.envPreset, 512), { srgb: true, mipmaps: true });
+        viewer.environment = envTex ? { ...sceneData.rig.environment, map: envTex } : sceneData.rig.environment;
+        viewer.lights = sceneData.rig.lights;
         viewer.grid = { visible: false };
         for (const body of sceneData.bodies) {
           viewer.add(
@@ -708,7 +697,7 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
               },
             },
           );
-          if (body.edgeSegments && body.edgeSegments.length >= 6) {
+          if (st.edgeOverlay !== false && body.edgeSegments && body.edgeSegments.length >= 6) {
             viewer.add(
               { topology: 'lines', positions: new Float64Array(body.edgeSegments) },
               { material: { color: st.edgeColor, unlit: true, lineWidth: st.isBright ? 1.2 : 0.9, opacity: st.isBright ? 0.85 : 0.45 } },
@@ -720,6 +709,10 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
           viewer.dispose();
           frameOutputs.push(null);
           continue;
+        }
+        if (sceneData.rig.shadowCatcher) {
+          const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);
+          viewer.add(catcher.geometry, catcher.options);
         }
         viewer.camera.projection = opts.view.projection;
         viewer.camera.fovY = opts.view.fovY;

@@ -25,14 +25,14 @@ import { rasterOrigin, rasterPositions, setRasterOrigin } from './geometry.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_SHADOWS, POINT_SHADOW_START, MAX_OUTLINES, OBJECT_BYTES, OBJECT_STRIDE, OUTPUT_BYTES, BRDF_LUT_SIZE, surfaceWGSL } from './shaders.js';
 import {
   FRAME_PASSES, SCENE_FORMAT, SAMPLES, CAP_SAMPLES_FORMAT, OBJECT_RUN_GAP, OIT_ACCUM, OIT_REVEAL,
-  backgroundOf, pixelRatioOf, surfaceAnalysisOf, zeroCost, newCost, oitSurface, sortKeys, pipelineOrder, byPipeline, farFirst,
-  type View, type GridOptions, type BackgroundInput, type SurfaceAnalysisMode, type SurfaceAnalysisAxis, type SurfaceAnalysisPullAxis, type SurfaceAnalysisCurvatureMetric, type SurfaceAnalysisOptions,
+  backgroundOf, pixelRatioOf, renderStyleOf, surfaceAnalysisOf, zeroCost, newCost, oitSurface, sortKeys, pipelineOrder, byPipeline, farFirst,
+  type View, type GridOptions, type BackgroundInput, type RenderStyle, type SurfaceAnalysisMode, type SurfaceAnalysisAxis, type SurfaceAnalysisPullAxis, type SurfaceAnalysisCurvatureMetric, type SurfaceAnalysisOptions,
   type DeviceLostInfo, type ViewerOptions, type PickHit, type LineHit,
   type TextLabel, type PointHit, type FramePass, type MeshCost, type FrameStats, type PipelineKey,
   type SurfaceDescriptorFn, type ViewerTargets, type ViewerBloomChain, type ViewerFocusPass,
 } from './viewer-types.js';
 export { FRAME_PASSES };
-export type { GridOptions, BackgroundInput, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, DeviceLostInfo, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
+export type { GridOptions, BackgroundInput, RenderStyle, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, DeviceLostInfo, ViewerOptions, PickHit, LineHit, TextLabel, PointHit, FramePass, MeshCost, FrameStats };
 import {
   clipBox, packLabelColor, labelInput, boxMissesRect,
   computeContactFrame, computeOcclusionFrame,
@@ -165,6 +165,13 @@ export class Viewer {
    * Setting `{ mode: 'zebra', stripeCount?, axis?, contrast? }` switches lit surfaces to antialiased
    * view-space reflection lines for G0/G1/G2 inspection; `{ mode: 'none' }` or `null` restores PBR.
    */
+  get renderStyle(): RenderStyle { return renderStyleOf(this.environment.renderStyle); }
+  set renderStyle(style: RenderStyle) {
+    const next = renderStyleOf(style);
+    if ((this.environment.renderStyle ?? 'cad') === next) return;
+    this.environment = { ...this.environment, renderStyle: next };
+    this.requestRender();
+  }
   get surfaceAnalysis(): Readonly<Required<SurfaceAnalysisOptions>> { return this._surfaceAnalysis; }
   set surfaceAnalysis(options: SurfaceAnalysisOptions | null | undefined) {
     const next = surfaceAnalysisOf(options);
@@ -289,6 +296,9 @@ export class Viewer {
     validateSpotShadowLights(this.lights);
     validatePointShadowLights(this.lights);
     this.environment = options.environment ?? {};
+    if (options.renderStyle !== undefined) {
+      this.environment = { ...this.environment, renderStyle: renderStyleOf(options.renderStyle) };
+    }
     if (options.grid) this.grid = options.grid === true ? { visible: true } : { visible: true, ...options.grid };
     this.background = backgroundOf(options.background);
     this._surfaceAnalysis = surfaceAnalysisOf(options.surfaceAnalysis);

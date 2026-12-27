@@ -8,7 +8,7 @@ export {
   type GpuCapabilityEnvironment,
   type ProbeGpuCapabilitiesOptions,
 } from './capabilities.js';
-export type { Material, ShaderMaterial, AddMeshOptions, CapHatch, CapHatchPattern, ClipPlane, ColorMap, InstancesInput, TextureSource, TextureOptions, ViewerOptions, DeviceLostInfo, ViewerResourceStats, ViewerPipelineStats, BackgroundInput, GridOptions, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, PickHit, LineHit, PointHit, TextLabel, FrameStats, FramePass, MeshCost } from './viewer.js';
+export type { Material, ShaderMaterial, AddMeshOptions, CapHatch, CapHatchPattern, ClipPlane, ColorMap, InstancesInput, TextureSource, TextureOptions, ViewerOptions, DeviceLostInfo, ViewerResourceStats, ViewerPipelineStats, BackgroundInput, GridOptions, RenderStyle, SurfaceAnalysisMode, SurfaceAnalysisAxis, SurfaceAnalysisPullAxis, SurfaceAnalysisCurvatureMetric, SurfaceAnalysisOptions, PickHit, LineHit, PointHit, TextLabel, FrameStats, FramePass, MeshCost } from './viewer.js';
 export { Camera } from './camera.js';
 export type { CameraState, Projection, Ray } from './camera.js';
 export { OrbitControls, orbit, pan, zoom } from './controls.js';
@@ -19,6 +19,7 @@ export type { Light, DirectionalLight, PointLight, SpotLight, Environment, Color
 export { whiteBalance } from './lights.js';
 export { SURFACE_FINISHES, type SurfaceFinish, type SurfaceFinishKind } from './scene.js';
 export { STUDIO_ENVIRONMENTS, studioEnvironment, type StudioEnvironment } from './studio-env.js';
+export { productGroundShadow, type ProductGroundShadowOptions, type ProductGroundShadowSpec } from './product-ground.js';
 export type { Box3 } from './bounds.js';
 export { boxCenter, boxRadius } from './bounds.js';
 export { identity, multiply, translation, rotation, lookAt, invert } from './math.js';
