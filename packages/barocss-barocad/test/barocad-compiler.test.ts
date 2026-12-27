@@ -6256,4 +6256,42 @@ test('#5616: bolt round-trip preserves extrude.from sign (-length/2) and socket-
     const relErr = Math.abs(vol1 - vol2) / Math.max(1e-6, vol1);
     assert.ok(relErr < 1e-4, `${name} round-trip relErr=${relErr} (vol1=${vol1.toFixed(3)}, vol2=${vol2.toFixed(3)})\n${d1}`);
   }
+
+  // Critic follow-up (#5616): tryDetectStrutExtrude preserves extNode.from (-10, height 10) on xy/xz/yz hollow tubes
+  const planeCases: readonly [string, { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number] }][] = [
+    ['xy', { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }],
+    ['xz', { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }],
+    ['yz', { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }],
+  ];
+  for (const [label, plane] of planeCases) {
+    const rawDoc = {
+      format: 'barocss-cad-model',
+      schema: 3,
+      units: 'mm',
+      parameters: {},
+      outputs: { b0: { node: 1, side: 'solid' } },
+      nodes: [
+        {
+          kind: 'sketch',
+          profile: 'circle',
+          center: [0, 0],
+          radius: 8,
+          holes: [[{ kind: 'arc', start: [5, 0], center: [0, 0], direction: 'ccw' }]],
+          plane,
+        },
+        { kind: 'extrude', sketch: 0, height: 10, from: -10 },
+      ],
+    } as any;
+    const ev1 = evaluateDoc(rawDoc, 1, 8, false);
+    assert.equal(ev1.ok, true);
+    const b1 = ev1.bodies[0].mesh.bounds;
+    const dTube = decompileStudioDocToBarocad(rawDoc);
+    const cTube = compileBarocad(dTube);
+    assert.equal(cTube.ok, true, `${label} hollow tube recompile failed:\n${dTube}\n${cTube.ok ? '' : cTube.errors.join('\n')}`);
+    const b2 = cTube.evalResult!.bodies[0].mesh.bounds;
+    const bbDiff = Math.max(
+      ...([0, 1, 2].flatMap((k) => [Math.abs(b1.min[k] - b2.min[k]), Math.abs(b1.max[k] - b2.max[k])])),
+    );
+    assert.ok(bbDiff < 1e-4, `${label} hollow tube from=-10 bbDiff=${bbDiff} (b1=${JSON.stringify(b1)}, b2=${JSON.stringify(b2)})\n${dTube}`);
+  }
 });
