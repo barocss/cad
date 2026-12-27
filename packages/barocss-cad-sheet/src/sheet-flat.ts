@@ -470,6 +470,14 @@ export function flatPattern(brep: Brep, options: FlatPatternOptions): FlatPatter
       matchFaceByNames(fm.faceNames, formBoundaryFaces);
     }
   }
+  const hasMiterCorner = Boolean(options.bends?.some(b => b.cornerOverlap === 'miter'));
+  if (hasMiterCorner) {
+    for (const f of brep.faces) {
+      if (baseName(f.name ?? f.id).endsWith('.miter') && c.geo.get(f.id)?.kind === 'plane') {
+        skipThicknessFaces.add(f.id);
+      }
+    }
+  }
   const hasCurvedOrForm = skipWalkFaces.size > 0;
 
   // (A table: each bend's angle and inner radius found first — they do not depend on K — then its K looked up.)
@@ -479,7 +487,7 @@ export function flatPattern(brep: Brep, options: FlatPatternOptions): FlatPatter
   // The outline through the B-rep's loops; each piece an exact image.
   const devArea = new Map<string, number>();
   let loops = outline(c, skin, maps, devArea, formBoundaryFaces);
-  if (!hasCurvedOrForm) checkVolume(c, skin, maps, devArea);
+  if (!hasCurvedOrForm && !hasMiterCorner) checkVolume(c, skin, maps, devArea);
   let bends = bendsOf(c, skin, maps, options.bendNames ?? []);
   checkOverlaps(c, skin, maps, loops);
 

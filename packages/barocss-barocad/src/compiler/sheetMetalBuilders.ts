@@ -447,14 +447,11 @@ export function tryEmitSheetMetalStatement(
       }
       measure = mr;
     }
-    let cornerOverlap: 'butt' | 'partial' | 'full' | undefined;
+    let cornerOverlap: 'butt' | 'partial' | 'full' | 'miter' | undefined;
     if (kv.corner !== undefined) {
       const cr = (parseQuotedString(kv.corner) ?? kv.corner).trim().toLowerCase();
-      if (cr === 'miter') {
-        throw new Error('flange corner="miter" is not supported by native @barocss/cad-sheet sheet-flange (expected butt | partial | full)');
-      }
-      if (cr !== 'butt' && cr !== 'partial' && cr !== 'full') {
-        throw new Error(`Invalid flange corner "${cr}" (expected butt | partial | full)`);
+      if (cr !== 'butt' && cr !== 'partial' && cr !== 'full' && cr !== 'miter') {
+        throw new Error(`Invalid flange corner "${cr}" (expected butt | partial | full | miter)`);
       }
       cornerOverlap = cr;
     }
@@ -586,13 +583,13 @@ export function tryEmitSheetMetalStatement(
     assertAllowedKvKeys(kv, VALID_CORNER_RELIEF_KEYS, 'corner_relief');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const shapeRaw = (parseQuotedString(kv.type ?? kv.shape) ?? (kv.type ?? kv.shape) ?? 'circular').trim().toLowerCase();
-    let shape: 'round' | 'square';
+    let shape: 'round' | 'square' | 'obround' | 'tear';
     if (shapeRaw === 'circular' || shapeRaw === 'round') shape = 'round';
     else if (shapeRaw === 'rectangular' || shapeRaw === 'square') shape = 'square';
-    else if (shapeRaw === 'obround' || shapeRaw === 'tear') {
-      throw new Error(`corner_relief type="${shapeRaw}" is not supported by native @barocss/cad-sheet sheet-corner-relief (expected circular | rectangular)`);
-    } else {
-      throw new Error(`Invalid corner_relief type "${shapeRaw}" (expected circular | rectangular)`);
+    else if (shapeRaw === 'obround') shape = 'obround';
+    else if (shapeRaw === 'tear') shape = 'tear';
+    else {
+      throw new Error(`Invalid corner_relief type "${shapeRaw}" (expected circular | rectangular | obround | tear)`);
     }
     const size = kv.size !== undefined
       ? evalLengthExpr(kv.size, env, 'corner_relief size')

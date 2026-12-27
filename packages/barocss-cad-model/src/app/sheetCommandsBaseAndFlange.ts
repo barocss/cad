@@ -256,12 +256,12 @@ export const SHEET_FLANGE_FIELDS: readonly Field[] = [
   { key: 'relief', label: 'Relief', kind: 'choice', options: [{ value: 'rectangular', label: 'Rectangular' }, { value: 'obround', label: 'Obround' }, { value: 'none', label: 'None' }], when: (v: Values) => Number(v.o0) > 0 || Number(v.o1) > 0 },
   { key: 'rw', label: 'Relief width (0: T, estimate)', kind: 'mm', min: 0, when: (v: Values) => (Number(v.o0) > 0 || Number(v.o1) > 0) && v.relief !== 'none' },
   { key: 'rd', label: 'Relief depth (0: T, estimate)', kind: 'mm', min: 0, when: (v: Values) => (Number(v.o0) > 0 || Number(v.o1) > 0) && v.relief !== 'none' },
-  { key: 'cornerOverlap', label: 'Corner overlap', kind: 'choice', options: [{ value: 'none', label: 'None' }, { value: 'butt', label: 'Butt' }, { value: 'partial', label: 'Partial overlap' }, { value: 'full', label: 'Full overlap' }] },
+  { key: 'cornerOverlap', label: 'Corner overlap', kind: 'choice', options: [{ value: 'none', label: 'None' }, { value: 'butt', label: 'Butt' }, { value: 'partial', label: 'Partial overlap' }, { value: 'full', label: 'Full overlap' }, { value: 'miter', label: 'Miter' }] },
   { key: 'cornerGap', label: 'Corner gap', kind: 'mm', min: 0.01, when: (v: Values) => v.cornerOverlap !== undefined && v.cornerOverlap !== 'none' },
   { key: 'overlapRatio', label: 'Overlap ratio', kind: 'ratio', min: 0.05, max: 0.95, step: 0.05, when: (v: Values) => v.cornerOverlap === 'partial' },
 ];
 export const SHEET_CORNER_RELIEF_FIELDS: readonly Field[] = [
-  { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'square', label: 'Square' }, { value: 'round', label: 'Round' }] },
+  { key: 'shape', label: 'Shape', kind: 'choice', options: [{ value: 'square', label: 'Square' }, { value: 'round', label: 'Round' }, { value: 'obround', label: 'Obround' }, { value: 'tear', label: 'Tear' }] },
   { key: 'size', label: 'Size (default R + T)', kind: 'mm', min: 0.1 },
 ];
 export const SHEET_PATH_FLANGE_FIELDS: readonly Field[] = [

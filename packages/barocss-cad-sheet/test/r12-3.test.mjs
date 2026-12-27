@@ -451,6 +451,6 @@ test('R12.3b corner relief refusals: not a corner (EDGE_NOT_SHEET), not square (
   refused([...plate, ...hole, { ...cr(), target: 'd' }], 'GEOMETRY', /\[CORNER_NOT_CLEAR\] the relief at b\.side0\|b\.side1 would take [\d.]+ mm³ \(the plate's corner is 24\)/);
   refused([...plate, flange({ id: 'f', edge: 'b.side1|b.top' }), { ...cr(), target: 'f' }], 'SELECTION', /no edge named b\.side0\|b\.side1/);
   refused([...plate, cr({ size: 60 })], 'GEOMETRY', /\[CORNER_NOT_CLEAR\] the relief at b\.side0\|b\.side1 would take/);
-  refused([...plate, cr({ shape: 'hex' })], 'INPUT', /shape must be square or round/);
+  refused([...plate, cr({ shape: 'hex' })], 'INPUT', /shape must be square, round, obround, or tear/);
   refused([{ id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [A, B] }, { id: 'b', kind: 'extrude', sketch: 's', height: T }, cr()], 'CAPABILITY', /\[NOT_A_SHEET\]/);
 });

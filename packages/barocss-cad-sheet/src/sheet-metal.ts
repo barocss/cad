@@ -39,7 +39,7 @@ export const bendDeduction = (angle: number, radius: number, thickness: number, 
 };
 
 /** One bend as built: its faces, inner radius, angle, axis and its allowance, setback and deduction. */
-export type CornerOverlapMode = 'butt' | 'partial' | 'full';
+export type CornerOverlapMode = 'butt' | 'partial' | 'full' | 'miter';
 export type SheetPerforationPattern = 'hex' | 'round' | 'square' | 'slotted';
 export type SheetUnfoldMethod = 'k_factor' | 'deduction' | 'allowance';
 export type SheetBendClassification = 'bend' | 'roll';

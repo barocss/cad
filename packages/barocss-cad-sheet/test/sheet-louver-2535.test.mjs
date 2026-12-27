@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, checkBrep, evaluateCadPart } from '@barocss/cad';
+import { brepMassProperties, checkBrep, evaluateCadPart, flatPatternOf } from '@barocss/cad';
 import { registerCadSheetOperations } from '../src/index.ts';
 registerCadSheetOperations();
 
@@ -160,5 +160,39 @@ describe('Sheet -> Form -> Louver kernel feature (#2535)', () => {
       },
     ]));
     assert.equal(checkBrep(okRes.outputs[0].brep, { strict: true }).valid, true);
+  });
+
+  it('#5620: louver flatPattern projects form outline using exact sheet skin frame origin (top, bottom, and flange wall)', () => {
+    const base = [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-60, -40], max: [60, 40] },
+      { id: 'pl', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.5 },
+    ];
+    for (const [face, center, direction] of [['pl.top', [60, 40], 'up'], ['pl.bottom', [60, -40], 'down']]) {
+      const snap = evaluateCadPart(partDoc([
+        ...base,
+        { id: 'lv', kind: 'sheet-louver', target: 'pl', face, center, length: 24, width: 5, height: 3.5, direction },
+      ]));
+      const out = snap.outputs[0];
+      assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+      const flat = flatPatternOf(out);
+      assert.equal(flat.forms?.length, 1);
+      const [lx, ly] = flat.forms[0].labelAt;
+      assert.ok(Math.abs(lx - 60) < 1e-4 && Math.abs(ly - 40) < 1e-4, `${face} louver labelAt [${lx}, ${ly}] must equal [60, 40]`);
+    }
+
+    const wallSnap = evaluateCadPart(partDoc([
+      ...base,
+      { id: 'fl', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 30, angle: 90 },
+      { id: 'lv', kind: 'sheet-louver', target: 'fl', face: 'fl.leg.outer', center: [-40, 13], length: 24, width: 5, height: 3.5, direction: 'up' },
+    ]));
+    const wallOut = wallSnap.outputs[0];
+    assert.equal(checkBrep(wallOut.brep, { strict: true }).valid, true);
+    const wallFlat = flatPatternOf(wallOut);
+    assert.equal(wallFlat.forms?.length, 1);
+    const [wx, wy] = wallFlat.forms[0].labelAt;
+    assert.ok(
+      wx > wallFlat.box.min[0] && wx < wallFlat.box.max[0] && wy > wallFlat.box.min[1] && wy < wallFlat.box.max[1],
+      `side-wall louver [${wx}, ${wy}] must stay strictly inside flat box ${JSON.stringify(wallFlat.box)}`,
+    );
   });
 });

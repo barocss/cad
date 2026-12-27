@@ -7,7 +7,7 @@ import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js'
 import type { Point } from '../types.js';
 
 export type DogboneStyle = 'classic-dogbone' | 't-bone' | 'minimal';
-export type CornerOverlapMode = 'butt' | 'partial' | 'full';
+export type CornerOverlapMode = 'butt' | 'partial' | 'full' | 'miter';
 export type SheetPerforationPattern = 'hex' | 'round' | 'square' | 'slotted';
 export type SheetUnfoldMethod = 'k_factor' | 'deduction' | 'allowance';
 export type SheetBendClassification = 'bend' | 'roll';

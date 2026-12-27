@@ -193,8 +193,8 @@ export const SPECS: Record<string, Spec> = {
   hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim', 'thread?': 'text', 'pattern?': 'any', 'made?': 'any', 'face?': 'text', 'counterbore?': 'any', 'countersink?': 'num', 'countersinkAngle?': 'num', 'csk?': 'num', 'plane?': 'plane', 'planeRef?': 'any', 'fromObject?': 'any', 'to?': 'any', 'far?': 'any' },
   // (R12.1, D116: sheet metal, its rules on each feature.)
   'sheet-base': { sketch: 'sketch', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'reverse?': 'bool' },
-  'sheet-corner-relief': { parent: 'ref', edges: 'names1', shape: 'enum:square|round', size: 'dim' },
-  'sheet-flange': { parent: 'ref', edges: 'names1', length: 'dim', 'angle?': 'num', 'angleDegrees?': 'num', 'bendRadius?': 'dim', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside', 'offsets?': 'dim2', 'relief?': 'any', 'cornerOverlap?': 'enum:butt|partial|full', 'cornerGap?': 'dim', 'gap?': 'dim', 'overlapRatio?': 'num', 'flip?': 'bool' },
+  'sheet-corner-relief': { parent: 'ref', edges: 'names1', shape: 'enum:square|round|obround|tear', size: 'dim' },
+  'sheet-flange': { parent: 'ref', edges: 'names1', length: 'dim', 'angle?': 'num', 'angleDegrees?': 'num', 'bendRadius?': 'dim', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside', 'offsets?': 'dim2', 'relief?': 'any', 'cornerOverlap?': 'enum:butt|partial|full|miter', 'cornerGap?': 'dim', 'gap?': 'dim', 'overlapRatio?': 'num', 'flip?': 'bool' },
   'sheet-hem': { parent: 'ref', edges: 'names1', 'hemType?': 'enum:open|closed|teardrop|rolled', 'length?': 'dim', 'gap?': 'dim', 'radius?': 'dim', 'angle?': 'num', 'offsets?': 'dim2', 'flip?': 'bool' },
   'sheet-jog': { parent: 'ref', edges: 'names1', 'offset?': 'dim', 'length?': 'dim', 'angle?': 'num', 'bendRadius?': 'dim', 'offsets?': 'dim2', 'flip?': 'bool' },
   'sheet-bend': { parent: 'ref', edges: 'names1', 'distance?': 'dim', 'angle?': 'num', 'bendRadius?': 'dim', 'offsets?': 'dim2', 'flip?': 'bool' },

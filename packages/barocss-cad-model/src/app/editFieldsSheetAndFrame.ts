@@ -385,7 +385,7 @@ export function editFieldsSheetAndFrame(
             if (v === 'none') {
               delete next.cornerOverlap; delete next.cornerGap; delete next.gap; delete next.overlapRatio;
             } else {
-              next.cornerOverlap = v as 'butt' | 'partial' | 'full';
+              next.cornerOverlap = v as 'butt' | 'partial' | 'full' | 'miter';
               next.cornerGap ??= 0.2;
               if (v === 'partial') next.overlapRatio ??= 0.5;
               else delete next.overlapRatio;

@@ -1422,10 +1422,9 @@ test('Wave 3 sheet-metal validation: duplicate IDs/aliases, dimensions, bounds, 
     ['sketch s on xy:\n  rect w=40 h=30\nsheet sh from missing t=2', /requires a closed sketch/],
     ['sketch s on xy:\n  rect w=40 h=30\nbox other size=[10,10,10]\nsheet sh from s t=2\nflange sh edge=front len=20 as other', /Duplicate body identifier "other"/],
 
-    // Engine-gap refusals
-    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nflange sh edge=front len=20 corner=miter', /corner="miter" is not supported/],
-    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\ncorner_relief sh type=obround r=2', /type="obround" is not supported/],
-    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\ncorner_relief sh type=tear r=2', /type="tear" is not supported/],
+    // Invalid enum values
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nflange sh edge=front len=20 corner=bevel', /Invalid flange corner "bevel"/],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\ncorner_relief sh type=hexagon r=2', /Invalid corner_relief type "hexagon"/],
 
     // Dimension mismatches
     ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2deg', /Dimension mismatch/i],

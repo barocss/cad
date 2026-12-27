@@ -614,10 +614,12 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (parts.length !== 1) fail('SELECTION', 'a corner relief takes one sheet body');
       const p = parts[0];
       if (!p.sheet) return fail('CAPABILITY', noSheet);
-      if (f.shape !== 'square' && f.shape !== 'round') fail('INPUT', 'shape must be square or round');
+      if (f.shape !== 'square' && f.shape !== 'round' && f.shape !== 'obround' && f.shape !== 'tear') {
+        fail('INPUT', 'shape must be square, round, obround, or tear');
+      }
       if (typeof f.corner !== 'string') fail('INPUT', 'corner must name the edge of the corner (between its two thickness faces)');
       const size = dim(f.size as CadPartDim, 'size', true);
-      return () => sheetCornerRelief(p, p.sheet!, at, f.corner as string, f.shape as 'square' | 'round', size, fail);
+      return () => sheetCornerRelief(p, p.sheet!, at, f.corner as string, f.shape as 'square' | 'round' | 'obround' | 'tear', size, fail);
     }
     case 'sheet-flange': {
       const parts = solids(f.target, 'target');
@@ -733,8 +735,8 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (!Array.isArray(offs) || offs.length !== 2) fail('INPUT', 'offsets must be [from the start, from the end]');
       const off = (offs as CadPartDim[]).map((v, i) => { const x = dim(v, `offsets[${i}]`); if (x < 0) fail('PARAMETER', 'offsets must not be negative'); return x; }) as [number, number];
       const cornerOverlap = f.cornerOverlap as CornerOverlapMode | undefined;
-      if (cornerOverlap !== undefined && cornerOverlap !== 'butt' && cornerOverlap !== 'partial' && cornerOverlap !== 'full') {
-        fail('INPUT', 'cornerOverlap must be butt, partial, or full');
+      if (cornerOverlap !== undefined && cornerOverlap !== 'butt' && cornerOverlap !== 'partial' && cornerOverlap !== 'full' && cornerOverlap !== 'miter') {
+        fail('INPUT', 'cornerOverlap must be butt, partial, full, or miter');
       }
       if (f.cornerGap !== undefined && f.gap !== undefined) {
         fail('INPUT', 'give cornerGap or gap, not both');
@@ -1179,7 +1181,6 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
       return () => {
         const srcBrep = brepOf(p, `${at}_src`);
-        const frame = resolveEnclosureFaceFrame(srcBrep, f.face as string, fail);
         const built = buildSheetLouver({
           id: at,
           targetBrep: srcBrep,
@@ -1204,7 +1205,7 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           depth: height,
           direction,
           closed: false,
-          frame,
+          frame: { origin: built.frame.origin, uAxis: built.frame.xAxis, vAxis: built.frame.yAxis },
           center2D: center,
           spanX: length,
           spanY: width,
@@ -1862,16 +1863,21 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
   });
   const F: BrepAffine['matrix'] = [m[0], n[0], w[0], m[1], n[1], w[1], m[2], n[2], w[2]];
   const local = (outer: ProfileSegmentInput[], from: number, h: number, tag: string, names?: { outer: string[]; bottom: string; top: string }) => affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: h, from: from, tag, ...(names ? { names } : {}) }) }, F, A);
-  const runCornerPrism = (spec: CornerPrismSpec) => affine({
-    kind: 'upright',
-    solid: prismaticFromProfile({
-      outer: [...spec.outer],
-      height: spec.height,
-      from: spec.from,
-      tag: spec.tag,
-      ...(spec.names ? { names: { outer: [...spec.names.outer], bottom: spec.names.bottom, top: spec.names.top } } : {}),
-    }),
-  }, spec.matrix, spec.origin);
+  const runCornerPrism = (spec: CornerPrismSpec): Solid => {
+    const base = affine({
+      kind: 'upright',
+      solid: prismaticFromProfile({
+        outer: [...spec.outer],
+        height: spec.height,
+        from: spec.from,
+        tag: spec.tag,
+        ...(spec.names ? { names: { outer: [...spec.names.outer], bottom: spec.names.bottom, top: spec.names.top } } : {}),
+      }),
+    }, spec.matrix, spec.origin);
+    return spec.clip
+      ? boolean(base, runCornerPrism(spec.clip), 'intersection', spec.tag.replace(/[^A-Za-z0-9_-]/g, '_'))
+      : base;
+  };
   // The cut into the plate, one tool (no two cuts with faces on one plane): the trim [−trim, 1] × [z0, z1] and a relief at
   // each end inside the edge, `depth` past the bend's start, as one loop across the edge (x) and along it (z), taken down
   // through the plate. (Bend outside: no trim, each relief its own loop.)
@@ -1914,6 +1920,7 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
     for (const ce of cornerPlan.ends) {
       for (const spec of ce.plateCuts) plate = boolean(plate, runCornerPrism(spec), 'difference', at);
       for (const spec of ce.plateAdds) plate = boolean(plate, runCornerPrism(spec), 'union', at);
+      for (const spec of ce.platePostCuts ?? []) plate = boolean(plate, runCornerPrism(spec), 'difference', at);
     }
     loops.forEach((outer, k) => { plate = boolean(plate, affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: T + 1 + topOvershoot, from: 0, tag: k ? `${at}.relief${k}` : trim > 0 ? `${at}.trim` : `${at}.relief0` }) }, G, top), 'difference', at); });
   }
@@ -2195,7 +2202,7 @@ export function edgeNamed(brep: Brep, name: string, fail: Tools['fail']): Brep['
  * edges, z along the thickness), the square or the quarter disc cut through it; refused unless exactly the plate's corner
  * goes (s² T or π s² T / 4) and the sheet stays one piece.
  */
-export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, corner: string, shape: 'square' | 'round', s: number, fail: Tools['fail']): Result {
+export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, corner: string, shape: 'square' | 'round' | 'obround' | 'tear', s: number, fail: Tools['fail']): Result {
   const T = sheet.thickness, brep = brepOf(part, 'target'), e = edgeNamed(brep, corner, fail);
   const ends = e.curve.controlPoints, A = ends[0], B = ends[ends.length - 1], tol = 1e-9 * Math.max(1, ...A.map(Math.abs), ...B.map(Math.abs));
   const isStraightT = e.curve.degree === 1 && ends.length === 2 && Math.abs(len(sub(B, A)) - T) <= 1e-7 * Math.max(1, T);
@@ -2217,12 +2224,33 @@ export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, co
     const behind = (face: string, n: Point) => faceVertices(brep, face).every(q => dot(sub(q, A), n) <= tol);
     if (behind(faces[1].id, m1) && behind(faces[0].id, m2)) {
       const X = scale(m1, -1), Y = scale(m2, -1), Z = cross(X, Y), zB = dot(sub(B, A), Z), z0 = Math.min(0, zB) - 1, z1 = Math.max(0, zB) + 1;
-      const outer: ProfileSegmentInput[] = shape === 'square' ? [{ kind: 'line', start: [-1, -1] }, { kind: 'line', start: [s, -1] }, { kind: 'line', start: [s, s] }, { kind: 'line', start: [-1, s] }] : [{ kind: 'arc', start: [s, 0], center: [0, 0], direction: 'ccw' }];
+      const rOb = s / 2;
+      const obBack = rOb * Math.SQRT2 + 2;
+      const obD = rOb / Math.SQRT2;
+      const outer: ProfileSegmentInput[] = shape === 'square'
+        ? [{ kind: 'line', start: [-1, -1] }, { kind: 'line', start: [s, -1] }, { kind: 'line', start: [s, s] }, { kind: 'line', start: [-1, s] }]
+        : shape === 'round'
+          ? [{ kind: 'arc', start: [s, 0], center: [0, 0], direction: 'ccw' }]
+          : shape === 'tear'
+            ? [{ kind: 'line', start: [-1, -1] }, { kind: 'line', start: [s + 1, -1] }, { kind: 'line', start: [-1, s + 1] }]
+            : [
+                { kind: 'line', start: [rOb + obD - obBack, rOb - obD - obBack] },
+                { kind: 'arc', start: [rOb + obD, rOb - obD], center: [rOb, rOb], direction: 'ccw' },
+                { kind: 'line', start: [rOb - obD, rOb + obD] },
+                { kind: 'line', start: [rOb - obD - obBack, rOb + obD - obBack] },
+              ];
       const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: z1 - z0, from: z0, tag: at }) }, [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]], A);
       let out: Solid;
       try { out = boolean(part.solid, tool, 'difference', at); }
       catch (cause) { if (cause instanceof Error && /not a manifold solid|touch along an edge/.test(cause.message)) fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief at ${e.name} meets more than the plate's corner`); throw cause; }
-      const want = (shape === 'square' ? s * s : Math.PI * s * s / 4) * T, took = exactVolume(part.solid) - exactVolume(out!), pieces = out!.kind === 'brep' ? out!.brep.bodies.length : 1;
+      const areaWant = shape === 'square'
+        ? s * s
+        : shape === 'round'
+          ? (Math.PI * s * s) / 4
+          : shape === 'tear'
+            ? (s * s) / 2
+            : rOb * rOb * (2 * Math.SQRT2 - 1 + Math.PI / 2);
+      const want = areaWant * T, took = exactVolume(part.solid) - exactVolume(out!), pieces = out!.kind === 'brep' ? out!.brep.bodies.length : 1;
       if (pieces === 1 && Math.abs(took - want) <= 1e-8 * Math.max(want, exactVolume(part.solid))) {
         return { kind: 'solid', parts: [{ solid: out!, sheet }] };
       }
@@ -2257,6 +2285,8 @@ export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, co
     fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief size ${s} mm at ${e.name} reaches past the plate (${+folded.spanX.toFixed(3)} × ${+folded.spanY.toFixed(3)} mm)`);
   }
   const { origin, X, Y, Z, ext, zMin, zMax } = folded;
+  const rObF = r / 2;
+  const obDF = rObF / Math.SQRT2;
   const outer: ProfileSegmentInput[] = shape === 'square'
     ? [
         { kind: 'line', start: [-ext, -ext] },
@@ -2264,13 +2294,26 @@ export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, co
         { kind: 'line', start: [r, r] },
         { kind: 'line', start: [-ext, r] },
       ]
-    : [
-        { kind: 'line', start: [-ext, -ext] },
-        { kind: 'line', start: [r, -ext] },
-        { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
-        { kind: 'line', start: [0, r] },
-        { kind: 'line', start: [-ext, r] },
-      ];
+    : shape === 'round'
+      ? [
+          { kind: 'line', start: [-ext, -ext] },
+          { kind: 'line', start: [r, -ext] },
+          { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+          { kind: 'line', start: [0, r] },
+          { kind: 'line', start: [-ext, r] },
+        ]
+      : shape === 'tear'
+        ? [
+            { kind: 'line', start: [-ext, -ext] },
+            { kind: 'line', start: [r + ext, -ext] },
+            { kind: 'line', start: [-ext, r + ext] },
+          ]
+        : [
+            { kind: 'line', start: [rObF + obDF - ext, rObF - obDF - ext] },
+            { kind: 'arc', start: [rObF + obDF, rObF - obDF], center: [rObF, rObF], direction: 'ccw' },
+            { kind: 'line', start: [rObF - obDF, rObF + obDF] },
+            { kind: 'line', start: [rObF - obDF - ext, rObF + obDF - ext] },
+          ];
   const tool = affine(
     { kind: 'upright', solid: prismaticFromProfile({ outer, height: zMax - zMin, from: zMin, tag: at }) },
     [X[0], Y[0], Z[0], X[1], Y[1], Z[1], X[2], Y[2], Z[2]],

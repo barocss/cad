@@ -196,6 +196,7 @@ export const CORNER_OVERLAP_OPTIONS = [
   { value: 'butt', label: 'Butt' },
   { value: 'partial', label: 'Partial overlap' },
   { value: 'full', label: 'Full overlap' },
+  { value: 'miter', label: 'Miter' },
 ] as const;
 export const SHEET_HEM_TYPE_OPTIONS = [
   { value: 'open', label: 'Open (180° + gap)' },
