@@ -23,7 +23,6 @@
       "features/cylindrical-wrap-formal-mass.ts -> part/part-model.ts": "type",
       "features/cylindrical-wrap-source-walls.ts -> part/part-model.ts": "type",
       "features/cylindrical-wrap-source.ts -> part/part-model.ts": "type",
-      "features/library-fit.ts -> part/part-model.ts": "runtime",
       "features/library.ts -> part/part-model.ts": "type",
       "features/profile-relief.ts -> part/part-model.ts": "type",
       "language/semantic-model.ts -> features/extrusion-validation.ts": "runtime",
@@ -88,7 +87,6 @@
     ],
     "layerViolations": {
       "bom/core.ts -> app/cutList.ts": "runtime",
-      "casting/pattern.ts -> chat/tools.ts": "runtime",
       "drawing/inputs.ts -> app/threads.ts": "runtime",
       "drawing/tables.ts -> app/cutList.ts": "runtime",
       "engine/bodyNotes.ts -> frames/skeleton.ts": "runtime",
@@ -142,7 +140,6 @@
       "frames/welds.ts -> app/cutList.ts": "runtime",
       "frames/welds.ts -> app/faceProfile.ts": "runtime",
       "library/libraries.ts -> app/measure.ts": "runtime",
-      "mould/quote.ts -> team/bundle.ts": "runtime",
       "print/export3mf.ts -> app/bodies.ts": "runtime",
       "print/rules.ts -> app/bodies.ts": "runtime"
     }

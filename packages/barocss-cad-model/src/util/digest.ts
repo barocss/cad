@@ -6,6 +6,8 @@ import { sha256Hex, sha256Text } from './sha256';
 export { sha256Hex, sha256Text };
 /** A value's content digest: the SHA-256 of its canonical JSON. */
 export const digestOf = (v: unknown) => sha256Text(canonical(v));
+/** A document's revision digest: the SHA-256 of its revision fields (what A7's revision reads). */
+export const documentRevision = <T extends RevisionDocLike>(doc: T) => digestOf(revisionContent(doc));
 /** The complete authored inputs of a requirement report. Root proposal and history logs do not affect the report. */
 export const requirementEvidenceRevision = <T extends RevisionDocLike>(doc: T) => digestOf({ ...doc, proposals: undefined, history: undefined });
 /** A part's revision digest: what it is (its document's revision fields) and where it is placed. */

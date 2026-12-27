@@ -1,16 +1,19 @@
 // IM8b (O108): a casting's pattern — the part with its machining allowance on the faces marked machined (each flat face
 // moved out by it, the studio's offset-face), then scaled up by the shrinkage about the part's box centre (the studio's
 // scale); written as a document (its STEP is the pattern's) and `pattern.json`, the factors, their bands and pages.
+import { refOf } from '../doc/bodyRef';
+import { withNode } from '../doc/graph';
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
+import type { Evaluate } from '../engine/evalMemo';
+import { captureSignatures } from '../engine/references';
 import { materialIdOf } from '../util/bodyLook';
 import { materialData } from '../doc/materials';
 import { castingProfileOf, hasCastingRules, noCastingRules } from '../engine/castingRuleRows';
-import { dispatchTool, type ChatState } from '../chat/tools';
+import { faceProfile } from '../sketch/faceProfile';
 import { machinedFaces, machiningOf, machiningView, partExtent, shrinkByDimension, shrinkOf, shrinkView, type MachiningAllowance, type ShrinkAllowance } from './allowances';
 import { r6 } from '../util/round';
 
-type Evaluate = Parameters<typeof dispatchTool>[3];
 export type PatternCode = 'PATTERN_NOT_CASTING' | 'PATTERN_ONE_BODY' | 'PATTERN_MATERIAL' | 'PATTERN_SHRINK' | 'PATTERN_ALLOWANCE' | 'PATTERN_FACE' | 'PATTERN_BUILD';
 export interface PatternFile {
   readonly format: 'barocss-pattern'; readonly version: 1; readonly process: string; readonly material: string; readonly family: string;
@@ -40,19 +43,50 @@ export async function patternOf(doc: StudioDoc, bodies: readonly BodyResult[], e
   if (curved.length) return failed('PATTERN_FACE', `only flat faces take a machining allowance here: ${curved.map(f => f.name).join(', ')}`);
   const machining = marked.found.length ? machiningOf(doc, profile, family, box.largest) : null;
   if (machining && !machining.ok) return failed('PATTERN_ALLOWANCE', machining.why);
-  let state = { doc, bodies: [...bodies], turnBase: doc } as never as ChatState;
-  const run = async (args: Record<string, unknown>): Promise<string | null> => {
-    const r = await dispatchTool(state, 'run_command', args, evaluate);
-    if (r.isError) { try { return String(JSON.parse(r.content).error ?? r.content); } catch { return r.content; } }
-    state = r.state; return null;
+  let curDoc = doc;
+  let curBodies: BodyResult[] = [...bodies];
+  const apply = async (nextDoc: StudioDoc, label: string): Promise<string | null> => {
+    const res = await evaluate(nextDoc);
+    if (!res) return `${label}: cancelled`;
+    if (!res.ok) return `${label}: ${res.error.detail ?? res.error.title}`;
+    curDoc = nextDoc;
+    curBodies = [...res.bodies];
+    return null;
   };
   // (Each machined face out by the allowance, then the whole scaled about the part's box centre.)
-  if (machining?.ok) for (const f of marked.found) { const why = await run({ command: 'offset-face', faces: [f.name], values: { d: machining.value } }); if (why) return failed('PATTERN_BUILD', `${f.name}: ${why}`); }
-  if (state.bodies.length !== 1) return failed('PATTERN_BUILD', `the allowance left ${state.bodies.length} bodies`);
-  const pivot = [0, 1, 2].map(k => r6((box.min[k] + box.max[k]) / 2)), factor = 1 + shrink.ratio;
-  const why = await run({ command: 'scale', bodies: [state.bodies[0].key], values: { factor, px: pivot[0], py: pivot[1], pz: pivot[2] } });
-  if (why) return failed('PATTERN_BUILD', `scale: ${why}`);
-  const after = partExtent(state.bodies), sv = shrinkView(shrink);
+  if (machining?.ok) {
+    for (const f of marked.found) {
+      if (curBodies.length !== 1) return failed('PATTERN_BUILD', `the allowance left ${curBodies.length} bodies`);
+      if (!curBodies[0].ref) return failed('PATTERN_BUILD', `${f.name}: body has no feature reference`);
+      const parentRef = refOf(curBodies[0]);
+      const directDoc = captureSignatures(
+        withNode(curDoc, { kind: 'offset-face', parent: parentRef, faces: [f.name], distance: machining.value }),
+        curBodies,
+      );
+      let why = await apply(directDoc, f.name);
+      if (why && machining.value > 0) {
+        // Fallback matching run_command "offset-face" for flat faces where direct offset-face does not apply:
+        // extrude the face's outer profile outward by the allowance and union it onto the body.
+        const faceIdx = curBodies[0].mesh.faces.findIndex(fc => fc.name === f.name);
+        const profile = faceIdx >= 0 ? faceProfile(curBodies[0].mesh, faceIdx) : null;
+        if (!profile) return failed('PATTERN_BUILD', why);
+        const withSk = withNode(curDoc, { ...profile, on: parentRef });
+        const skIdx = withSk.nodes.length - 1;
+        const withExt = withNode(withSk, { kind: 'extrude', sketch: skIdx, height: machining.value });
+        const extIdx = withExt.nodes.length - 1;
+        const withUnion = withNode(withExt, { kind: 'union', left: parentRef, right: { node: extIdx, side: 'solid' } });
+        why = await apply(withUnion, f.name);
+      }
+      if (why) return failed('PATTERN_BUILD', why);
+    }
+  }
+  if (curBodies.length !== 1) return failed('PATTERN_BUILD', `the allowance left ${curBodies.length} bodies`);
+  if (!curBodies[0].ref) return failed('PATTERN_BUILD', 'scale: body has no feature reference');
+  const pivot = [0, 1, 2].map(k => r6((box.min[k] + box.max[k]) / 2)) as [number, number, number];
+  const factor = 1 + shrink.ratio;
+  const why = await apply(withNode(curDoc, { kind: 'scale', parent: refOf(curBodies[0]), factor, pivot }), 'scale');
+  if (why) return failed('PATTERN_BUILD', why);
+  const after = partExtent(curBodies), sv = shrinkView(shrink);
   const file: PatternFile = {
     format: 'barocss-pattern', version: 1, process: profile.id, material: m.id, family,
     shrink: { ...sv, ratio: r6(sv.ratio), factor: r6(factor), simplification: 'one factor by the largest extent, for the whole pattern; a pattern maker may scale each dimension by its own band (byDimension)', byDimension: sv.basis === 'table' ? shrinkByDimension(doc, profile, family, bodies) : [] },
@@ -60,5 +94,5 @@ export async function patternOf(doc: StudioDoc, bodies: readonly BodyResult[], e
     pivot, part: { min: box.min.map(r6), max: box.max.map(r6) }, pattern: { min: after.min.map(r6), max: after.max.map(r6) },
     note: `the pattern: ${machining?.ok ? `${machining.value} mm on ${marked.found.length} machined face${marked.found.length === 1 ? '' : 's'}, then ` : ''}scaled ${r6(factor)} about the part's box centre; check the values with your foundry`,
   };
-  return { ok: true, doc: state.doc, bodies: state.bodies, file };
+  return { ok: true, doc: curDoc, bodies: curBodies, file };
 }

@@ -826,7 +826,7 @@ export { intersectPatches, chainCurve, fitSynchronizedIntersectionCurve, evaluat
 export type { Patch, IntersectionChain, MarchScratch, NurbsCurve3, SynchronizedIntersectionCurve, SynchronizedIntersectionCertification } from './intersect/surface-intersection.js';
 export { evaluateNurbs2D2 } from './nurbs/curves/nurbs-subcurve-2d.js';
 export { CAD_KERNEL_VERSION, LIBRARY_REFUSED_KINDS, loadCadLibrary, instantiateLibraryPart, parseLibraryExpression, evaluateLibraryExpression, expressionNames, CadLibraryError, CadLibraryLimits, type CadLibrary, type CadLibraryManifest, type CadLibraryPart, type CadLibraryParameter, type CadLibraryVariant, type CadLibraryRecipeFeature, type CadLibraryInterface, type CadLibraryInstance, type CadLibraryOrigin, type CadLibraryErrorCode } from './features/library.js';
-export { placeByInterfaces, checkLibraryFit, type LibraryPlacement, type LibraryFitReport } from './features/library-fit.js';
+export { placeByInterfaces, checkLibraryFit, type LibraryPlacement, type LibraryFitReport } from './part/library-fit.js';
 export type { FilletCornerReport, FilletReport } from './blend/rolling-ball.js';
 export { auditSetbackCornerTopology, SETBACK_G1_ANGULAR_BOUND_DEG, type SetbackCornerAuditEntry, type SetbackCornerAuditResult } from './brep/setback-audit.js';
 /** R11b (O1): an ASCII DXF writer (AC1015, with an R12 option) for drawings, sketches and sections. */
