@@ -1,5 +1,5 @@
 import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { filterTargetEdges } from './compiler/pathAndSweepBuilders.js';
+import { edgeStructuralKey, filterTargetEdges } from './compiler/pathAndSweepBuilders.js';
 import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import type { BarocadEdgeFilter } from './compiler/types.js';
 import {
@@ -56,6 +56,10 @@ const EDGE_FILTER_CANDIDATES: readonly BarocadEdgeFilter[] = [
   'outer',
 ];
 
+function formatExplicitEdgeListArg(edges: readonly string[]): string {
+  return ` edges=[${edges.map((e) => JSON.stringify(e)).join(', ')}]`;
+}
+
 function inferDecompiledEdgeFilterArg(
   doc: StudioDoc,
   node: Extract<ModelNode, { kind: 'fillet' | 'chamfer' }>,
@@ -63,10 +67,10 @@ function inferDecompiledEdgeFilterArg(
   if (!node.edges || node.edges.length === 0) return '';
   const probeDoc = prefixDoc(doc, node.parent.node + 1);
   const probeEval = evaluateBarocadDocCached(probeDoc);
-  if (!probeEval.ok) return '';
+  if (!probeEval.ok) return formatExplicitEdgeListArg(node.edges);
   const parentKey = bodyKey(node.parent, probeDoc.nodes);
   const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
-  if (!parentBody) return '';
+  if (!parentBody) return formatExplicitEdgeListArg(node.edges);
   const selected = new Set(node.edges);
   for (const cand of EDGE_FILTER_CANDIDATES) {
     const candEdges = filterTargetEdges(parentBody.mesh, cand);
@@ -74,7 +78,20 @@ function inferDecompiledEdgeFilterArg(
       return cand === 'all' ? '' : ` edges=${cand}`;
     }
   }
-  return '';
+  // Fallback: match by node-index-agnostic structural edge signatures when node IDs shifted.
+  const selectedSigs = new Set(node.edges.map(edgeStructuralKey));
+  for (const cand of EDGE_FILTER_CANDIDATES) {
+    const candEdges = filterTargetEdges(parentBody.mesh, cand);
+    if (
+      candEdges.length === selectedSigs.size &&
+      candEdges.every((e) => selectedSigs.has(edgeStructuralKey(e)))
+    ) {
+      return cand === 'all' ? '' : ` edges=${cand}`;
+    }
+  }
+  const allEdges = filterTargetEdges(parentBody.mesh, 'all');
+  if (allEdges.length > 0 && selected.size >= allEdges.length) return '';
+  return formatExplicitEdgeListArg(node.edges);
 }
 
 /**
