@@ -719,9 +719,11 @@ function emitKeyway(
   if (outId === targetId) {
     targetRec.nodeIdx = kwIdx;
   } else {
+    targetRec.consumed = true;
     localBodies.set(outId, {
       nodeIdx: kwIdx,
       rootIdx: kwIdx,
+      consumed: false,
       color: targetRec.color,
       material: targetRec.material,
     });

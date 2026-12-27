@@ -8872,4 +8872,14 @@ belt fb wheels=[f1, f2]
       assert.ok(Math.abs(vRot - vBase) / vBase <= 1e-6);
     }
   }
+
+  // Critic regression: `keyway <target> ... as <alias>` marks parent consumed so doc.bodies matches kernel body count
+  const kwAliasSrc = `
+sprocket sp0 row="ck" teeth=17 pitch=12.7 roller=8.51 tip=75 w=7 bore=20
+sprocket s1 row="ck" teeth=17 tip=75 w=7 bore=20 at=[120, 0, 0]
+keyway s1 w=5 depth=2.3 face="n1.bore" as s1_kw
+`;
+  const kwAliasVerified = verifyBarocadScript(kwAliasSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(kwAliasVerified.ok, true, `keyway alias verify failed: ${kwAliasVerified.errors.join('; ')}`);
+  assert.equal(kwAliasVerified.bodyCount, 2);
 });
