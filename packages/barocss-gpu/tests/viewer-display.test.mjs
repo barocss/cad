@@ -173,4 +173,26 @@ test('renderStyle packs bit 16 in shadowActive.z and contactK.z without perturbi
   assert.equal(spec.options.material.shadowOnly, true);
   assert.ok(spec.z < 0, 'shadow catcher sits just below bounds.min.z to avoid z-fighting');
   assert.deepEqual([...spec.geometry.uvs], [0, 0, 1, 0, 1, 1, 0, 1]);
+
+  // Degenerate zero-size point bounds remain valid (positive clamped span).
+  const ptSpec = productGroundShadow({ min: [5, 5, 5], max: [5, 5, 5] });
+  assert.ok(Number.isFinite(ptSpec.z) && ptSpec.z < 5 && ptSpec.radius > 0);
+  // Boundary options: opacity 0 and 1, offsetFactor 0.
+  assert.equal(productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: 0, offsetFactor: 0 }).z, 0);
+  assert.equal(productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: 1 }).options.material.opacity, 1);
+  // Reject non-finite, empty, inverted bounds and out-of-domain options.
+  assert.throws(() => productGroundShadow(null), /requires finite 3D bounds/);
+  assert.throws(() => productGroundShadow({ min: [0, 0], max: [1, 1, 1] }), /requires finite 3D bounds/);
+  assert.throws(() => productGroundShadow({ min: [NaN, 0, 0], max: [1, 1, 1] }), /bounds must be finite/);
+  assert.throws(() => productGroundShadow({ min: [0, -Infinity, 0], max: [1, 1, 1] }), /bounds must be finite/);
+  assert.throws(() => productGroundShadow({ min: [2, 0, 0], max: [1, 1, 1] }), /inverted on axis 0/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 5], max: [1, 1, 4] }), /inverted on axis 2/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { radiusScale: 0 }), /radiusScale/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { radiusScale: -2 }), /radiusScale/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { radiusScale: Infinity }), /radiusScale/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { offsetFactor: -0.01 }), /offsetFactor/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { offsetFactor: NaN }), /offsetFactor/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: -0.1 }), /opacity/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: 1.1 }), /opacity/);
+  assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: NaN }), /opacity/);
 });
