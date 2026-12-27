@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkBrep, emptyCadPart, evaluateCadPart } from '../dist/index.js';
+import { checkBrep, emptyCadPart, evaluateCadPart, massPropertiesOf } from '../dist/index.js';
 
 function evalPart(features) {
   return evaluateCadPart({ ...emptyCadPart(), features }).outputs;
@@ -60,4 +60,40 @@ test('surface-loft builds strict sheet B-reps for square-to-circle, 3-section sm
   ]);
   assert.equal(checkBrep(thickOut.brep, { strict: true }).valid, true);
   assert.equal(thickOut.brep.bodies[0].kind, 'solid');
+});
+
+test('surface-loft thicken (#5628): smooth rect->circle->rect loft avoids boundary sliver cascade on normal/reverse/both and keeps curvature refusal', () => {
+  const rect = (id, w, h, z) => ({ id, kind: 'sketch', plane: { origin: [0, 0, z], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [-w / 2, -h / 2], max: [w / 2, h / 2] });
+  const circle = (id, r, z) => ({ id, kind: 'sketch', plane: { origin: [0, 0, z], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: r });
+  const vols = {};
+  for (const side of ['normal', 'reverse', 'both']) {
+    const [out] = evalPart([
+      rect('r1', 40, 24, 0),
+      circle('c1', 18, 20),
+      rect('r2', 40, 24, 40),
+      { id: 'loft', kind: 'surface-loft', sections: ['r1', 'c1', 'r2'], smooth: true },
+      { id: 'th', kind: 'thicken', target: 'loft', thickness: 1.5, side },
+    ]);
+    assert.deepEqual(checkBrep(out.brep, { strict: true }).issues, [], `side=${side}`);
+    vols[side] = massPropertiesOf(out).volume;
+  }
+  assert.ok(vols.normal > vols.both && vols.both > vols.reverse, `expected normal > both > reverse: ${JSON.stringify(vols)}`);
+  const [thinOut] = evalPart([
+    rect('r1', 40, 24, 0),
+    circle('c1', 18, 20),
+    rect('r2', 40, 24, 40),
+    { id: 'loft', kind: 'surface-loft', sections: ['r1', 'c1', 'r2'], smooth: true },
+    { id: 'th', kind: 'thicken', target: 'loft', thickness: 0.01, side: 'normal' },
+  ]);
+  assert.deepEqual(checkBrep(thinOut.brep, { strict: true }).issues, []);
+  assert.throws(
+    () => evalPart([
+      rect('r1', 40, 20, 0),
+      circle('c1', 14, 20),
+      rect('r2', 40, 20, 40),
+      { id: 'loft', kind: 'surface-loft', sections: ['r1', 'c1', 'r2'], smooth: true },
+      { id: 'th', kind: 'thicken', target: 'loft', thickness: 1.5, side: 'normal' },
+    ]),
+    /OFFSET_FOLDS/,
+  );
 });

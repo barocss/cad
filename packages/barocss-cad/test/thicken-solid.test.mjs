@@ -22,39 +22,3 @@ test('thicken: a flat patch is a plate; a cylinder patch a curved wall of the an
   }
   assert.throws(() => evaluateCadPart(D([{ id: 't', kind: 'thicken', surface: FLAT, thickness: 0 }])), e => e instanceof CadPartError);
 });
-
-test('thicken (#5628): smooth rect->circle->rect loft avoids boundary sliver cascade on normal/reverse/both and keeps curvature refusal', () => {
-  const rect = (id, w, h, z) => ({ id, kind: 'sketch', plane: { origin: [0, 0, z], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [-w / 2, -h / 2], max: [w / 2, h / 2] });
-  const circle = (id, r, z) => ({ id, kind: 'sketch', plane: { origin: [0, 0, z], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: r });
-  const vols = {};
-  for (const side of ['normal', 'reverse', 'both']) {
-    const out = evaluateCadPart(D([
-      rect('r1', 40, 24, 0),
-      circle('c1', 18, 20),
-      rect('r2', 40, 24, 40),
-      { id: 'loft', kind: 'surface-loft', sections: ['r1', 'c1', 'r2'], smooth: true },
-      { id: 'th', kind: 'thicken', target: 'loft', thickness: 1.5, side },
-    ])).outputs[0];
-    assert.deepEqual(checkBrep(out.brep, { strict: true }).issues, [], `side=${side}`);
-    vols[side] = massPropertiesOf(out).volume;
-  }
-  assert.ok(vols.normal > vols.both && vols.both > vols.reverse, `expected normal > both > reverse: ${JSON.stringify(vols)}`);
-  const thinOut = evaluateCadPart(D([
-    rect('r1', 40, 24, 0),
-    circle('c1', 18, 20),
-    rect('r2', 40, 24, 40),
-    { id: 'loft', kind: 'surface-loft', sections: ['r1', 'c1', 'r2'], smooth: true },
-    { id: 'th', kind: 'thicken', target: 'loft', thickness: 0.01, side: 'normal' },
-  ])).outputs[0];
-  assert.deepEqual(checkBrep(thinOut.brep, { strict: true }).issues, []);
-  assert.throws(
-    () => evaluateCadPart(D([
-      rect('r1', 40, 20, 0),
-      circle('c1', 14, 20),
-      rect('r2', 40, 20, 40),
-      { id: 'loft', kind: 'surface-loft', sections: ['r1', 'c1', 'r2'], smooth: true },
-      { id: 'th', kind: 'thicken', target: 'loft', thickness: 1.5, side: 'normal' },
-    ])),
-    /OFFSET_FOLDS/,
-  );
-});

@@ -3402,11 +3402,11 @@ place rig as arm at=[10,20,30] rot=[0,0,90]
       violations.push(`[BarocadSurfaceSubdInvariants.thicken_volume_strict_ordering] ordering/symmetry failed: ${JSON.stringify(thkVols)}`);
     }
 
-    // 15b. SubD box (`divs=1,2,3` x `level=1,2`) strict validity, volume monotonicity & level=3 refusal.
+    // 15b. SubD box (`divs=1,2,3` x `level=1,2,3`) strict validity, volume monotonicity & level=4 refusal (#5628).
     let prevDivVol = 0;
     for (const divs of [1, 2, 3]) {
       let prevLvVol = 0;
-      for (const level of [1, 2]) {
+      for (const level of [1, 2, 3]) {
         const r = compileBarocad(`subd_box q size=[20,20,20] divs=${divs} level=${level}`);
         const b = r.ok ? partSnapshot(r.doc).outputs[0].brep : null;
         const vol = b ? brepMassProperties(b, 1).volume : 0;
@@ -3419,9 +3419,9 @@ place rig as arm at=[10,20,30] rot=[0,0,90]
       }
       prevDivVol = prevLvVol;
     }
-    const badSubd = compileBarocad('subd_box q size=[20,20,20] level=3');
-    if (!badSubd.ok && badSubd.errors.some(e => /1 or 2/.test(e))) subdChecksVerified++;
-    else violations.push(`[BarocadSurfaceSubdInvariants.subd_step_two_exact_16x] subd_box level=3 was not refused: ${JSON.stringify(badSubd.errors)}`);
+    const badSubd = compileBarocad('subd_box q size=[20,20,20] level=4');
+    if (!badSubd.ok && badSubd.errors.some(e => /1, 2, or 3/.test(e))) subdChecksVerified++;
+    else violations.push(`[BarocadSurfaceSubdInvariants.subd_step_two_exact_16x] subd_box level=4 was not refused: ${JSON.stringify(badSubd.errors)}`);
 
     // 15c. `surface_loft` section bounds, `surface_patch` bulge window & `cap` solid closure.
     const loft2Open = compileBarocad('sketch s1 on xy:\n  circle r=10\nsketch s2 on xy at=[0,0,20]:\n  circle r=6\nsurface_loft sl from [s1, s2]');
