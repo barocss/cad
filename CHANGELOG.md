@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.128] - 2026-12-28
+
+### Added (`@barocss/gpu`, `@barocss/barocad`, `@barocss/cad-model`, `scripts`)
+- **Studio Product-Photo PBR Mode in `@barocss/gpu` (#5701)**: Added `renderStyle: 'product'` with 5-panel WGSL softbox IBL, dual-ring crevice/macro AO, `productGroundShadow`, and `--render-style <cad|product>` in `barocad:gpu-verify`.
+- **Wave 6B Drive & Spring Hardware DSL in `@barocss/barocad` (#5700)**: Added `sprocket`, `pulley`, `belt`, `coupling`, `keyway`, and `spring` with strict B-Rep output and lossless decompile round-trip.
+- **CPU Shading & Studio Preview Modes in `barocad:gpu-verify` (#5698, closes #5695)**: Added `--cpu-mode <flat|shaded|studio>` (default `'flat'`) with `.barocad` material/color rendering via `renderStudioPreviewRgba`, uppercase view-label glyphs, and `--motion --backend cpu --cpu-mode studio` support.
+
+### Fixed (`@barocss/cad`)
+- **Exact NURBS Boundary `srcCurve` Preservation in `boolean-geometry.ts` (#5699, closes #5691)**: Preserved exact NURBS boundary `srcCurve` in the iso fast path, fixing `directModelingStress` `TRANSFORM_FACE_UNSUPPORTED` on `top-g1-g2-reblend`.
+
 ## [0.5.127] - 2026-12-28
 
 ### Added (`@barocss/gpu`, `scripts`)
