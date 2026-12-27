@@ -11,6 +11,7 @@ import {
 } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/flexPipeEmitter.js';
+import { tryDecompileInstancesSection } from './decompiler/instanceGroupingEmitter.js';
 import type { BarocadFlexPipeSpec } from './types.js';
 import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
 import { tryDecompileSheetMetalNode } from './decompiler/sheetMetalEmitter.js';
@@ -83,7 +84,10 @@ function inferDecompiledEdgeFilterArg(
  */
 export function decompileStudioDocToBarocad(
   doc: StudioDoc,
-  options?: { readonly flexPipes?: readonly BarocadFlexPipeSpec[] },
+  options?: {
+    readonly flexPipes?: readonly BarocadFlexPipeSpec[];
+    /** @internal */ readonly _forcedMaterialByKey?: ReadonlyMap<string, string>;
+  },
 ): string {
   const lines: string[] = [];
   const usedIds = new Set<string>();
@@ -91,7 +95,9 @@ export function decompileStudioDocToBarocad(
 
   // 1. Parameters & 2. Materials + Render settings
   const params = emitDecompiledParams(doc, lines);
-  const materialByKey = emitDecompiledMaterialsAndRender(doc, lines);
+  const materialByKey = options?._forcedMaterialByKey
+    ? new Map(options._forcedMaterialByKey)
+    : emitDecompiledMaterialsAndRender(doc, lines);
 
   // 3. Build consumer graph & transform folding context
   const nodes = doc.nodes ?? [];
@@ -99,6 +105,21 @@ export function decompileStudioDocToBarocad(
   const { folded, bodyIdOfNode, partPrefixToBodyId, partPrefixToBodyIds } = tf;
   const frameState = createFrameDecompileState();
   let sketchSeq = 1;
+
+  // 3b. Reconstruct compiled part/subassembly/place instance hierarchy when registered (#5656)
+  const instSection = tryDecompileInstancesSection(
+    doc,
+    (subDoc, forcedMaterials) => decompileStudioDocToBarocad(subDoc, { _forcedMaterialByKey: forcedMaterials }),
+    usedIds,
+    partPrefixToBodyId,
+    partPrefixToBodyIds,
+    materialByKey,
+    flexPipeByNode,
+  );
+  if (instSection) {
+    lines.push(...instSection.lines);
+    for (const idx of instSection.claimedNodes) folded.add(idx);
+  }
 
   // 4. Walk nodes in topological order
   for (let i = 0; i < nodes.length; i++) {

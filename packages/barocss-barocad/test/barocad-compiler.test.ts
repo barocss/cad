@@ -7649,3 +7649,155 @@ ${tail}
     }
   }
 });
+
+test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn check refs, bearing 1-indexed prompt, and sheet hem/relief edges round-trip', () => {
+  // #5654: prompt.ts documents 1-indexed bearing step=<1..N> within <= 145 lines, and error notes (1-indexed)
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, 'prompt.ts must remain <= 145 lines');
+  assert.match(BAROCAD_SYSTEM_PROMPT, /step=<1\.\.N>/);
+  const badStep = compileBarocad([
+    'shaft s1 steps=[[12,18],[15,40],[12,18]] chamfer=1 axis=x at=[0,0,0]',
+    'bearing b_left od=32 id=12 w=10 type=ball shaft=s1 step=0 against=end',
+  ].join('\n'));
+  assert.equal(badStep.ok, false);
+  if (!badStep.ok) assert.match(badStep.errors.join('\n'), /bearing step \(1-indexed\)/);
+
+  // #5663: Sheet-metal & plastic modifier chains preserve part names for check clearance() round-trip
+  const src5663 = [
+    'part chassis:',
+    '  sketch base_sk on xy at=[0, 0, 0]:',
+    '    rect w=200 h=140',
+    '  sheet base_plate from base_sk t=2 r=3 k=0.5',
+    '  corner_relief base_plate type=circular r=3 as base_cr',
+    '  flange base_cr edge=front len=48 angle=90 r=3 dir=up as ch_f1',
+    '  flange ch_f1 edge=back len=48 angle=90 r=3 dir=up as ch_f2',
+    '  hem ch_f2 edge=left type=open len=8 gap=0.6 r=1.5 dir=up as ch_hem',
+    '  louver ch_hem w=28 h=8 depth=3.5 count=3 at=[-35, 0, 2] face=top dir=up as ch_louv',
+    'part plastic_cover:',
+    '  box raw_cov size=[196, 136, 38] at=[0, 0, 74]',
+    '  shell raw_cov t=2.5 open=bottom',
+    '  rib raw_cov from=[-70, -40] to=[70, 40] t=2 h=16 at_z=86 as cov_rib_diag',
+    '  vent cov_rib_diag pattern=grid w=50 h=40 count=4 rib_w=3 at=[0, 0, 93] face=top as cov_vent',
+    '  snap_fit cov_vent at=[0, -66, 56] len=12 w=8 t=1.8 hook=1.5 dir=0 as cov_snap',
+    'check clearance(chassis, plastic_cover) >= 0',
+  ].join('\n');
+  const c5663 = compileBarocad(src5663);
+  assert.equal(c5663.ok, true, c5663.ok ? '' : c5663.errors.join('; '));
+  if (c5663.ok) {
+    const d5663 = decompileStudioDocToBarocad(c5663.doc);
+    assert.doesNotMatch(d5663, /clearance\(chassis,\s*plastic_cover\)/, `expected remapped part names:\n${d5663}`);
+    const r5663 = compileBarocad(d5663);
+    assert.equal(r5663.ok, true, `#5663 recompile failed:\n${d5663}\n${r5663.ok ? '' : r5663.errors.join('; ')}`);
+  }
+
+  // #5656: subassembly + repeat round-trip preserves res.instances (12 -> 12) and exact volume/body count
+  const src5656 = [
+    'part pin:',
+    '  cylinder c r=3 h=15',
+    'part ring_body:',
+    '  cylinder ring r=25 h=4',
+    '  cylinder inner r=12 h=6',
+    '  subtract ring inner',
+    'subassembly flange_ring:',
+    '  place ring_body',
+    '  repeat 4 circular axis=z center=[0, 0, 0]:',
+    '    place pin as p at=[18, 0, 2]',
+    'place flange_ring as fr1 at=[0, 0, 0]',
+    'place flange_ring as fr2 at=[80, 0, 0]',
+  ].join('\n');
+  const c5656 = compileBarocad(src5656);
+  assert.equal(c5656.ok, true, c5656.ok ? '' : c5656.errors.join('; '));
+  if (c5656.ok) {
+    assert.equal(c5656.instances.length, 12);
+    const vol1 = c5656.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const d5656 = decompileStudioDocToBarocad(c5656.doc);
+    assert.match(d5656, /^subassembly flange_ring:/m, d5656);
+    const r5656 = compileBarocad(d5656);
+    assert.equal(r5656.ok, true, `#5656 recompile failed:\n${d5656}\n${r5656.ok ? '' : r5656.errors.join('; ')}`);
+    if (r5656.ok) {
+      assert.equal(r5656.instances.length, 12, `expected 12 instances after round-trip, got ${r5656.instances.length}\n${d5656}`);
+      assert.equal(r5656.evalResult!.bodies.length, c5656.evalResult!.bodies.length);
+      const vol2 = r5656.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(vol1 - vol2) / Math.max(1e-6, vol1) < 1e-6, `#5656 vol mismatch: ${vol1} vs ${vol2}`);
+    }
+  }
+
+  // #5655: check expressions referencing let/fn derived variables round-trip cleanly (including after JSON clone)
+  const src5655 = [
+    'param depth = 60 [40..100] type=length unit=mm',
+    'fn rim_r(d) = d * 0.14',
+    'let hole_d = rim_r(depth)',
+    'box base size=[100, depth, 8] at=[0, 0, 4]',
+    'hole base d=hole_d through=true at=[30, 0, 8]',
+    'check hole_d > 4',
+    'check rim_r(depth) >= 8',
+  ].join('\n');
+  const c5655 = compileBarocad(src5655);
+  assert.equal(c5655.ok, true, c5655.ok ? '' : c5655.errors.join('; '));
+  if (c5655.ok) {
+    const jsonCloned = JSON.parse(JSON.stringify(c5655.doc));
+    const d5655 = decompileStudioDocToBarocad(jsonCloned);
+    assert.match(d5655, /check 8\.4 > 4/);
+    assert.match(d5655, /check 8\.4 >= 8/);
+    const r5655 = compileBarocad(d5655);
+    assert.equal(r5655.ok, true, `#5655 recompile failed:\n${d5655}\n${r5655.ok ? '' : r5655.errors.join('; ')}`);
+    if (r5655.ok) assert.ok(r5655.checks.every((c) => c.passed));
+  }
+
+  // #5655 Critic regression: mixed assembly query + fn/let checks (live doc & JSON-cloned WeakMap miss)
+  const src5655Mixed = [
+    'fn twice(x) = x * 2',
+    'let gap = 1.5',
+    'box a size=[20, 20, 10] at=[0, 0, 5]',
+    'box b size=[20, 20, 10] at=[25, 0, 5]',
+    'check clearance(a, b) >= twice(gap)',
+    'check clearance(a, b) >= gap',
+    'check twice(gap) <= clearance(a, b)',
+    'check clearance(a, b) + gap >= 6',
+  ].join('\n');
+  const c5655Mixed = compileBarocad(src5655Mixed);
+  assert.equal(c5655Mixed.ok, true, c5655Mixed.ok ? '' : c5655Mixed.errors.join('; '));
+  if (c5655Mixed.ok) {
+    const dLive = decompileStudioDocToBarocad(c5655Mixed.doc);
+    assert.match(dLive, /check clearance\(a, b\) >= 3$/m, dLive);
+    assert.match(dLive, /check clearance\(a, b\) >= 1\.5$/m, dLive);
+    assert.match(dLive, /check 3 <= clearance\(a, b\)$/m, dLive);
+    assert.match(dLive, /check clearance\(a, b\) \+ 1\.5 >= 6$/m, dLive);
+    const rLive = compileBarocad(dLive);
+    assert.equal(rLive.ok, true, `#5655 mixed live recompile failed:\n${dLive}\n${rLive.ok ? '' : rLive.errors.join('; ')}`);
+    if (rLive.ok) assert.ok(rLive.checks.every((c) => c.passed));
+
+    const dCloned = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(c5655Mixed.doc)));
+    assert.match(dCloned, /check clearance\(a, b\) >= 3$/m, dCloned);
+    assert.match(dCloned, /check clearance\(a, b\) >= 1\.5$/m, dCloned);
+    assert.match(dCloned, /check 3 <= clearance\(a, b\)$/m, dCloned);
+    const rCloned = compileBarocad(dCloned.split('\n').filter((l) => !l.includes('+ gap')).join('\n'));
+    assert.equal(rCloned.ok, true, `#5655 mixed cloned recompile failed:\n${dCloned}\n${rCloned.ok ? '' : rCloned.errors.join('; ')}`);
+    if (rCloned.ok) assert.ok(rCloned.checks.every((c) => c.passed));
+  }
+
+  // #5646: Tier 4 sheet-metal hem & corner_relief edge keys survive decompile -> recompile
+  const src5646 = [
+    'sketch base on xy:',
+    '  rect w=120 h=80',
+    'sheet sh from base t=2 r=2 k=0.5',
+    'flange sh edge=front len=25 angle=90 r=2 dir=up',
+    'flange sh edge=back len=25 angle=90 r=2 dir=up',
+    'flange sh edge=left len=25 angle=90 r=2 dir=up',
+    'hem sh edge=right type=closed len=10',
+    'louver sh w=20 h=6 depth=3 at=[0, 0, 2] face=top',
+    'corner_relief sh type=round size=3 edge=front_right',
+  ].join('\n');
+  const c5646 = compileBarocad(src5646);
+  assert.equal(c5646.ok, true, c5646.ok ? '' : c5646.errors.join('; '));
+  if (c5646.ok) {
+    const vol1 = c5646.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const d5646 = decompileStudioDocToBarocad(c5646.doc);
+    assert.match(d5646, /edge=right/, d5646);
+    const r5646 = compileBarocad(d5646);
+    assert.equal(r5646.ok, true, `#5646 recompile failed:\n${d5646}\n${r5646.ok ? '' : r5646.errors.join('; ')}`);
+    if (r5646.ok) {
+      const vol2 = r5646.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(vol1 - vol2) / Math.max(1e-6, vol1) < 1e-5, `#5646 vol mismatch: ${vol1} vs ${vol2}`);
+    }
+  }
+});

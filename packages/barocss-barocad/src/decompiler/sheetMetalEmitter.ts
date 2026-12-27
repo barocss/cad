@@ -1,5 +1,5 @@
-import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { partBreps } from '@barocss/cad-model/engine';
+import { bodyKey, prefixDoc, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import { cross3, dot3, normalize3 } from '../compiler/parseHelpers.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import {
@@ -21,6 +21,93 @@ interface SheetMetalDecompileContext {
   readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
   readonly nextSketchId: () => string;
+}
+
+const SHEET_DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> = {
+  front: [1, 0, 0],
+  back: [-1, 0, 0],
+  left: [0, 1, 0],
+  right: [0, -1, 0],
+};
+
+function resolveSemanticSheetEdge(
+  doc: StudioDoc,
+  parent: BodyRef,
+  rawEdgeKey: string,
+  mode: 'edge' | 'corner',
+): string | null {
+  try {
+    const subDoc = prefixDoc(doc, parent.node + 1);
+    const targetKey = bodyKey(parent, subDoc.nodes);
+    const ev = evaluateDoc(subDoc, 1);
+    if (!ev.ok) return null;
+    const body = ev.bodies.find((b) => b.key === targetKey);
+    if (!body) return null;
+    const edges = body.mesh.edges.filter((e) => e.straight && e.names && e.names.length > 0 && e.faces.length >= 2);
+    if (mode === 'corner') {
+      const cornerSigns: Readonly<Record<string, [number, number]>> = {
+        front_left: [1, 1],
+        front_right: [1, -1],
+        back_left: [-1, 1],
+        back_right: [-1, -1],
+      };
+      for (const [token, signs] of Object.entries(cornerSigns)) {
+        let bestNames: readonly string[] | undefined;
+        let bestScore = -Infinity;
+        for (const e of edges) {
+          const dz = Math.abs(e.b[2] - e.a[2]);
+          const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], dz);
+          if (len < 1e-4 || dz / len < 0.95) continue;
+          const score = ((e.a[0] + e.b[0]) / 2) * signs[0] + ((e.a[1] + e.b[1]) / 2) * signs[1];
+          if (score > bestScore) {
+            bestScore = score;
+            bestNames = e.names;
+          }
+        }
+        if (bestNames?.includes(rawEdgeKey)) return token;
+      }
+      return null;
+    }
+
+    for (const [token, dirVec] of Object.entries(SHEET_DIR_VECTORS)) {
+      let bestNames: readonly string[] | undefined;
+      let bestScore = -Infinity;
+      for (const e of edges) {
+        const f0 = body.mesh.faces[e.faces[0]];
+        const f1 = body.mesh.faces[e.faces[1]];
+        if (!f0?.normal || !f1?.normal) continue;
+        const d0 = dot3(f0.normal, dirVec);
+        const d1 = dot3(f1.normal, dirVec);
+        if (Math.max(d0, d1) < 0.95) continue;
+        const other = d0 >= d1 ? f1 : f0;
+        const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]);
+        const topBonus = dot3(other.normal!, [0, 0, 1]) > 0.95 ? 1e6 : dot3(other.normal!, [0, 0, -1]) > 0.95 ? -1e6 : 0;
+        const midProj = dot3([(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2, (e.a[2] + e.b[2]) / 2], dirVec);
+        const score = topBonus + len * 100 + midProj;
+        if (score > bestScore) {
+          bestScore = score;
+          bestNames = e.names;
+        }
+      }
+      if (bestNames?.includes(rawEdgeKey)) return token;
+    }
+    let bestTopNames: readonly string[] | undefined;
+    let bestZ = -Infinity;
+    let bestLen = -1;
+    for (const e of edges) {
+      const dz = Math.abs(e.b[2] - e.a[2]);
+      const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], dz);
+      if (len < 1e-4 || dz / len > 0.1) continue;
+      const mz = (e.a[2] + e.b[2]) / 2;
+      if (mz > bestZ + 0.05 || (Math.abs(mz - bestZ) <= 0.05 && len > bestLen)) {
+        bestZ = mz;
+        bestLen = len;
+        bestTopNames = e.names;
+      }
+    }
+    if (bestTopNames?.includes(rawEdgeKey)) return 'top';
+  } catch { /* Fall back to raw edge key. */ }
+  return null;
 }
 
 /**
@@ -81,8 +168,10 @@ export function tryDecompileSheetMetalNode(
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const angle = node.angle ?? node.angleDegrees ?? 90;
+    const semEdge = resolveSemanticSheetEdge(doc, node.parent, node.edges[0], 'edge');
+    const edgeArg = semEdge ? `edge=${semEdge}` : `edge="${node.edges[0]}"`;
     const parts = [
-      `flange ${parentId} edge="${node.edges[0]}"`,
+      `flange ${parentId} ${edgeArg}`,
       `len=${fmtNum(numDim(node.length, params, 10))}`,
       `angle=${fmtNum(angle)}`,
     ];
@@ -102,8 +191,10 @@ export function tryDecompileSheetMetalNode(
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
+    const semEdge = resolveSemanticSheetEdge(doc, node.parent, node.edges[0], 'edge');
+    const edgeArg = semEdge ? `edge=${semEdge}` : `edge="${node.edges[0]}"`;
     const parts = [
-      `hem ${parentId} edge="${node.edges[0]}"`,
+      `hem ${parentId} ${edgeArg}`,
       `type=${node.hemType ?? 'open'}`,
     ];
     if (node.length !== undefined) parts.push(`len=${fmtNum(numDim(node.length, params, 8))}`);
@@ -190,8 +281,10 @@ export function tryDecompileSheetMetalNode(
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
+    const semCorner = resolveSemanticSheetEdge(doc, node.parent, node.edges[0], 'corner');
+    const edgeArg = semCorner ? `edge=${semCorner}` : `edge="${node.edges[0]}"`;
     lines.push(
-      `corner_relief ${parentId} type=${node.shape} size=${fmtNum(numDim(node.size, params, 2))} edge="${node.edges[0]}"${asArg}`,
+      `corner_relief ${parentId} type=${node.shape} size=${fmtNum(numDim(node.size, params, 2))} ${edgeArg}${asArg}`,
     );
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);

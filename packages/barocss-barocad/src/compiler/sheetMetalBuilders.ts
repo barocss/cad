@@ -174,6 +174,30 @@ function getBrepFacePlaneOrigin(
   return null;
 }
 
+function stripEdgeNodePrefixSorted(edgeKey: string): string {
+  return edgeKey
+    .split('|')
+    .map((part) => part.trim().replace(/^n\d+\./, ''))
+    .sort()
+    .join('|');
+}
+
+function findUniqueStructuralEdgeName(
+  edges: readonly SliceBody['mesh']['edges'][number][],
+  token: string,
+): string | undefined {
+  if (!token.includes('|') && !/^n\d+\./.test(token)) return undefined;
+  const targetSig = stripEdgeNodePrefixSorted(token);
+  const matches: string[] = [];
+  for (const e of edges) {
+    if (!e.names) continue;
+    if (e.names.some((nm) => stripEdgeNodePrefixSorted(nm) === targetSig)) {
+      matches.push(e.names[0]);
+    }
+  }
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 function resolveSheetEdgeKey(body: SliceBody, edgeRaw: string | undefined, construct: string): string {
   if (!edgeRaw) throw new Error(`${construct} requires edge=front|back|left|right|top|<edgeKey>`);
   const token = (parseQuotedString(edgeRaw) ?? edgeRaw).trim();
@@ -183,6 +207,8 @@ function resolveSheetEdgeKey(body: SliceBody, edgeRaw: string | undefined, const
   for (const e of body.mesh.edges) {
     if (e.names?.includes(token)) return token;
   }
+  const structuralMatch = findUniqueStructuralEdgeName(body.mesh.edges, token);
+  if (structuralMatch) return structuralMatch;
 
   const edges = body.mesh.edges.filter((e) => e.straight && e.names && e.names.length > 0 && e.faces.length >= 2);
   if (lower === 'top') {
@@ -242,6 +268,8 @@ function resolveSheetCornerEdgeKey(body: SliceBody, edgeRaw: string | undefined)
     for (const e of edges) {
       if (e.names?.includes(token)) return token;
     }
+    const structuralCorner = findUniqueStructuralEdgeName(edges, token);
+    if (structuralCorner) return structuralCorner;
     const lower = token.toLowerCase();
     const cornerSigns: Readonly<Record<string, [number, number]>> = {
       front_left: [1, 1],

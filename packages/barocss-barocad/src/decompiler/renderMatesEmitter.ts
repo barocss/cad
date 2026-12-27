@@ -209,6 +209,87 @@ export function emitDecompiledMates(
   }
 }
 
+const letVarsByDoc = new WeakMap<StudioDoc, Readonly<Record<string, number>>>();
+
+const BUILTIN_CHECK_IDENTS: ReadonlySet<string> = new Set([
+  'sin', 'cos', 'tan', 'asin', 'acos', 'atan2', 'sqrt', 'pow', 'abs', 'min', 'max',
+  'floor', 'ceil', 'round', 'rad', 'deg', 'PI', 'clearance', 'interference',
+]);
+
+/** Records evaluated top-level `let` variables so mixed `check` expressions round-trip cleanly (#5655). */
+export function registerCompiledLetVars(
+  doc: StudioDoc,
+  letVars: Readonly<Record<string, number>>,
+): void {
+  if (Object.keys(letVars).length > 0) {
+    letVarsByDoc.set(doc, { ...letVars });
+  }
+}
+
+function fmtCheckNumber(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const clean = Object.is(n, -0) ? 0 : n;
+  const rounded = Math.round(clean * 1e6) / 1e6;
+  return Math.abs(clean - rounded) <= 1e-12 ? String(rounded) : String(clean);
+}
+
+function splitTopLevelComparison(expr: string): [string, string, string] | null {
+  let depth = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    else if (depth === 0) {
+      const two = expr.slice(i, i + 2);
+      if (two === '<=' || two === '>=' || two === '==' || two === '!=') {
+        return [expr.slice(0, i).trim(), two, expr.slice(i + 2).trim()];
+      }
+      if (ch === '<' || ch === '>') {
+        return [expr.slice(0, i).trim(), ch, expr.slice(i + 1).trim()];
+      }
+    }
+  }
+  return null;
+}
+
+function hasUndeclaredCheckIdent(side: string, declaredParams: ReadonlySet<string>): boolean {
+  const re = /\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(side)) !== null) {
+    const name = m[1];
+    if (BUILTIN_CHECK_IDENTS.has(name) || declaredParams.has(name)) continue;
+    return true;
+  }
+  return false;
+}
+
+function substituteLetVarsOutsideAssemblyCalls(
+  expr: string,
+  letVars: Readonly<Record<string, number>>,
+  declaredParams: ReadonlySet<string>,
+): string {
+  // Mask clearance(...) and interference(...) spans so body/part names inside them stay untouched.
+  const masked: string[] = [];
+  const placeholderExpr = expr.replace(
+    /\b(clearance|interference)\s*\([^()]*\)/gi,
+    (full) => {
+      const idx = masked.length;
+      masked.push(full);
+      return `__ASM_CALL_${idx}__`;
+    },
+  );
+  const replaced = placeholderExpr.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\b(\s*\()?/g, (full, name: string, openParen: string | undefined) => {
+    if (openParen || BUILTIN_CHECK_IDENTS.has(name) || declaredParams.has(name) || name.startsWith('__ASM_CALL_')) {
+      return full;
+    }
+    if (Object.hasOwn(letVars, name) && Number.isFinite(letVars[name])) {
+      return fmtCheckNumber(letVars[name]);
+    }
+    return full;
+  });
+  return replaced.replace(/__ASM_CALL_(\d+)__/g, (_m, idx: string) => masked[Number(idx)] ?? _m);
+}
+
 export function emitDecompiledChecks(
   doc: StudioDoc,
   lines: string[],
@@ -217,6 +298,8 @@ export function emitDecompiledChecks(
   partPrefixToBodyIds?: ReadonlyMap<string, readonly string[]>,
 ): void {
   if (!doc.checks || doc.checks.length === 0) return;
+  const declaredParams = new Set(Object.keys(doc.parameters ?? {}));
+  const letVars = letVarsByDoc.get(doc) ?? {};
   const resolveRefs = (raw: string): readonly string[] => {
     const trimmed = raw.trim();
     if (usedIds?.has(trimmed)) return [trimmed];
@@ -248,10 +331,36 @@ export function emitDecompiledChecks(
       }
       return `(${pairs.map(([ra, rb]) => `interference(${ra}, ${rb})`).join(' + ')})`;
     });
+  const asmCallRe = /\b(clearance|interference)\s*\(/i;
+  const formatSide = (sideRaw: string, sideVal: number | undefined): string => {
+    if (asmCallRe.test(sideRaw)) {
+      const sub = Object.keys(letVars).length > 0
+        ? substituteLetVarsOutsideAssemblyCalls(sideRaw, letVars, declaredParams)
+        : sideRaw;
+      return remapAssemblyCalls(sub);
+    }
+    if (hasUndeclaredCheckIdent(sideRaw, declaredParams) && typeof sideVal === 'number' && Number.isFinite(sideVal)) {
+      return fmtCheckNumber(sideVal);
+    }
+    return Object.keys(letVars).length > 0
+      ? substituteLetVarsOutsideAssemblyCalls(sideRaw, letVars, declaredParams)
+      : sideRaw;
+  };
   const checkLines: string[] = [];
   for (const chk of doc.checks) {
     if (typeof chk.expr === 'string' && chk.expr.trim().length > 0) {
-      checkLines.push(`check ${remapAssemblyCalls(chk.expr.trim())}`);
+      let expr = chk.expr.trim();
+      const cmp = splitTopLevelComparison(expr);
+      if (cmp) {
+        const [lhsRaw, op, rhsRaw] = cmp;
+        expr = `${formatSide(lhsRaw, chk.lhs)} ${op} ${formatSide(rhsRaw, chk.rhs)}`;
+      } else if (asmCallRe.test(expr)) {
+        if (Object.keys(letVars).length > 0) {
+          expr = substituteLetVarsOutsideAssemblyCalls(expr, letVars, declaredParams);
+        }
+        expr = remapAssemblyCalls(expr);
+      }
+      checkLines.push(`check ${expr}`);
     }
   }
   if (checkLines.length > 0) {
