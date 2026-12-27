@@ -310,7 +310,7 @@ function emitOffsetSurface(
 ): void {
   const m = text.match(/^offset_surface\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (!m) {
-    throw new Error('offset_surface requires syntax: offset_surface <targetId> d=<mm> [face=<sel>|faces=[...]] [flip=true] [as <id>]');
+    throw new Error('offset_surface requires syntax: offset_surface <targetId> d=<mm> [face=<sel>|faces=[...]] [flip=true] as <id>');
   }
   const [, targetId, restRaw] = m;
   const targetRec = localBodies.get(targetId);
@@ -319,6 +319,9 @@ function emitOffsetSurface(
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_OFFSET_SURFACE_KEYS, 'offset_surface');
   const outId = parseOptionalAsId(kv, trailingAlias, targetId, 'offset_surface', localBodies);
+  if (outId === targetId) {
+    throw new Error('offset_surface is non-consuming and requires a distinct output alias: offset_surface <targetId> d=<mm> [face=<sel>|faces=[...]] as <id>');
+  }
   if (kv.d !== undefined && kv.distance !== undefined) {
     throw new Error('offset_surface: specify d or distance, not both');
   }
@@ -368,16 +371,8 @@ function emitOffsetSurface(
   if (!probe.ok) throw new Error(`offset_surface failed on "${targetId}": ${probe.errorMessage}`);
   const nodeIdx = ctx.pushNode(node);
   const look = resolveModifierAppearance(kv, scope, ctx, targetRec);
-  if (outId === targetId) {
-    targetRec.nodeIdx = nodeIdx;
-    targetRec.side = 'solid';
-    targetRec.loftMeta = undefined;
-    if (look.color !== undefined) targetRec.color = look.color;
-    if (look.material !== undefined) targetRec.material = look.material;
-  } else {
-    // offset-surface is non-consuming in the kernel: keep source live for downstream blend/sew.
-    localBodies.set(outId, { nodeIdx, rootIdx: nodeIdx, consumed: false, color: look.color, material: look.material });
-  }
+  // offset-surface is non-consuming in the kernel: keep source live for downstream blend/sew/transform.
+  localBodies.set(outId, { nodeIdx, rootIdx: nodeIdx, consumed: false, color: look.color, material: look.material });
 }
 
 function emitTrimSurface(

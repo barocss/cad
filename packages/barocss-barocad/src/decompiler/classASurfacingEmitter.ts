@@ -67,13 +67,14 @@ export function tryDecompileClassASurfacingNode(
   if (node.kind === 'offset-surface') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
-    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
+    const { outId: resolvedOutId } = resolveBranchAlias(node.parent.node, i, parentId);
+    const outId = resolvedOutId !== parentId ? resolvedOutId : `${parentId}_offset`;
     const d = numDim(node.distance, params, 0);
     const facesArg = node.faces.length === 1
       ? `face=${JSON.stringify(node.faces[0])}`
       : `faces=[${node.faces.map((f) => JSON.stringify(f)).join(', ')}]`;
     const flipArg = node.flip ? ' flip=true' : '';
-    lines.push(`offset_surface ${parentId} d=${fmtNum(d)} ${facesArg}${flipArg}${asArg}`);
+    lines.push(`offset_surface ${parentId} d=${fmtNum(d)} ${facesArg}${flipArg} as ${outId}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
     return true;

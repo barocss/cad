@@ -43,7 +43,6 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'cell-grid',
   'thicken',
   'cap-surface',
-  'offset-surface',
   'trim-surface',
   'keyway',
   'oring-gland',

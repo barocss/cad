@@ -9608,4 +9608,40 @@ offset_surface l_body face=top d=4 as l_top_off
     const vSides = verifyBarocadScript(sidesSrc, { strictBrep: true, checkRoundTrip: true });
     assert.equal(vSides.ok, true, vSides.errors.join('; '));
   }
+
+  // 8. Non-consuming offset_surface with alias + downstream transform on source preserves 1:1 doc.bodies/evalBodies parity
+  const nonConsumingSrc = `
+box b size=[30, 20, 10]
+offset_surface b face=top d=2 as b_top
+transform b at=[10, 20, 30] rot=[0, 0, 45]
+`.trim();
+  const cNc = compileBarocad(nonConsumingSrc);
+  assert.equal(cNc.ok, true, cNc.ok ? '' : cNc.errors.join('; '));
+  if (cNc.ok) {
+    assert.equal(Object.keys(cNc.doc.bodies ?? {}).length, cNc.evalResult!.bodies.length);
+  }
+  const vNc = verifyBarocadScript(nonConsumingSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vNc.ok, true, vNc.errors.join('; '));
+
+  // 9. blend_surface exercising flip_a, flip_b, and reverse flags on curved circular sheets with strictBrep & lossless decompile round-trip
+  const blendFlagsSrc = `
+sketch k1 on xy:
+  circle r=12
+sketch k2 on xy at=[0, 0, 20]:
+  circle r=10
+surface_extrude s1 from k1 depth=5
+surface_extrude s2 from k2 depth=5
+blend_surface br_flags a=s1 edges_a=top b=s2 edges_b=bottom continuity=g1 flip_a=true flip_b=true reverse=true
+`.trim();
+  const cBf = compileBarocad(blendFlagsSrc);
+  assert.equal(cBf.ok, true, cBf.ok ? '' : cBf.errors.join('; '));
+  if (cBf.ok) {
+    const decompBf = decompileStudioDocToBarocad(cBf.doc);
+    assert.match(decompBf, /blend_surface\s+br_flags\b.*flip_a=true\b.*flip_b=true\b.*reverse=true/);
+    for (const e of partBreps(cBf.doc)) {
+      assert.equal(checkBrep(e.brep, { strict: true }).valid, true);
+    }
+  }
+  const vBf = verifyBarocadScript(blendFlagsSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vBf.ok, true, vBf.errors.join('; '));
 });
