@@ -140,8 +140,8 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
     // Fast exact path for boundary isocurves (e.g. offset-cavity cell grid edges): emit an exact 2D line
     // without running tabulated() Hermite subdivision or nurbsParam inversion.
     if (k.kind === 'param' && k.src && !s.poles.length) {
-      const isoLine = tryExactNurbsIsoLine2D(s, k.src, k.t0, k.t1, t);
-      if (isoLine) return isoLine;
+      const isoSeg = tryExactNurbsIsoCurve2D(s, k.src, k.t0, k.t1, k.at, t, k.exact);
+      if (isoSeg) return isoSeg;
     }
     let at3: (x: number) => P3;
     let d3: ((x: number, out: Float64Array) => void) | undefined;
@@ -268,12 +268,14 @@ function arcNearPlane(k: Extract<Curve3, { kind: 'arc' }>, P: Plane, reach: numb
  * interpolated piece by piece; one sample's tangent averaged across such a knot put both intervals beside
  * it up to 4e-4 mm off (a bevel pair's toe edges, D150).
  */
-function tryExactNurbsIsoLine2D(
+function tryExactNurbsIsoCurve2D(
   s: Nurbs,
   c: Curve,
   t0: number,
   t1: number,
+  at: (x: number) => P3,
   t: { readonly tag?: string },
+  exact?: boolean,
 ): CurveSegment2 | null {
   const [d0, d1] = curveDomain(c);
   const epsDom = 1e-12 * Math.max(1, d1 - d0);
@@ -307,9 +309,20 @@ function tryExactNurbsIsoLine2D(
     [false, 0, [u0, v0], [u0, v1]],
     [false, nU - 1, [u1, v0], [u1, v1]],
   ];
+  const makeIso = (a: XY, b: XY): CurveSegment2 => {
+    const ax = a[0], ay = a[1], dx = b[0] - ax, dy = b[1] - ay, invSpan = 1 / (t1 - t0);
+    // Preserve src / srcCurve / [t0, t1] so curve3Of keeps the exact NURBS boundary edge instead of re-sampling a UV line (#5691).
+    return {
+      kind: 'curve',
+      f: (x: number): XY => { const u = (x - t0) * invSpan; return [ax + dx * u, ay + dy * u]; },
+      t0, t1, src: at, srcCurve: c,
+      ...(exact ? { exact: true } : {}),
+      ...t,
+    } as CurveSegment2;
+  };
   for (const [col, idx, a, b] of sides) {
-    if (match(col, idx, false)) return { kind: 'line', a, b, exact: true, ...t } as CurveSegment2;
-    if (match(col, idx, true)) return { kind: 'line', a: b, b: a, exact: true, ...t } as CurveSegment2;
+    if (match(col, idx, false)) return makeIso(a, b);
+    if (match(col, idx, true)) return makeIso(b, a);
   }
   return null;
 }

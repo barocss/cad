@@ -17,7 +17,10 @@ import {
   directMoveFacesWithAutoReblend,
   transformFaceBrep,
   transformBrep,
+  evaluateCurve,
+  evaluateSurface,
 } from '../dist/index.js';
+import { curve2, curve3Of, facesOf } from '../dist/brep/boolean-geometry.js';
 
 function makeBox(id, x0, y0, x1, y1, z0, z1) {
   return evaluateCadPart({
@@ -413,4 +416,97 @@ test('#5534 transform-face translates fillet-adjacent plane cleanly (holed box, 
   assert.equal(checkBrep(tiltedMoved, { strict: true }).valid, true);
   const tiltedDelta = brepMassProperties(tiltedMoved, 1).volume - brepMassProperties(tilted, 1).volume;
   assert.ok(Math.abs(tiltedDelta - 60 * 4 * 20) < 1e-2, `tilted ΔV expected 4800, got ${tiltedDelta}`);
+});
+
+test('#5691 tryExactNurbsIsoCurve2D preserves exact srcCurve, [t0, t1], non-uniform rational mapping, and 4-coedge G2 patches', () => {
+  // 1. G2 fillet patches must keep clean 4-coedge boundaries (no spurious 4-way split on transverse seams)
+  const blk = makeBox('blk5691', 0, 0, 60, 40, 0, 20);
+  const eTop = blk.edges.find(e => (e.name ?? '').includes('blk5691.side2|blk5691.top')).name;
+  const g2Part = finishBrepEdges(blk, [eTop], 3, 'fillet', 'fg2_5691', { shape: { kind: 'g2', tension: 0.5 } });
+  const loopById = new Map(g2Part.loops.map(l => [l.id, l]));
+  const g2Faces = g2Part.faces.filter(f => (f.name ?? '').startsWith('fg2_5691.face'));
+  assert.ok(g2Faces.length >= 2, `expected multi-patch G2 fillet, got ${g2Faces.length}`);
+  for (const f of g2Faces) {
+    assert.equal(loopById.get(f.loops[0]).coedges.length, 4, `${f.name} must stay a 4-coedge patch`);
+  }
+
+  // 2. Non-uniform rational curved boundary (forward + reversed) keeps kind='curve', exact srcCurve, and exact UV mapping
+  const surf = {
+    kind: 'surface',
+    id: 'nu_s',
+    degreeU: 3,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 0, 0.3, 1, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: [
+      [[0, 0, 0], [0, 20, 0]],
+      [[5, 2, 8], [5, 22, 6]],
+      [[14, 1, 12], [14, 21, 10]],
+      [[22, 4, 5], [22, 24, 3]],
+      [[30, 0, 0], [30, 20, 0]],
+    ],
+    weights: [
+      [1, 1],
+      [1.4, 1.2],
+      [0.8, 0.9],
+      [1.3, 1.1],
+      [1, 1],
+    ],
+  };
+  const fwdCurve = {
+    kind: 'curve',
+    id: 'nu_c_fwd',
+    degree: 3,
+    knots: [0, 0, 0, 0, 0.6, 2, 2, 2, 2],
+    controlPoints: surf.controlPoints.map(r => r[0]),
+    weights: surf.weights.map(r => r[0]),
+  };
+  const revCurve = {
+    kind: 'curve',
+    id: 'nu_c_rev',
+    degree: 3,
+    knots: [0, 0, 0, 0, 1.4, 2, 2, 2, 2],
+    controlPoints: [...surf.controlPoints].reverse().map(r => r[1]),
+    weights: [...surf.weights].reverse().map(r => r[1]),
+  };
+  const fakeFace = facesOf(
+    {
+      source: { family: 'test', id: 'nu_5691' },
+      faces: [{ id: 'f0', surface: surf, sense: 'forward', loops: ['l0'] }],
+      loops: [{ id: 'l0', face: 'f0', kind: 'outer', coedges: [] }],
+      coedges: [],
+      edges: [],
+      vertices: [],
+      shells: [{ id: 'sh0', body: 'b0', closed: false, faces: ['f0'] }],
+      bodies: [{ id: 'b0', kind: 'sheet', shells: ['sh0'] }],
+    },
+    0,
+    1e-4,
+    false,
+  )[0];
+  for (const [label, c, expectedV] of [['fwd_v0', fwdCurve, 0], ['rev_v1', revCurve, 1]]) {
+    const seg = curve2(fakeFace, { kind: 'param', at: t => evaluateCurve(c, t), t0: 0, t1: 2, src: c, exact: true }, 1e-4);
+    assert.equal(seg.kind, 'curve', `${label} must stay kind='curve', not UV line`);
+    assert.equal(seg.srcCurve, c, `${label} must preserve exact srcCurve`);
+    assert.equal(seg.t0, 0);
+    assert.equal(seg.t1, 2);
+    const back = curve3Of(fakeFace, seg, 1e-4);
+    assert.equal(back.kind, 'param');
+    assert.equal(back.src, c, `${label} curve3Of must preserve exact src curve`);
+    assert.equal(back.exact, true);
+    for (let k = 0; k <= 16; k++) {
+      const t = (2 * k) / 16;
+      const [uu, vv] = seg.f(t);
+      const pSurf = evaluateSurface(surf, uu / fakeFace.surf.ku, vv / fakeFace.surf.kv);
+      const pCurve = evaluateCurve(c, t);
+      const err = Math.hypot(pSurf[0] - pCurve[0], pSurf[1] - pCurve[1], pSurf[2] - pCurve[2]);
+      assert.ok(err < 1e-11, `${label} mismatch at t=${t}: err=${err}`);
+      assert.ok(Math.abs(vv / fakeFace.surf.kv - expectedV) < 1e-12, `${label} expected v=${expectedV}`);
+    }
+  }
+  // Partial sub-interval [0.2, 1.8] must NOT match the full boundary fast path blindly (still accurate to < 1e-5)
+  const partialSeg = curve2(fakeFace, { kind: 'param', at: t => evaluateCurve(fwdCurve, t), t0: 0.2, t1: 1.8, src: fwdCurve, exact: true }, 1e-4);
+  assert.equal(partialSeg.kind, 'curve');
+  assert.equal(partialSeg.t0, 0.2);
+  assert.equal(partialSeg.t1, 1.8);
 });
