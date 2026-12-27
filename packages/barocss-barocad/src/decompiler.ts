@@ -10,6 +10,7 @@ import {
   tryDetectStrutExtrude,
 } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
+import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
 import {
   emitDecompiledChecks,
   emitDecompiledMaterialsAndRender,
@@ -95,6 +96,9 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     if (!node || node.kind === 'sketch') continue;
 
     if (tryDecompileMechanicalNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx) }, lines)) {
+      continue;
+    }
+    if (tryDecompilePlasticNode(node, i, { params, bodyIdOfNode, emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
       continue;
     }
 

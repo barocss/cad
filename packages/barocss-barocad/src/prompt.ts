@@ -51,12 +51,11 @@ BaroCAD v10 DSL Grammar:
   helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false] [at=...] [rot=...] [color=...] [material=...]
   thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]
   emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] | engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]]   # text supports ASCII A-Z/0-9, Korean Hangul 가-힣, and CAD symbols ° Ø ± × # ( ) [ ] = + - * / . , : % _
-  shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
-  hole <targetId> d=<e> [depth=<e>] [through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
-  transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
-  fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [edges=all|top|bottom|vertical|outer]
-  union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
-  check <exprA> <op> <exprB>   # ops: < <= > >= == !=
+  shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z] | hole <targetId> d=<e> [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
+  rib <targetId> from=[x1,y1] to=[x2,y2] t=<e> [h=<e>] [at_z=<e>] [face=floor|...] [as <id>] | boss <targetId> od=<e> [id=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [draft=<deg>] [ribs=<n>] [as <id>]
+  snap_fit <targetId> at=[x,y[,z]] [len=<e>] [w=<e>] [t=<e>] [hook=<e>] [dir=<deg>] [face=...] [as <id>] | lip_groove <targetId> [kind=lip|groove] h=<e> t=<e> [clearance=<e>] [side=inner|outer] [face=top] [as <id>] | vent <targetId> [pattern=slots|honeycomb|radial] w=<e> [h=<e>] [count=<n>] [rib_w=<e>] [at=[x,y[,z]]] [face=...] [as <id>]
+  transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...] | fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [edges=all|top|bottom|vertical|outer]
+  union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId> | check <exprA> <op> <exprB>   # ops: < <= > >= == !=
 
 Robustness rules:
 - Expressions support + - * / % ^ ( ) unary - !, ternary cond ? a : b, 0-indexed list access [a, b, c][idx] (elements must share compatible dimensions), units (mm cm m in deg rad; unit=<uName> on unitless scalar param/bounds converts to canonical mm/deg; length, angle, and count slots reject mismatched dimensions), pure non-recursive fn <name>(...) = <expr>, and sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI and declared params/lets (use \`let\`/\`fn\` for derived math so UI sliders stay clean; Identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).

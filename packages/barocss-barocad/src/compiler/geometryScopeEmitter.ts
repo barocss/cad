@@ -9,6 +9,7 @@ import type { BarocadCheckResult, BarocadMaterialDef, BarocadParam } from '../ty
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
+import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
@@ -805,6 +806,9 @@ export function emitGeometryLines(
           state.bearingRowsMap,
         )
       ) {
+        continue;
+      }
+      if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies)) {
         continue;
       }
       if (tryEmitBodyModifierStatement(lineNo, text, env, scope, sliceCtx, localBodies)) {
