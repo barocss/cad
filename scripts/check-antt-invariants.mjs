@@ -198,6 +198,35 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'shell_k_disjoint_openings_genus_euler',
     'shell_b_rim_components_glued_euler',
   ]),
+  BarocadMechanicalInvariants: Object.freeze([
+    'bearing_radial_wall_positive',
+    'bearing_bore_step_match',
+    'bearing_chamfer_fits_monotone',
+    'worm_center_distance_commutative',
+    'worm_center_distance_positive_and_bounds',
+    'worm_ratio_reduction_ge_one',
+    'worm_bore_fits_center_distance',
+    'bevel_cone_sum_conservation',
+    'bevel_cone_swap_symmetry',
+    'bevel_cone_strictly_interior',
+    'bevel_equal_miter_halves',
+    'mat22_mul_id_left',
+    'mat22_mul_id_right',
+    'chain_trans_id_left',
+    'chain_trans_id_right',
+    'chain_trans_assoc',
+    'affine2_compose_id_left',
+    'affine2_compose_id_right',
+    'nat_mul_distrib_right',
+    'nat_mul_distrib_left',
+    'nat_mul_assoc',
+    'mat22_mul_assoc',
+    'affine2_compose_assoc',
+    'chain_depth_step_strict',
+    'chain_depth_trans_strict',
+    'chain_depth_k_steps',
+    'chain_depth_append_monotone',
+  ]),
 });
 
 function stripAnttLineComments(source) {
@@ -423,6 +452,8 @@ export async function runAnttConformanceSuite(options = {}) {
   const cadModelCmdDist = join(PACKAGES_DIR, 'barocss-cad-model/dist/app/commands.js');
   const vcarveDistIndex = join(PACKAGES_DIR, 'barocss-plugin-vcarve-text/dist/index.js');
   const barocadDistIndex = join(PACKAGES_DIR, 'barocss-barocad/dist/index.js');
+  const barocadParseHelpersDist = join(PACKAGES_DIR, 'barocss-barocad/dist/compiler/parseHelpers.js');
+  const cadPartsDistIndex = join(PACKAGES_DIR, 'barocss-cad-parts/dist/index.js');
 
   if (!existsSync(barocadDistIndex) && existsSync(cadModelEvalDist)) {
     spawnSync('pnpm', ['--filter', '@barocss/barocad', 'build:library'], {
@@ -431,9 +462,9 @@ export async function runAnttConformanceSuite(options = {}) {
     });
   }
 
-  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex) || !existsSync(cadModelOffsetDist) || !existsSync(vcarveDistIndex) || !existsSync(barocadDistIndex)) {
+  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex) || !existsSync(cadModelOffsetDist) || !existsSync(vcarveDistIndex) || !existsSync(barocadDistIndex) || !existsSync(barocadParseHelpersDist) || !existsSync(cadPartsDistIndex)) {
     violations.push(
-      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-model/dist, packages/barocss-cad-projection/dist, packages/barocss-physics/dist, packages/barocss-cad-cae/dist, packages/barocss-plugin-vcarve-text/dist, or packages/barocss-barocad/dist. Run `pnpm build:library` first.',
+      'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-model/dist, packages/barocss-cad-parts/dist, packages/barocss-cad-projection/dist, packages/barocss-physics/dist, packages/barocss-cad-cae/dist, packages/barocss-plugin-vcarve-text/dist, or packages/barocss-barocad/dist. Run `pnpm build:library` first.',
     );
     return {
       ok: false,
@@ -448,6 +479,7 @@ export async function runAnttConformanceSuite(options = {}) {
       dec24Waves: null,
       waves4a5a: null,
       barocadGearAndShell: null,
+      barocadMechanical: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -498,6 +530,17 @@ export async function runAnttConformanceSuite(options = {}) {
   const { commandById } = await import(pathToFileURL(cadModelCmdDist).href);
   const { buildMedialAxisVCarve } = await import(pathToFileURL(vcarveDistIndex).href);
   const { compileBarocad, verifyBarocadRoundTripFixedPoint } = await import(pathToFileURL(barocadDistIndex).href);
+  const { composeAffine, eulerXYZToMat3, mulMat3, mulMat3Vec3 } = await import(pathToFileURL(barocadParseHelpersDist).href);
+  const {
+    bearingEnvelope,
+    bearingRowProblem,
+    bevelGearDimensions,
+    seatedBearing,
+    shaftSolid,
+    throatedWheelGeom,
+    wormDimensions,
+    wormWheelSpec,
+  } = await import(pathToFileURL(cadPartsDistIndex).href);
   const { createBoxBrep, createCylinderBrep, part } = await import(pathToFileURL(cadApiDistIndex).href);
   const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
   const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
@@ -2415,6 +2458,206 @@ export async function runAnttConformanceSuite(options = {}) {
     );
   }
 
+  // 11. Differential Conformance: BarocadMechanicalInvariants.antt vs @barocss/cad-parts & @barocss/barocad
+  let bearingChecksVerified = 0;
+  let wormChecksVerified = 0;
+  let bevelConeChecksVerified = 0;
+  let kinematicChainChecksVerified = 0;
+  try {
+    // 11a. Shaft–bearing seating, radial wall & chamfer section bounds (`bearingRowProblem`, `bearingEnvelope`, `seatedBearing`).
+    const validBearings = [
+      { id: '6204', bore: 20, outside: 47, width: 14, chamfer: 1.0, estimate: true },
+      { id: '6002', bore: 15, outside: 32, width: 9, chamfer: 0.3, estimate: true },
+      { id: 'custom-thin', bore: 10, outside: 10.5, width: 4, chamfer: 0.05, estimate: true },
+      { id: 'custom-zero-chamfer', bore: 12, outside: 28, width: 8, chamfer: 0, estimate: true },
+    ];
+    for (const row of validBearings) {
+      const prob = bearingRowProblem(row);
+      if (prob !== null) {
+        violations.push(`[BarocadMechanicalInvariants.bearing_bore_step_match] valid bearing ${row.id} rejected: ${prob}`);
+        break;
+      }
+      const env = bearingEnvelope(row, `b_${row.id}`);
+      const envVol = brepMassProperties(env, 1).volume;
+      if (!checkBrep(env, { strict: true }).valid || !(envVol > 0) || !(row.outside > row.bore)) {
+        violations.push(`[BarocadMechanicalInvariants.bearing_radial_wall_positive] bearing ${row.id} envelope invalid`);
+        break;
+      }
+      bearingChecksVerified++;
+    }
+    const badBearings = [
+      { id: 'bad-od-eq-id', bore: 20, outside: 20, width: 14, chamfer: 0, estimate: true },
+      { id: 'bad-od-lt-id', bore: 22, outside: 20, width: 14, chamfer: 0, estimate: true },
+      { id: 'bad-chamfer-width', bore: 20, outside: 47, width: 8, chamfer: 4, estimate: true },
+      { id: 'bad-chamfer-wall', bore: 20, outside: 47, width: 14, chamfer: 7, estimate: true },
+    ];
+    for (const row of badBearings) {
+      if (bearingRowProblem(row) === null) {
+        violations.push(`[BarocadMechanicalInvariants.bearing_chamfer_fits_monotone] invalid bearing ${row.id} was accepted`);
+        break;
+      }
+      bearingChecksVerified++;
+    }
+    // Bore-to-step mismatch must throw SEAT_FIT.
+    const testShaft = shaftSolid({ steps: [{ diameter: 30, length: 10 }, { diameter: 22, length: 20 }] }, { id: 'sh_fit' });
+    let seatMismatchRefused = false;
+    try {
+      seatedBearing(
+        validBearings[0],
+        { ...testShaft, place: { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] } },
+        { step: 2, against: 'start' },
+        'b_bad_seat',
+      );
+    } catch (err) {
+      seatMismatchRefused = String(err?.code ?? '') === 'SEAT_FIT';
+    }
+    if (!seatMismatchRefused) {
+      violations.push('[BarocadMechanicalInvariants.bearing_bore_step_match] mismatched shaft step Ø22 vs bore Ø20 did not throw SEAT_FIT');
+    } else {
+      bearingChecksVerified++;
+    }
+
+    // 11b. Worm + worm-wheel center distance commutativity, positivity, reduction ratio & bore clearance.
+    for (const [m, starts, d1, teeth] of [
+      [2, 1, 36, 24],
+      [3, 2, 44, 30],
+      [3, 4, 60, 40],
+      [4, 1, 48, 18],
+      [2, 3, 40, 36],
+    ]) {
+      const bore = Math.max(0, d1 - 5 * m);
+      const wSpec = { axialModule: m, starts, diameter: d1, hand: 'right', length: 30, form: 'ZA', boreDiameter: bore };
+      const wd = wormDimensions(wSpec);
+      const wheelSpec = wormWheelSpec(wSpec, { teeth, faceWidth: Math.min(12, Math.floor(0.8 * (d1 / 2 - m) * 2 * 0.6)) });
+      const wg = throatedWheelGeom({ worm: wSpec, teeth, faceWidth: wheelSpec.faceWidth });
+      const d2 = teeth * m;
+      const twoA = 2 * wg.a;
+      if (
+        Math.abs(twoA - (d1 + d2)) > 1e-12
+        || Math.abs(twoA - (d2 + d1)) > 1e-12
+        || !(wg.a > 0 && twoA > d1 && twoA > d2)
+        || !(Math.floor(teeth / starts) >= 1 && Math.floor(teeth / starts) * starts <= teeth)
+        || !(bore + 2 * m <= twoA)
+        || Math.abs(wd.d1 - d1) > 1e-12
+      ) {
+        violations.push(`[BarocadMechanicalInvariants.worm_center_distance_commutative] invariant failed for m=${m},z1=${starts},d1=${d1},z2=${teeth}`);
+        break;
+      }
+      wormChecksVerified++;
+    }
+
+    // 11c. Bevel gear complementary pitch cone sum, swap symmetry, strict interiority & miter halves.
+    for (const shaftAngle of [60, 75, 90, 105, 115]) {
+      for (const [z1, z2] of [[20, 40], [24, 36], [30, 30], [18, 30], [25, 35]]) {
+        const d1 = bevelGearDimensions({ module: 2, teeth: z1, mateTeeth: z2, shaftAngle, faceWidth: 8 });
+        const d2 = bevelGearDimensions({ module: 2, teeth: z2, mateTeeth: z1, shaftAngle, faceWidth: 8 });
+        const p1 = (d1.delta * 180) / Math.PI;
+        const p2 = (d2.delta * 180) / Math.PI;
+        if (
+          Math.abs(p1 + p2 - shaftAngle) > 1e-11
+          || !(p1 > 0 && p1 < shaftAngle && p2 > 0 && p2 < shaftAngle)
+          || (z1 === z2 && Math.abs(p1 - shaftAngle / 2) > 1e-11)
+        ) {
+          violations.push(
+            `[BarocadMechanicalInvariants.bevel_cone_sum_conservation] failed for (${z1},${z2}) Σ=${shaftAngle}°: δ1=${p1}, δ2=${p2}`,
+          );
+          break;
+        }
+        bevelConeChecksVerified++;
+      }
+    }
+
+    // 11d. Hierarchical kinematic chain SE(3) transform identity, associativity & cycle refusal.
+    const chainRng = mulberry32(0x1a2b3c4d);
+    const idRot = [0, 0, 0];
+    const idAt = [0, 0, 0];
+    const randFrame = () => ({
+      rot: [
+        Math.round((chainRng() * 140 - 70) * 100) / 100,
+        Math.round((chainRng() * 100 - 50) * 100) / 100,
+        Math.round((chainRng() * 140 - 70) * 100) / 100,
+      ],
+      at: [
+        Math.round((chainRng() * 120 - 60) * 100) / 100,
+        Math.round((chainRng() * 120 - 60) * 100) / 100,
+        Math.round((chainRng() * 120 - 60) * 100) / 100,
+      ],
+    });
+    const maxMatDiff = (mA, mB) => Math.max(...mA.map((v, idx) => Math.abs(v - mB[idx])));
+    for (let i = 0; i < 120; i++) {
+      const a = randFrame();
+      const b = randFrame();
+      const c = randFrame();
+      const idL = composeAffine(idRot, idAt, a.rot, a.at);
+      const idR = composeAffine(a.rot, a.at, idRot, idAt);
+      const ab = composeAffine(a.rot, a.at, b.rot, b.at);
+      const bc = composeAffine(b.rot, b.at, c.rot, c.at);
+      const lhs = composeAffine(ab.rot, ab.at, c.rot, c.at);
+      const rhs = composeAffine(a.rot, a.at, bc.rot, bc.at);
+      const mA = eulerXYZToMat3(a.rot);
+      const mB = eulerXYZToMat3(b.rot);
+      const mC = eulerXYZToMat3(c.rot);
+      const matLhs = mulMat3(mulMat3(mA, mB), mC);
+      const matRhs = mulMat3(mA, mulMat3(mB, mC));
+      const v = [10, -5, 7];
+      const vecErr = Math.max(
+        ...mulMat3Vec3(matLhs, v).map((val, idx) => Math.abs(val - mulMat3Vec3(matRhs, v)[idx])),
+      );
+      if (
+        maxMatDiff(eulerXYZToMat3(idL.rot), mA) > 1e-6
+        || maxMatDiff(eulerXYZToMat3(idR.rot), mA) > 1e-6
+        || maxMatDiff(idL.at, a.at) > 1e-6
+        || maxMatDiff(idR.at, a.at) > 1e-6
+        || maxMatDiff(matLhs, matRhs) > 1e-6
+        || maxMatDiff(lhs.at, rhs.at) > 1e-5
+        || vecErr > 1e-6
+      ) {
+        violations.push(`[BarocadMechanicalInvariants.affine2_compose_assoc] SE(3) law failed at seed ${i}`);
+        break;
+      }
+      kinematicChainChecksVerified++;
+    }
+    // 3-level nested subassembly must place leaf at exact composed world coordinates, and cycles must be refused.
+    const nestedSrc = `
+part link_box:
+  box b size=[4, 4, 4]
+subassembly wrist:
+  place link_box as tip at=[10, 0, 0]
+subassembly arm:
+  place wrist as w at=[0, 20, 0] rot=[0, 0, 90]
+place arm as root_arm at=[5, 6, 7]
+`;
+    const nestedRes = compileBarocad(nestedSrc);
+    if (!nestedRes.ok) {
+      violations.push(`[BarocadMechanicalInvariants.chain_depth_append_monotone] 3-level subassembly failed: ${nestedRes.errors.join(';')}`);
+    } else {
+      const evNested = evaluateDoc(nestedRes.doc, 1);
+      const ctr = evNested.ok ? evNested.bodies[0]?.centroid : null;
+      // Local [10,0,0] rotated +90° Z -> [0,10,0], + [0,20,0] -> [0,30,0], + [5,6,7] -> [5,36,7].
+      if (!ctr || Math.hypot(ctr[0] - 5, ctr[1] - 36, ctr[2] - 7) > 1e-4) {
+        violations.push(`[BarocadMechanicalInvariants.chain_depth_append_monotone] unexpected 3-level centroid ${JSON.stringify(ctr)} vs [5,36,7]`);
+      } else {
+        kinematicChainChecksVerified++;
+      }
+    }
+    const cycleRes = compileBarocad(`
+subassembly a:
+  place b
+subassembly b:
+  place a
+place a
+`);
+    if (cycleRes.ok) {
+      violations.push('[BarocadMechanicalInvariants.chain_depth_step_strict] cyclic subassembly was not refused');
+    } else {
+      kinematicChainChecksVerified++;
+    }
+  } catch (err) {
+    violations.push(
+      `[BarocadMechanicalInvariants] conformance check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -2483,6 +2726,12 @@ export async function runAnttConformanceSuite(options = {}) {
       epicyclicRingsVerified,
       multiOpenShellsVerified,
     },
+    barocadMechanical: {
+      bearingChecksVerified,
+      wormChecksVerified,
+      bevelConeChecksVerified,
+      kinematicChainChecksVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -2530,6 +2779,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.barocadGearAndShell
         ? `  BarocadGP:  gearTrees=${report.barocadGearAndShell.gearTreeTrialsVerified} epicyclicRings=${report.barocadGearAndShell.epicyclicRingsVerified} multiOpenShells=${report.barocadGearAndShell.multiOpenShellsVerified}\n`
+        : '')
+      + (report.barocadMechanical
+        ? `  BarocadM1:  bearings=${report.barocadMechanical.bearingChecksVerified} worms=${report.barocadMechanical.wormChecksVerified} bevels=${report.barocadMechanical.bevelConeChecksVerified} chains=${report.barocadMechanical.kinematicChainChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {

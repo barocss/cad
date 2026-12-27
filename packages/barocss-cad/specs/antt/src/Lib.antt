@@ -10,3 +10,4 @@ pub mod RevolveShellAndFeatureDag
 pub mod SubdCrdtAndHlrCache
 pub mod KinematicsAndContact
 pub mod BarocadGearPhase
+pub mod BarocadMechanicalInvariants
