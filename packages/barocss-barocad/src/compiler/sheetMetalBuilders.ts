@@ -330,6 +330,25 @@ export function rankSheetCornerEdgeCandidates(
   maxTier = 3,
 ): RankedSheetCornerCandidate[] {
   const edges = body.mesh.edges.filter((e) => e.straight && e.names && e.names.length > 0 && e.faces.length >= 2);
+  let cx = 0;
+  let cy = 0;
+  if (signs) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    const pos = body.mesh.positions;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      const x = pos[i];
+      const y = pos[i + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    if (Number.isFinite(minX) && Number.isFinite(maxX)) cx = 0.5 * (minX + maxX);
+    if (Number.isFinite(minY) && Number.isFinite(maxY)) cy = 0.5 * (minY + maxY);
+  }
   const out: RankedSheetCornerCandidate[] = [];
   for (const e of edges) {
     const dz = Math.abs(e.b[2] - e.a[2]);
@@ -337,11 +356,13 @@ export function rankSheetCornerEdgeCandidates(
     if (len < 1e-4 || dz / len < 0.95) continue;
     const tier = sheetCornerEdgeTier(e, body.mesh.faces[e.faces[0]], body.mesh.faces[e.faces[1]], sheetT);
     if (tier === null || tier > maxTier) continue;
+    const mx = (e.a[0] + e.b[0]) / 2;
+    const my = (e.a[1] + e.b[1]) / 2;
+    // Never spill across the plate into another quadrant when an explicit semantic corner is requested.
+    if (signs && !((mx - cx) * signs[0] > 0 && (my - cy) * signs[1] > 0)) continue;
     const name = e.names![0];
     const hasHash = name.includes('#') ? 1 : 0;
-    const score = signs
-      ? ((e.a[0] + e.b[0]) / 2) * signs[0] + ((e.a[1] + e.b[1]) / 2) * signs[1]
-      : 0;
+    const score = signs ? mx * signs[0] + my * signs[1] : 0;
     out.push({ name, tier, hasHash, score });
   }
   if (!signs) {
@@ -351,14 +372,9 @@ export function rankSheetCornerEdgeCandidates(
   if (out.length === 0) return out;
   const maxScore = Math.max(...out.map((c) => c.score));
   const clusterTol = Math.max(0.5, 2 * (sheetT ?? 2));
-  out.sort((a, b) => {
-    const aNear = maxScore - a.score <= clusterTol ? 0 : 1;
-    const bNear = maxScore - b.score <= clusterTol ? 0 : 1;
-    if (aNear !== bNear) return aNear - bNear;
-    if (aNear === 0) return a.tier - b.tier || a.hasHash - b.hasHash || b.score - a.score;
-    return b.score - a.score || a.tier - b.tier || a.hasHash - b.hasHash;
-  });
-  return out;
+  const clustered = out.filter((c) => maxScore - c.score <= clusterTol);
+  clustered.sort((a, b) => a.tier - b.tier || a.hasHash - b.hasHash || b.score - a.score);
+  return clustered;
 }
 
 function resolveSheetCornerEdgeKey(
@@ -371,6 +387,7 @@ function resolveSheetCornerEdgeKey(
   sheetT: number | undefined,
 ): string {
   const edges = body.mesh.edges.filter((e) => e.straight && e.names && e.names.length > 0 && e.faces.length >= 2);
+  let lastError: string | undefined;
   const canApplyCornerRelief = (edgeName: string): boolean => {
     const probe = ctx.tryExtraNodeSlice({
       kind: 'sheet-corner-relief',
@@ -379,6 +396,15 @@ function resolveSheetCornerEdgeKey(
       shape,
       size,
     });
+    if (!probe.ok && probe.errorMessage) {
+      const isNotSheet = /\[NOT_A_SHEET\]/.test(probe.errorMessage);
+      const isEdgeNotSheet = /\[EDGE_NOT_SHEET\]/.test(probe.errorMessage);
+      const prevNotSheet = lastError !== undefined && /\[NOT_A_SHEET\]/.test(lastError);
+      const prevEdgeNotSheet = lastError !== undefined && /\[EDGE_NOT_SHEET\]/.test(lastError);
+      if (isNotSheet || !lastError || (!prevNotSheet && prevEdgeNotSheet && !isEdgeNotSheet)) {
+        lastError = probe.errorMessage;
+      }
+    }
     return probe.ok;
   };
   if (edgeRaw !== undefined) {
@@ -407,7 +433,8 @@ function resolveSheetCornerEdgeKey(
     for (const c of fallback) {
       if (canApplyCornerRelief(c.name)) return c.name;
     }
-    throw new Error(`corner_relief could not find valid sheet corner "${token}"`);
+    const detail = lastError ? `: ${lastError}` : '';
+    throw new Error(`corner_relief could not find valid sheet corner "${token}"${detail}`);
   }
 
   const primary = rankSheetCornerEdgeCandidates(body, sheetT, undefined, 3);
@@ -418,7 +445,8 @@ function resolveSheetCornerEdgeKey(
   for (const c of fallback) {
     if (canApplyCornerRelief(c.name)) return c.name;
   }
-  throw new Error('corner_relief could not find a valid sheet corner edge (flat plate corner or two-bend corner intersection); specify edge=<key> explicitly');
+  const detail = lastError && !/\[EDGE_NOT_SHEET\]/.test(lastError) ? `: ${lastError}` : '';
+  throw new Error(`corner_relief could not find a valid sheet corner edge (flat plate corner or two-bend corner intersection); specify edge=<key> explicitly${detail}`);
 }
 
 function resolveSheetPlanarFace(

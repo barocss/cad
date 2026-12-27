@@ -7839,6 +7839,28 @@ test('corner_relief auto edge selection skips flange-leg/plate-side seams across
   if (!explicitBad.ok) {
     assert.match(explicitBad.errors.join('\n'), /EDGE_NOT_SHEET/);
   }
+
+  // Applying corner_relief edge=front_left twice on a 2-flange miter tray must NOT spill across the plate to back_right.
+  const doubleFrontLeft = compileBarocad([
+    ...twoMiter,
+    'corner_relief base type=obround r=2 edge=front_left',
+    'corner_relief base type=obround r=2 edge=front_left',
+  ].join('\n'));
+  assert.equal(doubleFrontLeft.ok, false, 'second corner_relief at front_left must fail instead of spilling to back_right');
+  if (!doubleFrontLeft.ok) {
+    assert.match(doubleFrontLeft.errors.join('\n'), /could not find valid sheet corner "front_left"/);
+  }
+
+  // When a non-sheet modifier (vent/boss) clears part.sheet, semantic edge=front_left must preserve [NOT_A_SHEET].
+  const afterBoss = compileBarocad([
+    ...base,
+    'boss base od=12 id=4 h=8 at=[0, 0, 2]',
+    'corner_relief base type=obround r=2 edge=front_left',
+  ].join('\n'));
+  assert.equal(afterBoss.ok, false);
+  if (!afterBoss.ok) {
+    assert.match(afterBoss.errors.join('\n'), /NOT_A_SHEET/);
+  }
 });
 
 test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn check refs, bearing 1-indexed prompt, and sheet hem/relief edges round-trip', () => {
