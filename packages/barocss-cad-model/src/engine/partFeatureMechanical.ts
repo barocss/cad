@@ -4,7 +4,7 @@ import type { CadPartFeature } from '@barocss/cad';
 import { bevelSpiral } from '../doc/graph';
 import { type Dim, type ModelNode } from '../doc/types';
 import { refusal } from './refusal';
-import { current, driveRows, id, ref, expectOf, beltFeature, helixOf, setCurrentNodes } from './partConversionState';
+import { current, driveRows, id, ref, expectOf, beltFeature, helixOf, pressureAngleOf, setCurrentNodes } from './partConversionState';
 import { lowerModelingFeature } from './partFeatureModeling';
 import { lowerSheetAndFrameFeature } from './partFeatureSheetAndFrame';
 
@@ -331,21 +331,24 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         ...(node.bore !== undefined ? { bore: node.bore } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }
     case 'bevel-gear': {
-      // (R12b.3, D134: a meshing bevel gear's module, teeth, mate and shaft angle are its driver's — kept in step.)
+      // (R12b.3, D134: a meshing bevel gear's module, teeth, mate, shaft angle and pressure angle are its driver's — kept in step.)
       const d = node.mesh ? (nodes ?? current)[node.mesh.gear] : undefined, drv = d?.kind === 'bevel-gear' ? d : undefined;
       const own = node.mesh ? { mesh: { gear: id(node.mesh.gear), ...(node.mesh.direction ? { direction: node.mesh.direction } : {}), ...(node.mesh.phase ? { phase: node.mesh.phase } : {}) } }
         : { center: node.center, ...(node.from ? { from: node.from } : {}), ...(node.rotation ? { rotation: node.rotation } : {}) };
       const shaft = drv ? drv.shaftAngle : node.shaftAngle, spiral = bevelSpiral(node, nodes ?? current);
-      return { ...at, kind: 'bevel-gear', ...(spiral ? { spiral: { angle: spiral.angle, hand: spiral.hand, cutterRadius: spiral.cutterRadius } } : {}), module: drv ? drv.module : node.module, teeth: drv ? drv.mateTeeth : node.teeth, mateTeeth: drv ? drv.teeth : node.mateTeeth, ...(shaft !== undefined ? { shaftAngle: shaft } : {}), faceWidth: node.faceWidth, generator: node.generator, ...own,
+      const pa = pressureAngleOf(node, nodes ?? current);
+      return { ...at, kind: 'bevel-gear', ...(spiral ? { spiral: { angle: spiral.angle, hand: spiral.hand, cutterRadius: spiral.cutterRadius } } : {}), module: drv ? drv.module : node.module, teeth: drv ? drv.mateTeeth : node.teeth, mateTeeth: drv ? drv.teeth : node.mateTeeth, ...(shaft !== undefined ? { shaftAngle: shaft } : {}), ...(pa !== undefined ? { pressureAngle: pa } : {}), faceWidth: node.faceWidth, generator: node.generator, ...own,
         ...(node.bore !== undefined ? { bore: node.bore } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }
     case 'gear': {
       const own = node.mesh ? { mesh: { gear: id(node.mesh.gear), ...(node.mesh.direction ? { direction: node.mesh.direction } : {}), ...(node.mesh.centerDistance !== undefined ? { centerDistance: node.mesh.centerDistance } : {}), ...(node.mesh.phase ? { phase: node.mesh.phase } : {}) } }
         : { center: node.center, ...(node.from ? { from: node.from } : {}), ...(node.rotation ? { rotation: node.rotation } : {}) };
-      // (Helical: `module` is the normal module; a meshing gear takes the other's helix angle, of the opposite hand.)
-      const helix = helixOf(node, nodes ?? current);
+      // (Helical: `module` is the normal module; a meshing gear takes the other's helix angle (opposite hand) and pressure angle.)
+      const allNodes = nodes ?? current;
+      const pa = pressureAngleOf(node, allNodes);
+      const helix = helixOf(node, allNodes);
       const modules = helix ? { normalModule: node.module, helixAngle: helix.angle, hand: helix.hand } : { module: node.module };
-      return { ...at, kind: 'spur-gear', ...modules, teeth: node.teeth, faceWidth: node.faceWidth, generator: node.generator, ...own, ...(node.toolTipRadius !== undefined ? { toolTipRadius: node.toolTipRadius } : {}), ...(node.profileShift ? { profileShift: node.profileShift } : {}), ...(node.bore !== undefined ? { bore: node.bore } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
+      return { ...at, kind: 'spur-gear', ...modules, teeth: node.teeth, faceWidth: node.faceWidth, ...(pa !== undefined ? { pressureAngle: pa } : {}), generator: node.generator, ...own, ...(node.toolTipRadius !== undefined ? { toolTipRadius: node.toolTipRadius } : {}), ...(node.profileShift ? { profileShift: node.profileShift } : {}), ...(node.bore !== undefined ? { bore: node.bore } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }
     case 'sew': return node.targets?.length
       ? { ...at, kind: 'sew', targets: node.targets.map(ref), ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}), ...(node.allowOpenShell ? { allowOpenShell: true } : {}) }

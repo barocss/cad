@@ -24,6 +24,7 @@ export function editFieldsMachineElements(
     case 'rack': {
       const k = (n: ModelNode) => n as typeof node;
       if (!node.mesh) number('m', 'Module', 'mm', (n, ctx) => ctx.num(k(n).module), (n, v) => k(n).mesh ? n : ({ ...k(n), module: v }));
+      if (!node.mesh) number('pa', 'Pressure angle α', '°', n => k(n).pressureAngle ?? 20, (n, v) => { const next = { ...k(n) }; if (Math.abs(v - 20) < 1e-12) delete next.pressureAngle; else next.pressureAngle = v; return next; });
       number('z', 'Teeth', undefined, n => k(n).teeth, (n, v) => ({ ...k(n), teeth: Math.round(v) }));
       number('b', 'Face width', 'mm', (n, ctx) => ctx.num(k(n).faceWidth), (n, v) => ({ ...k(n), faceWidth: v }));
       number('h', 'Height', 'mm', (n, ctx) => ctx.num(k(n).height), (n, v) => ({ ...k(n), height: v }));
@@ -52,6 +53,7 @@ export function editFieldsMachineElements(
     case 'internal-gear': {
       const g = (n: ModelNode) => n as typeof node;
       number('m', node.helixAngle ? 'Normal module' : 'Module', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
+      number('pa', 'Pressure angle α', '°', n => g(n).pressureAngle ?? 20, (n, v) => { const next = { ...g(n) }; if (Math.abs(v - 20) < 1e-12) delete next.pressureAngle; else next.pressureAngle = v; return next; });
       number('helix', 'Helix angle β', '°', n => g(n).helixAngle ?? 0, (n, v) => { const next = { ...g(n) }; if (v) { next.helixAngle = v; next.hand ??= 'right'; } else { delete next.helixAngle; delete next.hand; } return next; });
       if (node.helixAngle) out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: HAND_RIGHT_LEFT_OPTIONS, get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
       number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
@@ -918,6 +920,7 @@ export function editFieldsMachineElements(
       const g = (n: ModelNode) => n as typeof node;
       if (!node.mesh) {
         number('m', 'Module (heel)', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
+        number('pa', 'Pressure angle α', '°', n => g(n).pressureAngle ?? 20, (n, v) => { const next = { ...g(n) }; if (Math.abs(v - 20) < 1e-12) delete next.pressureAngle; else next.pressureAngle = v; return next; });
         number('z', 'Teeth', undefined, n => g(n).teeth, (n, v) => ({ ...g(n), teeth: Math.round(v) }));
         number('zm', "Mate's teeth", undefined, n => g(n).mateTeeth, (n, v) => ({ ...g(n), mateTeeth: Math.round(v) }));
         number('sigma', 'Shaft angle Σ', '°', n => g(n).shaftAngle ?? 90, (n, v) => { const next = { ...g(n) }; if (v === 90) delete next.shaftAngle; else next.shaftAngle = v; return next; });
@@ -946,6 +949,7 @@ export function editFieldsMachineElements(
       const g = (n: ModelNode) => n as typeof node, helix = helixOf(node, nodes);
       number('m', helix ? 'Normal module' : 'Module', 'mm', (n, ctx) => ctx.num(g(n).module), (n, v) => ({ ...g(n), module: v }));
       if (!node.mesh) {
+        number('pa', 'Pressure angle α', '°', n => g(n).pressureAngle ?? 20, (n, v) => { const next = { ...g(n) }; if (Math.abs(v - 20) < 1e-12) delete next.pressureAngle; else next.pressureAngle = v; return next; });
         number('helix', 'Helix angle β', '°', n => g(n).helixAngle ?? 0, (n, v) => { const next = { ...g(n) }; if (v) { next.helixAngle = v; next.hand ??= 'right'; } else { delete next.helixAngle; delete next.hand; } return next; });
         if (node.helixAngle) out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: HAND_RIGHT_LEFT_OPTIONS, get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
       }

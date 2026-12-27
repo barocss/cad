@@ -53,7 +53,17 @@ test('gear and rack checks: at r + x m no backlash, the teeth touching over the 
   // Refusals.
   const code = (f, c, re) => assert.throws(f, e => isGearError(e) && e.code === c && (!re || re.test(e.message)));
   code(() => spurRackDimensions({ ...k, height: 4 }), 'INVALID_INPUT', /at least the dedendum and a rim/);
-  code(() => spurRackDimensions({ ...k, teeth: 0 }), 'INVALID_INPUT'); code(() => spurRackDimensions({ ...k, pressureAngle: 25 }), 'UNSUPPORTED_GEAR_KIND');
+  code(() => spurRackDimensions({ ...k, teeth: 0 }), 'INVALID_INPUT');
+  code(() => spurRackDimensions({ ...k, pressureAngle: 10 }), 'UNSUPPORTED_GEAR_KIND');
+  code(() => spurRackDimensions({ ...k, pressureAngle: 40 }), 'UNSUPPORTED_GEAR_KIND');
+  for (const pa of [14.5, 20, 25]) {
+    const kd = spurRackDimensions({ ...k, pressureAngle: pa });
+    const alpha = pa * Math.PI / 180;
+    close(kd.alpha, alpha, 1e-12, `rack alpha ${pa}°`);
+    close(kd.tipWidth, kd.pitch / 2 - 2 * k.module * Math.tan(alpha), 1e-12, `rack tipWidth ${pa}°`);
+  }
+  code(() => checkSpurGearRack({ ...g, pressureAngle: 25 }, k), 'MATE_INCOMPATIBLE');
+  assert.equal(checkSpurGearRack({ ...g, pressureAngle: 25 }, { ...k, pressureAngle: 25 }, { mode: 'verdict' }).sweep.interference, false);
   code(() => checkSpurGearRack(g, { ...k, module: 3 }), 'MATE_INCOMPATIBLE');
 });
 

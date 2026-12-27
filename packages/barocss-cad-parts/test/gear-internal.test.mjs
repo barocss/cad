@@ -243,3 +243,17 @@ test('placed: the part model\'s ring (z 40) and a pinion (z 24) inside it (spur-
     assert.ok(back.faces.some(f => f.name === 'r.flankL#1'));
   }
 });
+
+test('internal gear non-20° pressure angles use α_n for space-gear thickness reduction and validate 12°..35°', () => {
+  const code = (fn, c) => assert.throws(fn, e => isGearError(e) && e.code === c);
+  code(() => internalGear({ module: 2, teeth: 60, faceWidth: 10, rimDiameter: 140, pressureAngle: 10 }), 'UNSUPPORTED_GEAR_KIND');
+  code(() => internalGear({ module: 2, teeth: 60, faceWidth: 10, rimDiameter: 140, pressureAngle: 40 }), 'UNSUPPORTED_GEAR_KIND');
+  code(() => internalGear({ module: 2, teeth: 60, faceWidth: 10, rimDiameter: 140, pressureAngle: NaN }), 'UNSUPPORTED_GEAR_KIND');
+  for (const pa of [14.5, 20, 25]) {
+    const alpha = pa * Math.PI / 180;
+    const { brep, report } = internalGear({ module: 2, teeth: 60, faceWidth: 10, rimDiameter: 140, profileShiftCoefficient: 0.5, pressureAngle: pa });
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `ring ${pa}° strict valid`);
+    close(report.dimensions.baseDiameter, 120 * Math.cos(alpha), 1e-9, `ring db ${pa}°`);
+    close(report.dimensions.spaceWidth, 2 * (Math.PI / 2 + 2 * 0.5 * Math.tan(alpha)), 1e-9, `ring spaceWidth ${pa}°`);
+  }
+});

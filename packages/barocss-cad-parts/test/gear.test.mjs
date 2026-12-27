@@ -80,6 +80,9 @@ test('refusals with their codes: bad input, a pressure angle other than 20°, a 
     const dim = spurGearDimensions({ module: 2, teeth: 36, faceWidth: 10, pressureAngle: pa });
     assert.ok(Math.abs(dim.baseDiameter - 72 * Math.cos(pa * Math.PI / 180)) < 1e-9, `spur pressureAngle ${pa}° baseDiameter`);
   }
+  for (const pa of [32.5, 35]) {
+    code({ module: 2, teeth: 24, faceWidth: 10, rootPolicy: 'generated', pressureAngle: pa }, 'SELF_INTERSECTION', /no room for a root fillet/);
+  }
   code({ ...g, profileShiftCoefficient: 1.2 }, 'UNSUPPORTED_PROFILE_SHIFT', /from -0\.5 to 1/); code({ ...g, profileShiftCoefficient: -0.6 }, 'UNSUPPORTED_PROFILE_SHIFT');
   code({ ...g, teeth: 12, profileShiftCoefficient: 0.2 }, 'UNSUPPORTED_PROFILE_SHIFT', /with x = 0\.2 are undercut \(below 13\.7\): a shift of at least x = 0\.298/);
   // (A large shift on few teeth points the tooth.)
