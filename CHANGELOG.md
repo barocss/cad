@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.120] - 2026-12-27
+
+### Added (`@barocss/barocad`)
+- **High-Craft `BAROCAD_SYSTEM_PROMPT` Sculpting Guidelines & Multi-Station Loft Coupé Example (#5610)**: Added multi-part sculpting/kinematics guidance (multi-station `loft ... smooth=true`, `subtract` clearances, reusable `subassembly` + `repeat circular`, grounded `mate` pivots, layered PBR materials incl. tinted glass `opacity=0.35..0.5`) and upgraded the in-context example to a 37-body, 0-warning, 100%-strict-manifold sculpted coupé with wheel-arch cutouts, hollow 5-spoke wheels with brake rotors, tinted canopy, and `revolute` + `slider` mates.
+
+### Fixed (`@barocss/barocad`)
+- **Duplicate Declaration & Invalid `hole` Option Guards (#5609, fixes #5607, #5606, #5605, #5603)**: Rejected duplicate `render:`, `material`, and body/output declarations and invalid `hole` options cleanly during compilation.
+
 ## [0.5.119] - 2026-12-27
 
 ### Added (`@barocss/cad-model`, `@barocss/cad-parts`)
