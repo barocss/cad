@@ -1,0 +1,165 @@
+-- Formalization & Machine-Checked Proofs of Wave 5B Structural Frame & Instancing Invariants:
+--   1. Hollow Rectangular & Round Tube Section Area Positivity (`frameBuilders.ts`)
+--   2. I-Beam / Channel / Angle Web & Flange Wall Clearances (`frameBuilders.ts`)
+--   3. Frame Open vs Closed Segment Counts & `end_cap` Member Index Bounds
+--   4. Nested Template Instancing Count Positivity, Monotonicity & Additivity (`res.instances`)
+--
+-- All theorems are proved in non-negative natural arithmetic (ℕ) with ZERO axioms or proof escapes.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from barocss-cad-invariants.Prelude use ◌≡◌, ◌≢◌
+from barocss-cad-invariants.BarocadSheetMetalInvariants use nat_mul_strict_left, nat_mul_comm
+from barocss-cad-invariants.BarocadMechanicalInvariants use nat_mul_distrib_right
+
+-- ============================================================================
+-- 1. Hollow Rectangular & Round Tube Cross-Section Area Positivity
+-- ============================================================================
+
+pub frame_inner_dim : ℕ → ℕ → ℕ
+frame_inner_dim outer wall = outer - 2 * wall
+
+-- Positive inner bore dimensions for hollow rectangular tube (`2 * wall < w, h`).
+pub frame_rect_tube_inner_positive :
+    (w h wall : ℕ)
+    → 2 * wall + 1 ≤ w
+    → 2 * wall + 1 ≤ h
+    → (1 ≤ frame_inner_dim w wall) × (1 ≤ frame_inner_dim h wall)
+unfolding frame_inner_dim
+frame_rect_tube_inner_positive w h wall hw hh = (omega, omega)
+
+-- Strict hollow rectangular tube cross-sectional area positivity: `(w - 2*wall)*(h - 2*wall) < w*h`.
+pub frame_rect_tube_area_pos :
+    (w h wall : ℕ)
+    → 1 ≤ wall
+    → 2 * wall + 1 ≤ w
+    → 2 * wall + 1 ≤ h
+    → (frame_inner_dim w wall * frame_inner_dim h wall + 1 ≤ w * h)
+      × (1 ≤ w * h - frame_inner_dim w wall * frame_inner_dim h wall)
+unfolding frame_inner_dim
+frame_rect_tube_area_pos w h wall hwall hw hh =
+  let h1 = nat_mul_strict_left (w - 2 * wall) w (h - 2 * wall) omega omega in
+  let h2 = nat_mul_strict_left (h - 2 * wall) h w omega omega in
+  let hc1 = nat_mul_comm w (h - 2 * wall) in
+  let hc2 = nat_mul_comm w h in
+  (omega, omega)
+
+-- Round tube bore clearance matching `0 < wall < od/2 - 0.1` (`2 * wall + margin ≤ od`).
+pub frame_round_tube_inner_positive :
+    (od wall margin : ℕ)
+    → 1 ≤ wall
+    → 1 ≤ margin
+    → 2 * wall + margin ≤ od
+    → (1 ≤ frame_inner_dim od wall)
+      × (frame_inner_dim od wall + 2 * wall ≡ od)
+unfolding frame_inner_dim
+frame_round_tube_inner_positive od wall margin hw hm hfit = (omega, omega)
+
+-- ============================================================================
+-- 2. I-Beam / Channel / Angle Web & Flange Wall Clearances
+-- ============================================================================
+
+-- Matches `frameBuilders.ts`: `web < width` and `2 * flange < height`.
+pub frame_ibeam_web_flange_clearance :
+    (width height web flange : ℕ)
+    → 1 ≤ web
+    → web + 1 ≤ width
+    → 1 ≤ flange
+    → 2 * flange + 1 ≤ height
+    → (1 ≤ width - web)
+      × ((1 ≤ height - 2 * flange) × ((web ≢ width) × (2 * flange ≢ height)))
+frame_ibeam_web_flange_clearance width height web flange hw hww hf hfh =
+  (omega, (omega, (λ heq1. omega, λ heq2. omega)))
+
+-- Angle profile clearance (`thickness < min(legX, legY)`).
+pub frame_angle_leg_clearance :
+    (legX legY thickness : ℕ)
+    → 1 ≤ thickness
+    → thickness + 1 ≤ legX
+    → thickness + 1 ≤ legY
+    → (1 ≤ legX - thickness) × (1 ≤ legY - thickness)
+frame_angle_leg_clearance legX legY thickness ht hx hy = (omega, omega)
+
+-- ============================================================================
+-- 3. Frame Member Index & Path Segment Count Conservation
+-- ============================================================================
+
+pub frame_open_members : ℕ → ℕ
+frame_open_members n = n - 1
+
+pub frame_closed_members : ℕ → ℕ
+frame_closed_members n = n
+
+-- Closed frame path of `n ≥ 3` points has exactly one more member than open path (`n = (n - 1) + 1`).
+pub frame_open_vs_closed_members :
+    (n : ℕ)
+    → 3 ≤ n
+    → (1 ≤ frame_open_members n)
+      × ((frame_closed_members n ≡ frame_open_members n + 1)
+        × (frame_open_members n ≢ frame_closed_members n))
+unfolding frame_open_members frame_closed_members
+frame_open_vs_closed_members n h3 = (omega, (omega, λ heq. omega))
+
+-- Exactly 2 points forms 1 open member and cannot close into a cycle (`n < 3`).
+pub frame_open_two_points_single_member :
+    (n : ℕ)
+    → n ≡ 2
+    → (frame_open_members n ≡ 1) × (n + 1 ≤ 3)
+unfolding frame_open_members
+frame_open_two_points_single_member n h2 = (omega, omega)
+
+-- Valid `end_cap` member index (`idx < memberCount`) guarantees non-empty frame and strict separation.
+pub frame_end_cap_member_in_bounds :
+    (idx memberCount : ℕ)
+    → idx + 1 ≤ memberCount
+    → (1 ≤ memberCount) × ((1 ≤ memberCount - idx) × (idx ≢ memberCount))
+frame_end_cap_member_in_bounds idx memberCount hlt = (omega, (omega, λ heq. omega))
+
+-- ============================================================================
+-- 4. Nested Template Instancing Count Laws (`repeat k` of `b`-body template)
+-- ============================================================================
+
+pub instance_total_bodies : ℕ → ℕ → ℕ
+instance_total_bodies k b = k * b
+
+-- Non-empty repeat of a non-empty template emits at least 1 body.
+pub instance_total_positive :
+    (k b : ℕ)
+    → 1 ≤ k
+    → 1 ≤ b
+    → 1 ≤ instance_total_bodies k b
+unfolding instance_total_bodies
+instance_total_positive k b hk hb =
+  let h = nat_mul_strict_left 0 k b omega hb in
+  omega
+
+-- Strictly monotone in repeat count `k`.
+pub instance_total_monotone_copies :
+    (k1 k2 b : ℕ)
+    → k1 + 1 ≤ k2
+    → 1 ≤ b
+    → instance_total_bodies k1 b + 1 ≤ instance_total_bodies k2 b
+unfolding instance_total_bodies
+instance_total_monotone_copies k1 k2 b hk hb =
+  nat_mul_strict_left k1 k2 b hk hb
+
+-- Strictly monotone in template body count `b`.
+pub instance_total_monotone_bodies :
+    (k b1 b2 : ℕ)
+    → 1 ≤ k
+    → b1 + 1 ≤ b2
+    → instance_total_bodies k b1 + 1 ≤ instance_total_bodies k b2
+unfolding instance_total_bodies
+instance_total_monotone_bodies k b1 b2 hk hb =
+  let hc1 = nat_mul_comm k b1 in
+  let hc2 = nat_mul_comm k b2 in
+  let hs = nat_mul_strict_left b1 b2 k hb hk in
+  omega
+
+-- Disjoint repeat batches add linearly: `(k1 + k2) * b ≡ k1 * b + k2 * b`.
+pub instance_repeat_additive :
+    (k1 k2 b : ℕ)
+    → instance_total_bodies (k1 + k2) b
+      ≡ instance_total_bodies k1 b + instance_total_bodies k2 b
+unfolding instance_total_bodies
+instance_repeat_additive k1 k2 b =
+  nat_mul_distrib_right k1 k2 b
