@@ -527,11 +527,13 @@ export function tryEmitBodyModifierStatement(
     assertAllowedKvKeys(kv, VALID_TRANSFORM_KEYS, 'transform');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'transform rot');
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'transform at');
-    const nextIdx = ctx.applyTransforms(target.nodeIdx, rot, at);
+    const nextIdx = ctx.applyTransforms(target.nodeIdx, rot, at, target.side ?? 'solid');
+    const nextSide = nextIdx !== target.nodeIdx ? 'solid' : target.side;
     const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
     localBodies.set(targetId, {
       ...target,
       nodeIdx: nextIdx,
+      ...(nextSide ? { side: nextSide } : {}),
       color: look.color,
       material: look.material,
       ...(target.loftMeta

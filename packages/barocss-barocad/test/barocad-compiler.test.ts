@@ -9166,6 +9166,17 @@ place pad as p2 at=[50, 0, 0]
 `,
       2,
     ],
+    [
+      'placed_rotated_part_split_keep_both',
+      `
+part sp:
+  box blk size=[20, 20, 20] at=[0, 0, 10]
+  split blk plane=yz at=0 keep=both as h
+place sp as a at=[0, 0, 0]
+place sp as b at=[50, 0, 0] rot=[0, 0, 90]
+`,
+      4,
+    ],
   ];
 
   for (const [label, src, expectedBodies] of cases) {
@@ -9199,6 +9210,24 @@ place pad as p2 at=[50, 0, 0]
         const v2 = c1.evalResult!.bodies[1].volume!;
         assert.ok(Math.abs(v1 - 40 * 40 * 12) < 1e-2, `healed plate vol=${v1}`);
         assert.ok(Math.abs(v2 - 30 * 30 * 20) < 1e-2, `healed chamfer vol=${v2}`);
+      }
+    }
+    if (label === 'placed_rotated_part_split_keep_both') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        assert.equal(c1.evalResult!.bodies.length, 4);
+        const total = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+        assert.ok(Math.abs(total - 16000) / 16000 < 1e-6, `placed split keep=both vol=${total} vs 16000`);
+        const flatDoc = { ...c1.doc };
+        const flatDecomp = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(flatDoc)));
+        const cFlat = compileBarocad(flatDecomp);
+        assert.equal(cFlat.ok, true, `flattened split keep=both recompile failed: ${cFlat.ok ? '' : cFlat.errors.join('; ')}\n---\n${flatDecomp}`);
+        if (cFlat.ok) {
+          assert.equal(cFlat.evalResult!.bodies.length, 4);
+          const vFlat = cFlat.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+          assert.ok(Math.abs(vFlat - 16000) / 16000 < 1e-6, `flat split keep=both vol=${vFlat} vs 16000`);
+        }
       }
     }
   }

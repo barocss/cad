@@ -939,12 +939,13 @@ export function emitGeometryLines(
     }
     const finalIdx = rec.instanceTransformed
       ? rec.nodeIdx
-      : sliceCtx.applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt);
+      : sliceCtx.applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt, rec.side ?? 'solid');
+    const emittedSide = finalIdx !== rec.nodeIdx ? 'solid' : rec.side;
     const fullName = scope.prefix ? `${scope.prefix}.${childId}` : childId;
     state.emittedBodies.set(fullName, {
       nodeIdx: finalIdx,
       rootIdx: rec.rootIdx,
-      ...(rec.side ? { side: rec.side } : {}),
+      ...(emittedSide ? { side: emittedSide } : {}),
       color: rec.color,
       material: rec.material,
       ...(rec.partCount ? { partCount: rec.partCount } : {}),

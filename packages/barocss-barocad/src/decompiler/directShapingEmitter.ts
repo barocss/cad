@@ -1,14 +1,69 @@
 import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
-import { SHELL_DIR_NAMES, dot3, fmtNum, fmtVec3, numDim } from './transformFolding.js';
+import { SHELL_DIR_NAMES, composeEulerWithAxisRot, dot3, fmtNum, fmtVec3, isZeroVec3, numDim, rotateVec3, transformSuffix } from './transformFolding.js';
 
 interface DirectShapingDecompileContext {
   readonly doc: StudioDoc;
   readonly params: Readonly<Record<string, number>>;
+  readonly folded: Set<number>;
   readonly bodyIdOfNode: Map<number, string>;
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
+  readonly appearanceSuffixFor: (idx: number, side?: 'solid' | `part${number}`) => string;
   readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
+}
+
+function foldSplitSideChain(
+  doc: StudioDoc,
+  splitIdx: number,
+  side: 'negative' | 'positive',
+  params: Readonly<Record<string, number>>,
+  folded: Set<number>,
+): { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] } | null {
+  const nodes = doc.nodes ?? [];
+  const firstIdx = nodes.findIndex((n) => {
+    if (!n || (n.kind !== 'translate' && (n.kind !== 'rotate' || Boolean(n.axisVector)))) return false;
+    return n.parent.node === splitIdx && n.parent.side === side;
+  });
+  if (firstIdx < 0) return null;
+  let cur = firstIdx;
+  let rot: [number, number, number] = [0, 0, 0];
+  let at: [number, number, number] = [0, 0, 0];
+  const stepChain = (nodeIdx: number): void => {
+    const n = nodes[nodeIdx];
+    if (!n) return;
+    if (n.kind === 'translate') {
+      at = [at[0] + numDim(n.offset[0], params), at[1] + numDim(n.offset[1], params), at[2] + numDim(n.offset[2], params)];
+      folded.add(nodeIdx);
+    } else if (n.kind === 'rotate' && !n.axisVector) {
+      const pivot: [number, number, number] = n.pivot
+        ? [numDim(n.pivot[0], params), numDim(n.pivot[1], params), numDim(n.pivot[2], params)]
+        : [0, 0, 0];
+      if (isZeroVec3(pivot)) {
+        if (!isZeroVec3(at)) at = rotateVec3(at, n.axis, n.angle);
+      } else {
+        const s: [number, number, number] = [at[0] - pivot[0], at[1] - pivot[1], at[2] - pivot[2]];
+        const rs = rotateVec3(s, n.axis, n.angle);
+        at = [rs[0] + pivot[0], rs[1] + pivot[1], rs[2] + pivot[2]];
+      }
+      rot = composeEulerWithAxisRot(rot, n.axis, n.angle);
+      folded.add(nodeIdx);
+    }
+  };
+  stepChain(cur);
+  while (true) {
+    const nexts: number[] = [];
+    for (let k = 0; k < nodes.length; k++) {
+      const cand = nodes[k];
+      if (cand && (cand.kind === 'translate' || (cand.kind === 'rotate' && !cand.axisVector)) && cand.parent.node === cur && cand.parent.side === 'solid') {
+        nexts.push(k);
+      }
+    }
+    if (nexts.length !== 1) break;
+    cur = nexts[0];
+    stepChain(cur);
+  }
+  return { terminalIdx: cur, rot, at };
 }
 
 function semanticFaceToken(doc: StudioDoc, parentRef: { node: number; side: string }, faceName: string): string | null {
@@ -49,7 +104,7 @@ export function tryDecompileDirectShapingNode(
   ctx: DirectShapingDecompileContext,
   lines: string[],
 ): boolean {
-  const { doc, params, bodyIdOfNode, lookSuffixFor, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;
+  const { doc, params, folded, bodyIdOfNode, lookSuffixFor, appearanceSuffixFor, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;
 
   if (node.kind === 'split' && !node.toolSketch && !node.toolSurface) {
     const parentId = bodyIdOfNode.get(node.parent.node);
@@ -65,12 +120,31 @@ export function tryDecompileDirectShapingNode(
           : 'plane=yz';
     const atArg = Math.abs(at) > 1e-6 ? ` at=${fmtNum(at)}` : '';
     if (keep === 'both') {
-      const negKey = bodyKey({ node: i, side: 'negative' }, doc.nodes);
+      const negChain = foldSplitSideChain(doc, i, 'negative', params, folded);
+      const posChain = foldSplitSideChain(doc, i, 'positive', params, folded);
+      const negKey = negChain
+        ? bodyKey({ node: negChain.terminalIdx, side: 'solid' }, doc.nodes)
+        : bodyKey({ node: i, side: 'negative' }, doc.nodes);
       const negName = doc.bodies?.[negKey]?.name;
-      const baseId = negName?.endsWith('_neg') ? negName.slice(0, -4) : parentId;
+      const rawBase = negName?.endsWith('_neg') ? negName.slice(0, -4) : parentId;
+      const baseId = rawBase.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || parentId;
       const asArg = baseId !== parentId ? ` as ${baseId}` : '';
       lines.push(`split ${parentId} ${planeArg}${atArg} keep=both${asArg}`);
-      bodyIdOfNode.set(i, `${baseId}_pos`);
+      const negId = `${baseId}_neg`;
+      const posId = `${baseId}_pos`;
+      if (negChain) {
+        bodyIdOfNode.set(negChain.terminalIdx, negId);
+        const tSuffix = transformSuffix(negChain.rot, negChain.at);
+        const aSuffix = appearanceSuffixFor(negChain.terminalIdx);
+        if (tSuffix || aSuffix) lines.push(`transform ${negId}${tSuffix}${aSuffix}`);
+      }
+      if (posChain) {
+        bodyIdOfNode.set(posChain.terminalIdx, posId);
+        const tSuffix = transformSuffix(posChain.rot, posChain.at);
+        const aSuffix = appearanceSuffixFor(posChain.terminalIdx);
+        if (tSuffix || aSuffix) lines.push(`transform ${posId}${tSuffix}${aSuffix}`);
+      }
+      bodyIdOfNode.set(i, posId);
       return true;
     }
     const sideKey = bodyKey({ node: i, side: keep }, doc.nodes);

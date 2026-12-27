@@ -612,16 +612,23 @@ export function createSliceEvaluatorContext(
     return pushNode(baseDiffNode);
   };
 
-  const applyTransforms = (startIdx: number, rot: [number, number, number], at: [number, number, number]): number => {
+  const applyTransforms = (
+    startIdx: number,
+    rot: [number, number, number],
+    at: [number, number, number],
+    startSide: 'solid' | 'negative' | 'positive' = 'solid',
+  ): number => {
     let cur = startIdx;
+    let curSide: Side = startSide;
     const axes: readonly ['x' | 'y' | 'z', number][] = [['x', rot[0]], ['y', rot[1]], ['z', rot[2]]];
     for (const [axis, angle] of axes) {
       if (Math.abs(angle) > 1e-6) {
-        cur = pushNode({ kind: 'rotate', parent: { node: cur, side: 'solid' }, axis, angle, pivot: [0, 0, 0] });
+        cur = pushNode({ kind: 'rotate', parent: { node: cur, side: curSide }, axis, angle, pivot: [0, 0, 0] });
+        curSide = 'solid';
       }
     }
     if (Math.abs(at[0]) > 1e-6 || Math.abs(at[1]) > 1e-6 || Math.abs(at[2]) > 1e-6) {
-      cur = pushNode({ kind: 'translate', parent: { node: cur, side: 'solid' }, offset: at });
+      cur = pushNode({ kind: 'translate', parent: { node: cur, side: curSide }, offset: at });
     }
     return cur;
   };
