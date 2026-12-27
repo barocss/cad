@@ -180,6 +180,116 @@ export function buildPolygonSketchNode(
   return { kind: 'sketch', profile: 'loop', segments, plane };
 }
 
+/**
+ * Builds an open `profile: 'loop'` (`closed: false`) sketch node for a 2D polyline path with exact
+ * tangent circular arc fillets at every interior corner (`1 .. n - 2`). Endpoints stay straight.
+ */
+export function buildFilletedOpenPathLoopNode(
+  points: readonly [number, number][],
+  cornerR: number,
+  plane: DocPlane,
+): Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }> {
+  if (!Number.isFinite(cornerR) || cornerR <= 0) {
+    throw new Error(`path corner_r must be a positive finite number, got "${cornerR}"`);
+  }
+  const n = points.length;
+  if (n < 3) {
+    throw new Error('path with corner_r requires at least 3 points');
+  }
+  const segLens: number[] = new Array(n - 1);
+  const segDirs: [number, number][] = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    const dx = points[i + 1][0] - points[i][0];
+    const dy = points[i + 1][1] - points[i][1];
+    const d = Math.hypot(dx, dy);
+    if (!(d > 1e-6)) {
+      throw new Error(`path with corner_r requires distinct consecutive vertices (degenerate segment ${i})`);
+    }
+    segLens[i] = d;
+    segDirs[i] = [dx / d, dy / d];
+  }
+
+  interface OpenCornerArc {
+    readonly setback: number;
+    readonly bulge: number;
+    readonly uIn: [number, number];
+    readonly uOut: [number, number];
+  }
+  const corners: (OpenCornerArc | null)[] = new Array(n).fill(null);
+  const setbacks: number[] = new Array(n).fill(0);
+  for (let i = 1; i <= n - 2; i++) {
+    const uIn = segDirs[i - 1];
+    const uOut = segDirs[i];
+    const crossZ = uIn[0] * uOut[1] - uIn[1] * uOut[0];
+    const dotXY = clamp(uIn[0] * uOut[0] + uIn[1] * uOut[1], -1, 1);
+    const signedTurn = Math.atan2(crossZ, dotXY);
+    const turnAngle = Math.abs(signedTurn);
+    if (turnAngle >= Math.PI - 1e-3) {
+      throw new Error(`path corner_r cannot fillet a 180-degree hairpin reversal at vertex ${i}`);
+    }
+    if (turnAngle <= 1e-4) continue;
+    const setback = cornerR * Math.tan(turnAngle / 2);
+    const bulge = Math.tan(signedTurn / 4);
+    corners[i] = { setback, bulge, uIn, uOut };
+    setbacks[i] = setback;
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    const needed = setbacks[i] + setbacks[i + 1];
+    if (needed > segLens[i] + 1e-6) {
+      throw new Error(
+        `path corner_r=${cornerR} mm is too large for segment ${i} of length ${segLens[i].toFixed(2)} mm (requires >= ${needed.toFixed(2)} mm)`,
+      );
+    }
+  }
+
+  const tIn: [number, number][] = new Array(n);
+  const tOut: [number, number][] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = corners[i];
+    const p = points[i];
+    if (c) {
+      tIn[i] = [p[0] - c.setback * c.uIn[0], p[1] - c.setback * c.uIn[1]];
+      tOut[i] = [p[0] + c.setback * c.uOut[0], p[1] + c.setback * c.uOut[1]];
+    } else {
+      tIn[i] = [p[0], p[1]];
+      tOut[i] = [p[0], p[1]];
+    }
+  }
+
+  const segments: LoopSegment[] = [];
+  let curStart: [number, number] = [points[0][0], points[0][1]];
+  for (let i = 0; i < n - 1; i++) {
+    const nextEnd = tIn[i + 1];
+    if (Math.hypot(nextEnd[0] - curStart[0], nextEnd[1] - curStart[1]) > 1e-6) {
+      segments.push({ kind: 'line', start: curStart });
+      curStart = nextEnd;
+    }
+    const c = corners[i + 1];
+    if (c) {
+      const center = arcCenterFromBulge2D(curStart, tOut[i + 1], c.bulge);
+      segments.push({
+        kind: 'arc',
+        start: curStart,
+        center,
+        direction: c.bulge > 0 ? 'ccw' : 'cw',
+      });
+      curStart = tOut[i + 1];
+    }
+  }
+  if (segments.length === 0) {
+    throw new Error('path corner_r collapsed to fewer than 1 path segment');
+  }
+  return {
+    kind: 'sketch',
+    profile: 'loop',
+    closed: false,
+    segments,
+    end: [points[n - 1][0], points[n - 1][1]],
+    plane,
+  };
+}
+
 export function buildSplineSketchSpec(
   raw: string,
   env: Readonly<Record<string, number>>,
