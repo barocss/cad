@@ -94,6 +94,167 @@ function unionBoxOfRing(ring: readonly CurveSegment2[]): Float64Array {
   return b;
 }
 
+interface HomogSurface {
+  readonly du: number;
+  readonly dv: number;
+  readonly nu: number;
+  readonly nv: number;
+  readonly ku: readonly number[];
+  readonly kv: readonly number[];
+  /** Flat homogeneous control points [wx, wy, wz, w] of length nu * nv * 4 (row-major u, v). */
+  readonly hcp: Float64Array;
+}
+interface NurbsHullNode {
+  readonly hs: HomogSurface;
+  readonly cp: Float64Array;
+  readonly box: readonly [number, number, number, number, number, number];
+  readonly diag: number;
+  readonly c: readonly [number, number, number];
+  readonly n: readonly [number, number, number] | null;
+  children: readonly [NurbsHullNode, NurbsHullNode] | null | undefined;
+}
+const _nurbsHullRoots = new WeakMap<Nurbs, NurbsHullNode | null>();
+
+function buildHullNode(hs: HomogSurface): NurbsHullNode | null {
+  const { nu, nv, hcp } = hs, total = nu * nv, cp = new Float64Array(total * 3);
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, cx = 0, cy = 0, cz = 0;
+  for (let i = 0; i < total; i++) {
+    const ho = i * 4, po = i * 3, w = hcp[ho + 3];
+    if (!(w > 0) || !Number.isFinite(w)) return null;
+    const invW = 1 / w, x = hcp[ho] * invW, y = hcp[ho + 1] * invW, z = hcp[ho + 2] * invW;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    cp[po] = x; cp[po + 1] = y; cp[po + 2] = z;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+    cx += x; cy += y; cz += z;
+  }
+  const inv = total > 0 ? 1 / total : 0;
+  const i10 = (nu - 1) * nv * 3, i01 = (nv - 1) * 3, i11 = i10 + i01;
+  const ux = cp[i10] - cp[0] + cp[i11] - cp[i01], uy = cp[i10 + 1] - cp[1] + cp[i11 + 1] - cp[i01 + 1], uz = cp[i10 + 2] - cp[2] + cp[i11 + 2] - cp[i01 + 2];
+  const vx = cp[i01] - cp[0] + cp[i11] - cp[i10], vy = cp[i01 + 1] - cp[1] + cp[i11 + 1] - cp[i10 + 1], vz = cp[i01 + 2] - cp[2] + cp[i11 + 2] - cp[i10 + 2];
+  const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, nl = Math.hypot(nx, ny, nz);
+  const n: readonly [number, number, number] | null = Number.isFinite(nl) && nl > 1e-12 ? [nx / nl, ny / nl, nz / nl] : null;
+  return { hs, cp, box: [x0, y0, z0, x1, y1, z1], diag: Math.hypot(x1 - x0, y1 - y0, z1 - z0), c: [cx * inv, cy * inv, cz * inv], n, children: undefined };
+}
+
+function getNurbsHullRoot(s: Nurbs): NurbsHullNode | null {
+  if (_nurbsHullRoots.has(s)) return _nurbsHullRoots.get(s)!;
+  const rows = s.S.controlPoints, ws = s.S.weights, nu = rows.length, nv = nu > 0 ? rows[0].length : 0;
+  if (nu < 2 || nv < 2) { _nurbsHullRoots.set(s, null); return null; }
+  const hcp = new Float64Array(nu * nv * 4);
+  for (let i = 0, k = 0; i < nu; i++) {
+    const row = rows[i], wr = ws[i];
+    if (row.length !== nv) { _nurbsHullRoots.set(s, null); return null; }
+    for (let j = 0; j < nv; j++) {
+      const w = wr[j], p = row[j];
+      hcp[k++] = p[0] * w; hcp[k++] = p[1] * w; hcp[k++] = p[2] * w; hcp[k++] = w;
+    }
+  }
+  const root = buildHullNode({ du: s.S.degreeU, dv: s.S.degreeV, nu, nv, ku: s.S.knotsU, kv: s.S.knotsV, hcp });
+  _nurbsHullRoots.set(s, root);
+  return root;
+}
+
+/** Exact rational Boehm split of a homogeneous control-point strip along `K` at strictly interior `t`. */
+function splitHomogCurve(p: number, K: readonly number[], n: number, t: number, read: (i: number, out: Float64Array) => void) {
+  if (n < 2 || K.length !== n + p + 1 || !(t > K[p] && t < K[n])) return null;
+  let k = p, mult = 0;
+  while (k < n - 1 && K[k + 1] <= t) k++;
+  for (let i = 0; i < K.length; i++) if (K[i] === t) mult++;
+  if (mult > p) return null;
+  const ins = p - mult, kWork = K.slice(), maxN = n + ins, tmp = new Float64Array(4);
+  let cur = new Float64Array(n * 4);
+  for (let i = 0; i < n; i++) { read(i, tmp); cur.set(tmp, i * 4); }
+  for (let r = 0, curN = n; r < ins; r++, curN++, k++) {
+    const next = new Float64Array((curN + 1) * 4);
+    next.set(cur.subarray(0, (k - p + 1) * 4));
+    for (let i = k - p + 1; i <= k; i++) {
+      const denom = kWork[i + p] - kWork[i];
+      if (!(denom > 0)) return null;
+      const a = (t - kWork[i]) / denom, b = 1 - a, o = i * 4, o0 = o - 4;
+      for (let c = 0; c < 4; c++) next[o + c] = a * cur[o + c] + b * cur[o0 + c];
+    }
+    next.set(cur.subarray(k * 4, curN * 4), (k + 1) * 4);
+    kWork.splice(k + 1, 0, t);
+    cur = next;
+  }
+  const first = kWork.indexOf(t), common = first - 1;
+  if (first < p + 1 || common < 1 || common >= maxN - 1) return null;
+  return { kLo: [...kWork.slice(0, first + p), t], kHi: [t, ...kWork.slice(first)], loCount: common + 1, hiCount: maxN - common, refined: cur, common };
+}
+
+function splitHullNode(node: NurbsHullNode): readonly [NurbsHullNode, NurbsHullNode] | null {
+  if (node.children !== undefined) return node.children;
+  const { du, dv, nu, nv, ku, kv, hcp } = node.hs, cp = node.cp;
+  const chord = (i: number, j: number) => Math.hypot(cp[j] - cp[i], cp[j + 1] - cp[i + 1], cp[j + 2] - cp[i + 2]);
+  let lenU = 0, lenV = 0;
+  for (let i = 0; i < nu - 1; i++) lenU += chord(i * nv * 3, (i + 1) * nv * 3) + chord((i * nv + nv - 1) * 3, ((i + 1) * nv + nv - 1) * 3);
+  for (let j = 0; j < nv - 1; j++) lenV += chord(j * 3, (j + 1) * 3) + chord(((nu - 1) * nv + j) * 3, ((nu - 1) * nv + j + 1) * 3);
+  const splitAxis = (isU: boolean): readonly [NurbsHullNode, NurbsHullNode] | null => {
+    const p = isU ? du : dv, K = isU ? ku : kv, n = isU ? nu : nv, other = isU ? nv : nu, t = 0.5 * (K[p] + K[n]);
+    if (!(t > K[p] && t < K[n])) return null;
+    let loCount = 0, hiCount = 0, kLo: number[] | null = null, kHi: number[] | null = null;
+    let hcpLo: Float64Array | null = null, hcpHi: Float64Array | null = null;
+    for (let oIdx = 0; oIdx < other; oIdx++) {
+      const res = splitHomogCurve(p, K, n, t, (i, out) => {
+        const idx = (isU ? i * nv + oIdx : oIdx * nv + i) * 4;
+        out.set(hcp.subarray(idx, idx + 4));
+      });
+      if (!res) return null;
+      if (!hcpLo) {
+        loCount = res.loCount; hiCount = res.hiCount; kLo = res.kLo; kHi = res.kHi;
+        hcpLo = new Float64Array(loCount * other * 4); hcpHi = new Float64Array(hiCount * other * 4);
+      } else if (res.loCount !== loCount || res.hiCount !== hiCount) return null;
+      if (isU) {
+        for (let i = 0; i < loCount; i++) hcpLo.set(res.refined.subarray(i * 4, i * 4 + 4), (i * nv + oIdx) * 4);
+        for (let i = 0; i < hiCount; i++) hcpHi!.set(res.refined.subarray((res.common + i) * 4, (res.common + i + 1) * 4), (i * nv + oIdx) * 4);
+      } else {
+        hcpLo.set(res.refined.subarray(0, loCount * 4), oIdx * loCount * 4);
+        hcpHi!.set(res.refined.subarray(res.common * 4, (res.common + hiCount) * 4), oIdx * hiCount * 4);
+      }
+    }
+    if (!hcpLo || !hcpHi || !kLo || !kHi) return null;
+    const mk = (cnt: number, K2: number[], buf: Float64Array) => buildHullNode(isU ? { du, dv, nu: cnt, nv, ku: K2, kv, hcp: buf } : { du, dv, nu, nv: cnt, ku, kv: K2, hcp: buf });
+    const a = mk(loCount, kLo, hcpLo), b = mk(hiCount, kHi, hcpHi);
+    return a && b ? [a, b] : null;
+  };
+  const firstU = lenU >= lenV;
+  return (node.children = splitAxis(firstU) ?? splitAxis(!firstU));
+}
+
+function sepAlong(a: Float64Array, b: Float64Array, dx: number, dy: number, dz: number, pad: number): boolean {
+  const l = Math.hypot(dx, dy, dz);
+  if (!(l > 1e-12)) return false;
+  const x = dx / l, y = dy / l, z = dz / l;
+  let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+  for (let i = 0; i < a.length; i += 3) { const v = a[i] * x + a[i + 1] * y + a[i + 2] * z; if (v < a0) a0 = v; if (v > a1) a1 = v; }
+  for (let i = 0; i < b.length; i += 3) { const v = b[i] * x + b[i + 1] * y + b[i + 2] * z; if (v < b0) b0 = v; if (v > b1) b1 = v; }
+  return a0 > b1 + pad || b0 > a1 + pad;
+}
+
+function hullNodesSeparated(a: NurbsHullNode, b: NurbsHullNode, pad: number, depth: number, budget: { left: number }): boolean {
+  const ab = a.box, bb = b.box;
+  if (ab[0] > bb[3] + pad || bb[0] > ab[3] + pad || ab[1] > bb[4] + pad || bb[1] > ab[4] + pad || ab[2] > bb[5] + pad || bb[2] > ab[5] + pad) return true;
+  if (a.n && sepAlong(a.cp, b.cp, a.n[0], a.n[1], a.n[2], pad)) return true;
+  if (b.n && sepAlong(a.cp, b.cp, b.n[0], b.n[1], b.n[2], pad)) return true;
+  if (sepAlong(a.cp, b.cp, b.c[0] - a.c[0], b.c[1] - a.c[1], b.c[2] - a.c[2], pad)) return true;
+  if (a.n && b.n && (sepAlong(a.cp, b.cp, a.n[0] + b.n[0], a.n[1] + b.n[1], a.n[2] + b.n[2], pad) || sepAlong(a.cp, b.cp, a.n[0] - b.n[0], a.n[1] - b.n[1], a.n[2] - b.n[2], pad))) return true;
+  if (depth >= 6 || budget.left <= 0) return false;
+  budget.left--;
+  const splitA = a.diag >= b.diag, kids = splitHullNode(splitA ? a : b);
+  if (!kids) return false;
+  return splitA
+    ? hullNodesSeparated(kids[0], b, pad, depth + 1, budget) && hullNodesSeparated(kids[1], b, pad, depth + 1, budget)
+    : hullNodesSeparated(a, kids[0], pad, depth + 1, budget) && hullNodesSeparated(a, kids[1], pad, depth + 1, budget);
+}
+/**
+ * Exact hierarchical separating-axis cull on rational NURBS control-point convex hulls (valid when all weights > 0).
+ * Uses exact rational Boehm subdivision when parent hulls overlap, guaranteeing zero false culls.
+ */
+function nurbsHullsSeparated(A: Nurbs, B: Nurbs, pad: number): boolean {
+  const ha = getNurbsHullRoot(A), hb = getNurbsHullRoot(B);
+  if (!ha || !hb) return false;
+  return hullNodesSeparated(ha, hb, pad, 0, { left: 24 });
+}
 function fastEndpointSurelyOff(into: { surf: Surf }, x: P3, limit: number): boolean {
   const s = into.surf;
   if (s.kind === 'nurbs') {
@@ -662,7 +823,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     // (Broad phase: a patch whose control points keep clear of the other surface — a plane, or the infinite cylinder —
     // by broadPhasePadTol lies clear of it (the patch lies in their hull), so nothing here can find a point on both: no
     // edge on the other surface, no seed, no traced chain. The march is skipped.)
-    if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol))) return;
+    if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol)) || (A.kind === 'nurbs' && B.kind === 'nurbs' && nurbsHullsSeparated(A, B, broadPhasePadTol))) return;
     const box = (f: GFace): [XY, XY] => { const kept = marchBoxes.get(f); if (kept) return kept; const xs: number[] = [], ys: number[] = [];
       for (const ring of regionRings(f.region)) for (const g of ring) for (let i = 0; i <= 8; i++) { const q = segAtAny(g, i / 8); xs.push(q[0]); ys.push(q[1]); }
       const minX = minOf(xs), maxX = maxOf(xs), minY = minOf(ys), maxY = maxOf(ys);
@@ -1349,7 +1510,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     }
     return false;
   }
-  if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol))) return;
+  if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol)) || (A.kind === 'nurbs' && B.kind === 'nurbs' && nurbsHullsSeparated(A, B, broadPhasePadTol))) return;
   if ((A.kind === 'nurbs' || B.kind === 'nurbs') && revolutionCuts()) return;
   if (A.kind === 'nurbs' || B.kind === 'nurbs') { march(); return; }
   if (A.kind === 'plane' && B.kind === 'plane') {

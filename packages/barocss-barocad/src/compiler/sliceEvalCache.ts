@@ -563,9 +563,9 @@ function instantiateComponentBodies(cached: CachedCanonicalComponent, spec: Cano
   return cached.bodies.map((cb) => {
     const canonNodeIdx = cb.ref?.node;
     const side: Side = cb.ref?.side ?? 'solid';
-    if (spec.terminalShift && canonNodeIdx === spec.terminalShift.parentCanonIdx && side === 'solid') {
+    if (spec.terminalShift && canonNodeIdx === spec.terminalShift.parentCanonIdx) {
       const trActualIdx = spec.sortedIndices[spec.sortedIndices.length - 1];
-      return remapSliceBody(cb, spec.canonToActualId, { node: trActualIdx, side: 'solid' }, docNodes, spec.terminalShift.offset, cached.canonicalFaceNames);
+      return remapSliceBody(cb, spec.canonToActualId, { node: trActualIdx, side }, docNodes, spec.terminalShift.offset, cached.canonicalFaceNames);
     }
     const actualIdx = canonNodeIdx !== undefined ? effectiveIndices[canonNodeIdx] : undefined;
     return remapSliceBody(cb, spec.canonToActualId, actualIdx !== undefined ? { node: actualIdx, side } : undefined, docNodes, undefined, cached.canonicalFaceNames);
@@ -583,9 +583,9 @@ function normalizeEvaluatedBodiesToCanonical(
   const canonBodies = bodies.map((b) => {
     const actualIdx = b.ref?.node;
     const side: Side = b.ref?.side ?? 'solid';
-    if (spec.terminalShift && actualIdx === spec.sortedIndices[spec.sortedIndices.length - 1] && side === 'solid') {
+    if (spec.terminalShift && actualIdx === spec.sortedIndices[spec.sortedIndices.length - 1]) {
       const negOffset: [number, number, number] = [-spec.terminalShift.offset[0], -spec.terminalShift.offset[1], -spec.terminalShift.offset[2]];
-      return remapSliceBody(b, spec.actualToCanonId, { node: spec.terminalShift.parentCanonIdx, side: 'solid' }, spec.canonNodes, negOffset, actualFaceNames);
+      return remapSliceBody(b, spec.actualToCanonId, { node: spec.terminalShift.parentCanonIdx, side }, spec.canonNodes, negOffset, actualFaceNames);
     }
     const canonIdx = actualIdx !== undefined ? actualNodeToCanonIdx.get(actualIdx) : undefined;
     return remapSliceBody(b, spec.actualToCanonId, canonIdx !== undefined ? { node: canonIdx, side } : undefined, spec.canonNodes, undefined, actualFaceNames);

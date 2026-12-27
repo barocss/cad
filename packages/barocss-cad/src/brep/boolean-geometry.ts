@@ -137,6 +137,12 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
   // On a general surface every boundary is a curve in the domain; at a pole it takes the free
   // coordinate it arrives with (the pole is a whole side of the domain).
   if (s.kind === 'nurbs') {
+    // Fast exact path for boundary isocurves (e.g. offset-cavity cell grid edges): emit an exact 2D line
+    // without running tabulated() Hermite subdivision or nurbsParam inversion.
+    if (k.kind === 'param' && k.src && !s.poles.length) {
+      const isoLine = tryExactNurbsIsoLine2D(s, k.src, k.t0, k.t1, t);
+      if (isoLine) return isoLine;
+    }
     let at3: (x: number) => P3;
     let d3: ((x: number, out: Float64Array) => void) | undefined;
     if (k.kind === 'param') {
@@ -184,7 +190,7 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
     const g = (x: number): XY => gAt(x, at3(x));
     // (The source curve's interior knots as fractions of the range: its pieces' joins, D150.)
     const breaks = k.kind === 'param' && k.src ? [...new Set(k.src.knots)].map(x => (x - t0) / (t1 - t0)).filter(u => u > 0 && u < 1) : [];
-    return { kind: 'curve', f: s.exactDomainMap ? memo(g) : tabulated(s, g, gAt, at3, t0, t1, breaks, s.poles.length ? 32 : 16, hint, d3), t0, t1, src: at3, ...t, ...(k.kind !== 'param' || k.exact ? { exact: true } : {}), ...(k.kind === 'param' && k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
+    return { kind: 'curve', f: s.exactDomainMap ? memo(g) : tabulated(s, g, gAt, at3, t0, t1, breaks, s.poles.length ? 32 : 16, hint, d3, tol), t0, t1, src: at3, ...t, ...(k.kind !== 'param' || k.exact ? { exact: true } : {}), ...(k.kind === 'param' && k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
   }
   if (k.kind === 'param') {
     const at = k.at as ((t: number) => P3) & { readonly into?: (t: number, out: Float64Array) => void };
@@ -262,7 +268,52 @@ function arcNearPlane(k: Extract<Curve3, { kind: 'arc' }>, P: Plane, reach: numb
  * interpolated piece by piece; one sample's tangent averaged across such a knot put both intervals beside
  * it up to 4e-4 mm off (a bevel pair's toe edges, D150).
  */
-function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY, at3: (x: number) => P3, t0: number, t1: number, breaks: readonly number[] = [], N = 128, hint?: { p: XY }, d3?: (x: number, out: Float64Array) => void): CurveEval2 {
+function tryExactNurbsIsoLine2D(
+  s: Nurbs,
+  c: Curve,
+  t0: number,
+  t1: number,
+  t: { readonly tag?: string },
+): CurveSegment2 | null {
+  const [d0, d1] = curveDomain(c);
+  const epsDom = 1e-12 * Math.max(1, d1 - d0);
+  if (Math.abs(t0 - d0) > epsDom || Math.abs(t1 - d1) > epsDom) return null;
+  const S = s.S, cp = c.controlPoints, nU = S.controlPoints.length, nV = S.controlPoints[0].length;
+  const epsCoord = 1e-12 * (s.size + 1);
+  const sameKnots = (ck: readonly number[], sk: readonly number[], rev: boolean): boolean => {
+    const cSpan = ck[ck.length - 1] - ck[0], sSpan = sk[sk.length - 1] - sk[0];
+    if (ck.length !== sk.length || !(cSpan > 0) || !(sSpan > 0)) return false;
+    for (let i = 0; i < ck.length; i++) {
+      const sf = rev ? 1 - (sk[sk.length - 1 - i] - sk[0]) / sSpan : (sk[i] - sk[0]) / sSpan;
+      if (Math.abs((ck[i] - ck[0]) / cSpan - sf) > 1e-12) return false;
+    }
+    return true;
+  };
+  const match = (col: boolean, idx: number, rev: boolean): boolean => {
+    const n = col ? nU : nV, deg = col ? S.degreeU : S.degreeV, sk = col ? S.knotsU : S.knotsV;
+    if (c.degree !== deg || cp.length !== n || !sameKnots(c.knots, sk, rev)) return false;
+    for (let i = 0; i < n; i++) {
+      const j = rev ? n - 1 - i : i;
+      const a = cp[i], b = col ? S.controlPoints[j][idx] : S.controlPoints[idx][j];
+      const w = col ? S.weights[j][idx] : S.weights[idx][j];
+      if (Math.abs(a[0] - b[0]) > epsCoord || Math.abs(a[1] - b[1]) > epsCoord || Math.abs(a[2] - b[2]) > epsCoord || Math.abs(c.weights[i] - w) > 1e-12) return false;
+    }
+    return true;
+  };
+  const u0 = s.U[0] * s.ku, u1 = s.U[1] * s.ku, v0 = s.V[0] * s.kv, v1 = s.V[1] * s.kv;
+  const sides: readonly (readonly [boolean, number, XY, XY])[] = [
+    [true, 0, [u0, v0], [u1, v0]],
+    [true, nV - 1, [u0, v1], [u1, v1]],
+    [false, 0, [u0, v0], [u0, v1]],
+    [false, nU - 1, [u1, v0], [u1, v1]],
+  ];
+  for (const [col, idx, a, b] of sides) {
+    if (match(col, idx, false)) return { kind: 'line', a, b, exact: true, ...t } as CurveSegment2;
+    if (match(col, idx, true)) return { kind: 'line', a: b, b: a, exact: true, ...t } as CurveSegment2;
+  }
+  return null;
+}
+function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY, at3: (x: number) => P3, t0: number, t1: number, breaks: readonly number[] = [], N = 128, hint?: { p: XY }, d3?: (x: number, out: Float64Array) => void, edgeTol = 0): CurveEval2 {
   const exact = memo(g), span = t1 - t0;
   // Sample fractions: the uniform 32 with the breaks among them (adaptive subdivision refines any steep span).
   const inner = breaks.filter(b => b > 1e-9 && b < 1 - 1e-9).sort((a, b) => a - b);
@@ -282,6 +333,8 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
     const p: XY[] = [], P3s: P3[] = [], dl: (XY | null)[] = [], dr: (XY | null)[] = [];
     const lo = Math.min(t0, t1), hi = Math.max(t0, t1);
     const fit3dTol = 2 * linearToleranceMM(s.size), fit3dTol2 = fit3dTol * fit3dTol;
+    const maxOffSurf = Math.max(booleanTolerancesFromBase(10 * linearToleranceMM(s.size)).marchTol, Number.isFinite(edgeTol) && edgeTol > 0 ? 2 * edgeTol : 0);
+    const maxOffSurf2 = maxOffSurf * maxOffSurf;
     const uMin = Math.min(s.U[0] * s.ku, s.U[1] * s.ku), uMax = Math.max(s.U[0] * s.ku, s.U[1] * s.ku);
     const vMin = Math.min(s.V[0] * s.kv, s.V[1] * s.kv), vMax = Math.max(s.V[0] * s.kv, s.V[1] * s.kv);
     const domainPad = 1e-12 * (s.size + 1);
@@ -289,16 +342,46 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
     const poleReach = 1e-3 * (s.size + 1), poleReach2 = poleReach * poleReach;
     const samplePoleTol = 1e-6 * (s.size + 1), samplePoleTol2 = samplePoleTol * samplePoleTol;
     const evInto = s.evInto;
+    const uLo = s.U[0], uHi = s.U[1], vLo = s.V[0], vHi = s.V[1];
+    // Measures whether (ux, vx) differs from the box-constrained closest point of pm on S by more than fit3dTol.
+    // Curves fitted within modeling tolerance (e.g. offset-cavity cell edges) can sit slightly off S in the
+    // normal or outward-clamped boundary direction; subtracting irreducible KKT residual avoids subdividing to 2048.
     const eval3Err2 = (ux: number, vx: number, pm: P3): number => {
-      const uu = Math.min(s.U[1], Math.max(s.U[0], ux / s.ku)), vv = Math.min(s.V[1], Math.max(s.V[0], vx / s.kv));
-      if (evInto) {
+      const uu = Math.min(uHi, Math.max(uLo, ux / s.ku)), vv = Math.min(vHi, Math.max(vLo, vx / s.kv));
+      let dx: number, dy: number, dz: number;
+      const hasD1 = !!(s.d1Into && s.d1Into(uu, vv, _rateD1));
+      if (hasD1) {
+        dx = pm[0] - _rateD1[0]; dy = pm[1] - _rateD1[1]; dz = pm[2] - _rateD1[2];
+      } else if (evInto) {
         evInto(uu, vv, _abP0);
-        const dx = _abP0[0] - pm[0], dy = _abP0[1] - pm[1], dz = _abP0[2] - pm[2];
-        return dx * dx + dy * dy + dz * dz;
+        dx = pm[0] - _abP0[0]; dy = pm[1] - _abP0[1]; dz = pm[2] - _abP0[2];
+      } else {
+        const q = s.ev(uu, vv);
+        dx = pm[0] - q[0]; dy = pm[1] - q[1]; dz = pm[2] - q[2];
       }
-      const q = s.ev(uu, vv);
-      const dx = q[0] - pm[0], dy = q[1] - pm[1], dz = q[2] - pm[2];
-      return dx * dx + dy * dy + dz * dz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 <= fit3dTol2 || !hasD1 || d2 > maxOffSurf2) return d2;
+      const su0 = _rateD1[3], su1 = _rateD1[4], su2 = _rateD1[5];
+      const sv0 = _rateD1[6], sv1 = _rateD1[7], sv2 = _rateD1[8];
+      const g11 = su0 * su0 + su1 * su1 + su2 * su2, g12 = su0 * sv0 + su1 * sv1 + su2 * sv2, g22 = sv0 * sv0 + sv1 * sv1 + sv2 * sv2;
+      const det = g11 * g22 - g12 * g12;
+      if (!(g11 > 0 && g22 > 0 && det > 1e-12 * g11 * g22)) return d2;
+      const r1 = su0 * dx + su1 * dy + su2 * dz, r2 = sv0 * dx + sv1 * dy + sv2 * dz;
+      let du = (r1 * g22 - r2 * g12) / det;
+      let dv = (g11 * r2 - g12 * r1) / det;
+      // Match nurbsParam's clamped Gauss-Newton fixed point: T(u, v) = clamp((u, v) + (du, dv), domain).
+      // Re-solving 1D active-set motion along a sheared boundary (g12 != 0) disagrees with nurbsParam's
+      // fixed point and causes boundary curves to subdivide to the 2048 cap without reducing error.
+      const cu = uu + du, cv = vv + dv;
+      if (cu < uLo || cu > uHi || cv < vLo || cv > vHi) {
+        du = (cu < uLo ? uLo : cu > uHi ? uHi : cu) - uu;
+        dv = (cv < vLo ? vLo : cv > vHi ? vHi : cv) - vv;
+        const tx = su0 * du + sv0 * dv, ty = su1 * du + sv1 * dv, tz = su2 * du + sv2 * dv;
+        return tx * tx + ty * ty + tz * tz;
+      }
+      // Unconstrained tangent projection: |du*Su + dv*Sv|^2 == r1*du + r2*dv.
+      const step2 = r1 * du + r2 * dv;
+      return step2 > 0 ? step2 : 0;
     };
     const rateXYZ = (q: XY, dPx: number, dPy: number, dPz: number, towardX?: number, towardY?: number): XY | null => {
       const u = Math.min(s.U[1], Math.max(s.U[0], q[0] / s.ku)), v = Math.min(s.V[1], Math.max(s.V[0], q[1] / s.kv));
@@ -396,7 +479,6 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       }
     };
     const invKu = 1 / s.ku, invKv = 1 / s.kv;
-    const uLo = s.U[0], uHi = s.U[1], vLo = s.V[0], vHi = s.V[1];
     for (let i = 0; i <= n; i++) {
       // Linearly extrapolate Newton seed from the two prior samples so Newton converges in 1–2 steps.
       if (hint && i >= 2 && idxStepOk(F, i)) {
@@ -435,6 +517,23 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       const pm = pmCached ?? at3(xm);
       return eval3Err2(qm0, qm1, pm) > fit3dTol2;
     };
+    // Zero the normal-to-boundary derivative component on both ends of an interval whose endpoints both sit on
+    // the same surface boundary (keeping the Hermite piece strictly on that boundary), only when the clamped
+    // Hermite midpoint matches the box-constrained closest point of pm on S within fit3dTol (an arc bowing
+    // inward away from the boundary has a feasible inward KKT step and still subdivides).
+    const clampBoundaryInterval = (i: number, H: number, P0: P3, P1: P3, xm: number): boolean => {
+      const p0 = p[i], p1 = p[i + 1], rc: XY = [dr[i]![0], dr[i]![1]], lc: XY = [dl[i + 1]![0], dl[i + 1]![1]];
+      let changed = false;
+      for (let a = 0; a < 2; a++) {
+        const lo = a ? vMin : uMin, hi = a ? vMax : uMax;
+        if ((p0[a] <= lo + domainPad && p1[a] <= lo + domainPad) || (p0[a] >= hi - domainPad && p1[a] >= hi - domainPad)) {
+          if (rc[a] !== 0 || lc[a] !== 0) { rc[a] = 0; lc[a] = 0; changed = true; }
+        }
+      }
+      if (!changed || intervalOvershoots(p0, rc, p1, lc, H, P0, P1, xm)) return false;
+      dr[i] = rc; dl[i + 1] = lc;
+      return true;
+    };
     // Adaptively subdivide non-pole interior intervals where steep inverse Jacobians cause Hermite overshoot or 3D error.
     let hadNullRate = false;
     for (let i = 0; i <= n; i++) if (!dl[i] || !dr[i]) { hadNullRate = true; break; }
@@ -443,8 +542,9 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       const hFrac = F[i + 1] - F[i], H = hFrac * span, r0 = dr[i], l1 = dl[i + 1];
       if (r0 && l1) {
         if (hFrac > 1 / 32768 && F.length < 2048) {
-          const fm = 0.5 * (F[i] + F[i + 1]);
-          if (intervalOvershoots(p[i], r0, p[i + 1], l1, H, P3s[i], P3s[i + 1], t0 + span * fm)) {
+          const fm = 0.5 * (F[i] + F[i + 1]), xm = t0 + span * fm;
+          if (intervalOvershoots(p[i], r0, p[i + 1], l1, H, P3s[i], P3s[i + 1], xm)
+            && !clampBoundaryInterval(i, H, P3s[i], P3s[i + 1], xm)) {
             sampleInto(fm, false, i + 1);
             if (!dl[i + 1] || !dr[i + 1]) hadNullRate = true;
             continue;

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { subdBrep } from '@barocss/cad';
 import { boxCage } from '../src/app/primitives';
 import { nativeBodyTopology } from '../src/engine/bodyTopology';
-import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
+import { emptyDoc, leafBodies, bodyKey, withNode, type StudioDoc } from '../src/engine/doc';
+import { bodyKeyOf } from '../src/engine/partConversionState';
 import { decodeStudioFile, encodeStudioFile, readStudioFileWithCache } from '../src/engine/container';
 import { readStudioDoc } from '../src/engine/migrate';
 import { deferMasses, evaluateDoc, evaluatePart, evaluatePreview, forgetSnapshots } from '../src/engine/evaluate';
@@ -83,4 +84,46 @@ test('native encodeStudioFile -> decodeStudioFile -> readStudioDoc and instant-o
   const cachedRead = await readStudioFileWithCache(cachedBytes);
   assert.ok('doc' in cachedRead && cachedRead.cachedBodies?.length === 1);
   assert.deepEqual(cachedRead.cachedBodies[0].topology, initial.bodies[0].topology);
+});
+
+test('leafBodies and bodyKeyOf unwrap solid translate/rotate wrappers around multi-member frames without misclassifying split halves', () => {
+  const frameDoc: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'frame',
+        points: [[0, 0, 0], [20, 0, 0], [20, 20, 0]],
+        segments: [[0, 1], [1, 2]],
+        section: { kind: 'rect-tube', width: 10, height: 10, wall: 1, outerRadius: 0 },
+      },
+      { id: 'n1', kind: 'rotate', parent: { node: 0, side: 'solid' }, axis: 'z', angle: 90, pivot: [0, 0, 0] },
+      { id: 'n2', kind: 'translate', parent: { node: 1, side: 'solid' }, offset: [50, 0, 0] },
+    ],
+  };
+  const leaves = leafBodies(frameDoc.nodes);
+  assert.deepEqual(leaves, [
+    { node: 2, side: 'part0' },
+    { node: 2, side: 'part1' },
+  ]);
+  assert.deepEqual(leaves.map(r => bodyKey(r, frameDoc.nodes)), ['b2_part0', 'b2_part1']);
+  assert.equal(bodyKeyOf('n2/0', frameDoc.nodes), 'b2_part0');
+  assert.equal(bodyKeyOf('n2/1', frameDoc.nodes), 'b2_part1');
+
+  const splitSingleSideDoc: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [-5, -5], max: [5, 5] },
+      { id: 'n1', kind: 'extrude', sketch: 0, height: 10 },
+      { id: 'n2', kind: 'split', parent: { node: 1, side: 'solid' }, plane: { origin: [0, 0, 5], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'n3', kind: 'translate', parent: { node: 2, side: 'positive' }, offset: [20, 0, 0] },
+    ],
+  };
+  const splitLeaves = leafBodies(splitSingleSideDoc.nodes);
+  assert.deepEqual(splitLeaves, [
+    { node: 2, side: 'negative' },
+    { node: 3, side: 'solid' },
+  ]);
+  assert.equal(bodyKeyOf('n2/0', splitSingleSideDoc.nodes), 'b2_negative');
+  assert.equal(bodyKeyOf('n2/1', splitSingleSideDoc.nodes), 'b2_positive');
 });
