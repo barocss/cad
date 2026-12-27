@@ -349,27 +349,49 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       }
     }
     const smooth = parseStrictBool(kv.smooth, 'smooth', false);
-    let cornerR: number | undefined;
-    if (kv.corner_r !== undefined) {
-      cornerR = evalLengthExpr(kv.corner_r, env, 'pipe corner_r');
-      if (!Number.isFinite(cornerR) || cornerR <= 0) {
-        throw new Error(`pipe corner_r must be a positive finite number, got "${kv.corner_r}"`);
+    const hasCornerR = kv.corner_r !== undefined;
+    const hasBendR = kv.bend_r !== undefined;
+    if (hasCornerR && hasBendR) {
+      throw new Error('pipe cannot specify both corner_r and bend_r');
+    }
+    let explicitCornerR: number | undefined;
+    let explicitBendR: number | undefined;
+    if (hasCornerR || hasBendR) {
+      const label = hasCornerR ? 'corner_r' : 'bend_r';
+      const raw = (hasCornerR ? kv.corner_r : kv.bend_r)!;
+      const val = evalLengthExpr(raw, env, `pipe ${label}`);
+      if (!Number.isFinite(val) || val <= 0) {
+        throw new Error(`pipe ${label} must be a positive finite number, got "${raw}"`);
       }
       if (smooth) {
-        throw new Error('pipe cannot combine smooth=true with corner_r');
+        throw new Error(`pipe cannot combine smooth=true with ${label}`);
       }
-      if (cornerR <= outerR + 1e-3) {
+      if (val <= outerR + 1e-3) {
         throw new Error(
-          `pipe corner_r (${cornerR} mm) must exceed outer radius r (${outerR} mm) to prevent elbow self-intersection`,
+          `pipe ${label} (${val} mm) must exceed outer radius r (${outerR} mm) to prevent elbow self-intersection`,
         );
       }
+      if (hasCornerR) explicitCornerR = val;
+      else explicitBendR = val;
     }
-    const points3D = parsePipePathPoints3D(kv.path, env, cornerR !== undefined);
-    const curvePath: SweepCurvePath = cornerR !== undefined
-      ? buildFilletedPolylineSweepCurvePath(points3D, cornerR)
-      : smooth
-        ? buildSmoothSweepCurvePath(points3D)
-        : buildPolylineSweepCurvePath(points3D);
+    const points3D = parsePipePathPoints3D(kv.path, env, hasCornerR || hasBendR);
+    const curvePath: SweepCurvePath = explicitCornerR !== undefined
+      ? buildFilletedPolylineSweepCurvePath(points3D, explicitCornerR)
+      : explicitBendR !== undefined
+        ? buildFilletedPolylineSweepCurvePath(points3D, explicitBendR, {
+            clampToSegments: true,
+            minBendRadius: outerR + 1e-3,
+            label: 'bend_r',
+          })
+        : smooth
+          ? buildSmoothSweepCurvePath(points3D)
+          : points3D.length >= 3
+            ? buildFilletedPolylineSweepCurvePath(points3D, Number((outerR * 2.2).toPrecision(12)), {
+                clampToSegments: true,
+                minBendRadius: outerR + 1e-3,
+                label: 'bend_r',
+              })
+            : buildPolylineSweepCurvePath(points3D);
     const innerR = wall !== undefined ? outerR - wall : undefined;
     const skIdx = ctx.pushNode({
       kind: 'sketch',

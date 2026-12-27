@@ -143,21 +143,38 @@ interface RationalCubicSpan3D {
   readonly spanWidth: number;
 }
 
+export interface FilletedPolylinePathOptions {
+  /**
+   * When true, clamp each corner's tangent setback to `0.45 * min(lenIn, lenOut)` so adjacent
+   * bends never overlap (computing a per-corner effective bend radius).
+   * When false (default, used for explicit `corner_r`), reject overlapping setbacks strictly.
+   */
+  readonly clampToSegments?: boolean;
+  /** Minimum permitted effective bend radius (mm) after any segment clamping. */
+  readonly minBendRadius?: number;
+  /** Key label used in error diagnostics (default `'corner_r'`). */
+  readonly label?: string;
+}
+
 /**
  * Builds a G1/C1-continuous exact rational degree-3 NURBS `SweepCurvePath` consisting of exact
  * degree-elevated linear cubic straight legs joined by exact degree-elevated rational quadratic
- * circular corner arcs of radius `cornerR` (split into 2 sub-arcs whenever turn angle `θ > π / 2`).
+ * circular corner arcs (split into 2 sub-arcs whenever turn angle `θ > π / 2`).
  */
 export function buildFilletedPolylineSweepCurvePath(
   points3D: readonly (readonly [number, number, number])[],
   cornerR: number,
+  options?: FilletedPolylinePathOptions,
 ): SweepCurvePath {
+  const clampToSegments = options?.clampToSegments === true;
+  const label = options?.label ?? 'corner_r';
+  const minBendRadius = options?.minBendRadius;
   if (!Number.isFinite(cornerR) || cornerR <= 0) {
-    throw new Error(`path corner_r must be a positive finite number, got ${cornerR}`);
+    throw new Error(`path ${label} must be a positive finite number, got ${cornerR}`);
   }
   const n = points3D.length;
   if (n < 3) {
-    throw new Error('path with corner_r requires at least 3 points');
+    throw new Error(`path with ${label} requires at least 3 points`);
   }
   for (const pt of points3D) {
     if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) {
@@ -172,7 +189,7 @@ export function buildFilletedPolylineSweepCurvePath(
       points3D[n - 1][2] - points3D[0][2],
     ) <= 1e-6;
   if (isClosed && n < 4) {
-    throw new Error('closed path with corner_r requires at least 4 points (3 distinct vertices)');
+    throw new Error(`closed path with ${label} requires at least 4 points (3 distinct vertices)`);
   }
 
   const segLens: number[] = new Array(n - 1);
@@ -193,36 +210,50 @@ export function buildFilletedPolylineSweepCurvePath(
     readonly theta: number;
     readonly cosTheta: number;
     readonly setback: number;
+    readonly radius: number;
     readonly uIn: [number, number, number];
     readonly uOut: [number, number, number];
   }
   const computeCornerSpec = (
     uIn: [number, number, number],
     uOut: [number, number, number],
+    lenIn: number,
+    lenOut: number,
     vertexIdx: number,
   ): CornerFilletSpec | null => {
     const cosTheta = clamp(dot3(uIn, uOut), -1, 1);
     const theta = Math.acos(cosTheta);
     if (theta >= Math.PI - 1e-3) {
-      throw new Error(`path corner_r cannot fillet a 180-degree hairpin reversal at vertex ${vertexIdx}`);
+      throw new Error(`path ${label} cannot fillet a 180-degree hairpin reversal at vertex ${vertexIdx}`);
     }
-    if (theta <= 1e-4) {
+    if (clampToSegments ? cosTheta > 0.9995 : theta <= 1e-4) {
       return null;
     }
-    const setback = cornerR * Math.tan(theta / 2);
-    return { theta, cosTheta, setback, uIn, uOut };
+    const tanHalf = Math.tan(theta / 2);
+    const rawSetback = cornerR * tanHalf;
+    const maxSetback = 0.45 * Math.min(lenIn, lenOut);
+    const isClamped = clampToSegments && rawSetback > maxSetback;
+    const setback = isClamped ? maxSetback : rawSetback;
+    const radius = isClamped ? setback / tanHalf : cornerR;
+    if (minBendRadius !== undefined && (!Number.isFinite(radius) || radius <= minBendRadius)) {
+      throw new Error(
+        `path ${label}: segment adjacent to vertex ${vertexIdx} is too short for a non-self-intersecting bend `
+        + `(effective radius ${radius.toFixed(2)} mm <= minimum ${minBendRadius.toFixed(2)} mm)`,
+      );
+    }
+    return { theta, cosTheta, setback, radius, uIn, uOut };
   };
 
   const corners: (CornerFilletSpec | null)[] = new Array(n).fill(null);
   const setbacks: number[] = new Array(n).fill(0);
 
   for (let i = 1; i <= n - 2; i++) {
-    const c = computeCornerSpec(segDirs[i - 1], segDirs[i], i);
+    const c = computeCornerSpec(segDirs[i - 1], segDirs[i], segLens[i - 1], segLens[i], i);
     corners[i] = c;
     setbacks[i] = c?.setback ?? 0;
   }
   if (isClosed) {
-    const wrapCorner = computeCornerSpec(segDirs[n - 2], segDirs[0], 0);
+    const wrapCorner = computeCornerSpec(segDirs[n - 2], segDirs[0], segLens[n - 2], segLens[0], 0);
     corners[0] = wrapCorner;
     corners[n - 1] = wrapCorner;
     const wrapSetback = wrapCorner?.setback ?? 0;
@@ -230,10 +261,14 @@ export function buildFilletedPolylineSweepCurvePath(
     setbacks[n - 1] = wrapSetback;
   }
 
+  if (clampToSegments && corners.every((c) => c === null)) {
+    return buildPolylineSweepCurvePath(points3D.map((p) => [p[0], p[1], p[2]]));
+  }
+
   for (let i = 0; i < n - 1; i++) {
     if (setbacks[i] + setbacks[i + 1] > segLens[i] + 1e-6) {
       throw new Error(
-        `corner_r=${cornerR} mm is too large for segment ${i} of length ${segLens[i].toFixed(2)} mm`,
+        `${label}=${cornerR} mm is too large for segment ${i} of length ${segLens[i].toFixed(2)} mm`,
       );
     }
   }
@@ -277,7 +312,7 @@ export function buildFilletedPolylineSweepCurvePath(
     const corner = i + 1 <= n - 2 ? corners[i + 1] : isClosingCorner ? corners[0] : null;
     if (corner) {
       const pCorner = isClosingCorner ? points3D[0] : points3D[i + 1];
-      const { theta, cosTheta, setback, uIn, uOut } = corner;
+      const { theta, cosTheta, setback, radius: rCorner, uIn, uOut } = corner;
       const tStart: [number, number, number] = curPos;
       const tEnd: [number, number, number] = isClosingCorner
         ? initialStart
@@ -292,9 +327,9 @@ export function buildFilletedPolylineSweepCurvePath(
         uOut[2] - cosTheta * uIn[2],
       ]);
       const center: [number, number, number] = [
-        tStart[0] + cornerR * nIn[0],
-        tStart[1] + cornerR * nIn[1],
-        tStart[2] + cornerR * nIn[2],
+        tStart[0] + rCorner * nIn[0],
+        tStart[1] + rCorner * nIn[1],
+        tStart[2] + rCorner * nIn[2],
       ];
       const e1: [number, number, number] = [-nIn[0], -nIn[1], -nIn[2]];
       const e2: [number, number, number] = uIn;
@@ -303,8 +338,8 @@ export function buildFilletedPolylineSweepCurvePath(
       const wq = Math.cos(alpha / 2);
       const denom = 1 + 2 * wq;
       const wElev = denom / 3;
-      const rMid = cornerR / wq;
-      const arcSpanWidth = 2 * cornerR * Math.sin(alpha / 2);
+      const rMid = rCorner / wq;
+      const arcSpanWidth = 2 * rCorner * Math.sin(alpha / 2);
       const arcPointAt = (phi: number, r: number): [number, number, number] => {
         const c = Math.cos(phi);
         const s = Math.sin(phi);
@@ -318,8 +353,8 @@ export function buildFilletedPolylineSweepCurvePath(
         const phi0 = m * alpha;
         const phi1 = (m + 1) * alpha;
         const phiMid = (phi0 + phi1) / 2;
-        const q0 = m === 0 ? tStart : arcPointAt(phi0, cornerR);
-        const q2 = m === subCount - 1 ? tEnd : arcPointAt(phi1, cornerR);
+        const q0 = m === 0 ? tStart : arcPointAt(phi0, rCorner);
+        const q2 = m === subCount - 1 ? tEnd : arcPointAt(phi1, rCorner);
         const q1 = subCount === 1
           ? ([pCorner[0], pCorner[1], pCorner[2]] as [number, number, number])
           : arcPointAt(phiMid, rMid);
