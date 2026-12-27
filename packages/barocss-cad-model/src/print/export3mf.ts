@@ -250,6 +250,18 @@ export function threeMfModelOf(
   const placementError = validateThreeMfPrintFacePlacement(objectMode, placementInputs, allSameDir);
   if (placementError) return placementError;
 
+  if (options.plateMode === 'auto-layout') {
+    const planned = threeMfModelsByPlateOf(doc, parts, title, options);
+    if (typeof planned === 'string') return planned;
+    if (planned.manifest.unplaceable.length > 0) {
+      return `[PRINT_BED_UNPLACEABLE] ${planned.manifest.unplaceable.map(u => `${u.name}: ${u.message}`).join(' ')}`;
+    }
+    if (planned.plates.length > 1) {
+      return `[PRINT_MULTI_PLATE_REQUIRED] Assembly requires ${planned.plates.length} build plates; use exportMultiPlate3mf() or threeMfModelsByPlateOf().`;
+    }
+    return planned.plates[0]!.model;
+  }
+
   if (objectMode === 'component') {
     const items: ThreeMfItem[] = [];
     const sharedTransform = allSameDir && firstDir
@@ -282,18 +294,6 @@ export function threeMfModelOf(
       ...(groupedObjects ? { groupedSolids: { objects: groupedObjects, pieces: groupedPieces } } : {}),
       ...(options.thumbnail ? { thumbnail: options.thumbnail } : {}),
     };
-  }
-
-  if (options.plateMode === 'auto-layout') {
-    const planned = threeMfModelsByPlateOf(doc, parts, title, options);
-    if (typeof planned === 'string') return planned;
-    if (planned.manifest.unplaceable.length > 0) {
-      return `[PRINT_BED_UNPLACEABLE] ${planned.manifest.unplaceable.map(u => `${u.name}: ${u.message}`).join(' ')}`;
-    }
-    if (planned.plates.length > 1) {
-      return `[PRINT_MULTI_PLATE_REQUIRED] Assembly requires ${planned.plates.length} build plates; use exportMultiPlate3mf() or threeMfModelsByPlateOf().`;
-    }
-    return planned.plates[0]!.model;
   }
 
   const baseModel = {
@@ -428,10 +428,17 @@ export function threeMfModelsByPlateOf(
   const slug = sanitizePlateSlug(title);
 
   if (objectMode === 'component') {
-    const groups = [...partGroups.entries()].map(([partIndex, group]) => ({
-      id: `${partIndex}:${group.name}`,
-      group,
-    }));
+    const seenGroupIds = new Set<string>();
+    const groups = [...partGroups.values()].map(group => {
+      const baseId = group.name;
+      let id = baseId;
+      let suffix = 2;
+      while (seenGroupIds.has(id)) {
+        id = `${baseId}~${suffix++}`;
+      }
+      seenGroupIds.add(id);
+      return { id, group };
+    });
     const layout = arrangeBuildPlates(
       groups.map(({ id, group }) => ({
         id,

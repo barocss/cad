@@ -373,10 +373,15 @@ test('multi-plate build-plate auto-layout (#4948): overlapping 6-part assembly p
   assert.equal(unnamedPreview.manifest.plates[0]!.partIds.length, 2);
   assert.equal(new Set(unnamedPreview.manifest.plates[0]!.partIds).size, 2);
 
-  // Component mode preserves composite multi-material objects across plates
-  const compRes = await exportMultiPlate3mf(baseDoc, sixParts.slice(0, 3), 'comp-pack', {
+  // Component mode preserves composite multi-material objects across plates,
+  // respects plateMode: 'auto-layout' in threeMfModelOf (never bypassed by component early return),
+  // and produces byte-identical manifest & .3mf bytes when uniquely named parts are shuffled.
+  const compParts = sixParts.slice(0, 3);
+  seq = 0;
+  const compRes = await exportMultiPlate3mf(baseDoc, compParts, 'comp-pack', {
     objects: 'component',
     bedVolume: bed200,
+    plateMarginMm: 5,
     uuid,
     date: DATE,
   });
@@ -384,6 +389,61 @@ test('multi-plate build-plate auto-layout (#4948): overlapping 6-part assembly p
   assert.equal(compRes.manifest.plateCount, 1);
   assert.equal(compRes.plates[0]!.model.objectMode, 'component');
   assert.equal(compRes.plates[0]!.model.items.length, 3);
+
+  seq = 0;
+  const compResShuffled = await exportMultiPlate3mf(baseDoc, [...compParts].reverse(), 'comp-pack', {
+    objects: 'component',
+    bedVolume: bed200,
+    plateMarginMm: 5,
+    uuid,
+    date: DATE,
+  });
+  assert.ok(!('error' in compResShuffled));
+  assert.equal(compResShuffled.manifestJson, compRes.manifestJson, 'Shuffled component parts must yield identical manifest');
+  assert.deepEqual(compResShuffled.plates[0]!.bytes, compRes.plates[0]!.bytes, 'Shuffled component parts must yield byte-identical 3MF');
+
+  // Component-mode duplicate group names deduplicate cleanly (`~2`)
+  const dupCompRes = threeMfModelsByPlateOf(
+    baseDoc,
+    [
+      { doc: rectanglePart(30, 20, 10), bodies: bodiesOf(rectanglePart(30, 20, 10)), name: 'bracket' },
+      { doc: rectanglePart(30, 20, 10), bodies: bodiesOf(rectanglePart(30, 20, 10)), name: 'bracket' },
+    ],
+    'dup-comp',
+    { objects: 'component', bedVolume: bed200 },
+  );
+  assert.ok(typeof dupCompRes !== 'string');
+  assert.deepEqual(dupCompRes.manifest.plates[0]!.partIds, ['bracket', 'bracket~2']);
+
+  // threeMfModelOf with objects: 'component' AND plateMode: 'auto-layout' packs without overlap (never bypassed!)
+  const compAutoSingle = threeMfModelOf(baseDoc, compParts, 'comp-pack', {
+    objects: 'component',
+    plateMode: 'auto-layout',
+    bedVolume: bed200,
+    plateMarginMm: 5,
+  });
+  assert.ok(typeof compAutoSingle !== 'string', typeof compAutoSingle === 'string' ? compAutoSingle : '');
+  assert.equal(compAutoSingle.objectMode, 'component');
+  assert.equal(compAutoSingle.items.length, 3);
+  const compAutoBoxes = compAutoSingle.items.map(it => {
+    const compObj = compAutoSingle.objects[it.object]!;
+    assert.ok('components' in compObj && compObj.components);
+    const meshObj = compAutoSingle.objects[compObj.components[0]!.object]!;
+    assert.ok('positions' in meshObj && meshObj.positions);
+    return boxBoundsFromTransformed(Array.from(meshObj.positions), it.transform ? [...it.transform] : null);
+  });
+  for (let i = 0; i < compAutoBoxes.length; i++) {
+    for (let j = i + 1; j < compAutoBoxes.length; j++) {
+      assert.ok(xyGap(compAutoBoxes[i]!, compAutoBoxes[j]!) >= 5 - 1e-4);
+    }
+  }
+  const compAutoMultiRefusal = threeMfModelOf(baseDoc, twelveParts, 'twelve-comp', {
+    objects: 'component',
+    plateMode: 'auto-layout',
+    bedVolume: bed200,
+    plateMarginMm: 5,
+  });
+  assert.ok(typeof compAutoMultiRefusal === 'string' && compAutoMultiRefusal.includes('PRINT_MULTI_PLATE_REQUIRED'));
 
   // 3. Oversized (footprint, height, margin-only), empty geometry, and 90°-rotation + tilted printFace
   const okBox = bodiesOf(rectanglePart(10, 180, 10))[0]!.mesh.positions;
