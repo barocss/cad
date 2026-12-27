@@ -359,7 +359,7 @@ function buildPartSubDoc(
   consumersByNode: ReadonlyMap<number, ReadonlySet<number>>,
   materialByKey: ReadonlyMap<string, string>,
   forcedMaterials: Map<string, string>,
-): { subDoc: StudioDoc; usedOrigIndices: Set<number> } | null {
+): { subDoc: StudioDoc; usedOrigIndices: Set<number>; bodyCount: number; resolvedSig: string } | null {
   const nodes = doc.nodes ?? [];
   const leafEntries: BodyLookupEntry[] = [];
   for (const bid of leaf.bodyIds) {
@@ -467,6 +467,14 @@ function buildPartSubDoc(
     if (matName) forcedMaterials.set(newKey, matName);
     subBodies[newKey] = { ...(origMeta?.color ? { color: origMeta.color } : {}), name: spec.localName };
   }
+  const resolvedSig = bodySpecs
+    .map((spec) => {
+      const matName = materialByKey.get(spec.origKey);
+      const col = doc.bodies?.[spec.origKey]?.color;
+      return `${spec.localName}|${spec.side}|${matName ?? ''}|${col ?? ''}`;
+    })
+    .sort()
+    .join(';');
   // Claim trailing outer transform/mirror nodes too so flat loop skips them.
   for (const spec of bodySpecs) {
     let cur = spec.origTerminal;
@@ -492,6 +500,8 @@ function buildPartSubDoc(
       ...(doc.orings ? { orings: doc.orings } : {}),
     },
     usedOrigIndices,
+    bodyCount: bodySpecs.length,
+    resolvedSig,
   };
 }
 
@@ -584,19 +594,14 @@ export function tryDecompileInstancesSection(
     if (kids && kids.length > 0) {
       continue;
     }
-    const appSigParts: string[] = [];
     const forcedMaterials = new Map<string, string>();
     for (const bid of inst.bodyIds) {
       const entries = bodyEntriesByName.get(bid);
       if (!entries || entries.length === 0) return null;
       for (const entry of entries) {
         if (flexPipeByNode.has(entry.nodeIdx)) return null;
-        const matName = materialByKey.get(entry.key);
-        const col = doc.bodies?.[entry.key]?.color;
-        appSigParts.push(`${entry.side}|${matName ?? ''}|${col ?? ''}`);
       }
     }
-    const appSig = appSigParts.join(';');
     const built = buildPartSubDoc(doc, inst, bodyEntriesByName, consumersByNode, materialByKey, forcedMaterials);
     if (!built) return null;
     for (const idx of built.usedOrigIndices) {
@@ -607,11 +612,11 @@ export function tryDecompileInstancesSection(
       const text = decompileSubDoc(built.subDoc, forcedMaterials).trim();
       if (!text) return null;
       partBodyLines.set(inst.templateName, text.split('\n').map((l) => `  ${l}`));
-      partBodyCount.set(inst.templateName, inst.bodyIds.length);
-      partAppearanceSig.set(inst.templateName, appSig);
+      partBodyCount.set(inst.templateName, built.bodyCount);
+      partAppearanceSig.set(inst.templateName, built.resolvedSig);
     } else if (
-      partBodyCount.get(inst.templateName) !== inst.bodyIds.length ||
-      partAppearanceSig.get(inst.templateName) !== appSig
+      partBodyCount.get(inst.templateName) !== built.bodyCount ||
+      partAppearanceSig.get(inst.templateName) !== built.resolvedSig
     ) {
       return null;
     }

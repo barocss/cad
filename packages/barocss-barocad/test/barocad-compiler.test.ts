@@ -10005,4 +10005,86 @@ test('Wave 6D-1: place mirror= and pattern= enforce exact O(3)/SE(3) composition
       assert.match(dsl, /mirror=yz mirror_keep=false/);
     }
   }
+
+  // 7. Critic R2 regressions: multi-member mirrored frame keep=true + circular pattern
+  // and back-to-back frame_base_plate compiles sharing COMPONENT_EVAL_LRU without face-prefix leakage.
+  const r2Cases: readonly (readonly [string, string, number])[] = [
+    [
+      'R2_frame3_plain_keep_true_circ2',
+      [
+        'part truss:',
+        '  frame f path=[[0,0,0],[0,0,300],[220,0,300],[220,0,0]] segments=[[0,1],[1,2],[2,3]] profile=rect size=[40,40] wall=3 corner=miter',
+        'place truss as t at=[100,-50,10] rot=[15,20,30] mirror=yz mirror_keep=true pattern=circular(count=2, axis=z, span=360, center=[50,0,0])',
+      ].join('\n'),
+      12,
+    ],
+    [
+      'R2_frame3b_keep_false_circ2',
+      [
+        'part truss_b:',
+        '  frame f path=[[0,0,0],[0,0,300],[220,0,300],[220,0,0]] segments=[[0,1],[1,2],[2,3]] profile=rect size=[40,40] wall=3 corner=miter',
+        '  gusset g on f point=1 legs=[70,70] t=5 clip=10',
+        '  end_cap c on f member=2 end=end fit=over t=4',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        'place truss_b as tb at=[100,-50,10] rot=[15,20,30] mirror=yz mirror_keep=false pattern=circular(count=2, axis=z, span=360, center=[50,0,0])',
+      ].join('\n'),
+      12,
+    ],
+    [
+      'R2_frame3b_keep_true_circ2',
+      [
+        'part truss_b:',
+        '  frame f path=[[0,0,0],[0,0,300],[220,0,300],[220,0,0]] segments=[[0,1],[1,2],[2,3]] profile=rect size=[40,40] wall=3 corner=miter',
+        '  gusset g on f point=1 legs=[70,70] t=5 clip=10',
+        '  end_cap c on f member=2 end=end fit=over t=4',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        'place truss_b as tb at=[100,-50,10] rot=[15,20,30] mirror=yz mirror_keep=true pattern=circular(count=2, axis=z, span=360, center=[50,0,0])',
+      ].join('\n'),
+      24,
+    ],
+    [
+      'R1_3E_keep_true_after_no_mirror_lru',
+      [
+        'part leg:',
+        '  frame f path=[[0,0,0],[0,0,300],[200,0,150],[0,0,150]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt',
+        '  gusset g on f point=3 members=[0,1] along=1 legs=[80,60] t=5 clip=12',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        '  weld_bead wb1 on f member=1 end=end leg=3',
+        '  weld_bead wb2 on f gusset=g leg=3',
+        'place leg as l at=[15,-20,10] rot=[25,35,45] mirror=yz mirror_keep=true',
+      ].join('\n'),
+      12,
+    ],
+  ];
+  for (const [label, src, expectedBodies] of r2Cases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expectedBodies, `${label} body count mismatch`);
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dsl);
+    assert.equal(c2.ok, true, `${label} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}\n---\n${dsl}`);
+    if (!c2.ok) continue;
+    assert.equal(c2.evalResult!.bodies.length, expectedBodies, `${label} recompile body count mismatch`);
+    const unionBounds = (bs: NonNullable<typeof c1.evalResult>['bodies']) => {
+      const min: [number, number, number] = [Infinity, Infinity, Infinity];
+      const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      for (const b of bs) {
+        for (let k = 0; k < 3; k++) {
+          min[k] = Math.min(min[k], b.mesh.bounds.min[k]);
+          max[k] = Math.max(max[k], b.mesh.bounds.max[k]);
+        }
+      }
+      return { min, max };
+    };
+    const u1 = unionBounds(c1.evalResult!.bodies);
+    const u2 = unionBounds(c2.evalResult!.bodies);
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(u1.min[k] - u2.min[k]) <= 1e-6, `${label} min[${k}] drift: ${u1.min[k]} vs ${u2.min[k]}`);
+      assert.ok(Math.abs(u1.max[k] - u2.max[k]) <= 1e-6, `${label} max[${k}] drift: ${u1.max[k]} vs ${u2.max[k]}`);
+    }
+  }
 });
