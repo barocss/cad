@@ -80,22 +80,57 @@ export function resolveSheetFrame(body: SliceBody): SheetFrame {
   const chosen = topNormal ?? fallbackNormal ?? [0, 0, 1];
   const n = normalize3([chosen[0], chosen[1], chosen[2]]);
 
-  let uAxis: readonly [number, number, number];
-  let vAxis: readonly [number, number, number];
+  let seedU: readonly [number, number, number];
+  let seedV: readonly [number, number, number];
+  let axisAligned = true;
   if (Math.abs(n[2]) > 0.99) {
-    uAxis = [1, 0, 0];
-    vAxis = [0, 1, 0];
+    seedU = [1, 0, 0];
+    seedV = [0, 1, 0];
   } else if (Math.abs(n[1]) > 0.99) {
-    uAxis = [1, 0, 0];
-    vAxis = [0, 0, 1];
+    seedU = [1, 0, 0];
+    seedV = [0, 0, 1];
   } else if (Math.abs(n[0]) > 0.99) {
-    uAxis = [0, 1, 0];
-    vAxis = [0, 0, 1];
+    seedU = [0, 1, 0];
+    seedV = [0, 0, 1];
   } else {
-    const seed: [number, number, number] = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
-    const nds = dot3(seed, n);
-    uAxis = normalize3([seed[0] - n[0] * nds, seed[1] - n[1] * nds, seed[2] - n[2] * nds]);
-    vAxis = normalize3(cross3(n, uAxis));
+    axisAligned = false;
+    const rawSeed: [number, number, number] = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+    const nds = dot3(rawSeed, n);
+    seedU = normalize3([rawSeed[0] - n[0] * nds, rawSeed[1] - n[1] * nds, rawSeed[2] - n[2] * nds]);
+    seedV = normalize3(cross3(n, seedU));
+  }
+
+  // Derive uAxis from the plate's own perpendicular side/90°-leg face normals so arbitrary in-plane yaw
+  // (e.g. rot=[0,0,30], rot=[30,45,60]) stays locked before and after flanges remove individual sides.
+  let bestU: readonly [number, number, number] | undefined;
+  let bestAbsU = -1;
+  let bestTie = -Infinity;
+  for (let i = 0; i < body.mesh.faces.length; i++) {
+    const f = body.mesh.faces[i];
+    if (f.kind !== 'plane' || !f.normal) continue;
+    const baseName = (f.name ?? '').split('#')[0];
+    if (!isPlateSideFace(baseName) && !isLegFace(baseName)) continue;
+    const fn = f.normal;
+    const nd = dot3(fn, n);
+    if (Math.abs(nd) > 0.1) continue;
+    const p: [number, number, number] = [fn[0] - n[0] * nd, fn[1] - n[1] * nd, fn[2] - n[2] * nd];
+    const pLen = Math.hypot(p[0], p[1], p[2]);
+    if (pLen < 1e-6) continue;
+    let cand: readonly [number, number, number] = [p[0] / pLen, p[1] / pLen, p[2] / pLen];
+    if (dot3(cand, seedU) < 0) cand = [-cand[0], -cand[1], -cand[2]];
+    const absU = dot3(cand, seedU);
+    const vCand = normalize3(cross3(n, cand));
+    const tie = dot3(vCand, seedV);
+    if (absU > bestAbsU + 1e-6 || (Math.abs(absU - bestAbsU) <= 1e-6 && tie > bestTie)) {
+      bestAbsU = absU;
+      bestTie = tie;
+      bestU = cand;
+    }
+  }
+  const uAxis = bestU ?? seedU;
+  let vAxis = normalize3(cross3(n, uAxis));
+  if (axisAligned && dot3(vAxis, seedV) < 0) {
+    vAxis = [-vAxis[0], -vAxis[1], -vAxis[2]];
   }
 
   let minU = Infinity;
@@ -117,24 +152,20 @@ export function resolveSheetFrame(body: SliceBody): SheetFrame {
   return { normal: n, uAxis, vAxis, centerU, centerV };
 }
 
-/** Maps front/back/left/right onto an in-plane unit direction for arbitrary xy/xz/yz/tilted sheet planes. */
+/** Maps front/back/left/right onto the sheet frame's own orthonormal (uAxis, vAxis) basis. */
 export function resolveSheetEdgeDirVec(lower: string, frame: SheetFrame): readonly [number, number, number] | undefined {
-  const raw = SHEET_DIR_VECTORS[lower];
-  if (!raw) return undefined;
-  const nd = dot3(raw, frame.normal);
-  if (Math.abs(nd) > 0.9) {
-    const sign = lower === 'right' || lower === 'back' || lower === 'bottom' ? -1 : 1;
-    return [frame.vAxis[0] * sign, frame.vAxis[1] * sign, frame.vAxis[2] * sign];
+  switch (lower) {
+    case 'front':
+      return frame.uAxis;
+    case 'back':
+      return [-frame.uAxis[0], -frame.uAxis[1], -frame.uAxis[2]];
+    case 'left':
+      return frame.vAxis;
+    case 'right':
+      return [-frame.vAxis[0], -frame.vAxis[1], -frame.vAxis[2]];
+    default:
+      return SHEET_DIR_VECTORS[lower];
   }
-  if (Math.abs(nd) > 0.05) {
-    const proj: [number, number, number] = [
-      raw[0] - frame.normal[0] * nd,
-      raw[1] - frame.normal[1] * nd,
-      raw[2] - frame.normal[2] * nd,
-    ];
-    if (Math.hypot(proj[0], proj[1], proj[2]) > 1e-6) return normalize3(proj);
-  }
-  return raw;
 }
 
 /** Picks the best straight sheet edge for semantic tokens ("top" | "front" | "back" | "left" | "right"). */
@@ -180,7 +211,7 @@ export function pickSemanticSheetEdge(
   if (!dirVec) return undefined;
 
   let bestEdge: SliceBody['mesh']['edges'][number] | undefined;
-  let bestPriority = -1;
+  let bestPriority = -2;
   let bestScore = -Infinity;
   for (const e of edges) {
     const f0 = body.mesh.faces[e.faces[0]];
@@ -195,12 +226,15 @@ export function pickSemanticSheetEdge(
     const otherBase = (other.name ?? '').split('#')[0];
     const isOtherTop = dot3(other.normal!, frame.normal) > 0.95;
     const isOtherBottom = dot3(other.normal!, frame.normal) < -0.95;
-    // Strictly prefer base-plate perimeter edges (plateSide|top / plateSide|bottom) over bent flange .tip/.leg rims.
+    const isInternalCutOrTrim =
+      isCutSideFace(sideBase) || isTrimFace(sideBase) || isCutSideFace(otherBase) || isTrimFace(otherBase);
+    // Strictly prefer base-plate perimeter edges over bent flange .tip rims, and .tip rims over internal cut/trim seams.
     let priority = 0;
     if (isPlateSideFace(sideBase) && isPlateTopFace(otherBase) && isOtherTop) priority = 4;
     else if (isPlateSideFace(sideBase) && isPlateBottomFace(otherBase) && isOtherBottom) priority = 3;
-    else if (!isTipFace(sideBase) && !isTipFace(otherBase) && !isLegFace(sideBase) && isOtherTop) priority = 2;
-    else if (!isTipFace(sideBase) && !isTipFace(otherBase) && isOtherTop) priority = 1;
+    else if (!isInternalCutOrTrim && !isTipFace(sideBase) && !isTipFace(otherBase) && !isLegFace(sideBase) && isOtherTop) priority = 2;
+    else if (!isInternalCutOrTrim && !isTipFace(sideBase) && !isTipFace(otherBase) && isOtherTop) priority = 1;
+    else if (isInternalCutOrTrim) priority = -1;
     const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]);
     const midProj = dot3([(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2, (e.a[2] + e.b[2]) / 2], dirVec);
     const score = (isOtherTop ? 1e4 : isOtherBottom ? -1e4 : 0) + len * 100 + midProj;

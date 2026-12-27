@@ -7944,6 +7944,46 @@ test('4-flange miter tray picks base-plate edge=right and supports xy/xz/yz/tilt
       'flange sh edge=front len=20 angle=90 corner=miter',
       'corner_relief sh type=circular size=4 edge=back_right',
     ].join('\n')],
+    ['yaw-rot-z30', [
+      'sketch s on xy:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5 rot=[0, 0, 30]',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'hem sh edge=left type=closed len=10',
+      'corner_relief sh type=circular size=4',
+    ].join('\n')],
+    ['tilted-yaw-rot30-45-60-at', [
+      'sketch s on xy:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5 rot=[30, 45, 60] at=[100, -50, 25]',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'hem sh edge=left type=closed len=10',
+      'corner_relief sh type=circular size=4',
+    ].join('\n')],
+    ['yaw-rot-z30-front-back', [
+      'sketch s on xy:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5 rot=[0, 0, 30]',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'hem sh edge=back type=closed len=10',
+    ].join('\n')],
+    ['tilted-yaw-rot30-45-60-at-front-back', [
+      'sketch s on xy:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5 rot=[30, 45, 60] at=[100, -50, 25]',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'hem sh edge=back type=closed len=10',
+    ].join('\n')],
+    ['4-flange-plus-5th-return-flange-front', [
+      'sketch s on xy:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5',
+      'flange sh edge=front len=25 angle=90 corner=miter',
+      'flange sh edge=back len=25 angle=90 corner=miter',
+      'flange sh edge=left len=25 angle=90 corner=miter',
+      'flange sh edge=right len=25 angle=90 corner=miter',
+      'flange sh edge=front len=10 angle=90',
+    ].join('\n')],
   ];
 
   for (const [label, src] of orientedCases) {
