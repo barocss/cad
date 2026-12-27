@@ -6,6 +6,7 @@ export type {
   BarocadCompileResult,
   BarocadCompileSuccess,
   BarocadFaceDirection,
+  BarocadFlexPipeSpec,
   BarocadGearInstanceSpec,
   BarocadGearMeshingPeerSpec,
   BarocadMateKind,
@@ -34,6 +35,13 @@ export type {
 } from './types.js';
 
 export { evaluateBarocadExpr } from './expr.js';
+export {
+  solveFlexPipeCenterline,
+  splitCubicBezierMid,
+  type FlexPipeCenterlineResult,
+  type FlexPipeCubicBezier,
+  type FlexPipeSolverInput,
+} from './flexPipeSolver.js';
 export {
   buildBarocadDownloadFilename,
   compileBarocad,

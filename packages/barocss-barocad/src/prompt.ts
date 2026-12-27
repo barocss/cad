@@ -47,7 +47,7 @@ BaroCAD v10 DSL Grammar:
   bevel_gear <id> teeth=<N> mate_teeth=<M> module=<m> [face=<e>] [bore=<e>] [pressure_angle=20] [shaft_angle=90] [mate=<gId>] [axis=x|y|z] [at=...] [rot=...] | worm_wheel <id> teeth=<N> module=<m> starts=<1..4> [d1=<e>] [hand=right|left] [face=<e>] [bore=<e>] [axis=x|y|z] [at=...] [rot=...]
   worm <id> module=<m> starts=<1..4> length=<e> wheel=<wId> [form=ZA] [bore=<e>] [phase=<deg>] [axis=x|y|z] [at=...] [rot=...] | cam <id> base_r=<e> lift=<e> h=<e> [profile=harmonic|cycloidal|dwell] [bore=<e>] [follower=roller|flat] [roller=<e>] [axis=x|y|z] [at=...] [rot=...]
   bolt <id> size="M3..M20" length=<e> [head=hex|socket|button] [modelled=true|false] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...] | nut <id> size="M3..M20" [modelled=true|false] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  pipe <id> path=[[x,y,z], ...] r=<e> [wall=<t>] [corner_r=<e> | smooth=true] [at=...] [rot=...] [color=...] [material=...]
+  pipe <id> path=[[x,y,z], ...] r=<e> [wall=<t>] [corner_r=<e> | smooth=true] [at=...] [rot=...] [color=...] [material=...] | flex_pipe <id> from=[pA][x,y,z] to=[pB][x,y,z] r=<e> [wall=<t>] [length=<e>] [sag=<e>] [dir_from=...] [dir_to=...] [min_bend_r=<e>]
   helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false] [at=...] [rot=...] [color=...] [material=...]
   thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]
   emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] | engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]]   # text supports ASCII A-Z/0-9, Korean Hangul 가-힣, and CAD symbols ° Ø ± × # ( ) [ ] = + - * / . , : % _

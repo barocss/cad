@@ -5,8 +5,9 @@ import {
   evaluateBarocadExprDetailed,
   getOrAttachEnvSymbols,
 } from '../expr.js';
-import type { BarocadCheckResult, BarocadMaterialDef, BarocadParam } from '../types.js';
+import type { BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
+import { tryEmitFlexPipeStatement } from './flexPipeBuilders.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
@@ -143,6 +144,7 @@ export interface GeometryEmitterState {
   readonly pendingGearsByExtrudeIdx: Map<number, PendingGearPrim>;
   readonly pendingRacksByExtrudeIdx: Map<number, PendingRackPrim>;
   readonly bearingRowsMap: Map<string, BarocadBearingRow>;
+  readonly flexPipesList: BarocadFlexPipeSpec[];
   readonly errors: string[];
   readonly sliceCtx: SliceEvaluatorContext;
 }
@@ -781,6 +783,9 @@ export function emitGeometryLines(
         continue;
       }
 
+      if (tryEmitFlexPipeStatement(text, env, scope, sliceCtx, localBodies, state.flexPipesList)) {
+        continue;
+      }
       if (tryEmitPrimitiveOrPipeDomeStrut(text, env, scope, sliceCtx, localBodies)) {
         continue;
       }

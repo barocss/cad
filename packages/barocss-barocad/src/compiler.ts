@@ -6,6 +6,7 @@ import {
 } from './compiler/assemblyAndRepeat.js';
 import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import { buildCompiledGearsList, solveGearAndRackPhases } from './compiler/gearRackPhaseSolver.js';
+import { resolveCompiledFlexPipes } from './compiler/flexPipeBuilders.js';
 import { emitGeometryLines, type GeometryEmitterState } from './compiler/geometryScopeEmitter.js';
 import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js';
 import {
@@ -26,6 +27,7 @@ import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/ty
 import type {
   BarocadCheckResult,
   BarocadCompileResult,
+  BarocadFlexPipeSpec,
   BarocadMaterialDef,
   BarocadParam,
 } from './types.js';
@@ -61,6 +63,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
   const pendingRacksByExtrudeIdx = new Map<number, PendingRackPrim>();
   const bearingRowsMap = new Map<string, BarocadBearingRow>();
+  const flexPipesList: BarocadFlexPipeSpec[] = [];
   const partsList: string[] = [];
 
   const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap);
@@ -81,6 +84,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     pendingGearsByExtrudeIdx,
     pendingRacksByExtrudeIdx,
     bearingRowsMap,
+    flexPipesList,
     errors,
     sliceCtx,
   };
@@ -142,6 +146,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     params,
   );
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
+  const resolvedFlexPipes = resolveCompiledFlexPipes(flexPipesList, emittedBodies, doc.nodes);
 
   const evalRes = evaluateBarocadDocCached(doc);
   if (!evalRes.ok || evalRes.bodies.length === 0) {
@@ -179,6 +184,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     materials: materialsList,
     mates: matesList,
     gears: gearsList,
+    flexPipes: resolvedFlexPipes,
     studies: studiesList,
     ...(renderSpec ? { render: renderSpec } : {}),
     nodeCount: doc.nodes.length,

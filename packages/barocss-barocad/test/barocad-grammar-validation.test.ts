@@ -1448,3 +1448,27 @@ test('Wave 3 sheet-metal validation: duplicate IDs/aliases, dimensions, bounds, 
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
 });
+
+test('Wave 4 flex_pipe validation: taut length < chord, kink min_bend_r, wall bounds, duplicates, and dimensions', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    ['flex_pipe c from=[0,0,0] to=[100,0,0] r=3 length=80', /must be >= chord distance/],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 length=140 dir_from=[0,0,1] dir_to=[0,0,-1] min_bend_r=50', /violates min_bend_r/],
+    ['flex_pipe c from=[0,0,0] to=[100,0,0] r=3 length=160 dir_from=[-1,0,0] dir_to=[1,0,0] min_bend_r=50', /violates min_bend_r/],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 wall=3', /0 < wall < r - 0\.1/],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 wall=2.95', /0 < wall < r - 0\.1/],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3\nflex_pipe c from=[0,10,0] to=[80,10,0] r=3', /Duplicate body identifier "c"/],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3deg', /Dimension mismatch/i],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 length=100deg', /Dimension mismatch/i],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 sag=5deg', /Dimension mismatch/i],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 min_bend_r=5deg', /Dimension mismatch/i],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 dir_from=[0,0,0]', /non-zero direction vector/],
+    ['flex_pipe c from=[0,0,0] to=[0,0,0] r=3', /chord distance must be >= 0\.001/],
+    ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 bogus=1', /Unknown|Unexpected|Unsupported|Invalid|not allowed/i],
+  ];
+
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});
