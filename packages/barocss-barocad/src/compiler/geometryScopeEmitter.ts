@@ -381,6 +381,9 @@ export function emitGeometryLines(
       const matMatch = text.match(/^material\s+([A-Za-z_][A-Za-z0-9_-]*)\b(.*)$/i);
       if (matMatch) {
         const [, name, rest] = matMatch;
+        if (state.materialsMap.has(name)) {
+          throw new Error(`Duplicate material name "${name}"`);
+        }
         const kv = parseKvArgs(rest);
         assertAllowedKvKeys(kv, VALID_MATERIAL_KEYS, 'material');
         const baseRaw = kv.base ?? kv.color;

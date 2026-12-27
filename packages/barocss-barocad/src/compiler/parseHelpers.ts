@@ -560,7 +560,7 @@ export function parseColor(raw: string | undefined): string | undefined {
     (t.startsWith("'") && t.endsWith("'") && t.length >= 2);
   const unquoted = isQuoted ? (parseQuotedString(t) ?? '').trim() : t;
   if (!/^#[0-9a-fA-F]{3,8}$/.test(unquoted)) {
-    throw new Error(`Invalid color "${raw}" (expected "#RGB" or "#RRGGBB")`);
+    throw new Error(`Invalid color "${unquoted}" (expected "#RGB" or "#RRGGBB")`);
   }
   return unquoted;
 }

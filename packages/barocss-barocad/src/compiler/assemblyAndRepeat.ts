@@ -100,6 +100,7 @@ export function partitionBarocadSourceLines(
   let skipRejectedTopRepeatIndent: number | null = null;
   let currentStudy: StudyBlock | null = null;
   let inRenderBlock = false;
+  let seenRenderBlock = false;
   let skipRejectedBlock = false;
   const allRepeatBlocks: NestedRepeatBlock[] = [];
 
@@ -269,6 +270,12 @@ export function partitionBarocadSourceLines(
       skipRejectedSubRepeatIndent = null;
 
       if (/^render\s*:$/i.test(text)) {
+        if (seenRenderBlock) {
+          errors.push(`Line ${lineNo}: Duplicate render: block (only one render: block is allowed per script)`);
+          skipRejectedBlock = true;
+          continue;
+        }
+        seenRenderBlock = true;
         inRenderBlock = true;
         continue;
       }
