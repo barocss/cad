@@ -10,7 +10,8 @@ import { emptyDoc, rectanglePart, type StudioDoc } from '../src/engine/doc';
 import { withLook } from '../src/app/bodies';
 import { crc32 } from '../src/io/zip';
 import { write3mf, type ThreeMfModel } from '../src/print/threemf';
-import { rotationToUp, threeMfModelOf } from '../src/print/export3mf';
+import { arrangeBuildPlates } from '../src/print/buildPlateLayout';
+import { exportMultiPlate3mf, rotationToUp, threeMfModelOf, threeMfModelsByPlateOf } from '../src/print/export3mf';
 
 // AM5 (D76): 3MF written by our own code, read back by an independent reader — Node's zlib (inflate, CRC-32) and this
 // file's own ZIP and XML scanning, not the writer's — and by Python's zipfile and ElementTree when Python is there.
@@ -237,4 +238,274 @@ test('#4478: write3mf rejects non-finite, Float32-overflow vertex coordinates an
     items: [{ object: 0 }],
   });
   assert.ok('error' in oobIndex, 'expected structured error for out-of-range triangle index');
+});
+
+function boxBoundsFromTransformed(v: number[], m: number[] | null) {
+  const pts = pointsOf(v, m);
+  return {
+    min: [0, 1, 2].map(a => Math.min(...pts.map(p => p[a]))) as [number, number, number],
+    max: [0, 1, 2].map(a => Math.max(...pts.map(p => p[a]))) as [number, number, number],
+  };
+}
+
+function xyGap(
+  a: { min: readonly number[]; max: readonly number[] },
+  b: { min: readonly number[]; max: readonly number[] },
+): number {
+  const dx = Math.max(b.min[0] - a.max[0], a.min[0] - b.max[0], 0);
+  const dy = Math.max(b.min[1] - a.max[1], a.min[1] - b.max[1], 0);
+  return Math.hypot(dx, dy);
+}
+
+test('multi-plate build-plate auto-layout (#4948): overlapping 6-part assembly packs with 0 overlaps & exact gaps, 12-part assembly splits deterministically across 2 plates with manifest, oversized/empty parts reported unplaceable, orientation/determinism/refusals verified', async () => {
+  // 1. Overlapping 6-part assembly (all centered at [0,0] in authored coords) -> 1 plate, 0 overlaps, >= 5 mm gap, z=0 grounded
+  const sixParts = Array.from({ length: 6 }, (_, i) => {
+    const doc = rectanglePart(60 - i * 4, 40, 12);
+    return { doc, bodies: bodiesOf(doc), name: `part_${i + 1}` };
+  });
+  const baseDoc: StudioDoc = { ...sixParts[0]!.doc, printer: 'fdm-256' };
+  const sixExport = await exportMultiPlate3mf(baseDoc, sixParts, 'six-pack', {
+    plateMarginMm: 5,
+    uuid,
+    date: DATE,
+  });
+  assert.ok(!('error' in sixExport), 'error' in sixExport ? sixExport.error : '');
+  assert.equal(sixExport.manifest.plateCount, 1);
+  assert.equal(sixExport.manifest.unplaceable.length, 0);
+  assert.equal(sixExport.plates[0]!.partIds.length, 6);
+  const z0 = readZip(sixExport.plates[0]!.bytes);
+  assert.ok(z0.has('Metadata/plate-manifest.json'), '3MF archive must embed Metadata/plate-manifest.json');
+  const embeddedManifest = JSON.parse(new TextDecoder().decode(z0.get('Metadata/plate-manifest.json')!));
+  assert.deepEqual(embeddedManifest, sixExport.manifest);
+  const m0 = readModel(z0);
+  const placedBoxes = m0.items.map((item, idx) => {
+    const obj = m0.objects.find(o => o.id === item.objectid)!;
+    // Closed-form volume & outward signed orientation preserved for every part (det(R) === +1)
+    const vol = volumeOf(obj.v, obj.t, item.transform);
+    assert.ok(vol > 0, `Expected positive signed volume for item ${idx}, got ${vol}`);
+    const b = boxBoundsFromTransformed(obj.v, item.transform);
+    assert.ok(Math.abs(b.min[2]) < 1e-6, `Expected minZ=0, got ${b.min[2]}`);
+    assert.ok(b.min[0] >= 5 - 1e-6 && b.max[0] <= 251 + 1e-6, `X out of bed margin: ${JSON.stringify(b)}`);
+    assert.ok(b.min[1] >= 5 - 1e-6 && b.max[1] <= 251 + 1e-6, `Y out of bed margin: ${JSON.stringify(b)}`);
+    assert.ok(b.max[2] <= 256 + 1e-6, `Z out of bed height: ${JSON.stringify(b)}`);
+    return b;
+  });
+  for (let i = 0; i < placedBoxes.length; i++) {
+    for (let j = i + 1; j < placedBoxes.length; j++) {
+      const gap = xyGap(placedBoxes[i]!, placedBoxes[j]!);
+      assert.ok(gap >= 5 - 1e-4, `Expected >= 5 mm gap between ${i} and ${j}, got ${gap}`);
+    }
+  }
+  // Exact sum of closed-form volumes: sum_{i=0..5} (60 - 4i) * 40 * 12 = 144000 mm^3
+  const sumVol = m0.items.reduce((acc, item) => {
+    const obj = m0.objects.find(o => o.id === item.objectid)!;
+    return acc + volumeOf(obj.v, obj.t, item.transform);
+  }, 0);
+  assert.ok(Math.abs(sumVol - 144000) < 1e-3, `Expected 144000 mm^3 total volume, got ${sumVol}`);
+
+  // Single-plate auto-layout mode on threeMfModelOf returns plate 0 cleanly; preserve mode stays unchanged
+  const autoSingle = threeMfModelOf(baseDoc, sixParts, 'six-pack', { plateMode: 'auto-layout', plateMarginMm: 5 });
+  assert.ok(typeof autoSingle !== 'string');
+  assert.equal(autoSingle.items.length, 6);
+  const preserveDoc = threeMfModelOf(baseDoc, sixParts.slice(0, 1), 'single');
+  assert.ok(typeof preserveDoc !== 'string');
+  assert.equal(preserveDoc.items.length, 1);
+
+  // 2. 12-part assembly exceeding 1 bed -> deterministic 2-plate split + manifest (including unnamed PartBodies dedup!)
+  const twelveParts = Array.from({ length: 12 }, (_, i) => {
+    const doc = rectanglePart(75, 55, 10);
+    return { doc, bodies: bodiesOf(doc), name: `tile_${String(i + 1).padStart(2, '0')}` };
+  });
+  const bed200: readonly [number, number, number] = [200, 200, 180];
+  seq = 0;
+  const run1 = await exportMultiPlate3mf(baseDoc, twelveParts, 'twelve-tiles', {
+    bedVolume: bed200,
+    plateMarginMm: 5,
+    uuid,
+    date: DATE,
+  });
+  assert.ok(!('error' in run1), 'error' in run1 ? run1.error : '');
+  assert.equal(run1.manifest.plateCount, 2);
+  assert.equal(run1.manifest.unplaceable.length, 0);
+  const allPlacedIds = run1.manifest.plates.flatMap(p => p.partIds).sort();
+  assert.equal(allPlacedIds.length, 12);
+  assert.equal(new Set(allPlacedIds).size, 12);
+  for (const plate of run1.manifest.plates) {
+    assert.ok(plate.utilizationPct > 0 && plate.utilizationPct <= 100);
+    assert.equal(plate.partIds.length, plate.placements.length);
+  }
+  // Determinism check: identical bytes across repeated runs AND shuffled input order
+  seq = 0;
+  const run2 = await exportMultiPlate3mf(baseDoc, twelveParts, 'twelve-tiles', {
+    bedVolume: bed200,
+    plateMarginMm: 5,
+    uuid,
+    date: DATE,
+  });
+  assert.ok(!('error' in run2));
+  assert.equal(run1.manifestJson, run2.manifestJson);
+  assert.deepEqual(run1.plates[0]!.bytes, run2.plates[0]!.bytes);
+  assert.deepEqual(run1.plates[1]!.bytes, run2.plates[1]!.bytes);
+
+  const shuffled = [...twelveParts].reverse();
+  const previewShuffled = threeMfModelsByPlateOf(baseDoc, shuffled, 'twelve-tiles', {
+    bedVolume: bed200,
+    plateMarginMm: 5,
+  });
+  assert.ok(typeof previewShuffled !== 'string');
+  assert.equal(previewShuffled.manifestJson, run1.manifestJson, 'Shuffled inputs must yield byte-identical manifest');
+
+  // Multi-plate refusal on single-file threeMfModelOf auto-layout mode (never silently drops plate 1)
+  const spilledSingle = threeMfModelOf(baseDoc, twelveParts, 'twelve-tiles', {
+    bedVolume: bed200,
+    plateMarginMm: 5,
+    plateMode: 'auto-layout',
+  });
+  assert.ok(typeof spilledSingle === 'string' && spilledSingle.includes('PRINT_MULTI_PLATE_REQUIRED'));
+
+  // Unnamed duplicate PartBodies entries deduplicate cleanly without overwriting
+  const unnamedTwo = [
+    { doc: rectanglePart(30, 20, 10), bodies: bodiesOf(rectanglePart(30, 20, 10)) },
+    { doc: rectanglePart(30, 20, 10), bodies: bodiesOf(rectanglePart(30, 20, 10)) },
+  ];
+  const unnamedPreview = threeMfModelsByPlateOf(baseDoc, unnamedTwo, 'unnamed', { bedVolume: bed200 });
+  assert.ok(typeof unnamedPreview !== 'string');
+  assert.equal(unnamedPreview.manifest.plates[0]!.partIds.length, 2);
+  assert.equal(new Set(unnamedPreview.manifest.plates[0]!.partIds).size, 2);
+
+  // Component mode preserves composite multi-material objects across plates,
+  // respects plateMode: 'auto-layout' in threeMfModelOf (never bypassed by component early return),
+  // and produces byte-identical manifest & .3mf bytes when uniquely named parts are shuffled.
+  const compParts = sixParts.slice(0, 3);
+  seq = 0;
+  const compRes = await exportMultiPlate3mf(baseDoc, compParts, 'comp-pack', {
+    objects: 'component',
+    bedVolume: bed200,
+    plateMarginMm: 5,
+    uuid,
+    date: DATE,
+  });
+  assert.ok(!('error' in compRes));
+  assert.equal(compRes.manifest.plateCount, 1);
+  assert.equal(compRes.plates[0]!.model.objectMode, 'component');
+  assert.equal(compRes.plates[0]!.model.items.length, 3);
+
+  seq = 0;
+  const compResShuffled = await exportMultiPlate3mf(baseDoc, [...compParts].reverse(), 'comp-pack', {
+    objects: 'component',
+    bedVolume: bed200,
+    plateMarginMm: 5,
+    uuid,
+    date: DATE,
+  });
+  assert.ok(!('error' in compResShuffled));
+  assert.equal(compResShuffled.manifestJson, compRes.manifestJson, 'Shuffled component parts must yield identical manifest');
+  assert.deepEqual(compResShuffled.plates[0]!.bytes, compRes.plates[0]!.bytes, 'Shuffled component parts must yield byte-identical 3MF');
+
+  // Component-mode duplicate group names deduplicate cleanly (`~2`)
+  const dupCompRes = threeMfModelsByPlateOf(
+    baseDoc,
+    [
+      { doc: rectanglePart(30, 20, 10), bodies: bodiesOf(rectanglePart(30, 20, 10)), name: 'bracket' },
+      { doc: rectanglePart(30, 20, 10), bodies: bodiesOf(rectanglePart(30, 20, 10)), name: 'bracket' },
+    ],
+    'dup-comp',
+    { objects: 'component', bedVolume: bed200 },
+  );
+  assert.ok(typeof dupCompRes !== 'string');
+  assert.deepEqual(dupCompRes.manifest.plates[0]!.partIds, ['bracket', 'bracket~2']);
+
+  // threeMfModelOf with objects: 'component' AND plateMode: 'auto-layout' packs without overlap (never bypassed!)
+  const compAutoSingle = threeMfModelOf(baseDoc, compParts, 'comp-pack', {
+    objects: 'component',
+    plateMode: 'auto-layout',
+    bedVolume: bed200,
+    plateMarginMm: 5,
+  });
+  assert.ok(typeof compAutoSingle !== 'string', typeof compAutoSingle === 'string' ? compAutoSingle : '');
+  assert.equal(compAutoSingle.objectMode, 'component');
+  assert.equal(compAutoSingle.items.length, 3);
+  const compAutoBoxes = compAutoSingle.items.map(it => {
+    const compObj = compAutoSingle.objects[it.object]!;
+    assert.ok('components' in compObj && compObj.components);
+    const meshObj = compAutoSingle.objects[compObj.components[0]!.object]!;
+    assert.ok('positions' in meshObj && meshObj.positions);
+    return boxBoundsFromTransformed(Array.from(meshObj.positions), it.transform ? [...it.transform] : null);
+  });
+  for (let i = 0; i < compAutoBoxes.length; i++) {
+    for (let j = i + 1; j < compAutoBoxes.length; j++) {
+      assert.ok(xyGap(compAutoBoxes[i]!, compAutoBoxes[j]!) >= 5 - 1e-4);
+    }
+  }
+  const compAutoMultiRefusal = threeMfModelOf(baseDoc, twelveParts, 'twelve-comp', {
+    objects: 'component',
+    plateMode: 'auto-layout',
+    bedVolume: bed200,
+    plateMarginMm: 5,
+  });
+  assert.ok(typeof compAutoMultiRefusal === 'string' && compAutoMultiRefusal.includes('PRINT_MULTI_PLATE_REQUIRED'));
+
+  // 3. Oversized (footprint, height, margin-only), empty geometry, and 90°-rotation + tilted printFace
+  const okBox = bodiesOf(rectanglePart(10, 180, 10))[0]!.mesh.positions;
+  const tooWide = bodiesOf(rectanglePart(220, 40, 10))[0]!.mesh.positions;
+  const tooTall = bodiesOf(rectanglePart(20, 20, 210))[0]!.mesh.positions;
+  const tooMargin = bodiesOf(rectanglePart(195, 30, 10))[0]!.mesh.positions;
+  const layoutMixed = arrangeBuildPlates(
+    [
+      { id: 'rot_ok', positionBuffers: [okBox] },
+      { id: 'wide_bad', positionBuffers: [tooWide] },
+      { id: 'tall_bad', positionBuffers: [tooTall] },
+      { id: 'margin_bad', positionBuffers: [tooMargin] },
+      { id: 'empty_bad', positionBuffers: [] },
+      { id: 'tilted_ok', positionBuffers: [bodiesOf(rectanglePart(30, 20, 10))[0]!.mesh.positions], printDirection: [1, 0, 0] },
+    ],
+    { bedVolume: bed200, marginMm: 5 },
+  );
+  assert.equal(layoutMixed.plateCount, 1);
+  assert.deepEqual(layoutMixed.plates[0]!.partIds.slice().sort(), ['rot_ok', 'tilted_ok']);
+  const tiltedPl = layoutMixed.plates[0]!.placements.find(p => p.id === 'tilted_ok')!;
+  assert.ok(Math.abs(tiltedPl.sizeMm[2] - 30) < 1e-3, 'printDirection [1,0,0] stands 30 mm along +Z');
+  assert.equal(tiltedPl.bounds.min[2], 0);
+  // 90° Z-rotation helper test: 185 x 100 on 120 x 200 bed MUST rotate 90° to fit
+  const rotLayout = arrangeBuildPlates(
+    [{ id: 'long_bar', positionBuffers: [bodiesOf(rectanglePart(180, 80, 10))[0]!.mesh.positions] }],
+    { bedVolume: [120, 200, 100], marginMm: 5 },
+  );
+  assert.equal(rotLayout.plateCount, 1);
+  assert.equal(rotLayout.plates[0]!.placements[0]!.rotationZDeg, 90);
+  assert.deepEqual(rotLayout.plates[0]!.placements[0]!.sizeMm, [80, 180, 10]);
+
+  const reasonById = new Map(layoutMixed.unplaceable.map(u => [u.id, u.reason]));
+  assert.equal(reasonById.get('wide_bad'), 'EXCEEDS_BED_FOOTPRINT');
+  assert.equal(reasonById.get('tall_bad'), 'EXCEEDS_BED_HEIGHT');
+  assert.equal(reasonById.get('margin_bad'), 'EXCEEDS_BED_WITH_MARGIN');
+  assert.equal(reasonById.get('empty_bad'), 'EMPTY_GEOMETRY');
+  assert.equal(layoutMixed.unplaceable.find(u => u.id === 'wide_bad')?.splitSuggested, true);
+
+  // Oversized part also refused by single-file threeMfModelOf auto-layout mode
+  const oversizedDoc = rectanglePart(300, 40, 10);
+  const oversizedRefusal = threeMfModelOf(
+    { ...oversizedDoc, printer: 'fdm-256' },
+    [{ doc: oversizedDoc, bodies: bodiesOf(oversizedDoc), name: 'giant' }],
+    'giant',
+    { plateMode: 'auto-layout' },
+  );
+  assert.ok(typeof oversizedRefusal === 'string' && oversizedRefusal.includes('PRINT_BED_UNPLACEABLE'));
+
+  // 4. Non-finite / negative / zero bed, margin, edgeMargin, coords, and direction refusals
+  assert.throws(() => arrangeBuildPlates([], { bedVolume: [NaN, 200, 200] }), /bedVolume/);
+  assert.throws(() => arrangeBuildPlates([], { bedVolume: [200, Infinity, 200] }), /bedVolume/);
+  assert.throws(() => arrangeBuildPlates([], { bedVolume: [200, -10, 200] }), /bedVolume/);
+  assert.throws(() => arrangeBuildPlates([], { bedVolume: [0, 200, 200] }), /bedVolume/);
+  assert.throws(() => arrangeBuildPlates([], { bedVolume: [200, 200, 200], marginMm: -1 }), /marginMm/);
+  assert.throws(() => arrangeBuildPlates([], { bedVolume: [200, 200, 200], marginMm: NaN }), /marginMm/);
+  assert.throws(() => arrangeBuildPlates([], { bedVolume: [200, 200, 200], edgeMarginMm: 100 }), /edgeMarginMm/);
+  assert.throws(
+    () => arrangeBuildPlates([{ id: 'bad', positionBuffers: [new Float64Array([NaN, 0, 0])] }], { bedVolume: [200, 200, 200] }),
+    /non-finite/,
+  );
+  assert.throws(
+    () => arrangeBuildPlates([{ id: 'bad_dir', positionBuffers: [okBox], printDirection: [0, 0, 0] }], { bedVolume: [200, 200, 200] }),
+    /printDirection/,
+  );
 });
