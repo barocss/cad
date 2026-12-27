@@ -689,7 +689,8 @@ export function decompileStudioDocToBarocad(
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
       const plane = typeof node.plane === 'string' ? node.plane : 'xz';
-      lines.push(`mirror ${id} from ${parentId} across ${plane}${transformSuffix(rot, at)}${suffix}`);
+      const keepArg = node.keep === false ? ' keep=false' : '';
+      lines.push(`mirror ${id} from ${parentId} across ${plane}${keepArg}${transformSuffix(rot, at)}${suffix}`);
       continue;
     }
 

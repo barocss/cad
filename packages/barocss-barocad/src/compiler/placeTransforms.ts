@@ -1,0 +1,327 @@
+import {
+  eulerXYZToMat3,
+  evalAngleExpr,
+  evalScalarExpr,
+  mat3ToEulerXYZ,
+  mulMat3,
+  mulMat3Vec3,
+  parseIdent,
+  parseKvArgs,
+  parseStrictBool,
+  parseVec3,
+  splitTopLevelCommas,
+} from './parseHelpers.js';
+import type { Mat3, PlacePatternSpec, PlaceStatement } from './types.js';
+
+export type MirrorPlane = 'xy' | 'xz' | 'yz';
+
+const MIRROR_SIGNS: Readonly<Record<MirrorPlane, readonly [number, number, number]>> = {
+  xy: [1, 1, -1],
+  xz: [1, -1, 1],
+  yz: [-1, 1, 1],
+};
+
+export function parseMirrorPlaneOpt(raw: string | undefined, label: string): MirrorPlane | undefined {
+  if (raw === undefined) return undefined;
+  const cleaned = (parseIdent(raw) ?? raw.replace(/^["']|["']$/g, '')).trim().toLowerCase();
+  if (cleaned === 'xy' || cleaned === 'xz' || cleaned === 'yz') return cleaned;
+  throw new Error(`Invalid ${label} "${raw}" (expected xy | xz | yz)`);
+}
+
+export function parsePlaceMirrorOptions(
+  kv: Record<string, string>,
+): { mirror?: MirrorPlane; mirrorKeep?: boolean } {
+  const mirror = parseMirrorPlaneOpt(kv.mirror, 'place mirror');
+  if (kv.mirror_keep !== undefined) {
+    if (!mirror) {
+      throw new Error('place mirror_keep requires mirror=xy|xz|yz');
+    }
+    const mirrorKeep = parseStrictBool(kv.mirror_keep, 'mirror_keep', true);
+    return { mirror, mirrorKeep };
+  }
+  return mirror ? { mirror, mirrorKeep: true } : {};
+}
+
+export function parsePlacePatternOpt(raw: string | undefined): PlacePatternSpec | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^(linear|circular)\s*\(([\s\S]*)\)$/i);
+  if (!m) {
+    throw new Error(
+      `Invalid place pattern "${raw}" (expected linear(count=<n>, step=[dx,dy,dz]) or circular(count=<n>[, axis=z|x|y][, span=360][, start=0][, center=[cx,cy,cz]]))`,
+    );
+  }
+  const mode = m[1].toLowerCase() as 'linear' | 'circular';
+  const body = m[2].trim();
+  if (!body) {
+    throw new Error(`place pattern=${mode}(...) cannot be empty`);
+  }
+  // Support comma-separated and/or whitespace-separated key=value pairs inside (...)
+  const chunks = splitTopLevelCommas(body);
+  const kv: Record<string, string> = {};
+  for (const chunk of chunks) {
+    const part = chunk.trim();
+    if (!part) throw new Error(`Empty argument in place pattern=${raw}`);
+    const parsed = parseKvArgs(part);
+    for (const [k, v] of Object.entries(parsed)) {
+      if (Object.hasOwn(kv, k)) {
+        throw new Error(`Duplicate option "${k}" in place pattern=${mode}(...)`);
+      }
+      kv[k] = v;
+    }
+  }
+  const validKeys =
+    mode === 'linear'
+      ? new Set(['count', 'step'])
+      : new Set(['count', 'axis', 'span', 'angle', 'start', 'center']);
+  for (const key of Object.keys(kv)) {
+    if (!validKeys.has(key)) {
+      throw new Error(`Unknown option "${key}" in place pattern=${mode}(...)`);
+    }
+  }
+  if (kv.count === undefined) {
+    throw new Error(`place pattern=${mode}(...) requires count=<n>`);
+  }
+  if (mode === 'linear' && kv.step === undefined) {
+    throw new Error('place pattern=linear(...) requires step=[dx,dy,dz]');
+  }
+  if (mode === 'circular' && kv.span !== undefined && kv.angle !== undefined) {
+    throw new Error('place pattern=circular(...): specify span or angle, not both');
+  }
+  return { mode, countRaw: kv.count, kv };
+}
+
+function mirrorDiagMat3(plane: MirrorPlane): Mat3 {
+  const [sx, sy, sz] = MIRROR_SIGNS[plane];
+  return [sx, 0, 0, 0, sy, 0, 0, 0, sz];
+}
+
+export function reflectVec3(
+  v: readonly [number, number, number],
+  plane: MirrorPlane,
+): [number, number, number] {
+  const [sx, sy, sz] = MIRROR_SIGNS[plane];
+  return [v[0] * sx, v[1] * sy, v[2] * sz];
+}
+
+/**
+ * Computes exact conjugated proper rotation `M_P * R * M_P` (`det = +1`) for mirroring
+ * a rotated frame across coordinate plane `P in {'xy', 'xz', 'yz'}`.
+ */
+export function reflectEulerXYZ(
+  rotDeg: readonly [number, number, number],
+  plane: MirrorPlane,
+): [number, number, number] {
+  const mp = mirrorDiagMat3(plane);
+  const r = eulerXYZToMat3(rotDeg);
+  return mat3ToEulerXYZ(mulMat3(mulMat3(mp, r), mp));
+}
+
+/**
+ * Exact O(3) coordinate-reflection + SE(3) composition obeying Klein-4 closure:
+ * `parent(child(X))` reduces uniquely to at most one local coordinate-plane reflection `mirror`
+ * followed by a proper SE(3) rigid transform `(rot, at)` with `det(R) = +1`.
+ */
+export function composeReflectedAffine(
+  parentRot: readonly [number, number, number],
+  parentAt: readonly [number, number, number],
+  parentMirror: MirrorPlane | undefined,
+  childRot: readonly [number, number, number],
+  childAt: readonly [number, number, number],
+  childMirror: MirrorPlane | undefined,
+): { rot: [number, number, number]; at: [number, number, number]; mirror?: MirrorPlane } {
+  const rParent = eulerXYZToMat3(parentRot);
+  const rChild = eulerXYZToMat3(childRot);
+
+  if (!parentMirror) {
+    const rot = mat3ToEulerXYZ(mulMat3(rParent, rChild));
+    const rotatedAt = mulMat3Vec3(rParent, childAt);
+    return {
+      rot,
+      at: [parentAt[0] + rotatedAt[0], parentAt[1] + rotatedAt[1], parentAt[2] + rotatedAt[2]],
+      ...(childMirror ? { mirror: childMirror } : {}),
+    };
+  }
+
+  const mp = mirrorDiagMat3(parentMirror);
+  const reflectedChildAt = mulMat3Vec3(mp, childAt);
+  const rotatedAt = mulMat3Vec3(rParent, reflectedChildAt);
+  const at: [number, number, number] = [
+    parentAt[0] + rotatedAt[0],
+    parentAt[1] + rotatedAt[1],
+    parentAt[2] + rotatedAt[2],
+  ];
+
+  if (!childMirror) {
+    const rFinal = mulMat3(rParent, mulMat3(mulMat3(mp, rChild), mp));
+    return { rot: mat3ToEulerXYZ(rFinal), at, mirror: parentMirror };
+  }
+
+  // Klein-4 product of two coordinate-plane reflections is a proper 180 deg rotation (or I).
+  const mq = mirrorDiagMat3(childMirror);
+  const rFinal = mulMat3(rParent, mulMat3(mulMat3(mp, rChild), mq));
+  return { rot: mat3ToEulerXYZ(rFinal), at };
+}
+
+export interface ExpandedPlacePose {
+  readonly lineNo: number;
+  readonly partName: string;
+  readonly instanceId: string;
+  readonly at: [number, number, number];
+  readonly rot: [number, number, number];
+  readonly mirror?: MirrorPlane;
+  readonly color?: string;
+  readonly materialName?: string;
+}
+
+/**
+ * Evaluates a `place` statement's optional `pattern=` and `mirror=` modifiers into concrete
+ * poses in the enclosing scope (SE(3) pattern progression followed by exact O(3) reflection).
+ */
+export function expandPlaceStatement(
+  pl: PlaceStatement,
+  baseAt: readonly [number, number, number],
+  baseRot: readonly [number, number, number],
+  env: Readonly<Record<string, number>>,
+  unaliasedCounts: Map<string, number>,
+  usedInstanceIds: Set<string>,
+  maxTotalInstances: number,
+): ExpandedPlacePose[] {
+  const seedPoses: { idBase: string; at: [number, number, number]; rot: [number, number, number] }[] = [];
+
+  if (!pl.pattern) {
+    let instanceId: string;
+    if (pl.alias) {
+      instanceId = pl.alias;
+    } else {
+      const n = (unaliasedCounts.get(pl.partName) ?? 0) + 1;
+      unaliasedCounts.set(pl.partName, n);
+      instanceId = `${pl.partName}_${n}`;
+    }
+    seedPoses.push({
+      idBase: instanceId,
+      at: [baseAt[0], baseAt[1], baseAt[2]],
+      rot: [baseRot[0], baseRot[1], baseRot[2]],
+    });
+  } else {
+    const pat = pl.pattern;
+    const countRaw = evalScalarExpr(pat.countRaw, env, 'place pattern count');
+    const count = Math.round(countRaw);
+    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 128) {
+      throw new Error(`place pattern requires integer count between 2 and 128, got "${pat.countRaw}" (${countRaw})`);
+    }
+    const mirrorMul = pl.mirror && (pl.mirrorKeep ?? true) ? 2 : 1;
+    if (count * mirrorMul > maxTotalInstances) {
+      throw new Error(`place pattern exceeds maximum limit of ${maxTotalInstances} placed instances`);
+    }
+
+    let axis: 'x' | 'y' | 'z' = 'z';
+    let span = 360;
+    let start = 0;
+    let center: [number, number, number] = [0, 0, 0];
+    let step: [number, number, number] = [0, 0, 0];
+
+    if (pat.mode === 'circular') {
+      if (pat.kv.axis !== undefined) {
+        const a = pat.kv.axis.replace(/^["']|["']$/g, '').trim().toLowerCase();
+        if (a !== 'x' && a !== 'y' && a !== 'z') {
+          throw new Error(`Invalid place pattern circular axis "${pat.kv.axis}" (expected x | y | z)`);
+        }
+        axis = a;
+      }
+      const spanRaw = pat.kv.span ?? pat.kv.angle;
+      if (spanRaw !== undefined) {
+        span = evalAngleExpr(spanRaw, env, 'place pattern circular span');
+        if (!Number.isFinite(span) || Math.abs(span) <= 1e-6 || Math.abs(span) > 360) {
+          throw new Error('place pattern circular span must be non-zero and in [-360, 360]');
+        }
+      }
+      if (pat.kv.start !== undefined) {
+        start = evalAngleExpr(pat.kv.start, env, 'place pattern circular start');
+        if (!Number.isFinite(start)) {
+          throw new Error(`Invalid place pattern circular start "${pat.kv.start}"`);
+        }
+      }
+      center = parseVec3(pat.kv.center, env, [0, 0, 0], 'length', 'place pattern circular center');
+    } else {
+      step = parseVec3(pat.kv.step, env, [0, 0, 0], 'length', 'place pattern linear step');
+      if (!step.every((v) => Number.isFinite(v)) || !(Math.hypot(step[0], step[1], step[2]) > 1e-6)) {
+        throw new Error('place pattern linear requires finite non-zero step=[dx,dy,dz]');
+      }
+    }
+
+    const isFullTurn = Math.abs(Math.abs(span) - 360) <= 1e-6;
+    const stepDeg = span / (isFullTurn ? count : Math.max(1, count - 1));
+    const seedRotMat = eulerXYZToMat3(baseRot);
+    const idPrefix = pl.alias ?? pl.partName;
+    const baseOffset = pl.alias ? 0 : (unaliasedCounts.get(pl.partName) ?? 0);
+    if (!pl.alias) unaliasedCounts.set(pl.partName, baseOffset + count);
+
+    for (let i = 0; i < count; i++) {
+      let instAt: [number, number, number];
+      let instRot: [number, number, number];
+      if (pat.mode === 'circular') {
+        const theta = start + i * stepDeg;
+        const axisRotDeg: [number, number, number] =
+          axis === 'x' ? [theta, 0, 0] : axis === 'y' ? [0, theta, 0] : [0, 0, theta];
+        const axisMat = eulerXYZToMat3(axisRotDeg);
+        const relAt: [number, number, number] = [
+          baseAt[0] - center[0],
+          baseAt[1] - center[1],
+          baseAt[2] - center[2],
+        ];
+        const rotRel = mulMat3Vec3(axisMat, relAt);
+        instAt = [center[0] + rotRel[0], center[1] + rotRel[1], center[2] + rotRel[2]];
+        instRot = mat3ToEulerXYZ(mulMat3(axisMat, seedRotMat));
+      } else {
+        instAt = [baseAt[0] + i * step[0], baseAt[1] + i * step[1], baseAt[2] + i * step[2]];
+        instRot = [baseRot[0], baseRot[1], baseRot[2]];
+      }
+      seedPoses.push({
+        idBase: `${idPrefix}_${baseOffset + i + 1}`,
+        at: instAt,
+        rot: instRot,
+      });
+    }
+  }
+
+  const out: ExpandedPlacePose[] = [];
+  const registerPose = (id: string, at: [number, number, number], rot: [number, number, number], mirror?: MirrorPlane): void => {
+    if (usedInstanceIds.has(id)) {
+      throw new Error(`Duplicate placement instance ID "${id}"`);
+    }
+    usedInstanceIds.add(id);
+    out.push({
+      lineNo: pl.lineNo,
+      partName: pl.partName,
+      instanceId: id,
+      at,
+      rot,
+      ...(mirror ? { mirror } : {}),
+      color: pl.color,
+      materialName: pl.materialName,
+    });
+  };
+
+  for (const seed of seedPoses) {
+    if (!pl.mirror) {
+      registerPose(seed.idBase, seed.at, seed.rot);
+    } else if (pl.mirrorKeep === false) {
+      registerPose(
+        seed.idBase,
+        reflectVec3(seed.at, pl.mirror),
+        reflectEulerXYZ(seed.rot, pl.mirror),
+        pl.mirror,
+      );
+    } else {
+      registerPose(seed.idBase, seed.at, seed.rot);
+      registerPose(
+        `${seed.idBase}_mirror`,
+        reflectVec3(seed.at, pl.mirror),
+        reflectEulerXYZ(seed.rot, pl.mirror),
+        pl.mirror,
+      );
+    }
+  }
+  return out;
+}

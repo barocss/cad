@@ -237,6 +237,7 @@ export interface BarocadInstanceSpec {
   readonly instanceName: string;
   readonly at: readonly [number, number, number];
   readonly rot: readonly [number, number, number];
+  readonly mirrored?: 'xy' | 'xz' | 'yz';
   readonly bodyIds: readonly string[];
 }
 

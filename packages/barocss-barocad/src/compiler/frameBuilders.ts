@@ -1,16 +1,21 @@
-import type { FrameCorners, MemberSection, ModelNode } from '@barocss/cad-model/doc';
+import { bodyKey, type FrameCorners, type MemberSection, type ModelNode } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
+  dot3,
+  evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
+  formatKernelEvalError,
   parseAngleVec3,
   parseIdent,
   parseKvArgs,
+  parseQuotedString,
   parseStrictBool,
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
+import { evaluateBarocadDocCached } from './sliceEvalCache.js';
+import { SHELL_OPEN_DIRS, type BodyRecord, type GeometryScopeSpec, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
 const VALID_FRAME_KEYS: ReadonlySet<string> = new Set([
   'path', 'segments', 'profile', 'size', 'od', 'd', 'wall', 't',
@@ -23,6 +28,99 @@ const VALID_GUSSET_KEYS: ReadonlySet<string> = new Set([
 const VALID_END_CAP_KEYS: ReadonlySet<string> = new Set([
   'member', 'end', 'fit', 't', 'thickness', 'color', 'material',
 ]);
+const VALID_FRAME_BASE_PLATE_KEYS: ReadonlySet<string> = new Set([
+  'member', 'face', 'center', 'w', 'len', 't', 'thickness', 'r', 'corner_r',
+  'bolts', 'bolt_d', 'margin', 'angle', 'join', 'color', 'material',
+]);
+const VALID_FRAME_CORNER_BRACKET_KEYS: ReadonlySet<string> = new Set([
+  'style', 'leg_len', 'leg_h', 'w', 't', 'gusset_t', 'bolt_d', 'slot_len', 'holes',
+  'axis', 'at', 'rot', 'color', 'material',
+]);
+const VALID_WELD_BEAD_KEYS: ReadonlySet<string> = new Set([
+  'member', 'end', 'gusset', 'cap', 'leg', 'inner', 'color', 'material',
+]);
+
+function unquoteStr(raw: string): string {
+  return (parseQuotedString(raw) ?? raw).trim();
+}
+
+function parse2DLengthPair(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+  fallback: [number, number],
+  label: string,
+): [number, number] {
+  if (raw === undefined) return fallback;
+  const t = raw.trim();
+  if (!t.startsWith('[') || !t.endsWith(']')) {
+    throw new Error(`Invalid ${label} "${raw}" (expected [u, v])`);
+  }
+  const parts = splitTopLevelCommas(t.slice(1, -1));
+  if (parts.length !== 2) throw new Error(`${label} must have exactly 2 length values`);
+  const u = evalLengthExpr(parts[0], env, `${label}[0]`);
+  const v = evalLengthExpr(parts[1], env, `${label}[1]`);
+  if (!Number.isFinite(u) || !Number.isFinite(v)) {
+    throw new Error(`${label} must contain finite coordinates, got "${raw}"`);
+  }
+  return [u, v];
+}
+
+function resolveFrameBasePlateFaceName(body: SliceBody, rawFace: string, targetId: string): string {
+  const cleaned = unquoteStr(rawFace);
+  const lower = cleaned.toLowerCase();
+  const dirVec = SHELL_OPEN_DIRS[lower];
+  if (dirVec) {
+    let bestName: string | undefined;
+    let bestProj = -Infinity;
+    for (const f of body.mesh.faces) {
+      if (!f.name || !f.normal || !f.centroid) continue;
+      if (dot3(f.normal, dirVec) > 0.85) {
+        const proj = dot3(f.centroid, dirVec);
+        if (proj > bestProj) {
+          bestProj = proj;
+          bestName = f.name;
+        }
+      }
+    }
+    if (!bestName) {
+      throw new Error(`frame_base_plate could not find a "${lower}" face on "${targetId}"`);
+    }
+    return bestName;
+  }
+  const exact =
+    body.mesh.faces.find((f) => f.name === cleaned) ??
+    body.mesh.faces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
+  if (exact?.name) return exact.name;
+  const reqSuffix = cleaned.replace(/^n\d+\./, '');
+  const reqBase = reqSuffix.replace(/#\d+$/, '');
+  const matches = body.mesh.faces.filter((f) => {
+    if (!f.name) return false;
+    const s = f.name.replace(/^n\d+\./, '');
+    return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
+  });
+  const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
+  if (uniqueBases.size === 1) return matches[0].name!;
+  throw new Error(`frame_base_plate could not find face "${cleaned}" on "${targetId}"`);
+}
+
+function parseAxisOpt(raw: string | undefined, construct: string): 'x' | 'y' | 'z' {
+  if (raw === undefined) return 'z';
+  const cleaned = unquoteStr(raw).toLowerCase();
+  if (cleaned === 'x' || cleaned === 'y' || cleaned === 'z') return cleaned;
+  throw new Error(`Invalid ${construct} axis "${raw}" (expected x | y | z)`);
+}
+
+function applyBracketAxisAndTransforms(
+  ctx: SliceEvaluatorContext,
+  rootIdx: number,
+  axis: 'x' | 'y' | 'z',
+  rot: [number, number, number],
+  at: [number, number, number],
+): number {
+  const axisRot: [number, number, number] = axis === 'x' ? [0, 90, 0] : axis === 'y' ? [-90, 0, 0] : [0, 0, 0];
+  const afterAxis = axis === 'z' ? rootIdx : ctx.applyTransforms(rootIdx, axisRot, [0, 0, 0]);
+  return ctx.applyTransforms(afterAxis, rot, at);
+}
 
 function splitTopLevelBrackets(raw: string): string[] {
   const out: string[] = [];
@@ -237,8 +335,8 @@ function parseFrameCorners(kv: Record<string, string>, env: Readonly<Record<stri
 }
 
 /**
- * Emits BaroCAD Wave-5B structural frame statements backed by `@barocss/cad-frames` native nodes:
- * `frame`, `gusset`, and `end_cap`.
+ * Emits BaroCAD Wave-5B / Wave-6D-1 structural frame statements backed by `@barocss/cad-frames` native nodes:
+ * `frame`, `gusset`, `end_cap`, `frame_base_plate`, `frame_corner_bracket`, and `weld_bead`.
  * Note: TPMS `lattice` is plugin-only (`@barocss/plugin-lattice-3mf`) and intentionally excluded
  * from core `@barocss/barocad` to preserve the strict microkernel boundary.
  */
@@ -449,6 +547,285 @@ export function tryEmitFrameStatement(
     });
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: cIdx, rootIdx: cIdx, color: look.color, material: look.material });
+    return true;
+  }
+
+  // 4. frame_base_plate <id> on <targetId> [member=<idx>] [face=<name|bottom|top|...>] [center=[u,v]] w=<mm> len=<mm> t=<mm> [r=<mm>] [bolts=4-bolt|2-bolt|none] [bolt_d=<mm>] [margin=<mm>] [angle=<deg>] [join=true|false]
+  if (/^frame_base_plate\b/i.test(text)) {
+    const m = text.match(/^frame_base_plate\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+    if (!m) {
+      throw new Error('frame_base_plate requires syntax: frame_base_plate <id> on <targetId> w=<mm> len=<mm> t=<mm> [face=bottom] [member=<idx>] ...');
+    }
+    const [, id, targetId, rest] = m;
+    if (localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
+    const target = localBodies.get(targetId);
+    if (!target || target.consumed) throw new Error(`Unknown target "${targetId}" in frame_base_plate`);
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, VALID_FRAME_BASE_PLATE_KEYS, 'frame_base_plate');
+    if (kv.t !== undefined && kv.thickness !== undefined) {
+      throw new Error('frame_base_plate: specify t or thickness, not both');
+    }
+    if (kv.r !== undefined && kv.corner_r !== undefined) {
+      throw new Error('frame_base_plate: specify r or corner_r, not both');
+    }
+    const width = evalLengthExpr(kv.w ?? '', env, 'frame_base_plate w');
+    const length = evalLengthExpr(kv.len ?? '', env, 'frame_base_plate len');
+    const thickness = evalLengthExpr(kv.t ?? kv.thickness ?? '', env, 'frame_base_plate t');
+    if (!Number.isFinite(width) || width < 4) throw new Error(`frame_base_plate w must be finite and >= 4 mm, got "${kv.w}"`);
+    if (!Number.isFinite(length) || length < 4) throw new Error(`frame_base_plate len must be finite and >= 4 mm, got "${kv.len}"`);
+    if (!Number.isFinite(thickness) || thickness < 0.5) throw new Error(`frame_base_plate t must be finite and >= 0.5 mm, got "${kv.t ?? kv.thickness}"`);
+    const rRaw = kv.r ?? kv.corner_r;
+    const cornerRadius = rRaw !== undefined ? evalLengthExpr(rRaw, env, 'frame_base_plate r') : undefined;
+    if (cornerRadius !== undefined) {
+      if (!Number.isFinite(cornerRadius) || cornerRadius < 0 || cornerRadius > Math.min(width, length) / 2 - 0.1) {
+        throw new Error(`frame_base_plate r (${cornerRadius}) must satisfy 0 <= r <= min(w,len)/2 - 0.1`);
+      }
+    }
+    const boltsRaw = kv.bolts !== undefined ? unquoteStr(kv.bolts).toLowerCase() : '4-bolt';
+    if (boltsRaw !== '4-bolt' && boltsRaw !== '2-bolt' && boltsRaw !== 'none') {
+      throw new Error(`Invalid frame_base_plate bolts "${kv.bolts}" (expected 4-bolt | 2-bolt | none)`);
+    }
+    const boltHoleDiameter = kv.bolt_d !== undefined ? evalLengthExpr(kv.bolt_d, env, 'frame_base_plate bolt_d') : undefined;
+    const boltMargin = kv.margin !== undefined ? evalLengthExpr(kv.margin, env, 'frame_base_plate margin') : undefined;
+    if (boltsRaw !== 'none') {
+      const effD = boltHoleDiameter ?? 10;
+      const effMargin = boltMargin ?? 12;
+      if (!Number.isFinite(effD) || effD < 1) throw new Error(`frame_base_plate bolt_d must be finite and >= 1 mm`);
+      if (!Number.isFinite(effMargin) || effMargin < effD / 2 + 0.5) {
+        throw new Error(`frame_base_plate margin (${effMargin}) must be >= bolt_d/2 + 0.5 (${effD / 2 + 0.5})`);
+      }
+    } else {
+      if (boltHoleDiameter !== undefined && (!Number.isFinite(boltHoleDiameter) || boltHoleDiameter < 0)) {
+        throw new Error('frame_base_plate bolt_d must be finite and >= 0');
+      }
+      if (boltMargin !== undefined && (!Number.isFinite(boltMargin) || boltMargin < 0)) {
+        throw new Error('frame_base_plate margin must be finite and >= 0');
+      }
+    }
+    const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'frame_base_plate angle') : undefined;
+    if (angle !== undefined && !Number.isFinite(angle)) {
+      throw new Error(`frame_base_plate angle must be finite, got "${kv.angle}"`);
+    }
+    const join = parseStrictBool(kv.join, 'join', false);
+    const center = parse2DLengthPair(kv.center, env, [0, 0], 'frame_base_plate center');
+
+    const rootNode = ctx.nodes[target.rootIdx];
+    const isMultiFrame = rootNode?.kind === 'frame' && rootNode.segments.length > 1;
+    let side: 'solid' | `part${number}` = 'solid';
+    if (kv.member !== undefined) {
+      if (!rootNode || rootNode.kind !== 'frame') {
+        throw new Error(`frame_base_plate member= requires a frame target (got "${targetId}")`);
+      }
+      const member = evalScalarExpr(kv.member, env, 'frame_base_plate member');
+      if (!Number.isInteger(member) || member < 0 || member >= rootNode.segments.length) {
+        throw new Error(`frame_base_plate member must be an integer in [0..${rootNode.segments.length - 1}], got "${kv.member}"`);
+      }
+      side = isMultiFrame ? `part${member}` : 'solid';
+    } else if (isMultiFrame) {
+      throw new Error(`frame_base_plate on multi-member frame "${targetId}" requires member=<0..${rootNode.segments.length - 1}>`);
+    }
+
+    let targetBody: SliceBody | undefined;
+    if (side === 'solid') {
+      const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+      if (!slice.ok) throw new Error(`frame_base_plate cannot inspect target "${targetId}": ${slice.errorMessage}`);
+      targetBody = slice.body;
+    } else {
+      const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([target.nodeIdx]);
+      const probe = evaluateBarocadDocCached(subDoc);
+      if (!probe.ok) throw new Error(`frame_base_plate cannot inspect frame "${targetId}": ${formatKernelEvalError(probe.error)}`);
+      const wantKey = bodyKey({ node: targetIdx, side }, subDoc.nodes);
+      targetBody = probe.bodies.find((b) => b.key === wantKey);
+      if (!targetBody) throw new Error(`frame_base_plate could not find member "${side}" on "${targetId}"`);
+    }
+    const face = resolveFrameBasePlateFaceName(targetBody, kv.face ?? 'bottom', targetId);
+    const bpIdx = ctx.pushNode({
+      kind: 'frame-base-plate',
+      parent: { node: target.nodeIdx, side },
+      face,
+      center,
+      width,
+      length,
+      thickness,
+      ...(cornerRadius !== undefined && cornerRadius > 0 ? { cornerRadius } : {}),
+      boltPattern: boltsRaw,
+      ...(boltHoleDiameter !== undefined ? { boltHoleDiameter } : {}),
+      ...(boltMargin !== undefined ? { boltMargin } : {}),
+      ...(angle !== undefined && Math.abs(angle) > 1e-9 ? { angle } : {}),
+      ...(join ? { join: true } : {}),
+    });
+    if (join) target.consumed = true;
+    const look = ctx.resolveAppearance(kv, scope);
+    localBodies.set(id, { nodeIdx: bpIdx, rootIdx: bpIdx, color: look.color, material: look.material });
+    return true;
+  }
+
+  // 5. frame_corner_bracket <id> leg_len=<mm> leg_h=<mm> w=<mm> t=<mm> [style=twin-side|center|none] [gusset_t=<mm>] [bolt_d=<mm>] [slot_len=<mm>] [holes=1|2] [axis=x|y|z] [at=...] [rot=...]
+  if (/^frame_corner_bracket\b/i.test(text)) {
+    const m = text.match(/^frame_corner_bracket\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+    if (!m) {
+      throw new Error('frame_corner_bracket requires syntax: frame_corner_bracket <id> leg_len=<mm> leg_h=<mm> w=<mm> t=<mm> ...');
+    }
+    const [, id, rest] = m;
+    if (localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, VALID_FRAME_CORNER_BRACKET_KEYS, 'frame_corner_bracket');
+    const styleRaw = kv.style !== undefined ? unquoteStr(kv.style).toLowerCase() : 'twin-side';
+    if (styleRaw !== 'twin-side' && styleRaw !== 'center' && styleRaw !== 'none') {
+      throw new Error(`Invalid frame_corner_bracket style "${kv.style}" (expected twin-side | center | none)`);
+    }
+    const legLength = evalLengthExpr(kv.leg_len ?? '', env, 'frame_corner_bracket leg_len');
+    const legHeight = evalLengthExpr(kv.leg_h ?? '', env, 'frame_corner_bracket leg_h');
+    const width = evalLengthExpr(kv.w ?? '', env, 'frame_corner_bracket w');
+    const wallThickness = evalLengthExpr(kv.t ?? '', env, 'frame_corner_bracket t');
+    if (!Number.isFinite(legLength) || legLength < 18) throw new Error('frame_corner_bracket leg_len must be finite and >= 18 mm');
+    if (!Number.isFinite(legHeight) || legHeight < 18) throw new Error('frame_corner_bracket leg_h must be finite and >= 18 mm');
+    if (!Number.isFinite(width) || width < 12) throw new Error('frame_corner_bracket w must be finite and >= 12 mm');
+    if (!Number.isFinite(wallThickness) || wallThickness < 2.5) throw new Error('frame_corner_bracket t must be finite and >= 2.5 mm');
+    if (wallThickness > Math.min(legLength, legHeight) * 0.4) {
+      throw new Error(`frame_corner_bracket t (${wallThickness}) must be <= 0.4 * min(leg_len, leg_h)`);
+    }
+    const gussetThickness = kv.gusset_t !== undefined ? evalLengthExpr(kv.gusset_t, env, 'frame_corner_bracket gusset_t') : undefined;
+    if (gussetThickness !== undefined) {
+      if (!Number.isFinite(gussetThickness) || (styleRaw !== 'none' && gussetThickness < 2)) {
+        throw new Error('frame_corner_bracket gusset_t must be finite and >= 2 mm when gussets are enabled');
+      }
+      if (styleRaw === 'twin-side' && gussetThickness * 2 >= width - 4) {
+        throw new Error(`frame_corner_bracket twin-side gusset_t (2 * ${gussetThickness}) leaves insufficient pocket inside w (${width})`);
+      }
+      if (styleRaw === 'center' && gussetThickness >= width - 6) {
+        throw new Error(`frame_corner_bracket center gusset_t (${gussetThickness}) leaves insufficient clearance inside w (${width})`);
+      }
+    }
+    const boltDiameter = kv.bolt_d !== undefined ? evalLengthExpr(kv.bolt_d, env, 'frame_corner_bracket bolt_d') : undefined;
+    if (boltDiameter !== undefined && (!Number.isFinite(boltDiameter) || boltDiameter < 0 || (boltDiameter > 0 && boltDiameter < 2))) {
+      throw new Error('frame_corner_bracket bolt_d must be 0 or finite >= 2 mm');
+    }
+    const slotLength = kv.slot_len !== undefined ? evalLengthExpr(kv.slot_len, env, 'frame_corner_bracket slot_len') : undefined;
+    if (slotLength !== undefined && (!Number.isFinite(slotLength) || slotLength < 0)) {
+      throw new Error('frame_corner_bracket slot_len must be finite and >= 0 mm');
+    }
+    let holesPerLeg: 1 | 2 | undefined;
+    if (kv.holes !== undefined) {
+      const hVal = evalScalarExpr(kv.holes, env, 'frame_corner_bracket holes');
+      if (hVal !== 1 && hVal !== 2) throw new Error(`frame_corner_bracket holes must be 1 or 2, got "${kv.holes}"`);
+      holesPerLeg = hVal;
+    }
+    const axis = parseAxisOpt(kv.axis, 'frame_corner_bracket');
+    const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'frame_corner_bracket rot');
+    const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'frame_corner_bracket at');
+    const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
+    const nodeIdx = ctx.pushNode({
+      kind: 'frame-corner-bracket',
+      gussetStyle: styleRaw,
+      legLength,
+      legHeight,
+      width,
+      wallThickness,
+      ...(gussetThickness !== undefined ? { gussetThickness } : {}),
+      ...(boltDiameter !== undefined ? { boltDiameter } : {}),
+      ...(slotLength !== undefined ? { slotLength } : {}),
+      ...(holesPerLeg !== undefined ? { holesPerLeg } : {}),
+      ...(uprightOnly && (Math.abs(at[0]) > 1e-9 || Math.abs(at[1]) > 1e-9) ? { center: [at[0], at[1]] as [number, number] } : {}),
+      ...(uprightOnly && Math.abs(at[2]) > 1e-9 ? { from: at[2] } : {}),
+      ...(uprightOnly && Math.abs(rot[2]) > 1e-9 ? { rotation: rot[2] } : {}),
+    });
+    const finalIdx = uprightOnly ? nodeIdx : applyBracketAxisAndTransforms(ctx, nodeIdx, axis, rot, at);
+    const look = ctx.resolveAppearance(kv, scope);
+    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: nodeIdx, color: look.color, material: look.material });
+    return true;
+  }
+
+  // 6. weld_bead <id> on <frameId> {member=<idx> end=start|end | gusset=<gussetId> | cap=<capId>} leg=<mm> [inner=true|false]
+  if (/^weld_bead\b/i.test(text)) {
+    const m = text.match(/^weld_bead\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+    if (!m) {
+      throw new Error('weld_bead requires syntax: weld_bead <id> on <frameId> {member=<idx> end=start|end | gusset=<id>} leg=<mm>');
+    }
+    const [, id, frameId, rest] = m;
+    if (localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
+    const target = localBodies.get(frameId);
+    if (!target || target.consumed) throw new Error(`Unknown frame "${frameId}" in weld_bead`);
+    const frameNode = ctx.nodes[target.rootIdx];
+    if (!frameNode || frameNode.kind !== 'frame') {
+      throw new Error(`weld_bead target "${frameId}" must be a frame`);
+    }
+    if (target.nodeIdx !== target.rootIdx) {
+      throw new Error(`weld_bead cannot attach to transformed frame "${frameId}" (place frame points in world coords without at=/rot=)`);
+    }
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, VALID_WELD_BEAD_KEYS, 'weld_bead');
+    const hasMember = kv.member !== undefined || kv.end !== undefined;
+    const hasGusset = kv.gusset !== undefined;
+    const hasCap = kv.cap !== undefined;
+    if ([hasMember, hasGusset, hasCap].filter(Boolean).length !== 1) {
+      throw new Error('weld_bead requires exactly one target: (member=<idx> end=start|end), gusset=<id>, or cap=<id>');
+    }
+    if (kv.leg === undefined) throw new Error('weld_bead requires leg=<mm>');
+    const leg = evalLengthExpr(kv.leg, env, 'weld_bead leg');
+    if (!Number.isFinite(leg) || leg <= 0) {
+      throw new Error(`weld_bead leg must be finite and > 0 mm, got "${kv.leg}"`);
+    }
+    const inner = kv.inner !== undefined ? parseStrictBool(kv.inner, 'inner', false) : false;
+    let on: { member: number; end: 'start' | 'end' } | { gusset: number } | { cap: number };
+    if (hasMember) {
+      if (kv.member === undefined || kv.end === undefined) {
+        throw new Error('weld_bead member target requires both member=<idx> and end=start|end');
+      }
+      const member = evalScalarExpr(kv.member, env, 'weld_bead member');
+      if (!Number.isInteger(member) || member < 0 || member >= frameNode.segments.length) {
+        throw new Error(`weld_bead member must be an integer in [0..${frameNode.segments.length - 1}], got "${kv.member}"`);
+      }
+      const endRaw = unquoteStr(kv.end).toLowerCase();
+      if (endRaw !== 'start' && endRaw !== 'end') {
+        throw new Error(`Invalid weld_bead end "${kv.end}" (expected start | end)`);
+      }
+      on = { member, end: endRaw };
+    } else if (hasGusset) {
+      if (kv.inner !== undefined) throw new Error('weld_bead inner= is only valid on member endpoint beads');
+      const gussetId = unquoteStr(kv.gusset);
+      const gussetRec = localBodies.get(gussetId);
+      if (!gussetRec || gussetRec.consumed) throw new Error(`Unknown gusset "${gussetId}" in weld_bead`);
+      const gussetNode = ctx.nodes[gussetRec.rootIdx];
+      if (!gussetNode || gussetNode.kind !== 'gusset') {
+        throw new Error(`weld_bead gusset "${gussetId}" must be a gusset body`);
+      }
+      if (gussetNode.frame !== target.rootIdx) {
+        throw new Error(`weld_bead gusset "${gussetId}" does not belong to frame "${frameId}"`);
+      }
+      if (gussetRec.nodeIdx !== gussetRec.rootIdx) {
+        throw new Error(`weld_bead cannot attach to separately transformed gusset "${gussetId}"`);
+      }
+      on = { gusset: gussetRec.rootIdx };
+    } else {
+      if (kv.inner !== undefined) throw new Error('weld_bead inner= is only valid on member endpoint beads');
+      const capId = unquoteStr(kv.cap);
+      const capRec = localBodies.get(capId);
+      if (!capRec || capRec.consumed) throw new Error(`Unknown end_cap "${capId}" in weld_bead`);
+      const capNode = ctx.nodes[capRec.rootIdx];
+      if (!capNode || capNode.kind !== 'end-cap') {
+        throw new Error(`weld_bead cap "${capId}" must be an end_cap body`);
+      }
+      if (capNode.frame !== target.rootIdx) {
+        throw new Error(`weld_bead cap "${capId}" does not belong to frame "${frameId}"`);
+      }
+      throw new Error('[BEAD_KIND] weld_bead on cap is not supported: an end cap sits flush with its member outline and uses a corner/butt weld, not a fillet');
+    }
+    const wIdx = ctx.pushNode({
+      kind: 'weld-bead',
+      frame: target.rootIdx,
+      on,
+      leg,
+      ...(inner ? { inner: true } : {}),
+    });
+    const look = ctx.resolveAppearance(kv, scope);
+    localBodies.set(id, { nodeIdx: wIdx, rootIdx: wIdx, color: look.color, material: look.material });
     return true;
   }
 

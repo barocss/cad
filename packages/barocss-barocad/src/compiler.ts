@@ -220,7 +220,12 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     const bodyIds = emittedKeys.filter((k) => k === inst.instanceName || k.startsWith(prefix));
     return { ...inst, bodyIds };
   });
-  registerCompiledInstances(doc, instances);
+  const hasStructuredPlace =
+    partitioned.placementEntries.some((e) => e.kind === 'place' && Boolean(e.mirror || e.pattern)) ||
+    partitioned.subassemblyOrder.some((s) =>
+      s.entries.some((e) => e.kind === 'place' && Boolean(e.mirror || e.pattern)),
+    );
+  registerCompiledInstances(doc, instances, hasStructuredPlace);
   const letVars: Record<string, number> = {};
   for (const [k, v] of Object.entries(topEnv)) {
     if (!Object.hasOwn(paramEnv, k) && Number.isFinite(v)) letVars[k] = v;

@@ -1,5 +1,17 @@
-import { bodyKey, type MemberSection, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { fmtNum, fmtVec3, isZeroVec3, numDim, sanitizeId, transformSuffix, vec3Near } from './transformFolding.js';
+import { bodyKey, prefixDoc, type MemberSection, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import {
+  SHELL_DIR_NAMES,
+  composePlacementSuffix,
+  dot3,
+  fmtNum,
+  fmtVec3,
+  isZeroVec3,
+  numDim,
+  sanitizeId,
+  transformSuffix,
+  vec3Near,
+} from './transformFolding.js';
 
 export interface DeferredFrameTransform {
   readonly frameId: string;
@@ -107,9 +119,40 @@ function isClosedLoopSegments(segments: readonly (readonly [number, number])[], 
   return segments[pointCount - 1][0] === pointCount - 1 && segments[pointCount - 1][1] === 0;
 }
 
+function inferSemanticFaceName(
+  doc: StudioDoc | undefined,
+  node: Extract<ModelNode, { kind: 'frame-base-plate' }>,
+): string {
+  if (!doc) return JSON.stringify(node.face);
+  const probeDoc = prefixDoc(doc, node.parent.node + 1);
+  const probeEval = evaluateBarocadDocCached(probeDoc);
+  if (!probeEval.ok) return JSON.stringify(node.face);
+  const parentKey = bodyKey(node.parent, probeDoc.nodes);
+  const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
+  if (!parentBody) return JSON.stringify(node.face);
+  for (const [dirName, dirVec] of SHELL_DIR_NAMES) {
+    let bestName: string | undefined;
+    let bestProj = -Infinity;
+    for (const f of parentBody.mesh.faces) {
+      if (!f.name || !f.normal || !f.centroid) continue;
+      if (dot3(f.normal, dirVec) > 0.85) {
+        const proj = dot3(f.centroid, dirVec);
+        if (proj > bestProj) {
+          bestProj = proj;
+          bestName = f.name;
+        }
+      }
+    }
+    if (bestName && (bestName === node.face || bestName.replace(/#\d+$/, '') === node.face.replace(/#\d+$/, ''))) {
+      return dirName;
+    }
+  }
+  return JSON.stringify(node.face);
+}
+
 /**
- * Emits BaroCAD Wave-5B structural frame statements for native `@barocss/cad-model` nodes
- * (`frame`, `gusset`, `end-cap`).
+ * Emits BaroCAD Wave-5B / Wave-6D-1 structural frame statements for native `@barocss/cad-model` nodes
+ * (`frame`, `gusset`, `end-cap`, `frame-base-plate`, `frame-corner-bracket`, `weld-bead`).
  */
 export function tryDecompileFrameNode(
   node: ModelNode,
@@ -210,7 +253,7 @@ export function tryDecompileFrameNode(
     if (nodes && frameState) {
       for (let j = 0; j < nodes.length; j++) {
         const ch = nodes[j];
-        if ((ch.kind === 'gusset' || ch.kind === 'end-cap') && ch.frame === i) {
+        if ((ch.kind === 'gusset' || ch.kind === 'end-cap' || ch.kind === 'weld-bead') && ch.frame === i) {
           frameChildren.push(j);
         }
       }
@@ -284,6 +327,87 @@ export function tryDecompileFrameNode(
       node.frame,
       i,
       `end_cap __ID__ on ${frameId} member=${node.member} end=${node.end} fit=${node.fit} t=${fmtNum(node.thickness)}`,
+    );
+    return true;
+  }
+
+  if (node.kind === 'frame-base-plate') {
+    const parentId = bodyIdOfNode.get(node.parent.node);
+    if (!parentId) return false;
+    const { terminalIdx, rot, at } = foldTransformChain(i);
+    const { id, suffix } = lookSuffixFor(terminalIdx);
+    bodyIdOfNode.set(i, id);
+    bodyIdOfNode.set(terminalIdx, id);
+    const sideMatch = node.parent.side.match(/^part(\d+)$/);
+    const memberArg = sideMatch ? ` member=${sideMatch[1]}` : '';
+    const faceToken = inferSemanticFaceName(doc, node);
+    const faceArg = faceToken !== 'bottom' ? ` face=${faceToken}` : '';
+    const cx = numDim(node.center[0], params, 0);
+    const cy = numDim(node.center[1], params, 0);
+    const centerArg = Math.abs(cx) > 1e-6 || Math.abs(cy) > 1e-6 ? ` center=[${fmtNum(cx)}, ${fmtNum(cy)}]` : '';
+    const rVal = node.cornerRadius !== undefined ? numDim(node.cornerRadius, params, 0) : 0;
+    const rArg = rVal > 1e-6 ? ` r=${fmtNum(rVal)}` : '';
+    const boltsArg = node.boltPattern && node.boltPattern !== '4-bolt' ? ` bolts=${node.boltPattern}` : '';
+    const boltDArg = node.boltHoleDiameter !== undefined ? ` bolt_d=${fmtNum(numDim(node.boltHoleDiameter, params, 10))}` : '';
+    const marginArg = node.boltMargin !== undefined ? ` margin=${fmtNum(numDim(node.boltMargin, params, 12))}` : '';
+    const angleArg = node.angle !== undefined && Math.abs(node.angle) > 1e-6 ? ` angle=${fmtNum(node.angle)}` : '';
+    const joinArg = node.join === true ? ' join=true' : '';
+    lines.push(
+      `frame_base_plate ${id} on ${parentId}${memberArg}${faceArg}${centerArg} w=${fmtNum(numDim(node.width, params, 0))} len=${fmtNum(numDim(node.length, params, 0))} t=${fmtNum(numDim(node.thickness, params, 0))}${rArg}${boltsArg}${boltDArg}${marginArg}${angleArg}${joinArg}${suffix}`,
+    );
+    const tSuffix = transformSuffix(rot, at);
+    if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
+    return true;
+  }
+
+  if (node.kind === 'frame-corner-bracket') {
+    const { terminalIdx, rot, at } = foldTransformChain(i);
+    const { id, suffix } = lookSuffixFor(terminalIdx);
+    bodyIdOfNode.set(i, id);
+    bodyIdOfNode.set(terminalIdx, id);
+    const localAt: [number, number, number] = [
+      node.center ? numDim(node.center[0], params, 0) : 0,
+      node.center ? numDim(node.center[1], params, 0) : 0,
+      node.from !== undefined ? numDim(node.from, params, 0) : 0,
+    ];
+    const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+    const parts = [
+      `frame_corner_bracket ${id}`,
+      node.gussetStyle && node.gussetStyle !== 'twin-side' ? `style=${node.gussetStyle}` : '',
+      `leg_len=${fmtNum(numDim(node.legLength, params, 0))}`,
+      `leg_h=${fmtNum(numDim(node.legHeight, params, 0))}`,
+      `w=${fmtNum(numDim(node.width, params, 0))}`,
+      `t=${fmtNum(numDim(node.wallThickness, params, 0))}`,
+      node.gussetThickness !== undefined ? `gusset_t=${fmtNum(numDim(node.gussetThickness, params, 0))}` : '',
+      node.boltDiameter !== undefined ? `bolt_d=${fmtNum(numDim(node.boltDiameter, params, 0))}` : '',
+      node.slotLength !== undefined ? `slot_len=${fmtNum(numDim(node.slotLength, params, 0))}` : '',
+      node.holesPerLeg !== undefined ? `holes=${node.holesPerLeg}` : '',
+    ].filter(Boolean);
+    lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
+    return true;
+  }
+
+  if (node.kind === 'weld-bead') {
+    const frameId = bodyIdOfNode.get(node.frame);
+    if (!frameId) return false;
+    let targetArg: string;
+    if ('member' in node.on) {
+      targetArg = `member=${node.on.member} end=${node.on.end}`;
+    } else if ('gusset' in node.on) {
+      const gussetId = bodyIdOfNode.get(node.on.gusset);
+      if (!gussetId) return false;
+      targetArg = `gusset=${gussetId}`;
+    } else {
+      const capId = bodyIdOfNode.get(node.on.cap);
+      if (!capId) return false;
+      targetArg = `cap=${capId}`;
+    }
+    const legVal = numDim(node.leg, params, 0);
+    const innerArg = node.inner === true ? ' inner=true' : '';
+    finalizeFrameChild(
+      node.frame,
+      i,
+      `weld_bead __ID__ on ${frameId} ${targetArg} leg=${fmtNum(legVal)}${innerArg}`,
     );
     return true;
   }

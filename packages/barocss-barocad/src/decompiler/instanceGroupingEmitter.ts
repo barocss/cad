@@ -5,10 +5,16 @@ import {
   mulMat3,
   mulMat3Vec3,
 } from '../compiler/parseHelpers.js';
+import {
+  composeReflectedAffine,
+  type MirrorPlane,
+} from '../compiler/placeTransforms.js';
 import type { BarocadInstanceSpec, BarocadFlexPipeSpec } from '../types.js';
-import { fmtNum, transformSuffix } from './transformFolding.js';
+import { formatDecompiledPlacements } from './placePatternDetect.js';
+import { fmtNum } from './transformFolding.js';
 
 const instancesByDoc = new WeakMap<StudioDoc, readonly BarocadInstanceSpec[]>();
+const structuredPlaceDocs = new WeakSet<StudioDoc>();
 
 /**
  * Records compiled `part`/`subassembly` placement instances against their `StudioDoc`
@@ -18,9 +24,11 @@ const instancesByDoc = new WeakMap<StudioDoc, readonly BarocadInstanceSpec[]>();
 export function registerCompiledInstances(
   doc: StudioDoc,
   instances: readonly BarocadInstanceSpec[],
+  hasStructuredPlace = false,
 ): void {
   if (instances.length > 0) {
     instancesByDoc.set(doc, instances);
+    if (hasStructuredPlace) structuredPlaceDocs.add(doc);
   }
 }
 
@@ -263,7 +271,8 @@ function stripTrailingInstanceTransform(
   instAt: readonly [number, number, number],
   consumersByNode: ReadonlyMap<number, ReadonlySet<number>>,
   sharedFrameChildren?: ReadonlySet<number>,
-): { localRootIdx: number; residualRot: [number, number, number]; residualAt: [number, number, number] } {
+  instMirror?: MirrorPlane,
+): { localRootIdx: number; residualRot: [number, number, number]; residualAt: [number, number, number]; strippedMirrorIdx?: number } {
   let cur = terminalIdx;
   let rot: [number, number, number] = [0, 0, 0];
   let at: [number, number, number] = [0, 0, 0];
@@ -272,11 +281,26 @@ function stripTrailingInstanceTransform(
     if (!consumers || consumers.size === 0) return false;
     if (consumers.size === 1 && consumers.has(consumerIdx)) return true;
     const parentNode = nodes[parentIdx];
-    if (!sharedFrameChildren || parentNode?.kind !== 'frame') return false;
+    if (!sharedFrameChildren) return false;
+    if (parentNode?.kind !== 'frame') {
+      // Also allow frame-base-plate siblings attached directly to this same body inside the instance.
+      for (const cIdx of consumers) {
+        if (cIdx === consumerIdx) continue;
+        const cn = nodes[cIdx];
+        if (!cn || cn.kind !== 'frame-base-plate' || cn.parent.node !== parentIdx || !sharedFrameChildren.has(cIdx)) {
+          return false;
+        }
+      }
+      return true;
+    }
     for (const cIdx of consumers) {
       if (cIdx === consumerIdx) continue;
       const cn = nodes[cIdx];
-      if (!cn || (cn.kind !== 'gusset' && cn.kind !== 'end-cap') || cn.frame !== parentIdx || !sharedFrameChildren.has(cIdx)) {
+      const isFrameChild =
+        cn &&
+        (((cn.kind === 'gusset' || cn.kind === 'end-cap' || cn.kind === 'weld-bead') && cn.frame === parentIdx) ||
+          (cn.kind === 'frame-base-plate' && cn.parent.node === parentIdx));
+      if (!isFrameChild || !sharedFrameChildren.has(cIdx)) {
         return false;
       }
     }
@@ -295,7 +319,7 @@ function stripTrailingInstanceTransform(
       cur = n.parent.node;
       continue;
     }
-    if (n.kind === 'rotate' && n.parent.side === 'solid' && !n.axisVector && !n.pivot && canUnwrapFrom(cur, n.parent.node)) {
+    if (n.kind === 'rotate' && n.parent.side === 'solid' && !n.axisVector && (!n.pivot || n.pivot.every((v) => typeof v === 'number' && Math.abs(v) < 1e-6)) && canUnwrapFrom(cur, n.parent.node)) {
       const stepR = eulerXYZToMat3(n.axis === 'x' ? [n.angle, 0, 0] : n.axis === 'y' ? [0, n.angle, 0] : [0, 0, n.angle]);
       accumR = mulMat3(accumR, stepR);
       rot = mat3ToEulerXYZ(accumR);
@@ -304,8 +328,23 @@ function stripTrailingInstanceTransform(
     }
     break;
   }
+  let strippedMirrorIdx: number | undefined;
+  if (instMirror) {
+    const mn = nodes[cur];
+    if (
+      mn &&
+      mn.kind === 'mirror' &&
+      mn.plane === instMirror &&
+      mn.keep === false &&
+      mn.parent.side === 'solid' &&
+      canUnwrapFrom(cur, mn.parent.node)
+    ) {
+      strippedMirrorIdx = cur;
+      cur = mn.parent.node;
+    }
+  }
   const rel = relativeTransform(instRot, instAt, rot, at);
-  return { localRootIdx: cur, residualRot: rel.rot, residualAt: rel.at };
+  return { localRootIdx: cur, residualRot: rel.rot, residualAt: rel.at, ...(strippedMirrorIdx !== undefined ? { strippedMirrorIdx } : {}) };
 }
 
 function buildPartSubDoc(
@@ -328,15 +367,15 @@ function buildPartSubDoc(
   const leafCoreRoots = new Set<number>();
   for (const entry of leafEntries) {
     if (strippedByTerminal.has(entry.nodeIdx)) continue;
-    const stripped = stripTrailingInstanceTransform(nodes, entry.nodeIdx, leaf.rot, leaf.at, consumersByNode);
+    const stripped = stripTrailingInstanceTransform(nodes, entry.nodeIdx, leaf.rot, leaf.at, consumersByNode, undefined, leaf.mirrored);
     strippedByTerminal.set(entry.nodeIdx, stripped);
     leafCoreRoots.add(stripped.localRootIdx);
   }
-  // Pass 2: allow frame wrappers whose only other consumers are gusset/end-cap children of this same instance.
+  // Pass 2: allow frame/base-plate parents whose only other consumers are children of this same instance.
   for (const [termIdx, prev] of strippedByTerminal) {
     const curNode = nodes[prev.localRootIdx];
-    if (curNode && (curNode.kind === 'translate' || curNode.kind === 'rotate') && curNode.parent.side === 'solid') {
-      const retry = stripTrailingInstanceTransform(nodes, termIdx, leaf.rot, leaf.at, consumersByNode, leafCoreRoots);
+    if (curNode && (curNode.kind === 'translate' || curNode.kind === 'rotate' || curNode.kind === 'mirror') && curNode.parent.side === 'solid') {
+      const retry = stripTrailingInstanceTransform(nodes, termIdx, leaf.rot, leaf.at, consumersByNode, leafCoreRoots, leaf.mirrored);
       if (retry.localRootIdx !== prev.localRootIdx) {
         strippedByTerminal.set(termIdx, retry);
       }
@@ -419,13 +458,13 @@ function buildPartSubDoc(
     if (matName) forcedMaterials.set(newKey, matName);
     subBodies[newKey] = { ...(origMeta?.color ? { color: origMeta.color } : {}), name: spec.localName };
   }
-  // Claim trailing outer transform nodes too so flat loop skips them.
+  // Claim trailing outer transform/mirror nodes too so flat loop skips them.
   for (const spec of bodySpecs) {
     let cur = spec.origTerminal;
     while (cur !== spec.localRoot && nodes[cur]) {
       usedOrigIndices.add(cur);
       const n = nodes[cur];
-      if (n.kind === 'translate' || n.kind === 'rotate') cur = n.parent.node;
+      if (n.kind === 'translate' || n.kind === 'rotate' || n.kind === 'mirror') cur = n.parent.node;
       else break;
     }
   }
@@ -512,11 +551,19 @@ export function tryDecompileInstancesSection(
   const subTemplates = new Map<string, { sample: BarocadInstanceSpec; children: BarocadInstanceSpec[] }>();
   for (const inst of instances) {
     const kids = directChildren.get(inst.instanceName);
+    if (kids && kids.length > 0 && !inst.mirrored && !subTemplates.has(inst.templateName)) {
+      subTemplates.set(inst.templateName, { sample: inst, children: kids });
+    }
+  }
+  for (const inst of instances) {
+    const kids = directChildren.get(inst.instanceName);
     if (kids && kids.length > 0 && !subTemplates.has(inst.templateName)) {
       subTemplates.set(inst.templateName, { sample: inst, children: kids });
     }
   }
-  if (subTemplates.size === 0) return null;
+  const hasMirroredInst = instances.some((x) => x.mirrored !== undefined);
+  const hasStructuredPlace = structuredPlaceDocs.has(doc);
+  if (subTemplates.size === 0 && !hasMirroredInst && !hasStructuredPlace) return null;
 
   const partBodyLines = new Map<string, string[]>();
   const partBodyCount = new Map<string, number>();
@@ -583,20 +630,39 @@ export function tryDecompileInstancesSection(
   for (const [subTpl, { sample, children }] of subTemplates) {
     out.push(`subassembly ${subTpl}:`);
     const usedSubAliases = new Set<string>();
-    for (const child of children) {
+    const childItems = children.map((child) => {
       const alias = sanitizePlaceAlias(child.instanceName.slice(sample.instanceName.length + 1), usedSubAliases);
-      const rel = relativeTransform(sample.rot, sample.at, child.rot, child.at);
-      out.push(`  place ${child.templateName} as ${alias}${transformSuffix(rel.rot, rel.at)}`);
+      const rawRel = relativeTransform(sample.rot, sample.at, child.rot, child.at);
+      const rel = sample.mirrored
+        ? composeReflectedAffine([0, 0, 0], [0, 0, 0], sample.mirrored, rawRel.rot, rawRel.at, child.mirrored)
+        : { rot: rawRel.rot, at: rawRel.at, mirror: child.mirrored };
+      return {
+        templateName: child.templateName,
+        alias,
+        at: rel.at,
+        rot: rel.rot,
+        ...(rel.mirror ? { mirrored: rel.mirror } : {}),
+      };
+    });
+    for (const line of formatDecompiledPlacements(childItems)) {
+      out.push(`  ${line}`);
     }
     out.push('');
   }
   const usedRootAliases = new Set<string>();
   const rootAliasByOrig = new Map<string, string>();
-  for (const root of roots) {
+  const rootItems = roots.map((root) => {
     const rootAlias = sanitizePlaceAlias(root.instanceName, usedRootAliases);
     rootAliasByOrig.set(root.instanceName, rootAlias);
-    out.push(`place ${root.templateName} as ${rootAlias}${transformSuffix([...root.rot], [...root.at])}`);
-  }
+    return {
+      templateName: root.templateName,
+      alias: rootAlias,
+      at: root.at,
+      rot: root.rot,
+      ...(root.mirrored ? { mirrored: root.mirrored } : {}),
+    };
+  });
+  out.push(...formatDecompiledPlacements(rootItems));
 
   for (const inst of instances) {
     let remappedInstPrefix = inst.instanceName;

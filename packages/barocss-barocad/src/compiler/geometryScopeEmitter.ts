@@ -941,9 +941,18 @@ export function emitGeometryLines(
       recordNodeBudgetError(state.errors, tailLineNo);
       return;
     }
+    const srcIdx = scope.instanceMirror
+      ? sliceCtx.pushNode({
+          kind: 'mirror',
+          parent: { node: rec.nodeIdx, side: rec.side ?? 'solid' },
+          plane: scope.instanceMirror,
+          keep: false,
+        })
+      : rec.nodeIdx;
+    const srcSide = scope.instanceMirror ? 'solid' : (rec.side ?? 'solid');
     const finalIdx = rec.instanceTransformed
-      ? rec.nodeIdx
-      : sliceCtx.applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt, rec.side ?? 'solid');
+      ? srcIdx
+      : sliceCtx.applyTransforms(srcIdx, scope.instanceRot, scope.instanceAt, srcSide);
     const emittedSide = finalIdx !== rec.nodeIdx ? 'solid' : rec.side;
     const fullName = scope.prefix ? `${scope.prefix}.${childId}` : childId;
     state.emittedBodies.set(fullName, {
