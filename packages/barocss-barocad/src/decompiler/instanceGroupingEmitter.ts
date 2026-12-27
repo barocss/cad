@@ -163,12 +163,81 @@ function remapNodeIndices(node: ModelNode, map: ReadonlyMap<number, number>, new
   return clone as unknown as ModelNode;
 }
 
+interface BodyLookupEntry {
+  readonly nodeIdx: number;
+  readonly side: 'solid' | `part${number}`;
+  readonly key: string;
+  readonly name: string;
+}
+
+const MULTI_BODY_NODE_KINDS: ReadonlySet<ModelNode['kind']> = new Set([
+  'frame', 'linear-pattern', 'curve-body-pattern', 'import', 'separate',
+  'unstitch-surface', 'mesh', 'tab-and-slot', 'finger-joint',
+]);
+
+function unwrapSolidOriginKind(nodes: readonly ModelNode[], index: number): ModelNode['kind'] | undefined {
+  let cur = index;
+  const seen = new Set<number>();
+  while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+    const n = nodes[cur];
+    if ((n.kind !== 'translate' && n.kind !== 'rotate') || n.parent.side !== 'solid') break;
+    seen.add(cur);
+    cur = n.parent.node;
+  }
+  return nodes[cur]?.kind;
+}
+
+function buildBodyEntriesByName(doc: StudioDoc): Map<string, BodyLookupEntry[]> {
+  const map = new Map<string, BodyLookupEntry[]>();
+  const nodes = doc.nodes ?? [];
+  const bodies = doc.bodies ?? {};
+  const push = (name: string, entry: BodyLookupEntry): void => {
+    const list = map.get(name);
+    if (!list) map.set(name, [entry]);
+    else list.push(entry);
+  };
+  for (let i = 0; i < nodes.length; i++) {
+    const solidKey = bodyKey({ node: i, side: 'solid' }, nodes);
+    const solidMeta = bodies[solidKey];
+    if (solidMeta?.name) {
+      map.set(solidMeta.name, [{ nodeIdx: i, side: 'solid', key: solidKey, name: solidMeta.name }]);
+    }
+    const originKind = unwrapSolidOriginKind(nodes, i);
+    if (originKind && MULTI_BODY_NODE_KINDS.has(originKind)) {
+      const grouped = new Map<string, BodyLookupEntry[]>();
+      for (let k = 0; ; k++) {
+        const side = `part${k}` as const;
+        const partKey = bodyKey({ node: i, side }, nodes);
+        const partMeta = bodies[partKey];
+        if (!partMeta) break;
+        if (!partMeta.name) continue;
+        const entry: BodyLookupEntry = { nodeIdx: i, side, key: partKey, name: partMeta.name };
+        map.set(partMeta.name, [entry]);
+        const suffix = `_${k + 1}`;
+        if (partMeta.name.endsWith(suffix) && partMeta.name.length > suffix.length) {
+          const base = partMeta.name.slice(0, -suffix.length);
+          const list = grouped.get(base) ?? [];
+          list.push(entry);
+          grouped.set(base, list);
+        }
+      }
+      for (const [base, entries] of grouped) {
+        if (!map.has(base)) {
+          for (const e of entries) push(base, e);
+        }
+      }
+    }
+  }
+  return map;
+}
+
 function stripTrailingInstanceTransform(
   nodes: readonly ModelNode[],
   terminalIdx: number,
   instRot: readonly [number, number, number],
   instAt: readonly [number, number, number],
-  consumerCount: ReadonlyMap<number, number>,
+  consumersByNode: ReadonlyMap<number, ReadonlySet<number>>,
+  sharedFrameChildren?: ReadonlySet<number>,
 ): { localRootIdx: number; residualRot: [number, number, number]; residualAt: [number, number, number] } {
   let cur = terminalIdx;
   let rot: [number, number, number] = [0, 0, 0];
@@ -181,11 +250,26 @@ function stripTrailingInstanceTransform(
     if (axis === 'y') return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
     return [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]];
   };
+  const canUnwrapFrom = (consumerIdx: number, parentIdx: number): boolean => {
+    const consumers = consumersByNode.get(parentIdx);
+    if (!consumers || consumers.size === 0) return false;
+    if (consumers.size === 1 && consumers.has(consumerIdx)) return true;
+    const parentNode = nodes[parentIdx];
+    if (!sharedFrameChildren || parentNode?.kind !== 'frame') return false;
+    for (const cIdx of consumers) {
+      if (cIdx === consumerIdx) continue;
+      const cn = nodes[cIdx];
+      if (!cn || (cn.kind !== 'gusset' && cn.kind !== 'end-cap') || cn.frame !== parentIdx || !sharedFrameChildren.has(cIdx)) {
+        return false;
+      }
+    }
+    return true;
+  };
   let accumR: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
   while (true) {
     const n = nodes[cur];
     if (!n) break;
-    if (n.kind === 'translate' && (consumerCount.get(n.parent.node) ?? 0) === 1) {
+    if (n.kind === 'translate' && n.parent.side === 'solid' && canUnwrapFrom(cur, n.parent.node)) {
       const ox = typeof n.offset[0] === 'number' ? n.offset[0] : 0;
       const oy = typeof n.offset[1] === 'number' ? n.offset[1] : 0;
       const oz = typeof n.offset[2] === 'number' ? n.offset[2] : 0;
@@ -193,7 +277,7 @@ function stripTrailingInstanceTransform(
       cur = n.parent.node;
       continue;
     }
-    if (n.kind === 'rotate' && !n.axisVector && !n.pivot && (consumerCount.get(n.parent.node) ?? 0) === 1) {
+    if (n.kind === 'rotate' && n.parent.side === 'solid' && !n.axisVector && !n.pivot && canUnwrapFrom(cur, n.parent.node)) {
       at = matRot(at, n.axis, n.angle);
       accumR = mulMat3(eulerXYZToMat3(n.axis === 'x' ? [n.angle, 0, 0] : n.axis === 'y' ? [0, n.angle, 0] : [0, 0, n.angle]), accumR);
       rot = mat3ToEulerXYZ(accumR);
@@ -209,29 +293,62 @@ function stripTrailingInstanceTransform(
 function buildPartSubDoc(
   doc: StudioDoc,
   leaf: BarocadInstanceSpec,
-  terminalByBodyName: ReadonlyMap<string, number>,
-  consumerCount: ReadonlyMap<number, number>,
+  bodyEntriesByName: ReadonlyMap<string, readonly BodyLookupEntry[]>,
+  consumersByNode: ReadonlyMap<number, ReadonlySet<number>>,
   materialByKey: ReadonlyMap<string, string>,
   forcedMaterials: Map<string, string>,
 ): { subDoc: StudioDoc; usedOrigIndices: Set<number> } | null {
   const nodes = doc.nodes ?? [];
-  const usedOrigIndices = new Set<number>();
-  const bodySpecs: { origTerminal: number; localRoot: number; localName: string; residualRot: [number, number, number]; residualAt: [number, number, number]; origKey: string }[] = [];
-  const queue: number[] = [];
-
+  const leafEntries: BodyLookupEntry[] = [];
   for (const bid of leaf.bodyIds) {
-    const termIdx = terminalByBodyName.get(bid);
-    if (termIdx === undefined) return null;
-    const stripped = stripTrailingInstanceTransform(nodes, termIdx, leaf.rot, leaf.at, consumerCount);
-    const prefix = `${leaf.instanceName}.`;
-    const localName = bid.startsWith(prefix) ? bid.slice(prefix.length) : bid;
+    const entries = bodyEntriesByName.get(bid);
+    if (!entries || entries.length === 0) return null;
+    leafEntries.push(...entries);
+  }
+  // Pass 1: unwrap unique terminals first so sibling gusset/end-cap roots inside this instance are known.
+  const strippedByTerminal = new Map<number, ReturnType<typeof stripTrailingInstanceTransform>>();
+  const leafCoreRoots = new Set<number>();
+  for (const entry of leafEntries) {
+    if (strippedByTerminal.has(entry.nodeIdx)) continue;
+    const stripped = stripTrailingInstanceTransform(nodes, entry.nodeIdx, leaf.rot, leaf.at, consumersByNode);
+    strippedByTerminal.set(entry.nodeIdx, stripped);
+    leafCoreRoots.add(stripped.localRootIdx);
+  }
+  // Pass 2: allow frame wrappers whose only other consumers are gusset/end-cap children of this same instance.
+  for (const [termIdx, prev] of strippedByTerminal) {
+    const curNode = nodes[prev.localRootIdx];
+    if (curNode && (curNode.kind === 'translate' || curNode.kind === 'rotate') && curNode.parent.side === 'solid') {
+      const retry = stripTrailingInstanceTransform(nodes, termIdx, leaf.rot, leaf.at, consumersByNode, leafCoreRoots);
+      if (retry.localRootIdx !== prev.localRootIdx) {
+        strippedByTerminal.set(termIdx, retry);
+      }
+    }
+  }
+
+  const usedOrigIndices = new Set<number>();
+  const bodySpecs: {
+    origTerminal: number;
+    side: 'solid' | `part${number}`;
+    localRoot: number;
+    localName: string;
+    residualRot: [number, number, number];
+    residualAt: [number, number, number];
+    origKey: string;
+  }[] = [];
+  const queue: number[] = [];
+  const prefix = `${leaf.instanceName}.`;
+
+  for (const entry of leafEntries) {
+    const stripped = strippedByTerminal.get(entry.nodeIdx)!;
+    const localName = entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : entry.name;
     bodySpecs.push({
-      origTerminal: termIdx,
+      origTerminal: entry.nodeIdx,
+      side: entry.side,
       localRoot: stripped.localRootIdx,
       localName,
       residualRot: stripped.residualRot,
       residualAt: stripped.residualAt,
-      origKey: bodyKey({ node: termIdx, side: 'solid' }, nodes),
+      origKey: entry.key,
     });
     if (!usedOrigIndices.has(stripped.localRootIdx)) {
       usedOrigIndices.add(stripped.localRootIdx);
@@ -257,24 +374,29 @@ function buildPartSubDoc(
   ordered.forEach((orig, idx) => remap.set(orig, idx));
   const subNodes: ModelNode[] = ordered.map((orig, idx) => remapNodeIndices(nodes[orig], remap, `n${idx}`));
   const subBodies: Record<string, { name?: string; color?: string }> = {};
+  const finalIdxByTerminal = new Map<number, number>();
   for (const spec of bodySpecs) {
-    let finalIdx = remap.get(spec.localRoot)!;
-    const hasResidual = spec.residualRot.some((v) => Math.abs(v) > 1e-4) || spec.residualAt.some((v) => Math.abs(v) > 1e-4);
-    if (hasResidual) {
-      const [rx, ry, rz] = spec.residualRot;
-      for (const [axis, angle] of [['x', rx], ['y', ry], ['z', rz]] as const) {
-        if (Math.abs(angle) > 1e-4) {
-          subNodes.push({ kind: 'rotate', parent: { node: finalIdx, side: 'solid' }, axis, angle, pivot: [0, 0, 0], id: `n${subNodes.length}` });
+    let finalIdx = finalIdxByTerminal.get(spec.origTerminal);
+    if (finalIdx === undefined) {
+      finalIdx = remap.get(spec.localRoot)!;
+      const hasResidual = spec.residualRot.some((v) => Math.abs(v) > 1e-4) || spec.residualAt.some((v) => Math.abs(v) > 1e-4);
+      if (hasResidual) {
+        const [rx, ry, rz] = spec.residualRot;
+        for (const [axis, angle] of [['x', rx], ['y', ry], ['z', rz]] as const) {
+          if (Math.abs(angle) > 1e-4) {
+            subNodes.push({ kind: 'rotate', parent: { node: finalIdx, side: 'solid' }, axis, angle, pivot: [0, 0, 0], id: `n${subNodes.length}` });
+            finalIdx = subNodes.length - 1;
+          }
+        }
+        if (spec.residualAt.some((v) => Math.abs(v) > 1e-4)) {
+          subNodes.push({ kind: 'translate', parent: { node: finalIdx, side: 'solid' }, offset: [...spec.residualAt], id: `n${subNodes.length}` });
           finalIdx = subNodes.length - 1;
         }
       }
-      if (spec.residualAt.some((v) => Math.abs(v) > 1e-4)) {
-        subNodes.push({ kind: 'translate', parent: { node: finalIdx, side: 'solid' }, offset: [...spec.residualAt], id: `n${subNodes.length}` });
-        finalIdx = subNodes.length - 1;
-      }
+      finalIdxByTerminal.set(spec.origTerminal, finalIdx);
     }
     const origMeta = doc.bodies?.[spec.origKey];
-    const newKey = bodyKey({ node: finalIdx, side: 'solid' }, subNodes);
+    const newKey = bodyKey({ node: finalIdx, side: spec.side }, subNodes);
     const matName = materialByKey.get(spec.origKey);
     if (matName) forcedMaterials.set(newKey, matName);
     subBodies[newKey] = { ...(origMeta?.color ? { color: origMeta.color } : {}), name: spec.localName };
@@ -321,25 +443,28 @@ export function tryDecompileInstancesSection(
   const instances = instancesByDoc.get(doc);
   if (!instances || instances.length === 0 || !doc.nodes || !doc.bodies) return null;
   // Require every instance bodyId to exist in doc.bodies (protects against post-compile doc mutation).
-  const terminalByBodyName = new Map<string, number>();
-  for (let i = 0; i < doc.nodes.length; i++) {
-    const key = bodyKey({ node: i, side: 'solid' }, doc.nodes);
-    const meta = doc.bodies[key];
-    if (meta?.name) terminalByBodyName.set(meta.name, i);
-  }
+  const bodyEntriesByName = buildBodyEntriesByName(doc);
   for (const inst of instances) {
     if (inst.bodyIds.length === 0) return null;
     for (const bid of inst.bodyIds) {
-      if (!terminalByBodyName.has(bid)) return null;
+      if (!bodyEntriesByName.has(bid)) return null;
     }
   }
 
-  const consumerCount = new Map<number, number>();
-  for (const n of doc.nodes) {
+  const consumersByNode = new Map<number, Set<number>>();
+  for (let i = 0; i < doc.nodes.length; i++) {
+    const n = doc.nodes[i];
     if (!n) continue;
     const deps = new Set<number>();
     collectNodeDeps(n, deps);
-    for (const d of deps) consumerCount.set(d, (consumerCount.get(d) ?? 0) + 1);
+    for (const d of deps) {
+      let set = consumersByNode.get(d);
+      if (!set) {
+        set = new Set<number>();
+        consumersByNode.set(d, set);
+      }
+      set.add(i);
+    }
   }
 
   const byName = new Map<string, BarocadInstanceSpec>();
@@ -385,16 +510,17 @@ export function tryDecompileInstancesSection(
     const appSigParts: string[] = [];
     const forcedMaterials = new Map<string, string>();
     for (const bid of inst.bodyIds) {
-      const termIdx = terminalByBodyName.get(bid);
-      if (termIdx === undefined) return null;
-      if (flexPipeByNode.has(termIdx)) return null;
-      const origKey = bodyKey({ node: termIdx, side: 'solid' }, doc.nodes);
-      const matName = materialByKey.get(origKey);
-      const col = doc.bodies?.[origKey]?.color;
-      appSigParts.push(`${matName ?? ''}|${col ?? ''}`);
+      const entries = bodyEntriesByName.get(bid);
+      if (!entries || entries.length === 0) return null;
+      for (const entry of entries) {
+        if (flexPipeByNode.has(entry.nodeIdx)) return null;
+        const matName = materialByKey.get(entry.key);
+        const col = doc.bodies?.[entry.key]?.color;
+        appSigParts.push(`${entry.side}|${matName ?? ''}|${col ?? ''}`);
+      }
     }
     const appSig = appSigParts.join(';');
-    const built = buildPartSubDoc(doc, inst, terminalByBodyName, consumerCount, materialByKey, forcedMaterials);
+    const built = buildPartSubDoc(doc, inst, bodyEntriesByName, consumersByNode, materialByKey, forcedMaterials);
     if (!built) return null;
     for (const idx of built.usedOrigIndices) {
       if (flexPipeByNode.has(idx)) return null;
