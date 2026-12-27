@@ -16,7 +16,26 @@ export const DEFAULT_MOTION_VIEW = 'iso';
 const MOTION_NAME_RE = /(?:_deg|_rad|_angle|_pitch|_yaw|_roll|_tilt|_flap|_steer|_stroke|_extend|_open|_slide|_hinge|_swivel|_sweep|_spin|_phase|_pos|_turn|_elev|_azimuth|^angle$|^pitch$|^yaw$|^roll$|^stroke$|^tilt$|^flap$|^steer$|^hinge$|^swivel$|^sweep$|^spin$)/i;
 const MOTION_LABEL_RE = /\b(angle|deg|rad|pitch|yaw|roll|stroke|tilt|hinge|open|slide|swing|sweep|spin|turn|phase|azimuth|elev|extension|travel|rotation)\b/i;
 
-const PARAM_LINE_RE = /^(\s*param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(\s*\[\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*\.\.\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*\])?(.*)$/;
+const NUM_SRC = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?';
+const UNIT_SRC = '(?:\\s*(?:mm|cm|deg|rad|in|m)\\b)?';
+const PARAM_LINE_RE = new RegExp(
+  `^(\\s*param\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*)(${NUM_SRC})(${UNIT_SRC})(\\s*\\[\\s*(${NUM_SRC})${UNIT_SRC}\\s*\\.\\.\\s*(${NUM_SRC})${UNIT_SRC}\\s*\\])?(.*)$`,
+);
+
+function splitCommentOutsideQuotes(line) {
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '#') return [line.slice(0, i), line.slice(i)];
+  }
+  return [line, ''];
+}
 
 const FONT_5X7 = Object.freeze({
   '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
@@ -135,21 +154,21 @@ export function parseBarocadParamDefs(source) {
   const lines = source.split(/\r?\n/);
   const defs = [];
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-    const rawLine = lines[lineIndex];
-    const hashIdx = rawLine.indexOf('#');
-    const code = hashIdx >= 0 ? rawLine.slice(0, hashIdx) : rawLine;
+    const [code] = splitCommentOutsideQuotes(lines[lineIndex]);
     const match = PARAM_LINE_RE.exec(code);
     if (!match) continue;
     const name = match[2];
     const defaultVal = Number(match[3]);
-    const min = match[5] !== undefined ? Number(match[5]) : null;
-    const max = match[6] !== undefined ? Number(match[6]) : null;
-    const tail = match[7] ?? '';
+    const unit = (match[4] ?? '').trim();
+    const min = match[6] !== undefined ? Number(match[6]) : null;
+    const max = match[7] !== undefined ? Number(match[7]) : null;
+    const tail = match[8] ?? '';
     const labelMatch = /label\s*=\s*"([^"]*)"/.exec(tail);
     if (!Number.isFinite(defaultVal)) continue;
     defs.push({
       name,
       defaultVal,
+      ...(unit ? { unit } : {}),
       min: min !== null && Number.isFinite(min) ? min : null,
       max: max !== null && Number.isFinite(max) ? max : null,
       label: labelMatch ? labelMatch[1] : '',
@@ -164,25 +183,28 @@ function collectMateTargetPlaceParams(source, compiled, rangedDefs) {
   const mates = compiled?.doc?.mates ?? [];
   for (const mate of mates) {
     if (mate?.kind === 'fixed' || mate?.kind === 'fastened') continue;
-    if (typeof mate?.bodyB === 'string') targetNames.add(mate.bodyB);
-    if (typeof mate?.partB === 'string') targetNames.add(mate.partB);
-    if (typeof mate?.b === 'string') targetNames.add(mate.b);
+    for (const field of ['bodyA', 'partA', 'a', 'bodyB', 'partB', 'b']) {
+      if (typeof mate?.[field] === 'string') targetNames.add(mate[field]);
+    }
   }
   for (const line of source.split(/\r?\n/)) {
-    const code = line.split('#')[0].trim();
-    const m = /^mate\s+\S+\s+(?!fastened\b|fixed\b)\S+\s+\S+\s+(\S+)/.exec(code);
-    if (m) targetNames.add(m[1]);
+    const code = splitCommentOutsideQuotes(line)[0].trim();
+    const m = /^mate\s+\S+\s+(?!fastened\b|fixed\b)\S+\s+(\S+)\s+(\S+)/.exec(code);
+    if (m) {
+      targetNames.add(m[1]);
+      targetNames.add(m[2]);
+    }
   }
   if (targetNames.size === 0) return [];
 
   const matched = new Set();
   for (const line of source.split(/\r?\n/)) {
-    const code = line.split('#')[0].trim();
-    const pm = /^place\s+\S+(?:\s+as\s+(\S+))?\s+(.*)$/.exec(code);
+    const code = splitCommentOutsideQuotes(line)[0].trim();
+    const pm = /^place\s+(\S+)(?:\s+as\s+(\S+))?\s+(.*)$/.exec(code);
     if (!pm) continue;
-    const alias = pm[1] ?? '';
+    const alias = pm[2] || pm[1];
     if (!alias || !targetNames.has(alias)) continue;
-    const rest = pm[2];
+    const rest = pm[3];
     const transformPart = /\b(?:at|rot)\s*=\s*\[[^\]]*\]/g;
     const segments = rest.match(transformPart) ?? [];
     const exprText = segments.join(' ');
@@ -215,9 +237,7 @@ export function detectMotionSweepParams(source, compiled) {
 export function rewriteBarocadParamValues(source, paramValues) {
   const lines = source.split(/\r?\n/);
   const updated = lines.map((rawLine) => {
-    const hashIdx = rawLine.indexOf('#');
-    const code = hashIdx >= 0 ? rawLine.slice(0, hashIdx) : rawLine;
-    const comment = hashIdx >= 0 ? rawLine.slice(hashIdx) : '';
+    const [code, comment] = splitCommentOutsideQuotes(rawLine);
     const match = PARAM_LINE_RE.exec(code);
     if (!match) return rawLine;
     const name = match[2];
@@ -225,7 +245,7 @@ export function rewriteBarocadParamValues(source, paramValues) {
     const val = paramValues[name];
     if (!Number.isFinite(val)) return rawLine;
     const formatted = Number(val.toFixed(6));
-    return `${match[1]}${formatted}${match[4] ?? ''}${match[7] ?? ''}${comment}`;
+    return `${match[1]}${formatted}${match[4] ?? ''}${match[5] ?? ''}${match[8] ?? ''}${comment}`;
   });
   return updated.join('\n');
 }
@@ -374,6 +394,9 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
 
   for (const pf of preparedFrames) {
     if (!pf.compiled) {
+      if (pf.index === 0) {
+        baselineKeys = new Set();
+      }
       frames.push({
         index: pf.index,
         t: pf.t,
@@ -405,12 +428,13 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
       (a, b) => b.interferenceVolumeMm3 - a.interferenceVolumeMm3,
     );
     const currentKeys = new Set(sortedPairs.map(canonicalPairKey));
-    if (baselineKeys === null) {
+    if (pf.index === 0) {
       baselineKeys = currentKeys;
     }
+    const baseSet = baselineKeys ?? new Set();
     const newPairs = pf.index === 0
       ? []
-      : sortedPairs.filter((pair) => !baselineKeys.has(canonicalPairKey(pair)));
+      : sortedPairs.filter((pair) => !baseSet.has(canonicalPairKey(pair)));
     const strokeClean = manifoldOk && pf.bodies.length > 0 && newPairs.length === 0 && frameErrors.length === 0;
 
     frames.push({

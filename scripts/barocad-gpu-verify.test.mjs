@@ -13,6 +13,7 @@ import {
 } from './barocad-gpu-verify.mjs';
 import {
   detectMotionSweepParams,
+  evaluateMotionFrames,
   parseMotionFrames,
   rewriteBarocadParamValues,
 } from './barocad-motion-verify.mjs';
@@ -236,6 +237,63 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
     const simpleSrc = 'param span = 10 [10..30]\nbox b size=[span, 10, 10]\n';
     const sweptC = detectMotionSweepParams(simpleSrc, { doc: { mates: [] } });
     assert.deepEqual(sweptC.map((p) => p.name), ['span']);
+
+    // Inline units + quoted `#` inside label + trailing comment preservation.
+    const unitSrc = [
+      'param stroke = 0mm [0mm..40mm] label="Stage #1 Travel" # linear slide',
+      'param pivot = 0deg [-90deg..90deg] label="Jaw #2 Angle" # rotary jaw',
+      'param width = 20 mm [10 mm..30 mm] label="Frame Width"',
+    ].join('\n');
+    const sweptUnits = detectMotionSweepParams(unitSrc, { doc: { mates: [] } });
+    assert.deepEqual(sweptUnits.map((p) => p.name), ['stroke', 'pivot']);
+    assert.deepEqual(sweptUnits.map((p) => [p.min, p.max, p.unit]), [[0, 40, 'mm'], [-90, 90, 'deg']]);
+    const unitRewritten = rewriteBarocadParamValues(unitSrc, { stroke: 20, pivot: -45 });
+    assert.match(unitRewritten, /^param stroke = 20mm \[0mm\.\.40mm\] label="Stage #1 Travel" # linear slide$/m);
+    assert.match(unitRewritten, /^param pivot = -45deg \[-90deg\.\.90deg\] label="Jaw #2 Angle" # rotary jaw$/m);
+    assert.match(unitRewritten, /^param width = 20 mm \[10 mm\.\.30 mm\] label="Frame Width"$/m);
+
+    // Tier B without `as <alias>` and matching mate bodyA as well as bodyB.
+    const tierBNoAlias = [
+      'param width = 20 [10..40]',
+      'param swing = 0 [0..60]',
+      'place door_leaf at=[0, 0, 0] rot=[0, swing, 0]',
+      'mate hinge revolute door_leaf frame axis=y at=[0, 0, 0] limits=[0, 60]',
+    ].join('\n');
+    assert.deepEqual(
+      detectMotionSweepParams(tierBNoAlias, { doc: { mates: [] } }).map((p) => p.name),
+      ['swing'],
+    );
+  });
+
+  it('anchors motion baseline strictly to frame 0 even when frame 0 fails to compile', () => {
+    const src = 'param stroke = 0 [0..10]\nbox a size=[10, 10, 10]\n';
+    const sweepParams = detectMotionSweepParams(src, { doc: { mates: [] } });
+    let callIdx = 0;
+    const mockCore = {
+      compileBarocad: () => {
+        const idx = callIdx++;
+        if (idx === 0) return { ok: false, errors: ['Frame 0 failed'] };
+        return {
+          ok: true,
+          doc: { bodies: { a: { name: 'a' }, b: { name: 'b' } } },
+          evalResult: { ok: true, bodies: [{ key: 'a', centroid: [0, 0, 0], volume: 100 }, { key: 'b', centroid: [1, 0, 0], volume: 100 }] },
+          checks: [],
+          kernelErrors: [],
+        };
+      },
+      analyzeBarocadAssemblyClearance: () => ({
+        overlappingPairs: [{ bodyA: 'a', bodyB: 'b', interferenceVolumeMm3: 12.5, minClearanceMm: 0 }],
+        totalInterferenceVolumeMm3: 12.5,
+        minClearanceMm: 0,
+      }),
+    };
+    const res = evaluateMotionFrames(mockCore, src, 'mock.barocad', sweepParams, 2);
+    assert.equal(res.frames[0].manifoldOk, false);
+    assert.equal(res.frames[0].strokeClean, false);
+    assert.equal(res.frames[1].newInterferencePairs.length, 1);
+    assert.equal(res.frames[1].newInterferencePairs[0].bodyA, 'a');
+    assert.equal(res.frames[1].strokeClean, false);
+    assert.equal(res.effectiveCleanStrokeRatio, 0);
   });
 
   it('runs --motion CPU-fallback sweep and reports new interference pairs + contact sheet', () => {
