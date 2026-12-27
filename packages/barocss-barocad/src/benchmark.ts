@@ -83,6 +83,42 @@ function countTopologicalVerticesFromEdges(
   return pts.length;
 }
 
+function isOpenSurfaceBody(body: EvaluatedBodies[number]): boolean {
+  return body.topology?.kind === 'sheet';
+}
+
+function finiteBounds(bounds: BoundsBox | undefined): boolean {
+  if (!bounds) return false;
+  return (
+    Number.isFinite(bounds.min[0]) && Number.isFinite(bounds.min[1]) && Number.isFinite(bounds.min[2])
+    && Number.isFinite(bounds.max[0]) && Number.isFinite(bounds.max[1]) && Number.isFinite(bounds.max[2])
+  );
+}
+
+function meshSurfaceAreaMm2(mesh: EvaluatedBodies[number]['mesh']): number {
+  const pos = mesh.positions;
+  const idx = mesh.indices;
+  let area2 = 0;
+  for (let i = 0; i + 2 < idx.length; i += 3) {
+    const a = idx[i] * 3;
+    const b = idx[i + 1] * 3;
+    const c = idx[i + 2] * 3;
+    const ax = pos[a], ay = pos[a + 1], az = pos[a + 2];
+    const ux = pos[b] - ax, uy = pos[b + 1] - ay, uz = pos[b + 2] - az;
+    const vx = pos[c] - ax, vy = pos[c + 1] - ay, vz = pos[c + 2] - az;
+    if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az)
+      || !Number.isFinite(ux) || !Number.isFinite(uy) || !Number.isFinite(uz)
+      || !Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) {
+      return Number.NaN;
+    }
+    const cx = uy * vz - uz * vy;
+    const cy = uz * vx - ux * vz;
+    const cz = ux * vy - uy * vx;
+    area2 += Math.hypot(cx, cy, cz);
+  }
+  return 0.5 * area2;
+}
+
 export function runStrictKernelBrepCheck(
   label: string,
   doc: StudioDoc,
@@ -93,12 +129,15 @@ export function runStrictKernelBrepCheck(
     if (!doc.bodies || !doc.bodies[body.key]) {
       errors.push(`${label} strictBrep: missing doc.bodies metadata for "${body.key}"`);
     }
-    const openDisplayEdges = body.mesh.edges.filter((e) => e.boundary).length;
-    if (openDisplayEdges > 0) {
-      errors.push(`${label} strictBrep: body "${body.key}" has ${openDisplayEdges} open display boundary edges`);
+    const isSheet = isOpenSurfaceBody(body);
+    if (!isSheet) {
+      const openDisplayEdges = body.mesh.edges.filter((e) => e.boundary).length;
+      if (openDisplayEdges > 0) {
+        errors.push(`${label} strictBrep: body "${body.key}" has ${openDisplayEdges} open display boundary edges`);
+      }
     }
     const welded = countWeldedMeshManifoldEdges(body.mesh.indices, body.mesh.positions);
-    if (welded.boundaryEdges > 0 || welded.nonManifoldEdges > 0) {
+    if ((!isSheet && welded.boundaryEdges > 0) || welded.nonManifoldEdges > 0) {
       errors.push(
         `${label} strictBrep: non-watertight triangle mesh on "${body.key}" (boundary=${welded.boundaryEdges}, nonManifold=${welded.nonManifoldEdges})`,
       );
@@ -129,8 +168,10 @@ function matchAndVerifyRoundTripBodies(
   totalVol1: number,
   errors: string[],
 ): number {
-  const rtTotalVol = bodies2.reduce((sum, b) => sum + Math.max(0, b.volume ?? 0), 0);
-  let maxVolRelErr = Math.abs(rtTotalVol - totalVol1) / Math.max(1e-9, totalVol1);
+  const rtTotalVol = bodies2.reduce((sum, b) => sum + (isOpenSurfaceBody(b) ? 0 : Math.max(0, b.volume ?? 0)), 0);
+  let maxVolRelErr = totalVol1 === 0 && rtTotalVol === 0
+    ? 0
+    : Math.abs(rtTotalVol - totalVol1) / Math.max(1e-9, totalVol1);
 
   if (bodies1.length !== bodies2.length) {
     errors.push(`Round-trip body count mismatch: ${bodies2.length} !== ${bodies1.length}`);
@@ -145,12 +186,28 @@ function matchAndVerifyRoundTripBodies(
   const volMat: number[][] = Array.from({ length: n }, () => new Array<number>(n));
   const costMat: number[][] = Array.from({ length: n }, () => new Array<number>(n));
 
+  const areas1 = bodies1.map((b) => (isOpenSurfaceBody(b) ? meshSurfaceAreaMm2(b.mesh) : 0));
+  const areas2 = bodies2.map((b) => (isOpenSurfaceBody(b) ? meshSurfaceAreaMm2(b.mesh) : 0));
+
   for (let i = 0; i < n; i++) {
+    const s1 = isOpenSurfaceBody(bodies1[i]);
     const v1 = Math.max(1e-9, bodies1[i].volume ?? 0);
     for (let j = 0; j < n; j++) {
+      const s2 = isOpenSurfaceBody(bodies2[j]);
       const ad = boxLInfDiff(bodies1[i].mesh.bounds, bodies2[j].mesh.bounds);
-      const v2 = Math.max(0, bodies2[j].volume ?? 0);
-      const vd = Math.abs(v2 - v1) / v1;
+      let vd: number;
+      if (s1 && s2) {
+        const a1 = areas1[i];
+        const a2 = areas2[j];
+        vd = !Number.isFinite(a1) || !Number.isFinite(a2) || !(a1 > 0)
+          ? 1
+          : Math.abs(a2 - a1) / a1;
+      } else if (s1 !== s2) {
+        vd = 1;
+      } else {
+        const v2 = Math.max(0, bodies2[j].volume ?? 0);
+        vd = Math.abs(v2 - v1) / v1;
+      }
       aabbMat[i][j] = ad;
       volMat[i][j] = vd;
       const na = ad / aabbTol;
@@ -327,8 +384,16 @@ export function verifyBarocadScript(
 
   let totalVolumeMm3 = 0;
   for (const body of evalRes.bodies) {
-    if (!body.mesh || body.mesh.positions.length === 0) {
+    if (!body.mesh || body.mesh.positions.length === 0 || body.mesh.indices.length < 3) {
       errors.push(`Body "${body.key}" has an empty mesh`);
+      continue;
+    }
+    if (isOpenSurfaceBody(body)) {
+      const area = meshSurfaceAreaMm2(body.mesh);
+      if (!finiteBounds(body.mesh.bounds) || !Number.isFinite(area) || area <= 0) {
+        errors.push(`Body "${body.key}" has invalid open surface geometry (area=${area})`);
+      }
+      continue;
     }
     if (typeof body.volume !== 'number' || !Number.isFinite(body.volume) || body.volume <= 0) {
       errors.push(`Body "${body.key}" has invalid volume (${body.volume})`);
