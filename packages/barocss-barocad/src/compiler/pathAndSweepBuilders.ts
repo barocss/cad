@@ -14,6 +14,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import type { BarocadEdgeFilter, ParsedPathSpec } from './types.js';
+import { collectSurfaceNodeRefs, remapSurfaceNodeRefs } from './sliceMeshRemap.js';
 
 export function parsePipePathPoints3D(
   raw: string | undefined,
@@ -788,6 +789,7 @@ export function getUpstreamNodeRefs(node: ModelNode): number[] {
       refs.push((val as { node: number }).node);
     }
   }
+  collectSurfaceNodeRefs(obj, refs);
   const mesh = obj.mesh;
   if (mesh && typeof mesh === 'object' && typeof (mesh as { gear?: unknown }).gear === 'number') {
     refs.push((mesh as { gear: number }).gear);
@@ -827,6 +829,7 @@ export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, num
       clone[field] = { ...(val as Record<string, unknown>), node: mapIdx((val as { node: number }).node) };
     }
   }
+  remapSurfaceNodeRefs(clone, mapIdx);
   const mesh = clone.mesh;
   if (mesh && typeof mesh === 'object' && typeof (mesh as { gear?: unknown }).gear === 'number') {
     clone.mesh = { ...(mesh as Record<string, unknown>), gear: mapIdx((mesh as { gear: number }).gear) };

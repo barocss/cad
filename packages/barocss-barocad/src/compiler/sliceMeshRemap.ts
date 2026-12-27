@@ -122,7 +122,110 @@ export function renameNodePersistentRefs(
   if (node.kind === 'sheet-flange' || node.kind === 'sheet-hem' || node.kind === 'sheet-corner-relief') {
     return { ...node, edges: [renamePersistentName(node.edges[0], idMap, knownSourceFaces)] };
   }
+  if (node.kind === 'offset-surface') {
+    const sigs = renameSigsMap((node as { sigs?: Record<string, unknown> }).sigs, idMap, knownSourceFaces);
+    return {
+      ...node,
+      faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)),
+      ...(sigs ? { sigs } : {}),
+    } as ModelNode;
+  }
+  if (node.kind === 'blend-surface') {
+    const sigs = renameSigsMap((node as { sigs?: Record<string, unknown> }).sigs, idMap, knownSourceFaces);
+    return {
+      ...node,
+      a: { ...node.a, edges: node.a.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) },
+      b: { ...node.b, edges: node.b.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) },
+      ...(sigs ? { sigs } : {}),
+    } as ModelNode;
+  }
+  if (node.kind === 'network-surface' && (node.uSides?.length || node.vSides?.length)) {
+    return {
+      ...node,
+      ...(node.uSides ? { uSides: node.uSides.map((s) => ({ ...s, edges: s.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) })) } : {}),
+      ...(node.vSides ? { vSides: node.vSides.map((s) => ({ ...s, edges: s.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) })) } : {}),
+    } as ModelNode;
+  }
   return node;
+}
+
+export function collectSurfaceNodeRefs(obj: Record<string, unknown>, out: number[]): void {
+  const tool = obj.tool;
+  if (tool && typeof tool === 'object' && (tool as { kind?: unknown }).kind === 'body') {
+    const tgt = (tool as { target?: unknown }).target;
+    if (tgt && typeof tgt === 'object' && typeof (tgt as { node?: unknown }).node === 'number') {
+      out.push((tgt as { node: number }).node);
+    }
+  }
+  for (const sideField of ['a', 'b'] as const) {
+    const side = obj[sideField];
+    const parent = side && typeof side === 'object' ? (side as { parent?: unknown }).parent : undefined;
+    if (parent && typeof parent === 'object' && typeof (parent as { node?: unknown }).node === 'number') {
+      out.push((parent as { node: number }).node);
+    }
+  }
+  if (Array.isArray(obj.targets)) {
+    for (const tgt of obj.targets) {
+      if (tgt && typeof tgt === 'object' && typeof (tgt as { node?: unknown }).node === 'number') {
+        out.push((tgt as { node: number }).node);
+      }
+    }
+  }
+  for (const listField of ['uSides', 'vSides', 'sides'] as const) {
+    const list = obj[listField];
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        const parent = item && typeof item === 'object' ? (item as { parent?: unknown }).parent : undefined;
+        if (parent && typeof parent === 'object' && typeof (parent as { node?: unknown }).node === 'number') {
+          out.push((parent as { node: number }).node);
+        }
+      }
+    }
+  }
+}
+
+export function remapSurfaceNodeRefs(clone: Record<string, unknown>, mapIdx: (idx: number) => number): void {
+  const tool = clone.tool;
+  if (tool && typeof tool === 'object' && (tool as { kind?: unknown }).kind === 'body') {
+    const tgt = (tool as { target?: unknown }).target;
+    if (tgt && typeof tgt === 'object' && typeof (tgt as { node?: unknown }).node === 'number') {
+      clone.tool = {
+        ...(tool as Record<string, unknown>),
+        target: { ...(tgt as Record<string, unknown>), node: mapIdx((tgt as { node: number }).node) },
+      };
+    }
+  }
+  for (const sideField of ['a', 'b'] as const) {
+    const side = clone[sideField];
+    const parent = side && typeof side === 'object' ? (side as { parent?: unknown }).parent : undefined;
+    if (parent && typeof parent === 'object' && typeof (parent as { node?: unknown }).node === 'number') {
+      clone[sideField] = {
+        ...(side as Record<string, unknown>),
+        parent: { ...(parent as Record<string, unknown>), node: mapIdx((parent as { node: number }).node) },
+      };
+    }
+  }
+  if (Array.isArray(clone.targets)) {
+    clone.targets = clone.targets.map((tgt) =>
+      tgt && typeof tgt === 'object' && typeof (tgt as { node?: unknown }).node === 'number'
+        ? { ...(tgt as Record<string, unknown>), node: mapIdx((tgt as { node: number }).node) }
+        : tgt,
+    );
+  }
+  for (const listField of ['uSides', 'vSides', 'sides'] as const) {
+    const list = clone[listField];
+    if (Array.isArray(list)) {
+      clone[listField] = list.map((item) => {
+        const parent = item && typeof item === 'object' ? (item as { parent?: unknown }).parent : undefined;
+        return parent && typeof parent === 'object' && typeof (parent as { node?: unknown }).node === 'number'
+          ? {
+              ...(item as Record<string, unknown>),
+              parent: { ...(parent as Record<string, unknown>), node: mapIdx((parent as { node: number }).node) },
+            }
+          : item;
+      });
+    }
+  }
 }
 
 function shiftPositionsBuffer<T extends Float32Array | Float64Array>(

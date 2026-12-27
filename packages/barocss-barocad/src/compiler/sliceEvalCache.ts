@@ -206,7 +206,7 @@ function buildCanonicalSubgraph(
     const oldIdx = effectiveIndices[j];
     const origNode = allNodes[oldIdx];
     const knownParentFaces =
-      origNode.kind === 'fillet' || origNode.kind === 'chamfer'
+      origNode.kind === 'fillet' || origNode.kind === 'chamfer' || origNode.kind === 'offset-surface'
         ? lookupKnownActualFacesForParent(allNodes, origNode.parent.node, paramEnv)
         : undefined;
     const remapped = renameNodePersistentRefs(

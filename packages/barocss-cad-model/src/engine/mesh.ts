@@ -546,6 +546,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
         if (dirLen > 1e-9) {
           const ax = norm(dirRaw);
           const uniqueU = [...new Set(sf.knotsU)].sort((a, b) => a - b);
+          const uniqueV = [...new Set(sf.knotsV)].sort((a, b) => a - b);
           let ok = true;
           for (let si = 0; si + 1 < uniqueU.length && ok; si++) {
             const a = uniqueU[si], b = uniqueU[si + 1];
@@ -553,9 +554,13 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
             for (const fU of [a + 0.2 * (b - a), a + 0.5 * (b - a), a + 0.8 * (b - a)]) {
               const rA = evaluateSurface(sf, fU, v0), rB = evaluateSurface(sf, fU, v1);
               if (len(cross(norm(sub(rB, rA)), ax)) > 1e-7) { ok = false; break; }
-              const d1 = evaluateSurfaceD1(sf, fU, 0.5 * (v0 + v1));
-              const cr = cross(d1.du, d1.dv), cl = len(cr);
-              if (cl > 1e-12 && Math.abs(dot(cr, ax) / cl) > 1e-6) { ok = false; break; }
+              for (let vi = 0; vi + 1 < uniqueV.length && ok; vi++) {
+                const va = uniqueV[vi], vb = uniqueV[vi + 1];
+                if (vb - va <= 1e-12) continue;
+                const d1 = evaluateSurfaceD1(sf, fU, 0.5 * (va + vb));
+                const cr = cross(d1.du, d1.dv), cl = len(cr);
+                if (cl > 1e-12 && Math.abs(dot(cr, ax) / cl) > 1e-6) { ok = false; break; }
+              }
             }
           }
           if (ok) df.rulingAxis = ax;
