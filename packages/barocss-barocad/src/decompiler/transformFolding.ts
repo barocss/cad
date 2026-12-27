@@ -42,6 +42,7 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'cell-grid',
   'thicken',
   'cap-surface',
+  'keyway',
 ]);
 
 export function fmtNum(n: number): string {

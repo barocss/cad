@@ -11,6 +11,7 @@ import { tryEmitBodyModifierStatement } from './featureModifiers.js';
 import { tryEmitFlexPipeStatement } from './flexPipeBuilders.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
+import { tryEmitDriveOrSpringStatement, type BarocadDriveRow } from './driveHardwareBuilders.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
@@ -154,6 +155,7 @@ export interface GeometryEmitterState {
   readonly pendingGearsByExtrudeIdx: Map<number, PendingGearPrim>;
   readonly pendingRacksByExtrudeIdx: Map<number, PendingRackPrim>;
   readonly bearingRowsMap: Map<string, BarocadBearingRow>;
+  readonly driveRowsMap: Map<string, BarocadDriveRow>;
   readonly flexPipesList: BarocadFlexPipeSpec[];
   readonly errors: string[];
   readonly sliceCtx: SliceEvaluatorContext;
@@ -878,16 +880,10 @@ export function emitGeometryLines(
       ) {
         continue;
       }
-      if (
-        tryEmitMechanicalElementStatement(
-          text,
-          env,
-          scope,
-          sliceCtx,
-          localBodies,
-          state.bearingRowsMap,
-        )
-      ) {
+      if (tryEmitMechanicalElementStatement(text, env, scope, sliceCtx, localBodies, state.bearingRowsMap)) {
+        continue;
+      }
+      if (tryEmitDriveOrSpringStatement(text, env, scope, sliceCtx, localBodies, state.driveRowsMap)) {
         continue;
       }
       if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies)) {

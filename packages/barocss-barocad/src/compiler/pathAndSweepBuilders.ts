@@ -797,6 +797,11 @@ export function getUpstreamNodeRefs(node: ModelNode): number[] {
       refs.push(obj[idxField] as number);
     }
   }
+  if (Array.isArray(obj.wheels)) {
+    for (const w of obj.wheels) {
+      if (typeof w === 'number') refs.push(w);
+    }
+  }
   return refs;
 }
 
@@ -831,6 +836,9 @@ export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, num
       clone[idxField] = mapIdx(clone[idxField] as number);
     }
   }
+  if (Array.isArray(clone.wheels)) {
+    clone.wheels = clone.wheels.map((w) => (typeof w === 'number' ? mapIdx(w) : w));
+  }
   return clone as ModelNode;
 }
 
@@ -851,6 +859,31 @@ export function collectBearingsForNodes<T extends { readonly id: string }>(
     }
   } else {
     const mapRows = bearingRows as ReadonlyMap<string, T>;
+    for (const id of ids) {
+      const row = mapRows.get(id);
+      if (row) rows.push(row);
+    }
+  }
+  if (rows.length === 0) return undefined;
+  rows.sort((a, b) => a.id.localeCompare(b.id));
+  return { version: 1, rows };
+}
+
+export function collectDrivesForNodes<T extends { readonly id: string }>(
+  targetNodes: readonly ModelNode[],
+  driveRows?: ReadonlyMap<string, T> | readonly T[],
+): { version: 1; rows: T[] } | undefined {
+  if (!driveRows) return undefined;
+  const ids = new Set<string>();
+  for (const n of targetNodes) {
+    if (n.kind === 'sprocket' || n.kind === 'pulley' || n.kind === 'belt' || n.kind === 'coupling') ids.add(n.row);
+  }
+  if (ids.size === 0) return undefined;
+  const rows: T[] = [];
+  if (Array.isArray(driveRows)) {
+    for (const row of driveRows as readonly T[]) if (ids.has(row.id)) rows.push(row);
+  } else {
+    const mapRows = driveRows as ReadonlyMap<string, T>;
     for (const id of ids) {
       const row = mapRows.get(id);
       if (row) rows.push(row);
