@@ -11,9 +11,12 @@ import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/st
 import { runStrictKernelBrepCheck } from '../src/benchmark.ts';
 import { tryComputeAnalyticTargetBounds } from '../src/compiler/threadAndTextModifiers.ts';
 import {
+  BAROCAD_DESIGN_CRAFT_PROMPT,
   BAROCAD_SYSTEM_PROMPT,
+  BAROCAD_VISUAL_CRITIC_RUBRIC,
   analyzeBarocadAssemblyClearance,
   buildBarocadDownloadFilename,
+  buildBarocadVisualCriticPrompt,
   compileBarocad,
   decompileStudioDocToBarocad,
   evaluateBarocadExpr,
@@ -8414,4 +8417,54 @@ test('#5652: surface_revolve + thicken stays analytic without face explosion and
     assert.ok(Math.abs(vol - 131561.261) / 131561.261 < 1e-4, `frame vol=${vol}`);
     assert.ok(elapsedMs < 3000, `frame round miter too slow: ${elapsedMs.toFixed(1)} ms`);
   }
+});
+
+test('BAROCAD_DESIGN_CRAFT_PROMPT, BAROCAD_VISUAL_CRITIC_RUBRIC, and buildBarocadVisualCriticPrompt expose all 5 craft pillars and 5 critic items', () => {
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, 'prompt.ts must remain <= 145 lines');
+  assert.ok(BAROCAD_DESIGN_CRAFT_PROMPT.length > 500, 'design craft prompt must be substantive');
+  for (const pillar of [
+    /1\.\s*Proportion First/,
+    /7\.5-8\.0 heads/,
+    /55-58%/,
+    /2\.\s*Five Signature Anchors/,
+    /3\.\s*Modular `part` \/ `subassembly` \+ `place` Instancing/,
+    /2,048 features-per-part/,
+    /4\.\s*Color & Material Hierarchy/,
+    /5\.\s*Kinematics, Grounding & Articulation/,
+    /z = 0/,
+    /mate revolute/,
+    /inflection lofts/,
+  ]) {
+    assert.match(BAROCAD_DESIGN_CRAFT_PROMPT, pillar);
+  }
+
+  assert.ok(BAROCAD_VISUAL_CRITIC_RUBRIC.length > 400, 'visual critic rubric must be substantive');
+  for (const item of [
+    /1\.\s*Proportions & Silhouette Realism/,
+    /2\.\s*Grounding & Attachment/,
+    /3\.\s*Joint Anatomy, Pose & Clipping/,
+    /4\.\s*Signature Detail Legibility/,
+    /5\.\s*Material Contrast & Multi-Layered Craft/,
+    /repeat circular/,
+    /"pass":\s*true/,
+    /"score":\s*88/,
+    /"view":\s*"iso"\s*\|\s*"front"\s*\|\s*"right"\s*\|\s*"top"/,
+    /"severity":\s*"critical"\s*\|\s*"major"\s*\|\s*"minor"/,
+    /"fixHint":/,
+  ]) {
+    assert.match(BAROCAD_VISUAL_CRITIC_RUBRIC, item);
+  }
+
+  const withoutMetrics = buildBarocadVisualCriticPrompt('  Articulated rescue walker  ');
+  assert.match(withoutMetrics, /Articulated rescue walker/);
+  assert.doesNotMatch(withoutMetrics, /Deterministic Engineering Metrics:/);
+  assert.ok(withoutMetrics.includes(BAROCAD_VISUAL_CRITIC_RUBRIC));
+
+  const blankMetrics = buildBarocadVisualCriticPrompt('Coupled sports coupe', '   ');
+  assert.doesNotMatch(blankMetrics, /Deterministic Engineering Metrics:/);
+
+  const withMetrics = buildBarocadVisualCriticPrompt('Attack rotorcraft', 'bodies=64, interferenceCount=0, manifoldOk=true');
+  assert.match(withMetrics, /Attack rotorcraft/);
+  assert.match(withMetrics, /Deterministic Engineering Metrics:\nbodies=64, interferenceCount=0, manifoldOk=true/);
+  assert.ok(withMetrics.includes(BAROCAD_VISUAL_CRITIC_RUBRIC));
 });
