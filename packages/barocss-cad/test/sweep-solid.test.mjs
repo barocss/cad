@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, checkBrep, CadPartError, massPropertiesOf, BrepError, brepMassProperties, booleanAnalytic } from '../dist/index.js';
+import { evaluateCadPart, checkBrep, CadPartError, massPropertiesOf, BrepError, brepMassProperties, booleanAnalytic, tessellateBrep } from '../dist/index.js';
 import { sweepSolid } from '../dist/brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../dist/features/smooth-sweep-solid.js';
+import { weldPositions27 } from '../dist/core/spatial-vertex-welder.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
 const w = Math.SQRT1_2;
@@ -174,4 +175,110 @@ test('#5417: closed non-planar 3D loop with R=5 corner fillet sweeps 8x6 cleanly
   const vol = brepMassProperties(brep, 1).volume;
   // Cross-section area = 8 * 6 = 48 mm², path length ≈ 198.27 mm -> Pappus volume ≈ 9517 mm³
   assert.ok(Math.abs(vol - 48 * totalL) / (48 * totalL) < 0.02, `expected sweep volume near ${(48 * totalL).toFixed(1)}, got ${vol.toFixed(1)}`);
+});
+
+test('#5689: multi-90° G1 rational line+arc hollow sweep stays watertight with exact annular volume down to tight bend_r', () => {
+  const buildFilletedPath = (pts, bendR) => {
+    const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const norm3 = a => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l]; };
+    const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    const spans = [];
+    let cur = pts[0];
+    let arcLen = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const pCorner = pts[i];
+      if (i === pts.length - 1) {
+        const segL = Math.hypot(...sub3(pCorner, cur));
+        spans.push({ p0: cur, p1: lerp3(cur, pCorner, 1 / 3), p2: lerp3(cur, pCorner, 2 / 3), p3: pCorner, w1: 1, w2: 1, spanWidth: segL });
+        arcLen += segL;
+        break;
+      }
+      const pNext = pts[i + 1];
+      const uIn = norm3(sub3(pCorner, pts[i - 1]));
+      const uOut = norm3(sub3(pNext, pCorner));
+      const cosT = Math.max(-1, Math.min(1, dot3(uIn, uOut)));
+      const theta = Math.acos(cosT);
+      const setback = bendR * Math.tan(theta / 2);
+      const tStart = [pCorner[0] - setback * uIn[0], pCorner[1] - setback * uIn[1], pCorner[2] - setback * uIn[2]];
+      const tEnd = [pCorner[0] + setback * uOut[0], pCorner[1] + setback * uOut[1], pCorner[2] + setback * uOut[2]];
+      const lineL = Math.hypot(...sub3(tStart, cur));
+      spans.push({ p0: cur, p1: lerp3(cur, tStart, 1 / 3), p2: lerp3(cur, tStart, 2 / 3), p3: tStart, w1: 1, w2: 1, spanWidth: lineL });
+      arcLen += lineL;
+      const wq = Math.cos(theta / 2);
+      const denom = 1 + 2 * wq;
+      const wElev = denom / 3;
+      spans.push({
+        p0: tStart,
+        p1: lerp3(tStart, pCorner, (2 * wq) / denom),
+        p2: lerp3(tEnd, pCorner, (2 * wq) / denom),
+        p3: tEnd,
+        w1: wElev,
+        w2: wElev,
+        spanWidth: 2 * bendR * Math.sin(theta / 2),
+      });
+      arcLen += bendR * theta;
+      cur = tEnd;
+    }
+    const totalW = spans.reduce((s, sp) => s + sp.spanWidth, 0);
+    const controlPoints = [spans[0].p0];
+    const weights = [1];
+    const knots = [0, 0, 0, 0];
+    let acc = 0;
+    for (let i = 0; i < spans.length; i++) {
+      const sp = spans[i];
+      controlPoints.push(sp.p1, sp.p2, sp.p3);
+      weights.push(sp.w1, sp.w2, 1);
+      acc += sp.spanWidth;
+      if (i === spans.length - 1) knots.push(1, 1, 1, 1);
+      else { const u = acc / totalW; knots.push(u, u, u); }
+    }
+    return { path: { kind: 'curve', id: 'pipe_p', degree: 3, knots, controlPoints, weights }, arcLen };
+  };
+
+  const countMeshTopo = (mesh, tol) => {
+    const { remap } = weldPositions27(mesh.positions, tol);
+    const ec = new Map();
+    let degenerate = 0;
+    for (let t = 0; t < mesh.indices.length / 3; t++) {
+      const a = remap[mesh.indices[t * 3]], b = remap[mesh.indices[t * 3 + 1]], c = remap[mesh.indices[t * 3 + 2]];
+      if (a === b || b === c || c === a) { degenerate++; continue; }
+      for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+        const k = u < v ? `${u}:${v}` : `${v}:${u}`;
+        ec.set(k, (ec.get(k) ?? 0) + 1);
+      }
+    }
+    let boundary = 0, nonManifold = 0;
+    for (const cnt of ec.values()) { if (cnt === 1) boundary++; else if (cnt > 2) nonManifold++; }
+    return { boundary, nonManifold, degenerate };
+  };
+
+  const pts = [[92, -212, 299], [92, -212, 427], [295, -212, 427], [295, 165, 427], [295, 165, 311], [219, 165, 311]];
+  const outer = [{ kind: 'arc', start: [20, 0], end: [-20, 0], center: [0, 0], direction: 'ccw' }, { kind: 'arc', start: [-20, 0], end: [20, 0], center: [0, 0], direction: 'ccw' }];
+  const inner = [{ kind: 'arc', start: [18, 0], end: [-18, 0], center: [0, 0], direction: 'ccw' }, { kind: 'arc', start: [-18, 0], end: [18, 0], center: [0, 0], direction: 'ccw' }];
+
+  for (const bendR of [20.5, 21, 22, 24, 26, 28, 30]) {
+    const { path, arcLen } = buildFilletedPath(pts, bendR);
+    const brep = trySmoothSweepSolid({ id: `pipe_${String(bendR).replace('.', '_')}`, outer, holes: [inner], path });
+    assert.ok(brep, `bend_r=${bendR} must skin smoothly`);
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `bend_r=${bendR} strict B-Rep failed`);
+    const vol = brepMassProperties(brep, 1).volume;
+    const expectedVol = Math.PI * (20 * 20 - 18 * 18) * arcLen;
+    const relErr = Math.abs(vol - expectedVol) / expectedVol;
+    assert.ok(relErr < 1e-5, `bend_r=${bendR} vol=${vol} vs exact=${expectedVol} (relErr=${relErr})`);
+    const mesh = tessellateBrep(brep);
+    for (const tol of [1e-4, 1e-5]) {
+      const topo = countMeshTopo(mesh, tol);
+      assert.deepEqual(topo, { boundary: 0, nonManifold: 0, degenerate: 0 }, `bend_r=${bendR} tol=${tol}: ${JSON.stringify(topo)}`);
+    }
+    let signedVol = 0;
+    for (let t = 0; t < mesh.indices.length / 3; t++) {
+      const i0 = mesh.indices[t * 3] * 3, i1 = mesh.indices[t * 3 + 1] * 3, i2 = mesh.indices[t * 3 + 2] * 3;
+      const ax = mesh.positions[i0], ay = mesh.positions[i0 + 1], az = mesh.positions[i0 + 2];
+      const bx = mesh.positions[i1], by = mesh.positions[i1 + 1], bz = mesh.positions[i1 + 2];
+      const cx = mesh.positions[i2], cy = mesh.positions[i2 + 1], cz = mesh.positions[i2 + 2];
+      signedVol += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6;
+    }
+    assert.ok(signedVol > expectedVol * 0.98 && signedVol < expectedVol * 1.01, `bend_r=${bendR} signed mesh vol=${signedVol}`);
+  }
 });

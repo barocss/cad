@@ -501,3 +501,82 @@ test('curved boolean strict-PASS brepBounds and multi-hole / UV-spike surfaceTri
   const resCrossing = surfaceTriangles(cylFace, [narrowOuter, crossingHole], Math.PI / 16);
   assert.equal('crossingRings' in resCrossing, true);
 });
+
+test('surfaceTriangles prevents ping-pong bisection from collapsing interior vertices onto curved boundary edges (#5689)', () => {
+  // Single curved rational degree-(2,3) patch combining a long straight leg (v in [0, 0.8]) with a
+  // tight inner-belly bend (v in [0.8, 1.0]) whose 3D chord bows in XY along the u=1 boundary.
+  const w1 = Math.SQRT1_2;
+  const row0 = [
+    [189, -212, 407], [202, -212, 407], [229, -212, 407], [255, -212, 407],
+    [268, -212, 407], [276, -212, 407], [282, -206, 407], [285, -198, 407],
+  ];
+  const row1 = [
+    [189, -192, 407], [202, -192, 407], [229, -192, 407], [255, -192, 407],
+    [271.91, -192.09, 407], [271.34, -191.67, 407], [273.54, -189.52, 407], [274.16, -189.06, 407],
+  ];
+  const row2 = row1.map(p => [p[0], p[1], 427]);
+  const surf = {
+    kind: 'surface',
+    id: 'pinch_s',
+    degreeU: 2,
+    degreeV: 3,
+    knotsU: [0, 0, 0, 1, 1, 1],
+    knotsV: [0, 0, 0, 0, 0.2, 0.4, 0.6, 0.8, 1, 1, 1, 1],
+    controlPoints: [row0, row1, row2],
+    weights: [[1, 1, 1, 1, 1, 1, 1, 1], [w1, w1, w1, w1, w1, w1, w1, w1], [1, 1, 1, 1, 1, 1, 1, 1]],
+  };
+  const evalAt = (u, v) => {
+    const faceSurf = surf;
+    // Sample boundary via rational tensor-product evaluation using NURBS basis
+    const findSpan = (n, p, t, U) => {
+      if (t >= U[n + 1]) return n;
+      let lo = p, hi = n + 1, mid = (lo + hi) >> 1;
+      while (t < U[mid] || t >= U[mid + 1]) { if (t < U[mid]) hi = mid; else lo = mid; mid = (lo + hi) >> 1; }
+      return mid;
+    };
+    const basis = (i, t, p, U) => {
+      const N = new Array(p + 1).fill(0); N[0] = 1;
+      const left = new Array(p + 1).fill(0), right = new Array(p + 1).fill(0);
+      for (let j = 1; j <= p; j++) {
+        left[j] = t - U[i + 1 - j]; right[j] = U[i + j] - t;
+        let saved = 0;
+        for (let r = 0; r < j; r++) {
+          const tmp = N[r] / (right[r + 1] + left[j - r]);
+          N[r] = saved + right[r + 1] * tmp; saved = left[j - r] * tmp;
+        }
+        N[j] = saved;
+      }
+      return N;
+    };
+    const nu = faceSurf.controlPoints.length - 1, nv = faceSurf.controlPoints[0].length - 1;
+    const su = findSpan(nu, 2, u, faceSurf.knotsU), sv = findSpan(nv, 3, v, faceSurf.knotsV);
+    const Nu = basis(su, u, 2, faceSurf.knotsU), Nv = basis(sv, v, 3, faceSurf.knotsV);
+    let x = 0, y = 0, z = 0, w = 0;
+    for (let a = 0; a <= 2; a++) for (let b = 0; b <= 3; b++) {
+      const cp = faceSurf.controlPoints[su - 2 + a][sv - 3 + b];
+      const wt = faceSurf.weights[su - 2 + a][sv - 3 + b] * Nu[a] * Nv[b];
+      x += cp[0] * wt; y += cp[1] * wt; z += cp[2] * wt; w += wt;
+    }
+    return [x / w, y / w, z / w];
+  };
+  const ring = [];
+  for (let i = 0; i < 4; i++) ring.push(evalAt(i / 4, 0));
+  for (let j = 0; j < 20; j++) ring.push(evalAt(1, j / 20));
+  for (let i = 4; i > 0; i--) ring.push(evalAt(i / 4, 1));
+  for (let j = 20; j > 0; j--) ring.push(evalAt(0, j / 20));
+  const res = surfaceTriangles({ id: 'pinch_f', surface: surf, sense: 'forward', loops: [], shell: 's0' }, [ring], Math.PI / 16);
+  assert.equal('crossingRings' in res, false, 'surfaceTriangles must triangulate steep inner-belly patch');
+  // No interior vertex (index >= boundaryCount) may collapse onto u=1/u=0/v=0/v=1
+  let collapsed = 0;
+  for (let i = res.boundaryCount; i < res.uv.length; i++) {
+    const [u, v] = res.uv[i];
+    if (u <= 1e-6 || u >= 1 - 1e-6 || v <= 1e-6 || v >= 1 - 1e-6) collapsed++;
+  }
+  assert.equal(collapsed, 0, `expected 0 interior vertices collapsed onto boundary iso-lines, got ${collapsed}`);
+  // No triangle may have all 3 vertices on the u=1 boundary
+  let flatBoundaryTris = 0;
+  for (const [a, b, c] of res.tris) {
+    if (res.uv[a][0] >= 1 - 1e-6 && res.uv[b][0] >= 1 - 1e-6 && res.uv[c][0] >= 1 - 1e-6) flatBoundaryTris++;
+  }
+  assert.equal(flatBoundaryTris, 0, `expected 0 flat boundary-overlapping triangles on u=1, got ${flatBoundaryTris}`);
+});
