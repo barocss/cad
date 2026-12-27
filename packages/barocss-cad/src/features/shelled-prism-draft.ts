@@ -4,7 +4,7 @@
 // and subtracts the cavity frustums in one clean Boolean instead of sequential overlapping wedges.
 import { brepMaps, checkBrepStrict, coedgeEndVertex, coedgeStartVertex, isLineCurve, isSingleClosedSolid, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
-import { len, pointInPolygon2D, reject3, unit } from '../core/vec3.js';
+import { len, pointInPolygon2D, reject3, signedArea2D, unit } from '../core/vec3.js';
 import { indexFieldById } from '../core/kernel-ssot-utils.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { draftedExtrusion } from './drafted-extrusion.js';
@@ -30,13 +30,34 @@ interface WallRing {
   readonly absArea: number;
 }
 
-function signedArea2D(pts: readonly XY[]): number {
-  let sum = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length];
-    sum += a[0] * b[1] - b[0] * a[1];
-  }
-  return 0.5 * sum;
+function normalPointsInside(ring: WallRing, linTol: number): boolean {
+  const [p0, p1] = ring.pts, [nx, ny] = ring.normals[0];
+  const step = Math.min(0.1 * Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), Math.max(linTol * 10, 1e-3));
+  return pointInPolygon2D([0.5 * (p0[0] + p1[0]) + nx * step, 0.5 * (p0[1] + p1[1]) + ny * step], ring.pts);
+}
+
+function buildDraftedRing(
+  ring: WallRing,
+  zStart: number,
+  zEnd: number,
+  zN: number,
+  slope: number,
+  draftDeg: number,
+  tag: string,
+  id: string,
+  linTol: number,
+  bottomName?: string,
+  topName?: string,
+): Brep | undefined {
+  const startPts = offsetRing2D(ring.pts, ring.normals, -(zStart - zN) * slope, linTol);
+  if (!startPts) return undefined;
+  const segs: ProfileSegmentInput[] = startPts.map(start => ({ kind: 'line', start }));
+  const raw = draftedExtrusion({ profile: segs, z0: zStart, z1: zEnd, draft: draftDeg, tag, id });
+  const rename = new Map<string, string>();
+  for (let i = 0; i < ring.names.length; i++) rename.set(`${tag}.side${i}`, ring.names[i]);
+  if (bottomName) rename.set(`${tag}.bottom`, bottomName);
+  if (topName) rename.set(`${tag}.top`, topName);
+  return renameFaces(raw, rename);
 }
 
 function offsetRing2D(
@@ -162,8 +183,12 @@ export function draftOpenShelledPrism(
   const extent = geometryScaleMM(brep.vertices.map(v => v.point));
   const roundoff = 64 * Number.EPSILON * Math.max(1, extent);
   const linTol = linearToleranceMM(extent);
-  const zMin = Math.min(...brep.vertices.map(v => v.point[2]));
-  const zMax = Math.max(...brep.vertices.map(v => v.point[2]));
+  let zMin = Infinity, zMax = -Infinity;
+  for (const v of brep.vertices) {
+    const z = v.point[2];
+    if (z < zMin) zMin = z;
+    if (z > zMax) zMax = z;
+  }
   if (!(zMax - zMin > linTol) || zN < zMin - 1e-6) return undefined;
 
   const selectedIds = new Set(resolvedFaces.map(f => f.id));
@@ -278,62 +303,31 @@ export function draftOpenShelledPrism(
   // Verify every inner ring sits strictly inside outer and its wall normals point into the cavity.
   for (const inner of inners) {
     if (inner.zBot < outer.zBot - roundoff || inner.zBot >= outer.zTop - linTol) return undefined;
-    if (!pointInPolygon2D(inner.pts[0], outer.pts)) return undefined;
-    const mid: XY = [0.5 * (inner.pts[0][0] + inner.pts[1][0]), 0.5 * (inner.pts[0][1] + inner.pts[1][1])];
-    const inEdgeLen = Math.hypot(inner.pts[1][0] - inner.pts[0][0], inner.pts[1][1] - inner.pts[0][1]);
-    const probeStep = Math.min(0.1 * inEdgeLen, Math.max(linTol * 10, 1e-3));
-    const probe: XY = [mid[0] + inner.normals[0][0] * probeStep, mid[1] + inner.normals[0][1] * probeStep];
-    if (!pointInPolygon2D(probe, inner.pts)) return undefined;
+    if (!pointInPolygon2D(inner.pts[0], outer.pts) || !normalPointsInside(inner, linTol)) return undefined;
   }
 
   // Verify outer wall normals point outward (opposite of inner cavity rings).
-  const outMid: XY = [0.5 * (outer.pts[0][0] + outer.pts[1][0]), 0.5 * (outer.pts[0][1] + outer.pts[1][1])];
-  const outEdgeLen = Math.hypot(outer.pts[1][0] - outer.pts[0][0], outer.pts[1][1] - outer.pts[0][1]);
-  const outStep = Math.min(0.1 * outEdgeLen, Math.max(linTol * 10, 1e-3));
-  if (pointInPolygon2D([outMid[0] + outer.normals[0][0] * outStep, outMid[1] + outer.normals[0][1] * outStep], outer.pts)) {
-    return undefined;
-  }
+  if (normalPointsInside(outer, linTol)) return undefined;
 
   const slope = Math.tan(angleRad);
   const angleDeg = (angleRad * 180) / Math.PI;
   if (!(angleDeg < 89)) return undefined;
 
-  const outerStartPts = offsetRing2D(outer.pts, outer.normals, -(outer.zBot - zN) * slope, linTol);
-  if (!outerStartPts) return undefined;
-  const outerTag = `${id}.out`;
-  let cur: Brep;
+  let cur: Brep | undefined;
   try {
-    const outerSegs: ProfileSegmentInput[] = outerStartPts.map(start => ({ kind: 'line', start }));
-    const rawOuter = draftedExtrusion({ profile: outerSegs, z0: outer.zBot, z1: outer.zTop, draft: angleDeg, tag: outerTag, id: `${id}_out` });
-    const rename = new Map<string, string>();
-    for (let i = 0; i < outer.names.length; i++) rename.set(`${outerTag}.side${i}`, outer.names[i]);
-    if (bottomFaceName) rename.set(`${outerTag}.bottom`, bottomFaceName);
-    if (topFaceName) rename.set(`${outerTag}.top`, topFaceName);
-    cur = renameFaces(rawOuter, rename);
+    cur = buildDraftedRing(outer, outer.zBot, outer.zTop, zN, slope, angleDeg, `${id}.out`, `${id}_out`, linTol, bottomFaceName, topFaceName);
+    if (!cur) return undefined;
+    for (let ci = 0; ci < inners.length; ci++) {
+      const inner = inners[ci];
+      const isBlind = inner.zBot > outer.zBot + linTol;
+      const zStart = isBlind ? inner.zBot : outer.zBot - 1;
+      const matchedFloor = isBlind ? floorFaces.find(ff => Math.abs(ff.z - inner.zBot) <= roundoff) : undefined;
+      const innerBrep = buildDraftedRing(inner, zStart, outer.zTop + 1, zN, slope, -angleDeg, `${id}.in${ci}`, `${id}_in${ci}`, linTol, matchedFloor?.name);
+      if (!innerBrep) return undefined;
+      cur = booleanAnalytic(cur, innerBrep, 'difference', { id });
+    }
   } catch {
     return undefined;
-  }
-
-  for (let ci = 0; ci < inners.length; ci++) {
-    const inner = inners[ci];
-    const isBlind = inner.zBot > outer.zBot + linTol;
-    const zStart = isBlind ? inner.zBot : outer.zBot - 1;
-    const zEnd = outer.zTop + 1;
-    const innerStartPts = offsetRing2D(inner.pts, inner.normals, -(zStart - zN) * slope, linTol);
-    if (!innerStartPts) return undefined;
-    const inTag = `${id}.in${ci}`;
-    try {
-      const innerSegs: ProfileSegmentInput[] = innerStartPts.map(start => ({ kind: 'line', start }));
-      const rawInner = draftedExtrusion({ profile: innerSegs, z0: zStart, z1: zEnd, draft: -angleDeg, tag: inTag, id: `${id}_in${ci}` });
-      const rename = new Map<string, string>();
-      for (let i = 0; i < inner.names.length; i++) rename.set(`${inTag}.side${i}`, inner.names[i]);
-      const matchedFloor = isBlind ? floorFaces.find(ff => Math.abs(ff.z - inner.zBot) <= roundoff) : undefined;
-      if (matchedFloor) rename.set(`${inTag}.bottom`, matchedFloor.name);
-      const innerBrep = renameFaces(rawInner, rename);
-      cur = booleanAnalytic(cur, innerBrep, 'difference', { id });
-    } catch {
-      return undefined;
-    }
   }
 
   if (cur.bodies.length !== 1 || cur.shells.length !== 1) return undefined;

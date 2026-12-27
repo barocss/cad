@@ -10,7 +10,7 @@ import { holeFaceGeometry } from './part-model-geometry-utils.js';
 import type { Tools } from './part-model.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint2, Part, Result, Solid } from './part-types.js';
 import { indexById, addToMapSet } from '../core/kernel-ssot-utils.js';
-import { dist, dist2, clamp, len, len2, scale, dot, div3, cross2, neg } from '../core/vec3.js';
+import { dist, dist2, clamp, len, len2, scale, dot, div3, cross2, neg, pointInPolygon2D } from '../core/vec3.js';
 
 const OBSTRUCTION_MM = 1e-3;
 const PHI_INV = (Math.sqrt(5) - 1) / 2;
@@ -126,16 +126,6 @@ function distSqPointToSegment2(p: XY, a: XY, b: XY): number {
   return (p[0] - qx) ** 2 + (p[1] - qy) ** 2;
 }
 
-function pointInPolygon2(p: XY, poly: readonly XY[]): boolean {
-  let inside = false;
-  const px = p[0], py = p[1];
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
-    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
 function refineCurveMinDistSq2(eval2D: (t: number) => XY, center: XY, lo: number, hi: number): number {
   let a = lo, b = hi;
   const distSqAt = (t: number): number => {
@@ -221,7 +211,7 @@ function circleStrictlyInsidePlanarFace(
       }
     }
 
-    const inside = pointInPolygon2(center, poly);
+    const inside = pointInPolygon2D(center, poly);
     if (loop.kind === 'outer' && !inside) return false;
     if (loop.kind === 'inner' && inside) return false;
   }

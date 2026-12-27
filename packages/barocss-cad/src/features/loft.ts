@@ -6,7 +6,7 @@
 // arc takes the arc's weights). The section at a fraction λ of a span is (1 − λ)·C₀(s) + λ·C₁(s), so
 // its area moments are polynomials of degree ≤ 4 in λ: the mass integrals are exact by three-point
 // Gauss quadrature across, and to rounding along the (rational) edges by 24-point quadrature.
-import { buildBrep, checkBrep, lineCurve, mergeBreps, BrepError, type Brep, type BrepFaceInput, type BrepLoopInput, brepInput, brepGeometry, isNurbsFace, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, mergeBreps, BrepError, type Brep, type BrepFaceInput, type BrepLoopInput, brepInput, brepGeometry, isNurbsFace, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import {
   assertNoCrossingGuideRails,
   assertNoSelfIntersectingRailPoints,
@@ -192,6 +192,25 @@ function reverseBezierRow(row: readonly Bezier[]): Bezier[] {
   return [...row].reverse().map(b => ({ p: [...b.p].reverse(), w: [...b.w].reverse() }));
 }
 
+function loopToPieces(loop: ReturnType<typeof buildProfileLoop>, src0?: number[]): Piece[] {
+  const m = loop.segments.length;
+  return loop.segments.flatMap((g, gi): Piece[] => {
+    const from = loop.reversed ? m - 1 - gi : gi;
+    if (g.kind === 'line') { if (src0) src0.push(from); return [lineSeg2(g.start, g.end)]; }
+    if (g.kind === 'nurbs') {
+      if (g.degree === 2 && g.controlPoints.length === 3 && g.knots.length === 6) {
+        const wMid = g.weights[1] / Math.sqrt(g.weights[0] * g.weights[2]);
+        if (src0) src0.push(from);
+        return [{ kind: 'conic', p: [g.controlPoints[0], g.controlPoints[1], g.controlPoints[2]], w: [1, wMid, 1] }];
+      }
+      brepInput('loft requires line, circular arc, or rational quadratic conic profile segments');
+    }
+    const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
+    if (src0) for (let k = 0; k < n; k++) src0.push(from);
+    return Array.from({ length: n }, (_, k) => ({ kind: 'arc' as const, c: g.center, r: g.radius, t0: g.startAngle + g.sweep * k / n, dt: g.sweep / n }));
+  });
+}
+
 function alignLoopSections(
   profileSections: readonly (readonly ProfileSegmentInput[])[],
   z: readonly number[],
@@ -200,24 +219,7 @@ function alignLoopSections(
 ): AlignedLoopSection {
   const src0: number[] = [];
   const loops = profileSections.map(profile => buildProfileLoop(profile));
-  const sections = loops.map((loop, si) => {
-    const m = loop.segments.length;
-    return loop.segments.flatMap((g, gi): Piece[] => {
-      const from = loop.reversed ? m - 1 - gi : gi;
-      if (g.kind === 'line') { if (si === 0) src0.push(from); return [lineSeg2(g.start, g.end)]; }
-      if (g.kind === 'nurbs') {
-        if (g.degree === 2 && g.controlPoints.length === 3 && g.knots.length === 6) {
-          const wMid = g.weights[1] / Math.sqrt(g.weights[0] * g.weights[2]);
-          if (si === 0) src0.push(from);
-          return [{ kind: 'conic', p: [g.controlPoints[0], g.controlPoints[1], g.controlPoints[2]], w: [1, wMid, 1] }];
-        }
-        brepInput('loft requires line, circular arc, or rational quadratic conic profile segments');
-      }
-      const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
-      if (si === 0) for (let k = 0; k < n; k++) src0.push(from);
-      return Array.from({ length: n }, (_, k) => ({ kind: 'arc' as const, c: g.center, r: g.radius, t0: g.startAngle + g.sweep * k / n, dt: g.sweep / n }));
-    });
-  });
+  const sections = loops.map((loop, si) => loopToPieces(loop, si === 0 ? src0 : undefined));
   const n = Math.max(...sections.map(p => p.length));
   const circles = autoAlign ? loops.map((loop, si) => (si === 0 && hasSection0Tags) ? null : fullCircleOf(loop)) : loops.map(() => null);
   const hasMixedCircleAnchor = circles.some(c => c !== null) && circles.some(c => c === null);
@@ -516,26 +518,8 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
   if (input.holeTags && input.holeTags.length !== holeCount) fail('holeTags must have one list per hole');
 
   const K = S.length - 1, z = S.map(s => s.z), id = input.id, nm = input.name;
-  const src0: number[] = [];
   const loops = S.map(s => buildProfileLoop(s.profile));
-  const outerPreSections = loops.map((loop, si) => {
-    const m = loop.segments.length;
-    return loop.segments.flatMap((g, gi): Piece[] => {
-      const from = loop.reversed ? m - 1 - gi : gi;
-      if (g.kind === 'line') { if (si === 0) src0.push(from); return [lineSeg2(g.start, g.end)]; }
-      if (g.kind === 'nurbs') {
-        if (g.degree === 2 && g.controlPoints.length === 3 && g.knots.length === 6) {
-          const wMid = g.weights[1] / Math.sqrt(g.weights[0] * g.weights[2]);
-          if (si === 0) src0.push(from);
-          return [{ kind: 'conic', p: [g.controlPoints[0], g.controlPoints[1], g.controlPoints[2]], w: [1, wMid, 1] }];
-        }
-        brepInput('loft requires line, circular arc, or rational quadratic conic profile segments');
-      }
-      const n = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
-      if (si === 0) for (let k = 0; k < n; k++) src0.push(from);
-      return Array.from({ length: n }, (_, k) => ({ kind: 'arc' as const, c: g.center, r: g.radius, t0: g.startAngle + g.sweep * k / n, dt: g.sweep / n }));
-    });
-  });
+  const outerPreSections = loops.map(loop => loopToPieces(loop));
   const nOuterRaw = Math.max(...outerPreSections.map(p => p.length));
   const uniformStations = Array.from({ length: K + 1 }, (_, i) => i / K);
   // A proved polygon Screw owns the authored corner order. Nearest cyclic matching can reverse

@@ -1,4 +1,4 @@
-import { BrepError, brepInput, brepGeometry } from '../brep/brep-core.js';
+import { brepInput, brepGeometry } from '../brep/brep-core.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, triCross, reject3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -513,12 +513,7 @@ export function trySplitPeriodicFace(
     }
 
     const seamAngle = angleOf(edgeGeoAt(seamEdge.geo, 0.5));
-    const holeExtents = holes.map(h => {
-      const angs = h.uses.flatMap(us => Array.from({ length: 9 }, (_, i) => angleOf(edgeGeoAt(ctx.edges.get(us.edge)!.geo, i / 8))));
-      const u = [...new Set(angs.map(wrapAngle))].sort((x, y) => x - y);
-      const gs = u.map((x, i) => ({ size: i ? x - u[i - 1] : x + TAU - u[u.length - 1], start: x })).sort((x, y) => y.size - x.size);
-      return { start: gs[0].start, span: TAU - gs[0].size };
-    });
+    const holeExtents = holeAngleExtents(holes, ctx, angleOf);
     const inside = (a: number, x: { start: number; span: number }) => wrapAngle(a - x.start) <= x.span;
     const seamBlocked = holeExtents.some(x => inside(seamAngle, x));
 
@@ -652,12 +647,7 @@ export function trySplitPeriodicFace(
     if (isLoopOnceRound(l)) windingLoops.push(l);
     else holes.push(l);
   }
-  const holeExtents = holes.map(h => {
-    const angs = h.uses.flatMap(us => Array.from({ length: 9 }, (_, i) => angleOf(edgeGeoAt(ctx.edges.get(us.edge)!.geo, i / 8))));
-    const u = [...new Set(angs.map(wrapAngle))].sort((x, y) => x - y);
-    const gs = u.map((x, i) => ({ size: i ? x - u[i - 1] : x + TAU - u[u.length - 1], start: x })).sort((x, y) => y.size - x.size);
-    return { start: gs[0].start, span: TAU - gs[0].size };
-  });
+  const holeExtents = holeAngleExtents(holes, ctx, angleOf);
   const preferredA = windingLoops.length
     ? angleOf(edgeGeoAt(ctx.edges.get(windingLoops[0].uses[0].edge)!.geo, windingLoops[0].uses[0].fwd ? 0 : 1))
     : 0;
@@ -667,6 +657,15 @@ export function trySplitPeriodicFace(
   }
   const [thetaA, thetaB] = pickAcrossHoleCutPair(holes, ctx, angleOf);
   return cutSeamlessFaceAcrossHoles({ ...f, loops: [...windingLoops, ...holes] }, thetaA, thetaB, overrideFrame, ctx, angleOf, latOf);
+}
+
+function holeAngleExtents(holes: readonly PeriodicLoop[], ctx: PeriodicSplitContext, angleOf: (p: Point) => number) {
+  return holes.map(h => {
+    const angs = h.uses.flatMap(us => Array.from({ length: 9 }, (_, i) => angleOf(edgeGeoAt(ctx.edges.get(us.edge)!.geo, i / 8))));
+    const u = [...new Set(angs.map(wrapAngle))].sort((x, y) => x - y);
+    const gs = u.map((x, i) => ({ size: i ? x - u[i - 1] : x + TAU - u[u.length - 1], start: x })).sort((x, y) => y.size - x.size);
+    return { start: gs[0].start, span: TAU - gs[0].size };
+  });
 }
 
 /** Splits a seamless once-round face along opposing angles (thetaA, thetaB) into two half-faces. */
