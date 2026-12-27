@@ -738,13 +738,19 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (cornerOverlap !== undefined && cornerOverlap !== 'butt' && cornerOverlap !== 'partial' && cornerOverlap !== 'full' && cornerOverlap !== 'miter') {
         fail('INPUT', 'cornerOverlap must be butt, partial, full, or miter');
       }
-      if (f.cornerGap !== undefined && f.gap !== undefined) {
+      const hasCornerGap = f.cornerGap !== undefined;
+      const hasGap = f.gap !== undefined;
+      if (hasCornerGap && hasGap) {
         fail('INPUT', 'give cornerGap or gap, not both');
       }
-      const rawGap = f.cornerGap ?? f.gap;
+      // Note: copyDocument serializes non-finite numbers (NaN, ±Infinity) to null, so avoid `??` collapsing them to undefined.
+      const rawGap = hasCornerGap ? f.cornerGap : hasGap ? f.gap : undefined;
+      if (rawGap === null) {
+        fail('PARAMETER', `[GAP_SIZE] cornerGap must be a finite number above 0 mm (got ${String(rawGap)})`);
+      }
       const cornerGap = rawGap === undefined ? undefined : dim(rawGap as CadPartDim, 'cornerGap', false);
-      if (cornerGap !== undefined && !(cornerGap > 0)) {
-        fail('PARAMETER', `[GAP_SIZE] cornerGap must be above 0 mm (got ${cornerGap})`);
+      if (cornerGap !== undefined && (!Number.isFinite(cornerGap) || !(cornerGap > 0))) {
+        fail('PARAMETER', `[GAP_SIZE] cornerGap must be a finite number above 0 mm (got ${cornerGap})`);
       }
       const overlapRatio = f.overlapRatio === undefined ? undefined : Number(f.overlapRatio);
       if (overlapRatio !== undefined && (!Number.isFinite(overlapRatio) || overlapRatio <= 0 || overlapRatio >= 1)) {
@@ -2285,8 +2291,10 @@ export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, co
     fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief size ${s} mm at ${e.name} reaches past the plate (${+folded.spanX.toFixed(3)} × ${+folded.spanY.toFixed(3)} mm)`);
   }
   const { origin, X, Y, Z, ext, zMin, zMax } = folded;
+  // Keep the walls crossing the two orthogonal bend cylinders strictly normal (`x = r`, `y = r`),
+  // shaping the `obround` rounded tip and `tear` 45° bevel strictly inside the flat base quadrant `{ x >= 0, y >= 0 }`
+  // so `flatPattern` unfolds cleanly with zero `[NON_NORMAL_CUT]` violations (#5620).
   const rObF = r / 2;
-  const obDF = rObF / Math.SQRT2;
   const outer: ProfileSegmentInput[] = shape === 'square'
     ? [
         { kind: 'line', start: [-ext, -ext] },
@@ -2305,14 +2313,17 @@ export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, co
       : shape === 'tear'
         ? [
             { kind: 'line', start: [-ext, -ext] },
-            { kind: 'line', start: [r + ext, -ext] },
-            { kind: 'line', start: [-ext, r + ext] },
+            { kind: 'line', start: [r, -ext] },
+            { kind: 'line', start: [r, 0] },
+            { kind: 'line', start: [0, r] },
+            { kind: 'line', start: [-ext, r] },
           ]
         : [
-            { kind: 'line', start: [rObF + obDF - ext, rObF - obDF - ext] },
-            { kind: 'arc', start: [rObF + obDF, rObF - obDF], center: [rObF, rObF], direction: 'ccw' },
-            { kind: 'line', start: [rObF - obDF, rObF + obDF] },
-            { kind: 'line', start: [rObF - obDF - ext, rObF + obDF - ext] },
+            { kind: 'line', start: [-ext, -ext] },
+            { kind: 'line', start: [r, -ext] },
+            { kind: 'arc', start: [r, rObF], center: [rObF, rObF], direction: 'ccw' },
+            { kind: 'line', start: [rObF, r] },
+            { kind: 'line', start: [-ext, r] },
           ];
   const tool = affine(
     { kind: 'upright', solid: prismaticFromProfile({ outer, height: zMax - zMin, from: zMin, tag: at }) },

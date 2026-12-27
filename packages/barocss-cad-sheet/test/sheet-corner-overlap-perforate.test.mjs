@@ -720,15 +720,57 @@ test('#5620: sheet-corner-relief supports obround and tear with closed-form volu
     assert.equal(flat.loops.length, 1);
   }
 
-  // Folded 2-bend corners accept obround and tear cleanly (strict manifold, single piece).
-  for (const shape of ['obround', 'tear']) {
-    const foldedCr = outputOf(evaluateCadPart(doc([
-      ...plateBase,
-      { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 25, angle: 90 },
-      { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side2|pl.top', length: 25, angle: 90, cornerOverlap: 'butt', cornerGap: 0.2 },
-      { id: 'cr', kind: 'sheet-corner-relief', target: 'f2', corner: 'f2.end#2|f2.leg.outer', shape, size: 6 },
-    ])), 'cr');
-    assertValidSolid(foldedCr, `folded ${shape} corner relief`);
+  // Folded 2-bend corners accept obround and tear cleanly across sizes {2, 6, 10} and unfold with 0 [NON_NORMAL_CUT].
+  // Also verifies strict volume ordering (tear < round < obround < square removed) and non-finite cornerGap refusal.
+  for (const mode of ['butt', 'partial', 'full', 'miter']) {
+    const folded80 = [
+      { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] },
+      { id: 'pl', kind: 'sheet-base', sketch: 'bs', thickness: 2, bendRadius: 2, kFactor: 0.5 },
+      { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 20, angle: 90 },
+      { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side2|pl.top', length: 20, angle: 90, cornerOverlap: mode, cornerGap: 0.2, ...(mode === 'partial' ? { overlapRatio: 0.5 } : {}) },
+    ];
+    const f80Solid = outputOf(evaluateCadPart(doc(folded80)), 'f2');
+    const f80BaseVol = massPropertiesOf(f80Solid).volume;
+    const cornerEdge = mode === 'miter'
+      ? f80Solid.brep.edges.find(e => (e.name ?? '').includes('f1.leg.outer') && (e.name ?? '').includes('f2.hi'))?.name
+      : 'f1.leg.outer|f2.hi.f1lcut.side3';
+    assert.ok(cornerEdge, `folded ${mode} corner edge`);
+    for (const s of [2, 6, 10]) {
+      const removedByShape = {};
+      for (const shape of ['tear', 'round', 'obround', 'square']) {
+        const foldedCr = outputOf(evaluateCadPart(doc([
+          ...folded80,
+          { id: 'cr', kind: 'sheet-corner-relief', target: 'f2', corner: cornerEdge, shape, size: s },
+        ])), 'cr');
+        assertValidSolid(foldedCr, `folded ${mode} ${shape} s=${s} corner relief`);
+        const flat = flatPatternOf(foldedCr);
+        assert.equal(flat.bends.length, 2, `folded ${mode} ${shape} s=${s} flat bends`);
+        removedByShape[shape] = f80BaseVol - massPropertiesOf(foldedCr).volume;
+      }
+      assert.ok(
+        removedByShape.tear < removedByShape.round &&
+        removedByShape.round < removedByShape.obround &&
+        removedByShape.obround < removedByShape.square,
+        `folded ${mode} s=${s} removed volume ordering mismatch: ${JSON.stringify(removedByShape)}`,
+      );
+    }
+  }
+  for (const bad of [
+    { cornerGap: Number.NaN },
+    { cornerGap: Number.POSITIVE_INFINITY },
+    { cornerGap: Number.NEGATIVE_INFINITY },
+    { gap: Number.NaN },
+    { cornerGap: null },
+  ]) {
+    assert.throws(
+      () => evaluateCadPart(doc([
+        ...plateBase,
+        { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 20, angle: 90 },
+        { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side2|pl.top', length: 20, angle: 90, cornerOverlap: 'miter', ...bad },
+      ])),
+      e => /\[GAP_SIZE\]/.test(String(e?.message ?? '')),
+      `${JSON.stringify(bad)} must refuse with [GAP_SIZE]`,
+    );
   }
 
   // Symmetric 3D thickness-bevel miter corners: 90/90 both orders, 90/45, 90/120, material-outside, bend-outside, and 4-wall box.
