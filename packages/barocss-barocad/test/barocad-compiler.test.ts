@@ -7108,3 +7108,241 @@ test('auto mandrel-bend corner filleting (bend_r) rounds 3D pipe headers and cha
   assert.equal(cwrapRt.ok, true, cwrapRt.errors.join('; '));
   assert.ok((cwrapRt.roundTripVolRelErr ?? 1) < 1e-12, `closedWrap round-trip relErr=${cwrapRt.roundTripVolRelErr}`);
 });
+
+test('Wave 6A sculpting: guided loft (1/2/3/4 rails, sketch ref, xz frame), twisted/tapered sweep, and surface_sweep round-trip', () => {
+  // 1. Prompt stays concise (<= 145 lines) and documents Wave 6A grammar
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, 'prompt.ts must remain <= 145 lines');
+  assert.match(BAROCAD_SYSTEM_PROMPT, /surface_sweep/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /guide=/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /twist=/);
+
+  const checkRoundTripExact = (label: string, src: string, expectedVolTol = 1e-6) => {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) return null;
+    assert.equal(c1.warnings.length, 0, `${label} warnings: ${c1.warnings.join(' | ')}`);
+    assert.equal(c1.kernelErrors.length, 0, `${label} kernelErrors: ${c1.kernelErrors.join(' | ')}`);
+    for (const { key, brep } of partBreps(c1.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const vol1 = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const d1 = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true, `${label} recompile failed:\n${d1}\n${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (!c2.ok) return null;
+    assert.equal(c2.kernelErrors.length, 0, `${label} recompile kernelErrors: ${c2.kernelErrors.join(' | ')}`);
+    const vol2 = c2.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const relErr = Math.abs(vol1 - vol2) / Math.max(1e-6, vol1);
+    assert.ok(relErr <= expectedVolTol, `${label} round-trip relErr=${relErr} (${vol1} vs ${vol2})\n${d1}`);
+    return { c1, c2, d1, vol1, vol2, relErr };
+  };
+
+  // 2. Single quadratic-bezier guide loft on xy (and baseline comparison against unguided loft)
+  const baseLoft = compileBarocad([
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    'loft l from [s0, s1]',
+  ].join('\n'));
+  assert.equal(baseLoft.ok, true);
+  const quadGuided = checkRoundTripExact('loft_1guide_quad_xy', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    'loft l from [s0, s1] guide=[[10, 0, 0], [16, 4, 12], [8, 0, 24]]',
+  ].join('\n'), 1e-6);
+  assert.ok(quadGuided && quadGuided.d1.includes('guide=[[10, 0, 0], [16, 4, 12], [8, 0, 24]]'));
+  const baseVol = baseLoft.ok ? baseLoft.evalResult!.bodies[0].volume ?? 0 : 0;
+  // Same transverse shift leaves cross-sectional area at every height z unchanged (Cavalieri's principle), so compare centroid X shift!
+  assert.ok(quadGuided!.c1.evalResult!.bodies[0].mesh.bounds.max[0] > (baseLoft.ok ? baseLoft.evalResult!.bodies[0].mesh.bounds.max[0] + 2 : 12));
+  assert.ok(Math.abs(quadGuided!.vol1 - baseVol) / baseVol < 5e-3, `Cavalieri volume check: ${quadGuided!.vol1} vs ${baseVol}`);
+
+  // 3. Single cubic-bezier guide loft via sketch path ref on off-origin xz plane
+  const cubicRef = checkRoundTripExact('loft_1guide_cubic_xz_ref', [
+    'sketch s0 on xz at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xz at=[0, -30, 0]:',
+    '  circle r=8',
+    'sketch g1 on xy:',
+    '  path [[10, 0, 0], [16, -10, 0], [14, -20, 0], [8, -30, 0]]',
+    'loft l from [s0, s1] guide=g1',
+  ].join('\n'), 1e-6);
+  assert.ok(cubicRef && cubicRef.d1.includes('guide='));
+
+  // 4. Two-guide ruled loft (guides defaults smooth to false)
+  const twoGuide = checkRoundTripExact('loft_2guide_ruled', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  rect w=10 h=6 cx=5 cy=3',
+    'sketch s1 on xy at=[0, 0, 20]:',
+    '  rect w=12 h=6 cx=6 cy=3',
+    'loft l from [s0, s1] guides=[[[0, 0, 0], [-4, 0, 10], [0, 0, 20]], [[10, 0, 0], [16, 0, 10], [12, 0, 20]]]',
+  ].join('\n'), 1e-6);
+  assert.ok(twoGuide && twoGuide.d1.includes('guides=') && !twoGuide.d1.includes('smooth=true'));
+  // Widened mid-span ([-4..16] = 20 mm vs linear [0..11] = 11 mm) strictly increases volume over unguided box frustum (660 mm^3)
+  assert.ok(twoGuide!.vol1 > 660 * 1.15, `expected widened two-guide volume > 759, got ${twoGuide!.vol1}`);
+
+  // 5. 3-rail quadratic & 4-rail cubic multi-rail single-wall C2 NURBS loft (3 faces total!)
+  const a3 = [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3];
+  const mr3 = [14.5, 6.5, 13.0];
+  const rails3Str = a3
+    .map((ang, i) => `[[${10 * Math.cos(ang)}, ${10 * Math.sin(ang)}, 0], [${mr3[i] * Math.cos(ang)}, ${mr3[i] * Math.sin(ang)}, 12], [${8 * Math.cos(ang)}, ${8 * Math.sin(ang)}, 24]]`)
+    .join(', ');
+  const threeRail = checkRoundTripExact('loft_3rail_single_wall', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    `loft l from [s0, s1] guides=[${rails3Str}]`,
+  ].join('\n'), 1e-5);
+  assert.ok(threeRail);
+  const breps3 = partBreps(threeRail!.c1.doc);
+  assert.equal(breps3[0].brep.faces.length, 3, '3-rail loft must emit 1 continuous side wall (3 faces total)');
+
+  // 6. Twisted & tapered solid sweep on straight 2-point cubic-elevated rail (quantitative frustum check)
+  const baseSweep = compileBarocad([
+    'sketch prof on xy:',
+    '  rect w=6 h=6',
+    'sketch rail on xz:',
+    '  path [[0, 0], [0, 35]] smooth=true',
+    'sweep sw profile=prof path=rail',
+  ].join('\n'));
+  assert.equal(baseSweep.ok, true);
+  const baseSwVol = baseSweep.ok ? baseSweep.evalResult!.bodies[0].volume ?? 0 : 0;
+
+  const twistedTapered = checkRoundTripExact('sweep_straight_twist_scale', [
+    'sketch prof on xy:',
+    '  rect w=6 h=6',
+    'sketch rail on xz:',
+    '  path [[0, 0], [0, 35]]',
+    'sweep sw profile=prof path=rail twist=90deg scale=0.6',
+  ].join('\n'), 1e-6);
+  assert.ok(twistedTapered && twistedTapered.d1.includes('twist=90') && twistedTapered.d1.includes('scale=0.6'));
+  // Midpoint scale law: s(t) = 1 + (0.6 - 1) * (1 - cos(2*pi*t))/2, integral of s(t)^2 = (1 + 0.6)^2/4 + (1 - 0.6)^2/8 = 0.66
+  const expectedStraightLawRatio = ((1 + 0.6) ** 2) / 4 + ((1 - 0.6) ** 2) / 8;
+  assert.ok(
+    Math.abs(twistedTapered!.vol1 / baseSwVol - expectedStraightLawRatio) < 0.03,
+    `straight twist+scale vol ratio ${twistedTapered!.vol1 / baseSwVol} vs ~${expectedStraightLawRatio}`,
+  );
+
+  // 7. Twisted & tapered solid sweep on curved 3D smooth cubic spline rail
+  const curvedLaw = checkRoundTripExact('sweep_curved_3d_twist_scale', [
+    'sketch prof on xy rot=[0, 90, 0]:',
+    '  rect w=6 h=6',
+    'sketch rail on xy:',
+    '  path [[0, 0, 0], [30, 0, 12], [60, 26, 36], [90, 26, 58]] smooth=true',
+    'sweep sw profile=prof path=rail twist=45 scale=0.75',
+  ].join('\n'), 1e-5);
+  assert.ok(curvedLaw && curvedLaw.d1.includes('twist=45') && curvedLaw.d1.includes('scale=0.75'));
+
+  // 8. Open-sheet surface_sweep (sketch ref + inline path + orientation + twist + scale + exact round-trip + thicken)
+  const surfPlain = compileBarocad([
+    'sketch prof on xy:',
+    '  path [[-8, 0], [8, 0]]',
+    'sketch rail on xz:',
+    '  path [[0, 0], [0, 40]]',
+    'surface_sweep blade profile=prof path=rail',
+  ].join('\n'));
+  assert.equal(surfPlain.ok, true, surfPlain.ok ? '' : surfPlain.errors.join('; '));
+
+  const surfTwistSrc = [
+    'sketch prof on xy:',
+    '  path [[-8, 0], [8, 0]]',
+    'surface_sweep blade profile=prof path=[[0, 0, 0], [0, 0, 40]] twist=120deg scale=0.5 orientation=perpendicular',
+  ].join('\n');
+  const surf1 = compileBarocad(surfTwistSrc);
+  assert.equal(surf1.ok, true, surf1.ok ? '' : surf1.errors.join('; '));
+  if (!surf1.ok) return;
+  assert.equal(surf1.warnings.length, 0, surf1.warnings.join(' | '));
+  assert.equal(surf1.kernelErrors.length, 0, surf1.kernelErrors.join(' | '));
+  const surfBreps1 = partBreps(surf1.doc);
+  assert.equal(surfBreps1.length, 1);
+  assert.equal(checkBrep(surfBreps1[0].brep, { strict: true }).valid, true);
+  assert.equal(surfBreps1[0].brep.bodies[0].kind, 'sheet');
+  const surfD1 = decompileStudioDocToBarocad(surf1.doc);
+  assert.match(surfD1, /surface_sweep\s+blade\s+profile=sk_\d+\s+path=sk_\d+\s+twist=120\s+scale=0\.5/);
+  const surf2 = compileBarocad(surfD1);
+  assert.equal(surf2.ok, true, `surface_sweep recompile failed:\n${surfD1}\n${surf2.ok ? '' : surf2.errors.join('; ')}`);
+  if (!surf2.ok) return;
+  const b1 = surf1.evalResult!.bodies[0].mesh.bounds;
+  const b2 = surf2.evalResult!.bodies[0].mesh.bounds;
+  for (let k = 0; k < 3; k++) {
+    assert.ok(Math.abs(b1.min[k] - b2.min[k]) < 1e-4 && Math.abs(b1.max[k] - b2.max[k]) < 1e-4, `surface_sweep bound mismatch axis ${k}`);
+  }
+
+  // Parallel orientation also compiles & round-trips cleanly
+  const surfParSrc = [
+    'sketch prof on xy:',
+    '  path [[-6, 0], [6, 0]]',
+    'sketch rail on xz:',
+    '  path [[0, 0], [20, 20], [40, 40]]',
+    'surface_sweep ribbon profile=prof path=rail orientation=parallel twist=30 scale=1.2',
+  ].join('\n');
+  const surfPar1 = compileBarocad(surfParSrc);
+  assert.equal(surfPar1.ok, true, surfPar1.ok ? '' : surfPar1.errors.join('; '));
+  if (!surfPar1.ok) return;
+  const surfParD1 = decompileStudioDocToBarocad(surfPar1.doc);
+  assert.match(surfParD1, /orientation=parallel twist=30 scale=1\.2/);
+  assert.equal(compileBarocad(surfParD1).ok, true);
+
+  // Thickened surface_sweep produces a strict watertight manifold solid
+  const thickenedBlade = compileBarocad([
+    'sketch prof on xy:',
+    '  path [[-8, 0], [8, 0]]',
+    'surface_sweep blade profile=prof path=[[0, 0, 0], [0, 0, 40]] twist=90 scale=0.6',
+    'thicken blade t=1.5 dir=both',
+  ].join('\n'));
+  assert.equal(thickenedBlade.ok, true, thickenedBlade.ok ? '' : thickenedBlade.errors.join('; '));
+  if (!thickenedBlade.ok) return;
+  assert.ok((thickenedBlade.evalResult!.bodies[0].volume ?? 0) > 200);
+  for (const { key, brep } of partBreps(thickenedBlade.doc)) {
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `thickened surface_sweep strict failed on ${key}`);
+  }
+
+  // 9. Critic regression: multi-span spline closed=false NURBS guides (multiplicity-3 non-uniform knots & weights)
+  //    round-trip with exact dV = 0.00e+0 and dMaxX = 0.00e+0 on both 1-guide and 3-rail lofts!
+  const assertExactNurbsGuideRoundTrip = (label: string, src: string) => {
+    const rt = checkRoundTripExact(label, src, 0);
+    assert.ok(rt, `${label} failed`);
+    assert.match(rt!.d1, /nurbs\(pts=/, `${label} expected nurbs(...) serialization to preserve non-uniform knots:\n${rt!.d1}`);
+    const b1 = rt!.c1.evalResult!.bodies[0].mesh.bounds;
+    const b2 = rt!.c2.evalResult!.bodies[0].mesh.bounds;
+    assert.equal(b2.max[0] - b1.max[0], 0, `${label} lateral maxX drift: ${b1.max[0]} -> ${b2.max[0]}`);
+    assert.equal(rt!.vol2 - rt!.vol1, 0, `${label} volume drift: ${rt!.vol1} -> ${rt!.vol2}`);
+  };
+  assertExactNurbsGuideRoundTrip('loft_1guide_spline7_nurbs', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 30]:',
+    '  circle r=8',
+    'sketch g0 on xz:',
+    '  spline [[10, 0], [16, 10], [13, 20], [8, 30]] closed=false',
+    'loft l from [s0, s1] guide=g0',
+  ].join('\n'));
+  assertExactNurbsGuideRoundTrip('loft_3rail_spline7_nurbs', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 30]:',
+    '  circle r=8',
+    'sketch g0 on xz:',
+    '  spline [[10, 0], [16, 10], [13, 20], [8, 30]] closed=false',
+    'sketch g1 on xz rot=[0, 0, 120]:',
+    '  spline [[10, 0], [7, 10], [11, 20], [8, 30]] closed=false',
+    'sketch g2 on xz rot=[0, 0, 240]:',
+    '  spline [[10, 0], [14, 10], [9, 20], [8, 30]] closed=false',
+    'loft l from [s0, s1] guides=[g0, g1, g2]',
+  ].join('\n'));
+
+  // Weighted 3-rail NURBS guide round-trip preserves weights exactly too
+  const w3Src = [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    `loft l from [s0, s1] guides=[nurbs(pts=[[10, 0, 0], [15, 0, 12], [8, 0, 24]], knots=[0, 0, 0, 1, 1, 1], degree=2, weights=[1, 1.4, 1]), ${a3.slice(1).map((ang, i) => `[[${10 * Math.cos(ang)}, ${10 * Math.sin(ang)}, 0], [${mr3[i + 1] * Math.cos(ang)}, ${mr3[i + 1] * Math.sin(ang)}, 12], [${8 * Math.cos(ang)}, ${8 * Math.sin(ang)}, 24]]`).join(', ')}]`,
+  ].join('\n');
+  const w3Rt = checkRoundTripExact('loft_3rail_weighted_nurbs', w3Src, 0);
+  assert.ok(w3Rt && w3Rt.d1.includes('weights=[1, 1.4, 1]'), `expected weights preservation:\n${w3Rt?.d1}`);
+});

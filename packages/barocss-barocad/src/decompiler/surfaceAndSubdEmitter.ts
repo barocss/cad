@@ -110,9 +110,14 @@ function tryDetectSubdBoxCage(
   return { size: [w, d, h], divs, center: [cx, cy, cz] };
 }
 
+function fmtExactNum(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  return Object.is(n, -0) ? '0' : String(n);
+}
+
 /**
- * Emits BaroCAD Wave-5A statements for native `@barocss/cad-model` surface & SubD nodes
- * (`surface-extrude`, `surface-revolve`, `surface-loft`, `surface-patch`, `thicken`, `cap-surface`, `subd`).
+ * Emits BaroCAD Wave-5A/6A statements for native `@barocss/cad-model` surface & SubD nodes
+ * (`surface-extrude`, `surface-revolve`, `surface-loft`, `surface-sweep`, `surface-patch`, `thicken`, `cap-surface`, `subd`).
  */
 export function tryDecompileSurfaceOrSubdNode(
   node: ModelNode,
@@ -183,6 +188,33 @@ export function tryDecompileSurfaceOrSubdNode(
     const closedArg = node.closed ? ' closed=true' : '';
     lines.push(
       `surface_loft ${id} from [${skIds.join(', ')}]${smoothArg}${closedArg}${transformSuffix(rot, at)}${suffix}`,
+    );
+    return true;
+  }
+
+  if (node.kind === 'surface-sweep') {
+    const profNode = nodes[node.profile];
+    const pathNode = nodes[node.path];
+    if (!profNode || profNode.kind !== 'sketch' || !pathNode || pathNode.kind !== 'sketch') return false;
+    const { terminalIdx, rot, at } = foldTransformChain(i);
+    const { id, suffix } = lookSuffixFor(terminalIdx);
+    const stagedLines: string[] = [];
+    const profId = nextSketchId();
+    if (!emitSketchNode(profNode, profId, params, stagedLines)) return false;
+    const pathId = nextSketchId();
+    if (!emitSketchNode(pathNode, pathId, params, stagedLines)) return false;
+    lines.push(...stagedLines);
+    bodyIdOfNode.set(i, id);
+    bodyIdOfNode.set(terminalIdx, id);
+    const orientArg = node.orientation === 'parallel' ? ' orientation=parallel' : '';
+    const twistArg = node.twistAngle !== undefined && Math.abs(node.twistAngle) > 1e-6
+      ? ` twist=${fmtExactNum(node.twistAngle)}`
+      : '';
+    const scaleArg = node.endScale !== undefined && Math.abs(node.endScale - 1) > 1e-6
+      ? ` scale=${fmtExactNum(node.endScale)}`
+      : '';
+    lines.push(
+      `surface_sweep ${id} profile=${profId} path=${pathId}${orientArg}${twistArg}${scaleArg}${transformSuffix(rot, at)}${suffix}`,
     );
     return true;
   }

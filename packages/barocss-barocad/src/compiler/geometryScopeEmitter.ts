@@ -15,6 +15,12 @@ import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
+import {
+  elevateStraightPathForSectionLaw,
+  parseLoftGuideOption,
+  parseLoftGuidesOption,
+  parseSweepSectionLaw,
+} from './sculptingHelpers.js';
 import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
@@ -128,10 +134,10 @@ const VALID_REVOLVE_KEYS: ReadonlySet<string> = new Set([
   'axis', 'angle', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_LOFT_KEYS: ReadonlySet<string> = new Set([
-  'smooth', 'at', 'rot', 'color', 'material',
+  'smooth', 'guide', 'guides', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_SWEEP_KEYS: ReadonlySet<string> = new Set([
-  'profile', 'path', 'smooth', 'at', 'rot', 'color', 'material',
+  'profile', 'path', 'smooth', 'twist', 'scale', 'at', 'rot', 'color', 'material',
 ]);
 
 export interface GeometryEmitterState {
@@ -610,7 +616,14 @@ export function emitGeometryLines(
         }
         const kv = parseKvArgs(rest);
         assertAllowedKvKeys(kv, VALID_LOFT_KEYS, 'loft');
-        const smooth = parseStrictBool(kv.smooth, 'smooth', true);
+        if (kv.guide !== undefined && kv.guides !== undefined) {
+          throw new Error('loft: specify either guide or guides, not both');
+        }
+        const hasGuide = kv.guide !== undefined || kv.guides !== undefined;
+        const smooth = parseStrictBool(kv.smooth, 'smooth', !hasGuide);
+        if (kv.guides !== undefined && smooth) {
+          throw new Error('loft: guides cannot be combined with smooth=true');
+        }
         const sketchIds = listRaw
           .split(/[,\s]+/)
           .map((s) => s.trim())
@@ -695,7 +708,41 @@ export function emitGeometryLines(
             allAnalytic = false;
           }
         }
-        const loftIdx = sliceCtx.pushNode({ kind: 'loft', sections, ...(smooth ? { smooth: true } : {}) });
+        let loftGuide: Exclude<ReturnType<typeof parseLoftGuideOption>, 'skip'> | undefined;
+        let loftGuides: Exclude<ReturnType<typeof parseLoftGuidesOption>, 'skip'> | undefined;
+        if (kv.guide !== undefined) {
+          const parsedGuide = parseLoftGuideOption(
+            kv.guide, env, sketches, failedSketches, refPlane, refYAxis, sections.length,
+          );
+          if (parsedGuide === 'skip') continue;
+          loftGuide = parsedGuide;
+        } else if (kv.guides !== undefined) {
+          const parsedGuides = parseLoftGuidesOption(
+            kv.guides, env, sketches, failedSketches, refPlane, refYAxis,
+          );
+          if (parsedGuides === 'skip') continue;
+          loftGuides = parsedGuides;
+        }
+        const needsExplicitFrame =
+          (loftGuide !== undefined && loftGuide.kind !== 'nurbs') ||
+          (loftGuides !== undefined && loftGuides.length === 2);
+        const loftSections: LoftSection[] = needsExplicitFrame
+          ? sections.map((s) => ({
+              sketch: s.sketch,
+              frame: {
+                origin: [0, 0, (s as { z: number }).z],
+                xAxis: [1, 0, 0],
+                yAxis: [0, 1, 0],
+              },
+            }))
+          : sections;
+        const loftIdx = sliceCtx.pushNode({
+          kind: 'loft',
+          sections: loftSections,
+          ...(hasGuide ? (kv.smooth !== undefined ? { smooth } : {}) : (smooth ? { smooth: true } : {})),
+          ...(loftGuide !== undefined ? { guide: loftGuide } : {}),
+          ...(loftGuides !== undefined ? { guides: loftGuides } : {}),
+        });
         let orientedIdx = loftIdx;
         if (planeName === 'xz') {
           orientedIdx = sliceCtx.applyTransforms(loftIdx, [90, 0, 0], [0, 0, 0]);
@@ -719,7 +766,7 @@ export function emitGeometryLines(
         const loftAt = parseVec3(kv.at, env, [0, 0, 0], 'length', 'loft at');
         const finalIdx = sliceCtx.applyTransforms(orientedIdx, loftRot, loftAt);
         const look = sliceCtx.resolveAppearance(kv, scope);
-        const loftMeta: LoftShellMeta | undefined = allAnalytic
+        const loftMeta: LoftShellMeta | undefined = allAnalytic && !hasGuide
           ? {
               planeName,
               smooth,
@@ -746,6 +793,7 @@ export function emitGeometryLines(
         const kv = parseKvArgs(rest);
         assertAllowedKvKeys(kv, VALID_SWEEP_KEYS, 'sweep');
         const explicitSmooth = parseStrictBool(kv.smooth, 'smooth', false);
+        const sectionLaw = parseSweepSectionLaw(kv.twist, kv.scale, env);
         const profileId = parseIdent(kv.profile);
         const pathId = parseIdent(kv.path);
         if (!profileId || !pathId) {
@@ -785,11 +833,20 @@ export function emitGeometryLines(
             ? buildSmoothSweepCurvePath(pathSk.pathPoints3D)
             : buildPolylineSweepCurvePath(pathSk.pathPoints3D);
         }
+        if (sectionLaw) {
+          curvePath = elevateStraightPathForSectionLaw(curvePath);
+          if (curvePath.degree !== 3 && curvePath.degree !== 2) {
+            throw new Error(
+              'sweep twist/scale requires smooth=true, corner_r, a spline path, or a 2-point straight path',
+            );
+          }
+        }
         const skIdx = sliceCtx.pushNode(profileSk.profileNode);
         const sweepIdx = sliceCtx.pushNode({
           kind: 'sweep-curve',
           sketch: skIdx,
           name: id,
+          ...(sectionLaw ? { mode: 'exact' as const, sectionLaw } : {}),
           path: curvePath,
         });
         const finalIdx = sliceCtx.applyTransforms(
