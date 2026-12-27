@@ -15,16 +15,15 @@ import {
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import {
+  pickSemanticSheetEdge,
+  rankSheetCornerEdgeCandidates,
+  SHEET_CORNER_SIGNS,
+  SHEET_DIR_VECTORS,
+} from './sheetEdgeFrame.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 
-const DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> = {
-  top: [0, 0, 1],
-  bottom: [0, 0, -1],
-  front: [1, 0, 0],
-  back: [-1, 0, 0],
-  left: [0, 1, 0],
-  right: [0, -1, 0],
-};
+export { rankSheetCornerEdgeCandidates } from './sheetEdgeFrame.js';
 
 const VALID_SHEET_KEYS: ReadonlySet<string> = new Set([
   't', 'thickness', 'r', 'bend_r', 'k', 'reverse', 'at', 'rot', 'color', 'material',
@@ -211,170 +210,15 @@ function resolveSheetEdgeKey(body: SliceBody, edgeRaw: string | undefined, const
   if (structuralMatch) return structuralMatch;
 
   const edges = body.mesh.edges.filter((e) => e.straight && e.names && e.names.length > 0 && e.faces.length >= 2);
-  if (lower === 'top') {
-    let bestName: string | undefined;
-    let bestZ = -Infinity;
-    let bestLen = -1;
-    for (const e of edges) {
-      const dz = Math.abs(e.b[2] - e.a[2]);
-      const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], dz);
-      if (len < 1e-4 || dz / len > 0.1) continue;
-      const mz = (e.a[2] + e.b[2]) / 2;
-      if (mz > bestZ + 0.05 || (Math.abs(mz - bestZ) <= 0.05 && len > bestLen)) {
-        bestZ = mz;
-        bestLen = len;
-        bestName = e.names![0];
-      }
-    }
-    if (!bestName) throw new Error(`${construct} could not find a horizontal top edge`);
-    return bestName;
-  }
-
-  const dirVec = DIR_VECTORS[lower];
-  if (!dirVec) {
+  if (lower !== 'top' && !SHEET_DIR_VECTORS[lower]) {
     throw new Error(`${construct} could not find edge "${token}" on target sheet body`);
   }
-
-  // Prefer longest straight edge whose side face aligns with dirVec and second face is top (+Z) skin.
-  let bestName: string | undefined;
-  let bestScore = -Infinity;
-  for (const e of edges) {
-    const f0 = body.mesh.faces[e.faces[0]];
-    const f1 = body.mesh.faces[e.faces[1]];
-    if (!f0?.normal || !f1?.normal) continue;
-    const d0 = dot3(f0.normal, dirVec);
-    const d1 = dot3(f1.normal, dirVec);
-    if (Math.max(d0, d1) < 0.95) continue;
-    const other = d0 >= d1 ? f1 : f0;
-    const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]);
-    const topBonus = dot3(other.normal!, [0, 0, 1]) > 0.95 ? 1e6 : dot3(other.normal!, [0, 0, -1]) > 0.95 ? -1e6 : 0;
-    const midProj = dot3([(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2, (e.a[2] + e.b[2]) / 2], dirVec);
-    const score = topBonus + len * 100 + midProj;
-    if (score > bestScore) {
-      bestScore = score;
-      bestName = e.names![0];
-    }
-  }
-  if (!bestName) {
+  const picked = pickSemanticSheetEdge(body, edges, lower);
+  if (!picked?.names?.length) {
+    if (lower === 'top') throw new Error(`${construct} could not find a horizontal top edge`);
     throw new Error(`${construct} could not find a "${lower}" sheet edge`);
   }
-  return bestName;
-}
-
-const NON_CORNER_FACE_RE = /\.(?:tip|trim|louver\d*|boss\d*|rib\d*|vent\d*|hole\d*|cut\d*|emboss\d*|engrave\d*|snap\d*)(?:\.|$)/;
-
-function sheetCornerEdgeTier(
-  e: SliceBody['mesh']['edges'][number],
-  f0: SliceBody['mesh']['faces'][number] | undefined,
-  f1: SliceBody['mesh']['faces'][number] | undefined,
-  sheetT: number | undefined,
-): number | null {
-  const f0Name = f0?.name;
-  const f1Name = f1?.name;
-  if (!f0Name || !f1Name) return null;
-  const a = f0Name.split('#')[0];
-  const b = f1Name.split('#')[0];
-  if (NON_CORNER_FACE_RE.test(a) || NON_CORNER_FACE_RE.test(b)) return null;
-  const isLeg = (n: string) => /\.leg\.(?:outer|inner)$/.test(n);
-  const isMiter = (n: string) => /\.miter$/.test(n);
-  const isCutSide = (n: string) => /\.f\d+[lb]cut\.side\d+$/.test(n);
-  const isCapEnd = (n: string) => /\.(?:start|end)$/.test(n);
-  const isPlateSide = (n: string) => /\.side\d+$/.test(n) && !isCutSide(n);
-  const dz = e.b[2] - e.a[2];
-  const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], dz);
-  const edgeDir: readonly [number, number, number] = len > 1e-9
-    ? [(e.b[0] - e.a[0]) / len, (e.b[1] - e.a[1]) / len, dz / len]
-    : [0, 0, 1];
-  const isOrthogonalPlanar = Boolean(
-    f0?.normal
-    && f1?.normal
-    && Math.abs(dot3(f0.normal, f1.normal)) <= 1e-3
-    && Math.abs(dot3(f0.normal, edgeDir)) <= 1e-3
-    && Math.abs(dot3(f1.normal, edgeDir)) <= 1e-3,
-  );
-  const isThicknessLen = sheetT === undefined || Math.abs(len - sheetT) <= 1e-2 * Math.max(1, sheetT);
-  // Tier 0/1: Folded/mitered 2-bend flange corner edge (leg|miter, leg|lcut, or leg|leg), preferring outer faces.
-  if (
-    (isLeg(a) && (isMiter(b) || isCutSide(b) || isLeg(b)))
-    || (isLeg(b) && (isMiter(a) || isCutSide(a) || isLeg(a)))
-  ) {
-    return /\.leg\.outer$/.test(a) || /\.leg\.outer$/.test(b) ? 0 : 1;
-  }
-  // Tier 2: Flat-plate thickness corner edge between two orthogonal base-plate side faces.
-  if (isPlateSide(a) && isPlateSide(b) && isOrthogonalPlanar && isThicknessLen) return 2;
-  // Tier 3: Orthogonal thickness corner where a base-plate side meets a hem/flange end cap (e.g. n1.side2#1|n4.start).
-  if (
-    ((isPlateSide(a) && isCapEnd(b)) || (isPlateSide(b) && isCapEnd(a)))
-    && isOrthogonalPlanar
-    && isThicknessLen
-  ) {
-    return 3;
-  }
-  // Tier 4: Plate-side meeting a flange leg — invalid at unbent ends, valid only near an orthogonal bend intersection.
-  // Never returned blindly without kernel validation.
-  if ((isPlateSide(a) && isLeg(b)) || (isPlateSide(b) && isLeg(a))) return 4;
-  return null;
-}
-
-export interface RankedSheetCornerCandidate {
-  readonly name: string;
-  readonly tier: number;
-  readonly hasHash: number;
-  readonly score: number;
-}
-
-export function rankSheetCornerEdgeCandidates(
-  body: SliceBody,
-  sheetT: number | undefined,
-  signs?: readonly [number, number],
-  maxTier = 3,
-): RankedSheetCornerCandidate[] {
-  const edges = body.mesh.edges.filter((e) => e.straight && e.names && e.names.length > 0 && e.faces.length >= 2);
-  let cx = 0;
-  let cy = 0;
-  if (signs) {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    const pos = body.mesh.positions;
-    for (let i = 0; i + 2 < pos.length; i += 3) {
-      const x = pos[i];
-      const y = pos[i + 1];
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-    }
-    if (Number.isFinite(minX) && Number.isFinite(maxX)) cx = 0.5 * (minX + maxX);
-    if (Number.isFinite(minY) && Number.isFinite(maxY)) cy = 0.5 * (minY + maxY);
-  }
-  const out: RankedSheetCornerCandidate[] = [];
-  for (const e of edges) {
-    const dz = Math.abs(e.b[2] - e.a[2]);
-    const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], dz);
-    if (len < 1e-4 || dz / len < 0.95) continue;
-    const tier = sheetCornerEdgeTier(e, body.mesh.faces[e.faces[0]], body.mesh.faces[e.faces[1]], sheetT);
-    if (tier === null || tier > maxTier) continue;
-    const mx = (e.a[0] + e.b[0]) / 2;
-    const my = (e.a[1] + e.b[1]) / 2;
-    // Never spill across the plate into another quadrant when an explicit semantic corner is requested.
-    if (signs && !((mx - cx) * signs[0] > 0 && (my - cy) * signs[1] > 0)) continue;
-    const name = e.names![0];
-    const hasHash = name.includes('#') ? 1 : 0;
-    const score = signs ? mx * signs[0] + my * signs[1] : 0;
-    out.push({ name, tier, hasHash, score });
-  }
-  if (!signs) {
-    out.sort((a, b) => a.tier - b.tier || a.hasHash - b.hasHash);
-    return out;
-  }
-  if (out.length === 0) return out;
-  const maxScore = Math.max(...out.map((c) => c.score));
-  const clusterTol = Math.max(0.5, 2 * (sheetT ?? 2));
-  const clustered = out.filter((c) => maxScore - c.score <= clusterTol);
-  clustered.sort((a, b) => a.tier - b.tier || a.hasHash - b.hasHash || b.score - a.score);
-  return clustered;
+  return picked.names[0];
 }
 
 function resolveSheetCornerEdgeKey(
@@ -415,13 +259,7 @@ function resolveSheetCornerEdgeKey(
     const structuralCorner = findUniqueStructuralEdgeName(edges, token);
     if (structuralCorner) return structuralCorner;
     const lower = token.toLowerCase();
-    const cornerSigns: Readonly<Record<string, [number, number]>> = {
-      front_left: [1, 1],
-      front_right: [1, -1],
-      back_left: [-1, 1],
-      back_right: [-1, -1],
-    };
-    const signs = cornerSigns[lower];
+    const signs = SHEET_CORNER_SIGNS[lower];
     if (!signs) {
       throw new Error(`corner_relief could not find corner edge "${token}" (use front_left|front_right|back_left|back_right or edge key)`);
     }
@@ -458,7 +296,7 @@ function resolveSheetPlanarFace(
 ): { name: string; normal: readonly [number, number, number]; centroid: [number, number, number] } {
   const token = (parseQuotedString(faceRaw) ?? faceRaw ?? defaultDir).trim();
   const lower = token.toLowerCase();
-  const dirVec = DIR_VECTORS[lower];
+  const dirVec = SHEET_DIR_VECTORS[lower];
   if (!dirVec) {
     const idx = body.mesh.faces.findIndex((f) => f.kind === 'plane' && f.normal && f.name === token);
     if (idx < 0) throw new Error(`${construct} could not find planar face "${token}" on target sheet body`);
