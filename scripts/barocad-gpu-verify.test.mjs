@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -12,6 +12,7 @@ import {
   parseCliArgs,
   parseRenderStyle,
   resolveStudioStyle,
+  resolveWorkspaceSourceSpec,
 } from './barocad-gpu-verify.mjs';
 import {
   detectMotionSweepParams,
@@ -504,6 +505,50 @@ part upper_block material=cobalt:
       assert.equal(saved.renderStyle, 'product');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves exact and wildcard ./* workspace exports and blocks path traversal (#5710)', () => {
+    const viewsPath = resolveWorkspaceSourceSpec('@barocss/cad-model/chat/views');
+    const reviewPath = resolveWorkspaceSourceSpec('@barocss/cad-model/chat/localVlmVisualReview');
+    assert.ok(viewsPath && viewsPath.endsWith('packages/barocss-cad-model/src/chat/views.ts'), `unexpected viewsPath: ${viewsPath}`);
+    assert.ok(reviewPath && reviewPath.endsWith('packages/barocss-cad-model/src/chat/localVlmVisualReview.ts'), `unexpected reviewPath: ${reviewPath}`);
+    assert.ok(existsSync(viewsPath) && existsSync(reviewPath));
+
+    // Exact export remains prioritized
+    const docPath = resolveWorkspaceSourceSpec('@barocss/cad-model/doc');
+    assert.ok(docPath && docPath.endsWith('packages/barocss-cad-model/src/doc.ts'));
+
+    // More specific wildcard (.json) takes precedence over catch-all (./*)
+    const tmpPkg = mkdtempSync(join(tmpdir(), 'barocad-wc-'));
+    try {
+      mkdirSync(join(tmpPkg, 'src'), { recursive: true });
+      const jsonFile = join(tmpPkg, 'src/cfg.json');
+      const tsFile = join(tmpPkg, 'src/cfg.json.ts');
+      const nestedIndex = join(tmpPkg, 'src/sub/index.ts');
+      mkdirSync(join(tmpPkg, 'src/sub'), { recursive: true });
+      writeFileSync(jsonFile, '{}');
+      writeFileSync(tsFile, 'export {};');
+      writeFileSync(nestedIndex, 'export {};');
+      const syntheticMap = {
+        exact: new Map([['@barocss/fake/exact', tsFile]]),
+        wildcards: [
+          { prefix: '@barocss/fake/', suffix: '.json', pkgDir: tmpPkg, targetPrefix: './src/', targetSuffix: '.json' },
+          { prefix: '@barocss/fake/', suffix: '', pkgDir: tmpPkg, targetPrefix: './src/', targetSuffix: '.ts' },
+          { prefix: '@barocss/fake-noext/', suffix: '', pkgDir: tmpPkg, targetPrefix: './src/', targetSuffix: '' },
+        ],
+      };
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/fake/exact', syntheticMap), tsFile);
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/fake/cfg.json', syntheticMap), jsonFile);
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/fake-noext/sub', syntheticMap), nestedIndex);
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/fake/../src/cfg.json', syntheticMap), null);
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/fake/..', syntheticMap), null);
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/fake//cfg.json', syntheticMap), null);
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/fake/a\\..\\cfg.json', syntheticMap), null);
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/fake/cfg\0.json', syntheticMap), null);
+      assert.equal(resolveWorkspaceSourceSpec('@barocss/cad-model/../../package', undefined), null);
+    } finally {
+      rmSync(tmpPkg, { recursive: true, force: true });
     }
   });
 });

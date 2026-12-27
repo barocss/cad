@@ -178,6 +178,10 @@ function readTransformChainFromRoot(
     if (cur < 0 || cur >= nodes.length || seen.has(cur)) return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
     seen.add(cur);
     const n = nodes[cur];
+    if (n?.kind === 'keyway' && n.parent.side === 'solid') {
+      cur = n.parent.node;
+      continue;
+    }
     if (!n || (n.kind !== 'translate' && n.kind !== 'rotate')) {
       return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
     }
@@ -774,7 +778,7 @@ function emitKeyway(
     targetRec.consumed = true;
     localBodies.set(outId, {
       nodeIdx: kwIdx,
-      rootIdx: kwIdx,
+      rootIdx: targetRec.rootIdx,
       consumed: false,
       color: targetRec.color,
       material: targetRec.material,

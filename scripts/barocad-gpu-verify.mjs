@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { build } from 'esbuild';
@@ -204,10 +204,12 @@ export function parseCliArgs(argv) {
 }
 
 function loadWorkspaceSourceMap() {
-  const map = new Map();
+  const exact = new Map();
+  const wildcards = [];
   const pkgsDir = join(REPO_ROOT, 'packages');
   for (const dir of readdirSync(pkgsDir)) {
-    const pkgPath = join(pkgsDir, dir, 'package.json');
+    const pkgDir = resolve(pkgsDir, dir);
+    const pkgPath = join(pkgDir, 'package.json');
     if (!existsSync(pkgPath)) continue;
     let pkg;
     try {
@@ -221,19 +223,60 @@ function loadWorkspaceSourceMap() {
       const rel = typeof target === 'string' ? target : target?.import ?? target?.default;
       if (typeof rel !== 'string') continue;
       const spec = subpath === '.' ? pkg.name : `${pkg.name}/${subpath.replace(/^\.\//, '')}`;
-      map.set(spec, resolve(pkgsDir, dir, rel));
+      if (spec.includes('*') && rel.includes('*')) {
+        const si = spec.indexOf('*');
+        const ri = rel.indexOf('*');
+        if (spec.indexOf('*', si + 1) === -1 && rel.indexOf('*', ri + 1) === -1) {
+          wildcards.push({
+            prefix: spec.slice(0, si),
+            suffix: spec.slice(si + 1),
+            pkgDir,
+            targetPrefix: rel.slice(0, ri),
+            targetSuffix: rel.slice(ri + 1),
+          });
+        }
+      } else {
+        exact.set(spec, resolve(pkgDir, rel));
+      }
     }
   }
-  return map;
+  // Match more specific wildcard patterns (e.g. `./*.json`) before catch-all `./*`.
+  wildcards.sort((a, b) => (b.prefix.length + b.suffix.length) - (a.prefix.length + a.suffix.length));
+  return { exact, wildcards };
+}
+
+export function resolveWorkspaceSourceSpec(spec, sourceMap = loadWorkspaceSourceMap()) {
+  const exactHit = sourceMap.exact.get(spec);
+  if (exactHit) return exactHit;
+  for (const wc of sourceMap.wildcards) {
+    if (!spec.startsWith(wc.prefix) || !spec.endsWith(wc.suffix)) continue;
+    if (spec.length < wc.prefix.length + wc.suffix.length) continue;
+    const star = spec.slice(wc.prefix.length, spec.length - wc.suffix.length);
+    if (!star || star.includes('\0') || star.includes('\\') || star.startsWith('/') || star.split('/').includes('..')) {
+      continue;
+    }
+    const base = resolve(wc.pkgDir, `${wc.targetPrefix}${star}${wc.targetSuffix}`);
+    const relToPkg = relative(wc.pkgDir, base);
+    if (!relToPkg || relToPkg.startsWith('..') || isAbsolute(relToPkg)) continue;
+    const candidates = extname(base)
+      ? [base]
+      : [base, `${base}.ts`, `${base}.tsx`, `${base}.mjs`, join(base, 'index.ts')];
+    for (const candidate of candidates) {
+      const relCand = relative(wc.pkgDir, candidate);
+      if (!relCand || relCand.startsWith('..') || isAbsolute(relCand)) continue;
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+    }
+  }
+  return null;
 }
 
 function createWorkspaceSourcePlugin() {
-  const map = loadWorkspaceSourceMap();
+  const sourceMap = loadWorkspaceSourceMap();
   return {
     name: 'barocss-workspace-src',
     setup(b) {
       b.onResolve({ filter: /^@barocss\// }, (args) => {
-        const resolved = map.get(args.path);
+        const resolved = resolveWorkspaceSourceSpec(args.path, sourceMap);
         return resolved ? { path: resolved } : null;
       });
     },

@@ -8882,6 +8882,71 @@ keyway s1 w=5 depth=2.3 face="n1.bore" as s1_kw
   const kwAliasVerified = verifyBarocadScript(kwAliasSrc, { strictBrep: true, checkRoundTrip: true });
   assert.equal(kwAliasVerified.ok, true, `keyway alias verify failed: ${kwAliasVerified.errors.join('; ')}`);
   assert.equal(kwAliasVerified.bodyCount, 2);
+
+  // Edge #2: keyway (in-place, aliased, chained, sprocket, or axis=x) BEFORE belt preserves wheel ref & 0.00e+0 round-trip
+  const kwBeforeBeltCases: readonly (readonly [string, string])[] = [
+    [
+      'pulley_keyway_inplace_before_belt',
+      `
+pulley p1 row="t5_in" type=timing pitch=5 offset=0.55 groove=[[-1.5,0],[-1,1.3],[1,1.3],[1.5,0]] teeth=24 w=12 bore=10
+pulley p2 row="t5_in" teeth=24 w=12 bore=10 at=[60, 0, 0]
+keyway p1 w=3 depth=1.5
+belt b1 wheels=[p1, p2]
+`,
+    ],
+    [
+      'pulley_keyway_alias_ref_alias_before_belt',
+      `
+pulley p1 row="t5_aa" type=timing pitch=5 offset=0.55 groove=[[-1.5,0],[-1,1.3],[1,1.3],[1.5,0]] teeth=24 w=12 bore=10
+pulley p2 row="t5_aa" teeth=24 w=12 bore=10 at=[60, 0, 0]
+keyway p1 w=3 depth=1.5 as p1_kw
+belt b1 wheels=[p1_kw, p2]
+`,
+    ],
+    [
+      'pulley_keyway_alias_ref_orig_before_belt',
+      `
+pulley p1 row="t5_ao" type=timing pitch=5 offset=0.55 groove=[[-1.5,0],[-1,1.3],[1,1.3],[1.5,0]] teeth=24 w=12 bore=10
+pulley p2 row="t5_ao" teeth=24 w=12 bore=10 at=[60, 0, 0]
+keyway p1 w=3 depth=1.5 as p1_kw
+belt b1 wheels=[p1, p2]
+`,
+    ],
+    [
+      'sprocket_keyway_alias_before_belt',
+      `
+sprocket s1 row="c40_kw" pitch=12.7 roller=7.92 teeth=16 tip=70 w=7 bore=16
+sprocket s2 row="c40_kw" teeth=20 tip=86 w=7 bore=16 at=[150, 0, 0]
+keyway s1 w=5 depth=2.3 as s1_kw
+belt ch wheels=[s1_kw, s2]
+`,
+    ],
+    [
+      'pulley_chained_keyways_before_belt',
+      `
+pulley p1 row="t5_ch" type=timing pitch=5 offset=0.55 groove=[[-1.5,0],[-1,1.3],[1,1.3],[1.5,0]] teeth=24 w=12 bore=10
+pulley p2 row="t5_ch" teeth=24 w=12 bore=10 at=[60, 0, 0]
+keyway p1 w=3 depth=1.5 as p1_kw1
+keyway p1_kw1 w=3 depth=1.5 angle=180 as p1_kw2
+belt b1 wheels=[p1_kw2, p2]
+`,
+    ],
+    [
+      'pulley_axis_x_keyway_alias_before_belt',
+      `
+pulley p1 row="t5_x" type=timing pitch=5 offset=0.55 groove=[[-1.5,0],[-1,1.3],[1,1.3],[1.5,0]] teeth=24 w=12 bore=10 axis=x at=[10, 0, 0]
+pulley p2 row="t5_x" teeth=24 w=12 bore=10 axis=x at=[10, 60, 0]
+keyway p1 w=3 depth=1.5 as p1_kw
+belt b1 wheels=[p1_kw, p2]
+`,
+    ],
+  ];
+  for (const [label, src] of kwBeforeBeltCases) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `${label} verify failed: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, 3, `${label} bodyCount`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `${label} rtErr=${v.roundTripVolRelErr}`);
+  }
 });
 
 test('Wave 6C-1 linkage & seal hardware DSL: clevis_fork, rod_end, bellcrank, turnbuckle, and oring_gland compile strictBrep and round-trip losslessly', () => {
