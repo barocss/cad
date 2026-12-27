@@ -10043,6 +10043,19 @@ test('Wave 6D-1: place mirror= and pattern= enforce exact O(3)/SE(3) composition
       24,
     ],
     [
+      'R1_3E_no_mirror_before_keep_true',
+      [
+        'part leg:',
+        '  frame f path=[[0,0,0],[0,0,300],[200,0,150],[0,0,150]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt',
+        '  gusset g on f point=3 members=[0,1] along=1 legs=[80,60] t=5 clip=12',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        '  weld_bead wb1 on f member=1 end=end leg=3',
+        '  weld_bead wb2 on f gusset=g leg=3',
+        'place leg as l at=[15,-20,10] rot=[25,35,45]',
+      ].join('\n'),
+      6,
+    ],
+    [
       'R1_3E_keep_true_after_no_mirror_lru',
       [
         'part leg:',

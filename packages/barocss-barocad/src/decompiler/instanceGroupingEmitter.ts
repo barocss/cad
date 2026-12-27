@@ -97,6 +97,10 @@ function collectNodeDeps(node: ModelNode, out: Set<number>): void {
       out.add(v.node);
     } else if (INDEX_FIELDS.has(k) && typeof v === 'number') {
       out.add(v);
+    } else if (k === 'on' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const on = v as { gusset?: unknown; cap?: unknown };
+      if (typeof on.gusset === 'number') out.add(on.gusset);
+      if (typeof on.cap === 'number') out.add(on.cap);
     } else if (k === 'sections' && Array.isArray(v)) {
       for (const s of v) {
         if (typeof s === 'number') out.add(s);
@@ -135,6 +139,15 @@ function remapNodeIndices(node: ModelNode, map: ReadonlyMap<number, number>, new
     } else if (INDEX_FIELDS.has(k) && typeof v === 'number') {
       const m = map.get(v);
       if (m !== undefined) clone[k] = m;
+    } else if (k === 'on' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const on = v as { gusset?: unknown; cap?: unknown };
+      if (typeof on.gusset === 'number') {
+        const m = map.get(on.gusset);
+        if (m !== undefined) on.gusset = m;
+      } else if (typeof on.cap === 'number') {
+        const m = map.get(on.cap);
+        if (m !== undefined) on.cap = m;
+      }
     } else if (TOPOLOGY_REF_FIELDS.has(k)) {
       if (typeof v === 'string') {
         clone[k] = remapTopologyString(v, map);
@@ -376,17 +389,24 @@ function buildPartSubDoc(
     strippedByTerminal.set(entry.nodeIdx, stripped);
     leafCoreRoots.add(stripped.localRootIdx);
   }
-  // Pass 2: allow frame parents whose only other consumers are attached children/mirrors of this same instance.
-  for (const [termIdx, prev] of strippedByTerminal) {
-    const curNode = nodes[prev.localRootIdx];
-    const canRetrySide =
-      curNode &&
-      (curNode.kind === 'translate' || curNode.kind === 'rotate' || curNode.kind === 'mirror') &&
-      (curNode.parent.side === 'solid' || (curNode.kind === 'mirror' && /^part\d+$/.test(curNode.parent.side)));
-    if (canRetrySide) {
-      const retry = stripTrailingInstanceTransform(nodes, termIdx, leaf.rot, leaf.at, consumersByNode, leafCoreRoots, leaf.mirrored);
-      if (retry.localRootIdx !== prev.localRootIdx) {
-        strippedByTerminal.set(termIdx, retry);
+  // Pass 2: fixed-point unwrap of frame/gusset mirrors and frame parents whose other consumers are all
+  // attached children/mirrors inside this same instance (e.g. unwrapping m_g -> gusset unlocks m0/m1 -> frame).
+  let pass2Changed = true;
+  while (pass2Changed) {
+    pass2Changed = false;
+    for (const [termIdx, prev] of strippedByTerminal) {
+      const curNode = nodes[prev.localRootIdx];
+      const canRetrySide =
+        curNode &&
+        (curNode.kind === 'translate' || curNode.kind === 'rotate' || curNode.kind === 'mirror') &&
+        (curNode.parent.side === 'solid' || (curNode.kind === 'mirror' && /^part\d+$/.test(curNode.parent.side)));
+      if (canRetrySide) {
+        const retry = stripTrailingInstanceTransform(nodes, termIdx, leaf.rot, leaf.at, consumersByNode, leafCoreRoots, leaf.mirrored);
+        if (retry.localRootIdx !== prev.localRootIdx) {
+          strippedByTerminal.set(termIdx, retry);
+          leafCoreRoots.add(retry.localRootIdx);
+          pass2Changed = true;
+        }
       }
     }
   }
