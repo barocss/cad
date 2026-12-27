@@ -913,7 +913,7 @@ export function editFieldsMachineElements(
       };
       out.push({
         kind: 'choice', key: 'form', label: 'Worm form', options: throated(nodes)
-          ? [{ value: 'ZA', label: 'ZA · throated wheel' }]
+          ? [{ value: 'ZA', label: 'ZA · required for throated wheel' }]
           : [{ value: 'ZI', label: 'ZI · involute' }, { value: 'ZA', label: 'ZA · straight sides' }],
         get: n => self<typeof node>(n).form,
         set: (n, v) => throated(n) && v === 'ZI' ? [...n] : replace(n, i, { ...self<typeof node>(n), form: v as 'ZI' | 'ZA' }),
