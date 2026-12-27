@@ -506,9 +506,11 @@ export function attachBodiesRenderAndMatesToDoc(
   let expectedBodyCount = 0;
 
   for (const [id, rec] of emittedBodies) {
-    const sides: readonly ('solid' | `part${number}`)[] = rec.partCount && rec.partCount > 1
-      ? Array.from({ length: rec.partCount }, (_, k) => `part${k}` as const)
-      : ['solid'];
+    const sides: readonly ('solid' | 'negative' | 'positive' | `part${number}`)[] = rec.side && rec.side !== 'solid'
+      ? [rec.side]
+      : rec.partCount && rec.partCount > 1
+        ? Array.from({ length: rec.partCount }, (_, k) => `part${k}` as const)
+        : ['solid'];
     expectedBodyCount += sides.length;
     for (let k = 0; k < sides.length; k++) {
       const side = sides[k];

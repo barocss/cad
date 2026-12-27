@@ -13,6 +13,7 @@ import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
 import { tryEmitDriveOrSpringStatement, type BarocadDriveRow } from './driveHardwareBuilders.js';
 import { tryEmitLinkageOrSealStatement, type BarocadOringRow } from './linkageHardwareBuilders.js';
+import { tryEmitDirectShapingStatement } from './directShapingBuilders.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
@@ -891,6 +892,9 @@ export function emitGeometryLines(
       if (tryEmitLinkageOrSealStatement(text, env, scope, sliceCtx, localBodies, state.oringRowsMap)) {
         continue;
       }
+      if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies)) {
+        continue;
+      }
       if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies)) {
         continue;
       }
@@ -935,11 +939,13 @@ export function emitGeometryLines(
     }
     const finalIdx = rec.instanceTransformed
       ? rec.nodeIdx
-      : sliceCtx.applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt);
+      : sliceCtx.applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt, rec.side ?? 'solid');
+    const emittedSide = finalIdx !== rec.nodeIdx ? 'solid' : rec.side;
     const fullName = scope.prefix ? `${scope.prefix}.${childId}` : childId;
     state.emittedBodies.set(fullName, {
       nodeIdx: finalIdx,
       rootIdx: rec.rootIdx,
+      ...(emittedSide ? { side: emittedSide } : {}),
       color: rec.color,
       material: rec.material,
       ...(rec.partCount ? { partCount: rec.partCount } : {}),

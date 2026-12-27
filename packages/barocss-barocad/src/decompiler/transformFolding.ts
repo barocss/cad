@@ -44,6 +44,8 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'cap-surface',
   'keyway',
   'oring-gland',
+  'offset-face',
+  'delete-face',
 ]);
 
 export function fmtNum(n: number): string {

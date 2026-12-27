@@ -88,7 +88,7 @@ export function tryEmitBodyModifierStatement(
     }
     const draftIdx = ctx.pushNode({
       kind: 'draft',
-      parent: { node: target.nodeIdx, side: 'solid' },
+      parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
       faces: sideFaces,
       angle,
       pull: axisRaw,
@@ -527,11 +527,13 @@ export function tryEmitBodyModifierStatement(
     assertAllowedKvKeys(kv, VALID_TRANSFORM_KEYS, 'transform');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'transform rot');
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'transform at');
-    const nextIdx = ctx.applyTransforms(target.nodeIdx, rot, at);
+    const nextIdx = ctx.applyTransforms(target.nodeIdx, rot, at, target.side ?? 'solid');
+    const nextSide = nextIdx !== target.nodeIdx ? 'solid' : target.side;
     const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
     localBodies.set(targetId, {
       ...target,
       nodeIdx: nextIdx,
+      ...(nextSide ? { side: nextSide } : {}),
       color: look.color,
       material: look.material,
       ...(target.loftMeta
@@ -601,7 +603,43 @@ export function tryEmitBodyModifierStatement(
     } else {
       edgeNames = filterTargetEdges(slice.body.mesh, edgeFilter);
     }
+    let continuity: 'tangent' | 'g1' | 'curvature' | 'g2' | undefined;
+    let corner: 'ball' | 'g2' | undefined;
+    let cornerSolution: 'hollow' | 'raised' | undefined;
+    let setback: number | undefined;
+    if (op === 'fillet') {
+      if (kv.continuity !== undefined) {
+        const c = kv.continuity.replace(/^["']|["']$/g, '').trim().toLowerCase();
+        if (c !== 'tangent' && c !== 'g1' && c !== 'curvature' && c !== 'g2') {
+          throw new Error(`Invalid fillet continuity "${kv.continuity}" (expected tangent | g1 | curvature | g2)`);
+        }
+        continuity = c;
+      }
+      if (kv.corner !== undefined) {
+        const cr = kv.corner.replace(/^["']|["']$/g, '').trim().toLowerCase();
+        if (cr === 'ball' || cr === 'rolling') corner = 'ball';
+        else if (cr === 'g2') corner = 'g2';
+        else throw new Error(`Invalid fillet corner "${kv.corner}" (expected ball | rolling | g2)`);
+      }
+      if (kv.corner_solution !== undefined) {
+        const cs = kv.corner_solution.replace(/^["']|["']$/g, '').trim().toLowerCase();
+        if (cs !== 'hollow' && cs !== 'raised') {
+          throw new Error(`Invalid fillet corner_solution "${kv.corner_solution}" (expected hollow | raised)`);
+        }
+        cornerSolution = cs;
+      }
+      if (kv.setback !== undefined) {
+        setback = evalLengthExpr(kv.setback, env, 'fillet setback');
+        if (!Number.isFinite(setback) || setback <= 0) {
+          throw new Error(`fillet setback must be a positive finite length (got "${kv.setback}")`);
+        }
+      }
+    }
+    const isStrictG2 = continuity === 'g2' || continuity === 'curvature' || corner === 'g2';
     if (edgeNames.length === 0) {
+      if (isStrictG2) {
+        throw new Error(`fillet continuity/corner G2 on "${targetId}" matched 0 edges`);
+      }
       ctx.warnings.push(
         explicitEdgeKeys
           ? `Line ${lineNo}: skipped ${op} on "${targetId}" (explicit edges list matched 0 edges)`
@@ -611,11 +649,22 @@ export function tryEmitBodyModifierStatement(
       );
     } else {
       const edgeNode: ModelNode = op === 'fillet'
-        ? { kind: 'fillet', parent: { node: target.nodeIdx, side: 'solid' }, edges: edgeNames, radius: val }
-        : { kind: 'chamfer', parent: { node: target.nodeIdx, side: 'solid' }, edges: edgeNames, distance: val };
+        ? {
+            kind: 'fillet',
+            parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
+            edges: edgeNames,
+            radius: val,
+            ...(continuity ? { continuity } : {}),
+            ...(corner ? { corner } : {}),
+            ...(cornerSolution ? { cornerSolution } : {}),
+            ...(setback !== undefined ? { setback } : {}),
+          }
+        : { kind: 'chamfer', parent: { node: target.nodeIdx, side: target.side ?? 'solid' }, edges: edgeNames, distance: val };
       const tryRes = ctx.tryExtraNodeSlice(edgeNode);
       if (tryRes.ok) {
-        localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(edgeNode), loftMeta: undefined });
+        localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(edgeNode), side: 'solid', loftMeta: undefined });
+      } else if (isStrictG2) {
+        throw new Error(`fillet G2 failed on "${targetId}": ${tryRes.errorMessage}`);
       } else {
         ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage})`);
       }

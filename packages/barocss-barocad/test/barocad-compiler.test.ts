@@ -9097,3 +9097,138 @@ test('#5697: surface_sweep preserves path corner_r and open spline closed=false 
   assert.equal(hairpin.ok, false);
   if (!hairpin.ok) assert.match(hairpin.errors.join(' '), /hairpin/i);
 });
+
+test('Wave 6C-2 direct shaping & G2 fillet DSL: split, offset_face, delete_face, and fillet continuity/corner G2 compile strictBrep and round-trip losslessly', () => {
+  const cases: readonly (readonly [string, string, number])[] = [
+    [
+      'split_positive_negative_and_both',
+      `
+box b1 size=[40, 20, 20] at=[0, 0, 10]
+split b1 plane=xy at=8 keep=positive
+box b2 size=[40, 20, 20] at=[60, 0, 10]
+split b2 axis=x at=60 keep=negative as b2_left
+box b3 size=[40, 20, 20] at=[0, 50, 10]
+split b3 plane=yz at=5 keep=both as b3_cut
+`,
+      4,
+    ],
+    [
+      'split_oblique_normal',
+      `
+box ob size=[30, 30, 30] at=[0, 0, 15]
+split ob normal=[1, 0, 1] at=15 keep=positive
+`,
+      1,
+    ],
+    [
+      'offset_face_semantic_and_alias',
+      `
+box blk size=[40, 30, 20]
+offset_face blk face=top d=5 as blk_tall
+box blk2 size=[40, 30, 20]
+offset_face blk2 face=right d=-4
+transform blk2 at=[60, 0, 0]
+`,
+      2,
+    ],
+    [
+      'delete_face_heal_through_hole_and_chamfer',
+      `
+box plate size=[40, 40, 12]
+hole plate d=8 through=true at=[0, 0, 0]
+delete_face plate face="n2.side0" generalized=true as plate_healed
+box ch size=[30, 30, 20]
+chamfer ch d=3 edges=["n5.side0|n5.top"]
+delete_face ch face="n6.face"
+transform ch at=[60, 0, 0]
+`,
+      2,
+    ],
+    [
+      'fillet_g2_continuity_and_corner_g2',
+      `
+box g2a size=[40, 40, 25]
+fillet g2a r=3 edges=["n1.side0|n1.top"] continuity=g2
+box g2b size=[40, 40, 25]
+fillet g2b r=4 edges=["n4.side0|n4.top", "n4.side1|n4.top", "n4.side0|n4.side1"] corner=g2 setback=8
+transform g2b at=[60, 0, 0]
+`,
+      2,
+    ],
+    [
+      'subassembly_offset_face_instance_round_trip',
+      `
+part pad:
+  box p size=[24, 24, 10]
+  offset_face p face=top d=4
+place pad as p1 at=[0, 0, 0]
+place pad as p2 at=[50, 0, 0]
+`,
+      2,
+    ],
+    [
+      'placed_rotated_part_split_keep_both',
+      `
+part sp:
+  box blk size=[20, 20, 20] at=[0, 0, 10]
+  split blk plane=yz at=0 keep=both as h
+place sp as a at=[0, 0, 0]
+place sp as b at=[50, 0, 0] rot=[0, 0, 90]
+`,
+      4,
+    ],
+  ];
+
+  for (const [label, src, expectedBodies] of cases) {
+    const verified = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(verified.ok, true, `${label} verify failed: ${verified.errors.join('; ')}`);
+    assert.equal(verified.bodyCount, expectedBodies, `${label} body count`);
+    if (label === 'split_positive_negative_and_both') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        const total = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+        const expected = 40 * 20 * 12 + 20 * 20 * 20 + 40 * 20 * 20;
+        assert.ok(Math.abs(total - expected) / expected < 1e-6, `split vol=${total} vs ${expected}`);
+      }
+    }
+    if (label === 'offset_face_semantic_and_alias') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        const v1 = c1.evalResult!.bodies[0].volume!;
+        const v2 = c1.evalResult!.bodies[1].volume!;
+        assert.ok(Math.abs(v1 - 40 * 30 * 25) < 1e-3, `blk_tall vol=${v1}`);
+        assert.ok(Math.abs(v2 - 40 * 26 * 20) < 1e-3, `blk2 vol=${v2}`);
+      }
+    }
+    if (label === 'delete_face_heal_through_hole_and_chamfer') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        const v1 = c1.evalResult!.bodies[0].volume!;
+        const v2 = c1.evalResult!.bodies[1].volume!;
+        assert.ok(Math.abs(v1 - 40 * 40 * 12) < 1e-2, `healed plate vol=${v1}`);
+        assert.ok(Math.abs(v2 - 30 * 30 * 20) < 1e-2, `healed chamfer vol=${v2}`);
+      }
+    }
+    if (label === 'placed_rotated_part_split_keep_both') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        assert.equal(c1.evalResult!.bodies.length, 4);
+        const total = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+        assert.ok(Math.abs(total - 16000) / 16000 < 1e-6, `placed split keep=both vol=${total} vs 16000`);
+        const flatDoc = { ...c1.doc };
+        const flatDecomp = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(flatDoc)));
+        const cFlat = compileBarocad(flatDecomp);
+        assert.equal(cFlat.ok, true, `flattened split keep=both recompile failed: ${cFlat.ok ? '' : cFlat.errors.join('; ')}\n---\n${flatDecomp}`);
+        if (cFlat.ok) {
+          assert.equal(cFlat.evalResult!.bodies.length, 4);
+          const vFlat = cFlat.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+          assert.ok(Math.abs(vFlat - 16000) / 16000 < 1e-6, `flat split keep=both vol=${vFlat} vs 16000`);
+        }
+      }
+    }
+  }
+});

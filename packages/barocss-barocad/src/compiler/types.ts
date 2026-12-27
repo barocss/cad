@@ -196,6 +196,10 @@ export const VALID_FILLET_KEYS: ReadonlySet<string> = new Set([
   'r',
   'radius',
   'edges',
+  'continuity',
+  'corner',
+  'corner_solution',
+  'setback',
 ]);
 
 export const VALID_CHAMFER_KEYS: ReadonlySet<string> = new Set([
@@ -358,6 +362,7 @@ export interface ScopedMateLine {
 export interface BodyRecord {
   nodeIdx: number;
   rootIdx: number;
+  side?: 'solid' | 'negative' | 'positive';
   color?: string;
   material?: BarocadMaterialDef;
   consumed?: boolean;
@@ -441,7 +446,12 @@ export interface SliceEvaluatorContext {
   evaluateTargetSlice(targetNodeIdx: number): SliceResult;
   tryExtraNodeSlice(extraNode: ModelNode): SliceResult;
   pushRobustDifferenceNode(parentNodeIdx: number, toolNodeIdx: number, toolId: string): number;
-  applyTransforms(startIdx: number, rot: [number, number, number], at: [number, number, number]): number;
+  applyTransforms(
+    startIdx: number,
+    rot: [number, number, number],
+    at: [number, number, number],
+    startSide?: 'solid' | 'negative' | 'positive',
+  ): number;
   resolveAppearance(
     kv: Record<string, string>,
     scope: { defaultColor?: string; defaultMaterial?: BarocadMaterialDef },

@@ -12,6 +12,7 @@ import {
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './decompiler/driveHardwareEmitter.js';
 import { createLinkageDecompileState, tryDecompileLinkageOrSealNode } from './decompiler/linkageHardwareEmitter.js';
+import { tryDecompileDirectShapingNode } from './decompiler/directShapingEmitter.js';
 import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/flexPipeEmitter.js';
 import { tryDecompileInstancesSection } from './decompiler/instanceGroupingEmitter.js';
 import type { BarocadFlexPipeSpec } from './types.js';
@@ -155,6 +156,9 @@ export function decompileStudioDocToBarocad(
       continue;
     }
     if (tryDecompileLinkageOrSealNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), linkageState }, lines)) {
+      continue;
+    }
+    if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
       continue;
     }
     if (tryDecompilePlasticNode(node, i, { params, bodyIdOfNode, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
@@ -734,7 +738,13 @@ export function decompileStudioDocToBarocad(
       if (!parentId) continue;
       const r = numDim(node.radius, params, 1);
       const edgesArg = inferDecompiledEdgeFilterArg(doc, node);
-      lines.push(`fillet ${parentId} r=${fmtNum(r)}${edgesArg}`);
+      const extras = [
+        node.continuity ? `continuity=${node.continuity}` : '',
+        node.corner ? `corner=${node.corner}` : '',
+        node.cornerSolution ? `corner_solution=${node.cornerSolution}` : '',
+        node.setback !== undefined ? `setback=${fmtNum(numDim(node.setback, params, 1))}` : '',
+      ].filter(Boolean).join(' ');
+      lines.push(`fillet ${parentId} r=${fmtNum(r)}${edgesArg}${extras ? ` ${extras}` : ''}`);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;
     }

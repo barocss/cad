@@ -1926,3 +1926,32 @@ test('Wave 6C-1 linkage & seal hardware validation refusals and prompt coverage'
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
 });
+
+test('Wave 6C-2 direct shaping & G2 fillet validation refusals and prompt coverage', () => {
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    ['box b size=[20,20,20]\nsplit b plane=xy axis=z at=0', /exactly one of plane=/],
+    ['box b size=[20,20,20]\nsplit b plane=ab at=0', /expected xy \| xz \| yz/],
+    ['box b size=[20,20,20]\nsplit b normal=[0,0,0] at=0', /non-zero vector/],
+    ['box b size=[20,20,20]\nsplit b plane=xy at=50 keep=positive', /does not cross/],
+    ['box b size=[20,20,20]\nsplit b plane=xy at=0 keep=middle', /expected both \| positive \| negative/],
+    ['box b size=[20,20,20]\noffset_face b face=top d=0', /non-zero finite distance/],
+    ['box b size=[20,20,20]\noffset_face b face=missing d=2', /could not find face/],
+    ['box b size=[20,20,20]\ndelete_face b', /exactly one of face=/],
+    ['box b size=[20,20,20]\ndelete_face b faces=[]', /at least one face/],
+    ['box b size=[20,20,20]\nchamfer b d=2 continuity=g2', /Unknown option "continuity" on chamfer/],
+    ['box b size=[20,20,20]\nfillet b r=2 continuity=g3', /expected tangent \| g1 \| curvature \| g2/],
+    ['box b size=[20,20,20]\nfillet b r=2 corner=sharp', /expected ball \| rolling \| g2/],
+    ['box b size=[20,20,20]\nfillet b r=2 setback=0', /positive finite length/],
+    ['cylinder c r=15 h=20\nfillet c r=2 edges=top continuity=g2', /fillet G2 failed|G2_FILLET_UNSUPPORTED_TOPOLOGY/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+  for (const kw of ['split', 'offset_face', 'delete_face']) {
+    assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
+  }
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('continuity=g1|g2'), true);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+});
