@@ -22,6 +22,36 @@ export function tryDecompilePlasticNode(
   if (node.kind === 'rib') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    if (node.from && node.to && node.thickness !== undefined && node.height !== undefined) {
+      const f0 = numDim(node.from[0], params, 0);
+      const f1 = numDim(node.from[1], params, 0);
+      const f2 = numDim(node.from[2], params, 0);
+      const t0 = numDim(node.to[0], params, 0);
+      const t1 = numDim(node.to[1], params, 0);
+      const t2 = numDim(node.to[2], params, 0);
+      const thickness = numDim(node.thickness, params, 1.5);
+      const totalH = numDim(node.height, params, 5);
+      const rawN: readonly [number, number, number] = node.normal ?? [0, 0, 1];
+      const nLen = Math.hypot(rawN[0], rawN[1], rawN[2]) || 1;
+      const n: readonly [number, number, number] = [rawN[0] / nLen, rawN[1] / nLen, rawN[2] / nLen];
+      const embed = Math.min(0.5, Math.max(0.1, thickness * 0.25));
+      const shift = totalH > embed + 1e-3 ? embed : 0;
+      const bf: [number, number, number] = [f0 + n[0] * shift, f1 + n[1] * shift, f2 + n[2] * shift];
+      const bt: [number, number, number] = [t0 + n[0] * shift, t1 + n[1] * shift, t2 + n[2] * shift];
+      const h = totalH - shift;
+      if (Math.abs(n[2] - 1) < 1e-6 && Math.abs(bf[2] - bt[2]) < 1e-6) {
+        lines.push(
+          `rib ${parentId} from=[${fmtNum(bf[0])}, ${fmtNum(bf[1])}] to=[${fmtNum(bt[0])}, ${fmtNum(bt[1])}] t=${fmtNum(thickness)} h=${fmtNum(h)} at_z=${fmtNum(bf[2])}`,
+        );
+      } else {
+        lines.push(
+          `rib ${parentId} from=[${fmtNum(bf[0])}, ${fmtNum(bf[1])}, ${fmtNum(bf[2])}] to=[${fmtNum(bt[0])}, ${fmtNum(bt[1])}, ${fmtNum(bt[2])}] t=${fmtNum(thickness)} h=${fmtNum(h)} dir=[${fmtNum(n[0])}, ${fmtNum(n[1])}, ${fmtNum(n[2])}]`,
+        );
+      }
+      bodyIdOfNode.set(i, parentId);
+      emitTrailingTransformIfNeeded(parentId, i, lines);
+      return true;
+    }
     const x0 = numDim(node.min[0], params, 0);
     const y0 = numDim(node.min[1], params, 0);
     const z0 = numDim(node.min[2], params, 0);

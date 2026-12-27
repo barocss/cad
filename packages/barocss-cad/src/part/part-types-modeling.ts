@@ -245,8 +245,18 @@ export type CadPartModelingFeature = Base & (
       /** Rounding radius in mm when `offsetEdges === 'round'` (defaults to `Math.abs(offset)`, #3867). */
       readonly roundRadius?: CadPartDim;
     }
-  /** Add a world-axis-aligned rectangular rib to one straight-sided upright solid; actual overlap and added material must both have positive volume. */
-  | { readonly kind: 'rib'; readonly target: string; readonly min: CadPartPoint3; readonly max: CadPartPoint3 }
+  /** Add a rectangular or oriented rib (optional diagonal `from`/`to`, `thickness`, `height`, `normal`) to one solid; overlap and added volume must both be positive. */
+  | {
+      readonly kind: 'rib';
+      readonly target: string;
+      readonly min: CadPartPoint3;
+      readonly max: CadPartPoint3;
+      readonly from?: CadPartPoint3;
+      readonly to?: CadPartPoint3;
+      readonly thickness?: CadPartDim;
+      readonly height?: CadPartDim;
+      readonly normal?: readonly [number, number, number];
+    }
   /** Injection-molded stand-off mounting boss on a planar face with pilot hole, optional draft (degrees), and radial stiffening ribs (#1195). */
   | { readonly kind: 'mounting-boss'; readonly target: string; readonly face: string; readonly center: CadPartPoint2; readonly outerDiameter: CadPartDim; readonly height: CadPartDim; readonly holeDiameter?: CadPartDim; readonly holeDepth?: CadPartDim; readonly draft?: number; readonly ribCount?: number; readonly ribThickness?: CadPartDim; readonly ribHeight?: CadPartDim; readonly ribLength?: CadPartDim; readonly ribAngle?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Stepped mating lip or rabbet groove around the open rim of a shelled enclosure half (#1195). */
@@ -264,7 +274,7 @@ export type CadPartModelingFeature = Base & (
   /** Bulkhead cable grommet & anti-chafe strain-relief pass-through (round, stadium slot, or twin cable) with optional recessed flange seat & raised guide collar (#2947). */
   | { readonly kind: 'cable-grommet'; readonly target: string; readonly face: string; readonly center: CadPartPoint2; readonly style?: 'round' | 'slot' | 'twin'; readonly boreDiameter: CadPartDim; readonly span?: CadPartDim; readonly flangeDiameter?: CadPartDim; readonly flangeDepth?: CadPartDim; readonly collarHeight?: CadPartDim; readonly collarWall?: CadPartDim; readonly depth?: CadPartDim; readonly angle?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Parametric cooling vent/grill cutout pattern (linear slots, honeycomb hex, or radial arcs) bounded by a sketch or explicit region (#1195). */
-  | { readonly kind: 'vent'; readonly target: string; readonly face: string; readonly sketch?: string; readonly boundary?: 'rectangle' | 'circle'; readonly center?: CadPartPoint2; readonly width?: CadPartDim; readonly height?: CadPartDim; readonly pattern: 'linear' | 'honeycomb' | 'radial'; readonly rimWidth?: CadPartDim; readonly sparWidth: CadPartDim; readonly slotWidth: CadPartDim; readonly depth?: CadPartDim; readonly angle?: number; readonly spokeCount?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'vent'; readonly target: string; readonly face: string; readonly sketch?: string; readonly boundary?: 'rectangle' | 'circle'; readonly center?: CadPartPoint2; readonly width?: CadPartDim; readonly height?: CadPartDim; readonly pattern: 'linear' | 'honeycomb' | 'radial' | 'grid'; readonly rimWidth?: CadPartDim; readonly sparWidth: CadPartDim; readonly slotWidth: CadPartDim; readonly depth?: CadPartDim; readonly angle?: number; readonly spokeCount?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Parametric internal stiffening rib network (grid, cross, diagonal, or radial) clipped to a planar face boundary with optional draft (#2509). */
   | { readonly kind: 'web'; readonly target: string; readonly face: string; readonly pattern: 'grid' | 'cross' | 'diagonal' | 'radial'; readonly rows?: number; readonly columns?: number; readonly spokeCount?: number; readonly ribThickness: CadPartDim; readonly height: CadPartDim; readonly draft?: number; readonly margin?: CadPartDim; readonly angle?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Injection-molded raised, recessed, or stepped flat mounting pad/rest on a planar enclosure wall (#2729). */

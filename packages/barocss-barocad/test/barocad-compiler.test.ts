@@ -6513,6 +6513,88 @@ test('Assembly clearance & interference: clearance()/interference() check querie
   }
 });
 
+test('Wave 2 plastic core gaps (#5617): diagonal/side-wall rib and vent grid pattern with exact volume, strict B-Rep, and 0.00e+0 round-trip', () => {
+  const baseShell = 'box b size=[60, 40, 20] at=[0, 0, 10]\nshell b t=2 open=top';
+  const baseRes = compileBarocad(baseShell);
+  assert.equal(baseRes.ok, true);
+  if (!baseRes.ok) return;
+  const baseVol = baseRes.evalResult.bodies[0].volume ?? 0;
+
+  const cases: readonly { name: string; src: string; expectedDelta: number | null }[] = [
+    {
+      name: 'diag_floor_rib',
+      src: `${baseShell}\nrib b from=[-15, -10] to=[15, 10] t=1.5 h=6 face=floor`,
+      expectedDelta: Math.hypot(30, 20) * 1.5 * 6,
+    },
+    {
+      name: 'side_front_rib_2d',
+      src: `${baseShell}\nrib b from=[-10, 8] to=[10, 8] t=1.5 h=5 face=front`,
+      expectedDelta: 20 * 1.5 * 5,
+    },
+    {
+      name: 'side_front_rib_3d',
+      src: `${baseShell}\nrib b from=[30, -10, 8] to=[30, 10, 8] t=1.5 h=5 dir=[1, 0, 0]`,
+      expectedDelta: 20 * 1.5 * 5,
+    },
+    {
+      name: 'side_left_diag_rib',
+      src: `${baseShell}\nrib b from=[-8, 6] to=[8, 14] t=1.5 h=4 face=left`,
+      expectedDelta: Math.hypot(16, 8) * 1.5 * 4,
+    },
+    {
+      name: 'vent_grid_exact',
+      src: `${baseShell}\nvent b pattern=grid w=20 h=12 slot_w=3 rib_w=1 rim=0 face=bottom`,
+      expectedDelta: -15 * 9 * 2,
+    },
+    {
+      name: 'vent_grid_rotated',
+      src: `${baseShell}\nvent b pattern=grid w=24 h=16 slot_w=2.5 rib_w=1.5 rim=1 angle=30 face=bottom`,
+      expectedDelta: null,
+    },
+    {
+      name: 'vent_grid_count',
+      src: `${baseShell}\nvent b pattern=grid w=24 h=16 count=3 rib_w=1.5 rim=1 face=bottom`,
+      expectedDelta: null,
+    },
+    {
+      name: 'vent_grid_front_wall',
+      src: `${baseShell}\nvent b pattern=grid w=20 h=10 slot_w=2 rib_w=1.5 rim=1 depth=2.5 at=[0, 0, 10] face=front`,
+      expectedDelta: null,
+    },
+  ];
+
+  for (const tc of cases) {
+    const res = compileBarocad(tc.src);
+    assert.equal(res.ok, true, `${tc.name} failed: ${res.ok ? '' : [...res.errors, ...res.kernelErrors].join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.warnings.length, 0, `${tc.name} warnings: ${res.warnings.join('; ')}`);
+    const br = partBreps(res.doc)[0]?.brep;
+    assert.ok(br, `${tc.name} missing brep`);
+    const chk = checkBrep(br, { strict: true });
+    assert.equal(chk.valid, true, `${tc.name} strict checkBrep failed: ${chk.issues.join('; ')}`);
+
+    // Verify readStudioDoc schema accepts the serialized document
+    const parsedDoc = readStudioDoc(JSON.stringify(res.doc));
+    assert.ok('doc' in parsedDoc, `${tc.name} readStudioDoc failed: ${'error' in parsedDoc ? parsedDoc.error : ''}`);
+
+    const vol = res.evalResult.bodies[0].volume ?? 0;
+    const delta = vol - baseVol;
+    if (tc.expectedDelta !== null) {
+      assert.ok(Math.abs(delta - tc.expectedDelta) < 1e-2, `${tc.name} delta ${delta} vs ${tc.expectedDelta}`);
+    } else {
+      assert.ok(delta < -10, `${tc.name} expected negative cutout delta, got ${delta}`);
+    }
+
+    const dsl = decompileStudioDocToBarocad(res.doc);
+    const rt = compileBarocad(dsl);
+    assert.equal(rt.ok, true, `${tc.name} round-trip failed: ${rt.ok ? '' : rt.errors.join('; ')}`);
+    if (rt.ok) {
+      const rtVol = rt.evalResult.bodies[0].volume ?? 0;
+      assert.ok(Math.abs(vol - rtVol) < 1e-3, `${tc.name} round-trip drift: ${vol} vs ${rtVol}`);
+    }
+  }
+});
+
 test('#5625: flex_pipe decompiler round-trip preserves anchors, sag, dirs, min_bend_r, part bindings, and prompt notation', () => {
   const src = [
     'material cable_mat base="#1f2937" metalness=0.05 roughness=0.78',

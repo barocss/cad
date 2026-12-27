@@ -395,3 +395,57 @@ test('#5429: mounting-boss and snap-fit enforce housing cavity height and outer-
     e => e instanceof CadPartError && e.code === 'PARAMETER' && /outer wall/i.test(e.message),
   );
 });
+
+test('#5617: oriented diagonal/side-wall rib and grid vent cutout stay strict manifold with exact volumes and refusals', () => {
+  // 1. Diagonal floor rib on shelled box: exact added volume = hypot(30, 20) * 1.5 * 6
+  const baseDoc = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] },
+    { id: 'box', kind: 'extrude', sketch: 'sk', height: 20 },
+    { id: 'sh', kind: 'shell', target: 'box', open: ['box.top'], thickness: 2 },
+  ];
+  const baseVol = brepMassProperties(evaluateCadPart(doc(baseDoc)).outputs[0].brep, 1).volume;
+  const diagRes = evaluateCadPart(doc([
+    ...baseDoc,
+    { id: 'rib_diag', kind: 'rib', target: 'sh', min: [-16, -11, 1.5], max: [16, 11, 8], from: [-15, -10, 1.5], to: [15, 10, 1.5], thickness: 1.5, height: 6.5, normal: [0, 0, 1] },
+  ]));
+  const diagBrep = diagRes.outputs[0].brep;
+  assert.equal(checkBrep(diagBrep, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(diagBrep, 1).volume - baseVol - Math.hypot(30, 20) * 1.5 * 6) < 1e-2);
+
+  // 2. Side-wall horizontal rib (+X outer wall): exact added volume = 20 * 1.5 * 5
+  const sideRes = evaluateCadPart(doc([
+    ...baseDoc,
+    { id: 'rib_side', kind: 'rib', target: 'sh', min: [29.5, -10, 7], max: [35, 10, 9], from: [29.5, -10, 8], to: [29.5, 10, 8], thickness: 1.5, height: 5.5, normal: [1, 0, 0] },
+  ]));
+  const sideBrep = sideRes.outputs[0].brep;
+  assert.equal(checkBrep(sideBrep, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(sideBrep, 1).volume - baseVol - 20 * 1.5 * 5) < 1e-2);
+
+  // 3. Oriented rib input refusals
+  assert.throws(() => evaluateCadPart(doc([
+    ...baseDoc,
+    { id: 'bad1', kind: 'rib', target: 'sh', min: [-1, -1, 0], max: [1, 1, 2], from: [0, 0, 1], to: [10, 0, 1], thickness: 1.5, height: 5, normal: [0, 0, 0] },
+  ])), /non-zero/);
+  assert.throws(() => evaluateCadPart(doc([
+    ...baseDoc,
+    { id: 'bad2', kind: 'rib', target: 'sh', min: [-1, -1, 0], max: [1, 1, 2], from: [0, 0, 1], to: [10, 0, 4], thickness: 1.5, height: 5, normal: [0, 0, 1] },
+  ])), /perpendicular/);
+  assert.throws(() => evaluateCadPart(doc([
+    ...baseDoc,
+    { id: 'bad3', kind: 'rib', target: 'sh', min: [-1, -1, 0], max: [1, 1, 2], from: [0, 0, 1], to: [10, 0, 1], thickness: 1.5 },
+  ])), /together/);
+
+  // 4. Orthogonal grid vent cutout on 3 mm plate: 5 x 3 = 15 cells of 3 x 3 x 3 = 405 mm^3 removed
+  const plateDoc = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+    { id: 'plate', kind: 'extrude', sketch: 'sk', height: 3 },
+  ];
+  const plateVol = brepMassProperties(evaluateCadPart(doc(plateDoc)).outputs[0].brep, 1).volume;
+  const gridRes = evaluateCadPart(doc([
+    ...plateDoc,
+    { id: 'vg', kind: 'vent', target: 'plate', face: 'plate.top', boundary: 'rectangle', center: [0, 0], width: 20, height: 12, pattern: 'grid', rimWidth: 0, sparWidth: 1, slotWidth: 3 },
+  ]));
+  const gridBrep = gridRes.outputs[0].brep;
+  assert.equal(checkBrep(gridBrep, { strict: true }).valid, true);
+  assert.ok(Math.abs(plateVol - brepMassProperties(gridBrep, 1).volume - 405) < 1e-2);
+});

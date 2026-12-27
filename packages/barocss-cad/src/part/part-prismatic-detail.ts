@@ -1,6 +1,8 @@
 // Prismatic detail operation cases, moved unchanged from part-model.ts. Shared geometry/state stays with its owner.
 import { profileReliefWithTool, type ReliefSketch } from '../features/profile-relief.js';
 import { checkBrep, type Brep, checkBrepStrict } from '../brep/brep-core.js';
+import { transformBrep } from '../brep/brep-transform.js';
+import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
 import { surfaceEmbossPartOperation } from './part-surface-emboss.js';
@@ -27,10 +29,52 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
       const target = solids(f.target, 'target'), min = xyz(f.min as CadPartPoint3, 'min'), max = xyz(f.max as CadPartPoint3, 'max');
       if (target.length !== 1) fail('REFERENCE', 'rib target must be one nonempty solid');
       if (!min.every((v, k) => v < max[k])) fail('PARAMETER', 'rib min must be below max on every axis');
+      const hasOriented = f.from !== undefined || f.to !== undefined || f.thickness !== undefined || f.height !== undefined || f.normal !== undefined;
+      let orientedSpec: { from: Point; uUnit: Point; vUnit: Point; nUnit: Point; segLen: number; thickness: number; height: number } | undefined;
+      if (hasOriented) {
+        if (f.from === undefined || f.to === undefined || f.thickness === undefined || f.height === undefined) {
+          fail('INPUT', 'oriented rib requires from, to, thickness, and height together');
+        }
+        const from = xyz(f.from as CadPartPoint3, 'from'), to = xyz(f.to as CadPartPoint3, 'to');
+        const thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+        const height = dim(f.height as CadPartDim, 'height', true);
+        const rawN = f.normal ?? [0, 0, 1];
+        if (!Array.isArray(rawN) || rawN.length !== 3 || !rawN.every(v => typeof v === 'number' && Number.isFinite(v))) {
+          fail('PARAMETER', 'rib normal must be a finite 3D vector');
+        }
+        const nLen = len(rawN as Point);
+        if (!(nLen > 1e-9)) fail('PARAMETER', 'rib normal must be non-zero');
+        const nUnit = scale(rawN as Point, 1 / nLen);
+        const seg = sub(to, from);
+        if (Math.abs(dot(seg, nUnit)) > 1e-3) {
+          fail('PARAMETER', 'rib from/to segment must lie perpendicular to normal');
+        }
+        const proj = sub(seg, scale(nUnit, dot(seg, nUnit)));
+        const segLen = len(proj);
+        if (!(segLen > 1e-4)) fail('PARAMETER', 'rib from/to segment must have positive length');
+        const uUnit = unit(proj);
+        const vUnit = cross(nUnit, uUnit);
+        orientedSpec = { from, uUnit, vUnit, nUnit, segLen, thickness, height };
+      }
       const source = target[0].solid, body = brepOf({ solid: source }, at);
       if (body.bodies.length !== 1 || body.bodies[0].kind !== 'solid') fail('REFERENCE', 'rib target must be one nonempty solid');
       return () => {
-        const rib = boxSolid(min, max, at);
+        const rib: Solid = orientedSpec
+          ? {
+              kind: 'brep',
+              brep: transformBrep(
+                brepOf({ solid: boxSolid([0, -orientedSpec.thickness / 2, 0], [orientedSpec.segLen, orientedSpec.thickness / 2, orientedSpec.height], at) }, at),
+                {
+                  matrix: [
+                    orientedSpec.uUnit[0], orientedSpec.vUnit[0], orientedSpec.nUnit[0],
+                    orientedSpec.uUnit[1], orientedSpec.vUnit[1], orientedSpec.nUnit[1],
+                    orientedSpec.uUnit[2], orientedSpec.vUnit[2], orientedSpec.nUnit[2],
+                  ],
+                  offset: orientedSpec.from,
+                },
+              ),
+            }
+          : boxSolid(min, max, at);
         const overlap = boolean(source, rib, 'intersection', at);
         const overlapVolume = empty(overlap) ? 0 : exactVolume(overlap);
         if (!(Number.isFinite(overlapVolume) && overlapVolume > 0)) fail('GEOMETRY', 'rib must have positive volume overlap with its target');

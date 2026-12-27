@@ -500,6 +500,7 @@ export const ventCommand: Command = {
           { value: 'linear', label: 'Linear slots' },
           { value: 'honeycomb', label: 'Honeycomb' },
           { value: 'radial', label: 'Radial rings' },
+          { value: 'grid', label: 'Grid' },
         ],
       },
       {
@@ -563,7 +564,7 @@ export const ventCommand: Command = {
     const picked = selectedPlanarFace(ctx);
     if (!picked) throw refusal('BAD_REFERENCE', 'Select one planar face to cut the vent grill into.');
     const sketches = pickedSketches(ctx.doc.nodes, ctx.selection.sketches);
-    const pattern = v.pattern === 'honeycomb' || v.pattern === 'radial' ? v.pattern : 'linear';
+    const pattern = v.pattern === 'honeycomb' || v.pattern === 'radial' || v.pattern === 'grid' ? v.pattern : 'linear';
     const boundary = v.boundary === 'circle' ? 'circle' : 'rectangle';
     const node: VentNode = {
       kind: 'vent',

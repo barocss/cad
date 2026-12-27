@@ -151,7 +151,18 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       ...(node.offsetEdges !== undefined ? { offsetEdges: node.offsetEdges } : {}),
       ...(node.roundRadius !== undefined ? { roundRadius: structuredClone(node.roundRadius) } : {}),
     };
-    case 'rib': return { ...at, kind: 'rib', target: ref(node.parent), min: structuredClone(node.min), max: structuredClone(node.max) };
+    case 'rib': return {
+      ...at,
+      kind: 'rib',
+      target: ref(node.parent),
+      min: structuredClone(node.min),
+      max: structuredClone(node.max),
+      ...(node.from !== undefined ? { from: structuredClone(node.from) } : {}),
+      ...(node.to !== undefined ? { to: structuredClone(node.to) } : {}),
+      ...(node.thickness !== undefined ? { thickness: structuredClone(node.thickness) } : {}),
+      ...(node.height !== undefined ? { height: structuredClone(node.height) } : {}),
+      ...(node.normal !== undefined ? { normal: [...node.normal] as [number, number, number] } : {}),
+    };
     case 'cylindrical-wrap': {
       const name = node.faces[0], signature = node.sigs?.[name];
       if (!signature || (signature.n ?? 1) !== 1) throw refusal('BAD_REFERENCE', 'Cylindrical wrap: the selected face needs its stored individual signature.');
