@@ -17,6 +17,7 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'BarocadMechanicalInvariants',
     'BarocadPlasticInvariants',
     'BarocadSheetMetalInvariants',
+    'BarocadSurfaceSubdInvariants',
     'BernsteinBounds',
     'BooleanAndDepth',
     'BooleanStitchAndCurvature',
@@ -27,7 +28,7 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'RevolveShellAndFeatureDag',
     'SubdCrdtAndHlrCache',
   ]);
-  assert.equal(res.theoremsVerified, 185);
+  assert.equal(res.theoremsVerified, 200);
 });
 
 test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
@@ -36,7 +37,7 @@ test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is s
   assert.equal(res.ok, true, `native antt check failed: ${res.issues.join('; ')}`);
   assert.equal(res.nativeChecker.ran, true);
   assert.equal(res.nativeChecker.exitCode, 0);
-  assert.ok(res.nativeChecker.admittedDeclarations >= 280, `expected >= 280 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
+  assert.ok(res.nativeChecker.admittedDeclarations >= 301, `expected >= 301 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
   assert.equal(res.nativeChecker.rejectedDeclarations, 0);
 });
 
@@ -137,4 +138,7 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.equal(report.barocadFlexPipe.sweepChecksVerified, 4);
   assert.equal(report.barocadFlexPipe.refusalChecksVerified, 4);
   assert.equal(report.barocadFlexPipe.brepChecksVerified, 3);
+  assert.equal(report.barocadSurfaceSubd.thickenChecksVerified, 3);
+  assert.equal(report.barocadSurfaceSubd.subdChecksVerified, 7);
+  assert.equal(report.barocadSurfaceSubd.surfaceChecksVerified, 6);
 });

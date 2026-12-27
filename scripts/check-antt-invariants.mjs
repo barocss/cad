@@ -286,6 +286,23 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'flex_bend_radius_clears_outer_implies_inner',
     'flex_chord_positive_distinct_anchors',
   ]),
+  BarocadSurfaceSubdInvariants: Object.freeze([
+    'thicken_out_gt_both',
+    'thicken_both_gt_in',
+    'thicken_volume_strict_ordering',
+    'nat_sq_add',
+    'thicken_both_equals_mid_shell',
+    'subd_box_base_quads_positive',
+    'subd_box_base_quads_monotone',
+    'subd_step_strictly_grows',
+    'subd_step_two_exact_16x',
+    'subd_closed_quad_euler_balance',
+    'subd_step_preserves_quad_euler',
+    'surface_loft_closed_implies_open_valid',
+    'surface_loft_two_valid_open_not_closed',
+    'surface_patch_bulge_window',
+    'surface_patch_bulge_limit_refused',
+  ]),
 });
 
 function stripAnttLineComments(source) {
@@ -543,6 +560,7 @@ export async function runAnttConformanceSuite(options = {}) {
       barocadPlastic: null,
       barocadSheetMetal: null,
       barocadFlexPipe: null,
+      barocadSurfaceSubd: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -3340,6 +3358,92 @@ place rig as arm at=[10,20,30] rot=[0,0,90]
     );
   }
 
+  // 15. Differential Conformance: BarocadSurfaceSubdInvariants.antt vs @barocss/barocad Wave 5A surfaces & SubD
+  let thickenChecksVerified = 0;
+  let subdChecksVerified = 0;
+  let surfaceChecksVerified = 0;
+  try {
+    // 15a. Thicken cylinder-shell volume ordering (`out > both > in` & exact midpoint symmetry).
+    const thkVols = {};
+    for (const [dir, expected] of [
+      ['out', Math.PI * (17 * 17 - 15 * 15) * 20],
+      ['both', Math.PI * (16 * 16 - 14 * 14) * 20],
+      ['in', Math.PI * (15 * 15 - 13 * 13) * 20],
+    ]) {
+      const r = compileBarocad(`sketch c on xy:\n  circle r=15\nsurface_extrude s from c depth=20\nthicken s t=2 dir=${dir}`);
+      const b = r.ok ? partSnapshot(r.doc).outputs[0].brep : null;
+      const vol = b ? brepMassProperties(b, 1).volume : 0;
+      if (b && checkBrep(b, { strict: true }).valid && Math.abs(vol - expected) / expected < 1e-4) {
+        thkVols[dir] = vol;
+        thickenChecksVerified++;
+      } else {
+        violations.push(`[BarocadSurfaceSubdInvariants.thicken_volume_strict_ordering] thicken dir=${dir} failed (vol=${vol} vs ${expected})`);
+      }
+    }
+    if (
+      thkVols.out !== undefined && thkVols.both !== undefined && thkVols.in !== undefined
+      && !(thkVols.out > thkVols.both && thkVols.both > thkVols.in && Math.abs((thkVols.out + thkVols.in) - 2 * thkVols.both) < 1e-3)
+    ) {
+      violations.push(`[BarocadSurfaceSubdInvariants.thicken_volume_strict_ordering] ordering/symmetry failed: ${JSON.stringify(thkVols)}`);
+    }
+
+    // 15b. SubD box (`divs=1,2,3` x `level=1,2`) strict validity, volume monotonicity & level=3 refusal.
+    let prevDivVol = 0;
+    for (const divs of [1, 2, 3]) {
+      let prevLvVol = 0;
+      for (const level of [1, 2]) {
+        const r = compileBarocad(`subd_box q size=[20,20,20] divs=${divs} level=${level}`);
+        const b = r.ok ? partSnapshot(r.doc).outputs[0].brep : null;
+        const vol = b ? brepMassProperties(b, 1).volume : 0;
+        if (b && checkBrep(b, { strict: true }).valid && vol > prevDivVol && vol >= prevLvVol - 1e-6) {
+          prevLvVol = vol;
+          subdChecksVerified++;
+        } else {
+          violations.push(`[BarocadSurfaceSubdInvariants.subd_box_base_quads_monotone] subd_box divs=${divs} level=${level} failed (ok=${r.ok}, vol=${vol})`);
+        }
+      }
+      prevDivVol = prevLvVol;
+    }
+    const badSubd = compileBarocad('subd_box q size=[20,20,20] level=3');
+    if (!badSubd.ok && badSubd.errors.some(e => /1 or 2/.test(e))) subdChecksVerified++;
+    else violations.push(`[BarocadSurfaceSubdInvariants.subd_step_two_exact_16x] subd_box level=3 was not refused: ${JSON.stringify(badSubd.errors)}`);
+
+    // 15c. `surface_loft` section bounds, `surface_patch` bulge window & `cap` solid closure.
+    const loft2Open = compileBarocad('sketch s1 on xy:\n  circle r=10\nsketch s2 on xy at=[0,0,20]:\n  circle r=6\nsurface_loft sl from [s1, s2]');
+    if (loft2Open.ok) surfaceChecksVerified++;
+    else violations.push(`[BarocadSurfaceSubdInvariants.surface_loft_two_valid_open_not_closed] 2-section open loft failed: ${JSON.stringify(loft2Open.errors)}`);
+
+    const loft2Closed = compileBarocad('sketch s1 on xy:\n  circle r=10\nsketch s2 on xy at=[0,0,20]:\n  circle r=6\nsurface_loft sl from [s1, s2] closed=true');
+    if (!loft2Closed.ok && loft2Closed.errors.some(e => /at least 3 sketch IDs/i.test(e))) surfaceChecksVerified++;
+    else violations.push(`[BarocadSurfaceSubdInvariants.surface_loft_two_valid_open_not_closed] 2-section closed loft was not refused: ${JSON.stringify(loft2Closed.errors)}`);
+
+    const loft3Closed = compileBarocad('sketch s1 on xy at=[0,0,0]:\n  circle r=10\nsketch s2 on xy at=[0,0,15]:\n  circle r=14\nsketch s3 on xy at=[0,0,30]:\n  circle r=10\nsurface_loft sl from [s1, s2, s3] smooth=true closed=true');
+    if (loft3Closed.ok) surfaceChecksVerified++;
+    else violations.push(`[BarocadSurfaceSubdInvariants.surface_loft_closed_implies_open_valid] 3-section closed loft failed: ${JSON.stringify(loft3Closed.errors)}`);
+
+    const patchOk = compileBarocad('sketch s1 on xy:\n  rect w=20 h=20\nsurface_patch sp from s1 continuity=G1 bulge=2');
+    if (patchOk.ok) surfaceChecksVerified++;
+    else violations.push(`[BarocadSurfaceSubdInvariants.surface_patch_bulge_window] bulge=2 patch failed: ${JSON.stringify(patchOk.errors)}`);
+
+    const patchBad = compileBarocad('sketch s1 on xy:\n  rect w=20 h=20\nsurface_patch sp from s1 continuity=G1 bulge=2.1');
+    if (!patchBad.ok && patchBad.errors.some(e => /between -2 and 2/i.test(e))) surfaceChecksVerified++;
+    else violations.push(`[BarocadSurfaceSubdInvariants.surface_patch_bulge_limit_refused] bulge=2.1 patch was not refused: ${JSON.stringify(patchBad.errors)}`);
+
+    const capRes = compileBarocad('sketch c on xy:\n  circle r=10\nsurface_extrude s from c depth=20\ncap s mode=solid');
+    const capBrep = capRes.ok ? partSnapshot(capRes.doc).outputs[0].brep : null;
+    const capExp = Math.PI * 100 * 20;
+    const capVol = capBrep ? brepMassProperties(capBrep, 1).volume : 0;
+    if (capBrep && checkBrep(capBrep, { strict: true }).valid && Math.abs(capVol - capExp) / capExp < 1e-4) {
+      surfaceChecksVerified++;
+    } else {
+      violations.push(`[BarocadSurfaceSubdInvariants.subd_closed_quad_euler_balance] cap solid failed (vol=${capVol} vs ${capExp})`);
+    }
+  } catch (err) {
+    violations.push(
+      `[BarocadSurfaceSubdInvariants] conformance check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -3432,6 +3536,11 @@ place rig as arm at=[10,20,30] rot=[0,0,90]
       refusalChecksVerified,
       brepChecksVerified,
     },
+    barocadSurfaceSubd: {
+      thickenChecksVerified,
+      subdChecksVerified,
+      surfaceChecksVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -3491,6 +3600,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.barocadFlexPipe
         ? `  BarocadFP:  sweeps=${report.barocadFlexPipe.sweepChecksVerified} refusals=${report.barocadFlexPipe.refusalChecksVerified} breps=${report.barocadFlexPipe.brepChecksVerified}\n`
+        : '')
+      + (report.barocadSurfaceSubd
+        ? `  BarocadSS:  thicken=${report.barocadSurfaceSubd.thickenChecksVerified} subd=${report.barocadSurfaceSubd.subdChecksVerified} surfaces=${report.barocadSurfaceSubd.surfaceChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {
