@@ -7541,3 +7541,27 @@ repeat 2 linear step=[400, 0, 0]:
     8,
   );
 });
+
+test('shell -> draft -> rib/boss compiles cleanly across non-crossing and wall-crossing angles (#5647)', () => {
+  for (const [angle, wall, tail] of [
+    [1, 1.5, 'boss body od=10 id=4 h=8 at=[0, 0, -13.5] face=floor'],
+    [1, 1.5, 'rib body from=[-25, 0] to=[25, 0] t=2 h=8 at_z=-13.5'],
+    [2, 2.5, 'boss body od=10 id=4 h=8 at=[0, 0, -12.5] face=floor'],
+    [3, 2.0, 'rib body from=[-25, 0] to=[25, 0] t=2 h=8 at_z=-13.0'],
+  ] as const) {
+    const src = `
+box body size=[80, 60, 30]
+shell body t=${wall} open=top
+draft body angle=${angle} axis=z
+${tail}
+`.trim();
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `a=${angle} w=${wall} failed: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.kernelErrors.length, 0, `a=${angle} w=${wall} kernelErrors: ${res.kernelErrors.join('; ')}`);
+    for (const { key, brep } of partBreps(res.doc)) {
+      const report = checkBrep(brep, { strict: true });
+      assert.equal(report.valid, true, `a=${angle} w=${wall} strict invalid on ${key}: ${report.issues.join('; ')}`);
+    }
+  }
+});

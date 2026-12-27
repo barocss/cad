@@ -38,6 +38,7 @@ import type { Tools } from './part-model.js';
 import { draftBoxCorner, draftBoxHinge } from './part-box-draft.js';
 import { draftOriginalHexagonWalls } from '../features/hexagon-draft.js';
 import { draftPlanarWallGroup } from '../features/planar-group-draft.js';
+import { draftOpenShelledPrism } from '../features/shelled-prism-draft.js';
 import { draftTangentCurvedWallGroup } from '../features/tangent-curved-draft.js';
 import { draftTwoSidedPartingPlane } from '../features/parting-draft.js';
 import { draftRotatedBoxHinge } from './part-rotated-box-draft.js';
@@ -1397,6 +1398,13 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           }
         }));
         const nonEmptyWedges = wedges.filter(w => !empty(w));
+        if (hasAdjacentWedges && a > 0 && allWedgePlanar) {
+          const shelled = draftOpenShelledPrism(brep, resolvedWedgeFaces, zN, a, at);
+          if (shelled) {
+            const result: Solid = { kind: 'brep', brep: shelled };
+            return one(fromZ ? affine(result, fromZ, [0, 0, 0]) : result);
+          }
+        }
         const result = hasAdjacentWedges
           ? nonEmptyWedges.reduce<Solid>((cur, w) => boolean(cur, w, 'difference', at), localSolid)
           : (() => {

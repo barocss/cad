@@ -860,3 +860,163 @@ test('#5396: multi-step joined solids draft adjacent planar walls (inset boss, a
   assert.equal(checkBrep(circBossOut.brep, { strict: true }).valid, true);
   close(massPropertiesOf(circBossOut).volume, frustumVol(48, 48, 14, 0, 14 * slope) + Math.PI * 15 * 15 * 10, 1, 'circular boss base draft volume');
 });
+
+test('#5647: shell -> draft on open-top and through-open planar prisms stays clean, exact, and boolean-ready across 5 pillars', () => {
+  const ev = (features) => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features }).outputs.at(-1);
+  const rf = (w, d, h, s) => {
+    const w1 = w - 2 * s * h;
+    const d1 = d - 2 * s * h;
+    return (h / 6) * (w * d + (w + w1) * (d + d1) + w1 * d1);
+  };
+  const sideNames = (brep, pullIdx = 2) =>
+    brep.faces.filter((f) => { const g = faceGeometry(f); return g.kind === 'plane' && Math.abs(g.n[pullIdx]) < 0.1; }).map((f) => f.name);
+
+  // 1. Non-crossing & crossing open-top box shell -> draft (closed-form volume, exact face counts, signed outward normals)
+  for (const [angleDeg, wall, expectedFaces] of [
+    [1, 1.5, 11], [1, 2.5, 11], [2, 2.5, 11],
+    [2, 1.5, 10], [5, 1.5, 10], [30, 1.5, 6],
+  ]) {
+    const base = [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 30 },
+      { id: 'sh', kind: 'shell', target: 'e', thickness: wall, open: ['e.top'] },
+    ];
+    const sh = ev(base).brep;
+    const faces = sideNames(sh, 2);
+    const out = ev([...base, { id: 'dr', kind: 'draft', target: 'sh', faces, angle: angleDeg, pull: 'z' }]);
+    const dr = out.brep;
+    assert.equal(checkBrep(dr, { strict: true }).valid, true, `a=${angleDeg} w=${wall} strict valid`);
+    assert.equal(dr.faces.length, expectedFaces, `a=${angleDeg} w=${wall} face count`);
+    const s = Math.tan((angleDeg * Math.PI) / 180);
+    const hEff = Math.min(30, wall / (2 * s));
+    const expVol = hEff > wall
+      ? rf(80, 60, hEff, s) - rf(80 - 2 * wall + 2 * wall * s, 60 - 2 * wall + 2 * wall * s, hEff - wall, -s)
+      : rf(80, 60, Math.min(wall, 30), s);
+    close(brepMassProperties(dr, 1).volume, expVol, 1e-6, `a=${angleDeg} w=${wall} closed-form volume`);
+
+    // Signed outward normals (no Math.abs!) on outer wall & floor
+    const bot = faceGeometry(dr.faces.find((f) => f.name === 'e.bottom'));
+    assert.ok(bot.kind === 'plane' && bot.n[2] <= -1 + 1e-9, `a=${angleDeg} w=${wall} bottom outward normal`);
+    if (expectedFaces >= 10) {
+      const flr = faceGeometry(dr.faces.find((f) => f.name === 'sh.floor'));
+      assert.ok(flr.kind === 'plane' && flr.n[2] >= 1 - 1e-9, `a=${angleDeg} w=${wall} floor outward normal`);
+      const side0 = faceGeometry(dr.faces.find((f) => f.name === 'e.side0'));
+      assert.ok(side0.kind === 'plane' && side0.n[1] <= -Math.cos((angleDeg * Math.PI) / 180) + 1e-6 && side0.n[2] >= Math.sin((angleDeg * Math.PI) / 180) - 1e-6, `a=${angleDeg} w=${wall} side0 signed normal`);
+    }
+    if (expectedFaces === 11) {
+      const top = faceGeometry(dr.faces.find((f) => f.name === 'e.top'));
+      assert.ok(top.kind === 'plane' && top.n[2] >= 1 - 1e-9, `a=${angleDeg} w=${wall} top outward normal`);
+      // Follow-up rib/boss boolean directly against drafted shell must succeed cleanly
+      const postRib = ev([
+        ...base,
+        { id: 'dr', kind: 'draft', target: 'sh', faces, angle: angleDeg, pull: 'z' },
+        { id: 'rs', kind: 'sketch', profile: 'rectangle', min: [-25, -1], max: [25, 1], plane: { origin: [0, 0, wall], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+        { id: 'rb', kind: 'extrude', sketch: 'rs', height: 8, op: 'join', target: 'dr' },
+      ]);
+      assert.equal(checkBrep(postRib.brep, { strict: true }).valid, true, `a=${angleDeg} w=${wall} post-draft rib valid`);
+      assert.ok(brepMassProperties(postRib.brep, 1).volume > expVol + 700, `a=${angleDeg} w=${wall} post-draft rib adds volume`);
+    }
+  }
+
+  // 2. Order invariance (outer-first, inner-first, interleaved)
+  {
+    const base = [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 30 },
+      { id: 'sh', kind: 'shell', target: 'e', thickness: 1.5, open: ['e.top'] },
+    ];
+    const f = sideNames(ev(base).brep, 2);
+    const vols = [f, [...f].reverse(), [f[0], f[4], f[1], f[5], f[2], f[6], f[3], f[7]]].map((perm) =>
+      brepMassProperties(ev([...base, { id: 'dr', kind: 'draft', target: 'sh', faces: perm, angle: 1, pull: 'z' }]).brep, 1).volume,
+    );
+    close(vols[1], vols[0], 1e-8, 'inner-first == outer-first');
+    close(vols[2], vols[0], 1e-8, 'interleaved == outer-first');
+  }
+
+  // 3. Through-open hollow tube & slender 10:1 enclosure
+  {
+    const tubeBase = [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [40, 30] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 30 },
+      { id: 'sh', kind: 'shell', target: 'e', thickness: 2.5, open: ['e.top', 'e.bottom'] },
+    ];
+    const tubeDr = ev([...tubeBase, { id: 'dr', kind: 'draft', target: 'sh', faces: sideNames(ev(tubeBase).brep, 2), angle: 1, pull: 'z' }]).brep;
+    assert.equal(checkBrep(tubeDr, { strict: true }).valid, true);
+    assert.equal(tubeDr.faces.length, 10);
+    const s1 = Math.tan(Math.PI / 180);
+    close(brepMassProperties(tubeDr, 1).volume, rf(80, 60, 30, s1) - rf(75, 55, 30, -s1), 1e-6, 'through-open tube volume');
+
+    const slBase = [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 10] },
+      { id: 'e', kind: 'extrude', sketch: 's', height: 20 },
+      { id: 'sh', kind: 'shell', target: 'e', thickness: 1.5, open: ['e.top'] },
+    ];
+    const slDr = ev([...slBase, { id: 'dr', kind: 'draft', target: 'sh', faces: sideNames(ev(slBase).brep, 2), angle: 2, pull: 'z' }]).brep;
+    assert.equal(checkBrep(slDr, { strict: true }).valid, true);
+    assert.equal(slDr.faces.length, 11);
+    const s2 = Math.tan((2 * Math.PI) / 180);
+    close(brepMassProperties(slDr, 1).volume, rf(100, 10, 20, s2) - rf(97 + 3 * s2, 7 + 3 * s2, 18.5, -s2), 1e-6, 'slender 10:1 volume');
+  }
+
+  // 4. Non-convex L-shape & U-shape sharp-walled cavities (CCW == CW)
+  const L_OUT = [[0, 0], [60, 0], [60, 20], [20, 20], [20, 60], [0, 60]];
+  const L_IN = [[3, 3], [57, 3], [57, 17], [17, 17], [17, 57], [3, 57]];
+  const U_OUT = [[0, 0], [60, 0], [60, 50], [45, 50], [45, 15], [15, 15], [15, 50], [0, 50]];
+  const U_IN = [[3, 3], [57, 3], [57, 47], [48, 47], [48, 12], [12, 12], [12, 47], [3, 47]];
+  for (const [label, outerPts, innerPts, expectedFaces] of [
+    ['L', L_OUT, L_IN, 15],
+    ['U', U_OUT, U_IN, 19],
+  ]) {
+    const run = (o, i) => {
+      const base = [
+        { id: 'so', kind: 'sketch', profile: 'polygon', points: o },
+        { id: 'eo', kind: 'extrude', sketch: 'so', height: 25 },
+        { id: 'si', kind: 'sketch', profile: 'polygon', points: i, plane: { origin: [0, 0, 25], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+        { id: 'p', kind: 'extrude', sketch: 'si', height: -20, op: 'cut', target: 'eo' },
+      ];
+      const dr = ev([...base, { id: 'dr', kind: 'draft', target: 'p', faces: sideNames(ev(base).brep, 2), angle: 1.5, pull: 'z' }]).brep;
+      assert.equal(checkBrep(dr, { strict: true }).valid, true, `${label} strict`);
+      assert.equal(dr.faces.length, expectedFaces, `${label} faces`);
+      return brepMassProperties(dr, 1).volume;
+    };
+    const vCcw = run(outerPts, innerPts);
+    const vCw = run([...outerPts].reverse(), [...innerPts].reverse());
+    close(vCw, vCcw, 1e-6, `${label} CW == CCW`);
+  }
+
+  // 5. All remaining cardinal pull axes (-z, x, -x, y, -y) + 2-cavity double-pocket solid
+  for (const [pull, open, min, max, plane, h, pIdx] of [
+    ['-z', 'e.bottom', [-40, -30], [40, 30], { origin: [0, 0, -15], normal: [0, 0, 1], xAxis: [1, 0, 0] }, 30, 2],
+    ['x', 'e.top', [-30, -15], [30, 15], { origin: [-40, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }, 80, 0],
+    ['-x', 'e.bottom', [-30, -15], [30, 15], { origin: [-40, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }, 80, 0],
+    ['y', 'e.top', [-15, -40], [15, 40], { origin: [0, -30, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] }, 60, 1],
+    ['-y', 'e.bottom', [-15, -40], [15, 40], { origin: [0, -30, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] }, 60, 1],
+  ]) {
+    const base = [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min, max, plane },
+      { id: 'e', kind: 'extrude', sketch: 's', height: h },
+      { id: 'sh', kind: 'shell', target: 'e', thickness: 2.5, open: [open] },
+    ];
+    const dr = ev([...base, { id: 'dr', kind: 'draft', target: 'sh', faces: sideNames(ev(base).brep, pIdx), angle: 1, pull }]).brep;
+    assert.equal(checkBrep(dr, { strict: true }).valid, true, `pull=${pull} strict`);
+  }
+
+  const dpBase = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 40] },
+    { id: 'e', kind: 'extrude', sketch: 's', height: 20 },
+    { id: 'p1s', kind: 'sketch', profile: 'rectangle', min: [5, 5], max: [35, 35], plane: { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'p1', kind: 'extrude', sketch: 'p1s', height: -15, op: 'cut', target: 'e' },
+    { id: 'p2s', kind: 'sketch', profile: 'rectangle', min: [45, 5], max: [75, 35], plane: { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'p2', kind: 'extrude', sketch: 'p2s', height: -12, op: 'cut', target: 'p1' },
+  ];
+  const dpDr = ev([...dpBase, { id: 'dr', kind: 'draft', target: 'p2', faces: sideNames(ev(dpBase).brep, 2), angle: 1.5, pull: 'z' }]).brep;
+  assert.equal(checkBrep(dpDr, { strict: true }).valid, true);
+  assert.equal(dpDr.faces.length, 16);
+  const s15 = Math.tan((1.5 * Math.PI) / 180);
+  close(
+    brepMassProperties(dpDr, 1).volume,
+    rf(80, 40, 20, s15) - rf(30 + 10 * s15, 30 + 10 * s15, 15, -s15) - rf(30 + 16 * s15, 30 + 16 * s15, 12, -s15),
+    1e-6,
+    'double-pocket exact volume',
+  );
+});
