@@ -1643,3 +1643,25 @@ test('#5625 & #5616: solveFlexPipeCenterline rejects non-finite/<2 samples and b
     assert.doesNotMatch(msg, /""M99""/, `unexpected double-quoted size error: ${msg}`);
   }
 });
+
+test('#5643 & #5644: boss id>=od, louver non-integer count, vent slot_w+count conflict, radial count bounds, and honeycomb count refusals', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    ['box b size=[40, 40, 20]\nboss b od=6 id=6 h=10', /boss id must be strictly smaller than od/],
+    ['box b size=[40, 40, 20]\nboss b od=6 id=8 h=10', /boss id must be strictly smaller than od/],
+    ['sketch s on xy:\n  rect w=100 h=100\nsheet sh from s t=1.5\nlouver sh w=20 h=4 count=2.7', /louver count must be an integer in \[1, 12\]/],
+    ['sketch s on xy:\n  rect w=100 h=100\nsheet sh from s t=1.5\nlouver sh w=20 h=4 count=1.4', /louver count must be an integer in \[1, 12\]/],
+    ['sketch s on xy:\n  rect w=100 h=100\nsheet sh from s t=1.5\nlouver sh w=20 h=4 count=0', /louver count must be an integer in \[1, 12\]/],
+    ['sketch s on xy:\n  rect w=100 h=100\nsheet sh from s t=1.5\nlouver sh w=20 h=4 count=13', /louver count must be an integer in \[1, 12\]/],
+    ['box b size=[60, 60, 20]\nshell b t=2 open=bottom\nvent b pattern=grid w=40 h=30 slot_w=2 count=6', /specify slot_w or count, not both/],
+    ['box b size=[60, 60, 20]\nshell b t=2 open=bottom\nvent b pattern=slots w=40 h=30 slot_w=2 count=6', /specify slot_w or count, not both/],
+    ['box b size=[60, 60, 20]\nshell b t=2 open=bottom\nvent b pattern=radial w=40 slot_w=2 count=999', /radial vent count must be an integer in \[3, 16\]/],
+    ['box b size=[60, 60, 20]\nshell b t=2 open=bottom\nvent b pattern=radial w=40 slot_w=2 count=2', /radial vent count must be an integer in \[3, 16\]/],
+    ['box b size=[60, 60, 20]\nshell b t=2 open=bottom\nvent b pattern=radial w=40 slot_w=2 count=4.5', /radial vent count must be an integer in \[3, 16\]/],
+    ['box b size=[60, 60, 20]\nshell b t=2 open=bottom\nvent b pattern=honeycomb w=40 h=30 count=6', /honeycomb does not support count/],
+  ];
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});

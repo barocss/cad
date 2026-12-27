@@ -1062,6 +1062,48 @@ check span > 30
   assert.equal(failedCheck.checksPassed, 0);
   assert.equal(failedCheck.checksTotal, 1);
 
+  // #5639: Open-surface sheet bodies pass verifyBarocadScript (including strictBrep & roundTrip)
+  for (const [label, sheetSrc] of [
+    ['surface_patch', 'sketch s1 on xy:\n  circle r=20\nsurface_patch sp1 from s1 continuity=G1 bulge=0.5'],
+    ['surface_extrude', 'sketch s1 on xy:\n  circle r=10\nsurface_extrude se1 from s1 depth=20'],
+    ['surface_revolve', 'sketch s1 on xz:\n  path [[12, 0], [16, 20]]\nsurface_revolve sr1 from s1 axis=z angle=180'],
+    ['surface_loft', 'sketch s1 on xy at=[0,0,0]:\n  circle r=12\nsketch s2 on xy at=[0,0,20]:\n  circle r=8\nsurface_loft sl1 from [s1, s2] smooth=true'],
+  ] as const) {
+    const rep = verifyBarocadScript(sheetSrc, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rep.ok, true, `${label} verifyBarocadScript failed: ${rep.errors.join('; ')}`);
+    assert.equal(rep.bodyCount, 1);
+    assert.equal(rep.totalVolumeMm3, 0);
+    assert.ok(rep.roundTripVolRelErr !== null && rep.roundTripVolRelErr < 1e-3, `${label} relErr=${rep.roundTripVolRelErr}`);
+  }
+  const mixedRep = verifyBarocadScript(
+    'box blk size=[10, 10, 10]\nsketch s1 on xy at=[40, 0, 0]:\n  circle r=10\nsurface_patch lid from s1 continuity=G1 bulge=0.3',
+    { checkRoundTrip: true, strictBrep: true },
+  );
+  assert.equal(mixedRep.ok, true, `mixed verifyBarocadScript failed: ${mixedRep.errors.join('; ')}`);
+  assert.equal(mixedRep.bodyCount, 2);
+  assert.ok(Math.abs(mixedRep.totalVolumeMm3 - 1000) < 1e-3, `mixed totalVolumeMm3=${mixedRep.totalVolumeMm3}`);
+
+  // #5644: radial vent honors BOTH slot_w and count (spokeCount) and round-trips both
+  const radVent = compileBarocad('box b size=[60, 60, 20]\nshell b t=2 open=bottom\nvent b pattern=radial w=40 slot_w=2 count=8');
+  assert.equal(radVent.ok, true, radVent.ok ? '' : [...radVent.errors, ...radVent.kernelErrors].join('; '));
+  if (radVent.ok) {
+    const vn = radVent.doc.nodes.find((n) => n.kind === 'vent');
+    assert.ok(vn && vn.kind === 'vent');
+    assert.equal(vn.slotWidth, 2);
+    assert.equal(vn.spokeCount, 8);
+    const radDsl = decompileStudioDocToBarocad(radVent.doc);
+    assert.match(radDsl, /slot_w=2\b/);
+    assert.match(radDsl, /count=8\b/);
+    const radRt = compileBarocad(radDsl);
+    assert.equal(radRt.ok, true, radRt.ok ? '' : [...radRt.errors, ...radRt.kernelErrors].join('; '));
+    if (radRt.ok) {
+      const vnRt = radRt.doc.nodes.find((n) => n.kind === 'vent');
+      assert.ok(vnRt && vnRt.kind === 'vent');
+      assert.equal(vnRt.slotWidth, 2);
+      assert.equal(vnRt.spokeCount, 8);
+    }
+  }
+
   // Prompt stays compact (<= 145 lines)
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.split('\n').length} lines`);
 });

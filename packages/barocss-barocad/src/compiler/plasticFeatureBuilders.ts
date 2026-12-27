@@ -410,6 +410,7 @@ export function tryEmitPlasticFeatureStatement(
     if (!Number.isFinite(h) || h < 0.1) throw new Error('boss h must be >= 0.1 mm');
     const holeD = kv.id !== undefined ? evalLengthExpr(kv.id, env, 'boss id') : 0;
     if (!Number.isFinite(holeD) || holeD < 0) throw new Error('boss id must be >= 0 mm');
+    if (holeD >= od) throw new Error('boss id must be strictly smaller than od');
     const holeDepth = kv.hole_depth !== undefined ? evalLengthExpr(kv.hole_depth, env, 'boss hole_depth') : undefined;
     if (holeDepth !== undefined && (!Number.isFinite(holeDepth) || holeDepth < 0.1)) {
       throw new Error('boss hole_depth must be >= 0.1 mm');
@@ -582,27 +583,39 @@ export function tryEmitPlasticFeatureStatement(
     if (!Number.isFinite(sparWidth) || sparWidth < 0.2) throw new Error('vent rib_w must be >= 0.2 mm');
     let spokeCount: number | undefined;
     let slotWidth: number;
-    if (kv.slot_w !== undefined) {
-      slotWidth = evalLengthExpr(kv.slot_w, env, 'vent slot_w');
-    } else if (kv.count !== undefined && pattern === 'radial') {
-      const cnt = evalScalarExpr(kv.count, env, 'vent count');
-      spokeCount = Math.round(cnt);
-      if (!Number.isFinite(cnt) || Math.abs(cnt - spokeCount) > 1e-6 || spokeCount < 3 || spokeCount > 16) {
-        throw new Error('radial vent count must be an integer in [3, 16]');
+    if (pattern === 'honeycomb') {
+      if (kv.count !== undefined) {
+        throw new Error('vent pattern=honeycomb does not support count; use slot_w instead');
       }
-      slotWidth = 2.0;
-    } else if (kv.count !== undefined && (pattern === 'linear' || pattern === 'grid')) {
-      const cnt = evalScalarExpr(kv.count, env, 'vent count');
-      const n = Math.round(cnt);
-      if (!Number.isFinite(cnt) || Math.abs(cnt - n) > 1e-6 || n < 1 || n > 64) {
-        throw new Error('vent count must be an integer in [1, 64]');
-      }
-      slotWidth = (height - 2 * rimWidth - (n - 1) * sparWidth) / n;
-      if (!Number.isFinite(slotWidth) || slotWidth < 0.3) {
-        throw new Error(`vent count=${n} leaves insufficient slot width (${slotWidth.toFixed(2)} mm < 0.3 mm) for h=${height}, rim=${rimWidth}, rib_w=${sparWidth}`);
+      slotWidth = kv.slot_w !== undefined ? evalLengthExpr(kv.slot_w, env, 'vent slot_w') : 2.0;
+    } else if (pattern === 'radial') {
+      slotWidth = kv.slot_w !== undefined ? evalLengthExpr(kv.slot_w, env, 'vent slot_w') : 2.0;
+      if (kv.count !== undefined) {
+        const cnt = evalScalarExpr(kv.count, env, 'vent count');
+        spokeCount = Math.round(cnt);
+        if (!Number.isFinite(cnt) || Math.abs(cnt - spokeCount) > 1e-6 || spokeCount < 3 || spokeCount > 16) {
+          throw new Error('radial vent count must be an integer in [3, 16]');
+        }
       }
     } else {
-      slotWidth = 2.0;
+      if (kv.slot_w !== undefined && kv.count !== undefined) {
+        throw new Error('vent: specify slot_w or count, not both');
+      }
+      if (kv.slot_w !== undefined) {
+        slotWidth = evalLengthExpr(kv.slot_w, env, 'vent slot_w');
+      } else if (kv.count !== undefined) {
+        const cnt = evalScalarExpr(kv.count, env, 'vent count');
+        const n = Math.round(cnt);
+        if (!Number.isFinite(cnt) || Math.abs(cnt - n) > 1e-6 || n < 1 || n > 64) {
+          throw new Error('vent count must be an integer in [1, 64]');
+        }
+        slotWidth = (height - 2 * rimWidth - (n - 1) * sparWidth) / n;
+        if (!Number.isFinite(slotWidth) || slotWidth < 0.3) {
+          throw new Error(`vent count=${n} leaves insufficient slot width (${slotWidth.toFixed(2)} mm < 0.3 mm) for h=${height}, rim=${rimWidth}, rib_w=${sparWidth}`);
+        }
+      } else {
+        slotWidth = 2.0;
+      }
     }
     if (!Number.isFinite(slotWidth) || slotWidth < 0.3) throw new Error('vent slot_w must be >= 0.3 mm');
     const depth = kv.depth !== undefined ? evalLengthExpr(kv.depth, env, 'vent depth') : undefined;

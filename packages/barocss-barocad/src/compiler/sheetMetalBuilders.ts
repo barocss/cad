@@ -541,8 +541,11 @@ export function tryEmitSheetMetalStatement(
     if (!Number.isFinite(louverLen) || louverLen <= 0) throw new Error('louver w must be > 0 mm');
     if (!Number.isFinite(louverWidth) || louverWidth < 1) throw new Error('louver h must be >= 1 mm');
     if (!Number.isFinite(louverDepth) || louverDepth <= 0) throw new Error('louver depth must be > 0 mm');
-    const count = kv.count !== undefined ? Math.round(evalScalarExpr(kv.count, env, 'louver count')) : 1;
-    if (!Number.isInteger(count) || count < 1 || count > 12) throw new Error('louver count must be an integer in [1, 12]');
+    const countRaw = kv.count !== undefined ? evalScalarExpr(kv.count, env, 'louver count') : 1;
+    const count = Math.round(countRaw);
+    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 12) {
+      throw new Error('louver count must be an integer in [1, 12]');
+    }
     const spacing = kv.spacing !== undefined
       ? evalLengthExpr(kv.spacing, env, 'louver spacing')
       : count > 1 ? louverWidth + 1.5 : undefined;
