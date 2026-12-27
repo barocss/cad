@@ -140,7 +140,7 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.equal(report.barocadFlexPipe.refusalChecksVerified, 4);
   assert.equal(report.barocadFlexPipe.brepChecksVerified, 3);
   assert.equal(report.barocadSurfaceSubd.thickenChecksVerified, 3);
-  assert.equal(report.barocadSurfaceSubd.subdChecksVerified, 7);
+  assert.equal(report.barocadSurfaceSubd.subdChecksVerified, 10);
   assert.equal(report.barocadSurfaceSubd.surfaceChecksVerified, 6);
   assert.equal(report.barocadFrame.frameProfileChecksVerified, 5);
   assert.equal(report.barocadFrame.frameTopologyChecksVerified, 5);
