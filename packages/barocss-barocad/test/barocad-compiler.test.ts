@@ -17,6 +17,7 @@ import {
   decompileStudioDocToBarocad,
   evaluateBarocadExpr,
   extractBarocadBlock,
+  solveFlexPipeCenterline,
   stripBarocadBlock,
   updateBarocadParam,
   verifyBarocadRoundTripFixedPoint,
@@ -5784,5 +5785,83 @@ test('Wave 3 sheet-metal features (sheet, sheet_convert, flange, hem, louver, co
       const vB = twinSheet.evalResult.bodies[1].volume ?? 0;
       assert.ok(vA > 0 && Math.abs(vA - vB) < 1e-3, `twin placed sheet bracket volume mismatch: ${vA} vs ${vB}`);
     }
+  }
+});
+
+test('Wave 4 flex_pipe: arc-length-preserving 3D Hermite solver, solid/hollow swept B-Rep, part anchors, joint sweep, and warm/cold LRU parity', () => {
+  // 1. Solid & hollow swept B-Rep tubes + part-bound metadata + exact volume pi*(R^2 - r^2)*L
+  const solidSrc = 'flex_pipe c1 from=[0,0,0] to=[80,0,20] r=3 length=115';
+  const hollowSrc = 'flex_pipe c2 from=[0,0,0] to=[80,0,0] r=3 wall=0.8 length=110 sag=10 min_bend_r=8';
+  const armSrc = [
+    'material cable_mat base="#1e293b" metalness=0.1 roughness=0.65',
+    'box elbow size=[20, 20, 20] at=[0, 0, 0]',
+    'box wrist size=[16, 16, 16] at=[80, 0, 40]',
+    'flex_pipe harness from=elbow[10, 0, 10] to=wrist[72, 0, 48] r=3 wall=0.8 length=110 sag=6 dir_from=[0, 0, 1] dir_to=[0, 0, -1] min_bend_r=6 material=cable_mat',
+  ].join('\n');
+
+  for (const [label, src, expectedLen] of [
+    ['solid', solidSrc, 115],
+    ['hollow_sag', hollowSrc, 110],
+    ['robot_arm', armSrc, 110],
+  ] as const) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${label}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.warnings.length, 0, `${label} warnings: ${res.warnings.join(' | ')}`);
+    assert.equal(res.kernelErrors.length, 0, `${label} kernelErrors: ${res.kernelErrors.join(' | ')}`);
+    assert.equal(res.flexPipes.length, 1);
+    const fp = res.flexPipes[0];
+    assert.ok(Math.abs(fp.resolvedArcLength - expectedLen) < 0.05, `${label} arcLen ${fp.resolvedArcLength} vs ${expectedLen}`);
+    for (const { key, brep } of partBreps(res.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const ev = res.evalResult;
+    assert.ok(ev?.ok);
+    if (ev?.ok) {
+      const tubeBody = ev.bodies[ev.bodies.length - 1];
+      const innerR = fp.wall ? fp.r - fp.wall : 0;
+      const expectedVol = Math.PI * (fp.r * fp.r - innerR * innerR) * fp.resolvedArcLength;
+      const relErr = Math.abs((tubeBody.volume ?? 0) - expectedVol) / expectedVol;
+      assert.ok(relErr < 0.01, `${label} volume relErr=${relErr}`);
+    }
+    if (label === 'robot_arm') {
+      assert.equal(fp.partA, 'elbow');
+      assert.equal(fp.partB, 'wrist');
+      assert.deepEqual(fp.anchorA, [10, 0, 10]);
+      assert.deepEqual(fp.anchorB, [72, 0, 48]);
+      assert.equal(fp.wall, 0.8);
+      assert.equal(fp.sag, 6);
+      assert.equal(fp.minBendR, 6);
+    }
+  }
+
+  // 2. Kinematic pose sweep (0 -> 30 -> 60 deg): exact arc-length preservation (< 0.05 mm)
+  const cableLen = 140;
+  for (const deg of [0, 30, 60]) {
+    const rad = (deg * Math.PI) / 180;
+    const to: [number, number, number] = [60 + 50 * Math.cos(rad), 0, 50 * Math.sin(rad)];
+    const dirTo: [number, number, number] = [Math.sin(rad), 0, -Math.cos(rad)];
+    const solved = solveFlexPipeCenterline({ from: [0, 0, 0], to, dirFrom: [0, 0, 1], dirTo, length: cableLen });
+    assert.ok(Math.abs(solved.arcLengthMm - cableLen) < 0.05, `sweep ${deg}deg arc drift: ${solved.arcLengthMm} vs ${cableLen}`);
+    assert.ok(solved.minBendRadiusMm > 5, `sweep ${deg}deg unexpected kink minBendR=${solved.minBendRadiusMm}`);
+    assert.equal(solved.points.length, 24);
+    assert.equal(solved.tangents.length, 24);
+  }
+
+  // 3. Warm/cold LRU cache parity across twin placed part containing flex_pipe
+  const twinFlex = compileBarocad([
+    'part jump:',
+    '  flex_pipe wire from=[0,0,0] to=[60,0,0] r=2.5 wall=0.6 length=85 sag=4',
+    'place jump as j1 at=[0, 0, 0]',
+    'place jump as j2 at=[0, 40, 0]',
+  ].join('\n'));
+  assert.equal(twinFlex.ok, true, twinFlex.ok ? '' : twinFlex.errors.join('; '));
+  if (twinFlex.ok && twinFlex.evalResult?.ok) {
+    assert.equal(twinFlex.evaluatedBodyCount, 2);
+    assert.equal(twinFlex.flexPipes.length, 2);
+    const vA = twinFlex.evalResult.bodies[0].volume ?? 0;
+    const vB = twinFlex.evalResult.bodies[1].volume ?? 0;
+    assert.ok(vA > 0 && Math.abs(vA - vB) < 1e-3, `twin flex_pipe LRU mismatch: ${vA} vs ${vB}`);
   }
 });

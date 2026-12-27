@@ -212,6 +212,26 @@ export interface BarocadRoundTripReport {
   readonly errors: readonly string[];
 }
 
+export interface BarocadFlexPipeSpec {
+  readonly id: string;
+  readonly nodeIndex: number;
+  readonly partA?: string;
+  readonly anchorA: readonly [number, number, number];
+  readonly dirFrom: readonly [number, number, number];
+  readonly partB?: string;
+  readonly anchorB: readonly [number, number, number];
+  readonly dirTo: readonly [number, number, number];
+  readonly r: number;
+  readonly wall?: number;
+  readonly length?: number;
+  readonly sag: number;
+  readonly minBendR?: number;
+  readonly resolvedArcLength: number;
+  readonly resolvedMinBendR: number;
+  readonly color?: string;
+  readonly material?: string;
+}
+
 export interface BarocadCompileSuccess {
   readonly ok: true;
   readonly doc: StudioDoc;
@@ -221,6 +241,7 @@ export interface BarocadCompileSuccess {
   readonly materials: readonly BarocadMaterialDef[];
   readonly mates: readonly BarocadMateSpec[];
   readonly gears: readonly BarocadGearInstanceSpec[];
+  readonly flexPipes: readonly BarocadFlexPipeSpec[];
   readonly studies: readonly BarocadStudySpec[];
   readonly render?: BarocadRenderSpec;
   readonly nodeCount: number;

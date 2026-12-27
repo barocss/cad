@@ -26,6 +26,7 @@ import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/ty
 import type {
   BarocadCheckResult,
   BarocadCompileResult,
+  BarocadFlexPipeSpec,
   BarocadMaterialDef,
   BarocadParam,
 } from './types.js';
@@ -61,6 +62,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
   const pendingRacksByExtrudeIdx = new Map<number, PendingRackPrim>();
   const bearingRowsMap = new Map<string, BarocadBearingRow>();
+  const flexPipesList: BarocadFlexPipeSpec[] = [];
   const partsList: string[] = [];
 
   const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap);
@@ -81,6 +83,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     pendingGearsByExtrudeIdx,
     pendingRacksByExtrudeIdx,
     bearingRowsMap,
+    flexPipesList,
     errors,
     sliceCtx,
   };
@@ -179,6 +182,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     materials: materialsList,
     mates: matesList,
     gears: gearsList,
+    flexPipes: flexPipesList,
     studies: studiesList,
     ...(renderSpec ? { render: renderSpec } : {}),
     nodeCount: doc.nodes.length,
