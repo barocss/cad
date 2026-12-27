@@ -2,6 +2,7 @@
 export * from './print/rules';
 export * from './print/layers';
 export * from './print/threemf';
+export * from './print/buildPlateLayout';
 export * from './print/export3mf';
 export * from './engine/printBed';
 export * from './app/printFace';
