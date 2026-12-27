@@ -680,7 +680,7 @@ export function getUpstreamNodeRefs(node: ModelNode): number[] {
   if (mesh && typeof mesh === 'object' && typeof (mesh as { gear?: unknown }).gear === 'number') {
     refs.push((mesh as { gear: number }).gear);
   }
-  for (const idxField of ['shaft', 'housing', 'hub'] as const) {
+  for (const idxField of ['shaft', 'housing', 'hub', 'frame'] as const) {
     if (typeof obj[idxField] === 'number') {
       refs.push(obj[idxField] as number);
     }
@@ -714,7 +714,7 @@ export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, num
   if (mesh && typeof mesh === 'object' && typeof (mesh as { gear?: unknown }).gear === 'number') {
     clone.mesh = { ...(mesh as Record<string, unknown>), gear: mapIdx((mesh as { gear: number }).gear) };
   }
-  for (const idxField of ['shaft', 'housing', 'hub'] as const) {
+  for (const idxField of ['shaft', 'housing', 'hub', 'frame'] as const) {
     if (typeof clone[idxField] === 'number') {
       clone[idxField] = mapIdx(clone[idxField] as number);
     }

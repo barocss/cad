@@ -1,4 +1,4 @@
-import type { BarocadMaterialDef } from '../types.js';
+import type { BarocadInstanceSpec, BarocadMaterialDef } from '../types.js';
 import {
   assertAllowedKvKeys,
   collectPlacedPartNames,
@@ -471,6 +471,7 @@ export function instantiateAssemblyAndRepeats(
   partsList: string[],
   errors: string[],
   emitScope: (lines: readonly SourceLine[], scope: GeometryScopeSpec) => void,
+  instancesOut?: BarocadInstanceSpec[],
 ): void {
   const {
     partTemplates,
@@ -701,6 +702,7 @@ export function instantiateAssemblyAndRepeats(
     overrideLook: { color?: string; material?: BarocadMaterialDef },
     callStack: readonly string[],
     refLineNo: number,
+    isPlaced = false,
   ): void => {
     const partTpl = partTemplates.get(targetName);
     if (partTpl) {
@@ -711,6 +713,15 @@ export function instantiateAssemblyAndRepeats(
       const tplLook = resolveTemplateMaterial(partTpl, `part "${partTpl.name}"`);
       const finalLook = mergeAppearance(overrideLook, tplLook);
       partsList.push(instancePrefix);
+      if (isPlaced && instancesOut) {
+        instancesOut.push({
+          templateName: targetName,
+          instanceName: instancePrefix,
+          at: composed.at,
+          rot: composed.rot,
+          bodyIds: [],
+        });
+      }
       emitScope(partTpl.bodyLines, {
         prefix: instancePrefix,
         isPartScope: true,
@@ -740,6 +751,15 @@ export function instantiateAssemblyAndRepeats(
       const subLook = resolveTemplateMaterial(subTpl, `subassembly "${subTpl.name}"`);
       const inheritedLook = mergeAppearance(overrideLook, subLook);
       partsList.push(instancePrefix);
+      if (isPlaced && instancesOut) {
+        instancesOut.push({
+          templateName: targetName,
+          instanceName: instancePrefix,
+          at: composedSub.at,
+          rot: composedSub.rot,
+          bodyIds: [],
+        });
+      }
 
       const unaliasedTotals = new Map<string, number>();
       for (const entry of subTpl.entries) {
@@ -785,6 +805,7 @@ export function instantiateAssemblyAndRepeats(
             childLook,
             nextStack,
             entry.lineNo,
+            true,
           );
         } else {
           const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, unaliasedSeen, subUsedIds);
@@ -800,6 +821,7 @@ export function instantiateAssemblyAndRepeats(
               childLook,
               nextStack,
               up.lineNo,
+              true,
             );
           }
         }
@@ -856,7 +878,7 @@ export function instantiateAssemblyAndRepeats(
           const plAt = parseVec3(entry.atRaw, env, [0, 0, 0], 'length', 'place at');
           const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
           const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
-          instantiateTarget(entry.partName, instanceId, plRot, plAt, plLook, [], entry.lineNo);
+          instantiateTarget(entry.partName, instanceId, plRot, plAt, plLook, [], entry.lineNo, true);
         } catch (err) {
           if (err instanceof AssemblyBudgetError) throw err;
           pushUniqueError(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
@@ -867,7 +889,7 @@ export function instantiateAssemblyAndRepeats(
           for (const up of unrolled) {
             try {
               const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
-              instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, [], up.lineNo);
+              instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, [], up.lineNo, true);
             } catch (err) {
               if (err instanceof AssemblyBudgetError) throw err;
               pushUniqueError(`Line ${up.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
