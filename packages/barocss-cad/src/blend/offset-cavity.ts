@@ -1288,33 +1288,18 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
   const useFlatGrid = nx > 0 && ny > 0 && nz > 0 && nx * ny * nz <= 131072;
   const flatGrid: (number[] | undefined)[] | null = useFlatGrid ? new Array<number[] | undefined>(nx * ny * nz) : null;
   const sparseGrid: Map<string, number[]> | null = useFlatGrid ? null : new Map<string, number[]>();
-  const nyz = ny * nz;
+  const pushCell = (a: number, b: number, c: number, i: number) => {
+    if (flatGrid) {
+      const idx = ((a - ox) * ny + (b - oy)) * nz + (c - oz), list = flatGrid[idx];
+      if (list) list.push(i); else flatGrid[idx] = [i];
+    } else appendToMapArray(sparseGrid!, `${a},${b},${c}`, i);
+  };
   for (let i = 0; i < nTri; i++) {
     const q0 = 3 * I[3 * i], q1 = 3 * I[3 * i + 1], q2 = 3 * I[3 * i + 2];
-    const x0 = Math.min(P[q0], P[q1], P[q2]), x1 = Math.max(P[q0], P[q1], P[q2]);
-    const y0 = Math.min(P[q0 + 1], P[q1 + 1], P[q2 + 1]), y1 = Math.max(P[q0 + 1], P[q1 + 1], P[q2 + 1]);
-    const z0 = Math.min(P[q0 + 2], P[q1 + 2], P[q2 + 2]), z1 = Math.max(P[q0 + 2], P[q1 + 2], P[q2 + 2]);
-    const ax0 = Math.floor(x0 / h), ax1 = Math.floor(x1 / h);
-    const by0 = Math.floor(y0 / h), by1 = Math.floor(y1 / h);
-    const cz0 = Math.floor(z0 / h), cz1 = Math.floor(z1 / h);
-    if (flatGrid) {
-      for (let a = ax0; a <= ax1; a++) {
-        const ao = (a - ox) * nyz;
-        for (let b = by0; b <= by1; b++) {
-          const bo = ao + (b - oy) * nz - oz;
-          for (let c = cz0; c <= cz1; c++) {
-            const idx = bo + c;
-            const list = flatGrid[idx];
-            if (list) list.push(i); else flatGrid[idx] = [i];
-          }
-        }
-      }
-    } else {
-      for (let a = ax0; a <= ax1; a++) for (let b = by0; b <= by1; b++) for (let c = cz0; c <= cz1; c++) {
-        const key = `${a},${b},${c}`, list = sparseGrid!.get(key);
-        if (list) list.push(i); else sparseGrid!.set(key, [i]);
-      }
-    }
+    const ax0 = Math.floor(Math.min(P[q0], P[q1], P[q2]) / h), ax1 = Math.floor(Math.max(P[q0], P[q1], P[q2]) / h);
+    const by0 = Math.floor(Math.min(P[q0 + 1], P[q1 + 1], P[q2 + 1]) / h), by1 = Math.floor(Math.max(P[q0 + 1], P[q1 + 1], P[q2 + 1]) / h);
+    const cz0 = Math.floor(Math.min(P[q0 + 2], P[q1 + 2], P[q2 + 2]) / h), cz1 = Math.floor(Math.max(P[q0 + 2], P[q1 + 2], P[q2 + 2]) / h);
+    for (let a = ax0; a <= ax1; a++) for (let b = by0; b <= by1; b++) for (let c = cz0; c <= cz1; c++) pushCell(a, b, c, i);
   }
   // Track face-to-face shared-edge adjacency for (a) opened-face rim overhang (#4316) and
   // (b) right/obtuse convex sharp corners between kept faces whose inward offsets naturally approach 0 mm at the corner (#5287).
@@ -1423,27 +1408,12 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
     for (const { faceId: Fid, name: Fname, p: srcP, n: srcN, q } of samples) {
       stamp++;
       const cx = Math.floor(q[0] / h), cy = Math.floor(q[1] / h), cz = Math.floor(q[2] / h);
-      if (flatGrid) {
-        const ax0 = Math.max(0, cx - 1 - ox), ax1 = Math.min(nx - 1, cx + 1 - ox);
-        const by0 = Math.max(0, cy - 1 - oy), by1 = Math.min(ny - 1, cy + 1 - oy);
-        const cz0 = Math.max(0, cz - 1 - oz), cz1 = Math.min(nz - 1, cz + 1 - oz);
-        for (let a = ax0; a <= ax1; a++) {
-          const ao = a * nyz;
-          for (let b = by0; b <= by1; b++) {
-            const bo = ao + b * nz;
-            for (let c = cz0; c <= cz1; c++) {
-              const list = flatGrid[bo + c];
-              if (!list) continue;
-              for (let li = 0; li < list.length; li++) visitTri(list[li], Fid, Fname, srcP, srcN, q);
-            }
-          }
-        }
-      } else {
-        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
-          const list = sparseGrid!.get(`${cx + a},${cy + b},${cz + c}`);
-          if (!list) continue;
-          for (let li = 0; li < list.length; li++) visitTri(list[li], Fid, Fname, srcP, srcN, q);
-        }
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+        const ga = cx + a - ox, gb = cy + b - oy, gc = cz + c - oz;
+        const list = flatGrid
+          ? (ga >= 0 && ga < nx && gb >= 0 && gb < ny && gc >= 0 && gc < nz ? flatGrid[(ga * ny + gb) * nz + gc] : undefined)
+          : sparseGrid!.get(`${cx + a},${cy + b},${cz + c}`);
+        if (list) for (let li = 0; li < list.length; li++) visitTri(list[li], Fid, Fname, srcP, srcN, q);
       }
     }
   }

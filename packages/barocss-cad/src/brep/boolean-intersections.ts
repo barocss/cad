@@ -115,33 +115,24 @@ interface NurbsHullNode {
 }
 const _nurbsHullRoots = new WeakMap<Nurbs, NurbsHullNode | null>();
 
-function buildHullNode(hs: HomogSurface, d1Fn?: Nurbs['d1Into'], rootU?: readonly [number, number], rootV?: readonly [number, number]): NurbsHullNode {
+function buildHullNode(hs: HomogSurface): NurbsHullNode | null {
   const { nu, nv, hcp } = hs, total = nu * nv, cp = new Float64Array(total * 3);
   let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, cx = 0, cy = 0, cz = 0;
   for (let i = 0; i < total; i++) {
-    const ho = i * 4, po = i * 3, invW = 1 / hcp[ho + 3];
-    const x = hcp[ho] * invW, y = hcp[ho + 1] * invW, z = hcp[ho + 2] * invW;
+    const ho = i * 4, po = i * 3, w = hcp[ho + 3];
+    if (!(w > 0) || !Number.isFinite(w)) return null;
+    const invW = 1 / w, x = hcp[ho] * invW, y = hcp[ho + 1] * invW, z = hcp[ho + 2] * invW;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
     cp[po] = x; cp[po + 1] = y; cp[po + 2] = z;
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
     cx += x; cy += y; cz += z;
   }
   const inv = total > 0 ? 1 / total : 0;
-  const normOf = (nx: number, ny: number, nz: number): readonly [number, number, number] | null => {
-    const nl = Math.hypot(nx, ny, nz);
-    return Number.isFinite(nl) && nl > 1e-12 ? [nx / nl, ny / nl, nz / nl] : null;
-  };
-  let n: readonly [number, number, number] | null = null;
-  if (d1Fn && rootU && rootV) {
-    const d1 = new Float64Array(9);
-    if (d1Fn(0.5 * (rootU[0] + rootU[1]), 0.5 * (rootV[0] + rootV[1]), d1)) {
-      n = normOf(d1[4] * d1[8] - d1[5] * d1[7], d1[5] * d1[6] - d1[3] * d1[8], d1[3] * d1[7] - d1[4] * d1[6]);
-    }
-  } else {
-    const i10 = (nu - 1) * nv * 3, i01 = (nv - 1) * 3, i11 = i10 + i01;
-    const ux = cp[i10] - cp[0] + cp[i11] - cp[i01], uy = cp[i10 + 1] - cp[1] + cp[i11 + 1] - cp[i01 + 1], uz = cp[i10 + 2] - cp[2] + cp[i11 + 2] - cp[i01 + 2];
-    const vx = cp[i01] - cp[0] + cp[i11] - cp[i10], vy = cp[i01 + 1] - cp[1] + cp[i11 + 1] - cp[i10 + 1], vz = cp[i01 + 2] - cp[2] + cp[i11 + 2] - cp[i10 + 2];
-    n = normOf(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
-  }
+  const i10 = (nu - 1) * nv * 3, i01 = (nv - 1) * 3, i11 = i10 + i01;
+  const ux = cp[i10] - cp[0] + cp[i11] - cp[i01], uy = cp[i10 + 1] - cp[1] + cp[i11 + 1] - cp[i01 + 1], uz = cp[i10 + 2] - cp[2] + cp[i11 + 2] - cp[i01 + 2];
+  const vx = cp[i01] - cp[0] + cp[i11] - cp[i10], vy = cp[i01 + 1] - cp[1] + cp[i11 + 1] - cp[i10 + 1], vz = cp[i01 + 2] - cp[2] + cp[i11 + 2] - cp[i10 + 2];
+  const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, nl = Math.hypot(nx, ny, nz);
+  const n: readonly [number, number, number] | null = Number.isFinite(nl) && nl > 1e-12 ? [nx / nl, ny / nl, nz / nl] : null;
   return { hs, cp, box: [x0, y0, z0, x1, y1, z1], diag: Math.hypot(x1 - x0, y1 - y0, z1 - z0), c: [cx * inv, cy * inv, cz * inv], n, children: undefined };
 }
 
@@ -155,13 +146,10 @@ function getNurbsHullRoot(s: Nurbs): NurbsHullNode | null {
     if (row.length !== nv) { _nurbsHullRoots.set(s, null); return null; }
     for (let j = 0; j < nv; j++) {
       const w = wr[j], p = row[j];
-      if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
-        _nurbsHullRoots.set(s, null); return null;
-      }
       hcp[k++] = p[0] * w; hcp[k++] = p[1] * w; hcp[k++] = p[2] * w; hcp[k++] = w;
     }
   }
-  const root = buildHullNode({ du: s.S.degreeU, dv: s.S.degreeV, nu, nv, ku: s.S.knotsU, kv: s.S.knotsV, hcp }, s.d1Into, s.U, s.V);
+  const root = buildHullNode({ du: s.S.degreeU, dv: s.S.degreeV, nu, nv, ku: s.S.knotsU, kv: s.S.knotsV, hcp });
   _nurbsHullRoots.set(s, root);
   return root;
 }
@@ -225,10 +213,9 @@ function splitHullNode(node: NurbsHullNode): readonly [NurbsHullNode, NurbsHullN
       }
     }
     if (!hcpLo || !hcpHi || !kLo || !kHi) return null;
-    for (let i = 3; i < hcpLo.length; i += 4) if (!Number.isFinite(hcpLo[i]) || hcpLo[i] <= 0) return null;
-    for (let i = 3; i < hcpHi.length; i += 4) if (!Number.isFinite(hcpHi[i]) || hcpHi[i] <= 0) return null;
     const mk = (cnt: number, K2: number[], buf: Float64Array) => buildHullNode(isU ? { du, dv, nu: cnt, nv, ku: K2, kv, hcp: buf } : { du, dv, nu, nv: cnt, ku, kv: K2, hcp: buf });
-    return [mk(loCount, kLo, hcpLo), mk(hiCount, kHi, hcpHi)];
+    const a = mk(loCount, kLo, hcpLo), b = mk(hiCount, kHi, hcpHi);
+    return a && b ? [a, b] : null;
   };
   const firstU = lenU >= lenV;
   return (node.children = splitAxis(firstU) ?? splitAxis(!firstU));
