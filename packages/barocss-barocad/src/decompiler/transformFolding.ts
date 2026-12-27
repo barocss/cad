@@ -43,6 +43,8 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'cell-grid',
   'thicken',
   'cap-surface',
+  'offset-surface',
+  'trim-surface',
   'keyway',
   'oring-gland',
   'offset-face',
@@ -238,8 +240,39 @@ export function parentIndicesOf(node: ModelNode): number[] {
   if ('right' in node && node.right && typeof node.right === 'object' && 'node' in node.right) {
     out.push((node.right as { node: number }).node);
   }
-  if ('tool' in node && node.tool && typeof node.tool === 'object' && 'node' in node.tool) {
-    out.push((node.tool as { node: number }).node);
+  if ('tool' in node && node.tool && typeof node.tool === 'object') {
+    if ('node' in node.tool) {
+      out.push((node.tool as { node: number }).node);
+    } else if ('kind' in node.tool && node.tool.kind === 'body' && 'target' in node.tool && node.tool.target && typeof node.tool.target === 'object' && 'node' in node.tool.target) {
+      out.push((node.tool.target as { node: number }).node);
+    }
+  }
+  if ('targets' in node && Array.isArray(node.targets)) {
+    for (const t of node.targets) {
+      if (t && typeof t === 'object' && 'node' in t && typeof t.node === 'number') out.push(t.node);
+    }
+  }
+  for (const sideKey of ['a', 'b'] as const) {
+    if (sideKey in node) {
+      const s = (node as Record<string, unknown>)[sideKey];
+      const p = s && typeof s === 'object' ? (s as { parent?: unknown }).parent : undefined;
+      if (p && typeof p === 'object' && 'node' in p && typeof (p as { node: unknown }).node === 'number') {
+        out.push((p as { node: number }).node);
+      }
+    }
+  }
+  for (const listKey of ['uSides', 'vSides', 'sides'] as const) {
+    if (listKey in node) {
+      const list = (node as Record<string, unknown>)[listKey];
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          const p = item && typeof item === 'object' ? (item as { parent?: unknown }).parent : undefined;
+          if (p && typeof p === 'object' && 'node' in p && typeof (p as { node: unknown }).node === 'number') {
+            out.push((p as { node: number }).node);
+          }
+        }
+      }
+    }
   }
   return out;
 }

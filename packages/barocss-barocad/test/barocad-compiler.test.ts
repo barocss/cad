@@ -9441,3 +9441,171 @@ test('decompiler composes nested SE(3) transforms exactly across hardware, subd_
     }
   }
 });
+
+test('Wave 6D-2 Class-A surfacing DSL: sew, offset_surface, trim_surface, blend_surface, and network_surface compile strictBrep and round-trip losslessly', () => {
+  // 1. offset_surface (non-consuming) -> sew all 6 faces into a watertight 40x30x20 closed solid (exact 24000 mm^3)
+  const sewSolidSrc = `
+box ref_b size=[40, 30, 20] at=[0, 0, 10]
+offset_surface ref_b face=top d=0 as f_top
+offset_surface ref_b face=bottom d=0 as f_bot
+offset_surface ref_b face=front d=0 as f_front
+offset_surface ref_b face=back d=0 as f_back
+offset_surface ref_b face=left d=0 as f_left
+offset_surface ref_b face=right d=0 as f_right
+sew sewn_box from [f_top, f_bot, f_front, f_back, f_left, f_right] tol=0.01
+`.trim();
+  const cSew = compileBarocad(sewSolidSrc);
+  assert.equal(cSew.ok, true, cSew.ok ? '' : cSew.errors.join('; '));
+  if (cSew.ok) {
+    const sewnBody = cSew.evalResult!.bodies.find((b) => b.mesh.bounds.max[2] - b.mesh.bounds.min[2] > 19.9 && b.key !== cSew.evalResult!.bodies[0].key);
+    assert.ok(sewnBody && sewnBody.volume !== null, 'expected watertight sewn_box body');
+    assert.ok(Math.abs(sewnBody!.volume! - 24000) / 24000 < 1e-6, `sewn_box vol=${sewnBody!.volume}`);
+    const sewnBrep = partBreps(cSew.doc).find((e) => e.brep.source?.family === 'sew');
+    assert.ok(sewnBrep, 'expected sew B-Rep');
+    assert.equal(sewnBrep!.brep.bodies[0].kind, 'solid');
+    assert.equal(sewnBrep!.brep.shells[0].closed, true);
+    assert.equal(sewnBrep!.brep.faces.length, 6);
+    assert.equal(checkBrep(sewnBrep!.brep, { strict: true }).valid, true);
+  }
+  const vSew = verifyBarocadScript(sewSolidSrc, { strictBrep: true, checkRoundTrip: true, checkStepManifold: true });
+  assert.equal(vSew.ok, true, vSew.errors.join('; '));
+  assert.ok((vSew.roundTripVolRelErr ?? Infinity) <= 1e-6, `sew rtErr=${vSew.roundTripVolRelErr}`);
+
+  // 2. Open sheet sew (open=true) + non-zero offset_surface + flip=true + default all-faces offset
+  const sewOpenSrc = `
+box ref_b size=[30, 20, 10]
+offset_surface ref_b face=top d=0 as s1
+offset_surface ref_b face=front d=0 as s2
+sew corner_sheet from [s1, s2] tol=0.01 open=true
+offset_surface corner_sheet d=2 as corner_off
+offset_surface corner_sheet d=2 flip=true as corner_in
+`.trim();
+  const cOpen = compileBarocad(sewOpenSrc);
+  assert.equal(cOpen.ok, true, cOpen.ok ? '' : cOpen.errors.join('; '));
+  if (cOpen.ok) {
+    const breps = partBreps(cOpen.doc);
+    const openSew = breps.find((e) => e.brep.source?.family === 'sew');
+    assert.ok(openSew && openSew.brep.bodies[0].kind === 'sheet' && openSew.brep.shells[0].closed === false);
+    assert.equal(checkBrep(openSew!.brep, { strict: true }).valid, true);
+    const offBody = cOpen.evalResult!.bodies.find((b) => Math.abs(b.mesh.bounds.max[2] - 7) < 1e-3 && Math.abs(b.mesh.bounds.max[0] - 17) < 1e-3);
+    const inBody = cOpen.evalResult!.bodies.find((b) => b.key !== cOpen.evalResult!.bodies[0].key && b.key !== offBody?.key && b.mesh.faces.some((f) => f.exact?.kind === 'plane' && Math.abs(f.exact.n[2]) > 0.99 && Math.abs(f.exact.o[2] - 3) < 1e-3));
+    assert.ok(offBody, 'expected +2 mm offset sheet reaching z=7, x=17');
+    assert.ok(inBody, 'expected flipped -2 mm offset sheet with top plane at z=3');
+  }
+  const vOpen = verifyBarocadScript(sewOpenSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vOpen.ok, true, vOpen.errors.join('; '));
+
+  // 3. trim_surface with plane, tilted normal, and body tool (positive, negative)
+  const trimSrc = `
+box src_b size=[60, 40, 20] at=[0, 0, 10]
+offset_surface src_b face=top d=0 as sheet_pos
+offset_surface src_b face=top d=0 as sheet_neg
+offset_surface src_b face=top d=0 as sheet_tilt
+trim_surface sheet_pos plane=yz at=10 keep=positive
+trim_surface sheet_neg plane=yz at=10 keep=negative
+trim_surface sheet_tilt normal=[1, 1, 0] origin=[0, 0, 20] keep=positive
+box cut_b size=[20, 60, 40] at=[0, 0, 10]
+offset_surface src_b face=top d=0 as sheet_tool
+trim_surface sheet_tool tool=cut_b keep=outside
+`.trim();
+  const cTrim = compileBarocad(trimSrc);
+  assert.equal(cTrim.ok, true, cTrim.ok ? '' : cTrim.errors.join('; '));
+  if (cTrim.ok) {
+    const pos = cTrim.evalResult!.bodies.find((b) => Math.abs(b.mesh.bounds.min[0] - 10) < 1e-2 && Math.abs(b.mesh.bounds.max[0] - 30) < 1e-2);
+    const neg = cTrim.evalResult!.bodies.find((b) => Math.abs(b.mesh.bounds.min[0] + 30) < 1e-2 && Math.abs(b.mesh.bounds.max[0] - 10) < 1e-2);
+    assert.ok(pos, 'expected positive trimmed sheet spanning x=[10,30]');
+    assert.ok(neg, 'expected negative trimmed sheet spanning x=[-30,10]');
+    for (const e of partBreps(cTrim.doc)) {
+      assert.equal(checkBrep(e.brep, { strict: true }).valid, true);
+    }
+  }
+  const vTrim = verifyBarocadScript(trimSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vTrim.ok, true, vTrim.errors.join('; '));
+
+  // 4. blend_surface (g0, g1, g2 with bulge1/bulge2) + sew into continuous open sheet
+  const blendSrc = `
+box left_b size=[20, 30, 10] at=[-20, 0, 0]
+box right_b size=[20, 30, 10] at=[20, 0, 0]
+offset_surface left_b face=top d=0 as s_left
+offset_surface right_b face=top d=0 as s_right
+blend_surface br_g0 a=s_left edges_a=front b=s_right edges_b=back continuity=g0
+blend_surface br_g1 a=s_left edges_a=front b=s_right edges_b=back continuity=g1 bulge1=1.2 bulge2=0.8
+blend_surface br_g2 a=s_left edges_a=front b=s_right edges_b=back continuity=g2 bulge1=1.1 bulge2=0.9
+sew hood_strip from [s_left, br_g2, s_right] tol=0.05 open=true
+`.trim();
+  const cBlend = compileBarocad(blendSrc);
+  assert.equal(cBlend.ok, true, cBlend.ok ? '' : cBlend.errors.join('; '));
+  if (cBlend.ok) {
+    const hood = partBreps(cBlend.doc).find((e) => e.brep.source?.family === 'sew');
+    assert.ok(hood && hood.brep.bodies[0].kind === 'sheet' && hood.brep.faces.length === 3);
+    assert.equal(checkBrep(hood!.brep, { strict: true }).valid, true);
+    for (const e of partBreps(cBlend.doc)) {
+      assert.equal(checkBrep(e.brep, { strict: true }).valid, true);
+    }
+  }
+  const vBlend = verifyBarocadScript(blendSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vBlend.ok, true, vBlend.errors.join('; '));
+
+  // 5. network_surface (parametric smooth + ruled + flip signed normal + thicken to solid)
+  const netSrc = `
+network_surface net_up width=80 depth=60 u_crown=12 v_crown=8 center_h=18 twist=10 u_samples=13 v_samples=13
+network_surface net_dn width=80 depth=60 u_crown=12 v_crown=8 center_h=18 twist=10 flip=true
+network_surface net_ruled width=60 depth=40 u_crown=6 v_crown=4 center_h=10 mode=ruled
+network_surface net_solid width=50 depth=40 u_crown=8 v_crown=6 center_h=12
+thicken net_solid t=2 dir=out
+`.trim();
+  const cNet = compileBarocad(netSrc);
+  assert.equal(cNet.ok, true, cNet.ok ? '' : cNet.errors.join('; '));
+  if (cNet.ok) {
+    const upBody = cNet.evalResult!.bodies[0];
+    const dnBody = cNet.evalResult!.bodies[1];
+    const upNz = upBody.mesh.faces[0].normal[2];
+    const dnNz = dnBody.mesh.faces[0].normal[2];
+    // Signed normal check (no Math.abs): flip=true must invert orientation strictly
+    assert.ok(upNz > 0.5 && dnNz < -0.5, `expected opposite signed Z normals, got up=${upNz}, dn=${dnNz}`);
+    const solid = cNet.evalResult!.bodies[3];
+    assert.ok(solid.volume !== null && solid.volume > 3500 && solid.volume < 5500, `net_solid vol=${solid.volume}`);
+    for (const e of partBreps(cNet.doc)) {
+      assert.equal(checkBrep(e.brep, { strict: true }).valid, true);
+    }
+  }
+  const vNet = verifyBarocadScript(netSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vNet.ok, true, vNet.errors.join('; '));
+  assert.ok((vNet.roundTripVolRelErr ?? Infinity) <= 1e-6, `net rtErr=${vNet.roundTripVolRelErr}`);
+
+  // 6. Non-convex L-shape profile offset_surface + round-trip
+  const lOffsetSrc = `
+sketch l_sk on xy:
+  polygon [[0, 0], [40, 0], [40, 12], [12, 12], [12, 36], [0, 36]]
+extrude l_body from l_sk depth=10
+offset_surface l_body face=top d=4 as l_top_off
+`.trim();
+  const vL = verifyBarocadScript(lOffsetSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vL.ok, true, vL.errors.join('; '));
+
+  // 7. network_surface u_sides / v_sides boundary mode from an existing 4-sided sheet
+  const seed = compileBarocad('box nb size=[40, 30, 10]\noffset_surface nb face=top d=0 as ns');
+  assert.equal(seed.ok, true);
+  if (seed.ok) {
+    const nsBrep = partBreps(seed.doc).find((e) => e.brep.source?.family === 'offset-surface')!.brep;
+    const edgeNames = nsBrep.edges.map((e) => e.name).filter((n): n is string => Boolean(n));
+    assert.equal(edgeNames.length, 4, `expected 4 boundary edges, got ${edgeNames.length}`);
+    // Opposite pairs: classify by midpoint X/Y span
+    const verts = new Map(nsBrep.vertices.map((v) => [v.id, v.point]));
+    const uEdges: string[] = [];
+    const vEdges: string[] = [];
+    for (const e of nsBrep.edges) {
+      const p0 = verts.get(e.vertices[0])!;
+      const p1 = verts.get(e.vertices[1])!;
+      if (Math.abs(p1[0] - p0[0]) > Math.abs(p1[1] - p0[1])) uEdges.push(e.name!);
+      else vEdges.push(e.name!);
+    }
+    const sidesSrc = [
+      'box nb size=[40, 30, 10]',
+      'offset_surface nb face=top d=0 as ns',
+      `network_surface patch_net u_sides=[ns:${JSON.stringify(uEdges[0])}, ns:${JSON.stringify(uEdges[1])}] v_sides=[ns:${JSON.stringify(vEdges[0])}, ns:${JSON.stringify(vEdges[1])}] tol=0.5`,
+    ].join('\n');
+    const vSides = verifyBarocadScript(sidesSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vSides.ok, true, vSides.errors.join('; '));
+  }
+});

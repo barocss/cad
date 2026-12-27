@@ -1955,3 +1955,43 @@ test('Wave 6C-2 direct shaping & G2 fillet validation refusals and prompt covera
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('continuity=g1|g2'), true);
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
 });
+
+test('Wave 6D-2 Class-A surfacing validation refusals and non-finite/degenerate guards', () => {
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    ['box b size=[20,20,20]\nseW s1 from [b]', /2 to 256 target bodies/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as f1\nseW s1 from [f1, f1]', /Duplicate target body/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as f1\noffset_surface b face=front d=0 as f2\nseW s1 from [f1, f2] tol=0', /tol must be a finite distance in \(0\.\.1\]/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as f1\noffset_surface b face=front d=0 as f2\nseW s1 from [f1, f2] tol=-0.1', /tol must be a finite distance in \(0\.\.1\]/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as f1\noffset_surface b face=front d=0 as f2\nseW s1 from [f1, f2] tol=2', /tol must be a finite distance in \(0\.\.1\]/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as f1\noffset_surface b face=front d=0 as f2\nseW s1 from [f1, f2] tol=1/0', /finite|division by zero/i],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as f1\noffset_surface b face=front d=0 as f2\nseW s1 from [f1, f2] open=false', /sew failed/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as f1\noffset_surface b face=bottom d=0 as f2\nseW s1 from [f1, f2] tol=0.01 open=true', /sew failed/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 d_bad=1', /Unknown option "d_bad" on offset_surface/],
+    ['box b size=[20,20,20]\noffset_surface b face=top faces=[top] d=2', /specify face or faces, not both/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=2 distance=3', /specify d or distance, not both/],
+    ['box b size=[20,20,20]\noffset_surface b face=missing d=2', /could not find face/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as s\ntrim_surface s plane=xy axis=z', /exactly one of plane=/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as s\ntrim_surface s normal=[0,0,0]', /non-zero vector/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as s\ntrim_surface s tool=s', /distinct from target/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as s\ntrim_surface s tool=b at=5', /at\/origin cannot be combined with tool=/],
+    ['box b size=[20,20,20]\noffset_surface b face=top d=0 as s\ntrim_surface s plane=xy keep=middle', /expected positive \| negative \| inside \| outside \| both/],
+    ['box b1 size=[20,20,10] at=[-20,0,0]\nbox b2 size=[20,20,10] at=[20,0,0]\noffset_surface b1 face=top d=0 as s1\noffset_surface b2 face=top d=0 as s2\nblend_surface br a=s1 edges_a=front b=s2 edges_b=back continuity=g3', /expected g0 \| g1 \| g2/],
+    ['box b1 size=[20,20,10] at=[-20,0,0]\nbox b2 size=[20,20,10] at=[20,0,0]\noffset_surface b1 face=top d=0 as s1\noffset_surface b2 face=top d=0 as s2\nblend_surface br a=s1 edges_a=front b=s2 edges_b=back bulge1=0.01', /bulge1 must be a finite number in \[0\.05\.\.4\]/],
+    ['box b1 size=[20,20,10] at=[-20,0,0]\noffset_surface b1 face=top d=0 as s1\nblend_surface br a=s1 edges_a=front b=s1 edges_b=front', /appears on both sides/],
+    ['network_surface n width=0 depth=40', /width must be finite in \(0\.\.10000\]/],
+    ['network_surface n width=40 depth=-10', /depth must be finite in \(0\.\.10000\]/],
+    ['network_surface n width=40 depth=40 twist=60', /twist must be a finite angle in \[-45\.\.45\]/],
+    ['network_surface n width=40 depth=40 u_samples=3', /u_samples must be an integer in \[5\.\.25\]/],
+    ['network_surface n width=40 depth=40 u_samples=12.5', /u_samples must be an integer in \[5\.\.25\]/],
+    ['network_surface n width=40 depth=40 mode=cubic', /expected smooth \| ruled/],
+    ['box b size=[20,20,10]\nnetwork_surface n width=40 u_sides=[b:top, b:bottom] v_sides=[b:left, b:right]', /not both/],
+    ['box b size=[20,20,10]\nnetwork_surface n u_sides=[b:top, b:bottom]', /both u_sides=\[\.\.\.\] and v_sides=\[\.\.\.\]/],
+    ['box b size=[20,20,10]\nnetwork_surface n u_sides=[b:top] v_sides=[b:left, b:right]', /at least 2 boundary curve entries/],
+    ['network_surface n tol=-0.1', /non-negative finite number/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+});
