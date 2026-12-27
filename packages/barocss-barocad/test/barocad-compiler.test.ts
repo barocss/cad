@@ -8080,3 +8080,124 @@ loft shin from [s0, s1, s2]${smoothOpt}
     assert.ok(decompileStudioDocToBarocad(rawDoc).includes('smooth=false'));
   }
 });
+
+test('#5673 regression & subassembly frame+gusset+end_cap preserves res.instances across round-trip', () => {
+  const aabb = (b: { readonly mesh: { readonly positions: ArrayLike<number> } }) => {
+    const p = b.mesh.positions;
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        min[k] = Math.min(min[k], p[i + k]);
+        max[k] = Math.max(max[k], p[i + k]);
+      }
+    }
+    return { min, max };
+  };
+  const maxAabbDelta = (
+    bs1: readonly { readonly mesh: { readonly positions: ArrayLike<number> } }[],
+    bs2: readonly { readonly mesh: { readonly positions: ArrayLike<number> } }[],
+  ): number => {
+    const b1 = bs1.map(aabb).sort((a, b) => (a.min[0] - b.min[0]) || (a.min[1] - b.min[1]) || (a.min[2] - b.min[2]));
+    const b2 = bs2.map(aabb).sort((a, b) => (a.min[0] - b.min[0]) || (a.min[1] - b.min[1]) || (a.min[2] - b.min[2]));
+    let md = 0;
+    for (let i = 0; i < b1.length; i++) {
+      for (let k = 0; k < 3; k++) {
+        md = Math.max(md, Math.abs(b1[i].min[k] - b2[i].min[k]), Math.abs(b1[i].max[k] - b2[i].max[k]));
+      }
+    }
+    return md;
+  };
+
+  // Exact #5673 minimal repro (translated) and rotated non-square variant
+  for (const [label, src] of [
+    ['5673_at', [
+      'part truss_sys at=[10,20,30]:',
+      '  frame truss path=[[0,0,0],[100,0,0],[100,80,0]] profile=rect size=[16, 16] wall=2 corner=miter',
+      '  gusset g1 on truss point=1 legs=[25,25] t=4',
+      '  end_cap ec1 on truss member=0 end=start fit=over t=3',
+    ].join('\n')],
+    ['5673_rot_nonsq', [
+      'part truss_sys at=[10,20,30] rot=[15,25,35]:',
+      '  frame truss path=[[0,0,0],[100,0,0],[100,80,0]] profile=rect size=[24, 12] wall=2 corner=miter',
+      '  gusset g1 on truss point=1 legs=[25,25] t=4',
+      '  end_cap ec1 on truss member=0 end=start fit=over t=3',
+    ].join('\n')],
+  ] as const) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, checkStepManifold: true });
+    assert.equal(v.ok, true, `${label} verify failed: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, 4);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-12, `${label} volErr=${v.roundTripVolRelErr}`);
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true);
+    if (c1.ok) {
+      const bodyKeys = Object.keys(c1.doc.bodies ?? {});
+      assert.ok(bodyKeys.some((k) => k.endsWith('_part0')) && bodyKeys.some((k) => k.endsWith('_part1')), bodyKeys.join(','));
+      assert.ok(!bodyKeys.some((k) => k.endsWith('_negative') || k.endsWith('_positive')), bodyKeys.join(','));
+      const d1 = decompileStudioDocToBarocad(c1.doc);
+      const c2 = compileBarocad(d1);
+      assert.equal(c2.ok, true, `${label} recompile failed:\n${d1}`);
+      if (c2.ok) assert.ok(maxAabbDelta(c1.evalResult!.bodies, c2.evalResult!.bodies) <= 1e-5);
+    }
+  }
+
+  // Nested subassembly containing transformed part with frame + gusset + end_cap preserves res.instances (6 -> 6)
+  for (const [label, src, expectedApps] of [
+    ['subasm_frame_instances', [
+      'part truss_sys at=[10,20,30] rot=[0,0,30]:',
+      '  frame truss path=[[0,0,0],[100,0,0],[100,80,0]] profile=rect size=[16, 16] wall=2 corner=miter',
+      '  gusset g1 on truss point=1 legs=[25,25] t=4',
+      '  end_cap ec1 on truss member=0 end=start fit=over t=3',
+      'subassembly bay:',
+      '  place truss_sys as t1 at=[0,0,0]',
+      '  place truss_sys as t2 at=[0,0,100]',
+      'place bay as b1 at=[0,0,0]',
+      'place bay as b2 at=[200,0,0] rot=[0,0,45]',
+    ].join('\n'), 0],
+    ['subasm_frame_instances_materials', [
+      'material steel base="#708090" metalness=0.8 roughness=0.3',
+      'part truss_sys at=[10,20,30]:',
+      '  frame truss path=[[0,0,0],[100,0,0],[100,80,0]] profile=rect size=[16, 16] wall=2 corner=miter material=steel',
+      '  gusset g1 on truss point=1 legs=[25,25] t=4 color="#ffaa00"',
+      '  end_cap ec1 on truss member=0 end=start fit=over t=3 color="#222222"',
+      'subassembly bay:',
+      '  place truss_sys as t1 at=[0,0,0]',
+      '  place truss_sys as t2 at=[0,0,100]',
+      'place bay as b1 at=[0,0,0]',
+      'place bay as b2 at=[200,0,0] rot=[0,0,45]',
+    ].join('\n'), 8],
+    ['subasm_frame_instances_shifted_gusset', [
+      'part truss_sys at=[10,20,30] rot=[0,0,30]:',
+      '  frame truss path=[[0,0,0],[100,0,0],[100,80,0]] profile=rect size=[16, 16] wall=2 corner=miter',
+      '  gusset g1 on truss point=1 legs=[25,25] t=4',
+      '  end_cap ec1 on truss member=0 end=start fit=over t=3',
+      '  transform g1 at=[0,0,5]',
+      'subassembly bay:',
+      '  place truss_sys as t1 at=[0,0,0]',
+      '  place truss_sys as t2 at=[0,0,100]',
+      'place bay as b1 at=[0,0,0]',
+      'place bay as b2 at=[200,0,0] rot=[0,0,45]',
+    ].join('\n'), 0],
+  ] as const) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile1 failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.instances.length, 6, `${label} initial instances`);
+    const vol1 = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const d1 = decompileStudioDocToBarocad(c1.doc);
+    assert.match(d1, /^subassembly bay:/m, `${label} expected subassembly bay:\n${d1}`);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true, `${label} recompile failed:\n${d1}\n${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (!c2.ok) continue;
+    assert.equal(c2.instances.length, 6, `${label} round-trip instances:\n${d1}`);
+    assert.deepEqual(
+      c2.instances.map((x) => `${x.templateName}:${x.instanceName}`).sort(),
+      c1.instances.map((x) => `${x.templateName}:${x.instanceName}`).sort(),
+    );
+    assert.equal(c2.evalResult!.bodies.length, 16, `${label} body count`);
+    assert.equal(Object.keys(c2.doc.render?.appearances ?? {}).length, expectedApps, `${label} appearance count`);
+    const vol2 = c2.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(Math.abs(vol1 - vol2) / Math.max(1e-6, vol1) <= 1e-12, `${label} vol mismatch: ${vol1} vs ${vol2}`);
+    assert.ok(maxAabbDelta(c1.evalResult!.bodies, c2.evalResult!.bodies) <= 1e-5, `${label} AABB drift`);
+  }
+});
