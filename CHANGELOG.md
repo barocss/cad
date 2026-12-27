@@ -4,6 +4,17 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.119] - 2026-12-27
+
+### Added (`@barocss/cad-model`, `@barocss/cad-parts`)
+- **End-to-End Gear & Rack Pressure Angle `α` (`12°..35°`) (#5604, refs barocss/cad-studio#1531)**: Forwarded `pressureAngle` across `gear`, `internal-gear`, `bevel-gear`, and `rack` (node schema, feature specs, primitive builders, `editFields`, recursive cycle-safe `pressureAngleOf` mesh-chain inheritance in lowering and center-distance helpers), omitting default `20°` for byte-identical documents.
+
+### Fixed (`@barocss/cad-parts`, `@barocss/cad-model`)
+- **Non-20° Rack & Internal Gear Math, Default Fillet Radius Cap, and Non-Finite / Negative-`rhoMax` Guards (#5604)**: Enabled `12°..35°` in `gear-rack.ts`, replaced hardcoded `tan(20°)` in `gear-internal.ts` `spaceSpecOf`, capped omitted default `toolTipRadius`/`rootFilletRadius` at `0.8 * rhoMax` when `0.38 * m >= rhoMax` (exact `0.38 * m` preserved at `20°`), guarded `rhoMax <= 0` with `SELF_INTERSECTION`, preserved non-finite `pa` in `primitives.ts`, and replaced `?? 20` with explicit `=== undefined` checks across all 4 gear modules so JSON-serialized `null` is rejected cleanly.
+
+### Chore
+- **CI Provider Manifest & Timing Budgets (#5602)**: Synced physics provider manifest and CI timing budgets for `barocad`/`plm-streaming`.
+
 ## [0.5.118] - 2026-12-26
 
 ### Added (`@barocss/cad`, `@barocss/cad-model`)
