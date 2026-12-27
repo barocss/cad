@@ -6030,6 +6030,8 @@ test('Wave 5A surfaces & SubD: aerodynamic loft/extrude/revolve/patch/thicken/ca
   assert.match(dsl, /surface_revolve /);
   assert.match(dsl, /surface_patch /);
   assert.match(dsl, /thicken /);
+  assert.match(dsl, /dir=in\b/);
+  assert.doesNotMatch(dsl, /dir=reverse\b/);
   assert.match(dsl, /cap /);
   assert.match(dsl, /subd_box /);
   const rt = compileBarocad(dsl);
@@ -6126,7 +6128,7 @@ test('Wave 5B structural frames (rect/round/ibeam/channel/angle, gusset, end_cap
 
   // Round-trip parity on gantry + gusset + end_cap
   const gantryDsl = decompileStudioDocToBarocad(res.doc);
-  assert.match(gantryDsl, /frame /);
+  assert.match(gantryDsl, /^frame gantry .* material=mat_\d+/m);
   assert.match(gantryDsl, /gusset /);
   assert.match(gantryDsl, /end_cap /);
   const rt = compileBarocad(gantryDsl);
@@ -6491,9 +6493,14 @@ test('Assembly clearance & interference: clearance()/interference() check querie
     }
   }
 
+  // Prompt parity checks (#5636)
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[size=[w,h](rect/angle)|[h,w](ibeam/channel)|od=<e>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[dir=both|out|in]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+
   // (c) Multi-member frame name preserved and remapped across decompile -> recompile check
   const frameCheck = compileBarocad([
-    'frame f1 path=[[0,0,0],[200,0,0],[200,200,0]] profile=rect size=[20,20] wall=2 corner=miter',
+    'frame f1 path=[[0,0,0],[200,0,0],[200,200,0]] profile=rect size=[20,20] wall=2 corner=miter color="#ff5500"',
     'box b1 size=[20, 20, 20] at=[100, 0, 0]',
     'check clearance(f1, b1) == 0mm',
   ].join('\n'));
@@ -6502,7 +6509,7 @@ test('Assembly clearance & interference: clearance()/interference() check querie
     assert.equal(frameCheck.checks[0].passed, true);
     assert.equal(frameCheck.checks[0].lhs, 0);
     const frameDsl = decompileStudioDocToBarocad(frameCheck.doc);
-    assert.match(frameDsl, /^frame f1 /m);
+    assert.match(frameDsl, /^frame f1 .* color="#ff5500"/m);
     assert.match(frameDsl, /check clearance\(f1, b1\) == 0mm/);
     const frameRt = compileBarocad(frameDsl);
     assert.equal(frameRt.ok, true, frameRt.ok ? '' : frameRt.errors.join('; '));
@@ -6510,6 +6517,39 @@ test('Assembly clearance & interference: clearance()/interference() check querie
       assert.equal(frameRt.checks[0].passed, true);
       assert.equal(frameRt.checks[0].lhs, 0);
     }
+  }
+
+  // (d) maxDistanceMm AABB broadphase skip omits far pairs while preserving full-pair default (#5636)
+  const spaced = compileBarocad([
+    'box a size=[10, 10, 10] at=[0, 0, 0]',
+    'box b size=[10, 10, 10] at=[11, 0, 0]',
+    'box c size=[10, 10, 10] at=[100, 0, 0]',
+  ].join('\n'));
+  assert.equal(spaced.ok, true);
+  if (spaced.ok) {
+    const fullRep = analyzeBarocadAssemblyClearance(spaced);
+    assert.equal(fullRep.pairs.length, 3);
+    assert.ok(fullRep.minClearanceMm !== null && Math.abs(fullRep.minClearanceMm - 1) < 1e-3);
+    const nearRep = analyzeBarocadAssemblyClearance(spaced, { maxDistanceMm: 2 });
+    assert.equal(nearRep.pairs.length, 1);
+    assert.equal(nearRep.pairs[0].bodyA, 'a');
+    assert.equal(nearRep.pairs[0].bodyB, 'b');
+    assert.ok(nearRep.minClearanceMm !== null && Math.abs(nearRep.minClearanceMm - 1) < 1e-3);
+    const noneRep = analyzeBarocadAssemblyClearance(spaced, { maxDistanceMm: 0.5 });
+    assert.equal(noneRep.pairs.length, 0);
+    assert.equal(noneRep.minClearanceMm, null);
+    assert.equal(noneRep.hasInterference, false);
+  }
+  const touching = compileBarocad([
+    'box a size=[10, 10, 10] at=[0, 0, 0]',
+    'box b size=[10, 10, 10] at=[10, 0, 0]',
+    'box c size=[10, 10, 10] at=[50, 0, 0]',
+  ].join('\n'));
+  assert.equal(touching.ok, true);
+  if (touching.ok) {
+    const touchOnly = analyzeBarocadAssemblyClearance(touching, { maxDistanceMm: 0 });
+    assert.equal(touchOnly.pairs.length, 1);
+    assert.equal(touchOnly.pairs[0].status, 'touching');
   }
 });
 

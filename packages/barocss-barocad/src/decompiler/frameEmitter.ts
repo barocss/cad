@@ -15,6 +15,7 @@ interface FrameDecompileContext {
     at: [number, number, number];
   };
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
+  readonly appearanceSuffixFor?: (idx: number, side?: 'solid' | `part${number}`) => string;
 }
 
 function formatFrameSectionArgs(section: MemberSection, params: Readonly<Record<string, number>>): string | null {
@@ -83,7 +84,7 @@ export function tryDecompileFrameNode(
   ctx: FrameDecompileContext,
   lines: string[],
 ): boolean {
-  const { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain, lookSuffixFor } = ctx;
+  const { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain, lookSuffixFor, appearanceSuffixFor } = ctx;
 
   if (node.kind === 'frame') {
     if (node.follows || node.bends?.length || node.overrides?.length || node.trims?.length) {
@@ -99,7 +100,9 @@ export function tryDecompileFrameNode(
       const part0Meta = doc.bodies?.[part0Key];
       const baseName = part0Meta?.name ? part0Meta.name.replace(/_1$/, '') : undefined;
       id = sanitizeId(baseName, usedIds, `body_${terminalIdx}`);
-      suffix = part0Meta?.color && /^#[0-9a-fA-F]{3,8}$/.test(part0Meta.color) ? ` color="${part0Meta.color}"` : '';
+      suffix = appearanceSuffixFor
+        ? appearanceSuffixFor(terminalIdx, 'part0')
+        : (part0Meta?.color && /^#[0-9a-fA-F]{3,8}$/.test(part0Meta.color) ? ` color="${part0Meta.color}"` : '');
       if (baseName) {
         const pushId = (prefix: string): void => {
           if (partPrefixToBodyId && !partPrefixToBodyId.has(prefix)) partPrefixToBodyId.set(prefix, id);
