@@ -1,5 +1,6 @@
 // Edit fields for gears, bearings, shafts, linkages, cams, and COTS hardware.
-import { dimNumber, type ModelNode } from '../doc/types';
+import { dimNumber, ISO_FASTENER_DIMS, type ModelNode } from '../doc/types';
+import { unwrapTransformNodeIndex } from '../doc/graph';
 import type { BearingAssemblyInput } from '../engine/bearingContext';
 import { helixOf } from '../engine/part';
 import { EMPTY_DIM_CONTEXT, makeNumberAdder, replace, type EditScope, type Nodes, type RawEditField } from './editFieldContext';
@@ -900,8 +901,16 @@ export function editFieldsMachineElements(
     }
     case 'worm': {
       const g = (n: ModelNode) => n as typeof node;
+      if (!node.mesh) {
+        number('m', 'Axial module', 'mm', (n, ctx) => ctx.num(g(n).module ?? 2), (n, v) => ({ ...g(n), module: v }));
+        number('d1', 'Reference Ø', 'mm', (n, ctx) => ctx.num(g(n).diameter ?? 20), (n, v) => ({ ...g(n), diameter: v }));
+        out.push({ kind: 'choice', key: 'hand', label: 'Hand', options: HAND_RIGHT_LEFT_OPTIONS, get: n => self<typeof node>(n).hand ?? 'right', set: (n, v) => replace(n, i, { ...self<typeof node>(n), hand: v as 'right' | 'left' }) });
+      }
       number('starts', 'Starts', undefined, n => g(n).starts, (n, v) => ({ ...g(n), starts: Math.max(1, Math.min(4, Math.round(v))) }));
-      const throated = (n: Nodes) => n[self<typeof node>(n).mesh.gear]?.kind === 'worm-wheel';
+      const throated = (n: Nodes) => {
+        const m = self<typeof node>(n).mesh;
+        return !!m && n[unwrapTransformNodeIndex(n, m.gear)]?.kind === 'worm-wheel';
+      };
       out.push({
         kind: 'choice', key: 'form', label: 'Worm form', options: throated(nodes)
           ? [{ value: 'ZA', label: 'ZA · throated wheel' }]
@@ -912,8 +921,62 @@ export function editFieldsMachineElements(
       number('L', 'Length', 'mm', (n, ctx) => ctx.num(g(n).length), (n, v) => ({ ...g(n), length: v }));
       number('bore', 'Bore', 'mm', (n, ctx) => ctx.num(g(n).bore ?? 0), (n, v) => ({ ...g(n), bore: v }));
       number('ds', 'Thinner by (axial)', 'mm', (n, ctx) => ctx.num(g(n).thicknessReduction ?? 0), (n, v) => ({ ...g(n), thicknessReduction: v }));
-      number('dir', 'Direction', '°', n => g(n).mesh.direction ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh, direction: v } }));
-      number('ph', 'Phase', '°', n => g(n).mesh.phase ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh, phase: v } }));
+      if (!node.mesh) {
+        number('x', 'Centre X', 'mm', n => g(n).center?.[0] ?? 0, (n, v) => ({ ...g(n), center: [v, g(n).center?.[1] ?? 0] as [number, number] }));
+        number('y', 'Centre Y', 'mm', n => g(n).center?.[1] ?? 0, (n, v) => ({ ...g(n), center: [g(n).center?.[0] ?? 0, v] as [number, number] }));
+        number('z', 'At Z', 'mm', (n, ctx) => ctx.num(g(n).from ?? 0), (n, v) => { const next = { ...g(n) }; if (v) next.from = v; else delete next.from; return next; });
+        number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => ({ ...g(n), rotation: v }));
+      } else {
+        number('dir', 'Direction', '°', n => g(n).mesh!.direction ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh!, direction: v } }));
+        number('ph', 'Phase', '°', n => g(n).mesh!.phase ?? 0, (n, v) => ({ ...g(n), mesh: { ...g(n).mesh!, phase: v } }));
+      }
+      return out;
+    }
+    case 'bolt': {
+      const g = (n: ModelNode) => n as typeof node;
+      const sizes = Object.keys(ISO_FASTENER_DIMS).map(value => ({ value, label: value }));
+      out.push({ kind: 'choice', key: 'size', label: 'Size', options: sizes, get: n => self<typeof node>(n).size, set: (n, v) => replace(n, i, { ...self<typeof node>(n), size: v }) });
+      number('length', 'Length', 'mm', (n, ctx) => ctx.num(g(n).length), (n, v) => ({ ...g(n), length: v }));
+      out.push({
+        kind: 'choice', key: 'head', label: 'Head',
+        options: [{ value: 'hex', label: 'Hex' }, { value: 'socket', label: 'Socket cap' }, { value: 'button', label: 'Button' }],
+        get: n => self<typeof node>(n).head ?? 'hex',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), head: v as 'hex' | 'socket' | 'button' }),
+      });
+      out.push({
+        kind: 'choice', key: 'modelled', label: 'Thread',
+        options: [{ value: 'false', label: 'Smooth' }, { value: 'true', label: 'Helical' }],
+        get: n => self<typeof node>(n).modelled ? 'true' : 'false',
+        set: (n, v) => {
+          const next = { ...self<typeof node>(n) };
+          if (v === 'true') next.modelled = true; else delete next.modelled;
+          return replace(n, i, next);
+        },
+      });
+      number('x', 'Centre X', 'mm', n => g(n).center?.[0] ?? 0, (n, v) => ({ ...g(n), center: [v, g(n).center?.[1] ?? 0] as [number, number] }));
+      number('y', 'Centre Y', 'mm', n => g(n).center?.[1] ?? 0, (n, v) => ({ ...g(n), center: [g(n).center?.[0] ?? 0, v] as [number, number] }));
+      number('z', 'At Z', 'mm', (n, ctx) => ctx.num(g(n).from ?? 0), (n, v) => { const next = { ...g(n) }; if (v) next.from = v; else delete next.from; return next; });
+      number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => { const next = { ...g(n) }; if (v) next.rotation = v; else delete next.rotation; return next; });
+      return out;
+    }
+    case 'nut': {
+      const g = (n: ModelNode) => n as typeof node;
+      const sizes = Object.keys(ISO_FASTENER_DIMS).map(value => ({ value, label: value }));
+      out.push({ kind: 'choice', key: 'size', label: 'Size', options: sizes, get: n => self<typeof node>(n).size, set: (n, v) => replace(n, i, { ...self<typeof node>(n), size: v }) });
+      out.push({
+        kind: 'choice', key: 'modelled', label: 'Thread',
+        options: [{ value: 'false', label: 'Smooth' }, { value: 'true', label: 'Helical' }],
+        get: n => self<typeof node>(n).modelled ? 'true' : 'false',
+        set: (n, v) => {
+          const next = { ...self<typeof node>(n) };
+          if (v === 'true') next.modelled = true; else delete next.modelled;
+          return replace(n, i, next);
+        },
+      });
+      number('x', 'Centre X', 'mm', n => g(n).center?.[0] ?? 0, (n, v) => ({ ...g(n), center: [v, g(n).center?.[1] ?? 0] as [number, number] }));
+      number('y', 'Centre Y', 'mm', n => g(n).center?.[1] ?? 0, (n, v) => ({ ...g(n), center: [g(n).center?.[0] ?? 0, v] as [number, number] }));
+      number('z', 'At Z', 'mm', (n, ctx) => ctx.num(g(n).from ?? 0), (n, v) => { const next = { ...g(n) }; if (v) next.from = v; else delete next.from; return next; });
+      number('rot', 'Rotation', '°', n => g(n).rotation ?? 0, (n, v) => { const next = { ...g(n) }; if (v) next.rotation = v; else delete next.rotation; return next; });
       return out;
     }
     case 'bevel-gear': {

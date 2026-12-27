@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateDoc, type BodyResult } from '../src/engine/evaluate';
-import { emptyDoc, rectanglePart, withNode, type StudioDoc } from '../src/engine/doc';
+import { emptyDoc, featureLabel, rectanglePart, withNode, type ModelNode, type StudioDoc } from '../src/engine/doc';
+import { editFields } from '../src/app/editFields';
 import { commands, type Ctx } from '../src/app/commands';
 import { threadLines, threadsOf } from '../src/app/threads';
 import { SAMPLE_SIZES, withSampleRows } from './person-file';
@@ -34,4 +35,41 @@ test('a bolt’s shank has rings just outside it, its nut just inside its bore; 
   const nut = rings(threadLines(t, byName('Nut')!.mesh), 0, 0);
   assert.ok(nut.count >= 5 && nut.rMax < 4, `${nut.count} rings, r ≤ ${nut.rMax}`);
   assert.equal(threadLines(t, byName('Washer')!.mesh).length, 0);
+});
+
+test('native bolt and nut ModelNodes evaluate across hex/socket/button × smooth/helical, support editFields/labels, and refuse bad inputs', () => {
+  const cases: readonly { node: ModelNode; label: RegExp; checkHelix?: boolean }[] = [
+    { node: { kind: 'bolt', size: 'M6', length: 16, head: 'hex', modelled: true }, label: /Bolt M6 hex × 16 \(modelled\)/, checkHelix: true },
+    { node: { kind: 'bolt', size: 'M6', length: 16, head: 'socket', modelled: true, center: [5, -3], from: 4, rotation: 30 }, label: /Bolt M6 socket × 16 \(modelled\)/ },
+    { node: { kind: 'bolt', size: 'M8', length: 18, head: 'button', modelled: true }, label: /Bolt M8 button × 18 \(modelled\)/ },
+    { node: { kind: 'bolt', size: 'M6', length: 16, head: 'socket', modelled: false }, label: /Bolt M6 socket × 16$/ },
+    { node: { kind: 'nut', size: 'M6', modelled: true, rotation: 15 }, label: /Nut M6 \(modelled\)/ },
+    { node: { kind: 'nut', size: 'M6', modelled: false }, label: /Nut M6$/ },
+  ];
+  for (const tc of cases) {
+    const doc = withNode(emptyDoc(), tc.node);
+    assert.match(featureLabel(tc.node, 0, doc.nodes), tc.label);
+    const fields = editFields(doc.nodes, 0);
+    assert.ok(fields.some(f => f.key === 'size') && fields.some(f => f.key === 'modelled'));
+    if (tc.node.kind === 'bolt') assert.ok(fields.some(f => f.key === 'head') && fields.some(f => f.key === 'length'));
+    const res = evaluateDoc(doc, 1);
+    assert.equal(res.ok, true, `${JSON.stringify(tc.node)}: ${res.ok ? '' : res.error.detail}`);
+    if (!res.ok) continue;
+    assert.equal(res.bodies.length, 1);
+    assert.ok((res.bodies[0].volume ?? 0) > 0);
+  }
+  const smoothSocket = evaluateDoc(withNode(emptyDoc(), { kind: 'bolt', size: 'M6', length: 16, head: 'socket', modelled: false }), 1);
+  const helixSocket = evaluateDoc(withNode(emptyDoc(), { kind: 'bolt', size: 'M6', length: 16, head: 'socket', modelled: true }), 1);
+  assert.ok(smoothSocket.ok && helixSocket.ok);
+  assert.ok(helixSocket.bodies[0].volume! < smoothSocket.bodies[0].volume!, 'helical thread groove reduces shank volume vs nominal cylinder');
+
+  for (const bad of [
+    { kind: 'bolt' as const, size: 'M99', length: 16 },
+    { kind: 'bolt' as const, size: 'M6', length: NaN },
+    { kind: 'bolt' as const, size: 'M6', length: 0 },
+    { kind: 'nut' as const, size: 'M7', from: Infinity },
+  ]) {
+    const res = evaluateDoc(withNode(emptyDoc(), bad), 1);
+    assert.equal(res.ok, false, `expected refusal for ${JSON.stringify(bad)}`);
+  }
 });

@@ -12,6 +12,7 @@ import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEm
 import { featureId } from '../doc/ids';
 import { refusal } from './refusal';
 import { current, library, params, id, ref, expectOf, textValue, resolveFeatureDims, placementOf } from './partConversionState';
+import { boltFeatures, nutFeatures } from './partFastenerLowering';
 import { featureOf } from './partFeatureMechanical';
 
 function textSnap(point: [number, number, number]): [number, number, number] {
@@ -215,6 +216,8 @@ export function featuresOf(node: ModelNode, index: number, available: number = C
   if (node.kind === 'mesh') return [featureOf(node, index, current)];
   if (node.kind === 'text') return textFeatures(node, index, available);
   if (node.kind === 'text-relief') return textReliefFeatures(node, index, available);
+  if (node.kind === 'bolt') return boltFeatures(node, index, available);
+  if (node.kind === 'nut') return nutFeatures(node, index, available);
   if (node.kind === 'surface-emboss' && node.text !== undefined) return surfaceEmbossTextFeatures(node, index, available);
   if (node.kind === 'library') return [...node.features, ...placementOf(node), resolveFeatureDims(featureOf(node, index, current))];
   if (node.kind !== 'hole' || !node.pattern || node.pattern.count <= 1) return [resolveFeatureDims(featureOf(node, index, current))];

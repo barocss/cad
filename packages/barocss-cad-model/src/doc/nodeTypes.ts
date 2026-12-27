@@ -1752,7 +1752,9 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'keyway'; parent: BodyRef; face: string; width: Dim; depth: Dim; angle?: number }
   | { kind: 'retaining-ring'; shaft: number; groove: number; thickness: number; outerDiameter: number; row?: string }
   | { kind: 'pin'; shaft: number; hole: number; diameter?: number; length?: number; fit?: boolean }
-  | { kind: 'worm'; starts: number; form: 'ZI' | 'ZA'; length: Dim; bore?: Dim; thicknessReduction?: Dim; mesh: BevelMesh; generator: 'worm@0' }
+  | { kind: 'worm'; starts: number; form: 'ZI' | 'ZA'; length: Dim; bore?: Dim; thicknessReduction?: Dim; mesh?: BevelMesh; module?: Dim; diameter?: Dim; hand?: 'right' | 'left'; center?: [number, number]; from?: number; rotation?: number; generator: 'worm@0' }
+  | { kind: 'bolt'; size: string; length: Dim; head?: 'hex' | 'socket' | 'button'; modelled?: boolean; center?: [number, number]; from?: Dim; rotation?: number; made?: Made }
+  | { kind: 'nut'; size: string; modelled?: boolean; center?: [number, number]; from?: Dim; rotation?: number; made?: Made }
   | { kind: 'gear'; module: Dim; helixAngle?: number; hand?: 'right' | 'left'; teeth: number; faceWidth: Dim; pressureAngle?: number; profileShift?: number; bore?: Dim; thicknessReduction?: Dim; center: [number, number]; from?: number; rotation?: number; mesh?: GearMesh; generator: 'spur-gear@0' | 'spur-gear@1'; toolTipRadius?: Dim }
   | { kind: 'subd'; name: string; cage: { positions: number[]; faces: number[][]; creases?: [number, number][]; weightedCreases?: { edge: [number, number]; sharpness: number }[] }; steps?: 1 | 2; mirror?: 'x' | 'y' | 'z'; made?: Made }
   | { kind: 'sew'; names: string[]; surfaces?: { degreeU: number; degreeV: number; knotsU: number[]; knotsV: number[]; controlPoints: [number, number, number][][]; weights: number[][] }[]; targets?: BodyRef[]; tolerance?: number; allowOpenShell?: boolean }
@@ -1789,6 +1791,32 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'fit-mesh-section'; target: BodyRef; plane?: 'xy' | 'xz' | 'yz' | DocPlane; planeRef?: number; offset?: Dim; lineTolerance?: number; arcTolerance?: number; minCircleVertices?: number }
   | { kind: 'blind-drill-hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; depth: Dim; face: string; pointAngle?: number }
   | { kind: 'hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; axis?: Axis; side?: 'min' | 'max'; depth?: Dim; thread?: string; pattern?: HolePattern; made?: Made; face?: string; counterbore?: { diameter: Dim; depth: Dim }; countersink?: number; countersinkAngle?: number; csk?: number; plane?: DocPlane; planeRef?: number; fromObject?: TerminationBoundaryNode; to?: 'through' | TerminationBoundaryNode; far?: HoleFarSeatNode };
+
+export interface IsoFastenerDims {
+  readonly d: number;
+  readonly pitch: number;
+  readonly s: number; // ISO 4017/4032 across flats
+  readonly k: number; // ISO 4017 hex head height
+  readonly m: number; // ISO 4032 hex nut height
+  readonly dk: number; // ISO 4762 socket cap head diameter
+  readonly ks: number; // ISO 4762 socket cap head height
+  readonly socket: number; // ISO 4762 hex socket across flats
+  readonly bdk: number; // ISO 7380 button head diameter
+  readonly bk: number; // ISO 7380 button head height
+  readonly bsocket: number; // ISO 7380 hex socket across flats
+}
+
+export const ISO_FASTENER_DIMS: Readonly<Record<string, IsoFastenerDims>> = Object.freeze({
+  M3: Object.freeze({ d: 3, pitch: 0.5, s: 5.5, k: 2.0, m: 2.4, dk: 5.5, ks: 3.0, socket: 2.5, bdk: 5.7, bk: 1.65, bsocket: 2.0 }),
+  M4: Object.freeze({ d: 4, pitch: 0.7, s: 7.0, k: 2.8, m: 3.2, dk: 7.0, ks: 4.0, socket: 3.0, bdk: 7.6, bk: 2.2, bsocket: 2.5 }),
+  M5: Object.freeze({ d: 5, pitch: 0.8, s: 8.0, k: 3.5, m: 4.7, dk: 8.5, ks: 5.0, socket: 4.0, bdk: 9.5, bk: 2.75, bsocket: 3.0 }),
+  M6: Object.freeze({ d: 6, pitch: 1.0, s: 10.0, k: 4.0, m: 5.2, dk: 10.0, ks: 6.0, socket: 5.0, bdk: 10.5, bk: 3.3, bsocket: 4.0 }),
+  M8: Object.freeze({ d: 8, pitch: 1.25, s: 13.0, k: 5.3, m: 6.8, dk: 13.0, ks: 8.0, socket: 6.0, bdk: 14.0, bk: 4.4, bsocket: 5.0 }),
+  M10: Object.freeze({ d: 10, pitch: 1.5, s: 16.0, k: 6.4, m: 8.4, dk: 16.0, ks: 10.0, socket: 8.0, bdk: 17.5, bk: 5.5, bsocket: 6.0 }),
+  M12: Object.freeze({ d: 12, pitch: 1.75, s: 18.0, k: 7.5, m: 10.8, dk: 18.0, ks: 12.0, socket: 10.0, bdk: 21.0, bk: 6.6, bsocket: 8.0 }),
+  M16: Object.freeze({ d: 16, pitch: 2.0, s: 24.0, k: 10.0, m: 14.8, dk: 24.0, ks: 16.0, socket: 14.0, bdk: 28.0, bk: 8.8, bsocket: 10.0 }),
+  M20: Object.freeze({ d: 20, pitch: 2.5, s: 30.0, k: 12.5, m: 18.0, dk: 30.0, ks: 20.0, socket: 17.0, bdk: 35.0, bk: 11.0, bsocket: 12.0 }),
+});
 
 /** A fillet's section between its contacts (R10.5b, D103): a conic of rho in (0, 1), or G2 (tension in (0, 1), default 0.5). */
 export type FilletSection = { kind: 'conic'; rho: number } | { kind: 'g2'; tension?: number };

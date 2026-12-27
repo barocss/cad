@@ -501,6 +501,8 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'rod-end': return `Rod End Ø${n(node.boreDiameter)} · ${node.shankStyle === 'female' ? 'Female' : 'Male'}`;
     case 'worm-wheel': return `Throated worm wheel m_x${n(node.module)} z${node.teeth}`;
     case 'worm': { const w = wormOf(node, nodes); return `Worm ${node.form} m_x${w ? fmt(+w.mx.toFixed(4)) : '?'} ×${node.starts}${w ? ` Ø${fmt(+w.d1.toFixed(3))}` : ''}`; }
+    case 'bolt': return `Bolt ${node.size} ${node.head ?? 'hex'} × ${n(node.length)}${node.modelled ? ' (modelled)' : ''}`;
+    case 'nut': return `Nut ${node.size}${node.modelled ? ' (modelled)' : ''}`;
     case 'bevel-gear': { const t = bevelTeeth(node, nodes), spiral = bevelSpiral(node, nodes); return `${spiral ? 'Spiral bevel gear' : 'Bevel gear'} m${n(node.module)} z${t.teeth}/${t.mateTeeth}${spiral ? ' (ideal model)' : ''}`; }
     case 'internal-gear': return `${node.helixAngle ? 'Helical internal gear mn' : 'Internal gear m'}${n(node.module)} z${node.teeth}`;
     case 'gear': return `${node.helixAngle || (node.mesh && nodes && helical(nodes, node.mesh.gear)) ? 'Helical gear mn' : 'Spur gear m'}${n(node.module)} z${node.teeth}`;

@@ -217,3 +217,27 @@ test('the part model: K1\'s wheel (a helical spur gear at γ) and its worm by me
   close(brepMassProperties(back, 1).volume, brepMassProperties(brep, 1).volume, 1e-6 * brepMassProperties(brep, 1).volume, 'round trip'); assert.ok(back.faces.some(f => f.name === 's.flankL#1')); assert.equal(checkBrep(back).valid, true);
   t.diagnostic(rows.join('; '));
 });
+
+test('wrapped rigid helical wheel aligns worm in world space and standalone worm requires hand', () => {
+  const D = f => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: f });
+  const gamma = Math.atan(2 * 3 / 44) * 180 / Math.PI;
+  const snap = evaluateCadPart(D([
+    { id: 'g0', kind: 'spur-gear', normalModule: 3 * Math.cos(gamma * Math.PI / 180), helixAngle: gamma, hand: 'right', teeth: 30, faceWidth: 24 },
+    { id: 'gr', kind: 'rotate', target: 'g0', axis: 'x', angle: 90 },
+    { id: 'g', kind: 'translate', target: 'gr', offset: [15, 25, -10] },
+    { id: 'w', kind: 'worm', starts: 2, length: 50, form: 'ZA', mesh: { gear: 'g', direction: 0 } },
+  ]));
+  const w = outputOf(snap, 'w'), pw = w.wormPlacement;
+  assert.ok(pw, 'worm placement');
+  // rotateX(+90) sends local +Z -> (0, -1, 0), local +X -> (1, 0, 0), local +Y -> (0, 0, 1).
+  // Mid-point local (a, 0, b/2) = (67, 0, 12) -> world (15+67, 25-12, -10) = (82, 13, -10); axis local (0, 1, 0) -> world (0, 0, 1).
+  const mid = [0, 1, 2].map(i => pw.origin[i] + pw.axis[i] * 25);
+  close(mid[0], 82, 1e-9, 'world mid x');
+  close(mid[1], 13, 1e-9, 'world mid y');
+  close(mid[2], -10, 1e-9, 'world mid z');
+  close(pw.axis[0], 0, 1e-12, 'world axis x');
+  close(pw.axis[1], 0, 1e-12, 'world axis y');
+  close(pw.axis[2], 1, 1e-12, 'world axis z');
+  assert.equal(checkOutput(w).valid, true);
+  assert.throws(() => evaluateCadPart(D([{ id: 'w', kind: 'worm', axialModule: 2, starts: 1, diameter: 20, length: 30, form: 'ZA' }])), e => (e.details?.category ?? e.code) === 'INPUT' && /hand/.test(e.message));
+});

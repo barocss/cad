@@ -1,4 +1,4 @@
-import type { LoopSegment, ModelNode, StudioDoc } from '@barocss/cad-model/doc';
+import { ISO_FASTENER_DIMS, type IsoFastenerDims, type LoopSegment, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
   evalAngleExpr,
@@ -14,32 +14,6 @@ import {
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
 
 export type BarocadBearingRow = NonNullable<StudioDoc['bearings']>['rows'][number];
-
-interface IsoFastenerDims {
-  readonly d: number;
-  readonly pitch: number;
-  readonly s: number; // ISO 4017/4032 across flats
-  readonly k: number; // ISO 4017 hex head height
-  readonly m: number; // ISO 4032 hex nut height
-  readonly dk: number; // ISO 4762 socket cap head diameter
-  readonly ks: number; // ISO 4762 socket cap head height
-  readonly socket: number; // ISO 4762 hex socket across flats
-  readonly bdk: number; // ISO 7380 button head diameter
-  readonly bk: number; // ISO 7380 button head height
-  readonly bsocket: number; // ISO 7380 hex socket across flats
-}
-
-const ISO_FASTENERS: Readonly<Record<string, IsoFastenerDims>> = Object.freeze({
-  M3: { d: 3, pitch: 0.5, s: 5.5, k: 2.0, m: 2.4, dk: 5.5, ks: 3.0, socket: 2.5, bdk: 5.7, bk: 1.65, bsocket: 2.0 },
-  M4: { d: 4, pitch: 0.7, s: 7.0, k: 2.8, m: 3.2, dk: 7.0, ks: 4.0, socket: 3.0, bdk: 7.6, bk: 2.2, bsocket: 2.5 },
-  M5: { d: 5, pitch: 0.8, s: 8.0, k: 3.5, m: 4.7, dk: 8.5, ks: 5.0, socket: 4.0, bdk: 9.5, bk: 2.75, bsocket: 3.0 },
-  M6: { d: 6, pitch: 1.0, s: 10.0, k: 4.0, m: 5.2, dk: 10.0, ks: 6.0, socket: 5.0, bdk: 10.5, bk: 3.3, bsocket: 4.0 },
-  M8: { d: 8, pitch: 1.25, s: 13.0, k: 5.3, m: 6.8, dk: 13.0, ks: 8.0, socket: 6.0, bdk: 14.0, bk: 4.4, bsocket: 5.0 },
-  M10: { d: 10, pitch: 1.5, s: 16.0, k: 6.4, m: 8.4, dk: 16.0, ks: 10.0, socket: 8.0, bdk: 17.5, bk: 5.5, bsocket: 6.0 },
-  M12: { d: 12, pitch: 1.75, s: 18.0, k: 7.5, m: 10.8, dk: 18.0, ks: 12.0, socket: 10.0, bdk: 21.0, bk: 6.6, bsocket: 8.0 },
-  M16: { d: 16, pitch: 2.0, s: 24.0, k: 10.0, m: 14.8, dk: 24.0, ks: 16.0, socket: 14.0, bdk: 28.0, bk: 8.8, bsocket: 10.0 },
-  M20: { d: 20, pitch: 2.5, s: 30.0, k: 12.5, m: 18.0, dk: 30.0, ks: 20.0, socket: 17.0, bdk: 35.0, bk: 11.0, bsocket: 12.0 },
-});
 
 /** Nominal ISO 15:2017 single-row radial ball bearing envelopes (mm). */
 export const STANDARD_BEARING_ROWS: Readonly<Record<string, BarocadBearingRow>> = Object.freeze({
@@ -139,31 +113,17 @@ function parsePositiveIntInRange(
   return rounded;
 }
 
-function parseIsoFastener(rawSize: string | undefined, construct: string): IsoFastenerDims {
+function parseIsoFastener(rawSize: string | undefined, construct: string): { readonly size: string; readonly row: IsoFastenerDims } {
   if (rawSize === undefined) {
     throw new Error(`${construct} requires size="M3".."M20"`);
   }
   const cleanedSize = (parseQuotedString(rawSize) ?? rawSize).trim();
   const key = cleanedSize.toUpperCase();
-  const row = Object.prototype.hasOwnProperty.call(ISO_FASTENERS, key) ? ISO_FASTENERS[key] : undefined;
+  const row = Object.prototype.hasOwnProperty.call(ISO_FASTENER_DIMS, key) ? ISO_FASTENER_DIMS[key] : undefined;
   if (!row) {
-    throw new Error(`Unsupported ${construct} size "${cleanedSize}" (supported: ${Object.keys(ISO_FASTENERS).join(', ')})`);
+    throw new Error(`Unsupported ${construct} size "${cleanedSize}" (supported: ${Object.keys(ISO_FASTENER_DIMS).join(', ')})`);
   }
-  return row;
-}
-
-function hexagonPoints(acrossFlats: number): [number, number][] {
-  const r = acrossFlats / Math.sqrt(3);
-  const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
-  return Array.from({ length: 6 }, (_, i) => {
-    const a = ((i * 60 + 30) * Math.PI) / 180;
-    return [r6(r * Math.cos(a)), r6(r * Math.sin(a))];
-  });
-}
-
-function circleHole(radius: number): LoopSegment[] {
-  const r6 = Math.round(radius * 1e6) / 1e6;
-  return [{ kind: 'arc', start: [r6, 0], center: [0, 0], direction: 'ccw' }];
+  return { size: key, row };
 }
 
 function parseShaftSteps(raw: string | undefined, env: Readonly<Record<string, number>>): { diameter: number; length: number }[] {
@@ -293,11 +253,6 @@ function emitBearing(
     if (!shaftRec || ctx.nodes[shaftRec.rootIdx]?.kind !== 'shaft') {
       throw new Error(`bearing shaft "${shaftName}" must reference an earlier shaft in the same scope`);
     }
-    if (shaftRec.nodeIdx !== shaftRec.rootIdx) {
-      throw new Error(
-        `bearing shaft "${shaftName}" has non-Z axis/rot wrapper transforms; native @barocss/cad-model bearing nodes read shaft.center/from/rotation directly and cannot align to tilted shafts`,
-      );
-    }
     if (axis !== 'z' || !isZeroVec(rot) || !isZeroVec(at)) {
       throw new Error('bearing with shaft=<id> is placed directly from the shaft seat; omit axis/at/rot and move the shaft instead');
     }
@@ -310,7 +265,7 @@ function emitBearing(
     const bIdx = ctx.pushNode({
       kind: 'bearing',
       row: baseRow.id,
-      shaft: shaftRec.rootIdx,
+      shaft: shaftRec.nodeIdx,
       step,
       against: againstRaw,
     });
@@ -434,15 +389,10 @@ function emitBevelGear(
     if (!mateRec || ctx.nodes[mateRec.rootIdx]?.kind !== 'bevel-gear') {
       throw new Error(`bevel_gear mate "${mateName}" must reference an earlier bevel_gear in the same scope`);
     }
-    if (mateRec.nodeIdx !== mateRec.rootIdx) {
-      throw new Error(
-        `bevel_gear mate "${mateName}" has non-Z axis/rot wrapper transforms; native @barocss/cad-model bevel-gear mesh nodes read driver apex/rotation directly and cannot align to tilted drivers`,
-      );
-    }
     if (axis !== 'z' || !isZeroVec(rot) || !isZeroVec(at)) {
       throw new Error('bevel_gear with mate=<id> is placed at the driver apex; omit axis/at/rot and move the driver instead');
     }
-    meshRef = { gear: mateRec.rootIdx };
+    meshRef = { gear: mateRec.nodeIdx };
   }
 
   const uprightOnly = !meshRef && axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
@@ -565,19 +515,55 @@ function emitWorm(
   if (!Number.isFinite(bore) || bore < 0) {
     throw new Error('worm bore must be >= 0 mm');
   }
+  const axis = parseAxisOpt(kv.axis, 'worm');
+  const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'worm rot');
+  const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'worm at');
+  const look = ctx.resolveAppearance(kv, scope);
+
   if (!kv.wheel) {
-    throw new Error('worm requires wheel=<worm_wheel_id> (native @barocss/cad-model worm nodes require a mating worm_wheel mesh reference)');
+    if (kv.d1 === undefined) {
+      throw new Error('standalone worm requires d1=<mm> (or specify wheel=<worm_wheel_id>)');
+    }
+    if (kv.phase !== undefined) {
+      throw new Error('worm phase requires wheel=<worm_wheel_id>');
+    }
+    const d1 = evalLengthExpr(kv.d1, env, 'worm d1');
+    if (!Number.isFinite(d1) || d1 <= 2.5 * mod) {
+      throw new Error(`worm d1 (${d1} mm) must exceed 2.5 * module (${(2.5 * mod).toFixed(3)} mm)`);
+    }
+    const leadAngleDeg = (Math.atan((starts * mod) / d1) * 180) / Math.PI;
+    if (leadAngleDeg > 45) {
+      throw new Error(`worm lead angle (${leadAngleDeg.toFixed(2)} deg) exceeds 45 deg limit`);
+    }
+    const handRaw = (parseQuotedString(kv.hand) ?? kv.hand ?? 'right').trim().toLowerCase();
+    if (handRaw !== 'right' && handRaw !== 'left') {
+      throw new Error(`Invalid worm hand "${handRaw}" (expected right | left)`);
+    }
+    const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
+    const wIdx = ctx.pushNode({
+      kind: 'worm',
+      module: mod,
+      starts,
+      diameter: d1,
+      hand: handRaw,
+      form: formRaw,
+      length,
+      ...(bore > 0 ? { bore } : {}),
+      center: uprightOnly ? [at[0], at[1]] : [0, 0],
+      ...(uprightOnly && Math.abs(at[2]) > 1e-9 ? { from: at[2] } : {}),
+      ...(uprightOnly && Math.abs(rot[2]) > 1e-9 ? { rotation: rot[2] } : {}),
+      generator: 'worm@0',
+    });
+    const finalIdx = uprightOnly ? wIdx : applyAxisAndTransforms(ctx, wIdx, axis, rot, at);
+    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: wIdx, color: look.color, material: look.material });
+    return;
   }
+
   const wheelName = (parseQuotedString(kv.wheel) ?? kv.wheel).trim();
   const wheelRec = localBodies.get(wheelName);
   const wheelNode = wheelRec ? ctx.nodes[wheelRec.rootIdx] : undefined;
   if (!wheelRec || !wheelNode || wheelNode.kind !== 'worm-wheel') {
     throw new Error(`worm wheel "${wheelName}" must reference an earlier worm_wheel in the same scope`);
-  }
-  if (wheelRec.nodeIdx !== wheelRec.rootIdx) {
-    throw new Error(
-      `worm wheel "${wheelName}" has non-Z axis/rot wrapper transforms; native @barocss/cad-model worm mesh nodes read wheel center/from/rotation directly and cannot align to tilted wheels`,
-    );
   }
   if (formRaw === 'ZI') {
     throw new Error(
@@ -605,20 +591,16 @@ function emitWorm(
     }
   }
   const phase = kv.phase !== undefined ? evalAngleExpr(kv.phase, env, 'worm phase') : 0;
-  const axis = parseAxisOpt(kv.axis, 'worm');
-  const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'worm rot');
-  const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'worm at');
   const wIdx = ctx.pushNode({
     kind: 'worm',
     starts,
     form: formRaw,
     length,
     ...(bore > 0 ? { bore } : {}),
-    mesh: { gear: wheelRec.rootIdx, ...(Math.abs(phase) > 1e-9 ? { phase } : {}) },
+    mesh: { gear: wheelRec.nodeIdx, ...(Math.abs(phase) > 1e-9 ? { phase } : {}) },
     generator: 'worm@0',
   });
   const finalIdx = applyAxisAndTransforms(ctx, wIdx, axis, rot, at);
-  const look = ctx.resolveAppearance(kv, scope);
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx: wIdx, color: look.color, material: look.material });
 }
 
@@ -633,7 +615,7 @@ function emitBolt(
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_BOLT_KEYS, 'bolt');
-  const sz = parseIsoFastener(kv.size, 'bolt');
+  const { size } = parseIsoFastener(kv.size, 'bolt');
   const lenRaw = kv.length ?? kv.len ?? kv.l;
   if (lenRaw === undefined) throw new Error('bolt requires length=<mm>');
   const length = evalLengthExpr(lenRaw, env, 'bolt length');
@@ -649,65 +631,18 @@ function emitBolt(
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'bolt rot');
   const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'bolt at');
   const look = ctx.resolveAppearance(kv, scope);
-
-  if (modelled) {
-    if (headRaw !== 'hex') {
-      throw new Error(`bolt modelled=true is only supported for head=hex in native @barocss/cad-model thread nodes (got head=${headRaw})`);
-    }
-    const tIdx = ctx.pushNode({
-      kind: 'thread',
-      diameter: sz.d,
-      pitch: sz.pitch,
-      center: [0, 0],
-      seat: 0,
-      length,
-      hex: { across: sz.s, height: sz.k },
-      form: 'helical',
-    });
-    const finalIdx = applyAxisAndTransforms(ctx, tIdx, axis, rot, at);
-    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: tIdx, color: look.color, material: look.material });
-    return;
-  }
-
-  let headSolid: number;
-  if (headRaw === 'socket') {
-    const hs = ctx.pushNode({
-      kind: 'sketch',
-      profile: 'circle',
-      center: [0, 0],
-      radius: sz.dk / 2,
-      holes: [hexagonPoints(sz.socket).map((p) => ({ kind: 'line' as const, start: p }))],
-    });
-    const headShell = ctx.pushNode({ kind: 'extrude', sketch: hs, height: sz.ks });
-    const floorSk = ctx.pushNode({ kind: 'sketch', profile: 'circle', center: [0, 0], radius: sz.socket * 0.7 });
-    const plug = ctx.pushNode({ kind: 'extrude', sketch: floorSk, height: sz.ks * 0.4 });
-    headSolid = ctx.pushNode({ kind: 'union', left: { node: headShell, side: 'solid' }, right: { node: plug, side: 'solid' } });
-  } else if (headRaw === 'button') {
-    const r = sz.bdk / 2;
-    const h = sz.bk;
-    const arcR = (r * r + h * h) / (2 * h);
-    const sk = ctx.pushNode({
-      kind: 'sketch',
-      profile: 'loop',
-      segments: [
-        { kind: 'line', start: [0, 0] },
-        { kind: 'arc', start: [r, 0], center: [0, h - arcR], direction: 'ccw' },
-        { kind: 'line', start: [0, h] },
-      ],
-      plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
-    });
-    const dome = ctx.pushNode({ kind: 'revolve', sketch: sk, axis: 'y', angle: 360 });
-    const sockSk = ctx.pushNode({ kind: 'sketch', profile: 'polygon', points: hexagonPoints(sz.bsocket) });
-    const sockCut = ctx.pushNode({ kind: 'extrude', sketch: sockSk, height: h * 0.7 + 0.5, from: h * 0.35 });
-    headSolid = ctx.pushNode({ kind: 'difference', parent: { node: dome, side: 'solid' }, tool: { node: sockCut, side: 'solid' } });
-  } else {
-    const hs = ctx.pushNode({ kind: 'sketch', profile: 'polygon', points: hexagonPoints(sz.s) });
-    headSolid = ctx.pushNode({ kind: 'extrude', sketch: hs, height: sz.k });
-  }
-  const ss = ctx.pushNode({ kind: 'sketch', profile: 'circle', center: [0, 0], radius: sz.d / 2 });
-  const shank = ctx.pushNode({ kind: 'extrude', sketch: ss, height: length, from: -length });
-  const boltIdx = ctx.pushNode({ kind: 'union', left: { node: headSolid, side: 'solid' }, right: { node: shank, side: 'solid' } });
-  const finalIdx = applyAxisAndTransforms(ctx, boltIdx, axis, rot, at);
+  const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
+  const boltIdx = ctx.pushNode({
+    kind: 'bolt',
+    size,
+    length,
+    head: headRaw,
+    ...(modelled ? { modelled: true } : {}),
+    ...(uprightOnly && (Math.abs(at[0]) > 1e-9 || Math.abs(at[1]) > 1e-9) ? { center: [at[0], at[1]] as [number, number] } : {}),
+    ...(uprightOnly && Math.abs(at[2]) > 1e-9 ? { from: at[2] } : {}),
+    ...(uprightOnly && Math.abs(rot[2]) > 1e-9 ? { rotation: rot[2] } : {}),
+  });
+  const finalIdx = uprightOnly ? boltIdx : applyAxisAndTransforms(ctx, boltIdx, axis, rot, at);
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx: boltIdx, color: look.color, material: look.material });
 }
 
@@ -722,34 +657,22 @@ function emitNut(
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_NUT_KEYS, 'nut');
-  const sz = parseIsoFastener(kv.size, 'nut');
+  const { size } = parseIsoFastener(kv.size, 'nut');
   const modelled = parseStrictBool(kv.modelled, 'modelled', false);
   const axis = parseAxisOpt(kv.axis, 'nut');
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'nut rot');
   const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'nut at');
   const look = ctx.resolveAppearance(kv, scope);
-
-  let nutIdx: number;
-  if (modelled) {
-    nutIdx = ctx.pushNode({
-      kind: 'thread',
-      diameter: sz.d,
-      pitch: sz.pitch,
-      center: [0, 0],
-      seat: 0,
-      hex: { across: sz.s, height: sz.m, internal: true },
-      form: 'helical',
-    });
-  } else {
-    const sk = ctx.pushNode({
-      kind: 'sketch',
-      profile: 'polygon',
-      points: hexagonPoints(sz.s),
-      holes: [circleHole(sz.d / 2)],
-    });
-    nutIdx = ctx.pushNode({ kind: 'extrude', sketch: sk, height: sz.m });
-  }
-  const finalIdx = applyAxisAndTransforms(ctx, nutIdx, axis, rot, at);
+  const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
+  const nutIdx = ctx.pushNode({
+    kind: 'nut',
+    size,
+    ...(modelled ? { modelled: true } : {}),
+    ...(uprightOnly && (Math.abs(at[0]) > 1e-9 || Math.abs(at[1]) > 1e-9) ? { center: [at[0], at[1]] as [number, number] } : {}),
+    ...(uprightOnly && Math.abs(at[2]) > 1e-9 ? { from: at[2] } : {}),
+    ...(uprightOnly && Math.abs(rot[2]) > 1e-9 ? { rotation: rot[2] } : {}),
+  });
+  const finalIdx = uprightOnly ? nutIdx : applyAxisAndTransforms(ctx, nutIdx, axis, rot, at);
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx: nutIdx, color: look.color, material: look.material });
 }
 

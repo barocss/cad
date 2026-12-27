@@ -1,7 +1,7 @@
 // Mechanical COTS parts, hardware, sew, and edge-blend lowering + featureOf entry.
 import { followsRotatedPivotStock } from './pivotStock';
 import type { CadPartFeature } from '@barocss/cad';
-import { bevelSpiral } from '../doc/graph';
+import { bevelSpiral, unwrapTransformNodeIndex } from '../doc/graph';
 import { type Dim, type ModelNode } from '../doc/types';
 import { refusal } from './refusal';
 import { current, driveRows, id, ref, expectOf, beltFeature, helixOf, pressureAngleOf, setCurrentNodes } from './partConversionState';
@@ -326,17 +326,28 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         ...(node.shearModulus !== undefined ? { shearModulus: node.shearModulus, ...(node.shearModulusEstimate ? { shearModulusEstimate: true } : {}) } : {}), ...(node.load ? { load: node.load } : {}), center: node.center, ...(node.from ? { from: node.from } : {}), ...(node.rotation ? { rotation: node.rotation } : {}), generator: node.generator };
     }
     case 'worm': {
-      // (R12b.5, D136: its axial module, diameter and hand the kernel takes from the wheel it meshes with.)
-      return { ...at, kind: 'worm', starts: node.starts, length: node.length, form: node.form, generator: node.generator, mesh: { gear: id(node.mesh.gear), ...(node.mesh.direction ? { direction: node.mesh.direction } : {}), ...(node.mesh.phase ? { phase: node.mesh.phase } : {}) },
+      // (R12b.5, D136: meshing takes axial module, diameter and hand from the wheel; standalone passes them directly.)
+      const own = node.mesh
+        ? { mesh: { gear: id(node.mesh.gear), ...(node.mesh.direction ? { direction: node.mesh.direction } : {}), ...(node.mesh.phase ? { phase: node.mesh.phase } : {}) } }
+        : {
+            ...(node.module !== undefined ? { axialModule: node.module } : {}),
+            ...(node.diameter !== undefined ? { diameter: node.diameter } : {}),
+            ...(node.hand !== undefined ? { hand: node.hand } : {}),
+            center: node.center ?? [0, 0],
+            ...(node.from ? { from: node.from } : {}),
+            ...(node.rotation ? { rotation: node.rotation } : {}),
+          };
+      return { ...at, kind: 'worm', starts: node.starts, length: node.length, form: node.form, generator: node.generator, ...own,
         ...(node.bore !== undefined ? { bore: node.bore } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }
     case 'bevel-gear': {
       // (R12b.3, D134: a meshing bevel gear's module, teeth, mate, shaft angle and pressure angle are its driver's — kept in step.)
-      const d = node.mesh ? (nodes ?? current)[node.mesh.gear] : undefined, drv = d?.kind === 'bevel-gear' ? d : undefined;
+      const allNodes = nodes ?? current;
+      const d = node.mesh ? allNodes[unwrapTransformNodeIndex(allNodes, node.mesh.gear)] : undefined, drv = d?.kind === 'bevel-gear' ? d : undefined;
       const own = node.mesh ? { mesh: { gear: id(node.mesh.gear), ...(node.mesh.direction ? { direction: node.mesh.direction } : {}), ...(node.mesh.phase ? { phase: node.mesh.phase } : {}) } }
         : { center: node.center, ...(node.from ? { from: node.from } : {}), ...(node.rotation ? { rotation: node.rotation } : {}) };
-      const shaft = drv ? drv.shaftAngle : node.shaftAngle, spiral = bevelSpiral(node, nodes ?? current);
-      const pa = pressureAngleOf(node, nodes ?? current);
+      const shaft = drv ? drv.shaftAngle : node.shaftAngle, spiral = bevelSpiral(node, allNodes);
+      const pa = pressureAngleOf(node, allNodes);
       return { ...at, kind: 'bevel-gear', ...(spiral ? { spiral: { angle: spiral.angle, hand: spiral.hand, cutterRadius: spiral.cutterRadius } } : {}), module: drv ? drv.module : node.module, teeth: drv ? drv.mateTeeth : node.teeth, mateTeeth: drv ? drv.teeth : node.mateTeeth, ...(shaft !== undefined ? { shaftAngle: shaft } : {}), ...(pa !== undefined ? { pressureAngle: pa } : {}), faceWidth: node.faceWidth, generator: node.generator, ...own,
         ...(node.bore !== undefined ? { bore: node.bore } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }

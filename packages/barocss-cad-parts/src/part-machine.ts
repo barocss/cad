@@ -28,6 +28,7 @@ import { buildPillowBlock } from './pillow-block.js';
 import { buildWingNut } from './wing-nut.js';
 import { buildRodEnd, type RodEndShankStyle } from './rod-end.js';
 import { transformBrep } from '@barocss/cad/plugin';
+import { composeAffine3, unwrapRigidPart } from './part-validation.js';
 import type { CadPartDim, CadPartErrorCode, CadPartPoint2, CadPartPoint3, Part, Result, CadPartFeature, Tools, PartHelpers } from '@barocss/cad/plugin';
 
 /** Shaft diagnostics as the part model's codes (the shaft's own code kept in the message). */
@@ -102,14 +103,17 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       // (R12c.4, D158: on the shaft, referenced, not consumed; in the housing, referenced too.)
       const p = bearingRowProblem(f.row); if (p) fail('INPUT', `[INVALID_INPUT] ${p}`);
       const other = ref(f.shaft, 'shaft').result, sp = other.kind === 'solid' && other.parts.length === 1 ? other.parts[0] : undefined;
-      if (!sp?.shaft || !sp.shaftPlace) fail('REFERENCE', `${String(f.shaft)} is not a shaft`);
+      const unwrapped = sp ? unwrapRigidPart(sp, String(f.shaft), x => !!(x.shaft && x.shaftPlace), fail) : undefined;
+      const shaftBase = unwrapped?.base;
+      if (!sp || !shaftBase?.shaft || !shaftBase.shaftPlace) return fail('REFERENCE', `${String(f.shaft)} is not a shaft`);
+      const shaftPlace = unwrapped!.moved ? composeAffine3(unwrapped!.affine, shaftBase.shaftPlace) : shaftBase.shaftPlace;
       if (!Number.isInteger(f.step) || (f.step as number) < 1) fail('INPUT', 'step must be a number from 1');
       let housing: Part | undefined;
       if (f.housing !== undefined) { const h = ref(f.housing, 'housing').result; if (h.kind !== 'solid' || h.parts.length !== 1) fail('REFERENCE', `${String(f.housing)} is not one body`); housing = (h as Extract<Result, { kind: 'solid' }>).parts[0]; }
       const fit = f.fit === undefined ? undefined : isRecord(f.fit) && Array.isArray((f.fit as Record<string, unknown>).tables) ? f.fit as unknown as BearingFitClasses : fail('INPUT', 'fit must be { tables, shaft?, housing? }');
       return () => {
         let made: ReturnType<typeof seatedBearing> | undefined;
-        try { made = seatedBearing(f.row as BearingRow, { report: sp!.shaft!, place: sp!.shaftPlace!, brep: brepOf(sp!, String(f.shaft)) }, { step: f.step as number, against: f.against as 'start' | 'end', ...(housing ? { housing: brepOf(housing, String(f.housing)) } : {}), ...(fit ? { fit } : {}) }, at); }
+        try { made = seatedBearing(f.row as BearingRow, { report: shaftBase.shaft!, place: shaftPlace, brep: brepOf(sp, String(f.shaft)) }, { step: f.step as number, against: f.against as 'start' | 'end', ...(housing ? { housing: brepOf(housing, String(f.housing)) } : {}), ...(fit ? { fit } : {}) }, at); }
         catch (cause) { if (isBearingError(cause)) fail(BEARING_CODES[cause.code], `[${cause.code}] ${cause.message.replace(/^bearing: /, '')}`); throw cause; }
         return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: made!.brep }, bearing: made!.report }] };
       };
@@ -117,8 +121,11 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
     case 'key': case 'retaining-ring': case 'pin': {
       // (R12c.3b, D157: the shaft referenced, not consumed — it stays an output of its own, as a meshing gear's.)
       const other = ref(f.shaft, 'shaft').result, sp = other.kind === 'solid' && other.parts.length === 1 ? other.parts[0] : undefined;
-      if (!sp?.shaft || !sp.shaftPlace) fail('REFERENCE', `${String(f.shaft)} is not a shaft`);
-      const placed = { report: sp!.shaft!, place: sp!.shaftPlace! };
+      const unwrapped = sp ? unwrapRigidPart(sp, String(f.shaft), x => !!(x.shaft && x.shaftPlace), fail) : undefined;
+      const shaftBase = unwrapped?.base;
+      if (!sp || !shaftBase?.shaft || !shaftBase.shaftPlace) return fail('REFERENCE', `${String(f.shaft)} is not a shaft`);
+      const shaftPlace = unwrapped!.moved ? composeAffine3(unwrapped!.affine, shaftBase.shaftPlace) : shaftBase.shaftPlace;
+      const placed = { report: shaftBase.shaft, place: shaftPlace };
       const index = (v: unknown, what: string) => { if (!Number.isInteger(v) || (v as number) < 1) fail('INPUT', `${what} must be a number from 1`); return v as number; };
       const optDim = (v: unknown, what: string) => v === undefined ? undefined : dim(v as CadPartDim, what, true);
       const partFail = (cause: unknown): never => { if (isShaftPartError(cause)) fail(SHAFT_PART_CODES[cause.code], `[${cause.code}] ${cause.message.replace(/^shaft part: /, '')}`); throw cause; };

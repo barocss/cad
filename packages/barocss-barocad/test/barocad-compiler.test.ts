@@ -5433,8 +5433,8 @@ test('Wave 1 mechanical elements (bearing, shaft, bevel_gear, worm_wheel, worm, 
   const individualCases: readonly [string, string, string][] = [
     ['bevel_gear_pa25', 'bevel_gear pinion teeth=14 mate_teeth=28 module=2 face=7 bore=6 pressure_angle=25', 'bevel-gear'],
     ['worm_pair_za', 'worm_wheel ww teeth=24 module=2 starts=1 d1=20 hand=right face=7 bore=8\nworm wm module=2 starts=1 length=36 wheel=ww form=ZA', 'worm'],
-    ['bolt_hex_modelled', 'bolt b size="M6" length=16 head=hex modelled=true', 'thread'],
-    ['nut_hex_modelled', 'nut n size="M6" modelled=true', 'thread'],
+    ['bolt_hex_modelled', 'bolt b size="M6" length=16 head=hex modelled=true', 'bolt'],
+    ['nut_hex_modelled', 'nut n size="M6" modelled=true', 'nut'],
     ['cam_poly345', 'cam c base_r=18 lift=6 h=8 profile=polynomial-345 bore=8', 'cam'],
     ['cam_mod_trap', 'cam c base_r=18 lift=6 h=8 profile=modified-trapezoid bore=8', 'cam'],
     ['cam_flat', 'cam c base_r=22 lift=6 h=8 profile=cycloidal bore=8 follower=flat', 'cam'],
@@ -6243,12 +6243,16 @@ test('#5616: bolt round-trip preserves extrude.from sign (-length/2) and socket-
     const vol1 = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
     const d1 = decompileStudioDocToBarocad(c1.doc);
     if (name === 'bolt_m6_hex') {
-      assert.match(d1, /cylinder\s+\w+\s+r=3\s+h=25\s+axis=z\s+at=\[0,\s*0,\s*-12\.5\]/, `expected z=-12.5 in:\n${d1}`);
+      assert.match(d1, /^bolt b1 size="M6" length=25 head=hex$/m, `expected native bolt line in:\n${d1}`);
     }
     if (name === 'bolt_m8_socket') {
-      assert.match(d1, /polygon\s+\[/, `expected hex socket polygon hole cut in:\n${d1}`);
-      assert.match(d1, /subtract\s+/, `expected subtract for socket hole in:\n${d1}`);
-      assert.match(d1, /cylinder\s+\w+\s+r=4\s+h=25\s+axis=z\s+at=\[0,\s*0,\s*-12\.5\]/, `expected z=-12.5 in:\n${d1}`);
+      assert.match(d1, /^bolt b2 size="M8" length=25 head=socket$/m, `expected native socket bolt line in:\n${d1}`);
+    }
+    if (name === 'bolt_m6_button') {
+      assert.match(d1, /^bolt b3 size="M6" length=20 head=button$/m, `expected native button bolt line in:\n${d1}`);
+    }
+    if (name === 'bolt_m6_hex_axis_x') {
+      assert.match(d1, /^bolt b4 size="M6" length=25 head=hex rot=\[0, 90, 0\]$/m, `expected rotated native bolt line in:\n${d1}`);
     }
     const c2 = compileBarocad(d1);
     assert.equal(c2.ok, true, `${name} recompile failed:\n${d1}\nerr: ${c2.ok ? '' : c2.errors.join('\n')}`);
@@ -6294,4 +6298,89 @@ test('#5616: bolt round-trip preserves extrude.from sign (-length/2) and socket-
     );
     assert.ok(bbDiff < 1e-4, `${label} hollow tube from=-10 bbDiff=${bbDiff} (b1=${JSON.stringify(b1)}, b2=${JSON.stringify(b2)})\n${dTube}`);
   }
+});
+
+test('native bolt/nut (all 3 heads × modelled helical), standalone worm (ZA/ZI), and non-Z wrapped bearing/bevel/worm alignment round-trip cleanly', () => {
+  // 1. Native bolt (hex, socket, button) × modelled=true/false across boundary sizes (M3, M6, M12, M20) + rotated
+  const boltCases: readonly [string, string][] = [
+    ['M3_socket_helix', 'bolt b size="M3" length=8 head=socket modelled=true'],
+    ['M6_socket_helix_rot', 'bolt b size="M6" length=16 head=socket modelled=true rot=[0, 0, 30] at=[5, -4, 10]'],
+    ['M6_button_helix', 'bolt b size="M6" length=14 head=button modelled=true'],
+    ['M12_button_helix_x', 'bolt b size="M12" length=24 head=button modelled=true axis=x'],
+    ['M20_socket_helix', 'bolt b size="M20" length=35 head=socket modelled=true'],
+    ['M20_hex_smooth', 'bolt b size="M20" length=35 head=hex modelled=false'],
+    ['M6_nut_helix_rot', 'nut n size="M6" modelled=true rot=[0, 0, 15] at=[3, 2, 5]'],
+  ];
+  for (const [label, src] of boltCases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label}: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.warnings.length, 0, `${label} warnings: ${c1.warnings.join(' | ')}`);
+    const expectedKind = label.includes('nut') ? 'nut' : 'bolt';
+    assert.ok(c1.doc.nodes.some((n) => n.kind === expectedKind), `${label}: expected native ${expectedKind} node`);
+    const vol1 = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(vol1 > 0, `${label}: positive volume`);
+    for (const { key, brep } of partBreps(c1.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const d1 = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true, `${label} recompile failed:\n${d1}\n${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (!c2.ok) continue;
+    const vol2 = c2.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const relErr = Math.abs(vol1 - vol2) / Math.max(1e-6, vol1);
+    assert.ok(relErr < 1e-5, `${label} round-trip relErr=${relErr} (${vol1} vs ${vol2})\n${d1}`);
+  }
+
+  // 2. Standalone worm (ZA & ZI, left-hand, bored, off-origin tilted) round-trips cleanly
+  for (const [label, src] of [
+    ['standalone_worm_za', 'worm wm module=2 starts=1 d1=20 length=32 form=ZA bore=6 at=[10, -5, 4]'],
+    ['standalone_worm_zi_left', 'worm wm module=2 starts=2 d1=24 length=36 form=ZI hand=left bore=6 axis=x'],
+  ] as const) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label}: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.ok(c1.doc.nodes.some((n) => n.kind === 'worm' && !n.mesh), `${label}: expected standalone worm node`);
+    const vol1 = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    for (const { key, brep } of partBreps(c1.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const d1 = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true, `${label} recompile failed:\n${d1}\n${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (!c2.ok) continue;
+    const vol2 = c2.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(Math.abs(vol1 - vol2) / Math.max(1e-6, vol1) < 1e-5, `${label} round-trip mismatch`);
+  }
+
+  // 3. Wrapped non-Z shaft->bearing, bevel_gear->mate, and worm_wheel->worm align identically in world space
+  const wrappedSrc = [
+    'shaft s steps=[[8, 18], [14, 12], [8, 18]] axis=x at=[25, -10, 15]',
+    'bearing brg code="608" shaft=s step=1 against=end',
+    'bevel_gear bg1 teeth=18 mate_teeth=24 module=2 face=7 bore=6 axis=x at=[-20, 30, 12]',
+    'bevel_gear bg2 teeth=24 mate_teeth=18 module=2 face=7 bore=6 mate=bg1',
+    'worm_wheel ww teeth=24 module=2 starts=1 d1=20 hand=right face=7 bore=8 axis=x at=[0, -40, 20]',
+    'worm wm module=2 starts=1 length=34 wheel=ww form=ZA',
+  ].join('\n');
+  const wrapped = compileBarocad(wrappedSrc);
+  assert.equal(wrapped.ok, true, `wrapped: ${wrapped.ok ? '' : wrapped.errors.join('; ')}`);
+  if (!wrapped.ok) return;
+  assert.equal(wrapped.warnings.length, 0, `wrapped warnings: ${wrapped.warnings.join(' | ')}`);
+  assert.equal(wrapped.kernelErrors.length, 0, `wrapped kernelErrors: ${wrapped.kernelErrors.join(' | ')}`);
+  const brgBody = wrapped.evalResult!.bodies.find((b) => {
+    const n = b.ref ? wrapped.doc.nodes[b.ref.node] : undefined;
+    return n?.kind === 'bearing';
+  });
+  assert.ok(brgBody, 'bearing body must exist');
+  // Shaft axis is +X through (25, -10, 15) with totalLen=48, step1=[0..18] -> local [-24..-6], bearing 608 width=7 against end -> [-13..-6] -> world X=[12..19]
+  assert.ok(Math.abs(brgBody.mesh.bounds.min[0] - 12) < 1e-3 && Math.abs(brgBody.mesh.bounds.max[0] - 19) < 1e-3, `bearing X bounds [${brgBody.mesh.bounds.min[0]}, ${brgBody.mesh.bounds.max[0]}]`);
+  assert.ok(Math.abs((brgBody.mesh.bounds.min[1] + brgBody.mesh.bounds.max[1]) / 2 - (-10)) < 1e-3, 'bearing Y center');
+  assert.ok(Math.abs((brgBody.mesh.bounds.min[2] + brgBody.mesh.bounds.max[2]) / 2 - 15) < 1e-3, 'bearing Z center');
+  for (const { key, brep } of partBreps(wrapped.doc)) {
+    const rep = checkBrep(brep, { strict: true });
+    assert.equal(rep.valid, true, `wrapped strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+  }
+  assert.equal(wrapped.evalResult!.bodies.length, 6, `expected 6 bodies, got ${wrapped.evalResult!.bodies.length}`);
 });

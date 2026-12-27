@@ -1,4 +1,4 @@
-import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
+import { unwrapTransformNodeIndex, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { fmtNum, numDim, transformSuffix } from './transformFolding.js';
 
 interface MechanicalDecompileContext {
@@ -104,13 +104,31 @@ export function tryDecompileMechanicalNode(
   }
 
   if (node.kind === 'worm') {
-    const wheelId = bodyIdOfNode.get(node.mesh.gear);
-    const wheelNode = doc.nodes[node.mesh.gear];
-    if (!wheelId || wheelNode?.kind !== 'worm-wheel') return false;
     const { terminalIdx, rot, at } = foldTransformChain(i);
     const { id, suffix } = lookSuffixFor(terminalIdx);
     bodyIdOfNode.set(i, id);
     bodyIdOfNode.set(terminalIdx, id);
+    if (!node.mesh) {
+      if (node.module === undefined || node.diameter === undefined || !node.hand) return false;
+      const parts = [
+        `worm ${id} module=${fmtNum(numDim(node.module, params, 2))} starts=${node.starts}`,
+        `d1=${fmtNum(numDim(node.diameter, params, 20))} length=${fmtNum(numDim(node.length, params, 20))}`,
+        `form=${node.form}`,
+      ];
+      if (node.hand !== 'right') parts.push(`hand=${node.hand}`);
+      if (node.bore !== undefined) parts.push(`bore=${fmtNum(numDim(node.bore, params, 0))}`);
+      const baseAt: [number, number, number] = [
+        (node.center?.[0] ?? 0) + at[0],
+        (node.center?.[1] ?? 0) + at[1],
+        (node.from ?? 0) + at[2],
+      ];
+      const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
+      lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+      return true;
+    }
+    const wheelId = bodyIdOfNode.get(node.mesh.gear);
+    const wheelNode = doc.nodes[unwrapTransformNodeIndex(doc.nodes, node.mesh.gear)];
+    if (!wheelId || wheelNode?.kind !== 'worm-wheel') return false;
     const parts = [
       `worm ${id} module=${fmtNum(numDim(wheelNode.module, params, 2))} starts=${node.starts}`,
       `length=${fmtNum(numDim(node.length, params, 20))} wheel=${wheelId} form=${node.form}`,
@@ -120,6 +138,43 @@ export function tryDecompileMechanicalNode(
       parts.push(`phase=${fmtNum(node.mesh.phase)}`);
     }
     lines.push(`${parts.join(' ')}${transformSuffix(rot, at)}${suffix}`);
+    return true;
+  }
+
+  if (node.kind === 'bolt') {
+    const { terminalIdx, rot, at } = foldTransformChain(i);
+    const { id, suffix } = lookSuffixFor(terminalIdx);
+    bodyIdOfNode.set(i, id);
+    bodyIdOfNode.set(terminalIdx, id);
+    const parts = [
+      `bolt ${id} size="${node.size}" length=${fmtNum(numDim(node.length, params, 10))}`,
+      `head=${node.head ?? 'hex'}`,
+    ];
+    if (node.modelled) parts.push('modelled=true');
+    const baseAt: [number, number, number] = [
+      (node.center?.[0] ?? 0) + at[0],
+      (node.center?.[1] ?? 0) + at[1],
+      numDim(node.from ?? 0, params, 0) + at[2],
+    ];
+    const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
+    lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+    return true;
+  }
+
+  if (node.kind === 'nut') {
+    const { terminalIdx, rot, at } = foldTransformChain(i);
+    const { id, suffix } = lookSuffixFor(terminalIdx);
+    bodyIdOfNode.set(i, id);
+    bodyIdOfNode.set(terminalIdx, id);
+    const parts = [`nut ${id} size="${node.size}"`];
+    if (node.modelled) parts.push('modelled=true');
+    const baseAt: [number, number, number] = [
+      (node.center?.[0] ?? 0) + at[0],
+      (node.center?.[1] ?? 0) + at[1],
+      numDim(node.from ?? 0, params, 0) + at[2],
+    ];
+    const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
+    lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
     return true;
   }
 

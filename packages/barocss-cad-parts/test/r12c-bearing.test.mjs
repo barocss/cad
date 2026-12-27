@@ -103,3 +103,33 @@ test('R12c.4 R7 bearing deviation rows accept mm and reject old quantity names',
   assert.equal(bearingRowProblem({ ...ROW, boreDeviation: [0, -0.010], outsideDeviation: [0, -0.011] }), null);
   for (const old of ['boreDeviationUM', 'outsideDeviationUM']) assert.match(bearingRowProblem({ ...ROW, [old]: [0, -10] }), new RegExp(`unknown field ${old}`));
 });
+
+test('R12c.4 wrapped rigid shaft aligns bearing in world space and refuses scaled/mirrored wrappers', () => {
+  const D = f => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: f });
+  const base = [
+    { id: 's0', kind: 'shaft', steps: [{ diameter: 25, length: 30 }, { diameter: 20, length: 50, grooves: [{ diameter: 19, width: 1.3, at: 14.2 }] }] },
+    { id: 'sr', kind: 'rotate', target: 's0', axis: 'y', angle: 90 },
+    { id: 's', kind: 'translate', target: 'sr', offset: [10, -20, 30] },
+    { id: 'b', kind: 'bearing', row: ROW, shaft: 's', step: 2, against: 'start' },
+  ];
+  const snap = evaluateCadPart(D(base)), b = outputOf(snap, 'b'), bb = brepBounds(b.brep);
+  // rotateY(+90) sends local +Z to world +X, then translate [10, -20, 30]; step 2 starts at local z=30, width=14 -> world X=[40, 54].
+  near(bb.min[0], 40, 1e-9, 'world x min');
+  near(bb.max[0], 54, 1e-9, 'world x max');
+  near((bb.min[1] + bb.max[1]) / 2, -20, 1e-9, 'world y center');
+  near((bb.min[2] + bb.max[2]) / 2, 30, 1e-9, 'world z center');
+  assert.ok(b.bearing.seat.overlap < 1e-9, `expected ~0 shaft overlap, got ${b.bearing.seat.overlap}`);
+  assert.equal(b.bearing.seat.located, 'ring groove 1');
+
+  assert.throws(() => evaluateCadPart(D([
+    base[0],
+    { id: 's', kind: 'scale', target: 's0', factor: 2 },
+    { id: 'b', kind: 'bearing', row: ROW, shaft: 's', step: 2, against: 'start' },
+  ])), e => (e.details?.category ?? e.code) === 'INPUT' && /scaled/i.test(e.message));
+
+  assert.throws(() => evaluateCadPart(D([
+    base[0],
+    { id: 's', kind: 'mirror', target: 's0', plane: 'yz', result: 'reflected' },
+    { id: 'b', kind: 'bearing', row: ROW, shaft: 's', step: 2, against: 'start' },
+  ])), e => (e.details?.category ?? e.code) === 'INPUT' && /mirrored|reflected/i.test(e.message));
+});

@@ -271,3 +271,29 @@ test('the part model: a pinion and its mate by mesh — the same apex, the axes 
   const { brep } = bevelGear({ module: 2, teeth: 20, mateTeeth: 40, faceWidth: 10, boreDiameter: 12 }, { id: 'b' }), back = importStep(exportStep([brep], { name: 'bevel' }));
   close(brepMassProperties(back, 1).volume, brepMassProperties(brep, 1).volume, 1e-6 * brepMassProperties(brep, 1).volume, 'round trip'); assert.ok(back.faces.some(f => f.name === 'b.heel')); assert.equal(checkBrep(back).valid, true);
 });
+
+test('wrapped rigid bevel driver aligns mating bevel gear in world space and refuses scaled driver', () => {
+  const D = f => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: f });
+  const snap = evaluateCadPart(D([
+    { id: 'p0', kind: 'bevel-gear', module: 2, teeth: 16, mateTeeth: 20, faceWidth: 6 },
+    { id: 'pr', kind: 'rotate', target: 'p0', axis: 'x', angle: 90 },
+    { id: 'p', kind: 'translate', target: 'pr', offset: [12, -8, 25] },
+    { id: 'w', kind: 'bevel-gear', module: 2, teeth: 20, mateTeeth: 16, faceWidth: 6, mesh: { gear: 'p', direction: 0 } },
+  ]));
+  const w = outputOf(snap, 'w'), pw = w.bevelGearPlacement;
+  assert.ok(pw, 'bevel placement');
+  close(pw.apex[0], 12, 1e-9, 'apex x');
+  close(pw.apex[1], -8, 1e-9, 'apex y');
+  close(pw.apex[2], 25, 1e-9, 'apex z');
+  // Driver axis rotated from +Z by Rx(+90) -> (0, -1, 0); mate axis at 90° shaftAngle along +X -> (1, 0, 0).
+  close(pw.axis[0], 1, 1e-12, 'mate axis x');
+  close(pw.axis[1], 0, 1e-12, 'mate axis y');
+  close(pw.axis[2], 0, 1e-12, 'mate axis z');
+  assert.equal(checkOutput(w).valid, true);
+
+  assert.throws(() => evaluateCadPart(D([
+    { id: 'p0', kind: 'bevel-gear', module: 2, teeth: 16, mateTeeth: 20, faceWidth: 6 },
+    { id: 'p', kind: 'scale', target: 'p0', factor: 1.5 },
+    { id: 'w', kind: 'bevel-gear', module: 2, teeth: 20, mateTeeth: 16, faceWidth: 6, mesh: { gear: 'p', direction: 0 } },
+  ])), e => (e.details?.category ?? e.code) === 'INPUT' && /scaled/i.test(e.message));
+});
