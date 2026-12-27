@@ -28,6 +28,7 @@ import type {
   BarocadCheckResult,
   BarocadCompileResult,
   BarocadFlexPipeSpec,
+  BarocadInstanceSpec,
   BarocadMaterialDef,
   BarocadParam,
 } from './types.js';
@@ -64,6 +65,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const pendingRacksByExtrudeIdx = new Map<number, PendingRackPrim>();
   const bearingRowsMap = new Map<string, BarocadBearingRow>();
   const flexPipesList: BarocadFlexPipeSpec[] = [];
+  const rawInstances: BarocadInstanceSpec[] = [];
   const partsList: string[] = [];
 
   const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap);
@@ -107,6 +109,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     partsList,
     errors,
     (lines, scope) => emitGeometryLines(lines, scope, emitterState),
+    rawInstances,
   );
 
   // Solve unified spanning-tree tooth phase alignment across all meshing gears & racks.
@@ -175,11 +178,18 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   }
 
   const finalParts = partsList.length > 0 ? partsList : [...emittedBodies.keys()];
+  const emittedKeys = [...emittedBodies.keys()];
+  const instances: BarocadInstanceSpec[] = rawInstances.map((inst) => {
+    const prefix = `${inst.instanceName}.`;
+    const bodyIds = emittedKeys.filter((k) => k === inst.instanceName || k.startsWith(prefix));
+    return { ...inst, bodyIds };
+  });
   return {
     ok: true,
     doc,
     params,
     parts: finalParts,
+    instances,
     checks,
     materials: materialsList,
     mates: matesList,

@@ -1516,3 +1516,47 @@ test('Wave 5A surfaces & SubD validation: duplicate IDs/aliases, dimensions, bou
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
 });
+
+test('Wave 5B structural frames validation: duplicate IDs, profiles, segments, gusset/end_cap guards, and dimensions', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    ['frame f', /frame requires syntax|frame requires path/],
+    ['frame f path=[[0,0,0]] profile=rect size=[40,40] wall=3', /at least 2 3D points/],
+    ['frame f path=[[0,0,0],[0,0,0]] profile=rect size=[40,40] wall=3', /near-zero length/],
+    ['frame f path=[[0,0,0],[100,0,0],[100,100,0]] closed=true segments=[[0,1],[1,2]] profile=rect size=[40,40] wall=3', /cannot combine closed=true/],
+    ['frame f path=[[0,0,0],[100,0,0]] closed=true profile=rect size=[40,40] wall=3', /at least 3 points/],
+    ['frame f path=[[0,0,0],[100,0,0]] segments=[[0,5]] profile=rect size=[40,40] wall=3', /out of range/],
+    ['frame f path=[[0,0,0],[100,0,0]] segments=[[0,0]] profile=rect size=[40,40] wall=3', /connect point 0 to itself/],
+    ['frame f path=[[0,0,0],[100,0,0]] segments=[[0,1],[1,0]] profile=rect size=[40,40] wall=3', /Duplicate frame segment/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=rect size=[40,40] wall=20', /0 < wall < min/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=rect size=[40,40] wall=3 r=20', /must be < min/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=rect size=[40,40] wall=3 t=4', /not both/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=round od=40 d=40 wall=3', /not both/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=round od=40 wall=20', /0 < wall < od\/2/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=ibeam size=[60,40] web=45 flange=6', /0 < web < width/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=channel size=[60,30] web=4 flange=30', /0 < 2\*flange < height/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=angle size=[40,40] wall=40', /0 < wall < min/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=hexagon size=[40,40] wall=3', /Invalid frame profile/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=rect size=[40,40] wall=3 corner=chamfer', /Invalid frame corner/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=rect size=[40,40] wall=3 tee=miter', /Invalid frame tee/],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=rect size=[40,40] wall=3 gap=2deg', /Dimension mismatch/i],
+    ['frame f path=[[0,0,0],[100deg,0,0]] profile=rect size=[40,40] wall=3', /Dimension mismatch/i],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=rect size=[40,40] wall=3 bogus=1', /Unknown|Unexpected|Unsupported|Invalid|not allowed/i],
+    ['frame f path=[[0,0,0],[100,0,0]] profile=rect size=[40,40] wall=3\nframe f path=[[0,50,0],[100,50,0]] profile=rect size=[40,40] wall=3', /Duplicate body identifier "f"/],
+    ['box b size=[10,10,10]\ngusset g on b point=0 legs=[20,20] t=4', /must be a frame/],
+    ['frame f path=[[0,0,0],[200,0,0],[200,200,0]] profile=rect size=[30,30] wall=3 at=[10,0,0]\ngusset g on f point=1 legs=[50,50] t=4', /cannot attach to transformed frame/],
+    ['frame f path=[[0,0,0],[200,0,0],[200,200,0]] profile=rect size=[30,30] wall=3\ngusset g on f point=5 legs=[50,50] t=4', /integer in \[0\.\.2\]/],
+    ['frame f path=[[0,0,0],[200,0,0],[200,200,0]] profile=rect size=[30,30] wall=3\ngusset g on f point=1 members=[0,0] legs=[50,50] t=4', /distinct indices/],
+    ['frame f path=[[0,0,0],[200,0,0],[200,200,0]] profile=rect size=[30,30] wall=3\ngusset g on f point=1 legs=[50,50] t=4deg', /Dimension mismatch/i],
+    ['frame f path=[[0,0,0],[200,0,0]] profile=rect size=[30,30] wall=3\nend_cap c on f member=3 t=3', /integer in \[0\.\.0\]/],
+    ['frame f path=[[0,0,0],[200,0,0]] profile=rect size=[30,30] wall=3\nend_cap c on f member=0 end=mid t=3', /Invalid end_cap end/],
+    ['frame f path=[[0,0,0],[200,0,0]] profile=rect size=[30,30] wall=3\nend_cap c on f member=0 fit=flush t=3', /Invalid end_cap fit/],
+    ['frame f path=[[0,0,0],[200,0,0]] profile=rect size=[30,30] wall=3 at=[0,10,0]\nend_cap c on f member=0 t=3', /cannot attach to transformed frame/],
+    ['frame f path=[[0,0,0],[200,0,0]] profile=rect size=[30,30] wall=3\nend_cap c on f member=0 t=0', /positive finite thickness/],
+  ];
+
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});

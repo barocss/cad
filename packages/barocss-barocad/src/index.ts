@@ -9,6 +9,7 @@ export type {
   BarocadFlexPipeSpec,
   BarocadGearInstanceSpec,
   BarocadGearMeshingPeerSpec,
+  BarocadInstanceSpec,
   BarocadMateKind,
   BarocadMateSpec,
   BarocadMaterial,

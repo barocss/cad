@@ -232,11 +232,20 @@ export interface BarocadFlexPipeSpec {
   readonly material?: string;
 }
 
+export interface BarocadInstanceSpec {
+  readonly templateName: string;
+  readonly instanceName: string;
+  readonly at: readonly [number, number, number];
+  readonly rot: readonly [number, number, number];
+  readonly bodyIds: readonly string[];
+}
+
 export interface BarocadCompileSuccess {
   readonly ok: true;
   readonly doc: StudioDoc;
   readonly params: readonly BarocadParam[];
   readonly parts: readonly string[];
+  readonly instances: readonly BarocadInstanceSpec[];
   readonly checks: readonly BarocadCheckResult[];
   readonly materials: readonly BarocadMaterialDef[];
   readonly mates: readonly BarocadMateSpec[];

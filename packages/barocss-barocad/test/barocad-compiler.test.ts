@@ -6079,3 +6079,109 @@ test('Wave 5A surfaces & SubD: aerodynamic loft/extrude/revolve/patch/thicken/ca
     assert.equal(checkBrep(partBreps(closedLoft.doc)[0].brep, { strict: true }).valid, true);
   }
 });
+
+test('Wave 5B structural frames (rect/round/ibeam/channel/angle, gusset, end_cap) & res.instances template metadata', () => {
+  // 1. Flagship Welded Steel Structural Frame Gantry with gusset, end_cap, and repeated feet
+  const gantrySrc = [
+    'material steel base="#64748b" metalness=0.88 roughness=0.30',
+    'frame gantry path=[[0,0,0],[600,0,0],[600,400,0],[0,400,0],[0,0,400],[600,0,400],[600,400,400],[0,400,400]] segments=[[0,4],[1,5],[2,6],[3,7],[4,5],[5,6],[6,7],[7,4]] profile=rect size=[40,40] wall=3 corner=miter material=steel',
+    'gusset g0 on gantry point=4 members=[0,4] legs=[80,80] t=5 clip=10 material=steel',
+    'end_cap c0 on gantry member=0 end=start fit=over t=4 material=steel',
+    'part foot material=steel:',
+    '  box pad size=[80,80,8] at=[0,0,-4]',
+    'repeat 2 linear step=[600,0,0]:',
+    '  place foot as ft_f',
+    'repeat 2 linear step=[600,0,0]:',
+    '  place foot as ft_b at=[0,400,0]',
+  ].join('\n');
+
+  const res = compileBarocad(gantrySrc);
+  assert.equal(res.ok, true, res.ok ? '' : [...res.errors, ...res.kernelErrors].join('; '));
+  if (!res.ok) return;
+  assert.equal(res.warnings.length, 0, `unexpected warnings: ${res.warnings.join('; ')}`);
+  assert.equal(res.kernelErrors.length, 0, `unexpected kernelErrors: ${res.kernelErrors.join('; ')}`);
+  assert.equal(res.evalResult.bodies.length, 14);
+  for (const entry of partBreps(res.doc)) {
+    const chk = checkBrep(entry.brep, { strict: true });
+    assert.equal(chk.valid, true, `strict B-Rep failed for ${entry.key}: ${chk.issues.join('; ')}`);
+  }
+
+  // Verify compiler-authoritative res.instances metadata
+  assert.equal(res.instances.length, 4);
+  assert.deepEqual(
+    res.instances.map((inst) => ({
+      templateName: inst.templateName,
+      instanceName: inst.instanceName,
+      at: inst.at,
+      bodyIds: inst.bodyIds,
+    })),
+    [
+      { templateName: 'foot', instanceName: 'ft_f_1', at: [0, 0, 0], bodyIds: ['ft_f_1.pad'] },
+      { templateName: 'foot', instanceName: 'ft_f_2', at: [600, 0, 0], bodyIds: ['ft_f_2.pad'] },
+      { templateName: 'foot', instanceName: 'ft_b_1', at: [0, 400, 0], bodyIds: ['ft_b_1.pad'] },
+      { templateName: 'foot', instanceName: 'ft_b_2', at: [600, 400, 0], bodyIds: ['ft_b_2.pad'] },
+    ],
+  );
+
+  // Round-trip parity on gantry + gusset + end_cap
+  const gantryDsl = decompileStudioDocToBarocad(res.doc);
+  assert.match(gantryDsl, /frame /);
+  assert.match(gantryDsl, /gusset /);
+  assert.match(gantryDsl, /end_cap /);
+  const rt = compileBarocad(gantryDsl);
+  assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+  if (rt.ok) {
+    const volA = res.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const volB = rt.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(Math.abs(volA - volB) / volA < 1e-4, `gantry round-trip vol drift: ${volA} vs ${volB}`);
+  }
+
+  // 2. All 5 frame section profiles + closed-form volume checks + round-trip
+  const profileChecks: readonly [string, number][] = [
+    ['frame f path=[[0,0,0],[400,0,0],[400,300,0],[0,300,0]] closed=true profile=rect size=[40,40] wall=3 corner=miter', 444 * 1400],
+    ['frame f path=[[0,0,0],[300,0,0],[300,200,0]] profile=rect size=[40,40] wall=3 r=4 corner=butt', -1],
+    ['frame f path=[[0,0,0],[400,0,0],[200,0,0],[200,250,0]] segments=[[0,1],[2,3]] profile=round od=40 wall=3 tee=cope', -1],
+    ['frame f path=[[0,0,0],[300,0,0],[300,200,0]] profile=ibeam size=[60,40] web=4 flange=6 corner=miter', 672 * 500],
+    ['frame f path=[[0,0,0],[300,0,0],[300,200,0]] profile=channel size=[60,30] web=4 flange=6 corner=miter', 552 * 500],
+    ['frame f path=[[0,0,0],[300,0,0],[300,200,0]] profile=angle size=[40,40] wall=4 corner=miter', 304 * 500],
+  ];
+  for (const [src, expectedVol] of profileChecks) {
+    const p = compileBarocad(src);
+    assert.equal(p.ok, true, `${src} failed: ${p.ok ? '' : [...p.errors, ...p.kernelErrors].join('; ')}`);
+    if (!p.ok) continue;
+    assert.equal(p.instances.length, 0);
+    for (const e of partBreps(p.doc)) {
+      const chk = checkBrep(e.brep, { strict: true });
+      assert.equal(chk.valid, true, `strict failed on ${src}: ${chk.issues.join('; ')}`);
+    }
+    const vol = p.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    if (expectedVol > 0) {
+      assert.ok(Math.abs(vol - expectedVol) < 1.0, `volume mismatch for ${src}: ${vol} vs ${expectedVol}`);
+    }
+    const pRt = compileBarocad(decompileStudioDocToBarocad(p.doc));
+    assert.equal(pRt.ok, true, `round-trip failed on ${src}`);
+    if (pRt.ok) {
+      const rtVol = pRt.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(vol - rtVol) / vol < 1e-4, `round-trip drift on ${src}: ${vol} vs ${rtVol}`);
+    }
+  }
+
+  // 3. Warm/cold LRU parity on repeated part containing frame + gusset + end_cap (frame ref remapping)
+  const twinFrame = compileBarocad([
+    'part bay:',
+    '  frame f path=[[0,0,0],[200,0,0],[200,0,200]] profile=rect size=[30,30] wall=2.5 corner=miter',
+    '  gusset g on f point=1 legs=[50,50] t=4',
+    '  end_cap c on f member=0 end=start fit=over t=3',
+    'repeat 2 linear step=[0, 300, 0]:',
+    '  place bay as b',
+  ].join('\n'));
+  assert.equal(twinFrame.ok, true, twinFrame.ok ? '' : [...twinFrame.errors, ...twinFrame.kernelErrors].join('; '));
+  if (twinFrame.ok) {
+    assert.equal(twinFrame.instances.length, 2);
+    assert.equal(twinFrame.instances[0].bodyIds.length, 3);
+    assert.equal(twinFrame.evalResult.bodies.length, 8);
+    const totalA = twinFrame.evalResult.bodies.slice(0, 4).reduce((s, b) => s + (b.volume ?? 0), 0);
+    const totalB = twinFrame.evalResult.bodies.slice(4, 8).reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(totalA > 1000 && Math.abs(totalA - totalB) < 1e-2, `twin frame LRU mismatch: ${totalA} vs ${totalB}`);
+  }
+});
