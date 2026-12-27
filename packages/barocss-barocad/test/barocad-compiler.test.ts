@@ -7297,4 +7297,49 @@ test('Wave 6A sculpting: guided loft (1/2/3/4 rails, sketch ref, xz frame), twis
   for (const { key, brep } of partBreps(thickenedBlade.doc)) {
     assert.equal(checkBrep(brep, { strict: true }).valid, true, `thickened surface_sweep strict failed on ${key}`);
   }
+
+  // 9. Critic regression: multi-span spline closed=false NURBS guides (multiplicity-3 non-uniform knots & weights)
+  //    round-trip with exact dV = 0.00e+0 and dMaxX = 0.00e+0 on both 1-guide and 3-rail lofts!
+  const assertExactNurbsGuideRoundTrip = (label: string, src: string) => {
+    const rt = checkRoundTripExact(label, src, 0);
+    assert.ok(rt, `${label} failed`);
+    assert.match(rt!.d1, /nurbs\(pts=/, `${label} expected nurbs(...) serialization to preserve non-uniform knots:\n${rt!.d1}`);
+    const b1 = rt!.c1.evalResult!.bodies[0].mesh.bounds;
+    const b2 = rt!.c2.evalResult!.bodies[0].mesh.bounds;
+    assert.equal(b2.max[0] - b1.max[0], 0, `${label} lateral maxX drift: ${b1.max[0]} -> ${b2.max[0]}`);
+    assert.equal(rt!.vol2 - rt!.vol1, 0, `${label} volume drift: ${rt!.vol1} -> ${rt!.vol2}`);
+  };
+  assertExactNurbsGuideRoundTrip('loft_1guide_spline7_nurbs', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 30]:',
+    '  circle r=8',
+    'sketch g0 on xz:',
+    '  spline [[10, 0], [16, 10], [13, 20], [8, 30]] closed=false',
+    'loft l from [s0, s1] guide=g0',
+  ].join('\n'));
+  assertExactNurbsGuideRoundTrip('loft_3rail_spline7_nurbs', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 30]:',
+    '  circle r=8',
+    'sketch g0 on xz:',
+    '  spline [[10, 0], [16, 10], [13, 20], [8, 30]] closed=false',
+    'sketch g1 on xz rot=[0, 0, 120]:',
+    '  spline [[10, 0], [7, 10], [11, 20], [8, 30]] closed=false',
+    'sketch g2 on xz rot=[0, 0, 240]:',
+    '  spline [[10, 0], [14, 10], [9, 20], [8, 30]] closed=false',
+    'loft l from [s0, s1] guides=[g0, g1, g2]',
+  ].join('\n'));
+
+  // Weighted 3-rail NURBS guide round-trip preserves weights exactly too
+  const w3Src = [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    `loft l from [s0, s1] guides=[nurbs(pts=[[10, 0, 0], [15, 0, 12], [8, 0, 24]], knots=[0, 0, 0, 1, 1, 1], degree=2, weights=[1, 1.4, 1]), ${a3.slice(1).map((ang, i) => `[[${10 * Math.cos(ang)}, ${10 * Math.sin(ang)}, 0], [${mr3[i + 1] * Math.cos(ang)}, ${mr3[i + 1] * Math.sin(ang)}, 12], [${8 * Math.cos(ang)}, ${8 * Math.sin(ang)}, 24]]`).join(', ')}]`,
+  ].join('\n');
+  const w3Rt = checkRoundTripExact('loft_3rail_weighted_nurbs', w3Src, 0);
+  assert.ok(w3Rt && w3Rt.d1.includes('weights=[1, 1.4, 1]'), `expected weights preservation:\n${w3Rt?.d1}`);
 });

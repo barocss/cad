@@ -72,6 +72,94 @@ interface ParsedGuideCurveData {
   readonly weights?: number[];
 }
 
+function isStandardBezierKnots(knots: readonly number[], degree: number): boolean {
+  const expectedLen = (degree + 1) * 2;
+  if (knots.length !== expectedLen) return false;
+  for (let i = 0; i <= degree; i++) {
+    if (knots[i] !== 0 || knots[degree + 1 + i] !== 1) return false;
+  }
+  return true;
+}
+
+function parseFiniteNumberList(raw: string, label: string): number[] {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    throw new Error(`${label} expected [n1, n2, ...], got "${raw}"`);
+  }
+  const items = splitTopLevelCommas(trimmed.slice(1, -1));
+  if (items.length === 0) {
+    throw new Error(`${label} must not be empty`);
+  }
+  const out: number[] = [];
+  for (const item of items) {
+    const num = Number(item.trim());
+    if (!Number.isFinite(num)) {
+      throw new Error(`${label} entries must be finite numbers, got "${item}"`);
+    }
+    out.push(num);
+  }
+  return out;
+}
+
+function parseInlineNurbsGuide(
+  trimmed: string,
+  env: Readonly<Record<string, number>>,
+  label: string,
+): ParsedGuideCurveData {
+  const m = trimmed.match(/^nurbs\(([\s\S]*)\)$/i);
+  if (!m) {
+    throw new Error(`${label} malformed nurbs(...) syntax, got "${trimmed}"`);
+  }
+  const entries = splitTopLevelCommas(m[1]);
+  const kv: Record<string, string> = {};
+  for (const entry of entries) {
+    const eq = entry.indexOf('=');
+    if (eq <= 0) {
+      throw new Error(`${label} expected key=value inside nurbs(...), got "${entry}"`);
+    }
+    const key = entry.slice(0, eq).trim();
+    const val = entry.slice(eq + 1).trim();
+    if (!['pts', 'knots', 'degree', 'weights'].includes(key)) {
+      throw new Error(`${label} unknown key "${key}" in nurbs(...) (allowed: pts, knots, degree, weights)`);
+    }
+    if (Object.hasOwn(kv, key)) {
+      throw new Error(`${label} duplicate key "${key}" in nurbs(...)`);
+    }
+    kv[key] = val;
+  }
+  if (!kv.pts || !kv.knots || kv.degree === undefined) {
+    throw new Error(`${label} nurbs(...) requires pts=[...], knots=[...], and degree=<1..5>`);
+  }
+  const pts = parseInlinePointList3D(kv.pts, env, `${label} pts`);
+  const degree = Number(kv.degree);
+  if (!Number.isFinite(degree) || !Number.isInteger(degree) || degree < 1 || degree > 5) {
+    throw new Error(`${label} nurbs degree must be an integer in [1..5], got "${kv.degree}"`);
+  }
+  if (pts.length < degree + 1) {
+    throw new Error(`${label} nurbs degree=${degree} needs at least ${degree + 1} control points (got ${pts.length})`);
+  }
+  const knots = parseFiniteNumberList(kv.knots, `${label} knots`);
+  if (knots.length !== pts.length + degree + 1) {
+    throw new Error(`${label} nurbs knots length (${knots.length}) must equal pts.length + degree + 1 (${pts.length + degree + 1})`);
+  }
+  for (let i = 1; i < knots.length; i++) {
+    if (knots[i] < knots[i - 1]) {
+      throw new Error(`${label} nurbs knots must be non-decreasing`);
+    }
+  }
+  let weights: number[] | undefined;
+  if (kv.weights !== undefined) {
+    weights = parseFiniteNumberList(kv.weights, `${label} weights`);
+    if (weights.length !== pts.length) {
+      throw new Error(`${label} nurbs weights length (${weights.length}) must equal pts.length (${pts.length})`);
+    }
+    if (weights.some((w) => !(w > 0))) {
+      throw new Error(`${label} nurbs weights must be strictly positive finite numbers`);
+    }
+  }
+  return { controlPoints: pts, degree, knots, ...(weights ? { weights } : {}) };
+}
+
 function resolveGuideCurveData(
   raw: string,
   env: Readonly<Record<string, number>>,
@@ -82,6 +170,15 @@ function resolveGuideCurveData(
   label: string,
 ): ParsedGuideCurveData | 'skip' {
   const trimmed = raw.trim();
+  if (/^nurbs\(/i.test(trimmed)) {
+    const parsed = parseInlineNurbsGuide(trimmed, env, label);
+    return {
+      ...parsed,
+      controlPoints: parsed.controlPoints.map((p) =>
+        projectWorldPointToLoftLocal(p, refPlane, refYAxis),
+      ),
+    };
+  }
   if (trimmed.startsWith('[')) {
     const pts = parseInlinePointList3D(trimmed, env, label).map((p) =>
       projectWorldPointToLoftLocal(p, refPlane, refYAxis),
@@ -154,10 +251,10 @@ export function parseLoftGuideOption(
   ensurePolynomialWeights(data.weights, 'loft guide');
 
   if (data.degree !== undefined && data.knots !== undefined) {
-    if (sectionCount === 2 && pts.length === 3 && data.degree === 2) {
+    if (sectionCount === 2 && pts.length === 3 && data.degree === 2 && isStandardBezierKnots(data.knots, 2)) {
       return { kind: 'quadratic-bezier', controlPoints: [pts[0], pts[1], pts[2]] };
     }
-    if (sectionCount === 2 && pts.length === 4 && data.degree === 3) {
+    if (sectionCount === 2 && pts.length === 4 && data.degree === 3 && isStandardBezierKnots(data.knots, 3)) {
       return { kind: 'cubic-bezier', controlPoints: [pts[0], pts[1], pts[2], pts[3]] };
     }
     return {
@@ -221,9 +318,9 @@ export function parseLoftGuidesOption(
     }
     if (data.degree !== undefined && data.knots !== undefined) {
       const hasNonUnitWeights = data.weights?.some((w) => Math.abs(w - 1) > 1e-9) ?? false;
-      if (!hasNonUnitWeights && pts.length === 3 && data.degree === 2) {
+      if (!hasNonUnitWeights && pts.length === 3 && data.degree === 2 && isStandardBezierKnots(data.knots, 2)) {
         curves.push({ kind: 'quadratic-bezier', controlPoints: [pts[0], pts[1], pts[2]] });
-      } else if (!hasNonUnitWeights && pts.length === 4 && data.degree === 3) {
+      } else if (!hasNonUnitWeights && pts.length === 4 && data.degree === 3 && isStandardBezierKnots(data.knots, 3)) {
         curves.push({ kind: 'cubic-bezier', controlPoints: [pts[0], pts[1], pts[2], pts[3]] });
       } else {
         curves.push({

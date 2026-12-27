@@ -399,8 +399,37 @@ export function decompileStudioDocToBarocad(
         lines.push(...emitSketchPrimitiveLines(skNode, params));
       }
       if (sectionIds.length >= 2) {
+        const fmtExactScalar = (v: number) => (Object.is(v, -0) ? '0' : String(v));
         const fmtExactVec3 = (p: readonly [number, number, number]) =>
-          `[${p.map((v) => (Object.is(v, -0) ? '0' : String(v))).join(', ')}]`;
+          `[${p.map(fmtExactScalar).join(', ')}]`;
+        const formatLoftGuideSpec = (
+          g: NonNullable<Extract<ModelNode, { kind: 'loft' }>['guide']> |
+            NonNullable<Extract<ModelNode, { kind: 'loft' }>['guides']>[number],
+        ): string => {
+          const ptsStr = `[${g.controlPoints.map(fmtExactVec3).join(', ')}]`;
+          if (g.kind !== 'nurbs') return ptsStr;
+          const n = g.controlPoints.length;
+          const defaultDeg = Math.min(3, n - 1);
+          const interior = n - defaultDeg - 1;
+          const defaultKnots: number[] = [];
+          for (let k = 0; k <= defaultDeg; k++) defaultKnots.push(0);
+          for (let k = 1; k <= interior; k++) defaultKnots.push(k / (interior + 1));
+          for (let k = 0; k <= defaultDeg; k++) defaultKnots.push(1);
+          const rawWeights = (g as { weights?: readonly number[] }).weights;
+          const hasNonUnitWeights =
+            Array.isArray(rawWeights) && rawWeights.some((w) => Math.abs(w - 1) > 1e-12);
+          const matchesDefault =
+            g.degree === defaultDeg &&
+            g.knots.length === defaultKnots.length &&
+            g.knots.every((k, idx) => Math.abs(k - defaultKnots[idx]) <= 1e-12) &&
+            !hasNonUnitWeights;
+          if (matchesDefault) return ptsStr;
+          const knotsStr = `[${g.knots.map(fmtExactScalar).join(', ')}]`;
+          const weightsArg = hasNonUnitWeights && rawWeights
+            ? `, weights=[${rawWeights.map(fmtExactScalar).join(', ')}]`
+            : '';
+          return `nurbs(pts=${ptsStr}, knots=${knotsStr}, degree=${g.degree}${weightsArg})`;
+        };
         const hasGuides = node.guide !== undefined || (Array.isArray(node.guides) && node.guides.length > 0);
         let smoothArg = '';
         if (hasGuides) {
@@ -410,11 +439,9 @@ export function decompileStudioDocToBarocad(
         }
         let guideArg = '';
         if (node.guide) {
-          guideArg = ` guide=[${node.guide.controlPoints.map(fmtExactVec3).join(', ')}]`;
+          guideArg = ` guide=${formatLoftGuideSpec(node.guide)}`;
         } else if (Array.isArray(node.guides) && node.guides.length >= 2) {
-          const rails = node.guides
-            .map((g) => `[${g.controlPoints.map(fmtExactVec3).join(', ')}]`)
-            .join(', ');
+          const rails = node.guides.map(formatLoftGuideSpec).join(', ');
           guideArg = ` guides=[${rails}]`;
         }
         lines.push(`loft ${id} from [${sectionIds.join(', ')}]${smoothArg}${guideArg}${transformSuffix(rot, at)}${suffix}`);

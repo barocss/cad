@@ -1719,6 +1719,12 @@ test('Wave 6A validation refuses invalid guided loft, twisted/tapered sweep, and
     ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=[[0,0,0],[0,0,20]] scale=0.01', /\[0\.05\.\.20\]/],
     ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=[[0,0,0],[0,0,20]] scale=25', /\[0\.05\.\.20\]/],
     ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=[[0,0,0],[10,10,10],[20,0,25]]', /plane parallel to xy, xz, or yz/],
+    [loftBase + 'loft l from [s0, s1] guide=nurbs(pts=[[10,0,0],[12,0,10],[8,0,20]], knots=[0,0,0,1,1,1])', /requires pts=\[\.\.\.\], knots=\[\.\.\.\], and degree=/],
+    [loftBase + 'loft l from [s0, s1] guide=nurbs(pts=[[10,0,0],[12,0,10],[8,0,20]], knots=[0,0,0.5,0.2,1,1], degree=2)', /non-decreasing/],
+    [loftBase + 'loft l from [s0, s1] guide=nurbs(pts=[[10,0,0],[12,0,10],[8,0,20]], knots=[0,0,0,1,1], degree=2)', /knots length/],
+    [loftBase + 'loft l from [s0, s1] guide=nurbs(pts=[[10,0,0],[12,0,10],[8,0,20]], knots=[0,0,0,1,1,1], degree=2, weights=[1, 0, 1])', /strictly positive/],
+    [loftBase + 'loft l from [s0, s1] guide=nurbs(pts=[[10,0,0],[12,0,10],[8,0,20]], knots=[0,0,0,1,1,1], degree=2, weights=[1, 1.5, 1])', /polynomial \(unit-weight\)/],
+    [loftBase + 'loft l from [s0, s1] guide=nurbs(pts=[[10,0,0],[12,0,10],[8,0,20]], knots=[0,0,0,1,1,1], degree=2, foo=1)', /unknown key "foo"/],
   ];
   for (const [src, re] of rejectedCases) {
     const res = compileBarocad(src);
