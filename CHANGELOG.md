@@ -4,6 +4,20 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.129] - 2026-12-28
+
+### Added (`@barocss/barocad`, `@barocss/cad-model`)
+- **Wave 6C-1 Linkage & Seal Hardware DSL (#5702)**: Added `clevis_fork`, `rod_end`, `bellcrank`, `turnbuckle`, and `oring_gland` with strict B-Rep output and lossless decompile round-trip.
+- **Wave 6C-2 Direct Shaping & G2 Fillet DSL (#5705)**: Added `split`, `offset_face`, `delete_face`, and `fillet continuity=g2 & corner=g2 setback=`, plus extracted `sliceMeshRemap.ts`.
+
+### Fixed (`@barocss/barocad`, `@barocss/cad`)
+- **Global SE(3) `T_outer * T_inner` Composition in Decompiler (#5708)**: Composed decompiler SE(3) placements with exact affine math across 5 decompiler emitters.
+- **Coplanar `axis=x`/`axis=y` Belt Wheel Auto-Projection (#5707)**: Auto-projected coplanar `axis=x` and `axis=y` pulleys and sprockets into a shared drive plane with an SE(3) non-commutativity (`translate -> rotate`) refusal guard.
+- **`surface_sweep` `corner_r` Paths, Open Spline Rails & Slice Cache Keys (#5706, closes #5697)**: Preserved `path ... corner_r=` arc fillets, accepted open `spline closed=false` rails, and fixed `COMPONENT_EVAL_LRU` stale cache invalidation.
+
+### Refactored (`@barocss/cad`, `@barocss/cad-model`)
+- **Engine Coupling Hygiene (#5703)**: Eliminated `features -> part` and `domain -> chat/team` upward coupling (`@barocss/cad` upward-layer `33 -> 32`, `@barocss/cad-model` upward-layer `58 -> 56`), tightening `check-deps-baseline.json`.
+
 ## [0.5.128] - 2026-12-28
 
 ### Added (`@barocss/gpu`, `@barocss/barocad`, `@barocss/cad-model`, `scripts`)
