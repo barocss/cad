@@ -7079,4 +7079,29 @@ test('auto mandrel-bend corner filleting (bend_r) rounds 3D pipe headers and cha
   const closedRt = verifyBarocadScript(closedSrc, { checkRoundTrip: true, strictBrep: true });
   assert.equal(closedRt.ok, true, closedRt.errors.join('; '));
   assert.ok((closedRt.roundTripVolRelErr ?? 1) < 1e-6, `closed loop round-trip relErr=${closedRt.roundTripVolRelErr}`);
+
+  // 6. Redundant collinear interior and closed-loop wrap waypoints must collapse BEFORE setback clamping (0.00e+0 round-trip)
+  const collinearClampSrc = 'pipe cp path=[[0,0,0],[100,0,0],[100,20,0],[100,40,0],[180,40,0],[180,140,0]] r=5 wall=1 bend_r=30';
+  const cpRes = compileBarocad(collinearClampSrc);
+  assert.equal(cpRes.ok, true, cpRes.ok ? '' : cpRes.errors.join('; '));
+  if (!cpRes.ok) return;
+  for (const { key, brep } of partBreps(cpRes.doc)) {
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `collinearClamp strict failed on ${key}`);
+  }
+  // Effective radii after collapsing [100,20,0]: segLens=[100,40,80,100] -> [18, 18, 30]
+  const cpLen = (100 - 18) + (40 - 36) + (80 - 18 - 30) + (100 - 30) + (18 + 18 + 30) * (Math.PI / 2);
+  const expectedCpVol = Math.PI * (25 - 16) * cpLen;
+  const cpVol = cpRes.evalResult!.bodies[0].volume ?? 0;
+  assert.ok(
+    Math.abs(cpVol - expectedCpVol) / expectedCpVol < 2e-3,
+    `collinearClamp volume ${cpVol} vs expected ${expectedCpVol}`,
+  );
+  const cpRt = verifyBarocadScript(collinearClampSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(cpRt.ok, true, cpRt.errors.join('; '));
+  assert.equal(cpRt.roundTripVolRelErr, 0, `collinearClamp round-trip relErr=${cpRt.roundTripVolRelErr}`);
+
+  const closedWrapSrc = 'pipe cwrap path=[[50,0,0],[100,0,0],[100,40,0],[0,40,0],[0,0,0],[50,0,0]] r=5 wall=1 bend_r=30';
+  const cwrapRt = verifyBarocadScript(closedWrapSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(cwrapRt.ok, true, cwrapRt.errors.join('; '));
+  assert.ok((cwrapRt.roundTripVolRelErr ?? 1) < 1e-12, `closedWrap round-trip relErr=${cwrapRt.roundTripVolRelErr}`);
 });

@@ -1677,7 +1677,7 @@ test('pipe bend_r and auto mandrel-bend validation refuses invalid radii, confli
     ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 bend_r=15deg', /Dimension mismatch/i],
     ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 corner_r=15 bend_r=15', /cannot specify both corner_r and bend_r/],
     ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 smooth=true bend_r=15', /cannot combine smooth=true with bend_r/],
-    ['pipe p path=[[0,0,0],[40,0,0]] r=5 bend_r=15', /at least 3 points/],
+    ['pipe p path=[[0,0,0],[40,0,0]] r=5 bend_r=15', /pipe path with bend_r requires at least 3 points/],
     ['pipe p path=[[0,0,0],[40,0,0],[10,0,0]] r=5', /180-degree hairpin reversal/i],
     ['pipe p path=[[0,0,0],[40,0,0],[10,0,0]] r=5 bend_r=15', /180-degree hairpin reversal/i],
     ['pipe p path=[[0,0,0],[8,0,0],[8,8,0]] r=5', /too short for a non-self-intersecting bend/i],

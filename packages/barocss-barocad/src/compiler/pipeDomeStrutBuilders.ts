@@ -374,7 +374,12 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       if (hasCornerR) explicitCornerR = val;
       else explicitBendR = val;
     }
-    const points3D = parsePipePathPoints3D(kv.path, env, hasCornerR || hasBendR);
+    const points3D = parsePipePathPoints3D(
+      kv.path,
+      env,
+      hasCornerR || hasBendR,
+      hasCornerR ? 'corner_r' : 'bend_r',
+    );
     const curvePath: SweepCurvePath = explicitCornerR !== undefined
       ? buildFilletedPolylineSweepCurvePath(points3D, explicitCornerR)
       : explicitBendR !== undefined
