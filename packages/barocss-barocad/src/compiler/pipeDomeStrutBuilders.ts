@@ -387,6 +387,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
             clampToSegments: true,
             minBendRadius: outerR + 1e-3,
             label: 'bend_r',
+            onCornerClamped: ({ vertexIndex, requestedRadius, appliedRadius }) => {
+              ctx.warnings.push(
+                `pipe "${id}" bend_r (${requestedRadius} mm) exceeds segment limit at vertex ${vertexIndex}; clamped to ${appliedRadius.toFixed(2)} mm`,
+              );
+            },
           })
         : smooth
           ? buildSmoothSweepCurvePath(points3D)

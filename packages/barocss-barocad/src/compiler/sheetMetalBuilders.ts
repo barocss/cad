@@ -327,6 +327,39 @@ function projectToSheetSkinUV(
   return [dot3(rel, xAxis), dot3(rel, yAxis)];
 }
 
+function resolveSheetThickness(nodes: readonly ModelNode[], startIdx: number): number | undefined {
+  let idx = startIdx;
+  const visited = new Set<number>();
+  while (Number.isInteger(idx) && idx >= 0 && idx < nodes.length && !visited.has(idx)) {
+    visited.add(idx);
+    const node = nodes[idx] as unknown as Record<string, unknown> | undefined;
+    if (!node || typeof node !== 'object') return undefined;
+    if (
+      (node.kind === 'sheet-base' || node.kind === 'sheet-convert')
+      && typeof node.thickness === 'number'
+      && Number.isFinite(node.thickness)
+      && node.thickness > 0
+    ) {
+      return node.thickness;
+    }
+    const parent = node.parent as { node?: unknown } | undefined;
+    if (parent && typeof parent.node === 'number') {
+      idx = parent.node;
+      continue;
+    }
+    if (typeof node.target === 'number') {
+      idx = node.target;
+      continue;
+    }
+    if (typeof node.source === 'number') {
+      idx = node.source;
+      continue;
+    }
+    break;
+  }
+  return undefined;
+}
+
 export function tryEmitSheetMetalStatement(
   text: string,
   env: Readonly<Record<string, number>>,
@@ -534,10 +567,22 @@ export function tryEmitSheetMetalStatement(
     if (wRaw === undefined || hRaw === undefined) throw new Error('louver requires w=<mm> and h=<mm>');
     const louverLen = evalLengthExpr(wRaw, env, 'louver w');
     const louverWidth = evalLengthExpr(hRaw, env, 'louver h');
-    const louverDepth = kv.depth !== undefined ? evalLengthExpr(kv.depth, env, 'louver depth') : 3.5;
+    const sheetT = resolveSheetThickness(ctx.nodes, target.nodeIdx);
+    const defaultDepth = sheetT !== undefined ? Math.max(3.5, Number((sheetT + 1.0).toFixed(4))) : 3.5;
+    const louverDepth = kv.depth !== undefined ? evalLengthExpr(kv.depth, env, 'louver depth') : defaultDepth;
     if (!Number.isFinite(louverLen) || louverLen <= 0) throw new Error('louver w must be > 0 mm');
+    if (sheetT !== undefined && !(louverLen > 2 * sheetT + 0.5)) {
+      throw new Error(
+        `louver w (${louverLen} mm) must exceed 2 × sheet thickness + 0.5 mm (minimum ${(2 * sheetT + 0.5).toFixed(2)} mm)`,
+      );
+    }
     if (!Number.isFinite(louverWidth) || louverWidth < 1) throw new Error('louver h must be >= 1 mm');
     if (!Number.isFinite(louverDepth) || louverDepth <= 0) throw new Error('louver depth must be > 0 mm');
+    if (sheetT !== undefined && !(louverDepth > sheetT + 0.1)) {
+      throw new Error(
+        `louver depth (${louverDepth} mm) must exceed sheet thickness + 0.1 mm (minimum ${(sheetT + 0.1).toFixed(2)} mm)`,
+      );
+    }
     const countRaw = kv.count !== undefined ? evalScalarExpr(kv.count, env, 'louver count') : 1;
     const count = Math.round(countRaw);
     if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 12) {
@@ -591,14 +636,43 @@ export function tryEmitSheetMetalStatement(
     else {
       throw new Error(`Invalid corner_relief type "${shapeRaw}" (expected circular | rectangular | obround | tear)`);
     }
-    const size = kv.size !== undefined
-      ? evalLengthExpr(kv.size, env, 'corner_relief size')
-      : kv.r !== undefined
-        ? evalLengthExpr(kv.r, env, 'corner_relief r')
-        : (kv.w ?? kv.h) !== undefined
-          ? evalLengthExpr((kv.w ?? kv.h)!, env, 'corner_relief w')
-          : 2;
-    if (!Number.isFinite(size) || size <= 0) throw new Error('corner_relief size must be > 0 mm');
+    const hasSize = kv.size !== undefined;
+    const hasR = kv.r !== undefined;
+    const hasW = kv.w !== undefined;
+    const hasH = kv.h !== undefined;
+    const sizeGroupCount = (hasSize ? 1 : 0) + (hasR ? 1 : 0) + (hasW || hasH ? 1 : 0);
+    if (sizeGroupCount > 1) {
+      throw new Error('corner_relief accepts only one of size, r, or w/h at a time');
+    }
+    let size: number;
+    let sizeLabel = 'corner_relief size';
+    if (hasSize) {
+      sizeLabel = 'corner_relief size';
+      size = evalLengthExpr(kv.size!, env, sizeLabel);
+    } else if (hasR) {
+      sizeLabel = 'corner_relief r';
+      size = evalLengthExpr(kv.r!, env, sizeLabel);
+    } else if (hasW && hasH) {
+      const wVal = evalLengthExpr(kv.w!, env, 'corner_relief w');
+      const hVal = evalLengthExpr(kv.h!, env, 'corner_relief h');
+      if (!Number.isFinite(wVal) || wVal <= 0) throw new Error('corner_relief w must be > 0 mm');
+      if (!Number.isFinite(hVal) || hVal <= 0) throw new Error('corner_relief h must be > 0 mm');
+      if (Math.abs(wVal - hVal) > 1e-6) {
+        throw new Error(
+          `corner_relief w (${wVal} mm) and h (${hVal} mm) must match; non-square corner relief is not supported`,
+        );
+      }
+      size = wVal;
+    } else if (hasW) {
+      sizeLabel = 'corner_relief w';
+      size = evalLengthExpr(kv.w!, env, sizeLabel);
+    } else if (hasH) {
+      sizeLabel = 'corner_relief h';
+      size = evalLengthExpr(kv.h!, env, sizeLabel);
+    } else {
+      size = 2;
+    }
+    if (!Number.isFinite(size) || size <= 0) throw new Error(`${sizeLabel} must be > 0 mm`);
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`Could not evaluate "${targetId}" for corner_relief: ${slice.errorMessage}`);
     const edgeKey = resolveSheetCornerEdgeKey(slice.body, kv.edge);
