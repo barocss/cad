@@ -227,6 +227,29 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'chain_depth_k_steps_acyclic',
     'chain_depth_append_monotone',
   ]),
+  BarocadPlasticInvariants: Object.freeze([
+    'boss_radial_wall_positive',
+    'boss_top_wall_monotone',
+    'boss_hole_depth_bounded',
+    'boss_draft_angle_safe',
+    'boss_draft_no_collapse',
+    'boss_rib_thickness_and_height_bounds',
+    'lip_groove_clearance_monotone',
+    'lip_groove_clearance_lt_lip',
+    'lip_groove_step_leaves_wall',
+    'snap_fit_taper_bounded',
+    'snap_fit_beam_uniform_or_tapered',
+    'snap_fit_hook_inside_beam',
+    'snap_fit_hook_clearance',
+    'snap_fit_angle_windows',
+    'vent_span_step_recurrence',
+    'vent_span_monotone_count',
+    'vent_min_one_slot_fits_outer',
+    'vent_pitch_span_monotone',
+    'vent_radial_spokes_valid',
+    'rib_axis_span_positive',
+    'rib_union_strictly_grows',
+  ]),
 });
 
 function stripAnttLineComments(source) {
@@ -480,6 +503,7 @@ export async function runAnttConformanceSuite(options = {}) {
       waves4a5a: null,
       barocadGearAndShell: null,
       barocadMechanical: null,
+      barocadPlastic: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -2658,6 +2682,235 @@ place a
     );
   }
 
+  // 12. Differential Conformance: BarocadPlasticInvariants.antt vs @barocss/cad plastic enclosure & rib evaluators
+  let bossChecksVerified = 0;
+  let lipGrooveChecksVerified = 0;
+  let snapFitChecksVerified = 0;
+  let ventChecksVerified = 0;
+  let ribChecksVerified = 0;
+  try {
+    const plasticDoc = (features, parameters = {}) => ({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters,
+      features,
+    });
+    const assertStrictPlasticSolid = (snap, label, thmTag) => {
+      const out = snap.outputs[0];
+      const check = checkBrep(out.brep, { strict: true });
+      const mass = brepMassProperties(out.brep, 1);
+      if (!check.valid || out.brep.bodies.length !== 1 || out.brep.bodies[0].kind !== 'solid' || !out.brep.shells.every(s => s.closed) || !(Number.isFinite(mass.volume) && mass.volume > 0)) {
+        violations.push(`[${thmTag}] ${label} failed strict solid check: ${check.issues.join('; ')}`);
+        return null;
+      }
+      return { brep: out.brep, volume: mass.volume };
+    };
+    const assertRefusedPlastic = (features, expectedCode, label, thmTag) => {
+      let refused = false;
+      try {
+        evaluateCadPart(plasticDoc(features));
+      } catch (err) {
+        refused = err?.code === expectedCode;
+        if (!refused) {
+          violations.push(`[${thmTag}] ${label} threw unexpected code ${String(err?.code)} (${err instanceof Error ? err.message : String(err)}) instead of ${expectedCode}`);
+          return false;
+        }
+      }
+      if (!refused) {
+        violations.push(`[${thmTag}] ${label} was accepted instead of throwing ${expectedCode}`);
+        return false;
+      }
+      return true;
+    };
+
+    const rectShellBase = [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] },
+      { id: 'box', kind: 'extrude', sketch: 'sk', height: 24 },
+      { id: 'sh', kind: 'shell', target: 'box', open: ['box.top'], thickness: 3 },
+    ];
+    const shellBaseVol = brepMassProperties(evaluateCadPart(plasticDoc(rectShellBase)).outputs[0].brep, 1).volume;
+
+    // 12a. Mounting boss wall, blind-hole floor margin, draft angle & rib bounds.
+    const bossValidCases = [
+      {
+        label: 'undrafted-boss-4-ribs',
+        thm: 'BarocadPlasticInvariants.boss_hole_depth_bounded',
+        features: [
+          ...rectShellBase,
+          { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 12, height: 14, holeDiameter: 4, holeDepth: 11, ribCount: 4, ribThickness: 1.8, ribHeight: 9, ribLength: 6 },
+        ],
+      },
+      {
+        label: 'drafted-boss-2deg',
+        thm: 'BarocadPlasticInvariants.boss_draft_no_collapse',
+        features: [
+          ...rectShellBase,
+          { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 14, height: 16, holeDiameter: 4.5, holeDepth: 12, draft: 2, ribCount: 4, ribThickness: 2, ribHeight: 10, ribLength: 6 },
+        ],
+      },
+      {
+        label: 'drafted-boss-29deg-boundary',
+        thm: 'BarocadPlasticInvariants.boss_draft_angle_safe',
+        features: [
+          ...rectShellBase,
+          { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 24, height: 10, holeDiameter: 4, holeDepth: 8, draft: 29 },
+        ],
+      },
+    ];
+    for (const tc of bossValidCases) {
+      const solid = assertStrictPlasticSolid(evaluateCadPart(plasticDoc(tc.features)), tc.label, tc.thm);
+      if (solid && solid.volume > shellBaseVol) bossChecksVerified++;
+      else if (solid) violations.push(`[${tc.thm}] ${tc.label} did not increase shell volume (${solid.volume} <= ${shellBaseVol})`);
+    }
+    const bossInvalidCases = [
+      ['draft-eq-30', 'PARAMETER', 'BarocadPlasticInvariants.boss_draft_angle_safe', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 24, height: 10, draft: 30 }]],
+      ['draft-collapse-top', 'PARAMETER', 'BarocadPlasticInvariants.boss_draft_no_collapse', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 4, height: 20, draft: 25 }]],
+      ['hole-wall-too-thin', 'PARAMETER', 'BarocadPlasticInvariants.boss_top_wall_monotone', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 10, holeDiameter: 9.9, holeDepth: 6 }]],
+      ['rib-thick-ge-od', 'PARAMETER', 'BarocadPlasticInvariants.boss_rib_thickness_and_height_bounds', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 10, ribCount: 2, ribThickness: 10, ribHeight: 6, ribLength: 4 }]],
+      ['rib-height-gt-boss', 'PARAMETER', 'BarocadPlasticInvariants.boss_rib_thickness_and_height_bounds', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 10, ribCount: 2, ribThickness: 1.5, ribHeight: 11, ribLength: 4 }]],
+      ['boss-height-gt-cavity', 'PARAMETER', 'BarocadPlasticInvariants.boss_hole_depth_bounded', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 25 }]],
+    ];
+    for (const [label, code, thm, feats] of bossInvalidCases) {
+      if (assertRefusedPlastic(feats, code, label, thm)) bossChecksVerified++;
+    }
+
+    // 12b. Lip & groove mating seam clearance and step-wall conservation.
+    for (const [label, side, mode, sign] of [
+      ['inner-lip', 'inner', 'lip', 1],
+      ['outer-lip', 'outer', 'lip', 1],
+      ['inner-groove', 'inner', 'groove', -1],
+    ]) {
+      const solid = assertStrictPlasticSolid(
+        evaluateCadPart(plasticDoc([
+          ...rectShellBase,
+          { id: 'lg', kind: 'lip-groove', target: 'sh', face: 'box.top', lipHeight: 2.5, lipThickness: 1.5, clearance: 0.15, side, mode },
+        ])),
+        label,
+        'BarocadPlasticInvariants.lip_groove_clearance_monotone',
+      );
+      if (solid && (sign > 0 ? solid.volume > shellBaseVol : solid.volume < shellBaseVol)) {
+        lipGrooveChecksVerified++;
+      } else if (solid) {
+        violations.push(`[BarocadPlasticInvariants.lip_groove_clearance_monotone] ${label} unexpected volume delta (${solid.volume} vs ${shellBaseVol})`);
+      }
+    }
+    for (const [label, lipThickness, clearance, mode, thm] of [
+      ['clearance-eq-lip', 1.0, 1.0, 'lip', 'BarocadPlasticInvariants.lip_groove_clearance_lt_lip'],
+      ['groove-consumes-wall', 2.9, 0.2, 'groove', 'BarocadPlasticInvariants.lip_groove_step_leaves_wall'],
+      ['lip-exceeds-wall', 3.2, 0.1, 'lip', 'BarocadPlasticInvariants.lip_groove_step_leaves_wall'],
+    ]) {
+      if (assertRefusedPlastic([
+        ...rectShellBase,
+        { id: 'lg', kind: 'lip-groove', target: 'sh', face: 'box.top', lipHeight: 2.5, lipThickness, clearance, side: 'inner', mode },
+      ], 'PARAMETER', label, thm)) {
+        lipGrooveChecksVerified++;
+      }
+    }
+
+    // 12c. Snap-fit cantilever taper, hook length, overhang clearance & angle windows.
+    for (const [label, baseThickness, tipThickness, retentionAngle] of [
+      ['tapered-snap', 2.4, 1.4, 85],
+      ['uniform-snap-90deg', 2.0, 2.0, 90],
+    ]) {
+      const solid = assertStrictPlasticSolid(
+        evaluateCadPart(plasticDoc([
+          ...rectShellBase,
+          { id: 'snap', kind: 'snap-fit', target: 'sh', face: 'box.top', position: [40, 1.5], direction: 90, baseThickness, tipThickness, beamLength: 10, width: 8, hookUndercut: 1.4, entryAngle: 30, retentionAngle },
+        ])),
+        label,
+        'BarocadPlasticInvariants.snap_fit_taper_bounded',
+      );
+      if (solid && solid.volume > shellBaseVol) snapFitChecksVerified++;
+      else if (solid) violations.push(`[BarocadPlasticInvariants.snap_fit_taper_bounded] ${label} did not add volume`);
+    }
+    const snapInvalidCases = [
+      ['base-lt-0.2', 'BarocadPlasticInvariants.snap_fit_beam_uniform_or_tapered', { baseThickness: 0.15, tipThickness: 0.15, beamLength: 8, hookUndercut: 1.0, entryAngle: 30, retentionAngle: 85, face: 'box.top', position: [40, 1.5], direction: 90 }],
+      ['tip-lt-0.15', 'BarocadPlasticInvariants.snap_fit_beam_uniform_or_tapered', { baseThickness: 2.0, tipThickness: 0.1, beamLength: 8, hookUndercut: 1.0, entryAngle: 30, retentionAngle: 85, face: 'box.top', position: [40, 1.5], direction: 90 }],
+      ['undercut-gt-beam', 'BarocadPlasticInvariants.snap_fit_hook_inside_beam', { baseThickness: 2.0, tipThickness: 1.2, beamLength: 5, hookUndercut: 6.0, entryAngle: 30, retentionAngle: 85, face: 'box.top', position: [40, 1.5], direction: 90 }],
+      ['entry-angle-low', 'BarocadPlasticInvariants.snap_fit_angle_windows', { baseThickness: 2.0, tipThickness: 1.2, beamLength: 8, hookUndercut: 1.0, entryAngle: 4, retentionAngle: 85, face: 'box.top', position: [40, 1.5], direction: 90 }],
+      ['retention-angle-high', 'BarocadPlasticInvariants.snap_fit_angle_windows', { baseThickness: 2.0, tipThickness: 1.2, beamLength: 8, hookUndercut: 1.0, entryAngle: 30, retentionAngle: 95, face: 'box.top', position: [40, 1.5], direction: 90 }],
+      ['hook-exceeds-outer-wall', 'BarocadPlasticInvariants.snap_fit_hook_clearance', { baseThickness: 2.0, tipThickness: 1.2, beamLength: 6, hookUndercut: 5.0, entryAngle: 30, retentionAngle: 85, face: 'sh.floor', position: [4.5, 30], direction: 180 }],
+    ];
+    for (const [label, thm, overrides] of snapInvalidCases) {
+      if (assertRefusedPlastic([
+        ...rectShellBase,
+        { id: 'snap', kind: 'snap-fit', target: 'sh', width: 8, ...overrides },
+      ], 'PARAMETER', label, thm)) {
+        snapFitChecksVerified++;
+      }
+    }
+
+    // 12d. Vent slot-pitch recurrence, rim conservation & radial spoke bounds.
+    const plateBase = [
+      { id: 'psk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 70] },
+      { id: 'plate', kind: 'extrude', sketch: 'psk', height: 3 },
+    ];
+    const plateVol = 100 * 70 * 3;
+    for (const [label, ventSpec, slotCount] of [
+      ['linear-vent', { pattern: 'linear', boundary: 'rectangle', center: [50, 35], width: 50, height: 36, rimWidth: 2, sparWidth: 2, slotWidth: 3 }, 6],
+      ['honeycomb-vent', { pattern: 'honeycomb', boundary: 'rectangle', center: [50, 35], width: 54, height: 42, rimWidth: 2, sparWidth: 2, slotWidth: 6 }, 6],
+      ['radial-vent', { pattern: 'radial', boundary: 'circle', center: [50, 35], width: 48, rimWidth: 2, sparWidth: 2.5, slotWidth: 3.5, spokeCount: 6 }, 3],
+    ]) {
+      const outerSpan = ventSpec.pattern === 'linear' ? ventSpec.height : ventSpec.width;
+      const innerSpan = outerSpan - 2 * ventSpec.rimWidth;
+      const slotsSpan = slotCount * ventSpec.slotWidth + (slotCount - 1) * ventSpec.sparWidth;
+      const radialOk = ventSpec.pattern !== 'radial' || (ventSpec.spokeCount >= 3 && ventSpec.spokeCount <= 16);
+      const expectedSpanOk = 2 * ventSpec.rimWidth + innerSpan === outerSpan && slotsSpan <= innerSpan && 2 * ventSpec.rimWidth + slotsSpan <= outerSpan && radialOk;
+      const solid = assertStrictPlasticSolid(
+        evaluateCadPart(plasticDoc([...plateBase, { id: 'vent', kind: 'vent', target: 'plate', face: 'plate.top', ...ventSpec }])),
+        label,
+        'BarocadPlasticInvariants.vent_pitch_span_monotone',
+      );
+      if (solid && expectedSpanOk && solid.volume < plateVol - 500) ventChecksVerified++;
+      else if (solid) violations.push(`[BarocadPlasticInvariants.vent_pitch_span_monotone] ${label} failed cut/span check (vol=${solid.volume})`);
+    }
+    const ventInvalidCases = [
+      ['rim-consumes-boundary', 'BarocadPlasticInvariants.vent_min_one_slot_fits_outer', { pattern: 'linear', boundary: 'rectangle', center: [50, 35], width: 10, height: 10, rimWidth: 5.5, sparWidth: 2, slotWidth: 3 }],
+      ['spoke-lt-3', 'BarocadPlasticInvariants.vent_radial_spokes_valid', { pattern: 'radial', boundary: 'circle', center: [50, 35], width: 40, rimWidth: 2, sparWidth: 2, slotWidth: 3, spokeCount: 2 }],
+      ['spoke-gt-16', 'BarocadPlasticInvariants.vent_radial_spokes_valid', { pattern: 'radial', boundary: 'circle', center: [50, 35], width: 40, rimWidth: 2, sparWidth: 2, slotWidth: 3, spokeCount: 17 }],
+      ['spar-lt-0.2', 'BarocadPlasticInvariants.vent_span_step_recurrence', { pattern: 'linear', boundary: 'rectangle', center: [50, 35], width: 40, height: 30, rimWidth: 2, sparWidth: 0.1, slotWidth: 3 }],
+      ['slot-lt-0.3', 'BarocadPlasticInvariants.vent_span_monotone_count', { pattern: 'linear', boundary: 'rectangle', center: [50, 35], width: 40, height: 30, rimWidth: 2, sparWidth: 2, slotWidth: 0.2 }],
+    ];
+    for (const [label, thm, ventSpec] of ventInvalidCases) {
+      if (assertRefusedPlastic([...plateBase, { id: 'vent', kind: 'vent', target: 'plate', face: 'plate.top', ...ventSpec }], 'PARAMETER', label, thm)) {
+        ventChecksVerified++;
+      }
+    }
+
+    // 12e. Rib axis span positivity & inclusion-exclusion volume conservation.
+    const ribBase = [
+      { id: 'rsk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+      { id: 'rbase', kind: 'extrude', sketch: 'rsk', height: 10 },
+    ];
+    const ribSolid = assertStrictPlasticSolid(
+      evaluateCadPart(plasticDoc([...ribBase, { id: 'rib', kind: 'rib', target: 'rbase', min: [10, 14, 9], max: [30, 16, 15] }])),
+      'valid-overlap-rib',
+      'BarocadPlasticInvariants.rib_union_strictly_grows',
+    );
+    const vBase = 40 * 30 * 10;
+    const vRib = (30 - 10) * (16 - 14) * (15 - 9);
+    const vOverlap = (30 - 10) * (16 - 14) * (10 - 9);
+    if (ribSolid && ribSolid.volume > vBase && Math.abs((ribSolid.volume + vOverlap) - (vBase + vRib)) < 1e-6) {
+      ribChecksVerified++;
+    } else if (ribSolid) {
+      violations.push(`[BarocadPlasticInvariants.rib_union_strictly_grows] volume conservation failed: got ${ribSolid.volume}, expected ${vBase + vRib - vOverlap}`);
+    }
+    for (const [label, min, max, code, thm] of [
+      ['degenerate-x-span', [10, 14, 9], [10, 16, 15], 'PARAMETER', 'BarocadPlasticInvariants.rib_axis_span_positive'],
+      ['face-contact-no-overlap', [10, 14, 10], [30, 16, 15], 'GEOMETRY', 'BarocadPlasticInvariants.rib_union_strictly_grows'],
+      ['contained-no-added-vol', [10, 14, 2], [30, 16, 8], 'GEOMETRY', 'BarocadPlasticInvariants.rib_union_strictly_grows'],
+    ]) {
+      if (assertRefusedPlastic([...ribBase, { id: 'rib', kind: 'rib', target: 'rbase', min, max }], code, label, thm)) {
+        ribChecksVerified++;
+      }
+    }
+  } catch (err) {
+    violations.push(
+      `[BarocadPlasticInvariants] conformance check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -2732,6 +2985,13 @@ place a
       bevelConeChecksVerified,
       kinematicChainChecksVerified,
     },
+    barocadPlastic: {
+      bossChecksVerified,
+      lipGrooveChecksVerified,
+      snapFitChecksVerified,
+      ventChecksVerified,
+      ribChecksVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -2782,6 +3042,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.barocadMechanical
         ? `  BarocadM1:  bearings=${report.barocadMechanical.bearingChecksVerified} worms=${report.barocadMechanical.wormChecksVerified} bevels=${report.barocadMechanical.bevelConeChecksVerified} chains=${report.barocadMechanical.kinematicChainChecksVerified}\n`
+        : '')
+      + (report.barocadPlastic
+        ? `  BarocadP2:  bosses=${report.barocadPlastic.bossChecksVerified} lips=${report.barocadPlastic.lipGrooveChecksVerified} snaps=${report.barocadPlastic.snapFitChecksVerified} vents=${report.barocadPlastic.ventChecksVerified} ribs=${report.barocadPlastic.ribChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {

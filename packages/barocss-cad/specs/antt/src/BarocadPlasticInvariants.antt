@@ -1,0 +1,241 @@
+-- Formalization & Machine-Checked Proofs of Wave 2 Plastic Enclosure & Rib Invariants:
+--   1. Mounting Boss Radial Wall, Blind-Hole Floor Margin, Draft & Rib Bounds (`enclosure-features.ts`)
+--   2. Lip & Groove Mating Seam Clearance & Remaining Step Wall Conservation (`enclosure-features.ts`)
+--   3. Snap-Fit Cantilever Beam Taper, Hook Length, Overhang Clearance & Angle Windows (`enclosure-features.ts`)
+--   4. Vent Slot-Pitch Recurrence, Rim Conservation & Radial Spoke Bounds (`enclosure-features.ts`)
+--   5. Rib Axis Span Positivity & Inclusion-Exclusion Volume Conservation (`part-prismatic-detail.ts`)
+--
+-- All theorems are proved in non-negative natural arithmetic (ℕ) with ZERO axioms or proof escapes.
+-- Continuous tolerances (e.g. 0.1 mm wall margin, 0.2 mm baseThickness) map via positive integer
+-- scaling (e.g. 0.01 mm or 1° units) without division or underflow.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from barocss-cad-invariants.Prelude use ◌≡◌, ◌≢◌
+
+-- ============================================================================
+-- 1. Mounting Boss Wall, Blind Hole Margin, Draft Angle & Rib Bounds
+-- ============================================================================
+
+pub boss_radial_wall_2x : ℕ → ℕ → ℕ
+boss_radial_wall_2x od id = od - id
+
+-- Strict positive radial wall: `id < od` (`id + 1 ≤ od`) guarantees `od - id ≥ 1` and `od ≢ id`.
+pub boss_radial_wall_positive :
+    (od id : ℕ)
+    → id + 1 ≤ od
+    → (1 ≤ boss_radial_wall_2x od id) × (od ≢ id)
+unfolding boss_radial_wall_2x
+boss_radial_wall_positive od id hlt = (omega, λ heq. omega)
+
+-- Top wall clearance (`holeRadius ≤ topOuterRadius - 0.1`, doubled as `holeD + minWall2x ≤ topOD`):
+-- guarantees hole diameter is strictly smaller than top OD while preserving `minWall2x`.
+pub boss_top_wall_monotone :
+    (topOD holeD minWall2x : ℕ)
+    → 1 ≤ minWall2x
+    → holeD + minWall2x ≤ topOD
+    → (holeD + 1 ≤ topOD) × (minWall2x ≤ boss_radial_wall_2x topOD holeD)
+unfolding boss_radial_wall_2x
+boss_top_wall_monotone topOD holeD minWall2x hmin hfit = (omega, omega)
+
+-- Blind-hole non-breakthrough bound (`holeDepth + floorT ≤ bossH ≤ totalShellH` with `floorT ≥ 1`):
+-- preserves a strict floor margin inside the boss and prevents breakthrough through the shell base.
+pub boss_hole_depth_bounded :
+    (holeDepth bossH totalShellH floorT : ℕ)
+    → 1 ≤ floorT
+    → holeDepth + floorT ≤ bossH
+    → bossH ≤ totalShellH
+    → (holeDepth + 1 ≤ bossH)
+      × ((holeDepth + floorT ≤ totalShellH) × (1 ≤ bossH - holeDepth))
+boss_hole_depth_bounded holeDepth bossH totalShellH floorT hfloor hhole hshell =
+  (omega, (omega, omega))
+
+-- Draft angle bound matching `buildMountingBossTools` (`0 ≤ draftDeg < 30`):
+-- implies strict separation below both the `30°` feature limit and the `45°` overhang threshold.
+pub boss_draft_angle_safe :
+    (draft : ℕ)
+    → draft + 1 ≤ 30
+    → (draft + 1 ≤ 45) × ((1 ≤ 30 - draft) × (draft ≢ 30))
+boss_draft_angle_safe draft hlt = (omega, (omega, λ heq. omega))
+
+-- Combined draft taper and pilot-hole clearance (`topOD = outerD - taper2x`):
+-- guarantees `topOD ≥ holeD + minWall2x` and strict positive wall without top collapse.
+pub boss_draft_no_collapse :
+    (outerD taper2x holeD minWall2x : ℕ)
+    → 1 ≤ minWall2x
+    → taper2x + holeD + minWall2x ≤ outerD
+    → (holeD + minWall2x ≤ outerD - taper2x)
+      × ((taper2x + holeD + 1 ≤ outerD) × (1 ≤ boss_radial_wall_2x (outerD - taper2x) holeD))
+unfolding boss_radial_wall_2x
+boss_draft_no_collapse outerD taper2x holeD minWall2x hmin hfit =
+  (omega, (omega, omega))
+
+-- Stiffening rib bounds matching `ribThickness < outerDiameter` and `ribHeight ≤ height`.
+pub boss_rib_thickness_and_height_bounds :
+    (ribT outerD ribH bossH : ℕ)
+    → 1 ≤ ribT
+    → ribT + 1 ≤ outerD
+    → 1 ≤ ribH
+    → ribH ≤ bossH
+    → (1 ≤ outerD - ribT) × ((ribT ≢ outerD) × ((2 ≤ outerD) × (1 ≤ bossH)))
+boss_rib_thickness_and_height_bounds ribT outerD ribH bossH hrt hlt hrh hhb =
+  (omega, (λ heq. omega, (omega, omega)))
+
+-- ============================================================================
+-- 2. Lip & Groove Mating Seam Clearance & Wall Conservation
+-- ============================================================================
+
+pub lip_groove_effective_width : ℕ → ℕ → ℕ
+lip_groove_effective_width lipT clearance = lipT - clearance
+
+-- Positive mating clearance inside shell wall implies lip thickness stays strictly below wall thickness.
+pub lip_groove_clearance_monotone :
+    (lipT clearance wallT : ℕ)
+    → 1 ≤ clearance
+    → lipT + clearance ≤ wallT
+    → (lipT + 1 ≤ wallT) × ((1 ≤ wallT - lipT) × (lipT ≢ wallT))
+lip_groove_clearance_monotone lipT clearance wallT hclr hfit =
+  (omega, (omega, λ heq. omega))
+
+-- Matching `clearance < lipThickness`: positive effective lip flange width and exact sum conservation.
+pub lip_groove_clearance_lt_lip :
+    (lipT clearance : ℕ)
+    → clearance + 1 ≤ lipT
+    → (1 ≤ lip_groove_effective_width lipT clearance)
+      × ((clearance ≢ lipT) × (lip_groove_effective_width lipT clearance + clearance ≡ lipT))
+unfolding lip_groove_effective_width
+lip_groove_clearance_lt_lip lipT clearance hlt = (omega, (λ heq. omega, omega))
+
+-- Remaining mating step conservation (`lipT + clearance < wallT`), matching `bandArea < rimArea * 0.995`.
+pub lip_groove_step_leaves_wall :
+    (lipT clearance wallT : ℕ)
+    → lipT + clearance + 1 ≤ wallT
+    → (1 ≤ wallT - (lipT + clearance))
+      × ((lipT + clearance ≢ wallT) × (lip_groove_effective_width lipT clearance + 1 ≤ wallT))
+unfolding lip_groove_effective_width
+lip_groove_step_leaves_wall lipT clearance wallT hlt = (omega, (λ heq. omega, omega))
+
+-- ============================================================================
+-- 3. Snap-Fit Cantilever Beam Taper, Hook Length & Overhang Clearance
+-- ============================================================================
+
+-- Strictly tapered cantilever beam (`1 ≤ tipT < baseT`) guarantees `baseT ≥ 2` and positive taper delta.
+pub snap_fit_taper_bounded :
+    (tipT baseT : ℕ)
+    → 1 ≤ tipT
+    → tipT + 1 ≤ baseT
+    → (2 ≤ baseT) × ((1 ≤ baseT - tipT) × (tipT ≢ baseT))
+snap_fit_taper_bounded tipT baseT htip hlt = (omega, (omega, λ heq. omega))
+
+-- Uniform or tapered cantilever beam transitivity (`1 ≤ minTip ≤ tipT ≤ baseT`).
+pub snap_fit_beam_uniform_or_tapered :
+    (tipT baseT minTip : ℕ)
+    → 1 ≤ minTip
+    → minTip ≤ tipT
+    → tipT ≤ baseT
+    → (1 ≤ baseT) × (minTip ≤ baseT)
+snap_fit_beam_uniform_or_tapered tipT baseT minTip hmin ht hb = (omega, omega)
+
+-- Hook undercut bounded by cantilever beam length (`1 ≤ hookUndercut ≤ beamLength`).
+pub snap_fit_hook_inside_beam :
+    (undercut beamLen : ℕ)
+    → 1 ≤ undercut
+    → undercut ≤ beamLen
+    → (1 ≤ beamLen) × ((beamLen - undercut) + undercut ≡ beamLen)
+snap_fit_hook_inside_beam undercut beamLen hu hle = (omega, omega)
+
+-- Outer-wall barb overhang clearance (`xBarb = xNeckFront + undercut` fits inside `availOverhang` with `minMargin`).
+pub snap_fit_hook_clearance :
+    (xNeckFront undercut availOverhang minMargin : ℕ)
+    → 1 ≤ minMargin
+    → xNeckFront + undercut + minMargin ≤ availOverhang
+    → (xNeckFront + undercut + 1 ≤ availOverhang)
+      × ((minMargin ≤ availOverhang - (xNeckFront + undercut))
+        × (xNeckFront + undercut ≢ availOverhang))
+snap_fit_hook_clearance xNeckFront undercut availOverhang minMargin hmin hfit =
+  (omega, (omega, λ heq. omega))
+
+-- Entry (`[5, 85]°`) and retention (`[15, 90]°`) angle window conservation.
+pub snap_fit_angle_windows :
+    (entryDeg retDeg : ℕ)
+    → 5 ≤ entryDeg
+    → entryDeg ≤ 85
+    → 15 ≤ retDeg
+    → retDeg ≤ 90
+    → (entryDeg + 5 ≤ 90) × ((1 ≤ 90 - entryDeg) × (entryDeg + retDeg ≤ 175))
+snap_fit_angle_windows entryDeg retDeg he0 he1 hr0 hr1 = (omega, (omega, omega))
+
+-- ============================================================================
+-- 4. Vent Slot-Pitch Recurrence, Rim Conservation & Radial Spoke Bounds
+-- ============================================================================
+
+-- Total span of `n` slots of width `slotW` separated by `n - 1` spars/ribs of width `ribW`.
+pub vent_slots_span : ℕ → ℕ → ℕ → ℕ
+vent_slots_span zero slotW ribW = 0
+vent_slots_span (suc k) slotW ribW = (suc k) * slotW + k * ribW
+
+-- Adding one slot increases span by exactly one pitch (`slotW + ribW`).
+pub vent_span_step_recurrence :
+    (k slotW ribW : ℕ)
+    → vent_slots_span (suc (suc k)) slotW ribW
+      ≡ vent_slots_span (suc k) slotW ribW + (slotW + ribW)
+unfolding vent_slots_span
+vent_span_step_recurrence k slotW ribW = omega
+
+-- Strict growth per added slot whenever `slotW ≥ 1`.
+pub vent_span_monotone_count :
+    (k slotW ribW : ℕ)
+    → 1 ≤ slotW
+    → vent_slots_span (suc k) slotW ribW + 1 ≤ vent_slots_span (suc (suc k)) slotW ribW
+unfolding vent_slots_span
+vent_span_monotone_count k slotW ribW hs = omega
+
+-- Base case (`count = 1`): a single slot inside `2 * rim` fits strictly within positive `outerSpan`.
+pub vent_min_one_slot_fits_outer :
+    (slotW ribW rim outerSpan : ℕ)
+    → 1 ≤ slotW
+    → 2 * rim + vent_slots_span 1 slotW ribW ≤ outerSpan
+    → (2 * rim + slotW ≤ outerSpan) × ((slotW ≤ outerSpan) × (1 ≤ outerSpan))
+unfolding vent_slots_span
+vent_min_one_slot_fits_outer slotW ribW rim outerSpan hs hfit = (omega, (omega, omega))
+
+-- Rim + inner-span conservation for `suc k` slots separated by `k` spars inside `outerSpan`.
+pub vent_pitch_span_monotone :
+    (k slotW ribW rim innerSpan outerSpan : ℕ)
+    → 1 ≤ slotW
+    → vent_slots_span (suc k) slotW ribW ≤ innerSpan
+    → 2 * rim + innerSpan ≤ outerSpan
+    → (2 * rim + vent_slots_span (suc k) slotW ribW ≤ outerSpan)
+      × (((suc k) * slotW ≤ innerSpan) × (1 ≤ outerSpan))
+unfolding vent_slots_span
+vent_pitch_span_monotone k slotW ribW rim innerSpan outerSpan hs hinner houter =
+  (omega, (omega, omega))
+
+-- Radial vent spoke count window (`3 ≤ spokeCount ≤ 16`).
+pub vent_radial_spokes_valid :
+    (spokes : ℕ)
+    → 3 ≤ spokes
+    → spokes ≤ 16
+    → (1 ≤ spokes - 2) × ((2 ≤ spokes) × (spokes ≢ 0))
+vent_radial_spokes_valid spokes hlo hhi = (omega, (omega, λ heq. omega))
+
+-- ============================================================================
+-- 5. Rib Axis Span Positivity & Inclusion-Exclusion Volume Conservation
+-- ============================================================================
+
+-- Strict positive span along each axis (`min[k] < max[k]`).
+pub rib_axis_span_positive :
+    (lo hi : ℕ)
+    → lo + 1 ≤ hi
+    → (1 ≤ hi - lo) × (hi ≢ lo)
+rib_axis_span_positive lo hi hlt = (omega, λ heq. omega)
+
+-- Positive overlap (`overlapVol ≥ 1`) AND positive added material (`overlapVol < ribVol`):
+-- joined volume strictly exceeds `baseVol` and conserves `V_union + V_overlap ≡ V_base + V_rib`.
+pub rib_union_strictly_grows :
+    (baseVol ribVol overlapVol : ℕ)
+    → 1 ≤ overlapVol
+    → overlapVol + 1 ≤ ribVol
+    → overlapVol ≤ baseVol
+    → (baseVol + 1 ≤ baseVol + (ribVol - overlapVol))
+      × ((baseVol + (ribVol - overlapVol)) + overlapVol ≡ baseVol + ribVol)
+rib_union_strictly_grows baseVol ribVol overlapVol hov hadd hsub = (omega, omega)
