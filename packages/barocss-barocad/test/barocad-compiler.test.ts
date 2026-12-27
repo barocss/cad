@@ -7650,6 +7650,197 @@ ${tail}
   }
 });
 
+test('corner_relief auto edge selection skips flange-leg/plate-side seams across flat, butt, and mitered flanges (#5672)', () => {
+  const base = [
+    'sketch base_sk on xy:',
+    '  rect w=100 h=60 cx=0 cy=0',
+    'sheet base from base_sk t=2 r=2 k=0.45',
+  ];
+  const scenarios: readonly [string, readonly string[], string][] = [
+    ['flat', base, 'corner_relief base type=obround r=2'],
+    [
+      '1-flange',
+      [...base, 'flange base edge=front len=20 angle=90 r=2 dir=up'],
+      'corner_relief base type=obround r=2',
+    ],
+    [
+      '2-flange-butt',
+      [
+        ...base,
+        'flange base edge=front len=20 angle=90 r=2 dir=up corner=butt',
+        'flange base edge=left len=20 angle=90 r=2 dir=up corner=butt',
+      ],
+      'corner_relief base type=obround r=2',
+    ],
+    [
+      '2-flange-miter',
+      [
+        ...base,
+        'flange base edge=front len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=left len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+      ],
+      'corner_relief base type=obround r=2',
+    ],
+    [
+      '4-flange-butt',
+      [
+        ...base,
+        'flange base edge=front len=20 angle=90 r=2 dir=up corner=butt',
+        'flange base edge=back len=20 angle=90 r=2 dir=up corner=butt',
+        'flange base edge=left len=20 angle=90 r=2 dir=up corner=butt',
+        'flange base edge=right len=20 angle=90 r=2 dir=up corner=butt',
+      ],
+      'corner_relief base type=obround r=2',
+    ],
+    [
+      '4-flange-miter-obround',
+      [
+        ...base,
+        'flange base edge=front len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=back len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=left len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=right len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+      ],
+      'corner_relief base type=obround r=2',
+    ],
+    [
+      '4-flange-miter-tear-and-louver',
+      [
+        ...base,
+        'flange base edge=front len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=back len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=left len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=right len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+      ],
+      'corner_relief base type=tear r=2\nlouver base w=20 h=6 depth=3 count=2 at=[0, 0, 2] face=top',
+    ],
+    [
+      '4-flange-miter-named-corner',
+      [
+        ...base,
+        'flange base edge=front len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=back len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=left len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=right len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+      ],
+      'corner_relief base type=obround r=2 edge=front_left',
+    ],
+    [
+      '4-flange-miter-down',
+      [
+        ...base,
+        'flange base edge=front len=20 angle=90 r=2 dir=down corner=miter gap=0.5',
+        'flange base edge=back len=20 angle=90 r=2 dir=down corner=miter gap=0.5',
+        'flange base edge=left len=20 angle=90 r=2 dir=down corner=miter gap=0.5',
+        'flange base edge=right len=20 angle=90 r=2 dir=down corner=miter gap=0.5',
+      ],
+      'corner_relief base type=obround r=2',
+    ],
+    [
+      '2-flange-miter-45-90',
+      [
+        ...base,
+        'flange base edge=front len=20 angle=45 r=2 dir=up corner=miter gap=0.5',
+        'flange base edge=left len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+      ],
+      'corner_relief base type=obround r=2',
+    ],
+    [
+      'chassis-flange-hem-closed-louver',
+      [
+        'sketch base_s on xy:',
+        '  rect w=120 h=80',
+        'sheet chassis from base_s t=1.5 r=2 k=0.45',
+        'flange chassis edge=front len=24 angle=90',
+        'flange chassis edge=back len=24 angle=90',
+        'hem chassis edge=left type=closed len=10',
+        'louver chassis w=28 h=8 depth=3 count=2 at=[0, 0, 0.75]',
+      ],
+      'corner_relief chassis type=obround r=2',
+    ],
+    [
+      'chassis-flange-hem-open-louver',
+      [
+        'sketch base_s on xy:',
+        '  rect w=120 h=80',
+        'sheet chassis from base_s t=1.5 r=2 k=0.45',
+        'flange chassis edge=front len=24 angle=90',
+        'flange chassis edge=back len=24 angle=90',
+        'hem chassis edge=left type=open len=10 gap=1',
+        'louver chassis w=28 h=8 depth=3 count=2 at=[0, 0, 0.75]',
+      ],
+      'corner_relief chassis type=obround r=2',
+    ],
+    [
+      'chassis-explicit-leg-plate-seam',
+      [
+        'sketch base_s on xy:',
+        '  rect w=120 h=80',
+        'sheet chassis from base_s t=1.5 r=2 k=0.45',
+        'flange chassis edge=front len=24 angle=90',
+        'flange chassis edge=back len=24 angle=90',
+        'hem chassis edge=left type=closed len=10',
+        'louver chassis w=28 h=8 depth=3 count=2 at=[0, 0, 0.75]',
+      ],
+      'corner_relief chassis type=obround r=2 edge="n1.side2#2|n2.leg.outer"',
+    ],
+  ];
+
+  for (const [label, prefix, tail] of scenarios) {
+    const src = [...prefix, tail].join('\n');
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${label} failed: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.kernelErrors.length, 0, `${label} kernelErrors: ${res.kernelErrors.join('; ')}`);
+    for (const { key, brep } of partBreps(res.doc)) {
+      const report = checkBrep(brep, { strict: true });
+      assert.equal(report.valid, true, `${label} strict invalid on ${key}: ${report.issues.join('; ')}`);
+    }
+    const rt = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rt.ok, true, `${label} round-trip failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) < 1e-6, `${label} round-trip relErr=${rt.roundTripVolRelErr}`);
+  }
+
+  // Named corners must resolve to distinct quadrant corners instead of collapsing onto Tier 0 front_left.
+  const twoMiter = [
+    ...base,
+    'flange base edge=front len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+    'flange base edge=left len=20 angle=90 r=2 dir=up corner=miter gap=0.5',
+  ];
+  const flRes = compileBarocad([...twoMiter, 'corner_relief base type=obround r=2 edge=front_left'].join('\n'));
+  const brRes = compileBarocad([...twoMiter, 'corner_relief base type=obround r=2 edge=back_right'].join('\n'));
+  assert.equal(flRes.ok && brRes.ok, true);
+  if (flRes.ok && brRes.ok) {
+    const flEdge = (flRes.doc.nodes.find((n) => n.kind === 'sheet-corner-relief') as Extract<typeof flRes.doc.nodes[number], { kind: 'sheet-corner-relief' }>).edges[0];
+    const brEdge = (brRes.doc.nodes.find((n) => n.kind === 'sheet-corner-relief') as Extract<typeof brRes.doc.nodes[number], { kind: 'sheet-corner-relief' }>).edges[0];
+    assert.notEqual(flEdge, brEdge, 'front_left and back_right must resolve to distinct corners');
+    assert.equal(brEdge, 'n1.side0|n1.side3');
+  }
+
+  // Opposite parallel flanges have no valid flat or 2-bend corner: refuse clearly instead of leaking [EDGE_NOT_SHEET].
+  const oppRes = compileBarocad([
+    ...base,
+    'flange base edge=front len=20 angle=90 r=2 dir=up',
+    'flange base edge=back len=20 angle=90 r=2 dir=up',
+    'corner_relief base type=obround r=2',
+  ].join('\n'));
+  assert.equal(oppRes.ok, false);
+  if (!oppRes.ok) {
+    assert.match(oppRes.errors.join('\n'), /could not find a valid sheet corner edge/);
+    assert.doesNotMatch(oppRes.errors.join('\n'), /EDGE_NOT_SHEET/);
+  }
+
+  // Explicit invalid persistent edge keys must still pass through and surface kernel [EDGE_NOT_SHEET].
+  const explicitBad = compileBarocad([
+    ...twoMiter,
+    'corner_relief base type=obround r=2 edge="n1.side0|n2.leg.outer"',
+  ].join('\n'));
+  assert.equal(explicitBad.ok, false);
+  if (!explicitBad.ok) {
+    assert.match(explicitBad.errors.join('\n'), /EDGE_NOT_SHEET/);
+  }
+});
+
 test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn check refs, bearing 1-indexed prompt, and sheet hem/relief edges round-trip', () => {
   // #5654: prompt.ts documents 1-indexed bearing step=<1..N> within <= 145 lines, and error notes (1-indexed)
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, 'prompt.ts must remain <= 145 lines');

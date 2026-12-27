@@ -1,6 +1,7 @@
 import { bodyKey, prefixDoc, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import { cross3, dot3, normalize3 } from '../compiler/parseHelpers.js';
+import { rankSheetCornerEdgeCandidates, resolveSheetThickness } from '../compiler/sheetMetalBuilders.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import {
   detectPlaneSpec,
@@ -45,6 +46,7 @@ function resolveSemanticSheetEdge(
     if (!body) return null;
     const edges = body.mesh.edges.filter((e) => e.straight && e.names && e.names.length > 0 && e.faces.length >= 2);
     if (mode === 'corner') {
+      const sheetT = resolveSheetThickness(doc.nodes, parent.node);
       const cornerSigns: Readonly<Record<string, [number, number]>> = {
         front_left: [1, 1],
         front_right: [1, -1],
@@ -52,19 +54,11 @@ function resolveSemanticSheetEdge(
         back_right: [-1, -1],
       };
       for (const [token, signs] of Object.entries(cornerSigns)) {
-        let bestNames: readonly string[] | undefined;
-        let bestScore = -Infinity;
-        for (const e of edges) {
-          const dz = Math.abs(e.b[2] - e.a[2]);
-          const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], dz);
-          if (len < 1e-4 || dz / len < 0.95) continue;
-          const score = ((e.a[0] + e.b[0]) / 2) * signs[0] + ((e.a[1] + e.b[1]) / 2) * signs[1];
-          if (score > bestScore) {
-            bestScore = score;
-            bestNames = e.names;
-          }
-        }
-        if (bestNames?.includes(rawEdgeKey)) return token;
+        const ranked = rankSheetCornerEdgeCandidates(body, sheetT, signs, 3);
+        const top = ranked[0];
+        if (!top) continue;
+        const edgeObj = edges.find((e) => e.names?.[0] === top.name);
+        if (edgeObj?.names?.includes(rawEdgeKey)) return token;
       }
       return null;
     }
