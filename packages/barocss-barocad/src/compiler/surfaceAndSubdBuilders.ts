@@ -14,6 +14,7 @@ import {
   parseVec3,
 } from './parseHelpers.js';
 import { parsePipePathPoints3D } from './pathAndSweepBuilders.js';
+import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -455,7 +456,31 @@ export function tryEmitSurfaceOrSubdStatement(
         if (failedSketches.has(pathId)) return true;
         throw new Error(`Unknown path sketch "${pathId}" in surface_sweep`);
       }
-      pathNode = pathSk.profileNode;
+      if (pathSk.splineSweepPath && pathSk.profileNode.profile === 'loop') {
+        const curves = pathSk.profileNode.segments.map((seg) => {
+          if (seg.kind !== 'nurbs') {
+            throw new Error(`surface_sweep open spline "${pathId}" contains non-NURBS segment "${seg.kind}"`);
+          }
+          return {
+            degree: seg.degree,
+            knots: [...seg.knots],
+            controlPoints: seg.controlPoints.map(([x, y]) => [Number(x), Number(y), 0] as [number, number, number]),
+            weights: seg.weights ? [...seg.weights] : seg.controlPoints.map(() => 1),
+          };
+        });
+        pathNode = {
+          kind: 'sketch',
+          profile: 'curve',
+          closed: false,
+          plane: pathSk.plane,
+          curves,
+        };
+      } else if (pathSk.pathCornerR !== undefined && pathSk.profileNode.profile === 'polygon') {
+        const pts2 = pathSk.profileNode.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
+        pathNode = buildFilletedOpenPathLoopNode(pts2, pathSk.pathCornerR, pathSk.plane);
+      } else {
+        pathNode = pathSk.profileNode;
+      }
     }
     const profIdx = ctx.pushNode(profileSk.profileNode);
     const pathIdx = ctx.pushNode(pathNode);

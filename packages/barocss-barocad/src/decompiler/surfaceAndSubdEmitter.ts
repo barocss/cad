@@ -23,6 +23,66 @@ interface SurfaceAndSubdDecompileContext {
   readonly nextSketchId: () => string;
 }
 
+function tryDetectOpenFilletedPath(
+  skNode: Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>,
+  params: Readonly<Record<string, number>>,
+): { points: [number, number][]; cornerR: number } | null {
+  const segs = skNode.segments;
+  if (skNode.closed !== false || !skNode.end || segs.length < 1 || segs.some((s) => s.kind === 'nurbs')) {
+    return null;
+  }
+  const endAll: [number, number] = [numDim(skNode.end[0], params), numDim(skNode.end[1], params)];
+  const points: [number, number][] = [[numDim(segs[0].start[0], params), numDim(segs[0].start[1], params)]];
+  let inferredR: number | null = null;
+  let arcCount = 0;
+  let prevUOut: [number, number] | null = null;
+
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg.kind === 'nurbs') return null;
+    const sx = numDim(seg.start[0], params);
+    const sy = numDim(seg.start[1], params);
+    const endPt = seg.end ?? (i + 1 < segs.length ? segs[i + 1].start : skNode.end);
+    const ex = numDim(endPt[0], params);
+    const ey = numDim(endPt[1], params);
+    if (seg.kind === 'line') {
+      const dx = ex - sx;
+      const dy = ey - sy;
+      const len = Math.hypot(dx, dy);
+      if (!(len > 1e-6)) return null;
+      const u: [number, number] = [dx / len, dy / len];
+      if (prevUOut && prevUOut[0] * u[0] + prevUOut[1] * u[1] < 1 - 1e-4) return null;
+      prevUOut = u;
+      continue;
+    }
+    arcCount++;
+    const cx = numDim(seg.center[0], params);
+    const cy = numDim(seg.center[1], params);
+    const r0x = sx - cx;
+    const r0y = sy - cy;
+    const r1x = ex - cx;
+    const r1y = ey - cy;
+    const r = Math.hypot(r0x, r0y);
+    const rEnd = Math.hypot(r1x, r1y);
+    if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-3 * Math.max(1, r)) return null;
+    if (inferredR === null) inferredR = r;
+    else if (Math.abs(r - inferredR) > 1e-3 * Math.max(1, inferredR)) return null;
+    const sgn = seg.direction === 'ccw' ? 1 : -1;
+    const uIn: [number, number] = [(-sgn * r0y) / r, (sgn * r0x) / r];
+    const uOut: [number, number] = [(-sgn * r1y) / r, (sgn * r1x) / r];
+    if (prevUOut && prevUOut[0] * uIn[0] + prevUOut[1] * uIn[1] < 1 - 1e-4) return null;
+    const cosTheta = Math.max(-1, Math.min(1, uIn[0] * uOut[0] + uIn[1] * uOut[1]));
+    const theta = Math.acos(cosTheta);
+    if (!(theta > 1e-4 && theta < Math.PI - 1e-3)) return null;
+    const setback = r * Math.tan(theta / 2);
+    points.push([sx + setback * uIn[0], sy + setback * uIn[1]]);
+    prevUOut = uOut;
+  }
+  if (inferredR === null || arcCount === 0) return null;
+  points.push(endAll);
+  return points.length >= 3 ? { points, cornerR: inferredR } : null;
+}
+
 function emitSketchNode(
   skNode: Extract<ModelNode, { kind: 'sketch' }>,
   skId: string,
@@ -41,6 +101,38 @@ function emitSketchNode(
       .join(', ');
     lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
     lines.push(`  path [${ptsStr}]`);
+    return true;
+  }
+  if (skNode.profile === 'loop' && skNode.closed === false) {
+    const openFillet = tryDetectOpenFilletedPath(skNode, params);
+    if (openFillet) {
+      const ptsStr = openFillet.points.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
+      lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
+      lines.push(`  path [${ptsStr}] corner_r=${fmtNum(openFillet.cornerR)}`);
+      return true;
+    }
+  }
+  if (
+    skNode.profile === 'curve' &&
+    skNode.closed !== true &&
+    skNode.curves.length >= 1 &&
+    skNode.curves.every(
+      (c) =>
+        c.degree === 3 &&
+        c.controlPoints.length === 4 &&
+        (!c.weights || c.weights.every((w) => Math.abs(w - 1) <= 1e-5)) &&
+        c.controlPoints.every((p) => Math.abs(Number(p[2])) <= 1e-6),
+    )
+  ) {
+    const waypoints: [number, number][] = skNode.curves.map((c) => [
+      numDim(c.controlPoints[0][0], params),
+      numDim(c.controlPoints[0][1], params),
+    ]);
+    const lastCp = skNode.curves[skNode.curves.length - 1].controlPoints[3];
+    waypoints.push([numDim(lastCp[0], params), numDim(lastCp[1], params)]);
+    const ptsStr = waypoints.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
+    lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
+    lines.push(`  spline [${ptsStr}] closed=false`);
     return true;
   }
   const bodyLines = emitSketchPrimitiveLines(skNode, params);

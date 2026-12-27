@@ -8974,3 +8974,126 @@ place link_mod as mod_b at=[100, 0, 20] rot=[90, 0, 0]
     }
   }
 });
+
+test('#5697: surface_sweep preserves path corner_r and open spline closed=false with lossless round-trip and distinct slice cache keys', () => {
+  const repro1 = [
+    'sketch prof on yz:',
+    '  circle r=5',
+    'sketch rail on xy:',
+    '  path [[0,0],[60,0],[60,60]] corner_r=25',
+    'surface_sweep tube_surf profile=prof path=rail',
+    'thicken tube_surf t=1 dir=out as tube_solid',
+  ].join('\n');
+  const repro2 = [
+    'sketch prof on yz:',
+    '  circle r=4',
+    'sketch rail on xy:',
+    '  spline [[0,0],[50,5],[100,0]] closed=false',
+    'surface_sweep tube_surf profile=prof path=rail',
+    'thicken tube_surf t=1 dir=out as tube_solid',
+  ].join('\n');
+  const multiBend = [
+    'sketch prof on yz:',
+    '  circle r=3',
+    'sketch rail on xy:',
+    '  path [[0,0],[50,0],[50,50],[100,50]] corner_r=15',
+    'surface_sweep tube_surf profile=prof path=rail',
+    'thicken tube_surf t=0.8 dir=out as tube_solid',
+  ].join('\n');
+  const sCurve = [
+    'sketch prof on yz:',
+    '  circle r=3',
+    'sketch rail on xy:',
+    '  spline [[0,0],[30,15],[60,-15],[90,0]] closed=false',
+    'surface_sweep tube_surf profile=prof path=rail',
+    'thicken tube_surf t=0.8 dir=out as tube_solid',
+  ].join('\n');
+  const zeroStraight = [
+    'sketch prof on yz:',
+    '  circle r=3',
+    'sketch rail on xy:',
+    '  path [[0,0],[25,0],[25,25]] corner_r=25',
+    'surface_sweep tube_surf profile=prof path=rail',
+    'thicken tube_surf t=0.8 dir=out as tube_solid',
+  ].join('\n');
+
+  const c1 = compileBarocad(repro1);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (c1.ok) {
+    const b1 = partBreps(c1.doc)[0].brep;
+    assert.equal(b1.source?.family, 'thicken');
+    assert.equal(b1.faces.length, 16);
+    assert.equal(checkBrep(b1, { strict: true }).valid, true);
+    const bounds1 = c1.evalResult!.bodies[0].mesh.bounds;
+    assert.ok(bounds1.min[0] >= -0.05 && bounds1.max[0] <= 66.05, `repro1 x bounds=${bounds1.min[0]}..${bounds1.max[0]}`);
+    assert.ok(bounds1.min[1] >= -6.05 && bounds1.max[1] <= 60.05, `repro1 y bounds=${bounds1.min[1]}..${bounds1.max[1]}`);
+    assert.ok(bounds1.min[2] >= -6.05 && bounds1.max[2] <= 6.05, `repro1 z bounds=${bounds1.min[2]}..${bounds1.max[2]}`);
+    const expectedR1 = Math.PI * (6 * 6 - 5 * 5) * (35 + (25 * Math.PI) / 2 + 35);
+    const vol1 = c1.evalResult!.bodies[0].volume!;
+    assert.ok(Math.abs(vol1 - expectedR1) / expectedR1 < 2e-3, `repro1 vol=${vol1} vs ${expectedR1}`);
+    const d1 = decompileStudioDocToBarocad(c1.doc);
+    assert.match(d1, /corner_r=25/);
+  }
+  const v1 = verifyBarocadScript(repro1, { strictBrep: true, checkRoundTrip: true, checkStepManifold: true });
+  assert.equal(v1.ok, true, v1.errors.join('; '));
+  assert.ok((v1.roundTripVolRelErr ?? Infinity) <= 1e-6, `repro1 rtErr=${v1.roundTripVolRelErr}`);
+
+  // Run repro2 immediately after repro1 in the same process to ensure sliceEvalCache tracks surface-sweep profile/path refs
+  const c2 = compileBarocad(repro2);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+  if (c2.ok) {
+    const b2 = partBreps(c2.doc)[0].brep;
+    assert.equal(b2.source?.family, 'thicken');
+    assert.equal(b2.faces.length, 16);
+    assert.equal(checkBrep(b2, { strict: true }).valid, true);
+    const vol2 = c2.evalResult!.bodies[0].volume!;
+    assert.ok(vol2 > 2600 && vol2 < 3050, `repro2 stale cache or bad vol=${vol2}`);
+    const d2 = decompileStudioDocToBarocad(c2.doc);
+    assert.match(d2, /spline \[\[0, 0\], \[50, 5\], \[100, 0\]\] closed=false/);
+  }
+  const v2 = verifyBarocadScript(repro2, { strictBrep: true, checkRoundTrip: true, checkStepManifold: true });
+  assert.equal(v2.ok, true, v2.errors.join('; '));
+  assert.ok((v2.roundTripVolRelErr ?? Infinity) <= 1e-6, `repro2 rtErr=${v2.roundTripVolRelErr}`);
+
+  // Multi-bend corner_r, S-curve open spline, and zero-remaining-straight corner_r (single arc)
+  for (const [label, src, expectedVol, volRelTol, mustMatch] of [
+    // surface-sweep fits one continuous smooth loft across the 5-segment multi-bend chain (~0.5% vs exact piecewise arc length)
+    ['multi_bend', multiBend, Math.PI * (3.8 * 3.8 - 3 * 3) * (35 + 15 * Math.PI / 2 + 20 + 15 * Math.PI / 2 + 35), 1e-2, /corner_r=15/],
+    ['s_curve', sCurve, null, 0, /spline \[\[0, 0\], \[30, 15\], \[60, -15\], \[90, 0\]\] closed=false/],
+    ['zero_straight', zeroStraight, Math.PI * (3.8 * 3.8 - 3 * 3) * (25 * Math.PI / 2), 1e-4, /corner_r=25/],
+  ] as const) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `${label}: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (c.ok) {
+      const b = partBreps(c.doc)[0].brep;
+      assert.equal(b.source?.family, 'thicken', label);
+      assert.equal(b.faces.length, 16, label);
+      assert.equal(checkBrep(b, { strict: true }).valid, true, label);
+      assert.match(decompileStudioDocToBarocad(c.doc), mustMatch, label);
+      if (expectedVol !== null) {
+        const vol = c.evalResult!.bodies[0].volume!;
+        assert.ok(Math.abs(vol - expectedVol) / expectedVol < volRelTol, `${label} vol=${vol} vs ${expectedVol}`);
+      }
+    }
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, checkStepManifold: true });
+    assert.equal(v.ok, true, `${label}: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `${label} rtErr=${v.roundTripVolRelErr}`);
+  }
+
+  // Refusals: oversized corner_r and 180-degree hairpin reversal
+  const tooBig = compileBarocad([
+    'sketch prof on yz:\n  circle r=4',
+    'sketch rail on xy:\n  path [[0,0],[30,0],[30,30]] corner_r=35',
+    'surface_sweep tube_surf profile=prof path=rail',
+  ].join('\n'));
+  assert.equal(tooBig.ok, false);
+  if (!tooBig.ok) assert.match(tooBig.errors.join(' '), /too large/);
+
+  const hairpin = compileBarocad([
+    'sketch prof on yz:\n  circle r=4',
+    'sketch rail on xy:\n  path [[0,0],[60,0],[0,0]] corner_r=5',
+    'surface_sweep tube_surf profile=prof path=rail',
+  ].join('\n'));
+  assert.equal(hairpin.ok, false);
+  if (!hairpin.ok) assert.match(hairpin.errors.join(' '), /hairpin/i);
+});
