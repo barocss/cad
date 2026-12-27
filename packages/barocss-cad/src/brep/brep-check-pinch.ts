@@ -1,5 +1,5 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, scale, solve3, sub, unit, addScaled, subScaled, dotSub, dir3, len, unitCross, div3, lenSq, reject3 } from '../core/vec3.js';
+import { add, cross, dist, dot, scale, solve3, sub, unit, addScaled, subScaled, dotSub, dir3, len, unitCross, div3, lenSq, reject3, pointInPolygon2D } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Maps } from './brep-check-geometry.js';
@@ -187,38 +187,37 @@ function inferCurvedCarrier(face: BrepFace): CurvedCarrier | null {
   return null;
 }
 
-function minDistToFaceBoundaryEdges(face: BrepFace, pt: Point, maps: Maps): number {
-  let best = Infinity;
+function forEachFaceEdge(
+  face: BrepFace,
+  maps: Maps,
+  fn: (e: Brep['edges'][number], ce: BrepCoedge, lp: Brep['loops'][number]) => void,
+): void {
   for (let li = 0; li < face.loops.length; li++) {
     const lp = maps.loops.get(face.loops[li]);
     if (!lp) continue;
     for (let ci = 0; ci < lp.coedges.length; ci++) {
       const ce = maps.coedges.get(lp.coedges[ci]);
       const e = ce ? maps.edges.get(ce.edge) : undefined;
-      if (!e) continue;
-      const [t0, t1] = curveDomain(e.curve);
-      const ev = curveEvaluator(e.curve);
-      const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 16;
-      let prev = ev(t0);
-      for (let k = 1; k <= steps; k++) {
-        const cur = ev(t0 + ((t1 - t0) * k) / steps);
-        const d = _pinchDeps.segmentDistance(pt, prev, cur);
-        if (d < best) best = d;
-        prev = cur;
-      }
+      if (e) fn(e, ce!, lp);
     }
   }
-  return best;
 }
 
-function pointInPolyEvenOdd2D(px: number, py: number, poly: readonly XY[]): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i][0], yi = poly[i][1];
-    const xj = poly[j][0], yj = poly[j][1];
-    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
+function minDistToFaceBoundaryEdges(face: BrepFace, pt: Point, maps: Maps): number {
+  let best = Infinity;
+  forEachFaceEdge(face, maps, (e) => {
+    const [t0, t1] = curveDomain(e.curve);
+    const ev = curveEvaluator(e.curve);
+    const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 16;
+    let prev = ev(t0);
+    for (let k = 1; k <= steps; k++) {
+      const cur = ev(t0 + ((t1 - t0) * k) / steps);
+      const d = _pinchDeps.segmentDistance(pt, prev, cur);
+      if (d < best) best = d;
+      prev = cur;
+    }
+  });
+  return best;
 }
 
 function pointOnTrimmedSphereFace(
@@ -270,18 +269,19 @@ function pointOnTrimmedSphereFace(
   if (outer.length < 3) return false;
   const anti = subScaled(carrier.center, n3, carrier.radius);
   const antiOnPatch = mapper.gap(anti, mapper.uv(anti, null)) <= Math.max(tol * 16, 1e-4 * carrier.radius);
+  const origin: XY = [0, 0];
   if (!antiOnPatch) {
-    if (!pointInPolyEvenOdd2D(0, 0, outer)) return false;
+    if (!pointInPolygon2D(origin, outer)) return false;
     for (let hi = 0; hi < inners.length; hi++) {
-      if (pointInPolyEvenOdd2D(0, 0, inners[hi])) return false;
+      if (pointInPolygon2D(origin, inners[hi])) return false;
     }
     return true;
   }
   // When the antipode lies on the same single-patch sphere, outside the outer loop in stereographic coordinates
   // corresponds to containing the antipode; test even-odd parity relative to the antipode's exterior.
-  let parity = !pointInPolyEvenOdd2D(0, 0, outer);
+  let parity = !pointInPolygon2D(origin, outer);
   for (let hi = 0; hi < inners.length; hi++) {
-    if (pointInPolyEvenOdd2D(0, 0, inners[hi])) parity = !parity;
+    if (pointInPolygon2D(origin, inners[hi])) parity = !parity;
   }
   return parity;
 }
@@ -303,36 +303,29 @@ function pointOnTrimmedCylinderFace(
   const e1 = div3(rVec, rl);
   const e2 = cross(carrier.axis, e1);
   let inside = false;
-  for (let li = 0; li < face.loops.length; li++) {
-    const lp = maps.loops.get(face.loops[li]);
-    if (!lp) continue;
-    for (let ci = 0; ci < lp.coedges.length; ci++) {
-      const ce = maps.coedges.get(lp.coedges[ci]);
-      const e = ce ? maps.edges.get(ce.edge) : undefined;
-      if (!e) continue;
-      const [t0, t1] = curveDomain(e.curve);
-      const ev = curveEvaluator(e.curve);
-      const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 16;
-      let prev = ev(t0);
-      let dPrev = sub(prev, carrier.origin);
-      let zPrev = dot(dPrev, carrier.axis);
-      let thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1));
-      for (let k = 1; k <= steps; k++) {
-        const cur = ev(t0 + ((t1 - t0) * k) / steps);
-        const dCur = sub(cur, carrier.origin);
-        const zCur = dot(dCur, carrier.axis);
-        const thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
-        if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
-          const zCross = zPrev + ((zCur - zPrev) * -thPrev) / (thCur - thPrev);
-          if (zCross > zP) inside = !inside;
-        }
-        prev = cur;
-        dPrev = dCur;
-        zPrev = zCur;
-        thPrev = thCur;
+  forEachFaceEdge(face, maps, (e) => {
+    const [t0, t1] = curveDomain(e.curve);
+    const ev = curveEvaluator(e.curve);
+    const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 16;
+    let prev = ev(t0);
+    let dPrev = sub(prev, carrier.origin);
+    let zPrev = dot(dPrev, carrier.axis);
+    let thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1));
+    for (let k = 1; k <= steps; k++) {
+      const cur = ev(t0 + ((t1 - t0) * k) / steps);
+      const dCur = sub(cur, carrier.origin);
+      const zCur = dot(dCur, carrier.axis);
+      const thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
+      if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
+        const zCross = zPrev + ((zCur - zPrev) * -thPrev) / (thCur - thPrev);
+        if (zCross > zP) inside = !inside;
       }
+      prev = cur;
+      dPrev = dCur;
+      zPrev = zCur;
+      thPrev = thCur;
     }
-  }
+  });
   return inside;
 }
 
@@ -371,37 +364,30 @@ function cylinderGeneratorIntervals(
     }
   }
 
-  for (let li = 0; li < face.loops.length; li++) {
-    const lp = maps.loops.get(face.loops[li]);
-    if (!lp) continue;
-    for (let ci = 0; ci < lp.coedges.length; ci++) {
-      const ce = maps.coedges.get(lp.coedges[ci]);
-      const e = ce ? maps.edges.get(ce.edge) : undefined;
-      if (!e) continue;
-      const [t0, t1] = curveDomain(e.curve);
-      const ev = curveEvaluator(e.curve);
-      const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 16;
-      let prev = ev(t0);
-      let dPrev = sub(prev, carrier.origin);
-      let thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1));
-      let tPrev = dotSub(prev, p0, axis);
-      if (Math.abs(thPrev) <= angTol) stations.push(tPrev);
-      for (let k = 1; k <= steps; k++) {
-        const cur = ev(t0 + ((t1 - t0) * k) / steps);
-        const dCur = sub(cur, carrier.origin);
-        const thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
-        const tCur = dotSub(cur, p0, axis);
-        if (Math.abs(thCur) <= angTol) stations.push(tCur);
-        if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
-          stations.push(tPrev + ((tCur - tPrev) * -thPrev) / (thCur - thPrev));
-        }
-        prev = cur;
-        dPrev = dCur;
-        thPrev = thCur;
-        tPrev = tCur;
+  forEachFaceEdge(face, maps, (e) => {
+    const [t0, t1] = curveDomain(e.curve);
+    const ev = curveEvaluator(e.curve);
+    const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 16;
+    let prev = ev(t0);
+    let dPrev = sub(prev, carrier.origin);
+    let thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1));
+    let tPrev = dotSub(prev, p0, axis);
+    if (Math.abs(thPrev) <= angTol) stations.push(tPrev);
+    for (let k = 1; k <= steps; k++) {
+      const cur = ev(t0 + ((t1 - t0) * k) / steps);
+      const dCur = sub(cur, carrier.origin);
+      const thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
+      const tCur = dotSub(cur, p0, axis);
+      if (Math.abs(thCur) <= angTol) stations.push(tCur);
+      if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
+        stations.push(tPrev + ((tCur - tPrev) * -thPrev) / (thCur - thPrev));
       }
+      prev = cur;
+      dPrev = dCur;
+      thPrev = thCur;
+      tPrev = tCur;
     }
-  }
+  });
   if (stations.length < 2) return [];
   stations.sort((a, b) => a - b);
   const out: [number, number][] = [];

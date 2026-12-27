@@ -1,5 +1,5 @@
 // Native-face finishing cases moved unchanged from part-model.ts. Runtime helpers stay with their original owner.
-import { checkBrep, isFacetFace, type Brep, coedgeStartVertex, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
+import { isFacetFace, type Brep, coedgeStartVertex, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC, makeDiagnostic } from '../core/barocss-error.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
@@ -132,10 +132,16 @@ function buildFacesByEdgeMap(
   return facesByEdge;
 }
 
-function originalCircularDraftStock(reference: unknown, part: Part, t: Tools): boolean {
-  const owner = t.ref(reference, 'Circular Draft stock'), author = owner.author;
+function originalExtrudeDraftAuthor(reference: unknown, part: Part, t: Tools, label: string) {
+  const owner = t.ref(reference, label), author = owner.author;
   if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
-    || (author.draft !== undefined && author.draft !== 0) || part.solid.kind !== 'upright') return false;
+    || (author.draft !== undefined && author.draft !== 0)) return undefined;
+  return author;
+}
+
+function originalCircularDraftStock(reference: unknown, part: Part, t: Tools): boolean {
+  const author = originalExtrudeDraftAuthor(reference, part, t, 'Circular Draft stock');
+  if (!author || part.solid.kind !== 'upright') return false;
   const sketch = t.ref(author.sketch, 'Circular Draft sketch'), source = sketch.author;
   if (source?.kind !== 'sketch' || source.profile !== 'circle' || source.plane !== undefined || source.holes?.length || source.regions?.length
     || sketch.result.kind !== 'sketch' || sketch.result.frame || sketch.result.holes?.length || sketch.result.regions?.length) return false;
@@ -145,9 +151,8 @@ function originalCircularDraftStock(reference: unknown, part: Part, t: Tools): b
 
 /** The literal original recipe shared by unplaced and explicitly proved XY annular Draft. */
 function originalAnnularDraftSource(reference: unknown, part: Part, t: Tools) {
-  const owner = t.ref(reference, 'Inner circular Draft stock'), author = owner.author;
-  if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
-    || (author.draft !== undefined && author.draft !== 0)
+  const author = originalExtrudeDraftAuthor(reference, part, t, 'Inner circular Draft stock');
+  if (!author
     || typeof author.height !== 'number' || !Number.isFinite(author.height) || author.height <= 0
     || (author.from !== undefined && (typeof author.from !== 'number' || !Number.isFinite(author.from)))) return undefined;
   const sketch = t.ref(author.sketch, 'Inner circular Draft sketch'), source = sketch.author;
@@ -546,27 +551,26 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const ring = (outer: number, inner: number | null, lo: number, hi: number, tag: string) => local({ kind: 'upright', solid: prismaticFromProfile({ outer: [{ kind: 'arc', start: [outer, 0], center: [0, 0], direction: 'ccw' }], ...(inner !== null ? { holes: [[{ kind: 'arc', start: [inner, 0], center: [0, 0], direction: 'ccw' }]] } : {}), height: hi - lo, from: lo, tag }) });
         const keptCosmetic = (target[0].cosmeticThreads ?? []).filter(ct => ct.face !== name);
         const cosmeticProp = keptCosmetic.length ? { cosmeticThreads: Object.freeze(keptCosmetic) } : {};
+        const findOpposingCylinderR = (outDir: 1 | -1, findMin: boolean): number => {
+          let best = findMin ? Infinity : -Infinity;
+          for (const other of brep.faces) {
+            if (inGroup.has(other.id)) continue;
+            const oh = faceGeometry(other);
+            if (oh.kind !== 'cylinder' || oh.out !== outDir
+              || Math.abs(Math.abs(dot(unit(oh.a), a)) - 1) > 1e-6
+              || len(cross(sub(oh.c, g.c), a)) > 1e-4 * Math.max(1, R)) continue;
+            const tsO = faceVertices(brep, other.id).map(tOf);
+            if (Math.max(...tsO) > r0 + tol && Math.min(...tsO) < r1 - tol
+              && (findMin ? oh.r > R + tol && oh.r < best : oh.r < R - tol && oh.r > best)) best = oh.r;
+          }
+          return best;
+        };
         if (!external) {
           if (nominal === null) fail('INPUT', 'a thread in a hole needs its nominal diameter: the hole is its tap drill');
           const d = nominal!;
           if (!(d / 2 > R + tol)) fail('PARAMETER', `[FACE_THREAD_SIZE] an M${d} thread is no wider than the ${+(2 * R).toPrecision(9)} mm hole`);
           // #30943: Refuse internal threads whose groove penetrates an opposing outer wall (thin-walled boss/tube).
-          const grooveOuterR = d / 2;
-          let minOuterWallR = Infinity;
-          for (const other of brep.faces) {
-            if (inGroup.has(other.id)) continue;
-            const oh = faceGeometry(other);
-            if (oh.kind === 'cylinder' && oh.out === 1
-              && Math.abs(Math.abs(dot(unit(oh.a), a)) - 1) <= 1e-6
-              && len(cross(sub(oh.c, g.c), a)) <= 1e-4 * Math.max(1, R)) {
-              const ov = faceVertices(brep, other.id);
-              const tsO = ov.map(tOf);
-              const oLo = Math.min(...tsO), oHi = Math.max(...tsO);
-              if (oHi > r0 + tol && oLo < r1 - tol && oh.r > R + tol && oh.r < minOuterWallR) {
-                minOuterWallR = oh.r;
-              }
-            }
-          }
+          const grooveOuterR = d / 2, minOuterWallR = findOpposingCylinderR(1, true);
           if (minOuterWallR <= grooveOuterR + tol) {
             const wallThickness = minOuterWallR - R;
             const grooveDepth = grooveOuterR - R;
@@ -590,21 +594,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const core = Math.min(R - 0.8 * p - shaftClear, rMin - 0.25 * p);
         if (!(core > 0)) fail('PARAMETER', `[FACE_THREAD_SIZE] a ${p} mm pitch is too coarse for a ${+(2 * R).toPrecision(9)} mm shaft`);
         // #30943: Refuse external threads on hollow tubes/sleeves whose helical groove cuts through into the inner bore.
-        let maxInnerBoreR = -Infinity;
-        for (const other of brep.faces) {
-          if (inGroup.has(other.id)) continue;
-          const oh = faceGeometry(other);
-          if (oh.kind === 'cylinder' && oh.out === -1
-            && Math.abs(Math.abs(dot(unit(oh.a), a)) - 1) <= 1e-6
-            && len(cross(sub(oh.c, g.c), a)) <= 1e-4 * Math.max(1, R)) {
-            const ov = faceVertices(brep, other.id);
-            const tsO = ov.map(tOf);
-            const oLo = Math.min(...tsO), oHi = Math.max(...tsO);
-            if (oHi > r0 + tol && oLo < r1 - tol && oh.r < R - tol && oh.r > maxInnerBoreR) {
-              maxInnerBoreR = oh.r;
-            }
-          }
-        }
+        const maxInnerBoreR = findOpposingCylinderR(-1, false);
         if (maxInnerBoreR >= rMin - tol) {
           const wallThickness = R - maxInnerBoreR;
           const grooveDepth = R - rMin;
@@ -1078,17 +1068,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
           const origCoedges = indexById(original.coedges);
           const origLoops = indexById(original.loops);
-          const facesByEdge = new Map<string, typeof original.faces[number][]>();
-          for (const fc of original.faces) {
-            for (const lid of fc.loops) {
-              for (const cid of origLoops.get(lid)!.coedges) {
-                const eid = origCoedges.get(cid)!.edge;
-                const arr = facesByEdge.get(eid) ?? [];
-                arr.push(fc);
-                facesByEdge.set(eid, arr);
-              }
-            }
-          }
+          const facesByEdge = buildFacesByEdgeMap(original, origLoops, origCoedges);
           const selFaces = names.flatMap(nm => original.faces.filter(fc => fc.name === nm || (fc.name ?? '').split('#')[0] === nm));
           const selSet = new Set(selFaces.map(fc => fc.id));
           const hasCurved = selFaces.some(fc => faceGeometry(fc).kind !== 'plane') || selFaces.some(fc =>

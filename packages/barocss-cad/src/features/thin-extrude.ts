@@ -6,7 +6,7 @@
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateCurve, makeCurve } from '../core/math.js';
 import { add, dot, len, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, dot2, cross2, sub2, add2, scale2, dist2, addScaled2, profileLine2 } from '../core/vec3.js';
-import { checkBrep, BrepError, type Brep, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, type Brep, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -22,7 +22,6 @@ import {
 } from './prismatic-solid.js';
 import { splitConnectedBrepComponents } from './termination-helpers.js';
 import type { Curve, Point } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type ThinExtrudeSolid =
   | { readonly kind: 'upright'; readonly solid: PrismaticSolid }
@@ -1820,6 +1819,18 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
   let z0 = from;
   let z1 = from;
   let resultSolid: ThinExtrudeSolid;
+  const buildTwoSided = (hPos: number, hNeg: number): ThinExtrudeSolid => {
+    const suffix = (i: number) => section.regions.length > 1 ? `${tag}_r${i}` : tag;
+    if (draft === 0 && draft2 === 0) return unionSolidsList(section.regions.map((r, i) => buildSingleSlabSolid(r, z0, z1, 0, suffix(i))), tag);
+    if (hPos > 0 && hNeg === 0) return unionSolidsList(section.regions.map((r, i) => buildSingleSlabSolid(r, from, z1, draft, `${tag}_r${i}`)), tag);
+    if (hNeg > 0 && hPos === 0) return unionSolidsList(section.regions.map((r, i) => buildFlipDownSlabSolid(r, z0, from, draft2, `${tag}_r${i}`)), tag);
+    return solidBoolean(
+      unionSolidsList(section.regions.map((r, i) => buildSingleSlabSolid(r, from, z1, draft, `${tag}_p${i}`)), tag),
+      unionSolidsList(section.regions.map((r, i) => buildFlipDownSlabSolid(r, z0, from, draft2, `${tag}_n${i}`)), tag),
+      'union',
+      tag,
+    );
+  };
 
   if (extent === 'blind') {
     const h = input.height;
@@ -1843,14 +1854,7 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
     const half = 0.5 * h;
     z0 = from - half;
     z1 = from + half;
-    if (draft === 0 && draft2 === 0) {
-      const parts = section.regions.map((r, i) => buildSingleSlabSolid(r, z0, z1, 0, section.regions.length > 1 ? `${tag}_r${i}` : tag));
-      resultSolid = unionSolidsList(parts, tag);
-    } else {
-      const posParts = section.regions.map((r, i) => buildSingleSlabSolid(r, from, z1, draft, `${tag}_p${i}`));
-      const negParts = section.regions.map((r, i) => buildFlipDownSlabSolid(r, z0, from, draft2, `${tag}_n${i}`));
-      resultSolid = solidBoolean(unionSolidsList(posParts, tag), unionSolidsList(negParts, tag), 'union', tag);
-    }
+    resultSolid = buildTwoSided(half, half);
   } else if (extent === 'two-sided') {
     const h1 = input.height ?? 0;
     const h2 = input.height2 ?? 0;
@@ -1860,20 +1864,7 @@ export function thinExtrude(input: ThinExtrudeInput): ThinExtrudeResult {
     }
     z0 = from - h2;
     z1 = from + h1;
-    if (draft === 0 && draft2 === 0) {
-      const parts = section.regions.map((r, i) => buildSingleSlabSolid(r, z0, z1, 0, section.regions.length > 1 ? `${tag}_r${i}` : tag));
-      resultSolid = unionSolidsList(parts, tag);
-    } else if (h1 > 0 && h2 === 0) {
-      const parts = section.regions.map((r, i) => buildSingleSlabSolid(r, from, z1, draft, `${tag}_r${i}`));
-      resultSolid = unionSolidsList(parts, tag);
-    } else if (h2 > 0 && h1 === 0) {
-      const parts = section.regions.map((r, i) => buildFlipDownSlabSolid(r, z0, from, draft2, `${tag}_r${i}`));
-      resultSolid = unionSolidsList(parts, tag);
-    } else {
-      const posParts = section.regions.map((r, i) => buildSingleSlabSolid(r, from, z1, draft, `${tag}_p${i}`));
-      const negParts = section.regions.map((r, i) => buildFlipDownSlabSolid(r, z0, from, draft2, `${tag}_n${i}`));
-      resultSolid = solidBoolean(unionSolidsList(posParts, tag), unionSolidsList(negParts, tag), 'union', tag);
-    }
+    resultSolid = buildTwoSided(h1, h2);
   } else {
     // 'to-object' extent: terminate at planar face or target solid body.
     const toObj = input.toObject;

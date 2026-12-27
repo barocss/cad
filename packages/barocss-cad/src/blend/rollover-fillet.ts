@@ -5,7 +5,7 @@
 // Pillar 2: Automatic overflow / roll-over analysis and multi-strategy execution (direct,
 //           smooth face-consumption overflow, cliff roll-over, narrow-face defeature-and-refillet,
 //           and deterministic multi-wave boolean-intersection execution) with strict manifold proof.
-import { BrepError, checkBrep, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace, forEachFaceCoedge, brepInput, brepGeometry, orientSense, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace, forEachFaceCoedge, brepInput, brepGeometry, orientSense, checkBrepStrict } from '../brep/brep-core.js';
 import { BarocssError, kernelDiagnosticOf, type KernelDiagnostic, makeDiagnostic } from '../core/barocss-error.js';
 import { isAbortError, withOperationDeadline, type OperationDeadline } from '../core/cancel.js';
 import { transformBrep } from '../brep/brep-transform.js';
@@ -883,23 +883,21 @@ export function analyzeFilletOverflow(
       const slack = 1e3 * topo.tol;
       const overflowDetected = requiredSetbackMM > w0 + slack || requiredSetbackMM > w1 + slack;
 
+      const pushPlanarEntry = (
+        overflowDetected: boolean,
+        narrowFaceName: string | null,
+        downstreamFaceName: string | null,
+        recommendedStrategy: FilletOverflowStrategy,
+        diagnostic?: KernelDiagnostic,
+      ) => entries.push({
+        edgeName, edgeId: edge.id, seamKind, convexity, dihedralDeg,
+        requiredSetbackMM: +requiredSetbackMM.toFixed(6),
+        faceNames: [f0Name, f1Name], faceReachesMM: [w0, w1], minReachMM,
+        maxDirectRadiusMM: maxDirectR, overflowDetected, narrowFaceName, downstreamFaceName, recommendedStrategy,
+        ...(diagnostic ? { diagnostic } : {}),
+      });
       if (!overflowDetected) {
-        entries.push({
-          edgeName,
-          edgeId: edge.id,
-          seamKind,
-          convexity,
-          dihedralDeg,
-          requiredSetbackMM: +requiredSetbackMM.toFixed(6),
-          faceNames: [f0Name, f1Name],
-          faceReachesMM: [w0, w1],
-          minReachMM,
-          maxDirectRadiusMM: maxDirectR,
-          overflowDetected: false,
-          narrowFaceName: null,
-          downstreamFaceName: null,
-          recommendedStrategy: 'direct',
-        });
+        pushPlanarEntry(false, null, null, 'direct');
         continue;
       }
 
@@ -971,40 +969,9 @@ export function analyzeFilletOverflow(
         hasUnfeasible = true;
         const diag: KernelDiagnostic = makeDiagnostic('RADIUS_EXCEEDS_FACE', [edgeName, narrowFaceName], `Fillet radius ${+radiusMM.toFixed(4)} mm exceeds face ${narrowFaceName} reach (${+minReachMM.toFixed(4)} mm) and cannot roll over cleanly. Use a radius <= ${+maxDirectR.toFixed(4)} mm.`, radiusMM, Number.isFinite(maxDirectR) ? +maxDirectR.toFixed(6) : 0, 'mm');
         diagnostics.push(diag);
-        entries.push({
-          edgeName,
-          edgeId: edge.id,
-          seamKind,
-          convexity,
-          dihedralDeg,
-          requiredSetbackMM: +requiredSetbackMM.toFixed(6),
-          faceNames: [f0Name, f1Name],
-          faceReachesMM: [w0, w1],
-          minReachMM,
-          maxDirectRadiusMM: maxDirectR,
-          overflowDetected: true,
-          narrowFaceName,
-          downstreamFaceName,
-          recommendedStrategy: 'unfeasible',
-          diagnostic: diag,
-        });
+        pushPlanarEntry(true, narrowFaceName, downstreamFaceName, 'unfeasible', diag);
       } else {
-        entries.push({
-          edgeName,
-          edgeId: edge.id,
-          seamKind,
-          convexity,
-          dihedralDeg,
-          requiredSetbackMM: +requiredSetbackMM.toFixed(6),
-          faceNames: [f0Name, f1Name],
-          faceReachesMM: [w0, w1],
-          minReachMM,
-          maxDirectRadiusMM: maxDirectR,
-          overflowDetected: true,
-          narrowFaceName,
-          downstreamFaceName,
-          recommendedStrategy: recommended,
-        });
+        pushPlanarEntry(true, narrowFaceName, downstreamFaceName, recommended);
       }
       continue;
     }
@@ -1029,23 +996,20 @@ export function analyzeFilletOverflow(
     const slack = 1e3 * topo.tol;
     const overflowDetected = requiredSetbackMM > w0 + slack || requiredSetbackMM > w1 + slack;
 
+    const pushCurvedEntry = (
+      overflowDetected: boolean,
+      narrowFaceName: string | null,
+      recommendedStrategy: FilletOverflowStrategy,
+      diagnostic?: KernelDiagnostic,
+    ) => entries.push({
+      edgeName, edgeId: edge.id, seamKind, convexity, dihedralDeg,
+      requiredSetbackMM: +requiredSetbackMM.toFixed(6),
+      faceNames: [f0Name, f1Name], faceReachesMM: [w0, w1], minReachMM,
+      maxDirectRadiusMM: +maxDirectR.toFixed(6), overflowDetected, narrowFaceName, downstreamFaceName: null, recommendedStrategy,
+      ...(diagnostic ? { diagnostic } : {}),
+    });
     if (!overflowDetected) {
-      entries.push({
-        edgeName,
-        edgeId: edge.id,
-        seamKind,
-        convexity,
-        dihedralDeg,
-        requiredSetbackMM: +requiredSetbackMM.toFixed(6),
-        faceNames: [f0Name, f1Name],
-        faceReachesMM: [w0, w1],
-        minReachMM,
-        maxDirectRadiusMM: +maxDirectR.toFixed(6),
-        overflowDetected: false,
-        narrowFaceName: null,
-        downstreamFaceName: null,
-        recommendedStrategy: 'direct',
-      });
+      pushCurvedEntry(false, null, 'direct');
       continue;
     }
 
@@ -1059,23 +1023,7 @@ export function analyzeFilletOverflow(
       hasUnfeasible = true;
       const diag: KernelDiagnostic = makeDiagnostic('RADIUS_EXCEEDS_FACE', [edgeName, narrowFaceName], `Fillet radius ${+radiusMM.toFixed(4)} mm exceeds curved seam face ${narrowFaceName} reach (${+minReachMM.toFixed(4)} mm). Use a radius <= ${+maxDirectR.toFixed(4)} mm.`, radiusMM, Number.isFinite(maxDirectR) ? +maxDirectR.toFixed(6) : 0, 'mm');
       diagnostics.push(diag);
-      entries.push({
-        edgeName,
-        edgeId: edge.id,
-        seamKind,
-        convexity,
-        dihedralDeg,
-        requiredSetbackMM: +requiredSetbackMM.toFixed(6),
-        faceNames: [f0Name, f1Name],
-        faceReachesMM: [w0, w1],
-        minReachMM,
-        maxDirectRadiusMM: +maxDirectR.toFixed(6),
-        overflowDetected: true,
-        narrowFaceName,
-        downstreamFaceName: null,
-        recommendedStrategy: 'unfeasible',
-        diagnostic: diag,
-      });
+      pushCurvedEntry(true, narrowFaceName, 'unfeasible', diag);
     } else {
       const curvedStrat: FilletOverflowStrategy = consumableBlendFaces.has(narrowFaceName)
         ? 'consume-narrow-face'
@@ -1086,22 +1034,7 @@ export function analyzeFilletOverflow(
         hasCliffRollover = true;
       }
       consumedFaces.add(narrowFaceName);
-      entries.push({
-        edgeName,
-        edgeId: edge.id,
-        seamKind,
-        convexity,
-        dihedralDeg,
-        requiredSetbackMM: +requiredSetbackMM.toFixed(6),
-        faceNames: [f0Name, f1Name],
-        faceReachesMM: [w0, w1],
-        minReachMM,
-        maxDirectRadiusMM: +maxDirectR.toFixed(6),
-        overflowDetected: true,
-        narrowFaceName,
-        downstreamFaceName: null,
-        recommendedStrategy: curvedStrat,
-      });
+      pushCurvedEntry(true, narrowFaceName, curvedStrat);
     }
   }
 

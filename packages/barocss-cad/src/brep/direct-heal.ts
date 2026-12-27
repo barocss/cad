@@ -1,7 +1,7 @@
 // Layer 0 B-Rep Feature Recognition & Face Deletion / Unblend Healing (#1558, #3599).
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
 import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, type BrepVertex, isLineCurve, forEachFaceCoedge, brepMaps, brepInput, isNurbsFace, isForward, checkBrepStrict, brepSolidBody } from './brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, type BrepVertex, isLineCurve, forEachFaceCoedge, brepMaps, brepInput, isNurbsFace, isForward, checkBrepStrict, brepSolidBody } from './brep-core.js';
 import { attachOperationLineage } from './brep-lineage.js';
 import { buildHealRefusalError, tryHealByAnalyticExtension } from './direct-heal-analytic.js';
 import { brepMassProperties } from './solid-mass.js';
@@ -9,7 +9,7 @@ import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDoma
 import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, unitCross, midpoint3, div3, lenSq, reject3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
+import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type DirectFeatureKind =
   | 'through-hole'
@@ -1308,39 +1308,20 @@ export function deleteFacesAndHeal(
   const removedNames = [...deleteIds].map(id => idx.faceById.get(id)!.name ?? id);
   const attemptedStrategies: string[] = [];
 
+  const finishHeal = (out: Brep, operation: 'delete-face-heal' | 'unblend', removedFaceNames: string[]) => {
+    const volAfter = safeVolume(out);
+    return { brep: out, operation, removedFaceNames, modifiedFaceNames: [] as string[], volumeBeforeMM3: volBefore, volumeAfterMM3: volAfter, volumeDeltaMM3: volAfter - volBefore, check: checkBrepStrict(out) };
+  };
+
   // Strategy 1 (fast path): Inner-loop removal (through-hole, blind-hole, pocket, boss)
   attemptedStrategies.push('inner-loop-removal');
   const healedInner = tryHealByInnerLoopRemoval(brep, deleteIds, idx, opId);
-  if (healedInner) {
-    const volAfter = safeVolume(healedInner);
-    return {
-      brep: healedInner,
-      operation: 'delete-face-heal',
-      removedFaceNames: removedNames,
-      modifiedFaceNames: [],
-      volumeBeforeMM3: volBefore,
-      volumeAfterMM3: volAfter,
-      volumeDeltaMM3: volAfter - volBefore,
-      check: checkBrepStrict(healedInner),
-    };
-  }
+  if (healedInner) return finishHeal(healedInner, 'delete-face-heal', removedNames);
 
   // Strategy 2 (fast path): Edge unblend / unchamfer (single-face G1/chamfer, multi-patch G2 NURBS strip, or multiple independent blend strips)
   attemptedStrategies.push('planar-blend-strip-unblend');
   const unblendedSingleStrip = tryUnblendBlendStrip(brep, deleteIds, idx, opId);
-  if (unblendedSingleStrip) {
-    const volAfter = safeVolume(unblendedSingleStrip);
-    return {
-      brep: unblendedSingleStrip,
-      operation: 'unblend',
-      removedFaceNames: removedNames,
-      modifiedFaceNames: [],
-      volumeBeforeMM3: volBefore,
-      volumeAfterMM3: volAfter,
-      volumeDeltaMM3: volAfter - volBefore,
-      check: checkBrepStrict(unblendedSingleStrip),
-    };
-  }
+  if (unblendedSingleStrip) return finishHeal(unblendedSingleStrip, 'unblend', removedNames);
 
   if (deleteIds.size > 1) {
     // Partition selected faces into connected components and unblend sequentially
@@ -1384,19 +1365,7 @@ export function deleteFacesAndHeal(
         }
         current = next;
       }
-      if (allSucceeded) {
-        const volAfter = safeVolume(current);
-        return {
-          brep: current,
-          operation: 'unblend',
-          removedFaceNames: removedNames,
-          modifiedFaceNames: [],
-          volumeBeforeMM3: volBefore,
-          volumeAfterMM3: volAfter,
-          volumeDeltaMM3: volAfter - volBefore,
-          check: checkBrepStrict(current),
-        };
-      }
+      if (allSucceeded) return finishHeal(current, 'unblend', removedNames);
     }
   }
 
@@ -1409,19 +1378,7 @@ export function deleteFacesAndHeal(
     stableFaceName,
   });
   attemptedStrategies.push(...analyticAttempt.attemptedStrategies);
-  if (analyticAttempt.brep) {
-    const volAfter = safeVolume(analyticAttempt.brep);
-    return {
-      brep: analyticAttempt.brep,
-      operation: 'delete-face-heal',
-      removedFaceNames: removedNames,
-      modifiedFaceNames: [],
-      volumeBeforeMM3: volBefore,
-      volumeAfterMM3: volAfter,
-      volumeDeltaMM3: volAfter - volBefore,
-      check: checkBrepStrict(analyticAttempt.brep),
-    };
-  }
+  if (analyticAttempt.brep) return finishHeal(analyticAttempt.brep, 'delete-face-heal', removedNames);
 
   // Strategy 4 (connected fillet/blend chain expansion, #5292):
   // When a single curved fillet face (e.g. one side of a 4-edge box top fillet loop) cannot heal alone
@@ -1492,37 +1449,13 @@ export function deleteFacesAndHeal(
         attemptedStrategies.push('connected-blend-chain-expansion');
         const expandedRemovedNames = [...expandedIds].map(id => idx.faceById.get(id)!.name ?? id);
         const chainUnblend = tryUnblendBlendStrip(brep, expandedIds, idx, opId);
-        if (chainUnblend) {
-          const volAfter = safeVolume(chainUnblend);
-          return {
-            brep: chainUnblend,
-            operation: 'unblend',
-            removedFaceNames: expandedRemovedNames,
-            modifiedFaceNames: [],
-            volumeBeforeMM3: volBefore,
-            volumeAfterMM3: volAfter,
-            volumeDeltaMM3: volAfter - volBefore,
-            check: checkBrepStrict(chainUnblend),
-          };
-        }
+        if (chainUnblend) return finishHeal(chainUnblend, 'unblend', expandedRemovedNames);
         const chainAnalytic = tryHealByAnalyticExtension(brep, expandedIds, idx, opId, volBefore, {
           rebuildBilinearPlaneSurface,
           affinePcurveOnBilinearPlane,
           stableFaceName,
         });
-        if (chainAnalytic.brep) {
-          const volAfter = safeVolume(chainAnalytic.brep);
-          return {
-            brep: chainAnalytic.brep,
-            operation: 'delete-face-heal',
-            removedFaceNames: expandedRemovedNames,
-            modifiedFaceNames: [],
-            volumeBeforeMM3: volBefore,
-            volumeAfterMM3: volAfter,
-            volumeDeltaMM3: volAfter - volBefore,
-            check: checkBrepStrict(chainAnalytic.brep),
-          };
-        }
+        if (chainAnalytic.brep) return finishHeal(chainAnalytic.brep, 'delete-face-heal', expandedRemovedNames);
       }
     }
   }

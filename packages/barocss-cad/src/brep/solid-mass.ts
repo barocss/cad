@@ -19,8 +19,8 @@ import type { Brep } from './brep-core.js';
 import type { PrismaticSolid } from './prismatic-solid.js';
 import type { Point } from '../types.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
-import { len, add, dot, neg, lenSq } from '../core/vec3.js';
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+import { len, add, neg, lenSq } from '../core/vec3.js';
 
 import { isLineCurve, brepEdgeMaps, senseSign, isNurbsFace, isForward } from './brep-core.js';
 
@@ -413,12 +413,7 @@ function computeFastSignedVolume(brep: Brep): number | null {
   if (!(minX <= maxX)) return null;
   const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
 
-  const loops = new Map<string, Brep['loops'][number]>();
-  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
-  const coedges = new Map<string, Brep['coedges'][number]>();
-  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
-  const edges = new Map<string, Brep['edges'][number]>();
-  for (let i = 0; i < brep.edges.length; i++) edges.set(brep.edges[i].id, brep.edges[i]);
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
 
   const g8x = FAST_G8.x, g8w = FAST_G8.w;
   const d1Cache = new Map<string, ReturnType<typeof curveD1Evaluator>>();
@@ -426,6 +421,34 @@ function computeFastSignedVolume(brep: Brep): number | null {
     let fn = d1Cache.get(edgeId);
     if (!fn) { fn = curveD1Evaluator(curve); d1Cache.set(edgeId, fn); }
     return fn;
+  };
+  const integrateFaceEdges = (
+    face: Brep['faces'][number],
+    sample: (p: Point, dp: Point, w: number) => boolean,
+    fastLine?: (curve: Brep['edges'][number]['curve'], cs: 1 | -1) => boolean,
+  ): boolean => {
+    for (let li = 0; li < face.loops.length; li++) {
+      const loop = loops.get(face.loops[li]);
+      if (!loop) return false;
+      for (let ci = 0; ci < loop.coedges.length; ci++) {
+        const co = coedges.get(loop.coedges[ci]);
+        const edge = co ? edges.get(co.edge) : undefined;
+        if (!edge) return false;
+        const curve = edge.curve, cs = senseSign(co!.sense);
+        if (fastLine && isLineCurve(curve) && fastLine(curve, cs)) continue;
+        const [t0, t1] = curveDomain(curve);
+        const knots = distinctCurveKnots(curve.knots, t0, t1);
+        const d1 = getD1(edge.id, curve);
+        for (let k = 0; k + 1 < knots.length; k++) {
+          const a = knots[k], b = knots[k + 1], span = b - a;
+          for (let g = 0; g < g8x.length; g++) {
+            const { point: p, derivative: dp } = d1(a + span * g8x[g]);
+            if (!sample(p, dp, span * g8w[g] * cs)) return false;
+          }
+        }
+      }
+    }
+    return true;
   };
 
   let totalV = 0;
@@ -452,7 +475,6 @@ function computeFastSignedVolume(brep: Brep): number | null {
     if (plane) {
       const n0 = plane.normal[0] * sign, n1 = plane.normal[1] * sign, n2 = plane.normal[2] * sign;
       const ox = plane.origin[0], oy = plane.origin[1], oz = plane.origin[2];
-      // Orthonormal frame (e1, e2) in the plane with e1 × e2 = n.
       const ax = Math.abs(n0) < 0.9 ? 1 : 0, ay = Math.abs(n0) < 0.9 ? 0 : 1;
       const ad = ax * n0 + ay * n1;
       let e1x = ax - n0 * ad, e1y = ay - n1 * ad, e1z = -n2 * ad;
@@ -461,43 +483,25 @@ function computeFastSignedVolume(brep: Brep): number | null {
       e1x /= e1l; e1y /= e1l; e1z /= e1l;
       const e2x = n1 * e1z - n2 * e1y, e2y = n2 * e1x - n0 * e1z, e2z = n0 * e1y - n1 * e1x;
       let area2 = 0;
-      for (let li = 0; li < face.loops.length; li++) {
-        const loop = loops.get(face.loops[li]);
-        if (!loop) return null;
-        const cids = loop.coedges;
-        for (let ci = 0; ci < cids.length; ci++) {
-          const co = coedges.get(cids[ci]);
-          if (!co) return null;
-          const edge = edges.get(co.edge);
-          if (!edge) return null;
-          const curve = edge.curve;
-          const cs = senseSign(co.sense);
-          if (isLineCurve(curve)) {
-            const p0 = curve.controlPoints[cs === 1 ? 0 : 1];
-            const p1 = curve.controlPoints[cs === 1 ? 1 : 0];
-            const d0x = p0[0] - ox, d0y = p0[1] - oy, d0z = p0[2] - oz;
-            const d1x = p1[0] - ox, d1y = p1[1] - oy, d1z = p1[2] - oz;
-            const s0 = d0x * e1x + d0y * e1y + d0z * e1z, t0 = d0x * e2x + d0y * e2y + d0z * e2z;
-            const s1 = d1x * e1x + d1y * e1y + d1z * e1z, t1 = d1x * e2x + d1y * e2y + d1z * e2z;
-            area2 += s0 * t1 - t0 * s1;
-          } else {
-            const [t0, t1] = curveDomain(curve);
-            const knots = distinctCurveKnots(curve.knots, t0, t1);
-            const d1 = getD1(edge.id, curve);
-            for (let k = 0; k + 1 < knots.length; k++) {
-              const a = knots[k], b = knots[k + 1], span = b - a;
-              for (let g = 0; g < g8x.length; g++) {
-                const { point: p, derivative: dp } = d1(a + span * g8x[g]);
-                const dx = p[0] - ox, dy = p[1] - oy, dz = p[2] - oz;
-                const s = dx * e1x + dy * e1y + dz * e1z, t = dx * e2x + dy * e2y + dz * e2z;
-                const ds = dp[0] * e1x + dp[1] * e1y + dp[2] * e1z, dt = dp[0] * e2x + dp[1] * e2y + dp[2] * e2z;
-                area2 += (s * dt - t * ds) * span * g8w[g] * cs;
-              }
-            }
-          }
-        }
-      }
-      if (!(area2 > 0)) return null;
+      const ok = integrateFaceEdges(
+        face,
+        (p, dp, w) => {
+          const dx = p[0] - ox, dy = p[1] - oy, dz = p[2] - oz;
+          const s = dx * e1x + dy * e1y + dz * e1z, t = dx * e2x + dy * e2y + dz * e2z;
+          const ds = dp[0] * e1x + dp[1] * e1y + dp[2] * e1z, dt = dp[0] * e2x + dp[1] * e2y + dp[2] * e2z;
+          area2 += (s * dt - t * ds) * w;
+          return true;
+        },
+        (curve, cs) => {
+          const p0 = curve.controlPoints[cs === 1 ? 0 : 1], p1 = curve.controlPoints[cs === 1 ? 1 : 0];
+          const d0x = p0[0] - ox, d0y = p0[1] - oy, d0z = p0[2] - oz;
+          const d1x = p1[0] - ox, d1y = p1[1] - oy, d1z = p1[2] - oz;
+          area2 += (d0x * e1x + d0y * e1y + d0z * e1z) * (d1x * e2x + d1y * e2y + d1z * e2z)
+            - (d0x * e2x + d0y * e2y + d0z * e2z) * (d1x * e1x + d1y * e1y + d1z * e1z);
+          return true;
+        },
+      );
+      if (!ok || !(area2 > 0)) return null;
       totalV += ((ox - cx) * n0 + (oy - cy) * n1 + (oz - cz) * n2) * (area2 / 6);
       continue;
     }
@@ -512,59 +516,36 @@ function computeFastSignedVolume(brep: Brep): number | null {
       if (!(al > 0)) return null;
       const ax = analytic.axis[0] / al, ay = analytic.axis[1] / al, az = analytic.axis[2] / al;
       const ox = analytic.origin[0], oy = analytic.origin[1], oz = analytic.origin[2];
-      // Verify the midpoint of the NURBS carrier lies on the declared cylinder within 1e-3*max(1,R).
       const dom = surfaceDomain(S);
-      const evInto = surfaceEvaluatorInto(S);
-      evInto(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _fvPt);
+      surfaceEvaluatorInto(S)(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _fvPt);
       const mx = _fvPt[0] - ox, my = _fvPt[1] - oy, mz = _fvPt[2] - oz;
       const ma = mx * ax + my * ay + mz * az;
-      const mRad = Math.hypot(mx - ma * ax, my - ma * ay, mz - ma * az);
-      if (Math.abs(mRad - R) > 1e-3 * Math.max(1, R)) return null;
+      if (Math.abs(Math.hypot(mx - ma * ax, my - ma * ay, mz - ma * az) - R) > 1e-3 * Math.max(1, R)) return null;
 
       const dcx = ox - cx, dcy = oy - cy, dcz = oz - cz;
       let faceInt = 0;
-      for (let li = 0; li < face.loops.length; li++) {
-        const loop = loops.get(face.loops[li]);
-        if (!loop) return null;
-        const cids = loop.coedges;
-        for (let ci = 0; ci < cids.length; ci++) {
-          const co = coedges.get(cids[ci]);
-          if (!co) return null;
-          const edge = edges.get(co.edge);
-          if (!edge) return null;
-          const curve = edge.curve;
-          const cs = senseSign(co.sense);
-          // Straight rulings parallel to axis have θ' = 0 identically (zero contribution).
-          if (isLineCurve(curve)) {
-            const p0 = curve.controlPoints[0], p1 = curve.controlPoints[1];
-            const ex = p1[0] - p0[0], ey = p1[1] - p0[1], ez = p1[2] - p0[2];
-            const crx = ey * az - ez * ay, cry = ez * ax - ex * az, crz = ex * ay - ey * ax;
-            if (crx * crx + cry * cry + crz * crz <= 1e-20 * (ex * ex + ey * ey + ez * ez + 1e-30)) continue;
-          }
-          const [t0, t1] = curveDomain(curve);
-          const knots = distinctCurveKnots(curve.knots, t0, t1);
-          const d1 = getD1(edge.id, curve);
-          for (let k = 0; k + 1 < knots.length; k++) {
-            const a = knots[k], b = knots[k + 1], span = b - a;
-            for (let g = 0; g < g8x.length; g++) {
-              const { point: p, derivative: dp } = d1(a + span * g8x[g]);
-              const px = p[0] - ox, py = p[1] - oy, pz = p[2] - oz;
-              const zO = px * ax + py * ay + pz * az;
-              const rpx = px - zO * ax, rpy = py - zO * ay, rpz = pz - zO * az;
-              const rad = Math.hypot(rpx, rpy, rpz);
-              if (!(rad > 1e-12 * R)) return null;
-              const invRad = 1 / rad;
-              const rx = rpx * invRad, ry = rpy * invRad, rz = rpz * invRad;
-              // θ̂ = a × r̂, R dθ = (R / rad) (θ̂ · dp)
-              const tx = ay * rz - az * ry, ty = az * rx - ax * rz, tz = ax * ry - ay * rx;
-              const z = (p[0] - cx) * ax + (p[1] - cy) * ay + (p[2] - cz) * az;
-              const radialTerm = R + dcx * rx + dcy * ry + dcz * rz;
-              const thetaDotDp = (tx * dp[0] + ty * dp[1] + tz * dp[2]) * (R * invRad);
-              faceInt -= z * radialTerm * thetaDotDp * span * g8w[g] * cs;
-            }
-          }
-        }
-      }
+      const ok = integrateFaceEdges(
+        face,
+        (p, dp, w) => {
+          const px = p[0] - ox, py = p[1] - oy, pz = p[2] - oz;
+          const zO = px * ax + py * ay + pz * az;
+          const rpx = px - zO * ax, rpy = py - zO * ay, rpz = pz - zO * az;
+          const rad = Math.hypot(rpx, rpy, rpz);
+          if (!(rad > 1e-12 * R)) return false;
+          const invRad = 1 / rad, rx = rpx * invRad, ry = rpy * invRad, rz = rpz * invRad;
+          const tx = ay * rz - az * ry, ty = az * rx - ax * rz, tz = ax * ry - ay * rx;
+          const z = (p[0] - cx) * ax + (p[1] - cy) * ay + (p[2] - cz) * az;
+          faceInt -= z * (R + dcx * rx + dcy * ry + dcz * rz) * ((tx * dp[0] + ty * dp[1] + tz * dp[2]) * (R * invRad)) * w;
+          return true;
+        },
+        (curve) => {
+          const p0 = curve.controlPoints[0], p1 = curve.controlPoints[1];
+          const ex = p1[0] - p0[0], ey = p1[1] - p0[1], ez = p1[2] - p0[2];
+          const crx = ey * az - ez * ay, cry = ez * ax - ex * az, crz = ex * ay - ey * ax;
+          return crx * crx + cry * cry + crz * crz <= 1e-20 * (ex * ex + ey * ey + ez * ez + 1e-30);
+        },
+      );
+      if (!ok) return null;
       totalV += faceInt / 3;
       continue;
     }
@@ -579,43 +560,22 @@ function computeFastSignedVolume(brep: Brep): number | null {
       const apexX = analytic.origin[0] - apexShift * ax;
       const apexY = analytic.origin[1] - apexShift * ay;
       const apexZ = analytic.origin[2] - apexShift * az;
-      // Verify surface midpoint lies on the declared cone.
       const dom = surfaceDomain(S);
-      const evInto = surfaceEvaluatorInto(S);
-      evInto(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _fvPt);
+      surfaceEvaluatorInto(S)(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _fvPt);
       const mx = _fvPt[0] - apexX, my = _fvPt[1] - apexY, mz = _fvPt[2] - apexZ;
       const ma = mx * ax + my * ay + mz * az;
       const mRad = Math.hypot(mx - ma * ax, my - ma * ay, mz - ma * az);
       if (Math.abs(mRad - Math.abs(ma) * tanA) > 1e-3 * Math.max(1, mRad, analytic.radius)) return null;
 
       let sx = 0, sy = 0, sz = 0;
-      for (let li = 0; li < face.loops.length; li++) {
-        const loop = loops.get(face.loops[li]);
-        if (!loop) return null;
-        const cids = loop.coedges;
-        for (let ci = 0; ci < cids.length; ci++) {
-          const co = coedges.get(cids[ci]);
-          if (!co) return null;
-          const edge = edges.get(co.edge);
-          if (!edge) return null;
-          const curve = edge.curve;
-          const cs = senseSign(co.sense);
-          const [t0, t1] = curveDomain(curve);
-          const knots = distinctCurveKnots(curve.knots, t0, t1);
-          const d1 = getD1(edge.id, curve);
-          for (let k = 0; k + 1 < knots.length; k++) {
-            const a = knots[k], b = knots[k + 1], span = b - a;
-            for (let g = 0; g < g8x.length; g++) {
-              const { point: p, derivative: dp } = d1(a + span * g8x[g]);
-              const rx = p[0] - apexX, ry = p[1] - apexY, rz = p[2] - apexZ;
-              const w = span * g8w[g] * cs;
-              sx += (ry * dp[2] - rz * dp[1]) * w;
-              sy += (rz * dp[0] - rx * dp[2]) * w;
-              sz += (rx * dp[1] - ry * dp[0]) * w;
-            }
-          }
-        }
-      }
+      const ok = integrateFaceEdges(face, (p, dp, w) => {
+        const rx = p[0] - apexX, ry = p[1] - apexY, rz = p[2] - apexZ;
+        sx += (ry * dp[2] - rz * dp[1]) * w;
+        sy += (rz * dp[0] - rx * dp[2]) * w;
+        sz += (rx * dp[1] - ry * dp[0]) * w;
+        return true;
+      });
+      if (!ok) return null;
       totalV += ((apexX - cx) * sx + (apexY - cy) * sy + (apexZ - cz) * sz) / 6;
       continue;
     }
@@ -623,12 +583,8 @@ function computeFastSignedVolume(brep: Brep): number | null {
     if (analytic.kind === 'sphere') {
       const R = analytic.radius;
       if (!(R > 0)) return null;
-      const ox = analytic.center[0], oy = analytic.center[1], oz = analytic.center[2];
-      const invR = 1 / R;
-      // Verify 3×3 surface samples lie on the sphere and collect average outward direction ez
-      // so the singular south pole -ez lies strictly outside the face.
-      const dom = surfaceDomain(S);
-      const evInto = surfaceEvaluatorInto(S);
+      const ox = analytic.center[0], oy = analytic.center[1], oz = analytic.center[2], invR = 1 / R;
+      const dom = surfaceDomain(S), evInto = surfaceEvaluatorInto(S);
       let ezX = 0, ezY = 0, ezZ = 0;
       const samplesU: number[] = [];
       for (let iu = 0; iu <= 2; iu++) {
@@ -650,41 +606,20 @@ function computeFastSignedVolume(brep: Brep): number | null {
       for (let i = 0; i < samplesU.length; i += 3) {
         if (samplesU[i] * ezX + samplesU[i + 1] * ezY + samplesU[i + 2] * ezZ < -0.25) return null;
       }
-      // Integrate solid angle Ω = ∮ ((ez × û)·dû) / (1 + ez·û) and vector area S = ½∮ (p - C)×dp.
       let omega = 0, sx = 0, sy = 0, sz = 0;
-      for (let li = 0; li < face.loops.length; li++) {
-        const loop = loops.get(face.loops[li]);
-        if (!loop) return null;
-        const cids = loop.coedges;
-        for (let ci = 0; ci < cids.length; ci++) {
-          const co = coedges.get(cids[ci]);
-          if (!co) return null;
-          const edge = edges.get(co.edge);
-          if (!edge) return null;
-          const curve = edge.curve;
-          const cs = senseSign(co.sense);
-          const [t0, t1] = curveDomain(curve);
-          const knots = distinctCurveKnots(curve.knots, t0, t1);
-          const d1 = getD1(edge.id, curve);
-          for (let k = 0; k + 1 < knots.length; k++) {
-            const a = knots[k], b = knots[k + 1], span = b - a;
-            for (let g = 0; g < g8x.length; g++) {
-              const { point: p, derivative: dp } = d1(a + span * g8x[g]);
-              const rx = p[0] - ox, ry = p[1] - oy, rz = p[2] - oz;
-              const ux = rx * invR, uy = ry * invR, uz = rz * invR;
-              const denom = 1 + ux * ezX + uy * ezY + uz * ezZ;
-              if (!(denom > 0.25)) return null;
-              const w = span * g8w[g] * cs;
-              // ez × û
-              const ex = ezY * uz - ezZ * uy, ey = ezZ * ux - ezX * uz, ez = ezX * uy - ezY * ux;
-              omega += ((ex * dp[0] + ey * dp[1] + ez * dp[2]) * invR / denom) * w;
-              sx += (ry * dp[2] - rz * dp[1]) * w;
-              sy += (rz * dp[0] - rx * dp[2]) * w;
-              sz += (rx * dp[1] - ry * dp[0]) * w;
-            }
-          }
-        }
-      }
+      const ok = integrateFaceEdges(face, (p, dp, w) => {
+        const rx = p[0] - ox, ry = p[1] - oy, rz = p[2] - oz;
+        const ux = rx * invR, uy = ry * invR, uz = rz * invR;
+        const denom = 1 + ux * ezX + uy * ezY + uz * ezZ;
+        if (!(denom > 0.25)) return false;
+        const ex = ezY * uz - ezZ * uy, ey = ezZ * ux - ezX * uz, ez = ezX * uy - ezY * ux;
+        omega += ((ex * dp[0] + ey * dp[1] + ez * dp[2]) * invR / denom) * w;
+        sx += (ry * dp[2] - rz * dp[1]) * w;
+        sy += (rz * dp[0] - rx * dp[2]) * w;
+        sz += (rx * dp[1] - ry * dp[0]) * w;
+        return true;
+      });
+      if (!ok) return null;
       totalV += (R * R * R * omega + 0.5 * ((ox - cx) * sx + (oy - cy) * sy + (oz - cz) * sz)) / 3;
       continue;
     }

@@ -1,4 +1,4 @@
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, brepGeometry, isNurbsFace, brepOuterLoop } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, brepGeometry, isNurbsFace, brepOuterLoop } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
 import { combineMassProperties, solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
@@ -257,6 +257,20 @@ function readMidControl(readGuide: GuideReader, value: unknown, index: number, s
   return [...points[1]] as Point;
 }
 
+function readBaseGuidePair(
+  readGuide: GuideReader,
+  guides: NonNullable<LoftInput['guides']>,
+  loAnchors: readonly [Point, Point],
+  hiAnchors: readonly [Point, Point],
+  fail: Fail,
+): { g1: Controls; g2: Controls; dx: number; dy: number } {
+  const a = readMidControl(readGuide, guides[0], 1, loAnchors[0], hiAnchors[0], 'min X, min Y base corners', fail);
+  const b = readMidControl(readGuide, guides[1], 2, loAnchors[1], hiAnchors[1], 'max X, min Y base corners', fail);
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  if (!(dx >= minLength)) return fail('require guide 2 to stay to the right of guide 1 by a positive control gap');
+  return { g1: [loAnchors[0], a, hiAnchors[0]], g2: [loAnchors[1], b, hiAnchors[1]], dx, dy };
+}
+
 /** Exact two-guide circular or elliptical loft: degree (2,2) for equal aspect, degree (2,3) for varying aspect. */
 export function buildTwoGuideConicLoft(input: LoftInput, guides: NonNullable<LoftInput['guides']>, readGuide: GuideReader, fail: Fail): BuiltLoft {
   const [lo, hi] = input.sections.map((section, i) => parseConic(section, i, fail));
@@ -430,12 +444,7 @@ export function buildTwoGuidePolygonLoft(input: LoftInput, guides: NonNullable<L
   if (sideTags && (sideTags.length !== n || !Array.from(sideTags).every(tag => typeof tag === 'string' && tag.length > 0) || new Set(sideTags).size !== n))
     return fail('require a unique side tag for each polygon edge');
 
-  const a = readMidControl(readGuide, guides[0], 1, lo.anchors[0], hi.anchors[0], 'min X, min Y base corners', fail);
-  const b = readMidControl(readGuide, guides[1], 2, lo.anchors[1], hi.anchors[1], 'max X, min Y base corners', fail);
-  const g1: Controls = [lo.anchors[0], a, hi.anchors[0]];
-  const g2: Controls = [lo.anchors[1], b, hi.anchors[1]];
-  const dx = b[0] - a[0], dy = b[1] - a[1];
-  if (!(dx >= minLength)) return fail('require guide 2 to stay to the right of guide 1 by a positive control gap');
+  const { g1, g2, dx, dy } = readBaseGuidePair(readGuide, guides, lo.anchors, hi.anchors, fail);
 
   const uQuad: Controls = [[lo.width, 0, 0], [dx, dy, 0], [hi.width, 0, 0]];
   const uPerpQuad: Controls = [[0, lo.width, 0], [-dy, dx, 0], [0, hi.width, 0]];
@@ -576,12 +585,7 @@ export function buildTwoGuideMixedLoft(input: LoftInput, guides: NonNullable<Lof
   if (input.sideTags && (input.sideTags.length !== origCount || !Array.from(input.sideTags).every(t => typeof t === 'string' && t.length > 0) || new Set(input.sideTags).size !== origCount))
     return fail('require a unique side tag for each authored contour segment');
 
-  const a = readMidControl(readGuide, guides[0], 1, lo.anchors[0], hi.anchors[0], 'min X, min Y base corners', fail);
-  const b = readMidControl(readGuide, guides[1], 2, lo.anchors[1], hi.anchors[1], 'max X, min Y base corners', fail);
-  const g1: Controls = [lo.anchors[0], a, hi.anchors[0]];
-  const g2: Controls = [lo.anchors[1], b, hi.anchors[1]];
-  const dx = b[0] - a[0], dy = b[1] - a[1];
-  if (!(dx >= minLength)) return fail('require guide 2 to stay to the right of guide 1 by a positive control gap');
+  const { g1, g2, dx, dy } = readBaseGuidePair(readGuide, guides, lo.anchors, hi.anchors, fail);
 
   const uMid: XY = [dx, dy], uPerpMid: XY = [-dy, dx];
   const rowOf = (loXY: XY, hiXY: XY, xi: number, eta: number, pieceIndex: number, poleIndex: number): Controls => {

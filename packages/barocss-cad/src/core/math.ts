@@ -10,6 +10,10 @@ function requireValue(condition: boolean, message: string): asserts condition {
   if (!condition) throw new KernelError(message, { code: 'INPUT' });
 }
 
+function knotOverflow(): never {
+  throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+}
+
 function validatePoint(point: Point): void {
   const maxCoord = CadNumericPolicy.geometryCoordinateAbs;
   requireValue(Array.isArray(point) && point.length === 3, 'A control point must have three coordinates');
@@ -186,7 +190,7 @@ function basisInto(
     const den = dr + dl;
     const v0 = den === 0 ? 0 : dr / den;
     const v1 = den === 0 ? 0 : dl / den;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+    if (!(Number.isFinite(v0) && Number.isFinite(v1))) knotOverflow();
     values[0] = v0;
     values[1] = v1;
     return span - 1;
@@ -216,7 +220,7 @@ function basisInto(
     const den21 = dr2 + dl1;
     const v1 = s0 + (den21 === 0 ? 0 : dr2 / den21) * n1;
     const v2 = (den21 === 0 ? 0 : dl1 / den21) * n1;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) knotOverflow();
     values[0] = v0;
     values[1] = v1;
     values[2] = v2;
@@ -262,7 +266,7 @@ function basisInto(
     const den32 = dr3 + dl1;
     const v2 = s31 + (den32 === 0 ? 0 : dr3 / den32) * n22;
     const v3 = (den32 === 0 ? 0 : dl1 / den32) * n22;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) knotOverflow();
     values[0] = v0;
     values[1] = v1;
     values[2] = v2;
@@ -288,7 +292,7 @@ function basisInto(
     }
     values[level] = saved;
   }
-  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) knotOverflow();
   return span - degree;
 }
 
@@ -316,7 +320,7 @@ function basisD1Into(
     const den = dr + dl;
     const v0 = den === 0 ? 0 : dr / den;
     const v1 = den === 0 ? 0 : dl / den;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+    if (!(Number.isFinite(v0) && Number.isFinite(v1))) knotOverflow();
     const delta = kr - kl;
     const t0 = delta === 0 ? 0 : (Number.isFinite(delta) ? 1 / delta : (1 / scale) / (kr / scale - kl / scale));
     if (!Number.isFinite(t0)) return -1;
@@ -342,7 +346,7 @@ function basisD1Into(
     const den21 = dr2 + dl1;
     const v1 = s0 + (den21 === 0 ? 0 : dr2 / den21) * n1;
     const v2 = (den21 === 0 ? 0 : dl1 / den21) * n1;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) knotOverflow();
     const d0 = kr1 - kl2;
     const t0 = (d0 === 0 || n0 === 0) ? 0 : (Number.isFinite(d0) ? 2 * n0 / d0 : (2 * n0 / scale) / (kr1 / scale - kl2 / scale));
     const d1 = kr2 - kl1;
@@ -385,7 +389,7 @@ function basisD1Into(
     const den32 = dr3 + dl1;
     const v2 = s31 + (den32 === 0 ? 0 : dr3 / den32) * n22;
     const v3 = (den32 === 0 ? 0 : dl1 / den32) * n22;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) knotOverflow();
     const d0 = kr1 - kl3;
     const t0 = (d0 === 0 || n20 === 0) ? 0 : (Number.isFinite(d0) ? 3 * n20 / d0 : (3 * n20 / scale) / (kr1 / scale - kl3 / scale));
     const d1 = kr2 - kl2;
@@ -426,7 +430,7 @@ function basisD1Into(
     }
     values[level] = saved;
   }
-  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
+  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) knotOverflow();
   const start = span - degree;
   let prevTerm = 0;
   for (let i = 0; i < degree; i++) {
