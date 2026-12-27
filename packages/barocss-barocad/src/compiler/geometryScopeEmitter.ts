@@ -134,6 +134,7 @@ export interface GeometryEmitterState {
   readonly params: BarocadParam[];
   readonly checks: BarocadCheckResult[];
   readonly materialsMap: Map<string, BarocadMaterialDef>;
+  readonly materialLineByName: Map<string, number>;
   readonly materialsList: BarocadMaterialDef[];
   readonly emittedBodies: Map<string, BodyRecord>;
   readonly pendingGearsByExtrudeIdx: Map<number, PendingGearPrim>;
@@ -381,6 +382,9 @@ export function emitGeometryLines(
       const matMatch = text.match(/^material\s+([A-Za-z_][A-Za-z0-9_-]*)\b(.*)$/i);
       if (matMatch) {
         const [, name, rest] = matMatch;
+        if (state.materialsMap.has(name) && !(scope.isPartScope && state.materialLineByName.get(name) === lineNo)) {
+          throw new Error(`Duplicate material name "${name}"`);
+        }
         const kv = parseKvArgs(rest);
         assertAllowedKvKeys(kv, VALID_MATERIAL_KEYS, 'material');
         const baseRaw = kv.base ?? kv.color;
@@ -435,6 +439,7 @@ export function emitGeometryLines(
           ...(emissive !== undefined ? { emissive } : {}),
         };
         state.materialsMap.set(name, mat);
+        state.materialLineByName.set(name, lineNo);
         const existingIdx = state.materialsList.findIndex((m) => m.name === name);
         if (existingIdx >= 0) state.materialsList[existingIdx] = mat;
         else state.materialsList.push(mat);

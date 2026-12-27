@@ -50,6 +50,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const params: BarocadParam[] = [];
   const checks: BarocadCheckResult[] = [];
   const materialsMap = new Map<string, BarocadMaterialDef>();
+  const materialLineByName = new Map<string, number>();
   const materialsList: BarocadMaterialDef[] = [];
   const topEnv: Record<string, number> = {};
   const paramEnv: Record<string, number> = {};
@@ -72,6 +73,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     params,
     checks,
     materialsMap,
+    materialLineByName,
     materialsList,
     emittedBodies,
     pendingGearsByExtrudeIdx,

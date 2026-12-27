@@ -101,6 +101,9 @@ export function tryEmitBodyModifierStatement(
     const [, id, targetId, planeRaw, rest] = mirrorMatch;
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in mirror`);
+    if (id !== targetId && localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
     const plane = planeRaw.toLowerCase() as 'xy' | 'xz' | 'yz';
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_MIRROR_KEYS, 'mirror');
@@ -136,6 +139,9 @@ export function tryEmitBodyModifierStatement(
     const op = opRaw.toLowerCase();
     if (aId === bId || a.nodeIdx === b.nodeIdx) {
       throw new Error(`Cannot ${op} body "${aId}" with itself`);
+    }
+    if (asId && asId !== aId && asId !== bId && localBodies.has(asId)) {
+      throw new Error(`Duplicate body identifier "${asId}" in the same scope`);
     }
     const nodeIdx = op === 'subtract'
       ? ctx.pushRobustDifferenceNode(a.nodeIdx, b.nodeIdx, bId)
@@ -308,8 +314,11 @@ export function tryEmitBodyModifierStatement(
     }
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'hole at');
     const explicitThrough = parseStrictBoolOption(kv.through, 'through', 'hole');
-    const through = explicitThrough === true || (explicitThrough === undefined && kv.depth === undefined);
     const depth = kv.depth !== undefined ? evalLengthExpr(kv.depth, env, 'hole depth') : undefined;
+    if (explicitThrough === true && depth !== undefined) {
+      throw new Error(`hole cannot specify both through=true and depth=${depth} mm`);
+    }
+    const through = explicitThrough === true || (explicitThrough === undefined && kv.depth === undefined);
     if (depth !== undefined && (!Number.isFinite(depth) || depth <= 0)) {
       throw new Error('hole requires positive depth');
     }
@@ -323,6 +332,9 @@ export function tryEmitBodyModifierStatement(
     }
     if (cbD !== undefined && cbDepth !== undefined && (!Number.isFinite(cbD) || !Number.isFinite(cbDepth) || cbD <= d || cbDepth <= 0)) {
       throw new Error('hole counterbore requires cb_d > d and cb_depth > 0');
+    }
+    if (cbD !== undefined && cbDepth !== undefined && !through && depth !== undefined && cbDepth >= depth) {
+      throw new Error(`hole counterbore cb_depth (${cbDepth} mm) must be < hole depth (${depth} mm)`);
     }
     let side: 'min' | 'max' | undefined;
     if (kv.side !== undefined) {
@@ -417,6 +429,9 @@ export function tryEmitBodyModifierStatement(
     const [, id, targetId, modeRaw, rest] = patternMatch;
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in pattern`);
+    if (id !== targetId && localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
     const kv = parseKvArgs(rest);
     const mode = modeRaw.toLowerCase() as 'linear' | 'circular';
     assertAllowedKvKeys(

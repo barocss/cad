@@ -1190,3 +1190,137 @@ check poly_scaled(5mm, 0) == 50mm * 1mm
     assert.equal(validDimModel.gears[0]?.teeth, 12);
   }
 });
+
+test('duplicate render:/material/body-output declarations and invalid hole options fail explicitly (#5607, #5606, #5605, #5603)', () => {
+  // #5607: duplicate render: block must fail cleanly and skip indented lines under the duplicate block
+  const dupRender = compileBarocad(`
+box b1 size=[10,10,10]
+render:
+  look studio-white
+render:
+  look dark-rim
+`);
+  assert.equal(dupRender.ok, false);
+  assert.match(dupRender.errors.join('\n'), /Line 5: Duplicate render: block/);
+  assert.equal(dupRender.errors.length, 1);
+
+  // Single render: block still compiles cleanly
+  const singleRender = compileBarocad(`
+box b1 size=[10,10,10]
+render:
+  look studio-white
+`);
+  assert.equal(singleRender.ok, true);
+
+  // #5606: mirror, boolean as, and pattern output ID collisions reject existing body IDs
+  const dupMirror = compileBarocad(`
+box b1 size=[10, 10, 10] at=[0, 0, 0]
+box b2 size=[20, 20, 20] at=[50, 0, 0]
+mirror b2 from b1 across xy
+`);
+  assert.equal(dupMirror.ok, false);
+  assert.match(dupMirror.errors.join('\n'), /Duplicate body identifier "b2"/);
+
+  const dupUnionAs = compileBarocad(`
+box b1 size=[10, 10, 10] at=[0, 0, 0]
+box b2 size=[20, 20, 20] at=[50, 0, 0]
+box b3 size=[10, 10, 10] at=[5, 0, 0]
+union b1 b3 as b2
+`);
+  assert.equal(dupUnionAs.ok, false);
+  assert.match(dupUnionAs.errors.join('\n'), /Duplicate body identifier "b2"/);
+
+  const dupPattern = compileBarocad(`
+box b1 size=[10, 10, 10]
+box p1 size=[5, 5, 5] at=[50, 0, 0]
+pattern p1 from b1 linear count=3 step=[20, 0, 0]
+`);
+  assert.equal(dupPattern.ok, false);
+  assert.match(dupPattern.errors.join('\n'), /Duplicate body identifier "p1"/);
+
+  // Valid in-place replacements (union a b, union a b as a, union a b as b, mirror b1 from b1, pattern b1 from b1) still pass
+  const validInPlace = compileBarocad(`
+box b1 size=[10, 10, 10] at=[0, 0, 0]
+box b2 size=[10, 10, 10] at=[5, 0, 0]
+union b1 b2
+box b3 size=[10, 10, 10] at=[20, 0, 0]
+union b1 b3 as b3
+mirror b3 from b3 across yz
+box b4 size=[6, 6, 6] at=[0, 40, 0]
+pattern b4 from b4 linear count=2 step=[12, 0, 0]
+`);
+  assert.equal(validInPlace.ok, true, validInPlace.ok ? '' : validInPlace.errors.join('; '));
+
+  // #5605: duplicate material declaration rejected; Invalid color avoids double quotes
+  const dupMat = compileBarocad(`
+material m1 base="#ff0000"
+material m1 base="#00ff00"
+box b1 size=[10,10,10] material=m1
+`);
+  assert.equal(dupMat.ok, false);
+  assert.match(dupMat.errors.join('\n'), /Duplicate material name "m1"/);
+
+  // Single material inside a part template placed multiple times (place & repeat 2) must remain valid
+  const partMatMultiPlace = compileBarocad(`
+part p1:
+  material pm base="#ff0000"
+  box b1 size=[10,10,10] material=pm
+place p1 as a at=[0,0,0]
+place p1 as b at=[20,0,0]
+repeat 2 linear step=[0,20,0]:
+  place p1
+`);
+  assert.equal(partMatMultiPlace.ok, true, partMatMultiPlace.ok ? '' : partMatMultiPlace.errors.join('; '));
+  if (partMatMultiPlace.ok) {
+    assert.equal(partMatMultiPlace.materials.filter((m) => m.name === 'pm').length, 1);
+  }
+
+  // Two distinct material lines with the same name inside a part template still fail
+  const dupPartMat = compileBarocad(`
+part p1:
+  material pm base="#ff0000"
+  material pm base="#00ff00"
+  box b1 size=[10,10,10] material=pm
+place p1 as a
+`);
+  assert.equal(dupPartMat.ok, false);
+  assert.match(dupPartMat.errors.join('\n'), /Duplicate material name "pm"/);
+
+  const badColor = compileBarocad(`
+material m1 base="#gggggg"
+box b1 size=[10,10,10] material=m1
+`);
+  assert.equal(badColor.ok, false);
+  assert.match(badColor.errors.join('\n'), /Invalid color "#gggggg"/);
+  assert.doesNotMatch(badColor.errors.join('\n'), /""#gggggg""/);
+
+  // #5603: blind hole counterbore cb_depth >= depth rejected; through=true + depth rejected
+  const cbTooDeep = compileBarocad(`
+box b1 size=[40,40,20]
+hole b1 d=6 depth=15 at=[0,0,10] cb_d=12 cb_depth=18
+`);
+  assert.equal(cbTooDeep.ok, false);
+  assert.match(cbTooDeep.errors.join('\n'), /cb_depth \(18 mm\) must be < hole depth \(15 mm\)/);
+
+  const cbEqualDepth = compileBarocad(`
+box b1 size=[40,40,20]
+hole b1 d=6 through=false depth=15 at=[0,0,10] cb_d=12 cb_depth=15
+`);
+  assert.equal(cbEqualDepth.ok, false);
+  assert.match(cbEqualDepth.errors.join('\n'), /cb_depth \(15 mm\) must be < hole depth \(15 mm\)/);
+
+  const throughWithDepth = compileBarocad(`
+box b1 size=[20, 20, 10]
+hole b1 d=5 through=true depth=4 at=[0, 0, 5]
+`);
+  assert.equal(throughWithDepth.ok, false);
+  assert.match(throughWithDepth.errors.join('\n'), /cannot specify both through=true and depth=4 mm/);
+
+  // Valid blind counterbore (cb_depth < depth) and valid through counterbore (no depth) pass
+  const validHoles = compileBarocad(`
+box b1 size=[40,40,20]
+hole b1 d=6 depth=15 at=[-8,0,10] cb_d=12 cb_depth=5
+hole b1 d=6 through=true at=[8,0,10] cb_d=12 cb_depth=4
+`);
+  assert.equal(validHoles.ok, true, validHoles.ok ? '' : validHoles.errors.join('; '));
+});
