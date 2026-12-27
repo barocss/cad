@@ -619,6 +619,11 @@ export const RibNodeSchema = NodeExtrasSchema.extend({
   parent: BodyRefSchema,
   min: Dim3Schema,
   max: Dim3Schema,
+  from: Dim3Schema.optional(),
+  to: Dim3Schema.optional(),
+  thickness: DimSchema.optional(),
+  height: DimSchema.optional(),
+  normal: Vec3Schema.optional(),
 });
 
 export const RectangularReliefNodeSchema = NodeExtrasSchema.extend({
@@ -1250,7 +1255,7 @@ export const VentNodeSchema = NodeExtrasSchema.extend({
   center: Dim2Schema.optional(),
   width: DimSchema.optional(),
   height: DimSchema.optional(),
-  pattern: z.enum(['linear', 'honeycomb', 'radial']),
+  pattern: z.enum(['linear', 'honeycomb', 'radial', 'grid']),
   rimWidth: DimSchema.optional(),
   sparWidth: DimSchema,
   slotWidth: DimSchema,

@@ -260,7 +260,7 @@ export interface VentNode {
   center?: [Dim, Dim];
   width?: Dim;
   height?: Dim;
-  pattern: 'linear' | 'honeycomb' | 'radial';
+  pattern: 'linear' | 'honeycomb' | 'radial' | 'grid';
   rimWidth?: Dim;
   sparWidth: Dim;
   slotWidth: Dim;
@@ -1435,7 +1435,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       roundRadius?: Dim;
       made?: Made;
     }
-  | { kind: 'rib'; parent: BodyRef; min: [Dim, Dim, Dim]; max: [Dim, Dim, Dim] }
+  | { kind: 'rib'; parent: BodyRef; min: [Dim, Dim, Dim]; max: [Dim, Dim, Dim]; from?: [Dim, Dim, Dim]; to?: [Dim, Dim, Dim]; thickness?: Dim; height?: Dim; normal?: [number, number, number] }
   | { kind: 'rectangular-relief'; parent: BodyRef; min: [Dim, Dim]; max: [Dim, Dim]; depth: Dim; mode: 'emboss' | 'engrave' }
   | { kind: 'split'; parent: BodyRef; at: Dim; axis: Axis; normal?: [number, number, number]; toolKind?: 'plane' | 'sketch' | 'surface'; toolSketch?: number; toolSurface?: BodyRef; outputSide?: 'negative' | 'positive' }
   /** Multi-view silhouette carving (#3560): intersects 2–3 directional sketches into one watertight parametric B-Rep solid. */

@@ -24,7 +24,7 @@ const KEEP_TOOL_OPTIONS = [{ value: 'consume', label: 'Consume tool' }, { value:
 const SPLIT_OUTPUT_SIDE_OPTIONS = [{ value: 'both', label: 'Both' }, { value: 'negative', label: 'Negative' }, { value: 'positive', label: 'Positive' }] as const;
 const LIP_GROOVE_MODE_OPTIONS = [{ value: 'lip', label: 'Lip' }, { value: 'groove', label: 'Groove' }] as const;
 const INNER_OUTER_OPTIONS = [{ value: 'inner', label: 'Inner' }, { value: 'outer', label: 'Outer' }] as const;
-const VENT_PATTERN_OPTIONS = [{ value: 'linear', label: 'Linear' }, { value: 'honeycomb', label: 'Honeycomb' }, { value: 'radial', label: 'Radial' }] as const;
+const VENT_PATTERN_OPTIONS = [{ value: 'linear', label: 'Linear' }, { value: 'honeycomb', label: 'Honeycomb' }, { value: 'radial', label: 'Radial' }, { value: 'grid', label: 'Grid' }] as const;
 const WEB_PATTERN_OPTIONS = [
   { value: 'grid', label: 'Grid' },
   { value: 'cross', label: 'Cross (+)' },
@@ -449,7 +449,7 @@ export function editFieldsCorePatternsAndPlastic(
         kind: 'choice', key: 'pattern', label: 'Pattern',
         options: VENT_PATTERN_OPTIONS,
         get: n => self<typeof node>(n).pattern,
-        set: (n, v) => replace(n, i, { ...self<typeof node>(n), pattern: v === 'honeycomb' || v === 'radial' ? v : 'linear' }),
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), pattern: v === 'honeycomb' || v === 'radial' || v === 'grid' ? v : 'linear' }),
       });
       if (node.sketch === undefined) {
         number('width', 'Width', 'mm', (n, ctx) => ctx.num((n as typeof node).width ?? 40), (n, width) => ({ ...(n as typeof node), width }));

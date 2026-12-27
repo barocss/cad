@@ -1382,13 +1382,16 @@ test('Wave 2 plastic & enclosure features validation: duplicate aliases, dimensi
     ['box b size=[40,40,20]\nbox other size=[10,10,10]\nshell b t=2 open=top\nvent b pattern=slots w=16 h=8 face=bottom as other', /Duplicate body identifier "other"/],
     ['box b size=[40,40,20]\nshell b t=2 open=top\nboss b od=8 h=8 at=[0,0] as=x as y', /not both/],
 
-    // Diagonal rib & non-horizontal rib face guards
-    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[-10,-10] to=[10,10] t=1.5 h=6', /axis-aligned segment/],
-    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[-10,0] to=[10,0] t=1.5 h=6 face=front', /rib face must be horizontal/],
+    // Generalized rib validation guards (#5617)
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[-10,-10] to=[10,10,2] t=1.5 h=6', /both be 2D|both be 3D/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[0,0,2] to=[10,0,2] t=1.5 h=6 dir=[0,0,0]', /non-zero finite 3D vector/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[0,0,2] to=[10,0,5] t=1.5 h=6 dir=[0,0,1]', /perpendicular to extrusion normal/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[0,0,2] to=[10,0,2] t=1.5 h=6 at_z=2', /at_z is only valid for 2D horizontal ribs/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[0,0] to=[0,0] t=1.5 h=6', /non-degenerate segment/],
 
-    // Unsupported vent pattern=grid & insufficient count width
-    ['box b size=[60,40,20]\nshell b t=2 open=top\nvent b pattern=grid w=20 h=10 face=bottom', /pattern="grid" is not supported/],
+    // Insufficient vent slot width (linear & grid)
     ['box b size=[60,40,20]\nshell b t=2 open=top\nvent b pattern=slots w=20 h=10 count=12 rib_w=1.5 rim=1.5 face=bottom', /insufficient slot width/],
+    ['box b size=[60,40,20]\nshell b t=2 open=top\nvent b pattern=grid w=20 h=10 count=12 rib_w=1.5 rim=1.5 face=bottom', /insufficient slot width/],
 
     // Dimension mismatches
     ['box b size=[40,40,20]\nshell b t=2 open=top\nboss b od=8deg h=8 at=[0,0]', /Dimension mismatch/i],

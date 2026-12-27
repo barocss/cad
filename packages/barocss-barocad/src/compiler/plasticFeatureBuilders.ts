@@ -1,12 +1,15 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
+  cross3,
   dot3,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
+  normalize3,
   parseKvArgs,
   parseQuotedString,
+  parseScalarVec3,
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
@@ -23,7 +26,7 @@ const DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> =
 };
 
 const VALID_RIB_KEYS: ReadonlySet<string> = new Set([
-  'from', 'to', 't', 'thickness', 'h', 'height', 'at_z', 'face', 'as',
+  'from', 'to', 't', 'thickness', 'h', 'height', 'at_z', 'face', 'dir', 'as',
 ]);
 const VALID_BOSS_KEYS: ReadonlySet<string> = new Set([
   'od', 'id', 'h', 'height', 'at', 'face', 'draft', 'ribs', 'hole_depth', 'rib_t', 'rib_h', 'rib_len', 'as',
@@ -98,24 +101,6 @@ function parsePoint2Or3(
     return { pt: v, hasZ: true };
   }
   throw new Error(`Invalid ${label} "${raw}" (expected 2 or 3 coordinates)`);
-}
-
-function parsePoint2(
-  raw: string | undefined,
-  env: Readonly<Record<string, number>>,
-  label: string,
-): [number, number] {
-  if (!raw) throw new Error(`${label} requires [x, y]`);
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
-    throw new Error(`Invalid ${label} "${raw}" (expected [x, y])`);
-  }
-  const parts = splitTopLevelCommas(trimmed.slice(1, -1));
-  if (parts.length !== 2) throw new Error(`Invalid ${label} "${raw}" (expected [x, y])`);
-  const x = evalLengthExpr(parts[0].trim(), env, `${label} x`);
-  const y = evalLengthExpr(parts[1].trim(), env, `${label} y`);
-  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`${label} must be finite`);
-  return [x, y];
 }
 
 function faceCentroid(body: SliceBody, faceIdx: number): [number, number, number] {
@@ -224,6 +209,55 @@ function projectWorldToEnclosureUV(
   return [dot3(world, uAxis), dot3(world, vAxis)];
 }
 
+function unprojectEnclosureUVToWorld(
+  uv: readonly [number, number],
+  normal: readonly [number, number, number],
+  centroid: readonly [number, number, number],
+): [number, number, number] {
+  const ax = Math.abs(normal[0]);
+  const ay = Math.abs(normal[1]);
+  const az = Math.abs(normal[2]);
+  if (az >= 1 - 1e-6) return [uv[0], uv[1], centroid[2]];
+  if (ax >= 1 - 1e-6) return [centroid[0], uv[0], uv[1]];
+  if (ay >= 1 - 1e-6) return [uv[0], centroid[1], uv[1]];
+  const h = Math.hypot(normal[0], normal[1]);
+  const uAxis: [number, number, number] = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
+  const vAxis = cross3(normal, uAxis);
+  const d = dot3(centroid, normal);
+  return [
+    uv[0] * uAxis[0] + uv[1] * vAxis[0] + d * normal[0],
+    uv[0] * uAxis[1] + uv[1] * vAxis[1] + d * normal[1],
+    uv[0] * uAxis[2] + uv[1] * vAxis[2] + d * normal[2],
+  ];
+}
+
+function orientedRibAabb(
+  from: readonly [number, number, number],
+  to: readonly [number, number, number],
+  t: number,
+  h: number,
+  normal: readonly [number, number, number],
+): { min: [number, number, number]; max: [number, number, number] } {
+  const seg: [number, number, number] = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+  const u = normalize3(seg);
+  const v = cross3(normal, u);
+  let minX = Infinity; let minY = Infinity; let minZ = Infinity;
+  let maxX = -Infinity; let maxY = -Infinity; let maxZ = -Infinity;
+  for (const base of [from, to]) {
+    for (const sv of [-t / 2, t / 2]) {
+      for (const sh of [0, h]) {
+        const px = base[0] + sv * v[0] + sh * normal[0];
+        const py = base[1] + sv * v[1] + sh * normal[1];
+        const pz = base[2] + sv * v[2] + sh * normal[2];
+        if (px < minX) minX = px; if (px > maxX) maxX = px;
+        if (py < minY) minY = py; if (py > maxY) maxY = py;
+        if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz;
+      }
+    }
+  }
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
 function finalizePlasticModifier(
   localBodies: Map<string, BodyRecord>,
   targetId: string,
@@ -254,39 +288,108 @@ export function tryEmitPlasticFeatureStatement(
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_RIB_KEYS, 'rib');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
-    const p1 = parsePoint2(kv.from, env, 'rib from');
-    const p2 = parsePoint2(kv.to, env, 'rib to');
+    const p1 = parsePoint2Or3(kv.from, env, 'rib from');
+    const p2 = parsePoint2Or3(kv.to, env, 'rib to');
+    if (p1.hasZ !== p2.hasZ) {
+      throw new Error('rib from and to must both be 2D [x, y] or both be 3D [x, y, z]');
+    }
     const tRaw = kv.t ?? kv.thickness;
     if (tRaw === undefined) throw new Error('rib requires thickness t=<mm>');
     const t = evalLengthExpr(tRaw, env, 'rib t');
     if (!Number.isFinite(t) || t <= 0) throw new Error('rib requires positive thickness t=<mm>');
-    const alongX = Math.abs(p2[1] - p1[1]) < 1e-6;
-    const alongY = Math.abs(p2[0] - p1[0]) < 1e-6;
-    if (alongX === alongY) {
-      throw new Error('rib currently requires an axis-aligned segment (either x1 == x2 or y1 == y2) because native @barocss/cad-model rib nodes are axis-aligned [min, max] slabs');
-    }
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`Could not evaluate "${targetId}" for rib: ${slice.errorMessage}`);
-    const face = resolvePlanarFace(slice.body, kv.face, 'floor', 'inner', undefined, 'rib');
-    if (Math.abs(face.normal[2]) < 0.99) {
-      throw new Error('rib face must be horizontal (floor | top | bottom) because native @barocss/cad-model rib nodes extend vertically along +Z');
+    const face = resolvePlanarFace(slice.body, kv.face, 'floor', 'inner', p1.hasZ ? p1.pt : undefined, 'rib');
+    let normal: [number, number, number];
+    if (kv.dir !== undefined) {
+      const rawDir = parseScalarVec3(kv.dir, env, [0, 0, 1], 'rib dir');
+      const dLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+      if (!Number.isFinite(dLen) || dLen < 1e-9) {
+        throw new Error('rib dir must be a non-zero finite 3D vector');
+      }
+      normal = normalize3(rawDir);
+    } else {
+      normal = [face.normal[0], face.normal[1], face.normal[2]];
     }
-    const zBase = kv.at_z !== undefined ? evalLengthExpr(kv.at_z, env, 'rib at_z') : face.centroid[2];
+    const isHorizontal = Math.abs(normal[2]) >= 0.99;
+    if (kv.at_z !== undefined && (!isHorizontal || p1.hasZ)) {
+      throw new Error('rib at_z is only valid for 2D horizontal ribs');
+    }
+    let worldFrom: [number, number, number];
+    let worldTo: [number, number, number];
+    if (p1.hasZ) {
+      worldFrom = [p1.pt[0], p1.pt[1], p1.pt[2]];
+      worldTo = [p2.pt[0], p2.pt[1], p2.pt[2]];
+    } else if (isHorizontal) {
+      const zBase = kv.at_z !== undefined ? evalLengthExpr(kv.at_z, env, 'rib at_z') : face.centroid[2];
+      worldFrom = [p1.pt[0], p1.pt[1], zBase];
+      worldTo = [p2.pt[0], p2.pt[1], zBase];
+    } else {
+      worldFrom = unprojectEnclosureUVToWorld([p1.pt[0], p1.pt[1]], normal, face.centroid);
+      worldTo = unprojectEnclosureUVToWorld([p2.pt[0], p2.pt[1]], normal, face.centroid);
+    }
+    const segDx = worldTo[0] - worldFrom[0];
+    const segDy = worldTo[1] - worldFrom[1];
+    const segDz = worldTo[2] - worldFrom[2];
+    const segLen = Math.hypot(segDx, segDy, segDz);
+    if (!Number.isFinite(segLen) || segLen < 1e-3) {
+      throw new Error('rib from and to must define a non-degenerate segment (length >= 0.001 mm)');
+    }
+    const perpDot = segDx * normal[0] + segDy * normal[1] + segDz * normal[2];
+    if (Math.abs(perpDot) > 1e-3) {
+      throw new Error('rib from/to segment must lie perpendicular to extrusion normal');
+    }
     const maxZ = slice.body.mesh.bounds.max[2];
     const hRaw = kv.h ?? kv.height;
-    const h = hRaw !== undefined ? evalLengthExpr(hRaw, env, 'rib h') : Math.max(1, (maxZ - zBase) * 0.5);
+    const h = hRaw !== undefined
+      ? evalLengthExpr(hRaw, env, 'rib h')
+      : isHorizontal
+        ? Math.max(1, (maxZ - worldFrom[2]) * 0.5)
+        : 5;
     if (!Number.isFinite(h) || h <= 0) throw new Error('rib requires positive height h=<mm>');
     const embed = Math.min(0.5, Math.max(0.1, t * 0.25));
-    const minX = alongX ? Math.min(p1[0], p2[0]) : p1[0] - t / 2;
-    const maxX = alongX ? Math.max(p1[0], p2[0]) : p1[0] + t / 2;
-    const minY = alongY ? Math.min(p1[1], p2[1]) : p1[1] - t / 2;
-    const maxY = alongY ? Math.max(p1[1], p2[1]) : p1[1] + t / 2;
-    const ribIdx = ctx.pushNode({
-      kind: 'rib',
-      parent: { node: target.nodeIdx, side: 'solid' },
-      min: [minX, minY, zBase - embed],
-      max: [maxX, maxY, zBase + h],
-    });
+    const alongX = Math.abs(p2.pt[1] - p1.pt[1]) < 1e-6;
+    const alongY = Math.abs(p2.pt[0] - p1.pt[0]) < 1e-6;
+    const isLegacyAxisAligned = !p1.hasZ && kv.dir === undefined && isHorizontal && normal[2] > 0 && (alongX !== alongY);
+    let ribNode: Extract<ModelNode, { kind: 'rib' }>;
+    if (isLegacyAxisAligned) {
+      const zBase = worldFrom[2];
+      const minX = alongX ? Math.min(p1.pt[0], p2.pt[0]) : p1.pt[0] - t / 2;
+      const maxX = alongX ? Math.max(p1.pt[0], p2.pt[0]) : p1.pt[0] + t / 2;
+      const minY = alongY ? Math.min(p1.pt[1], p2.pt[1]) : p1.pt[1] - t / 2;
+      const maxY = alongY ? Math.max(p1.pt[1], p2.pt[1]) : p1.pt[1] + t / 2;
+      ribNode = {
+        kind: 'rib',
+        parent: { node: target.nodeIdx, side: 'solid' },
+        min: [minX, minY, zBase - embed],
+        max: [maxX, maxY, zBase + h],
+      };
+    } else {
+      const embFrom: [number, number, number] = [
+        worldFrom[0] - normal[0] * embed,
+        worldFrom[1] - normal[1] * embed,
+        worldFrom[2] - normal[2] * embed,
+      ];
+      const embTo: [number, number, number] = [
+        worldTo[0] - normal[0] * embed,
+        worldTo[1] - normal[1] * embed,
+        worldTo[2] - normal[2] * embed,
+      ];
+      const totalH = h + embed;
+      const aabb = orientedRibAabb(embFrom, embTo, t, totalH, normal);
+      ribNode = {
+        kind: 'rib',
+        parent: { node: target.nodeIdx, side: 'solid' },
+        min: aabb.min,
+        max: aabb.max,
+        from: embFrom,
+        to: embTo,
+        thickness: t,
+        height: totalH,
+        normal,
+      };
+    }
+    const ribIdx = ctx.pushNode(ribNode);
     finalizePlasticModifier(localBodies, targetId, aliasId, target, ribIdx);
     return true;
   }
@@ -328,7 +431,9 @@ export function tryEmitPlasticFeatureStatement(
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`Could not evaluate "${targetId}" for boss: ${slice.errorMessage}`);
     const face = resolvePlanarFace(slice.body, kv.face, 'floor', 'inner', parsedAt.hasZ ? parsedAt.pt : undefined, 'boss');
-    const uv = projectWorldToEnclosureUV(parsedAt.pt, face.normal);
+    const uv: [number, number] = !parsedAt.hasZ && Math.abs(face.normal[2]) < 0.99
+      ? [parsedAt.pt[0], parsedAt.pt[1]]
+      : projectWorldToEnclosureUV(parsedAt.pt, face.normal);
     const bossNode: Extract<ModelNode, { kind: 'mounting-boss' }> = {
       kind: 'mounting-boss',
       parent: { node: target.nodeIdx, side: 'solid' },
@@ -381,7 +486,9 @@ export function tryEmitPlasticFeatureStatement(
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`Could not evaluate "${targetId}" for snap_fit: ${slice.errorMessage}`);
     const face = resolvePlanarFace(slice.body, kv.face, 'top', 'outer', parsedAt.hasZ ? parsedAt.pt : undefined, 'snap_fit');
-    const uv = projectWorldToEnclosureUV(parsedAt.pt, face.normal);
+    const uv: [number, number] = !parsedAt.hasZ && Math.abs(face.normal[2]) < 0.99
+      ? [parsedAt.pt[0], parsedAt.pt[1]]
+      : projectWorldToEnclosureUV(parsedAt.pt, face.normal);
     const sfIdx = ctx.pushNode({
       kind: 'snap-fit',
       parent: { node: target.nodeIdx, side: 'solid' },
@@ -452,14 +559,13 @@ export function tryEmitPlasticFeatureStatement(
     assertAllowedKvKeys(kv, VALID_VENT_KEYS, 'vent');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const patRaw = (parseQuotedString(kv.pattern) ?? kv.pattern ?? 'slots').trim().toLowerCase();
-    let pattern: 'linear' | 'honeycomb' | 'radial';
+    let pattern: 'linear' | 'honeycomb' | 'radial' | 'grid';
     if (patRaw === 'slots' || patRaw === 'linear') pattern = 'linear';
     else if (patRaw === 'honeycomb') pattern = 'honeycomb';
     else if (patRaw === 'radial') pattern = 'radial';
-    else if (patRaw === 'grid') {
-      throw new Error('vent pattern="grid" is not supported by native @barocss/cad vent nodes (expected slots | linear | honeycomb | radial)');
-    } else {
-      throw new Error(`Invalid vent pattern "${patRaw}" (expected slots | honeycomb | radial)`);
+    else if (patRaw === 'grid') pattern = 'grid';
+    else {
+      throw new Error(`Invalid vent pattern "${patRaw}" (expected slots | grid | honeycomb | radial)`);
     }
     const wRaw = kv.w ?? kv.width;
     if (wRaw === undefined) throw new Error('vent requires w=<mm>');
@@ -485,7 +591,7 @@ export function tryEmitPlasticFeatureStatement(
         throw new Error('radial vent count must be an integer in [3, 16]');
       }
       slotWidth = 2.0;
-    } else if (kv.count !== undefined && pattern === 'linear') {
+    } else if (kv.count !== undefined && (pattern === 'linear' || pattern === 'grid')) {
       const cnt = evalScalarExpr(kv.count, env, 'vent count');
       const n = Math.round(cnt);
       if (!Number.isFinite(cnt) || Math.abs(cnt - n) > 1e-6 || n < 1 || n > 64) {
@@ -509,7 +615,9 @@ export function tryEmitPlasticFeatureStatement(
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`Could not evaluate "${targetId}" for vent: ${slice.errorMessage}`);
     const face = resolvePlanarFace(slice.body, kv.face, 'top', 'outer', parsedAt.hasZ ? parsedAt.pt : undefined, 'vent');
-    const uv = projectWorldToEnclosureUV(parsedAt.pt, face.normal);
+    const uv: [number, number] = !parsedAt.hasZ && Math.abs(face.normal[2]) < 0.99
+      ? [parsedAt.pt[0], parsedAt.pt[1]]
+      : projectWorldToEnclosureUV(parsedAt.pt, face.normal);
     const vIdx = ctx.pushNode({
       kind: 'vent',
       parent: { node: target.nodeIdx, side: 'solid' },

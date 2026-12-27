@@ -37,7 +37,7 @@ import {
 } from './prismatic-solid.js';
 import { erodeSection, growSection } from './section-offset.js';
 
-export type VentPattern = 'linear' | 'honeycomb' | 'radial';
+export type VentPattern = 'linear' | 'honeycomb' | 'radial' | 'grid';
 export type WebPattern = 'grid' | 'cross' | 'diagonal' | 'radial';
 export type LipGrooveSide = 'outer' | 'inner';
 export type LipGrooveMode = 'lip' | 'groove';
@@ -1274,6 +1274,31 @@ export function buildVentCutoutTools(
       const clipped = booleanCurveRegions(allHexRings, ringsOf(innerRegions), 'intersection', tol);
       cutoutRegions = clipped.filter(r => regionArea(r) >= 0.2 * slotWidth * slotWidth);
     }
+  } else if (pattern === 'grid') {
+    const pitch = slotWidth + sparWidth;
+    const halfSpan = diag / 2 + pitch;
+    const countHalf = Math.min(32, Math.ceil(halfSpan / pitch));
+    const hRings: CurveSegment2[][] = [];
+    const vRings: CurveSegment2[][] = [];
+    for (let k = -countHalf; k <= countHalf; k++) {
+      const off = k * pitch;
+      const a0 = off - slotWidth / 2;
+      const a1 = off + slotWidth / 2;
+      hRings.push(polyRing([
+        rotatePoint2D([cx - halfSpan, cy + a0], center, cosA, sinA),
+        rotatePoint2D([cx + halfSpan, cy + a0], center, cosA, sinA),
+        rotatePoint2D([cx + halfSpan, cy + a1], center, cosA, sinA),
+        rotatePoint2D([cx - halfSpan, cy + a1], center, cosA, sinA),
+      ]));
+      vRings.push(polyRing([
+        rotatePoint2D([cx + a0, cy - halfSpan], center, cosA, sinA),
+        rotatePoint2D([cx + a1, cy - halfSpan], center, cosA, sinA),
+        rotatePoint2D([cx + a1, cy + halfSpan], center, cosA, sinA),
+        rotatePoint2D([cx + a0, cy + halfSpan], center, cosA, sinA),
+      ]));
+    }
+    const gridCells = booleanCurveRegions(hRings, vRings, 'intersection', tol);
+    cutoutRegions = booleanCurveRegions(ringsOf(gridCells), ringsOf(innerRegions), 'intersection', tol);
   } else {
     // Radial concentric circular-arc slots separated by radial spars.
     const pitch = slotWidth + sparWidth;

@@ -363,8 +363,8 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
     case 'vent': {
       const { source, faceName } = requireSingleTargetAndFace('vent');
       const pattern = f.pattern as VentPattern;
-      if (pattern !== 'linear' && pattern !== 'honeycomb' && pattern !== 'radial') {
-        fail('INPUT', 'vent pattern must be "linear", "honeycomb", or "radial"');
+      if (pattern !== 'linear' && pattern !== 'honeycomb' && pattern !== 'radial' && pattern !== 'grid') {
+        fail('INPUT', 'vent pattern must be "linear", "honeycomb", "radial", or "grid"');
       }
       const rimWidth = f.rimWidth === undefined ? 1.5 : dim(f.rimWidth as CadPartDim, 'rimWidth');
       const sparWidth = dim(f.sparWidth as CadPartDim, 'sparWidth', true);
