@@ -22,6 +22,12 @@ import {
   decodePngToRgba as decodePngBytesToRgba,
   hexToRgb,
 } from './barocad-png-decode.mjs';
+import {
+  DEFAULT_MOTION_FRAMES,
+  DEFAULT_MOTION_VIEW,
+  parseMotionFrames,
+  runMotionVerification,
+} from './barocad-motion-verify.mjs';
 
 export { computeNonBackgroundRatio, hexToRgb };
 export const decodePngToRgba = (pngBytes) => decodePngBytesToRgba(pngBytes, inflateSync);
@@ -65,6 +71,9 @@ const USAGE = [
   '                                 Allowed: iso, front, right, top, back, left, bottom',
   '  --size <WxH>                   Render size in pixels (default: 800x600)',
   '  --backend <auto|webgpu|cpu>    Rendering backend (default: auto)',
+  '  --motion                       Sweep articulated params across keyframes',
+  '  --motion-frames <N>            Keyframe count, clamped 2..8 (default: 4)',
+  '  --motion-view <view>           View for motion strip (default: iso)',
   '  --json                         Emit only structured JSON report to stdout',
   '  -h, --help                     Show this help message',
 ].join('\n');
@@ -112,66 +121,56 @@ export function parseCliArgs(argv) {
     width: DEFAULT_SIZE.width,
     height: DEFAULT_SIZE.height,
     backend: 'auto',
+    motion: false,
+    motionFrames: DEFAULT_MOTION_FRAMES,
+    motionView: DEFAULT_MOTION_VIEW,
     json: false,
     help: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
-    if (token === '--help' || token === '-h') {
-      args.help = true;
-      return args;
+    if (token === '--help' || token === '-h') { args.help = true; return args; }
+    if (token === '--json') { args.json = true; continue; }
+    if (token === '--motion') { args.motion = true; continue; }
+    if (token === '--motion-frames') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --motion-frames.');
+      args.motionFrames = parseMotionFrames(val);
+      continue;
     }
-    if (token === '--json') {
-      args.json = true;
+    if (token === '--motion-view') {
+      const val = (argv[++i] ?? '').trim().toLowerCase();
+      if (!ALLOWED_VIEWS.includes(val)) throw new Error(`Unknown --motion-view "${val}". Allowed: ${ALLOWED_VIEWS.join(', ')}.`);
+      args.motionView = val;
       continue;
     }
     if (token === '--input' || token === '-i') {
-      const val = argv[++i];
-      if (!val || val.startsWith('-')) throw new Error(`Missing value for ${token}.`);
-      args.input = val;
-      continue;
+      const val = argv[++i]; if (!val || val.startsWith('-')) throw new Error(`Missing value for ${token}.`);
+      args.input = val; continue;
     }
     if (token === '--out' || token === '-o') {
-      const val = argv[++i];
-      if (!val || val.startsWith('-')) throw new Error(`Missing value for ${token}.`);
-      args.out = val;
-      continue;
+      const val = argv[++i]; if (!val || val.startsWith('-')) throw new Error(`Missing value for ${token}.`);
+      args.out = val; continue;
     }
     if (token === '--views') {
-      const val = argv[++i];
-      if (!val || val.startsWith('-')) throw new Error('Missing value for --views.');
-      args.views = parseViews(val);
-      continue;
+      const val = argv[++i]; if (!val || val.startsWith('-')) throw new Error('Missing value for --views.');
+      args.views = parseViews(val); continue;
     }
     if (token === '--size') {
-      const val = argv[++i];
-      if (!val || val.startsWith('-')) throw new Error('Missing value for --size.');
-      const parsed = parseSize(val);
-      args.width = parsed.width;
-      args.height = parsed.height;
-      continue;
+      const val = argv[++i]; if (!val || val.startsWith('-')) throw new Error('Missing value for --size.');
+      const parsed = parseSize(val); args.width = parsed.width; args.height = parsed.height; continue;
     }
     if (token === '--backend') {
       const val = (argv[++i] ?? '').trim().toLowerCase();
-      if (val !== 'auto' && val !== 'webgpu' && val !== 'cpu') {
-        throw new Error(`Invalid --backend "${val}". Expected auto, webgpu, or cpu.`);
-      }
-      args.backend = val;
-      continue;
+      if (val !== 'auto' && val !== 'webgpu' && val !== 'cpu') throw new Error(`Invalid --backend "${val}". Expected auto, webgpu, or cpu.`);
+      args.backend = val; continue;
     }
-    if (token.startsWith('-')) {
-      throw new Error(`Unknown option: ${token}`);
-    }
-    if (args.input) {
-      throw new Error(`Unexpected extra positional argument: ${token}`);
-    }
+    if (token.startsWith('-')) throw new Error(`Unknown option: ${token}`);
+    if (args.input) throw new Error(`Unexpected extra positional argument: ${token}`);
     args.input = token;
   }
-
-  if (!args.input) {
-    throw new Error('Missing required <input.barocad> path.');
-  }
+  if (!args.input) throw new Error('Missing required <input.barocad> path.');
   return args;
 }
 
@@ -225,7 +224,7 @@ async function loadCoreModules() {
         stdin: {
           contents: [
             `export { compileBarocad, verifyBarocadScript, analyzeBarocadAssemblyClearance } from '@barocss/barocad';`,
-            `export { evaluateDoc } from '@barocss/cad-model/engine';`,
+            `export { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';`,
             `export { renderViews, renderPictureView } from '@barocss/cad-agent/views';`,
           ].join('\n'),
           resolveDir: REPO_ROOT,
@@ -815,16 +814,13 @@ export async function verifyAndRenderBarocad(options) {
     errors.push('Failed to evaluate solid bodies for rendering.');
   }
   const bodies = evalResult.ok ? evalResult.bodies : [];
-  const clearance = bodies.length >= 2
+  const skipStaticBaseClearance = Boolean(options.motion && bodies.length > 80);
+  const clearance = !skipStaticBaseClearance && bodies.length >= 2
     ? core.analyzeBarocadAssemblyClearance(compiled, { maxDistanceMm: 2.0 })
-    : {
-        overlappingPairs: [],
-        totalInterferenceVolumeMm3: 0,
-        minClearanceMm: null,
-      };
-  const interferenceCount = clearance.overlappingPairs.length;
-  const totalInterferenceVolumeMm3 = Number(clearance.totalInterferenceVolumeMm3.toFixed(6));
-  const minClearanceMm = clearance.minClearanceMm === null ? null : Number(clearance.minClearanceMm.toFixed(6));
+    : { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null };
+  let interferenceCount = clearance.overlappingPairs.length;
+  let totalInterferenceVolumeMm3 = Number(clearance.totalInterferenceVolumeMm3.toFixed(6));
+  let minClearanceMm = clearance.minClearanceMm === null ? null : Number(clearance.minClearanceMm.toFixed(6));
   if (interferenceCount > 0) {
     warnings.push(`Assembly clearance detected ${interferenceCount} overlapping pair(s), total interference ${totalInterferenceVolumeMm3} mm^3.`);
   }
@@ -871,6 +867,42 @@ export async function verifyAndRenderBarocad(options) {
     }
   }
   const renderMs = Number((performance.now() - renderT0).toFixed(3));
+  let motion = null;
+  if (options.motion) {
+    motion = await runMotionVerification({
+      core,
+      source,
+      filename: basename(absInput),
+      compiled,
+      outDir,
+      frameCount: options.motionFrames ?? DEFAULT_MOTION_FRAMES,
+      motionView: options.motionView ?? DEFAULT_MOTION_VIEW,
+      width: options.width,
+      height: options.height,
+      backend: options.backend,
+      deps: {
+        findChromeBinary,
+        loadPlaywrightChromium,
+        loadGpuViewerBundle,
+        buildHarnessHtml,
+        buildScenePayload,
+        hexToRgb,
+        decodePngToRgba,
+        computeNonBackgroundRatio,
+        viewSpecs: VIEW_SPECS,
+        isExplicitOverrideError: (err) => err instanceof ExplicitOverrideError,
+      },
+    });
+    if (skipStaticBaseClearance && motion.frames[0]) {
+      interferenceCount = motion.frames[0].interferenceCount;
+      totalInterferenceVolumeMm3 = motion.frames[0].interferenceVolumeMm3;
+      minClearanceMm = interferenceCount > 0 ? 0 : null;
+      warnings.push(`Static base clearance skipped for ${bodies.length}-body --motion run; reporting articulating motion interference from frame 0.`);
+    }
+    if (motion.effectiveCleanStrokeRatio < 1) {
+      warnings.push(`Motion sweep clean-stroke ratio: ${(motion.effectiveCleanStrokeRatio * 100).toFixed(1)}% (${motion.frameCount} frames).`);
+    }
+  }
 
   const report = {
     ok: errors.length === 0 && verify.ok && manifoldOk,
@@ -888,6 +920,7 @@ export async function verifyAndRenderBarocad(options) {
     minClearanceMm,
     views: renderResult?.views ?? [],
     contactSheetPath: renderResult?.contactSheetPath ?? null,
+    ...(motion ? { motion } : {}),
     errors,
     warnings,
   };
