@@ -13,6 +13,7 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
   assert.equal(res.ok, true, `unexpected spec audit issues: ${res.issues.join('; ')}`);
   assert.deepEqual(res.modulesChecked, [
     'BarocadGearPhase',
+    'BarocadMechanicalInvariants',
     'BernsteinBounds',
     'BooleanAndDepth',
     'BooleanStitchAndCurvature',
@@ -23,7 +24,7 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'RevolveShellAndFeatureDag',
     'SubdCrdtAndHlrCache',
   ]);
-  assert.equal(res.theoremsVerified, 105);
+  assert.equal(res.theoremsVerified, 132);
 });
 
 test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
@@ -32,7 +33,7 @@ test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is s
   assert.equal(res.ok, true, `native antt check failed: ${res.issues.join('; ')}`);
   assert.equal(res.nativeChecker.ran, true);
   assert.equal(res.nativeChecker.exitCode, 0);
-  assert.ok(res.nativeChecker.admittedDeclarations >= 178, `expected >= 178 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
+  assert.ok(res.nativeChecker.admittedDeclarations >= 218, `expected >= 218 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
   assert.equal(res.nativeChecker.rejectedDeclarations, 0);
 });
 
@@ -117,4 +118,8 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.equal(report.barocadGearAndShell.gearTreeTrialsVerified, 4);
   assert.equal(report.barocadGearAndShell.epicyclicRingsVerified, 3);
   assert.equal(report.barocadGearAndShell.multiOpenShellsVerified, 4);
+  assert.equal(report.barocadMechanical.bearingChecksVerified, 9);
+  assert.equal(report.barocadMechanical.wormChecksVerified, 5);
+  assert.equal(report.barocadMechanical.bevelConeChecksVerified, 25);
+  assert.equal(report.barocadMechanical.kinematicChainChecksVerified, 122);
 });

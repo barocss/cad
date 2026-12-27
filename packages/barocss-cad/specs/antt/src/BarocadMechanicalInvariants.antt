@@ -1,0 +1,351 @@
+-- Formalization & Machine-Checked Proofs of Wave 1 Mechanical & Kinematic Invariants:
+--   1. Shaft–Bearing Seating, Radial Wall & Corner Chamfer Section Bounds (`bearing.ts`)
+--   2. Worm + Worm-Wheel Center Distance, Reduction Ratio & Bore Clearance (`gear-worm.ts`, `gear-worm-wheel.ts`)
+--   3. Bevel Gear Complementary Pitch Cone Sum, Symmetry & Miter Halves (`gear-bevel.ts`)
+--   4. Hierarchical Kinematic Chain Transform Laws (identity, associativity, depth monotonicity)
+--
+-- All theorems are proved in non-negative natural arithmetic (ℕ) with ZERO axioms or proof escapes.
+
+from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from barocss-cad-invariants.Prelude use ◌≡◌, ◌≢◌
+
+-- ============================================================================
+-- 1. Shaft–Bearing Seating, Radial Wall & Corner Chamfer Section Bounds
+-- ============================================================================
+
+pub radial_wall_2x : ℕ → ℕ → ℕ
+radial_wall_2x od id = od - id
+
+-- Positive radial wall: `id < od` (written `id + 1 ≤ od` in ℕ) guarantees `radial_wall_2x od id ≥ 1`.
+pub bearing_radial_wall_positive :
+    (od id : ℕ)
+    → id + 1 ≤ od
+    → 1 ≤ radial_wall_2x od id
+unfolding radial_wall_2x
+bearing_radial_wall_positive od id hlt = omega
+
+-- Bearing seating exact bore match and radial/chamfer clearance (`bearingRowProblem`):
+-- `2 * c < min(B, (D - d) / 2)` is expressed without division as `4 * c + 1 ≤ D - d` and `2 * c + 1 ≤ B`.
+pub bearing_bore_step_match :
+    (bore stepD od width chamfer : ℕ)
+    → bore ≡ stepD
+    → bore + 1 ≤ od
+    → 4 * chamfer + 1 ≤ od - bore
+    → 2 * chamfer + 1 ≤ width
+    → (bore ≡ stepD)
+      × ((1 ≤ radial_wall_2x od bore)
+        × ((4 * chamfer + 1 ≤ od - bore) × (2 * chamfer + 1 ≤ width)))
+unfolding radial_wall_2x
+bearing_bore_step_match bore stepD od width chamfer hEq hOD hChamR hChamW =
+  (hEq, (omega, (hChamR, hChamW)))
+
+-- Corner chamfer strict section fit doubled:
+-- Guarantees both `2 * c < radialWall` (`4 * c < od - id`) and `2 * c < width` hold monotonically
+-- whenever radial wall and width grow (`id' ≤ id`, `od ≤ od'`, `width ≤ width'`).
+pub bearing_chamfer_fits_monotone :
+    (od id od' id' width width' chamfer : ℕ)
+    → id' ≤ id
+    → od ≤ od'
+    → width ≤ width'
+    → id + 1 ≤ od
+    → 4 * chamfer + 1 ≤ od - id
+    → 2 * chamfer + 1 ≤ width
+    → (1 ≤ radial_wall_2x od' id')
+      × ((4 * chamfer + 1 ≤ od' - id') × (2 * chamfer + 1 ≤ width'))
+unfolding radial_wall_2x
+bearing_chamfer_fits_monotone od id od' id' width width' chamfer hid hod hw hpos hcr hcw =
+  (omega, (omega, omega))
+
+-- ============================================================================
+-- 2. Worm + Worm-Wheel Center Distance, Reduction Ratio & Bore Clearance
+-- ============================================================================
+
+pub worm_twice_center_distance : ℕ → ℕ → ℕ
+worm_twice_center_distance d1 d2 = d1 + d2
+
+-- Commutativity of `2 * a = d1 + d2`.
+pub worm_center_distance_commutative :
+    (d1 d2 : ℕ)
+    → worm_twice_center_distance d1 d2 ≡ worm_twice_center_distance d2 d1
+unfolding worm_twice_center_distance
+worm_center_distance_commutative d1 d2 = omega
+
+-- Positivity & strict dominance of `2 * a = d1 + d2` when `d1 > 0` and `d2 > 0`.
+pub worm_center_distance_positive_and_bounds :
+    (d1 d2 : ℕ)
+    → 1 ≤ d1
+    → 1 ≤ d2
+    → (2 ≤ worm_twice_center_distance d1 d2)
+      × ((d1 + 1 ≤ worm_twice_center_distance d1 d2)
+        × (d2 + 1 ≤ worm_twice_center_distance d1 d2))
+unfolding worm_twice_center_distance
+worm_center_distance_positive_and_bounds d1 d2 h1 h2 = (omega, (omega, omega))
+
+-- Exact integer quotient lower bound for worm reduction ratio:
+-- When `1 ≤ starts ≤ teeth` and `teeth = q * starts + rem` with `rem < starts`,
+-- the integer reduction factor satisfies `1 ≤ q` and `q * starts ≤ teeth`.
+pub worm_ratio_reduction_ge_one :
+    (starts teeth q rem : ℕ)
+    → 1 ≤ starts
+    → starts ≤ teeth
+    → teeth ≡ q * starts + rem
+    → rem + 1 ≤ starts
+    → (1 ≤ q) × (q * starts ≤ teeth)
+worm_ratio_reduction_ge_one starts teeth zero rem hs hle hdiv hrem = omega
+worm_ratio_reduction_ge_one starts teeth (suc q) rem hs hle hdiv hrem = (omega, omega)
+
+-- Bore-to-center-distance clearance matching `gear-worm.ts`'s exact `4.5 * m` root-rim bound:
+-- `bore ≤ df - 2 * m = d1 - 4.5 * m`, written division-free as `2 * bore + 9 * m ≤ 2 * d1`.
+pub worm_bore_fits_center_distance :
+    (m d1 teeth bore : ℕ)
+    → 1 ≤ m
+    → 1 ≤ d1
+    → 1 ≤ teeth
+    → 2 * bore + 9 * m ≤ 2 * d1
+    → (2 * bore + 9 * m ≤ 2 * worm_twice_center_distance d1 (teeth * m))
+      × (bore + 2 * m ≤ worm_twice_center_distance d1 (teeth * m))
+unfolding worm_twice_center_distance
+worm_bore_fits_center_distance m d1 teeth bore hm hd ht hbore = (omega, omega)
+
+-- ============================================================================
+-- 3. Bevel Gear Complementary Pitch Cone Sum, Symmetry & Miter Halves
+-- ============================================================================
+
+pub bevel_complement_cone : ℕ → ℕ → ℕ
+bevel_complement_cone shaftAngle delta1 = shaftAngle - delta1
+
+-- Conservation: `δ1 + δ2 ≡ shaftAngle` for `δ1 ≤ shaftAngle`.
+pub bevel_cone_sum_conservation :
+    (delta1 shaftAngle : ℕ)
+    → delta1 ≤ shaftAngle
+    → delta1 + bevel_complement_cone shaftAngle delta1 ≡ shaftAngle
+unfolding bevel_complement_cone
+bevel_cone_sum_conservation delta1 shaftAngle hle = omega
+
+-- Swap symmetry: exchanging `(z1, z2)` swaps `(δ1, δ2)` while conserving `shaftAngle`.
+pub bevel_cone_swap_symmetry :
+    (delta1 delta2 shaftAngle : ℕ)
+    → delta1 + delta2 ≡ shaftAngle
+    → (delta2 + delta1 ≡ shaftAngle)
+      × ((bevel_complement_cone shaftAngle delta1 ≡ delta2)
+        × (bevel_complement_cone shaftAngle delta2 ≡ delta1))
+unfolding bevel_complement_cone
+bevel_cone_swap_symmetry delta1 delta2 shaftAngle hsum = (omega, (omega, omega))
+
+-- Strict interiority: positive pitch cones lie strictly inside `(0, shaftAngle)`.
+pub bevel_cone_strictly_interior :
+    (delta1 delta2 shaftAngle : ℕ)
+    → 1 ≤ delta1
+    → 1 ≤ delta2
+    → delta1 + delta2 ≡ shaftAngle
+    → (delta1 + 1 ≤ shaftAngle) × (delta2 + 1 ≤ shaftAngle)
+bevel_cone_strictly_interior delta1 delta2 shaftAngle h1 h2 hsum = (omega, omega)
+
+-- Equal miter gears (`z1 = z2`): `2 * δ = shaftAngle` implies `δ2 = δ1`.
+pub bevel_equal_miter_halves :
+    (delta shaftAngle : ℕ)
+    → 2 * delta ≡ shaftAngle
+    → bevel_complement_cone shaftAngle delta ≡ delta
+unfolding bevel_complement_cone
+bevel_equal_miter_halves delta shaftAngle h = omega
+
+-- ============================================================================
+-- 4. Hierarchical Kinematic Chain Transform Laws & Depth Monotonicity
+-- ============================================================================
+
+-- Exact 2D non-commutative linear matrix + translation (`Affine2`) over ℕ,
+-- capturing parent-child transform composition `(Mp, tp) ∘ (Mc, tc) = (Mp * Mc, tp + Mp * tc)`.
+pub record Mat22 : Type 0 where
+  m00 : ℕ
+  m01 : ℕ
+  m10 : ℕ
+  m11 : ℕ
+
+pub mat22_id : Mat22
+mat22_id = record { m00 = 1; m01 = 0; m10 = 0; m11 = 1 }
+
+pub mat22_mul : Mat22 → Mat22 → Mat22
+mat22_mul a b = record {
+  m00 = a.m00 * b.m00 + a.m01 * b.m10;
+  m01 = a.m00 * b.m01 + a.m01 * b.m11;
+  m10 = a.m10 * b.m00 + a.m11 * b.m10;
+  m11 = a.m10 * b.m01 + a.m11 * b.m11
+}
+
+pub mat22_mul_id_left : (a : Mat22) → mat22_mul mat22_id a ≡ a
+unfolding mat22_mul mat22_id
+mat22_mul_id_left a =
+  let h00 : (1 * a.m00 + 0 * a.m10) ≡ a.m00 = omega in
+  let h01 : (1 * a.m01 + 0 * a.m11) ≡ a.m01 = omega in
+  let h10 : (0 * a.m00 + 1 * a.m10) ≡ a.m10 = omega in
+  let h11 : (0 * a.m01 + 1 * a.m11) ≡ a.m11 = omega in
+  λ i. record { m00 = h00 i; m01 = h01 i; m10 = h10 i; m11 = h11 i }
+
+pub mat22_mul_id_right : (a : Mat22) → mat22_mul a mat22_id ≡ a
+unfolding mat22_mul mat22_id
+mat22_mul_id_right a =
+  let h00 : (a.m00 * 1 + a.m01 * 0) ≡ a.m00 = omega in
+  let h01 : (a.m00 * 0 + a.m01 * 1) ≡ a.m01 = omega in
+  let h10 : (a.m10 * 1 + a.m11 * 0) ≡ a.m10 = omega in
+  let h11 : (a.m10 * 0 + a.m11 * 1) ≡ a.m11 = omega in
+  λ i. record { m00 = h00 i; m01 = h01 i; m10 = h10 i; m11 = h11 i }
+
+pub record Vec3N : Type 0 where
+  vx : ℕ
+  vy : ℕ
+  vz : ℕ
+
+pub vec3_add : Vec3N → Vec3N → Vec3N
+vec3_add a b = record { vx = a.vx + b.vx; vy = a.vy + b.vy; vz = a.vz + b.vz }
+
+pub vec3_zero : Vec3N
+vec3_zero = record { vx = 0; vy = 0; vz = 0 }
+
+-- 3D translation composition identity & associativity (`(a + b) + c ≡ a + (b + c)`).
+pub chain_trans_id_left : (a : Vec3N) → vec3_add vec3_zero a ≡ a
+unfolding vec3_add vec3_zero
+chain_trans_id_left a =
+  let hx : (0 + a.vx) ≡ a.vx = omega in
+  let hy : (0 + a.vy) ≡ a.vy = omega in
+  let hz : (0 + a.vz) ≡ a.vz = omega in
+  λ i. record { vx = hx i; vy = hy i; vz = hz i }
+
+pub chain_trans_id_right : (a : Vec3N) → vec3_add a vec3_zero ≡ a
+unfolding vec3_add vec3_zero
+chain_trans_id_right a =
+  let hx : (a.vx + 0) ≡ a.vx = omega in
+  let hy : (a.vy + 0) ≡ a.vy = omega in
+  let hz : (a.vz + 0) ≡ a.vz = omega in
+  λ i. record { vx = hx i; vy = hy i; vz = hz i }
+
+pub chain_trans_assoc :
+    (a b c : Vec3N)
+    → vec3_add (vec3_add a b) c ≡ vec3_add a (vec3_add b c)
+unfolding vec3_add
+chain_trans_assoc a b c =
+  let hx : ((a.vx + b.vx) + c.vx) ≡ (a.vx + (b.vx + c.vx)) = omega in
+  let hy : ((a.vy + b.vy) + c.vy) ≡ (a.vy + (b.vy + c.vy)) = omega in
+  let hz : ((a.vz + b.vz) + c.vz) ≡ (a.vz + (b.vz + c.vz)) = omega in
+  λ i. record { vx = hx i; vy = hy i; vz = hz i }
+
+-- Affine frame composition (`(Mp, tp) ∘ (Mc, tc)`) identity laws.
+pub record Affine2 : Type 0 where
+  rot : Mat22
+  tx : ℕ
+  ty : ℕ
+
+pub affine2_id : Affine2
+affine2_id = record { rot = mat22_id; tx = 0; ty = 0 }
+
+pub affine2_compose : Affine2 → Affine2 → Affine2
+affine2_compose p c = record {
+  rot = mat22_mul p.rot c.rot;
+  tx = p.tx + (p.rot.m00 * c.tx + p.rot.m01 * c.ty);
+  ty = p.ty + (p.rot.m10 * c.tx + p.rot.m11 * c.ty)
+}
+
+pub affine2_compose_id_left : (a : Affine2) → affine2_compose affine2_id a ≡ a
+unfolding affine2_compose affine2_id mat22_id
+affine2_compose_id_left a =
+  let hr = mat22_mul_id_left a.rot in
+  let hx : (0 + (1 * a.tx + 0 * a.ty)) ≡ a.tx = omega in
+  let hy : (0 + (0 * a.tx + 1 * a.ty)) ≡ a.ty = omega in
+  λ i. record { rot = hr i; tx = hx i; ty = hy i }
+
+pub affine2_compose_id_right : (a : Affine2) → affine2_compose a affine2_id ≡ a
+unfolding affine2_compose affine2_id
+affine2_compose_id_right a =
+  let hr = mat22_mul_id_right a.rot in
+  let hx : (a.tx + (a.rot.m00 * 0 + a.rot.m01 * 0)) ≡ a.tx = omega in
+  let hy : (a.ty + (a.rot.m10 * 0 + a.rot.m11 * 0)) ≡ a.ty = omega in
+  λ i. record { rot = hr i; tx = hx i; ty = hy i }
+
+-- Inductive non-commutative matrix associativity (`(a * b) * c ≡ a * (b * c)`).
+pub nat_mul_distrib_right : (x y z : ℕ) → (x + y) * z ≡ x * z + y * z
+nat_mul_distrib_right zero y z = omega
+nat_mul_distrib_right (suc x) y z =
+  let ih = nat_mul_distrib_right x y z in
+  omega
+
+pub nat_mul_distrib_left : (x y z : ℕ) → x * (y + z) ≡ x * y + x * z
+nat_mul_distrib_left zero y z = omega
+nat_mul_distrib_left (suc x) y z =
+  let ih = nat_mul_distrib_left x y z in
+  omega
+
+pub nat_mul_assoc : (x y z : ℕ) → (x * y) * z ≡ x * (y * z)
+nat_mul_assoc zero y z = omega
+nat_mul_assoc (suc x) y z =
+  let hd = nat_mul_distrib_right y (x * y) z in
+  let ih = nat_mul_assoc x y z in
+  omega
+
+pub mat22_mul_assoc :
+    (a b c : Mat22)
+    → mat22_mul (mat22_mul a b) c ≡ mat22_mul a (mat22_mul b c)
+unfolding mat22_mul
+mat22_mul_assoc a b c =
+  let h00 : ((a.m00 * b.m00 + a.m01 * b.m10) * c.m00 + (a.m00 * b.m01 + a.m01 * b.m11) * c.m10)
+            ≡ (a.m00 * (b.m00 * c.m00 + b.m01 * c.m10) + a.m01 * (b.m10 * c.m00 + b.m11 * c.m10)) = omega in
+  let h01 : ((a.m00 * b.m00 + a.m01 * b.m10) * c.m01 + (a.m00 * b.m01 + a.m01 * b.m11) * c.m11)
+            ≡ (a.m00 * (b.m00 * c.m01 + b.m01 * c.m11) + a.m01 * (b.m10 * c.m01 + b.m11 * c.m11)) = omega in
+  let h10 : ((a.m10 * b.m00 + a.m11 * b.m10) * c.m00 + (a.m10 * b.m01 + a.m11 * b.m11) * c.m10)
+            ≡ (a.m10 * (b.m00 * c.m00 + b.m01 * c.m10) + a.m11 * (b.m10 * c.m00 + b.m11 * c.m10)) = omega in
+  let h11 : ((a.m10 * b.m00 + a.m11 * b.m10) * c.m01 + (a.m10 * b.m01 + a.m11 * b.m11) * c.m11)
+            ≡ (a.m10 * (b.m00 * c.m01 + b.m01 * c.m11) + a.m11 * (b.m10 * c.m01 + b.m11 * c.m11)) = omega in
+  λ i. record { m00 = h00 i; m01 = h01 i; m10 = h10 i; m11 = h11 i }
+
+pub affine2_compose_assoc :
+    (p q r : Affine2)
+    → affine2_compose (affine2_compose p q) r ≡ affine2_compose p (affine2_compose q r)
+unfolding affine2_compose mat22_mul
+affine2_compose_assoc p q r =
+  let hr = mat22_mul_assoc p.rot q.rot r.rot in
+  let hx : ((p.tx + (p.rot.m00 * q.tx + p.rot.m01 * q.ty))
+              + ((p.rot.m00 * q.rot.m00 + p.rot.m01 * q.rot.m10) * r.tx
+                + (p.rot.m00 * q.rot.m01 + p.rot.m01 * q.rot.m11) * r.ty))
+           ≡ (p.tx + (p.rot.m00 * (q.tx + (q.rot.m00 * r.tx + q.rot.m01 * r.ty))
+                + p.rot.m01 * (q.ty + (q.rot.m10 * r.tx + q.rot.m11 * r.ty)))) = omega in
+  let hy : ((p.ty + (p.rot.m10 * q.tx + p.rot.m11 * q.ty))
+              + ((p.rot.m10 * q.rot.m00 + p.rot.m11 * q.rot.m10) * r.tx
+                + (p.rot.m10 * q.rot.m01 + p.rot.m11 * q.rot.m11) * r.ty))
+           ≡ (p.ty + (p.rot.m10 * (q.tx + (q.rot.m00 * r.tx + q.rot.m01 * r.ty))
+                + p.rot.m11 * (q.ty + (q.rot.m10 * r.tx + q.rot.m11 * r.ty)))) = omega in
+  λ i. record { rot = hr i; tx = hx i; ty = hy i }
+
+-- Cycle-free kinematic chain ancestor depth strict monotonicity:
+-- Every link step increments depth strictly (`depth(parent) + 1 ≤ depth(child)`),
+-- so chaining any `k` steps guarantees `depth(root) + k ≤ depth(node)` and prevents cycles.
+pub chain_depth_step_strict :
+    (dParent dChild : ℕ)
+    → dParent + 1 ≤ dChild
+    → (1 ≤ dChild - dParent) × (dChild ≢ dParent)
+chain_depth_step_strict dParent dChild h = (omega, λ heq. omega)
+
+pub chain_depth_trans_strict :
+    (dRoot dMid dLeaf : ℕ)
+    → dRoot + 1 ≤ dMid
+    → dMid + 1 ≤ dLeaf
+    → dRoot + 2 ≤ dLeaf
+chain_depth_trans_strict dRoot dMid dLeaf h1 h2 = omega
+
+pub chain_depth_k_steps_acyclic :
+    (dRoot dLeaf k : ℕ)
+    → 1 ≤ k
+    → dRoot + k ≤ dLeaf
+    → (dRoot + 1 ≤ dLeaf) × ((1 ≤ dLeaf - dRoot) × (dLeaf ≢ dRoot))
+chain_depth_k_steps_acyclic dRoot dLeaf k hk hle = (omega, (omega, λ heq. omega))
+
+-- Inductive `n`-link kinematic chain composition length & depth bound.
+pub chain_depth_after_steps : ℕ → ℕ → ℕ
+chain_depth_after_steps start steps = start + steps
+
+pub chain_depth_append_monotone :
+    (start k1 k2 : ℕ)
+    → 1 ≤ k1
+    → 1 ≤ k2
+    → (start + 2 ≤ chain_depth_after_steps (chain_depth_after_steps start k1) k2)
+      × (chain_depth_after_steps (chain_depth_after_steps start k1) k2
+          ≡ chain_depth_after_steps start (k1 + k2))
+unfolding chain_depth_after_steps
+chain_depth_append_monotone start k1 k2 hk1 hk2 = (omega, omega)
