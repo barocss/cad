@@ -691,3 +691,134 @@ test('sheet-flange cornerOverlap: acute/obtuse flange bend-cut clipping & full-o
   assertValidSolid(defaultButt, '90/45/90 default butt gap');
   assert.equal(flatPatternOf(defaultButt).bends.length, 3);
 });
+
+test('#5620: sheet-corner-relief supports obround and tear with closed-form volumes, and sheet-flange supports symmetric miter corners', () => {
+  const plateBase = [
+    { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 60] },
+    { id: 'pl', kind: 'sheet-base', sketch: 'bs', thickness: 2, bendRadius: 2, kFactor: 0.5 },
+  ];
+  const plateOut = outputOf(evaluateCadPart(doc(plateBase)), 'pl');
+  const plateVol = massPropertiesOf(plateOut).volume;
+  const s = 6;
+  const rOb = s / 2;
+  for (const [shape, expectedArea] of [
+    ['obround', rOb * rOb * (2 * Math.SQRT2 - 1 + Math.PI / 2)],
+    ['tear', (s * s) / 2],
+  ]) {
+    const crOut = outputOf(evaluateCadPart(doc([
+      ...plateBase,
+      { id: 'cr', kind: 'sheet-corner-relief', target: 'pl', corner: 'pl.side0|pl.side1', shape, size: s },
+    ])), 'cr');
+    assertValidSolid(crOut, `plain ${shape} corner relief`);
+    const removed = plateVol - massPropertiesOf(crOut).volume;
+    const expectedVol = expectedArea * 2;
+    assert.ok(
+      Math.abs(removed - expectedVol) <= 1e-6 * expectedVol,
+      `${shape} removed volume ${removed} vs closed-form ${expectedVol}`,
+    );
+    const flat = flatPatternOf(crOut);
+    assert.equal(flat.loops.length, 1);
+  }
+
+  // Folded 2-bend corners accept obround and tear cleanly across sizes {2, 6, 10} and unfold with 0 [NON_NORMAL_CUT].
+  // Also verifies strict volume ordering (tear < round < obround < square removed) and non-finite cornerGap refusal.
+  for (const mode of ['butt', 'partial', 'full', 'miter']) {
+    const folded80 = [
+      { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] },
+      { id: 'pl', kind: 'sheet-base', sketch: 'bs', thickness: 2, bendRadius: 2, kFactor: 0.5 },
+      { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 20, angle: 90 },
+      { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side2|pl.top', length: 20, angle: 90, cornerOverlap: mode, cornerGap: 0.2, ...(mode === 'partial' ? { overlapRatio: 0.5 } : {}) },
+    ];
+    const f80Solid = outputOf(evaluateCadPart(doc(folded80)), 'f2');
+    const f80BaseVol = massPropertiesOf(f80Solid).volume;
+    const cornerEdge = mode === 'miter'
+      ? f80Solid.brep.edges.find(e => (e.name ?? '').includes('f1.leg.outer') && (e.name ?? '').includes('f2.hi'))?.name
+      : 'f1.leg.outer|f2.hi.f1lcut.side3';
+    assert.ok(cornerEdge, `folded ${mode} corner edge`);
+    for (const s of [2, 6, 10]) {
+      const removedByShape = {};
+      for (const shape of ['tear', 'round', 'obround', 'square']) {
+        const foldedCr = outputOf(evaluateCadPart(doc([
+          ...folded80,
+          { id: 'cr', kind: 'sheet-corner-relief', target: 'f2', corner: cornerEdge, shape, size: s },
+        ])), 'cr');
+        assertValidSolid(foldedCr, `folded ${mode} ${shape} s=${s} corner relief`);
+        const flat = flatPatternOf(foldedCr);
+        assert.equal(flat.bends.length, 2, `folded ${mode} ${shape} s=${s} flat bends`);
+        removedByShape[shape] = f80BaseVol - massPropertiesOf(foldedCr).volume;
+      }
+      assert.ok(
+        removedByShape.tear < removedByShape.round &&
+        removedByShape.round < removedByShape.obround &&
+        removedByShape.obround < removedByShape.square,
+        `folded ${mode} s=${s} removed volume ordering mismatch: ${JSON.stringify(removedByShape)}`,
+      );
+    }
+  }
+  for (const bad of [
+    { cornerGap: Number.NaN },
+    { cornerGap: Number.POSITIVE_INFINITY },
+    { cornerGap: Number.NEGATIVE_INFINITY },
+    { gap: Number.NaN },
+    { cornerGap: null },
+  ]) {
+    assert.throws(
+      () => evaluateCadPart(doc([
+        ...plateBase,
+        { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 20, angle: 90 },
+        { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side2|pl.top', length: 20, angle: 90, cornerOverlap: 'miter', ...bad },
+      ])),
+      e => /\[GAP_SIZE\]/.test(String(e?.message ?? '')),
+      `${JSON.stringify(bad)} must refuse with [GAP_SIZE]`,
+    );
+  }
+
+  // Symmetric 3D thickness-bevel miter corners: 90/90 both orders, 90/45, 90/120, material-outside, bend-outside, and 4-wall box.
+  const mA = outputOf(evaluateCadPart(doc([
+    ...plateBase,
+    { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 25, angle: 90 },
+    { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side2|pl.top', length: 25, angle: 90, cornerOverlap: 'miter', cornerGap: 0.5 },
+  ])), 'f2');
+  const mB = outputOf(evaluateCadPart(doc([
+    ...plateBase,
+    { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side2|pl.top', length: 25, angle: 90 },
+    { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side1|pl.top', length: 25, angle: 90, cornerOverlap: 'miter', cornerGap: 0.5 },
+  ])), 'f2');
+  assertValidSolid(mA, 'miter 90/90 A');
+  assertValidSolid(mB, 'miter 90/90 B');
+  assert.ok(Math.abs(massPropertiesOf(mA).volume - massPropertiesOf(mB).volume) < 1e-4, 'miter 90/90 must be order-invariant');
+  const miterFaces = mA.brep.faces.filter(f => (f.name ?? '').includes('.miter'));
+  assert.equal(miterFaces.length, 2, 'expected 2 opposing miter bevel faces');
+  const [mf0, mf1] = miterFaces;
+  const n0 = mf0.analytic.normal, o0 = mf0.analytic.origin, o1 = mf1.analytic.origin;
+  const perpGap = Math.abs((o1[0] - o0[0]) * n0[0] + (o1[1] - o0[1]) * n0[1] + (o1[2] - o0[2]) * n0[2]);
+  assert.ok(Math.abs(perpGap - 0.5) < 1e-6, `miter perpendicular gap ${perpGap} vs 0.5`);
+  assert.equal(flatPatternOf(mA).bends.length, 2);
+
+  for (const [label, angle2, pos] of [
+    ['90/45', 45, 'material-inside'],
+    ['90/120', 120, 'material-inside'],
+    ['outside', 90, 'material-outside'],
+    ['bend-outside', 90, 'bend-outside'],
+  ]) {
+    const out = outputOf(evaluateCadPart(doc([
+      ...plateBase,
+      { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 25, angle: 90, position: pos },
+      { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side2|pl.top', length: 25, angle: angle2, position: pos, cornerOverlap: 'miter', cornerGap: 0.2 },
+    ])), 'f2');
+    assertValidSolid(out, `miter ${label}`);
+    assert.equal(flatPatternOf(out).bends.length, 2, `miter ${label} flat bends`);
+  }
+
+  // 4-wall mitered enclosure box
+  const box4 = outputOf(evaluateCadPart(doc([
+    { id: 'bs', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [120, 80] },
+    { id: 'pl', kind: 'sheet-base', sketch: 'bs', thickness: 2, bendRadius: 2, kFactor: 0.5 },
+    { id: 'f1', kind: 'sheet-flange', target: 'pl', edge: 'pl.side1|pl.top', length: 30, angle: 90 },
+    { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'pl.side2|pl.top', length: 30, angle: 90, cornerOverlap: 'miter', cornerGap: 0.2 },
+    { id: 'f3', kind: 'sheet-flange', target: 'f2', edge: 'pl.side3|pl.top', length: 30, angle: 90, cornerOverlap: 'miter', cornerGap: 0.2 },
+    { id: 'f4', kind: 'sheet-flange', target: 'f3', edge: 'pl.side0|pl.top', length: 30, angle: 90, cornerOverlap: 'miter', cornerGap: 0.2 },
+  ])), 'f4');
+  assertValidSolid(box4, '4-wall miter box');
+  assert.equal(flatPatternOf(box4).bends.length, 4);
+});

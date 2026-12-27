@@ -66,7 +66,7 @@ export const sheetFlangeCommand: Command = {
     const [length, angle, r, o0, o1, rw, rd] = ['length', 'angle', 'r', 'o0', 'o1', 'rw', 'rd'].map(k => Number(v[k]));
     if (!(length > 0) || !(angle > 0 && angle < 180)) throw refusal('SHEET_VALUE', 'A flange has a length above 0 and bends between 0 and 180°.');
     const rawOverlap = v.cornerOverlap;
-    const cornerOverlap = rawOverlap === 'butt' || rawOverlap === 'partial' || rawOverlap === 'full' ? rawOverlap : undefined;
+    const cornerOverlap = rawOverlap === 'butt' || rawOverlap === 'partial' || rawOverlap === 'full' || rawOverlap === 'miter' ? rawOverlap : undefined;
     const cornerGap = Number(v.cornerGap ?? 0.2);
     const overlapRatio = Number(v.overlapRatio ?? 0.5);
     if (cornerOverlap && !(cornerGap > 0)) throw refusal('SHEET_VALUE', 'Give a corner gap above 0 mm.');
@@ -117,7 +117,8 @@ export const sheetCornerReliefCommand: Command = {
   build: (ctx, v) => {
     const p = sheetEdge(ctx); if (!p) throw refusal('SHEET_PICK', 'Pick a corner edge of a sheet.');
     const size = Number(v.size); if (!(size > 0)) throw refusal('SHEET_VALUE', 'Give the relief a size above 0.');
-    return withNode(ctx.doc, { kind: 'sheet-corner-relief', parent: refOf(p.body), edges: [p.edge.names[0]], shape: v.shape === 'round' ? 'round' : 'square', size });
+    const shape: 'square' | 'round' | 'obround' | 'tear' = v.shape === 'round' || v.shape === 'obround' || v.shape === 'tear' ? v.shape : 'square';
+    return withNode(ctx.doc, { kind: 'sheet-corner-relief', parent: refOf(p.body), edges: [p.edge.names[0]], shape, size });
   },
 };
 

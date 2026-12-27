@@ -41,6 +41,7 @@ export interface SheetLouverResult {
   readonly brep: Brep;
   readonly sheet: SheetReport;
   readonly louverCount: number;
+  readonly frame: Frame3D;
 }
 
 export function buildSheetLouver(input: SheetLouverInput): SheetLouverResult {
@@ -267,5 +268,6 @@ export function buildSheetLouver(input: SheetLouverInput): SheetLouverResult {
     brep,
     sheet: { ...targetSheet },
     louverCount: count,
+    frame: pair.frame,
   };
 }

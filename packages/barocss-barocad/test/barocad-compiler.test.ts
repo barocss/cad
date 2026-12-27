@@ -5747,6 +5747,9 @@ test('Wave 3 sheet-metal features (sheet, sheet_convert, flange, hem, louver, co
     ['louver_bottom', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nlouver sh w=24 h=5 depth=3.8 at=[0, 0] face=bottom dir=down', 'sheet-louver'],
     ['corner_relief_round', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\ncorner_relief sh type=circular r=3 edge=front_left', 'sheet-corner-relief'],
     ['corner_relief_square', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\ncorner_relief sh type=rectangular size=4 edge=back_right', 'sheet-corner-relief'],
+    ['corner_relief_obround', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\ncorner_relief sh type=obround size=6 edge=front_left', 'sheet-corner-relief'],
+    ['corner_relief_tear', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\ncorner_relief sh type=tear size=6 edge=front_left', 'sheet-corner-relief'],
+    ['flange_two_miter', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nflange sh edge=front len=25 angle=90\nflange sh edge=left len=25 angle=90 corner=miter gap=0.2', 'sheet-flange'],
   ];
 
   for (const [label, src, expectedKind] of cases) {
