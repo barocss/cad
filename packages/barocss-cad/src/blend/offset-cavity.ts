@@ -17,6 +17,7 @@ import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, unitCross, dir3, div3, solveDenseLinearMulti, neg, reject3, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexById, indexFieldById, appendToMapArray, addToMapSet, incMapCount } from '../core/kernel-ssot-utils.js';
+import { pointTriangleDistance2 } from '../mesh/triangle-bvh.js';
 
 const refuse = (detail: string): never => { brepGeometry(`CAPABILITY: shell: ${detail}`); };
 /** An entity's id as a curve's or surface's (an identifier: letters, digits, _ and -). */
@@ -1344,23 +1345,24 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
     }
   }
   // (The tessellation's chord on a cylinder: a foot within it of a triangle lies on that face.)
-  const chord = 2e-3 * Math.max(t, ...exacts.map(X => X.cylinder?.r ?? 0));
-  const hitThresh = t * (1 - 1e-3), seenStamp = new Int32Array(nTri);
+  const chord = 2e-3 * Math.max(t, ...exacts.map(X => X.cylinder?.r ?? 0)), chord2 = chord * chord;
+  const hitThresh = t * (1 - 1e-3), hitThresh2 = hitThresh * hitThresh, seenStamp = new Int32Array(nTri);
+  const unitFromTo = (from: Point, to: Point): Point | null => { const dv = sub(from, to), l = len(dv); return l > 1e-12 ? div3(dv, l) : null; };
   let stamp = 0;
   {
     const visitTri = (i: number, Fid: string, Fname: string, srcP: Point | undefined, srcN: Point | undefined, q: Point): void => {
       if (seenStamp[i] === stamp) return;
       seenStamp[i] = stamp;
-      if (!(triangleDistanceScalar(P, I, i, q[0], q[1], q[2]) < hitThresh)) return;
+      if (!(pointTriangleDistance2(P, I, i, q[0], q[1], q[2]) < hitThresh2)) return;
       // The face's own surface there: the nearest point from the triangle's parameters.
       const mf = mesh.faces[faceOfTri[i]], G = patchOfFace.get(mf.faceId), j0 = I[3 * i], X = exactOfFace.get(mf.faceId);
       if (X) {
         // An exact face: the foot of q on its surface, if that lies on this triangle (else another triangle's foot decides).
         if (X.face.id === Fid) return;
         const foot = exactFoot(X, q);
-        if (triangleDistanceScalar(P, I, i, foot[0], foot[1], foot[2]) > chord) return;
+        if (pointTriangleDistance2(P, I, i, foot[0], foot[1], foot[2]) > chord2) return;
         if (keptAdjacent.get(Fid)?.has(X.face.id) && srcP) {
-          const nF = (() => { const dv = sub(srcP, q), l = len(dv); return l > 1e-12 ? div3(dv, l) : null; })();
+          const nF = unitFromTo(srcP, q);
           if (nF && dot(nF, exactNormal(X, foot)) >= -1e-6) return;
         }
         const d = dist(q, foot);
@@ -1381,7 +1383,7 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
           if (openedAdjacent.get(O.face.id)?.has(Fid)) {
             const Fpatch = patchOfFace.get(Fid);
             const nF = srcP
-              ? (() => { const d = sub(srcP, q), l = len(d); return l > 1e-12 ? (div3(d, l) as Point) : null; })()
+              ? unitFromTo(srcP, q)
               : (Fpatch ? (() => { const [fu, fv] = nearestOn(Fpatch, q, (Fpatch.U[0] + Fpatch.U[1]) / 2, (Fpatch.V[0] + Fpatch.V[1]) / 2); return normalOf(Fpatch, fu, fv); })() : null);
             if (nF) {
               const sinTheta = -dot(nF, nO);
@@ -1417,38 +1419,6 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
       }
     }
   }
-}
-function triangleDistanceScalar(P: ArrayLike<number>, I: ArrayLike<number>, i: number, qx: number, qy: number, qz: number): number {
-  const ia = 3 * I[3 * i], ib = 3 * I[3 * i + 1], ic = 3 * I[3 * i + 2];
-  const ax = P[ia], ay = P[ia + 1], az = P[ia + 2];
-  const abx = P[ib] - ax, aby = P[ib + 1] - ay, abz = P[ib + 2] - az;
-  const acx = P[ic] - ax, acy = P[ic + 1] - ay, acz = P[ic + 2] - az;
-  const apx = qx - ax, apy = qy - ay, apz = qz - az;
-  const d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
-  if (d1 <= 0 && d2 <= 0) return Math.hypot(apx, apy, apz);
-  const bpx = qx - P[ib], bpy = qy - P[ib + 1], bpz = qz - P[ib + 2];
-  const d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
-  if (d3 >= 0 && d4 <= d3) return Math.hypot(bpx, bpy, bpz);
-  const vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-    const w = d1 / (d1 - d3);
-    return Math.hypot(apx - abx * w, apy - aby * w, apz - abz * w);
-  }
-  const cpx = qx - P[ic], cpy = qy - P[ic + 1], cpz = qz - P[ic + 2];
-  const d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
-  if (d6 >= 0 && d5 <= d6) return Math.hypot(cpx, cpy, cpz);
-  const vb = d5 * d2 - d1 * d6;
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-    const w = d2 / (d2 - d6);
-    return Math.hypot(apx - acx * w, apy - acy * w, apz - acz * w);
-  }
-  const va = d3 * d6 - d5 * d4;
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-    return Math.hypot(bpx - (P[ic] - P[ib]) * w, bpy - (P[ic + 1] - P[ib + 1]) * w, bpz - (P[ic + 2] - P[ib + 2]) * w);
-  }
-  const den = 1 / (va + vb + vc), v = vb * den, w = vc * den;
-  return Math.hypot(apx - abx * v - acx * w, apy - aby * v - acy * w, apz - abz * v - acz * w);
 }
 /** The distance from q to the face's surface, by Newton from (u, v) (kept in the domain). */
 function surfaceDistance(F: Patch, q: Point, u0: number, v0: number): number { const [u, v] = nearestOn(F, q, u0, v0); return dist(F.at(u, v), q); }

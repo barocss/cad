@@ -10,21 +10,20 @@
  *    curvature folds (`OFFSET_FOLDS`), vertex/neighbor conflicts (`DRAFT_TOPOLOGY_CHANGE`), and bad neutral/pull bounds.
  */
 import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
-import { buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepEdge, type BrepFace, type BrepFaceInput, isLineCurve, lineCurve, flipSense, isSingleClosedSolid, brepEdgeMaps, isNurbsFace, isForward, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepEdge, type BrepFace, type BrepFaceInput, isLineCurve, lineCurve, flipSense, isSingleClosedSolid, brepEdgeMaps, isNurbsFace, isForward, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import { add, cardinalOrthonormalBasis as pullBasis, cross, dot, len, scale, sub, unit, wrapPi, dist, addScaled, subScaled, dotSub, dist2, clamp, neg, cross2, lenSq, reject3, addScaled2 } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, cross, dot, len, scale, sub, wrapPi, dist, addScaled, dotSub, dist2, clamp, neg, cross2, lenSq, reject3, addScaled2 } from '../core/vec3.js';
 import { chainCurve, intersectPatches, type IntersectionChain, type Patch } from '../intersect/surface-intersection.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { basisFuns, evaluateNurbs2, evaluateNurbs2D1, findSpan, normalizeNurbs2Knots, nurbs2Domain, nurbs2LengthAndMoments, nurbs2Weights, restrictNurbs2Interval, reverseNurbs2, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { segmentCurve, type ProfileSegment, type XY } from './extruded-profile-solid.js';
 import { checkNurbsOffsetFolds, evaluateNurbs2D2, fitCompanionOffsetOnSameBasis, fitDraftedNurbsSegment, validateAndOffsetCurveLoop, validateNurbsCurveSmooth2D, validateSectionRegionWithNurbs } from './nurbs-draft.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
 
@@ -1316,11 +1315,8 @@ export function draftTangentCurvedWallGroup(
             },
           };
         }
-        const [d0, d1] = nurbs2Domain(nurbsC!);
-        if (!wasWidened && uA >= -1e-9 && uB <= 1 + 1e-9) {
-          const lo = d0 + uA * (d1 - d0), hi = d0 + uB * (d1 - d0);
-          const chunks = restrictNurbs2Interval(nurbsC!, Math.max(d0, lo), Math.min(d1, hi), 16);
-          const c = chunks[0];
+        const finishNurbsClip = (src: NurbsCurve2, lo: number, hi: number) => {
+          const c = restrictNurbs2Interval(src, lo, hi, 16)[0];
           const w = nurbs2Weights(c);
           const nextC: NurbsCurve2 = {
             degree: c.degree, knots: [...c.knots], weights: w,
@@ -1329,8 +1325,12 @@ export function draftTangentCurvedWallGroup(
           const { length } = nurbs2LengthAndMoments({ ...nextC, weights: w });
           return {
             nurbs: nextC,
-            seg: { kind: 'nurbs', start: pStart, end: pEnd, degree: nextC.degree, knots: nextC.knots, controlPoints: nextC.controlPoints.map(pt => [pt[0], pt[1]] as XY), weights: w, length },
+            seg: { kind: 'nurbs' as const, start: pStart, end: pEnd, degree: nextC.degree, knots: nextC.knots, controlPoints: nextC.controlPoints.map(pt => [pt[0], pt[1]] as XY), weights: w, length },
           };
+        };
+        const [d0, d1] = nurbs2Domain(nurbsC!);
+        if (!wasWidened && uA >= -1e-9 && uB <= 1 + 1e-9) {
+          return finishNurbsClip(nurbsC!, Math.max(d0, d0 + uA * (d1 - d0)), Math.min(d1, d0 + uB * (d1 - d0)));
         }
         const fA = (uA - widLo) / Math.max(1e-12, widHi - widLo);
         const fB = (uB - widLo) / Math.max(1e-12, widHi - widLo);
@@ -1338,27 +1338,13 @@ export function draftTangentCurvedWallGroup(
           degree: surf.degreeU,
           knots: [...surf.knotsU],
           controlPoints: surf.controlPoints.map(col => {
-            const p = col[rowIdx];
-            const diff3 = sub(p, o3);
+            const p = col[rowIdx], diff3 = sub(p, o3);
             return [dot(diff3, e1), dot(diff3, e2)] as [number, number];
           }),
           weights: surf.weights.map(col => col[rowIdx]),
         };
         const [rLo, rHi] = nurbs2Domain(surfRowCurve);
-        const uLo = rLo + fA * (rHi - rLo);
-        const uHi = rLo + fB * (rHi - rLo);
-        const chunks = restrictNurbs2Interval(surfRowCurve, clamp(uLo, rLo, rHi), clamp(uHi, rLo, rHi), 16);
-        const c = chunks[0];
-        const w = nurbs2Weights(c);
-        const nextC: NurbsCurve2 = {
-          degree: c.degree, knots: [...c.knots], weights: w,
-          controlPoints: c.controlPoints.map((pt, idx) => idx === 0 ? pStart : idx === c.controlPoints.length - 1 ? pEnd : [pt[0], pt[1]]),
-        };
-        const { length } = nurbs2LengthAndMoments({ ...nextC, weights: w });
-        return {
-          nurbs: nextC,
-          seg: { kind: 'nurbs', start: pStart, end: pEnd, degree: nextC.degree, knots: nextC.knots, controlPoints: nextC.controlPoints.map(pt => [pt[0], pt[1]] as XY), weights: w, length },
-        };
+        return finishNurbsClip(surfRowCurve, clamp(rLo + fA * (rHi - rLo), rLo, rHi), clamp(rLo + fB * (rHi - rLo), rLo, rHi));
       };
 
       const cBot = clipSeg(m.botFull, 0, m.botNurbs2, uStartBot, uEndBot, trimPrev.botPt2, trimNext.botPt2);

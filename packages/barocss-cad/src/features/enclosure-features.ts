@@ -128,56 +128,21 @@ export function resolveEnclosureFaceFrame(brep: Brep, faceName: string, fail: En
   const n = baseNormal!;
   const o = baseOrigin!;
   const k = [0, 1, 2].find(i => Math.abs(Math.abs(n[i]) - 1) <= 1e-9);
-  if (k === 2) {
-    const sign = (n[2] > 0 ? 1 : -1) as 1 | -1;
-    const uAxis: Point = [1, 0, 0];
-    const vAxis: Point = [0, 1, 0];
+  if (k !== undefined) {
+    const sign = (n[k] > 0 ? 1 : -1) as 1 | -1;
+    const origin: Point = [k === 0 ? o[0] : 0, k === 1 ? o[1] : 0, k === 2 ? o[2] : 0];
+    const uAxis: Point = k === 0 ? [0, 1, 0] : [1, 0, 0];
+    const vAxis: Point = k === 2 ? [0, 1, 0] : [0, 0, 1];
     const basisY = snapUnit(cross(n, uAxis));
     return {
-      origin: [0, 0, o[2]],
+      origin,
       normal: n,
       uAxis,
       vAxis,
       basisX: uAxis,
       basisY,
       vSign: dot(vAxis, basisY) >= 0 ? 1 : -1,
-      cardinalAxis: 'z',
-      cardinalSign: sign,
-      faces: matched,
-    };
-  }
-  if (k === 0) {
-    const sign = (n[0] > 0 ? 1 : -1) as 1 | -1;
-    const uAxis: Point = [0, 1, 0];
-    const vAxis: Point = [0, 0, 1];
-    const basisY = snapUnit(cross(n, uAxis));
-    return {
-      origin: [o[0], 0, 0],
-      normal: n,
-      uAxis,
-      vAxis,
-      basisX: uAxis,
-      basisY,
-      vSign: dot(vAxis, basisY) >= 0 ? 1 : -1,
-      cardinalAxis: 'x',
-      cardinalSign: sign,
-      faces: matched,
-    };
-  }
-  if (k === 1) {
-    const sign = (n[1] > 0 ? 1 : -1) as 1 | -1;
-    const uAxis: Point = [1, 0, 0];
-    const vAxis: Point = [0, 0, 1];
-    const basisY = snapUnit(cross(n, uAxis));
-    return {
-      origin: [0, o[1], 0],
-      normal: n,
-      uAxis,
-      vAxis,
-      basisX: uAxis,
-      basisY,
-      vSign: dot(vAxis, basisY) >= 0 ? 1 : -1,
-      cardinalAxis: 'y',
+      cardinalAxis: k === 0 ? 'x' : k === 1 ? 'y' : 'z',
       cardinalSign: sign,
       faces: matched,
     };
@@ -477,6 +442,12 @@ function trySharpOffsetRing(ringCCW: readonly CurveSegment2[], distance: number,
 }
 
 const ringsOf = (regions: readonly CurveRegion2[]) => regions.flatMap(r => [r.outer, ...r.holes]);
+
+function probeCardinalWall(brep: Brep, frame: EnclosureFaceFrame, center: readonly [number, number], probeR: number): number {
+  const c3 = frameToWorld(frame, center[0], center[1], 0);
+  const probes: Point[] = [c3, ...PANEL_CUTOUT_PROBE_DIRS.map(([du, dv]) => frameToWorld(frame, center[0] + du * probeR, center[1] + dv * probeR, 0))];
+  return measureWallThickness(brep, c3, frame.normal, probes);
+}
 
 /** Build a closed circle profile for prismaticFromProfile / draftedExtrusion. */
 function resolveCutDepth(
@@ -2423,15 +2394,8 @@ export function buildPanelCutoutTools(
     }
   }
 
-  const center3D = frameToWorld(frame, center[0], center[1], 0);
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
-  const probeR = r + 0.5;
-  const wallProbes: Point[] = [center3D];
-  for (let i = 0; i < PANEL_CUTOUT_PROBE_DIRS.length; i++) {
-    const [du, dv] = PANEL_CUTOUT_PROBE_DIRS[i];
-    wallProbes.push(frameToWorld(frame, center[0] + du * probeR, center[1] + dv * probeR, 0));
-  }
-  const wallT = measureWallThickness(brep, center3D, frame.normal, wallProbes);
+  const wallT = probeCardinalWall(brep, frame, center, r + 0.5);
 
   const over = 0.4;
   const cutDepth = resolveCutDepth(depth, wallT, over, 'panel-cutout', fail);
@@ -2555,15 +2519,8 @@ export function buildCableGrommetTools(
     }
   }
 
-  const center3D = frameToWorld(frame, center[0], center[1], 0);
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;
-  const probeR = halfSpan + Math.max(rBore, flangeDiameter / 2, rBore + collarWall) + 0.5;
-  const wallProbes: Point[] = [center3D];
-  for (let i = 0; i < PANEL_CUTOUT_PROBE_DIRS.length; i++) {
-    const [du, dv] = PANEL_CUTOUT_PROBE_DIRS[i];
-    wallProbes.push(frameToWorld(frame, center[0] + du * probeR, center[1] + dv * probeR, 0));
-  }
-  const wallT = measureWallThickness(brep, center3D, frame.normal, wallProbes);
+  const wallT = probeCardinalWall(brep, frame, center, halfSpan + Math.max(rBore, flangeDiameter / 2, rBore + collarWall) + 0.5);
 
   const over = 0.4;
   const cutDepth = resolveCutDepth(depth, wallT, over, 'cable-grommet', fail);

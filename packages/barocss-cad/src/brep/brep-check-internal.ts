@@ -199,26 +199,23 @@ function checkBrepInternal(
 
       // 2. Edge curve validation (dirty edges) and endpoint-to-vertex gap check.
       const nE = brep.edges.length, nC = brep.coedges.length, nV = brep.vertices.length;
+      const checkGap = (e: Brep['edges'][number], pv: Brep['vertices'][number], p: Point, useDist: boolean) => {
+        const g = useDist ? dist(p, pv.point) : distance(p, pv.point);
+        if (g > maxVGap) maxVGap = g;
+        if (g > Math.max(pv.tolerance, e.tolerance)) addFast('geometry', `edge ${e.id} end is ${g} mm from vertex ${pv.id}`);
+      };
+      const checkEdgeFull = (ei: number) => {
+        const e = brep.edges[ei], pv0 = brep.vertices[pre.eV0Idx[ei]], pv1 = brep.vertices[pre.eV1Idx[ei]], c = e.curve;
+        try { validateCurve(c); } catch (err) { addFast('geometry', `edge ${e.id} curve: ${(err as Error).message}`); return; }
+        const cp = c.controlPoints, w = c.weights, last = cp.length - 1;
+        checkGap(e, pv0, w[0] === 1 ? cp[0] : getCurveEv(c)(c.knots[c.degree]), false);
+        checkGap(e, pv1, w[last] === 1 ? cp[last] : getCurveEv(c)(c.knots[cp.length]), false);
+      };
       if (frozenScope!.distinctPointVerticesCertified) {
-        const dirtyE = frozenScope!.dirtyEdgeIndices;
-        for (let di = 0; di < dirtyE.length; di++) {
-          const ei = dirtyE[di], e = brep.edges[ei];
-          const pv0 = brep.vertices[pre.eV0Idx[ei]], pv1 = brep.vertices[pre.eV1Idx[ei]];
-          const c = e.curve;
-          try { validateCurve(c); } catch (err) { addFast('geometry', `edge ${e.id} curve: ${(err as Error).message}`); continue; }
-          const cp = c.controlPoints, w = c.weights, last = cp.length - 1;
-          const p0 = w[0] === 1 ? cp[0] : getCurveEv(c)(c.knots[c.degree]);
-          const p1 = w[last] === 1 ? cp[last] : getCurveEv(c)(c.knots[cp.length]);
-          const g0 = distance(p0, pv0.point); if (g0 > maxVGap) maxVGap = g0;
-          if (g0 > Math.max(pv0.tolerance, e.tolerance)) addFast('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-          const g1 = distance(p1, pv1.point); if (g1 > maxVGap) maxVGap = g1;
-          if (g1 > Math.max(pv1.tolerance, e.tolerance)) addFast('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
-        }
+        for (const ei of frozenScope!.dirtyEdgeIndices) checkEdgeFull(ei);
       } else {
         for (let ei = 0; ei < nE; ei++) {
-          const e = brep.edges[ei];
-          const pv0 = brep.vertices[pre.eV0Idx[ei]], pv1 = brep.vertices[pre.eV1Idx[ei]];
-          const c = e.curve;
+          const e = brep.edges[ei], c = e.curve;
           if (isCertifiedFrozenEdgeIdx(ei)
             && c.kind === 'curve' && c.degree >= 1
             && Array.isArray(c.controlPoints) && c.controlPoints.length > c.degree
@@ -228,23 +225,12 @@ function checkBrepInternal(
             && c.knots[0] === c.knots[c.degree] && c.knots[c.controlPoints.length] === c.knots[c.controlPoints.length + c.degree]) {
             const p0 = c.controlPoints[0], pLast = c.controlPoints[c.controlPoints.length - 1];
             if (isValidFastPoint(p0) && isValidFastPoint(pLast)) {
-              const g0 = dist(p0, pv0.point);
-              if (g0 > maxVGap) maxVGap = g0;
-              if (g0 > Math.max(pv0.tolerance, e.tolerance)) addFast('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-              const g1 = dist(pLast, pv1.point);
-              if (g1 > maxVGap) maxVGap = g1;
-              if (g1 > Math.max(pv1.tolerance, e.tolerance)) addFast('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
+              checkGap(e, brep.vertices[pre.eV0Idx[ei]], p0, true);
+              checkGap(e, brep.vertices[pre.eV1Idx[ei]], pLast, true);
               continue;
             }
           }
-          try { validateCurve(c); } catch (err) { addFast('geometry', `edge ${e.id} curve: ${(err as Error).message}`); continue; }
-          const cp = c.controlPoints, w = c.weights, last = cp.length - 1;
-          const p0 = w[0] === 1 ? cp[0] : getCurveEv(c)(c.knots[c.degree]);
-          const p1 = w[last] === 1 ? cp[last] : getCurveEv(c)(c.knots[cp.length]);
-          const g0 = distance(p0, pv0.point); if (g0 > maxVGap) maxVGap = g0;
-          if (g0 > Math.max(pv0.tolerance, e.tolerance)) addFast('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-          const g1 = distance(p1, pv1.point); if (g1 > maxVGap) maxVGap = g1;
-          if (g1 > Math.max(pv1.tolerance, e.tolerance)) addFast('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
+          checkEdgeFull(ei);
         }
       }
 

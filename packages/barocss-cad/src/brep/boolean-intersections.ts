@@ -233,11 +233,12 @@ function sepAlong(a: Float64Array, b: Float64Array, dx: number, dy: number, dz: 
 
 function hullNodesSeparated(a: NurbsHullNode, b: NurbsHullNode, pad: number, depth: number, budget: { left: number }): boolean {
   const ab = a.box, bb = b.box;
-  if (ab[0] > bb[3] + pad || bb[0] > ab[3] + pad || ab[1] > bb[4] + pad || bb[1] > ab[4] + pad || ab[2] > bb[5] + pad || bb[2] > ab[5] + pad) return true;
-  if (a.n && sepAlong(a.cp, b.cp, a.n[0], a.n[1], a.n[2], pad)) return true;
-  if (b.n && sepAlong(a.cp, b.cp, b.n[0], b.n[1], b.n[2], pad)) return true;
-  if (sepAlong(a.cp, b.cp, b.c[0] - a.c[0], b.c[1] - a.c[1], b.c[2] - a.c[2], pad)) return true;
-  if (a.n && b.n && (sepAlong(a.cp, b.cp, a.n[0] + b.n[0], a.n[1] + b.n[1], a.n[2] + b.n[2], pad) || sepAlong(a.cp, b.cp, a.n[0] - b.n[0], a.n[1] - b.n[1], a.n[2] - b.n[2], pad))) return true;
+  for (let i = 0; i < 3; i++) if (ab[i] > bb[i + 3] + pad || bb[i] > ab[i + 3] + pad) return true;
+  const an = a.n, bn = b.n;
+  const sep = (dx: number, dy: number, dz: number) => sepAlong(a.cp, b.cp, dx, dy, dz, pad);
+  if ((an && sep(an[0], an[1], an[2])) || (bn && sep(bn[0], bn[1], bn[2]))
+    || sep(b.c[0] - a.c[0], b.c[1] - a.c[1], b.c[2] - a.c[2])
+    || (an && bn && (sep(an[0] + bn[0], an[1] + bn[1], an[2] + bn[2]) || sep(an[0] - bn[0], an[1] - bn[1], an[2] - bn[2])))) return true;
   if (depth >= 6 || budget.left <= 0) return false;
   budget.left--;
   const splitA = a.diag >= b.diag, kids = splitHullNode(splitA ? a : b);
