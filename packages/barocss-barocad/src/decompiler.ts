@@ -457,7 +457,7 @@ export function decompileStudioDocToBarocad(
         if (hasGuides) {
           smoothArg = node.smooth === true ? ' smooth=true' : node.smooth === false ? ' smooth=false' : '';
         } else {
-          smoothArg = node.smooth === false ? ' smooth=false' : ' smooth=true';
+          smoothArg = node.smooth === true ? ' smooth=true' : ' smooth=false';
         }
         let guideArg = '';
         if (node.guide) {
