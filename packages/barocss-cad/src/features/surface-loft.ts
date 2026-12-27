@@ -506,8 +506,8 @@ function tryBuildCompatibleRationalLoftPatches(
     let stripCount = 0;
     const rawStripsBySec: Curve[][] = [];
     if (closedSections) {
-      const allSameGe3 = sections.every(sec => sec.length === sections[0].length && sec.length >= 3);
-      if (allSameGe3) {
+      const allSameGe2 = sections.every(sec => sec.length === sections[0].length && sec.length >= 2);
+      if (allSameGe2) {
         stripCount = sections[0].length;
         for (const sec of sections) {
           rawStripsBySec.push(sec.map(c => normalizeCurveKnots01(c)));

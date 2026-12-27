@@ -8599,3 +8599,98 @@ test('#5688 & unplaced subassembly dotted-alias: chamfer edges=top, partial edge
     }
   }
 });
+
+test('#5687: circle surface_sweep + thicken keeps 16 exact B-Rep faces (no 1,388-face fallback), round-trips, and enforces OFFSET_FOLDS', () => {
+  for (const dir of ['out', 'in', 'both'] as const) {
+    const src = [
+      'sketch ss_prof on xy:',
+      '  circle r=12 cx=0 cy=0',
+      'surface_sweep ssw profile=ss_prof path=[[0,0,0],[0,0,35],[20,0,70]] orientation=perpendicular twist=45 scale=0.75',
+      `thicken ssw t=2 dir=${dir} as ssw_solid`,
+    ].join('\n');
+    const t0 = performance.now();
+    const compiled = compileBarocad(src);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+    assert.ok(elapsedMs < 2000, `dir=${dir} too slow: ${elapsedMs.toFixed(1)} ms`);
+    if (compiled.ok) {
+      const breps = partBreps(compiled.doc);
+      assert.equal(breps.length, 1);
+      const b = breps[0].brep;
+      assert.equal(b.source?.family, 'thicken');
+      assert.equal(b.faces.length, 16, `dir=${dir} expected 16 faces, got ${b.faces.length}`);
+      assert.equal(b.edges.length, 32);
+      assert.equal(b.vertices.length, 16);
+      assert.equal(checkBrep(b, { strict: true }).valid, true);
+    }
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, checkStepManifold: true });
+    assert.equal(v.ok, true, `dir=${dir} verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `dir=${dir} rtErr=${v.roundTripVolRelErr}`);
+  }
+
+  // Straight tube closed-form volume and slot regression (24 faces)
+  const straightCases: readonly [string, string, number, number][] = [
+    [
+      'straight_out',
+      'sketch p on xy:\n  circle r=12\nsurface_sweep s profile=p path=[[0,0,0],[0,0,50]] orientation=perpendicular\nthicken s t=2 dir=out as out',
+      16,
+      Math.PI * (14 * 14 - 12 * 12) * 50,
+    ],
+    [
+      'straight_in',
+      'sketch p on xy:\n  circle r=12\nsurface_sweep s profile=p path=[[0,0,0],[0,0,50]] orientation=perpendicular\nthicken s t=2 dir=in as inn',
+      16,
+      Math.PI * (12 * 12 - 10 * 10) * 50,
+    ],
+    [
+      'slot_regression',
+      'sketch p on xy:\n  slot w=20 h=10\nsurface_sweep s profile=p path=[[0,0,0],[0,0,35],[20,0,70]] orientation=perpendicular twist=45 scale=0.75\nthicken s t=2 dir=out as out',
+      24,
+      0,
+    ],
+  ];
+  for (const [label, src, expectedFaces, expectedVol] of straightCases) {
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true, `${label}: ${compiled.ok ? '' : compiled.errors.join('; ')}`);
+    if (!compiled.ok) continue;
+    const b = partBreps(compiled.doc)[0].brep;
+    assert.equal(b.source?.family, 'thicken', label);
+    assert.equal(b.faces.length, expectedFaces, label);
+    assert.equal(checkBrep(b, { strict: true }).valid, true, label);
+    if (expectedVol > 0) {
+      const vol = compiled.evalResult!.bodies[0].volume!;
+      assert.ok(Math.abs(vol - expectedVol) / expectedVol < 1e-4, `${label} vol=${vol} vs ${expectedVol}`);
+    }
+  }
+
+  // Tilted off-origin sketch frame still emits 16 exact faces and passes round-trip
+  const tiltedSrc = [
+    'sketch ss_prof on yz at=[10,20,30]:',
+    '  circle r=10 cx=3 cy=-2',
+    'surface_sweep ssw profile=ss_prof path=[[10,20,30],[45,20,30],[70,35,30]] orientation=perpendicular twist=-45 scale=0.8',
+    'thicken ssw t=1.5 dir=out as ssw_solid',
+  ].join('\n');
+  const tilted = compileBarocad(tiltedSrc);
+  assert.equal(tilted.ok, true, tilted.ok ? '' : tilted.errors.join('; '));
+  if (tilted.ok) {
+    const b = partBreps(tilted.doc)[0].brep;
+    assert.equal(b.source?.family, 'thicken');
+    assert.equal(b.faces.length, 16);
+    assert.equal(checkBrep(b, { strict: true }).valid, true);
+  }
+
+  // OFFSET_FOLDS refusals when inward thicken reaches/crosses tube center (r * scale = 9.0)
+  for (const [t, dir] of [[10, 'in'], [9.1, 'in'], [19, 'both']] as const) {
+    const foldSrc = [
+      'sketch ss_prof on xy:',
+      '  circle r=12 cx=0 cy=0',
+      'surface_sweep ssw profile=ss_prof path=[[0,0,0],[0,0,35],[20,0,70]] orientation=perpendicular twist=45 scale=0.75',
+      `thicken ssw t=${t} dir=${dir} as ssw_solid`,
+    ].join('\n');
+    const r = compileBarocad(foldSrc);
+    assert.equal(r.ok, false, `expected OFFSET_FOLDS refusal for t=${t} dir=${dir}`);
+    if (!r.ok) {
+      assert.match(r.errors.join(' '), /OFFSET_FOLDS/);
+    }
+  }
+});
