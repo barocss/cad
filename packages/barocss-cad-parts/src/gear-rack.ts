@@ -72,7 +72,7 @@ export function spurRackDimensions(spec: SpurRackSpec): SpurRackReport & { alpha
   if (!(Number.isFinite(m) && m > 0 && m <= 100)) throw gearError('INVALID_INPUT', `${helical ? 'normalModule' : 'module'} must be a number of mm above 0, at most 100`);
   if (!(Number.isInteger(n) && n >= 1 && n <= MAX_RACK_TEETH)) throw gearError('INVALID_INPUT', `teeth must be a whole number from 1 to ${MAX_RACK_TEETH}`);
   if (!(Number.isFinite(spec.faceWidth) && spec.faceWidth > 0 && spec.faceWidth <= 10000)) throw gearError('INVALID_INPUT', 'faceWidth must be a number of mm above 0');
-  const alphaDeg = spec.pressureAngle ?? 20;
+  const alphaDeg = spec.pressureAngle === undefined ? 20 : spec.pressureAngle;
   if (!Number.isFinite(alphaDeg)) throw gearError('INVALID_INPUT', 'pressureAngle must be a finite number');
   if (!(alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35°`);
   // (Helical: the transverse section — pitch π m_t, pressure angle α_t, heights in m_n — sliding along the rack as it
@@ -104,6 +104,7 @@ export interface RackFillet { readonly rho: number; readonly a: number; readonly
 function rackFillet(rhoIn: number | undefined, m: number, beta: number, alpha: number, hf: number, rootWidth: number): RackFillet {
   const t = Math.tan(alpha), ca = Math.cos(alpha), sa = Math.sin(alpha);
   const k = beta ? Math.sqrt((ca / Math.cos(beta)) ** 2 + sa * sa) : 1, rhoMax = rootWidth / (2 * (k / ca - t));
+  if (!(rhoMax > 0)) throw gearError('SELF_INTERSECTION', 'the rack root leaves no flat between flanks at this pressure angle and module: no room for a root fillet');
   // Default 0.38 m matches ISO 53 basic rack at 20°; at higher α (e.g. 25°) where 0.38 m >= rhoMax, cap at 0.8 * rhoMax.
   const rho = rhoIn ?? (0.38 * m < rhoMax ? 0.38 * m : 0.8 * rhoMax);
   const a = beta ? rho / Math.cos(beta) : rho, b = rho, reach = k * rho;

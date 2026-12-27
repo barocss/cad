@@ -56,7 +56,7 @@ export const primitives: Command[] = [
     build: (ctx, v) => {
       const [m, z, b, bore, backlash, x, y, zz, shift, helix] = n(v, 'm', 'teeth', 'b', 'bore', 'backlash', 'x', 'y', 'z', 'shift', 'helix');
       const pa = v.pa === undefined ? 20 : Number(v.pa);
-      return withNode(ctx.doc, { kind: 'gear', module: m, teeth: Math.round(z), faceWidth: b, ...(Number.isFinite(pa) && Math.abs(pa - 20) > 1e-12 ? { pressureAngle: pa } : {}), ...(shift ? { profileShift: shift } : {}), ...(helix ? { helixAngle: helix, hand: v.hand === 'left' ? 'left' as const : 'right' as const } : {}), ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-gear@1' });
+      return withNode(ctx.doc, { kind: 'gear', module: m, teeth: Math.round(z), faceWidth: b, ...(!(Math.abs(pa - 20) <= 1e-12) ? { pressureAngle: pa } : {}), ...(shift ? { profileShift: shift } : {}), ...(helix ? { helixAngle: helix, hand: v.hand === 'left' ? 'left' as const : 'right' as const } : {}), ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-gear@1' });
     },
   },
   {
@@ -71,7 +71,7 @@ export const primitives: Command[] = [
       const [m, z, b, rim, backlash, x, y, zz, shift, helix, cutter] = n(v, 'm', 'teeth', 'b', 'rim', 'backlash', 'x', 'y', 'z', 'shift', 'helix', 'cutter');
       const pa = v.pa === undefined ? 20 : Number(v.pa);
       const shaped = !helix && cutter > 0;
-      return withNode(ctx.doc, { kind: 'internal-gear', module: m, teeth: Math.round(z), faceWidth: b, rim, ...(Number.isFinite(pa) && Math.abs(pa - 20) > 1e-12 ? { pressureAngle: pa } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), ...(shift ? { profileShift: shift } : {}), ...(helix ? { helixAngle: helix, hand: v.hand === 'left' ? 'left' as const : 'right' as const } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: shaped ? 'internal-gear@1' : 'internal-gear@0', ...(shaped ? { cutter: { teeth: Math.round(cutter) } } : {}), ...(shift === RING_SHIFT ? { shiftDefault: true } : {}) });
+      return withNode(ctx.doc, { kind: 'internal-gear', module: m, teeth: Math.round(z), faceWidth: b, rim, ...(!(Math.abs(pa - 20) <= 1e-12) ? { pressureAngle: pa } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), ...(shift ? { profileShift: shift } : {}), ...(helix ? { helixAngle: helix, hand: v.hand === 'left' ? 'left' as const : 'right' as const } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: shaped ? 'internal-gear@1' : 'internal-gear@0', ...(shaped ? { cutter: { teeth: Math.round(cutter) } } : {}), ...(shift === RING_SHIFT ? { shiftDefault: true } : {}) });
     },
   },
   {
@@ -99,10 +99,10 @@ export const primitives: Command[] = [
       const [m, z, zm, sigma, b, bore, backlash, x, y, zz, beta, rc] = n(v, 'm', 'teeth', 'mate', 'sigma', 'b', 'bore', 'backlash', 'x', 'y', 'z', 'spiral', 'rc');
       const pa = v.pa === undefined ? 20 : Number(v.pa);
       // (Standing on At Z: its apex below by the toe's lowest point, Ri cos(δ + θa), the teeth above it.)
-      const spec = { module: m, teeth: Math.round(z), mateTeeth: Math.round(zm), shaftAngle: sigma, faceWidth: b, ...(Number.isFinite(pa) && Math.abs(pa - 20) > 1e-12 ? { pressureAngle: pa } : {}) }, g = bevelGearDimensions(spec), low = g.Ri * Math.cos(g.tipPolar);
+      const spec = { module: m, teeth: Math.round(z), mateTeeth: Math.round(zm), shaftAngle: sigma, faceWidth: b, ...(!(Math.abs(pa - 20) <= 1e-12) ? { pressureAngle: pa } : {}) }, g = bevelGearDimensions(spec), low = g.Ri * Math.cos(g.tipPolar);
       // (A spiral one's cutter radius left 0: the mean cone distance, said to be an estimate.)
       const spiral = beta > 0 ? { angle: beta, hand: v.hand === 'right' ? 'right' as const : 'left' as const, cutterRadius: rc > 0 ? rc : +((g.Re + g.Ri) / 2).toFixed(3), ...(rc > 0 ? {} : { cutterEstimate: true }) } : undefined;
-      return withNode(ctx.doc, { kind: 'bevel-gear', module: m, teeth: Math.round(z), mateTeeth: Math.round(zm), ...(sigma !== 90 ? { shaftAngle: sigma } : {}), faceWidth: b, ...(Number.isFinite(pa) && Math.abs(pa - 20) > 1e-12 ? { pressureAngle: pa } : {}), ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], from: zz - low, generator: 'bevel-gear@0', ...(spiral ? { spiral } : {}) });
+      return withNode(ctx.doc, { kind: 'bevel-gear', module: m, teeth: Math.round(z), mateTeeth: Math.round(zm), ...(sigma !== 90 ? { shaftAngle: sigma } : {}), faceWidth: b, ...(!(Math.abs(pa - 20) <= 1e-12) ? { pressureAngle: pa } : {}), ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], from: zz - low, generator: 'bevel-gear@0', ...(spiral ? { spiral } : {}) });
     },
   },
   {
@@ -1251,7 +1251,7 @@ export const primitives: Command[] = [
       }
       const [m, b, backlash, x, y, zz] = n(v, 'm', 'b', 'backlash', 'x', 'y', 'z');
       const pa = v.pa === undefined ? 20 : Number(v.pa);
-      return withNode(ctx.doc, { kind: 'rack', module: m, teeth: Math.round(z), faceWidth: b, height: h, ...(Number.isFinite(pa) && Math.abs(pa - 20) > 1e-12 ? { pressureAngle: pa } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), origin: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-rack@1' });
+      return withNode(ctx.doc, { kind: 'rack', module: m, teeth: Math.round(z), faceWidth: b, height: h, ...(!(Math.abs(pa - 20) <= 1e-12) ? { pressureAngle: pa } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), origin: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-rack@1' });
     },
   },
   {

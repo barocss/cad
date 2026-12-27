@@ -291,4 +291,21 @@ test('pressureAngle forwards end-to-end across gear, internal-gear, bevel-gear, 
       assert.throws(() => evaluateCadPart(toPartDocument(doc)), /UNSUPPORTED_GEAR_KIND/, `bad pa ${bad}°`);
     }
   }
+  // Non-finite pressure angles must NEVER silently fall back to 20° across all 4 primitives.
+  for (const nf of [NaN, Infinity, -Infinity]) {
+    assert.throws(
+      () => cmd('bevel-gear').build(ctx(emptyDoc()), { m: 2, teeth: 36, mate: 36, sigma: 90, b: 10, pa: nf, bore: 8, backlash: 0, spiral: 0, hand: 'left', rc: 0, x: 0, y: 0, z: 0 }),
+      (e: unknown) => typeof e === 'object' && e !== null && (e as { code?: string }).code === 'UNSUPPORTED_GEAR_KIND',
+      `bevel non-finite pa ${nf}`,
+    );
+    for (const [cmdId, values, re] of [
+      ['gear', { m: 2, teeth: 24, b: 10, pa: nf, shift: 0, helix: 0, hand: 'right', bore: 8, backlash: 0, x: 0, y: 0, z: 0 }, /UNSUPPORTED_GEAR_KIND/],
+      ['internal-gear', { m: 2, teeth: 60, b: 10, rim: 140, pa: nf, backlash: 0, shift: 0.5, helix: 0, hand: 'right', cutter: 0, x: 0, y: 0, z: 0 }, /UNSUPPORTED_GEAR_KIND/],
+      ['gear-rack', { m: 2, teeth: 10, b: 10, h: 8, pa: nf, backlash: 0, x: 0, y: 0, z: 0 }, /INVALID_INPUT/],
+    ] as const) {
+      const doc = cmd(cmdId).build(ctx(emptyDoc()), values);
+      assert.ok('pressureAngle' in doc.nodes[0], `${cmdId} preserves non-finite pa ${nf} instead of omitting it`);
+      assert.throws(() => evaluateCadPart(toPartDocument(doc)), re, `${cmdId} refuses non-finite pa ${nf}`);
+    }
+  }
 });

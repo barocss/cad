@@ -223,7 +223,7 @@ export function bevelGearDimensions(spec: BevelGearSpec) {
   if (!(Number.isInteger(z) && z >= MIN_TEETH && z <= MAX_TEETH)) throw gearError('INVALID_INPUT', `teeth must be a whole number from ${MIN_TEETH} to ${MAX_TEETH}`);
   if (!(Number.isInteger(zm) && zm >= MIN_TEETH && zm <= MAX_TEETH)) throw gearError('INVALID_INPUT', `mateTeeth must be a whole number from ${MIN_TEETH} to ${MAX_TEETH}`);
   if (!(Number.isFinite(SigmaDeg) && SigmaDeg > 0 && SigmaDeg < 180)) throw gearError('INVALID_INPUT', 'shaftAngle must be above 0 and below 180°');
-  const alphaDeg = spec.pressureAngle ?? 20;
+  const alphaDeg = spec.pressureAngle === undefined ? 20 : spec.pressureAngle;
   if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35°`);
   if (spec.system !== undefined && spec.system !== 'standard') throw gearError('UNSUPPORTED_GEAR_KIND', `the ${fmtGearVal(spec.system)} system: only the standard proportions (addendum m, dedendum 1.25 m, the cones through the apex) in this stage — the Gleason uniform-clearance system and its shifts are not built`);
   if (spec.profileShiftCoefficient !== undefined && !Number.isFinite(spec.profileShiftCoefficient)) throw gearError('INVALID_INPUT', 'profileShiftCoefficient must be a number');

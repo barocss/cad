@@ -213,7 +213,7 @@ export function internalGearDimensions(spec: InternalGearSpec): {
   if (!(typeof rawModule === 'number' && Number.isFinite(rawModule) && rawModule > 0 && rawModule <= 100)) {
     throw gearError('INVALID_INPUT', `${helical ? 'normalModule' : 'module'} must be a positive finite number up to 100 mm`);
   }
-  const alphaDeg = spec.pressureAngle ?? 20;
+  const alphaDeg = spec.pressureAngle === undefined ? 20 : spec.pressureAngle;
   if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35°`);
   const space = spaceSpecOf(spec);
   if (!((space.toothThicknessReduction ?? 0) >= 0)) throw gearError('INVALID_INPUT', `a thickness reduction of ${j} mm: at most ${(j + (space.toothThicknessReduction ?? 0)).toFixed(6)} mm in this stage (a quarter of the shift's tan α)`);

@@ -136,7 +136,7 @@ export function spurGearDimensions(spec: SpurGearSpec): SpurGearDimensions & { a
   if (!(Number.isFinite(m) && m > 0 && m <= 100)) throw gearError('INVALID_INPUT', `${helical ? 'normalModule' : 'module'} must be a number of mm above 0, at most 100`);
   if (!(Number.isInteger(z) && z >= 1)) throw gearError('INVALID_INPUT', 'teeth must be a whole number');
   if (!(Number.isFinite(b) && b > 0 && b <= 10000)) throw gearError('INVALID_INPUT', 'faceWidth must be a number of mm above 0');
-  const alphaDeg = spec.pressureAngle ?? 20;
+  const alphaDeg = spec.pressureAngle === undefined ? 20 : spec.pressureAngle;
   if (!(Number.isFinite(alphaDeg) && alphaDeg >= 12 && alphaDeg <= 35)) throw gearError('UNSUPPORTED_GEAR_KIND', `pressure angle ${fmtGearVal(alphaDeg)}°: must be between 12° and 35°`);
   const x = spec.profileShiftCoefficient ?? 0;
   if (!Number.isFinite(x)) throw gearError('INVALID_INPUT', 'profileShiftCoefficient must be a number');
@@ -253,6 +253,7 @@ function rackRoot(m: number, z: number, x: number, red: number, rhoIn: number | 
   // (The ellipse's reach along the flank's normal, √(a² cos² α + b² sin² α): ρ for a circle — scale-invariant k.)
   const k = beta ? Math.sqrt((ca / Math.cos(beta)) ** 2 + sa * sa) : 1;
   const rhoMax = (Math.PI * mt / 4 + red / 2 - hA * ta) / (k / ca - ta);
+  if (!(rhoMax > 0)) throw gearError('SELF_INTERSECTION', 'the basic rack tip comes to a point at this pressure angle and module: no room for a root fillet');
   // Default 0.38 m matches ISO 53 basic rack at 20°; at higher α (e.g. 25°) where 0.38 m >= rhoMax, cap at 0.8 * rhoMax.
   const rho = rhoIn ?? (0.38 * m < rhoMax ? 0.38 * m : 0.8 * rhoMax);
   const a = beta ? rho / Math.cos(beta) : rho, b = rho, reach = k * rho;
