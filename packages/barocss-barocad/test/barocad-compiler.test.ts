@@ -6081,6 +6081,85 @@ test('Wave 5A surfaces & SubD: aerodynamic loft/extrude/revolve/patch/thicken/ca
   if (closedLoft.ok) {
     assert.equal(checkBrep(partBreps(closedLoft.doc)[0].brep, { strict: true }).valid, true);
   }
+
+  // #5628: (1) subd_box level=3 (steps=3) convergence, strict B-Rep, and exact round-trip
+  const pod3Res = compileBarocad('subd_box pod3 size=[40, 28, 22] divs=1 level=3');
+  assert.equal(pod3Res.ok, true, pod3Res.ok ? '' : [...pod3Res.errors, ...pod3Res.kernelErrors].join('; '));
+  if (pod3Res.ok) {
+    const pod3Body = pod3Res.evalResult.bodies[0];
+    const pod3Brep = partBreps(pod3Res.doc)[0].brep;
+    assert.equal(pod3Body.subd?.steps, 3);
+    assert.equal(checkBrep(pod3Brep, { strict: true }).valid, true);
+    assert.ok(pod3Brep.faces.length > 67, `expected > 67 packed B-Rep faces at level=3, got ${pod3Brep.faces.length}`);
+    assert.ok((pod3Body.subd?.maxDeviation ?? Infinity) < 1e-3, `expected level=3 maxDev < 1e-3, got ${pod3Body.subd?.maxDeviation}`);
+    const pod3Dsl = decompileStudioDocToBarocad(pod3Res.doc);
+    assert.match(pod3Dsl, /\blevel=3\b/);
+    const pod3Rt = compileBarocad(pod3Dsl);
+    assert.equal(pod3Rt.ok, true, pod3Rt.ok ? '' : pod3Rt.errors.join('; '));
+    if (pod3Rt.ok) {
+      assert.equal(pod3Rt.evalResult.bodies[0].subd?.steps, 3);
+      assert.ok(Math.abs((pod3Rt.evalResult.bodies[0].volume ?? 0) - (pod3Body.volume ?? 0)) < 1e-6);
+    }
+  }
+
+  // #5628: (2) smooth=true rect -> circle -> rect surface_loft thicken across dir=out/in/both + tilted frame + round-trip
+  const rectCircVols: Record<string, number> = {};
+  for (const dir of ['out', 'in', 'both'] as const) {
+    const loftSrc = [
+      'sketch r1 on xy at=[0, 0, 0]:',
+      '  rect w=40 h=24',
+      'sketch c1 on xy at=[0, 0, 20]:',
+      '  circle r=18',
+      'sketch r2 on xy at=[0, 0, 40]:',
+      '  rect w=40 h=24',
+      'surface_loft fairing from [r1, c1, r2] smooth=true',
+      `thicken fairing t=1.5 dir=${dir}`,
+    ].join('\n');
+    const lRes = compileBarocad(loftSrc);
+    assert.equal(lRes.ok, true, `rect-circle loft dir=${dir} failed: ${lRes.ok ? '' : [...lRes.errors, ...lRes.kernelErrors].join('; ')}`);
+    if (!lRes.ok) continue;
+    assert.equal(lRes.kernelErrors.length, 0);
+    const lBrep = partBreps(lRes.doc)[0].brep;
+    assert.equal(checkBrep(lBrep, { strict: true }).valid, true);
+    const vol = lRes.evalResult.bodies[0].volume ?? 0;
+    rectCircVols[dir] = vol;
+    const lDsl = decompileStudioDocToBarocad(lRes.doc);
+    const lRt = compileBarocad(lDsl);
+    assert.equal(lRt.ok, true, `rect-circle loft dir=${dir} round-trip failed: ${lRt.ok ? '' : lRt.errors.join('; ')}`);
+    if (lRt.ok) {
+      assert.ok(Math.abs((lRt.evalResult.bodies[0].volume ?? 0) - vol) < 1e-4, `dir=${dir} round-trip vol drift`);
+    }
+  }
+  assert.ok(rectCircVols.out > rectCircVols.both && rectCircVols.both > rectCircVols.in, `expected out > both > in, got ${JSON.stringify(rectCircVols)}`);
+
+  // Off-origin & tilted orientation + thin 0.01 mm offset (previously folded triangle #303 at t=0.01 mm!)
+  const tiltedLoft = compileBarocad([
+    'sketch r1 on xy at=[50, -30, 10] rot=[15, -20, 30]:',
+    '  rect w=40 h=24',
+    'sketch c1 on xy at=[50, -30, 30] rot=[15, -20, 30]:',
+    '  circle r=18',
+    'sketch r2 on xy at=[50, -30, 50] rot=[15, -20, 30]:',
+    '  rect w=40 h=24',
+    'surface_loft fairing from [r1, c1, r2] smooth=true',
+    'thicken fairing t=1.5 dir=out',
+  ].join('\n'));
+  assert.equal(tiltedLoft.ok, true, tiltedLoft.ok ? '' : [...tiltedLoft.errors, ...tiltedLoft.kernelErrors].join('; '));
+  if (tiltedLoft.ok) {
+    assert.equal(checkBrep(partBreps(tiltedLoft.doc)[0].brep, { strict: true }).valid, true);
+  }
+  // Genuine excessive offset exceeding minimum curvature radius must still be refused!
+  const excessLoft = compileBarocad([
+    'sketch r1 on xy at=[0, 0, 0]:',
+    '  rect w=40 h=20',
+    'sketch c1 on xy at=[0, 0, 20]:',
+    '  circle r=14',
+    'sketch r2 on xy at=[0, 0, 40]:',
+    '  rect w=40 h=20',
+    'surface_loft fairing from [r1, c1, r2] smooth=true',
+    'thicken fairing t=1.5 dir=out',
+  ].join('\n'));
+  assert.equal(excessLoft.ok, false);
+  assert.match(excessLoft.kernelErrors.join('\n'), /OFFSET_FOLDS/);
 });
 
 test('Wave 5B structural frames (rect/round/ibeam/channel/angle, gusset, end_cap) & res.instances template metadata', () => {

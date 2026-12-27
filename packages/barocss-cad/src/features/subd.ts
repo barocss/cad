@@ -44,8 +44,8 @@ export interface SubdCage {
 }
 export interface SubdOptions {
   readonly id?: string;
-  /** SD2: at least this many Catmull–Clark steps where the cage is not regular (1 or 2): two make the caps a quarter the area, nearer the limit, at four times the faces. */
-  readonly steps?: 1 | 2;
+  /** SD2: at least this many Catmull–Clark steps where the cage is not regular (1, 2, or 3): each step quarters cap area nearer the limit at four times the faces. */
+  readonly steps?: 1 | 2 | 3;
   /** Detect non-adjacent patch/triangle self-intersections on the converted NURBS B-Rep (default: true). */
   readonly checkSelfIntersection?: boolean;
   /** When true, throw a structured SubdError (`SELF_INTERSECTING_SUBD_SHELL`) if self-intersection is detected (default: false — reports warning). */
@@ -198,12 +198,22 @@ export function buildSubd(cage: SubdCage, options: SubdOptions = {}): SubdBuild 
     const caps = buildCaps(mesh, hi - lo), blocks = packBlocks(t, caps), sharpEdges = new Set<string>(), runs = new Map<string, EdgeRun[]>();
     return finalize({ brep: assemble(id, t, blocks, refined.labels, sharpEdges, runs), steps, caps, mesh, labels: refined.labels, sharpEdges, runs, cells: cellsOf(blocks), quads });
   };
-  reportStageProgress('SubD', 0, 2, 'Catmull–Clark refine');
+  const requestedSteps = options.steps ?? 1;
+  const totalStageSteps = requestedSteps === 3 ? 3 : 2;
+  reportStageProgress('SubD', 0, totalStageSteps, 'Catmull–Clark refine');
   let r = refine(first), steps = 1, mesh = polyMesh(r.cage);
   throwIfCancelled();
-  if (twoIrregular(mesh) || options.steps === 2) {
-    reportStageProgress('SubD', 1, 2, 'Catmull–Clark refine (step 2)');
+  if (twoIrregular(mesh) || requestedSteps >= 2) {
+    reportStageProgress('SubD', 1, totalStageSteps, 'Catmull–Clark refine (step 2)');
     r = refine(mesh, r.labels); steps = 2; mesh = polyMesh(r.cage);
+    throwIfCancelled();
+  }
+  if (requestedSteps >= 3) {
+    if (mesh.F.length * 4 > 100_000) {
+      throw new SubdError('CAPABILITY', `SubD steps=3 would produce ${mesh.F.length * 4} faces, exceeding the 100000 face limit`);
+    }
+    reportStageProgress('SubD', 2, 3, 'Catmull–Clark refine (step 3)');
+    r = refine(mesh, r.labels); steps = 3; mesh = polyMesh(r.cage);
     throwIfCancelled();
   }
   try { return finish(r, mesh, steps); }

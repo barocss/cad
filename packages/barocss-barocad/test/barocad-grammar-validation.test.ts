@@ -1473,7 +1473,7 @@ test('Wave 4 flex_pipe validation: taut length < chord, kink min_bend_r, wall bo
   }
 });
 
-test('Wave 5A surfaces & SubD validation: duplicate IDs/aliases, dimensions, bounds, closed/open sketch rules, and SubD steps=1|2 engine limit', () => {
+test('Wave 5A surfaces & SubD validation: duplicate IDs/aliases, dimensions, bounds, closed/open sketch rules, and SubD steps=1..3 limits', () => {
   const rejectedCases: readonly [string, RegExp][] = [
     ['surface_extrude s depth=10', /surface_extrude requires syntax/],
     ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=0', /positive finite depth/],
@@ -1504,8 +1504,9 @@ test('Wave 5A surfaces & SubD validation: duplicate IDs/aliases, dimensions, bou
     ['subd_box pod size=[10,10,10] divs=7', /integer in \[1\.\.6\]/],
     ['subd_box pod size=[10,10,10] divs=2.5', /integer in \[1\.\.6\]/],
     ['subd_box pod size=[10,10,10] divs=2mm', /Dimension mismatch/i],
-    ['subd_box pod size=[10,10,10] level=0', /level must be 1 or 2/],
-    ['subd_box pod size=[10,10,10] level=3', /SubdNode\.steps supports 1 \| 2 only/],
+    ['subd_box pod size=[10,10,10] level=0', /level must be 1, 2, or 3/],
+    ['subd_box pod size=[10,10,10] level=4', /level must be 1, 2, or 3/],
+    ['subd_box pod size=[10,10,10] level=2.5', /level must be 1, 2, or 3/],
     ['subd_box pod size=[10,10,10] level=1 steps=2', /not both/],
     ['subd_box pod size=[10,10,10]\nsubd_box pod size=[12,12,12]', /Duplicate body identifier "pod"/],
   ];

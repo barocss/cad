@@ -205,8 +205,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
       const plasticProblem = plasticFeatureFieldsProblem(node);
       if (plasticProblem) return { error: plasticProblem };
     }
-    if (record(node) && node.kind === 'subd' && Object.hasOwn(node, 'steps') && node.steps !== undefined && node.steps !== 1 && node.steps !== 2) {
-      return { error: 'SubD refinement steps must be 1 or 2.' };
+    if (record(node) && node.kind === 'subd' && Object.hasOwn(node, 'steps') && node.steps !== undefined && node.steps !== 1 && node.steps !== 2 && node.steps !== 3) {
+      return { error: 'SubD refinement steps must be 1, 2, or 3.' };
     }
   }
   const perpendicularProblem = savedPerpendicularProblem(o.nodes);

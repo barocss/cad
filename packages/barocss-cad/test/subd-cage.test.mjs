@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { subdBrep, checkBrep, brepMassProperties, validateCage, edgeLoop, edgeRing, moveVertices, selectionVertices, extrudeFaces, extrudeEdges, insertEdgeLoop, deleteFaces, fillHole, bridge, weldVertices, weldWithin, setCreases, mirrorCage, halfCage, keepOnPlane, cageTopology, SubdError } from '../dist/index.js';
+import { evaluateCadPart, subdBrep, checkBrep, brepMassProperties, validateCage, edgeLoop, edgeRing, moveVertices, selectionVertices, extrudeFaces, extrudeEdges, insertEdgeLoop, deleteFaces, fillHole, bridge, weldVertices, weldWithin, setCreases, mirrorCage, halfCage, keepOnPlane, cageTopology, SubdError } from '../dist/index.js';
+import { buildSubd } from '../dist/features/subd.js';
 
 // SD3 (R8.1, D80): the cage's topology and edits as pure functions. Every edit keeps the cage a valid manifold and the
 // kernel builds it; exact answers where there are closed ones (the all-creased cube, the mirror, the bridge's genus).
@@ -134,4 +135,38 @@ test('mirror across X: a half box (open on the plane) and its mirror are exactly
   const back = mirrorCage(halfCage(whole, 'x'), 'x');
   assert.ok(Math.abs(vol(back) / vol(whole) - 1) < 1e-12);
   assert.throws(() => halfCage(box([-10, 0, 0], [20, 10, 10], [1, 1, 1]), 'x'), e => e instanceof SubdError && /crosses the X plane/.test(e.message));
+});
+
+test('SubD steps=3 (#5628): refines cube to 384 quads with strict watertight B-Rep, monotonic maxDeviation reduction, and invalid steps refusal', () => {
+  const built3 = buildSubd(CUBE, { steps: 3 });
+  assert.equal(built3.steps, 3);
+  assert.equal(built3.quads.faces.length, 384, 'cube refined 3 times must have 6 * 4^3 = 384 quads');
+  assert.equal(checkBrep(built3.brep, { strict: true }).valid, true);
+
+  const docOf = (features) => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, id: 'subd5628', features });
+  const byStep = {};
+  for (const steps of [1, 2, 3]) {
+    const out = evaluateCadPart(docOf([{ id: `c${steps}`, kind: 'subd', cage: CUBE, steps }])).outputs[0];
+    assert.equal(out.subd?.steps, steps);
+    const chk = checkBrep(out.brep, { strict: true });
+    assert.equal(chk.valid, true, `steps=${steps} invalid: ${chk.issues.join('; ')}`);
+    byStep[steps] = {
+      faces: out.brep.faces.length,
+      maxDev: out.subd?.maxDeviation ?? Infinity,
+      vol: brepMassProperties(out.brep, 1).volume,
+    };
+  }
+  assert.ok(byStep[3].faces > byStep[2].faces && byStep[2].faces > byStep[1].faces);
+  assert.ok(byStep[3].maxDev < byStep[2].maxDev / 3, `steps=3 maxDev ${byStep[3].maxDev} must drop >3x vs steps=2 ${byStep[2].maxDev}`);
+  assert.ok(byStep[2].maxDev < byStep[1].maxDev / 3, `steps=2 maxDev ${byStep[2].maxDev} must drop >3x vs steps=1 ${byStep[1].maxDev}`);
+  assert.ok(Math.abs(byStep[3].vol - byStep[2].vol) < 0.05 && byStep[3].vol > 0);
+  // Bounding box of 10x10x10 cube smoothed 3 times must remain strictly inside [0, 10]^3 and symmetric around 5
+  const xs = built3.brep.vertices.map(v => v.point[0]);
+  assert.ok(Math.min(...xs) > 0 && Math.max(...xs) < 10 && Math.abs((Math.min(...xs) + Math.max(...xs)) - 10) < 1e-6);
+  for (const bad of [0, 4, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => evaluateCadPart(docOf([{ id: 'bad', kind: 'subd', cage: CUBE, steps: bad }])),
+      /steps must be 1, 2, or 3/,
+    );
+  }
 });

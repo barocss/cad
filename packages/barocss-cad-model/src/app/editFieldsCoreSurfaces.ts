@@ -50,7 +50,11 @@ const BLEND_SURFACE_CONTINUITY_OPTIONS = [
 ] as const;
 const NETWORK_SURFACE_MODE_OPTIONS = [{ value: 'smooth', label: 'Smooth (G2)' }, { value: 'ruled', label: 'Ruled (C0)' }] as const;
 const BLEND_SURFACE_TOGGLE_OPTIONS = [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }] as const;
-const SUBD_STEPS_OPTIONS = [{ value: '1', label: '1 step (standard)' }, { value: '2', label: '2 steps (finer G1 caps)' }] as const;
+const SUBD_STEPS_OPTIONS = [
+  { value: '1', label: '1 step (standard)' },
+  { value: '2', label: '2 steps (finer G1 caps)' },
+  { value: '3', label: '3 steps (ultra-fine G1 caps)' },
+] as const;
 const POINT_CLOUD_COLORMAP_OPTIONS = [
   { value: 'turbo', label: 'Turbo' },
   { value: 'viridis', label: 'Viridis' },
@@ -522,6 +526,7 @@ export function editFieldsCoreSurfaces(
           const cur = self<typeof node>(n);
           const next = { ...cur };
           if (value === '2') next.steps = 2;
+          else if (value === '3') next.steps = 3;
           else delete next.steps;
           return replace(n, i, next);
         },

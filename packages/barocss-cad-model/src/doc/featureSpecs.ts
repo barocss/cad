@@ -156,7 +156,7 @@ export const SPECS: Record<string, Spec> = {
   'face-thread': { parent: 'ref', face: 'text', 'mode?': 'enum:cosmetic|modeled', 'designation?': 'text', 'pitch?': 'dim', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'dim', 'clearance?': 'num', 'hand?': 'enum:left|right', 'flankAngle?': 'dim', 'toleranceClass?': 'text', 'startOffset?': 'dim' },
   'face-knurl': { parent: 'ref', face: 'text', 'pattern?': 'enum:diamond|straight|diagonal-right|diagonal-left', 'mode?': 'enum:raised|cut', 'count?': 'num', 'depth?': 'dim', 'helixAngle?': 'num', 'length?': 'dim', 'startOffset?': 'dim', 'end?': 'enum:+|-' },
   thread: { diameter: 'pos', pitch: 'pos', center: 'dim2', seat: 'num', 'length?': 'pos', 'hex?': 'any', 'form?': 'enum:helical|faceted', 'flankAngle?': 'dim', 'toleranceClass?': 'text', 'startOffset?': 'dim', 'made?': 'any' },
-  subd: { name: 'text', cage: 'any', 'steps?': 'enum:1|2', 'mirror?': 'enum:x|y|z', 'made?': 'any' },
+  subd: { name: 'text', cage: 'any', 'steps?': 'enum:1|2|3', 'mirror?': 'enum:x|y|z', 'made?': 'any' },
   worm: { starts: 'positive-index', form: 'enum:ZI|ZA', length: 'dim', 'bore?': 'dim', 'thicknessReduction?': 'dim', 'mesh?': 'any', 'module?': 'dim', 'diameter?': 'dim', 'hand?': 'enum:right|left', 'center?': 'dim2', 'from?': 'num', 'rotation?': 'num', generator: 'enum:worm@0' },
   bolt: { size: 'text', length: 'dim', 'head?': 'enum:hex|socket|button', 'modelled?': 'bool', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num', 'made?': 'any' },
   nut: { size: 'text', 'modelled?': 'bool', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num', 'made?': 'any' },

@@ -241,7 +241,7 @@ export function tryDecompileSurfaceOrSubdNode(
       at[2] + detected.center[2],
     ];
     const divsArg = detected.divs !== 1 ? ` divs=${detected.divs}` : '';
-    const levelArg = node.steps === 2 ? ' level=2' : '';
+    const levelArg = node.steps === 2 || node.steps === 3 ? ` level=${node.steps}` : '';
     lines.push(
       `subd_box ${id} size=${fmtVec3(detected.size)}${divsArg}${levelArg}${transformSuffix(rot, finalAt)}${suffix}`,
     );
