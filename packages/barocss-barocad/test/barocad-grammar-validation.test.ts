@@ -1324,3 +1324,55 @@ hole b1 d=6 through=true at=[8,0,10] cb_d=12 cb_depth=4
 `);
   assert.equal(validHoles.ok, true, validHoles.ok ? '' : validHoles.errors.join('; '));
 });
+
+test('Wave 1 mechanical elements validation: duplicate IDs, dimensions, bounds, and wrapper-transform alignment guards', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    // Duplicate body IDs
+    ['bearing b code="608"\nbearing b code="608"', /Duplicate body identifier "b"/],
+    ['shaft s steps=[[10, 20]]\nshaft s steps=[[10, 20]]', /Duplicate body identifier "s"/],
+    ['bevel_gear g teeth=18 mate_teeth=24 module=2\nbevel_gear g teeth=18 mate_teeth=24 module=2', /Duplicate body identifier "g"/],
+    ['worm_wheel w teeth=24 module=2 starts=1\nworm_wheel w teeth=24 module=2 starts=1', /Duplicate body identifier "w"/],
+    ['worm_wheel ww teeth=24 module=2 starts=1\nworm wm module=2 starts=1 length=20 wheel=ww\nworm wm module=2 starts=1 length=20 wheel=ww', /Duplicate body identifier "wm"/],
+    ['bolt b size="M6" length=20\nbolt b size="M6" length=20', /Duplicate body identifier "b"/],
+    ['nut n size="M6"\nnut n size="M6"', /Duplicate body identifier "n"/],
+    ['cam c base_r=18 lift=6 h=8\ncam c base_r=18 lift=6 h=8', /Duplicate body identifier "c"/],
+
+    // Dimension mismatches
+    ['bearing b od=30deg id=10 w=8', /Dimension mismatch/i],
+    ['shaft s steps=[[10deg, 20]]', /Dimension mismatch/i],
+    ['bevel_gear g teeth=18 mate_teeth=24 module=2deg', /Dimension mismatch/i],
+    ['bevel_gear g teeth=18 mate_teeth=24 module=2 pressure_angle=20mm', /Dimension mismatch/i],
+    ['worm_wheel w teeth=24 module=2deg starts=1', /Dimension mismatch/i],
+    ['bolt b size="M6" length=20deg', /Dimension mismatch/i],
+    ['cam c base_r=18deg lift=6 h=8', /Dimension mismatch/i],
+
+    // Bounds & required fields
+    ['bearing b code="9999"', /Unknown ISO bearing code/],
+    ['bearing b code="608" od=30', /cannot be combined/],
+    ['bearing b code="608" chamfer=0.5', /cannot be combined/],
+    ['bearing b od=10 id=20 w=8', /0 < id < od/],
+    ['bearing b code="608" step=1', /step\/against require shaft=/],
+    ['shaft s steps=[[10, 20], [10, 20]]', /identical diameter/],
+    ['bevel_gear g teeth=18 mate_teeth=24 module=2 pressure_angle=45', /\[12, 35\]/],
+    ['worm_wheel w teeth=12 module=2 starts=1', /\[18, 200\]/],
+    ['worm wm module=2 starts=1 length=20', /requires wheel=/],
+    ['worm_wheel ww teeth=24 module=2 starts=1\nworm wm module=2 starts=1 length=20 wheel=ww form=ZI', /form=ZI cannot mesh with throated worm_wheel/],
+    ['worm_wheel ww teeth=24 module=2 starts=1\nworm wm module=3 starts=1 length=20 wheel=ww', /does not match wheel/],
+    ['bolt b size="M99" length=20', /Unsupported bolt size/],
+    ['bolt b size="M6" length=20 head=socket modelled=true', /only supported for head=hex/],
+    ['nut n size="M7"', /Unsupported nut size/],
+    ['cam c base_r=10 lift=6 h=8 bore=19', /less than 1 mm rim/],
+    ['cam c base_r=18 lift=6 h=8 follower=flat roller=3', /cannot be combined with follower=flat/],
+
+    // Non-Z wrapper-transform alignment guards (zero silent misalignment!)
+    ['shaft s steps=[[8, 18], [14, 12], [8, 18]] axis=x\nbearing b code="608" shaft=s step=1 against=end', /non-Z axis\/rot wrapper transforms/],
+    ['bevel_gear g1 teeth=18 mate_teeth=24 module=2 axis=x\nbevel_gear g2 teeth=24 mate_teeth=18 module=2 mate=g1', /non-Z axis\/rot wrapper transforms/],
+    ['worm_wheel ww teeth=24 module=2 starts=1 axis=x\nworm wm module=2 starts=1 length=20 wheel=ww', /non-Z axis\/rot wrapper transforms/],
+  ];
+
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});

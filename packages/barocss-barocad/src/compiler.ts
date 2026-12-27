@@ -7,6 +7,7 @@ import {
 import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import { buildCompiledGearsList, solveGearAndRackPhases } from './compiler/gearRackPhaseSolver.js';
 import { emitGeometryLines, type GeometryEmitterState } from './compiler/geometryScopeEmitter.js';
+import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js';
 import {
   buildBarocadDownloadFilename,
   extractBarocadBlock,
@@ -59,9 +60,10 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const emittedBodies = new Map<string, BodyRecord>();
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
   const pendingRacksByExtrudeIdx = new Map<number, PendingRackPrim>();
+  const bearingRowsMap = new Map<string, BarocadBearingRow>();
   const partsList: string[] = [];
 
-  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap);
+  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap);
 
   // Pass 1: Partition top-level statements, render/study blocks, parts, subassemblies, repeats, mates, and places.
   const partitioned = partitionBarocadSourceLines(source, errors);
@@ -78,6 +80,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     emittedBodies,
     pendingGearsByExtrudeIdx,
     pendingRacksByExtrudeIdx,
+    bearingRowsMap,
     errors,
     sliceCtx,
   };
@@ -125,6 +128,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const base = emptyDoc();
   base.parameters = { ...paramEnv };
   base.nodes = nodes;
+  if (bearingRowsMap.size > 0) {
+    base.bearings = { version: 1, rows: [...bearingRowsMap.values()] };
+  }
   const doc = prefixDoc(base, nodes.length);
 
   const { expectedBodyCount, renderSpec } = attachBodiesRenderAndMatesToDoc(
