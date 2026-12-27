@@ -241,6 +241,7 @@ export interface DecompileTransformContext {
   readonly folded: Set<number>;
   readonly bodyIdOfNode: Map<number, string>;
   readonly partPrefixToBodyId: Map<string, string>;
+  readonly partPrefixToBodyIds: Map<string, string[]>;
   readonly threadOpByBoolNodeIdx: ReadonlyMap<number, DecompiledThreadOpSpec>;
   foldTransformChain(startIdx: number): {
     terminalIdx: number;
@@ -271,6 +272,15 @@ export function createDecompileTransformContext(
   const folded = new Set<number>();
   const bodyIdOfNode = new Map<number, string>();
   const partPrefixToBodyId = new Map<string, string>();
+  const partPrefixToBodyIds = new Map<string, string[]>();
+  const pushPrefixBodyId = (prefix: string, id: string): void => {
+    const existing = partPrefixToBodyIds.get(prefix);
+    if (!existing) {
+      partPrefixToBodyIds.set(prefix, [id]);
+    } else if (!existing.includes(id)) {
+      existing.push(id);
+    }
+  };
   const threadOpByBoolNodeIdx = new Map<number, DecompiledThreadOpSpec>();
 
   const tryExtractThreadTool = (
@@ -461,6 +471,7 @@ export function createDecompileTransformContext(
       if (!partPrefixToBodyId.has(bodyMeta.name)) {
         partPrefixToBodyId.set(bodyMeta.name, id);
       }
+      pushPrefixBodyId(bodyMeta.name, id);
       let searchFrom = 0;
       while (true) {
         const dotIdx = bodyMeta.name.indexOf('.', searchFrom);
@@ -469,6 +480,7 @@ export function createDecompileTransformContext(
         if (!partPrefixToBodyId.has(prefix)) {
           partPrefixToBodyId.set(prefix, id);
         }
+        pushPrefixBodyId(prefix, id);
         searchFrom = dotIdx + 1;
       }
     }
@@ -494,6 +506,7 @@ export function createDecompileTransformContext(
     folded,
     bodyIdOfNode,
     partPrefixToBodyId,
+    partPrefixToBodyIds,
     threadOpByBoolNodeIdx,
     foldTransformChain,
     appearanceSuffixFor,

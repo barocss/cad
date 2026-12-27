@@ -1,7 +1,12 @@
-import type { MemberSection, ModelNode } from '@barocss/cad-model/doc';
-import { fmtNum, fmtVec3, numDim, transformSuffix } from './transformFolding.js';
+import { bodyKey, type MemberSection, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { fmtNum, fmtVec3, numDim, sanitizeId, transformSuffix } from './transformFolding.js';
 
 interface FrameDecompileContext {
+  readonly doc?: StudioDoc;
+  readonly nodes?: readonly ModelNode[];
+  readonly usedIds?: Set<string>;
+  readonly partPrefixToBodyId?: Map<string, string>;
+  readonly partPrefixToBodyIds?: Map<string, string[]>;
   readonly params: Readonly<Record<string, number>>;
   readonly bodyIdOfNode: Map<number, string>;
   readonly foldTransformChain: (idx: number) => {
@@ -78,7 +83,7 @@ export function tryDecompileFrameNode(
   ctx: FrameDecompileContext,
   lines: string[],
 ): boolean {
-  const { params, bodyIdOfNode, foldTransformChain, lookSuffixFor } = ctx;
+  const { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain, lookSuffixFor } = ctx;
 
   if (node.kind === 'frame') {
     if (node.follows || node.bends?.length || node.overrides?.length || node.trims?.length) {
@@ -87,7 +92,37 @@ export function tryDecompileFrameNode(
     const secArgs = formatFrameSectionArgs(node.section, params);
     if (!secArgs) return false;
     const { terminalIdx, rot, at } = foldTransformChain(i);
-    const { id, suffix } = lookSuffixFor(terminalIdx);
+    let id: string;
+    let suffix: string;
+    if (node.segments.length > 1 && doc && nodes && usedIds) {
+      const part0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
+      const part0Meta = doc.bodies?.[part0Key];
+      const baseName = part0Meta?.name ? part0Meta.name.replace(/_1$/, '') : undefined;
+      id = sanitizeId(baseName, usedIds, `body_${terminalIdx}`);
+      suffix = part0Meta?.color && /^#[0-9a-fA-F]{3,8}$/.test(part0Meta.color) ? ` color="${part0Meta.color}"` : '';
+      if (baseName) {
+        const pushId = (prefix: string): void => {
+          if (partPrefixToBodyId && !partPrefixToBodyId.has(prefix)) partPrefixToBodyId.set(prefix, id);
+          if (partPrefixToBodyIds) {
+            const arr = partPrefixToBodyIds.get(prefix);
+            if (!arr) partPrefixToBodyIds.set(prefix, [id]);
+            else if (!arr.includes(id)) arr.push(id);
+          }
+        };
+        pushId(baseName);
+        let searchFrom = 0;
+        while (true) {
+          const dotIdx = baseName.indexOf('.', searchFrom);
+          if (dotIdx <= 0) break;
+          pushId(baseName.slice(0, dotIdx));
+          searchFrom = dotIdx + 1;
+        }
+      }
+    } else {
+      const look = lookSuffixFor(terminalIdx);
+      id = look.id;
+      suffix = look.suffix;
+    }
     bodyIdOfNode.set(i, id);
     bodyIdOfNode.set(terminalIdx, id);
     const straightSegs: [number, number][] = [];

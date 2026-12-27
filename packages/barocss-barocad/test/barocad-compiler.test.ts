@@ -12,6 +12,7 @@ import { runStrictKernelBrepCheck } from '../src/benchmark.ts';
 import { tryComputeAnalyticTargetBounds } from '../src/compiler/threadAndTextModifiers.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
+  analyzeBarocadAssemblyClearance,
   buildBarocadDownloadFilename,
   compileBarocad,
   decompileStudioDocToBarocad,
@@ -6183,6 +6184,332 @@ test('Wave 5B structural frames (rect/round/ibeam/channel/angle, gusset, end_cap
     const totalA = twinFrame.evalResult.bodies.slice(0, 4).reduce((s, b) => s + (b.volume ?? 0), 0);
     const totalB = twinFrame.evalResult.bodies.slice(4, 8).reduce((s, b) => s + (b.volume ?? 0), 0);
     assert.ok(totalA > 1000 && Math.abs(totalA - totalB) < 1e-2, `twin frame LRU mismatch: ${totalA} vs ${totalB}`);
+  }
+});
+
+test('Assembly clearance & interference: clearance()/interference() check queries, analyzeBarocadAssemblyClearance, and round-trip parity', () => {
+  // 1. Disjoint (exact 2.50 mm gap), tight (0.25 mm), touching (0 / 0), overlapping (500 mm^3), contained (216 mm^3)
+  const cases: readonly {
+    name: string;
+    src: string;
+    minClr: number | null;
+    totVol: number;
+    hasInt: boolean;
+    statuses: readonly string[];
+    tol?: number;
+  }[] = [
+    {
+      name: 'disjoint_2p5',
+      src: [
+        'box a size=[10, 10, 10]',
+        'box b size=[10, 10, 10] at=[12.5, 0, 0]',
+        'check clearance(a, b) >= 2.5',
+        'check clearance(a, b) <= 2.501mm',
+        'check interference(a, b) == 0',
+      ].join('\n'),
+      minClr: 2.5,
+      totVol: 0,
+      hasInt: false,
+      statuses: ['clear'],
+    },
+    {
+      name: 'tight_0p25',
+      src: [
+        'box a size=[10, 10, 10]',
+        'box b size=[10, 10, 10] at=[10.25, 0, 0]',
+        'check clearance(a, b) >= 0.25mm',
+        'check interference(a, b) <= 0.01',
+      ].join('\n'),
+      minClr: 0.25,
+      totVol: 0,
+      hasInt: false,
+      statuses: ['tight'],
+    },
+    {
+      name: 'touching_0',
+      src: [
+        'box a size=[10, 10, 10]',
+        'box b size=[10, 10, 10] at=[10, 0, 0]',
+        'check clearance(a, b) == 0',
+        'check interference(a, b) == 0',
+      ].join('\n'),
+      minClr: 0,
+      totVol: 0,
+      hasInt: false,
+      statuses: ['touching'],
+    },
+    {
+      name: 'overlap_500',
+      src: [
+        'box a size=[10, 10, 10]',
+        'box b size=[10, 10, 10] at=[5, 0, 0]',
+        'check clearance(a, b) == 0',
+        'check interference(a, b) == 500',
+        'check interference(a, b) <= (1cm)^3',
+      ].join('\n'),
+      minClr: 0,
+      totVol: 500,
+      hasInt: true,
+      statuses: ['interference'],
+    },
+    {
+      name: 'contained_216',
+      src: [
+        'box a size=[10, 10, 10]',
+        'box b size=[6, 6, 6]',
+        'check interference(a, b) == 216',
+      ].join('\n'),
+      minClr: 0,
+      totVol: 216,
+      hasInt: true,
+      statuses: ['interference'],
+    },
+    {
+      name: 'hollow_cavity_ok',
+      src: [
+        'box outer size=[30, 30, 30]',
+        'shell outer t=2 open=none',
+        'box inner size=[10, 10, 10]',
+        'check clearance(outer, inner) >= 7.99',
+        'check interference(outer, inner) == 0',
+      ].join('\n'),
+      minClr: 8,
+      totVol: 0,
+      hasInt: false,
+      statuses: ['clear'],
+    },
+    {
+      name: 'coaxial_tube_pin_press',
+      src: [
+        'cylinder tube r=10 h=20',
+        'hole tube d=12 through=true at=[0, 0, 0]',
+        'cylinder pin r=6.5 h=20',
+        'check interference(tube, pin) > 390',
+        'check interference(tube, pin) < 395',
+      ].join('\n'),
+      minClr: 0,
+      totVol: Math.PI * (6.5 * 6.5 - 6 * 6) * 20,
+      hasInt: true,
+      statuses: ['interference'],
+      tol: 0.25,
+    },
+    {
+      name: 'l_shape_corner_disjoint',
+      src: [
+        'sketch ls on xy:',
+        '  polygon [[0,0],[30,0],[30,10],[10,10],[10,30],[0,30]]',
+        'extrude lbody from ls depth=10',
+        'box peg size=[10, 10, 10] at=[20, 20, 5]',
+        'check clearance(lbody, peg) >= 4.99',
+        'check interference(lbody, peg) == 0',
+      ].join('\n'),
+      minClr: 5,
+      totVol: 0,
+      hasInt: false,
+      statuses: ['clear'],
+    },
+    {
+      name: 'tilted_45_boxes',
+      src: [
+        'box a size=[10, 10, 10] rot=[0, 0, 45]',
+        'box b size=[10, 10, 10] at=[20, 0, 0] rot=[0, 0, 45]',
+        'check interference(a, b) == 0',
+      ].join('\n'),
+      minClr: 20 - 10 * Math.SQRT2,
+      totVol: 0,
+      hasInt: false,
+      statuses: ['clear'],
+    },
+    {
+      name: 'part_placed_prefix',
+      src: [
+        'part stem:',
+        '  cylinder s r=4 h=20',
+        'part housing:',
+        '  cylinder h r=10 h=20 at=[20, 0, 0]',
+        'place stem',
+        'place housing',
+        'check clearance(stem_1, housing_1) >= 5.99',
+        'check interference(stem_1, housing_1) <= 0.01',
+      ].join('\n'),
+      minClr: 6,
+      totVol: 0,
+      hasInt: false,
+      statuses: ['clear'],
+    },
+    {
+      name: 'single_body',
+      src: 'box only size=[10, 10, 10]',
+      minClr: null,
+      totVol: 0,
+      hasInt: false,
+      statuses: [],
+    },
+  ];
+
+  for (const tc of cases) {
+    const res = compileBarocad(tc.src);
+    assert.equal(res.ok, true, `${tc.name} failed: ${res.ok ? '' : [...res.errors, ...res.kernelErrors].join('; ')}`);
+    if (!res.ok) continue;
+    for (const c of res.checks) {
+      assert.equal(c.passed, true, `${tc.name} check failed: ${c.expr} (lhs=${c.lhs}, rhs=${c.rhs})`);
+    }
+    const rep = analyzeBarocadAssemblyClearance(res);
+    const tol = tc.tol ?? 1e-3;
+    if (tc.minClr === null) {
+      assert.equal(rep.minClearanceMm, null, `${tc.name} expected null minClearanceMm`);
+    } else {
+      assert.ok(rep.minClearanceMm !== null && Math.abs(rep.minClearanceMm - tc.minClr) <= tol, `${tc.name} minClr ${rep.minClearanceMm} vs ${tc.minClr}`);
+    }
+    assert.ok(Math.abs(rep.totalInterferenceVolumeMm3 - tc.totVol) <= tol, `${tc.name} totVol ${rep.totalInterferenceVolumeMm3} vs ${tc.totVol}`);
+    assert.equal(rep.hasInterference, tc.hasInt, `${tc.name} hasInterference`);
+    assert.deepEqual(rep.pairs.map((p) => p.status), tc.statuses, `${tc.name} statuses`);
+    if (tc.hasInt) assert.equal(rep.overlappingPairs.length, 1);
+
+    // Decompile -> recompile round-trip preserves clearance()/interference() checks
+    const dsl = decompileStudioDocToBarocad(res.doc);
+    const rt = compileBarocad(dsl);
+    assert.equal(rt.ok, true, `${tc.name} round-trip failed: ${rt.ok ? '' : rt.errors.join('; ')}`);
+    if (rt.ok) {
+      assert.equal(rt.checks.length, res.checks.length, `${tc.name} round-trip check count`);
+      for (let i = 0; i < res.checks.length; i++) {
+        assert.equal(rt.checks[i].passed, res.checks[i].passed, `${tc.name} round-trip check[${i}] passed`);
+        assert.ok(Math.abs(rt.checks[i].lhs - res.checks[i].lhs) <= 1e-3, `${tc.name} round-trip check[${i}] lhs ${rt.checks[i].lhs} vs ${res.checks[i].lhs}`);
+      }
+    }
+  }
+
+  // 2. Failing assertion records passed: false without failing compilation, and ignorePairs / custom tight threshold work
+  const failing = compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[5,0,0]\ncheck interference(a, b) <= 0.01');
+  assert.equal(failing.ok, true);
+  if (failing.ok) {
+    assert.equal(failing.checks.length, 1);
+    assert.equal(failing.checks[0].passed, false);
+    assert.ok(Math.abs(failing.checks[0].lhs - 500) < 1e-3);
+    const ignoredRep = analyzeBarocadAssemblyClearance(failing, { ignorePairs: [['a', 'b']] });
+    assert.equal(ignoredRep.pairs.length, 0);
+    assert.equal(ignoredRep.hasInterference, false);
+    assert.equal(ignoredRep.minClearanceMm, null);
+  }
+
+  // 3. Multi-body part-local check scoping + empty-mesh body skip guard
+  const multiBody = compileBarocad([
+    'part asm_unit:',
+    '  box p1 size=[10, 10, 10]',
+    '  box p2 size=[10, 10, 10] at=[14, 0, 0]',
+    '  check clearance(p1, p2) == 4',
+    'box far size=[10, 10, 10] at=[50, 0, 0]',
+    'place asm_unit as u',
+    'check clearance(u, far) >= 25.99',
+  ].join('\n'));
+  assert.equal(multiBody.ok, true, multiBody.ok ? '' : multiBody.errors.join('; '));
+  if (multiBody.ok) {
+    assert.ok(multiBody.checks.every((c) => c.passed), JSON.stringify(multiBody.checks));
+    const emptySynth = {
+      ...multiBody,
+      evalResult: {
+        ok: true as const,
+        bodies: multiBody.evalResult.bodies.map((b) => ({
+          ...b,
+          mesh: { ...b.mesh, indices: new Uint32Array(0) },
+        })),
+      },
+    };
+    const emptyRep = analyzeBarocadAssemblyClearance(emptySynth);
+    assert.equal(emptyRep.pairs.length, 0);
+    assert.equal(emptyRep.minClearanceMm, null);
+    assert.equal(emptyRep.hasInterference, false);
+  }
+
+  // 4. Critic regressions (#5634):
+  // (a) Multi-body part & nested subassembly checks expand ALL bodies (never collapsed to first body)
+  const multiInt = compileBarocad([
+    'part pair_a:',
+    '  box a1 size=[10, 10, 10] at=[0, 0, 0]',
+    '  box a2 size=[10, 10, 10] at=[100, 0, 0]',
+    'place pair_a as pa',
+    'box b2 size=[10, 10, 10] at=[105, 0, 0]',
+    'check interference(pa, b2) <= 0.01',
+  ].join('\n'));
+  assert.equal(multiInt.ok, true, multiInt.ok ? '' : multiInt.errors.join('; '));
+  if (multiInt.ok) {
+    assert.equal(multiInt.checks[0].passed, false);
+    assert.ok(Math.abs(multiInt.checks[0].lhs - 500) < 1e-3, `expected 500, got ${multiInt.checks[0].lhs}`);
+    const multiIntDsl = decompileStudioDocToBarocad(multiInt.doc);
+    assert.match(multiIntDsl, /interference\(.*\) \+ interference\(/);
+    const multiIntRt = compileBarocad(multiIntDsl);
+    assert.equal(multiIntRt.ok, true, multiIntRt.ok ? '' : multiIntRt.errors.join('; '));
+    if (multiIntRt.ok) {
+      assert.equal(multiIntRt.checks[0].passed, false);
+      assert.ok(Math.abs(multiIntRt.checks[0].lhs - 500) < 1e-3, `round-trip lost interference: ${multiIntRt.checks[0].lhs}`);
+    }
+  }
+
+  const nestedSub = compileBarocad([
+    'part blk:',
+    '  box b size=[10, 10, 10]',
+    'subassembly sub:',
+    '  place blk as first at=[0, 0, 0]',
+    '  place blk as second at=[90, 0, 0]',
+    'place sub as sub_1',
+    'box tgt size=[10, 10, 10] at=[120, 0, 0]',
+    'check clearance(sub_1, tgt) == 20mm',
+  ].join('\n'));
+  assert.equal(nestedSub.ok, true, nestedSub.ok ? '' : nestedSub.errors.join('; '));
+  if (nestedSub.ok) {
+    assert.equal(nestedSub.checks[0].passed, true);
+    assert.ok(Math.abs(nestedSub.checks[0].lhs - 20) < 1e-3, `expected 20, got ${nestedSub.checks[0].lhs}`);
+    const nestedDsl = decompileStudioDocToBarocad(nestedSub.doc);
+    assert.match(nestedDsl, /min\(clearance\(/);
+    const nestedRt = compileBarocad(nestedDsl);
+    assert.equal(nestedRt.ok, true, nestedRt.ok ? '' : nestedRt.errors.join('; '));
+    if (nestedRt.ok) {
+      assert.equal(nestedRt.checks[0].passed, true);
+      assert.ok(Math.abs(nestedRt.checks[0].lhs - 20) < 1e-3, `round-trip lost clearance: ${nestedRt.checks[0].lhs}`);
+    }
+  }
+
+  // (b) Scoped checks inside part: placed twice qualify doc.checks with instance prefixes
+  const scopedTwice = compileBarocad([
+    'part pair:',
+    '  box a size=[10, 10, 10]',
+    '  box b size=[10, 10, 10] at=[15, 0, 0]',
+    '  check clearance(a, b) == 5mm',
+    'place pair as p1',
+    'place pair as p2 at=[0, 40, 0]',
+  ].join('\n'));
+  assert.equal(scopedTwice.ok, true, scopedTwice.ok ? '' : scopedTwice.errors.join('; '));
+  if (scopedTwice.ok) {
+    assert.equal(scopedTwice.checks.length, 2);
+    assert.equal(scopedTwice.checks[0].expr, 'clearance(p1.a, p1.b) == 5mm');
+    assert.equal(scopedTwice.checks[1].expr, 'clearance(p2.a, p2.b) == 5mm');
+    const scopedRt = compileBarocad(decompileStudioDocToBarocad(scopedTwice.doc));
+    assert.equal(scopedRt.ok, true, scopedRt.ok ? '' : scopedRt.errors.join('; '));
+    if (scopedRt.ok) {
+      assert.equal(scopedRt.checks.length, 2);
+      assert.ok(scopedRt.checks.every((c) => c.passed && Math.abs(c.lhs - 5) < 1e-3));
+    }
+  }
+
+  // (c) Multi-member frame name preserved and remapped across decompile -> recompile check
+  const frameCheck = compileBarocad([
+    'frame f1 path=[[0,0,0],[200,0,0],[200,200,0]] profile=rect size=[20,20] wall=2 corner=miter',
+    'box b1 size=[20, 20, 20] at=[100, 0, 0]',
+    'check clearance(f1, b1) == 0mm',
+  ].join('\n'));
+  assert.equal(frameCheck.ok, true, frameCheck.ok ? '' : frameCheck.errors.join('; '));
+  if (frameCheck.ok) {
+    assert.equal(frameCheck.checks[0].passed, true);
+    assert.equal(frameCheck.checks[0].lhs, 0);
+    const frameDsl = decompileStudioDocToBarocad(frameCheck.doc);
+    assert.match(frameDsl, /^frame f1 /m);
+    assert.match(frameDsl, /check clearance\(f1, b1\) == 0mm/);
+    const frameRt = compileBarocad(frameDsl);
+    assert.equal(frameRt.ok, true, frameRt.ok ? '' : frameRt.errors.join('; '));
+    if (frameRt.ok) {
+      assert.equal(frameRt.checks[0].passed, true);
+      assert.equal(frameRt.checks[0].lhs, 0);
+    }
   }
 });
 

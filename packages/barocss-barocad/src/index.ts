@@ -54,4 +54,11 @@ export {
 export { decompileStudioDocToBarocad } from './decompiler.js';
 export { verifyBarocadScript } from './benchmark.js';
 export { verifyBarocadRoundTripFixedPoint, verifyStepClosedShellManifoldText } from './verifier.js';
+export {
+  analyzeBarocadAssemblyClearance,
+  type AssemblyClearanceOptions,
+  type AssemblyClearanceReport,
+  type AssemblyPairClearance,
+  type BarocadClearanceStatus,
+} from './assemblyClearance.js';
 export { BAROCAD_SYSTEM_PROMPT } from './prompt.js';

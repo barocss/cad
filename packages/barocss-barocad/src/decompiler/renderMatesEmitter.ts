@@ -212,12 +212,46 @@ export function emitDecompiledMates(
 export function emitDecompiledChecks(
   doc: StudioDoc,
   lines: string[],
+  usedIds?: ReadonlySet<string>,
+  partPrefixToBodyId?: ReadonlyMap<string, string>,
+  partPrefixToBodyIds?: ReadonlyMap<string, readonly string[]>,
 ): void {
   if (!doc.checks || doc.checks.length === 0) return;
+  const resolveRefs = (raw: string): readonly string[] => {
+    const trimmed = raw.trim();
+    if (usedIds?.has(trimmed)) return [trimmed];
+    const multi = partPrefixToBodyIds?.get(trimmed);
+    if (multi && multi.length > 0) return multi;
+    const mapped = partPrefixToBodyId?.get(trimmed);
+    if (mapped) return [mapped];
+    const sanitized = trimmed
+      .replace(/[^A-Za-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (sanitized && usedIds?.has(sanitized)) return [sanitized];
+    return [trimmed];
+  };
+  const remapAssemblyCalls = (expr: string): string =>
+    expr.replace(/\b(clearance|interference)\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)/gi, (_m, fn: string, a: string, b: string) => {
+      const fnLower = fn.toLowerCase();
+      const refsA = resolveRefs(a);
+      const refsB = resolveRefs(b);
+      const pairs: [string, string][] = [];
+      for (const ra of refsA) {
+        for (const rb of refsB) {
+          if (ra !== rb) pairs.push([ra, rb]);
+        }
+      }
+      if (pairs.length === 0) return `${fnLower}(${refsA[0]}, ${refsB[0]})`;
+      if (pairs.length === 1) return `${fnLower}(${pairs[0][0]}, ${pairs[0][1]})`;
+      if (fnLower === 'clearance') {
+        return pairs.reduce((acc, [ra, rb]) => (acc ? `min(${acc}, clearance(${ra}, ${rb}))` : `clearance(${ra}, ${rb})`), '');
+      }
+      return `(${pairs.map(([ra, rb]) => `interference(${ra}, ${rb})`).join(' + ')})`;
+    });
   const checkLines: string[] = [];
   for (const chk of doc.checks) {
     if (typeof chk.expr === 'string' && chk.expr.trim().length > 0) {
-      checkLines.push(`check ${chk.expr.trim()}`);
+      checkLines.push(`check ${remapAssemblyCalls(chk.expr.trim())}`);
     }
   }
   if (checkLines.length > 0) {
