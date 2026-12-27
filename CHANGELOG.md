@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.127] - 2026-12-28
+
+### Added (`@barocss/gpu`, `scripts`)
+- **Motion Keyframe Strip & Kinematic Telemetry in `barocad:gpu-verify` (#5686)**: Added `--motion` keyframe strip rendering (`motion-contact-sheet.png`) and kinematic interference telemetry to `pnpm barocad:gpu-verify`.
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`)
+- **G1 Multi-Span Open Sweeps & UV Boundary Bisection (#5693, closes #5689)**: Split G1 multi-span open sweeps at `mult >= degree` knots and guarded UV boundary iso-line bisection (`nonManifold=18 -> 0`, `450×` volume accuracy, `4×` lighter mesh on multi-90° hollow `pipe bend_r`).
+- **Exact Rational Circle Sections in `surface_sweep + thicken` (#5692, closes #5687)**: Preserved exact rational 2-semicircle sections in `surface_sweep + thicken` (`1,388` mesh faces `3.9s` → `16` exact B-Rep faces `0.4s`).
+- **`chamfer`/`fillet` Edge Filters & Unplaced `subassembly` Aliases (#5690, closes #5688)**: Preserved `edges=top` and explicit `edges=[...]` filters across `subDoc` remap and sanitized unplaced `subassembly` dotted aliases.
+
+### Performance (`@barocss/cad`)
+- **`@barocss/cad/api#part` Bundle Headroom (#5694)**: Reclaimed `-3.2 KB` gzip headroom (`1331.6 / 1335.0 KB`) via solver, Boehm, and helper deduplication.
+
 ## [0.5.126] - 2026-12-27
 
 ### Added (`@barocss/barocad`, `@barocss/cad`)
