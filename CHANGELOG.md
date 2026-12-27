@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.124] - 2026-12-27
+
+### Added (`@barocss/cad`, `@barocss/cad-model`, `@barocss/barocad`)
+- **Diagonal/Side-Wall `rib` & `vent pattern=grid` (#5638, closes #5617)**: Extended plastic `rib` support to diagonal and side-wall ribs and added `vent pattern=grid` cutouts.
+- **`SubdNode.steps=3` & Smooth `rect->circle->rect` `surface_loft` Outward `thicken` (#5641, closes #5628)**: Expanded Catmull-Clark SubD subdivision limit to `steps=3` and enabled outward `thicken` on smooth `rect->circle->rect` surface lofts.
+
+### Fixed (`@barocss/barocad`)
+- **`frame` Material, Prompt Parity, `maxDistanceMm` AABB Cutoff, and Non-Finite Clearance (#5640, closes #5636)**: Resolved `frame` material propagation, updated prompt parity, added AABB distance cutoff (`maxDistanceMm`) to `analyzeBarocadAssemblyClearance`, and guarded non-finite `minDist`.
+
 ## [0.5.123] - 2026-12-27
 
 ### Added (`@barocss/barocad`, `@barocss/cad-model`, `@barocss/cad-parts`)
