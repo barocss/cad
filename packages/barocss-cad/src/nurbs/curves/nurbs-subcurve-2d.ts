@@ -1,7 +1,7 @@
 // Layer-1 2D NURBS / B-spline utilities: evaluation, exact derivatives, Gauss-Legendre moments,
 // clamped cubic B-spline interpolation, and exact homogeneous Boehm knot insertion / splitting.
 
-import { bsplineBasisDersAtSpan, findSpan as findSpanCore } from '../../core/math.js';
+import { boehmInsertOnceND, bsplineBasisDersAtSpan, findSpan as findSpanCore } from '../../core/math.js';
 import { solveDenseLinearMulti } from '../../core/vec3.js';
 
 export type XY2 = readonly [number, number];
@@ -309,63 +309,60 @@ export function transformNurbs2(
       };
 }
 
-function solveLinear2D(A: number[][], B: [number, number][]): [number, number][] {
-  const res = solveDenseLinearMulti(A, B, 1e-14);
-  if (!res) throw new RangeError('Singular spline interpolation matrix');
-  return res.map(row => [row[0], row[1]]);
+export function interpolateCubicClampedND(
+  points: readonly (readonly number[])[],
+  params: readonly number[],
+  d0: readonly number[],
+  d1: readonly number[],
+  dim: number,
+  onTooFew: () => never,
+  onSingular: () => never,
+): { degree: 3; knots: number[]; controlPoints: number[][]; weights: number[] } {
+  const M = points.length - 1;
+  if (M < 1) onTooFew();
+  const n = M + 2;
+  const knots = [0, 0, 0, 0, ...params.slice(1, M), 1, 1, 1, 1];
+  const p0 = points[0].slice(0, dim);
+  const pLast = points[M].slice(0, dim);
+  const c0 = knots[4] / 3;
+  const c1 = (1 - knots[M + 2]) / 3;
+  const p1 = p0.map((v, d) => v + c0 * d0[d]);
+  const pPrev = pLast.map((v, d) => v - c1 * d1[d]);
+  if (M === 1) return { degree: 3, knots, controlPoints: [p0, p1, pPrev, pLast], weights: [1, 1, 1, 1] };
+  const inner = M - 1;
+  const A: number[][] = Array.from({ length: inner }, () => new Array<number>(inner).fill(0));
+  const rhs: number[][] = Array.from({ length: inner }, () => new Array<number>(dim).fill(0));
+  for (let k = 1; k < M; k++) {
+    const u = params[k], span = findSpan(n, 3, u, knots), N = basisFuns(span, u, 3, knots), r = k - 1;
+    const row = points[k].slice(0, dim);
+    for (let j = 0; j <= 3; j++) {
+      const idx = span - 3 + j, w = N[j];
+      if (!w) continue;
+      if (idx === 0) for (let d = 0; d < dim; d++) row[d] -= w * p0[d];
+      else if (idx === 1) for (let d = 0; d < dim; d++) row[d] -= w * p1[d];
+      else if (idx === n - 1) for (let d = 0; d < dim; d++) row[d] -= w * pPrev[d];
+      else if (idx === n) for (let d = 0; d < dim; d++) row[d] -= w * pLast[d];
+      else A[r][idx - 2] = w;
+    }
+    rhs[r] = row;
+  }
+  const mid = solveDenseLinearMulti(A, rhs, 1e-14);
+  if (!mid) onSingular();
+  const controlPoints = [p0, p1, ...mid, pPrev, pLast];
+  return { degree: 3, knots, controlPoints, weights: controlPoints.map(() => 1) };
 }
 
-/**
- * Clamped cubic B-spline interpolation with prescribed endpoint derivatives `d0, d1` (NURBS Book §9.2.2).
- * Produces `points.length + 2` poles and clamped knots `[0,0,0,0, params[1..M-1], 1,1,1,1]`.
- */
 export function interpolateCubicClamped2D(
   points: readonly XY2[],
   params: readonly number[],
   d0: XY2,
   d1: XY2,
 ): { degree: 3; knots: number[]; controlPoints: [number, number][]; weights: number[] } {
-  const M = points.length - 1;
-  if (M < 1) throw new RangeError('Cubic B-spline interpolation requires at least 2 points');
-  const n = M + 2;
-  const knots = [0, 0, 0, 0, ...params.slice(1, M), 1, 1, 1, 1];
-  const p0: [number, number] = [points[0][0], points[0][1]];
-  const pLast: [number, number] = [points[M][0], points[M][1]];
-  const p1: [number, number] = [p0[0] + (knots[4] / 3) * d0[0], p0[1] + (knots[4] / 3) * d0[1]];
-  const pPrev: [number, number] = [pLast[0] - ((1 - knots[M + 2]) / 3) * d1[0], pLast[1] - ((1 - knots[M + 2]) / 3) * d1[1]];
-  if (M === 1) {
-    return { degree: 3, knots, controlPoints: [p0, p1, pPrev, pLast], weights: [1, 1, 1, 1] };
-  }
-  const inner = M - 1;
-  const A: number[][] = Array.from({ length: inner }, () => new Array<number>(inner).fill(0));
-  const rhs: [number, number][] = Array.from({ length: inner }, () => [0, 0]);
-  for (let k = 1; k < M; k++) {
-    const u = params[k];
-    const span = findSpan(n, 3, u, knots);
-    const N = basisFuns(span, u, 3, knots);
-    const r = k - 1;
-    let tx = points[k][0];
-    let ty = points[k][1];
-    for (let j = 0; j <= 3; j++) {
-      const idx = span - 3 + j;
-      const w = N[j];
-      if (!w) continue;
-      if (idx === 0) { tx -= w * p0[0]; ty -= w * p0[1]; }
-      else if (idx === 1) { tx -= w * p1[0]; ty -= w * p1[1]; }
-      else if (idx === n - 1) { tx -= w * pPrev[0]; ty -= w * pPrev[1]; }
-      else if (idx === n) { tx -= w * pLast[0]; ty -= w * pLast[1]; }
-      else A[r][idx - 2] = w;
-    }
-    rhs[r] = [tx, ty];
-  }
-  const mid = solveLinear2D(A, rhs);
-  const controlPoints: [number, number][] = [p0, p1, ...mid, pPrev, pLast];
-  return {
-    degree: 3,
-    knots,
-    controlPoints,
-    weights: controlPoints.map(() => 1),
-  };
+  return interpolateCubicClampedND(
+    points, params, d0, d1, 2,
+    () => { throw new RangeError('Cubic B-spline interpolation requires at least 2 points'); },
+    () => { throw new RangeError('Singular spline interpolation matrix'); },
+  ) as { degree: 3; knots: number[]; controlPoints: [number, number][]; weights: number[] };
 }
 
 /** Insert a single knot `u` into a clamped 2D rational/non-rational NURBS curve (Boehm A5.1 in homogeneous 2D). */
@@ -375,27 +372,8 @@ function insertKnotOnceHomogeneous(
   hom: readonly [number, number, number][],
   u: number,
 ): { knots: number[]; hom: [number, number, number][] } {
-  const n = hom.length - 1;
-  let k = p;
-  for (let i = p; i <= n; i++) {
-    if (knots[i] <= u && u < knots[i + 1]) { k = i; break; }
-  }
-  const newKnots = [...knots.slice(0, k + 1), u, ...knots.slice(k + 1)];
-  const newHom: [number, number, number][] = new Array(n + 2);
-  for (let i = 0; i <= k - p; i++) newHom[i] = hom[i];
-  for (let i = k - p + 1; i <= k; i++) {
-    const denom = knots[i + p] - knots[i];
-    const alpha = denom > 0 ? (u - knots[i]) / denom : 0;
-    const prev = hom[i - 1];
-    const curr = hom[i];
-    newHom[i] = [
-      (1 - alpha) * prev[0] + alpha * curr[0],
-      (1 - alpha) * prev[1] + alpha * curr[1],
-      (1 - alpha) * prev[2] + alpha * curr[2],
-    ];
-  }
-  for (let i = k + 1; i <= n + 1; i++) newHom[i] = hom[i - 1];
-  return { knots: newKnots, hom: newHom };
+  const res = boehmInsertOnceND(p, knots, hom, u);
+  return { knots: res.knots, hom: res.poles };
 }
 
 function homToCurve(

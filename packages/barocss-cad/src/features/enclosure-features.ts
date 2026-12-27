@@ -23,7 +23,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { cross, dot, len, scale, sub, unit, addScaled, dotSub, dist2, clamp, len2, dot2, cross2, addScaled2, lineSeg2 } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, addScaled, dotSub, dist2, clamp, len2, dot2, cross2, addScaled2, lineSeg2, signedArea2D } from '../core/vec3.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Point } from '../types.js';
@@ -294,13 +294,7 @@ export function extractFaceLoops2D(
 
 /** Signed area of a 2D line+arc ring (>0 for CCW, <0 for CW). */
 export function ringSignedArea(ring: readonly CurveSegment2[]): number {
-  const pts = sampleRing(ring, Math.PI / 32);
-  let area = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length];
-    area += a[0] * b[1] - b[0] * a[1];
-  }
-  return area / 2;
+  return signedArea2D(sampleRing(ring, Math.PI / 32));
 }
 
 /** Ensure a ring is oriented CCW (positive signed area). */

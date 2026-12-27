@@ -10,8 +10,9 @@ import {
   surfaceEvaluatorInto,
   validateCurve,
   validateSurface,
+  boehmInsertOnceND,
 } from '../core/math.js';
-import { cross, dot, len, unit, dist, clamp, dir3, midpoint3, orthonormalBasis3, unitCross, subScaled } from '../core/vec3.js';
+import { dot, len, unit, dist, clamp, dir3, midpoint3, orthonormalBasis3, subScaled } from '../core/vec3.js';
 import { readFaceGeometry } from './analytic-surface.js';
 import type { AnalyticSurfaceDescriptor, Brep, BrepFace } from './brep-core.js';
 import { wholePatchTest } from './brep-mass-quadrature.js';
@@ -79,32 +80,9 @@ function countEqual(xs: readonly number[], v: number): number {
 
 function insertKnotCurveOnce(p: number, knots: number[], poles: H4[], u: number, fromLeft: boolean): { knots: number[]; poles: H4[] } {
   let k: number;
-  if (fromLeft) {
-    k = p;
-    while (k + 1 < poles.length && knots[k + 1] <= u) k++;
-  } else {
-    k = poles.length - 1;
-    while (k > p && knots[k] >= u) k--;
-  }
-  const nextPoles: H4[] = new Array(poles.length + 1);
-  for (let i = 0; i <= poles.length; i++) {
-    if (i <= k - p) {
-      nextPoles[i] = poles[i];
-    } else if (i > k) {
-      nextPoles[i] = poles[i - 1];
-    } else {
-      const den = knots[i + p] - knots[i];
-      const a = den > 0 ? (u - knots[i]) / den : 0;
-      const b = 1 - a;
-      const p0 = poles[i - 1], p1 = poles[i];
-      nextPoles[i] = [b * p0[0] + a * p1[0], b * p0[1] + a * p1[1], b * p0[2] + a * p1[2], b * p0[3] + a * p1[3]];
-    }
-  }
-  const nextKnots: number[] = new Array(knots.length + 1);
-  for (let i = 0; i <= k; i++) nextKnots[i] = knots[i];
-  nextKnots[k + 1] = u;
-  for (let i = k + 1; i < knots.length; i++) nextKnots[i + 1] = knots[i];
-  return { knots: nextKnots, poles: nextPoles };
+  if (fromLeft) { k = p; while (k + 1 < poles.length && knots[k + 1] <= u) k++; }
+  else { k = poles.length - 1; while (k > p && knots[k] >= u) k--; }
+  return boehmInsertOnceND(p, knots, poles, u, k);
 }
 
 interface CurveBezierSpan {

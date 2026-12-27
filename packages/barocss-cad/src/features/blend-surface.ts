@@ -3,10 +3,10 @@
 // NURBS transition surface bridging two open edge chains or two closed edge loops on one or two
 // bodies, matching adjacent face outward tangents and normal curvatures with adjustable Bulge 1/2.
 import { KernelError } from '../core/barocss-error.js';
-import { averagedKnots, curveDomain, evalBsplineBasisRow, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeSurface } from '../core/math.js';
+import { boehmInsertOnceND, curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateSurface, makeSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, dir3, neg, lenSq, clone3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, nurbsOf as surfaceOfFace, type Brep, type BrepFace, type BrepFaceInput, forEachFaceCoedge, isForward, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, nurbsOf as surfaceOfFace, type Brep, type BrepFace, type BrepFaceInput, forEachFaceCoedge, isForward, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   closestSurfacePointUV, curveTangentAt, fitSplinePoles3D, isoCurveFromGrid, normalizeBrepEdgeNames, solveLinear3D as solveLinear3DShared, surfaceFrameAt,
@@ -735,34 +735,10 @@ function insertKnotOnce(
   const n = poles.length;
   let k = degree;
   for (let i = degree; i < n; i++) {
-    if (uInsert >= knots[i] - 1e-14 && uInsert < knots[i + 1] - 1e-14) {
-      k = i;
-      break;
-    }
-    if (i === n - 1 && Math.abs(uInsert - knots[n]) <= 1e-14) {
-      k = n - 1;
-    }
+    if (uInsert >= knots[i] - 1e-14 && uInsert < knots[i + 1] - 1e-14) { k = i; break; }
+    if (i === n - 1 && Math.abs(uInsert - knots[n]) <= 1e-14) k = n - 1;
   }
-  const newKnots = new Array<number>(knots.length + 1);
-  for (let i = 0; i <= k; i++) newKnots[i] = knots[i];
-  newKnots[k + 1] = uInsert;
-  for (let i = k + 1; i < knots.length; i++) newKnots[i + 1] = knots[i];
-
-  const newPoles = new Array<Point>(n + 1);
-  for (let i = 0; i <= k - degree; i++) newPoles[i] = poles[i];
-  for (let i = k - degree + 1; i <= k; i++) {
-    const denom = knots[i + degree] - knots[i];
-    const alpha = denom > 1e-15 ? (uInsert - knots[i]) / denom : 0;
-    const pPrev = poles[i - 1];
-    const pCur = poles[i];
-    newPoles[i] = [
-      (1 - alpha) * pPrev[0] + alpha * pCur[0],
-      (1 - alpha) * pPrev[1] + alpha * pCur[1],
-      (1 - alpha) * pPrev[2] + alpha * pCur[2],
-    ];
-  }
-  for (let i = k; i < n; i++) newPoles[i + 1] = poles[i];
-  return { knots: newKnots, poles: newPoles };
+  return boehmInsertOnceND(degree, knots, poles, uInsert, k, 1e-15);
 }
 
 /** Extract an exact clamped sub-curve over [uA, uB] normalized to [0, 1] via Boehm knot insertion. */

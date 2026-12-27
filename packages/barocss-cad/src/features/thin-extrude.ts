@@ -1451,6 +1451,7 @@ function sectionPlaneZBounds(
 }
 
 /** Solve exact crossing height `s` for a drafted non-tangent line-arc parabolic seam against `sPlane`. */
+const failSteepDraft = (fail: (code: 'GEOMETRY', msg: string) => never): never => fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
 function solveLineArcPlaneCrossing(
   line: Extract<DraftProfileSeg, { kind: 'line' }>,
   arc: Extract<DraftProfileSeg, { kind: 'arc' }>,
@@ -1484,7 +1485,7 @@ function solveLineArcPlaneCrossing(
 
   if (sigma * k > 0) {
     if (alpha1 <= slopeTol) {
-      fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+      failSteepDraft(fail);
     }
   } else {
     const sCapR = -arc.radius / (sigma * k);
@@ -1559,7 +1560,7 @@ function boundDraftedObliquePlaneIntersection(
       const arc = built.segments[0] as Extract<ProfileSegment, { kind: 'arc' }>;
       const rhoMax = k * hNorm;
       if (rhoMax >= 1 - SLOPE_TOL) {
-        fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+        failSteepDraft(fail);
       }
       const sHit = (sPlane(arc.center[0], arc.center[1]) + arc.radius * hNorm) / (1 - rhoMax);
       sBound = Math.max(sBound, sHit);
@@ -1587,7 +1588,7 @@ function boundDraftedObliquePlaneIntersection(
         const l = profileLeftNormal(b, 'start');
         const rho = k * (-(hx * l[0] + hy * l[1]));
         if (rho >= 1 - SLOPE_TOL) {
-          fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+          failSteepDraft(fail);
         }
         sBound = Math.max(sBound, sStart / (1 - rho));
       } else if (a.kind === 'line' && b.kind === 'line') {
@@ -1603,7 +1604,7 @@ function boundDraftedObliquePlaneIntersection(
         const uy = ra[1] + da[1] * sAlong;
         const rho = k * (hx * ux + hy * uy);
         if (rho >= 1 - SLOPE_TOL) {
-          fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+          failSteepDraft(fail);
         }
         sBound = Math.max(sBound, sStart / (1 - rho));
       } else if (a.kind === 'arc' && b.kind === 'arc') {
@@ -1655,7 +1656,7 @@ function boundDraftedObliquePlaneIntersection(
         const hPhi = hx * Math.cos(ang) + hy * Math.sin(ang);
         const rho = sigma * k * hPhi;
         if (rho >= 1 - SLOPE_TOL) {
-          fail('GEOMETRY', 'outward draft angle is steeper than or parallel to the oblique to-object plane');
+          failSteepDraft(fail);
         }
         const s0Phi = sPlane(seg.center[0], seg.center[1]) + seg.radius * hPhi;
         if (s0Phi > 0) {

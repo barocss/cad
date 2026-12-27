@@ -1,4 +1,4 @@
-import { checkBrep, checkBrepStrict } from '../brep/brep-core.js';
+import { checkBrepStrict } from '../brep/brep-core.js';
 import { nonManifoldContactDiagnostic } from '../brep/boolean-geometry.js';
 import { buildBrokenReferenceDiagnostic } from '../brep/tnp-reference-diagnostics.js';
 import { expectOf } from './part-expect.js';
@@ -7,24 +7,21 @@ import { locateInRegion, segDistance, type XY } from '../brep/curved-arrangement
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { bindAuthoredPrismaticHole } from '../brep/authored-circle-nominal.js';
 import type { Point } from '../types.js';
-import { add, cross, dot, unit, addScaled, dotSub, neg, unitCross, dot2 } from '../core/vec3.js';
+import { dot, unit, addScaled, dotSub, neg, unitCross, dot2 } from '../core/vec3.js';
 import {
   analyzeHoleExitAcrossTargets,
   buildHoleSeatCutter,
   buildPlaneHalfSpaceSolid,
   isPointInsideBrep,
   resolveHoleBoundaryAlongAxis,
-  resolveOriginPlane,
   validateHoleSeatSpec,
   type HoleBoundarySpec,
   type HoleSeatSpec,
-  type OriginPlaneName,
 } from '../features/termination-helpers.js';
 import { isRecord, empty, brepOf, volumeOfSolid } from './part-runtime.js';
 import type {
   CadPartDim,
   CadPartPoint2,
-  CadPartPoint3,
   CadPartSketchPlane,
   CadPartFeature,
   Solid,
@@ -40,6 +37,7 @@ import {
   clearanceAbove,
   holeFaceGeometry,
   resolveHoleFace,
+  resolvePlaneOrPointBoundary,
   bounds,
   type Tools,
   frameOf,
@@ -160,27 +158,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       ? { type: 'countersink', diameter: csk, angle: cskAngle }
       : null;
 
-  const parseHoleBoundary = (raw: unknown, role: string): HoleBoundarySpec => {
-    if (!isRecord(raw)) return fail('INPUT', `${role} must be { plane }, { planeRef }, or { constructPoint }`);
-    const obj = raw as Record<string, unknown>;
-    if ('constructPoint' in obj && obj.constructPoint !== undefined) {
-      return { kind: 'point', point: xyz(obj.constructPoint as CadPartPoint3, `${role}.constructPoint`) };
-    }
-    if ('planeRef' in obj && obj.planeRef !== undefined) {
-      if (typeof obj.planeRef !== 'string' || !obj.planeRef) return fail('INPUT', `${role}.planeRef must be a feature id`);
-      const owner = ref(obj.planeRef, `${role}.planeRef`);
-      if (owner.part !== null || owner.result.kind !== 'plane') return fail('REFERENCE', `${role}.planeRef: ${obj.planeRef} is not a construction plane`);
-      const pf = (owner.result as Extract<Result, { kind: 'plane' }>).frame;
-      return { kind: 'plane', plane: { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]], xAxis: [pf.m[0], pf.m[3], pf.m[6]] } };
-    }
-    if ('plane' in obj && obj.plane !== undefined) {
-      const pl = obj.plane;
-      if (pl === 'xy' || pl === 'xz' || pl === 'yz') return { kind: 'plane', plane: resolveOriginPlane(pl as OriginPlaneName) };
-      const pf = frameOf(pl as CadPartSketchPlane, xyz, fail);
-      return { kind: 'plane', plane: { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]], xAxis: [pf.m[0], pf.m[3], pf.m[6]] } };
-    }
-    return fail('INPUT', `${role} must specify plane, planeRef, or constructPoint`);
-  };
+  const parseHoleBoundary = (raw: unknown, role: string): HoleBoundarySpec => resolvePlaneOrPointBoundary(raw, role, t);
 
   const fromBoundary: HoleBoundarySpec | null = f.fromObject === undefined ? null : parseHoleBoundary(f.fromObject, 'hole.fromObject');
   let toThrough = false;

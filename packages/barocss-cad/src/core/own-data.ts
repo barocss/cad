@@ -9,6 +9,8 @@ import type { KernelDiagnostic } from './barocss-error.js';
 
 import { makeDiagnostic } from './barocss-error.js';
 
+export const NURBS_CURVE_FIELDS: readonly string[] = ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights'];
+export const NURBS_SURFACE_FIELDS: readonly string[] = ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights'];
 export const OWN_VALUE_BUDGET_EXCEEDED = 'Own value/depth budget exceeded';
 export const FINITE_OWN_NUMBERS_REQUIRED = 'Finite own numbers are required';
 export const FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED = 'Finite represented own numbers are required';

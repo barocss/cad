@@ -1,5 +1,5 @@
 import { validateCurve, validateSurface } from '../core/math.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, NURBS_CURVE_FIELDS as CURVE_FIELDS, NURBS_SURFACE_FIELDS as SURFACE_FIELDS, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { isFrom, kernelRefusal, KernelError } from '../core/barocss-error.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { SectionRationalContext, SectionRational } from '../section-rational-internal.js';
@@ -23,8 +23,6 @@ export interface NativePositionFace {
   /** Exact mathematical L1 derivative bounds; no native D1 evaluator is certified. */
   readonly lipschitz: { readonly u: R; readonly v: R };
 }
-const CURVE_FIELDS = ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights'];
-const SURFACE_FIELDS = ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights'];
 const FACES = new WeakMap<NativePositionFace, NativePositionContext>();
 function fail(code: NativePositionCode, detail: string, cause?: unknown): never { throw kernelRefusal('native-position-binding', code, `Native position binding: ${detail}`, cause) as NativePositionError; }
 export function isNativePositionError(error: unknown): error is NativePositionError { try { return isFrom<NativePositionCode>(error, 'native-position-binding'); } catch { return false; } }

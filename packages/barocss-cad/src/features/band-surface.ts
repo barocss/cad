@@ -4,7 +4,7 @@
 // every pair becomes one exact ruled NURBS patch (the aligned rational ruled surface of section-knot-alignment.ts), and
 // the patches are one sheet body (band-sheet.ts). Nothing is approximated: splits are exact knot insertions, a common
 // degree is exact elevation, the parameter of each piece is an affine map to [0, 1]. `boundaryDeviation` measures it.
-import { curveEvaluator, surfaceEvaluator, makeCurve, makeSurface, validateCurve, validateSurface } from '../core/math.js';
+import { boehmInsertOnceND, curveEvaluator, surfaceEvaluator, makeCurve, makeSurface, validateCurve, validateSurface } from '../core/math.js';
 import { KernelError } from '../core/barocss-error.js';
 import { isFacetFace, type Brep, type BrepEdge } from '../brep/brep-core.js';
 import { bandSheetBrep } from '../brep/band-sheet.js';
@@ -81,13 +81,8 @@ function insertKnot(c: Piece, u: number): Piece {
   let k = -1, s = 0;
   for (let i = p; i <= n; i++) if (U[i] <= u && u < U[i + 1]) k = i;
   for (const x of U) if (x === u) s++;
-  const h: number[][] = [];
-  for (let i = 0; i <= n + 1; i++) {
-    if (i <= k - p) h.push([...c.h[i]]);
-    else if (i >= k - s + 1) h.push([...c.h[i - 1]]);
-    else { const al = (u - U[i]) / (U[i + p] - U[i]); h.push(c.h[i].map((x, j) => (1 - al) * c.h[i - 1][j] + al * x)); }
-  }
-  return { degree: p, knots: [...U.slice(0, k + 1), u, ...U.slice(k + 1)], h, ev: c.ev };
+  const res = boehmInsertOnceND(p, U, c.h, u, k, 0, s);
+  return { degree: p, knots: res.knots, h: res.poles, ev: c.ev };
 }
 /** The piece cut at `t` (strictly inside its domain), exactly: the part before and the part after, each on its own domain. */
 function cutPiece(c: Piece, t: number): [Piece, Piece] {

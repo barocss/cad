@@ -514,7 +514,7 @@ export function buildTwoGuidePolygonLoft(input: LoftInput, guides: NonNullable<L
   return finishTwoGuideLoft(id, name, lo, hi, n, ring, ringCurves, vertices, edges, faces, origin, polygonSliceIntegrals(rows, origin, hi.z - lo.z));
 }
 
-function polygonSliceIntegrals(rows: readonly Point[][], origin: Point, height: number): number[] {
+export function polygonSliceIntegrals(rows: readonly Point[][], origin: Point, height: number): number[] {
   const n = rows.length, integrals = Array<number>(10).fill(0), cubic = rows[0].length === 4, rule = cubic ? G7 : G5;
   rule.x.forEach((t, i) => {
     const bw = bernsteinWeights(cubic, t), z = t * height;

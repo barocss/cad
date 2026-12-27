@@ -1338,10 +1338,11 @@ function tryPerFacePolyhedralShell(
       const fk = fKey.get(f.id)!;
       const p = planes.get(f.id)!;
       const origLoop = loops.get(f.loops[0])!;
-      const corners = origLoop.coedges.map(cid => {
+      const loopPoints = (loop: typeof origLoop, mapPt: (vid: string) => Point) => loop.coedges.map(cid => {
         const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
-        return shiftedVertex.get(isForward(c) ? vs[0] : vs[1])!;
+        return mapPt(isForward(c) ? vs[0] : vs[1]);
       });
+      const corners = loopPoints(origLoop, vid => shiftedVertex.get(vid)!);
       const { surface, chart } = makePlanarFaceSurface(`${sat}_is_${fk}`, f, corners, p.n);
       const uses = origLoop.coedges.map(cid => {
         const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;

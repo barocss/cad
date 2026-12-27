@@ -1,5 +1,5 @@
 import { cadPartDimParameters, isCadPartDimExpr, isCadPartDimLinear, resolveCadPartDim } from './part-dim.js';
-import { BrepError, checkBrep, isFacetFace, type Brep, type BrepFace, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, isFacetFace, type Brep, type BrepFace, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { geometryScaleMM } from '../numeric-policy.js';
 import { LINEAGE_PART_FEATURE_KINDS, PATTERN_PART_FEATURE_KINDS, resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { sampleRing, type XY } from '../brep/curved-arrangement.js';
@@ -9,12 +9,12 @@ import type { PriorCircularCut, PriorCircularPattern } from './part-prior-circul
 import { planar, tessellateBrep } from '../brep/brep-tessellate.js';
 import { rayHit, triangleBvh } from '../mesh/triangle-bvh.js';
 import type { Point } from '../types.js';
-import { cross, dot, len, scale, unit, subScaled, dotSub, neg, len2, div3, reject3, clone3 } from '../core/vec3.js';
+import { cross, dot, len, scale, unit, dotSub, neg, len2, div3, reject3, clone3 } from '../core/vec3.js';
 import type { EndpointBeadFeature } from './part-registry.js';
 import { checkCosmeticThreadDiameter, parseThreadDesignation, type ParsedThreadDesignation } from '../features/thread-standards.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC, type KernelDiagnostic } from '../core/barocss-error.js';
-import type { ActiveSolidCandidate } from '../features/termination-helpers.js';
+import { resolveOriginPlane, type ActiveSolidCandidate, type ExtrudeFromSpec, type OriginPlaneName } from '../features/termination-helpers.js';
 import { CadPartError, CadPartLimits, isRecord, isMeshArray, empty, planarBrep, FACET_EXPLODE_TRIANGLES, facetLimit, setFacetLimit, profiling, setProfiling, rawBrepOf, brepOf, faceVertices } from './part-runtime.js';
 import type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartSketchPlane, CadPartFeature, CadPartDocument, CadPartErrorCode, CadPartOutput, CadPartSnapshot, Solid, Part, PatternStep, Result, Frame, CadPartEvaluationOptions } from './part-types.js';
 
@@ -795,6 +795,36 @@ export function rejectFacetedSolid(solid: Solid, detail: string, fail: Tools['fa
   if (solid.kind === 'brep' && solid.brep.faces.some(isFacetFace)) {
     fail('CAPABILITY', detail, MESH_FACE_CONVERT_DIAGNOSTIC);
   }
+}
+
+/** Parse a `{ plane }`, `{ planeRef }`, or `{ constructPoint }` termination/boundary spec. */
+export function resolvePlaneOrPointBoundary(
+  raw: unknown,
+  role: string,
+  t: Pick<Tools, 'xyz' | 'ref' | 'fail'>,
+): ExtrudeFromSpec {
+  const { xyz, ref, fail } = t;
+  if (!isRecord(raw)) return fail('INPUT', `${role} must be { plane }, { planeRef }, or { constructPoint }`);
+  const obj = raw as Record<string, unknown>;
+  if ('constructPoint' in obj && obj.constructPoint !== undefined) {
+    return { kind: 'point', point: xyz(obj.constructPoint as CadPartPoint3, `${role}.constructPoint`) };
+  }
+  if ('planeRef' in obj && obj.planeRef !== undefined) {
+    if (typeof obj.planeRef !== 'string' || !obj.planeRef) return fail('INPUT', `${role}.planeRef must be a feature id`);
+    const owner = ref(obj.planeRef, `${role}.planeRef`);
+    if (owner.part !== null || owner.result.kind !== 'plane') {
+      return fail('REFERENCE', `${role}.planeRef: ${obj.planeRef} is not a construction plane`);
+    }
+    const pf = (owner.result as Extract<Result, { kind: 'plane' }>).frame;
+    return { kind: 'plane', plane: { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]], xAxis: [pf.m[0], pf.m[3], pf.m[6]] } };
+  }
+  if ('plane' in obj && obj.plane !== undefined) {
+    const p = obj.plane;
+    if (p === 'xy' || p === 'xz' || p === 'yz') return { kind: 'plane', plane: resolveOriginPlane(p as OriginPlaneName) };
+    const pf = frameOf(p as CadPartSketchPlane, xyz, fail);
+    return { kind: 'plane', plane: { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]], xAxis: [pf.m[0], pf.m[3], pf.m[6]] } };
+  }
+  return fail('INPUT', `${role} must specify plane, planeRef, or constructPoint`);
 }
 
 /** Map a caught `BrepError` to a typed `CadPartError` via `fail(...)`, rethrowing non-Brep errors unchanged. */

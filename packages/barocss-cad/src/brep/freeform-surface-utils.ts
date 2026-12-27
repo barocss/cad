@@ -2,6 +2,7 @@
 // for freeform surface completion (Surface Patch, Ruled Surface, Trim/Extend, Boundary Fill).
 // Layer 2 (brep): imports only from core, numeric-policy, nurbs, intersect, and brep siblings.
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
+import { symmetricEigen3InPlace } from '../core/section-properties.js';
 import { averagedKnots, bsplineBasisDersAtSpan, curveDomain, curveEvaluator, evalBsplineBasisRow, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, solveDenseLinearMulti, solveFlatLinear, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, unitCross, midpoint3, div3, lenSq, reject3, clone3, lineSeg2 } from '../core/vec3.js';
 import { booleanTolerancesFromBase, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
@@ -16,7 +17,7 @@ import {
   type Curve3, type Cylinder, type GFace, type Nurbs, type P3, type Plane, type Surf,
 } from './analytic-surface.js';
 import { analyticCylinder, analyticPlane } from './analytic-descriptor.js';
-import { BrepError, buildBrep, checkBrep, lineCurve, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, isLineCurve, forEachFaceCoedge, brepEdgeMaps, brepGeometry, isForward, checkBrepStrict, brepOuterLoop, brepUse } from './brep-core.js';
+import { buildBrep, lineCurve, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, isLineCurve, forEachFaceCoedge, brepEdgeMaps, brepGeometry, isForward, checkBrepStrict, brepOuterLoop, brepUse } from './brep-core.js';
 
 export type BrepBodyInput = BrepBuildInput['bodies'][number];
 export type BrepEdgeInput = BrepBuildInput['edges'][number];
@@ -294,7 +295,6 @@ export function fitClampedCurve(
   const maxPoles = clamp(targetPoleCount ?? Math.min(24, points.length), 4, 64);
   const count = Math.min(maxPoles, points.length);
   const degree = Math.min(3, count - 1);
-  const knots = clampedUniformKnots(count, degree, 0, 1);
 
   if (count === points.length && points.length <= 64) {
     // Exact interpolation of all sample points using averaged interior knots.
@@ -415,37 +415,13 @@ export function fitBestPlane(points: readonly Point[]): { origin: Point; normal:
     xx += dx * dx; xy += dx * dy; xz += dx * dz;
     yy += dy * dy; yz += dy * dz; zz += dz * dz;
   }
-  // Jacobi iterations on 3x3 symmetric covariance matrix to get eigenvectors sorted ascending by eigenvalue.
-  const M = [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]];
-  const V = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-  for (let iter = 0; iter < 30; iter++) {
-    let p = 0, q = 1, maxOff = Math.abs(M[0][1]);
-    if (Math.abs(M[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(M[0][2]); }
-    if (Math.abs(M[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(M[1][2]); }
-    if (maxOff <= 1e-18 * Math.max(1, xx + yy + zz)) break;
-    const tau = (M[q][q] - M[p][p]) / (2 * M[p][q]);
-    const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
-    const c = 1 / Math.sqrt(1 + t * t);
-    const s = t * c;
-    const app = M[p][p], aqq = M[q][q], apq = M[p][q];
-    M[p][p] = app - t * apq;
-    M[q][q] = aqq + t * apq;
-    M[p][q] = M[q][p] = 0;
-    for (let r = 0; r < 3; r++) {
-      if (r === p || r === q) continue;
-      const mrp = M[r][p], mrq = M[r][q];
-      M[r][p] = M[p][r] = c * mrp - s * mrq;
-      M[r][q] = M[q][r] = s * mrp + c * mrq;
-    }
-    for (let r = 0; r < 3; r++) {
-      const vrp = V[r][p], vrq = V[r][q];
-      V[r][p] = c * vrp - s * vrq;
-      V[r][q] = s * vrp + c * vrq;
-    }
-  }
+  // Reuse shared 3x3 symmetric Jacobi eigensolver to obtain eigenvectors sorted ascending by eigenvalue.
+  const M = [xx, xy, xz, xy, yy, yz, xz, yz, zz];
+  const V = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  symmetricEigen3InPlace(M, V);
   const eigs = [0, 1, 2].map(k => ({
-    val: M[k][k],
-    vec: unit([V[0][k], V[1][k], V[2][k]]),
+    val: M[4 * k],
+    vec: unit([V[k], V[3 + k], V[6 + k]]),
   })).sort((a, b) => a.val - b.val);
   let normal = eigs[0].vec;
   if (newellLen > 1e-12) {

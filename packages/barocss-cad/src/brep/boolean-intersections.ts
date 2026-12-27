@@ -352,15 +352,9 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
     // by bisection: RB K9, D187, #5110. grazeCrossings already skips runs where both adjacent samples stay within tol
     // of the line, so a cut running along a cylinder ruling within rounding noise emits no spurious crossings.)
     const graze = f.surf.kind === 'plane' || f.surf.kind === 'cylinder', m4 = 4 * tol;
-    for (const pr of pieces) {
-      boxInto(pr, _prBox);
-      const px0 = _prBox[0], py0 = _prBox[1], px1 = _prBox[2], py1 = _prBox[3];
-      for (const ring of rings) {
-        const rb = unionBoxOfRing(ring);
-        if (rb[0] - px1 > m4 || px0 - rb[2] > m4 || rb[1] - py1 > m4 || py0 - rb[3] > m4) continue;
-        for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol, graze && g.kind === 'line')) params.push(pr.t0 + (pr.t1 - pr.t0) * paramOfCurve(pr, x));
-      }
-    }
+    forEachProbeRingHit(pieces, rings, m4, tol, (pr, g) => graze && g.kind === 'line', (pr, x) => {
+      params.push(pr.t0 + (pr.t1 - pr.t0) * paramOfCurve(pr, x));
+    });
     return insideIntervals(f, params, at, tol, strict);
   }
   if (k.kind === 'line') {
@@ -387,26 +381,32 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
     params.push(k.lo, norm(s0), norm(s0 + Math.PI), k.lo + TWO_PI);
   }
   const rings = regionRings(f.region), found: P3[] = [], { curveSnapTol } = booleanTolerancesFromBase(tol), m4 = 4 * tol;
-  for (const pr of probe) {
-    boxInto(pr, _prBox);
-    const px0 = _prBox[0], py0 = _prBox[1], px1 = _prBox[2], py1 = _prBox[3];
-    for (const ring of rings) {
-      const rb = unionBoxOfRing(ring);
-      if (rb[0] - px1 > m4 || px0 - rb[2] > m4 || rb[1] - py1 > m4 || py0 - rb[3] > m4) continue;
-      for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); found.push(y); params.push(param(y)); }
-    }
-  }
+  forEachProbeRingHit(probe, rings, m4, tol, () => false, (_pr, x) => {
+    const y = to3(f, x); found.push(y); params.push(param(y));
+  });
   // (Only crossings the halves did not find: on a face round the whole turn the seam's is found by both.)
-  for (const pr of past) {
+  forEachProbeRingHit(past, rings, m4, tol, () => false, (_pr, x) => {
+    const y = to3(f, x); if (!found.some(q => dist(q, y) <= curveSnapTol)) params.push(param(y));
+  });
+  return insideIntervals(f, params, at, tol, strict);
+}
+function forEachProbeRingHit<P extends CurveSegment2>(
+  probes: readonly P[],
+  rings: readonly (readonly CurveSegment2[])[],
+  m4: number,
+  tol: number,
+  useGraze: (pr: P, g: CurveSegment2) => boolean,
+  onHit: (pr: P, x: XY) => void,
+): void {
+  for (const pr of probes) {
     boxInto(pr, _prBox);
     const px0 = _prBox[0], py0 = _prBox[1], px1 = _prBox[2], py1 = _prBox[3];
     for (const ring of rings) {
       const rb = unionBoxOfRing(ring);
       if (rb[0] - px1 > m4 || px0 - rb[2] > m4 || rb[1] - py1 > m4 || py0 - rb[3] > m4) continue;
-      for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); if (!found.some(q => dist(q, y) <= curveSnapTol)) params.push(param(y)); }
+      for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol, useGraze(pr, g))) onHit(pr, x);
     }
   }
-  return insideIntervals(f, params, at, tol, strict);
 }
 /** The parts of a line along U in a cylinder's domain that run past its window's ends, each moved by a turn into the window. */
 function wrappedPast(g: CurveSegment2, c: Cylinder): CurveSegment2[] {

@@ -1,6 +1,6 @@
 import { freezeDeep as freezeData, isPlainRecord } from '../core/kernel-ssot-utils.js';
 import { validateCurve } from '../core/math.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, NURBS_CURVE_FIELDS as CURVE_FIELDS, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
@@ -34,13 +34,11 @@ export const CHART_LIMITS = Object.freeze({ operations: 200000, integerBits: 819
 const LOOP_CHART_LIMITS = Object.freeze({ ...CHART_LIMITS, curves: 32 } as const);
 type ChartLimits = typeof CHART_LIMITS | typeof LOOP_CHART_LIMITS;
 const SOURCE = 'cylindrical-wrap-chart';
-const CURVE_FIELDS = ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights'];
 const CUBIC = [1, 3, 3, 1], QUADRATIC = [1, 2, 1], QUINTIC = [1, 5, 10, 10, 5, 1];
 export function chartFailure(code: ChartCode, detail: string): never { throw kernelRefusal(SOURCE, code, `Wrap chart: ${detail}`) as ChartError; }
 export function isCylindricalWrapChartError(error: unknown): error is ChartError {
   try { return isFrom<ChartCode>(error, SOURCE); } catch { return false; }
 }
-function wrap(code: ChartCode, detail: string): never { return chartFailure(code, detail); }
 function rationalFailure(kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { return chartFailure(kind === 'BUDGET' ? 'BUDGET' : 'UNRESOLVED', detail); }
 const OWN: OwnSnapshotSpec<ChartCode> = standardOwnSpec(chartFailure, isCylindricalWrapChartError);
 interface State {

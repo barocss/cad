@@ -203,8 +203,11 @@ function forEachFaceEdge(
   }
 }
 
-function minDistToFaceBoundaryEdges(face: BrepFace, pt: Point, maps: Maps): number {
-  let best = Infinity;
+function forEachFaceEdgeSegment(
+  face: BrepFace,
+  maps: Maps,
+  onSeg: (prev: Point, cur: Point) => void,
+): void {
   forEachFaceEdge(face, maps, (e) => {
     const [t0, t1] = curveDomain(e.curve);
     const ev = curveEvaluator(e.curve);
@@ -212,10 +215,17 @@ function minDistToFaceBoundaryEdges(face: BrepFace, pt: Point, maps: Maps): numb
     let prev = ev(t0);
     for (let k = 1; k <= steps; k++) {
       const cur = ev(t0 + ((t1 - t0) * k) / steps);
-      const d = _pinchDeps.segmentDistance(pt, prev, cur);
-      if (d < best) best = d;
+      onSeg(prev, cur);
       prev = cur;
     }
+  });
+}
+
+function minDistToFaceBoundaryEdges(face: BrepFace, pt: Point, maps: Maps): number {
+  let best = Infinity;
+  forEachFaceEdgeSegment(face, maps, (prev, cur) => {
+    const d = _pinchDeps.segmentDistance(pt, prev, cur);
+    if (d < best) best = d;
   });
   return best;
 }
@@ -303,27 +313,12 @@ function pointOnTrimmedCylinderFace(
   const e1 = div3(rVec, rl);
   const e2 = cross(carrier.axis, e1);
   let inside = false;
-  forEachFaceEdge(face, maps, (e) => {
-    const [t0, t1] = curveDomain(e.curve);
-    const ev = curveEvaluator(e.curve);
-    const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 16;
-    let prev = ev(t0);
-    let dPrev = sub(prev, carrier.origin);
-    let zPrev = dot(dPrev, carrier.axis);
-    let thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1));
-    for (let k = 1; k <= steps; k++) {
-      const cur = ev(t0 + ((t1 - t0) * k) / steps);
-      const dCur = sub(cur, carrier.origin);
-      const zCur = dot(dCur, carrier.axis);
-      const thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
-      if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
-        const zCross = zPrev + ((zCur - zPrev) * -thPrev) / (thCur - thPrev);
-        if (zCross > zP) inside = !inside;
-      }
-      prev = cur;
-      dPrev = dCur;
-      zPrev = zCur;
-      thPrev = thCur;
+  forEachFaceEdgeSegment(face, maps, (prev, cur) => {
+    const dPrev = sub(prev, carrier.origin), dCur = sub(cur, carrier.origin);
+    const thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1)), thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
+    if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
+      const zPrev = dot(dPrev, carrier.axis), zCur = dot(dCur, carrier.axis);
+      if (zPrev + ((zCur - zPrev) * -thPrev) / (thCur - thPrev) > zP) inside = !inside;
     }
   });
   return inside;
@@ -364,28 +359,14 @@ function cylinderGeneratorIntervals(
     }
   }
 
-  forEachFaceEdge(face, maps, (e) => {
-    const [t0, t1] = curveDomain(e.curve);
-    const ev = curveEvaluator(e.curve);
-    const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 16;
-    let prev = ev(t0);
-    let dPrev = sub(prev, carrier.origin);
-    let thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1));
-    let tPrev = dotSub(prev, p0, axis);
+  forEachFaceEdgeSegment(face, maps, (prev, cur) => {
+    const dPrev = sub(prev, carrier.origin), dCur = sub(cur, carrier.origin);
+    const thPrev = Math.atan2(dot(dPrev, e2), dot(dPrev, e1)), thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
+    const tPrev = dotSub(prev, p0, axis), tCur = dotSub(cur, p0, axis);
     if (Math.abs(thPrev) <= angTol) stations.push(tPrev);
-    for (let k = 1; k <= steps; k++) {
-      const cur = ev(t0 + ((t1 - t0) * k) / steps);
-      const dCur = sub(cur, carrier.origin);
-      const thCur = Math.atan2(dot(dCur, e2), dot(dCur, e1));
-      const tCur = dotSub(cur, p0, axis);
-      if (Math.abs(thCur) <= angTol) stations.push(tCur);
-      if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
-        stations.push(tPrev + ((tCur - tPrev) * -thPrev) / (thCur - thPrev));
-      }
-      prev = cur;
-      dPrev = dCur;
-      thPrev = thCur;
-      tPrev = tCur;
+    if (Math.abs(thCur) <= angTol) stations.push(tCur);
+    if (Math.abs(thPrev) < 1.5 && Math.abs(thCur) < 1.5 && (thPrev > 0) !== (thCur > 0)) {
+      stations.push(tPrev + ((tCur - tPrev) * -thPrev) / (thCur - thPrev));
     }
   });
   if (stations.length < 2) return [];
@@ -752,6 +733,18 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
     let activeMinX = Infinity, activeMinY = Infinity, activeMinZ = Infinity;
     let activeMaxX = -Infinity, activeMaxY = -Infinity, activeMaxZ = -Infinity;
     let hasActiveCurvedCandidate = !hasScopedFrozenA;
+    const expandActiveBox = (cps: readonly (readonly Point[])[]) => {
+      hasActiveCurvedCandidate = true;
+      for (let ri = 0; ri < cps.length; ri++) {
+        const row = cps[ri];
+        for (let ci = 0; ci < row.length; ci++) {
+          const p = row[ci];
+          if (p[0] < activeMinX) activeMinX = p[0]; if (p[0] > activeMaxX) activeMaxX = p[0];
+          if (p[1] < activeMinY) activeMinY = p[1]; if (p[1] > activeMaxY) activeMaxY = p[1];
+          if (p[2] < activeMinZ) activeMinZ = p[2]; if (p[2] > activeMaxZ) activeMaxZ = p[2];
+        }
+      }
+    };
     if (hasScopedFrozenA && frozenScope) {
       if (singleShellAligned && !frozenScope.hasFrozenB) {
         for (let di = 0; di < frozenScope.dirtyFaceIndices.length; di++) {
@@ -759,17 +752,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
           if (!f || !isNurbsFace(f) || f.analytic?.kind === 'plane') continue;
           const s = f.surface;
           if (s.degreeU === 1 && s.degreeV === 1) continue;
-          hasActiveCurvedCandidate = true;
-          const cps = s.controlPoints;
-          for (let ri = 0; ri < cps.length; ri++) {
-            const row = cps[ri];
-            for (let ci = 0; ci < row.length; ci++) {
-              const p = row[ci];
-              if (p[0] < activeMinX) activeMinX = p[0]; if (p[0] > activeMaxX) activeMaxX = p[0];
-              if (p[1] < activeMinY) activeMinY = p[1]; if (p[1] > activeMaxY) activeMaxY = p[1];
-              if (p[2] < activeMinZ) activeMinZ = p[2]; if (p[2] > activeMaxZ) activeMaxZ = p[2];
-            }
-          }
+          expandActiveBox(s.controlPoints);
         }
       } else {
         for (let si = 0; si < bodyShells.length; si++) {
@@ -781,17 +764,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             if (s.degreeU === 1 && s.degreeV === 1) continue;
             const gfi = singleShellAligned && sh.faces[fi] === f.id ? fi : (cm.faceIdx.get(f.id) ?? -1);
             if (gfi >= 0 && frozenScope.frozenFaceOrigin[gfi] === 0) continue;
-            hasActiveCurvedCandidate = true;
-            const cps = s.controlPoints;
-            for (let ri = 0; ri < cps.length; ri++) {
-              const row = cps[ri];
-              for (let ci = 0; ci < row.length; ci++) {
-                const p = row[ci];
-                if (p[0] < activeMinX) activeMinX = p[0]; if (p[0] > activeMaxX) activeMaxX = p[0];
-                if (p[1] < activeMinY) activeMinY = p[1]; if (p[1] > activeMaxY) activeMaxY = p[1];
-                if (p[2] < activeMinZ) activeMinZ = p[2]; if (p[2] > activeMaxZ) activeMaxZ = p[2];
-              }
-            }
+            expandActiveBox(s.controlPoints);
           }
         }
       }

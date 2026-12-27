@@ -3,7 +3,7 @@ import type { Brep } from '../brep/brep-core.js';
 import { segStart } from '../brep/curved-arrangement.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { makeBuiltinCellSegments, type LineOrArcSeg2, type NormalizedCellProfile2D } from './cell-grid-custom.js';
-import { clamp, dist2 } from '../core/vec3.js';
+import { clamp, dist2, signedArea2D } from '../core/vec3.js';
 
 type CellGridRefusal =
   | 'CELL_GRID_BOUNDS'
@@ -195,13 +195,7 @@ export interface BoundaryChecker2D {
 }
 
 export function ringSignedArea2D(ring: readonly XY[]): number {
-  let area = 0;
-  for (let i = 0; i < ring.length; i++) {
-    const a = ring[i];
-    const b = ring[(i + 1) % ring.length];
-    area += a[0] * b[1] - b[0] * a[1];
-  }
-  return 0.5 * area;
+  return signedArea2D(ring);
 }
 
 function dedupeRing2D(raw: readonly XY[], eps = 1e-7): XY[] {

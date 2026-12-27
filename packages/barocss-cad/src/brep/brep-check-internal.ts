@@ -113,6 +113,51 @@ export function checkBrepWithFrozenScope(
   return checkBrepInternal(brep, options, frozenScope);
 }
 
+function makeEvalCaches() {
+  const surfEvCache = new Map<Surface, (u: number, v: number, out: Float64Array | number[]) => void>();
+  const curveEvCache = new Map<Curve, (t: number) => Point>();
+  return {
+    surfEvCache,
+    curveEvCache,
+    getSurfEv: (S: Surface) => {
+      let ev = surfEvCache.get(S);
+      if (!ev) { ev = surfaceEvaluatorInto(S); surfEvCache.set(S, ev); }
+      return ev;
+    },
+    getCurveEv: (C: Curve) => {
+      let ev = curveEvCache.get(C);
+      if (!ev) { ev = curveEvaluator(C); curveEvCache.set(C, ev); }
+      return ev;
+    },
+  };
+}
+
+function checkEdgePairGap(
+  e: Brep['edges'][number],
+  pv0: Brep['vertices'][number],
+  pv1: Brep['vertices'][number],
+  p0: Point,
+  p1: Point,
+  addIssue: (kind: string, detail: string) => void,
+): number {
+  let maxG = 0;
+  for (const [pv, p] of [[pv0, p0], [pv1, p1]] as const) {
+    const g = dist(p, pv.point);
+    if (g > maxG) maxG = g;
+    if (g > Math.max(pv.tolerance, e.tolerance)) addIssue('geometry', `edge ${e.id} end is ${g} mm from vertex ${pv.id}`);
+  }
+  return maxG;
+}
+
+function isClampedFrozenCurve(c: Curve): boolean {
+  const n = c.controlPoints?.length ?? 0;
+  return c.degree >= 1 && Array.isArray(c.controlPoints) && n > c.degree
+    && Array.isArray(c.weights) && c.weights.length === n
+    && Array.isArray(c.knots) && c.knots.length === n + c.degree + 1
+    && c.weights[0] === 1 && c.weights[n - 1] === 1
+    && c.knots[0] === c.knots[c.degree] && c.knots[n] === c.knots[n + c.degree];
+}
+
 function checkBrepInternal(
   brep: Brep,
   options: CheckBrepOptions = {},
@@ -165,18 +210,7 @@ function checkBrepInternal(
       const addFast = (kind: string, detail: string) => { if (fastIssues.length < 32) fastIssues.push(`${kind}: ${detail}`); };
       let maxVGap = frozenScope!.inheritedMaxVertexGap ?? 0;
       const validSurfaces = new Set<Surface>();
-      const surfEvCache = new Map<Surface, (u: number, v: number, out: Float64Array | number[]) => void>();
-      const getSurfEv = (S: Surface) => {
-        let ev = surfEvCache.get(S);
-        if (!ev) { ev = surfaceEvaluatorInto(S); surfEvCache.set(S, ev); }
-        return ev;
-      };
-      const curveEvCache = new Map<Curve, (t: number) => Point>();
-      const getCurveEv = (C: Curve) => {
-        let ev = curveEvCache.get(C);
-        if (!ev) { ev = curveEvaluator(C); curveEvCache.set(C, ev); }
-        return ev;
-      };
+      const { curveEvCache, getSurfEv, getCurveEv } = makeEvalCaches();
 
       // 1. Dirty-face boundary contradiction, surface validation, and analytic descriptor validation.
       const dirtyF = frozenScope!.dirtyFaceIndices;
@@ -199,34 +233,23 @@ function checkBrepInternal(
 
       // 2. Edge curve validation (dirty edges) and endpoint-to-vertex gap check.
       const nE = brep.edges.length, nC = brep.coedges.length, nV = brep.vertices.length;
-      const checkGap = (e: Brep['edges'][number], pv: Brep['vertices'][number], p: Point, useDist: boolean) => {
-        const g = useDist ? dist(p, pv.point) : distance(p, pv.point);
-        if (g > maxVGap) maxVGap = g;
-        if (g > Math.max(pv.tolerance, e.tolerance)) addFast('geometry', `edge ${e.id} end is ${g} mm from vertex ${pv.id}`);
-      };
       const checkEdgeFull = (ei: number) => {
         const e = brep.edges[ei], pv0 = brep.vertices[pre.eV0Idx[ei]], pv1 = brep.vertices[pre.eV1Idx[ei]], c = e.curve;
         try { validateCurve(c); } catch (err) { addFast('geometry', `edge ${e.id} curve: ${(err as Error).message}`); return; }
         const cp = c.controlPoints, w = c.weights, last = cp.length - 1;
-        checkGap(e, pv0, w[0] === 1 ? cp[0] : getCurveEv(c)(c.knots[c.degree]), false);
-        checkGap(e, pv1, w[last] === 1 ? cp[last] : getCurveEv(c)(c.knots[cp.length]), false);
+        const g = checkEdgePairGap(e, pv0, pv1, w[0] === 1 ? cp[0] : getCurveEv(c)(c.knots[c.degree]), w[last] === 1 ? cp[last] : getCurveEv(c)(c.knots[cp.length]), addFast);
+        if (g > maxVGap) maxVGap = g;
       };
       if (frozenScope!.distinctPointVerticesCertified) {
         for (const ei of frozenScope!.dirtyEdgeIndices) checkEdgeFull(ei);
       } else {
         for (let ei = 0; ei < nE; ei++) {
           const e = brep.edges[ei], c = e.curve;
-          if (isCertifiedFrozenEdgeIdx(ei)
-            && c.kind === 'curve' && c.degree >= 1
-            && Array.isArray(c.controlPoints) && c.controlPoints.length > c.degree
-            && Array.isArray(c.weights) && c.weights.length === c.controlPoints.length
-            && Array.isArray(c.knots) && c.knots.length === c.controlPoints.length + c.degree + 1
-            && c.weights[0] === 1 && c.weights[c.controlPoints.length - 1] === 1
-            && c.knots[0] === c.knots[c.degree] && c.knots[c.controlPoints.length] === c.knots[c.controlPoints.length + c.degree]) {
+          if (isCertifiedFrozenEdgeIdx(ei) && c.kind === 'curve' && isClampedFrozenCurve(c)) {
             const p0 = c.controlPoints[0], pLast = c.controlPoints[c.controlPoints.length - 1];
             if (isValidFastPoint(p0) && isValidFastPoint(pLast)) {
-              checkGap(e, brep.vertices[pre.eV0Idx[ei]], p0, true);
-              checkGap(e, brep.vertices[pre.eV1Idx[ei]], pLast, true);
+              const g = checkEdgePairGap(e, brep.vertices[pre.eV0Idx[ei]], brep.vertices[pre.eV1Idx[ei]], p0, pLast, addFast);
+              if (g > maxVGap) maxVGap = g;
               continue;
             }
           }
@@ -447,18 +470,7 @@ function checkBrepInternal(
     need(bodies, s.body, `shell ${s.id}`);
     for (const f of s.faces) { const face = need(faces, f, `shell ${s.id}`); if (face && face.shell !== s.id) add('reference', `face ${f} does not point back to shell ${s.id}`); }
   }
-  const surfEvCache = new Map<Surface, (u: number, v: number, out: Float64Array | number[]) => void>();
-  const getSurfEv = (S: Surface) => {
-    let ev = surfEvCache.get(S);
-    if (!ev) { ev = surfaceEvaluatorInto(S); surfEvCache.set(S, ev); }
-    return ev;
-  };
-  const curveEvCache = new Map<Curve, (t: number) => Point>();
-  const getCurveEv = (C: Curve) => {
-    let ev = curveEvCache.get(C);
-    if (!ev) { ev = curveEvaluator(C); curveEvCache.set(C, ev); }
-    return ev;
-  };
+  const { curveEvCache, getSurfEv, getCurveEv } = makeEvalCaches();
   const validSurfaces = new Set<Surface>();
   const outerLoopByFace = new Map<string, BrepLoop>(), ownedLoops = new Set<string>();
   const surfaceHashCache = new Map<Surface | FacetPatch, string>();
@@ -512,51 +524,23 @@ function checkBrepInternal(
     if (pv0 && pv1) {
       const c = e.curve;
       if (c && c.kind === 'curve' && isValidFastCurveId(c.id)) {
-        if (c.degree === 1 && Array.isArray(c.controlPoints) && c.controlPoints.length === 2
-          && Array.isArray(c.weights) && c.weights.length === 2 && Array.isArray(c.knots) && c.knots.length === 4
-          && c.weights[0] === 1 && c.weights[1] === 1
-          && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[2]) && c.knots[1] < c.knots[2]) {
-          const p0 = c.controlPoints[0], p1 = c.controlPoints[1];
-          if (isValidFastPoint(p0) && isValidFastPoint(p1)) {
-            const g0 = dist(p0, pv0.point);
-            if (g0 > maximumVertexGap) maximumVertexGap = g0;
-            if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-            const g1 = dist(p1, pv1.point);
-            if (g1 > maximumVertexGap) maximumVertexGap = g1;
-            if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
-            continue;
-          }
-        } else if (c.degree === 2 && Array.isArray(c.controlPoints) && c.controlPoints.length === 3
+        const fastArc = c.degree === 2 && Array.isArray(c.controlPoints) && c.controlPoints.length === 3
           && Array.isArray(c.weights) && c.weights.length === 3 && Array.isArray(c.knots) && c.knots.length === 6
           && c.weights[0] === 1 && c.weights[2] === 1
           && Number.isFinite(c.weights[1]) && c.weights[1] >= CadNurbsLimits.minWeight && c.weights[1] <= CadNurbsLimits.maxWeight
           && c.knots[0] === c.knots[1] && c.knots[1] === c.knots[2]
           && c.knots[3] === c.knots[4] && c.knots[4] === c.knots[5]
-          && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[3]) && c.knots[2] < c.knots[3]) {
-          const p0 = c.controlPoints[0], p1 = c.controlPoints[1], p2 = c.controlPoints[2];
-          if (isValidFastPoint(p0) && isValidFastPoint(p1) && isValidFastPoint(p2)) {
-            const g0 = dist(p0, pv0.point);
-            if (g0 > maximumVertexGap) maximumVertexGap = g0;
-            if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-            const g1 = dist(p2, pv1.point);
-            if (g1 > maximumVertexGap) maximumVertexGap = g1;
-            if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
-            continue;
-          }
-        } else if (isCertifiedFrozenEdgeIdx(ei)
-          && c.degree >= 1 && Array.isArray(c.controlPoints) && c.controlPoints.length > c.degree
-          && Array.isArray(c.weights) && c.weights.length === c.controlPoints.length
-          && Array.isArray(c.knots) && c.knots.length === c.controlPoints.length + c.degree + 1
-          && c.weights[0] === 1 && c.weights[c.controlPoints.length - 1] === 1
-          && c.knots[0] === c.knots[c.degree] && c.knots[c.controlPoints.length] === c.knots[c.controlPoints.length + c.degree]) {
+          && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[3]) && c.knots[2] < c.knots[3]
+          && isValidFastPoint(c.controlPoints[1]);
+        const fastLine = c.degree === 1 && Array.isArray(c.controlPoints) && c.controlPoints.length === 2
+          && Array.isArray(c.weights) && c.weights.length === 2 && Array.isArray(c.knots) && c.knots.length === 4
+          && c.weights[0] === 1 && c.weights[1] === 1
+          && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[2]) && c.knots[1] < c.knots[2];
+        if (fastLine || fastArc || (isCertifiedFrozenEdgeIdx(ei) && isClampedFrozenCurve(c))) {
           const p0 = c.controlPoints[0], pLast = c.controlPoints[c.controlPoints.length - 1];
           if (isValidFastPoint(p0) && isValidFastPoint(pLast)) {
-            const g0 = dist(p0, pv0.point);
-            if (g0 > maximumVertexGap) maximumVertexGap = g0;
-            if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-            const g1 = dist(pLast, pv1.point);
-            if (g1 > maximumVertexGap) maximumVertexGap = g1;
-            if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
+            const g = checkEdgePairGap(e, pv0, pv1, p0, pLast, add);
+            if (g > maximumVertexGap) maximumVertexGap = g;
             continue;
           }
         }

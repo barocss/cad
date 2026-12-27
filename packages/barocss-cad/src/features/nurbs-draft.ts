@@ -9,7 +9,7 @@ import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
 import { BrepError, buildBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, flipSense, bilinearSurface, isNurbsFace, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
-import { bsplineBasisDersAtSpan, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { boehmInsertOnceND, bsplineBasisDersAtSpan, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { cross, dot, len, scale, solveFlatLinear as solveDenseLinear, unit, dist2, clamp, len2, sub2, dot2, cross2, addScaled2, pointInPolygon2D, signedArea2D } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { basisFuns, evaluateNurbs2, findSpan, normalizeNurbs2Knots, nurbs2Domain, nurbs2LengthAndMoments, nurbs2Weights, splitNurbs2At, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
@@ -171,34 +171,16 @@ export function evaluateNurbs2D2(
 /** Exact homogeneous single-knot insertion into a 2D NURBS curve. */
 export function insertKnotNurbs2(c: NurbsCurve2, uRaw: number): NurbsCurve2 {
   const p = c.degree, U = c.knots, Q = c.controlPoints, w = nurbs2Weights(c);
-  const n = Q.length - 1;
-  const [uMin, uMax] = nurbs2Domain(c);
-  const u = Math.min(uMax, Math.max(uMin, uRaw));
-  const k = findSpan(n, p, u, U);
-  const nextKnots: number[] = [];
-  for (let i = 0; i <= k; i++) nextKnots.push(U[i]);
-  nextKnots.push(u);
-  for (let i = k + 1; i < U.length; i++) nextKnots.push(U[i]);
-  const nextPoles: [number, number][] = [];
-  const nextWeights: number[] = [];
-  for (let i = 0; i <= k - p; i++) {
-    nextPoles.push([Q[i][0], Q[i][1]]);
-    nextWeights.push(w[i]);
-  }
-  for (let i = k - p + 1; i <= k; i++) {
-    const denom = U[i + p] - U[i];
-    const alpha = denom > 0 ? (u - U[i]) / denom : 0;
-    const wA = (1 - alpha) * w[i - 1], wB = alpha * w[i], wNew = wA + wB;
-    const xw = wA * Q[i - 1][0] + wB * Q[i][0];
-    const yw = wA * Q[i - 1][1] + wB * Q[i][1];
-    nextPoles.push(wNew > 0 ? [xw / wNew, yw / wNew] : [Q[i][0], Q[i][1]]);
-    nextWeights.push(wNew);
-  }
-  for (let i = k; i <= n; i++) {
-    nextPoles.push([Q[i][0], Q[i][1]]);
-    nextWeights.push(w[i]);
-  }
-  return { degree: p, knots: nextKnots, controlPoints: nextPoles, weights: nextWeights };
+  const [uMin, uMax] = nurbs2Domain(c), u = Math.min(uMax, Math.max(uMin, uRaw));
+  const k = findSpan(Q.length - 1, p, u, U);
+  const hom: [number, number, number][] = Q.map((q, i) => [w[i] * q[0], w[i] * q[1], w[i]]);
+  const res = boehmInsertOnceND(p, U, hom, u, k);
+  return {
+    degree: p,
+    knots: res.knots,
+    controlPoints: res.poles.map((h, i) => (h[2] > 0 ? [h[0] / h[2], h[1] / h[2]] : [Q[Math.min(i, Q.length - 1)][0], Q[Math.min(i, Q.length - 1)][1]])),
+    weights: res.poles.map(h => h[2]),
+  };
 }
 
 /** Elevate a single rational/polynomial Bezier span `[0..1]` (no interior knots) by 1 degree exactly. */

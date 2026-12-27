@@ -118,6 +118,27 @@ function evalPlaneFit(
   };
 }
 
+function triVec(arr: ArrayLike<number>, t: number): Point {
+  return [arr[3 * t], arr[3 * t + 1], arr[3 * t + 2]];
+}
+function scoreNormalAlignment(
+  tris: readonly number[],
+  geom: TriGeom,
+  outwardAt: (c: Point) => Point | null,
+): { vote: number; areaTot: number; normalRmsErr: number } | null {
+  let vote = 0, align = 0, areaTot = 0, normSinSq = 0;
+  for (const t of tris) {
+    const a = geom.areas[t];
+    areaTot += a;
+    const out = outwardAt(triVec(geom.centroids, t));
+    if (!out) continue;
+    const d = dot(triVec(geom.normals, t), out);
+    vote += a * d; align += a * Math.abs(d); normSinSq += a * Math.max(0, 1 - d * d);
+  }
+  const normalRmsErr = areaTot > 0 ? Math.sqrt(normSinSq / areaTot) : 1;
+  if (areaTot > 0 && (align / areaTot < 0.85 || normalRmsErr > 0.35)) return null;
+  return { vote, areaTot, normalRmsErr };
+}
 function fitSphere(
   mesh: TriMesh,
   geom: TriGeom,
@@ -177,20 +198,9 @@ function fitSphere(
     sumSq += err * err;
   }
   // Normal vote & agreement check
-  let vote = 0, areaAlign = 0, areaTot = 0, normSinSq = 0;
-  for (const t of tris) {
-    const a = geom.areas[t];
-    areaTot += a;
-    const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
-    const c: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
-    const rad = dir3(c, center);
-    const d = dot(n, rad);
-    vote += a * d;
-    areaAlign += a * Math.abs(d);
-    normSinSq += a * Math.max(0, 1 - d * d);
-  }
-  const normalRmsErr = areaTot > 0 ? Math.sqrt(normSinSq / areaTot) : 1;
-  if (areaTot > 0 && (areaAlign / areaTot < 0.85 || normalRmsErr > 0.35)) return null;
+  const alignedSphere = scoreNormalAlignment(tris, geom, c => dir3(c, center));
+  if (!alignedSphere) return null;
+  const { vote, normalRmsErr } = alignedSphere;
   const outward: 1 | -1 = vote >= 0 ? 1 : -1;
   return {
     model: { kind: 'sphere', center, radius, outward },
@@ -287,30 +297,18 @@ function fitCylinderWithAxis(
   }
 
   // Normal alignment & outward vote
-  let vote = 0, align = 0, areaTot = 0, normSinSq = 0;
-  for (const t of tris) {
-    const a = geom.areas[t];
-    areaTot += a;
-    const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
-    const c: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
-    const p = sub(c, origin);
-    const q = reject3(p, axis);
-    const ql = len(q);
-    if (ql < 1e-12) continue;
-    const rad = div3(q, ql);
-    const d = dot(n, rad);
-    vote += a * d;
-    align += a * Math.abs(d);
-    normSinSq += a * Math.max(0, 1 - d * d);
-  }
-  const normalRmsErr = areaTot > 0 ? Math.sqrt(normSinSq / areaTot) : 1;
-  if (areaTot > 0 && (align / areaTot < 0.85 || normalRmsErr > 0.35)) return null;
+  const alignedCyl = scoreNormalAlignment(tris, geom, c => {
+    const q = reject3(sub(c, origin), axis), ql = len(q);
+    return ql < 1e-12 ? null : div3(q, ql);
+  });
+  if (!alignedCyl) return null;
+  const { vote, normalRmsErr } = alignedCyl;
 
   // Reject nearly-flat partial strips whose total angular span normal variation is negligible (< 4 deg)
   let nSpan = 0;
-  const n0: Point = [geom.normals[3 * tris[0]], geom.normals[3 * tris[0] + 1], geom.normals[3 * tris[0] + 2]];
+  const n0 = triVec(geom.normals, tris[0]);
   for (const t of tris) {
-    const d = clamp(dot(n0, [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]]), -1, 1);
+    const d = clamp(dot(n0, triVec(geom.normals, t)), -1, 1);
     const ang = Math.acos(d);
     if (ang > nSpan) nSpan = ang;
   }
@@ -392,8 +390,8 @@ function fitCone(
   const Tb = [0, 0, 0];
   for (const t of tris) {
     const a = geom.areas[t];
-    const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
-    const c: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
+    const n = triVec(geom.normals, t);
+    const c = triVec(geom.centroids, t);
     const nc = dot(n, c);
     for (let i = 0; i < 3; i++) {
       Tb[i] += a * nc * n[i];
@@ -481,21 +479,12 @@ function fitCone(
   }
   if (minH < -1e-4) return null;
 
-  let vote = 0, align = 0, normSinSq = 0;
-  for (const t of tris) {
-    const a = geom.areas[t];
-    const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
-    const c: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
+  const alignedCone = scoreNormalAlignment(tris, geom, c => {
     const p = sub(c, apex), h = dot(p, axis), q = subScaled(p, axis, h), ql = len(q);
-    if (ql < 1e-12) continue;
-    const coneOut = unit(subScaled(scale(q, ca / ql), axis, sa));
-    const d = dot(n, coneOut);
-    vote += a * d;
-    align += a * Math.abs(d);
-    normSinSq += a * Math.max(0, 1 - d * d);
-  }
-  const normalRmsErr = areaTot > 0 ? Math.sqrt(normSinSq / areaTot) : 1;
-  if (areaTot > 0 && (align / areaTot < 0.85 || normalRmsErr > 0.35)) return null;
+    return ql < 1e-12 ? null : unit(subScaled(scale(q, ca / ql), axis, sa));
+  });
+  if (!alignedCone) return null;
+  const { vote, normalRmsErr } = alignedCone;
 
   const h0 = Math.max(0, minH);
   return {
@@ -574,9 +563,9 @@ function segmentAndFitMesh(
 
     for (const seed of sorted) {
       if (assigned.has(seed)) continue;
-      const nSeed: Point = [geom.normals[3 * seed], geom.normals[3 * seed + 1], geom.normals[3 * seed + 2]];
+      const nSeed = triVec(geom.normals, seed);
       let nRef = nSeed;
-      let oRef: Point = [geom.centroids[3 * seed], geom.centroids[3 * seed + 1], geom.centroids[3 * seed + 2]];
+      let oRef: Point = triVec(geom.centroids, seed);
 
       const patch: number[] = [seed];
       const patchSet = new Set<number>([seed]);
@@ -586,7 +575,7 @@ function segmentAndFitMesh(
         for (let s = 0; s < 3; s++) {
           const nb = geom.neighbors[3 * t + s];
           if (nb < 0 || !inComp.has(nb) || assigned.has(nb) || patchSet.has(nb)) continue;
-          const nbN: Point = [geom.normals[3 * nb], geom.normals[3 * nb + 1], geom.normals[3 * nb + 2]];
+          const nbN = triVec(geom.normals, nb);
           if (dot(nbN, nRef) < cosCompoundPlanar) continue;
           const ia = mesh.tris[3 * nb], ib = mesh.tris[3 * nb + 1], ic = mesh.tris[3 * nb + 2];
           let okVert = true;
@@ -1281,8 +1270,7 @@ function buildComponentBrep(
 
       if (mA.kind === 'plane' && mB.kind === 'plane') {
         const curve = lineCurve(eId, vStart.point, vEnd.point);
-        const ge = addEdge(vStart.id, vEnd.id, curve, computeEdgeTolerance(curve, mA, mB));
-        builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge, 'forward')] });
+        builtChainEdges.set(canonKey, { forwardEdges: [brepUse(addEdge(vStart.id, vEnd.id, curve, computeEdgeTolerance(curve, mA, mB)), 'forward')] });
         continue;
       }
 
@@ -1310,8 +1298,7 @@ function buildComponentBrep(
           builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge1, 'forward'), brepUse(ge2, 'forward')] });
         } else {
           const c = snapEndpointsToVertices(circularArcCurve3(eId, circ.center, U, V, circ.radius, a0, sweep), vStart.point, vEnd.point);
-          const ge = addEdge(vStart.id, vEnd.id, c, computeEdgeTolerance(c, mA, mB));
-          builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge, 'forward')] });
+          builtChainEdges.set(canonKey, { forwardEdges: [brepUse(addEdge(vStart.id, vEnd.id, c, computeEdgeTolerance(c, mA, mB)), 'forward')] });
         }
         continue;
       }
@@ -1327,9 +1314,7 @@ function buildComponentBrep(
       }
       if (dLen > 1e-6 && maxDev <= Math.max(1e-3, 2 * residualTol)) {
         const curve = lineCurve(eId, vStart.point, vEnd.point);
-        const tol = computeEdgeTolerance(curve, mA, mB);
-        const ge = addEdge(vStart.id, vEnd.id, curve, tol);
-        builtChainEdges.set(canonKey, { forwardEdges: [brepUse(ge, 'forward')] });
+        builtChainEdges.set(canonKey, { forwardEdges: [brepUse(addEdge(vStart.id, vEnd.id, curve, computeEdgeTolerance(curve, mA, mB)), 'forward')] });
         continue;
       }
 
@@ -1955,8 +1940,8 @@ function explodeFacetRegionsToPlanes(mesh: TriMesh, geom: TriGeom, regions: read
       continue;
     }
     for (const t of r.tris) {
-      const n: Point = [geom.normals[3 * t], geom.normals[3 * t + 1], geom.normals[3 * t + 2]];
-      const o: Point = [geom.centroids[3 * t], geom.centroids[3 * t + 1], geom.centroids[3 * t + 2]];
+      const n = triVec(geom.normals, t);
+      const o = triVec(geom.centroids, t);
       const { e1, e2 } = canonicalFrame(n);
       out.push({
         id: out.length,

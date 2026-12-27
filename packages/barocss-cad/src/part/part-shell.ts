@@ -47,15 +47,7 @@ const IDENTITY_MATRIX_3X3 = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1] as const);
 const MAX_SHELL_OPEN_FACES = 512;
 const SKIP_OPEN_SHEET_FALLBACK_RE = /\[(?:OFFSET_FOLDS|WALL_TOO_THIN|WALL_NEAR_RADIUS|APPROX_TOLERANCE_NOT_MET|SHELL_FACE_KIND)\]/;
 
-function brepControlBounds(brep: Brep): { min: Point; max: Point; scale: number } {
-  const min: Point = [Infinity, Infinity, Infinity];
-  const max: Point = [-Infinity, -Infinity, -Infinity];
-  const take = (p: readonly number[]) => {
-    for (let k = 0; k < 3; k++) {
-      if (p[k] < min[k]) min[k] = p[k];
-      if (p[k] > max[k]) max[k] = p[k];
-    }
-  };
+function visitBrepControlPoints(brep: Brep, take: (p: readonly number[]) => void): void {
   for (const v of brep.vertices) take(v.point);
   for (const e of brep.edges) for (const cp of e.curve.controlPoints) take(cp);
   for (const f of brep.faces) {
@@ -67,6 +59,17 @@ function brepControlBounds(brep: Brep): { min: Point; max: Point; scale: number 
       for (const row of f.surface.controlPoints) for (const cp of row) take(cp);
     }
   }
+}
+
+function brepControlBounds(brep: Brep): { min: Point; max: Point; scale: number } {
+  const min: Point = [Infinity, Infinity, Infinity];
+  const max: Point = [-Infinity, -Infinity, -Infinity];
+  visitBrepControlPoints(brep, p => {
+    for (let k = 0; k < 3; k++) {
+      if (p[k] < min[k]) min[k] = p[k];
+      if (p[k] > max[k]) max[k] = p[k];
+    }
+  });
   const scaleMM = Math.max(1, max[0] - min[0], max[1] - min[1], max[2] - min[2]);
   return { min, max, scale: scaleMM };
 }
@@ -226,22 +229,11 @@ function shellOpenDoubleCurvedSheet(
     }
     if (samePlane && pNorm) {
       let lo = Infinity, hi = -Infinity;
-      const takeProj = (pt: readonly number[]) => {
+      visitBrepControlPoints(body, pt => {
         const s = dot(pt, pNorm!);
         if (s < lo) lo = s;
         if (s > hi) hi = s;
-      };
-      for (const v of body.vertices) takeProj(v.point);
-      for (const e of body.edges) for (const cp of e.curve.controlPoints) takeProj(cp);
-      for (const f of body.faces) {
-        if (f.surface.kind === 'facets') {
-          const b = f.surface.bounds;
-          takeProj([b[0], b[1], b[2]]);
-          takeProj([b[3], b[4], b[5]]);
-        } else {
-          for (const row of f.surface.controlPoints) for (const cp of row) takeProj(cp);
-        }
-      }
+      });
       const span = hi - lo;
       if (Number.isFinite(span) && span > 1e-6 && t >= span - 1e-6) {
         fail(
@@ -1294,6 +1286,17 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
   if (draftedBrep) return { solid: { kind: 'brep', brep: draftedBrep } };
   try { return { solid: { kind: 'brep', brep: generalShell(body, t, openings, at) } }; }
   catch (cause) {
+    const fallbackOrFail = (err: BrepError, msg: string): { solid: Solid; shellOffset?: OffsetCavityReport } => {
+      if (open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(err.message)) {
+        return { solid: { kind: 'brep', brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', msg, kernelDiagnosticOf(err))) } };
+      }
+      return fail('CAPABILITY', msg, kernelDiagnosticOf(err));
+    };
+    const handleInner = (inner: unknown): { solid: Solid; shellOffset?: OffsetCavityReport } => {
+      const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null;
+      if (m) return fallbackOrFail(inner as BrepError, m[1]);
+      throw inner;
+    };
     if (cause instanceof BrepError && !/\[WALL_NEAR_RADIUS\]/.test(cause.message)) {
       const prismaticFallback = tryPrismaticBrepShell(body, t, open, at, fail);
       if (prismaticFallback) return { solid: { kind: 'brep', brep: prismaticFallback } };
@@ -1310,20 +1313,7 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
         const built = offsetCavity(body, t, `${at}_in`, at);
         return { solid: { kind: 'brep', brep: withCavities(body, built.cavity, { family: 'shell', id: at }) }, shellOffset: built.report };
       }
-      catch (inner) {
-        const msg = inner instanceof BrepError ? inner.message : '';
-        const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(msg) : null;
-        if (m && open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(msg)) {
-          return {
-            solid: {
-              kind: 'brep',
-              brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', m[1], kernelDiagnosticOf(inner))),
-            },
-          };
-        }
-        if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner));
-        throw inner;
-      }
+      catch (inner) { return handleInner(inner); }
     }
     // Sharp edges between such faces' smooth regions and the planes that bound the body: bands and regions' slabs (R11.2c-2, D113).
     if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message)) {
@@ -1331,47 +1321,14 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
         const built = regionShellWithReport(body, t, new Set(open), at);
         return { solid: { kind: 'brep', brep: built.brep }, shellOffset: built.report };
       }
-      catch (inner) {
-        const msg = inner instanceof BrepError ? inner.message : '';
-        const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(msg) : null;
-        if (m && open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(msg)) {
-          return {
-            solid: {
-              kind: 'brep',
-              brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', m[1], kernelDiagnosticOf(inner))),
-            },
-          };
-        }
-        if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner));
-        throw inner;
-      }
+      catch (inner) { return handleInner(inner); }
     }
     const pm = cause instanceof BrepError ? /PARAMETER: shell: (.*)$/s.exec(cause.message) : null;
     if (pm) fail('PARAMETER', pm[1], kernelDiagnosticOf(cause));
     const m = cause instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(cause.message) : null;
-    if (m) {
-      const msg = cause instanceof BrepError ? cause.message : '';
-      if (open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(msg)) {
-        return {
-          solid: {
-            kind: 'brep',
-            brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', m[1], kernelDiagnosticOf(cause))),
-          },
-        };
-      }
-      fail('CAPABILITY', m[1], kernelDiagnosticOf(cause));
-    }
+    if (m) return fallbackOrFail(cause as BrepError, m[1]);
     if (cause instanceof BrepError && /not supported yet/.test(cause.message)) {
-      if (open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(cause.message)) {
-        const fallbackMsg = cause.message.replace(/^B-rep: (analytic Boolean: )?/, '');
-        return {
-          solid: {
-            kind: 'brep',
-            brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', fallbackMsg, kernelDiagnosticOf(cause))),
-          },
-        };
-      }
-      fail('CAPABILITY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''), kernelDiagnosticOf(cause));
+      return fallbackOrFail(cause, cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''));
     }
     throw cause;
   }

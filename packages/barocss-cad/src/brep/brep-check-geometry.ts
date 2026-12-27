@@ -276,6 +276,18 @@ export function planarScaleSliver(brep: Brep): string | undefined {
   return undefined;
 }
 
+function forEachFaceEdge(f: BrepFace, maps: Maps, fn: (e: Brep['edges'][number]) => void): void {
+  for (let li = 0; li < f.loops.length; li++) {
+    const lp = maps.loops.get(f.loops[li]);
+    if (!lp) continue;
+    for (let ci = 0; ci < lp.coedges.length; ci++) {
+      const ce = maps.coedges.get(lp.coedges[ci]);
+      const e = ce ? maps.edges.get(ce.edge) : undefined;
+      if (e) fn(e);
+    }
+  }
+}
+
 export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind: string, detail: string) => void, ctx?: StrictCacheContext): StrictGeometry {
   let maximumEdgeSurfaceGapMM = 0;
   const sizeScale = Math.max(1, size);
@@ -466,15 +478,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       const f = pre ? brep.faces[fi] : cm.faces.get(sh.faces[fi]);
       if (!f) continue;
       if (shellEdgesMap !== null) {
-        for (let li = 0; li < f.loops.length; li++) {
-          const lp = maps.loops.get(f.loops[li]);
-          if (!lp) continue;
-          for (let ci = 0; ci < lp.coedges.length; ci++) {
-            const ce = maps.coedges.get(lp.coedges[ci]);
-            const e = ce ? maps.edges.get(ce.edge) : undefined;
-            if (e && !shellEdgesMap.has(e.id)) shellEdgesMap.set(e.id, e);
-          }
-        }
+        forEachFaceEdge(f, maps, e => { if (!shellEdgesMap.has(e.id)) shellEdgesMap.set(e.id, e); });
       }
       if (!isNurbsFace(f)) continue;
       const s = f.surface;
@@ -614,15 +618,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       let set = pf.edgeIds;
       if (set === null) {
         set = new Set<string>();
-        const f = pf.face;
-        for (let li = 0; li < f.loops.length; li++) {
-          const lp = maps.loops.get(f.loops[li]);
-          if (!lp) continue;
-          for (let ci = 0; ci < lp.coedges.length; ci++) {
-            const ce = maps.coedges.get(lp.coedges[ci]);
-            if (ce) set.add(ce.edge);
-          }
-        }
+        forEachFaceEdge(pf.face, maps, e => { set!.add(e.id); });
         pf.edgeIds = set;
       }
       return set.has(e.id);
@@ -871,24 +867,18 @@ function checkCoincidentShellVertices(
     for (let fi = 0; fi < sh.faces.length; fi++) {
       const f = faceById.get(sh.faces[fi]);
       if (!f) continue;
-      for (let li = 0; li < f.loops.length; li++) {
-        const lp = maps.loops.get(f.loops[li]);
-        if (!lp) continue;
-        for (let ci = 0; ci < lp.coedges.length; ci++) {
-          const ce = maps.coedges.get(lp.coedges[ci]);
-          const e = ce ? maps.edges.get(ce.edge) : undefined;
-          if (!e || seenE.has(e.id)) continue;
-          seenE.add(e.id);
-          shellEdges.push(e);
-          for (let vi = 0; vi < 2; vi++) {
-            const vid = e.vertices[vi];
-            if (seenV.has(vid)) continue;
-            seenV.add(vid);
-            const v = vertices.get(vid);
-            if (v) shellVerts.push(v);
-          }
+      forEachFaceEdge(f, maps, e => {
+        if (seenE.has(e.id)) return;
+        seenE.add(e.id);
+        shellEdges.push(e);
+        for (let vi = 0; vi < 2; vi++) {
+          const vid = e.vertices[vi];
+          if (seenV.has(vid)) continue;
+          seenV.add(vid);
+          const v = vertices.get(vid);
+          if (v) shellVerts.push(v);
         }
-      }
+      });
     }
     shellVerts.sort((a, b) => a.point[0] - b.point[0]);
     for (let i = 0; i < shellVerts.length; i++) {

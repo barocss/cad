@@ -3,7 +3,7 @@
 // refined onto both surfaces and traced both ways along n₁ × n₂ (predictor step, corrector: Newton on
 // the two surfaces and the plane normal to the curve through the predicted point) until it leaves a
 // box or closes on itself. The result is a list of point chains (with tangents) on both surfaces.
-import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, len2, unitCross, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, addScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, len2, unitCross, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Point, XY } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
@@ -15,6 +15,7 @@ import {
   evaluateNurbs2,
   findSpan,
   interpolateCubicClamped2D,
+  interpolateCubicClampedND,
   type NurbsCurve2,
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 
@@ -1576,55 +1577,17 @@ export function evaluateNurbs3(c: NurbsCurve3, u: number): Point {
   return [wx / wSum, wy / wSum, wz / wSum];
 }
 
-function solveLinear3D(A: number[][], B: Point[]): Point[] {
-  const res = solveDenseLinearMulti(A, B, 1e-14);
-  if (!res) throw new SurfaceIntersectionError('singular 3D spline interpolation matrix');
-  return res.map(row => clone3(row) as Point);
-}
-
 function interpolateCubicClamped3D(
   points: readonly Point[],
   params: readonly number[],
   d0: Point,
   d1: Point,
 ): { degree: 3; knots: number[]; controlPoints: Point[]; weights: number[] } {
-  const M = points.length - 1;
-  if (M < 1) throw new SurfaceIntersectionError('synchronized curve fitting requires at least 2 points');
-  const n = M + 2;
-  const knots = [0, 0, 0, 0, ...params.slice(1, M), 1, 1, 1, 1];
-  const p0: Point = [points[0][0], points[0][1], points[0][2]];
-  const pLast: Point = [points[M][0], points[M][1], points[M][2]];
-  const c0 = knots[4] / 3;
-  const c1 = (1 - knots[M + 2]) / 3;
-  const p1: Point = [p0[0] + c0 * d0[0], p0[1] + c0 * d0[1], p0[2] + c0 * d0[2]];
-  const pPrev: Point = [pLast[0] - c1 * d1[0], pLast[1] - c1 * d1[1], pLast[2] - c1 * d1[2]];
-  if (M === 1) {
-    return { degree: 3, knots, controlPoints: [p0, p1, pPrev, pLast], weights: [1, 1, 1, 1] };
-  }
-  const inner = M - 1;
-  const A: number[][] = Array.from({ length: inner }, () => new Array<number>(inner).fill(0));
-  const rhs: Point[] = Array.from({ length: inner }, () => [0, 0, 0]);
-  for (let k = 1; k < M; k++) {
-    const u = params[k];
-    const span = findSpan(n, 3, u, knots);
-    const N = basisFuns(span, u, 3, knots);
-    const r = k - 1;
-    let tx = points[k][0], ty = points[k][1], tz = points[k][2];
-    for (let j = 0; j <= 3; j++) {
-      const idx = span - 3 + j;
-      const w = N[j];
-      if (!w) continue;
-      if (idx === 0) { tx -= w * p0[0]; ty -= w * p0[1]; tz -= w * p0[2]; }
-      else if (idx === 1) { tx -= w * p1[0]; ty -= w * p1[1]; tz -= w * p1[2]; }
-      else if (idx === n - 1) { tx -= w * pPrev[0]; ty -= w * pPrev[1]; tz -= w * pPrev[2]; }
-      else if (idx === n) { tx -= w * pLast[0]; ty -= w * pLast[1]; tz -= w * pLast[2]; }
-      else A[r][idx - 2] = w;
-    }
-    rhs[r] = [tx, ty, tz];
-  }
-  const mid = solveLinear3D(A, rhs);
-  const controlPoints: Point[] = [p0, p1, ...mid, pPrev, pLast];
-  return { degree: 3, knots, controlPoints, weights: controlPoints.map(() => 1) };
+  return interpolateCubicClampedND(
+    points, params, d0, d1, 3,
+    () => { throw new SurfaceIntersectionError('synchronized curve fitting requires at least 2 points'); },
+    () => { throw new SurfaceIntersectionError('singular 3D spline interpolation matrix'); },
+  ) as { degree: 3; knots: number[]; controlPoints: Point[]; weights: number[] };
 }
 
 function projectTangentToUV(P: Patch, uv: XY, tangent3D: Point, fallback: XY, scratch: MarchScratch): XY {

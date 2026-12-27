@@ -4,6 +4,7 @@ import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
 import type { Curve, Point, Surface } from '../types.js';
 
+import { NURBS_SURFACE_FIELDS as SURFACE_FIELDS } from '../core/own-data.js';
 import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 type R = SectionRational;
@@ -57,7 +58,6 @@ export interface CylindricalWrapCurveResult {
 const SOURCE = 'cylindrical-wrap-curve';
 const CUBIC = [1, 3, 3, 1];
 const SEXTIC = [1, 6, 15, 20, 15, 6, 1];
-const SURFACE_FIELDS = ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights'];
 const OPTION_FIELDS = ['curveId', 'pcurveId', 'errorBudget', 'endpoints', 'maxOperations'];
 function fail(code: CylindricalWrapCurveCode, detail: string): never {
   throw kernelRefusal(SOURCE, code, `Cylindrical wrap curve: ${detail}`) as CylindricalWrapCurveError;

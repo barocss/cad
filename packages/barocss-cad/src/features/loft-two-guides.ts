@@ -1,6 +1,5 @@
-import { BrepError, buildBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, brepInput, brepOuterLoop } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, brepInput, brepOuterLoop } from '../brep/brep-core.js';
 import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
-import { gauss } from '../core/quadrature.js';
 import { registerTwoGuideLoftDisplay } from '../internal/two-guide-loft-display.js';
 import type { Curve, Point } from '../types.js';
 import { capSurface, ExtrudedProfileLimits, type XY } from './extruded-profile-solid.js';
@@ -10,7 +9,7 @@ import { twoGuideRectangle } from './loft-two-guide-rectangle.js';
 import { threeSectionTwoGuideLoft } from './loft-three-section-two-guides.js';
 import {
   buildTwoGuideConicLoft, buildTwoGuideMixedLoft, buildTwoGuidePolygonLoft,
-  classifyTwoGuideSections, shiftFramedTwoGuideSection, threeSectionTwoGuideProfileLoft,
+  classifyTwoGuideSections, polygonSliceIntegrals, shiftFramedTwoGuideSection, threeSectionTwoGuideProfileLoft,
   type TwoGuideProfileFamily,
 } from './loft-two-guide-profiles.js';
 
@@ -19,7 +18,7 @@ import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 import { makeCurve, makeSurface } from '../core/math.js';
 
 const linearKnots = [0, 0, 1, 1], quadraticKnots = [0, 0, 0, 1, 1, 1], cubicKnots = [0, 0, 0, 0, 1, 1, 1, 1];
-const corners = [0, 1, 2, 3], G5 = gauss(5), G7 = gauss(7);
+const corners = [0, 1, 2, 3];
 const limit = ExtrudedProfileLimits.coordinateMM;
 const fail = (reason: string): never => { brepInput(`loft: two guides ${reason}`); };
 const pointInRange = (value: unknown): value is Point => Array.isArray(value) && value.length === 3
@@ -205,20 +204,5 @@ function use(face: string, edge: string, sense: 'forward' | 'reversed', start: X
 
 /** Polygon moments of the native slice have degree at most four times the rail degree. */
 function sliceIntegrals(rows: Point[][], origin: Point, height: number): number[] {
-  const integrals = Array<number>(10).fill(0), cubic = rows[0].length === 4, rule = cubic ? G7 : G5;
-  rule.x.forEach((t, i) => {
-    const v = 1 - t, weights = cubic ? [v ** 3, 3 * t * v * v, 3 * t * t * v, t ** 3] : [v * v, 2 * t * v, t * t], z = t * height;
-    const slice = rows.map(row => [0, 1].map(axis => row.reduce((sum, p, j) => sum + weights[j] * (p[axis] - origin[axis]), 0)));
-    let area = 0, x = 0, y = 0, xx = 0, yy = 0, xy = 0;
-    for (const j of corners) {
-      const [a, b] = slice[j], [c, d] = slice[(j + 1) % 4], cross = a * d - b * c;
-      area += cross / 2;
-      x += cross * (a + c) / 6; y += cross * (b + d) / 6;
-      xx += cross * (a * a + a * c + c * c) / 12; yy += cross * (b * b + b * d + d * d) / 12;
-      xy += cross * (2 * a * b + a * d + b * c + 2 * c * d) / 24;
-    }
-    const w = height * rule.w[i];
-    [area, x, y, z * area, xx, yy, z * z * area, xy, z * x, z * y].forEach((moment, j) => { integrals[j] += w * moment; });
-  });
-  return integrals;
+  return polygonSliceIntegrals(rows, origin, height);
 }

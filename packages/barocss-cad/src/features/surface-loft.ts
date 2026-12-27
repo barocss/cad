@@ -3,11 +3,11 @@
 // rectangle-to-circle duct transitions) into a strict zero-thickness open (or closed-loop) sheet B-rep
 // via Piegl & Tiller global NURBS surface skinning (ruled linear or smooth cubic across sections).
 import { KernelError } from '../core/barocss-error.js';
-import { averagedKnots, curveDomain, evalBsplineBasisRow as evalBasisRow, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { averagedKnots, boehmInsertOnceND, curveDomain, evalBsplineBasisRow as evalBasisRow, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { splitCurveAtParameterExact } from '../io/step-nurbs-split.js';
-import { add, cross, dot, len, scale, sub, dist, addScaled, clamp, neg, div3, lenSq, clone3 } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, dist, addScaled, clamp, neg, div3, lenSq, clone3, solveDenseLinearMulti } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, type Brep, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, type Brep, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import {
   fitSplinePoles3D, isoCurveFromGrid, normalizeBrepEdgeNames, solveLinear3D as solveLinear3DShared,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
@@ -149,31 +149,9 @@ interface PatchGrid {
 }
 
 function solveLinear4D(A: number[][], rhs: readonly Homogeneous4D[]): Homogeneous4D[] {
-  const n = rhs.length;
-  const M = A.map((row, i) => [...row, rhs[i][0], rhs[i][1], rhs[i][2], rhs[i][3]]);
-  for (let col = 0; col < n; col++) {
-    let piv = col;
-    let best = Math.abs(M[col][col]);
-    for (let r = col + 1; r < n; r++) {
-      const v = Math.abs(M[r][col]);
-      if (v > best) { best = v; piv = r; }
-    }
-    if (best < 1e-14) {
-      throw new SurfaceLoftError('GEOMETRY', 'singular interpolation matrix across rational loft sections');
-    }
-    if (piv !== col) {
-      const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
-    }
-    const diag = M[col][col];
-    for (let c = col; c < n + 4; c++) M[col][c] /= diag;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const f = M[r][col];
-      if (Math.abs(f) < 1e-16) continue;
-      for (let c = col; c < n + 4; c++) M[r][c] -= f * M[col][c];
-    }
-  }
-  return M.map(row => [row[n], row[n + 1], row[n + 2], row[n + 3]]);
+  const res = solveDenseLinearMulti(A, rhs, 1e-14);
+  if (!res) throw new SurfaceLoftError('GEOMETRY', 'singular interpolation matrix across rational loft sections');
+  return res.map(row => [row[0], row[1], row[2], row[3]]);
 }
 
 function normalizeCurveKnots01(c: Curve, newId = c.id): Curve {
@@ -244,39 +222,11 @@ function insertHomogeneousKnotOnce(
 ): { knots: number[]; hom: Homogeneous4D[] } {
   const n = hom.length;
   let span = degree;
-  for (let i = degree; i < n; i++) {
-    if (u >= knots[i] && u < knots[i + 1]) {
-      span = i;
-      break;
-    }
-  }
+  for (let i = degree; i < n; i++) if (u >= knots[i] && u < knots[i + 1]) { span = i; break; }
   let mult = 0;
-  for (let i = 0; i < knots.length; i++) {
-    if (Math.abs(knots[i] - u) <= 1e-12) mult++;
-  }
-  const nextHom: Homogeneous4D[] = new Array(n + 1);
-  for (let i = 0; i <= span - degree; i++) {
-    nextHom[i] = [...hom[i]] as Homogeneous4D;
-  }
-  for (let i = span - degree + 1; i <= span - mult; i++) {
-    const den = knots[i + degree] - knots[i];
-    const alpha = den > 1e-15 ? (u - knots[i]) / den : 0;
-    const beta = 1 - alpha;
-    const prev = hom[i - 1];
-    const curr = hom[i];
-    nextHom[i] = [
-      beta * prev[0] + alpha * curr[0],
-      beta * prev[1] + alpha * curr[1],
-      beta * prev[2] + alpha * curr[2],
-      beta * prev[3] + alpha * curr[3],
-    ];
-  }
-  for (let i = span - mult + 1; i <= n; i++) {
-    nextHom[i] = [...hom[i - 1]] as Homogeneous4D;
-  }
-  const nextKnots = [...knots];
-  nextKnots.splice(span + 1, 0, u);
-  return { knots: nextKnots, hom: nextHom };
+  for (let i = 0; i < knots.length; i++) if (Math.abs(knots[i] - u) <= 1e-12) mult++;
+  const res = boehmInsertOnceND(degree, knots, hom, u, span, 1e-15, mult);
+  return { knots: res.knots, hom: res.poles };
 }
 
 function elevateBezierHomogeneous(hom: readonly Homogeneous4D[], fromDeg: number, toDeg: number): Homogeneous4D[] {
