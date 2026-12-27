@@ -273,6 +273,19 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'louver_pitch_fits_face',
     'corner_relief_min_size_doubled',
   ]),
+  BarocadFlexPipeInvariants: Object.freeze([
+    'flex_arc_ge_chord',
+    'flex_control_poly_ge_chord',
+    'flex_arc_between_chord_and_poly',
+    'flex_arc_monotone_slack',
+    'flex_tube_inner_radius_positive',
+    'flex_tube_solid_exceeds_hollow_area',
+    'flex_tube_area_proxy_positive',
+    'flex_bend_radius_clears_outer_r',
+    'flex_hairpin_zero_violates_positive_min',
+    'flex_bend_radius_clears_outer_implies_inner',
+    'flex_chord_positive_distinct_anchors',
+  ]),
 });
 
 function stripAnttLineComments(source) {
@@ -529,6 +542,7 @@ export async function runAnttConformanceSuite(options = {}) {
       barocadMechanical: null,
       barocadPlastic: null,
       barocadSheetMetal: null,
+      barocadFlexPipe: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -578,7 +592,7 @@ export async function runAnttConformanceSuite(options = {}) {
   const { resolveDirectEditInverse } = await import(pathToFileURL(cadModelInvDist).href);
   const { commandById } = await import(pathToFileURL(cadModelCmdDist).href);
   const { buildMedialAxisVCarve } = await import(pathToFileURL(vcarveDistIndex).href);
-  const { compileBarocad, verifyBarocadRoundTripFixedPoint } = await import(pathToFileURL(barocadDistIndex).href);
+  const { compileBarocad, solveFlexPipeCenterline, verifyBarocadRoundTripFixedPoint } = await import(pathToFileURL(barocadDistIndex).href);
   const { composeAffine, eulerXYZToMat3, mulMat3, mulMat3Vec3 } = await import(pathToFileURL(barocadParseHelpersDist).href);
   const {
     bearingEnvelope,
@@ -3215,6 +3229,117 @@ place a
     );
   }
 
+  // 14. Differential Conformance: BarocadFlexPipeInvariants.antt vs @barocss/barocad flex_pipe solver & B-Rep
+  let sweepChecksVerified = 0;
+  let refusalChecksVerified = 0;
+  let brepChecksVerified = 0;
+  try {
+    const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+    // 14a. 0° -> 30° -> 60° -> 90° robot arm joint sweep: arc-length preservation & chord <= arc <= controlPoly.
+    for (const deg of [0, 30, 60, 90]) {
+      const rad = (deg * Math.PI) / 180;
+      const to = [100 * Math.cos(rad), 100 * Math.sin(rad), 20];
+      const solved = solveFlexPipeCenterline({
+        from: [0, 0, 0],
+        to,
+        dirFrom: [0, 0, 1],
+        dirTo: [0, 0, -1],
+        length: 160,
+      });
+      const b = solved.bezier;
+      const polyLen = dist3(b.p0, b.p1) + dist3(b.p1, b.p2) + dist3(b.p2, b.p3);
+      if (
+        Math.abs(solved.arcLengthMm - 160) < 1e-6
+        && solved.chordLengthMm > 0
+        && solved.arcLengthMm >= solved.chordLengthMm - 1e-9
+        && solved.arcLengthMm <= polyLen + 1e-6
+      ) {
+        sweepChecksVerified++;
+      } else {
+        violations.push(
+          `[BarocadFlexPipeInvariants.flex_arc_between_chord_and_poly] deg=${deg} chord=${solved.chordLengthMm} arc=${solved.arcLengthMm} poly=${polyLen}`,
+        );
+      }
+    }
+
+    // 14b. Hairpin cusp (`minBendRadiusMm === 0`) and invalid parameter refusals.
+    const cusp = solveFlexPipeCenterline({
+      from: [0, 0, 0],
+      to: [100, 0, 0],
+      dirFrom: [-1, 0, 0],
+      dirTo: [1, 0, 0],
+      length: 160,
+    });
+    if (cusp.minBendRadiusMm === 0) refusalChecksVerified++;
+    else violations.push(`[BarocadFlexPipeInvariants.flex_hairpin_zero_violates_positive_min] expected 0 minBendRadiusMm, got ${cusp.minBendRadiusMm}`);
+
+    for (const [label, src, errRe, thm] of [
+      ['hairpin-min-bend-r', 'flex_pipe cusp r=4 from=[0,0,0] to=[100,0,0] dir_from=[-1,0,0] dir_to=[1,0,0] length=160 min_bend_r=15', /min_bend_r/i, 'BarocadFlexPipeInvariants.flex_hairpin_zero_violates_positive_min'],
+      ['taut-lt-chord', 'flex_pipe tight r=4 from=[0,0,0] to=[100,0,0] length=80', /chord distance/i, 'BarocadFlexPipeInvariants.flex_arc_ge_chord'],
+      ['wall-too-thick', 'flex_pipe badw r=4 wall=3.95 from=[0,0,0] to=[100,0,0] length=140', /wall/i, 'BarocadFlexPipeInvariants.flex_tube_inner_radius_positive'],
+    ]) {
+      const bad = compileBarocad(src);
+      if (!bad.ok && bad.errors.some(e => errRe.test(e))) {
+        refusalChecksVerified++;
+      } else {
+        violations.push(`[${thm}] ${label} was not refused as expected: ok=${bad.ok} errors=${JSON.stringify(bad.errors)}`);
+      }
+    }
+
+    // 14c. Solid & hollow B-Rep strictness, exact π(R² - r²)L volume, and placed/rotated world-anchor propagation.
+    const solidRes = compileBarocad('flex_pipe hose r=4 from=[0,0,0] to=[100,0,0] dir_from=[0,0,1] dir_to=[0,0,-1] length=160');
+    const hollowRes = compileBarocad('flex_pipe tube r=4 wall=1 from=[0,0,0] to=[100,0,0] dir_from=[0,0,1] dir_to=[0,0,-1] length=160');
+    const solidBrep = solidRes.ok ? partSnapshot(solidRes.doc).outputs[0].brep : null;
+    const hollowBrep = hollowRes.ok ? partSnapshot(hollowRes.doc).outputs[0].brep : null;
+    const solidVol = solidBrep ? brepMassProperties(solidBrep, 1).volume : 0;
+    const hollowVol = hollowBrep ? brepMassProperties(hollowBrep, 1).volume : 0;
+    const expSolid = Math.PI * 16 * 160;
+    const expHollow = Math.PI * (16 - 9) * 160;
+    if (
+      solidBrep
+      && checkBrep(solidBrep, { strict: true }).valid
+      && Math.abs(solidVol - expSolid) / expSolid < 0.005
+      && solidRes.flexPipes[0]?.resolvedMinBendR > 4
+    ) {
+      brepChecksVerified++;
+    } else {
+      violations.push(`[BarocadFlexPipeInvariants.flex_bend_radius_clears_outer_r] solid flex_pipe failed (vol=${solidVol} vs ${expSolid})`);
+    }
+    if (
+      hollowBrep
+      && checkBrep(hollowBrep, { strict: true }).valid
+      && Math.abs(hollowVol - expHollow) / expHollow < 0.005
+      && solidVol > hollowVol
+    ) {
+      brepChecksVerified++;
+    } else {
+      violations.push(`[BarocadFlexPipeInvariants.flex_tube_area_proxy_positive] hollow flex_pipe failed (vol=${hollowVol} vs ${expHollow})`);
+    }
+    const placedRes = compileBarocad(`
+part rig:
+  flex_pipe cable r=3 from=[0,0,0] to=[80,0,0] dir_from=[0,0,1] dir_to=[0,0,-1] length=120
+place rig as arm at=[10,20,30] rot=[0,0,90]
+`);
+    const fp = placedRes.ok ? placedRes.flexPipes?.[0] : null;
+    if (
+      fp
+      && fp.id === 'arm.cable'
+      && fp.nodeIndex === 3
+      && dist3(fp.anchorA, [10, 20, 30]) < 1e-6
+      && dist3(fp.anchorB, [10, 100, 30]) < 1e-6
+      && Math.abs(fp.resolvedArcLength - 120) < 1e-6
+    ) {
+      brepChecksVerified++;
+    } else {
+      violations.push(`[BarocadFlexPipeInvariants.flex_chord_positive_distinct_anchors] placed flex_pipe mismatch: ${JSON.stringify(fp)}`);
+    }
+  } catch (err) {
+    violations.push(
+      `[BarocadFlexPipeInvariants] conformance check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -3302,6 +3427,11 @@ place a
       hemChecksVerified,
       louverAndReliefChecksVerified,
     },
+    barocadFlexPipe: {
+      sweepChecksVerified,
+      refusalChecksVerified,
+      brepChecksVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -3358,6 +3488,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.barocadSheetMetal
         ? `  BarocadSM:  kFactors=${report.barocadSheetMetal.kFactorChecksVerified} flanges=${report.barocadSheetMetal.flangeFlatChecksVerified} hems=${report.barocadSheetMetal.hemChecksVerified} louversAndRelief=${report.barocadSheetMetal.louverAndReliefChecksVerified}\n`
+        : '')
+      + (report.barocadFlexPipe
+        ? `  BarocadFP:  sweeps=${report.barocadFlexPipe.sweepChecksVerified} refusals=${report.barocadFlexPipe.refusalChecksVerified} breps=${report.barocadFlexPipe.brepChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {

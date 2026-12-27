@@ -1,0 +1,140 @@
+-- Formalization & Machine-Checked Proofs of Wave 4 Dynamic `flex_pipe` Invariants:
+--   1. Chord-vs-Arc-Length, Slack Monotonicity & Cubic Bézier Control-Polygon Upper Bound
+--   2. Hollow Tube Wall Margin & Quadratic Cross-Sectional Area Positivity (`r² > (r - wall)²`)
+--   3. Minimum Bend Radius Anti-Kink Bound & Hairpin Cusp (`minBendR = 0`) Refusal
+--   4. Distinct Anchor Separation Positivity (`dx + dy + dz ≥ 1 → dx² + dy² + dz² ≥ 1`)
+--
+-- All theorems are proved in non-negative natural arithmetic (ℕ) with ZERO axioms or proof escapes.
+-- Continuous dimensions map cleanly via positive integer scaling without division or underflow.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from barocss-cad-invariants.Prelude use ◌≡◌, ◌≢◌
+from barocss-cad-invariants.BarocadSheetMetalInvariants use nat_mul_strict_left, nat_mul_comm
+
+-- ============================================================================
+-- 1. Chord-vs-Arc-Length, Slack Monotonicity & Control-Polygon Bounds
+-- ============================================================================
+
+-- Exact chord + slack conservation implies `chord ≤ arcLen` and strict `chord < arcLen` for `slack ≥ 1`.
+pub flex_arc_ge_chord :
+    (chord slack arcLen : ℕ)
+    → chord + slack ≡ arcLen
+    → (chord ≤ arcLen) × (1 ≤ slack → (chord + 1 ≤ arcLen) × (arcLen ≢ chord))
+flex_arc_ge_chord chord slack arcLen hsum = (omega, λ hs. (omega, λ heq. omega))
+
+-- Two-step triangle inequality on cubic Bézier control polygon `(p0, p1, p2, p3)`:
+-- `chord ≤ diag + d23` and `diag ≤ d01 + d12` imply `chord ≤ d01 + d12 + d23`.
+pub flex_control_poly_ge_chord :
+    (chord diag d01 d12 d23 : ℕ)
+    → 1 ≤ chord
+    → chord ≤ diag + d23
+    → diag ≤ d01 + d12
+    → (chord ≤ d01 + d12 + d23) × ((1 ≤ d01 + d12 + d23) × (d01 + d12 + d23 ≢ 0))
+flex_control_poly_ge_chord chord diag d01 d12 d23 hc h1 h2 = (omega, (omega, λ h0. omega))
+
+-- Sandwich bound: `1 ≤ chord ≤ arcLen ≤ polyLen`.
+pub flex_arc_between_chord_and_poly :
+    (chord arcLen polyLen : ℕ)
+    → 1 ≤ chord
+    → chord ≤ arcLen
+    → arcLen ≤ polyLen
+    → (chord ≤ polyLen) × ((1 ≤ arcLen) × (1 ≤ polyLen))
+flex_arc_between_chord_and_poly chord arcLen polyLen hc hca hap = (omega, (omega, omega))
+
+-- Strictly increasing slack strictly increases total arc length above chord.
+pub flex_arc_monotone_slack :
+    (chord s1 s2 : ℕ)
+    → s1 + 1 ≤ s2
+    → (chord + s1 + 1 ≤ chord + s2) × (chord + s2 ≢ chord + s1)
+flex_arc_monotone_slack chord s1 s2 hlt = (omega, λ heq. omega)
+
+-- ============================================================================
+-- 2. Hollow Tube Cross-Section, Wall Margin & Quadratic Area Positivity
+-- ============================================================================
+
+pub flex_tube_inner_radius : ℕ → ℕ → ℕ
+flex_tube_inner_radius r wall = r - wall
+
+-- Matches `flexPipeBuilders.ts`: `0 < wall < r - margin` keeps positive inner bore and sum conservation.
+pub flex_tube_inner_radius_positive :
+    (r wall margin : ℕ)
+    → 1 ≤ wall
+    → 1 ≤ margin
+    → wall + margin ≤ r
+    → (1 ≤ flex_tube_inner_radius r wall)
+      × ((flex_tube_inner_radius r wall + 1 ≤ r) × (flex_tube_inner_radius r wall + wall ≡ r))
+unfolding flex_tube_inner_radius
+flex_tube_inner_radius_positive r wall margin hw hm hfit = (omega, (omega, omega))
+
+-- Strict quadratic inequality: `innerR < r` (with `innerR ≥ 1`) implies `innerR² < r²`.
+pub flex_tube_solid_exceeds_hollow_area :
+    (r innerR : ℕ)
+    → 1 ≤ innerR
+    → innerR + 1 ≤ r
+    → (innerR * innerR + 1 ≤ r * r) × (r * r ≢ innerR * innerR)
+flex_tube_solid_exceeds_hollow_area r innerR hin hlt =
+  let h1 = nat_mul_strict_left innerR r innerR hlt hin in
+  let h2 = nat_mul_strict_left innerR r r hlt omega in
+  let hc = nat_mul_comm r innerR in
+  (omega, λ heq. omega)
+
+-- Hollow annular cross-sectional area proxy `r² - (r - wall)² ≥ 1` for valid wall thickness.
+pub flex_tube_area_proxy_positive :
+    (r wall margin : ℕ)
+    → 1 ≤ wall
+    → 1 ≤ margin
+    → wall + margin ≤ r
+    → (flex_tube_inner_radius r wall * flex_tube_inner_radius r wall + 1 ≤ r * r)
+      × (1 ≤ r * r - flex_tube_inner_radius r wall * flex_tube_inner_radius r wall)
+unfolding flex_tube_inner_radius
+flex_tube_area_proxy_positive r wall margin hw hm hfit =
+  let (hle, hne) = flex_tube_solid_exceeds_hollow_area r (r - wall) omega omega in
+  (hle, omega)
+
+-- ============================================================================
+-- 3. Minimum Bend Radius Anti-Kink & Hairpin Cusp Bounds
+-- ============================================================================
+
+-- Anti-kink clearance: `minBendR > outerR` guarantees positive margin above outer tube radius.
+pub flex_bend_radius_clears_outer_r :
+    (outerR minBendR : ℕ)
+    → outerR + 1 ≤ minBendR
+    → (1 ≤ minBendR - outerR) × (minBendR ≢ outerR)
+flex_bend_radius_clears_outer_r outerR minBendR hlt = (omega, λ heq. omega)
+
+-- Hairpin cusp refusal: `minBendR = 0` strictly violates any positive `min_bend_r` or `outerR` threshold.
+pub flex_hairpin_zero_violates_positive_min :
+    (minBendR threshold : ℕ)
+    → minBendR ≡ 0
+    → 1 ≤ threshold
+    → (minBendR + 1 ≤ threshold) × (minBendR ≢ threshold)
+flex_hairpin_zero_violates_positive_min minBendR threshold hz ht = (omega, λ heq. omega)
+
+-- Clearing `outerR` on a hollow tube leaves margin `≥ 2` above `innerR = outerR - wall`.
+pub flex_bend_radius_clears_outer_implies_inner :
+    (outerR wall minBendR : ℕ)
+    → 1 ≤ wall
+    → wall + 1 ≤ outerR
+    → outerR + 1 ≤ minBendR
+    → (flex_tube_inner_radius outerR wall + 2 ≤ minBendR)
+      × (1 ≤ minBendR - flex_tube_inner_radius outerR wall)
+unfolding flex_tube_inner_radius
+flex_bend_radius_clears_outer_implies_inner outerR wall minBendR hw hwo hm = (omega, omega)
+
+-- ============================================================================
+-- 4. Distinct Anchor Separation Positivity
+-- ============================================================================
+
+pub flex_chord_sq : ℕ → ℕ → ℕ → ℕ
+flex_chord_sq dx dy dz = dx * dx + dy * dy + dz * dz
+
+-- Non-zero coordinate separation guarantees strictly positive squared chord distance.
+pub flex_chord_positive_distinct_anchors :
+    (dx dy dz : ℕ)
+    → 1 ≤ dx + dy + dz
+    → 1 ≤ flex_chord_sq dx dy dz
+unfolding flex_chord_sq
+flex_chord_positive_distinct_anchors (suc x) dy dz h = omega
+flex_chord_positive_distinct_anchors zero (suc y) dz h = omega
+flex_chord_positive_distinct_anchors zero zero (suc z) h = omega
+flex_chord_positive_distinct_anchors zero zero zero h = omega
