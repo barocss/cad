@@ -250,6 +250,29 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'rib_axis_span_positive',
     'rib_union_strictly_grows',
   ]),
+  BarocadSheetMetalInvariants: Object.freeze([
+    'nat_mul_strict_left',
+    'nat_mul_comm',
+    'kfactor_neutral_offset_strict_interior',
+    'kfactor_neutral_radius_strict_interior',
+    'kfactor_neutral_monotone_in_k',
+    'bend_allowance_positive',
+    'bend_allowance_monotone_radius',
+    'bend_allowance_monotone_angle',
+    'bend_developed_length_single',
+    'bend_developed_length_additive',
+    'flange_angle_strict_interior',
+    'flange_outer_radius_gt_inner',
+    'flange_straight_leg_positive',
+    'hem_open_exceeds_closed',
+    'hem_closed_min_thickness',
+    'hem_teardrop_angle_interior',
+    'louver_length_exceeds_double_thickness',
+    'louver_height_open_mouth',
+    'louver_pitch_span_step',
+    'louver_pitch_fits_face',
+    'corner_relief_min_size_doubled',
+  ]),
 });
 
 function stripAnttLineComments(source) {
@@ -477,6 +500,7 @@ export async function runAnttConformanceSuite(options = {}) {
   const barocadDistIndex = join(PACKAGES_DIR, 'barocss-barocad/dist/index.js');
   const barocadParseHelpersDist = join(PACKAGES_DIR, 'barocss-barocad/dist/compiler/parseHelpers.js');
   const cadPartsDistIndex = join(PACKAGES_DIR, 'barocss-cad-parts/dist/index.js');
+  const cadSheetDistIndex = join(PACKAGES_DIR, 'barocss-cad-sheet/dist/index.js');
 
   if (!existsSync(barocadDistIndex) && existsSync(cadModelEvalDist)) {
     spawnSync('pnpm', ['--filter', '@barocss/barocad', 'build:library'], {
@@ -485,7 +509,7 @@ export async function runAnttConformanceSuite(options = {}) {
     });
   }
 
-  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex) || !existsSync(cadModelOffsetDist) || !existsSync(vcarveDistIndex) || !existsSync(barocadDistIndex) || !existsSync(barocadParseHelpersDist) || !existsSync(cadPartsDistIndex)) {
+  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex) || !existsSync(physicsDistIndex) || !existsSync(cadCaeDistIndex) || !existsSync(cadModelOffsetDist) || !existsSync(vcarveDistIndex) || !existsSync(barocadDistIndex) || !existsSync(barocadParseHelpersDist) || !existsSync(cadPartsDistIndex) || !existsSync(cadSheetDistIndex)) {
     violations.push(
       'Missing built library artifacts in packages/barocss-cad/dist, packages/barocss-cad-model/dist, packages/barocss-cad-parts/dist, packages/barocss-cad-projection/dist, packages/barocss-physics/dist, packages/barocss-cad-cae/dist, packages/barocss-plugin-vcarve-text/dist, or packages/barocss-barocad/dist. Run `pnpm build:library` first.',
     );
@@ -504,6 +528,7 @@ export async function runAnttConformanceSuite(options = {}) {
       barocadGearAndShell: null,
       barocadMechanical: null,
       barocadPlastic: null,
+      barocadSheetMetal: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -565,6 +590,14 @@ export async function runAnttConformanceSuite(options = {}) {
     wormDimensions,
     wormWheelSpec,
   } = await import(pathToFileURL(cadPartsDistIndex).href);
+  const {
+    bendAllowance,
+    bendDeduction,
+    flatPatternOf,
+    outsideSetback,
+    recommendedCornerReliefSize,
+    registerCadSheetOperations,
+  } = await import(pathToFileURL(cadSheetDistIndex).href);
   const { createBoxBrep, createCylinderBrep, part } = await import(pathToFileURL(cadApiDistIndex).href);
   const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
   const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
@@ -2947,6 +2980,241 @@ place a
     );
   }
 
+  // 13. Differential Conformance: BarocadSheetMetalInvariants.antt vs @barocss/cad-sheet
+  let kFactorChecksVerified = 0;
+  let flangeFlatChecksVerified = 0;
+  let hemChecksVerified = 0;
+  let louverAndReliefChecksVerified = 0;
+  try {
+    registerCadSheetOperations();
+    const sheetDoc = (features, parameters = {}) => ({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters,
+      features,
+    });
+    const assertStrictSheetSolid = (out, label, thmTag) => {
+      const check = checkBrep(out.brep, { strict: true });
+      const mass = brepMassProperties(out.brep, 1);
+      if (!check.valid || out.brep.bodies.length !== 1 || out.brep.bodies[0].kind !== 'solid' || !(Number.isFinite(mass.volume) && mass.volume > 0)) {
+        violations.push(`[${thmTag}] ${label} failed strict solid check: ${check.issues.join('; ')}`);
+        return false;
+      }
+      return true;
+    };
+    const assertRefusedSheet = (features, expectedCodes, label, thmTag) => {
+      const allowed = Array.isArray(expectedCodes) ? expectedCodes : [expectedCodes];
+      try {
+        evaluateCadPart(sheetDoc(features));
+      } catch (err) {
+        if (allowed.includes(err?.code)) return true;
+        violations.push(`[${thmTag}] ${label} threw unexpected code ${String(err?.code)} (${err instanceof Error ? err.message : String(err)}) instead of ${allowed.join('|')}`);
+        return false;
+      }
+      violations.push(`[${thmTag}] ${label} was accepted instead of throwing ${allowed.join('|')}`);
+      return false;
+    };
+    const flatSpan = (flat) => Math.max(flat.box.max[0] - flat.box.min[0], flat.box.max[1] - flat.box.min[1]);
+    const zSpan = (brep) => Math.max(...brep.vertices.map(v => v.point[2])) - Math.min(...brep.vertices.map(v => v.point[2]));
+
+    // 13a. K-factor neutral-axis interiority & bendAllowance strict monotonicity + invalid input guards.
+    for (const k of [0.1, 0.25, 0.33, 0.44, 0.5, 0.75]) {
+      const r = 2.0;
+      const t = 1.5;
+      const a1 = Math.PI / 4;
+      const a2 = Math.PI / 2;
+      const neutralR = r + k * t;
+      const baLo = bendAllowance(a1, r, t, k);
+      const baHi = bendAllowance(a2, r, t, k);
+      const baR2 = bendAllowance(a2, r + 1.0, t, k);
+      const baK2 = bendAllowance(a2, r, t, k + 0.1);
+      if (
+        neutralR > r && neutralR < r + t
+        && baLo > 0 && baHi > baLo && baR2 > baHi && baK2 > baHi
+        && Math.abs(baHi - a2 * neutralR) < 1e-12
+      ) {
+        kFactorChecksVerified++;
+      } else {
+        violations.push(`[BarocadSheetMetalInvariants.kfactor_neutral_radius_strict_interior] monotonicity failed at k=${k}`);
+      }
+    }
+    for (const [label, fn] of [
+      ['k-negative', () => bendAllowance(Math.PI / 2, 2, 1.5, -0.05)],
+      ['k-gt-1', () => bendAllowance(Math.PI / 2, 2, 1.5, 1.05)],
+      ['angle-zero', () => bendAllowance(0, 2, 1.5, 0.44)],
+      ['thickness-zero', () => outsideSetback(Math.PI / 2, 2, 0)],
+      ['radius-negative', () => bendDeduction(Math.PI / 2, -0.5, 1.5, 0.44)],
+    ]) {
+      let refused = false;
+      try {
+        fn();
+      } catch (err) {
+        refused = err?.code === 'PARAMETER';
+      }
+      if (refused) kFactorChecksVerified++;
+      else violations.push(`[BarocadSheetMetalInvariants.bend_allowance_positive] ${label} was not refused with PARAMETER`);
+    }
+
+    // 13b. Flange bend-angle bounds, outer radius & exact flatPattern developed length (L1 + BA + L2).
+    const sheetBase = [
+      { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'p1', kind: 'sheet-base', sketch: 's1', thickness: 1.5, bendRadius: 2.0, kFactor: 0.44 },
+    ];
+    for (const [label, deg] of [
+      ['flange-45deg', 45],
+      ['flange-90deg', 90],
+      ['flange-135deg', 135],
+    ]) {
+      const out = evaluateCadPart(sheetDoc([
+        ...sheetBase,
+        { id: 'f1', kind: 'sheet-flange', target: 'p1', edge: 'p1.side1|p1.top', length: 25, angle: deg, position: 'bend-outside', measure: 'tangent' },
+      ])).outputs[0];
+      const flat = flatPatternOf(out);
+      const expectedBA = bendAllowance((deg * Math.PI) / 180, 2.0, 1.5, 0.44);
+      const expectedLen = 60 + expectedBA + 25;
+      const gotLen = flatSpan(flat);
+      if (assertStrictSheetSolid(out, label, 'BarocadSheetMetalInvariants.bend_developed_length_single')) {
+        if (flat.bends.length === 1 && Math.abs(gotLen - expectedLen) < 1e-6 && Math.abs(flat.bends[0].angle - deg) < 0.01) {
+          flangeFlatChecksVerified++;
+        } else {
+          violations.push(`[BarocadSheetMetalInvariants.bend_developed_length_single] ${label} flat=${gotLen} vs expected=${expectedLen}, bends=${flat.bends.length}`);
+        }
+      }
+    }
+    const uOut = evaluateCadPart(sheetDoc([
+      ...sheetBase,
+      { id: 'f1', kind: 'sheet-flange', target: 'p1', edge: 'p1.side1|p1.top', length: 25, angle: 90, position: 'bend-outside', measure: 'tangent' },
+      { id: 'f2', kind: 'sheet-flange', target: 'f1', edge: 'p1.side3|p1.top', length: 20, angle: 90, position: 'bend-outside', measure: 'tangent' },
+    ])).outputs[0];
+    const uFlat = flatPatternOf(uOut);
+    const ba90 = bendAllowance(Math.PI / 2, 2.0, 1.5, 0.44);
+    const expectedU = 20 + ba90 + 60 + ba90 + 25;
+    if (assertStrictSheetSolid(uOut, 'u-channel-2-bends', 'BarocadSheetMetalInvariants.bend_developed_length_additive')) {
+      if (uFlat.bends.length === 2 && Math.abs(flatSpan(uFlat) - expectedU) < 1e-6) flangeFlatChecksVerified++;
+      else violations.push(`[BarocadSheetMetalInvariants.bend_developed_length_additive] u-channel flat=${flatSpan(uFlat)} vs expected=${expectedU}`);
+    }
+    for (const [label, extra, codes, thm] of [
+      ['angle-0deg', { angle: 0, length: 20 }, 'BEND_ANGLE', 'BarocadSheetMetalInvariants.flange_angle_strict_interior'],
+      ['angle-180deg', { angle: 180, length: 20 }, 'BEND_ANGLE', 'BarocadSheetMetalInvariants.flange_angle_strict_interior'],
+      ['leg-within-setback', { angle: 90, length: 1.0, measure: 'outer' }, 'BEND_DOES_NOT_FIT', 'BarocadSheetMetalInvariants.flange_straight_leg_positive'],
+    ]) {
+      if (assertRefusedSheet([...sheetBase, { id: 'f1', kind: 'sheet-flange', target: 'p1', edge: 'p1.side1|p1.top', ...extra }], codes, label, thm)) {
+        flangeFlatChecksVerified++;
+      }
+    }
+
+    // 13c. Hem geometry (open, closed, teardrop, rolled) & angle bounds.
+    const hemBase = [
+      { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'p1', kind: 'sheet-base', sketch: 's1', thickness: 1.5, bendRadius: 1.5, kFactor: 0.5 },
+    ];
+    const openHem = evaluateCadPart(sheetDoc([
+      ...hemBase,
+      { id: 'h1', kind: 'sheet-hem', target: 'p1', edge: 'p1.side1|p1.top', hemType: 'open', length: 10, gap: 2 },
+    ])).outputs[0];
+    const openFlat = flatPatternOf(openHem);
+    const expectedOpenFlat = 60 + bendAllowance(Math.PI, 1.0, 1.5, 0.5) + 10;
+    if (assertStrictSheetSolid(openHem, 'open-hem', 'BarocadSheetMetalInvariants.hem_open_exceeds_closed')) {
+      if (Math.abs(zSpan(openHem.brep) - 5.0) < 1e-6 && zSpan(openHem.brep) > 2 * 1.5 && Math.abs(flatSpan(openFlat) - expectedOpenFlat) < 1e-6) {
+        hemChecksVerified++;
+      } else {
+        violations.push(`[BarocadSheetMetalInvariants.hem_open_exceeds_closed] open hem zSpan=${zSpan(openHem.brep)} flat=${flatSpan(openFlat)} vs expected=${expectedOpenFlat}`);
+      }
+    }
+    const closedHem = evaluateCadPart(sheetDoc([
+      ...hemBase,
+      { id: 'h1', kind: 'sheet-hem', target: 'p1', edge: 'p1.side1|p1.top', hemType: 'closed', length: 8 },
+    ])).outputs[0];
+    if (assertStrictSheetSolid(closedHem, 'closed-hem', 'BarocadSheetMetalInvariants.hem_closed_min_thickness')) {
+      if (zSpan(closedHem.brep) >= 2 * 1.5 && flatPatternOf(closedHem).bends.length === 1) hemChecksVerified++;
+      else violations.push(`[BarocadSheetMetalInvariants.hem_closed_min_thickness] closed hem zSpan=${zSpan(closedHem.brep)} < 3.0`);
+    }
+    for (const [label, hemType, angle, radius, length] of [
+      ['teardrop-220', 'teardrop', 220, 2, 2],
+      ['rolled-250', 'rolled', 250, 2.5, undefined],
+    ]) {
+      const hOut = evaluateCadPart(sheetDoc([
+        ...hemBase,
+        { id: 'h1', kind: 'sheet-hem', target: 'p1', edge: 'p1.side1|p1.top', hemType, angle, radius, ...(length !== undefined ? { length } : {}) },
+      ])).outputs[0];
+      const hFlat = flatPatternOf(hOut);
+      if (assertStrictSheetSolid(hOut, label, 'BarocadSheetMetalInvariants.hem_teardrop_angle_interior')) {
+        if (hFlat.bends.length === 1 && Math.abs(hFlat.bends[0].angle - angle) < 0.1) hemChecksVerified++;
+        else violations.push(`[BarocadSheetMetalInvariants.hem_teardrop_angle_interior] ${label} angle=${hFlat.bends[0]?.angle} vs ${angle}`);
+      }
+    }
+    for (const [label, angle] of [['teardrop-180', 180], ['teardrop-260', 260]]) {
+      if (assertRefusedSheet([
+        ...hemBase,
+        { id: 'h1', kind: 'sheet-hem', target: 'p1', edge: 'p1.side1|p1.top', hemType: 'teardrop', angle, radius: 2, length: 2 },
+      ], 'BEND_ANGLE', label, 'BarocadSheetMetalInvariants.hem_teardrop_angle_interior')) {
+        hemChecksVerified++;
+      }
+    }
+
+    // 13d. Louver opening, mouth clearance, pitch span & corner relief bounds.
+    const louverBase = [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [120, 80] },
+      { id: 'pl', kind: 'sheet-base', sketch: 'sk', thickness: 1.5, bendRadius: 2, kFactor: 0.44 },
+    ];
+    const louverBaseFaces = evaluateCadPart(sheetDoc(louverBase)).outputs[0].brep.faces.length;
+    for (const [label, spec, expectedAddedFaces] of [
+      ['louver-stack-3-up', { center: [60, 40], length: 30, width: 8, height: 4.5, count: 3, spacing: 12, angle: 0, direction: 'up' }, 24],
+      ['louver-stack-2-down-90', { center: [60, 40], length: 24, width: 7, height: 4, count: 2, spacing: 11, angle: 90, direction: 'down' }, 16],
+    ]) {
+      const lvOut = evaluateCadPart(sheetDoc([...louverBase, { id: 'lv', kind: 'sheet-louver', target: 'pl', face: 'pl.top', ...spec }])).outputs[0];
+      const pitchSpan = spec.count * spec.width + (spec.count - 1) * (spec.spacing - spec.width);
+      if (assertStrictSheetSolid(lvOut, label, 'BarocadSheetMetalInvariants.louver_pitch_fits_face')) {
+        if (lvOut.brep.faces.length === louverBaseFaces + expectedAddedFaces && pitchSpan <= (spec.angle === 90 ? 120 : 80)) {
+          louverAndReliefChecksVerified++;
+        } else {
+          violations.push(`[BarocadSheetMetalInvariants.louver_pitch_fits_face] ${label} faces=${lvOut.brep.faces.length} vs ${louverBaseFaces + expectedAddedFaces}, pitchSpan=${pitchSpan}`);
+        }
+      }
+    }
+    for (const [label, overrides, thm] of [
+      ['louver-height-too-low', { length: 24, width: 8, height: 1.2 }, 'BarocadSheetMetalInvariants.louver_height_open_mouth'],
+      ['louver-length-too-short', { length: 3.0, width: 8, height: 4 }, 'BarocadSheetMetalInvariants.louver_length_exceeds_double_thickness'],
+      ['louver-spacing-overlap', { length: 24, width: 8, height: 4, count: 2, spacing: 8.2 }, 'BarocadSheetMetalInvariants.louver_pitch_span_step'],
+    ]) {
+      if (assertRefusedSheet([...louverBase, { id: 'lv', kind: 'sheet-louver', target: 'pl', face: 'pl.top', center: [60, 40], ...overrides }], 'PARAMETER', label, thm)) {
+        louverAndReliefChecksVerified++;
+      }
+    }
+    const crBase = [
+      { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+      { id: 'p1', kind: 'sheet-base', sketch: 's1', thickness: 1.5, bendRadius: 1.5, kFactor: 0.44 },
+    ];
+    const crBaseVol = brepMassProperties(evaluateCadPart(sheetDoc(crBase)).outputs[0].brep, 1).volume;
+    const minRelief = recommendedCornerReliefSize(1.5, 1.5);
+    for (const [shape, expectedRemoved] of [
+      ['round', 0.25 * Math.PI * 2.5 * 2.5 * 1.5],
+      ['square', 2.5 * 2.5 * 1.5],
+    ]) {
+      const crOut = evaluateCadPart(sheetDoc([...crBase, { id: 'cr', kind: 'sheet-corner-relief', target: 'p1', corner: 'p1.side0|p1.side1', shape, size: 2.5 }])).outputs[0];
+      const removed = crBaseVol - brepMassProperties(crOut.brep, 1).volume;
+      if (assertStrictSheetSolid(crOut, `corner-relief-${shape}`, 'BarocadSheetMetalInvariants.corner_relief_min_size_doubled')) {
+        if (Math.abs(removed - expectedRemoved) < 1e-6 && 2 * minRelief >= 2 * 1.5 && 2 * minRelief >= 1.5 + 1.5) {
+          louverAndReliefChecksVerified++;
+        } else {
+          violations.push(`[BarocadSheetMetalInvariants.corner_relief_min_size_doubled] ${shape} removed=${removed} vs ${expectedRemoved}`);
+        }
+      }
+    }
+    if (assertRefusedSheet([
+      { id: 's1', kind: 'sketch', profile: 'polygon', points: [[0, 0], [40, 0], [40, 20], [20, 20], [20, 40], [0, 40]] },
+      { id: 'p1', kind: 'sheet-base', sketch: 's1', thickness: 1.5, bendRadius: 1.5, kFactor: 0.44 },
+      { id: 'cr', kind: 'sheet-corner-relief', target: 'p1', corner: 'p1.side2|p1.side3', shape: 'round', size: 2.5 },
+    ], 'CORNER_NOT_SQUARE', 'concave-corner-relief', 'BarocadSheetMetalInvariants.corner_relief_min_size_doubled')) {
+      louverAndReliefChecksVerified++;
+    }
+  } catch (err) {
+    violations.push(
+      `[BarocadSheetMetalInvariants] conformance check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -3028,6 +3296,12 @@ place a
       ventChecksVerified,
       ribChecksVerified,
     },
+    barocadSheetMetal: {
+      kFactorChecksVerified,
+      flangeFlatChecksVerified,
+      hemChecksVerified,
+      louverAndReliefChecksVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -3081,6 +3355,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.barocadPlastic
         ? `  BarocadP2:  bosses=${report.barocadPlastic.bossChecksVerified} lips=${report.barocadPlastic.lipGrooveChecksVerified} snaps=${report.barocadPlastic.snapFitChecksVerified} vents=${report.barocadPlastic.ventChecksVerified} ribs=${report.barocadPlastic.ribChecksVerified}\n`
+        : '')
+      + (report.barocadSheetMetal
+        ? `  BarocadSM:  kFactors=${report.barocadSheetMetal.kFactorChecksVerified} flanges=${report.barocadSheetMetal.flangeFlatChecksVerified} hems=${report.barocadSheetMetal.hemChecksVerified} louversAndRelief=${report.barocadSheetMetal.louverAndReliefChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {
