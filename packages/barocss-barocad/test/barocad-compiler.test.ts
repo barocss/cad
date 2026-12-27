@@ -5916,3 +5916,166 @@ test('Wave 4 flex_pipe: arc-length-preserving 3D Hermite solver, solid/hollow sw
     assert.notEqual(placedFlex.doc.nodes[freeFp.nodeIndex]?.kind, 'sweep-curve', 'free.nodeIndex must point to terminal wrapper node');
   }
 });
+
+test('Wave 5A surfaces & SubD: aerodynamic loft/extrude/revolve/patch/thicken/cap/subd_box assembly, strict B-Rep, LRU parity, and round-trip', () => {
+  const meshArea = (mesh: { positions: ArrayLike<number>; indices: ArrayLike<number> }): number => {
+    const p = mesh.positions;
+    const idx = mesh.indices;
+    let sum = 0;
+    for (let i = 0; i < idx.length; i += 3) {
+      const a = idx[i] * 3;
+      const b = idx[i + 1] * 3;
+      const c = idx[i + 2] * 3;
+      const ux = p[b] - p[a]; const uy = p[b + 1] - p[a + 1]; const uz = p[b + 2] - p[a + 2];
+      const vx = p[c] - p[a]; const vy = p[c + 1] - p[a + 1]; const vz = p[c + 2] - p[a + 2];
+      sum += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) * 0.5;
+    }
+    return sum;
+  };
+
+  // Flagship Aerodynamic Surfaced Fairing & Organic SubD Pod Assembly
+  const aeroSrc = [
+    'material aero base="#38bdf8" metalness=0.14 roughness=0.22 clearcoat=0.40',
+    'material alloy base="#cbd5e1" metalness=0.90 roughness=0.22',
+    'sketch c1 on xy at=[0, 0, 0]:',
+    '  circle r=20',
+    'sketch c2 on xy at=[0, 0, 20]:',
+    '  circle r=14',
+    'sketch c3 on xy at=[0, 0, 40]:',
+    '  circle r=18',
+    'surface_loft fairing from [c1, c2, c3] smooth=true material=aero',
+    'thicken fairing t=1.5 dir=out as fairing_solid',
+    'sketch arch1 on xy at=[60, 0, 0]:',
+    '  path [[-20, 0], [-10, 12], [10, 12], [20, 0]]',
+    'sketch arch2 on xy at=[60, 0, 25]:',
+    '  path [[-15, 0], [-7, 9], [7, 9], [15, 0]]',
+    'surface_loft cowl from [arch1, arch2] smooth=true',
+    'thicken cowl t=1.5 dir=both',
+    'sketch duct_sk on xy at=[-60, 0, 0]:',
+    '  circle r=15',
+    'surface_extrude duct from duct_sk depth=30 symmetric=true material=alloy',
+    'cap duct as duct_solid',
+    'sketch vane_sk on xy at=[-60, 45, 0]:',
+    '  path [[-20, 0], [0, 10], [20, 0]]',
+    'surface_extrude vane from vane_sk depth=25 draft=3',
+    'thicken vane t=2 dir=in',
+    'sketch bell_sk on xz at=[0, -60, 0]:',
+    '  path [[12, 0], [18, 12], [10, 28]]',
+    'surface_revolve bell from bell_sk axis=z angle=360 material=alloy',
+    'thicken bell t=1.5 dir=out',
+    'sketch half_sk on xz at=[55, -60, 0]:',
+    '  path [[12, 0], [16, 20]]',
+    'surface_revolve half_bell from half_sk axis=z angle=180',
+    'thicken half_bell t=1.5 dir=both',
+    'sketch rect_lid_sk on xy at=[-60, -55, 5]:',
+    '  rect w=30 h=20',
+    'surface_patch flat_lid from rect_lid_sk continuity=C0',
+    'sketch dom_lid_sk on xy at=[0, 55, 5]:',
+    '  circle r=15',
+    'surface_patch dome_lid from dom_lid_sk continuity=G1 bulge=0.35',
+    'sketch pat_thick_sk on xy at=[60, 55, 0]:',
+    '  rect w=30 h=20',
+    'surface_patch curved_plate from pat_thick_sk continuity=C0 bulge=0.25',
+    'thicken curved_plate t=2',
+    'subd_box pod1 size=[40, 28, 22] divs=1 level=1 at=[-115, 0, 11]',
+    'subd_box pod2 size=[40, 28, 22] divs=2 level=2 at=[120, 0, 11] rot=[0, 0, 30] material=aero',
+  ].join('\n');
+
+  const res = compileBarocad(aeroSrc);
+  assert.equal(res.ok, true, res.ok ? '' : [...res.errors, ...res.kernelErrors].join('; '));
+  if (!res.ok) return;
+  assert.equal(res.warnings.length, 0, `unexpected warnings: ${res.warnings.join('; ')}`);
+  assert.equal(res.kernelErrors.length, 0, `unexpected kernelErrors: ${res.kernelErrors.join('; ')}`);
+  assert.equal(res.evalResult.bodies.length, 11);
+
+  const breps = partBreps(res.doc);
+  assert.equal(breps.length, 11);
+  for (const entry of breps) {
+    const chk = checkBrep(entry.brep, { strict: true });
+    assert.equal(chk.valid, true, `strict B-Rep failed for ${entry.key}: ${chk.issues.join('; ')}`);
+  }
+
+  // Quantitative closed-form assertions
+  const ductBody = res.evalResult.bodies[2];
+  assert.equal(ductBody.topology?.kind, 'solid');
+  const expectedCylVol = Math.PI * 15 * 15 * 30;
+  assert.ok(Math.abs((ductBody.volume ?? 0) - expectedCylVol) < 2, `duct vol ${ductBody.volume} vs ${expectedCylVol}`);
+
+  const vaneBody = res.evalResult.bodies[3];
+  assert.equal(vaneBody.topology?.kind, 'solid');
+  assert.ok((vaneBody.volume ?? 0) > 2000 && (vaneBody.volume ?? 0) < 2600, `vane vol ${vaneBody.volume}`);
+
+  const flatLidArea = meshArea(res.evalResult.bodies[6].mesh);
+  assert.equal(res.evalResult.bodies[6].topology?.kind, 'sheet');
+  assert.ok(Math.abs(flatLidArea - 600) < 0.5, `flat_lid area ${flatLidArea} vs 600`);
+
+  const domeLidArea = meshArea(res.evalResult.bodies[7].mesh);
+  assert.equal(res.evalResult.bodies[7].topology?.kind, 'sheet');
+  assert.ok(domeLidArea > Math.PI * 15 * 15 + 1, `bulged G1 patch area ${domeLidArea} must exceed flat disk ${Math.PI * 15 * 15}`);
+
+  const curvedPlateVol = res.evalResult.bodies[8].volume ?? 0;
+  assert.ok(curvedPlateVol > 1200, `bulged thickened patch volume ${curvedPlateVol} must exceed flat 30*20*2=1200`);
+
+  const pod1 = res.evalResult.bodies[9];
+  const pod2 = res.evalResult.bodies[10];
+  assert.equal(pod1.topology?.kind, 'solid');
+  assert.equal(pod2.topology?.kind, 'solid');
+  assert.ok((pod2.volume ?? 0) > (pod1.volume ?? 0), `divs=2 level=2 pod2 (${pod2.volume}) should retain more volume than divs=1 level=1 pod1 (${pod1.volume})`);
+
+  // Decompile -> recompile round-trip parity across all 11 bodies
+  const dsl = decompileStudioDocToBarocad(res.doc);
+  assert.match(dsl, /surface_loft /);
+  assert.match(dsl, /surface_extrude /);
+  assert.match(dsl, /surface_revolve /);
+  assert.match(dsl, /surface_patch /);
+  assert.match(dsl, /thicken /);
+  assert.match(dsl, /cap /);
+  assert.match(dsl, /subd_box /);
+  const rt = compileBarocad(dsl);
+  assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+  if (rt.ok) {
+    assert.equal(rt.evalResult.bodies.length, res.evalResult.bodies.length);
+    for (let i = 0; i < res.evalResult.bodies.length; i++) {
+      const a = res.evalResult.bodies[i];
+      const b = rt.evalResult.bodies[i];
+      assert.equal(b.topology?.kind, a.topology?.kind, `round-trip topology mismatch at body ${i}`);
+      const dV = Math.abs((a.volume ?? 0) - (b.volume ?? 0));
+      const dA = Math.abs(meshArea(a.mesh) - meshArea(b.mesh));
+      assert.ok(dV < 1e-2, `round-trip volume drift at body ${i}: ${dV}`);
+      assert.ok(dA < 1e-1, `round-trip area drift at body ${i}: ${dA}`);
+    }
+  }
+
+  // Warm/cold LRU parity on repeated part containing surface_loft (plain number[] sections) + thicken
+  const twinSurface = compileBarocad([
+    'part wing:',
+    '  sketch s_a on xy at=[0, 0, 0]:',
+    '    circle r=12',
+    '  sketch s_b on xy at=[0, 0, 20]:',
+    '    circle r=8',
+    '  surface_loft shell_w from [s_a, s_b] smooth=true',
+    '  thicken shell_w t=1.2 dir=out',
+    'repeat 2 linear step=[40, 0, 0]:',
+    '  place wing as w',
+  ].join('\n'));
+  assert.equal(twinSurface.ok, true, twinSurface.ok ? '' : twinSurface.errors.join('; '));
+  if (twinSurface.ok) {
+    assert.equal(twinSurface.evalResult.bodies.length, 2);
+    const vA = twinSurface.evalResult.bodies[0].volume ?? 0;
+    const vB = twinSurface.evalResult.bodies[1].volume ?? 0;
+    assert.ok(vA > 100 && Math.abs(vA - vB) < 1e-3, `twin surface_loft LRU mismatch: ${vA} vs ${vB}`);
+  }
+  const closedLoft = compileBarocad([
+    'sketch l1 on xy at=[0, 0, 0]:',
+    '  rect w=20 h=10',
+    'sketch l2 on xy at=[0, 15, 15]:',
+    '  rect w=20 h=10',
+    'sketch l3 on xy at=[0, 0, 30]:',
+    '  rect w=20 h=10',
+    'surface_loft ring_s from [l1, l2, l3] smooth=true closed=true',
+  ].join('\n'));
+  assert.equal(closedLoft.ok, true, closedLoft.ok ? '' : closedLoft.errors.join('; '));
+  if (closedLoft.ok) {
+    assert.equal(checkBrep(partBreps(closedLoft.doc)[0].brep, { strict: true }).valid, true);
+  }
+});

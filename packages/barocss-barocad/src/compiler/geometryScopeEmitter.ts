@@ -12,6 +12,7 @@ import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
+import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
@@ -818,6 +819,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitSheetMetalStatement(text, env, scope, sliceCtx, localBodies, sketches)) {
+        continue;
+      }
+      if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
       if (tryEmitBodyModifierStatement(lineNo, text, env, scope, sliceCtx, localBodies)) {

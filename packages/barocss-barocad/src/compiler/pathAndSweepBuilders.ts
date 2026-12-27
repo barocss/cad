@@ -663,7 +663,9 @@ export function getUpstreamNodeRefs(node: ModelNode): number[] {
   if (typeof obj.sketch === 'number') refs.push(obj.sketch);
   if (Array.isArray(obj.sections)) {
     for (const sec of obj.sections) {
-      if (sec && typeof sec === 'object' && typeof (sec as { sketch?: unknown }).sketch === 'number') {
+      if (typeof sec === 'number') {
+        refs.push(sec);
+      } else if (sec && typeof sec === 'object' && typeof (sec as { sketch?: unknown }).sketch === 'number') {
         refs.push((sec as { sketch: number }).sketch);
       }
     }
@@ -695,11 +697,12 @@ export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, num
   const clone: Record<string, unknown> = { ...(node as Record<string, unknown>) };
   if (typeof clone.sketch === 'number') clone.sketch = mapIdx(clone.sketch);
   if (Array.isArray(clone.sections)) {
-    clone.sections = clone.sections.map((sec) =>
-      sec && typeof sec === 'object' && typeof (sec as { sketch?: unknown }).sketch === 'number'
+    clone.sections = clone.sections.map((sec) => {
+      if (typeof sec === 'number') return mapIdx(sec);
+      return sec && typeof sec === 'object' && typeof (sec as { sketch?: unknown }).sketch === 'number'
         ? { ...(sec as Record<string, unknown>), sketch: mapIdx((sec as { sketch: number }).sketch) }
-        : sec,
-    );
+        : sec;
+    });
   }
   for (const field of ['parent', 'tool', 'left', 'right'] as const) {
     const val = clone[field];
