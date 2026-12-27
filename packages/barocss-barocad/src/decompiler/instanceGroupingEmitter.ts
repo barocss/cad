@@ -267,14 +267,6 @@ function stripTrailingInstanceTransform(
   let cur = terminalIdx;
   let rot: [number, number, number] = [0, 0, 0];
   let at: [number, number, number] = [0, 0, 0];
-  const matRot = (v: [number, number, number], axis: 'x' | 'y' | 'z', angle: number): [number, number, number] => {
-    const r = (angle * Math.PI) / 180;
-    const c = Math.cos(r);
-    const s = Math.sin(r);
-    if (axis === 'x') return [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c];
-    if (axis === 'y') return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
-    return [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]];
-  };
   const canUnwrapFrom = (consumerIdx: number, parentIdx: number): boolean => {
     const consumers = consumersByNode.get(parentIdx);
     if (!consumers || consumers.size === 0) return false;
@@ -298,13 +290,14 @@ function stripTrailingInstanceTransform(
       const ox = typeof n.offset[0] === 'number' ? n.offset[0] : 0;
       const oy = typeof n.offset[1] === 'number' ? n.offset[1] : 0;
       const oz = typeof n.offset[2] === 'number' ? n.offset[2] : 0;
-      at = [at[0] + ox, at[1] + oy, at[2] + oz];
+      const delta = mulMat3Vec3(accumR, [ox, oy, oz]);
+      at = [at[0] + delta[0], at[1] + delta[1], at[2] + delta[2]];
       cur = n.parent.node;
       continue;
     }
     if (n.kind === 'rotate' && n.parent.side === 'solid' && !n.axisVector && !n.pivot && canUnwrapFrom(cur, n.parent.node)) {
-      at = matRot(at, n.axis, n.angle);
-      accumR = mulMat3(eulerXYZToMat3(n.axis === 'x' ? [n.angle, 0, 0] : n.axis === 'y' ? [0, n.angle, 0] : [0, 0, n.angle]), accumR);
+      const stepR = eulerXYZToMat3(n.axis === 'x' ? [n.angle, 0, 0] : n.axis === 'y' ? [0, n.angle, 0] : [0, 0, n.angle]);
+      accumR = mulMat3(accumR, stepR);
       rot = mat3ToEulerXYZ(accumR);
       cur = n.parent.node;
       continue;

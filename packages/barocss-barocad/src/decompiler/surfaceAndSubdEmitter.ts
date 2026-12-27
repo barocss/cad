@@ -1,6 +1,7 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import {
+  composePlacementSuffix,
   detectPlaneSpec,
   fmtNum,
   fmtVec3,
@@ -359,15 +360,10 @@ export function tryDecompileSurfaceOrSubdNode(
     const { id, suffix } = lookSuffixFor(terminalIdx);
     bodyIdOfNode.set(i, id);
     bodyIdOfNode.set(terminalIdx, id);
-    const finalAt: [number, number, number] = [
-      at[0] + detected.center[0],
-      at[1] + detected.center[1],
-      at[2] + detected.center[2],
-    ];
     const divsArg = detected.divs !== 1 ? ` divs=${detected.divs}` : '';
     const levelArg = node.steps === 2 || node.steps === 3 ? ` level=${node.steps}` : '';
     lines.push(
-      `subd_box ${id} size=${fmtVec3(detected.size)}${divsArg}${levelArg}${transformSuffix(rot, finalAt)}${suffix}`,
+      `subd_box ${id} size=${fmtVec3(detected.size)}${divsArg}${levelArg}${composePlacementSuffix(rot, at, [0, 0, 0], detected.center)}${suffix}`,
     );
     return true;
   }
