@@ -248,7 +248,7 @@ export interface DecompileTransformContext {
     rot: [number, number, number];
     at: [number, number, number];
   };
-  appearanceSuffixFor(terminalIdx: number): string;
+  appearanceSuffixFor(terminalIdx: number, side?: 'solid' | `part${number}`): string;
   lookSuffixFor(terminalIdx: number): { id: string; suffix: string };
   emitTrailingTransformIfNeeded(targetId: string, nodeIdx: number, lines: string[]): void;
 }
@@ -443,8 +443,8 @@ export function createDecompileTransformContext(
     return { terminalIdx: cur, rot, at };
   };
 
-  const appearanceSuffixFor = (terminalIdx: number): string => {
-    const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
+  const appearanceSuffixFor = (terminalIdx: number, side: 'solid' | `part${number}` = 'solid'): string => {
+    const key = bodyKey({ node: terminalIdx, side }, nodes);
     const bodyMeta = doc.bodies?.[key];
     const matName = materialByKey.get(key);
     const parts: string[] = [];

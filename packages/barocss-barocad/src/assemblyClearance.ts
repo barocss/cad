@@ -37,6 +37,12 @@ export interface AssemblyClearanceOptions {
   readonly segmentsPerQuarter?: number;
   /** Per-pair Boolean deadline in ms passed to `@barocss/cad` `measureMinClearance`. */
   readonly pairBudgetMs?: number;
+  /**
+   * Optional AABB broadphase cutoff in mm. When set (finite `>= 0`), pairs whose conservative
+   * AABB gap exceeds `Math.max(maxDistanceMm, touchToleranceMm)` skip narrowphase B-Rep distance
+   * measurement and are omitted from `pairs`. Omit to measure all pairs.
+   */
+  readonly maxDistanceMm?: number;
   /** Pairs of body IDs to skip during assembly analysis. */
   readonly ignorePairs?: readonly (readonly [string, string])[];
 }
@@ -173,8 +179,12 @@ function measurePreparedPair(
   interferenceVolTol: number,
   segmentsPerQuarter?: number,
   pairBudgetMs?: number,
-): { minClearanceMm: number; interferenceVolumeMm3: number; interfering: boolean } {
+  maxDistanceMm?: number,
+): { minClearanceMm: number; interferenceVolumeMm3: number; interfering: boolean } | null {
   const boxGap = aabbGapMm(a.aabb, b.aabb);
+  if (maxDistanceMm !== undefined && boxGap > Math.max(maxDistanceMm, touchTol)) {
+    return null;
+  }
   const exactCurvedBoolean = boxGap <= touchTol;
   const res = measureMinClearance(a.brep, b.brep, {
     touchToleranceMm: touchTol,
@@ -209,9 +219,11 @@ function measurePreparedPair(
   const rawDist = res.minClearanceMm;
   const minClearanceMm = interfering
     ? 0
-    : Number.isFinite(rawDist) && rawDist > 0
+    : !Number.isFinite(rawDist)
       ? rawDist
-      : 0;
+      : rawDist > 0
+        ? rawDist
+        : 0;
   return { minClearanceMm, interferenceVolumeMm3, interfering };
 }
 
@@ -298,6 +310,9 @@ export function analyzeBarocadAssemblyClearance(
     throw new RangeError(`analyzeBarocadAssemblyClearance: segmentsPerQuarter must be an integer > 0 (got ${segmentsPerQuarter})`);
   }
   const pairBudgetMs = validatePositiveFiniteOption(options.pairBudgetMs, 'pairBudgetMs');
+  const maxDistanceMm = options.maxDistanceMm === undefined
+    ? undefined
+    : validateNonNegativeFiniteOption(options.maxDistanceMm, 0, 'maxDistanceMm');
 
   const ignored = new Set<string>();
   for (const pair of options.ignorePairs ?? []) {
@@ -330,7 +345,8 @@ export function analyzeBarocadAssemblyClearance(
       const a = bodies[i];
       const b = bodies[j];
       if (ignored.has(pairSetKey(a.id, b.id)) || ignored.has(pairSetKey(a.key, b.key))) continue;
-      const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, pairBudgetMs);
+      const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, pairBudgetMs, maxDistanceMm);
+      if (!measured) continue;
       let status: BarocadClearanceStatus;
       if (measured.interfering) {
         status = 'interference';
@@ -493,6 +509,42 @@ function resolveGroupBodies(
 }
 
 /**
+ * Aggregates pairwise clearance/interference measurements for a deferred `check` query.
+ * Throws instead of silently clamping to `0` when any measurement or aggregate is non-finite.
+ */
+export function resolveAssemblyQueryAggregate(
+  fn: 'clearance' | 'interference',
+  pairLabel: string,
+  measurements: readonly { readonly minClearanceMm: number; readonly interferenceVolumeMm3: number }[],
+): number {
+  let minDist = Infinity;
+  let totalVol = 0;
+  for (const m of measurements) {
+    if (fn === 'clearance') {
+      if (!Number.isFinite(m.minClearanceMm)) {
+        throw new Error(`Non-finite clearance distance for clearance(${pairLabel}); check for empty or degenerate geometry`);
+      }
+      if (m.minClearanceMm < minDist) minDist = m.minClearanceMm;
+    } else {
+      if (!Number.isFinite(m.interferenceVolumeMm3)) {
+        throw new Error(`Non-finite interference volume for interference(${pairLabel}); check for empty or degenerate geometry`);
+      }
+      totalVol += m.interferenceVolumeMm3;
+    }
+  }
+  if (fn === 'clearance') {
+    if (!Number.isFinite(minDist)) {
+      throw new Error(`Non-finite clearance distance for clearance(${pairLabel}); check for empty or degenerate geometry`);
+    }
+    return minDist;
+  }
+  if (!Number.isFinite(totalVol)) {
+    throw new Error(`Non-finite interference volume for interference(${pairLabel}); check for empty or degenerate geometry`);
+  }
+  return totalVol;
+}
+
+/**
  * Evaluates deferred `check` statements referencing `clearance(a, b)` or `interference(a, b)`
  * after all parts/subassemblies are instantiated and evaluated into world B-Reps.
  */
@@ -514,7 +566,7 @@ export function evaluateDeferredAssemblyChecks(
     const key = pairSetKey(a.key, b.key);
     const hit = pairCache.get(key);
     if (hit) return hit;
-    const measured = measurePreparedPair(a, b, DEFAULT_TOUCH_TOL_MM, DEFAULT_INTERFERENCE_VOL_TOL_MM3);
+    const measured = measurePreparedPair(a, b, DEFAULT_TOUCH_TOL_MM, DEFAULT_INTERFERENCE_VOL_TOL_MM3)!;
     pairCache.set(key, measured);
     return measured;
   };
@@ -544,16 +596,13 @@ export function evaluateDeferredAssemblyChecks(
         }
         if (qi < lhsRw.queries.length) lhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
         else rhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
-        let minDist = Infinity;
-        let totalVol = 0;
+        const pairMeasurements: { readonly minClearanceMm: number; readonly interferenceVolumeMm3: number }[] = [];
         for (const ba of resA.bodies) {
           for (const bb of resB.bodies) {
-            const m = measureCached(ba, bb);
-            if (m.minClearanceMm < minDist) minDist = m.minClearanceMm;
-            totalVol += m.interferenceVolumeMm3;
+            pairMeasurements.push(measureCached(ba, bb));
           }
         }
-        const value = q.fn === 'clearance' ? (Number.isFinite(minDist) ? minDist : 0) : totalVol;
+        const value = resolveAssemblyQueryAggregate(q.fn, pairLabel, pairMeasurements);
         evalEnv[q.placeholder] = value;
         syms.varDims.set(q.placeholder, q.fn === 'clearance' ? 'length' : VOLUME_DIM);
       }

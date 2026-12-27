@@ -210,7 +210,7 @@ export function tryDecompileSurfaceOrSubdNode(
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
     const thickness = numDim(node.thickness, params, 1);
-    const dirArg = node.side === 'both' ? ' dir=both' : node.side === 'reverse' ? ' dir=reverse' : '';
+    const dirArg = node.side === 'both' ? ' dir=both' : node.side === 'reverse' ? ' dir=in' : '';
     lines.push(`thicken ${parentId} t=${fmtNum(thickness)}${dirArg}`);
     bodyIdOfNode.set(i, parentId);
     emitTrailingTransformIfNeeded(parentId, i, lines);

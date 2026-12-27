@@ -1561,7 +1561,7 @@ test('Wave 5B structural frames validation: duplicate IDs, profiles, segments, g
   }
 });
 
-test('Assembly clearance & interference validation: unknown IDs, self/overlap refs, dimensions, syntax, and non-finite options', () => {
+test('Assembly clearance & interference validation: unknown IDs, self/overlap refs, dimensions, syntax, and non-finite options', async () => {
   const rejectedCases: readonly [string, RegExp][] = [
     ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(ghost, b) >= 1', /Unknown body or part "ghost"/],
     ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck interference(a, missing) == 0', /Unknown body or part "missing"/],
@@ -1595,6 +1595,9 @@ test('Assembly clearance & interference validation: unknown IDs, self/overlap re
   assert.throws(() => analyzeBarocadAssemblyClearance(ok, { segmentsPerQuarter: 0 }), RangeError);
   assert.throws(() => analyzeBarocadAssemblyClearance(ok, { segmentsPerQuarter: 2.5 }), RangeError);
   assert.throws(() => analyzeBarocadAssemblyClearance(ok, { pairBudgetMs: -5 }), RangeError);
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { maxDistanceMm: -1 }), RangeError);
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { maxDistanceMm: NaN }), RangeError);
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { maxDistanceMm: Infinity }), RangeError);
 
   const nanPos = new Float32Array(ok.evalResult.bodies[0].mesh.positions);
   nanPos[0] = Number.NaN;
@@ -1609,6 +1612,16 @@ test('Assembly clearance & interference validation: unknown IDs, self/overlap re
     },
   };
   assert.throws(() => analyzeBarocadAssemblyClearance(nanSynth), RangeError);
+
+  // Non-finite clearance/interference aggregates throw explicit errors instead of silent 0 (#5636)
+  const { resolveAssemblyQueryAggregate } = await import('../src/assemblyClearance.js');
+  assert.throws(() => resolveAssemblyQueryAggregate('clearance', 'a, b', []), /Non-finite clearance distance for clearance\(a, b\)/);
+  assert.throws(() => resolveAssemblyQueryAggregate('clearance', 'a, b', [{ minClearanceMm: Infinity, interferenceVolumeMm3: 0 }]), /Non-finite clearance distance for clearance\(a, b\)/);
+  assert.throws(() => resolveAssemblyQueryAggregate('clearance', 'a, b', [{ minClearanceMm: 5, interferenceVolumeMm3: 0 }, { minClearanceMm: NaN, interferenceVolumeMm3: 0 }]), /Non-finite clearance distance for clearance\(a, b\)/);
+  assert.throws(() => resolveAssemblyQueryAggregate('interference', 'a, b', [{ minClearanceMm: 0, interferenceVolumeMm3: Infinity }]), /Non-finite interference volume for interference\(a, b\)/);
+  assert.throws(() => resolveAssemblyQueryAggregate('interference', 'a, b', [{ minClearanceMm: 0, interferenceVolumeMm3: Number.MAX_VALUE }, { minClearanceMm: 0, interferenceVolumeMm3: Number.MAX_VALUE }]), /Non-finite interference volume for interference\(a, b\)/);
+  assert.equal(resolveAssemblyQueryAggregate('clearance', 'a, b', [{ minClearanceMm: 5, interferenceVolumeMm3: 0 }, { minClearanceMm: 2.5, interferenceVolumeMm3: 0 }]), 2.5);
+  assert.equal(resolveAssemblyQueryAggregate('interference', 'a, b', [{ minClearanceMm: 0, interferenceVolumeMm3: 10 }, { minClearanceMm: 0, interferenceVolumeMm3: 15 }]), 25);
 });
 
 test('#5625 & #5616: solveFlexPipeCenterline rejects non-finite/<2 samples and bolt/nut size error avoids double quotes', async () => {
