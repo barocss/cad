@@ -8,6 +8,7 @@ import {
 import type { BarocadCheckResult, BarocadMaterialDef, BarocadParam } from '../types.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
+import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
 import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
@@ -139,6 +140,7 @@ export interface GeometryEmitterState {
   readonly emittedBodies: Map<string, BodyRecord>;
   readonly pendingGearsByExtrudeIdx: Map<number, PendingGearPrim>;
   readonly pendingRacksByExtrudeIdx: Map<number, PendingRackPrim>;
+  readonly bearingRowsMap: Map<string, BarocadBearingRow>;
   readonly errors: string[];
   readonly sliceCtx: SliceEvaluatorContext;
 }
@@ -789,6 +791,18 @@ export function emitGeometryLines(
           localBodies,
           state.pendingGearsByExtrudeIdx,
           state.pendingRacksByExtrudeIdx,
+        )
+      ) {
+        continue;
+      }
+      if (
+        tryEmitMechanicalElementStatement(
+          text,
+          env,
+          scope,
+          sliceCtx,
+          localBodies,
+          state.bearingRowsMap,
         )
       ) {
         continue;

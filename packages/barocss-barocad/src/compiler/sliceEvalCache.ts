@@ -421,6 +421,7 @@ interface CanonicalSubgraphSpec {
   readonly sortedIndices: readonly number[];
   readonly canonNodes: ModelNode[];
   readonly canonParams: Record<string, number>;
+  readonly canonBearings?: StudioDoc['bearings'];
   readonly cacheKey: string;
   readonly actualToCanonId: Map<string, string>;
   readonly canonToActualId: Map<string, string>;
@@ -436,6 +437,7 @@ function buildCanonicalSubgraph(
   sortedIndices: readonly number[],
   paramEnv: Readonly<Record<string, number>>,
   allowTerminalTranslateFactor: boolean,
+  docBearings?: StudioDoc['bearings'],
 ): CanonicalSubgraphSpec {
   let effectiveIndices = sortedIndices;
   let terminalShift: CanonicalSubgraphSpec['terminalShift'];
@@ -534,14 +536,27 @@ function buildCanonicalSubgraph(
     }
   }
 
-  const cacheKey = paramParts.length > 0
+  const bearingIds = new Set<string>();
+  for (const cn of canonNodes) {
+    if (cn.kind === 'bearing') bearingIds.add(cn.row);
+  }
+  const canonBearingRows = bearingIds.size > 0 && docBearings?.rows
+    ? docBearings.rows.filter((r) => bearingIds.has(r.id)).sort((a, b) => a.id.localeCompare(b.id))
+    : [];
+  const canonBearings: StudioDoc['bearings'] | undefined = canonBearingRows.length > 0
+    ? { version: 1, rows: canonBearingRows }
+    : undefined;
+  const bearingKeySuffix = canonBearings ? `|brg=${JSON.stringify(canonBearings.rows)}` : '';
+
+  const cacheKey = (paramParts.length > 0
     ? `${JSON.stringify(canonNodes)}|${paramParts.join('&')}`
-    : JSON.stringify(canonNodes);
+    : JSON.stringify(canonNodes)) + bearingKeySuffix;
 
   return {
     sortedIndices,
     canonNodes,
     canonParams,
+    ...(canonBearings ? { canonBearings } : {}),
     cacheKey,
     actualToCanonId,
     canonToActualId,
@@ -630,7 +645,7 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
   const specs: CanonicalSubgraphSpec[] = [];
   for (const indices of groups.values()) {
     if (!indices.some((idx) => doc.nodes[idx].kind !== 'sketch')) continue;
-    specs.push(buildCanonicalSubgraph(doc.nodes, indices, doc.parameters ?? {}, true));
+    specs.push(buildCanonicalSubgraph(doc.nodes, indices, doc.parameters ?? {}, true, doc.bearings));
   }
   if (specs.length === 0) return evaluateDoc(doc, 1);
 
@@ -713,7 +728,7 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
   for (const repCompIdx of uniqueMissByKey.values()) {
     const sp = specs[repCompIdx];
     const canonSubDoc = prefixDoc(
-      { ...emptyDoc(), parameters: sp.canonParams, nodes: sp.canonNodes },
+      { ...emptyDoc(), parameters: sp.canonParams, nodes: sp.canonNodes, ...(sp.canonBearings ? { bearings: sp.canonBearings } : {}) },
       sp.canonNodes.length,
     );
     const missRes = evaluateDoc(canonSubDoc, 1);

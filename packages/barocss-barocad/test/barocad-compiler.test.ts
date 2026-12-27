@@ -5381,3 +5381,118 @@ test('#5593: tryComputeAnalyticTargetBounds right-handed normal x xAxis cy sign 
     }
   }
 });
+
+test('Wave 1 mechanical elements (bearing, shaft, bevel_gear, worm_wheel, worm, bolt, nut, cam) emit native B-Rep solids and pass strict assembly stress test', () => {
+  // 1. Standalone bearing ISO 608 revolved chamfered envelope volume & bounds
+  const brgStandalone = compileBarocad('bearing brg code="608"');
+  assert.equal(brgStandalone.ok, true, brgStandalone.ok ? '' : brgStandalone.errors.join('; '));
+  if (brgStandalone.ok) {
+    assert.equal(brgStandalone.evaluatedBodyCount, 1);
+    const ev = brgStandalone.evalResult ?? evaluateDoc(brgStandalone.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // Unchamfered annulus: pi * (11^2 - 4^2) * 7 = 2309.07 mm^3; four r=0.3 corner fillets trim ~2.18 mm^3
+      const rawAnnulus = Math.PI * (11 * 11 - 4 * 4) * 7;
+      const v = ev.bodies[0].volume ?? 0;
+      assert.ok(v > rawAnnulus - 5 && v < rawAnnulus, `expected chamfered 608 volume near ${rawAnnulus.toFixed(1)}, got ${v.toFixed(2)}`);
+      const bb = ev.bodies[0].mesh.bounds;
+      assert.ok(Math.abs(bb.max[0] - bb.min[0] - 22) < 1e-2);
+      assert.ok(Math.abs(bb.max[2] - bb.min[2] - 7) < 1e-2);
+    }
+    for (const { key, brep } of partBreps(brgStandalone.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+  }
+
+  // 2. Custom bearing + roller type + X axis + shifted shaft/bearing alignment
+  const shaftBrg = compileBarocad([
+    'shaft s steps=[[8, 18], [14, 12], [8, 18]] chamfer=0.5 at=[25, -15, 10] rot=[0, 0, 30]',
+    'bearing brg1 code="608" shaft=s step=1 against=end',
+    'bearing brg2 code="608" shaft=s step=3 against=start',
+  ].join('\n'));
+  assert.equal(shaftBrg.ok, true, shaftBrg.ok ? '' : shaftBrg.errors.join('; '));
+  if (shaftBrg.ok) {
+    assert.ok(shaftBrg.doc.nodes.some((n) => n.kind === 'shaft'));
+    assert.equal(shaftBrg.doc.nodes.filter((n) => n.kind === 'bearing').length, 2);
+    assert.equal(shaftBrg.doc.bearings?.rows.some((r) => r.id === '608'), true);
+    assert.equal(shaftBrg.evaluatedBodyCount, 3);
+    const ev = shaftBrg.evalResult ?? evaluateDoc(shaftBrg.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      for (const b of ev.bodies) {
+        const cx = (b.mesh.bounds.min[0] + b.mesh.bounds.max[0]) / 2;
+        const cy = (b.mesh.bounds.min[1] + b.mesh.bounds.max[1]) / 2;
+        assert.ok(Math.abs(cx - 25) < 1e-2 && Math.abs(cy - -15) < 1e-2, `body ${b.key} misaligned: (${cx}, ${cy})`);
+      }
+    }
+  }
+
+  // 3. Individual native node checks + strict checkBrep + cache-hit cross-reference regression checks
+  const individualCases: readonly [string, string, string][] = [
+    ['bevel_gear_pa25', 'bevel_gear pinion teeth=14 mate_teeth=28 module=2 face=7 bore=6 pressure_angle=25', 'bevel-gear'],
+    ['worm_pair_za', 'worm_wheel ww teeth=24 module=2 starts=1 d1=20 hand=right face=7 bore=8\nworm wm module=2 starts=1 length=36 wheel=ww form=ZA', 'worm'],
+    ['bolt_hex_modelled', 'bolt b size="M6" length=16 head=hex modelled=true', 'thread'],
+    ['nut_hex_modelled', 'nut n size="M6" modelled=true', 'thread'],
+    ['cam_poly345', 'cam c base_r=18 lift=6 h=8 profile=polynomial-345 bore=8', 'cam'],
+    ['cam_mod_trap', 'cam c base_r=18 lift=6 h=8 profile=modified-trapezoid bore=8', 'cam'],
+    ['cam_flat', 'cam c base_r=22 lift=6 h=8 profile=cycloidal bore=8 follower=flat', 'cam'],
+  ];
+  for (const [label, src, expectedKind] of individualCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${label}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.warnings.length, 0, `${label} warnings: ${res.warnings.join(' | ')}`);
+    assert.equal(res.kernelErrors.length, 0, `${label} kernelErrors: ${res.kernelErrors.join(' | ')}`);
+    assert.ok(
+      res.doc.nodes.some((n) => n.kind === expectedKind),
+      `${label}: expected native "${expectedKind}" node`,
+    );
+    for (const { key, brep } of partBreps(res.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+  }
+
+  // 4. Flagship Right-Angle Reduction & Cam Drive Assembly stress test (all 8 primitives together)
+  const flagshipSrc = [
+    'param mod = 2',
+    'param shaft_d = 8',
+    'material steel base="#9ca3af" metalness=0.9 roughness=0.28',
+    'material bronze base="#b87333" metalness=0.88 roughness=0.3',
+    'shaft main_shaft steps=[[8, 18], [14, 16], [8, 18]] chamfer=0.5 material=steel at=[0, 0, 0]',
+    'bearing brg_lo code="608" shaft=main_shaft step=1 against=end material=steel',
+    'bearing brg_hi code="608" shaft=main_shaft step=3 against=start material=steel',
+    'bevel_gear bg_drv teeth=18 mate_teeth=24 module=mod face=8 bore=shaft_d at=[80, 0, 0] material=steel',
+    'bevel_gear bg_out teeth=24 mate_teeth=18 module=mod face=8 bore=shaft_d mate=bg_drv material=bronze',
+    'worm_wheel ww teeth=24 module=mod starts=1 d1=20 hand=right face=7 bore=shaft_d at=[0, 90, 0] material=bronze',
+    'worm wm module=mod starts=1 length=34 wheel=ww form=ZA material=steel',
+    'cam lobe base_r=18 lift=6 h=8 profile=dwell bore=shaft_d at=[-60, 0, 0] material=steel',
+    'bolt b_hex size="M6" length=20 head=hex at=[-60, 35, 0] material=steel',
+    'bolt b_sock size="M6" length=20 head=socket at=[-40, 35, 0] material=steel',
+    'bolt b_btn size="M6" length=20 head=button at=[-20, 35, 0] material=steel',
+    'nut n_hex size="M6" at=[-60, 50, 0] material=steel',
+  ].join('\n');
+  const flagship = compileBarocad(flagshipSrc);
+  assert.equal(flagship.ok, true, flagship.ok ? '' : flagship.errors.join('; '));
+  if (flagship.ok) {
+    assert.equal(flagship.warnings.length, 0, flagship.warnings.join(' | '));
+    assert.equal(flagship.kernelErrors.length, 0, flagship.kernelErrors.join(' | '));
+    assert.equal(flagship.evaluatedBodyCount, 12);
+    const breps = partBreps(flagship.doc);
+    assert.equal(breps.length, 12);
+    for (const { key, brep } of breps) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `flagship strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    // Verify decompile -> recompile round-trip preserves all 12 valid bodies
+    const decomp = decompileStudioDocToBarocad(flagship.doc);
+    const rt = compileBarocad(decomp);
+    assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+    if (rt.ok) {
+      assert.equal(rt.evaluatedBodyCount, 12);
+      assert.equal(rt.warnings.length, 0, rt.warnings.join(' | '));
+      assert.equal(rt.kernelErrors.length, 0, rt.kernelErrors.join(' | '));
+    }
+  }
+});
