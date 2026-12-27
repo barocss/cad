@@ -1,0 +1,299 @@
+import type { DocPlane, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
+import {
+  dot3,
+  evalAngleExpr,
+  evalLengthExpr,
+  evalScalarExpr,
+  splitTopLevelCommas,
+} from './parseHelpers.js';
+import type { SketchRecord } from './types.js';
+
+const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+type Point3 = [number, number, number];
+type LoftNodeGuide = NonNullable<Extract<ModelNode, { kind: 'loft' }>['guide']>;
+type LoftNodeGuides = NonNullable<Extract<ModelNode, { kind: 'loft' }>['guides']>;
+
+function clampedUniformKnots(count: number, degree: number): number[] {
+  const interior = count - degree - 1;
+  const knots: number[] = [];
+  for (let i = 0; i <= degree; i++) knots.push(0);
+  for (let i = 1; i <= interior; i++) knots.push(i / (interior + 1));
+  for (let i = 0; i <= degree; i++) knots.push(1);
+  return knots;
+}
+
+function projectWorldPointToLoftLocal(
+  p: Point3,
+  refPlane: DocPlane,
+  refYAxis: readonly [number, number, number],
+): Point3 {
+  return [
+    dot3(p, refPlane.xAxis),
+    dot3(p, refYAxis),
+    dot3(p, refPlane.normal),
+  ];
+}
+
+function parseInlinePointList3D(raw: string, env: Readonly<Record<string, number>>, label: string): Point3[] {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    throw new Error(`${label} expected [[x,y,z], ...], got "${raw}"`);
+  }
+  const items = splitTopLevelCommas(trimmed.slice(1, -1));
+  if (items.length < 2) {
+    throw new Error(`${label} requires at least 2 finite 3D points`);
+  }
+  const pts: Point3[] = [];
+  for (const item of items) {
+    const t = item.trim();
+    if (!t.startsWith('[') || !t.endsWith(']')) {
+      throw new Error(`${label} expected [x,y,z] point, got "${item}"`);
+    }
+    const coords = splitTopLevelCommas(t.slice(1, -1));
+    if (coords.length !== 3) {
+      throw new Error(`${label} points must have exactly 3 coordinates [x,y,z], got "${item}"`);
+    }
+    const x = evalLengthExpr(coords[0], env, label);
+    const y = evalLengthExpr(coords[1], env, label);
+    const z = evalLengthExpr(coords[2], env, label);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new Error(`${label} coordinates must be finite`);
+    }
+    pts.push([x, y, z]);
+  }
+  return pts;
+}
+
+interface ParsedGuideCurveData {
+  readonly controlPoints: Point3[];
+  readonly degree?: number;
+  readonly knots?: number[];
+  readonly weights?: number[];
+}
+
+function resolveGuideCurveData(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  sketches: ReadonlyMap<string, SketchRecord>,
+  failedSketches: ReadonlySet<string>,
+  refPlane: DocPlane,
+  refYAxis: readonly [number, number, number],
+  label: string,
+): ParsedGuideCurveData | 'skip' {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('[')) {
+    const pts = parseInlinePointList3D(trimmed, env, label).map((p) =>
+      projectWorldPointToLoftLocal(p, refPlane, refYAxis),
+    );
+    return { controlPoints: pts };
+  }
+  if (!IDENT_RE.test(trimmed)) {
+    throw new Error(`${label} must be a 3D point list [[x,y,z], ...] or a path sketch identifier, got "${raw}"`);
+  }
+  const sk = sketches.get(trimmed);
+  if (!sk) {
+    if (failedSketches.has(trimmed)) return 'skip';
+    throw new Error(`Unknown guide sketch "${trimmed}" in ${label}`);
+  }
+  if (!sk.isPath || (!sk.splineSweepPath && (!sk.pathPoints3D || sk.pathPoints3D.length < 2))) {
+    throw new Error(`${label} sketch "${trimmed}" must be a path or open spline sketch`);
+  }
+  if (sk.splineSweepPath) {
+    const sp = sk.splineSweepPath;
+    return {
+      controlPoints: sp.controlPoints.map((p) =>
+        projectWorldPointToLoftLocal([p[0], p[1], p[2]], refPlane, refYAxis),
+      ),
+      degree: sp.degree,
+      knots: [...sp.knots],
+      weights: [...sp.weights],
+    };
+  }
+  const pts = sk.pathPoints3D!.map((p) =>
+    projectWorldPointToLoftLocal([p[0], p[1], p[2]], refPlane, refYAxis),
+  );
+  return { controlPoints: pts };
+}
+
+function ensurePolynomialWeights(weights: readonly number[] | undefined, label: string): void {
+  if (!weights) return;
+  if (weights.some((w) => !Number.isFinite(w) || Math.abs(w - 1) > 1e-9)) {
+    throw new Error(`${label} requires polynomial (unit-weight) control points`);
+  }
+}
+
+function validateDistinctEndpoints(pts: readonly Point3[], label: string): void {
+  for (const p of pts) {
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+      throw new Error(`${label} coordinates must be finite`);
+    }
+  }
+  if (pts.length < 3) {
+    throw new Error(`${label} requires at least 3 finite 3D control points (got ${pts.length})`);
+  }
+}
+
+/**
+ * Parses a single `loft` seam guide (`guide=[[x,y,z], ...]` or `guide=<pathSketchId>`).
+ * Returns `'skip'` when referencing a sketch that already failed upstream.
+ */
+export function parseLoftGuideOption(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  sketches: ReadonlyMap<string, SketchRecord>,
+  failedSketches: ReadonlySet<string>,
+  refPlane: DocPlane,
+  refYAxis: readonly [number, number, number],
+  sectionCount: number,
+): LoftNodeGuide | 'skip' {
+  const data = resolveGuideCurveData(raw, env, sketches, failedSketches, refPlane, refYAxis, 'loft guide');
+  if (data === 'skip') return 'skip';
+  const pts = data.controlPoints;
+  validateDistinctEndpoints(pts, 'loft guide');
+  ensurePolynomialWeights(data.weights, 'loft guide');
+
+  if (data.degree !== undefined && data.knots !== undefined) {
+    if (sectionCount === 2 && pts.length === 3 && data.degree === 2) {
+      return { kind: 'quadratic-bezier', controlPoints: [pts[0], pts[1], pts[2]] };
+    }
+    if (sectionCount === 2 && pts.length === 4 && data.degree === 3) {
+      return { kind: 'cubic-bezier', controlPoints: [pts[0], pts[1], pts[2], pts[3]] };
+    }
+    return {
+      kind: 'nurbs',
+      degree: data.degree,
+      knots: data.knots,
+      controlPoints: pts,
+    };
+  }
+
+  if (sectionCount === 2 && pts.length === 3) {
+    return { kind: 'quadratic-bezier', controlPoints: [pts[0], pts[1], pts[2]] };
+  }
+  if (sectionCount === 2 && pts.length === 4) {
+    return { kind: 'cubic-bezier', controlPoints: [pts[0], pts[1], pts[2], pts[3]] };
+  }
+  const degree = Math.min(3, pts.length - 1);
+  return {
+    kind: 'nurbs',
+    degree,
+    knots: clampedUniformKnots(pts.length, degree),
+    controlPoints: pts,
+  };
+}
+
+/**
+ * Parses multi-guide `loft` rails (`guides=[[[x,y,z], ...], ...]` or `guides=[<p1>, <p2>, ...]`).
+ * Returns `'skip'` when referencing a sketch that already failed upstream.
+ */
+export function parseLoftGuidesOption(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  sketches: ReadonlyMap<string, SketchRecord>,
+  failedSketches: ReadonlySet<string>,
+  refPlane: DocPlane,
+  refYAxis: readonly [number, number, number],
+): LoftNodeGuides | 'skip' {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    throw new Error(`loft guides expected [[[x,y,z], ...], ...] or [<p1>, <p2>, ...], got "${raw}"`);
+  }
+  const entries = splitTopLevelCommas(trimmed.slice(1, -1));
+  if (entries.length < 2) {
+    throw new Error(`loft guides requires at least 2 guide curves (got ${entries.length})`);
+  }
+  const twoGuideMode = entries.length === 2;
+  const curves: LoftNodeGuides[number][] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const label = `loft guide ${i + 1}`;
+    const data = resolveGuideCurveData(entries[i], env, sketches, failedSketches, refPlane, refYAxis, label);
+    if (data === 'skip') return 'skip';
+    const pts = data.controlPoints;
+    validateDistinctEndpoints(pts, label);
+    if (twoGuideMode) {
+      ensurePolynomialWeights(data.weights, label);
+      if (pts.length !== 3) {
+        throw new Error(`${label}: two-guide ruled loft requires exactly 3 control points (quadratic-bezier), got ${pts.length}`);
+      }
+      curves.push({ kind: 'quadratic-bezier', controlPoints: [pts[0], pts[1], pts[2]] });
+      continue;
+    }
+    if (data.degree !== undefined && data.knots !== undefined) {
+      const hasNonUnitWeights = data.weights?.some((w) => Math.abs(w - 1) > 1e-9) ?? false;
+      if (!hasNonUnitWeights && pts.length === 3 && data.degree === 2) {
+        curves.push({ kind: 'quadratic-bezier', controlPoints: [pts[0], pts[1], pts[2]] });
+      } else if (!hasNonUnitWeights && pts.length === 4 && data.degree === 3) {
+        curves.push({ kind: 'cubic-bezier', controlPoints: [pts[0], pts[1], pts[2], pts[3]] });
+      } else {
+        curves.push({
+          kind: 'nurbs',
+          degree: data.degree,
+          knots: data.knots,
+          controlPoints: pts,
+          ...(hasNonUnitWeights && data.weights ? { weights: data.weights } : {}),
+        });
+      }
+      continue;
+    }
+    if (pts.length === 3) {
+      curves.push({ kind: 'quadratic-bezier', controlPoints: [pts[0], pts[1], pts[2]] });
+    } else if (pts.length === 4) {
+      curves.push({ kind: 'cubic-bezier', controlPoints: [pts[0], pts[1], pts[2], pts[3]] });
+    } else {
+      const degree = Math.min(3, pts.length - 1);
+      curves.push({
+        kind: 'nurbs',
+        degree,
+        knots: clampedUniformKnots(pts.length, degree),
+        controlPoints: pts,
+      });
+    }
+  }
+  return curves;
+}
+
+/**
+ * Validates and evaluates `twist` (degrees) and `scale` (positive factor) for `sweep`.
+ */
+export function parseSweepSectionLaw(
+  twistRaw: string | undefined,
+  scaleRaw: string | undefined,
+  env: Readonly<Record<string, number>>,
+): { twist: number; scale: number } | undefined {
+  if (twistRaw === undefined && scaleRaw === undefined) return undefined;
+  const twist = twistRaw !== undefined ? evalAngleExpr(twistRaw, env, 'sweep twist') : 0;
+  const scale = scaleRaw !== undefined ? evalScalarExpr(scaleRaw, env, 'sweep scale') : 1;
+  if (!Number.isFinite(twist) || Math.abs(twist) > 180) {
+    throw new Error(`sweep twist must be a finite angle in [-180..180] degrees, got "${twistRaw}"`);
+  }
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new Error(`sweep scale must be a positive finite factor (> 0), got "${scaleRaw}"`);
+  }
+  return { twist, scale };
+}
+
+/**
+ * Elevates a single-span 2-point degree-1 line path to an exact collinear degree-3 cubic NURBS rail
+ * so `openRmfSweep` can apply `sectionLaw` (`twist`/`scale`) on straight paths.
+ */
+export function elevateStraightPathForSectionLaw(path: SweepCurvePath): SweepCurvePath {
+  if (path.degree !== 1 || path.controlPoints.length !== 2) return path;
+  const [p0, p1] = path.controlPoints;
+  const q1: Point3 = [
+    p0[0] + (p1[0] - p0[0]) / 3,
+    p0[1] + (p1[1] - p0[1]) / 3,
+    p0[2] + (p1[2] - p0[2]) / 3,
+  ];
+  const q2: Point3 = [
+    p0[0] + ((p1[0] - p0[0]) * 2) / 3,
+    p0[1] + ((p1[1] - p0[1]) * 2) / 3,
+    p0[2] + ((p1[2] - p0[2]) * 2) / 3,
+  ];
+  return {
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [[p0[0], p0[1], p0[2]], q1, q2, [p1[0], p1[1], p1[2]]],
+    weights: [1, 1, 1, 1],
+  };
+}

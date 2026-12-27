@@ -13,6 +13,7 @@ import {
   parseStrictBool,
   parseVec3,
 } from './parseHelpers.js';
+import { parsePipePathPoints3D } from './pathAndSweepBuilders.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -25,6 +26,9 @@ const VALID_SURFACE_REVOLVE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const VALID_SURFACE_LOFT_KEYS: ReadonlySet<string> = new Set([
   'smooth', 'closed', 'at', 'rot', 'color', 'material',
+]);
+const VALID_SURFACE_SWEEP_KEYS: ReadonlySet<string> = new Set([
+  'profile', 'path', 'orientation', 'twist', 'scale', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_THICKEN_KEYS: ReadonlySet<string> = new Set([
   't', 'thickness', 'dir', 'side', 'as', 'color', 'material',
@@ -369,6 +373,109 @@ export function tryEmitSurfaceOrSubdStatement(
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: loftIdx, color: look.color, material: look.material });
+    return true;
+  }
+
+  // 3b. surface_sweep <id> profile=<sketchId> path=<pathSketchId | [[x,y,z], ...]> [orientation=perpendicular|parallel] [twist=<deg>] [scale=<factor>] [at=...] [rot=...] [color=...] [material=...]
+  if (/^surface_sweep\b/i.test(text)) {
+    const m = text.match(/^surface_sweep\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+    if (!m) {
+      throw new Error('surface_sweep requires syntax: surface_sweep <id> profile=<sketchId> path=<pathSketchId|[[x,y,z],...]> [twist=<deg>] [scale=<factor>]');
+    }
+    const [, id, rest] = m;
+    if (localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, VALID_SURFACE_SWEEP_KEYS, 'surface_sweep');
+    const profileId = parseIdent(kv.profile);
+    if (!profileId) {
+      throw new Error('surface_sweep requires profile=<sketchId>');
+    }
+    if (kv.path === undefined) {
+      throw new Error('surface_sweep requires path=<pathSketchId|[[x,y,z],...]>');
+    }
+    const orientationRaw = (parseIdent(kv.orientation) ?? (kv.orientation ?? 'perpendicular')).toLowerCase();
+    if (orientationRaw !== 'perpendicular' && orientationRaw !== 'parallel') {
+      throw new Error(`Invalid surface_sweep orientation "${kv.orientation}" (expected perpendicular | parallel)`);
+    }
+    const twist = kv.twist !== undefined ? evalAngleExpr(kv.twist, env, 'surface_sweep twist') : 0;
+    if (!Number.isFinite(twist) || Math.abs(twist) > 720) {
+      throw new Error(`surface_sweep twist must be a finite angle in [-720..720] degrees, got "${kv.twist}"`);
+    }
+    const scaleVal = kv.scale !== undefined ? evalScalarExpr(kv.scale, env, 'surface_sweep scale') : 1;
+    if (!Number.isFinite(scaleVal) || scaleVal < 0.05 || scaleVal > 20) {
+      throw new Error(`surface_sweep scale must be a finite factor in [0.05..20], got "${kv.scale}"`);
+    }
+    const profileSk = sketches.get(profileId);
+    if (!profileSk) {
+      if (failedSketches.has(profileId)) return true;
+      throw new Error(`Unknown profile sketch "${profileId}" in surface_sweep`);
+    }
+    let pathNode: Extract<ModelNode, { kind: 'sketch' }>;
+    const pathTrim = kv.path.trim();
+    if (pathTrim.startsWith('[')) {
+      const pts3 = parsePipePathPoints3D(pathTrim, env, false);
+      const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
+      const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
+      const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
+      let plane: DocPlane;
+      let pts2: [number, number][];
+      if (spanZ <= 1e-6) {
+        plane = { origin: [0, 0, pts3[0][2]], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+        pts2 = pts3.map(([x, y]) => [x, y]);
+      } else if (spanY <= 1e-6) {
+        plane = { origin: [0, pts3[0][1], 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+        pts2 = pts3.map(([x, , z]) => [x, z]);
+      } else if (spanX <= 1e-6) {
+        plane = { origin: [pts3[0][0], 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+        pts2 = pts3.map(([, y, z]) => [y, z]);
+      } else {
+        throw new Error(
+          'surface_sweep inline path must lie on a plane parallel to xy, xz, or yz (or reference a sketch)',
+        );
+      }
+      pathNode = {
+        kind: 'sketch',
+        profile: 'polygon',
+        closed: false,
+        plane,
+        points: pts2,
+      };
+    } else {
+      const pathId = parseIdent(pathTrim);
+      if (!pathId) {
+        throw new Error(`Invalid surface_sweep path "${kv.path}" (expected sketch identifier or [[x,y,z],...])`);
+      }
+      if (pathId === profileId) {
+        throw new Error('surface_sweep profile and path must be different sketches');
+      }
+      const pathSk = sketches.get(pathId);
+      if (!pathSk) {
+        if (failedSketches.has(pathId)) return true;
+        throw new Error(`Unknown path sketch "${pathId}" in surface_sweep`);
+      }
+      pathNode = pathSk.profileNode;
+    }
+    const profIdx = ctx.pushNode(profileSk.profileNode);
+    const pathIdx = ctx.pushNode(pathNode);
+    const sweepNode: Extract<ModelNode, { kind: 'surface-sweep' }> = {
+      kind: 'surface-sweep',
+      version: 1,
+      profile: profIdx,
+      path: pathIdx,
+      ...(orientationRaw !== 'perpendicular' ? { orientation: orientationRaw } : {}),
+      ...(Math.abs(twist) > 1e-6 ? { twistAngle: twist } : {}),
+      ...(Math.abs(scaleVal - 1) > 1e-6 ? { endScale: scaleVal } : {}),
+    };
+    const sweepIdx = ctx.pushNode(sweepNode);
+    const finalIdx = ctx.applyTransforms(
+      sweepIdx,
+      parseAngleVec3(kv.rot, env, [0, 0, 0], 'surface_sweep rot'),
+      parseVec3(kv.at, env, [0, 0, 0], 'length', 'surface_sweep at'),
+    );
+    const look = ctx.resolveAppearance(kv, scope);
+    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
     return true;
   }
 

@@ -393,14 +393,31 @@ export function decompileStudioDocToBarocad(
         if (!skNode || skNode.kind !== 'sketch') continue;
         const skId = `sk_${sketchSeq++}`;
         sectionIds.push(skId);
-        const z = numDim(sec.z, params, 0);
+        const z = sec.frame ? sec.frame.origin[2] : numDim(sec.z, params, 0);
         const atArg = Math.abs(z) > 1e-6 ? ` at=[0, 0, ${fmtNum(z)}]` : '';
         lines.push(`sketch ${skId} on xy${atArg}:`);
         lines.push(...emitSketchPrimitiveLines(skNode, params));
       }
       if (sectionIds.length >= 2) {
-        const smoothArg = node.smooth === false ? ' smooth=false' : ' smooth=true';
-        lines.push(`loft ${id} from [${sectionIds.join(', ')}]${smoothArg}${transformSuffix(rot, at)}${suffix}`);
+        const fmtExactVec3 = (p: readonly [number, number, number]) =>
+          `[${p.map((v) => (Object.is(v, -0) ? '0' : String(v))).join(', ')}]`;
+        const hasGuides = node.guide !== undefined || (Array.isArray(node.guides) && node.guides.length > 0);
+        let smoothArg = '';
+        if (hasGuides) {
+          smoothArg = node.smooth === true ? ' smooth=true' : node.smooth === false ? ' smooth=false' : '';
+        } else {
+          smoothArg = node.smooth === false ? ' smooth=false' : ' smooth=true';
+        }
+        let guideArg = '';
+        if (node.guide) {
+          guideArg = ` guide=[${node.guide.controlPoints.map(fmtExactVec3).join(', ')}]`;
+        } else if (Array.isArray(node.guides) && node.guides.length >= 2) {
+          const rails = node.guides
+            .map((g) => `[${g.controlPoints.map(fmtExactVec3).join(', ')}]`)
+            .join(', ');
+          guideArg = ` guides=[${rails}]`;
+        }
+        lines.push(`loft ${id} from [${sectionIds.join(', ')}]${smoothArg}${guideArg}${transformSuffix(rot, at)}${suffix}`);
       }
       continue;
     }
@@ -556,7 +573,14 @@ export function decompileStudioDocToBarocad(
             lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${pathOptArg}`);
           }
         }
-        lines.push(`sweep ${id} profile=${profId} path=${pathId}${transformSuffix(rot, at)}${suffix}`);
+        const law = node.sectionLaw;
+        const lawTwistArg = law && Math.abs(law.twist) > 1e-6
+          ? ` twist=${Object.is(law.twist, -0) ? '0' : String(law.twist)}`
+          : '';
+        const lawScaleArg = law && Math.abs(law.scale - 1) > 1e-6
+          ? ` scale=${Object.is(law.scale, -0) ? '0' : String(law.scale)}`
+          : '';
+        lines.push(`sweep ${id} profile=${profId} path=${pathId}${lawTwistArg}${lawScaleArg}${transformSuffix(rot, at)}${suffix}`);
       }
       continue;
     }

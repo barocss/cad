@@ -1690,3 +1690,39 @@ test('pipe bend_r and auto mandrel-bend validation refuses invalid radii, confli
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
 });
+
+test('Wave 6A validation refuses invalid guided loft, twisted/tapered sweep, and surface_sweep inputs', () => {
+  const loftBase = 'sketch s0 on xy at=[0,0,0]:\n  circle r=10\nsketch s1 on xy at=[0,0,20]:\n  circle r=8\n';
+  const sweepBase = 'sketch p on xy:\n  rect w=8 h=6\nsketch r on xz:\n  path [[0,0],[0,30]]\n';
+  const rejectedCases: readonly [string, RegExp][] = [
+    [loftBase + 'loft l from [s0, s1] guide=[[10,0,0],[14,0,10],[8,0,20]] guides=[[[10,0,0],[14,0,10],[8,0,20]],[[-10,0,0],[-14,0,10],[-8,0,20]]]', /either guide or guides, not both/],
+    [loftBase + 'loft l from [s0, s1] smooth=true guides=[[[10,0,0],[14,0,10],[8,0,20]],[[-10,0,0],[-14,0,10],[-8,0,20]]]', /cannot be combined with smooth=true/],
+    [loftBase + 'loft l from [s0, s1] guide=[[10,0,0],[8,0,20]]', /at least 3 finite 3D control points/],
+    [loftBase + 'loft l from [s0, s1] guide=[[10,0,0]]', /at least 2 finite 3D points/],
+    [loftBase + 'loft l from [s0, s1] guide=[[10,0],[12,10],[8,20]]', /exactly 3 coordinates/],
+    [loftBase + 'loft l from [s0, s1] guide=[[10,0,0],[0/0,0,10],[8,0,20]]', /Division by zero|finite/i],
+    [loftBase + 'loft l from [s0, s1] guide=[[10,0,0],[1/0,0,10],[8,0,20]]', /Division by zero|finite/i],
+    [loftBase + 'loft l from [s0, s1] guide=missing_sk', /Unknown guide sketch "missing_sk"/],
+    [loftBase + 'loft l from [s0, s1] guides=[[[10,0,0],[14,0,10],[8,0,20]]]', /at least 2 guide curves/],
+    [loftBase + 'loft l from [s0, s1] guides=[[[10,0,0],[14,0,7],[12,0,14],[8,0,20]],[[-10,0,0],[-14,0,10],[-8,0,20]]]', /exactly 3 control points/],
+    [sweepBase + 'sweep sw profile=p path=r twist=181', /\[-180\.\.180\]/],
+    [sweepBase + 'sweep sw profile=p path=r twist=-181', /\[-180\.\.180\]/],
+    [sweepBase + 'sweep sw profile=p path=r twist=0/0', /Division by zero|finite/i],
+    [sweepBase + 'sweep sw profile=p path=r scale=0', /positive finite factor/],
+    [sweepBase + 'sweep sw profile=p path=r scale=-0.5', /positive finite factor/],
+    [sweepBase + 'sweep sw profile=p path=r scale=1/0', /Division by zero|positive finite/i],
+    ['sketch p on xy:\n  rect w=8 h=6\nsketch r on xz:\n  path [[0,0],[20,0],[20,20]]\nsweep sw profile=p path=r twist=45', /requires smooth=true/],
+    ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p', /requires path=/],
+    ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=p', /must be different sketches/],
+    ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=[[0,0,0],[0,0,20]] orientation=diagonal', /orientation/],
+    ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=[[0,0,0],[0,0,20]] twist=721', /\[-720\.\.720\]/],
+    ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=[[0,0,0],[0,0,20]] scale=0.01', /\[0\.05\.\.20\]/],
+    ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=[[0,0,0],[0,0,20]] scale=25', /\[0\.05\.\.20\]/],
+    ['sketch p on xy:\n  path [[-5,0],[5,0]]\nsurface_sweep s profile=p path=[[0,0,0],[10,10,10],[20,0,25]]', /plane parallel to xy, xz, or yz/],
+  ];
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});
