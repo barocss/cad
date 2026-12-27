@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  BrepError,
+  brepMassProperties,
   checkBrep,
   evaluateCurve,
   evaluateSurface,
   evaluateSurfaceD1,
+  loftSurfaceSheet,
   nurbsOf,
   surfaceDomain,
   SurfaceSweepError,
   sweepSurfaceSheet,
 } from '../dist/index.js';
+import { thickenSheetBrep } from '../dist/brep/thicken-solid.js';
+import { thickenSheetExact } from '../dist/features/offset-surface-sheet.js';
 
 function lineCurve(id, a, b) {
   return {
@@ -345,4 +350,217 @@ test('#5273: closed sweep path rejects non-periodic twistAngle (e.g. 180 deg) an
     }
   }
   assert.ok(minWidth > 15.0, `expected uniform ~16 mm ribbon width across closing span, got minWidth=${minWidth.toFixed(4)} mm`);
+});
+
+function semiCircle2Span(id, r, sign = 1, origin = [0, 0, 0], xAxis = [1, 0, 0], yAxis = [0, 1, 0]) {
+  const pt = (u, v) => [
+    origin[0] + xAxis[0] * u + yAxis[0] * v,
+    origin[1] + xAxis[1] * u + yAxis[1] * v,
+    origin[2] + xAxis[2] * u + yAxis[2] * v,
+  ];
+  const makeHalf = (suffix, s, rev = false) => {
+    const cps = [
+      pt(s * r, 0),
+      pt(s * r, s * r),
+      pt(0, s * r),
+      pt(-s * r, s * r),
+      pt(-s * r, 0),
+    ];
+    return {
+      kind: 'curve',
+      id: `${id}_${suffix}`,
+      degree: 2,
+      knots: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+      controlPoints: rev ? cps.reverse() : cps,
+      weights: [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1],
+    };
+  };
+  return sign >= 0 ? [makeHalf('a', 1), makeHalf('b', -1)] : [makeHalf('a', -1, true), makeHalf('b', 1, true)];
+}
+
+function fullCircle1Curve(id, r) {
+  return {
+    kind: 'curve',
+    id,
+    degree: 2,
+    knots: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1],
+    controlPoints: [
+      [r, 0, 0], [r, r, 0], [0, r, 0], [-r, r, 0],
+      [-r, 0, 0], [-r, -r, 0], [0, -r, 0], [r, -r, 0], [r, 0, 0],
+    ],
+    weights: [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1, Math.SQRT1_2, 1, Math.SQRT1_2, 1],
+  };
+}
+
+function exactAnnularCylVol(rIn, rOut, h) {
+  return Math.PI * (rOut * rOut - rIn * rIn) * h;
+}
+
+test('#5687: 2-semicircle rational circle surface_sweep + thicken preserves exact degree-2 strips (16 faces, zero triangulation explosion)', () => {
+  const path = [lineCurve('p0', [0, 0, 0], [0, 0, 35]), lineCurve('p1', [0, 0, 35], [20, 0, 70])];
+  const prof = semiCircle2Span('c2', 12, 1);
+  const sheet = sweepSurfaceSheet({
+    id: 'ssw_c2',
+    profile: prof,
+    path,
+    orientation: 'perpendicular',
+    twistAngle: 45,
+    endScale: 0.75,
+  }).brep;
+  assert.equal(sheet.faces.length, 4);
+  assert.ok(sheet.faces.every(f => f.surface.degreeU === 2), 'all circle sweep strips must stay exact degree-2 rational arcs');
+  assert.equal(checkBrep(sheet, { strict: true }).valid, true);
+
+  const vols = {};
+  for (const side of ['normal', 'reverse', 'both']) {
+    const solid = thickenSheetExact({ id: `ssw_${side}`, brep: sheet, thickness: 2, side });
+    assert.ok(solid, `side=${side} thickenSheetExact must succeed instead of falling back to mesh`);
+    const chk = checkBrep(solid, { strict: true });
+    assert.equal(chk.valid, true, `side=${side} strict check failed: ${chk.issues.join('; ')}`);
+    assert.equal(solid.source?.family, 'thicken', `side=${side} must take exact thicken path, not mesh fallback`);
+    assert.deepEqual(
+      { bodies: chk.counts.bodies, shells: chk.counts.shells, faces: chk.counts.faces, edges: chk.counts.edges, vertices: chk.counts.vertices },
+      { bodies: 1, shells: 1, faces: 16, edges: 32, vertices: 16 },
+    );
+    assert.equal(chk.topology[0].genus, 1);
+    vols[side] = brepMassProperties(solid, 1).volume;
+  }
+  assert.ok(vols.reverse > 0 && vols.reverse < vols.both && vols.both < vols.normal, `unexpected volumes: ${JSON.stringify(vols)}`);
+
+  // Straight CCW & CW tubes + 1-curve full circle: closed-form volume and signed outward face normals
+  const straightPath = [lineCurve('sp', [0, 0, 0], [0, 0, 50])];
+  const sCcw = sweepSurfaceSheet({ id: 'c2_ccw', profile: semiCircle2Span('ccw', 12, 1), path: straightPath, orientation: 'perpendicular' }).brep;
+  const sCw = sweepSurfaceSheet({ id: 'c2_cw', profile: semiCircle2Span('cw', 12, -1), path: straightPath, orientation: 'perpendicular' }).brep;
+  const s1 = sweepSurfaceSheet({ id: 'c1', profile: [fullCircle1Curve('c1_p', 12)], path: straightPath, orientation: 'perpendicular' }).brep;
+
+  const thCcwOut = thickenSheetExact({ id: 'ccw_out', brep: sCcw, thickness: 2, side: 'normal' });
+  const thCcwIn = thickenSheetExact({ id: 'ccw_in', brep: sCcw, thickness: 2, side: 'reverse' });
+  const thCcwBoth = thickenSheetExact({ id: 'ccw_both', brep: sCcw, thickness: 2, side: 'both' });
+  const thCwNormal = thickenSheetExact({ id: 'cw_norm', brep: sCw, thickness: 2, side: 'normal' });
+  const th1Out = thickenSheetExact({ id: 'c1_out', brep: s1, thickness: 2, side: 'normal' });
+
+  const checks = [
+    [thCcwOut, exactAnnularCylVol(12, 14, 50), 'ccw_out'],
+    [thCcwIn, exactAnnularCylVol(10, 12, 50), 'ccw_in'],
+    [thCcwBoth, exactAnnularCylVol(11, 13, 50), 'ccw_both'],
+    // CW profile flips the swept sheet normal inward, so side='normal' thickens inward (R=10..12).
+    [thCwNormal, exactAnnularCylVol(10, 12, 50), 'cw_norm'],
+    [th1Out, exactAnnularCylVol(12, 14, 50), 'c1_out'],
+  ];
+  for (const [b, expected, label] of checks) {
+    assert.ok(b, `${label} thickenSheetExact returned null`);
+    assert.equal(b.source?.family, 'thicken', `${label} must stay exact thicken`);
+    assert.equal(b.faces.length, 16, `${label} expected 16 faces`);
+    assert.equal(checkBrep(b, { strict: true }).valid, true);
+    const v = brepMassProperties(b, 1).volume;
+    assert.ok(Math.abs(v - expected) / expected < 1e-4, `${label} vol=${v} vs exact ${expected}`);
+  }
+
+  // Signed outward normal check across all 16 faces of straight CCW outer tube (r=12..14, z=0..50)
+  let outerCount = 0;
+  let innerCount = 0;
+  let botRimCount = 0;
+  let topRimCount = 0;
+  for (const f of thCcwOut.faces) {
+    const s = nurbsOf(f);
+    const d = surfaceDomain(s);
+    const u = 0.5 * (d.u[0] + d.u[1]);
+    const v = 0.5 * (d.v[0] + d.v[1]);
+    const { point, du, dv } = evaluateSurfaceD1(s, u, v);
+    let n = unit3(cross3(du, dv));
+    if (f.sense === 'reversed') n = [-n[0], -n[1], -n[2]];
+    const r = Math.hypot(point[0], point[1]);
+    if (Math.abs(point[2]) < 1e-4) {
+      botRimCount++;
+      assert.ok(dot3(n, [0, 0, -1]) >= 1 - 1e-6, `bottom rim normal flipped: ${n}`);
+    } else if (Math.abs(point[2] - 50) < 1e-4) {
+      topRimCount++;
+      assert.ok(dot3(n, [0, 0, 1]) >= 1 - 1e-6, `top rim normal flipped: ${n}`);
+    } else if (Math.abs(r - 14) < 1e-3) {
+      outerCount++;
+      assert.ok(dot3(n, [point[0] / r, point[1] / r, 0]) >= 1 - 1e-6, `outer radial normal flipped: ${n} at ${point}`);
+    } else if (Math.abs(r - 12) < 1e-3) {
+      innerCount++;
+      assert.ok(dot3(n, [-point[0] / r, -point[1] / r, 0]) >= 1 - 1e-6, `inner radial normal flipped: ${n} at ${point}`);
+    } else {
+      assert.fail(`unexpected face midpoint ${point}`);
+    }
+  }
+  assert.deepEqual({ outerCount, innerCount, botRimCount, topRimCount }, { outerCount: 4, innerCount: 4, botRimCount: 4, topRimCount: 4 });
+
+  // Curved quarter-arc path, parallel orientation, and tilted off-origin frame
+  const qArcPath = [rational90Arc('qa', [0, 0, 0], [0, 0, 40], [40, 0, 40])];
+  const sCurved = sweepSurfaceSheet({ id: 'c2_arc', profile: semiCircle2Span('qa_p', 8, 1), path: qArcPath, orientation: 'perpendicular', twistAngle: 45, endScale: 0.75 }).brep;
+  const thCurved = thickenSheetExact({ id: 'c2_arc_th', brep: sCurved, thickness: 1.5, side: 'normal' });
+  assert.ok(thCurved);
+  assert.equal(thCurved.source?.family, 'thicken');
+  assert.equal(thCurved.faces.length, 16);
+  assert.equal(checkBrep(thCurved, { strict: true }).valid, true);
+
+  const sPar = sweepSurfaceSheet({ id: 'c2_par', profile: prof, path, orientation: 'parallel', twistAngle: 45, endScale: 0.75 }).brep;
+  const thPar = thickenSheetExact({ id: 'c2_par_th', brep: sPar, thickness: 2, side: 'normal' });
+  assert.ok(thPar);
+  assert.equal(thPar.source?.family, 'thicken');
+  assert.equal(thPar.faces.length, 16);
+  assert.equal(checkBrep(thPar, { strict: true }).valid, true);
+
+  // Tilted off-origin affine frame: normal = [-0.8, 0, 0.6], origin = [10, 20, 30]
+  const tOrig = [10, 20, 30];
+  const tX = [0.6, 0, 0.8];
+  const tY = [0, 1, 0];
+  const tN = [-0.8, 0, 0.6];
+  const tiltedProf = semiCircle2Span('tilt', 10, 1, tOrig, tX, tY);
+  const tiltedPath = [lineCurve('tp', tOrig, [tOrig[0] + 40 * tN[0], tOrig[1] + 40 * tN[1], tOrig[2] + 40 * tN[2]])];
+  const sTilt = sweepSurfaceSheet({ id: 'c2_tilt', profile: tiltedProf, path: tiltedPath, orientation: 'perpendicular', twistAngle: -45, endScale: 0.8 }).brep;
+  const thTilt = thickenSheetExact({ id: 'c2_tilt_th', brep: sTilt, thickness: 1.5, side: 'normal' });
+  assert.ok(thTilt);
+  assert.equal(thTilt.source?.family, 'thicken');
+  assert.equal(thTilt.faces.length, 16);
+  assert.equal(checkBrep(thTilt, { strict: true }).valid, true);
+
+  // OFFSET_FOLDS refusals when inward offset reaches/exceeds r * endScale = 9.0 mm
+  for (const [thickness, side] of [[10, 'reverse'], [9.1, 'reverse'], [19, 'both']]) {
+    assert.throws(
+      () => thickenSheetExact({ id: `fold_${thickness}_${side}`, brep: sheet, thickness, side }),
+      err => err instanceof BrepError && /OFFSET_FOLDS/.test(err.message),
+      `expected OFFSET_FOLDS for t=${thickness} side=${side}`,
+    );
+  }
+  for (const badT of [NaN, Infinity, -1, 0]) {
+    assert.throws(
+      () => thickenSheetExact({ id: `bad_${badT}`, brep: sheet, thickness: badT, side: 'normal' }),
+      err => err instanceof BrepError,
+    );
+  }
+
+  // 2-semicircle loft with 180-deg shifted/reversed second section still aligns & preserves exact degree-2 strips
+  const sec0 = semiCircle2Span('ls0', 12, 1, [0, 0, 0]);
+  const sec1 = semiCircle2Span('ls1', 9, -1, [0, 0, 40]); // reversed winding -> triggers alignment branch
+  const loft2 = loftSurfaceSheet({ id: 'loft_c2', sections: [sec0, sec1], closedSections: true, smooth: false }).brep;
+  assert.equal(loft2.faces.length, 4);
+  assert.ok(loft2.faces.every(f => f.surface.degreeU === 2));
+  assert.equal(checkBrep(loft2, { strict: true }).valid, true);
+
+  // 2-segment half-moon (C0 sharp corners) returns null from exact path and falls back cleanly to valid crease-mitered mesh
+  const hmSemi = {
+    kind: 'curve',
+    id: 'hm_semi',
+    degree: 2,
+    knots: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+    controlPoints: [[12, 0, 0], [12, 12, 0], [0, 12, 0], [-12, 12, 0], [-12, 0, 0]],
+    weights: [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1],
+  };
+  const hmSheet = sweepSurfaceSheet({
+    id: 'hm_sheet',
+    profile: [hmSemi, lineCurve('hm_ch', [-12, 0, 0], [12, 0, 0])],
+    path,
+    orientation: 'perpendicular',
+    twistAngle: 30,
+    endScale: 0.8,
+  }).brep;
+  assert.equal(thickenSheetExact({ id: 'hm_exact', brep: hmSheet, thickness: 2, side: 'normal' }), null);
+  const hmTh = thickenSheetBrep({ id: 'hm_th', brep: hmSheet, thickness: 2, side: 'normal' });
+  assert.equal(hmTh.source?.family, 'mesh');
+  assert.equal(checkBrep(hmTh, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(hmTh, 1).volume > 5000);
 });
