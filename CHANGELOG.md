@@ -4,6 +4,21 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.125] - 2026-12-27
+
+### Added (`@barocss/cad-model`, `@barocss/cad-sheet`, `@barocss/barocad`, `@barocss/gpu`)
+- **Standalone Headless `@barocss/gpu` 4-View PBR Verifier (#5657)**: Added `pnpm barocad:gpu-verify` (`scripts/barocad-gpu-verify.mjs`) compiling/verifying `.barocad` models, rendering 4-view Metal WebGPU PBR PNGs + 2×2 `contact-sheet.png` with automatic `@barocss/cad-agent/views` CPU fallback, blank-frame guards, and structured `report.json`.
+- **Deterministic Multi-Plate 3D Print Auto-Layout & Multi-Plate 3MF Manifest Export (#5661, closes #4948)**: Added deterministic multi-plate packing and manifest export in `@barocss/cad-model`.
+- **`corner_relief obround/tear`, Symmetric 3D `flange miter`, and `louver` `flatPattern` Unfold (#5662, closes #5620)**: Completed sheet-metal corner reliefs, symmetric 3D flange miters, and louver flat-pattern unfolding.
+- **Wave 6A Sculpting — Guided `loft`, Twisted/Tapered `sweep`, and `surface_sweep` (#5664)**: Added `guide=`/`guides=` on `loft` with exact `nurbs(...)` round-trip, twisted/tapered `sweep`, and open-sheet `surface_sweep`.
+- **Automatic 3D Mandrel-Bend Corner Filleting (`bend_r`) for `pipe` Paths (#5649)**: Added automatic 3D bend-radius filleting with collinear waypoint collapse before setback clamping.
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`)
+- **`shell -> draft` Planar Frustum Boolean Fix (#5669, closes #5647)**: Replaced fragile sequential overlapping `draftWedge` subtractions on open-top/through-open planar-walled shelled enclosures with exact closed-form `outer - inner_i` frustum subtraction (`draftOpenShelledPrism`), eliminating `NOT_PLANAR_WITHIN_FLOAT` crashes, `-50..-73 mm³` floor undercut errors, and face fragmentation while preserving exact `#5396` draft semantics for downstream `rib`/`boss` Booleans.
+- **Branched `as <id>` Modifiers & Repeated `frame`/`end_cap`/`gusset` Transform Baking (#5666, closes #5648, #5653)**: Fixed decompilation of branched `as <id>` plastic/sheet-metal modifiers and baked transforms across repeated structural frames, end caps, and gussets.
+- **Open-Surface Verifier & `boss`/`louver`/`vent` Input Validation (#5645, closes #5639, #5643, #5644)**: Hardened `verifyBarocadScript` for open surfaces and validated plastic/sheet feature inputs.
+- **`flex_pipe` Chord Tangents, `louver`/`boss`/`corner_relief`/`emboss` Guards, and `bend_r` Clamp Warning (#5668, closes #5660, #5659, #5651, #5650, #5658, #5665)**: Fixed chord tangent handling, feature safety guards, and bend-radius clamp warnings.
+
 ## [0.5.124] - 2026-12-27
 
 ### Added (`@barocss/cad`, `@barocss/cad-model`, `@barocss/barocad`)
