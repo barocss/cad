@@ -508,6 +508,9 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
   },
 };
 
+export const MAX_VECTOR_TEXT_LENGTH = 64;
+export const MAX_VECTOR_TEXT_STROKES = 400;
+
 const CHAR_SPACING = 0.18;
 
 function resolveGlyphDef(rawChar: string): GlyphDef | null {
@@ -520,7 +523,7 @@ function resolveGlyphDef(rawChar: string): GlyphDef | null {
 
 /**
  * Converts a string into centered 2D vector stroke shapes scaled by `size` (mm) and shifted by `offset`.
- * Throws a clear error if `text` is empty/whitespace-only or contains an unsupported character.
+ * Throws a clear error if `text` is empty/whitespace-only, exceeds length/stroke caps, or contains an unsupported character.
  */
 export function layoutVectorTextStrokes(
   text: string,
@@ -539,7 +542,13 @@ export function layoutVectorTextStrokes(
 
   const normalized = text.normalize('NFC');
   const chars = Array.from(normalized);
+  if (chars.length > MAX_VECTOR_TEXT_LENGTH) {
+    throw new Error(
+      `Text length (${chars.length}) exceeds maximum (${MAX_VECTOR_TEXT_LENGTH} characters)`,
+    );
+  }
   const defs: GlyphDef[] = [];
+  let totalStrokes = 0;
   for (const ch of chars) {
     const def = resolveGlyphDef(ch);
     if (!def) {
@@ -547,7 +556,13 @@ export function layoutVectorTextStrokes(
         `Unsupported character "${ch}" in text "${text}" (supported: A-Z, 0-9, Korean Hangul 가-힣/ㄱ-ㅣ, and CAD symbols ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " space)`,
       );
     }
+    totalStrokes += def.segs.length;
     defs.push(def);
+  }
+  if (totalStrokes > MAX_VECTOR_TEXT_STROKES) {
+    throw new Error(
+      `Text "${text}" generates ${totalStrokes} strokes, exceeding maximum (${MAX_VECTOR_TEXT_STROKES})`,
+    );
   }
 
   let totalNormW = 0;

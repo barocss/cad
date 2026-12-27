@@ -155,6 +155,12 @@ export interface FilletedPolylinePathOptions {
   readonly minBendRadius?: number;
   /** Key label used in error diagnostics (default `'corner_r'`). */
   readonly label?: string;
+  /** Optional callback invoked when `clampToSegments` reduces a corner's radius below requested `cornerR`. */
+  readonly onCornerClamped?: (info: {
+    readonly vertexIndex: number;
+    readonly requestedRadius: number;
+    readonly appliedRadius: number;
+  }) => void;
 }
 
 /**
@@ -295,6 +301,13 @@ export function buildFilletedPolylineSweepCurvePath(
         `path ${label}: segment adjacent to vertex ${vertexIdx} is too short for a non-self-intersecting bend `
         + `(effective radius ${radius.toFixed(2)} mm <= minimum ${minBendRadius.toFixed(2)} mm)`,
       );
+    }
+    if (isClamped && cornerR - radius > 1e-4) {
+      options?.onCornerClamped?.({
+        vertexIndex: vertexIdx,
+        requestedRadius: cornerR,
+        appliedRadius: radius,
+      });
     }
     return { theta, cosTheta, setback, radius, uIn, uOut };
   };

@@ -11,7 +11,12 @@ import {
   updateBarocadParam,
   verifyBarocadRoundTripFixedPoint,
 } from '../src/index.js';
-import { layoutVectorTextStrokes } from '../src/glyphs.js';
+import {
+  layoutVectorTextStrokes,
+  MAX_VECTOR_TEXT_LENGTH,
+  MAX_VECTOR_TEXT_STROKES,
+} from '../src/glyphs.js';
+import { solveFlexPipeCenterline } from '../src/flexPipeSolver.js';
 import {
   parseQuotedString,
   parseShellOpenTokens,
@@ -1729,5 +1734,128 @@ test('Wave 6A validation refuses invalid guided loft, twisted/tapered sweep, and
     const res = compileBarocad(src);
     assert.equal(res.ok, false, `expected refusal for:\n${src}`);
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});
+
+test('validation and geometry guards for flex_pipe chord tangents, louver thickness, corner_relief conflicts, boss ribs, emboss/engrave caps, and pipe bend_r clamp warnings', () => {
+  // 1. #5660: flex_pipe sag=0 omitted tangents align with endpoint chord (zero U-arch kink/self-intersection)
+  const diagFlex = solveFlexPipeCenterline({ from: [0, 62, 62], to: [-55, 82, 72], sag: 0 });
+  assert.equal(diagFlex.minBendRadiusMm, Infinity);
+  assert.ok(Math.abs(diagFlex.arcLengthMm - diagFlex.chordLengthMm) < 1e-6);
+  const horizFlex = solveFlexPipeCenterline({ from: [0, 0, 0], to: [60, 0, 0], sag: 0 });
+  assert.equal(horizFlex.minBendRadiusMm, Infinity);
+  assert.deepEqual(horizFlex.dirFrom, [1, 0, 0]);
+  assert.deepEqual(horizFlex.dirTo, [1, 0, 0]);
+  // Explicit slack length > chord retains arched tangent so solver converges cleanly
+  const slackFlex = solveFlexPipeCenterline({ from: [0, 0, 0], to: [60, 0, 0], sag: 0, length: 80 });
+  assert.ok(Math.abs(slackFlex.arcLengthMm - 80) < 0.05);
+  // End-to-end compile of both #5660 reproducers with 0 warnings and 0 errors
+  for (const snippet of [
+    'flex_pipe oil_l from=[0, 62, 62] to=[-55, 82, 72] r=2.0 sag=0',
+    'flex_pipe oil_l from=[0, 0, 0] to=[60, 0, 0] r=2.0 sag=0',
+  ]) {
+    const res = compileBarocad(snippet);
+    assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+    if (res.ok) {
+      assert.deepEqual(res.warnings, [], `unexpected warnings for ${snippet}: ${res.warnings.join('; ')}`);
+    }
+  }
+
+  // 2. #5659: louver default depth & pre-validation match cad-sheet thickness T constraints
+  const thickSheetDefault = compileBarocad(`
+sketch base on xy:
+  rect w=100 h=80
+sheet chassis from base t=4 r=4
+louver chassis w=10 h=6 at=[0, 0] face=top
+`);
+  assert.equal(thickSheetDefault.ok, true, thickSheetDefault.ok ? '' : thickSheetDefault.errors.join('; '));
+  if (thickSheetDefault.ok) {
+    const lv = thickSheetDefault.doc.nodes.find((n) => n.kind === 'sheet-louver');
+    assert.ok(lv && lv.kind === 'sheet-louver' && lv.height > 4.1, `expected default louver depth > 4.1, got ${JSON.stringify(lv)}`);
+  }
+  const tooShortLouver = compileBarocad(`
+sketch base on xy:
+  rect w=100 h=80
+sheet chassis from base t=4 r=4
+louver chassis w=8 h=6 at=[0, 0] face=top
+`);
+  assert.equal(tooShortLouver.ok, false);
+  if (!tooShortLouver.ok) assert.match(tooShortLouver.errors[0]!, /louver w .* 2 × sheet thickness \+ 0\.5 mm/);
+  const tooShallowLouver = compileBarocad(`
+sketch base on xy:
+  rect w=100 h=80
+sheet chassis from base t=4 r=4
+louver chassis w=10 h=6 depth=3.5 at=[0, 0] face=top
+`);
+  assert.equal(tooShallowLouver.ok, false);
+  if (!tooShallowLouver.ok) assert.match(tooShallowLouver.errors[0]!, /louver depth .* sheet thickness \+ 0\.1 mm/);
+
+  // 3. #5651: corner_relief rejects conflicting size/r/w/h, validates both w & h, and labels h-only errors accurately
+  const crRejected: readonly [string, RegExp][] = [
+    ['sketch base on xy:\n  rect w=80 h=60\nsheet panel from base t=2 r=2\nflange panel edge=front len=20 angle=90\ncorner_relief panel type=rectangular size=3 r=2', /only one of size, r, or w\/h/],
+    ['sketch base on xy:\n  rect w=80 h=60\nsheet panel from base t=2 r=2\nflange panel edge=front len=20 angle=90\ncorner_relief panel type=rectangular w=4 h=-2', /corner_relief h/],
+    ['sketch base on xy:\n  rect w=80 h=60\nsheet panel from base t=2 r=2\nflange panel edge=front len=20 angle=90\ncorner_relief panel type=rectangular w=4 h=6', /w .* and h .* must match/],
+    ['sketch base on xy:\n  rect w=80 h=60\nsheet panel from base t=2 r=2\nflange panel edge=front len=20 angle=90\ncorner_relief panel type=rectangular h=-1', /corner_relief h/],
+  ];
+  for (const [src, re] of crRejected) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected corner_relief refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re);
+  }
+  const crMatchOk = compileBarocad(`
+sketch base on xy:
+  rect w=80 h=60
+sheet panel from base t=2 r=2
+flange panel edge=front len=20 angle=90
+corner_relief panel type=rectangular w=4 h=4
+`);
+  assert.equal(crMatchOk.ok, true, crMatchOk.ok ? '' : crMatchOk.errors.join('; '));
+
+  // 4. #5650: boss validates rib_t, rib_h, rib_len > 0 finite and warns on ignored ribs / deep hole_depth
+  const bossRejected: readonly [string, RegExp][] = [
+    ['box housing size=[60,40,20]\nshell housing t=2 open=top\nboss housing od=8 id=3 h=10 at=[0,0] face=floor ribs=3 rib_t=0', /boss rib_t/],
+    ['box housing size=[60,40,20]\nshell housing t=2 open=top\nboss housing od=8 id=3 h=10 at=[0,0] face=floor ribs=3 rib_h=-2', /boss rib_h/],
+    ['box housing size=[60,40,20]\nshell housing t=2 open=top\nboss housing od=8 id=3 h=10 at=[0,0] face=floor ribs=3 rib_len=0', /boss rib_len/],
+    ['box housing size=[60,40,20]\nshell housing t=2 open=top\nboss housing od=8 id=3 h=10 at=[0,0] face=floor ribs=0 rib_t=-1', /boss rib_t/],
+  ];
+  for (const [src, re] of bossRejected) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected boss refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re);
+  }
+  const bossWarn = compileBarocad(`
+box housing size=[60,40,20]
+shell housing t=2 open=top
+boss housing od=8 id=3 h=10 hole_depth=14 at=[0,0] face=floor ribs=0 rib_t=1.2
+`);
+  assert.equal(bossWarn.ok, true, bossWarn.ok ? '' : bossWarn.errors.join('; '));
+  if (bossWarn.ok) {
+    assert.ok(bossWarn.warnings.some((w) => w.includes('ignored when ribs=0')));
+    assert.ok(bossWarn.warnings.some((w) => w.includes('hole_depth (14 mm) exceeds boss height')));
+  }
+
+  // 5. #5658: emboss/engrave string length & stroke caps, engrave depth < faceSpan, and prompt.ts Jamo/quote doc parity
+  assert.throws(
+    () => layoutVectorTextStrokes('A'.repeat(MAX_VECTOR_TEXT_LENGTH + 1), 4),
+    /exceeds maximum/,
+  );
+  assert.throws(
+    () => layoutVectorTextStrokes('갉'.repeat(55), 4),
+    new RegExp(`exceeding maximum \\(${MAX_VECTOR_TEXT_STROKES}\\)`),
+  );
+  const deepEngrave = compileBarocad('box plate size=[80, 40, 6]\nengrave plate text="TEST" depth=25 size=6 face=top');
+  assert.equal(deepEngrave.ok, false);
+  if (!deepEngrave.ok) {
+    assert.match(deepEngrave.errors[0]!, /engrave depth \(25 mm\) must be strictly less than body thickness/);
+  }
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('ㄱ-ㅣ'), true);
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes("' \""), true);
+
+  // 6. #5665: pipe explicit bend_r emits warning when clamped to segment limit
+  const clampedPipe = compileBarocad('pipe p path=[[0,0,0],[20,0,0],[20,20,0]] r=5 bend_r=100');
+  assert.equal(clampedPipe.ok, true, clampedPipe.ok ? '' : clampedPipe.errors.join('; '));
+  if (clampedPipe.ok) {
+    assert.equal(clampedPipe.warnings.length, 1, `expected 1 bend_r clamp warning, got: ${clampedPipe.warnings.join('; ')}`);
+    assert.match(clampedPipe.warnings[0]!, /bend_r \(100 mm\) exceeds segment limit at vertex 1; clamped to 9\.00 mm/);
   }
 });

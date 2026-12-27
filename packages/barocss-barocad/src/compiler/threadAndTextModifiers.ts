@@ -518,6 +518,11 @@ export function tryEmitThreadOrTextModifier(
     const normalAxisIdx: 0 | 1 | 2 =
       faceRaw === 'front' || faceRaw === 'back' ? 0 : faceRaw === 'left' || faceRaw === 'right' ? 1 : 2;
     const faceSpan = Math.max(1e-6, bounds.max[normalAxisIdx] - bounds.min[normalAxisIdx]);
+    if (op === 'engrave' && depth >= faceSpan - 1e-6) {
+      throw new Error(
+        `engrave depth (${depth} mm) must be strictly less than body thickness along ${faceRaw} (${faceSpan.toFixed(2)} mm) to avoid through-cut`,
+      );
+    }
     const baseMargin = Math.min(0.2, Math.max(0.05, depth * 0.5));
     const margin = op === 'emboss' ? Math.min(baseMargin, faceSpan * 0.45) : baseMargin;
     const plane = op === 'emboss'

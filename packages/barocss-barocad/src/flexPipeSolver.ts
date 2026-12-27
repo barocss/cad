@@ -155,13 +155,28 @@ export function solveFlexPipeCenterline(input: FlexPipeSolverInput): FlexPipeCen
   }
   const samples = Math.max(2, Math.min(256, Math.round(rawSamples)));
 
-  const defaultFrom: [number, number, number] = Math.abs(dz / chordLengthMm) > 0.99 ? [1, 0, 0] : [0, 0, 1];
+  const chordUnit: [number, number, number] = [
+    dx / chordLengthMm,
+    dy / chordLengthMm,
+    dz / chordLengthMm,
+  ];
+  const needsSlackArch =
+    sag > 0
+    || (input.length !== undefined && Number.isFinite(input.length) && input.length > chordLengthMm + 1e-3);
+  const useChordDefault = !needsSlackArch;
+  const defaultFrom: [number, number, number] = useChordDefault
+    ? chordUnit
+    : Math.abs(dz / chordLengthMm) > 0.99
+      ? [1, 0, 0]
+      : [0, 0, 1];
   const t0 = input.dirFrom ? norm3(input.dirFrom, 'flex_pipe dir_from') : defaultFrom;
   const t1 = input.dirTo
     ? norm3(input.dirTo, 'flex_pipe dir_to')
-    : [-t0[0], -t0[1], -t0[2]] as const;
+    : !input.dirFrom && useChordDefault
+      ? chordUnit
+      : ([-t0[0], -t0[1], -t0[2]] as const);
 
-  let handleScaleMm = 0.45 * chordLengthMm;
+  let handleScaleMm = !input.dirFrom && !input.dirTo && useChordDefault ? chordLengthMm : 0.45 * chordLengthMm;
   if (input.length !== undefined) {
     const targetLen = input.length;
     if (!Number.isFinite(targetLen) || targetLen < chordLengthMm - 1e-6) {
@@ -219,7 +234,7 @@ export function solveFlexPipeCenterline(input: FlexPipeSolverInput): FlexPipeCen
     const cy = d1[2] * d2[0] - d1[0] * d2[2];
     const cz = d1[0] * d2[1] - d1[1] * d2[0];
     const cLen = Math.hypot(cx, cy, cz);
-    if (cLen > 1e-12) {
+    if (cLen > 1e-10 * vLen * vLen) {
       const rad = (vLen * vLen * vLen) / cLen;
       if (rad < minBendRadiusMm) minBendRadiusMm = rad;
     }

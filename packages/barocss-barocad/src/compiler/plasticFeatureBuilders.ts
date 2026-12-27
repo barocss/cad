@@ -425,8 +425,25 @@ export function tryEmitPlasticFeatureStatement(
       throw new Error('boss ribs must be an integer in [0, 12]');
     }
     const ribThickness = kv.rib_t !== undefined ? evalLengthExpr(kv.rib_t, env, 'boss rib_t') : undefined;
+    if (ribThickness !== undefined && (!Number.isFinite(ribThickness) || ribThickness <= 0)) {
+      throw new Error('boss rib_t must be a finite number > 0 mm');
+    }
     const ribHeight = kv.rib_h !== undefined ? evalLengthExpr(kv.rib_h, env, 'boss rib_h') : undefined;
+    if (ribHeight !== undefined && (!Number.isFinite(ribHeight) || ribHeight <= 0)) {
+      throw new Error('boss rib_h must be a finite number > 0 mm');
+    }
     const ribLength = kv.rib_len !== undefined ? evalLengthExpr(kv.rib_len, env, 'boss rib_len') : undefined;
+    if (ribLength !== undefined && (!Number.isFinite(ribLength) || ribLength <= 0)) {
+      throw new Error('boss rib_len must be a finite number > 0 mm');
+    }
+    if (ribCount === 0 && (ribThickness !== undefined || ribHeight !== undefined || ribLength !== undefined)) {
+      ctx.warnings.push('boss rib_t/rib_h/rib_len are ignored when ribs=0');
+    }
+    if (holeD > 0 && holeDepth !== undefined && holeDepth > h) {
+      ctx.warnings.push(
+        `boss hole_depth (${holeDepth} mm) exceeds boss height h (${h} mm); bore will extend into parent wall`,
+      );
+    }
     const parsedAt = kv.at !== undefined ? parsePoint2Or3(kv.at, env, 'boss at') : { pt: [0, 0, 0] as [number, number, number], hasZ: false };
 
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
