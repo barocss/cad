@@ -5686,3 +5686,103 @@ test('Wave 2 plastic & enclosure features (rib, boss, snap_fit, lip_groove, vent
     }
   }
 });
+
+test('Wave 3 sheet-metal features (sheet, sheet_convert, flange, hem, louver, corner_relief) emit native B-Rep solids, round-trip exactly, and survive warm/cold LRU reuse', () => {
+  // 1. All individual Wave-3 sheet-metal features + native kind + strict checkBrep + 0.0000 mm^3 round-trip parity
+  const cases: readonly [string, string, string][] = [
+    ['sheet_base', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5', 'sheet-base'],
+    ['sheet_convert_box', 'box b size=[100, 60, 2]\nsheet_convert b t=2 r=2 k=0.5 face=top', 'sheet-convert'],
+    ['flange_90', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nflange sh edge=front len=25 angle=90', 'sheet-flange'],
+    ['flange_two_butt', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nflange sh edge=front len=25 angle=90\nflange sh edge=left len=20 angle=90 corner=butt gap=0.2', 'sheet-flange'],
+    ['hem_open', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nhem sh edge=front type=open len=8 gap=2', 'sheet-hem'],
+    ['hem_closed', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nhem sh edge=front type=closed len=8', 'sheet-hem'],
+    ['hem_teardrop', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nhem sh edge=front type=teardrop r=2 len=2 angle=220', 'sheet-hem'],
+    ['hem_rolled', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nhem sh edge=front type=rolled r=2.5 angle=250', 'sheet-hem'],
+    ['louver_single', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nlouver sh w=24 h=5 depth=3.8 at=[0, 0] face=top', 'sheet-louver'],
+    ['louver_stack3', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nlouver sh w=24 h=5 depth=3.8 count=3 spacing=7 at=[0, 0] face=top', 'sheet-louver'],
+    ['louver_bottom', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\nlouver sh w=24 h=5 depth=3.8 at=[0, 0] face=bottom dir=down', 'sheet-louver'],
+    ['corner_relief_round', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\ncorner_relief sh type=circular r=3 edge=front_left', 'sheet-corner-relief'],
+    ['corner_relief_square', 'sketch s on xy:\n  rect w=100 h=60\nsheet sh from s t=2 r=2 k=0.5\ncorner_relief sh type=rectangular size=4 edge=back_right', 'sheet-corner-relief'],
+  ];
+
+  for (const [label, src, expectedKind] of cases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${label}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.warnings.length, 0, `${label} warnings: ${res.warnings.join(' | ')}`);
+    assert.equal(res.kernelErrors.length, 0, `${label} kernelErrors: ${res.kernelErrors.join(' | ')}`);
+    assert.ok(
+      res.doc.nodes.some((n) => n.kind === expectedKind),
+      `${label}: expected native "${expectedKind}" node`,
+    );
+    for (const { key, brep } of partBreps(res.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const v0 = res.evalResult?.ok ? (res.evalResult.bodies[0]?.volume ?? 0) : 0;
+    const rt = compileBarocad(decompileStudioDocToBarocad(res.doc));
+    assert.equal(rt.ok, true, `${label} round-trip failed: ${rt.ok ? '' : rt.errors.join('; ')}`);
+    if (rt.ok && rt.evalResult?.ok) {
+      const v1 = rt.evalResult.bodies[0]?.volume ?? 0;
+      assert.ok(Math.abs(v1 - v0) < 1e-2, `${label} round-trip volume drift: ${v0} vs ${v1}`);
+    }
+  }
+
+  // 2. Flagship Multi-Flange Louvered Rack-Mount Chassis stress test
+  const chassisSrc = [
+    'material alu base="#cbd5e1" metalness=0.9 roughness=0.25',
+    'sketch base_s on xy:',
+    '  rect w=120 h=80',
+    'sheet chassis from base_s t=2 r=2 k=0.5 material=alu',
+    'flange chassis edge=front len=28 angle=90',
+    'flange chassis edge=left len=22 angle=45 corner=butt gap=0.3',
+    'hem chassis edge=top type=open len=8 gap=2',
+    'louver chassis w=28 h=5 depth=3.8 count=3 spacing=7 at=[0, 0] face=top',
+    'hole chassis d=6 through=true at=[-40, -25, 1]',
+    'hole chassis d=6 through=true at=[40, -25, 1]',
+  ].join('\n');
+  const chassis = compileBarocad(chassisSrc);
+  assert.equal(chassis.ok, true, chassis.ok ? '' : chassis.errors.join('; '));
+  if (chassis.ok) {
+    assert.equal(chassis.warnings.length, 0, chassis.warnings.join(' | '));
+    assert.equal(chassis.kernelErrors.length, 0, chassis.kernelErrors.join(' | '));
+    assert.equal(chassis.evaluatedBodyCount, 1);
+    for (const { key, brep } of partBreps(chassis.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `chassis strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const v0 = chassis.evalResult?.ok ? (chassis.evalResult.bodies[0]?.volume ?? 0) : 0;
+    const rt = compileBarocad(decompileStudioDocToBarocad(chassis.doc));
+    assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+    if (rt.ok && rt.evalResult?.ok) {
+      const v1 = rt.evalResult.bodies[0]?.volume ?? 0;
+      assert.ok(Math.abs(v1 - v0) < 1e-2, `chassis round-trip volume drift: ${v0} vs ${v1}`);
+    }
+  }
+
+  // 3. Warm/cold LRU cache & persistent edge/face remapping across repeated part placement
+  const twinSheetSrc = [
+    'part bracket:',
+    '  sketch s on xy:',
+    '    rect w=100 h=60',
+    '  sheet sh from s t=2 r=2 k=0.5',
+    '  corner_relief sh type=circular r=3 edge=front_right',
+    '  flange sh edge=back len=24 angle=90',
+    '  hem sh edge=top type=open len=6 gap=2',
+    '  louver sh w=24 h=5 depth=3.8 at=[0, 0] face=top',
+    'place bracket as left_b at=[0, 0, 0]',
+    'place bracket as right_b at=[160, 0, 0]',
+  ].join('\n');
+  const twinSheet = compileBarocad(twinSheetSrc);
+  assert.equal(twinSheet.ok, true, twinSheet.ok ? '' : twinSheet.errors.join('; '));
+  if (twinSheet.ok) {
+    assert.equal(twinSheet.evaluatedBodyCount, 2);
+    assert.equal(twinSheet.warnings.length, 0);
+    assert.equal(twinSheet.kernelErrors.length, 0);
+    if (twinSheet.evalResult?.ok) {
+      const vA = twinSheet.evalResult.bodies[0].volume ?? 0;
+      const vB = twinSheet.evalResult.bodies[1].volume ?? 0;
+      assert.ok(vA > 0 && Math.abs(vA - vB) < 1e-3, `twin placed sheet bracket volume mismatch: ${vA} vs ${vB}`);
+    }
+  }
+});

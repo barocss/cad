@@ -31,6 +31,7 @@ const STRICT_IDENT_KEYWORDS = new Set([
   'param', 'let', 'fn',
   'fillet', 'chamfer', 'shell', 'hole', 'draft', 'thread',
   'rib', 'boss', 'snap_fit', 'lip_groove', 'vent',
+  'sheet', 'sheet_convert', 'flange', 'hem', 'louver', 'corner_relief',
   'emboss', 'engrave', 'mirror', 'pattern', 'transform', 'move',
   'union', 'subtract', 'intersect',
   'part', 'subassembly', 'place',

@@ -11,6 +11,7 @@ import {
 } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
+import { tryDecompileSheetMetalNode } from './decompiler/sheetMetalEmitter.js';
 import {
   emitDecompiledChecks,
   emitDecompiledMaterialsAndRender,
@@ -99,6 +100,9 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       continue;
     }
     if (tryDecompilePlasticNode(node, i, { params, bodyIdOfNode, emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
+      continue;
+    }
+    if (tryDecompileSheetMetalNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
 
