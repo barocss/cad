@@ -62,3 +62,12 @@ export {
   type BarocadClearanceStatus,
 } from './assemblyClearance.js';
 export { BAROCAD_SYSTEM_PROMPT } from './prompt.js';
+export {
+  BAROCAD_DESIGN_CRAFT_PROMPT,
+  BAROCAD_VISUAL_CRITIC_RUBRIC,
+  buildBarocadVisualCriticPrompt,
+  type BarocadVisualCriticDefect,
+  type BarocadVisualCriticResult,
+  type BarocadVisualCriticSeverity,
+  type BarocadVisualCriticView,
+} from './designCraftPrompt.js';
