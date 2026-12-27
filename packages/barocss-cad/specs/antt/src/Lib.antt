@@ -12,3 +12,4 @@ pub mod KinematicsAndContact
 pub mod BarocadGearPhase
 pub mod BarocadMechanicalInvariants
 pub mod BarocadPlasticInvariants
+pub mod BarocadSheetMetalInvariants

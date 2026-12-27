@@ -1,0 +1,258 @@
+-- Formalization & Machine-Checked Proofs of Wave 3 Sheet-Metal & Flat-Pattern Invariants:
+--   1. K-Factor Neutral-Axis Interiority (`bend-allowance.ts`, `sheet-metal.ts`)
+--   2. Bend Allowance Positivity, Monotonicity & Multi-Bend Developed Length Conservation
+--   3. Flange Bend-Angle Strict Interiority, Outer Radius & Straight-Leg Bounds (`part-sheet.ts`)
+--   4. Hem Geometry: Open-Hem Gap Positivity, Closed-Hem Minimum & Teardrop Angle Window
+--   5. Louver Opening/Mouth/Pitch Bounds & Corner Relief Size (`sheet-louver.ts`, `sheet-nesting-relief.ts`)
+--
+-- All theorems are proved in non-negative natural arithmetic (ℕ) with ZERO axioms or proof escapes.
+-- Continuous ratios (e.g. K-factor ∈ (0, 1)) are represented exactly without division via positive
+-- integer scaling (`k / scale` with `1 ≤ k`, `k + 1 ≤ scale`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from barocss-cad-invariants.Prelude use ◌≡◌, ◌≢◌
+
+-- ============================================================================
+-- Helper Inductive Monotonicity Lemmas for Multiplication in ℕ
+-- ============================================================================
+
+pub nat_mul_strict_left : (a b c : ℕ) → a + 1 ≤ b → 1 ≤ c → a * c + 1 ≤ b * c
+nat_mul_strict_left zero zero c hlt hc = omega
+nat_mul_strict_left (suc a) zero c hlt hc = omega
+nat_mul_strict_left zero (suc b) c hlt hc = omega
+nat_mul_strict_left (suc a) (suc b) c hlt hc =
+  let ih = nat_mul_strict_left a b c omega hc in
+  omega
+
+pub nat_mul_comm : (a b : ℕ) → a * b ≡ b * a
+nat_mul_comm zero zero = omega
+nat_mul_comm zero (suc b) =
+  let ih = nat_mul_comm zero b in
+  omega
+nat_mul_comm (suc a) zero =
+  let ih = nat_mul_comm a zero in
+  omega
+nat_mul_comm (suc a) (suc b) =
+  let ih1 = nat_mul_comm a (suc b) in
+  let ih2 = nat_mul_comm (suc a) b in
+  let ih3 = nat_mul_comm a b in
+  omega
+
+-- ============================================================================
+-- 1. K-Factor Neutral-Axis Interiority (`r < r + (k / scale) * t < r + t`)
+-- ============================================================================
+
+pub neutral_radius_scaled : ℕ → ℕ → ℕ → ℕ → ℕ
+neutral_radius_scaled r k scale t = scale * r + k * t
+
+-- For `1 ≤ k < scale` and `t ≥ 1`, neutral offset `k * t` lies strictly in `(0, scale * t)`.
+pub kfactor_neutral_offset_strict_interior :
+    (k scale t : ℕ)
+    → 1 ≤ k
+    → k + 1 ≤ scale
+    → 1 ≤ t
+    → (1 ≤ k * t) × (k * t + 1 ≤ scale * t)
+kfactor_neutral_offset_strict_interior k scale t hk hlt ht =
+  let hlo = nat_mul_strict_left 0 k t omega ht in
+  let hhi = nat_mul_strict_left k scale t hlt ht in
+  (omega, hhi)
+
+-- Neutral-axis radius lies strictly between inside bend radius `r` and outside bend radius `r + t`.
+pub kfactor_neutral_radius_strict_interior :
+    (r k scale t : ℕ)
+    → 1 ≤ k
+    → k + 1 ≤ scale
+    → 1 ≤ t
+    → (scale * r + 1 ≤ neutral_radius_scaled r k scale t)
+      × (neutral_radius_scaled r k scale t + 1 ≤ scale * (r + t))
+unfolding neutral_radius_scaled
+kfactor_neutral_radius_strict_interior r k scale t hk hlt ht =
+  let hoff = kfactor_neutral_offset_strict_interior k scale t hk hlt ht in
+  let hdist : scale * (r + t) ≡ scale * r + scale * t = omega in
+  (omega, omega)
+
+-- Increasing K-factor strictly shifts the neutral layer outward for positive thickness `t ≥ 1`.
+pub kfactor_neutral_monotone_in_k :
+    (r k1 k2 scale t : ℕ)
+    → k1 + 1 ≤ k2
+    → 1 ≤ t
+    → neutral_radius_scaled r k1 scale t + 1 ≤ neutral_radius_scaled r k2 scale t
+unfolding neutral_radius_scaled
+kfactor_neutral_monotone_in_k r k1 k2 scale t hk ht =
+  let hs = nat_mul_strict_left k1 k2 t hk ht in
+  omega
+
+-- ============================================================================
+-- 2. Bend Allowance & Developed Length Conservation
+-- ============================================================================
+
+pub bend_allowance_scaled : ℕ → ℕ → ℕ
+bend_allowance_scaled angle neutral = angle * neutral
+
+-- Positive bend angle and positive neutral radius yield strictly positive bend allowance.
+pub bend_allowance_positive :
+    (angle neutral : ℕ)
+    → 1 ≤ angle
+    → 1 ≤ neutral
+    → 1 ≤ bend_allowance_scaled angle neutral
+unfolding bend_allowance_scaled
+bend_allowance_positive angle neutral ha hn =
+  let h = nat_mul_strict_left 0 angle neutral omega hn in
+  omega
+
+-- Bend allowance increases strictly with neutral radius for positive bend angle.
+pub bend_allowance_monotone_radius :
+    (angle n1 n2 : ℕ)
+    → 1 ≤ angle
+    → n1 + 1 ≤ n2
+    → bend_allowance_scaled angle n1 + 1 ≤ bend_allowance_scaled angle n2
+unfolding bend_allowance_scaled
+bend_allowance_monotone_radius angle n1 n2 ha hn =
+  let hc1 = nat_mul_comm angle n1 in
+  let hc2 = nat_mul_comm angle n2 in
+  let hs = nat_mul_strict_left n1 n2 angle hn ha in
+  omega
+
+-- Bend allowance increases strictly with bend angle for positive neutral radius.
+pub bend_allowance_monotone_angle :
+    (a1 a2 neutral : ℕ)
+    → a1 + 1 ≤ a2
+    → 1 ≤ neutral
+    → bend_allowance_scaled a1 neutral + 1 ≤ bend_allowance_scaled a2 neutral
+unfolding bend_allowance_scaled
+bend_allowance_monotone_angle a1 a2 neutral ha hn =
+  nat_mul_strict_left a1 a2 neutral ha hn
+
+-- Single-bend developed length (`leg1 + BA + leg2`) strictly exceeds `leg1 + leg2` and commutes.
+pub bend_developed_length_single :
+    (leg1 leg2 angle neutral : ℕ)
+    → 1 ≤ angle
+    → 1 ≤ neutral
+    → (leg1 + leg2 + 1 ≤ leg1 + bend_allowance_scaled angle neutral + leg2)
+      × (leg1 + bend_allowance_scaled angle neutral + leg2
+          ≡ (leg1 + leg2) + bend_allowance_scaled angle neutral)
+unfolding bend_allowance_scaled
+bend_developed_length_single leg1 leg2 angle neutral ha hn =
+  let hba = nat_mul_strict_left 0 angle neutral omega hn in
+  (omega, omega)
+
+-- Two-bend developed length additivity and strict growth over straight leg sum.
+pub bend_developed_length_additive :
+    (leg1 ba1 leg2 ba2 leg3 : ℕ)
+    → 1 ≤ ba1
+    → 1 ≤ ba2
+    → (leg1 + leg2 + leg3 + 2 ≤ leg1 + ba1 + leg2 + ba2 + leg3)
+      × (leg1 + ba1 + leg2 + ba2 + leg3 ≡ (leg1 + leg2 + leg3) + (ba1 + ba2))
+bend_developed_length_additive leg1 ba1 leg2 ba2 leg3 h1 h2 = (omega, omega)
+
+-- ============================================================================
+-- 3. Flange Bend-Angle Strict Interiority, Outer Radius & Straight-Leg Bounds
+-- ============================================================================
+
+-- Matches `part-sheet.ts`: flange angle lies strictly in `(0, 180)°` (`1 ≤ angle ≤ 179`).
+pub flange_angle_strict_interior :
+    (angle : ℕ)
+    → 1 ≤ angle
+    → angle ≤ 179
+    → (1 ≤ 180 - angle) × ((angle ≢ 0) × (angle ≢ 180))
+flange_angle_strict_interior angle hlo hhi = (omega, (λ h0. omega, λ h180. omega))
+
+-- Positive thickness strictly separates outside bend radius `r + t` from inside radius `r`.
+pub flange_outer_radius_gt_inner :
+    (r t : ℕ)
+    → 1 ≤ t
+    → (r + 1 ≤ r + t) × ((1 ≤ (r + t) - r) × (r + t ≢ r))
+flange_outer_radius_gt_inner r t ht = (omega, (omega, λ heq. omega))
+
+-- Positive remaining straight leg (`straight = totalLen - setback > 0`) and exact sum conservation.
+pub flange_straight_leg_positive :
+    (totalLen setback : ℕ)
+    → setback + 1 ≤ totalLen
+    → (1 ≤ totalLen - setback) × ((totalLen - setback) + setback ≡ totalLen)
+flange_straight_leg_positive totalLen setback hlt = (omega, omega)
+
+-- ============================================================================
+-- 4. Hem Geometry: Open-Hem Gap Positivity, Closed Minimum & Teardrop Window
+-- ============================================================================
+
+pub hem_open_outer_thickness : ℕ → ℕ → ℕ
+hem_open_outer_thickness t gap = 2 * t + gap
+
+-- Open hem outer height `2 * t + gap` strictly exceeds tight closed hem `2 * t` when `gap ≥ 1`.
+pub hem_open_exceeds_closed :
+    (t gap : ℕ)
+    → 1 ≤ t
+    → 1 ≤ gap
+    → (2 * t + 1 ≤ hem_open_outer_thickness t gap)
+      × ((hem_open_outer_thickness t gap ≢ 2 * t) × (3 ≤ hem_open_outer_thickness t gap))
+unfolding hem_open_outer_thickness
+hem_open_exceeds_closed t gap ht hgap = (omega, (λ heq. omega, omega))
+
+-- Closed hem minimum double thickness (`2 * t ≥ 2` and strictly exceeds single gauge `t`).
+pub hem_closed_min_thickness :
+    (t : ℕ)
+    → 1 ≤ t
+    → (2 ≤ 2 * t) × (t + 1 ≤ 2 * t)
+hem_closed_min_thickness t ht = (omega, omega)
+
+-- Teardrop hem window (`185° ≤ deg ≤ 250°`): strictly exceeds 180° by ≥ 5° and stays ≥ 110° below 360°.
+pub hem_teardrop_angle_interior :
+    (deg : ℕ)
+    → 185 ≤ deg
+    → deg ≤ 250
+    → (181 ≤ deg) × ((5 ≤ deg - 180) × (deg + 110 ≤ 360))
+hem_teardrop_angle_interior deg hlo hhi = (omega, (omega, omega))
+
+-- ============================================================================
+-- 5. Louver Opening, Array Pitch & Corner Relief Clearance
+-- ============================================================================
+
+-- Matches `sheet-louver.ts`: `L > 2 * T + 0.5` (scaled margin `margin ≥ 1`).
+pub louver_length_exceeds_double_thickness :
+    (len t margin : ℕ)
+    → 1 ≤ t
+    → 1 ≤ margin
+    → 2 * t + margin ≤ len
+    → (2 * t + 1 ≤ len) × (margin ≤ len - 2 * t)
+louver_length_exceeds_double_thickness len t margin ht hm hfit = (omega, omega)
+
+-- Matches `sheet-louver.ts`: `H > T + 0.1` for an open directional front mouth.
+pub louver_height_open_mouth :
+    (h t margin : ℕ)
+    → 1 ≤ t
+    → 1 ≤ margin
+    → t + margin ≤ h
+    → (t + 1 ≤ h) × ((h ≢ t) × (2 ≤ h))
+louver_height_open_mouth h t margin ht hm hfit = (omega, (λ heq. omega, omega))
+
+-- Total span of `n` louver hoods of width `w` separated by `n - 1` gaps (`spacing - w`).
+pub louver_pitch_span : ℕ → ℕ → ℕ → ℕ
+louver_pitch_span zero w gap = 0
+louver_pitch_span (suc k) w gap = (suc k) * w + k * gap
+
+-- Adding one louver increases span by exactly one pitch (`w + gap`).
+pub louver_pitch_span_step :
+    (k w gap : ℕ)
+    → louver_pitch_span (suc (suc k)) w gap ≡ louver_pitch_span (suc k) w gap + (w + gap)
+unfolding louver_pitch_span
+louver_pitch_span_step k w gap = omega
+
+-- Fitting `suc k` louvers inside `faceSpan` bounds pure hood width sum and ensures positive face span.
+pub louver_pitch_fits_face :
+    (k w gap faceSpan : ℕ)
+    → 1 ≤ w
+    → 1 ≤ gap
+    → louver_pitch_span (suc k) w gap ≤ faceSpan
+    → ((suc k) * w ≤ faceSpan) × (1 ≤ faceSpan)
+unfolding louver_pitch_span
+louver_pitch_fits_face k w gap faceSpan hw hgap hfit = (omega, omega)
+
+-- Matches `recommendedCornerReliefSize(t, r) = max(t, 0.5 * (r + t))`, doubled division-free:
+-- `2 * rec ≥ 2 * t` and `2 * rec ≥ r + t`.
+pub corner_relief_min_size_doubled :
+    (t r rec2x : ℕ)
+    → 1 ≤ t
+    → 2 * t ≤ rec2x
+    → r + t ≤ rec2x
+    → (2 ≤ rec2x) × ((t ≤ rec2x) × (r ≤ rec2x))
+corner_relief_min_size_doubled t r rec2x ht h1 h2 = (omega, (omega, omega))
