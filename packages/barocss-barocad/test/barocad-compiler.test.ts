@@ -5585,3 +5585,104 @@ test('Wave 1 mechanical elements (bearing, shaft, bevel_gear, worm_wheel, worm, 
     assert.equal(exprShaft.evaluatedBodyCount, 1);
   }
 });
+
+test('Wave 2 plastic & enclosure features (rib, boss, snap_fit, lip_groove, vent) emit native B-Rep solids, round-trip exactly, and survive warm/cold LRU reuse', () => {
+  // 1. Individual Wave-2 constructs + native node kind + strict checkBrep + exact round-trip volume parity
+  const cases: readonly [string, string, string][] = [
+    ['rib_on_shell', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nrib b from=[-28, 0] to=[28, 0] t=1.6 h=8', 'rib'],
+    ['boss_draft_ribs', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nboss b od=8 id=3 h=10 at=[15, 10] draft=2 ribs=4', 'mounting-boss'],
+    ['lip_groove_lip', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nlip_groove b kind=lip h=2 t=1 clearance=0.1 side=inner', 'lip-groove'],
+    ['lip_groove_groove', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nlip_groove b kind=groove h=2 t=1 clearance=0.1 side=inner', 'lip-groove'],
+    ['snap_fit_rim', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nsnap_fit b at=[0, 19] len=7 w=5 t=1.4 hook=0.9 dir=180', 'snap-fit'],
+    ['vent_slots_bottom', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nvent b pattern=slots w=24 h=12 count=4 rib_w=1.5 at=[0, 0] face=bottom', 'vent'],
+    ['vent_slots_front_wall', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nvent b pattern=slots w=20 h=8 count=3 rib_w=1.2 at=[30, 0, 0] face=front', 'vent'],
+    ['vent_honeycomb', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nvent b pattern=honeycomb w=22 h=14 rib_w=1.5 at=[0, 0] face=bottom', 'vent'],
+    ['vent_radial', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nvent b pattern=radial w=18 count=6 rib_w=1.5 at=[0, 0] face=bottom', 'vent'],
+    ['as_alias', 'box b size=[60, 40, 20]\nshell b t=2 open=top\nvent b pattern=slots w=20 h=10 count=3 face=bottom as vented_case', 'vent'],
+  ];
+
+  for (const [label, src, expectedKind] of cases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${label}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.warnings.length, 0, `${label} warnings: ${res.warnings.join(' | ')}`);
+    assert.equal(res.kernelErrors.length, 0, `${label} kernelErrors: ${res.kernelErrors.join(' | ')}`);
+    assert.ok(
+      res.doc.nodes.some((n) => n.kind === expectedKind),
+      `${label}: expected native "${expectedKind}" node`,
+    );
+    for (const { key, brep } of partBreps(res.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const v0 = res.evalResult?.ok ? (res.evalResult.bodies[0]?.volume ?? 0) : 0;
+    const rt = compileBarocad(decompileStudioDocToBarocad(res.doc));
+    assert.equal(rt.ok, true, `${label} round-trip failed: ${rt.ok ? '' : rt.errors.join('; ')}`);
+    if (rt.ok && rt.evalResult?.ok) {
+      const v1 = rt.evalResult.bodies[0]?.volume ?? 0;
+      assert.ok(Math.abs(v1 - v0) < 1e-2, `${label} round-trip volume drift: ${v0} vs ${v1}`);
+    }
+  }
+
+  // 2. Flagship Snap-Fit Handheld Electronics Enclosure (all 5 Wave-2 plastic features chained)
+  const enclosureSrc = [
+    'material abs_body base="#334155" metalness=0.05 roughness=0.45',
+    'box enc size=[90, 56, 22] material=abs_body',
+    'fillet enc r=3 edges=vertical',
+    'shell enc t=2.2 open=top',
+    'lip_groove enc kind=lip h=2.0 t=1.1 clearance=0.1 side=inner face=top',
+    'boss enc od=7.5 id=3.0 h=10 at=[-30, -16] draft=1.5 ribs=4 face=floor',
+    'boss enc od=7.5 id=3.0 h=10 at=[30, -16] draft=1.5 ribs=4 face=floor',
+    'boss enc od=7.5 id=3.0 h=10 at=[-30, 16] draft=1.5 ribs=4 face=floor',
+    'boss enc od=7.5 id=3.0 h=10 at=[30, 16] draft=1.5 ribs=4 face=floor',
+    'rib enc from=[-42.8, -6] to=[42.8, -6] t=1.6 h=6 face=floor',
+    'rib enc from=[-42.8, 6] to=[42.8, 6] t=1.6 h=6 face=floor',
+    'vent enc pattern=slots w=32 h=14 count=4 rib_w=1.5 at=[0, 0] face=bottom',
+    'snap_fit enc at=[0, 26.9] len=7 w=6 t=1.5 hook=0.8 dir=180 face=top',
+  ].join('\n');
+
+  const encRes = compileBarocad(enclosureSrc);
+  assert.equal(encRes.ok, true, encRes.ok ? '' : encRes.errors.join('; '));
+  if (encRes.ok) {
+    assert.equal(encRes.warnings.length, 0, encRes.warnings.join(' | '));
+    assert.equal(encRes.kernelErrors.length, 0, encRes.kernelErrors.join(' | '));
+    assert.equal(encRes.evaluatedBodyCount, 1);
+    for (const { key, brep } of partBreps(encRes.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `enclosure strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const v0 = encRes.evalResult?.ok ? (encRes.evalResult.bodies[0]?.volume ?? 0) : 0;
+    const rt = compileBarocad(decompileStudioDocToBarocad(encRes.doc));
+    assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+    if (rt.ok && rt.evalResult?.ok) {
+      const v1 = rt.evalResult.bodies[0]?.volume ?? 0;
+      assert.ok(Math.abs(v1 - v0) < 1e-2, `enclosure round-trip volume drift: ${v0} vs ${v1}`);
+    }
+  }
+
+  // 3. Warm/cold LRU cache & persistent face remapping across repeated part placement
+  const twinSrc = [
+    'part tray:',
+    '  box b size=[60, 40, 18]',
+    '  shell b t=2 open=top',
+    '  lip_groove b kind=lip h=1.8 t=1.0 clearance=0.1 side=inner face=top',
+    '  boss b od=7 id=3 h=8 at=[15, 0] draft=1 ribs=3 face=floor',
+    '  rib b from=[-28, 0] to=[0, 0] t=1.5 h=5 face=floor',
+    '  vent b pattern=slots w=18 h=10 count=3 rib_w=1.2 at=[-10, 0] face=bottom',
+    '  snap_fit b at=[0, 19] len=6 w=4 t=1.4 hook=0.8 dir=180 face=top',
+    'place tray as left_tray at=[0, 0, 0]',
+    'place tray as right_tray at=[100, 0, 0]',
+  ].join('\n');
+  const twin = compileBarocad(twinSrc);
+  assert.equal(twin.ok, true, twin.ok ? '' : twin.errors.join('; '));
+  if (twin.ok) {
+    assert.equal(twin.evaluatedBodyCount, 2);
+    assert.equal(twin.warnings.length, 0);
+    assert.equal(twin.kernelErrors.length, 0);
+    if (twin.evalResult?.ok) {
+      const vA = twin.evalResult.bodies[0].volume ?? 0;
+      const vB = twin.evalResult.bodies[1].volume ?? 0;
+      assert.ok(vA > 0 && Math.abs(vA - vB) < 1e-3, `twin placed tray volume mismatch: ${vA} vs ${vB}`);
+    }
+  }
+});

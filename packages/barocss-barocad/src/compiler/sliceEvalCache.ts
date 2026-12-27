@@ -95,6 +95,9 @@ function renameNodePersistentRefs(node: ModelNode, idMap: ReadonlyMap<string, st
   }
   if (node.kind === 'draft') return { ...node, faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
   if (node.kind === 'shell' && node.open) return { ...node, open: node.open.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
+  if (node.kind === 'mounting-boss' || node.kind === 'lip-groove' || node.kind === 'snap-fit' || node.kind === 'vent') {
+    return { ...node, face: renamePersistentName(node.face, idMap, knownSourceFaces) };
+  }
   return node;
 }
 

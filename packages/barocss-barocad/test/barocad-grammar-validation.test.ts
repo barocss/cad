@@ -1376,3 +1376,41 @@ test('Wave 1 mechanical elements validation: duplicate IDs, dimensions, bounds, 
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
 });
+
+test('Wave 2 plastic & enclosure features validation: duplicate aliases, dimensions, bounds, and kernel limitations', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    // Unknown targets & duplicate `as <id>` aliases (#5606 parity)
+    ['rib missing from=[0,0] to=[10,0] t=1.5', /Unknown body "missing"/],
+    ['box b size=[40,40,20]\nbox other size=[10,10,10]\nshell b t=2 open=top\nboss b od=8 h=8 at=[0,0] as other', /Duplicate body identifier "other"/],
+    ['box b size=[40,40,20]\nbox other size=[10,10,10]\nshell b t=2 open=top\nvent b pattern=slots w=16 h=8 face=bottom as other', /Duplicate body identifier "other"/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nboss b od=8 h=8 at=[0,0] as=x as y', /not both/],
+
+    // Diagonal rib & non-horizontal rib face guards
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[-10,-10] to=[10,10] t=1.5 h=6', /axis-aligned segment/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nrib b from=[-10,0] to=[10,0] t=1.5 h=6 face=front', /rib face must be horizontal/],
+
+    // Unsupported vent pattern=grid & insufficient count width
+    ['box b size=[60,40,20]\nshell b t=2 open=top\nvent b pattern=grid w=20 h=10 face=bottom', /pattern="grid" is not supported/],
+    ['box b size=[60,40,20]\nshell b t=2 open=top\nvent b pattern=slots w=20 h=10 count=12 rib_w=1.5 rim=1.5 face=bottom', /insufficient slot width/],
+
+    // Dimension mismatches
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nboss b od=8deg h=8 at=[0,0]', /Dimension mismatch/i],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nboss b od=8 h=8 at=[0,0] draft=2mm', /Dimension mismatch/i],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nlip_groove b h=2deg t=1', /Dimension mismatch/i],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nsnap_fit b at=[0,19] len=7mm hook=1deg', /Dimension mismatch/i],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nvent b w=20deg h=10 face=bottom', /Dimension mismatch/i],
+
+    // Bounds refusals
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nboss b od=0.2 h=8 at=[0,0]', /od must be >= 0\.4/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nboss b od=8 h=8 at=[0,0] draft=35', /\[0, 30\)/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nlip_groove b kind=lip h=2 t=1 clearance=1.0', /must leave >= 0\.05/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nsnap_fit b at=[0,19] len=4 hook=5', /hook must be in \[0\.1, len\]/],
+    ['box b size=[40,40,20]\nshell b t=2 open=top\nvent b pattern=radial w=16 count=2 face=bottom', /\[3, 16\]/],
+  ];
+
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});
