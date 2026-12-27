@@ -41,6 +41,7 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
     assert.equal(def.width, 800);
     assert.equal(def.height, 600);
     assert.equal(def.backend, 'auto');
+    assert.equal(def.cpuMode, 'flat');
     assert.equal(def.json, false);
 
     const custom = parseCliArgs([
@@ -49,6 +50,7 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
       '--views', 'iso,top,front,iso',
       '--size', '640x480',
       '--backend', 'cpu',
+      '--cpu-mode', 'studio',
       '--json',
     ]);
     assert.equal(custom.input, 'car.barocad');
@@ -57,7 +59,10 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
     assert.equal(custom.width, 640);
     assert.equal(custom.height, 480);
     assert.equal(custom.backend, 'cpu');
+    assert.equal(custom.cpuMode, 'studio');
     assert.equal(custom.json, true);
+
+    assert.equal(parseCliArgs(['part.barocad', '--cpu-mode', 'shaded']).cpuMode, 'shaded');
   });
 
   it('rejects invalid CLI options, sizes, views, and backends', () => {
@@ -67,6 +72,8 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
     assert.throws(() => parseCliArgs(['a.barocad', '--size', 'wide']), /Invalid --size/);
     assert.throws(() => parseCliArgs(['a.barocad', '--views', 'diagonal']), /Unknown view/);
     assert.throws(() => parseCliArgs(['a.barocad', '--backend', 'vulkan']), /Invalid --backend/);
+    assert.throws(() => parseCliArgs(['a.barocad', '--cpu-mode', 'raytrace']), /Invalid --cpu-mode/);
+    assert.throws(() => parseCliArgs(['a.barocad', '--cpu-mode']), /Missing value for --cpu-mode/);
     assert.throws(() => parseCliArgs(['a.barocad', 'b.barocad']), /extra positional/);
   });
 
@@ -347,6 +354,113 @@ part carriage material=warn_red:
         assert.ok(frame.nonBackgroundRatio > 0.01, `Blank motion frame ${frame.index}`);
         assert.equal(frame.manifoldOk, true);
       }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('supports --cpu-mode shaded and --cpu-mode studio (with real material colors) and --motion studio', () => {
+    const colorModel = `
+param slide_pos = 0 [0..50] label="Carriage Slide"
+material crimson base="#dc2626" metalness=0.12 roughness=0.32
+material cobalt base="#2563eb" metalness=0.15 roughness=0.28
+part base_block material=crimson:
+  box base size=[40, 30, 14] at=[0, 0, 7]
+part upper_block material=cobalt:
+  box slider size=[18, 18, 16] at=[slide_pos, 0, 22]
+`.trim();
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-cpu-modes-'));
+    try {
+      const inputPath = join(tmp, 'colored.barocad');
+      writeFileSync(inputPath, colorModel, 'utf8');
+
+      // 1. shaded mode: reports cpuMode='shaded' and renders non-blank views with normal-shaded gray variation.
+      const shadedOut = join(tmp, 'shaded');
+      const shadedReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--out', shadedOut, '--views', 'iso,front,right,top', '--size', '256x192', '--backend', 'cpu', '--cpu-mode', 'shaded', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(shadedReport.ok, true, JSON.stringify(shadedReport.errors));
+      assert.equal(shadedReport.backend, 'cpu-fallback');
+      assert.equal(shadedReport.cpuMode, 'shaded');
+      assert.ok(shadedReport.contactSheetPath && existsSync(shadedReport.contactSheetPath));
+      const isoShaded = decodePngToRgba(readFileSync(shadedReport.views[0].path));
+      const shadeLevels = new Set();
+      for (let i = 0; i < isoShaded.rgba.length; i += 4) {
+        const r = isoShaded.rgba[i];
+        const g = isoShaded.rgba[i + 1];
+        const b = isoShaded.rgba[i + 2];
+        if (r < 245 && Math.abs(r - g) <= 2 && Math.abs(g - b) <= 2) shadeLevels.add(r);
+      }
+      assert.ok(shadeLevels.size >= 3, `Expected multiple normal-shaded gray levels, got ${shadeLevels.size}`);
+
+      // 2. studio mode: renders real .barocad crimson & cobalt colors (non-grayscale pixels!) + contact sheet.
+      const studioOut = join(tmp, 'studio');
+      const studioReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--out', studioOut, '--views', 'iso,front,right,top', '--size', '256x192', '--backend', 'cpu', '--cpu-mode', 'studio', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(studioReport.ok, true, JSON.stringify(studioReport.errors));
+      assert.equal(studioReport.backend, 'cpu-fallback');
+      assert.equal(studioReport.cpuMode, 'studio');
+      assert.ok(studioReport.contactSheetPath && existsSync(studioReport.contactSheetPath));
+      for (const view of studioReport.views) {
+        assert.ok(existsSync(view.path), `Missing studio view PNG: ${view.path}`);
+        assert.ok(view.nonBackgroundRatio > 0.05, `Blank studio view ${view.name}: ${view.nonBackgroundRatio}`);
+      }
+      const isoStudio = decodePngToRgba(readFileSync(studioReport.views[0].path));
+      let crimsonPx = 0;
+      let cobaltPx = 0;
+      for (let i = 0; i < isoStudio.rgba.length; i += 4) {
+        const r = isoStudio.rgba[i];
+        const g = isoStudio.rgba[i + 1];
+        const b = isoStudio.rgba[i + 2];
+        if (r > g + 35 && r > b + 35) crimsonPx++;
+        if (b > r + 35 && b > g + 15) cobaltPx++;
+      }
+      assert.ok(crimsonPx > 100, `Expected crimson material pixels in studio ISO render, got ${crimsonPx}`);
+      assert.ok(cobaltPx > 100, `Expected cobalt material pixels in studio ISO render, got ${cobaltPx}`);
+
+      // Confirm contact-sheet view label badges render bright uppercase glyphs (ISO & FRONT, not blank boxes).
+      const sheetStudio = decodePngToRgba(readFileSync(studioReport.contactSheetPath));
+      const countBrightInRect = (x0, y0, w, h) => {
+        let count = 0;
+        for (let y = y0; y < Math.min(sheetStudio.height, y0 + h); y++) {
+          for (let x = x0; x < Math.min(sheetStudio.width, x0 + w); x++) {
+            const o = (y * sheetStudio.width + x) * 4;
+            if (sheetStudio.rgba[o] >= 220 && sheetStudio.rgba[o + 1] >= 220 && sheetStudio.rgba[o + 2] >= 220) count++;
+          }
+        }
+        return count;
+      };
+      const isoBadgeGlyphPx = countBrightInRect(12, 12, 60, 26);
+      const frontBadgeGlyphPx = countBrightInRect(256 + 12, 12, 90, 26);
+      assert.ok(isoBadgeGlyphPx > 40, `Expected legible ISO label glyph pixels, got ${isoBadgeGlyphPx}`);
+      assert.ok(frontBadgeGlyphPx > 60, `Expected legible FRONT label glyph pixels, got ${frontBadgeGlyphPx}`);
+
+      // 3. --motion --backend cpu --cpu-mode studio produces colored motion contact sheet.
+      const motionOut = join(tmp, 'motion-studio');
+      const motionReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--motion', '--motion-frames', '3', '--motion-view', 'iso', '--out', motionOut, '--size', '192x144', '--backend', 'cpu', '--cpu-mode', 'studio', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(motionReport.ok, true, JSON.stringify(motionReport.errors));
+      assert.equal(motionReport.cpuMode, 'studio');
+      assert.ok(motionReport.motion?.contactSheetPath && existsSync(motionReport.motion.contactSheetPath));
+      const mSheet = decodePngToRgba(readFileSync(motionReport.motion.contactSheetPath));
+      let mCrimsonPx = 0;
+      let mCobaltPx = 0;
+      for (let i = 0; i < mSheet.rgba.length; i += 4) {
+        const r = mSheet.rgba[i];
+        const g = mSheet.rgba[i + 1];
+        const b = mSheet.rgba[i + 2];
+        if (r > g + 35 && r > b + 35) mCrimsonPx++;
+        if (b > r + 35 && b > g + 15) mCobaltPx++;
+      }
+      assert.ok(mCrimsonPx > 100 && mCobaltPx > 100, `Expected colored pixels in motion studio sheet (red=${mCrimsonPx}, blue=${mCobaltPx})`);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

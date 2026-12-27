@@ -48,6 +48,22 @@ const FONT_5X7 = Object.freeze({
   '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
   '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
   '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
+  'A': ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  'B': ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  'C': ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  'E': ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  'F': ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  'G': ['01110', '10001', '10000', '10111', '10001', '10001', '01110'],
+  'H': ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  'I': ['11111', '00100', '00100', '00100', '00100', '00100', '11111'],
+  'K': ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  'L': ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  'M': ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  'N': ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  'O': ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  'P': ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  'R': ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  'S': ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
   'T': ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
   '=': ['00000', '00000', '11111', '00000', '11111', '00000', '00000'],
   '%': ['11001', '11010', '00100', '00100', '01011', '10011', '00000'],
@@ -811,7 +827,11 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
   }
 }
 
-async function renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, deps) {
+async function renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, cpuMode, deps) {
+  if (cpuMode === 'studio' && deps.renderMotionWithCpuStudio) {
+    return deps.renderMotionWithCpuStudio({ core, sceneEntries, labels, viewSpec, width, height, outDir, deps });
+  }
+  const shading = cpuMode === 'shaded' ? 'shaded' : 'flat';
   const cellSize = Math.max(64, Math.min(1000, Math.min(width, height)));
   const imagePaths = [];
   const ratios = [];
@@ -828,9 +848,10 @@ async function renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec,
       ...(viewSpec.camera ? { camera: viewSpec.camera } : { view: viewSpec.pictureView }),
       size: cellSize,
       hiddenLines: false,
+      shading,
     });
     if (typeof res === 'string') {
-      throw new Error(`CPU motion fallback failed for frame ${i}: ${res}`);
+      throw new Error(`CPU motion fallback (${shading}) failed for frame ${i}: ${res}`);
     }
     const outPath = join(outDir, `motion-${i}.png`);
     writeFileSync(outPath, res.png);
@@ -859,6 +880,7 @@ export async function runMotionVerification({
   width,
   height,
   backend,
+  cpuMode = 'flat',
   deps,
 }) {
   const sweepParams = detectMotionSweepParams(source, compiled);
@@ -875,14 +897,14 @@ export async function runMotionVerification({
 
   if (sceneEntries.some((entry) => entry && entry.bodies.length > 0)) {
     if (backend === 'cpu') {
-      renderOut = await renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, deps);
+      renderOut = await renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, cpuMode, deps);
     } else {
       const payloads = sceneEntries.map((entry) => (entry && entry.bodies.length > 0 ? deps.buildScenePayload(entry.compiled, entry.bodies) : null));
       try {
         renderOut = await renderMotionWithWebGpu(payloads, labels, viewSpec, width, height, outDir, deps);
       } catch (err) {
         if (deps.isExplicitOverrideError(err) || backend === 'webgpu') throw err;
-        renderOut = await renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, deps);
+        renderOut = await renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, cpuMode, deps);
       }
     }
     for (let i = 0; i < frames.length; i++) {

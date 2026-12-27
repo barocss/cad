@@ -28,8 +28,15 @@ import {
   parseMotionFrames,
   runMotionVerification,
 } from './barocad-motion-verify.mjs';
+import {
+  ALLOWED_CPU_MODES,
+  DEFAULT_CPU_MODE,
+  parseCpuMode,
+  renderMotionWithCpuStudio,
+  renderWithCpuMode,
+} from './barocad-cpu-render.mjs';
 
-export { computeNonBackgroundRatio, hexToRgb };
+export { ALLOWED_CPU_MODES, DEFAULT_CPU_MODE, computeNonBackgroundRatio, hexToRgb };
 export const decodePngToRgba = (pngBytes) => decodePngBytesToRgba(pngBytes, inflateSync);
 
 class ExplicitOverrideError extends Error {}
@@ -71,6 +78,7 @@ const USAGE = [
   '                                 Allowed: iso, front, right, top, back, left, bottom',
   '  --size <WxH>                   Render size in pixels (default: 800x600)',
   '  --backend <auto|webgpu|cpu>    Rendering backend (default: auto)',
+  '  --cpu-mode <flat|shaded|studio> CPU render mode (default: flat)',
   '  --motion                       Sweep articulated params across keyframes',
   '  --motion-frames <N>            Keyframe count, clamped 2..8 (default: 4)',
   '  --motion-view <view>           View for motion strip (default: iso)',
@@ -121,6 +129,7 @@ export function parseCliArgs(argv) {
     width: DEFAULT_SIZE.width,
     height: DEFAULT_SIZE.height,
     backend: 'auto',
+    cpuMode: DEFAULT_CPU_MODE,
     motion: false,
     motionFrames: DEFAULT_MOTION_FRAMES,
     motionView: DEFAULT_MOTION_VIEW,
@@ -165,6 +174,11 @@ export function parseCliArgs(argv) {
       const val = (argv[++i] ?? '').trim().toLowerCase();
       if (val !== 'auto' && val !== 'webgpu' && val !== 'cpu') throw new Error(`Invalid --backend "${val}". Expected auto, webgpu, or cpu.`);
       args.backend = val; continue;
+    }
+    if (token === '--cpu-mode') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --cpu-mode.');
+      args.cpuMode = parseCpuMode(val); continue;
     }
     if (token.startsWith('-')) throw new Error(`Unknown option: ${token}`);
     if (args.input) throw new Error(`Unexpected extra positional argument: ${token}`);
@@ -226,6 +240,7 @@ async function loadCoreModules() {
             `export { compileBarocad, verifyBarocadScript, analyzeBarocadAssemblyClearance } from '@barocss/barocad';`,
             `export { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';`,
             `export { renderViews, renderPictureView } from '@barocss/cad-agent/views';`,
+            `export { encodePng, renderStudioPreviewRgba } from '@barocss/cad-projection';`,
           ].join('\n'),
           resolveDir: REPO_ROOT,
           loader: 'ts',
@@ -707,51 +722,25 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
   }
 }
 
-async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason) {
-  const cellSize = Math.max(64, Math.min(1000, Math.min(width, height)));
-  const viewReports = [];
-  for (const name of views) {
-    const spec = VIEW_SPECS[name];
-    const res = await core.renderPictureView(compiled.doc, bodies, {
-      ...(spec.camera ? { camera: spec.camera } : { view: spec.pictureView }),
-      size: cellSize,
-      hiddenLines: false,
-    });
-    if (typeof res === 'string') {
-      throw new Error(`CPU fallback failed for view "${name}": ${res}`);
-    }
-    const outPath = join(outDir, `${name}.png`);
-    writeFileSync(outPath, res.png);
-    const decoded = decodePngToRgba(res.png);
-    const nonBgRatio = computeNonBackgroundRatio(decoded.rgba, [255, 255, 255], 8);
-    viewReports.push({
-      name,
-      path: outPath,
-      width: res.width,
-      height: res.height,
-      nonBackgroundRatio: Number(nonBgRatio.toFixed(6)),
-    });
-  }
-
-  const sheetRes = await core.renderViews(
-    compiled.doc,
+async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode) {
+  return renderWithCpuMode({
+    core,
+    compiled,
     bodies,
-    async (doc) => core.evaluateDoc(doc, 1),
-    { labels: 'none' },
-  );
-  if (typeof sheetRes === 'string') {
-    throw new Error(`CPU fallback contact sheet failed: ${sheetRes}`);
-  }
-  const contactSheetPath = join(outDir, 'contact-sheet.png');
-  writeFileSync(contactSheetPath, Buffer.from(sheetRes.image, 'base64'));
-
-  return {
-    backend: 'cpu-fallback',
+    views,
+    width,
+    height,
+    outDir,
     fallbackReason,
-    adapterInfo: null,
-    views: viewReports,
-    contactSheetPath,
-  };
+    cpuMode,
+    deps: {
+      viewSpecs: VIEW_SPECS,
+      defaultPalette: DEFAULT_PALETTE,
+      hexToRgb,
+      decodePngToRgba,
+      computeNonBackgroundRatio,
+    },
+  });
 }
 
 function isManifoldOk(verify) {
@@ -827,6 +816,7 @@ export async function verifyAndRenderBarocad(options) {
 
   const renderT0 = performance.now();
   let renderResult = null;
+  const cpuMode = options.cpuMode ?? DEFAULT_CPU_MODE;
   if (bodies.length > 0) {
     if (options.backend === 'cpu') {
       renderResult = await renderWithCpuFallback(
@@ -838,6 +828,7 @@ export async function verifyAndRenderBarocad(options) {
         options.height,
         outDir,
         'requested cpu backend',
+        cpuMode,
       );
     } else {
       const scenePayload = buildScenePayload(compiled, bodies);
@@ -857,6 +848,7 @@ export async function verifyAndRenderBarocad(options) {
           options.height,
           outDir,
           reason,
+          cpuMode,
         );
       }
     }
@@ -880,12 +872,15 @@ export async function verifyAndRenderBarocad(options) {
       width: options.width,
       height: options.height,
       backend: options.backend,
+      cpuMode,
       deps: {
         findChromeBinary,
         loadPlaywrightChromium,
         loadGpuViewerBundle,
         buildHarnessHtml,
         buildScenePayload,
+        defaultPalette: DEFAULT_PALETTE,
+        renderMotionWithCpuStudio,
         hexToRgb,
         decodePngToRgba,
         computeNonBackgroundRatio,
@@ -908,6 +903,7 @@ export async function verifyAndRenderBarocad(options) {
     ok: errors.length === 0 && verify.ok && manifoldOk,
     input: absInput,
     backend: renderResult?.backend ?? 'none',
+    cpuMode: renderResult?.backend === 'cpu-fallback' ? (renderResult.cpuMode ?? cpuMode) : cpuMode,
     fallbackReason: renderResult?.fallbackReason ?? null,
     adapterInfo: renderResult?.adapterInfo ?? null,
     compileMs,
