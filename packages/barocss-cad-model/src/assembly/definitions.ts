@@ -14,9 +14,10 @@ import {
 } from './frameIsolation';
 import { validatePartFrameIsolation } from '../doc/frameIsolation';
 import { nextRevision } from '../util/revision';
-import { nextFreeId } from '../util/ids';
+import { freshPartId, newerRevision, revisionOf } from './partIds';
+export { freshPartId, newerRevision, revisionOf };
 import { curvePatternDocumentProblem } from '../engine/curveFeaturePattern';
-import { drivenRefusal, expandPatterns } from './patterns';
+import { drivenRefusal, expandPatterns } from './patternExpand';
 import { cutBlockedBy, cutBlockedWords } from './cuts';
 import { refusal, refused } from '../engine/refusal';
 import { solveDoc, type SolveProblem } from './edit';
@@ -48,17 +49,6 @@ function expandedDefinitionCut(before: StudioDoc, after: StudioDoc, part: Studio
   const changedIds = (after.instances ?? []).filter(i => i.doc === part && before.instances?.some(was => was.id === i.id && was.doc !== i.doc)).map(i => i.id);
   return cutBlockedBy(before, changedIds, part);
 }
-
-/** A definition id not yet used by any instance or pending revision. */
-export function freshPartId(doc: StudioDoc): string {
-  const used = new Set([...(doc.instances ?? []).flatMap(i => i.part ? [i.part.id] : []), ...Object.keys(doc.pendingParts ?? {})]);
-  return nextFreeId('part', used);
-}
-const revisionRank = (r: string): number => /^\d+$/.test(r) ? Number(r) : /^[A-Z]+$/.test(r) ? [...r].reduce((t, c) => t * 26 + c.charCodeAt(0) - 64, 0) : -1;
-/** The later of two revisions (of one kind: letters or numbers); the first when they cannot be compared. */
-export const newerRevision = (a: string, b: string): string => (/^\d+$/.test(a) && /^\d+$/.test(b) || /^[A-Z]+$/.test(a) && /^[A-Z]+$/.test(b)) && revisionRank(b) > revisionRank(a) ? b : a;
-/** A part file's revision: its drawing's, or A. */
-export const revisionOf = (part: StudioDoc) => { const r = part.drawing?.revision?.trim(); return r && r !== '-' ? r : 'A'; };
 
 /** The instances sharing a definition. */
 export const sharing = (doc: StudioDoc, id: string) => (doc.instances ?? []).filter(i => i.part?.id === id);

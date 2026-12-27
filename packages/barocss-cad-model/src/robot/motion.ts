@@ -4,7 +4,9 @@
 // was checked. A saved motion (`robot.motions`, by name) is in the document's units — degrees for a turning joint,
 // mm for a sliding one (conventions §2); `timedPathOf` gives the radians path the kernel-side math takes.
 import { at } from './profile';
-import { timePath, timeSegments, type JointLimits, type TimedPath, type TimedSegment } from './ccd';
+import { timePath, timeSegments, type JointLimits, type TimedPath, type TimedSegment } from './timing';
+import { readMotions } from './settings';
+export { readMotions };
 import { forwardKinematics } from './fk';
 import type { Joint, JointTree } from './joints';
 import { problem, refusal, refused, type Problem } from '../engine/refusal';
@@ -183,20 +185,6 @@ export function motionOf(tree: JointTree, p: TimedPath): MotionPath {
   return { waypoints: p.waypoints.map(w => Object.fromEntries(Object.entries(w).map(([key, v]) => [key, value(key, v)]))), profile: p.profile, ...(Object.keys(limits).length ? { limits } : {}) };
 }
 
-/** The motions as read from a document's robot settings (anything malformed dropped, the rest kept). */
-export function readMotions(raw: unknown): Motion[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v), out: Motion[] = [];
-  for (const m of raw) {
-    if (!m || typeof m !== 'object' || typeof (m as Motion).name !== 'string' || !(m as Motion).name.trim()) continue;
-    const p = (m as Motion).path; if (!p || typeof p !== 'object' || !Array.isArray(p.waypoints)) continue;
-    const waypoints = p.waypoints.filter(w => w && typeof w === 'object' && Object.values(w).every(finite)).map(w => ({ ...w }));
-    const limits: Record<string, MotionLimits> = {};
-    for (const [k, l] of Object.entries(p.limits && typeof p.limits === 'object' ? p.limits : {})) if (l && finite(l.velocity) && finite(l.acceleration)) limits[k] = { velocity: l.velocity, acceleration: l.acceleration, ...(finite(l.jerk) ? { jerk: l.jerk } : {}) };
-    out.push({ name: (m as Motion).name, path: { waypoints, ...(p.profile === 's-curve' || p.profile === 'trapezoid' ? { profile: p.profile } : {}), ...(Object.keys(limits).length ? { limits } : {}) } });
-  }
-  return out.length ? out : undefined;
-}
 /** A robot's motion by name, or a refusal naming the ones there (MOTION_UNKNOWN). */
 export function motionNamed(motions: readonly Motion[] | undefined, name: string): Motion {
   const m = motions?.find(x => x.name === name);

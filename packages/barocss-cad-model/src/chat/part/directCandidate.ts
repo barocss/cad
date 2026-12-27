@@ -6,7 +6,7 @@ import { directReviewKind, directReviewRevision } from '../directProposalReview'
 import { isDirectGuidedFillOperation } from '../directGuidedFillProposal';
 import { proposalIsStale } from '../proposals';
 import { fail, type ChatState, type Evaluate, type PartRun, type ToolOutcome } from '../toolKit';
-import { previewProposalWith } from './proposals';
+import { previewProposalWith } from './previewProposal';
 
 export const isDirectPin = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 export type DirectCandidatePin = { proposal: string; proposalRevision: string; baseDirectRevision: string };

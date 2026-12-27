@@ -1,9 +1,8 @@
 import type { StudioDoc } from '../doc/types';
 import { bodyKeyFor } from '../doc/ids';
-import { documentRevision } from '../team/bundle';
 import { nestedRequirementScope } from '../team/requirementScope';
 import { freshnessOf, requirementResults } from '../team/freshness';
-import { requirementEvidenceRevision } from '../util/digest';
+import { documentRevision, requirementEvidenceRevision } from '../util/digest';
 import { checkRequirement } from './spec';
 import type { Evaluate } from './tools';
 import { isCurrentRequirement, type RequirementEvidence, type RequirementEvidenceRow } from './requirementEvidenceCheck';

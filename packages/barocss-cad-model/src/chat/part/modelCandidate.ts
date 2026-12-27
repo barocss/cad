@@ -3,7 +3,7 @@ import { revisionOf } from '../../util/revision';
 import { proposalIsStale, proposalRevisionOf } from '../proposals';
 import { fail, type ChatState, type Evaluate, type PartRun } from '../toolKit';
 import { renderPlacedViews, renderViews } from '../views';
-import { previewProposalWith } from './proposals';
+import { previewProposalWith } from './previewProposal';
 import { defaultProposalReviewRegistry } from './reviewPolicies';
 import { isRevisionHex, isSha256Hex, type ModelCandidatePin, type ProposalReviewRegistry } from './reviewRegistry';
 

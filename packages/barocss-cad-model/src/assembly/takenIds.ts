@@ -1,7 +1,7 @@
 // A new part cannot take an occurrence id still named by an assembly or drawing reference.
 import type { ModelNode, StudioDoc } from '../doc/types';
 import { dimensionEdgeNames } from '../doc/drawingReferences';
-import { hostOf } from '../engine/occurrences';
+import { hostOf } from '../doc/occurrencePath';
 import { nextFreeId } from '../util/ids';
 
 type Naming = Pick<StudioDoc, 'instances' | 'assemblySteps' | 'assemblyCuts' | 'mates' | 'instancePatterns' | 'drawing'> & Partial<Pick<StudioDoc, 'nodes' | 'pendingParts' | 'variability'>>;

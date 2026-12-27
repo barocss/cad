@@ -6,19 +6,9 @@
 // reaches it is the time of impact (to the step's 1e-12 in s). The time is u's inverse there, by bisection to the double's
 // precision. Everything before it is certified free; the contact at it is met to the tolerance.
 import type { JointTree } from './joints';
-import { at, sCurve, trapezoid, type Profile, type ProfileKind } from './profile';
-import { checkMaxSamples, sweepPath, type SweepLink, type SweepResult } from './sweep';
+import { timePath, timeSegments, type JointLimits, type TimedPath, type TimedSegment } from './timing';
 import { refusal } from '../engine/refusal';
-
-export interface JointLimits { v: number; a: number; j?: number }
-export interface TimedPath {
-  /** The waypoints' joint values by key (absent: 0), at least two. */
-  waypoints: readonly Readonly<Record<string, number>>[];
-  profile: ProfileKind;
-  /** Each joint's limits (rad/s, rad/s², rad/s³ or mm/s… for a slide); `default` for the rest. */
-  limits: Readonly<Record<string, JointLimits>> & { default?: JointLimits };
-}
-export interface TimedSegment { from: Readonly<Record<string, number>>; to: Readonly<Record<string, number>>; t0: number; duration: number; profile: Profile | null }
+export { timePath, timeSegments, type JointLimits, type TimedPath, type TimedSegment };
 export interface TimedSweep {
   clear: boolean;
   /** #2229: a segment's sample budget ran out (neither contact nor clear): its index, the time reached, the joint values there. No `toi`. */
@@ -34,33 +24,12 @@ export interface TimedSweep {
   designed: SweepResult['designed'];
 }
 
+import { at, type Profile } from './profile';
+import { checkMaxSamples, sweepPath, type SweepLink, type SweepResult } from './sweep';
+
 /** The clearance counted as contact (mm) for the time of impact. */
 export const CCD_TOLERANCE = 1e-9;
 
-/** The segments' timing: each one's normalised profile over distance 1, its limits the tightest joint's. */
-export function timePath(tree: JointTree, path: TimedPath): TimedSegment[] {
-  return timeSegments(tree.joints.filter(j => j.type !== 'fixed' && !j.mimic).map(j => j.key), path);
-}
-/** timePath over the joints `keys` (a joint the waypoints never move adds nothing: RS2's duration times its own keys). */
-export function timeSegments(keys: readonly string[], path: TimedPath): TimedSegment[] {
-  if (path.waypoints.length < 2) throw refusal('PATH_TOO_SHORT', 'a path needs at least two waypoints');
-  const out: TimedSegment[] = [];
-  let t = 0;
-  for (let k = 0; k + 1 < path.waypoints.length; k++) {
-    const from = path.waypoints[k], to = path.waypoints[k + 1];
-    let v = Infinity, a = Infinity, j = Infinity;
-    for (const key of keys) {
-      const d = Math.abs((to[key] ?? 0) - (from[key] ?? 0)); if (!(d > 0)) continue;
-      const l = path.limits[key] ?? path.limits.default;
-      if (!l || !(l.v > 0 && l.a > 0) || (path.profile === 's-curve' && !((l.j ?? 0) > 0))) throw refusal('LIMITS_MISSING', `joint ${key} has no ${path.profile === 's-curve' ? 'velocity, acceleration and jerk' : 'velocity and acceleration'} limits above 0`);
-      v = Math.min(v, l.v / d); a = Math.min(a, l.a / d); if (l.j !== undefined) j = Math.min(j, l.j / d);
-    }
-    const profile = v === Infinity ? null : path.profile === 's-curve' ? sCurve(1, v, a, j) : trapezoid(1, v, a);
-    out.push({ from, to, t0: t, duration: profile?.duration ?? 0, profile });
-    t += profile?.duration ?? 0;
-  }
-  return out;
-}
 /** Uniformly scales a segment's profile time axis by α = √max(1, peakTorqueRatio) so inertial torque τ ∝ q̈ stays bounded. */
 export function scaleSegmentForTorque(seg: TimedSegment, peakTorqueRatio: number): TimedSegment {
   if (!Number.isFinite(peakTorqueRatio)) throw refusal('BAD_VALUES', 'peakTorqueRatio must be a finite number');

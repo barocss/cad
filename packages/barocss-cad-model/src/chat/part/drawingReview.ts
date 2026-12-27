@@ -6,7 +6,7 @@ import { DRAWING_DIMENSIONS } from '../drawingToleranceStack';
 import { proposalIsStale, proposalRevisionOf } from '../proposals';
 import { isCurrentRequirement, requirementEvidenceOf } from '../requirementEvidence';
 import { fail, subToolResult, type ChatState, type Evaluate, type PartRun } from '../toolKit';
-import { previewProposalWith } from './proposals';
+import { previewProposalWith } from './previewProposal';
 
 const isRevision = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
