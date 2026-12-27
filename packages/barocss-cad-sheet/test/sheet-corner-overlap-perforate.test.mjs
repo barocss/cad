@@ -604,3 +604,90 @@ test('#5398: post-flange 2-bend corner relief (square & round, tilted frame, non
   assertValidSolid(slenderOut, '10:1 slender sheet T=2');
   assert.ok(Math.abs(massPropertiesOf(slenderOut).volume - 2000) <= 1e-6);
 });
+
+test('sheet-flange cornerOverlap: acute/obtuse flange bend-cut clipping & full-overlap side-face classification across all 6 permutations (#5620)', () => {
+  const base = [
+    { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [120, 80] },
+    { id: 'p1', kind: 'sheet-base', sketch: 's1', thickness: 2, bendRadius: 2, kFactor: 0.5 },
+  ];
+  const edges = { front: 'p1.side0|p1.top', back: 'p1.side2|p1.top', left: 'p1.side3|p1.top' };
+  const perms = [
+    ['front', 'back', 'left'],
+    ['front', 'left', 'back'],
+    ['back', 'front', 'left'],
+    ['back', 'left', 'front'],
+    ['left', 'front', 'back'],
+    ['left', 'back', 'front'],
+  ];
+  const angleSets = [
+    ['90/45/90', { front: 90, back: 45, left: 90 }],
+    ['45/45/90', { front: 45, back: 45, left: 90 }],
+    ['135/45/90', { front: 135, back: 45, left: 90 }],
+    ['30/60/90', { front: 30, back: 60, left: 90 }],
+    ['15/150/90', { front: 15, back: 150, left: 90 }],
+    ['90/45/135', { front: 90, back: 45, left: 135 }],
+  ];
+  const expectedFlatOverlap = new Set([
+    '90/45/135:full:front->left->back',
+    '90/45/135:full:left->front->back',
+    '90/45/135:full:left->back->front',
+  ]);
+
+  let verifiedUnfolds = 0;
+  let verifiedOverlaps = 0;
+  for (const [label, angs] of angleSets) {
+    for (const cornerOverlap of ['butt', 'partial', 'full']) {
+      const vols = [];
+      for (const perm of perms) {
+        const key = `${label}:${cornerOverlap}:${perm.join('->')}`;
+        const features = [...base];
+        let target = 'p1';
+        for (const name of perm) {
+          features.push({
+            id: name,
+            kind: 'sheet-flange',
+            target,
+            edge: edges[name],
+            length: 30,
+            angle: angs[name],
+            cornerOverlap,
+            ...(cornerOverlap === 'butt' ? { gap: 0.3 } : {}),
+          });
+          target = name;
+        }
+        const snap = evaluateCadPart(doc(features));
+        const out = outputOf(snap, perm[perm.length - 1]);
+        const strict = checkBrep(out.brep, { strict: true });
+        assert.equal(strict.valid, true, `${key} strict brep invalid: ${strict.issues.join('; ')}`);
+        assert.equal(out.sheet.bends.length, 3, `${key} bend count`);
+        const vol = massPropertiesOf(out).volume;
+        assert.ok(vol > 0, `${key} positive volume`);
+        if (expectedFlatOverlap.has(key)) {
+          assert.throws(() => flatPatternOf(out), e => /\[FLAT_OVERLAPS\]/.test(String(e?.message ?? '')), `${key} expected genuine FLAT_OVERLAPS`);
+          verifiedOverlaps++;
+        } else {
+          const flat = flatPatternOf(out);
+          assert.equal(flat.bends.length, 3, `${key} flat bend count`);
+          vols.push(vol);
+          verifiedUnfolds++;
+        }
+      }
+      if (cornerOverlap === 'butt' && vols.length === 6) {
+        const spread = Math.max(...vols) - Math.min(...vols);
+        assert.ok(spread <= 1e-3, `${label} butt permutation volume spread ${spread} > 1e-3`);
+      }
+    }
+  }
+  assert.equal(verifiedUnfolds, 105);
+  assert.equal(verifiedOverlaps, 3);
+
+  // Default butt gap (omitted cornerGap) also passes front(90°) -> back(45°) -> left(90°).
+  const defaultButt = outputOf(evaluateCadPart(doc([
+    ...base,
+    { id: 'front', kind: 'sheet-flange', target: 'p1', edge: edges.front, length: 30, angle: 90, cornerOverlap: 'butt' },
+    { id: 'back', kind: 'sheet-flange', target: 'front', edge: edges.back, length: 30, angle: 45, cornerOverlap: 'butt' },
+    { id: 'left', kind: 'sheet-flange', target: 'back', edge: edges.left, length: 30, angle: 90, cornerOverlap: 'butt' },
+  ])), 'left');
+  assertValidSolid(defaultButt, '90/45/90 default butt gap');
+  assert.equal(flatPatternOf(defaultButt).bends.length, 3);
+});

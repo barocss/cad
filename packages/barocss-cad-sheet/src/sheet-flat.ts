@@ -702,6 +702,26 @@ function checkThickness(c: Ctx, skin: Set<string>, skipFaces?: ReadonlySet<strin
       if (g.kind === 'plane' && h.kind === 'plane' && dot(g.n, h.n) < -1 + 1e-12 && Math.abs(dot(sub(g.o, h.o), h.n) + c.T) <= c.tol) { opposite = true; break; }
       if (g.kind === 'cylinder' && h.kind === 'cylinder' && Math.abs(Math.abs(dot(g.a, h.a)) - 1) < 1e-12 && len(cross(sub(g.c, h.c), h.a)) <= c.tol && g.out === -h.out && Math.abs(g.r - (h.out === 1 ? h.r - c.T : h.r + c.T)) <= c.tol) { opposite = true; break; }
     }
+    if (opposite && g.kind === 'plane') {
+      // A normal cut face from a full-overlap corner can lie coplanar with an adjacent flange's
+      // opposite-skin plane (`T` from that flange's skin). If it meets skin faces solely at 90°
+      // and shares no smooth edge with the skin, classify it as a side face (#5620).
+      let touchesSkinOrtho = false;
+      let touchesSkinNonOrtho = false;
+      for (const lid of c.faces.get(f.id)!.loops) for (const cid of c.loopsOf.get(lid)!) {
+        const e = c.edges.get(c.co.get(cid)!.edge)!;
+        for (const s of c.usedBy.get(e.id)!) {
+          if (s === f.id || !skin.has(s)) continue;
+          const F = c.faces.get(f.id)!, S = c.faces.get(s)!;
+          for (const p of samples(e, 4).slice(1, 4)) {
+            const a = normalAt(F, g, p), b = normalAt(S, c.geo.get(s)!, p);
+            if (!a || !b || Math.abs(dot(a, b)) > 1e-7) touchesSkinNonOrtho = true;
+            else touchesSkinOrtho = true;
+          }
+        }
+      }
+      if (touchesSkinOrtho && !touchesSkinNonOrtho) opposite = false;
+    }
     if (!opposite) other.add(f.id);
   }
   for (const fid of other) {

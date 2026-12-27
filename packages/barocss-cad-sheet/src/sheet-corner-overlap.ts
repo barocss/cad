@@ -597,6 +597,8 @@ export function planCornerOverlap(params: {
       const sOut2Bend = dirSign * zBendAtEnd;
       if (Math.min(sOut2Leg0, sOut2LegS) < sOut2Bend - 1e-5) {
         const sTop2 = straight2 + 2;
+        const sOut2LegAtTop = legStopSOut2(sTop2);
+        const sOut2CutMax = Math.max(sOut2Bend, sOut2Leg0, sOut2LegS, sOut2LegAtTop) + 2;
         pieceCuts.push(makeRightHandedPrism({
           uVec: d2,
           vVec: dirOut2,
@@ -604,9 +606,9 @@ export function planCornerOverlap(params: {
           origin: pi2Base,
           uvPts: [
             [0, sOut2Leg0],
-            [0, sOut2Bend + 2],
-            [sTop2, sOut2Bend + 2],
-            [sTop2, legStopSOut2(sTop2)],
+            [0, sOut2CutMax],
+            [sTop2, sOut2CutMax],
+            [sTop2, sOut2LegAtTop],
           ],
           from: -1,
           height: T + 2,
@@ -694,14 +696,22 @@ export function planCornerOverlap(params: {
     // Extending u1To past `dot(match.pEnd, adj.dirOut1)` also clears any residual pre-existing corner-relief sliver when thickness increases.
     const cornerEndU1 = dot(match.pEnd, adj.dirOut1);
     if (maxU1Bend < Math.max(adj.curBendMaxU1, cornerEndU1) - 1e-5) {
+      const yBot1 = -T - 1;
       const xMax1 = adj.r1 + T + 2;
       const yTopAtXMax = adj.r1 - (xMax1 * adj.cos1) / adj.sin1;
-      const bendPoly: [number, number][] = [
-        [0, -T - 1],
-        [xMax1, -T - 1],
-        [xMax1, yTopAtXMax],
-        [0, adj.r1],
-      ];
+      // Clip the radial bend-end ray against y = yBot1 when th1 < 90° so the cut polygon never crosses itself (#5620).
+      const bendPoly: [number, number][] = adj.cos1 > 1e-9 && yTopAtXMax <= yBot1 + 1e-6
+        ? [
+            [0, yBot1],
+            [(adj.r1 - yBot1) * (adj.sin1 / adj.cos1), yBot1],
+            [0, adj.r1],
+          ]
+        : [
+            [0, yBot1],
+            [xMax1, yBot1],
+            [xMax1, yTopAtXMax],
+            [0, adj.r1],
+          ];
       // Check orientation in (m1, n) along dirOut1:
       const u1From = maxU1Bend;
       const u1To = Math.max(adj.curBendMaxU1, u1Leg0, u1LegS, cornerEndU1) + 2;
@@ -823,6 +833,9 @@ export function planCornerOverlap(params: {
             top: `${at}.leg.outer`,
           },
         }));
+        const sTop2 = straight2 + 1;
+        const sOut2LegAtTop = legStopSOut2(sTop2);
+        const sOut2CutMax = Math.max(maxSOut2, sOut2LegAtTop) + 2;
         pieceCuts.push(makeRightHandedPrism({
           uVec: d2,
           vVec: dirOut2,
@@ -830,9 +843,9 @@ export function planCornerOverlap(params: {
           origin: pi2Base,
           uvPts: [
             [0, sOut2Leg0],
-            [0, maxSOut2 + 2],
-            [straight2 + 1, maxSOut2 + 2],
-            [straight2 + 1, legStopSOut2(straight2 + 1)],
+            [0, sOut2CutMax],
+            [sTop2, sOut2CutMax],
+            [sTop2, sOut2LegAtTop],
           ],
           from: -1,
           height: T + 2,
@@ -841,6 +854,9 @@ export function planCornerOverlap(params: {
       }
     } else if (minSOut2 < sOut2Bend - 1e-5) {
       // Miter cut inside bend stop (e.g. sharp inward bend).
+      const sTop2 = straight2 + 1;
+      const sOut2LegAtTop = legStopSOut2(sTop2);
+      const sOut2CutMax = Math.max(sOut2Bend, sOut2Leg0, sOut2LegS, sOut2LegAtTop) + 2;
       pieceCuts.push(makeRightHandedPrism({
         uVec: d2,
         vVec: dirOut2,
@@ -848,9 +864,9 @@ export function planCornerOverlap(params: {
         origin: pi2Base,
         uvPts: [
           [0, sOut2Leg0],
-          [0, sOut2Bend + 2],
-          [straight2 + 1, sOut2Bend + 2],
-          [straight2 + 1, legStopSOut2(straight2 + 1)],
+          [0, sOut2CutMax],
+          [sTop2, sOut2CutMax],
+          [sTop2, sOut2LegAtTop],
         ],
         from: -1,
         height: T + 2,
