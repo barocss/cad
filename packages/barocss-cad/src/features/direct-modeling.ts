@@ -5,7 +5,7 @@ import { analyticCylinder, planeDescriptorFromBilinear } from '../brep/analytic-
 import { transformBrep } from '../brep/brep-transform.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { revolveProfile } from './revolve.js';
-import { BrepError, checkBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, brepEdgeMaps, isSingleClosedSolid, brepInput, brepGeometry, orientSense, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, brepEdgeMaps, isSingleClosedSolid, brepInput, brepGeometry, orientSense, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { pointInPolygon, type XY } from '../brep/curved-arrangement.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import {
@@ -453,16 +453,7 @@ function resizeCylindricalFeatureBoolean(
     brepGeometry('GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
   }
   const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
-  return {
-    brep: withLineage,
-    operation: 'resize-cylinder',
-    removedFaceNames: [],
-    modifiedFaceNames: [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid),
-    volumeBeforeMM3: volBefore,
-    volumeAfterMM3: volAfter,
-    volumeDeltaMM3: volAfter - volBefore,
-    check,
-  };
+  return directResult(withLineage, 'resize-cylinder', [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid), volBefore, volAfter, check);
 }
 
 /**
@@ -530,17 +521,7 @@ export function resizeCylindricalFeature(
   }
 
   if (Math.abs(newRadiusMM - firstGeo.r) <= idx.tol) {
-    const check = checkBrepStrict(brep);
-    return {
-      brep,
-      operation: 'resize-cylinder',
-      removedFaceNames: [],
-      modifiedFaceNames: [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid),
-      volumeBeforeMM3: volBefore,
-      volumeAfterMM3: volBefore,
-      volumeDeltaMM3: 0,
-      check,
-    };
+    return directResult(brep, 'resize-cylinder', [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid), volBefore, volBefore, checkBrepStrict(brep));
   }
 
   if (adjNonPlanarFaceIds.size > 0) {
@@ -693,16 +674,7 @@ export function resizeCylindricalFeature(
     }
 
     const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
-    return {
-      brep: withLineage,
-      operation: 'resize-cylinder',
-      removedFaceNames: [],
-      modifiedFaceNames: [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid),
-      volumeBeforeMM3: volBefore,
-      volumeAfterMM3: volAfter,
-      volumeDeltaMM3: volAfter - volBefore,
-      check,
-    };
+    return directResult(withLineage, 'resize-cylinder', [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid), volBefore, volAfter, check);
   }
 
   // Exact affine axial-plane projection path for oblique (sloped) planar adjacent faces:
@@ -868,16 +840,18 @@ export function resizeCylindricalFeature(
   }
 
   const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
-  return {
-    brep: withLineage,
-    operation: 'resize-cylinder',
-    removedFaceNames: [],
-    modifiedFaceNames: [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid),
-    volumeBeforeMM3: volBefore,
-    volumeAfterMM3: volAfter,
-    volumeDeltaMM3: volAfter - volBefore,
-    check,
-  };
+  return directResult(withLineage, 'resize-cylinder', [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid), volBefore, volAfter, check);
+}
+
+function directResult(
+  brep: Brep,
+  operation: 'resize-cylinder' | 'move-face',
+  modifiedFaceNames: string[],
+  volumeBeforeMM3: number,
+  volumeAfterMM3: number,
+  check: BrepCheckReport,
+): DirectModelingResult {
+  return { brep, operation, removedFaceNames: [], modifiedFaceNames, volumeBeforeMM3, volumeAfterMM3, volumeDeltaMM3: volumeAfterMM3 - volumeBeforeMM3, check };
 }
 
 /**
@@ -951,17 +925,7 @@ export function directMoveFaces(
       const moved = allCoplanar
         ? transformFaceBrep(brep, { faces: spec.faces, mode: 'translate', offset: scale(p0.n, spec.distanceMM) }, id)
         : transformFaceBrep(brep, { faces: spec.faces, mode: 'normal-offset', distance: spec.distanceMM }, id);
-      const volAfter = safeVolume(moved);
-      return {
-        brep: moved,
-        operation: 'move-face',
-        removedFaceNames: [],
-        modifiedFaceNames: [...selectedIds].map(fid => idx.faceById.get(fid)!.name ?? fid),
-        volumeBeforeMM3: volBefore,
-        volumeAfterMM3: volAfter,
-        volumeDeltaMM3: volAfter - volBefore,
-        check: checkDirectPlanarTrim(moved),
-      };
+      return directResult(moved, 'move-face', [...selectedIds].map(fid => idx.faceById.get(fid)!.name ?? fid), volBefore, safeVolume(moved), checkDirectPlanarTrim(moved));
     }
     brepGeometry('CAPABILITY: offset requires uniformly planar or cylindrical faces');
   }
@@ -974,17 +938,7 @@ export function directMoveFaces(
     ? transformFaceBrep(brep, { faces: resolvedNames, mode: 'translate', offset: spec.offset }, id)
     : transformFaceBrep(brep, { faces: resolvedNames, mode: 'rotate', pivot: spec.pivot, axis: spec.axis, angle: spec.angleDeg }, id);
 
-  const volAfter = safeVolume(moved);
-  return {
-    brep: moved,
-    operation: 'move-face',
-    removedFaceNames: [],
-    modifiedFaceNames: resolvedNames,
-    volumeBeforeMM3: volBefore,
-    volumeAfterMM3: volAfter,
-    volumeDeltaMM3: volAfter - volBefore,
-    check: checkDirectPlanarTrim(moved),
-  };
+  return directResult(moved, 'move-face', resolvedNames, volBefore, safeVolume(moved), checkDirectPlanarTrim(moved));
 }
 
 // ---- 5. Unblend -> Move/Offset -> Auto-Reblend Pipeline ----

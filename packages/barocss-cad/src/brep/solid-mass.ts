@@ -14,7 +14,7 @@ import { curveDomain, surfaceDomain, surfaceEvaluatorInto } from '../core/math.j
 import { gauss } from '../core/quadrature.js';
 import { sphericalBoxAreaOf } from './spherical-box-area.js';
 import { sphericalTrimAreas } from './spherical-trim-area.js';
-import { facetIntegrals } from '../mesh/facet-patch.js';
+import { addTetIntegrals, facetIntegrals } from '../mesh/facet-patch.js';
 import type { Brep } from './brep-core.js';
 import type { PrismaticSolid } from './prismatic-solid.js';
 import type { Point } from '../types.js';
@@ -233,19 +233,7 @@ function meshIntegrals(brep: Brep, segmentsPerQuarter: number): { integrals: num
   const ox = p.length >= 3 ? p[0] : 0, oy = p.length >= 3 ? p[1] : 0, oz = p.length >= 3 ? p[2] : 0;
   for (let t = 0; t < ix.length; t += 3) {
     const i0 = ix[t] * 3, i1 = ix[t + 1] * 3, i2 = ix[t + 2] * 3;
-    const ax = p[i0] - ox, ay = p[i0 + 1] - oy, az = p[i0 + 2] - oz;
-    const bx = p[i1] - ox, by = p[i1 + 1] - oy, bz = p[i1 + 2] - oz;
-    const cx = p[i2] - ox, cy = p[i2 + 1] - oy, cz = p[i2 + 2] - oz;
-    const D = ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
-    const sx = ax + bx + cx, sy = ay + by + cy, sz = az + bz + cz;
-    const d120 = D / 120;
-    I[0] += D / 6; I[1] += D / 24 * sx; I[2] += D / 24 * sy; I[3] += D / 24 * sz;
-    I[4] += d120 * (ax * ax + bx * bx + cx * cx + sx * sx);
-    I[5] += d120 * (ay * ay + by * by + cy * cy + sy * sy);
-    I[6] += d120 * (az * az + bz * bz + cz * cz + sz * sz);
-    I[7] += d120 * (ax * ay + bx * by + cx * cy + sx * sy);
-    I[8] += d120 * (ax * az + bx * bz + cx * cz + sx * sz);
-    I[9] += d120 * (ay * az + by * bz + cy * cz + sy * sz);
+    addTetIntegrals(I, 1, p[i0] - ox, p[i0 + 1] - oy, p[i0 + 2] - oz, p[i1] - ox, p[i1 + 1] - oy, p[i1 + 2] - oz, p[i2] - ox, p[i2 + 1] - oy, p[i2 + 2] - oz);
   }
   return { integrals: I, origin: [ox, oy, oz] };
 }
@@ -331,11 +319,7 @@ function polyhedralOf(brep: Brep): readonly number[] | null {
 const faceScratch = new Float64Array(10);
 /** One fan triangle's cone from the centre (a, b, c about it) added to the ten integrals; its doubled area along n, signed. */
 function fanTriangle(I: Float64Array, ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number, nx: number, ny: number, nz: number): number {
-  const D = ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
-  const sx = ax + bx + cx, sy = ay + by + cy, sz = az + bz + cz;
-  I[0] += D / 6; I[1] += D / 24 * sx; I[2] += D / 24 * sy; I[3] += D / 24 * sz;
-  I[4] += D / 120 * (ax * ax + bx * bx + cx * cx + sx * sx); I[5] += D / 120 * (ay * ay + by * by + cy * cy + sy * sy); I[6] += D / 120 * (az * az + bz * bz + cz * cz + sz * sz);
-  I[7] += D / 120 * (ax * ay + bx * by + cx * cy + sx * sy); I[8] += D / 120 * (ax * az + bx * bz + cx * cz + sx * sz); I[9] += D / 120 * (ay * az + by * bz + cy * cz + sy * sz);
+  addTetIntegrals(I, 1, ax, ay, az, bx, by, bz, cx, cy, cz);
   const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
   return (uy * vz - uz * vy) * nx + (uz * vx - ux * vz) * ny + (ux * vy - uy * vx) * nz;
 }

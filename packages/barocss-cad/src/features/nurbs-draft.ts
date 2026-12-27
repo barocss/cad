@@ -6,11 +6,11 @@
  * and strict B-rep validation (checkBrep({ strict: true })).
  */
 import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
-import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, flipSense, bilinearSurface, isNurbsFace, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
+import { BrepError, buildBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, flipSense, bilinearSurface, isNurbsFace, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { bsplineBasisDersAtSpan, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
-import { cross, dot, len, scale, solveFlatLinear as solveDenseLinear, unit, dist2, clamp, len2, sub2, dot2, cross2, addScaled2 } from '../core/vec3.js';
+import { cross, dot, len, scale, solveFlatLinear as solveDenseLinear, unit, dist2, clamp, len2, sub2, dot2, cross2, addScaled2, pointInPolygon2D, signedArea2D } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { basisFuns, evaluateNurbs2, findSpan, normalizeNurbs2Knots, nurbs2Domain, nurbs2LengthAndMoments, nurbs2Weights, splitNurbs2At, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { sideName } from '../document/side-names.js';
@@ -731,23 +731,11 @@ function pointSegDist(p: XY, a: XY, b: XY): number {
 }
 
 function pointInLoop2D(p: XY, loop: readonly ProfileSegment[]): boolean {
-  const poly = loop.flatMap(s => sampleSegPoints2D(s).slice(0, -1));
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
-    if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
+  return pointInPolygon2D(p, loop.flatMap(s => sampleSegPoints2D(s).slice(0, -1)));
 }
 
 function signedLoopArea2D(loop: readonly ProfileSegment[]): number {
-  const poly = loop.flatMap(s => sampleSegPoints2D(s).slice(0, -1));
-  let area2 = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i], b = poly[(i + 1) % poly.length];
-    area2 += a[0] * b[1] - b[0] * a[1];
-  }
-  return 0.5 * area2;
+  return signedArea2D(loop.flatMap(s => sampleSegPoints2D(s).slice(0, -1)));
 }
 
 function checkLoopSelfIntersection2D(loop: readonly ProfileSegment[], tol: number, label: string, zHint = 0): void {

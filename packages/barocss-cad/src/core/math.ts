@@ -175,104 +175,6 @@ function basisInto(
     throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
   }
   const span = findSpan(knots, degree, count, parameter, right, hintSpan);
-  if (degree === 1) {
-    const kl = knots[span], kr = knots[span + 1];
-    let dl: number, dr: number;
-    if (scale === 1) {
-      dl = parameter - kl; dr = kr - parameter;
-    } else if (Number.isFinite(kr - kl)) {
-      dl = (parameter - kl) / scale; dr = (kr - parameter) / scale;
-    } else {
-      const a = parameter - kl, b = kr - parameter;
-      dl = Number.isFinite(a) ? a / scale : parameter / scale - kl / scale;
-      dr = Number.isFinite(b) ? b / scale : kr / scale - parameter / scale;
-    }
-    const den = dr + dl;
-    const v0 = den === 0 ? 0 : dr / den;
-    const v1 = den === 0 ? 0 : dl / den;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1))) knotOverflow();
-    values[0] = v0;
-    values[1] = v1;
-    return span - 1;
-  }
-  if (degree === 2) {
-    const kl1 = knots[span], kr1 = knots[span + 1], kl2 = knots[span - 1], kr2 = knots[span + 2];
-    let dl1: number, dr1: number, dl2: number, dr2: number;
-    if (scale === 1) {
-      dl1 = parameter - kl1; dr1 = kr1 - parameter;
-      dl2 = parameter - kl2; dr2 = kr2 - parameter;
-    } else if (Number.isFinite(kr2 - kl2)) {
-      dl1 = (parameter - kl1) / scale; dr1 = (kr1 - parameter) / scale;
-      dl2 = (parameter - kl2) / scale; dr2 = (kr2 - parameter) / scale;
-    } else {
-      const a1 = parameter - kl1, b1 = kr1 - parameter, a2 = parameter - kl2, b2 = kr2 - parameter;
-      dl1 = Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale;
-      dr1 = Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale;
-      dl2 = Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale;
-      dr2 = Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale;
-    }
-    const den1 = dr1 + dl1;
-    const n0 = den1 === 0 ? 0 : dr1 / den1;
-    const n1 = den1 === 0 ? 0 : dl1 / den1;
-    const den20 = dr1 + dl2;
-    const v0 = (den20 === 0 ? 0 : dr1 / den20) * n0;
-    const s0 = (den20 === 0 ? 0 : dl2 / den20) * n0;
-    const den21 = dr2 + dl1;
-    const v1 = s0 + (den21 === 0 ? 0 : dr2 / den21) * n1;
-    const v2 = (den21 === 0 ? 0 : dl1 / den21) * n1;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) knotOverflow();
-    values[0] = v0;
-    values[1] = v1;
-    values[2] = v2;
-    return span - 2;
-  }
-  if (degree === 3) {
-    const kl1 = knots[span], kr1 = knots[span + 1];
-    const kl2 = knots[span - 1], kr2 = knots[span + 2];
-    const kl3 = knots[span - 2], kr3 = knots[span + 3];
-    let dl1: number, dr1: number, dl2: number, dr2: number, dl3: number, dr3: number;
-    if (scale === 1) {
-      dl1 = parameter - kl1; dr1 = kr1 - parameter;
-      dl2 = parameter - kl2; dr2 = kr2 - parameter;
-      dl3 = parameter - kl3; dr3 = kr3 - parameter;
-    } else if (Number.isFinite(kr3 - kl3)) {
-      dl1 = (parameter - kl1) / scale; dr1 = (kr1 - parameter) / scale;
-      dl2 = (parameter - kl2) / scale; dr2 = (kr2 - parameter) / scale;
-      dl3 = (parameter - kl3) / scale; dr3 = (kr3 - parameter) / scale;
-    } else {
-      const a1 = parameter - kl1, b1 = kr1 - parameter, a2 = parameter - kl2, b2 = kr2 - parameter, a3 = parameter - kl3, b3 = kr3 - parameter;
-      dl1 = Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale;
-      dr1 = Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale;
-      dl2 = Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale;
-      dr2 = Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale;
-      dl3 = Number.isFinite(a3) ? a3 / scale : parameter / scale - kl3 / scale;
-      dr3 = Number.isFinite(b3) ? b3 / scale : kr3 / scale - parameter / scale;
-    }
-    const den1 = dr1 + dl1;
-    const n10 = den1 === 0 ? 0 : dr1 / den1;
-    const n11 = den1 === 0 ? 0 : dl1 / den1;
-    const den20 = dr1 + dl2;
-    const n20 = (den20 === 0 ? 0 : dr1 / den20) * n10;
-    const s20 = (den20 === 0 ? 0 : dl2 / den20) * n10;
-    const den21 = dr2 + dl1;
-    const n21 = s20 + (den21 === 0 ? 0 : dr2 / den21) * n11;
-    const n22 = (den21 === 0 ? 0 : dl1 / den21) * n11;
-    const den30 = dr1 + dl3;
-    const v0 = (den30 === 0 ? 0 : dr1 / den30) * n20;
-    const s30 = (den30 === 0 ? 0 : dl3 / den30) * n20;
-    const den31 = dr2 + dl2;
-    const v1 = s30 + (den31 === 0 ? 0 : dr2 / den31) * n21;
-    const s31 = (den31 === 0 ? 0 : dl2 / den31) * n21;
-    const den32 = dr3 + dl1;
-    const v2 = s31 + (den32 === 0 ? 0 : dr3 / den32) * n22;
-    const v3 = (den32 === 0 ? 0 : dl1 / den32) * n22;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) knotOverflow();
-    values[0] = v0;
-    values[1] = v1;
-    values[2] = v2;
-    values[3] = v3;
-    return span - 3;
-  }
   values[0] = 1;
   for (let level = 1; level <= degree; level++) {
     const kl = knots[span + 1 - level], kr = knots[span + level], a = parameter - kl, b = kr - parameter;
@@ -312,101 +214,6 @@ function basisD1Into(
   const span = findSpan(knots, degree, count, parameter, right, hintSpan);
   if (parameter !== right && parameter > left && knots[span] === parameter && knots[span - degree + 1] === parameter) {
     return -1;
-  }
-  if (degree === 1) {
-    const kl = knots[span], kr = knots[span + 1], a = parameter - kl, b = kr - parameter;
-    const dl = scale === 1 ? a : (Number.isFinite(a) ? a / scale : parameter / scale - kl / scale);
-    const dr = scale === 1 ? b : (Number.isFinite(b) ? b / scale : kr / scale - parameter / scale);
-    const den = dr + dl;
-    const v0 = den === 0 ? 0 : dr / den;
-    const v1 = den === 0 ? 0 : dl / den;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1))) knotOverflow();
-    const delta = kr - kl;
-    const t0 = delta === 0 ? 0 : (Number.isFinite(delta) ? 1 / delta : (1 / scale) / (kr / scale - kl / scale));
-    if (!Number.isFinite(t0)) return -1;
-    values[0] = v0;
-    values[1] = v1;
-    derivs[0] = -t0;
-    derivs[1] = t0;
-    return span - 1;
-  }
-  if (degree === 2) {
-    const kl1 = knots[span], kr1 = knots[span + 1], a1 = parameter - kl1, b1 = kr1 - parameter;
-    const dl1 = scale === 1 ? a1 : (Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale);
-    const dr1 = scale === 1 ? b1 : (Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale);
-    const den1 = dr1 + dl1;
-    const n0 = den1 === 0 ? 0 : dr1 / den1;
-    const n1 = den1 === 0 ? 0 : dl1 / den1;
-    const kl2 = knots[span - 1], kr2 = knots[span + 2], a2 = parameter - kl2, b2 = kr2 - parameter;
-    const dl2 = scale === 1 ? a2 : (Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale);
-    const dr2 = scale === 1 ? b2 : (Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale);
-    const den20 = dr1 + dl2;
-    const v0 = (den20 === 0 ? 0 : dr1 / den20) * n0;
-    const s0 = (den20 === 0 ? 0 : dl2 / den20) * n0;
-    const den21 = dr2 + dl1;
-    const v1 = s0 + (den21 === 0 ? 0 : dr2 / den21) * n1;
-    const v2 = (den21 === 0 ? 0 : dl1 / den21) * n1;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) knotOverflow();
-    const d0 = kr1 - kl2;
-    const t0 = (d0 === 0 || n0 === 0) ? 0 : (Number.isFinite(d0) ? 2 * n0 / d0 : (2 * n0 / scale) / (kr1 / scale - kl2 / scale));
-    const d1 = kr2 - kl1;
-    const t1 = (d1 === 0 || n1 === 0) ? 0 : (Number.isFinite(d1) ? 2 * n1 / d1 : (2 * n1 / scale) / (kr2 / scale - kl1 / scale));
-    const dv1 = t0 - t1;
-    if (!(Number.isFinite(t0) && Number.isFinite(t1) && Number.isFinite(dv1))) return -1;
-    values[0] = v0;
-    values[1] = v1;
-    values[2] = v2;
-    derivs[0] = -t0;
-    derivs[1] = dv1;
-    derivs[2] = t1;
-    return span - 2;
-  }
-  if (degree === 3) {
-    const kl1 = knots[span], kr1 = knots[span + 1], a1 = parameter - kl1, b1 = kr1 - parameter;
-    const dl1 = scale === 1 ? a1 : (Number.isFinite(a1) ? a1 / scale : parameter / scale - kl1 / scale);
-    const dr1 = scale === 1 ? b1 : (Number.isFinite(b1) ? b1 / scale : kr1 / scale - parameter / scale);
-    const den1 = dr1 + dl1;
-    const n10 = den1 === 0 ? 0 : dr1 / den1;
-    const n11 = den1 === 0 ? 0 : dl1 / den1;
-    const kl2 = knots[span - 1], kr2 = knots[span + 2], a2 = parameter - kl2, b2 = kr2 - parameter;
-    const dl2 = scale === 1 ? a2 : (Number.isFinite(a2) ? a2 / scale : parameter / scale - kl2 / scale);
-    const dr2 = scale === 1 ? b2 : (Number.isFinite(b2) ? b2 / scale : kr2 / scale - parameter / scale);
-    const den20 = dr1 + dl2;
-    const n20 = (den20 === 0 ? 0 : dr1 / den20) * n10;
-    const s20 = (den20 === 0 ? 0 : dl2 / den20) * n10;
-    const den21 = dr2 + dl1;
-    const n21 = s20 + (den21 === 0 ? 0 : dr2 / den21) * n11;
-    const n22 = (den21 === 0 ? 0 : dl1 / den21) * n11;
-    const kl3 = knots[span - 2], kr3 = knots[span + 3], a3 = parameter - kl3, b3 = kr3 - parameter;
-    const dl3 = scale === 1 ? a3 : (Number.isFinite(a3) ? a3 / scale : parameter / scale - kl3 / scale);
-    const dr3 = scale === 1 ? b3 : (Number.isFinite(b3) ? b3 / scale : kr3 / scale - parameter / scale);
-    const den30 = dr1 + dl3;
-    const v0 = (den30 === 0 ? 0 : dr1 / den30) * n20;
-    const s30 = (den30 === 0 ? 0 : dl3 / den30) * n20;
-    const den31 = dr2 + dl2;
-    const v1 = s30 + (den31 === 0 ? 0 : dr2 / den31) * n21;
-    const s31 = (den31 === 0 ? 0 : dl2 / den31) * n21;
-    const den32 = dr3 + dl1;
-    const v2 = s31 + (den32 === 0 ? 0 : dr3 / den32) * n22;
-    const v3 = (den32 === 0 ? 0 : dl1 / den32) * n22;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) knotOverflow();
-    const d0 = kr1 - kl3;
-    const t0 = (d0 === 0 || n20 === 0) ? 0 : (Number.isFinite(d0) ? 3 * n20 / d0 : (3 * n20 / scale) / (kr1 / scale - kl3 / scale));
-    const d1 = kr2 - kl2;
-    const t1 = (d1 === 0 || n21 === 0) ? 0 : (Number.isFinite(d1) ? 3 * n21 / d1 : (3 * n21 / scale) / (kr2 / scale - kl2 / scale));
-    const d2 = kr3 - kl1;
-    const t2 = (d2 === 0 || n22 === 0) ? 0 : (Number.isFinite(d2) ? 3 * n22 / d2 : (3 * n22 / scale) / (kr3 / scale - kl1 / scale));
-    const dv0 = 0 - t0, dv1 = t0 - t1, dv2 = t1 - t2;
-    if (!(Number.isFinite(t0) && Number.isFinite(t1) && Number.isFinite(t2) && Number.isFinite(dv0) && Number.isFinite(dv1) && Number.isFinite(dv2))) return -1;
-    values[0] = v0;
-    values[1] = v1;
-    values[2] = v2;
-    values[3] = v3;
-    derivs[0] = dv0;
-    derivs[1] = dv1;
-    derivs[2] = dv2;
-    derivs[3] = t2;
-    return span - 3;
   }
   values[0] = 1;
   for (let level = 1; level <= degree; level++) {
@@ -773,63 +580,13 @@ export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, o
     let weight = 0, x = 0, y = 0, z = 0;
     const base = (startU * nv + startV) * 4;
     if (!rational) {
-      if (dv === 1) {
-        const bv0 = bv[0], bv1 = bv[1];
-        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-          const bui = bu[i];
-          const f0 = bui * bv0; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
-          const f1 = bui * bv1; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
-        }
-      } else if (dv === 2) {
-        const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2];
-        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-          const bui = bu[i];
-          const f0 = bui * bv0; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
-          const f1 = bui * bv1; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
-          const f2 = bui * bv2; weight += f2; x += f2 * pw[o + 9]; y += f2 * pw[o + 10]; z += f2 * pw[o + 11];
-        }
-      } else if (dv === 3) {
-        const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2], bv3 = bv[3];
-        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-          const bui = bu[i];
-          const f0 = bui * bv0; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
-          const f1 = bui * bv1; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
-          const f2 = bui * bv2; weight += f2; x += f2 * pw[o + 9]; y += f2 * pw[o + 10]; z += f2 * pw[o + 11];
-          const f3 = bui * bv3; weight += f3; x += f3 * pw[o + 13]; y += f3 * pw[o + 14]; z += f3 * pw[o + 15];
-        }
-      } else {
-        for (let i = 0, row = base; i <= du; i++, row += rowStride) {
-          const bui = bu[i];
-          for (let j = 0, o = row; j <= dv; j++, o += 4) {
-            const factor = bui * bv[j];
-            weight += factor;
-            x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
-          }
-        }
-      }
-    } else if (dv === 1) {
-      const bv0 = bv[0], bv1 = bv[1];
-      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
+      for (let i = 0, row = base; i <= du; i++, row += rowStride) {
         const bui = bu[i];
-        const f0 = bui * bv0 * pw[o]; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
-        const f1 = bui * bv1 * pw[o + 4]; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
-      }
-    } else if (dv === 2) {
-      const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2];
-      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-        const bui = bu[i];
-        const f0 = bui * bv0 * pw[o]; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
-        const f1 = bui * bv1 * pw[o + 4]; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
-        const f2 = bui * bv2 * pw[o + 8]; weight += f2; x += f2 * pw[o + 9]; y += f2 * pw[o + 10]; z += f2 * pw[o + 11];
-      }
-    } else if (dv === 3) {
-      const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2], bv3 = bv[3];
-      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-        const bui = bu[i];
-        const f0 = bui * bv0 * pw[o]; weight += f0; x += f0 * pw[o + 1]; y += f0 * pw[o + 2]; z += f0 * pw[o + 3];
-        const f1 = bui * bv1 * pw[o + 4]; weight += f1; x += f1 * pw[o + 5]; y += f1 * pw[o + 6]; z += f1 * pw[o + 7];
-        const f2 = bui * bv2 * pw[o + 8]; weight += f2; x += f2 * pw[o + 9]; y += f2 * pw[o + 10]; z += f2 * pw[o + 11];
-        const f3 = bui * bv3 * pw[o + 12]; weight += f3; x += f3 * pw[o + 13]; y += f3 * pw[o + 14]; z += f3 * pw[o + 15];
+        for (let j = 0, o = row; j <= dv; j++, o += 4) {
+          const factor = bui * bv[j];
+          weight += factor;
+          x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
+        }
       }
     } else {
       for (let i = 0, row = base; i <= du; i++, row += rowStride) {
@@ -903,50 +660,17 @@ export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Flo
     const rowStride = nv * 4, base = (su * nv + sv) * 4;
     if (!rational) {
       let x = 0, y = 0, z = 0, ux = 0, uy = 0, uz = 0, vx = 0, vy = 0, vz = 0;
-      if (dv === 1) {
-        const bv0 = bv[0], bv1 = bv[1], dbv0 = dbv[0], dbv1 = dbv[1];
-        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-          let px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
-          let rx = bv0 * px, ry = bv0 * py, rz = bv0 * pz;
-          let rvx = dbv0 * px, rvy = dbv0 * py, rvz = dbv0 * pz;
-          px = pw[o + 5]; py = pw[o + 6]; pz = pw[o + 7];
-          rx += bv1 * px; ry += bv1 * py; rz += bv1 * pz;
-          rvx += dbv1 * px; rvy += dbv1 * py; rvz += dbv1 * pz;
-          const bui = bu[i], dbui = dbu[i];
-          x += bui * rx; y += bui * ry; z += bui * rz;
-          ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
-          vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
+      for (let i = 0, row = base; i <= du; i++, row += rowStride) {
+        let rx = 0, ry = 0, rz = 0, rvx = 0, rvy = 0, rvz = 0;
+        for (let j = 0, o = row; j <= dv; j++, o += 4) {
+          const bvj = bv[j], dbvj = dbv[j], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+          rx += bvj * px; ry += bvj * py; rz += bvj * pz;
+          rvx += dbvj * px; rvy += dbvj * py; rvz += dbvj * pz;
         }
-      } else if (dv === 2) {
-        const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2], dbv0 = dbv[0], dbv1 = dbv[1], dbv2 = dbv[2];
-        for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-          let px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
-          let rx = bv0 * px, ry = bv0 * py, rz = bv0 * pz;
-          let rvx = dbv0 * px, rvy = dbv0 * py, rvz = dbv0 * pz;
-          px = pw[o + 5]; py = pw[o + 6]; pz = pw[o + 7];
-          rx += bv1 * px; ry += bv1 * py; rz += bv1 * pz;
-          rvx += dbv1 * px; rvy += dbv1 * py; rvz += dbv1 * pz;
-          px = pw[o + 9]; py = pw[o + 10]; pz = pw[o + 11];
-          rx += bv2 * px; ry += bv2 * py; rz += bv2 * pz;
-          rvx += dbv2 * px; rvy += dbv2 * py; rvz += dbv2 * pz;
-          const bui = bu[i], dbui = dbu[i];
-          x += bui * rx; y += bui * ry; z += bui * rz;
-          ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
-          vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
-        }
-      } else {
-        for (let i = 0, row = base; i <= du; i++, row += rowStride) {
-          let rx = 0, ry = 0, rz = 0, rvx = 0, rvy = 0, rvz = 0;
-          for (let j = 0, o = row; j <= dv; j++, o += 4) {
-            const bvj = bv[j], dbvj = dbv[j], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
-            rx += bvj * px; ry += bvj * py; rz += bvj * pz;
-            rvx += dbvj * px; rvy += dbvj * py; rvz += dbvj * pz;
-          }
-          const bui = bu[i], dbui = dbu[i];
-          x += bui * rx; y += bui * ry; z += bui * rz;
-          ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
-          vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
-        }
+        const bui = bu[i], dbui = dbu[i];
+        x += bui * rx; y += bui * ry; z += bui * rz;
+        ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+        vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
       }
       if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) throw new Error('Evaluated coordinates must be finite');
       if (!(Number.isFinite(ux) && Number.isFinite(uy) && Number.isFinite(uz) && Number.isFinite(vx) && Number.isFinite(vy) && Number.isFinite(vz))) return false;
@@ -959,56 +683,18 @@ export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Flo
     let weight = 0, x = 0, y = 0, z = 0;
     let wu = 0, ux = 0, uy = 0, uz = 0;
     let wv = 0, vx = 0, vy = 0, vz = 0;
-    if (dv === 1) {
-      const bv0 = bv[0], bv1 = bv[1], dbv0 = dbv[0], dbv1 = dbv[1];
-      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-        let w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
-        let fw = bv0 * w, dw = dbv0 * w;
-        let rw = fw, rx = fw * px, ry = fw * py, rz = fw * pz;
-        let rvw = dw, rvx = dw * px, rvy = dw * py, rvz = dw * pz;
-        w = pw[o + 4]; px = pw[o + 5]; py = pw[o + 6]; pz = pw[o + 7];
-        fw = bv1 * w; dw = dbv1 * w;
+    for (let i = 0, row = base; i <= du; i++, row += rowStride) {
+      let rw = 0, rx = 0, ry = 0, rz = 0, rvw = 0, rvx = 0, rvy = 0, rvz = 0;
+      for (let j = 0, o = row; j <= dv; j++, o += 4) {
+        const w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+        const fw = bv[j] * w, dw = dbv[j] * w;
         rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
         rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
-        const bui = bu[i], dbui = dbu[i];
-        weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
-        wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
-        wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
       }
-    } else if (dv === 2) {
-      const bv0 = bv[0], bv1 = bv[1], bv2 = bv[2], dbv0 = dbv[0], dbv1 = dbv[1], dbv2 = dbv[2];
-      for (let i = 0, o = base; i <= du; i++, o += rowStride) {
-        let w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
-        let fw = bv0 * w, dw = dbv0 * w;
-        let rw = fw, rx = fw * px, ry = fw * py, rz = fw * pz;
-        let rvw = dw, rvx = dw * px, rvy = dw * py, rvz = dw * pz;
-        w = pw[o + 4]; px = pw[o + 5]; py = pw[o + 6]; pz = pw[o + 7];
-        fw = bv1 * w; dw = dbv1 * w;
-        rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
-        rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
-        w = pw[o + 8]; px = pw[o + 9]; py = pw[o + 10]; pz = pw[o + 11];
-        fw = bv2 * w; dw = dbv2 * w;
-        rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
-        rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
-        const bui = bu[i], dbui = dbu[i];
-        weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
-        wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
-        wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
-      }
-    } else {
-      for (let i = 0, row = base; i <= du; i++, row += rowStride) {
-        let rw = 0, rx = 0, ry = 0, rz = 0, rvw = 0, rvx = 0, rvy = 0, rvz = 0;
-        for (let j = 0, o = row; j <= dv; j++, o += 4) {
-          const w = pw[o], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
-          const fw = bv[j] * w, dw = dbv[j] * w;
-          rw += fw; rx += fw * px; ry += fw * py; rz += fw * pz;
-          rvw += dw; rvx += dw * px; rvy += dw * py; rvz += dw * pz;
-        }
-        const bui = bu[i], dbui = dbu[i];
-        weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
-        wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
-        wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
-      }
+      const bui = bu[i], dbui = dbu[i];
+      weight += bui * rw; x += bui * rx; y += bui * ry; z += bui * rz;
+      wu += dbui * rw; ux += dbui * rx; uy += dbui * ry; uz += dbui * rz;
+      wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
     }
     if (!(Number.isFinite(weight) && weight > 0)) throw new KernelError('Rational denominator must be positive and finite', { code: 'NUMERICAL' });
     const px = x / weight, py = y / weight, pz = z / weight;
