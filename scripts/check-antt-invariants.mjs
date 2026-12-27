@@ -224,7 +224,7 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'affine2_compose_assoc',
     'chain_depth_step_strict',
     'chain_depth_trans_strict',
-    'chain_depth_k_steps',
+    'chain_depth_k_steps_acyclic',
     'chain_depth_append_monotone',
   ]),
 });

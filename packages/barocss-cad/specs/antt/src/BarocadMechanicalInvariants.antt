@@ -7,7 +7,7 @@
 -- All theorems are proved in non-negative natural arithmetic (ℕ) with ZERO axioms or proof escapes.
 
 from Prim.Native.Nat use zero, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
-from barocss-cad-invariants.Prelude use ◌≡◌
+from barocss-cad-invariants.Prelude use ◌≡◌, ◌≢◌
 
 -- ============================================================================
 -- 1. Shaft–Bearing Seating, Radial Wall & Corner Chamfer Section Bounds
@@ -94,17 +94,18 @@ pub worm_ratio_reduction_ge_one :
 worm_ratio_reduction_ge_one starts teeth zero rem hs hle hdiv hrem = omega
 worm_ratio_reduction_ge_one starts teeth (suc q) rem hs hle hdiv hrem = (omega, omega)
 
--- Bore-to-center-distance clearance:
--- If `bore + 2 * m ≤ d1` (worm root rim clearance), then `bore + 2 * m ≤ d1 + teeth * m = 2 * a`.
+-- Bore-to-center-distance clearance matching `gear-worm.ts`'s exact `4.5 * m` root-rim bound:
+-- `bore ≤ df - 2 * m = d1 - 4.5 * m`, written division-free as `2 * bore + 9 * m ≤ 2 * d1`.
 pub worm_bore_fits_center_distance :
     (m d1 teeth bore : ℕ)
     → 1 ≤ m
     → 1 ≤ d1
     → 1 ≤ teeth
-    → bore + 2 * m ≤ d1
-    → bore + 2 * m ≤ worm_twice_center_distance d1 (teeth * m)
+    → 2 * bore + 9 * m ≤ 2 * d1
+    → (2 * bore + 9 * m ≤ 2 * worm_twice_center_distance d1 (teeth * m))
+      × (bore + 2 * m ≤ worm_twice_center_distance d1 (teeth * m))
 unfolding worm_twice_center_distance
-worm_bore_fits_center_distance m d1 teeth bore hm hd ht hbore = omega
+worm_bore_fits_center_distance m d1 teeth bore hm hd ht hbore = (omega, omega)
 
 -- ============================================================================
 -- 3. Bevel Gear Complementary Pitch Cone Sum, Symmetry & Miter Halves
@@ -318,8 +319,8 @@ affine2_compose_assoc p q r =
 pub chain_depth_step_strict :
     (dParent dChild : ℕ)
     → dParent + 1 ≤ dChild
-    → dParent ≤ dChild
-chain_depth_step_strict dParent dChild h = omega
+    → (1 ≤ dChild - dParent) × (dChild ≢ dParent)
+chain_depth_step_strict dParent dChild h = (omega, λ heq. omega)
 
 pub chain_depth_trans_strict :
     (dRoot dMid dLeaf : ℕ)
@@ -328,10 +329,12 @@ pub chain_depth_trans_strict :
     → dRoot + 2 ≤ dLeaf
 chain_depth_trans_strict dRoot dMid dLeaf h1 h2 = omega
 
-pub chain_depth_k_steps :
-    (dRoot k : ℕ)
-    → dRoot + k ≤ dRoot + k
-chain_depth_k_steps dRoot k = omega
+pub chain_depth_k_steps_acyclic :
+    (dRoot dLeaf k : ℕ)
+    → 1 ≤ k
+    → dRoot + k ≤ dLeaf
+    → (dRoot + 1 ≤ dLeaf) × ((1 ≤ dLeaf - dRoot) × (dLeaf ≢ dRoot))
+chain_depth_k_steps_acyclic dRoot dLeaf k hk hle = (omega, (omega, λ heq. omega))
 
 -- Inductive `n`-link kinematic chain composition length & depth bound.
 pub chain_depth_after_steps : ℕ → ℕ → ℕ
