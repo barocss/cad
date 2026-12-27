@@ -642,6 +642,13 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   const canBisect = (x: number, y: number): boolean => {
     if (!interior(x, y) || atPoleIdx(x) || atPoleIdx(y)) return false;
     if (len2(x, y) <= minUv) return false;
+    // Prevent ping-pong bisection from collapsing interior vertices onto a domain boundary iso-line (#5689).
+    const nearSide = (a: number, b: number, lo: number, hi: number): boolean => {
+      const m = 0.5 * (a + b), e = 1e-5 * (hi - lo);
+      return ((Math.abs(a - lo) <= e || Math.abs(b - lo) <= e) && m - lo <= e)
+        || ((Math.abs(a - hi) <= e || Math.abs(b - hi) <= e) && hi - m <= e);
+    };
+    if (nearSide(uu[x], uu[y], U[0], U[1]) || nearSide(vv[x], vv[y], V[0], V[1])) return false;
     const dx = posX[x] - posX[y], dy = posY[x] - posY[y], dz = posZ[x] - posZ[y];
     if (dx * dx + dy * dy + dz * dz <= min3dSq) return false;
     const nx = nrmX[x], ny = nrmY[x], nz = nrmZ[x];

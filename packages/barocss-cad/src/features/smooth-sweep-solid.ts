@@ -14,7 +14,7 @@ import { resolveSweepAxes } from '../brep/sweep-solid.js';
 //
 // If the path has C0 kinks, zero-tangent cusps, or the resulting B-rep fails strict validation,
 // returns `null` so callers can fall back to the faceted `sweepSolid` builder.
-import { buildBrep, checkBrep, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, lineCurve, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, lineCurve, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { tryExactClosedPlanarSweep } from '../brep/exact-closed-planar-sweep.js';
 import { assertNoSelfIntersectingRailPoints } from '../brep/rail-validation-internal.js';
 import { assertSweepNoFoldOver } from '../brep/sweep-solid.js';
@@ -24,7 +24,7 @@ import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import type { SideTags } from '../document/side-names.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, solveDenseLinearMulti, sub, dist, len, len2, add, div3, dir3, lenSq, clone3 } from '../core/vec3.js';
+import { cross, dot, solveDenseLinearMulti, sub, dist, len, len2, add, div3, dir3, lenSq, clone3, addScaled, scale, clamp } from '../core/vec3.js';
 
 import { incMapCount } from '../core/kernel-ssot-utils.js';
 
@@ -79,28 +79,9 @@ const unit = (a: readonly number[]): Point => {
   if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)');
   return div3(a, l);
 };
-const along = (a: readonly number[], k: number, b: readonly number[]): Point => [
-  a[0] + k * b[0],
-  a[1] + k * b[1],
-  a[2] + k * b[2],
-];
-const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
-const dist3 = (a: readonly number[], b: readonly number[]) => dist(a, b);
-const mapPoint = (p: Point, x: Point, y: Point, q: XY): Point => [
-  p[0] + q[0] * x[0] + q[1] * y[0],
-  p[1] + q[0] * x[1] + q[1] * y[1],
-  p[2] + q[0] * x[2] + q[1] * y[2],
-];
+const along = (a: readonly number[], k: number, b: readonly number[]): Point => addScaled(a, b, k);
 
-const lineCurve3 = (id: string, a: Point, b: Point): Curve => (lineCurve(id, a, b));
-
-/** Solves A x = B via Gaussian elimination with partial pivoting (throws on singular pivot). */
-function solveLinear(A: number[][], B: number[][]): number[][] {
-  const res = solveDenseLinearMulti(A, B, 1e-14);
-  if (!res) throw new RangeError('singular clamped interpolation matrix');
-  return res;
-}
-
+const mapPoint = (p: Point, x: Point, y: Point, q: XY): Point => addScaled(addScaled(p, x, q[0]), y, q[1]);
 /**
  * Clamped cubic B-spline interpolation with prescribed endpoint derivatives D0, D1 (NURBS Book §9.2.2).
  * Produces M+3 poles and clamped knots [0,0,0,0, u_1..u_{M-1}, 1,1,1,1] so C'(0) === D0 and C'(1) === D1
@@ -142,8 +123,9 @@ function interpolateCubicClamped(
     }
     rhs[r] = target;
   }
-  const mid = solveLinear(A, rhs) as Point[];
-  return { knots, points: [p0, p1, ...mid, pPrev, pLast] };
+  const mid = solveDenseLinearMulti(A, rhs, 1e-14);
+  if (!mid) throw new RangeError('singular clamped interpolation matrix');
+  return { knots, points: [p0, p1, ...mid as Point[], pPrev, pLast] };
 }
 
 /** Normalizes a clamped knot vector linearly onto [0, 1]. */
@@ -351,27 +333,29 @@ function evalSmoothD1(path: Curve, u: number, t0: number, t1: number): { point: 
   }
 }
 
-/** Checks whether the path has any C0 tangent kink at interior knots of multiplicity >= degree. */
-function hasInteriorKink(path: Curve, t0: number, t1: number): boolean {
+/** Collects sorted G1-smooth interior knots of multiplicity >= degree, or returns `null` if any has a C0 kink. */
+function collectG1Breaks(path: Curve, t0: number, t1: number): number[] | null {
   const span = t1 - t0;
-  if (!(span > 0)) return true;
+  if (!(span > 0)) return null;
   const eps = 1e-7 * span;
   const counts = new Map<number, number>();
   for (const u of path.knots) {
     if (u <= t0 + 1e-12 * span || u >= t1 - 1e-12 * span) continue;
     incMapCount(counts, u);
   }
+  const out: number[] = [];
   for (const [u, mult] of counts) {
     if (mult < path.degree) continue;
     try {
       const left = unit(evaluateCurveD1(path, Math.max(t0, u - eps)).derivative);
       const right = unit(evaluateCurveD1(path, Math.min(t1, u + eps)).derivative);
-      if (dot(left, right) < 1 - 1e-6) return true;
+      if (dot(left, right) < 1 - 1e-6) return null;
+      out.push(u);
     } catch {
-      return true;
+      return null;
     }
   }
-  return false;
+  return out.sort((a, b) => a - b);
 }
 
 /** Counts distinct knot spans inside [t0, t1]. */
@@ -385,6 +369,7 @@ function distinctKnotSpanCount(path: Curve, t0: number, t1: number): number {
   return Math.max(1, uniq.length - 1);
 }
 
+
 /** Samples M+1 approximately arc-length-spaced parameters in [t0, t1], propagating RMF on a 4x sub-grid. */
 function sampleRmfFrames(
   path: Curve,
@@ -396,6 +381,7 @@ function sampleRmfFrames(
   arcT: readonly number[],
   arcS: readonly number[],
   closed = false,
+  initFrame?: Frame,
 ): SampledFrames | null {
   const subFactor = M === 1 ? 1 : 4;
   const totalSteps = M * subFactor;
@@ -424,14 +410,22 @@ function sampleRmfFrames(
     }
   }
 
-  let x0 = sub(xAxis, along([0, 0, 0], dot(xAxis, tans[0]), tans[0]));
-  if (len(x0) < 1e-6) {
-    x0 = sub(yAxis, along([0, 0, 0], dot(yAxis, tans[0]), tans[0]));
+  let curX: Point;
+  let out: Frame[];
+  if (initFrame) {
+    pts[0] = initFrame.p;
+    tans[0] = initFrame.t;
+    curX = unit(sub(initFrame.x, along([0, 0, 0], dot(initFrame.x, tans[0]), tans[0])));
+    out = [initFrame];
+  } else {
+    let x0 = sub(xAxis, along([0, 0, 0], dot(xAxis, tans[0]), tans[0]));
+    if (len(x0) < 1e-6) {
+      x0 = sub(yAxis, along([0, 0, 0], dot(yAxis, tans[0]), tans[0]));
+    }
+    if (len(x0) < 1e-9) return null;
+    curX = unit(x0);
+    out = [{ p: pts[0], t: tans[0], x: curX, y: unit(cross(tans[0], curX)) }];
   }
-  if (len(x0) < 1e-9) return null;
-  let curX = unit(x0);
-
-  const out: Frame[] = [{ p: pts[0], t: tans[0], x: curX, y: unit(cross(tans[0], curX)) }];
   for (let k = 0; k < totalSteps; k++) {
     const v1 = sub(pts[k + 1], pts[k]);
     const c1 = lenSq(v1);
@@ -449,8 +443,8 @@ function sampleRmfFrames(
       out.push({ p: pts[k + 1], t, x: curX, y: unit(cross(t, curX)) });
     }
   }
-  const ds0 = dist3(pts[1], pts[0]) / totalLen;
-  const ds1 = dist3(pts[totalSteps], pts[totalSteps - 1]) / totalLen;
+  const ds0 = dist(pts[1], pts[0]) / totalLen;
+  const ds1 = dist(pts[totalSteps], pts[totalSteps - 1]) / totalLen;
   const dT0: Point = ds0 > 1e-12 ? along([0, 0, 0], 1 / ds0, sub(tans[1], tans[0])) : [0, 0, 0];
   const dT1: Point = ds1 > 1e-12 ? along([0, 0, 0], 1 / ds1, sub(tans[totalSteps], tans[totalSteps - 1])) : [0, 0, 0];
   let twistAngle = 0;
@@ -488,13 +482,14 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
   const probeP: Point[] = [];
   for (let k = 0; k <= probeN; k++) probeP.push(evaluateCurve(req.path, t0 + (t1 - t0) * k / probeN));
   let length = 0;
-  for (let k = 1; k <= probeN; k++) length += dist3(probeP[k], probeP[k - 1]);
+  for (let k = 1; k <= probeN; k++) length += dist(probeP[k], probeP[k - 1]);
   if (!(length > 1e-9)) throw new RangeError('the path has no length');
-  const isClosed = dist3(probeP[0], probeP[probeN]) < 1e-9 * Math.max(1, length);
+  const isClosed = dist(probeP[0], probeP[probeN]) < 1e-9 * Math.max(1, length);
   assertNoSelfIntersectingRailPoints(probeP, 'sweep path', isClosed);
 
   // C0 corners (e.g. polylines or kinked splines, or C0 seam corner on a closed loop) fall back to faceted sweepSolid.
-  if (hasInteriorKink(req.path, t0, t1)) return null;
+  const g1All = collectG1Breaks(req.path, t0, t1);
+  if (!g1All) return null;
   if (isClosed) {
     try {
       const tStart = unit(evalSmoothD1(req.path, t0, t0, t1).derivative);
@@ -561,136 +556,74 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
   }
   if (!(size > 0)) return null;
 
-  // Build dense arc-length table (256 samples) and measure total turning angle + straightness.
-  const arcN = 256;
-  const arcT: number[] = new Array(arcN + 1);
-  const arcS: number[] = new Array(arcN + 1);
-  const arcP: Point[] = new Array(arcN + 1);
-  arcT[0] = t0;
-  arcS[0] = 0;
-  arcP[0] = evaluateCurve(req.path, t0);
-  for (let k = 1; k <= arcN; k++) {
-    const u = k === arcN ? t1 : t0 + (t1 - t0) * k / arcN;
-    arcT[k] = u;
-    arcP[k] = evaluateCurve(req.path, u);
-    arcS[k] = arcS[k - 1] + dist3(arcP[k], arcP[k - 1]);
+  // Split open G1 multi-span paths at multiplicity >= degree junctions (single [t0, t1] span otherwise, #5689).
+  const multi = !isClosed && g1All.length > 0;
+  const seq = multi ? [t0, ...g1All, t1] : [t0, t1];
+  const nArc = multi ? 64 : 256;
+  const resolvedAxes = resolveSweepAxes(req, unit(evalSmoothD1(req.path, t0, t0, t1).derivative));
+  let frames: Frame[] = [], prevF: Frame | undefined;
+  const chunks: FrameChunk[] = [];
+  for (let si = 0; si + 1 < seq.length; si++) {
+    const a = seq[si], b = seq[si + 1];
+    const arcT: number[] = new Array(nArc + 1), arcS: number[] = new Array(nArc + 1);
+    const p0 = evaluateCurve(req.path, a), p1 = evaluateCurve(req.path, b);
+    arcT[0] = a; arcS[0] = 0;
+    let prevP = p0, turning = 0, maxDev = 0, prevTan: Point | null = null;
+    const cDir: Point | null = isClosed ? null : dir3(p1, p0);
+    for (let k = 1; k <= nArc; k++) {
+      const u = k === nArc ? b : a + (b - a) * k / nArc;
+      const pt = k === nArc ? p1 : evaluateCurve(req.path, u);
+      arcT[k] = u; arcS[k] = arcS[k - 1] + dist(pt, prevP); prevP = pt;
+    }
+    const segLen = arcS[nArc];
+    if (segLen <= 1e-9 * Math.max(1, length)) { if (!multi) throw new RangeError('the path has no length'); continue; }
+    for (let k = 0; k <= probeN; k++) {
+      const u = k === probeN ? b : a + (b - a) * k / probeN;
+      let d: { point: Point; derivative: Point };
+      try { d = evalSmoothD1(req.path, u, a, b); } catch { return null; }
+      const dl = len(d.derivative); if (!(dl > 1e-12)) return null;
+      const tan = div3(d.derivative, dl);
+      if (prevTan) turning += Math.acos(clamp(dot(prevTan, tan), -1, 1));
+      prevTan = tan;
+      if (cDir) { const rel = sub(d.point, p0); const dev = dist(d.point, addScaled(p0, cDir, dot(rel, cDir))); if (dev > maxDev) maxDev = dev; }
+    }
+    const straight = !isClosed && turning < 1e-6 && maxDev <= 1e-7 * Math.max(1, segLen);
+    let mSeg = straight ? 1 : Math.max(isClosed ? 16 : (multi ? 4 : 8), Math.min(48, Math.max(Math.ceil(turning / (Math.PI / 16)), 2 * distinctKnotSpanCount(req.path, a, b))));
+    let fitted: { frames: Frame[]; chunks: FrameChunk[] } | null = null;
+    for (let attempt = 0; attempt < 2 && !fitted; attempt++) {
+      const sampled = sampleRmfFrames(req.path, a, b, mSeg, resolvedAxes.xAxis, resolvedAxes.yAxis, arcT, arcS, isClosed, prevF);
+      if (!sampled) return null;
+      const sf = sampled.frames, P = sf.map(f => f.p), X = sf.map(f => f.x), Y = sf.map(f => f.y);
+      if (mSeg === 1) { fitted = { frames: sf, chunks: [{ degree: 1, knots: [0, 0, 1, 1], cp: P, cx: X, cy: Y }] }; break; }
+      const vParams = chordParameters(P);
+      let chordLen = 0;
+      for (let k = 1; k < P.length; k++) chordLen += dist(P[k], P[k - 1]);
+      const f0 = sf[0], f1 = sf[sf.length - 1], tw = isClosed ? sampled.twistAngle : 0;
+      const dT0 = isClosed ? scale(add(sampled.dT0, sampled.dT1), 0.5) : sampled.dT0, dT1 = isClosed ? dT0 : sampled.dT1;
+      const fd = (f: Frame, v: Point, dT: Point, o: Point, s: number) => addScaled(scale(f.t, -dot(v, dT)), o, s);
+      const dP0 = scale(f0.t, chordLen), dP1 = isClosed ? dP0 : scale(f1.t, chordLen);
+      let fitP: { knots: number[]; points: Point[] }, fitX: { knots: number[]; points: Point[] }, fitY: { knots: number[]; points: Point[] };
+      try {
+        fitP = interpolateCubicClamped(P, vParams, dP0, dP1);
+        fitX = interpolateCubicClamped(X, vParams, fd(f0, f0.x, dT0, f0.y, -tw), isClosed ? fd(f0, f0.x, dT0, f0.y, -tw) : fd(f1, f1.x, dT1, f1.y, 0));
+        fitY = interpolateCubicClamped(Y, vParams, fd(f0, f0.y, dT0, f0.x, tw), isClosed ? fd(f0, f0.y, dT0, f0.x, tw) : fd(f1, f1.y, dT1, f1.x, 0));
+      } catch { return null; }
+      const cX = makeCurve('_cx', 3, fitP.knots, fitX.points), cY = makeCurve('_cy', 3, fitP.knots, fitY.points);
+      let maxErr = 0;
+      for (let k = 0; k < mSeg; k++) {
+        const vm = (vParams[k] + vParams[k + 1]) / 2, xm = evaluateCurve(cX, vm), ym = evaluateCurve(cY, vm);
+        maxErr = Math.max(maxErr, Math.abs(len(xm) - 1), Math.abs(len(ym) - 1), Math.abs(dot(xm, ym)));
+      }
+      if (maxErr <= 2e-3 || mSeg >= 64) fitted = { frames: sf, chunks: splitFrameTrajectory(3, fitP.knots, fitP.points, fitX.points, fitY.points, isClosed ? 2 : 1) };
+      else mSeg = Math.min(64, mSeg * 2);
+    }
+    if (!fitted) return null;
+    if (!prevF) frames = fitted.frames;
+    else for (let k = 1; k < fitted.frames.length; k++) frames.push(fitted.frames[k]);
+    chunks.push(...fitted.chunks);
+    prevF = fitted.frames[fitted.frames.length - 1];
   }
-  const totalLength = arcS[arcN];
-  if (!(totalLength > 1e-9)) throw new RangeError('the path has no length');
-
-  let turning = 0;
-  let prevTan: Point | null = null;
-  let maxChordDev = 0;
-  const chordDir: Point | null = isClosed ? null : dir3(arcP[arcN], arcP[0]);
-  for (let k = 0; k <= probeN; k++) {
-    const u = k === probeN ? t1 : t0 + (t1 - t0) * k / probeN;
-    let d: { point: Point; derivative: Point };
-    try {
-      d = evalSmoothD1(req.path, u, t0, t1);
-    } catch {
-      return null;
-    }
-    const dl = len(d.derivative);
-    if (!(dl > 1e-12)) return null;
-    const tan: Point = [d.derivative[0] / dl, d.derivative[1] / dl, d.derivative[2] / dl];
-    if (prevTan) turning += Math.acos(clamp(dot(prevTan, tan), -1, 1));
-    prevTan = tan;
-    if (chordDir) {
-      const rel = sub(d.point, arcP[0]);
-      const proj = along(arcP[0], dot(rel, chordDir), chordDir);
-      const dev = dist3(d.point, proj);
-      if (dev > maxChordDev) maxChordDev = dev;
-    }
-  }
-
-  const isStraight = !isClosed && turning < 1e-6 && maxChordDev <= 1e-7 * Math.max(1, totalLength);
-  const spans = distinctKnotSpanCount(req.path, t0, t1);
-  let M = isStraight
-    ? 1
-    : Math.max(isClosed ? 16 : 8, Math.min(48, Math.max(Math.ceil(turning / (Math.PI / 16)), 2 * spans)));
-
-  let frames: Frame[] | null = null;
-  let degV = 1;
-  let knotsV: number[] = [0, 0, 1, 1];
-  let CP: Point[] = [];
-  let CX: Point[] = [];
-  let CY: Point[] = [];
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const initTan = unit(evalSmoothD1(req.path, t0, t0, t1).derivative);
-    const resolvedAxes = resolveSweepAxes(req, initTan);
-    const sampled = sampleRmfFrames(req.path, t0, t1, M, resolvedAxes.xAxis, resolvedAxes.yAxis, arcT, arcS, isClosed);
-    if (!sampled) return null;
-    frames = sampled.frames;
-    const P = frames.map(f => f.p);
-    const X = frames.map(f => f.x);
-    const Y = frames.map(f => f.y);
-    if (M === 1) {
-      degV = 1;
-      knotsV = [0, 0, 1, 1];
-      CP = P;
-      CX = X;
-      CY = Y;
-      break;
-    }
-    const vParams = chordParameters(P);
-    let chordLen = 0;
-    for (let k = 1; k < P.length; k++) chordLen += dist3(P[k], P[k - 1]);
-    const f0 = frames[0], f1 = frames[frames.length - 1];
-    // Prescribe exact Bishop/RMF endpoint derivatives (periodic C1 + closure twist rate on closed loops; 90 deg end caps on open paths).
-    let dP0: Point, dP1: Point, dX0: Point, dX1: Point, dY0: Point, dY1: Point;
-    if (isClosed) {
-      const dTSeam: Point = [
-        0.5 * (sampled.dT0[0] + sampled.dT1[0]),
-        0.5 * (sampled.dT0[1] + sampled.dT1[1]),
-        0.5 * (sampled.dT0[2] + sampled.dT1[2]),
-      ];
-      const tw = sampled.twistAngle;
-      dP0 = along([0, 0, 0], chordLen, f0.t);
-      dP1 = dP0;
-      dX0 = along(along([0, 0, 0], -dot(f0.x, dTSeam), f0.t), -tw, f0.y);
-      dX1 = dX0;
-      dY0 = along(along([0, 0, 0], -dot(f0.y, dTSeam), f0.t), tw, f0.x);
-      dY1 = dY0;
-    } else {
-      dP0 = along([0, 0, 0], chordLen, f0.t);
-      dP1 = along([0, 0, 0], chordLen, f1.t);
-      dX0 = along([0, 0, 0], -dot(f0.x, sampled.dT0), f0.t);
-      dX1 = along([0, 0, 0], -dot(f1.x, sampled.dT1), f1.t);
-      dY0 = along([0, 0, 0], -dot(f0.y, sampled.dT0), f0.t);
-      dY1 = along([0, 0, 0], -dot(f1.y, sampled.dT1), f1.t);
-    }
-    degV = 3;
-    try {
-      const fitP = interpolateCubicClamped(P, vParams, dP0, dP1);
-      const fitX = interpolateCubicClamped(X, vParams, dX0, dX1);
-      const fitY = interpolateCubicClamped(Y, vParams, dY0, dY1);
-      knotsV = fitP.knots;
-      CP = fitP.points;
-      CX = fitX.points;
-      CY = fitY.points;
-    } catch {
-      return null;
-    }
-
-    // Check mid-span frame orthogonality & unit-length fidelity; refine once if needed.
-    const cX: Curve = makeCurve('_cx', degV, knotsV, CX);
-    const cY: Curve = makeCurve('_cy', degV, knotsV, CY);
-    let maxFrameErr = 0;
-    for (let k = 0; k < M; k++) {
-      const vm = (vParams[k] + vParams[k + 1]) / 2;
-      const xm = evaluateCurve(cX, vm);
-      const ym = evaluateCurve(cY, vm);
-      const ex = Math.abs(len(xm) - 1);
-      const ey = Math.abs(len(ym) - 1);
-      const eo = Math.abs(dot(xm, ym));
-      const err = Math.max(ex, ey, eo);
-      if (err > maxFrameErr) maxFrameErr = err;
-    }
-    if (maxFrameErr <= 2e-3 || M >= 64) break;
-    M = Math.min(64, M * 2);
-  }
-  if (!frames) return null;
+  if (!frames.length || !chunks.length) return null;
 
   // Reject local curvature fold-over (profile radius >= path radius of curvature) before skinning NURBS walls.
   const outerSamplePts: XY[] = loopsPieces[0].flatMap(pc => pc.p);
@@ -700,10 +633,6 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
     frames.map(f => f.t),
     frames.map(f => f.x),
   );
-
-  // Split long paths into C2-joined longitudinal chunks each within Surface V pole limit (2..16);
-  // closed sweeps require at least 2 chunks so no seam edge starts and ends at the same vertex.
-  const chunks = splitFrameTrajectory(degV, knotsV, CP, CX, CY, isClosed ? 2 : 1);
   const K = chunks.length;
   const first = frames[0];
   const last = frames[frames.length - 1];
@@ -823,10 +752,10 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
           sense: 'forward',
           surface,
           loops: [brepOuterLoop([
-              brepUse(rid(s, li, i), 'forward', lineCurve3(`${faceId}_pc0`, [0, 0, 0], [1, 0, 0])),
-              brepUse(cid(s, li, next), 'forward', lineCurve3(`${faceId}_pc1`, [1, 0, 0], [1, 1, 0])),
-              brepUse(rid(nextS, li, i), 'reversed', lineCurve3(`${faceId}_pc2`, [0, 1, 0], [1, 1, 0])),
-              brepUse(cid(s, li, i), 'reversed', lineCurve3(`${faceId}_pc3`, [0, 0, 0], [0, 1, 0])),
+              brepUse(rid(s, li, i), 'forward', lineCurve(`${faceId}_pc0`, [0, 0, 0], [1, 0, 0])),
+              brepUse(cid(s, li, next), 'forward', lineCurve(`${faceId}_pc1`, [1, 0, 0], [1, 1, 0])),
+              brepUse(rid(nextS, li, i), 'reversed', lineCurve(`${faceId}_pc2`, [0, 1, 0], [1, 1, 0])),
+              brepUse(cid(s, li, i), 'reversed', lineCurve(`${faceId}_pc3`, [0, 0, 0], [0, 1, 0])),
             ])],
         };
         faces.push(faceInput);

@@ -7194,6 +7194,30 @@ test('auto mandrel-bend corner filleting (bend_r) rounds 3D pipe headers and cha
   const cwrapRt = verifyBarocadScript(closedWrapSrc, { checkRoundTrip: true, strictBrep: true });
   assert.equal(cwrapRt.ok, true, cwrapRt.errors.join('; '));
   assert.ok((cwrapRt.roundTripVolRelErr ?? 1) < 1e-12, `closedWrap round-trip relErr=${cwrapRt.roundTripVolRelErr}`);
+
+  // Multi-90° hollow 3D pipe with tight bend_r (#5689): watertight mesh + exact annular volume + exact round-trip
+  for (const br of [20.5, 21, 22, 24, 26, 28, 30]) {
+    const src = `pipe boost_pipe path=[[92, -212, 299], [92, -212, 427], [295, -212, 427], [295, 165, 427], [295, 165, 311], [219, 165, 311]] r=20 wall=2.0 bend_r=${br}`;
+    const rep = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rep.ok, true, `boost_pipe bend_r=${br} failed: ${rep.errors.join('; ')}`);
+    const arcLen = (128 - br) + (203 - 2 * br) + (377 - 2 * br) + (116 - 2 * br) + (76 - br) + 4 * (br * Math.PI / 2);
+    const exactVol = Math.PI * (20 * 20 - 18 * 18) * arcLen;
+    assert.ok(
+      Math.abs((rep.totalVolumeMm3 ?? 0) - exactVol) / exactVol < 1e-5,
+      `boost_pipe bend_r=${br} volume ${rep.totalVolumeMm3} vs exact ${exactVol}`,
+    );
+    assert.ok((rep.roundTripVolRelErr ?? 1) <= 1e-12, `boost_pipe bend_r=${br} rtErr=${rep.roundTripVolRelErr}`);
+  }
+  for (const [label, src] of [
+    ['oblique_3d_hollow', 'pipe obl path=[[0,0,0],[120,0,0],[180,60,40],[180,220,100],[60,260,180],[0,180,260]] r=15 wall=2.0 bend_r=22'],
+    ['solid_tight_bend', 'pipe sol path=[[92, -212, 299], [92, -212, 427], [295, -212, 427], [295, 165, 427], [295, 165, 311], [219, 165, 311]] r=20 bend_r=21'],
+    ['thin_wall_tight_bend', 'pipe thin path=[[92, -212, 299], [92, -212, 427], [295, -212, 427], [295, 165, 427], [295, 165, 311], [219, 165, 311]] r=20 wall=0.5 bend_r=21'],
+    ['s_curve_zero_leg', 'pipe sc path=[[0,0,0],[80,0,0],[80,40,0],[160,40,0]] r=15 wall=2.0 bend_r=20'],
+  ] as const) {
+    const rep = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rep.ok, true, `${label} failed: ${rep.errors.join('; ')}`);
+    assert.ok((rep.roundTripVolRelErr ?? 1) <= 1e-12, `${label} rtErr=${rep.roundTripVolRelErr}`);
+  }
 });
 
 test('Wave 6A sculpting: guided loft (1/2/3/4 rails, sketch ref, xz frame), twisted/tapered sweep, and surface_sweep round-trip', () => {
