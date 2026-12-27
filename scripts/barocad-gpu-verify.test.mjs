@@ -10,6 +10,8 @@ import {
   decodePngToRgba,
   hexToRgb,
   parseCliArgs,
+  parseRenderStyle,
+  resolveStudioStyle,
 } from './barocad-gpu-verify.mjs';
 import {
   detectMotionSweepParams,
@@ -461,6 +463,45 @@ part upper_block material=cobalt:
         if (b > r + 35 && b > g + 15) mCobaltPx++;
       }
       assert.ok(mCrimsonPx > 100 && mCobaltPx > 100, `Expected colored pixels in motion studio sheet (red=${mCrimsonPx}, blue=${mCobaltPx})`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('parses and validates --render-style cad|product and exposes renderStyle in JSON report', () => {
+    assert.equal(parseCliArgs(['part.barocad']).renderStyle, 'cad');
+    assert.equal(parseCliArgs(['part.barocad', '--render-style', 'product']).renderStyle, 'product');
+    assert.equal(parseCliArgs(['part.barocad', '--render-style', 'CAD']).renderStyle, 'cad');
+    assert.throws(() => parseRenderStyle('toon'), /Invalid --render-style/);
+    assert.throws(() => parseCliArgs(['part.barocad', '--render-style']), /Missing value for --render-style/);
+    assert.throws(() => parseCliArgs(['part.barocad', '--render-style', 'raytrace']), /Invalid --render-style/);
+
+    const cadStyle = resolveStudioStyle({ look: 'dark-rim' }, 'cad');
+    assert.equal(cadStyle.renderStyle, 'cad');
+    assert.equal(cadStyle.edgeOverlay, true);
+    assert.equal(cadStyle.groundShadow, false);
+
+    const productStyle = resolveStudioStyle({ look: 'dark-rim', background: '#111111' }, 'product');
+    assert.equal(productStyle.renderStyle, 'product');
+    assert.equal(productStyle.background, '#ECEFF3');
+    assert.equal(productStyle.edgeOverlay, false);
+    assert.equal(productStyle.groundShadow, true);
+
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-style-'));
+    try {
+      const inputPath = join(tmp, 'fixture.barocad');
+      const outDir = join(tmp, 'out');
+      writeFileSync(inputPath, SIMPLE_MODEL, 'utf8');
+      const stdout = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--out', outDir, '--views', 'iso', '--size', '128x96', '--backend', 'cpu', '--render-style', 'product', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      );
+      const report = JSON.parse(stdout.trim());
+      assert.equal(report.ok, true);
+      assert.equal(report.renderStyle, 'product');
+      const saved = JSON.parse(readFileSync(join(outDir, 'report.json'), 'utf8'));
+      assert.equal(saved.renderStyle, 'product');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

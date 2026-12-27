@@ -35,6 +35,15 @@ export const pixelRatioOf = (ratio: number): number => {
   return ratio;
 };
 
+/** Viewer rendering preset: `'cad'` preserves legacy lighting & edge overlays; `'product'` enables procedural studio softbox IBL & crevice AO. */
+export type RenderStyle = 'cad' | 'product';
+
+export const renderStyleOf = (style: RenderStyle | undefined): RenderStyle => {
+  if (style === undefined || style === 'cad') return 'cad';
+  if (style === 'product') return 'product';
+  throw new ViewerError('MATERIAL_INVALID', `Unsupported renderStyle: ${String(style)}`);
+};
+
 /** CAD surface continuity and manufacturability inspection mode. */
 export type SurfaceAnalysisMode = 'none' | 'zebra' | 'draft' | 'curvature';
 
@@ -147,6 +156,8 @@ export interface ViewerOptions {
   controls?: boolean | OrbitOptions;
   lights?: Light[];
   environment?: Environment;
+  /** Rendering style: `'cad'` (default) or `'product'` (procedural WGSL studio softbox IBL, crevice AO, soft shadow fade). */
+  renderStyle?: RenderStyle;
   camera?: Partial<Pick<Camera, 'projection' | 'position' | 'target' | 'up' | 'fovY'>>;
   /** A ground grid (default none). */
   grid?: boolean | GridOptions;

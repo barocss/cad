@@ -1,6 +1,7 @@
 // The viewer's WGSL: surface (R2c: shaders.ts split by program, shaders.ts the facade).
 import { common, MAX_DIRECTIONAL, MAX_SPOT } from './common.js';
 import { rasterMaterialLayerWGSL } from './material-layer.js';
+import { productStudioWGSL } from './product-studio.js';
 
 /**
  * A shader material's part of the surface shader: WGSL declarations, and an expression of the linear
@@ -535,7 +536,7 @@ fn litColor(in: VOut, front: bool) -> vec4f {
 // ---- G15a: surface finishes, a clear coat, an oil film ----------------------------------------------------------------
 /** What a point's shading takes beyond its colour: its (finished) normal and roughness, the direction its marks run and how
  *  much they stretch the highlights (0 none), the clear coat (amount, roughness, over the unfinished normal) and the film. */
-` + rasterMaterialLayerWGSL + /* wgsl */ `
+` + rasterMaterialLayerWGSL + productStudioWGSL + /* wgsl */ `
 @fragment fn fsLit(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4f { return litColor(in, front); }
 // Order-independent transparency (G11, weighted blended): the premultiplied colour weighted by nearness into the
 // accumulation, its alpha into the revealage (what of the background still shows), summed in any order. The weight
@@ -565,7 +566,11 @@ fn shadeLayered(world: vec3f, base: vec3f, metallicIn: f32, emissive: f32, recei
   let hemi = dot(n, frame.up.xyz) * 0.5 + 0.5;
   var ambient = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, hemi);
   // An environment map (up.w its intensity) lights instead: its most blurred level round the normal.
-  if (frame.up.w > 0.0) { ambient = envDiffuse(n) * frame.up.w; }
+  if (productStyle()) {
+    ambient = productStudioIrradiance(n);
+  } else if (frame.up.w > 0.0) {
+    ambient = envDiffuse(n) * frame.up.w;
+  }
   // Ambient: diffuse from the hemisphere around the normal, and its reflection around the mirrored view
   // direction (blurred toward the diffuse one with roughness), weighted by Fresnel. Metals get their
   // colour from the reflection only.
@@ -583,7 +588,11 @@ fn shadeLayered(world: vec3f, base: vec3f, metallicIn: f32, emissive: f32, recei
   let skyward = smoothstep(-0.3, 0.3, dot(mirrored, frame.up.xyz));
   var reflected = mix(mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, skyward), ambient, rough);
   var fresnel = f0 + (max(vec3f(1.0 - rough), f0) - f0) * pow(1.0 - nov, 5.0);
-  if (frame.up.w > 0.0) {
+  if (productStyle()) {
+    reflected = productStudioEnv(mirrored, rough);
+    let ab = brdfScaleBias(nov, rough);
+    fresnel = f0 * ab.x + ab.y;
+  } else if (frame.up.w > 0.0) {
     // (G15b, under an environment: its reflection prefiltered for this roughness, weighted by the split sum's table.)
     reflected = envReflect(mirrored, rough) * frame.up.w;
     let ab = brdfScaleBias(nov, rough);
@@ -597,7 +606,8 @@ fn shadeLayered(world: vec3f, base: vec3f, metallicIn: f32, emissive: f32, recei
     let cn = layer.coatN;
     let cm = reflect(-v, cn);
     var cr = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, smoothstep(-0.3, 0.3, dot(cm, frame.up.xyz)));
-    if (frame.up.w > 0.0) { cr = envReflect(cm, layer.coatRough) * frame.up.w; }
+    if (productStyle()) { cr = productStudioEnv(cm, layer.coatRough); }
+    else if (frame.up.w > 0.0) { cr = envReflect(cm, layer.coatRough) * frame.up.w; }
     let fc = (0.04 + 0.96 * pow(1.0 - max(dot(cn, v), 0.0), 5.0)) * layer.coat;
     c = c * (1.0 - fc) + cr * fc;
   }
@@ -767,7 +777,11 @@ fn unlitColor(in: VOut) -> vec4f {
     else { lit = min(lit, mix(1.0, visibility, strength)); }
   }
   if (frame.shadowActive.y > 0u) { lit = min(lit, pointShadowLit(in.world, normalize(in.normal))); }
-  let a = (1.0 - lit) * in.color.a;
+  var edgeFade = 1.0;
+  if (productStyle()) {
+    edgeFade = smoothstep(0.5, 0.24, length(in.uv - vec2f(0.5)));
+  }
+  let a = (1.0 - lit) * in.color.a * edgeFade;
   return vec4f(in.color.rgb * a, a);
 }
 `;

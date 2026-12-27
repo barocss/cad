@@ -51,6 +51,40 @@ fn occlusion(p: vec2i, d: f32) -> f32 {
   if (px < 1.0) { return 1.0; }
   // Interleaved gradient noise turns the sample spiral per pixel.
   let turn = fract(52.9829189 * fract(0.06711056 * f32(p.x) + 0.00583715 * f32(p.y))) * 6.2831853;
+  if (output.contactK.z > 0.5) {
+    // Product mode: dual-ring crevice + macro AO to deepen hip drums, bezels, fins, and pocket seams.
+    var occTight = 0.0;
+    var occWide = 0.0;
+    let tightR = radius * 0.32;
+    let tightPx = min(px * 0.32, 14.0);
+    let widePx = min(px, 64.0);
+    let M = 8;
+    for (var i = 0; i < M; i++) {
+      let a = f32(i) * 2.39996 + turn;
+      let t = sqrt((f32(i) + 0.5) / f32(M));
+      let qt = p + vec2i(i32(round(cos(a) * t * tightPx)), i32(round(sin(a) * t * tightPx)));
+      let dqt = depthAt(qt);
+      if (dqt > 0.0) {
+        let vt = viewAt(qt, dqt) - P;
+        let lvt = length(vt);
+        if (lvt > 1e-6) {
+          occTight += max(0.0, dot(n, vt / lvt) - 0.14) * smoothstep(0.0, 1.0, tightR / max(lvt, tightR * 0.2));
+        }
+      }
+      let aw = a + 0.3927;
+      let qw = p + vec2i(i32(round(cos(aw) * t * widePx)), i32(round(sin(aw) * t * widePx)));
+      let dqw = depthAt(qw);
+      if (dqw > 0.0) {
+        let vw = viewAt(qw, dqw) - P;
+        let lvw = length(vw);
+        if (lvw > 1e-6) {
+          occWide += max(0.0, dot(n, vw / lvw) - 0.14) * smoothstep(0.0, 1.0, radius / max(lvw, radius * 0.15));
+        }
+      }
+    }
+    let occProduct = (occTight * 0.45 + occWide * 0.58) / f32(M);
+    return clamp(1.0 - output.ao.y * occProduct, 0.26, 1.0);
+  }
   var occ = 0.0;
   let N = 12;
   for (var i = 0; i < N; i++) {

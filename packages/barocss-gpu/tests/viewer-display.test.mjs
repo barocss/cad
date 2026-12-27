@@ -9,11 +9,11 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const temp = await mkdtemp(join(tmpdir(), 'viewer-display-'));
-let Viewer, Mesh, Geometry, Camera, prepareGeometry, prepareScalars, identity;
+let Viewer, Mesh, Geometry, Camera, prepareGeometry, prepareScalars, identity, packFrame, packOutput, productGroundShadow, renderStyleOf, surfaceAnalysisOf, MAX_SHADOWS;
 try {
   const outfile = join(temp, 'source.mjs');
-  await build({ stdin: { contents: "export {Viewer,Mesh,Geometry} from './viewer.ts'; export {Camera} from './camera.ts'; export {prepareGeometry,prepareScalars} from './geometry.ts'; export {identity} from './math.ts';", resolveDir: fileURLToPath(new URL('../src/viewer/', import.meta.url)), loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
-  ({ Viewer, Mesh, Geometry, Camera, prepareGeometry, prepareScalars, identity } = await import(pathToFileURL(outfile).href));
+  await build({ stdin: { contents: "export {Viewer,Mesh,Geometry} from './viewer.ts'; export {Camera} from './camera.ts'; export {prepareGeometry,prepareScalars} from './geometry.ts'; export {identity} from './math.ts'; export {packFrame,packOutput} from './lights.ts'; export {productGroundShadow} from './product-ground.ts'; export {renderStyleOf,surfaceAnalysisOf} from './viewer-types.ts'; export {MAX_SHADOWS} from './shaders.ts';", resolveDir: fileURLToPath(new URL('../src/viewer/', import.meta.url)), loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
+  ({ Viewer, Mesh, Geometry, Camera, prepareGeometry, prepareScalars, identity, packFrame, packOutput, productGroundShadow, renderStyleOf, surfaceAnalysisOf, MAX_SHADOWS } = await import(pathToFileURL(outfile).href));
 } finally { await rm(temp, { recursive: true, force: true }); }
 const owner = () => Object.assign(Object.create(Viewer.prototype), { camera: new Camera(), alive() {}, requestRender() {}, sceneMoved() {} });
 const line = material => new Mesh(new Geometry(prepareGeometry({ positions: [-1, 0, 0, 1, 0, 0], topology: 'lines', edges: [41] }), owner()), owner(), 1, { material });
@@ -140,4 +140,37 @@ test('x-ray cap pick pass draws the visually transparent mesh when its original 
   assert.equal(viewer.drawCaps(pass, [mesh], {}, 'capPick'), 1);
   assert.equal(drawn[0], mesh);
   mesh.pickTransparent = true; assert.equal(viewer.drawCaps(pass, [mesh], {}, 'capPick'), 0);
+});
+
+test('renderStyle packs bit 16 in shadowActive.z and contactK.z without perturbing cad default or surfaceAnalysis', () => {
+  const cam = new Camera({ position: [0, -10, 4], target: [0, 0, 0], up: [0, 0, 1] });
+  const vp = cam.viewProjection(1);
+  const shadowActiveZ = 276 + MAX_SHADOWS * 20 + 2;
+  const cadFrame = new Uint32Array(packFrame(vp, cam, [], {}).buffer);
+  assert.equal(cadFrame[shadowActiveZ], 0, 'cad default leaves shadowActive.z zero');
+  const cadOut = new Float32Array(packOutput({}));
+  assert.equal(cadOut[36 + 54], 0, 'cad default leaves contactK.z zero');
+
+  const productFrame = new Uint32Array(packFrame(vp, cam, [], { renderStyle: 'product' }).buffer);
+  assert.equal(productFrame[shadowActiveZ], 1 << 16, 'product mode sets bit 16 in shadowActive.z');
+  const zebraProductFrame = new Uint32Array(packFrame(vp, cam, [], { renderStyle: 'product' }, null, undefined, null, null, null, undefined, surfaceAnalysisOf({ mode: 'zebra', axis: 'vertical' })).buffer);
+  assert.equal(zebraProductFrame[shadowActiveZ] & 0xffff, 1 | (1 << 8), 'surfaceAnalysis bits stay intact');
+  assert.equal((zebraProductFrame[shadowActiveZ] >>> 16) & 1, 1, 'renderStyle bit coexists with surfaceAnalysis');
+
+  const productOut = new Float32Array(packOutput({ renderStyle: 'product' }));
+  assert.equal(productOut[36 + 54], 1, 'product mode sets contactK.z=1 even without contact shadows');
+
+  assert.equal(renderStyleOf(undefined), 'cad');
+  assert.equal(renderStyleOf('cad'), 'cad');
+  assert.equal(renderStyleOf('product'), 'product');
+  assert.throws(() => renderStyleOf('clay'), /Unsupported renderStyle/);
+
+  const spec = productGroundShadow({ min: [-50, -30, 0], max: [50, 30, 40] });
+  assert.equal(spec.options.bounded, false);
+  assert.equal(spec.options.castShadow, false);
+  assert.equal(spec.options.pickable, false);
+  assert.equal(spec.options.clipped, false);
+  assert.equal(spec.options.material.shadowOnly, true);
+  assert.ok(spec.z < 0, 'shadow catcher sits just below bounds.min.z to avoid z-fighting');
+  assert.deepEqual([...spec.geometry.uvs], [0, 0, 1, 0, 1, 1, 0, 1]);
 });
