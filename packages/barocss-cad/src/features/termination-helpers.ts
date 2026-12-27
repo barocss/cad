@@ -1277,6 +1277,23 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         hostList[0].candidate.part.solid,
       );
 
+      const pushExitPlug = (msg: string, validate: boolean) => {
+        const pad = Math.max(20, 0.5 * maxExitT);
+        const backPad = startEval.flat ? 0 : (draft === 0 ? pad : clamp((sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5, 0.5, 4.0));
+        const wStart0 = startEval.flat ? startEval.evalW(0, 0) : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
+        const minReq = backPad + (sExt.maxW - sExt.minW) + maxExitT;
+        let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`, reg.sideTags).solid;
+        if (!startEval.flat) {
+          const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
+          pLong = ops.boolean(pLong, buildPlaneHalfSpaceSolid(startEval.worldPoint, scale(startEval.worldNormal, dirSign), rawBox, `${rTag}_hs0`), 'intersection', `${rTag}_long_c`);
+        }
+        const intersected = ops.boolean(pLong, hostSolid, 'intersection', `${rTag}_plug`);
+        const kept = splitConnectedBrepComponents(ops.brepOf({ solid: intersected }, `${rTag}_plug`), `${rTag}_pc`).filter(comp => probePoints.some(pt => isPointInsideBrep(pt, comp)));
+        if (!kept.length) fail('GEOMETRY', msg);
+        const plugSolid = kept.slice(1).reduce<Solid>((acc, b, i) => ops.boolean(acc, { kind: 'brep', brep: b }, 'union', `${rTag}_plug_u${i}`), { kind: 'brep', brep: kept[0] });
+        if (validate) validateBrepStrict(plugSolid, ops, rTag, 'Extrude To Next', fail);
+        producedSolids.push(plugSolid);
+      };
       if (op === 'cut') {
         // If there is clean air gap between deepest Wall #1 exit and closest Wall #2 re-entry,
         // extend the cutter slightly into the air gap so the exit boolean has zero coplanar degeneracy
@@ -1333,58 +1350,10 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
           }
           producedSolids.push(cutter);
         } else {
-          // Overlapping exit & Wall #2 elevations (e.g., steeply sloped cavity):
-          // isolate exact first-wall solid plug via connected components of (P_long ∩ B_host).
-          const pad = Math.max(20, 0.5 * maxExitT);
-          const backPad = startEval.flat ? 0 : (draft === 0 ? pad : clamp((sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5, 0.5, 4.0));
-          const wStart0 = startEval.flat
-            ? startEval.evalW(0, 0)
-            : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
-          const minReq = backPad + (sExt.maxW - sExt.minW) + maxExitT;
-          let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`, reg.sideTags).solid;
-          if (!startEval.flat) {
-            const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
-            const startKeepNormal = scale(startEval.worldNormal, dirSign);
-            const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, startKeepNormal, rawBox, `${rTag}_hs0`);
-            pLong = ops.boolean(pLong, startHalf, 'intersection', `${rTag}_long_c`);
-          }
-          const intersected = ops.boolean(pLong, hostSolid, 'intersection', `${rTag}_plug`);
-          const comps = splitConnectedBrepComponents(ops.brepOf({ solid: intersected }, `${rTag}_plug`), `${rTag}_pc`);
-          const kept = comps.filter(comp => probePoints.some(pt => isPointInsideBrep(pt, comp)));
-          if (!kept.length) {
-            fail('GEOMETRY', '[EXTRUDE_TO_NEXT_MISS] Cut To Next failed to isolate the first-wall intersection volume');
-          }
-          const plugSolid = kept.slice(1).reduce<Solid>(
-            (acc, b, i) => ops.boolean(acc, { kind: 'brep', brep: b }, 'union', `${rTag}_plug_u${i}`),
-            { kind: 'brep', brep: kept[0] },
-          );
-          producedSolids.push(plugSolid);
+          pushExitPlug(`[EXTRUDE_TO_NEXT_MISS] Cut To Next failed to isolate the first-wall intersection volume`, false);
         }
       } else {
-        // op === 'new' | 'join' starting inside solid: clip to first exit plug
-        const pad = Math.max(20, 0.5 * maxExitT);
-        const backPad = startEval.flat ? 0 : (draft === 0 ? pad : clamp((sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5, 0.5, 4.0));
-        const wStart0 = startEval.flat
-          ? startEval.evalW(0, 0)
-          : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
-        const minReq = backPad + (sExt.maxW - sExt.minW) + maxExitT;
-        let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`, reg.sideTags).solid;
-        if (!startEval.flat) {
-          const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
-          const startKeepNormal = scale(startEval.worldNormal, dirSign);
-          const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, startKeepNormal, rawBox, `${rTag}_hs0`);
-          pLong = ops.boolean(pLong, startHalf, 'intersection', `${rTag}_long_c`);
-        }
-        const intersected = ops.boolean(pLong, hostSolid, 'intersection', `${rTag}_plug`);
-        const comps = splitConnectedBrepComponents(ops.brepOf({ solid: intersected }, `${rTag}_plug`), `${rTag}_pc`);
-        const kept = comps.filter(comp => probePoints.some(pt => isPointInsideBrep(pt, comp)));
-        if (!kept.length) fail('GEOMETRY', '[EXTRUDE_TO_NEXT_MISS] Extrude To Next failed to isolate first exit volume');
-        const plugSolid = kept.slice(1).reduce<Solid>(
-          (acc, b, i) => ops.boolean(acc, { kind: 'brep', brep: b }, 'union', `${rTag}_plug_u${i}`),
-          { kind: 'brep', brep: kept[0] },
-        );
-        validateBrepStrict(plugSolid, ops, rTag, 'Extrude To Next', fail);
-        producedSolids.push(plugSolid);
+        pushExitPlug('[EXTRUDE_TO_NEXT_MISS] Extrude To Next failed to isolate first exit volume', true);
       }
     } else {
       // Starting outside all candidate solids (normal Join/New To Next)

@@ -1,4 +1,4 @@
-import { BrepError, brepGeometry } from './brep-core.js';
+import { brepGeometry } from './brep-core.js';
 import {
   curveTolerance,
   intersectSegments,
@@ -14,7 +14,7 @@ import {
 } from './curved-arrangement.js';
 import type { ProfileLoop, ProfileSegment } from './profile-loop-core.js';
 import { evaluateNurbs2, nurbs2Domain, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
-import { clamp, lineSeg2 } from '../core/vec3.js';
+import { clamp, lineSeg2, signedArea2D } from '../core/vec3.js';
 
 const INTERIOR_SAMPLES = [0.2, 0.5, 0.8] as const;
 
@@ -197,15 +197,6 @@ function segmentsCrossOrTouch2D(a0: XY, a1: XY, b0: XY, b1: XY, tolSq: number): 
   return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
 }
 
-function polygonSignedArea2D(poly: readonly XY[]): number {
-  let sum = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i], b = poly[(i + 1) % poly.length];
-    sum += a[0] * b[1] - b[0] * a[1];
-  }
-  return sum * 0.5;
-}
-
 /** Validate an intermediate horizontal loft slice polygon set (outer first CCW, holes expected CW or checked in orientation). */
 export function validateLoftSlice2D(
   outerCCW: readonly XY[],
@@ -216,7 +207,7 @@ export function validateLoftSlice2D(
   const tolSq = tol * tol;
   const checkSimple = (poly: readonly XY[], label: string) => {
     const n = poly.length;
-    if (n < 3 || !(polygonSignedArea2D(poly) > tolSq)) {
+    if (n < 3 || !(signedArea2D(poly) > tolSq)) {
       brepGeometry(`${context}: ${label} twists or collapses between sections`);
     }
     for (let i = 0; i < n; i++) {

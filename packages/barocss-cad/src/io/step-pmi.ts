@@ -939,49 +939,33 @@ export function writeSemanticPmi(
     for (const faceRef of faceRefs) {
       add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
     }
-    const items: string[] = [
-      add(`DESCRIPTIVE_REPRESENTATION_ITEM('callout_kind',${unicodeNameText(spec.kind)})`),
-      add(`DESCRIPTIVE_REPRESENTATION_ITEM('label',${labelText})`),
-    ];
-    if (spec.setupMode) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('setup_mode',${unicodeNameText(spec.setupMode)})`));
-    }
-    if (spec.note) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('note',${unicodeNameText(spec.note)})`));
-    }
-    if (spec.raUm !== undefined && Number.isFinite(spec.raUm) && spec.raUm > 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('ra_um',REAL_MEASURE(${real(spec.raUm)}))`));
-    }
-    if (spec.rzUm !== undefined && Number.isFinite(spec.rzUm) && spec.rzUm > 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('rz_um',REAL_MEASURE(${real(spec.rzUm)}))`));
-    }
-    if (spec.machiningRequired !== undefined) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('machining_required',${unicodeNameText(spec.machiningRequired ? 'true' : 'false')})`));
-    }
-    if (spec.kerfMM !== undefined && Number.isFinite(spec.kerfMM) && spec.kerfMM >= 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('kerf_mm',REAL_MEASURE(${real(spec.kerfMM)}))`));
-    }
-    if (spec.kerfSide) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('kerf_side',${unicodeNameText(spec.kerfSide)})`));
-    }
-    if (spec.fitClass) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('fit_class',${unicodeNameText(spec.fitClass)})`));
-    }
-    if (spec.nominalMM !== undefined && Number.isFinite(spec.nominalMM) && spec.nominalMM > 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('nominal_mm',REAL_MEASURE(${real(spec.nominalMM)}))`));
-    }
-    if (spec.plusToleranceMM !== undefined && Number.isFinite(spec.plusToleranceMM)) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('plus_tolerance_mm',REAL_MEASURE(${real(spec.plusToleranceMM)}))`));
-    }
-    if (spec.minusToleranceMM !== undefined && Number.isFinite(spec.minusToleranceMM)) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('minus_tolerance_mm',REAL_MEASURE(${real(spec.minusToleranceMM)}))`));
-    }
-    if (spec.threadDesignation) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('thread_designation',${unicodeNameText(spec.threadDesignation)})`));
-    }
-    if (spec.draftAngleDeg !== undefined && Number.isFinite(spec.draftAngleDeg) && spec.draftAngleDeg > 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('draft_angle_deg',REAL_MEASURE(${real(spec.draftAngleDeg)}))`));
-    }
+    const addDesc = (k: string, v: string) => items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('${k}',${unicodeNameText(v)})`));
+    const addVal = (k: string, v: number | undefined, allowZero = false) => {
+      if (v !== undefined && Number.isFinite(v) && (allowZero ? v >= 0 : v > 0)) {
+        items.push(add(`VALUE_REPRESENTATION_ITEM('${k}',REAL_MEASURE(${real(v)}))`));
+      }
+    };
+    const addAnyVal = (k: string, v: number | undefined) => {
+      if (v !== undefined && Number.isFinite(v)) {
+        items.push(add(`VALUE_REPRESENTATION_ITEM('${k}',REAL_MEASURE(${real(v)}))`));
+      }
+    };
+    const items: string[] = [];
+    addDesc('callout_kind', spec.kind);
+    addDesc('label', label);
+    if (spec.setupMode) addDesc('setup_mode', spec.setupMode);
+    if (spec.note) addDesc('note', spec.note);
+    addVal('ra_um', spec.raUm);
+    addVal('rz_um', spec.rzUm);
+    if (spec.machiningRequired !== undefined) addDesc('machining_required', spec.machiningRequired ? 'true' : 'false');
+    addVal('kerf_mm', spec.kerfMM, true);
+    if (spec.kerfSide) addDesc('kerf_side', spec.kerfSide);
+    if (spec.fitClass) addDesc('fit_class', spec.fitClass);
+    addVal('nominal_mm', spec.nominalMM);
+    addAnyVal('plus_tolerance_mm', spec.plusToleranceMM);
+    addAnyVal('minus_tolerance_mm', spec.minusToleranceMM);
+    if (spec.threadDesignation) addDesc('thread_designation', spec.threadDesignation);
+    addVal('draft_angle_deg', spec.draftAngleDeg);
     const pd = add(`PROPERTY_DEFINITION('manufacturing_callout',${labelText},${sa})`);
     const rep = add(`REPRESENTATION('manufacturing callout specification',(${items.join(',')}),${context})`);
     add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);

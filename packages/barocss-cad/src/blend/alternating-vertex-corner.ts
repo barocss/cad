@@ -1154,21 +1154,14 @@ export function tryBuildAlternatingCornerSolid(
                 const nxtTouches1 = nxtFaces.includes(st.f1Id);
                 const fg = ctx.geom(faceId);
                 if (fg.kind === 'plane') {
-                  if (curTouches0 && !nxtTouches0 && !nxtTouches1) {
-                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:0`, lineCurve(gid(`${id}.cl_${++lineSeq}`), cap.p0, origV), cap.p0, origV, `${id}.cleg0_${vId}`, edgeTol);
-                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, cap.p0, origV) });
-                    splitConcaveCaps.set(`${st.edge.id}:${vId}`, { cap, strip: st, origV, planeNormal: fg.n });
-                  } else if (nxtTouches0 && !curTouches0 && !curTouches1) {
-                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:0`, lineCurve(gid(`${id}.cl_${++lineSeq}`), origV, cap.p0), origV, cap.p0, `${id}.cleg0_${vId}`, edgeTol);
-                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, origV, cap.p0) });
-                    splitConcaveCaps.set(`${st.edge.id}:${vId}`, { cap, strip: st, origV, planeNormal: fg.n });
-                  } else if (curTouches1 && !nxtTouches0 && !nxtTouches1) {
-                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:1`, lineCurve(gid(`${id}.cl_${++lineSeq}`), cap.p1, origV), cap.p1, origV, `${id}.cleg1_${vId}`, edgeTol);
-                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, cap.p1, origV) });
-                    splitConcaveCaps.set(`${st.edge.id}:${vId}`, { cap, strip: st, origV, planeNormal: fg.n });
-                  } else if (nxtTouches1 && !curTouches0 && !curTouches1) {
-                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:1`, lineCurve(gid(`${id}.cl_${++lineSeq}`), origV, cap.p1), origV, cap.p1, `${id}.cleg1_${vId}`, edgeTol);
-                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, origV, cap.p1) });
+                  const idx = (!nxtTouches0 && !nxtTouches1) ? (curTouches0 ? 0 : curTouches1 ? 1 : -1)
+                    : (!curTouches0 && !curTouches1) ? (nxtTouches0 ? 0 : nxtTouches1 ? 1 : -1) : -1;
+                  if (idx >= 0) {
+                    const pCap = idx === 0 ? cap.p0 : cap.p1;
+                    const pA = (!nxtTouches0 && !nxtTouches1) ? pCap : origV;
+                    const pB = (!nxtTouches0 && !nxtTouches1) ? origV : pCap;
+                    const leg = ensureEdge(`freeCapLeg:${st.edge.id}:${vId}:${idx}`, lineCurve(gid(`${id}.cl_${++lineSeq}`), pA, pB), pA, pB, `${id}.cleg${idx}_${vId}`, edgeTol);
+                    newCoedges.push({ edge: leg.edge, sense: orientTo(leg.edge, pA, pB) });
                     splitConcaveCaps.set(`${st.edge.id}:${vId}`, { cap, strip: st, origV, planeNormal: fg.n });
                   }
                 }
