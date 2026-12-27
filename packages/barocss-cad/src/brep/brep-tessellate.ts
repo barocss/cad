@@ -599,6 +599,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         if (curvedRounds >= 2) continue;
         // (Its triangles on a boundary chord, tilted from the surface's normals at their corners by more than one step.)
         const cosTilt = Math.cos(Math.PI / 2 / perQuarter);
+        const cosBoundaryTwist = Math.cos(1.5 * Math.PI / 2 / perQuarter);
         for (let t = 0; t < tris.length; t++) {
           const tri = tris[t], a = tri[0], b = tri[1], c = tri[2];
           // Only triangles with at least two boundary vertices can have an edge in `segIndex`.
@@ -611,11 +612,38 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
           const l = Math.hypot(gx, gy, gz);
           const mx = na[0] + nb[0] + nc[0], my = na[1] + nb[1] + nc[1], mz = na[2] + nb[2] + nc[2];
           const lm = Math.hypot(mx, my, mz);
-          if (!(l > 0) || Math.abs(gx * mx + gy * my + gz * mz) / (l * lm) >= cosTilt) continue;
+          const facetTilted = l > 0 && Math.abs(gx * mx + gy * my + gz * mz) / (l * lm) < cosTilt;
+          // Also split straight boundary chords where the smooth surface normal twists beyond 1.5 steps
+          // (curved edges are already sampled by edgeParameters; un-split collinear straight loft edges —
+          // including degree > 1 NURBS straight segments — trigger 13-deep interior sliver cascades, #5628).
+          const isCollinearEdge = (id: string): boolean => {
+            const cps = edges.get(id)?.curve.controlPoints;
+            if (!cps || cps.length < 2) return false;
+            const p0 = cps[0], p1 = cps[cps.length - 1];
+            const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+            const l2 = dx * dx + dy * dy + dz * dz;
+            if (!(l2 > 1e-18)) return false;
+            const tolSq = 1e-10 * l2;
+            for (let k = 1; k < cps.length - 1; k++) {
+              const vx = cps[k][0] - p0[0], vy = cps[k][1] - p0[1], vz = cps[k][2] - p0[2];
+              const cx = vy * dz - vz * dy, cy = vz * dx - vx * dz, cz = vx * dy - vy * dx;
+              if (cx * cx + cy * cy + cz * cz > tolSq * l2) return false;
+            }
+            return true;
+          };
+          const edgeTwisted = (x: number, y: number): boolean => {
+            if (x >= boundary || y >= boundary) return false;
+            const nx = exact[x], ny = exact[y];
+            if (!nx || !ny || (nx[0] * ny[0] + nx[1] * ny[1] + nx[2] * ny[2]) >= cosBoundaryTwist) return false;
+            const hit = segIndex.get(segmentKey(pts[x], pts[y]));
+            return !!hit && isCollinearEdge(hit[0]);
+          };
+          if (!facetTilted && !edgeTwisted(a, b) && !edgeTwisted(b, c) && !edgeTwisted(c, a)) continue;
           for (let e = 0; e < 3; e++) {
             const x = e === 0 ? a : e === 1 ? b : c;
             const y = e === 0 ? b : e === 1 ? c : a;
             if (x >= boundary || y >= boundary) continue;
+            if (!facetTilted && !edgeTwisted(x, y)) continue;
             const hit = segIndex.get(segmentKey(pts[x], pts[y]));
             if (!hit) continue;
             (splits.get(hit[0]) ?? splits.set(hit[0], new Set()).get(hit[0])!).add(hit[1]);

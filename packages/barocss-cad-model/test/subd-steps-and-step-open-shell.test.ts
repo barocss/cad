@@ -17,7 +17,7 @@ import { updateSubdCage } from '../src/subd/cageProvenance';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 
-function openBoxDoc(steps?: 1 | 2): StudioDoc {
+function openBoxDoc(steps?: 1 | 2 | 3): StudioDoc {
   const full = boxCage(30, 24, 18, 1, [0, 0, 0]);
   return {
     ...emptyDoc(),
@@ -66,9 +66,27 @@ test('.bcad subd node defaults steps to 1 when omitted, preserves steps: 2 acros
   assert.ok((b2.subd?.maxDeviation ?? Infinity) < (b1.subd?.maxDeviation ?? 0) / 3, 'steps=2 reduces G1 cap deviation significantly');
   assert.equal(checkBrep(brep2, { strict: true }).valid, true);
 
-  const badDoc = { ...emptyDoc(), nodes: [{ id: 'n0', kind: 'subd', name: 'Bad', cage: boxCage(10, 10, 10, 1, [0, 0, 0]), steps: 3 }] };
+  const steps3Text = JSON.stringify(openBoxDoc(3));
+  const read3 = readStudioDoc(steps3Text);
+  assert.ok('doc' in read3, 'error' in read3 ? read3.error : '');
+  const s3Node = read3.doc.nodes[0];
+  assert.equal(s3Node.kind, 'subd');
+  assert.equal(s3Node.steps, 3);
+  const reencoded3 = readStudioDoc(JSON.stringify(read3.doc));
+  assert.ok('doc' in reencoded3);
+  assert.equal(reencoded3.doc.nodes[0].kind === 'subd' && reencoded3.doc.nodes[0].steps, 3);
+  const eval3 = evaluateDoc(reencoded3.doc, 0);
+  assert.ok(eval3.ok);
+  const b3 = eval3.bodies[0];
+  const brep3 = snapshotOf(reencoded3.doc).outputs[0].brep;
+  assert.equal(b3.subd?.steps, 3);
+  assert.ok(brep3.faces.length > brep2.faces.length, `steps=3 faces (${brep3.faces.length}) > steps=2 (${brep2.faces.length})`);
+  assert.ok((b3.subd?.maxDeviation ?? Infinity) < (b2.subd?.maxDeviation ?? 0) / 3, 'steps=3 reduces G1 cap deviation significantly');
+  assert.equal(checkBrep(brep3, { strict: true }).valid, true);
+
+  const badDoc = { ...emptyDoc(), nodes: [{ id: 'n0', kind: 'subd', name: 'Bad', cage: boxCage(10, 10, 10, 1, [0, 0, 0]), steps: 4 }] };
   const badRead = readStudioDoc(JSON.stringify(badDoc));
-  assert.ok('error' in badRead && /1 or 2/.test(badRead.error));
+  assert.ok('error' in badRead && /1, 2, or 3/.test(badRead.error));
 });
 
 test('editFields exposes SubD refinement steps toggle and updateSubdCage preserves steps: 2', () => {
@@ -79,7 +97,6 @@ test('editFields exposes SubD refinement steps toggle and updateSubdCage preserv
   assert.equal(stepsField.get(doc.nodes), '1');
 
   const promotedNodes = stepsField.set(doc.nodes, '2');
-  const promotedDoc: StudioDoc = { ...doc, nodes: promotedNodes };
   assert.equal(promotedNodes[0].kind === 'subd' && promotedNodes[0].steps, 2);
 
   // Cage edit must preserve steps: 2
@@ -91,22 +108,32 @@ test('editFields exposes SubD refinement steps toggle and updateSubdCage preserv
   });
   assert.equal(edited.steps, 2);
 
-  const demotedNodes = stepsField.set(promotedNodes, '1');
+  const promoted3Nodes = stepsField.set(promotedNodes, '3');
+  assert.equal(promoted3Nodes[0].kind === 'subd' && promoted3Nodes[0].steps, 3);
+  const subd3 = promoted3Nodes[0];
+  assert.equal(subd3.kind, 'subd');
+  const edited3 = updateSubdCage(subd3, {
+    ...subd3.cage,
+    positions: subd3.cage.positions.map((v, i) => (i % 3 === 2 ? v + 2 : v)),
+  });
+  assert.equal(edited3.steps, 3);
+
+  const demotedNodes = stepsField.set(promoted3Nodes, '1');
   assert.equal(demotedNodes[0].kind, 'subd');
   assert.equal(Object.hasOwn(demotedNodes[0], 'steps'), false, 'resetting steps to 1 keeps node minimal');
 });
 
-test('d1339-open-subd.bcad exports OPEN_SHELL STEP (at steps: 1 and steps: 2) and round-trips through importStep strictly', () => {
-  const raw = readFileSync(resolve(repoRoot, 'apps/cad-studio/test/fixtures/d1339-open-subd.bcad'), 'utf8');
+test('d1339-open-subd.bcad exports OPEN_SHELL STEP (at steps: 1, 2, and 3) and round-trips through importStep strictly', () => {
+  const raw = readFileSync(resolve(repoRoot, 'packages/barocss-cad/test/fixtures/d1339-open-subd.bcad'), 'utf8');
   const read = readStudioDoc(raw);
   assert.ok('doc' in read, 'error' in read ? read.error : '');
 
-  for (const steps of [1, 2] as const) {
+  for (const steps of [1, 2, 3] as const) {
     const doc: StudioDoc = steps === 1
       ? read.doc
       : {
           ...read.doc,
-          nodes: read.doc.nodes.map(n => (n.kind === 'subd' ? { ...n, steps: 2 } : n)),
+          nodes: read.doc.nodes.map(n => (n.kind === 'subd' ? { ...n, steps } : n)),
         };
     const ev = evaluateDoc(doc, 0);
     assert.ok(ev.ok);

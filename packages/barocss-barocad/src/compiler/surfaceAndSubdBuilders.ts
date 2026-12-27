@@ -491,11 +491,11 @@ export function tryEmitSurfaceOrSubdStatement(
     return true;
   }
 
-  // 7. subd_box <id> size=[w,d,h] [divs=<1..6>] [level=<1..2>] [at=...] [rot=...] [color=...] [material=...]
+  // 7. subd_box <id> size=[w,d,h] [divs=<1..6>] [level=<1..3>] [at=...] [rot=...] [color=...] [material=...]
   if (/^subd_box\b/i.test(text)) {
     const m = text.match(/^subd_box\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
     if (!m) {
-      throw new Error('subd_box requires syntax: subd_box <id> size=[w,d,h] [divs=<1..6>] [level=<1..2>]');
+      throw new Error('subd_box requires syntax: subd_box <id> size=[w,d,h] [divs=<1..6>] [level=<1..3>]');
     }
     const [, id, rest] = m;
     if (localBodies.has(id)) {
@@ -510,9 +510,9 @@ export function tryEmitSurfaceOrSubdStatement(
     }
     const levelRaw = kv.level ?? kv.steps;
     const level = levelRaw !== undefined ? evalScalarExpr(levelRaw, env, 'subd_box level') : 1;
-    if (!Number.isFinite(level) || !Number.isInteger(level) || level < 1 || level > 2) {
+    if (!Number.isFinite(level) || !Number.isInteger(level) || level < 1 || level > 3) {
       throw new Error(
-        `subd_box level must be 1 or 2 (@barocss/cad-model SubdNode.steps supports 1 | 2 only), got "${levelRaw}"`,
+        `subd_box level must be 1, 2, or 3, got "${levelRaw}"`,
       );
     }
     const cage = buildCenteredSubdBoxCage(w, d, h, divs);
@@ -520,7 +520,7 @@ export function tryEmitSurfaceOrSubdStatement(
       kind: 'subd',
       name: id,
       cage,
-      steps: level as 1 | 2,
+      steps: level as 1 | 2 | 3,
     };
     const subdIdx = ctx.pushNode(subdNode);
     const finalIdx = ctx.applyTransforms(

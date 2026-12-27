@@ -77,7 +77,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
         fail('INPUT', 'cage weightedCreases must list { edge: [a, b], sharpness >= 0 }');
       }
       const steps = f.steps;
-      if (steps !== undefined && steps !== 1 && steps !== 2) fail('INPUT', 'steps must be 1 or 2');
+      if (steps !== undefined && steps !== 1 && steps !== 2 && steps !== 3) fail('INPUT', 'steps must be 1, 2, or 3');
       const weighted = Array.isArray(weightedCreases) && weightedCreases.length > 0
         ? (weightedCreases as SemiSharpCrease[])
         : undefined;
