@@ -6,7 +6,7 @@ import type { BooleanTolerances } from '../numeric-policy.js';
 import { scale, sub, unit, cross, dot, len, addScaled, subScaled, dist2, neg, unitCross, lenSq, lineSeg2 } from '../core/vec3.js';
 import { Bvh3, Bvh2 } from '../core/bvh.js';
 import { type P3, to2, type GFace, to3, normalOut, type Nurbs, type Cylinder, TWO_PI } from './analytic-surface.js';
-import { facesOf, offSurface, buildFaceBvh, DegenerateRays, type Where, appendAll, _abP1, _abP0, _abP2, type FrozenFaceMeta, type Piece, type SourcedCut, type BooleanFaceSourceTrace, curve2, curve3Of, sourcesOfCluster, sourcesOfPiece, frozenFaceCache, type FrozenFace } from './boolean-geometry.js';
+import { facesOf, offSurface, buildFaceBvh, DegenerateRays, type Where, _abP1, _abP0, _abP2, type FrozenFaceMeta, type Piece, type SourcedCut, type BooleanFaceSourceTrace, curve2, curve3Of, sourcesOfCluster, sourcesOfPiece, frozenFaceCache, type FrozenFace } from './boolean-geometry.js';
 import { cachedBrepEntityMaps, isCertifiedBooleanBrep } from './brep-types-internal.js';
 import { indexFieldById, incMapCount } from '../core/kernel-ssot-utils.js';
 
@@ -121,11 +121,14 @@ export function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tols
     for (let hi = 0; hi < classifyHits.length; hi++) {
       const g = faces[classifyHits[hi]];
       const s = g.surf, hits: number[] = [];
+      let hitQs: XY[] | null = null;
       if (s.kind === 'plane') {
         const den = dot(s.n, dir); if (Math.abs(den) < 1e-9) { if (Math.abs(dot(s.n, sub(x, s.o))) <= curveSnapTol && locateInRegion(to2(g, x), g.region, curveSnapTol) !== 'out') bad = true; continue; }
         hits.push(dot(s.n, sub(s.o, x)) / den);
       } else if (s.kind === 'nurbs') {
-        const r = rayHits(s, g.region, x, dir, tols); if (r === null) { bad = true; break; } appendAll(hits, r);
+        const r = rayHits(s, g.region, x, dir, tols); if (r === null) { bad = true; break; }
+        hitQs = [];
+        for (let ri = 0; ri < r.length; ri++) { hits.push(r[ri].t); hitQs.push(r[ri].q); }
       } else {
         const w = sub(x, s.c), wp = subScaled(w, s.a, dot(w, s.a)), dp = subScaled(dir, s.a, dot(dir, s.a));
         const A = lenSq(dp), B = 2 * dot(wp, dp), C = lenSq(wp) - s.r * s.r;
@@ -134,10 +137,12 @@ export function classify(x: P3, normal: P3 | null, faces: readonly GFace[], tols
         if (disc < 1e-12 * B * B + 1e-18) { bad = true; continue; }
         hits.push((-B - Math.sqrt(disc)) / (2 * A), (-B + Math.sqrt(disc)) / (2 * A));
       }
-      for (const t of hits) {
+      for (let ki = 0; ki < hits.length; ki++) {
+        const t = hits[ki];
         if (t < -curveSnapTol) continue;
+        // Reuse the Newton-converged (u, v) on NURBS hits instead of re-projecting from 3D via nurbsParam.
         // (A hit outside the face's region box, by more than vertexMergeTol, is out of the region as locateInRegion reads it.)
-        const q = to2(g, addScaled(x, dir, t)), where = outsideRegionBox(g.region, q, vertexMergeTol) ? 'out' : locateInRegion(q, g.region, curveSnapTol);
+        const q = hitQs ? hitQs[ki] : to2(g, addScaled(x, dir, t)), where = outsideRegionBox(g.region, q, vertexMergeTol) ? 'out' : locateInRegion(q, g.region, curveSnapTol);
         // A hit at the origin only matters inside the face (outside it, the ray just starts on its plane).
         if (t <= curveSnapTol) { if (where !== 'out') bad = true; continue; }
         if (where === 'boundary') bad = true; else if (where === 'in') count++;
@@ -190,7 +195,7 @@ function macroBoxesOf(grid: readonly { readonly x: P3 }[]): Float64Array {
  * Ray parameters where x + t·dir meets a NURBS patch: candidate triangles of its grid, each refined by
  * Newton on (u, v, t). Null when a hit grazes the surface (degenerate ray).
  */
-function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTolerances): number[] | null {
+function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTolerances): { t: number; q: XY }[] | null {
   const { curveSnapTol, vertexMergeTol, solveTol } = tols;
   // (The patch lies in its control points' box: a ray that misses the box, widened, meets nothing.)
   if (rayMissesBox(s.hullMin, s.hullMax, x, dir, curveSnapTol)) return [];
@@ -223,7 +228,7 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
     }
     return false;
   };
-  const grid = s.grid, boxes = macroBoxesOf(grid), out: number[] = [];
+  const grid = s.grid, boxes = macroBoxesOf(grid), out: { t: number; q: XY }[] = [];
   const x0 = x[0], x1 = x[1], x2 = x[2];
   const dx = dir[0], dy = dir[1], dz = dir[2];
   const hasDx = Math.abs(dx) >= 1e-300, hasDy = Math.abs(dy) >= 1e-300, hasDz = Math.abs(dz) >= 1e-300;
@@ -312,8 +317,8 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
       if (Math.hypot(f0, f1, f2) < solveTolerance) { ok = true; break; }
     }
     if (!ok || pu < uMin - 1e-9 || pu > uMax + 1e-9 || pv < vMin - 1e-9 || pv > vMax + 1e-9) return true;
-    for (let k = 0; k < out.length; k++) if (Math.abs(out[k] - t) <= curveSnapTol) return true;
-    out.push(t);
+    for (let k = 0; k < out.length; k++) if (Math.abs(out[k].t - t) <= curveSnapTol) return true;
+    out.push({ t, q: [pu * s.ku, pv * s.kv] });
     return true;
   };
 

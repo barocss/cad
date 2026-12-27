@@ -8,13 +8,13 @@
 // tolerance. Refused by name: a face curving more tightly than the wall (`OFFSET_FOLDS`), a wall meeting another part of
 // the body (`WALL_TOO_THIN`), a fit that does not reach the target (`APPROX_TOLERANCE_NOT_MET`), a body this is not for.
 export { offsetSurface } from './offset-surface.js';
-import { assertBrepShape, BrepError, buildBrep, isFacetFace, lineCurve, nurbsOf, type Brep, type BrepFace, brepEdgeMaps, flipSense, brepInput, brepGeometry, senseSign, isForward, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { assertBrepShape, buildBrep, isFacetFace, lineCurve, nurbsOf, type Brep, type BrepFace, brepEdgeMaps, flipSense, brepInput, brepGeometry, senseSign, isForward, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { basis, bsplineBasisDersAtSpan, curveDomain, curveEvaluator, evaluateCurve, findSpan as findSpanCore, surfaceDomain, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { tessellateBrepWithParameters } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, lerp, unitCross, dir3, div3, solveDenseLinearMulti, neg, reject3, clone3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, unitCross, dir3, div3, solveDenseLinearMulti, neg, reject3, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexById, indexFieldById, appendToMapArray, addToMapSet, incMapCount } from '../core/kernel-ssot-utils.js';
 
@@ -309,14 +309,18 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
       ...exacts.filter(X => X.cone && X.cone.out < 0).map(X => X.cone!.minPrincipalR),
     ),
   ) : 0;
-  // Each face's grid of cells, fitted within the target; a slab's two sheets on one grid (each refitted on the other's).
+  // Each face's grid of cells, fitted within the target; a slab's two sheets on one grid (each refitted only when its grid changes).
+  const sameGrid = (a: { readonly cu: readonly number[]; readonly cv: readonly number[] }, b: { readonly cu: readonly number[]; readonly cv: readonly number[] }) =>
+    a.cu.length === b.cu.length && a.cv.length === b.cv.length
+    && a.cu.every((x, k) => x === b.cu[k]) && a.cv.every((x, k) => x === b.cv[k]);
   let fits = faces.map(F => fitFace(F, t, target)), outs: FaceFit[] = [];
   if (slab) for (let round = 0; ; round++) {
-    const fitsNow = fits, outsNow = faces.map((F, i) => fitFace(F, -reach, target, fitsNow[i]));
+    const fitsNow = fits, prevOuts = outs;
+    const outsNow = faces.map((F, i) => prevOuts[i] && sameGrid(prevOuts[i], fitsNow[i]) ? prevOuts[i] : fitFace(F, -reach, target, fitsNow[i]));
     outs = outsNow;
     if (outsNow.every((o, i) => o.cu.length === fitsNow[i].cu.length && o.cv.length === fitsNow[i].cv.length)) break;
     if (round === 4) refuse('[APPROX_TOLERANCE_NOT_MET] a slab\'s two sheets do not settle on one grid of cells');
-    fits = faces.map((F, i) => fitFace(F, t, target, outsNow[i]));
+    fits = faces.map((F, i) => sameGrid(fitsNow[i], outsNow[i]) ? fitsNow[i] : fitFace(F, t, target, outsNow[i]));
   }
   thinCheck(body, faces, fits, t, slab ? [] : body.faces.filter(opened).map(f => patchOf(f, size)), exacts);
   // ---- Topology: the body's, its edges split where a face's grid line meets them ----
@@ -1006,10 +1010,11 @@ function isCollapsedSide(F: Patch, side: 0 | 1 | 2 | 3, size: number): boolean {
   }
   return true;
 }
-/** Evaluate outward unit normal at (u, v), using exact L'Hôpital second-derivative limits at surface poles. */
-function normalUnitAt(F: Patch, u: number, v: number): Point {
+/** Evaluate the surface point and outward unit normal at (u, v) in a single derivative pass (exact L'Hôpital limit at poles). */
+function evalPointAndNormal(F: Patch, u: number, v: number, outPt: Point | null, outN: Point): void {
   const d = F.d2;
   d.at(u, v, 1);
+  if (outPt) { outPt[0] = d.P[0]; outPt[1] = d.P[1]; outPt[2] = d.P[2]; }
   let n = cross3(d.Su, d.Sv), l = len(n);
   const suL = len(d.Su), svL = len(d.Sv);
   const scaleRef = Math.max(1e-12, suL * svL, suL, svL);
@@ -1039,13 +1044,27 @@ function normalUnitAt(F: Patch, u: number, v: number): Point {
   }
   const signed = l * F.sense;
   if (!(Math.abs(signed) > 1e-300)) refuse(`face ${F.name} has no normal at (${u}, ${v})`);
-  return div3(n, signed);
+  const inv = 1 / signed;
+  outN[0] = n[0] * inv; outN[1] = n[1] * inv; outN[2] = n[2] * inv;
+}
+function normalUnitAt(F: Patch, u: number, v: number): Point {
+  const n: Point = [0, 0, 0];
+  evalPointAndNormal(F, u, v, null, n);
+  return n;
+}
+const _tmpPt: Point = [0, 0, 0];
+const _tmpN: Point = [0, 0, 0];
+function offsetPointInto(F: Patch, t: number, u: number, v: number, out: Point): void {
+  evalPointAndNormal(F, u, v, _tmpPt, _tmpN);
+  out[0] = _tmpPt[0] - t * _tmpN[0];
+  out[1] = _tmpPt[1] - t * _tmpN[1];
+  out[2] = _tmpPt[2] - t * _tmpN[2];
 }
 /** The point t inside the face at (u, v), along its outward normal (with exact inward limit at surface poles). */
 function offsetPoint(F: Patch, t: number, u: number, v: number): Point {
-  const p = F.at(u, v);
-  const n = normalUnitAt(F, u, v);
-  return [p[0] - t * n[0], p[1] - t * n[1], p[2] - t * n[2]];
+  const out: Point = [0, 0, 0];
+  offsetPointInto(F, t, u, v, out);
+  return out;
 }
 /** The outward unit normal of the face at (u, v). */
 function normalOf(F: Patch, u: number, v: number): Point {
@@ -1263,11 +1282,39 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
     if (P[p + 2] < gz0) gz0 = P[p + 2]; if (P[p + 2] > gz1) gz1 = P[p + 2];
   }
   const meshSpan = Math.max(1e-3, gx1 - gx0, gy1 - gy0, gz1 - gz0);
-  const h = Math.max(t, meshSpan / 32), grid = new Map<string, number[]>();
-  for (let i = 0; i < I.length / 3; i++) {
-    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-    for (let k = 0; k < 3; k++) { const q = 3 * I[3 * i + k]; x0 = Math.min(x0, P[q]); x1 = Math.max(x1, P[q]); y0 = Math.min(y0, P[q + 1]); y1 = Math.max(y1, P[q + 1]); z0 = Math.min(z0, P[q + 2]); z1 = Math.max(z1, P[q + 2]); }
-    for (let a = Math.floor(x0 / h); a <= Math.floor(x1 / h); a++) for (let b = Math.floor(y0 / h); b <= Math.floor(y1 / h); b++) for (let c = Math.floor(z0 / h); c <= Math.floor(z1 / h); c++) { const key = `${a},${b},${c}`, list = grid.get(key); if (list) list.push(i); else grid.set(key, [i]); }
+  const h = Math.max(t, meshSpan / 32), nTri = I.length / 3;
+  const ox = Math.floor(gx0 / h), oy = Math.floor(gy0 / h), oz = Math.floor(gz0 / h);
+  const nx = Math.floor(gx1 / h) - ox + 1, ny = Math.floor(gy1 / h) - oy + 1, nz = Math.floor(gz1 / h) - oz + 1;
+  const useFlatGrid = nx > 0 && ny > 0 && nz > 0 && nx * ny * nz <= 131072;
+  const flatGrid: (number[] | undefined)[] | null = useFlatGrid ? new Array<number[] | undefined>(nx * ny * nz) : null;
+  const sparseGrid: Map<string, number[]> | null = useFlatGrid ? null : new Map<string, number[]>();
+  const nyz = ny * nz;
+  for (let i = 0; i < nTri; i++) {
+    const q0 = 3 * I[3 * i], q1 = 3 * I[3 * i + 1], q2 = 3 * I[3 * i + 2];
+    const x0 = Math.min(P[q0], P[q1], P[q2]), x1 = Math.max(P[q0], P[q1], P[q2]);
+    const y0 = Math.min(P[q0 + 1], P[q1 + 1], P[q2 + 1]), y1 = Math.max(P[q0 + 1], P[q1 + 1], P[q2 + 1]);
+    const z0 = Math.min(P[q0 + 2], P[q1 + 2], P[q2 + 2]), z1 = Math.max(P[q0 + 2], P[q1 + 2], P[q2 + 2]);
+    const ax0 = Math.floor(x0 / h), ax1 = Math.floor(x1 / h);
+    const by0 = Math.floor(y0 / h), by1 = Math.floor(y1 / h);
+    const cz0 = Math.floor(z0 / h), cz1 = Math.floor(z1 / h);
+    if (flatGrid) {
+      for (let a = ax0; a <= ax1; a++) {
+        const ao = (a - ox) * nyz;
+        for (let b = by0; b <= by1; b++) {
+          const bo = ao + (b - oy) * nz - oz;
+          for (let c = cz0; c <= cz1; c++) {
+            const idx = bo + c;
+            const list = flatGrid[idx];
+            if (list) list.push(i); else flatGrid[idx] = [i];
+          }
+        }
+      }
+    } else {
+      for (let a = ax0; a <= ax1; a++) for (let b = by0; b <= by1; b++) for (let c = cz0; c <= cz1; c++) {
+        const key = `${a},${b},${c}`, list = sparseGrid!.get(key);
+        if (list) list.push(i); else sparseGrid!.set(key, [i]);
+      }
+    }
   }
   // Track face-to-face shared-edge adjacency for (a) opened-face rim overhang (#4316) and
   // (b) right/obtuse convex sharp corners between kept faces whose inward offsets naturally approach 0 mm at the corner (#5287).
@@ -1294,9 +1341,15 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
     for (const list of edgeFaces.values()) if (list.length >= 2) for (const a of list) if (openedOf.has(a)) for (const b of list) if (b !== a) addToMapSet(openedAdjacent, a, b);
     for (const vf of vertFaces.values()) if (vf.size >= 2) for (const a of vf) for (const b of vf) if (b !== a) addToMapSet(keptAdjacent, a, b);
   }
-  // The offset points to check: the cells' interpolation points; an exact face's tessellation points, mapped.
-  const samples: { faceId: string; name: string; q: Point; p?: Point }[] = [];
-  faces.forEach((F, fi) => { for (const row of fits[fi].cells) for (const cell of row) for (const q of cell.samples) samples.push({ faceId: F.face.id, name: F.name, q }); });
+  // The offset points to check: the cells' interpolation points (with source normals); an exact face's tessellation points, mapped.
+  const samples: { faceId: string; name: string; q: Point; p?: Point; n?: Point }[] = [];
+  faces.forEach((F, fi) => {
+    for (const row of fits[fi].cells) for (const cell of row) {
+      for (let si = 0; si < cell.samples.length; si++) {
+        samples.push({ faceId: F.face.id, name: F.name, q: cell.samples[si], n: cell.normals[si] });
+      }
+    }
+  });
   for (const mf of mesh.faces) {
     const X = exactOfFace.get(mf.faceId);
     if (X) for (let j = 0; j < mf.vertexCount; j++) {
@@ -1307,75 +1360,125 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
   }
   // (The tessellation's chord on a cylinder: a foot within it of a triangle lies on that face.)
   const chord = 2e-3 * Math.max(t, ...exacts.map(X => X.cylinder?.r ?? 0));
+  const hitThresh = t * (1 - 1e-3), seenStamp = new Int32Array(nTri);
+  let stamp = 0;
   {
-    for (const { faceId: Fid, name: Fname, p: srcP, q } of samples) {
-      const seen = new Set<number>(), cx = Math.floor(q[0] / h), cy = Math.floor(q[1] / h), cz = Math.floor(q[2] / h);
-      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) for (const i of grid.get(`${cx + a},${cy + b},${cz + c}`) ?? []) {
-        if (seen.has(i)) continue; seen.add(i);
-        if (!(triangleDistance(P, I, i, q) < t * (1 - 1e-3))) continue;
-        // The face's own surface there: the nearest point from the triangle's parameters.
-        const mf = mesh.faces[faceOfTri[i]], G = patchOfFace.get(mf.faceId), j0 = I[3 * i], X = exactOfFace.get(mf.faceId);
-        if (X) {
-          // An exact face: the foot of q on its surface, if that lies on this triangle (else another triangle's foot decides).
-          if (X.face.id === Fid) continue;
-          const foot = exactFoot(X, q);
-          if (triangleDistance(P, I, i, foot) > chord) continue;
-          if (keptAdjacent.get(Fid)?.has(X.face.id) && srcP) {
-            const nF = (() => { const dv = sub(srcP, q), l = len(dv); return l > 1e-12 ? div3(dv, l) : null; })();
-            if (nF && dot(nF, exactNormal(X, foot)) >= -1e-6) continue;
-          }
-          const d = dist(q, foot);
-          if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${X.name}: the body is thinner than twice the wall there`);
-          continue;
+    const visitTri = (i: number, Fid: string, Fname: string, srcP: Point | undefined, srcN: Point | undefined, q: Point): void => {
+      if (seenStamp[i] === stamp) return;
+      seenStamp[i] = stamp;
+      if (!(triangleDistanceScalar(P, I, i, q[0], q[1], q[2]) < hitThresh)) return;
+      // The face's own surface there: the nearest point from the triangle's parameters.
+      const mf = mesh.faces[faceOfTri[i]], G = patchOfFace.get(mf.faceId), j0 = I[3 * i], X = exactOfFace.get(mf.faceId);
+      if (X) {
+        // An exact face: the foot of q on its surface, if that lies on this triangle (else another triangle's foot decides).
+        if (X.face.id === Fid) return;
+        const foot = exactFoot(X, q);
+        if (triangleDistanceScalar(P, I, i, foot[0], foot[1], foot[2]) > chord) return;
+        if (keptAdjacent.get(Fid)?.has(X.face.id) && srcP) {
+          const nF = (() => { const dv = sub(srcP, q), l = len(dv); return l > 1e-12 ? div3(dv, l) : null; })();
+          if (nF && dot(nF, exactNormal(X, foot)) >= -1e-6) return;
         }
-        if (!G) {
-          // An opened face is no wall: the wall may come near it (what is between runs out through the opening), not cross it.
-          // (A face neither kept nor opened — another region's, in a slab — is not this check's: the slabs' union takes it.)
-          const O = openedOf.get(mf.faceId);
-          if (!O) continue;
-          const [u, v] = nearestOn(O, q, uvOf[2 * j0], uvOf[2 * j0 + 1]), oPt = O.at(u, v), r = sub(q, oPt), nO = normalOf(O, u, v);
-          const past = dot(r, nO);
-          if (past > 1e-6 * t) {
-            // A side face adjacent to opened face O meeting it at an obtuse angle 90° + θ (e.g. drafted housing wall
-            // or drafted corner fillet) has its untrimmed inward offset q = p − t·nF naturally overhang past O by up to
-            // t·sin(θ) along the rim strip before the cavity is clipped by O's opening (#4316).
-            if (openedAdjacent.get(O.face.id)?.has(Fid)) {
-              const Fpatch = patchOfFace.get(Fid);
-              const nF = srcP
-                ? (() => { const d = sub(srcP, q), l = len(d); return l > 1e-12 ? (div3(d, l) as Point) : null; })()
-                : (Fpatch ? (() => { const [fu, fv] = nearestOn(Fpatch, q, (Fpatch.U[0] + Fpatch.U[1]) / 2, (Fpatch.V[0] + Fpatch.V[1]) / 2); return normalOf(Fpatch, fu, fv); })() : null);
-              if (nF) {
-                const sinTheta = -dot(nF, nO);
-                if (sinTheta > 1e-6 && sinTheta < 0.95 && past <= t * sinTheta + 1e-5 * t) continue;
-              }
+        const d = dist(q, foot);
+        if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${X.name}: the body is thinner than twice the wall there`);
+        return;
+      }
+      if (!G) {
+        // An opened face is no wall: the wall may come near it (what is between runs out through the opening), not cross it.
+        // (A face neither kept nor opened — another region's, in a slab — is not this check's: the slabs' union takes it.)
+        const O = openedOf.get(mf.faceId);
+        if (!O) return;
+        const [u, v] = nearestOn(O, q, uvOf[2 * j0], uvOf[2 * j0 + 1]), oPt = O.at(u, v), r = sub(q, oPt), nO = normalOf(O, u, v);
+        const past = dot(r, nO);
+        if (past > 1e-6 * t) {
+          // A side face adjacent to opened face O meeting it at an obtuse angle 90° + θ (e.g. drafted housing wall
+          // or drafted corner fillet) has its untrimmed inward offset q = p − t·nF naturally overhang past O by up to
+          // t·sin(θ) along the rim strip before the cavity is clipped by O's opening (#4316).
+          if (openedAdjacent.get(O.face.id)?.has(Fid)) {
+            const Fpatch = patchOfFace.get(Fid);
+            const nF = srcP
+              ? (() => { const d = sub(srcP, q), l = len(d); return l > 1e-12 ? (div3(d, l) as Point) : null; })()
+              : (Fpatch ? (() => { const [fu, fv] = nearestOn(Fpatch, q, (Fpatch.U[0] + Fpatch.U[1]) / 2, (Fpatch.V[0] + Fpatch.V[1]) / 2); return normalOf(Fpatch, fu, fv); })() : null);
+            if (nF) {
+              const sinTheta = -dot(nF, nO);
+              if (sinTheta > 1e-6 && sinTheta < 0.95 && past <= t * sinTheta + 1e-5 * t) return;
             }
-            refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} runs out through the opened face ${O.name}, ${+len(r).toPrecision(6)} mm past it: the body is thinner than the wall there`);
           }
-          continue;
+          refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} runs out through the opened face ${O.name}, ${+len(r).toPrecision(6)} mm past it: the body is thinner than the wall there`);
         }
-        const d = surfaceDistance(G, q, uvOf[2 * j0], uvOf[2 * j0 + 1]);
-        if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${G.name}: the body is thinner than twice the wall there`);
+        return;
+      }
+      if (G.face.id === Fid && srcN) {
+        // Same sheet: skip local chord triangles already cleared by foldCheck, while still checking
+        // self-facing folds (where the triangle normal turns away from the sample normal).
+        const ia = 3 * I[3 * i], ib = 3 * I[3 * i + 1], ic = 3 * I[3 * i + 2];
+        const abx = P[ib] - P[ia], aby = P[ib + 1] - P[ia + 1], abz = P[ib + 2] - P[ia + 2];
+        const acx = P[ic] - P[ia], acy = P[ic + 1] - P[ia + 1], acz = P[ic + 2] - P[ia + 2];
+        const nxT = aby * acz - abz * acy, nyT = abz * acx - abx * acz, nzT = abx * acy - aby * acx;
+        const nlT = Math.hypot(nxT, nyT, nzT);
+        if (nlT > 1e-30 && (nxT * srcN[0] + nyT * srcN[1] + nzT * srcN[2]) > 0.2 * nlT) return;
+      }
+      const d = surfaceDistance(G, q, uvOf[2 * j0], uvOf[2 * j0 + 1]);
+      if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${G.name}: the body is thinner than twice the wall there`);
+    };
+    for (const { faceId: Fid, name: Fname, p: srcP, n: srcN, q } of samples) {
+      stamp++;
+      const cx = Math.floor(q[0] / h), cy = Math.floor(q[1] / h), cz = Math.floor(q[2] / h);
+      if (flatGrid) {
+        const ax0 = Math.max(0, cx - 1 - ox), ax1 = Math.min(nx - 1, cx + 1 - ox);
+        const by0 = Math.max(0, cy - 1 - oy), by1 = Math.min(ny - 1, cy + 1 - oy);
+        const cz0 = Math.max(0, cz - 1 - oz), cz1 = Math.min(nz - 1, cz + 1 - oz);
+        for (let a = ax0; a <= ax1; a++) {
+          const ao = a * nyz;
+          for (let b = by0; b <= by1; b++) {
+            const bo = ao + b * nz;
+            for (let c = cz0; c <= cz1; c++) {
+              const list = flatGrid[bo + c];
+              if (!list) continue;
+              for (let li = 0; li < list.length; li++) visitTri(list[li], Fid, Fname, srcP, srcN, q);
+            }
+          }
+        }
+      } else {
+        for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+          const list = sparseGrid!.get(`${cx + a},${cy + b},${cz + c}`);
+          if (!list) continue;
+          for (let li = 0; li < list.length; li++) visitTri(list[li], Fid, Fname, srcP, srcN, q);
+        }
       }
     }
   }
 }
-function triangleDistance(P: ArrayLike<number>, I: ArrayLike<number>, i: number, q: Point): number {
-  const a: Point = [P[3 * I[3 * i]], P[3 * I[3 * i] + 1], P[3 * I[3 * i] + 2]], b: Point = [P[3 * I[3 * i + 1]], P[3 * I[3 * i + 1] + 1], P[3 * I[3 * i + 1] + 2]], c: Point = [P[3 * I[3 * i + 2]], P[3 * I[3 * i + 2] + 1], P[3 * I[3 * i + 2] + 2]];
-  // (Ericson's closest point on a triangle.)
-  const ab = sub(b, a), ac = sub(c, a), ap = sub(q, a), d1 = dot(ab, ap), d2 = dot(ac, ap);
-  if (d1 <= 0 && d2 <= 0) return len(ap);
-  const bp = sub(q, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
-  if (d3 >= 0 && d4 <= d3) return len(bp);
+function triangleDistanceScalar(P: ArrayLike<number>, I: ArrayLike<number>, i: number, qx: number, qy: number, qz: number): number {
+  const ia = 3 * I[3 * i], ib = 3 * I[3 * i + 1], ic = 3 * I[3 * i + 2];
+  const ax = P[ia], ay = P[ia + 1], az = P[ia + 2];
+  const abx = P[ib] - ax, aby = P[ib + 1] - ay, abz = P[ib + 2] - az;
+  const acx = P[ic] - ax, acy = P[ic + 1] - ay, acz = P[ic + 2] - az;
+  const apx = qx - ax, apy = qy - ay, apz = qz - az;
+  const d1 = abx * apx + aby * apy + abz * apz, d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return Math.hypot(apx, apy, apz);
+  const bpx = qx - P[ib], bpy = qy - P[ib + 1], bpz = qz - P[ib + 2];
+  const d3 = abx * bpx + aby * bpy + abz * bpz, d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return Math.hypot(bpx, bpy, bpz);
   const vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const w = d1 / (d1 - d3); return dist(q, [a[0] + ab[0] * w, a[1] + ab[1] * w, a[2] + ab[2] * w]); }
-  const cp = sub(q, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
-  if (d6 >= 0 && d5 <= d6) return len(cp);
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const w = d1 / (d1 - d3);
+    return Math.hypot(apx - abx * w, apy - aby * w, apz - abz * w);
+  }
+  const cpx = qx - P[ic], cpy = qy - P[ic + 1], cpz = qz - P[ic + 2];
+  const d5 = abx * cpx + aby * cpy + abz * cpz, d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return Math.hypot(cpx, cpy, cpz);
   const vb = d5 * d2 - d1 * d6;
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return dist(q, [a[0] + ac[0] * w, a[1] + ac[1] * w, a[2] + ac[2] * w]); }
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    return Math.hypot(apx - acx * w, apy - acy * w, apz - acz * w);
+  }
   const va = d3 * d6 - d5 * d4;
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return dist(q, lerp(b, c, w)); }
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    return Math.hypot(bpx - (P[ic] - P[ib]) * w, bpy - (P[ic + 1] - P[ib + 1]) * w, bpz - (P[ic + 2] - P[ib + 2]) * w);
+  }
   const den = 1 / (va + vb + vc), v = vb * den, w = vc * den;
-  return dist(q, [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w]);
+  return Math.hypot(apx - abx * v - acx * w, apy - aby * v - acy * w, apz - abz * v - acz * w);
 }
 /** The distance from q to the face's surface, by Newton from (u, v) (kept in the domain). */
 function surfaceDistance(F: Patch, q: Point, u0: number, v0: number): number { const [u, v] = nearestOn(F, q, u0, v0); return dist(F.at(u, v), q); }
@@ -1395,8 +1498,8 @@ function nearestOn(F: Patch, q: Point, u0: number, v0: number): [number, number]
 
 // ---- Fitting ----
 
-/** A fitted cell: its surface, the points it interpolates (offset points), and its boundary as a curve. */
-interface Cell { readonly surface: Surface; readonly samples: readonly Point[]; readonly deviation: number; iso(axis: 'u' | 'v', end: 0 | 1): Curve }
+/** A fitted cell: its surface, the points it interpolates (offset points) with source normals, and its boundary as a curve. */
+interface Cell { readonly surface: Surface; readonly samples: readonly Point[]; readonly normals: readonly Point[]; readonly deviation: number; iso(axis: 'u' | 'v', end: 0 | 1): Curve }
 interface FaceFit { readonly cu: number[]; readonly cv: number[]; readonly cells: Cell[][]; readonly deviation: number }
 
 /** A cubic knot vector on [a, b]: the face's knots inside it, each once more (C⁰ at most), each span cut in r. */
@@ -1430,16 +1533,56 @@ function interpolate(K: number[], rows: readonly (readonly Point[])[]): Point[][
   return solved!.map(r => Array.from({ length: m }, (_, j) => [r[3 * j], r[3 * j + 1], r[3 * j + 2]] as Point));
 }
 /** The cell [a, b] × [c, d] of the face's offset, interpolated at the Greville points of (KU, KV); its deviation on a grid between them. */
-function fitCell(F: Patch, t: number, KU: number[], KV: number[], id: string): Cell {
-  const gu = greville(KU), gv = greville(KV), pts = gu.map(u => gv.map(v => offsetPoint(F, t, u, v)));
+function fitCell(F: Patch, t: number, KU: number[], KV: number[], id: string, earlyExitTarget?: number): Cell {
+  const gu = greville(KU), gv = greville(KV);
+  const normals: Point[] = [];
+  const pts = gu.map(u => gv.map(v => {
+    const n: Point = [0, 0, 0], pt: Point = [0, 0, 0];
+    evalPointAndNormal(F, u, v, pt, n);
+    normals.push(n);
+    return [pt[0] - t * n[0], pt[1] - t * n[1], pt[2] - t * n[2]] as Point;
+  }));
   const a = interpolate(KU, pts), b = interpolate(KV, gv.map((_, j) => a.map(r => r[j]))), cp = a.map((_, i) => b.map(r => r[i]));
   const surface: Surface = makeSurface(id, 3, 3, KU, KV, cp, cp.map(r => r.map(() => 1)));
   // Measured between the interpolation points (where the error is largest) and at the spans' quarters.
+  // Precompute cubic B-spline bases along u and v once and evaluate the non-rational tensor product inline.
   const mu = between(gu), mv = between(gv);
-  let deviation = 0;
-  const cellAt = surfaceEvaluator(surface);
-  for (const u of mu) for (const v of mv) deviation = Math.max(deviation, dist(offsetPoint(F, t, u, v), cellAt(u, v)));
-  return { surface, samples: pts.flat(), deviation, iso: (axis, end) => isoCurve(surface, axis, end, `${id}_${axis}${end}`) };
+  const prepBasis = (K: number[], n: number, xs: number[]) => {
+    const starts = new Int32Array(xs.length), vals = new Float64Array(xs.length * 4);
+    for (let i = 0; i < xs.length; i++) {
+      const b = basis(K, 3, n, xs[i]);
+      starts[i] = b.start; vals.set(b.values, i * 4);
+    }
+    return [starts, vals] as const;
+  };
+  const [startU, buVals] = prepBasis(KU, cp.length, mu);
+  const [startV, bvVals] = prepBasis(KV, cp[0].length, mv);
+  const exitD2 = earlyExitTarget !== undefined ? earlyExitTarget * earlyExitTarget : Infinity;
+  let maxD2 = 0;
+  const offPt: Point = [0, 0, 0];
+  outer: for (let i = 0; i < mu.length; i++) {
+    const u = mu[i], su = startU[i], bo = i * 4;
+    for (let j = 0; j < mv.length; j++) {
+      const sv = startV[j], vo = j * 4;
+      let cx = 0, cy = 0, cz = 0;
+      for (let a = 0; a < 4; a++) {
+        const row = cp[su + a], bua = buVals[bo + a];
+        for (let b = 0; b < 4; b++) {
+          const w = bua * bvVals[vo + b], p = row[sv + b];
+          cx += w * p[0]; cy += w * p[1]; cz += w * p[2];
+        }
+      }
+      offsetPointInto(F, t, u, mv[j], offPt);
+      const dx = offPt[0] - cx, dy = offPt[1] - cy, dz = offPt[2] - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > maxD2) {
+        maxD2 = d2;
+        if (maxD2 > exitD2) break outer;
+      }
+    }
+  }
+  const deviation = Math.sqrt(maxD2);
+  return { surface, samples: pts.flat(), normals, deviation, iso: (axis, end) => isoCurve(surface, axis, end, `${id}_${axis}${end}`) };
 }
 /** Parameters between consecutive ones, and a quarter in from each. */
 function between(g: readonly number[]): number[] {
@@ -1477,14 +1620,15 @@ function fitFace(F: Patch, t: number, target: number, start?: { readonly cu: rea
     for (let i = 0; i + 1 < cu.length; i++) {
       const col: Cell[] = [];
       for (let j = 0; j + 1 < cv.length; j++) {
+        const cid = ident(`${F.face.id}_c${i}_${j}`);
         let best: Cell | null = null;
         for (let r = 2; ; r++) {
           const KU = cellKnots(F.ku, cu[i], cu[i + 1], r), KV = cellKnots(F.kv, cv[j], cv[j + 1], r);
           if (poles(KU) > MAX_POLES || poles(KV) > MAX_POLES) break;
-          best = fitCell(F, t, KU, KV, ident(`${F.face.id}_c${i}_${j}`));
+          best = fitCell(F, t, KU, KV, cid, target);
           if (best.deviation <= target) break;
         }
-        if (!best) best = fitCell(F, t, cellKnots(F.ku, cu[i], cu[i + 1], 1), cellKnots(F.kv, cv[j], cv[j + 1], 1), ident(`${F.face.id}_c${i}_${j}`));
+        if (!best) best = fitCell(F, t, cellKnots(F.ku, cu[i], cu[i + 1], 1), cellKnots(F.kv, cv[j], cv[j + 1], 1), cid);
         if (best.deviation > target) worse.push([i, j]);
         deviation = Math.max(deviation, best.deviation); col.push(best);
       }

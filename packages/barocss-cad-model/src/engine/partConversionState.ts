@@ -6,7 +6,7 @@ import type { BendTable, CadPartFeature, CadPartFrameOverride, CadPartNameSignat
 import type { Sig } from './references';
 import { dimNumber, dimParameterNames, formatDim, isDimLinear, resolveDimTree, type DocPlane, type Dim, type BodyRef, type FrameOverride, type InlineSection, type MemberSection, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
 import { bodyKeyFor, featureId, isAssemblyCut, nodeIndexOf, serialOf } from '../doc/ids';
-import { unwrapTransformNodeIndex } from '../doc/graph';
+import { unwrapSolidTransformNodeIndex, unwrapTransformNodeIndex } from '../doc/graph';
 import type { StudioRingRow } from './rings';
 import { rotationSteps } from './placement';
 import { refusal } from './refusal';
@@ -149,7 +149,8 @@ export const bodyKeyOf = (outputId: string, nodes?: readonly ModelNode[]) => {
   if (!(k >= 0)) return outputId;
   // (An assembly cut's difference is the body it cuts: the key that body has, engine/ids.ts.)
   if (nodes && m[2] === undefined && isAssemblyCut(nodes[i])) return bodyKeyFor(nodes, i);
-  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'unstitch-surface' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame' || nodes?.[i]?.kind === 'linear-pattern' || nodes?.[i]?.kind === 'curve-body-pattern' || nodes?.[i]?.kind === 'tab-and-slot' || nodes?.[i]?.kind === 'finger-joint')) return `b${k}_part${m[2]}`;
+  const originKind = nodes && i >= 0 ? nodes[unwrapSolidTransformNodeIndex(nodes, i)]?.kind : nodes?.[i]?.kind;
+  if (m[2] !== undefined && (originKind === 'import' || originKind === 'separate' || originKind === 'unstitch-surface' || originKind === 'mesh' || originKind === 'frame' || originKind === 'linear-pattern' || originKind === 'curve-body-pattern' || originKind === 'tab-and-slot' || originKind === 'finger-joint')) return `b${k}_part${m[2]}`;
   return m[2] === undefined ? `b${k}` : `b${k}_${m[2] === '0' ? 'negative' : 'positive'}`;
 };
 

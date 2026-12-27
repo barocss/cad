@@ -6640,6 +6640,90 @@ test('Assembly clearance & interference: clearance()/interference() check querie
     }
   }
 
+  // (c2) Multi-member frame inside part: placed with non-zero at= / rot=, top-level at=, and dual-instance cache reuse
+  const placedFrameCases: readonly { label: string; src: string; expectedClearance: number; expectedEvalKeys: string[] }[] = [
+    {
+      label: 'place at=',
+      src: [
+        'part s1:',
+        '  box b size=[10,10,10]',
+        'part s2:',
+        '  frame f path=[[0,0,0],[20,0,0],[20,20,0]] profile=rect size=[10,10] wall=1',
+        'place s1 as s1',
+        'place s2 as s2 at=[50,0,0]',
+        'check clearance(s1, s2) >= 1',
+      ].join('\n'),
+      expectedClearance: 45,
+      expectedEvalKeys: ['b1', 'b3_part0', 'b3_part1'],
+    },
+    {
+      label: 'part at=',
+      src: [
+        'part s1:',
+        '  box b size=[10,10,10]',
+        'part s2 at=[50,0,0]:',
+        '  frame f path=[[0,0,0],[20,0,0],[20,20,0]] profile=rect size=[10,10] wall=1',
+        'place s1 as s1',
+        'place s2 as s2',
+        'check clearance(s1, s2) >= 1',
+      ].join('\n'),
+      expectedClearance: 45,
+      expectedEvalKeys: ['b1', 'b3_part0', 'b3_part1'],
+    },
+    {
+      label: 'place at= rot=',
+      src: [
+        'part s1:',
+        '  box b size=[10,10,10]',
+        'part s2:',
+        '  frame f path=[[0,0,0],[20,0,0],[20,20,0]] profile=rect size=[10,10] wall=1',
+        'place s1 as s1',
+        'place s2 as s2 at=[50,0,0] rot=[0,0,90]',
+        'check clearance(s1, s2) >= 1',
+      ].join('\n'),
+      expectedClearance: Math.hypot(25, 10),
+      expectedEvalKeys: ['b1', 'b4_part0', 'b4_part1'],
+    },
+    {
+      label: 'top-level frame at=',
+      src: [
+        'box b1 size=[10,10,10]',
+        'frame f1 path=[[0,0,0],[20,0,0],[20,20,0]] profile=rect size=[10,10] wall=1 at=[50,0,0]',
+        'check clearance(b1, f1) >= 1',
+      ].join('\n'),
+      expectedClearance: 45,
+      expectedEvalKeys: ['b1', 'b3_part0', 'b3_part1'],
+    },
+    {
+      label: 'dual placed frame cache reuse',
+      src: [
+        'part s2:',
+        '  frame f path=[[0,0,0],[20,0,0],[20,20,0]] profile=rect size=[10,10] wall=1',
+        'place s2 as a',
+        'place s2 as b at=[50,0,0]',
+        'check clearance(a, b) >= 1',
+      ].join('\n'),
+      expectedClearance: 25,
+      expectedEvalKeys: ['b0_part0', 'b0_part1', 'b2_part0', 'b2_part1'],
+    },
+  ];
+  for (const tc of placedFrameCases) {
+    const compiled = compileBarocad(tc.src);
+    assert.equal(compiled.ok, true, `${tc.label}: ${compiled.ok ? '' : compiled.errors.join('; ')}`);
+    if (!compiled.ok) continue;
+    assert.deepEqual(compiled.evalResult?.bodies.map((b) => b.key), tc.expectedEvalKeys, `${tc.label} eval keys`);
+    assert.deepEqual(Object.keys(compiled.doc.outputs ?? {}), tc.expectedEvalKeys, `${tc.label} doc.outputs keys`);
+    assert.equal(compiled.checks.length, 1, `${tc.label} checks count`);
+    assert.equal(compiled.checks[0].passed, true, `${tc.label} check passed`);
+    assert.ok(Math.abs(compiled.checks[0].lhs - tc.expectedClearance) < 1e-6, `${tc.label}: ${compiled.checks[0].lhs} vs ${tc.expectedClearance}`);
+    const rt = verifyBarocadRoundTripFixedPoint(tc.src);
+    assert.equal(rt.ok, true, `${tc.label} round-trip: ${rt.errors.join('; ')}`);
+    assert.equal(rt.volRelErr, 0, `${tc.label} volRelErr`);
+    assert.equal(rt.maxAabbDiffMm, 0, `${tc.label} maxAabbDiffMm`);
+    assert.equal(rt.fixedPointVolRelErr, 0, `${tc.label} fixedPointVolRelErr`);
+    assert.equal(rt.exactTextFixedPoint, true, `${tc.label} exactTextFixedPoint`);
+  }
+
   // (d) maxDistanceMm AABB broadphase skip omits far pairs while preserving full-pair default (#5636)
   const spaced = compileBarocad([
     'box a size=[10, 10, 10] at=[0, 0, 0]',

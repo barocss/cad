@@ -328,49 +328,53 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
   const refs: BodyRef[] = [];
   nodes.forEach((node, index) => {
     if (!isSolidNode(node) || consumed.has(String(index))) return;
-    switch (node.kind) {
+    const originIdx = unwrapSolidTransformNodeIndex(nodes, index);
+    const origin = nodes[originIdx];
+    const sideConsumed = (side: string) =>
+      consumed.has(`${index}_${side}`) || (originIdx !== index && consumed.has(`${originIdx}_${side}`));
+    switch (origin.kind) {
       case 'split':
-        (['negative', 'positive'] as const).forEach(side => { if ((!node.outputSide || node.outputSide === side) && !consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+        (['negative', 'positive'] as const).forEach(side => { if ((!origin.outputSide || origin.outputSide === side) && !sideConsumed(side)) refs.push({ node: index, side }); });
         return;
       case 'tab-and-slot':
       case 'finger-joint':
-        (['part0', 'part1'] as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+        (['part0', 'part1'] as const).forEach(side => { if (!sideConsumed(side)) refs.push({ node: index, side }); });
         return;
       case 'import':
-        if ((node.solids ?? 1) > 1) {
-          Array.from({ length: node.solids! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+        if ((origin.solids ?? 1) > 1) {
+          Array.from({ length: origin.solids! }, (_, k) => `part${k}` as const).forEach(side => { if (!sideConsumed(side)) refs.push({ node: index, side }); });
           return;
         }
         break;
       case 'frame': {
-        const indices = frameIndices(nodes, node);
-        if (node.bends !== undefined || indices.length > 1) {
-          indices.forEach(k => { const side = `part${k}` as const; if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+        const indices = frameIndices(nodes, origin);
+        if (origin.bends !== undefined || indices.length > 1) {
+          indices.forEach(k => { const side = `part${k}` as const; if (!sideConsumed(side)) refs.push({ node: index, side }); });
           return;
         }
         break;
       }
       case 'mesh':
       case 'unstitch-surface':
-        if ((node.pieces ?? 1) > 1) {
-          Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+        if ((origin.pieces ?? 1) > 1) {
+          Array.from({ length: origin.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!sideConsumed(side)) refs.push({ node: index, side }); });
           return;
         }
         break;
       case 'linear-pattern':
-        if (node.result === 'separate') {
-          const total = separatePatternPartCount(nodes, index);
+        if (origin.result === 'separate') {
+          const total = separatePatternPartCount(nodes, originIdx);
           if (total > 1) {
-            Array.from({ length: total }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+            Array.from({ length: total }, (_, k) => `part${k}` as const).forEach(side => { if (!sideConsumed(side)) refs.push({ node: index, side }); });
             return;
           }
         }
         break;
       case 'curve-body-pattern':
-        if (node.result === 'separate') {
-          const staticCount = node.spacingMode === 'count' ? node.count : node.spacingMode === 'ratios' ? node.ratios?.length : node.count;
+        if (origin.result === 'separate') {
+          const staticCount = origin.spacingMode === 'count' ? origin.count : origin.spacingMode === 'ratios' ? origin.ratios?.length : origin.count;
           if (typeof staticCount === 'number' && Number.isInteger(staticCount) && staticCount > 1) {
-            Array.from({ length: staticCount }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+            Array.from({ length: staticCount }, (_, k) => `part${k}` as const).forEach(side => { if (!sideConsumed(side)) refs.push({ node: index, side }); });
             return;
           }
         }
@@ -581,6 +585,20 @@ export function unwrapTransformNodeIndex(nodes: readonly ModelNode[] | undefined
   while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
     const n = nodes[cur];
     if (n.kind !== 'translate' && n.kind !== 'rotate') break;
+    seen.add(cur);
+    cur = n.parent.node;
+  }
+  return cur;
+}
+
+/** Follow rigid `translate`/`rotate` wrappers whose `parent.side === 'solid'` (cycle-safe) to find the multi-body origin node. */
+export function unwrapSolidTransformNodeIndex(nodes: readonly ModelNode[] | undefined, index: number): number {
+  if (!nodes) return index;
+  let cur = index;
+  const seen = new Set<number>();
+  while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+    const n = nodes[cur];
+    if ((n.kind !== 'translate' && n.kind !== 'rotate') || n.parent.side !== 'solid') break;
     seen.add(cur);
     cur = n.parent.node;
   }
