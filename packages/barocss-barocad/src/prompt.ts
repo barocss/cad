@@ -65,19 +65,25 @@ Robustness rules:
 - If a \`part\` is referenced by \`place\` or \`repeat\`, it acts as a reusable template; otherwise it is emitted in place.
 - PBR realism: use low \`metalness=0.06..0.18\` (with optional \`clearcoat=0.3..0.5\`) for painted/powder-coated/plastic/ceramic materials and high \`metalness=0.82..0.96\` with \`clearcoat=0\` for bare metals (never combine \`metalness >= 0.5\` with \`clearcoat >= 0.35\`, which causes double-specular color washout).
 
+High-Craft Multi-Part Sculpting & Kinematics:
+- Prefer multi-station \`loft ... smooth=true\`, \`revolve\`, \`sweep\`, \`fillet\`, and \`chamfer\` for organic or aerodynamic forms instead of single-sketch flat extrusions.
+- Carve real clearances (\`subtract\` wheel arches, housings, recesses) so wheels, gears, and moving links never clip through parent bodies.
+- Build rich reusable \`subassembly\` units with \`repeat circular\` / \`repeat linear\` (multi-spoke rims + rotors, bolt rings, fins, blades) and ground \`mate\` pivots at exact shared coordinates.
+- Layer contrasting PBR materials: low-metalness clearcoat paint, matte rubber, bare brushed alloy, and translucent tinted glass (\`opacity=0.35..0.5\`).
+
 Example:
 \`\`\`barocad
-param len = 180 [120..260]
-param width = 84 [60..120]
-param wheelbase = 104 [80..150]
-param wheel_r = 16 [10..24]
-param wheel_w = 12 [8..18]
+param len = 180 [140..240]
+param width = 84 [64..116]
+param wheelbase = 108 [84..144]
+param wheel_r = 16 [11..22]
+param wheel_w = 12 [8..16]
 let half_wb = wheelbase / 2
-
-material paint base="#0b3d91" metalness=0.12 roughness=0.22 clearcoat=0.45
+let track_y = width / 2 - 4
+material paint base="#0b3d91" metalness=0.14 roughness=0.22 clearcoat=0.45
 material rubber base="#1f2937" metalness=0.05 roughness=0.78
 material alloy base="#d1d5db" metalness=0.92 roughness=0.20
-
+material glass base="#0f172a" metalness=0.08 roughness=0.08 opacity=0.42 clearcoat=0.40
 render:
   look dark-rim
   exposure 1.12
@@ -85,21 +91,50 @@ render:
   roughness 0.25
   camera iso
   output 2k format=png
-
 part chassis material=paint:
-  sketch side on xz:
-    polygon [[-90,10], [-82,28], [-30,34], [15,48], [62,36], [90,18], [90,10]] corner_r=2
-  extrude hull from side depth=width symmetric=true
-  box rear_wing size=[14, width*0.92, 4] at=[-78, 0, 44] material=rubber
-
-part wheel:
+  sketch rear_s on yz at=[-len/2, 0, 0]:
+    polygon [[-width*0.42, 10], [width*0.42, 10], [width*0.36, 30], [-width*0.36, 30]] corner_r=3
+  sketch mid_s on yz at=[-len*0.08, 0, 0]:
+    polygon [[-width*0.48, 8], [width*0.48, 8], [width*0.42, 34], [-width*0.42, 34]] corner_r=4
+  sketch nose_s on yz at=[len/2, 0, 0]:
+    polygon [[-width*0.38, 10], [width*0.38, 10], [width*0.30, 20], [-width*0.30, 20]] corner_r=3
+  loft hull from [rear_s, mid_s, nose_s] smooth=true
+  cylinder arch_fl r=wheel_r+3 h=wheel_w+6 axis=y at=[half_wb, track_y, wheel_r]
+  cylinder arch_fr r=wheel_r+3 h=wheel_w+6 axis=y at=[half_wb, -track_y, wheel_r]
+  cylinder arch_rl r=wheel_r+3 h=wheel_w+6 axis=y at=[-half_wb, track_y, wheel_r]
+  cylinder arch_rr r=wheel_r+3 h=wheel_w+6 axis=y at=[-half_wb, -track_y, wheel_r]
+  subtract hull arch_fl
+  subtract hull arch_fr
+  subtract hull arch_rl
+  subtract hull arch_rr
+  sketch canopy_a on yz at=[-len*0.24, 0, 0]:
+    polygon [[-width*0.30, 28], [width*0.30, 28], [width*0.22, 43], [-width*0.22, 43]] corner_r=3
+  sketch canopy_b on yz at=[len*0.10, 0, 0]:
+    polygon [[-width*0.32, 28], [width*0.32, 28], [width*0.24, 46], [-width*0.24, 46]] corner_r=4
+  sketch canopy_c on yz at=[len*0.28, 0, 0]:
+    polygon [[-width*0.28, 22], [width*0.28, 22], [width*0.22, 30], [-width*0.22, 30]] corner_r=2
+  loft canopy from [canopy_a, canopy_b, canopy_c] smooth=true material=glass
+part rear_wing material=rubber:
+  box blade size=[14, width*0.86, 3] at=[-len*0.43, 0, 40]
+  box strut_l size=[6, 3, 12] at=[-len*0.43, width*0.24, 33]
+  box strut_r size=[6, 3, 12] at=[-len*0.43, -width*0.24, 33]
+part tire_rim:
   cylinder tire r=wheel_r h=wheel_w axis=y material=rubber
-  cylinder rim r=wheel_r*0.62 h=wheel_w+1 axis=y material=alloy
-
-place wheel as wheel_fl at=[half_wb, width/2-4, wheel_r]
-place wheel as wheel_fr at=[half_wb, -width/2+4, wheel_r]
-place wheel as wheel_rl at=[-half_wb, width/2-4, wheel_r]
-place wheel as wheel_rr at=[-half_wb, -width/2+4, wheel_r]
-mate axle_fl revolute chassis wheel_fl axis=y at=[half_wb, width/2-4, wheel_r] limits=[-180, 180]
+  cylinder bore r=wheel_r*0.66 h=wheel_w+2 axis=y
+  subtract tire bore
+  cylinder hub r=wheel_r*0.24 h=wheel_w*0.85 axis=y material=alloy
+  cylinder rotor r=wheel_r*0.50 h=wheel_w*0.24 axis=y at=[0, -wheel_w*0.18, 0] material=alloy
+part spoke material=alloy:
+  box arm size=[wheel_r*0.52, wheel_w*0.22, 2.8] at=[wheel_r*0.42, wheel_w*0.16, 0]
+subassembly wheel:
+  place tire_rim
+  repeat 5 circular axis=y center=[0, 0, 0]:
+    place spoke as sp
+place wheel as wheel_fl at=[half_wb, track_y, wheel_r]
+place wheel as wheel_fr at=[half_wb, -track_y, wheel_r] rot=[0, 0, 180]
+place wheel as wheel_rl at=[-half_wb, track_y, wheel_r]
+place wheel as wheel_rr at=[-half_wb, -track_y, wheel_r] rot=[0, 0, 180]
+mate axle_fl revolute chassis wheel_fl axis=y at=[half_wb, track_y, wheel_r] limits=[-180, 180]
+mate wing_lift slider chassis rear_wing axis=z at=[-len*0.43, 0, 34] limits=[0, 12]
 check wheel_r * 2 < len * 0.4
 \`\`\``;

@@ -288,12 +288,21 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('subassembly '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.06..0.18'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.82..0.96'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 106, `expected BAROCAD_SYSTEM_PROMPT <= 106 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('High-Craft Multi-Part Sculpting & Kinematics'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('opacity=0.35..0.5'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `expected BAROCAD_SYSTEM_PROMPT <= 145 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`);
   const exBlock = extractBarocadBlock(BAROCAD_SYSTEM_PROMPT);
   assert.ok(exBlock);
   const exCompiled = compileBarocad(exBlock);
-  assert.equal(exCompiled.ok, true);
+  assert.equal(exCompiled.ok, true, exCompiled.ok ? '' : exCompiled.errors.join('; '));
   if (exCompiled.ok) {
+    assert.equal(exCompiled.kernelErrors.length, 0, `prompt example kernelErrors: ${exCompiled.kernelErrors.join('; ')}`);
+    assert.equal((exCompiled.warnings ?? []).length, 0, `prompt example warnings: ${(exCompiled.warnings ?? []).join('; ')}`);
+    assert.ok(exCompiled.evaluatedBodyCount >= 30, `expected rich multi-part coupe body count >= 30, got ${exCompiled.evaluatedBodyCount}`);
+    for (const entry of partBreps(exCompiled.doc)) {
+      const chk = checkBrep(entry.brep, { strict: true });
+      assert.equal(chk.valid, true, `prompt example body ${entry.key} failed strict checkBrep: ${JSON.stringify(chk.issues)}`);
+    }
     for (const mat of exCompiled.materials) {
       assert.ok(
         !(mat.metalness >= 0.5 && (mat.clearcoat ?? 0) >= 0.35),
@@ -1051,8 +1060,8 @@ check span > 30
   assert.equal(failedCheck.checksPassed, 0);
   assert.equal(failedCheck.checksTotal, 1);
 
-  // Prompt stays compact (<= 120 lines)
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 120, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.split('\n').length} lines`);
+  // Prompt stays compact (<= 145 lines)
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.split('\n').length} lines`);
 });
 
 test('decompileStudioDocToBarocad preserves body names across in-place modifiers and round-trips mates on drafted bodies and part/place names', () => {
@@ -1088,20 +1097,26 @@ mate m_draft fastened block base
   const c2 = compileBarocad(promptExample);
   assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
   if (!c2.ok) return;
-  assert.equal(c2.mates.length, 1);
+  assert.equal(c2.mates.length, 2);
   assert.equal(c2.mates[0].id, 'axle_fl');
+  assert.equal(c2.mates[1].id, 'wing_lift');
 
   const dec2 = decompileStudioDocToBarocad(c2.doc);
   assert.match(dec2, /mate axle_fl revolute /);
+  assert.match(dec2, /mate wing_lift slider /);
 
   const rt2 = compileBarocad(dec2);
   assert.equal(rt2.ok, true, rt2.ok ? '' : `${rt2.errors.join('; ')}\n${dec2}`);
   if (!rt2.ok) return;
-  assert.equal(rt2.mates.length, 1);
+  assert.equal(rt2.mates.length, 2);
   assert.equal(rt2.mates[0].id, 'axle_fl');
   assert.equal(rt2.mates[0].kind, 'revolute');
   assert.equal(rt2.mates[0].axis, 'y');
   assert.deepEqual(rt2.mates[0].limits, [-180, 180]);
+  assert.equal(rt2.mates[1].id, 'wing_lift');
+  assert.equal(rt2.mates[1].kind, 'slider');
+  assert.equal(rt2.mates[1].axis, 'z');
+  assert.deepEqual(rt2.mates[1].limits, [0, 12]);
 });
 
 test('v5: selective edge filtering on fillet and chamfer (top, bottom, vertical, outer, and 0-match diagnostic)', () => {
@@ -1950,8 +1965,8 @@ function countNonManifoldMeshEdges(indices: Uint32Array, positions: Float32Array
 
 test('path corner_r analytic pipe/frame sweep builds C1 rational NURBS B-Rep with <1e-9 mm straightness, <1e-6 mm elbow circularity, exact volume, round-trip parity, and strict refusals', () => {
   assert.ok(
-    BAROCAD_SYSTEM_PROMPT.split('\n').length <= 106,
-    `BAROCAD_SYSTEM_PROMPT must remain <= 106 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`,
+    BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145,
+    `BAROCAD_SYSTEM_PROMPT must remain <= 145 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`,
   );
   assert.match(BAROCAD_SYSTEM_PROMPT, /corner_r=/);
 
