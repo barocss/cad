@@ -6954,3 +6954,154 @@ test('native bolt/nut (all 3 heads × modelled helical), standalone worm (ZA/ZI)
   }
   assert.equal(wrapped.evalResult!.bodies.length, 6, `expected 6 bodies, got ${wrapped.evalResult!.bodies.length}`);
 });
+
+test('auto mandrel-bend corner filleting (bend_r) rounds 3D pipe headers and charge pipes with strict B-Rep and exact round-trip', () => {
+  // 1. Default auto bend_r (outerR * 2.2 = 13.2 mm) on a 3D 90-deg hollow exhaust header
+  const headerSrc = 'pipe header path=[[0, 0, 0], [50, 0, 0], [50, 45, 0], [50, 45, 40]] r=6 wall=1.5';
+  const headerRes = compileBarocad(headerSrc);
+  assert.equal(headerRes.ok, true, headerRes.ok ? '' : headerRes.errors.join('; '));
+  if (!headerRes.ok) return;
+  assert.equal(headerRes.warnings.length, 0, headerRes.warnings.join(' | '));
+  assert.equal(headerRes.kernelErrors.length, 0, headerRes.kernelErrors.join(' | '));
+  for (const { key, brep } of partBreps(headerRes.doc)) {
+    const rep = checkBrep(brep, { strict: true });
+    assert.equal(rep.valid, true, `header strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+  }
+  const headerBody = headerRes.evalResult!.bodies[0];
+  const headerTopo = countNonManifoldMeshEdges(headerBody.mesh.indices, headerBody.mesh.positions);
+  assert.equal(headerTopo.boundaryEdges, 0);
+  assert.equal(headerTopo.nonManifoldEdges, 0);
+  const autoR = 6 * 2.2;
+  const headerLen = (50 - autoR) + (45 - 2 * autoR) + (40 - autoR) + 2 * (autoR * Math.PI / 2);
+  const expectedHeaderVol = Math.PI * (6 * 6 - 4.5 * 4.5) * headerLen;
+  assert.ok(
+    Math.abs((headerBody.volume ?? 0) - expectedHeaderVol) / expectedHeaderVol < 2e-3,
+    `header volume ${headerBody.volume} vs expected ${expectedHeaderVol}`,
+  );
+  const headerRt = verifyBarocadScript(headerSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(headerRt.ok, true, headerRt.errors.join('; '));
+  assert.ok((headerRt.roundTripVolRelErr ?? 1) < 1e-6, `header round-trip relErr=${headerRt.roundTripVolRelErr}`);
+
+  // 2. Explicit bend_r=20 on 60-deg + 120-deg (2 sub-arcs) 3D turbo charge pipe (and tilted off-origin 3D pipe)
+  const charge60 = 60;
+  const chargeSrc = `pipe charge_pipe path=[[0, 0, 0], [80, 0, 0], [${80 + charge60 * Math.cos(Math.PI / 3)}, ${charge60 * Math.sin(Math.PI / 3)}, 0], [${80 + charge60 * Math.cos(Math.PI / 3) - 60}, ${charge60 * Math.sin(Math.PI / 3)}, 0]] r=5 wall=1.2 bend_r=20`;
+  const chargeRes = compileBarocad(chargeSrc);
+  assert.equal(chargeRes.ok, true, chargeRes.ok ? '' : chargeRes.errors.join('; '));
+  if (!chargeRes.ok) return;
+  for (const { key, brep } of partBreps(chargeRes.doc)) {
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `charge_pipe strict failed on ${key}`);
+  }
+  const s60 = 20 * Math.tan(Math.PI / 6);
+  // Corner 2 is a 120-deg turn on 60 mm legs: raw setback 20*tan(60 deg) = 34.64 > 0.45*60 = 27, so it clamps to 27 (effR = 15.59)
+  const s120 = Math.min(20 * Math.tan(Math.PI / 3), 0.45 * 60);
+  const effR120 = s120 / Math.tan(Math.PI / 3);
+  const expectedChargeLen = (80 - s60) + (60 - s60 - s120) + (60 - s120) + 20 * (Math.PI / 3) + effR120 * ((2 * Math.PI) / 3);
+  const expectedChargeVol = Math.PI * (5 * 5 - 3.8 * 3.8) * expectedChargeLen;
+  const chargeVol = chargeRes.evalResult!.bodies[0].volume ?? 0;
+  assert.ok(
+    Math.abs(chargeVol - expectedChargeVol) / expectedChargeVol < 3e-3,
+    `charge_pipe volume ${chargeVol} vs expected ${expectedChargeVol}`,
+  );
+  assert.match(decompileStudioDocToBarocad(chargeRes.doc), /\bbend_r=20\b/);
+  const chargeRt = verifyBarocadScript(chargeSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(chargeRt.ok, true, chargeRt.errors.join('; '));
+  assert.ok((chargeRt.roundTripVolRelErr ?? 1) < 1e-5, `charge_pipe round-trip relErr=${chargeRt.roundTripVolRelErr}`);
+
+  const tiltedSrc = 'pipe tilted_header path=[[10, -5, 8], [60, 15, 28], [85, 65, 58], [45, 90, 95]] r=4 wall=1';
+  const tiltedRt = verifyBarocadScript(tiltedSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(tiltedRt.ok, true, tiltedRt.errors.join('; '));
+  assert.ok((tiltedRt.roundTripVolRelErr ?? 1) < 1e-5, `tilted_header round-trip relErr=${tiltedRt.roundTripVolRelErr}`);
+
+  // 3. Heterogeneous clamped per-corner radii [6.75, 6.75, 11] / [6.75, 6.75, 15] on hollow & solid pipes
+  for (const [label, src, targetR, wall] of [
+    ['clamped_hollow_auto', 'pipe p path=[[0, 0, 0], [15, 0, 0], [15, 15, 0], [75, 15, 0], [75, 75, 0]] r=5 wall=1', 11, 1],
+    ['clamped_solid_auto', 'pipe p path=[[0, 0, 0], [15, 0, 0], [15, 15, 0], [75, 15, 0], [75, 75, 0]] r=5', 11, 0],
+    ['clamped_hollow_explicit', 'pipe p path=[[0, 0, 0], [15, 0, 0], [15, 15, 0], [75, 15, 0], [75, 75, 0]] r=5 wall=1 bend_r=15', 15, 1],
+  ] as const) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${label}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    for (const { key, brep } of partBreps(res.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const rShort = 0.45 * 15; // 6.75 mm
+    const len =
+      (15 - rShort) +
+      (15 - 2 * rShort) +
+      (60 - rShort - targetR) +
+      (60 - targetR) +
+      (2 * rShort + targetR) * (Math.PI / 2);
+    const innerR = wall > 0 ? 5 - wall : 0;
+    const expectedVol = Math.PI * (5 * 5 - innerR * innerR) * len;
+    const actualVol = res.evalResult!.bodies[0].volume ?? 0;
+    assert.ok(
+      Math.abs(actualVol - expectedVol) / expectedVol < 2e-3,
+      `${label} volume ${actualVol} vs expected ${expectedVol}`,
+    );
+    const decomp = decompileStudioDocToBarocad(res.doc);
+    assert.match(decomp, new RegExp(`bend_r=${targetR}\\b`), `${label} decompile missing bend_r=${targetR}:\n${decomp}`);
+    const rt = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rt.ok, true, `${label} round-trip failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) < 1e-6, `${label} round-trip relErr=${rt.roundTripVolRelErr}`);
+  }
+
+  // 4. Collinear 3-point pipe (dot > 0.9995) stays straight degree-1 polyline
+  const collinearSrc = 'pipe straight3 path=[[0, 0, 0], [20, 0, 0], [50, 0.5, 0]] r=4 wall=1';
+  const colRes = compileBarocad(collinearSrc);
+  assert.equal(colRes.ok, true, colRes.ok ? '' : colRes.errors.join('; '));
+  if (!colRes.ok) return;
+  const colSweep = colRes.doc.nodes.find((n) => n.kind === 'sweep-curve');
+  assert.ok(colSweep && colSweep.kind === 'sweep-curve' && colSweep.path.degree === 1, 'collinear pipe must stay degree-1');
+  const colLen = 20 + Math.hypot(30, 0.5);
+  const expectedColVol = Math.PI * (16 - 9) * colLen;
+  assert.ok(
+    Math.abs((colRes.evalResult!.bodies[0].volume ?? 0) - expectedColVol) / expectedColVol < 1e-2,
+    `collinear pipe volume ${colRes.evalResult!.bodies[0].volume} vs expected ${expectedColVol}`,
+  );
+  const colExactRes = compileBarocad('pipe exact_straight path=[[0, 0, 0], [20, 0, 0], [50, 0, 0]] r=4 wall=1');
+  assert.equal(colExactRes.ok, true, colExactRes.ok ? '' : colExactRes.errors.join('; '));
+  if (!colExactRes.ok) return;
+  const expectedExactColVol = Math.PI * (16 - 9) * 50;
+  assert.ok(
+    Math.abs((colExactRes.evalResult!.bodies[0].volume ?? 0) - expectedExactColVol) / expectedExactColVol < 2e-3,
+    `exact collinear pipe volume ${colExactRes.evalResult!.bodies[0].volume} vs expected ${expectedExactColVol}`,
+  );
+
+  // 5. Closed-loop 3D rectangular pipe with auto bend_r
+  const closedSrc = 'pipe loop_p path=[[0, 0, 0], [50, 0, 0], [50, 50, 0], [0, 50, 0], [0, 0, 0]] r=4 wall=1';
+  const closedRes = compileBarocad(closedSrc);
+  assert.equal(closedRes.ok, true, closedRes.ok ? '' : closedRes.errors.join('; '));
+  if (!closedRes.ok) return;
+  for (const { key, brep } of partBreps(closedRes.doc)) {
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `closed loop strict failed on ${key}`);
+  }
+  const closedRt = verifyBarocadScript(closedSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(closedRt.ok, true, closedRt.errors.join('; '));
+  assert.ok((closedRt.roundTripVolRelErr ?? 1) < 1e-6, `closed loop round-trip relErr=${closedRt.roundTripVolRelErr}`);
+
+  // 6. Redundant collinear interior and closed-loop wrap waypoints must collapse BEFORE setback clamping (0.00e+0 round-trip)
+  const collinearClampSrc = 'pipe cp path=[[0,0,0],[100,0,0],[100,20,0],[100,40,0],[180,40,0],[180,140,0]] r=5 wall=1 bend_r=30';
+  const cpRes = compileBarocad(collinearClampSrc);
+  assert.equal(cpRes.ok, true, cpRes.ok ? '' : cpRes.errors.join('; '));
+  if (!cpRes.ok) return;
+  for (const { key, brep } of partBreps(cpRes.doc)) {
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `collinearClamp strict failed on ${key}`);
+  }
+  // Effective radii after collapsing [100,20,0]: segLens=[100,40,80,100] -> [18, 18, 30]
+  const cpLen = (100 - 18) + (40 - 36) + (80 - 18 - 30) + (100 - 30) + (18 + 18 + 30) * (Math.PI / 2);
+  const expectedCpVol = Math.PI * (25 - 16) * cpLen;
+  const cpVol = cpRes.evalResult!.bodies[0].volume ?? 0;
+  assert.ok(
+    Math.abs(cpVol - expectedCpVol) / expectedCpVol < 2e-3,
+    `collinearClamp volume ${cpVol} vs expected ${expectedCpVol}`,
+  );
+  const cpRt = verifyBarocadScript(collinearClampSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(cpRt.ok, true, cpRt.errors.join('; '));
+  assert.equal(cpRt.roundTripVolRelErr, 0, `collinearClamp round-trip relErr=${cpRt.roundTripVolRelErr}`);
+
+  const closedWrapSrc = 'pipe cwrap path=[[50,0,0],[100,0,0],[100,40,0],[0,40,0],[0,0,0],[50,0,0]] r=5 wall=1 bend_r=30';
+  const cwrapRt = verifyBarocadScript(closedWrapSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(cwrapRt.ok, true, cwrapRt.errors.join('; '));
+  assert.ok((cwrapRt.roundTripVolRelErr ?? 1) < 1e-12, `closedWrap round-trip relErr=${cwrapRt.roundTripVolRelErr}`);
+});

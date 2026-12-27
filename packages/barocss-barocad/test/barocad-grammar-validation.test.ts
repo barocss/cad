@@ -1665,3 +1665,28 @@ test('#5643 & #5644: boss id>=od, louver non-integer count, vent slot_w+count co
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
 });
+
+test('pipe bend_r and auto mandrel-bend validation refuses invalid radii, conflicts, hairpins, and over-short legs', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 bend_r=5', /bend_r \(5 mm\) must exceed outer radius r \(5 mm\)/],
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 bend_r=4', /bend_r \(4 mm\) must exceed outer radius r \(5 mm\)/],
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 bend_r=0', /positive finite/],
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 bend_r=-5', /positive finite/],
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 bend_r=0/0', /Division by zero|positive finite/i],
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 bend_r=1/0', /Division by zero|positive finite/i],
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 bend_r=15deg', /Dimension mismatch/i],
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 corner_r=15 bend_r=15', /cannot specify both corner_r and bend_r/],
+    ['pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 smooth=true bend_r=15', /cannot combine smooth=true with bend_r/],
+    ['pipe p path=[[0,0,0],[40,0,0]] r=5 bend_r=15', /pipe path with bend_r requires at least 3 points/],
+    ['pipe p path=[[0,0,0],[40,0,0],[10,0,0]] r=5', /180-degree hairpin reversal/i],
+    ['pipe p path=[[0,0,0],[40,0,0],[10,0,0]] r=5 bend_r=15', /180-degree hairpin reversal/i],
+    ['pipe p path=[[0,0,0],[8,0,0],[8,8,0]] r=5', /too short for a non-self-intersecting bend/i],
+    ['pipe p path=[[0,0,0],[8,0,0],[8,8,0]] r=5 bend_r=15', /too short for a non-self-intersecting bend/i],
+    ['pipe p path=[[0,0,0],[40,0,0],[0,0,0]] r=5', /at least 4 points|180-degree hairpin/i],
+  ];
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});

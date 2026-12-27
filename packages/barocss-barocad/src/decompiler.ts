@@ -26,6 +26,7 @@ import {
 import {
   emitSketchPrimitiveLines,
   tryDecompileFilletedPolylinePath,
+  tryDecompileMultiRadiusFilletedPolylinePath,
   tryDecompileHelixSweepPath,
   tryDecompileOpenPlanarSplinePath,
   tryDetectConcentricHoleRadius,
@@ -443,6 +444,16 @@ export function decompileStudioDocToBarocad(
             );
             continue;
           }
+          const multiSolid = !tryDecompileFilletedPolylinePath(node.path)
+            ? tryDecompileMultiRadiusFilletedPolylinePath(node.path)
+            : null;
+          if (multiSolid) {
+            const ptsStr = multiSolid.points.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ');
+            lines.push(
+              `pipe ${id} path=[${ptsStr}] r=${fmtNum(wireR)} bend_r=${fmtNum(multiSolid.maxR)}${transformSuffix(rot, at)}${suffix}`,
+            );
+            continue;
+          }
         }
       }
       if (skNode.profile === 'circle' && innerHoleR !== null && rawPts3.length >= 2) {
@@ -450,22 +461,28 @@ export function decompileStudioDocToBarocad(
         const wall = outerR - innerHoleR;
         if (wall > 0 && outerR > wall + 0.1 - 1e-5) {
           const filleted = tryDecompileFilletedPolylinePath(node.path);
+          const multi = !filleted ? tryDecompileMultiRadiusFilletedPolylinePath(node.path) : null;
           const isSmoothCubic =
             !filleted &&
+            !multi &&
             node.path.degree === 3 &&
             (rawPts3.length - 1) % 3 === 0 &&
             rawPts3.length >= 4 &&
             node.path.weights.every((w) => Math.abs(w - 1) < 1e-6);
           const pts3 = filleted
             ? filleted.points
-            : isSmoothCubic
-              ? rawPts3.filter((_, idx) => idx % 3 === 0)
-              : rawPts3;
+            : multi
+              ? multi.points
+              : isSmoothCubic
+                ? rawPts3.filter((_, idx) => idx % 3 === 0)
+                : rawPts3;
           const pathOptArg = filleted
             ? ` corner_r=${fmtNum(filleted.cornerR)}`
-            : isSmoothCubic
-              ? ' smooth=true'
-              : '';
+            : multi
+              ? ` bend_r=${fmtNum(multi.maxR)}`
+              : isSmoothCubic
+                ? ' smooth=true'
+                : '';
           const ptsStr = pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ');
           lines.push(
             `pipe ${id} path=[${ptsStr}] r=${fmtNum(outerR)} wall=${fmtNum(wall)}${pathOptArg}${transformSuffix(rot, at)}${suffix}`,

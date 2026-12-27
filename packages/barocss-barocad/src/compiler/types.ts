@@ -216,6 +216,7 @@ export const VALID_PIPE_KEYS: ReadonlySet<string> = new Set([
   't',
   'thickness',
   'corner_r',
+  'bend_r',
   'smooth',
   'at',
   'rot',

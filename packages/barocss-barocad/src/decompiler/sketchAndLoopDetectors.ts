@@ -273,9 +273,14 @@ export function tryDecompileHelixSweepPath(
   return { majorR, pitch, turns, left };
 }
 
-export function tryDecompileFilletedPolylinePath(
+interface ExtractedFilletedPolyline {
+  readonly points: [number, number, number][];
+  readonly radii: number[];
+}
+
+function extractFilletedPolylineCorners(
   path: SweepCurvePath,
-): { readonly points: [number, number, number][]; readonly cornerR: number } | null {
+): ExtractedFilletedPolyline | null {
   const cp = path.controlPoints;
   const w = path.weights;
   if (path.degree !== 3 || cp.length < 4 || (cp.length - 1) % 3 !== 0 || w.length !== cp.length) {
@@ -342,7 +347,7 @@ export function tryDecompileFilletedPolylinePath(
   };
 
   const cornerVertices: [number, number, number][] = [];
-  let inferredR: number | null = null;
+  const radii: number[] = [];
   let s = 0;
   while (s < spanCount) {
     const firstArc = inspectArcSpan(s);
@@ -380,8 +385,7 @@ export function tryDecompileFilletedPolylinePath(
     const setback = chord / sumLen;
     const r = setback / Math.tan(theta / 2);
     if (!Number.isFinite(r) || r <= 0) return null;
-    if (inferredR === null) inferredR = r;
-    else if (Math.abs(r - inferredR) > 1e-2 * Math.max(1, inferredR)) return null;
+    radii.push(r);
     cornerVertices.push([
       tStart[0] + setback * uIn[0],
       tStart[1] + setback * uIn[1],
@@ -389,7 +393,7 @@ export function tryDecompileFilletedPolylinePath(
     ]);
     s++;
   }
-  if (inferredR === null || cornerVertices.length === 0) return null;
+  if (radii.length === 0 || cornerVertices.length === 0) return null;
 
   const firstPt = cp[0];
   const lastPt = cp[cp.length - 1];
@@ -408,7 +412,33 @@ export function tryDecompileFilletedPolylinePath(
     ];
   }
   if (points.length < 3) return null;
-  return { points, cornerR: inferredR };
+  return { points, radii };
+}
+
+export function tryDecompileFilletedPolylinePath(
+  path: SweepCurvePath,
+): { readonly points: [number, number, number][]; readonly cornerR: number } | null {
+  const extracted = extractFilletedPolylineCorners(path);
+  if (!extracted) return null;
+  const inferredR = extracted.radii[0];
+  for (let i = 1; i < extracted.radii.length; i++) {
+    if (Math.abs(extracted.radii[i] - inferredR) > 1e-2 * Math.max(1, inferredR)) {
+      return null;
+    }
+  }
+  return { points: extracted.points, cornerR: inferredR };
+}
+
+export function tryDecompileMultiRadiusFilletedPolylinePath(
+  path: SweepCurvePath,
+): { readonly points: [number, number, number][]; readonly maxR: number } | null {
+  const extracted = extractFilletedPolylineCorners(path);
+  if (!extracted) return null;
+  let maxR = extracted.radii[0];
+  for (let i = 1; i < extracted.radii.length; i++) {
+    if (extracted.radii[i] > maxR) maxR = extracted.radii[i];
+  }
+  return { points: extracted.points, maxR };
 }
 
 export function tryDetectRoundedPolygonLoop(
