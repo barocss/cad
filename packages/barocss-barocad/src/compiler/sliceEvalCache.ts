@@ -95,8 +95,11 @@ function renameNodePersistentRefs(node: ModelNode, idMap: ReadonlyMap<string, st
   }
   if (node.kind === 'draft') return { ...node, faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
   if (node.kind === 'shell' && node.open) return { ...node, open: node.open.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
-  if (node.kind === 'mounting-boss' || node.kind === 'lip-groove' || node.kind === 'snap-fit' || node.kind === 'vent') {
+  if (node.kind === 'mounting-boss' || node.kind === 'lip-groove' || node.kind === 'snap-fit' || node.kind === 'vent' || node.kind === 'sheet-louver' || node.kind === 'sheet-convert') {
     return { ...node, face: renamePersistentName(node.face, idMap, knownSourceFaces) };
+  }
+  if (node.kind === 'sheet-flange' || node.kind === 'sheet-hem' || node.kind === 'sheet-corner-relief') {
+    return { ...node, edges: [renamePersistentName(node.edges[0], idMap, knownSourceFaces)] };
   }
   return node;
 }

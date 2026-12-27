@@ -1414,3 +1414,37 @@ test('Wave 2 plastic & enclosure features validation: duplicate aliases, dimensi
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
 });
+
+test('Wave 3 sheet-metal validation: duplicate IDs/aliases, dimensions, bounds, strict booleans, and engine-gap refusals', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    // Duplicate IDs & unknown refs
+    ['sketch s on xy:\n  rect w=40 h=30\nsheet sh from s t=2\nsheet sh from s t=2', /Duplicate body identifier "sh"/],
+    ['sketch s on xy:\n  rect w=40 h=30\nsheet sh from missing t=2', /requires a closed sketch/],
+    ['sketch s on xy:\n  rect w=40 h=30\nbox other size=[10,10,10]\nsheet sh from s t=2\nflange sh edge=front len=20 as other', /Duplicate body identifier "other"/],
+
+    // Engine-gap refusals
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nflange sh edge=front len=20 corner=miter', /corner="miter" is not supported/],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\ncorner_relief sh type=obround r=2', /type="obround" is not supported/],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\ncorner_relief sh type=tear r=2', /type="tear" is not supported/],
+
+    // Dimension mismatches
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2deg', /Dimension mismatch/i],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nflange sh edge=front len=20 angle=90mm', /Dimension mismatch/i],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nhem sh edge=front gap=2deg', /Dimension mismatch/i],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nlouver sh w=20deg h=5', /Dimension mismatch/i],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\ncorner_relief sh r=2deg', /Dimension mismatch/i],
+
+    // Bounds & strict bools
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2 k=1.2', /strictly between 0 and 1/],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2 reverse=maybe', /expected true \| false/i],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nflange sh edge=front len=20 angle=180', /\[1, 179\]/],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nhem sh edge=front type=teardrop angle=120', /\[185, 270\]/],
+    ['sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2\nlouver sh w=20 h=5 count=20', /\[1, 12\]/],
+  ];
+
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});
