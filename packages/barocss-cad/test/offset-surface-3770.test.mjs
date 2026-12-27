@@ -152,10 +152,10 @@ test('1. #3770: offsetSurface(surface, 0) preserves true surfaceKind & minCurvat
   // 1g. Conical frustum (r0=6, r1=12, h=8 => cos(halfAngle) = 8/10 = 0.8 => min radius = 6 / 0.8 = 7.5 mm)
   const cone = makeQuarterConeFrustumSurface(6, 12, 8);
   const offCone = offsetSurface(cone, 0);
-  assert.equal(offCone.surfaceKind, 'nurbs');
+  assert.equal(offCone.surfaceKind, 'cone');
   assert.ok(
-    Number.isFinite(offCone.minCurvatureRadiusMM) && Math.abs(offCone.minCurvatureRadiusMM - 7.5) < 0.1,
-    `expected ~7.5 mm cone curvature radius, got ${offCone.minCurvatureRadiusMM}`,
+    Number.isFinite(offCone.minCurvatureRadiusMM) && Math.abs(offCone.minCurvatureRadiusMM - 7.5) < 1e-9,
+    `expected 7.5 mm cone curvature radius, got ${offCone.minCurvatureRadiusMM}`,
   );
 });
 
