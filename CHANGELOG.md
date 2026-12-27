@@ -4,6 +4,17 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.121] - 2026-12-27
+
+### Added (`@barocss/barocad`)
+- **Wave 1 Mechanical Elements (#5612)**: Added `bearing`, `shaft`, `bevel_gear`, `worm_wheel`, `worm`, `bolt`, `nut`, and `cam` statements.
+- **Wave 2 Plastic & Enclosure Features (#5615)**: Added `rib`, `boss`, `snap_fit`, `lip_groove`, and `vent` statements.
+- **Wave 3 Sheet-Metal Features (#5619)**: Added `sheet`, `sheet_convert`, `flange`, `hem`, `louver`, and `corner_relief` statements.
+- **Wave 4 Dynamic `flex_pipe` (#5622)**: Added exact arc-length-preserving 3D cubic Hermite centerline solver (`solveFlexPipeCenterline`) and `flex_pipe` statement with hollow tube wall, `min_bend_r` guard, and world-space placement/rotation propagation.
+
+### Added (AnTT Formal Verification)
+- **Waves 1–4 Zero-Hole Formal Specs & Differential Conformance (#5614, #5618, #5621, #5623)**: Added `BarocadMechanicalInvariants.antt`, `BarocadPlasticInvariants.antt`, `BarocadSheetMetalInvariants.antt`, and `BarocadFlexPipeInvariants.antt` (**14 modules / 185 theorems / 280 native admitted declarations, 0 rejected, 0 holes**) with continuous differential runtime checks across `@barocss/cad-parts`, `@barocss/cad`, `@barocss/cad-sheet`, and `@barocss/barocad`.
+
 ## [0.5.120] - 2026-12-27
 
 ### Added (`@barocss/barocad`)
