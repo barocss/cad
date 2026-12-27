@@ -196,6 +196,10 @@ export const VALID_FILLET_KEYS: ReadonlySet<string> = new Set([
   'r',
   'radius',
   'edges',
+  'continuity',
+  'corner',
+  'corner_solution',
+  'setback',
 ]);
 
 export const VALID_CHAMFER_KEYS: ReadonlySet<string> = new Set([
@@ -358,6 +362,7 @@ export interface ScopedMateLine {
 export interface BodyRecord {
   nodeIdx: number;
   rootIdx: number;
+  side?: 'solid' | 'negative' | 'positive';
   color?: string;
   material?: BarocadMaterialDef;
   consumed?: boolean;

@@ -13,6 +13,7 @@ import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
 import { tryEmitDriveOrSpringStatement, type BarocadDriveRow } from './driveHardwareBuilders.js';
 import { tryEmitLinkageOrSealStatement, type BarocadOringRow } from './linkageHardwareBuilders.js';
+import { tryEmitDirectShapingStatement } from './directShapingBuilders.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
@@ -891,6 +892,9 @@ export function emitGeometryLines(
       if (tryEmitLinkageOrSealStatement(text, env, scope, sliceCtx, localBodies, state.oringRowsMap)) {
         continue;
       }
+      if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies)) {
+        continue;
+      }
       if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies)) {
         continue;
       }
@@ -940,6 +944,7 @@ export function emitGeometryLines(
     state.emittedBodies.set(fullName, {
       nodeIdx: finalIdx,
       rootIdx: rec.rootIdx,
+      ...(rec.side ? { side: rec.side } : {}),
       color: rec.color,
       material: rec.material,
       ...(rec.partCount ? { partCount: rec.partCount } : {}),

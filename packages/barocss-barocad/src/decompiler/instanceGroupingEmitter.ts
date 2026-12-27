@@ -133,6 +133,12 @@ function remapNodeIndices(node: ModelNode, map: ReadonlyMap<number, number>, new
       } else if (Array.isArray(v)) {
         clone[k] = v.map((item) => (typeof item === 'string' ? remapTopologyString(item, map) : item));
       }
+    } else if (k === 'sigs' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const nextSigs: Record<string, unknown> = {};
+      for (const [sk, sv] of Object.entries(v as Record<string, unknown>)) {
+        nextSigs[remapTopologyString(sk, map)] = sv;
+      }
+      clone[k] = nextSigs;
     } else if (k === 'sections' && Array.isArray(v)) {
       for (let idx = 0; idx < v.length; idx++) {
         const s = v[idx];
