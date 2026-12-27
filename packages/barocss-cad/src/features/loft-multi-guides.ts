@@ -12,9 +12,9 @@
 //      and interpolate clamped cubic along v.
 //   5. Assemble a watertight 3-face solid B-Rep (bottom cap + ONE single continuous side wall + top cap)
 //      with exact linear UV pcurves, zero internal seam splits, and strict `checkBrep({ strict: true })`.
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, brepInput, brepGeometry, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepFaceInput, brepInput, brepGeometry, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
-import { averagedKnots, curveDomain, evalBsplineBasisRow, evaluateCurve, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
+import { averagedKnots, boehmInsertOnceND, curveDomain, evalBsplineBasisRow, evaluateCurve, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { scale, solveDenseLinear as solveDenseLinearCore, solveDenseLinearMulti, dist, addScaled, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildProfileLoop, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
@@ -252,20 +252,7 @@ function solveDenseLinear3D(A: number[][], rhs: readonly Point[]): Point[] {
 function boehmInsertOnce(knots: readonly number[], poles: readonly Point[], u: number, p: number): { knots: number[]; poles: Point[] } {
   let k = p;
   while (k < poles.length - 1 && knots[k + 1] <= u) k++;
-  const nextKnots = [...knots.slice(0, k + 1), u, ...knots.slice(k + 1)];
-  const nextPoles: Point[] = [];
-  for (let i = 0; i <= poles.length; i++) {
-    if (i <= k - p) {
-      nextPoles.push(poles[i]);
-    } else if (i >= k + 1) {
-      nextPoles.push(poles[i - 1]);
-    } else {
-      const denom = knots[i + p] - knots[i];
-      const alpha = denom > 1e-15 ? (u - knots[i]) / denom : 0;
-      nextPoles.push(addScaled(scale(poles[i - 1], 1 - alpha), poles[i], alpha));
-    }
-  }
-  return { knots: nextKnots, poles: nextPoles };
+  return boehmInsertOnceND(p, knots, poles, u, k, 1e-15);
 }
 
 /**

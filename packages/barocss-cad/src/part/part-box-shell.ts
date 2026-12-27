@@ -1,5 +1,5 @@
 import { faceGeometry } from '../brep/analytic-boolean.js';
-import { checkBrep, type Brep, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
+import { type Brep, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { cardinalBoxOf, type BoxSide, type CardinalBox } from '../brep/cardinal-box.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -26,33 +26,57 @@ export function boxShellWallLimit(brep: Brep, open: string): number | undefined 
   return Math.min(...box.ranges.map(([low, high], axis) => (high - low) / (axis === openAxis ? 1 : 2)));
 }
 
+function prepareBoxShell(
+  source: Brep,
+  boxErr: string,
+  strict: boolean,
+  fail: Tools['fail'],
+): { box: CardinalBox; names: string[]; supports: string[][]; cavity: number[][] } {
+  const box = cardinalBoxOf(source);
+  if (!box || (strict && !checkBrepStrict(source).valid)) return fail('CAPABILITY', boxErr);
+  const names = source.faces.map(face => face.name);
+  if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
+    return fail('REFERENCE', 'Per-face Shell needs six unique original face names.');
+  return { box, names: names as string[], supports: box.ranges.map(() => ['', '']), cavity: box.ranges.map(pair => [...pair]) };
+}
+
+function fillBoxWalls(
+  source: Brep,
+  box: CardinalBox,
+  names: string[],
+  openings: readonly string[],
+  walls: Readonly<Record<string, unknown>>,
+  supports: string[][],
+  cavity: number[][],
+  filterOpenInDiag: boolean,
+  fail: Tools['fail'],
+): void {
+  const minimum = ExtrudedProfileLimits.minimumLengthMM;
+  for (const face of source.faces) {
+    const name = face.name!, { axis, side } = box.sides.get(face.id)!;
+    supports[axis][side] = name;
+    if (openings.includes(name)) continue;
+    const thickness = walls[name];
+    if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness < minimum)
+      return fail('PARAMETER', `Wall thickness for ${name} must be at least ${minimum} mm.`);
+    cavity[axis][side] += side === 0 ? thickness : -thickness;
+  }
+  if (cavity.some(([low, high]) => !(high - low >= minimum))) {
+    const diagFaces = filterOpenInDiag ? names.filter(n => !openings.includes(n)) : names;
+    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', diagFaces, 'Reduce the thickness of one or more walls.', Math.min(...cavity.map(([low, high]) => high - low)), minimum, 'mm'));
+  }
+}
+
 /** Subtract the interior of a certified cardinal box through one original cardinal opening. */
 export function boxShellWithWalls(stock: PrismaticSolid, brep: Brep, opening: string, walls: Readonly<Record<string, unknown>>,
   id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
-  const box = cardinalBoxOf(brep);
-  if (!box) return fail('CAPABILITY', 'Per-face Shell needs one exact cardinal box.');
-  const names = brep.faces.map(face => face.name);
-  if (!names.every(name => typeof name === 'string') || names.includes('') || new Set(names).size !== 6)
-    return fail('REFERENCE', 'Per-face Shell needs six unique original face names.');
+  const { box, names, supports: wallNames, cavity: ranges } = prepareBoxShell(brep, 'Per-face Shell needs one exact cardinal box.', false, fail);
   const cap = brep.faces.find(face => face.name === opening);
   const openedSide = cap && box.sides.get(cap.id);
   if (!openedSide) return fail('SELECTION', 'Per-face Shell needs one original cardinal face as its opening.');
   if (Object.keys(walls).length !== 5 || Object.hasOwn(walls, opening) || names.some(name => name !== opening && !Object.hasOwn(walls, name)))
     return fail('REFERENCE', 'Per-face Shell needs one thickness for each of the five kept faces.');
-
-  const ranges = box.ranges.map(range => [...range]), wallNames = ranges.map(() => ['', '']);
-  const minimum = ExtrudedProfileLimits.minimumLengthMM;
-  for (const face of brep.faces) {
-    if (face === cap) continue;
-    const name = face.name!, value = walls[name];
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < minimum)
-      return fail('PARAMETER', `Wall thickness for ${name} must be at least ${minimum} mm.`);
-    const { axis, side } = box.sides.get(face.id)!;
-    ranges[axis][side] += side === 0 ? value : -value;
-    wallNames[axis][side] = name;
-  }
-  if (ranges.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', names.filter((n): n is string => typeof n === 'string' && n !== opening), 'Reduce the thickness of one or more walls.', Math.min(...ranges.map(([low, high]) => high - low)), minimum, 'mm'));
+  fillBoxWalls(brep, box, names, [opening], walls, wallNames, ranges, true, fail);
   if (openedSide.axis !== 2 || openedSide.side !== 1) return reorientedBoxShellWithWalls(stock, brep, box, ranges, opening, walls, openedSide, id, fail);
   const [[x0, x1], [y0, y1], [floor, ceiling]] = ranges;
   const corners: XY[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -106,28 +130,10 @@ function checkNamedBoxStock(stock: PrismaticSolid, box: CardinalBox, names: read
 /** Subtract an enclosed rectangular cavity with one independent thickness per original plane. */
 export function closedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, walls: Readonly<Record<string, unknown>>,
   id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
-  const box = cardinalBoxOf(source);
-  if (!box || !checkBrepStrict(source).valid)
-    return fail('CAPABILITY', 'Closed per-face Shell needs one strict exact cardinal box.');
-  const names = source.faces.map(face => face.name);
-  if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
-    return fail('REFERENCE', 'Per-face Shell needs six unique original face names.');
+  const { box, names, supports, cavity } = prepareBoxShell(source, 'Closed per-face Shell needs one strict exact cardinal box.', true, fail);
   if (Object.keys(walls).length !== 6 || names.some(name => !Object.hasOwn(walls, name)))
     return fail('REFERENCE', 'Closed per-face Shell needs one thickness for each of the six original faces.');
-
-  const supports = box.ranges.map(() => ['', '']);
-  const cavity = box.ranges.map(pair => [...pair]);
-  const minimum = ExtrudedProfileLimits.minimumLengthMM;
-  for (const face of source.faces) {
-    const name = face.name!, { axis, side } = box.sides.get(face.id)!;
-    const thickness = walls[name];
-    if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness < minimum)
-      return fail('PARAMETER', `Wall thickness for ${name} must be at least ${minimum} mm.`);
-    supports[axis][side] = name;
-    cavity[axis][side] += side === 0 ? thickness : -thickness;
-  }
-  if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', names, 'Reduce the thickness of one or more walls.', Math.min(...cavity.map(([low, high]) => high - low)), minimum, 'mm'));
+  fillBoxWalls(source, box, names, [], walls, supports, cavity, false, fail);
   checkNamedBoxStock(stock, box, supports, fail);
 
   const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
@@ -168,12 +174,7 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
   openings: readonly [string, string, string] | readonly [string, string, string, string],
   walls: Readonly<Record<string, unknown>>, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
   const four = openings.length === 4, label = four ? 'Four-opening' : 'Three-opening';
-  const box = cardinalBoxOf(source);
-  if (!box || !checkBrepStrict(source).valid)
-    return fail('CAPABILITY', `${label} per-face Shell needs one strict exact cardinal box.`);
-  const names = source.faces.map(face => face.name);
-  if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
-    return fail('REFERENCE', 'Per-face Shell needs six unique original face names.');
+  const { box, names, supports, cavity } = prepareBoxShell(source, `${label} per-face Shell needs one strict exact cardinal box.`, true, fail);
   const opened = openings.map(name => source.faces.find(face => face.name === name));
   if (new Set(openings).size !== openings.length || opened.some(face => !face))
     return fail('SELECTION', `${label} per-face Shell needs ${four ? 'four' : 'three'} distinct original cardinal faces.`);
@@ -186,20 +187,7 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
   if (four && keptAxes[0] === keptAxes[1])
     return fail('CAPABILITY', '[SHELL_DISCONNECTED] Four-opening per-face Shell would leave two opposite retained walls disconnected.', makeDiagnostic('SHELL_DISCONNECTED', [...openings], 'Choose the openings so the two retained walls meet.'));
   const throughAxis = four ? ([0, 1, 2] as const).find(axis => !keptAxes.includes(axis)) : undefined;
-
-  const supports = box.ranges.map(() => ['', '']), cavity = box.ranges.map(pair => [...pair]);
-  const minimum = ExtrudedProfileLimits.minimumLengthMM;
-  for (const face of source.faces) {
-    const name = face.name!, { axis, side } = box.sides.get(face.id)!;
-    supports[axis][side] = name;
-    if (openings.includes(name)) continue;
-    const thickness = walls[name];
-    if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness < minimum)
-      return fail('PARAMETER', `Wall thickness for ${name} must be at least ${minimum} mm.`);
-    cavity[axis][side] += side === 0 ? thickness : -thickness;
-  }
-  if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', names, 'Reduce the thickness of one or more walls.', Math.min(...cavity.map(([low, high]) => high - low)), minimum, 'mm'));
+  fillBoxWalls(source, box, names, openings, walls, supports, cavity, false, fail);
   checkNamedBoxStock(stock, box, supports, fail);
 
   const innerNames = supports.map(pair => pair.map(name => `${id}.in.${name}`));
@@ -233,12 +221,7 @@ export function threeOrFourOpeningBoxShellWithWalls(stock: PrismaticSolid, sourc
 /** Exact rims or rings of two original cardinal openings, using the existing top-pair converter. */
 export function twoOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep, openings: readonly [string, string],
   walls: Readonly<Record<string, unknown>>, id: string, fail: Tools['fail']): { solid: PrismaticSolid; brep: Brep } {
-  const box = cardinalBoxOf(source);
-  if (!box || !checkBrepStrict(source).valid)
-    return fail('CAPABILITY', 'Two-opening per-face Shell needs one strict exact cardinal box.');
-  const names = source.faces.map(face => face.name);
-  if (!names.every((name): name is string => typeof name === 'string' && !!name) || new Set(names).size !== 6)
-    return fail('REFERENCE', 'Per-face Shell needs six unique original face names.');
+  const { box, names, supports, cavity } = prepareBoxShell(source, 'Two-opening per-face Shell needs one strict exact cardinal box.', true, fail);
   const selected = openings.map(name => source.faces.find(face => face.name === name));
   if (openings[0] === openings[1] || selected.some(face => !face))
     return fail('SELECTION', 'Two-opening per-face Shell needs two distinct original cardinal face names.');
@@ -248,20 +231,7 @@ export function twoOpeningBoxShellWithWalls(stock: PrismaticSolid, source: Brep,
   if (Object.keys(walls).length !== 4 || openings.some(name => Object.hasOwn(walls, name))
     || names.some(name => !openings.includes(name) && !Object.hasOwn(walls, name)))
     return fail('REFERENCE', 'Two-opening per-face Shell needs one thickness for each of the four kept faces.');
-
-  const supports = box.ranges.map(() => ['', '']), cavity = box.ranges.map(pair => [...pair]);
-  const minimum = ExtrudedProfileLimits.minimumLengthMM;
-  for (const face of source.faces) {
-    const name = face.name!, side = box.sides.get(face.id)!;
-    supports[side.axis][side.side] = name;
-    if (openings.includes(name)) continue;
-    const thickness = walls[name];
-    if (typeof thickness !== 'number' || !Number.isFinite(thickness) || thickness < minimum)
-      return fail('PARAMETER', `Wall thickness for ${name} must be at least ${minimum} mm.`);
-    cavity[side.axis][side.side] += side.side === 0 ? thickness : -thickness;
-  }
-  if (cavity.some(([low, high]) => !(high - low >= minimum)))
-    return fail('PARAMETER', 'The wall thicknesses leave no cavity in this box.', makeDiagnostic('SHELL_BOX_NO_CAVITY', names.filter((n): n is string => typeof n === 'string' && !openings.includes(n)), 'Reduce the thickness of one or more walls.', Math.min(...cavity.map(([low, high]) => high - low)), minimum, 'mm'));
+  fillBoxWalls(source, box, names, openings, walls, supports, cavity, true, fail);
   checkNamedBoxStock(stock, box, supports, fail);
   // Keep every previously admitted top pair on its original producer, including its native bytes.
   if (top < 0)

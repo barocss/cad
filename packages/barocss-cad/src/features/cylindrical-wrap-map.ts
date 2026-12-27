@@ -1,6 +1,6 @@
 import { validateCurve } from '../core/math.js';
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
+import { ownSnapshot, hasExactOwnFields, NURBS_CURVE_FIELDS as CURVE_FIELDS, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { freezeDeep as freezeData, binomialCoeff, isPlainRecord } from '../core/kernel-ssot-utils.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
@@ -117,11 +117,9 @@ const SCALE = 1n << 128n;
 const TERMS = 24, MAX_INTERVALS = 256, MAX_WORK = 1048576;
 const LIMITS = Object.freeze({ intervals: 256, depth: 8, taylorTerms: 24, intervalBits: 128, work: 1048576, rationalOperations: 200000, rationalGcdSteps: 200000, rationalIntegerBits: 8192, fractionCharacters: 5000, floatSearchStepsPerConversion: 64 } as const);
 const CARRIER_LIMITS = Object.freeze({ work: LIMITS.work, rationalOperations: LIMITS.rationalOperations, rationalGcdSteps: LIMITS.rationalGcdSteps, rationalIntegerBits: LIMITS.rationalIntegerBits, fractionCharacters: LIMITS.fractionCharacters, floatSearchStepsPerConversion: LIMITS.floatSearchStepsPerConversion });
-const CURVE_FIELDS = ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights'];
 const OPTION_FIELDS = ['radius', 'tolerance'];
 function fail(code: CylindricalWrapMapCode, detail: string): never { throw kernelRefusal('cylindrical-wrap-map', code, ('Cylindrical wrap map: ' + detail).slice(0, 1024)) as CylindricalWrapMapError; }
 export function isCylindricalWrapMapError(error: unknown): error is CylindricalWrapMapError { return isFrom<CylindricalWrapMapCode>(error, 'cylindrical-wrap-map'); }
-function wrapInput(code: CylindricalWrapMapCode, detail: string, _cause: unknown): never { return fail(code, detail); }
 function exactFailure(kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { return fail(kind, detail); }
 const OWN: OwnSnapshotSpec<CylindricalWrapMapCode> = standardOwnSpec(fail, isCylindricalWrapMapError);
 function record(value: unknown, fields: readonly string[]): Record<string, unknown> {

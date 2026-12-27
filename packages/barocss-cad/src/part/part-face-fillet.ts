@@ -102,11 +102,7 @@ export function faceFilletOperation(f: CadPartFeature & Record<string, unknown>,
           const tag = spans.length > 1 ? `${at}.s${k}` : at;
           const roundName = k === 0 ? `${at}.round` : `${at}.round${k}`;
           const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: z1 - z0, from: z0, tag }) }, m, C, n => n === `${tag}.side1` ? roundName : n);
-          const held = boolean(out, tool, 'intersection', at), was = empty(held) ? 0 : exactVolume(held), before = exactVolume(out);
-          const next = boolean(out, tool, inside ? 'union' : 'difference', at), change = exactVolume(next) - before, pieces = next.kind === 'brep' ? next.brep.bodies.length : 1;
-          const want = inside ? area * L - was : -was, close = Math.abs(change - want) <= 1e-7 * Math.max(before, area * L);
-          if (pieces !== 1 || !close || !(Math.abs(want) > 1e-9 * area * L)) fail('GEOMETRY', `[FACE_FILLET_NOT_CLEAR] the round between ${A.name} and ${B.name} would ${inside ? 'add' : 'take'} ${+Math.abs(change).toPrecision(9)} mm³ (${+Math.abs(want).toPrecision(9)} expected)${pieces !== 1 ? ` and leave ${pieces} bodies` : ''}`);
-          out = next;
+          out = applyCheckedRound(out, tool, inside, area * L, A.name, B.name, at, fail);
         }
         return one(out);
       };
@@ -359,10 +355,7 @@ export function revolvedFillet(brep: Brep, source: Solid, A0: { name: string; fa
     const { area, moment } = loopMoments2(outer), V = 2 * Math.PI * Math.abs(moment), tag = k ? `${at}_${k}` : at, name = k ? `${at}.round${k}` : `${at}.round`;
     const made = revolveProfile({ id: tag, profile: outer, axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
     const tool = affine({ kind: 'brep', brep: made }, m, O, x => x.startsWith(`${tag}.side1`) ? `${name}${x.slice(`${tag}.side1`.length)}` : x);
-    const held = boolean(out, tool, 'intersection', at), was = empty(held) ? 0 : exactVolume(held), before = exactVolume(out);
-    const next = boolean(out, tool, inside ? 'union' : 'difference', at), change = exactVolume(next) - before, pieces = next.kind === 'brep' ? next.brep.bodies.length : 1, want = inside ? V - was : -was;
-    if (pieces !== 1 || Math.abs(change - want) > 1e-7 * Math.max(before, V) || !(Math.abs(want) > 1e-9 * V) || !(Math.abs(area) > 0)) fail('GEOMETRY', `[FACE_FILLET_NOT_CLEAR] the round between ${A0.name} and ${B0.name} would ${inside ? 'add' : 'take'} ${+Math.abs(change).toPrecision(9)} mm³ (${+Math.abs(want).toPrecision(9)} expected)${pieces !== 1 ? ` and leave ${pieces} bodies` : ''}`);
-    out = next;
+    out = applyCheckedRound(out, tool, inside, V, A0.name, B0.name, at, fail, !(Math.abs(area) > 0));
   });
   return out;
 }
@@ -439,8 +432,26 @@ function intersectIntervals(a: readonly [number, number][], b: readonly [number,
   return out;
 }
 
-function soupHorizontalProbe(lines: readonly (readonly XY2[])[], h: number, x0: number, x1: number, tol: number) {
-  const segs: [XY2, XY2][] = lines.flatMap(l => l.slice(1).map((q, k) => [l[k], q] as [XY2, XY2]));
+function applyCheckedRound(
+  out: Solid,
+  tool: Solid,
+  inside: boolean,
+  vol: number,
+  nameA: string,
+  nameB: string,
+  at: string,
+  fail: (code: CadPartErrorCode, detail: string) => never,
+  extraFail = false,
+): Solid {
+  const held = boolean(out, tool, 'intersection', at), was = empty(held) ? 0 : exactVolume(held), before = exactVolume(out);
+  const next = boolean(out, tool, inside ? 'union' : 'difference', at), change = exactVolume(next) - before, pieces = next.kind === 'brep' ? next.brep.bodies.length : 1, want = inside ? vol - was : -was;
+  if (pieces !== 1 || Math.abs(change - want) > 1e-7 * Math.max(before, vol) || !(Math.abs(want) > 1e-9 * vol) || extraFail) {
+    fail('GEOMETRY', `[FACE_FILLET_NOT_CLEAR] the round between ${nameA} and ${nameB} would ${inside ? 'add' : 'take'} ${+Math.abs(change).toPrecision(9)} mm³ (${+Math.abs(want).toPrecision(9)} expected)${pieces !== 1 ? ` and leave ${pieces} bodies` : ''}`);
+  }
+  return next;
+}
+
+function horizontalSpanProbe(segs: readonly [XY2, XY2][], h: number, x0: number, x1: number, tol: number) {
   const onEdge = (x: number, y: number) => segs.some(([p, q]) => { const dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy, s = l2 > 0 ? clamp(((x - p[0]) * dx + (y - p[1]) * dy) / l2, 0, 1) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; });
   const inside = (x: number, y: number) => onEdge(x, y) || segs.filter(([p, q]) => (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1])).length % 2 === 1;
   const xs = [x0, x1];
@@ -448,10 +459,10 @@ function soupHorizontalProbe(lines: readonly (readonly XY2[])[], h: number, x0: 
   const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
   return { cuts, inside };
 }
-
-/** Maximal disjoint sub-intervals of `[x0, x1]` where `y = h` lies inside the region bounded by these polylines. */
-function lineIntervalsInSoup(lines: readonly (readonly XY2[])[], h: number, x0: number, x1: number, tol: number): [number, number][] {
-  const { cuts, inside } = soupHorizontalProbe(lines, h, x0, x1, tol);
+const soupSegs = (lines: readonly (readonly XY2[])[]): [XY2, XY2][] => lines.flatMap(l => l.slice(1).map((q, k) => [l[k], q] as [XY2, XY2]));
+const ringSegs = (rings: readonly (readonly [number, number][])[]): [XY2, XY2][] => rings.flatMap(ring => ring.map((p, k) => [p, ring[(k + 1) % ring.length]] as [XY2, XY2]));
+function spansFromProbe(segs: readonly [XY2, XY2][], h: number, x0: number, x1: number, tol: number): [number, number][] {
+  const { cuts, inside } = horizontalSpanProbe(segs, h, x0, x1, tol);
   const spans: [number, number][] = [];
   for (let k = 1; k < cuts.length; k++) {
     const a = cuts[k - 1], b = cuts[k];
@@ -463,11 +474,19 @@ function lineIntervalsInSoup(lines: readonly (readonly XY2[])[], h: number, x0: 
   }
   return spans;
 }
+function fullInProbe(segs: readonly [XY2, XY2][], h: number, x0: number, x1: number, tol: number): boolean {
+  const { cuts, inside } = horizontalSpanProbe(segs, h, x0, x1, tol);
+  return cuts.every((x, k) => inside(x, h) && (k === 0 || inside((cuts[k - 1] + x) / 2, h)));
+}
+
+/** Maximal disjoint sub-intervals of `[x0, x1]` where `y = h` lies inside the region bounded by these polylines. */
+function lineIntervalsInSoup(lines: readonly (readonly XY2[])[], h: number, x0: number, x1: number, tol: number): [number, number][] {
+  return spansFromProbe(soupSegs(lines), h, x0, x1, tol);
+}
 
 /** Whether the segment y = h, x in [x0, x1] lies inside the region bounded by these polylines (even-odd), its boundary included. */
 export function lineInSoup(lines: readonly (readonly XY2[])[], h: number, x0: number, x1: number, tol: number): boolean {
-  const { cuts, inside } = soupHorizontalProbe(lines, h, x0, x1, tol);
-  return cuts.every((x, k) => inside(x, h) && (k === 0 || inside((cuts[k - 1] + x) / 2, h)));
+  return fullInProbe(soupSegs(lines), h, x0, x1, tol);
 }
 
 /**
@@ -545,10 +564,7 @@ export function parallelFillet(brep: Brep, source: Solid, A0: { name: string; fa
       const name = roundIdx ? `${at}.round${roundIdx}` : `${at}.round`;
       roundIdx++;
       const tool = affine({ kind: 'upright', solid: prismaticFromProfile({ outer, height: L, from: s0, tag }) }, m, O, x => x === `${tag}.side1` ? name : x);
-      const held = boolean(out, tool, 'intersection', at), was = empty(held) ? 0 : exactVolume(held), before = exactVolume(out);
-      const next = boolean(out, tool, inside ? 'union' : 'difference', at), change = exactVolume(next) - before, pieces = next.kind === 'brep' ? next.brep.bodies.length : 1, want = inside ? area * L - was : -was;
-      if (pieces !== 1 || Math.abs(change - want) > 1e-7 * Math.max(before, area * L) || !(Math.abs(want) > 1e-9 * area * L)) fail('GEOMETRY', `[FACE_FILLET_NOT_CLEAR] the round between ${A0.name} and ${B0.name} would ${inside ? 'add' : 'take'} ${+Math.abs(change).toPrecision(9)} mm³ (${+Math.abs(want).toPrecision(9)} expected)${pieces !== 1 ? ` and leave ${pieces} bodies` : ''}`);
-      out = next;
+      out = applyCheckedRound(out, tool, inside, area * L, A0.name, B0.name, at, fail);
     }
   });
   return out;
@@ -556,24 +572,7 @@ export function parallelFillet(brep: Brep, source: Solid, A0: { name: string; fa
 
 /** Maximal disjoint sub-intervals of `[x0, x1]` where `y = h` lies inside a planar face's rings. */
 function lineIntervalsInFace(rings: readonly (readonly [number, number][])[], h: number, x0: number, x1: number, tol: number): [number, number][] {
-  const onEdge = (x: number, y: number) => rings.some(ring => ring.some((p, k) => { const q = ring[(k + 1) % ring.length], dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy;
-    const s = l2 > 0 ? clamp(((x - p[0]) * dx + (y - p[1]) * dy) / l2, 0, 1) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; }));
-  const inside = (x: number, y: number) => onEdge(x, y) || rings.reduce((n, ring) => n + ring.filter((p, k) => { const q = ring[(k + 1) % ring.length]; return (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]); }).length, 0) % 2 === 1;
-  const xs = [x0, x1];
-  for (const ring of rings) ring.forEach((p, k) => { const q = ring[(k + 1) % ring.length];
-    if (Math.abs(p[1] - h) <= tol) xs.push(p[0]);
-    if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); });
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
-  const spans: [number, number][] = [];
-  for (let k = 1; k < cuts.length; k++) {
-    const a = cuts[k - 1], b = cuts[k];
-    if (!(b - a > tol)) continue;
-    if (inside((a + b) / 2, h)) {
-      if (spans.length && a - spans[spans.length - 1][1] <= tol) spans[spans.length - 1][1] = b;
-      else spans.push([a, b]);
-    }
-  }
-  return spans;
+  return spansFromProbe(ringSegs(rings), h, x0, x1, tol);
 }
 
 /**
@@ -581,15 +580,6 @@ function lineIntervalsInFace(rings: readonly (readonly [number, number][])[], h:
  * piece outer, the rest holes — tested by even-odd crossing, so the order does not matter), its boundary included.
  */
 export function lineInFace(rings: readonly (readonly [number, number][])[], h: number, x0: number, x1: number, tol: number): boolean {
-  const onEdge = (x: number, y: number) => rings.some(ring => ring.some((p, k) => { const q = ring[(k + 1) % ring.length], dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy;
-    const s = l2 > 0 ? clamp(((x - p[0]) * dx + (y - p[1]) * dy) / l2, 0, 1) : 0; return Math.hypot(p[0] + s * dx - x, p[1] + s * dy - y) <= tol; }));
-  const inside = (x: number, y: number) => onEdge(x, y) || rings.reduce((n, ring) => n + ring.filter((p, k) => { const q = ring[(k + 1) % ring.length]; return (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]); }).length, 0) % 2 === 1;
-  // Where the boundary meets the line: between those, the line is wholly in or out.
-  const xs = [x0, x1];
-  for (const ring of rings) ring.forEach((p, k) => { const q = ring[(k + 1) % ring.length];
-    if (Math.abs(p[1] - h) <= tol) xs.push(p[0]);
-    if ((p[1] - h) * (q[1] - h) < 0) xs.push(p[0] + (h - p[1]) * (q[0] - p[0]) / (q[1] - p[1])); });
-  const cuts = [...new Set(xs.filter(x => x >= x0 - tol && x <= x1 + tol).map(x => Math.min(x1, Math.max(x0, x))))].sort((p, q) => p - q);
-  return cuts.every((x, k) => inside(x, h) && (k === 0 || inside((cuts[k - 1] + x) / 2, h)));
+  return fullInProbe(ringSegs(rings), h, x0, x1, tol);
 }
 

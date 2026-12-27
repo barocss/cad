@@ -1,5 +1,5 @@
 import { validateCurve, validateSurface } from './math.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from './own-data.js';
+import { ownSnapshot, hasExactOwnFields, NURBS_CURVE_FIELDS as CURVE_FIELDS, NURBS_SURFACE_FIELDS as SURFACE_FIELDS, type OwnSnapshotSpec, standardOwnSpec } from './own-data.js';
 import { isFrom, kernelRefusal, type KernelError } from './barocss-error.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
@@ -73,8 +73,6 @@ export interface NativeD0FamilyCertificate extends NativeD0Common {
 }
 const MAX_OPERATIONS = 200000, MAX_BITS = 8192, MAX_WORK = 1048576;
 const SCALE = 1n << 128n;
-const CURVE_FIELDS = ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights'];
-const SURFACE_FIELDS = ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights'];
 const OPTION_FIELDS = ['maxOperations', 'errorBudgetL1'];
 function fail(code: NativeD0Code, detail: string): never { throw kernelRefusal('native-d0-bound', code, `Native D0 bound: ${detail}`) as NativeD0Error; }
 export function isNativeD0Error(error: unknown): error is NativeD0Error { try { return isFrom<NativeD0Code>(error, 'native-d0-bound'); } catch { return false; } }

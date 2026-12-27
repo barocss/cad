@@ -106,3 +106,30 @@ export function signedClearanceOf(req: ThreadSolidRequest, internal: boolean): n
   const c = clearanceOf(req, internal);
   return c === 0 ? 0 : internal ? c : -c;
 }
+
+/** Shared validation for helical and faceted ISO metric thread builders. */
+export function validateThreadRequest(req: ThreadSolidRequest, requireAroundMultiple12 = false) {
+  const d = req.diameter, P = req.pitch, [cx, cy] = req.center ?? [0, 0], seat = req.seat ?? 0, hex = req.hex, nut = !!hex?.internal;
+  const flankAngleDeg = req.flankAngleDeg ?? req.flankAngle ?? 60;
+  const startOffset = req.startOffset ?? 0;
+  if (!(d > 0 && P > 0 && P < d / 2)) throw new RangeError('a thread needs a diameter and a pitch below half of it');
+  if (requireAroundMultiple12) {
+    const N = req.around ?? 48;
+    if (!(N >= 12 && N % 12 === 0)) throw new RangeError('steps round a turn must be a multiple of 12');
+  }
+  const H = threadFundamentalHeight(P, flankAngleDeg);
+  if (hex && !(hex.across > d && hex.height > 0)) throw new RangeError('a hex must be wider across flats than the thread and have a height');
+  if (!nut && !((req.length ?? 0) > 0)) throw new RangeError('a threaded rod or shank needs a length');
+  if (req.toleranceClass !== undefined && !parseThreadToleranceClass(req.toleranceClass)) {
+    throw new RangeError(`[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class "${req.toleranceClass}"`);
+  }
+  if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
+    throw new RangeError('[THREAD_START_OFFSET] startOffset must be a non-negative finite number');
+  }
+  const isInternal = nut || req.internal === true;
+  const clear = signedClearanceOf(req, isInternal), rMin = d / 2 - (5 * H) / 8 + clear;
+  if (!(rMin > 1e-6 * d)) {
+    throw new RangeError(`[THREAD_FLANK_ANGLE] flankAngleDeg ${flankAngleDeg}° makes root diameter non-positive for diameter ${d} and pitch ${P}`);
+  }
+  return { d, P, cx, cy, seat, hex, nut, flankAngleDeg, startOffset, H, isInternal, clear, rMin };
+}

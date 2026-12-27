@@ -11,7 +11,7 @@ import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput, bilinearSurface } from '../brep/brep-core.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
 import { curveEvaluator, evaluateCurve, curveDomain, makeCurve, makeSurface } from '../core/math.js';
-import { isoThreadRadius, parseThreadToleranceClass, signedClearanceOf, threadFundamentalHeight, type ThreadSolidRequest } from './thread-profile.js';
+import { isoThreadRadius, validateThreadRequest, type ThreadSolidRequest } from './thread-profile.js';
 import type { Curve, Surface } from '../types.js';
 import { lerp as lerp3, dist, clamp, clone3 } from '../core/vec3.js';
 
@@ -101,24 +101,7 @@ function clip(poly: Corner[], g: (t: number, f: number) => number, side: Side): 
 /** The thread with exact (B-spline) helical faces: a rod, a hex bolt or a hex nut, as `threadSolid` builds them faceted. */
 export function helicalThreadSolid(req: ThreadSolidRequest): Brep {
   const id = (req.id ?? 'thread').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_');
-  const d = req.diameter, P = req.pitch, [cx, cy] = req.center ?? [0, 0], seat = req.seat ?? 0, hex = req.hex, nut = !!hex?.internal;
-  const flankAngleDeg = req.flankAngleDeg ?? req.flankAngle ?? 60;
-  const startOffset = req.startOffset ?? 0;
-  if (!(d > 0 && P > 0 && P < d / 2)) throw new RangeError('a thread needs a diameter and a pitch below half of it');
-  if (hex && !(hex.across > d && hex.height > 0)) throw new RangeError('a hex must be wider across flats than the thread and have a height');
-  if (!nut && !((req.length ?? 0) > 0)) throw new RangeError('a threaded rod or shank needs a length');
-  if (req.toleranceClass !== undefined && !parseThreadToleranceClass(req.toleranceClass)) {
-    throw new RangeError(`[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class "${req.toleranceClass}"`);
-  }
-  if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
-    throw new RangeError('[THREAD_START_OFFSET] startOffset must be a non-negative finite number');
-  }
-  const H = threadFundamentalHeight(P, flankAngleDeg);
-  const isInternal = nut || req.internal === true;
-  const clear = signedClearanceOf(req, isInternal), rMin = d / 2 - (5 * H) / 8 + clear;
-  if (!(rMin > 1e-6 * d)) {
-    throw new RangeError(`[THREAD_FLANK_ANGLE] flankAngleDeg ${flankAngleDeg}° makes root diameter non-positive for diameter ${d} and pitch ${P}`);
-  }
+  const { d, P, cx, cy, seat, hex, nut, flankAngleDeg, startOffset, clear, rMin } = validateThreadRequest(req);
   if (startOffset > 0) {
     const totalLen = nut ? hex!.height : req.length!;
     const threadLen = totalLen - startOffset;

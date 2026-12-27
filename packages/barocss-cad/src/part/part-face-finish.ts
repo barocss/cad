@@ -1,9 +1,19 @@
 // Native-face finishing cases moved unchanged from part-model.ts. Runtime helpers stay with their original owner.
-import { isFacetFace, type Brep, coedgeStartVertex, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
-import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC, makeDiagnostic } from '../core/barocss-error.js';
+import { type Brep, coedgeStartVertex, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
+import { kernelDiagnosticOf, makeDiagnostic } from '../core/barocss-error.js';
+import { rejectFacetedSolid } from './part-model-geometry-utils.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
+function rethrowThreadError(cause: unknown, fail: Tools['fail']): never {
+  if (cause instanceof RangeError || isMeshBrepError(cause)) fail('PARAMETER', cause.message);
+  throw cause;
+}
+function checkFlankAngle(flankAngle: unknown, fail: Tools['fail']): void {
+  if (flankAngle !== undefined && (!Number.isFinite(flankAngle) || (flankAngle as number) <= 0 || (flankAngle as number) >= 180)) {
+    fail('PARAMETER', `[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0 and 180 degrees`);
+  }
+}
 import { threadSolid, parseThreadToleranceClass, threadFundamentalHeight } from '../features/thread-solid.js';
 import {
   checkCosmeticThreadDiameter,
@@ -273,7 +283,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       if (along !== undefined && along !== 'x' && along !== 'y') fail('INPUT', 'along must be x or y');
       if (target.length !== 1) fail('REFERENCE', 'full round one part at a time (name it as id/k)');
       return () => {
-        if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'full round on mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
+        rejectFacetedSolid(target[0].solid, 'full round on mesh faces is not supported yet', fail);
         const brep = brepOf(target[0], at), edges = indexById(brep.edges), points = indexFieldById(brep.vertices, 'point'), coedges = indexById(brep.coedges);
         // Each face's rectangle, read from the body as it was (before any round) in its own right-handed
         // orthonormal frame (ex, ey, n) where n is the face's outward unit normal.
@@ -397,9 +407,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       } else if (parsedDesig?.toleranceClass) {
         toleranceClass = parsedDesig.toleranceClass;
       }
-      if (f.flankAngle !== undefined && (!Number.isFinite(flankAngle) || flankAngle <= 0 || flankAngle >= 180)) {
-        fail('PARAMETER', `[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0 and 180 degrees`);
-      }
+      checkFlankAngle(f.flankAngle, fail);
       if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
         fail('PARAMETER', `[THREAD_START_OFFSET] startOffset must be non-negative`);
       }
@@ -412,7 +420,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       if (target.length !== 1) fail('REFERENCE', 'thread one part at a time (name it as id/k)');
       return () => {
         const source = target[0].solid;
-        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'a thread on mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
+        rejectFacetedSolid(source, 'a thread on mesh faces is not supported yet', fail);
         // The face by its name: a whole cylinder is often kept as its halves (`#1`, `#2`), one surface between them.
         const brep = brepOf(target[0], at), group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
         if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
@@ -541,7 +549,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           if (!(hi - lo >= p - tol)) fail('PARAMETER', `[FACE_THREAD_SIZE] the thread would be ${+(hi - lo).toPrecision(9)} mm long: at least a pitch (${p}) is needed`);
           let made: Brep;
           try { made = threadSolid({ id: at, diameter: d, pitch: p, center: [0, 0], seat: hi, length: hi - lo, form: 'helical', clearance: clear, ...(internalRod ? { internal: true } : {}), flankAngleDeg: flankAngle }); }
-          catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('PARAMETER', cause.message); throw cause; }
+          catch (cause) { rethrowThreadError(cause, fail); }
           // (A left-hand thread: the right-hand rod mirrored through a plane holding its axis.)
           const s = local(hand === 'left' ? affine({ kind: 'brep', brep: made! }, [-1, 0, 0, 0, 1, 0, 0, 0, 1], [0, 0, 0]) : { kind: 'brep', brep: made! });
           return { solid: s, area: exactVolume(s) / (hi - lo) };
@@ -646,9 +654,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
 
       return () => {
         const source = target[0].solid;
-        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
-          fail('CAPABILITY', 'knurling on faceted mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
-        }
+        rejectFacetedSolid(source, 'knurling on faceted mesh faces is not supported yet', fail);
         const brep = brepOf(target[0], at);
         const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, 1, '[FACE_KNURL_FACE]', 'knurling', fail);
         if (!(L > 1.2)) fail('PARAMETER', 'cylindrical face is too short to knurl (minimum 1.2 mm)');
@@ -758,9 +764,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
 
       return () => {
         const source = target[0].solid;
-        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
-          fail('CAPABILITY', 'dome on faceted mesh faces is not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
-        }
+        rejectFacetedSolid(source, 'dome on faceted mesh faces is not supported yet', fail);
         const brep = brepOf(target[0], at);
         const baseFaceName = (faceName: string) => {
           const h = faceName.lastIndexOf('#');
@@ -892,9 +896,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
 
       return () => {
         const source = target[0].solid;
-        if (source.kind === 'brep' && source.brep.faces.some(isFacetFace)) {
-          fail('CAPABILITY', 'crush ribs on faceted mesh faces are not supported yet', MESH_FACE_CONVERT_DIAGNOSTIC);
-        }
+        rejectFacetedSolid(source, 'crush ribs on faceted mesh faces is not supported yet', fail);
         const brep = brepOf(target[0], at);
         const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, -1, '[CRUSH_RIB_FACE]', 'crush ribs', fail);
         if (!(L > 1.2)) fail('PARAMETER', 'bore is too short for crush ribs (minimum 1.2 mm)');
@@ -1040,7 +1042,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       const placedAnnularStock = !vectorPull && hinge === undefined && !circularStock && !annularStock && names.length === 4 && originalPlacedXYAnnularDraftStock(f.target, target[0], t);
       const cardinalCircle = !vectorPull && hinge === undefined && !circularStock && !annularStock && !placedAnnularStock ? cardinalCircularDraftStock(f.target, target[0], t) : undefined;
       return () => {
-        if (target[0].solid.kind === 'brep' && target[0].solid.brep.faces.some(isFacetFace)) fail('CAPABILITY', 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)', MESH_FACE_CONVERT_DIAGNOSTIC);
+        rejectFacetedSolid(target[0].solid, 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)', fail);
         if (angle2 !== undefined) {
           const original = k.namedFaceTargetBrep(t, f.target, target[0]);
           const pullVec: Point = vectorPull ?? (
@@ -1402,9 +1404,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       const hex = h ? { across: dim(h.across as CadPartDim, 'hex.across', true), height: dim(h.height as CadPartDim, 'hex.height', true), internal: h.internal === true } : undefined;
       if (f.form !== undefined && f.form !== 'faceted' && f.form !== 'helical') fail('INPUT', "form must be 'helical' or 'faceted'");
       const flankAngle = f.flankAngle === undefined ? 60 : dim(f.flankAngle as CadPartDim, 'flankAngle');
-      if (f.flankAngle !== undefined && (!Number.isFinite(flankAngle) || flankAngle <= 0 || flankAngle >= 180)) {
-        fail('PARAMETER', `[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0 and 180 degrees`);
-      }
+      checkFlankAngle(f.flankAngle, fail);
       const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
       if (!(Number.isFinite(startOffset) && startOffset >= 0)) fail('PARAMETER', '[THREAD_START_OFFSET] startOffset must be non-negative');
       const clearance = f.clearance === undefined ? undefined : dim(f.clearance as CadPartDim, 'clearance');
@@ -1446,7 +1446,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             }],
           };
         }
-        catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('PARAMETER', cause.message); throw cause; }
+        catch (cause) { rethrowThreadError(cause, fail); }
       };
     }
     default: return fail('INPUT', `unknown face finish kind ${f.kind}`);

@@ -30,7 +30,7 @@ import { throwIfCancelled, reportStageProgress } from '../core/cancel.js';
 import { attachBooleanLineage, attachOperationLineage } from './brep-lineage.js';
 import { needsStrategyFaceTrace, runPreBooleanStrategies, prepareFiniteContactStrategy, runPostBooleanStrategies } from './boolean-strategies.js';
 import { regionRings, segAt as segAtAny, type CurveSegment2, locateInRegion, regionBox, outsideBy, regionArea, ringArea, type CurveRegion2, curveFaceRegions, regionInteriorPoint, segReverse, type XY, segmentsApart, intersectSegments, paramOf as paramOfCurve, segDistance, boxInto } from './curved-arrangement.js';
-import { baseName } from './polyhedral-boolean.js';
+import { baseName, booleanFaceAction } from './polyhedral-boolean.js';
 import { validateCurve, curveDomain, curveEvaluator } from '../core/math.js';
 import { surfaceIsoclines, chainNeighbours, catmullRom } from '../nurbs/surfaces/surface-isocline.js';
 import { booleanTolerancesFromBase, booleanTolerancesMM, type BooleanTolerances } from '../numeric-policy.js';
@@ -651,13 +651,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (!progressed) break;
   }
   // 2–3. Pieces and their classes.
-  const keep = (p: { face: GFace; where: Where }): 'keep' | 'flip' | null => {
-    const fromA = p.face.solid === 0, w = p.where;
-    if (operation === 'union') return w === 'out' || (w === 'same' && fromA) ? 'keep' : null;
-    if (operation === 'intersection') return w === 'in' || (w === 'same' && fromA) ? 'keep' : null;
-    if (fromA) return w === 'out' || w === 'opposite' ? 'keep' : null;
-    return w === 'in' ? 'flip' : null;
-  };
+  const keep = (p: { face: GFace; where: Where }): 'keep' | 'flip' | null => booleanFaceAction(operation, p.where, p.face.solid === 0);
   const pieces: (Piece & { where: Where })[] = [], touches: { x: P3; n: P3 }[] = surfaceTouches.slice();
   const boxA = facesBox(A), boxB = facesBox(B), far = new Set<Piece>();
   const allInputFaces = A.concat(B);

@@ -1,4 +1,4 @@
-import { hasExactOwnFields, ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
+import { hasExactOwnFields, NURBS_CURVE_FIELDS as CURVE_FIELDS, NURBS_SURFACE_FIELDS as SURFACE_FIELDS, ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, Surface } from '../types.js';
 import { chartCompareRatios, chartFailure, isCylindricalWrapChartError, type ChartCode, type ChartContext, type ChartCounts } from './cylindrical-wrap-chart.js';
@@ -44,10 +44,7 @@ export interface CylindricalWrapSideFamilyResult {
   readonly budget: { readonly maxOperations: number; readonly maxDepth: number };
   readonly meaning: typeof MEANING;
 }
-const CURVE_FIELDS = ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights'];
-const SURFACE_FIELDS = ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights'];
 function fail(code: ChartCode, detail: string): never { return chartFailure(code, `Side family: ${detail}`); }
-function wrap(code: ChartCode, detail: string): never { return fail(code, detail); }
 const OWN: OwnSnapshotSpec<ChartCode> = standardOwnSpec(fail, isCylindricalWrapChartError);
 function record(input: unknown, fields: readonly string[], ctx: ChartContext): Record<string, unknown> {
   ctx.charge();

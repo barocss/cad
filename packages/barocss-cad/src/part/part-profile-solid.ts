@@ -19,12 +19,9 @@ import {
 } from '../features/thin-extrude.js';
 import { extractPlanarSupport } from '../features/construction-planes.js';
 import {
-  resolveOriginPlane,
   resolveRevolveTerminationAngles,
   solveExtrudeWithTermination,
-  type ExtrudeFromSpec,
   type ExtrudeToSpec,
-  type OriginPlaneName,
   type RevolveBoundarySpec,
 } from '../features/termination-helpers.js';
 import { validateCurve, makeCurve } from '../core/math.js';
@@ -35,9 +32,10 @@ import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js'
 import type { MassProperties } from '../brep/solid-mass.js';
 import type { Curve } from '../types.js';
 import type {
-  CadPartDim, CadPartFeature, CadPartPoint2, CadPartPoint3, CadPartSketchPlane, Frame, Part, Result, Solid, SweepStep,
+  CadPartDim, CadPartFeature, CadPartPoint2, CadPartSketchPlane, Frame, Part, Result, Solid, SweepStep,
 } from './part-types.js';
 import type { Tools } from './part-model.js';
+import { resolvePlaneOrPointBoundary } from './part-model-geometry-utils.js';
 import { boolean as partBoolean, brepOf, volumeOfSolid } from './part-runtime.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
@@ -335,53 +333,6 @@ function literalAnnularExtrudeSketch(reference: unknown, owner: ReturnType<Tools
     && hole.start.every(value => isFiniteNum(value));
 }
 
-function resolvePlaneOrPointBoundary(
-  raw: unknown,
-  role: string,
-  t: Tools,
-  k: ProfileSolidHelpers,
-): ExtrudeFromSpec {
-  const { xyz, ref, fail } = t;
-  const { isRecord, frameOf } = k;
-  if (!isRecord(raw)) return fail('INPUT', `${role} must be { plane }, { planeRef }, or { constructPoint }`);
-  const obj = raw as Record<string, unknown>;
-  if ('constructPoint' in obj && obj.constructPoint !== undefined) {
-    return { kind: 'point', point: xyz(obj.constructPoint as CadPartPoint3, `${role}.constructPoint`) };
-  }
-  if ('planeRef' in obj && obj.planeRef !== undefined) {
-    if (typeof obj.planeRef !== 'string' || !obj.planeRef) return fail('INPUT', `${role}.planeRef must be a feature id`);
-    const owner = ref(obj.planeRef, `${role}.planeRef`);
-    if (owner.part !== null || owner.result.kind !== 'plane') {
-      return fail('REFERENCE', `${role}.planeRef: ${obj.planeRef} is not a construction plane`);
-    }
-    const pf = (owner.result as Extract<Result, { kind: 'plane' }>).frame;
-    return {
-      kind: 'plane',
-      plane: {
-        point: pf.o,
-        normal: [pf.m[2], pf.m[5], pf.m[8]],
-        xAxis: [pf.m[0], pf.m[3], pf.m[6]],
-      },
-    };
-  }
-  if ('plane' in obj && obj.plane !== undefined) {
-    const p = obj.plane;
-    if (p === 'xy' || p === 'xz' || p === 'yz') {
-      return { kind: 'plane', plane: resolveOriginPlane(p as OriginPlaneName) };
-    }
-    const pf = frameOf(p as CadPartSketchPlane, xyz, fail);
-    return {
-      kind: 'plane',
-      plane: {
-        point: pf.o,
-        normal: [pf.m[2], pf.m[5], pf.m[8]],
-        xAxis: [pf.m[0], pf.m[3], pf.m[6]],
-      },
-    };
-  }
-  return fail('INPUT', `${role} must specify plane, planeRef, or constructPoint`);
-}
-
 /** Resolve the same inputs now and return the same deferred operation closure. */
 export function profileSolidOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: ProfileSolidHelpers): () => Result {
   const { dim, xy, ref, solids, fail, at } = t;
@@ -416,7 +367,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         if (f.to === undefined && (hOpt === undefined || Math.abs(hOpt) < 1e-6)) {
           fail('PARAMETER', 'height must be at least 1e-6 mm in magnitude when to is not specified');
         }
-        const fromObject = f.fromObject === undefined ? undefined : resolvePlaneOrPointBoundary(f.fromObject, 'extrude.fromObject', t, k);
+        const fromObject = f.fromObject === undefined ? undefined : resolvePlaneOrPointBoundary(f.fromObject, 'extrude.fromObject', t);
         let toSpec: ExtrudeToSpec | undefined;
         if (f.to === 'next') {
           toSpec = { kind: 'next' };
@@ -437,7 +388,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
             }
             toSpec = { kind: 'object', part: parts[0], ...(faces ? { faces } : {}) };
           } else {
-            toSpec = resolvePlaneOrPointBoundary(rawTo, 'extrude.to', t, k);
+            toSpec = resolvePlaneOrPointBoundary(rawTo, 'extrude.to', t);
           }
         }
         const explicitTargets = f.target !== undefined ? solids(f.target, 'target') : undefined;
@@ -545,8 +496,8 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         if (f.direction !== undefined && f.direction !== 1 && f.direction !== -1) {
           fail('INPUT', 'revolve.direction must be 1 or -1');
         }
-        const fromObject: RevolveBoundarySpec | undefined = f.fromObject === undefined ? undefined : resolvePlaneOrPointBoundary(f.fromObject, 'revolve.fromObject', t, k);
-        const to: RevolveBoundarySpec | undefined = f.to === undefined ? undefined : resolvePlaneOrPointBoundary(f.to, 'revolve.to', t, k);
+        const fromObject: RevolveBoundarySpec | undefined = f.fromObject === undefined ? undefined : resolvePlaneOrPointBoundary(f.fromObject, 'revolve.fromObject', t);
+        const to: RevolveBoundarySpec | undefined = f.to === undefined ? undefined : resolvePlaneOrPointBoundary(f.to, 'revolve.to', t);
         const resolved = resolveRevolveTerminationAngles({
           profile: sk.outer,
           axisOrigin: origin,

@@ -77,6 +77,16 @@ interface PFace {
   /** The rings in binary64, projected on the face's (i, j) plane (made when first needed). */
   flat?: Float64Array[];
 }
+export function booleanFaceAction(
+  operation: 'union' | 'difference' | 'intersection',
+  w: 'in' | 'out' | 'same' | 'opposite',
+  fromA: boolean,
+): 'keep' | 'flip' | null {
+  if (operation === 'union') return w === 'out' || (w === 'same' && fromA) ? 'keep' : null;
+  if (operation === 'intersection') return w === 'in' || (w === 'same' && fromA) ? 'keep' : null;
+  if (fromA) return w === 'out' || w === 'opposite' ? 'keep' : null;
+  return w === 'in' ? 'flip' : null;
+}
 /** A persistent name without its `#k` piece number(s). */
 export const baseName = (name: string) => name.replace(/(?:#\d+)+$/, '');
 function facesOf(brep: Brep, solid: 0 | 1): PFace[] {
@@ -366,13 +376,7 @@ export function booleanPolyhedra(a: Brep, b: Brep, operation: PolyhedralBooleanO
     }
   }
   // 4. Keep, flip, stitch.
-  const keep = (p: Piece): 'keep' | 'flip' | null => {
-    const fromA = p.face.solid === 0, w = p.where;
-    if (operation === 'union') return w === 'out' || (w === 'same' && fromA) ? 'keep' : null;
-    if (operation === 'intersection') return w === 'in' || (w === 'same' && fromA) ? 'keep' : null;
-    if (fromA) return w === 'out' || w === 'opposite' ? 'keep' : null;
-    return w === 'in' ? 'flip' : null;
-  };
+  const keep = (p: Piece): 'keep' | 'flip' | null => booleanFaceAction(operation, p.where, p.face.solid === 0);
   const kept = pieces.flatMap(p => { const k = keep(p); return k ? [{ ...p, name: p.face.name, loops: k === 'flip' ? p.loops.map(l => [...l].reverse()) : p.loops, normal: k === 'flip' ? vscale(p.face.normal, { n: -1n, d: 1n }) : p.face.normal }] : []; });
   const opId = options.id ?? `boolean-${operation}`;
   const result = stitch(kept, opId), report = checkBrep(result);

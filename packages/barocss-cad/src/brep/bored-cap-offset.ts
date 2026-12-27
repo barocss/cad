@@ -1,11 +1,11 @@
 import { faceGeometry } from './analytic-boolean.js';
-import { BrepError, checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, brepInput, brepGeometry, senseSign, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
+import { type Brep, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, brepInput, brepGeometry, senseSign, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
 import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
 import { createCylindricalBoreCheck, readTiltedRectangularPlateBore } from './cylindrical-bore.js';
 import { transformBrep } from './brep-transform.js';
 import { circleOf } from './brep-tessellate.js';
 import { evaluateSurface } from '../core/math.js';
-import { add, dist, dot, len, scale, sub, addScaled, div3, isFinitePoint3 } from '../core/vec3.js';
+import { add, dist, dot, len, sub, addScaled, div3, isFinitePoint3 } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface, XY, PlaneOriginNormal } from '../types.js';
 import { boxCapOffsetFrame } from './drafted-cap-offset.js';
@@ -31,6 +31,21 @@ const stockCounts = { bored: [8, 10, 36, 18, 12], 'two-bore': [10, 14, 48, 24, 1
 const capLoopCount = (kind: StockKind) => kind === 'circular' ? 1 : kind === 'two-bore' ? 3 : 2;
 const isRectangular = (kind: StockKind) => kind === 'bored' || kind === 'two-bore';
 const boredPlateKind = (brep: Brep) => brep.faces.length === stockCounts['two-bore'][0] ? 'two-bore' : 'bored';
+
+function projectCapCoedges(
+  coedges: Brep['coedges'],
+  capTrims: ReadonlyMap<string, (p: Point) => Point>,
+  edgeById: ReadonlyMap<string, Brep['edges'][number]>,
+  originalEdges?: ReadonlyMap<string, Brep['edges'][number]>,
+): Brep['coedges'] {
+  return coedges.map(use => {
+    const project = capTrims.get(use.loop);
+    if (!project || !use.pcurve) return use;
+    const edge = edgeById.get(use.edge)!;
+    if (originalEdges && edge === originalEdges.get(use.edge)) return use;
+    return { ...use, pcurve: { ...use.pcurve, controlPoints: edge.curve.controlPoints.map(project) } };
+  });
+}
 
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 const byId = <T extends { readonly id: string }>(items: readonly T[]) => indexById(items);
@@ -562,10 +577,7 @@ export function draftAnnularOuterWallIfAdmitted(brep: Brep, faceNames: readonly 
       const chart = charts.get(face.id);
       return chart ? { ...face, surface: { ...surface, controlPoints: chart.controlPoints } } : face;
     }),
-    coedges: brep.coedges.map(use => {
-      const project = capTrims.get(use.loop);
-      return project && use.pcurve ? { ...use, pcurve: { ...use.pcurve, controlPoints: edgeById.get(use.edge)!.curve.controlPoints.map(project) } } : use;
-    }),
+    coedges: projectCapCoedges(brep.coedges, capTrims, edgeById),
   };
   const { nextExtent, roundoff } = measureDraftExtent(candidate, 'annular outer draft', 'the drafted walls');
   const retainedBore = cylinderPair(candidate.faces.filter(face => {
@@ -605,11 +617,7 @@ function resizeAnnularOutside(brep: Brep, { stock, walls }: NonNullable<ReturnTy
       const chart = capSurface({ min, max }, face === stock.top ? stock.hi : stock.lo, surface.id, face === stock.top);
       return { ...face, surface: { ...surface, controlPoints: chart.controlPoints } };
     }),
-    coedges: brep.coedges.map(use => {
-      const project = capTrims.get(use.loop);
-      // Pcurves follow the stored edge direction. The coedge sense only orients the loop walk.
-      return project && use.pcurve ? { ...use, pcurve: { ...use.pcurve, controlPoints: edgeById.get(use.edge)!.curve.controlPoints.map(project) } } : use;
-    }),
+    coedges: projectCapCoedges(brep.coedges, capTrims, edgeById),
   };
 }
 
@@ -730,11 +738,7 @@ export function draftAnnularBoreWallIfAdmitted(brep: Brep, faceNames: readonly s
       return controlPoints.every((row, i) => row.every((point, j) => point === surface.controlPoints[i][j]))
         ? face : { ...face, surface: { ...surface, controlPoints } };
     }),
-    coedges: brep.coedges.map(use => {
-      const project = capTrims.get(use.loop), edge = edgeById.get(use.edge)!;
-      return project && use.pcurve && edge !== originalEdges.get(use.edge)
-        ? { ...use, pcurve: { ...use.pcurve, controlPoints: edge.curve.controlPoints.map(project) } } : use;
-    }),
+    coedges: projectCapCoedges(brep.coedges, capTrims, edgeById, originalEdges),
   };
   const { nextExtent, roundoff } = measureDraftExtent(candidate, 'annular bore draft', 'the drafted bore');
   verifyDraftedCapsAndWalls(candidate, stock, walls, edge => edges.has(edge.id), radii, cx, cy, radiusAt, nextExtent, roundoff,
@@ -794,10 +798,7 @@ export function draftAnnularWallsIfAdmitted(brep: Brep, faceNames: readonly stri
     for (const loop of cap.loops) capTrims.set(loop, capProjection(min, max, cap === stock.top));
   }
   const candidate: Brep = { ...brep, edges, faces, vertices,
-    coedges: brep.coedges.map(use => {
-      const project = capTrims.get(use.loop);
-      return project && use.pcurve ? { ...use, pcurve: { ...use.pcurve, controlPoints: edgeById.get(use.edge)!.curve.controlPoints.map(project) } } : use;
-    }) };
+    coedges: projectCapCoedges(brep.coedges, capTrims, edgeById) };
   const loops = indexById(brep.loops), uses = byId(brep.coedges);
   const nextExtent = geometryScaleMM([...vertices.map(vertex => vertex.point), ...edges.flatMap(edge => edge.curve.controlPoints)]);
   const roundoff = 128 * Number.EPSILON * Math.max(1, nextExtent);
@@ -840,10 +841,7 @@ export function offsetBoreWallIfAdmitted(brep: Brep, faceName: string, distance:
     vertices: brep.vertices.map(vertex => vertices.has(vertex.id) ? { ...vertex, point: moved(vertex.point) } : vertex),
     faces: brep.faces.map(face => walls.includes(face) && isNurbsFace(face)
       ? { ...face, surface: { ...face.surface, controlPoints: face.surface.controlPoints.map(row => row.map(moved)) } } : face),
-    coedges: brep.coedges.map(use => {
-      const project = capTrims.get(use.loop);
-      return project && use.pcurve ? { ...use, pcurve: { ...use.pcurve, controlPoints: edgeById.get(use.edge)!.curve.controlPoints.map(project) } } : use;
-    }),
+    coedges: projectCapCoedges(brep.coedges, capTrims, edgeById),
   };
   const poles = [...candidate.vertices.map(vertex => vertex.point), ...nextEdges.flatMap(edge => edge.curve.controlPoints),
     ...candidate.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])];
@@ -1033,10 +1031,7 @@ export function offsetBoredPlateWallIfAdmitted(brep: Brep, faceName: string, dis
       ? { ...edge, curve: { ...edge.curve, controlPoints: edge.curve.controlPoints.map(moved) } } : edge),
     faces: brep.faces.map(face => faces.has(face) && isNurbsFace(face)
       ? { ...face, surface: { ...face.surface, controlPoints: face.surface.controlPoints.map(row => row.map(moved)) } } : face),
-    coedges: brep.coedges.map(use => {
-      const project = capTrims.get(use.loop);
-      return project && use.pcurve ? { ...use, pcurve: { ...use.pcurve, controlPoints: edges.get(use.edge)!.curve.controlPoints.map(project) } } : use;
-    }),
+    coedges: projectCapCoedges(brep.coedges, capTrims, edges),
   };
   const report = checkBrepStrict(candidate);
   if (!report.valid) brepGeometry(`bored wall offset: the offset solid is invalid: ${report.issues[0]}`, report);

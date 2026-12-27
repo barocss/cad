@@ -7,33 +7,14 @@
 import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import type { Brep } from '../brep/brep-core.js';
 import { helicalThreadSolid } from './thread-helical.js';
-import { isoThreadRadius, parseThreadToleranceClass, signedClearanceOf, threadFundamentalHeight, type ThreadSolidRequest } from './thread-profile.js';
+import { isoThreadRadius, validateThreadRequest, type ThreadSolidRequest } from './thread-profile.js';
 
 export { clearanceOf, isoThreadRadius, parseThreadToleranceClass, signedClearanceOf, threadFundamentalHeight, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './thread-profile.js';
 
 export function threadSolid(req: ThreadSolidRequest): Brep {
   if ((req.form ?? 'helical') === 'helical') return helicalThreadSolid(req);
-  const d = req.diameter, P = req.pitch, [cx, cy] = req.center ?? [0, 0], seat = req.seat ?? 0, N = req.around ?? 48, K = req.along ?? 12;
-  const flankAngleDeg = req.flankAngleDeg ?? req.flankAngle ?? 60;
-  const startOffset = req.startOffset ?? 0;
-  if (!(d > 0 && P > 0 && P < d / 2)) throw new RangeError('a thread needs a diameter and a pitch below half of it');
-  if (!(N >= 12 && N % 12 === 0)) throw new RangeError('steps round a turn must be a multiple of 12');
-  const H = threadFundamentalHeight(P, flankAngleDeg);
-  const hex = req.hex, nut = !!hex?.internal;
-  if (hex && !(hex.across > d && hex.height > 0)) throw new RangeError('a hex must be wider across flats than the thread and have a height');
-  if (!nut && !((req.length ?? 0) > 0)) throw new RangeError('a threaded rod or shank needs a length');
-  if (req.toleranceClass !== undefined && !parseThreadToleranceClass(req.toleranceClass)) {
-    throw new RangeError(`[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class "${req.toleranceClass}"`);
-  }
-  if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
-    throw new RangeError('[THREAD_START_OFFSET] startOffset must be a non-negative finite number');
-  }
-  // Internal threads/taps expand outward by +clearance; external rods/bolts shrink inward by -clearance.
-  const isInternal = nut || req.internal === true;
-  const clear = signedClearanceOf(req, isInternal), rMin = d / 2 - (5 * H) / 8 + clear;
-  if (!(rMin > 1e-6 * d)) {
-    throw new RangeError(`[THREAD_FLANK_ANGLE] flankAngleDeg ${flankAngleDeg}° makes root diameter non-positive for diameter ${d} and pitch ${P}`);
-  }
+  const N = req.around ?? 48, K = req.along ?? 12;
+  const { d, P, cx, cy, seat, hex, nut, flankAngleDeg, startOffset, clear, rMin } = validateThreadRequest(req, true);
   const z0 = nut ? seat : seat - req.length!, z1 = nut ? seat + hex!.height : seat;
   if (startOffset > 0 && !((z1 - z0) - startOffset >= P - 1e-9)) {
     throw new RangeError(`[THREAD_START_OFFSET] startOffset ${startOffset} leaves less than one pitch (${P}) of thread on length ${z1 - z0}`);

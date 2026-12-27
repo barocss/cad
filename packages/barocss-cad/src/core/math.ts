@@ -166,17 +166,24 @@ export function findSpan(
  * tessellation and mass quadrature, K13/D243: nothing cleared — every entry read is written first, values[0] here, the
  * distances at their level and values[index] at an earlier one — and the same arithmetic in the same order.)
  */
-function basisInto(
+function coxDeBoorInto(
   knots: ArrayLike<number>, degree: number, count: number, parameter: number,
   left: number, right: number, scale: number, hintSpan: number,
   values: Float64Array | number[], distancesLeft: Float64Array | number[], distancesRight: Float64Array | number[],
+  lower?: Float64Array,
 ): number {
   if (!(Number.isFinite(parameter) && parameter >= left && parameter <= right)) {
     throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
   }
   const span = findSpan(knots, degree, count, parameter, right, hintSpan);
+  if (lower && parameter !== right && parameter > left && knots[span] === parameter && knots[span - degree + 1] === parameter) {
+    return -1;
+  }
   values[0] = 1;
   for (let level = 1; level <= degree; level++) {
+    if (lower && level === degree) {
+      for (let i = 0; i < degree; i++) lower[i] = values[i];
+    }
     const kl = knots[span + 1 - level], kr = knots[span + level], a = parameter - kl, b = kr - parameter;
     if (scale === 1) {
       distancesLeft[level] = a;
@@ -198,6 +205,14 @@ function basisInto(
   return span - degree;
 }
 
+function basisInto(
+  knots: ArrayLike<number>, degree: number, count: number, parameter: number,
+  left: number, right: number, scale: number, hintSpan: number,
+  values: Float64Array | number[], distancesLeft: Float64Array | number[], distancesRight: Float64Array | number[],
+): number {
+  return coxDeBoorInto(knots, degree, count, parameter, left, right, scale, hintSpan, values, distancesLeft, distancesRight);
+}
+
 /**
  * Basis values and first derivatives into caller-owned buffers (length degree + 1); returns the first pole index,
  * or -1 if parameter lands on an exact C0 interior knot or derivative arithmetic exceeds the finite range.
@@ -208,37 +223,8 @@ function basisD1Into(
   values: Float64Array, derivs: Float64Array,
   lower: Float64Array, distancesLeft: Float64Array, distancesRight: Float64Array,
 ): number {
-  if (!(Number.isFinite(parameter) && parameter >= left && parameter <= right)) {
-    throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
-  }
-  const span = findSpan(knots, degree, count, parameter, right, hintSpan);
-  if (parameter !== right && parameter > left && knots[span] === parameter && knots[span - degree + 1] === parameter) {
-    return -1;
-  }
-  values[0] = 1;
-  for (let level = 1; level <= degree; level++) {
-    if (level === degree) {
-      for (let i = 0; i < degree; i++) lower[i] = values[i];
-    }
-    const kl = knots[span + 1 - level], kr = knots[span + level], a = parameter - kl, b = kr - parameter;
-    if (scale === 1) {
-      distancesLeft[level] = a;
-      distancesRight[level] = b;
-    } else {
-      distancesLeft[level] = Number.isFinite(a) ? a / scale : parameter / scale - kl / scale;
-      distancesRight[level] = Number.isFinite(b) ? b / scale : kr / scale - parameter / scale;
-    }
-    let saved = 0;
-    for (let index = 0; index < level; index++) {
-      const r = distancesRight[index + 1], l = distancesLeft[level - index], denominator = r + l, previousValue = values[index];
-      const rightFraction = denominator === 0 ? 0 : r / denominator, leftFraction = denominator === 0 ? 0 : l / denominator;
-      values[index] = saved + rightFraction * previousValue;
-      saved = leftFraction * previousValue;
-    }
-    values[level] = saved;
-  }
-  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) knotOverflow();
-  const start = span - degree;
+  const start = coxDeBoorInto(knots, degree, count, parameter, left, right, scale, hintSpan, values, distancesLeft, distancesRight, lower);
+  if (start < 0) return -1;
   let prevTerm = 0;
   for (let i = 0; i < degree; i++) {
     const val = lower[i], ka = knots[start + i + 1], kb = knots[start + i + 1 + degree];
@@ -530,21 +516,11 @@ function bezierBasisInto(deg: number, u: number, left: number, right: number, in
 }
 
 function bezierBasisD1Into(deg: number, u: number, left: number, right: number, invSpan: number, b: Float64Array, db: Float64Array): void {
-  if (!(Number.isFinite(u) && u >= left && u <= right)) throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
+  bezierBasisInto(deg, u, left, right, invSpan, b);
   const t = (u - left) * invSpan, s = 1 - t;
-  if (deg === 1) {
-    b[0] = s; b[1] = t;
-    db[0] = -invSpan; db[1] = invSpan;
-    return;
-  }
-  if (deg === 2) {
-    b[0] = s * s; b[1] = 2 * s * t; b[2] = t * t;
-    db[0] = -2 * s * invSpan; db[1] = 2 * (s - t) * invSpan; db[2] = 2 * t * invSpan;
-    return;
-  }
-  const s2 = s * s, t2 = t * t;
-  b[0] = s2 * s; b[1] = 3 * s2 * t; b[2] = 3 * s * t2; b[3] = t2 * t;
-  db[0] = -3 * s2 * invSpan; db[1] = 3 * s * (s - 2 * t) * invSpan; db[2] = 3 * t * (2 * s - t) * invSpan; db[3] = 3 * t2 * invSpan;
+  if (deg === 1) { db[0] = -invSpan; db[1] = invSpan; return; }
+  if (deg === 2) { db[0] = -2 * s * invSpan; db[1] = 2 * (s - t) * invSpan; db[2] = 2 * t * invSpan; return; }
+  db[0] = -3 * s * s * invSpan; db[1] = 3 * s * (s - 2 * t) * invSpan; db[2] = 3 * t * (2 * s - t) * invSpan; db[3] = 3 * t * t * invSpan;
 }
 
 /** An evaluator for one surface, validated once, writing [x, y, z] into caller-owned `out` (zero allocations). */
@@ -861,6 +837,35 @@ export function bsplineBasisDersAtSpan(
     }
   }
   return ders;
+}
+
+/** Single Boehm knot insertion for arbitrary-dimension control points (2D/3D/4D homogeneous). */
+export function boehmInsertOnceND<T extends readonly number[]>(
+  degree: number,
+  knots: readonly number[],
+  poles: readonly T[],
+  u: number,
+  span?: number,
+  denomEps = 0,
+  mult = 0,
+): { knots: number[]; poles: T[] } {
+  const n = poles.length;
+  let k = span ?? degree;
+  if (span === undefined) {
+    for (let i = degree; i < n; i++) {
+      if (u >= knots[i] && u < knots[i + 1]) { k = i; break; }
+    }
+  }
+  const nextPoles = new Array<T>(n + 1);
+  for (let i = 0; i <= k - degree; i++) nextPoles[i] = poles[i].slice() as unknown as T;
+  for (let i = k - degree + 1; i <= k - mult; i++) {
+    const den = knots[i + degree] - knots[i];
+    const a = den > denomEps ? (u - knots[i]) / den : 0;
+    const prev = poles[i - 1], curr = poles[i];
+    nextPoles[i] = curr.map((c, j) => (1 - a) * prev[j] + a * c) as unknown as T;
+  }
+  for (let i = k - mult + 1; i <= n; i++) nextPoles[i] = poles[i - 1].slice() as unknown as T;
+  return { knots: [...knots.slice(0, k + 1), u, ...knots.slice(k + 1)], poles: nextPoles };
 }
 
 /** Rows follow U and columns follow V. The product of counts is at most 4096. */

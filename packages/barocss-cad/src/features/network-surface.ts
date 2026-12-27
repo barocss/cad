@@ -4,9 +4,9 @@
 // or from parametric freeform dome/saddle/twist curve-network controls.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, unitCross, midpoint3, lenSq, reject3, clone3 } from '../core/vec3.js';
+import { add, dot, len, scale, sub, unit, dist, addScaled, unitCross, midpoint3, lenSq, reject3, clone3, solveDenseLinearMulti } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, type Brep, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, type Brep, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   bsplineBasisDers, normalizeBrepEdgeNames,
@@ -91,47 +91,9 @@ function clamp(v: number, lo: number, hi: number): number {
 
 /** Solve A * X = B (square dense n x n, multiple RHS columns) via Gaussian elimination with partial pivoting. */
 function solveDenseMultiRhs(A: readonly (readonly number[])[], B: readonly (readonly number[])[]): number[][] {
-  const n = A.length;
-  const cols = B[0]?.length ?? 0;
-  const m = A.map(row => [...row]);
-  const rhs = B.map(row => [...row]);
-
-  for (let k = 0; k < n; k++) {
-    let pivotRow = k;
-    let pivotAbs = Math.abs(m[k][k]);
-    for (let i = k + 1; i < n; i++) {
-      const a = Math.abs(m[i][k]);
-      if (a > pivotAbs) {
-        pivotAbs = a;
-        pivotRow = i;
-      }
-    }
-    if (pivotAbs < 1e-13) {
-      throw new NetworkSurfaceError('GEOMETRY', 'singular interpolation matrix in Gordon network solve');
-    }
-    if (pivotRow !== k) {
-      const tmpM = m[k]; m[k] = m[pivotRow]; m[pivotRow] = tmpM;
-      const tmpB = rhs[k]; rhs[k] = rhs[pivotRow]; rhs[pivotRow] = tmpB;
-    }
-    const piv = m[k][k];
-    for (let i = k + 1; i < n; i++) {
-      const f = m[i][k] / piv;
-      if (f === 0) continue;
-      for (let j = k + 1; j < n; j++) m[i][j] -= f * m[k][j];
-      for (let c = 0; c < cols; c++) rhs[i][c] -= f * rhs[k][c];
-    }
-  }
-
-  const x: number[][] = Array.from({ length: n }, () => new Array<number>(cols).fill(0));
-  for (let i = n - 1; i >= 0; i--) {
-    const piv = m[i][i];
-    for (let c = 0; c < cols; c++) {
-      let s = rhs[i][c];
-      for (let j = i + 1; j < n; j++) s -= m[i][j] * x[j][c];
-      x[i][c] = s / piv;
-    }
-  }
-  return x;
+  const res = solveDenseLinearMulti(A, B, 1e-13);
+  if (!res) throw new NetworkSurfaceError('GEOMETRY', 'singular interpolation matrix in Gordon network solve');
+  return res;
 }
 
 /** Piegl & Tiller Eq. 9.8 averaging knot vector for interpolating parameters `params` at degree `p`. */

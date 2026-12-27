@@ -573,32 +573,25 @@ function buildCapSystem(
     for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) form = formAdd(form, term(k, 3 * pu + a, 3 * pv + b), bu[a] * bv[b]);
     return form;
   };
-  const gridOf = (k: number, x: P3[]): P3[][] => {
-    const at = (i: number, j: number): P3 => { const f = term(k, i, j), p: P3 = [f.c[0], f.c[1], f.c[2]]; for (let a = 0; a < f.idx.length; a++) for (let d = 0; d < 3; d++) p[d] += f.w[a] * x[f.idx[a]][d]; return p; };
-    return [0, 1, 2, 3, 4, 5, 6].map(i => [0, 1, 2, 3, 4, 5, 6].map(j => at(i, j)));
+  const evalAt = (k: number, x: P3[], i: number, j: number): P3 => {
+    const f = term(k, i, j), p: P3 = [f.c[0], f.c[1], f.c[2]];
+    for (let a = 0; a < f.idx.length; a++) for (let d = 0; d < 3; d++) p[d] += f.w[a] * x[f.idx[a]][d];
+    return p;
   };
-  const polesOf = (k: number, x: P3[]): Point[][] => {
-    const at = (i: number, j: number): Point => { const f = term(k, i, j), p: Point = [f.c[0], f.c[1], f.c[2]]; for (let a = 0; a < f.idx.length; a++) for (let d = 0; d < 3; d++) p[d] += f.w[a] * x[f.idx[a]][d]; return p; };
-    return [0, 1, 2, 4, 5, 6].map(i => [0, 1, 2, 4, 5, 6].map(j => at(i, j)));
-  };
+  const gridOf = (k: number, x: P3[]): P3[][] => [0, 1, 2, 3, 4, 5, 6].map(i => [0, 1, 2, 3, 4, 5, 6].map(j => evalAt(k, x, i, j)));
+  const polesOf = (k: number, x: P3[]): Point[][] => [0, 1, 2, 4, 5, 6].map(i => [0, 1, 2, 4, 5, 6].map(j => evalAt(k, x, i, j)));
   // Control-net fairness forms: inner-piece second differences + C2 jump across tau so adaptive high-valence caps avoid ripples.
   const fairForms: Form[] = [];
   const invTau = 1 / tau, inv1m = 1 / (1 - tau), c2Scale = tau * (1 - tau);
+  const pushFairLine = (get: (i: number) => Form) => {
+    fairForms.push(formAdd(formAdd(get(0), get(1), -2), get(2), 1));
+    const d2L = formAdd(formAdd(get(1), get(2), -2), get(3), 1);
+    const d2R = formAdd(formAdd(get(3), get(4), -2), get(5), 1);
+    fairForms.push(d2L, formAdd(formScale(d2L, c2Scale * invTau * invTau), d2R, -c2Scale * inv1m * inv1m));
+  };
   for (let k = 0; k < K; k++) {
-    for (let j = 0; j < 6; j++) {
-      fairForms.push(formAdd(formAdd(term(k, 0, j), term(k, 1, j), -2), term(k, 2, j), 1));
-      fairForms.push(formAdd(formAdd(term(k, 1, j), term(k, 2, j), -2), term(k, 3, j), 1));
-      const d2L = formAdd(formAdd(term(k, 1, j), term(k, 2, j), -2), term(k, 3, j), 1);
-      const d2R = formAdd(formAdd(term(k, 3, j), term(k, 4, j), -2), term(k, 5, j), 1);
-      fairForms.push(formAdd(formScale(d2L, c2Scale * invTau * invTau), d2R, -c2Scale * inv1m * inv1m));
-    }
-    for (let i = 0; i < 6; i++) {
-      fairForms.push(formAdd(formAdd(term(k, i, 0), term(k, i, 1), -2), term(k, i, 2), 1));
-      fairForms.push(formAdd(formAdd(term(k, i, 1), term(k, i, 2), -2), term(k, i, 3), 1));
-      const d2L = formAdd(formAdd(term(k, i, 1), term(k, i, 2), -2), term(k, i, 3), 1);
-      const d2R = formAdd(formAdd(term(k, i, 3), term(k, i, 4), -2), term(k, i, 5), 1);
-      fairForms.push(formAdd(formScale(d2L, c2Scale * invTau * invTau), d2R, -c2Scale * inv1m * inv1m));
-    }
+    for (let j = 0; j < 6; j++) pushFairLine(i => term(k, i, j));
+    for (let i = 0; i < 6; i++) pushFairLine(j => term(k, i, j));
   }
   return { tau, x0, xp, n, basis, free, checks, fairForms, formAt, gridOf, polesOf };
 }

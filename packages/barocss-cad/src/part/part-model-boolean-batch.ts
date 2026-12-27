@@ -47,7 +47,7 @@ import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallI
 import { annularCapReplacementFrame, offsetBoredCapIfAdmitted, offsetBoredPlateWallIfAdmitted, offsetBoreWallIfAdmitted, offsetCircularWallIfAdmitted, replaceAnnularCapIfAdmitted, replaceBoredCapIfAdmitted, replaceCircularCapIfAdmitted } from '../features/bored-cap-offset.js';
 import { CadPartLimits, isRecord, empty, profiling, brepOf, exactObliqueHalf, facetBody, splitBodies, splitFacets } from './part-runtime.js';
 import type { CadPartDim, CadPartPoint3, CadPartFeature, Solid, Part, Result } from './part-types.js';
-import { namedFaceTargetBrep, clearanceAboveFrame, clearanceAbove, bounds, type Tools } from './part-model-geometry-utils.js';
+import { namedFaceTargetBrep, clearanceAboveFrame, clearanceAbove, bounds, rethrowBrepAsPartFail, type Tools } from './part-model-geometry-utils.js';
 import { carrySheet, loopPoints, exactSweepFaceEditSource, originalRectangularPrism, originalPolygonPrism, boxSolid, boolean, HELPERS, TRANSFORM_HELPERS, PRISMATIC_DETAIL_HELPERS, ENCLOSURE_HELPERS, PROFILE_SOLID_HELPERS, FACE_FINISH_HELPERS, cloneSurface } from './part-model-threads-holes.js';
 
 import { holePartOperation } from './part-model-hole-operation.js';
@@ -212,12 +212,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
             offsetEdges: f.offsetEdges as CombineCutOffsetEdges | undefined,
             roundRadius: rawRoundRadius,
           });
-        } catch (cause) {
-          if (cause instanceof BrepError) {
-            return fail(cause.code === 'INPUT' ? 'INPUT' : 'PARAMETER', cause.message.replace(/^B-rep:\s*/, ''), kernelDiagnosticOf(cause));
-          }
-          throw cause;
-        }
+        } catch (cause) { rethrowBrepAsPartFail(cause, fail); }
       }
       const keepTool = f.keepTool === true && (f.kind === 'difference' || f.kind === 'intersect');
       const target = solids(f.target, 'target', true);
@@ -249,17 +244,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
             try {
               const prepared = offsetToolBodyForCut(toolBrep, clearanceOpts!, tool.length === 1 ? `${at}_offset` : `${at}_offset_${idx}`);
               return { kind: 'brep', brep: prepared.brep };
-            } catch (cause) {
-              if (cause instanceof BrepError) {
-                const msg = cause.message.replace(/^B-rep:\s*/, '');
-                const code = cause.code === 'INPUT' ? 'INPUT'
-                  : msg.startsWith('PARAMETER:') ? 'PARAMETER'
-                  : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
-                  : 'GEOMETRY';
-                return fail(code, msg.replace(/^(PARAMETER|CAPABILITY|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
-              }
-              throw cause;
-            }
+            } catch (cause) { rethrowBrepAsPartFail(cause, fail); }
           });
           const out = many(target.map((p): Solid =>
             offsetToolSolids.reduce<Solid>((acc, cutter) => boolean(acc, cutter, 'difference', at), p.solid),
@@ -587,17 +572,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                       }
                     } catch { /* fall through to original error */ }
                   }
-                  if (!offset) {
-                    if (cause instanceof BrepError) {
-                      const msg = cause.message.replace(/^B-rep: /, '');
-                      const code = cause.code === 'INPUT' ? 'INPUT'
-                        : msg.startsWith('SELECTION:') ? 'SELECTION'
-                        : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
-                        : 'GEOMETRY';
-                      return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
-                    }
-                    throw cause;
-                  }
+                  if (!offset) rethrowBrepAsPartFail(cause, fail);
                 }
               } else if (matches.length === 1 && geo.kind === 'cylinder' && (derivedBacked || baseFeatureBacked)) {
                 offset = offsetPartialCylinderFace(brep, targetFace, distance, at);
@@ -1057,16 +1032,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
             const negSolid: Solid = res.negative ? { kind: 'brep', brep: res.negative } : emptySolid;
             const posSolid: Solid = res.positive ? { kind: 'brep', brep: res.positive } : emptySolid;
             return wrapSplitPieces([negSolid, posSolid]);
-          } catch (cause) {
-            if (cause instanceof BrepError) {
-              const msg = cause.message.replace(/^B-rep:\s*/, '');
-              const code = cause.code === 'INPUT' ? 'INPUT'
-                : msg.startsWith('SELECTION:') ? 'SELECTION'
-                : 'GEOMETRY';
-              return fail(code, msg.replace(/^SELECTION:\s*/, ''), kernelDiagnosticOf(cause));
-            }
-            throw cause;
-          }
+          } catch (cause) { rethrowBrepAsPartFail(cause, fail); }
         };
       }
       if (toolKind === 'surface') {
@@ -1090,16 +1056,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
             const negSolid: Solid = res.negative ? { kind: 'brep', brep: res.negative } : emptySolid;
             const posSolid: Solid = res.positive ? { kind: 'brep', brep: res.positive } : emptySolid;
             return wrapSplitPieces([negSolid, posSolid]);
-          } catch (cause) {
-            if (cause instanceof BrepError) {
-              const msg = cause.message.replace(/^B-rep:\s*/, '');
-              const code = cause.code === 'INPUT' ? 'INPUT'
-                : msg.startsWith('SELECTION:') ? 'SELECTION'
-                : 'GEOMETRY';
-              return fail(code, msg.replace(/^SELECTION:\s*/, ''), kernelDiagnosticOf(cause));
-            }
-            throw cause;
-          }
+          } catch (cause) { rethrowBrepAsPartFail(cause, fail); }
         };
       }
       const level = dim(f.at as CadPartDim, 'at');
