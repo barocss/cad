@@ -1453,6 +1453,7 @@ test('Wave 4 flex_pipe validation: taut length < chord, kink min_bend_r, wall bo
   const rejectedCases: readonly [string, RegExp][] = [
     ['flex_pipe c from=[0,0,0] to=[100,0,0] r=3 length=80', /must be >= chord distance/],
     ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 length=140 dir_from=[0,0,1] dir_to=[0,0,-1] min_bend_r=50', /violates min_bend_r/],
+    ['flex_pipe c from=[0,0,0] to=[100,0,0] r=3 length=160 dir_from=[-1,0,0] dir_to=[1,0,0] min_bend_r=50', /violates min_bend_r/],
     ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 wall=3', /0 < wall < r - 0\.1/],
     ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3 wall=2.95', /0 < wall < r - 0\.1/],
     ['flex_pipe c from=[0,0,0] to=[80,0,0] r=3\nflex_pipe c from=[0,10,0] to=[80,10,0] r=3', /Duplicate body identifier "c"/],

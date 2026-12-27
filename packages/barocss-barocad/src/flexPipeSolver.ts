@@ -194,17 +194,28 @@ export function solveFlexPipeCenterline(input: FlexPipeSolverInput): FlexPipeCen
   const arcLengthMm = bezierArcLength(bezier, 128);
 
   let minBendRadiusMm = Infinity;
+  let prevTan: [number, number, number] | null = null;
   const curvatureSteps = 128;
   for (let i = 0; i <= curvatureSteps; i++) {
     const t = i / curvatureSteps;
     const d1 = evalBezierD1(bezier, t);
     const d2 = evalBezierD2(bezier, t);
     const vLen = Math.hypot(d1[0], d1[1], d1[2]);
+    if (vLen <= 1e-9) {
+      minBendRadiusMm = 0;
+      break;
+    }
+    const curTan: [number, number, number] = [d1[0] / vLen, d1[1] / vLen, d1[2] / vLen];
+    if (prevTan !== null && prevTan[0] * curTan[0] + prevTan[1] * curTan[1] + prevTan[2] * curTan[2] < 0) {
+      minBendRadiusMm = 0;
+      break;
+    }
+    prevTan = curTan;
     const cx = d1[1] * d2[2] - d1[2] * d2[1];
     const cy = d1[2] * d2[0] - d1[0] * d2[2];
     const cz = d1[0] * d2[1] - d1[1] * d2[0];
     const cLen = Math.hypot(cx, cy, cz);
-    if (cLen > 1e-12 && vLen > 1e-9) {
+    if (cLen > 1e-12) {
       const rad = (vLen * vLen * vLen) / cLen;
       if (rad < minBendRadiusMm) minBendRadiusMm = rad;
     }

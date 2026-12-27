@@ -5864,4 +5864,55 @@ test('Wave 4 flex_pipe: arc-length-preserving 3D Hermite solver, solid/hollow sw
     const vB = twinFlex.evalResult.bodies[1].volume ?? 0;
     assert.ok(vA > 0 && Math.abs(vA - vB) < 1e-3, `twin flex_pipe LRU mismatch: ${vA} vs ${vB}`);
   }
+
+  // 4. Critic regression checks:
+  // (a) 180-degree collinear hairpin / cusp reversal reports minBendRadiusMm === 0 (never Infinity)
+  const hairpin = solveFlexPipeCenterline({
+    from: [0, 0, 0],
+    to: [100, 0, 0],
+    dirFrom: [-1, 0, 0],
+    dirTo: [1, 0, 0],
+    length: 160,
+  });
+  assert.equal(hairpin.minBendRadiusMm, 0, `expected 0 for 180-deg hairpin reversal, got ${hairpin.minBendRadiusMm}`);
+
+  // (b) place + rot + repeat + transform update flexPipes world anchors, rotated dirs, prefixed partA/partB, and terminal nodeIndex
+  const placedFlex = compileBarocad([
+    'part arm:',
+    '  box a size=[10,10,10] at=[0,0,0]',
+    '  box b size=[10,10,10] at=[60,0,0]',
+    '  flex_pipe cable from=a[5,0,0] to=b[55,0,0] r=2.5 length=80 dir_from=[0,0,1] dir_to=[0,0,-1]',
+    'place arm as j2 at=[0, 40, 0] rot=[0, 0, 90]',
+    'repeat 2 linear step=[0, 100, 0]:',
+    '  place arm as rep',
+    'flex_pipe free from=[0,0,0] to=[60,0,0] r=2.5 length=80 dir_from=[0,1,0] dir_to=[0,-1,0]',
+    'transform free at=[50, 20, 10] rot=[0, 0, 90]',
+  ].join('\n'));
+  assert.equal(placedFlex.ok, true, placedFlex.ok ? '' : placedFlex.errors.join('; '));
+  if (placedFlex.ok) {
+    const byId = new Map(placedFlex.flexPipes.map((fp) => [fp.id, fp]));
+    const j2 = byId.get('j2.cable')!;
+    assert.ok(j2, 'missing j2.cable');
+    assert.equal(j2.partA, 'j2.a');
+    assert.equal(j2.partB, 'j2.b');
+    // (5,0,0) rotZ(90) + (0,40,0) = (0,45,0); (55,0,0) rotZ(90) + (0,40,0) = (0,95,0)
+    assert.ok(Math.hypot(j2.anchorA[0] - 0, j2.anchorA[1] - 45, j2.anchorA[2] - 0) < 1e-4, `bad j2.anchorA: ${j2.anchorA}`);
+    assert.ok(Math.hypot(j2.anchorB[0] - 0, j2.anchorB[1] - 95, j2.anchorB[2] - 0) < 1e-4, `bad j2.anchorB: ${j2.anchorB}`);
+    assert.notEqual(placedFlex.doc.nodes[j2.nodeIndex]?.kind, 'sweep-curve', 'j2.nodeIndex must point to terminal wrapper node');
+
+    const rep2 = byId.get('rep_2.cable')!;
+    assert.ok(rep2, 'missing rep_2.cable');
+    assert.equal(rep2.partA, 'rep_2.a');
+    assert.equal(rep2.partB, 'rep_2.b');
+    assert.ok(Math.hypot(rep2.anchorA[0] - 5, rep2.anchorA[1] - 100, rep2.anchorA[2] - 0) < 1e-4, `bad rep2.anchorA: ${rep2.anchorA}`);
+
+    const freeFp = byId.get('free')!;
+    assert.ok(freeFp, 'missing free');
+    // (0,0,0) rotZ(90)+(50,20,10)=(50,20,10); (60,0,0) rotZ(90)+(50,20,10)=(50,80,10); dirFrom [0,1,0]->[-1,0,0], dirTo [0,-1,0]->[1,0,0]
+    assert.ok(Math.hypot(freeFp.anchorA[0] - 50, freeFp.anchorA[1] - 20, freeFp.anchorA[2] - 10) < 1e-4);
+    assert.ok(Math.hypot(freeFp.anchorB[0] - 50, freeFp.anchorB[1] - 80, freeFp.anchorB[2] - 10) < 1e-4);
+    assert.ok(Math.hypot(freeFp.dirFrom[0] - -1, freeFp.dirFrom[1] - 0, freeFp.dirFrom[2] - 0) < 1e-4, `bad free.dirFrom: ${freeFp.dirFrom}`);
+    assert.ok(Math.hypot(freeFp.dirTo[0] - 1, freeFp.dirTo[1] - 0, freeFp.dirTo[2] - 0) < 1e-4, `bad free.dirTo: ${freeFp.dirTo}`);
+    assert.notEqual(placedFlex.doc.nodes[freeFp.nodeIndex]?.kind, 'sweep-curve', 'free.nodeIndex must point to terminal wrapper node');
+  }
 });

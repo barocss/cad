@@ -1,12 +1,14 @@
-import type { SweepCurvePath } from '@barocss/cad-model/doc';
+import type { ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import { solveFlexPipeCenterline, splitCubicBezierMid, type FlexPipeCubicBezier } from '../flexPipeSolver.js';
 import type { BarocadFlexPipeSpec } from '../types.js';
 import {
   assertAllowedKvKeys,
   evalLengthExpr,
+  normalize3,
   parseKvArgs,
   parseScalarVec3,
   parseVec3,
+  rodriguesRotate3,
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
 
@@ -160,13 +162,20 @@ export function tryEmitFlexPipeStatement(
   localBodies.set(id, { nodeIdx: sweepIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
 
   const fullId = scope.prefix ? `${scope.prefix}.${id}` : id;
+  const prefixPart = (rawPart: string | undefined): string | undefined => {
+    if (!rawPart) return undefined;
+    if (!scope.prefix || rawPart.includes('.')) return rawPart;
+    return `${scope.prefix}.${rawPart}`;
+  };
+  const partA = prefixPart(fromAnchor.part);
+  const partB = prefixPart(toAnchor.part);
   flexPipesList.push({
     id: fullId,
     nodeIndex: sweepIdx,
-    ...(fromAnchor.part ? { partA: fromAnchor.part } : {}),
+    ...(partA ? { partA } : {}),
     anchorA: fromAnchor.pt,
     dirFrom: solved.dirFrom,
-    ...(toAnchor.part ? { partB: toAnchor.part } : {}),
+    ...(partB ? { partB } : {}),
     anchorB: toAnchor.pt,
     dirTo: solved.dirTo,
     r: outerR,
@@ -180,4 +189,80 @@ export function tryEmitFlexPipeStatement(
     ...(look.material?.name ? { material: look.material.name } : {}),
   });
   return true;
+}
+
+/**
+ * Replays emitted `translate`/`rotate` wrapper chains (from `place`, `repeat`, `subassembly`, and
+ * `transform`) onto each `flex_pipe` metadata record so `anchorA`/`anchorB`/`dirFrom`/`dirTo` and
+ * `nodeIndex` reflect the exact final world-space body in `doc.nodes`.
+ */
+export function resolveCompiledFlexPipes(
+  flexPipes: readonly BarocadFlexPipeSpec[],
+  emittedBodies: ReadonlyMap<string, BodyRecord>,
+  nodes: readonly ModelNode[],
+): BarocadFlexPipeSpec[] {
+  const numCoord = (v: unknown, fallback = 0): number =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  return flexPipes.map((fp) => {
+    const rec = emittedBodies.get(fp.id);
+    if (!rec || rec.nodeIdx === fp.nodeIndex) return fp;
+    const chain: ModelNode[] = [];
+    let cur = rec.nodeIdx;
+    const seen = new Set<number>();
+    while (cur >= 0 && cur !== fp.nodeIndex && !seen.has(cur)) {
+      seen.add(cur);
+      const n = nodes[cur];
+      if (!n) break;
+      if (n.kind === 'translate' || n.kind === 'rotate') {
+        chain.push(n);
+        cur = n.parent.node;
+      } else {
+        break;
+      }
+    }
+    if (cur !== fp.nodeIndex) {
+      return { ...fp, nodeIndex: rec.nodeIdx };
+    }
+    let anchorA: [number, number, number] = [fp.anchorA[0], fp.anchorA[1], fp.anchorA[2]];
+    let anchorB: [number, number, number] = [fp.anchorB[0], fp.anchorB[1], fp.anchorB[2]];
+    let dirFrom: [number, number, number] = [fp.dirFrom[0], fp.dirFrom[1], fp.dirFrom[2]];
+    let dirTo: [number, number, number] = [fp.dirTo[0], fp.dirTo[1], fp.dirTo[2]];
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const op = chain[i];
+      if (op.kind === 'translate') {
+        const dx = numCoord(op.offset[0]);
+        const dy = numCoord(op.offset[1]);
+        const dz = numCoord(op.offset[2]);
+        anchorA = [anchorA[0] + dx, anchorA[1] + dy, anchorA[2] + dz];
+        anchorB = [anchorB[0] + dx, anchorB[1] + dy, anchorB[2] + dz];
+      } else if (op.kind === 'rotate') {
+        const axisVec: [number, number, number] = op.axisVector
+          ? normalize3(op.axisVector)
+          : op.axis === 'x'
+            ? [1, 0, 0]
+            : op.axis === 'y'
+              ? [0, 1, 0]
+              : [0, 0, 1];
+        const piv: [number, number, number] = op.pivot
+          ? [numCoord(op.pivot[0]), numCoord(op.pivot[1]), numCoord(op.pivot[2])]
+          : [0, 0, 0];
+        const rotPt = (p: readonly [number, number, number]): [number, number, number] => {
+          const r = rodriguesRotate3([p[0] - piv[0], p[1] - piv[1], p[2] - piv[2]], axisVec, op.angle);
+          return [r[0] + piv[0], r[1] + piv[1], r[2] + piv[2]];
+        };
+        anchorA = rotPt(anchorA);
+        anchorB = rotPt(anchorB);
+        dirFrom = rodriguesRotate3(dirFrom, axisVec, op.angle);
+        dirTo = rodriguesRotate3(dirTo, axisVec, op.angle);
+      }
+    }
+    return {
+      ...fp,
+      nodeIndex: rec.nodeIdx,
+      anchorA,
+      anchorB,
+      dirFrom,
+      dirTo,
+    };
+  });
 }
