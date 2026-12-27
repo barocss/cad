@@ -18,6 +18,7 @@ interface SheetMetalDecompileContext {
   readonly bodyIdOfNode: Map<number, string>;
   readonly foldTransformChain: (idx: number) => { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] };
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
+  readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
   readonly nextSketchId: () => string;
 }
@@ -32,7 +33,7 @@ export function tryDecompileSheetMetalNode(
   ctx: SheetMetalDecompileContext,
   lines: string[],
 ): boolean {
-  const { doc, nodes, params, bodyIdOfNode, foldTransformChain, lookSuffixFor, emitTrailingTransformIfNeeded, nextSketchId } = ctx;
+  const { doc, nodes, params, bodyIdOfNode, foldTransformChain, lookSuffixFor, resolveBranchAlias, emitTrailingTransformIfNeeded, nextSketchId } = ctx;
 
   if (node.kind === 'sheet-base') {
     const skNode = nodes[node.sketch];
@@ -61,6 +62,7 @@ export function tryDecompileSheetMetalNode(
   if (node.kind === 'sheet-convert') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const parts = [
       `sheet_convert ${parentId}`,
       `r=${fmtNum(numDim(node.bendRadius, params, 2))}`,
@@ -68,15 +70,16 @@ export function tryDecompileSheetMetalNode(
     ];
     if (node.thickness !== undefined) parts.push(`t=${fmtNum(numDim(node.thickness, params, 2))}`);
     if (node.kFactor !== undefined) parts.push(`k=${fmtNum(node.kFactor)}`);
-    lines.push(parts.join(' '));
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    lines.push(`${parts.join(' ')}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 
   if (node.kind === 'sheet-flange') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const angle = node.angle ?? node.angleDegrees ?? 90;
     const parts = [
       `flange ${parentId} edge="${node.edges[0]}"`,
@@ -89,15 +92,16 @@ export function tryDecompileSheetMetalNode(
     if (node.cornerOverlap) parts.push(`corner=${node.cornerOverlap}`);
     if (node.cornerGap !== undefined) parts.push(`gap=${fmtNum(numDim(node.cornerGap, params, 0))}`);
     if (node.flip) parts.push('dir=down');
-    lines.push(parts.join(' '));
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    lines.push(`${parts.join(' ')}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 
   if (node.kind === 'sheet-hem') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const parts = [
       `hem ${parentId} edge="${node.edges[0]}"`,
       `type=${node.hemType ?? 'open'}`,
@@ -107,15 +111,16 @@ export function tryDecompileSheetMetalNode(
     if (node.radius !== undefined) parts.push(`r=${fmtNum(numDim(node.radius, params, 2))}`);
     if (node.angle !== undefined) parts.push(`angle=${fmtNum(node.angle)}`);
     if (node.flip) parts.push('dir=down');
-    lines.push(parts.join(' '));
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    lines.push(`${parts.join(' ')}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 
   if (node.kind === 'sheet-louver') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const u = numDim(node.center[0], params, 0);
     const v = numDim(node.center[1], params, 0);
     let atVec: [number, number, number] = [u, v, 0];
@@ -175,20 +180,21 @@ export function tryDecompileSheetMetalNode(
     if (node.spacing !== undefined && (node.count ?? 1) > 1) parts.push(`spacing=${fmtNum(numDim(node.spacing, params, 6))}`);
     if (node.angle !== undefined && Math.abs(node.angle) > 1e-4) parts.push(`angle=${fmtNum(node.angle)}`);
     if (node.direction === 'down') parts.push('dir=down');
-    lines.push(parts.join(' '));
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    lines.push(`${parts.join(' ')}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 
   if (node.kind === 'sheet-corner-relief') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     lines.push(
-      `corner_relief ${parentId} type=${node.shape} size=${fmtNum(numDim(node.size, params, 2))} edge="${node.edges[0]}"`,
+      `corner_relief ${parentId} type=${node.shape} size=${fmtNum(numDim(node.size, params, 2))} edge="${node.edges[0]}"${asArg}`,
     );
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 

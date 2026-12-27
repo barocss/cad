@@ -14,7 +14,7 @@ import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/fl
 import type { BarocadFlexPipeSpec } from './types.js';
 import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
 import { tryDecompileSheetMetalNode } from './decompiler/sheetMetalEmitter.js';
-import { tryDecompileFrameNode } from './decompiler/frameEmitter.js';
+import { createFrameDecompileState, flushDeferredFrameTransforms, tryDecompileFrameNode } from './decompiler/frameEmitter.js';
 import { tryDecompileSurfaceOrSubdNode } from './decompiler/surfaceAndSubdEmitter.js';
 import {
   emitDecompiledChecks,
@@ -97,6 +97,7 @@ export function decompileStudioDocToBarocad(
   const nodes = doc.nodes ?? [];
   const tf = createDecompileTransformContext(doc, params, usedIds, materialByKey);
   const { folded, bodyIdOfNode, partPrefixToBodyId, partPrefixToBodyIds } = tf;
+  const frameState = createFrameDecompileState();
   let sketchSeq = 1;
 
   // 4. Walk nodes in topological order
@@ -108,16 +109,16 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileMechanicalNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx) }, lines)) {
       continue;
     }
-    if (tryDecompilePlasticNode(node, i, { params, bodyIdOfNode, emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
+    if (tryDecompilePlasticNode(node, i, { params, bodyIdOfNode, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
       continue;
     }
-    if (tryDecompileSheetMetalNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
+    if (tryDecompileSheetMetalNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
     if (tryDecompileSurfaceOrSubdNode(node, i, { nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
-    if (tryDecompileFrameNode(node, i, { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side) }, lines)) {
+    if (tryDecompileFrameNode(node, i, { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), frameState }, lines)) {
       continue;
     }
 
@@ -839,6 +840,9 @@ export function decompileStudioDocToBarocad(
       continue;
     }
   }
+
+  // Flush any deferred frame transforms whose children did not emit inside the main loop.
+  flushDeferredFrameTransforms(frameState, lines);
 
   // 5. Assembly mates, 6. Simulation studies, & 7. Design checks
   emitDecompiledMates(doc, usedIds, partPrefixToBodyId, lines);

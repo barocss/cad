@@ -4,6 +4,7 @@ import { fmtNum, numDim } from './transformFolding.js';
 interface PlasticDecompileContext {
   readonly params: Readonly<Record<string, number>>;
   readonly bodyIdOfNode: Map<number, string>;
+  readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
 }
 
@@ -17,11 +18,12 @@ export function tryDecompilePlasticNode(
   ctx: PlasticDecompileContext,
   lines: string[],
 ): boolean {
-  const { params, bodyIdOfNode, emitTrailingTransformIfNeeded } = ctx;
+  const { params, bodyIdOfNode, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;
 
   if (node.kind === 'rib') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     if (node.from && node.to && node.thickness !== undefined && node.height !== undefined) {
       const f0 = numDim(node.from[0], params, 0);
       const f1 = numDim(node.from[1], params, 0);
@@ -41,15 +43,15 @@ export function tryDecompilePlasticNode(
       const h = totalH - shift;
       if (Math.abs(n[2] - 1) < 1e-6 && Math.abs(bf[2] - bt[2]) < 1e-6) {
         lines.push(
-          `rib ${parentId} from=[${fmtNum(bf[0])}, ${fmtNum(bf[1])}] to=[${fmtNum(bt[0])}, ${fmtNum(bt[1])}] t=${fmtNum(thickness)} h=${fmtNum(h)} at_z=${fmtNum(bf[2])}`,
+          `rib ${parentId} from=[${fmtNum(bf[0])}, ${fmtNum(bf[1])}] to=[${fmtNum(bt[0])}, ${fmtNum(bt[1])}] t=${fmtNum(thickness)} h=${fmtNum(h)} at_z=${fmtNum(bf[2])}${asArg}`,
         );
       } else {
         lines.push(
-          `rib ${parentId} from=[${fmtNum(bf[0])}, ${fmtNum(bf[1])}, ${fmtNum(bf[2])}] to=[${fmtNum(bt[0])}, ${fmtNum(bt[1])}, ${fmtNum(bt[2])}] t=${fmtNum(thickness)} h=${fmtNum(h)} dir=[${fmtNum(n[0])}, ${fmtNum(n[1])}, ${fmtNum(n[2])}]`,
+          `rib ${parentId} from=[${fmtNum(bf[0])}, ${fmtNum(bf[1])}, ${fmtNum(bf[2])}] to=[${fmtNum(bt[0])}, ${fmtNum(bt[1])}, ${fmtNum(bt[2])}] t=${fmtNum(thickness)} h=${fmtNum(h)} dir=[${fmtNum(n[0])}, ${fmtNum(n[1])}, ${fmtNum(n[2])}]${asArg}`,
         );
       }
-      bodyIdOfNode.set(i, parentId);
-      emitTrailingTransformIfNeeded(parentId, i, lines);
+      bodyIdOfNode.set(i, outId);
+      emitTrailingTransformIfNeeded(outId, i, lines);
       return true;
     }
     const x0 = numDim(node.min[0], params, 0);
@@ -68,16 +70,17 @@ export function tryDecompilePlasticNode(
     const from: [number, number] = alongX ? [x0, (y0 + y1) / 2] : [(x0 + x1) / 2, y0];
     const to: [number, number] = alongX ? [x1, (y0 + y1) / 2] : [(x0 + x1) / 2, y1];
     lines.push(
-      `rib ${parentId} from=[${fmtNum(from[0])}, ${fmtNum(from[1])}] to=[${fmtNum(to[0])}, ${fmtNum(to[1])}] t=${fmtNum(t)} h=${fmtNum(h)} at_z=${fmtNum(zBase)}`,
+      `rib ${parentId} from=[${fmtNum(from[0])}, ${fmtNum(from[1])}] to=[${fmtNum(to[0])}, ${fmtNum(to[1])}] t=${fmtNum(t)} h=${fmtNum(h)} at_z=${fmtNum(zBase)}${asArg}`,
     );
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 
   if (node.kind === 'mounting-boss') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const cx = numDim(node.center[0], params, 0);
     const cy = numDim(node.center[1], params, 0);
     const parts = [
@@ -93,15 +96,16 @@ export function tryDecompilePlasticNode(
     if (node.ribThickness !== undefined) parts.push(`rib_t=${fmtNum(numDim(node.ribThickness, params, 0))}`);
     if (node.ribHeight !== undefined) parts.push(`rib_h=${fmtNum(numDim(node.ribHeight, params, 0))}`);
     if (node.ribLength !== undefined) parts.push(`rib_len=${fmtNum(numDim(node.ribLength, params, 0))}`);
-    lines.push(parts.join(' '));
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    lines.push(`${parts.join(' ')}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 
   if (node.kind === 'lip-groove') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const parts = [
       `lip_groove ${parentId} kind=${node.mode ?? 'lip'}`,
       `h=${fmtNum(numDim(node.lipHeight, params, 2))}`,
@@ -112,15 +116,16 @@ export function tryDecompilePlasticNode(
     }
     if (node.side) parts.push(`side=${node.side}`);
     parts.push(`face="${node.face}"`);
-    lines.push(parts.join(' '));
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    lines.push(`${parts.join(' ')}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 
   if (node.kind === 'snap-fit') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const px = numDim(node.position[0], params, 0);
     const py = numDim(node.position[1], params, 0);
     const parts = [
@@ -135,15 +140,16 @@ export function tryDecompilePlasticNode(
     if (node.entryAngle !== undefined) parts.push(`entry=${fmtNum(node.entryAngle)}`);
     if (node.retentionAngle !== undefined) parts.push(`retention=${fmtNum(node.retentionAngle)}`);
     parts.push(`face="${node.face}"`);
-    lines.push(parts.join(' '));
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    lines.push(`${parts.join(' ')}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 
   if (node.kind === 'vent') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const cx = node.center ? numDim(node.center[0], params, 0) : 0;
     const cy = node.center ? numDim(node.center[1], params, 0) : 0;
     const pat = node.pattern === 'linear' ? 'slots' : node.pattern;
@@ -160,9 +166,9 @@ export function tryDecompilePlasticNode(
     if (node.spokeCount !== undefined) parts.push(`count=${node.spokeCount}`);
     parts.push(`at=[${fmtNum(cx)}, ${fmtNum(cy)}]`);
     parts.push(`face="${node.face}"`);
-    lines.push(parts.join(' '));
-    bodyIdOfNode.set(i, parentId);
-    emitTrailingTransformIfNeeded(parentId, i, lines);
+    lines.push(`${parts.join(' ')}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
   }
 

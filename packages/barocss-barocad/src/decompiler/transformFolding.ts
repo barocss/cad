@@ -23,6 +23,16 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'hole',
   'translate',
   'rotate',
+  'rib',
+  'mounting-boss',
+  'lip-groove',
+  'snap-fit',
+  'vent',
+  'sheet-convert',
+  'sheet-flange',
+  'sheet-hem',
+  'sheet-louver',
+  'sheet-corner-relief',
 ]);
 
 export function fmtNum(n: number): string {
@@ -248,6 +258,15 @@ export interface DecompileTransformContext {
     rot: [number, number, number];
     at: [number, number, number];
   };
+  peekTransformChain(startIdx: number): {
+    terminalIdx: number;
+    rot: [number, number, number];
+    at: [number, number, number];
+  };
+  resolveBranchAlias(parentIdx: number, nodeIdx: number, parentId: string): {
+    outId: string;
+    asArg: string;
+  };
   appearanceSuffixFor(terminalIdx: number, side?: 'solid' | `part${number}`): string;
   lookSuffixFor(terminalIdx: number): { id: string; suffix: string };
   emitTrailingTransformIfNeeded(targetId: string, nodeIdx: number, lines: string[]): void;
@@ -397,8 +416,9 @@ export function createDecompileTransformContext(
     return cur;
   };
 
-  const foldTransformChain = (
+  const walkTransformChain = (
     startIdx: number,
+    markFolded: boolean,
   ): { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] } => {
     let cur = startIdx;
     let rot: [number, number, number] = [0, 0, 0];
@@ -414,7 +434,7 @@ export function createDecompileTransformContext(
         const dy = numDim(nextNode.offset[1], params);
         const dz = numDim(nextNode.offset[2], params);
         at = [at[0] + dx, at[1] + dy, at[2] + dz];
-        folded.add(nextIdx);
+        if (markFolded) folded.add(nextIdx);
         cur = nextIdx;
         continue;
       }
@@ -434,7 +454,7 @@ export function createDecompileTransformContext(
           at = [rotShifted[0] + pivot[0], rotShifted[1] + pivot[1], rotShifted[2] + pivot[2]];
         }
         rot = composeEulerWithAxisRot(rot, axis, angle);
-        folded.add(nextIdx);
+        if (markFolded) folded.add(nextIdx);
         cur = nextIdx;
         continue;
       }
@@ -442,6 +462,9 @@ export function createDecompileTransformContext(
     }
     return { terminalIdx: cur, rot, at };
   };
+
+  const peekTransformChain = (startIdx: number) => walkTransformChain(startIdx, false);
+  const foldTransformChain = (startIdx: number) => walkTransformChain(startIdx, true);
 
   const appearanceSuffixFor = (terminalIdx: number, side: 'solid' | `part${number}` = 'solid'): string => {
     const key = bodyKey({ node: terminalIdx, side }, nodes);
@@ -487,6 +510,23 @@ export function createDecompileTransformContext(
     return { id, suffix: appearanceSuffixFor(terminalIdx) };
   };
 
+  const resolveBranchAlias = (
+    parentIdx: number,
+    nodeIdx: number,
+    parentId: string,
+  ): { outId: string; asArg: string } => {
+    const parentConsumers = consumers.get(parentIdx);
+    const parentKey = bodyKey({ node: parentIdx, side: 'solid' }, nodes);
+    const parentIsLive = Boolean(doc.bodies?.[parentKey]);
+    const isBranched = (parentConsumers !== undefined && parentConsumers.length > 1) || parentIsLive;
+    if (!isBranched) {
+      return { outId: parentId, asArg: '' };
+    }
+    const { terminalIdx } = peekTransformChain(nodeIdx);
+    const { id } = lookSuffixFor(terminalIdx);
+    return { outId: id, asArg: ` as ${id}` };
+  };
+
   const emitTrailingTransformIfNeeded = (
     targetId: string,
     nodeIdx: number,
@@ -509,6 +549,8 @@ export function createDecompileTransformContext(
     partPrefixToBodyIds,
     threadOpByBoolNodeIdx,
     foldTransformChain,
+    peekTransformChain,
+    resolveBranchAlias,
     appearanceSuffixFor,
     lookSuffixFor,
     emitTrailingTransformIfNeeded,

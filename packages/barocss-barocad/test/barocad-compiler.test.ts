@@ -7346,3 +7346,198 @@ test('Wave 6A sculpting: guided loft (1/2/3/4 rails, sketch ref, xz frame), twis
   const w3Rt = checkRoundTripExact('loft_3rail_weighted_nurbs', w3Src, 0);
   assert.ok(w3Rt && w3Rt.d1.includes('weights=[1, 1.4, 1]'), `expected weights preservation:\n${w3Rt?.d1}`);
 });
+
+test('decompiler preserves branched as <id> plastic and sheet-metal modifiers and repeated frame/end_cap/gusset transforms (#5648, #5653)', () => {
+  const aabbOfBody = (b: { readonly mesh: { readonly positions: ArrayLike<number> } }) => {
+    const p = b.mesh.positions;
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        min[k] = Math.min(min[k], p[i + k]);
+        max[k] = Math.max(max[k], p[i + k]);
+      }
+    }
+    return { min, max };
+  };
+
+  const assertFullRoundTrip = (
+    label: string,
+    src: string,
+    expectedBodies: number,
+    expectedApps?: number,
+    expectedVol?: number,
+    expectedTextMatch?: RegExp,
+  ) => {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile1 failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) return;
+    const ev1 = evaluateDoc(c1.doc, 1);
+    assert.equal(ev1.ok, true, `${label} eval1 failed: ${ev1.ok ? '' : ev1.message}`);
+    if (!ev1.ok) return;
+    assert.equal(ev1.bodies.length, expectedBodies, `${label} initial body count`);
+
+    const decompiled = decompileStudioDocToBarocad(c1.doc);
+    if (expectedTextMatch) {
+      assert.match(decompiled, expectedTextMatch, `${label} decompiled DSL mismatch:\n${decompiled}`);
+    }
+    const c2 = compileBarocad(decompiled);
+    assert.equal(c2.ok, true, `${label} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}\n${decompiled}`);
+    if (!c2.ok) return;
+    const ev2 = evaluateDoc(c2.doc, 1);
+    assert.equal(ev2.ok, true, `${label} eval2 failed: ${ev2.ok ? '' : ev2.message}\n${decompiled}`);
+    if (!ev2.ok) return;
+
+    assert.equal(ev2.bodies.length, expectedBodies, `${label} round-trip body count`);
+    const a1 = Object.keys(c1.doc.render?.appearances ?? {}).length;
+    const a2 = Object.keys(c2.doc.render?.appearances ?? {}).length;
+    if (expectedApps !== undefined) {
+      assert.equal(a1, expectedApps, `${label} initial appearance count`);
+    }
+    assert.equal(a2, a1, `${label} round-trip appearance count`);
+
+    const c1Colors = Object.values(c1.doc.bodies ?? {}).map((b) => b.color ?? '').sort();
+    const c2Colors = Object.values(c2.doc.bodies ?? {}).map((b) => b.color ?? '').sort();
+    assert.deepEqual(c2Colors, c1Colors, `${label} round-trip body colors`);
+
+    const v1 = ev1.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const v2 = ev2.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    if (expectedVol !== undefined) {
+      assert.ok(Math.abs(v1 - expectedVol) < 1e-3, `${label} volume ${v1} vs ${expectedVol}`);
+    }
+    assert.equal(Math.abs(v1 - v2), 0, `${label} round-trip volume drift ${v1} vs ${v2}`);
+
+    const bb1 = ev1.bodies.map(aabbOfBody).sort((x, y) => (x.min[0] - y.min[0]) || (x.min[1] - y.min[1]) || (x.min[2] - y.min[2]));
+    const bb2 = ev2.bodies.map(aabbOfBody).sort((x, y) => (x.min[0] - y.min[0]) || (x.min[1] - y.min[1]) || (x.min[2] - y.min[2]));
+    for (let i = 0; i < bb1.length; i++) {
+      for (let k = 0; k < 3; k++) {
+        assert.ok(Math.abs(bb1[i].min[k] - bb2[i].min[k]) < 1e-6, `${label} body ${i} min[${k}] mismatch`);
+        assert.ok(Math.abs(bb1[i].max[k] - bb2[i].max[k]) < 1e-6, `${label} body ${i} max[${k}] mismatch`);
+      }
+    }
+  };
+
+  // #5648: All 5 plastic modifiers branched with `as <id>` (including diagonal rib and distinct appearances)
+  assertFullRoundTrip(
+    'plastic-5-branch',
+    `
+box body size=[100, 80, 24] at=[0, 0, 12]
+shell body t=2 open=top
+rib body from=[-30, 0] to=[30, 0] t=1.5 h=8 at_z=2 as r_mid
+rib body from=[-30, 10, 2] to=[30, 20, 2] t=1.5 h=8 dir=[0, 0, 1] as r_diag
+boss body od=10 id=4 h=12 at=[-25, -20] face=floor as b_fl
+lip_groove body kind=lip h=2 t=1 face=top as lip_b
+snap_fit body at=[0, -35] len=8 w=5 t=1.5 hook=1 face=floor as snap_b
+vent body pattern=grid w=30 h=20 rib_w=2 slot_w=3 at=[0, 0] face=bottom as vent_b
+transform r_mid color="#111111"
+transform r_diag color="#222222"
+transform b_fl color="#333333"
+transform lip_b color="#444444"
+transform snap_b color="#555555"
+transform vent_b color="#666666"
+`,
+    6,
+  );
+
+  // #5648: Branched bosses with materials + chained modifier recovering terminal `as <id>` name
+  assertFullRoundTrip(
+    'plastic-chained-branch',
+    `
+material red base="#ff0000"
+material grn base="#00ff00"
+box body size=[80, 60, 20] at=[0, 0, 10]
+shell body t=2 open=top
+boss body od=10 id=4 h=12 at=[-20, -15] face=floor draft=1 ribs=3 as b_fl
+rib b_fl from=[-10, 0] to=[10, 0] t=1.5 h=6 at_z=2
+boss body od=10 id=4 h=12 at=[20, -15] face=floor draft=1 ribs=3 as b_fr
+transform b_fl material=red
+transform b_fr material=grn
+`,
+    2,
+    2,
+    undefined,
+    /\bas b_fl\b[\s\S]*\bas b_fr\b/,
+  );
+
+  // #5648: Branched 4-side flanges & all 5 sheet-metal modifiers (`sheet_convert`, `flange`, `hem`, `louver`, `corner_relief`)
+  assertFullRoundTrip(
+    'sheet-4-flange-branch',
+    `
+material alu base="#c0c8d0" metalness=0.9 roughness=0.25
+sketch sk1 on xy:
+  rect w=80 h=60
+sheet base from sk1 t=2 r=2 k=0.5 material=alu
+flange base edge="front" len=20 as fl_front
+flange base edge="back" len=20 as fl_back
+flange base edge="left" len=20 as fl_left
+flange base edge="right" len=20 as fl_right
+`,
+    4,
+    4,
+  );
+
+  assertFullRoundTrip(
+    'sheet-5-branch',
+    `
+box solid_b size=[80, 60, 2]
+sheet_convert solid_b r=2 t=2 face=top as sh_a
+sheet_convert solid_b r=2 t=2 face=bottom as sh_b
+flange sh_a edge="front" len=20 as sh_fl
+hem sh_a edge="front" type=open len=8 as sh_hem
+louver sh_a w=20 h=5 depth=3.5 at=[0, 0] face=top as sh_luv
+corner_relief sh_a type=square size=4 edge="front_left" as sh_cr
+`,
+    5,
+  );
+
+  // #5653: Pure-translation repeat bakes `at` into `frame` path without emitting `at=` or child `transform`
+  assertFullRoundTrip(
+    'frame-repeat-linear-baked',
+    `
+part leg:
+  frame lf path=[[0,0,0],[0,0,400]] profile=rect size=[30,30] wall=2.5
+  end_cap cap on lf member=0 end=end fit=over t=3
+repeat 4 linear step=[200, 0, 0]:
+  place leg
+`,
+    8,
+    0,
+    450800,
+    /frame leg_2_lf path=\[\[200, 0, 0\], \[200, 0, 400\]\]/,
+  );
+
+  // #5653: Rotated non-square frame + gusset + end_cap defers `transform <frameId>` after children (preserves section orientation)
+  assertFullRoundTrip(
+    'frame-repeat-circular-deferred',
+    `
+material steel base="#708090" metalness=0.8 roughness=0.3
+part leg:
+  frame lf path=[[0,0,0],[0,0,200],[120,0,200]] profile=rect size=[40,20] wall=2.5 material=steel
+  gusset g1 on lf point=1 legs=[40,40] t=4 color="#ffaa00"
+  end_cap cap on lf member=0 end=start fit=over t=3 color="#222222"
+repeat 4 circular axis=z angle=360:
+  place leg at=[100, 0, 0]
+`,
+    16,
+    8,
+  );
+
+  // #5653: Single-segment frame + child material under pure-translation repeat + nested subassembly repeat
+  assertFullRoundTrip(
+    'frame-subassembly-repeat',
+    `
+material steel base="#708090" metalness=0.8 roughness=0.3
+material rubber base="#181818" roughness=0.9
+part leg:
+  frame lf path=[[0,0,0],[0,0,200]] profile=rect size=[30,30] wall=2.5 material=steel
+  end_cap cap on lf member=0 end=end fit=over t=3 material=rubber
+subassembly pair:
+  place leg as a at=[0, 0, 0]
+  place leg as b at=[0, 200, 0]
+repeat 2 linear step=[400, 0, 0]:
+  place pair
+`,
+    8,
+    8,
+  );
+});

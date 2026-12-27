@@ -1,5 +1,32 @@
 import { bodyKey, type MemberSection, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { fmtNum, fmtVec3, numDim, sanitizeId, transformSuffix } from './transformFolding.js';
+import { fmtNum, fmtVec3, isZeroVec3, numDim, sanitizeId, transformSuffix, vec3Near } from './transformFolding.js';
+
+export interface DeferredFrameTransform {
+  readonly frameId: string;
+  readonly rot: [number, number, number];
+  readonly at: [number, number, number];
+  readonly pendingChildren: Set<number>;
+}
+
+export interface FrameDecompileState {
+  readonly bakedFrameOffsets: Map<number, [number, number, number]>;
+  readonly deferredFrameTransforms: Map<number, DeferredFrameTransform>;
+}
+
+export function createFrameDecompileState(): FrameDecompileState {
+  return {
+    bakedFrameOffsets: new Map(),
+    deferredFrameTransforms: new Map(),
+  };
+}
+
+export function flushDeferredFrameTransforms(state: FrameDecompileState, lines: string[]): void {
+  for (const [, entry] of state.deferredFrameTransforms) {
+    const tSuffix = transformSuffix(entry.rot, entry.at);
+    if (tSuffix) lines.push(`transform ${entry.frameId}${tSuffix}`);
+  }
+  state.deferredFrameTransforms.clear();
+}
 
 interface FrameDecompileContext {
   readonly doc?: StudioDoc;
@@ -14,8 +41,14 @@ interface FrameDecompileContext {
     rot: [number, number, number];
     at: [number, number, number];
   };
+  readonly peekTransformChain?: (idx: number) => {
+    terminalIdx: number;
+    rot: [number, number, number];
+    at: [number, number, number];
+  };
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
   readonly appearanceSuffixFor?: (idx: number, side?: 'solid' | `part${number}`) => string;
+  readonly frameState?: FrameDecompileState;
 }
 
 function formatFrameSectionArgs(section: MemberSection, params: Readonly<Record<string, number>>): string | null {
@@ -84,7 +117,47 @@ export function tryDecompileFrameNode(
   ctx: FrameDecompileContext,
   lines: string[],
 ): boolean {
-  const { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain, lookSuffixFor, appearanceSuffixFor } = ctx;
+  const {
+    doc,
+    nodes,
+    usedIds,
+    partPrefixToBodyId,
+    partPrefixToBodyIds,
+    params,
+    bodyIdOfNode,
+    foldTransformChain,
+    peekTransformChain,
+    lookSuffixFor,
+    appearanceSuffixFor,
+    frameState,
+  } = ctx;
+
+  const finalizeFrameChild = (
+    frameIdx: number,
+    childIdx: number,
+    statement: string,
+  ): void => {
+    const bakedAt = frameState?.bakedFrameOffsets.get(frameIdx);
+    const { terminalIdx, rot, at } = foldTransformChain(childIdx);
+    const { id, suffix } = lookSuffixFor(terminalIdx);
+    bodyIdOfNode.set(childIdx, id);
+    bodyIdOfNode.set(terminalIdx, id);
+    lines.push(statement.replace('__ID__', id) + suffix);
+    const matchesBakedAt = bakedAt !== undefined && isZeroVec3(rot) && vec3Near(at, bakedAt, 1e-6);
+    if (!matchesBakedAt) {
+      const tSuffix = transformSuffix(rot, at);
+      if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
+    }
+    const deferred = frameState?.deferredFrameTransforms.get(frameIdx);
+    if (deferred) {
+      deferred.pendingChildren.delete(childIdx);
+      if (deferred.pendingChildren.size === 0) {
+        const dt = transformSuffix(deferred.rot, deferred.at);
+        if (dt) lines.push(`transform ${deferred.frameId}${dt}`);
+        frameState!.deferredFrameTransforms.delete(frameIdx);
+      }
+    }
+  };
 
   if (node.kind === 'frame') {
     if (node.follows || node.bends?.length || node.overrides?.length || node.trims?.length) {
@@ -133,8 +206,43 @@ export function tryDecompileFrameNode(
       if (!Array.isArray(seg) || seg.length !== 2) return false;
       straightSegs.push([seg[0], seg[1]]);
     }
+    const frameChildren: number[] = [];
+    if (nodes && frameState) {
+      for (let j = 0; j < nodes.length; j++) {
+        const ch = nodes[j];
+        if ((ch.kind === 'gusset' || ch.kind === 'end-cap') && ch.frame === i) {
+          frameChildren.push(j);
+        }
+      }
+    }
+    const hasTransform = !isZeroVec3(rot) || !isZeroVec3(at);
+    const canBakePureTranslation =
+      frameChildren.length > 0 &&
+      isZeroVec3(rot) &&
+      !isZeroVec3(at) &&
+      peekTransformChain !== undefined &&
+      frameChildren.every((chIdx) => {
+        const chTf = peekTransformChain(chIdx);
+        return isZeroVec3(chTf.rot) && vec3Near(chTf.at, at, 1e-6);
+      });
+    const deferTransform = frameChildren.length > 0 && hasTransform && !canBakePureTranslation;
+    const bakedOffset: [number, number, number] = canBakePureTranslation ? at : [0, 0, 0];
+    if (canBakePureTranslation && frameState) {
+      frameState.bakedFrameOffsets.set(i, at);
+    } else if (deferTransform && frameState) {
+      frameState.deferredFrameTransforms.set(i, {
+        frameId: id,
+        rot,
+        at,
+        pendingChildren: new Set(frameChildren),
+      });
+    }
     const ptsStr = node.points
-      .map((p) => fmtVec3([numDim(p[0], params), numDim(p[1], params), numDim(p[2], params)]))
+      .map((p) => fmtVec3([
+        numDim(p[0], params) + bakedOffset[0],
+        numDim(p[1], params) + bakedOffset[1],
+        numDim(p[2], params) + bakedOffset[2],
+      ]))
       .join(', ');
     let segArg = '';
     if (isClosedLoopSegments(straightSegs, node.points.length)) {
@@ -147,8 +255,9 @@ export function tryDecompileFrameNode(
     const cornerArg = cornerKind && cornerKind !== 'miter' ? ` corner=${cornerKind}` : '';
     const teeArg = node.corners?.tee ? ` tee=${node.corners.tee}` : '';
     const gapArg = node.corners?.gap !== undefined ? ` gap=${fmtNum(numDim(node.corners.gap, params, 0))}` : '';
+    const tfSuffix = frameChildren.length > 0 ? '' : transformSuffix(rot, at);
     lines.push(
-      `frame ${id} path=[${ptsStr}]${segArg} ${secArgs}${cornerArg}${teeArg}${gapArg}${transformSuffix(rot, at)}${suffix}`,
+      `frame ${id} path=[${ptsStr}]${segArg} ${secArgs}${cornerArg}${teeArg}${gapArg}${tfSuffix}${suffix}`,
     );
     return true;
   }
@@ -156,14 +265,14 @@ export function tryDecompileFrameNode(
   if (node.kind === 'gusset') {
     const frameId = bodyIdOfNode.get(node.frame);
     if (!frameId) return false;
-    const { id, suffix } = lookSuffixFor(i);
-    bodyIdOfNode.set(i, id);
     const membersArg = node.members ? ` members=[${node.members[0]}, ${node.members[1]}]` : '';
     const clipArg = node.clip !== undefined && node.clip > 0 ? ` clip=${fmtNum(node.clip)}` : '';
     const offsetArg = node.offset !== undefined && Math.abs(node.offset) > 1e-9 ? ` offset=${fmtNum(node.offset)}` : '';
     const alongArg = node.along !== undefined ? ` along=${node.along}` : '';
-    lines.push(
-      `gusset ${id} on ${frameId} point=${node.point}${membersArg} legs=[${fmtNum(node.legs[0])}, ${fmtNum(node.legs[1])}] t=${fmtNum(node.thickness)}${clipArg}${offsetArg}${alongArg}${suffix}`,
+    finalizeFrameChild(
+      node.frame,
+      i,
+      `gusset __ID__ on ${frameId} point=${node.point}${membersArg} legs=[${fmtNum(node.legs[0])}, ${fmtNum(node.legs[1])}] t=${fmtNum(node.thickness)}${clipArg}${offsetArg}${alongArg}`,
     );
     return true;
   }
@@ -171,10 +280,10 @@ export function tryDecompileFrameNode(
   if (node.kind === 'end-cap') {
     const frameId = bodyIdOfNode.get(node.frame);
     if (!frameId) return false;
-    const { id, suffix } = lookSuffixFor(i);
-    bodyIdOfNode.set(i, id);
-    lines.push(
-      `end_cap ${id} on ${frameId} member=${node.member} end=${node.end} fit=${node.fit} t=${fmtNum(node.thickness)}${suffix}`,
+    finalizeFrameChild(
+      node.frame,
+      i,
+      `end_cap __ID__ on ${frameId} member=${node.member} end=${node.end} fit=${node.fit} t=${fmtNum(node.thickness)}`,
     );
     return true;
   }
