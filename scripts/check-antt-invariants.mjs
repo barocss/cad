@@ -303,6 +303,20 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'surface_patch_bulge_window',
     'surface_patch_bulge_limit_refused',
   ]),
+  BarocadFrameInvariants: Object.freeze([
+    'frame_rect_tube_inner_positive',
+    'frame_rect_tube_area_pos',
+    'frame_round_tube_inner_positive',
+    'frame_ibeam_web_flange_clearance',
+    'frame_angle_leg_clearance',
+    'frame_open_vs_closed_members',
+    'frame_open_two_points_single_member',
+    'frame_end_cap_member_in_bounds',
+    'instance_total_positive',
+    'instance_total_monotone_copies',
+    'instance_total_monotone_bodies',
+    'instance_repeat_additive',
+  ]),
 });
 
 function stripAnttLineComments(source) {
@@ -561,6 +575,7 @@ export async function runAnttConformanceSuite(options = {}) {
       barocadSheetMetal: null,
       barocadFlexPipe: null,
       barocadSurfaceSubd: null,
+      barocadFrame: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -3444,6 +3459,111 @@ place rig as arm at=[10,20,30] rot=[0,0,90]
     );
   }
 
+  // 16. Differential Conformance: BarocadFrameInvariants.antt vs @barocss/barocad Wave 5B frames & res.instances
+  let frameProfileChecksVerified = 0;
+  let frameTopologyChecksVerified = 0;
+  let instanceChecksVerified = 0;
+  try {
+    // 16a. All 5 frame section profiles with strict B-Rep & closed-form area * length volume checks.
+    for (const [label, src, expectedVol] of [
+      ['rect-closed', 'frame f path=[[0,0,0],[400,0,0],[400,300,0],[0,300,0]] closed=true profile=rect size=[40,40] wall=3 corner=miter', (40 * 40 - 34 * 34) * 1400],
+      ['round-open', 'frame f path=[[0,0,0],[300,0,0],[300,200,0]] profile=round od=40 wall=3 corner=miter', Math.PI * (20 * 20 - 17 * 17) * 500],
+      ['ibeam-open', 'frame f path=[[0,0,0],[300,0,0],[300,200,0]] profile=ibeam size=[60,40] web=4 flange=6 corner=miter', (2 * 40 * 6 + 48 * 4) * 500],
+      ['channel-open', 'frame f path=[[0,0,0],[300,0,0],[300,200,0]] profile=channel size=[60,30] web=4 flange=6 corner=miter', (2 * 30 * 6 + 48 * 4) * 500],
+      ['angle-open', 'frame f path=[[0,0,0],[300,0,0],[300,200,0]] profile=angle size=[40,40] wall=4 corner=miter', (40 * 4 + 36 * 4) * 500],
+    ]) {
+      const r = compileBarocad(src);
+      const outs = r.ok ? partSnapshot(r.doc).outputs : [];
+      const vol = outs.reduce((s, o) => s + brepMassProperties(o.brep, 1).volume, 0);
+      const strictOk = outs.length > 0 && outs.every(o => checkBrep(o.brep, { strict: true }).valid);
+      if (r.ok && strictOk && Math.abs(vol - expectedVol) / expectedVol < 1e-3 && r.instances.length === 0) {
+        frameProfileChecksVerified++;
+      } else {
+        violations.push(`[BarocadFrameInvariants.frame_rect_tube_area_pos] ${label} failed (ok=${r.ok}, strict=${strictOk}, vol=${vol} vs ${expectedVol})`);
+      }
+    }
+
+    // 16b. Open vs closed segment counts, gusset + end_cap, and out-of-range refusals.
+    const fOpen = compileBarocad('frame f path=[[0,0,0],[200,0,0],[200,150,0]] profile=rect size=[40,40] wall=3');
+    const fClosed = compileBarocad('frame f path=[[0,0,0],[200,0,0],[200,150,0]] profile=rect size=[40,40] wall=3 closed=true');
+    if (fOpen.ok && fClosed.ok && fOpen.doc.nodes[0].segments.length === 2 && fClosed.doc.nodes[0].segments.length === 3) {
+      frameTopologyChecksVerified++;
+    } else {
+      violations.push('[BarocadFrameInvariants.frame_open_vs_closed_members] expected open=2 vs closed=3 segments');
+    }
+    const fTwoClosed = compileBarocad('frame f path=[[0,0,0],[200,0,0]] profile=rect size=[40,40] wall=3 closed=true');
+    if (!fTwoClosed.ok && fTwoClosed.errors.some(e => /at least 3 points/i.test(e))) {
+      frameTopologyChecksVerified++;
+    } else {
+      violations.push(`[BarocadFrameInvariants.frame_open_two_points_single_member] 2-point closed frame not refused: ${JSON.stringify(fTwoClosed.errors)}`);
+    }
+    const fGussetCap = compileBarocad('frame f path=[[0,0,0],[200,0,0],[200,150,0]] profile=rect size=[40,40] wall=3\ngusset g on f point=1 legs=[40,40] t=4\nend_cap ec on f member=0 end=start fit=over t=3');
+    if (fGussetCap.ok && fGussetCap.evaluatedBodyCount === 4 && fGussetCap.kernelErrors.length === 0) {
+      frameTopologyChecksVerified++;
+    } else {
+      violations.push(`[BarocadFrameInvariants.frame_end_cap_member_in_bounds] gusset+end_cap failed: ${JSON.stringify(fGussetCap.errors)}`);
+    }
+    const fCapOob = compileBarocad('frame f path=[[0,0,0],[200,0,0],[200,150,0]] profile=rect size=[40,40] wall=3\nend_cap ec on f member=2 end=start t=3');
+    if (!fCapOob.ok && fCapOob.errors.some(e => /\[0\.\.1\]/.test(e))) {
+      frameTopologyChecksVerified++;
+    } else {
+      violations.push(`[BarocadFrameInvariants.frame_end_cap_member_in_bounds] out-of-range end_cap not refused: ${JSON.stringify(fCapOob.errors)}`);
+    }
+    const fBadWall = compileBarocad('frame f path=[[0,0,0],[200,0,0]] profile=rect size=[40,40] wall=20');
+    if (!fBadWall.ok && fBadWall.errors.some(e => /wall/i.test(e))) {
+      frameTopologyChecksVerified++;
+    } else {
+      violations.push(`[BarocadFrameInvariants.frame_rect_tube_inner_positive] thick wall not refused: ${JSON.stringify(fBadWall.errors)}`);
+    }
+
+    // 16c. `res.instances` repeated frame template & 2-level nested subassembly counts + bodyIds.
+    const twinFrame = compileBarocad([
+      'part bay:',
+      '  frame f path=[[0,0,0],[200,0,0],[200,0,200]] profile=rect size=[30,30] wall=2.5 corner=miter',
+      '  gusset g on f point=1 legs=[50,50] t=4',
+      '  end_cap c on f member=0 end=start fit=over t=3',
+      'repeat 2 linear step=[0, 300, 0]:',
+      '  place bay as b',
+    ].join('\n'));
+    if (
+      twinFrame.ok
+      && twinFrame.instances.length === 2
+      && twinFrame.instances.every(inst => inst.bodyIds.length === 3)
+      && twinFrame.evalResult.bodies.length === 8
+    ) {
+      instanceChecksVerified++;
+    } else {
+      violations.push(`[BarocadFrameInvariants.instance_repeat_additive] twin frame instances failed: ${JSON.stringify(twinFrame.ok ? twinFrame.instances : twinFrame.errors)}`);
+    }
+    const nestedInst = compileBarocad([
+      'part plate:',
+      '  box p size=[20,20,4]',
+      'part pin:',
+      '  cylinder c r=4 h=12',
+      'subassembly pod:',
+      '  place plate as base',
+      '  place pin as stud at=[0,0,4]',
+      'subassembly rig:',
+      '  repeat 3 linear step=[40,0,0]:',
+      '    place pod as cell',
+      'place rig as root_rig',
+    ].join('\n'));
+    if (
+      nestedInst.ok
+      && nestedInst.instances.length >= 3
+      && nestedInst.evalResult.bodies.length === 6
+      && nestedInst.instances.every(inst => inst.bodyIds.length >= 1)
+    ) {
+      instanceChecksVerified++;
+    } else {
+      violations.push(`[BarocadFrameInvariants.instance_total_positive] nested subassembly instances failed: ${JSON.stringify(nestedInst.ok ? { count: nestedInst.instances.length, bodies: nestedInst.evalResult.bodies.length, instances: nestedInst.instances } : nestedInst.errors)}`);
+    }
+  } catch (err) {
+    violations.push(
+      `[BarocadFrameInvariants] conformance check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -3541,6 +3661,11 @@ place rig as arm at=[10,20,30] rot=[0,0,90]
       subdChecksVerified,
       surfaceChecksVerified,
     },
+    barocadFrame: {
+      frameProfileChecksVerified,
+      frameTopologyChecksVerified,
+      instanceChecksVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -3603,6 +3728,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.barocadSurfaceSubd
         ? `  BarocadSS:  thicken=${report.barocadSurfaceSubd.thickenChecksVerified} subd=${report.barocadSurfaceSubd.subdChecksVerified} surfaces=${report.barocadSurfaceSubd.surfaceChecksVerified}\n`
+        : '')
+      + (report.barocadFrame
+        ? `  BarocadFR:  profiles=${report.barocadFrame.frameProfileChecksVerified} topology=${report.barocadFrame.frameTopologyChecksVerified} instances=${report.barocadFrame.instanceChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {
