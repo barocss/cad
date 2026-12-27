@@ -9,8 +9,8 @@ function rethrowThreadError(cause: unknown, fail: Tools['fail']): never {
   if (cause instanceof RangeError || isMeshBrepError(cause)) fail('PARAMETER', cause.message);
   throw cause;
 }
-function checkFlankAngle(flankAngle: unknown, fail: Tools['fail']): void {
-  if (flankAngle !== undefined && (!Number.isFinite(flankAngle) || (flankAngle as number) <= 0 || (flankAngle as number) >= 180)) {
+function checkFlankAngle(flankAngle: number, fail: Tools['fail']): void {
+  if (!Number.isFinite(flankAngle) || flankAngle <= 0 || flankAngle >= 180) {
     fail('PARAMETER', `[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0 and 180 degrees`);
   }
 }
@@ -407,7 +407,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       } else if (parsedDesig?.toleranceClass) {
         toleranceClass = parsedDesig.toleranceClass;
       }
-      checkFlankAngle(f.flankAngle, fail);
+      if (f.flankAngle !== undefined) checkFlankAngle(flankAngle, fail);
       if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
         fail('PARAMETER', `[THREAD_START_OFFSET] startOffset must be non-negative`);
       }
@@ -1404,7 +1404,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       const hex = h ? { across: dim(h.across as CadPartDim, 'hex.across', true), height: dim(h.height as CadPartDim, 'hex.height', true), internal: h.internal === true } : undefined;
       if (f.form !== undefined && f.form !== 'faceted' && f.form !== 'helical') fail('INPUT', "form must be 'helical' or 'faceted'");
       const flankAngle = f.flankAngle === undefined ? 60 : dim(f.flankAngle as CadPartDim, 'flankAngle');
-      checkFlankAngle(f.flankAngle, fail);
+      if (f.flankAngle !== undefined) checkFlankAngle(flankAngle, fail);
       const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
       if (!(Number.isFinite(startOffset) && startOffset >= 0)) fail('PARAMETER', '[THREAD_START_OFFSET] startOffset must be non-negative');
       const clearance = f.clearance === undefined ? undefined : dim(f.clearance as CadPartDim, 'clearance');
