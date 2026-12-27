@@ -123,9 +123,9 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.equal(report.barocadMechanical.wormChecksVerified, 5);
   assert.equal(report.barocadMechanical.bevelConeChecksVerified, 25);
   assert.equal(report.barocadMechanical.kinematicChainChecksVerified, 122);
-  assert.equal(report.barocadPlastic.bossChecksVerified, 9);
+  assert.equal(report.barocadPlastic.bossChecksVerified, 12);
   assert.equal(report.barocadPlastic.lipGrooveChecksVerified, 6);
   assert.equal(report.barocadPlastic.snapFitChecksVerified, 8);
-  assert.equal(report.barocadPlastic.ventChecksVerified, 8);
+  assert.equal(report.barocadPlastic.ventChecksVerified, 9);
   assert.equal(report.barocadPlastic.ribChecksVerified, 4);
 });

@@ -2763,9 +2763,36 @@ place a
       if (solid && solid.volume > shellBaseVol) bossChecksVerified++;
       else if (solid) violations.push(`[${tc.thm}] ${tc.label} did not increase shell volume (${solid.volume} <= ${shellBaseVol})`);
     }
+    const countZFaceInnerLoops = (brep, zTarget) => brep.faces
+      .filter(f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.normal[2]) > 0.999 && Math.abs(f.analytic.origin[2] - zTarget) < 1e-4)
+      .reduce((acc, f) => acc + Math.max(0, f.loops.length - 1), 0);
+
+    // Blind-hole (`holeDepth < bossH`) vs through-floor (`holeDepth > bossH + shellT`) contrast.
+    const blindBoss = assertStrictPlasticSolid(
+      evaluateCadPart(plasticDoc([
+        ...rectShellBase,
+        { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 12, height: 14, holeDiameter: 4, holeDepth: 11 },
+      ])),
+      'blind-hole-no-breakthrough',
+      'BarocadPlasticInvariants.boss_hole_depth_bounded',
+    );
+    if (blindBoss && countZFaceInnerLoops(blindBoss.brep, 0) === 0) bossChecksVerified++;
+    else if (blindBoss) violations.push(`[BarocadPlasticInvariants.boss_hole_depth_bounded] blind hole broke through shell bottom (innerLoops=${countZFaceInnerLoops(blindBoss.brep, 0)})`);
+    const throughBoss = assertStrictPlasticSolid(
+      evaluateCadPart(plasticDoc([
+        ...rectShellBase,
+        { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 12, height: 14, holeDiameter: 4, holeDepth: 18 },
+      ])),
+      'through-floor-boss-contrast',
+      'BarocadPlasticInvariants.boss_hole_depth_bounded',
+    );
+    if (throughBoss && countZFaceInnerLoops(throughBoss.brep, 0) === 1) bossChecksVerified++;
+    else if (throughBoss) violations.push(`[BarocadPlasticInvariants.boss_hole_depth_bounded] expected through-floor boss to pierce shell bottom once (innerLoops=${countZFaceInnerLoops(throughBoss.brep, 0)})`);
+
     const bossInvalidCases = [
       ['draft-eq-30', 'PARAMETER', 'BarocadPlasticInvariants.boss_draft_angle_safe', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 24, height: 10, draft: 30 }]],
       ['draft-collapse-top', 'PARAMETER', 'BarocadPlasticInvariants.boss_draft_no_collapse', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 4, height: 20, draft: 25 }]],
+      ['draft-hole-wall-collapse', 'PARAMETER', 'BarocadPlasticInvariants.boss_draft_no_collapse', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 12, height: 10, draft: 15, holeDiameter: 8, holeDepth: 6 }]],
       ['hole-wall-too-thin', 'PARAMETER', 'BarocadPlasticInvariants.boss_top_wall_monotone', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 10, holeDiameter: 9.9, holeDepth: 6 }]],
       ['rib-thick-ge-od', 'PARAMETER', 'BarocadPlasticInvariants.boss_rib_thickness_and_height_bounds', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 10, ribCount: 2, ribThickness: 10, ribHeight: 6, ribLength: 4 }]],
       ['rib-height-gt-boss', 'PARAMETER', 'BarocadPlasticInvariants.boss_rib_thickness_and_height_bounds', [...rectShellBase, { id: 'boss', kind: 'mounting-boss', target: 'sh', face: 'sh.floor', center: [40, 30], outerDiameter: 10, height: 10, ribCount: 2, ribThickness: 1.5, ribHeight: 11, ribLength: 4 }]],
@@ -2847,23 +2874,32 @@ place a
       { id: 'plate', kind: 'extrude', sketch: 'psk', height: 3 },
     ];
     const plateVol = 100 * 70 * 3;
-    for (const [label, ventSpec, slotCount] of [
-      ['linear-vent', { pattern: 'linear', boundary: 'rectangle', center: [50, 35], width: 50, height: 36, rimWidth: 2, sparWidth: 2, slotWidth: 3 }, 6],
-      ['honeycomb-vent', { pattern: 'honeycomb', boundary: 'rectangle', center: [50, 35], width: 54, height: 42, rimWidth: 2, sparWidth: 2, slotWidth: 6 }, 6],
-      ['radial-vent', { pattern: 'radial', boundary: 'circle', center: [50, 35], width: 48, rimWidth: 2, sparWidth: 2.5, slotWidth: 3.5, spokeCount: 6 }, 3],
+    for (const [label, ventSpec, expectedInnerLoops, expectedRemovedVol, unclippedSlotCount] of [
+      ['linear-vent', { pattern: 'linear', boundary: 'rectangle', center: [50, 35], width: 50, height: 36, rimWidth: 2, sparWidth: 2, slotWidth: 3 }, 14, 2640, null],
+      ['honeycomb-vent', { pattern: 'honeycomb', boundary: 'rectangle', center: [50, 35], width: 54, height: 42, rimWidth: 2, sparWidth: 2, slotWidth: 6 }, 27, null, null],
+      ['radial-vent', { pattern: 'radial', boundary: 'circle', center: [50, 35], width: 48, rimWidth: 2, sparWidth: 2.5, slotWidth: 3.5, spokeCount: 6 }, 24, null, null],
+      // Full-unclipped-fit linear vent (`innerSpan = 17 - 2*2 = 13 === 3*3 + 2*2`), no central cross-spar (`width=20 < 24`).
+      ['unclipped-linear-3-slots', { pattern: 'linear', boundary: 'rectangle', center: [50, 35], width: 20, height: 17, rimWidth: 2, sparWidth: 2, slotWidth: 3 }, 3, 432, 3],
     ]) {
-      const outerSpan = ventSpec.pattern === 'linear' ? ventSpec.height : ventSpec.width;
-      const innerSpan = outerSpan - 2 * ventSpec.rimWidth;
-      const slotsSpan = slotCount * ventSpec.slotWidth + (slotCount - 1) * ventSpec.sparWidth;
-      const radialOk = ventSpec.pattern !== 'radial' || (ventSpec.spokeCount >= 3 && ventSpec.spokeCount <= 16);
-      const expectedSpanOk = 2 * ventSpec.rimWidth + innerSpan === outerSpan && slotsSpan <= innerSpan && 2 * ventSpec.rimWidth + slotsSpan <= outerSpan && radialOk;
       const solid = assertStrictPlasticSolid(
         evaluateCadPart(plasticDoc([...plateBase, { id: 'vent', kind: 'vent', target: 'plate', face: 'plate.top', ...ventSpec }])),
         label,
         'BarocadPlasticInvariants.vent_pitch_span_monotone',
       );
-      if (solid && expectedSpanOk && solid.volume < plateVol - 500) ventChecksVerified++;
-      else if (solid) violations.push(`[BarocadPlasticInvariants.vent_pitch_span_monotone] ${label} failed cut/span check (vol=${solid.volume})`);
+      if (!solid) continue;
+      const topInnerLoops = countZFaceInnerLoops(solid.brep, 3);
+      const removedVol = plateVol - solid.volume;
+      const outerSpan = ventSpec.pattern === 'linear' ? ventSpec.height : ventSpec.width;
+      const innerSpan = outerSpan - 2 * ventSpec.rimWidth;
+      const radialOk = ventSpec.pattern !== 'radial' || (ventSpec.spokeCount >= 3 && ventSpec.spokeCount <= 16);
+      const unclippedSpanOk = unclippedSlotCount === null || (
+        topInnerLoops === unclippedSlotCount
+        && unclippedSlotCount * ventSpec.slotWidth + (unclippedSlotCount - 1) * ventSpec.sparWidth <= innerSpan
+        && 2 * ventSpec.rimWidth + innerSpan === outerSpan
+      );
+      const volOk = expectedRemovedVol === null ? removedVol > 500 : Math.abs(removedVol - expectedRemovedVol) < 1e-6;
+      if (topInnerLoops === expectedInnerLoops && volOk && radialOk && unclippedSpanOk) ventChecksVerified++;
+      else violations.push(`[BarocadPlasticInvariants.vent_pitch_span_monotone] ${label} mismatch (innerLoops=${topInnerLoops} vs ${expectedInnerLoops}, removedVol=${removedVol.toFixed(4)} vs ${expectedRemovedVol ?? '>500'})`);
     }
     const ventInvalidCases = [
       ['rim-consumes-boundary', 'BarocadPlasticInvariants.vent_min_one_slot_fits_outer', { pattern: 'linear', boundary: 'rectangle', center: [50, 35], width: 10, height: 10, rimWidth: 5.5, sparWidth: 2, slotWidth: 3 }],

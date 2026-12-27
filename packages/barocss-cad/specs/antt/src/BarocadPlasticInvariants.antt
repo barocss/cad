@@ -37,8 +37,10 @@ pub boss_top_wall_monotone :
 unfolding boss_radial_wall_2x
 boss_top_wall_monotone topOD holeD minWall2x hmin hfit = (omega, omega)
 
--- Blind-hole non-breakthrough bound (`holeDepth + floorT ≤ bossH ≤ totalShellH` with `floorT ≥ 1`):
--- preserves a strict floor margin inside the boss and prevents breakthrough through the shell base.
+-- Blind-hole conditional non-breakthrough bound (matches `part-enclosure.ts:289`
+-- `holeInsideBoss = holeDepth <= height - 0.1`): when a blind hole preserves `floorT ≥ 1`
+-- inside `bossH ≤ totalShellH`, it stays strictly above the shell floor (whereas a through-floor
+-- boss with `holeDepth > bossH` intentionally exits the outer bottom face).
 pub boss_hole_depth_bounded :
     (holeDepth bossH totalShellH floorT : ℕ)
     → 1 ≤ floorT
@@ -118,7 +120,9 @@ lip_groove_step_leaves_wall lipT clearance wallT hlt = (omega, (λ heq. omega, o
 -- 3. Snap-Fit Cantilever Beam Taper, Hook Length & Overhang Clearance
 -- ============================================================================
 
--- Strictly tapered cantilever beam (`1 ≤ tipT < baseT`) guarantees `baseT ≥ 2` and positive taper delta.
+-- Standard DFM tapered cantilever beam (`1 ≤ tipT < baseT`): guarantees `baseT ≥ 2` and positive taper delta.
+-- Note: kernel `buildSnapFitTool` also permits reverse taper (`tipT > baseT`); this theorem captures the
+-- standard DFM tapered-cantilever precondition (`tipT ≤ baseT`) alongside uniform beams below.
 pub snap_fit_taper_bounded :
     (tipT baseT : ℕ)
     → 1 ≤ tipT
