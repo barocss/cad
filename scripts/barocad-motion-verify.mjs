@@ -811,7 +811,11 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
   }
 }
 
-async function renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, deps) {
+async function renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, cpuMode, deps) {
+  if (cpuMode === 'studio' && deps.renderMotionWithCpuStudio) {
+    return deps.renderMotionWithCpuStudio({ core, sceneEntries, labels, viewSpec, width, height, outDir, deps });
+  }
+  const shading = cpuMode === 'shaded' ? 'shaded' : 'flat';
   const cellSize = Math.max(64, Math.min(1000, Math.min(width, height)));
   const imagePaths = [];
   const ratios = [];
@@ -828,9 +832,10 @@ async function renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec,
       ...(viewSpec.camera ? { camera: viewSpec.camera } : { view: viewSpec.pictureView }),
       size: cellSize,
       hiddenLines: false,
+      shading,
     });
     if (typeof res === 'string') {
-      throw new Error(`CPU motion fallback failed for frame ${i}: ${res}`);
+      throw new Error(`CPU motion fallback (${shading}) failed for frame ${i}: ${res}`);
     }
     const outPath = join(outDir, `motion-${i}.png`);
     writeFileSync(outPath, res.png);
@@ -859,6 +864,7 @@ export async function runMotionVerification({
   width,
   height,
   backend,
+  cpuMode = 'flat',
   deps,
 }) {
   const sweepParams = detectMotionSweepParams(source, compiled);
@@ -875,14 +881,14 @@ export async function runMotionVerification({
 
   if (sceneEntries.some((entry) => entry && entry.bodies.length > 0)) {
     if (backend === 'cpu') {
-      renderOut = await renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, deps);
+      renderOut = await renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, cpuMode, deps);
     } else {
       const payloads = sceneEntries.map((entry) => (entry && entry.bodies.length > 0 ? deps.buildScenePayload(entry.compiled, entry.bodies) : null));
       try {
         renderOut = await renderMotionWithWebGpu(payloads, labels, viewSpec, width, height, outDir, deps);
       } catch (err) {
         if (deps.isExplicitOverrideError(err) || backend === 'webgpu') throw err;
-        renderOut = await renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, deps);
+        renderOut = await renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec, width, height, outDir, cpuMode, deps);
       }
     }
     for (let i = 0; i < frames.length; i++) {

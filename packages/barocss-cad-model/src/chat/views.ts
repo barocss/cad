@@ -12,6 +12,7 @@ import {
   renderVisualDiff,
   type InspectionLabelMode,
   type InspectionMesh,
+  type InspectionShading,
   type VisualDiffViewSummary,
 } from '@barocss/cad-projection';
 import { withNode } from '../doc/graph';
@@ -200,6 +201,7 @@ export interface SolidViewOptions {
   orientation?: 'opposite';
   labels?: InspectionLabelMode;
   explode?: number;
+  shading?: InspectionShading;
 }
 
 export async function renderViews(
@@ -294,7 +296,7 @@ async function paintSolidViews(meshes: readonly DisplayMesh[], breps: readonly B
     cellSize: CELL,
     padding: MARGIN,
     hiddenLines: true,
-    shading: 'flat',
+    shading: options.shading ?? 'flat',
     labels: labelMode,
     labelMinPixels: LABEL_MIN_PIXELS,
     ...(options.highlight?.length ? { highlightFaces: options.highlight } : {}),
@@ -433,6 +435,7 @@ export interface RenderPictureOptions {
   readonly size?: number;
   readonly padding?: number;
   readonly hiddenLines?: boolean;
+  readonly shading?: InspectionShading;
 }
 
 export interface RenderPictureResult {
@@ -471,6 +474,7 @@ export async function renderPictureView(
     }),
   }));
 
+  const shading: InspectionShading = options.shading ?? 'flat';
   const viewChoice: PictureViewId = options.view ?? 'isometric';
   let inspected;
   if (options.camera) {
@@ -483,7 +487,7 @@ export async function renderPictureView(
       cellSize,
       padding,
       hiddenLines,
-      shading: 'flat',
+      shading,
       labels: 'none',
       frameCells: false,
     });
@@ -497,7 +501,7 @@ export async function renderPictureView(
       cellSize,
       padding,
       hiddenLines,
-      shading: 'flat',
+      shading,
       labels: 'none',
       frameCells: true,
     });
@@ -513,7 +517,7 @@ export async function renderPictureView(
       cellSize,
       padding,
       hiddenLines,
-      shading: 'flat',
+      shading,
       labels: 'none',
       frameCells: false,
     });
