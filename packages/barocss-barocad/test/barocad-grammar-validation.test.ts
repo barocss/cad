@@ -1859,3 +1859,40 @@ boss housing od=8 id=3 h=10 hole_depth=14 at=[0,0] face=floor ribs=0 rib_t=1.2
     assert.match(clampedPipe.warnings[0]!, /bend_r \(100 mm\) exceeds segment limit at vertex 1; clamped to 9\.00 mm/);
   }
 });
+
+test('Wave 6B drive & spring hardware validation refusals and prompt coverage', () => {
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    ['sprocket sp1 row="missing" teeth=17 tip=75 w=7', /Unknown chain drive row "missing"/],
+    ['sprocket sp1 pitch=12.7 roller=13 teeth=17 tip=75 w=7', /0 < roller < pitch/],
+    ['sprocket sp1 pitch=12.7 roller=8.51 seat=7 teeth=17 tip=75 w=7', /seat .* >= roller/],
+    ['sprocket sp1 row="c1" pitch=12.7 roller=8.51 teeth=17 tip=75 w=7\nsprocket sp2 row="c1" pitch=15 roller=8.51 teeth=17 tip=90 w=7', /different dimensions/],
+    ['pulley p1 row="missing" teeth=20 w=10', /Unknown belt drive row "missing"/],
+    ['pulley p1 type=timing pitch=5 offset=0.5 groove=[[-1,0],[1,0]] teeth=20 w=10', /at least 3 points/],
+    ['pulley p1 type=v angle=38 datum_w=8.5 above=2 below=9 spacing=12 edge=8 d=80', /requires bore > 0/],
+    ['pulley p1 type=flat belt_w=20 thickness=3 d=80 w=20 crown=12 bore=12', /crown/],
+    ['pulley p1 type=flat belt_w=20 thickness=3 d=80 w=30 bore=12\nbelt b1 wheels=[p1, p1]', /two distinct wheels/],
+    ['box b size=[10,10,10]\npulley p1 type=flat belt_w=20 thickness=3 d=80 w=30 bore=12\nbelt b1 wheels=[p1, b]', /must be a sprocket or pulley/],
+    ['pulley p1 row="r1" type=flat belt_w=20 thickness=3 d=80 w=30 bore=12\npulley p2 row="r2" type=flat belt_w=20 thickness=3 d=80 w=30 bore=12 at=[120,0,0]\nbelt b1 wheels=[p1, p2]', /same drive row/],
+    ['pulley p1 row="r1" type=flat belt_w=20 thickness=3 d=80 w=30 bore=12\npulley p2 row="r1" d=80 w=30 bore=12 at=[120,0,0]\nbelt b1 wheels=[p1, p2] rounding=even', /only valid for chain drives/],
+    ['pulley p1 row="r1" type=flat belt_w=20 thickness=3 d=80 w=30 bore=12 rot=[90,0,0]\npulley p2 row="r1" d=80 w=30 bore=12 at=[120,0,0]\nbelt b1 wheels=[p1, p2]', /transform that does not match/],
+    ['coupling c1 bore=[12, 35] od=30 len=40', /0 < bore\[0\], bore\[1\] < od/],
+    ['coupling c1 bore=[12, 14] od=30 len=40 step=40', /0 < step < len/],
+    ['box b size=[20, 20, 20]\nkeyway b w=4 depth=2', /no cylindrical bore/],
+    ['box b size=[80, 40, 16]\nhole b d=16 through=true at=[-20,0,0]\nhole b d=16 through=true at=[20,0,0]\nkeyway b w=5 depth=2', /has 2 bores/],
+    ['spring s1 wire=2 d=20 coils=6', /exactly one of pitch=<mm> or free_len=<mm>/],
+    ['spring s1 wire=2 d=20 coils=6 pitch=5 free_len=35', /exactly one of pitch=<mm> or free_len=<mm>/],
+    ['spring s1 type=extension wire=2 d=20 coils=6 free_len=30', /does not accept free_len/],
+    ['spring s1 type=torsion wire=2 d=20 coils=5 hooks=crossover', /does not accept.*hooks/],
+    ['spring s1 wire=2 d=2 coils=5 pitch=5', /mean diameter d > wire/],
+    ['spring s1 wire=2 d=20 coils=5 pitch=5 G=79300 G_est=yes', /G_est/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+  for (const kw of ['sprocket', 'pulley', 'belt', 'coupling', 'keyway', 'spring']) {
+    assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+});

@@ -16,6 +16,7 @@ import {
 } from './assemblyClearance.js';
 import { emitGeometryLines, type GeometryEmitterState } from './compiler/geometryScopeEmitter.js';
 import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js';
+import type { BarocadDriveRow } from './compiler/driveHardwareBuilders.js';
 import {
   buildBarocadDownloadFilename,
   extractBarocadBlock,
@@ -72,11 +73,12 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
   const pendingRacksByExtrudeIdx = new Map<number, PendingRackPrim>();
   const bearingRowsMap = new Map<string, BarocadBearingRow>();
+  const driveRowsMap = new Map<string, BarocadDriveRow>();
   const flexPipesList: BarocadFlexPipeSpec[] = [];
   const rawInstances: BarocadInstanceSpec[] = [];
   const partsList: string[] = [];
 
-  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap);
+  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap, driveRowsMap);
 
   // Pass 1: Partition top-level statements, render/study blocks, parts, subassemblies, repeats, mates, and places.
   const partitioned = partitionBarocadSourceLines(source, errors);
@@ -95,6 +97,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     pendingGearsByExtrudeIdx,
     pendingRacksByExtrudeIdx,
     bearingRowsMap,
+    driveRowsMap,
     flexPipesList,
     errors,
     sliceCtx,
@@ -146,6 +149,9 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   base.nodes = nodes;
   if (bearingRowsMap.size > 0) {
     base.bearings = { version: 1, rows: [...bearingRowsMap.values()] };
+  }
+  if (driveRowsMap.size > 0) {
+    base.drives = { version: 1, rows: [...driveRowsMap.values()] };
   }
   const doc = prefixDoc(base, nodes.length);
 

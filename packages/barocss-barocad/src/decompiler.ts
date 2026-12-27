@@ -10,6 +10,7 @@ import {
   tryDetectStrutExtrude,
 } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
+import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './decompiler/driveHardwareEmitter.js';
 import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/flexPipeEmitter.js';
 import { tryDecompileInstancesSection } from './decompiler/instanceGroupingEmitter.js';
 import type { BarocadFlexPipeSpec } from './types.js';
@@ -121,6 +122,7 @@ export function decompileStudioDocToBarocad(
   const tf = createDecompileTransformContext(doc, params, usedIds, materialByKey);
   const { folded, bodyIdOfNode, partPrefixToBodyId, partPrefixToBodyIds } = tf;
   const frameState = createFrameDecompileState();
+  const driveState = createDriveDecompileState(doc);
   let sketchSeq = 1;
 
   // 3b. Reconstruct compiled part/subassembly/place instance hierarchy when registered (#5656)
@@ -145,6 +147,9 @@ export function decompileStudioDocToBarocad(
     if (!node || node.kind === 'sketch') continue;
 
     if (tryDecompileMechanicalNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx) }, lines)) {
+      continue;
+    }
+    if (tryDecompileDriveOrSpringNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), driveState }, lines)) {
       continue;
     }
     if (tryDecompilePlasticNode(node, i, { params, bodyIdOfNode, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {

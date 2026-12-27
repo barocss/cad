@@ -8718,3 +8718,158 @@ test('#5687: circle surface_sweep + thicken keeps 16 exact B-Rep faces (no 1,388
     }
   }
 });
+
+test('Wave 6B drive & spring hardware DSL: pulley, sprocket, belt, coupling, keyway, and spring compile strictBrep and round-trip losslessly', () => {
+  const cases: readonly (readonly [string, string, number])[] = [
+    [
+      'timing_pulley_belt_drive',
+      `
+pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8 source="test-t5"
+pulley p2 row="t5" teeth=20 w=10 bore=8 at=[100, 0, 0]
+belt b1 wheels=[p1, p2]
+`,
+      3,
+    ],
+    [
+      'v_belt_pulley_drive',
+      `
+pulley vp1 row="vb" type=v angle=38 datum_w=8.5 above=2 below=9 spacing=12 edge=8 d=80 grooves=2 thickness=8 bore=12
+pulley vp2 row="vb" d=80 grooves=2 bore=12 at=[100, 0, 0]
+belt vb1 wheels=[vp1, vp2]
+`,
+      3,
+    ],
+    [
+      'flat_crowned_pulley_drive',
+      `
+pulley fp1 row="fb" type=flat belt_w=40 thickness=3 d=80 w=50 crown=1.5 bore=20
+pulley fp2 row="fb" d=50 w=50 bore=16 at=[150, 0, 0]
+belt fb1 wheels=[fp1, fp2]
+`,
+      3,
+    ],
+    [
+      'sprocket_chain_even_and_keyway',
+      `
+sprocket sp1 row="c40" teeth=17 pitch=12.7 roller=8.51 tip=75 w=7 inner_w=7.75 plate_h=11.8 bore=20
+sprocket sp2 row="c40" teeth=25 tip=108 w=7 bore=20 at=[150, 0, 0]
+belt ch1 wheels=[sp1, sp2] rounding=even
+keyway sp1 w=6 depth=2.8
+keyway sp2 w=6 depth=2.8 angle=90 as sp2_kw
+`,
+      3,
+    ],
+    [
+      'coupling_stepped_metadata',
+      `
+coupling cpl1 row="cpl_r20" bore=[12, 14] od=30 len=40 step=18 type="rigid sleeve" part_number="TEST-20" supplier="Acme" source="catalog" at=[20, 10, 5] rot=[0, 0, 30]
+`,
+      1,
+    ],
+    [
+      'spring_compression_extension_torsion',
+      `
+spring sc1 wire=2 d=20 coils=6 pitch=5 G=79300 G_est=true load=25
+spring sc2 wire=2 d=20 coils=5 free_len=35 ends=open hand=left at=[40, 0, 0]
+spring se1 type=extension wire=2 d=20 coils=6 hooks=crossover initial_tension=4 at=[80, 0, 0]
+spring st1 type=torsion wire=2 d=20 coils=5.25 legs=[15, 25] E=206000 E_est=true moment=500 at=[-40, 0, 0]
+`,
+      4,
+    ],
+    [
+      'multi_bore_hub_keyway_explicit_face',
+      `
+box plate size=[80, 40, 16]
+hole plate d=16 through=true at=[-20, 0, 0]
+hole plate d=16 through=true at=[20, 0, 0]
+keyway plate w=5 depth=2.3 face="n2.side0" angle=180
+`,
+      1,
+    ],
+    [
+      'subassembly_placed_drive_with_keyway_and_instances',
+      `
+part drive_unit:
+  pulley d1 row="t5u" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8
+  pulley d2 row="t5u" teeth=20 w=10 bore=8 at=[90, 0, 0]
+  belt db wheels=[d1, d2]
+  keyway d1 w=3 depth=1.4
+subassembly axis_mod:
+  place drive_unit as unit
+place axis_mod as mod_a at=[0, 0, 0]
+place axis_mod as mod_b at=[0, 80, 20] rot=[90, 0, 0]
+`,
+      6,
+    ],
+  ];
+
+  for (const [label, src, expectedBodies] of cases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile1: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expectedBodies, `${label} body count`);
+    for (const entry of partBreps(c1.doc)) {
+      assert.equal(checkBrep(entry.brep, { strict: true }).valid, true, `${label} strictBrep ${entry.key}`);
+    }
+    const v1 = c1.evalResult!.bodies.reduce((acc, b) => acc + (b.volume ?? 0), 0);
+    assert.ok(v1 > 0, `${label} positive volume`);
+
+    const decomp = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(decomp);
+    assert.equal(c2.ok, true, `${label} recompile: ${c2.ok ? '' : c2.errors.join('; ')}\n---\n${decomp}`);
+    if (!c2.ok) continue;
+    assert.equal(c2.evalResult!.bodies.length, expectedBodies, `${label} recompile body count`);
+    const v2 = c2.evalResult!.bodies.reduce((acc, b) => acc + (b.volume ?? 0), 0);
+    const relErr = Math.abs(v2 - v1) / v1;
+    assert.ok(relErr <= 1e-6, `${label} round-trip relErr=${relErr.toExponential(3)} (v1=${v1}, v2=${v2})\n---\n${decomp}`);
+    if (label === 'subassembly_placed_drive_with_keyway_and_instances') {
+      assert.ok(c1.instances.length >= 2 && c2.instances.length >= 2, `expected instances preserved: ${c1.instances.length} -> ${c2.instances.length}`);
+    }
+    if (label === 'coupling_stepped_metadata') {
+      const row = c2.doc.drives?.rows[0];
+      assert.equal(row?.kind, 'coupling');
+      if (row?.kind === 'coupling') {
+        assert.equal(row.partNumber, 'TEST-20');
+        assert.equal(row.supplier, 'Acme');
+        assert.equal(row.source, 'catalog');
+        assert.equal(row.boreStep, 18);
+      }
+    }
+    if (label === 'timing_pulley_belt_drive') {
+      const row = c2.doc.drives?.rows[0];
+      assert.equal(row?.source, 'test-t5');
+    }
+  }
+
+  // Flattened (no instances) rotated belt drive round-trip
+  const flatSrc = `
+pulley f1 row="tf" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8
+pulley f2 row="tf" teeth=20 w=10 bore=8 at=[90, 0, 0]
+belt fb wheels=[f1, f2]
+`;
+  const flatBase = compileBarocad(flatSrc);
+  assert.equal(flatBase.ok, true, flatBase.ok ? '' : flatBase.errors.join('; '));
+  if (flatBase.ok) {
+    const transformedNodes = [...flatBase.doc.nodes];
+    const docRot = {
+      ...flatBase.doc,
+      nodes: [
+        ...transformedNodes,
+        { id: 'r0', kind: 'rotate' as const, parent: { node: 0, side: 'solid' as const }, axis: 'x' as const, angle: 90, pivot: [0, 0, 0] as [number, number, number] },
+        { id: 't0', kind: 'translate' as const, parent: { node: 3, side: 'solid' as const }, offset: [10, 20, 30] as [number, number, number] },
+        { id: 'r1', kind: 'rotate' as const, parent: { node: 1, side: 'solid' as const }, axis: 'x' as const, angle: 90, pivot: [0, 0, 0] as [number, number, number] },
+        { id: 't1', kind: 'translate' as const, parent: { node: 5, side: 'solid' as const }, offset: [10, 20, 30] as [number, number, number] },
+        { id: 'r2', kind: 'rotate' as const, parent: { node: 2, side: 'solid' as const }, axis: 'x' as const, angle: 90, pivot: [0, 0, 0] as [number, number, number] },
+        { id: 't2', kind: 'translate' as const, parent: { node: 7, side: 'solid' as const }, offset: [10, 20, 30] as [number, number, number] },
+      ],
+    };
+    const decompRot = decompileStudioDocToBarocad(docRot);
+    const reRot = compileBarocad(decompRot);
+    assert.equal(reRot.ok, true, `flat rotated belt recompile failed: ${reRot.ok ? '' : reRot.errors.join('; ')}\n---\n${decompRot}`);
+    if (reRot.ok) {
+      const vBase = flatBase.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      const vRot = reRot.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(vRot - vBase) / vBase <= 1e-6);
+    }
+  }
+});
