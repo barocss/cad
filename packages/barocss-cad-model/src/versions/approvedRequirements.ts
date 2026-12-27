@@ -1,7 +1,8 @@
-import { nestedParameterOps } from '../chat/nestedParameterProposal';
+import { nestedParameterEdit, nestedParameterOps, nestedParameterPart } from '../chat/nestedParameterProposal';
+import { previewProposalWith } from '../chat/part/previewProposal';
+import { fail, type Evaluate, type PartRun } from '../chat/toolKit';
 import { isCurrentRequirement, requirementEvidenceOf, type RequirementEvidence } from '../chat/requirementEvidence';
 import { expectedOf, modelHash } from '../chat/spec';
-import type { Evaluate } from '../chat/tools';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import type { AcceptanceEvidence, Proposal } from '../engine/schema/proposals';
 import type { Requirement } from '../engine/schema/spec';
@@ -94,8 +95,14 @@ export async function compareApprovedRequirements(comparison: Comparison, part: 
     if (requirementEvidenceRevision(before) !== revisions.before || requirementEvidenceRevision(after) !== revisions.after)
       return { error: 'The approval revision changed.' };
     // The saved failure may predate the proposal. Replay the recorded operation on a private copy.
-    const { previewProposal } = await import('../chat/tools');
-    const replay = await previewProposal({ doc: { ...before, proposals: [pendingProposal(nested)] }, bodies: [] }, nested.id, evaluate);
+    const replayNested: PartRun = (state, name, args, ev) => {
+      const target = nestedParameterPart(name, args);
+      if (target === undefined || state.partOf) return Promise.resolve(fail(state, 'A nested parameter edit requires a root proposal and Studio approval.'));
+      const rest = { ...(args as Record<string, unknown>) };
+      delete rest.part;
+      return nestedParameterEdit(state, target, rest, ev);
+    };
+    const replay = await previewProposalWith(replayNested, { doc: { ...before, proposals: [pendingProposal(nested)] }, bodies: [] }, nested.id, evaluate);
     if ('error' in replay || requirementEvidenceRevision(replay.doc) !== revisions.after)
       return { error: 'The approved nested operation does not reproduce the saved revision.' };
     afterDoc = scope.leaf.doc;

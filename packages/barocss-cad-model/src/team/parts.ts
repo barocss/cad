@@ -6,21 +6,21 @@
 // (CONTRACT_MOVED), its scope (OUT_OF_PART); then A7's validity and the part's contract — inside its envelope, its holes
 // on its patterns (the exact cylinder's axis through each position, at the diameter), within its mass budget.
 import { looksDocOf } from '../assembly/looks';
-import { placedBase } from '../engine/placedDoc';
-import type { PartInstance, StudioDoc } from '../doc/types';
-import { placeBody, type BodyResult } from '../engine/evaluate';
+import type { StudioDoc } from '../doc/types';
 import { dispatchTool, type ChatState, type Evaluate } from '../chat/tools';
 import type { Op } from '../engine/schema/proposals';
-import { rotationMatrix } from '../engine/placement';
 import { massProperties } from '../analysis/analysis';
-import { revisionOf, type Decision, type GateResult, type RoleReport } from './team';
-import { interfacesRevision, readInterfaces, type HolePattern, type Interfaces } from './interfaces';
+import { revisionOf } from '../util/revision';
+import type { Decision, GateResult, RoleReport } from './team';
+import { interfacesRevision, readInterfaces, type Interfaces } from './interfaces';
+import { holesOff, placedBodies } from './placed';
 import { checkAssembly } from './assembly';
 import { beadAccounting, incompleteBeadReason } from '../frames/beadAccounting';
 
 // (The interfaces' reader and revision live in team/interfaces.ts — no runner imports — so the bundle, baseline, ECR and
 // freshness read them without importing the chat tools; re-exported here unchanged.)
 export { readInterfaces, interfacesRevision, type HolePattern, type Envelope, type Interfaces } from './interfaces';
+export { holesOff, placedBodies } from './placed';
 
 export interface Lease { part: string; holder: string; contract: string; until: number; /** The ECR whose approval left it on the old contract (A8.3): renewed by the Architect. */ expiredBy?: string }
 export interface PartPatch { id: string; by: string; part: string; contract: string; ops: Op[] }
@@ -29,25 +29,6 @@ export interface PartTrace { seq: number; patch: PartPatch; decision: Decision; 
 
 /** The tools that change the assembly itself, not a part: a Part agent may not use them. */
 const ASSEMBLY_OPS = new Set(['add_part', 'place_part', 'delete_part', 'add_mate', 'edit_mate', 'delete_mate', 'insert_part', 'snap_part', 'set_joints']);
-/** A part's bodies where the assembly places it — its own document unplaced and flattened (placedBase, O10: the keys every
- *  producer gives them, a sub-assembly's nested bodies among them), moved by the placement. */
-export async function placedBodies(inst: PartInstance, evaluate: Evaluate, parent?: StudioDoc): Promise<BodyResult[]> {
-  const r = await evaluate(placedBase(inst, parent));
-  if (!r?.ok) return [];
-  const m = rotationMatrix(inst.rotation) as unknown as number[];
-  return r.bodies.map(b => placeBody({ ...b, mesh: { ...b.mesh, positions: b.mesh.positions.slice(), normals: b.mesh.normals.slice(), edgeLines: b.mesh.edgeLines.slice() } }, m, inst.position));
-}
-const TOL = 0.05;
-/** The holes of a pattern a part's bodies do not have: no exact cylinder on its axis through the position, at its diameter. */
-export function holesOff(bodies: readonly BodyResult[], p: HolePattern): [number, number, number][] {
-  const a = p.axis, l = Math.hypot(...a), u = [a[0] / l, a[1] / l, a[2] / l];
-  return p.positions.filter(pos => !bodies.some(b => b.mesh.faces.some(f => {
-    const e = f.exact; if (e?.kind !== 'cylinder' || Math.abs(2 * e.r - p.diameter) > TOL) return false;
-    const d = Math.abs(e.a[0] * u[0] + e.a[1] * u[1] + e.a[2] * u[2]); if (d < 1 - 1e-9) return false;
-    const w = [pos[0] - e.c[0], pos[1] - e.c[1], pos[2] - e.c[2]], t = w[0] * e.a[0] + w[1] * e.a[1] + w[2] * e.a[2];
-    return Math.hypot(w[0] - t * e.a[0], w[1] - t * e.a[1], w[2] - t * e.a[2]) <= TOL;
-  })));
-}
 
 /** The part Integrator: a Part agent's patch under its lease, on its part only, against its contract. */
 export async function integratePart(state: ChatState, patch: PartPatch, leases: ReadonlyMap<string, Lease>, evaluate: Evaluate, seq: number, options: { requireCompleteAssembly?: boolean } = {}): Promise<{ state: ChatState; trace: PartTrace }> {

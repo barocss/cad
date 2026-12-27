@@ -11,7 +11,7 @@
 import { curveDomain, evaluateCadPart, evaluateCurve, faceGeometry } from '@barocss/cad';
 import type { StudioDoc } from '../doc/types';
 import { withBeadRetry } from '../engine/part';
-import { faceKey } from '../assembly/faces';
+import { faceKey } from '../engine/faceKey';
 import { refusal } from '../engine/refusal';
 import { clean } from '../engine/placement';
 import { dot, cross } from '../engine/vec3';

@@ -1,19 +1,20 @@
-import { hostOf } from '../engine/occurrences';
+import { hostOf } from '../doc/occurrencePath';
 import { type GearPlacement } from '@barocss/cad';
 import { checkPlacedSpurGears, spurGearDimensions } from '@barocss/cad-parts';
 import type { PartInstance, StudioDoc } from '../doc/types';
-import { BASE, mateFacesOf, mateRefusal, type FaceTable, type Mate, type MateFace, type Vec3 } from '../assembly/mates';
+import { BASE, mateFacesOf, mateRefusal, type FaceTable, type Mate, type MateFace, type Vec3 } from '../assembly/matesCore';
 import { gearRatioOf, localFaceFrame, screwLeadMmPerRad } from '../assembly/mechanicalLinks';
 import { rotationMatrix } from '../engine/placement';
 import { add, cross, dot, len, sub } from '../engine/vec3';
-import { exportNames, checkFrame, readFrames, resolveFrame, type FrameCode, type ToolFrame } from './frames';
-import { readMotions } from './motion';
+import { exportNames, checkFrame, resolveFrame, type FrameCode, type ToolFrame } from './frames';
+import { readRobot } from './settings';
+export { readRobot };
 import { camFacesOf, camLiftOf, camValue, type CamFace, type CamLift } from './cam';
 import { jointSettingsIn } from './units';
 
 export const ROBOT_VERSION = 1;
 export type JointType = 'fixed' | 'revolute' | 'continuous' | 'prismatic';
-import type { JointSettings, RobotSettings } from '../doc/domainTypes';
+import type { RobotSettings } from '../doc/domainTypes';
 export type { JointSettings, RobotSettings } from '../doc/domainTypes';
 
 export interface Link { id: string; /** The part it is (base or an instance id); null for a dummy link in a joint chain. */ part: string | null; name: string }
@@ -55,20 +56,6 @@ export interface JointTree {
   problems: RobotIssue[]; notes: RobotIssue[];
   /** The tool and sensor frames on its links, at the solved pose (O12; absent: none set). */
   frames?: ToolFrame[];
-}
-
-/** The settings as read from a document (absent: none; anything malformed dropped, the rest kept). */
-export function readRobot(raw: unknown): RobotSettings {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<RobotSettings>, joints: Record<string, JointSettings> = {};
-  const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
-  for (const [k, s] of Object.entries(r.joints && typeof r.joints === 'object' ? r.joints : {})) {
-    if (!s || typeof s !== 'object') continue;
-    const j: JointSettings = {};
-    for (const f of ['lower', 'upper', 'effort', 'velocity'] as const) if (num((s as JointSettings)[f])) j[f] = (s as JointSettings)[f];
-    if (Object.keys(j).length) joints[k] = j;
-  }
-  const frames = readFrames(r.frames), motions = readMotions(r.motions);
-  return { version: 1, ...(typeof r.base === 'string' && r.base ? { base: r.base } : {}), ...(Object.keys(joints).length ? { joints } : {}), ...(frames ? { frames } : {}), ...(motions ? { motions } : {}) };
 }
 
 type Row = [number, number, number, number, number, number];

@@ -13,7 +13,7 @@ import { directInspectionRevision } from '../sweepSource';
 import { proposalRevisionOf } from '../proposals';
 import { isDirectPin, pinnedDirectCandidate, type DirectCandidatePin } from './directCandidate';
 import { reviewModelCandidate } from './modelCandidate';
-import { previewProposalWith } from './proposals';
+import { previewProposalWith } from './previewProposal';
 import { nativeFaceReview } from './nativeFaceReview';
 import { inspectGuidedFill } from './guidedFillInspection';
 import { evaluateCurve, surfaceDomain, type Brep } from '@barocss/cad';

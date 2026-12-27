@@ -1,0 +1,34 @@
+// Pure robot settings and saved-motion readers extracted from robot/joints.ts and robot/motion.ts.
+import type { JointSettings, Motion, MotionLimits, RobotSettings } from '../doc/domainTypes';
+import { readFrames } from './frames';
+
+export type { JointSettings, Motion, MotionLimits, RobotSettings };
+
+/** The motions as read from a document's robot settings (anything malformed dropped, the rest kept). */
+export function readMotions(raw: unknown): Motion[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v), out: Motion[] = [];
+  for (const m of raw) {
+    if (!m || typeof m !== 'object' || typeof (m as Motion).name !== 'string' || !(m as Motion).name.trim()) continue;
+    const p = (m as Motion).path; if (!p || typeof p !== 'object' || !Array.isArray(p.waypoints)) continue;
+    const waypoints = p.waypoints.filter(w => w && typeof w === 'object' && Object.values(w).every(finite)).map(w => ({ ...w }));
+    const limits: Record<string, MotionLimits> = {};
+    for (const [k, l] of Object.entries(p.limits && typeof p.limits === 'object' ? p.limits : {})) if (l && finite(l.velocity) && finite(l.acceleration)) limits[k] = { velocity: l.velocity, acceleration: l.acceleration, ...(finite(l.jerk) ? { jerk: l.jerk } : {}) };
+    out.push({ name: (m as Motion).name, path: { waypoints, ...(p.profile === 's-curve' || p.profile === 'trapezoid' ? { profile: p.profile } : {}), ...(Object.keys(limits).length ? { limits } : {}) } });
+  }
+  return out.length ? out : undefined;
+}
+
+/** The settings as read from a document (absent: none; anything malformed dropped, the rest kept). */
+export function readRobot(raw: unknown): RobotSettings {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<RobotSettings>, joints: Record<string, JointSettings> = {};
+  const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
+  for (const [k, s] of Object.entries(r.joints && typeof r.joints === 'object' ? r.joints : {})) {
+    if (!s || typeof s !== 'object') continue;
+    const j: JointSettings = {};
+    for (const f of ['lower', 'upper', 'effort', 'velocity'] as const) if (num((s as JointSettings)[f])) j[f] = (s as JointSettings)[f];
+    if (Object.keys(j).length) joints[k] = j;
+  }
+  const frames = readFrames(r.frames), motions = readMotions(r.motions);
+  return { version: 1, ...(typeof r.base === 'string' && r.base ? { base: r.base } : {}), ...(Object.keys(joints).length ? { joints } : {}), ...(frames ? { frames } : {}), ...(motions ? { motions } : {}) };
+}

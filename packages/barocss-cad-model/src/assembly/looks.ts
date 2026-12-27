@@ -12,7 +12,7 @@ import { bodyKey, leafBodies } from '../doc/graph';
 import { flatFaceOf, serialOriginOf, splitPart } from '../engine/occurrences';
 import { refusal } from '../engine/refusal';
 import { MATERIALS } from '../doc/materials';
-import { drivenRefusal, expandPatterns } from './patterns';
+import { drivenRefusal, expandPatterns } from './patternExpand';
 
 /** Where a field of an effective look comes from. */
 export type LookSource = 'definition' | 'occurrence';
