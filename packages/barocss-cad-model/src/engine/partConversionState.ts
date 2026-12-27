@@ -6,6 +6,7 @@ import type { BendTable, CadPartFeature, CadPartFrameOverride, CadPartNameSignat
 import type { Sig } from './references';
 import { dimNumber, dimParameterNames, formatDim, isDimLinear, resolveDimTree, type DocPlane, type Dim, type BodyRef, type FrameOverride, type InlineSection, type MemberSection, type ModelNode, type PartInstance, type StudioDoc } from '../doc/types';
 import { bodyKeyFor, featureId, isAssemblyCut, nodeIndexOf, serialOf } from '../doc/ids';
+import { unwrapTransformNodeIndex } from '../doc/graph';
 import type { StudioRingRow } from './rings';
 import { rotationSteps } from './placement';
 import { refusal } from './refusal';
@@ -181,7 +182,7 @@ export function repaired(r: { result: { fill: string }; report: { closed: boolea
 /** A gear node's helix: its own, or — meshing — the other gear's angle with the opposite hand; inside a ring, the ring's own (one hand, R12b.2a). None: spur. */
 export function helixOf(node: Extract<ModelNode, { kind: 'gear' }>, nodes: readonly ModelNode[]): { angle: number; hand: 'right' | 'left' } | null {
   if (node.mesh) {
-    const other = nodes[node.mesh.gear];
+    const other = nodes[unwrapTransformNodeIndex(nodes, node.mesh.gear)];
     if (other?.kind === 'internal-gear') return other.helixAngle ? { angle: other.helixAngle, hand: other.hand ?? 'right' } : null;
     const h = other?.kind === 'gear' && other !== node ? helixOf(other, nodes) : null;
     return h ? { angle: h.angle, hand: h.hand === 'right' ? 'left' : 'right' } : null;
@@ -199,7 +200,7 @@ export function pressureAngleOf(
     const visited = seen ?? new Set<ModelNode>();
     if (visited.has(node)) return node.pressureAngle;
     visited.add(node);
-    const other = nodes[node.mesh.gear];
+    const other = nodes[unwrapTransformNodeIndex(nodes, node.mesh.gear)];
     if (other) {
       if (node.kind === 'bevel-gear' && other.kind === 'bevel-gear') return pressureAngleOf(other, nodes, visited);
       if (node.kind === 'gear' && (other.kind === 'gear' || other.kind === 'internal-gear')) return pressureAngleOf(other, nodes, visited);

@@ -8,6 +8,7 @@ import { type SpurRackSpec, checkPlacedSpurRack, spurRack } from './gear-rack.js
 import { type WormSpec, wormMatrix, wormPlacement, worm as wormSolid } from './gear-worm.js';
 import { transformBrep } from '@barocss/cad/plugin';
 import type { BevelGearPlacement, CadPartDim, CadPartErrorCode, CadPartPoint2, GearPlacement, RackPlacement, WormPlacement, CadPartFeature, Result, Tools, PartHelpers } from '@barocss/cad/plugin';
+import { applyAffinePoint, applyLinearUnit, unwrapRigidPart } from './part-validation.js';
 
 /** Gear diagnostics as the part model's codes (the gear's own code kept in the message). */
 const GEAR_CODES: Record<GearDiagnosticCode, CadPartErrorCode> = { INVALID_INPUT: 'INPUT', UNSUPPORTED_PROFILE_SHIFT: 'CAPABILITY', UNSUPPORTED_GEAR_KIND: 'CAPABILITY', PROFILE_BUDGET_EXCEEDED: 'CAPABILITY', SELF_INTERSECTION: 'GEOMETRY', ROOT_TRANSITION_UNVALIDATED: 'GEOMETRY', BORE_INTERSECTION: 'GEOMETRY', MATE_INCOMPATIBLE: 'INPUT', UNDERCUT: 'GEOMETRY', INVOLUTE_INTERFERENCE: 'GEOMETRY', TROCHOID_INTERFERENCE: 'GEOMETRY', TRIMMING_INTERFERENCE: 'GEOMETRY', RIM_INTERSECTION: 'GEOMETRY', IDEAL_MODEL: 'GEOMETRY' };
@@ -148,14 +149,25 @@ export function gearOperation(f: CadPartFeature & Record<string, unknown>, t: To
       if (mesh !== undefined) {
         if (!isRecord(mesh) || typeof mesh.gear !== 'string') fail('INPUT', 'mesh must be { gear, direction?, phase? }');
         const other = ref(mesh!.gear, 'mesh.gear').result;
-        const driver = other.kind === 'solid' && other.parts.length === 1 ? other.parts[0].bevelPlace : undefined;
-        if (!driver) fail('REFERENCE', `${String(mesh!.gear)} is not a bevel gear`);
+        const unwrapped = other.kind === 'solid' && other.parts.length === 1
+          ? unwrapRigidPart(other.parts[0], String(mesh!.gear), x => !!x.bevelPlace, fail)
+          : undefined;
+        const baseDriver = unwrapped?.base.bevelPlace;
+        if (!baseDriver) return fail('REFERENCE', `${String(mesh!.gear)} is not a bevel gear`);
+        const driver: PlacedBevelGear = unwrapped!.moved
+          ? {
+              ...baseDriver,
+              apex: applyAffinePoint(unwrapped!.affine, baseDriver.apex),
+              axis: applyLinearUnit(unwrapped!.affine.matrix, baseDriver.axis),
+              xAxis: applyLinearUnit(unwrapped!.affine.matrix, baseDriver.xAxis),
+            }
+          : baseDriver;
         const dirDeg = mesh!.direction ?? 0, phaseDeg = mesh!.phase ?? 0;
         if (!(typeof dirDeg === 'number' && Number.isFinite(dirDeg)) || !(typeof phaseDeg === 'number' && Number.isFinite(phaseDeg))) fail('INPUT', 'mesh.direction and mesh.phase must be numbers of degrees');
         let at2: PlacedBevelGear;
-        try { at2 = bevelMatePlacement(driver!, spec, (dirDeg as number) * Math.PI / 180, (phaseDeg as number) * Math.PI / 180); }
+        try { at2 = bevelMatePlacement(driver, spec, (dirDeg as number) * Math.PI / 180, (phaseDeg as number) * Math.PI / 180); }
         catch (cause) { if (isGearError(cause)) fail(GEAR_CODES[cause.code], `[${cause.code}] ${cause.message.replace(/^gear: /, '')}${cause.code === 'MATE_INCOMPATIBLE' ? ` (meshing with ${String(mesh!.gear)})` : ''}`); throw cause; }
-        place = { ...at2!, meshesWith: String(mesh!.gear), driver: driver! };
+        place = { ...at2!, meshesWith: String(mesh!.gear), driver };
       } else {
         const c = f.center === undefined ? [0, 0] : xy(f.center as CadPartPoint2, 'center');
         place = { spec, apex: [c[0], c[1], f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from')], axis: [0, 0, 1], xAxis: [1, 0, 0], rotation: ((f.rotation as number | undefined) ?? 0) * Math.PI / 180 };
@@ -176,8 +188,11 @@ export function gearOperation(f: CadPartFeature & Record<string, unknown>, t: To
       const mesh = f.mesh as Record<string, unknown> | undefined;
       if (mesh !== undefined && (!isRecord(mesh) || typeof mesh.gear !== 'string')) fail('INPUT', 'mesh must be { gear, direction?, phase? }');
       const other = mesh === undefined ? undefined : ref(mesh.gear, 'mesh.gear').result;
-      const wheel = other && other.kind === 'solid' && other.parts.length === 1 ? other.parts[0].gearPlace : undefined;
-      const throated = other && other.kind === 'solid' && other.parts.length === 1 ? other.parts[0].wormWheelPlace : undefined;
+      const unwrappedWheel = other && other.kind === 'solid' && other.parts.length === 1
+        ? unwrapRigidPart(other.parts[0], String(mesh!.gear), x => !!(x.gearPlace || x.wormWheelPlace), fail)
+        : undefined;
+      const wheel = unwrappedWheel?.base.gearPlace;
+      const throated = unwrappedWheel?.base.wormWheelPlace;
       if (mesh !== undefined && !wheel && !throated) fail('REFERENCE', `${String(mesh.gear)} is not a spur gear or a worm wheel (a worm's wheel is a helical gear or a throated wheel)`);
       // (Meshing, left out: the wheel's — m_x = m_n / cos β, d1 = z1 m_x / tan β, its hand.)
       const z1 = f.starts as number, wd = wheel ? spurGearDimensions(wheel.spec) : undefined;
@@ -187,6 +202,7 @@ export function gearOperation(f: CadPartFeature & Record<string, unknown>, t: To
       const mx = f.axialModule !== undefined ? dim(f.axialModule as CadPartDim, 'axialModule', true) : tw ? tw.axialModule : wd ? wd.mn / Math.cos(wd.beta) : dim(undefined as unknown as CadPartDim, 'axialModule', true);
       const d1 = f.diameter !== undefined ? dim(f.diameter as CadPartDim, 'diameter', true) : tw ? tw.diameter : wd ? z1 * mx / Math.tan(Math.abs(wd.beta)) : dim(undefined as unknown as CadPartDim, 'diameter', true);
       const hand = (f.hand as 'right' | 'left' | undefined) ?? (tw ? tw.hand : wd ? (wd.beta > 0 ? 'right' : 'left') : undefined);
+      if (!mesh && hand !== 'right' && hand !== 'left') fail('INPUT', "standalone worm requires hand ('right' or 'left')");
       const spec: WormSpec = { axialModule: mx, starts: z1, diameter: d1, hand: hand as 'right' | 'left', length: L, ...(f.form === undefined ? {} : { form: f.form as WormSpec['form'] }), boreDiameter: bore, toothThicknessReduction: red, ...(f.profileTolerance === undefined ? {} : { profileTolerance: f.profileTolerance as number }) };
       let place: WormPlacement;
       try {
@@ -194,7 +210,16 @@ export function gearOperation(f: CadPartFeature & Record<string, unknown>, t: To
           const dirDeg = mesh!.direction ?? 0, phaseDeg = mesh!.phase ?? 0;
           if (!(typeof dirDeg === 'number' && Number.isFinite(dirDeg)) || !(typeof phaseDeg === 'number' && Number.isFinite(phaseDeg))) fail('INPUT', 'mesh.direction and mesh.phase must be numbers of degrees');
           const phi = (dirDeg as number) * Math.PI / 180, ph = (phaseDeg as number) * Math.PI / 180;
-          place = throated ? { ...throatedWormPlacement(throated, spec, phi, ph), meshesWith: String(mesh!.gear), throatedWheel: throated } : { ...wormPlacement(wheel!, spec, phi, ph), meshesWith: String(mesh!.gear), wheel: wheel! };
+          const localPlace = throated ? throatedWormPlacement(throated, spec, phi, ph) : wormPlacement(wheel!, spec, phi, ph);
+          const worldPlace = unwrappedWheel!.moved
+            ? {
+                ...localPlace,
+                origin: applyAffinePoint(unwrappedWheel!.affine, localPlace.origin),
+                axis: applyLinearUnit(unwrappedWheel!.affine.matrix, localPlace.axis),
+                xAxis: applyLinearUnit(unwrappedWheel!.affine.matrix, localPlace.xAxis),
+              }
+            : localPlace;
+          place = throated ? { ...worldPlace, meshesWith: String(mesh!.gear), throatedWheel: throated } : { ...worldPlace, meshesWith: String(mesh!.gear), wheel: wheel! };
         } else {
           const c = f.center === undefined ? [0, 0] : xy(f.center as CadPartPoint2, 'center');
           place = { spec, origin: [c[0], c[1], f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from')], axis: [0, 0, 1], xAxis: [1, 0, 0], rotation: ((f.rotation as number | undefined) ?? 0) * Math.PI / 180 };

@@ -15,7 +15,7 @@ import { curveFeaturePatternProblem } from '../engine/curveFeaturePattern';
 // (engine/ids.ts), so they stay as they are.
 import { type BoundConstraint3D, type V3 } from '../frames/sketch3d';
 import { boundConstraints, boundRefusal, followersOf, SKELETON_CODES } from '../frames/skeleton';
-import { offsetFaceGroup, frameGeometry, leafBodies, parentsOf, prefixDoc, usesOf } from '../doc/graph';
+import { offsetFaceGroup, frameGeometry, leafBodies, parentsOf, prefixDoc, unwrapTransformNodeIndex, usesOf } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, type BodyRef, type ModelNode } from '../doc/nodeTypes';
 import { isConstructionPlaneNode, resolveDim, type PartInstance, type StudioDoc } from '../doc/types';
 import {
@@ -324,7 +324,7 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     case 'any': return null;
     case 'housing-ref': return firstProblem(checkBearingHousingRef(v));
     case 'positive-index': return PositiveIntSchema.safeParse(v).success ? null : 'a positive safe integer';
-    case 'shaft-node': return typeof v === 'number' && Number.isInteger(v) && nodes[v]?.kind === 'shaft' ? null : 'an existing shaft node index';
+    case 'shaft-node': return typeof v === 'number' && Number.isInteger(v) && nodes[unwrapTransformNodeIndex(nodes, v)]?.kind === 'shaft' ? null : 'an existing shaft node index';
     case 'body-node': return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < nodes.length && nodes[v].kind !== 'sketch' && nodes[v].kind !== 'driven-sketch' ? null : 'an existing body node index';
     case 'text': return typeof v === 'string' ? null : 'text';
     case 'int': return typeof v === 'number' && Number.isSafeInteger(v) ? null : 'a whole number';

@@ -58,3 +58,23 @@ test('the native evaluator still refuses a legacy throated ZI pairing rather tha
   if (!result.ok) assert.match(JSON.stringify(result.error), /MATE_INCOMPATIBLE|throated wheel meshes with the ZA worm/);
   assert.deepEqual(nodes, snapshot);
 });
+
+test('standalone worm ModelNode evaluates ZA and ZI without mesh.gear and exposes m/d1/hand/placement in editFields', () => {
+  for (const formKind of ['ZA', 'ZI'] as const) {
+    const doc: ReturnType<typeof emptyDoc> = {
+      ...emptyDoc(),
+      nodes: [{ kind: 'worm', module: 2, starts: 1, diameter: 20, hand: 'left', form: formKind, length: 30, bore: 6, center: [10, -5], from: 4, rotation: 15, generator: 'worm@0' }],
+    };
+    const res = evaluateDoc(doc, 1);
+    assert.equal(res.ok, true, `standalone ${formKind}: ${res.ok ? '' : res.error.detail}`);
+    if (!res.ok) continue;
+    assert.equal(res.bodies.length, 1);
+    assert.ok((res.bodies[0].volume ?? 0) > 0);
+    const fields = editFields(doc.nodes, 0);
+    for (const key of ['m', 'd1', 'hand', 'starts', 'form', 'L', 'bore', 'x', 'y', 'z', 'rot']) {
+      assert.ok(fields.some(f => f.key === key), `expected editField ${key} for standalone worm`);
+    }
+    const formField = fields.find(f => f.key === 'form');
+    assert.ok(formField?.kind === 'choice' && formField.options.length === 2);
+  }
+});

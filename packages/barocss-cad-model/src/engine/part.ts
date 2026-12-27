@@ -1151,6 +1151,8 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
       case 'subd':
       case 'internal-gear':
       case 'worm-wheel':
+      case 'bolt':
+      case 'nut':
       case 'spring':
       case 'cam':
       case 'pipe-flange':

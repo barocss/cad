@@ -49,6 +49,8 @@ const STATIC_BODY_ROOT_SPECS: readonly { readonly kind: string; readonly categor
   { kind: 'bevel-gear', category: 'solid' },
   { kind: 'worm', category: 'solid' },
   { kind: 'worm-wheel', category: 'solid' },
+  { kind: 'bolt', category: 'solid' },
+  { kind: 'nut', category: 'solid' },
   { kind: 'spring', category: 'solid' },
   { kind: 'cam', category: 'solid' },
   { kind: 'pipe-flange', category: 'solid' },

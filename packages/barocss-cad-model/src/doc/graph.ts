@@ -190,7 +190,7 @@ export function parentsOf(node: ModelNode): number[] {
     case 'loft': return [...node.sections.map(s => s.sketch), ...(node.from ?? [])];
     case 'library': return node.addTo ? [node.addTo.node] : [];
     case 'thicken': return node.parent ? [node.parent.node] : [];
-    case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'belt': case 'coupling': case 'connector-body': case 'gusset': case 'end-cap': case 'weld-bead': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'geneva-wheel': case 'handwheel': case 'eye-bolt': case 'shaft-collar': case 'bellcrank': case 't-slot-nut': case 'clevis-fork': case 'turnbuckle': case 'jaw-coupling': case 'pillow-block': case 'frame-corner-bracket': case 'wing-nut': case 'rod-end': case 'sheet-contour': case 'skeleton': return [];
+    case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'bolt': case 'nut': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'belt': case 'coupling': case 'connector-body': case 'gusset': case 'end-cap': case 'weld-bead': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'geneva-wheel': case 'handwheel': case 'eye-bolt': case 'shaft-collar': case 'bellcrank': case 't-slot-nut': case 'clevis-fork': case 'turnbuckle': case 'jaw-coupling': case 'pillow-block': case 'frame-corner-bracket': case 'wing-nut': case 'rod-end': case 'sheet-contour': case 'skeleton': return [];
     case 'sew': return node.targets?.length ? [...new Set(node.targets.map(r => r.node))] : [];
     case 'profile-relief': return [node.parent.node, ...node.sketches];
     case 'band-surface': case 'blend-surface': return node.a.parent.node === node.b.parent.node ? [node.a.parent.node] : [node.a.parent.node, node.b.parent.node];
@@ -573,15 +573,34 @@ export function starterDoc(): StudioDoc {
   return withNode(doc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [32, 16], radius: 4 });
 }
 
+/** Follow rigid `translate`/`rotate` wrappers (cycle-safe) to locate the underlying feature node index. */
+export function unwrapTransformNodeIndex(nodes: readonly ModelNode[] | undefined, index: number): number {
+  if (!nodes) return index;
+  let cur = index;
+  const seen = new Set<number>();
+  while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+    const n = nodes[cur];
+    if (n.kind !== 'translate' && n.kind !== 'rotate') break;
+    seen.add(cur);
+    cur = n.parent.node;
+  }
+  return cur;
+}
+
 /** A bevel gear's teeth and its mate's: its own, or — meshing — its driver's the other way round (R12b.3). */
 export function bevelTeeth(node: Extract<ModelNode, { kind: 'bevel-gear' }>, nodes?: readonly ModelNode[]): { teeth: number; mateTeeth: number } {
-  const d = node.mesh && nodes ? nodes[node.mesh.gear] : undefined;
+  const d = node.mesh && nodes ? nodes[unwrapTransformNodeIndex(nodes, node.mesh.gear)] : undefined;
   return d?.kind === 'bevel-gear' && d !== node ? { teeth: d.mateTeeth, mateTeeth: d.teeth } : { teeth: node.teeth, mateTeeth: node.mateTeeth };
 }
 
-/** A worm's axial module, diameter and hand from its wheel (R12b.5): m_x = m_n / cos β, d1 = z1 m_x / tan β; null when the wheel is not a helical gear. */
+/** A worm's axial module, diameter and hand: its own when standalone, or from its wheel (R12b.5: m_x = m_n / cos β, d1 = z1 m_x / tan β). */
 export function wormOf(node: Extract<ModelNode, { kind: 'worm' }>, nodes?: readonly ModelNode[]): { mx: number; d1: number; hand: 'right' | 'left' } | null {
-  const g = nodes?.[node.mesh.gear];
+  if (!node.mesh) {
+    return typeof node.module === 'number' && typeof node.diameter === 'number' && node.hand
+      ? { mx: node.module, d1: node.diameter, hand: node.hand }
+      : null;
+  }
+  const g = nodes?.[unwrapTransformNodeIndex(nodes, node.mesh.gear)];
   if (g?.kind === 'worm-wheel') return typeof g.module === 'number' && typeof g.diameter === 'number' ? { mx: g.module, d1: g.diameter, hand: g.hand } : null;
   if (g?.kind !== 'gear' || !g.helixAngle || typeof g.module !== 'number') return null;
   const b = g.helixAngle * Math.PI / 180, mx = g.module / Math.cos(b);
@@ -590,7 +609,7 @@ export function wormOf(node: Extract<ModelNode, { kind: 'worm' }>, nodes?: reado
 
 /** A bevel gear's spiral (R12b.4): its own, or — meshing — its driver's of the other hand. None: straight. */
 export function bevelSpiral(node: Extract<ModelNode, { kind: 'bevel-gear' }>, nodes?: readonly ModelNode[]): Extract<ModelNode, { kind: 'bevel-gear' }>['spiral'] {
-  const d = node.mesh && nodes ? nodes[node.mesh.gear] : undefined;
+  const d = node.mesh && nodes ? nodes[unwrapTransformNodeIndex(nodes, node.mesh.gear)] : undefined;
   if (d?.kind === 'bevel-gear' && d !== node) return d.spiral ? { ...d.spiral, hand: d.spiral.hand === 'right' ? 'left' : 'right' } : undefined;
   return node.spiral;
 }
