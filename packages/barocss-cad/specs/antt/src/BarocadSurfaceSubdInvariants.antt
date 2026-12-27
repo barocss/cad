@@ -1,0 +1,202 @@
+-- Formalization & Machine-Checked Proofs of Wave 5A Surface & SubD Invariants:
+--   1. Thicken Cylinder-Shell Volume Ordering (`out > both > in` & exact midpoint symmetry)
+--   2. Catmull-Clark SubD Box Quad Growth (`6 * divs²`, `4x` / `16x`) & Closed Genus-0 Quad Euler
+--   3. Surface Loft Open (`n ≥ 2`) / Closed (`n ≥ 3`) Section Bounds & `surface_patch` Bulge Window
+--
+-- All theorems are proved in non-negative natural arithmetic (ℕ) with ZERO axioms or proof escapes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from barocss-cad-invariants.Prelude use ◌≡◌, ◌≢◌
+from barocss-cad-invariants.BarocadSheetMetalInvariants use nat_mul_strict_left, nat_mul_comm
+from barocss-cad-invariants.BarocadMechanicalInvariants use nat_mul_distrib_left, nat_mul_distrib_right
+
+-- ============================================================================
+-- 1. Thicken Cylinder-Shell Cross-Sectional Area Ordering (`out > both > in`)
+--    Scaled by 1 / (π * H):
+--      out : (r + t)² - r²           = 2*r*t + t²
+--      both: (r + t/2)² - (r - t/2)² = 2*r*t
+--      in  : r² - (r - t)²           = 2*r*t - t²
+-- ============================================================================
+
+pub thicken_area_out : ℕ → ℕ → ℕ
+thicken_area_out r t = 2 * r * t + t * t
+
+pub thicken_area_both : ℕ → ℕ → ℕ
+thicken_area_both r t = 2 * r * t
+
+pub thicken_area_in : ℕ → ℕ → ℕ
+thicken_area_in r t = 2 * r * t - t * t
+
+-- For `r ≥ 1, t ≥ 1`, outward thicken strictly exceeds centered (`both`) thicken.
+pub thicken_out_gt_both :
+    (r t : ℕ)
+    → 1 ≤ r
+    → 1 ≤ t
+    → (thicken_area_both r t + 1 ≤ thicken_area_out r t)
+      × (thicken_area_out r t ≢ thicken_area_both r t)
+unfolding thicken_area_out thicken_area_both
+thicken_out_gt_both r t hr ht =
+  let hsq = nat_mul_strict_left 0 t t omega ht in
+  (omega, λ heq. omega)
+
+-- For `1 ≤ t < r`, centered (`both`) thicken strictly exceeds inward thicken and conserves `t²`.
+pub thicken_both_gt_in :
+    (r t : ℕ)
+    → 1 ≤ t
+    → t + 1 ≤ r
+    → (thicken_area_in r t + 1 ≤ thicken_area_both r t)
+      × (thicken_area_in r t + t * t ≡ thicken_area_both r t)
+unfolding thicken_area_in thicken_area_both
+thicken_both_gt_in r t ht hlt =
+  let hsq = nat_mul_strict_left 0 t t omega ht in
+  let hrt = nat_mul_strict_left t r t hlt ht in
+  (omega, omega)
+
+-- Complete strict ordering (`0 < in < both < out`) plus exact arithmetic-mean symmetry (`out + in ≡ 2 * both`).
+pub thicken_volume_strict_ordering :
+    (r t : ℕ)
+    → 1 ≤ t
+    → t + 1 ≤ r
+    → (1 ≤ thicken_area_in r t)
+      × ((thicken_area_in r t + 1 ≤ thicken_area_both r t)
+        × ((thicken_area_both r t + 1 ≤ thicken_area_out r t)
+          × (thicken_area_out r t + thicken_area_in r t ≡ 2 * thicken_area_both r t)))
+unfolding thicken_area_out thicken_area_both thicken_area_in
+thicken_volume_strict_ordering r t ht hlt =
+  let hsq = nat_mul_strict_left 0 t t omega ht in
+  let hrt = nat_mul_strict_left t r t hlt ht in
+  (omega, (omega, (omega, omega)))
+
+-- Helper: `(a + d)² ≡ a² + (a * d + (a * d + d * d))` via distributivity.
+pub nat_sq_add : (a d : ℕ) → (a + d) * (a + d) ≡ a * a + (2 * (a * d) + d * d)
+nat_sq_add a d =
+  let h1 = nat_mul_distrib_right a d (a + d) in
+  let h2 = nat_mul_distrib_left a a d in
+  let h3 = nat_mul_distrib_left d a d in
+  let h4 = nat_mul_comm d a in
+  omega
+
+-- Exact algebraic identity behind `both`: `(2r + t)² - (2r - t)² ≡ 8 * r * t = 4 * thicken_area_both r t`.
+pub thicken_both_equals_mid_shell :
+    (r t : ℕ)
+    → t ≤ r
+    → ((2 * r + t) * (2 * r + t) - (2 * r - t) * (2 * r - t))
+      ≡ 4 * thicken_area_both r t
+unfolding thicken_area_both
+thicken_both_equals_mid_shell r t hle =
+  let hadd : (2 * r + t) ≡ (2 * r - t) + 2 * t = omega in
+  let hcong : (2 * r + t) * (2 * r + t) ≡ ((2 * r - t) + 2 * t) * ((2 * r - t) + 2 * t) =
+    λ i. hadd i * hadd i in
+  let hsq = nat_sq_add (2 * r - t) (2 * t) in
+  let hmid : 2 * ((2 * r - t) * (2 * t)) + (2 * t) * (2 * t) ≡ 4 * t * ((2 * r - t) + t) =
+    let hd = nat_mul_distrib_left (4 * t) (2 * r - t) t in
+    let hc1 = nat_mul_comm (2 * r - t) (2 * t) in
+    let hc2 = nat_mul_comm (4 * t) (2 * r - t) in
+    omega in
+  let hpos : (2 * r - t) + t ≡ 2 * r = omega in
+  let hcong2 : 4 * t * ((2 * r - t) + t) ≡ 4 * t * (2 * r) = λ i. 4 * t * hpos i in
+  let h8 : 4 * t * (2 * r) ≡ 4 * (2 * r * t) =
+    let hc = nat_mul_comm t r in
+    omega in
+  omega
+
+-- ============================================================================
+-- 2. Catmull-Clark SubD Box Quad Growth & Closed Genus-0 Euler Characteristic
+-- ============================================================================
+
+pub subd_box_base_quads : ℕ → ℕ
+subd_box_base_quads divs = 6 * divs * divs
+
+pub subd_step_quads : ℕ → ℕ
+subd_step_quads f = 4 * f
+
+pub subd_quads_after_steps : ℕ → ℕ → ℕ
+subd_quads_after_steps zero f = f
+subd_quads_after_steps (suc n) f = subd_step_quads (subd_quads_after_steps n f)
+
+-- Any `divs ≥ 1` subdivided box starts with at least 6 quad faces.
+pub subd_box_base_quads_positive :
+    (divs : ℕ)
+    → 1 ≤ divs
+    → 6 ≤ subd_box_base_quads divs
+unfolding subd_box_base_quads
+subd_box_base_quads_positive divs hd =
+  let h1 = nat_mul_strict_left 0 divs divs omega hd in
+  omega
+
+-- Increasing `divs` strictly increases base cage quad count (`6 * d1² < 6 * d2²`).
+pub subd_box_base_quads_monotone :
+    (d1 d2 : ℕ)
+    → 1 ≤ d1
+    → d1 + 1 ≤ d2
+    → subd_box_base_quads d1 + 1 ≤ subd_box_base_quads d2
+unfolding subd_box_base_quads
+subd_box_base_quads_monotone d1 d2 hd1 hlt =
+  let h1 = nat_mul_strict_left d1 d2 d1 hlt omega in
+  let h2 = nat_mul_strict_left d1 d2 d2 hlt omega in
+  let hc = nat_mul_comm d2 d1 in
+  omega
+
+-- One Catmull-Clark step quadruples face count and strictly grows any non-empty cage.
+pub subd_step_strictly_grows :
+    (f : ℕ)
+    → 1 ≤ f
+    → (f + 1 ≤ subd_step_quads f) × (subd_step_quads f ≢ f)
+unfolding subd_step_quads
+subd_step_strictly_grows f hf = (omega, λ heq. omega)
+
+-- Two Catmull-Clark steps (`level = 2`) produce exactly `16 * f` quad faces.
+pub subd_step_two_exact_16x :
+    (f : ℕ)
+    → subd_quads_after_steps 2 f ≡ 16 * f
+unfolding subd_quads_after_steps subd_step_quads
+subd_step_two_exact_16x f = omega
+
+-- Closed genus-0 quad cage Euler balance: `2E = 4F` and `V + F = E + 2` imply `E = 2F` and `V = F + 2`.
+pub subd_closed_quad_euler_balance :
+    (v e f : ℕ)
+    → 2 * e ≡ 4 * f
+    → v + f ≡ e + 2
+    → (e ≡ 2 * f) × (v ≡ f + 2)
+subd_closed_quad_euler_balance v e f hinc heul = (omega, omega)
+
+-- Catmull-Clark subdivision step (`V' = V + E + F`, `E' = 2E + 4F`, `F' = 4F`) preserves both invariants.
+pub subd_step_preserves_quad_euler :
+    (v e f : ℕ)
+    → 2 * e ≡ 4 * f
+    → v + f ≡ e + 2
+    → (2 * (2 * e + 4 * f) ≡ 4 * (4 * f))
+      × ((v + e + f) + (4 * f) ≡ (2 * e + 4 * f) + 2)
+subd_step_preserves_quad_euler v e f hinc heul = (omega, omega)
+
+-- ============================================================================
+-- 3. Surface Loft Section Count & `surface_patch` Bulge Window Bounds
+-- ============================================================================
+
+-- Closed periodic loft (`n ≥ 3`) implies open loft validity (`n ≥ 2`) with strict margin.
+pub surface_loft_closed_implies_open_valid :
+    (n : ℕ)
+    → 3 ≤ n
+    → (2 ≤ n) × ((1 ≤ n - 2) × (n ≢ 2))
+surface_loft_closed_implies_open_valid n h3 = (omega, (omega, λ heq. omega))
+
+-- Exactly 2 sections admits an open loft (`2 ≤ n`) while refusing closed periodic loft (`n < 3`).
+pub surface_loft_two_valid_open_not_closed :
+    (n : ℕ)
+    → n ≡ 2
+    → (2 ≤ n) × (n + 1 ≤ 3)
+surface_loft_two_valid_open_not_closed n h2 = (omega, omega)
+
+-- Signed `surface_patch` bulge shifted by +2 (`[-2, +2]` → `[0, 4]`): closed under negation symmetry.
+pub surface_patch_bulge_window :
+    (bShifted : ℕ)
+    → bShifted ≤ 4
+    → (4 - bShifted ≤ 4) × (bShifted + (4 - bShifted) ≡ 4)
+surface_patch_bulge_window bShifted hb = (omega, omega)
+
+-- Any bulge magnitude exceeding the allowed limit strictly separates above limit.
+pub surface_patch_bulge_limit_refused :
+    (bAbs limit : ℕ)
+    → limit + 1 ≤ bAbs
+    → (1 ≤ bAbs - limit) × (bAbs ≢ limit)
+surface_patch_bulge_limit_refused bAbs limit hlt = (omega, λ heq. omega)
