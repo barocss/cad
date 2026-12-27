@@ -6,6 +6,7 @@ import {
   getOrAttachEnvSymbols,
 } from '../expr.js';
 import type { BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
+import { containsAssemblyQuery, type DeferredAssemblyCheckSpec } from '../assemblyClearance.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
 import { tryEmitFlexPipeStatement } from './flexPipeBuilders.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
@@ -139,6 +140,7 @@ export interface GeometryEmitterState {
   readonly declaredTopVars: Set<string>;
   readonly params: BarocadParam[];
   readonly checks: BarocadCheckResult[];
+  readonly deferredAssemblyChecks?: DeferredAssemblyCheckSpec[];
   readonly materialsMap: Map<string, BarocadMaterialDef>;
   readonly materialLineByName: Map<string, number>;
   readonly materialsList: BarocadMaterialDef[];
@@ -456,8 +458,23 @@ export function emitGeometryLines(
 
       const checkHeader = text.match(/^check\s+(.+)$/i);
       const checkParts = checkHeader ? splitTopLevelComparison(checkHeader[1]) : null;
+      if (checkHeader && !checkParts && containsAssemblyQuery(checkHeader[1])) {
+        throw new Error(`Malformed or unterminated assembly query in check "${checkHeader[1]}"`);
+      }
       if (checkParts) {
         const [lhsRaw, op, rhsRaw] = checkParts;
+        if (containsAssemblyQuery(lhsRaw) || containsAssemblyQuery(rhsRaw)) {
+          state.deferredAssemblyChecks?.push({
+            lineNo,
+            expr: `${lhsRaw} ${op} ${rhsRaw}`,
+            lhsRaw,
+            op,
+            rhsRaw,
+            scopePrefix: scope.prefix,
+            env: cloneEnvWithSymbols(env),
+          });
+          continue;
+        }
         const lhsDet = evaluateBarocadExprDetailed(lhsRaw, env);
         const rhsDet = evaluateBarocadExprDetailed(rhsRaw, env);
         combineAdditiveDim(lhsDet.dim, rhsDet.dim, `check ${op}`);

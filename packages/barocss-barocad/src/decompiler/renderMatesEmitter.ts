@@ -212,12 +212,29 @@ export function emitDecompiledMates(
 export function emitDecompiledChecks(
   doc: StudioDoc,
   lines: string[],
+  usedIds?: ReadonlySet<string>,
+  partPrefixToBodyId?: ReadonlyMap<string, string>,
 ): void {
   if (!doc.checks || doc.checks.length === 0) return;
+  const resolveRef = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (usedIds?.has(trimmed)) return trimmed;
+    const mapped = partPrefixToBodyId?.get(trimmed);
+    if (mapped) return mapped;
+    const sanitized = trimmed
+      .replace(/[^A-Za-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (sanitized && usedIds?.has(sanitized)) return sanitized;
+    return trimmed;
+  };
+  const remapAssemblyCalls = (expr: string): string =>
+    expr.replace(/\b(clearance|interference)\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)/gi, (_m, fn: string, a: string, b: string) =>
+      `${fn}(${resolveRef(a)}, ${resolveRef(b)})`,
+    );
   const checkLines: string[] = [];
   for (const chk of doc.checks) {
     if (typeof chk.expr === 'string' && chk.expr.trim().length > 0) {
-      checkLines.push(`check ${chk.expr.trim()}`);
+      checkLines.push(`check ${remapAssemblyCalls(chk.expr.trim())}`);
     }
   }
   if (checkLines.length > 0) {

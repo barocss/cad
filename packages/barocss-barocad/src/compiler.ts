@@ -8,6 +8,10 @@ import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compile
 import { buildCompiledGearsList, solveGearAndRackPhases } from './compiler/gearRackPhaseSolver.js';
 import { resolveCompiledFlexPipes } from './compiler/flexPipeBuilders.js';
 import { registerCompiledFlexPipes } from './decompiler/flexPipeEmitter.js';
+import {
+  evaluateDeferredAssemblyChecks,
+  type DeferredAssemblyCheckSpec,
+} from './assemblyClearance.js';
 import { emitGeometryLines, type GeometryEmitterState } from './compiler/geometryScopeEmitter.js';
 import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js';
 import {
@@ -54,6 +58,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const warnings: string[] = [];
   const params: BarocadParam[] = [];
   const checks: BarocadCheckResult[] = [];
+  const deferredAssemblyChecks: DeferredAssemblyCheckSpec[] = [];
   const materialsMap = new Map<string, BarocadMaterialDef>();
   const materialLineByName = new Map<string, number>();
   const materialsList: BarocadMaterialDef[] = [];
@@ -80,6 +85,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     declaredTopVars,
     params,
     checks,
+    deferredAssemblyChecks,
     materialsMap,
     materialLineByName,
     materialsList,
@@ -160,6 +166,20 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
       : 'Script evaluated to 0 solid bodies';
     kernelErrors.push(evalErr);
     return { ok: false, errors: [evalErr], kernelErrors };
+  }
+
+  if (deferredAssemblyChecks.length > 0) {
+    const beforeCount = checks.length;
+    evaluateDeferredAssemblyChecks(deferredAssemblyChecks, doc, emittedBodies, evalRes, checks, errors);
+    if (errors.length > 0) return { ok: false, errors, kernelErrors };
+    if (checks.length > beforeCount) {
+      doc.checks = checks.map((c) => ({
+        expr: c.expr,
+        passed: c.passed,
+        lhs: c.lhs,
+        rhs: c.rhs,
+      }));
+    }
   }
 
   attachSimulationStudiesToDoc(doc, studiesList, evalRes.bodies[0].key);

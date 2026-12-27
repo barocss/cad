@@ -775,7 +775,7 @@ export function decompileStudioDocToBarocad(
   // 5. Assembly mates, 6. Simulation studies, & 7. Design checks
   emitDecompiledMates(doc, usedIds, partPrefixToBodyId, lines);
   emitDecompiledSimulationStudy(doc, lines);
-  emitDecompiledChecks(doc, lines);
+  emitDecompiledChecks(doc, lines, usedIds, partPrefixToBodyId);
 
   return `${lines.join('\n').trimEnd()}\n`;
 }

@@ -57,7 +57,7 @@ BaroCAD v10 DSL Grammar:
   sheet <id> from <sketchId> t=<e> [r=<e>] [k=0.5] [at=...] [rot=...] | sheet_convert <targetId> [t=<e>] r=<e> [k=0.5] [face=top] [as <id>] | flange <targetId> edge=front|back|left|right|top|<key> len=<e> [angle=90] [r=<e>] [dir=up|down] [position=inside|outside|bend-outside] [corner=butt|partial|full] [gap=<e>] [as <id>]
   hem <targetId> edge=<e> [type=closed|open|teardrop|rolled] [len=<e>] [gap=<e>] [r=<e>] [angle=<deg>] [dir=up|down] [as <id>] | louver <targetId> w=<e> h=<e> [depth=<e>] [count=<n>] [at=[x,y[,z]]] [face=top] [dir=up|down] [as <id>] | corner_relief <targetId> [type=circular|rectangular] [r=<e>|size=<e>] [edge=...] [as <id>]
   transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...] | fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [edges=all|top|bottom|vertical|outer]
-  union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId> | check <exprA> <op> <exprB>   # ops: < <= > >= == !=
+  union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId> | check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3
 
 Robustness rules:
 - Expressions support + - * / % ^ ( ) unary - !, ternary cond ? a : b, 0-indexed list access [a, b, c][idx] (elements must share compatible dimensions), units (mm cm m in deg rad; unit=<uName> on unitless scalar param/bounds converts to canonical mm/deg; length, angle, and count slots reject mismatched dimensions), pure non-recursive fn <name>(...) = <expr>, and sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI and declared params/lets (use \`let\`/\`fn\` for derived math so UI sliders stay clean; Identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).

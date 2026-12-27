@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { evaluateDoc } from '@barocss/cad-model/engine';
 import {
   BAROCAD_SYSTEM_PROMPT,
+  analyzeBarocadAssemblyClearance,
   buildBarocadDownloadFilename,
   compileBarocad,
   decompileStudioDocToBarocad,
@@ -1559,6 +1560,56 @@ test('Wave 5B structural frames validation: duplicate IDs, profiles, segments, g
     assert.equal(res.ok, false, `expected refusal for:\n${src}`);
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
+});
+
+test('Assembly clearance & interference validation: unknown IDs, self/overlap refs, dimensions, syntax, and non-finite options', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(ghost, b) >= 1', /Unknown body or part "ghost"/],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck interference(a, missing) == 0', /Unknown body or part "missing"/],
+    ['box a size=[10,10,10]\ncheck clearance(a, a) == 0', /same body\/part/],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(a) >= 0', /requires exactly 2/],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(a, b, a) >= 0', /requires exactly 2/],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(1, 2) >= 0', /body\/part identifiers/],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(a, b >= 0', /Malformed or unterminated assembly query/],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(a, b) >= 5deg', /Dimension mismatch/i],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck interference(a, b) <= 5mm', /Dimension mismatch/i],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck interference(a, b) <= 5deg', /Dimension mismatch/i],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck interference(a, b) <= (10mm)^2', /Dimension mismatch/i],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck interference(a, b) + 5mm <= 10mm', /Dimension mismatch/i],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(a, b) < 10 < 20', /Chained or compound comparison/],
+    ['part u:\n  box p1 size=[5,5,5]\nplace u as u1\ncheck clearance(u1, u1.p1) == 0', /Overlapping body references/],
+  ];
+
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+
+  // Non-finite option and vertex guards on analyzeBarocadAssemblyClearance
+  const ok = compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]');
+  assert.equal(ok.ok, true);
+  if (!ok.ok) return;
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { tightClearanceMm: NaN }), RangeError);
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { touchToleranceMm: -1 }), RangeError);
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { interferenceVolumeTolMm3: Infinity }), RangeError);
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { segmentsPerQuarter: 0 }), RangeError);
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { segmentsPerQuarter: 2.5 }), RangeError);
+  assert.throws(() => analyzeBarocadAssemblyClearance(ok, { pairBudgetMs: -5 }), RangeError);
+
+  const nanPos = new Float32Array(ok.evalResult.bodies[0].mesh.positions);
+  nanPos[0] = Number.NaN;
+  const nanSynth = {
+    ...ok,
+    evalResult: {
+      ok: true as const,
+      bodies: [
+        { ...ok.evalResult.bodies[0], mesh: { ...ok.evalResult.bodies[0].mesh, positions: nanPos } },
+        ok.evalResult.bodies[1],
+      ],
+    },
+  };
+  assert.throws(() => analyzeBarocadAssemblyClearance(nanSynth), RangeError);
 });
 
 test('#5625 & #5616: solveFlexPipeCenterline rejects non-finite/<2 samples and bolt/nut size error avoids double quotes', async () => {
