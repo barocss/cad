@@ -7,6 +7,7 @@ import {
 import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import { buildCompiledGearsList, solveGearAndRackPhases } from './compiler/gearRackPhaseSolver.js';
 import { resolveCompiledFlexPipes } from './compiler/flexPipeBuilders.js';
+import { registerCompiledFlexPipes } from './decompiler/flexPipeEmitter.js';
 import { emitGeometryLines, type GeometryEmitterState } from './compiler/geometryScopeEmitter.js';
 import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js';
 import {
@@ -150,6 +151,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   );
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
   const resolvedFlexPipes = resolveCompiledFlexPipes(flexPipesList, emittedBodies, doc.nodes);
+  registerCompiledFlexPipes(doc, resolvedFlexPipes);
 
   const evalRes = evaluateBarocadDocCached(doc);
   if (!evalRes.ok || evalRes.bodies.length === 0) {

@@ -143,10 +143,11 @@ function parseIsoFastener(rawSize: string | undefined, construct: string): IsoFa
   if (rawSize === undefined) {
     throw new Error(`${construct} requires size="M3".."M20"`);
   }
-  const key = (parseQuotedString(rawSize) ?? rawSize).trim().toUpperCase();
+  const cleanedSize = (parseQuotedString(rawSize) ?? rawSize).trim();
+  const key = cleanedSize.toUpperCase();
   const row = Object.prototype.hasOwnProperty.call(ISO_FASTENERS, key) ? ISO_FASTENERS[key] : undefined;
   if (!row) {
-    throw new Error(`Unsupported ${construct} size "${rawSize}" (supported: ${Object.keys(ISO_FASTENERS).join(', ')})`);
+    throw new Error(`Unsupported ${construct} size "${cleanedSize}" (supported: ${Object.keys(ISO_FASTENERS).join(', ')})`);
   }
   return row;
 }
