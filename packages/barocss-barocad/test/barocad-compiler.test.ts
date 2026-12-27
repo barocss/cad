@@ -7863,6 +7863,104 @@ test('corner_relief auto edge selection skips flange-leg/plate-side seams across
   }
 });
 
+test('4-flange miter tray picks base-plate edge=right and supports xy/xz/yz/tilted sheet corner_relief frames', () => {
+  const fourMiterAllReliefs = [
+    'sketch s on xy:',
+    '  rect w=100 h=80',
+    'sheet sh from s t=2 r=2 k=0.5',
+    'flange sh edge=front len=25 angle=90 corner=miter',
+    'flange sh edge=back len=25 angle=90 corner=miter',
+    'flange sh edge=left len=25 angle=90 corner=miter',
+    'flange sh edge=right len=25 angle=90 corner=miter',
+    'corner_relief sh type=circular size=4 edge=front_left',
+    'corner_relief sh type=circular size=4 edge=front_right',
+    'corner_relief sh type=circular size=4 edge=back_left',
+    'corner_relief sh type=circular size=4 edge=back_right',
+  ].join('\n');
+  const trayRes = compileBarocad(fourMiterAllReliefs);
+  assert.equal(trayRes.ok, true, trayRes.ok ? '' : trayRes.errors.join('; '));
+  if (trayRes.ok) {
+    assert.equal(trayRes.kernelErrors.length, 0, trayRes.kernelErrors.join('; '));
+    const flanges = trayRes.doc.nodes.filter((n) => n.kind === 'sheet-flange') as Extract<typeof trayRes.doc.nodes[number], { kind: 'sheet-flange' }>[];
+    assert.equal(flanges.length, 4);
+    assert.equal(flanges[3].edges[0], 'n1.side0|n1.top', 'edge=right must pick base-plate -Y edge instead of flange tip rim');
+    const reliefs = trayRes.doc.nodes.filter((n) => n.kind === 'sheet-corner-relief') as Extract<typeof trayRes.doc.nodes[number], { kind: 'sheet-corner-relief' }>[];
+    assert.equal(reliefs.length, 4);
+    assert.equal(new Set(reliefs.map((r) => r.edges[0])).size, 4, 'all 4 semantic corner reliefs must target distinct corners');
+    for (const { key, brep } of partBreps(trayRes.doc)) {
+      const report = checkBrep(brep, { strict: true });
+      assert.equal(report.valid, true, `4-flange tray strict invalid on ${key}: ${report.issues.join('; ')}`);
+    }
+    const rt = verifyBarocadScript(fourMiterAllReliefs, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rt.ok, true, `4-flange tray round-trip failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `4-flange tray relErr=${rt.roundTripVolRelErr}`);
+  }
+
+  // Oriented sheet planes: xy, xz, yz, and tilted (rot=[30, 0, 0]) with omitted and semantic corner_relief edges.
+  const orientedCases: readonly [string, string][] = [
+    ['xy-auto', [
+      'sketch s on xy:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'corner_relief sh type=circular size=4',
+    ].join('\n')],
+    ['xz-auto', [
+      'sketch s on xz:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'corner_relief sh type=circular size=4',
+    ].join('\n')],
+    ['xz-semantic', [
+      'sketch s on xz:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'flange sh edge=left len=20 angle=90 corner=miter',
+      'corner_relief sh type=circular size=4 edge=front_left',
+      'corner_relief sh type=circular size=4 edge=back_right',
+    ].join('\n')],
+    ['yz-auto', [
+      'sketch s on yz:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5',
+      'flange sh edge=left len=20 angle=90 corner=miter',
+      'corner_relief sh type=circular size=4',
+    ].join('\n')],
+    ['yz-semantic', [
+      'sketch s on yz:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'flange sh edge=left len=20 angle=90 corner=miter',
+      'corner_relief sh type=circular size=4 edge=front_left',
+      'corner_relief sh type=circular size=4 edge=back_right',
+    ].join('\n')],
+    ['tilted-rot30', [
+      'sketch s on xy:',
+      '  rect w=100 h=80',
+      'sheet sh from s t=2 r=2 k=0.5 rot=[30, 0, 0]',
+      'flange sh edge=front len=20 angle=90 corner=miter',
+      'corner_relief sh type=circular size=4 edge=back_right',
+    ].join('\n')],
+  ];
+
+  for (const [label, src] of orientedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${label} failed: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.kernelErrors.length, 0, `${label} kernelErrors: ${res.kernelErrors.join('; ')}`);
+    for (const { key, brep } of partBreps(res.doc)) {
+      const report = checkBrep(brep, { strict: true });
+      assert.equal(report.valid, true, `${label} strict invalid on ${key}: ${report.issues.join('; ')}`);
+    }
+    const rt = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rt.ok, true, `${label} round-trip failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `${label} round-trip relErr=${rt.roundTripVolRelErr}`);
+  }
+});
+
 test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn check refs, bearing 1-indexed prompt, and sheet hem/relief edges round-trip', () => {
   // #5654: prompt.ts documents 1-indexed bearing step=<1..N> within <= 145 lines, and error notes (1-indexed)
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, 'prompt.ts must remain <= 145 lines');
