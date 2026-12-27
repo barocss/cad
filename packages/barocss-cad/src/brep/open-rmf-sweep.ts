@@ -619,8 +619,15 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
   }
   if (guide) return refuse('CAPABILITY', '[SWEEP_GUIDE] A Sweep guide needs a fitted closed cubic rail.');
   if (holes.length) return refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted open sweep needs one section without holes.');
-  const mixed = outer.some(side => side.kind === 'arc') && outer.some(side => side.kind === 'line')
-    ? admitOpenRmfMixedProfile(outer, tags, refuse) : undefined;
+  const hasArc = outer.some(side => side.kind === 'arc');
+  const hasLine = outer.some(side => side.kind === 'line');
+  const isSquare = outer.length === 4 && !hasArc && (() => {
+    const d = mapFour(i => sub([...outer[(i + 1) % 4].start, 0], [...outer[i].start, 0]));
+    const s = len(d[0]), eps = 256 * Number.EPSILON * Math.max(1, s);
+    return four.every(i => Math.abs(len(d[i]) - s) <= eps && Math.abs(dot(d[i], d[(i + 1) % 4])) <= eps * s);
+  })();
+  const mixed = ((hasArc && hasLine) || (law !== undefined && !isSquare))
+    ? admitOpenRmfMixedProfile(outer, tags, refuse, law !== undefined) : undefined;
   const centered = (point: Point): Point => mixed ? sub(point, mixed.centroid) : point;
   const section = mixed ? { corners: mapFour(i => centered(mixed.corners[i])), radius: mixed.radius,
     side: mixed.minimumWidth, tags: mixed.tags } : squareSection(outer, tags?.outer, refuse, 'Fitted open sweep');

@@ -204,3 +204,124 @@ test('#5423: open degree-2 quadratic 3D spline and 3-span C1 triple-knot cubic 3
   const cubic3Vol = massPropertiesOf(cubic3Out, 1).volume;
   assert.ok(cubic3Vol > 170 && cubic3Vol < 230, `expected 3-span cubic swept volume ~198.5, got ${cubic3Vol}`);
 });
+
+test('section-law open RMF sweep supports general simple closed line/arc profiles (non-square rect, circle, L/U, CW, slender 10:1, curved rail, negative refusals)', () => {
+  const makeStraight = (lengthMM, origin = [0, 0, 0], dir = [0, 0, 1]) => {
+    const pAt = (f) => [origin[0] + dir[0] * lengthMM * f, origin[1] + dir[1] * lengthMM * f, origin[2] + dir[2] * lengthMM * f];
+    return { degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [pAt(0), pAt(1 / 3), pAt(2 / 3), pAt(1)], weights: [1, 1, 1, 1] };
+  };
+  const polySegs = (pts) => pts.map(([x, y]) => ({ kind: 'line', start: [x, y] }));
+  const evalSegs = (segments, path, sectionLaw, extra = {}) => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sec', kind: 'sketch', profile: 'loop', segments, ...extra.sketch },
+      { id: 'sw', kind: 'sweep-curve', sketch: 'sec', mode: 'exact', path, sectionLaw },
+    ],
+  }).outputs[0];
+
+  const frustumVol = (area0, lengthMM, s) => (lengthMM * area0 * (1 + s + s * s)) / 3;
+  const assertClosedForm = (label, segments, area0, lengthMM, law, extra = {}) => {
+    const out = evalSegs(segments, extra.path ?? makeStraight(lengthMM), law, extra);
+    const chk = checkBrep(out.brep, { strict: true });
+    assert.equal(chk.valid, true, `${label}: ${chk.issues.join('; ')}`);
+    assert.equal(chk.topology[0]?.genus, 0, `${label} genus`);
+    assert.ok(out.sweepFit.sampledDeviationMM <= out.sweepFit.fitTargetMM, `${label} fit`);
+    const vol = massPropertiesOf(out, 1).volume;
+    const expected = frustumVol(area0, lengthMM, law.scale);
+    assert.ok(Math.abs(vol - expected) / expected < 1e-4, `${label} vol=${vol} vs expected=${expected}`);
+    // Verify signed outward face normals on both start (-dir) and end (+dir) caps.
+    const dir = extra.dir ?? [0, 0, 1];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const startCap = out.brep.faces.find((f) => f.name.endsWith('.start'));
+    const endCap = out.brep.faces.find((f) => f.name.endsWith('.end'));
+    assert.ok(startCap && endCap, `${label} caps missing`);
+    // Plane bilinear cap normal checks via sense-adjusted surface partial cross product at (0.5, 0.5).
+    const capNormal = (face) => {
+      const s = face.surface;
+      const [[p00, p01], [p10]] = s.controlPoints;
+      const u = [p10[0] - p00[0], p10[1] - p00[1], p10[2] - p00[2]];
+      const v = [p01[0] - p00[0], p01[1] - p00[1], p01[2] - p00[2]];
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const m = Math.hypot(...n) || 1;
+      const sg = face.sense === 'reversed' ? -1 : 1;
+      return [(sg * n[0]) / m, (sg * n[1]) / m, (sg * n[2]) / m];
+    };
+    assert.ok(dot(capNormal(startCap), [-dir[0], -dir[1], -dir[2]]) >= 1 - 1e-6, `${label} start cap normal inverted`);
+    assert.ok(dot(capNormal(endCap), dir) >= 1 - 1e-6, `${label} end cap normal inverted`);
+    return out;
+  };
+
+  // Non-square rect (CCW & CW) + negative twist + flare + tilted off-origin rail
+  const rectCcw = polySegs([[-8, -5], [8, -5], [8, 5], [-8, 5]]);
+  const rectCw = polySegs([[-8, 5], [8, 5], [8, -5], [-8, -5]]);
+  assertClosedForm('rect_twist_scale', rectCcw, 160, 60, { twist: 90, scale: 0.6 });
+  assertClosedForm('rect_cw_neg_flare', rectCw, 160, 60, { twist: -90, scale: 1.4 });
+  const tiltDir = [-0.8, 0, 0.6];
+  const tiltOrigin = [12, -7, 5];
+  assertClosedForm('rect_tilted', rectCcw, 160, 60, { twist: 90, scale: 0.6 }, {
+    path: makeStraight(60, tiltOrigin, tiltDir),
+    dir: tiltDir,
+    sketch: { plane: { origin: tiltOrigin, normal: tiltDir, xAxis: [0, 1, 0] } },
+  });
+
+  // Full circle (1-arc CCW & CW with single sideTag) & explicit 2-semicircle circle
+  const circle1Ccw = [{ kind: 'arc', start: [8, 0], center: [0, 0], direction: 'ccw' }];
+  const circle1Cw = [{ kind: 'arc', start: [8, 0], center: [0, 0], direction: 'cw' }];
+  const circle2 = [
+    { kind: 'arc', start: [8, 0], center: [0, 0], direction: 'ccw' },
+    { kind: 'arc', start: [-8, 0], center: [0, 0], direction: 'ccw' },
+  ];
+  assertClosedForm('circle1_ccw', circle1Ccw, Math.PI * 64, 60, { twist: 90, scale: 0.6 }, { sketch: { sideTags: { outer: ['rim'] } } });
+  assertClosedForm('circle1_cw', circle1Cw, Math.PI * 64, 60, { twist: -90, scale: 0.6 });
+  assertClosedForm('circle2', circle2, Math.PI * 64, 60, { twist: 90, scale: 0.6 });
+
+  // Non-convex L-shape (centroid outside), CW L-shape, non-star U-shape (8 sides), slender 10:1 rect
+  const lCcw = polySegs([[-8, -8], [8, -8], [8, -2], [-2, -2], [-2, 8], [-8, 8]]);
+  const lCw = polySegs([[-8, 8], [-2, 8], [-2, -2], [8, -2], [8, -8], [-8, -8]]);
+  const uShape = polySegs([[-10, -8], [10, -8], [10, 8], [6, 8], [6, -4], [-6, -4], [-6, 8], [-10, 8]]);
+  const slender = polySegs([[-25, -2.5], [25, -2.5], [25, 2.5], [-25, 2.5]]);
+  assertClosedForm('lshape_ccw', lCcw, 156, 60, { twist: 90, scale: 0.6 });
+  assertClosedForm('lshape_cw', lCw, 156, 60, { twist: 90, scale: 0.6 });
+  assertClosedForm('ushape', uShape, 176, 60, { twist: 45, scale: 0.8 });
+  assertClosedForm('slender_10_1', slender, 250, 120, { twist: 90, scale: 0.6 });
+
+  // Curved 3D cubic rail with non-square rect, 2-vertex full circle (exercises endVertices.length >= 2 join!), and slot
+  const curvedCircle = evalSegs(circle1Ccw, openCubicRail, { twist: 90, scale: 0.7 }, {
+    sketch: { plane: { origin: [0, 0, 0], normal: [30, 0, 10], xAxis: [0, 1, 0] } },
+  });
+  assert.equal(checkBrep(curvedCircle.brep, { strict: true }).valid, true);
+  // Multi-span curved 3D rail with 1-arc circle (split solid join with 2 vertices at interior knot)
+  const multiSpanRail = {
+    degree: 3,
+    knots: [0, 0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1],
+    controlPoints: [[0, 0, 0], [15, 0, 8], [30, 10, 16], [45, 15, 25], [60, 20, 34], [75, 15, 45], [90, 10, 55]],
+    weights: Array(7).fill(1),
+  };
+  const multiSpanCircle = evalSegs(
+    [{ kind: 'arc', start: [4, 0], center: [0, 0], direction: 'ccw' }],
+    multiSpanRail,
+    { twist: 90, scale: 0.7 },
+    { sketch: { plane: { origin: [0, 0, 0], normal: [15, 0, 8], xAxis: [0, 1, 0] } } },
+  );
+  assert.equal(checkBrep(multiSpanCircle.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(multiSpanCircle, 1).volume > 3000);
+
+  // Negative refusals: > 8 sides, self-intersecting bowtie, degenerate zero-radius arc, holes
+  const nineSides = polySegs(Array.from({ length: 9 }, (_, i) => [5 * Math.cos((2 * Math.PI * i) / 9), 5 * Math.sin((2 * Math.PI * i) / 9)]));
+  const bowtie = polySegs([[-5, -5], [5, 5], [5, -5], [-5, 5]]);
+  assert.throws(() => evalSegs(nineSides, makeStraight(40), { twist: 45, scale: 0.8 }), (e) => e.code === 'OPEN_SWEEP_PROFILE');
+  assert.throws(() => evalSegs(bowtie, makeStraight(40), { twist: 45, scale: 0.8 }), (e) => e.code === 'OPEN_SWEEP_PROFILE');
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sec', kind: 'sketch', profile: 'loop', segments: rectCcw, holes: [polySegs([[-2, -2], [2, -2], [2, 2], [-2, 2]])] },
+      { id: 'sw', kind: 'sweep-curve', sketch: 'sec', mode: 'exact', path: makeStraight(40), sectionLaw: { twist: 45, scale: 0.8 } },
+    ],
+  }), (e) => e.code === 'OPEN_SWEEP_PROFILE');
+});

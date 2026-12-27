@@ -8468,3 +8468,23 @@ test('BAROCAD_DESIGN_CRAFT_PROMPT, BAROCAD_VISUAL_CRITIC_RUBRIC, and buildBaroca
   assert.match(withMetrics, /Deterministic Engineering Metrics:\nbodies=64, interferenceCount=0, manifoldOk=true/);
   assert.ok(withMetrics.includes(BAROCAD_VISUAL_CRITIC_RUBRIC));
 });
+
+test('#5675: Wave 6A sweep twist/scale supports non-square rect, circle, slot, L/U, CW, and curved 3D paths with exact frustum volumes', () => {
+  const frustum = (area0: number, lenMm: number, scale: number) => (lenMm * area0 * (1 + scale + scale * scale)) / 3;
+  const cases: readonly [string, string, number | null][] = [
+    ['rect_twist_scale', 'sketch prof on xy:\n  rect w=16 h=10\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90 scale=0.6', frustum(160, 60, 0.6)],
+    ['rect_twist_only', 'sketch prof on xy:\n  rect w=16 h=10\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90', frustum(160, 60, 1)],
+    ['circle_twist_scale', 'sketch prof on xy:\n  circle r=8\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90 scale=0.6', frustum(Math.PI * 64, 60, 0.6)],
+    ['slot_twist_scale', 'sketch prof on xy:\n  slot w=20 h=10\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90 scale=0.6', frustum(100 + Math.PI * 25, 60, 0.6)],
+    ['lshape_cw_twist_scale', 'sketch prof on xy:\n  polygon [[-8,8],[-2,8],[-2,-2],[8,-2],[8,-8],[-8,-8]]\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90 scale=0.6', frustum(156, 60, 0.6)],
+    ['circle_curved_twist_scale', 'sketch prof on xy rot=[0,90,0]:\n  circle r=5\nsketch path1 on xy:\n  path [[0,0,0],[30,0,10],[60,25,30],[90,25,55]] smooth=true\nsweep sw1 profile=prof path=path1 twist=90 scale=0.7', null],
+  ];
+  for (const [label, src, expectedVol] of cases) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, checkStepManifold: true });
+    assert.equal(v.ok, true, `${label} failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `${label} rtErr=${v.roundTripVolRelErr}`);
+    if (expectedVol !== null) {
+      assert.ok(Math.abs(v.totalVolumeMm3 - expectedVol) / expectedVol < 1e-4, `${label} vol=${v.totalVolumeMm3} vs ${expectedVol}`);
+    }
+  }
+});

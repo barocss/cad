@@ -178,11 +178,37 @@ function tryExactDyadicArc(segment: Extract<ProfileSegment, { kind: 'arc' }>, or
 }
 
 /** Admit a simple closed line-and-arc section (up to 8 segments); preserve exact dyadic charts when available. */
-export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], tags: SideTags | undefined, refuse: Refuse): OpenRmfMixedProfile {
-  const unsupported = () => refuse('CAPABILITY', '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one simple closed line-and-arc section with valid circular arcs and at most eight sides.');
-  if (outer.length < 2 || outer.length > 8 || !outer.some(segment => segment.kind === 'line') || !outer.some(segment => segment.kind === 'arc')) return unsupported();
+export function admitOpenRmfMixedProfile(
+  outer: readonly ProfileSegmentInput[],
+  tags: SideTags | undefined,
+  refuse: Refuse,
+  allowGeneral = false,
+): OpenRmfMixedProfile {
+  const unsupported = () => refuse('CAPABILITY', allowGeneral
+    ? '[OPEN_SWEEP_PROFILE] Fitted section-law sweep needs one simple closed line/arc section with valid circular arcs and at most eight sides.'
+    : '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one simple closed line-and-arc section with valid circular arcs and at most eight sides.');
+  const expanded: readonly ProfileSegmentInput[] =
+    allowGeneral && outer.length === 1 && outer[0].kind === 'arc'
+      ? [
+          outer[0],
+          {
+            kind: 'arc',
+            start: [
+              outer[0].center[0] - (outer[0].start[0] - outer[0].center[0]),
+              outer[0].center[1] - (outer[0].start[1] - outer[0].center[1]),
+            ],
+            center: outer[0].center,
+            direction: outer[0].direction,
+          },
+        ]
+      : outer;
+  const effectiveTags = expanded !== outer && tags?.outer.length === 1
+    ? { ...tags, outer: [`${tags.outer[0]}_0`, `${tags.outer[0]}_1`] }
+    : tags;
+  if (expanded.length < 2 || expanded.length > 8
+    || (!allowGeneral && (!expanded.some(segment => segment.kind === 'line') || !expanded.some(segment => segment.kind === 'arc')))) return unsupported();
   let loop;
-  try { loop = buildProfileLoop(outer); } catch { return unsupported(); }
+  try { loop = buildProfileLoop(expanded); } catch { return unsupported(); }
   if (!isSimpleMixedLoop(loop.segments)) return unsupported();
   const tangents: { start: PlaneVector; end: PlaneVector }[] = [];
   let wraps = 0, exactCandidate = true;
@@ -194,7 +220,7 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
       return makeCurve(id, 1, lineKnots, [start, end], [1, 1]);
     }
     if (segment.kind !== 'arc') return unsupported();
-    const original = outer[loop.reversed ? outer.length - 1 - index : index];
+    const original = expanded[loop.reversed ? expanded.length - 1 - index : index];
     const exactArc = exactCandidate ? tryExactDyadicArc(segment, original, loop.reversed, id, refuse) : undefined;
     if (exactArc) {
       wraps += exactArc.wraps;
@@ -251,7 +277,7 @@ export function admitOpenRmfMixedProfile(outer: readonly ProfileSegmentInput[], 
   });
   return { curves, uvCurves, corners, centroid, radius: maxOf(corners.map(point => dist(point, centroid))),
     minimumWidth: Math.min(width, height), maximumUvShift, exactChart, boundaryPoints,
-    tags: loop.reversed ? tags?.outer.slice().reverse() : tags?.outer };
+    tags: loop.reversed ? effectiveTags?.outer.slice().reverse() : effectiveTags?.outer };
 }
 
 function affineRows(section: OpenRmfMixedProfile, tracks: readonly Curve[], refuse: Refuse): Point[][][] {

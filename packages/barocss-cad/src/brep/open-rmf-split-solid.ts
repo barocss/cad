@@ -35,7 +35,7 @@ function joinReferences(first: Brep, second: Brep, refuse: Refuse) {
   const vertices = new Map<string, string>(), edges = new Map<string, string>();
   const endVertices = first.vertices.filter(vertex => vertex.id.startsWith(end + 'v'));
   const startVertices = second.vertices.filter(vertex => vertex.id.startsWith(start + 'v'));
-  if (endVertices.length < 3 || endVertices.length !== startVertices.length) return mismatch();
+  if (endVertices.length < 2 || endVertices.length !== startVertices.length) return mismatch();
   for (const from of startVertices) {
     const to = endVertices.find(vertex => vertex.id === end + from.id.slice(start.length));
     if (!to || !equalNumbers(to.point, from.point)) return mismatch();
