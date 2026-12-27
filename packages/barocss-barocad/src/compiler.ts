@@ -63,7 +63,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
   const bearingRowsMap = new Map<string, BarocadBearingRow>();
   const partsList: string[] = [];
 
-  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap);
+  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap);
 
   // Pass 1: Partition top-level statements, render/study blocks, parts, subassemblies, repeats, mates, and places.
   const partitioned = partitionBarocadSourceLines(source, errors);

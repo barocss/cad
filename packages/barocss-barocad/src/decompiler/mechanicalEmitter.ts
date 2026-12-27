@@ -52,7 +52,7 @@ export function tryDecompileMechanicalNode(
     const specArg = row?.designation
       ? `code="${row.designation}"`
       : row
-        ? `od=${fmtNum(row.outside)} id=${fmtNum(row.bore)} w=${fmtNum(row.width)}`
+        ? `od=${fmtNum(row.outside)} id=${fmtNum(row.bore)} w=${fmtNum(row.width)}${row.chamfer !== undefined ? ` chamfer=${fmtNum(row.chamfer)}` : ''}`
         : `code="${node.row}"`;
     lines.push(`bearing ${id} ${specArg} shaft=${shaftId} step=${node.step} against=${node.against}${suffix}`);
     return true;

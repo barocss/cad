@@ -9,6 +9,7 @@ import {
   parseQuotedString,
   parseStrictBool,
   parseVec3,
+  splitTopLevelCommas,
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
 
@@ -185,12 +186,12 @@ function parseShaftSteps(raw: string | undefined, env: Readonly<Record<string, n
       if (depth < 0) throw new Error(`Malformed bracket in shaft steps "${raw}"`);
       if (depth === 0) {
         const pairInner = inner.slice(start + 1, i).trim();
-        const commaIdx = pairInner.indexOf(',');
-        if (commaIdx < 0 || pairInner.indexOf(',', commaIdx + 1) >= 0) {
+        const elems = splitTopLevelCommas(pairInner);
+        if (elems.length !== 2) {
           throw new Error(`Each shaft step must be [diameter, length] (got "[${pairInner}]")`);
         }
-        const d = evalLengthExpr(pairInner.slice(0, commaIdx).trim(), env, `shaft step ${pairs.length + 1} diameter`);
-        const len = evalLengthExpr(pairInner.slice(commaIdx + 1).trim(), env, `shaft step ${pairs.length + 1} length`);
+        const d = evalLengthExpr(elems[0].trim(), env, `shaft step ${pairs.length + 1} diameter`);
+        const len = evalLengthExpr(elems[1].trim(), env, `shaft step ${pairs.length + 1} length`);
         if (!Number.isFinite(d) || d <= 0 || !Number.isFinite(len) || len <= 0) {
           throw new Error(`shaft step ${pairs.length + 1} requires positive diameter and length`);
         }
@@ -247,8 +248,8 @@ function emitBearing(
   }
   let baseRow: BarocadBearingRow;
   if (kv.code !== undefined) {
-    if (kv.od !== undefined || kv.id !== undefined || kv.w !== undefined || kv.width !== undefined) {
-      throw new Error('bearing code="..." cannot be combined with explicit od/id/w dimensions');
+    if (kv.od !== undefined || kv.id !== undefined || kv.w !== undefined || kv.width !== undefined || kv.chamfer !== undefined) {
+      throw new Error('bearing code="..." cannot be combined with explicit od/id/w/chamfer dimensions');
     }
     const code = (parseQuotedString(kv.code) ?? kv.code).trim();
     const found = Object.prototype.hasOwnProperty.call(STANDARD_BEARING_ROWS, code)
@@ -275,7 +276,8 @@ function emitBearing(
     if (!Number.isFinite(chamfer) || chamfer < 0 || 2 * chamfer >= Math.min(width, (od - bore) / 2)) {
       throw new Error(`bearing chamfer (${chamfer} mm) must satisfy 0 <= 2*chamfer < min(w, (od - id)/2)`);
     }
-    const rowId = `custom_${id}_${Math.round(bore * 100)}_${Math.round(od * 100)}_${Math.round(width * 100)}`;
+    const fmtRowDim = (v: number): string => String(Math.round(v * 1e6));
+    const rowId = `custom_${id}_${fmtRowDim(bore)}_${fmtRowDim(od)}_${fmtRowDim(width)}_${fmtRowDim(chamfer)}`;
     baseRow = { id: rowId, bore, outside: od, width, chamfer, estimate: true };
   }
 

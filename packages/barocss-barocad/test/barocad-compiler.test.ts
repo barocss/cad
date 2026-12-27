@@ -5495,4 +5495,93 @@ test('Wave 1 mechanical elements (bearing, shaft, bevel_gear, worm_wheel, worm, 
       assert.equal(rt.kernelErrors.length, 0, rt.kernelErrors.join(' | '));
     }
   }
+
+  // 5. Critic regression checks:
+  // (a) Edge modifier (chamfer) on shaft-seated bearing resolves doc.bearings in slice evaluation
+  const brgChamfer = compileBarocad([
+    'shaft s steps=[[8, 18], [14, 12], [8, 18]]',
+    'bearing brg code="608" shaft=s step=1 against=end',
+    'chamfer brg d=0.2 edges=top',
+  ].join('\n'));
+  assert.equal(brgChamfer.ok, true, brgChamfer.ok ? '' : brgChamfer.errors.join('; '));
+  if (brgChamfer.ok) {
+    assert.equal(brgChamfer.evaluatedBodyCount, 2);
+    for (const { key, brep } of partBreps(brgChamfer.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `chamfered bearing strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+  }
+
+  // (b) Custom bearing rowId includes chamfer & 6-decimal precision (no overwrite across parts)
+  const customCollision = compileBarocad([
+    'part p1:',
+    '  shaft s steps=[[10, 20], [16, 12]]',
+    '  bearing brg od=30 id=10 w=10 chamfer=0.2 shaft=s step=1 against=end',
+    'part p2:',
+    '  shaft s steps=[[10, 20], [16, 12]]',
+    '  bearing brg od=30 id=10 w=10 chamfer=2.0 shaft=s step=1 against=end',
+    'part p3:',
+    '  shaft s steps=[[10, 20], [16, 12]]',
+    '  bearing brg od=30.001 id=10 w=10 chamfer=0.2 shaft=s step=1 against=end',
+    'part p4:',
+    '  shaft s steps=[[10, 20], [16, 12]]',
+    '  bearing brg od=30.004 id=10 w=10 chamfer=0.2 shaft=s step=1 against=end',
+    'place p1 as a at=[0, 0, 0]',
+    'place p2 as b at=[50, 0, 0]',
+    'place p3 as c at=[100, 0, 0]',
+    'place p4 as d at=[150, 0, 0]',
+  ].join('\n'));
+  assert.equal(customCollision.ok, true, customCollision.ok ? '' : customCollision.errors.join('; '));
+  if (customCollision.ok) {
+    assert.equal(customCollision.doc.bearings?.rows.length, 4, 'expected 4 distinct custom bearing rows');
+    const ev = customCollision.evalResult ?? evaluateDoc(customCollision.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const rootKindOf = (nodeIdx: number): string | undefined => {
+        let cur = nodeIdx;
+        while (cur >= 0) {
+          const n = customCollision.doc.nodes[cur];
+          if (!n) return undefined;
+          if (n.kind === 'translate' || n.kind === 'rotate') {
+            cur = n.parent.node;
+            continue;
+          }
+          return n.kind;
+        }
+        return undefined;
+      };
+      const brgBodies = ev.bodies.filter((b) => rootKindOf(b.ref?.node ?? -1) === 'bearing');
+      assert.equal(brgBodies.length, 4);
+      // p1 chamfer=0.2 must have noticeably larger volume than p2 chamfer=2.0
+      assert.ok((brgBodies[0].volume ?? 0) - (brgBodies[1].volume ?? 0) > 50, 'chamfer=0.2 and chamfer=2.0 rows collided');
+      // p4 od=30.004 must have larger volume than p3 od=30.001
+      assert.ok((brgBodies[3].volume ?? 0) > (brgBodies[2].volume ?? 0), 'sub-0.01 mm OD bearing rows collided');
+    }
+  }
+
+  // (c) Custom bearing decompile round-trip preserves chamfer & exact volume
+  const customRtSrc = [
+    'shaft s steps=[[10, 20], [16, 12]]',
+    'bearing brg od=30 id=10 w=10 chamfer=2 shaft=s step=1 against=end',
+  ].join('\n');
+  const customOrig = compileBarocad(customRtSrc);
+  assert.equal(customOrig.ok, true, customOrig.ok ? '' : customOrig.errors.join('; '));
+  if (customOrig.ok) {
+    const decomp = decompileStudioDocToBarocad(customOrig.doc);
+    assert.match(decomp, /chamfer=2\b/);
+    const recompiled = compileBarocad(decomp);
+    assert.equal(recompiled.ok, true, recompiled.ok ? '' : recompiled.errors.join('; '));
+    if (recompiled.ok && customOrig.evalResult?.ok && recompiled.evalResult?.ok) {
+      const v0 = customOrig.evalResult.bodies[1].volume ?? 0;
+      const v1 = recompiled.evalResult.bodies[1].volume ?? 0;
+      assert.ok(Math.abs(v0 - v1) < 1e-3, `custom bearing round-trip volume drift: ${v0} vs ${v1}`);
+    }
+  }
+
+  // (d) Nested comma expressions inside shaft steps (splitTopLevelCommas)
+  const exprShaft = compileBarocad('shaft s steps=[[min(10, 12), 20], [16, 15]]');
+  assert.equal(exprShaft.ok, true, exprShaft.ok ? '' : exprShaft.errors.join('; '));
+  if (exprShaft.ok) {
+    assert.equal(exprShaft.evaluatedBodyCount, 1);
+  }
 });

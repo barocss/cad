@@ -718,3 +718,30 @@ export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, num
   }
   return clone as ModelNode;
 }
+
+export function collectBearingsForNodes<T extends { readonly id: string }>(
+  targetNodes: readonly ModelNode[],
+  bearingRows?: ReadonlyMap<string, T> | readonly T[],
+): { version: 1; rows: T[] } | undefined {
+  if (!bearingRows) return undefined;
+  const ids = new Set<string>();
+  for (const n of targetNodes) {
+    if (n.kind === 'bearing') ids.add(n.row);
+  }
+  if (ids.size === 0) return undefined;
+  const rows: T[] = [];
+  if (Array.isArray(bearingRows)) {
+    for (const row of bearingRows as readonly T[]) {
+      if (ids.has(row.id)) rows.push(row);
+    }
+  } else {
+    const mapRows = bearingRows as ReadonlyMap<string, T>;
+    for (const id of ids) {
+      const row = mapRows.get(id);
+      if (row) rows.push(row);
+    }
+  }
+  if (rows.length === 0) return undefined;
+  rows.sort((a, b) => a.id.localeCompare(b.id));
+  return { version: 1, rows };
+}

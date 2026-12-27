@@ -1349,6 +1349,7 @@ test('Wave 1 mechanical elements validation: duplicate IDs, dimensions, bounds, 
     // Bounds & required fields
     ['bearing b code="9999"', /Unknown ISO bearing code/],
     ['bearing b code="608" od=30', /cannot be combined/],
+    ['bearing b code="608" chamfer=0.5', /cannot be combined/],
     ['bearing b od=10 id=20 w=8', /0 < id < od/],
     ['bearing b code="608" step=1', /step\/against require shaft=/],
     ['shaft s steps=[[10, 20], [10, 20]]', /identical diameter/],
