@@ -44,6 +44,24 @@ export function transformFacetPatch(f: FacetPatch, m: readonly number[], t: read
   }
   return { ...f, positions: out, bounds: boundsOf(out) };
 }
+export function addTetIntegrals(
+  I: ArrayLike<number> & { [k: number]: number },
+  sign: 1 | -1,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): void {
+  const D = sign * (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx));
+  const sx = ax + bx + cx, sy = ay + by + cy, sz = az + bz + cz, d120 = D / 120;
+  I[0] += D / 6; I[1] += D / 24 * sx; I[2] += D / 24 * sy; I[3] += D / 24 * sz;
+  I[4] += d120 * (ax * ax + bx * bx + cx * cx + sx * sx);
+  I[5] += d120 * (ay * ay + by * by + cy * cy + sy * sy);
+  I[6] += d120 * (az * az + bz * bz + cz * cz + sz * sz);
+  I[7] += d120 * (ax * ay + bx * by + cx * cy + sx * sy);
+  I[8] += d120 * (ax * az + bx * bz + cx * cz + sx * sz);
+  I[9] += d120 * (ay * az + by * bz + cy * cz + sy * sz);
+}
+
 /**
  * Adds the patch's part of the ten volume integrals [V, ∫x, ∫y, ∫z, ∫x², ∫y², ∫z², ∫xy, ∫xz, ∫yz] (positions
  * taken about `o`), by tetrahedra from `o` over its triangles (divergence theorem: exact for facets), with the
@@ -54,11 +72,7 @@ export function facetIntegrals(f: FacetPatch, sign: 1 | -1, o: readonly number[]
   for (let t = 0; t < X.length; t += 3) {
     const a = 3 * X[t], b = 3 * X[t + 1], c = 3 * X[t + 2];
     const ax = P[a] - ox, ay = P[a + 1] - oy, az = P[a + 2] - oz, bx = P[b] - ox, by = P[b + 1] - oy, bz = P[b + 2] - oz, cx = P[c] - ox, cy = P[c + 1] - oy, cz = P[c + 2] - oz;
-    const D = sign * (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx));
-    const sx = ax + bx + cx, sy = ay + by + cy, sz = az + bz + cz;
-    I[0] += D / 6; I[1] += D / 24 * sx; I[2] += D / 24 * sy; I[3] += D / 24 * sz;
-    I[4] += D / 120 * (ax * ax + bx * bx + cx * cx + sx * sx); I[5] += D / 120 * (ay * ay + by * by + cy * cy + sy * sy); I[6] += D / 120 * (az * az + bz * bz + cz * cz + sz * sz);
-    I[7] += D / 120 * (ax * ay + bx * by + cx * cy + sx * sy); I[8] += D / 120 * (ax * az + bx * bz + cx * cz + sx * sz); I[9] += D / 120 * (ay * az + by * bz + cy * cz + sy * sz);
+    addTetIntegrals(I, sign, ax, ay, az, bx, by, bz, cx, cy, cz);
     if (I.length > 10) { const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az; I[10] += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2; }
   }
 }

@@ -2338,16 +2338,7 @@ interface BrepBox3 {
 }
 
 function brepBoundingBox(brep: Brep): BrepBox3 {
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let i = 0; i < brep.vertices.length; i++) {
-    const p = brep.vertices[i].point;
-    if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
-    if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
-    if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
-  }
-  if (!Number.isFinite(minX)) return { min: [0, 0, 0], max: [1, 1, 1] };
-  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+  return brepBoundingBoxOfMany([brep]);
 }
 
 function brepBoundingBoxOfMany(breps: readonly Brep[]): BrepBox3 {

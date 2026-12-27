@@ -10,7 +10,7 @@ import { type Brep, type BrepEdge, type BrepFace, type BrepVertex, brepMaps } fr
 import { canonicalFrame, readFaceGeometry } from '../brep/analytic-surface.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import type { Point, Surface } from '../types.js';
-import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
+import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export const ConstructionPlaneDiagnosticCode = Object.freeze({
   TANGENT_PLANE_SURFACE: 'TANGENT_PLANE_SURFACE',
@@ -42,6 +42,10 @@ export class ConstructionPlaneError extends KernelError {
     this.code = code;
     this.details = { diagnosticCode: code };
   }
+}
+
+function throwCP(code: ConstructionPlaneDiagnosticCode, message: string): never {
+  throw new ConstructionPlaneError(code, message);
 }
 
 export interface ConstructionPlaneFrame {
@@ -143,7 +147,7 @@ const DEFAULT_TOL = 1e-6;
 
 function assertFinitePoint(p: unknown, label: string): Point {
   if (!Array.isArray(p) || p.length !== 3 || !p.every(v => isFiniteNum(v))) {
-    throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${label} must be a finite [x, y, z] point.`);
+    throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${label} must be a finite [x, y, z] point.`);
   }
   return clone3(p);
 }
@@ -152,7 +156,7 @@ function assertFiniteUnit(v: unknown, label: string, code: ConstructionPlaneDiag
   const p = assertFinitePoint(v, label);
   const l = len(p);
   if (l <= 1e-12) {
-    throw new ConstructionPlaneError(code, `[${code}] ${label} must be non-zero.`);
+    throwCP(code, `[${code}] ${label} must be non-zero.`);
   }
   return div3(p, l);
 }
@@ -161,7 +165,7 @@ function assertFiniteUnit(v: unknown, label: string, code: ConstructionPlaneDiag
 export function buildOrthonormalPlaneFrame(origin: Point, normal: Point, preferredX?: Point): ConstructionPlaneFrame {
   const nLen = len(normal);
   if (!Number.isFinite(nLen) || nLen <= 1e-12) {
-    throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Plane normal must be non-zero.');
+    throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Plane normal must be non-zero.');
   }
   const n = div3(normal, nLen);
 
@@ -190,20 +194,20 @@ export function buildOrthonormalPlaneFrame(origin: Point, normal: Point, preferr
 
 export function resolveBrepFacesByNames(brep: Brep, faceNames: readonly string[], role: string): BrepFace[] {
   if (!Array.isArray(faceNames) || faceNames.length === 0) {
-    throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: at least one face name is required.`);
+    throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: at least one face name is required.`);
   }
   const found: BrepFace[] = [];
   const seen = new Set<string>();
   for (const name of faceNames) {
     if (typeof name !== 'string' || !name) {
-      throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: face name must be a non-empty string.`);
+      throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: face name must be a non-empty string.`);
     }
     let matches = brep.faces.filter(f => f.name === name || f.id === name);
     if (matches.length === 0) {
       matches = brep.faces.filter(f => f.name !== undefined && f.name.split('#')[0] === name);
     }
     if (matches.length === 0) {
-      throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: face '${name}' was not found.`);
+      throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: face '${name}' was not found.`);
     }
     for (const face of matches) {
       if (!seen.has(face.id)) {
@@ -217,14 +221,14 @@ export function resolveBrepFacesByNames(brep: Brep, faceNames: readonly string[]
 
 export function resolveBrepEdgeByName(brep: Brep, edgeName: string, role: string): BrepEdge {
   if (typeof edgeName !== 'string' || !edgeName) {
-    throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: edge name must be a non-empty string.`);
+    throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: edge name must be a non-empty string.`);
   }
   let matches = brep.edges.filter(e => e.name === edgeName || e.id === edgeName);
   if (matches.length === 0) {
     matches = brep.edges.filter(e => e.name !== undefined && e.name.split('#')[0] === edgeName);
   }
   if (matches.length !== 1) {
-    throw new ConstructionPlaneError(
+    throwCP(
       ConstructionPlaneDiagnosticCode.PLANE_AT_ANGLE_AXIS,
       matches.length > 1 ? `[PLANE_AT_ANGLE_AXIS] ${role}: edge '${edgeName}' is ambiguous.` : `[PLANE_AT_ANGLE_AXIS] ${role}: edge '${edgeName}' was not found.`,
     );
@@ -234,11 +238,11 @@ export function resolveBrepEdgeByName(brep: Brep, edgeName: string, role: string
 
 export function resolveBrepVertexById(brep: Brep, vertexId: string, role: string): BrepVertex {
   if (typeof vertexId !== 'string' || !vertexId) {
-    throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: vertex id must be a non-empty string.`);
+    throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: vertex id must be a non-empty string.`);
   }
   const match = brep.vertices.find(v => v.id === vertexId);
   if (!match) {
-    throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: vertex '${vertexId}' was not found.`);
+    throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, `[INVALID_INPUT] ${role}: vertex '${vertexId}' was not found.`);
   }
   return match;
 }
@@ -385,14 +389,14 @@ export function extractCurvedSurfaceCarrier(
         });
         continue;
       }
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.TANGENT_PLANE_SURFACE,
         `[TANGENT_PLANE_SURFACE] Tangent plane requires a cylindrical, conical, or spherical face; '${face.name ?? face.id}' is ${analytic.kind}.`,
       );
     }
 
     if (face.surface.kind === 'facets') {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.TANGENT_PLANE_SURFACE,
         `[TANGENT_PLANE_SURFACE] Tangent plane does not support facet face '${face.name ?? face.id}'.`,
       );
@@ -412,7 +416,7 @@ export function extractCurvedSurfaceCarrier(
       continue;
     }
     if (geom.kind === 'plane') {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.TANGENT_PLANE_SURFACE,
         `[TANGENT_PLANE_SURFACE] Tangent plane requires a cylindrical, conical, or spherical face; '${face.name ?? face.id}' is planar.`,
       );
@@ -420,7 +424,7 @@ export function extractCurvedSurfaceCarrier(
 
     const rev = revolutionOf(face.surface, Math.max(1000, toleranceMm * 1e6));
     if (!rev) {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.TANGENT_PLANE_SURFACE,
         `[TANGENT_PLANE_SURFACE] Tangent plane requires an analytic cylinder, cone, or sphere face; '${face.name ?? face.id}' is not supported.`,
       );
@@ -439,7 +443,7 @@ export function extractCurvedSurfaceCarrier(
       const dr = Math.abs(p1[0] - p0[0]);
       const dz = Math.abs(p1[1] - p0[1]);
       if (dz <= toleranceMm) {
-        throw new ConstructionPlaneError(
+        throwCP(
           ConstructionPlaneDiagnosticCode.TANGENT_PLANE_SURFACE,
           `[TANGENT_PLANE_SURFACE] Tangent plane requires a cylindrical, conical, or spherical face; '${face.name ?? face.id}' is planar.`,
         );
@@ -495,7 +499,7 @@ export function extractCurvedSurfaceCarrier(
       continue;
     }
 
-    throw new ConstructionPlaneError(
+    throwCP(
       ConstructionPlaneDiagnosticCode.TANGENT_PLANE_SURFACE,
       `[TANGENT_PLANE_SURFACE] Tangent plane requires a cylindrical, conical, or spherical face; '${face.name ?? face.id}' is not supported.`,
     );
@@ -504,7 +508,7 @@ export function extractCurvedSurfaceCarrier(
   const base = carriers[0];
   for (let i = 1; i < carriers.length; i++) {
     if (!carrierMatches(base, carriers[i], toleranceMm)) {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.TANGENT_PLANE_SURFACE,
         '[TANGENT_PLANE_SURFACE] Tangent plane faces must belong to the same cylindrical, conical, or spherical carrier surface.',
       );
@@ -545,7 +549,7 @@ export function extractPlanarSupport(
       const geom = readFaceGeometry(face, toleranceMm);
       if (geom.kind !== 'plane') {
         const tag = errorCode === ConstructionPlaneDiagnosticCode.MIDPLANE_NOT_PLANAR ? '[MIDPLANE_NOT_PLANAR]' : `[${errorCode}]`;
-        throw new ConstructionPlaneError(errorCode, `${tag} Face '${face.name ?? face.id}' is not planar.`);
+        throwCP(errorCode, `${tag} Face '${face.name ?? face.id}' is not planar.`);
       }
       fOrigin = geom.o;
       fNormal = unit(geom.n);
@@ -556,7 +560,7 @@ export function extractPlanarSupport(
     } else {
       if (len(cross(baseNormal, fNormal)) > 1e-5 || Math.abs(dotSub(fOrigin, baseOrigin, baseNormal)) > Math.max(toleranceMm * 100, 1e-4)) {
         const tag = errorCode === ConstructionPlaneDiagnosticCode.MIDPLANE_NOT_PLANAR ? '[MIDPLANE_NOT_PLANAR]' : `[${errorCode}]`;
-        throw new ConstructionPlaneError(errorCode, `${tag} Referenced planar face pieces are not coplanar.`);
+        throwCP(errorCode, `${tag} Referenced planar face pieces are not coplanar.`);
       }
     }
     pts.push(...collectFaceSamplePoints(brep, face));
@@ -582,7 +586,7 @@ export function extractAxisLineFromEdge(edge: BrepEdge, toleranceMm = DEFAULT_TO
   const chord = sub(p1, p0);
   const chordLen = len(chord);
   if (chordLen <= toleranceMm) {
-    throw new ConstructionPlaneError(
+    throwCP(
       ConstructionPlaneDiagnosticCode.PLANE_AT_ANGLE_AXIS,
       `[PLANE_AT_ANGLE_AXIS] Edge '${edge.name ?? edge.id}' is closed or degenerate and cannot define a rotation axis.`,
     );
@@ -595,7 +599,7 @@ export function extractAxisLineFromEdge(edge: BrepEdge, toleranceMm = DEFAULT_TO
     const pt = evaluateCurve(curve, t);
     const perp = len(cross(sub(pt, p0), direction));
     if (perp > devTol) {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.PLANE_AT_ANGLE_AXIS,
         `[PLANE_AT_ANGLE_AXIS] Edge '${edge.name ?? edge.id}' is curved; plane at angle requires a linear edge.`,
       );
@@ -617,7 +621,7 @@ export function evaluateTangentPlane(
   const hasParallel = options.parallelPlane !== undefined;
   const hasAngle = options.angle !== undefined || options.elevation !== undefined;
   if ([hasRefPoint, hasParallel, hasAngle].filter(Boolean).length > 1) {
-    throw new ConstructionPlaneError(
+    throwCP(
       ConstructionPlaneDiagnosticCode.INVALID_INPUT,
       '[INVALID_INPUT] Tangent plane accepts at most one of angle/elevation, referencePoint, or parallelPlane.',
     );
@@ -634,7 +638,7 @@ export function evaluateTangentPlane(
     if (hasParallel) {
       const nRef = assertFiniteUnit(options.parallelPlane!.normal, 'parallelPlane.normal', ConstructionPlaneDiagnosticCode.INVALID_INPUT);
       if (Math.abs(dot(nRef, a)) > 1e-5) {
-        throw new ConstructionPlaneError(
+        throwCP(
           ConstructionPlaneDiagnosticCode.TANGENT_PLANE_NOT_PARALLEL,
           '[TANGENT_PLANE_NOT_PARALLEL] Parallel reference plane normal must be perpendicular to the cylinder axis.',
         );
@@ -652,7 +656,7 @@ export function evaluateTangentPlane(
       const qRad = subScaled(rel, a, qAx);
       const d = len(qRad);
       if (d < r - tol) {
-        throw new ConstructionPlaneError(
+        throwCP(
           ConstructionPlaneDiagnosticCode.TANGENT_PLANE_NO_SOLUTION,
           '[TANGENT_PLANE_NO_SOLUTION] Reference point lies strictly inside the cylinder; no tangent plane passes through it.',
         );
@@ -674,7 +678,7 @@ export function evaluateTangentPlane(
     } else {
       const theta = options.angle ?? 0;
       if (typeof theta !== 'number' || !Number.isFinite(theta)) {
-        throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Tangent plane angle must be finite.');
+        throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Tangent plane angle must be finite.');
       }
       u = unit(addScaled(scale(e1, Math.cos(theta)), e2, Math.sin(theta)));
       contact = addScaled(addScaled(c, a, sMid), u, r);
@@ -704,7 +708,7 @@ export function evaluateTangentPlane(
     if (hasParallel) {
       const nRef = assertFiniteUnit(options.parallelPlane!.normal, 'parallelPlane.normal', ConstructionPlaneDiagnosticCode.INVALID_INPUT);
       if (Math.abs(Math.abs(dot(nRef, a)) - sa) > 1e-5) {
-        throw new ConstructionPlaneError(
+        throwCP(
           ConstructionPlaneDiagnosticCode.TANGENT_PLANE_NOT_PARALLEL,
           '[TANGENT_PLANE_NOT_PARALLEL] Parallel reference plane does not match the cone half-angle.',
         );
@@ -725,13 +729,13 @@ export function evaluateTangentPlane(
       const d = len(qRad);
       const rCone = r0 + dotSub(q, c, a) * ta;
       if (d <= tol && Math.abs(rCone) <= tol) {
-        throw new ConstructionPlaneError(
+        throwCP(
           ConstructionPlaneDiagnosticCode.TANGENT_PLANE_NO_SOLUTION,
           '[TANGENT_PLANE_NO_SOLUTION] Reference point coincides with the cone apex; tangent plane is ambiguous.',
         );
       }
       if (d < Math.abs(rCone) - tol) {
-        throw new ConstructionPlaneError(
+        throwCP(
           ConstructionPlaneDiagnosticCode.TANGENT_PLANE_NO_SOLUTION,
           '[TANGENT_PLANE_NO_SOLUTION] Reference point lies strictly inside the cone; no tangent plane passes through it.',
         );
@@ -753,7 +757,7 @@ export function evaluateTangentPlane(
     } else {
       const theta = options.angle ?? 0;
       if (typeof theta !== 'number' || !Number.isFinite(theta)) {
-        throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Tangent plane angle must be finite.');
+        throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Tangent plane angle must be finite.');
       }
       u = unit(addScaled(scale(e1, Math.cos(theta)), e2, Math.sin(theta)));
       contact = addScaled(addScaled(c, a, sMid), u, rMid);
@@ -785,7 +789,7 @@ export function evaluateTangentPlane(
     const rel = sub(q, center);
     const d = len(rel);
     if (d < r - tol) {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.TANGENT_PLANE_NO_SOLUTION,
         '[TANGENT_PLANE_NO_SOLUTION] Reference point lies strictly inside the sphere; no tangent plane passes through it.',
       );
@@ -809,7 +813,7 @@ export function evaluateTangentPlane(
     const theta = options.angle ?? 0;
     const elev = options.elevation ?? 0;
     if (typeof theta !== 'number' || !Number.isFinite(theta) || typeof elev !== 'number' || !Number.isFinite(elev)) {
-      throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Sphere tangent plane angles must be finite.');
+      throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Sphere tangent plane angles must be finite.');
     }
     const ce = Math.cos(elev);
     const se = Math.sin(elev);
@@ -829,7 +833,7 @@ export function evaluatePlaneAtAngle(options: PlaneAtAngleOptions): PlaneAtAngle
   const origin = assertFinitePoint(options.axis.origin, 'axis.origin');
   const k = assertFiniteUnit(options.axis.direction, 'axis.direction', ConstructionPlaneDiagnosticCode.PLANE_AT_ANGLE_AXIS);
   if (typeof options.angle !== 'number' || !Number.isFinite(options.angle)) {
-    throw new ConstructionPlaneError(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Plane at angle: angle must be finite.');
+    throwCP(ConstructionPlaneDiagnosticCode.INVALID_INPUT, '[INVALID_INPUT] Plane at angle: angle must be finite.');
   }
 
   let baseNormal: Point;
@@ -838,7 +842,7 @@ export function evaluatePlaneAtAngle(options: PlaneAtAngleOptions): PlaneAtAngle
     const nProj = reject3(nRef, k);
     const projLen = len(nProj);
     if (projLen <= 1e-5) {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.PLANE_AT_ANGLE_PERPENDICULAR,
         '[PLANE_AT_ANGLE_PERPENDICULAR] Reference plane cannot be perpendicular to the rotation axis.',
       );
@@ -869,7 +873,7 @@ export function evaluateThreePointPlane(options: ThreePointPlaneOptions): ThreeP
   const p2 = assertFinitePoint(options.points[2], 'points[2]');
 
   if (dist(p0, p1) <= tol || dist(p1, p2) <= tol || dist(p2, p0) <= tol) {
-    throw new ConstructionPlaneError(
+    throwCP(
       ConstructionPlaneDiagnosticCode.THREE_POINT_PLANE_COINCIDENT,
       '[THREE_POINT_PLANE_COINCIDENT] Three-point plane requires three distinct points.',
     );
@@ -883,7 +887,7 @@ export function evaluateThreePointPlane(options: ThreePointPlaneOptions): ThreeP
   const area2 = len(nRaw);
   const altitude = area2 / maxEdge;
   if (altitude <= tol) {
-    throw new ConstructionPlaneError(
+    throwCP(
       ConstructionPlaneDiagnosticCode.THREE_POINT_PLANE_COLLINEAR,
       '[THREE_POINT_PLANE_COLLINEAR] Three points are collinear and do not define a unique plane.',
     );
@@ -923,13 +927,13 @@ export function evaluateMidplane(options: MidplaneOptions): MidplaneResult {
     const uAvg = unit(add(n1, n2));
     const sep = Math.abs(dot(deltaP, uAvg));
     if (sep <= tol) {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.MIDPLANE_COINCIDENT,
         '[MIDPLANE_COINCIDENT] Selected planes are coincident and have no unique midplane.',
       );
     }
     if (options.alternate) {
-      throw new ConstructionPlaneError(
+      throwCP(
         ConstructionPlaneDiagnosticCode.INVALID_INPUT,
         '[INVALID_INPUT] Alternate bisector requires non-parallel planes.',
       );
@@ -994,7 +998,7 @@ export function evaluateOffsetPlane(options: OffsetPlaneOptions): OffsetPlaneRes
   const p0 = assertFinitePoint(options.source.origin, 'source.origin');
   const n0 = assertFiniteUnit(options.source.normal, 'source.normal', ConstructionPlaneDiagnosticCode.INVALID_INPUT);
   if (!Number.isFinite(options.offset)) {
-    throw new ConstructionPlaneError(
+    throwCP(
       ConstructionPlaneDiagnosticCode.INVALID_INPUT,
       '[INVALID_INPUT] Offset distance must be finite.',
     );
