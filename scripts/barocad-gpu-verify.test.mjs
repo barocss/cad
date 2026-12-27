@@ -11,6 +11,11 @@ import {
   hexToRgb,
   parseCliArgs,
 } from './barocad-gpu-verify.mjs';
+import {
+  detectMotionSweepParams,
+  parseMotionFrames,
+  rewriteBarocadParamValues,
+} from './barocad-motion-verify.mjs';
 
 const SCRIPT_PATH = resolve(fileURLToPath(new URL('./barocad-gpu-verify.mjs', import.meta.url)));
 
@@ -179,6 +184,110 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
         }
         assert.notEqual(status, 0, `Expected non-zero exit for invalid ${envKey}`);
         assert.match(stderr, pattern);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('parses and validates --motion, --motion-frames (clamped 2..8), and --motion-view flags', () => {
+    const def = parseCliArgs(['part.barocad']);
+    assert.equal(def.motion, false);
+    assert.equal(def.motionFrames, 4);
+    assert.equal(def.motionView, 'iso');
+
+    const m = parseCliArgs(['part.barocad', '--motion', '--motion-frames', '6', '--motion-view', 'front']);
+    assert.equal(m.motion, true);
+    assert.equal(m.motionFrames, 6);
+    assert.equal(m.motionView, 'front');
+
+    assert.equal(parseMotionFrames('1'), 2);
+    assert.equal(parseMotionFrames('99'), 8);
+    assert.throws(() => parseMotionFrames('0'), /Invalid --motion-frames/);
+    assert.throws(() => parseMotionFrames('abc'), /Invalid --motion-frames/);
+    assert.throws(() => parseCliArgs(['a.barocad', '--motion-frames', '2.5']), /Invalid --motion-frames/);
+    assert.throws(() => parseCliArgs(['a.barocad', '--motion-view', 'diagonal']), /Unknown --motion-view/);
+  });
+
+  it('detects articulated params (Tier A/B/C) and rewrites defaults losslessly', () => {
+    const heloSrc = [
+      'param main_rotor_r = 144 [120..165] label="Main Rotor Radius"',
+      'param wing_half_span = 66 [54..78] label="Stub Wing Half Span"',
+      'param main_rotor_deg = 38 [-180..180] label="Main Rotor Angle Deg" # blade phase',
+      'param gun_pitch = -5 [-20..10] label="M230 Gun Pitch Deg"',
+    ].join('\n');
+    const sweptA = detectMotionSweepParams(heloSrc, { doc: { mates: [] } });
+    assert.deepEqual(sweptA.map((p) => p.name), ['main_rotor_deg', 'gun_pitch']);
+
+    const rewritten = rewriteBarocadParamValues(heloSrc, { main_rotor_deg: -60, gun_pitch: 5.5 });
+    assert.match(rewritten, /^param main_rotor_r = 144 \[120\.\.165\] label="Main Rotor Radius"$/m);
+    assert.match(rewritten, /^param main_rotor_deg = -60 \[-180\.\.180\] label="Main Rotor Angle Deg" # blade phase$/m);
+    assert.match(rewritten, /^param gun_pitch = 5\.5 \[-20\.\.10\] label="M230 Gun Pitch Deg"$/m);
+
+    const mateSrc = [
+      'param width = 20 [10..40]',
+      'param flap = 0 [0..90]',
+      'place door_part as door at=[0, 0, 0] rot=[0, flap, 0]',
+      'mate hinge revolute frame door axis=y at=[0, 0, 0] limits=[0, 90]',
+    ].join('\n');
+    const sweptB = detectMotionSweepParams(mateSrc, { doc: { mates: [{ kind: 'revolute', bodyB: 'door' }] } });
+    assert.deepEqual(sweptB.map((p) => p.name), ['flap']);
+
+    const simpleSrc = 'param span = 10 [10..30]\nbox b size=[span, 10, 10]\n';
+    const sweptC = detectMotionSweepParams(simpleSrc, { doc: { mates: [] } });
+    assert.deepEqual(sweptC.map((p) => p.name), ['span']);
+  });
+
+  it('runs --motion CPU-fallback sweep and reports new interference pairs + contact sheet', () => {
+    const motionModel = `
+param slide_pos = 0 [0..60] label="Slider Travel"
+material steel base="#94a3b8" metalness=0.8 roughness=0.25
+material warn_red base="#dc2626" metalness=0.15 roughness=0.35
+part rail_wall material=steel:
+  box wall size=[16, 40, 20] at=[30, 0, 10]
+part carriage material=warn_red:
+  box block size=[14, 14, 14] at=[slide_pos, 0, 10]
+`.trim();
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-motion-'));
+    try {
+      const inputPath = join(tmp, 'slider.barocad');
+      const outDir = join(tmp, 'out');
+      writeFileSync(inputPath, motionModel, 'utf8');
+
+      const stdout = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--motion', '--motion-frames', '4', '--motion-view', 'front', '--out', outDir, '--size', '256x192', '--backend', 'cpu', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      );
+
+      const report = JSON.parse(stdout.trim());
+      assert.equal(report.ok, true, `Expected ok=true, errors=${JSON.stringify(report.errors)}`);
+      assert.ok(report.motion, 'Expected motion telemetry in JSON output');
+      assert.equal(report.motion.frameCount, 4);
+      assert.equal(report.motion.view, 'front');
+      assert.deepEqual(report.motion.sweptParams, ['slide_pos']);
+      assert.equal(report.motion.frames.length, 4);
+      assert.ok(report.motion.contactSheetPath && existsSync(report.motion.contactSheetPath));
+
+      const sheetDecoded = decodePngToRgba(readFileSync(report.motion.contactSheetPath));
+      assert.ok(sheetDecoded.width >= 128 && sheetDecoded.height >= 128);
+
+      // Frame 0 (x=0) clear; Frame 1 (x=20) & Frame 2 (x=40) collide with wall at x=30±8; Frame 3 (x=60) clear!
+      assert.equal(report.motion.frames[0].interferenceCount, 0);
+      assert.equal(report.motion.frames[0].strokeClean, true);
+      assert.ok(report.motion.frames[1].interferenceCount >= 1);
+      assert.ok(report.motion.frames[1].newInterferencePairs.length >= 1);
+      assert.equal(report.motion.frames[1].strokeClean, false);
+      assert.ok(report.motion.frames[2].interferenceCount >= 1);
+      assert.equal(report.motion.frames[2].strokeClean, false);
+      assert.equal(report.motion.frames[3].interferenceCount, 0);
+      assert.equal(report.motion.frames[3].strokeClean, true);
+      assert.equal(report.motion.effectiveCleanStrokeRatio, 0.5);
+
+      for (const frame of report.motion.frames) {
+        assert.ok(frame.imagePath && existsSync(frame.imagePath), `Missing motion frame PNG: ${frame.imagePath}`);
+        assert.ok(frame.nonBackgroundRatio > 0.01, `Blank motion frame ${frame.index}`);
+        assert.equal(frame.manifoldOk, true);
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
