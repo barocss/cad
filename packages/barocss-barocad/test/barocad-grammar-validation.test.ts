@@ -1260,6 +1260,32 @@ box b1 size=[10,10,10] material=m1
   assert.equal(dupMat.ok, false);
   assert.match(dupMat.errors.join('\n'), /Duplicate material name "m1"/);
 
+  // Single material inside a part template placed multiple times (place & repeat 2) must remain valid
+  const partMatMultiPlace = compileBarocad(`
+part p1:
+  material pm base="#ff0000"
+  box b1 size=[10,10,10] material=pm
+place p1 as a at=[0,0,0]
+place p1 as b at=[20,0,0]
+repeat 2 linear step=[0,20,0]:
+  place p1
+`);
+  assert.equal(partMatMultiPlace.ok, true, partMatMultiPlace.ok ? '' : partMatMultiPlace.errors.join('; '));
+  if (partMatMultiPlace.ok) {
+    assert.equal(partMatMultiPlace.materials.filter((m) => m.name === 'pm').length, 1);
+  }
+
+  // Two distinct material lines with the same name inside a part template still fail
+  const dupPartMat = compileBarocad(`
+part p1:
+  material pm base="#ff0000"
+  material pm base="#00ff00"
+  box b1 size=[10,10,10] material=pm
+place p1 as a
+`);
+  assert.equal(dupPartMat.ok, false);
+  assert.match(dupPartMat.errors.join('\n'), /Duplicate material name "pm"/);
+
   const badColor = compileBarocad(`
 material m1 base="#gggggg"
 box b1 size=[10,10,10] material=m1
