@@ -12,6 +12,7 @@ import {
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
 import { tryDecompileSheetMetalNode } from './decompiler/sheetMetalEmitter.js';
+import { tryDecompileSurfaceOrSubdNode } from './decompiler/surfaceAndSubdEmitter.js';
 import {
   emitDecompiledChecks,
   emitDecompiledMaterialsAndRender,
@@ -103,6 +104,9 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       continue;
     }
     if (tryDecompileSheetMetalNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
+      continue;
+    }
+    if (tryDecompileSurfaceOrSubdNode(node, i, { nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
 

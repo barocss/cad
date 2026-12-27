@@ -1472,3 +1472,47 @@ test('Wave 4 flex_pipe validation: taut length < chord, kink min_bend_r, wall bo
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
 });
+
+test('Wave 5A surfaces & SubD validation: duplicate IDs/aliases, dimensions, bounds, closed/open sketch rules, and SubD steps=1|2 engine limit', () => {
+  const rejectedCases: readonly [string, RegExp][] = [
+    ['surface_extrude s depth=10', /surface_extrude requires syntax/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=0', /positive finite depth/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=10deg', /Dimension mismatch/i],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=10 draft=60', /-45\.\.45/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=10 draft=5mm', /Dimension mismatch/i],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=10 bogus=1', /Unknown|Unexpected|Unsupported|Invalid|not allowed/i],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=10\nsurface_extrude a from s1 depth=12', /Duplicate body identifier "a"/],
+    ['sketch s1 on xy:\n  path [[10,0],[15,10]]\nsurface_revolve r from s1 angle=400', /\(0, 360\]/],
+    ['sketch s1 on xy:\n  path [[10,0],[15,10]]\nsurface_revolve r from s1 angle=20mm', /Dimension mismatch/i],
+    ['sketch s1 on xy:\n  path [[10,0],[15,10]]\nsurface_revolve r from s1 axis=z', /does not align with sketch x or y axis/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_loft l from [s1]', /at least 2 sketch IDs/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_loft l from [s1, s1]', /Duplicate sketch "s1"/],
+    ['sketch s1 on xy at=[0,0,0]:\n  circle r=10\nsketch s2 on xy at=[0,0,20]:\n  circle r=8\nsurface_loft l from [s1, s2] closed=true', /at least 3 sketch IDs/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=20\nthicken a t=0', /positive finite thickness/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=20\nthicken a t=2deg', /Dimension mismatch/i],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=20\nthicken a t=2 dir=sideways', /Invalid thicken dir/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=20\nthicken a t=2 thickness=3', /not both/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=20\nbox b size=[5,5,5]\nthicken a t=2 as b', /Duplicate body identifier "b"/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=20\ncap a mode=wire', /Invalid cap mode/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_extrude a from s1 depth=20\nbox b size=[5,5,5]\ncap a as b', /Duplicate body identifier "b"/],
+    ['sketch p1 on xy:\n  path [[0,0],[10,0],[10,10]]\nsurface_patch p from p1', /must be a closed sketch/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_patch p from s1 continuity=G2', /Invalid surface_patch continuity/],
+    ['sketch s1 on xy:\n  circle r=10\nsurface_patch p from s1 bulge=2mm', /Dimension mismatch/i],
+    ['subd_box pod size=[10,10,0]', /3 positive finite lengths/],
+    ['subd_box pod size=[10deg,10,10]', /Dimension mismatch/i],
+    ['subd_box pod size=[10,10,10] divs=0', /integer in \[1\.\.6\]/],
+    ['subd_box pod size=[10,10,10] divs=7', /integer in \[1\.\.6\]/],
+    ['subd_box pod size=[10,10,10] divs=2.5', /integer in \[1\.\.6\]/],
+    ['subd_box pod size=[10,10,10] divs=2mm', /Dimension mismatch/i],
+    ['subd_box pod size=[10,10,10] level=0', /level must be 1 or 2/],
+    ['subd_box pod size=[10,10,10] level=3', /SubdNode\.steps supports 1 \| 2 only/],
+    ['subd_box pod size=[10,10,10] level=1 steps=2', /not both/],
+    ['subd_box pod size=[10,10,10]\nsubd_box pod size=[12,12,12]', /Duplicate body identifier "pod"/],
+  ];
+
+  for (const [src, re] of rejectedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+});
