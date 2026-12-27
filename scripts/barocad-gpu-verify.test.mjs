@@ -118,4 +118,70 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('emits backend="none" on compile failure even with --backend cpu', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-fail-'));
+    try {
+      const inputPath = join(tmp, 'broken.barocad');
+      const outDir = join(tmp, 'out');
+      writeFileSync(inputPath, 'box broken size=[10, 10]', 'utf8');
+      let stderr = '';
+      let stdout = '';
+      let exitCode = 0;
+      try {
+        stdout = execFileSync(
+          process.execPath,
+          [SCRIPT_PATH, inputPath, '--out', outDir, '--backend', 'cpu', '--json'],
+          { encoding: 'utf8', timeout: 60_000 },
+        );
+      } catch (err) {
+        exitCode = err.status ?? 1;
+        stdout = String(err.stdout ?? '');
+        stderr = String(err.stderr ?? '');
+      }
+      assert.equal(exitCode, 1, `Expected exit 1 on compile failure, stderr=${stderr}`);
+      const report = JSON.parse(stdout.trim());
+      assert.equal(report.ok, false);
+      assert.equal(report.backend, 'none');
+      assert.equal(report.renderMs, 0);
+      assert.ok(report.errors.length > 0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('fails clearly on explicit invalid CHROME or PW_DIR override instead of falling back', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-override-'));
+    try {
+      const inputPath = join(tmp, 'fixture.barocad');
+      const outDir = join(tmp, 'out');
+      writeFileSync(inputPath, SIMPLE_MODEL, 'utf8');
+
+      for (const [envKey, envVal, pattern] of [
+        ['CHROME', join(tmp, 'missing-chrome'), /Explicit CHROME override not found/],
+        ['PW_DIR', join(tmp, 'missing-pw-dir'), /Explicit PW_DIR override/],
+      ]) {
+        let stderr = '';
+        let status = 0;
+        try {
+          execFileSync(
+            process.execPath,
+            [SCRIPT_PATH, inputPath, '--out', outDir, '--backend', 'auto', '--json'],
+            {
+              encoding: 'utf8',
+              timeout: 60_000,
+              env: { ...process.env, [envKey]: envVal },
+            },
+          );
+        } catch (err) {
+          status = err.status ?? 1;
+          stderr = String(err.stderr ?? '');
+        }
+        assert.notEqual(status, 0, `Expected non-zero exit for invalid ${envKey}`);
+        assert.match(stderr, pattern);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

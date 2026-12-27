@@ -17,6 +17,16 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { build } from 'esbuild';
+import {
+  computeNonBackgroundRatio,
+  decodePngToRgba as decodePngBytesToRgba,
+  hexToRgb,
+} from './barocad-png-decode.mjs';
+
+export { computeNonBackgroundRatio, hexToRgb };
+export const decodePngToRgba = (pngBytes) => decodePngBytesToRgba(pngBytes, inflateSync);
+
+class ExplicitOverrideError extends Error {}
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
@@ -165,118 +175,6 @@ export function parseCliArgs(argv) {
   return args;
 }
 
-export function hexToRgb(hex) {
-  const cleaned = String(hex ?? '').trim().replace(/^#/, '');
-  if (/^[0-9a-f]{3}$/i.test(cleaned)) {
-    return [
-      parseInt(cleaned[0] + cleaned[0], 16),
-      parseInt(cleaned[1] + cleaned[1], 16),
-      parseInt(cleaned[2] + cleaned[2], 16),
-    ];
-  }
-  if (/^[0-9a-f]{6}$/i.test(cleaned)) {
-    return [
-      parseInt(cleaned.slice(0, 2), 16),
-      parseInt(cleaned.slice(2, 4), 16),
-      parseInt(cleaned.slice(4, 6), 16),
-    ];
-  }
-  return [14, 21, 34];
-}
-
-export function computeNonBackgroundRatio(rgba, bgRgb, tolerance = 8) {
-  const pixelCount = Math.floor(rgba.length / 4);
-  if (pixelCount <= 0) return 0;
-  let nonBg = 0;
-  for (let i = 0; i < pixelCount * 4; i += 4) {
-    const dr = Math.abs(rgba[i] - bgRgb[0]);
-    const dg = Math.abs(rgba[i + 1] - bgRgb[1]);
-    const db = Math.abs(rgba[i + 2] - bgRgb[2]);
-    if (dr > tolerance || dg > tolerance || db > tolerance) {
-      nonBg++;
-    }
-  }
-  return nonBg / pixelCount;
-}
-
-function paethPredictor(a, b, c) {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  if (pb <= pc) return b;
-  return c;
-}
-
-/** Pure-Node PNG decoder for 8-bit RGB/RGBA non-interlaced PNGs (used for CPU fallback coverage checks). */
-export function decodePngToRgba(pngBytes) {
-  const buf = Buffer.isBuffer(pngBytes) ? pngBytes : Buffer.from(pngBytes);
-  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
-  if (buf.length < 33 || !sig.every((b, i) => buf[i] === b)) {
-    throw new Error('Invalid PNG signature.');
-  }
-  let width = 0;
-  let height = 0;
-  let bitDepth = 0;
-  let colorType = 0;
-  const idatChunks = [];
-  let offset = 8;
-  while (offset + 8 <= buf.length) {
-    const len = buf.readUInt32BE(offset);
-    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + len;
-    if (dataEnd + 4 > buf.length) break;
-    const chunk = buf.subarray(dataStart, dataEnd);
-    if (type === 'IHDR') {
-      width = chunk.readUInt32BE(0);
-      height = chunk.readUInt32BE(4);
-      bitDepth = chunk[8];
-      colorType = chunk[9];
-    } else if (type === 'IDAT') {
-      idatChunks.push(chunk);
-    } else if (type === 'IEND') {
-      break;
-    }
-    offset = dataEnd + 4;
-  }
-  if (!width || !height || bitDepth !== 8 || (colorType !== 2 && colorType !== 6)) {
-    throw new Error(`Unsupported PNG format: ${width}x${height} bitDepth=${bitDepth} colorType=${colorType}`);
-  }
-  const bpp = colorType === 6 ? 4 : 3;
-  const stride = width * bpp;
-  const raw = inflateSync(Buffer.concat(idatChunks));
-  const recon = new Uint8Array(height * stride);
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (1 + stride)];
-    const srcStart = y * (1 + stride) + 1;
-    const dstStart = y * stride;
-    for (let x = 0; x < stride; x++) {
-      const val = raw[srcStart + x];
-      const a = x >= bpp ? recon[dstStart + x - bpp] : 0;
-      const b = y > 0 ? recon[dstStart - stride + x] : 0;
-      const c = y > 0 && x >= bpp ? recon[dstStart - stride + x - bpp] : 0;
-      let out = val;
-      if (filter === 1) out = (val + a) & 0xff;
-      else if (filter === 2) out = (val + b) & 0xff;
-      else if (filter === 3) out = (val + ((a + b) >> 1)) & 0xff;
-      else if (filter === 4) out = (val + paethPredictor(a, b, c)) & 0xff;
-      recon[dstStart + x] = out;
-    }
-  }
-  const rgba = new Uint8ClampedArray(width * height * 4);
-  for (let i = 0; i < width * height; i++) {
-    const s = i * bpp;
-    const d = i * 4;
-    rgba[d] = recon[s];
-    rgba[d + 1] = recon[s + 1];
-    rgba[d + 2] = recon[s + 2];
-    rgba[d + 3] = bpp === 4 ? recon[s + 3] : 255;
-  }
-  return { width, height, rgba };
-}
-
 function loadWorkspaceSourceMap() {
   const map = new Map();
   const pkgsDir = join(REPO_ROOT, 'packages');
@@ -374,7 +272,13 @@ async function loadGpuViewerBundle() {
 }
 
 function findChromeBinary() {
-  if (process.env.CHROME && existsSync(process.env.CHROME)) return process.env.CHROME;
+  if (process.env.CHROME !== undefined && process.env.CHROME.trim() !== '') {
+    const override = resolve(process.env.CHROME);
+    if (!existsSync(override)) {
+      throw new ExplicitOverrideError(`Explicit CHROME override not found: ${override}`);
+    }
+    return override;
+  }
   const cacheDirs = [
     join(homedir(), 'Library/Caches/ms-playwright'),
     join(homedir(), '.cache/ms-playwright'),
@@ -409,21 +313,29 @@ function findChromeBinary() {
 }
 
 function loadPlaywrightChromium() {
-  const pwCandidates = [
-    process.env.PW_DIR,
-    REPO_ROOT,
-    '/Users/user/github/barocss/office',
-    '/Users/user/github/barocss/cad-studio',
-  ].filter(Boolean);
-  for (const dir of pwCandidates) {
-    const pkgJson = join(dir, 'package.json');
-    if (!existsSync(pkgJson)) continue;
+  if (process.env.PW_DIR !== undefined && process.env.PW_DIR.trim() !== '') {
+    const overrideDir = resolve(process.env.PW_DIR);
+    const pkgJson = join(overrideDir, 'package.json');
+    if (!existsSync(pkgJson)) {
+      throw new ExplicitOverrideError(`Explicit PW_DIR override "${overrideDir}" does not contain package.json.`);
+    }
     try {
       const req = createRequire(pkgJson);
       const pw = req('playwright');
       if (pw?.chromium) return pw.chromium;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new ExplicitOverrideError(`Explicit PW_DIR override "${overrideDir}" failed to resolve "playwright": ${detail}`);
+    }
+    throw new ExplicitOverrideError(`Explicit PW_DIR override "${overrideDir}" resolved "playwright" without chromium export.`);
+  }
+  for (const base of [join(REPO_ROOT, 'package.json'), import.meta.url]) {
+    try {
+      const req = createRequire(base);
+      const pw = req('playwright');
+      if (pw?.chromium) return pw.chromium;
     } catch {
-      // Try next candidate directory.
+      // Standard resolution fallback.
     }
   }
   return null;
@@ -791,6 +703,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
     };
   } finally {
     if (browser) await browser.close();
+    server.closeAllConnections?.();
     await new Promise((resolveClose) => server.close(resolveClose));
   }
 }
@@ -870,7 +783,7 @@ export async function verifyAndRenderBarocad(options) {
     const report = {
       ok: false,
       input: absInput,
-      backend: options.backend === 'cpu' ? 'cpu-fallback' : 'none',
+      backend: 'none',
       fallbackReason: null,
       adapterInfo: null,
       compileMs,
@@ -935,10 +848,10 @@ export async function verifyAndRenderBarocad(options) {
       try {
         renderResult = await renderWithWebGpu(scenePayload, options.views, options.width, options.height, outDir);
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        if (options.backend === 'webgpu') {
+        if (err instanceof ExplicitOverrideError || options.backend === 'webgpu') {
           throw err;
         }
+        const reason = err instanceof Error ? err.message : String(err);
         renderResult = await renderWithCpuFallback(
           core,
           compiled,
