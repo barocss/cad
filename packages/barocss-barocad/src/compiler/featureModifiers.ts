@@ -115,7 +115,7 @@ export function tryEmitBodyModifierStatement(
       plane,
       keep,
     });
-    if (keep || id === targetId) target.consumed = true;
+    target.consumed = true;
     const finalIdx = ctx.applyTransforms(
       mirrorIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'mirror rot'),
@@ -455,7 +455,7 @@ export function tryEmitBodyModifierStatement(
       const rawStep = parseVec3(kv.step, env, [0, 0, 0], 'length', 'pattern step');
       let seedNodeIdx = target.nodeIdx;
       let step = rawStep;
-      if (separate) {
+      if (separate && !scope.instanceMirror) {
         seedNodeIdx = ctx.applyTransforms(seedNodeIdx, localRot, localAt);
         step = rotateEulerXYZ(step, localRot);
         seedNodeIdx = ctx.applyTransforms(seedNodeIdx, scope.instanceRot, scope.instanceAt);

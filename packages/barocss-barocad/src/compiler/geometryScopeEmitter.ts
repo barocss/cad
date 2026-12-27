@@ -7,6 +7,7 @@ import {
 } from '../expr.js';
 import type { BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
 import { containsAssemblyQuery, type DeferredAssemblyCheckSpec } from '../assemblyClearance.js';
+import { emitScopedBodyWithMirror } from './placeTransforms.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
 import { tryEmitFlexPipeStatement } from './flexPipeBuilders.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
@@ -941,19 +942,8 @@ export function emitGeometryLines(
       recordNodeBudgetError(state.errors, tailLineNo);
       return;
     }
-    const finalIdx = rec.instanceTransformed
-      ? rec.nodeIdx
-      : sliceCtx.applyTransforms(rec.nodeIdx, scope.instanceRot, scope.instanceAt, rec.side ?? 'solid');
-    const emittedSide = finalIdx !== rec.nodeIdx ? 'solid' : rec.side;
     const fullName = scope.prefix ? `${scope.prefix}.${childId}` : childId;
-    state.emittedBodies.set(fullName, {
-      nodeIdx: finalIdx,
-      rootIdx: rec.rootIdx,
-      ...(emittedSide ? { side: emittedSide } : {}),
-      color: rec.color,
-      material: rec.material,
-      ...(rec.partCount ? { partCount: rec.partCount } : {}),
-    });
+    emitScopedBodyWithMirror(fullName, rec, scope, sliceCtx, state.emittedBodies);
     if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
       recordNodeBudgetError(state.errors, tailLineNo);
       return;

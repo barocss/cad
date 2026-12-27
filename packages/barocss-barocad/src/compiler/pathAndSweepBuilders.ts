@@ -804,6 +804,11 @@ export function getUpstreamNodeRefs(node: ModelNode): number[] {
       if (typeof w === 'number') refs.push(w);
     }
   }
+  if (obj.kind === 'weld-bead' && obj.on && typeof obj.on === 'object') {
+    const on = obj.on as { gusset?: unknown; cap?: unknown };
+    if (typeof on.gusset === 'number') refs.push(on.gusset);
+    if (typeof on.cap === 'number') refs.push(on.cap);
+  }
   return refs;
 }
 
@@ -841,6 +846,14 @@ export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, num
   }
   if (Array.isArray(clone.wheels)) {
     clone.wheels = clone.wheels.map((w) => (typeof w === 'number' ? mapIdx(w) : w));
+  }
+  if (clone.kind === 'weld-bead' && clone.on && typeof clone.on === 'object') {
+    const on = clone.on as { gusset?: unknown; cap?: unknown };
+    if (typeof on.gusset === 'number') {
+      clone.on = { ...on, gusset: mapIdx(on.gusset) };
+    } else if (typeof on.cap === 'number') {
+      clone.on = { ...on, cap: mapIdx(on.cap) };
+    }
   }
   return clone as ModelNode;
 }

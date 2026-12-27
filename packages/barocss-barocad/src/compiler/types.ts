@@ -319,6 +319,12 @@ export interface PartTemplate {
   readonly bodyLines: SourceLine[];
 }
 
+export interface PlacePatternSpec {
+  readonly mode: 'linear' | 'circular';
+  readonly countRaw: string;
+  readonly kv: Record<string, string>;
+}
+
 export interface PlaceStatement {
   readonly lineNo: number;
   readonly partName: string;
@@ -327,6 +333,9 @@ export interface PlaceStatement {
   readonly rotRaw?: string;
   readonly color?: string;
   readonly materialName?: string;
+  readonly mirror?: 'xy' | 'xz' | 'yz';
+  readonly mirrorKeep?: boolean;
+  readonly pattern?: PlacePatternSpec;
 }
 
 export interface RepeatBlock {
@@ -434,6 +443,7 @@ export interface GeometryScopeSpec {
   readonly defaultMaterial?: BarocadMaterialDef;
   readonly instanceAt: [number, number, number];
   readonly instanceRot: [number, number, number];
+  readonly instanceMirror?: 'xy' | 'xz' | 'yz';
 }
 
 export interface SliceEvaluatorContext {

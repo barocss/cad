@@ -2037,3 +2037,49 @@ test('Wave 6D-2 Class-A surfacing validation refusals and non-finite/degenerate 
     if (!res.ok) assert.match(res.errors.join('\n'), re, src);
   }
 });
+
+test('Wave 6D-1 frame fasteners and place mirror/pattern validation refusals and prompt coverage', () => {
+  const frame2 = 'frame f path=[[0,0,0],[0,0,400],[300,0,400]] profile=rect size=[40,40] wall=3';
+  const frame1 = 'frame col path=[[0,0,0],[0,0,120]] profile=rect size=[40,40] wall=3';
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    [`${frame1}\nframe_base_plate bp on col w=2 len=90 t=8`, /w must be finite and >= 4/],
+    [`${frame1}\nframe_base_plate bp on col w=90 len=90 t=0.2`, /t must be finite and >= 0\.5/],
+    [`${frame1}\nframe_base_plate bp on col w=90 len=90 t=8 r=50`, /0 <= r <=/],
+    [`${frame1}\nframe_base_plate bp on col w=90 len=90 t=8 bolts=6-bolt`, /4-bolt \| 2-bolt \| none/],
+    [`${frame1}\nframe_base_plate bp on col w=90 len=90 t=8 bolt_d=12 margin=4`, /margin .* >= bolt_d\/2/],
+    [`${frame1}\nframe_base_plate bp on col w=90 len=90 t=8 angle=0/0`, /Division by zero|finite/],
+    [`${frame2}\nframe_base_plate bp on f w=90 len=90 t=8`, /requires member=/],
+    [`${frame2}\nframe_base_plate bp on f member=5 w=90 len=90 t=8`, /in \[0\.\.1\]/],
+    ['frame_corner_bracket cb leg_len=10 leg_h=40 w=36 t=6', /leg_len must be finite and >= 18/],
+    ['frame_corner_bracket cb leg_len=40 leg_h=40 w=20 t=6 gusset_t=9', /insufficient pocket/],
+    ['frame_corner_bracket cb leg_len=40 leg_h=40 w=36 t=6 style=center gusset_t=32', /insufficient clearance/],
+    ['frame_corner_bracket cb leg_len=40 leg_h=40 w=36 t=6 bolt_d=1', /0 or finite >= 2/],
+    ['frame_corner_bracket cb leg_len=40 leg_h=40 w=36 t=6 holes=3', /holes must be 1 or 2/],
+    ['frame_corner_bracket cb leg_len=40 leg_h=40 w=36 t=6 style=bad', /twin-side \| center \| none/],
+    [`${frame2}\nweld_bead wb on f member=0 end=start leg=0`, /leg must be finite and > 0/],
+    [`${frame2}\nweld_bead wb on f member=0 leg=3`, /both member=<idx> and end=/],
+    [`${frame2}\ngusset g on f point=1 legs=[60,60] t=4\nweld_bead wb on f member=0 end=start gusset=g leg=3`, /exactly one target/],
+    [`${frame2}\ngusset g on f point=1 legs=[60,60] t=4\nweld_bead wb on f gusset=g leg=3 inner=true`, /only valid on member endpoint/],
+    [`${frame2}\nend_cap cap on f member=0 end=start fit=over t=4\nweld_bead wb on f cap=cap leg=3`, /BEAD_KIND/],
+    ['frame f path=[[0,0,0],[0,0,600],[400,0,300],[0,0,300]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt\nweld_bead w1 on f member=1 end=end leg=3\nweld_bead w2 on f member=1 end=end leg=2 inner=true', /BEAD_SHARED_CONTEXT/],
+    ['part p:\n  box b size=[10,10,10]\nplace p mirror=ab', /expected xy \| xz \| yz/],
+    ['part p:\n  box b size=[10,10,10]\nplace p mirror_keep=false', /requires mirror=/],
+    ['part p:\n  box b size=[10,10,10]\nplace p pattern=linear(count=1, step=[10,0,0])', /between 2 and 128/],
+    ['part p:\n  box b size=[10,10,10]\nplace p pattern=linear(count=3, step=[0,0,0])', /non-zero step/],
+    ['part p:\n  box b size=[10,10,10]\nplace p pattern=circular(count=4, axis=w)', /expected x \| y \| z/],
+    ['part p:\n  box b size=[10,10,10]\nplace p pattern=circular(count=4, span=0)', /non-zero and in \[-360, 360\]/],
+    ['part p:\n  box b size=[10,10,10]\nplace p pattern=circular(count=4, span=180, angle=90)', /specify span or angle, not both/],
+    ['part p:\n  box b size=[10,10,10]\nrepeat 2 linear step=[20,0,0]:\n  place p pattern=linear(count=2, step=[0,20,0])', /cannot be nested inside a repeat/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+  for (const kw of ['frame_base_plate', 'frame_corner_bracket', 'weld_bead']) {
+    assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
+  }
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('mirror=xy|xz|yz'), true);
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('pattern=linear('), true);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+});

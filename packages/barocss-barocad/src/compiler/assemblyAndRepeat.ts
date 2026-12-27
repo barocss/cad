@@ -2,7 +2,6 @@ import type { BarocadInstanceSpec, BarocadMaterialDef } from '../types.js';
 import {
   assertAllowedKvKeys,
   collectPlacedPartNames,
-  composeAffine,
   diagnoseStatementIdentifierError,
   eulerXYZToMat3,
   evalAngleExpr,
@@ -20,6 +19,15 @@ import {
   type NestedPlacementEntry,
   type NestedRepeatBlock,
 } from './parseHelpers.js';
+import {
+  composeReflectedAffine,
+  expandPlaceStatement,
+  parsePlaceMirrorOptions,
+  parsePlacePatternOpt,
+  reflectEulerXYZ,
+  reflectVec3,
+  type MirrorPlane,
+} from './placeTransforms.js';
 import type {
   GeometryScopeSpec,
   PartTemplate,
@@ -36,7 +44,7 @@ export const MAX_SUBASSEMBLY_DEPTH = 8;
 export const MAX_REPEAT_NESTING_DEPTH = 3;
 
 const VALID_TEMPLATE_KEYS: ReadonlySet<string> = new Set(['color', 'material', 'at', 'rot']);
-const VALID_PLACE_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'color', 'material']);
+const VALID_PLACE_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'color', 'material', 'mirror', 'mirror_keep', 'pattern']);
 
 class AssemblyBudgetError extends Error {
   constructor(message: string) {
@@ -114,6 +122,8 @@ export function partitionBarocadSourceLines(
     const [, partName, alias, rest] = m;
     const kv = rest ? parseKvArgs(rest) : {};
     assertAllowedKvKeys(kv, VALID_PLACE_KEYS, 'place');
+    const { mirror, mirrorKeep } = parsePlaceMirrorOptions(kv);
+    const pattern = parsePlacePatternOpt(kv.pattern);
     return {
       lineNo,
       partName,
@@ -122,6 +132,8 @@ export function partitionBarocadSourceLines(
       rotRaw: kv.rot,
       color: parseColor(kv.color),
       materialName: parseIdent(kv.material),
+      ...(mirror ? { mirror, mirrorKeep } : {}),
+      ...(pattern ? { pattern } : {}),
     };
   };
 
@@ -190,6 +202,7 @@ export function partitionBarocadSourceLines(
         }
         const pl = parsePlaceLine(lineNo, text);
         if (pl) {
+          if (pl.pattern) throw new Error('place pattern= cannot be nested inside a repeat block');
           activeTopRepeat.block.places.push(pl);
           activeTopRepeat.block.children!.push({ kind: 'place', ...pl });
         } else {
@@ -229,6 +242,7 @@ export function partitionBarocadSourceLines(
           }
           const pl = parsePlaceLine(lineNo, text);
           if (pl) {
+            if (pl.pattern) throw new Error('place pattern= cannot be nested inside a repeat block');
             activeSubRepeat.block.places.push(pl);
             activeSubRepeat.block.children!.push({ kind: 'place', ...pl });
           } else {
@@ -453,6 +467,8 @@ interface UnrolledPlacement {
   readonly instanceId: string;
   readonly at: [number, number, number];
   readonly rot: [number, number, number];
+  readonly mirror?: MirrorPlane;
+  readonly mirrorKeep?: boolean;
   readonly color?: string;
   readonly materialName?: string;
 }
@@ -677,19 +693,19 @@ export function instantiateAssemblyAndRepeats(
         const suffix = s.indices.map((k, pos) => (pos === 0 ? baseOffset + k + 1 : k + 1)).join('_');
         instanceId = `${baseName}_${suffix}`;
       }
-      if (usedInstanceIds.has(instanceId)) {
-        throw new Error(`Duplicate placement instance ID "${instanceId}"`);
+      const pushUnrolled = (id: string, at: [number, number, number], rot: [number, number, number], mirror?: MirrorPlane): void => {
+        if (usedInstanceIds.has(id)) throw new Error(`Duplicate placement instance ID "${id}"`);
+        usedInstanceIds.add(id);
+        out.push({ lineNo: pl.lineNo, partName: pl.partName, instanceId: id, at, rot, ...(mirror ? { mirror } : {}), color: pl.color, materialName: pl.materialName });
+      };
+      if (!pl.mirror) {
+        pushUnrolled(instanceId, s.at, s.rot);
+      } else if (pl.mirrorKeep === false) {
+        pushUnrolled(instanceId, reflectVec3(s.at, pl.mirror), reflectEulerXYZ(s.rot, pl.mirror), pl.mirror);
+      } else {
+        pushUnrolled(instanceId, s.at, s.rot);
+        pushUnrolled(`${instanceId}_mirror`, reflectVec3(s.at, pl.mirror), reflectEulerXYZ(s.rot, pl.mirror), pl.mirror);
       }
-      usedInstanceIds.add(instanceId);
-      out.push({
-        lineNo: pl.lineNo,
-        partName: pl.partName,
-        instanceId,
-        at: s.at,
-        rot: s.rot,
-        color: pl.color,
-        materialName: pl.materialName,
-      });
     }
     return out;
   };
@@ -703,13 +719,14 @@ export function instantiateAssemblyAndRepeats(
     callStack: readonly string[],
     refLineNo: number,
     isPlaced = false,
+    parentMirror?: MirrorPlane,
   ): void => {
     const partTpl = partTemplates.get(targetName);
     if (partTpl) {
       chargeInstanceBudget(refLineNo, 1);
       const tplAt = parseVec3(partTpl.atRaw, env, [0, 0, 0], 'length', 'part at');
       const tplRot = parseAngleVec3(partTpl.rotRaw, env, [0, 0, 0], 'part rot');
-      const composed = composeAffine(parentRot, parentAt, tplRot, tplAt);
+      const composed = composeReflectedAffine(parentRot, parentAt, parentMirror, tplRot, tplAt, undefined);
       const tplLook = resolveTemplateMaterial(partTpl, `part "${partTpl.name}"`);
       const finalLook = mergeAppearance(overrideLook, tplLook);
       partsList.push(instancePrefix);
@@ -719,6 +736,7 @@ export function instantiateAssemblyAndRepeats(
           instanceName: instancePrefix,
           at: composed.at,
           rot: composed.rot,
+          ...(composed.mirror ? { mirrored: composed.mirror } : {}),
           bodyIds: [],
         });
       }
@@ -729,6 +747,7 @@ export function instantiateAssemblyAndRepeats(
         defaultMaterial: finalLook.material,
         instanceAt: composed.at,
         instanceRot: composed.rot,
+        ...(composed.mirror ? { instanceMirror: composed.mirror } : {}),
       });
       return;
     }
@@ -747,7 +766,7 @@ export function instantiateAssemblyAndRepeats(
       chargeInstanceBudget(refLineNo, 1);
       const subAt = parseVec3(subTpl.atRaw, env, [0, 0, 0], 'length', 'subassembly at');
       const subRot = parseAngleVec3(subTpl.rotRaw, env, [0, 0, 0], 'subassembly rot');
-      const composedSub = composeAffine(parentRot, parentAt, subRot, subAt);
+      const composedSub = composeReflectedAffine(parentRot, parentAt, parentMirror, subRot, subAt, undefined);
       const subLook = resolveTemplateMaterial(subTpl, `subassembly "${subTpl.name}"`);
       const inheritedLook = mergeAppearance(overrideLook, subLook);
       partsList.push(instancePrefix);
@@ -757,6 +776,7 @@ export function instantiateAssemblyAndRepeats(
           instanceName: instancePrefix,
           at: composedSub.at,
           rot: composedSub.rot,
+          ...(composedSub.mirror ? { mirrored: composedSub.mirror } : {}),
           bodyIds: [],
         });
       }
@@ -764,7 +784,8 @@ export function instantiateAssemblyAndRepeats(
       const unaliasedTotals = new Map<string, number>();
       for (const entry of subTpl.entries) {
         if (entry.kind === 'place' && !entry.alias) {
-          unaliasedTotals.set(entry.partName, (unaliasedTotals.get(entry.partName) ?? 0) + 1);
+          const add = entry.pattern || (entry.mirror && entry.mirrorKeep !== false) ? 2 : 1;
+          unaliasedTotals.set(entry.partName, (unaliasedTotals.get(entry.partName) ?? 0) + add);
         } else if (entry.kind === 'repeat') {
           for (const pl of collectPlacedPartNames([entry])) {
             if (!pl.alias) {
@@ -779,50 +800,25 @@ export function instantiateAssemblyAndRepeats(
 
       for (const entry of subTpl.entries) {
         if (entry.kind === 'place') {
-          let localId: string;
-          if (entry.alias) {
-            localId = entry.alias;
-          } else {
-            const total = unaliasedTotals.get(entry.partName) ?? 1;
-            const idx = (unaliasedSeen.get(entry.partName) ?? 0) + 1;
-            unaliasedSeen.set(entry.partName, idx);
-            localId = total === 1 ? entry.partName : `${entry.partName}_${idx}`;
-          }
-          if (subUsedIds.has(localId)) {
-            throw new Error(`Duplicate placement instance ID "${localId}" inside subassembly "${subTpl.name}"`);
-          }
-          subUsedIds.add(localId);
           const plAt = parseVec3(entry.atRaw, env, [0, 0, 0], 'length', 'place at');
           const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
-          const childAffine = composeAffine(composedSub.rot, composedSub.at, plRot, plAt);
-          const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
-          const childLook = mergeAppearance(plLook, inheritedLook);
-          instantiateTarget(
-            entry.partName,
-            `${instancePrefix}.${localId}`,
-            childAffine.rot,
-            childAffine.at,
-            childLook,
-            nextStack,
-            entry.lineNo,
-            true,
-          );
+          const subEntry = !entry.alias && !entry.pattern && !entry.mirror && (unaliasedTotals.get(entry.partName) ?? 1) === 1
+            ? { ...entry, alias: entry.partName }
+            : entry;
+          const expanded = expandPlaceStatement(subEntry, plAt, plRot, env, unaliasedSeen, subUsedIds, MAX_TOTAL_INSTANCES);
+          for (const ep of expanded) {
+            const childAffine = composeReflectedAffine(composedSub.rot, composedSub.at, composedSub.mirror, ep.rot, ep.at, ep.mirror);
+            const plLook = resolveTemplateMaterial(ep, `place "${ep.partName}"`);
+            const childLook = mergeAppearance(plLook, inheritedLook);
+            instantiateTarget(ep.partName, `${instancePrefix}.${ep.instanceId}`, childAffine.rot, childAffine.at, childLook, nextStack, ep.lineNo, true, childAffine.mirror);
+          }
         } else {
           const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, unaliasedSeen, subUsedIds);
           for (const up of unrolled) {
-            const childAffine = composeAffine(composedSub.rot, composedSub.at, up.rot, up.at);
+            const childAffine = composeReflectedAffine(composedSub.rot, composedSub.at, composedSub.mirror, up.rot, up.at, up.mirror);
             const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
             const childLook = mergeAppearance(plLook, inheritedLook);
-            instantiateTarget(
-              up.partName,
-              `${instancePrefix}.${up.instanceId}`,
-              childAffine.rot,
-              childAffine.at,
-              childLook,
-              nextStack,
-              up.lineNo,
-              true,
-            );
+            instantiateTarget(up.partName, `${instancePrefix}.${up.instanceId}`, childAffine.rot, childAffine.at, childLook, nextStack, up.lineNo, true, childAffine.mirror);
           }
         }
       }
@@ -868,17 +864,18 @@ export function instantiateAssemblyAndRepeats(
     for (const entry of placementEntries) {
       if (entry.kind === 'place') {
         try {
-          const n = (placeCounts.get(entry.partName) ?? 0) + 1;
-          placeCounts.set(entry.partName, n);
-          const instanceId = entry.alias ?? `${entry.partName}_${n}`;
-          if (topUsedIds.has(instanceId)) {
-            throw new Error(`Duplicate placement instance ID "${instanceId}"`);
-          }
-          topUsedIds.add(instanceId);
           const plAt = parseVec3(entry.atRaw, env, [0, 0, 0], 'length', 'place at');
           const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
-          const plLook = resolveTemplateMaterial(entry, `place "${entry.partName}"`);
-          instantiateTarget(entry.partName, instanceId, plRot, plAt, plLook, [], entry.lineNo, true);
+          const expanded = expandPlaceStatement(entry, plAt, plRot, env, placeCounts, topUsedIds, MAX_TOTAL_INSTANCES);
+          for (const ep of expanded) {
+            try {
+              const plLook = resolveTemplateMaterial(ep, `place "${ep.partName}"`);
+              instantiateTarget(ep.partName, ep.instanceId, ep.rot, ep.at, plLook, [], ep.lineNo, true, ep.mirror);
+            } catch (err) {
+              if (err instanceof AssemblyBudgetError) throw err;
+              pushUniqueError(`Line ${ep.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }
         } catch (err) {
           if (err instanceof AssemblyBudgetError) throw err;
           pushUniqueError(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
@@ -889,7 +886,7 @@ export function instantiateAssemblyAndRepeats(
           for (const up of unrolled) {
             try {
               const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
-              instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, [], up.lineNo, true);
+              instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, [], up.lineNo, true, up.mirror);
             } catch (err) {
               if (err instanceof AssemblyBudgetError) throw err;
               pushUniqueError(`Line ${up.lineNo}: ${err instanceof Error ? err.message : String(err)}`);

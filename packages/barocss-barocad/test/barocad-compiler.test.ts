@@ -9710,3 +9710,394 @@ blend_surface br_flags a=s1 edges_a=top b=s2 edges_b=bottom continuity=g1 flip_a
   const vBf = verifyBarocadScript(blendFlagsSrc, { strictBrep: true, checkRoundTrip: true });
   assert.equal(vBf.ok, true, vBf.errors.join('; '));
 });
+
+test('Wave 6D-1: frame_base_plate, frame_corner_bracket, and weld_bead compile to strict watertight B-Reps with exact closed-form volumes and round-trip parity', () => {
+  // 1. frame_base_plate separate (4-bolt rounded rect) + joined (2-bolt rotated) + on multi-member frame (member=0)
+  const plateSeparateSrc = [
+    'frame col path=[[0, 0, 0], [0, 0, 120]] profile=rect size=[40, 40] wall=3 r=4',
+    'frame_base_plate foot on col face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14 color="#475569"',
+  ].join('\n');
+  const expectedPlateVol = (90 * 90 - (4 - Math.PI) * 6 * 6 - 4 * Math.PI * 25) * 8;
+  const cSep = compileBarocad(plateSeparateSrc);
+  assert.equal(cSep.ok, true, cSep.ok ? '' : cSep.errors.join('; '));
+  if (cSep.ok) {
+    assert.equal(cSep.evalResult!.bodies.length, 2);
+    const footBody = cSep.evalResult!.bodies.find((b) => cSep.doc.bodies[b.key]?.name === 'foot')!;
+    assert.ok(footBody, 'missing foot body');
+    assert.ok(Math.abs(footBody.volume! - expectedPlateVol) < 1e-2, `foot vol=${footBody.volume} vs ${expectedPlateVol}`);
+    const rt = verifyBarocadScript(plateSeparateSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, rt.errors.join('; '));
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `sep rtErr=${rt.roundTripVolRelErr}`);
+  }
+
+  const plateJoinSrc = [
+    'frame col path=[[0, 0, 0], [0, 0, 100]] profile=rect size=[40, 40] wall=3 r=4',
+    'frame_base_plate col_foot on col face=top w=100 len=60 t=6 r=4 bolts=2-bolt bolt_d=11 margin=15 angle=15 join=true',
+  ].join('\n');
+  const rtJoin = verifyBarocadScript(plateJoinSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtJoin.ok, true, rtJoin.errors.join('; '));
+  assert.ok((rtJoin.roundTripVolRelErr ?? 1) <= 1e-6, `join rtErr=${rtJoin.roundTripVolRelErr}`);
+
+  // Multi-member frame: frame_base_plate with member=0 + gusset + end_cap + weld_bead (endpoint + gusset + inner on separate joint)
+  const weldFrameSrc = [
+    'frame f path=[[0, 0, 0], [0, 0, 800], [500, 0, 400], [0, 0, 400]] segments=[[0, 1], [2, 3]] profile=rect size=[40, 40] wall=3 corner=miter tee=butt',
+    'gusset g on f point=3 members=[0, 1] along=1 legs=[120, 100] t=5 clip=15',
+    'end_cap cap on f member=1 end=start fit=over t=4',
+    'frame_base_plate base0 on f member=0 face=bottom w=100 len=100 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+    'weld_bead wb_end on f member=1 end=end leg=3',
+    'weld_bead wb_g on f gusset=g leg=3',
+    'frame f2 path=[[900, 0, 0], [900, 0, 600], [1300, 0, 300], [900, 0, 300]] segments=[[0, 1], [2, 3]] profile=rect size=[40, 40] wall=3 tee=butt',
+    'weld_bead wb_in on f2 member=1 end=end leg=2 inner=true',
+  ].join('\n');
+  const cWeld = compileBarocad(weldFrameSrc);
+  assert.equal(cWeld.ok, true, cWeld.ok ? '' : cWeld.errors.join('; '));
+  if (cWeld.ok) {
+    assert.equal(cWeld.kernelErrors.length, 0, cWeld.kernelErrors.join('; '));
+    for (const { key, brep } of partBreps(cWeld.doc)) {
+      const check = checkBrep(brep, { strict: true });
+      assert.equal(check.valid, true, `weld frame invalid ${key}: ${check.issues.join('; ')}`);
+    }
+    const wbEnd = cWeld.evalResult!.bodies.find((b) => cWeld.doc.bodies[b.key]?.name === 'wb_end')!;
+    const wbG = cWeld.evalResult!.bodies.find((b) => cWeld.doc.bodies[b.key]?.name === 'wb_g')!;
+    const wbIn = cWeld.evalResult!.bodies.find((b) => cWeld.doc.bodies[b.key]?.name === 'wb_in')!;
+    assert.ok(wbEnd && wbEnd.volume! > 0, 'wb_end positive volume');
+    assert.ok(wbG && wbG.volume! > 0, 'wb_g positive volume');
+    assert.ok(wbIn && wbIn.volume! > 0, 'wb_in positive volume');
+    const dsl = decompileStudioDocToBarocad(cWeld.doc);
+    assert.match(dsl, /^frame_base_plate base0 on f member=0/m);
+    assert.match(dsl, /^weld_bead wb_end on f member=1 end=end leg=3/m);
+    assert.match(dsl, /^weld_bead wb_g on f gusset=g leg=3/m);
+    assert.match(dsl, /^weld_bead wb_in on f2 member=1 end=end leg=2 inner=true/m);
+    const rtWeld = verifyBarocadScript(weldFrameSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rtWeld.ok, true, rtWeld.errors.join('; '));
+    assert.ok((rtWeld.roundTripVolRelErr ?? 1) <= 1e-6, `weld rtErr=${rtWeld.roundTripVolRelErr}`);
+  }
+
+  // 2. frame_corner_bracket: twin-side (slotted), center-rib (rotated), and none (2 holes per leg, tilted axis=x)
+  const cbSrc = [
+    'frame_corner_bracket cb1 style=twin-side leg_len=40 leg_h=40 w=36 t=6 gusset_t=5 bolt_d=8.5 slot_len=6 holes=1 at=[0, 0, 0]',
+    'frame_corner_bracket cb2 style=center leg_len=48 leg_h=48 w=44 t=6 gusset_t=6 bolt_d=6.6 slot_len=0 holes=1 at=[90, 20, 10] rot=[0, 0, 90]',
+    'frame_corner_bracket cb3 style=none leg_len=64 leg_h=64 w=30 t=6 bolt_d=8.5 holes=2 axis=x at=[180, 0, 20]',
+  ].join('\n');
+  const cCb = compileBarocad(cbSrc);
+  assert.equal(cCb.ok, true, cCb.ok ? '' : cCb.errors.join('; '));
+  if (cCb.ok) {
+    assert.equal(cCb.evalResult!.bodies.length, 3);
+    const b1 = cCb.evalResult!.bodies[0].mesh.bounds;
+    assert.ok(Math.abs(b1.min[0]) < 0.08 && Math.abs(b1.max[0] - 40) < 0.08);
+    assert.ok(Math.abs(b1.min[1] + 18) < 0.08 && Math.abs(b1.max[1] - 18) < 0.08);
+    assert.ok(Math.abs(b1.min[2]) < 0.08 && Math.abs(b1.max[2] - 40) < 0.08);
+    const rtCb = verifyBarocadScript(cbSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rtCb.ok, true, rtCb.errors.join('; '));
+    assert.ok((rtCb.roundTripVolRelErr ?? 1) <= 1e-6, `cb rtErr=${rtCb.roundTripVolRelErr}`);
+  }
+});
+
+test('Wave 6D-1: place mirror= and pattern= enforce exact O(3)/SE(3) composition, Klein-4 nested subassembly closure, and lossless round-trip', () => {
+  // 1. Asymmetric L-bracket mirrored across xz with non-zero rotation (chiral check: exact X, -Y, Z!)
+  const mirrorKeepSrc = [
+    'part l_arm:',
+    '  box stem size=[24, 8, 6] at=[12, 4, 3]',
+    '  box tip size=[6, 14, 6] at=[21, 11, 3]',
+    'place l_arm as arm_l at=[10, 30, 5] rot=[0, 0, 25] mirror=xz',
+  ].join('\n');
+  const cMir = compileBarocad(mirrorKeepSrc);
+  assert.equal(cMir.ok, true, cMir.ok ? '' : cMir.errors.join('; '));
+  if (cMir.ok) {
+    assert.equal(cMir.instances.length, 2);
+    assert.equal(cMir.instances[0].mirrored, undefined);
+    assert.equal(cMir.instances[1].mirrored, 'xz');
+    assert.equal(cMir.evalResult!.bodies.length, 4);
+    const findB = (n: string) => cMir.evalResult!.bodies.find((b) => cMir.doc.bodies[b.key]?.name === n)!;
+    const origStem = findB('arm_l.stem');
+    const mirStem = findB('arm_l_mirror.stem');
+    const origTip = findB('arm_l.tip');
+    const mirTip = findB('arm_l_mirror.tip');
+    // Chiral reflection across xz: centroid -> (x, -y, z), exact volume preserved
+    for (const [o, m] of [[origStem, mirStem], [origTip, mirTip]]) {
+      assert.ok(Math.abs(o.volume! - m.volume!) < 1e-4);
+      assert.ok(Math.abs(m.centroid![0] - o.centroid![0]) < 1e-3);
+      assert.ok(Math.abs(m.centroid![1] + o.centroid![1]) < 1e-3);
+      assert.ok(Math.abs(m.centroid![2] - o.centroid![2]) < 1e-3);
+    }
+    const dsl = decompileStudioDocToBarocad(cMir.doc);
+    assert.match(dsl, /^place l_arm as arm_l rot=\[0, 0, 25\] at=\[10, 30, 5\] mirror=xz$/m);
+    const rt = verifyBarocadScript(mirrorKeepSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, rt.errors.join('; '));
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // 2. mirror_keep=false emits only the single reflected chiral copy
+  const mirrorOnlySrc = [
+    'part tab:',
+    '  box b size=[20, 10, 6] at=[10, 5, 3]',
+    'place tab as tab_r at=[5, 25, 10] rot=[15, 0, 30] mirror=yz mirror_keep=false',
+  ].join('\n');
+  const cOnly = compileBarocad(mirrorOnlySrc);
+  assert.equal(cOnly.ok, true, cOnly.ok ? '' : cOnly.errors.join('; '));
+  if (cOnly.ok) {
+    assert.equal(cOnly.instances.length, 1);
+    assert.equal(cOnly.instances[0].mirrored, 'yz');
+    const rtOnly = verifyBarocadScript(mirrorOnlySrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rtOnly.ok, true, rtOnly.errors.join('; '));
+    assert.ok((rtOnly.roundTripVolRelErr ?? 1) <= 1e-6);
+    const dslOnly = decompileStudioDocToBarocad(cOnly.doc);
+    assert.match(dslOnly, /mirror=yz mirror_keep=false/);
+  }
+
+  // 3. Linear & off-origin circular patterns + combined pattern+mirror
+  const patternSrc = [
+    'part lug:',
+    '  box b size=[12, 8, 6] at=[6, 4, 3]',
+    'place lug as lin at=[0, 0, 0] pattern=linear(count=3, step=[30, 0, 0]) mirror=xz',
+    'place lug as ring at=[50, 10, 0] pattern=circular(count=4, axis=z, span=180, center=[20, 10, 0])',
+  ].join('\n');
+  const cPat = compileBarocad(patternSrc);
+  assert.equal(cPat.ok, true, cPat.ok ? '' : cPat.errors.join('; '));
+  if (cPat.ok) {
+    // 3 * 2 (mirrored linear) + 4 (circular) = 10 instances
+    assert.equal(cPat.instances.length, 10);
+    assert.equal(cPat.evalResult!.bodies.length, 10);
+    const totalVol = cPat.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(Math.abs(totalVol - 10 * 12 * 8 * 6) < 1e-2, `totalVol=${totalVol}`);
+    const dslPat = decompileStudioDocToBarocad(cPat.doc);
+    assert.match(dslPat, /pattern=linear\(count=3, step=\[30, 0, 0\]\) mirror=xz/);
+    assert.match(dslPat, /pattern=circular\(count=4, span=180, center=\[20, 10, 0\]\)/);
+    const rtPat = verifyBarocadScript(patternSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rtPat.ok, true, rtPat.errors.join('; '));
+    assert.ok((rtPat.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // 4. Klein-4 closure: mirrored subassembly containing mirrored child (M_xz * M_xz = I and M_xy * M_xz = Rx(180))
+  const kleinSrc = [
+    'part wing_tip:',
+    '  box a size=[20, 6, 4] at=[10, 3, 2]',
+    '  box b size=[4, 12, 4] at=[18, 9, 2]',
+    'subassembly wing_pair:',
+    '  place wing_tip as wt_xz at=[0, 20, 10] rot=[0, 0, 20] mirror=xz',
+    '  place wing_tip as wt_xy at=[0, 20, 15] rot=[10, 0, 0] mirror=xy mirror_keep=false',
+    'place wing_pair as pair at=[50, 0, 0] rot=[0, 0, 15] mirror=xz',
+  ].join('\n');
+  const cK = compileBarocad(kleinSrc);
+  assert.equal(cK.ok, true, cK.ok ? '' : cK.errors.join('; '));
+  if (cK.ok) {
+    // pair (unmirrored) + pair_mirror (xz): each has 3 child parts -> 2 subasm + 6 leaves = 8 instances
+    assert.equal(cK.instances.length, 8);
+    // Double reflection M_xz * M_xz cancels -> undefined
+    const pairMirWtMir = cK.instances.find((x) => x.instanceName === 'pair_mirror.wt_xz_mirror')!;
+    assert.equal(pairMirWtMir.mirrored, undefined);
+    // Distinct reflections M_xz * M_xy = Rz(180) -> undefined (proper rotation)
+    const pairMirWtXy = cK.instances.find((x) => x.instanceName === 'pair_mirror.wt_xy')!;
+    assert.equal(pairMirWtXy.mirrored, undefined);
+    const rtK = verifyBarocadScript(kleinSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rtK.ok, true, rtK.errors.join('; '));
+    assert.ok((rtK.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // 5. Subassembly containing frame + gusset + weld_bead + frame_base_plate round-trips with instances preserved
+  const subFrameSrc = [
+    'part leg_frame:',
+    '  frame f path=[[0, 0, 0], [0, 0, 300], [200, 0, 300]] profile=rect size=[30, 30] wall=2.5 corner=miter',
+    '  gusset g on f point=1 legs=[60, 60] t=4 clip=10',
+    '  weld_bead wg on f gusset=g leg=2.5',
+    '  frame_base_plate bp on f member=0 face=bottom w=80 len=80 t=6 r=6 bolts=4-bolt bolt_d=8 margin=14',
+    'subassembly rack_end:',
+    '  place leg_frame as leg at=[0, 0, 0]',
+    'place rack_end as r at=[0, 0, 0] pattern=linear(count=2, step=[0, 400, 0])',
+  ].join('\n');
+  const cSub = compileBarocad(subFrameSrc);
+  assert.equal(cSub.ok, true, cSub.ok ? '' : cSub.errors.join('; '));
+  if (cSub.ok) {
+    assert.equal(cSub.instances.length, 4);
+    const dslSub = decompileStudioDocToBarocad(cSub.doc);
+    const cSubRt = compileBarocad(dslSub);
+    assert.equal(cSubRt.ok, true, cSubRt.ok ? '' : cSubRt.errors.join('; '));
+    if (cSubRt.ok) {
+      assert.equal(cSubRt.instances.length, 4, `expected 4 instances preserved, got ${cSubRt.instances.length}`);
+      const origVol = cSub.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      const rtVol = cSubRt.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(origVol - rtVol) / origVol <= 1e-6, `subFrame rt vol=${rtVol} vs ${origVol}`);
+    }
+  }
+
+  // 6. Critic R1 regressions: 3I (part-local translate + frame_base_plate + mirror),
+  // 3E_no_mirror (deferred gusset transform before weld_bead gusset=),
+  // 3E_mirror_keep_false (mirrored frame+gusset+base_plate+weld_bead), and standalone mirror keep=false.
+  const criticCases: readonly (readonly [string, string, number])[] = [
+    [
+      '3I_part_local_translate_base_plate_mirror',
+      [
+        'part ped:',
+        '  box col size=[40,40,80] at=[0,0,40]',
+        '  frame_base_plate bp on col face=bottom w=90 len=90 t=8 bolts=4-bolt bolt_d=10 margin=14',
+        'place ped as p at=[15,-20,10] rot=[25,35,45] mirror=yz',
+      ].join('\n'),
+      4,
+    ],
+    [
+      '3E_no_mirror_deferred_gusset_transform',
+      [
+        'part leg:',
+        '  frame f path=[[0,0,0],[0,0,300],[200,0,150],[0,0,150]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt',
+        '  gusset g on f point=3 members=[0,1] along=1 legs=[80,60] t=5 clip=12',
+        '  weld_bead wb1 on f member=1 end=end leg=3',
+        '  weld_bead wb2 on f gusset=g leg=3',
+        'place leg as l at=[15,-20,10] rot=[25,35,45]',
+      ].join('\n'),
+      5,
+    ],
+    [
+      '3E_mirror_keep_false_frame_assembly',
+      [
+        'part leg:',
+        '  frame f path=[[0,0,0],[0,0,300],[200,0,150],[0,0,150]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt',
+        '  gusset g on f point=3 members=[0,1] along=1 legs=[80,60] t=5 clip=12',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        '  weld_bead wb1 on f member=1 end=end leg=3',
+        '  weld_bead wb2 on f gusset=g leg=3',
+        'place leg as l at=[15,-20,10] rot=[25,35,45] mirror=yz mirror_keep=false',
+      ].join('\n'),
+      6,
+    ],
+    [
+      'standalone_mirror_keep_false_distinct_alias',
+      [
+        'box b1 size=[20,10,6] at=[10,5,3]',
+        'mirror b2 from b1 across yz keep=false',
+      ].join('\n'),
+      1,
+    ],
+  ];
+  for (const [label, src, expectedBodies] of criticCases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expectedBodies, `${label} body count mismatch`);
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dsl);
+    assert.equal(c2.ok, true, `${label} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}\n---\n${dsl}`);
+    if (!c2.ok) continue;
+    assert.equal(c2.evalResult!.bodies.length, expectedBodies, `${label} recompile body count mismatch`);
+    const b1List = c1.evalResult!.bodies;
+    const b2List = c2.evalResult!.bodies;
+    const unionBounds = (bs: typeof b1List) => {
+      const min: [number, number, number] = [Infinity, Infinity, Infinity];
+      const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      for (const b of bs) {
+        for (let k = 0; k < 3; k++) {
+          min[k] = Math.min(min[k], b.mesh.bounds.min[k]);
+          max[k] = Math.max(max[k], b.mesh.bounds.max[k]);
+        }
+      }
+      return { min, max };
+    };
+    const u1 = unionBounds(b1List);
+    const u2 = unionBounds(b2List);
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(u1.min[k] - u2.min[k]) <= 1e-6, `${label} min[${k}] drift: ${u1.min[k]} vs ${u2.min[k]}`);
+      assert.ok(Math.abs(u1.max[k] - u2.max[k]) <= 1e-6, `${label} max[${k}] drift: ${u1.max[k]} vs ${u2.max[k]}`);
+    }
+    if (label === '3E_mirror_keep_false_frame_assembly') {
+      assert.match(dsl, /^part leg:/m);
+      assert.match(dsl, /mirror=yz mirror_keep=false/);
+    }
+  }
+
+  // 7. Critic R2 regressions: multi-member mirrored frame keep=true + circular pattern
+  // and back-to-back frame_base_plate compiles sharing COMPONENT_EVAL_LRU without face-prefix leakage.
+  const r2Cases: readonly (readonly [string, string, number])[] = [
+    [
+      'R2_frame3_plain_keep_true_circ2',
+      [
+        'part truss:',
+        '  frame f path=[[0,0,0],[0,0,300],[220,0,300],[220,0,0]] segments=[[0,1],[1,2],[2,3]] profile=rect size=[40,40] wall=3 corner=miter',
+        'place truss as t at=[100,-50,10] rot=[15,20,30] mirror=yz mirror_keep=true pattern=circular(count=2, axis=z, span=360, center=[50,0,0])',
+      ].join('\n'),
+      12,
+    ],
+    [
+      'R2_frame3b_keep_false_circ2',
+      [
+        'part truss_b:',
+        '  frame f path=[[0,0,0],[0,0,300],[220,0,300],[220,0,0]] segments=[[0,1],[1,2],[2,3]] profile=rect size=[40,40] wall=3 corner=miter',
+        '  gusset g on f point=1 legs=[70,70] t=5 clip=10',
+        '  end_cap c on f member=2 end=end fit=over t=4',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        'place truss_b as tb at=[100,-50,10] rot=[15,20,30] mirror=yz mirror_keep=false pattern=circular(count=2, axis=z, span=360, center=[50,0,0])',
+      ].join('\n'),
+      12,
+    ],
+    [
+      'R2_frame3b_keep_true_circ2',
+      [
+        'part truss_b:',
+        '  frame f path=[[0,0,0],[0,0,300],[220,0,300],[220,0,0]] segments=[[0,1],[1,2],[2,3]] profile=rect size=[40,40] wall=3 corner=miter',
+        '  gusset g on f point=1 legs=[70,70] t=5 clip=10',
+        '  end_cap c on f member=2 end=end fit=over t=4',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        'place truss_b as tb at=[100,-50,10] rot=[15,20,30] mirror=yz mirror_keep=true pattern=circular(count=2, axis=z, span=360, center=[50,0,0])',
+      ].join('\n'),
+      24,
+    ],
+    [
+      'R1_3E_no_mirror_before_keep_true',
+      [
+        'part leg:',
+        '  frame f path=[[0,0,0],[0,0,300],[200,0,150],[0,0,150]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt',
+        '  gusset g on f point=3 members=[0,1] along=1 legs=[80,60] t=5 clip=12',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        '  weld_bead wb1 on f member=1 end=end leg=3',
+        '  weld_bead wb2 on f gusset=g leg=3',
+        'place leg as l at=[15,-20,10] rot=[25,35,45]',
+      ].join('\n'),
+      6,
+    ],
+    [
+      'R1_3E_keep_true_after_no_mirror_lru',
+      [
+        'part leg:',
+        '  frame f path=[[0,0,0],[0,0,300],[200,0,150],[0,0,150]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt',
+        '  gusset g on f point=3 members=[0,1] along=1 legs=[80,60] t=5 clip=12',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        '  weld_bead wb1 on f member=1 end=end leg=3',
+        '  weld_bead wb2 on f gusset=g leg=3',
+        'place leg as l at=[15,-20,10] rot=[25,35,45] mirror=yz mirror_keep=true',
+      ].join('\n'),
+      12,
+    ],
+  ];
+  for (const [label, src, expectedBodies] of r2Cases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expectedBodies, `${label} body count mismatch`);
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dsl);
+    assert.equal(c2.ok, true, `${label} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}\n---\n${dsl}`);
+    if (!c2.ok) continue;
+    assert.equal(c2.evalResult!.bodies.length, expectedBodies, `${label} recompile body count mismatch`);
+    const unionBounds = (bs: NonNullable<typeof c1.evalResult>['bodies']) => {
+      const min: [number, number, number] = [Infinity, Infinity, Infinity];
+      const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      for (const b of bs) {
+        for (let k = 0; k < 3; k++) {
+          min[k] = Math.min(min[k], b.mesh.bounds.min[k]);
+          max[k] = Math.max(max[k], b.mesh.bounds.max[k]);
+        }
+      }
+      return { min, max };
+    };
+    const u1 = unionBounds(c1.evalResult!.bodies);
+    const u2 = unionBounds(c2.evalResult!.bodies);
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(u1.min[k] - u2.min[k]) <= 1e-6, `${label} min[${k}] drift: ${u1.min[k]} vs ${u2.min[k]}`);
+      assert.ok(Math.abs(u1.max[k] - u2.max[k]) <= 1e-6, `${label} max[${k}] drift: ${u1.max[k]} vs ${u2.max[k]}`);
+    }
+  }
+});

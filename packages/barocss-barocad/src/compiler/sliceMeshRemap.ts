@@ -115,7 +115,8 @@ export function renameNodePersistentRefs(
     node.kind === 'sheet-louver' ||
     node.kind === 'sheet-convert' ||
     node.kind === 'keyway' ||
-    node.kind === 'oring-gland'
+    node.kind === 'oring-gland' ||
+    node.kind === 'frame-base-plate'
   ) {
     return { ...node, face: renamePersistentName(node.face, idMap, knownSourceFaces) };
   }
