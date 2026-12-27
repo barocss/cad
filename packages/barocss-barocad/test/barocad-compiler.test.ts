@@ -7801,3 +7801,69 @@ test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn ch
     }
   }
 });
+
+test('3-station ruled loft (smooth=false or omitted) preserves faceted topology and zero volume drift on decompile round-trip', () => {
+  const mkLoftSrc = (smoothOpt: string) => `
+sketch s0 on xy at=[0, 0, 0]:
+  polygon [[-13, -10.5], [12, -10.5], [14.5, -6.5], [14.5, 6.5], [12, 10.5], [-13, 10.5], [-16, 6.5], [-16, -6.5]]
+sketch s1 on xy at=[0, 0, 30]:
+  polygon [[-21, -13.5], [14.5, -13.5], [17.5, -8.5], [17.5, 8.5], [14.5, 13.5], [-21, 13.5], [-25, 8.5], [-25, -8.5]]
+sketch s2 on xy at=[0, 0, 63]:
+  polygon [[-14, -12], [13.5, -12], [16, -7.5], [16, 7.5], [13.5, 12], [-14, 12], [-18, 7.5], [-18, -7.5]]
+loft shin from [s0, s1, s2]${smoothOpt}
+`.trim();
+
+  for (const [label, smoothOpt, expectSmoothFlag, expectFaces] of [
+    ['explicit smooth=false', ' smooth=false', 'smooth=false', 18],
+    ['omitted smooth (barocad default smooth=true)', '', 'smooth=true', null],
+    ['explicit smooth=true', ' smooth=true', 'smooth=true', null],
+  ] as const) {
+    const res1 = compileBarocad(mkLoftSrc(smoothOpt));
+    assert.equal(res1.ok, true, `${label} compile failed: ${res1.ok ? '' : res1.errors.join('; ')}`);
+    if (!res1.ok) continue;
+
+    const decompiled = decompileStudioDocToBarocad(res1.doc);
+    assert.ok(
+      decompiled.includes(expectSmoothFlag),
+      `${label}: expected decompiled loft to contain "${expectSmoothFlag}", got:\n${decompiled}`,
+    );
+
+    const res2 = compileBarocad(decompiled);
+    assert.equal(res2.ok, true, `${label} recompile failed: ${res2.ok ? '' : res2.errors.join('; ')}`);
+    if (!res2.ok) continue;
+
+    const b1 = partBreps(res1.doc);
+    const b2 = partBreps(res2.doc);
+    assert.equal(b1.length, 1);
+    assert.equal(b2.length, 1);
+    assert.equal(checkBrep(b1[0]!.brep, { strict: true }).valid, true);
+    assert.equal(checkBrep(b2[0]!.brep, { strict: true }).valid, true);
+    if (expectFaces !== null) {
+      assert.equal(b1[0]!.brep.faces.length, expectFaces, `${label} original face count`);
+    }
+    assert.equal(b2[0]!.brep.faces.length, b1[0]!.brep.faces.length, `${label} round-trip face count parity`);
+    assert.equal(b2[0]!.brep.edges.length, b1[0]!.brep.edges.length, `${label} round-trip edge count parity`);
+    assert.equal(b2[0]!.brep.vertices.length, b1[0]!.brep.vertices.length, `${label} round-trip vertex count parity`);
+
+    const v1 = evaluateDoc(res1.doc).bodies.reduce((sum, b) => sum + Math.abs(b.volume), 0);
+    const v2 = evaluateDoc(res2.doc).bodies.reduce((sum, b) => sum + Math.abs(b.volume), 0);
+    const relErr = Math.abs(v2 - v1) / Math.max(Math.abs(v1), 1e-9);
+    assert.equal(relErr, 0, `${label} expected exact 0 volume drift, got relErr=${relErr}`);
+  }
+
+  // Raw StudioDoc loft with smooth: undefined (kernel ruled default) must also decompile as smooth=false
+  const ruledRaw = compileBarocad(mkLoftSrc(' smooth=false'));
+  assert.equal(ruledRaw.ok, true);
+  if (ruledRaw.ok) {
+    const rawDoc = {
+      ...ruledRaw.doc,
+      nodes: ruledRaw.doc.nodes.map((n) => {
+        if (n.kind !== 'loft') return n;
+        const copy = { ...n };
+        delete (copy as { smooth?: boolean }).smooth;
+        return copy;
+      }),
+    };
+    assert.ok(decompileStudioDocToBarocad(rawDoc).includes('smooth=false'));
+  }
+});
