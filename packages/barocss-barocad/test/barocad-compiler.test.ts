@@ -8883,3 +8883,94 @@ keyway s1 w=5 depth=2.3 face="n1.bore" as s1_kw
   assert.equal(kwAliasVerified.ok, true, `keyway alias verify failed: ${kwAliasVerified.errors.join('; ')}`);
   assert.equal(kwAliasVerified.bodyCount, 2);
 });
+
+test('Wave 6C-1 linkage & seal hardware DSL: clevis_fork, rod_end, bellcrank, turnbuckle, and oring_gland compile strictBrep and round-trip losslessly', () => {
+  const cases: readonly (readonly [string, string, number])[] = [
+    [
+      'clevis_fork_female_and_solid',
+      `
+clevis_fork cf1 len=40 w=24 h=24 slot_w=12 slot_d=24 pin_d=10 shank_d=18 shank_len=16 rod_d=10 rod_depth=14
+clevis_fork cf2 len=36 w=20 h=20 slot_w=10 slot_d=22 pin_d=0 shank_d=14 shank_len=12 rod_d=0 at=[80, 0, 0] rot=[0, 0, 45]
+`,
+      2,
+    ],
+    [
+      'rod_end_male_and_female',
+      `
+rod_end re1 style=male bore=8 ball_w=12 head_d=24 head_t=9 len=42 shank_d=10 wrench=12
+rod_end re2 style=female bore=8 ball_w=12 head_d=24 head_t=9 len=44 shank_d=12 shank_bore=6 shank_depth=14 wrench=0 at=[0, 40, 0] rot=[0, 0, 30]
+`,
+      2,
+    ],
+    [
+      'bellcrank_keyed_hub_and_slotted_180',
+      `
+bellcrank bc1 arm1=60 arm2=50 t=8 pivot_od=24 pivot_id=10 end_od=16 end_id=6 hub_h=6 kw_w=3 kw_d=1.5
+bellcrank bc2 angle=180 arm1=70 arm2=50 t=8 pivot_od=24 pivot_id=10 end_od=16 end_id=6 hub_h=0 slot_len=24 slot_w=6 at=[0, 80, 0]
+`,
+      2,
+    ],
+    [
+      'turnbuckle_open_and_hex',
+      `
+turnbuckle tb1 style=open-body len=90 w=28 h=14 win_len=44 win_w=14 boss_d=18 boss_len=16 bore=10
+turnbuckle tb2 style=hex-body len=80 w=22 win_w=6 bore=10 at=[0, 50, 0] rot=[0, 0, 90]
+`,
+      2,
+    ],
+    [
+      'oring_gland_piston_rod_face_and_alias',
+      `
+cylinder piston r=15.5 h=20 at=[0, 0, 10]
+oring_gland piston type=piston ring="o214" ring_id=24.99 ring_cs=3.53 dash="-214" source="O1" d=25.5 w=4.7 at=6 seal=31.1 as piston_gl
+cylinder housing r=20 h=20 at=[60, 0, 10]
+hole housing d=20 through=true at=[60, 0, 0]
+oring_gland housing type=rod ring="o211" ring_id=19.8 ring_cs=2.62 d=24.2 w=3.6 at=8 seal=20
+box plate size=[60, 60, 10] at=[0, 70, 5]
+oring_gland plate type=face ring="o214_f" ring_id=29.5 ring_cs=3.53 d=30 w=4 depth=2.6 center=[0, 70, 10]
+`,
+      3,
+    ],
+    [
+      'subassembly_linkage_assembly_instances',
+      `
+part link_unit:
+  clevis_fork cf len=40 w=24 h=24 slot_w=12 slot_d=24 pin_d=10 shank_d=18 shank_len=16 rod_d=10 rod_depth=14
+  rod_end re style=male bore=8 ball_w=12 head_d=24 head_t=9 len=42 shank_d=10 at=[0, 35, 0]
+  cylinder boss r=15.5 h=20 at=[0, 80, 10]
+  oring_gland boss type=piston ring="ou" ring_id=24.99 ring_cs=3.53 d=25.5 w=4.7 at=6 seal=31.1
+subassembly link_mod:
+  place link_unit as unit
+place link_mod as mod_a at=[0, 0, 0]
+place link_mod as mod_b at=[100, 0, 20] rot=[90, 0, 0]
+`,
+      6,
+    ],
+  ];
+
+  for (const [label, src, expectedBodies] of cases) {
+    const verified = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(verified.ok, true, `${label} verify failed: ${verified.errors.join('; ')}`);
+    assert.equal(verified.bodyCount, expectedBodies, `${label} body count`);
+    if (label === 'oring_gland_piston_rod_face_and_alias') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        const row = c1.doc.orings?.rows.find((r) => r.id === 'o214');
+        assert.equal(row?.dash, '-214');
+        assert.equal(row?.source, 'O1');
+      }
+    }
+    if (label === 'subassembly_linkage_assembly_instances') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        const c2 = compileBarocad(decompileStudioDocToBarocad(c1.doc));
+        assert.equal(c2.ok, true);
+        if (c2.ok) {
+          assert.ok(c1.instances.length >= 2 && c2.instances.length >= 2, `instances ${c1.instances.length} -> ${c2.instances.length}`);
+        }
+      }
+    }
+  }
+});
