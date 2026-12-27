@@ -403,8 +403,10 @@ export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, Exp
         if (rad.dim !== 'scalar' && rad.dim !== 'angle') {
           throw new Error(`Dimension mismatch in deg(...): expected angle or scalar, got ${formatDimLabel(rad.dim)}`);
         }
+        // Return typed 'angle' (canonical degrees) so `sin(deg(acos(x)))` and `rot=[0, -deg(acos(x)), 0]`
+        // stay consistent without re-interpreting degree values as radians. Use `deg(x) / 1deg` for raw scalar.
         const val = rad.dim === 'angle' ? rad.val : (rad.val * 180) / Math.PI;
-        return mkScalar(val, 'scalar', undefined, rad.isDryParam);
+        return mkScalar(val, 'angle', 'deg', rad.isDryParam);
       },
     },
   ],

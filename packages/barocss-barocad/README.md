@@ -60,7 +60,7 @@ const recompiled = compileBarocad(updated);
 | Construct | Syntax |
 | --- | --- |
 | Parameter & Derived Constant | `param <name> = <expr> [min..max]` (emitted in `compiled.params` for UI sliders) and `let <name> = <expr>` (derived constant available to downstream expressions, omitted from `compiled.params`) |
-| Safe Math Functions | `PI`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `round`, `rad(deg)`, `deg(rad)` |
+| Safe Math Functions | `PI`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `round`, `rad(deg)`, `deg(rad)` (`sin`/`cos`/`tan` accept typed `angle` in degrees or radian `scalar`; `asin`/`acos`/`atan2`/`rad` return radian `scalar`; `deg` returns typed `angle` in degrees — use `deg(x) / 1deg` when a raw scalar is needed) |
 | Material | `material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"]` |
 | Render | `render:` block with `look`, `exposure`, `rim`, `roughness`, `camera [pos=...] [target=...]`, `background`, `fov`, `ground_shadow`, `section <x\|y\|z> offset=<mm>`, `turntable <true\|false> [seconds=1..60]`, `output <1k\|2k\|4k> [format=png\|webp\|mp4]` |
 | Part / Subassembly / Place | `part <name> [color="#hex"] [material=<mat>] [at=...] [rot=...]:`, `subassembly <name>:` (nested `place`, `repeat`, + `mate` with affine composition & cycle guard), and `place <partOrSubasm> [as <alias>] [at=...] [rot=...] [material=<mat>]` |

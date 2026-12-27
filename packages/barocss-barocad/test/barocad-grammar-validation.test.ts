@@ -17,6 +17,7 @@ import {
   MAX_VECTOR_TEXT_STROKES,
 } from '../src/glyphs.js';
 import { solveFlexPipeCenterline } from '../src/flexPipeSolver.js';
+import { evaluateBarocadExprDetailed } from '../src/expr.js';
 import {
   parseQuotedString,
   parseShellOpenTokens,
@@ -508,7 +509,7 @@ test('typed param metadata, failed-param sentinel suppression, pure non-recursiv
     'param holes = 3 [1..8] type=count label="Hole Count"',
     'param k_scale = 0.5 [0.2..1.5] type=ratio',
     'param picked = [12, 24, 36][1] [10..50] type=length unit=mm label="Picked Step"',
-    'box b size=[w, picked, 10 + holes * k_scale + deg(draft_ang) * 0.1]',
+    'box b size=[w, picked, 10 + holes * k_scale + (deg(draft_ang) / 1deg) * 0.1]',
   ].join('\n');
   const typedRes = compileBarocad(typedSrc);
   assert.equal(typedRes.ok, true, typedRes.ok ? '' : typedRes.errors.join('; '));
@@ -691,6 +692,43 @@ box b size=[span_x(20), 20 * sin(rad_ang), 10]
     if (ev.ok) {
       // 20 * sin(30deg) = 10, 20 * sin((PI/6)rad) = 10, z = 10 -> volume = 1000
       assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 1000) < 1e-4);
+    }
+  }
+
+  // deg(...) preserves typed 'angle' (canonical degrees) without double-conversion or silent radian traps
+  const degAcos = evaluateBarocadExprDetailed('deg(acos(0.5))', {});
+  assert.equal(degAcos.dim, 'angle');
+  assert.equal(degAcos.unit, 'deg');
+  assert.ok(Math.abs(degAcos.value - 60) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('sin(deg(acos(0.5)))', {}) - Math.sqrt(3) / 2) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('cos(deg(acos(0.5)))', {}) - 0.5) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('sin(deg(asin(0.5)))', {}) - 0.5) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('tan(deg(atan2(1, 1)))', {}) - 1) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('deg(30deg)', {}) - 30) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('deg((PI / 3)rad)', {}) - 60) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('rad(deg(PI / 3))', {}) - Math.PI / 3) < 1e-12);
+  assert.ok(Math.abs(evaluateBarocadExpr('rad((PI / 3)rad)', {}) - Math.PI / 3) < 1e-12);
+  assert.equal(evaluateBarocadExprDetailed('deg(0.5) / 1deg', {}).dim, 'scalar');
+  assert.throws(() => evaluateBarocadExpr('10mm + deg(0.5)', {}), /Dimension mismatch/i);
+  assert.equal(compileBarocad('box b size=[10, 10, deg(0.5)]').ok, false);
+
+  const degLetAngleModel = compileBarocad(`
+let phi = deg(acos(0.5))
+box b size=[20 * sin(phi), 20 * cos(phi), 10] rot=[0, -phi, 0]
+check phi == 60deg
+`);
+  assert.equal(degLetAngleModel.ok, true, degLetAngleModel.ok ? '' : degLetAngleModel.errors.join('; '));
+  if (degLetAngleModel.ok) {
+    const ev = evaluateDoc(degLetAngleModel.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const sx = 20 * Math.sqrt(3) / 2;
+      const sy = 10;
+      const sz = 10;
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - sx * sy * sz) < 1e-3);
+      // Verify rotation by -60 deg actually rotated the box (zSpan = sx*sin(60) + sz*cos(60) = 15 + 5 = 20)
+      const nb = ev.bodies[0].nativeBounds;
+      assert.ok(nb && Math.abs((nb.max[2] - nb.min[2]) - 20) < 1e-2, `unexpected rotated z span: ${nb ? nb.max[2] - nb.min[2] : 'null'}`);
     }
   }
 
