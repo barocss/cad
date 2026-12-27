@@ -42,7 +42,10 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
   const docBodies = compiled.doc?.bodies ?? {};
   return bodies.map((body, idx) => {
     const app = appearances[body.key];
-    const hexColor = app?.color ?? docBodies[body.key]?.color ?? defaultPalette[idx % defaultPalette.length];
+    const rawHex = app?.color ?? docBodies[body.key]?.color;
+    const hexColor = typeof rawHex === 'string' && /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawHex.trim())
+      ? rawHex.trim()
+      : defaultPalette[idx % defaultPalette.length];
     const rgb = hexToRgb(hexColor);
     const color = [
       srgbToLinearChannel(rgb[0]),

@@ -423,6 +423,23 @@ part upper_block material=cobalt:
       assert.ok(crimsonPx > 100, `Expected crimson material pixels in studio ISO render, got ${crimsonPx}`);
       assert.ok(cobaltPx > 100, `Expected cobalt material pixels in studio ISO render, got ${cobaltPx}`);
 
+      // Confirm contact-sheet view label badges render bright uppercase glyphs (ISO & FRONT, not blank boxes).
+      const sheetStudio = decodePngToRgba(readFileSync(studioReport.contactSheetPath));
+      const countBrightInRect = (x0, y0, w, h) => {
+        let count = 0;
+        for (let y = y0; y < Math.min(sheetStudio.height, y0 + h); y++) {
+          for (let x = x0; x < Math.min(sheetStudio.width, x0 + w); x++) {
+            const o = (y * sheetStudio.width + x) * 4;
+            if (sheetStudio.rgba[o] >= 220 && sheetStudio.rgba[o + 1] >= 220 && sheetStudio.rgba[o + 2] >= 220) count++;
+          }
+        }
+        return count;
+      };
+      const isoBadgeGlyphPx = countBrightInRect(12, 12, 60, 26);
+      const frontBadgeGlyphPx = countBrightInRect(256 + 12, 12, 90, 26);
+      assert.ok(isoBadgeGlyphPx > 40, `Expected legible ISO label glyph pixels, got ${isoBadgeGlyphPx}`);
+      assert.ok(frontBadgeGlyphPx > 60, `Expected legible FRONT label glyph pixels, got ${frontBadgeGlyphPx}`);
+
       // 3. --motion --backend cpu --cpu-mode studio produces colored motion contact sheet.
       const motionOut = join(tmp, 'motion-studio');
       const motionReport = JSON.parse(execFileSync(
