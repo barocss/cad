@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.123] - 2026-12-27
+
+### Added (`@barocss/barocad`, `@barocss/cad-model`, `@barocss/cad-parts`)
+- **Assembly Clearance & Interference Checks (#5634)**: Added `clearance()` and `interference()` check queries plus `analyzeBarocadAssemblyClearance`.
+- **Native `bolt`, `nut`, and Standalone `worm` `ModelNode`s (#5635, closes #5613)**: Added first-class parametric `bolt` and `nut` `ModelNode`s (sharing `ISO_FASTENER_DIMS` M3–M20 with `@barocss/barocad`, including `modelled=true` helical threads for `hex`, `socket`, and `button` heads), standalone `worm` `ModelNode`s (`ZA`/`ZI`, optional `mesh`), cycle-safe rigid wrapper transform tracking (`unwrapRigidPart` / `unwrapTransformNodeIndex`) for `bearing.shaft`, `key`/`retaining-ring`/`pin`, `bevel-gear.mesh`, and `worm.mesh`, and full `@barocss/barocad` compiler/decompiler round-trip parity.
+
+### Fixed (`@barocss/cad-model`)
+- Restored `ZA · required for throated wheel` edit-field option label in `editFieldsMachineElements.ts` matching `worm-history-form.test.ts`.
+
 ## [0.5.122] - 2026-12-27
 
 ### Added (`@barocss/barocad`)
