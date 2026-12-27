@@ -10,6 +10,8 @@ import {
   tryDetectStrutExtrude,
 } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
+import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/flexPipeEmitter.js';
+import type { BarocadFlexPipeSpec } from './types.js';
 import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
 import { tryDecompileSheetMetalNode } from './decompiler/sheetMetalEmitter.js';
 import { tryDecompileFrameNode } from './decompiler/frameEmitter.js';
@@ -78,9 +80,13 @@ function inferDecompiledEdgeFilterArg(
  * shell, hole, mirror, linear/circular pattern, booleans, transforms, body colors, and render
  * settings) into clean, compilable BaroCAD DSL source text.
  */
-export function decompileStudioDocToBarocad(doc: StudioDoc): string {
+export function decompileStudioDocToBarocad(
+  doc: StudioDoc,
+  options?: { readonly flexPipes?: readonly BarocadFlexPipeSpec[] },
+): string {
   const lines: string[] = [];
   const usedIds = new Set<string>();
+  const flexPipeByNode = buildFlexPipeIndexMap(doc, options?.flexPipes);
 
   // 1. Parameters & 2. Materials + Render settings
   const params = emitDecompiledParams(doc, lines);
@@ -118,6 +124,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
       const skNode = nodes[node.sketch];
       if (!skNode || skNode.kind !== 'sketch') continue;
       const height = numDim(node.height, params, 10);
+      const fromOffset = node.from !== undefined ? numDim(node.from, params, 0) : 0;
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
@@ -165,9 +172,9 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
               ? 'y'
               : 'z';
         const localCenter: [number, number, number] = [
-          origin[0] + cx * xUnit[0] + cy * yUnit[0] + (height / 2) * nx,
-          origin[1] + cx * xUnit[1] + cy * yUnit[1] + (height / 2) * ny,
-          origin[2] + cx * xUnit[2] + cy * yUnit[2] + (height / 2) * nz,
+          origin[0] + cx * xUnit[0] + cy * yUnit[0] + (fromOffset + height / 2) * nx,
+          origin[1] + cx * xUnit[1] + cy * yUnit[1] + (fromOffset + height / 2) * ny,
+          origin[2] + cx * xUnit[2] + cy * yUnit[2] + (fromOffset + height / 2) * nz,
         ];
         let rotatedCenter = localCenter;
         if (Math.abs(rot[0]) > 1e-6) rotatedCenter = rotateVec3(rotatedCenter, 'x', rot[0]);
@@ -187,7 +194,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
         const internalGear = tryDetectInternalGearSketch(skNode, params);
         if (internalGear) {
           const nzDir = (plane ? plane.normal[2] : 1) >= 0 ? 1 : -1;
-          let localCenter: [number, number, number] = [origin[0], origin[1], origin[2] + (nzDir * height) / 2];
+          let localCenter: [number, number, number] = [origin[0], origin[1], origin[2] + nzDir * (fromOffset + height / 2)];
           if (Math.abs(rot[0]) > 1e-6) localCenter = rotateVec3(localCenter, 'x', rot[0]);
           if (Math.abs(rot[1]) > 1e-6) localCenter = rotateVec3(localCenter, 'y', rot[1]);
           if (Math.abs(rot[2]) > 1e-6) localCenter = rotateVec3(localCenter, 'z', rot[2]);
@@ -215,7 +222,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
         const gear = tryDetectGearLoop(skNode, params);
         if (gear) {
           const nzDir = (plane ? plane.normal[2] : 1) >= 0 ? 1 : -1;
-          let localCenter: [number, number, number] = [origin[0], origin[1], origin[2] + (nzDir * height) / 2];
+          let localCenter: [number, number, number] = [origin[0], origin[1], origin[2] + nzDir * (fromOffset + height / 2)];
           if (Math.abs(rot[0]) > 1e-6) localCenter = rotateVec3(localCenter, 'x', rot[0]);
           if (Math.abs(rot[1]) > 1e-6) localCenter = rotateVec3(localCenter, 'y', rot[1]);
           if (Math.abs(rot[2]) > 1e-6) localCenter = rotateVec3(localCenter, 'z', rot[2]);
@@ -240,7 +247,7 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
         const rack = tryDetectRackPolygon(skNode, params);
         if (rack) {
           const nzDir = (plane ? plane.normal[2] : 1) >= 0 ? 1 : -1;
-          let localCenter: [number, number, number] = [origin[0], origin[1], origin[2] + (nzDir * height) / 2];
+          let localCenter: [number, number, number] = [origin[0], origin[1], origin[2] + nzDir * (fromOffset + height / 2)];
           if (Math.abs(rot[0]) > 1e-6) localCenter = rotateVec3(localCenter, 'x', rot[0]);
           if (Math.abs(rot[1]) > 1e-6) localCenter = rotateVec3(localCenter, 'y', rot[1]);
           if (Math.abs(rot[2]) > 1e-6) localCenter = rotateVec3(localCenter, 'z', rot[2]);
@@ -266,15 +273,60 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
         }
       }
 
+      const rawN: [number, number, number] = plane
+        ? [plane.normal[0], plane.normal[1], plane.normal[2]]
+        : [0, 0, 1];
+      const nLen = Math.hypot(rawN[0], rawN[1], rawN[2]) || 1;
+      const nUnit: [number, number, number] = [rawN[0] / nLen, rawN[1] / nLen, rawN[2] / nLen];
+      const skOrigin: [number, number, number] = Math.abs(fromOffset) > 1e-9
+        ? [origin[0] + nUnit[0] * fromOffset, origin[1] + nUnit[1] * fromOffset, origin[2] + nUnit[2] * fromOffset]
+        : origin;
       const skId = `sk_${sketchSeq++}`;
-      const atArg = !isZeroVec3(origin) ? ` at=${fmtVec3(origin)}` : '';
+      const atArg = !isZeroVec3(skOrigin) ? ` at=${fmtVec3(skOrigin)}` : '';
       const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
       lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
       lines.push(...emitSketchPrimitiveLines(skNode, params));
       const boreR = tryDetectConcentricHoleRadius(skNode, params);
       if (boreR !== null && planeSpec.planeName === 'xy' && isZeroVec3(planeSpec.rot)) {
         lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${suffix}`);
-        lines.push(`hole ${id} d=${fmtNum(boreR * 2)} through=true at=${fmtVec3([origin[0], origin[1], 0])}`);
+        lines.push(`hole ${id} d=${fmtNum(boreR * 2)} through=true at=${fmtVec3([skOrigin[0], skOrigin[1], 0])}`);
+        const tSuffix = transformSuffix(rot, at);
+        if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
+      } else if (skNode.holes && skNode.holes.length > 0) {
+        // Preserve polygonal/multi-loop sketch holes (e.g. socket-head bolt hex recess) as exact subtracted cuts (#5616).
+        lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${suffix}`);
+        const cutOrigin: [number, number, number] = [
+          skOrigin[0] - nUnit[0] * 0.01,
+          skOrigin[1] - nUnit[1] * 0.01,
+          skOrigin[2] - nUnit[2] * 0.01,
+        ];
+        const cutAtArg = !isZeroVec3(cutOrigin) ? ` at=${fmtVec3(cutOrigin)}` : '';
+        for (let hIdx = 0; hIdx < skNode.holes.length; hIdx++) {
+          const holeSegs = skNode.holes[hIdx];
+          if (!holeSegs || holeSegs.length === 0) continue;
+          const hSkId = `sk_${sketchSeq++}`;
+          let hCutId = `${id}_hole_${hIdx + 1}`;
+          let hSuffix = 2;
+          while (usedIds.has(hCutId)) {
+            hCutId = `${id}_hole_${hIdx + 1}_${hSuffix++}`;
+          }
+          usedIds.add(hCutId);
+          lines.push(`sketch ${hSkId} on ${planeSpec.planeName}${cutAtArg}${rotArg}:`);
+          if (holeSegs.length === 1 && holeSegs[0].kind === 'arc') {
+            const arc = holeSegs[0];
+            const cxH = numDim(arc.center[0], params);
+            const cyH = numDim(arc.center[1], params);
+            const sxH = numDim(arc.start[0], params);
+            const syH = numDim(arc.start[1], params);
+            const rH = Math.hypot(sxH - cxH, syH - cyH);
+            const cArgs = Math.abs(cxH) > 1e-6 || Math.abs(cyH) > 1e-6 ? ` cx=${fmtNum(cxH)} cy=${fmtNum(cyH)}` : '';
+            lines.push(`  circle r=${fmtNum(rH)}${cArgs}`);
+          } else {
+            lines.push(...emitSketchPrimitiveLines({ kind: 'sketch', profile: 'loop', segments: holeSegs }, params));
+          }
+          lines.push(`extrude ${hCutId} from ${hSkId} depth=${fmtNum(height + 0.02)}`);
+          lines.push(`subtract ${id} ${hCutId}`);
+        }
         const tSuffix = transformSuffix(rot, at);
         if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
       } else {
@@ -353,10 +405,15 @@ export function decompileStudioDocToBarocad(doc: StudioDoc): string {
     }
 
     if (node.kind === 'sweep-curve') {
-      const skNode = nodes[node.sketch];
-      if (!skNode || skNode.kind !== 'sketch') continue;
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
+      if (tryDecompileFlexPipeNode(node, i, terminalIdx, flexPipeByNode, id, suffix, lines)) {
+        bodyIdOfNode.set(i, id);
+        bodyIdOfNode.set(terminalIdx, id);
+        continue;
+      }
+      const skNode = nodes[node.sketch];
+      if (!skNode || skNode.kind !== 'sketch') continue;
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
 

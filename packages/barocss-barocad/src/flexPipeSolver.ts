@@ -149,7 +149,11 @@ export function solveFlexPipeCenterline(input: FlexPipeSolverInput): FlexPipeCen
   if (!Number.isFinite(sag) || sag < 0) {
     throw new Error(`flex_pipe sag must be a finite number >= 0 (got ${sag})`);
   }
-  const samples = Math.max(2, Math.min(256, Math.round(input.samples ?? 24)));
+  const rawSamples = input.samples ?? 24;
+  if (!Number.isFinite(rawSamples) || rawSamples < 2) {
+    throw new Error(`flex_pipe samples must be a finite number >= 2 (got ${rawSamples})`);
+  }
+  const samples = Math.max(2, Math.min(256, Math.round(rawSamples)));
 
   const defaultFrom: [number, number, number] = Math.abs(dz / chordLengthMm) > 0.99 ? [1, 0, 0] : [0, 0, 1];
   const t0 = input.dirFrom ? norm3(input.dirFrom, 'flex_pipe dir_from') : defaultFrom;

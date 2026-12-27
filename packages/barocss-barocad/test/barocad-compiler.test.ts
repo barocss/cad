@@ -6185,3 +6185,113 @@ test('Wave 5B structural frames (rect/round/ibeam/channel/angle, gusset, end_cap
     assert.ok(totalA > 1000 && Math.abs(totalA - totalB) < 1e-2, `twin frame LRU mismatch: ${totalA} vs ${totalB}`);
   }
 });
+
+test('#5625: flex_pipe decompiler round-trip preserves anchors, sag, dirs, min_bend_r, part bindings, and prompt notation', () => {
+  const src = [
+    'material cable_mat base="#1f2937" metalness=0.05 roughness=0.78',
+    'flex_pipe harness from=elbow[10, 0, 10] to=wrist[72, 0, 48] r=3 wall=0.8 length=110 sag=6 dir_from=[0, 0, 1] dir_to=[0, 0, -1] min_bend_r=6 material=cable_mat',
+    'flex_pipe angled from=[0, 0, 0] to=[80, 0, 20] r=3 length=115 dir_from=[0, 1, 0] dir_to=[1, 0, 0] min_bend_r=4',
+    'part p_wrap:',
+    '  flex_pipe wire from=a[5, 0, 0] to=b[65, 0, 0] r=2.5 wall=0.6 length=90 sag=4 dir_from=[0, 1, 0] dir_to=[0, -1, 0]',
+    'place p_wrap as inst_1 at=[10, 20, 5] rot=[0, 0, 90]',
+  ].join('\n');
+  const c1 = compileBarocad(src);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('\n'));
+  const vol1 = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  const d1 = decompileStudioDocToBarocad(c1.doc);
+  assert.match(d1, /flex_pipe\s+harness\s+from=elbow\[10,\s*0,\s*10\]\s+to=wrist\[72,\s*0,\s*48\]/);
+  assert.match(d1, /wall=0\.8/);
+  assert.match(d1, /length=110/);
+  assert.match(d1, /sag=6/);
+  assert.match(d1, /min_bend_r=6/);
+  // Default dir_from=[0,0,1] / dir_to=[0,0,-1] omitted cleanly; non-default dirs preserved verbatim
+  assert.match(d1, /flex_pipe\s+angled\s+from=\[0,\s*0,\s*0\]\s+to=\[80,\s*0,\s*20\].*dir_from=\[0,\s*1,\s*0\].*dir_to=\[1,\s*0,\s*0\]/);
+  // Wrapped/rotated instance anchors & dirs transformed to world space without duplicate trailing transform
+  // (dir_to=[1,0,0] is the exact default -dir_from so it is omitted cleanly and recovered on recompile)
+  assert.match(d1, /from=inst_1\.a\[10,\s*25,\s*5\]\s+to=inst_1\.b\[10,\s*85,\s*5\].*dir_from=\[-1,\s*0,\s*0\]/);
+
+  const c2 = compileBarocad(d1);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('\n'));
+  assert.equal(c2.warnings.length, 0, `unexpected warnings: ${c2.warnings.join('; ')}`);
+  assert.equal(c2.flexPipes.length, 3);
+  const vol2 = c2.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  const relErr = Math.abs(vol1 - vol2) / Math.max(1e-6, vol1);
+  assert.ok(relErr < 1e-4, `flex_pipe round-trip volume mismatch: ${vol1} vs ${vol2} (relErr=${relErr})`);
+
+  // Explicit options.flexPipes path works even on a JSON-cloned StudioDoc without WeakMap entry
+  const clonedDoc = JSON.parse(JSON.stringify(c1.doc));
+  const dCloned = decompileStudioDocToBarocad(clonedDoc, { flexPipes: c1.flexPipes });
+  assert.equal(dCloned, d1);
+
+  // Prompt uses unambiguous anchor notation and stays <= 145 lines
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('from=partA[x,y,z]|[x,y,z] to=partB[x,y,z]|[x,y,z]'));
+  assert.ok(!BAROCAD_SYSTEM_PROMPT.includes('from=[pA][x,y,z]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+});
+
+test('#5616: bolt round-trip preserves extrude.from sign (-length/2) and socket-head hex hole geometry', () => {
+  const cases: readonly [string, string][] = [
+    ['bolt_m6_hex', 'bolt b1 size="M6" length=25 head=hex'],
+    ['bolt_m8_socket', 'bolt b2 size="M8" length=25 head=socket'],
+    ['bolt_m6_button', 'bolt b3 size="M6" length=20 head=button'],
+    ['bolt_m6_hex_axis_x', 'bolt b4 size="M6" length=25 head=hex axis=x'],
+  ];
+
+  for (const [name, src] of cases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${name} compile failed: ${c1.ok ? '' : c1.errors.join('\n')}`);
+    const vol1 = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const d1 = decompileStudioDocToBarocad(c1.doc);
+    if (name === 'bolt_m6_hex') {
+      assert.match(d1, /cylinder\s+\w+\s+r=3\s+h=25\s+axis=z\s+at=\[0,\s*0,\s*-12\.5\]/, `expected z=-12.5 in:\n${d1}`);
+    }
+    if (name === 'bolt_m8_socket') {
+      assert.match(d1, /polygon\s+\[/, `expected hex socket polygon hole cut in:\n${d1}`);
+      assert.match(d1, /subtract\s+/, `expected subtract for socket hole in:\n${d1}`);
+      assert.match(d1, /cylinder\s+\w+\s+r=4\s+h=25\s+axis=z\s+at=\[0,\s*0,\s*-12\.5\]/, `expected z=-12.5 in:\n${d1}`);
+    }
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true, `${name} recompile failed:\n${d1}\nerr: ${c2.ok ? '' : c2.errors.join('\n')}`);
+    const vol2 = c2.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const relErr = Math.abs(vol1 - vol2) / Math.max(1e-6, vol1);
+    assert.ok(relErr < 1e-4, `${name} round-trip relErr=${relErr} (vol1=${vol1.toFixed(3)}, vol2=${vol2.toFixed(3)})\n${d1}`);
+  }
+
+  // Critic follow-up (#5616): tryDetectStrutExtrude preserves extNode.from (-10, height 10) on xy/xz/yz hollow tubes
+  const planeCases: readonly [string, { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number] }][] = [
+    ['xy', { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }],
+    ['xz', { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }],
+    ['yz', { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }],
+  ];
+  for (const [label, plane] of planeCases) {
+    const rawDoc = {
+      format: 'barocss-cad-model',
+      schema: 3,
+      units: 'mm',
+      parameters: {},
+      outputs: { b0: { node: 1, side: 'solid' } },
+      nodes: [
+        {
+          kind: 'sketch',
+          profile: 'circle',
+          center: [0, 0],
+          radius: 8,
+          holes: [[{ kind: 'arc', start: [5, 0], center: [0, 0], direction: 'ccw' }]],
+          plane,
+        },
+        { kind: 'extrude', sketch: 0, height: 10, from: -10 },
+      ],
+    } as any;
+    const ev1 = evaluateDoc(rawDoc, 1, 8, false);
+    assert.equal(ev1.ok, true);
+    const b1 = ev1.bodies[0].mesh.bounds;
+    const dTube = decompileStudioDocToBarocad(rawDoc);
+    const cTube = compileBarocad(dTube);
+    assert.equal(cTube.ok, true, `${label} hollow tube recompile failed:\n${dTube}\n${cTube.ok ? '' : cTube.errors.join('\n')}`);
+    const b2 = cTube.evalResult!.bodies[0].mesh.bounds;
+    const bbDiff = Math.max(
+      ...([0, 1, 2].flatMap((k) => [Math.abs(b1.min[k] - b2.min[k]), Math.abs(b1.max[k] - b2.max[k])])),
+    );
+    assert.ok(bbDiff < 1e-4, `${label} hollow tube from=-10 bbDiff=${bbDiff} (b1=${JSON.stringify(b1)}, b2=${JSON.stringify(b2)})\n${dTube}`);
+  }
+});

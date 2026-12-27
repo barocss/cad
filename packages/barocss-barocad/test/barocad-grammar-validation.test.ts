@@ -1560,3 +1560,22 @@ test('Wave 5B structural frames validation: duplicate IDs, profiles, segments, g
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
   }
 });
+
+test('#5625 & #5616: solveFlexPipeCenterline rejects non-finite/<2 samples and bolt/nut size error avoids double quotes', async () => {
+  const { solveFlexPipeCenterline } = await import('../src/flexPipeSolver.js');
+  for (const badSamples of [NaN, Infinity, -Infinity, 1, 0, -5]) {
+    assert.throws(
+      () => solveFlexPipeCenterline({ from: [0, 0, 0], to: [100, 0, 0], samples: badSamples }),
+      /flex_pipe samples must be a finite number >= 2/,
+      `expected throw for samples=${String(badSamples)}`,
+    );
+  }
+
+  for (const src of ['bolt b size="M99" length=20', 'nut n size="M99"']) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false);
+    const msg = res.errors.join('\n');
+    assert.match(msg, /"M99"/);
+    assert.doesNotMatch(msg, /""M99""/, `unexpected double-quoted size error: ${msg}`);
+  }
+});

@@ -703,7 +703,7 @@ export function emitSketchPrimitiveLines(
         const r = Math.hypot(sx - cx, sy - cy);
         if (seg.direction === 'ccw' && a1 <= a0) a1 += Math.PI * 2;
         if (seg.direction === 'cw' && a1 >= a0) a1 -= Math.PI * 2;
-        const desiredSteps = Math.max(2, Math.min(8, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 12))));
+        const desiredSteps = Math.max(2, Math.min(64, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 96))));
         const steps = Math.min(maxStepsPerArc, desiredSteps);
         for (let k = 1; k < steps; k++) {
           const a = a0 + ((a1 - a0) * k) / steps;

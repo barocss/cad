@@ -701,7 +701,12 @@ export function tryDetectStrutExtrude(
     return null;
   }
 
-  const fromLocal: [number, number, number] = [plane.origin[0], plane.origin[1], plane.origin[2]];
+  const fromOffset = extNode.from !== undefined ? numDim(extNode.from, params, 0) : 0;
+  const fromLocal: [number, number, number] = [
+    plane.origin[0] + uLocal[0] * fromOffset,
+    plane.origin[1] + uLocal[1] * fromOffset,
+    plane.origin[2] + uLocal[2] * fromOffset,
+  ];
   const toLocal: [number, number, number] = [
     fromLocal[0] + uLocal[0] * height,
     fromLocal[1] + uLocal[1] * height,
