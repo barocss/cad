@@ -189,9 +189,14 @@ function readTransformChainFromRoot(
   chain.reverse();
   let rot: [number, number, number] = [0, 0, 0];
   let at: [number, number, number] = [0, 0, 0];
+  let seenTranslate = false;
   const translateIndices: number[] = [];
   for (const { idx, node: n } of chain) {
     if (n.kind === 'rotate') {
+      // SE(3) is non-commutative: refuse rotate after translate rather than collapsing into rotate-then-translate.
+      if (seenTranslate) {
+        return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
+      }
       if (typeof n.angle !== 'number' || !Number.isFinite(n.angle)) {
         return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
       }
@@ -202,6 +207,7 @@ function readTransformChainFromRoot(
       else if (n.axis === 'y') rot = [rot[0], rot[1] + n.angle, rot[2]];
       else rot = [rot[0], rot[1], rot[2] + n.angle];
     } else if (n.kind === 'translate') {
+      seenTranslate = true;
       const dx = typeof n.offset[0] === 'number' ? n.offset[0] : NaN;
       const dy = typeof n.offset[1] === 'number' ? n.offset[1] : NaN;
       const dz = typeof n.offset[2] === 'number' ? n.offset[2] : NaN;

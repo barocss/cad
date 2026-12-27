@@ -9327,4 +9327,24 @@ belt b1 wheels=[p1, p2] at=[10, 0, 0]
 `.trim());
   assert.equal(badBeltAt.ok, false);
   if (!badBeltAt.ok) assert.match(badBeltAt.errors.join('\n'), /does not match belt/);
+
+  // Non-commutative SE(3) chains (translate -> rotate, and rot45 -> translate -> rot45) must be refused cleanly.
+  const translateThenRotate = compileBarocad(`
+pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8
+transform p1 at=[15, 10, 20]
+transform p1 rot=[0, 90, 0]
+pulley p2 row="t5" teeth=20 w=10 bore=8 axis=x at=[15, 50, 20]
+belt b1 wheels=[p1, p2]
+`.trim());
+  assert.equal(translateThenRotate.ok, false);
+  if (!translateThenRotate.ok) assert.match(translateThenRotate.errors.join('\n'), /does not match belt/);
+
+  const rotTranslateRot = compileBarocad(`
+pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8 rot=[0, 45, 0] at=[15, 10, 20]
+transform p1 rot=[0, 45, 0]
+pulley p2 row="t5" teeth=20 w=10 bore=8 axis=x at=[15, 50, 20]
+belt b1 wheels=[p1, p2]
+`.trim());
+  assert.equal(rotTranslateRot.ok, false);
+  if (!rotTranslateRot.ok) assert.match(rotTranslateRot.errors.join('\n'), /does not match belt/);
 });
