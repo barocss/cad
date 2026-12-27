@@ -95,7 +95,7 @@ export function decompileStudioDocToBarocad(
   // 3. Build consumer graph & transform folding context
   const nodes = doc.nodes ?? [];
   const tf = createDecompileTransformContext(doc, params, usedIds, materialByKey);
-  const { folded, bodyIdOfNode, partPrefixToBodyId } = tf;
+  const { folded, bodyIdOfNode, partPrefixToBodyId, partPrefixToBodyIds } = tf;
   let sketchSeq = 1;
 
   // 4. Walk nodes in topological order
@@ -116,7 +116,7 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileSurfaceOrSubdNode(node, i, { nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
-    if (tryDecompileFrameNode(node, i, { params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx) }, lines)) {
+    if (tryDecompileFrameNode(node, i, { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx) }, lines)) {
       continue;
     }
 
@@ -775,7 +775,7 @@ export function decompileStudioDocToBarocad(
   // 5. Assembly mates, 6. Simulation studies, & 7. Design checks
   emitDecompiledMates(doc, usedIds, partPrefixToBodyId, lines);
   emitDecompiledSimulationStudy(doc, lines);
-  emitDecompiledChecks(doc, lines, usedIds, partPrefixToBodyId);
+  emitDecompiledChecks(doc, lines, usedIds, partPrefixToBodyId, partPrefixToBodyIds);
 
   return `${lines.join('\n').trimEnd()}\n`;
 }

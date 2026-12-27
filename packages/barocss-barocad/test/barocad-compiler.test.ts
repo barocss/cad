@@ -6420,6 +6420,97 @@ test('Assembly clearance & interference: clearance()/interference() check querie
     assert.equal(emptyRep.minClearanceMm, null);
     assert.equal(emptyRep.hasInterference, false);
   }
+
+  // 4. Critic regressions (#5634):
+  // (a) Multi-body part & nested subassembly checks expand ALL bodies (never collapsed to first body)
+  const multiInt = compileBarocad([
+    'part pair_a:',
+    '  box a1 size=[10, 10, 10] at=[0, 0, 0]',
+    '  box a2 size=[10, 10, 10] at=[100, 0, 0]',
+    'place pair_a as pa',
+    'box b2 size=[10, 10, 10] at=[105, 0, 0]',
+    'check interference(pa, b2) <= 0.01',
+  ].join('\n'));
+  assert.equal(multiInt.ok, true, multiInt.ok ? '' : multiInt.errors.join('; '));
+  if (multiInt.ok) {
+    assert.equal(multiInt.checks[0].passed, false);
+    assert.ok(Math.abs(multiInt.checks[0].lhs - 500) < 1e-3, `expected 500, got ${multiInt.checks[0].lhs}`);
+    const multiIntDsl = decompileStudioDocToBarocad(multiInt.doc);
+    assert.match(multiIntDsl, /interference\(.*\) \+ interference\(/);
+    const multiIntRt = compileBarocad(multiIntDsl);
+    assert.equal(multiIntRt.ok, true, multiIntRt.ok ? '' : multiIntRt.errors.join('; '));
+    if (multiIntRt.ok) {
+      assert.equal(multiIntRt.checks[0].passed, false);
+      assert.ok(Math.abs(multiIntRt.checks[0].lhs - 500) < 1e-3, `round-trip lost interference: ${multiIntRt.checks[0].lhs}`);
+    }
+  }
+
+  const nestedSub = compileBarocad([
+    'part blk:',
+    '  box b size=[10, 10, 10]',
+    'subassembly sub:',
+    '  place blk as first at=[0, 0, 0]',
+    '  place blk as second at=[90, 0, 0]',
+    'place sub as sub_1',
+    'box tgt size=[10, 10, 10] at=[120, 0, 0]',
+    'check clearance(sub_1, tgt) == 20mm',
+  ].join('\n'));
+  assert.equal(nestedSub.ok, true, nestedSub.ok ? '' : nestedSub.errors.join('; '));
+  if (nestedSub.ok) {
+    assert.equal(nestedSub.checks[0].passed, true);
+    assert.ok(Math.abs(nestedSub.checks[0].lhs - 20) < 1e-3, `expected 20, got ${nestedSub.checks[0].lhs}`);
+    const nestedDsl = decompileStudioDocToBarocad(nestedSub.doc);
+    assert.match(nestedDsl, /min\(clearance\(/);
+    const nestedRt = compileBarocad(nestedDsl);
+    assert.equal(nestedRt.ok, true, nestedRt.ok ? '' : nestedRt.errors.join('; '));
+    if (nestedRt.ok) {
+      assert.equal(nestedRt.checks[0].passed, true);
+      assert.ok(Math.abs(nestedRt.checks[0].lhs - 20) < 1e-3, `round-trip lost clearance: ${nestedRt.checks[0].lhs}`);
+    }
+  }
+
+  // (b) Scoped checks inside part: placed twice qualify doc.checks with instance prefixes
+  const scopedTwice = compileBarocad([
+    'part pair:',
+    '  box a size=[10, 10, 10]',
+    '  box b size=[10, 10, 10] at=[15, 0, 0]',
+    '  check clearance(a, b) == 5mm',
+    'place pair as p1',
+    'place pair as p2 at=[0, 40, 0]',
+  ].join('\n'));
+  assert.equal(scopedTwice.ok, true, scopedTwice.ok ? '' : scopedTwice.errors.join('; '));
+  if (scopedTwice.ok) {
+    assert.equal(scopedTwice.checks.length, 2);
+    assert.equal(scopedTwice.checks[0].expr, 'clearance(p1.a, p1.b) == 5mm');
+    assert.equal(scopedTwice.checks[1].expr, 'clearance(p2.a, p2.b) == 5mm');
+    const scopedRt = compileBarocad(decompileStudioDocToBarocad(scopedTwice.doc));
+    assert.equal(scopedRt.ok, true, scopedRt.ok ? '' : scopedRt.errors.join('; '));
+    if (scopedRt.ok) {
+      assert.equal(scopedRt.checks.length, 2);
+      assert.ok(scopedRt.checks.every((c) => c.passed && Math.abs(c.lhs - 5) < 1e-3));
+    }
+  }
+
+  // (c) Multi-member frame name preserved and remapped across decompile -> recompile check
+  const frameCheck = compileBarocad([
+    'frame f1 path=[[0,0,0],[200,0,0],[200,200,0]] profile=rect size=[20,20] wall=2 corner=miter',
+    'box b1 size=[20, 20, 20] at=[100, 0, 0]',
+    'check clearance(f1, b1) == 0mm',
+  ].join('\n'));
+  assert.equal(frameCheck.ok, true, frameCheck.ok ? '' : frameCheck.errors.join('; '));
+  if (frameCheck.ok) {
+    assert.equal(frameCheck.checks[0].passed, true);
+    assert.equal(frameCheck.checks[0].lhs, 0);
+    const frameDsl = decompileStudioDocToBarocad(frameCheck.doc);
+    assert.match(frameDsl, /^frame f1 /m);
+    assert.match(frameDsl, /check clearance\(f1, b1\) == 0mm/);
+    const frameRt = compileBarocad(frameDsl);
+    assert.equal(frameRt.ok, true, frameRt.ok ? '' : frameRt.errors.join('; '));
+    if (frameRt.ok) {
+      assert.equal(frameRt.checks[0].passed, true);
+      assert.equal(frameRt.checks[0].lhs, 0);
+    }
+  }
 });
 
 test('#5625: flex_pipe decompiler round-trip preserves anchors, sag, dirs, min_bend_r, part bindings, and prompt notation', () => {

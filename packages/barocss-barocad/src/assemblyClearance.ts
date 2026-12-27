@@ -377,6 +377,8 @@ interface ParsedAssemblyQuery {
   readonly argA: string;
   readonly argB: string;
   readonly placeholder: string;
+  readonly start: number;
+  readonly end: number;
 }
 
 function rewriteAssemblyQueries(
@@ -415,7 +417,7 @@ function rewriteAssemblyQueries(
           throw new Error(`${fn}(...) arguments must be body/part identifiers (got "${args[0]}", "${args[1]}")`);
         }
         const placeholder = `__barocad_asm_q_${nextIdx.value++}`;
-        queries.push({ fn, argA: args[0], argB: args[1], placeholder });
+        queries.push({ fn, argA: args[0], argB: args[1], placeholder, start: i, end: closeIdx + 1 });
         out += placeholder;
         i = closeIdx + 1;
         continue;
@@ -427,6 +429,24 @@ function rewriteAssemblyQueries(
   return { rewritten: out, queries };
 }
 
+function qualifyExprWithResolvedQueries(
+  raw: string,
+  queries: readonly ParsedAssemblyQuery[],
+  resolvedPairs: readonly (readonly [string, string])[],
+): string {
+  if (queries.length === 0) return raw;
+  let out = '';
+  let cursor = 0;
+  for (let i = 0; i < queries.length; i++) {
+    const q = queries[i];
+    const [rA, rB] = resolvedPairs[i];
+    out += raw.slice(cursor, q.start) + `${q.fn}(${rA}, ${rB})`;
+    cursor = q.end;
+  }
+  out += raw.slice(cursor);
+  return out;
+}
+
 function resolveGroupBodies(
   rawId: string,
   scopePrefix: string | undefined,
@@ -435,7 +455,7 @@ function resolveGroupBodies(
   preparedByKey: ReadonlyMap<string, PreparedBody>,
   fnName: string,
   displayPair: string,
-): PreparedBody[] {
+): { resolvedName: string; bodies: PreparedBody[] } {
   const candidates = scopePrefix && !rawId.includes('.')
     ? [`${scopePrefix}.${rawId}`, rawId]
     : [rawId];
@@ -452,7 +472,7 @@ function resolveGroupBodies(
         const prep = preparedByKey.get(key);
         if (prep) bodies.push(prep);
       }
-      if (bodies.length > 0) return bodies;
+      if (bodies.length > 0) return { resolvedName: name, bodies };
     }
     const prefix = `${name}.`;
     const matched: PreparedBody[] = [];
@@ -467,7 +487,7 @@ function resolveGroupBodies(
         if (prep) matched.push(prep);
       }
     }
-    if (matched.length > 0) return matched;
+    if (matched.length > 0) return { resolvedName: name, bodies: matched };
   }
   throw new Error(`Unknown body or part "${rawId}" in ${fnName}(${displayPair})`);
 }
@@ -508,21 +528,26 @@ export function evaluateDeferredAssemblyChecks(
       const evalEnv = cloneEnvWithSymbols(dc.env);
       const syms = getOrAttachEnvSymbols(evalEnv);
 
-      for (const q of allQueries) {
+      const lhsResolvedPairs: [string, string][] = [];
+      const rhsResolvedPairs: [string, string][] = [];
+      for (let qi = 0; qi < allQueries.length; qi++) {
+        const q = allQueries[qi];
         if (q.argA === q.argB) {
           throw new Error(`Cannot evaluate ${q.fn}(${q.argA}, ${q.argB}) on the same body/part`);
         }
         const pairLabel = `${q.argA}, ${q.argB}`;
-        const groupA = resolveGroupBodies(q.argA, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
-        const groupB = resolveGroupBodies(q.argB, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
-        const keysA = new Set(groupA.map((b) => b.key));
-        if (groupB.some((b) => keysA.has(b.key))) {
+        const resA = resolveGroupBodies(q.argA, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
+        const resB = resolveGroupBodies(q.argB, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
+        const keysA = new Set(resA.bodies.map((b) => b.key));
+        if (resB.bodies.some((b) => keysA.has(b.key))) {
           throw new Error(`Overlapping body references in ${q.fn}(${q.argA}, ${q.argB})`);
         }
+        if (qi < lhsRw.queries.length) lhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
+        else rhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
         let minDist = Infinity;
         let totalVol = 0;
-        for (const ba of groupA) {
-          for (const bb of groupB) {
+        for (const ba of resA.bodies) {
+          for (const bb of resB.bodies) {
             const m = measureCached(ba, bb);
             if (m.minClearanceMm < minDist) minDist = m.minClearanceMm;
             totalVol += m.interferenceVolumeMm3;
@@ -554,7 +579,9 @@ export function evaluateDeferredAssemblyChecks(
               : dc.op === '=='
                 ? Math.abs(lhs - rhs) < 1e-6
                 : Math.abs(lhs - rhs) >= 1e-6;
-      checksOut.push({ expr: dc.expr, passed, lhs, rhs });
+      const qualifiedLhs = qualifyExprWithResolvedQueries(dc.lhsRaw, lhsRw.queries, lhsResolvedPairs);
+      const qualifiedRhs = qualifyExprWithResolvedQueries(dc.rhsRaw, rhsRw.queries, rhsResolvedPairs);
+      checksOut.push({ expr: `${qualifiedLhs} ${dc.op} ${qualifiedRhs}`, passed, lhs, rhs });
     } catch (err) {
       errorsOut.push(`Line ${dc.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
     }
