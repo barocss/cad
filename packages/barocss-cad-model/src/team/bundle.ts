@@ -14,10 +14,11 @@ import { lookOf } from '../app/bodies';
 import { briefMaterial } from '../chat/brief';
 import { MATERIALS_DATA, materialData } from '../library/materials';
 import { readBaselines, verifyBaseline, type Baseline } from './baseline';
-import { digestOf, sha256Hex } from '../util/digest';
+import { documentRevision, sha256Hex } from '../util/digest';
 import { readEcrs, verifyEcrPin, type Ecr } from './ecr';
 import { bomResult, freshnessOf, massResult, requirementResults, type Freshness, type Result } from './freshness';
-import { revisionContent } from '../util/revision';
+
+export { documentRevision };
 
 export const BUNDLE_FILES = { document: 'document.bcad', baseline: 'baseline.json', materials: 'materials.json', results: 'results.json', ecrs: 'ecrs.json', manifest: 'manifest.json' } as const;
 export interface BundleFile { path: string; sha256: string; bytes: number }
@@ -31,8 +32,6 @@ export interface Manifest {
 export interface MaterialEntry { part: string; body: string; material: string | null; label: string | null; density: number | null; basis: 'body' | 'brief' | 'default'; sources: Record<string, string> }
 export interface BundleCheck { complete: boolean; intact: boolean; missing: string[]; changed: string[]; stale: string[]; manifestSaidComplete: boolean | null }
 
-/** A document's revision digest: the SHA-256 of its revision fields (what A7's revision reads). */
-export const documentRevision = (doc: StudioDoc) => digestOf(revisionContent(doc));
 const ENCODER = new TextEncoder();
 const bytesOf = (x: Uint8Array | string) => (typeof x === 'string' ? ENCODER.encode(x) : x);
 const json = (v: unknown) => JSON.stringify(v, null, 1) + '\n';

@@ -9,6 +9,9 @@ import { checkMaterials, MATERIALS_DATA, materialData } from '../src/library/mat
 import { withSampleRows } from './person-file';
 import { castingProfileOf } from '../src/engine/castingRuleRows';
 import { castingDraftLimits } from '../src/casting/report';
+import { patternOf } from '../src/casting/pattern';
+import { documentRevision as documentRevisionFromDigest } from '../src/util/digest';
+import { documentRevision as documentRevisionFromBundle } from '../src/team/bundle';
 
 // IM8a (O106): casting's presets, against closed forms — die casting's least wall and draft per alloy family read off
 // eFunda's table, its achievable draft and tolerance off Dynacast's guide (the tolerance the looser end, inches × 25.4),
@@ -105,4 +108,38 @@ test('IM8a the report through the tool: die-cast zinc — its process, family an
   // (IM8b's two rules between: die casting has no shrinkage read, and no face is marked machined; IM8c's three: no gate, no die-casting section ratio read.)
   assert.deepEqual(j.rules.map((x: { id: string; status: string }) => [x.id, x.status]), [['material', 'pass'], ['pull', 'pass'], ['wall', 'pass'], ['draft', 'pass'], ['shrink', 'unknown'], ['machining-allowance', 'n/a'], ['hot-spots', 'pass'], ['feeding', 'unknown'], ['section-change', 'unknown'], ['tolerance', 'pass']]);
   assert.equal((await dispatchTool(s, 'query', { action: 'manufacturability' }, evaluate)).content, r.content);
+});
+
+test('coupling hygiene: patternOf supports 1-face drafted and 2-face planar allowance without chat/ imports, and documentRevision matches util/digest and team/bundle', async () => {
+  const sandDraft = {
+    ...cast(block(2.5), 'sand-casting', 'a356'),
+    casting: { version: 1 as const, machined: ['n1.top'] },
+  };
+  const draftBodies = bodiesOf(sandDraft);
+  const draftPat = await patternOf(sandDraft, draftBodies, evaluate);
+  assert.equal(draftPat.ok, true, draftPat.ok ? '' : draftPat.message);
+  if (draftPat.ok) {
+    assert.deepEqual(draftPat.doc.nodes.map(n => n.kind), ['sketch', 'extrude', 'offset-face', 'scale']);
+    assert.equal(draftPat.bodies.length, 1);
+    assert.ok(draftPat.bodies[0].volume! > draftBodies[0].volume!);
+  }
+
+  // Two flat machined faces on an undrafted block: first uses offset-face, second uses sketch+extrude+union fallback
+  const twoFaceDoc: StudioDoc = {
+    ...cast(block(0), 'sand-casting', 'a356'),
+    casting: { version: 1, machined: ['n1.top', 'n1.side0'] },
+  };
+  const twoBodies = bodiesOf(twoFaceDoc);
+  const twoPat = await patternOf(twoFaceDoc, twoBodies, evaluate);
+  assert.equal(twoPat.ok, true, twoPat.ok ? '' : twoPat.message);
+  if (twoPat.ok) {
+    assert.deepEqual(twoPat.doc.nodes.map(n => n.kind), ['sketch', 'extrude', 'offset-face', 'sketch', 'extrude', 'union', 'scale']);
+    const a = twoPat.file.machining!.value;
+    const f = twoPat.file.shrink.factor;
+    const expectedVol = 40 * (30 + a) * (20 + a) * f * f * f;
+    assert.ok(Math.abs(twoPat.bodies[0].volume! - expectedVol) / expectedVol < 1e-6, `vol=${twoPat.bodies[0].volume} vs ${expectedVol}`);
+  }
+
+  assert.equal(documentRevisionFromDigest(sandDraft), documentRevisionFromBundle(sandDraft));
+  assert.match(documentRevisionFromDigest(sandDraft), /^[a-f0-9]{64}$/);
 });

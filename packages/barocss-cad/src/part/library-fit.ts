@@ -6,8 +6,8 @@ import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import type { Brep } from '../brep/brep-core.js';
-import { evaluateCadPart, outputOf } from '../part/part-model.js';
-import { CadLibraryError, evaluateLibraryExpression, instantiateLibraryPart, parseLibraryExpression, type CadLibrary, type CadLibraryFit, type CadLibraryFitEnd, type CadLibraryInterface } from './library.js';
+import { evaluateCadPart, outputOf } from './part-model.js';
+import { CadLibraryError, evaluateLibraryExpression, instantiateLibraryPart, parseLibraryExpression, type CadLibrary, type CadLibraryFit, type CadLibraryFitEnd, type CadLibraryInterface } from '../features/library.js';
 import { cross as crossOf, len, div3 } from '../core/vec3.js';
 
 /** A rigid placement: p ↦ R p + t (R row-major 3 × 3). */
