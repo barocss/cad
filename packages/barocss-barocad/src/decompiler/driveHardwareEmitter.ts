@@ -1,6 +1,6 @@
 import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
-import { fmtNum, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
+import { composePlacementSuffix, fmtNum, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
 
 export interface DriveDecompileState {
   readonly emittedDriveRows: Set<string>;
@@ -51,10 +51,8 @@ function emitWheelOrCouplingPlacement(
     lines.push(`transform ${id}${transformSuffix(rot, at)}`);
     return;
   }
-  const mergedAt: [number, number, number] = [localAt[0] + at[0], localAt[1] + at[1], localAt[2] + at[2]];
-  const mergedRot: [number, number, number] = [rot[0], rot[1], localRot[2] + rot[2]];
   void nodeIdx;
-  lines.push(`${stmt}${transformSuffix(mergedRot, mergedAt)}${suffix}`);
+  lines.push(`${stmt}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
 }
 
 function formatDriveRowArgs(row: DriveRow, emitted: Set<string>): string {
@@ -237,9 +235,9 @@ export function tryDecompileDriveOrSpringNode(
     }
     if (node.load !== undefined && node.load > 0) parts.push(`load=${fmtNum(node.load)}`);
     if (node.moment !== undefined && node.moment !== 0) parts.push(`moment=${fmtNum(node.moment)}`);
-    const baseAt: [number, number, number] = [node.center[0] + at[0], node.center[1] + at[1], (node.from ?? 0) + at[2]];
-    const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
-    lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+    const localAt: [number, number, number] = [node.center[0], node.center[1], node.from ?? 0];
+    const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+    lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
     return true;
   }
 

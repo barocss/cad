@@ -1,5 +1,5 @@
 import { unwrapTransformNodeIndex, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { fmtNum, numDim, transformSuffix } from './transformFolding.js';
+import { composePlacementSuffix, fmtNum, numDim, transformSuffix } from './transformFolding.js';
 
 interface MechanicalDecompileContext {
   readonly doc: StudioDoc;
@@ -31,13 +31,13 @@ export function tryDecompileMechanicalNode(
       .join(', ');
     const totalLen = node.steps.reduce((acc, s) => acc + numDim(s.length, params, 20), 0);
     const chArg = node.chamfers && node.chamfers[0] > 0 ? ` chamfer=${fmtNum(node.chamfers[0])}` : '';
-    const baseAt: [number, number, number] = [
-      node.center[0] + at[0],
-      node.center[1] + at[1],
-      (node.from ?? 0) + totalLen / 2 + at[2],
+    const localAt: [number, number, number] = [
+      node.center[0],
+      node.center[1],
+      (node.from ?? 0) + totalLen / 2,
     ];
-    const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
-    lines.push(`shaft ${id} steps=[${stepPairs}]${chArg}${transformSuffix(baseRot, baseAt)}${suffix}`);
+    const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+    lines.push(`shaft ${id} steps=[${stepPairs}]${chArg}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
     return true;
   }
 
@@ -79,9 +79,9 @@ export function tryDecompileMechanicalNode(
       if (mateId) parts.push(`mate=${mateId}`);
       lines.push(`${parts.join(' ')}${suffix}`);
     } else {
-      const baseAt: [number, number, number] = [node.center[0] + at[0], node.center[1] + at[1], (node.from ?? 0) + at[2]];
-      const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
-      lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+      const localAt: [number, number, number] = [node.center[0], node.center[1], node.from ?? 0];
+      const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+      lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
     }
     return true;
   }
@@ -97,9 +97,9 @@ export function tryDecompileMechanicalNode(
     ];
     if (node.hand !== 'right') parts.push(`hand=${node.hand}`);
     if (node.bore !== undefined) parts.push(`bore=${fmtNum(numDim(node.bore, params, 0))}`);
-    const baseAt: [number, number, number] = [node.center[0] + at[0], node.center[1] + at[1], (node.from ?? 0) + at[2]];
-    const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
-    lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+    const localAt: [number, number, number] = [node.center[0], node.center[1], node.from ?? 0];
+    const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+    lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
     return true;
   }
 
@@ -117,13 +117,13 @@ export function tryDecompileMechanicalNode(
       ];
       if (node.hand !== 'right') parts.push(`hand=${node.hand}`);
       if (node.bore !== undefined) parts.push(`bore=${fmtNum(numDim(node.bore, params, 0))}`);
-      const baseAt: [number, number, number] = [
-        (node.center?.[0] ?? 0) + at[0],
-        (node.center?.[1] ?? 0) + at[1],
-        (node.from ?? 0) + at[2],
+      const localAt: [number, number, number] = [
+        node.center?.[0] ?? 0,
+        node.center?.[1] ?? 0,
+        node.from ?? 0,
       ];
-      const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
-      lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+      const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+      lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
       return true;
     }
     const wheelId = bodyIdOfNode.get(node.mesh.gear);
@@ -151,13 +151,13 @@ export function tryDecompileMechanicalNode(
       `head=${node.head ?? 'hex'}`,
     ];
     if (node.modelled) parts.push('modelled=true');
-    const baseAt: [number, number, number] = [
-      (node.center?.[0] ?? 0) + at[0],
-      (node.center?.[1] ?? 0) + at[1],
-      numDim(node.from ?? 0, params, 0) + at[2],
+    const localAt: [number, number, number] = [
+      node.center?.[0] ?? 0,
+      node.center?.[1] ?? 0,
+      numDim(node.from ?? 0, params, 0),
     ];
-    const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
-    lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+    const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+    lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
     return true;
   }
 
@@ -168,13 +168,13 @@ export function tryDecompileMechanicalNode(
     bodyIdOfNode.set(terminalIdx, id);
     const parts = [`nut ${id} size="${node.size}"`];
     if (node.modelled) parts.push('modelled=true');
-    const baseAt: [number, number, number] = [
-      (node.center?.[0] ?? 0) + at[0],
-      (node.center?.[1] ?? 0) + at[1],
-      numDim(node.from ?? 0, params, 0) + at[2],
+    const localAt: [number, number, number] = [
+      node.center?.[0] ?? 0,
+      node.center?.[1] ?? 0,
+      numDim(node.from ?? 0, params, 0),
     ];
-    const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
-    lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+    const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+    lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
     return true;
   }
 
@@ -193,13 +193,13 @@ export function tryDecompileMechanicalNode(
     ];
     if (node.follower === 'roller' && node.roller !== undefined) parts.push(`roller=${fmtNum(node.roller)}`);
     if (node.bore !== undefined && node.bore > 0) parts.push(`bore=${fmtNum(node.bore)}`);
-    const baseAt: [number, number, number] = [
-      node.center[0] + at[0],
-      node.center[1] + at[1],
-      (node.from ?? 0) + node.thickness / 2 + at[2],
+    const localAt: [number, number, number] = [
+      node.center[0],
+      node.center[1],
+      (node.from ?? 0) + node.thickness / 2,
     ];
-    const baseRot: [number, number, number] = [rot[0], rot[1], (node.rotation ?? 0) + rot[2]];
-    lines.push(`${parts.join(' ')}${transformSuffix(baseRot, baseAt)}${suffix}`);
+    const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
+    lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
     return true;
   }
 

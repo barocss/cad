@@ -5,6 +5,7 @@ import {
   type ModelNode,
   type StudioDoc,
 } from '@barocss/cad-model/doc';
+import { composeAffine } from '../compiler/parseHelpers.js';
 
 export const SHELL_DIR_NAMES: readonly [string, readonly [number, number, number]][] = [
   ['top', [0, 0, 1]],
@@ -248,6 +249,16 @@ export function transformSuffix(rot: [number, number, number], at: [number, numb
   if (!isZeroVec3(rot)) parts.push(`rot=${fmtVec3(rot)}`);
   if (!isZeroVec3(at)) parts.push(`at=${fmtVec3(at)}`);
   return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+}
+
+export function composePlacementSuffix(
+  parentRot: readonly [number, number, number],
+  parentAt: readonly [number, number, number],
+  localRot: readonly [number, number, number],
+  localAt: readonly [number, number, number],
+): string {
+  const composed = composeAffine(parentRot, parentAt, localRot, localAt);
+  return transformSuffix(composed.rot, composed.at);
 }
 
 export interface DecompiledThreadOpSpec {

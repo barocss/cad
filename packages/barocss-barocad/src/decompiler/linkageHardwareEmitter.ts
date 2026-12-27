@@ -1,6 +1,6 @@
 import { bodyKey, prefixDoc, type Dim, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
-import { dot3, fmtNum, fmtVec3, numDim, transformSuffix } from './transformFolding.js';
+import { composePlacementSuffix, dot3, fmtNum, fmtVec3, numDim } from './transformFolding.js';
 
 export interface LinkageDecompileState {
   readonly emittedOringRows: Set<string>;
@@ -33,13 +33,13 @@ function placementSuffix(
   at: [number, number, number],
   params: Readonly<Record<string, number>>,
 ): string {
-  const baseAt: [number, number, number] = [
-    (center ? numDim(center[0], params, 0) : 0) + at[0],
-    (center ? numDim(center[1], params, 0) : 0) + at[1],
-    (from !== undefined ? numDim(from, params, 0) : 0) + at[2],
+  const localAt: [number, number, number] = [
+    center ? numDim(center[0], params, 0) : 0,
+    center ? numDim(center[1], params, 0) : 0,
+    from !== undefined ? numDim(from, params, 0) : 0,
   ];
-  const baseRot: [number, number, number] = [rot[0], rot[1], (rotation ?? 0) + rot[2]];
-  return transformSuffix(baseRot, baseAt);
+  const localRot: [number, number, number] = [0, 0, rotation ?? 0];
+  return composePlacementSuffix(rot, at, localRot, localAt);
 }
 
 function isUniqueOringFace(doc: StudioDoc, node: Extract<ModelNode, { kind: 'oring-gland' }>): boolean {

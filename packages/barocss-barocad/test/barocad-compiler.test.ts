@@ -9348,3 +9348,96 @@ belt b1 wheels=[p1, p2]
   assert.equal(rotTranslateRot.ok, false);
   if (!rotTranslateRot.ok) assert.match(rotTranslateRot.errors.join('\n'), /does not match belt/);
 });
+
+test('decompiler composes nested SE(3) transforms exactly across hardware, subd_box, and instance stripping', () => {
+  const linkageSrc = [
+    'part bellcrank_plane at=[32, 5, 38] rot=[90, 0, 0]:',
+    '  bellcrank rocker angle=104 arm1=52 arm2=44 t=10 pivot_od=24 pivot_id=10 end_od=16 end_id=7 hub_h=0 slot_len=16 slot_w=5.5 rot=[0, 0, 58]',
+    'part pushrod_asm at=[-79.601957, -27, 26.89504] rot=[0, -19.5, 0]:',
+    '  turnbuckle push_tb style=hex-body len=36 w=11.5 bore=6 at=[37, 0, -5.75]',
+    'part mech_rig at=[-10, 20, 5] rot=[90, 0, 0]:',
+    '  bolt hex_bolt size="M8" length=24 head=hex at=[18, 7, 12] rot=[0, 0, 35]',
+    '  shaft drive_shaft steps=[[12, 30], [8, 20]] at=[-14, 9, 6] rot=[0, 0, 25]',
+    'part gimbal_rig at=[5, 10, 15] rot=[0, 90, 0]:',
+    '  spring coil_spr wire=2 d=16 coils=4 free_len=28 at=[15, -6, 8] rot=[0, 0, 40]',
+    '  nut hex_nut size="M10" at=[-12, 8, -4] rot=[0, 0, 20]',
+  ].join('\n');
+
+  const compiled = compileBarocad(linkageSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+
+  const decompiled = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(decompiled, /bellcrank\s+bellcrank_plane_rocker\b.*rot=\[90, -58, 0\] at=\[32, 5, 38\]/);
+  assert.match(decompiled, /turnbuckle\s+pushrod_asm_push_tb\b.*rot=\[0, -19\.5, 0\] at=\[-42\.804832, -27, 33\.825705\]/);
+
+  const verified = verifyBarocadScript(linkageSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(verified.ok, true, verified.errors.join('; '));
+  assert.ok((verified.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${verified.roundTripVolRelErr}`);
+
+  // Also test repeated part instances with non-commutative inner + outer transforms (stripTrailingInstanceTransform)
+  const instSrc = [
+    'part arm_unit:',
+    '  box bar size=[24, 8, 6] at=[15, 5, 3] rot=[0, 0, 45]',
+    '  cylinder pin r=3 h=10 at=[-8, 4, 2] rot=[90, 0, 0]',
+    'place arm_unit as arm_a at=[20, -10, 30] rot=[0, 90, 0]',
+    'place arm_unit as arm_b at=[-15, 25, 12] rot=[90, 0, 35]',
+  ].join('\n');
+  const instVerified = verifyBarocadScript(instSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(instVerified.ok, true, instVerified.errors.join('; '));
+  assert.ok((instVerified.roundTripVolRelErr ?? Infinity) <= 1e-6, `inst rtErr=${instVerified.roundTripVolRelErr}`);
+
+  // Offset subd_box cage followed by non-trivial rotation and translation
+  const subdDoc = emptyDoc('SubdSe3');
+  const cx = 12, cy = -5, cz = 8;
+  const hw = 10, hd = 6, hh = 4;
+  subdDoc.nodes = [
+    {
+      kind: 'subd',
+      id: 'n0',
+      steps: 1,
+      cage: {
+        positions: [
+          cx - hw, cy - hd, cz - hh,
+          cx + hw, cy - hd, cz - hh,
+          cx + hw, cy + hd, cz - hh,
+          cx - hw, cy + hd, cz - hh,
+          cx - hw, cy - hd, cz + hh,
+          cx + hw, cy - hd, cz + hh,
+          cx + hw, cy + hd, cz + hh,
+          cx - hw, cy + hd, cz + hh,
+        ],
+        faces: [
+          [0, 3, 2, 1],
+          [4, 5, 6, 7],
+          [0, 1, 5, 4],
+          [1, 2, 6, 5],
+          [2, 3, 7, 6],
+          [3, 0, 4, 7],
+        ],
+      },
+    } as ModelNode,
+    { kind: 'rotate', id: 'n1', parent: { node: 0, side: 'solid' }, axis: 'x', angle: 90, pivot: [0, 0, 0] } as ModelNode,
+    { kind: 'translate', id: 'n2', parent: { node: 1, side: 'solid' }, offset: [10, 20, 30] } as ModelNode,
+  ];
+  subdDoc.bodies = { [bodyKey({ node: 2, side: 'solid' }, subdDoc.nodes)]: { name: 'offset_subd' } };
+  const subdOrig = evaluateDoc(subdDoc, 1);
+  assert.equal(subdOrig.ok, true);
+  const subdBarocad = decompileStudioDocToBarocad(subdDoc);
+  // Rx(90) * [12, -5, 8] + [10, 20, 30] = [12, -8, -5] + [10, 20, 30] = [22, 12, 25]
+  assert.match(subdBarocad, /subd_box offset_subd\b.*rot=\[90, 0, 0\] at=\[22, 12, 25\]/);
+  const subdRt = compileBarocad(subdBarocad);
+  assert.equal(subdRt.ok, true, subdRt.ok ? '' : subdRt.errors.join('; '));
+  if (subdOrig.ok && subdRt.ok) {
+    const rtEval = evaluateDoc(subdRt.doc, 1);
+    assert.equal(rtEval.ok, true);
+    if (rtEval.ok) {
+      const a = subdOrig.bodies[0].mesh.bounds;
+      const b = rtEval.bodies[0].mesh.bounds;
+      for (let k = 0; k < 3; k++) {
+        assert.ok(Math.abs(a.min[k] - b.min[k]) < 1e-4, `subd min[${k}]: ${a.min[k]} vs ${b.min[k]}`);
+        assert.ok(Math.abs(a.max[k] - b.max[k]) < 1e-4, `subd max[${k}]: ${a.max[k]} vs ${b.max[k]}`);
+      }
+    }
+  }
+});
