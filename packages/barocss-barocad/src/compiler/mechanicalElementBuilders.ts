@@ -256,7 +256,7 @@ function emitBearing(
     if (axis !== 'z' || !isZeroVec(rot) || !isZeroVec(at)) {
       throw new Error('bearing with shaft=<id> is placed directly from the shaft seat; omit axis/at/rot and move the shaft instead');
     }
-    const step = kv.step !== undefined ? parsePositiveIntInRange(kv.step, 'bearing step', 1, 64, env) : 1;
+    const step = kv.step !== undefined ? parsePositiveIntInRange(kv.step, 'bearing step (1-indexed)', 1, 64, env) : 1;
     const againstRaw = (parseQuotedString(kv.against) ?? kv.against ?? 'end').trim().toLowerCase();
     if (againstRaw !== 'start' && againstRaw !== 'end') {
       throw new Error(`Invalid bearing against "${againstRaw}" (expected start | end)`);

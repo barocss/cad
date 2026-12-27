@@ -8,6 +8,8 @@ import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compile
 import { buildCompiledGearsList, solveGearAndRackPhases } from './compiler/gearRackPhaseSolver.js';
 import { resolveCompiledFlexPipes } from './compiler/flexPipeBuilders.js';
 import { registerCompiledFlexPipes } from './decompiler/flexPipeEmitter.js';
+import { registerCompiledInstances } from './decompiler/instanceGroupingEmitter.js';
+import { registerCompiledLetVars } from './decompiler/renderMatesEmitter.js';
 import {
   evaluateDeferredAssemblyChecks,
   type DeferredAssemblyCheckSpec,
@@ -206,6 +208,12 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     const bodyIds = emittedKeys.filter((k) => k === inst.instanceName || k.startsWith(prefix));
     return { ...inst, bodyIds };
   });
+  registerCompiledInstances(doc, instances);
+  const letVars: Record<string, number> = {};
+  for (const [k, v] of Object.entries(topEnv)) {
+    if (!Object.hasOwn(paramEnv, k) && Number.isFinite(v)) letVars[k] = v;
+  }
+  registerCompiledLetVars(doc, letVars);
   return {
     ok: true,
     doc,
