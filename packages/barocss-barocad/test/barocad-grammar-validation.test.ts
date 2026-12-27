@@ -1896,3 +1896,33 @@ test('Wave 6B drive & spring hardware validation refusals and prompt coverage', 
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
 });
+
+test('Wave 6C-1 linkage & seal hardware validation refusals and prompt coverage', () => {
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    ['clevis_fork cf len=10 w=24 h=24 slot_w=12 slot_d=24', /at least 16 mm/],
+    ['clevis_fork cf len=40 w=24 h=24 slot_w=23 slot_d=24', /insufficient cheek wall/],
+    ['clevis_fork cf len=40 w=24 h=24 slot_w=12 slot_d=24 pin_d=1.5', /pinBoreDiameter|at least/],
+    ['rod_end re style=bad bore=8 ball_w=12 head_d=24 head_t=9 len=42 shank_d=10', /expected male \| female/],
+    ['rod_end re style=male bore=8 ball_w=12 head_d=24 head_t=9 len=42 shank_d=10 shank_bore=6', /require style=female/],
+    ['rod_end re style=male bore=8 ball_w=6 head_d=24 head_t=9 len=42 shank_d=10', /ballWidth/],
+    ['bellcrank bc arm1=60 arm2=50 t=8 angle=45', /\[60, 180\]/],
+    ['bellcrank bc arm1=60 arm2=50 t=8 kw_w=3', /both kw_w > 0 and kw_d > 0/],
+    ['turnbuckle tb style=invalid len=90 w=28', /expected open-body \| hex-body/],
+    ['turnbuckle tb style=hex-body len=90 w=28 h=14', /does not accept h/],
+    ['box b size=[20,20,20]\noring_gland b type=piston ring_id=10 ring_cs=2 d=8 w=3 at=2 seal=12', /no outer cylindrical face/],
+    ['cylinder c r=15 h=20\noring_gland c type=bad ring_id=24 ring_cs=3 d=25 w=4 at=5 seal=30', /type=piston\|rod\|face/],
+    ['cylinder c r=15 h=20\noring_gland c type=piston ring="missing" d=25 w=4 at=5 seal=30', /Unknown O-ring row/],
+    ['cylinder c r=15 h=20\noring_gland c type=piston ring="r1" ring_id=24 ring_cs=3 d=25 w=4 at=5 seal=30\noring_gland c type=piston ring="r1" ring_id=20 ring_cs=3 d=25 w=4 at=12 seal=30', /different dimensions/],
+    ['cylinder c r=15 h=20\noring_gland c type=face ring_id=24 ring_cs=3 d=25 w=4 at=5 seal=30', /does not accept at= or seal=/],
+    ['cylinder c r=15 h=20\noring_gland c type=piston ring_id=24 ring_cs=3 d=25 w=4 depth=2 center=[0,0,10]', /does not accept depth= or center=/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+  for (const kw of ['clevis_fork', 'rod_end', 'bellcrank', 'turnbuckle', 'oring_gland']) {
+    assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+});

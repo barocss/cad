@@ -893,3 +893,26 @@ export function collectDrivesForNodes<T extends { readonly id: string }>(
   rows.sort((a, b) => a.id.localeCompare(b.id));
   return { version: 1, rows };
 }
+
+export function collectOringsForNodes<T extends { readonly id: string }>(
+  targetNodes: readonly ModelNode[],
+  oringRows?: ReadonlyMap<string, T> | readonly T[],
+): { version: 1; rows: T[] } | undefined {
+  if (!oringRows) return undefined;
+  const ids = new Set<string>();
+  for (const n of targetNodes) if (n.kind === 'oring-gland') ids.add(n.ring);
+  if (ids.size === 0) return undefined;
+  const rows: T[] = [];
+  if (Array.isArray(oringRows)) {
+    for (const row of oringRows as readonly T[]) if (ids.has(row.id)) rows.push(row);
+  } else {
+    const mapRows = oringRows as ReadonlyMap<string, T>;
+    for (const id of ids) {
+      const row = mapRows.get(id);
+      if (row) rows.push(row);
+    }
+  }
+  if (rows.length === 0) return undefined;
+  rows.sort((a, b) => a.id.localeCompare(b.id));
+  return { version: 1, rows };
+}
