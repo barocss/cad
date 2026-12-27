@@ -9232,3 +9232,99 @@ place sp as b at=[50, 0, 0] rot=[0, 0, 90]
     }
   }
 });
+
+test('belt auto-projects coplanar axis=x and axis=y pulleys/sprockets into shared belt plane with exact world centers and round-trip parity', () => {
+  const scenarios: readonly (readonly [string, string, readonly [string, readonly [number, number, number]][]])[] = [
+    [
+      'axis_x_timing_pulleys_top_level',
+      `
+pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8 axis=x at=[15, 0, 60]
+pulley p2 row="t5" teeth=20 w=10 bore=8 axis=x at=[15, 50, 20]
+belt b1 wheels=[p1, p2]
+`,
+      [['p1', [20, 0, 60]], ['p2', [20, 50, 20]]],
+    ],
+    [
+      'axis_y_timing_pulleys_in_part',
+      `
+part y_drive:
+  pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8 axis=y at=[0, -12, 60]
+  pulley p2 row="t5" teeth=20 w=10 bore=8 axis=y at=[50, -12, 20]
+  belt b1 wheels=[p1, p2]
+`,
+      [['y_drive.p1', [0, -7, 60]], ['y_drive.p2', [50, -7, 20]]],
+    ],
+    [
+      'axis_x_sprockets_chain_belt',
+      `
+sprocket sp1 row="c40" teeth=17 pitch=12.7 roller=8.51 tip=75 w=7 inner_w=7.75 plate_h=11.8 bore=20 axis=x at=[0, 0, 80]
+sprocket sp2 row="c40" teeth=25 tip=108 w=7 bore=20 axis=x at=[0, 140, 20]
+belt ch1 wheels=[sp1, sp2] rounding=even
+`,
+      [['sp1', [3.5, 0, 80]], ['sp2', [3.5, 140, 20]]],
+    ],
+    [
+      'axis_x_compound_three_wheel_chain',
+      `
+pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8 axis=x at=[15, 0, 60]
+pulley p2 row="t5" teeth=20 w=10 bore=8 axis=x at=[15, 50, 20]
+pulley p3 row="t5" teeth=20 w=10 bore=8 axis=x at=[15, 110, 60]
+belt b1 wheels=[p1, p2]
+belt b2 wheels=[p2, p3]
+`,
+      [['p1', [20, 0, 60]], ['p2', [20, 50, 20]], ['p3', [20, 110, 60]]],
+    ],
+  ];
+
+  for (const [label, src, expectedCenters] of scenarios) {
+    const res = compileBarocad(src.trim());
+    assert.equal(res.ok, true, `${label} failed: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.kernelErrors.length, 0, `${label} kernelErrors: ${res.kernelErrors.join('; ')}`);
+    for (const { key, brep } of partBreps(res.doc)) {
+      const report = checkBrep(brep, { strict: true });
+      assert.equal(report.valid, true, `${label} strict invalid on ${key}: ${report.issues.join('; ')}`);
+    }
+    for (const [name, exp] of expectedCenters) {
+      const bodyEntry = Object.entries(res.doc.bodies).find(([, b]) => b.name === name);
+      assert.ok(bodyEntry, `${label}: missing body "${name}"`);
+      const evBody = res.evalResult!.bodies.find((b) => b.key === bodyEntry![0]);
+      assert.ok(evBody, `${label}: missing evaluated body "${name}"`);
+      const mid = evBody!.centroid;
+      assert.ok(mid, `${label}: missing centroid on "${name}"`);
+      for (let k = 0; k < 3; k++) {
+        assert.ok(Math.abs(mid![k] - exp[k]) <= 1e-2, `${label}.${name} centroid[${k}]=${mid![k]} expected ${exp[k]}`);
+      }
+    }
+    const rt = verifyBarocadScript(src.trim(), { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rt.ok, true, `${label} round-trip failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `${label} round-trip relErr=${rt.roundTripVolRelErr}`);
+  }
+
+  // Non-coplanar axis=x wheels must be refused cleanly.
+  const nonCoplanar = compileBarocad(`
+pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8 axis=x at=[0, 0, 60]
+pulley p2 row="t5" teeth=20 w=10 bore=8 axis=x at=[20, 50, 20]
+belt b1 wheels=[p1, p2]
+`.trim());
+  assert.equal(nonCoplanar.ok, false);
+  if (!nonCoplanar.ok) assert.match(nonCoplanar.errors.join('\n'), /not coplanar along axis=x/);
+
+  // Mixed axis=x and axis=z wheels must be refused cleanly.
+  const mixedAxes = compileBarocad(`
+pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8 axis=x at=[0, 0, 60]
+pulley p2 row="t5" teeth=20 w=10 bore=8 axis=z at=[0, 50, 20]
+belt b1 wheels=[p1, p2]
+`.trim());
+  assert.equal(mixedAxes.ok, false);
+  if (!mixedAxes.ok) assert.match(mixedAxes.errors.join('\n'), /does not match belt/);
+
+  // Explicit conflicting belt at= must still be refused cleanly.
+  const badBeltAt = compileBarocad(`
+pulley p1 row="t5" type=timing pitch=5 offset=0.5 groove=[[-1.6, 0], [-1.1, 1.2], [1.1, 1.2], [1.6, 0]] teeth=20 w=10 thickness=2.2 bore=8 axis=x at=[0, 0, 60]
+pulley p2 row="t5" teeth=20 w=10 bore=8 axis=x at=[0, 50, 20]
+belt b1 wheels=[p1, p2] at=[10, 0, 0]
+`.trim());
+  assert.equal(badBeltAt.ok, false);
+  if (!badBeltAt.ok) assert.match(badBeltAt.errors.join('\n'), /does not match belt/);
+});

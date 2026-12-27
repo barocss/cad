@@ -170,32 +170,33 @@ function readTransformChainFromRoot(
   nodes: readonly ModelNode[],
   rootIdx: number,
   terminalIdx: number,
-): { matched: boolean; rot: [number, number, number]; at: [number, number, number] } {
-  const chain: ModelNode[] = [];
+): { matched: boolean; rot: [number, number, number]; at: [number, number, number]; translateIndices: number[] } {
+  const chain: { idx: number; node: ModelNode }[] = [];
   let cur = terminalIdx;
   const seen = new Set<number>();
   while (cur !== rootIdx) {
-    if (cur < 0 || cur >= nodes.length || seen.has(cur)) return { matched: false, rot: [0, 0, 0], at: [0, 0, 0] };
+    if (cur < 0 || cur >= nodes.length || seen.has(cur)) return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
     seen.add(cur);
     const n = nodes[cur];
     if (!n || (n.kind !== 'translate' && n.kind !== 'rotate')) {
-      return { matched: false, rot: [0, 0, 0], at: [0, 0, 0] };
+      return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
     }
-    if (n.kind === 'rotate' && n.axisVector) return { matched: false, rot: [0, 0, 0], at: [0, 0, 0] };
-    if (n.parent.side !== 'solid') return { matched: false, rot: [0, 0, 0], at: [0, 0, 0] };
-    chain.push(n);
+    if (n.kind === 'rotate' && n.axisVector) return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
+    if (n.parent.side !== 'solid') return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
+    chain.push({ idx: cur, node: n });
     cur = n.parent.node;
   }
   chain.reverse();
   let rot: [number, number, number] = [0, 0, 0];
   let at: [number, number, number] = [0, 0, 0];
-  for (const n of chain) {
+  const translateIndices: number[] = [];
+  for (const { idx, node: n } of chain) {
     if (n.kind === 'rotate') {
       if (typeof n.angle !== 'number' || !Number.isFinite(n.angle)) {
-        return { matched: false, rot: [0, 0, 0], at: [0, 0, 0] };
+        return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
       }
       if (n.pivot && n.pivot.some((v) => typeof v !== 'number' || Math.abs(v) > 1e-6)) {
-        return { matched: false, rot: [0, 0, 0], at: [0, 0, 0] };
+        return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
       }
       if (n.axis === 'x') rot = [rot[0] + n.angle, rot[1], rot[2]];
       else if (n.axis === 'y') rot = [rot[0], rot[1] + n.angle, rot[2]];
@@ -205,12 +206,13 @@ function readTransformChainFromRoot(
       const dy = typeof n.offset[1] === 'number' ? n.offset[1] : NaN;
       const dz = typeof n.offset[2] === 'number' ? n.offset[2] : NaN;
       if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
-        return { matched: false, rot: [0, 0, 0], at: [0, 0, 0] };
+        return { matched: false, rot: [0, 0, 0], at: [0, 0, 0], translateIndices: [] };
       }
       at = [at[0] + dx, at[1] + dy, at[2] + dz];
+      translateIndices.push(idx);
     }
   }
-  return { matched: true, rot, at };
+  return { matched: true, rot, at, translateIndices };
 }
 
 function vecNear(a: readonly [number, number, number], b: readonly [number, number, number], eps = 1e-5): boolean {
@@ -525,12 +527,56 @@ function emitBelt(
       throw new Error(`Invalid belt rounding "${roundingRaw}" (expected whole | even)`);
     }
   }
-  const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'belt rot');
-  const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'belt at');
+  let beltRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'belt rot');
+  let beltAt = parseVec3(kv.at, env, [0, 0, 0], 'length', 'belt at');
+  const c0 = readTransformChainFromRoot(ctx.nodes, w0Rec.rootIdx, w0Rec.nodeIdx);
+  const c1 = readTransformChainFromRoot(ctx.nodes, w1Rec.rootIdx, w1Rec.nodeIdx);
+  const hasExplicitRot = kv.rot !== undefined;
+  const hasExplicitAt = kv.at !== undefined;
+  const isAxisX = c0.matched && c1.matched && vecNear(c0.rot, [0, 90, 0]) && vecNear(c1.rot, [0, 90, 0]);
+  const isAxisY = c0.matched && c1.matched && vecNear(c0.rot, [-90, 0, 0]) && vecNear(c1.rot, [-90, 0, 0]);
+  const sameMatch =
+    (w0Rec.nodeIdx === w0Rec.rootIdx || (c0.matched && vecNear(c0.rot, beltRot) && vecNear(c0.at, beltAt)))
+    && (w1Rec.nodeIdx === w1Rec.rootIdx || (c1.matched && vecNear(c1.rot, beltRot) && vecNear(c1.at, beltAt)));
+  if (!sameMatch && (isAxisX || isAxisY) && (!hasExplicitRot || vecNear(beltRot, c0.rot))) {
+    const sharedAxis = isAxisX ? 'x' : 'y';
+    const planeCoord0 = isAxisX ? c0.at[0] : c0.at[1];
+    const planeCoord1 = isAxisX ? c1.at[0] : c1.at[1];
+    if (Math.abs(planeCoord0 - planeCoord1) > 1e-5) {
+      throw new Error(
+        `belt "${id}" wheels "${w0Name}" (${sharedAxis}=${planeCoord0}) and "${w1Name}" (${sharedAxis}=${planeCoord1}) are not coplanar along axis=${sharedAxis}`,
+      );
+    }
+    const sharedAt: [number, number, number] = isAxisX ? [planeCoord0, 0, 0] : [0, planeCoord0, 0];
+    if (!hasExplicitAt || vecNear(beltAt, sharedAt)) {
+      for (const [rec, ch] of [[w0Rec, c0], [w1Rec, c1]] as const) {
+        const wNode = ctx.nodes[rec.rootIdx] as Extract<ModelNode, { kind: 'sprocket' | 'pulley' }>;
+        if (typeof wNode.center[0] !== 'number' || typeof wNode.center[1] !== 'number') {
+          throw new Error(`belt "${id}" cannot project wheel with non-numeric center`);
+        }
+        // R_y(90)*[u,v,w] = [w,v,-u]; R_x(-90)*[u,v,w] = [u,w,-v] (exact inverse keeps world pose identical).
+        const newCenter: [number, number] = isAxisX
+          ? [wNode.center[0] - ch.at[2], wNode.center[1] + ch.at[1]]
+          : [wNode.center[0] + ch.at[0], wNode.center[1] - ch.at[2]];
+        ctx.nodes[rec.rootIdx] = { ...wNode, center: newCenter };
+        if (ch.translateIndices.length > 0) {
+          for (let ti = 0; ti < ch.translateIndices.length; ti++) {
+            const tIdx = ch.translateIndices[ti];
+            const tNode = ctx.nodes[tIdx] as Extract<ModelNode, { kind: 'translate' }>;
+            ctx.nodes[tIdx] = { ...tNode, offset: ti === 0 ? sharedAt : [0, 0, 0] };
+          }
+        } else if (!vecNear(sharedAt, [0, 0, 0])) {
+          throw new Error(`belt "${id}" wheel missing translate node for shared plane offset`);
+        }
+      }
+      beltRot = [...c0.rot];
+      beltAt = sharedAt;
+    }
+  }
   for (const [label, rec] of [[w0Name, w0Rec], [w1Name, w1Rec]] as const) {
     if (rec.nodeIdx !== rec.rootIdx) {
       const chain = readTransformChainFromRoot(ctx.nodes, rec.rootIdx, rec.nodeIdx);
-      if (!chain.matched || !vecNear(chain.rot, rot) || !vecNear(chain.at, at)) {
+      if (!chain.matched || !vecNear(chain.rot, beltRot) || !vecNear(chain.at, beltAt)) {
         throw new Error(
           `belt wheel "${label}" has a transform that does not match belt "${id}"; wrap tilted drives in a part block or give matching rot/at`,
         );
@@ -544,7 +590,7 @@ function emitBelt(
     ...(roundingRaw === 'even' ? { rounding: 'even' } : {}),
     generator: 'belt@0',
   });
-  const finalIdx = ctx.applyTransforms(nodeIdx, rot, at);
+  const finalIdx = ctx.applyTransforms(nodeIdx, beltRot, beltAt);
   const look = ctx.resolveAppearance(kv, scope);
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx: nodeIdx, color: look.color, material: look.material });
 }
