@@ -4,6 +4,23 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.126] - 2026-12-27
+
+### Added (`@barocss/barocad`, `@barocss/cad`)
+- **Design Craft Prompt & 4-View Visual Critic Rubric (#5684)**: Exported `BAROCAD_DESIGN_CRAFT_PROMPT`, `BAROCAD_VISUAL_CRITIC_RUBRIC`, `buildBarocadVisualCriticPrompt`, and their TypeScript types from `@barocss/barocad` (keeping `BAROCAD_SYSTEM_PROMPT` compact at `145` lines).
+- **General Line/Arc Profiles in Section-Law Open RMF Sweep (#5678, closes #5675)**: Extended Wave 6A `sweep twist/scale` to support general line/arc profiles (`rect`, `circle`, L/U polygons, `slot`).
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`)
+- **Base-Plate Sheet Edge Priority & Oriented `xy`/`xz`/`yz`/Tilted Sheet Frames (#5681)**: Prioritized base-plate perimeter edges over bent flange `.tip` rims (fixing 4-flange `edge=right`), demoted internal cut/trim seams below `.tip`, and derived `(uAxis, vAxis)` from the plate's perpendicular side/90°-leg face normals across `xy`, `xz`, `yz`, tilted, and yawed sheet frames.
+- **Valid Sheet Corner Selection for `corner_relief` After `flange corner=miter` (#5677, closes #5672)**: Ranked valid sheet corner edges with kernel probe verification, locked semantic corners to the target quadrant/cluster, preserved `[NOT_A_SHEET]` probe errors, and shared the ranking rules with the decompiler.
+- **Exact Analytic Cone `offsetSurface` & Coaxial `surface_revolve + thicken` (#5679, closes #5652)**: Eliminated `surface_revolve + thicken` face explosion (`3,072 -> 12` faces).
+- **SubD Shell Hang & Placed Multi-Member `frame` Clearance Scoping (#5670)**: Fixed `#5305 (1)` `subd.test.mjs` `>120s` shell hang and scoped clearance analysis for placed multi-member frames.
+- **Modifier Chain Names, `repeat` Instances, `let`/`fn` Checks, `bearing step`, and Sheet Edges (#5667, closes #5663, #5656, #5655, #5654, #5646)**: Preserved modifier names for `clearance()`, `subassembly`+`repeat` `res.instances`, `let`/`fn` mixed-`check`, 1-indexed `bearing step` prompt/diagnostics, and `hem`/`corner_relief` semantic keys.
+- **Preserved `res.instances` for `subassembly` `frame + gusset + end_cap` Round-Trip (#5676, closes #5673)** and **Ruled `smooth=false` on Multi-Station `loft` Decompile (#5674)**.
+
+### Performance (`@barocss/cad`)
+- **`@barocss/cad/api#part` Bundle Headroom (#5682, #5683)**: Reclaimed `~5.0 KB` gzip headroom under the `1335.0 KB` budget via behavior-preserving structural deduplication (NURBS loop & helper sharing).
+
 ## [0.5.125] - 2026-12-27
 
 ### Added (`@barocss/cad-model`, `@barocss/cad-sheet`, `@barocss/barocad`, `@barocss/gpu`)
