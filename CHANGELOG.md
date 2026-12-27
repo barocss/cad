@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.122] - 2026-12-27
+
+### Added (`@barocss/barocad`)
+- **Wave 5A Surfaces & SubD Grammar (#5627)**: Added `surface_extrude`, `surface_revolve`, `surface_loft`, `thicken`, `cap`, `surface_patch`, and `subd_box` statements.
+- **Wave 5B Structural Frames & Instancing Metadata (#5631)**: Added `frame` (`rect`/`round`/`ibeam`/`channel`/`angle`), `gusset`, and `end_cap` statements plus compiler-authoritative `res.instances` template/instance metadata.
+
+### Added (AnTT Formal Verification)
+- **Wave 5A & 5B Zero-Hole Formal Specs & Differential Conformance (#5630, #5632)**: Added `BarocadSurfaceSubdInvariants.antt` and `BarocadFrameInvariants.antt` (**16 modules / 212 theorems / 317 native admitted declarations, 0 rejected, 0 holes**) and updated the CI AnTT fast path to build `barocss-barocad` transitively.
+
+### Fixed (`@barocss/cad-sheet`, `@barocss/barocad`)
+- **Order-Dependent Acute `sheet-flange` Bowtie & Coplanar `full`-Overlap Unfold (#5626, refs #5620)**: Clipped `f1bcut` radial bend-end rays against `yBot1` for acute bends (`th1 < 90°`), guarded all 3 `f2mcut` upper bounds, and classified orthogonally joined coplanar `full`-overlap end faces as side cuts in `checkThickness` (`105/108` strict+unfolding, `0` bowties).
+- **`flex_pipe` & `bolt` Round-Trip Hardening (#5629, fixes #5625, #5616)**: Fixed `flex_pipe` `samples` guard/decompiler and `bolt` `extrude.from` / socket-hole round-trip.
+
 ## [0.5.121] - 2026-12-27
 
 ### Added (`@barocss/barocad`)
