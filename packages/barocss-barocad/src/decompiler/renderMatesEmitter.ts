@@ -331,28 +331,34 @@ export function emitDecompiledChecks(
       }
       return `(${pairs.map(([ra, rb]) => `interference(${ra}, ${rb})`).join(' + ')})`;
     });
+  const asmCallRe = /\b(clearance|interference)\s*\(/i;
+  const formatSide = (sideRaw: string, sideVal: number | undefined): string => {
+    if (asmCallRe.test(sideRaw)) {
+      const sub = Object.keys(letVars).length > 0
+        ? substituteLetVarsOutsideAssemblyCalls(sideRaw, letVars, declaredParams)
+        : sideRaw;
+      return remapAssemblyCalls(sub);
+    }
+    if (hasUndeclaredCheckIdent(sideRaw, declaredParams) && typeof sideVal === 'number' && Number.isFinite(sideVal)) {
+      return fmtCheckNumber(sideVal);
+    }
+    return Object.keys(letVars).length > 0
+      ? substituteLetVarsOutsideAssemblyCalls(sideRaw, letVars, declaredParams)
+      : sideRaw;
+  };
   const checkLines: string[] = [];
   for (const chk of doc.checks) {
     if (typeof chk.expr === 'string' && chk.expr.trim().length > 0) {
       let expr = chk.expr.trim();
-      const hasAsmQuery = /\b(clearance|interference)\s*\(/i.test(expr);
-      if (hasAsmQuery) {
+      const cmp = splitTopLevelComparison(expr);
+      if (cmp) {
+        const [lhsRaw, op, rhsRaw] = cmp;
+        expr = `${formatSide(lhsRaw, chk.lhs)} ${op} ${formatSide(rhsRaw, chk.rhs)}`;
+      } else if (asmCallRe.test(expr)) {
         if (Object.keys(letVars).length > 0) {
           expr = substituteLetVarsOutsideAssemblyCalls(expr, letVars, declaredParams);
         }
         expr = remapAssemblyCalls(expr);
-      } else {
-        const cmp = splitTopLevelComparison(expr);
-        if (cmp) {
-          const [lhsRaw, op, rhsRaw] = cmp;
-          const lhsOut = hasUndeclaredCheckIdent(lhsRaw, declaredParams) && typeof chk.lhs === 'number' && Number.isFinite(chk.lhs)
-            ? fmtCheckNumber(chk.lhs)
-            : lhsRaw;
-          const rhsOut = hasUndeclaredCheckIdent(rhsRaw, declaredParams) && typeof chk.rhs === 'number' && Number.isFinite(chk.rhs)
-            ? fmtCheckNumber(chk.rhs)
-            : rhsRaw;
-          expr = `${lhsOut} ${op} ${rhsOut}`;
-        }
       }
       checkLines.push(`check ${expr}`);
     }

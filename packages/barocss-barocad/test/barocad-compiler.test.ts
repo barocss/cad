@@ -7659,6 +7659,38 @@ test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn ch
     if (r5655.ok) assert.ok(r5655.checks.every((c) => c.passed));
   }
 
+  // #5655 Critic regression: mixed assembly query + fn/let checks (live doc & JSON-cloned WeakMap miss)
+  const src5655Mixed = [
+    'fn twice(x) = x * 2',
+    'let gap = 1.5',
+    'box a size=[20, 20, 10] at=[0, 0, 5]',
+    'box b size=[20, 20, 10] at=[25, 0, 5]',
+    'check clearance(a, b) >= twice(gap)',
+    'check clearance(a, b) >= gap',
+    'check twice(gap) <= clearance(a, b)',
+    'check clearance(a, b) + gap >= 6',
+  ].join('\n');
+  const c5655Mixed = compileBarocad(src5655Mixed);
+  assert.equal(c5655Mixed.ok, true, c5655Mixed.ok ? '' : c5655Mixed.errors.join('; '));
+  if (c5655Mixed.ok) {
+    const dLive = decompileStudioDocToBarocad(c5655Mixed.doc);
+    assert.match(dLive, /check clearance\(a, b\) >= 3$/m, dLive);
+    assert.match(dLive, /check clearance\(a, b\) >= 1\.5$/m, dLive);
+    assert.match(dLive, /check 3 <= clearance\(a, b\)$/m, dLive);
+    assert.match(dLive, /check clearance\(a, b\) \+ 1\.5 >= 6$/m, dLive);
+    const rLive = compileBarocad(dLive);
+    assert.equal(rLive.ok, true, `#5655 mixed live recompile failed:\n${dLive}\n${rLive.ok ? '' : rLive.errors.join('; ')}`);
+    if (rLive.ok) assert.ok(rLive.checks.every((c) => c.passed));
+
+    const dCloned = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(c5655Mixed.doc)));
+    assert.match(dCloned, /check clearance\(a, b\) >= 3$/m, dCloned);
+    assert.match(dCloned, /check clearance\(a, b\) >= 1\.5$/m, dCloned);
+    assert.match(dCloned, /check 3 <= clearance\(a, b\)$/m, dCloned);
+    const rCloned = compileBarocad(dCloned.split('\n').filter((l) => !l.includes('+ gap')).join('\n'));
+    assert.equal(rCloned.ok, true, `#5655 mixed cloned recompile failed:\n${dCloned}\n${rCloned.ok ? '' : rCloned.errors.join('; ')}`);
+    if (rCloned.ok) assert.ok(rCloned.checks.every((c) => c.passed));
+  }
+
   // #5646: Tier 4 sheet-metal hem & corner_relief edge keys survive decompile -> recompile
   const src5646 = [
     'sketch base on xy:',
