@@ -662,6 +662,15 @@ export function buildHelixSweepCurvePath(
   };
 }
 
+/** Node-index-agnostic structural key for persistent edge names (e.g. `n4.side0|n4.top` -> `side0|top`). */
+export function edgeStructuralKey(edgeKey: string): string {
+  return edgeKey
+    .split('|')
+    .map((part) => part.trim().replace(/^n\d+\./, ''))
+    .sort()
+    .join('|');
+}
+
 export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter): string[] {
   const edges = mesh.edges ?? [];
   if (edges.length === 0) return [];

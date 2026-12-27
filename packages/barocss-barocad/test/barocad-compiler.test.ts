@@ -8488,3 +8488,114 @@ test('#5675: Wave 6A sweep twist/scale supports non-square rect, circle, slot, L
     }
   }
 });
+
+test('#5688 & unplaced subassembly dotted-alias: chamfer edges=top, partial edge lists, and nested unplaced subassemblies round-trip cleanly', () => {
+  // 1. #5688 S1: subassembly containing multi-body chamfered boxes + cylinder chamfer (previously lost edges=top on link b16)
+  const srcS1 = [
+    'part base_arm:',
+    '  box chassis size=[100, 80, 40] at=[0, 0, 20]',
+    '  chamfer chassis d=3 edges=top',
+    '  box jbox size=[40, 30, 25] at=[60, 0, 12.5]',
+    '  chamfer jbox d=4 edges=top',
+    'part link:',
+    '  cylinder c r=10 h=30',
+    '  chamfer c d=1 edges=top',
+    'subassembly robot_base:',
+    '  place base_arm as b1 at=[0, 0, 0]',
+    '  place link as l1 at=[0, 0, 40]',
+    'place robot_base as r1 at=[100, 50, 0] rot=[0, 0, 30]',
+  ].join('\n');
+  const vS1 = verifyBarocadScript(srcS1, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vS1.ok, true, `S1 failed: ${vS1.errors.join('; ')}`);
+  assert.ok((vS1.roundTripVolRelErr ?? Infinity) <= 1e-6, `S1 rtErr=${vS1.roundTripVolRelErr}`);
+  const cS1 = compileBarocad(srcS1);
+  assert.equal(cS1.ok, true);
+  if (cS1.ok) {
+    const dS1 = decompileStudioDocToBarocad(cS1.doc);
+    assert.match(dS1, /chamfer chassis d=3 edges=top/);
+    assert.match(dS1, /chamfer jbox d=4 edges=top/);
+    assert.match(dS1, /chamfer c d=1 edges=top/);
+  }
+
+  // 2. #5688 S2: preceding sibling box whose translate wrapper is stripped shifts n4->n3 and n8->n7 inside subDoc
+  const srcS2 = [
+    'part base_arm:',
+    '  box a size=[20, 20, 10] at=[0, 0, 5]',
+    '  box chassis size=[100, 80, 40] at=[0, 0, 20]',
+    '  chamfer chassis d=3 edges=top',
+    '  box jbox size=[40, 30, 25] at=[60, 0, 12.5]',
+    '  chamfer jbox d=4 edges=top',
+    'subassembly robot_base:',
+    '  place base_arm as b1 at=[0, 0, 0]',
+    'place robot_base as r1 at=[100, 50, 0]',
+  ].join('\n');
+  const vS2 = verifyBarocadScript(srcS2, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vS2.ok, true, `S2 failed: ${vS2.errors.join('; ')}`);
+  assert.ok((vS2.roundTripVolRelErr ?? Infinity) <= 1e-6, `S2 rtErr=${vS2.roundTripVolRelErr}`);
+  const cS2 = compileBarocad(srcS2);
+  assert.equal(cS2.ok, true);
+  if (cS2.ok) {
+    const dS2 = decompileStudioDocToBarocad(cS2.doc);
+    assert.match(dS2, /chamfer chassis d=3 edges=top/);
+    assert.match(dS2, /chamfer jbox d=4 edges=top/);
+  }
+
+  // 3. Partial subset (2 of 4 top edges) never expands to edges=all; emits explicit edge list and round-trips exactly
+  const baseBox = compileBarocad('box b size=[40, 30, 20] at=[0, 0, 10]\nchamfer b d=2 edges=top');
+  assert.equal(baseBox.ok, true);
+  if (baseBox.ok) {
+    const partialDoc = JSON.parse(JSON.stringify(baseBox.doc));
+    const ch = partialDoc.nodes.find((n: { kind: string }) => n.kind === 'chamfer');
+    ch.edges = ch.edges.slice(0, 2);
+    const ev1 = evaluateDoc(partialDoc, 1);
+    assert.equal(ev1.ok, true);
+    if (ev1.ok) {
+      const vol1 = ev1.bodies[0].volume!;
+      const dPartial = decompileStudioDocToBarocad(partialDoc);
+      assert.match(dPartial, /chamfer b d=2 edges=\["[^"]+", "[^"]+"\]/, dPartial);
+      const rPartial = compileBarocad(dPartial);
+      assert.equal(rPartial.ok, true, `partial recompile failed:\n${dPartial}\n${rPartial.ok ? '' : rPartial.errors.join('; ')}`);
+      if (rPartial.ok) {
+        const vol2 = rPartial.evalResult!.bodies[0].volume!;
+        assert.ok(Math.abs(vol1 - vol2) / Math.max(1e-6, vol1) <= 1e-12, `partial vol mismatch: ${vol1} vs ${vol2}`);
+        assert.equal(partBreps(rPartial.doc)[0].brep.faces.length, 8);
+      }
+    }
+  }
+
+  // Negative: empty edges=[] list is rejected explicitly
+  const badEmpty = compileBarocad('box b size=[20, 20, 20]\nchamfer b d=2 edges=[]');
+  assert.equal(badEmpty.ok, false);
+  if (!badEmpty.ok) assert.match(badEmpty.errors.join('\n'), /must contain at least one edge key/);
+
+  // 4. V8 DOHC unplaced subassembly with nested subassembly & at/rot + check clearance
+  const srcUnplaced = [
+    'part pin:',
+    '  cylinder p r=3 h=10',
+    'subassembly head:',
+    '  place pin as p1 at=[0, 0, 0]',
+    '  place pin as p2 at=[10, 0, 0]',
+    'subassembly bank_l at=[0, 20, 0] rot=[30, 0, 0]:',
+    '  place head as h1 at=[0, 0, 0]',
+    '  place head as h2 at=[30, 0, 0]',
+    'check clearance(bank_l.h1, bank_l.h2) >= 0',
+  ].join('\n');
+  const cUnplaced = compileBarocad(srcUnplaced);
+  assert.equal(cUnplaced.ok, true, cUnplaced.ok ? '' : cUnplaced.errors.join('; '));
+  if (cUnplaced.ok) {
+    const dUnplaced = decompileStudioDocToBarocad(cUnplaced.doc);
+    assert.doesNotMatch(dUnplaced, /place\s+\w+\s+as\s+[^ \n]*\./, `dotted alias leaked:\n${dUnplaced}`);
+    assert.match(dUnplaced, /place head as bank_l_h1\b/, dUnplaced);
+    assert.match(dUnplaced, /place head as bank_l_h2\b/, dUnplaced);
+    const rUnplaced = compileBarocad(dUnplaced);
+    assert.equal(rUnplaced.ok, true, `unplaced subasm recompile failed:\n${dUnplaced}\n${rUnplaced.ok ? '' : rUnplaced.errors.join('; ')}`);
+    if (rUnplaced.ok) {
+      assert.equal(rUnplaced.instances.length, cUnplaced.instances.length);
+      assert.equal(rUnplaced.evalResult!.bodies.length, cUnplaced.evalResult!.bodies.length);
+      const v1 = cUnplaced.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      const v2 = rUnplaced.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(v1 - v2) / Math.max(1e-6, v1) <= 1e-12, `unplaced subasm vol mismatch: ${v1} vs ${v2}`);
+      assert.ok(rUnplaced.checks.every((c) => c.passed));
+    }
+  }
+});

@@ -68,6 +68,19 @@ const INDEX_FIELDS = new Set([
   'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch',
 ]);
 
+const TOPOLOGY_REF_FIELDS = new Set([
+  'edges', 'open', 'face', 'faces', 'edge', 'targetFace', 'fromFace', 'toFace',
+  'seedFace', 'seedEdge', 'referenceFace', 'trimFace', 'splitFace',
+  'reliefEdges', 'bendEdges',
+]);
+
+function remapTopologyString(raw: string, map: ReadonlyMap<number, number>): string {
+  return raw.replace(/\bn(\d+)\./g, (full, digits: string) => {
+    const mapped = map.get(Number(digits));
+    return mapped !== undefined ? `n${mapped}.` : full;
+  });
+}
+
 function collectNodeDeps(node: ModelNode, out: Set<number>): void {
   const rec = node as unknown as Record<string, unknown>;
   for (const [k, v] of Object.entries(rec)) {
@@ -114,6 +127,12 @@ function remapNodeIndices(node: ModelNode, map: ReadonlyMap<number, number>, new
     } else if (INDEX_FIELDS.has(k) && typeof v === 'number') {
       const m = map.get(v);
       if (m !== undefined) clone[k] = m;
+    } else if (TOPOLOGY_REF_FIELDS.has(k)) {
+      if (typeof v === 'string') {
+        clone[k] = remapTopologyString(v, map);
+      } else if (Array.isArray(v)) {
+        clone[k] = v.map((item) => (typeof item === 'string' ? remapTopologyString(item, map) : item));
+      }
     } else if (k === 'sections' && Array.isArray(v)) {
       for (let idx = 0; idx < v.length; idx++) {
         const s = v[idx];
@@ -540,6 +559,19 @@ export function tryDecompileInstancesSection(
     }
   }
 
+  const sanitizePlaceAlias = (raw: string, used: Set<string>): string => {
+    const base = raw.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'inst';
+    if (!used.has(base)) {
+      used.add(base);
+      return base;
+    }
+    let k = 2;
+    while (used.has(`${base}_${k}`)) k++;
+    const next = `${base}_${k}`;
+    used.add(next);
+    return next;
+  };
+
   const out: string[] = [];
   for (const [tpl, bodyLines] of partBodyLines) {
     out.push(`part ${tpl}:`);
@@ -548,25 +580,44 @@ export function tryDecompileInstancesSection(
   }
   for (const [subTpl, { sample, children }] of subTemplates) {
     out.push(`subassembly ${subTpl}:`);
+    const usedSubAliases = new Set<string>();
     for (const child of children) {
-      const alias = child.instanceName.slice(sample.instanceName.length + 1);
+      const alias = sanitizePlaceAlias(child.instanceName.slice(sample.instanceName.length + 1), usedSubAliases);
       const rel = relativeTransform(sample.rot, sample.at, child.rot, child.at);
       out.push(`  place ${child.templateName} as ${alias}${transformSuffix(rel.rot, rel.at)}`);
     }
     out.push('');
   }
+  const usedRootAliases = new Set<string>();
+  const rootAliasByOrig = new Map<string, string>();
   for (const root of roots) {
-    out.push(`place ${root.templateName} as ${root.instanceName}${transformSuffix([...root.rot], [...root.at])}`);
+    const rootAlias = sanitizePlaceAlias(root.instanceName, usedRootAliases);
+    rootAliasByOrig.set(root.instanceName, rootAlias);
+    out.push(`place ${root.templateName} as ${rootAlias}${transformSuffix([...root.rot], [...root.at])}`);
   }
 
   for (const inst of instances) {
+    let remappedInstPrefix = inst.instanceName;
+    for (const [origRoot, rootAlias] of rootAliasByOrig) {
+      if (inst.instanceName === origRoot) {
+        remappedInstPrefix = rootAlias;
+        break;
+      }
+      if (inst.instanceName.startsWith(`${origRoot}.`)) {
+        remappedInstPrefix = `${rootAlias}${inst.instanceName.slice(origRoot.length)}`;
+        break;
+      }
+    }
     for (const bid of inst.bodyIds) {
-      const sanitized = bid.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
-      usedIds.add(bid);
+      const remappedBid = bid.startsWith(`${inst.instanceName}.`)
+        ? `${remappedInstPrefix}${bid.slice(inst.instanceName.length)}`
+        : bid;
+      const sanitized = remappedBid.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+      usedIds.add(remappedBid);
       if (sanitized) usedIds.add(sanitized);
-      if (!partPrefixToBodyId.has(inst.instanceName)) partPrefixToBodyId.set(inst.instanceName, bid);
+      if (!partPrefixToBodyId.has(inst.instanceName)) partPrefixToBodyId.set(inst.instanceName, remappedBid);
       const list = partPrefixToBodyIds.get(inst.instanceName) ?? [];
-      if (!list.includes(bid)) list.push(bid);
+      if (!list.includes(remappedBid)) list.push(remappedBid);
       partPrefixToBodyIds.set(inst.instanceName, list);
     }
   }

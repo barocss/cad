@@ -12,8 +12,9 @@ import {
   parseShellOpenTokens,
   parseVec3,
   rotateEulerXYZ,
+  splitTopLevelCommas,
 } from './parseHelpers.js';
-import { filterTargetEdges } from './pathAndSweepBuilders.js';
+import { edgeStructuralKey, filterTargetEdges } from './pathAndSweepBuilders.js';
 import { buildOffsetAnalyticSectionSketch } from './sketchBuilders.js';
 import {
   isGuaranteedSafeInteriorBoxHole,
@@ -560,24 +561,53 @@ export function tryEmitBodyModifierStatement(
     );
     if (!Number.isFinite(val) || val <= 0) throw new Error(`${op} requires positive ${op === 'fillet' ? 'r' : 'd'}`);
     let edgeFilter: BarocadEdgeFilter = 'all';
+    let explicitEdgeKeys: string[] | undefined;
     if (kv.edges !== undefined) {
-      const rawFilter = kv.edges.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadEdgeFilter;
-      if (!VALID_EDGE_FILTERS.has(rawFilter)) {
-        throw new Error(`Invalid ${op} edges filter "${kv.edges}" (expected all | top | bottom | vertical | outer)`);
+      const trimmed = kv.edges.trim();
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        const items = splitTopLevelCommas(trimmed.slice(1, -1))
+          .map((raw) => raw.trim().replace(/^["']|["']$/g, '').trim())
+          .filter(Boolean);
+        if (items.length === 0) {
+          throw new Error(`Invalid ${op} edges list "${kv.edges}" (must contain at least one edge key)`);
+        }
+        explicitEdgeKeys = items;
+      } else {
+        const rawFilter = trimmed.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadEdgeFilter;
+        if (!VALID_EDGE_FILTERS.has(rawFilter)) {
+          throw new Error(`Invalid ${op} edges filter "${kv.edges}" (expected all | top | bottom | vertical | outer)`);
+        }
+        edgeFilter = rawFilter;
       }
-      edgeFilter = rawFilter;
     }
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) {
       ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${slice.errorMessage})`);
       return true;
     }
-    const edgeNames = filterTargetEdges(slice.body.mesh, edgeFilter);
+    let edgeNames: string[];
+    if (explicitEdgeKeys) {
+      edgeNames = [];
+      for (const req of explicitEdgeKeys) {
+        const exact = slice.body.mesh.edges.find((e) => e.names?.includes(req));
+        let resolved = exact?.names?.[0];
+        if (!resolved && (req.includes('|') || /^n\d+\./.test(req))) {
+          const sig = edgeStructuralKey(req);
+          const matches = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => edgeStructuralKey(nm) === sig));
+          if (matches.length === 1) resolved = matches[0].names?.[0];
+        }
+        if (resolved && !edgeNames.includes(resolved)) edgeNames.push(resolved);
+      }
+    } else {
+      edgeNames = filterTargetEdges(slice.body.mesh, edgeFilter);
+    }
     if (edgeNames.length === 0) {
       ctx.warnings.push(
-        edgeFilter === 'all'
-          ? `Line ${lineNo}: skipped ${op} on "${targetId}" (no edges found)`
-          : `Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched 0 edges)`,
+        explicitEdgeKeys
+          ? `Line ${lineNo}: skipped ${op} on "${targetId}" (explicit edges list matched 0 edges)`
+          : edgeFilter === 'all'
+            ? `Line ${lineNo}: skipped ${op} on "${targetId}" (no edges found)`
+            : `Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched 0 edges)`,
       );
     } else {
       const edgeNode: ModelNode = op === 'fillet'
