@@ -7,12 +7,16 @@
 import { KernelError, isFrom } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
-import { add, cross, len, scale, sub, dist, addScaled, dotSub, div3, clone3, reject3, unit } from '../core/vec3.js';
+import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
+import { add, cross, len, scale, sub, dist, addScaled, dot, dotSub, div3, clone3, reject3, unit, unitCross, signedArea2D } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
-import { buildBrep, flipSense, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, brepGeometry, brepInput, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
+import { brepGeometry, brepInput, buildBrep, flipSense, isFacetFace, lineCurve, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, brepMaps, checkBrepStrict } from '../brep/brep-core.js';
 import { analyticPlane, flipAnalyticDescriptor } from '../brep/analytic-descriptor.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
+import { revolveProfile } from '../brep/revolve.js';
+import { transformBrep } from '../brep/brep-transform.js';
+import type { ProfileSegmentInput, XY } from '../brep/profile-loop-core.js';
 import {
   closestSurfacePointUV, fitClampedCurve, fitCompanionCurveInRationalBasis,
   normalizeBrepEdgeNames, partitionSheetShells,
@@ -475,6 +479,120 @@ function tryPlanarRuledAnalytic(surface: Surface, tol: number): AnalyticSurfaceD
   return g.flat().every(p => Math.abs(dotSub(p, o, n)) <= Math.max(tol * 20, len(du) * 1e-6)) ? analyticPlane(o, n, unit(du)) : undefined;
 }
 
+/** Exact analytic mitered thicken for coaxial linear-meridian revolved sheets (`surface_revolve` with C0 sharp corners). */
+function tryThickenRevolvedLinesExact(src: Brep, lo: number, hi: number, id: string, tol: number): Brep | null {
+  if (!src.faces.length) return null;
+  let origin: Point | null = null, axis: Point | null = null, e1Base: Point | null = null, e2Base: Point | null = null, sc = 1;
+  const meta: { a: XY; b: XY; n: XY; phi0: number; phi1: number }[] = [];
+  const wrap = (ang: number, ref: number) => ang + 2 * Math.PI * Math.round((ref - ang) / (2 * Math.PI));
+  for (const f of src.faces) {
+    const s = surfaceOfFace(f, 'thicken');
+    if (s.degreeU !== 1 || s.controlPoints.length !== 2 || s.degreeV !== 2 || s.controlPoints[0].length < 3) return null;
+    const dom = surfaceDomain(s), vMid = nudgeOffSingularInteriorKnot(s.knotsV, 2, 0.5 * (dom.v[0] + dom.v[1]), 2);
+    let fAx: Point | null = null, fC: Point | null = null, p0!: Point, pM!: Point, p1!: Point;
+    for (const uPick of dom.u) {
+      const q0 = evaluateSurface(s, uPick, dom.v[0]), qM = evaluateSurface(s, uPick, vMid), q1 = evaluateSurface(s, uPick, dom.v[1]);
+      const a0 = sub(qM, q0), a1 = sub(q1, q0), cr = cross(a0, a1), cl = len(cr);
+      if (cl <= 1e-10) continue;
+      fAx = div3(cr, cl);
+      fC = add(q0, div3(sub(scale(cross(cr, a0), dot(a1, a1)), scale(cross(cr, a1), dot(a0, a0))), 2 * cl * cl));
+      p0 = q0; pM = qM; p1 = q1; break;
+    }
+    if (!fAx || !fC) return null;
+    if (!axis) { axis = fAx; origin = fC; e1Base = unit(reject3(sub(p0, origin), axis)); e2Base = unitCross(axis, e1Base); }
+    else {
+      if (Math.abs(dot(fAx, axis)) < 1 - 1e-7 || len(reject3(sub(fC, origin!), axis)) > Math.max(tol * 20, 1e-4)) return null;
+    }
+    const toHR = (p: Point): XY => { const rel = sub(p, origin!), r = len(reject3(rel, axis!)), h = dot(rel, axis!); sc = Math.max(sc, r, Math.abs(h)); return [r, h]; };
+    const a = toHR(evaluateSurface(s, dom.u[0], dom.v[0])), b = toHR(evaluateSurface(s, dom.u[1], dom.v[0]));
+    if (a[0] <= Math.max(tol * 10, 1e-5) || b[0] <= Math.max(tol * 10, 1e-5) || Math.hypot(b[0] - a[0], b[1] - a[1]) <= tol * 10) return null;
+    const d1 = evaluateSurfaceD1(s, 0.5 * (dom.u[0] + dom.u[1]), nudgeOffSingularInteriorKnot(s.knotsV, 2, dom.v[0] + 0.37 * (dom.v[1] - dom.v[0]), 2));
+    const nRaw = cross(d1.du, d1.dv), nl = len(nRaw);
+    if (!(nl > 1e-12)) return null;
+    const nW = scale(div3(nRaw, nl), f.sense === 'reversed' ? -1 : 1);
+    const nr = dot(nW, unit(reject3(sub(d1.point, origin!), axis!))), nh = dot(nW, axis!), mn = Math.hypot(nr, nh);
+    if (mn < 1 - 1e-5) return null;
+    const ang = (p: Point) => { const rad = reject3(sub(p, origin!), axis!); return Math.atan2(dot(rad, e2Base!), dot(rad, e1Base!)); };
+    const pA = ang(p0), pB = wrap(ang(p1), wrap(ang(pM), pA)), phi0 = Math.min(pA, pB), phi1 = Math.max(pA, pB);
+    if (!(phi1 - phi0 > 1e-5 && phi1 - phi0 <= Math.PI + 1e-5)) return null;
+    meta.push({ a, b, n: [nr / mn, nh / mn], phi0, phi1 });
+  }
+  const ptTol = Math.max(tol * 20, 1e-4 * Math.max(1, sc * 0.01));
+  const sectors: { phi0: number; phi1: number; segs: typeof meta }[] = [];
+  for (const m of meta) {
+    const hit = sectors.find(q => Math.abs(q.phi0 - m.phi0) < 1e-5 && Math.abs(q.phi1 - m.phi1) < 1e-5);
+    if (hit) hit.segs.push(m); else sectors.push({ phi0: m.phi0, phi1: m.phi1, segs: [m] });
+  }
+  sectors.sort((x, y) => x.phi0 - y.phi0);
+  let phiStart = sectors[0].phi0, phiEnd = sectors[0].phi1;
+  for (let i = 1; i < sectors.length; i++) {
+    const c = sectors[i];
+    if (Math.abs(c.phi0 - phiEnd) < 1e-4) phiEnd = c.phi1;
+    else if (Math.abs(c.phi0 + 2 * Math.PI - phiEnd) < 1e-4) phiEnd = c.phi1 + 2 * Math.PI;
+    else if (Math.abs(c.phi1 - phiStart) < 1e-4) phiStart = c.phi0;
+    else if (Math.abs(c.phi1 - 2 * Math.PI - phiStart) < 1e-4) phiStart = c.phi0 - 2 * Math.PI;
+    else return null;
+  }
+  const totalSweep = phiEnd - phiStart, base = sectors[0].segs, same = (p: XY, q: XY) => Math.hypot(p[0] - q[0], p[1] - q[1]) <= ptTol;
+  if (!(totalSweep > 1e-4 && totalSweep <= 2 * Math.PI + 1e-4)) return null;
+  for (let i = 1; i < sectors.length; i++) {
+    if (sectors[i].segs.length !== base.length || sectors[i].segs.some(s => !base.some(b => ((same(s.a, b.a) && same(s.b, b.b)) || (same(s.a, b.b) && same(s.b, b.a))) && s.n[0] * b.n[0] + s.n[1] * b.n[1] > 1 - 1e-5))) return null;
+  }
+  const used = new Uint8Array(base.length), chain = [{ a: base[0].a, b: base[0].b, n: base[0].n }]; used[0] = 1;
+  for (let ext = true; ext; ) {
+    ext = false;
+    const h = chain[0].a, tl = chain[chain.length - 1].b;
+    for (let i = 0; i < base.length; i++) if (!used[i]) {
+      const s = base[i];
+      if (same(s.a, tl)) chain.push({ a: s.a, b: s.b, n: s.n });
+      else if (same(s.b, tl)) chain.push({ a: s.b, b: s.a, n: s.n });
+      else if (same(s.b, h)) chain.unshift({ a: s.a, b: s.b, n: s.n });
+      else if (same(s.a, h)) chain.unshift({ a: s.b, b: s.a, n: s.n });
+      else continue;
+      used[i] = 1; ext = true; break;
+    }
+  }
+  if (chain.length !== base.length) return null;
+  const N = chain.length, closed = N >= 3 && same(chain[0].a, chain[N - 1].b);
+  const offsetChain = (d: number): XY[] => {
+    const tng: XY[] = chain.map(s => { const l = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]); return [(s.b[0] - s.a[0]) / l, (s.b[1] - s.a[1]) / l]; });
+    const sh = (p: XY, n: XY): XY => [p[0] + d * n[0], p[1] + d * n[1]];
+    const mit = (k: number): XY => {
+      const iP = (k + N - 1) % N, iC = k % N, tP = tng[iP], tC = tng[iC], pP = sh(chain[iP].b, chain[iP].n), pC = sh(chain[iC].a, chain[iC].n);
+      const det = tC[0] * tP[1] - tP[0] * tC[1];
+      if (Math.abs(det) < 1e-8) {
+        if (tP[0] * tC[0] + tP[1] * tC[1] < 0) brepGeometry('CAPABILITY: thicken: [OFFSET_FOLDS] revolved meridian folds back');
+        return [0.5 * (pP[0] + pC[0]), 0.5 * (pP[1] + pC[1])];
+      }
+      const u = ((pP[0] - pC[0]) * tC[1] - (pP[1] - pC[1]) * tC[0]) / det;
+      return [pP[0] + u * tP[0], pP[1] + u * tP[1]];
+    };
+    const pts = closed ? Array.from({ length: N }, (_, i) => mit(i)) : [sh(chain[0].a, chain[0].n), ...Array.from({ length: N - 1 }, (_, i) => mit(i + 1)), sh(chain[N - 1].b, chain[N - 1].n)];
+    for (const p of pts) if (!(Number.isFinite(p[0]) && Number.isFinite(p[1]) && p[0] > 1e-9)) brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] revolved offset crosses axis (r=${p[0]})`);
+    for (let i = 0; i < N; i++) {
+      const p0 = pts[i], p1 = pts[closed ? (i + 1) % N : i + 1];
+      if ((p1[0] - p0[0]) * tng[i][0] + (p1[1] - p0[1]) * tng[i][1] <= 1e-6 * Math.hypot(chain[i].b[0] - chain[i].a[0], chain[i].b[1] - chain[i].a[1])) {
+        brepGeometry(`CAPABILITY: thicken: [OFFSET_FOLDS] revolved offset collapses segment ${i}`);
+      }
+    }
+    return pts;
+  };
+  const loP = offsetChain(lo), hiP = offsetChain(hi), toP = (pts: readonly XY[]): ProfileSegmentInput[] => pts.map(([r, h]) => ({ kind: 'line', start: [r, -h] }));
+  let outer: XY[], holes: XY[][] | undefined;
+  if (closed) {
+    const aL = Math.abs(signedArea2D(loP)), aH = Math.abs(signedArea2D(hiP));
+    if (Math.abs(aL - aH) <= 1e-6) return null;
+    if (aH >= aL) { outer = hiP; holes = [loP]; } else { outer = loP; holes = [hiP]; }
+  } else {
+    outer = [...loP, ...hiP.slice().reverse()];
+    if (Math.abs(signedArea2D(outer)) <= 1e-9) return null;
+  }
+  const e1 = addScaled(scale(e1Base!, Math.cos(phiStart)), e2Base!, Math.sin(phiStart)), e2 = unitCross(axis!, e1);
+  const raw = revolveProfile({ id, profile: toP(outer), ...(holes ? { holes: holes.map(toP) } : {}), axis: { origin: [0, 0], direction: [0, -1] }, angle: totalSweep >= 2 * Math.PI - 1e-4 ? 360 : (totalSweep * 180) / Math.PI });
+  const solid = transformBrep(raw, { matrix: [e1[0], -axis![0], e2[0], e1[1], -axis![1], e2[1], e1[2], -axis![2], e2[2]], offset: origin! });
+  return checkBrepStrict(solid).valid && brepMassProperties(solid, 1).volume > 1e-9 ? solid : null;
+}
+
 export function thickenSheetExact(req: {
   readonly id?: string;
   readonly brep: Brep;
@@ -486,6 +604,7 @@ export function thickenSheetExact(req: {
   if (!src.faces.length || src.faces.some(isFacetFace)) return null;
 
   const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
+  const tol = linearToleranceMM(geometryScaleMM(src.vertices.map(v => v.point)));
   const faceIds = src.faces.map(f => f.id);
   const runOffset = (tag: string, d: number): Brep | null => {
     try { return offsetSurfaceSheet({ id: `${id}_${tag}`, brep: src, faces: faceIds, distance: d }).brep; }
@@ -495,10 +614,11 @@ export function thickenSheetExact(req: {
     }
   };
   const loBrep = runOffset('lo', lo), hiBrep = loBrep ? runOffset('hi', hi) : null;
-  if (!loBrep || !hiBrep || [loBrep, hiBrep].some(b => b.faces.length !== src.faces.length || b.edges.length !== src.edges.length || b.vertices.length !== src.vertices.length)) return null;
+  if (!loBrep || !hiBrep || [loBrep, hiBrep].some(b => b.faces.length !== src.faces.length || b.edges.length !== src.edges.length || b.vertices.length !== src.vertices.length)) {
+    return tryThickenRevolvedLinesExact(src, lo, hi, id, tol);
+  }
 
   const srcMaps = brepMaps(src), loMaps = brepMaps(loBrep), hiMaps = brepMaps(hiBrep);
-  const tol = linearToleranceMM(geometryScaleMM(src.vertices.map(v => v.point)));
   const srcEdgeUses = new Map<string, number>();
   for (const ce of src.coedges) incMapCount(srcEdgeUses, ce.edge);
 

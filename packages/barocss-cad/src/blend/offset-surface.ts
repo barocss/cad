@@ -14,7 +14,7 @@
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
 import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
 import { evaluateSurface, surfaceDomain, validateSurface, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, midpoint3, unitCross, div3, reject3, clone3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, midpoint3, unitCross, div3, reject3, clone3, solveDenseLinear, isFinitePoint3 } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
 import { approximateOffsetSurface } from './shell-offset-analysis.js';
@@ -25,7 +25,7 @@ function failOffset(code: 'INPUT' | 'OFFSET_FOLDS', message: string): never {
   throw kernelRefusal('offset-surface', code, code === 'OFFSET_FOLDS' ? `[OFFSET_FOLDS] ${message}` : message);
 }
 
-export type OffsetSurfaceKind = 'plane' | 'cylinder' | 'sphere' | 'torus' | 'nurbs';
+export type OffsetSurfaceKind = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus' | 'nurbs';
 
 export interface OffsetSurfaceOptions {
   /** Output surface identifier (default `${surface.id}_offset`). */
@@ -195,6 +195,88 @@ function detectCylinder(
   return { origin, axis, radius, sense };
 }
 
+function detectCone(
+  surface: Surface,
+  samples: readonly { p: Point; n: Point }[],
+): { apex: Point; axis: Point; sinA: number; cosA: number; rMin: number; sense: 1 | -1 } | null {
+  if (samples.length < 9) return null;
+  const s0 = samples[0];
+  let s1 = s0;
+  let bestD = 0;
+  for (const s of samples) {
+    const d = dist(s.n, s0.n);
+    if (d > bestD) { bestD = d; s1 = s; }
+  }
+  if (bestD < 1e-4) return null;
+  const d1 = sub(s1.n, s0.n);
+  let axisRaw: Point | null = null;
+  let bestArea = 0;
+  for (const s of samples) {
+    const cr = cross(d1, sub(s.n, s0.n));
+    const l = len(cr);
+    if (l > bestArea) { bestArea = l; axisRaw = cr; }
+  }
+  if (!axisRaw || bestArea < 1e-4) return null;
+  let axis = unit(axisRaw);
+  const c0 = dot(s0.n, axis);
+  const sinA = Math.abs(c0);
+  if (sinA <= 1e-4 || sinA >= 1 - 1e-4) return null;
+  const cosA = Math.sqrt(1 - sinA * sinA);
+  for (const s of samples) {
+    if (Math.abs(dot(s.n, axis) - c0) > 1e-7) return null;
+  }
+
+  // Tangent planes (p_k - apex) · n_k = 0 intersect at the unique cone apex.
+  const A: number[][] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  const b: number[] = [0, 0, 0];
+  for (const s of samples) {
+    const rhs = dot(s.n, s.p);
+    for (let i = 0; i < 3; i++) {
+      b[i] += s.n[i] * rhs;
+      for (let j = 0; j < 3; j++) A[i][j] += s.n[i] * s.n[j];
+    }
+  }
+  const apexSol = solveDenseLinear(A, b, 1e-12);
+  if (!apexSol || !isFinitePoint3(apexSol as Point)) return null;
+  const apex: Point = clone3(apexSol as Point);
+
+  let sc = 1;
+  for (const s of samples) sc = Math.max(sc, dist(s.p, apex));
+  for (const s of samples) {
+    if (Math.abs(dotSub(s.p, apex, s.n)) > 1e-6 * sc) return null;
+  }
+
+  if (dotSub(s0.p, apex, axis) < 0) axis = scale(axis, -1);
+  const tanA = sinA / cosA;
+  let sense: 1 | -1 | null = null;
+  let rMin = Infinity;
+  for (const s of samples) {
+    const rel = sub(s.p, apex);
+    const h = dot(rel, axis);
+    if (h < -1e-6 * sc) return null;
+    const rad = subScaled(rel, axis, h);
+    const r = len(rad);
+    if (Math.abs(r - h * tanA) > 1e-6 * sc) return null;
+    if (r < rMin) rMin = r;
+    if (r > 1e-9) {
+      const uR = div3(rad, r);
+      const sgn: 1 | -1 = dot(s.n, uR) >= 0 ? 1 : -1;
+      if (sense === null) sense = sgn;
+      else if (sense !== sgn) return null;
+      const expectedN = scale(addScaled(scale(uR, cosA), axis, -sinA), sense);
+      if (dot(expectedN, s.n) < 1 - 1e-8) return null;
+    }
+  }
+  if (sense === null) return null;
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
+  for (const u of [u0, u1]) for (const v of [v0, v1]) {
+    const p = evaluateSurface(surface, u, v);
+    const r = len(reject3(sub(p, apex), axis));
+    if (r < rMin) rMin = r;
+  }
+  return { apex, axis, sinA, cosA, rMin, sense };
+}
+
 function detectTorus(
   surface: Surface,
   samples: readonly { u: number; v: number; p: Point; n: Point }[],
@@ -354,6 +436,11 @@ export type SurfaceCurvatureClassification =
       readonly minCurvatureRadiusMM: number;
     }
   | {
+      readonly surfaceKind: 'cone';
+      readonly cone: { readonly apex: Point; readonly axis: Point; readonly sinA: number; readonly cosA: number; readonly rMin: number; readonly sense: 1 | -1 };
+      readonly minCurvatureRadiusMM: number;
+    }
+  | {
       readonly surfaceKind: 'sphere';
       readonly sphere: { readonly center: Point; readonly radius: number; readonly sense: 1 | -1 };
       readonly minCurvatureRadiusMM: number;
@@ -396,6 +483,13 @@ export function classifySurfaceAndCurvature(
       offsetSign === 0 ? cyl.radius : (cyl.sense * offsetSign < 0 ? cyl.radius : Infinity);
     return { surfaceKind: 'cylinder', cylinder: cyl, minCurvatureRadiusMM };
   }
+  const cone = detectCone(surface, samples);
+  if (cone) {
+    const rCurv = cone.rMin / cone.cosA;
+    const minCurvatureRadiusMM =
+      offsetSign === 0 ? rCurv : (cone.sense * offsetSign < 0 ? rCurv : Infinity);
+    return { surfaceKind: 'cone', cone, minCurvatureRadiusMM };
+  }
   const sph = detectSphere(samples);
   if (sph) {
     const minCurvatureRadiusMM =
@@ -427,6 +521,17 @@ export function classifySurfaceAndCurvature(
  * - Throws typed `BrepError('OFFSET_FOLDS', ...)` whenever `offsetMM` folds through the surface's
  *   minimum radius of curvature (`1 / κ_max`).
  */
+function cloneOffsetSurface(surface: Surface, id: string, controlPoints: Point[][]): Surface {
+  return {
+    ...surface,
+    id,
+    controlPoints,
+    weights: surface.weights.map(row => [...row]),
+    knotsU: [...surface.knotsU],
+    knotsV: [...surface.knotsV],
+  };
+}
+
 export function offsetSurface(
   surface: Surface,
   offsetMM: number,
@@ -443,14 +548,7 @@ export function offsetSurface(
 
   if (offsetSign === 0) {
     return {
-      surface: {
-        ...surface,
-        id,
-        controlPoints: surface.controlPoints.map(row => row.map(p => clone3(p) as Point)),
-        weights: surface.weights.map(row => [...row]),
-        knotsU: [...surface.knotsU],
-        knotsV: [...surface.knotsV],
-      },
+      surface: cloneOffsetSurface(surface, id, surface.controlPoints.map(row => row.map(p => clone3(p) as Point))),
       offsetMM: 0,
       deviationMM: 0,
       exact: true,
@@ -461,18 +559,9 @@ export function offsetSurface(
 
   // 1. Exact Plane
   if (classified.surfaceKind === 'plane') {
-    const pl = classified.plane;
-    const shift = scale(pl.normal, offsetMM);
-    const controlPoints = surface.controlPoints.map(row => row.map(p => add(p, shift)));
+    const shift = scale(classified.plane.normal, offsetMM);
     return {
-      surface: {
-        ...surface,
-        id,
-        controlPoints,
-        weights: surface.weights.map(row => [...row]),
-        knotsU: [...surface.knotsU],
-        knotsV: [...surface.knotsV],
-      },
+      surface: cloneOffsetSurface(surface, id, surface.controlPoints.map(row => row.map(p => add(p, shift)))),
       offsetMM,
       deviationMM: 0,
       exact: true,
@@ -500,14 +589,7 @@ export function offsetSurface(
       }),
     );
     return {
-      surface: {
-        ...surface,
-        id,
-        controlPoints,
-        weights: surface.weights.map(row => [...row]),
-        knotsU: [...surface.knotsU],
-        knotsV: [...surface.knotsV],
-      },
+      surface: cloneOffsetSurface(surface, id, controlPoints),
       offsetMM,
       deviationMM: 0,
       exact: true,
@@ -516,7 +598,54 @@ export function offsetSurface(
     };
   }
 
-  // 3. Exact Sphere
+  // 3. Exact Cone (pointwise normal offset preserves G1 joins with adjacent tori & cylinders)
+  if (classified.surfaceKind === 'cone') {
+    const cone = classified.cone;
+    const dRad = cone.sense * offsetMM * cone.cosA;
+    const dAx = -cone.sense * offsetMM * cone.sinA;
+    if (cone.sense * offsetSign < 0 && cone.rMin + dRad <= 1e-9) {
+      failOffset(
+        'OFFSET_FOLDS',
+        `offsetSurface: cone minimum radius ${cone.rMin} mm folds under offset ${offsetMM} mm`,
+      );
+    }
+    const nU = surface.controlPoints.length;
+    const nV = surface.controlPoints[0]?.length ?? 0;
+    for (const azimuthAxis of ['v', 'u'] as const) {
+      let ok = true;
+      const controlPoints = surface.controlPoints.map((row, i) =>
+        row.map((p, j) => {
+          const refP = azimuthAxis === 'v' ? surface.controlPoints[i][0] : surface.controlPoints[0][j];
+          const rBase = len(reject3(sub(refP, cone.apex), cone.axis));
+          if (!(rBase > 1e-9)) { ok = false; return p; }
+          const ratio = (rBase + dRad) / rBase;
+          if (!(ratio > 1e-9)) { ok = false; return p; }
+          const rel = sub(p, cone.apex);
+          const z = dot(rel, cone.axis);
+          return add(cone.apex, addScaled(scale(cone.axis, z + dAx), subScaled(rel, cone.axis, z), ratio));
+        }),
+      );
+      if (!ok || !nU || !nV) continue;
+      const candidate = cloneOffsetSurface(surface, id, controlPoints);
+      let maxCheck = 0;
+      for (const s of samples) {
+        const err = dist(evaluateSurface(candidate, s.u, s.v), addScaled(s.p, s.n, offsetMM));
+        if (err > maxCheck) maxCheck = err;
+      }
+      if (maxCheck < 1e-6) {
+        return {
+          surface: candidate,
+          offsetMM,
+          deviationMM: 0,
+          exact: true,
+          surfaceKind: 'cone',
+          minCurvatureRadiusMM: classified.minCurvatureRadiusMM,
+        };
+      }
+    }
+  }
+
+  // 4. Exact Sphere
   if (classified.surfaceKind === 'sphere') {
     const sph = classified.sphere;
     const newRadius = sph.radius + sph.sense * offsetMM;
@@ -531,14 +660,7 @@ export function offsetSurface(
       row.map(p => addScaled(sph.center, sub(p, sph.center), ratio)),
     );
     return {
-      surface: {
-        ...surface,
-        id,
-        controlPoints,
-        weights: surface.weights.map(row => [...row]),
-        knotsU: [...surface.knotsU],
-        knotsV: [...surface.knotsV],
-      },
+      surface: cloneOffsetSurface(surface, id, controlPoints),
       offsetMM,
       deviationMM: 0,
       exact: true,
@@ -547,7 +669,7 @@ export function offsetSurface(
     };
   }
 
-  // 4. Exact Torus
+  // 5. Exact Torus
   if (classified.surfaceKind === 'torus') {
     const tor = classified.torus;
     const newMinor = tor.minorRadius + tor.sense * offsetMM;
@@ -577,14 +699,7 @@ export function offsetSurface(
           return addScaled(spine, sub(p, spine), ratio);
         }),
       );
-      const candidate: Surface = {
-        ...surface,
-        id,
-        controlPoints,
-        weights: surface.weights.map(row => [...row]),
-        knotsU: [...surface.knotsU],
-        knotsV: [...surface.knotsV],
-      };
+      const candidate = cloneOffsetSurface(surface, id, controlPoints);
       let maxCheck = 0;
       for (const s of samples) {
         const target = addScaled(s.p, s.n, offsetMM);

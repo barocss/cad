@@ -8339,3 +8339,79 @@ test('#5673 regression & subassembly frame+gusset+end_cap preserves res.instance
     assert.ok(maxAabbDelta(c1.evalResult!.bodies, c2.evalResult!.bodies) <= 1e-5, `${label} AABB drift`);
   }
 });
+
+test('#5652: surface_revolve + thicken stays analytic without face explosion and frame round miter stays fast', () => {
+  // 1. 360-deg sharp C0 two-segment revolve + thicken (was 3,072 faces / 4,608 edges / ~5.0s)
+  const r360 = compileBarocad([
+    'sketch s1 on xz:',
+    '  path [[15,0],[25,10],[20,30]]',
+    'surface_revolve sr from s1 axis=z angle=360',
+    'thicken sr t=2 dir=out',
+  ].join('\n'));
+  assert.equal(r360.ok, true, r360.ok ? '' : r360.errors.join('; '));
+  if (r360.ok) {
+    const breps = partBreps(r360.doc);
+    assert.equal(breps.length, 1);
+    assert.ok(breps[0].brep.faces.length <= 24, `expected <= 24 faces, got ${breps[0].brep.faces.length}`);
+    assert.ok(breps[0].brep.edges.length <= 48, `expected <= 48 edges, got ${breps[0].brep.edges.length}`);
+    assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+    const vol = breps[0].brep.faces.length ? r360.evalResult!.bodies[0].volume! : 0;
+    assert.ok(Math.abs(vol - 8668.9324) / 8668.9324 < 1e-4, `360 vol=${vol}`);
+  }
+
+  // 2. 180-deg sharp C0 revolve + thicken dir=in (was 1,628 faces / 2,442 edges)
+  const r180 = compileBarocad([
+    'sketch s1 on xz:',
+    '  path [[15,0],[25,10],[20,30]]',
+    'surface_revolve sr from s1 axis=z angle=180',
+    'thicken sr t=2 dir=in',
+  ].join('\n'));
+  assert.equal(r180.ok, true, r180.ok ? '' : r180.errors.join('; '));
+  if (r180.ok) {
+    const breps = partBreps(r180.doc);
+    assert.equal(breps.length, 1);
+    assert.ok(breps[0].brep.faces.length <= 16, `expected <= 16 faces, got ${breps[0].brep.faces.length}`);
+    assert.ok(breps[0].brep.edges.length <= 32, `expected <= 32 edges, got ${breps[0].brep.edges.length}`);
+    assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+    const vol = r180.evalResult!.bodies[0].volume!;
+    assert.ok(Math.abs(vol - 5067.2052) / 5067.2052 < 1e-4, `180 vol=${vol}`);
+  }
+
+  // 3. Closed corner_r=3 polygon revolve + thicken (was 10,790 faces / 16,238 edges / ~5.3s)
+  const rCorner = compileBarocad([
+    'sketch prof on xz:',
+    '  polygon [[12, 0], [22, 12], [22, 28], [14, 40]] corner_r=3',
+    'surface_revolve shell_rev from prof axis=z angle=360',
+    'thicken shell_rev t=2 dir=out as rev_solid',
+  ].join('\n'));
+  assert.equal(rCorner.ok, true, rCorner.ok ? '' : rCorner.errors.join('; '));
+  if (rCorner.ok) {
+    const breps = partBreps(rCorner.doc);
+    assert.equal(breps.length, 1);
+    assert.equal(breps[0].brep.faces.length, 40);
+    assert.equal(breps[0].brep.edges.length, 80);
+    assert.equal(breps[0].brep.shells.length, 2);
+    assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+    const vol = rCorner.evalResult!.bodies[0].volume!;
+    assert.ok(Math.abs(vol - 12576.5065) / 12576.5065 < 1e-4, `corner_r vol=${vol}`);
+  }
+
+  // 4. Round tube frame open miter + end caps stays fast and valid
+  const t0 = performance.now();
+  const rFrame = compileBarocad([
+    'frame f2 path=[[0,0,0],[300,0,0],[300,200,150]] profile=round od=32 wall=2.5 corner=miter',
+    'end_cap c1 on f2 member=0 end=start fit=inset t=3',
+    'end_cap c2 on f2 member=1 end=end fit=over t=3',
+  ].join('\n'));
+  const elapsedMs = performance.now() - t0;
+  assert.equal(rFrame.ok, true, rFrame.ok ? '' : rFrame.errors.join('; '));
+  if (rFrame.ok) {
+    const breps = partBreps(rFrame.doc);
+    assert.equal(breps.length, 4);
+    assert.equal(breps.reduce((s, b) => s + b.brep.faces.length, 0), 20);
+    assert.equal(breps.every((b) => checkBrep(b.brep, { strict: true }).valid), true);
+    const vol = rFrame.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(Math.abs(vol - 131561.261) / 131561.261 < 1e-4, `frame vol=${vol}`);
+    assert.ok(elapsedMs < 3000, `frame round miter too slow: ${elapsedMs.toFixed(1)} ms`);
+  }
+});
