@@ -20,19 +20,33 @@ export interface DeferredFrameTransform {
   readonly pendingChildren: Set<number>;
 }
 
+export interface DeferredGussetTransform {
+  readonly gussetId: string;
+  readonly rot: [number, number, number];
+  readonly at: [number, number, number];
+  readonly pendingBeads: Set<number>;
+}
+
 export interface FrameDecompileState {
   readonly bakedFrameOffsets: Map<number, [number, number, number]>;
   readonly deferredFrameTransforms: Map<number, DeferredFrameTransform>;
+  readonly deferredGussetTransforms: Map<number, DeferredGussetTransform>;
 }
 
 export function createFrameDecompileState(): FrameDecompileState {
   return {
     bakedFrameOffsets: new Map(),
     deferredFrameTransforms: new Map(),
+    deferredGussetTransforms: new Map(),
   };
 }
 
 export function flushDeferredFrameTransforms(state: FrameDecompileState, lines: string[]): void {
+  for (const [, entry] of state.deferredGussetTransforms) {
+    const tSuffix = transformSuffix(entry.rot, entry.at);
+    if (tSuffix) lines.push(`transform ${entry.gussetId}${tSuffix}`);
+  }
+  state.deferredGussetTransforms.clear();
   for (const [, entry] of state.deferredFrameTransforms) {
     const tSuffix = transformSuffix(entry.rot, entry.at);
     if (tSuffix) lines.push(`transform ${entry.frameId}${tSuffix}`);
@@ -179,6 +193,7 @@ export function tryDecompileFrameNode(
     frameIdx: number,
     childIdx: number,
     statement: string,
+    gussetBeadParentIdx?: number,
   ): void => {
     const bakedAt = frameState?.bakedFrameOffsets.get(frameIdx);
     const { terminalIdx, rot, at } = foldTransformChain(childIdx);
@@ -189,7 +204,38 @@ export function tryDecompileFrameNode(
     const matchesBakedAt = bakedAt !== undefined && isZeroVec3(rot) && vec3Near(at, bakedAt, 1e-6);
     if (!matchesBakedAt) {
       const tSuffix = transformSuffix(rot, at);
-      if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
+      if (tSuffix) {
+        const beadChildren: number[] = [];
+        if (nodes && frameState && nodes[childIdx]?.kind === 'gusset') {
+          for (let j = 0; j < nodes.length; j++) {
+            const ch = nodes[j];
+            if (ch?.kind === 'weld-bead' && 'gusset' in ch.on && ch.on.gusset === childIdx) {
+              beadChildren.push(j);
+            }
+          }
+        }
+        if (beadChildren.length > 0 && frameState) {
+          frameState.deferredGussetTransforms.set(childIdx, {
+            gussetId: id,
+            rot,
+            at,
+            pendingBeads: new Set(beadChildren),
+          });
+        } else {
+          lines.push(`transform ${id}${tSuffix}`);
+        }
+      }
+    }
+    if (gussetBeadParentIdx !== undefined && frameState) {
+      const defG = frameState.deferredGussetTransforms.get(gussetBeadParentIdx);
+      if (defG) {
+        defG.pendingBeads.delete(childIdx);
+        if (defG.pendingBeads.size === 0) {
+          const gt = transformSuffix(defG.rot, defG.at);
+          if (gt) lines.push(`transform ${defG.gussetId}${gt}`);
+          frameState.deferredGussetTransforms.delete(gussetBeadParentIdx);
+        }
+      }
     }
     const deferred = frameState?.deferredFrameTransforms.get(frameIdx);
     if (deferred) {
@@ -408,6 +454,7 @@ export function tryDecompileFrameNode(
       node.frame,
       i,
       `weld_bead __ID__ on ${frameId} ${targetArg} leg=${fmtNum(legVal)}${innerArg}`,
+      'gusset' in node.on ? node.on.gusset : undefined,
     );
     return true;
   }

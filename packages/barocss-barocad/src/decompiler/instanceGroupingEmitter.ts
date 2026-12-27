@@ -272,7 +272,7 @@ function stripTrailingInstanceTransform(
   consumersByNode: ReadonlyMap<number, ReadonlySet<number>>,
   sharedFrameChildren?: ReadonlySet<number>,
   instMirror?: MirrorPlane,
-): { localRootIdx: number; residualRot: [number, number, number]; residualAt: [number, number, number]; strippedMirrorIdx?: number } {
+): { localRootIdx: number; residualRot: [number, number, number]; residualAt: [number, number, number]; strippedMirrorIdx?: number; unwrappedSide?: 'solid' | `part${number}` } {
   let cur = terminalIdx;
   let rot: [number, number, number] = [0, 0, 0];
   let at: [number, number, number] = [0, 0, 0];
@@ -280,27 +280,23 @@ function stripTrailingInstanceTransform(
     const consumers = consumersByNode.get(parentIdx);
     if (!consumers || consumers.size === 0) return false;
     if (consumers.size === 1 && consumers.has(consumerIdx)) return true;
-    const parentNode = nodes[parentIdx];
     if (!sharedFrameChildren) return false;
-    if (parentNode?.kind !== 'frame') {
-      // Also allow frame-base-plate siblings attached directly to this same body inside the instance.
-      for (const cIdx of consumers) {
-        if (cIdx === consumerIdx) continue;
-        const cn = nodes[cIdx];
-        if (!cn || cn.kind !== 'frame-base-plate' || cn.parent.node !== parentIdx || !sharedFrameChildren.has(cIdx)) {
-          return false;
-        }
-      }
-      return true;
-    }
+    const consumerNode = nodes[consumerIdx];
+    const parentNode = nodes[parentIdx];
+    // Never unwrap part-local translate/rotate wrappers whose parent is shared with a frame-base-plate
+    // or other sibling feature; only unwrap shared parents when stripping an outer mirror wrapper
+    // or a frame root whose sibling consumers are all attached frame children inside this instance.
+    if (consumerNode?.kind !== 'mirror' && parentNode?.kind !== 'frame') return false;
     for (const cIdx of consumers) {
       if (cIdx === consumerIdx) continue;
       const cn = nodes[cIdx];
-      const isFrameChild =
+      const isAttachedSibling =
         cn &&
         (((cn.kind === 'gusset' || cn.kind === 'end-cap' || cn.kind === 'weld-bead') && cn.frame === parentIdx) ||
-          (cn.kind === 'frame-base-plate' && cn.parent.node === parentIdx));
-      if (!isFrameChild || !sharedFrameChildren.has(cIdx)) {
+          (cn.kind === 'weld-bead' && 'gusset' in cn.on && cn.on.gusset === parentIdx) ||
+          (cn.kind === 'frame-base-plate' && cn.parent.node === parentIdx) ||
+          (parentNode?.kind === 'frame' && cn.kind === 'mirror' && cn.parent.node === parentIdx && /^part\d+$/.test(cn.parent.side)));
+      if (!isAttachedSibling || !sharedFrameChildren.has(cIdx)) {
         return false;
       }
     }
@@ -329,22 +325,31 @@ function stripTrailingInstanceTransform(
     break;
   }
   let strippedMirrorIdx: number | undefined;
+  let unwrappedSide: 'solid' | `part${number}` | undefined;
   if (instMirror) {
     const mn = nodes[cur];
+    const sideMatch = mn && mn.kind === 'mirror' && (mn.parent.side === 'solid' || /^part\d+$/.test(mn.parent.side));
     if (
       mn &&
       mn.kind === 'mirror' &&
       mn.plane === instMirror &&
       mn.keep === false &&
-      mn.parent.side === 'solid' &&
+      sideMatch &&
       canUnwrapFrom(cur, mn.parent.node)
     ) {
       strippedMirrorIdx = cur;
+      unwrappedSide = mn.parent.side as 'solid' | `part${number}`;
       cur = mn.parent.node;
     }
   }
   const rel = relativeTransform(instRot, instAt, rot, at);
-  return { localRootIdx: cur, residualRot: rel.rot, residualAt: rel.at, ...(strippedMirrorIdx !== undefined ? { strippedMirrorIdx } : {}) };
+  return {
+    localRootIdx: cur,
+    residualRot: rel.rot,
+    residualAt: rel.at,
+    ...(strippedMirrorIdx !== undefined ? { strippedMirrorIdx } : {}),
+    ...(unwrappedSide !== undefined ? { unwrappedSide } : {}),
+  };
 }
 
 function buildPartSubDoc(
@@ -371,10 +376,14 @@ function buildPartSubDoc(
     strippedByTerminal.set(entry.nodeIdx, stripped);
     leafCoreRoots.add(stripped.localRootIdx);
   }
-  // Pass 2: allow frame/base-plate parents whose only other consumers are children of this same instance.
+  // Pass 2: allow frame parents whose only other consumers are attached children/mirrors of this same instance.
   for (const [termIdx, prev] of strippedByTerminal) {
     const curNode = nodes[prev.localRootIdx];
-    if (curNode && (curNode.kind === 'translate' || curNode.kind === 'rotate' || curNode.kind === 'mirror') && curNode.parent.side === 'solid') {
+    const canRetrySide =
+      curNode &&
+      (curNode.kind === 'translate' || curNode.kind === 'rotate' || curNode.kind === 'mirror') &&
+      (curNode.parent.side === 'solid' || (curNode.kind === 'mirror' && /^part\d+$/.test(curNode.parent.side)));
+    if (canRetrySide) {
       const retry = stripTrailingInstanceTransform(nodes, termIdx, leaf.rot, leaf.at, consumersByNode, leafCoreRoots, leaf.mirrored);
       if (retry.localRootIdx !== prev.localRootIdx) {
         strippedByTerminal.set(termIdx, retry);
@@ -400,7 +409,7 @@ function buildPartSubDoc(
     const localName = entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : entry.name;
     bodySpecs.push({
       origTerminal: entry.nodeIdx,
-      side: entry.side,
+      side: stripped.unwrappedSide ?? entry.side,
       localRoot: stripped.localRootIdx,
       localName,
       residualRot: stripped.residualRot,

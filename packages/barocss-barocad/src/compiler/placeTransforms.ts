@@ -11,7 +11,7 @@ import {
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { Mat3, PlacePatternSpec, PlaceStatement } from './types.js';
+import type { BodyRecord, GeometryScopeSpec, Mat3, PlacePatternSpec, PlaceStatement, SliceEvaluatorContext } from './types.js';
 
 export type MirrorPlane = 'xy' | 'xz' | 'yz';
 
@@ -324,4 +324,58 @@ export function expandPlaceStatement(
     }
   }
   return out;
+}
+
+/**
+ * Emits a body into `emittedBodies`, applying `scope.instanceMirror` per-member for multi-body
+ * nodes (e.g. frames / separate patterns) so `@barocss/cad-model` never collapses 2+ mirrored
+ * solids into duplicate `negative`/`positive` output keys.
+ */
+export function emitScopedBodyWithMirror(
+  fullName: string,
+  rec: BodyRecord,
+  scope: GeometryScopeSpec,
+  sliceCtx: SliceEvaluatorContext,
+  emittedBodies: Map<string, BodyRecord>,
+): void {
+  if (scope.instanceMirror && rec.partCount && rec.partCount > 1 && !rec.instanceTransformed) {
+    for (let k = 0; k < rec.partCount; k++) {
+      const mIdx = sliceCtx.pushNode({
+        kind: 'mirror',
+        parent: { node: rec.nodeIdx, side: `part${k}` as const },
+        plane: scope.instanceMirror,
+        keep: false,
+      });
+      const finalIdx = sliceCtx.applyTransforms(mIdx, scope.instanceRot, scope.instanceAt, 'solid');
+      emittedBodies.set(`${fullName}_${k + 1}`, {
+        nodeIdx: finalIdx,
+        rootIdx: rec.rootIdx,
+        side: 'solid',
+        color: rec.color,
+        material: rec.material,
+      });
+    }
+    return;
+  }
+  const srcIdx = scope.instanceMirror
+    ? sliceCtx.pushNode({
+        kind: 'mirror',
+        parent: { node: rec.nodeIdx, side: rec.side ?? 'solid' },
+        plane: scope.instanceMirror,
+        keep: false,
+      })
+    : rec.nodeIdx;
+  const srcSide = scope.instanceMirror ? 'solid' : (rec.side ?? 'solid');
+  const finalIdx = rec.instanceTransformed
+    ? srcIdx
+    : sliceCtx.applyTransforms(srcIdx, scope.instanceRot, scope.instanceAt, srcSide);
+  const emittedSide = finalIdx !== rec.nodeIdx ? 'solid' : rec.side;
+  emittedBodies.set(fullName, {
+    nodeIdx: finalIdx,
+    rootIdx: rec.rootIdx,
+    ...(emittedSide ? { side: emittedSide } : {}),
+    color: rec.color,
+    material: rec.material,
+    ...(rec.partCount ? { partCount: rec.partCount } : {}),
+  });
 }

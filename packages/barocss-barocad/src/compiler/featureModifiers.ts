@@ -115,7 +115,7 @@ export function tryEmitBodyModifierStatement(
       plane,
       keep,
     });
-    if (keep || id === targetId) target.consumed = true;
+    target.consumed = true;
     const finalIdx = ctx.applyTransforms(
       mirrorIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'mirror rot'),

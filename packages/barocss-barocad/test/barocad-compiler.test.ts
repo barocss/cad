@@ -9919,4 +9919,90 @@ test('Wave 6D-1: place mirror= and pattern= enforce exact O(3)/SE(3) composition
       assert.ok(Math.abs(origVol - rtVol) / origVol <= 1e-6, `subFrame rt vol=${rtVol} vs ${origVol}`);
     }
   }
+
+  // 6. Critic R1 regressions: 3I (part-local translate + frame_base_plate + mirror),
+  // 3E_no_mirror (deferred gusset transform before weld_bead gusset=),
+  // 3E_mirror_keep_false (mirrored frame+gusset+base_plate+weld_bead), and standalone mirror keep=false.
+  const criticCases: readonly (readonly [string, string, number])[] = [
+    [
+      '3I_part_local_translate_base_plate_mirror',
+      [
+        'part ped:',
+        '  box col size=[40,40,80] at=[0,0,40]',
+        '  frame_base_plate bp on col face=bottom w=90 len=90 t=8 bolts=4-bolt bolt_d=10 margin=14',
+        'place ped as p at=[15,-20,10] rot=[25,35,45] mirror=yz',
+      ].join('\n'),
+      4,
+    ],
+    [
+      '3E_no_mirror_deferred_gusset_transform',
+      [
+        'part leg:',
+        '  frame f path=[[0,0,0],[0,0,300],[200,0,150],[0,0,150]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt',
+        '  gusset g on f point=3 members=[0,1] along=1 legs=[80,60] t=5 clip=12',
+        '  weld_bead wb1 on f member=1 end=end leg=3',
+        '  weld_bead wb2 on f gusset=g leg=3',
+        'place leg as l at=[15,-20,10] rot=[25,35,45]',
+      ].join('\n'),
+      5,
+    ],
+    [
+      '3E_mirror_keep_false_frame_assembly',
+      [
+        'part leg:',
+        '  frame f path=[[0,0,0],[0,0,300],[200,0,150],[0,0,150]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt',
+        '  gusset g on f point=3 members=[0,1] along=1 legs=[80,60] t=5 clip=12',
+        '  frame_base_plate bp on f member=0 face=bottom w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14',
+        '  weld_bead wb1 on f member=1 end=end leg=3',
+        '  weld_bead wb2 on f gusset=g leg=3',
+        'place leg as l at=[15,-20,10] rot=[25,35,45] mirror=yz mirror_keep=false',
+      ].join('\n'),
+      6,
+    ],
+    [
+      'standalone_mirror_keep_false_distinct_alias',
+      [
+        'box b1 size=[20,10,6] at=[10,5,3]',
+        'mirror b2 from b1 across yz keep=false',
+      ].join('\n'),
+      1,
+    ],
+  ];
+  for (const [label, src, expectedBodies] of criticCases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expectedBodies, `${label} body count mismatch`);
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dsl);
+    assert.equal(c2.ok, true, `${label} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}\n---\n${dsl}`);
+    if (!c2.ok) continue;
+    assert.equal(c2.evalResult!.bodies.length, expectedBodies, `${label} recompile body count mismatch`);
+    const b1List = c1.evalResult!.bodies;
+    const b2List = c2.evalResult!.bodies;
+    const unionBounds = (bs: typeof b1List) => {
+      const min: [number, number, number] = [Infinity, Infinity, Infinity];
+      const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      for (const b of bs) {
+        for (let k = 0; k < 3; k++) {
+          min[k] = Math.min(min[k], b.mesh.bounds.min[k]);
+          max[k] = Math.max(max[k], b.mesh.bounds.max[k]);
+        }
+      }
+      return { min, max };
+    };
+    const u1 = unionBounds(b1List);
+    const u2 = unionBounds(b2List);
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(u1.min[k] - u2.min[k]) <= 1e-6, `${label} min[${k}] drift: ${u1.min[k]} vs ${u2.min[k]}`);
+      assert.ok(Math.abs(u1.max[k] - u2.max[k]) <= 1e-6, `${label} max[${k}] drift: ${u1.max[k]} vs ${u2.max[k]}`);
+    }
+    if (label === '3E_mirror_keep_false_frame_assembly') {
+      assert.match(dsl, /^part leg:/m);
+      assert.match(dsl, /mirror=yz mirror_keep=false/);
+    }
+  }
 });

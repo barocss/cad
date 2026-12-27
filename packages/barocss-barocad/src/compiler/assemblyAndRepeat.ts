@@ -784,7 +784,8 @@ export function instantiateAssemblyAndRepeats(
       const unaliasedTotals = new Map<string, number>();
       for (const entry of subTpl.entries) {
         if (entry.kind === 'place' && !entry.alias) {
-          unaliasedTotals.set(entry.partName, (unaliasedTotals.get(entry.partName) ?? 0) + (entry.pattern || entry.mirror ? 2 : 1));
+          const add = entry.pattern || (entry.mirror && entry.mirrorKeep !== false) ? 2 : 1;
+          unaliasedTotals.set(entry.partName, (unaliasedTotals.get(entry.partName) ?? 0) + add);
         } else if (entry.kind === 'repeat') {
           for (const pl of collectPlacedPartNames([entry])) {
             if (!pl.alias) {
