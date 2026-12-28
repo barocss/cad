@@ -22,6 +22,7 @@ import { tryEmitDirectShapingStatement } from './directShapingBuilders.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
+import { parseBarocadMaterialDef } from './materialPresets.js';
 import { tryEmitClassASurfacingStatement } from './classASurfacingBuilders.js';
 import { tryEmitWave7AStatement } from './wave7aSurfacingBuilders.js';
 import { tryEmitSubdSculptStatement } from './subdSculptBuilders.js';
@@ -42,9 +43,7 @@ import {
   dot3,
   evalAngleExpr,
   evalLengthExpr,
-  evalScalarExpr,
   parseAngleVec3,
-  parseColor,
   parseIdent,
   parseKvArgs,
   parseStrictBool,
@@ -84,16 +83,6 @@ import type {
 
 export const MAX_TOTAL_DOC_NODES = 16384;
 
-const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
-  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive', 'emissive_strength',
-  'finish', 'finish_scale', 'finish_strength', 'finish_axis',
-  'transmission', 'ior', 'film',
-]);
-const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
-  'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain',
-  'bead_blasted', 'straight_knurl', 'wire_mesh', 'wood_grain',
-  'cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted',
-]);
 const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
 const VALID_RECT_KEYS: ReadonlySet<string> = new Set(['w', 'width', 'h', 'height', 'cx', 'cy', 'r']);
 const VALID_RECT_SLOT_KEYS: ReadonlySet<string> = new Set(['w', 'width', 'h', 'height', 'cx', 'cy']);
@@ -388,76 +377,7 @@ export function emitGeometryLines(
         if (state.materialsMap.has(name) && !(scope.isPartScope && state.materialLineByName.get(name) === lineNo)) {
           throw new Error(`Duplicate material name "${name}"`);
         }
-        const kv = parseKvArgs(rest);
-        assertAllowedKvKeys(kv, VALID_MATERIAL_KEYS, 'material');
-        const baseRaw = kv.base ?? kv.color;
-        if (baseRaw === undefined) throw new Error(`material "${name}" requires base="#hex"`);
-        const base = parseColor(baseRaw)!;
-        const readOptRange = (raw: string | undefined, label: string, min: number, max: number): number | undefined => {
-          if (raw === undefined) return undefined;
-          const v = evalScalarExpr(raw, env, `material ${label}`);
-          if (!Number.isFinite(v) || v < min || v > max) {
-            throw new Error(`Invalid material ${label} "${raw}" (expected ${min}..${max})`);
-          }
-          return v;
-        };
-        const metalness = readOptRange(kv.metalness ?? kv.metallic, 'metalness', 0, 1);
-        const roughness = readOptRange(kv.roughness, 'roughness', 0.02, 1);
-        const opacity = readOptRange(kv.opacity, 'opacity', 0.05, 1);
-        const clearcoat = readOptRange(kv.clearcoat, 'clearcoat', 0, 1);
-        const transmission = readOptRange(kv.transmission, 'transmission', 0, 1);
-        const ior = readOptRange(kv.ior, 'ior', 1.0, 3.0);
-        const film = readOptRange(kv.film, 'film', 0, 1);
-        const emissive = kv.emissive !== undefined ? parseColor(kv.emissive) : undefined;
-        const emissiveStrength = readOptRange(kv.emissive_strength, 'emissive_strength', 0, 20);
-        if (emissiveStrength !== undefined && emissive === undefined) {
-          throw new Error(`material "${name}": emissive_strength requires emissive="#hex"`);
-        }
-        let finish: BarocadMaterialDef['finish'];
-        if (kv.finish !== undefined) {
-          const cleanedFinish = kv.finish.replace(/^["']|["']$/g, '').trim().toLowerCase();
-          if (!VALID_MATERIAL_FINISHES.has(cleanedFinish)) {
-            throw new Error(`Invalid material finish "${kv.finish}" (expected ${Array.from(VALID_MATERIAL_FINISHES).join(', ')})`);
-          }
-          finish = cleanedFinish as BarocadMaterialDef['finish'];
-        }
-        let finishScale: number | undefined;
-        if (kv.finish_scale !== undefined) {
-          const sc = evalScalarExpr(kv.finish_scale, env, 'material finish_scale');
-          if (!Number.isFinite(sc) || sc <= 0) {
-            throw new Error(`Invalid material finish_scale "${kv.finish_scale}" (expected finite > 0)`);
-          }
-          finishScale = sc;
-        }
-        const finishStrength = readOptRange(kv.finish_strength, 'finish_strength', 0, 1);
-        let finishAxis: readonly [number, number, number] | undefined;
-        if (kv.finish_axis !== undefined) {
-          const axTok = kv.finish_axis.replace(/^["']|["']$/g, '').trim().toLowerCase();
-          if (axTok === 'x') finishAxis = [1, 0, 0];
-          else if (axTok === 'y') finishAxis = [0, 1, 0];
-          else if (axTok === 'z') finishAxis = [0, 0, 1];
-          else throw new Error(`Invalid material finish_axis "${kv.finish_axis}" (expected x | y | z)`);
-        }
-        if ((finishScale !== undefined || finishStrength !== undefined || finishAxis !== undefined) && (!finish || finish === 'none')) {
-          throw new Error(`material "${name}": finish_scale/finish_strength/finish_axis requires a non-"none" finish`);
-        }
-        const mat: BarocadMaterialDef = {
-          name,
-          base,
-          ...(metalness !== undefined ? { metalness } : {}),
-          ...(roughness !== undefined ? { roughness } : {}),
-          ...(opacity !== undefined ? { opacity } : {}),
-          ...(clearcoat !== undefined ? { clearcoat } : {}),
-          ...(transmission !== undefined ? { transmission } : {}),
-          ...(ior !== undefined ? { ior } : {}),
-          ...(film !== undefined ? { film } : {}),
-          ...(emissive !== undefined ? { emissive } : {}),
-          ...(emissiveStrength !== undefined ? { emissiveStrength } : {}),
-          ...(finish !== undefined ? { finish } : {}),
-          ...(finishScale !== undefined ? { finishScale } : {}),
-          ...(finishStrength !== undefined ? { finishStrength } : {}),
-          ...(finishAxis !== undefined ? { finishAxis } : {}),
-        };
+        const mat = parseBarocadMaterialDef(name, rest, env);
         state.materialsMap.set(name, mat);
         state.materialLineByName.set(name, lineNo);
         const existingIdx = state.materialsList.findIndex((m) => m.name === name);

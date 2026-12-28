@@ -14,6 +14,7 @@ import { tryComputeAnalyticTargetBounds } from '../src/compiler/threadAndTextMod
 import { layoutVectorTextStrokes } from '../src/glyphs.ts';
 import {
   BAROCAD_DESIGN_CRAFT_PROMPT,
+  BAROCAD_MATERIAL_PRESETS,
   BAROCAD_SYSTEM_PROMPT,
   BAROCAD_VISUAL_CRITIC_RUBRIC,
   analyzeBarocadAssemblyClearance,
@@ -14147,5 +14148,85 @@ extrude disc from maj depth=10
     const res = compileBarocad(bad);
     assert.equal(res.ok, false, `expected refusal for:\n${bad}`);
     assert.match(res.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${res.errors.join(' ')}`);
+  }
+});
+
+test('BAROCAD_MATERIAL_PRESETS: all 19 presets compile, allow overrides, clear stale finish params on finish override, round-trip, and refuse invalid inputs', () => {
+  const presetIds = Object.keys(BAROCAD_MATERIAL_PRESETS);
+  assert.equal(presetIds.length, 19);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+  for (const pid of presetIds) {
+    assert.ok(BAROCAD_SYSTEM_PROMPT.includes(pid), `prompt missing preset ${pid}`);
+  }
+
+  // 1. Every single preset compiles standalone without base="#hex" and round-trips losslessly
+  const allSrc = [
+    ...presetIds.map((pid, idx) => `material m_${idx} preset=${pid}`),
+    ...presetIds.map((_, idx) => `box b_${idx} size=[10, 10, 10] at=[${idx * 15}, 0, 0] material=m_${idx}`),
+  ].join('\n');
+  const allCompiled = compileBarocad(allSrc);
+  assert.equal(allCompiled.ok, true, allCompiled.ok ? '' : allCompiled.errors.join('; '));
+  if (!allCompiled.ok) return;
+  assert.equal(allCompiled.materials.length, 19);
+  for (let i = 0; i < presetIds.length; i++) {
+    const pid = presetIds[i] as keyof typeof BAROCAD_MATERIAL_PRESETS;
+    const expected = BAROCAD_MATERIAL_PRESETS[pid];
+    const mat = allCompiled.materials[i];
+    assert.equal(mat.base, expected.base);
+    assert.equal(mat.metalness, expected.metalness);
+    assert.equal(mat.roughness, expected.roughness);
+    assert.equal(mat.clearcoat, expected.clearcoat);
+    assert.equal(mat.transmission, expected.transmission);
+    assert.equal(mat.ior, expected.ior);
+    assert.equal(mat.opacity, expected.opacity);
+    assert.equal(mat.finish, expected.finish);
+    assert.equal(mat.finishScale, expected.finishScale);
+    assert.equal(mat.finishStrength, expected.finishStrength);
+  }
+  const rt = verifyBarocadScript(allSrc, { checkRoundTrip: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 2. Overrides cleanly replace preset defaults (including finish_axis, roughness, base, emissive)
+  const ovSrc = [
+    'material w preset=walnut_oiled finish_axis=y roughness=0.45',
+    'material g preset=sapphire_crystal base="#eef6ff" film=0.4',
+    'material flat_w preset=walnut_oiled finish=none',
+    'material swapped preset=wire_mesh_steel finish=bead_blasted',
+    'box b1 size=[20, 20, 10] material=w',
+    'box b2 size=[10, 10, 10] at=[30, 0, 0] material=g',
+    'box b3 size=[10, 10, 10] at=[50, 0, 0] material=flat_w',
+    'box b4 size=[10, 10, 10] at=[70, 0, 0] material=swapped',
+  ].join('\n');
+  const ov = compileBarocad(ovSrc);
+  assert.equal(ov.ok, true, ov.ok ? '' : ov.errors.join('; '));
+  if (!ov.ok) return;
+  assert.equal(ov.materials[0].finish, 'wood_grain');
+  assert.equal(ov.materials[0].finishScale, 1.5);
+  assert.equal(ov.materials[0].roughness, 0.45);
+  assert.deepEqual(ov.materials[0].finishAxis, [0, 1, 0]);
+  assert.equal(ov.materials[1].ior, 1.77);
+  assert.equal(ov.materials[1].transmission, 0.98);
+  assert.equal(ov.materials[1].base, '#eef6ff');
+  assert.equal(ov.materials[1].film, 0.4);
+  assert.equal(ov.materials[2].finish, 'none');
+  assert.equal(ov.materials[2].finishScale, undefined);
+  assert.equal(ov.materials[2].finishStrength, undefined);
+  assert.equal(ov.materials[3].finish, 'bead_blasted');
+  assert.equal(ov.materials[3].finishScale, undefined, 'changing finish must not carry wire_mesh finishScale');
+  assert.equal(ov.materials[3].finishStrength, undefined);
+
+  // 3. Strict refusals
+  for (const [bad, pattern] of [
+    ['material m preset=nonexistent_metal\nbox b size=[10,10,10] material=m', /Unknown material preset.*titanium_satin/i],
+    ['material m roughness=0.3\nbox b size=[10,10,10] material=m', /requires base="#hex" or preset=/i],
+    ['material m preset=walnut_oiled finish=none finish_scale=2\nbox b size=[10,10,10] material=m', /non-"none" finish/i],
+    ['material m preset=chrome_mirror emissive_strength=2\nbox b size=[10,10,10] material=m', /requires emissive/i],
+    ['material m preset=chrome_mirror roughness=5\nbox b size=[10,10,10] material=m', /0\.02\.\.1/i],
+  ] as const) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for:\n${bad}`);
+    assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
   }
 });
