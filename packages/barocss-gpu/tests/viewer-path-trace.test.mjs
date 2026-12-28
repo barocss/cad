@@ -13,6 +13,7 @@ import {
 } from '../dist/viewer/path-trace-env.js';
 import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
 import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
+import { outputColorWGSL } from '../dist/viewer/shaders/output-color.js';
 import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgba16Float, floatToHalf } from '../dist/viewer/studio-env.js';
 import { packFrame, packOutput } from '../dist/viewer/lights.js';
 import { MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT } from '../dist/viewer/shaders.js';
@@ -398,7 +399,10 @@ test('path trace uses transparent glass shadow rays, glass pass-through denoiser
   // Fix 3: multiscattering GGX compensation wired into shared brdfLayered with bounded, energy-safe white furnace (<= 1.02).
   assert.ok(materialLayerWGSL.includes('fn ggxDirAlbedo(nov: f32, a: f32) -> f32'));
   assert.ok(materialLayerWGSL.includes('let fMs = vec3f(1.0) + clamp(f0, vec3f(0.0), vec3f(1.0)) * (1.0 / eGgx - 1.0);'));
-  assert.ok(materialLayerWGSL.includes('let spec = dist * smith(nov, nol, a) * f * fMs;'));
+  assert.ok(materialLayerWGSL.includes('let baseSpecScale = 1.0 - layer.coat * (1.0 - metallic) * 0.75;'));
+  assert.ok(materialLayerWGSL.includes('let spec = dist * smith(nov, nol, a) * f * fMs * baseSpecScale;'));
+  assert.ok(materialLayerWGSL.includes('let specEnergy = clamp(f * fMs * baseSpecScale, vec3f(0.0), vec3f(1.0));'));
+  assert.ok(materialLayerWGSL.includes('let diffuse = (vec3f(1.0) - specEnergy) * (1.0 - metallic) * base / PI;'));
 
   const smith = (nov, nol, a) => {
     const a2 = a * a;
@@ -524,4 +528,84 @@ test('#5845 #5846 #5847: turned auto-axis detection, brushed_metal contrast, and
   assert.match(materialLayerWGSL, /mix\(0\.88, 1\.10, h0\)/);
   assert.match(pathTraceAtrousWGSL, /if \(isFinish && step >= 2\)/);
   assert.match(pathTraceAtrousWGSL, /center\.rgb \/ centerAlb/);
+});
+
+test('agx preserves vivid HDR emissive chroma (#5827) and studio-warm HDR caps upper-hemisphere diffuse washout (#5828)', () => {
+  // Shader guards: NaN-safe pow(max(c / peak, vec3f(1e-6)), ...) and untouched midtones/neutrals below peak=1.1.
+  assert.ok(outputColorWGSL.includes('if (peak <= 1.1) { return base; }'));
+  assert.ok(outputColorWGSL.includes('let w = smoothstep(1.1, 3.6, peak) * sat * sat * 0.94;'));
+  assert.ok(outputColorWGSL.includes('pow(max(c / peak, vec3f(1e-6)), vec3f(0.78)) * huePeak'));
+
+  const mat3 = (cols, v) => [
+    cols[0][0] * v[0] + cols[1][0] * v[1] + cols[2][0] * v[2],
+    cols[0][1] * v[0] + cols[1][1] * v[1] + cols[2][1] * v[2],
+    cols[0][2] * v[0] + cols[1][2] * v[1] + cols[2][2] * v[2],
+  ];
+  const INSET = [
+    [0.842479062253094, 0.0423282422610123, 0.0423756549057051],
+    [0.0784335999999992, 0.878468636469772, 0.0784336],
+    [0.0792237451477643, 0.0791661274605434, 0.879142973793104],
+  ];
+  const OUTSET = [
+    [1.19687900512017, -0.0528968517574562, -0.0529716355144438],
+    [-0.0980208811401368, 1.15190312990417, -0.0980434501171241],
+    [-0.0990297440797205, -0.0989611768448433, 1.15107367264116],
+  ];
+  const agxCurve = (x) => {
+    const x2 = x * x, x4 = x2 * x2;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+  };
+  const smoothstep = (e0, e1, x) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const agxStock = (c) => {
+    const lo = -12.47393, hi = 4.026069;
+    const v = mat3(INSET, c).map((x) => agxCurve((Math.max(lo, Math.min(hi, Math.log2(Math.max(x, 1e-10)))) - lo) / (hi - lo)));
+    return mat3(OUTSET, v).map((x) => Math.max(0, Math.min(1, Math.max(0, x) ** 2.2)));
+  };
+  const agx = (c) => {
+    const base = agxStock(c);
+    const peak = Math.max(c[0], c[1], c[2]);
+    if (peak <= 1.1) return base;
+    const sat = (peak - Math.min(c[0], c[1], c[2])) / Math.max(peak, 1e-6);
+    const w = smoothstep(1.1, 3.6, peak) * sat * sat * 0.94;
+    const huePeak = Math.max(base[0], base[1], base[2]);
+    const hp = c.map((x) => Math.max(0, Math.min(1, Math.max(x / peak, 1e-6) ** 0.78 * huePeak)));
+    return base.map((x, i) => x * (1 - w) + hp[i] * w);
+  };
+  const enc = (c) => c.map((x) => Math.round(255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055)));
+  const hexLin = (h) => [0, 2, 4].map((i) => {
+    const v = parseInt(h.slice(1 + i, 3 + i), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+
+  // Filament (#ff7a18 at 16.0) stays vivid warm amber-orange in both PT (exp=0.78) and RT (exp=1.0).
+  for (const exp of [0.78, 1.0]) {
+    const srgb = enc(agx(hexLin('#ff7a18').map((x) => x * 16 * exp)));
+    assert.ok(srgb[0] > 240 && srgb[1] >= 150 && srgb[1] <= 195 && srgb[2] < 95, `expected amber filament at exp=${exp}, got ${srgb}`);
+  }
+  // VU glow (#ffb02e at 6.5) preserves warm amber chroma without clipping to butter cream.
+  const vuPt = enc(agx(hexLin('#ffb02e').map((x) => x * 6.5 * 0.78)));
+  assert.ok(vuPt[0] > 240 && vuPt[1] >= 175 && vuPt[1] <= 205 && vuPt[2] < 95, `expected amber VU backlight, got ${vuPt}`);
+  // Neutrals, midtones, zero, and single-channel extreme emitters remain exact and NaN-free.
+  assert.deepEqual(agx(hexLin('#c8a253')), agxStock(hexLin('#c8a253')));
+  assert.deepEqual(agx([16, 16, 16]), agxStock([16, 16, 16]));
+  for (const v of [...agx([0, 0, 0]), ...agx([16, 0, 0])]) assert.ok(Number.isFinite(v));
+
+  // Verify studio-warm HDR upper-hemisphere diffuse irradiance (E/PI on +Z) dropped well below 4.77.
+  const hdr = studioEnvironmentHdr('studio-warm', 128);
+  let irrZ = 0;
+  const dPhi = (2 * Math.PI) / hdr.width;
+  const dTheta = Math.PI / hdr.height;
+  for (let y = 0; y < hdr.height / 2; y++) {
+    const theta = ((y + 0.5) / hdr.height) * Math.PI;
+    const cosT = Math.cos(theta);
+    const dw = Math.sin(theta) * dTheta * dPhi;
+    for (let x = 0; x < hdr.width; x++) {
+      irrZ += hdr.data[(y * hdr.width + x) * 4] * cosT * dw;
+    }
+  }
+  const eOverPiZ = irrZ / Math.PI;
+  assert.ok(eOverPiZ > 1.2 && eOverPiZ <= 2.6, `expected controlled studio-warm E/PI on +Z in (1.2, 2.6], got ${eOverPiZ}`);
 });

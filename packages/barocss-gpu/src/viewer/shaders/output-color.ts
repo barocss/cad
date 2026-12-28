@@ -41,7 +41,16 @@ fn agx(c: vec3f) -> vec3f {
   let lo = -12.47393;
   let hi = 4.026069;
   let v = agxCurve((clamp(log2(max(inset * c, vec3f(1e-10))), vec3f(lo), vec3f(hi)) - lo) / (hi - lo));
-  return clamp(pow(max(outset * v, vec3f(0.0)), vec3f(2.2)), vec3f(0.0), vec3f(1.0));
+  let base = clamp(pow(max(outset * v, vec3f(0.0)), vec3f(2.2)), vec3f(0.0), vec3f(1.0));
+  // Preserve chroma on vivid HDR emitters while keeping midtones, neutrals, and low-saturation metallic highlights unchanged.
+  let peak = max(c.r, max(c.g, c.b));
+  if (peak <= 1.1) { return base; }
+  let cmin = min(c.r, min(c.g, c.b));
+  let sat = (peak - cmin) / max(peak, 1e-6);
+  let w = smoothstep(1.1, 3.6, peak) * sat * sat * 0.94;
+  let huePeak = max(base.r, max(base.g, base.b));
+  let hp = clamp(pow(max(c / peak, vec3f(1e-6)), vec3f(0.78)) * huePeak, vec3f(0.0), vec3f(1.0));
+  return mix(base, hp, w);
 }
 fn decode(c: vec3f) -> vec3f { return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)); }
 /** G15d.1: the grading and the vignette on a pixel's colour (sRGB in, sRGB out); uv 0–1 across the canvas. */
