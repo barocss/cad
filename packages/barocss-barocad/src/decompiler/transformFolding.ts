@@ -757,19 +757,21 @@ function computeChainedSeparatePartCount(
   startIdx: number,
   depth = 0,
 ): number | null {
-  if (depth > 32) return null;
+  if (depth > 32 || startIdx < 0 || startIdx >= nodes.length) return null;
   let cur = startIdx;
   const seen = new Set<number>();
-  while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+  while (cur >= 0 && cur < nodes.length) {
+    if (seen.has(cur)) return null;
     seen.add(cur);
     const n = nodes[cur];
-    if (!n) return 1;
+    if (!n) return null;
     if (n.kind === 'translate' || n.kind === 'rotate') {
+      if (n.parent.side !== 'solid') return 1;
       cur = n.parent.node;
       continue;
     }
     if ((n.kind === 'linear-pattern' || n.kind === 'circular-pattern') && n.result === 'separate') {
-      const base = computeChainedSeparatePartCount(nodes, n.parent.node, depth + 1);
+      const base = n.parent.side === 'solid' ? computeChainedSeparatePartCount(nodes, n.parent.node, depth + 1) : 1;
       return base === null ? null : base * n.count;
     }
     if (n.kind === 'curve-body-pattern' && n.result === 'separate') {
@@ -779,12 +781,12 @@ function computeChainedSeparatePartCount(
           ? n.ratios.length
           : null;
       if (own === null) return null;
-      const base = computeChainedSeparatePartCount(nodes, n.parent.node, depth + 1);
+      const base = n.parent.side === 'solid' ? computeChainedSeparatePartCount(nodes, n.parent.node, depth + 1) : 1;
       return base === null ? null : base * own;
     }
     return 1;
   }
-  return 1;
+  return null;
 }
 
 export function tryFoldMirroredMultiBody(

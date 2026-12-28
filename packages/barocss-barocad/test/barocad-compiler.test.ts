@@ -12422,6 +12422,8 @@ test('Phase 2-A named 3D anchors: double-wishbone corner with mirror=xz, strut/f
   assertPtClose(nestedRes.anchors['r_2_mirror.a.tip'].at, [20, 5, 50], 'r_2_mirror.a.tip.at');
   const nestedVer = verifyBarocadScript(nestedSrc, { strictBrep: true, checkRoundTrip: true });
   assert.equal(nestedVer.ok, true, `nested anchor verify failed: ${nestedVer.errors.join('; ')}`);
+});
+
 test('hollow chamfered/filleted cylinders in subassembly preserve rims and chained separate patterns track exact partCount', () => {
   // 1. Subassembly with hollow chamfered cylinders + sibling circular pattern (#5745)
   const subChamferSrc = [
@@ -12589,4 +12591,79 @@ test('hollow chamfered/filleted cylinders in subassembly preserve rims and chain
   const vMirror = verifyBarocadScript(chainedMirror, { strictBrep: true, checkRoundTrip: true });
   assert.equal(vMirror.ok, true, `chained pattern + mirror failed: ${vMirror.errors.join('; ')}`);
   assert.equal(vMirror.bodyCount, 12);
+
+  // 5. Critic R1 placed+rotated ground-truth centroid parity (separate=true vs separate=false, < 1e-6 mm)
+  const avgCentroid = (src: string): [number, number, number] => {
+    const c = compileBarocad(src, 'centroid.barocad');
+    assert.equal(c.ok, true, `compile failed: ${src}\n${(c as { errors?: string[] }).errors?.join('\n')}`);
+    const bs = c.evalResult!.bodies;
+    let x = 0, y = 0, z = 0;
+    for (const b of bs) { x += b.centroid![0]; y += b.centroid![1]; z += b.centroid![2]; }
+    return [x / bs.length, y / bs.length, z / bs.length];
+  };
+  const assertCentroidParity = (label: string, sepSrc: string, mergedSrc: string, expected: [number, number, number], expectedCount: number) => {
+    const cSep = compileBarocad(sepSrc, `${label}-sep.barocad`);
+    assert.equal(cSep.ok, true, `${label} sep compile failed`);
+    assert.equal(cSep.evalResult!.bodies.length, expectedCount, `${label} body count`);
+    assert.equal(Object.keys(cSep.doc.bodies ?? {}).length, expectedCount, `${label} doc.bodies count`);
+    const gotSep = avgCentroid(sepSrc);
+    const gotMerged = avgCentroid(mergedSrc);
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(gotSep[k] - gotMerged[k]) < 1e-6, `${label} sep vs merged axis ${k}: ${gotSep} vs ${gotMerged}`);
+      assert.ok(Math.abs(gotSep[k] - expected[k]) < 1e-2, `${label} sep vs expected axis ${k}: ${gotSep} vs ${expected}`);
+    }
+    const vSep = verifyBarocadScript(sepSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vSep.ok, true, `${label} round-trip failed: ${vSep.errors.join('; ')}`);
+  };
+
+  // 2A: chained separate linear with local at+rot inside placed+rotated part
+  const mk2A = (sep: boolean) => [
+    'part p:',
+    '  box slat size=[4, 4, 2] at=[0, 0, 1]',
+    `  pattern row from slat linear count=3 step=[0, 8, 0] separate=${sep}`,
+    `  pattern grid from row linear count=2 step=[0, 0, 6] separate=${sep} at=[5, 0, 0] rot=[0, 0, 45]`,
+    'place p as inst at=[50, 20, 10] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2A', mk2A(true), mk2A(false), [44.343, 19.343, 14], 6);
+
+  // 2A2: chained separate linear with local at (no rot) inside placed+rotated part
+  const mk2A2 = (sep: boolean) => [
+    'part p:',
+    '  box slat size=[4, 4, 2] at=[0, 0, 1]',
+    `  pattern row from slat linear count=2 step=[10, 0, 0] separate=${sep}`,
+    `  pattern grid from row linear count=2 step=[0, 10, 0] separate=${sep} at=[0, 20, 0]`,
+    'place p as inst at=[50, 0, 0] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2A2', mk2A2(true), mk2A2(false), [25, 5, 1], 4);
+
+  // 2B: linear(separate) -> circular(separate) inside placed+rotated part
+  const mk2B = (sep: boolean) => [
+    'part p:',
+    '  cylinder pin r=2 h=6 at=[20, 0, 3]',
+    `  pattern stack from pin linear count=2 step=[0, 0, 10] separate=${sep}`,
+    `  pattern ring from stack circular count=3 axis=z angle=360 center=[0, 0, 0] separate=${sep}`,
+    'place p as inst at=[50, 30, 10] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2B', mk2B(true), mk2B(false), [50, 30, 18], 6);
+
+  // 2D: linear(separate) -> linear(separate=false) with local at inside placed+rotated part
+  const mk2D = (firstSep: boolean) => [
+    'part p:',
+    '  box cell size=[4, 4, 4] at=[0, 0, 2]',
+    `  pattern row from cell linear count=3 step=[8, 0, 0] separate=${firstSep}`,
+    '  pattern slab from row linear count=2 step=[0, 4, 0] separate=false at=[0, 10, 0]',
+    'place p as inst at=[50, 20, 0] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2D', mk2D(true), mk2D(false), [38, 28, 2], 1);
+
+  // 2G: chained separate -> mirror across yz inside placed+rotated part
+  const mk2G = (sep: boolean) => [
+    'part p:',
+    '  box slat size=[4, 4, 2] at=[15, 0, 1]',
+    `  pattern row from slat linear count=2 step=[0, 8, 0] separate=${sep}`,
+    `  pattern grid from row linear count=3 step=[0, 0, 6] separate=${sep}`,
+    '  mirror grid_r from grid across yz keep=true',
+    'place p as inst at=[50, 20, 10] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2G', mk2G(true), mk2G(false), [46, 20, 17], 12);
 });
