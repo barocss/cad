@@ -983,3 +983,31 @@ test('#1279: small grazing corner/edge breakthroughs and partial emboss/narrow-p
   assertStrictValidAndTessellates(uClearOut, 'notched U-channel clear boss above Z=12');
   assert.deepEqual(outputOf(loadCadPart(saveCadPart(uClearSnap)), 'op').brep, uClearOut.brep);
 });
+
+test('surface-emboss consumes target solid when expect is omitted', () => {
+  const snap = evaluateCadPart(docOf([
+    ...revolveSphere('sph', 25),
+    {
+      id: 'bossSk',
+      kind: 'sketch',
+      profile: 'circle',
+      center: [0, 0],
+      radius: 4,
+      plane: { origin: [0, 0, 35], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    {
+      id: 'emb',
+      kind: 'surface-emboss',
+      target: 'sph',
+      faces: ['sph.side0#1', 'sph.side0#2'],
+      sketch: 'bossSk',
+      mode: 'emboss',
+      depth: 2,
+      projection: 'along-direction',
+    },
+  ]));
+  const outs = snap.outputs ?? [];
+  assert.equal(outs.length, 1, `expected target solid consumed leaving 1 output, got ${outs.length}`);
+  assert.equal(outs[0].id, 'emb');
+  assertStrictValidAndTessellates(outs[0], 'consumed sphere emboss');
+});

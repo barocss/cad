@@ -1645,6 +1645,23 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
     const surface: Surface = makeSurface(`${id}_f_${us}`, actualDegU, degV, knotsU, [...knotsV], controlPoints, weights);
     validateSurface(surface);
 
+    // Reject pinched/coplanar self-folding strips whose normal flips ~180° across adjacent v stations.
+    if (continuity !== 'g0') {
+      for (const uEval of G1_EVAL_U_SAMPLES) {
+        let prevN = surfaceFrameAt(surface, uEval, 0).normal;
+        for (let vi = 1; vi <= 32; vi++) {
+          const curN = surfaceFrameAt(surface, uEval, vi / 32).normal;
+          if (dot(prevN, curN) < -0.95) {
+            throw new BlendSurfaceError(
+              'GEOMETRY',
+              'blend surface folds back onto itself (reversed normal); check flip_a/flip_b or bulge values',
+            );
+          }
+          prevN = curN;
+        }
+      }
+    }
+
     // Measure signed multi-sample G1 boundary tangency agreement on BOTH Side A (v = 1e-4)
     // and Side B (v = 1 - 1e-4) across u in {0.1, 0.5, 0.9}, detecting normal inversions honestly.
     if (continuity !== 'g0') {

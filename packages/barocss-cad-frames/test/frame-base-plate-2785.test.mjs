@@ -105,3 +105,49 @@ test('frame-base-plate rejects invalid bolt margin cleanly (#2785)', () => {
     },
   ]), /boltMargin/);
 });
+
+test('frame-base-plate join=true centers cleanly on off-origin columns (x=0, 400, -1200)', () => {
+  const plateVol = (90 * 90 - (4 - Math.PI) * 6 * 6 - 4 * Math.PI * 25) * (8 + 0.4);
+  const colRes = partOf([{
+    id: 'col',
+    kind: 'frame-member',
+    start: [0, 0, 0],
+    end: [0, 0, 120],
+    section: { kind: 'rect-tube', width: 40, height: 40, wall: 3, outerRadius: 4 },
+  }]);
+  const colVol = brepMassProperties(colRes.outputs[0].brep, 1).volume;
+  const overlapVol = (colVol / 120) * 0.4;
+  const expected = colVol + plateVol - overlapVol;
+
+  for (const x of [0, 400, -1200]) {
+    const res = partOf([
+      {
+        id: 'col',
+        kind: 'frame-member',
+        start: [x, 0, 0],
+        end: [x, 0, 120],
+        section: { kind: 'rect-tube', width: 40, height: 40, wall: 3, outerRadius: 4 },
+      },
+      {
+        id: 'bp',
+        kind: 'frame-base-plate',
+        target: 'col',
+        face: 'col.end',
+        center: [0, 0],
+        width: 90,
+        length: 90,
+        thickness: 8,
+        cornerRadius: 6,
+        boltPattern: '4-bolt',
+        boltHoleDiameter: 10,
+        boltMargin: 14,
+        join: true,
+      },
+    ]);
+    assert.equal(res.outputs.length, 1, `x=${x} must unite into one solid`);
+    const chk = checkBrep(res.outputs[0].brep, { strict: true });
+    assert.equal(chk.valid, true, `x=${x} strict invalid: ${chk.issues.join('; ')}`);
+    const vol = brepMassProperties(res.outputs[0].brep, 1).volume;
+    assert.ok(Math.abs(vol - expected) < 0.5, `x=${x} vol=${vol} vs expected=${expected}`);
+  }
+});

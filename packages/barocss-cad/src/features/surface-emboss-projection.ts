@@ -536,30 +536,58 @@ export function buildAnalyticOrFittedOffsetSurf(
       const rel = sub(pRef, an.origin);
       const zVal = dot(rel, an.axis);
       const rNom = dist(rel, scale(an.axis, zVal));
-      if (!(rNom > 1e-4) || !(rNom + dRad > 1e-4)) { canUseExactCone = false; break; }
+      if (rNom <= 1e-4) { rowScales[j] = 0; continue; }
+      if (!(rNom + dRad > 1e-4)) { canUseExactCone = false; break; }
       rowScales[j] = (rNom + dRad) / rNom;
     }
     if (canUseExactCone) {
       const newRadius = an.radius + dRad;
       const newOrigin = addScaled(an.origin, an.axis, dAx);
-      const coneSurface: Surface = {
-        ...srcS,
-        id,
-        controlPoints: srcS.controlPoints.map(row => row.map((p, j) => {
-          const rel = sub(p, an.origin);
-          const zVal = dot(rel, an.axis);
-          const perp = subScaled(rel, an.axis, zVal);
-          return add(an.origin, addScaled(scale(an.axis, zVal + dAx), perp, rowScales[j]));
-        })),
-      };
+      const cp = srcS.controlPoints.map((row, ui) => row.map((p, vj) => {
+        const rel = sub(p, an.origin);
+        const zVal = dot(rel, an.axis);
+        const perp = subScaled(rel, an.axis, zVal);
+        if (rowScales[vj] > 0) return add(an.origin, addScaled(scale(an.axis, zVal + dAx), perp, rowScales[vj]));
+        const nbr = row[vj === 0 ? Math.min(1, nV - 1) : vj - 1];
+        const nRel = sub(nbr, an.origin);
+        const nPerp = subScaled(nRel, an.axis, dot(nRel, an.axis));
+        const nrLen = len(nPerp);
+        if (!(nrLen > 1e-4)) return addScaled(p, an.axis, dAx);
+        const w = srcS.weights?.[ui]?.[vj] ?? 1;
+        return add(an.origin, addScaled(scale(an.axis, zVal + dAx), nPerp, dRad / (w * nrLen)));
+      }));
+      // Extend ruled cone v-bounds at non-apex ends so mitered C0 seam corners (~10°) stay inside patch domain.
+      let vScale = 1, vShift = 0;
+      if (srcS.degreeV === 1 && nV === 2) {
+        const lenV = dist(cp[0][1], cp[0][0]);
+        const ext = Math.abs(signedDepth) * 0.25;
+        if (lenV > 1e-6 && ext > 0) {
+          const f = ext / lenV;
+          const radOf = (q: Point) => dist(sub(q, an.origin), scale(an.axis, dot(sub(q, an.origin), an.axis)));
+          const ext0 = cp.every(row => radOf(addScaled(row[0], sub(row[1], row[0]), -f)) > 1e-4);
+          const ext1 = cp.every(row => radOf(addScaled(row[1], sub(row[1], row[0]), f)) > 1e-4);
+          if (ext0 || ext1) {
+            for (let i = 0; i < cp.length; i++) {
+              const dv = sub(cp[i][1], cp[i][0]);
+              cp[i] = [ext0 ? addScaled(cp[i][0], dv, -f) : cp[i][0], ext1 ? addScaled(cp[i][1], dv, f) : cp[i][1]];
+            }
+            const f0 = ext0 ? f : 0, f1 = ext1 ? f : 0;
+            vScale = 1 / (1 + f0 + f1);
+            vShift = f0 * vScale;
+          }
+        }
+      }
+      const coneSurface: Surface = { ...srcS, id, controlPoints: cp };
       const evOff = surfaceEvaluator(coneSurface);
       let maxErr = 0;
+      const [u0d, u1d] = tf.domain.u, [v0d, v1d] = tf.domain.v;
       for (const uFrac of [0.25, 0.5, 0.75]) {
-        const uu = tf.domain.u[0] + (tf.domain.u[1] - tf.domain.u[0]) * uFrac;
+        const uu = u0d + (u1d - u0d) * uFrac;
         for (const vFrac of [0.25, 0.5, 0.75]) {
-          const vv = tf.domain.v[0] + (tf.domain.v[1] - tf.domain.v[0]) * vFrac;
+          const vv = v0d + (v1d - v0d) * vFrac;
+          const vOff = v0d + (v1d - v0d) * (vShift + vFrac * vScale);
           const expected = addScaled(ev(uu, vv), safeSurfaceNormalOutward(tf, uu, vv), signedDepth);
-          maxErr = Math.max(maxErr, dist(evOff(uu, vv), expected));
+          maxErr = Math.max(maxErr, dist(evOff(uu, vOff), expected));
         }
       }
       if (maxErr <= 1e-7 && newRadius >= 0) {
@@ -567,7 +595,10 @@ export function buildAnalyticOrFittedOffsetSurf(
         return {
           offsetSurf,
           offsetAnalytic: analyticCone(newOrigin, an.axis, newRadius, an.halfAngle, an.outward),
-          mapUV2ToOffset2d: (xy) => [(xy[0] / s.ku) * offsetSurf.ku, (xy[1] / s.kv) * offsetSurf.kv],
+          mapUV2ToOffset2d: (xy) => [
+            (xy[0] / s.ku) * offsetSurf.ku,
+            (v0d + (v1d - v0d) * (vShift + ((xy[1] / s.kv - v0d) / (v1d - v0d)) * vScale)) * offsetSurf.kv,
+          ],
         };
       }
     }

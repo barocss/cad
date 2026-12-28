@@ -8,7 +8,7 @@ import { buildFrameLugSolids, type FrameLugStyle } from './frame-lug.js';
 import { buildFrameClampSolid, type FrameClampStyle } from './frame-clamp.js';
 import { buildFrameSplicePlate, type FrameSpliceBoltRows } from './frame-splice.js';
 import { buildFrameCornerBracket, type FrameCornerBracketGussetStyle } from './frame-corner-bracket.js';
-import { resolveEnclosureFaceFrame } from '@barocss/cad/plugin';
+import { resolveEnclosureFaceFrame, type EnclosureFaceFrame } from '@barocss/cad/plugin';
 import { BrepError, checkBrep, type Brep } from '@barocss/cad/plugin';
 import { transformBrep, type BrepAffine } from '@barocss/cad/plugin';
 import { curveTolerance, locateInRegion, type CurveSegment2, type XY } from '@barocss/cad/plugin';
@@ -26,6 +26,45 @@ import type { CadPartDim, Solid, CadPartPoint3, Part, Result, CadPartFeature, To
 import { boxCorners, endName, gussetSide, MEMBER_MIN_MM, placedSolid, sectionPoint, sideContact, type GussetArm, type MemberPlace, type MemberShape } from './part-frame-geometry.js';
 import { endBead, endpointContext, gussetBead, isEndpointBead, planEndpointBeads, type EndpointBead } from './part-frame-beads.js';
 export { boxCorners, endName, endpointContext, gussetSide, isEndpointBead, MEMBER_MIN_MM, placedSolid, planEndpointBeads, sectionPoint, type EndpointBead, type MemberPlace };
+
+/** Re-center a plane-projected frame onto the 2D bounding-box midpoint of its target face(s). */
+function centerFrameOnFaces(brep: Brep, frame: EnclosureFaceFrame): EnclosureFaceFrame {
+  const loops = new Map(brep.loops.map(l => [l.id, l]));
+  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
+  const edges = new Map(brep.edges.map(e => [e.id, e]));
+  const verts = new Map(brep.vertices.map(v => [v.id, v.point]));
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  for (const face of frame.faces) {
+    for (const lid of face.loops) {
+      const l = loops.get(lid);
+      if (!l) continue;
+      for (const cid of l.coedges) {
+        const c = coedges.get(cid);
+        const e = c ? edges.get(c.edge) : undefined;
+        if (!e) continue;
+        for (const vid of e.vertices) {
+          const p = verts.get(vid);
+          if (!p) continue;
+          const rel = sub(p, frame.origin);
+          const u = dot(rel, frame.uAxis);
+          const v = dot(rel, frame.vAxis);
+          if (u < minU) minU = u;
+          if (u > maxU) maxU = u;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(minU) || !Number.isFinite(minV)) return frame;
+  const uMid = 0.5 * (minU + maxU);
+  const vMid = 0.5 * (minV + maxV);
+  if (Math.abs(uMid) <= 1e-12 && Math.abs(vMid) <= 1e-12) return frame;
+  return {
+    ...frame,
+    origin: add(add(frame.origin, scale(frame.uAxis, uMid)), scale(frame.vAxis, vMid)),
+  };
+}
 
 /** A frame or weldment feature's evaluation (part-model.ts's operation() for these kinds). */
 export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
@@ -221,7 +260,7 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
           fail('REFERENCE', 'frame-base-plate target must be one closed solid');
         }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const frame = centerFrameOnFaces(brep, resolveEnclosureFaceFrame(brep, faceName, fail));
         const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
         const plateBrep = buildFrameBasePlate(
           frame,
@@ -279,7 +318,7 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
           fail('REFERENCE', 'frame-splice target must be one closed solid');
         }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const frame = centerFrameOnFaces(brep, resolveEnclosureFaceFrame(brep, faceName, fail));
         const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
         const plateBrep = buildFrameSplicePlate(
           frame,
@@ -378,7 +417,7 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
           fail('REFERENCE', 'frame-lug target must be one closed solid');
         }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const frame = centerFrameOnFaces(brep, resolveEnclosureFaceFrame(brep, faceName, fail));
         const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
         const built = buildFrameLugSolids(
           frame,
@@ -450,7 +489,7 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
           fail('REFERENCE', 'frame-clamp target must be one closed solid');
         }
-        const frame = resolveEnclosureFaceFrame(brep, faceName, fail);
+        const frame = centerFrameOnFaces(brep, resolveEnclosureFaceFrame(brep, faceName, fail));
         const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
         const clampBrep = buildFrameClampSolid(
           frame,

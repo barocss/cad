@@ -127,3 +127,34 @@ test('blend-surface bridges two separated closed circular loops smoothly in G2 (
   assert.equal(collar.blendSurface?.faceCount, 4);
   assert.ok(collar.blendSurface.maxG1AngleDeg < 2.5, `closed-loop G1 error small (${collar.blendSurface.maxG1AngleDeg}°)`);
 });
+
+test('blend-surface refuses coplanar self-folding flipped blends (G1/G2 single & double flip)', () => {
+  const base = [
+    { id: 'sL', kind: 'sketch', profile: 'rectangle', min: [-60, -20], max: [-20, 20], plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'sR', kind: 'sketch', profile: 'rectangle', min: [20, -20], max: [60, 20], plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'eL', kind: 'extrude', sketch: 'sL', height: 2 },
+    { id: 'eR', kind: 'extrude', sketch: 'sR', height: 2 },
+    { id: 'shL', kind: 'offset-surface', target: 'eL', faces: ['eL.top'], distance: 0 },
+    { id: 'shR', kind: 'offset-surface', target: 'eR', faces: ['eR.top'], distance: 0 },
+  ];
+  const rL = evalOut(base, 'shL');
+  const rR = evalOut(base, 'shR');
+  const rightEdge = rL.brep.edges.find(e => e.curve.controlPoints.every(p => Math.abs(p[0] - (-20)) < 1e-3)).name;
+  const leftEdge = rR.brep.edges.find(e => e.curve.controlPoints.every(p => Math.abs(p[0] - 20) < 1e-3)).name;
+  for (const continuity of ['g1', 'g2']) {
+    for (const [flipA, flipB] of [[true, true], [true, false], [false, true]]) {
+      assert.throws(() => evalOut([
+        ...base,
+        {
+          id: 'bl',
+          kind: 'blend-surface',
+          a: { target: 'shL', edges: [rightEdge] },
+          b: { target: 'shR', edges: [leftEdge] },
+          continuity,
+          flipA,
+          flipB,
+        },
+      ], 'bl'), /folds back onto itself|reversed normal/);
+    }
+  }
+});

@@ -11,7 +11,7 @@ import { booleanTolerancesMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { buildEmbossWrapChart, resolveEmbossWrapFaces, transformWrapPoint2D, validateEmbossWrapPlacement, validateWrappedProfilesInTrimmedFaces, type EmbossWrapSketchPlaneHint, type NormalizedEmbossWrapPlacement } from '../brep/emboss-wrap.js';
 import { orthonormalBasis, ProjectCurveError, resolveTargetFaces, smoothSpansOf, type TargetFace } from './project-curve.js';
-import { SurfaceEmbossError, type SurfaceEmbossRing, type SurfaceEmbossInput, type SurfaceEmbossResult, TRACE_SAMPLES, BISECTION_STEPS, type PairedCutPiece, point3DistSq, checkPolylineSelfIntersection, fitPairedCubicPieces, safeSurfaceNormalOutward, buildAnalyticOrFittedOffsetSurf, subdivideInteriorCell } from './surface-emboss-projection.js';
+import { SurfaceEmbossError, type SurfaceEmbossRing, type SurfaceEmbossInput, type SurfaceEmbossResult, TRACE_SAMPLES, BISECTION_STEPS, CREASE_NORMAL_DOT, type PairedCutPiece, point3DistSq, checkPolylineSelfIntersection, fitPairedCubicPieces, safeSurfaceNormalOutward, buildAnalyticOrFittedOffsetSurf, subdivideInteriorCell } from './surface-emboss-projection.js';
 import { checkOffsetCurvatureAndClearance, findSeamEdgePoint, splitInteriorTJunctions, checkOffsetBoundarySelfIntersection } from './surface-emboss-trimming.js';
 import { appendEmbossPerFaceCut, buildRing2DAdapter, checkEmbossMeshSelfIntersection, closeAndFilterEmbossSpans, projectAndFitRings } from './surface-emboss-solidify.js';
 import { indexById, incMapCount } from '../core/kernel-ssot-utils.js';
@@ -814,14 +814,44 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
   const key3Of = (p: Point): number => interiorKeyWelder.getOrInsertPoint(p);
 
   const interiorEdgeCounts = new Map<number, number>();
+  const seamPartners = new Map<number, { tf: TargetFace; gf: GFace }[]>();
+  const faceNormalAt = (tf: TargetFace, gf: GFace, p: Point): Point => {
+    if (gf.surf.kind === 'plane') return gf.surf.n;
+    if (gf.surf.kind === 'cylinder') {
+      const rel = sub(p, gf.surf.c);
+      return scale(unit(subScaled(rel, gf.surf.a, dot(rel, gf.surf.a))), gf.surf.s);
+    }
+    const ns = gf.surf as Extract<Surf, { kind: 'nurbs' }>;
+    const uv = to2(gf, p);
+    return safeSurfaceNormalOutward(tf, uv[0] / ns.ku, uv[1] / ns.kv);
+  };
+  const miterNormalWith = (nA: Point, nB: Point): Point => {
+    const d = dot(nA, nB);
+    return d < 1 - 1e-6 && d >= CREASE_NORMAL_DOT ? scale(add(nA, nB), 1 / (1 + d)) : nA;
+  };
+  const miterAtPoint = (key: number, p: Point, nRaw: Point): Point => {
+    const ps = seamPartners.get(key);
+    if (!ps || ps.length < 2) return nRaw;
+    for (const other of ps) {
+      const nB = faceNormalAt(other.tf, other.gf, p);
+      if (dot(nRaw, nB) < 1 - 1e-6) return miterNormalWith(nRaw, nB);
+    }
+    return nRaw;
+  };
   for (const sub of alignedInteriorSubs) {
+    const tf = targets[sub.tfIdx];
     const gf = allBaseFaces[sub.brepIdx];
     for (const ring of regionRings(sub.region)) {
       for (const seg of ring) {
         if (seg.tag?.startsWith('embcut:')) continue;
-        const mid = to3(gf, segAt2(seg, 0.5));
-        const k = key3Of(mid);
-        incMapCount(interiorEdgeCounts, k);
+        const p0 = to3(gf, segAt2(seg, 0)), pM = to3(gf, segAt2(seg, 0.5)), p1 = to3(gf, segAt2(seg, 1));
+        const kM = key3Of(pM);
+        incMapCount(interiorEdgeCounts, kM);
+        for (const k of [key3Of(p0), kM, key3Of(p1)]) {
+          const list = seamPartners.get(k);
+          if (!list) seamPartners.set(k, [{ tf, gf }]);
+          else if (!list.some(x => x.gf === gf)) list.push({ tf, gf });
+        }
       }
     }
   }
@@ -862,20 +892,29 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
           continue; // Collapsed NURBS pole edge has zero 3D length
         }
 
+        const midSeam = !isCut ? to3(gf, segAt2(seg, 0.5)) : pStart3;
+        const midPartners = !isCut ? (seamPartners.get(key3Of(midSeam))?.filter(x => x.gf !== gf) ?? []) : [];
+        const baseNormalAt = (p: Point): Point => {
+          const nRaw = faceNormalAt(tf, gf, p);
+          const partner = midPartners[0];
+          return partner ? miterNormalWith(nRaw, faceNormalAt(partner.tf, partner.gf, p)) : nRaw;
+        };
+        const nS0 = baseNormalAt(pStart3), nE0 = baseNormalAt(pEnd3);
+        const dS = sub(miterAtPoint(key3Of(pStart3), pStart3, nS0), nS0);
+        const dE = sub(miterAtPoint(key3Of(pEnd3), pEnd3, nE0), nE0);
+        const hasMiter = len(dS) > 1e-9 || len(dE) > 1e-9;
         const evalPairAt = (u: number) => {
-          const xy = segAt2(seg, u);
-          const p = to3(gf, xy);
-          let nVec: Point;
-          if (gf.surf.kind === 'plane') {
-            nVec = gf.surf.n;
-          } else if (gf.surf.kind === 'cylinder') {
-            const rel = sub(p, gf.surf.c);
-            nVec = scale(unit(subScaled(rel, gf.surf.a, dot(rel, gf.surf.a))), gf.surf.s);
-          } else {
-            const ns = gf.surf as Extract<Surf, { kind: 'nurbs' }>;
-            nVec = safeSurfaceNormalOutward(tf, xy[0] / ns.ku, xy[1] / ns.kv);
-          }
-          return { p, pOff: addScaled(p, nVec, signedDepth) };
+          const p = to3(gf, segAt2(seg, u));
+          const nBase = baseNormalAt(p);
+          if (!hasMiter) return { p, pOff: addScaled(p, nBase, signedDepth) };
+          const dMix: Point = [
+            dS[0] * (1 - u) + dE[0] * u,
+            dS[1] * (1 - u) + dE[1] * u,
+            dS[2] * (1 - u) + dE[2] * u,
+          ];
+          const nUnit = unit(nBase);
+          const dTan = subScaled(dMix, nUnit, dot(dMix, nUnit));
+          return { p, pOff: addScaled(p, add(nBase, dTan), signedDepth) };
         };
 
         if (!isCut) {
