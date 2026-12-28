@@ -574,6 +574,12 @@ export function attachBodiesRenderAndMatesToDoc(
               ...rec.decalScaleTicks,
             });
           }
+          if (rec.decalText) {
+            faceMaterialMeta[`barocad:textDecal:${key}`] = JSON.stringify({
+              targetKey: hostKey,
+              ...rec.decalText,
+            });
+          }
         }
       }
       if (sides.length === 1 && rec.faceMaterials) {

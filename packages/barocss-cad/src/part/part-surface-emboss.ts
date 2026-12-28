@@ -30,8 +30,8 @@ const KEYS = new Set([
   'direction', 'depth', 'mode', 'tolerance', 'tangentChain',
   'offsetX', 'offsetY', 'rotation', 'expect', 'suppressed',
 ]);
-const MAX_FACES = 64;
-const MAX_SKETCHES = 64;
+const MAX_FACES = 256;
+const MAX_SKETCHES = 256;
 
 function sampleLoop2D(loop: readonly ProfileSegmentInput[]): [number, number][] {
   const pts: [number, number][] = [];

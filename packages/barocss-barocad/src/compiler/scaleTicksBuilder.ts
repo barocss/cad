@@ -27,10 +27,10 @@ function parsePrincipalAxisOpt(raw: string, construct: string): 'x' | 'y' | 'z' 
 }
 
 const MAX_CIRCULAR_COPIES = 512;
-const MAX_ENGRAVE_TICKS = 72;
+const MAX_ENGRAVE_TICKS = 240;
 const MIN_TICK_COUNT = 4;
 const MAX_TICK_COUNT = 360;
-const MAX_SCALE_LABELS = 36;
+const MAX_SCALE_LABELS = 120;
 
 type SegId = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g';
 const DIGIT_SEGMENTS: Readonly<Record<string, readonly SegId[]>> = {

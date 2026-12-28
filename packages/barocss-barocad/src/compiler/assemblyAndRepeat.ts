@@ -42,7 +42,7 @@ import type {
 
 export const MAX_TOTAL_INSTANCES = 4096;
 export const MAX_SUBASSEMBLY_DEPTH = 8;
-export const MAX_REPEAT_NESTING_DEPTH = 3;
+export const MAX_REPEAT_NESTING_DEPTH = 6;
 
 const VALID_TEMPLATE_KEYS: ReadonlySet<string> = new Set(['color', 'material', 'at', 'rot']);
 const VALID_PLACE_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'color', 'material', 'mirror', 'mirror_keep', 'pattern']);

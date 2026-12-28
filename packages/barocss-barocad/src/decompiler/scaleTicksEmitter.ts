@@ -19,12 +19,25 @@ interface DecalScaleTickEntry {
   readonly labelSize?: number;
 }
 
+interface DecalTextEntry {
+  readonly targetNodeIdx?: number;
+  readonly text: string;
+  readonly depth: number;
+  readonly size: number;
+  readonly face: 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right';
+  readonly at?: readonly [number, number];
+  readonly color?: string;
+  readonly materialName?: string;
+}
+
 export interface DecompiledScaleTicksContext {
   readonly decalEntries: readonly DecalScaleTickEntry[];
+  readonly textDecalEntries: readonly DecalTextEntry[];
   readonly engraveOpByNodeIdx: ReadonlyMap<number, DecalScaleTickEntry>;
 }
 
 const SCALE_TICKS_PREFIX = 'barocad:scaleTicks:';
+const TEXT_DECAL_PREFIX = 'barocad:textDecal:';
 
 function collectExclusiveUpstream(nodes: readonly ModelNode[], rootIdx: number, refCounts: readonly number[]): Set<number> {
   const out = new Set<number>();
@@ -57,6 +70,17 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
   return `scale_ticks ${targetId} face=${spec.face ?? 'curved'} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
 }
 
+function formatTextDecalLine(targetId: string, spec: DecalTextEntry): string {
+  const sizeArg = Math.abs(spec.size - 6) > 1e-6 ? ` size=${fmtNum(spec.size)}` : '';
+  const faceArg = spec.face !== 'top' ? ` face=${spec.face}` : '';
+  const atArg = spec.at && (Math.abs(spec.at[0]) > 1e-6 || Math.abs(spec.at[1]) > 1e-6)
+    ? ` at=[${fmtNum(spec.at[0])}, ${fmtNum(spec.at[1])}]`
+    : '';
+  const colorArg = spec.color ? ` color="${spec.color}"` : '';
+  const matArg = spec.materialName ? ` material=${spec.materialName}` : '';
+  return `emboss ${targetId} text=${JSON.stringify(spec.text)} depth=${fmtNum(spec.depth)}${sizeArg}${faceArg}${atArg} mode=decal${colorArg}${matArg}`;
+}
+
 export function prepareDecompiledScaleTicks(
   doc: StudioDoc,
   materialByKey?: Map<string, string>,
@@ -80,8 +104,53 @@ export function prepareDecompiledScaleTicks(
   }
 
   const decalEntries: DecalScaleTickEntry[] = [];
+  const textDecalEntries: DecalTextEntry[] = [];
   if (matMeta) {
     for (const [k, raw] of Object.entries(matMeta)) {
+      if (k.startsWith(TEXT_DECAL_PREFIX) && typeof raw === 'string') {
+        const decalKey = k.slice(TEXT_DECAL_PREFIX.length);
+        const decalIdx = keyToNodeIdx.get(decalKey);
+        if (decalIdx === undefined) continue;
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          const text = typeof parsed.text === 'string' ? parsed.text : undefined;
+          const depth = Number(parsed.depth);
+          const size = Number(parsed.size);
+          const face = parsed.face;
+          if (
+            !text ||
+            !Number.isFinite(depth) ||
+            !Number.isFinite(size) ||
+            (face !== 'top' && face !== 'bottom' && face !== 'front' && face !== 'back' && face !== 'left' && face !== 'right')
+          ) {
+            continue;
+          }
+          const targetKey = typeof parsed.targetKey === 'string' ? parsed.targetKey : undefined;
+          const mappedMat = materialByKey?.get(decalKey);
+          const rawColor = typeof parsed.color === 'string' ? parsed.color : doc.bodies?.[decalKey]?.color;
+          const color = mappedMat
+            ? (typeof parsed.color === 'string' ? parsed.color : undefined)
+            : rawColor;
+          const rawAt = Array.isArray(parsed.at) && parsed.at.length === 2
+            ? [Number(parsed.at[0]), Number(parsed.at[1])] as const
+            : undefined;
+          const at = rawAt && Number.isFinite(rawAt[0]) && Number.isFinite(rawAt[1]) ? rawAt : undefined;
+          textDecalEntries.push({
+            targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
+            text,
+            depth,
+            size,
+            face,
+            ...(at ? { at } : {}),
+            ...(color ? { color } : {}),
+            ...(mappedMat ? { materialName: mappedMat } : {}),
+          });
+          for (const u of collectExclusiveUpstream(nodes, decalIdx, refCounts)) folded.add(u);
+        } catch {
+          // Ignore malformed metadata entries.
+        }
+        continue;
+      }
       if (!k.startsWith(SCALE_TICKS_PREFIX) || typeof raw !== 'string') continue;
       const decalKey = k.slice(SCALE_TICKS_PREFIX.length);
       const decalIdx = keyToNodeIdx.get(decalKey);
@@ -171,7 +240,7 @@ export function prepareDecompiledScaleTicks(
   }
 
   return {
-    ctx: { decalEntries, engraveOpByNodeIdx },
+    ctx: { decalEntries, textDecalEntries, engraveOpByNodeIdx },
     doc: clonedBodies ? { ...doc, bodies: clonedBodies } : doc,
     folded,
   };
@@ -206,5 +275,11 @@ export function flushDecalScaleTicks(
     const targetId = bodyIdOfNode.get(entry.targetNodeIdx);
     if (!targetId) continue;
     lines.push(formatScaleTicksLine(targetId, entry, 'decal'));
+  }
+  for (const entry of scaleCtx.textDecalEntries) {
+    if (entry.targetNodeIdx === undefined) continue;
+    const targetId = bodyIdOfNode.get(entry.targetNodeIdx);
+    if (!targetId) continue;
+    lines.push(formatTextDecalLine(targetId, entry));
   }
 }

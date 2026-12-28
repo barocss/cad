@@ -14023,6 +14023,55 @@ test('thin_extrude honors analytic path corner_r with exact round-trip parity an
     ['sketch s on xy:\n  path [[0,0],[20,0],[20,20]] corner_r=25\nthin_extrude b from s t=2 depth=5', /too large for segment/i],
     ['sketch s on xy:\n  path [[0,0],[20,0],[0,0]] corner_r=5\nthin_extrude b from s t=2 depth=5', /hairpin|180/i],
     ['sketch s on xy:\n  path [[0,0,0],[40,0,0],[40,40,10]] corner_r=5\nthin_extrude b from s t=2 depth=5', /lie on the sketch plane/i],
+
+test('emboss mode=decal emits silkscreen text bodies 0.02 mm proud with zero fusion, zero interference, round-trip parity, and strict refusals', () => {
+  const src = [
+    'material chassis base="#1e2228" metalness=0.6 roughness=0.35',
+    'material silkscreen base="#f5e6c8" metalness=0.0 roughness=0.6',
+    'box panel size=[120, 40, 60] material=chassis',
+    'emboss panel text="VOL" depth=0.12 size=6 face=front at=[0, 12] mode=decal material=silkscreen',
+    'emboss panel text="TONE" depth=0.1 size=5 face=front at=[0, -12] mode=decal color="#ffaa22"',
+    'emboss panel text="TOP" depth=0.1 size=6 face=top mode=decal material=silkscreen color="#fff8e8"',
+  ].join('\n');
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  assert.equal(compiled.evaluatedBodyCount, 4, 'expected host + 3 separate decal bodies (zero boolean fusion)');
+  const ev = evaluateDoc(compiled.doc, 1);
+  assert.equal(ev.ok, true, ev.ok ? '' : JSON.stringify(ev.diagnostics));
+  if (!ev.ok) return;
+
+  // Host volume unchanged (120 * 40 * 60 = 288,000 mm^3)
+  const hostBody = ev.bodies.find((b) => Math.abs((b.volume ?? 0) - 288_000) < 1e-3);
+  assert.ok(hostBody, 'host panel volume must remain untouched at 288000 mm^3');
+  const volDecal = ev.bodies.find((b) => Math.abs(b.mesh.bounds.min[0] - (hostBody.mesh.bounds.max[0] + 0.02)) < 1e-4 && b.mesh.bounds.max[2] > (hostBody.mesh.bounds.min[2] + hostBody.mesh.bounds.max[2]) / 2 + 5);
+  assert.ok(volDecal, 'VOL decal must sit exactly 0.02 mm proud of host +X front face');
+  assert.ok(Math.abs((volDecal.mesh.bounds.max[0] - volDecal.mesh.bounds.min[0]) - 0.12) < 1e-4);
+  const topDecal = ev.bodies.find((b) => Math.abs(b.mesh.bounds.min[2] - (hostBody.mesh.bounds.max[2] + 0.02)) < 1e-4);
+  assert.ok(topDecal, 'TOP decal must sit exactly 0.02 mm proud of host +Z top face');
+
+  // Zero interference across all bodies
+  const clearance = analyzeBarocadAssemblyClearance(compiled);
+  assert.equal(clearance.hasInterference, false, `expected 0 interference, got ${JSON.stringify(clearance.interferingPairs)}`);
+  assert.equal(clearance.totalInterferenceVolumeMm3, 0);
+
+  // Exact decompile round-trip preserving mode=decal, material, color, face, size, and at
+  const decompiled = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(decompiled, /emboss panel text="VOL" depth=0\.12 face=front at=\[0, 12\] mode=decal material=mat_2/);
+  assert.match(decompiled, /emboss panel text="TONE" depth=0\.1 size=5 face=front at=\[0, -12\] mode=decal color="#ffaa22"/);
+  assert.match(decompiled, /emboss panel text="TOP" depth=0\.1 mode=decal color="#fff8e8" material=mat_3/);
+  const rt = verifyBarocadScript(src, { checkRoundTrip: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `expected exact round-trip parity, got ${rt.roundTripVolRelErr}`);
+
+  // Strict refusals for invalid mode / color / material combinations
+  for (const [bad, pattern] of [
+    ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=paint', /expected solid \| decal/i],
+    ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 color="#ffffff"', /requires mode=decal/i],
+    ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=solid material=steel', /requires mode=decal/i],
+    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 mode=decal', /does not support mode/i],
+    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 color="#ffffff"', /does not support mode/i],
+    ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=decal material=missing_mat', /unknown material/i],
   ] as const) {
     const r = compileBarocad(bad);
     assert.equal(r.ok, false, `expected failure for:\n${bad}`);

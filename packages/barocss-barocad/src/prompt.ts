@@ -263,7 +263,7 @@ BaroCAD v10 DSL Grammar:
     [mode=decal|engrave] [axis=x|y|z] [labels=none|deg] [label_every=<N>] [label_size=<e>] [color=...] [material=...]  # h <= host curved face height
   surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face
     [depth=<e>] [projection=along-direction|closest-point|wrap] [as <id>]
-  emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]]
+  emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] [mode=solid|decal] [color=...] [material=...]
   engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]]
     # text: A-Z/0-9, Korean Hangul 가-힣/ㄱ-ㅣ, ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " < > | ~ ^ @ & ! ? ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻
   union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>

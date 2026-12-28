@@ -666,8 +666,8 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
   },
 };
 
-export const MAX_VECTOR_TEXT_LENGTH = 64;
-export const MAX_VECTOR_TEXT_STROKES = 400;
+export const MAX_VECTOR_TEXT_LENGTH = 128;
+export const MAX_VECTOR_TEXT_STROKES = 1200;
 
 const CHAR_SPACING = 0.18;
 
