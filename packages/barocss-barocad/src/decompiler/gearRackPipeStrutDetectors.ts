@@ -1,12 +1,15 @@
 import type { ModelNode, SketchNode } from '@barocss/cad-model/doc';
+import { eulerXYZToMat3, mat3ToEulerXYZ, mulMat3 } from '../compiler/parseHelpers.js';
 import { tryDetectConcentricHoleRadius } from './sketchAndLoopDetectors.js';
 import {
   applyEulerRot3,
   cross3,
   detectRevolveAxis,
+  fmtNum,
   isAxisAlignedNormal,
   isZeroVec3,
   numDim,
+  transformSuffix,
   vec3Near,
 } from './transformFolding.js';
 
@@ -17,6 +20,37 @@ function canonicalizeDecompiledHalfPeriod(raw: number, period: number, tol = 1e-
   if (Math.abs(Math.abs(d) - half) <= tol) return half;
   if (Math.abs(d) <= tol) return 0;
   return d;
+}
+
+export function tryFormatArcCollar(
+  node: Extract<ModelNode, { kind: 'revolve' }>,
+  id: string,
+  rot: readonly [number, number, number],
+  at: readonly [number, number, number],
+  suffix: string,
+): string | null {
+  if (node.made?.command !== 'arc-collar') return null;
+  const v = node.made.values;
+  const rIn = Number(v.rIn);
+  const rOut = Number(v.rOut);
+  const h = Number(v.h);
+  const span = Number(v.span);
+  const start = v.start !== undefined ? Number(v.start) : 0;
+  const axis = v.axis === 'x' || v.axis === 'y' || v.axis === 'z' ? v.axis : 'z';
+  if (![rIn, rOut, h, span, start].every(Number.isFinite) || rIn <= 0 || rOut <= rIn || h <= 0 || span <= 0 || span >= 360) {
+    return null;
+  }
+  const axisRot: [number, number, number] = axis === 'x' ? [0, 90, 0] : axis === 'y' ? [-90, 0, 0] : [0, 0, 0];
+  const baseMat = mulMat3(eulerXYZToMat3(axisRot), eulerXYZToMat3([0, 0, start]));
+  const baseT: typeof baseMat = [
+    baseMat[0], baseMat[3], baseMat[6],
+    baseMat[1], baseMat[4], baseMat[7],
+    baseMat[2], baseMat[5], baseMat[8],
+  ];
+  const userRot = mat3ToEulerXYZ(mulMat3(eulerXYZToMat3(rot), baseT));
+  const startArg = Math.abs(start) > 1e-6 ? ` start=${fmtNum(start)}` : '';
+  const axisArg = axis !== 'z' ? ` axis=${axis}` : '';
+  return `arc_collar ${id} r_in=${fmtNum(rIn)} r_out=${fmtNum(rOut)} h=${fmtNum(h)} span=${fmtNum(span)}${startArg}${axisArg}${transformSuffix(userRot, [at[0], at[1], at[2]])}${suffix}`;
 }
 
 export function tryDetectDomeLoop(

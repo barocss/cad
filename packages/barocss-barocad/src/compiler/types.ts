@@ -243,6 +243,20 @@ export const VALID_DOME_KEYS: ReadonlySet<string> = new Set([
   'material',
 ]);
 
+export const VALID_ARC_COLLAR_KEYS: ReadonlySet<string> = new Set([
+  'r_in',
+  'r_out',
+  'h',
+  'height',
+  'span',
+  'start',
+  'axis',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
 export type BarocadEdgeFilter =
   | 'all'
   | 'top'

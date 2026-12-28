@@ -10,6 +10,7 @@ import {
   finishBrepEdges,
   importStep,
   outputOf,
+  transformBrep,
 } from '../dist/index.js';
 import { part } from '../dist/api/index.js';
 
@@ -362,4 +363,88 @@ test('Stepped staircase simultaneous convex+concave chamfer merges coplanar ramp
   const topFace = ch.faces.find(f => f.name === 'b3.top');
   assert.ok(topFace?.analytic?.kind === 'plane' && topFace.analytic.normal[2] >= 1 - 1e-9, 'b3.top outward normal must point +Z');
   assertValidAndStepRoundTrip(ch, 'staircase_coplanar_merge_chamfer', expectedVol, 1e-9);
+});
+
+test('C-collar cylindrical-arc + planar-cut inside-corner chamfer succeeds across spans, axes, SE(3) frames, and part-finish (#5768)', () => {
+  // 1. Exact #5768 boolean C-collar (hollow Y-axis cylinder minus front box).
+  const collarDoc = doc([
+    { id: 's1', kind: 'sketch', plane: { origin: [0, -3.25, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 13.6 },
+    { id: 'outer', kind: 'extrude', sketch: 's1', height: 6.5 },
+    { id: 's2', kind: 'sketch', plane: { origin: [0, -4, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 10.9 },
+    { id: 'inner', kind: 'extrude', sketch: 's2', height: 8.0 },
+    { id: 'h', kind: 'difference', target: 'outer', tool: 'inner' },
+    { id: 'sc', kind: 'sketch', plane: { origin: [0, -5, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [0, -11], max: [18, 11] },
+    { id: 'cut', kind: 'extrude', sketch: 'sc', height: 10 },
+    { id: 'c', kind: 'difference', target: 'h', tool: 'cut' },
+  ]);
+  const collar = outputOf(evaluateCadPart(collarDoc), 'c').brep;
+  const collarBaseVol = brepMassProperties(collar, 1).volume;
+  const outerAndCutEdges = collar.edges.filter(e =>
+    e.name === 'outer.bottom|outer.side0#2' || e.name === 'outer.bottom|outer.side0#1'
+    || e.name === 'outer.side0|outer.top#1' || e.name === 'outer.side0|outer.top#2'
+    || e.name === 'cut.side2|outer.bottom' || e.name === 'cut.side0|outer.bottom'
+    || e.name === 'cut.side2|outer.top' || e.name === 'cut.side0|outer.top',
+  ).map(e => e.name);
+  assert.equal(outerAndCutEdges.length, 8);
+  const chCollar = finishBrepEdges(collar, outerAndCutEdges, 0.4, 'chamfer', 'ch_c');
+  const chCollarVol = assertValidAndStepRoundTrip(chCollar, 'c_collar_5768_chamfer');
+  assert.ok(chCollarVol < collarBaseVol, 'chamfer must remove positive material');
+
+  // 2. Revolved partial arc-collars across spans (90, 180, 240, 300) and axes (x, y, z).
+  const rIn = 10.9, rOut = 13.6, h = 6.5;
+  const makeArcCollar = (spanDeg, axis) => {
+    const plane = axis === 'z'
+      ? { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }
+      : axis === 'y'
+        ? { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }
+        : { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [0, 1, 0] };
+    return outputOf(evaluateCadPart(doc([
+      { id: 'sk', kind: 'sketch', plane, profile: 'rectangle', min: [rIn, -h / 2], max: [rOut, h / 2] },
+      { id: 'rc', kind: 'revolve', sketch: 'sk', axis: { origin: [0, 0], direction: 'y' }, angle: spanDeg },
+    ])), 'rc').brep;
+  };
+  const isInternalSeam = (n) =>
+    n.includes('side0#1|rc.side0#2') || n.includes('side1#1|rc.side1#2')
+    || n.includes('side2#1|rc.side2#2') || n.includes('side3#1|rc.side3#2');
+
+  for (const span of [90, 180, 240, 300]) {
+    const exactBaseVol = (span / 360) * Math.PI * (rOut * rOut - rIn * rIn) * h;
+    let refChamferVol;
+    for (const axis of ['z', 'y', 'x']) {
+      const c = makeArcCollar(span, axis);
+      assert.ok(relErr(brepMassProperties(c, 1).volume, exactBaseVol) < 1e-10, `span=${span} ax=${axis} base volume`);
+      const nonSeam = c.edges.map(e => e.name).filter(n => !isInternalSeam(n));
+      const ch = finishBrepEdges(c, nonSeam, 0.4, 'chamfer', `ch_${span}_${axis}`);
+      const vol = refChamferVol === undefined
+        ? assertValidAndStepRoundTrip(ch, `arc_collar_${span}_${axis}`)
+        : brepMassProperties(ch, 1).volume;
+      if (refChamferVol === undefined) refChamferVol = vol;
+      assert.equal(checkBrep(ch, { strict: true }).valid, true, `span=${span} ax=${axis} strict check`);
+      assert.ok(relErr(vol, refChamferVol) < 1e-7, `span=${span} ax=${axis} vol=${vol} vs ref=${refChamferVol}`);
+    }
+  }
+
+  // 3. Off-origin rotated SE(3) frame parity on 240-deg arc collar.
+  const base240 = makeArcCollar(240, 'z');
+  const ref240Edges = base240.edges.map(e => e.name).filter(n => !isInternalSeam(n));
+  const ref240Vol = brepMassProperties(finishBrepEdges(base240, ref240Edges, 0.4, 'chamfer', 'r240'), 1).volume;
+  const lenA = Math.hypot(1, -2, 0.5), ux = 1 / lenA, uy = -2 / lenA, uz = 0.5 / lenA;
+  const ang = 67 * Math.PI / 180, ca = Math.cos(ang), sa = Math.sin(ang), ta = 1 - ca;
+  const R = [
+    ta * ux * ux + ca, ta * ux * uy - sa * uz, ta * ux * uz + sa * uy,
+    ta * ux * uy + sa * uz, ta * uy * uy + ca, ta * uy * uz - sa * ux,
+    ta * ux * uz - sa * uy, ta * uy * uz + sa * ux, ta * uz * uz + ca,
+  ];
+  const tb = transformBrep(base240, { matrix: R, offset: [400, -300, 200] }, '_t');
+  const tbEdges = tb.edges.map(e => e.name).filter(n => !isInternalSeam(n));
+  const chFar = finishBrepEdges(tb, tbEdges, 0.4, 'chamfer', 'f240');
+  assertValidAndStepRoundTrip(chFar, 'arc_collar_240_rot67_off', ref240Vol, 1e-7);
+
+  // 4. part-finish mixed planar wedge + curved arc chamfer promotes wedge into general pass cleanly.
+  const mixedRes = outputOf(evaluateCadPart(doc([
+    { id: 'sk', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [rIn, -h / 2], max: [rOut, h / 2] },
+    { id: 'n1', kind: 'revolve', sketch: 'sk', axis: { origin: [0, 0], direction: 'y' }, angle: 240 },
+    { id: 'n4', kind: 'chamfer', target: 'n1', edges: ['n1.side0#1|n1.side3#1', 'n1.side0#1|n1.start'], distance: 0.4 },
+  ])), 'n4').brep;
+  assertValidAndStepRoundTrip(mixedRes, 'arc_collar_part_finish_mixed');
 });

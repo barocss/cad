@@ -283,9 +283,14 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
         }
       }
     }
+    const generalVerts = new Set<string>();
+    for (const id of reachableIds) {
+      const ge = brep.edges.find(e => e.id === id);
+      if (ge) for (const v of ge.vertices) generalVerts.add(v);
+    }
     for (let i = wedges.length - 1; i >= 0; i--) {
       const w = wedges[i];
-      if (reachableIds.has(w.id)) {
+      if (reachableIds.has(w.id) || w.vertices.some(v => generalVerts.has(v))) {
         general.push(w.name ?? w.id);
         wedges.splice(i, 1);
       }
