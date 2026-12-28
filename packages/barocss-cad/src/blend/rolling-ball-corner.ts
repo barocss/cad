@@ -50,7 +50,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
   const rolls = corners.map(k => {
     const list = k.side === 'A' ? Bs : As, si = list.findIndex(sd => sd.face.id === k.shared.id);
     if (si < 0) throw unsupported('the face it rolls on is not one of the fillet\'s');
-    const S = list[si], before = sheetOf(k.before.surface as Surface, k.before.sense), next = sheetOf(k.next.surface as Surface, k.next.sense);
+    const S = list[si], before = sheetOf(k.before.surface as Surface, k.before.sense, k.before.analytic), next = sheetOf(k.next.surface as Surface, k.next.sense, k.next.analytic);
     if (!closed && k.after >= n - 1) throw unsupported('a corner past the chain\'s end');
     const sV = k.after + 1 < n ? path.starts[k.after + 1] : L, lo = path.starts[k.after], hi = k.after + 2 < n ? path.starts[k.after + 2] : k.after + 1 < n ? L : L + path.starts[1];
     const rk = rAt(sV);
@@ -80,7 +80,20 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     // the second's: where the feet are one point — a plane square to the edge — the grown points still sweep an arc, so
     // the tool's wall there is a fan, not a line.)
     const fr = edgeNormals(before, next, b0.foot, [undefined, undefined]), wedge = scale(unit(add(fr.n1, fr.n2)), -sigma);
-    let w0 = unit(addScaled(wedge, fr.n1, -sigma)), w1 = unit(addScaled(wedge, fr.n2, -sigma));
+    const sN1 = scale(fr.n1, -sigma), sN2 = scale(fr.n2, -sigma);
+    const keepInWedge = (cand: Point, opp: Point): Point => {
+      const floor = 0.25 * Math.max(dot(wedge, opp), 0);
+      if (dot(cand, opp) >= floor) return cand;
+      let lo = 0, hi = 1;
+      for (let it = 0; it < 20; it++) {
+        const mid = 0.5 * (lo + hi);
+        const test = unit(addScaled(scale(wedge, 1 - mid), cand, mid));
+        if (dot(test, opp) >= floor) lo = mid; else hi = mid;
+      }
+      return unit(addScaled(scale(wedge, 1 - lo), cand, lo));
+    };
+    let w0 = keepInWedge(unit(addScaled(wedge, fr.n1, -sigma)), sN2);
+    let w1 = keepInWedge(unit(addScaled(wedge, fr.n2, -sigma)), sN1);
     // Keep the outer-wall fan advancing in the same sense as the rolling ball's contact along the shared face,
     // so concave-corner tool walls do not fold back onto themselves (self-intersecting outer wall, #4285).
     if (dotSub(w1, w0, sub(b1.pS, b0.pS)) < 0) [w0, w1] = [w1, w0];
@@ -170,7 +183,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       if (!best || best.d > rx) continue;
       const otherId = (facesOfEdge.get(best.e.id) ?? []).find(f => f !== F.face.id), other = otherId ? byId.get(otherId) : undefined;
       if (!other) continue;
-      const F2 = sheetOf(other.surface as Surface, other.sense), ball = solveCliff(S.sheet, sigma, rx, best.e.curve, X, t, uvS, footOn(best.e.curve, q), scaleMM);
+      const F2 = sheetOf(other.surface as Surface, other.sense, other.analytic), ball = solveCliff(S.sheet, sigma, rx, best.e.curve, X, t, uvS, footOn(best.e.curve, q), scaleMM);
       if (!ball) continue;
       const fr = edgeNormals(F.sheet, F2, ball.foot, [undefined, undefined]);
       if (dist(fr.n1, fr.n2) < 1e-6 || !withinWedge(ball.m, fr.n1, fr.n2, sigma)) continue;
@@ -265,7 +278,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
           const q = e.curve === now.c.edge ? pts[0] : endOf(e).find(w => ends.some(z => dist(w, z) < 1e-6 * scaleMM))!;
           for (const [f1, f2] of [[fs[0], fs[1]], [fs[1], fs[0]]]) {
             // (The face standing for the old F: the one whose normal there is the old F's.)
-            const s1 = sheetOf(f1.surface as Surface, f1.sense), s2 = sheetOf(f2.surface as Surface, f2.sense);
+            const s1 = sheetOf(f1.surface as Surface, f1.sense, f1.analytic), s2 = sheetOf(f2.surface as Surface, f2.sense, f2.analytic);
             if (dist(normalOn(s1, ...invertOn(s1, q)), normalOn(now.c.F, ...invertOn(now.c.F, q))) > 1e-6) continue;
             for (const S of list) for (const dx of [0, 0.01 * sp.length / m]) {
               // (Just past where the edges meet too: there the foot sits at the end of both, and neither holds it inside.)

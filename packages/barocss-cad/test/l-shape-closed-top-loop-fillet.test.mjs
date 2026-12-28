@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep, evaluateCadPart, massPropertiesOf, outputOf } from '../dist/index.js';
+import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, finishBrepEdges, importStep, massPropertiesOf, outputOf, transformBrep } from '../dist/index.js';
 
 const BASE_POINTS = [[0, 0], [60, 0], [60, 20], [25, 20], [25, 50], [0, 50]];
 const TOP_LOOP_EDGES = [
@@ -88,4 +88,176 @@ test('L-shape closed top-loop fillet (#1196): succeeds for rotated and scaled va
     { label: 'scale10 R=80', points: scalePoints(BASE_POINTS, 10), height: 200, radius: 80, scale: 10 },
   ];
   for (const c of cases) assertLShapeFillet(c);
+});
+
+function rotMat(ax, ay, az, deg) {
+  const len = Math.hypot(ax, ay, az);
+  const x = ax / len, y = ay / len, z = az / len;
+  const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+  return [
+    t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+    t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+    t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+  ];
+}
+
+function faceEdges(brep, face) {
+  return [...new Set(
+    brep.loops
+      .filter(l => l.face === face.id)
+      .flatMap(l => l.coedges.map(cid => brep.coedges.find(c => c.id === cid).edge)),
+  )];
+}
+
+function dot3(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function mulMatVec(m, v) {
+  return [
+    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+    m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+  ];
+}
+
+function assertStrictSolidParity(brep, label, expectedVol, expectedTopNormal, relTol = 1e-7, topFaceName = null) {
+  const report = checkBrep(brep, { strict: true });
+  assert.equal(report.valid, true, `${label}: strict checkBrep failed: ${JSON.stringify(report.issues)}`);
+  assert.equal(brep.bodies.length, 1, `${label}: expected 1 body`);
+  assert.equal(report.topology[0]?.shells, 1, `${label}: expected 1 shell`);
+  assert.equal(report.topology[0]?.genus, 0, `${label}: expected genus 0`);
+  const actualVol = brepMassProperties(brep, 1).volume;
+  const relErr = Math.abs(actualVol - expectedVol) / Math.max(1, Math.abs(expectedVol));
+  assert.ok(relErr <= relTol, `${label}: vol=${actualVol} vs expected=${expectedVol} (relErr=${relErr})`);
+  if (expectedTopNormal && topFaceName) {
+    const tf = brep.faces.find(f => f.name === topFaceName);
+    assert.ok(tf?.analytic?.kind === 'plane', `${label}: missing planar top face ${topFaceName}`);
+    const alignment = dot3(tf.analytic.normal, expectedTopNormal);
+    assert.ok(alignment >= 1 - 1e-9, `${label}: signed normal dot=${alignment} (expected >= 1 - 1e-9)`);
+  }
+}
+
+test('3D rotated, off-origin, and tilted-plane L/T/U closed top-loop fillets stay watertight with exact mitre volume', () => {
+  const shapes = [
+    ['L', [[0, 0], [40, 0], [40, 20], [20, 20], [20, 40], [0, 40]], 20],
+    ['T', [[0, 0], [40, 0], [40, 12], [26, 12], [26, 32], [14, 32], [14, 12], [0, 12]], 15],
+    ['U', [[0, 0], [40, 0], [40, 30], [28, 30], [28, 10], [12, 10], [12, 30], [0, 30]], 18],
+  ];
+  const transforms = [
+    ['rot35_off200', rotMat(1, 1, 0, 35), [200, -150, 80]],
+    ['rot45z_off400', rotMat(0, 0, 1, 45), [400, -300, 200]],
+    ['rot67_off1000', rotMat(1, -2, 0.5, 67), [1000, -750, 400]],
+  ];
+
+  for (const [sname, pts, h] of shapes) {
+    const base = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'polygon', points: pts, closed: true },
+        { id: 'b', kind: 'extrude', sketch: 's', height: h },
+      ],
+    }).outputs.at(-1).brep;
+    const topOrig = base.faces.find(f => f.name === 'b.top');
+    const refVol = brepMassProperties(finishBrepEdges(base, faceEdges(base, topOrig), 2, 'fillet', 'ref'), 1).volume;
+
+    for (const [tag, matrix, offset] of transforms) {
+      const tb = transformBrep(base, { matrix, offset }, '_t');
+      const tf = tb.faces[base.faces.indexOf(topOrig)];
+      const res = finishBrepEdges(tb, faceEdges(tb, tf), 2, 'fillet', 'ft');
+      assertStrictSolidParity(res, `${sname}_${tag}`, refVol, mulMatVec(matrix, [0, 0, 1]), 1e-7, tf.name);
+    }
+  }
+
+  // Tilted off-origin sketch plane (non-axis-aligned normal [-0.8, 0, 0.6]).
+  const tiltedPlane = { origin: [15, -7, 12], normal: [-0.8, 0, 0.6], xAxis: [0.6, 0, 0.8] };
+  const tiltedBase = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', plane: tiltedPlane, profile: 'polygon', points: BASE_POINTS, closed: true },
+      { id: 'b', kind: 'extrude', sketch: 's', height: 20 },
+      { id: 'f', kind: 'fillet', target: 'b', radius: 2, edges: TOP_LOOP_EDGES },
+    ],
+  });
+  const tiltedOut = outputOf(tiltedBase, 'f').brep;
+  assertStrictSolidParity(
+    tiltedOut,
+    'L_tilted_plane',
+    exactLShapeTopLoopFilletVolume(2, 1, 20),
+    tiltedPlane.normal,
+    1e-7,
+    'b.top',
+  );
+});
+
+test('Acute-notch concave fillets stay manifold across <60 deg notch angles, radii, and far off-origin rotations', () => {
+  // Concave V-notch apexY sweep covers ~44.6 deg through ~71.6 deg (critical wedge crossing occurs below 60 deg).
+  for (const apexY of [12, 14, 16, 18, 20]) {
+    const pts = [[0, 0], [40, 0], [40, 30], [25, 30], [20, apexY], [10, 30], [0, 30]];
+    const base = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'polygon', points: pts, closed: true },
+        { id: 'b', kind: 'extrude', sketch: 's', height: 20 },
+      ],
+    }).outputs.at(-1).brep;
+    const baseVol = brepMassProperties(base, 1).volume;
+    const topF = base.faces.find(f => f.name === 'b.top');
+    const notchPair = ['b.side3|b.top', 'b.side4|b.top'];
+    for (const r of [0.5, 1, 2, 3]) {
+      const res = finishBrepEdges(base, notchPair, r, 'fillet', `fn_${apexY}_${String(r).replace('.', 'p')}`);
+      const report = checkBrep(res, { strict: true });
+      assert.equal(report.valid, true, `apexY=${apexY} r=${r} notch-pair failed: ${JSON.stringify(report.issues)}`);
+      assert.ok(brepMassProperties(res, 1).volume < baseVol, `apexY=${apexY} r=${r}: fillet must remove positive material`);
+    }
+    if (apexY === 12) {
+      const topEdges = faceEdges(base, topF);
+      const originRef = finishBrepEdges(base, topEdges, 2, 'fillet', 'ref');
+      const refVol = brepMassProperties(originRef, 1).volume;
+      assertStrictSolidParity(originRef, 'acute_apex12_origin', refVol, [0, 0, 1], 1e-9, 'b.top');
+
+      // STEP round-trip on origin acute top-loop fillet.
+      const rtOrigin = importStep(exportStep(originRef, { name: 'acute_origin' }));
+      assertStrictSolidParity(rtOrigin, 'acute_apex12_origin_step_rt', refVol, [0, 0, 1], 1e-5, 'b.top');
+
+      // Far off-origin skewed rotation tests analytic plane normals + exact horn torus alignment + pole Hermite hull guard.
+      const R = rotMat(1, -2, 0.5, 67);
+      const expectedTopN = mulMatVec(R, [0, 0, 1]);
+      for (const off of [[400, -300, 200], [1200, -900, 480], [1200, -900, 500], [2400, -1800, 960], [5000, -3000, 2000]]) {
+        const tb = transformBrep(base, { matrix: R, offset: off }, '_t');
+        const tf = tb.faces[base.faces.indexOf(topF)];
+        const res = finishBrepEdges(tb, faceEdges(tb, tf), 2, 'fillet', 'ft');
+        assertStrictSolidParity(res, `acute_rot67_${off.join('_')}`, refVol, expectedTopN, 1e-7, tf.name);
+
+        // Verify the horn-torus corner patch stays coplanar with the rotated top face to sub-nanometre precision.
+        const torFace = res.faces.find(f => f.analytic?.kind === 'torus');
+        assert.ok(torFace, `acute_rot67_${off.join('_')}: expected analytic torus corner face`);
+        const tor = torFace.analytic;
+        const axisAlign = Math.abs(dot3(tor.axis, tf.analytic.normal));
+        const planeGap = Math.abs(
+          dot3([
+            tor.center[0] - tf.analytic.origin[0],
+            tor.center[1] - tf.analytic.origin[1],
+            tor.center[2] - tf.analytic.origin[2],
+          ], tf.analytic.normal) + tor.minorRadius,
+        );
+        assert.ok(axisAlign >= 1 - 1e-12, `acute_rot67_${off.join('_')}: torus axis misalignment ${1 - axisAlign}`);
+        assert.ok(planeGap <= 1e-9, `acute_rot67_${off.join('_')}: torus tangent plane gap ${planeGap} mm`);
+
+        if (off[2] === 500) {
+          const rtFar = importStep(exportStep(res, { name: 'acute_rot67_500' }));
+          assertStrictSolidParity(rtFar, 'acute_rot67_500_step_rt', refVol, expectedTopN, 1e-5, tf.name);
+        }
+      }
+    }
+  }
 });

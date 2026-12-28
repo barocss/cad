@@ -330,3 +330,36 @@ test('Simultaneous chamfer on concave inner corners: L-bracket mitered reflex co
   const expFoot = (40 * 40 * 10 + 20 * 20 * 15) + 2 * (0.5 * d * d * 20) + (d * d * d) / 3;
   assertValidAndStepRoundTrip(chFoot, 'concave_boss_foot_2edge_chamfer', expFoot, 1e-9);
 });
+
+test('Stepped staircase simultaneous convex+concave chamfer merges coplanar ramps with unique live edge names', () => {
+  // 2-step staircase: b1 [0..40]x[0..20]x[0..6], b2 [10..30]x[0..20]x[6..12], b3 [16..24]x[0..20]x[12..18].
+  const stairFeats = [
+    { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 20] },
+    { id: 'b1', kind: 'extrude', sketch: 's1', height: 6 },
+    { id: 's2', kind: 'sketch', profile: 'rectangle', min: [10, 0], max: [30, 20] },
+    { id: 'b2', kind: 'extrude', sketch: 's2', from: 6, height: 6 },
+    { id: 'u1', kind: 'union', target: 'b1', tool: 'b2' },
+    { id: 's3', kind: 'sketch', profile: 'rectangle', min: [16, 0], max: [24, 20] },
+    { id: 'b3', kind: 'extrude', sketch: 's3', from: 12, height: 6 },
+    { id: 'u2', kind: 'union', target: 'u1', tool: 'b3' },
+  ];
+  const base = outputOf(evaluateCadPart(doc(stairFeats)), 'u2').brep;
+  const hEdges = base.edges
+    .filter(e => {
+      const [p0, p1] = e.vertices.map(vid => base.vertices.find(v => v.id === vid).point);
+      return Math.abs(p0[2] - p1[2]) < 1e-6 && p0[2] > 1 && Math.abs(p0[0] - p1[0]) < 1e-6 && Math.abs(p0[1] - p1[1]) > 10;
+    })
+    .map(e => e.name);
+  assert.equal(hEdges.length, 10, 'expected 6 convex + 4 concave staircase step edges');
+
+  const d = 3;
+  const ch = finishBrepEdges(base, hEdges, d, 'chamfer', 'cb');
+  // 6 convex edges remove 6 * (0.5 * d^2 * 20) = 540; 4 concave edges add 4 * (0.5 * d^2 * 20) = 360.
+  const expectedVol = 40 * 20 * 6 + 20 * 20 * 6 + 8 * 20 * 6 - 2 * (0.5 * d * d * 20);
+  const names = ch.edges.map(e => e.name);
+  assert.equal(new Set(names).size, names.length, 'every stitched edge must have a unique live name after coplanar ramp merge');
+  // Signed outward normal check on the top plateau (must point +Z, never inverted).
+  const topFace = ch.faces.find(f => f.name === 'b3.top');
+  assert.ok(topFace?.analytic?.kind === 'plane' && topFace.analytic.normal[2] >= 1 - 1e-9, 'b3.top outward normal must point +Z');
+  assertValidAndStepRoundTrip(ch, 'staircase_coplanar_merge_chamfer', expectedVol, 1e-9);
+});
