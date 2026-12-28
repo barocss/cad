@@ -100,15 +100,19 @@ export function floatToHalf(value: number): number {
   F32_SCRATCH[0] = value;
   const x = U32_SCRATCH[0];
   const sign = (x >>> 16) & 0x8000;
-  const exp = ((x >>> 23) & 0xff) - 127 + 15;
+  const rawExp = (x >>> 23) & 0xff;
   const mant = x & 0x007fffff;
+  if (rawExp === 0xff) return sign | 0x7c00 | (mant ? 0x0200 : 0);
+  const exp = rawExp - 127 + 15;
   if (exp <= 0) {
     if (exp < -10) return sign;
     const sub = (mant | 0x00800000) >>> (1 - exp);
     return sign | ((sub + 0x00001000) >>> 13);
   }
-  if (exp >= 31) return sign | 0x7c00 | (mant ? 0x0200 : 0);
-  return sign | (exp << 10) | ((mant + 0x00001000) >>> 13);
+  if (exp >= 31) return sign | 0x7bff;
+  // Use `+` (not `|`) so mantissa rounding carry increments the exponent instead of wrapping down.
+  const h = (exp << 10) + ((mant + 0x00001000) >>> 13);
+  return sign | Math.min(h, 0x7bff);
 }
 
 /** Packs linear RGBA float32 pixels into IEEE-754 half-float `Uint16Array` for `rgba16float` upload. */

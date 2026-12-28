@@ -13,7 +13,7 @@ import {
 } from '../dist/viewer/path-trace-env.js';
 import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
 import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
-import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgba16Float } from '../dist/viewer/studio-env.js';
+import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgba16Float, floatToHalf } from '../dist/viewer/studio-env.js';
 import { packFrame, packOutput } from '../dist/viewer/lights.js';
 import { MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT } from '../dist/viewer/shaders.js';
 import { renderStyleOf } from '../dist/viewer/viewer-types.js';
@@ -210,6 +210,18 @@ test('true HDR studioEnvironmentHdr, HDR CDF, rgba16float packing, and mm Beer-L
   assert.equal(half.length, 4);
   assert.equal(half[0], 0);
   assert.ok(half[2] > 0 && half[2] < 0x7c00, '13.5 encodes as finite fp16');
+  // IEEE-754 fp16 edge cases: rounding carry (`+` not `|`), finite saturation at 65504 (`0x7bff`), NaN & Infinity.
+  assert.equal(floatToHalf(1.9999), 0x4000, '1.9999 rounds up to 2.0');
+  assert.equal(floatToHalf(7.999), 0x4800, '7.999 rounds up to 8.0');
+  assert.equal(floatToHalf(65520), 0x7bff, '65520 clamps to max finite fp16 65504');
+  assert.equal(floatToHalf(1e6), 0x7bff, '1e6 clamps to max finite fp16 65504');
+  assert.equal(floatToHalf(-1e6), 0xfbff, '-1e6 clamps to -65504');
+  assert.equal(floatToHalf(Infinity), 0x7c00, '+Infinity stays +Infinity');
+  assert.equal(floatToHalf(-Infinity), 0xfc00, '-Infinity stays -Infinity');
+  assert.ok((floatToHalf(NaN) & 0x7c00) === 0x7c00 && (floatToHalf(NaN) & 0x03ff) !== 0, 'NaN stays NaN');
+
+  const cdfOverflow = buildEnvImportanceCdfHdr(new Float32Array([1e6, 0, 0, 1, 65504, 0, 0, 1]), 2, 1);
+  assert.equal(cdfOverflow.conditionalCdf[0], 0.5, 'HDR CDF clamps weights to fp16 max 65504');
 
   const cdf = buildEnvImportanceCdfHdr(hdr.data, hdr.width, hdr.height);
   assert.equal(cdf.marginalCdf[hdr.height - 1], 1);

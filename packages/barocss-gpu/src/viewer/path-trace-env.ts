@@ -91,9 +91,9 @@ export function buildEnvImportanceCdfHdr(rgba: Float32Array, width: number, heig
     const rowOff = y * w;
     for (let x = 0; x < w; x++) {
       const p = (rowOff + x) * 4;
-      const r = Math.max(0, Number.isFinite(rgba[p]) ? rgba[p] : 0);
-      const g = Math.max(0, Number.isFinite(rgba[p + 1]) ? rgba[p + 1] : 0);
-      const b = Math.max(0, Number.isFinite(rgba[p + 2]) ? rgba[p + 2] : 0);
+      const r = Math.min(65504, Math.max(0, Number.isFinite(rgba[p]) ? rgba[p] : 0));
+      const g = Math.min(65504, Math.max(0, Number.isFinite(rgba[p + 1]) ? rgba[p + 1] : 0));
+      const b = Math.min(65504, Math.max(0, Number.isFinite(rgba[p + 2]) ? rgba[p + 2] : 0));
       const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       const weight = Math.max(1e-6, lum) * sinTheta;
       rowSum += weight;
