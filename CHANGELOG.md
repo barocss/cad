@@ -4,6 +4,12 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.145] - 2026-12-28
+
+### Added (`@barocss/gpu`, `@barocss/barocad`)
+- **Symmetric `-Y` Butterfly HDR Contrast, Realtime `emissiveColor` Parity & `emissive_strength` (#5815)**: Added symmetric `-Y` butterfly HDR contrast, realtime `emissiveColor` parity with path-tracing, and per-material `emissive_strength`.
+- **Path-Trace HDR Emissive Radiance & Procedural 3D `wood_grain` Finish (#5814)**: Added path-trace HDR `emissive` radiance and procedural 3D `wood_grain` material finish.
+
 ## [0.5.144] - 2026-12-28
 
 ### Added (`@barocss/gpu`, `@barocss/barocad`)
