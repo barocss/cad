@@ -1,6 +1,6 @@
 # `@barocss/barocad`
 
-BaroCAD v8 declarative parametric CAD + Assembly + Simulation + PBR Render DSL parser, safe zero-`eval` expression evaluator, `StudioDoc` B-Rep compiler, decompiler, and headless benchmark verifier.
+BaroCAD v10 declarative parametric CAD + Assembly + Simulation + PBR Render DSL parser, safe zero-`eval` expression evaluator, `StudioDoc` B-Rep compiler, decompiler, and headless benchmark verifier.
 
 Zero DOM, zero React, zero Node built-ins — runs identically in browsers, Web Workers, Cloudflare Workers, and Node.js on top of `@barocss/cad-model`.
 
@@ -55,13 +55,13 @@ const updated = updateBarocadParam(source, 'dome_r', 48);
 const recompiled = compileBarocad(updated);
 ```
 
-## BaroCAD v8 Grammar Summary
+## BaroCAD v10 Grammar Summary
 
 | Construct | Syntax |
 | --- | --- |
 | Parameter & Derived Constant | `param <name> = <expr> [min..max]` (emitted in `compiled.params` for UI sliders) and `let <name> = <expr>` (derived constant available to downstream expressions, omitted from `compiled.params`) |
 | Safe Math Functions | `PI`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `round`, `rad(deg)`, `deg(rad)` (`sin`/`cos`/`tan` accept typed `angle` in degrees or radian `scalar`; `asin`/`acos`/`atan2`/`rad` return radian `scalar`; `deg` returns typed `angle` in degrees — use `deg(x) / 1deg` when a raw scalar is needed) |
-| Material | `material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"]` |
+| Material | `material <name> base="#hex" [metalness=0..1] [roughness=0..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"] [finish=none\|carbon_weave\|brushed_metal\|cast_grain\|knurled] [finish_scale=<num>] [finish_strength=0..1]` |
 | Render | `render:` block with `look`, `exposure`, `rim`, `roughness`, `camera [pos=...] [target=...]`, `background`, `fov`, `ground_shadow`, `section <x\|y\|z> offset=<mm>`, `turntable <true\|false> [seconds=1..60]`, `output <1k\|2k\|4k> [format=png\|webp\|mp4]` |
 | Part / Subassembly / Place | `part <name> [color="#hex"] [material=<mat>] [at=...] [rot=...]:`, `subassembly <name>:` (nested `place`, `repeat`, + `mate` with affine composition & cycle guard), and `place <partOrSubasm> [as <alias>] [at=...] [rot=...] [material=<mat>]` |
 | Repeat Placement Loops | `repeat <count> circular [axis=z\|x\|y] [span=360] [start=0] [center=[cx,cy,cz]]:` and `repeat <count> linear step=[dx,dy,dz]:` with indented `place <tpl> [as <base>] ...` (`1 <= count <= 128`, unrolling `<base>_1 .. <base>_<count>`) |
@@ -73,6 +73,18 @@ const recompiled = compileBarocad(updated);
 | Primitives | `box`, `cylinder`, `sphere`, `cone`, `torus`, `gear` (`teeth=6..200 module=... h=... [bore=...] [pressure_angle=5..35]`), `pipe` (`path=[[x,y,z],...] r=... [wall=...] [corner_r=...\|smooth=true]`), `dome` (`r=... [wall=...] [angle=0..360]`), `helix` (`r=... pitch=... turns=... wire=... [left=true\|false]`) |
 | Booleans & Edges | `union`, `subtract` (with `0.025 mm` grazing/tangent micro-shift recovery & warning), `intersect`, `fillet` (`edges=all\|top\|bottom\|vertical\|outer`), `chamfer` (`edges=all\|top\|bottom\|vertical\|outer`), `transform` (`at=[x,y,z]`, `rot=[rx,ry,rz]`) |
 | Assertions | `check <exprA> <op> <exprB>` (`<`, `<=`, `>`, `>=`, `==`, `!=`) |
+
+### Wave 6D/6E & Wave 7A–7D Quick Reference
+
+| Wave | Count | Statements |
+| --- | --- | --- |
+| Wave 6D/6E (Frames, Placement & Class-A) | 11 | `frame_base_plate`, `frame_corner_bracket`, `weld_bead`, `place ... mirror= pattern=`, `sew`, `offset_surface ... as <id>`, `trim_surface`, `blend_surface`, `network_surface u_curves/v_curves`, `split_face face=all curve=... dir=`, `paint_face` |
+| Wave 7A (Class-A Surfacing & Direct Shaping) | 14 | `ruled_surface`, `extend_surface`, `replace_face`, `untrim_surface`, `unstitch_surface`, `reverse_surface`, `boundary_fill`, `face_dome`, `face_fillet`, `full_round`, `transform_face`, `thin_extrude`, `rail_revolve`, `cylindrical_wrap` |
+| Wave 7B (Mechanical, Robotics & Powertrain) | 14 | `internal_gear`, `ratchet_wheel`, `geneva_wheel`, `pillow_block`, `shaft_collar`, `retaining_ring`, `oring`, `pin`, `eye_bolt`, `wing_nut`, `t_slot_nut`, `handwheel`, `lobed_knob`, `pipe_flange` (+ `shaft grooves=/holes=`) |
+| Wave 7C (Enclosure, Joinery, Sheet & Frame Ext) | 26 | `cable_grommet`, `connector_body`, `connector_opening`, `panel_cutout`, `keyhole_slot`, `captive_nut_slot`, `tslot`, `dogbone`, `finger_joint`, `tab_and_slot`, `living_hinge`, `crush_rib`, `sheet_jog`, `sheet_dimple`, `sheet_bead`, `sheet_gusset`, `sheet_extruded_hole`, `sheet_knockout`, `sheet_lance_tab`, `sheet_bridge_lance`, `sheet_perforate`, `sheet_lofted_flange`, `sheet_path_flange`, `frame_clamp`, `frame_lug`, `frame_splice` |
+| Wave 7D (Patterns, Planes & Surface Detail) | 13 | `curve_body_pattern`, `linear_feature_pattern`, `circular_feature_pattern`, `fill_feature_pattern`, `curve_feature_pattern`, `offset_plane`, `plane_along_path`, `plane_at_angle`, `three_point_plane`, `tangent_plane` (`sketch ... on <planeId>:`), `face_knurl`, `face_thread`, `surface_emboss` |
+
+All 67 Wave 7A–7D statements plus the Wave 6D/6E surfacing and frame statements are documented in `BAROCAD_SYSTEM_PROMPT` (`<= 145` lines).
 
 ### BaroCAD v8 Examples
 
@@ -98,7 +110,7 @@ dome skylight r=25 wall=1.8 at=[25, 0, 40]
 - `updateBarocadParam(source, name, newValue)` — rewrites a single `param` declaration in place.
 - `buildBarocadDownloadFilename(fileName)` — normalizes `.barocad` download filenames.
 - `formatKernelEvalError(rawErr)` — formats kernel `FriendlyError` payloads concisely.
-- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 112` lines) canonical LLM system prompt for BaroCAD v8 generation.
+- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 145` lines) canonical LLM system prompt for BaroCAD v10 generation.
 
 ## Verification
 

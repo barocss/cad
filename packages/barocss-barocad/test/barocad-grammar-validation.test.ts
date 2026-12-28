@@ -2331,3 +2331,59 @@ test('Wave 7D refuses invalid, degenerate, collinear, non-finite, and unknown-re
     if (!res.ok) assert.match(res.errors.join('\n'), re, src);
   }
 });
+
+test('BAROCAD_SYSTEM_PROMPT documents all Wave 6D/6E and Wave 7A–7D statements within <= 145 lines', () => {
+  const wave6deKeywords = [
+    'frame_base_plate', 'frame_corner_bracket', 'weld_bead',
+    'sew', 'offset_surface', 'trim_surface', 'blend_surface',
+    'network_surface', 'split_face', 'paint_face',
+  ];
+  const wave7aKeywords = [
+    'ruled_surface', 'extend_surface', 'replace_face', 'untrim_surface', 'unstitch_surface',
+    'reverse_surface', 'boundary_fill', 'face_dome', 'face_fillet', 'full_round',
+    'transform_face', 'thin_extrude', 'rail_revolve', 'cylindrical_wrap',
+  ];
+  const wave7bKeywords = [
+    'internal_gear', 'ratchet_wheel', 'geneva_wheel', 'pillow_block', 'shaft_collar',
+    'retaining_ring', 'oring', 'pin', 'eye_bolt', 'wing_nut',
+    't_slot_nut', 'handwheel', 'lobed_knob', 'pipe_flange',
+  ];
+  const wave7cKeywords = [
+    'cable_grommet', 'connector_body', 'connector_opening', 'panel_cutout', 'keyhole_slot',
+    'captive_nut_slot', 'tslot', 'dogbone', 'finger_joint', 'tab_and_slot',
+    'living_hinge', 'crush_rib', 'sheet_jog', 'sheet_dimple', 'sheet_bead',
+    'sheet_gusset', 'sheet_extruded_hole', 'sheet_knockout', 'sheet_lance_tab', 'sheet_bridge_lance',
+    'sheet_perforate', 'sheet_lofted_flange', 'sheet_path_flange', 'frame_clamp', 'frame_lug',
+    'frame_splice',
+  ];
+  const wave7dKeywords = [
+    'curve_body_pattern', 'linear_feature_pattern', 'circular_feature_pattern', 'fill_feature_pattern', 'curve_feature_pattern',
+    'offset_plane', 'plane_along_path', 'plane_at_angle', 'three_point_plane', 'tangent_plane',
+    'face_knurl', 'face_thread', 'surface_emboss',
+  ];
+  assert.equal(wave7aKeywords.length, 14);
+  assert.equal(wave7bKeywords.length, 14);
+  assert.equal(wave7cKeywords.length, 26);
+  assert.equal(wave7dKeywords.length, 13);
+  for (const kw of [...wave6deKeywords, ...wave7aKeywords, ...wave7bKeywords, ...wave7cKeywords, ...wave7dKeywords]) {
+    assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `BAROCAD_SYSTEM_PROMPT missing "${kw} <"`);
+  }
+  for (const token of [
+    'finish_scale=<num>',
+    'finish_strength=0..1',
+    'mirror=xy|xz|yz',
+    'pattern=linear(',
+    'u_curves=[...]',
+    'v_curves=[...]',
+    'curve=<sId|[[x,y,z],...]> dir=[dx,dy,dz]',
+    'grooves=[[step,d,w,at],...]',
+    'holes=[[d,at,angle?],...]',
+    'on <xy|xz|yz|planeId>',
+  ]) {
+    assert.equal(BAROCAD_SYSTEM_PROMPT.includes(token), true, `BAROCAD_SYSTEM_PROMPT missing "${token}"`);
+  }
+  assert.ok(
+    BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145,
+    `BAROCAD_SYSTEM_PROMPT exceeded 145 lines (got ${BAROCAD_SYSTEM_PROMPT.split('\n').length})`,
+  );
+});
