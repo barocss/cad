@@ -19,6 +19,7 @@ import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js'
 import type { BarocadDriveRow } from './compiler/driveHardwareBuilders.js';
 import type { BarocadOringRow } from './compiler/linkageHardwareBuilders.js';
 import type { BarocadRingRow } from './compiler/wave7bMechanicalBuilders.js';
+import type { BarocadConnectorRow } from './compiler/enclosureJoineryBuilders.js';
 import {
   buildBarocadDownloadFilename,
   extractBarocadBlock,
@@ -91,11 +92,12 @@ export function compileBarocad(
   const driveRowsMap = new Map<string, BarocadDriveRow>();
   const oringRowsMap = new Map<string, BarocadOringRow>();
   const ringRowsMap = new Map<string, BarocadRingRow>();
+  const connectorRowsMap = new Map<string, BarocadConnectorRow>();
   const flexPipesList: BarocadFlexPipeSpec[] = [];
   const rawInstances: BarocadInstanceSpec[] = [];
   const partsList: string[] = [];
 
-  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap, driveRowsMap, oringRowsMap, ringRowsMap);
+  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap, driveRowsMap, oringRowsMap, ringRowsMap, connectorRowsMap);
 
   // Pass 1: Partition top-level statements, render/study blocks, parts, subassemblies, repeats, mates, and places.
   const partitioned = partitionBarocadSourceLines(source, errors);
@@ -117,6 +119,7 @@ export function compileBarocad(
     driveRowsMap,
     oringRowsMap,
     ringRowsMap,
+    connectorRowsMap,
     flexPipesList,
     errors,
     sliceCtx,
@@ -178,6 +181,9 @@ export function compileBarocad(
   }
   if (ringRowsMap.size > 0) {
     base.rings = { version: 1, rows: [...ringRowsMap.values()] };
+  }
+  if (connectorRowsMap.size > 0) {
+    base.connectors = { version: 1, rows: [...connectorRowsMap.values()] };
   }
   const doc = prefixDoc(base, nodes.length);
 

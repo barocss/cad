@@ -119,14 +119,46 @@ export function renameNodePersistentRefs(
     node.kind === 'keyway' ||
     node.kind === 'oring-gland' ||
     node.kind === 'frame-base-plate' ||
+    node.kind === 'frame-clamp' ||
+    node.kind === 'frame-lug' ||
+    node.kind === 'frame-splice' ||
+    node.kind === 'cable-grommet' ||
+    node.kind === 'connector-opening' ||
+    node.kind === 'panel-cutout' ||
+    node.kind === 'keyhole-slot' ||
+    node.kind === 'captive-nut-slot' ||
+    node.kind === 'living-hinge' ||
+    node.kind === 'crush-rib' ||
+    node.kind === 'sheet-dimple' ||
+    node.kind === 'sheet-bead' ||
+    node.kind === 'sheet-gusset' ||
+    node.kind === 'sheet-extruded-hole' ||
+    node.kind === 'sheet-knockout' ||
+    node.kind === 'sheet-lance-tab' ||
+    node.kind === 'sheet-bridge-lance' ||
+    node.kind === 'sheet-perforate' ||
     node.kind === 'split-face'
   ) {
     return { ...node, face: renamePersistentName(node.face, idMap, knownSourceFaces) };
   }
+  if (node.kind === 'dogbone') {
+    return {
+      ...node,
+      ...(node.edges ? { edges: node.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) } : {}),
+      ...(node.faces ? { faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) } : {}),
+    };
+  }
+  if (node.kind === 'tab-and-slot') {
+    return {
+      ...node,
+      edges: [renamePersistentName(node.edges[0], idMap, knownSourceFaces)] as [string],
+      faces: [renamePersistentName(node.faces[0], idMap, knownSourceFaces)] as [string],
+    };
+  }
   if (node.kind === 'project-curve') {
     return { ...node, faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
   }
-  if (node.kind === 'sheet-flange' || node.kind === 'sheet-hem' || node.kind === 'sheet-corner-relief') {
+  if (node.kind === 'sheet-flange' || node.kind === 'sheet-hem' || node.kind === 'sheet-corner-relief' || node.kind === 'sheet-jog') {
     return { ...node, edges: [renamePersistentName(node.edges[0], idMap, knownSourceFaces)] };
   }
   if (node.kind === 'offset-surface') {

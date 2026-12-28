@@ -4,6 +4,7 @@ import type { BarocadMaterialDef } from '../types.js';
 import { formatKernelEvalError, parseColor, parseIdent } from './parseHelpers.js';
 import { collectBearingsForNodes, collectDrivesForNodes, collectOringsForNodes, getUpstreamNodeRefs, remapNodeRefs } from './pathAndSweepBuilders.js';
 import { collectRingsForNodes } from './wave7bMechanicalBuilders.js';
+import { collectConnectorsForNodes } from './sheetAndFrameExtBuilders.js';
 import { remapSliceBody, renameFaceAtom, renameNodePersistentRefs } from './sliceMeshRemap.js';
 import {
   GRAZING_MICRO_SHIFTS_MM, GRAZING_SUBTRACT_ERROR_RE,
@@ -94,11 +95,26 @@ function lookupKnownActualFacesForParent(
   allNodes: readonly ModelNode[],
   parentActualIdx: number,
   paramEnv: Readonly<Record<string, number>>,
+  docBearings?: StudioDoc['bearings'],
+  docDrives?: StudioDoc['drives'],
+  docOrings?: StudioDoc['orings'],
+  docRings?: StudioDoc['rings'],
+  docConnectors?: StudioDoc['connectors'],
 ): ReadonlySet<string> | undefined {
   if (parentActualIdx < 0 || parentActualIdx >= allNodes.length) return undefined;
   const parentSorted = collectUpstreamIndicesInNodes(allNodes, parentActualIdx);
   if (parentSorted.length === 0) return undefined;
-  const parentSpec = buildCanonicalSubgraph(allNodes, parentSorted, paramEnv, true);
+  const parentSpec = buildCanonicalSubgraph(
+    allNodes,
+    parentSorted,
+    paramEnv,
+    true,
+    docBearings,
+    docDrives,
+    docOrings,
+    docRings,
+    docConnectors,
+  );
   const cached = COMPONENT_EVAL_LRU.get(parentSpec.cacheKey);
   if (!cached?.canonicalFaceNames || cached.canonicalFaceNames.size === 0) return undefined;
   const actualFaces = new Set<string>();
@@ -116,6 +132,7 @@ interface CanonicalSubgraphSpec {
   readonly canonDrives?: StudioDoc['drives'];
   readonly canonOrings?: StudioDoc['orings'];
   readonly canonRings?: StudioDoc['rings'];
+  readonly canonConnectors?: StudioDoc['connectors'];
   readonly cacheKey: string;
   readonly actualToCanonId: Map<string, string>;
   readonly canonToActualId: Map<string, string>;
@@ -135,6 +152,7 @@ function buildCanonicalSubgraph(
   docDrives?: StudioDoc['drives'],
   docOrings?: StudioDoc['orings'],
   docRings?: StudioDoc['rings'],
+  docConnectors?: StudioDoc['connectors'],
 ): CanonicalSubgraphSpec {
   let effectiveIndices = sortedIndices;
   let terminalShift: CanonicalSubgraphSpec['terminalShift'];
@@ -210,7 +228,7 @@ function buildCanonicalSubgraph(
     const origNode = allNodes[oldIdx];
     const knownParentFaces =
       origNode.kind === 'fillet' || origNode.kind === 'chamfer' || origNode.kind === 'offset-surface'
-        ? lookupKnownActualFacesForParent(allNodes, origNode.parent.node, paramEnv)
+        ? lookupKnownActualFacesForParent(allNodes, origNode.parent.node, paramEnv, docBearings, docDrives, docOrings, docRings, docConnectors)
         : undefined;
     const remapped = renameNodePersistentRefs(
       remapNodeRefs(origNode, oldToNew),
@@ -237,11 +255,12 @@ function buildCanonicalSubgraph(
   const canonDrives = collectDrivesForNodes(canonNodes, docDrives?.rows);
   const canonOrings = collectOringsForNodes(canonNodes, docOrings?.rows);
   const canonRings = collectRingsForNodes(canonNodes, docRings?.rows);
+  const canonConnectors = collectConnectorsForNodes(canonNodes, docConnectors?.rows);
   const cacheKey = (paramParts.length > 0 ? `${JSON.stringify(canonNodes)}|${paramParts.join('&')}` : JSON.stringify(canonNodes))
-    + (canonBearings ? `|brg=${JSON.stringify(canonBearings.rows)}` : '') + (canonDrives ? `|drv=${JSON.stringify(canonDrives.rows)}` : '') + (canonOrings ? `|org=${JSON.stringify(canonOrings.rows)}` : '') + (canonRings ? `|rng=${JSON.stringify(canonRings.rows)}` : '');
+    + (canonBearings ? `|brg=${JSON.stringify(canonBearings.rows)}` : '') + (canonDrives ? `|drv=${JSON.stringify(canonDrives.rows)}` : '') + (canonOrings ? `|org=${JSON.stringify(canonOrings.rows)}` : '') + (canonRings ? `|rng=${JSON.stringify(canonRings.rows)}` : '') + (canonConnectors ? `|con=${JSON.stringify(canonConnectors.rows)}` : '');
   return {
     sortedIndices, canonNodes, canonParams, cacheKey, actualToCanonId, canonToActualId,
-    ...(canonBearings ? { canonBearings } : {}), ...(canonDrives ? { canonDrives } : {}), ...(canonOrings ? { canonOrings } : {}), ...(canonRings ? { canonRings } : {}), ...(terminalShift ? { terminalShift } : {}),
+    ...(canonBearings ? { canonBearings } : {}), ...(canonDrives ? { canonDrives } : {}), ...(canonOrings ? { canonOrings } : {}), ...(canonRings ? { canonRings } : {}), ...(canonConnectors ? { canonConnectors } : {}), ...(terminalShift ? { terminalShift } : {}),
   };
 }
 
@@ -326,7 +345,7 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
   const specs: CanonicalSubgraphSpec[] = [];
   for (const indices of groups.values()) {
     if (!indices.some((idx) => doc.nodes[idx].kind !== 'sketch')) continue;
-    specs.push(buildCanonicalSubgraph(doc.nodes, indices, doc.parameters ?? {}, true, doc.bearings, doc.drives, doc.orings, doc.rings));
+    specs.push(buildCanonicalSubgraph(doc.nodes, indices, doc.parameters ?? {}, true, doc.bearings, doc.drives, doc.orings, doc.rings, doc.connectors));
   }
   if (specs.length === 0) return evaluateDoc(doc, 1);
 
@@ -409,7 +428,7 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
   for (const repCompIdx of uniqueMissByKey.values()) {
     const sp = specs[repCompIdx];
     const canonSubDoc = prefixDoc(
-      { ...emptyDoc(), parameters: sp.canonParams, nodes: sp.canonNodes, ...(sp.canonBearings ? { bearings: sp.canonBearings } : {}), ...(sp.canonDrives ? { drives: sp.canonDrives } : {}), ...(sp.canonOrings ? { orings: sp.canonOrings } : {}), ...(sp.canonRings ? { rings: sp.canonRings } : {}) },
+      { ...emptyDoc(), parameters: sp.canonParams, nodes: sp.canonNodes, ...(sp.canonBearings ? { bearings: sp.canonBearings } : {}), ...(sp.canonDrives ? { drives: sp.canonDrives } : {}), ...(sp.canonOrings ? { orings: sp.canonOrings } : {}), ...(sp.canonRings ? { rings: sp.canonRings } : {}), ...(sp.canonConnectors ? { connectors: sp.canonConnectors } : {}) },
       sp.canonNodes.length,
     );
     const missRes = evaluateDoc(canonSubDoc, 1);
@@ -446,6 +465,7 @@ export function createSliceEvaluatorContext(
   driveRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['drives']>['rows'][number]>,
   oringRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['orings']>['rows'][number]>,
   ringRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['rings']>['rows'][number]>,
+  connectorRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['connectors']>['rows'][number]>,
 ): SliceEvaluatorContext {
   const pushNode = (node: ModelNode): number => {
     nodes.push(node);
@@ -493,8 +513,8 @@ export function createSliceEvaluatorContext(
     } else {
       targetIdx = oldToNew.get(rootIndices[0])!;
     }
-    const subBearings = collectBearingsForNodes(subNodes, bearingRowsMap), subDrives = collectDrivesForNodes(subNodes, driveRowsMap), subOrings = collectOringsForNodes(subNodes, oringRowsMap), subRings = collectRingsForNodes(subNodes, ringRowsMap);
-    const subDoc = prefixDoc({ ...emptyDoc(), parameters: { ...paramEnv }, nodes: subNodes, ...(subBearings ? { bearings: subBearings } : {}), ...(subDrives ? { drives: subDrives } : {}), ...(subOrings ? { orings: subOrings } : {}), ...(subRings ? { rings: subRings } : {}) }, subNodes.length);
+    const subBearings = collectBearingsForNodes(subNodes, bearingRowsMap), subDrives = collectDrivesForNodes(subNodes, driveRowsMap), subOrings = collectOringsForNodes(subNodes, oringRowsMap), subRings = collectRingsForNodes(subNodes, ringRowsMap), subConnectors = collectConnectorsForNodes(subNodes, connectorRowsMap);
+    const subDoc = prefixDoc({ ...emptyDoc(), parameters: { ...paramEnv }, nodes: subNodes, ...(subBearings ? { bearings: subBearings } : {}), ...(subDrives ? { drives: subDrives } : {}), ...(subOrings ? { orings: subOrings } : {}), ...(subRings ? { rings: subRings } : {}), ...(subConnectors ? { connectors: subConnectors } : {}) }, subNodes.length);
     const targetKey = bodyKey({ node: targetIdx, side: 'solid' }, subDoc.nodes);
     return { subDoc, targetIdx, targetKey };
   };
@@ -505,7 +525,7 @@ export function createSliceEvaluatorContext(
     tempNodes: readonly ModelNode[],
   ): SliceResult => {
     const sliceNodes = sorted.map((idx) => tempNodes[idx]);
-    const spec = buildCanonicalSubgraph(tempNodes, sorted, paramEnv, true, collectBearingsForNodes(sliceNodes, bearingRowsMap), collectDrivesForNodes(sliceNodes, driveRowsMap), collectOringsForNodes(sliceNodes, oringRowsMap), collectRingsForNodes(sliceNodes, ringRowsMap));
+    const spec = buildCanonicalSubgraph(tempNodes, sorted, paramEnv, true, collectBearingsForNodes(sliceNodes, bearingRowsMap), collectDrivesForNodes(sliceNodes, driveRowsMap), collectOringsForNodes(sliceNodes, oringRowsMap), collectRingsForNodes(sliceNodes, ringRowsMap), collectConnectorsForNodes(sliceNodes, connectorRowsMap));
     const cachedProbe = lruGet(SLICE_PROBE_LRU, spec.cacheKey);
     if (cachedProbe) {
       if (!cachedProbe.ok) return cachedProbe;
@@ -519,7 +539,7 @@ export function createSliceEvaluatorContext(
     }
 
     const canonSubDoc = prefixDoc(
-      { ...emptyDoc(), parameters: spec.canonParams, nodes: spec.canonNodes, ...(spec.canonBearings ? { bearings: spec.canonBearings } : {}), ...(spec.canonDrives ? { drives: spec.canonDrives } : {}), ...(spec.canonOrings ? { orings: spec.canonOrings } : {}), ...(spec.canonRings ? { rings: spec.canonRings } : {}) },
+      { ...emptyDoc(), parameters: spec.canonParams, nodes: spec.canonNodes, ...(spec.canonBearings ? { bearings: spec.canonBearings } : {}), ...(spec.canonDrives ? { drives: spec.canonDrives } : {}), ...(spec.canonOrings ? { orings: spec.canonOrings } : {}), ...(spec.canonRings ? { rings: spec.canonRings } : {}), ...(spec.canonConnectors ? { connectors: spec.canonConnectors } : {}) },
       spec.canonNodes.length,
     );
     const probeEval = evaluateDoc(canonSubDoc, 1);

@@ -783,7 +783,7 @@ export function getUpstreamNodeRefs(node: ModelNode): number[] {
       }
     }
   }
-  for (const field of ['parent', 'tool', 'left', 'right'] as const) {
+  for (const field of ['parent', 'tool', 'left', 'right', 'plateA', 'plateB'] as const) {
     const val = obj[field];
     if (val && typeof val === 'object' && typeof (val as { node?: unknown }).node === 'number') {
       refs.push((val as { node: number }).node);
@@ -794,7 +794,7 @@ export function getUpstreamNodeRefs(node: ModelNode): number[] {
   if (mesh && typeof mesh === 'object' && typeof (mesh as { gear?: unknown }).gear === 'number') {
     refs.push((mesh as { gear: number }).gear);
   }
-  for (const idxField of ['shaft', 'gland', 'housing', 'hub', 'frame', 'profile', 'path', 'rail', 'skeleton', 'curveNode'] as const) {
+  for (const idxField of ['shaft', 'gland', 'housing', 'hub', 'frame', 'profile', 'path', 'rail', 'skeleton', 'curveNode', 'opening', 'sketchA', 'sketchB', 'boundarySketch'] as const) {
     if (typeof obj[idxField] === 'number') {
       refs.push(obj[idxField] as number);
     }
@@ -828,7 +828,7 @@ export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, num
         : sec;
     });
   }
-  for (const field of ['parent', 'tool', 'left', 'right'] as const) {
+  for (const field of ['parent', 'tool', 'left', 'right', 'plateA', 'plateB'] as const) {
     const val = clone[field];
     if (val && typeof val === 'object' && typeof (val as { node?: unknown }).node === 'number') {
       clone[field] = { ...(val as Record<string, unknown>), node: mapIdx((val as { node: number }).node) };
@@ -839,7 +839,7 @@ export function remapNodeRefs(node: ModelNode, oldToNew: ReadonlyMap<number, num
   if (mesh && typeof mesh === 'object' && typeof (mesh as { gear?: unknown }).gear === 'number') {
     clone.mesh = { ...(mesh as Record<string, unknown>), gear: mapIdx((mesh as { gear: number }).gear) };
   }
-  for (const idxField of ['shaft', 'gland', 'housing', 'hub', 'frame', 'profile', 'path', 'rail', 'skeleton', 'curveNode'] as const) {
+  for (const idxField of ['shaft', 'gland', 'housing', 'hub', 'frame', 'profile', 'path', 'rail', 'skeleton', 'curveNode', 'opening', 'sketchA', 'sketchB', 'boundarySketch'] as const) {
     if (typeof clone[idxField] === 'number') {
       clone[idxField] = mapIdx(clone[idxField] as number);
     }

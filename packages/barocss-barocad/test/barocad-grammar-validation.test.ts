@@ -2238,3 +2238,55 @@ test('Wave 7B mechanical, robotics & powertrain hardware validation refusals', (
     if (!res.ok) assert.match(res.errors.join('\n'), re, src);
   }
 });
+
+test('Wave 7C enclosure, joinery, sheet-metal, T-slot, and frame attachment validation refusals', () => {
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    ['cable_grommet ghost bore=8', /Unknown body "ghost"/],
+    ['box p size=[40,30,4]\ncable_grommet p bore=0', /positive length/],
+    ['box p size=[40,30,4]\ncable_grommet p bore=8 style=oval', /Invalid cable_grommet style/],
+    ['box p size=[40,30,4]\ncable_grommet p bore=NaN', /Unknown parameter "NaN"|finite|positive/],
+    ['connector_opening ghost w=8 h=3 depth=4', /Unknown body "ghost"/],
+    ['box p size=[40,30,10]\nconnector_opening p w=8 h=3 depth=4 shape=hex', /Invalid connector_opening shape/],
+    ['box p size=[40,30,10]\nconnector_opening p w=8 h=3 depth=4\nconnector_body b opening=p', /body_w\/body_h\/body_len/],
+    ['connector_body b opening=nope', /Unknown connector_opening/],
+    ['box p size=[40,30,4]\npanel_cutout p d=-5', /positive length/],
+    ['box p size=[40,30,4]\npanel_cutout p d=12 style=square', /Invalid panel_cutout style/],
+    ['box p size=[40,30,6]\nkeyhole_slot p head_d=8 neck_w=8 len=12', /strictly smaller than head_d/],
+    ['box p size=[40,30,6]\nkeyhole_slot p head_d=8 neck_w=4 len=12 style=blind', /Invalid keyhole_slot style/],
+    ['box p size=[40,30,10]\ncaptive_nut_slot p af=8 nut_d=4 entry=bottom', /Invalid captive_nut_slot entry/],
+    ['box p size=[40,30,3]\nliving_hinge p pattern=zig len=10 w=10 slit_w=1 pitch=2 bridge=2', /Invalid living_hinge pattern/],
+    ['box p size=[40,30,10]\ncrush_rib p face=inner', /no cylindrical face/],
+    ['box p size=[40,30,10]\ncrush_rib p profile=round face=inner', /Invalid crush_rib profile/],
+    ['tslot r path=[[0,0,0],[50,0,0]] size=20 cells=3', /cells must be in \[1, 2\]/],
+    ['tslot r path=[[0,0,0],[50,0,0]] size=20 corner=round', /Invalid tslot corner/],
+    ['tslot r path=[[0,0,0]] size=20', /at least 2 points/],
+    ['box p size=[40,30,6]\ndogbone p bit_d=0', /positive length/],
+    ['box p size=[40,30,6]\ndogbone p bit_d=4 style=magic', /Invalid dogbone style/],
+    ['box a size=[40,20,6]\nfinger_joint a a', /two distinct plates/],
+    ['box a size=[40,20,6]\ntab_and_slot a a edge=front face=top len=8 h=2', /two distinct plates/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_jog sh edge=front offset=-3', /positive length/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_dimple sh shape=star size=10 depth=3', /Invalid sheet_dimple shape/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_bead sh w=6 depth=2', /exactly one of from=/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_gusset sh w=8 leg1=10 face=inner', /no bend face/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_extruded_hole sh d=0 h=4', /positive length/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_knockout sh d=16 tabs=2.5', /integer in \[1, 16\]/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_lance_tab sh len=10 w=-2', /positive length/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_bridge_lance sh len=10 w=6 h=0', /positive length/],
+    ['sketch sk on xy:\n  rect w=60 h=40\nsheet sh from sk t=2 r=2\nsheet_perforate sh pattern=triangle hole=4 pitch=8', /Invalid sheet_perforate pattern/],
+    ['sketch a on xy:\n  rect w=20 h=20\nsheet_lofted_flange lf from [a] t=2 r=2', /exactly 2 sketches/],
+    ['sketch a on xy:\n  rect w=20 h=20\nsheet_lofted_flange lf from [a, a] t=2 r=2 k=1.2', /strictly inside \(0, 1\)/],
+    ['sheet_path_flange pf t=2 r=2', /exactly one of from=/],
+    ['box p size=[40,40,10]\nframe_clamp c on p style=v-band tube_d=20 band_w=12 t=3 ear_len=10', /Invalid frame_clamp style/],
+    ['box p size=[40,40,10]\nframe_lug l on p style=double w=20 h=18 t=5 hole_d=8', /Invalid frame_lug style/],
+    ['box p size=[40,40,10]\nframe_splice s on p len=80 w=30 t=5 bolt_d=6 rows=3', /rows must be in \[1, 2\]/],
+    ['box p size=[40,30,4]\ncable_grommet p bore=8 at=[1, 2, 3]', /must have 2 coordinates/],
+    ['tslot r path=[[0,0,0],[50,0,0]] segments=[[,1]] size=20', /Invalid tslot segment/],
+    ['tslot r path=[[0,0,0],[50,0,0]] size=20 cells=2 open_slots=99', /open_slots is only valid when cells=1/],
+    ['box p size=[40,30,6]\ndogbone p bit_d=4 faces=[top] edges=[e1]', /specify either faces= or edges=/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+});
