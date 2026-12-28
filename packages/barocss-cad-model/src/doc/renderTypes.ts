@@ -19,6 +19,8 @@ export interface Appearance {
   finish?: AppearanceFinish;
   clearcoat?: number;
   film?: number;
+  transmission?: number;
+  ior?: number;
 }
 
 export type RenderLight =

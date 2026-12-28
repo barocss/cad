@@ -32,6 +32,7 @@ import {
   parseVideoFps,
   unionKnollingBounds,
 } from './barocad-assemble-video.mjs';
+import { buildViewerRigConfig } from './barocad-gpu-style.mjs';
 
 const SCRIPT_PATH = resolve(fileURLToPath(new URL('./barocad-gpu-verify.mjs', import.meta.url)));
 
@@ -936,5 +937,43 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('parses --path-trace, --pt-samples, --ao-strength, --no-ao, configures AgX+GTAO, and forwards optical glass fields', () => {
+    const def = parseCliArgs(['cam.barocad']);
+    assert.equal(def.pathTrace, false);
+    assert.equal(def.ptSamples, 32);
+    assert.equal(def.aoStrength, undefined);
+
+    const pt = parseCliArgs(['cam.barocad', '--path-trace', '--pt-samples', '64', '--render-style', 'product', '--ao-strength', '0.75']);
+    assert.equal(pt.pathTrace, true);
+    assert.equal(pt.ptSamples, 64);
+    assert.equal(pt.aoStrength, 0.75);
+    assert.equal(parseCliArgs(['cam.barocad', '--no-ao']).aoStrength, 0);
+
+    assert.throws(() => parseCliArgs(['cam.barocad', '--pt-samples', '0']), /Invalid --pt-samples/);
+    assert.throws(() => parseCliArgs(['cam.barocad', '--pt-samples', '513']), /Invalid --pt-samples/);
+    assert.throws(() => parseCliArgs(['cam.barocad', '--pt-samples', '16.5']), /Invalid --pt-samples/);
+    assert.throws(() => parseCliArgs(['cam.barocad', '--pt-samples']), /Missing value for --pt-samples/);
+    assert.throws(() => parseCliArgs(['cam.barocad', '--ao-strength', '-0.1']), /Invalid --ao-strength/);
+    assert.throws(() => parseCliArgs(['cam.barocad', '--ao-strength', '2.1']), /Invalid --ao-strength/);
+    assert.throws(() => parseCliArgs(['cam.barocad', '--ao-strength', 'NaN']), /Invalid --ao-strength/);
+    assert.throws(() => parseCliArgs(['cam.barocad', '--path-trace', '--backend', 'cpu']), /requires WebGPU/);
+    assert.throws(() => parseCliArgs(['cam.barocad', '--path-trace', '--assemble-video', '/tmp/a.mp4']), /cannot be combined/);
+
+    const prodRig = buildViewerRigConfig(resolveStudioStyle({}, 'product'));
+    assert.equal(prodRig.environment.toneMapping, 'agx');
+    assert.deepEqual(prodRig.environment.ambientOcclusion, { strength: 0.55 });
+    const noAoRig = buildViewerRigConfig(resolveStudioStyle({}, 'product'), { aoStrength: 0 });
+    assert.equal(noAoRig.environment.ambientOcclusion, false);
+
+    const glassBody = [{ key: 'g1', mesh: { positions: [0, 0, 0], indices: [0] } }];
+    const glassPayload = buildScenePayload({
+      render: { bodyAppearances: { g1: { color: '#1E4D5C', roughness: 0.04, clearcoat: 1, transmission: 0.88, ior: 1.52, film: 0.65 } } },
+      doc: { bodies: { g1: { name: 'lens' } }, render: { appearances: { g1: { color: '#1E4D5C', roughness: 0.04, clearcoat: 1, transmission: 0.88, ior: 1.52, film: 0.65 } } } },
+    }, glassBody, 'product');
+    assert.equal(glassPayload.bodies[0].transmission, 0.88);
+    assert.equal(glassPayload.bodies[0].ior, 1.52);
+    assert.equal(glassPayload.bodies[0].film, 0.65);
   });
 });

@@ -568,6 +568,9 @@ export function attachBodiesRenderAndMatesToDoc(
               ...(matDef.roughness !== undefined ? { roughness: matDef.roughness } : {}),
               ...(matDef.opacity !== undefined ? { opacity: matDef.opacity } : {}),
               ...(matDef.clearcoat !== undefined ? { clearcoat: matDef.clearcoat } : {}),
+              ...(matDef.transmission !== undefined ? { transmission: matDef.transmission } : {}),
+              ...(matDef.ior !== undefined ? { ior: matDef.ior } : {}),
+              ...(matDef.film !== undefined ? { film: matDef.film } : {}),
               ...(matDef.emissive !== undefined ? { emissive: matDef.emissive } : {}),
               ...(matDef.finish && matDef.finish !== 'none' ? {
                 finish: matDef.finish,
@@ -586,6 +589,9 @@ export function attachBodiesRenderAndMatesToDoc(
           ...(rec.material.roughness !== undefined ? { roughness: rec.material.roughness } : {}),
           ...(rec.material.opacity !== undefined ? { opacity: rec.material.opacity } : {}),
           ...(rec.material.clearcoat !== undefined ? { clearcoat: rec.material.clearcoat } : {}),
+          ...(rec.material.transmission !== undefined ? { transmission: rec.material.transmission } : {}),
+          ...(rec.material.ior !== undefined ? { ior: rec.material.ior } : {}),
+          ...(rec.material.film !== undefined ? { film: rec.material.film } : {}),
           ...(rec.material.emissive !== undefined ? { emissive: rec.material.emissive } : {}),
           ...(rec.material.finish && rec.material.finish !== 'none' ? {
             finish: rec.material.finish,
@@ -622,6 +628,9 @@ export function attachBodiesRenderAndMatesToDoc(
           roughness: app.roughness ?? 0.35,
           opacity: app.opacity ?? 1,
           ...(app.clearcoat !== undefined ? { clearcoat: app.clearcoat } : {}),
+          ...(app.transmission !== undefined ? { transmission: app.transmission } : {}),
+          ...(app.ior !== undefined ? { ior: app.ior } : {}),
+          ...(app.film !== undefined ? { film: app.film } : {}),
           ...(app.finish && preset ? {
             finish: {
               kind: app.finish,

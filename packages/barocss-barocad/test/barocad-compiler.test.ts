@@ -12888,3 +12888,41 @@ test('Phase 2-C Sub-D primitives (cylinder/sphere/torus/tube + mirror + anchors)
   assert.equal(sVer.ok, true, `Sharp/reset subd verify failed: ${sVer.errors.join('; ')}`);
   assert.ok(sVer.roundTripVolRelErr !== null && sVer.roundTripVolRelErr <= 1e-6);
 });
+
+test('optical glass material keys (transmission, ior, film) compile into doc/paint_face metadata and round-trip losslessly', () => {
+  const src = [
+    'material lens_glass base="#1E4D5C" metalness=0.05 roughness=0.04 clearcoat=1 transmission=0.88 ior=1.52 film=0.65',
+    'box housing size=[40, 40, 12]',
+    'cylinder lens_elem r=12 h=6 at=[0, 0, 9] material=lens_glass',
+    'paint_face housing face=top material=lens_glass',
+  ].join('\n');
+  const c1 = compileBarocad(src);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (!c1.ok) return;
+  const lensApp = Object.values(c1.doc.render?.appearances ?? {}).find((a) => a.transmission !== undefined);
+  assert.ok(lensApp, 'expected doc appearance with transmission');
+  assert.equal(lensApp?.transmission, 0.88);
+  assert.equal(lensApp?.ior, 1.52);
+  assert.equal(lensApp?.film, 0.65);
+  assert.equal(lensApp?.clearcoat, 1);
+
+  const bodyApp = Object.values(c1.render?.bodyAppearances ?? {}).find((a) => a.transmission !== undefined);
+  assert.equal(bodyApp?.transmission, 0.88);
+  assert.equal(bodyApp?.ior, 1.52);
+  assert.equal(bodyApp?.film, 0.65);
+
+  const faceDefRaw = c1.doc.render?.materials?.['barocad:faceMatDef:lens_glass'];
+  assert.ok(faceDefRaw, 'expected barocad:faceMatDef:lens_glass');
+  const faceDef = JSON.parse(faceDefRaw);
+  assert.equal(faceDef.transmission, 0.88);
+  assert.equal(faceDef.ior, 1.52);
+  assert.equal(faceDef.film, 0.65);
+
+  const dsl = decompileStudioDocToBarocad(c1.doc);
+  assert.match(dsl, /\btransmission=0\.88\b/);
+  assert.match(dsl, /\bior=1\.52\b/);
+  assert.match(dsl, /\bfilm=0\.65\b/);
+  const vr = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vr.ok, true, vr.errors.join('; '));
+  assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-12);
+});

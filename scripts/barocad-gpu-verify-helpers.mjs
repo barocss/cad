@@ -39,6 +39,28 @@ export const ALLOWED_VIEWS = Object.freeze(['iso', 'front', 'right', 'top', 'bac
 export const DEFAULT_VIEWS = Object.freeze(['iso', 'front', 'right', 'top']);
 export const DEFAULT_SIZE = Object.freeze({ width: 800, height: 600 });
 export const MIN_NON_BACKGROUND_RATIO = 0.01;
+export const DEFAULT_PT_SAMPLES = 32;
+export const DEFAULT_AO_STRENGTH = 0.55;
+
+export function parsePtSamples(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) throw new Error(`Invalid --pt-samples "${raw}". Expected integer between 1 and 512.`);
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 512) {
+    throw new Error(`Invalid --pt-samples "${raw}". Expected integer between 1 and 512.`);
+  }
+  return n;
+}
+
+export function parseAoStrength(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) throw new Error(`Invalid --ao-strength "${raw}". Expected finite number between 0 and 2.`);
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < 0 || n > 2) {
+    throw new Error(`Invalid --ao-strength "${raw}". Expected finite number between 0 and 2.`);
+  }
+  return n;
+}
 
 export const DEFAULT_PALETTE = Object.freeze([
   '#94a3b8',
@@ -78,6 +100,10 @@ export const USAGE = [
   '  --video-fps <N>                Assembly video framerate, 1..60 (default: 24)',
   '  --video-duration <s>           Assembly video duration in seconds, 0.5..60 (default: 6)',
   '  --dof-aperture <n>             Optional aperture bokeh DoF strength, 0..2 (default: 0)',
+  '  --path-trace                   Render via WebGPU hardware path-tracer (À-Trous denoised)',
+  '  --pt-samples <N>               Path-trace sample count, 1..512 (default: 32)',
+  '  --ao-strength <n>              GTAO crevice shadow strength, 0..2 (default: 0.55 in product)',
+  '  --no-ao                        Disable GTAO ambient occlusion',
   '  --skip-clearance               Skip static pairwise assembly clearance checks',
   '  --json                         Emit only structured JSON report to stdout',
   '  -h, --help                     Show this help message',
@@ -135,6 +161,9 @@ export function parseCliArgs(argv) {
     videoFps: DEFAULT_VIDEO_FPS,
     videoDuration: DEFAULT_VIDEO_DURATION,
     dofAperture: DEFAULT_DOF_APERTURE,
+    pathTrace: false,
+    ptSamples: DEFAULT_PT_SAMPLES,
+    aoStrength: undefined,
     skipClearance: false,
     json: false,
     help: false,
@@ -145,7 +174,21 @@ export function parseCliArgs(argv) {
     if (token === '--help' || token === '-h') { args.help = true; return args; }
     if (token === '--json') { args.json = true; continue; }
     if (token === '--motion') { args.motion = true; continue; }
+    if (token === '--path-trace') { args.pathTrace = true; continue; }
+    if (token === '--no-ao') { args.aoStrength = 0; continue; }
     if (token === '--skip-clearance') { args.skipClearance = true; continue; }
+    if (token === '--pt-samples') {
+      const val = argv[++i];
+      if (val === undefined || val === '' || /^-[a-z-]/i.test(val)) throw new Error('Missing value for --pt-samples.');
+      args.ptSamples = parsePtSamples(val);
+      continue;
+    }
+    if (token === '--ao-strength') {
+      const val = argv[++i];
+      if (val === undefined || val === '' || /^-[a-z-]/i.test(val)) throw new Error('Missing value for --ao-strength.');
+      args.aoStrength = parseAoStrength(val);
+      continue;
+    }
     if (token === '--motion-frames') {
       const val = argv[++i];
       if (!val || val.startsWith('-')) throw new Error('Missing value for --motion-frames.');
@@ -220,6 +263,12 @@ export function parseCliArgs(argv) {
   if (!args.input) throw new Error('Missing required <input.barocad> path.');
   if (args.assembleVideo && args.backend === 'cpu') {
     throw new Error('--assemble-video requires WebGPU and cannot be combined with --backend cpu.');
+  }
+  if (args.pathTrace && args.backend === 'cpu') {
+    throw new Error('--path-trace requires WebGPU and cannot be combined with --backend cpu.');
+  }
+  if (args.pathTrace && args.assembleVideo) {
+    throw new Error('--path-trace cannot be combined with --assemble-video.');
   }
   return args;
 }
@@ -395,6 +444,9 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     const roughness = app?.roughness ?? compiled.render?.roughness ?? 0.34;
     const opacity = app?.opacity ?? 1;
     const clearcoat = app?.clearcoat ?? 0;
+    const transmission = docApp?.transmission ?? app?.transmission;
+    const ior = docApp?.ior ?? app?.ior;
+    const film = docApp?.film ?? app?.film;
     const finish = docApp?.finish ?? (
       app?.finish && app.finish !== 'none'
         ? (app.finishScale !== undefined || app.finishStrength !== undefined || app.finishAxis !== undefined
@@ -421,6 +473,9 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       roughness,
       opacity,
       clearcoat,
+      ...(typeof transmission === 'number' && Number.isFinite(transmission) ? { transmission } : {}),
+      ...(typeof ior === 'number' && Number.isFinite(ior) ? { ior } : {}),
+      ...(typeof film === 'number' && Number.isFinite(film) ? { film } : {}),
       ...(finish ? { finish } : {}),
     };
   });

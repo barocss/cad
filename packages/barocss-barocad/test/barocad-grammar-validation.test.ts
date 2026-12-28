@@ -2636,3 +2636,26 @@ test('Phase 2-C Sub-D primitives and cage sculpting validation refusals and prom
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
 });
+
+test('optical glass material keys (transmission, ior, film) reject out-of-range and non-finite values', () => {
+  const cases: [string, RegExp][] = [
+    ['material g base="#224455" transmission=-0.1\nbox b size=[10,10,10] material=g', /transmission/i],
+    ['material g base="#224455" transmission=1.1\nbox b size=[10,10,10] material=g', /transmission/i],
+    ['material g base="#224455" ior=0.9\nbox b size=[10,10,10] material=g', /ior/i],
+    ['material g base="#224455" ior=3.1\nbox b size=[10,10,10] material=g', /ior/i],
+    ['material g base="#224455" film=-0.05\nbox b size=[10,10,10] material=g', /film/i],
+    ['material g base="#224455" film=1.2\nbox b size=[10,10,10] material=g', /film/i],
+    ['material g base="#224455" transmission=1/0\nbox b size=[10,10,10] material=g', /division by zero|transmission/i],
+    ['material g base="#224455" ior=1/0\nbox b size=[10,10,10] material=g', /division by zero|ior/i],
+    ['material g base="#224455" film=0/0\nbox b size=[10,10,10] material=g', /division by zero|film/i],
+  ];
+  for (const [src, pattern] of cases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected failure for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), pattern, `unexpected error for:\n${src}`);
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('transmission=0..1'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('ior=1..3'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('film=0..1'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+});

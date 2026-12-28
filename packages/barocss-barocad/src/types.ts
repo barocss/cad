@@ -54,6 +54,9 @@ export interface BarocadMaterialDef {
   readonly finishScale?: number;
   readonly finishStrength?: number;
   readonly finishAxis?: readonly [number, number, number];
+  readonly transmission?: number;
+  readonly ior?: number;
+  readonly film?: number;
 }
 
 /** Compatibility alias for `BarocadMaterialDef`. */
@@ -100,6 +103,9 @@ export interface BarocadBodyAppearanceSpec {
   readonly finishScale?: number;
   readonly finishStrength?: number;
   readonly finishAxis?: readonly [number, number, number];
+  readonly transmission?: number;
+  readonly ior?: number;
+  readonly film?: number;
 }
 
 export interface BarocadRenderSpec {

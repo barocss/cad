@@ -147,7 +147,7 @@ async function loadGpuViewerBundle() {
   return cachedViewerBundlePromise;
 }
 
-async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
+async function renderWithWebGpu(scenePayload, views, width, height, outDir, renderOpts = {}) {
   const chromePath = findChromeBinary();
   if (!chromePath) {
     throw new Error('Chrome/Chromium binary not found for WebGPU rendering.');
@@ -159,7 +159,9 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
 
   const viewerBundle = await loadGpuViewerBundle();
   const html = buildHarnessHtml(width, height, scenePayload.studio.background);
-  const rigConfig = buildViewerRigConfig(scenePayload.studio);
+  const rigConfig = buildViewerRigConfig(scenePayload.studio, {
+    ...(renderOpts.aoStrength !== undefined ? { aoStrength: renderOpts.aoStrength } : {}),
+  });
   const sceneJson = Buffer.from(JSON.stringify({ ...scenePayload, rig: rigConfig }), 'utf8');
   const bgRgb = hexToRgb(scenePayload.studio.background);
 
@@ -240,8 +242,12 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
         renderStyle: studio.renderStyle,
       });
 
-      const envTex = isProduct ? null : viewer.createTexture(studioEnvironment(studio.envPreset, 512), { srgb: true, mipmaps: true });
-      viewer.environment = envTex ? { ...sceneData.rig.environment, map: envTex } : sceneData.rig.environment;
+      const usePathTrace = Boolean(opts.pathTrace);
+      const envTex = (isProduct && !usePathTrace) ? null : viewer.createTexture(studioEnvironment(studio.envPreset, 512), { srgb: true, mipmaps: true });
+      const baseEnv = envTex ? { ...sceneData.rig.environment, map: envTex } : sceneData.rig.environment;
+      viewer.environment = usePathTrace
+        ? { ...baseEnv, toneMapping: 'agx', exposure: isProduct ? 1.05 : baseEnv.exposure, intensity: isProduct ? 1.15 : 1.0 }
+        : baseEnv;
       viewer.lights = sceneData.rig.lights;
       viewer.grid = { visible: false };
 
@@ -258,6 +264,9 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
               roughness: body.roughness,
               opacity: body.opacity,
               ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: 0.08 } : {}),
+              ...(body.transmission > 0 ? { transmission: body.transmission } : {}),
+              ...(body.ior !== undefined ? { ior: body.ior } : {}),
+              ...(body.film > 0 ? { film: body.film } : {}),
               ...(body.finish && body.finish !== 'none'
                 ? typeof body.finish === 'object' && typeof body.finish.kind === 'string'
                   ? { finish: body.finish }
@@ -283,7 +292,19 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
         viewer.dispose();
         throw new Error('Scene has empty bounds.');
       }
-      if (sceneData.rig.shadowCatcher) {
+      const diag = Math.max(1e-3, Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2]));
+      if (isProduct && !usePathTrace && viewer.environment.ambientOcclusion) {
+        const aoRadius = Math.max(0.5, Math.min(24, diag * 0.045));
+        viewer.environment = { ...viewer.environment, ambientOcclusion: { ...viewer.environment.ambientOcclusion, radius: aoRadius } };
+      }
+      if (usePathTrace && isProduct) {
+        const cx = 0.5 * (bounds.min[0] + bounds.max[0]), cy = 0.5 * (bounds.min[1] + bounds.max[1]);
+        const span = diag * 18, z = bounds.min[2] - 0.02;
+        viewer.add(
+          { positions: new Float64Array([cx - span, cy - span, z, cx + span, cy - span, z, cx + span, cy + span, z, cx - span, cy + span, z]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) },
+          { material: { color: '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false },
+        );
+      } else if (sceneData.rig.shadowCatcher) {
         const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);
         viewer.add(catcher.geometry, catcher.options);
       }
@@ -350,15 +371,27 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
         const fill = view.projection === 'perspective' ? 0.84 : 0.78;
         fitBoxToCamera(viewer.camera, bounds, unitDir, view.up, aspect, fill);
 
-        for (let f = 0; f < 3; f++) {
+        let img;
+        if (usePathTrace) {
+          const session = await viewer.createPathTrace({ width: opts.width, height: opts.height, bounces: 6 });
+          try {
+            let rem = opts.ptSamples;
+            while (rem > 0) {
+              const batch = Math.min(64, rem);
+              await session.sample(batch);
+              rem -= batch;
+            }
+            const ptImg = await session.capture(true);
+            img = new Uint8ClampedArray(ptImg.data.buffer, ptImg.data.byteOffset, ptImg.data.byteLength);
+            sctx.putImageData(new ImageData(img, ptImg.width, ptImg.height), 0, 0);
+          } finally { session.dispose(); }
+        } else {
+          for (let f = 0; f < 3; f++) { viewer.render(); await new Promise((r) => requestAnimationFrame(r)); }
           viewer.render();
-          await new Promise((r) => requestAnimationFrame(r));
+          sctx.clearRect(0, 0, opts.width, opts.height);
+          sctx.drawImage(canvas, 0, 0, opts.width, opts.height);
+          img = sctx.getImageData(0, 0, opts.width, opts.height).data;
         }
-        // Final synchronous draw immediately before 2D canvas readback so WebGPU swapchain image is live.
-        viewer.render();
-        sctx.clearRect(0, 0, opts.width, opts.height);
-        sctx.drawImage(canvas, 0, 0, opts.width, opts.height);
-        const img = sctx.getImageData(0, 0, opts.width, opts.height).data;
         let nonBg = 0;
         const totalPx = opts.width * opts.height;
         for (let i = 0; i < totalPx * 4; i += 4) {
@@ -419,6 +452,8 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
       width,
       height,
       bgRgb,
+      pathTrace: Boolean(renderOpts.pathTrace),
+      ptSamples: renderOpts.ptSamples ?? 32,
       views: views.map((name) => ({ name, ...VIEW_SPECS[name] })),
     });
 
@@ -649,9 +684,13 @@ export async function verifyAndRenderBarocad(options) {
     } else {
       const scenePayload = buildScenePayload(compiled, bodies, renderStyle);
       try {
-        renderResult = await renderWithWebGpu(scenePayload, options.views, options.width, options.height, outDir);
+        renderResult = await renderWithWebGpu(scenePayload, options.views, options.width, options.height, outDir, {
+          pathTrace: Boolean(options.pathTrace),
+          ptSamples: options.ptSamples,
+          aoStrength: options.aoStrength,
+        });
       } catch (err) {
-        if (err instanceof ExplicitOverrideError || options.backend === 'webgpu') {
+        if (err instanceof ExplicitOverrideError || options.backend === 'webgpu' || options.pathTrace) {
           throw err;
         }
         const reason = err instanceof Error ? err.message : String(err);
@@ -741,6 +780,8 @@ export async function verifyAndRenderBarocad(options) {
     backend: assemblyVideo?.backend ?? renderResult?.backend ?? 'none',
     cpuMode: renderResult?.backend === 'cpu-fallback' ? (renderResult.cpuMode ?? cpuMode) : cpuMode,
     renderStyle,
+    pathTrace: Boolean(options.pathTrace),
+    ...(options.pathTrace ? { ptSamples: options.ptSamples ?? 32 } : {}),
     fallbackReason: renderResult?.fallbackReason ?? null,
     adapterInfo: assemblyVideo?.adapterInfo ?? renderResult?.adapterInfo ?? null,
     compileMs,
