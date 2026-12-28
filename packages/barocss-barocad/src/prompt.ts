@@ -6,7 +6,7 @@ Organize multi-part models with \`part <name>:\` blocks and instantiate repeated
 
 BaroCAD v10 DSL Grammar:
   param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"] | let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
-  material <name> base="#hex" [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"] [finish=none|carbon_weave|brushed_metal|cast_grain|knurled] [finish_scale=<num>] [finish_strength=0..1]
+  material <name> base="#hex" [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"] [finish=none|carbon_weave|brushed_metal|cast_grain|knurled|leather_grain] [finish_scale=<num>] [finish_strength=0..1]
   render:
     look dark-rim | studio-white | matte-black | warm-hero | cad-clay
     exposure <0.3..2.5> | rim <0..3> | roughness <0.02..1> | background "#hex" | fov <10..120> | ground_shadow true|false

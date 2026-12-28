@@ -41,7 +41,7 @@ import {
 export { clipBox };
 import { createViewerPipelines } from './viewer-pipelines.js';
 import { ensureEnvLighting, generateTextureMips, runEnvPass } from './viewer-env.js';
-import { drawBloomChain, drawFocusPass, ensureBloomChain, isFocusEnabled, releaseBloomChain } from './viewer-post.js';
+import { drawBloomChain, drawFocusPass, ensureBloomChain, isApertureFocusEnabled, isFocusEnabled, releaseBloomChain } from './viewer-post.js';
 import {
   allocatePickTargets, capRayHit, destroyPickTargets, instanceTransformOf, meshRayHit, pickLineInScene, pickPointInScene, pointIsHidden, raycastScene, scalarHitOf,
   type PickingContext, type ViewerPickTargets,
@@ -1615,7 +1615,7 @@ export class Viewer {
     const env = this.environment.map instanceof ImageTexture && !this.environment.map.disposed ? this.environment.map : null;
     if (env !== this.boundEnv || (env && !env.gpu)) this.bindFrames();
     this.writeUniforms(vp, shadows, width, height);
-    packOutput(this.environment, outlines, this.outlineWidth * this.pixelRatio, this.background, this.occlusionFrame(aspect, height), outlineArea, outputBlock, this.contactFrame(aspect), this.focusEnabled() ? { inverseProjection: invert(this.camera.projectionMatrix(aspect)), pixelRatio: this.pixelRatio } : null);
+    packOutput(this.environment, outlines, this.outlineWidth * this.pixelRatio, this.background, this.occlusionFrame(aspect, height), outlineArea, outputBlock, this.contactFrame(aspect), (this.focusEnabled() || isApertureFocusEnabled(this.environment)) ? { inverseProjection: invert(this.camera.projectionMatrix(aspect)), pixelRatio: this.pixelRatio } : null);
     this.device.queue.writeBuffer(this.outputBuffer, 0, outputBytes);
     const targets = this.ensureTargets(width, height), out = output ?? this.context.getCurrentTexture(), sceneView = targets.views.scene;
     const enc = this.device.createCommandEncoder();
@@ -1801,7 +1801,7 @@ export class Viewer {
     for (const session of this.pathTraces) if (session.running) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Manual finite clipping cannot run with an active path trace');
     const env = this.environment;
     if (this.grid.visible || (env.ambientOcclusion && (env.ambientOcclusion.strength ?? 1) > 0)
-      || (env.contactShadows && (env.contactShadows.strength ?? 0.6) > 0) || this.focusEnabled()) {
+      || (env.contactShadows && (env.contactShadows.strength ?? 0.6) > 0) || this.focusEnabled() || isApertureFocusEnabled(env)) {
       throw new ViewerError('CLIP_INVALID', 'Manual finite clipping supports base raster and GPU picking; disable the grid and depth post effects');
     }
   }

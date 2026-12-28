@@ -10151,34 +10151,38 @@ material carbon base="#1f2329" metalness=0.18 roughness=0.32 clearcoat=0.65 fini
 material alu base="#c9cdd4" metalness=0.92 roughness=0.26 finish=brushed_metal
 material block base="#525866" metalness=0.65 roughness=0.55 finish=cast_grain
 material grip base="#2d333b" metalness=0.15 roughness=0.50 finish=knurled
+material leather base="#3a2a20" metalness=0.05 roughness=0.58 finish=leather_grain
 material plain base="#f2f4f8" metalness=0.05 roughness=0.24 clearcoat=0.75 finish=none
 
 box p_carbon size=[20, 20, 10] material=carbon
 box p_alu size=[20, 20, 10] at=[25, 0, 0] material=alu
 box p_block size=[20, 20, 10] at=[50, 0, 0] material=block
 box p_grip size=[20, 20, 10] at=[75, 0, 0] material=grip
-box p_plain size=[20, 20, 10] at=[100, 0, 0] material=plain
+box p_leather size=[20, 20, 10] at=[100, 0, 0] material=leather
+box p_plain size=[20, 20, 10] at=[125, 0, 0] material=plain
 `;
   const c1 = compileBarocad(src);
   assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
   if (!c1.ok) return;
   const bodyApps = Object.values(c1.render?.bodyAppearances ?? {});
-  assert.deepEqual(bodyApps.map((a) => a.finish ?? 'none').sort(), ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'none']);
+  assert.deepEqual(bodyApps.map((a) => a.finish ?? 'none').sort(), ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none']);
   const docApps = Object.values(c1.doc.render?.appearances ?? {});
-  assert.deepEqual(docApps.map((a) => a.finish?.kind ?? 'none').sort(), ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'none']);
+  assert.deepEqual(docApps.map((a) => a.finish?.kind ?? 'none').sort(), ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none']);
   assert.equal(docApps.find((a) => a.finish?.kind === 'carbon_weave')?.clearcoat, 0.65);
+  assert.deepEqual(docApps.find((a) => a.finish?.kind === 'leather_grain')?.finish, { kind: 'leather_grain', scale: 1.4, strength: 0.75 });
 
   const dsl = decompileStudioDocToBarocad(c1.doc);
   assert.match(dsl, /\bfinish=carbon_weave\b/);
   assert.match(dsl, /\bfinish=brushed_metal\b/);
   assert.match(dsl, /\bfinish=cast_grain\b/);
   assert.match(dsl, /\bfinish=knurled\b/);
+  assert.match(dsl, /\bfinish=leather_grain\b/);
   const c2 = compileBarocad(dsl);
   assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
   if (!c2.ok) return;
   assert.deepEqual(
     Object.values(c2.doc.render?.appearances ?? {}).map((a) => a.finish?.kind ?? 'none').sort(),
-    ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'none'],
+    ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none'],
   );
 
   const bad = compileBarocad(`material x base="#ffffff" finish=bogus_finish\nbox p size=[10, 10, 10] material=x`);
@@ -10215,6 +10219,21 @@ paint_face panel face=top material=carbon
   assert.equal(sc2.ok, true, sc2.ok ? '' : sc2.errors.join('; '));
   if (!sc2.ok) return;
   assert.deepEqual(Object.values(sc2.doc.render?.appearances ?? {})[0]?.finish, { kind: 'carbon_weave', scale: 14, strength: 0.85 });
+
+  // leather_grain with custom finish_scale & finish_strength round-trips cleanly.
+  const lg1 = compileBarocad(`
+material grip_leather base="#2b211b" metalness=0.04 roughness=0.62 finish=leather_grain finish_scale=2.2 finish_strength=0.9
+box grip size=[40, 24, 16] material=grip_leather
+`);
+  assert.equal(lg1.ok, true, lg1.ok ? '' : lg1.errors.join('; '));
+  if (!lg1.ok) return;
+  assert.deepEqual(Object.values(lg1.doc.render?.appearances ?? {})[0]?.finish, { kind: 'leather_grain', scale: 2.2, strength: 0.9 });
+  const lgDsl = decompileStudioDocToBarocad(lg1.doc);
+  assert.match(lgDsl, /\bfinish=leather_grain finish_scale=2\.2 finish_strength=0\.9\b/);
+  const lg2 = compileBarocad(lgDsl);
+  assert.equal(lg2.ok, true, lg2.ok ? '' : lg2.errors.join('; '));
+  if (!lg2.ok) return;
+  assert.deepEqual(Object.values(lg2.doc.render?.appearances ?? {})[0]?.finish, { kind: 'leather_grain', scale: 2.2, strength: 0.9 });
 
   // Invalid finish_scale / finish_strength refusals.
   for (const [badMat, pattern] of [

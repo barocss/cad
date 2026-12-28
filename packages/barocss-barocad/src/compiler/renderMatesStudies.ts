@@ -69,6 +69,7 @@ const FINISH_PRESET_DEFAULTS: Readonly<Record<string, { scale: number; strength:
   brushed_metal: { scale: 0.32, strength: 0.72 },
   cast_grain: { scale: 0.9, strength: 0.68 },
   knurled: { scale: 1.7, strength: 0.85 },
+  leather_grain: { scale: 1.4, strength: 0.75 },
   cast: { scale: 0.6, strength: 0.7 },
   'sand-cast': { scale: 1.2, strength: 0.8 },
   machined: { scale: 0.4, strength: 0.6 },

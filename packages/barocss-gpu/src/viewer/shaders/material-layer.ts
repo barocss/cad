@@ -38,7 +38,8 @@ fn fbm(q: vec3f, octaves: i32, fp: f32) -> f32 {
 fn crossAxis(a: vec3f) -> vec3f { return normalize(select(cross(a, vec3f(1.0, 0.0, 0.0)), cross(a, vec3f(0.0, 1.0, 0.0)), abs(a.x) > 0.7)); }
 /** Triplanar blend weights from local surface normal (sharpened to prevent ghosting across corners). */
 fn triplanarWeights(nl: vec3f) -> vec3f {
-  let w = pow(abs(nl), vec3f(6.0));
+  let nl2 = nl * nl;
+  let w = nl2 * nl2 * nl2;
   return w / max(w.x + w.y + w.z, 1e-6);
 }
 /** 2×2 twill woven carbon fiber cell sampled on a 2D plane.
@@ -103,6 +104,52 @@ fn triplanarKnurl(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
   let d = knurlPlane(q.yz) * w.x + knurlPlane(q.xz) * w.y + knurlPlane(q.xy) * w.z;
   return mix(0.5, d, band(1.0, fp));
 }
+fn hash2v(p: vec2i) -> vec2f {
+  let h = bitcast<vec2u>(p) * vec2u(1597334673u, 3812015801u);
+  let kx = (h.x ^ h.y) * 2798796415u;
+  let ky = ((h.x * 3812015801u) ^ (h.y * 1597334673u)) * 1597334673u;
+  return vec2f(f32(kx >> 8u), f32(ky >> 8u)) / 16777216.0;
+}
+/** 2D Voronoi pebbled leatherette plane: returns (height 0..1, creviceMask 0..1). */
+fn leatherPlane(uv: vec2f, fp: f32) -> vec2f {
+  let cell = vec2i(floor(uv));
+  let f = fract(uv);
+  var d1 = 8.0;
+  var d2 = 8.0;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let o = vec2i(dx, dy);
+      let pt = vec2f(o) + (0.15 + 0.70 * hash2v(cell + o));
+      let r = pt - f;
+      let d = dot(r, r);
+      if (d < d1) {
+        d2 = d1;
+        d1 = d;
+      } else if (d < d2) {
+        d2 = d;
+      }
+    }
+  }
+  let r1 = sqrt(max(d1, 0.0));
+  let r2 = sqrt(max(d2, 0.0));
+  let crevice = smoothstep(0.0, 0.22, r2 - r1);
+  let dome = sqrt(clamp(1.0 - r1 * r1 * 2.1, 0.0, 1.0));
+  let micro = 1.0 + (vnoise(vec3f(uv * 5.2, 3.7)) - 0.5) * 0.14 * band(4.0, fp);
+  let h = clamp(dome * (0.28 + 0.72 * crevice) * micro, 0.0, 1.0);
+  let bf = band(1.0, fp);
+  return vec2f(mix(0.55, h, bf), mix(0.65, crevice, bf));
+}
+/** Seamless triplanar pebbled leatherette grain (zero pole NaNs, zero UV seams). */
+fn triplanarLeather(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
+  let q = p / s;
+  let w = triplanarWeights(nl);
+  var acc = vec2f(0.0);
+  var ws = 0.0;
+  if (w.x > 1e-3) { acc += leatherPlane(q.yz, fp) * w.x; ws += w.x; }
+  if (w.y > 1e-3) { acc += leatherPlane(q.xz, fp) * w.y; ws += w.y; }
+  if (w.z > 1e-3) { acc += leatherPlane(q.xy, fp) * w.z; ws += w.z; }
+  return acc / max(ws, 1e-6);
+}
 /** The finish's relief at a point of the mesh's frame (nl its normal there), in units of its scale (0–1 about); fp the
  *  pixel's footprint in the same units. */
 fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -> f32 {
@@ -125,6 +172,7 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     case 8u: { return triplanarCarbon(p, nl, s, fp).x; }
     case 9u: { return triplanarBrushed(p, nl, s, fp); }
     case 10u: { return triplanarCastGrain(p, nl, s, fp); }
+    case 11u: { return triplanarLeather(p, nl, s, fp).x; }
     default: { return 0.0; }
   }
 }
@@ -141,6 +189,7 @@ fn finishLook(kind: u32) -> vec3f {
     case 8u: { return vec3f(0.52, 0.04, 0.65); }
     case 9u: { return vec3f(0.62, 0.06, 0.72); }
     case 10u: { return vec3f(0.88, 0.14, 0.0); }
+    case 11u: { return vec3f(0.95, 0.08, 0.0); }
     default: { return vec3f(0.0); }
   }
 }
@@ -163,7 +212,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   let nl = normalize(transpose(r) * n);
   let h0 = relief(kind, local, nl, a, o, s, fp);
   if (fade > 0.0) {
-    let e = select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u);
+    let e = select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u);
     let g = vec3f(relief(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp) - h0) / (e / s);
     let gt = g - dot(g, nl) * nl;
     layer.n = normalize(r * normalize(nl - look.x * k * fade * gt));
@@ -190,6 +239,10 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   } else if (kind == 10u) {
     layer.albedoScale = mix(1.0, mix(0.91, 1.06, h0), fade * k);
     layer.rough = clamp(rough0 + (0.10 + (0.5 - h0) * 0.12) * k + (1.0 - fade) * 0.07 * k, 0.04, 1.0);
+  } else if (kind == 11u) {
+    let leath = triplanarLeather(local, nl, s, fp);
+    layer.albedoScale = mix(1.0, mix(0.86, 1.06, clamp(leath.x * 0.55 + leath.y * 0.45, 0.0, 1.0)), fade * k);
+    layer.rough = clamp(rough0 + mix(0.16, -0.06, leath.x) * k + (1.0 - fade) * 0.08 * k, 0.04, 1.0);
   } else if (kind == 6u) {
     layer.albedoScale = mix(1.0, mix(0.78, 1.10, h0), fade * k);
     layer.rough = clamp(rough0 + (0.04 + (1.0 - h0) * 0.14) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
