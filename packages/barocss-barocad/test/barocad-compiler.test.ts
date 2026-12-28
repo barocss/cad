@@ -11878,4 +11878,51 @@ test('#5733 and #5721: separate pattern mirror preserves all bodies/appearances 
   assert.equal(csm.ok, true, csm.errors.join('; '));
   assert.equal(csm.bodyCount, 8);
   assert.ok((csm.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // R2 critic edge case: part + curve_body_pattern result=separate + mirror keep=true + place at/rot
+  for (const [label, modeExpr, expBodies] of [
+    ['count', 'count=3', 6],
+    ['spacing', 'spacing=15', 8],
+  ] as const) {
+    const partCbpRotSrc = [
+      'material bare_steel base="#cbd5e1" metalness=0.92 roughness=0.20',
+      'part clip_row:',
+      '  box lug size=[4, 2, 2] at=[0, 10, 1]',
+      '  sketch rail on xy:',
+      '    path [[0, 10], [45, 10]]',
+      `  curve_body_pattern lug path=rail ${modeExpr} result=separate as clips_l`,
+      '  transform clips_l material=bare_steel',
+      '  mirror clips_r from clips_l across xz material=bare_steel',
+      'place clip_row as row at=[20, 30, 10] rot=[15, 20, 30]',
+    ].join('\n');
+    const ver = verifyBarocadScript(partCbpRotSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(ver.ok, true, `${label}: ${ver.errors.join('; ')}`);
+    assert.equal(ver.bodyCount, expBodies, label);
+    assert.ok((ver.roundTripVolRelErr ?? 1) <= 1e-6, label);
+    const c1 = compileBarocad(partCbpRotSrc);
+    assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+    if (c1.ok) {
+      const apps1 = Object.keys(c1.doc.render?.appearances ?? {}).length;
+      assert.equal(apps1, expBodies, `${label} apps1`);
+      const dsl = decompileStudioDocToBarocad(c1.doc);
+      assert.doesNotMatch(dsl, /keep=false/, label);
+      const c2 = compileBarocad(dsl);
+      assert.equal(c2.ok, true, c2.ok ? '' : `${label}: ${c2.errors.join('; ')}\n---\n${dsl}`);
+      if (c2.ok) {
+        assert.equal(Object.keys(c2.doc.bodies ?? {}).length, expBodies, `${label} bodies2`);
+        assert.equal(Object.keys(c2.doc.render?.appearances ?? {}).length, apps1, `${label} apps2`);
+        const sortBodies = (bs: typeof c1.evalResult.bodies) =>
+          [...bs].sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0] || a.mesh.bounds.min[1] - b.mesh.bounds.min[1] || a.mesh.bounds.min[2] - b.mesh.bounds.min[2]);
+        const b1s = sortBodies(c1.evalResult!.bodies);
+        const b2s = sortBodies(c2.evalResult!.bodies);
+        assert.equal(b1s.length, b2s.length, label);
+        for (let k = 0; k < b1s.length; k++) {
+          for (let a = 0; a < 3; a++) {
+            assert.ok(Math.abs(b1s[k].mesh.bounds.min[a] - b2s[k].mesh.bounds.min[a]) <= 1e-4, `${label} b${k} min[${a}]`);
+            assert.ok(Math.abs(b1s[k].mesh.bounds.max[a] - b2s[k].mesh.bounds.max[a]) <= 1e-4, `${label} b${k} max[${a}]`);
+          }
+        }
+      }
+    }
+  }
 });

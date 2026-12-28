@@ -943,8 +943,9 @@ export function decompileStudioDocToBarocad(
     }
   }
 
-  // Flush any deferred frame transforms whose children did not emit inside the main loop.
+  // Flush any deferred frame and mirrored-pattern transforms whose children did not emit inside the main loop.
   flushDeferredFrameTransforms(frameState, lines);
+  tf.flushDeferredPatternTransforms(lines);
 
   // 4b. Face-level colors / materials (Wave 6E)
   emitDecompiledFacePaints(doc, bodyIdOfNode, lines, options?._forcedFaceMaterialsByKey);
