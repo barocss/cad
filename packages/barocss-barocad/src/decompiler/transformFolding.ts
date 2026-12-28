@@ -361,6 +361,7 @@ export interface DecompileTransformContext {
   readonly partPrefixToBodyIds: Map<string, string[]>;
   readonly threadOpByBoolNodeIdx: ReadonlyMap<number, DecompiledThreadOpSpec>;
   readonly mirroredCloneOrigin: ReadonlyMap<number, number>;
+  readonly mirroredCloneSources: ReadonlySet<number>;
   readonly flushDeferredPatternTransforms: (lines: string[]) => void;
   foldTransformChain(startIdx: number): {
     terminalIdx: number;
@@ -740,6 +741,7 @@ export function createDecompileTransformContext(
     partPrefixToBodyIds,
     threadOpByBoolNodeIdx,
     mirroredCloneOrigin,
+    mirroredCloneSources,
     flushDeferredPatternTransforms,
     foldTransformChain,
     peekTransformChain,

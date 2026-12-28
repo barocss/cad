@@ -12041,6 +12041,35 @@ test('Engine Deepening Track C (C1-C5): cable_grommet centroid default, chamfere
     }
   }
 
+  // C3C_part_placed_keep_true: placed+rotated part with circular separate=true + mirror keep=true defers pattern transform
+  const c3cSrc = [
+    'material steel base="#94a3b8" metalness=0.85 roughness=0.25',
+    'part grp:',
+    '  cylinder seed r=3 h=8 at=[15, 10, 5]',
+    '  pattern p from seed circular count=4 axis=z angle=360 center=[0, 10, 0] separate=true material=steel',
+    '  mirror p_m from p across xz material=steel',
+    'place grp as g1 at=[20, 30, 10] rot=[15, 20, 30]',
+  ].join('\n');
+  const c3c1 = compileBarocad(c3cSrc);
+  assert.equal(c3c1.ok, true, c3c1.ok ? '' : `C3C: ${c3c1.errors.join('; ')}`);
+  if (c3c1.ok) {
+    assert.equal(Object.keys(c3c1.doc.bodies ?? {}).length, 8, 'C3C bodies1');
+    assert.equal(Object.keys(c3c1.doc.render?.appearances ?? {}).length, 8, 'C3C apps1');
+    const c3cV = verifyBarocadScript(c3cSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(c3cV.ok, true, `C3C verify: ${c3cV.errors.join('; ')}`);
+    assert.equal(c3cV.bodyCount, 8, 'C3C bodyCount');
+    assert.ok((c3cV.roundTripVolRelErr ?? 1) <= 1e-6, `C3C rtErr=${c3cV.roundTripVolRelErr}`);
+    const dsl = decompileStudioDocToBarocad(c3c1.doc);
+    assert.doesNotMatch(dsl, /keep=false/, `C3C unexpected keep=false:\n${dsl}`);
+    const c3c2 = compileBarocad(dsl);
+    assert.equal(c3c2.ok, true, c3c2.ok ? '' : `C3C rt: ${c3c2.errors.join('; ')}\n---\n${dsl}`);
+    if (c3c2.ok) {
+      assert.equal(Object.keys(c3c2.doc.bodies ?? {}).length, 8, 'C3C bodies2');
+      assert.equal(Object.keys(c3c2.doc.render?.appearances ?? {}).length, 8, 'C3C apps2');
+    }
+    assert.ok(maxBboxDiff(c3cSrc) <= 1e-4, 'C3C bbErr <= 1e-4');
+  }
+
   // C4: flex_pipe with sag=4 inside rotated subassembly (rot=[10, 20, 30]) preserves world bbox <= 1e-5 mm
   const rotFlexSrc = [
     'part harness:',

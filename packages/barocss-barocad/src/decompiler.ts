@@ -917,7 +917,8 @@ export function decompileStudioDocToBarocad(
     if (node.kind === 'linear-pattern') {
       const parentId = bodyIdOfNode.get(node.parent.node);
       if (!parentId) continue;
-      const { terminalIdx, rot, at } = tf.foldTransformChain(i);
+      const deferTf = tf.mirroredCloneSources.has(i);
+      const { terminalIdx, rot, at } = deferTf ? { terminalIdx: tf.peekTransformChain(i).terminalIdx, rot: [0, 0, 0] as [number, number, number], at: [0, 0, 0] as [number, number, number] } : tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
@@ -931,14 +932,16 @@ export function decompileStudioDocToBarocad(
             : [0, 0, 1];
       const step: [number, number, number] = [dir[0] * spacing, dir[1] * spacing, dir[2] * spacing];
       const sepArg = node.result === 'separate' ? ' separate=true' : '';
-      lines.push(`pattern ${id} from ${parentId} linear count=${node.count} step=${fmtVec3(step)}${sepArg}${transformSuffix(rot, at)}${suffix}`);
+      lines.push(`pattern ${id} from ${parentId} linear count=${node.count} step=${fmtVec3(step)}${sepArg}${deferTf ? '' : `${transformSuffix(rot, at)}${suffix}`}`);
+      if (deferTf) tf.emitTrailingTransformIfNeeded(id, i, lines);
       continue;
     }
 
     if (node.kind === 'circular-pattern') {
       const parentId = bodyIdOfNode.get(node.parent.node);
       if (!parentId) continue;
-      const { terminalIdx, rot, at } = tf.foldTransformChain(i);
+      const deferTf = tf.mirroredCloneSources.has(i);
+      const { terminalIdx, rot, at } = deferTf ? { terminalIdx: tf.peekTransformChain(i).terminalIdx, rot: [0, 0, 0] as [number, number, number], at: [0, 0, 0] as [number, number, number] } : tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
@@ -949,9 +952,8 @@ export function decompileStudioDocToBarocad(
         ? ` center=${fmtVec3([numDim(node.pivot[0], params), numDim(node.pivot[1], params), numDim(node.pivot[2], params)])}`
         : '';
       const sepArg = node.result === 'separate' ? ' separate=true' : '';
-      lines.push(
-        `pattern ${id} from ${parentId} circular count=${node.count} axis=${axis} angle=${fmtNum(span)}${centerArg}${sepArg}${transformSuffix(rot, at)}${suffix}`,
-      );
+      lines.push(`pattern ${id} from ${parentId} circular count=${node.count} axis=${axis} angle=${fmtNum(span)}${centerArg}${sepArg}${deferTf ? '' : `${transformSuffix(rot, at)}${suffix}`}`);
+      if (deferTf) tf.emitTrailingTransformIfNeeded(id, i, lines);
       continue;
     }
   }
