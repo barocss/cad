@@ -7,7 +7,7 @@ Organize multi-part models with \`part <name>:\` blocks and instantiate repeated
 
 Shape Selection Matrix:
 - L/U sheet bracket or bent enclosure -> sheet + flange + hole (never box+subtract L-hack).
-- Axisymmetric dome, drum, nozzle, tapered bellows, or housing -> revolve (radial coord >= 0; hollow uses r > 0).
+- Axisymmetric dome, drum, nozzle, tapered bellows, or housing -> bellows / revolve (radial coord >= 0; hollow uses r > 0).
 - Hollow or transparent tank/container with inner fluid/parts -> shell ... open=top + inner clearance/fillet.
 - 3D tubing, hoses, cables, or roll-bars -> pipe ... bend_r= / flex_pipe with anchor endpoints.
 - Structural frames or trusses -> frame / tslot + gusset / frame_base_plate.
@@ -74,6 +74,7 @@ BaroCAD v10 DSL Grammar:
   sphere <id> r=<e> [at=...] [color=...] [material=...]
   dome <id> r=<e> [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]
   arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  bellows <id> r_base=<e> r_tip=<e> ribs=<N> length=<e> [wall=<e>] [amplitude=<e>] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   strut <id> from=[x1,y1,z1]|<anchor> to=[x2,y2,z2]|<anchor> {r=<e> | size=[w,h]} [wall=<t>] [color=...] [material=...]

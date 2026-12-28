@@ -2896,3 +2896,37 @@ test('#5775 diagnostics classification and #5780 Shape Selection Matrix + 4 veri
     assert.equal(clearance.totalInterferenceVolumeMm3, 0);
   }
 });
+
+test('bellows rejects invalid radii, non-integer/out-of-range ribs, spin-axis crossing wall, bad axis, NaN, and unknown keys (#5777)', () => {
+  const badScripts = [
+    ['bellows b r_tip=16 ribs=4 length=52', /r_base/i],
+    ['bellows b r_base=28 ribs=4 length=52', /r_tip/i],
+    ['bellows b r_base=28 r_tip=16 length=52', /ribs/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4', /length/i],
+    ['bellows b r_base=0 r_tip=16 ribs=4 length=52', /r_base/i],
+    ['bellows b r_base=-5 r_tip=16 ribs=4 length=52', /r_base/i],
+    ['bellows b r_base=28 r_tip=0 ribs=4 length=52', /r_tip/i],
+    ['bellows b r_base=28 r_tip=16 ribs=0 length=52', /ribs/i],
+    ['bellows b r_base=28 r_tip=16 ribs=33 length=52', /ribs/i],
+    ['bellows b r_base=28 r_tip=16 ribs=1.5 length=52', /ribs/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=0', /length/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 wall=0', /wall/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 wall=16', /cross.*spin axis/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 wall=14 amplitude=2.5', /cross.*spin axis/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 wall=Infinity', /wall|Infinity|finite/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 amplitude=-1', /amplitude/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 amplitude=NaN', /amplitude|NaN|finite/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 amplitude=16', /cross.*spin axis/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 axis=w', /axis/i],
+    ['bellows b r_base=NaN r_tip=16 ribs=4 length=52', /r_base|NaN|finite/i],
+    ['bellows b r_base=28 r_tip=16 ribs=4 length=52 bogus=1', /unknown|bogus/i],
+  ] as const;
+  for (const [script, pattern] of badScripts) {
+    const res = compileBarocad(script);
+    assert.equal(res.ok, false, `expected failure for: ${script}`);
+    if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('bellows <id>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

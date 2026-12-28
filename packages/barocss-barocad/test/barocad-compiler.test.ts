@@ -13039,3 +13039,78 @@ engrave plate_b text="⏸⏹⏮⏭▲▼◀●" depth=0.35 size=4.0 face=top
   runStrictKernelBrepCheck('all-new-glyphs', allRest.doc, allRest.evalResult!.bodies, restErrs);
   assert.deepEqual(restErrs, [], restErrs.join('\n'));
 });
+
+test('bellows native tapered pleated primitive compiles solid/hollow across axes/anchors/rotations with exact round-trip (#5777)', () => {
+  // 1. Exact #5777 dust_boot example (hollow tapered pleated boot along Y) + solid along Z/X + anchor + 3D rotation
+  const src = `
+anchor mount at=[15, -10, 20]
+material boot_rubber base="#1f2937" metalness=0.05 roughness=0.78
+bellows dust_boot r_base=28 r_tip=16 ribs=4 length=52 wall=2 axis=y material=boot_rubber
+bellows solid_z r_base=20 r_tip=12 ribs=3 length=36 at=mount
+bellows tilted_x r_base=18 r_tip=18 ribs=5 length=40 wall=1.5 amplitude=2.5 axis=x at=[-40, 0, 5] rot=[25, -15, 40]
+`;
+  const c = compileBarocad(src);
+  assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+  if (!c.ok) return;
+  assert.equal(c.evalResult!.bodies.length, 3, 'each bellows must compile to 1 single watertight solid body');
+  assert.equal(c.warnings.length, 0, c.warnings.join('; '));
+
+  // Verify axis=y maps local +Z (0..52) to world +Y (0..52) for dust_boot.
+  const dustBootBody = c.evalResult!.bodies.find((b) => c.doc.bodies?.[b.key]?.name === 'dust_boot');
+  assert.ok(dustBootBody, 'dust_boot body metadata must exist');
+  assert.ok(Math.abs(dustBootBody.mesh.bounds.min[1] - 0) < 1e-3 && Math.abs(dustBootBody.mesh.bounds.max[1] - 52) < 1e-3, `unexpected dust_boot Y bounds: ${JSON.stringify(dustBootBody.mesh.bounds)}`);
+  assert.ok(Math.abs(dustBootBody.mesh.bounds.max[0] - 28) < 1e-2 && Math.abs(dustBootBody.mesh.bounds.min[0] + 28) < 1e-2, `unexpected dust_boot X bounds: ${JSON.stringify(dustBootBody.mesh.bounds)}`);
+
+  // Verify decompiler emits native bellows statements and round-trips with <= 1e-6 relative volume error.
+  const dsl = decompileStudioDocToBarocad(c.doc);
+  assert.match(dsl, /\bbellows\s+dust_boot\s+r_base=28\s+r_tip=16\s+ribs=4\s+length=52\s+wall=2\b[^\n]*\baxis=y\b/);
+  assert.match(dsl, /\bbellows\s+solid_z\s+r_base=20\s+r_tip=12\s+ribs=3\s+length=36\b/);
+  assert.match(dsl, /\bbellows\s+tilted_x\s+r_base=18\s+r_tip=18\s+ribs=5\s+length=40\s+wall=1\.5\s+amplitude=2\.5\s+axis=x\b/);
+
+  const vr = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vr.ok, true, vr.errors.join('; '));
+  assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-6, `roundTripVolRelErr=${vr.roundTripVolRelErr}`);
+
+  // 2. Quantitative closed-form check: solid bellows with amplitude=0 equals exact frustum + 2 cylindrical cuffs volume.
+  const frustumSrc = 'bellows f r_base=20 r_tip=10 ribs=4 length=50 amplitude=0';
+  const fVr = verifyBarocadScript(frustumSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(fVr.ok, true, fVr.errors.join('; '));
+  const cuff = Math.min(50 * 0.1, (50 / 6) * 0.6); // 5 mm
+  const pleatLen = 50 - 2 * cuff; // 40 mm
+  const expectedFrustumVol =
+    Math.PI * 20 * 20 * cuff
+    + (Math.PI * pleatLen / 3) * (20 * 20 + 20 * 10 + 10 * 10)
+    + Math.PI * 10 * 10 * cuff;
+  assert.ok(
+    Math.abs((fVr.totalVolumeMm3 ?? 0) - expectedFrustumVol) / expectedFrustumVol <= 1e-3,
+    `expected ~${expectedFrustumVol.toFixed(2)}, got ${fVr.totalVolumeMm3}`,
+  );
+  // Hollow bellows has strictly smaller volume than solid bellows of the same outer envelope.
+  const hollowVr = verifyBarocadScript('bellows h r_base=20 r_tip=10 ribs=4 length=50 wall=2 amplitude=2', { strictBrep: true, checkRoundTrip: true });
+  const solidVr = verifyBarocadScript('bellows s r_base=20 r_tip=10 ribs=4 length=50 amplitude=2', { strictBrep: true, checkRoundTrip: true });
+  assert.equal(hollowVr.ok, true, hollowVr.errors.join('; '));
+  assert.equal(solidVr.ok, true, solidVr.errors.join('; '));
+  assert.ok(hollowVr.totalVolumeMm3 < solidVr.totalVolumeMm3 * 0.75, `hollow (${hollowVr.totalVolumeMm3}) < solid (${solidVr.totalVolumeMm3})`);
+
+  // 3. Expanding taper, boundary ribs (1 & 32), thick-wall safe default amplitude cap, and part+place round-trip.
+  const edgeSrc = `
+bellows single_rib r_base=12 r_tip=24 ribs=1 length=30 wall=2 axis=z
+bellows thick_wall r_base=28 r_tip=16 ribs=4 length=52 wall=14 axis=y at=[60, 0, 0]
+bellows many_ribs r_base=18 r_tip=14 ribs=32 length=80 wall=1 at=[-60, 0, 0]
+part boot_unit:
+  bellows b r_base=16 r_tip=10 ribs=3 length=28 wall=1.5 axis=x
+place boot_unit as boot_a at=[0, 50, 10] rot=[0, 0, 35]
+`;
+  const edgeVr = verifyBarocadScript(edgeSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(edgeVr.ok, true, edgeVr.errors.join('; '));
+  assert.ok(edgeVr.roundTripVolRelErr !== null && edgeVr.roundTripVolRelErr <= 1e-6, `edge roundTripVolRelErr=${edgeVr.roundTripVolRelErr}`);
+  const edgeCompiled = compileBarocad(edgeSrc);
+  assert.equal(edgeCompiled.ok, true, edgeCompiled.ok ? '' : edgeCompiled.errors.join('; '));
+  if (edgeCompiled.ok) {
+    assert.equal(edgeCompiled.evalResult!.bodies.length, 4);
+    const edgeDsl = decompileStudioDocToBarocad(edgeCompiled.doc);
+    assert.match(edgeDsl, /\bbellows\s+thick_wall\b[^\n]*\bamplitude=0\.9\b/);
+    assert.match(edgeDsl, /\bbellows\s+single_rib\b[^\n]*\bribs=1\b/);
+    assert.match(edgeDsl, /\bbellows\s+many_ribs\b[^\n]*\bribs=32\b/);
+  }
+});

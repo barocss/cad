@@ -24,6 +24,7 @@ import {
 } from './pathAndSweepBuilders.js';
 import {
   VALID_ARC_COLLAR_KEYS,
+  VALID_BELLOWS_KEYS,
   VALID_DOME_KEYS,
   VALID_PIPE_KEYS,
   VALID_STRUT_KEYS,
@@ -548,6 +549,116 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       made: {
         command: 'arc-collar',
         values: { rIn, rOut, h, span, start, axis },
+      },
+    });
+    const finalIdx = ctx.applyTransforms(revIdx, totalRot, userAt);
+    const look = ctx.resolveAppearance(kv, scope);
+    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
+    return true;
+  }
+
+  const bellowsMatch = text.match(/^bellows\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+  if (bellowsMatch) {
+    const [, id, rest] = bellowsMatch;
+    assertUniqueBodyId(localBodies, id);
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, VALID_BELLOWS_KEYS, 'bellows');
+    if (kv.r_base === undefined) throw new Error('bellows requires r_base=<mm>');
+    if (kv.r_tip === undefined) throw new Error('bellows requires r_tip=<mm>');
+    if (kv.ribs === undefined) throw new Error('bellows requires integer ribs in [1, 32]');
+    if (kv.length === undefined) throw new Error('bellows requires length=<mm>');
+    const rBase = evalLengthExpr(kv.r_base, env, 'bellows r_base');
+    const rTip = evalLengthExpr(kv.r_tip, env, 'bellows r_tip');
+    const ribsRaw = evalScalarExpr(kv.ribs, env, 'bellows ribs');
+    const length = evalLengthExpr(kv.length, env, 'bellows length');
+    if (!Number.isFinite(rBase) || rBase <= 0) {
+      throw new Error(`bellows r_base must be > 0 mm (got ${kv.r_base})`);
+    }
+    if (!Number.isFinite(rTip) || rTip <= 0) {
+      throw new Error(`bellows r_tip must be > 0 mm (got ${kv.r_tip})`);
+    }
+    if (!Number.isFinite(ribsRaw) || !Number.isInteger(ribsRaw) || ribsRaw < 1 || ribsRaw > 32) {
+      throw new Error(`bellows ribs must be an integer in [1, 32] (got ${kv.ribs})`);
+    }
+    const ribs = ribsRaw;
+    if (!Number.isFinite(length) || length <= 0) {
+      throw new Error(`bellows length must be > 0 mm (got ${kv.length})`);
+    }
+    let wall: number | undefined;
+    if (kv.wall !== undefined) {
+      wall = evalLengthExpr(kv.wall, env, 'bellows wall');
+      if (!Number.isFinite(wall) || wall <= 0) {
+        throw new Error(`bellows wall must be > 0 mm (got ${kv.wall})`);
+      }
+    }
+    const minR = Math.min(rBase, rTip);
+    const cuff = Math.min(length * 0.1, (length / (ribs + 2)) * 0.6);
+    const pleatLen = length - 2 * cuff;
+    const pitch = pleatLen / ribs;
+    let amplitude: number;
+    if (kv.amplitude !== undefined) {
+      amplitude = evalLengthExpr(kv.amplitude, env, 'bellows amplitude');
+      if (!Number.isFinite(amplitude) || amplitude < 0) {
+        throw new Error(`bellows amplitude must be >= 0 mm (got ${kv.amplitude})`);
+      }
+    } else {
+      const rawDefault = Math.min(0.18 * minR, 0.35 * pitch);
+      const safeCap = wall !== undefined ? Math.max(0, (minR - wall) * 0.45) : minR * 0.45;
+      amplitude = Math.min(rawDefault, safeCap);
+    }
+    const minInnerR = minR - amplitude - (wall ?? 0);
+    if (!Number.isFinite(minInnerR) || minInnerR <= 0) {
+      throw new Error(
+        wall !== undefined
+          ? `bellows wall (${wall} mm) and amplitude (${amplitude} mm) cross the spin axis (min inner radius ${minInnerR.toFixed(3)} mm <= 0)`
+          : `bellows amplitude (${amplitude} mm) crosses the spin axis (min valley radius ${minInnerR.toFixed(3)} mm <= 0)`,
+      );
+    }
+    const axis = parsePrincipalAxisOpt(kv.axis, 'bellows');
+    const userRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'bellows rot');
+    const userAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'bellows at', scope);
+    const axisRot: [number, number, number] = axis === 'x' ? [0, 90, 0] : axis === 'y' ? [-90, 0, 0] : [0, 0, 0];
+    const totalRot = mat3ToEulerXYZ(mulMat3(eulerXYZToMat3(userRot), eulerXYZToMat3(axisRot)));
+
+    const outer: [number, number][] = [[rBase, 0], [rBase, cuff]];
+    for (let i = 0; i < ribs; i++) {
+      const tV = (i + 0.5) / ribs;
+      const rV = rBase + (rTip - rBase) * tV - amplitude;
+      outer.push([rV, cuff + (i + 0.5) * pitch]);
+      if (i < ribs - 1) {
+        const tC = (i + 1) / ribs;
+        const rC = rBase + (rTip - rBase) * tC;
+        outer.push([rC, cuff + (i + 1) * pitch]);
+      }
+    }
+    outer.push([rTip, length - cuff], [rTip, length]);
+
+    const points: [number, number][] = wall !== undefined
+      ? [...outer, ...[...outer].reverse().map(([r, z]): [number, number] => [r - wall!, z])]
+      : [[0, 0], ...outer, [0, length]];
+
+    const skIdx = ctx.pushNode({
+      kind: 'sketch',
+      profile: 'polygon',
+      points,
+      plane: revolvePlaneForAxis('z'),
+    });
+    const revIdx = ctx.pushNode({
+      kind: 'revolve',
+      sketch: skIdx,
+      axis: 'y',
+      angle: 360,
+      made: {
+        command: 'bellows',
+        values: {
+          rBase,
+          rTip,
+          ribs,
+          length,
+          ...(wall !== undefined ? { wall } : {}),
+          amplitude,
+          axis,
+        },
       },
     });
     const finalIdx = ctx.applyTransforms(revIdx, totalRot, userAt);

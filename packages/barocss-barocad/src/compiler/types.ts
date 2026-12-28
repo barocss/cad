@@ -257,6 +257,20 @@ export const VALID_ARC_COLLAR_KEYS: ReadonlySet<string> = new Set([
   'material',
 ]);
 
+export const VALID_BELLOWS_KEYS: ReadonlySet<string> = new Set([
+  'r_base',
+  'r_tip',
+  'ribs',
+  'length',
+  'wall',
+  'amplitude',
+  'axis',
+  'at',
+  'rot',
+  'color',
+  'material',
+]);
+
 export type BarocadEdgeFilter =
   | 'all'
   | 'top'
