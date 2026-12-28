@@ -243,13 +243,24 @@ export const VALID_DOME_KEYS: ReadonlySet<string> = new Set([
   'material',
 ]);
 
-export type BarocadEdgeFilter = 'all' | 'top' | 'bottom' | 'vertical' | 'outer';
+export type BarocadEdgeFilter =
+  | 'all'
+  | 'top'
+  | 'bottom'
+  | 'vertical'
+  | 'outer'
+  | 'junction'
+  | 'concave'
+  | 'convex';
 export const VALID_EDGE_FILTERS: ReadonlySet<BarocadEdgeFilter> = new Set([
   'all',
   'top',
   'bottom',
   'vertical',
   'outer',
+  'junction',
+  'concave',
+  'convex',
 ]);
 
 export const SHELL_OPEN_DIRS: Readonly<Record<string, readonly [number, number, number]>> = {

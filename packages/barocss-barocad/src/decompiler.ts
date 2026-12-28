@@ -1,8 +1,7 @@
 import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
-import { filterTargetEdges } from './compiler/pathAndSweepBuilders.js';
+import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './compiler/edgeFilterClassification.js';
 import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
-import type { BarocadEdgeFilter } from './compiler/types.js';
 import {
   tryDetectDomeLoop,
   tryDetectGearLoop,
@@ -58,14 +57,6 @@ import {
   transformSuffix,
   tryFoldMirroredMultiBody,
 } from './decompiler/transformFolding.js';
-
-const EDGE_FILTER_CANDIDATES: readonly BarocadEdgeFilter[] = [
-  'all',
-  'top',
-  'bottom',
-  'vertical',
-  'outer',
-];
 
 function formatExplicitEdgeListArg(edges: readonly string[]): string {
   return ` edges=[${edges.map((e) => JSON.stringify(e)).join(', ')}]`;
