@@ -111,6 +111,7 @@ interface PreparedBody {
   readonly mesh?: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number>; readonly normals?: ArrayLike<number> };
   readonly isClosed: boolean;
   readonly isTransmissive: boolean;
+  readonly decalOfKey?: string;
   readonly frameRootIdx?: number;
 }
 
@@ -475,7 +476,8 @@ function buildPreparedBodiesFromDoc(
         lazyBrepCache.set(key, brep);
         return brep;
       };
-      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, mesh: evalBody.mesh, isClosed, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+      const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
+      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, mesh: evalBody.mesh, isClosed, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
     };
     for (const [key, meta] of Object.entries(docBodies)) {
       const evalBody = bodyByKey.get(key);
@@ -507,7 +509,8 @@ function buildPreparedBodiesFromDoc(
     const bvh = evalBody ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
     const isClosed = typeof evalBody?.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0;
     const frameRootIdx = frameRootByKey.get(key);
-    out.push({ id, key, getBrep: () => brep, aabb, bvh, ...(evalBody ? { mesh: evalBody.mesh } : {}), isClosed, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+    const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
+    out.push({ id, key, getBrep: () => brep, aabb, bvh, ...(evalBody ? { mesh: evalBody.mesh } : {}), isClosed, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
   };
   for (const [key, meta] of Object.entries(docBodies)) {
     const brep = brepByKey.get(key);
@@ -592,6 +595,7 @@ export function analyzeBarocadAssemblyClearance(
     const a = bodies[i];
     const b = bodies[j];
     if (excludeIntraFrame && a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx) return;
+    if (a.decalOfKey === b.key || b.decalOfKey === a.key) return;
     if (ignored.has(pairSetKey(a.id, b.id)) || ignored.has(pairSetKey(a.key, b.key))) return;
     if (aabbGapMm(a.aabb, b.aabb) <= 0.05) coplanarPairs.push([i, j]);
     const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs, maxDistanceMm, exactBudgetState);

@@ -558,6 +558,23 @@ export function attachBodiesRenderAndMatesToDoc(
         ...(rec.color ? { color: rec.color } : {}),
         ...(hasFaceColors ? { faces: { ...rec.faceColors } } : {}),
       };
+      if (sides.length === 1 && (rec.decalOf || rec.decalTargetNodeIdx !== undefined)) {
+        const hostRec = rec.decalOf ? emittedBodies.get(rec.decalOf) : undefined;
+        const hostKey = hostRec
+          ? bodyKey({ node: hostRec.nodeIdx, side: hostRec.side ?? 'solid' }, doc.nodes)
+          : rec.decalTargetNodeIdx !== undefined
+            ? bodyKey({ node: rec.decalTargetNodeIdx, side: 'solid' }, doc.nodes)
+            : undefined;
+        if (hostKey) {
+          faceMaterialMeta[`barocad:decal:${key}`] = hostKey;
+          if (rec.decalScaleTicks) {
+            faceMaterialMeta[`barocad:scaleTicks:${key}`] = JSON.stringify({
+              targetKey: hostKey,
+              ...rec.decalScaleTicks,
+            });
+          }
+        }
+      }
       if (sides.length === 1 && rec.faceMaterials) {
         for (const [faceName, matName] of Object.entries(rec.faceMaterials)) {
           faceMaterialMeta[`barocad:faceMaterial:${key}:${faceName}`] = matName;

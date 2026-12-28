@@ -255,6 +255,8 @@ BaroCAD v10 DSL Grammar:
     [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [as <id>]
   face_thread <targetId> face=<name|curved> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
     [hand=left|right] [as <id>]
+  scale_ticks <targetId> [face=curved] count=<4..360> [major_every=<M>] [h=<e>] [width=<e>] [depth=<e>]
+    [mode=decal|engrave] [axis=x|y|z] [color=...] [material=...]
   surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face
     [depth=<e>] [projection=along-direction|closest-point|wrap] [as <id>]
   emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]]

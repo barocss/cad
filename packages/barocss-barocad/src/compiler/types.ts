@@ -271,6 +271,19 @@ export const VALID_BELLOWS_KEYS: ReadonlySet<string> = new Set([
   'material',
 ]);
 
+export const VALID_SCALE_TICKS_KEYS: ReadonlySet<string> = new Set([
+  'face',
+  'count',
+  'major_every',
+  'h',
+  'width',
+  'depth',
+  'mode',
+  'axis',
+  'color',
+  'material',
+]);
+
 export type BarocadEdgeFilter =
   | 'all'
   | 'top'
@@ -410,6 +423,17 @@ export interface ScopedMateLine {
   readonly parentAt?: readonly [number, number, number];
 }
 
+export interface DecalScaleTicksMeta {
+  readonly count: number;
+  readonly majorEvery: number;
+  readonly h: number;
+  readonly width: number;
+  readonly depth: number;
+  readonly axis?: 'x' | 'y' | 'z';
+  readonly color?: string;
+  readonly materialName?: string;
+}
+
 export interface BodyRecord {
   nodeIdx: number;
   rootIdx: number;
@@ -422,6 +446,9 @@ export interface BodyRecord {
   partCount?: number;
   instanceTransformed?: boolean;
   loftMeta?: LoftShellMeta;
+  decalOf?: string;
+  decalTargetNodeIdx?: number;
+  decalScaleTicks?: DecalScaleTicksMeta;
 }
 
 export interface PlaneRecord {
