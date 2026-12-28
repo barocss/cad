@@ -10101,3 +10101,46 @@ test('Wave 6D-1: place mirror= and pattern= enforce exact O(3)/SE(3) composition
     }
   }
 });
+
+test('analyzeBarocadAssemblyClearance skips intra-frame welded siblings and offset_surface/trim_surface accept inline as-alias before trailing kv args', () => {
+  // 12-member round-tube welded spaceframe box + one external colliding block
+  const frameSrc = `
+frame cage path=[[0,0,0],[100,0,0],[100,60,0],[0,60,0],[0,0,50],[100,0,50],[100,60,50],[0,60,50]] segments=[[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]] profile=round od=10 wall=1.5 corner=miter
+box intruder size=[20, 20, 20] at=[50, 0, 0]
+`.trim();
+  const cFrame = compileBarocad(frameSrc);
+  assert.equal(cFrame.ok, true, cFrame.ok ? '' : cFrame.errors.join('; '));
+  if (cFrame.ok) {
+    assert.equal(cFrame.evalResult!.bodies.length, 13);
+    const t0 = performance.now();
+    const report = analyzeBarocadAssemblyClearance(cFrame, { maxDistanceMm: 2.0 });
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 2000, `frame clearance took ${elapsedMs.toFixed(1)}ms (>= 2000ms)`);
+    assert.equal(report.hasInterference, true, 'expected external intruder box to interfere with frame tube');
+    for (const p of report.pairs) {
+      const aIsIntruder = p.bodyA === 'intruder';
+      const bIsIntruder = p.bodyB === 'intruder';
+      assert.ok(aIsIntruder || bIsIntruder, `unexpected intra-frame pair checked: ${p.bodyA} vs ${p.bodyB}`);
+    }
+  }
+
+  // Inline `as <alias>` followed by material=/color= on offset_surface and trim_surface
+  const asSrc = `
+material aero_white base="#f8fafc" metalness=0.1 roughness=0.25
+box aero_ref_l size=[40, 30, 10] at=[0, 0, 5]
+offset_surface aero_ref_l face=top d=0 as cowl_sl_raw material=aero_white
+trim_surface cowl_sl_raw plane=yz at=0 keep=positive as cowl_trim color="#ef4444"
+`.trim();
+  const cAs = compileBarocad(asSrc);
+  assert.equal(cAs.ok, true, cAs.ok ? '' : cAs.errors.join('; '));
+  if (cAs.ok) {
+    assert.equal(cAs.evalResult!.bodies.length, 2);
+    assert.equal(Object.keys(cAs.doc.bodies ?? {}).length, 2);
+  }
+  const vAs = verifyBarocadScript(asSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vAs.ok, true, vAs.errors.join('; '));
+
+  const dupAs = compileBarocad('box b size=[20, 20, 10]\noffset_surface b face=top d=0 as a1 as a2 material="#ffffff"');
+  assert.equal(dupAs.ok, false);
+  if (!dupAs.ok) assert.match(dupAs.errors.join('\n'), /only once/);
+});

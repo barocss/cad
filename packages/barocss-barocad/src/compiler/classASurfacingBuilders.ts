@@ -44,13 +44,53 @@ function unquote(raw: string): string {
 }
 
 function splitTrailingAsClause(targetId: string, restRaw: string): { aliasId: string; rest: string } {
-  let rest = restRaw.trim();
-  const asTrailing = rest.match(/(?:^|\s+)as\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i);
-  if (asTrailing && asTrailing.index !== undefined) {
-    rest = rest.slice(0, asTrailing.index).trim();
-    return { aliasId: asTrailing[1], rest };
+  let aliasId: string | undefined;
+  let rest = '';
+  let quote: '"' | "'" | null = null;
+  let bracket = 0;
+  let paren = 0;
+  let i = 0;
+  while (i < restRaw.length) {
+    const ch = restRaw[i];
+    if (quote !== null) {
+      rest += ch;
+      if (ch === '\\' && i + 1 < restRaw.length) {
+        rest += restRaw[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      rest += ch;
+      i++;
+      continue;
+    }
+    if (ch === '[') { bracket++; rest += ch; i++; continue; }
+    if (ch === ']') { if (bracket > 0) bracket--; rest += ch; i++; continue; }
+    if (ch === '(') { paren++; rest += ch; i++; continue; }
+    if (ch === ')') { if (paren > 0) paren--; rest += ch; i++; continue; }
+    if (bracket === 0 && paren === 0) {
+      const prev = i === 0 ? ' ' : restRaw[i - 1];
+      if (/\s/.test(prev)) {
+        const m = restRaw.slice(i).match(/^as\s+([A-Za-z_][A-Za-z0-9_]*)(?!\s*=)(?=\s|$)/i);
+        if (m) {
+          if (aliasId !== undefined) {
+            throw new Error('Specify alias "as <id>" only once');
+          }
+          aliasId = m[1];
+          i += m[0].length;
+          rest += ' ';
+          continue;
+        }
+      }
+    }
+    rest += ch;
+    i++;
   }
-  return { aliasId: targetId, rest };
+  return { aliasId: aliasId ?? targetId, rest: rest.trim() };
 }
 
 function parseOptionalAsId(

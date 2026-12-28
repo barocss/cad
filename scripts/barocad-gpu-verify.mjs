@@ -91,6 +91,7 @@ const USAGE = [
   '  --motion                       Sweep articulated params across keyframes',
   '  --motion-frames <N>            Keyframe count, clamped 2..8 (default: 4)',
   '  --motion-view <view>           View for motion strip (default: iso)',
+  '  --skip-clearance               Skip static pairwise assembly clearance checks',
   '  --json                         Emit only structured JSON report to stdout',
   '  -h, --help                     Show this help message',
 ].join('\n');
@@ -143,6 +144,7 @@ export function parseCliArgs(argv) {
     motion: false,
     motionFrames: DEFAULT_MOTION_FRAMES,
     motionView: DEFAULT_MOTION_VIEW,
+    skipClearance: false,
     json: false,
     help: false,
   };
@@ -152,6 +154,7 @@ export function parseCliArgs(argv) {
     if (token === '--help' || token === '-h') { args.help = true; return args; }
     if (token === '--json') { args.json = true; continue; }
     if (token === '--motion') { args.motion = true; continue; }
+    if (token === '--skip-clearance') { args.skipClearance = true; continue; }
     if (token === '--motion-frames') {
       const val = argv[++i];
       if (!val || val.startsWith('-')) throw new Error('Missing value for --motion-frames.');
@@ -829,10 +832,14 @@ export async function verifyAndRenderBarocad(options) {
     errors.push('Failed to evaluate solid bodies for rendering.');
   }
   const bodies = evalResult.ok ? evalResult.bodies : [];
-  const skipStaticBaseClearance = Boolean(options.motion && bodies.length > 80);
+  const skipStaticBaseClearance = Boolean(options.skipClearance || bodies.length > 80);
   const clearance = !skipStaticBaseClearance && bodies.length >= 2
     ? core.analyzeBarocadAssemblyClearance(compiled, { maxDistanceMm: 2.0 })
     : { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null };
+  if (skipStaticBaseClearance && bodies.length >= 2 && !options.motion) {
+    const reason = options.skipClearance ? '--skip-clearance' : `${bodies.length} bodies > 80`;
+    warnings.push(`Static pairwise assembly clearance skipped (${reason}).`);
+  }
   let interferenceCount = clearance.overlappingPairs.length;
   let totalInterferenceVolumeMm3 = Number(clearance.totalInterferenceVolumeMm3.toFixed(6));
   let minClearanceMm = clearance.minClearanceMm === null ? null : Number(clearance.minClearanceMm.toFixed(6));
@@ -918,7 +925,8 @@ export async function verifyAndRenderBarocad(options) {
       interferenceCount = motion.frames[0].interferenceCount;
       totalInterferenceVolumeMm3 = motion.frames[0].interferenceVolumeMm3;
       minClearanceMm = interferenceCount > 0 ? 0 : null;
-      warnings.push(`Static base clearance skipped for ${bodies.length}-body --motion run; reporting articulating motion interference from frame 0.`);
+      const reason = options.skipClearance ? '--skip-clearance' : `${bodies.length} bodies > 80`;
+      warnings.push(`Static base clearance skipped (${reason}) for --motion run; reporting articulating motion interference from frame 0.`);
     }
     if (motion.effectiveCleanStrokeRatio < 1) {
       warnings.push(`Motion sweep clean-stroke ratio: ${(motion.effectiveCleanStrokeRatio * 100).toFixed(1)}% (${motion.frameCount} frames).`);

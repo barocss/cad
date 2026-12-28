@@ -45,6 +45,7 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
     assert.equal(def.height, 600);
     assert.equal(def.backend, 'auto');
     assert.equal(def.cpuMode, 'flat');
+    assert.equal(def.skipClearance, false);
     assert.equal(def.json, false);
 
     const custom = parseCliArgs([
@@ -54,6 +55,7 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
       '--size', '640x480',
       '--backend', 'cpu',
       '--cpu-mode', 'studio',
+      '--skip-clearance',
       '--json',
     ]);
     assert.equal(custom.input, 'car.barocad');
@@ -63,6 +65,7 @@ describe('barocad-gpu-verify CLI & CPU fallback', () => {
     assert.equal(custom.height, 480);
     assert.equal(custom.backend, 'cpu');
     assert.equal(custom.cpuMode, 'studio');
+    assert.equal(custom.skipClearance, true);
     assert.equal(custom.json, true);
 
     assert.equal(parseCliArgs(['part.barocad', '--cpu-mode', 'shaded']).cpuMode, 'shaded');
