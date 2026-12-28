@@ -7,7 +7,7 @@
 // unconverted): no axis conversion and no axis option here; `frame: 'z-up'` records it.
 // R7.5b: materials by id (§10.6) — the scene's own looks, registered by the material id a part's body names (al6061);
 // a facade mesh's `lines` (its display edges as segment pairs) drawn as line geometry; a camera view kept to fit().
-import { localBboxCenter } from '../viewer/scene.js';
+import { hasExplicitFinishOrigin, localBboxCenter } from '../viewer/scene.js';
 import type { Viewer, BackgroundInput, Material } from '../viewer/viewer.js';
 import { prepareGeometry, type GeometryInput } from '../viewer/geometry.js';
 import { ViewerError } from '../viewer/viewer-error.js';
@@ -95,7 +95,7 @@ function dataCopy(d: SceneData): SceneData {
   return { ...d, meshes: d.meshes.map(m => {
     if (!m.material || typeof m.material === 'string') return { ...m };
     const mat = materialCopy(m.material);
-    if (mat.finish?.kind === 'turned' && mat.finish.origin === undefined) {
+    if (mat.finish?.kind === 'turned' && !hasExplicitFinishOrigin(mat.finish)) {
       mat.finish = { ...mat.finish, origin: localBboxCenter(m.positions) };
     }
     return { ...m, material: mat };

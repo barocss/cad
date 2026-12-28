@@ -585,7 +585,8 @@ export function hatchOf(h: CapHatch): CapHatch | null {
 }
 
 /** @internal (R2c: used by the viewer too.) */
-export function materialOf(m: Material = {}): Required<Omit<Material, 'color' | 'map' | 'shader' | 'lineDash' | 'lineHiddenDash' | 'pointBorder' | 'finish' | 'surfaceFinish'>> & { color: Vec3; map: ImageTexture | RenderTargetTexture | null; shader: ShaderMaterial | null; lineDash: readonly [number, number] | null; lineHiddenDash: readonly [number, number] | null | undefined; pointBorder: { width: number; color: Vec3 } | null; finish: Required<SurfaceFinish> | null; surfaceFinish: ProceduralSurfaceFinish | null } {
+type PackedSurfaceFinish = Required<Omit<SurfaceFinish, 'origin'>> & { origin?: Vec3 };
+export function materialOf(m: Material = {}): Required<Omit<Material, 'color' | 'map' | 'shader' | 'lineDash' | 'lineHiddenDash' | 'pointBorder' | 'finish' | 'surfaceFinish'>> & { color: Vec3; map: ImageTexture | RenderTargetTexture | null; shader: ShaderMaterial | null; lineDash: readonly [number, number] | null; lineHiddenDash: readonly [number, number] | null | undefined; pointBorder: { width: number; color: Vec3 } | null; finish: PackedSurfaceFinish | null; surfaceFinish: ProceduralSurfaceFinish | null } {
   const hiddenDash = m.lineHiddenDash;
   const normalMap = dataMapOf(m.normalMap), roughnessMap = dataMapOf(m.roughnessMap), metallicMap = dataMapOf(m.metallicMap);
   const scale = m.normalScale === undefined ? [1, 1] : m.normalScale;
@@ -624,7 +625,8 @@ function dataMapOf(map: ImageTexture | null | undefined): ImageTexture | null {
 }
 const hasDataMaps = (m: Material): boolean => !!(m.normalMap || m.roughnessMap || m.metallicMap);
 const unit = (v: number | undefined) => Number.isFinite(v) ? Math.min(1, Math.max(0, v!)) : 0;
-const hasExplicitFinishOrigin = (f: SurfaceFinish | null | undefined): boolean =>
+/** Returns true when `finish.origin` supplies exactly three finite coordinates. */
+export const hasExplicitFinishOrigin = (f: SurfaceFinish | null | undefined): boolean =>
   Boolean(f?.origin && f.origin.length === 3 && f.origin.every(Number.isFinite));
 
 /** Computes the local bounding-box center of vertex positions; falls back to `[0, 0, 0]` if empty or non-finite. */
@@ -640,7 +642,7 @@ export function localBboxCenter(positions: ArrayLike<number> | null | undefined)
     if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
   }
   if (!Number.isFinite(minX)) return [0, 0, 0];
-  return [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)];
+  return [0.5 * minX + 0.5 * maxX, 0.5 * minY + 0.5 * maxY, 0.5 * minZ + 0.5 * maxZ];
 }
 
 /** Returns explicit finite `finish.origin`, or the mesh's local bbox center for `turned` finishes when omitted. */
@@ -653,17 +655,19 @@ export function resolveFinishOrigin(
   if (!finish) return fallback;
   if (explicitOrigin) return finish.origin ? [finish.origin[0], finish.origin[1], finish.origin[2]] : fallback;
   if (finish.kind === 'turned' && bounds && bounds.min.every(Number.isFinite) && bounds.max.every(Number.isFinite)) {
-    return [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), 0.5 * (bounds.min[2] + bounds.max[2])];
+    return [0.5 * bounds.min[0] + 0.5 * bounds.max[0], 0.5 * bounds.min[1] + 0.5 * bounds.max[1], 0.5 * bounds.min[2] + 0.5 * bounds.max[2]];
   }
   return finish.origin ? [finish.origin[0], finish.origin[1], finish.origin[2]] : fallback;
 }
 
-/** A finish as packed: known kind, positive scale, strength 0–1, a unit axis (Z when none or zero). */
-function finishOf(f: SurfaceFinish | null | undefined): Required<SurfaceFinish> | null {
+/** A finish as packed: known kind, positive scale, strength 0–1, a unit axis (Z when none or zero), optional explicit origin. */
+function finishOf(f: SurfaceFinish | null | undefined): PackedSurfaceFinish | null {
   if (!f || !SURFACE_FINISHES.includes(f.kind)) return null;
   const a = f.axis ?? [0, 0, 1], l = Math.hypot(a[0], a[1], a[2]);
+  const origin = hasExplicitFinishOrigin(f) ? ([f.origin![0], f.origin![1], f.origin![2]] as Vec3) : undefined;
   return { kind: f.kind, scale: Number.isFinite(f.scale) && f.scale! > 0 ? f.scale! : 1, strength: f.strength === undefined ? 0.5 : unit(f.strength),
-    axis: l > 1e-12 && Number.isFinite(l) ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1], origin: f.origin && f.origin.every(Number.isFinite) ? [f.origin[0], f.origin[1], f.origin[2]] : [0, 0, 0] };
+    axis: l > 1e-12 && Number.isFinite(l) ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1],
+    ...(origin ? { origin } : {}) };
 }
 
 

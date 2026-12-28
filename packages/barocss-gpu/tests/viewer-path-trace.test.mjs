@@ -285,24 +285,37 @@ test('turned auto-centers omitted finish.origin to local bbox center across real
   assert.deepEqual(localBboxCenter([10, NaN, 2]), [0, 0, 0]);
   assert.deepEqual(localBboxCenter(pos), [15, 40, 1]);
 
-  // api/scene.ts Scene dataCopy auto-centers inline turned material origin & preserves explicit origin.
+  // api/scene.ts Scene dataCopy auto-centers inline turned material origin (omitted or non-finite) & preserves explicit origin.
   const sc = new Scene({
     frame: 'z-up',
     meshes: [
       { key: 'auto', positions: pos, material: { finish: { kind: 'turned', axis: [0, 1, 0] } } },
+      { key: 'nan', positions: pos, material: { finish: { kind: 'turned', axis: [0, 1, 0], origin: [NaN, 1, 2] } } },
       { key: 'explicit', positions: pos, material: { finish: { kind: 'turned', axis: [0, 1, 0], origin: [0, 0, 0] } } },
     ],
   });
   assert.deepEqual(sc.data.meshes[0].material.finish.origin, [15, 40, 1]);
-  assert.deepEqual(sc.data.meshes[1].material.finish.origin, [0, 0, 0]);
+  assert.deepEqual(sc.data.meshes[1].material.finish.origin, [15, 40, 1]);
+  assert.deepEqual(sc.data.meshes[2].material.finish.origin, [0, 0, 0]);
 
-  // Setting unrelated material property keeps auto-centering; setting explicit finish.origin locks it.
+  // Setting unrelated material property or shallow-spreading material/finish preserves auto-centering (origin stays omitted).
+  assert.equal(autoTurned.material.finish.origin, undefined);
   autoTurned.material = { roughness: 0.25 };
   autoTurned.pack(packed, 0, 1);
   assert.deepEqual([...packed.slice(60, 63)], [15, 40, 1]);
+  assert.deepEqual([...traceScene([autoTurned]).materials.slice(32, 35)], [15, 40, 1]);
+  autoTurned.material = { ...autoTurned.material, roughness: 0.35 };
+  autoTurned.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [15, 40, 1]);
+  assert.deepEqual([...traceScene([autoTurned]).materials.slice(32, 35)], [15, 40, 1]);
+  autoTurned.material = { ...autoTurned.material, finish: { ...autoTurned.material.finish, scale: 2 } };
+  autoTurned.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [15, 40, 1]);
+  assert.deepEqual([...traceScene([autoTurned]).materials.slice(32, 35)], [15, 40, 1]);
   autoTurned.material = { finish: { kind: 'turned', origin: [5, 6, 7] } };
   autoTurned.pack(packed, 0, 1);
   assert.deepEqual([...packed.slice(60, 63)], [5, 6, 7]);
+  assert.deepEqual([...traceScene([autoTurned]).materials.slice(32, 35)], [5, 6, 7]);
 
   // studio-warm realtime parity lifts cyclorama base + adds front wrap while leaving cad/product untouched.
   assert.ok(productStudioWGSL.includes('let skyCol = mix(vec3f(0.11, 0.107, 0.102), vec3f(0.22, 0.214, 0.205)'));
