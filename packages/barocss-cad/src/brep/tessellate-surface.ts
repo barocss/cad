@@ -608,7 +608,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   };
   const len2 = (a: number, b: number) => {
     const du = (uu[a] - uu[b]) * ku, dv = (vv[a] - vv[b]) * kv;
-    return Math.sqrt(du * du + dv * dv) + 1e-15 * faceScale * (a + b) / (a * b + 1);
+    return Math.sqrt(du * du + dv * dv) + 1e-15 * (a + b) / (a * b + 1);
   };
   // (The first of the longest, a–b, b–c, c–a in turn, as the reduce had it.)
   let wX = 0, wY = 0;
