@@ -39,7 +39,7 @@ import type {
   SubassemblyTemplate,
 } from './types.js';
 
-export const MAX_TOTAL_INSTANCES = 512;
+export const MAX_TOTAL_INSTANCES = 4096;
 export const MAX_SUBASSEMBLY_DEPTH = 8;
 export const MAX_REPEAT_NESTING_DEPTH = 3;
 
@@ -488,6 +488,7 @@ export function instantiateAssemblyAndRepeats(
   errors: string[],
   emitScope: (lines: readonly SourceLine[], scope: GeometryScopeSpec) => void,
   instancesOut?: BarocadInstanceSpec[],
+  maxTotalInstances: number = MAX_TOTAL_INSTANCES,
 ): void {
   const {
     partTemplates,
@@ -506,12 +507,13 @@ export function instantiateAssemblyAndRepeats(
     }
   };
 
+  const instanceCap = maxTotalInstances;
   let totalExpandedInstances = 0;
   const chargeInstanceBudget = (lineNo: number, delta = 1): void => {
     totalExpandedInstances += delta;
-    if (totalExpandedInstances > MAX_TOTAL_INSTANCES) {
+    if (totalExpandedInstances > instanceCap) {
       throw new AssemblyBudgetError(
-        `Line ${lineNo}: Assembly expansion exceeded maximum limit of ${MAX_TOTAL_INSTANCES} placed instances`,
+        `Line ${lineNo}: Assembly expansion exceeded maximum limit of ${instanceCap} placed instances`,
       );
     }
   };
@@ -607,9 +609,9 @@ export function instantiateAssemblyAndRepeats(
       }
     }
 
-    if (childSeeds.length * count > MAX_TOTAL_INSTANCES) {
+    if (childSeeds.length * count > instanceCap) {
       throw new AssemblyBudgetError(
-        `Line ${rb.lineNo}: Assembly expansion exceeded maximum limit of ${MAX_TOTAL_INSTANCES} placed instances`,
+        `Line ${rb.lineNo}: Assembly expansion exceeded maximum limit of ${instanceCap} placed instances`,
       );
     }
 
@@ -805,7 +807,7 @@ export function instantiateAssemblyAndRepeats(
           const subEntry = !entry.alias && !entry.pattern && !entry.mirror && (unaliasedTotals.get(entry.partName) ?? 1) === 1
             ? { ...entry, alias: entry.partName }
             : entry;
-          const expanded = expandPlaceStatement(subEntry, plAt, plRot, env, unaliasedSeen, subUsedIds, MAX_TOTAL_INSTANCES);
+          const expanded = expandPlaceStatement(subEntry, plAt, plRot, env, unaliasedSeen, subUsedIds, instanceCap);
           for (const ep of expanded) {
             const childAffine = composeReflectedAffine(composedSub.rot, composedSub.at, composedSub.mirror, ep.rot, ep.at, ep.mirror);
             const plLook = resolveTemplateMaterial(ep, `place "${ep.partName}"`);
@@ -866,7 +868,7 @@ export function instantiateAssemblyAndRepeats(
         try {
           const plAt = parseVec3(entry.atRaw, env, [0, 0, 0], 'length', 'place at');
           const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
-          const expanded = expandPlaceStatement(entry, plAt, plRot, env, placeCounts, topUsedIds, MAX_TOTAL_INSTANCES);
+          const expanded = expandPlaceStatement(entry, plAt, plRot, env, placeCounts, topUsedIds, instanceCap);
           for (const ep of expanded) {
             try {
               const plLook = resolveTemplateMaterial(ep, `place "${ep.partName}"`);

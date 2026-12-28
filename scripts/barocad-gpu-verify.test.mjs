@@ -571,4 +571,43 @@ part upper_block material=cobalt:
       { finish: { kind: 'machined', scale: 0.4, strength: 0.6 } },
     );
   });
+
+  it('emits evalMs, roundTripMs, clearanceMs and wraps thrown errors into JSON report under --json', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-json-err-'));
+    try {
+      const inputPath = join(tmp, 'ok.barocad');
+      const outDir = join(tmp, 'out');
+      writeFileSync(inputPath, SIMPLE_MODEL, 'utf8');
+      const okRaw = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--out', outDir, '--views', 'iso', '--size', '128x96', '--backend', 'cpu', '--json'],
+        { encoding: 'utf8' },
+      );
+      const okReport = JSON.parse(okRaw);
+      assert.equal(okReport.ok, true);
+      assert.equal(typeof okReport.evalMs, 'number');
+      assert.equal(typeof okReport.roundTripMs, 'number');
+      assert.equal(typeof okReport.clearanceMs, 'number');
+      assert.ok(okReport.roundTripMs >= 0 && okReport.clearanceMs >= 0 && okReport.evalMs >= 0);
+
+      // Missing file under --json must return valid JSON error report (no raw stack trace on stdout)
+      const missingPath = join(tmp, 'does_not_exist.barocad');
+      let errStdout = '';
+      let exitCode = 0;
+      try {
+        execFileSync(process.execPath, [SCRIPT_PATH, missingPath, '--backend', 'cpu', '--json'], { encoding: 'utf8' });
+      } catch (e) {
+        exitCode = e.status ?? 1;
+        errStdout = String(e.stdout ?? '');
+      }
+      assert.equal(exitCode, 1);
+      const errReport = JSON.parse(errStdout);
+      assert.equal(errReport.ok, false);
+      assert.ok(Array.isArray(errReport.errors) && errReport.errors.length >= 1);
+      assert.equal(typeof errReport.roundTripMs, 'number');
+      assert.equal(typeof errReport.clearanceMs, 'number');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -35,6 +35,7 @@ import {
 import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/types.js';
 import type {
   BarocadCheckResult,
+  BarocadCompileOptions,
   BarocadCompileResult,
   BarocadFlexPipeSpec,
   BarocadInstanceSpec,
@@ -56,9 +57,21 @@ export {
  * `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`,
  * `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`.
  */
-export function compileBarocad(source: string, _baseDocName?: string): BarocadCompileResult {
+export function compileBarocad(
+  source: string,
+  _baseDocName?: string,
+  options?: BarocadCompileOptions,
+): BarocadCompileResult {
   const errors: string[] = [];
   const kernelErrors: string[] = [];
+  const maxTotalInstances = options?.maxTotalInstances;
+  if (
+    maxTotalInstances !== undefined &&
+    (!Number.isFinite(maxTotalInstances) || !Number.isInteger(maxTotalInstances) || maxTotalInstances < 1)
+  ) {
+    const msg = `Invalid maxTotalInstances option (${String(maxTotalInstances)}): expected a positive finite integer.`;
+    return { ok: false, errors: [msg], kernelErrors: [msg] };
+  }
   const warnings: string[] = [];
   const params: BarocadParam[] = [];
   const checks: BarocadCheckResult[] = [];
@@ -125,6 +138,7 @@ export function compileBarocad(source: string, _baseDocName?: string): BarocadCo
     errors,
     (lines, scope) => emitGeometryLines(lines, scope, emitterState),
     rawInstances,
+    maxTotalInstances,
   );
 
   // Solve unified spanning-tree tooth phase alignment across all meshing gears & racks.

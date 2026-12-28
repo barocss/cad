@@ -798,6 +798,15 @@ function isManifoldOk(verify) {
   return verify.errors.every((msg) => !manifoldErrRe.test(msg));
 }
 
+function formatErrorMessage(err) {
+  if (err && typeof err === 'object') {
+    const code = typeof err.code === 'string' && err.code ? `[${err.code}] ` : '';
+    const msg = typeof err.message === 'string' ? err.message : String(err);
+    return msg.startsWith('[') ? msg : `${code}${msg}`;
+  }
+  return String(err);
+}
+
 export async function verifyAndRenderBarocad(options) {
   const absInput = resolve(options.input);
   if (!existsSync(absInput) || !statSync(absInput).isFile()) {
@@ -813,7 +822,12 @@ export async function verifyAndRenderBarocad(options) {
   const errors = [];
 
   const compileT0 = performance.now();
-  const compiled = core.compileBarocad(source, basename(absInput));
+  let compiled;
+  try {
+    compiled = core.compileBarocad(source, basename(absInput));
+  } catch (err) {
+    compiled = { ok: false, errors: [formatErrorMessage(err)] };
+  }
   const compileMs = Number((performance.now() - compileT0).toFixed(3));
 
   const renderStyle = parseRenderStyle(options.renderStyle ?? DEFAULT_RENDER_STYLE);
@@ -826,6 +840,9 @@ export async function verifyAndRenderBarocad(options) {
       fallbackReason: null,
       adapterInfo: null,
       compileMs,
+      evalMs: 0,
+      roundTripMs: 0,
+      clearanceMs: 0,
       renderMs: 0,
       bodyCount: 0,
       manifoldOk: false,
@@ -843,21 +860,43 @@ export async function verifyAndRenderBarocad(options) {
   }
 
   warnings.push(...compiled.warnings);
-  const verify = core.verifyBarocadScript(source, { strictBrep: true, checkRoundTrip: true });
+  const rtT0 = performance.now();
+  let verify;
+  try {
+    verify = core.verifyBarocadScript(source, { strictBrep: true, checkRoundTrip: true });
+  } catch (err) {
+    verify = { ok: false, roundTripVolRelErr: null, errors: [formatErrorMessage(err)] };
+  }
+  const roundTripMs = Number((performance.now() - rtT0).toFixed(3));
   const manifoldOk = isManifoldOk(verify);
   if (!verify.ok) {
     errors.push(...verify.errors);
   }
 
-  const evalResult = compiled.evalResult ?? core.evaluateDoc(compiled.doc, 1);
+  const evalT0 = performance.now();
+  let evalResult;
+  try {
+    evalResult = compiled.evalResult ?? core.evaluateDoc(compiled.doc, 1);
+  } catch (err) {
+    evalResult = { ok: false, bodies: [] };
+    errors.push(formatErrorMessage(err));
+  }
+  const evalMs = compiled.evalResult ? 0 : Number((performance.now() - evalT0).toFixed(3));
   if (!evalResult.ok || evalResult.bodies.length === 0) {
     errors.push('Failed to evaluate solid bodies for rendering.');
   }
   const bodies = evalResult.ok ? evalResult.bodies : [];
   const skipStaticBaseClearance = Boolean(options.skipClearance || bodies.length > 80);
-  const clearance = !skipStaticBaseClearance && bodies.length >= 2
-    ? core.analyzeBarocadAssemblyClearance(compiled, { maxDistanceMm: 2.0 })
-    : { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null };
+  const clearanceT0 = performance.now();
+  let clearance = { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null };
+  if (!skipStaticBaseClearance && bodies.length >= 2) {
+    try {
+      clearance = core.analyzeBarocadAssemblyClearance(compiled, { maxDistanceMm: 2.0 });
+    } catch (err) {
+      errors.push(formatErrorMessage(err));
+    }
+  }
+  const clearanceMs = Number((performance.now() - clearanceT0).toFixed(3));
   if (skipStaticBaseClearance && bodies.length >= 2 && !options.motion) {
     const reason = options.skipClearance ? '--skip-clearance' : `${bodies.length} bodies > 80`;
     warnings.push(`Static pairwise assembly clearance skipped (${reason}).`);
@@ -964,6 +1003,9 @@ export async function verifyAndRenderBarocad(options) {
     fallbackReason: renderResult?.fallbackReason ?? null,
     adapterInfo: renderResult?.adapterInfo ?? null,
     compileMs,
+    evalMs,
+    roundTripMs,
+    clearanceMs,
     renderMs,
     bodyCount: bodies.length,
     manifoldOk,
@@ -1005,7 +1047,7 @@ async function main() {
       console.log(
         `[${report.ok ? 'PASS' : 'FAIL'}] backend=${report.backend} bodies=${report.bodyCount} manifold=${report.manifoldOk} `
         + `rtErr=${report.roundTripVolRelErr ?? 'n/a'} interference=${report.interferenceCount}(${report.totalInterferenceVolumeMm3}mm^3) `
-        + `compile=${report.compileMs}ms render=${report.renderMs}ms views=[${viewsSummary}]`,
+        + `compile=${report.compileMs}ms eval=${report.evalMs ?? 0}ms rt=${report.roundTripMs ?? 0}ms clear=${report.clearanceMs ?? 0}ms render=${report.renderMs}ms views=[${viewsSummary}]`,
       );
       if (report.contactSheetPath) {
         console.log(`contact-sheet: ${report.contactSheetPath}`);
@@ -1017,6 +1059,34 @@ async function main() {
     if (!report.ok) {
       process.exitCode = 1;
     }
+  } catch (err) {
+    if (args.json) {
+      const formatted = formatErrorMessage(err);
+      console.error(formatted);
+      console.log(JSON.stringify({
+        ok: false,
+        input: resolve(args.input),
+        backend: 'none',
+        compileMs: 0,
+        evalMs: 0,
+        roundTripMs: 0,
+        clearanceMs: 0,
+        renderMs: 0,
+        bodyCount: 0,
+        manifoldOk: false,
+        roundTripVolRelErr: null,
+        interferenceCount: 0,
+        totalInterferenceVolumeMm3: 0,
+        minClearanceMm: null,
+        views: [],
+        contactSheetPath: null,
+        errors: [formatted],
+        warnings: [],
+      }));
+      process.exitCode = 1;
+      return;
+    }
+    throw err;
   } finally {
     disposeCachedCoreBundle();
   }

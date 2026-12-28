@@ -156,7 +156,7 @@ extrude b from s depth=mode == 1 ? 10mm : 20mm at=[0, 0, 0]
 });
 
 test('assembly budgets, nested repeat <= 3, repeat error deduplication, gear/rack missing-arg messages, and failed-sketch cascade suppression', () => {
-  // 1. Exponential acyclic subassembly + repeat bomb (20^3 = 8,000 > 512) aborts immediately
+  // 1. Exponential acyclic subassembly + repeat bomb (20^3 = 8,000 > 4,096) aborts immediately
   const t0 = performance.now();
   const dagBombRes = compileBarocad(`
 part p0:
@@ -177,8 +177,20 @@ place s3
   assert.ok(elapsedMs < 500, `expected instant budget abort (<500ms), took ${elapsedMs.toFixed(1)}ms`);
   if (!dagBombRes.ok) {
     assert.equal(dagBombRes.errors.length, 1);
-    assert.match(dagBombRes.errors[0], /maximum limit of 512 placed instances/);
+    assert.match(dagBombRes.errors[0], /maximum limit of 4096 placed instances/);
   }
+
+  // 1b. Explicit maxTotalInstances override enforces custom tight budget and rejects invalid overrides
+  const customCapRes = compileBarocad(
+    'part p0:\n  box b size=[1, 1, 1]\nrepeat 10 linear step=[2, 0, 0]:\n  place p0',
+    'cap.barocad',
+    { maxTotalInstances: 5 },
+  );
+  assert.equal(customCapRes.ok, false);
+  if (!customCapRes.ok) assert.match(customCapRes.errors[0], /maximum limit of 5 placed instances/);
+  const badCapRes = compileBarocad('box b size=[2, 2, 2]', 'bad.barocad', { maxTotalInstances: 0 });
+  assert.equal(badCapRes.ok, false);
+  if (!badCapRes.ok) assert.match(badCapRes.errors[0], /Invalid maxTotalInstances/);
 
   // 2. Subassembly nesting depth > 8 guard
   const deepLines = ['part p0:', '  box b size=[2, 2, 2]'];
@@ -193,32 +205,33 @@ place s3
     assert.match(deepRes.errors[0], /Subassembly nesting depth exceeded maximum limit of 8/);
   }
 
-  // 2b. MAX_TOTAL_DOC_NODES = 4096 guard (both mid-scope and exact post-loop 4096 -> 4112 transform tail!)
+  // 2b. MAX_TOTAL_DOC_NODES = 16384 guard (both mid-scope and exact post-loop transform tail!)
   const heavyPartLines = ['part cluster:'];
   for (let k = 0; k < 24; k++) {
     heavyPartLines.push(`  box b_${k} size=[1, 1, 1] at=[${k * 2}, 0, 0]`);
   }
-  heavyPartLines.push('repeat 80 linear step=[0, 4, 0]:');
-  heavyPartLines.push('  place cluster as row');
+  heavyPartLines.push('repeat 4 linear step=[0, 0, 4]:');
+  heavyPartLines.push('  repeat 70 linear step=[0, 4, 0]:');
+  heavyPartLines.push('    place cluster as row');
   const nodeBudgetRes = compileBarocad(heavyPartLines.join('\n'));
   assert.equal(nodeBudgetRes.ok, false);
   if (!nodeBudgetRes.ok) {
     assert.equal(nodeBudgetRes.errors.length, 1);
-    assert.match(nodeBudgetRes.errors[0], /maximum limit of 4096 geometry nodes/);
+    assert.match(nodeBudgetRes.errors[0], /maximum limit of 16384 geometry nodes/);
   }
 
-  // Exact Critic boundary case: 16 boxes/part (32 loop nodes + 16 post-loop transform nodes = 48 nodes/instance)
-  // Instance 86 ends its statement loop at exactly 4096 <= 4096 and crosses 4096 during post-loop transforms!
+  // Exact post-loop boundary case: 16 boxes/part (32 loop nodes + 16 post-loop transform nodes = 48 nodes/instance)
+  // Crosses 16384 during post-loop transforms at 342 instances (342 * 48 = 16416 > 16384)!
   const boundaryNodeLines = ['part cluster:'];
   for (let k = 0; k < 16; k++) {
     boundaryNodeLines.push(`  box b_${k} size=[1, 1, 1]`);
   }
-  boundaryNodeLines.push('repeat 100 linear step=[0, 4, 0]:', '  place cluster as row');
+  boundaryNodeLines.push('repeat 4 linear step=[0, 0, 4]:', '  repeat 90 linear step=[0, 4, 0]:', '    place cluster as row');
   const boundaryBudgetRes = compileBarocad(boundaryNodeLines.join('\n'));
   assert.equal(boundaryBudgetRes.ok, false);
   if (!boundaryBudgetRes.ok) {
     assert.equal(boundaryBudgetRes.errors.length, 1);
-    assert.match(boundaryBudgetRes.errors[0], /maximum limit of 4096 geometry nodes/);
+    assert.match(boundaryBudgetRes.errors[0], /maximum limit of 16384 geometry nodes/);
   }
 
   // 3. Nested repeat (2x3 2D grid at top-level & circular x linear polar grid inside subassembly) and depth > 3 refusal

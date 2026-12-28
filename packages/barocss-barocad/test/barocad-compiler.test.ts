@@ -10185,3 +10185,62 @@ box p_plain size=[20, 20, 10] at=[100, 0, 0] material=plain
   assert.equal(bad.ok, false);
   if (!bad.ok) assert.match(bad.errors.join('; '), /Invalid material finish/);
 });
+
+test('#5718: 600-body and 1000-body arrays plus fastener-heavy (>250 bodies, >2500 features) assemblies compile cleanly', () => {
+  const buildFinGrid = (rows: number, cols: number): string => {
+    const lines = [
+      'part fin_unit:',
+      '  box f size=[4, 2, 18] at=[0, 0, 9]',
+    ];
+    for (let r = 0; r < rows; r++) {
+      lines.push(`place fin_unit as r${r} at=[-60, ${-60 + r * 5}, 0] pattern=linear(count=${cols}, step=[5, 0, 0])`);
+    }
+    return lines.join('\n');
+  };
+
+  const t600 = performance.now();
+  const c600 = compileBarocad(buildFinGrid(24, 25));
+  const ms600 = performance.now() - t600;
+  assert.equal(c600.ok, true, c600.ok ? '' : c600.errors.join('; '));
+  if (c600.ok) {
+    assert.equal(c600.evalResult!.bodies.length, 600);
+    assert.ok(Math.abs(c600.evalResult!.bodies[0].volume! - 144) < 1e-6);
+    assert.ok(ms600 < 30000, `600-body compile took ${ms600.toFixed(1)}ms`);
+  }
+
+  const t1000 = performance.now();
+  const c1000 = compileBarocad(buildFinGrid(40, 25));
+  const ms1000 = performance.now() - t1000;
+  assert.equal(c1000.ok, true, c1000.ok ? '' : c1000.errors.join('; '));
+  if (c1000.ok) {
+    assert.equal(c1000.evalResult!.bodies.length, 1000);
+    assert.ok(Math.abs(c1000.evalResult!.bodies[0].volume! - 144) < 1e-6);
+    assert.ok(ms1000 < 45000, `1000-body compile took ${ms1000.toFixed(1)}ms`);
+  }
+
+  // Fastener-heavy assembly (>250 bodies, >2500 lowered features across bolt, nut, gear, shaft, bearing)
+  const fastSrc = [
+    'part bolt_m8:',
+    '  bolt b size="M8" length=25 head=socket at=[0, 0, 0]',
+    'part nut_m8:',
+    '  nut n size="M8" at=[0, 0, -10]',
+    'part gear_unit:',
+    '  gear g teeth=16 module=2 h=8 bore=8',
+    'part bearing_unit:',
+    '  shaft s steps=[[14, 6], [8, 12]] at=[0, 0, 0]',
+    '  bearing br code="608" shaft=s step=2 against=start',
+    'repeat 120 linear step=[25, 0, 0]:',
+    '  place bolt_m8 as bm',
+    'repeat 120 linear step=[25, 0, 0]:',
+    '  place nut_m8 as nm at=[0, 30, 0]',
+    'repeat 10 linear step=[45, 0, 0]:',
+    '  place gear_unit as gu at=[0, 80, 0]',
+    'repeat 6 linear step=[35, 0, 0]:',
+    '  place bearing_unit as bu at=[0, 140, 0]',
+  ].join('\n');
+  const cFast = compileBarocad(fastSrc);
+  assert.equal(cFast.ok, true, cFast.ok ? '' : cFast.errors.join('; '));
+  if (cFast.ok) {
+    assert.ok(cFast.evalResult!.bodies.length >= 256, `expected >= 256 bodies, got ${cFast.evalResult!.bodies.length}`);
+  }
+});
