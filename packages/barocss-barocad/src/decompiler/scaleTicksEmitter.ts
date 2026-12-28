@@ -1,0 +1,192 @@
+import { bodyKey, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { getUpstreamNodeRefs } from '../compiler/pathAndSweepBuilders.js';
+import type { DecompileTransformContext } from './transformFolding.js';
+import { fmtNum } from './transformFolding.js';
+
+interface DecalScaleTickEntry {
+  readonly targetNodeIdx?: number;
+  readonly count: number;
+  readonly majorEvery: number;
+  readonly h: number;
+  readonly width: number;
+  readonly depth: number;
+  readonly axis?: 'x' | 'y' | 'z';
+  readonly color?: string;
+  readonly materialName?: string;
+}
+
+export interface DecompiledScaleTicksContext {
+  readonly decalEntries: readonly DecalScaleTickEntry[];
+  readonly engraveOpByNodeIdx: ReadonlyMap<number, DecalScaleTickEntry>;
+}
+
+const SCALE_TICKS_PREFIX = 'barocad:scaleTicks:';
+
+function collectExclusiveUpstream(nodes: readonly ModelNode[], rootIdx: number, refCounts: readonly number[]): Set<number> {
+  const out = new Set<number>();
+  const stack = [rootIdx];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur < 0 || cur >= nodes.length || out.has(cur)) continue;
+    out.add(cur);
+    for (const ref of getUpstreamNodeRefs(nodes[cur])) {
+      if (ref >= 0 && ref < nodes.length && refCounts[ref] <= 1 && !out.has(ref)) {
+        stack.push(ref);
+      }
+    }
+  }
+  return out;
+}
+
+function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode: 'decal' | 'engrave'): string {
+  const majorArg = spec.majorEvery !== 5 ? ` major_every=${spec.majorEvery}` : '';
+  const hArg = ` h=${fmtNum(spec.h)}`;
+  const widthArg = ` width=${fmtNum(spec.width)}`;
+  const depthArg = ` depth=${fmtNum(spec.depth)}`;
+  const modeArg = mode === 'engrave' ? ' mode=engrave' : '';
+  const axisArg = spec.axis ? ` axis=${spec.axis}` : '';
+  const colorArg = mode === 'decal' && spec.color ? ` color="${spec.color}"` : '';
+  const matArg = mode === 'decal' && spec.materialName ? ` material=${spec.materialName}` : '';
+  return `scale_ticks ${targetId} face=curved count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${modeArg}${axisArg}${colorArg}${matArg}`;
+}
+
+export function prepareDecompiledScaleTicks(
+  doc: StudioDoc,
+  materialByKey?: Map<string, string>,
+): { ctx: DecompiledScaleTicksContext; doc: StudioDoc; folded: Set<number> } {
+  const folded = new Set<number>();
+  const nodes = doc.nodes ?? [];
+  const matMeta = doc.render?.materials;
+  const keyToNodeIdx = new Map<string, number>();
+  const refCounts = new Array<number>(nodes.length).fill(0);
+  const consumers: number[][] = Array.from({ length: nodes.length }, () => []);
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!n) continue;
+    keyToNodeIdx.set(bodyKey({ node: i, side: 'solid' }, nodes), i);
+    for (const ref of getUpstreamNodeRefs(n)) {
+      if (ref >= 0 && ref < nodes.length) {
+        refCounts[ref]++;
+        consumers[ref].push(i);
+      }
+    }
+  }
+
+  const decalEntries: DecalScaleTickEntry[] = [];
+  if (matMeta) {
+    for (const [k, raw] of Object.entries(matMeta)) {
+      if (!k.startsWith(SCALE_TICKS_PREFIX) || typeof raw !== 'string') continue;
+      const decalKey = k.slice(SCALE_TICKS_PREFIX.length);
+      const decalIdx = keyToNodeIdx.get(decalKey);
+      if (decalIdx === undefined) continue;
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const count = Number(parsed.count);
+        const majorEvery = Number(parsed.majorEvery);
+        const h = Number(parsed.h);
+        const width = Number(parsed.width);
+        const depth = Number(parsed.depth);
+        if (![count, majorEvery, h, width, depth].every(Number.isFinite)) continue;
+        const targetKey = typeof parsed.targetKey === 'string' ? parsed.targetKey : undefined;
+        const axis = parsed.axis === 'x' || parsed.axis === 'y' || parsed.axis === 'z' ? parsed.axis : undefined;
+        const mappedMat = materialByKey?.get(decalKey);
+        const rawColor = typeof parsed.color === 'string' ? parsed.color : doc.bodies?.[decalKey]?.color;
+        const color = mappedMat
+          ? (typeof parsed.color === 'string' ? parsed.color : undefined)
+          : rawColor;
+        const materialName = mappedMat;
+        decalEntries.push({
+          targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
+          count,
+          majorEvery,
+          h,
+          width,
+          depth,
+          ...(axis ? { axis } : {}),
+          ...(color ? { color } : {}),
+          ...(materialName ? { materialName } : {}),
+        });
+        for (const u of collectExclusiveUpstream(nodes, decalIdx, refCounts)) folded.add(u);
+      } catch {
+        // Ignore malformed metadata entries.
+      }
+    }
+  }
+
+  const engraveOpByNodeIdx = new Map<number, DecalScaleTickEntry>();
+  let clonedBodies: Record<string, NonNullable<StudioDoc['bodies']>[string]> | null = null;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n?.kind !== 'difference' || n.made?.command !== 'scale_ticks') continue;
+    const v = n.made.values;
+    const count = Number(v.count);
+    const majorEvery = Number(v.majorEvery);
+    const h = Number(v.h);
+    const width = Number(v.width);
+    const depth = Number(v.depth);
+    if (![count, majorEvery, h, width, depth].every(Number.isFinite)) continue;
+    const axis = v.axis === 'x' || v.axis === 'y' || v.axis === 'z' ? v.axis : undefined;
+    engraveOpByNodeIdx.set(i, { count, majorEvery, h, width, depth, ...(axis ? { axis } : {}) });
+    for (const u of collectExclusiveUpstream(nodes, n.tool.node, refCounts)) folded.add(u);
+    // Alias the engraved body's terminal name/color/material onto the host parent node so decompile preserves its ID.
+    let termIdx = i;
+    const seen = new Set<number>([termIdx]);
+    while (consumers[termIdx]?.length === 1) {
+      const next = consumers[termIdx][0];
+      if (seen.has(next)) break;
+      const nextNode = nodes[next];
+      if (!nextNode || (nextNode.kind !== 'translate' && nextNode.kind !== 'rotate')) break;
+      seen.add(next);
+      termIdx = next;
+    }
+    const termKey = bodyKey({ node: termIdx, side: 'solid' }, nodes);
+    const parentKey = bodyKey({ node: n.parent.node, side: n.parent.side ?? 'solid' }, nodes);
+    const srcBody = doc.bodies?.[termKey];
+    if (srcBody && !doc.bodies?.[parentKey]) {
+      clonedBodies = clonedBodies ?? { ...(doc.bodies ?? {}) };
+      clonedBodies[parentKey] = { ...srcBody };
+    }
+    const srcMat = materialByKey?.get(termKey);
+    if (srcMat && materialByKey && !materialByKey.has(parentKey)) {
+      materialByKey.set(parentKey, srcMat);
+    }
+  }
+
+  return {
+    ctx: { decalEntries, engraveOpByNodeIdx },
+    doc: clonedBodies ? { ...doc, bodies: clonedBodies } : doc,
+    folded,
+  };
+}
+
+export function tryEmitEngraveScaleTicks(
+  nodeIdx: number,
+  node: ModelNode,
+  scaleCtx: DecompiledScaleTicksContext,
+  bodyIdOfNode: Map<number, string>,
+  tf: DecompileTransformContext,
+  lines: string[],
+): boolean {
+  if (node.kind !== 'difference') return false;
+  const spec = scaleCtx.engraveOpByNodeIdx.get(nodeIdx);
+  if (!spec) return false;
+  const parentId = bodyIdOfNode.get(node.parent.node);
+  if (!parentId) return false;
+  tf.emitTrailingTransformIfNeeded(parentId, nodeIdx, lines);
+  lines.push(formatScaleTicksLine(parentId, spec, 'engrave'));
+  bodyIdOfNode.set(nodeIdx, parentId);
+  return true;
+}
+
+export function flushDecalScaleTicks(
+  scaleCtx: DecompiledScaleTicksContext,
+  bodyIdOfNode: ReadonlyMap<number, string>,
+  lines: string[],
+): void {
+  for (const entry of scaleCtx.decalEntries) {
+    if (entry.targetNodeIdx === undefined) continue;
+    const targetId = bodyIdOfNode.get(entry.targetNodeIdx);
+    if (!targetId) continue;
+    lines.push(formatScaleTicksLine(targetId, entry, 'decal'));
+  }
+}

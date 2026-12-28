@@ -58,6 +58,7 @@ import {
   parsePathSpec,
 } from './pathAndSweepBuilders.js';
 import { tryEmitPrimitiveOrPipeDomeStrut } from './pipeDomeStrutBuilders.js';
+import { tryEmitScaleTicksStatement } from './scaleTicksBuilder.js';
 import {
   buildEllipseSketchNode,
   buildPolygonSketchNode,
@@ -914,6 +915,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitWave7dStatement(text, env, sliceCtx, localBodies, sketches, planes)) {
+        continue;
+      }
+      if (tryEmitScaleTicksStatement(text, env, scope, sliceCtx, localBodies)) {
         continue;
       }
       if (tryEmitFrameStatement(text, env, anchorScope, sliceCtx, localBodies)) {

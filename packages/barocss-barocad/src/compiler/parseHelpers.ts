@@ -26,7 +26,7 @@ const DASH_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 
 const STRICT_IDENT_KEYWORDS = new Set([
   'box', 'cylinder', 'sphere', 'cone', 'torus',
-  'pipe', 'flex_pipe', 'dome', 'arc_collar', 'bellows', 'strut', 'gear', 'rack', 'helix',
+  'pipe', 'flex_pipe', 'dome', 'arc_collar', 'bellows', 'scale_ticks', 'strut', 'gear', 'rack', 'helix',
   'bearing', 'shaft', 'bevel_gear', 'worm', 'worm_wheel', 'bolt', 'nut', 'cam',
   'sprocket', 'pulley', 'belt', 'coupling', 'keyway', 'spring',
   'clevis_fork', 'rod_end', 'bellcrank', 'turnbuckle', 'oring_gland',

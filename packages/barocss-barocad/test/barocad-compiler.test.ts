@@ -13344,3 +13344,164 @@ chamfer cz d=1 edges=all
     }
   }
 });
+
+test('scale_ticks decal/engrave combine into single body, exclude decal clearance, and round-trip across axes/counts (#5789)', () => {
+  // 1. Exact #5789 spectrometer drum_collar (mode=decal default, 60 ticks -> 2 bodies total, NOT 61!)
+  const decalSrc = `
+cylinder drum_collar r=20 h=14 at=[0, 0, 7]
+scale_ticks drum_collar face=curved count=60 major_every=5 h=9 color="#c8cfd6"
+`;
+  const c = compileBarocad(decalSrc);
+  assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+  if (!c.ok) return;
+  assert.equal(c.evalResult!.bodies.length, 2, '60 decal ticks must combine into 1 body (2 total, not 61)');
+  assert.equal(c.warnings.length, 0, c.warnings.join('; '));
+  const collarBody = c.evalResult!.bodies.find((b) => c.doc.bodies?.[b.key]?.name === 'drum_collar');
+  const ticksBody = c.evalResult!.bodies.find((b) => c.doc.bodies?.[b.key]?.name === 'drum_collar_ticks');
+  assert.ok(collarBody && ticksBody, 'collar and ticks body metadata must exist');
+  assert.equal(c.doc.render?.materials?.[`barocad:decal:${ticksBody.key}`], collarBody.key);
+  // Axial span of major ticks: h=9 centered on z=[0, 14] -> [2.5, 11.5].
+  assert.ok(Math.abs(ticksBody.mesh.bounds.min[2] - 2.5) < 1e-2, `minZ=${ticksBody.mesh.bounds.min[2]}`);
+  assert.ok(Math.abs(ticksBody.mesh.bounds.max[2] - 11.5) < 1e-2, `maxZ=${ticksBody.mesh.bounds.max[2]}`);
+  // Radial extent proud of R=20 by 0.02..0.14 mm.
+  assert.ok(Math.abs(ticksBody.mesh.bounds.max[0] - 20.14) < 0.05, `maxX=${ticksBody.mesh.bounds.max[0]}`);
+  const clr = analyzeBarocadAssemblyClearance(c);
+  assert.equal(clr.hasInterference, false, JSON.stringify(clr.overlappingPairs));
+  assert.equal(clr.overlappingPairs.length, 0);
+  assert.equal(clr.totalInterferenceVolumeMm3, 0);
+  const dsl = decompileStudioDocToBarocad(c.doc);
+  assert.match(dsl, /\bscale_ticks\s+drum_collar\s+face=curved\s+count=60\b[^\n]*color="#c8cfd6"/);
+  assert.doesNotMatch(dsl, /\bpattern\b/);
+  const vr = verifyBarocadScript(decalSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vr.ok, true, vr.errors.join('; '));
+  assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-6, `decal rtErr=${vr.roundTripVolRelErr}`);
+
+  // 2. mode=engrave (12 ticks cut into cylinder -> 1 watertight solid, strictly reduced volume, round-trip <= 1e-6).
+  const baseVr = verifyBarocadScript('cylinder c r=20 h=14 at=[0, 0, 7]', { strictBrep: true });
+  const engSrc = `
+material brass base="#d4a017" metalness=0.85 roughness=0.28
+cylinder c r=20 h=14 at=[0, 0, 7] material=brass
+scale_ticks c face=curved count=12 major_every=4 h=8 width=0.8 depth=0.3 mode=engrave
+`;
+  const engVr = verifyBarocadScript(engSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(engVr.ok, true, engVr.errors.join('; '));
+  assert.ok(engVr.totalVolumeMm3 < baseVr.totalVolumeMm3, `engraved ${engVr.totalVolumeMm3} must be < base ${baseVr.totalVolumeMm3}`);
+  // Analytical cut estimate: 3 major (8) + 9 minor (4.4) = 63.6 mm axial sum * 0.8 width * ~0.3 depth ≈ 15.26 mm^3.
+  const deltaV = baseVr.totalVolumeMm3 - engVr.totalVolumeMm3;
+  assert.ok(deltaV > 12 && deltaV < 19, `unexpected engrave volume delta: ${deltaV.toFixed(3)} mm^3`);
+  assert.ok(engVr.roundTripVolRelErr !== null && engVr.roundTripVolRelErr <= 1e-6, `engrave rtErr=${engVr.roundTripVolRelErr}`);
+  const engCompiled = compileBarocad(engSrc);
+  assert.equal(engCompiled.ok, true);
+  if (engCompiled.ok) {
+    assert.equal(engCompiled.evalResult!.bodies.length, 1);
+    const engDsl = decompileStudioDocToBarocad(engCompiled.doc);
+    assert.match(engDsl, /\bcylinder\s+c\b[^\n]*\bmaterial=mat_\d+\b/);
+    assert.match(engDsl, /\bscale_ticks\s+c\s+face=curved\s+count=12\s+major_every=4\b[^\n]*\bmode=engrave\b/);
+  }
+
+  // 3. Axes (x, y, z), tilted cylinder, major_every=0, non-divisor count=17, and dense 360-tick nested pattern.
+  const axesSrc = `
+cylinder cx r=16 h=12 axis=x at=[-40, 0, 0]
+scale_ticks cx face=curved count=24 major_every=6 axis=x
+cylinder cy r=16 h=12 axis=y at=[0, 40, 0]
+scale_ticks cy face=curved count=17 major_every=5 axis=y
+cylinder cz r=16 h=12 axis=z at=[40, 0, 0] rot=[25, -15, 40]
+scale_ticks cz face=curved count=16 major_every=0
+`;
+  const axesVr = verifyBarocadScript(axesSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(axesVr.ok, true, axesVr.errors.join('; '));
+  assert.ok(axesVr.roundTripVolRelErr !== null && axesVr.roundTripVolRelErr <= 1e-6, `axes rtErr=${axesVr.roundTripVolRelErr}`);
+  const axesCompiled = compileBarocad(axesSrc);
+  assert.equal(axesCompiled.ok, true);
+  if (axesCompiled.ok) {
+    assert.equal(axesCompiled.evalResult!.bodies.length, 6);
+    assert.equal(analyzeBarocadAssemblyClearance(axesCompiled).hasInterference, false);
+  }
+
+  const dense360 = compileBarocad(`
+cylinder dial r=25 h=14 at=[0, 0, 7]
+scale_ticks dial face=curved count=360 major_every=5 h=8
+`);
+  assert.equal(dense360.ok, true, dense360.ok ? '' : dense360.errors.join('; '));
+  if (dense360.ok) {
+    assert.equal(dense360.evalResult!.bodies.length, 2, '360 ticks must still be 1 combined decal body');
+    assert.equal(analyzeBarocadAssemblyClearance(dense360).hasInterference, false);
+  }
+
+  // 4. Regression (Critic R1 P1 #1): mode=decal with material=<name> must remap to emitted material name on round-trip.
+  const matDecalSrc = `
+material m base="#ef4444"
+cylinder d r=15 h=12 axis=x at=[10, 20, 30]
+scale_ticks d count=24 major_every=0 mode=decal axis=x material=m
+`;
+  const matDecalCompiled = compileBarocad(matDecalSrc);
+  assert.equal(matDecalCompiled.ok, true, matDecalCompiled.ok ? '' : matDecalCompiled.errors.join('; '));
+  if (matDecalCompiled.ok) {
+    const matDecalDsl = decompileStudioDocToBarocad(matDecalCompiled.doc);
+    assert.doesNotMatch(matDecalDsl, /\bmaterial=m\b/, `raw unmapped material name leaked:\n${matDecalDsl}`);
+    const matDecalRt = verifyBarocadScript(matDecalSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(matDecalRt.ok, true, matDecalRt.errors.join('; '));
+    assert.ok(matDecalRt.roundTripVolRelErr !== null && matDecalRt.roundTripVolRelErr <= 1e-6);
+  }
+
+  // 5. Regression (Critic R1 P1 #2): transform after scale_ticks mode=decal must move/rotate attached ticks together.
+  const centerOf = (b: { mesh: { bounds: { min: readonly number[]; max: readonly number[] } } }): [number, number, number] => [
+    0.5 * (b.mesh.bounds.min[0] + b.mesh.bounds.max[0]),
+    0.5 * (b.mesh.bounds.min[1] + b.mesh.bounds.max[1]),
+    0.5 * (b.mesh.bounds.min[2] + b.mesh.bounds.max[2]),
+  ];
+  for (const { tfSrc, maxSep } of [
+    {
+      tfSrc: `
+cylinder dial r=20 h=10 at=[0, 0, 5]
+scale_ticks dial count=12 mode=decal
+transform dial at=[100, 0, 0]
+`,
+      maxSep: 1e-4,
+    },
+    {
+      tfSrc: `
+cylinder dial r=20 h=10 at=[0, 0, 5]
+scale_ticks dial count=12 major_every=0 mode=decal axis=z
+transform dial rot=[0, 30, 0] at=[100, 20, 10]
+`,
+      maxSep: 1e-4,
+    },
+    {
+      // Asymmetric common-baseline major/minor heights tilt the AABB center slightly (~0.821 mm);
+      // compile vs round-trip must still match within < 1e-4 mm (and stale axis=z must be dropped).
+      tfSrc: `
+cylinder dial r=20 h=10 at=[0, 0, 5]
+scale_ticks dial count=12 major_every=4 mode=decal axis=z
+transform dial rot=[0, 30, 0] at=[100, 20, 10]
+`,
+      maxSep: 1.0,
+    },
+  ]) {
+    const tfCompiled = compileBarocad(tfSrc);
+    assert.equal(tfCompiled.ok, true, tfCompiled.ok ? '' : tfCompiled.errors.join('; '));
+    if (!tfCompiled.ok) continue;
+    const dialB = tfCompiled.evalResult!.bodies.find((b) => tfCompiled.doc.bodies?.[b.key]?.name === 'dial');
+    const tickB = tfCompiled.evalResult!.bodies.find((b) => tfCompiled.doc.bodies?.[b.key]?.name === 'dial_ticks');
+    assert.ok(dialB && tickB, 'dial and dial_ticks must both exist');
+    const cD = centerOf(dialB);
+    const cT = centerOf(tickB);
+    const sep = Math.hypot(cD[0] - cT[0], cD[1] - cT[1], cD[2] - cT[2]);
+    assert.ok(sep < maxSep, `attached decal ticks stranded from host cylinder (sep=${sep.toFixed(4)} mm, limit=${maxSep})`);
+    assert.equal(analyzeBarocadAssemblyClearance(tfCompiled).hasInterference, false);
+    const tfDsl = decompileStudioDocToBarocad(tfCompiled.doc);
+    assert.doesNotMatch(tfDsl, /\bscale_ticks\b[^\n]*\baxis=z\b/, `stale axis=z leaked after rotation:\n${tfDsl}`);
+    const tfRecompiled = compileBarocad(tfDsl);
+    assert.equal(tfRecompiled.ok, true, tfRecompiled.ok ? '' : tfRecompiled.errors.join('; '));
+    if (tfRecompiled.ok) {
+      const tickRt = tfRecompiled.evalResult!.bodies.find((b) => tfRecompiled.doc.bodies?.[b.key]?.name === 'dial_ticks');
+      assert.ok(tickRt, 'round-tripped dial_ticks must exist');
+      const cTRt = centerOf(tickRt);
+      const rtSep = Math.hypot(cT[0] - cTRt[0], cT[1] - cTRt[1], cT[2] - cTRt[2]);
+      assert.ok(rtSep < 1e-4, `compile vs round-trip decal center drift (rtSep=${rtSep.toFixed(6)} mm)`);
+    }
+    const tfRt = verifyBarocadScript(tfSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(tfRt.ok, true, tfRt.errors.join('; '));
+    assert.ok(tfRt.roundTripVolRelErr !== null && tfRt.roundTripVolRelErr <= 1e-6, `tf rtErr=${tfRt.roundTripVolRelErr}`);
+  }
+});

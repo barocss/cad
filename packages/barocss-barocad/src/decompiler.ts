@@ -2,15 +2,7 @@ import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad
 import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './compiler/edgeFilterClassification.js';
 import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
-import {
-  tryDetectDomeLoop,
-  tryFormatArcCollar,
-  tryFormatBellows,
-  tryDetectGearLoop,
-  tryDetectInternalGearSketch,
-  tryDetectRackPolygon,
-  tryDetectStrutExtrude,
-} from './decompiler/gearRackPipeStrutDetectors.js';
+import { tryDetectDomeLoop, tryFormatArcCollar, tryFormatBellows, tryDetectGearLoop, tryDetectInternalGearSketch, tryDetectRackPolygon, tryDetectStrutExtrude } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './decompiler/driveHardwareEmitter.js';
 import { createLinkageDecompileState, tryDecompileLinkageOrSealNode } from './decompiler/linkageHardwareEmitter.js';
@@ -27,6 +19,7 @@ import { tryDecompileClassASurfacingNode } from './decompiler/classASurfacingEmi
 import { tryDecompileWave7ANode } from './decompiler/wave7aSurfacingEmitter.js';
 import { tryDecompileSurfaceOrSubdNode } from './decompiler/surfaceAndSubdEmitter.js';
 import { formatSketchPlaneHeader, tryDecompileWave7dNode } from './decompiler/wave7dPatternsPlanesEmitter.js';
+import { flushDecalScaleTicks, prepareDecompiledScaleTicks, tryEmitEngraveScaleTicks } from './decompiler/scaleTicksEmitter.js';
 import {
   emitDecompiledChecks,
   emitDecompiledFacePaints,
@@ -143,8 +136,10 @@ export function decompileStudioDocToBarocad(
 
   // 3. Build consumer graph & transform folding context
   const nodes = doc.nodes ?? [];
-  const tf = createDecompileTransformContext(doc, params, usedIds, materialByKey);
+  const { ctx: scaleTicksCtx, doc: lookDoc, folded: preFolded } = prepareDecompiledScaleTicks(doc, materialByKey);
+  const tf = createDecompileTransformContext(lookDoc, params, usedIds, materialByKey);
   const { folded, bodyIdOfNode, partPrefixToBodyId, partPrefixToBodyIds } = tf;
+  for (const idx of preFolded) folded.add(idx);
   const frameState = createFrameDecompileState();
   const driveState = createDriveDecompileState(doc);
   const linkageState = createLinkageDecompileState();
@@ -761,6 +756,7 @@ export function decompileStudioDocToBarocad(
       }
     }
 
+    if (tryEmitEngraveScaleTicks(i, node, scaleTicksCtx, bodyIdOfNode, tf, lines)) continue;
     if (node.kind === 'union' || node.kind === 'intersect') {
       const leftId = bodyIdOfNode.get(node.left.node);
       const rightId = bodyIdOfNode.get(node.right.node);
@@ -961,6 +957,7 @@ export function decompileStudioDocToBarocad(
   // Flush any deferred frame and mirrored-pattern transforms whose children did not emit inside the main loop.
   flushDeferredFrameTransforms(frameState, lines);
   tf.flushDeferredPatternTransforms(lines);
+  flushDecalScaleTicks(scaleTicksCtx, bodyIdOfNode, lines);
 
   // 4b. Face-level colors / materials (Wave 6E)
   emitDecompiledFacePaints(doc, bodyIdOfNode, lines, options?._forcedFaceMaterialsByKey);

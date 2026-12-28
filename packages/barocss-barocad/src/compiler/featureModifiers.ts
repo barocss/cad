@@ -572,6 +572,36 @@ export function tryEmitBodyModifierStatement(
           }
         : {}),
     });
+    const fullTargetId = scope.prefix ? `${scope.prefix}.${targetId}` : targetId;
+    const hasRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
+    const hasAt = Math.abs(at[0]) > 1e-9 || Math.abs(at[1]) > 1e-9 || Math.abs(at[2]) > 1e-9;
+    if (hasRot || hasAt) {
+      for (const [depId, depRec] of localBodies) {
+        if (depId === targetId || depRec.decalOf !== fullTargetId) continue;
+        const depNextIdx = ctx.applyTransforms(depRec.nodeIdx, rot, at, depRec.side ?? 'solid');
+        const depNextSide = depNextIdx !== depRec.nodeIdx ? 'solid' : depRec.side;
+        const nextScaleTicks = depRec.decalScaleTicks
+          ? (hasRot && depRec.decalScaleTicks.axis
+              ? {
+                  count: depRec.decalScaleTicks.count,
+                  majorEvery: depRec.decalScaleTicks.majorEvery,
+                  h: depRec.decalScaleTicks.h,
+                  width: depRec.decalScaleTicks.width,
+                  depth: depRec.decalScaleTicks.depth,
+                  ...(depRec.decalScaleTicks.color ? { color: depRec.decalScaleTicks.color } : {}),
+                  ...(depRec.decalScaleTicks.materialName ? { materialName: depRec.decalScaleTicks.materialName } : {}),
+                }
+              : depRec.decalScaleTicks)
+          : undefined;
+        localBodies.set(depId, {
+          ...depRec,
+          nodeIdx: depNextIdx,
+          ...(depNextSide ? { side: depNextSide } : {}),
+          decalTargetNodeIdx: nextIdx,
+          ...(nextScaleTicks ? { decalScaleTicks: nextScaleTicks } : {}),
+        });
+      }
+    }
     return true;
   }
 

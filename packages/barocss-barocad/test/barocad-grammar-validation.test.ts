@@ -3084,3 +3084,41 @@ test('hollow_fill rejects missing/unknown/consumed tank, invalid bounds, non-fin
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('scale_ticks rejects unknown target, invalid count/major_every/face/h/width/depth/mode/axis, overlaps, non-cylinder, and hollow through-cut (#5789)', () => {
+  const cyl = 'cylinder c r=20 h=14 at=[0, 0, 7]\n';
+  const hollow = 'cylinder c r=20 h=14 at=[0, 0, 7]\ncylinder bore r=18 h=20 at=[0, 0, 7]\nsubtract c bore\n';
+  const badScripts = [
+    ['scale_ticks missing count=12', /not defined/i],
+    [`${cyl}scale_ticks c face=top count=12`, /curved/i],
+    [`${cyl}scale_ticks c face=curved`, /count/i],
+    [`${cyl}scale_ticks c face=curved count=2`, /count/i],
+    [`${cyl}scale_ticks c face=curved count=400`, /count/i],
+    [`${cyl}scale_ticks c face=curved count=12.5`, /count/i],
+    [`${cyl}scale_ticks c face=curved count=NaN`, /count|NaN|finite/i],
+    [`${cyl}scale_ticks c face=curved count=12 major_every=-1`, /major_every/i],
+    [`${cyl}scale_ticks c face=curved count=12 major_every=2.5`, /major_every/i],
+    [`${cyl}scale_ticks c face=curved count=12 h=0`, /h must be/i],
+    [`${cyl}scale_ticks c face=curved count=12 h=-2`, /h must be/i],
+    [`${cyl}scale_ticks c face=curved count=12 h=20`, /h must be/i],
+    [`${cyl}scale_ticks c face=curved count=12 width=0`, /width/i],
+    [`${cyl}scale_ticks c face=curved count=12 width=10`, /overlaps/i],
+    [`${cyl}scale_ticks c face=curved count=12 depth=0`, /depth/i],
+    [`${cyl}scale_ticks c face=curved count=12 mode=engrave depth=25`, /radius/i],
+    [`${hollow}scale_ticks c face=curved count=12 mode=engrave depth=2.5`, /wall thickness/i],
+    [`${cyl}scale_ticks c face=curved count=80 mode=engrave`, /72/i],
+    [`${cyl}scale_ticks c face=curved count=12 mode=paint`, /mode/i],
+    [`${cyl}scale_ticks c face=curved count=12 axis=w`, /axis/i],
+    [`${cyl}scale_ticks c face=curved count=12 axis=x`, /aligned with axis=x/i],
+    ['box b size=[20,20,20]\nscale_ticks b face=curved count=12', /cylindrical face/i],
+    [`${cyl}scale_ticks c face=curved count=12 bogus=1`, /unknown|bogus/i],
+  ] as const;
+  for (const [script, pattern] of badScripts) {
+    const res = compileBarocad(script);
+    assert.equal(res.ok, false, `expected failure for: ${script}`);
+    if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('scale_ticks <targetId>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
