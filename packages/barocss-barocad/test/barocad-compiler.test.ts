@@ -13300,3 +13300,47 @@ hollow_fill rot_fluid tank=rot_tank wall=2 fill_ratio=0.55
     }
   }
 });
+
+test('conical frustum chamfer edges=all succeeds across axis=x|y|z, r1>r2 and r2>r1, off-origin, with exact volume and round-trip (#5790)', () => {
+  const pi = Math.PI;
+  const expVol = (r1: number, r2: number, h: number, d: number): number => {
+    const L = Math.hypot(r2 - r1, h);
+    const sinA = Math.abs(r2 - r1) / L;
+    const cosA = h / L;
+    const rem = (r: number, isLarge: boolean) =>
+      2 * pi * ((r + (r - d) + (r + (isLarge ? -sinA : sinA) * d)) / 3) * (0.5 * d * d * cosA);
+    return (pi * h / 3) * (r1 * r1 + r1 * r2 + r2 * r2) - rem(r1, r1 > r2) - rem(r2, r2 > r1);
+  };
+  const exactRepro = `
+cone eye_flare r1=13.5 r2=19 h=18 axis=y at=[0,231,188] color="#22262c"
+chamfer eye_flare d=1 edges=all
+`;
+  const vr = verifyBarocadScript(exactRepro, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vr.ok, true, vr.errors.join('; '));
+  assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-10);
+  const compiled = compileBarocad(exactRepro);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (compiled.ok) {
+    assert.equal(compiled.warnings.length, 0, compiled.warnings.join('; '));
+    const ev = expVol(13.5, 19, 18, 1);
+    const actual = compiled.evalResult!.bodies[0].volume ?? 0;
+    assert.ok(Math.abs(actual - ev) / ev <= 1e-10, `got ${actual} vs ${ev}`);
+  }
+  const multiSrc = `
+cone cx r1=19 r2=13.5 h=18 axis=x at=[-40, 0, 0]
+chamfer cx d=1 edges=all
+cone cz r1=13.5 r2=19 h=18 axis=z at=[40, 0, 0]
+chamfer cz d=1 edges=all
+`;
+  const vrMulti = verifyBarocadScript(multiSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrMulti.ok, true, vrMulti.errors.join('; '));
+  const cMulti = compileBarocad(multiSrc);
+  assert.equal(cMulti.ok, true, cMulti.ok ? '' : cMulti.errors.join('; '));
+  if (cMulti.ok) {
+    assert.equal(cMulti.warnings.length, 0, cMulti.warnings.join('; '));
+    const ev = expVol(13.5, 19, 18, 1);
+    for (const b of cMulti.evalResult!.bodies) {
+      assert.ok(Math.abs((b.volume ?? 0) - ev) / ev <= 1e-10, `got ${b.volume} vs ${ev}`);
+    }
+  }
+});

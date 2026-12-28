@@ -243,18 +243,20 @@ function leastRho(profile: readonly ProfileSegmentInput[]): number {
   return least;
 }
 
-/** Admit only the small-cap rim of one solid frustum, independent of the detected profile axis's sign. */
+/** Admit only a convex full-circle cap rim (small or large) of one solid frustum, independent of axis sign. */
 function coneTopChamfer(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, fullCircle: boolean, sides: { n: Point; w: Point }[], tol: number, scaleMM: number): void {
-  const scope = () => refuse('CAPABILITY', `[CONE_TOP_CHAMFER_SCOPE] edge ${e.name}: only a convex full-circle small-cap rim of one solid conical frustum is supported`);
+  const scope = () => refuse('CAPABILITY', `[CONE_TOP_CHAMFER_SCOPE] edge ${e.name}: only a convex full-circle cap rim of one solid conical frustum is supported`);
   const cap = uses.find(u => u.geometry.kind === 'plane'), cone = uses.find(u => u.geometry.kind === 'revolution');
   if (!fullCircle || !cap || !cone || cap.geometry.kind !== 'plane' || cone.geometry.kind !== 'revolution' || cone.geometry.R.profile.kind !== 'line' || !convexAt(sides)) return scope();
   if (body.bodies.length !== 1 || body.bodies[0].kind !== 'solid' || body.bodies[0].shells.length !== 1 || body.shells.length !== 1 || !body.shells[0].closed || body.loops.some(l => l.kind !== 'outer') || body.faces.some(f => f.loops.length !== 1)) return scope();
   const circle = circleOf(e.curve)!, n = cap.geometry.n, centre = circle.c, er = dir3(P, centre), R = circle.r, margin = 1e3 * tol;
   const wc = sides[uses.indexOf(cone)].w, wp = sides[uses.indexOf(cap)].w, nc = normalOf(cone.geometry, P)!;
-  if (!(dot(nc, er) > 1e-9 && dot(nc, n) > 1e-9 && dot(wc, n) < -1e-9 && dot(wc, er) > 1e-9 && dot(wp, er) < -1 + 1e-9)) return scope();
+  if (!(dot(nc, er) > 1e-9 && dot(wc, n) < -1e-9 && dot(wp, er) < -1 + 1e-9)) return scope();
   const ends = (g: Extract<Geo, { kind: 'revolution' }>): XY[] => g.R.profile.kind === 'line' ? [g.R.profile.p, g.R.profile.q].map(p => [p[0], dotSub(addScaled(g.R.c, g.R.a, p[1]), centre, n)] as XY).sort((a, b) => b[1] - a[1]) : [];
   const [top, bottom] = ends(cone.geometry);
-  if (!(Math.abs(top[0] - R) <= margin && Math.abs(top[1]) <= margin && bottom[0] > R + margin && bottom[1] < -margin)) return scope();
+  if (!(Math.abs(top[0] - R) <= margin && Math.abs(top[1]) <= margin && bottom[1] < -margin)) return scope();
+  const isSmall = bottom[0] > R + margin, isLarge = bottom[0] > margin && bottom[0] < R - margin;
+  if (!(isSmall ? dot(nc, n) > 1e-9 && dot(wc, er) > 1e-9 : isLarge && dot(nc, n) < -1e-9 && dot(wc, er) < -1e-9)) return scope();
   let wallAngle = 0;
   const capAngle = [0, 0], edgeById = indexById(body.edges), loopById = indexById(body.loops), coedgeById = indexById(body.coedges);
   for (const face of body.faces) {
@@ -361,7 +363,7 @@ function buildSupportOutlinePrism(
 }
 
 /** R10.1 (b): a circular edge between surfaces of revolution about its axis — the meridian section, revolved. */
-export function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, fullCircle: boolean, chamfer?: ChamferProfile): { brep: Brep; convex: boolean } {
+export function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, fullCircle: boolean, chamfer?: ChamferProfile, otherConeLeg = 0): { brep: Brep; convex: boolean } {
   const circle = circleOf(e.curve)!, axis0 = unitCross(circle.e1, circle.e2), centre = circle.c;
   const off = (x: Point) => { const d = sub(x, centre); return reject3(d, axis0); };
   const [t0, t1] = curveDomain(e.curve), travel = dir3(evaluateCurve(e.curve, t0 + 1e-6 * (t1 - t0)), P);
@@ -404,9 +406,10 @@ export function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P
       const legs = [d0, d1] as const;
       const contacts = sec.map((s, k) => [R + legs[k] * s.w[0], legs[k] * s.w[1]] as XY) as [XY, XY], ch: Chart = { kind: 'circle', c: centre, a: axis, er0, et0, sweep };
       if (contacts.some(c => c[0] <= 1e-9 * R)) return tooLarge();
+      const coneIdx = uses.indexOf(coneUse);
       sec.forEach((s, k) => {
         const need = acrossOf(s, X, contacts[k]), limit = trueReach(body, uses[k].face.id, e, ch, s, X, scaleMM, true, { smooth: Infinity });
-        if (!(need < limit - 1e-6 * scaleMM)) tooLarge();
+        if (!(need < (k === coneIdx ? limit - otherConeLeg : limit) - 1e-6 * scaleMM)) tooLarge();
       });
       let g = Math.max(d0, d1) * 0.5, profile = cornerProfile(X, sec[0].w, sec[1].w, d0, kind, g, e.name ?? e.id, d1);
       for (let k = 0; k < 8 && leastRho(profile) < -1e-9 * R; k++) { g /= 2; profile = cornerProfile(X, sec[0].w, sec[1].w, d0, kind, g, e.name ?? e.id, d1); }
