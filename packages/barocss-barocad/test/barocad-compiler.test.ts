@@ -13243,21 +13243,60 @@ box rod size=[60, 10, 10] at=[0, 0, 20]
     assert.equal(clrPierce.containedPairs.length, 0);
   }
 
-  // 8. Explicit hollow_fill inside solid opaque tank (and placed part instances) exempts only paired tank+fluid.
-  const solidOpaqueHfSrc = `
+  // 8. Placed optical-glass part units exempt contained fluid pairs; solid opaque hollow_fill is NOT blindly exempted.
+  const placedOpticalHfSrc = `
+material res_glass base="#dce6e8" transmission=0.7 ior=1.49
 part unit:
-  box res_tank size=[40, 30, 30] at=[0, 0, 15]
+  box res_tank size=[40, 30, 30] at=[0, 0, 15] material=res_glass
   hollow_fill fluid tank=res_tank wall=3 fill_ratio=0.6
 place unit as u1 at=[0, 0, 0]
 place unit as u2 at=[80, 0, 0]
 `;
-  const cOpaqueHf = compileBarocad(solidOpaqueHfSrc);
-  assert.equal(cOpaqueHf.ok, true, cOpaqueHf.ok ? '' : cOpaqueHf.errors.join('; '));
-  if (cOpaqueHf.ok) {
-    const clrHf = analyzeBarocadAssemblyClearance(cOpaqueHf);
+  const cOpticalHf = compileBarocad(placedOpticalHfSrc);
+  assert.equal(cOpticalHf.ok, true, cOpticalHf.ok ? '' : cOpticalHf.errors.join('; '));
+  if (cOpticalHf.ok) {
+    const clrHf = analyzeBarocadAssemblyClearance(cOpticalHf);
     assert.equal(clrHf.hasInterference, false);
     assert.equal(clrHf.overlappingPairs.length, 0);
     assert.equal(clrHf.containedPairs.length, 2);
     assert.equal(clrHf.totalInterferenceVolumeMm3, 0);
+  }
+  const solidOpaqueHfSrc = `
+box res_tank size=[40, 30, 30] at=[0, 0, 15]
+hollow_fill fluid tank=res_tank wall=3 fill_ratio=0.6
+`;
+  const cOpaqueHf = compileBarocad(solidOpaqueHfSrc);
+  assert.equal(cOpaqueHf.ok, true, cOpaqueHf.ok ? '' : cOpaqueHf.errors.join('; '));
+  if (cOpaqueHf.ok) {
+    const clrOpaqueHf = analyzeBarocadAssemblyClearance(cOpaqueHf);
+    assert.equal(clrOpaqueHf.hasInterference, true);
+    assert.equal(clrOpaqueHf.overlappingPairs.length, 1);
+    assert.equal(clrOpaqueHf.containedPairs.length, 0);
+  }
+
+  // 9. Z-rotated rectangular tank + shell + hollow_fill stays inside diagonal walls (0.000 mm^3 before & after round-trip).
+  const rotBoxSrc = `
+material glass base="#dbeafe" transmission=0.75 ior=1.5
+box rot_tank size=[80, 30, 40] at=[0, 0, 20] rot=[0, 0, 45] material=glass
+shell rot_tank t=2 open=top
+hollow_fill rot_fluid tank=rot_tank wall=2 fill_ratio=0.55
+`;
+  const vrRot = verifyBarocadScript(rotBoxSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrRot.ok, true, vrRot.errors.join('; '));
+  const cRot = compileBarocad(rotBoxSrc);
+  assert.equal(cRot.ok, true, cRot.ok ? '' : cRot.errors.join('; '));
+  if (cRot.ok) {
+    const clrRot = analyzeBarocadAssemblyClearance(cRot);
+    assert.equal(clrRot.hasInterference, false, JSON.stringify(clrRot.overlappingPairs));
+    assert.equal(clrRot.overlappingPairs.length, 0);
+    assert.equal(clrRot.totalInterferenceVolumeMm3, 0);
+    const rtRot = compileBarocad(decompileStudioDocToBarocad(cRot.doc));
+    assert.equal(rtRot.ok, true, rtRot.ok ? '' : rtRot.errors.join('; '));
+    if (rtRot.ok) {
+      const clrRt = analyzeBarocadAssemblyClearance(rtRot);
+      assert.equal(clrRt.hasInterference, false, JSON.stringify(clrRt.overlappingPairs));
+      assert.equal(clrRt.overlappingPairs.length, 0);
+      assert.equal(clrRt.totalInterferenceVolumeMm3, 0);
+    }
   }
 });

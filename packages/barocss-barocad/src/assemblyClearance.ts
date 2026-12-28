@@ -129,18 +129,6 @@ function isBodyTransmissive(
   );
 }
 
-function collectExplicitHollowFillPairs(doc: StudioDoc): Set<string> {
-  const out = new Set<string>();
-  const mats = doc.render?.materials;
-  if (!mats) return out;
-  for (const [k, tankKey] of Object.entries(mats)) {
-    if (!k.startsWith('barocad:hollowFill:') || !tankKey) continue;
-    const fluidKey = k.slice('barocad:hollowFill:'.length);
-    if (fluidKey) out.add(pairSetKey(fluidKey, tankKey));
-  }
-  return out;
-}
-
 const DEFAULT_TIGHT_CLEARANCE_MM = 0.5;
 const DEFAULT_TOUCH_TOL_MM = 1e-3;
 const DEFAULT_INTERFERENCE_VOL_TOL_MM3 = 1e-4;
@@ -561,7 +549,6 @@ export function analyzeBarocadAssemblyClearance(
 
   const useLazyBreps = maxDistanceMm !== undefined && Boolean(result.evalResult?.ok && result.evalResult.bodies.length >= 32);
   const bodies = buildPreparedBodiesFromDoc(result.doc, result.evalResult, useLazyBreps, result.render?.bodyAppearances);
-  const explicitHollowFillPairs = collectExplicitHollowFillPairs(result.doc);
   if (bodies.length < 2) {
     return {
       pairs: [],
@@ -603,9 +590,7 @@ export function analyzeBarocadAssemblyClearance(
       const opticalContained =
         (a.isTransmissive && aabbStrictlyEncloses(a.aabb, b.aabb, touchTol)) ||
         (b.isTransmissive && aabbStrictlyEncloses(b.aabb, a.aabb, touchTol));
-      status = opticalContained || explicitHollowFillPairs.has(pairSetKey(a.key, b.key))
-        ? 'contained'
-        : 'interference';
+      status = opticalContained ? 'contained' : 'interference';
     } else if (measured.minClearanceMm <= touchTol) {
       status = 'touching';
     } else if (measured.minClearanceMm < tightClearanceMm) {

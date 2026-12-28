@@ -61,32 +61,91 @@ function resolveDimNumber(dim: unknown, paramEnv: Readonly<Record<string, number
   return 0;
 }
 
-function unwrapToRootPrimitive(nodes: readonly ModelNode[], startIdx: number): ModelNode | null {
+interface TankFrameInfo {
+  readonly rootIdx: number;
+  readonly root: ModelNode;
+  readonly rotZDeg: number;
+  readonly offset: readonly [number, number, number];
+  readonly isVerticalCylinder: boolean;
+}
+
+function rotateZVec(v: readonly [number, number, number], deg: number): [number, number, number] {
+  const rad = (deg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
+}
+
+function analyzeTankFrame(nodes: readonly ModelNode[], startIdx: number, tankId: string): TankFrameInfo {
   const visited = new Set<number>();
   let cur = startIdx;
+  let rotZDeg = 0;
+  let ox = 0;
+  let oy = 0;
+  let oz = 0;
   while (cur >= 0 && cur < nodes.length && !visited.has(cur)) {
     visited.add(cur);
     const n = nodes[cur];
-    if (n.kind === 'shell' || n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'translate' || n.kind === 'rotate') {
-      if (n.kind === 'rotate' && (Math.abs(n.angle) % 360) > 1e-4) {
-        const ax = n.axis;
-        if (ax !== 'z') return null;
+    if (n.kind === 'shell' || n.kind === 'fillet' || n.kind === 'chamfer') {
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'translate') {
+      const off: [number, number, number] = [
+        resolveDimNumber(n.offset[0], {}),
+        resolveDimNumber(n.offset[1], {}),
+        resolveDimNumber(n.offset[2], {}),
+      ];
+      const rOff = rotateZVec(off, rotZDeg);
+      ox += rOff[0];
+      oy += rOff[1];
+      oz += rOff[2];
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'rotate') {
+      const angle = n.angle;
+      const modAngle = Math.abs(angle % 360);
+      if (modAngle > 1e-4 && Math.abs(modAngle - 360) > 1e-4) {
+        if (n.axisVector !== undefined || n.axis !== 'z') {
+          throw new Error(
+            `hollow_fill requires an upright Z-aligned tank; "${tankId}" has non-Z rotation (${n.axisVector ? 'custom axis' : `${n.axis}-axis`} ${angle}°)`,
+          );
+        }
+        const piv: [number, number, number] = n.pivot
+          ? [resolveDimNumber(n.pivot[0], {}), resolveDimNumber(n.pivot[1], {}), resolveDimNumber(n.pivot[2], {})]
+          : [0, 0, 0];
+        const rPiv = rotateZVec(piv, angle);
+        const rDp = rotateZVec([piv[0] - rPiv[0], piv[1] - rPiv[1], piv[2] - rPiv[2]], rotZDeg);
+        ox += rDp[0];
+        oy += rDp[1];
+        oz += rDp[2];
+        rotZDeg += angle;
       }
       cur = n.parent.node;
       continue;
     }
-    return n;
+    if (n.kind === 'extrude') {
+      const sk = nodes[n.sketch];
+      if (!sk || sk.kind !== 'sketch') {
+        throw new Error(`hollow_fill cannot inspect extrusion sketch for tank "${tankId}"`);
+      }
+      const normal = sk.plane?.normal ?? [0, 0, 1];
+      if (Math.abs(normal[2]) <= 0.99) {
+        throw new Error(
+          `hollow_fill requires an upright Z-aligned tank; "${tankId}" is extruded along [${normal.map((v) => v.toFixed(2)).join(', ')}]`,
+        );
+      }
+      return { rootIdx: cur, root: n, rotZDeg, offset: [ox, oy, oz], isVerticalCylinder: sk.profile === 'circle' };
+    }
+    if (Math.abs(rotZDeg % 360) > 1e-4 && Math.abs(Math.abs(rotZDeg % 360) - 360) > 1e-4) {
+      throw new Error(
+        `hollow_fill does not support Z-rotated non-extruded tank "${tankId}" (rotZ=${rotZDeg.toFixed(2)}°); keep it axis-aligned`,
+      );
+    }
+    return { rootIdx: cur, root: n, rotZDeg: 0, offset: [0, 0, 0], isVerticalCylinder: false };
   }
-  return null;
-}
-
-function isVerticalCylinderTank(nodes: readonly ModelNode[], startIdx: number): boolean {
-  const root = unwrapToRootPrimitive(nodes, startIdx);
-  if (!root || root.kind !== 'extrude') return false;
-  const sk = nodes[root.sketch];
-  if (!sk || sk.kind !== 'sketch' || sk.profile !== 'circle') return false;
-  const normal = sk.plane?.normal ?? [0, 0, 1];
-  return Math.abs(normal[2]) > 0.99;
+  throw new Error(`hollow_fill could not resolve geometry frame for tank "${tankId}"`);
 }
 
 function detectTankFilletInfo(ctx: SliceEvaluatorContext, tankNodeIdx: number): TankFilletInfo | null {
@@ -410,7 +469,10 @@ export function tryEmitPlasticFeatureStatement(
       throw new Error(`hollow_fill corner_r must be a finite number >= 0 (got ${explicitCornerR})`);
     }
 
-    const tankSlice = ctx.evaluateTargetSlice(tankRec.nodeIdx);
+    const frame = analyzeTankFrame(ctx.nodes, tankRec.nodeIdx, tankId);
+    const isCyl = frame.isVerticalCylinder;
+    const useLocalFrame = frame.root.kind === 'extrude';
+    const tankSlice = ctx.evaluateTargetSlice(useLocalFrame ? frame.rootIdx : tankRec.nodeIdx);
     if (!tankSlice.ok) {
       throw new Error(`Could not evaluate tank "${tankId}" for hollow_fill: ${tankSlice.errorMessage}`);
     }
@@ -435,7 +497,6 @@ export function tryEmitPlasticFeatureStatement(
     const cx = (minX + maxX) * 0.5;
     const cy = (minY + maxY) * 0.5;
     const cz = minZ + inset + fluidH * 0.5;
-    const isCyl = isVerticalCylinderTank(ctx.nodes, tankRec.nodeIdx);
     const tankFillet = detectTankFilletInfo(ctx, tankRec.nodeIdx);
 
     let skIdx: number;
@@ -483,7 +544,7 @@ export function tryEmitPlasticFeatureStatement(
       }
     }
 
-    let finalIdx = baseIdx;
+    let localFinalIdx = baseIdx;
     if (fluidCornerR > 0 && (filletBottom || filletVertical)) {
       const fluidSlice = ctx.evaluateTargetSlice(baseIdx);
       if (!fluidSlice.ok) {
@@ -497,13 +558,15 @@ export function tryEmitPlasticFeatureStatement(
         }
       }
       if (edges.length > 0) {
-        finalIdx = ctx.pushNode({ kind: 'fillet', parent: { node: baseIdx, side: 'solid' }, radius: fluidCornerR, edges });
+        localFinalIdx = ctx.pushNode({ kind: 'fillet', parent: { node: baseIdx, side: 'solid' }, radius: fluidCornerR, edges });
       }
     }
 
+    const finalIdx = useLocalFrame
+      ? ctx.applyTransforms(localFinalIdx, [0, 0, frame.rotZDeg], [frame.offset[0], frame.offset[1], frame.offset[2]])
+      : localFinalIdx;
     const look = ctx.resolveAppearance(kv, scope);
-    const hollowFillTankRef = scope.prefix ? `${scope.prefix}.${tankId}` : tankId;
-    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material, hollowFillTankRef });
+    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
     return true;
   }
 

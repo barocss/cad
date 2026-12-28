@@ -2965,6 +2965,9 @@ test('hollow_fill rejects missing/unknown/consumed tank, invalid bounds, non-fin
     ['box t size=[40,40,40]\nhollow_fill f tank=t wall=5 fill_ratio=0.5 corner_r=20', /exceeds fluid solid bounds/i],
     ['box t size=[40,40,40]\nhollow_fill f tank=t wall=NaN', /wall|finite|NaN/i],
     ['box t size=[40,40,40]\nhollow_fill f tank=t bogus=1', /unknown|bogus|unsupported/i],
+    ['cylinder hcyl r=20 h=60 axis=x\nhollow_fill f tank=hcyl wall=2 fill_ratio=0.5', /upright Z-aligned/i],
+    ['cylinder hcyl r=20 h=60 axis=y\nhollow_fill f tank=hcyl wall=2 fill_ratio=0.5', /upright Z-aligned/i],
+    ['box t size=[40,40,40] rot=[30,0,0]\nhollow_fill f tank=t wall=2 fill_ratio=0.5', /non-Z rotation/i],
   ] as const;
   for (const [script, pattern] of badScripts) {
     const res = compileBarocad(script);

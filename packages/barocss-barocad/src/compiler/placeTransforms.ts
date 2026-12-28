@@ -379,6 +379,5 @@ export function emitScopedBodyWithMirror(
     ...(!scope.instanceMirror && rec.faceColors ? { faceColors: { ...rec.faceColors } } : {}),
     ...(!scope.instanceMirror && rec.faceMaterials ? { faceMaterials: { ...rec.faceMaterials } } : {}),
     ...(rec.partCount ? { partCount: rec.partCount } : {}),
-    ...(rec.hollowFillTankRef ? { hollowFillTankRef: rec.hollowFillTankRef } : {}),
   });
 }
