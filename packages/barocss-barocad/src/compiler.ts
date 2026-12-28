@@ -1,3 +1,4 @@
+import { classifyBarocadError } from './compiler/diagnostics.js';
 import { emptyDoc, prefixDoc, type ModelNode } from '@barocss/cad-model/doc';
 import {
   detectSubassemblyCycles,
@@ -75,7 +76,7 @@ export function compileBarocad(
     (!Number.isFinite(maxTotalInstances) || !Number.isInteger(maxTotalInstances) || maxTotalInstances < 1)
   ) {
     const msg = `Invalid maxTotalInstances option (${String(maxTotalInstances)}): expected a positive finite integer.`;
-    return { ok: false, errors: [msg], kernelErrors: [msg] };
+    return { ok: false, errors: [msg], kernelErrors: [msg], diagnostic: classifyBarocadError(msg, { source }) };
   }
   const warnings: string[] = [];
   const params: BarocadParam[] = [];
@@ -133,7 +134,7 @@ export function compileBarocad(
   // Detect any cyclic subassembly references upfront and pre-resolve template anchors so
   // top-level geometry can reference `<alias>.<anchorName>` regardless of statement order.
   detectSubassemblyCycles(partitioned.subassemblyTemplates, partitioned.subassemblyOrder, errors);
-  if (errors.length > 0) return { ok: false, errors, kernelErrors };
+  if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   precomputePlacedAnchors(partitioned, topEnv, anchorsMap, maxTotalInstances);
 
   // Pass 2: Evaluate top-level params/lets/materials/checks/flat geometry first.
@@ -169,10 +170,10 @@ export function compileBarocad(
   const matesList = parseMateSpecs(partitioned.rawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors, warnings);
   const studiesList = parseStudySpecs(partitioned.studyBlocks, topEnv, errors);
 
-  if (errors.length > 0) return { ok: false, errors, kernelErrors };
+  if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   if (nodes.length === 0) {
     const msg = 'BaroCAD script produced no 3D geometry nodes.';
-    return { ok: false, errors: [msg], kernelErrors: [msg] };
+    return { ok: false, errors: [msg], kernelErrors: [msg], diagnostic: classifyBarocadError(msg, { source }) };
   }
 
   const base = emptyDoc();
@@ -214,13 +215,13 @@ export function compileBarocad(
       ? formatKernelEvalError(evalRes.error)
       : 'Script evaluated to 0 solid bodies';
     kernelErrors.push(evalErr);
-    return { ok: false, errors: [evalErr], kernelErrors };
+    return { ok: false, errors: [evalErr], kernelErrors, diagnostic: classifyBarocadError(evalErr, { source }) };
   }
 
   if (deferredAssemblyChecks.length > 0) {
     const beforeCount = checks.length;
     evaluateDeferredAssemblyChecks(deferredAssemblyChecks, doc, emittedBodies, evalRes, checks, errors);
-    if (errors.length > 0) return { ok: false, errors, kernelErrors };
+    if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
     if (checks.length > beforeCount) {
       doc.checks = checks.map((c) => ({
         expr: c.expr,
@@ -284,6 +285,9 @@ export function compileBarocad(
     evaluatedBodyCount: evalRes.bodies.length,
     evalResult: evalRes,
     warnings,
+    ...(warnings.length > 0
+      ? { warningDiagnostics: warnings.map((w) => classifyBarocadError(w, { source })) }
+      : {}),
     kernelErrors,
   };
 }

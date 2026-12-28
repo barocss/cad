@@ -1,3 +1,4 @@
+import { classifyBarocadError } from './compiler/diagnostics.js';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import { compileBarocad, formatKernelEvalError } from './compiler.js';
@@ -323,6 +324,9 @@ export function verifyBarocadScript(
       hasRenderSpec: false,
       roundTripVolRelErr: null,
       errors: [...compiled.errors],
+      diagnostics: compiled.diagnostic
+        ? [compiled.diagnostic]
+        : compiled.errors.map((e) => classifyBarocadError(e, { source })),
     };
   }
 
@@ -379,6 +383,7 @@ export function verifyBarocadScript(
       hasRenderSpec: Boolean(compiled.render),
       roundTripVolRelErr: null,
       errors,
+      diagnostics: errors.map((e) => classifyBarocadError(e, { source })),
     };
   }
 
@@ -460,5 +465,6 @@ export function verifyBarocadScript(
     hasRenderSpec: Boolean(compiled.render),
     roundTripVolRelErr,
     errors,
+    ...(errors.length > 0 ? { diagnostics: errors.map((e) => classifyBarocadError(e, { source })) } : {}),
   };
 }

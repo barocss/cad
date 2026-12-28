@@ -875,4 +875,39 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
     assert.deepEqual(tl.frames[0].poses[1], [20, 0, 5, 0, 90, 0]);
     assert.deepEqual(tl.frames[19].poses[1], [0, 0, 0, 0, 0, 0]);
   });
+
+  it('emits machine-readable diagnostics with remediation hints under --json on typos and oversized fillets', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-diags-'));
+    try {
+      const typoPath = join(tmp, 'typo.barocad');
+      writeFileSync(typoPath, 'box b size=[10,10,10] materal=steel\n', 'utf8');
+      let typoStdout = '';
+      try {
+        execFileSync(process.execPath, [SCRIPT_PATH, typoPath, '--out', join(tmp, 'out-typo'), '--backend', 'cpu', '--json'], { encoding: 'utf8' });
+      } catch (err) {
+        typoStdout = String(err.stdout ?? '');
+      }
+      const typoReport = JSON.parse(typoStdout.trim());
+      assert.equal(typoReport.ok, false);
+      assert.equal(typoReport.diagnostics?.[0]?.kind, 'unknown_parameter');
+      assert.equal(typoReport.diagnostics?.[0]?.remediation?.action, 'replace_parameter');
+      assert.equal(typoReport.diagnostics?.[0]?.remediation?.suggestedParameter, 'material');
+
+      const filletPath = join(tmp, 'fillet.barocad');
+      writeFileSync(filletPath, 'box b size=[10,10,10]\nfillet b r=8\n', 'utf8');
+      const filletOut = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, filletPath, '--out', join(tmp, 'out-fillet'), '--views', 'iso', '--size', '128x96', '--backend', 'cpu', '--json'],
+        { encoding: 'utf8' },
+      );
+      const filletReport = JSON.parse(filletOut.trim());
+      assert.ok(Array.isArray(filletReport.diagnostics));
+      const fd = filletReport.diagnostics.find((d) => d.kind === 'geometry_refused');
+      assert.ok(fd, `expected geometry_refused diagnostic, got ${JSON.stringify(filletReport.diagnostics)}`);
+      assert.equal(fd.remediation?.action, 'reduce_50');
+      assert.equal(fd.remediation?.suggestedValue, 4);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

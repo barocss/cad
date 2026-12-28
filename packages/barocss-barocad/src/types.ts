@@ -1,5 +1,6 @@
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { EvalResult } from '@barocss/cad-model/engine';
+import type { BarocadDiagnostic } from './compiler/diagnostics.js';
 
 export type BarocadParamDimensionType = 'length' | 'angle' | 'count' | 'ratio';
 export type BarocadParamUnit = 'mm' | 'cm' | 'm' | 'in' | 'deg' | 'rad';
@@ -180,6 +181,7 @@ export interface BarocadVerificationReport {
   readonly hasRenderSpec: boolean;
   readonly roundTripVolRelErr: number | null;
   readonly errors: readonly string[];
+  readonly diagnostics?: readonly BarocadDiagnostic[];
 }
 
 export interface BarocadVerifyOptions {
@@ -292,6 +294,7 @@ export interface BarocadCompileSuccess {
   /** Cached B-Rep evaluation result produced during compilation (#5553). */
   readonly evalResult?: EvalResult;
   readonly warnings: readonly string[];
+  readonly warningDiagnostics?: readonly BarocadDiagnostic[];
   readonly kernelErrors: readonly string[];
 }
 
@@ -299,6 +302,7 @@ export interface BarocadCompileFailure {
   readonly ok: false;
   readonly errors: readonly string[];
   readonly kernelErrors: readonly string[];
+  readonly diagnostic?: BarocadDiagnostic;
 }
 
 export interface BarocadCompileOptions {

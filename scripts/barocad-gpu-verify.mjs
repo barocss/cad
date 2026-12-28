@@ -98,7 +98,7 @@ async function loadCoreModules() {
       await build({
         stdin: {
           contents: [
-            `export { compileBarocad, verifyBarocadScript, analyzeBarocadAssemblyClearance } from '@barocss/barocad';`,
+            `export { classifyBarocadError, compileBarocad, verifyBarocadScript, analyzeBarocadAssemblyClearance } from '@barocss/barocad';`,
             `export { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';`,
             `export { computeKnollingLayout, computeAssemblySequence, evaluateAssemblyPoseAt, evaluateAssemblyCameraAt } from '@barocss/cad-model/assembly';`,
             `export { renderViews, renderPictureView } from '@barocss/cad-agent/views';`,
@@ -503,6 +503,11 @@ export async function verifyAndRenderBarocad(options) {
 
   const renderStyle = parseRenderStyle(options.renderStyle ?? DEFAULT_RENDER_STYLE);
   if (!compiled.ok) {
+    const diagnostics = compiled.diagnostic
+      ? [compiled.diagnostic]
+      : typeof core.classifyBarocadError === 'function'
+        ? compiled.errors.map((e) => core.classifyBarocadError(e, { source }))
+        : undefined;
     const report = {
       ok: false,
       input: absInput,
@@ -525,6 +530,7 @@ export async function verifyAndRenderBarocad(options) {
       contactSheetPath: null,
       errors: [...compiled.errors],
       warnings: [],
+      ...(diagnostics && diagnostics.length > 0 ? { diagnostics } : {}),
     };
     writeFileSync(join(outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
     return report;
@@ -707,6 +713,20 @@ export async function verifyAndRenderBarocad(options) {
     }
   }
 
+  const diagSeen = new Set();
+  const diagnostics = [];
+  const pushDiag = (d) => {
+    if (!d || typeof d.message !== 'string' || diagSeen.has(d.message)) return;
+    diagSeen.add(d.message);
+    diagnostics.push(d);
+  };
+  for (const d of (verify.diagnostics ?? [])) pushDiag(d);
+  for (const d of (compiled.warningDiagnostics ?? [])) pushDiag(d);
+  if (typeof core.classifyBarocadError === 'function') {
+    for (const msg of [...errors, ...warnings]) {
+      if (!diagSeen.has(msg)) pushDiag(core.classifyBarocadError(msg, { source }));
+    }
+  }
   const report = {
     ok: errors.length === 0 && verify.ok && manifoldOk,
     input: absInput,
@@ -732,6 +752,7 @@ export async function verifyAndRenderBarocad(options) {
     ...(motion ? { motion } : {}),
     errors,
     warnings,
+    ...(diagnostics.length > 0 ? { diagnostics } : {}),
   };
 
   writeFileSync(join(outDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
