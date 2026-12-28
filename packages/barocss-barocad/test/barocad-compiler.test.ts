@@ -11364,3 +11364,329 @@ connector_body plug opening=panel
   assert.equal(vConnXf.bodyCount, 2);
   assert.ok((vConnXf.roundTripVolRelErr ?? Infinity) <= 1e-6, `connXf rtErr=${vConnXf.roundTripVolRelErr}`);
 });
+
+test('Wave 7D: feature patterns, construction planes, and surface detail round-trip strictly', () => {
+  // 1. linear_feature_pattern
+  const linSrc = [
+    'box plate size=[60, 30, 10] at=[30, 15, 5]',
+    'box cut1 size=[4, 4, 10] at=[10, 10, 5]',
+    'subtract plate cut1',
+    'linear_feature_pattern plate axis=x spacing=16 count=3',
+  ].join('\n');
+  const lin = verifyBarocadScript(linSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(lin.ok, true, lin.errors.join('; '));
+  assert.ok(Math.abs(lin.totalVolumeMm3 - 17520) <= 1e-4, `linear_feature_pattern vol ${lin.totalVolumeMm3}`);
+  assert.ok((lin.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 2. circular_feature_pattern
+  const circSrc = [
+    'cylinder disc r=30 h=10 at=[0, 0, 5]',
+    'hole disc d=6 through=true at=[18, 0, 0]',
+    'circular_feature_pattern disc axis=z count=4 full=true',
+  ].join('\n');
+  const circ = verifyBarocadScript(circSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(circ.ok, true, circ.errors.join('; '));
+  const wantCirc = Math.PI * 30 * 30 * 10 - 4 * Math.PI * 3 * 3 * 10;
+  assert.ok(Math.abs(circ.totalVolumeMm3 - wantCirc) <= 1e-2, `circular_feature_pattern vol ${circ.totalVolumeMm3} vs ${wantCirc}`);
+  assert.ok((circ.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 3. fill_feature_pattern
+  const fillSrc = [
+    'box plate size=[80, 60, 10] at=[40, 30, 5]',
+    'box cut1 size=[4, 4, 10] at=[12, 12, 5]',
+    'subtract plate cut1',
+    'fill_feature_pattern plate region=[[0, 0], [80, 0], [80, 60], [0, 60]] anchor=[12, 12] spacing=15 count=4 spacing2=15 count2=3 margin=5',
+  ].join('\n');
+  const fill = verifyBarocadScript(fillSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(fill.ok, true, fill.errors.join('; '));
+  assert.ok(fill.totalVolumeMm3 < 48000 - 4 * 160, `fill_feature_pattern vol ${fill.totalVolumeMm3}`);
+  assert.ok((fill.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 4. curve_feature_pattern
+  const curveFpSrc = [
+    'box plate size=[60, 40, 10] at=[30, 20, 5]',
+    'box slot1 size=[4, 2, 10] at=[10, 9, 5]',
+    'subtract plate slot1',
+    'sketch rail on xy:',
+    '  path [[0, 0], [16, 0], [16, 16]]',
+    'curve_feature_pattern plate path=rail spacing=8 count=5',
+  ].join('\n');
+  const cfp = verifyBarocadScript(curveFpSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cfp.ok, true, cfp.errors.join('; '));
+  assert.ok(Math.abs(cfp.totalVolumeMm3 - 23600) <= 1e-3, `curve_feature_pattern vol ${cfp.totalVolumeMm3}`);
+  assert.ok((cfp.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 5a. curve_body_pattern (result=one, ratios on circle)
+  const cbpOneSrc = [
+    'box lug size=[4, 2, 2] at=[0, 0, 1]',
+    'sketch ring on xy:',
+    '  circle r=25',
+    'curve_body_pattern lug path=ring ratios=[0, 0.25, 0.5, 0.75] orientation=follow-tangent result=one',
+  ].join('\n');
+  const cbpOne = verifyBarocadScript(cbpOneSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cbpOne.ok, true, cbpOne.errors.join('; '));
+  assert.ok(Math.abs(cbpOne.totalVolumeMm3 - 64) <= 1e-3, `curve_body_pattern one vol ${cbpOne.totalVolumeMm3}`);
+  assert.ok((cbpOne.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 5b. curve_body_pattern (result=separate, spacing on open path)
+  const cbpSepSrc = [
+    'box lug size=[4, 2, 2] at=[0, 0, 1]',
+    'sketch rail on xy:',
+    '  path [[0, 0], [30, 0], [60, 20]]',
+    'curve_body_pattern lug path=rail spacing=15 start_offset=5 end_offset=5 result=separate',
+  ].join('\n');
+  const cbpSep = verifyBarocadScript(cbpSepSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cbpSep.ok, true, cbpSep.errors.join('; '));
+  assert.ok(cbpSep.bodyCount >= 4, `expected >= 4 separate bodies, got ${cbpSep.bodyCount}`);
+  assert.ok((cbpSep.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 6. offset_plane + chained offset_plane + sketch on plane
+  const offPlaneSrc = [
+    'offset_plane p1 from=xy offset=25',
+    'sketch s1 on p1:',
+    '  rect w=20 h=10',
+    'extrude b1 from s1 depth=12',
+    'offset_plane p2 from=p1 offset=30',
+    'sketch s2 on p2:',
+    '  circle r=5',
+    'extrude b2 from s2 depth=8',
+  ].join('\n');
+  const offRes = compileBarocad(offPlaneSrc);
+  assert.equal(offRes.ok, true, offRes.ok ? '' : offRes.errors.join('; '));
+  if (offRes.ok) {
+    const b1 = offRes.evalResult!.bodies[0];
+    assert.ok(Math.abs(b1.volume! - 2400) <= 1e-3);
+    assert.ok(Math.abs(b1.mesh.bounds.min[2] - 25) <= 1e-4 && Math.abs(b1.mesh.bounds.max[2] - 37) <= 1e-4);
+    const b2 = offRes.evalResult!.bodies[1];
+    assert.ok(Math.abs(b2.mesh.bounds.min[2] - 55) <= 1e-4 && Math.abs(b2.mesh.bounds.max[2] - 63) <= 1e-4);
+    const dsl = decompileStudioDocToBarocad(offRes.doc);
+    assert.match(dsl, /offset_plane\s+p1\s+from=xy\s+offset=25/);
+    assert.match(dsl, /sketch\s+sk_\d+\s+on\s+p1:/);
+    assert.match(dsl, /sketch\s+sk_\d+\s+on\s+p2:/);
+  }
+  const offVer = verifyBarocadScript(offPlaneSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(offVer.ok, true, offVer.errors.join('; '));
+  assert.ok((offVer.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 7. plane_along_path
+  const papSrc = [
+    'sketch guide on xy:',
+    '  path [[0, 0], [40, 0], [40, 30]]',
+    'plane_along_path mp path=guide t=0.5',
+    'sketch s on mp:',
+    '  rect w=10 h=10',
+    'extrude rib from s depth=6',
+  ].join('\n');
+  const pap = verifyBarocadScript(papSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pap.ok, true, pap.errors.join('; '));
+  assert.ok(Math.abs(pap.totalVolumeMm3 - 600) <= 1e-3);
+  assert.ok((pap.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 8. plane_at_angle
+  const angSrc = [
+    'plane_at_angle pa axis=x angle=45 ref=xy',
+    'sketch s on pa:',
+    '  rect w=10 h=10',
+    'extrude plate from s depth=5',
+  ].join('\n');
+  const ang = verifyBarocadScript(angSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(ang.ok, true, ang.errors.join('; '));
+  assert.ok(Math.abs(ang.totalVolumeMm3 - 500) <= 1e-3);
+  assert.ok((ang.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 9. three_point_plane
+  const tpSrc = [
+    'three_point_plane tp p1=[0, 0, 10] p2=[20, 0, 10] p3=[0, 20, 30]',
+    'sketch s on tp:',
+    '  rect w=10 h=10',
+    'extrude block from s depth=4',
+  ].join('\n');
+  const tp = verifyBarocadScript(tpSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(tp.ok, true, tp.errors.join('; '));
+  assert.ok(Math.abs(tp.totalVolumeMm3 - 400) <= 1e-3);
+  assert.ok((tp.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 10. tangent_plane
+  const tanSrc = [
+    'cylinder c r=10 h=20 at=[0, 0, 10]',
+    'tangent_plane tnp on=c face=curved angle=0',
+    'sketch s on tnp:',
+    '  rect w=6 h=6',
+    'extrude tab from s depth=4',
+  ].join('\n');
+  const tan = verifyBarocadScript(tanSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(tan.ok, true, tan.errors.join('; '));
+  assert.ok(Math.abs(tan.totalVolumeMm3 - (Math.PI * 100 * 20 + 144)) <= 1e-1, `tangent_plane vol ${tan.totalVolumeMm3}`);
+  assert.ok((tan.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 11. face_knurl (raised diamond + cut straight)
+  const knurlRaisedSrc = [
+    'cylinder grip r=12 h=18 at=[0, 0, 9]',
+    'face_knurl grip face=curved pattern=diamond mode=raised count=20 depth=0.7 start_offset=1.5',
+  ].join('\n');
+  const knurlRaised = verifyBarocadScript(knurlRaisedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(knurlRaised.ok, true, knurlRaised.errors.join('; '));
+  assert.ok(knurlRaised.totalVolumeMm3 > Math.PI * 144 * 18);
+  assert.ok((knurlRaised.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  const knurlCutSrc = [
+    'cylinder grip r=12 h=18 at=[0, 0, 9]',
+    'face_knurl grip face=curved pattern=straight mode=cut count=20 depth=0.6 len=12 start_offset=2',
+  ].join('\n');
+  const knurlCut = verifyBarocadScript(knurlCutSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(knurlCut.ok, true, knurlCut.errors.join('; '));
+  assert.ok(knurlCut.totalVolumeMm3 < Math.PI * 144 * 18);
+  assert.ok((knurlCut.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 12. face_thread
+  const threadSrc = [
+    'cylinder shaft r=3 h=30 at=[0, 0, 15]',
+    'face_thread shaft face=curved pitch=1 len=12',
+  ].join('\n');
+  const th = verifyBarocadScript(threadSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(th.ok, true, th.errors.join('; '));
+  assert.ok(th.totalVolumeMm3 < Math.PI * 9 * 30);
+  assert.ok((th.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 13. surface_emboss (emboss, deboss, split-face)
+  const baseSph = verifyBarocadScript('sphere s r=25', { strictBrep: true });
+  assert.equal(baseSph.ok, true, baseSph.errors.join('; '));
+  const sphVol = baseSph.totalVolumeMm3;
+  const embSrc = [
+    'sphere s r=25',
+    'sketch sk on xy at=[0, 0, 35]:',
+    '  circle r=5.5',
+    'surface_emboss s face=all sketch=sk mode=emboss depth=3 projection=along-direction name="Polar boss"',
+  ].join('\n');
+  const emb = verifyBarocadScript(embSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(emb.ok, true, emb.errors.join('; '));
+  assert.ok(emb.totalVolumeMm3 > sphVol + 100, `emboss vol ${emb.totalVolumeMm3} vs base ${sphVol}`);
+  assert.ok((emb.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  const debSrc = [
+    'sphere s r=25',
+    'sketch sk on xy at=[0, 0, 35]:',
+    '  circle r=5.5',
+    'surface_emboss s face=all sketch=sk mode=deboss depth=2 projection=along-direction',
+  ].join('\n');
+  const deb = verifyBarocadScript(debSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(deb.ok, true, deb.errors.join('; '));
+  assert.ok(deb.totalVolumeMm3 < sphVol - 30, `deboss vol ${deb.totalVolumeMm3} vs base ${sphVol}`);
+  assert.ok((deb.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  const splSrc = [
+    'sphere s r=25',
+    'sketch sk on xy at=[0, 0, 35]:',
+    '  circle r=3.5',
+    'surface_emboss s face=all sketch=sk mode=split-face projection=closest-point',
+  ].join('\n');
+  const spl = verifyBarocadScript(splSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(spl.ok, true, spl.errors.join('; '));
+  assert.ok(Math.abs(spl.totalVolumeMm3 - sphVol) / sphVol <= 1e-6, `split-face vol ${spl.totalVolumeMm3} vs base ${sphVol}`);
+  assert.ok((spl.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // R1 critic regressions:
+  // (a) part with box + offset_plane from=blk face=top placed x2 + mirror=yz
+  const partOffSrc = [
+    'part bracket:',
+    '  box blk size=[20, 14, 8] at=[10, 7, 4]',
+    '  offset_plane top_pl from=blk face=top offset=6',
+    '  sketch s1 on top_pl:',
+    '    rect w=8 h=6',
+    '  extrude lug from s1 depth=4',
+    'place bracket as left_b at=[0, 0, 0]',
+    'place bracket as right_b at=[40, 0, 0] mirror=yz',
+  ].join('\n');
+  const partOff = verifyBarocadScript(partOffSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(partOff.ok, true, partOff.errors.join('; '));
+  assert.equal(partOff.bodyCount, 6);
+  const wantPartOffVol = 3 * (20 * 14 * 8 + 8 * 6 * 4);
+  assert.ok(Math.abs(partOff.totalVolumeMm3 - wantPartOffVol) <= 1e-3, `partOff vol ${partOff.totalVolumeMm3} vs ${wantPartOffVol}`);
+  assert.ok((partOff.roundTripVolRelErr ?? 1) <= 1e-6);
+  const partOffComp = compileBarocad(partOffSrc);
+  assert.equal(partOffComp.ok, true, partOffComp.ok ? '' : partOffComp.errors.join('; '));
+  if (partOffComp.ok) {
+    const partOffDsl = decompileStudioDocToBarocad(partOffComp.doc);
+    assert.match(partOffDsl, /offset_plane\s+top_pl\s+from=blk\s+face=/);
+    assert.match(partOffDsl, /sketch\s+sk_\d+\s+on\s+top_pl:/);
+    assert.match(partOffDsl, /mirror=yz/);
+  }
+
+  // (b) part with box + hole + internal face_thread + rot=[15,-25,30]
+  const partHoleThreadSrc = [
+    'part nut_block:',
+    '  box blk size=[24, 24, 10] at=[12, 12, 5]',
+    '  hole blk d=5 through=true at=[12, 12, 0]',
+    '  face_thread blk face=curved pitch=1 d=6',
+    'place nut_block as n1 at=[0, 0, 0] rot=[15, -25, 30]',
+  ].join('\n');
+  const partHoleThread = verifyBarocadScript(partHoleThreadSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(partHoleThread.ok, true, partHoleThread.errors.join('; '));
+  assert.equal(partHoleThread.bodyCount, 1);
+  assert.ok((partHoleThread.roundTripVolRelErr ?? 1) <= 1e-6);
+  const phtComp = compileBarocad(partHoleThreadSrc);
+  assert.equal(phtComp.ok, true, phtComp.ok ? '' : phtComp.errors.join('; '));
+  if (phtComp.ok) {
+    const phtDsl = decompileStudioDocToBarocad(phtComp.doc);
+    assert.match(phtDsl, /face_thread\s+\w+\s+face=curved\b/);
+  }
+
+  // (c) part with curve_body_pattern result=separate + place mirror=yz (10 === 10 bodies)
+  const partCbpMirrorSrc = [
+    'part clip_row:',
+    '  box lug size=[4, 2, 2] at=[0, 0, 1]',
+    '  sketch rail on xy:',
+    '    path [[0, 0], [30, 0], [60, 20]]',
+    '  curve_body_pattern lug path=rail count=5 result=separate',
+    'place clip_row as row_b at=[0, 40, 0] mirror=yz',
+  ].join('\n');
+  const partCbpMirror = verifyBarocadScript(partCbpMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(partCbpMirror.ok, true, partCbpMirror.errors.join('; '));
+  assert.equal(partCbpMirror.bodyCount, 10);
+  assert.ok(Math.abs(partCbpMirror.totalVolumeMm3 - 10 * 16) <= 1e-3, `partCbpMirror vol ${partCbpMirror.totalVolumeMm3}`);
+  assert.ok((partCbpMirror.roundTripVolRelErr ?? 1) <= 1e-6);
+  const pcbpComp = compileBarocad(partCbpMirrorSrc);
+  assert.equal(pcbpComp.ok, true, pcbpComp.ok ? '' : pcbpComp.errors.join('; '));
+  if (pcbpComp.ok) {
+    const pcbpDsl = decompileStudioDocToBarocad(pcbpComp.doc);
+    assert.match(pcbpDsl, /part\s+clip_row:/);
+    assert.match(pcbpDsl, /curve_body_pattern\s+.*result=separate/);
+    assert.match(pcbpDsl, /place\s+clip_row\s+as\s+row_b\b.*mirror=yz/);
+  }
+
+  // R2 critic regression: P1C_no_mirror_part_body_plane (at + rot without mirror)
+  const partNoMirrorSrc = [
+    'part pln:',
+    '  box blk size=[20, 20, 10] at=[0, 0, 5]',
+    '  offset_plane op_f from=blk face=top offset=6',
+    '  sketch s1 on op_f:',
+    '    rect w=6 h=6',
+    '  extrude e1 from s1 depth=4',
+    'place pln as p1 at=[30, 0, 0]',
+    'place pln as p2 at=[-30, 0, 0] rot=[15, 20, 30]',
+  ].join('\n');
+  const pnm = verifyBarocadScript(partNoMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pnm.ok, true, pnm.errors.join('; '));
+  assert.equal(pnm.bodyCount, 4);
+  const wantPnmVol = 2 * (20 * 20 * 10 + 6 * 6 * 4);
+  assert.ok(Math.abs(pnm.totalVolumeMm3 - wantPnmVol) <= 1e-3, `pnm vol ${pnm.totalVolumeMm3} vs ${wantPnmVol}`);
+  assert.ok((pnm.roundTripVolRelErr ?? 1) <= 1e-6);
+  const pnmC1 = compileBarocad(partNoMirrorSrc);
+  assert.equal(pnmC1.ok, true, pnmC1.ok ? '' : pnmC1.errors.join('; '));
+  if (pnmC1.ok) {
+    const pnmDsl = decompileStudioDocToBarocad(pnmC1.doc);
+    const pnmC2 = compileBarocad(pnmDsl);
+    assert.equal(pnmC2.ok, true, pnmC2.ok ? '' : `${pnmC2.errors.join('; ')}\n---\n${pnmDsl}`);
+    if (pnmC2.ok) {
+      const b1s = [...pnmC1.evalResult!.bodies].sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0] || a.mesh.bounds.min[2] - b.mesh.bounds.min[2]);
+      const b2s = [...pnmC2.evalResult!.bodies].sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0] || a.mesh.bounds.min[2] - b.mesh.bounds.min[2]);
+      assert.equal(b1s.length, b2s.length);
+      for (let k = 0; k < b1s.length; k++) {
+        for (let a = 0; a < 3; a++) {
+          assert.ok(Math.abs(b1s[k].mesh.bounds.min[a] - b2s[k].mesh.bounds.min[a]) <= 1e-4, `pnm body ${k} min[${a}] ${b1s[k].mesh.bounds.min[a]} vs ${b2s[k].mesh.bounds.min[a]}`);
+          assert.ok(Math.abs(b1s[k].mesh.bounds.max[a] - b2s[k].mesh.bounds.max[a]) <= 1e-4, `pnm body ${k} max[${a}] ${b1s[k].mesh.bounds.max[a]} vs ${b2s[k].mesh.bounds.max[a]}`);
+        }
+      }
+    }
+  }
+});

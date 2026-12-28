@@ -2290,3 +2290,44 @@ test('Wave 7C enclosure, joinery, sheet-metal, T-slot, and frame attachment vali
     if (!res.ok) assert.match(res.errors.join('\n'), re, src);
   }
 });
+
+test('Wave 7D refuses invalid, degenerate, collinear, non-finite, and unknown-ref statements', () => {
+  const refusals: [string, RegExp][] = [
+    ['linear_feature_pattern ghost axis=x spacing=10 count=3', /Unknown body "ghost"/],
+    ['box p size=[30, 10, 10]\nlinear_feature_pattern p axis=w spacing=10 count=3', /expected x \| y \| z/],
+    ['box p size=[30, 10, 10]\nlinear_feature_pattern p axis=x spacing=0 count=3', /finite > 0/],
+    ['box p size=[30, 10, 10]\ncircular_feature_pattern p count=4 full=true span=180', /both full=true and span=/],
+    ['box p size=[30, 10, 10]\ncircular_feature_pattern p count=4 full=false', /requires span=/],
+    ['box p size=[30, 10, 10]\ncircular_feature_pattern p count=4 axis_vec=[0, 0, 0]', /non-zero vector/],
+    ['box p size=[30, 10, 10]\nfill_feature_pattern p anchor=[0, 0] spacing=5 count=2 spacing2=5 count2=2', /requires region=/],
+    ['box p size=[30, 10, 10]\nfill_feature_pattern p region=[[0, 0], [10, 0]] anchor=[0, 0] spacing=5 count=2 spacing2=5 count2=2', /3 to 16 points/],
+    ['box p size=[30, 10, 10]\nsketch c on xy:\n  circle r=5\ncurve_feature_pattern p path=c spacing=5 count=2', /open path sketch/],
+    ['box p size=[4, 2, 2]\nsketch c on xy:\n  circle r=10\ncurve_body_pattern p path=c count=4 spacing=5', /exactly one of count=/],
+    ['box p size=[4, 2, 2]\nsketch c on xy:\n  circle r=10\ncurve_body_pattern p path=c ratios=[0, 1.5]', /expected 0\.\.1/],
+    ['offset_plane xy from=xz offset=5', /conflicts with built-in datum plane/],
+    ['offset_plane p1 from=xy face=top offset=5', /cannot combine datum plane/],
+    ['offset_plane p1 from=missing offset=5', /Unknown plane or body/],
+    ['offset_plane p1 from=xy offset=10\nsketch s on p1 at=[0, 0, 5]:\n  rect w=5 h=5', /cannot also specify at=/],
+    ['sketch s on no_such_plane:\n  rect w=5 h=5', /Unknown sketch plane "no_such_plane"/],
+    ['sketch p on xy:\n  path [[0, 0], [10, 0]]\nplane_along_path mp path=p t=0.5 distance=5', /both t= and distance=/],
+    ['sketch p on xy:\n  path [[0, 0], [10, 0]]\nplane_along_path mp path=p t=1.5', /expected 0\.\.1/],
+    ['plane_at_angle pa axis=x angle=45 origin=[0, 0, 0] dir=[0, 0, 1]', /exactly one of axis=/],
+    ['plane_at_angle pa origin=[0, 0, 0] dir=[0, 0, 0] angle=45', /non-zero vector/],
+    ['three_point_plane tp p1=[0, 0, 0] p2=[10, 0, 0] p3=[20, 0, 0]', /collinear or coincident/],
+    ['cylinder c r=10 h=20\ntangent_plane tp on=c face=curved angle=10 parallel=xy', /cannot combine angle=/],
+    ['box b size=[10, 10, 10]\ntangent_plane tp on=b face=curved', /could not find a curved face/],
+    ['box b size=[10, 10, 10]\nface_knurl b face=curved', /could not find a curved face/],
+    ['cylinder c r=10 h=20\nface_knurl c face=curved helix_angle=89', /0 < angle < 85/],
+    ['cylinder c r=10 h=20\nface_thread c face=curved hand=up', /expected left \| right/],
+    ['cylinder c r=10 h=20\nface_thread c face=curved pitch=0', /finite > 0/],
+    ['sphere s r=20\nsketch sk on xy at=[0, 0, 20]:\n  circle r=5\nsurface_emboss s face=all sketch=sk mode=emboss', /requires depth=/],
+    ['sphere s r=20\nsketch sk on xy at=[0, 0, 20]:\n  circle r=5\nsurface_emboss s face=all sketch=sk mode=split-face depth=2', /does not accept depth=/],
+    ['sphere s r=20\nsketch sk on xy:\n  path [[0, 0], [5, 0]]\nsurface_emboss s face=all sketch=sk mode=split-face', /closed profile sketch/],
+    ['sphere s r=20\nsketch sk on xy at=[0, 0, 20]:\n  circle r=5\nsurface_emboss s face=all sketch=sk mode=invalid', /expected emboss \| deboss \| split-face/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+});

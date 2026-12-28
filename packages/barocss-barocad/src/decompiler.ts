@@ -24,6 +24,7 @@ import { createFrameDecompileState, flushDeferredFrameTransforms, tryDecompileFr
 import { tryDecompileClassASurfacingNode } from './decompiler/classASurfacingEmitter.js';
 import { tryDecompileWave7ANode } from './decompiler/wave7aSurfacingEmitter.js';
 import { tryDecompileSurfaceOrSubdNode } from './decompiler/surfaceAndSubdEmitter.js';
+import { formatSketchPlaneHeader, tryDecompileWave7dNode } from './decompiler/wave7dPatternsPlanesEmitter.js';
 import {
   emitDecompiledChecks,
   emitDecompiledFacePaints,
@@ -152,6 +153,8 @@ export function decompileStudioDocToBarocad(
   const driveState = createDriveDecompileState(doc);
   const linkageState = createLinkageDecompileState();
   const wave7bState = createWave7bDecompileState();
+  const planeNameOfNode = new Map<number, string>();
+  const sketchIdOfNode = new Map<number, string>();
   let sketchSeq = 1;
 
   // 3b. Reconstruct compiled part/subassembly/place instance hierarchy when registered (#5656)
@@ -211,6 +214,9 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileSurfaceOrSubdNode(node, i, { nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
+    if (tryDecompileWave7dNode(node, i, { doc, nodes, params, bodyIdOfNode, planeNameOfNode, sketchIdOfNode, usedIds, nextSketchId: () => `sk_${sketchSeq++}`, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
+      continue;
+    }
     if (tryDecompileFrameNode(node, i, { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), frameState }, lines)) {
       continue;
     }
@@ -244,7 +250,7 @@ export function decompileStudioDocToBarocad(
         continue;
       }
 
-      if (skNode.profile === 'circle' && !skNode.holes?.length && isAxisAlignedNormal(plane)) {
+      if (skNode.planeRef === undefined && skNode.profile === 'circle' && !skNode.holes?.length && isAxisAlignedNormal(plane)) {
         const r = numDim(skNode.radius, params, 5);
         const cx = numDim(skNode.center[0], params, 0);
         const cy = numDim(skNode.center[1], params, 0);
@@ -377,9 +383,7 @@ export function decompileStudioDocToBarocad(
         ? [origin[0] + nUnit[0] * fromOffset, origin[1] + nUnit[1] * fromOffset, origin[2] + nUnit[2] * fromOffset]
         : origin;
       const skId = `sk_${sketchSeq++}`;
-      const atArg = !isZeroVec3(skOrigin) ? ` at=${fmtVec3(skOrigin)}` : '';
-      const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
-      lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
+      lines.push(formatSketchPlaneHeader(skId, skNode, planeNameOfNode, skOrigin));
       lines.push(...emitSketchPrimitiveLines(skNode, params));
       const boreR = tryDetectConcentricHoleRadius(skNode, params);
       if (boreR !== null && planeSpec.planeName === 'xy' && isZeroVec3(planeSpec.rot)) {
@@ -396,6 +400,7 @@ export function decompileStudioDocToBarocad(
           skOrigin[2] - nUnit[2] * 0.01,
         ];
         const cutAtArg = !isZeroVec3(cutOrigin) ? ` at=${fmtVec3(cutOrigin)}` : '';
+        const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
         for (let hIdx = 0; hIdx < skNode.holes.length; hIdx++) {
           const holeSegs = skNode.holes[hIdx];
           if (!holeSegs || holeSegs.length === 0) continue;
@@ -461,14 +466,7 @@ export function decompileStudioDocToBarocad(
       }
 
       const skId = `sk_${sketchSeq++}`;
-      const plane = skNode.plane;
-      const planeSpec = detectPlaneSpec(plane);
-      const origin: [number, number, number] = plane
-        ? [plane.origin[0], plane.origin[1], plane.origin[2]]
-        : [0, 0, 0];
-      const atArg = !isZeroVec3(origin) ? ` at=${fmtVec3(origin)}` : '';
-      const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
-      lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`);
+      lines.push(formatSketchPlaneHeader(skId, skNode, planeNameOfNode));
       lines.push(...emitSketchPrimitiveLines(skNode, params));
       const axis = node.axis === 'x' ? 'x' : 'y';
       lines.push(`revolve ${id} from ${skId} axis=${axis} angle=${fmtNum(angle)}${transformSuffix(rot, at)}${suffix}`);

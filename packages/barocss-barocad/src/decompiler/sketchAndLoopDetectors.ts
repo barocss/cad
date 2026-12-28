@@ -618,7 +618,7 @@ export function emitSketchPrimitiveLines(
   }
   if (sk.profile === 'polygon') {
     const pts = sk.points.map(([x, y]) => `[${fmtNum(numDim(x, params))}, ${fmtNum(numDim(y, params))}]`);
-    return [`  polygon [${pts.join(', ')}]`];
+    return [`  ${sk.closed === false ? 'path' : 'polygon'} [${pts.join(', ')}]`];
   }
   if (sk.profile === 'loop') {
     if (sk.slot) {

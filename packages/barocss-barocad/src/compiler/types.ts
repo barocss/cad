@@ -382,12 +382,18 @@ export interface BodyRecord {
   loftMeta?: LoftShellMeta;
 }
 
+export interface PlaneRecord {
+  nodeIdx: number;
+  plane: DocPlane;
+}
+
 export interface SketchRecord {
   planeName: 'xy' | 'xz' | 'yz';
   origin: [number, number, number];
   rot: [number, number, number];
   tilt: number;
   plane: DocPlane;
+  planeRef?: number;
   profileNode: Extract<ModelNode, { kind: 'sketch' }>;
   analyticSpec?: AnalyticSectionSpec;
   isPath?: boolean;

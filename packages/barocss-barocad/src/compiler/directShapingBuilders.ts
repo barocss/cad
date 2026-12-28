@@ -426,11 +426,11 @@ function emitPaintFace(
   else targetRec.faceMaterials = undefined;
 }
 
-function unquote(raw: string): string {
+export function unquote(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
 }
 
-function splitTargetAndAlias(rawHeader: string, construct: string): { targetId: string; trailingAlias: string; rest: string } {
+export function splitTargetAndAlias(rawHeader: string, construct: string): { targetId: string; trailingAlias: string; rest: string } {
   const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
   if (!m) throw new Error(`${construct} requires a target body identifier`);
   const targetId = m[1];
@@ -444,7 +444,7 @@ function splitTargetAndAlias(rawHeader: string, construct: string): { targetId: 
   return { targetId, trailingAlias, rest };
 }
 
-function resolveAlias(
+export function resolveAlias(
   kv: Record<string, string>,
   trailingAlias: string,
   targetId: string,
@@ -464,7 +464,7 @@ function resolveAlias(
   return outId;
 }
 
-function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string): string {
+export function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string): string {
   const cleaned = unquote(rawToken);
   const lower = cleaned.toLowerCase();
   const dirVec = SHELL_OPEN_DIRS[lower];
@@ -506,7 +506,7 @@ function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: stri
   throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"`);
 }
 
-function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): Record<string, Sig> {
+export function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): Record<string, Sig> {
   const { faces: sigMap } = signaturesOf(body, 'individual');
   const out: Record<string, Sig> = {};
   for (const name of faceNames) {

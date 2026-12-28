@@ -73,7 +73,7 @@ function isBodyRefObj(v: unknown): v is { node: number; side: string } {
 }
 
 const INDEX_FIELDS = new Set([
-  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'shaft', 'housing', 'hub', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode',
+  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'shaft', 'housing', 'hub', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode', 'planeRef',
 ]);
 
 const TOPOLOGY_REF_FIELDS = new Set([
@@ -115,6 +115,27 @@ function collectNodeDeps(node: ModelNode, out: Set<number>): void {
     } else if (k === 'wheels' && Array.isArray(v)) {
       for (const item of v) {
         if (typeof item === 'number') out.add(item);
+      }
+    } else if (k === 'sketches' && Array.isArray(v)) {
+      for (const item of v) {
+        if (typeof item === 'number') out.add(item);
+      }
+    } else if ((k === 'source' || k === 'path' || k === 'axis' || k === 'referencePlane' || k === 'parallelPlane' || k === 'referencePoint') && v && typeof v === 'object' && !Array.isArray(v)) {
+      const sub = v as Record<string, unknown>;
+      for (const refKey of ['parent', 'body'] as const) {
+        if (isBodyRefObj(sub[refKey])) out.add((sub[refKey] as { node: number }).node);
+      }
+      for (const idxKey of ['sketch', 'skeleton', 'planeRef'] as const) {
+        if (typeof sub[idxKey] === 'number') out.add(sub[idxKey] as number);
+      }
+    } else if (k === 'points' && Array.isArray(v)) {
+      for (const item of v) {
+        if (item && typeof item === 'object') {
+          const sub = item as Record<string, unknown>;
+          if (isBodyRefObj(sub.parent)) out.add(sub.parent.node);
+          if (typeof sub.sketch === 'number') out.add(sub.sketch);
+          if (typeof sub.skeleton === 'number') out.add(sub.skeleton);
+        }
       }
     } else if ((k === 'targets' || k === 'tools' || k === 'sides') && Array.isArray(v)) {
       for (const item of v) {
@@ -185,6 +206,46 @@ function remapNodeIndices(node: ModelNode, map: ReadonlyMap<number, number>, new
         if (typeof item === 'number') {
           const m = map.get(item);
           if (m !== undefined) v[idx] = m;
+        }
+      }
+    } else if (k === 'sketches' && Array.isArray(v)) {
+      for (let idx = 0; idx < v.length; idx++) {
+        const item = v[idx];
+        if (typeof item === 'number') {
+          const m = map.get(item);
+          if (m !== undefined) v[idx] = m;
+        }
+      }
+    } else if ((k === 'source' || k === 'path' || k === 'axis' || k === 'referencePlane' || k === 'parallelPlane' || k === 'referencePoint') && v && typeof v === 'object' && !Array.isArray(v)) {
+      const sub = v as Record<string, unknown>;
+      for (const refKey of ['parent', 'body'] as const) {
+        if (isBodyRefObj(sub[refKey])) {
+          const m = map.get((sub[refKey] as { node: number }).node);
+          if (m !== undefined) (sub[refKey] as { node: number }).node = m;
+        }
+      }
+      for (const idxKey of ['sketch', 'skeleton', 'planeRef'] as const) {
+        if (typeof sub[idxKey] === 'number') {
+          const m = map.get(sub[idxKey] as number);
+          if (m !== undefined) sub[idxKey] = m;
+        }
+      }
+    } else if (k === 'points' && Array.isArray(v)) {
+      for (const item of v) {
+        if (item && typeof item === 'object') {
+          const sub = item as Record<string, unknown>;
+          if (isBodyRefObj(sub.parent)) {
+            const m = map.get(sub.parent.node);
+            if (m !== undefined) sub.parent.node = m;
+          }
+          if (typeof sub.sketch === 'number') {
+            const m = map.get(sub.sketch);
+            if (m !== undefined) sub.sketch = m;
+          }
+          if (typeof sub.skeleton === 'number') {
+            const m = map.get(sub.skeleton);
+            if (m !== undefined) sub.skeleton = m;
+          }
         }
       }
     } else if ((k === 'targets' || k === 'tools' || k === 'sides') && Array.isArray(v)) {
@@ -303,28 +364,40 @@ function stripTrailingInstanceTransform(
     for (const cIdx of consumers) {
       if (cIdx === consumerIdx) continue;
       const cn = nodes[cIdx];
+      const isPlaneChild =
+        Boolean(cn) &&
+        consumerNode?.kind === 'mirror' &&
+        (cn.kind === 'offset-plane' || cn.kind === 'tangent-plane' || cn.kind === 'plane-along-path' || cn.kind === 'plane-at-angle' || cn.kind === 'three-point-plane');
       const isAttachedSibling =
         cn &&
-        (((cn.kind === 'gusset' || cn.kind === 'end-cap' || cn.kind === 'weld-bead') && cn.frame === parentIdx) ||
+        (isPlaneChild ||
+          ((cn.kind === 'gusset' || cn.kind === 'end-cap' || cn.kind === 'weld-bead') && cn.frame === parentIdx) ||
           (cn.kind === 'weld-bead' && 'gusset' in cn.on && cn.on.gusset === parentIdx) ||
           (cn.kind === 'frame-base-plate' && cn.parent.node === parentIdx) ||
-          (parentNode?.kind === 'frame' && cn.kind === 'mirror' && cn.parent.node === parentIdx && /^part\d+$/.test(cn.parent.side)));
-      if (!isAttachedSibling || !sharedFrameChildren.has(cIdx)) {
+          (parentNode && MULTI_BODY_NODE_KINDS.has(parentNode.kind) && cn.kind === 'mirror' && cn.parent.node === parentIdx && /^part\d+$/.test(cn.parent.side)));
+      if (!isAttachedSibling || (!isPlaneChild && !sharedFrameChildren.has(cIdx))) {
         return false;
       }
     }
     return true;
   };
   let accumR: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  let prevCur: number | undefined;
   while (true) {
     const n = nodes[cur];
     if (!n) break;
+    const curConsumers = consumersByNode.get(cur);
+    const hasOtherConsumer = prevCur !== undefined
+      ? Boolean(curConsumers && [...curConsumers].some((c) => c !== prevCur))
+      : Boolean(curConsumers && curConsumers.size > 0);
+    if (hasOtherConsumer) break;
     if (n.kind === 'translate' && n.parent.side === 'solid' && canUnwrapFrom(cur, n.parent.node)) {
       const ox = typeof n.offset[0] === 'number' ? n.offset[0] : 0;
       const oy = typeof n.offset[1] === 'number' ? n.offset[1] : 0;
       const oz = typeof n.offset[2] === 'number' ? n.offset[2] : 0;
       const delta = mulMat3Vec3(accumR, [ox, oy, oz]);
       at = [at[0] + delta[0], at[1] + delta[1], at[2] + delta[2]];
+      prevCur = cur;
       cur = n.parent.node;
       continue;
     }
@@ -332,6 +405,7 @@ function stripTrailingInstanceTransform(
       const stepR = eulerXYZToMat3(n.axis === 'x' ? [n.angle, 0, 0] : n.axis === 'y' ? [0, n.angle, 0] : [0, 0, n.angle]);
       accumR = mulMat3(accumR, stepR);
       rot = mat3ToEulerXYZ(accumR);
+      prevCur = cur;
       cur = n.parent.node;
       continue;
     }

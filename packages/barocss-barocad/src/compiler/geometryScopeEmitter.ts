@@ -24,6 +24,7 @@ import { tryEmitFrameStatement } from './frameBuilders.js';
 import { tryEmitClassASurfacingStatement } from './classASurfacingBuilders.js';
 import { tryEmitWave7AStatement } from './wave7aSurfacingBuilders.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
+import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
 import {
   elevateStraightPathForSectionLaw,
   parseLoftGuideOption,
@@ -70,6 +71,7 @@ import type {
   LoftShellMeta,
   PendingGearPrim,
   PendingRackPrim,
+  PlaneRecord,
   SketchRecord,
   SliceEvaluatorContext,
   SourceLine,
@@ -227,6 +229,7 @@ export function emitGeometryLines(
     : state.topEnv;
   const declaredVars: Set<string> = scope.isPartScope ? new Set(state.declaredTopVars) : state.declaredTopVars;
   const sketches = new Map<string, SketchRecord>();
+  const planes = new Map<string, PlaneRecord>();
   const failedSketches = new Set<string>();
   const localBodies = new Map<string, BodyRecord>();
   let activeSketch: {
@@ -236,6 +239,7 @@ export function emitGeometryLines(
     rot: [number, number, number];
     tilt: number;
     plane: DocPlane;
+    planeRef?: number;
     indent: number;
     failed?: boolean;
   } | null = null;
@@ -390,6 +394,7 @@ export function emitGeometryLines(
           } else {
             throw new Error(`Unknown sketch primitive "${text}"`);
           }
+          if (activeSketch.planeRef !== undefined && sketches.has(activeSketch.id)) sketches.get(activeSketch.id)!.planeRef = activeSketch.planeRef;
         } catch (sketchErr) {
           failedSketches.add(activeSketch.id);
           sketches.delete(activeSketch.id);
@@ -515,31 +520,27 @@ export function emitGeometryLines(
         continue;
       }
 
-      const sketchMatch = text.match(/^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+(xy|xz|yz)\b(.*)$/i);
+      const sketchMatch = text.match(/^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
       if (sketchMatch) {
         const [, id, planeRaw, restRaw] = sketchMatch;
-        const planeName = planeRaw.toLowerCase() as 'xy' | 'xz' | 'yz';
+        const lowerPlane = planeRaw.toLowerCase();
+        const fallbackPlane: 'xy' | 'xz' | 'yz' = lowerPlane === 'xz' || lowerPlane === 'yz' ? lowerPlane : 'xy';
         try {
           const kv = parseKvArgs(restRaw.replace(/:\s*$/, ''));
           assertAllowedKvKeys(kv, VALID_SKETCH_KEYS, 'sketch');
-          const origin = parseVec3(kv.at, env, [0, 0, 0], 'length', 'sketch at');
-          const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'sketch rot');
-          const tilt = kv.tilt !== undefined ? evalAngleExpr(kv.tilt, env, 'sketch tilt') : 0;
-          if (!Number.isFinite(tilt)) throw new Error(`Invalid sketch tilt "${kv.tilt}"`);
-          const plane = buildSketchPlane(planeName, origin, rot, tilt);
-          activeSketch = { id, planeName, origin, rot, tilt, plane, indent };
+          const cPlane = resolveSketchPlaneTarget(planeRaw, planes, kv);
+          if (cPlane) {
+            activeSketch = { id, planeName: cPlane.planeName, origin: [0, 0, 0], rot: [0, 0, 0], tilt: 0, plane: cPlane.plane, planeRef: cPlane.planeRef, indent };
+          } else {
+            const origin = parseVec3(kv.at, env, [0, 0, 0], 'length', 'sketch at');
+            const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'sketch rot');
+            const tilt = kv.tilt !== undefined ? evalAngleExpr(kv.tilt, env, 'sketch tilt') : 0;
+            if (!Number.isFinite(tilt)) throw new Error(`Invalid sketch tilt "${kv.tilt}"`);
+            activeSketch = { id, planeName: fallbackPlane, origin, rot, tilt, plane: buildSketchPlane(fallbackPlane, origin, rot, tilt), indent };
+          }
         } catch (hdrErr) {
           failedSketches.add(id);
-          activeSketch = {
-            id,
-            planeName,
-            origin: [0, 0, 0],
-            rot: [0, 0, 0],
-            tilt: 0,
-            plane: planeFor(planeName),
-            indent,
-            failed: true,
-          };
+          activeSketch = { id, planeName: fallbackPlane, origin: [0, 0, 0], rot: [0, 0, 0], tilt: 0, plane: planeFor(fallbackPlane), indent, failed: true };
           throw hdrErr;
         }
         continue;
@@ -579,7 +580,10 @@ export function emitGeometryLines(
               ],
             }
           : basePlane;
-        const skIdx = sliceCtx.pushNode({ ...sk.profileNode, plane });
+        if (sk.planeRef !== undefined && symmetric) {
+          throw new Error('extrude symmetric=true is not supported on a construction-plane sketch (use offset_plane instead)');
+        }
+        const skIdx = pushSketchNodeForRef(sliceCtx, sk, sk.planeRef === undefined ? plane : undefined);
         const extIdx = sliceCtx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth });
         const finalIdx = sliceCtx.applyTransforms(
           extIdx,
@@ -610,7 +614,7 @@ export function emitGeometryLines(
         }
         if (sk.isPath) throw new Error(`Cannot revolve open path sketch "${sketchId}"`);
         const axis = resolveRevolveAxisForSketch(kv.axis, sk);
-        const skIdx = sliceCtx.pushNode(sk.profileNode);
+        const skIdx = pushSketchNodeForRef(sliceCtx, sk);
         const revIdx = sliceCtx.pushNode({ kind: 'revolve', sketch: skIdx, axis, angle });
         const finalIdx = sliceCtx.applyTransforms(
           revIdx,
@@ -855,7 +859,7 @@ export function emitGeometryLines(
             );
           }
         }
-        const skIdx = sliceCtx.pushNode(profileSk.profileNode);
+        const skIdx = pushSketchNodeForRef(sliceCtx, profileSk);
         const sweepIdx = sliceCtx.pushNode({
           kind: 'sweep-curve',
           sketch: skIdx,
@@ -926,6 +930,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
+        continue;
+      }
+      if (tryEmitWave7dStatement(text, env, sliceCtx, localBodies, sketches, planes)) {
         continue;
       }
       if (tryEmitFrameStatement(text, env, scope, sliceCtx, localBodies)) {

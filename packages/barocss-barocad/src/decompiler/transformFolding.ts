@@ -302,6 +302,28 @@ export function parentIndicesOf(node: ModelNode): number[] {
       }
     }
   }
+  const rec = node as unknown as Record<string, unknown>;
+  for (const subKey of ['source', 'path', 'axis', 'referencePlane', 'parallelPlane', 'referencePoint'] as const) {
+    const sub = rec[subKey];
+    if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
+    const subRec = sub as Record<string, unknown>;
+    if (typeof subRec.node === 'number') out.push(subRec.node);
+    for (const refKey of ['parent', 'body'] as const) {
+      const refObj = subRec[refKey];
+      if (refObj && typeof refObj === 'object' && typeof (refObj as { node?: unknown }).node === 'number') {
+        out.push((refObj as { node: number }).node);
+      }
+    }
+  }
+  if (Array.isArray(rec.points)) {
+    for (const pt of rec.points) {
+      if (!pt || typeof pt !== 'object') continue;
+      const pRef = (pt as Record<string, unknown>).parent;
+      if (pRef && typeof pRef === 'object' && typeof (pRef as { node?: unknown }).node === 'number') {
+        out.push((pRef as { node: number }).node);
+      }
+    }
+  }
   return out;
 }
 
