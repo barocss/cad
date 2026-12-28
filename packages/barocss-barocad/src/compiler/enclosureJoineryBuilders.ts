@@ -62,10 +62,32 @@ export function resolvePlanarTargetFace(
   rawFace: string | undefined,
   targetId: string,
   construct: string,
-): { name: string; centroid: [number, number, number] } {
+): { name: string; centroid: [number, number, number]; normal?: [number, number, number] } {
   const slice = ctx.evaluateTargetSlice(target.nodeIdx);
   if (!slice.ok) throw new Error(`${construct} failed on "${targetId}": ${slice.errorMessage}`);
   return resolvePlanarSemanticFace(slice.body, rawFace ?? 'top', targetId, construct);
+}
+
+function defaultFaceCenter2D(face: { centroid: readonly [number, number, number]; normal?: readonly [number, number, number] }): [number, number] {
+  const c = face.centroid;
+  const n = face.normal;
+  if (!n) return [c[0], c[1]];
+  const ax = Math.abs(n[0]);
+  const ay = Math.abs(n[1]);
+  const az = Math.abs(n[2]);
+  if (ax > 1 - 1e-6) return [c[1], c[2]];
+  if (ay > 1 - 1e-6) return [c[0], c[2]];
+  if (az > 1 - 1e-6) return [c[0], c[1]];
+  const h = Math.hypot(n[0], n[1]);
+  const uAxis: [number, number, number] = h > 1e-9 ? [-n[1] / h, n[0] / h, 0] : [1, 0, 0];
+  const vAxis: [number, number, number] = [
+    n[1] * uAxis[2] - n[2] * uAxis[1],
+    n[2] * uAxis[0] - n[0] * uAxis[2],
+    n[0] * uAxis[1] - n[1] * uAxis[0],
+  ];
+  const d = c[0] * n[0] + c[1] * n[1] + c[2] * n[2];
+  const rel: [number, number, number] = [c[0] - n[0] * d, c[1] - n[1] * d, c[2] - n[2] * d];
+  return [dot3(rel, uAxis), dot3(rel, vAxis)];
 }
 
 export function splitTargetAndAsAlias(
@@ -223,7 +245,7 @@ export function resolvePlanarSemanticFace(
   rawFace: string,
   targetId: string,
   construct: string,
-): { name: string; centroid: [number, number, number] } {
+): { name: string; centroid: [number, number, number]; normal?: [number, number, number] } {
   const cleaned = unquoteStr(rawFace);
   const lower = cleaned.toLowerCase();
   const dirVec = WAVE7C_DIR_VECTORS[lower] ?? SHELL_OPEN_DIRS[lower] ?? SHEET_DIR_VECTORS[lower];
@@ -231,6 +253,7 @@ export function resolvePlanarSemanticFace(
     const preferInner = lower === 'floor';
     let bestName: string | undefined;
     let bestCentroid: [number, number, number] = [0, 0, 0];
+    let bestNormal: [number, number, number] | undefined;
     let bestProj = preferInner ? Infinity : -Infinity;
     for (let i = 0; i < body.mesh.faces.length; i++) {
       const f = body.mesh.faces[i];
@@ -241,19 +264,21 @@ export function resolvePlanarSemanticFace(
       if (bestName === undefined || (preferInner ? proj < bestProj : proj > bestProj)) {
         bestName = f.name;
         bestCentroid = c;
+        bestNormal = [f.normal[0], f.normal[1], f.normal[2]];
         bestProj = proj;
       }
     }
     if (!bestName) {
       throw new Error(`${construct} could not find a planar "${lower}" face on "${targetId}"`);
     }
-    return { name: bestName, centroid: bestCentroid };
+    return { name: bestName, centroid: bestCentroid, ...(bestNormal ? { normal: bestNormal } : {}) };
   }
   const exactIdx = body.mesh.faces.findIndex((f) => f.name === cleaned);
   if (exactIdx >= 0) {
     const f = body.mesh.faces[exactIdx];
     const c = f.centroid ? [f.centroid[0], f.centroid[1], f.centroid[2]] as [number, number, number] : faceCentroidOfMesh(body, exactIdx);
-    return { name: f.name!, centroid: c };
+    const normal = f.normal ? [f.normal[0], f.normal[1], f.normal[2]] as [number, number, number] : undefined;
+    return { name: f.name!, centroid: c, ...(normal ? { normal } : {}) };
   }
   const reqNorm = cleaned.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
   const reqBase = reqNorm.replace(/#\d+$/, '');
@@ -269,7 +294,8 @@ export function resolvePlanarSemanticFace(
     const idx = matches[0];
     const f = body.mesh.faces[idx];
     const c = f.centroid ? [f.centroid[0], f.centroid[1], f.centroid[2]] as [number, number, number] : faceCentroidOfMesh(body, idx);
-    return { name: f.name!, centroid: c };
+    const normal = f.normal ? [f.normal[0], f.normal[1], f.normal[2]] as [number, number, number] : undefined;
+    return { name: f.name!, centroid: c, ...(normal ? { normal } : {}) };
   }
   throw new Error(`${construct} could not find planar face "${cleaned}" on "${targetId}"`);
 }
@@ -410,8 +436,9 @@ export function tryEmitEnclosureJoineryStatement(
     const collarWall = kv.collar_wall !== undefined ? parseStrictPositiveLength(kv.collar_wall, env, 'cable_grommet collar_wall') : undefined;
     const depth = kv.depth !== undefined ? parseStrictPositiveLength(kv.depth, env, 'cable_grommet depth') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'cable_grommet angle') : undefined;
-    const center = parseCenter2D(kv.at, env, [0, 0], 'cable_grommet at');
-    const face = resolvePlanarTargetFace(ctx, target, kv.face, targetId, 'cable_grommet').name;
+    const faceInfo = resolvePlanarTargetFace(ctx, target, kv.face, targetId, 'cable_grommet');
+    const center = parseCenter2D(kv.at, env, defaultFaceCenter2D(faceInfo), 'cable_grommet at');
+    const face = faceInfo.name;
     const node: ModelNode = {
       kind: 'cable-grommet',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },

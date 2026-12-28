@@ -3,6 +3,7 @@ import { solveFlexPipeCenterline, splitCubicBezierMid, type FlexPipeCubicBezier 
 import type { BarocadFlexPipeSpec } from '../types.js';
 import {
   assertAllowedKvKeys,
+  composeAffine,
   evalLengthExpr,
   normalize3,
   parseKvArgs,
@@ -227,6 +228,9 @@ export function resolveCompiledFlexPipes(
     let anchorB: [number, number, number] = [fp.anchorB[0], fp.anchorB[1], fp.anchorB[2]];
     let dirFrom: [number, number, number] = [fp.dirFrom[0], fp.dirFrom[1], fp.dirFrom[2]];
     let dirTo: [number, number, number] = [fp.dirTo[0], fp.dirTo[1], fp.dirTo[2]];
+    let sagDir: [number, number, number] = [0, 0, -1];
+    let worldRot: [number, number, number] = [0, 0, 0];
+    let worldAt: [number, number, number] = [0, 0, 0];
     for (let i = chain.length - 1; i >= 0; i--) {
       const op = chain[i];
       if (op.kind === 'translate') {
@@ -235,6 +239,7 @@ export function resolveCompiledFlexPipes(
         const dz = numCoord(op.offset[2]);
         anchorA = [anchorA[0] + dx, anchorA[1] + dy, anchorA[2] + dz];
         anchorB = [anchorB[0] + dx, anchorB[1] + dy, anchorB[2] + dz];
+        worldAt = [worldAt[0] + dx, worldAt[1] + dy, worldAt[2] + dz];
       } else if (op.kind === 'rotate') {
         const axisVec: [number, number, number] = op.axisVector
           ? normalize3(op.axisVector)
@@ -254,8 +259,16 @@ export function resolveCompiledFlexPipes(
         anchorB = rotPt(anchorB);
         dirFrom = rodriguesRotate3(dirFrom, axisVec, op.angle);
         dirTo = rodriguesRotate3(dirTo, axisVec, op.angle);
+        sagDir = rodriguesRotate3(sagDir, axisVec, op.angle);
+        if (!op.axisVector && piv[0] === 0 && piv[1] === 0 && piv[2] === 0) {
+          const stepRot: [number, number, number] = op.axis === 'x' ? [op.angle, 0, 0] : op.axis === 'y' ? [0, op.angle, 0] : [0, 0, op.angle];
+          const comp = composeAffine(stepRot, [0, 0, 0], worldRot, worldAt);
+          worldRot = comp.rot;
+          worldAt = comp.at;
+        }
       }
     }
+    const sagRotated = fp.sag > 0 && Math.hypot(sagDir[0], sagDir[1], sagDir[2] + 1) > 1e-5;
     return {
       ...fp,
       nodeIndex: rec.nodeIdx,
@@ -263,6 +276,15 @@ export function resolveCompiledFlexPipes(
       anchorB,
       dirFrom,
       dirTo,
+      ...(sagRotated ? {
+        localAnchorA: fp.anchorA,
+        localDirFrom: fp.dirFrom,
+        localAnchorB: fp.anchorB,
+        localDirTo: fp.dirTo,
+        sagDir,
+        worldRot,
+        worldAt,
+      } : {}),
     };
   });
 }

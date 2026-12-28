@@ -72,7 +72,7 @@ export const SPECS: Record<string, Spec> = {
   'rectangular-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', spacing: 'dim', count: 'positive-index', axis2: 'enum:x|y|z', spacing2: 'dim', count2: 'positive-index' },
   'linear-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', spacing: 'dim', count: 'count' },
   'circular-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', 'axisVector?': 'any', 'pivot?': 'dim3', count: 'count', 'span?': 'dim', 'full?': 'bool' },
-  'circular-pattern': { parent: 'ref', axis: 'enum:x|y|z', 'axisVector?': 'vec3', angle: 'num', count: 'count', 'span?': 'num', 'pivot?': 'dim3' },
+  'circular-pattern': { parent: 'ref', axis: 'enum:x|y|z', 'axisVector?': 'vec3', angle: 'num', count: 'count', 'span?': 'num', 'pivot?': 'dim3', 'result?': 'enum:one|separate' },
   union: { left: 'ref', right: 'ref', 'made?': 'any', 'bossPattern?': 'bool' },
   intersect: { left: 'ref', right: 'ref', 'keepTool?': 'bool' },
   difference: { parent: 'ref', tool: 'ref', 'keepTool?': 'bool', 'offset?': 'dim', 'offsetFaces?': 'enum:all|selected', 'facesToOffset?': 'names', 'offsetEdges?': 'enum:sharp|round', 'roundRadius?': 'dim', 'made?': 'any' },

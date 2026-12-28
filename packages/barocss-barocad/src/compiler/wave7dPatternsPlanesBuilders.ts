@@ -241,6 +241,10 @@ function resolveCurvedFaceOnBody(body: SliceBody, rawToken: string, targetId: st
     const curved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
     if (curved.length === 1) return curved[0].name!;
     if (curved.length === 0) throw new Error(`${construct} could not find a curved face on "${targetId}"`);
+    const byArea = curved.map((f) => ({ name: f.name!, area: f.area ?? 0 })).sort((a, b) => b.area - a.area);
+    const nonBevel = byArea.filter((f) => !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name));
+    if (nonBevel.length === 1) return nonBevel[0].name;
+    if (byArea[0].area > 0 && byArea[0].area > (byArea[1]?.area ?? 0) * 1.5) return byArea[0].name;
     throw new Error(`${construct} found ${curved.length} curved faces on "${targetId}"; specify an explicit face name`);
   }
   if (!requireCurved) return resolveFaceNameOnBody(body, rawToken, targetId, construct);

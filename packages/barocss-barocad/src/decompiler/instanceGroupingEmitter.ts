@@ -278,7 +278,7 @@ interface BodyLookupEntry {
 }
 
 const MULTI_BODY_NODE_KINDS: ReadonlySet<ModelNode['kind']> = new Set([
-  'frame', 'linear-pattern', 'curve-body-pattern', 'import', 'separate',
+  'frame', 'linear-pattern', 'circular-pattern', 'curve-body-pattern', 'import', 'separate',
   'unstitch-surface', 'mesh', 'tab-and-slot', 'finger-joint',
 ]);
 

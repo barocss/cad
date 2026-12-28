@@ -456,6 +456,7 @@ export const CircularPatternNodeSchema = NodeExtrasSchema.extend({
   count: PatternCountSchema,
   span: FiniteNumberSchema.optional(),
   pivot: Dim3Schema.optional(),
+  result: z.enum(['one', 'separate']).optional(),
 });
 
 export const CurveBodyPatternNodeSchema = NodeExtrasSchema.extend({

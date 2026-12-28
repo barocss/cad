@@ -315,8 +315,14 @@ export function decompileStudioDocToBarocad(
           const phaseArg = Math.abs(internalGear.phaseDeg) > 1e-4
             ? ` phase=${fmtNum(internalGear.phaseDeg)}`
             : '';
+          const axisArg = Math.abs(rot[0] + 90) < 1e-6 && Math.abs(rot[1]) < 1e-6 && Math.abs(rot[2]) < 1e-6
+            ? ' axis=y'
+            : Math.abs(rot[0]) < 1e-6 && Math.abs(rot[1] - 90) < 1e-6 && Math.abs(rot[2]) < 1e-6
+              ? ' axis=x'
+              : '';
+          const tfArg = axisArg ? transformSuffix([0, 0, 0], finalAt) : transformSuffix(rot, finalAt);
           lines.push(
-            `gear ${id} teeth=${internalGear.teeth} module=${fmtNum(internalGear.mod)} h=${fmtNum(height)} internal=true${rimArg}${paArg}${phaseArg}${transformSuffix(rot, finalAt)}${suffix}`,
+            `gear ${id} teeth=${internalGear.teeth} module=${fmtNum(internalGear.mod)} h=${fmtNum(height)} internal=true${rimArg}${paArg}${phaseArg}${axisArg}${tfArg}${suffix}`,
           );
           continue;
         }
@@ -340,8 +346,14 @@ export function decompileStudioDocToBarocad(
           const phaseArg = Math.abs(gear.phaseDeg) > 1e-4
             ? ` phase=${fmtNum(gear.phaseDeg)}`
             : '';
+          const axisArg = Math.abs(rot[0] + 90) < 1e-6 && Math.abs(rot[1]) < 1e-6 && Math.abs(rot[2]) < 1e-6
+            ? ' axis=y'
+            : Math.abs(rot[0]) < 1e-6 && Math.abs(rot[1] - 90) < 1e-6 && Math.abs(rot[2]) < 1e-6
+              ? ' axis=x'
+              : '';
+          const tfArg = axisArg ? transformSuffix([0, 0, 0], finalAt) : transformSuffix(rot, finalAt);
           lines.push(
-            `gear ${id} teeth=${gear.teeth} module=${fmtNum(gear.mod)} h=${fmtNum(height)}${boreArg}${paArg}${phaseArg}${transformSuffix(rot, finalAt)}${suffix}`,
+            `gear ${id} teeth=${gear.teeth} module=${fmtNum(gear.mod)} h=${fmtNum(height)}${boreArg}${paArg}${phaseArg}${axisArg}${tfArg}${suffix}`,
           );
           continue;
         }
@@ -905,7 +917,8 @@ export function decompileStudioDocToBarocad(
     if (node.kind === 'linear-pattern') {
       const parentId = bodyIdOfNode.get(node.parent.node);
       if (!parentId) continue;
-      const { terminalIdx, rot, at } = tf.foldTransformChain(i);
+      const deferTf = tf.mirroredCloneSources.has(i);
+      const { terminalIdx, rot, at } = deferTf ? { terminalIdx: tf.peekTransformChain(i).terminalIdx, rot: [0, 0, 0] as [number, number, number], at: [0, 0, 0] as [number, number, number] } : tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
@@ -919,14 +932,16 @@ export function decompileStudioDocToBarocad(
             : [0, 0, 1];
       const step: [number, number, number] = [dir[0] * spacing, dir[1] * spacing, dir[2] * spacing];
       const sepArg = node.result === 'separate' ? ' separate=true' : '';
-      lines.push(`pattern ${id} from ${parentId} linear count=${node.count} step=${fmtVec3(step)}${sepArg}${transformSuffix(rot, at)}${suffix}`);
+      lines.push(`pattern ${id} from ${parentId} linear count=${node.count} step=${fmtVec3(step)}${sepArg}${deferTf ? '' : `${transformSuffix(rot, at)}${suffix}`}`);
+      if (deferTf) tf.emitTrailingTransformIfNeeded(id, i, lines);
       continue;
     }
 
     if (node.kind === 'circular-pattern') {
       const parentId = bodyIdOfNode.get(node.parent.node);
       if (!parentId) continue;
-      const { terminalIdx, rot, at } = tf.foldTransformChain(i);
+      const deferTf = tf.mirroredCloneSources.has(i);
+      const { terminalIdx, rot, at } = deferTf ? { terminalIdx: tf.peekTransformChain(i).terminalIdx, rot: [0, 0, 0] as [number, number, number], at: [0, 0, 0] as [number, number, number] } : tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
@@ -936,9 +951,9 @@ export function decompileStudioDocToBarocad(
       const centerArg = node.pivot
         ? ` center=${fmtVec3([numDim(node.pivot[0], params), numDim(node.pivot[1], params), numDim(node.pivot[2], params)])}`
         : '';
-      lines.push(
-        `pattern ${id} from ${parentId} circular count=${node.count} axis=${axis} angle=${fmtNum(span)}${centerArg}${transformSuffix(rot, at)}${suffix}`,
-      );
+      const sepArg = node.result === 'separate' ? ' separate=true' : '';
+      lines.push(`pattern ${id} from ${parentId} circular count=${node.count} axis=${axis} angle=${fmtNum(span)}${centerArg}${sepArg}${deferTf ? '' : `${transformSuffix(rot, at)}${suffix}`}`);
+      if (deferTf) tf.emitTrailingTransformIfNeeded(id, i, lines);
       continue;
     }
   }

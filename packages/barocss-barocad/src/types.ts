@@ -245,6 +245,13 @@ export interface BarocadFlexPipeSpec {
   readonly length?: number;
   readonly sag: number;
   readonly minBendR?: number;
+  readonly localAnchorA?: readonly [number, number, number];
+  readonly localDirFrom?: readonly [number, number, number];
+  readonly localAnchorB?: readonly [number, number, number];
+  readonly localDirTo?: readonly [number, number, number];
+  readonly sagDir?: readonly [number, number, number];
+  readonly worldRot?: readonly [number, number, number];
+  readonly worldAt?: readonly [number, number, number];
   readonly resolvedArcLength: number;
   readonly resolvedMinBendR: number;
   readonly color?: string;

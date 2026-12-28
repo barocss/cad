@@ -121,7 +121,7 @@ export function tryEmitBodyModifierStatement(
       }
       const srcNode = ctx.nodes[target.nodeIdx];
       let mirrorParentNodeIdx = target.nodeIdx;
-      if (keep && srcNode && (srcNode.kind === 'linear-pattern' || srcNode.kind === 'curve-body-pattern')) {
+      if (keep && srcNode && (srcNode.kind === 'linear-pattern' || srcNode.kind === 'circular-pattern' || srcNode.kind === 'curve-body-pattern')) {
         // Clone the multi-body pattern node so mirroring partK with keep=false never consumes the original parts.
         const clone = { ...srcNode } as Record<string, unknown>;
         delete clone.id;
@@ -535,7 +535,9 @@ export function tryEmitBodyModifierStatement(
         count,
         ...(span > 0 ? { span } : {}),
         ...(pivot ? { pivot } : {}),
+        ...(separate ? { result: 'separate' as const } : {}),
       });
+      if (separate) partCount = count;
     }
     target.consumed = true;
     const finalIdx = instanceTransformed ? patIdx : ctx.applyTransforms(patIdx, localRot, localAt);
