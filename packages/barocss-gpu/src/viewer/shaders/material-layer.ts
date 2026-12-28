@@ -454,8 +454,11 @@ fn brdfLayered(v: vec3f, l: vec3f, base: vec3f, metallic: f32, a: f32, layer: La
   if (layer.aniso > 0.0) { dist = ggxAniso(n, h, layer.along, a, layer.aniso); }
   let eGgx = ggxDirAlbedo(nov, a);
   let fMs = vec3f(1.0) + clamp(f0, vec3f(0.0), vec3f(1.0)) * (1.0 / eGgx - 1.0);
-  let spec = dist * smith(nov, nol, a) * f * fMs;
-  let diffuse = (vec3f(1.0) - f) * (1.0 - metallic) * base / PI;
+  // Avoid double-stacking dielectric air-interface Fresnel under an active clear coat (matches raster shadeLayered).
+  let baseSpecScale = 1.0 - layer.coat * (1.0 - metallic) * 0.75;
+  let spec = dist * smith(nov, nol, a) * f * fMs * baseSpecScale;
+  let specEnergy = clamp(f * fMs * baseSpecScale, vec3f(0.0), vec3f(1.0));
+  let diffuse = (vec3f(1.0) - specEnergy) * (1.0 - metallic) * base / PI;
   var c = (diffuse + spec) * nol;
   if (layer.coat > 0.0) {
     // (The coat: a smooth dielectric over everything, on the surface's own normal; what it reflects the base doesn't get.)

@@ -78,15 +78,16 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
     tint: [1, 0.985, 0.96],
   },
   'studio-warm': {
-    // Satin-friendly true HDR commercial studio dome: softer 5.6–7.0 strip peaks over ~0.025 negative
-    // fill (~280:1 DR), plus warm +Y/+X fill & tabletop bounce cards so flat brass dials (+Y) and
-    // front optics (+X) hold luminous warm gold tones without harsh chrome glare.
+    // Satin-friendly true HDR commercial studio dome (~30% softbox coverage over ~0.020–0.022 negative
+    // fill, ~300:1 DR): keeps upper strips compact & off the default iso flat-top mirror ray so dark
+    // dielectrics (carbon, walnut) stay deep without washout, while preserving calibrated lower-hemisphere
+    // warm bounce cards for vertical satin barrels and diamond-turned +Y/-Y metal knobs.
     panels: [
-      { azimuth: -120, elevation: 50, halfWidth: 26, halfHeight: 18, brightness: 6.4 },
-      { azimuth: 20, elevation: 60, halfWidth: 70, halfHeight: 16, brightness: 7.0 },
-      { azimuth: 14, elevation: 34, halfWidth: 18, halfHeight: 24, brightness: 5.6 },
-      { azimuth: 126, elevation: 28, halfWidth: 18, halfHeight: 26, brightness: 5.8 },
-      { azimuth: 62, elevation: 24, halfWidth: 17, halfHeight: 16, brightness: 2.6, tint: [1.04, 0.99, 0.92] },
+      { azimuth: -120, elevation: 50, halfWidth: 20, halfHeight: 13, brightness: 6.4 },
+      { azimuth: 20, elevation: 62, halfWidth: 30, halfHeight: 8.5, brightness: 6.8 },
+      { azimuth: 14, elevation: 38, halfWidth: 12, halfHeight: 15, brightness: 5.2 },
+      { azimuth: 112, elevation: 36, halfWidth: 9, halfHeight: 14, brightness: 5.2 },
+      { azimuth: 62, elevation: 24, halfWidth: 13, halfHeight: 12, brightness: 2.5, tint: [1.04, 0.99, 0.92] },
       // Keep satin barrels warm via az=112 and leave a negative-fill trough beside the +Y mirror ray
       // (az~142, el~-21) paired with an az=162 bright bounce accent so +Y diamond-turned caps carve a crisp
       // 4-quadrant radial butterfly while holding brass L50~68 and satin barrels L50~48.
@@ -97,8 +98,8 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
       { azimuth: -20, elevation: -16, halfWidth: 14, halfHeight: 14, brightness: 1.1, tint: [1.02, 0.99, 0.94] },
       { azimuth: -74, elevation: -36, halfWidth: 14, halfHeight: 11, brightness: 7.0, tint: [1.04, 0.99, 0.92] },
     ],
-    sky: e => 0.025 + 0.045 * Math.max(0, e) / 90,
-    floor: e => 0.022 + 0.024 * Math.exp(e / 22),
+    sky: e => 0.022 + 0.036 * Math.max(0, e) / 90,
+    floor: e => 0.020 + 0.022 * Math.exp(e / 22),
     tint: [1, 0.988, 0.965],
   },
 };
