@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.133] - 2026-12-28
+
+### Added (`@barocss/barocad`)
+- **System Prompt & README Wave 6D/6E + 7A–7D Catalog (#5735)**: Updated `BAROCAD_SYSTEM_PROMPT` (`<= 145` lines) and `README.md` with the complete Wave 6D/6E and Wave 7A–7D 67-statement catalog plus regression coverage.
+
+### Fixed (`@barocss/barocad`, `scripts`)
+- **1,000+ Body LRU Drop, `kernelErrors` Promotion & Hollow Pipe Waypoint Collapse (#5737, closes #5732, #5726)**: Added a call-local `evaluatedThisCall` `Map` preventing `>512`-component LRU mid-call body drops on 1,000+ body assemblies, promoted `compiled.kernelErrors` in `barocad-gpu-verify` to prevent false-green `ok: true`, and unconditionally collapsed collinear waypoints in hollow `pipe corner_r` fixing the `58 !== 66` round-trip face count mismatch.
+- **Mirrored Separate Pattern Metadata & Subassembly `rib` `from[]` Decompile (#5736, closes #5733, #5721)**: Preserved metadata and materials for `pattern ... separate=true`, `curve_body_pattern ... result=separate`, and `mirror` with deferred outer transforms, and restricted `instanceGroupingEmitter` `from` node-index whitelisting to `loft` to fix `subassembly` `rib`/`flex_pipe` `from=[x,y,z]` decompile `SyntaxError`.
+
 ## [0.5.132] - 2026-12-28
 
 ### Added (`@barocss/barocad`, `@barocss/cad-model`, `@barocss/cad-parts`, `@barocss/cad-sheet`, `@barocss/cad-frames`)
