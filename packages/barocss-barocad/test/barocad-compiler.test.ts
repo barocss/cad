@@ -2651,7 +2651,8 @@ test('v8: gear, pipe, and dome high-order primitives compile to 2-node watertigh
       ],
     };
     const decompiledStar = decompileStudioDocToBarocad(syntheticDoc);
-    assert.match(decompiledStar, /polygon \[/);
+    assert.match(decompiledStar, /move \[20, 0\]/);
+    assert.match(decompiledStar, /arc to=/);
     const recompiledStar = compileBarocad(decompiledStar);
     assert.equal(recompiledStar.ok, true, recompiledStar.ok ? '' : recompiledStar.errors.join('; '));
   }
