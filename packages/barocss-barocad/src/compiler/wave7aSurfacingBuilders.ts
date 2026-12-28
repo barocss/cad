@@ -33,6 +33,7 @@ const VALID_UNTRIM_KEYS = new Set(['face', 'faces', 'mode', 'keep_parent', 'as']
 const VALID_UNSTITCH_KEYS = new Set(['face', 'faces', 'as']);
 const VALID_REVERSE_KEYS = new Set(['as']);
 const VALID_BOUNDARY_KEYS = new Set(['tools', 'select', 'indices', 'seeds', 'consume', 'at', 'rot', 'color', 'material']);
+const VALID_BOUNDARY_PLANE_KEYS = new Set(['normal', 'origin']);
 const VALID_DOME_KEYS = new Set(['face', 'h', 'height', 'shape', 'dir', 'inset', 'continuous', 'as']);
 const VALID_FACE_FILLET_KEYS = new Set(['faces', 'r', 'radius', 'as']);
 const VALID_FULL_ROUND_KEYS = new Set(['face', 'faces', 'along', 'as']);
@@ -393,10 +394,9 @@ function emitUntrimOrUnstitch(kind: 'untrim-surface' | 'unstitch-surface', rawHe
     kind: 'unstitch-surface', version: 1, parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
     ...(faces ? { faces } : {}),
   };
-  const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([targetRec.nodeIdx], node);
+  const { subDoc, targetKey } = ctx.buildNodeSliceDoc([targetRec.nodeIdx], node);
   const entries = partBreps(subDoc);
-  const prefix = `b${targetIdx}`;
-  const matching = entries.filter((e) => e.key === prefix || e.key.startsWith(`${prefix}_part`));
+  const matching = entries.filter((e) => e.key === targetKey || e.key.startsWith(`${targetKey}_part`));
   if (matching.length === 0) throw new Error(`unstitch_surface failed on "${targetId}": produced 0 pieces`);
   if (matching.length > 1) node.pieces = matching.length;
   applyModifierOutput(targetRec, outId, targetId, ctx.pushNode(node), localBodies, matching.length > 1 ? { partCount: matching.length } : undefined);
@@ -430,6 +430,7 @@ function emitBoundaryFill(rawHeader: string, env: Readonly<Record<string, number
     const pm = item.match(/^plane\(([\s\S]+)\)$/i);
     if (pm) {
       const pkv = parseKvArgs(splitTopLevelCommas(pm[1]).join(' '));
+      assertAllowedKvKeys(pkv, VALID_BOUNDARY_PLANE_KEYS, 'boundary_fill plane');
       if (!pkv.normal) throw new Error(`boundary_fill plane(...) requires normal=[nx,ny,nz], got "${item}"`);
       const normal = parseVec3(pkv.normal, env, [0, 0, 1], 'scalar', 'boundary_fill plane normal');
       if (Math.hypot(normal[0], normal[1], normal[2]) <= 1e-9) throw new Error('boundary_fill plane normal must be a finite non-zero vector');
@@ -470,10 +471,9 @@ function emitBoundaryFill(rawHeader: string, env: Readonly<Record<string, number
     ...(select !== undefined ? { select } : {}), ...(consume ? { consume: true } : {}),
   };
   const rootIndices = tools.filter((t): t is { kind: 'body'; target: { node: number; side: Side } } => t.kind === 'body').map((t) => t.target.node);
-  const { subDoc, targetIdx } = ctx.buildNodeSliceDoc(rootIndices, node);
+  const { subDoc, targetKey } = ctx.buildNodeSliceDoc(rootIndices, node);
   const entries = partBreps(subDoc);
-  const prefix = `b${targetIdx}`;
-  const matching = entries.filter((e) => e.key === prefix || e.key.startsWith(`${prefix}_part`));
+  const matching = entries.filter((e) => e.key === targetKey || e.key.startsWith(`${targetKey}_part`));
   if (matching.length === 0) throw new Error(`boundary_fill failed for "${id}": no closed cell found`);
   const partCount = matching.length > 1 ? matching.length : undefined;
   const rootIdx = ctx.pushNode(node);

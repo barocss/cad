@@ -2157,6 +2157,8 @@ test('Wave 7A Class-A surfacing and direct-shaping validation refusals', () => {
     ['reverse_surface ghost', /Unknown body "ghost"/],
     ['box b size=[20,20,10]\nboundary_fill cell tools=[b]', /at least 2 tools/],
     ['box b size=[20,20,10]\nboundary_fill cell tools=[b, plane(normal=[0,0,0])]', /non-zero vector/],
+    ['box b size=[20,20,10]\nboundary_fill cell tools=[b, plane(normal=[0,0,1], orgin=[0,0,10])]', /Unknown option "orgin" on boundary_fill plane/i],
+    ['box b size=[20,20,10]\nboundary_fill cell tools=[b, plane(normal=[0,0,1], bogus=1)]', /Unknown option "bogus" on boundary_fill plane/i],
     ['box b size=[20,20,10]\nboundary_fill cell tools=[b, plane(normal=[0,0,1])] select=all indices=[0]', /at most one of select=/],
     ['box b size=[20,20,10]\nboundary_fill cell tools=[b, plane(normal=[0,0,1])] indices=[]', /must not be empty/],
     ['box b size=[20,20,10]\nface_dome b face=top h=0', /finite and > 0/],

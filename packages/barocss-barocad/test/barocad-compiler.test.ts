@@ -10973,4 +10973,43 @@ test('Wave 7A Class-A surfacing and direct-shaping statements compile, validate 
     assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
     assert.ok((rt.roundTripVolRelErr ?? 0) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
   }
+
+  // Critic R1 regression: targetKey (not hardcoded b${targetIdx}) on leading dummy nodes & 2nd+ placed part instances.
+  const offsetCases: readonly (readonly [string, string, boolean, number])[] = [
+    [
+      'boundary_fill_with_dummy_and_placed_parts',
+      [
+        'box dummy size=[10, 10, 10] at=[-120, 0, 0]',
+        'part qcell:',
+        '  box b1 size=[40, 40, 40]',
+        '  boundary_fill cell tools=[b1, plane(normal=[0,0,1], origin=[0,0,0]), plane(normal=[1,0,0], origin=[0,0,0])] select=largest consume=true',
+        'place qcell as q1 at=[0, 0, 0]',
+        'place qcell as q2 at=[80, 0, 0]',
+      ].join('\n'),
+      true,
+      3,
+    ],
+    [
+      'unstitch_surface_with_dummy_and_placed_parts',
+      [
+        'box dummy size=[10, 10, 10] at=[-120, 0, 0]',
+        'part peeled:',
+        '  box b size=[40, 30, 20]',
+        '  unstitch_surface b face=top as b_un',
+        'place peeled as p1 at=[0, 0, 0]',
+        'place peeled as p2 at=[80, 0, 0]',
+      ].join('\n'),
+      false,
+      5,
+    ],
+  ];
+  for (const [label, src, strictBrep, expBodies] of offsetCases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expBodies, `${label} body count mismatch`);
+    const rt = verifyBarocadScript(src, { strictBrep, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 0) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+  }
 });
