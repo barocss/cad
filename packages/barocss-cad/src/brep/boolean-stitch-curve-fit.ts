@@ -1,10 +1,10 @@
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { curveEvaluator, makeCurve } from '../core/math.js';
-import { add, len, scale, sub, dist, addScaled, clamp, dir3, div3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, clamp, dir3, div3 } from '../core/vec3.js';
 import type { Curve } from '../types.js';
 import { type Curve3, type P3, arcAt, paramAt } from './analytic-surface.js';
-import { INNER_QUARTERS, midOf, part } from './boolean-geometry.js';
-import { BrepError, lineCurve, brepGeometry } from './brep-core.js';
+import { INNER_QUARTERS } from './boolean-geometry.js';
+import { lineCurve, brepGeometry } from './brep-core.js';
 
 /** An input edge's curve between two of its parameters (either order), exactly, its ends at the stitched vertices p, q. */
 function pieceOf(src: Curve, t0: number, t1: number, id: string, p: P3, q: P3): Curve {
@@ -19,11 +19,28 @@ export function nurbs(k: Curve3, id: string, p: P3, q: P3, tol = 0, strict = fal
   if (k.kind === 'line') return lineCurve(id, p, q);
   if (k.kind === 'param' && k.src) return pieceOf(k.src, k.t0, k.t1, id, p, q);
   if (k.kind === 'param') return fitCubic(k, id, p, q, tol, strict, endTol);
-  const spans = Math.max(1, Math.ceil(k.sweep / (Math.PI / 2) - 1e-12)), dt = k.sweep / spans, w = Math.cos(dt / 2);
+  let arc = k;
+  const twoPi = Math.PI * 2;
+  if (k.r > 0 && Number.isFinite(k.r) && k.sweep > 1e-6 && k.sweep < twoPi - 1e-6) {
+    // Re-anchor open arcs onto the stitched vertices when both endpoints lie on the same circle,
+    // preventing stale sweep/midpoint parameters when endpoints are sharper than curve-trim samples.
+    const dp = sub(p, k.c), dq = sub(q, k.c), hp = dot(dp, k.n), hq = dot(dq, k.n);
+    const rp = subScaled(dp, k.n, hp), rq = subScaled(dq, k.n, hq);
+    const lp = len(rp), lq = len(rq), lim = Math.max(tol, endTol, 1e-12 * k.r), minR = 1e-12 * k.r;
+    if (lp > minR && lq > minR && Math.abs(hp) <= lim && Math.abs(hq) <= lim && Math.abs(lp - k.r) <= lim && Math.abs(lq - k.r) <= lim) {
+      const u0 = scale(rp, 1 / lp), u1 = scale(rq, 1 / lq), v0 = cross(k.n, u0);
+      let sweep = Math.atan2(dot(u1, v0), dot(u1, u0));
+      if (sweep < 0) sweep += twoPi;
+      if (sweep > 1e-6 && sweep < twoPi - 1e-6 && Math.abs(sweep - k.sweep) * k.r <= 4 * lim) {
+        arc = { kind: 'arc', c: k.c, n: k.n, r: k.r, u: u0, sweep };
+      }
+    }
+  }
+  const spans = Math.max(1, Math.ceil(arc.sweep / (Math.PI / 2) - 1e-12)), dt = arc.sweep / spans, w = Math.cos(dt / 2);
   const cp: P3[] = [p], wt = [1], knots = [0, 0, 0];
   for (let s = 0; s < spans; s++) {
-    const mid = arcAt(k, dt * (s + 0.5)), ctr = addScaled(k.c, dir3(mid, k.c), k.r / w);
-    cp.push(ctr, s === spans - 1 ? q : arcAt(k, dt * (s + 1))); wt.push(w, 1);
+    const mid = arcAt(arc, dt * (s + 0.5)), ctr = addScaled(arc.c, dir3(mid, arc.c), arc.r / w);
+    cp.push(ctr, s === spans - 1 ? q : arcAt(arc, dt * (s + 1))); wt.push(w, 1);
     if (s < spans - 1) knots.push((s + 1) / spans, (s + 1) / spans);
   }
   knots.push(1, 1, 1);

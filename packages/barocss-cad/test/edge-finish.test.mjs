@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { sphericalTrimAreas } from '../dist/brep/spherical-trim-area.js';
+import { nurbs } from '../dist/brep/boolean-stitch-curve-fit.js';
+import { add, dot, len, scale, unit, dist } from '../dist/core/vec3.js';
 import { finishBrepEdges, revolveProfile, brepFromPrismatic, prismaticFromProfile, transformBrep, checkBrep, tessellateBrep, brepMassProperties, brepSurfaceArea, BrepError, evaluateCadPart, massPropertiesOf, checkOutput, surfaceAreaOf } from '../dist/index.js';
 import { openEdgesByBody } from '../scripts/rb/stages.mjs';
 
@@ -81,9 +83,21 @@ test('chamfer reports exact original targets from its own successful finishing p
       { id: 'moved', kind: 'translate', target: 'finish', offset: [0, 20, 0] }] });
     assert.equal(moved.outputs.find(body => body.id === 'moved')?.chamferTargets, undefined);
   }
+  const outer = Array.from({ length: 8 }, (_, i) => `stock.side[outer${i}]|stock.top`);
   const attempt = (edges, distance) => evaluateCadPart({ ...doc,
     features: [...doc.features, { id: 'finish', kind: 'chamfer', target: 'stock', edges, distance }] });
+  // Vertex-sharing straight+arc inner rim edges promote into one general chamfer pass (#5773),
+  // beveling the full 1 mm wall from z=4..5 into a valid 25-face solid: 44*4.5 + 41*pi/3.
+  const fullBevelVolume = 198 + 41 * pi / 3;
   for (const edges of [[rim[0], rim[1]], [rim[1], rim[0]]]) {
+    const [output] = attempt(edges, 6).outputs;
+    assert.equal(checkBrep(output.brep, { strict: true }).valid, true);
+    assert.equal(output.brep.faces.length, 25);
+    assert.deepEqual([...output.chamferTargets].sort(), [...rim].sort());
+    assert.ok(near(brepMassProperties(output.brep, 1).volume, fullBevelVolume, 1e-9));
+  }
+  // Disjoint wedge + general edges still hit the intermediate-edge refusal when the wedge mutates the rim.
+  for (const edges of [[outer[0], rim[1]], [rim[1], outer[0]]]) {
     assert.throws(() => attempt(edges, 6), error => error.code === 'SELECTION' && error.feature === 'finish'
       && error.message.includes(`Chamfer intermediate edge ${rim[1]} is unavailable at this distance.`));
   }
@@ -262,6 +276,29 @@ test('the sphere boundary area requires the entire carrier tensor and each nativ
   assert.equal(sphericalTrimAreas(trim).has(face.id), false);
 });
 
+test('stitched open circular arcs re-anchor cleanly onto exact endpoints without breaking guards', () => {
+  const k1 = { kind: 'arc', c: [0, 0, 0], n: [0, 0, 1], r: 2, u: [Math.cos(2e-7), Math.sin(2e-7), 0], sweep: pi / 3 - 4e-7 };
+  const p1 = [2, 0, 0], q1 = [2 * Math.cos(pi / 3), 2 * Math.sin(pi / 3), 0];
+  const c1 = nurbs(k1, 'a1', p1, q1, 1e-6, false, 1e-5);
+  const cos1 = dot(unit(p1), unit(q1));
+  assert.ok(dist(c1.controlPoints[1], scale(add(unit(p1), unit(q1)), 2 / (1 + cos1))) <= 1e-13);
+  assert.ok(Math.abs(c1.weights[1] - Math.sqrt((1 + cos1) / 2)) <= 1e-14);
+
+  const k2 = { kind: 'arc', c: [0, 0, 0], n: [0, 0, 1], r: 2, u: [Math.cos(2e-7), Math.sin(2e-7), 0], sweep: 2 * pi / 3 - 4e-7 };
+  const p2 = [2, 0, 0], q2 = [2 * Math.cos(2 * pi / 3), 2 * Math.sin(2 * pi / 3), 0];
+  const c2 = nurbs(k2, 'a2', p2, q2, 1e-6, false, 1e-5);
+  assert.equal(c2.controlPoints.length, 5);
+  assert.ok(Math.abs(len(c2.controlPoints[2]) - 2) <= 1e-14);
+  assert.ok(dist(c2.controlPoints[2], [2 * Math.cos(pi / 3), 2 * Math.sin(pi / 3), 0]) <= 1e-13);
+
+  // Guard branches: off-circle endpoint, centre endpoint, and reversed tiny arc stay on the original curve parameters.
+  const wOrig = Math.cos(k1.sweep / 2);
+  assert.equal(nurbs(k1, 'off', [2.1, 0, 0], q1, 1e-6, false, 1e-5).weights[1], wOrig);
+  assert.equal(nurbs(k1, 'ctr', [0, 0, 0], q1, 1e-6, false, 1e-5).weights[1], wOrig);
+  const kTiny = { kind: 'arc', c: [0, 0, 0], n: [0, 0, 1], r: 2, u: [1, 0, 0], sweep: 1e-4 };
+  assert.equal(nurbs(kTiny, 'swap', [2 * Math.cos(5e-5), 2 * Math.sin(5e-5), 0], [2, 0, 0], 1e-6, false, 1e-5).weights[1], Math.cos(kTiny.sweep / 2));
+});
+
 
 // The meridian uses a 3-4-5 generator: the unit direction into the cone is (3/5,-4/5).
 const coneTopFrustum = (bottom = 8, top = 5, height = 4, angle = 360) => revolveProfile({
@@ -295,12 +332,12 @@ test('cone top chamfer: one selected half-rim finishes the full circle with inde
   }
 });
 
-test('cone top chamfer: partial rims, bottom and concave rims, and distances at the support limits have exact typed refusals', () => {
+test('cone top chamfer: partial and concave rims, and distances at the support limits have exact typed refusals', () => {
   const scope = (body, y, distance, radius) => {
     const edge = circularRimsAtY(body, y).find(e => radius === undefined || Math.abs(Math.hypot(e.curve.controlPoints[0][0], e.curve.controlPoints[0][2]) - radius) <= 1e-9); assert.ok(edge);
     const before = structuredClone(body);
     assert.throws(() => finishBrepEdges(body, [edge.name], distance, 'chamfer', 'c'),
-      e => e instanceof BrepError && e.code === 'GEOMETRY' && e.message === `B-rep: CAPABILITY: [CONE_TOP_CHAMFER_SCOPE] edge ${edge.name}: only a convex full-circle small-cap rim of one solid conical frustum is supported`);
+      e => e instanceof BrepError && e.code === 'GEOMETRY' && e.message === `B-rep: CAPABILITY: [CONE_TOP_CHAMFER_SCOPE] edge ${edge.name}: only a convex full-circle cap rim of one solid conical frustum is supported`);
     assert.deepEqual(body, before);
   };
   const size = (body, distance) => {
@@ -310,7 +347,12 @@ test('cone top chamfer: partial rims, bottom and concave rims, and distances at 
     assert.deepEqual(body, before);
   };
   scope(coneTopFrustum(8, 5, 4, 180), 4, 1);
-  scope(coneTopFrustum(), 0, 1);
+  // Large-cap bottom rim is supported since #5794: d=1 removes triangle (8,0),(7,0),(37/5,4/5) -> V = 12452*pi/75.
+  const botEdge = circularRimsAtY(coneTopFrustum(), 0)[0];
+  const botOut = finishBrepEdges(coneTopFrustum(), [botEdge.name], 1, 'chamfer', 'c');
+  assert.equal(checkBrep(botOut, { strict: true }).valid, true);
+  assert.equal(botOut.faces.length, 6);
+  assert.ok(near(brepMassProperties(botOut, 1).volume, 12452 * pi / 75, 1e-9));
   // At (r,y)=(6,1), the stepped cone has a reflex material corner and also exceeds the simple-frustum scope.
   const concave = revolveProfile({ id: 'concave', profile: [[0, 0], [8, 0], [8, 1], [6, 1], [4, 4], [0, 4]].map(start => ({ kind: 'line', start })), axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
   scope(concave, 1, 1, 6);
