@@ -378,7 +378,7 @@ function buildCutGeo(
   const fr: PeriodicFrame = { o: centre, x: e1, y: frame.z, z: cross(e1, frame.z) };
   const ang = (p: Point) => Math.atan2(dotSub(p, centre, fr.y), dotSub(p, centre, fr.x));
   const t0 = ang(p1), t1 = ang(p2);
-  if (dist(p1, p2) <= 1e-9 * Math.max(1, s.r)) {
+  if (dist(p1, p2) <= 1e-9 * (s.r > 0 ? s.r : 1)) {
     return { kind: 'conic', f: fr, a: s.r, b: s.r, t0, sweep: TAU };
   }
   const ccw = wrapAngle(t1 - t0);

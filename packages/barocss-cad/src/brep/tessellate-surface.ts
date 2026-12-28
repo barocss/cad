@@ -17,7 +17,7 @@ const _uvTmp = new Float64Array(2);
 export function polesOf(S: Surface): { along: 0 | 1; at: number; point: Point }[] {
   const { u, v } = surfaceDomain(S), atInto = surfaceEvaluatorInto(S), out: { along: 0 | 1; at: number; point: Point }[] = [];
   let size = 0; for (const row of S.controlPoints) for (const p of row) size = Math.max(size, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
-  const tol = 1e-12 * Math.max(1, size), fracs = [0, 0.3, 0.7, 1];
+  const tol = 1e-12 * (size > 0 ? size : 1), fracs = [0, 0.3, 0.7, 1];
   for (const b of v) {
     atInto(u[0], b, _pa);
     const x0 = _pa[0], y0 = _pa[1], z0 = _pa[2];
@@ -261,7 +261,8 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     atInto(a, V[1], _pa); atInto(a, V[0], _p0);
     Lv += dist(_pa, _p0) / 8;
   }
-  const seamCloseTol = Math.max(1e-6 * (Lu + Lv + 1), near);
+  const faceScale = Lu + Lv > 0 ? Lu + Lv : 1;
+  const seamCloseTol = Math.max(1e-6 * faceScale, Math.min(near, 1e-3 * faceScale));
   let closedU = true;
   for (let i = 0; i <= 4; i++) {
     const b = V[0] + (V[1] - V[0]) * i / 4;
@@ -306,7 +307,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   // or degenerate derivatives, and inward pole limit matching the established scale threshold.
   const normalSurface = localNormalSurface(S);
   const normalAtInto = normalSurface ? surfaceEvaluatorInto(normalSurface) : atInto;
-  const scaleSq = (Lu + Lv + 1) ** 2;
+  const scaleSq = faceScale * faceScale;
   const minFdNormal = 1e-20 * scaleSq;
   const normalAtFd = (u: number, v: number, out: Float64Array): number => {
     const h = 1e-6, a = inward(u, U, h), b = inward(v, V, h);
@@ -409,12 +410,12 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   const inv: Inversion = {
     atInto: invAtInto,
     d1Into: invD1Into,
-    U, V, seedCount, seedU, seedV, seedP, done: 1e-12 * (Lu + Lv + 1),
+    U, V, seedCount, seedU, seedV, seedP, done: 1e-12 * faceScale,
   };
   // A boundary point at a pole stands for a whole side of the domain: it becomes that side's two ends
   // (at its neighbours' free coordinate), so the domain polygon stays a polygon; the triangles on that
   // side collapse in space and are dropped at the end.
-  const atPole = (p: Point) => poles.find(q => dist(p, q.point) <= 1e-9 * (Lu + Lv + 1));
+  const atPole = (p: Point) => poles.find(q => dist(p, q.point) <= 1e-9 * faceScale);
   const pts: Point[] = [], uv: XY[] = [], ringSizes: number[] = [], inverted: (XY | null)[] = [], polar3 = new Set<Point>();
   const ox = localOrigin ? localOrigin[0] : 0, oy = localOrigin ? localOrigin[1] : 0, oz = localOrigin ? localOrigin[2] : 0;
   for (const r of rings) {
@@ -607,7 +608,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   };
   const len2 = (a: number, b: number) => {
     const du = (uu[a] - uu[b]) * ku, dv = (vv[a] - vv[b]) * kv;
-    return Math.sqrt(du * du + dv * dv) + 1e-15 * (a + b) / (a * b + 1);
+    return Math.sqrt(du * du + dv * dv) + 1e-15 * faceScale * (a + b) / (a * b + 1);
   };
   // (The first of the longest, a–b, b–c, c–a in turn, as the reduce had it.)
   let wX = 0, wY = 0;
@@ -623,15 +624,17 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   // already one step long and cannot be split), bounded by a Float32-safe minimum spatial and parametric
   // step so inverted/folded or pinched surfaces never hang or emit sub-ULP Float32 sliver triangles.
   const interior = adj.isInterior;
-  let coordScale = 1;
+  let coordScale = 0;
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i], ax = Math.abs(p[0]), ay = Math.abs(p[1]), az = Math.abs(p[2]);
     if (ax > coordScale) coordScale = ax;
     if (ay > coordScale) coordScale = ay;
     if (az > coordScale) coordScale = az;
   }
-  const minUv = Math.max(1e-4 * (Lu + Lv), 1e-6);
-  const min3d = Math.max(1e-4 * (Lu + Lv), 8e-6 * coordScale, 1e-5);
+  if (coordScale === 0) coordScale = 1;
+  const unitCap = Math.min(1, faceScale);
+  const minUv = Math.max(1e-4 * faceScale, 1e-6 * unitCap);
+  const min3d = Math.max(1e-4 * faceScale, 8e-6 * coordScale, 1e-5 * unitCap);
   const min3dSq = min3d * min3d;
   // Edges at a pole are left out: its normal depends on the direction it is approached from (a cone tip).
   const hasPoles = polar3.size > 0;
@@ -655,7 +658,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     const mx = nrmX[y], my = nrmY[y], mz = nrmZ[y];
     if (!(nx * nx + ny * ny + nz * nz > 0.5 && mx * mx + my * my + mz * mz > 0.5)) return false;
     // Prevent sub-tolerance sliver cascades that push bisected midpoints within tJuncTol (1e-5 mm) of an adjacent edge (#4470).
-    const minSliverAlt = Math.max(2e-5, 1e-6 * coordScale);
+    const minSliverAlt = Math.max(2e-5 * unitCap, 1e-6 * coordScale);
     let safeAltitude = true;
     adj.forEachIncident(x, y, t => {
       if (!safeAltitude) return;
@@ -1017,7 +1020,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
       }
     }
   }
-  const poleTol = 1e-9 * (Lu + Lv + 1);
+  const poleTol = 1e-9 * faceScale;
   for (let i = 0; i < nPts; i++) {
     normals[i] = !atPoleIdx(i) ? [nrmX[i], nrmY[i], nrmZ[i]]
       : (smoothPoles.find(([qp]) => dist(pts[i], qp) <= poleTol)?.[1] ?? null);

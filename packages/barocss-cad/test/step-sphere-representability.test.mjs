@@ -43,8 +43,10 @@ for (const [name, center] of [
 
 test('centered sub-tolerance sphere remains represented and accepted', () => {
   const b = validNative(importStep(representabilitySphereStep({ radius:'1e-12' }))), m = brepMassProperties(b, 1), area = brepSurfaceArea(b);
-  assert.ok(Number.isFinite(m.volume) && m.volume > 0);
-  assert.ok(Number.isFinite(area) && area > 0);
+  assert.equal(m.method, 'quadrature');
+  assert.ok(Number.isFinite(m.volume) && Math.abs(m.volume / ((4 / 3) * Math.PI * 1e-36) - 1) < 1e-3, `unexpected volume ${m.volume}`);
+  assert.ok(Number.isFinite(area) && Math.abs(area / (4 * Math.PI * 1e-24) - 1) < 1e-3, `unexpected area ${area}`);
+  assert.equal(b.edges.find(e => e.id.endsWith('_cut'))?.curve.knots.length, 8, 'meridian cut must remain a 2-span 180° arc, not a 4-span 360° circle');
   assert.deepEqual(b.edges.map(e => e.tolerance), [1e-7,1e-7]);
 });
 test('public centered sub-tolerance sphere retains the existing native mm contract', () => {

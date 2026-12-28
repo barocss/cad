@@ -1,13 +1,12 @@
 import type { Brep } from '../brep/brep-core.js';
-import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, makeSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, unitCross, reject3, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { SectionRationalContext, type SectionRational } from '../section-rational-internal.js';
 import type { StepFrameLike } from './step-assembly-graph-internal.js';
-import type { OffsetSupport } from './step-offset-internal.js';
 import { trimCurveDomainExact } from './step-nurbs-split.js';
 import { periodicCoords, resolveCircularGap } from './step-periodic-internal.js';
-import { DERIVED, recipeEnum, recipeReference, stepRefuse, type StepEntity, type StepValue } from './step-parse-internal.js';
+import { recipeEnum, recipeReference, stepRefuse, type StepEntity, type StepValue } from './step-parse-internal.js';
 import { renumbered } from './step-tessellated-internal.js';
 
 import { lineCurve } from '../brep/brep-core.js';
@@ -108,7 +107,7 @@ export function conicCurve(g: Extract<Geo, { kind: 'conic' }>, id: string): Curv
   const at = (t: number, k: number): Point => add(g.f.o, addScaled(scale(g.f.x, g.a * k * Math.cos(t)), g.f.y, g.b * k * Math.sin(t)));
   for (let s = 0; s < spans; s++) { const ta = g.t0 + dt * s; if (!s) { cps.push(at(ta, 1)); ws.push(1); } cps.push(at(ta + dt / 2, 1 / w), at(ta + dt, 1)); ws.push(w, 1); if (s < spans - 1) knots.push((s + 1) / spans, (s + 1) / spans); }
   knots.push(1, 1, 1);
-  return makeCurve(id, 2, knots, cps, ws);
+  return { kind: 'curve', id, degree: 2, controlPoints: cps, knots, weights: ws };
 }
 export function toCurve(g: Geo, id: string): Curve {
   if (g.kind === 'line') return lineCurve(id, g.p, g.q);
