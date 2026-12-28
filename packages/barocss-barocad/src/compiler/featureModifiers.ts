@@ -603,7 +603,7 @@ export function tryEmitBodyModifierStatement(
           ...(depNextSide ? { side: depNextSide } : {}),
           decalTargetNodeIdx: nextIdx,
           ...(nextScaleTicks ? { decalScaleTicks: nextScaleTicks } : {}),
-          ...(depRec.decalText ? { decalText: depRec.decalText } : {}),
+          ...(!hasRot && depRec.decalText ? { decalText: depRec.decalText } : {}),
         });
       }
     }

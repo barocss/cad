@@ -55,6 +55,28 @@ function collectExclusiveUpstream(nodes: readonly ModelNode[], rootIdx: number, 
   return out;
 }
 
+function hasRotateTransform(nodes: readonly ModelNode[], rootIdx: number): boolean {
+  let cur = rootIdx;
+  const seen = new Set<number>();
+  while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+    seen.add(cur);
+    const n = nodes[cur];
+    if (!n) return false;
+    if (n.kind === 'rotate') {
+      const a = n.angle;
+      if (typeof a !== 'number' || Math.abs(a) > 1e-9) return true;
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'translate') {
+      cur = n.parent.node;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
 function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode: 'decal' | 'engrave'): string {
   const majorArg = spec.majorEvery !== 5 ? ` major_every=${spec.majorEvery}` : '';
   const hArg = ` h=${fmtNum(spec.h)}`;
@@ -110,7 +132,7 @@ export function prepareDecompiledScaleTicks(
       if (k.startsWith(TEXT_DECAL_PREFIX) && typeof raw === 'string') {
         const decalKey = k.slice(TEXT_DECAL_PREFIX.length);
         const decalIdx = keyToNodeIdx.get(decalKey);
-        if (decalIdx === undefined) continue;
+        if (decalIdx === undefined || hasRotateTransform(nodes, decalIdx)) continue;
         try {
           const parsed = JSON.parse(raw) as Record<string, unknown>;
           const text = typeof parsed.text === 'string' ? parsed.text : undefined;

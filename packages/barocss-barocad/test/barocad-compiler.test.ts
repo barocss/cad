@@ -14023,6 +14023,12 @@ test('thin_extrude honors analytic path corner_r with exact round-trip parity an
     ['sketch s on xy:\n  path [[0,0],[20,0],[20,20]] corner_r=25\nthin_extrude b from s t=2 depth=5', /too large for segment/i],
     ['sketch s on xy:\n  path [[0,0],[20,0],[0,0]] corner_r=5\nthin_extrude b from s t=2 depth=5', /hairpin|180/i],
     ['sketch s on xy:\n  path [[0,0,0],[40,0,0],[40,40,10]] corner_r=5\nthin_extrude b from s t=2 depth=5', /lie on the sketch plane/i],
+  ] as const) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for:\n${bad}`);
+    assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
+  }
+});
 
 test('emboss mode=decal emits silkscreen text bodies 0.02 mm proud with zero fusion, zero interference, round-trip parity, and strict refusals', () => {
   const src = [
@@ -14063,6 +14069,36 @@ test('emboss mode=decal emits silkscreen text bodies 0.02 mm proud with zero fus
   const rt = verifyBarocadScript(src, { checkRoundTrip: true });
   assert.equal(rt.ok, true, rt.errors.join('; '));
   assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `expected exact round-trip parity, got ${rt.roundTripVolRelErr}`);
+
+  // Rotated transform after emboss mode=decal preserves exact rotated BBox & volume on round-trip
+  for (const rotStr of ['[0, 0, 45]', '[25, 35, 45]']) {
+    const rotSrc = [
+      'material chassis base="#1e2228" metalness=0.6 roughness=0.35',
+      'material silkscreen base="#f5e6c8" metalness=0.0 roughness=0.6',
+      'box c size=[80, 40, 30] material=chassis',
+      'emboss c text="VOL" depth=0.12 size=6 face=front at=[0, 4] mode=decal material=silkscreen',
+      `transform c rot=${rotStr} at=[10, -5, 8]`,
+    ].join('\n');
+    const rotRt = verifyBarocadScript(rotSrc, { checkRoundTrip: true });
+    assert.equal(rotRt.ok, true, `rot=${rotStr} round-trip failed: ${rotRt.errors.join('; ')}`);
+    assert.ok((rotRt.roundTripVolRelErr ?? 1) <= 1e-6, `rot=${rotStr} volRelErr=${rotRt.roundTripVolRelErr}`);
+  }
+
+  // Pure translation after emboss mode=decal still folds cleanly as `emboss ... mode=decal`
+  const trSrc = [
+    'material silkscreen base="#f5e6c8" metalness=0.0 roughness=0.6',
+    'box c size=[80, 40, 30]',
+    'emboss c text="VOL" depth=0.12 size=6 face=front at=[0, 4] mode=decal material=silkscreen',
+    'transform c at=[10, -5, 8]',
+  ].join('\n');
+  const trCompiled = compileBarocad(trSrc);
+  assert.equal(trCompiled.ok, true, trCompiled.ok ? '' : trCompiled.errors.join('; '));
+  if (trCompiled.ok) {
+    assert.match(decompileStudioDocToBarocad(trCompiled.doc), /emboss c text="VOL" depth=0\.12 face=front at=\[0, 4\] mode=decal/);
+  }
+  const trRt = verifyBarocadScript(trSrc, { checkRoundTrip: true });
+  assert.equal(trRt.ok, true, trRt.errors.join('; '));
+  assert.ok((trRt.roundTripVolRelErr ?? 1) <= 1e-6, `tr volRelErr=${trRt.roundTripVolRelErr}`);
 
   // Strict refusals for invalid mode / color / material combinations
   for (const [bad, pattern] of [
