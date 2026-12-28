@@ -695,6 +695,9 @@ export function createSliceEvaluatorContext(
     pushNode,
     buildNodeSliceDoc,
     evaluateTargetSlice,
+    invalidateSliceCache: (targetNodeIdx: number) => {
+      sliceCache.delete(targetNodeIdx);
+    },
     tryExtraNodeSlice,
     pushRobustDifferenceNode,
     applyTransforms,

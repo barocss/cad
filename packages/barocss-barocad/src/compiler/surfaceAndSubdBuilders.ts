@@ -40,9 +40,6 @@ const VALID_CAP_KEYS: ReadonlySet<string> = new Set([
 const VALID_SURFACE_PATCH_KEYS: ReadonlySet<string> = new Set([
   'continuity', 'bulge', 'at', 'rot', 'color', 'material',
 ]);
-const VALID_SUBD_BOX_KEYS: ReadonlySet<string> = new Set([
-  'size', 'divs', 'level', 'steps', 'at', 'rot', 'color', 'material',
-]);
 
 function splitTrailingAsClause(targetId: string, restRaw: string): { aliasId: string; rest: string } {
   let rest = restRaw.trim();
@@ -91,65 +88,6 @@ function resolveSurfaceRevolveAxis(
   throw new Error(`Invalid surface_revolve axis "${axisRaw}" (expected x | y | z)`);
 }
 
-function parseStrictIntInRange(
-  raw: string | undefined,
-  env: Readonly<Record<string, number>>,
-  fallback: number,
-  min: number,
-  max: number,
-  label: string,
-): number {
-  if (raw === undefined) return fallback;
-  const val = evalScalarExpr(raw, env, label);
-  if (!Number.isFinite(val) || !Number.isInteger(val) || val < min || val > max) {
-    throw new Error(`${label} must be an integer in [${min}..${max}], got "${raw}"`);
-  }
-  return val;
-}
-
-function buildCenteredSubdBoxCage(
-  w: number,
-  d: number,
-  h: number,
-  divs: number,
-): { positions: number[]; faces: number[][] } {
-  const indexMap = new Map<string, number>();
-  const positions: number[] = [];
-  const faces: number[][] = [];
-  const vertex = (p: readonly [number, number, number]): number => {
-    const key = `${p[0]},${p[1]},${p[2]}`;
-    let idx = indexMap.get(key);
-    if (idx === undefined) {
-      idx = positions.length / 3;
-      indexMap.set(key, idx);
-      positions.push(
-        -w / 2 + (p[0] * w) / divs,
-        -d / 2 + (p[1] * d) / divs,
-        -h / 2 + (p[2] * h) / divs,
-      );
-    }
-    return idx;
-  };
-  for (const a of [0, 1, 2]) {
-    for (const s of [0, divs]) {
-      const [b, c] = s ? [(a + 1) % 3, (a + 2) % 3] : [(a + 2) % 3, (a + 1) % 3];
-      for (let i = 0; i < divs; i++) {
-        for (let j = 0; j < divs; j++) {
-          const pt = (u: number, v: number): number => {
-            const q: [number, number, number] = [0, 0, 0];
-            q[a] = s;
-            q[b] = u;
-            q[c] = v;
-            return vertex(q);
-          };
-          faces.push([pt(i, j), pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1)]);
-        }
-      }
-    }
-  }
-  return { positions, faces };
-}
-
 function resolveModifierAppearance(
   kv: Record<string, string>,
   scope: GeometryScopeSpec,
@@ -192,23 +130,6 @@ function commitSurfaceModifier(
   }
 }
 
-function buildPositiveSizeVec3(
-  raw: string | undefined,
-  env: Readonly<Record<string, number>>,
-  label: string,
-): [number, number, number] {
-  if (!raw) throw new Error(`${label} requires size=[w, d, h]`);
-  const vec = parseVec3(raw, env, [0, 0, 0], 'length', `${label} size`);
-  if (!vec.every((v) => Number.isFinite(v) && v > 0)) {
-    throw new Error(`${label} size must have 3 positive finite lengths, got "${raw}"`);
-  }
-  return vec;
-}
-
-/**
- * Emits BaroCAD Wave-5A advanced surface & SubD statements using native `@barocss/cad-model` nodes:
- * `surface_extrude`, `surface_revolve`, `surface_loft`, `thicken`, `cap`, `surface_patch`, `subd_box`.
- */
 export function tryEmitSurfaceOrSubdStatement(
   text: string,
   env: Readonly<Record<string, number>>,
@@ -620,48 +541,6 @@ export function tryEmitSurfaceOrSubdStatement(
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: patchIdx, color: look.color, material: look.material });
-    return true;
-  }
-
-  // 7. subd_box <id> size=[w,d,h] [divs=<1..6>] [level=<1..3>] [at=...] [rot=...] [color=...] [material=...]
-  if (/^subd_box\b/i.test(text)) {
-    const m = text.match(/^subd_box\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
-      throw new Error('subd_box requires syntax: subd_box <id> size=[w,d,h] [divs=<1..6>] [level=<1..3>]');
-    }
-    const [, id, rest] = m;
-    if (localBodies.has(id)) {
-      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
-    }
-    const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_BOX_KEYS, 'subd_box');
-    const [w, d, h] = buildPositiveSizeVec3(kv.size, env, 'subd_box');
-    const divs = parseStrictIntInRange(kv.divs, env, 1, 1, 6, 'subd_box divs');
-    if (kv.level !== undefined && kv.steps !== undefined) {
-      throw new Error('subd_box: specify level or steps, not both');
-    }
-    const levelRaw = kv.level ?? kv.steps;
-    const level = levelRaw !== undefined ? evalScalarExpr(levelRaw, env, 'subd_box level') : 1;
-    if (!Number.isFinite(level) || !Number.isInteger(level) || level < 1 || level > 3) {
-      throw new Error(
-        `subd_box level must be 1, 2, or 3, got "${levelRaw}"`,
-      );
-    }
-    const cage = buildCenteredSubdBoxCage(w, d, h, divs);
-    const subdNode: Extract<ModelNode, { kind: 'subd' }> = {
-      kind: 'subd',
-      name: id,
-      cage,
-      steps: level as 1 | 2 | 3,
-    };
-    const subdIdx = ctx.pushNode(subdNode);
-    const finalIdx = ctx.applyTransforms(
-      subdIdx,
-      parseAngleVec3(kv.rot, env, [0, 0, 0], 'subd_box rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'subd_box at'),
-    );
-    const look = ctx.resolveAppearance(kv, scope);
-    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: subdIdx, color: look.color, material: look.material });
     return true;
   }
 

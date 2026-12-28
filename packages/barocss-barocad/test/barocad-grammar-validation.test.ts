@@ -2527,3 +2527,48 @@ test('structured machine-readable refusal diagnostics & remediation hints', () =
   assert.equal(multiVerify.diagnostics?.length, 2);
   assert.deepEqual(multiVerify.diagnostics?.map((d) => d.remediation?.parameter), ['bogus1', 'bogus2']);
 });
+
+test('Phase 2-C Sub-D primitives and cage sculpting validation refusals and prompt coverage', () => {
+  const cases: readonly [string, RegExp][] = [
+    ['subd_cylinder c r=0 h=20', /positive finite/i],
+    ['subd_cylinder c r=10 h=-5', /positive finite/i],
+    ['subd_cylinder c r=10 h=20 segs=2', /integer in \[3\.\.24\]/],
+    ['subd_cylinder c r=10 h=20 rings=9', /integer in \[1\.\.8\]/],
+    ['subd_cylinder c r=10 h=20 segs=12 mirror=x', /even quadrant grid/i],
+    ['subd_cylinder c r=10 h=20 rings=3 mirror=z', /even rings/i],
+    ['subd_sphere s r=0', /positive finite/i],
+    ['subd_sphere s r=12 mirror=w', /expected x \| y \| z/i],
+    ['subd_torus t R=10 r=10', /strictly less than major radius/i],
+    ['subd_torus t R=20 r=5 major_segs=3', /integer in \[4\.\.24\]/],
+    ['subd_torus t R=20 r=5 minor_segs=2', /integer in \[3\.\.16\]/],
+    ['subd_tube u r_out=10 r_in=10 h=20', /r_in.*strictly less than r_out/i],
+    ['subd_tube u r_out=10 r_in=12 h=20', /r_in.*strictly less than r_out/i],
+    ['subd_tube u r_out=10 r_in=6 h=0', /positive finite/i],
+    ['subd_box b size=[20,20,20] divs=1 mirror=x', /even divs/i],
+    ['box b size=[20,20,20]\nsubd_extrude b face=top d=5', /requires a Sub-D body/i],
+    ['box b size=[20,20,20]\nsubd_crease b edges=all weight=1', /requires a Sub-D body/i],
+    ['box b size=[20,20,20]\nsubd_scale b face=top factor=0.5', /requires a Sub-D body/i],
+    ['box b size=[20,20,20]\nsubd_move b face=top by=[0,0,5]', /requires a Sub-D body/i],
+    ['subd_box b size=[20,20,20]\ncylinder c r=3 h=40\nsubtract b c\nsubd_extrude b face=top d=5', /before solid boolean/i],
+    ['subd_box b size=[20,20,20]\nsubd_extrude b face=top d=0', /non-zero/i],
+    ['subd_box b size=[20,20,20]\nsubd_extrude b face=99 d=5', /out of range/i],
+    ['subd_box b size=[20,20,20]\nsubd_crease b edges=all weight=1.5', /in \[0\.\.1\]/],
+    ['subd_box b size=[20,20,20]\nsubd_crease b edges=all weight=-0.1', /in \[0\.\.1\]/],
+    ['subd_box b size=[20,20,20]\nsubd_scale b face=top factor=0', /finite and > 0/i],
+    ['subd_box b size=[20,20,20]\nsubd_scale b face=top factor=[1, -1, 1]', /finite and > 0/i],
+    ['subd_cage c verts=[[0,0,0],[1,0,0],[0,1,0]] faces=[[0,1,2]]', /at least 4 vertices/i],
+    ['subd_cage c verts=[[0,0,0],[1,0,0],[1,1,0],[0,1,0]] faces=[[0,1,1,2]]', /duplicate vertex index/i],
+    ['subd_cage c verts=[[0,0,0],[1,0,0],[1,1,0],[0,1,0]] faces=[[0,1,2,3]] weighted_creases=[[0,1,0]]', /finite and > 0/i],
+  ];
+  for (const [src, pattern] of cases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected failure for:\n${src}`);
+    if (!res.ok) {
+      assert.match(res.errors.join('\n'), pattern, `unexpected error for:\n${src}`);
+    }
+  }
+  for (const kw of ['subd_cylinder', 'subd_sphere', 'subd_torus', 'subd_tube', 'subd_cage', 'subd_extrude', 'subd_crease', 'subd_scale', 'subd_move']) {
+    assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+});

@@ -478,6 +478,7 @@ export interface SliceEvaluatorContext {
   pushNode(node: ModelNode): number;
   buildNodeSliceDoc(rootIndices: readonly number[], extraNode?: ModelNode): { subDoc: StudioDoc; targetIdx: number; targetKey: string };
   evaluateTargetSlice(targetNodeIdx: number): SliceResult;
+  invalidateSliceCache?(targetNodeIdx: number): void;
   tryExtraNodeSlice(extraNode: ModelNode): SliceResult;
   pushRobustDifferenceNode(parentNodeIdx: number, toolNodeIdx: number, toolId: string): number;
   applyTransforms(
