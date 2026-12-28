@@ -37,6 +37,17 @@ export type {
   BarocadVerifyOptions,
 } from './types.js';
 
+export {
+  classifyBarocadError,
+  levenshteinDistance,
+  rankClosestIdentifiers,
+  suggestClosestIdentifier,
+  type BarocadDiagnostic,
+  type BarocadDiagnosticKind,
+  type BarocadErrorContext,
+  type BarocadRemediation,
+  type BarocadRemediationAction,
+} from './compiler/diagnostics.js';
 export { evaluateBarocadExpr } from './expr.js';
 export {
   solveFlexPipeCenterline,

@@ -1,3 +1,4 @@
+import { suggestClosestIdentifier } from './diagnostics.js';
 import type { DocPlane } from '@barocss/cad-model/doc';
 import {
   evaluateBarocadExprDetailed,
@@ -528,7 +529,10 @@ export function assertAllowedKvKeys(
 ): void {
   for (const key of Object.keys(kv)) {
     if (!allowed.has(key)) {
-      throw new Error(`Unknown option "${key}" on ${construct}`);
+      const allowedList = [...allowed].sort();
+      const suggested = suggestClosestIdentifier(key, allowedList);
+      const hint = suggested ? `; did you mean "${suggested}"?` : '';
+      throw new Error(`Unknown option "${key}" on ${construct} (allowed: ${allowedList.join(', ')})${hint}`);
     }
   }
 }

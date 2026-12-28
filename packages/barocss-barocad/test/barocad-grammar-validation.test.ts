@@ -5,11 +5,15 @@ import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
   buildBarocadDownloadFilename,
+  classifyBarocadError,
   compileBarocad,
   decompileStudioDocToBarocad,
   evaluateBarocadExpr,
+  levenshteinDistance,
+  suggestClosestIdentifier,
   updateBarocadParam,
   verifyBarocadRoundTripFixedPoint,
+  verifyBarocadScript,
 } from '../src/index.js';
 import {
   layoutVectorTextStrokes,
@@ -2421,4 +2425,105 @@ test('Phase 2-A anchor validation refuses unknown, duplicate, non-finite, zero-d
       assert.match(res.errors.join('\n'), pattern, `unexpected error for:\n${src}`);
     }
   }
+});
+
+test('structured machine-readable refusal diagnostics & remediation hints', () => {
+  // 1. Levenshtein & nearest-identifier helper determinism
+  assert.equal(levenshteinDistance('materal', 'material'), 1);
+  assert.equal(levenshteinDistance('raduis', 'radius'), 2);
+  assert.equal(suggestClosestIdentifier('raduis', ['r', 'radius', 'edges']), 'radius');
+  assert.equal(suggestClosestIdentifier('finish_scal', ['finish', 'finish_scale', 'finish_strength']), 'finish_scale');
+  assert.equal(suggestClosestIdentifier('zzzzzzzz', ['size', 'at', 'material']), undefined);
+
+  // 2. unknown_parameter typo key -> replace_parameter + suggestedParameter
+  const typoRes = compileBarocad('box b size=[10,10,10] materal=steel');
+  assert.equal(typoRes.ok, false);
+  if (!typoRes.ok) {
+    assert.equal(typoRes.diagnostic?.kind, 'unknown_parameter');
+    assert.equal(typoRes.diagnostic?.remediation?.action, 'replace_parameter');
+    assert.equal(typoRes.diagnostic?.remediation?.parameter, 'materal');
+    assert.equal(typoRes.diagnostic?.remediation?.suggestedParameter, 'material');
+    assert.ok(typoRes.diagnostic?.remediation?.candidates?.includes('material'));
+  }
+
+  // 3. unknown_reference typo anchor -> replace_reference + suggestedReference
+  const anchorSrc = [
+    'part p:',
+    '  box blk size=[10,10,10]',
+    '  anchor tip at=[5,0,0]',
+    'part q:',
+    '  box blk size=[10,10,10]',
+    '  anchor tip at=[5,0,0]',
+    'place p as a at=[0,0,0]',
+    'place q as b at=[50,0,0]',
+    'strut s from=a.tp to=b.tip r=2',
+  ].join('\n');
+  const anchorRes = compileBarocad(anchorSrc);
+  assert.equal(anchorRes.ok, false);
+  if (!anchorRes.ok) {
+    assert.equal(anchorRes.diagnostic?.kind, 'unknown_reference');
+    assert.equal(anchorRes.diagnostic?.remediation?.action, 'replace_reference');
+    assert.equal(anchorRes.diagnostic?.remediation?.suggestedReference, 'a.tip');
+  }
+
+  // 4. Oversized fillet warningDiagnostic -> geometry_refused + reduce_50 (r=8 -> 4)
+  const filletSrc = 'box b size=[10,10,10]\nfillet b r=8';
+  const filletRes = compileBarocad(filletSrc);
+  assert.equal(filletRes.ok, true);
+  if (filletRes.ok) {
+    assert.ok((filletRes.warningDiagnostics?.length ?? 0) >= 1);
+    const wd = filletRes.warningDiagnostics!.find((d) => d.kind === 'geometry_refused');
+    assert.ok(wd, `expected geometry_refused warning diagnostic, got ${JSON.stringify(filletRes.warningDiagnostics)}`);
+    assert.equal(wd!.remediation?.action, 'reduce_50');
+    assert.equal(wd!.remediation?.parameter, 'r');
+    assert.equal(wd!.remediation?.suggestedValue, 4);
+  }
+
+  // 5. Fatal vent slot-width error -> geometry_refused + reduce_50 (count=5 -> 2)
+  const ventDiag = classifyBarocadError(
+    'Line 2: vent count=5 leaves insufficient slot width (-0.52 mm < 0.3 mm) for h=6, rim=1.5, rib_w=1.4',
+    { source: 'box b size=[20,20,20]\nvent b face=top count=5 h=6 rim=1.5 rib_w=1.4' },
+  );
+  assert.equal(ventDiag.kind, 'geometry_refused');
+  assert.equal(ventDiag.line, 2);
+  assert.equal(ventDiag.remediation?.action, 'reduce_50');
+  assert.equal(ventDiag.remediation?.parameter, 'count');
+  assert.equal(ventDiag.remediation?.suggestedValue, 2);
+
+  // 6. Invalid negative cylinder radius -> invalid_params + adjust_value
+  const negCylSrc = 'cylinder c r=-5 h=10';
+  const negCylRes = compileBarocad(negCylSrc);
+  assert.equal(negCylRes.ok, false);
+  if (!negCylRes.ok) {
+    assert.equal(negCylRes.diagnostic?.kind, 'invalid_params');
+    assert.equal(negCylRes.diagnostic?.remediation?.action, 'adjust_value');
+  }
+  const negVerify = verifyBarocadScript(negCylSrc);
+  assert.equal(negVerify.ok, false);
+  assert.equal(negVerify.diagnostics?.[0]?.kind, 'invalid_params');
+  assert.equal(negVerify.diagnostics?.[0]?.remediation?.action, 'adjust_value');
+
+  // 7. Unsupported & syntax_error fallback classification
+  assert.equal(classifyBarocadError('Associative sketch: placed part recipes are not supported.').kind, 'unsupported');
+  assert.equal(classifyBarocadError('Unclosed quote on line 3').kind, 'syntax_error');
+
+  // 8. Scientific notation, compound expression refusal, and count=1 guard
+  const sciTiny = classifyBarocadError('Line 2: fillet failed', { source: 'box b size=[1,1,1]\nfillet b r=1e-9' });
+  assert.equal(sciTiny.remediation?.suggestedValue, 5e-10);
+  const sciSmall = classifyBarocadError('Line 2: fillet failed', { source: 'box b size=[1,1,1]\nfillet b r=2.5e-3' });
+  assert.equal(sciSmall.remediation?.suggestedValue, 1.25e-3);
+  const exprMul = classifyBarocadError('Line 2: fillet failed', { source: 'box b size=[10,10,10]\nfillet b r=10*2' });
+  assert.equal(exprMul.remediation?.suggestedValue, undefined);
+  const exprAdd = classifyBarocadError('Line 2: fillet failed', { source: 'box b size=[10,10,10]\nfillet b r=10+20' });
+  assert.equal(exprAdd.remediation?.suggestedValue, undefined);
+  const countOne = classifyBarocadError('Line 2: vent count=1 leaves insufficient slot width', { source: 'box b size=[5,5,5]\nvent b face=top count=1' });
+  assert.equal(countOne.remediation?.suggestedValue, undefined);
+  assert.match(countOne.remediation?.hint ?? '', /Adjust count or slot dimensions/);
+
+  // 9. Multi-error compile failure preserves diagnostics for EVERY error
+  const multiVerify = verifyBarocadScript('box a size=[10,10,10] bogus1=1\nbox b size=[10,10,10] bogus2=2');
+  assert.equal(multiVerify.ok, false);
+  assert.equal(multiVerify.errors.length, 2);
+  assert.equal(multiVerify.diagnostics?.length, 2);
+  assert.deepEqual(multiVerify.diagnostics?.map((d) => d.remediation?.parameter), ['bogus1', 'bogus2']);
 });

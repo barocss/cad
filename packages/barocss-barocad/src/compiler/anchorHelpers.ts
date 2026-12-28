@@ -1,3 +1,4 @@
+import { suggestClosestIdentifier } from './diagnostics.js';
 import { cloneEnvWithSymbols, getOrAttachEnvSymbols } from '../expr.js';
 import type { BarocadAnchorSpec } from '../types.js';
 import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
@@ -158,6 +159,15 @@ export function tryEmitAnchorStatement(
  * `<alias>.<anchor>`, nested `<sub.part.anchor>`), a bracketed `[x,y,z]` literal, or a
  * list expression. Dotted identifiers always resolve strictly as anchors.
  */
+function unknownAnchorError(ref: string, label: string | undefined, scope?: AnchorLookupScope): Error {
+  const names: string[] = [];
+  if (scope?.localAnchors) for (const k of scope.localAnchors.keys()) names.push(k);
+  if (scope?.anchors) for (const k of scope.anchors.keys()) names.push(k);
+  const suggested = suggestClosestIdentifier(ref, names);
+  const hint = suggested ? ` (did you mean "${suggested}"?)` : '';
+  return new Error(`Unknown anchor "${ref}"${label ? ` in ${label}` : ''}${hint}`);
+}
+
 export function resolvePointRefOrVec3(
   raw: string | undefined,
   env: Readonly<Record<string, number>>,
@@ -174,10 +184,10 @@ export function resolvePointRefOrVec3(
       return [found.at[0], found.at[1], found.at[2]];
     }
     if (trimmed.includes('.')) {
-      throw new Error(`Unknown anchor "${trimmed}"${label ? ` in ${label}` : ''}`);
+      throw unknownAnchorError(trimmed, label, scope);
     }
     if (!isKnownEnvVarOrList(trimmed, env)) {
-      throw new Error(`Unknown anchor "${trimmed}"${label ? ` in ${label}` : ''}`);
+      throw unknownAnchorError(trimmed, label, scope);
     }
   }
   return parseVec3(trimmed, env, fallback, expectedDim, label);
@@ -207,7 +217,7 @@ export function resolveFlexDirRefOrVec3(
     }
     const found = lookupAnchorRef(ref, scope);
     if (!found) {
-      throw new Error(`Unknown anchor "${ref}" in ${label}`);
+      throw unknownAnchorError(ref, label, scope);
     }
     if (!found.dir) {
       throw new Error(`Anchor "${ref}" has no dir= vector defined (required by ${label})`);
@@ -223,10 +233,10 @@ export function resolveFlexDirRefOrVec3(
       return applySign(found.dir);
     }
     if (body.includes('.')) {
-      throw new Error(`Unknown anchor "${body}" in ${label}`);
+      throw unknownAnchorError(body, label, scope);
     }
     if (!isKnownEnvVarOrList(body, env)) {
-      throw new Error(`Unknown anchor "${body}" in ${label}`);
+      throw unknownAnchorError(body, label, scope);
     }
   }
   return parseScalarVec3(trimmed, env, fallback, label);
