@@ -10,6 +10,7 @@ import {
   type StudioDocParameterMeta,
 } from '@barocss/cad-model/doc';
 import type {
+  BarocadAnchorSpec,
   BarocadBodyAppearanceSpec,
   BarocadCheckResult,
   BarocadFaceDirection,
@@ -29,6 +30,7 @@ import type {
   BarocadStudyMaterial,
   BarocadStudySpec,
 } from '../types.js';
+import { ANCHOR_REF_RE, resolvePointRefOrVec3, type AnchorLookupScope } from './anchorHelpers.js';
 import type { SolvedGearRackNetwork } from './gearRackPhaseSolver.js';
 import {
   assertAllowedKvKeys,
@@ -240,8 +242,10 @@ export function parseMateSpecs(
   env: Readonly<Record<string, number>>,
   errors: string[],
   warnings: string[] = [],
+  anchors?: ReadonlyMap<string, BarocadAnchorSpec>,
 ): BarocadMateSpec[] {
   const matesList: BarocadMateSpec[] = [];
+  const mateAnchorScope: AnchorLookupScope | undefined = anchors && anchors.size > 0 ? { anchors } : undefined;
   const validPartRefs = new Set<string>([
     ...partsList,
     ...emittedBodies.keys(),
@@ -282,10 +286,19 @@ export function parseMateSpecs(
         }
         axis = parentRot ? rotatePrincipalAxis(a, parentRot) : a;
       }
-      let at = kv.at !== undefined ? parseVec3(kv.at, env, [0, 0, 0], 'length', 'mate at') : undefined;
-      if (at && parentRot && parentAt) {
-        const rotatedAt = rotateEulerXYZ(at, parentRot);
-        at = [rotatedAt[0] + parentAt[0], rotatedAt[1] + parentAt[1], rotatedAt[2] + parentAt[2]];
+      let at: [number, number, number] | undefined;
+      if (kv.at !== undefined) {
+        const trimmedAt = kv.at.trim();
+        const scopedRef = prefix && ANCHOR_REF_RE.test(trimmedAt) && anchors?.has(`${prefix}.${trimmedAt}`)
+          ? `${prefix}.${trimmedAt}`
+          : trimmedAt;
+        const resolvedFromAnchor = ANCHOR_REF_RE.test(scopedRef)
+          && (scopedRef.includes('.') || Boolean(anchors?.has(scopedRef)));
+        at = resolvePointRefOrVec3(scopedRef, env, [0, 0, 0], 'length', 'mate at', mateAnchorScope);
+        if (!resolvedFromAnchor && parentRot && parentAt) {
+          const rotatedAt = rotateEulerXYZ(at, parentRot);
+          at = [rotatedAt[0] + parentAt[0], rotatedAt[1] + parentAt[1], rotatedAt[2] + parentAt[2]];
+        }
       }
       let limits: readonly [number, number] | undefined;
       if (kv.limits !== undefined) {

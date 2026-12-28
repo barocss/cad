@@ -919,6 +919,20 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
       assert.equal(multiReport.ok, false);
       assert.equal(multiReport.diagnostics?.length, 2);
       assert.deepEqual(multiReport.diagnostics.map((d) => d.remediation?.parameter), ['bogus1', 'bogus2']);
+
+      const skipPath = join(tmp, 'skip-info.barocad');
+      writeFileSync(skipPath, 'box a size=[10,10,10]\nbox b size=[10,10,10] at=[30,0,0]\n', 'utf8');
+      const skipOut = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, skipPath, '--out', join(tmp, 'out-skip'), '--views', 'iso', '--size', '128x96', '--backend', 'cpu', '--skip-clearance', '--json'],
+        { encoding: 'utf8' },
+      );
+      const skipReport = JSON.parse(skipOut.trim());
+      assert.equal(skipReport.ok, true);
+      const infoDiag = skipReport.diagnostics?.find((d) => /clearance skipped/i.test(d.message));
+      assert.ok(infoDiag, `expected info diagnostic, got ${JSON.stringify(skipReport.diagnostics)}`);
+      assert.equal(infoDiag.kind, 'info');
+      assert.equal(infoDiag.remediation, undefined);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

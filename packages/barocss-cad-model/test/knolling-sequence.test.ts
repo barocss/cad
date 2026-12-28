@@ -388,6 +388,24 @@ test('v2 contact-graph topology, thin-wall collision-free insertion axis, 2-stag
   assert.equal(sl.waveDepth, 1);
   assert.deepEqual(sl.parentIds, ['base_plate']);
   assert.deepEqual(sl.insertionAxis, [0, 1, 0]);
+
+  // 7. Large focus_ring sandwiched between coaxial barrels is NOT classified as a fastener and slides along explicit mateAxis.
+  const lens = [
+    makeBox('camera_body', 0, -40, 25, 120, 40, 70),
+    makeBox('rear_barrel', 0, -10, 25, 52, 20, 52),
+    makeBox('focus_ring', 0, 10, 25, 56, 18, 56, { mateAxis: [0, 1, 0] }),
+    makeBox('front_barrel', 0, 30, 25, 52, 20, 52),
+    makeBox('small_retaining_ring', 0, 42, 25, 10, 2, 10),
+  ];
+  const lensLayout = computeKnollingLayout(lens, { floorZ: 0, gapMm: 4 });
+  const lensSeq = computeAssemblySequence(lens, lensLayout, {
+    mates: [{ bodyA: 'rear_barrel', bodyB: 'focus_ring', kind: 'revolute', axis: [0, 1, 0] }],
+  });
+  const focus = lensSeq.byKey.get('focus_ring')!;
+  const smallRing = lensSeq.byKey.get('small_retaining_ring')!;
+  assert.equal(focus.isFastener, false, 'large 56 mm focus_ring must not be classified as a fastener');
+  assert.equal(smallRing.isFastener, true, 'small 10 mm retaining ring (<= 14% of 120 mm) should remain a fastener');
+  assert.ok(Math.abs(focus.insertionAxis[1]) > 0.999 && Math.abs(focus.insertionAxis[2]) < 1e-6, `expected focus_ring to slide along Y mateAxis, got ${JSON.stringify(focus.insertionAxis)}`);
 });
 
 test('handles empty assembly, layFlat=false, and refuses invalid/non-finite/inverted/duplicate inputs', () => {

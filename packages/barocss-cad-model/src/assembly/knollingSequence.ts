@@ -585,6 +585,10 @@ export function computeAssemblySequence(
   const asmRadius = Math.max(1e-6, 0.5 * asmDiag);
   const baseArc = Math.max(1e-3, Math.max(asmSize[2], Math.hypot(asmSize[0], asmSize[1]) * 0.25));
 
+  let globalMaxDim = 0;
+  for (const s of sizes) {
+    globalMaxDim = Math.max(globalMaxDim, s[0], s[1], s[2]);
+  }
   const entries = bodies.map((b, idx) => {
     const p = layout.byKey.get(b.key);
     if (!p) {
@@ -597,7 +601,8 @@ export function computeAssemblySequence(
     const dist = Math.hypot(dx, dy, dz);
     const radialNorm = dist / asmRadius;
     const label = `${b.group ?? ''} ${p.name} ${p.key}`;
-    const isFastener = b.isFastener ?? (p.tier === 'fastener' || isFastenerLabel(label));
+    const bodyMaxDim = Math.max(sizes[idx][0], sizes[idx][1], sizes[idx][2]);
+    const isFastener = b.isFastener ?? (p.tier === 'fastener' || isFastenerLabel(label, bodyMaxDim, globalMaxDim));
     const isThreadedFastener = isFastener && isThreadedFastenerLabel(label);
     const subassemblyId = inferSubassemblyId(p.key, p.name, p.group, b.subassemblyId);
     return {

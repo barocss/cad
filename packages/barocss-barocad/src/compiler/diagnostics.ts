@@ -9,7 +9,8 @@ export type BarocadDiagnosticKind =
   | 'invalid_params'
   | 'geometry_refused'
   | 'syntax_error'
-  | 'unsupported';
+  | 'unsupported'
+  | 'info';
 
 export type BarocadRemediationAction =
   | 'replace_parameter'
@@ -313,6 +314,15 @@ export function classifyBarocadError(
         action: 'check_syntax',
         hint: 'Replace this unsupported construct or option combination with a supported alternative.',
       },
+    };
+  }
+
+  // 5b. Informational notices (e.g. skipped clearance checks) must not become syntax_error.
+  if (/\b(?:Static (?:pairwise assembly|base) clearance skipped|Motion sweep clean-stroke ratio)\b/i.test(msg)) {
+    return {
+      kind: 'info',
+      message: msg,
+      ...loc,
     };
   }
 
