@@ -211,47 +211,47 @@ export function buildFilletedPolylineSweepCurvePath(
     return [dx / d, dy / d, dz / d];
   };
 
-  let pts: readonly (readonly [number, number, number])[] = points3D;
-  if (clampToSegments) {
-    // Strip redundant collinear interior vertices (and a redundant closed-loop start/wrap vertex)
-    // BEFORE computing segment lengths and 0.45 * min(lenIn, lenOut) setbacks, so decompile ->
-    // recompile recovers identical effective bend radii on multi-radius clamped paths.
-    const collapsed: [number, number, number][] = [[points3D[0][0], points3D[0][1], points3D[0][2]]];
-    for (let i = 1; i <= n - 2; i++) {
-      const uIn = rawSegUnit(collapsed[collapsed.length - 1], points3D[i]);
-      const uOut = rawSegUnit(points3D[i], points3D[i + 1]);
-      const cosTheta = clamp(dot3(uIn, uOut), -1, 1);
-      if (Math.acos(cosTheta) >= Math.PI - 1e-3) {
-        throw new Error(`path ${label} cannot fillet a 180-degree hairpin reversal at vertex ${i}`);
-      }
-      if (cosTheta <= 0.9995) {
-        collapsed.push([points3D[i][0], points3D[i][1], points3D[i][2]]);
-      }
+  const isCollinear = (cosTheta: number): boolean =>
+    clampToSegments ? cosTheta > 0.9995 : Math.acos(cosTheta) <= 1e-4;
+
+  // Strip redundant collinear interior vertices (and a redundant closed-loop start/wrap vertex)
+  // BEFORE computing segment lengths, setbacks, and linear spans so initial compile and
+  // decompile -> recompile produce identical topology for both explicit corner_r and bend_r (#5726).
+  const collapsed: [number, number, number][] = [[points3D[0][0], points3D[0][1], points3D[0][2]]];
+  for (let i = 1; i <= n - 2; i++) {
+    const uIn = rawSegUnit(collapsed[collapsed.length - 1], points3D[i]);
+    const uOut = rawSegUnit(points3D[i], points3D[i + 1]);
+    const cosTheta = clamp(dot3(uIn, uOut), -1, 1);
+    if (Math.acos(cosTheta) >= Math.PI - 1e-3) {
+      throw new Error(`path ${label} cannot fillet a 180-degree hairpin reversal at vertex ${i}`);
     }
-    // Check last segment length is non-degenerate.
-    rawSegUnit(collapsed[collapsed.length - 1], points3D[n - 1]);
-    collapsed.push([points3D[n - 1][0], points3D[n - 1][1], points3D[n - 1][2]]);
-    if (isClosed && collapsed.length >= 4) {
-      const uWrapIn = rawSegUnit(collapsed[collapsed.length - 2], collapsed[0]);
-      const uWrapOut = rawSegUnit(collapsed[0], collapsed[1]);
-      const cosWrap = clamp(dot3(uWrapIn, uWrapOut), -1, 1);
-      if (Math.acos(cosWrap) >= Math.PI - 1e-3) {
-        throw new Error(`path ${label} cannot fillet a 180-degree hairpin reversal at vertex 0`);
-      }
-      if (cosWrap > 0.9995) {
-        const rotated = collapsed.slice(1, -1);
-        if (rotated.length >= 3) {
-          rotated.push([rotated[0][0], rotated[0][1], rotated[0][2]]);
-          collapsed.length = 0;
-          collapsed.push(...rotated);
-        }
-      }
+    if (!isCollinear(cosTheta)) {
+      collapsed.push([points3D[i][0], points3D[i][1], points3D[i][2]]);
     }
-    if (collapsed.length < 3) {
-      return buildPolylineSweepCurvePath(collapsed);
-    }
-    pts = collapsed;
   }
+  // Check last segment length is non-degenerate.
+  rawSegUnit(collapsed[collapsed.length - 1], points3D[n - 1]);
+  collapsed.push([points3D[n - 1][0], points3D[n - 1][1], points3D[n - 1][2]]);
+  if (isClosed && collapsed.length >= 4) {
+    const uWrapIn = rawSegUnit(collapsed[collapsed.length - 2], collapsed[0]);
+    const uWrapOut = rawSegUnit(collapsed[0], collapsed[1]);
+    const cosWrap = clamp(dot3(uWrapIn, uWrapOut), -1, 1);
+    if (Math.acos(cosWrap) >= Math.PI - 1e-3) {
+      throw new Error(`path ${label} cannot fillet a 180-degree hairpin reversal at vertex 0`);
+    }
+    if (isCollinear(cosWrap)) {
+      const rotated = collapsed.slice(1, -1);
+      if (rotated.length >= 3) {
+        rotated.push([rotated[0][0], rotated[0][1], rotated[0][2]]);
+        collapsed.length = 0;
+        collapsed.push(...rotated);
+      }
+    }
+  }
+  if (collapsed.length < 3) {
+    return buildPolylineSweepCurvePath(collapsed);
+  }
+  const pts: readonly (readonly [number, number, number])[] = collapsed;
 
   const m = pts.length;
   const segLens: number[] = new Array(m - 1);

@@ -424,7 +424,9 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
     return fullRes;
   }
 
-  // Fast-path 3: Partial cache hit OR duplicate components -> evaluate each unique missing canonical subgraph once in its canonical namespace
+  // Fast-path 3: Partial cache hit OR duplicate components -> evaluate each unique missing canonical subgraph once in its canonical namespace.
+  // Keep call-local references so > MAX_STRUCTURAL_CACHE_ENTRIES unique components can never be evicted before assembly (#5732).
+  const evaluatedThisCall = new Map<string, CachedCanonicalComponent>();
   for (const repCompIdx of uniqueMissByKey.values()) {
     const sp = specs[repCompIdx];
     const canonSubDoc = prefixDoc(
@@ -434,18 +436,30 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
     const missRes = evaluateDoc(canonSubDoc, 1);
     if (!missRes.ok) return missRes;
     const canonicalFaceNames = collectAllBrepFaceNames(canonSubDoc);
-    lruSet(COMPONENT_EVAL_LRU, sp.cacheKey, {
+    const entry: CachedCanonicalComponent = {
       bodies: missRes.bodies,
       canonicalFaceNames,
-    });
+    };
+    evaluatedThisCall.set(sp.cacheKey, entry);
+    lruSet(COMPONENT_EVAL_LRU, sp.cacheKey, entry);
   }
 
   const allBodies: SliceBody[] = [];
   for (let c = 0; c < specs.length; c++) {
-    const cached = hits[c] ?? COMPONENT_EVAL_LRU.get(specs[c].cacheKey);
-    if (cached) {
-      allBodies.push(...instantiateComponentBodies(cached, specs[c], doc.nodes));
+    const cached = hits[c] ?? evaluatedThisCall.get(specs[c].cacheKey) ?? COMPONENT_EVAL_LRU.get(specs[c].cacheKey);
+    if (!cached) {
+      return {
+        ok: false,
+        revision: 1,
+        error: {
+          title: 'Internal component cache miss',
+          hint: 'Retry compiling the document so the missing component is evaluated directly.',
+          detail: `Internal component cache miss during evaluation (component ${c})`,
+        },
+        wallTime: (nowMs() - t0) / 1000,
+      };
     }
+    allBodies.push(...instantiateComponentBodies(cached, specs[c], doc.nodes));
   }
   allBodies.sort((a, b) => (a.ref?.node ?? 0) - (b.ref?.node ?? 0));
   return {

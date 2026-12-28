@@ -11690,3 +11690,56 @@ test('Wave 7D: feature patterns, construction planes, and surface detail round-t
     }
   }
 });
+
+test('#5726 & #5732: hollow pipe corner_r collapses collinear waypoints identically across round-trip and >512 unique component assemblies never lose bodies to LRU eviction', () => {
+  // #5726: collinear intermediate waypoint [0, 0, 44] between [0, 38, 44] and [0, -56, 44]
+  const pipeSrc = [
+    'part p:',
+    '  pipe arm_tube path=[[0, 38, 44], [0, 0, 44], [0, -56, 44], [-18, -112, 43], [-32, -162, 41], [-26, -198, 40]] r=4.0 wall=0.9 corner_r=18',
+  ].join('\n');
+  const pc1 = compileBarocad(pipeSrc);
+  assert.equal(pc1.ok, true, pc1.ok ? '' : pc1.errors.join('; '));
+  if (pc1.ok) {
+    assert.equal(pc1.evalResult!.bodies[0].mesh.faces.length, 58);
+    const prt = verifyBarocadScript(pipeSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(prt.ok, true, prt.errors.join('; '));
+    assert.ok((prt.roundTripVolRelErr ?? 1) <= 1e-6, `pipe rtVolErr=${prt.roundTripVolRelErr}`);
+    const pDec = decompileStudioDocToBarocad(pc1.doc);
+    const pc2 = compileBarocad(pDec);
+    assert.equal(pc2.ok, true, pc2.ok ? '' : pc2.errors.join('; '));
+    if (pc2.ok) {
+      assert.equal(pc2.evalResult!.bodies[0].mesh.faces.length, pc1.evalResult!.bodies[0].mesh.faces.length);
+    }
+  }
+
+  // Degenerate all-collinear 3-point explicit corner_r pipe also round-trips cleanly.
+  const straightPipeSrc = 'pipe straight path=[[0, 0, 0], [40, 0, 0], [80, 0, 0]] r=4.0 wall=0.9 corner_r=18';
+  const sRt = verifyBarocadScript(straightPipeSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(sRt.ok, true, sRt.errors.join('; '));
+  assert.ok((sRt.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // #5732: 560 unique components (> 512 global LRU capacity) + 490 duplicates = 1,050 bodies.
+  // Fast-path 3 previously evicted the first 48 unique components before assembling allBodies.
+  const rows: string[] = [];
+  for (let i = 0; i < 560; i++) {
+    rows.push(`box u${i} size=[${(2 + i * 0.01).toFixed(2)}, 2, 2] at=[${(i % 25) * 6}, ${Math.floor(i / 25) * 6}, 0]`);
+  }
+  for (let j = 0; j < 490; j++) {
+    rows.push(`box d${j} size=[1.5, 1.5, 1.5] at=[${(j % 25) * 6}, ${Math.floor(j / 25) * 6}, 10]`);
+  }
+  const bigRes = compileBarocad(rows.join('\n'));
+  assert.equal(bigRes.ok, true, bigRes.ok ? '' : bigRes.errors.join('; '));
+  if (bigRes.ok) {
+    assert.equal(bigRes.evaluatedBodyCount, 1050);
+    assert.equal(bigRes.kernelErrors.length, 0, bigRes.kernelErrors.join('; '));
+    const names = new Set(Object.values(bigRes.doc.bodies ?? {}).map((b) => b.name));
+    for (let i = 0; i < 60; i++) {
+      assert.equal(names.has(`u${i}`), true, `missing early body u${i}`);
+    }
+    const evaluatedKeys = new Set(bigRes.evalResult!.bodies.map((b) => b.key));
+    for (let i = 0; i < 60; i++) {
+      const k = Object.entries(bigRes.doc.bodies ?? {}).find(([, v]) => v.name === `u${i}`)?.[0];
+      assert.ok(k && evaluatedKeys.has(k), `evaluated body missing for u${i}`);
+    }
+  }
+});

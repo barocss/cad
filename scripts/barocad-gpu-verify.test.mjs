@@ -666,4 +666,54 @@ part upper_block material=cobalt:
     assert.equal(clearanceCalls, 2);
     assert.equal(smallNormal.warnings.length, 0);
   });
+
+  it('promotes compiled.kernelErrors (e.g. missing bodies) to report.errors with ok:false even when verifyBarocadScript succeeds (#5732)', async () => {
+    const { verifyAndRenderBarocad } = await import('./barocad-gpu-verify.mjs');
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-kerr-'));
+    try {
+      const inputPath = join(tmp, 'missing-bodies.barocad');
+      const outDir = join(tmp, 'out');
+      writeFileSync(inputPath, 'box a size=[10, 10, 10]\n', 'utf8');
+      const missingMsg = 'Expected 1036 solid bodies but B-Rep kernel produced 989 (47 missing).';
+      const mockCore = {
+        compileBarocad: () => ({
+          ok: true,
+          doc: { nodes: [], bodies: { b0: { name: 'a' } }, outputs: {} },
+          evalResult: {
+            ok: true,
+            bodies: [],
+          },
+          errors: [],
+          kernelErrors: [missingMsg],
+          warnings: [missingMsg],
+        }),
+        verifyBarocadScript: () => ({
+          ok: true,
+          errors: [],
+          roundTripVolRelErr: 1e-9,
+          checksPassed: 0,
+          checksTotal: 0,
+        }),
+        evaluateDoc: () => ({ ok: true, bodies: [] }),
+        analyzeBarocadAssemblyClearance: () => ({ overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null }),
+      };
+      const report = await verifyAndRenderBarocad({
+        input: inputPath,
+        out: outDir,
+        backend: 'cpu',
+        width: 256,
+        height: 192,
+        views: ['iso'],
+        skipClearance: true,
+        core: mockCore,
+      });
+      assert.equal(report.ok, false);
+      assert.ok(report.errors.includes(missingMsg), `expected missingMsg in report.errors, got: ${JSON.stringify(report.errors)}`);
+      const persisted = JSON.parse(readFileSync(join(outDir, 'report.json'), 'utf8'));
+      assert.equal(persisted.ok, false);
+      assert.ok(persisted.errors.includes(missingMsg));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

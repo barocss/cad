@@ -827,7 +827,7 @@ export async function verifyAndRenderBarocad(options) {
   mkdirSync(outDir, { recursive: true });
 
   const source = readFileSync(absInput, 'utf8');
-  const core = await loadCoreModules();
+  const core = options.core ?? await loadCoreModules();
   const warnings = [];
   const errors = [];
 
@@ -870,6 +870,11 @@ export async function verifyAndRenderBarocad(options) {
   }
 
   warnings.push(...compiled.warnings);
+  if (Array.isArray(compiled.kernelErrors) && compiled.kernelErrors.length > 0) {
+    for (const ke of compiled.kernelErrors) {
+      if (!errors.includes(ke)) errors.push(ke);
+    }
+  }
   const rtT0 = performance.now();
   let verify;
   try {
@@ -880,7 +885,9 @@ export async function verifyAndRenderBarocad(options) {
   const roundTripMs = Number((performance.now() - rtT0).toFixed(3));
   const manifoldOk = isManifoldOk(verify);
   if (!verify.ok) {
-    errors.push(...verify.errors);
+    for (const ve of verify.errors) {
+      if (!errors.includes(ve)) errors.push(ve);
+    }
   }
 
   const evalT0 = performance.now();
