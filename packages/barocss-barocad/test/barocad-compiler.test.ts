@@ -13905,3 +13905,125 @@ extrude b from s depth=12
     assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
   }
 });
+
+test('thin_extrude honors analytic path corner_r with exact round-trip parity and strict refusals', () => {
+  // 1. U-shaped watch strap path on offset xz plane (`at=[0, 23, 0]`)
+  const strapSrc = [
+    'sketch strap_path on xz at=[0, 23, 0]:',
+    '  path [[-58, 11], [-58, 58], [58, 58], [58, 11]] corner_r=30.8',
+    'thin_extrude leather_strap from strap_path t=4.2 depth=38 end_cap=round',
+  ].join('\n');
+  const compiled = compileBarocad(strapSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  const skNode = compiled.doc.nodes[0];
+  assert.equal(skNode.kind, 'sketch');
+  if (skNode.kind === 'sketch') {
+    assert.equal(skNode.profile, 'loop');
+    assert.equal(skNode.closed, false);
+    if (skNode.profile === 'loop') {
+      assert.equal(skNode.segments.length, 5, 'expected line + arc + line + arc + line');
+      assert.equal(skNode.segments.filter((s) => s.kind === 'arc').length, 2);
+    }
+  }
+  const ev = evaluateDoc(compiled.doc, 1);
+  assert.equal(ev.ok, true, ev.ok ? '' : JSON.stringify(ev.diagnostics));
+  if (!ev.ok) return;
+  const body = ev.bodies[0];
+  const topo = countNonManifoldMeshEdges(body.mesh.indices, body.mesh.positions);
+  assert.equal(topo.boundaryEdges, 0);
+  assert.equal(topo.nonManifoldEdges, 0);
+  const brep = partBreps(compiled.doc)[0].brep;
+  assert.equal(checkBrep(brep, { strict: true }).valid, true);
+  const cylFaces = brep.faces.filter((f) => f.analytic?.kind === 'cylinder');
+  assert.ok(cylFaces.length >= 4, `expected curved cylindrical bend + round-cap faces, got ${cylFaces.length}`);
+  // Closed-form arc-length volume: default `wall_side=one-side` offsets outward by +t/2 (2.1 mm) along CW bends,
+  // giving effective centerline bend radius 30.8 + 2.1 = 32.9 mm (exact 1e-5 check), plus two semicircular end caps.
+  const expectedOneSideLen = 86.8 + (30.8 + 2.1) * Math.PI;
+  const expectedVol = (expectedOneSideLen * 4.2 + Math.PI * 2.1 * 2.1) * 38;
+  const volRelErr = Math.abs((body.volume ?? 0) - expectedVol) / expectedVol;
+  assert.ok(volRelErr < 1e-5, `strap volume relErr=${volRelErr} exceeded 1e-5 (got ${body.volume}, expected ${expectedVol})`);
+
+  // `wall_side=symmetric` centers the strap directly on bend radius 30.8 mm
+  const symSrc = strapSrc.replace('end_cap=round', 'wall_side=symmetric end_cap=round');
+  const symCompiled = compileBarocad(symSrc);
+  assert.equal(symCompiled.ok, true, symCompiled.ok ? '' : symCompiled.errors.join('; '));
+  if (symCompiled.ok) {
+    const symEv = evaluateDoc(symCompiled.doc, 1);
+    assert.equal(symEv.ok, true);
+    if (symEv.ok) {
+      const expectedSymVol = ((86.8 + 30.8 * Math.PI) * 4.2 + Math.PI * 2.1 * 2.1) * 38;
+      const symErr = Math.abs((symEv.bodies[0].volume ?? 0) - expectedSymVol) / expectedSymVol;
+      assert.ok(symErr < 1e-5, `symmetric strap volume relErr=${symErr} exceeded 1e-5`);
+    }
+    const symRt = verifyBarocadScript(symSrc, { checkRoundTrip: true });
+    assert.equal(symRt.ok, true, symRt.errors.join('; '));
+    assert.ok((symRt.roundTripVolRelErr ?? 1) <= 1e-6, `symmetric rtErr=${symRt.roundTripVolRelErr}`);
+  }
+
+  // Decompile round-trip preserves `path [...] corner_r=30.8` with 0.00e+0 drift
+  const decompiled = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(decompiled, /path \[\[-58, 11\], \[-58, 58\], \[58, 58\], \[58, 11\]\] corner_r=30\.8/);
+  const rt = verifyBarocadScript(strapSrc, { checkRoundTrip: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `expected exact round-trip parity, got ${rt.roundTripVolRelErr}`);
+
+  // 2. S-curve (mixed CCW + CW tangent reversals) and exact-tangent zero-line-segment start
+  const sCurveSrc = [
+    'sketch s on xy:',
+    '  path [[0, 0], [30, 0], [30, 40], [70, 40]] corner_r=12',
+    'thin_extrude strip from s t=2 depth=10',
+  ].join('\n');
+  const sRt = verifyBarocadScript(sCurveSrc, { checkRoundTrip: true });
+  assert.equal(sRt.ok, true, sRt.errors.join('; '));
+  assert.ok((sRt.roundTripVolRelErr ?? 1) <= 1e-6, `S-curve rtErr=${sRt.roundTripVolRelErr}`);
+
+  // Exact tangent collapse (`corner_r=20` on 20 mm leg -> starts directly on arc)
+  const exactLegSrc = [
+    'sketch s on xy:',
+    '  path [[0, 0], [20, 0], [20, 20]] corner_r=20',
+    'thin_extrude strip from s t=2 depth=8',
+  ].join('\n');
+  const exactRt = verifyBarocadScript(exactLegSrc, { checkRoundTrip: true });
+  assert.equal(exactRt.ok, true, exactRt.errors.join('; '));
+  assert.ok((exactRt.roundTripVolRelErr ?? 1) <= 1e-6, `exact-leg rtErr=${exactRt.roundTripVolRelErr}`);
+  const exactCompiled = compileBarocad(exactLegSrc);
+  assert.equal(exactCompiled.ok, true);
+  if (exactCompiled.ok) {
+    assert.match(decompileStudioDocToBarocad(exactCompiled.doc), /path \[\[0, 0\], \[20, 0\], \[20, 20\]\] corner_r=20/);
+  }
+
+  // 3. Major arc (> 180 deg) open loop must NOT be misclassified as a corner_r fillet path
+  const majorArcDoc = {
+    ...compiled.doc,
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'sketch' as const,
+        profile: 'loop' as const,
+        closed: false,
+        segments: [
+          { kind: 'line' as const, start: [-20, 0] as [number, number] },
+          { kind: 'arc' as const, start: [0, 0] as [number, number], center: [10, 0] as [number, number], direction: 'ccw' as const },
+        ],
+        end: [10, 10] as [number, number], // 270 deg CCW sweep
+        plane: { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] },
+      },
+      { id: 'n1', kind: 'thin-extrude' as const, sketch: 0, wallThickness: 2, height: 6 },
+    ],
+  };
+  assert.doesNotMatch(decompileStudioDocToBarocad(majorArcDoc), /corner_r=/);
+
+  // 4. Strict invalid refusals
+  for (const [bad, pattern] of [
+    ['sketch s on xy:\n  path [[0,0],[40,0],[40,40]] corner_r=-5\nthin_extrude b from s t=2 depth=5', /positive finite/i],
+    ['sketch s on xy:\n  path [[0,0],[40,0],[40,40]] corner_r=NaN\nthin_extrude b from s t=2 depth=5', /finite|number|NaN/i],
+    ['sketch s on xy:\n  path [[0,0],[20,0],[20,20]] corner_r=25\nthin_extrude b from s t=2 depth=5', /too large for segment/i],
+    ['sketch s on xy:\n  path [[0,0],[20,0],[0,0]] corner_r=5\nthin_extrude b from s t=2 depth=5', /hairpin|180/i],
+    ['sketch s on xy:\n  path [[0,0,0],[40,0,0],[40,40,10]] corner_r=5\nthin_extrude b from s t=2 depth=5', /lie on the sketch plane/i],
+  ] as const) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for:\n${bad}`);
+    assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
+  }
+});

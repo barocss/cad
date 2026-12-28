@@ -27,7 +27,7 @@ export function traceScene(meshes: readonly Mesh[]): TraceScene {
     materials.push(...mesh.transform, ...color, m.opacity ?? 1, m.metallic ?? 0, m.roughness ?? 0.5, m.emissive ?? 0, m.unlit ? 1 : 0);
     const f = m.finish;
     materials.push(f ? SURFACE_FINISHES.indexOf(f.kind) + 1 : 0, f?.scale ?? 1, f?.strength ?? 0.5, m.clearcoat ?? 0,
-      ...(f?.axis ?? [0, 0, 1]), m.clearcoatRoughness ?? 0.08, ...resolveFinishOrigin(f, mesh.explicitFinishOrigin, mesh.geometry.bounds), m.film ?? 0,
+      ...(f?.axis ?? [0, 0, 1]), m.clearcoatRoughness ?? 0.04, ...resolveFinishOrigin(f, mesh.explicitFinishOrigin, mesh.geometry.bounds), m.film ?? 0,
       layer(m.map), m.doubleSided ? 1 : 0, m.alphaCutoff ?? 0, (m.map?.options.wrap === 'repeat' ? 1 : 0) + (m.map?.options.filter === 'nearest' ? 2 : 0));
     const normalScale = m.normalScale ?? [1, 1];
     materials.push(dataLayer(m.normalMap), dataLayer(m.roughnessMap), dataLayer(m.metallicMap),
