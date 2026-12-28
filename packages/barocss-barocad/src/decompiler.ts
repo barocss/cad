@@ -1,5 +1,6 @@
 import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { edgeStructuralKey, filterTargetEdges } from './compiler/pathAndSweepBuilders.js';
+import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
+import { filterTargetEdges } from './compiler/pathAndSweepBuilders.js';
 import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import type { BarocadEdgeFilter } from './compiler/types.js';
 import {
@@ -81,25 +82,26 @@ function inferDecompiledEdgeFilterArg(
   const parentKey = bodyKey(node.parent, probeDoc.nodes);
   const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
   if (!parentBody) return formatExplicitEdgeListArg(node.edges);
-  const selected = new Set(node.edges);
+  const selected = new Set(node.edges.map(canonicalEdgeKey));
   for (const cand of EDGE_FILTER_CANDIDATES) {
     const candEdges = filterTargetEdges(parentBody.mesh, cand);
-    if (candEdges.length === selected.size && candEdges.every((e) => selected.has(e))) {
+    if (candEdges.length === selected.size && candEdges.every((e) => selected.has(canonicalEdgeKey(e)))) {
       return cand === 'all' ? '' : ` edges=${cand}`;
     }
   }
-  // Fallback: match by node-index-agnostic structural edge signatures when node IDs shifted.
-  const selectedSigs = new Set(node.edges.map(edgeStructuralKey));
-  for (const cand of EDGE_FILTER_CANDIDATES) {
-    const candEdges = filterTargetEdges(parentBody.mesh, cand);
-    if (
-      candEdges.length === selectedSigs.size &&
-      candEdges.every((e) => selectedSigs.has(edgeStructuralKey(e)))
-    ) {
-      return cand === 'all' ? '' : ` edges=${cand}`;
-    }
-  }
+  // Fallback: rank-normalized node prefixes survive global index shifts without collapsing concentric edges.
   const allEdges = filterTargetEdges(parentBody.mesh, 'all');
+  const selRankMap = buildEdgeNodeRankMap(node.edges);
+  const bodyRankMap = buildEdgeNodeRankMap(allEdges);
+  if (selRankMap.size > 0 && selRankMap.size === bodyRankMap.size) {
+    const selRanks = new Set(node.edges.map((e) => edgeRankStructuralKey(e, selRankMap)));
+    for (const cand of EDGE_FILTER_CANDIDATES) {
+      const candEdges = filterTargetEdges(parentBody.mesh, cand);
+      if (candEdges.length === selRanks.size && candEdges.every((e) => selRanks.has(edgeRankStructuralKey(e, bodyRankMap)))) {
+        return cand === 'all' ? '' : ` edges=${cand}`;
+      }
+    }
+  }
   if (allEdges.length > 0 && selected.size >= allEdges.length) return '';
   return formatExplicitEdgeListArg(node.edges);
 }

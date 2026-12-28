@@ -11,10 +11,16 @@ import {
   parseKvArgs,
   parseShellOpenTokens,
   parseVec3,
-  rotateEulerXYZ,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import { edgeStructuralKey, filterTargetEdges } from './pathAndSweepBuilders.js';
+import {
+  buildEdgeNodeRankMap,
+  canonicalEdgeKey,
+  edgeRankStructuralKey,
+  edgeStructuralKey,
+  edgeTopologyPatternKey,
+} from './edgeKeyMatching.js';
+import { filterTargetEdges } from './pathAndSweepBuilders.js';
 import { buildOffsetAnalyticSectionSketch } from './sketchBuilders.js';
 import {
   isGuaranteedSafeInteriorBoxHole,
@@ -141,7 +147,6 @@ export function tryEmitBodyModifierStatement(
           side: 'solid',
           color: look.color,
           material: look.material,
-          ...(target.instanceTransformed ? { instanceTransformed: true } : {}),
         });
       }
       target.consumed = !keep;
@@ -483,18 +488,8 @@ export function tryEmitBodyModifierStatement(
     const localAt = parseVec3(kv.at, env, [0, 0, 0], 'length', 'pattern at');
     let patIdx: number;
     let partCount: number | undefined;
-    let instanceTransformed = false;
     if (mode === 'linear') {
-      const rawStep = parseVec3(kv.step, env, [0, 0, 0], 'length', 'pattern step');
-      let seedNodeIdx = target.nodeIdx;
-      let step = rawStep;
-      if (separate && !scope.instanceMirror) {
-        seedNodeIdx = ctx.applyTransforms(seedNodeIdx, localRot, localAt);
-        step = rotateEulerXYZ(step, localRot);
-        seedNodeIdx = ctx.applyTransforms(seedNodeIdx, scope.instanceRot, scope.instanceAt);
-        step = rotateEulerXYZ(step, scope.instanceRot);
-        instanceTransformed = true;
-      }
+      const step = parseVec3(kv.step, env, [0, 0, 0], 'length', 'pattern step');
       const spacing = Math.hypot(step[0], step[1], step[2]);
       if (!(spacing > 1e-6)) throw new Error('pattern linear requires non-zero step=[dx,dy,dz]');
       const ax = Math.abs(step[0]);
@@ -506,7 +501,7 @@ export function tryEmitBodyModifierStatement(
       const purePosZ = axis === 'z' && step[2] > 0 && ax < 1e-9 && ay < 1e-9;
       patIdx = ctx.pushNode({
         kind: 'linear-pattern',
-        parent: { node: seedNodeIdx, side: 'solid' },
+        parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
         axis,
         ...(!(purePosX || purePosY || purePosZ)
           ? { direction: [step[0] / spacing, step[1] / spacing, step[2] / spacing] as [number, number, number] }
@@ -515,7 +510,7 @@ export function tryEmitBodyModifierStatement(
         count,
         ...(separate ? { result: 'separate' as const } : {}),
       });
-      if (separate) partCount = count;
+      if (separate) partCount = (target.partCount ?? 1) * count;
     } else {
       const axisRaw = (kv.axis?.toLowerCase() ?? 'z') as 'x' | 'y' | 'z';
       if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
@@ -529,7 +524,7 @@ export function tryEmitBodyModifierStatement(
       const pivot = kv.center ? parseVec3(kv.center, env, [0, 0, 0], 'length', 'pattern circular center') : undefined;
       patIdx = ctx.pushNode({
         kind: 'circular-pattern',
-        parent: { node: target.nodeIdx, side: 'solid' },
+        parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
         axis: axisRaw,
         angle: stepAngle,
         count,
@@ -537,10 +532,10 @@ export function tryEmitBodyModifierStatement(
         ...(pivot ? { pivot } : {}),
         ...(separate ? { result: 'separate' as const } : {}),
       });
-      if (separate) partCount = count;
+      if (separate) partCount = (target.partCount ?? 1) * count;
     }
     target.consumed = true;
-    const finalIdx = instanceTransformed ? patIdx : ctx.applyTransforms(patIdx, localRot, localAt);
+    const finalIdx = ctx.applyTransforms(patIdx, localRot, localAt);
     const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
     localBodies.set(id, {
       nodeIdx: finalIdx,
@@ -548,7 +543,6 @@ export function tryEmitBodyModifierStatement(
       color: look.color,
       material: look.material,
       ...(partCount ? { partCount } : {}),
-      ...(instanceTransformed ? { instanceTransformed: true } : {}),
     });
     return true;
   }
@@ -625,9 +619,28 @@ export function tryEmitBodyModifierStatement(
     let edgeNames: string[];
     if (explicitEdgeKeys) {
       edgeNames = [];
+      const allMeshNames = slice.body.mesh.edges.flatMap((e) => e.names ?? []);
+      const reqRankMap = buildEdgeNodeRankMap(explicitEdgeKeys);
+      const meshRankMap = buildEdgeNodeRankMap(allMeshNames);
+      const canUseRank = reqRankMap.size > 0 && reqRankMap.size === meshRankMap.size;
       for (const req of explicitEdgeKeys) {
         const exact = slice.body.mesh.edges.find((e) => e.names?.includes(req));
         let resolved = exact?.names?.[0];
+        if (!resolved && req.includes('|')) {
+          const canon = canonicalEdgeKey(req);
+          const canonHits = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => canonicalEdgeKey(nm) === canon));
+          if (canonHits.length === 1) resolved = canonHits[0].names?.[0];
+        }
+        if (!resolved && canUseRank && (req.includes('|') || /^n\d+\./.test(req))) {
+          const rSig = edgeRankStructuralKey(req, reqRankMap);
+          const rankHits = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => edgeRankStructuralKey(nm, meshRankMap) === rSig));
+          if (rankHits.length === 1) resolved = rankHits[0].names?.[0];
+        }
+        if (!resolved && req.includes('|')) {
+          const pat = edgeTopologyPatternKey(req);
+          const patHits = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => edgeTopologyPatternKey(nm) === pat));
+          if (patHits.length === 1) resolved = patHits[0].names?.[0];
+        }
         if (!resolved && (req.includes('|') || /^n\d+\./.test(req))) {
           const sig = edgeStructuralKey(req);
           const matches = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => edgeStructuralKey(nm) === sig));
