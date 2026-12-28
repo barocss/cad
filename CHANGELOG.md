@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.141] - 2026-12-28
+
+### Added (`@barocss/barocad`)
+- **`hollow_fill` Cavity Fluid Helper & Optical-Glass Containment Exemption (#5788, closes #5776)**: Added native `hollow_fill` with Z-frame unwrapping and optical-glass `containedPairs` exemption in `analyzeBarocadAssemblyClearance`.
+- **Native Tapered Pleated `bellows` Primitive (#5787, closes #5777)**: Added `bellows` compiling to a single watertight `revolve` solid with SE(3) round-trip detector `tryFormatBellows`.
+
+### Fixed (`@barocss/barocad`, `scripts`)
+- **`--motion` Interference Parity & No-Op Param Sweep Detection (#5786, closes #5774)**: Aligned `--motion` frame interference checks with static baseline, reported honest `clearanceSkipped: true`/`null` fields, and added per-param `detectNoOpSweepParams` with `motion_no_op` diagnostic.
+
 ## [0.5.140] - 2026-12-28
 
 ### Added (`@barocss/barocad`, `scripts`)
