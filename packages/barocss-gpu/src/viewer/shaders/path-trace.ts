@@ -43,6 +43,10 @@ struct Params {
   sky: vec4f, ground: vec4f, size: vec4u, env: vec4f, upAxis: vec4f,
   clipMeta: vec4u,
   clipPlanes: array<vec4f, 6>,
+  catcher: vec4f,
+  catcherCenter: vec4f,
+  catcherColor: vec4f,
+  catcherKeyDir: vec4f,
 }
 @group(0) @binding(2) var<storage, read> attrs: array<Attribute>;
 @group(0) @binding(3) var<storage, read> materials: array<TraceMaterial>;
@@ -179,7 +183,9 @@ fn surface(o: vec3f, d: vec3f) -> Hit {
     let tr = tris[h.index]; object = materials[u32(attrs[tr.id].n0.w)];
     let base = baseAt(h); let back = dot(cross(tr.b - tr.a, tr.c - tr.a), d) >= 0.0;
     let transmissive = object.normalScale.z > 0.0;
-    if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && random() < base.a) { return h; }
+    // Transmissive dielectrics resolve transparency via Fresnel/refraction; skipping by opacity drops glass streaks.
+    let hitProb = select(base.a, 1.0, transmissive);
+    if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && random() < hitProb) { return h; }
     minT = h.t + max(1e-7, abs(h.t) * 2e-7);
   }
   return Hit(INF, 0xffffffffu, vec2f(0.0));
@@ -284,6 +290,43 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
   let n = f32(sampleIdx + 1u);
   return fract(shift + vec2f(0.7548776662 * n, 0.5698402910 * n));
 }
+fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f {
+  if (params.catcher.w < 0.5) { return vec4f(0.0); }
+  let upN = normalize(params.upAxis.xyz);
+  let denom = dot(d, upN);
+  if (denom >= -1e-6) { return vec4f(0.0); }
+  let tFloor = (params.catcher.x - dot(o, upN)) / denom;
+  if (tFloor <= 1e-4) { return vec4f(0.0); }
+  let fw = o + d * tFloor;
+  let radius = params.catcher.z;
+  let edgeFade = select(1.0, smoothstep(radius, radius * 0.25, length(fw - params.catcherCenter.xyz)), radius > 0.0);
+  if (edgeFade <= 1e-4) { return vec4f(0.0); }
+  let fo = fw + upN * max(1e-4, length(fw) * 1e-5);
+  let uAo = r2Jitter(pixel, sampleIdx * 2u);
+  let rAo = sqrt(uAo.x);
+  let phiAo = uAo.y * 2.0 * PI;
+  let aoDir = basis(upN) * vec3f(rAo * cos(phiAo), rAo * sin(phiAo), sqrt(max(0.0, 1.0 - rAo * rAo)));
+  let aoHit = surface(fo, aoDir);
+  let nearCut = max(select(1.0, radius * 0.55, radius > 0.0), 1e-3);
+  var aoVis = 1.0;
+  if (aoHit.index != 0xffffffffu) {
+    let closeK = 1.0 - smoothstep(0.015 * nearCut, nearCut, aoHit.t);
+    aoVis = 1.0 - (0.28 + 0.72 * closeK);
+  }
+  var keyVis = 1.0;
+  let keyDir = params.catcherKeyDir.xyz;
+  let keyW = clamp(params.catcherColor.w, 0.0, 1.0);
+  if (dot(keyDir, keyDir) > 1e-6 && keyW > 0.0) {
+    let uK = r2Jitter(pixel + vec2u(37u, 19u), sampleIdx * 2u + 1u);
+    let rK = sqrt(uK.x) * max(params.catcherCenter.w, 0.0);
+    let phiK = uK.y * 2.0 * PI;
+    let kDir = normalize(basis(normalize(keyDir)) * vec3f(rK * cos(phiK), rK * sin(phiK), 1.0));
+    if (dot(kDir, upN) > 0.02 && surface(fo, kDir).index != 0xffffffffu) { keyVis = 0.0; }
+  }
+  let vis = clamp(mix(aoVis, keyVis, keyW), 0.0, 1.0);
+  let sAlpha = clamp((1.0 - vis) * params.catcher.y * edgeFade, 0.0, 1.0);
+  return vec4f(params.catcherColor.rgb * sAlpha, sAlpha);
+}
 @compute @workgroup_size(8, 8) fn trace(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= params.size.xy)) { return; }
   let index = id.y * params.size.x + id.x;
@@ -369,7 +412,10 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
       break;
     }
     if (h.index == 0xffffffffu) {
-      if (bounce > 0u) {
+      if (bounce == 0u) {
+        let sc = traceShadowCatcher(o, d, id.xy, params.size.z);
+        if (sc.a > 0.0) { radiance = sc.rgb; alpha = sc.a; }
+      } else {
         var envMis = 1.0;
         if (!prevWasDelta && params.clipMeta.z > 0u && params.env.x > 0.0) {
           envMis = misBalance(lastBrdfPdf, envImportancePdf(d));
@@ -406,7 +452,8 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
       let sigmaA = -log(clamp(base, vec3f(0.01), vec3f(0.999)));
       throughput *= exp(-sigmaA * h.t);
     }
-    if (transmission > 0.0 && random() < transmission) {
+    // Optical glass (transmission >= 0.5) stays purely Fresnel/refractive instead of flashing random chalk diffuse dots.
+    if (transmission > 0.0 && (transmission >= 0.5 || random() < transmission)) {
       let ior = clamp(object.normalScale.w, 1.0, 2.5);
       let eta = select(ior, 1.0 / ior, entering);
       var hVec = select(layer.n, halfSample(layer.n, layer.along, layer.rough * layer.rough, layer.aniso), layer.rough > 0.045);
@@ -421,7 +468,8 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
         fresnel = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
       }
       if (sin2T >= 1.0 || random() < fresnel) {
-        let refl = reflect(d, hVec);
+        var refl = reflect(d, hVec);
+        if (dot(gn, refl) <= 0.0) { refl = reflect(d, gn); }
         if (dot(gn, refl) <= 0.0) { break; }
         o = world + gn * epsilon; d = normalize(refl);
       } else {

@@ -33,16 +33,18 @@ const STUDIOS: Record<StudioEnvironment, Studio> = {
     tint: [1, 0.985, 0.96],
   },
   'studio-warm': {
-    // Sculpted warm-neutral softboxes with darker horizon band so metals & knurls show crisp contrast in path-tracing.
+    // High-contrast studio strips against dark negative-fill walls (~0.02–0.05 base;
+    // paired with mapIntensity ~2.8 in path-tracing so strips hit HDR radiance and walls sit ~0.04–0.14).
     panels: [
-      { azimuth: -120, elevation: 52, halfWidth: 30, halfHeight: 20, brightness: 1.0 },
-      { azimuth: -18, elevation: 22, halfWidth: 22, halfHeight: 28, brightness: 0.72 },
-      { azimuth: 125, elevation: 28, halfWidth: 28, halfHeight: 20, brightness: 0.82 },
-      { azimuth: 45, elevation: 62, halfWidth: 38, halfHeight: 10, brightness: 0.92 },
+      { azimuth: -120, elevation: 52, halfWidth: 28, halfHeight: 18, brightness: 1.0 },
+      { azimuth: 20, elevation: 60, halfWidth: 72, halfHeight: 15, brightness: 1.0 },
+      { azimuth: 12, elevation: 34, halfWidth: 16, halfHeight: 26, brightness: 0.96 },
+      { azimuth: 126, elevation: 30, halfWidth: 18, halfHeight: 30, brightness: 0.95 },
+      { azimuth: 74, elevation: 22, halfWidth: 14, halfHeight: 20, brightness: 0.54 },
     ],
-    sky: e => 0.24 + 0.28 * Math.max(0, e) / 90,
-    floor: e => 0.18 + 0.18 * Math.exp(e / 18),
-    tint: [1, 0.988, 0.962],
+    sky: e => 0.028 + 0.045 * Math.max(0, e) / 90,
+    floor: e => 0.020 + 0.014 * Math.exp(e / 20),
+    tint: [1, 0.988, 0.965],
   },
 };
 

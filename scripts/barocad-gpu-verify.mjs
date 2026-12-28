@@ -250,12 +250,13 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       });
 
       const usePathTrace = Boolean(opts.pathTrace);
+      const isWarm = studio.renderStyle === 'studio-warm';
       const envTex = (isProduct && !usePathTrace) ? null : viewer.createTexture(studioEnvironment(studio.envPreset, 512), { srgb: true, mipmaps: true });
       const baseEnv = envTex ? { ...sceneData.rig.environment, map: envTex } : sceneData.rig.environment;
       viewer.environment = usePathTrace
-        ? { ...baseEnv, toneMapping: 'agx', exposure: isProduct ? 1.05 : baseEnv.exposure, intensity: isProduct ? 1.15 : 1.0 }
+        ? { ...baseEnv, toneMapping: 'agx', exposure: isWarm ? 1.0 : isProduct ? 1.05 : baseEnv.exposure, mapIntensity: isWarm ? 2.8 : isProduct ? 1.15 : 1.0 }
         : baseEnv;
-      viewer.lights = sceneData.rig.lights;
+      viewer.lights = (usePathTrace && isWarm) ? [] : sceneData.rig.lights;
       viewer.grid = { visible: false };
 
       const solidHandles = [];
@@ -306,14 +307,14 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         const aoRadius = Math.max(0.5, Math.min(24, diag * 0.045));
         viewer.environment = { ...viewer.environment, ambientOcclusion: { ...viewer.environment.ambientOcclusion, radius: aoRadius } };
       }
-      if (usePathTrace && isProduct) {
+      if (usePathTrace && isProduct && !isWarm) {
         const cx = 0.5 * (bounds.min[0] + bounds.max[0]), cy = 0.5 * (bounds.min[1] + bounds.max[1]);
         const span = diag * 18, z = bounds.min[2] - 0.02;
         overlayHandles.push(viewer.add(
           { positions: new Float64Array([cx - span, cy - span, z, cx + span, cy - span, z, cx + span, cy + span, z, cx - span, cy + span, z]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) },
-          { material: { color: studio.renderStyle === 'studio-warm' ? '#F1EFE9' : '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false },
+          { material: { color: '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false },
         ));
-      } else if (sceneData.rig.shadowCatcher) {
+      } else if (!usePathTrace && sceneData.rig.shadowCatcher) {
         const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);
         overlayHandles.push(viewer.add(catcher.geometry, catcher.options));
       }
@@ -382,7 +383,9 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
 
         let img;
         if (usePathTrace) {
-          const session = await viewer.createPathTrace({ width: opts.width, height: opts.height, bounces: 6 });
+          const cb = viewer.camera.basis();
+          const ptOpts = isWarm ? { width: opts.width, height: opts.height, bounces: 6, shadowCatcher: { height: bounds.min[2] - 0.02, opacity: 0.54, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: [0.10, 0.095, 0.088], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } } : { width: opts.width, height: opts.height, bounces: 6 };
+          const session = await viewer.createPathTrace(ptOpts);
           try {
             let rem = opts.ptSamples;
             while (rem > 0) {

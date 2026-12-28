@@ -27,6 +27,25 @@ function fingerprintEnvPixels(rgba: Uint8Array, width: number, height: number): 
   return `env:${width}x${height}:${len}:${h.toString(16)}`;
 }
 
+export interface PathTraceShadowCatcher {
+  /** World coordinate along the camera up axis of the horizontal shadow-catcher plane. */
+  readonly height: number;
+  /** Maximum shadow darkness opacity at full occlusion, in `[0, 1]` (default `0.46`). */
+  readonly opacity?: number;
+  /** Soft radial fade-out radius around `center` in world units (`0` disables fade). */
+  readonly radius?: number;
+  /** Center of the radial fade in world coordinates (default `[0, 0, height]`). */
+  readonly center?: readonly [number, number, number];
+  /** Shadow tint RGB in sRGB `[0, 1]` (default `[0.10, 0.095, 0.088]`). */
+  readonly color?: readonly [number, number, number];
+  /** Direction pointing toward the overhead softbox area light for the wide feathered penumbra. */
+  readonly keyDir?: readonly [number, number, number];
+  /** Tangent of the softbox half-cone angle (default `0.62`, ~32 deg radius). */
+  readonly keySpread?: number;
+  /** Blend weight between hemisphere contact AO (`0`) and softbox directional shadow (`1`; default `0.36`). */
+  readonly keyWeight?: number;
+}
+
 export interface PathTraceOptions {
   /** Output backing pixels, independent of the interactive canvas. Defaults to that canvas's size. */
   width?: number; height?: number;
@@ -34,6 +53,8 @@ export interface PathTraceOptions {
   bounces?: number;
   /** Enable ISO 128 diagonal hatching on clipped section caps (default true). */
   hatchCaps?: boolean;
+  /** Optional primary-ray-only shadow catcher plane composited over the transparent/cyclorama backdrop. */
+  shadowCatcher?: PathTraceShadowCatcher | null;
   /** Enable interactive temporal reprojection compute pass + live `setCamera()` history blending (default false). */
   temporalReprojection?: boolean;
   /** Optional custom HDRI MIS CDF cache instance (defaults to a shared bounded LRU cache). */
@@ -111,6 +132,38 @@ export class PathTraceSession {
     const width = options.width ?? snapshot.width, height = options.height ?? snapshot.height, bounces = options.bounces ?? 6;
     traceSize(width, height, device.limits.maxTextureDimension2D);
     if (!Number.isInteger(bounces) || bounces < 1 || bounces > 16) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing bounces must be an integer from 1 to 16');
+    let packedCatcher: Float32Array | null = null;
+    if (options.shadowCatcher) {
+      const sc = options.shadowCatcher;
+      const opacity = sc.opacity ?? 0.46;
+      const radius = sc.radius ?? 0;
+      const spread = sc.keySpread ?? 0.62;
+      const keyWeight = sc.keyWeight ?? 0.36;
+      const ctr = sc.center ?? [0, 0, sc.height];
+      const rawCol = sc.color ?? [0.10, 0.095, 0.088];
+      const rawKey = sc.keyDir ?? [-0.36, -0.42, 0.83];
+      if (
+        !Number.isFinite(sc.height)
+        || !Number.isFinite(opacity) || opacity < 0 || opacity > 1
+        || !Number.isFinite(radius) || radius < 0
+        || !Number.isFinite(spread) || spread < 0
+        || !Number.isFinite(keyWeight) || keyWeight < 0 || keyWeight > 1
+        || ctr.length !== 3 || !ctr.every(Number.isFinite)
+        || rawCol.length !== 3 || !rawCol.every(v => Number.isFinite(v) && v >= 0)
+        || rawKey.length !== 3 || !rawKey.every(Number.isFinite)
+      ) {
+        throw new ViewerError('MATERIAL_INVALID', 'Invalid path trace shadowCatcher parameters');
+      }
+      const col = linear([rawCol[0], rawCol[1], rawCol[2]]);
+      const kLen = Math.hypot(rawKey[0], rawKey[1], rawKey[2]);
+      const keyDir = kLen > 1e-6 ? [rawKey[0] / kLen, rawKey[1] / kLen, rawKey[2] / kLen] : [0, 0, 1];
+      packedCatcher = new Float32Array([
+        sc.height, opacity, radius, 1,
+        ctr[0], ctr[1], ctr[2], spread,
+        col[0], col[1], col[2], keyWeight,
+        keyDir[0], keyDir[1], keyDir[2], 0,
+      ]);
+    }
     const clipPlanes = snapshot.clipped ? (snapshot.clipPlanes ?? []).slice(0, 6) : [];
     const hatchCaps = options.hatchCaps !== false;
     const frozenCamera = new Camera(structuredClone(snapshot.camera.state())); frozenCamera.near = snapshot.camera.near;
@@ -176,7 +229,7 @@ export class PathTraceSession {
       const camera = new Camera(snapshot.camera.state()); camera.near = snapshot.camera.near;
       session.activeCamera = camera;
       const basis = camera.basis(), aspect = width / height, half = camera.projection === 'perspective' ? Math.tan(camera.fovY * Math.PI / 360) : camera.halfHeight;
-      const f = new Float32Array(64), u = new Uint32Array(f.buffer);
+      const f = new Float32Array(80), u = new Uint32Array(f.buffer);
       const origin = camera.projection === 'perspective' ? camera.position : camera.position.map((v, i) => v + basis.forward[i] * camera.near);
       f.set([...origin, camera.projection === 'perspective' ? 1 : 0], 0);
       f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, 0], 12);
@@ -205,6 +258,7 @@ export class PathTraceSession {
         const n = normalize([pl.normal[0], pl.normal[1], pl.normal[2]]);
         f.set([n[0], n[1], n[2], pl.offset], 40 + i * 4);
       }
+      if (packedCatcher) f.set(packedCatcher, 64);
       session.block = f; session.params = storage(f, 'trace camera', true);
       const lights = storage(lightData, 'trace lights');
       session.atlas = device.createTexture({ label: 'trace image atlas', size: [atlasWidth, atlasHeight, maps.length + 1], format: 'rgba8unorm-srgb', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });

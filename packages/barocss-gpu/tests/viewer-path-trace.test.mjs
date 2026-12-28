@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PathTraceSession } from '../dist/viewer/path-trace.js';
+import { Camera } from '../dist/viewer/camera.js';
 import { traceScene, traceSize } from '../dist/viewer/path-trace-scene.js';
 import {
   balanceHeuristicMis,
@@ -118,12 +120,18 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   assert.ok(pathTraceAtrousWGSL.includes('albedoSigma'));
   assert.ok(pathTraceAtrousWGSL.includes('normalPow'));
 
-  // Calibrated brushed_metal, straight_knurl, and wire_mesh parameters stay wired identically across raster & path-trace.
+  // Calibrated brushed_metal, straight_knurl, bead_blasted, and wire_mesh parameters stay wired identically across raster & path-trace.
   assert.ok(materialLayerWGSL.includes('q.z * 5.2'));
   assert.ok(materialLayerWGSL.includes('case 9u: { return vec3f(0.18, 0.04, 0.62); }'));
-  assert.ok(materialLayerWGSL.includes('case 13u: { return vec3f(0.62, 0.04, 0.42); }'));
-  assert.ok(materialLayerWGSL.includes('mix(1.00, 1.52, wm.x)'));
-  assert.ok(materialLayerWGSL.includes('mix(0.86, 1.11, kn.x)'));
+  assert.ok(materialLayerWGSL.includes('case 12u: { return vec3f(0.14, 0.025, 0.0); }'));
+  assert.ok(materialLayerWGSL.includes('case 13u: { return vec3f(0.72, 0.03, 0.48); }'));
+  assert.ok(materialLayerWGSL.includes('case 14u: { return vec3f(1.10, 0.06, 0.0); }'));
+  assert.ok(materialLayerWGSL.includes('clamp(136.0 / max(s, 0.15), 24.0, 320.0)'));
+  assert.ok(materialLayerWGSL.includes('let q = (p * 1.8) / s;'));
+  assert.ok(materialLayerWGSL.includes('mix(1.06, 1.62, wm.x)'));
+  assert.ok(materialLayerWGSL.includes('mix(0.92, 1.12, kn.x)'));
+  assert.ok(pathTraceWGSL.includes('let hitProb = select(base.a, 1.0, transmissive);'));
+  assert.ok(pathTraceWGSL.includes('fn traceShadowCatcher('));
 
   // Warm-neutral softbox preset is backward-compatible with cad & product.
   assert.equal(renderStyleOf('studio-warm'), 'studio-warm');
@@ -138,7 +146,8 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   };
   const key = at(-120, 52), mid = at(40, 10);
   assert.ok(key[0] >= key[2], 'studio-warm key panel is warm-neutral (R >= B)');
-  assert.ok(key[0] > mid[0] + 40, 'studio-warm preserves negative-fill contrast between panels');
+  assert.ok(key[0] > mid[0] + 150, `studio-warm preserves deep negative-fill contrast (key=${key[0]}, mid=${mid[0]})`);
+  assert.ok(mid[0] <= 65, `studio-warm negative-fill mid band stays dark (got sRGB ${mid[0]})`);
 
   const vp = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   const cam = { position: [0, 0, 5], target: [0, 0, 0], up: [0, 0, 1], basis: () => ({ right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] }), near: 0.1, far: 100 };
@@ -151,4 +160,31 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   assert.equal(fWarm[shadowActiveZ] >>> 16, 3);
   const outWarm = new Float32Array(packOutput({ renderStyle: 'studio-warm' }));
   assert.equal(outWarm[4 + MAX_OUTLINES * 4 + 54], 1, 'packOutput activates studio floor treatment for studio-warm');
+});
+
+test('PathTraceSession rejects non-finite shadowCatcher center/color/keyDir and negative color before allocation', async () => {
+  const fakeDevice = { limits: { maxTextureDimension2D: 4096 } };
+  const snap = {
+    meshes: [mesh()],
+    camera: new Camera({ position: [0, 0, 5], target: [0, 0, 0] }),
+    environment: {},
+    lights: [],
+    background: null,
+    width: 2,
+    height: 2,
+    clipped: false,
+  };
+  for (const shadowCatcher of [
+    { height: 0, center: [NaN, 0, 0] },
+    { height: 0, center: [0, Infinity, 0] },
+    { height: 0, color: [NaN, 0, 0] },
+    { height: 0, color: [-0.1, 0, 0] },
+    { height: 0, keyDir: [NaN, 0, 1] },
+    { height: 0, keyDir: [0, -Infinity, 1] },
+  ]) {
+    await assert.rejects(
+      PathTraceSession.create(fakeDevice, snap, { shadowCatcher }, () => {}),
+      { code: 'MATERIAL_INVALID' },
+    );
+  }
 });
