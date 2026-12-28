@@ -5,6 +5,7 @@ import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import {
   tryDetectDomeLoop,
   tryFormatArcCollar,
+  tryFormatBellows,
   tryDetectGearLoop,
   tryDetectInternalGearSketch,
   tryDetectRackPolygon,
@@ -453,6 +454,8 @@ export function decompileStudioDocToBarocad(
 
       const arcCollarLine = tryFormatArcCollar(node, id, rot, at, suffix);
       if (arcCollarLine) { lines.push(arcCollarLine); continue; }
+      const bellowsLine = tryFormatBellows(node, id, rot, at, suffix);
+      if (bellowsLine) { lines.push(bellowsLine); continue; }
 
       if (node.axis !== 'x') {
         const dome = tryDetectDomeLoop(skNode, params);

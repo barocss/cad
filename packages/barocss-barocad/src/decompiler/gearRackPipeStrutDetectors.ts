@@ -53,6 +53,44 @@ export function tryFormatArcCollar(
   return `arc_collar ${id} r_in=${fmtNum(rIn)} r_out=${fmtNum(rOut)} h=${fmtNum(h)} span=${fmtNum(span)}${startArg}${axisArg}${transformSuffix(userRot, [at[0], at[1], at[2]])}${suffix}`;
 }
 
+export function tryFormatBellows(
+  node: Extract<ModelNode, { kind: 'revolve' }>,
+  id: string,
+  rot: readonly [number, number, number],
+  at: readonly [number, number, number],
+  suffix: string,
+): string | null {
+  if (node.made?.command !== 'bellows') return null;
+  const v = node.made.values;
+  const rBase = Number(v.rBase);
+  const rTip = Number(v.rTip);
+  const ribs = Number(v.ribs);
+  const length = Number(v.length);
+  const wall = v.wall !== undefined ? Number(v.wall) : undefined;
+  const amplitude = v.amplitude !== undefined ? Number(v.amplitude) : undefined;
+  const axis = v.axis === 'x' || v.axis === 'y' || v.axis === 'z' ? v.axis : 'z';
+  if (
+    ![rBase, rTip, ribs, length].every(Number.isFinite)
+    || rBase <= 0 || rTip <= 0 || !Number.isInteger(ribs) || ribs < 1 || ribs > 32 || length <= 0
+    || (wall !== undefined && (!Number.isFinite(wall) || wall <= 0))
+    || (amplitude !== undefined && (!Number.isFinite(amplitude) || amplitude < 0))
+  ) {
+    return null;
+  }
+  const axisRot: [number, number, number] = axis === 'x' ? [0, 90, 0] : axis === 'y' ? [-90, 0, 0] : [0, 0, 0];
+  const baseMat = eulerXYZToMat3(axisRot);
+  const baseT: typeof baseMat = [
+    baseMat[0], baseMat[3], baseMat[6],
+    baseMat[1], baseMat[4], baseMat[7],
+    baseMat[2], baseMat[5], baseMat[8],
+  ];
+  const userRot = mat3ToEulerXYZ(mulMat3(eulerXYZToMat3(rot), baseT));
+  const wallArg = wall !== undefined ? ` wall=${fmtNum(wall)}` : '';
+  const ampArg = amplitude !== undefined ? ` amplitude=${fmtNum(amplitude)}` : '';
+  const axisArg = axis !== 'z' ? ` axis=${axis}` : '';
+  return `bellows ${id} r_base=${fmtNum(rBase)} r_tip=${fmtNum(rTip)} ribs=${ribs} length=${fmtNum(length)}${wallArg}${ampArg}${axisArg}${transformSuffix(userRot, [at[0], at[1], at[2]])}${suffix}`;
+}
+
 export function tryDetectDomeLoop(
   sk: SketchNode,
   params: Readonly<Record<string, number>>,
