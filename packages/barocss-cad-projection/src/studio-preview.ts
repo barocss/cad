@@ -1158,25 +1158,25 @@ export class ArenaStudioRenderer {
                 const rawSpec = specD * fresnel * (0.28 + kDiff * 0.55);
                 const spec = rawSpec > 1.6 ? 1.6 : rawSpec;
                 const effAlpha = clamp01(baseAlpha + fresnel * (0.22 + m.transmission * 0.35));
-                if (effAlpha <= 1e-4 && spec <= 1e-4) continue;
+                if (effAlpha > 1e-4 || spec > 1e-4) {
+                  const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
+                  const diff = (hemi + kDiff * 0.78 + (fDot > 0 ? fDot : 0) * 0.28 + (rDot > 0 ? rDot : 0) * 0.18) * diffuseScale;
+                  const srcR = toneMapAcesLinear(effBaseR * diff);
+                  const srcG = toneMapAcesLinear(effBaseG * diff);
+                  const srcB = toneMapAcesLinear(effBaseB * diff);
+                  const specLin = toneMapAcesLinear(spec);
+                  applyThinFilmTint(m.film, ndotv, filmOut);
+                  const arSheen = (fresnel * 0.65 + 0.05) * filmOut.sheen;
+                  const keep = 1 - effAlpha;
+                  const dstR = SRGB_TO_LINEAR_LUT[rBuf[idx]];
+                  const dstG = SRGB_TO_LINEAR_LUT[gBuf[idx]];
+                  const dstB = SRGB_TO_LINEAR_LUT[bBuf[idx]];
 
-                const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
-                const diff = (hemi + kDiff * 0.78 + (fDot > 0 ? fDot : 0) * 0.28 + (rDot > 0 ? rDot : 0) * 0.18) * diffuseScale;
-                const srcR = toneMapAcesLinear(effBaseR * diff);
-                const srcG = toneMapAcesLinear(effBaseG * diff);
-                const srcB = toneMapAcesLinear(effBaseB * diff);
-                const specLin = toneMapAcesLinear(spec);
-                applyThinFilmTint(m.film, ndotv, filmOut);
-                const arSheen = (fresnel * 0.65 + 0.05) * filmOut.sheen;
-                const keep = 1 - effAlpha;
-                const dstR = SRGB_TO_LINEAR_LUT[rBuf[idx]];
-                const dstG = SRGB_TO_LINEAR_LUT[gBuf[idx]];
-                const dstB = SRGB_TO_LINEAR_LUT[bBuf[idx]];
-
-                rBuf[idx] = linearToSrgbByte(dstR * keep + srcR * effAlpha + specLin * filmOut.r + arSheen * 0.18);
-                gBuf[idx] = linearToSrgbByte(dstG * keep + srcG * effAlpha + specLin * filmOut.g + arSheen * 0.72);
-                bBuf[idx] = linearToSrgbByte(dstB * keep + srcB * effAlpha + specLin * 1.05 * filmOut.b + arSheen);
-                faceBuf[idx] = faceId;
+                  rBuf[idx] = linearToSrgbByte(dstR * keep + srcR * effAlpha + specLin * filmOut.r + arSheen * 0.18);
+                  gBuf[idx] = linearToSrgbByte(dstG * keep + srcG * effAlpha + specLin * filmOut.g + arSheen * 0.72);
+                  bBuf[idx] = linearToSrgbByte(dstB * keep + srcB * effAlpha + specLin * 1.05 * filmOut.b + arSheen);
+                  faceBuf[idx] = faceId;
+                }
               }
             }
             w0 += dw0;

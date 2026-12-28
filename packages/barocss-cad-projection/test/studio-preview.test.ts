@@ -157,6 +157,41 @@ test('ArenaStudioRenderer 2-pass glass composites inner orange marker, thin-film
     { ...opaqueGlass, opacity: 0, transmission: 0 },
   ], viewOpts);
   assert.equal(invis.visiblePixels, 0);
+
+  // Regression (#5772 R1): opacity=0, transmission=0.5, ior=1.0, metallic=0, film=0 hits
+  // effAlpha <= 1e-4 && spec <= 1e-4 at head-on center pixels (ndotv=1) on a curved cylinder;
+  // barycentric scanline increments must still advance so grazing pixels to the right render cleanly
+  // with zero scanline freeze or smearing.
+  const clearCyl = {
+    ...studioPreviewMeshesFromBreps([createCylinderBrep(12, 24, { center: [0, 0, -12] })])[0],
+    color: [0.2, 0.25, 0.3] as const,
+    metallic: 0,
+    roughness: 0.2,
+    opacity: 0,
+    transmission: 0.5,
+    ior: 1.0,
+    film: 0,
+  };
+  const frontView = { width: 200, height: 160, ssaa: 1 as const, azimuth: 0, elevation: 0, edges: false, groundShadow: false, theme: 'light' as const };
+  const bgOnly = renderStudioPreviewRgba([], frontView);
+  const clearRes = renderStudioPreviewRgba([clearCyl], frontView);
+  let leftChanged = 0;
+  let rightChanged = 0;
+  const midX = Math.floor(frontView.width / 2);
+  for (let y = 0; y < frontView.height; y++) {
+    for (let x = 0; x < frontView.width; x++) {
+      const o = (y * frontView.width + x) * 4;
+      const diff = Math.abs(clearRes.rgba[o] - bgOnly.rgba[o])
+        + Math.abs(clearRes.rgba[o + 1] - bgOnly.rgba[o + 1])
+        + Math.abs(clearRes.rgba[o + 2] - bgOnly.rgba[o + 2]);
+      if (diff > 2) {
+        if (x < midX) leftChanged++;
+        else rightChanged++;
+      }
+    }
+  }
+  assert.ok(leftChanged > 50, `expected left grazing edge pixels on ior=1.0 cylinder, got ${leftChanged}`);
+  assert.ok(rightChanged > 50, `expected right grazing edge pixels (no scanline freeze), got ${rightChanged}`);
 });
 
 test('ArenaStudioRenderer procedural surface finishes modulate pixel variance and respect finishAxis', () => {
