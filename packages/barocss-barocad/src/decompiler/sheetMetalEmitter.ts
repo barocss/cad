@@ -1,12 +1,15 @@
 import { bodyKey, prefixDoc, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { evaluateDoc, partBreps } from '@barocss/cad-model/engine';
+import { partBreps } from '@barocss/cad-model/engine';
 import { cross3, dot3, normalize3 } from '../compiler/parseHelpers.js';
 import {
   pickSemanticSheetEdge,
   rankSheetCornerEdgeCandidates,
   SHEET_CORNER_SIGNS,
+  SHEET_DIR_VECTORS,
 } from '../compiler/sheetEdgeFrame.js';
 import { resolveSheetThickness } from '../compiler/sheetMetalBuilders.js';
+import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import type { SliceBody } from '../compiler/types.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import {
   detectPlaneSpec,
@@ -29,6 +32,82 @@ interface SheetMetalDecompileContext {
   readonly nextSketchId: () => string;
 }
 
+function sheetFaceCentroid(body: SliceBody, faceIdx: number): [number, number, number] {
+  const pos = body.mesh.positions;
+  const fids = body.mesh.faceOfVertex;
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let count = 0;
+  for (let v = 0; v < fids.length; v++) {
+    if (fids[v] !== faceIdx) continue;
+    sx += pos[v * 3];
+    sy += pos[v * 3 + 1];
+    sz += pos[v * 3 + 2];
+    count++;
+  }
+  return count === 0 ? [0, 0, 0] : [sx / count, sy / count, sz / count];
+}
+
+function sheetFaceArea(body: SliceBody, faceIdx: number): number {
+  const pos = body.mesh.positions;
+  const fids = body.mesh.faceOfVertex;
+  const idx = body.mesh.indices;
+  let area = 0;
+  for (let t = 0; t + 2 < idx.length; t += 3) {
+    const a = idx[t];
+    if (fids[a] !== faceIdx) continue;
+    const b = idx[t + 1];
+    const c = idx[t + 2];
+    const abx = pos[b * 3] - pos[a * 3];
+    const aby = pos[b * 3 + 1] - pos[a * 3 + 1];
+    const abz = pos[b * 3 + 2] - pos[a * 3 + 2];
+    const acx = pos[c * 3] - pos[a * 3];
+    const acy = pos[c * 3 + 1] - pos[a * 3 + 1];
+    const acz = pos[c * 3 + 2] - pos[a * 3 + 2];
+    area += 0.5 * Math.hypot(aby * acz - abz * acy, abz * acx - abx * acz, abx * acy - aby * acx);
+  }
+  return area;
+}
+
+function formatSemanticSheetFaceArg(
+  doc: StudioDoc,
+  parent: BodyRef,
+  rawFace: string,
+  worldAt?: readonly [number, number, number],
+): string {
+  try {
+    const subDoc = prefixDoc(doc, parent.node + 1);
+    const ev = evaluateBarocadDocCached(subDoc);
+    if (ev.ok) {
+      const targetKey = bodyKey(parent, subDoc.nodes);
+      const body = ev.bodies.find((b) => b.key === targetKey);
+      if (body) {
+        for (const token of ['top', 'bottom', 'front', 'back', 'left', 'right'] as const) {
+          const dirVec = SHEET_DIR_VECTORS[token];
+          const cands: { name: string; proj: number; area: number }[] = [];
+          for (let idx = 0; idx < body.mesh.faces.length; idx++) {
+            const f = body.mesh.faces[idx];
+            if (f.kind !== 'plane' || !f.name || !f.normal) continue;
+            if (dot3(f.normal, dirVec) < 0.99) continue;
+            const c = sheetFaceCentroid(body, idx);
+            cands.push({ name: f.name, proj: dot3(c, dirVec), area: sheetFaceArea(body, idx) });
+          }
+          if (cands.length === 0) continue;
+          if (worldAt && cands.length > 1) {
+            const tp = dot3(worldAt, dirVec);
+            cands.sort((a, b) => Math.abs(a.proj - tp) - Math.abs(b.proj - tp) || b.area - a.area);
+          } else {
+            cands.sort((a, b) => b.area - a.area || b.proj - a.proj);
+          }
+          if (cands[0].name === rawFace) return `face=${token}`;
+        }
+      }
+    }
+  } catch { /* Fall back to raw face ref. */ }
+  return `face=${JSON.stringify(rawFace)}`;
+}
+
 function resolveSemanticSheetEdge(
   doc: StudioDoc,
   parent: BodyRef,
@@ -38,7 +117,7 @@ function resolveSemanticSheetEdge(
   try {
     const subDoc = prefixDoc(doc, parent.node + 1);
     const targetKey = bodyKey(parent, subDoc.nodes);
-    const ev = evaluateDoc(subDoc, 1);
+    const ev = evaluateBarocadDocCached(subDoc);
     if (!ev.ok) return null;
     const body = ev.bodies.find((b) => b.key === targetKey);
     if (!body) return null;
@@ -106,7 +185,7 @@ export function tryDecompileSheetMetalNode(
     const parts = [
       `sheet_convert ${parentId}`,
       `r=${fmtNum(numDim(node.bendRadius, params, 2))}`,
-      `face="${node.face}"`,
+      formatSemanticSheetFaceArg(doc, node.parent, node.face),
     ];
     if (node.thickness !== undefined) parts.push(`t=${fmtNum(numDim(node.thickness, params, 2))}`);
     if (node.kFactor !== undefined) parts.push(`k=${fmtNum(node.kFactor)}`);
@@ -218,7 +297,7 @@ export function tryDecompileSheetMetalNode(
       `h=${fmtNum(numDim(node.width, params, 5))}`,
       `depth=${fmtNum(numDim(node.height, params, 3.5))}`,
       atArg,
-      `face="${node.face}"`,
+      formatSemanticSheetFaceArg(doc, node.parent, node.face, hasZ ? atVec : undefined),
     ];
     if (node.count !== undefined && node.count > 1) parts.push(`count=${node.count}`);
     if (node.spacing !== undefined && (node.count ?? 1) > 1) parts.push(`spacing=${fmtNum(numDim(node.spacing, params, 6))}`);

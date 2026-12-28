@@ -26,8 +26,10 @@ export function renameFaceAtom(atom: string, idMap: ReadonlyMap<string, string>)
     .split('+')
     .map((piece) => {
       const dot = piece.indexOf('.');
-      const head = dot > 0 ? remapFeatureToken(piece.slice(0, dot), idMap) + piece.slice(dot) : piece;
-      return head.replace(/@([A-Za-z][A-Za-z0-9]*)_/g, (_, scope: string) => `@${remapFeatureToken(scope, idMap)}_`);
+      const leading = dot > 0 ? remapFeatureToken(piece.slice(0, dot), idMap) + piece.slice(dot) : piece;
+      return leading
+        .replace(/\.((?:n\d+)(?:_p\d+)?)(?=\.)/g, (_, tok: string) => `.${remapFeatureToken(tok, idMap)}`)
+        .replace(/@([A-Za-z][A-Za-z0-9]*)_/g, (_, scope: string) => `@${remapFeatureToken(scope, idMap)}_`);
     })
     .join('+');
 }

@@ -298,7 +298,21 @@ function resolveSheetPlanarFace(
   const lower = token.toLowerCase();
   const dirVec = SHEET_DIR_VECTORS[lower];
   if (!dirVec) {
-    const idx = body.mesh.faces.findIndex((f) => f.kind === 'plane' && f.normal && f.name === token);
+    let idx = body.mesh.faces.findIndex((f) => f.kind === 'plane' && f.normal && f.name === token);
+    if (idx < 0) {
+      const structKey = (nm: string): string => nm.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+      const targetKey = structKey(token);
+      const uniqueBases = new Map<string, number>();
+      for (let i = 0; i < body.mesh.faces.length; i++) {
+        const f = body.mesh.faces[i];
+        if (f.kind !== 'plane' || !f.normal || !f.name) continue;
+        if (structKey(f.name) === targetKey) {
+          const base = f.name.replace(/#\d+$/, '');
+          if (!uniqueBases.has(base)) uniqueBases.set(base, i);
+        }
+      }
+      if (uniqueBases.size === 1) idx = [...uniqueBases.values()][0];
+    }
     if (idx < 0) throw new Error(`${construct} could not find planar face "${token}" on target sheet body`);
     const f = body.mesh.faces[idx];
     return { name: f.name!, normal: f.normal!, centroid: faceCentroid(body, idx) };
