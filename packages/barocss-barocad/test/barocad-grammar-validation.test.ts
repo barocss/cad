@@ -2853,6 +2853,12 @@ test('#5775 diagnostics classification and #5780 Shape Selection Matrix + 4 veri
     assert.equal(unrec.diagnostic?.kind, 'syntax_error');
     assert.equal(unrec.diagnostic?.remediation?.action, 'check_syntax');
   }
+  const unrecNan = classifyBarocadError('Line 4: Unrecognized statement "box b r=NaN"');
+  assert.equal(unrecNan.kind, 'syntax_error');
+  assert.equal(unrecNan.remediation?.action, 'check_syntax');
+  const unrecOpt = classifyBarocadError('Line 4, Col 1: Unrecognized statement "box b unknown option \\"foo\\""');
+  assert.equal(unrecOpt.kind, 'syntax_error');
+  assert.equal(unrecOpt.remediation?.action, 'check_syntax');
   const pipeTight = compileBarocad('pipe vac_valve_nipple r=4.5 corner_r=6 path=[[-54,22,174],[-54,34,174],[-62,42,178]]');
   assert.equal(pipeTight.ok, false);
   if (!pipeTight.ok) {
@@ -2863,10 +2869,12 @@ test('#5775 diagnostics classification and #5780 Shape Selection Matrix + 4 veri
   assert.equal(revCross.kind, 'geometry_refused');
   assert.equal(revCross.remediation?.action, 'adjust_value');
 
-  // 2. #5780: Shape Selection Matrix and inline coordinate/axis constraints present.
+  // 2. #5780: Shape Selection Matrix, restored pulley/sprocket params, and inline coordinate/axis constraints present.
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('Shape Selection Matrix:'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('(front=+X, back=-X, left=+Y, right=-Y)'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('radial coord >= 0 (never cross spin axis < 0)'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('above=<e> below=<e> spacing=<e> edge=<e> d=<e> [grooves=<N>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[source="..."]'));
 
   // 3. All 4 native mini-snippets compile strict-manifold watertight and tank+fluid has 0 mm^3 interference.
   const snippets = [

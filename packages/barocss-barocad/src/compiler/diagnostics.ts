@@ -401,6 +401,20 @@ export function classifyBarocadError(
   const msg = String(message ?? '');
   const loc = extractLineAndStatement(msg, context);
 
+  // 0. Explicit unrecognized-statement syntax errors must never be shadowed by rules 1-4 (e.g. `subtract`, `NaN`, `unknown option`).
+  if (/^(?:Line\s+\d+(?:,\s*Col\s+\d+)?:\s*)?Unrecognized statement\b/i.test(msg)) {
+    return {
+      kind: 'syntax_error',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'check_syntax',
+        hint: 'Check statement syntax, keyword spelling, required arguments, quotes, and bracket balance on this line.',
+      },
+    };
+  }
+
   // 1. Unknown parameter / option key (e.g. typo `materal=steel`, `raduis=5`).
   const unkParamMatch = msg.match(
     /\bUnknown\s+(?:option|key|parameter|argument|attribute)\s+"([^"]+)"/i,
@@ -525,20 +539,6 @@ export function classifyBarocadError(
       severity: 'info',
       message: msg,
       ...loc,
-    };
-  }
-
-  // 3c. Explicit unrecognized-statement syntax errors must not match geometry keywords like `subtract` or `fillet`.
-  if (/^(?:Line\s+\d+:\s*)?Unrecognized statement\b/i.test(msg)) {
-    return {
-      kind: 'syntax_error',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'check_syntax',
-        hint: 'Check statement syntax, keyword spelling, required arguments, quotes, and bracket balance on this line.',
-      },
     };
   }
 

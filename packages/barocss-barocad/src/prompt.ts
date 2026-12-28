@@ -132,9 +132,11 @@ BaroCAD v10 DSL Grammar:
   worm_wheel <id> teeth=<N> module=<m> starts=<1..4> [d1=<e>] [hand=right|left] [face=<e>] [bore=<e>]
   worm <id> module=<m> starts=<1..4> length=<e> wheel=<wId> [form=ZA] [bore=<e>] [phase=<deg>]
   cam <id> base_r=<e> lift=<e> h=<e> [profile=harmonic|cycloidal|dwell] [bore=<e>] [follower=roller|flat] [roller=<e>]
-  sprocket <id> teeth=<N> tip=<e> w=<e> [pitch=<e> roller=<e> [inner_w=<e>] [plate_h=<e>] | row="<id>"] [seat=<e>] [bore=<e>]
-  pulley <id> [type=timing pitch=<e> offset=<e> groove=[[x,d],...] teeth=<N> w=<e> | type=v angle=<deg> datum_w=<e> ...]
-    [type=flat belt_w=<e> thickness=<e> d=<e> w=<e> [crown=<e>] | row="<id>"] [bore=<e>]
+  sprocket <id> teeth=<N> tip=<e> w=<e> [pitch=<e> roller=<e> [inner_w=<e>] [plate_h=<e>] | row="<id>"]
+    [seat=<e>] [bore=<e>] [source="..."]
+  pulley <id> [type=timing pitch=<e> offset=<e> groove=[[x,d],...] teeth=<N> w=<e> |
+    type=v angle=<deg> datum_w=<e> above=<e> below=<e> spacing=<e> edge=<e> d=<e> [grooves=<N>] |
+    type=flat belt_w=<e> thickness=<e> d=<e> w=<e> [crown=<e>] | row="<id>"] [bore=<e>]
   belt <id> wheels=[<w1>,<w2>] [rounding=whole|even]
   coupling <id> bore=[d1,d2] od=<e> len=<e> [step=<e>] [type="..."]
   keyway <targetId> w=<e> depth=<e> [face=...] [angle=<deg>] [as <id>]
