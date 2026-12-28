@@ -506,7 +506,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         try {
           tris = triangulatePolygon(flatOuter, flatHoles, undefined, false, capacity, face.id);
         } catch (e) {
-          if (holes.length > 0 && planarRounds < 10 && e instanceof BrepError && e.message === 'B-rep: A hole is not inside its face boundary') {
+          if (holes.length > 0 && planarRounds < 14 && e instanceof BrepError && e.message === 'B-rep: A hole is not inside its face boundary') {
             holeError = e;
           } else {
             throw e;
@@ -514,12 +514,12 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         }
         if (!tris || repairedPlanar.has(face.id)) {
           // Independently sampled curves can cross as chords on a narrow planar trim (with or without holes).
-          // Propagate added stations through the existing shared-edge pass and retry up to planarRounds < 10.
+          // Propagate added stations through the existing shared-edge pass and retry up to planarRounds < 14.
           const allRings = holes.length ? [flatOuter, ...flatHoles] : [flatOuter];
           const retry = holes.length
             ? requestMultiRingCrossingChordSplits(allRings, [outline, ...holeOutlines], edges, params, facetEdges, splits, crossingBudget)
             : requestCrossingChordSplits(flatOuter, outline, edges, params, facetEdges, splits, crossingBudget);
-          if (retry === 'split' && planarRounds < 10) {
+          if (retry === 'split' && planarRounds < 14) {
             repairedPlanar.add(face.id);
             planarSplit = true;
             continue;

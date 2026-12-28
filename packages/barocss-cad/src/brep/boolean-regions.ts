@@ -759,8 +759,9 @@ function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, tra
             if (u1 < minU) minU = u1;
             if (u1 > maxU) maxU = u1;
           } else {
-            for (let i = 0; i <= 16; i++) {
-              const u = segAtAny(g, i / 16)[0];
+            // 128 samples catch sharp du/dt extrema on tilted cylinder intersections without inflating spans by chord padding.
+            for (let i = 0; i <= 128; i++) {
+              const u = segAtAny(g, i / 128)[0];
               if (u < minU) minU = u;
               if (u > maxU) maxU = u;
             }

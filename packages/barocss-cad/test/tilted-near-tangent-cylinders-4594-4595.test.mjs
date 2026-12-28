@@ -259,5 +259,27 @@ describe('Phase 3-A (#4942): tiny-tilt coaxial cylinders and crossing equal cone
     const b001SE3 = se3(evalPartSingleBrep([makeCone('b', 15, 5, 30, -15), { id: 'rb', kind: 'rotate', target: 'b', axis: 'y', angle: 0.001, pivot: [0, 0, 0] }]));
     const dSE3 = booleanAnalytic(aSE3, b001SE3, 'difference', { id: 'r' });
     assert.equal(checkBrep(dSE3, { strict: true }).valid, true);
+    // Critic R1 regressions: near-antiparallel 179.9 deg + SE(3) 0.002 deg cone union/difference/intersection mass
+    const bAnti = evalPartSingleBrep([makeCone('b', 15, 5, 30, -15), { id: 'rb', kind: 'rotate', target: 'b', axis: 'x', angle: 179.9, pivot: [0, 0, 0] }]);
+    for (const op of ['union', 'difference', 'intersection']) {
+      const rAnti = booleanAnalytic(a, bAnti, op, { id: 'r' });
+      assert.equal(checkBrep(rAnti, { strict: true }).valid, true, `cone 179.9 ${op}`);
+      assert.ok(brepMassProperties(rAnti, 1, { quadratureSegments: 16 }).volume > 0);
+    }
+    const axLen = Math.hypot(1, 1, 0), [ax, ay, az] = [1 / axLen, 1 / axLen, 0];
+    const ca = Math.cos(0.7), sa = Math.sin(0.7), ta = 1 - ca;
+    const mR1 = [
+      ta * ax * ax + ca, ta * ax * ay - sa * az, ta * ax * az + sa * ay,
+      ta * ax * ay + sa * az, ta * ay * ay + ca, ta * ay * az - sa * ax,
+      ta * ax * az - sa * ay, ta * ay * az + sa * ax, ta * az * az + ca,
+    ];
+    const offR1 = [120, -80, 45];
+    const aR1 = transformBrep(a, { matrix: mR1, offset: offR1 });
+    const bR1 = transformBrep(evalPartSingleBrep([makeCone('b', 15, 5, 30, -15), { id: 'rb', kind: 'rotate', target: 'b', axis: 'y', angle: 0.002, pivot: [0, 0, 0] }]), { matrix: mR1, offset: offR1 });
+    for (const op of ['union', 'difference', 'intersection']) {
+      const rR1 = booleanAnalytic(aR1, bR1, op, { id: 'r' });
+      assert.equal(checkBrep(rR1, { strict: true }).valid, true, `cone SE3 0.002 ${op}`);
+      assert.ok(brepMassProperties(rR1, 1, { quadratureSegments: 16 }).volume > 0);
+    }
   });
 });

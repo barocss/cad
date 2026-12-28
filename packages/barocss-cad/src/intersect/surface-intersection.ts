@@ -1399,7 +1399,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
               }
               if (subOk) continue;
             }
-            if (adv) tans.pop();
+            if (adv) { pts.pop(); uvA.pop(); uvB.pop(); }
           }
           // The end lies exactly on the edge: a point closer than the step tolerance replaces the last one. (At a touch the
           // normals' cross has no direction: resolve onto the shared tangent plane.)
