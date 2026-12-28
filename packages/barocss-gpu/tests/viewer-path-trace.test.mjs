@@ -28,7 +28,7 @@ const mesh = options => new Mesh(new Geometry(prepareGeometry({ positions: [0, 0
 test('path trace packed source ids, material and instance attributes survive world transforms', () => {
   const m = mesh({ material: { color: '#ff0000', metallic: 0.75, roughness: 0.2, finish: { kind: 'brushed', scale: 2 }, clearcoat: 0.4, film: 0.5 }, transform: translation([3, 4, 0]), instances: { transforms: [...translation([0, 0, 5]), ...translation([10, 0, 0])], colors: [1, 0.5, 1, 0.25, 1, 1] } });
   const p = traceScene([m]);
-  assert.equal(p.bvh.triangleCount, 2); assert.equal(p.attributes.length, 64); assert.equal(p.materials.length, 48);
+  assert.equal(p.bvh.triangleCount, 2); assert.equal(p.attributes.length, 64); assert.equal(p.materials.length, 52);
   assert.deepEqual([...p.materials.slice(16, 21)], [1, 0, 0, 1, 0.75]);
   assert.equal(p.materials[24], 5); assert.equal(p.materials[25], 2); assert.equal(p.materials[35], 0.5);
   assert.equal(p.attributes[0], 0); assert.equal(p.attributes[2], 1); assert.equal(p.attributes[3], 0);
@@ -54,15 +54,15 @@ test('path trace refuses invalid output sizes before allocation', () => {
   for (const pair of [[0, 1], [1.5, 2], [1, NaN], [4097, 1]]) assert.throws(() => traceSize(...pair, 4096), { code: 'SIZE_INVALID' });
   assert.doesNotThrow(() => traceSize(321, 241, 4096));
 });
-test('path trace packs dielectric transmission and ior into TraceMaterial without altering stride', () => {
+test('path trace packs dielectric transmission and ior into TraceMaterial alongside emissive vec4f', () => {
   const glass = mesh({ material: { color: '#d8f0ff', roughness: 0.08, transmission: 0.92, ior: 1.58 } });
   const fallback = mesh({ material: { color: '#ffffff' } });
   const p = traceScene([glass, fallback]);
-  assert.equal(p.materials.length, 96);
+  assert.equal(p.materials.length, 104);
   assert.ok(Math.abs(p.materials[46] - 0.92) < 1e-6);
   assert.ok(Math.abs(p.materials[47] - 1.58) < 1e-6);
-  assert.equal(p.materials[48 + 46], 0);
-  assert.equal(p.materials[48 + 47], 1.5);
+  assert.equal(p.materials[52 + 46], 0);
+  assert.equal(p.materials[52 + 47], 1.5);
 });
 
 test('#1547 Phase 2: HDRI 2D CDF importance sampling concentrates rays on bright hotspot & satisfies MIS conservation', () => {
@@ -328,4 +328,36 @@ test('turned auto-centers omitted finish.origin to local bbox center across real
   assert.ok(productStudioWGSL.includes('let frontDir = normalize(-b.fwd * 0.88 - b.right * 0.22 + b.up * 0.42);'));
   assert.ok(productStudioWGSL.includes('let hemi = mix(vec3f(0.13, 0.126, 0.120), vec3f(0.26, 0.254, 0.244)'));
   assert.ok(productStudioWGSL.includes('let skyCol = mix(vec3f(0.10, 0.115, 0.14), vec3f(0.27, 0.30, 0.35)'), 'product preset stays unchanged');
+});
+
+test('path trace packs physical HDR emissive vec4f, guards negative/NaN, and supports wood_grain kind 15', () => {
+  // Explicit emissiveColor (#ff8c2a) with HDR intensity 4.5 packs linear RGB * 4.5 into slots 48..51.
+  const filament = mesh({ material: { color: '#222222', emissiveColor: '#ff8c2a', emissive: 4.5 } });
+  const fallbackBase = mesh({ material: { color: '#ff0000', emissive: 2.0 } });
+  const badNeg = mesh({ material: { color: '#ff8c2a', emissive: -3.0 } });
+  const badNaN = mesh({ material: { color: '#ff8c2a', emissive: NaN } });
+  const wood = mesh({ material: { color: '#6b4226', surfaceFinish: 'wood_grain' } });
+  const p = traceScene([filament, fallbackBase, badNeg, badNaN, wood]);
+  assert.equal(p.materials.length, 52 * 5);
+  assert.ok(p.materials[48] > 4.0 && p.materials[49] > 0.8 && p.materials[49] < p.materials[48] && p.materials[50] < p.materials[49]);
+  assert.equal(p.materials[51], 4.5);
+  // Falls back to linear base color when emissiveColor is omitted.
+  assert.deepEqual([...p.materials.slice(52 + 48, 52 + 52)], [2, 0, 0, 2]);
+  // Negative & NaN emissive clamp safely to 0.
+  assert.deepEqual([...p.materials.slice(52 * 2 + 48, 52 * 2 + 52)], [0, 0, 0, 0]);
+  assert.deepEqual([...p.materials.slice(52 * 3 + 48, 52 * 3 + 52)], [0, 0, 0, 0]);
+  // wood_grain registers at shader finish kind 15u with default scale 0.8, strength 0.75.
+  assert.equal(p.materials[52 * 4 + 24], 15);
+  assert.ok(Math.abs(p.materials[52 * 4 + 25] - 0.8) < 1e-6);
+  assert.ok(Math.abs(p.materials[52 * 4 + 26] - 0.75) < 1e-6);
+
+  assert.ok(pathTraceWGSL.includes('emissive: vec4f }'));
+  assert.ok(pathTraceWGSL.includes('let emRgb = clamp(max(object.emissive.rgb, vec3f(0.0)), vec3f(0.0), vec3f(64.0));'));
+  assert.ok(pathTraceWGSL.includes('radiance += throughput * emRgb;'));
+  assert.ok(pathTraceWGSL.includes('let gIsEm = object.emissive.w > 0.0 && any(gEm > vec3f(0.0));'));
+  assert.ok(materialLayerWGSL.includes('fn woodGrainEval(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec2f'));
+  assert.ok(materialLayerWGSL.includes('case 15u: { return vec3f(0.24, 0.04, 0.0); }'));
+  assert.ok(materialLayerWGSL.includes('mix(0.62, 1.15, wd.x)'));
+  assert.ok(materialLayerWGSL.includes('mix(0.14, -0.05, wd.x)'));
+  assert.ok((pathTraceWGSL.match(/var<storage,/g) ?? []).length <= 8);
 });

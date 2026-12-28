@@ -10158,6 +10158,7 @@ material leather base="#3a2a20" metalness=0.05 roughness=0.58 finish=leather_gra
 material satin base="#d4d8dd" metalness=0.84 roughness=0.30 finish=bead_blasted
 material fluted base="#cfd4d9" metalness=0.86 roughness=0.28 finish=straight_knurl finish_axis=x
 material grill base="#9aa2ab" metalness=0.92 roughness=0.25 finish=wire_mesh
+material walnut base="#5c3a21" metalness=0.0 roughness=0.38 finish=wood_grain finish_axis=x
 material plain base="#f2f4f8" metalness=0.05 roughness=0.24 clearcoat=0.75 finish=none
 
 box p_carbon size=[20, 20, 10] material=carbon
@@ -10168,20 +10169,22 @@ box p_leather size=[20, 20, 10] at=[100, 0, 0] material=leather
 box p_satin size=[20, 20, 10] at=[125, 0, 0] material=satin
 box p_fluted size=[20, 20, 10] at=[150, 0, 0] material=fluted
 box p_grill size=[20, 20, 10] at=[175, 0, 0] material=grill
-box p_plain size=[20, 20, 10] at=[200, 0, 0] material=plain
+box p_walnut size=[20, 20, 10] at=[200, 0, 0] material=walnut
+box p_plain size=[20, 20, 10] at=[225, 0, 0] material=plain
 `;
   const c1 = compileBarocad(src);
   assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
   if (!c1.ok) return;
   const bodyApps = Object.values(c1.render?.bodyAppearances ?? {});
-  assert.deepEqual(bodyApps.map((a) => a.finish ?? 'none').sort(), ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh']);
+  assert.deepEqual(bodyApps.map((a) => a.finish ?? 'none').sort(), ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh', 'wood_grain']);
   const docApps = Object.values(c1.doc.render?.appearances ?? {});
-  assert.deepEqual(docApps.map((a) => a.finish?.kind ?? 'none').sort(), ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh']);
+  assert.deepEqual(docApps.map((a) => a.finish?.kind ?? 'none').sort(), ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh', 'wood_grain']);
   assert.equal(docApps.find((a) => a.finish?.kind === 'carbon_weave')?.clearcoat, 0.65);
   assert.deepEqual(docApps.find((a) => a.finish?.kind === 'leather_grain')?.finish, { kind: 'leather_grain', scale: 0.54, strength: 0.52 });
   assert.deepEqual(docApps.find((a) => a.finish?.kind === 'bead_blasted')?.finish, { kind: 'bead_blasted', scale: 0.22, strength: 0.42 });
   assert.deepEqual(docApps.find((a) => a.finish?.kind === 'straight_knurl')?.finish, { kind: 'straight_knurl', scale: 0.95, strength: 0.78, axis: [1, 0, 0] });
   assert.deepEqual(docApps.find((a) => a.finish?.kind === 'wire_mesh')?.finish, { kind: 'wire_mesh', scale: 1.0, strength: 0.78 });
+  assert.deepEqual(docApps.find((a) => a.finish?.kind === 'wood_grain')?.finish, { kind: 'wood_grain', scale: 0.8, strength: 0.75, axis: [1, 0, 0] });
 
   const dsl = decompileStudioDocToBarocad(c1.doc);
   assert.match(dsl, /\bfinish=carbon_weave\b/);
@@ -10192,12 +10195,13 @@ box p_plain size=[20, 20, 10] at=[200, 0, 0] material=plain
   assert.match(dsl, /\bfinish=bead_blasted\b/);
   assert.match(dsl, /\bfinish=straight_knurl\b.*\bfinish_axis=x\b/);
   assert.match(dsl, /\bfinish=wire_mesh\b/);
+  assert.match(dsl, /\bfinish=wood_grain\b.*\bfinish_axis=x\b/);
   const c2 = compileBarocad(dsl);
   assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
   if (!c2.ok) return;
   assert.deepEqual(
     Object.values(c2.doc.render?.appearances ?? {}).map((a) => a.finish?.kind ?? 'none').sort(),
-    ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh'],
+    ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh', 'wood_grain'],
   );
   assert.deepEqual(
     Object.values(c2.doc.render?.appearances ?? {}).find((a) => a.finish?.kind === 'straight_knurl')?.finish?.axis,

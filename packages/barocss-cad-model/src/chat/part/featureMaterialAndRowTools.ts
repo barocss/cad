@@ -63,6 +63,7 @@ const DEFAULT_FINISH_SPEC: Readonly<Record<FinishKind, AppearanceFinish>> = {
   bead_blasted: { kind: 'bead_blasted', scale: 0.22, strength: 0.42 },
   straight_knurl: { kind: 'straight_knurl', scale: 0.95, strength: 0.78 },
   wire_mesh: { kind: 'wire_mesh', scale: 1.0, strength: 0.78 },
+  wood_grain: { kind: 'wood_grain', scale: 0.8, strength: 0.75 },
 };
 
 function resolveAppearancePreset(raw: string): (typeof APPEARANCES)[number] | undefined {

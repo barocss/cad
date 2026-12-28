@@ -274,6 +274,8 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
               roughness: body.roughness,
               opacity: body.opacity,
               ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: 0.08 } : {}),
+              ...(body.emissive > 0 ? { emissive: body.emissive } : {}),
+              ...(body.emissiveColor ? { emissiveColor: body.emissiveColor } : {}),
               ...(body.transmission > 0 ? { transmission: body.transmission } : {}),
               ...(body.ior !== undefined ? { ior: body.ior } : {}),
               ...(body.film > 0 ? { film: body.film } : {}),

@@ -35,7 +35,7 @@ fn closest(o: vec3f, d: vec3f, minT: f32) -> Hit {
 }
 `;
 const dataWGSL = /* wgsl */ `
-struct TraceMaterial { model: mat4x4f, color: vec4f, params: vec4f, finish: vec4f, finishAxis: vec4f, finishOrigin: vec4f, tex: vec4f, pbrMaps: vec4f, normalScale: vec4f }
+struct TraceMaterial { model: mat4x4f, color: vec4f, params: vec4f, finish: vec4f, finishAxis: vec4f, finishOrigin: vec4f, tex: vec4f, pbrMaps: vec4f, normalScale: vec4f, emissive: vec4f }
 struct Attribute { n0: vec4f, n1: vec4f, n2: vec4f, c0: vec4f, c1: vec4f, c2: vec4f, uv01: vec4f, uv2: vec4f }
 struct Light { position: vec4f, direction: vec4f, color: vec4f, cone: vec4f }
 struct Params {
@@ -398,8 +398,11 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let gFootprint = 2.0 * params.up.w / f32(params.size.y) * select(1.0, h.t, params.eye.w > 0.0);
       let gLayer = finishLayer(meshPoint(gw), gN, clamp(gRough, 0.04, 1.0), gFootprint);
       let gRawBase = baseAt(h).rgb;
+      let gEm = max(object.emissive.rgb, vec3f(0.0));
+      let gIsEm = object.emissive.w > 0.0 && any(gEm > vec3f(0.0));
       guide = vec4f(gLayer.n, h.t);
-      guideAlb = vec4f(sqrt(clamp(gRawBase * gLayer.albedoScale, vec3f(0.0), vec3f(1.0))), select(0.0, 1.0, object.finish.x > 0.5));
+      let gGuideRgb = select(gRawBase * gLayer.albedoScale, gEm, gIsEm);
+      guideAlb = vec4f(sqrt(clamp(gGuideRgb, vec3f(0.0), vec3f(1.0))), select(0.0, 1.0, object.finish.x > 0.5 || gIsEm));
     }
     guides[index] = guide;
     textureStore(guideAlbedoOut, vec2i(id.xy), guideAlb);
@@ -456,7 +459,13 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     var n = normalize(attr.n0.xyz * bary.x + attr.n1.xyz * bary.y + attr.n2.xyz * bary.z); if (dot(n, gn) < 0.0) { n = -n; }
     let rawBase = baseAt(h).rgb;
     if (object.params.w > 0.5) { radiance += throughput * rawBase; break; }
-    radiance += throughput * rawBase * object.params.z;
+    // Physical HDR emissive radiance accumulates on primary, reflected, and refracted hits (e.g. filaments inside glass).
+    let emRgb = clamp(max(object.emissive.rgb, vec3f(0.0)), vec3f(0.0), vec3f(64.0));
+    if (object.emissive.w > 0.0 && any(emRgb > vec3f(0.0))) {
+      radiance += throughput * emRgb;
+    } else if (object.params.z > 0.0) {
+      radiance += throughput * rawBase * object.params.z;
+    }
     let uv = attr.uv01.xy * bary.x + attr.uv01.zw * bary.y + attr.uv2.xy * bary.z;
     n = mappedNormal(h, n, uv);
     let mapFlags = u32(object.pbrMaps.w);

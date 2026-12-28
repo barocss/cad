@@ -20,16 +20,17 @@ test('progressive data map layers deduplicate by identity while colour and data 
   const scene = traceScene([mapped, mapped]);
   assert.deepEqual(scene.maps, [shared], 'colour layer numbering is independent');
   assert.deepEqual(scene.dataMaps, [shared, rough], 'one raw layer serves multiple data roles and meshes');
-  assert.equal(scene.materials.length, 96, 'two materials use the 48-float stride');
+  assert.equal(scene.materials.length, 104, 'two materials use the 52-float stride');
   assert.deepEqual([...scene.materials.slice(0, 40)], [...legacy.materials.slice(0, 40)], 'all prior material fields stay in place');
-  assert.deepEqual([...scene.materials.slice(40, 48)], [1, 2, 1, 51, -2, 0.5, 0, 0], 'normal flags occupy bits 0–1; rough bits 2–3; metal bits 4–5');
-  assert.deepEqual([...scene.materials.slice(88, 96)], [1, 2, 1, 51, -2, 0.5, 0, 0]);
+  assert.deepEqual([...scene.materials.slice(40, 48)], [1, 2, 1, 51, -2, 0.5, 0, 1.5], 'normal flags occupy bits 0–1; rough bits 2–3; metal bits 4–5');
+  assert.deepEqual([...scene.materials.slice(92, 100)], [1, 2, 1, 51, -2, 0.5, 0, 1.5]);
+  assert.deepEqual([...scene.materials.slice(48, 52)], [0, 0, 0, 0]);
   assert.equal(scene.attributes.length, 64, 'triangle attributes keep their 32-float stride');
   assert.deepEqual([scene.attributes[3], scene.attributes[35]], [0, 1], 'attribute material indices use the extended stride');
 });
 
 test('progressive material snapshots keep default and signed normal scales after source changes', () => {
-  assert.deepEqual([...traceScene([mesh({})]).materials.slice(40)], [0, 0, 0, 0, 1, 1, 0, 0]);
+  assert.deepEqual([...traceScene([mesh({})]).materials.slice(40, 48)], [0, 0, 0, 0, 1, 1, 0, 1.5]);
   const map = texture([255, 128, 255, 255]), scale = [-2, 0];
   const m = mesh({ normalMap: map, normalScale: scale });
   const scene = traceScene([m]), packed = [...scene.materials];

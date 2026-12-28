@@ -49,6 +49,7 @@ export type BarocadMaterialFinish =
   | 'bead_blasted'
   | 'straight_knurl'
   | 'wire_mesh'
+  | 'wood_grain'
   | 'cast'
   | 'sand-cast'
   | 'machined'
