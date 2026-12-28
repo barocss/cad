@@ -707,7 +707,9 @@ export function tryDecompileWave7cNode(
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.join !== undefined ? `join=${node.join}` : '',
     ].filter(Boolean);
-    lines.push(`${parts.join(' ')}${transformSuffix(rot, at)}${suffix}`);
+    const tSuffix = transformSuffix(rot, at);
+    lines.push(`${parts.join(' ')}${suffix}`);
+    if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
     return true;
   }
 
@@ -731,7 +733,9 @@ export function tryDecompileWave7cNode(
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.join !== undefined ? `join=${node.join}` : '',
     ].filter(Boolean);
-    lines.push(`${parts.join(' ')}${transformSuffix(rot, at)}${suffix}`);
+    const tSuffix = transformSuffix(rot, at);
+    lines.push(`${parts.join(' ')}${suffix}`);
+    if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
     return true;
   }
 
@@ -759,7 +763,9 @@ export function tryDecompileWave7cNode(
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.join !== undefined ? `join=${node.join}` : '',
     ].filter(Boolean);
-    lines.push(`${parts.join(' ')}${transformSuffix(rot, at)}${suffix}`);
+    const tSuffix = transformSuffix(rot, at);
+    lines.push(`${parts.join(' ')}${suffix}`);
+    if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
     return true;
   }
 

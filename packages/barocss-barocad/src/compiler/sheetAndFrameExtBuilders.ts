@@ -100,8 +100,13 @@ function parseSegmentList(raw: string | undefined, numPts: number, closed: boole
     }
     const pair = splitTopLevelCommas(item.slice(1, -1));
     if (pair.length !== 2) throw new Error(`${label} segments[${idx}] must have 2 indices`);
-    const a = Number(pair[0].trim());
-    const b = Number(pair[1].trim());
+    const rawA = pair[0].trim();
+    const rawB = pair[1].trim();
+    if (!rawA || !rawB) {
+      throw new Error(`Invalid ${label} segment [${pair[0]}, ${pair[1]}] for ${numPts} points`);
+    }
+    const a = Number(rawA);
+    const b = Number(rawB);
     if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || a >= numPts || b < 0 || b >= numPts || a === b) {
       throw new Error(`Invalid ${label} segment [${pair[0]}, ${pair[1]}] for ${numPts} points`);
     }
@@ -260,6 +265,9 @@ export function tryEmitSheetAndFrameExtStatement(
     const rawSegs = parseSegmentList(kv.segments, points.length, closed, 'tslot');
     const size = parseStrictPositiveLength(kv.size, env, 'tslot size');
     const cells = parseStrictIntInRange(kv.cells, env, 1, 1, 2, 'tslot cells') as 1 | 2;
+    if (cells === 2 && kv.open_slots !== undefined) {
+      throw new Error('tslot open_slots is only valid when cells=1 (2-cell profiles always open all 6 slots)');
+    }
     const openSlots = cells === 1 ? parseStrictIntInRange(kv.open_slots, env, 4, 0, 4, 'tslot open_slots') : 6;
     const opening = kv.opening !== undefined ? parseStrictPositiveLength(kv.opening, env, 'tslot opening') : size * 0.28;
     const lip = kv.lip !== undefined ? parseStrictPositiveLength(kv.lip, env, 'tslot lip') : size * 0.08;

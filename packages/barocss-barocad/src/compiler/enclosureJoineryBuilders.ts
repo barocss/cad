@@ -190,7 +190,7 @@ export function parseCenter2D(
     throw new Error(`Invalid ${label} "${raw}" (expected [u, v])`);
   }
   const parts = splitTopLevelCommas(trimmed.slice(1, -1));
-  if (parts.length !== 2 && parts.length !== 3) {
+  if (parts.length !== 2) {
     throw new Error(`${label} must have 2 coordinates [u, v], got "${raw}"`);
   }
   const u = evalLengthExpr(parts[0].trim(), env, `${label}[0]`);
@@ -502,7 +502,16 @@ export function tryEmitEnclosureJoineryStatement(
     if (!openingId) throw new Error('connector_body requires opening=<openingBodyId>');
     const openingRec = localBodies.get(openingId);
     if (!openingRec) throw new Error(`Unknown connector_opening "${openingId}" in connector_body`);
-    const openingNode = ctx.nodes[openingRec.nodeIdx];
+    let openingIdx = openingRec.nodeIdx;
+    while (openingIdx >= 0 && openingIdx < ctx.nodes.length) {
+      const cand = ctx.nodes[openingIdx];
+      if (cand?.kind === 'translate' || cand?.kind === 'rotate') {
+        openingIdx = cand.parent.node;
+      } else {
+        break;
+      }
+    }
+    const openingNode = ctx.nodes[openingIdx];
     if (!openingNode || openingNode.kind !== 'connector-opening') {
       throw new Error(`connector_body opening "${openingId}" must reference a connector_opening body`);
     }
@@ -510,7 +519,7 @@ export function tryEmitEnclosureJoineryStatement(
     if (!row?.body) {
       throw new Error(`connector_body requires opening "${openingId}" to define body_w/body_h/body_len`);
     }
-    const node: ModelNode = { kind: 'connector-body', opening: openingRec.nodeIdx };
+    const node: ModelNode = { kind: 'connector-body', opening: openingIdx };
     const rootIdx = emitProbeAndPush(ctx, node, 'connector_body');
     const finalIdx = ctx.applyTransforms(
       rootIdx,
@@ -740,6 +749,9 @@ export function tryEmitEnclosureJoineryStatement(
     const flip = parseBoolOpt(kv.flip, undefined, 'dogbone flip');
     let edges: string[] | undefined;
     let faces: string[] | undefined;
+    if (kv.faces !== undefined && (kv.edges !== undefined || kv.edge !== undefined)) {
+      throw new Error('dogbone: specify either faces= or edges=/edge=, not both');
+    }
     if (kv.faces !== undefined) {
       const slice = ctx.evaluateTargetSlice(target.nodeIdx);
       if (!slice.ok) throw new Error(`dogbone failed on "${targetId}": ${slice.errorMessage}`);

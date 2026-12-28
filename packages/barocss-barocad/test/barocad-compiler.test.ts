@@ -11297,4 +11297,70 @@ place enc as e at=[40, 0, 0]
   const vMulti = verifyBarocadScript(multiSrc, { strictBrep: true, checkRoundTrip: true });
   assert.equal(vMulti.ok, true, vMulti.errors.join('; '));
   assert.ok((vMulti.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Critic R2 regressions:
+  // A. frame_clamp / frame_lug / frame_splice trailing transform + placed part x2
+  const attachTransformSrc = `
+box plate size=[100, 60, 6] at=[0, 0, 3]
+frame_clamp cl on plate face=top center=[0, 0] style=u-strap tube_d=20 band_w=16 t=3 ear_len=14 bolt_d=5.5 join=false
+transform cl at=[0, 20, 10] rot=[0, 0, 30]
+box col size=[40, 40, 100] at=[150, 0, 50]
+frame_lug lg on col face=top center=[0, 0] style=single w=24 h=20 t=6 hole_d=10 join=false
+transform lg at=[0, 0, 12] rot=[0, 0, 45]
+box beam size=[200, 50, 50] at=[0, 120, 25]
+frame_splice sp on beam face=top center=[0, 0] len=120 w=44 t=6 chamfer=4 bolt_d=8.4 bolts_per_side=2 rows=2 seam_span=32 pitch=24 row_gauge=24 join=false
+transform sp at=[10, 0, 8] rot=[0, 0, 15]
+`.trim();
+  const cAttach = compileBarocad(attachTransformSrc);
+  assert.equal(cAttach.ok, true, cAttach.ok ? '' : cAttach.errors.join('; '));
+  if (cAttach.ok) {
+    const dsl = decompileStudioDocToBarocad(cAttach.doc);
+    assert.doesNotMatch(dsl, /^frame_(clamp|lug|splice)\b[^\n]*\brot=/m, `inline rot= leaked:\n${dsl}`);
+    assert.doesNotMatch(dsl, /^frame_(clamp|lug|splice)\b[^\n]*\bat=/m, `inline at= leaked:\n${dsl}`);
+    assert.match(dsl, /^transform cl\b/m);
+    assert.match(dsl, /^transform lg\b/m);
+    assert.match(dsl, /^transform sp\b/m);
+  }
+  const vAttach = verifyBarocadScript(attachTransformSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vAttach.ok, true, vAttach.errors.join('; '));
+  assert.equal(vAttach.bodyCount, 6);
+  assert.ok((vAttach.roundTripVolRelErr ?? Infinity) <= 1e-6, `attach rtErr=${vAttach.roundTripVolRelErr}`);
+
+  const placedFrameAttachSrc = `
+part clamp_kit:
+  box plate size=[100, 60, 6] at=[0, 0, 3]
+  frame_clamp cl on plate face=top center=[0, 0] style=u-strap tube_d=20 band_w=16 t=3 ear_len=14 bolt_d=5.5 join=false
+place clamp_kit as ck1 at=[0, 0, 0]
+place clamp_kit as ck2 at=[150, 0, 0] rot=[0, 0, 90]
+`.trim();
+  const vPlacedAttach = verifyBarocadScript(placedFrameAttachSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vPlacedAttach.ok, true, vPlacedAttach.errors.join('; '));
+  assert.equal(vPlacedAttach.bodyCount, 4);
+  assert.ok((vPlacedAttach.roundTripVolRelErr ?? Infinity) <= 1e-6, `placedAttach rtErr=${vPlacedAttach.roundTripVolRelErr}`);
+
+  // B. connector_opening + connector_body inside subassembly + mirror=yz, and after transform on opening
+  const connSubSrc = `
+part port_panel:
+  box p size=[40, 20, 10] at=[20, 10, 5]
+  connector_opening p row="usb_c_sub" shape=stadium w=8.34 h=2.56 depth=6.2 body_shape=stadium body_w=8.25 body_h=2.4 body_len=6.51 keepout_margin=1 keepout_depth=15 face=top at=[20, 10, 10]
+  connector_body plug opening=p
+subassembly io_bay:
+  place port_panel as left_io at=[0, 0, 0]
+place io_bay as bay_l at=[60, 0, 0] mirror=yz
+`.trim();
+  const vConnSub = verifyBarocadScript(connSubSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vConnSub.ok, true, vConnSub.errors.join('; '));
+  assert.equal(vConnSub.bodyCount, 4);
+  assert.ok((vConnSub.roundTripVolRelErr ?? Infinity) <= 1e-6, `connSub rtErr=${vConnSub.roundTripVolRelErr}`);
+
+  const connTransformedSrc = `
+box panel size=[40, 20, 10] at=[20, 10, 5]
+connector_opening panel row="usb_c_xf" shape=stadium w=8.34 h=2.56 depth=6.2 body_shape=stadium body_w=8.25 body_h=2.4 body_len=6.51 keepout_margin=1 keepout_depth=15 face=top at=[20, 10, 10]
+transform panel at=[15, 0, 0]
+connector_body plug opening=panel
+`.trim();
+  const vConnXf = verifyBarocadScript(connTransformedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vConnXf.ok, true, vConnXf.errors.join('; '));
+  assert.equal(vConnXf.bodyCount, 2);
+  assert.ok((vConnXf.roundTripVolRelErr ?? Infinity) <= 1e-6, `connXf rtErr=${vConnXf.roundTripVolRelErr}`);
 });

@@ -2279,6 +2279,10 @@ test('Wave 7C enclosure, joinery, sheet-metal, T-slot, and frame attachment vali
     ['box p size=[40,40,10]\nframe_clamp c on p style=v-band tube_d=20 band_w=12 t=3 ear_len=10', /Invalid frame_clamp style/],
     ['box p size=[40,40,10]\nframe_lug l on p style=double w=20 h=18 t=5 hole_d=8', /Invalid frame_lug style/],
     ['box p size=[40,40,10]\nframe_splice s on p len=80 w=30 t=5 bolt_d=6 rows=3', /rows must be in \[1, 2\]/],
+    ['box p size=[40,30,4]\ncable_grommet p bore=8 at=[1, 2, 3]', /must have 2 coordinates/],
+    ['tslot r path=[[0,0,0],[50,0,0]] segments=[[,1]] size=20', /Invalid tslot segment/],
+    ['tslot r path=[[0,0,0],[50,0,0]] size=20 cells=2 open_slots=99', /open_slots is only valid when cells=1/],
+    ['box p size=[40,30,6]\ndogbone p bit_d=4 faces=[top] edges=[e1]', /specify either faces= or edges=/],
   ];
   for (const [src, re] of refusals) {
     const res = compileBarocad(src);

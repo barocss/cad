@@ -95,11 +95,26 @@ function lookupKnownActualFacesForParent(
   allNodes: readonly ModelNode[],
   parentActualIdx: number,
   paramEnv: Readonly<Record<string, number>>,
+  docBearings?: StudioDoc['bearings'],
+  docDrives?: StudioDoc['drives'],
+  docOrings?: StudioDoc['orings'],
+  docRings?: StudioDoc['rings'],
+  docConnectors?: StudioDoc['connectors'],
 ): ReadonlySet<string> | undefined {
   if (parentActualIdx < 0 || parentActualIdx >= allNodes.length) return undefined;
   const parentSorted = collectUpstreamIndicesInNodes(allNodes, parentActualIdx);
   if (parentSorted.length === 0) return undefined;
-  const parentSpec = buildCanonicalSubgraph(allNodes, parentSorted, paramEnv, true);
+  const parentSpec = buildCanonicalSubgraph(
+    allNodes,
+    parentSorted,
+    paramEnv,
+    true,
+    docBearings,
+    docDrives,
+    docOrings,
+    docRings,
+    docConnectors,
+  );
   const cached = COMPONENT_EVAL_LRU.get(parentSpec.cacheKey);
   if (!cached?.canonicalFaceNames || cached.canonicalFaceNames.size === 0) return undefined;
   const actualFaces = new Set<string>();
@@ -213,7 +228,7 @@ function buildCanonicalSubgraph(
     const origNode = allNodes[oldIdx];
     const knownParentFaces =
       origNode.kind === 'fillet' || origNode.kind === 'chamfer' || origNode.kind === 'offset-surface'
-        ? lookupKnownActualFacesForParent(allNodes, origNode.parent.node, paramEnv)
+        ? lookupKnownActualFacesForParent(allNodes, origNode.parent.node, paramEnv, docBearings, docDrives, docOrings, docRings, docConnectors)
         : undefined;
     const remapped = renameNodePersistentRefs(
       remapNodeRefs(origNode, oldToNew),
