@@ -137,7 +137,9 @@ export function renameNodePersistentRefs(
     node.kind === 'sheet-lance-tab' ||
     node.kind === 'sheet-bridge-lance' ||
     node.kind === 'sheet-perforate' ||
-    node.kind === 'split-face'
+    node.kind === 'split-face' ||
+    node.kind === 'face-knurl' ||
+    node.kind === 'face-thread'
   ) {
     return { ...node, face: renamePersistentName(node.face, idMap, knownSourceFaces) };
   }
@@ -155,8 +157,57 @@ export function renameNodePersistentRefs(
       faces: [renamePersistentName(node.faces[0], idMap, knownSourceFaces)] as [string],
     };
   }
-  if (node.kind === 'project-curve') {
-    return { ...node, faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
+  if (node.kind === 'project-curve' || node.kind === 'surface-emboss') {
+    const sigs = renameSigsMap((node as { sigs?: Record<string, unknown> }).sigs, idMap, knownSourceFaces);
+    return {
+      ...node,
+      faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)),
+      ...(sigs ? { sigs } : {}),
+    } as ModelNode;
+  }
+  if (node.kind === 'offset-plane' && node.source.kind === 'face') {
+    return { ...node, source: { ...node.source, faces: node.source.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) } };
+  }
+  if (node.kind === 'tangent-plane') {
+    return {
+      ...node,
+      source: { ...node.source, faces: node.source.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) },
+      ...(node.parallelPlane?.kind === 'face'
+        ? { parallelPlane: { ...node.parallelPlane, faces: node.parallelPlane.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) } }
+        : {}),
+    };
+  }
+  if (node.kind === 'plane-along-path' && node.source.kind === 'edge') {
+    return { ...node, source: { ...node.source, edge: renamePersistentName(node.source.edge, idMap, knownSourceFaces) } };
+  }
+  if (node.kind === 'plane-at-angle') {
+    return {
+      ...node,
+      ...(node.axis.kind === 'edge' ? { axis: { ...node.axis, edge: renamePersistentName(node.axis.edge, idMap, knownSourceFaces) } } : {}),
+      ...(node.referencePlane?.kind === 'face'
+        ? { referencePlane: { ...node.referencePlane, faces: node.referencePlane.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) } }
+        : {}),
+    };
+  }
+  if (node.kind === 'three-point-plane') {
+    return {
+      ...node,
+      points: node.points.map((pt) => {
+        if (pt.kind === 'vertex') return { ...pt, vertex: renamePersistentName(pt.vertex, idMap, knownSourceFaces) };
+        if (pt.kind === 'edge-end') return { ...pt, edge: renamePersistentName(pt.edge, idMap, knownSourceFaces) };
+        return pt;
+      }) as typeof node.points,
+    };
+  }
+  if (node.kind === 'curve-body-pattern' && typeof node.path === 'object' && node.path !== null && 'body' in node.path) {
+    return {
+      ...node,
+      path: {
+        ...node.path,
+        edges: node.path.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)),
+        ...(node.path.face ? { face: renamePersistentName(node.path.face, idMap, knownSourceFaces) } : {}),
+      },
+    };
   }
   if (node.kind === 'sheet-flange' || node.kind === 'sheet-hem' || node.kind === 'sheet-corner-relief' || node.kind === 'sheet-jog') {
     return { ...node, edges: [renamePersistentName(node.edges[0], idMap, knownSourceFaces)] };
@@ -267,6 +318,37 @@ export function collectSurfaceNodeRefs(obj: Record<string, unknown>, out: number
       }
     }
   }
+  if (typeof obj.planeRef === 'number') out.push(obj.planeRef);
+  if (Array.isArray(obj.sketches)) {
+    for (const sk of obj.sketches) if (typeof sk === 'number') out.push(sk);
+  }
+  for (const subField of ['source', 'path', 'axis', 'referencePlane', 'parallelPlane', 'referencePoint'] as const) {
+    const sub = obj[subField];
+    if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
+    const rec = sub as Record<string, unknown>;
+    if (typeof rec.node === 'number') out.push(rec.node);
+    for (const refKey of ['parent', 'body'] as const) {
+      const refObj = rec[refKey];
+      if (refObj && typeof refObj === 'object' && typeof (refObj as { node?: unknown }).node === 'number') {
+        out.push((refObj as { node: number }).node);
+      }
+    }
+    for (const idxKey of ['sketch', 'skeleton', 'planeRef'] as const) {
+      if (typeof rec[idxKey] === 'number') out.push(rec[idxKey] as number);
+    }
+  }
+  if (Array.isArray(obj.points)) {
+    for (const pt of obj.points) {
+      if (!pt || typeof pt !== 'object') continue;
+      const rec = pt as Record<string, unknown>;
+      const pRef = rec.parent;
+      if (pRef && typeof pRef === 'object' && typeof (pRef as { node?: unknown }).node === 'number') {
+        out.push((pRef as { node: number }).node);
+      }
+      if (typeof rec.sketch === 'number') out.push(rec.sketch);
+      if (typeof rec.skeleton === 'number') out.push(rec.skeleton);
+    }
+  }
 }
 
 export function remapSurfaceNodeRefs(clone: Record<string, unknown>, mapIdx: (idx: number) => number): void {
@@ -330,6 +412,49 @@ export function remapSurfaceNodeRefs(clone: Record<string, unknown>, mapIdx: (id
           : item;
       });
     }
+  }
+  if (typeof clone.planeRef === 'number') clone.planeRef = mapIdx(clone.planeRef);
+  if (Array.isArray(clone.sketches)) {
+    clone.sketches = clone.sketches.map((sk) => (typeof sk === 'number' ? mapIdx(sk) : sk));
+  }
+  for (const subField of ['source', 'path', 'axis', 'referencePlane', 'parallelPlane', 'referencePoint'] as const) {
+    const sub = clone[subField];
+    if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
+    const rec = { ...(sub as Record<string, unknown>) };
+    let changed = false;
+    if (typeof rec.node === 'number') {
+      rec.node = mapIdx(rec.node);
+      changed = true;
+    }
+    for (const refKey of ['parent', 'body'] as const) {
+      const refObj = rec[refKey];
+      if (refObj && typeof refObj === 'object' && typeof (refObj as { node?: unknown }).node === 'number') {
+        rec[refKey] = { ...(refObj as Record<string, unknown>), node: mapIdx((refObj as { node: number }).node) };
+        changed = true;
+      }
+    }
+    for (const idxKey of ['sketch', 'skeleton', 'planeRef'] as const) {
+      if (typeof rec[idxKey] === 'number') {
+        rec[idxKey] = mapIdx(rec[idxKey] as number);
+        changed = true;
+      }
+    }
+    if (changed) clone[subField] = rec;
+  }
+  if (Array.isArray(clone.points)) {
+    clone.points = clone.points.map((pt) => {
+      if (!pt || typeof pt !== 'object') return pt;
+      const rec = { ...(pt as Record<string, unknown>) };
+      let changed = false;
+      const pRef = rec.parent;
+      if (pRef && typeof pRef === 'object' && typeof (pRef as { node?: unknown }).node === 'number') {
+        rec.parent = { ...(pRef as Record<string, unknown>), node: mapIdx((pRef as { node: number }).node) };
+        changed = true;
+      }
+      if (typeof rec.sketch === 'number') { rec.sketch = mapIdx(rec.sketch); changed = true; }
+      if (typeof rec.skeleton === 'number') { rec.skeleton = mapIdx(rec.skeleton); changed = true; }
+      return changed ? rec : pt;
+    });
   }
 }
 

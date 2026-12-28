@@ -73,7 +73,7 @@ function isBodyRefObj(v: unknown): v is { node: number; side: string } {
 }
 
 const INDEX_FIELDS = new Set([
-  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'shaft', 'housing', 'hub', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode',
+  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'shaft', 'housing', 'hub', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode', 'planeRef',
 ]);
 
 const TOPOLOGY_REF_FIELDS = new Set([
@@ -115,6 +115,27 @@ function collectNodeDeps(node: ModelNode, out: Set<number>): void {
     } else if (k === 'wheels' && Array.isArray(v)) {
       for (const item of v) {
         if (typeof item === 'number') out.add(item);
+      }
+    } else if (k === 'sketches' && Array.isArray(v)) {
+      for (const item of v) {
+        if (typeof item === 'number') out.add(item);
+      }
+    } else if ((k === 'source' || k === 'path' || k === 'axis' || k === 'referencePlane' || k === 'parallelPlane' || k === 'referencePoint') && v && typeof v === 'object' && !Array.isArray(v)) {
+      const sub = v as Record<string, unknown>;
+      for (const refKey of ['parent', 'body'] as const) {
+        if (isBodyRefObj(sub[refKey])) out.add((sub[refKey] as { node: number }).node);
+      }
+      for (const idxKey of ['sketch', 'skeleton', 'planeRef'] as const) {
+        if (typeof sub[idxKey] === 'number') out.add(sub[idxKey] as number);
+      }
+    } else if (k === 'points' && Array.isArray(v)) {
+      for (const item of v) {
+        if (item && typeof item === 'object') {
+          const sub = item as Record<string, unknown>;
+          if (isBodyRefObj(sub.parent)) out.add(sub.parent.node);
+          if (typeof sub.sketch === 'number') out.add(sub.sketch);
+          if (typeof sub.skeleton === 'number') out.add(sub.skeleton);
+        }
       }
     } else if ((k === 'targets' || k === 'tools' || k === 'sides') && Array.isArray(v)) {
       for (const item of v) {
@@ -185,6 +206,46 @@ function remapNodeIndices(node: ModelNode, map: ReadonlyMap<number, number>, new
         if (typeof item === 'number') {
           const m = map.get(item);
           if (m !== undefined) v[idx] = m;
+        }
+      }
+    } else if (k === 'sketches' && Array.isArray(v)) {
+      for (let idx = 0; idx < v.length; idx++) {
+        const item = v[idx];
+        if (typeof item === 'number') {
+          const m = map.get(item);
+          if (m !== undefined) v[idx] = m;
+        }
+      }
+    } else if ((k === 'source' || k === 'path' || k === 'axis' || k === 'referencePlane' || k === 'parallelPlane' || k === 'referencePoint') && v && typeof v === 'object' && !Array.isArray(v)) {
+      const sub = v as Record<string, unknown>;
+      for (const refKey of ['parent', 'body'] as const) {
+        if (isBodyRefObj(sub[refKey])) {
+          const m = map.get((sub[refKey] as { node: number }).node);
+          if (m !== undefined) (sub[refKey] as { node: number }).node = m;
+        }
+      }
+      for (const idxKey of ['sketch', 'skeleton', 'planeRef'] as const) {
+        if (typeof sub[idxKey] === 'number') {
+          const m = map.get(sub[idxKey] as number);
+          if (m !== undefined) sub[idxKey] = m;
+        }
+      }
+    } else if (k === 'points' && Array.isArray(v)) {
+      for (const item of v) {
+        if (item && typeof item === 'object') {
+          const sub = item as Record<string, unknown>;
+          if (isBodyRefObj(sub.parent)) {
+            const m = map.get(sub.parent.node);
+            if (m !== undefined) sub.parent.node = m;
+          }
+          if (typeof sub.sketch === 'number') {
+            const m = map.get(sub.sketch);
+            if (m !== undefined) sub.sketch = m;
+          }
+          if (typeof sub.skeleton === 'number') {
+            const m = map.get(sub.skeleton);
+            if (m !== undefined) sub.skeleton = m;
+          }
         }
       }
     } else if ((k === 'targets' || k === 'tools' || k === 'sides') && Array.isArray(v)) {
