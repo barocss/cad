@@ -150,7 +150,7 @@ export const bodyKeyOf = (outputId: string, nodes?: readonly ModelNode[]) => {
   // (An assembly cut's difference is the body it cuts: the key that body has, engine/ids.ts.)
   if (nodes && m[2] === undefined && isAssemblyCut(nodes[i])) return bodyKeyFor(nodes, i);
   const originKind = nodes && i >= 0 ? nodes[unwrapSolidTransformNodeIndex(nodes, i)]?.kind : nodes?.[i]?.kind;
-  if (m[2] !== undefined && (originKind === 'import' || originKind === 'separate' || originKind === 'unstitch-surface' || originKind === 'mesh' || originKind === 'frame' || originKind === 'linear-pattern' || originKind === 'curve-body-pattern' || originKind === 'tab-and-slot' || originKind === 'finger-joint')) return `b${k}_part${m[2]}`;
+  if (m[2] !== undefined && (originKind === 'import' || originKind === 'separate' || originKind === 'unstitch-surface' || originKind === 'mesh' || originKind === 'frame' || originKind === 'linear-pattern' || originKind === 'circular-pattern' || originKind === 'curve-body-pattern' || originKind === 'tab-and-slot' || originKind === 'finger-joint')) return `b${k}_part${m[2]}`;
   return m[2] === undefined ? `b${k}` : `b${k}_${m[2] === '0' ? 'negative' : 'positive'}`;
 };
 

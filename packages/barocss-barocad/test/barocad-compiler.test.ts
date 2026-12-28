@@ -11926,3 +11926,163 @@ test('#5733 and #5721: separate pattern mirror preserves all bodies/appearances 
     }
   }
 });
+
+test('Engine Deepening Track C (C1-C5): cable_grommet centroid default, chamfered face=curved, circular separate+mirror, rotated flex_pipe sag, and gear axis=x|y|z', () => {
+  const maxBboxDiff = (src: string): number => {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+    if (!c1.ok) return Infinity;
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dsl);
+    assert.equal(c2.ok, true, c2.ok ? '' : `${c2.errors.join('; ')}\n---\n${dsl}`);
+    if (!c2.ok) return Infinity;
+    const sortBodies = (bs: typeof c1.evalResult.bodies) =>
+      [...bs].sort((a, b) =>
+        a.mesh.bounds.min[0] - b.mesh.bounds.min[0]
+        || a.mesh.bounds.min[1] - b.mesh.bounds.min[1]
+        || a.mesh.bounds.min[2] - b.mesh.bounds.min[2]
+        || (a.volume ?? 0) - (b.volume ?? 0));
+    const b1s = sortBodies(c1.evalResult.bodies);
+    const b2s = sortBodies(c2.evalResult.bodies);
+    assert.equal(b1s.length, b2s.length, `body count mismatch on round-trip:\n${dsl}`);
+    let worst = 0;
+    for (let k = 0; k < b1s.length; k++) {
+      for (let a = 0; a < 3; a++) {
+        worst = Math.max(
+          worst,
+          Math.abs(b1s[k].mesh.bounds.min[a] - b2s[k].mesh.bounds.min[a]),
+          Math.abs(b1s[k].mesh.bounds.max[a] - b2s[k].mesh.bounds.max[a]),
+        );
+      }
+    }
+    return worst;
+  };
+
+  // C1: cable_grommet defaults at= to faceInfo.centroid on offset boxes (right, top, front)
+  for (const [label, src] of [
+    [
+      'offset_right_shelled',
+      'box tbox size=[28, 40, 38] at=[48, 76, 0]\nshell tbox t=3.2 open=front\ncable_grommet tbox face=right style=round bore=10 flange_d=18 flange_depth=2.5 collar_h=4 collar_wall=2.2',
+    ],
+    [
+      'offset_top_shelled',
+      'box tbox size=[40, 32, 24] at=[60, -45, 30]\nshell tbox t=3 open=bottom\ncable_grommet tbox face=top style=round bore=8 collar_h=3 collar_wall=2',
+    ],
+    [
+      'offset_front_depth',
+      'box tbox size=[24, 36, 32] at=[-35, 50, 20]\ncable_grommet tbox face=front style=round bore=8 depth=3 collar_h=3 collar_wall=2',
+    ],
+  ] as const) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `C1 ${label}: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6, `C1 ${label} rtErr=${v.roundTripVolRelErr}`);
+    const bbErr = maxBboxDiff(src);
+    assert.ok(bbErr <= 1e-5, `C1 ${label} bbErr=${bbErr}`);
+  }
+
+  // C2: face_thread & face_knurl accept face=curved after chamfer edges=all (and refuse genuinely equal dual cylinders)
+  for (const [label, src] of [
+    [
+      'thread_after_chamfer_z',
+      'cylinder shaft r=9.5 h=24 at=[0,0,12]\nchamfer shaft d=0.8 edges=all\nface_thread shaft face=curved mode=modeled pitch=1.5 d=19 len=14 relief=1.5',
+    ],
+    [
+      'knurl_after_chamfer_y',
+      'cylinder knob r=22 h=16 axis=y at=[0,20,40]\nchamfer knob d=1.2 edges=all\nface_knurl knob face=curved pattern=diamond mode=cut count=32 depth=0.45',
+    ],
+  ] as const) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `C2 ${label}: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6, `C2 ${label} rtErr=${v.roundTripVolRelErr}`);
+    const bbErr = maxBboxDiff(src);
+    assert.ok(bbErr <= 1e-5, `C2 ${label} bbErr=${bbErr}`);
+  }
+  const ambigRes = compileBarocad([
+    'cylinder c1 r=10 h=10 at=[0, 0, 5]',
+    'cylinder neck r=6 h=6 at=[0, 0, 11.5]',
+    'cylinder c2 r=10 h=10 at=[0, 0, 18]',
+    'union c1 neck',
+    'union c1 c2',
+    'face_knurl c1 face=curved pattern=straight count=16 depth=0.4',
+  ].join('\n'));
+  assert.equal(ambigRes.ok, false, 'C2 ambiguous equal curved cylinders must still refuse');
+
+  // C3: pattern circular separate=true + mirror (keep=true and keep=false) with exact doc.bodies metadata
+  const circSepSrc = [
+    'box lug size=[8, 6, 10] at=[24, 0, 5]',
+    'pattern lugs from lug circular count=4 axis=z angle=360 center=[0, 0, 0] separate=true',
+  ].join('\n');
+  const circSepV = verifyBarocadScript(circSepSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(circSepV.ok, true, `C3 circSep: ${circSepV.errors.join('; ')}`);
+  assert.equal(circSepV.bodyCount, 4, 'C3 circSep bodyCount');
+  assert.ok((circSepV.roundTripVolRelErr ?? 1) <= 1e-6, `C3 circSep rtErr=${circSepV.roundTripVolRelErr}`);
+  assert.ok(maxBboxDiff(circSepSrc) <= 1e-5, 'C3 circSep bbErr');
+
+  for (const [label, keepFlag, expBodies] of [
+    ['circ_sep_mirror_keep_true', '', 8],
+    ['circ_sep_mirror_keep_false', ' keep=false', 4],
+  ] as const) {
+    const src = [
+      'box lug size=[8, 6, 10] at=[24, 15, 5]',
+      'pattern lugs from lug circular count=4 axis=z angle=360 center=[0, 15, 0] separate=true',
+      `mirror mlugs from lugs across xz${keepFlag}`,
+    ].join('\n');
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, c1.ok ? '' : `C3 ${label}: ${c1.errors.join('; ')}`);
+    if (c1.ok) {
+      assert.equal(Object.keys(c1.doc.bodies ?? {}).length, expBodies, `C3 ${label} doc.bodies1`);
+      const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+      assert.equal(v.ok, true, `C3 ${label}: ${v.errors.join('; ')}`);
+      assert.equal(v.bodyCount, expBodies, `C3 ${label} bodyCount`);
+      assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6, `C3 ${label} rtErr=${v.roundTripVolRelErr}`);
+      const dsl = decompileStudioDocToBarocad(c1.doc);
+      assert.match(dsl, /separate=true/, `C3 ${label} decompile preserves separate=true:\n${dsl}`);
+      assert.ok(maxBboxDiff(src) <= 1e-5, `C3 ${label} bbErr`);
+    }
+  }
+
+  // C4: flex_pipe with sag=4 inside rotated subassembly (rot=[10, 20, 30]) preserves world bbox <= 1e-5 mm
+  const rotFlexSrc = [
+    'part harness:',
+    '  flex_pipe hose from=[0,0,0] to=[60,0,0] r=2.5 wall=0.6 length=85 sag=4',
+    'subassembly mod:',
+    '  place harness as h1',
+    'place mod as m1 at=[10, 20, 30] rot=[10, 20, 30]',
+  ].join('\n');
+  const flexV = verifyBarocadScript(rotFlexSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(flexV.ok, true, `C4 rotFlex: ${flexV.errors.join('; ')}`);
+  assert.ok((flexV.roundTripVolRelErr ?? 1) <= 1e-6, `C4 rotFlex rtErr=${flexV.roundTripVolRelErr}`);
+  const flexBbErr = maxBboxDiff(rotFlexSrc);
+  assert.ok(flexBbErr <= 1e-5, `C4 rotFlex bbErr=${flexBbErr} (expected <= 1e-5 mm)`);
+
+  // C5: gear axis=x|y|z parity (external + internal) and clean decompilation
+  for (const [axis, expRot] of [
+    ['x', '[0, 90, 0]'],
+    ['y', '[-90, 0, 0]'],
+  ] as const) {
+    const axisSrc = `gear g teeth=12 module=2 h=10 bore=6 axis=${axis} at=[10, 20, 30]`;
+    const rotSrc = `gear g teeth=12 module=2 h=10 bore=6 rot=${expRot} at=[10, 20, 30]`;
+    const ca = compileBarocad(axisSrc);
+    const cr = compileBarocad(rotSrc);
+    assert.equal(ca.ok, true, ca.ok ? '' : `C5 axis=${axis}: ${ca.errors.join('; ')}`);
+    assert.equal(cr.ok, true, cr.ok ? '' : `C5 rot=${expRot}: ${cr.errors.join('; ')}`);
+    if (ca.ok && cr.ok) {
+      const va = ca.evalResult.bodies[0].volume ?? 0;
+      const vr = cr.evalResult.bodies[0].volume ?? 0;
+      assert.ok(Math.abs(va - vr) <= 1e-6, `C5 axis=${axis} volume mismatch: ${va} vs ${vr}`);
+      const dsl = decompileStudioDocToBarocad(ca.doc);
+      assert.match(dsl, new RegExp(`axis=${axis}\\b`), `C5 decompile should emit axis=${axis}:\n${dsl}`);
+    }
+    const v = verifyBarocadScript(axisSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `C5 axis=${axis}: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6, `C5 axis=${axis} rtErr=${v.roundTripVolRelErr}`);
+    assert.ok(maxBboxDiff(axisSrc) <= 1e-5, `C5 axis=${axis} bbErr`);
+  }
+  const intGearY = 'gear ring teeth=36 module=2 h=12 internal=true rim=5 axis=y at=[0, -14, 80]';
+  const intV = verifyBarocadScript(intGearY, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(intV.ok, true, `C5 internal axis=y: ${intV.errors.join('; ')}`);
+  assert.ok((intV.roundTripVolRelErr ?? 1) <= 1e-6, `C5 internal axis=y rtErr=${intV.roundTripVolRelErr}`);
+  assert.ok(maxBboxDiff(intGearY) <= 1e-5, 'C5 internal axis=y bbErr');
+  assert.equal(compileBarocad('gear bad teeth=12 module=2 h=10 axis=w').ok, false, 'C5 invalid gear axis must refuse');
+  assert.equal(compileBarocad('rack bad teeth=10 module=2 h=10 axis=y').ok, false, 'C5 rack must reject unsupported axis');
+});

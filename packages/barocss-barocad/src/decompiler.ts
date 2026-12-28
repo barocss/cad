@@ -315,8 +315,14 @@ export function decompileStudioDocToBarocad(
           const phaseArg = Math.abs(internalGear.phaseDeg) > 1e-4
             ? ` phase=${fmtNum(internalGear.phaseDeg)}`
             : '';
+          const axisArg = Math.abs(rot[0] + 90) < 1e-6 && Math.abs(rot[1]) < 1e-6 && Math.abs(rot[2]) < 1e-6
+            ? ' axis=y'
+            : Math.abs(rot[0]) < 1e-6 && Math.abs(rot[1] - 90) < 1e-6 && Math.abs(rot[2]) < 1e-6
+              ? ' axis=x'
+              : '';
+          const tfArg = axisArg ? transformSuffix([0, 0, 0], finalAt) : transformSuffix(rot, finalAt);
           lines.push(
-            `gear ${id} teeth=${internalGear.teeth} module=${fmtNum(internalGear.mod)} h=${fmtNum(height)} internal=true${rimArg}${paArg}${phaseArg}${transformSuffix(rot, finalAt)}${suffix}`,
+            `gear ${id} teeth=${internalGear.teeth} module=${fmtNum(internalGear.mod)} h=${fmtNum(height)} internal=true${rimArg}${paArg}${phaseArg}${axisArg}${tfArg}${suffix}`,
           );
           continue;
         }
@@ -340,8 +346,14 @@ export function decompileStudioDocToBarocad(
           const phaseArg = Math.abs(gear.phaseDeg) > 1e-4
             ? ` phase=${fmtNum(gear.phaseDeg)}`
             : '';
+          const axisArg = Math.abs(rot[0] + 90) < 1e-6 && Math.abs(rot[1]) < 1e-6 && Math.abs(rot[2]) < 1e-6
+            ? ' axis=y'
+            : Math.abs(rot[0]) < 1e-6 && Math.abs(rot[1] - 90) < 1e-6 && Math.abs(rot[2]) < 1e-6
+              ? ' axis=x'
+              : '';
+          const tfArg = axisArg ? transformSuffix([0, 0, 0], finalAt) : transformSuffix(rot, finalAt);
           lines.push(
-            `gear ${id} teeth=${gear.teeth} module=${fmtNum(gear.mod)} h=${fmtNum(height)}${boreArg}${paArg}${phaseArg}${transformSuffix(rot, finalAt)}${suffix}`,
+            `gear ${id} teeth=${gear.teeth} module=${fmtNum(gear.mod)} h=${fmtNum(height)}${boreArg}${paArg}${phaseArg}${axisArg}${tfArg}${suffix}`,
           );
           continue;
         }
@@ -936,8 +948,9 @@ export function decompileStudioDocToBarocad(
       const centerArg = node.pivot
         ? ` center=${fmtVec3([numDim(node.pivot[0], params), numDim(node.pivot[1], params), numDim(node.pivot[2], params)])}`
         : '';
+      const sepArg = node.result === 'separate' ? ' separate=true' : '';
       lines.push(
-        `pattern ${id} from ${parentId} circular count=${node.count} axis=${axis} angle=${fmtNum(span)}${centerArg}${transformSuffix(rot, at)}${suffix}`,
+        `pattern ${id} from ${parentId} circular count=${node.count} axis=${axis} angle=${fmtNum(span)}${centerArg}${sepArg}${transformSuffix(rot, at)}${suffix}`,
       );
       continue;
     }

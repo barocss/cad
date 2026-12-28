@@ -589,7 +589,7 @@ export function createDecompileTransformContext(
 
   const isSeparatePatternAt = (idx: number): boolean => {
     const origin = unwrapOriginNode(idx);
-    return Boolean(origin && (origin.kind === 'linear-pattern' || origin.kind === 'curve-body-pattern') && origin.result === 'separate');
+    return Boolean(origin && (origin.kind === 'linear-pattern' || origin.kind === 'circular-pattern' || origin.kind === 'curve-body-pattern') && origin.result === 'separate');
   };
 
   const appearanceSuffixFor = (terminalIdx: number, side: 'solid' | 'negative' | 'positive' | `part${number}` = 'solid'): string => {
@@ -673,7 +673,7 @@ export function createDecompileTransformContext(
   const mirroredCloneOrigin = new Map<number, number>();
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    if (!n || (n.kind !== 'linear-pattern' && n.kind !== 'curve-body-pattern') || n.result !== 'separate') continue;
+    if (!n || (n.kind !== 'linear-pattern' && n.kind !== 'circular-pattern' && n.kind !== 'curve-body-pattern') || n.result !== 'separate') continue;
     const isLive = Boolean(doc.bodies?.[bodyKey({ node: peekTransformChain(i).terminalIdx, side: 'part0' }, nodes)]);
     if (isLive) continue;
     const cons = consumers.get(i) ?? [];
@@ -685,6 +685,11 @@ export function createDecompileTransformContext(
         return cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
           cand.axis === n.axis && cand.spacing === n.spacing && cand.count === n.count &&
           JSON.stringify(cand.direction ?? null) === JSON.stringify(n.direction ?? null);
+      }
+      if (n.kind === 'circular-pattern' && cand.kind === 'circular-pattern') {
+        return cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
+          cand.axis === n.axis && cand.angle === n.angle && cand.count === n.count &&
+          cand.span === n.span && JSON.stringify(cand.pivot ?? null) === JSON.stringify(n.pivot ?? null);
       }
       if (n.kind === 'curve-body-pattern' && cand.kind === 'curve-body-pattern') {
         return cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
@@ -758,9 +763,9 @@ export function tryFoldMirroredMultiBody(
   if (!sideMatch || node.keep !== false || typeof node.plane !== 'string') return false;
   if (sideMatch[1] !== '0') return tf.folded.has(nodeIdx);
   const parentNode = nodes[node.parent.node];
-  if (!parentNode || (parentNode.kind !== 'linear-pattern' && parentNode.kind !== 'curve-body-pattern') || parentNode.result !== 'separate') return false;
+  if (!parentNode || (parentNode.kind !== 'linear-pattern' && parentNode.kind !== 'circular-pattern' && parentNode.kind !== 'curve-body-pattern') || parentNode.result !== 'separate') return false;
   let expectedCount: number;
-  if (parentNode.kind === 'linear-pattern') {
+  if (parentNode.kind === 'linear-pattern' || parentNode.kind === 'circular-pattern') {
     expectedCount = parentNode.count;
   } else if (parentNode.spacingMode === 'count' && typeof parentNode.count === 'number') {
     expectedCount = parentNode.count;

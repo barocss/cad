@@ -1420,7 +1420,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'curve-feature-pattern'; parent: BodyRef; source?: BodyRef; path: CurveFeaturePatternPath; spacing: Dim; count: number }
   | CurveBodyPatternNode
   | { kind: 'rectangular-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number; axis2: Axis; spacing2: Dim; count2: number }
-  | { kind: 'circular-pattern'; parent: BodyRef; axis: Axis; axisVector?: [number, number, number]; angle: number; count: number; pivot?: [Dim, Dim, Dim]; span?: number }
+  | { kind: 'circular-pattern'; parent: BodyRef; axis: Axis; axisVector?: [number, number, number]; angle: number; count: number; pivot?: [Dim, Dim, Dim]; span?: number; result?: 'one' | 'separate' }
   | { kind: 'union'; left: BodyRef; right: BodyRef; made?: Made; bossPattern?: true }
   | { kind: 'intersect'; left: BodyRef; right: BodyRef; keepTool?: boolean }
   | {

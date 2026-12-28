@@ -255,7 +255,7 @@ function separatePatternPartCount(nodes: readonly ModelNode[], index: number, se
   const node = nodes[index];
   if (!node) return 1;
   seen.add(index);
-  if (node.kind === 'linear-pattern' && node.result === 'separate') {
+  if ((node.kind === 'linear-pattern' || node.kind === 'circular-pattern') && node.result === 'separate') {
     if (!Number.isInteger(node.count) || node.count < 1) return 1;
     const base = node.parent.side === 'solid' ? separatePatternPartCount(nodes, node.parent.node, seen) : 1;
     return base * node.count;
@@ -362,6 +362,7 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
         }
         break;
       case 'linear-pattern':
+      case 'circular-pattern':
         if (origin.result === 'separate') {
           const total = separatePatternPartCount(nodes, originIdx);
           if (total > 1) {

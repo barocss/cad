@@ -305,8 +305,14 @@ export function tryEmitGearOrRackStatement(
       explicitPhase,
       localPhaseDeg,
     });
+    const axisRaw = kv.axis !== undefined ? kv.axis.replace(/^["']|["']$/g, '').trim().toLowerCase() : 'z';
+    if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
+      throw new Error(`Invalid gear axis "${kv.axis}" (expected x | y | z)`);
+    }
+    const axisRot: [number, number, number] = axisRaw === 'x' ? [0, 90, 0] : axisRaw === 'y' ? [-90, 0, 0] : [0, 0, 0];
+    const afterAxis = axisRaw === 'z' ? extIdx : ctx.applyTransforms(extIdx, axisRot, [0, 0, 0]);
     const finalIdx = ctx.applyTransforms(
-      extIdx,
+      afterAxis,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'gear rot'),
       parseVec3(kv.at, env, [0, 0, 0], 'length', 'gear at'),
     );
