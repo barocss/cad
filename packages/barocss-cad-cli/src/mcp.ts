@@ -286,7 +286,7 @@ function readCliPackageVersion(): string {
       // Try next candidate path.
     }
   }
-  return '0.5.137';
+  return '0.5.138';
 }
 
 const CLI_PACKAGE_VERSION = readCliPackageVersion();
