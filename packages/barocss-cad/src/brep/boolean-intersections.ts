@@ -1157,8 +1157,8 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         if (revList) pushClipped(into, k, patchIntervals(revList, u => pointOf(k, u), 0, 1), false, true, revList[0]);
       }
     };
-    const withPlane = (P: Plane, R: Revolution): boolean => {
-      const fp = P === A ? fa : fb, fr = P === A ? fb : fa;
+    const withPlane = (P: Plane, R: Revolution, frIn?: GFace): boolean => {
+      const fr = frIn ?? (P === A ? fb : fa), fp = fr === fa ? fb : fa;
       const po0 = dot(P.n, P.o);
       const dMin0 = P.n[0] * (P.n[0] >= 0 ? fr.min[0] : fr.max[0]) + P.n[1] * (P.n[1] >= 0 ? fr.min[1] : fr.max[1]) + P.n[2] * (P.n[2] >= 0 ? fr.min[2] : fr.max[2]) - po0;
       const dMax0 = P.n[0] * (P.n[0] >= 0 ? fr.max[0] : fr.min[0]) + P.n[1] * (P.n[1] >= 0 ? fr.max[1] : fr.min[1]) + P.n[2] * (P.n[2] >= 0 ? fr.max[2] : fr.min[2]) - po0;
@@ -1376,6 +1376,50 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
               piece(at, hLo - padH, hHi + padH, (t0, t1) => ({ kind: 'param', at, t0, t1, exact: true }));
             }
             return true;
+          }
+        }
+      }
+    }
+    // Exact analytic crossing equal-cone × equal-cone (SE(3)-invariant): when two cones share the
+    // same half-angle and their axes meet at O at equal distance from their apices, their intersection
+    // factors exactly into the meridian plane v·(p−O)=0 (two rulings) and the transverse plane
+    // u·(p−O) = −hO·sin²α / cos φ (one conic), eliminating SSI marching stalls at tiny tilts (< 0.05°).
+    if (RA && RB && RA.profile.kind === 'line' && RB.profile.kind === 'line' && len(cross(RA.a, RB.a)) > 1e-12) {
+      const pA = RA.profile, pB = RB.profile;
+      const dhA = pA.q[1] - pA.p[1], dhB = pB.q[1] - pB.p[1];
+      if (Math.abs(dhA) > 1e-12 && Math.abs(dhB) > 1e-12) {
+        const rawKA = (pA.q[0] - pA.p[0]) / dhA, rawKB = (pB.q[0] - pB.p[0]) / dhB;
+        if (Math.abs(rawKA) > 1e-12 && Math.abs(rawKB) > 1e-12) {
+          const sA = rawKA > 0 ? 1 : -1, sB = rawKB > 0 ? 1 : -1;
+          const aA = sA > 0 ? RA.a : neg(RA.a), aB = sB > 0 ? RB.a : neg(RB.a);
+          const kA = sA * rawKA, kB = sB * rawKB;
+          const scaleR = Math.max(1, pA.p[0], pA.q[0], pB.p[0], pB.q[0]);
+          const slopeTol = Math.min(1e-6, tol / Math.max(1, Math.abs(dhA), Math.abs(dhB)));
+          const mitreTol = Math.min(tol * 1e-2, Math.max(1e-11 * scaleR, (tol * tol) / Math.max(1e-6, 2 * scaleR)));
+          const sumA = add(aA, aB), diffA = sub(aB, aA), wRaw = cross(aA, aB);
+          const sumSq = lenSq(sumA), diffSq = lenSq(diffA), wLen = len(wRaw);
+          if (Math.abs(kA - kB) <= slopeTol && wLen > 1e-12 && sumSq > 1e-24 && diffSq > 1e-24) {
+            const hA0 = sA * pA.p[1];
+            const vA = addScaled(RA.c, aA, hA0 - pA.p[0] / kA);
+            const vB = addScaled(RB.c, aB, sB * pB.p[1] - pB.p[0] / kB);
+            const dv = sub(vB, vA), w = div3(wRaw, wLen);
+            // Cancellation-free axis-intersection solve in the (sumA, diffA, w) basis (avoids 1 − kDot² loss at tiny tilts).
+            const skewGap = Math.abs(dot(dv, w));
+            const saDiff = (2 * dot(dv, sumA)) / sumSq;
+            const saSum = (-2 * dot(dv, diffA)) / diffSq;
+            const sa = 0.5 * (saSum + saDiff), sb = 0.5 * (saSum - saDiff);
+            if (skewGap <= mitreTol && Math.abs(saDiff) <= mitreTol) {
+              const O = addScaled(vA, aA, sa), u = unit(sumA), v = unit(diffA);
+              const hO = 0.5 * (sa + sb);
+              if (Math.abs(hO) > tol) {
+                const kAvg = 0.5 * (kA + kB), cosPhi = Math.sqrt(Math.max(0, 0.25 * sumSq));
+                const dPlane = -hO * (kAvg * kAvg / (1 + kAvg * kAvg)) / cosPhi;
+                // Both factor planes (meridian v·(p−O)=0 and transverse u·(p−O)=dPlane) cut exact conics on RA.
+                withPlane({ kind: 'plane', o: O, n: v, e1: u, e2: div3(wRaw, wLen) }, RA, fa);
+                withPlane({ kind: 'plane', o: addScaled(O, u, dPlane), n: u, e1: v, e2: unitCross(u, v) }, RA, fa);
+                return true;
+              }
+            }
           }
         }
       }

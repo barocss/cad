@@ -12,67 +12,42 @@ const opposite = (a: number, b: number) => a < 0 && b > 0 || a > 0 && b < 0;
 export function requestCrossingChordSplits(
   ring: readonly XY[], boundary: readonly BrepCoedge[], edges: ReadonlyMap<string, BrepEdge>,
   parameters: ReadonlyMap<string, readonly number[]>, facetEdges: ReadonlySet<string>, splits: Map<string, Set<number>>,
+  budget?: { remaining: number },
 ): 'clear' | 'split' | 'blocked' {
-  const crossed = new Set<number>();
-  for (let i = 0; i < ring.length - 2; i++) {
-    const a = ring[i], b = ring[i + 1], end = i === 0 ? ring.length - 1 : ring.length;
-    for (let j = i + 2; j < end; j++) {
-      const c = ring[j], d = ring[(j + 1) % ring.length];
-      if (opposite(turn(a, b, c), turn(a, b, d)) && opposite(turn(c, d, a), turn(c, d, b))) {
-        crossed.add(i);
-        crossed.add(j);
-      }
-    }
-  }
-  if (!crossed.size) return 'clear';
-
-  let offset = 0, scheduled = false;
-  for (const coedge of boundary) {
-    const id = coedge.edge, ts = parameters.get(id)!, count = ts.length - 1;
-    if (edges.get(id)!.curve.degree > 1 && !facetEdges.has(id)) {
-      for (let i = 0; i < count; i++) {
-        if (!crossed.has(offset + i)) continue;
-        const j = isForward(coedge) ? i : count - 1 - i;
-        const midpoint = (ts[j] + ts[j + 1]) / 2;
-        if (!(midpoint > ts[j] && midpoint < ts[j + 1])) continue;
-        (splits.get(id) ?? splits.set(id, new Set()).get(id)!).add(j);
-        scheduled = true;
-      }
-    }
-    offset += count;
-  }
-  return scheduled ? 'split' : 'blocked';
+  return requestMultiRingCrossingChordSplits([ring], [boundary], edges, parameters, facetEdges, splits, budget);
 }
 
-/** Refine proper intra-ring and inter-ring chord crossings across outer + hole loops. */
+/** Refine proper intra-ring and inter-ring chord crossings across outer + hole loops via X-sorted sweep. */
 export function requestMultiRingCrossingChordSplits(
   rings: readonly (readonly XY[])[], boundaries: readonly (readonly BrepCoedge[])[], edges: ReadonlyMap<string, BrepEdge>,
   parameters: ReadonlyMap<string, readonly number[]>, facetEdges: ReadonlySet<string>, splits: Map<string, Set<number>>,
+  budget?: { remaining: number },
 ): 'clear' | 'split' | 'blocked' {
   const crossedByRing = rings.map(() => new Set<number>());
+  const segs: { ri: number; i: number; n: number; a: XY; b: XY; x0: number; x1: number; y0: number; y1: number }[] = [];
   for (let ri = 0; ri < rings.length; ri++) {
-    const ring = rings[ri], crossed = crossedByRing[ri];
-    for (let i = 0; i < ring.length - 2; i++) {
-      const a = ring[i], b = ring[i + 1], end = i === 0 ? ring.length - 1 : ring.length;
-      for (let j = i + 2; j < end; j++) {
-        const c = ring[j], d = ring[(j + 1) % ring.length];
-        if (opposite(turn(a, b, c), turn(a, b, d)) && opposite(turn(c, d, a), turn(c, d, b))) {
-          crossed.add(i);
-          crossed.add(j);
-        }
-      }
+    const ring = rings[ri], n = ring.length;
+    for (let i = 0; i < n; i++) {
+      const a = ring[i], b = ring[(i + 1) % n];
+      segs.push({
+        ri, i, n, a, b,
+        x0: a[0] < b[0] ? a[0] : b[0], x1: a[0] > b[0] ? a[0] : b[0],
+        y0: a[1] < b[1] ? a[1] : b[1], y1: a[1] > b[1] ? a[1] : b[1],
+      });
     }
-    for (let rj = ri + 1; rj < rings.length; rj++) {
-      const other = rings[rj], crossedOther = crossedByRing[rj];
-      for (let i = 0; i < ring.length; i++) {
-        const a = ring[i], b = ring[(i + 1) % ring.length];
-        for (let j = 0; j < other.length; j++) {
-          const c = other[j], d = other[(j + 1) % other.length];
-          if (opposite(turn(a, b, c), turn(a, b, d)) && opposite(turn(c, d, a), turn(c, d, b))) {
-            crossed.add(i);
-            crossedOther.add(j);
-          }
-        }
+  }
+  segs.sort((p, q) => p.x0 - q.x0);
+  for (let p = 0; p < segs.length; p++) {
+    const s = segs[p];
+    for (let q = p + 1; q < segs.length; q++) {
+      const t = segs[q];
+      if (t.x0 > s.x1) break;
+      if (t.y0 > s.y1 || t.y1 < s.y0) continue;
+      if (s.ri === t.ri && (t.i === (s.i + 1) % s.n || s.i === (t.i + 1) % s.n)) continue;
+      if (budget && --budget.remaining < 0) return 'blocked';
+      if (opposite(turn(s.a, s.b, t.a), turn(s.a, s.b, t.b)) && opposite(turn(t.a, t.b, s.a), turn(t.a, t.b, s.b))) {
+        crossedByRing[s.ri].add(s.i);
+        crossedByRing[t.ri].add(t.i);
       }
     }
   }

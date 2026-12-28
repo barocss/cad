@@ -7,8 +7,9 @@
 // Records live in flat id-keyed arrays so a B-rep is plain JSON. Tolerances are per entity
 // (CadNumericPolicy.linearTolerance of the body's scale by default), not one global constant.
 import { curveDomain, surfaceDomain, curveEvaluator, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
+import { curveD1Evaluator } from '../core/derivatives.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
-import { dist, dist as distance, dot, cross2, neg } from '../core/vec3.js';
+import { dist, dist as distance, dot, neg } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid, type SurfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import { KernelError, MESH_FACE_CONVERT_DIAGNOSTIC, type KernelDiagnostic } from '../core/barocss-error.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
@@ -130,48 +131,65 @@ export function bilinearPlaneNormal(s: Surface): Point | null {
   if (!(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz))) return null;
   return [nx, ny, nz];
 }
-/** Vector area (½∮ p × dp) of a loop of directed curve uses: straight and polyline uses by their corners, others sampled 16 times. */
+// 6-point Gauss–Legendre nodes & weights on [-1, 1] (symmetric positive pairs).
+const _GL6_X = [0.2386191860831969, 0.6612093864662645, 0.932469514203152];
+const _GL6_W = [0.46791393457269104, 0.3607615730481386, 0.17132449237917036];
+/** Vector area (½∮ p × dp) of a loop of directed curve uses: straight/polyline exact by corners, curved exact per knot span via 6-pt Gauss–Legendre. */
 export function loopVectorArea(uses: readonly { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[]): Point {
   return loopVectorAreaWith(uses);
 }
 export function loopVectorAreaWith(uses: readonly { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[], evCache?: Map<Curve, (t: number) => Point>): Point {
-  let first: Point | null = null, prev: Point | null = null;
+  let ox = 0, oy = 0, oz = 0, px = 0, py = 0, pz = 0, hasFirst = false;
   let ax = 0, ay = 0, az = 0;
   for (let ui = 0; ui < uses.length; ui++) {
-    const u = uses[ui];
-    // (A straight or polyline edge: its own corners, exactly; a curve sampled 16 times.)
-    if (u.curve.degree === 1) {
-      const p = u.curve.controlPoints, n = p.length, fwd = u.sense === 'forward';
+    const u = uses[ui], c = u.curve, fwd = u.sense === 'forward';
+    if (c.degree === 1) {
+      const p = c.controlPoints, n = p.length;
       for (let k = 0; k + 1 < n; k++) {
         const q = p[fwd ? k : n - 1 - k] as Point;
-        if (prev === null) { first = q; prev = q; }
+        if (!hasFirst) { ox = q[0]; oy = q[1]; oz = q[2]; hasFirst = true; px = py = pz = 0; }
         else {
-          ax += (prev[1] * q[2] - prev[2] * q[1]) / 2;
-          ay += (prev[2] * q[0] - prev[0] * q[2]) / 2;
-          az += (cross2(prev, q)) / 2;
-          prev = q;
+          const qx = q[0] - ox, qy = q[1] - oy, qz = q[2] - oz;
+          ax += (py * qz - pz * qy) * 0.5;
+          ay += (pz * qx - px * qz) * 0.5;
+          az += (px * qy - py * qx) * 0.5;
+          px = qx; py = qy; pz = qz;
         }
       }
       continue;
     }
-    let ev = evCache?.get(u.curve);
-    if (!ev) { ev = curveEvaluator(u.curve); evCache?.set(u.curve, ev); }
-    const t0 = u.curve.knots[u.curve.degree], t1 = u.curve.knots[u.curve.controlPoints.length], fwd = u.sense === 'forward';
-    for (let k = 0; k < 16; k++) {
-      const f = k / 16, q = ev(fwd ? t0 + (t1 - t0) * f : t1 - (t1 - t0) * f);
-      if (prev === null) { first = q; prev = q; }
-      else {
-        ax += (prev[1] * q[2] - prev[2] * q[1]) / 2;
-        ay += (prev[2] * q[0] - prev[0] * q[2]) / 2;
-        az += (cross2(prev, q)) / 2;
-        prev = q;
+    const K = c.knots, deg = c.degree, cpLen = c.controlPoints.length;
+    const t0 = K[deg], t1 = K[cpLen];
+    let ev = evCache?.get(c);
+    if (!ev) { ev = curveEvaluator(c); evCache?.set(c, ev); }
+    const pStart = ev(fwd ? t0 : t1), pEnd = ev(fwd ? t1 : t0);
+    if (!hasFirst) { ox = pStart[0]; oy = pStart[1]; oz = pStart[2]; hasFirst = true; px = py = pz = 0; }
+    else {
+      const sx = pStart[0] - ox, sy = pStart[1] - oy, sz = pStart[2] - oz;
+      ax += (py * sz - pz * sy) * 0.5;
+      ay += (pz * sx - px * sz) * 0.5;
+      az += (px * sy - py * sx) * 0.5;
+    }
+    const d1 = curveD1Evaluator(c);
+    const sgn = fwd ? 1 : -1;
+    // Integrate ½ ∫ (p(t) − o) × p'(t) dt over each non-empty knot span to avoid chord-sagitta sign flips on thin crescents.
+    for (let si = deg; si < cpLen; si++) {
+      const ka = K[si], kb = K[si + 1];
+      if (!(kb > ka)) continue;
+      const mid = 0.5 * (ka + kb), half = 0.5 * (kb - ka);
+      const wt = 0.5 * sgn * half;
+      for (let gi = 0; gi < 3; gi++) {
+        const dx = _GL6_X[gi] * half, w = _GL6_W[gi] * wt;
+        for (const t of [mid - dx, mid + dx]) {
+          const r = d1(t), rx = r.point[0] - ox, ry = r.point[1] - oy, rz = r.point[2] - oz;
+          const vx = r.derivative[0], vy = r.derivative[1], vz = r.derivative[2];
+          ax += (ry * vz - rz * vy) * w;
+          ay += (rz * vx - rx * vz) * w;
+          az += (rx * vy - ry * vx) * w;
+        }
       }
     }
-  }
-  if (prev !== null && first !== null) {
-    ax += (prev[1] * first[2] - prev[2] * first[1]) / 2;
-    ay += (prev[2] * first[0] - prev[0] * first[2]) / 2;
-    az += (cross2(prev, first)) / 2;
+    px = pEnd[0] - ox; py = pEnd[1] - oy; pz = pEnd[2] - oz;
   }
   return [ax, ay, az];
 }
