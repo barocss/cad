@@ -34,7 +34,7 @@ test('D581: a successful team preflight cannot certify a later missing BOM evalu
   assert.match(result.why ?? '', /\[BOM_EVALUATION\] base\/member \(original\).*no result/);
   const refused = await bomResult({ ...doc, instances: [{ ...doc.instances![0], id: 'base', doc: rectanglePart(10, 10, 0) }] }, evaluate, 'D581');
   assert.deepEqual([refused.status, refused.number, refused.value], ['failed', null, null]);
-  assert.match(refused.why ?? '', /\[BOM_EVALUATION\] base\/base \(original\).*n1.*PARAMETER.*height must not be zero/);
+  assert.match(refused.why ?? '', /\[BOM_EVALUATION\] base\/base \(original\).*n1.*PARAMETER.*height must be at least 1e-6 mm in magnitude/);
   assert.equal(JSON.stringify(doc), before);
 });
 

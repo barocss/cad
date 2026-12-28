@@ -10,7 +10,7 @@ import { BrepError, checkBrep, type Brep, type BrepCoedge, type BrepEdge, type B
 import { circleOf, planar } from './brep-tessellate.js';
 import { isoCurve, parameterizeQuadraticTrim } from './native-quadratic-chart.js';
 import { fitOffsetRingTrim, offsetRingTrim, type OffsetRingFrame } from './offset-ring-trim.js';
-import type { QuarterSweepContactProof } from '../blend/rolling-ball.js';
+import type { QuarterSweepContactProof } from '../core/blend-report-types.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 interface Plane { point: Point; normal: Point }

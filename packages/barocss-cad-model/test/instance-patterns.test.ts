@@ -161,7 +161,8 @@ test('the native reader refuses stale and missing fixed-orientation occurrences'
   const fixed = addInstancePattern(bracketAssembly(), { ...circleOptions, orientation: 'keep', skip: [2] }).doc;
   const stale = structuredClone(fixed);
   stale.instances![1].rotation = [0, 0, 180];
-  const readStale = await readStudioFile(encodeStudioFile(stale));
+  assert.throws(() => encodeStudioFile(stale), /PATTERN_VALUE.*occurrence pat1-1 does not keep the seed rotation/);
+  const readStale = await readStudioFile(new TextEncoder().encode(JSON.stringify(stale)));
   assert.ok('error' in readStale);
   assert.match(readStale.error, /PATTERN_VALUE.*occurrence pat1-1 does not keep the seed rotation/);
   const missing = readStudioDoc(JSON.stringify({ ...fixed, instances: fixed.instances!.slice(0, -1) }));
@@ -332,9 +333,11 @@ test('one definition edit (acceptRevision on the seed\'s part) reaches every con
   const drawn = brepsFor(doc); assert.ok(!('error' in drawn), JSON.stringify(drawn));
   assert.deepEqual(drawn.prefixes.filter(p => p), ['p1/', 'pat1-1/', 'pat1-2/', 'pat1-3/']);
   for (let k = 1; k <= COUNT; k++) assert.deepEqual(zExtent(drawn.breps[k]).map(v => +v.toFixed(6)), [20, 50], `occurrence ${k}`);
-  // STEP: the base and COUNT bodies, the highest point 20 + 30.
+  // STEP: the base and one shared Pin definition (2 MANIFOLD_SOLID_BREP), instanced across COUNT occurrences.
   const step = exportStudioStep(doc, { name: 'asm', timestamp: '2026-10-31T00:00:00' });
-  assert.equal([...step.text.matchAll(/MANIFOLD_SOLID_BREP/g)].length, 1 + COUNT);
+  assert.equal([...step.text.matchAll(/=MANIFOLD_SOLID_BREP\(/g)].length, 2);
+  assert.equal([...step.text.matchAll(/=NEXT_ASSEMBLY_USAGE_OCCURRENCE\(/g)].length, COUNT);
+  assert.equal(step.scope.placedBodies, COUNT);
   assert.equal(stepZ(step.text), 50);
   assert.equal(stepZ(exportStudioStep(doc0, { name: 'asm', timestamp: '2026-10-31T00:00:00' }).text), 40, 'and 40 before the edit');
   // 3MF: an object per body, each placed part's bodies where it stands.

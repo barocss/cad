@@ -56,7 +56,7 @@ test('D581: an incomplete BOM refuses drawing tables and balloons with the occur
   const settings = { ...readDrawing(undefined), scope: { kind: 'assembly' as const } };
   assert.notEqual(typeof drawingInputs(doc, settings), 'string');
   for (const extra of [{ tables: [{ id: 'bom', from: 'bom' as const }] }, { balloons: true }]) {
-    assert.match(String(drawingInputs(doc, { ...settings, ...extra })), /\[BOM_EVALUATION\] base\/failed \(original\).*PARAMETER.*height must not be zero/);
+    assert.match(String(drawingInputs(doc, { ...settings, ...extra })), /\[BOM_EVALUATION\] base\/failed \(original\).*PARAMETER.*height must be at least 1e-6 mm in magnitude/);
   }
   const requested = { ...doc, drawing: { ...settings, tables: [{ id: 'bom', from: 'bom' as const }], balloons: true } };
   const stillRequired = runDrawingTool(requested, 'set_drawing', { tables: [] });

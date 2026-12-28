@@ -17,7 +17,9 @@ export class SectionExactSurfaceBindingError extends KernelError {
  readonly code:SectionExactSurfaceBindingDiagnosticCode;
  constructor(code:SectionExactSurfaceBindingDiagnosticCode,detail:string,cause?:unknown) { super(('Exact section Surface binding: '+detail).slice(0,1024),cause===undefined?undefined:{cause});this.name='SectionExactSurfaceBindingError';this.code=code; }
 }
-export interface SectionExactSurfaceBindingOptions { evaluationId:string; pcurveId:string; maximumObservations:17 }
+import type { SectionExactSurfaceBindingOptions } from '../core/section-binding-types.js';
+
+export type { SectionExactSurfaceBindingOptions };
 type Bound={exact:SectionFraction;upper:number};
 
 export interface SectionExactSurfaceBindingSpanProof {
