@@ -550,7 +550,11 @@ export function attachBodiesRenderAndMatesToDoc(
               ...(matDef.opacity !== undefined ? { opacity: matDef.opacity } : {}),
               ...(matDef.clearcoat !== undefined ? { clearcoat: matDef.clearcoat } : {}),
               ...(matDef.emissive !== undefined ? { emissive: matDef.emissive } : {}),
-              ...(matDef.finish && matDef.finish !== 'none' ? { finish: matDef.finish } : {}),
+              ...(matDef.finish && matDef.finish !== 'none' ? {
+                finish: matDef.finish,
+                ...(matDef.finishScale !== undefined ? { finish_scale: matDef.finishScale } : {}),
+                ...(matDef.finishStrength !== undefined ? { finish_strength: matDef.finishStrength } : {}),
+              } : {}),
             });
           }
         }
@@ -563,7 +567,11 @@ export function attachBodiesRenderAndMatesToDoc(
           ...(rec.material.opacity !== undefined ? { opacity: rec.material.opacity } : {}),
           ...(rec.material.clearcoat !== undefined ? { clearcoat: rec.material.clearcoat } : {}),
           ...(rec.material.emissive !== undefined ? { emissive: rec.material.emissive } : {}),
-          ...(rec.material.finish && rec.material.finish !== 'none' ? { finish: rec.material.finish } : {}),
+          ...(rec.material.finish && rec.material.finish !== 'none' ? {
+            finish: rec.material.finish,
+            ...(rec.material.finishScale !== undefined ? { finishScale: rec.material.finishScale } : {}),
+            ...(rec.material.finishStrength !== undefined ? { finishStrength: rec.material.finishStrength } : {}),
+          } : {}),
         };
       }
     }
@@ -593,7 +601,13 @@ export function attachBodiesRenderAndMatesToDoc(
           roughness: app.roughness ?? 0.35,
           opacity: app.opacity ?? 1,
           ...(app.clearcoat !== undefined ? { clearcoat: app.clearcoat } : {}),
-          ...(app.finish && preset ? { finish: { kind: app.finish, scale: preset.scale, strength: preset.strength } } : {}),
+          ...(app.finish && preset ? {
+            finish: {
+              kind: app.finish,
+              scale: app.finishScale ?? preset.scale,
+              strength: app.finishStrength ?? preset.strength,
+            },
+          } : {}),
         };
         if (app.emissive) {
           renderMaterialsMeta[`barocad:emissive:${bKey}`] = app.emissive;

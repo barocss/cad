@@ -68,10 +68,12 @@ export function emitDecompiledMaterialsAndRender(
       if (!app || typeof app.color !== 'string') continue;
       const cc = typeof app.clearcoat === 'number' && Number.isFinite(app.clearcoat) ? app.clearcoat : undefined;
       const finish = typeof app.finish?.kind === 'string' && app.finish.kind.length > 0 ? app.finish.kind : undefined;
+      const fScale = finish && typeof app.finish?.scale === 'number' && Number.isFinite(app.finish.scale) && app.finish.scale > 0 ? app.finish.scale : undefined;
+      const fStrength = finish && typeof app.finish?.strength === 'number' && Number.isFinite(app.finish.strength) ? app.finish.strength : undefined;
       const emissive = typeof matMeta[`barocad:emissive:${bKey}`] === 'string'
         ? matMeta[`barocad:emissive:${bKey}`]
         : undefined;
-      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${emissive ?? ''}|${finish ?? ''}`;
+      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${emissive ?? ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}`;
       let matName = matDedupe.get(sig);
       if (!matName) {
         while (reservedMatNames.has(`mat_${matSeq}`) || emittedMatNames.has(`mat_${matSeq}`)) matSeq++;
@@ -81,7 +83,9 @@ export function emitDecompiledMaterialsAndRender(
         const opacityArg = app.opacity < 0.999 ? ` opacity=${fmtNum(app.opacity)}` : '';
         const clearcoatArg = cc !== undefined ? ` clearcoat=${fmtNum(cc)}` : '';
         const emissiveArg = emissive ? ` emissive="${emissive}"` : '';
-        const finishArg = finish ? ` finish=${finish}` : '';
+        const finishArg = finish
+          ? ` finish=${finish}${fScale !== undefined ? ` finish_scale=${fmtNum(fScale)}` : ''}${fStrength !== undefined ? ` finish_strength=${fmtNum(fStrength)}` : ''}`
+          : '';
         lines.push(
           `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}${clearcoatArg}${emissiveArg}${finishArg}`,
         );
@@ -103,6 +107,8 @@ export function emitDecompiledMaterialsAndRender(
         clearcoat?: unknown;
         emissive?: unknown;
         finish?: unknown;
+        finish_scale?: unknown;
+        finish_strength?: unknown;
       };
       if (typeof def.base !== 'string') continue;
       const parts = [`material ${matName} base="${def.base}"`];
@@ -111,7 +117,11 @@ export function emitDecompiledMaterialsAndRender(
       if (typeof def.opacity === 'number' && Number.isFinite(def.opacity) && def.opacity < 0.999) parts.push(`opacity=${fmtNum(def.opacity)}`);
       if (typeof def.clearcoat === 'number' && Number.isFinite(def.clearcoat)) parts.push(`clearcoat=${fmtNum(def.clearcoat)}`);
       if (typeof def.emissive === 'string') parts.push(`emissive="${def.emissive}"`);
-      if (typeof def.finish === 'string' && def.finish.length > 0 && def.finish !== 'none') parts.push(`finish=${def.finish}`);
+      if (typeof def.finish === 'string' && def.finish.length > 0 && def.finish !== 'none') {
+        parts.push(`finish=${def.finish}`);
+        if (typeof def.finish_scale === 'number' && Number.isFinite(def.finish_scale) && def.finish_scale > 0) parts.push(`finish_scale=${fmtNum(def.finish_scale)}`);
+        if (typeof def.finish_strength === 'number' && Number.isFinite(def.finish_strength)) parts.push(`finish_strength=${fmtNum(def.finish_strength)}`);
+      }
       lines.push(parts.join(' '));
       emittedMatNames.add(matName);
       emittedFaceMat = true;

@@ -10184,6 +10184,52 @@ box p_plain size=[20, 20, 10] at=[100, 0, 0] material=plain
   const bad = compileBarocad(`material x base="#ffffff" finish=bogus_finish\nbox p size=[10, 10, 10] material=x`);
   assert.equal(bad.ok, false);
   if (!bad.ok) assert.match(bad.errors.join('; '), /Invalid material finish/);
+
+  // finish_scale & finish_strength compile into doc.render.appearances + barocad:faceMatDef:* (paint_face) and round-trip.
+  const scaledSrc = `
+material carbon base="#232830" metalness=0.18 roughness=0.32 clearcoat=0.65 finish=carbon_weave finish_scale=14 finish_strength=0.85
+box panel size=[120, 80, 10] material=carbon
+paint_face panel face=top material=carbon
+`;
+  const sc1 = compileBarocad(scaledSrc);
+  assert.equal(sc1.ok, true, sc1.ok ? '' : sc1.errors.join('; '));
+  if (!sc1.ok) return;
+  const scApp = Object.values(sc1.doc.render?.appearances ?? {})[0];
+  assert.deepEqual(scApp?.finish, { kind: 'carbon_weave', scale: 14, strength: 0.85 });
+  const scBodyApp = Object.values(sc1.render?.bodyAppearances ?? {})[0];
+  assert.equal(scBodyApp?.finish, 'carbon_weave');
+  assert.equal(scBodyApp?.finishScale, 14);
+  assert.equal(scBodyApp?.finishStrength, 0.85);
+  const faceDefRaw = sc1.doc.render?.materials?.['barocad:faceMatDef:carbon'];
+  assert.ok(faceDefRaw, 'expected barocad:faceMatDef:carbon');
+  const faceDef = JSON.parse(faceDefRaw);
+  assert.equal(faceDef.finish, 'carbon_weave');
+  assert.equal(faceDef.finish_scale, 14);
+  assert.equal(faceDef.finish_strength, 0.85);
+
+  const scaledDsl = decompileStudioDocToBarocad(sc1.doc);
+  assert.match(scaledDsl, /\bfinish=carbon_weave\b/);
+  assert.match(scaledDsl, /\bfinish_scale=14\b/);
+  assert.match(scaledDsl, /\bfinish_strength=0\.85\b/);
+  const sc2 = compileBarocad(scaledDsl);
+  assert.equal(sc2.ok, true, sc2.ok ? '' : sc2.errors.join('; '));
+  if (!sc2.ok) return;
+  assert.deepEqual(Object.values(sc2.doc.render?.appearances ?? {})[0]?.finish, { kind: 'carbon_weave', scale: 14, strength: 0.85 });
+
+  // Invalid finish_scale / finish_strength refusals.
+  for (const [badMat, pattern] of [
+    ['material m base="#232830" finish=carbon_weave finish_scale=0', /finish_scale/],
+    ['material m base="#232830" finish=carbon_weave finish_scale=-2', /finish_scale/],
+    ['material m base="#232830" finish=carbon_weave finish_strength=-0.1', /finish_strength/],
+    ['material m base="#232830" finish=carbon_weave finish_strength=1.5', /finish_strength/],
+    ['material m base="#232830" finish_scale=10', /requires a non-"none" finish/],
+    ['material m base="#232830" finish=none finish_scale=10', /requires a non-"none" finish/],
+    ['material m base="#232830" finish=none finish_strength=0.5', /requires a non-"none" finish/],
+  ] as const) {
+    const res = compileBarocad(`${badMat}\nbox p size=[10, 10, 10] material=m`);
+    assert.equal(res.ok, false, `expected refusal for: ${badMat}`);
+    if (!res.ok) assert.match(res.errors.join('; '), pattern);
+  }
 });
 
 test('#5718: 600-body and 1000-body arrays plus fastener-heavy (>250 bodies, >2500 features) assemblies compile cleanly', () => {
