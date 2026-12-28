@@ -23,6 +23,7 @@ import { tryDecompileClassASurfacingNode } from './decompiler/classASurfacingEmi
 import { tryDecompileSurfaceOrSubdNode } from './decompiler/surfaceAndSubdEmitter.js';
 import {
   emitDecompiledChecks,
+  emitDecompiledFacePaints,
   emitDecompiledMaterialsAndRender,
   emitDecompiledMates,
   emitDecompiledParams,
@@ -108,6 +109,7 @@ export function decompileStudioDocToBarocad(
   options?: {
     readonly flexPipes?: readonly BarocadFlexPipeSpec[];
     /** @internal */ readonly _forcedMaterialByKey?: ReadonlyMap<string, string>;
+    /** @internal */ readonly _forcedFaceMaterialsByKey?: ReadonlyMap<string, ReadonlyMap<string, string>>;
   },
 ): string {
   const lines: string[] = [];
@@ -132,7 +134,10 @@ export function decompileStudioDocToBarocad(
   // 3b. Reconstruct compiled part/subassembly/place instance hierarchy when registered (#5656)
   const instSection = tryDecompileInstancesSection(
     doc,
-    (subDoc, forcedMaterials) => decompileStudioDocToBarocad(subDoc, { _forcedMaterialByKey: forcedMaterials }),
+    (subDoc, forcedMaterials, forcedFaceMaterials) => decompileStudioDocToBarocad(subDoc, {
+      _forcedMaterialByKey: forcedMaterials,
+      _forcedFaceMaterialsByKey: forcedFaceMaterials,
+    }),
     usedIds,
     partPrefixToBodyId,
     partPrefixToBodyIds,
@@ -906,6 +911,9 @@ export function decompileStudioDocToBarocad(
 
   // Flush any deferred frame transforms whose children did not emit inside the main loop.
   flushDeferredFrameTransforms(frameState, lines);
+
+  // 4b. Face-level colors / materials (Wave 6E)
+  emitDecompiledFacePaints(doc, bodyIdOfNode, lines, options?._forcedFaceMaterialsByKey);
 
   // 5. Assembly mates, 6. Simulation studies, & 7. Design checks
   emitDecompiledMates(doc, usedIds, partPrefixToBodyId, lines);

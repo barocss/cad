@@ -14,7 +14,8 @@ import {
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import { SHELL_OPEN_DIRS, type BodyRecord, type GeometryScopeSpec, type SliceBody, type SliceEvaluatorContext } from './types.js';
+import { SHELL_OPEN_DIRS, type BodyRecord, type GeometryScopeSpec, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
+import { parseCurveSpec3D } from './sculptingHelpers.js';
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const BAND_MAX_EDGES = 32;
@@ -35,7 +36,7 @@ const VALID_BLEND_SURFACE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const VALID_NETWORK_SURFACE_KEYS: ReadonlySet<string> = new Set([
   'width', 'depth', 'u_crown', 'v_crown', 'center_h', 'twist',
-  'u_sides', 'v_sides', 'tol', 'intersection_tol',
+  'u_sides', 'v_sides', 'u_curves', 'v_curves', 'tol', 'intersection_tol',
   'mode', 'u_samples', 'v_samples', 'flip', 'at', 'rot', 'color', 'material',
 ]);
 
@@ -626,21 +627,24 @@ function emitNetworkSurface(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  sketches: ReadonlyMap<string, SketchRecord> = new Map(),
+  failedSketches: ReadonlySet<string> = new Set(),
 ): void {
   const m = text.match(/^network_surface\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (!m) {
-    throw new Error('network_surface requires syntax: network_surface <id> [width=<e> depth=<e> u_crown=<e> v_crown=<e> center_h=<e> twist=<deg>] | u_sides=[...] v_sides=[...] [mode=smooth|ruled]');
+    throw new Error('network_surface requires syntax: network_surface <id> [width=<e> depth=<e> u_crown=<e> v_crown=<e> center_h=<e> twist=<deg>] | u_sides=[...] v_sides=[...] | u_curves=[...] v_curves=[...] [mode=smooth|ruled]');
   }
   const [, id, rest] = m;
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_NETWORK_SURFACE_KEYS, 'network_surface');
   const hasSides = kv.u_sides !== undefined || kv.v_sides !== undefined;
+  const hasCurves = kv.u_curves !== undefined || kv.v_curves !== undefined;
   const hasParametric = kv.width !== undefined || kv.depth !== undefined
     || kv.u_crown !== undefined || kv.v_crown !== undefined
     || kv.center_h !== undefined || kv.twist !== undefined;
-  if (hasSides && hasParametric) {
-    throw new Error('network_surface: specify either u_sides/v_sides or parametric width/depth/crown parameters, not both');
+  if ([hasSides, hasCurves, hasParametric].filter(Boolean).length > 1) {
+    throw new Error('network_surface: specify only one of u_curves/v_curves, u_sides/v_sides, or parametric width/depth/crown parameters');
   }
   const modeRaw = (parseIdent(kv.mode) ?? unquote(kv.mode ?? 'smooth')).toLowerCase();
   if (modeRaw !== 'smooth' && modeRaw !== 'ruled') {
@@ -659,7 +663,46 @@ function emitNetworkSurface(
   }
 
   let node: Extract<ModelNode, { kind: 'network-surface' }>;
-  if (hasSides) {
+  if (hasCurves) {
+    if (!kv.u_curves || !kv.v_curves) {
+      throw new Error('network_surface curve-network mode requires both u_curves=[...] and v_curves=[...]');
+    }
+    const parseCurveFamily = (rawList: string, prefix: 'u' | 'v') => {
+      const items = parseBracketList(rawList, `network_surface ${prefix}_curves`);
+      if (items.length < 2 || items.length > 32) {
+        throw new Error(`network_surface ${prefix}_curves requires 2 to 32 open 3D curves (got ${items.length})`);
+      }
+      const curves = [];
+      for (let idx = 0; idx < items.length; idx++) {
+        const parsed = parseCurveSpec3D(items[idx], env, sketches, failedSketches, `network_surface ${prefix}_curves[${idx}]`);
+        if (parsed === 'skip') return 'skip' as const;
+        curves.push({
+          kind: 'curve' as const,
+          id: `${prefix}${idx}`,
+          degree: parsed.degree,
+          knots: parsed.knots,
+          controlPoints: parsed.controlPoints,
+          weights: parsed.weights,
+        });
+      }
+      return curves;
+    };
+    const uCurves = parseCurveFamily(kv.u_curves, 'u');
+    if (uCurves === 'skip') return;
+    const vCurves = parseCurveFamily(kv.v_curves, 'v');
+    if (vCurves === 'skip') return;
+    node = {
+      kind: 'network-surface',
+      version: 1,
+      uCurves,
+      vCurves,
+      ...(intersectionTolerance !== undefined ? { intersectionTolerance } : {}),
+      ...(modeRaw !== 'smooth' ? { mode: modeRaw } : {}),
+      ...(uSamples !== undefined ? { uSamples } : {}),
+      ...(vSamples !== undefined ? { vSamples } : {}),
+      ...(flip ? { flip: true } : {}),
+    };
+  } else if (hasSides) {
     if (!kv.u_sides || !kv.v_sides) {
       throw new Error('network_surface boundary mode requires both u_sides=[...] and v_sides=[...]');
     }
@@ -731,6 +774,8 @@ export function tryEmitClassASurfacingStatement(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  sketches: ReadonlyMap<string, SketchRecord> = new Map(),
+  failedSketches: ReadonlySet<string> = new Set(),
 ): boolean {
   if (/^sew\b/i.test(text)) {
     emitSew(text, env, scope, ctx, localBodies);
@@ -749,7 +794,7 @@ export function tryEmitClassASurfacingStatement(
     return true;
   }
   if (/^network_surface\b/i.test(text)) {
-    emitNetworkSurface(text, env, scope, ctx, localBodies);
+    emitNetworkSurface(text, env, scope, ctx, localBodies, sketches, failedSketches);
     return true;
   }
   return false;

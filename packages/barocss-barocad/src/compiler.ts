@@ -182,6 +182,7 @@ export function compileBarocad(
     matesList,
     checks,
     params,
+    materialsMap,
   );
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
   const resolvedFlexPipes = resolveCompiledFlexPipes(flexPipesList, emittedBodies, doc.nodes);

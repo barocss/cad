@@ -10342,3 +10342,295 @@ boss a od=6 id=2 h=5 at=[20, 10, 10] face="n9.side1"
   assert.equal(cAmbig.ok, false);
   if (!cAmbig.ok) assert.match(cAmbig.errors.join('\n'), /could not find planar face "n9\.side1"/);
 });
+
+test('Wave 6E Class-A 3D curve-network surface, split_face, and paint_face round-trip', () => {
+  // 1. Inline 3D curve network + thicken (watertight solid round-trip)
+  const netInline = [
+    'network_surface hood u_curves=[[[0, -25, 0], [30, -25, 8], [60, -25, 2]], [[0, 25, 0], [30, 25, 8], [60, 25, 2]]] v_curves=[[[0, -25, 0], [0, 0, 6], [0, 25, 0]], [[60, -25, 2], [60, 0, 9], [60, 25, 2]]]',
+    'thicken hood t=2 dir=both as hood_solid',
+  ].join('\n');
+  const netInlineRT = verifyBarocadScript(netInline, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(netInlineRT.ok, true, `netInline verify failed: ${netInlineRT.errors.join('; ')}`);
+  assert.ok((netInlineRT.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 2. Open multi-span spline + smooth path sketch refs (preserves exact nurbs(...) knots on round-trip)
+  const netSpline = [
+    'sketch u0 on xz at=[0, -20, 0]:',
+    '  spline [[0, 0], [20, 10], [40, 14], [60, 6], [80, 0]] closed=false',
+    'sketch u1 on xz at=[0, 20, 0]:',
+    '  spline [[0, 0], [20, 10], [40, 14], [60, 6], [80, 0]] closed=false',
+    'sketch v0 on yz at=[0, 0, 0]:',
+    '  path [[-20, 0], [0, 5], [20, 0]] smooth=true',
+    'sketch v1 on yz at=[80, 0, 0]:',
+    '  path [[-20, 0], [0, 5], [20, 0]] smooth=true',
+    'network_surface roof u_curves=[u0, u1] v_curves=[v0, v1]',
+  ].join('\n');
+  const netSplineC1 = compileBarocad(netSpline);
+  assert.equal(netSplineC1.ok, true, netSplineC1.ok ? '' : netSplineC1.errors.join('; '));
+  if (netSplineC1.ok) {
+    const netSplineDsl = decompileStudioDocToBarocad(netSplineC1.doc);
+    assert.match(netSplineDsl, /network_surface roof u_curves=\[/);
+    assert.match(netSplineDsl, /nurbs\(pts=/);
+    const netSplineRT = verifyBarocadScript(netSpline, { strictBrep: false, checkRoundTrip: true });
+    assert.equal(netSplineRT.ok, true, `netSpline verify failed: ${netSplineRT.errors.join('; ')}`);
+    const netSplineC2 = compileBarocad(netSplineDsl);
+    assert.equal(netSplineC2.ok, true, netSplineC2.ok ? '' : netSplineC2.errors.join('; '));
+    if (netSplineC2.ok) {
+      const b1 = netSplineC1.evalResult!.bodies[0].mesh.bounds;
+      const b2 = netSplineC2.evalResult!.bodies[0].mesh.bounds;
+      for (let k = 0; k < 3; k++) {
+        assert.ok(Math.abs(b1.min[k] - b2.min[k]) <= 1e-6, `roof min[${k}] drift`);
+        assert.ok(Math.abs(b1.max[k] - b2.max[k]) <= 1e-6, `roof max[${k}] drift`);
+      }
+    }
+  }
+
+  // 3. Intersecting 3x3 Gordon network (quadratic midpoints: P1 = 2*M - 0.5*(P0+P2)) + thicken
+  const net3x3 = [
+    'network_surface fender u_curves=[[[0,-30,0],[35,-30,17],[70,-30,3]], [[0,0,6],[35,0,24.5],[70,0,9]], [[0,30,0],[35,30,17],[70,30,3]]] v_curves=[[[0,-30,0],[0,0,12],[0,30,0]], [[35,-30,9.25],[35,0,22.75],[35,30,9.25]], [[70,-30,3],[70,0,15],[70,30,3]]]',
+    'thicken fender t=1.5 dir=in as fender_s',
+  ].join('\n');
+  const net3x3RT = verifyBarocadScript(net3x3, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(net3x3RT.ok, true, `net3x3 verify failed: ${net3x3RT.errors.join('; ')}`);
+  assert.ok((net3x3RT.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 4. split_face across pull (cylinder native #1/#2, sphere nativeFaces), curve+dir, inline curves, names+as, placed part
+  const splitCases: readonly (readonly [string, string, number, number])[] = [
+    ['split_cyl_pull', 'cylinder c r=12 h=40 axis=x\nsplit_face c face=side0 pull=[0,1,0]', 1, 6],
+    ['split_sphere_x', 'sphere s r=20\nsplit_face s face=side0 pull=[1,0,0]', 1, 23],
+    [
+      'split_box_curve',
+      'box b size=[40, 30, 10]\nsketch p on xy at=[0, 0, 10]:\n  path [[-25, 0], [0, 5], [25, 0]]\nsplit_face b face=top curve=p dir=[0, 0, -1]',
+      1,
+      6,
+    ],
+    [
+      'split_box_curve_names',
+      'box b size=[40, 30, 10]\nsketch p on xy at=[0, 0, 10]:\n  path [[-25, 0], [0, 5], [25, 0]]\nsplit_face b face=top curve=p dir=[0, 0, -1] names=[top_front, top_back] as b2',
+      1,
+      6,
+    ],
+    [
+      'split_box_curves_inline',
+      'box b size=[40, 30, 10]\nsplit_face b face=top curves=[[[-25, 0, 5], [0, 4, 5], [25, 0, 5]]]',
+      1,
+      6,
+    ],
+    [
+      'split_box_part_placed',
+      'part panel:\n  box b size=[40, 30, 10]\n  sketch p on xy at=[0, 0, 10]:\n    path [[-25, 0], [0, 5], [25, 0]]\n  split_face b face=top curve=p dir=[0, 0, -1]\nplace panel as p1 at=[0, 0, 0]\nplace panel as p2 at=[60, 0, 0] rot=[0, 0, 90]',
+      2,
+      6,
+    ],
+  ];
+  for (const [label, src, expBodies, expFacesEach] of splitCases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expBodies, `${label} body count mismatch`);
+    for (const b of c1.evalResult!.bodies) {
+      assert.equal(b.mesh.faces.length, expFacesEach, `${label} face count mismatch on ${b.key}`);
+    }
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    assert.doesNotMatch(dsl, /project_curve|project-curve/, `${label} leaked project-curve`);
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+  }
+
+  // 5. Tapered curved aero nose cone with zero-gap white/carbon parting-line paint_face + guided variant + part/place inheritance
+  const noseCone = [
+    'material white base="#f8fafc" metalness=0.12 roughness=0.22 clearcoat=0.45',
+    'material carbon base="#1f2937" metalness=0.18 roughness=0.35 clearcoat=0.30',
+    'sketch s0 on yz at=[0, 0, 0]:',
+    '  ellipse rx=24 ry=18',
+    'sketch s1 on yz at=[55, 0, 0]:',
+    '  ellipse rx=16 ry=11',
+    'sketch s2 on yz at=[110, 0, 0]:',
+    '  ellipse rx=6 ry=4',
+    'loft nose from [s0, s1, s2] smooth=true',
+    'paint_face nose face=all side=+z material=white',
+    'paint_face nose face=all side=-z material=carbon',
+  ].join('\n');
+  const noseC1 = compileBarocad(noseCone);
+  assert.equal(noseC1.ok, true, noseC1.ok ? '' : noseC1.errors.join('; '));
+  if (noseC1.ok) {
+    assert.equal(noseC1.evalResult!.bodies.length, 1);
+    assert.equal(noseC1.evalResult!.bodies[0].mesh.faces.length, 6);
+    const noseKey = noseC1.evalResult!.bodies[0].key;
+    const faceMap = noseC1.doc.bodies?.[noseKey]?.faces ?? {};
+    assert.equal(Object.keys(faceMap).length, 4);
+    assert.deepEqual([...new Set(Object.values(faceMap))].sort(), ['#1f2937', '#f8fafc']);
+    assert.equal(noseC1.renderSpec, undefined);
+    const noseDsl = decompileStudioDocToBarocad(noseC1.doc);
+    assert.doesNotMatch(noseDsl, /^render:/m, 'synthetic render block must not leak into decompiled DSL');
+    assert.match(noseDsl, /material white base="#f8fafc"/);
+    assert.match(noseDsl, /material carbon base="#1f2937"/);
+    assert.match(noseDsl, /paint_face nose faces=\[/);
+    const noseC2 = compileBarocad(noseDsl);
+    assert.equal(noseC2.ok, true, noseC2.ok ? '' : noseC2.errors.join('; '));
+    if (noseC2.ok) {
+      const k2 = noseC2.evalResult!.bodies[0].key;
+      assert.equal(Object.keys(noseC2.doc.bodies?.[k2]?.faces ?? {}).length, 4);
+      assert.deepEqual([...new Set(Object.values(noseC2.doc.bodies?.[k2]?.faces ?? {}))].sort(), ['#1f2937', '#f8fafc']);
+    }
+    const noseRT = verifyBarocadScript(noseCone, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(noseRT.ok, true, `nose verify failed: ${noseRT.errors.join('; ')}`);
+    assert.ok((noseRT.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // 5b. Guided tapered elliptical aero nose cone (exact quadratic midpoint control point) + paint_face
+  const guidedNose = [
+    'material white base="#f8fafc" metalness=0.12 roughness=0.22 clearcoat=0.45',
+    'material carbon base="#1f2937" metalness=0.18 roughness=0.35 clearcoat=0.30',
+    'sketch s0 on yz at=[0, 0, 0]:',
+    '  ellipse rx=24 ry=18',
+    'sketch s1 on yz at=[55, 0, 0]:',
+    '  ellipse rx=14 ry=10',
+    'sketch s2 on yz at=[110, 0, 0]:',
+    '  ellipse rx=6 ry=4',
+    'loft nose from [s0, s1, s2] guide=[[0,0,18],[55,0,9],[110,0,4]]',
+    'paint_face nose face=all side=+z material=white',
+    'paint_face nose face=all side=-z material=carbon',
+  ].join('\n');
+  const guidedRT = verifyBarocadScript(guidedNose, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(guidedRT.ok, true, `guidedNose verify failed: ${guidedRT.errors.join('; ')}`);
+  assert.ok((guidedRT.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 5c. part + place inheritance, short #rgb expansion, mat_1 collision guard, and sphere split+paint
+  const extraPaintCases: readonly (readonly [string, string, number, number])[] = [
+    [
+      'nose_part_placed_paint',
+      [
+        'material white base="#f8fafc" metalness=0.12 roughness=0.22 clearcoat=0.45',
+        'material carbon base="#1f2937" metalness=0.18 roughness=0.35 clearcoat=0.30',
+        'part nose:',
+        '  sketch s0 on yz at=[0, 0, 0]:',
+        '    ellipse rx=24 ry=18',
+        '  sketch s1 on yz at=[55, 0, 0]:',
+        '    ellipse rx=16 ry=11',
+        '  sketch s2 on yz at=[110, 0, 0]:',
+        '    ellipse rx=6 ry=4',
+        '  loft hull from [s0, s1, s2] smooth=true',
+        '  paint_face hull face=all side=+z material=white',
+        '  paint_face hull face=all side=-z material=carbon',
+        'place nose as n_left at=[0, 0, 0]',
+        'place nose as n_right at=[0, 60, 0] rot=[0, 0, 15]',
+      ].join('\n'),
+      2,
+      4,
+    ],
+    [
+      'nose_color_only_short_hex',
+      [
+        'sketch s0 on yz at=[0, 0, 0]:',
+        '  ellipse rx=24 ry=18',
+        'sketch s1 on yz at=[55, 0, 0]:',
+        '  ellipse rx=16 ry=11',
+        'sketch s2 on yz at=[110, 0, 0]:',
+        '  ellipse rx=6 ry=4',
+        'loft nose from [s0, s1, s2] smooth=true',
+        'paint_face nose face=all side=+z color="#f8f"',
+        'paint_face nose face=all side=-z color="#1f2937"',
+      ].join('\n'),
+      1,
+      4,
+    ],
+    [
+      'face_mat_name_collision_mat_1',
+      [
+        'material mat_1 base="#f8fafc" metalness=0.12 roughness=0.22 clearcoat=0.45',
+        'box b1 size=[20, 20, 10] color="#ef4444"',
+        'box b2 size=[20, 20, 10] at=[30, 0, 0]',
+        'paint_face b2 face=top material=mat_1',
+      ].join('\n'),
+      2,
+      1,
+    ],
+    [
+      'nose_body_material_and_face_paint',
+      [
+        'material body_red base="#dc2626" metalness=0.14 roughness=0.25 clearcoat=0.4',
+        'material carbon base="#1f2937" metalness=0.18 roughness=0.35 clearcoat=0.3',
+        'render:',
+        '  look dark-rim',
+        '  exposure 1.1',
+        'sketch s0 on yz at=[0, 0, 0]:',
+        '  ellipse rx=24 ry=18',
+        'sketch s1 on yz at=[55, 0, 0]:',
+        '  ellipse rx=16 ry=11',
+        'sketch s2 on yz at=[110, 0, 0]:',
+        '  ellipse rx=6 ry=4',
+        'loft nose from [s0, s1, s2] smooth=true material=body_red',
+        'paint_face nose face=all side=-z material=carbon',
+      ].join('\n'),
+      1,
+      2,
+    ],
+    [
+      'sphere_split_and_paint',
+      [
+        'material white base="#f8fafc" metalness=0.12 roughness=0.22 clearcoat=0.45',
+        'material carbon base="#1f2937" metalness=0.18 roughness=0.35 clearcoat=0.30',
+        'sphere s r=20',
+        'split_face s face=all pull=[1,0,0]',
+        'paint_face s face=all side=+x material=white',
+        'paint_face s face=all side=-x material=carbon',
+      ].join('\n'),
+      1,
+      80,
+    ],
+    [
+      'cylinder_split_and_paint',
+      [
+        'material red base="#ef4444" metalness=0.15 roughness=0.3',
+        'material blue base="#2563eb" metalness=0.15 roughness=0.3',
+        'cylinder c r=12 h=40 axis=x',
+        'split_face c face=side0 pull=[0,1,0]',
+        'paint_face c face=all side=+y material=red',
+        'paint_face c face=all side=-y material=blue',
+      ].join('\n'),
+      1,
+      4,
+    ],
+  ];
+  for (const [label, src, expBodies, expPaintedTotal] of extraPaintCases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expBodies, `${label} body count mismatch`);
+    const paintedCount = Object.values(c1.doc.bodies ?? {}).reduce((acc, v) => acc + Object.keys(v.faces ?? {}).length, 0);
+    assert.equal(paintedCount, expPaintedTotal * (expBodies === 2 && label === 'nose_part_placed_paint' ? 2 : 1), `${label} painted count mismatch`);
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dsl);
+    assert.equal(c2.ok, true, `${label} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}\n---\n${dsl}`);
+    if (c2.ok) {
+      const rcPainted = Object.values(c2.doc.bodies ?? {}).reduce((acc, v) => acc + Object.keys(v.faces ?? {}).length, 0);
+      assert.equal(rcPainted, paintedCount, `${label} round-trip painted count mismatch`);
+      if (label === 'nose_color_only_short_hex') {
+        const vals = [...new Set(Object.values(c1.doc.bodies?.[c1.evalResult!.bodies[0].key]?.faces ?? {}))].sort();
+        assert.deepEqual(vals, ['#1f2937', '#ff88ff']);
+      }
+      if (label === 'sphere_split_and_paint' || label === 'cylinder_split_and_paint') {
+        const countColors = (docArg: typeof c1.doc, keyArg: string): Record<string, number> => {
+          const out: Record<string, number> = {};
+          for (const hex of Object.values(docArg.bodies?.[keyArg]?.faces ?? {})) {
+            out[hex] = (out[hex] ?? 0) + 1;
+          }
+          return out;
+        };
+        const c1Colors = countColors(c1.doc, c1.evalResult!.bodies[0].key);
+        const c2Colors = countColors(c2.doc, c2.evalResult!.bodies[0].key);
+        const expected = label === 'sphere_split_and_paint'
+          ? { '#1f2937': 40, '#f8fafc': 40 }
+          : { '#2563eb': 2, '#ef4444': 2 };
+        assert.equal(c1.evalResult!.bodies[0].mesh.faces.length, label === 'sphere_split_and_paint' ? 80 : 6);
+        assert.deepEqual(c1Colors, expected, `${label} color survival mismatch`);
+        assert.deepEqual(c2Colors, expected, `${label} round-trip color survival mismatch`);
+      }
+    }
+  }
+});

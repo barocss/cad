@@ -376,6 +376,8 @@ export function emitScopedBodyWithMirror(
     ...(emittedSide ? { side: emittedSide } : {}),
     color: rec.color,
     material: rec.material,
+    ...(!scope.instanceMirror && rec.faceColors ? { faceColors: { ...rec.faceColors } } : {}),
+    ...(!scope.instanceMirror && rec.faceMaterials ? { faceMaterials: { ...rec.faceMaterials } } : {}),
     ...(rec.partCount ? { partCount: rec.partCount } : {}),
   });
 }

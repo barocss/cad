@@ -2039,7 +2039,7 @@ test('Wave 6D-2 Class-A surfacing validation refusals and non-finite/degenerate 
     ['network_surface n width=40 depth=40 u_samples=3', /u_samples must be an integer in \[5\.\.25\]/],
     ['network_surface n width=40 depth=40 u_samples=12.5', /u_samples must be an integer in \[5\.\.25\]/],
     ['network_surface n width=40 depth=40 mode=cubic', /expected smooth \| ruled/],
-    ['box b size=[20,20,10]\nnetwork_surface n width=40 u_sides=[b:top, b:bottom] v_sides=[b:left, b:right]', /not both/],
+    ['box b size=[20,20,10]\nnetwork_surface n width=40 u_sides=[b:top, b:bottom] v_sides=[b:left, b:right]', /specify only one of/],
     ['box b size=[20,20,10]\nnetwork_surface n u_sides=[b:top, b:bottom]', /both u_sides=\[\.\.\.\] and v_sides=\[\.\.\.\]/],
     ['box b size=[20,20,10]\nnetwork_surface n u_sides=[b:top] v_sides=[b:left, b:right]', /at least 2 boundary curve entries/],
     ['network_surface n tol=-0.1', /non-negative finite number/],
@@ -2094,5 +2094,46 @@ test('Wave 6D-1 frame fasteners and place mirror/pattern validation refusals and
   }
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('mirror=xy|xz|yz'), true);
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('pattern=linear('), true);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+});
+
+test('Wave 6E Class-A curve-network, split_face, and paint_face validation refusals and prompt coverage', () => {
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    ['network_surface n u_curves=[[[0,0,0],[10,0,0]], [[0,10,0],[10,10,0]]]', /both u_curves=\[\.\.\.\] and v_curves=\[\.\.\.\]/],
+    ['network_surface n width=40 u_curves=[[[0,0,0],[10,0,0]], [[0,10,0],[10,10,0]]] v_curves=[[[0,0,0],[0,10,0]], [[10,0,0],[10,10,0]]]', /specify only one of/],
+    ['box b size=[20,20,10]\nnetwork_surface n u_sides=[b:top, b:bottom] v_sides=[b:left, b:right] u_curves=[[[0,0,0],[10,0,0]], [[0,10,0],[10,10,0]]]', /specify only one of/],
+    ['network_surface n u_curves=[[[0,0,0],[10,0,0]]] v_curves=[[[0,0,0],[0,10,0]], [[10,0,0],[10,10,0]]]', /requires 2 to 32 open 3D curves/],
+    ['network_surface n u_curves=[missing_sk, [[0,10,0],[10,10,0]]] v_curves=[[[0,0,0],[0,10,0]], [[10,0,0],[10,10,0]]]', /Unknown curve sketch/],
+    ['sketch closed_r on xy:\n  rect w=20 h=10\nnetwork_surface n u_curves=[closed_r, [[0,10,0],[10,10,0]]] v_curves=[[[0,0,0],[0,10,0]], [[10,0,0],[10,10,0]]]', /open path or spline sketch/],
+    ['box b size=[20,20,10]\nsplit_face b face=top', /exactly one of pull=/],
+    ['box b size=[20,20,10]\nsplit_face b face=top pull=[0,0,1] curves=[[[-10,0,5],[10,0,5]]]', /exactly one of pull=/],
+    ['box b size=[20,20,10]\nsplit_face b face=top pull=[0,0,1] dir=[0,0,-1]', /dir= is only valid with curve=/],
+    ['box b size=[20,20,10]\nsketch p on xy at=[0,0,10]:\n  path [[-15,0],[15,0]]\nsplit_face b face=all curve=p dir=[0,0,-1]', /face=all is only supported with pull=/],
+    ['cylinder c r=10 h=30 axis=x\nsplit_face c face=side0 pull=[0,1,0] names=[a, b]', /single target sub-face/],
+    ['box b size=[20,20,10]\nsplit_face b face=top pull=[0,0,0]', /non-zero 3D vector/],
+    ['box b size=[20,20,10]\nsketch p on xy at=[0,0,10]:\n  path [[-15,0],[15,0]]\nsplit_face b face=top curve=p dir=[0,0,0]', /non-zero 3D vector/],
+    ['box b size=[20,20,10]\nsplit_face b face=top curves=[[[-15,0,5],[15,0,5]]] names=[]', /must not be empty/],
+    ['sphere s r=20\nsplit_face s face=side0 pull=[0,1,0]', /NO_ISOCLINE/],
+    ['split_face ghost face=top pull=[0,0,1]', /Unknown body "ghost"/],
+    ['box b size=[20,20,10]\nsplit_face b face=missing pull=[0,0,1]', /could not find face/],
+    ['box b size=[20,20,10]\npaint_face b color="#ff0000"', /exactly one of face=/],
+    ['box b size=[20,20,10]\npaint_face b face=top faces=[top] color="#ff0000"', /exactly one of face=/],
+    ['box b size=[20,20,10]\npaint_face b face=top', /exactly one of color=/],
+    ['material m base="#ffffff"\nbox b size=[20,20,10]\npaint_face b face=top color="#ff0000" material=m', /exactly one of color=/],
+    ['box b size=[20,20,10]\npaint_face b face=top color="#12"', /Invalid color "#12"/],
+    ['box b size=[20,20,10]\npaint_face b face=top material=nope', /Unknown material "nope"/],
+    ['box b size=[20,20,10]\npaint_face b face=all side=+w color="#ff0000"', /expected \+x \| -x \| \+y \| -y \| \+z \| -z/],
+    ['box b size=[20,20,10]\npaint_face b faces=[] color="#ff0000"', /must not be empty/],
+    ['paint_face ghost face=top color="#ff0000"', /Unknown body "ghost"/],
+    ['network_surface p width=20 depth=20\npaint_face p face=all side=-z color="#ff0000"', /matched 0 faces/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('network_surface <id>'), true);
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('split_face <targetId>'), true);
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('paint_face <targetId>'), true);
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
 });

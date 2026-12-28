@@ -13,6 +13,7 @@ import type {
   BarocadBodyAppearanceSpec,
   BarocadCheckResult,
   BarocadFaceDirection,
+  BarocadMaterialDef,
   BarocadMateKind,
   BarocadMateSpec,
   BarocadParam,
@@ -483,6 +484,7 @@ export function attachBodiesRenderAndMatesToDoc(
   matesList: readonly BarocadMateSpec[],
   checksList: readonly BarocadCheckResult[] = [],
   paramsList: readonly BarocadParam[] = [],
+  materialsMap?: ReadonlyMap<string, BarocadMaterialDef>,
 ): { expectedBodyCount: number; renderSpec: BarocadRenderSpec | undefined } {
   const paramMetaEntries: Record<string, StudioDocParameterMeta> = {};
   for (const p of paramsList) {
@@ -513,8 +515,10 @@ export function attachBodiesRenderAndMatesToDoc(
       rhs: c.rhs,
     }));
   }
-  const bodyLooks: Record<string, { name: string; color?: string }> = {};
+  const bodyLooks: Record<string, { name: string; color?: string; faces?: Record<string, string> }> = {};
   const bodyAppearances: Record<string, BarocadBodyAppearanceSpec> = {};
+  const faceMaterialMeta: Record<string, string> = {};
+  const faceMatDefMeta: Record<string, string> = {};
   let expectedBodyCount = 0;
 
   for (const [id, rec] of emittedBodies) {
@@ -528,7 +532,29 @@ export function attachBodiesRenderAndMatesToDoc(
       const side = sides[k];
       const key = bodyKey({ node: rec.nodeIdx, side }, doc.nodes);
       const label = sides.length > 1 ? `${id}_${k + 1}` : id;
-      bodyLooks[key] = { name: label, ...(rec.color ? { color: rec.color } : {}) };
+      const hasFaceColors = sides.length === 1 && rec.faceColors && Object.keys(rec.faceColors).length > 0;
+      bodyLooks[key] = {
+        name: label,
+        ...(rec.color ? { color: rec.color } : {}),
+        ...(hasFaceColors ? { faces: { ...rec.faceColors } } : {}),
+      };
+      if (sides.length === 1 && rec.faceMaterials) {
+        for (const [faceName, matName] of Object.entries(rec.faceMaterials)) {
+          faceMaterialMeta[`barocad:faceMaterial:${key}:${faceName}`] = matName;
+          const matDef = materialsMap?.get(matName);
+          if (matDef && !faceMatDefMeta[`barocad:faceMatDef:${matName}`]) {
+            faceMatDefMeta[`barocad:faceMatDef:${matName}`] = JSON.stringify({
+              base: matDef.base,
+              ...(matDef.metalness !== undefined ? { metalness: matDef.metalness } : {}),
+              ...(matDef.roughness !== undefined ? { roughness: matDef.roughness } : {}),
+              ...(matDef.opacity !== undefined ? { opacity: matDef.opacity } : {}),
+              ...(matDef.clearcoat !== undefined ? { clearcoat: matDef.clearcoat } : {}),
+              ...(matDef.emissive !== undefined ? { emissive: matDef.emissive } : {}),
+              ...(matDef.finish && matDef.finish !== 'none' ? { finish: matDef.finish } : {}),
+            });
+          }
+        }
+      }
       if (rec.material) {
         bodyAppearances[key] = {
           color: rec.color ?? rec.material.base,
@@ -549,11 +575,17 @@ export function attachBodiesRenderAndMatesToDoc(
     renderSpec = { ...(renderSpec ?? {}), bodyAppearances };
   }
 
-  if (renderSpec) {
-    const renderMaterialsMeta: Record<string, string> = {};
+  const hasFaceMatMeta = Object.keys(faceMaterialMeta).length > 0 || Object.keys(faceMatDefMeta).length > 0;
+  if (renderSpec || hasFaceMatMeta) {
+    const effRenderSpec = renderSpec ?? {};
+    const renderMaterialsMeta: Record<string, string> = {
+      ...faceMatDefMeta,
+      ...faceMaterialMeta,
+      ...(!renderSpec ? { 'barocad:syntheticRender': 'true' } : {}),
+    };
     const appearances: RenderSettings['appearances'] = {};
-    if (renderSpec.bodyAppearances) {
-      for (const [bKey, app] of Object.entries(renderSpec.bodyAppearances)) {
+    if (effRenderSpec.bodyAppearances) {
+      for (const [bKey, app] of Object.entries(effRenderSpec.bodyAppearances)) {
         const preset = app.finish ? FINISH_PRESET_DEFAULTS[app.finish] : undefined;
         appearances[bKey] = {
           color: app.color as Hex,
@@ -568,30 +600,30 @@ export function attachBodiesRenderAndMatesToDoc(
         }
       }
     }
-    if (renderSpec.look) renderMaterialsMeta['barocad:look'] = renderSpec.look;
-    if (renderSpec.rim !== undefined) renderMaterialsMeta['barocad:rim'] = String(renderSpec.rim);
-    if (renderSpec.camera) renderMaterialsMeta['barocad:camera'] = renderSpec.camera;
-    if (renderSpec.cameraPos) renderMaterialsMeta['barocad:cameraPos'] = renderSpec.cameraPos.join(',');
-    if (renderSpec.cameraTarget) renderMaterialsMeta['barocad:cameraTarget'] = renderSpec.cameraTarget.join(',');
-    if (renderSpec.turntable) {
-      renderMaterialsMeta['barocad:turntable'] = renderSpec.turntable.enabled ? 'true' : 'false';
-      if (renderSpec.turntable.seconds !== undefined) {
-        renderMaterialsMeta['barocad:turntableSeconds'] = String(renderSpec.turntable.seconds);
+    if (effRenderSpec.look) renderMaterialsMeta['barocad:look'] = effRenderSpec.look;
+    if (effRenderSpec.rim !== undefined) renderMaterialsMeta['barocad:rim'] = String(effRenderSpec.rim);
+    if (effRenderSpec.camera) renderMaterialsMeta['barocad:camera'] = effRenderSpec.camera;
+    if (effRenderSpec.cameraPos) renderMaterialsMeta['barocad:cameraPos'] = effRenderSpec.cameraPos.join(',');
+    if (effRenderSpec.cameraTarget) renderMaterialsMeta['barocad:cameraTarget'] = effRenderSpec.cameraTarget.join(',');
+    if (effRenderSpec.turntable) {
+      renderMaterialsMeta['barocad:turntable'] = effRenderSpec.turntable.enabled ? 'true' : 'false';
+      if (effRenderSpec.turntable.seconds !== undefined) {
+        renderMaterialsMeta['barocad:turntableSeconds'] = String(effRenderSpec.turntable.seconds);
       }
     }
-    if (renderSpec.output) {
-      renderMaterialsMeta['barocad:output'] = renderSpec.output.format
-        ? `${renderSpec.output.resolution}:${renderSpec.output.format}`
-        : renderSpec.output.resolution;
+    if (effRenderSpec.output) {
+      renderMaterialsMeta['barocad:output'] = effRenderSpec.output.format
+        ? `${effRenderSpec.output.resolution}:${effRenderSpec.output.format}`
+        : effRenderSpec.output.resolution;
     }
-    const bgHex = (renderSpec.background ?? '#0f172a') as Hex;
+    const bgHex = (effRenderSpec.background ?? '#0f172a') as Hex;
     doc.render = {
       version: 1,
       appearances,
       defaultAppearance: {
         color: '#94a3b8',
         metallic: 0.1,
-        roughness: renderSpec.roughness ?? 0.35,
+        roughness: effRenderSpec.roughness ?? 0.35,
         opacity: 1,
       },
       lights: [],
@@ -599,43 +631,43 @@ export function attachBodiesRenderAndMatesToDoc(
         top: bgHex,
         bottom: '#0f172a',
         ambient: 0.4,
-        exposure: renderSpec.exposure ?? 1.0,
+        exposure: effRenderSpec.exposure ?? 1.0,
         toneMapping: 'aces',
         occlusion: true,
-        ground: renderSpec.groundShadow ?? true,
+        ground: effRenderSpec.groundShadow ?? true,
         grid: false,
         edges: false,
       },
-      camera: renderSpec.fov !== undefined || renderSpec.cameraTarget !== undefined
+      camera: effRenderSpec.fov !== undefined || effRenderSpec.cameraTarget !== undefined
         ? {
-            target: renderSpec.cameraTarget
-              ? [renderSpec.cameraTarget[0], renderSpec.cameraTarget[1], renderSpec.cameraTarget[2]]
+            target: effRenderSpec.cameraTarget
+              ? [effRenderSpec.cameraTarget[0], effRenderSpec.cameraTarget[1], effRenderSpec.cameraTarget[2]]
               : [0, 0, 0],
             distance: 200,
             yaw: 45,
             pitch: 30,
-            fovY: renderSpec.fov ?? 45,
+            fovY: effRenderSpec.fov ?? 45,
             ortho: false,
           }
         : null,
       materials: renderMaterialsMeta,
-      scene: renderSpec.look ?? 'studio',
+      scene: effRenderSpec.look ?? 'studio',
       sceneScale: 1,
       animation: {
-        duration: renderSpec.turntable?.seconds ?? 1,
+        duration: effRenderSpec.turntable?.seconds ?? 1,
         tracks: {},
-        turntable: renderSpec.turntable?.enabled ?? false,
+        turntable: effRenderSpec.turntable?.enabled ?? false,
       },
     };
-    if (renderSpec.section) {
-      const secAxis = renderSpec.section.axis;
+    if (effRenderSpec.section) {
+      const secAxis = effRenderSpec.section.axis;
       const normal: [number, number, number] = secAxis === 'x' ? [1, 0, 0] : secAxis === 'y' ? [0, 1, 0] : [0, 0, 1];
       const sectionView: SectionView = {
         id: 'barocad-section',
         name: `Section ${secAxis.toUpperCase()}`,
         mode: 'plane',
         active: true,
-        planes: [{ axis: secAxis, normal, offset: renderSpec.section.offset }],
+        planes: [{ axis: secAxis, normal, offset: effRenderSpec.section.offset }],
       };
       doc.sectionViews = [sectionView];
     }
