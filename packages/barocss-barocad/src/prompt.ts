@@ -294,8 +294,12 @@ Robustness rules:
   (elements share compatible dimensions), units (mm cm m in deg rad; unit=<uName> converts to canonical mm/deg),
   pure non-recursive fn <name>(...) = <expr>, sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI,
   and declared params/lets (identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).
-- Primitives are centered at [0,0,0] before rot (deg) and at=[x,y,z] (\`dome\` spans z=0..r; \`rack\` faces +Y along X).
+- Primitives are centered at [0,0,0] before rot (deg) and at=[x,y,z] (\`dome\` spans z=0..r; \`bellows\` spans 0..length along axis; \`rack\` faces +Y along X).
   On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
+- BaroCAD is strictly line-oriented: keep every statement—including \`polygon [[...]]\`, \`spline\`, \`path\`,
+  and \`loft\` lists—on a single line (no multi-line arrays).
+- Overlapping primitives inside a \`part\` remain separate bodies unless \`union\`ed (union touching
+  sub-solids or leave clearance to avoid assembly interference).
 - Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay manifold.
 - Prefer 1-line \`gear\` (external or \`internal=true\`), \`rack\`, \`strut\`, \`pipe\`, \`dome\`, \`spline\`,
   \`polygon ... corner_r=\`, and \`repeat\` blocks over manual Boolean loops.

@@ -351,6 +351,7 @@ export function classifyBarocadWarning(
 
   // 2. Assembly clearance / motion interference warnings.
   if (/\b(?:Assembly clearance detected\b.*\boverlapping\b|interference\b)/i.test(msg)) {
+    const pairsPart = msg.match(/mm\^?3:\s*(.+?)\.?$/i)?.[1]?.trim();
     return {
       kind: 'interference_detected',
       severity: 'warning',
@@ -358,7 +359,9 @@ export function classifyBarocadWarning(
       ...loc,
       remediation: {
         action: 'adjust_value',
-        hint: 'Separate overlapping parts or increase clearance between mating bodies.',
+        hint: pairsPart
+          ? `Separate or union overlapping pair(s): ${pairsPart}.`
+          : 'Separate overlapping parts or increase clearance between mating bodies.',
       },
     };
   }
@@ -452,6 +455,7 @@ export function classifyBarocadError(
 
   // 0. Explicit unrecognized-statement syntax errors must never be shadowed by rules 1-4 (e.g. `subtract`, `NaN`, `unknown option`).
   if (/^(?:Line\s+\d+(?:,\s*Col\s+\d+)?:\s*)?Unrecognized statement\b/i.test(msg)) {
+    const isArraySyntax = /Unterminated\s+[^\n]*(?:\[|array)|\bpolygon\b|\[/i.test(msg);
     return {
       kind: 'syntax_error',
       severity: 'error',
@@ -459,7 +463,9 @@ export function classifyBarocadError(
       ...loc,
       remediation: {
         action: 'check_syntax',
-        hint: 'Check statement syntax, keyword spelling, required arguments, quotes, and bracket balance on this line.',
+        hint: isArraySyntax
+          ? 'Check statement syntax, keyword spelling, quotes, and bracket balance, and keep arrays on a single line.'
+          : 'Check statement syntax, keyword spelling, required arguments, quotes, and bracket balance on this line.',
       },
     };
   }
@@ -652,6 +658,7 @@ export function classifyBarocadError(
   }
 
   // 6. Syntax / parse / structural error.
+  const isArraySyntax = /Unterminated\s+[^\n]*(?:\[|array)|\bpolygon\b|\[/i.test(msg);
   return {
     kind: 'syntax_error',
     severity: 'error',
@@ -659,7 +666,9 @@ export function classifyBarocadError(
     ...loc,
     remediation: {
       action: 'check_syntax',
-      hint: 'Check statement syntax, required arguments, quotes, and bracket balance on this line.',
+      hint: isArraySyntax
+        ? 'Check statement syntax, required arguments, quotes, and bracket balance, and keep arrays on a single line.'
+        : 'Check statement syntax, required arguments, quotes, and bracket balance on this line.',
     },
   };
 }
