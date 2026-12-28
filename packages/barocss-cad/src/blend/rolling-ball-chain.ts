@@ -172,7 +172,7 @@ export function runSheet(body: Brep, face: Face, scaleMM: number): { sheet: Shee
   const g = faceGeometry(face, scaleMM);
   if (g.kind !== 'cylinder') {
     const original = face.surface as Surface, own = surfaceDomain(original);
-    const sheet = sheetOf(polynomialRunSurface(extendedSurface(original)), face.sense);
+    const sheet = sheetOf(polynomialRunSurface(extendedSurface(original)), face.sense, face.analytic);
     // A polynomial run must not widen the original trim's inside allowance.
     return { sheet, margin: 1e-7 * Math.max(own.u[1] - own.u[0], own.v[1] - own.v[0]) };
   }
@@ -190,7 +190,7 @@ export function runSheet(body: Brep, face: Face, scaleMM: number): { sheet: Shee
 }
 export function sideOf(body: Brep, face: Face, extend = false, scaleMM = 1): Side {
   const run = extend ? runSheet(body, face, scaleMM) : null;
-  const sheet = run?.sheet ?? sheetOf(face.surface as Surface, face.sense), loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
+  const sheet = run?.sheet ?? sheetOf(face.surface as Surface, face.sense, face.analytic), loops = indexById(body.loops), coedges = indexById(body.coedges), edges = indexById(body.edges);
   const rings: XY[][] = [];
   const ringBoxes: (readonly [number, number, number, number])[] = [];
   for (const lid of face.loops) {

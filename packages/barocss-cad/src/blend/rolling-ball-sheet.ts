@@ -1,5 +1,6 @@
 import { surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, triCross, unitCross, midpoint3, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
+import type { AnalyticSurfaceDescriptor } from '../brep/brep-core.js';
 import type { Point, Surface, XY } from '../types.js';
 
 /** A face's surface, ready to evaluate: clamped to its domain, its outward side `sense`. */
@@ -10,7 +11,7 @@ const _rbCornerNudges: readonly number[] = [1e-3, 1e-2, 5e-2, 1e-1];
 const _offA = new Float64Array(3), _offB = new Float64Array(3), _offP = new Float64Array(3), _offM = new Float64Array(3);
 const _stA = new Float64Array(20), _stStep = new Float64Array(4);
 
-export function sheetOf(S: Surface, sense: 'forward' | 'reversed'): Sheet {
+export function sheetOf(S: Surface, sense: 'forward' | 'reversed', analytic?: AnalyticSurfaceDescriptor): Sheet {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S), P = S.controlPoints, W = S.weights;
   let size = 1; for (const row of P) for (const q of row) for (const x of q) size = Math.max(size, Math.abs(x));
   const same = (a: readonly number[], b: readonly number[]) => dist(a, b) <= 1e-9 * size;
@@ -44,7 +45,8 @@ export function sheetOf(S: Surface, sense: 'forward' | 'reversed'): Sheet {
     }
     return d1Fn;
   };
-  return { S, at, atInto, get d1Into() { return getD1(); }, u0, u1, v0, v1, sense: sense === 'forward' ? 1 : -1, hu: 1e-6 * (u1 - u0), hv: 1e-6 * (v1 - v0), pu, pv };
+  const normalAt = analytic?.kind === 'plane' ? () => analytic.normal : undefined;
+  return { S, at, atInto, get d1Into() { return getD1(); }, u0, u1, v0, v1, sense: sense === 'forward' ? 1 : -1, hu: 1e-6 * (u1 - u0), hv: 1e-6 * (v1 - v0), pu, pv, ...(normalAt ? { normalAt } : {}) };
 }
 export const clampU = (s: Sheet, u: number) => {
   if (!Number.isFinite(u)) return 0.5 * (s.u0 + s.u1);
@@ -395,7 +397,7 @@ export function solveChamferStation(A: Sheet, B: Sheet, dA: number, dB: number, 
 }
 
 /** A station's section: its five corners (T1, T1 grown, the grown corner, T2 grown, T2) and the arc's middle pole and weight. */
-export interface Section { readonly corners: Point[]; readonly mid: Point; readonly w: number; readonly c: Point; /** The fillet's inner poles, from T2 (corner 4) to T1 (corner 0), weights 1, when it is not a conic of `mid` and `w` (a G2 section, R10.5b). */ readonly poles?: readonly Point[]; /** True for a straight ruled bevel (chamfer) from T2 (corner 4) to T1 (corner 0). */ readonly linear?: boolean }
+export interface Section { readonly corners: Point[]; readonly mid: Point; readonly w: number; readonly c: Point; /** Contact face normals at T1 (corner 0) and T2 (corner 4), kept for exact analytic torus axis alignment. */ readonly nA?: Point; readonly nB?: Point; /** The fillet's inner poles, from T2 (corner 4) to T1 (corner 0), weights 1, when it is not a conic of `mid` and `w` (a G2 section, R10.5b). */ readonly poles?: readonly Point[]; /** True for a straight ruled bevel (chamfer) from T2 (corner 4) to T1 (corner 0). */ readonly linear?: boolean }
 /**
  * The fillet's section shape (R10.5b, D103): the ball's arc (circular, the default); a conic between the same contacts,
  * tangent there to the faces, its shape ρ ∈ (0, 1) (weight ρ/(1 − ρ) at the faces' corner; 0.5 a parabola; a circle at
@@ -436,7 +438,7 @@ export function sectionOf(st: Station, sA: number, sB: number, r: number, g: num
     const x = (dot(nB, sub(T2, T1)) + bB - y * dot(nA, nB)) / den, P2 = add(T1, addScaled(scale(ex, x), nA, y));
     return { corners: [T1, T1o, O, T2o, T2], mid, w, c, poles: [P3, P2, P1] };
   }
-  return { corners: [T1, T1o, O, T2o, T2], mid, w, c };
+  return { corners: [T1, T1o, O, T2o, T2], mid, w, c, nA: st.nA, nB: st.nB };
 }
 /**
  * The planar bevel section of a chamfer station, strictly coplanar in the normal plane through X square to st.t:

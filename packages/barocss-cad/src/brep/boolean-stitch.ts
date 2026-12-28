@@ -1208,19 +1208,35 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     let edgeTolerance: number | undefined;
     if (useCount[i] === 2) {
       const p0 = usePiece0[i], p1 = usePiece1[i];
+      const n0 = faceNames[p0], n1 = faceNames[p1];
+      const baseName = n0 === n1 ? n0 : n0 < n1 ? `${n0}|${n1}` : `${n1}|${n0}`;
+      const srcName = e.srcEdge?.name;
+      let srcMatchesLiveFaces = false;
+      if (srcName !== undefined) {
+        if (srcName === baseName) {
+          srcMatchesLiveFaces = true;
+        } else if (srcName.length > baseName.length + 1 && srcName.charCodeAt(baseName.length) === 35 && srcName.startsWith(baseName)) {
+          let allDigits = true;
+          for (let ci = baseName.length + 1; ci < srcName.length; ci++) {
+            const cc = srcName.charCodeAt(ci);
+            if (cc < 48 || cc > 57) { allDigits = false; break; }
+          }
+          srcMatchesLiveFaces = allDigits;
+        }
+      }
       if (
         canKeepCertAEdgeName !== null &&
         e.by === -1 &&
-        e.srcEdge?.name &&
+        srcName &&
+        srcMatchesLiveFaces &&
         !collapsedLensEdges.has(i) &&
         pieceKeptExactNameFromA![p0] &&
         pieceKeptExactNameFromA![p1]
       ) {
-        edgeName = e.srcEdge.name;
+        edgeName = srcName;
         canKeepCertAEdgeName[i] = 1;
       } else {
-        const n0 = faceNames[p0], n1 = faceNames[p1];
-        edgeName = n0 === n1 ? n0 : n0 < n1 ? `${n0}|${n1}` : `${n1}|${n0}`;
+        edgeName = baseName;
         if (collapsedLensEdges.has(i)) {
           // Record true tolerant-edge gap (bounded by lensTolCap) when a degenerate lens collapsed onto this edge (#5290).
           const ev = curveEvaluator(edgeCurves[i]);

@@ -181,7 +181,11 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
             // The limit along the curve: extrapolated from two points a little inside it.
             const toward = Math.abs(x - t0) < Math.abs(x - t1) ? 1 : -1;
             const n1 = to2(f, at3(x + toward * 1e-3 * span), hint), n2 = to2(f, at3(x + toward * 2e-3 * span), hint);
-            return o.along === 0 ? [2 * n1[0] - n2[0], o.at] : [o.at, 2 * n1[1] - n2[1]];
+            const uMin = Math.min(s.U[0] * s.ku, s.U[1] * s.ku), uMax = Math.max(s.U[0] * s.ku, s.U[1] * s.ku);
+            const vMin = Math.min(s.V[0] * s.kv, s.V[1] * s.kv), vMax = Math.max(s.V[0] * s.kv, s.V[1] * s.kv);
+            return o.along === 0
+              ? [Math.min(uMax, Math.max(uMin, 2 * n1[0] - n2[0])), o.at]
+              : [o.at, Math.min(vMax, Math.max(vMin, 2 * n1[1] - n2[1]))];
           }
         }
       }
@@ -624,6 +628,21 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
         if (!hitCap && dr[i] && dl[i + 1]) continue;
         const H = (F[i + 1] - F[i]) * span;
         if (intervalOvershoots(p[i], R[i], p[i + 1], L[i + 1], H, P3s[i], P3s[i + 1], t0 + span * 0.5 * (F[i] + F[i + 1]))) {
+          exactMask ??= new Uint8Array(n);
+          exactMask[i] = 1;
+        }
+      }
+    }
+    // Near a singular pole, intervalOvershoots skips Newton subdivision, yet inverse-Jacobian slopes
+    // can reach ~1e9 and launch the Hermite cubic thousands of units outside the parameter domain.
+    // Enforce Bernstein convex-hull containment: if either inner Bezier control point exits the domain,
+    // evaluate that interval directly via exact(x).
+    if (hasPoles) {
+      for (let i = 0; i < n; i++) {
+        if (exactMask && exactMask[i]) continue;
+        const H3 = (F[i + 1] - F[i]) * span / 3;
+        if (!inDomain(p[i][0] + R[i][0] * H3, p[i][1] + R[i][1] * H3)
+          || !inDomain(p[i + 1][0] - L[i + 1][0] * H3, p[i + 1][1] - L[i + 1][1] * H3)) {
           exactMask ??= new Uint8Array(n);
           exactMask[i] = 1;
         }

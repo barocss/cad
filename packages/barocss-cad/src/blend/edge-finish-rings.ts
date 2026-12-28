@@ -669,7 +669,7 @@ export type GeneralRingOptions = Pick<RingInput, 'closed' | 'past' | 'radii' | '
  */
 export function generalRing(body: Brep, loop: { e: Edge; reversed: boolean }[], usesOf: Map<string, Use[]>, ends: Ends,
   r: number, id: string, scaleMM: number, { cornerOf, chamferProfile, ...options }: GeneralRingOptions) {
-  const normalAt = (f: Brep['faces'][number], x: Point) => { const s = sheetOf(f.surface as Surface, f.sense); return normalOn(s, ...invertOn(s, x)); };
+  const normalAt = (f: Brep['faces'][number], x: Point) => { const s = sheetOf(f.surface as Surface, f.sense, f.analytic); return normalOn(s, ...invertOn(s, x)); };
   const first = loop[0], u0 = usesOf.get(first.e.id)!, A = new Set([u0[0].face.id]), B = new Set([u0[1].face.id]), sideA = [u0[0].face], sideB = [u0[1].face];
   // Into each face at the loop's start, square to the edge (the face left of its coedge seen from outside).
   const into = generalInto(first, usesOf, ends);

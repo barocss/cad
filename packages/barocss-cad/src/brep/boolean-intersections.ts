@@ -1530,7 +1530,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       if (gap >= A.r + B.r - tol) return;
       const mitreTol = Math.min(
         tol * 1e-2,
-        Math.max(1e-11 * Math.max(1, A.r, B.r), (tol * tol) / Math.max(1e-6, 2 * Math.max(A.r, B.r))),
+        Math.max(2e-9 * Math.max(1, A.r, B.r), (tol * tol) / Math.max(1e-6, 2 * Math.max(A.r, B.r))),
       );
       if (Math.abs(A.r - B.r) <= mitreTol && gap <= mitreTol) {
         // Equal radii, axes meeting at O (two fillets meeting in a mitre): the points equally far from both

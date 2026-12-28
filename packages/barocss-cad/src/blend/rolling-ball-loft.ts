@@ -143,11 +143,13 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
       const r0 = dist(sStart.corners[0], sStart.c), w0 = sStart.w;
       if (axisLen > 1e-9 && r0 > 1e-9 && w0 > 1e-9 && w0 < 1 - 1e-9) {
         const ax = div3(axisVec, axisLen);
-        const tolCyl = 1e-9 * Math.max(1, axisLen, r0);
+        const coordScale = Math.max(1, Math.abs(sStart.c[0]), Math.abs(sStart.c[1]), Math.abs(sStart.c[2]), Math.abs(sEnd.c[0]), Math.abs(sEnd.c[1]), Math.abs(sEnd.c[2]));
+        const tolCyl = Math.max(1e-9 * Math.max(1, axisLen, r0), 1e-11 * coordScale);
+        const wTol = Math.max(1e-9, tolCyl / Math.max(1, 5 * r0));
         const checkStation = (sc: Section, t: number): boolean => {
           const cExp = addScaled(sStart.c, axisVec, t);
           if (dist(sc.c, cExp) > tolCyl) return false;
-          if (Math.abs(sc.w - w0) > 1e-9) return false;
+          if (Math.abs(sc.w - w0) > wTol) return false;
           if (dist(sc.corners[0], addScaled(sStart.corners[0], axisVec, t)) > tolCyl) return false;
           if (dist(sc.corners[4], addScaled(sStart.corners[4], axisVec, t)) > tolCyl) return false;
           if (dist(sc.mid, addScaled(sStart.mid, axisVec, t)) > tolCyl) return false;
@@ -176,15 +178,30 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
       const r0 = len(u0), r1 = len(u1), wU = sStart.w;
       const cr = cross(u0, u1), crLen = len(cr);
       if (r0 > 1e-9 && Math.abs(r1 - r0) <= 1e-9 * Math.max(1, r0) && wU > 1e-9 && wU < 1 - 1e-9 && crLen > 1e-9 * r0 * r0) {
-        const ax = div3(cr, crLen);
-        const e0 = div3(u0, r0), e1 = div3(u1, r1);
+        let ax = div3(cr, crLen);
+        let e0 = div3(u0, r0), e1 = div3(u1, r1);
+        const nStart = arcCorner === 0 ? sStart.nA : sStart.nB;
+        const nEnd = arcCorner === 0 ? sEnd.nA : sEnd.nB;
+        const tolT = 1e-7 * Math.max(1, r0);
+        // Prefer the exact shared-face normal over cross(u0, u1) when the swept arc lies on a plane,
+        // so off-origin Newton noise on the ~r-length corner vectors cannot tilt midArc out of the contact plane.
+        if (nStart && nEnd && Math.abs(dot(nStart, nEnd)) > 1 - 1e-12 && Math.abs(dot(nStart, ax)) > 1 - 1e-6) {
+          const candAx = dot(nStart, ax) >= 0 ? nStart : neg(nStart);
+          const p0 = reject3(u0, candAx), p1 = reject3(u1, candAx);
+          const rp0 = len(p0), rp1 = len(p1);
+          if (rp0 > 1e-9 && rp1 > 1e-9 && Math.abs(rp0 - r0) <= tolT && Math.abs(rp1 - r0) <= tolT) {
+            ax = candAx;
+            e0 = div3(p0, rp0);
+            e1 = div3(p1, rp1);
+          }
+        }
         const cosTheta = clamp(dot(e0, e1), -1, 1);
         if (cosTheta > -0.95) {
           const theta = Math.acos(cosTheta), wV = Math.cos(theta / 2);
-          const tolT = 1e-7 * Math.max(1, r0);
           const d0 = sub(sStart.corners[arcCorner], A), dM = sub(sStart.mid, A);
           const h0 = dot(d0, ax), rad0 = dot(d0, e0);
           const hM = dot(dM, ax), radM = dot(dM, e0);
+          const rTorus = Math.abs(h0) > 1e-9 && Math.abs(Math.abs(h0) - r0) <= tolT ? Math.abs(h0) : r0;
           const checkTorusStation = (sc: Section): boolean => {
             if (dist(sc.corners[torusPoleCorner], A) > tolT) return false;
             if (Math.abs(sc.w - wU) > 1e-7) return false;
@@ -208,7 +225,7 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
             const bis = unit(add(e0, e1));
             const midArc = add(A, addScaled(scale(ax, h0), bis, rad0 / wV));
             const midM = add(A, addScaled(scale(ax, hM), bis, radM / wV));
-            exactTorus = { poleCorner: torusPoleCorner, arcCorner, center: A, axis: ax, radius: r0, wU, wV, A, midM, midArc, sStart, sEnd };
+            exactTorus = { poleCorner: torusPoleCorner, arcCorner, center: A, axis: ax, radius: rTorus, wU, wV, A, midM, midArc, sStart, sEnd };
           }
         }
       }
