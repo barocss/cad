@@ -461,7 +461,7 @@ export class Mesh {
     this._visible = v;
     this.owner.requestRender();
   }
-  get transparent(): boolean { return this._material.colorWrite && (this._material.opacity < 1 || this._material.shadowOnly); }
+  get transparent(): boolean { return this._material.colorWrite && (this._material.opacity < 1 || this._material.transmission > 0.3 || this._material.shadowOnly); }
   /**
    * Its cap's colour (sRGB), times its material colour — as a face of it in that colour would be lit — or null: the clip
    * plane's own cap colour (G2b).
@@ -563,7 +563,7 @@ export class Mesh {
       f[o + 60] = og[0]; f[o + 61] = og[1]; f[o + 62] = og[2]; f[o + 63] = m.film;
     } else f.fill(0, o + 52, o + 64);
     const origin = rasterOrigin(this.geometry.data);
-    f[o + 64] = origin[0]; f[o + 65] = origin[1]; f[o + 66] = origin[2]; f[o + 67] = 0;
+    f[o + 64] = origin[0]; f[o + 65] = origin[1]; f[o + 66] = origin[2]; f[o + 67] = surface ? m.transmission : 0;
   }
 }
 

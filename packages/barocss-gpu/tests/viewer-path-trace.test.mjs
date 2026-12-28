@@ -6,13 +6,14 @@ import { traceScene, traceSize } from '../dist/viewer/path-trace-scene.js';
 import {
   balanceHeuristicMis,
   buildEnvImportanceCdf,
+  buildEnvImportanceCdfHdr,
   evalEnvImportancePdf,
   packEnvCdfBuffer,
   sampleEnvImportanceCdf,
 } from '../dist/viewer/path-trace-env.js';
 import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
 import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
-import { STUDIO_ENVIRONMENTS, studioEnvironment } from '../dist/viewer/studio-env.js';
+import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgba16Float, floatToHalf } from '../dist/viewer/studio-env.js';
 import { packFrame, packOutput } from '../dist/viewer/lights.js';
 import { MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT } from '../dist/viewer/shaders.js';
 import { renderStyleOf } from '../dist/viewer/viewer-types.js';
@@ -105,7 +106,7 @@ test('#1547 Phase 2: pathTraceWGSL & pathTraceBlitWGSL include section cap hatch
   assert.ok(pathTraceWGSL.includes('fn isoHatchColor('));
   assert.ok(pathTraceWGSL.includes('fn sampleEnvImportance('));
   assert.ok(pathTraceWGSL.includes('fn misBalance('));
-  assert.ok(pathTraceWGSL.includes('exp(-sigmaA * h.t)'));
+  assert.ok(pathTraceWGSL.includes('exp(-sigmaA * (h.t / attenDist))'));
   assert.ok(pathTraceBlitWGSL.includes('textureSample(srcTex, srcSampler, in.uv)'));
 });
 
@@ -187,4 +188,50 @@ test('PathTraceSession rejects non-finite shadowCatcher center/color/keyDir and 
       { code: 'MATERIAL_INVALID' },
     );
   }
+});
+
+test('true HDR studioEnvironmentHdr, HDR CDF, rgba16float packing, and mm Beer-Lambert attenuationDistance', async () => {
+  const hdr = studioEnvironmentHdr('studio-warm', 256);
+  assert.equal(hdr.width, 256);
+  assert.equal(hdr.height, 128);
+  assert.equal(hdr.data.length, 256 * 128 * 4);
+  const at = (az, el) => {
+    const x = Math.floor(((az + 180) / 360) * hdr.width);
+    const y = Math.floor(((90 - el) / 180) * hdr.height);
+    const o = (y * hdr.width + x) * 4;
+    return [hdr.data[o], hdr.data[o + 1], hdr.data[o + 2]];
+  };
+  const key = at(-120, 50), strip = at(20, 62), mid = at(40, 10);
+  assert.ok(key[0] >= 10 && strip[0] >= 12, `expected true HDR softbox strips >= 10 linear (key=${key[0]}, strip=${strip[0]})`);
+  assert.ok(mid[0] > 0.01 && mid[0] <= 0.05, `expected dark negative fill 0.01..0.05 linear (mid=${mid[0]})`);
+  assert.ok(strip[0] / mid[0] >= 250, `expected >= 250:1 HDR dynamic range (ratio=${strip[0] / mid[0]})`);
+
+  const half = encodeRgba16Float(new Float32Array([0, 0.02, 13.5, 1]));
+  assert.equal(half.length, 4);
+  assert.equal(half[0], 0);
+  assert.ok(half[2] > 0 && half[2] < 0x7c00, '13.5 encodes as finite fp16');
+  // IEEE-754 fp16 edge cases: rounding carry (`+` not `|`), finite saturation at 65504 (`0x7bff`), NaN & Infinity.
+  assert.equal(floatToHalf(1.9999), 0x4000, '1.9999 rounds up to 2.0');
+  assert.equal(floatToHalf(7.999), 0x4800, '7.999 rounds up to 8.0');
+  assert.equal(floatToHalf(65520), 0x7bff, '65520 clamps to max finite fp16 65504');
+  assert.equal(floatToHalf(1e6), 0x7bff, '1e6 clamps to max finite fp16 65504');
+  assert.equal(floatToHalf(-1e6), 0xfbff, '-1e6 clamps to -65504');
+  assert.equal(floatToHalf(Infinity), 0x7c00, '+Infinity stays +Infinity');
+  assert.equal(floatToHalf(-Infinity), 0xfc00, '-Infinity stays -Infinity');
+  assert.ok((floatToHalf(NaN) & 0x7c00) === 0x7c00 && (floatToHalf(NaN) & 0x03ff) !== 0, 'NaN stays NaN');
+
+  const cdfOverflow = buildEnvImportanceCdfHdr(new Float32Array([1e6, 0, 0, 1, 65504, 0, 0, 1]), 2, 1);
+  assert.equal(cdfOverflow.conditionalCdf[0], 0.5, 'HDR CDF clamps weights to fp16 max 65504');
+
+  const cdf = buildEnvImportanceCdfHdr(hdr.data, hdr.width, hdr.height);
+  assert.equal(cdf.marginalCdf[hdr.height - 1], 1);
+  assert.ok(cdf.totalWeight > 0);
+
+  assert.ok(pathTraceWGSL.includes('var envHdr: texture_2d<f32>'));
+  assert.ok(pathTraceWGSL.includes('throughput *= exp(-sigmaA * (h.t / attenDist));'));
+  const fakeDevice = { limits: { maxTextureDimension2D: 4096 } };
+  const snap = { meshes: [mesh()], camera: new Camera({ position: [0, 0, 5], target: [0, 0, 0] }), environment: {}, lights: [], background: null, width: 2, height: 2, clipped: false };
+  await assert.rejects(PathTraceSession.create(fakeDevice, snap, { attenuationDistance: 0 }, () => {}), { code: 'MATERIAL_INVALID' });
+  await assert.rejects(PathTraceSession.create(fakeDevice, snap, { attenuationDistance: -5 }, () => {}), { code: 'MATERIAL_INVALID' });
+  await assert.rejects(PathTraceSession.create(fakeDevice, snap, { hdrEnvironment: { width: 2, height: 2, data: new Float32Array(4) } }, () => {}), { code: 'MATERIAL_INVALID' });
 });

@@ -234,7 +234,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
           }
         : {};
 
-      const { createViewer, productGroundShadow, studioEnvironment, PROCEDURAL_SURFACE_FINISHES } = await import('/gpu-viewer.js');
+      const { createViewer, productGroundShadow, studioEnvironment, studioEnvironmentHdr, PROCEDURAL_SURFACE_FINISHES } = await import('/gpu-viewer.js');
       const sceneData = await (await fetch('/scene.json')).json();
       const studio = sceneData.studio;
       const isProduct = Boolean(studio.isStudio || studio.renderStyle === 'product' || studio.renderStyle === 'studio-warm');
@@ -251,10 +251,10 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
 
       const usePathTrace = Boolean(opts.pathTrace);
       const isWarm = studio.renderStyle === 'studio-warm';
-      const envTex = (isProduct && !usePathTrace) ? null : viewer.createTexture(studioEnvironment(studio.envPreset, 512), { srgb: true, mipmaps: true });
+      const envTex = (isWarm || (isProduct && !usePathTrace)) ? null : viewer.createTexture(studioEnvironment(studio.envPreset, 512), { srgb: true, mipmaps: true });
       const baseEnv = envTex ? { ...sceneData.rig.environment, map: envTex } : sceneData.rig.environment;
       viewer.environment = usePathTrace
-        ? { ...baseEnv, toneMapping: 'agx', exposure: isWarm ? 1.0 : isProduct ? 1.05 : baseEnv.exposure, mapIntensity: isWarm ? 2.8 : isProduct ? 1.15 : 1.0 }
+        ? { ...baseEnv, toneMapping: 'agx', exposure: isWarm ? 0.64 : isProduct ? 1.05 : baseEnv.exposure, mapIntensity: isWarm ? 1.0 : isProduct ? 1.15 : 1.0 }
         : baseEnv;
       viewer.lights = (usePathTrace && isWarm) ? [] : sceneData.rig.lights;
       viewer.grid = { visible: false };
@@ -384,7 +384,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         let img;
         if (usePathTrace) {
           const cb = viewer.camera.basis();
-          const ptOpts = isWarm ? { width: opts.width, height: opts.height, bounces: 6, shadowCatcher: { height: bounds.min[2] - 0.02, opacity: 0.54, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: [0.10, 0.095, 0.088], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } } : { width: opts.width, height: opts.height, bounces: 6 };
+          const ptOpts = isWarm ? { width: opts.width, height: opts.height, bounces: 8, hdrEnvironment: studioEnvironmentHdr('studio-warm', 512), shadowCatcher: { height: bounds.min[2] - 0.02, opacity: 0.54, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: [0.10, 0.095, 0.088], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } } : { width: opts.width, height: opts.height, bounces: 8 };
           const session = await viewer.createPathTrace(ptOpts);
           try {
             let rem = opts.ptSamples;

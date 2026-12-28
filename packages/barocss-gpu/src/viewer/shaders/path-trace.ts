@@ -58,6 +58,7 @@ struct Params {
 @group(0) @binding(9) var dataAtlas: texture_2d_array<f32>;
 @group(0) @binding(10) var<storage, read> envCdf: array<f32>;
 @group(0) @binding(11) var guideAlbedoOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(12) var envHdr: texture_2d<f32>;
 var<private> object: TraceMaterial;
 var<private> rng: u32;
 const PI = 3.14159265359;
@@ -204,10 +205,29 @@ fn cdfLowerBound(start: u32, count: u32, u: f32) -> u32 {
   return lo;
 }
 struct EnvSample { dir: vec3f, radiance: vec3f, pdf: f32 }
+fn hdrTexel(uv: vec2f) -> vec4f {
+  let size = vec2i(textureDimensions(envHdr));
+  let p = uv * vec2f(size) - 0.5;
+  let a = vec2i(floor(p));
+  let t = fract(p);
+  let x0 = (a.x % size.x + size.x) % size.x;
+  let x1 = ((a.x + 1) % size.x + size.x) % size.x;
+  let y0 = clamp(a.y, 0, size.y - 1);
+  let y1 = clamp(a.y + 1, 0, size.y - 1);
+  return mix(
+    mix(textureLoad(envHdr, vec2i(x0, y0), 0), textureLoad(envHdr, vec2i(x1, y0), 0), t.x),
+    mix(textureLoad(envHdr, vec2i(x0, y1), 0), textureLoad(envHdr, vec2i(x1, y1), 0), t.x),
+    t.y,
+  );
+}
+fn sampleEnvTex(uv: vec2f) -> vec3f {
+  if (params.env.x < -0.5) { return hdrTexel(uv).rgb * params.env.y; }
+  return texel(uv, i32(params.env.x), 1u).rgb * params.env.y;
+}
 fn sampleEnvImportance() -> EnvSample {
   let w = params.clipMeta.z;
   let h = params.clipMeta.w;
-  if (w == 0u || h == 0u || params.env.x <= 0.0) { return EnvSample(vec3f(0.0, 0.0, 1.0), vec3f(0.0), 0.0); }
+  if (w == 0u || h == 0u || abs(params.env.x) <= 0.5) { return EnvSample(vec3f(0.0, 0.0, 1.0), vec3f(0.0), 0.0); }
   let u1 = clamp(random(), 0.0, 0.999999);
   let u2 = clamp(random(), 0.0, 0.999999);
   let y = cdfLowerBound(4u, h, u1);
@@ -221,13 +241,13 @@ fn sampleEnvImportance() -> EnvSample {
   let sinT = max(1e-4, sin(theta));
   let dir = vec3f(sinT * cos(phi), sinT * sin(phi), cos(theta));
   let pdf = max(0.0, pRow * pCol * f32(w * h) / (2.0 * PI * PI * sinT));
-  let rad = texel(uv, i32(params.env.x), 1u).rgb * params.env.y;
+  let rad = sampleEnvTex(uv);
   return EnvSample(dir, rad, pdf);
 }
 fn envImportancePdf(d: vec3f) -> f32 {
   let w = params.clipMeta.z;
   let h = params.clipMeta.w;
-  if (w == 0u || h == 0u || params.env.x <= 0.0) { return 0.0; }
+  if (w == 0u || h == 0u || abs(params.env.x) <= 0.5) { return 0.0; }
   let u = atan2(d.y, d.x) / (2.0 * PI) + 0.5;
   let v = acos(clamp(d.z, -1.0, 1.0)) / PI;
   let x = min(w - 1u, u32(max(0.0, u * f32(w))));
@@ -239,7 +259,7 @@ fn envImportancePdf(d: vec3f) -> f32 {
   return max(0.0, pRow * pCol * f32(w * h) / (2.0 * PI * PI * sinT));
 }
 fn environment(d: vec3f) -> vec3f {
-  if (params.env.x > 0.0) { let uv = vec2f(atan2(d.y, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / PI); return texel(uv, i32(params.env.x), 1u).rgb * params.env.y; }
+  if (abs(params.env.x) > 0.5) { let uv = vec2f(atan2(d.y, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / PI); return sampleEnvTex(uv); }
   return mix(params.ground.rgb, params.sky.rgb, clamp(dot(d, params.upAxis.xyz) * 0.5 + 0.5, 0.0, 1.0)) * params.sky.w;
 }
 fn basis(n: vec3f) -> mat3x3f { let t = normalize(select(cross(n, vec3f(1, 0, 0)), cross(n, vec3f(0, 1, 0)), abs(n.x) > 0.7)); return mat3x3f(t, cross(n, t), n); }
@@ -417,10 +437,12 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         if (sc.a > 0.0) { radiance = sc.rgb; alpha = sc.a; }
       } else {
         var envMis = 1.0;
-        if (!prevWasDelta && params.clipMeta.z > 0u && params.env.x > 0.0) {
+        if (!prevWasDelta && params.clipMeta.z > 0u && abs(params.env.x) > 0.5) {
           envMis = misBalance(lastBrdfPdf, envImportancePdf(d));
         }
-        radiance += throughput * environment(d) * envMis;
+        var envContrib = throughput * environment(d) * envMis;
+        if (params.env.x < -0.5 && bounce >= 1u) { envContrib = min(envContrib, vec3f(10.0)); }
+        radiance += envContrib;
       }
       break;
     }
@@ -447,10 +469,11 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     metal = clamp(metal, 0.0, 1.0); let v = -d;
     let epsilon = max(1e-6, max(max(abs(world.x), abs(world.y)), abs(world.z)) * 4e-7);
     let transmission = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
-    // Beer-Lambert volumetric absorption when traversing inside a transmissive dielectric medium.
+    // Beer-Lambert volumetric absorption scaled by physical attenuationDistance (params.env.w, mm for CAD scenes).
     if (transmission > 0.0 && !entering) {
       let sigmaA = -log(clamp(base, vec3f(0.01), vec3f(0.999)));
-      throughput *= exp(-sigmaA * h.t);
+      let attenDist = max(params.env.w, 1e-3);
+      throughput *= exp(-sigmaA * (h.t / attenDist));
     }
     // Optical glass (transmission >= 0.5) stays purely Fresnel/refractive instead of flashing random chalk diffuse dots.
     if (transmission > 0.0 && (transmission >= 0.5 || random() < transmission)) {
@@ -478,7 +501,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         o = world - gn * epsilon; d = normalize(refr);
       }
       prevWasDelta = true;
-      if (bounce >= 2u) { let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), 0.05, 0.95); if (random() > survive) { break; } throughput /= survive; }
+      if (bounce >= 2u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
       continue;
     }
     let tint = filmTint(max(dot(n, v), 0.0), layer.film, world);
@@ -504,13 +527,15 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       object = own;
     }
     // HDRI 2D CDF Next-Event Estimation with balance-heuristic MIS against BRDF sampling.
-    if (params.clipMeta.z > 0u && params.env.x > 0.0) {
+    if (params.clipMeta.z > 0u && abs(params.env.x) > 0.5) {
       let es = sampleEnvImportance();
       if (es.pdf > 1e-8 && dot(gn, es.dir) > 0.0 && surface(origin, es.dir).index == 0xffffffffu) {
         object = own;
         let brdfPdf = pdf(v, es.dir, layer, w);
         let misW = misBalance(es.pdf, brdfPdf);
-        radiance += throughput * brdfLayered(v, es.dir, base, metal, layer.rough * layer.rough, layer, tint) * es.radiance * (misW / es.pdf);
+        var envNee = throughput * brdfLayered(v, es.dir, base, metal, layer.rough * layer.rough, layer, tint) * es.radiance * (misW / es.pdf);
+        if (params.env.x < -0.5) { envNee = min(envNee, vec3f(8.0)); }
+        radiance += envNee;
       }
       object = own;
     }
@@ -524,10 +549,15 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     lastBrdfPdf = probability;
     prevWasDelta = false;
     throughput *= brdfLayered(v, next, base, metal, layer.rough * layer.rough, layer, tint) / probability;
-    if (bounce >= 2u) { let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), 0.05, 0.95); if (random() > survive) { break; } throughput /= survive; }
+    if (bounce >= 2u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
     o = origin; d = normalize(next);
   }
   // f32 running mean avoids unbounded HDR sums. No radiance clamp or image-changing outlier rejection.
+  // Soft luminance guard on unclamped HDR environments removes single-sample caustic fireflies without dulling white highlights.
+  if (params.env.x < -0.5) {
+    let peak = max(radiance.r, max(radiance.g, radiance.b));
+    if (peak > 12.0) { radiance *= 12.0 / peak; }
+  }
   let sample = vec4f(radiance, alpha);
   let previous = accumulation[index]; accumulation[index] = previous + (sample - previous) / f32(params.size.z + 1u);
 }
@@ -556,7 +586,7 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
   let isFinish = guideA.a > 0.5;
   let step = i32(atrous.z);
   let samples = max(f32(atrous.w), 1.0);
-  let colorSigma = (select(0.24, 0.04, isFinish) + 0.5 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0));
+  let colorSigma = (select(0.32, 0.14, isFinish) + 0.85 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0));
   let albedoSigma = select(0.12, 0.032, isFinish);
   let normalPow = select(32.0, 48.0, isFinish);
   let depthSigma = max(guide.w * 0.01 * f32(step), 1e-6);
