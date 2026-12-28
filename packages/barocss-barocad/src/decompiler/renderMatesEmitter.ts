@@ -80,7 +80,10 @@ export function emitDecompiledMaterialsAndRender(
       const emissive = typeof matMeta[`barocad:emissive:${bKey}`] === 'string'
         ? matMeta[`barocad:emissive:${bKey}`]
         : undefined;
-      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${tr !== undefined ? fmtNum(tr) : ''}|${ior !== undefined ? fmtNum(ior) : ''}|${film !== undefined ? fmtNum(film) : ''}|${emissive ?? ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}|${fAxis ?? ''}`;
+      const rawEmStr = matMeta[`barocad:emissiveStrength:${bKey}`];
+      const emStrNum = emissive && rawEmStr !== undefined ? Number(rawEmStr) : NaN;
+      const emissiveStrength = Number.isFinite(emStrNum) && emStrNum >= 0 && emStrNum <= 20 ? emStrNum : undefined;
+      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${tr !== undefined ? fmtNum(tr) : ''}|${ior !== undefined ? fmtNum(ior) : ''}|${film !== undefined ? fmtNum(film) : ''}|${emissive ?? ''}|${emissiveStrength !== undefined ? fmtNum(emissiveStrength) : ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}|${fAxis ?? ''}`;
       let matName = matDedupe.get(sig);
       if (!matName) {
         while (reservedMatNames.has(`mat_${matSeq}`) || emittedMatNames.has(`mat_${matSeq}`)) matSeq++;
@@ -92,7 +95,7 @@ export function emitDecompiledMaterialsAndRender(
         const trArg = tr !== undefined ? ` transmission=${fmtNum(tr)}` : '';
         const iorArg = ior !== undefined ? ` ior=${fmtNum(ior)}` : '';
         const filmArg = film !== undefined ? ` film=${fmtNum(film)}` : '';
-        const emissiveArg = emissive ? ` emissive="${emissive}"` : '';
+        const emissiveArg = emissive ? ` emissive="${emissive}"${emissiveStrength !== undefined ? ` emissive_strength=${fmtNum(emissiveStrength)}` : ''}` : '';
         const finishArg = finish
           ? ` finish=${finish}${fScale !== undefined ? ` finish_scale=${fmtNum(fScale)}` : ''}${fStrength !== undefined ? ` finish_strength=${fmtNum(fStrength)}` : ''}${fAxis ? ` finish_axis=${fAxis}` : ''}`
           : '';
@@ -119,6 +122,7 @@ export function emitDecompiledMaterialsAndRender(
         ior?: unknown;
         film?: unknown;
         emissive?: unknown;
+        emissive_strength?: unknown;
         finish?: unknown;
         finish_scale?: unknown;
         finish_strength?: unknown;
@@ -133,7 +137,12 @@ export function emitDecompiledMaterialsAndRender(
       if (typeof def.transmission === 'number' && Number.isFinite(def.transmission)) parts.push(`transmission=${fmtNum(def.transmission)}`);
       if (typeof def.ior === 'number' && Number.isFinite(def.ior)) parts.push(`ior=${fmtNum(def.ior)}`);
       if (typeof def.film === 'number' && Number.isFinite(def.film)) parts.push(`film=${fmtNum(def.film)}`);
-      if (typeof def.emissive === 'string') parts.push(`emissive="${def.emissive}"`);
+      if (typeof def.emissive === 'string') {
+        parts.push(`emissive="${def.emissive}"`);
+        if (typeof def.emissive_strength === 'number' && Number.isFinite(def.emissive_strength) && def.emissive_strength >= 0 && def.emissive_strength <= 20) {
+          parts.push(`emissive_strength=${fmtNum(def.emissive_strength)}`);
+        }
+      }
       if (typeof def.finish === 'string' && def.finish.length > 0 && def.finish !== 'none') {
         parts.push(`finish=${def.finish}`);
         if (typeof def.finish_scale === 'number' && Number.isFinite(def.finish_scale) && def.finish_scale > 0) parts.push(`finish_scale=${fmtNum(def.finish_scale)}`);

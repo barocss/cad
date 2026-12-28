@@ -7,7 +7,7 @@ export const MAX_SHADOWS = POINT_SHADOW_START + POINT_SHADOW_FACES;
 /** Clip planes at most (G19: a box section's six). */
 export const MAX_CLIP_PLANES = 6;
 export const FRAME_BYTES = 160 + MAX_DIRECTIONAL * 32 + MAX_POINT * 32 + MAX_SPOT * 64 + 80 + 16 + 96 + 16 + MAX_CLIP_PLANES * 16 + MAX_SHADOWS * 80 + 16 + MAX_SPOT * 16 + 16 + 48;
-export const OBJECT_BYTES = 272, OBJECT_STRIDE = 512;
+export const OBJECT_BYTES = 288, OBJECT_STRIDE = 512;
 
 /** The WGSL every program starts with (internal: its frame and object blocks, its helpers). */
 export const common = /* wgsl */ `
@@ -74,6 +74,8 @@ struct Object {
   finishAxis: vec4f,
   finishOrigin: vec4f,
   meshOrigin: vec4f,
+  // Linear HDR emissive radiance (rgb) and scalar intensity (w > 0 when emissiveColor/emissive is active).
+  emissive: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadowMap: texture_depth_2d_array;

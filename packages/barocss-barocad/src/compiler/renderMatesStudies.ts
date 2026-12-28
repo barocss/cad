@@ -591,6 +591,7 @@ export function attachBodiesRenderAndMatesToDoc(
               ...(matDef.ior !== undefined ? { ior: matDef.ior } : {}),
               ...(matDef.film !== undefined ? { film: matDef.film } : {}),
               ...(matDef.emissive !== undefined ? { emissive: matDef.emissive } : {}),
+              ...(matDef.emissiveStrength !== undefined ? { emissive_strength: matDef.emissiveStrength } : {}),
               ...(matDef.finish && matDef.finish !== 'none' ? {
                 finish: matDef.finish,
                 ...(matDef.finishScale !== undefined ? { finish_scale: matDef.finishScale } : {}),
@@ -612,6 +613,7 @@ export function attachBodiesRenderAndMatesToDoc(
           ...(rec.material.ior !== undefined ? { ior: rec.material.ior } : {}),
           ...(rec.material.film !== undefined ? { film: rec.material.film } : {}),
           ...(rec.material.emissive !== undefined ? { emissive: rec.material.emissive } : {}),
+          ...(rec.material.emissiveStrength !== undefined ? { emissiveStrength: rec.material.emissiveStrength } : {}),
           ...(rec.material.finish && rec.material.finish !== 'none' ? {
             finish: rec.material.finish,
             ...(rec.material.finishScale !== undefined ? { finishScale: rec.material.finishScale } : {}),
@@ -661,6 +663,9 @@ export function attachBodiesRenderAndMatesToDoc(
         };
         if (app.emissive) {
           renderMaterialsMeta[`barocad:emissive:${bKey}`] = app.emissive;
+          if (app.emissiveStrength !== undefined) {
+            renderMaterialsMeta[`barocad:emissiveStrength:${bKey}`] = String(app.emissiveStrength);
+          }
         }
       }
     }

@@ -574,6 +574,12 @@ export class Mesh {
     } else f.fill(0, o + 52, o + 64);
     const origin = rasterOrigin(this.geometry.data);
     f[o + 64] = origin[0]; f[o + 65] = origin[1]; f[o + 66] = origin[2]; f[o + 67] = surface ? m.transmission : 0;
+    const emIntensity = surface && Number.isFinite(m.emissive) && m.emissive > 0 ? m.emissive : 0;
+    const emLinear = emIntensity > 0 ? linear(m.emissiveColor ?? m.color) : [0, 0, 0];
+    f[o + 68] = Number.isFinite(emLinear[0]) && emLinear[0] > 0 ? emLinear[0] * emIntensity : 0;
+    f[o + 69] = Number.isFinite(emLinear[1]) && emLinear[1] > 0 ? emLinear[1] * emIntensity : 0;
+    f[o + 70] = Number.isFinite(emLinear[2]) && emLinear[2] > 0 ? emLinear[2] * emIntensity : 0;
+    f[o + 71] = emIntensity;
   }
 }
 
