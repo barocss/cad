@@ -252,14 +252,14 @@ function parseCouldNotFindRef(msg: string): {
   candidates: string[];
   suggestedReference?: string;
 } | null {
-  const m = msg.match(/^(?:Line\s+\d+:\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*:?\s+could not find (face|edge) "([^"]+)" on "([^"]+)"/i);
+  const m = msg.match(/^(?:Line\s+\d+:\s*)?([A-Za-z_][A-Za-z0-9_ -]*?)\s*:?\s+could not find (face|edge) "([^"]+)" on "([^"]+)"/i);
   if (!m) return null;
   const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
   const inlineCands = parseInlineCandidates(msg);
   const suggestedReference = dymMatch?.[1];
   const candidates = inlineCands.length > 0 ? inlineCands : (suggestedReference ? [suggestedReference] : []);
   return {
-    featureKind: m[1],
+    featureKind: m[1].trim(),
     refKind: m[2].toLowerCase() as 'face' | 'edge',
     missingRef: m[3],
     targetBody: m[4],
@@ -277,7 +277,7 @@ function parseSkippedBrokenRef(msg: string): {
   suggestedReference?: string;
   ambiguous: boolean;
 } | null {
-  const m = msg.match(/\bskipped\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:(?:face|edge)\s+"[^"]+"\s+)?on\s+"([^"]+)"\s*\((missing|ambiguous)\s+(face|edge)\s+"([^"]+)"/i);
+  const m = msg.match(/\bskipped\s+([A-Za-z_][A-Za-z0-9_-]*)\s+(?:(?:face|edge)\s+"[^"]+"\s+)?on\s+"([^"]+)"\s*\((missing|ambiguous)\s+(face|edge)\s+"([^"]+)"/i);
   if (!m) return null;
   const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
   const inlineCands = parseInlineCandidates(msg);

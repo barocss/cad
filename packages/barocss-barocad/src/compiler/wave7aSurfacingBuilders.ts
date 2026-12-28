@@ -155,6 +155,7 @@ function resolveEdgesOnBrep(brep: Brep, rawTokens: readonly string[], bodyId: st
   const allNames = brep.edges.map((e) => e.name).filter((n): n is string => Boolean(n));
   if (allNames.length === 0) throw new Error(`${label}: "${bodyId}" has no named edges`);
   const vertById = new Map(brep.vertices.map((v) => [v.id, v.point]));
+  const rankContext = rawTokens.map(unquote);
   const out: string[] = [];
   for (const raw of rawTokens) {
     const tok = unquote(raw);
@@ -165,7 +166,7 @@ function resolveEdgesOnBrep(brep: Brep, rawTokens: readonly string[], bodyId: st
     }
     const byId = brep.edges.find((e) => e.id === tok);
     if (byId?.name) { if (!out.includes(byId.name)) out.push(byId.name); continue; }
-    const edgeRes = resolvePersistentEdgeToken(tok, allNames);
+    const edgeRes = resolvePersistentEdgeToken(tok, allNames, rankContext);
     if (edgeRes.match) {
       if (!out.includes(edgeRes.match)) out.push(edgeRes.match);
       continue;

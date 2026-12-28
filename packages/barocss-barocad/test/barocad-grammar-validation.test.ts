@@ -2776,4 +2776,41 @@ test('Phase 3-C persistent edge/face TNP survival and broken-reference diagnosti
     assert.equal(paintBad.diagnostic?.brokenRef?.targetBody, 'b');
     assert.ok((paintBad.diagnostic?.brokenRef?.candidates.length ?? 0) >= 1);
   }
+
+  // 5. Critic R1 guards: split-piece face ambiguity, multi-node rank context, partial strict G2 fillet refusal,
+  //    and multi-word/hyphenated brokenRef diagnostic parsing.
+  const faceAmbig = resolvePersistentFaceToken('n1.top', ['n2.top#1', 'n2.top#2']);
+  assert.equal(faceAmbig.match, undefined);
+  assert.equal(faceAmbig.reason, 'ambiguous');
+  assert.deepEqual(faceAmbig.candidates, ['n2.top#1', 'n2.top#2']);
+
+  const rankCtxReq = ['n1.side0|n1.top', 'n4.side0|n4.top'];
+  const rankCtxAvail = ['n10.side0|n10.top', 'n20.side0|n20.top'];
+  const rank0 = resolvePersistentEdgeToken('n1.side0|n1.top', rankCtxAvail, rankCtxReq);
+  const rank1 = resolvePersistentEdgeToken('n4.side0|n4.top', rankCtxAvail, rankCtxReq);
+  assert.equal(rank0.match, 'n10.side0|n10.top');
+  assert.equal(rank0.reason, 'rank');
+  assert.equal(rank1.match, 'n20.side0|n20.top');
+  assert.equal(rank1.reason, 'rank');
+
+  const g2Partial = compileBarocad(`box b size=[20,20,10]\nfillet b edges=[${validEdge}, n1.side0|n1.typ] r=1 continuity=g2`);
+  assert.equal(g2Partial.ok, false);
+  if (!g2Partial.ok) {
+    assert.equal(g2Partial.diagnostic?.kind, 'unknown_reference');
+    assert.equal(g2Partial.diagnostic?.brokenRef?.missingRef, 'n1.side0|n1.typ');
+    assert.equal(g2Partial.diagnostic?.remediation?.action, 'replace_reference');
+  }
+
+  const multiWordErr = classifyBarocadError('Line 4: face fillet could not find edge "n1.side0|n1.typ" on "b" (candidates: n1.side0|n1.top; did you mean "n1.side0|n1.top"?)');
+  assert.equal(multiWordErr.kind, 'unknown_reference');
+  assert.equal(multiWordErr.brokenRef?.featureKind, 'face fillet');
+  assert.equal(multiWordErr.brokenRef?.missingRef, 'n1.side0|n1.typ');
+  assert.equal(multiWordErr.remediation?.suggestedReference, 'n1.side0|n1.top');
+
+  const hyphenWarn = classifyBarocadWarning('Line 5: skipped offset-face face "n1.tpo" on "b" (missing face "n1.tpo"; candidates: n1.top; did you mean "n1.top"?)');
+  assert.equal(hyphenWarn.kind, 'unknown_reference');
+  assert.equal(hyphenWarn.severity, 'warning');
+  assert.equal(hyphenWarn.brokenRef?.featureKind, 'offset-face');
+  assert.equal(hyphenWarn.brokenRef?.missingRef, 'n1.tpo');
+  assert.equal(hyphenWarn.remediation?.suggestedReference, 'n1.top');
 });

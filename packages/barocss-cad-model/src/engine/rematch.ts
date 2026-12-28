@@ -610,7 +610,7 @@ export async function rematchNames(
             layer: 'L1-lineage',
             confidence: 0,
             margin: 0,
-            candidates: lineageHit.candidates,
+            candidates: lineageHit.candidates.slice(0, 5),
             reason,
           });
           return { error: reason, tnpReviewQueue };
@@ -814,7 +814,7 @@ export async function rematchNames(
         }
       }
       if (node.kind === 'cylindrical-wrap' && m !== name) {
-        const cands = typeof m === 'string' ? [m] : m;
+        const cands = (typeof m === 'string' ? [m] : m).slice(0, 5);
         const reason = `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.`;
         if (!tnpReviewQueue.some(item => item.node === k && item.originalRef === name)) {
           tnpReviewQueue.push({
@@ -826,7 +826,7 @@ export async function rematchNames(
         return { error: reason, tnpReviewQueue };
       }
       if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name) {
-        const cands = typeof m === 'string' ? [m] : m;
+        const cands = (typeof m === 'string' ? [m] : m).slice(0, 5);
         const reason = `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.`;
         if (!tnpReviewQueue.some(item => item.node === k && item.originalRef === name)) {
           tnpReviewQueue.push({
@@ -852,7 +852,7 @@ export async function rematchNames(
             layer: 'legacy-sig',
             confidence: 0,
             margin: 0,
-            candidates: m.length ? m : rankAlike(sig, now, what.edge).slice(0, 5),
+            candidates: m.length ? m.slice(0, 5) : rankAlike(sig, now, what.edge).slice(0, 5),
             reason,
           });
         }

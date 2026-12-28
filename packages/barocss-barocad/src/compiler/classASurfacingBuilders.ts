@@ -238,6 +238,7 @@ function resolveEdgesOnBrep(
   construct: string,
 ): string[] {
   const resolved: string[] = [];
+  const rankContext = tokens.map(unquote);
   for (const rawTok of tokens) {
     const cleaned = unquote(rawTok);
     const lower = cleaned.toLowerCase();
@@ -256,7 +257,7 @@ function resolveEdgesOnBrep(
       continue;
     }
     const allNames = brep.edges.map((e) => e.name).filter((n): n is string => Boolean(n));
-    const edgeRes = resolvePersistentEdgeToken(cleaned, allNames);
+    const edgeRes = resolvePersistentEdgeToken(cleaned, allNames, rankContext);
     if (edgeRes.match) {
       if (!resolved.includes(edgeRes.match)) resolved.push(edgeRes.match);
       continue;

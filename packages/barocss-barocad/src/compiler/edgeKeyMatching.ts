@@ -122,6 +122,7 @@ export function rankPersistentRefCandidates(
 export function resolvePersistentEdgeToken(
   req: string,
   availableEdges: readonly string[],
+  reqRankContextEdges?: readonly string[],
 ): PersistentRefMatchResult {
   const unique = [...new Set(availableEdges.filter(Boolean))];
   if (unique.includes(req)) {
@@ -140,7 +141,8 @@ export function resolvePersistentEdgeToken(
     const canonRes = checkTier('canonical', unique.filter((nm) => canonicalEdgeKey(nm) === canon));
     if (canonRes) return canonRes;
 
-    const reqRankMap = buildEdgeNodeRankMap([req]);
+    const reqRankSource = reqRankContextEdges && reqRankContextEdges.length > 0 ? reqRankContextEdges : [req];
+    const reqRankMap = buildEdgeNodeRankMap(reqRankSource);
     const availRankMap = buildEdgeNodeRankMap(unique);
     if (reqRankMap.size > 0 && reqRankMap.size === availRankMap.size) {
       const rSig = edgeRankStructuralKey(req, reqRankMap);
@@ -191,8 +193,7 @@ export function resolvePersistentFaceToken(
   if (suffixHits.length > 1) return { reason: 'ambiguous', candidates: [...suffixHits].sort(lexicalCmp).slice(0, 5) };
 
   const baseHits = unique.filter((nm) => nm.replace(/\bn\d+\./g, '').replace(/#\d+$/, '') === reqBase);
-  const uniqueBases = new Set(baseHits.map((nm) => nm.replace(/#\d+$/, '')));
-  if (uniqueBases.size === 1) return { match: baseHits[0], reason: 'piece_stripped', candidates: [baseHits[0]] };
+  if (baseHits.length === 1) return { match: baseHits[0], reason: 'piece_stripped', candidates: baseHits };
   if (baseHits.length > 1) return { reason: 'ambiguous', candidates: [...baseHits].sort(lexicalCmp).slice(0, 5) };
 
   const ranked = rankPersistentRefCandidates(req, unique, 5);
