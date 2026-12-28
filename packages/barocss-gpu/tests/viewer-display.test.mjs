@@ -221,5 +221,10 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
   m.material = { surfaceFinish: 'none' };
   m.pack(f, 0, 1);
   assert.equal(f[52], 0, 'surfaceFinish none clears finish slot');
+  m.material = { finish: { kind: 'carbon_weave', scale: 14, strength: 0.85 } };
+  m.pack(f, 0, 1);
+  assert.equal(f[52], 8, 'explicit carbon_weave finish object keeps shader id');
+  assert.equal(f[53], Math.fround(14), 'explicit carbon_weave scale overrides default');
+  assert.equal(f[54], Math.fround(0.85), 'explicit carbon_weave strength overrides default');
   assert.throws(() => tri({ surfaceFinish: 'invalid_weave' }), /Unsupported surfaceFinish/);
 });

@@ -126,7 +126,7 @@ function splitTopLevelComparison(raw: string): readonly [string, string, string]
 }
 
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
-  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive', 'finish',
+  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive', 'finish', 'finish_scale', 'finish_strength',
 ]);
 const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
   'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled',
@@ -417,53 +417,38 @@ export function emitGeometryLines(
         const baseRaw = kv.base ?? kv.color;
         if (baseRaw === undefined) throw new Error(`material "${name}" requires base="#hex"`);
         const base = parseColor(baseRaw)!;
-        const metalnessRaw = kv.metalness ?? kv.metallic;
-        const roughnessRaw = kv.roughness;
-        const opacityRaw = kv.opacity;
-        const clearcoatRaw = kv.clearcoat;
-        const emissiveRaw = kv.emissive;
-        const finishRaw = kv.finish;
-
-        let metalness: number | undefined;
-        if (metalnessRaw !== undefined) {
-          const mVal = evalScalarExpr(metalnessRaw, env, 'material metalness');
-          if (!Number.isFinite(mVal) || mVal < 0 || mVal > 1) {
-            throw new Error(`Invalid material metalness "${metalnessRaw}" (expected 0..1)`);
+        const readOptRange = (raw: string | undefined, label: string, min: number, max: number): number | undefined => {
+          if (raw === undefined) return undefined;
+          const v = evalScalarExpr(raw, env, `material ${label}`);
+          if (!Number.isFinite(v) || v < min || v > max) {
+            throw new Error(`Invalid material ${label} "${raw}" (expected ${min}..${max})`);
           }
-          metalness = mVal;
-        }
-        let roughness: number | undefined;
-        if (roughnessRaw !== undefined) {
-          const rVal = evalScalarExpr(roughnessRaw, env, 'material roughness');
-          if (!Number.isFinite(rVal) || rVal < 0.02 || rVal > 1) {
-            throw new Error(`Invalid material roughness "${roughnessRaw}" (expected 0.02..1)`);
-          }
-          roughness = rVal;
-        }
-        let opacity: number | undefined;
-        if (opacityRaw !== undefined) {
-          const oVal = evalScalarExpr(opacityRaw, env, 'material opacity');
-          if (!Number.isFinite(oVal) || oVal < 0.05 || oVal > 1) {
-            throw new Error(`Invalid material opacity "${opacityRaw}" (expected 0.05..1)`);
-          }
-          opacity = oVal;
-        }
-        let clearcoat: number | undefined;
-        if (clearcoatRaw !== undefined) {
-          const cc = evalScalarExpr(clearcoatRaw, env, 'material clearcoat');
-          if (!Number.isFinite(cc) || cc < 0 || cc > 1) {
-            throw new Error(`Invalid material clearcoat "${clearcoatRaw}" (expected 0..1)`);
-          }
-          clearcoat = cc;
-        }
-        const emissive = emissiveRaw !== undefined ? parseColor(emissiveRaw) : undefined;
+          return v;
+        };
+        const metalness = readOptRange(kv.metalness ?? kv.metallic, 'metalness', 0, 1);
+        const roughness = readOptRange(kv.roughness, 'roughness', 0.02, 1);
+        const opacity = readOptRange(kv.opacity, 'opacity', 0.05, 1);
+        const clearcoat = readOptRange(kv.clearcoat, 'clearcoat', 0, 1);
+        const emissive = kv.emissive !== undefined ? parseColor(kv.emissive) : undefined;
         let finish: BarocadMaterialDef['finish'];
-        if (finishRaw !== undefined) {
-          const cleanedFinish = finishRaw.replace(/^["']|["']$/g, '').trim().toLowerCase();
+        if (kv.finish !== undefined) {
+          const cleanedFinish = kv.finish.replace(/^["']|["']$/g, '').trim().toLowerCase();
           if (!VALID_MATERIAL_FINISHES.has(cleanedFinish)) {
-            throw new Error(`Invalid material finish "${finishRaw}" (expected ${Array.from(VALID_MATERIAL_FINISHES).join(', ')})`);
+            throw new Error(`Invalid material finish "${kv.finish}" (expected ${Array.from(VALID_MATERIAL_FINISHES).join(', ')})`);
           }
           finish = cleanedFinish as BarocadMaterialDef['finish'];
+        }
+        let finishScale: number | undefined;
+        if (kv.finish_scale !== undefined) {
+          const sc = evalScalarExpr(kv.finish_scale, env, 'material finish_scale');
+          if (!Number.isFinite(sc) || sc <= 0) {
+            throw new Error(`Invalid material finish_scale "${kv.finish_scale}" (expected finite > 0)`);
+          }
+          finishScale = sc;
+        }
+        const finishStrength = readOptRange(kv.finish_strength, 'finish_strength', 0, 1);
+        if ((finishScale !== undefined || finishStrength !== undefined) && (!finish || finish === 'none')) {
+          throw new Error(`material "${name}": finish_scale/finish_strength requires a non-"none" finish`);
         }
         const mat: BarocadMaterialDef = {
           name,
@@ -474,6 +459,8 @@ export function emitGeometryLines(
           ...(clearcoat !== undefined ? { clearcoat } : {}),
           ...(emissive !== undefined ? { emissive } : {}),
           ...(finish !== undefined ? { finish } : {}),
+          ...(finishScale !== undefined ? { finishScale } : {}),
+          ...(finishStrength !== undefined ? { finishStrength } : {}),
         };
         state.materialsMap.set(name, mat);
         state.materialLineByName.set(name, lineNo);

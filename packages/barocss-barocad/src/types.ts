@@ -47,6 +47,8 @@ export interface BarocadMaterialDef {
   readonly clearcoat?: number;
   readonly emissive?: string;
   readonly finish?: BarocadMaterialFinish;
+  readonly finishScale?: number;
+  readonly finishStrength?: number;
 }
 
 /** Compatibility alias for `BarocadMaterialDef`. */
@@ -90,6 +92,8 @@ export interface BarocadBodyAppearanceSpec {
   readonly clearcoat?: number;
   readonly emissive?: string;
   readonly finish?: Exclude<BarocadMaterialFinish, 'none'>;
+  readonly finishScale?: number;
+  readonly finishStrength?: number;
 }
 
 export interface BarocadRenderSpec {

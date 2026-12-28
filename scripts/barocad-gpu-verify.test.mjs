@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  buildScenePayload,
   computeNonBackgroundRatio,
   decodePngToRgba,
   hexToRgb,
@@ -570,6 +571,21 @@ part upper_block material=cobalt:
       materialFinishOption({ kind: 'machined', scale: 0.4, strength: 0.6 }, proc),
       { finish: { kind: 'machined', scale: 0.4, strength: 0.6 } },
     );
+    assert.deepEqual(
+      materialFinishOption({ kind: 'carbon_weave', scale: 14, strength: 0.85 }, proc),
+      { finish: { kind: 'carbon_weave', scale: 14, strength: 0.85 } },
+    );
+    const dummyBody = [{ key: 'b1', mesh: { positions: [0, 0, 0], indices: [0] } }];
+    const payloadFromDoc = buildScenePayload({
+      render: { bodyAppearances: { b1: { color: '#232830', finish: 'carbon_weave', finishScale: 14, finishStrength: 0.85 } } },
+      doc: { bodies: { b1: { name: 'panel' } }, render: { appearances: { b1: { color: '#232830', finish: { kind: 'carbon_weave', scale: 14, strength: 0.85 } } } } },
+    }, dummyBody, 'product');
+    assert.deepEqual(payloadFromDoc.bodies[0].finish, { kind: 'carbon_weave', scale: 14, strength: 0.85 });
+    const payloadFromApp = buildScenePayload({
+      render: { bodyAppearances: { b1: { color: '#232830', finish: 'carbon_weave', finishScale: 14, finishStrength: 0.85 } } },
+      doc: { bodies: { b1: { name: 'panel' } } },
+    }, dummyBody, 'product');
+    assert.deepEqual(payloadFromApp.bodies[0].finish, { kind: 'carbon_weave', scale: 14, strength: 0.85 });
   });
 
   it('emits evalMs, roundTripMs, clearanceMs and wraps thrown errors into JSON report under --json', () => {

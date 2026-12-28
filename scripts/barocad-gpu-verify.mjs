@@ -425,7 +425,7 @@ export function materialFinishOption(finish, proceduralFinishes = []) {
   return {};
 }
 
-function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE) {
+export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
@@ -437,7 +437,17 @@ function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE)
     const roughness = app?.roughness ?? compiled.render?.roughness ?? 0.34;
     const opacity = app?.opacity ?? 1;
     const clearcoat = app?.clearcoat ?? 0;
-    const finish = docApp?.finish ?? (app?.finish && app.finish !== 'none' ? app.finish : null);
+    const finish = docApp?.finish ?? (
+      app?.finish && app.finish !== 'none'
+        ? (app.finishScale !== undefined || app.finishStrength !== undefined
+            ? {
+                kind: app.finish,
+                ...(app.finishScale !== undefined ? { scale: app.finishScale } : {}),
+                ...(app.finishStrength !== undefined ? { strength: app.finishStrength } : {}),
+              }
+            : app.finish)
+        : null
+    );
     const edgeLines = body.mesh.edgeLines && body.mesh.edgeLines.length >= 6
       ? Array.from(body.mesh.edgeLines)
       : [];
