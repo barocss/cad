@@ -36,6 +36,9 @@ export function resolveApertureDepthOfField(
   dof: DepthOfFieldOptions | false | undefined,
 ): { focusDistance: number; aperture: number; maxBlurPx: number } | null {
   if (!dof || !('focusDistance' in dof || 'aperture' in dof)) return null;
+  if ('focus' in dof || 'blur' in dof) {
+    throw new ViewerError('MATERIAL_INVALID', 'depthOfField cannot mix legacy focus/blur with focusDistance/aperture');
+  }
   const a = dof as Partial<ApertureDepthOfFieldOptions>;
   if (typeof a.focusDistance !== 'number' || !Number.isFinite(a.focusDistance) || !(a.focusDistance > 0)) {
     throw new ViewerError('MATERIAL_INVALID', 'depthOfField.focusDistance must be a finite positive number');

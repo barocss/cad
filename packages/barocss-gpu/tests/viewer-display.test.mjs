@@ -271,6 +271,9 @@ test('aperture depthOfField packs bokeh uniforms, preserves disabled bytes, skip
     { focusDistance: 80, aperture: 8, maxBlurPx: -0.5 },
     { focusDistance: 80, aperture: 8, maxBlurPx: NaN },
     { focusDistance: 80, aperture: 8, maxBlurPx: Infinity },
+    { focus: 120, focusDistance: 200, aperture: 0.5 },
+    { blur: 4, focusDistance: 200, aperture: 0.5 },
+    { focus: 120, focusDistance: 200, aperture: 0 },
   ]) {
     assert.throws(() => packOutput({ depthOfField: bad }, [], 1, null, null, null, null, null, frame), e => e instanceof ViewerError && e.code === 'MATERIAL_INVALID');
     assert.throws(() => packOutput({ depthOfField: bad }), e => e instanceof ViewerError && e.code === 'MATERIAL_INVALID');
