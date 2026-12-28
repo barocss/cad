@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.139] - 2026-12-28
+
+### Added (`@barocss/cad`, `@barocss/barocad`, `@barocss/gpu`, `@barocss/cad-model`, `@barocss/cad-projection`)
+- **C-Collar Arc Chamfer Mitres & `arc_collar` DSL (#5773, closes #5768)**: Generalized C-collar arc+plane inside-corner chamfer mitres and added native `.barocad` `arc_collar` DSL support.
+- **`wire_mesh` Finish & Panel/Control Glyphs (#5771, closes #5770)**: Added `wire_mesh` (ID 14) woven metallic grill finish and 19 ASCII control and hardware media panel engrave/emboss glyphs.
+- **CPU Studio 2-Pass Glass, Procedural Finishes & `--cpu-theme` (#5772, closes #5769)**: Added 2-pass glass transparency, 8 procedural finishes, and `--cpu-theme light|dark` for CPU `--cpu-mode studio`.
+
+### Fixed (`@barocss/cad`)
+- **Grazing Cone Cap Seam, STEP Stress Corpus & Bundle Reclaim (#5781, #4942)**: Hardened `179.95°..179.999°` grazing planar-cap seams, added STEP export→import→edit→re-export stress coverage, and trimmed `@barocss/cad/api#part` back to `1333.3 / 1335.0 KB` gzip.
+
 ## [0.5.138] - 2026-12-28
 
 ### Added (`@barocss/cad-model`, `@barocss/barocad`, `@barocss/gpu`, `scripts`)
