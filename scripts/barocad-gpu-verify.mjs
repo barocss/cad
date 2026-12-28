@@ -753,7 +753,7 @@ export async function verifyAndRenderBarocad(options) {
       const reason = options.skipClearance ? '--skip-clearance' : `${bodies.length} bodies > 400`;
       warnings.push(`Static base clearance skipped (${reason}) for --motion run; reporting articulating motion interference from frame 0.`);
     }
-    if (motion.effectiveCleanStrokeRatio < 1) {
+    if (motion.effectiveCleanStrokeRatio !== null && motion.effectiveCleanStrokeRatio < 1) {
       warnings.push(`Motion sweep clean-stroke ratio: ${(motion.effectiveCleanStrokeRatio * 100).toFixed(1)}% (${motion.frameCount} frames).`);
     }
   }

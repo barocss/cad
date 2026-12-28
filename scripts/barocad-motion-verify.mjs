@@ -375,14 +375,13 @@ function detectNoOpSweepParams(core, source, filename, sweepParams, preparedFram
   if (validFrames.length < 2) return noOpParams;
 
   if (sweepParams.length === 1) {
-    const p = sweepParams[0];
     let maxDelta = 0;
     for (let k = 1; k < validFrames.length; k++) {
       const d = maxBodyGeometricDelta(validFrames[0], validFrames[k]);
       if (d > maxDelta) maxDelta = d;
     }
-    if (maxDelta < 1e-6) noOpParams.push(p.name);
-    return noOpParams;
+    if (maxDelta >= 1e-6) return noOpParams;
+    // Fall through to [0.37, 1] probe so symmetric rotations (e.g. [-180..180] with 2/3 frames) are never falsely flagged.
   }
 
   for (const p of sweepParams) {
@@ -521,10 +520,13 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
   }
 
   const cleanCount = frames.filter((f) => f.strokeClean === true).length;
+  const allSkipped = frames.length > 0 && frames.every((f) => f.strokeClean === null);
   const activeRatio = sweepParams.length > 0
     ? (sweepParams.length - noOpParams.length) / sweepParams.length
     : 1;
-  const effectiveCleanStrokeRatio = Number(((cleanCount / Math.max(1, frames.length)) * activeRatio).toFixed(6));
+  const effectiveCleanStrokeRatio = allSkipped
+    ? null
+    : Number(((cleanCount / Math.max(1, frames.length)) * activeRatio).toFixed(6));
   return { frames, sceneEntries, effectiveCleanStrokeRatio, noOpParams, warnings };
 }
 

@@ -1285,7 +1285,7 @@ box b size=[10, 10, 10] at=[0, 40, 5]
       assert.deepEqual(mixedReport.motion.noOpParams, ['dial_angle']);
       assert.equal(mixedReport.motion.effectiveCleanStrokeRatio, 0.5);
 
-      // 4. --skip-clearance reports clearanceSkipped=true, interferenceCount=null, strokeClean=null (never 0/true).
+      // 4. --skip-clearance reports clearanceSkipped=true, interferenceCount=null, strokeClean=null, and ratio=null (never 0/true or misleading 0.0% warning).
       const skipReport = JSON.parse(execFileSync(
         process.execPath,
         [SCRIPT_PATH, overlapPath, '--backend', 'cpu', '--motion', '--motion-frames', '2', '--skip-clearance', '--views', 'iso', '--size', '128x96', '--out', join(tmp, 'out-skip'), '--json'],
@@ -1295,6 +1295,26 @@ box b size=[10, 10, 10] at=[0, 40, 5]
         assert.equal(f.clearanceSkipped, true);
         assert.equal(f.interferenceCount, null);
         assert.equal(f.strokeClean, null);
+      }
+      assert.equal(skipReport.motion.effectiveCleanStrokeRatio, null);
+      assert.equal(skipReport.warnings.some((w) => /clean-stroke ratio/i.test(w)), false);
+
+      // 4b. Single-param symmetric rotation ([-180..180] with frames=2 and frames=3) must NOT falsely flag motion_no_op.
+      const symRotSrc = `
+param rot_angle = 0 [-180..180] type=angle unit=deg
+box bar size=[30, 8, 6] at=[0, 0, 3] rot=[0, 0, rot_angle]
+`.trim();
+      const symRotPath = join(tmp, 'sym-rot.barocad');
+      writeFileSync(symRotPath, symRotSrc, 'utf8');
+      for (const fc of ['2', '3']) {
+        const symReport = JSON.parse(execFileSync(
+          process.execPath,
+          [SCRIPT_PATH, symRotPath, '--backend', 'cpu', '--motion', '--motion-frames', fc, '--views', 'iso', '--size', '128x96', '--out', join(tmp, `out-sym-${fc}`), '--json'],
+          { encoding: 'utf8', timeout: 120_000 },
+        ).trim());
+        assert.equal(symReport.ok, true, JSON.stringify(symReport.errors));
+        assert.deepEqual(symReport.motion.noOpParams, [], `expected no false noOpParams for frames=${fc}`);
+        assert.equal(symReport.motion.effectiveCleanStrokeRatio, 1, `expected ratio=1 for frames=${fc}`);
       }
 
       // 5. >80 bodies (90 bodies) still preserves static overlapping pairs instead of ignoring them.
