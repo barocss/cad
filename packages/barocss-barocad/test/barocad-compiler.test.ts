@@ -11136,3 +11136,165 @@ test('Wave 7B mechanical, robotics & powertrain hardware: all 14 statements comp
     );
   }
 });
+
+test('Wave 7C enclosure, joinery, sheet-metal forming/flanges, T-slot, and frame attachments compile strictBrep and round-trip losslessly', () => {
+  const cases: readonly (readonly [string, string, number])[] = [
+    [
+      'cable_grommet',
+      'box panel size=[60, 40, 4] at=[0, 0, 2]\ncable_grommet panel bore=8 style=round collar_h=4 collar_wall=2 face=top',
+      1,
+    ],
+    [
+      'connector_opening_and_body',
+      'box panel size=[40, 20, 10] at=[20, 10, 5]\nconnector_opening panel row="usb_c" shape=stadium w=8.34 h=2.56 depth=6.2 body_shape=stadium body_w=8.25 body_h=2.4 body_len=6.51 keepout_margin=1 keepout_depth=15 face=top at=[20, 10, 10]\nconnector_body plug opening=panel',
+      2,
+    ],
+    [
+      'panel_cutout',
+      'box panel size=[50, 40, 4] at=[0, 0, 2]\npanel_cutout panel d=16 style=double-d flat=13.6 face=top',
+      1,
+    ],
+    [
+      'keyhole_slot',
+      'box panel size=[50, 40, 6] at=[0, 0, 3]\nkeyhole_slot panel head_d=12 neck_w=6 len=18 style=through face=top',
+      1,
+    ],
+    [
+      'captive_nut_slot',
+      'box panel size=[50, 40, 12] at=[0, 0, 6]\ncaptive_nut_slot panel af=8 nut_d=4 bolt_d=5.2 entry=top face=top',
+      1,
+    ],
+    [
+      'living_hinge',
+      'box panel size=[80, 50, 3] at=[0, 0, 1.5]\nliving_hinge panel pattern=staggered len=24 w=36 slit_w=1.2 pitch=3 bridge=3 face=top',
+      1,
+    ],
+    [
+      'crush_rib',
+      'box blk size=[40, 40, 20] at=[0, 0, 10]\nhole blk d=16 through=true at=[0, 0, 10]\ncrush_rib blk count=3 profile=pointed h=0.8 w=1.6 face=inner',
+      1,
+    ],
+    [
+      'tslot',
+      'tslot rail path=[[0, 0, 0], [100, 0, 0], [100, 80, 0]] size=20 cells=1 open_slots=4 corner=miter',
+      2,
+    ],
+    [
+      'dogbone',
+      'sketch p on xy:\n  polygon [[0, 0], [60, 0], [60, 40], [40, 40], [40, 20], [20, 20], [20, 40], [0, 40]]\nextrude blk from p depth=6\ndogbone blk bit_d=4 style=classic-dogbone faces=[top]',
+      1,
+    ],
+    [
+      'finger_joint',
+      'sketch sa on xy:\n  rect w=80 h=6 cx=0 cy=3\nextrude pa from sa depth=40\nsketch sb on yz:\n  rect w=60 h=6 cx=0 cy=3\nextrude pb from sb depth=40\nfinger_joint pa pb count=5 clearance=0.1',
+      2,
+    ],
+    [
+      'tab_and_slot',
+      'box pb size=[100, 60, 2] at=[50, 30, 1]\nsketch sa on xz at=[0, 30, 2]:\n  rect w=80 h=30 cx=50 cy=15\nextrude pa from sa depth=2\ntab_and_slot pa pb edge="n4.bottom|n4.side0" face=top len=10 h=2 count=3 pitch=22 offset=10 clearance=0.1 through=true',
+      2,
+    ],
+    [
+      'sheet_jog',
+      'sketch sk on xy:\n  rect w=80 h=60\nsheet sh from sk t=2 r=2\nsheet_jog sh edge=front offset=10 len=16 angle=90',
+      1,
+    ],
+    [
+      'sheet_dimple',
+      'sketch sk on xy:\n  rect w=140 h=100 cx=70 cy=50\nsheet sh from sk t=2 r=2\nsheet_dimple sh shape=round size=14 depth=3 at=[70, 50] face=top',
+      1,
+    ],
+    [
+      'sheet_bead',
+      'sketch sk on xy:\n  rect w=140 h=100 cx=70 cy=50\nsheet sh from sk t=2 r=2\nsheet_bead sh path=[[40, 50], [100, 50]] w=8 depth=3 end=rounded dir=up face=top',
+      1,
+    ],
+    [
+      'sheet_gusset',
+      'sketch sk on xy:\n  rect w=120 h=80 cx=60 cy=40\nsheet sh from sk t=2 r=3\nflange sh edge=front len=50 angle=90\nsheet_gusset sh w=10 leg1=14 leg2=14 profile=triangular stamped=true face=inner',
+      1,
+    ],
+    [
+      'sheet_extruded_hole',
+      'sketch sk on xy:\n  rect w=140 h=100 cx=70 cy=50\nsheet sh from sk t=2 r=2\nsheet_extruded_hole sh d=8 h=4 wall=1.5 at=[70, 50] face=top',
+      1,
+    ],
+    [
+      'sheet_knockout',
+      'sketch sk on xy:\n  rect w=140 h=100 cx=70 cy=50\nsheet sh from sk t=2 r=2\nsheet_knockout sh d=20 kerf=1.5 tabs=4 tab_w=2 at=[70, 50] face=top',
+      1,
+    ],
+    [
+      'sheet_lance_tab',
+      'sketch sk on xy:\n  rect w=140 h=100 cx=70 cy=50\nsheet sh from sk t=2 r=2\nsheet_lance_tab sh len=16 w=10 bend_angle=90 at=[70, 50] face=top',
+      1,
+    ],
+    [
+      'sheet_bridge_lance',
+      'sketch sk on xy:\n  rect w=140 h=100 cx=70 cy=50\nsheet sh from sk t=2 r=2\nsheet_bridge_lance sh len=24 w=8 h=4 at=[70, 50] face=top',
+      1,
+    ],
+    [
+      'sheet_perforate',
+      'sketch sk on xy:\n  rect w=140 h=100 cx=70 cy=50\nsheet sh from sk t=2 r=2\nsheet_perforate sh pattern=round hole=6 pitch=12 margin=8 face=top',
+      1,
+    ],
+    [
+      'sheet_lofted_flange',
+      'sketch a on xy at=[0, 0, 0]:\n  polygon [[-20, -20], [20, -20], [20, 20]]\nsketch b on xy at=[0, 0, 30]:\n  polygon [[-15, -15], [15, -15], [15, 15]]\nsheet_lofted_flange lf from [a, b] t=2 r=3 k=0.44 forming=formed facets=4',
+      1,
+    ],
+    [
+      'sheet_path_flange',
+      'sheet_path_flange pf path=[[0, 0], [40, 0]] side=left width=18 len=16 angle=90 t=1.5 r=2 k=0.44',
+      1,
+    ],
+    [
+      'frame_clamp',
+      'box plate size=[100, 60, 6] at=[0, 0, 3]\nframe_clamp cl on plate face=top center=[0, 0] style=u-strap tube_d=20 band_w=16 t=3 ear_len=14 bolt_d=5.5 join=false',
+      2,
+    ],
+    [
+      'frame_lug',
+      'box col size=[40, 40, 100] at=[0, 0, 50]\nframe_lug lg on col face=top center=[0, 0] style=single w=24 h=20 t=6 hole_d=10 join=false',
+      2,
+    ],
+    [
+      'frame_splice',
+      'box beam size=[200, 50, 50] at=[0, 0, 25]\nframe_splice sp on beam face=top center=[0, 0] len=120 w=44 t=6 chamfer=4 bolt_d=8.4 bolts_per_side=2 rows=2 seam_span=32 pitch=24 row_gauge=24 join=false',
+      2,
+    ],
+  ];
+
+  for (const [label, src, expectedBodies] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `Wave 7C [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, expectedBodies, `Wave 7C [${label}] body count`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `Wave 7C [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+
+  // Multi-part / subassembly semantic face normalization check (no stale n1.top emitted)
+  const multiSrc = `
+part spacer:
+  box sp size=[10, 10, 10] at=[0, 0, 5]
+part panel_unit:
+  box p size=[60, 40, 4] at=[0, 0, 2]
+  cable_grommet p bore=8 style=round collar_h=4 collar_wall=2 face=top
+  keyhole_slot p head_d=10 neck_w=5 len=14 at=[16, 0] face=top
+subassembly enc:
+  place panel_unit as pnl at=[0, 0, 0]
+place spacer as s at=[-40, 0, 0]
+place enc as e at=[40, 0, 0]
+`.trim();
+  const cMulti = compileBarocad(multiSrc);
+  assert.equal(cMulti.ok, true, cMulti.ok ? '' : cMulti.errors.join('; '));
+  if (cMulti.ok) {
+    const dsl = decompileStudioDocToBarocad(cMulti.doc);
+    assert.doesNotMatch(dsl, /face="n\d+\.top"/, `stale n*.top leaked in Wave 7C decompile:\n${dsl}`);
+    assert.match(dsl, /cable_grommet.*\bface=top\b/);
+    assert.match(dsl, /keyhole_slot.*\bface=top\b/);
+  }
+  const vMulti = verifyBarocadScript(multiSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vMulti.ok, true, vMulti.errors.join('; '));
+  assert.ok((vMulti.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});

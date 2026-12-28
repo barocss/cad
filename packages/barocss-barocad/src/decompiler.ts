@@ -18,6 +18,7 @@ import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/fl
 import { tryDecompileInstancesSection } from './decompiler/instanceGroupingEmitter.js';
 import type { BarocadFlexPipeSpec } from './types.js';
 import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
+import { tryDecompileWave7cNode } from './decompiler/wave7cEnclosureSheetFrameEmitter.js';
 import { tryDecompileSheetMetalNode } from './decompiler/sheetMetalEmitter.js';
 import { createFrameDecompileState, flushDeferredFrameTransforms, tryDecompileFrameNode } from './decompiler/frameEmitter.js';
 import { tryDecompileClassASurfacingNode } from './decompiler/classASurfacingEmitter.js';
@@ -190,6 +191,9 @@ export function decompileStudioDocToBarocad(
       continue;
     }
     if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out, side) => tf.emitTrailingTransformIfNeeded(pid, idx, out, side) }, lines)) {
+      continue;
+    }
+    if (tryDecompileWave7cNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
     if (tryDecompilePlasticNode(node, i, { doc, params, bodyIdOfNode, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
