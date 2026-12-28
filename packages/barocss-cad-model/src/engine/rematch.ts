@@ -36,6 +36,7 @@ export interface Rematch { node: number; from: string; to: string }
 /** Structured TNP healing / review receipt emitted by live `rematchNames` for Studio 1-click review (#3576). */
 export interface TnpRematchReviewItem {
   readonly node: number;
+  readonly featureKind?: ModelNode['kind'];
   readonly kind: 'face' | 'edge';
   readonly originalRef: string;
   readonly status: 'auto-healed' | 'needs-review' | 'unrecoverable';
@@ -545,7 +546,22 @@ export async function rematchNames(
         const sig = old.get(name);
         if (!sig || matchSignature(sig, now, false) !== name) {
           const label = node.kind === 'offset-face' ? 'Offset face' : node.kind === 'replace-face' ? 'Replace face' : 'Delete face';
-          return { error: `[BAD_REFERENCE] ${label}: the original selected face ${name} is no longer available. Select it again.` };
+          const cands = sig ? rankAlike(sig, now, false).slice(0, 5) : [];
+          const reason = `[BAD_REFERENCE] ${label}: the original selected face ${name} is no longer available. Select it again.`;
+          tnpReviewQueue.push({
+            node: k,
+            featureKind: node.kind,
+            kind: 'face',
+            originalRef: name,
+            status: 'unrecoverable',
+            resolvedRef: null,
+            layer: 'legacy-sig',
+            confidence: 0,
+            margin: 0,
+            candidates: cands,
+            reason,
+          });
+          return { error: reason, tnpReviewQueue };
         }
         return { resolved: name };
       }
@@ -565,15 +581,57 @@ export async function rematchNames(
         : null;
       if (lineageHit) {
         if (lineageHit.kind === 'deleted') {
-          return { error: `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).` };
+          const cands = sig ? rankAlike(sig, now, what.edge).slice(0, 5) : [];
+          const reason = `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).`;
+          tnpReviewQueue.push({
+            node: k,
+            featureKind: node.kind,
+            kind: what.edge ? 'edge' : 'face',
+            originalRef: name,
+            status: 'unrecoverable',
+            resolvedRef: null,
+            layer: 'L1-lineage',
+            confidence: 0,
+            margin: 0,
+            candidates: cands,
+            reason,
+          });
+          return { error: reason, tnpReviewQueue };
         }
         if (lineageHit.kind === 'ambiguous') {
-          return { error: `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${lineageHit.candidates.join(', ')}; name the one you mean.` };
+          const reason = `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${lineageHit.candidates.join(', ')}; name the one you mean.`;
+          tnpReviewQueue.push({
+            node: k,
+            featureKind: node.kind,
+            kind: what.edge ? 'edge' : 'face',
+            originalRef: name,
+            status: 'needs-review',
+            resolvedRef: null,
+            layer: 'L1-lineage',
+            confidence: 0,
+            margin: 0,
+            candidates: lineageHit.candidates,
+            reason,
+          });
+          return { error: reason, tnpReviewQueue };
         }
         const m = lineageHit.match;
-        if (node.kind === 'cylindrical-wrap' && m !== name) return { error: `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.` };
-        if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name)
-          return { error: `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.` };
+        if (node.kind === 'cylindrical-wrap' && m !== name) {
+          const reason = `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.`;
+          tnpReviewQueue.push({
+            node: k, featureKind: node.kind, kind: 'face', originalRef: name, status: 'needs-review',
+            resolvedRef: m, layer: 'L1-lineage', confidence: 0, margin: 0, candidates: [m], reason,
+          });
+          return { error: reason, tnpReviewQueue };
+        }
+        if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name) {
+          const reason = `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.`;
+          tnpReviewQueue.push({
+            node: k, featureKind: node.kind, kind: 'edge', originalRef: name, status: 'needs-review',
+            resolvedRef: m, layer: 'L1-lineage', confidence: 0, margin: 0, candidates: [m], reason,
+          });
+          return { error: reason, tnpReviewQueue };
+        }
         if (m !== name) {
           changes.push({ node: k, from: name, to: m });
           if (rematched[name]) {
@@ -713,6 +771,7 @@ export async function rematchNames(
           m = topoReceipt.reboundEntityName;
           tnpReviewQueue.push({
             node: k,
+            featureKind: node.kind,
             kind: what.edge ? 'edge' : 'face',
             originalRef: name,
             status: 'auto-healed',
@@ -735,6 +794,7 @@ export async function rematchNames(
           }
           tnpReviewQueue.push({
             node: k,
+            featureKind: node.kind,
             kind: what.edge ? 'edge' : 'face',
             originalRef: name,
             status: forceReview ? 'needs-review' : 'unrecoverable',
@@ -753,15 +813,52 @@ export async function rematchNames(
           m = [];
         }
       }
-      if (node.kind === 'cylindrical-wrap' && m !== name) return { error: `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.` };
-      if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name)
-        return { error: `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.` };
+      if (node.kind === 'cylindrical-wrap' && m !== name) {
+        const cands = typeof m === 'string' ? [m] : m;
+        const reason = `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.`;
+        if (!tnpReviewQueue.some(item => item.node === k && item.originalRef === name)) {
+          tnpReviewQueue.push({
+            node: k, featureKind: node.kind, kind: 'face', originalRef: name,
+            status: cands.length ? 'needs-review' : 'unrecoverable', resolvedRef: typeof m === 'string' ? m : null,
+            layer: 'legacy-sig', confidence: 0, margin: 0, candidates: cands, reason,
+          });
+        }
+        return { error: reason, tnpReviewQueue };
+      }
+      if (node.kind === 'fillet' && node.radii?.some(point => point.fraction !== undefined) && m !== name) {
+        const cands = typeof m === 'string' ? [m] : m;
+        const reason = `[BAD_REFERENCE] Fillet: the original straight edge ${name} is no longer available. Select it again.`;
+        if (!tnpReviewQueue.some(item => item.node === k && item.originalRef === name)) {
+          tnpReviewQueue.push({
+            node: k, featureKind: node.kind, kind: 'edge', originalRef: name,
+            status: cands.length ? 'needs-review' : 'unrecoverable', resolvedRef: typeof m === 'string' ? m : null,
+            layer: 'legacy-sig', confidence: 0, margin: 0, candidates: cands, reason,
+          });
+        }
+        return { error: reason, tnpReviewQueue };
+      }
       if (typeof m !== 'string') {
+        const reason = m.length
+          ? `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${m.join(', ')}; name the one you mean.`
+          : `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).`;
+        if (!tnpReviewQueue.some(item => item.node === k && item.originalRef === name)) {
+          tnpReviewQueue.push({
+            node: k,
+            featureKind: node.kind,
+            kind: what.edge ? 'edge' : 'face',
+            originalRef: name,
+            status: m.length ? 'needs-review' : 'unrecoverable',
+            resolvedRef: null,
+            layer: 'legacy-sig',
+            confidence: 0,
+            margin: 0,
+            candidates: m.length ? m : rankAlike(sig, now, what.edge).slice(0, 5),
+            reason,
+          });
+        }
         return {
-          error: m.length
-            ? `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is now one of ${m.join(', ')}; name the one you mean.`
-            : `Feature ${k}: the ${what.edge ? 'edge' : 'face'} "${name}" is gone after this edit (nothing like it is left on its body).`,
-          ...(tnpReviewQueue.length ? { tnpReviewQueue } : {}),
+          error: reason,
+          tnpReviewQueue,
         };
       }
       if (m !== name) {

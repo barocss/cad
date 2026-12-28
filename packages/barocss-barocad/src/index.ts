@@ -43,6 +43,8 @@ export {
   levenshteinDistance,
   rankClosestIdentifiers,
   suggestClosestIdentifier,
+  type BarocadBrokenRefKind,
+  type BarocadBrokenReference,
   type BarocadDiagnostic,
   type BarocadDiagnosticKind,
   type BarocadDiagnosticSeverity,

@@ -6,6 +6,7 @@ import { emptyDoc, rectanglePart, withNode, type ModelNode, type StudioDoc } fro
 import { captureSignatures, verifyReferences, type Sig } from '../src/engine/references';
 import { runTool, type ChatState } from '../src/chat/tools';
 import { readStudioDoc } from '../src/engine/migrate';
+import { rematchNames } from '../src/engine/rematch';
 
 const evaluate = async (doc: StudioDoc) => evaluatePart(doc, 1);
 
@@ -274,4 +275,85 @@ test('TNP v2 verifyReferences: lineage takes 1st priority over geometric CLEARLY
   const resDeleted = await verifyReferences(makeDoc('e_target', 10), [bodyDeleted], noEvaluate, noTables);
   assert.equal(resDeleted.problems.length, 1);
   assert.deepEqual(resDeleted.problems[0].candidates, []);
+});
+
+test('TNP Phase 3-C: upstream chamfer before shell survives, deleted fillet edge and offset-face emit structured tnpReviewQueue (#4942)', async () => {
+  // Base box with downstream shell opening top face (`n1.top`) and vertical fillet on front-right edge.
+  const baseBox = rectanglePart(20, 20, 12);
+  const preBox = await stateOf(baseBox);
+  const topFace = preBox.bodies[0].mesh.faces.find((f) => f.kind === 'plane' && f.normal[2] > 0.99)!;
+  const vertEdge = preBox.bodies[0].mesh.edges.find(
+    (e) => e.straight && Math.abs(e.a[0] - 20) < 1e-6 && Math.abs(e.a[1] - 0) < 1e-6 && Math.abs(e.b[2] - e.a[2]) > 5,
+  )!;
+  assert.ok(topFace && vertEdge);
+
+  // 1. Inserting an upstream vertical chamfer BEFORE `shell open=[topFace]`: top face survives cleanly.
+  const shellDoc = captureSignatures(
+    withNode(baseBox, { kind: 'shell', parent: { node: 1, side: 'solid' }, open: [topFace.name], thickness: 2 }),
+    preBox.bodies,
+  );
+  const withChamferBeforeShell: StudioDoc = {
+    ...shellDoc,
+    nextId: 4,
+    nodes: [
+      shellDoc.nodes[0],
+      shellDoc.nodes[1],
+      { kind: 'chamfer', id: 'n3', parent: { node: 1, side: 'solid' }, edges: [vertEdge.names[0]], distance: 2 },
+      { ...shellDoc.nodes[2], parent: { node: 2, side: 'solid' } } as ModelNode,
+    ],
+  };
+  const shellRm = await rematchNames(shellDoc, withChamferBeforeShell, evaluate);
+  assert.ok('doc' in shellRm, `expected shell top face to survive upstream chamfer, got ${'error' in shellRm ? shellRm.error : ''}`);
+  const shellEval = await evaluate(shellRm.doc);
+  assert.ok(shellEval.ok && shellEval.bodies[0].volume! > 0);
+
+  // 2. Inserting an upstream chamfer ON the edge targeted by a downstream `fillet` deletes it:
+  //    rematchNames must return structured `tnpReviewQueue` metadata with featureKind, layer, status, and candidates.
+  const filletDoc = captureSignatures(
+    withNode(baseBox, { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: [vertEdge.names[0]], radius: 1 }),
+    preBox.bodies,
+  );
+  const withChamferDeletingEdge: StudioDoc = {
+    ...filletDoc,
+    nextId: 4,
+    nodes: [
+      filletDoc.nodes[0],
+      filletDoc.nodes[1],
+      { kind: 'chamfer', id: 'n3', parent: { node: 1, side: 'solid' }, edges: [vertEdge.names[0]], distance: 2 },
+      { ...filletDoc.nodes[2], parent: { node: 2, side: 'solid' } } as ModelNode,
+    ],
+  };
+  const filletRm = await rematchNames(filletDoc, withChamferDeletingEdge, evaluate);
+  assert.ok('error' in filletRm, 'expected deleted filleted edge to refuse silently rebinding');
+  assert.ok(filletRm.tnpReviewQueue && filletRm.tnpReviewQueue.length >= 1, 'expected structured tnpReviewQueue on upstream-chamfer deletion');
+  assert.equal(filletRm.tnpReviewQueue[0].featureKind, 'fillet');
+  assert.equal(filletRm.tnpReviewQueue[0].layer, 'L1-lineage');
+  assert.equal(filletRm.tnpReviewQueue[0].kind, 'edge');
+  assert.equal(filletRm.tnpReviewQueue[0].originalRef, vertEdge.names[0]);
+  assert.equal(filletRm.tnpReviewQueue[0].status, 'unrecoverable');
+  assert.ok(Array.isArray(filletRm.tnpReviewQueue[0].candidates));
+
+  // 3. `offset-face` referencing a removed face (box -> cylinder) emits structured `tnpReviewQueue` with featureKind='offset-face'.
+  const sideFace = preBox.bodies[0].mesh.faces.find((f) => f.kind === 'plane' && f.normal[0] > 0.99)!;
+  assert.ok(sideFace);
+  const offsetDoc = captureSignatures(
+    withNode(baseBox, { kind: 'offset-face', parent: { node: 1, side: 'solid' }, faces: [sideFace.name], distance: 2 }),
+    preBox.bodies,
+  );
+  const cylInsteadOfBox: StudioDoc = {
+    ...offsetDoc,
+    nodes: [
+      { kind: 'sketch', id: offsetDoc.nodes[0].id, profile: 'circle', center: [10, 10], radius: 10 } as ModelNode,
+      offsetDoc.nodes[1],
+      offsetDoc.nodes[2],
+    ],
+  };
+  const offsetRm = await rematchNames(offsetDoc, cylInsteadOfBox, evaluate);
+  assert.ok('error' in offsetRm);
+  assert.ok(offsetRm.tnpReviewQueue && offsetRm.tnpReviewQueue.length === 1);
+  assert.equal(offsetRm.tnpReviewQueue[0].featureKind, 'offset-face');
+  assert.equal(offsetRm.tnpReviewQueue[0].kind, 'face');
+  assert.equal(offsetRm.tnpReviewQueue[0].originalRef, sideFace.name);
+  assert.equal(offsetRm.tnpReviewQueue[0].status, 'unrecoverable');
+  assert.ok(Array.isArray(offsetRm.tnpReviewQueue[0].candidates));
 });

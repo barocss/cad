@@ -16,6 +16,26 @@ export type BarocadDiagnosticKind =
 
 export type BarocadDiagnosticSeverity = 'error' | 'warning' | 'info';
 
+export type BarocadBrokenRefKind =
+  | 'face'
+  | 'edge'
+  | 'anchor'
+  | 'body'
+  | 'sketch'
+  | 'material'
+  | 'part'
+  | 'subassembly'
+  | 'plane'
+  | 'identifier';
+
+export interface BarocadBrokenReference {
+  readonly refKind: BarocadBrokenRefKind;
+  readonly missingRef: string;
+  readonly featureKind?: string;
+  readonly targetBody?: string;
+  readonly candidates: readonly string[];
+}
+
 export type BarocadRemediationAction =
   | 'replace_parameter'
   | 'replace_reference'
@@ -39,6 +59,7 @@ export interface BarocadDiagnostic {
   readonly message: string;
   readonly line?: number;
   readonly statement?: string;
+  readonly brokenRef?: BarocadBrokenReference;
   readonly remediation?: BarocadRemediation;
 }
 
@@ -217,6 +238,62 @@ function buildGeometryRefusedDiagnostic(
   };
 }
 
+function parseInlineCandidates(msg: string): string[] {
+  const m = msg.match(/\bcandidates:\s*([^;)]+)/i);
+  if (!m) return [];
+  return m[1].split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+function parseCouldNotFindRef(msg: string): {
+  featureKind: string;
+  refKind: 'face' | 'edge';
+  missingRef: string;
+  targetBody: string;
+  candidates: string[];
+  suggestedReference?: string;
+} | null {
+  const m = msg.match(/^(?:Line\s+\d+:\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*:?\s+could not find (face|edge) "([^"]+)" on "([^"]+)"/i);
+  if (!m) return null;
+  const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
+  const inlineCands = parseInlineCandidates(msg);
+  const suggestedReference = dymMatch?.[1];
+  const candidates = inlineCands.length > 0 ? inlineCands : (suggestedReference ? [suggestedReference] : []);
+  return {
+    featureKind: m[1],
+    refKind: m[2].toLowerCase() as 'face' | 'edge',
+    missingRef: m[3],
+    targetBody: m[4],
+    candidates,
+    ...(suggestedReference ? { suggestedReference } : {}),
+  };
+}
+
+function parseSkippedBrokenRef(msg: string): {
+  featureKind: string;
+  refKind: 'face' | 'edge';
+  missingRef: string;
+  targetBody: string;
+  candidates: string[];
+  suggestedReference?: string;
+  ambiguous: boolean;
+} | null {
+  const m = msg.match(/\bskipped\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:(?:face|edge)\s+"[^"]+"\s+)?on\s+"([^"]+)"\s*\((missing|ambiguous)\s+(face|edge)\s+"([^"]+)"/i);
+  if (!m) return null;
+  const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
+  const inlineCands = parseInlineCandidates(msg);
+  const suggestedReference = dymMatch?.[1];
+  const candidates = inlineCands.length > 0 ? inlineCands : (suggestedReference ? [suggestedReference] : []);
+  return {
+    featureKind: m[1],
+    targetBody: m[2],
+    ambiguous: m[3].toLowerCase() === 'ambiguous',
+    refKind: m[4].toLowerCase() as 'face' | 'edge',
+    missingRef: m[5],
+    candidates,
+    ...(suggestedReference ? { suggestedReference } : {}),
+  };
+}
+
 const INFO_NOTICE_RE = /^(?:Static (?:pairwise assembly|base)|Motion pairwise assembly) clearance skipped\b|^Motion sweep clean-stroke ratio\b/i;
 
 /**
@@ -266,6 +343,35 @@ export function classifyBarocadWarning(
         action: 'adjust_value',
         ...(clampedParam ? { parameter: clampedParam } : {}),
         hint: 'Reduce the requested bend/corner radius or lengthen adjacent segments to avoid clamping.',
+      },
+    };
+  }
+
+  // 3b. Broken or ambiguous face/edge reference warnings from skipped modifiers.
+  const skippedRef = parseSkippedBrokenRef(msg);
+  if (skippedRef) {
+    const hint = skippedRef.ambiguous
+      ? `Disambiguate ${skippedRef.refKind} "${skippedRef.missingRef}" on "${skippedRef.targetBody}" using one of the surviving candidates.`
+      : skippedRef.suggestedReference
+        ? `Replace missing ${skippedRef.refKind} "${skippedRef.missingRef}" with "${skippedRef.suggestedReference}".`
+        : `Update missing ${skippedRef.refKind} "${skippedRef.missingRef}" on "${skippedRef.targetBody}" using a surviving candidate.`;
+    return {
+      kind: 'unknown_reference',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      brokenRef: {
+        refKind: skippedRef.refKind,
+        missingRef: skippedRef.missingRef,
+        featureKind: skippedRef.featureKind,
+        targetBody: skippedRef.targetBody,
+        candidates: skippedRef.candidates,
+      },
+      remediation: {
+        action: 'replace_reference',
+        ...(skippedRef.suggestedReference ? { suggestedReference: skippedRef.suggestedReference } : {}),
+        ...(skippedRef.candidates.length > 0 ? { candidates: skippedRef.candidates } : {}),
+        hint,
       },
     };
   }
@@ -332,12 +438,37 @@ export function classifyBarocadError(
     };
   }
 
-  // 2. Unknown reference (anchor, body, sketch, material, part, subassembly, plane, identifier).
+  // 2. Unknown reference (anchor, body, sketch, material, part, subassembly, plane, identifier, or missing face/edge).
+  const missingFaceOrEdge = parseCouldNotFindRef(msg);
+  if (missingFaceOrEdge) {
+    const hint = missingFaceOrEdge.suggestedReference
+      ? `Replace missing ${missingFaceOrEdge.refKind} "${missingFaceOrEdge.missingRef}" with "${missingFaceOrEdge.suggestedReference}".`
+      : `Update missing ${missingFaceOrEdge.refKind} "${missingFaceOrEdge.missingRef}" on "${missingFaceOrEdge.targetBody}" using a surviving candidate.`;
+    return {
+      kind: 'unknown_reference',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      brokenRef: {
+        refKind: missingFaceOrEdge.refKind,
+        missingRef: missingFaceOrEdge.missingRef,
+        featureKind: missingFaceOrEdge.featureKind,
+        targetBody: missingFaceOrEdge.targetBody,
+        candidates: missingFaceOrEdge.candidates,
+      },
+      remediation: {
+        action: 'replace_reference',
+        ...(missingFaceOrEdge.suggestedReference ? { suggestedReference: missingFaceOrEdge.suggestedReference } : {}),
+        ...(missingFaceOrEdge.candidates.length > 0 ? { candidates: missingFaceOrEdge.candidates } : {}),
+        hint,
+      },
+    };
+  }
   const unkRefMatch = msg.match(
     /\bUnknown\s+(anchor|body|sketch|material|part|subassembly|plane|identifier)\s+"([^"]+)"/i,
   );
   if (unkRefMatch) {
-    const refKind = unkRefMatch[1].toLowerCase();
+    const refKind = unkRefMatch[1].toLowerCase() as BarocadBrokenRefKind;
     const badRef = unkRefMatch[2];
     const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
     const pool = context?.candidates ?? [];
@@ -352,6 +483,11 @@ export function classifyBarocadError(
       severity: 'error',
       message: msg,
       ...loc,
+      brokenRef: {
+        refKind,
+        missingRef: badRef,
+        candidates,
+      },
       remediation: {
         action: 'replace_reference',
         ...(suggestedReference ? { suggestedReference } : {}),

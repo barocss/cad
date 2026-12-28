@@ -14,6 +14,11 @@ import {
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import {
+  formatRefCandidatesSuffix,
+  resolvePersistentEdgeToken,
+  resolvePersistentFaceToken,
+} from './edgeKeyMatching.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import {
   SHELL_OPEN_DIRS,
@@ -109,22 +114,15 @@ function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: stri
     if (!bestName) throw new Error(`${construct} could not find a "${cleaned.toLowerCase()}" face on "${targetId}"`);
     return bestName;
   }
-  const exact = body.mesh.faces.find((f) => f.name === cleaned)
-    ?? body.mesh.faces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
-  if (exact?.name) return exact.name;
+  const availableFaces = body.mesh.faces.map((f) => f.name).filter((n): n is string => Boolean(n));
+  const faceRes = resolvePersistentFaceToken(cleaned, availableFaces);
+  if (faceRes.match) return faceRes.match;
   const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
-  const reqBase = reqSuffix.replace(/#\d+$/, '');
-  const matches = body.mesh.faces.filter((f) => {
-    if (!f.name) return false;
-    const s = f.name.replace(/\bn\d+\./g, '');
-    return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
-  });
-  if (matches.length === 1 && matches[0].name) return matches[0].name;
   for (const f of body.mesh.faces) {
     const nf = f.nativeFaces?.find((item) => item.name === cleaned || item.name?.replace(/\bn\d+\./g, '') === reqSuffix);
     if (nf?.name) return nf.name;
   }
-  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"`);
+  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatRefCandidatesSuffix(faceRes)}`);
 }
 
 function resolveIndividualFaceName(body: SliceBody, rawToken: string, targetId: string, construct: string): string {
@@ -165,12 +163,11 @@ function resolveEdgesOnBrep(brep: Brep, rawTokens: readonly string[], bodyId: st
       for (const n of allNames) if (!out.includes(n)) out.push(n);
       continue;
     }
-    const exact = brep.edges.find((e) => e.name === tok || e.id === tok);
-    if (exact?.name) { if (!out.includes(exact.name)) out.push(exact.name); continue; }
-    const reqSuffix = tok.replace(/\bn\d+\./g, '');
-    const matchBySuffix = brep.edges.filter((e) => e.name && e.name.replace(/\bn\d+\./g, '') === reqSuffix);
-    if (matchBySuffix.length === 1 && matchBySuffix[0].name) {
-      if (!out.includes(matchBySuffix[0].name)) out.push(matchBySuffix[0].name);
+    const byId = brep.edges.find((e) => e.id === tok);
+    if (byId?.name) { if (!out.includes(byId.name)) out.push(byId.name); continue; }
+    const edgeRes = resolvePersistentEdgeToken(tok, allNames);
+    if (edgeRes.match) {
+      if (!out.includes(edgeRes.match)) out.push(edgeRes.match);
       continue;
     }
     const dir = SHELL_OPEN_DIRS[lower];
@@ -185,7 +182,7 @@ function resolveEdgesOnBrep(brep: Brep, rawTokens: readonly string[], bodyId: st
       }
       if (best && !out.includes(best.name)) { out.push(best.name); continue; }
     }
-    throw new Error(`${label}: could not find edge "${tok}" on "${bodyId}"`);
+    throw new Error(`${label}: could not find edge "${tok}" on "${bodyId}"${formatRefCandidatesSuffix(edgeRes)}`);
   }
   return out;
 }

@@ -15,6 +15,11 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type GeometryScopeSpec, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
+import {
+  formatRefCandidatesSuffix,
+  resolvePersistentEdgeToken,
+  resolvePersistentFaceToken,
+} from './edgeKeyMatching.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -181,19 +186,10 @@ function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: stri
     if (!bestName) throw new Error(`${construct} could not find a "${lower}" face on "${targetId}"`);
     return bestName;
   }
-  const exact = body.mesh.faces.find((f) => f.name === cleaned)
-    ?? body.mesh.faces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
-  if (exact?.name) return exact.name;
-  const reqSuffix = cleaned.replace(/^n\d+\./, '');
-  const reqBase = reqSuffix.replace(/#\d+$/, '');
-  const matches = body.mesh.faces.filter((f) => {
-    if (!f.name) return false;
-    const s = f.name.replace(/^n\d+\./, '');
-    return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
-  });
-  const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
-  if (uniqueBases.size === 1) return matches[0].name!;
-  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"`);
+  const availableFaces = body.mesh.faces.map((f) => f.name).filter((n): n is string => Boolean(n));
+  const faceRes = resolvePersistentFaceToken(cleaned, availableFaces);
+  if (faceRes.match) return faceRes.match;
+  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatRefCandidatesSuffix(faceRes)}`);
 }
 
 function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): Record<string, Sig> {
@@ -254,18 +250,18 @@ function resolveEdgesOnBrep(
       for (const nm of matched) if (!resolved.includes(nm)) resolved.push(nm);
       continue;
     }
-    const exact = brep.edges.find((e) => e.name === cleaned || e.id === cleaned);
-    if (exact?.name) {
-      if (!resolved.includes(exact.name)) resolved.push(exact.name);
+    const byId = brep.edges.find((e) => e.id === cleaned);
+    if (byId?.name) {
+      if (!resolved.includes(byId.name)) resolved.push(byId.name);
       continue;
     }
-    const reqSuffix = cleaned.replace(/^n\d+\./, '');
-    const suffixMatches = brep.edges.filter((e) => e.name && e.name.replace(/^n\d+\./, '') === reqSuffix);
-    if (suffixMatches.length === 1 && suffixMatches[0].name) {
-      if (!resolved.includes(suffixMatches[0].name)) resolved.push(suffixMatches[0].name);
+    const allNames = brep.edges.map((e) => e.name).filter((n): n is string => Boolean(n));
+    const edgeRes = resolvePersistentEdgeToken(cleaned, allNames);
+    if (edgeRes.match) {
+      if (!resolved.includes(edgeRes.match)) resolved.push(edgeRes.match);
       continue;
     }
-    throw new Error(`${construct} could not find edge "${cleaned}" on "${targetId}"`);
+    throw new Error(`${construct} could not find edge "${cleaned}" on "${targetId}"${formatRefCandidatesSuffix(edgeRes)}`);
   }
   return resolved;
 }
