@@ -3110,7 +3110,7 @@ test('scale_ticks rejects unknown target, invalid count/major_every/face/h/width
     [`${cyl}scale_ticks c face=curved count=12 mode=paint`, /mode/i],
     [`${cyl}scale_ticks c face=curved count=12 axis=w`, /axis/i],
     [`${cyl}scale_ticks c face=curved count=12 axis=x`, /aligned with axis=x/i],
-    ['box b size=[20,20,20]\nscale_ticks b face=curved count=12', /cylindrical face/i],
+    ['box b size=[20,20,20]\nscale_ticks b face=curved count=12', /cylindrical or conical face/i],
     [`${cyl}scale_ticks c face=curved count=12 bogus=1`, /unknown|bogus/i],
   ] as const;
   for (const [script, pattern] of badScripts) {
@@ -3150,4 +3150,27 @@ test('BAROCAD_SYSTEM_PROMPT documents single-line arrays, bellows span, multi-bo
   const unrecArrErr = classifyBarocadError('Line 13: Unrecognized statement "[[0, 0],"');
   assert.equal(unrecArrErr.kind, 'syntax_error');
   assert.match(unrecArrErr.remediation?.hint ?? '', /keep arrays on a single line/i);
+});
+
+test('bellows profile=round and conical scale_ticks validation guards and prompt docs', () => {
+  const badCases = [
+    ['bellows b r_base=20 r_tip=12 ribs=4 length=40 profile=square', /profile/i],
+    ['cylinder cy r=16 h=12\nscale_ticks cy face=conical count=24', /conical/i],
+    ['cone cn r1=20 r2=14 h=12\nscale_ticks cn face=planar count=24', /curved.*conical/i],
+    ['cone cn r1=20 r2=14 h=12\nscale_ticks cn face=conical count=24 h=20', /scale_ticks h must be in/i],
+    [
+      'sketch p on xz:\n  polygon [[18, 0], [20, 0], [14, 12], [12, 12]]\nrevolve hc from p axis=z angle=360\nscale_ticks hc face=conical count=12 h=8 depth=3 mode=engrave',
+      /wall thickness/i,
+    ],
+  ] as const;
+  for (const [script, pattern] of badCases) {
+    const res = compileBarocad(script);
+    assert.equal(res.ok, false, `expected failure for: ${script}`);
+    if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[profile=sharp|round]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[face=curved|conical]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('h <= host curved face height'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });

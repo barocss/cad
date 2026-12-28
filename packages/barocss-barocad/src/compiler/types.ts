@@ -264,6 +264,7 @@ export const VALID_BELLOWS_KEYS: ReadonlySet<string> = new Set([
   'length',
   'wall',
   'amplitude',
+  'profile',
   'axis',
   'at',
   'rot',
@@ -424,6 +425,7 @@ export interface ScopedMateLine {
 }
 
 export interface DecalScaleTicksMeta {
+  readonly face?: 'curved' | 'conical';
   readonly count: number;
   readonly majorEvery: number;
   readonly h: number;
