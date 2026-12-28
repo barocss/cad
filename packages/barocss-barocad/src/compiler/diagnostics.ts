@@ -9,7 +9,8 @@ export type BarocadDiagnosticKind =
   | 'invalid_params'
   | 'geometry_refused'
   | 'syntax_error'
-  | 'unsupported';
+  | 'unsupported'
+  | 'info';
 
 export type BarocadRemediationAction =
   | 'replace_parameter'
@@ -272,6 +273,16 @@ export function classifyBarocadError(
           ? `Adjust "${parameter}" to satisfy its valid positive/finite range.`
           : 'Adjust the numeric parameter value to satisfy its valid domain/range.',
       },
+    };
+  }
+
+  // 3b. Informational notices (e.g. skipped clearance checks, motion sweep ratio) must be checked
+  // before geometry_refused (which matches `\bsweep\b`) and must not become syntax_error.
+  if (/^(?:Static (?:pairwise assembly|base)|Motion pairwise assembly) clearance skipped\b|^Motion sweep clean-stroke ratio\b/i.test(msg)) {
+    return {
+      kind: 'info',
+      message: msg,
+      ...loc,
     };
   }
 

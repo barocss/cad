@@ -2526,6 +2526,70 @@ test('structured machine-readable refusal diagnostics & remediation hints', () =
   assert.equal(multiVerify.errors.length, 2);
   assert.equal(multiVerify.diagnostics?.length, 2);
   assert.deepEqual(multiVerify.diagnostics?.map((d) => d.remediation?.parameter), ['bogus1', 'bogus2']);
+
+  // 10. Informational warnings (skipped clearance, motion sweep ratio) classify as info with no remediation;
+  // anchored check keeps unrelated syntax errors containing the phrase as syntax_error.
+  const skipDiag = classifyBarocadError('Static pairwise assembly clearance skipped (--skip-clearance).');
+  assert.equal(skipDiag.kind, 'info');
+  assert.equal(skipDiag.remediation, undefined);
+  const motionSkipDiag = classifyBarocadError('Static base clearance skipped (450 bodies > 400) for --motion run; reporting articulating motion interference from frame 0.');
+  assert.equal(motionSkipDiag.kind, 'info');
+  assert.equal(motionSkipDiag.remediation, undefined);
+  const motionPairSkipDiag = classifyBarocadError('Motion pairwise assembly clearance skipped (450 bodies > 400).');
+  assert.equal(motionPairSkipDiag.kind, 'info');
+  assert.equal(motionPairSkipDiag.remediation, undefined);
+  const motionRatioDiag = classifyBarocadError('Motion sweep clean-stroke ratio: 0.75');
+  assert.equal(motionRatioDiag.kind, 'info');
+  assert.equal(motionRatioDiag.remediation, undefined);
+  const unanchoredSyntaxDiag = classifyBarocadError('Unclosed quote after Static base clearance skipped');
+  assert.equal(unanchoredSyntaxDiag.kind, 'syntax_error');
+  assert.equal(unanchoredSyntaxDiag.remediation?.action, 'check_syntax');
+
+  // 11. mate ... at=<anchor> resolves 3D named anchors and suggests closest typo anchor (top-level & subassembly-scoped)
+  const mateAnchorSrc = [
+    'part base_p:',
+    '  box b size=[40,40,10]',
+    '  anchor pivot at=[10,20,30] dir=[0,0,1]',
+    'part arm_p:',
+    '  box a size=[20,10,6] at=[10,20,33]',
+    'place base_p as base at=[100,0,0]',
+    'place arm_p as arm at=[100,0,0]',
+    'mate hinge revolute base arm axis=z at=base.pivot limits=[-90,90]',
+  ].join('\n');
+  const mateOk = compileBarocad(mateAnchorSrc);
+  assert.equal(mateOk.ok, true, `mate anchor failed: ${(mateOk as { errors?: string[] }).errors?.join('; ')}`);
+  if (mateOk.ok) {
+    assert.deepEqual(mateOk.mates[0].at, [110, 20, 30]);
+  }
+  const mateTypo = compileBarocad(mateAnchorSrc.replace('at=base.pivot', 'at=base.pivt'));
+  assert.equal(mateTypo.ok, false);
+  if (!mateTypo.ok) {
+    assert.equal(mateTypo.diagnostic?.kind, 'unknown_reference');
+    assert.equal(mateTypo.diagnostic?.remediation?.suggestedReference, 'base.pivot');
+  }
+  const subMateAnchorSrc = [
+    'part base_p:',
+    '  box b size=[40,40,10]',
+    '  anchor pivot at=[10,20,30] dir=[0,0,1]',
+    'part arm_p:',
+    '  box a size=[20,10,6] at=[10,20,33]',
+    'subassembly unit:',
+    '  place base_p as base at=[0,0,0]',
+    '  place arm_p as arm at=[0,0,0]',
+    '  mate hinge revolute base arm axis=z at=base.pivot limits=[-90,90]',
+    'place unit as u1 at=[100,0,0]',
+  ].join('\n');
+  const subMateOk = compileBarocad(subMateAnchorSrc);
+  assert.equal(subMateOk.ok, true, `subassembly mate anchor failed: ${(subMateOk as { errors?: string[] }).errors?.join('; ')}`);
+  if (subMateOk.ok) {
+    assert.deepEqual(subMateOk.mates[0].at, [110, 20, 30]);
+  }
+  const subMateTypo = compileBarocad(subMateAnchorSrc.replace('at=base.pivot', 'at=base.pivt'));
+  assert.equal(subMateTypo.ok, false);
+  if (!subMateTypo.ok) {
+    assert.equal(subMateTypo.diagnostic?.kind, 'unknown_reference');
+    assert.equal(subMateTypo.diagnostic?.remediation?.suggestedReference, 'u1.base.pivot');
+  }
 });
 
 test('Phase 2-C Sub-D primitives and cage sculpting validation refusals and prompt coverage', () => {

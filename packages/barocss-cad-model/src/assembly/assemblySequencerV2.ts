@@ -51,7 +51,8 @@ const CANONICAL_AXES: readonly Vec3Tuple[] = [
 ];
 
 const THREADED_RE = /(?:^|[\s._/-])(bolt|bolts|screw|screws|setscrew|nut|nuts|stud|studs|eye_bolt|eyebolt|fastener|fasteners)(?:$|[\s._/-]|\d)/i;
-const FASTENER_V2_RE = /(?:^|[\s._/-])(bolt|bolts|screw|screws|setscrew|nut|nuts|washer|washers|rivet|rivets|pin|pins|dowel|stud|studs|fastener|fasteners|circlip|clip|snapring|plug|retaining_ring|ring|collar)(?:$|[\s._/-]|\d)/i;
+const FASTENER_V2_RE = /(?:^|[\s._/-])(bolt|bolts|screw|screws|setscrew|nut|nuts|washer|washers|rivet|rivets|pin|pins|dowel|stud|studs|fastener|fasteners|circlip|clip|snapring|plug|retaining_ring)(?:$|[\s._/-]|\d)/i;
+const SIZE_GATED_FASTENER_RE = /(?:^|[\s._/-])(ring|rings|collar|collars)(?:$|[\s._/-]|\d)/i;
 const CORE_PRIORITY_RE = /(?:^|[\s._/-])(chassis|frame|base|rail|stand|bed|crankcase|subframe|foundation|spine|core|skeleton|block)(?:$|[\s._/-]|\d)/i;
 
 function dot3(a: Vec3Tuple, b: Vec3Tuple): number {
@@ -62,8 +63,12 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function isFastenerLabel(label: string): boolean {
-  return FASTENER_V2_RE.test(label);
+export function isFastenerLabel(label: string, maxDim?: number, globalMaxDim?: number): boolean {
+  if (FASTENER_V2_RE.test(label)) return true;
+  if (SIZE_GATED_FASTENER_RE.test(label)) {
+    return maxDim !== undefined && globalMaxDim !== undefined && globalMaxDim > 0 && maxDim <= 0.14 * globalMaxDim;
+  }
+  return false;
 }
 
 export function isThreadedFastenerLabel(label: string): boolean {
@@ -219,6 +224,9 @@ function selectInsertionAxis(
   let bestDir: Vec3Tuple = candidates[0].dir;
   let bestScore = Infinity;
   let bestPref = -Infinity;
+  let bestMateDir: Vec3Tuple | undefined;
+  let bestMateScore = Infinity;
+  let bestMatePref = -Infinity;
   const eps = Math.min(0.05, standoff * 0.01);
   const obliqueSamples = 16;
 
@@ -267,6 +275,17 @@ function selectInsertionAxis(
       }
     }
     const penalty = overlapVol > 1e-6 ? overlapVol * 1000 + hitCount : 0;
+    const isMateAxis = Boolean(node.explicitMateAxis && Math.abs(dot3(cand.dir, node.explicitMateAxis)) > 0.999);
+    if (
+      isMateAxis && (
+        penalty < bestMateScore - 1e-9
+        || (Math.abs(penalty - bestMateScore) <= 1e-9 && cand.pref > bestMatePref)
+      )
+    ) {
+      bestMateScore = penalty;
+      bestMatePref = cand.pref;
+      bestMateDir = cand.dir;
+    }
     if (
       penalty < bestScore - 1e-9
       || (Math.abs(penalty - bestScore) <= 1e-9 && cand.pref > bestPref)
@@ -275,6 +294,9 @@ function selectInsertionAxis(
       bestPref = cand.pref;
       bestDir = cand.dir;
     }
+  }
+  if (bestMateDir && Number.isFinite(bestMateScore)) {
+    return bestMateDir;
   }
   return bestDir;
 }
