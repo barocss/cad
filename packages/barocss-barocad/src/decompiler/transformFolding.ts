@@ -752,6 +752,41 @@ export function createDecompileTransformContext(
   };
 }
 
+function computeChainedSeparatePartCount(
+  nodes: readonly ModelNode[],
+  startIdx: number,
+  depth = 0,
+): number | null {
+  if (depth > 32) return null;
+  let cur = startIdx;
+  const seen = new Set<number>();
+  while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+    seen.add(cur);
+    const n = nodes[cur];
+    if (!n) return 1;
+    if (n.kind === 'translate' || n.kind === 'rotate') {
+      cur = n.parent.node;
+      continue;
+    }
+    if ((n.kind === 'linear-pattern' || n.kind === 'circular-pattern') && n.result === 'separate') {
+      const base = computeChainedSeparatePartCount(nodes, n.parent.node, depth + 1);
+      return base === null ? null : base * n.count;
+    }
+    if (n.kind === 'curve-body-pattern' && n.result === 'separate') {
+      const own = n.spacingMode === 'count' && typeof n.count === 'number'
+        ? n.count
+        : n.spacingMode === 'ratios' && Array.isArray(n.ratios)
+          ? n.ratios.length
+          : null;
+      if (own === null) return null;
+      const base = computeChainedSeparatePartCount(nodes, n.parent.node, depth + 1);
+      return base === null ? null : base * own;
+    }
+    return 1;
+  }
+  return 1;
+}
+
 export function tryFoldMirroredMultiBody(
   doc: StudioDoc,
   nodeIdx: number,
@@ -767,12 +802,9 @@ export function tryFoldMirroredMultiBody(
   const parentNode = nodes[node.parent.node];
   if (!parentNode || (parentNode.kind !== 'linear-pattern' && parentNode.kind !== 'circular-pattern' && parentNode.kind !== 'curve-body-pattern') || parentNode.result !== 'separate') return false;
   let expectedCount: number;
-  if (parentNode.kind === 'linear-pattern' || parentNode.kind === 'circular-pattern') {
-    expectedCount = parentNode.count;
-  } else if (parentNode.spacingMode === 'count' && typeof parentNode.count === 'number') {
-    expectedCount = parentNode.count;
-  } else if (parentNode.spacingMode === 'ratios' && Array.isArray(parentNode.ratios)) {
-    expectedCount = parentNode.ratios.length;
+  const chainedCount = computeChainedSeparatePartCount(nodes, node.parent.node);
+  if (chainedCount !== null && chainedCount > 0) {
+    expectedCount = chainedCount;
   } else {
     // spacing mode: derive contiguous mirrored part count from sibling mirror nodes matching this plane.
     expectedCount = 0;

@@ -12422,4 +12422,171 @@ test('Phase 2-A named 3D anchors: double-wishbone corner with mirror=xz, strut/f
   assertPtClose(nestedRes.anchors['r_2_mirror.a.tip'].at, [20, 5, 50], 'r_2_mirror.a.tip.at');
   const nestedVer = verifyBarocadScript(nestedSrc, { strictBrep: true, checkRoundTrip: true });
   assert.equal(nestedVer.ok, true, `nested anchor verify failed: ${nestedVer.errors.join('; ')}`);
+test('hollow chamfered/filleted cylinders in subassembly preserve rims and chained separate patterns track exact partCount', () => {
+  // 1. Subassembly with hollow chamfered cylinders + sibling circular pattern (#5745)
+  const subChamferSrc = [
+    'material mat_white base="#e8edf2" metalness=0.14 roughness=0.28',
+    'material mat_red base="#b52a2a" metalness=0.55 roughness=0.34',
+    'part dew_shield:',
+    '  cylinder ds_ext r=36.5 h=70 at=[0, 0, 126] material=mat_white',
+    '  cylinder ds_bore r=33 h=74 at=[0, 0, 128]',
+    '  subtract ds_ext ds_bore',
+    '  chamfer ds_ext d=1.0 edges=top',
+    '  cylinder ds_trim r=37.5 h=6 at=[0, 0, 160] material=mat_red',
+    '  cylinder ds_t_b r=33.5 h=10 at=[0, 0, 160]',
+    '  subtract ds_trim ds_t_b',
+    '  chamfer ds_trim d=0.6 edges=top',
+    'part ota_main_tube:',
+    '  cylinder ota_ext r=33 h=190 at=[0, 0, 0] material=mat_white',
+    '  cylinder ota_bore r=29 h=196 at=[0, 0, 0]',
+    '  subtract ota_ext ota_bore',
+    '  chamfer ota_ext d=1.0 edges=all',
+    'part knurl_rib:',
+    '  box kr size=[1.6, 1.6, 8] at=[37.6, 0, 160] material=mat_red',
+    'subassembly ota_min:',
+    '  place ota_main_tube at=[0, 0, 0]',
+    '  place dew_shield at=[0, 0, 0]',
+    '  place knurl_rib at=[0, 0, 0] pattern=circular(count=24, axis=z, span=360, center=[0, 0, 160])',
+    'place ota_min at=[0, 0, 0]',
+  ].join('\n');
+  const vSub = verifyBarocadScript(subChamferSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSub.ok, true, `subassembly chamfer failed: ${vSub.errors.join('; ')}`);
+  assert.equal(vSub.bodyCount, 27);
+  assert.ok((vSub.roundTripVolRelErr ?? 1) < 1e-6);
+
+  // 2. Single concentric rim selected explicitly after shifted prior part resolves unambiguously
+  const singleRimSrc = [
+    'part ota_main_tube:',
+    '  cylinder ota_ext r=33 h=190 at=[0, 0, 0]',
+    '  cylinder ota_bore r=29 h=196 at=[0, 0, 0]',
+    '  subtract ota_ext ota_bore',
+    '  chamfer ota_ext d=1.0 edges=all',
+    'part dew_shield:',
+    '  cylinder ds_ext r=36.5 h=70 at=[0, 0, 126]',
+    '  cylinder ds_bore r=33 h=74 at=[0, 0, 128]',
+    '  subtract ds_ext ds_bore',
+    '  chamfer ds_ext d=1.0 edges=["n1.side0#2|n1.top"]',
+    'place ota_main_tube at=[0, 0, 0]',
+    'place dew_shield at=[0, 0, 0]',
+  ].join('\n');
+  const cSingleRim = compileBarocad(singleRimSrc, 'single-rim.barocad');
+  assert.equal(cSingleRim.ok, true);
+  assert.deepEqual(cSingleRim.warnings, []);
+  const vSingleRim = verifyBarocadScript(singleRimSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSingleRim.ok, true, `single rim failed: ${vSingleRim.errors.join('; ')}`);
+
+  // 3. Fillet on hollow cylinder inside subassembly with sibling linear pattern
+  const subFilletSrc = [
+    'part collar:',
+    '  cylinder c_ext r=20 h=30 at=[0, 0, 40]',
+    '  cylinder c_bore r=14 h=36 at=[0, 0, 40]',
+    '  subtract c_ext c_bore',
+    '  fillet c_ext r=1.0 edges=top',
+    'part post:',
+    '  cylinder p_ext r=14 h=40 at=[0, 0, 0]',
+    '  cylinder p_bore r=10 h=46 at=[0, 0, 0]',
+    '  subtract p_ext p_bore',
+    '  chamfer p_ext d=0.8 edges=all',
+    'part lug:',
+    '  box l size=[4, 4, 6] at=[24, 0, 40]',
+    'subassembly asm:',
+    '  place post at=[0, 0, 0]',
+    '  place collar at=[0, 0, 0]',
+    '  place lug at=[0, 0, 0] pattern=linear(count=3, step=[0, 8, 0])',
+    'place asm at=[0, 0, 0]',
+  ].join('\n');
+  const vFillet = verifyBarocadScript(subFilletSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vFillet.ok, true, `subassembly fillet failed: ${vFillet.errors.join('; ')}`);
+  assert.equal(vFillet.bodyCount, 5);
+
+  // 4. Chained linear x linear (4x3 = 12), 3D (2x3x2 = 12), linear x circular (4x3 = 12), separate->merged, separate+mirror (#5740)
+  const chained4x3 = [
+    'part vent_panel:',
+    '  box slat size=[10, 4, 2] at=[0, 0, 1]',
+    '  pattern row from slat linear count=4 step=[0, 8, 0] separate=true',
+    '  pattern grid from row linear count=3 step=[0, 0, 6] separate=true',
+    'place vent_panel as vp at=[0, 0, 0]',
+  ].join('\n');
+  const v4x3 = verifyBarocadScript(chained4x3, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v4x3.ok, true, `4x3 chained pattern failed: ${v4x3.errors.join('; ')}`);
+  assert.equal(v4x3.bodyCount, 12);
+  const c4x3 = compileBarocad(chained4x3, 'chained4x3.barocad');
+  assert.equal(c4x3.ok, true);
+  assert.equal(Object.keys(c4x3.doc.bodies ?? {}).length, 12);
+
+  // Placed with non-zero offset + rotation: must not double-transform chained separate patterns
+  const chainedPlaced = [
+    'part vent_panel:',
+    '  box slat size=[10, 4, 2] at=[0, 0, 1]',
+    '  pattern row from slat linear count=3 step=[0, 8, 0] separate=true',
+    '  pattern grid from row linear count=2 step=[0, 0, 6] separate=true',
+    'place vent_panel as vp at=[50, 0, 0] rot=[0, 0, 90]',
+  ].join('\n');
+  const cPlaced = compileBarocad(chainedPlaced, 'chainedPlaced.barocad');
+  assert.equal(cPlaced.ok, true);
+  assert.equal(Object.keys(cPlaced.doc.bodies ?? {}).length, 6);
+  const vPlaced = verifyBarocadScript(chainedPlaced, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vPlaced.ok, true, `placed chained pattern failed: ${vPlaced.errors.join('; ')}`);
+  assert.equal(vPlaced.bodyCount, 6);
+  const placedXs = cPlaced.evalResult!.bodies.map((b) => b.centroid![0]);
+  assert.ok(placedXs.every((x) => x > 30 && x < 70), `unexpected double-transformed centroids: ${placedXs}`);
+
+  // 3D chained 2x3x2 = 12
+  const chained3d = [
+    'part rack:',
+    '  box cell size=[4, 4, 4] at=[0, 0, 2]',
+    '  pattern px from cell linear count=2 step=[10, 0, 0] separate=true',
+    '  pattern pxy from px linear count=3 step=[0, 10, 0] separate=true',
+    '  pattern pxyz from pxy linear count=2 step=[0, 0, 10] separate=true',
+    'place rack as r at=[0, 0, 0]',
+  ].join('\n');
+  const c3d = compileBarocad(chained3d, 'chained3d.barocad');
+  assert.equal(c3d.ok, true);
+  assert.equal(Object.keys(c3d.doc.bodies ?? {}).length, 12);
+  const v3d = verifyBarocadScript(chained3d, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v3d.ok, true, `3D chained pattern failed: ${v3d.errors.join('; ')}`);
+
+  // Chained linear(separate=true) x circular(separate=true) = 2x3 = 6
+  const chainedLinCirc = [
+    'part ring_pins:',
+    '  cylinder pin r=2 h=6 at=[20, 0, 3]',
+    '  pattern stack from pin linear count=2 step=[0, 0, 10] separate=true',
+    '  pattern ring from stack circular count=3 axis=z angle=360 center=[0, 0, 0] separate=true',
+    'place ring_pins as rp at=[0, 0, 0]',
+  ].join('\n');
+  const cLinCirc = compileBarocad(chainedLinCirc, 'lincirc.barocad');
+  assert.equal(cLinCirc.ok, true);
+  assert.equal(Object.keys(cLinCirc.doc.bodies ?? {}).length, 6);
+  const vLinCirc = verifyBarocadScript(chainedLinCirc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vLinCirc.ok, true, `linear x circular pattern failed: ${vLinCirc.errors.join('; ')}`);
+
+  // separate=true followed by separate=false (merged back into 1 body)
+  const sepThenMerged = [
+    'part merged_grid:',
+    '  box cell size=[10, 6, 4] at=[0, 0, 2]',
+    '  pattern row from cell linear count=3 step=[8, 0, 0] separate=true',
+    '  pattern slab from row linear count=2 step=[0, 4, 0] separate=false',
+    'place merged_grid as mg at=[0, 0, 0]',
+  ].join('\n');
+  const cMerged = compileBarocad(sepThenMerged, 'merged.barocad');
+  assert.equal(cMerged.ok, true);
+  assert.equal(Object.keys(cMerged.doc.bodies ?? {}).length, 1);
+  const vMerged = verifyBarocadScript(sepThenMerged, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vMerged.ok, true, `separate->merged failed: ${vMerged.errors.join('; ')}`);
+
+  // Chained separate=true (2x3 = 6) + mirror(keep=true) => 12 bodies
+  const chainedMirror = [
+    'part twin_vents:',
+    '  box slat size=[6, 4, 2] at=[15, 0, 1]',
+    '  pattern row from slat linear count=2 step=[0, 8, 0] separate=true',
+    '  pattern grid from row linear count=3 step=[0, 0, 6] separate=true',
+    '  mirror grid_r from grid across yz keep=true',
+    'place twin_vents as tv at=[0, 0, 0]',
+  ].join('\n');
+  const cMirror = compileBarocad(chainedMirror, 'chained-mirror.barocad');
+  assert.equal(cMirror.ok, true);
+  assert.equal(Object.keys(cMirror.doc.bodies ?? {}).length, 12);
+  const vMirror = verifyBarocadScript(chainedMirror, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vMirror.ok, true, `chained pattern + mirror failed: ${vMirror.errors.join('; ')}`);
+  assert.equal(vMirror.bodyCount, 12);
 });
