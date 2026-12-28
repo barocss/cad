@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.137] - 2026-12-28
+
+### Added (`@barocss/gpu`, `@barocss/cad-model`, `@barocss/barocad`)
+- **`bead_blasted` & `straight_knurl` Finishes, `finish_axis=x|y|z` & Calibrated `leather_grain` (#5760)**: Added `bead_blasted` and `straight_knurl` procedural triplanar finishes, `finish_axis=x|y|z` orientation control, and calibrated micro-pebble `leather_grain`.
+
+### Fixed (`@barocss/barocad`, `@barocss/cad-model`)
+- **Mate Anchor Resolution, Ring Fastener Sizing & `kind: 'info'` Diagnostics (#5759)**: Added `mate at=<anchor>` resolution, size-gated `ring`/`collar` fastener heuristics with explicit `mateAxis` preference, and `kind: 'info'` diagnostic classification.
+
 ## [0.5.136] - 2026-12-28
 
 ### Added (`@barocss/barocad`, `scripts`)
