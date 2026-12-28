@@ -575,7 +575,16 @@ export function createDecompileTransformContext(
   const foldTransformChain = (startIdx: number) => walkTransformChain(startIdx, true);
 
   const appearanceSuffixFor = (terminalIdx: number, side: 'solid' | 'negative' | 'positive' | `part${number}` = 'solid'): string => {
-    const key = bodyKey({ node: terminalIdx, side }, nodes);
+    let key = bodyKey({ node: terminalIdx, side }, nodes);
+    if (
+      side === 'solid' &&
+      !doc.bodies?.[key] &&
+      (nodes[terminalIdx]?.kind === 'linear-pattern' || nodes[terminalIdx]?.kind === 'curve-body-pattern') &&
+      (nodes[terminalIdx] as { result?: string }).result === 'separate'
+    ) {
+      const p0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
+      if (doc.bodies?.[p0Key]) key = p0Key;
+    }
     const bodyMeta = doc.bodies?.[key];
     const matName = materialByKey.get(key);
     const parts: string[] = [];
@@ -592,7 +601,11 @@ export function createDecompileTransformContext(
     let bodyMeta = doc.bodies?.[key];
     let suffixSide: 'solid' | `part${number}` = 'solid';
     let stripPartSuffix = false;
-    if (!bodyMeta?.name && nodes[terminalIdx]?.kind === 'linear-pattern' && (nodes[terminalIdx] as { result?: string }).result === 'separate') {
+    if (
+      !bodyMeta?.name &&
+      (nodes[terminalIdx]?.kind === 'linear-pattern' || nodes[terminalIdx]?.kind === 'curve-body-pattern') &&
+      (nodes[terminalIdx] as { result?: string }).result === 'separate'
+    ) {
       const p0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
       if (doc.bodies?.[p0Key]) {
         bodyMeta = doc.bodies[p0Key];
@@ -667,18 +680,29 @@ export function createDecompileTransformContext(
   const mirroredCloneOrigin = new Map<number, number>();
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    if (!n || n.kind !== 'linear-pattern' || n.result !== 'separate') continue;
+    if (!n || (n.kind !== 'linear-pattern' && n.kind !== 'curve-body-pattern') || n.result !== 'separate') continue;
     const isLive = Boolean(doc.bodies?.[bodyKey({ node: i, side: 'part0' }, nodes)]);
     if (isLive) continue;
     const cons = consumers.get(i) ?? [];
     if (cons.length === 0 || cons.some((c) => nodes[c]?.kind !== 'mirror' || (nodes[c] as { keep?: boolean }).keep !== false)) continue;
-    const origIdx = nodes.findIndex((cand, j) =>
-      j < i && cand && cand.kind === 'linear-pattern' && cand.result === 'separate' &&
-      cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
-      cand.axis === n.axis && cand.spacing === n.spacing && cand.count === n.count &&
-      JSON.stringify(cand.direction ?? null) === JSON.stringify(n.direction ?? null) &&
-      Boolean(doc.bodies?.[bodyKey({ node: j, side: 'part0' }, nodes)]),
-    );
+    const origIdx = nodes.findIndex((cand, j) => {
+      if (j >= i || !cand || cand.kind !== n.kind || (cand as { result?: string }).result !== 'separate') return false;
+      if (!doc.bodies?.[bodyKey({ node: j, side: 'part0' }, nodes)]) return false;
+      if (n.kind === 'linear-pattern' && cand.kind === 'linear-pattern') {
+        return cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
+          cand.axis === n.axis && cand.spacing === n.spacing && cand.count === n.count &&
+          JSON.stringify(cand.direction ?? null) === JSON.stringify(n.direction ?? null);
+      }
+      if (n.kind === 'curve-body-pattern' && cand.kind === 'curve-body-pattern') {
+        return cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
+          JSON.stringify(cand.path) === JSON.stringify(n.path) &&
+          cand.spacingMode === n.spacingMode && cand.count === n.count && cand.spacing === n.spacing &&
+          JSON.stringify(cand.ratios ?? null) === JSON.stringify(n.ratios ?? null) &&
+          cand.startOffset === n.startOffset && cand.endOffset === n.endOffset &&
+          cand.orientation === n.orientation && cand.bankDeg === n.bankDeg && cand.anchor === n.anchor;
+      }
+      return false;
+    });
     if (origIdx >= 0) {
       mirroredCloneOrigin.set(i, origIdx);
       folded.add(i);
@@ -714,8 +738,36 @@ export function tryFoldMirroredMultiBody(
   if (!sideMatch || node.keep !== false || typeof node.plane !== 'string') return false;
   if (sideMatch[1] !== '0') return tf.folded.has(nodeIdx);
   const parentNode = nodes[node.parent.node];
-  if (!parentNode || parentNode.kind !== 'linear-pattern' || parentNode.result !== 'separate') return false;
-  const expectedCount = parentNode.count;
+  if (!parentNode || (parentNode.kind !== 'linear-pattern' && parentNode.kind !== 'curve-body-pattern') || parentNode.result !== 'separate') return false;
+  let expectedCount: number;
+  if (parentNode.kind === 'linear-pattern') {
+    expectedCount = parentNode.count;
+  } else if (parentNode.spacingMode === 'count' && typeof parentNode.count === 'number') {
+    expectedCount = parentNode.count;
+  } else if (parentNode.spacingMode === 'ratios' && Array.isArray(parentNode.ratios)) {
+    expectedCount = parentNode.ratios.length;
+  } else {
+    // spacing mode: derive contiguous mirrored part count from sibling mirror nodes matching this plane.
+    expectedCount = 0;
+    while (
+      nodes.some((cand) =>
+        cand && cand.kind === 'mirror' &&
+        cand.parent.node === node.parent.node &&
+        cand.parent.side === `part${expectedCount}` &&
+        cand.plane === node.plane &&
+        cand.keep === false,
+      )
+    ) {
+      expectedCount++;
+    }
+    if (expectedCount === 0) return false;
+  }
+  const origNodeIdx = tf.mirroredCloneOrigin.get(node.parent.node);
+  if (origNodeIdx !== undefined) {
+    let liveCount = 0;
+    while (doc.bodies?.[bodyKey({ node: origNodeIdx, side: `part${liveCount}` }, nodes)]) liveCount++;
+    if (liveCount !== expectedCount) return false;
+  }
   const firstChain = tf.peekTransformChain(nodeIdx);
   const firstSuffix = tf.appearanceSuffixFor(firstChain.terminalIdx);
   const matched: { idx: number; terminalIdx: number }[] = [];

@@ -11820,4 +11820,62 @@ test('#5733 and #5721: separate pattern mirror preserves all bodies/appearances 
   assert.equal(flexVer.ok, true, flexVer.errors.join('; '));
   assert.equal(flexVer.bodyCount, 2);
   assert.ok((flexVer.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // R1 critic gap: curve_body_pattern result=separate + mirror (keep=true, keep=false, and spacing mode)
+  const cbpMirrorSrc = [
+    'material bare_steel base="#cbd5e1" metalness=0.92 roughness=0.20',
+    'box lug size=[4, 2, 2] at=[0, 10, 1]',
+    'sketch rail on xy:',
+    '  path [[0, 10], [30, 10], [60, 25]]',
+    'curve_body_pattern lug path=rail count=4 result=separate as clips_l',
+    'transform clips_l material=bare_steel',
+    'mirror clips_r from clips_l across xz material=bare_steel',
+  ].join('\n');
+  const cmv = verifyBarocadScript(cbpMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cmv.ok, true, cmv.errors.join('; '));
+  assert.equal(cmv.bodyCount, 8);
+  assert.ok((cmv.roundTripVolRelErr ?? 1) <= 1e-6);
+  const cmc1 = compileBarocad(cbpMirrorSrc);
+  assert.equal(cmc1.ok, true, cmc1.ok ? '' : cmc1.errors.join('; '));
+  if (cmc1.ok) {
+    const apps1 = Object.keys(cmc1.doc.render?.appearances ?? {}).length;
+    assert.equal(apps1, 8, `expected 8 bare_steel clip appearances, got ${apps1}`);
+    const cmDsl = decompileStudioDocToBarocad(cmc1.doc);
+    assert.doesNotMatch(cmDsl, /keep=false/);
+    const cmc2 = compileBarocad(cmDsl);
+    assert.equal(cmc2.ok, true, cmc2.ok ? '' : `${cmc2.errors.join('; ')}\n---\n${cmDsl}`);
+    if (cmc2.ok) {
+      assert.equal(Object.keys(cmc2.doc.bodies ?? {}).length, 8);
+      assert.equal(Object.keys(cmc2.doc.render?.appearances ?? {}).length, apps1);
+    }
+  }
+
+  const cbpMirrorNoKeepSrc = cbpMirrorSrc.replace(
+    'mirror clips_r from clips_l across xz material=bare_steel',
+    'mirror clips_r from clips_l across xz keep=false material=bare_steel',
+  );
+  const cmnk = verifyBarocadScript(cbpMirrorNoKeepSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cmnk.ok, true, cmnk.errors.join('; '));
+  assert.equal(cmnk.bodyCount, 4);
+  assert.ok((cmnk.roundTripVolRelErr ?? 1) <= 1e-6);
+  const cmnkc1 = compileBarocad(cbpMirrorNoKeepSrc);
+  assert.equal(cmnkc1.ok, true);
+  if (cmnkc1.ok) {
+    assert.equal(Object.keys(cmnkc1.doc.render?.appearances ?? {}).length, 4);
+    assert.match(decompileStudioDocToBarocad(cmnkc1.doc), /keep=false/);
+  }
+
+  const cbpSpacingMirrorSrc = [
+    'material bare_steel base="#cbd5e1" metalness=0.92 roughness=0.20',
+    'box lug size=[4, 2, 2] at=[0, 10, 1]',
+    'sketch rail on xy:',
+    '  path [[0, 10], [45, 10]]',
+    'curve_body_pattern lug path=rail spacing=15 result=separate as studs_l',
+    'transform studs_l material=bare_steel',
+    'mirror studs_r from studs_l across xz material=bare_steel',
+  ].join('\n');
+  const csm = verifyBarocadScript(cbpSpacingMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(csm.ok, true, csm.errors.join('; '));
+  assert.equal(csm.bodyCount, 8);
+  assert.ok((csm.roundTripVolRelErr ?? 1) <= 1e-6);
 });
