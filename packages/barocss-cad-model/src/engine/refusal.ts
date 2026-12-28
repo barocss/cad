@@ -3,7 +3,7 @@
 // returned, never thrown. The codes are one union (CadModelCode), so the table can be made from the type.
 import { BarocssError, type KernelDiagnostic, type KernelErrorDetails } from '@barocss/cad/api';
 import type { FrameGeometryCode } from './doc';
-import type { VersionCode } from '../versions/codes';
+import type { VersionCode } from '../doc/versionCodes';
 
 export { BarocssError, type KernelDiagnostic, type KernelErrorDetails };
 

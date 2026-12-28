@@ -6,20 +6,9 @@ import type { Curve, Point, Surface } from '../types.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
 
 import { isNurbsFace } from '../brep/brep-core.js';
+import type { QuarterSweepContactProof } from '../core/blend-report-types.js';
 
-/** Private carrier proof supplied only by the complete convex quarter-Sweep rim reader. */
-export interface QuarterSweepContactProof {
-  readonly radius: number;
-  readonly roundoff: number;
-  readonly center: Point;
-  readonly axis: Point;
-  readonly majorRadius: number;
-  readonly capId: string;
-  readonly wallIds: readonly string[];
-  readonly capNormal: Point;
-  readonly capPoint: Point;
-  readonly capCenter: Point;
-}
+export type { QuarterSweepContactProof };
 
 /** Exact arclength path of the reader's two complete native semicircles. */
 export function quarterSweepRimPath(

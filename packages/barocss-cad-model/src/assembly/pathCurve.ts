@@ -5,11 +5,9 @@ import { curveD1Evaluator, type Curve } from '@barocss/cad';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { clean, type Mat3 } from '../engine/placement';
 import type { PathOrientation } from '../doc/domainTypes';
+import type { CurveSegment } from '../doc/mateFaceTypes';
 
-export type CurveSegment =
-  | { kind: 'line'; start: Vec3; end: Vec3 }
-  | { kind: 'arc'; center: Vec3; axis: Vec3; radius: number; start: Vec3; end: Vec3; sweep: number }
-  | { kind: 'nurbs'; degree: number; knots: number[]; controlPoints: Vec3[]; weights: number[] };
+export type { CurveSegment };
 
 export interface PathEvalOptions {
   /** Wrap arc-length / normalized ratio periodically across `u = 1 -> 0` for closed loops. */
