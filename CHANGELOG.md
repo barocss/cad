@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.131] - 2026-12-28
+
+### Added (`@barocss/barocad`, `@barocss/cad-model`, `@barocss/gpu`, `scripts`)
+- **Material Finish Scale & Strength (#5724)**: Added end-to-end `.barocad` `material ... finish_scale=<num> finish_strength=<0..1>` compile/decompile support, `paint_face` `barocad:faceMatDef:*` persistence, `barocad-gpu-verify.mjs` integration, and `@barocss/gpu` `Mesh.material` forwarding.
+
+### Fixed (`@barocss/barocad`, `scripts`)
+- **Split/Mirror Round-Trip, Material-Only Transform, Motion Clearance Guard & `face=all` Curve Projection (#5725)**: Sanitized dotted `sideName` on `split keep=positive|negative`, ensured 1:1 `doc.bodies` parity for `mirror` of `split keep=both` halves, preserved appearance across `split keep=both` + material-only `transform` round-trips, added `--skip-clearance` and `>80`-body guard in `barocad-motion-verify.mjs`, and enabled `split_face face=all curve=<path|spline> dir=[...]` S-curve parting-line projection.
+
 ## [0.5.130] - 2026-12-28
 
 ### Added (`@barocss/barocad`, `@barocss/cad-model`, `@barocss/gpu`)
