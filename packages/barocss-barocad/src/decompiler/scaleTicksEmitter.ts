@@ -14,6 +14,9 @@ interface DecalScaleTickEntry {
   readonly axis?: 'x' | 'y' | 'z';
   readonly color?: string;
   readonly materialName?: string;
+  readonly labels?: 'deg';
+  readonly labelEvery?: number;
+  readonly labelSize?: number;
 }
 
 export interface DecompiledScaleTicksContext {
@@ -48,7 +51,10 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
   const axisArg = spec.axis ? ` axis=${spec.axis}` : '';
   const colorArg = mode === 'decal' && spec.color ? ` color="${spec.color}"` : '';
   const matArg = mode === 'decal' && spec.materialName ? ` material=${spec.materialName}` : '';
-  return `scale_ticks ${targetId} face=${spec.face ?? 'curved'} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${modeArg}${axisArg}${colorArg}${matArg}`;
+  const labelsArg = mode === 'decal' && spec.labels === 'deg'
+    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}`
+    : '';
+  return `scale_ticks ${targetId} face=${spec.face ?? 'curved'} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
 }
 
 export function prepareDecompiledScaleTicks(
@@ -97,6 +103,11 @@ export function prepareDecompiledScaleTicks(
           ? (typeof parsed.color === 'string' ? parsed.color : undefined)
           : rawColor;
         const materialName = mappedMat;
+        const labels = parsed.labels === 'deg' ? 'deg' : undefined;
+        const labelEveryRaw = parsed.labelEvery !== undefined ? Number(parsed.labelEvery) : undefined;
+        const labelEvery = labels && labelEveryRaw !== undefined && Number.isFinite(labelEveryRaw) ? labelEveryRaw : undefined;
+        const labelSizeRaw = parsed.labelSize !== undefined ? Number(parsed.labelSize) : undefined;
+        const labelSize = labels && labelSizeRaw !== undefined && Number.isFinite(labelSizeRaw) ? labelSizeRaw : undefined;
         decalEntries.push({
           targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
           ...(face ? { face } : {}),
@@ -108,6 +119,9 @@ export function prepareDecompiledScaleTicks(
           ...(axis ? { axis } : {}),
           ...(color ? { color } : {}),
           ...(materialName ? { materialName } : {}),
+          ...(labels ? { labels } : {}),
+          ...(labelEvery !== undefined ? { labelEvery } : {}),
+          ...(labelSize !== undefined ? { labelSize } : {}),
         });
         for (const u of collectExclusiveUpstream(nodes, decalIdx, refCounts)) folded.add(u);
       } catch {

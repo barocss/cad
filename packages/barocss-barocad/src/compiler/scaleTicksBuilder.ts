@@ -30,6 +30,122 @@ const MAX_CIRCULAR_COPIES = 64;
 const MAX_ENGRAVE_TICKS = 72;
 const MIN_TICK_COUNT = 4;
 const MAX_TICK_COUNT = 360;
+const MAX_SCALE_LABELS = 36;
+
+type SegId = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g';
+const DIGIT_SEGMENTS: Readonly<Record<string, readonly SegId[]>> = {
+  '0': ['a', 'b', 'c', 'd', 'e', 'f'],
+  '1': ['b', 'c'],
+  '2': ['a', 'b', 'g', 'e', 'd'],
+  '3': ['a', 'b', 'c', 'd', 'g'],
+  '4': ['f', 'g', 'b', 'c'],
+  '5': ['a', 'f', 'g', 'c', 'd'],
+  '6': ['a', 'f', 'e', 'd', 'c', 'g'],
+  '7': ['a', 'b', 'c'],
+  '8': ['a', 'b', 'c', 'd', 'e', 'f', 'g'],
+  '9': ['a', 'b', 'c', 'd', 'f', 'g'],
+};
+
+function buildLabelDecalIndices(
+  ctx: SliceEvaluatorContext,
+  host: CurvedHostSpec,
+  count: number,
+  h: number,
+  depth: number,
+  labelEvery: number,
+  labelSize: number,
+): number[] {
+  const { e1, e2 } = buildOrthonormalBasis(host.axis);
+  const u = host.axis;
+  const c = host.center;
+  const cosA = Math.cos(host.halfAngle);
+  const sinA = Math.sin(host.halfAngle);
+  const tanA = Math.tan(host.halfAngle);
+  const slantLen = (host.tMax - host.tMin) / cosA;
+  const isCone = host.kind === 'cone';
+  // For cones, u points from smaller radius (tMin) toward larger radius (tMax), so upper end is tMin.
+  // For cylinders, canonicalized u points upward (+Z/+Y/+X), so upper end is tMax.
+  const tTickStart = host.tMin + 0.5 * (slantLen - h) * cosA;
+  const tTickEnd = tTickStart + h * cosA;
+  const gap = Math.max(0.12, labelSize * 0.10);
+  let tLabel: number;
+  if (isCone) {
+    const availAbove = (tTickStart - host.tMin) / cosA;
+    tLabel = availAbove >= labelSize + gap
+      ? tTickStart - (0.5 * labelSize + gap) * cosA
+      : host.tMin + Math.min(slantLen * 0.30, Math.max(0.5 * labelSize, 0.5 * slantLen)) * cosA;
+  } else {
+    const availAbove = (host.tMax - tTickEnd) / cosA;
+    tLabel = availAbove >= labelSize + gap
+      ? tTickEnd + (0.5 * labelSize + gap) * cosA
+      : host.tMax - Math.min(slantLen * 0.30, Math.max(0.5 * labelSize, 0.5 * slantLen)) * cosA;
+  }
+  tLabel = Math.max(host.tMin + 0.5 * labelSize * cosA, Math.min(host.tMax - 0.5 * labelSize * cosA, tLabel));
+  const rLabel = isCone ? host.outerRadius + tLabel * tanA : host.outerRadius;
+  const digitW = labelSize * 0.56;
+  const charGap = labelSize * 0.22;
+  const strokeW = Math.max(0.08, labelSize * 0.14);
+  const halfH = 0.5 * labelSize;
+  const halfW = 0.5 * digitW;
+  const halfS = 0.5 * strokeW;
+  const segRect = (seg: SegId, cx: number): readonly [number, number, number, number] => {
+    switch (seg) {
+      case 'a': return [cx - halfW, halfH - strokeW, cx + halfW, halfH];
+      case 'd': return [cx - halfW, -halfH, cx + halfW, -halfH + strokeW];
+      case 'g': return [cx - halfW, -halfS, cx + halfW, halfS];
+      case 'b': return [cx + halfW - strokeW, -halfS, cx + halfW, halfH];
+      case 'c': return [cx + halfW - strokeW, -halfH, cx + halfW, halfS];
+      case 'f': return [cx - halfW, -halfS, cx - halfW + strokeW, halfH];
+      case 'e': return [cx - halfW, -halfH, cx - halfW + strokeW, halfS];
+    }
+  };
+  const indices: number[] = [];
+  const d0 = 0.02;
+  for (let i = 0; i < count; i += labelEvery) {
+    const theta = (2 * Math.PI * i) / count;
+    const cs = Math.cos(theta);
+    const sn = Math.sin(theta);
+    const rx = cs * e1.x + sn * e2.x;
+    const ry = cs * e1.y + sn * e2.y;
+    const rz = cs * e1.z + sn * e2.z;
+    // Generatrix tangent pointing toward wider end (cone) or +u (cylinder), and outward normal.
+    const gx = cosA * u[0] + sinA * rx;
+    const gy = cosA * u[1] + sinA * ry;
+    const gz = cosA * u[2] + sinA * rz;
+    const nx = cosA * rx - sinA * u[0];
+    const ny = cosA * ry - sinA * u[1];
+    const nz = cosA * rz - sinA * u[2];
+    const upSign = isCone ? -1 : 1;
+    const upVec: Vec3 = { x: gx * upSign, y: gy * upSign, z: gz * upSign };
+    const nVec: Vec3 = { x: nx, y: ny, z: nz };
+    // Right-reading horizontal axis facing outward normal: cross(upVec, nVec), so yAxis = cross(nVec, xAxis) = upVec.
+    const rightVec = normalize3(cross3(upVec, nVec));
+    const plane: DocPlane = {
+      origin: [
+        c[0] + u[0] * tLabel + rx * rLabel + nx * d0,
+        c[1] + u[1] * tLabel + ry * rLabel + ny * d0,
+        c[2] + u[2] * tLabel + rz * rLabel + nz * d0,
+      ],
+      normal: [nx, ny, nz],
+      xAxis: [rightVec.x, rightVec.y, rightVec.z],
+    };
+    const deg = Math.round((i * 360) / count) % 360;
+    const text = deg < 10 ? String(deg).padStart(2, '0') : String(deg);
+    const totalW = text.length * digitW + Math.max(0, text.length - 1) * charGap;
+    const xStart = -0.5 * totalW + 0.5 * digitW;
+    for (let ci = 0; ci < text.length; ci++) {
+      const segs = DIGIT_SEGMENTS[text[ci]];
+      if (!segs) continue;
+      const cx = xStart + ci * (digitW + charGap);
+      for (const seg of segs) {
+        const [x0, y0, x1, y1] = segRect(seg, cx);
+        const skIdx = ctx.pushNode({ kind: 'sketch', profile: 'rectangle', min: [x0, y0], max: [x1, y1], plane });
+        indices.push(ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth }));
+      }
+    }
+  }
+  return indices;
+}
 
 interface Vec3 {
   readonly x: number;
@@ -478,12 +594,52 @@ export function tryEmitScaleTicksStatement(
     throw new Error(`scale_ticks mode=engrave supports count <= ${MAX_ENGRAVE_TICKS} (got ${count}); use mode=decal for denser scales`);
   }
 
+  const labelsRaw = kv.labels !== undefined ? unquote(kv.labels).toLowerCase() : 'none';
+  if (labelsRaw !== 'none' && labelsRaw !== 'deg') {
+    throw new Error(`scale_ticks labels must be "none" or "deg" (got ${kv.labels})`);
+  }
+  const labelsMode: 'none' | 'deg' = labelsRaw;
+  if (labelsMode === 'deg' && mode === 'engrave') {
+    throw new Error('scale_ticks labels=deg is supported only with mode=decal');
+  }
+  if (labelsMode === 'none') {
+    if (kv.label_every !== undefined) throw new Error('scale_ticks label_every requires labels=deg');
+    if (kv.label_size !== undefined) throw new Error('scale_ticks label_size requires labels=deg');
+  }
+
   const explicitAxis = kv.axis !== undefined ? parsePrincipalAxisOpt(kv.axis, 'scale_ticks') : undefined;
   const host = extractTargetCurvedHost(ctx, targetRec.nodeIdx, targetId, faceMode, explicitAxis);
   const cosA = Math.cos(host.halfAngle);
   const slantLen = (host.tMax - host.tMin) / cosA;
   if (!Number.isFinite(slantLen) || slantLen <= 1e-4) {
     throw new Error(`scale_ticks "${targetId}" has degenerate curved span (${slantLen} mm)`);
+  }
+
+  let labelEvery: number | undefined;
+  let labelSize: number | undefined;
+  if (labelsMode === 'deg') {
+    if (kv.label_every !== undefined) {
+      const leRaw = evalScalarExpr(kv.label_every, env, 'scale_ticks label_every');
+      if (!Number.isFinite(leRaw) || !Number.isInteger(leRaw) || leRaw < 1 || leRaw > count) {
+        throw new Error(`scale_ticks label_every must be an integer in [1, ${count}] (got ${kv.label_every})`);
+      }
+      labelEvery = leRaw;
+    } else {
+      labelEvery = majorEvery > 0 ? majorEvery : Math.max(1, Math.round(count / 12));
+    }
+    const labelCount = Math.ceil(count / labelEvery);
+    if (labelCount > MAX_SCALE_LABELS) {
+      throw new Error(`scale_ticks labels=deg produces ${labelCount} labels (max ${MAX_SCALE_LABELS}); increase label_every`);
+    }
+    if (kv.label_size !== undefined) {
+      const lsRaw = evalLengthExpr(kv.label_size, env, 'scale_ticks label_size');
+      if (!Number.isFinite(lsRaw) || lsRaw <= 0 || lsRaw > slantLen * 0.65 + 1e-6) {
+        throw new Error(`scale_ticks label_size must be in (0, ${(slantLen * 0.65).toFixed(3)}] mm (got ${kv.label_size})`);
+      }
+      labelSize = Math.min(lsRaw, slantLen * 0.65);
+    } else {
+      labelSize = Math.min(2.6, Math.max(1.2, slantLen * 0.28));
+    }
   }
 
   let h: number;
@@ -535,7 +691,13 @@ export function tryEmitScaleTicksStatement(
     }
   }
 
-  const ticksIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, explicitAxis);
+  const ticksBaseIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, explicitAxis);
+  const ticksIdx = labelsMode === 'deg'
+    ? reduceBalancedUnion(ctx, [
+        ticksBaseIdx,
+        ...buildLabelDecalIndices(ctx, host, count, h, depth, labelEvery!, labelSize!),
+      ])
+    : ticksBaseIdx;
 
   if (mode === 'decal') {
     const look = ctx.resolveAppearance(kv, scope);
@@ -559,6 +721,7 @@ export function tryEmitScaleTicksStatement(
         ...(explicitAxis ? { axis: explicitAxis } : {}),
         ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
         ...(rawMatName ? { materialName: rawMatName } : {}),
+        ...(labelsMode === 'deg' ? { labels: 'deg' as const, labelEvery, labelSize } : {}),
       },
     });
     return true;
