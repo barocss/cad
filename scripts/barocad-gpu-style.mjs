@@ -14,14 +14,25 @@ export function parseRenderStyle(raw) {
   return val;
 }
 
-export function resolveStudioStyle(renderSpec, renderStyle = DEFAULT_RENDER_STYLE) {
+export function resolveStudioStyle(renderSpec, renderStyle = DEFAULT_RENDER_STYLE, bgOverride) {
   const style = parseRenderStyle(renderStyle);
+  const bg = bgOverride ? String(bgOverride).trim().toLowerCase() : '';
   const look = renderSpec?.look ?? (style === 'product' ? 'studio-white' : 'dark-rim');
   const isProduct = style === 'product';
-  const isBright = isProduct || look === 'studio-white' || look === 'cad-clay';
-  const background = isProduct
-    ? '#ECEFF3'
-    : (renderSpec?.background ?? (isBright ? '#eef2f6' : '#182234'));
+  const isBright = bg === 'light' || bg === 'white'
+    ? true
+    : bg === 'dark'
+      ? false
+      : (isProduct || look === 'studio-white' || look === 'cad-clay');
+  const background = bg === 'white'
+    ? '#FFFFFF'
+    : bg === 'light'
+      ? '#ECEFF3'
+      : bg === 'dark'
+        ? '#182234'
+        : isProduct
+          ? '#ECEFF3'
+          : (renderSpec?.background ?? (isBright ? '#eef2f6' : '#182234'));
   const envPreset = isBright ? 'cyclorama' : 'softbox';
   const edgeColor = isBright ? '#0f172a' : '#475569';
   const exposure = isProduct ? 0.94 : (renderSpec?.exposure ?? (isBright ? 1.05 : 1.24));

@@ -76,6 +76,8 @@ export interface StudioPreviewOptions {
   readonly azimuth?: number;
   /** Camera elevation angle in radians above XY plane (default `Math.PI * 0.21`). */
   readonly elevation?: number;
+  /** Optional explicit camera world-space up vector (aligns top/bottom roll with orthographic view specs). */
+  readonly up?: readonly [number, number, number];
   /** Vertical field of view in degrees (`10..90`, default `34`). */
   readonly fovDeg?: number;
   /** Camera distance multiplier relative to tight bounding sphere (`> 0.2`, default `1.16`). */
@@ -88,6 +90,8 @@ export interface StudioPreviewOptions {
   readonly edges?: boolean;
   /** Optional radial assembly explode factor (`>= 0`, default `0`). Does not mutate input meshes. */
   readonly explode?: number;
+  /** When `true`, also return a binary pure-geometry RGBA silhouette mask (`mask` on result). */
+  readonly includeMask?: boolean;
 }
 
 export interface StudioTurntableOptions extends StudioPreviewOptions {
@@ -103,6 +107,7 @@ export interface StudioTurntableOptions extends StudioPreviewOptions {
 
 export interface StudioPreviewRgbaResult {
   readonly rgba: Uint8ClampedArray;
+  readonly mask?: Uint8ClampedArray;
   readonly width: number;
   readonly height: number;
   readonly triangles: number;
@@ -378,8 +383,14 @@ export class ArenaStudioRenderer {
 
     if (!Number.isFinite(minX) || totalTriangles === 0) {
       this.downsampleToOutput();
+      let emptyMask: Uint8ClampedArray | undefined;
+      if (options.includeMask) {
+        emptyMask = new Uint8ClampedArray(outW * outH * 4);
+        for (let i = 3; i < emptyMask.length; i += 4) emptyMask[i] = 255;
+      }
       return {
         rgba: copyOutput ? new Uint8ClampedArray(rgbaOut) : rgbaOut,
+        ...(emptyMask ? { mask: emptyMask } : {}),
         width: outW,
         height: outH,
         triangles: 0,
@@ -408,7 +419,7 @@ export class ArenaStudioRenderer {
     const eyeY = cy + dist * cosEl * Math.sin(azimuth);
     const eyeZ = cz + dist * Math.sin(elevation);
 
-    // Z-up right-handed camera basis
+    // Right-handed camera basis (honors explicit `options.up` when provided and non-parallel to `forward`).
     let fx = cx - eyeX;
     let fy = cy - eyeY;
     let fz = cz - eyeZ;
@@ -417,10 +428,29 @@ export class ArenaStudioRenderer {
     fy /= fLen;
     fz /= fLen;
 
-    let rx = fy;
-    let ry = -fx;
-    let rz = 0;
-    const rLen = Math.hypot(rx, ry, rz);
+    let upRefX = 0;
+    let upRefY = 0;
+    let upRefZ = 1;
+    if (options.up && options.up.length === 3) {
+      const ox = options.up[0];
+      const oy = options.up[1];
+      const oz = options.up[2];
+      if (Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz) && Math.hypot(ox, oy, oz) > 1e-6) {
+        upRefX = ox;
+        upRefY = oy;
+        upRefZ = oz;
+      }
+    }
+    let rx = fy * upRefZ - fz * upRefY;
+    let ry = fz * upRefX - fx * upRefZ;
+    let rz = fx * upRefY - fy * upRefX;
+    let rLen = Math.hypot(rx, ry, rz);
+    if (rLen < 1e-6) {
+      rx = fy;
+      ry = -fx;
+      rz = 0;
+      rLen = Math.hypot(rx, ry, rz);
+    }
     if (rLen < 1e-6) {
       rx = 1;
       ry = 0;
@@ -428,6 +458,7 @@ export class ArenaStudioRenderer {
     } else {
       rx /= rLen;
       ry /= rLen;
+      rz /= rLen;
     }
     const ux = ry * fz - rz * fy;
     const uy = rz * fx - rx * fz;
@@ -1194,8 +1225,42 @@ export class ArenaStudioRenderer {
     const visiblePixels = ssaa === 2 ? Math.round(visibleInternal / 4) : visibleInternal;
 
     this.downsampleToOutput();
+    let mask: Uint8ClampedArray | undefined;
+    if (options.includeMask) {
+      mask = new Uint8ClampedArray(outW * outH * 4);
+      if (ssaa === 1) {
+        const n = outW * outH;
+        for (let i = 0; i < n; i++) {
+          const v = faceBuf[i] >= 0 ? 255 : 0;
+          const o = i * 4;
+          mask[o] = v;
+          mask[o + 1] = v;
+          mask[o + 2] = v;
+          mask[o + 3] = 255;
+        }
+      } else {
+        for (let oy = 0; oy < outH; oy++) {
+          const r0 = oy * 2 * W;
+          const r1 = (oy * 2 + 1) * W;
+          const outRow = oy * outW;
+          for (let ox = 0; ox < outW; ox++) {
+            const i00 = r0 + ox * 2;
+            const i10 = r1 + ox * 2;
+            const hits = (faceBuf[i00] >= 0 ? 1 : 0) + (faceBuf[i00 + 1] >= 0 ? 1 : 0)
+              + (faceBuf[i10] >= 0 ? 1 : 0) + (faceBuf[i10 + 1] >= 0 ? 1 : 0);
+            const v = hits >= 2 ? 255 : 0;
+            const o = (outRow + ox) * 4;
+            mask[o] = v;
+            mask[o + 1] = v;
+            mask[o + 2] = v;
+            mask[o + 3] = 255;
+          }
+        }
+      }
+    }
     return {
       rgba: copyOutput ? new Uint8ClampedArray(rgbaOut) : rgbaOut,
+      ...(mask ? { mask } : {}),
       width: outW,
       height: outH,
       triangles: totalTriangles,

@@ -251,11 +251,13 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       viewer.lights = sceneData.rig.lights;
       viewer.grid = { visible: false };
 
+      const solidHandles = [];
+      const overlayHandles = [];
       for (const body of sceneData.bodies) {
         const positions = new Float64Array(body.positions);
         const normals = body.normals ? new Float32Array(body.normals) : undefined;
         const indices = new Uint32Array(body.indices);
-        viewer.add(
+        solidHandles.push(viewer.add(
           { positions, ...(normals ? { normals } : {}), indices },
           {
             material: {
@@ -278,12 +280,12 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
                 : {}),
             },
           },
-        );
+        ));
         if (studio.edgeOverlay && body.edgeSegments && body.edgeSegments.length >= 6) {
-          viewer.add(
+          overlayHandles.push(viewer.add(
             { topology: 'lines', positions: new Float64Array(body.edgeSegments) },
             { material: { color: studio.edgeColor, unlit: true, lineWidth: studio.isBright ? 1.2 : 0.9, opacity: studio.isBright ? 0.85 : 0.45 } },
-          );
+          ));
         }
       }
 
@@ -300,13 +302,13 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       if (usePathTrace && isProduct) {
         const cx = 0.5 * (bounds.min[0] + bounds.max[0]), cy = 0.5 * (bounds.min[1] + bounds.max[1]);
         const span = diag * 18, z = bounds.min[2] - 0.02;
-        viewer.add(
+        overlayHandles.push(viewer.add(
           { positions: new Float64Array([cx - span, cy - span, z, cx + span, cy - span, z, cx + span, cy + span, z, cx - span, cy + span, z]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) },
           { material: { color: '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false },
-        );
+        ));
       } else if (sceneData.rig.shadowCatcher) {
         const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);
-        viewer.add(catcher.geometry, catcher.options);
+        overlayHandles.push(viewer.add(catcher.geometry, catcher.options));
       }
 
       const fitBoxToCamera = (camera, box, unitDir, up, aspect, fill = 0.8) => {
@@ -413,6 +415,22 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         });
       }
 
+      if (opts.mask) {
+        for (const h of overlayHandles) h.visible = false;
+        for (const h of solidHandles) h.material = { color: '#ffffff', unlit: true, opacity: 1 };
+        viewer.setBackground('#000000');
+        viewer.environment = { exposure: 1, ambientOcclusion: false, contactShadows: false, vignette: false };
+        for (let vi = 0; vi < opts.views.length; vi++) {
+          const view = opts.views[vi], len = Math.hypot(view.dir[0], view.dir[1], view.dir[2]) || 1;
+          viewer.camera.projection = view.projection; viewer.camera.fovY = view.fovY;
+          fitBoxToCamera(viewer.camera, bounds, [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len], view.up, aspect, view.projection === 'perspective' ? 0.84 : 0.78);
+          for (let f = 0; f < 2; f++) { viewer.render(); await new Promise((r) => requestAnimationFrame(r)); }
+          viewer.render(); sctx.clearRect(0, 0, opts.width, opts.height); sctx.drawImage(canvas, 0, 0, opts.width, opts.height);
+          const id = sctx.getImageData(0, 0, opts.width, opts.height), d = id.data;
+          for (let i = 0; i < d.length; i += 4) { const v = d[i] >= 64 || d[i + 1] >= 64 || d[i + 2] >= 64 ? 255 : 0; d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255; }
+          sctx.putImageData(id, 0, 0); viewOutputs[vi].maskDataUrl = scratch.toDataURL('image/png');
+        }
+      }
       // Composite contact sheet grid (2x2 for 4 views, otherwise ceil(sqrt(n)) columns).
       const cols = viewOutputs.length <= 1 ? 1 : Math.min(2, viewOutputs.length);
       const rows = Math.ceil(viewOutputs.length / cols);
@@ -452,6 +470,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       width,
       height,
       bgRgb,
+      mask: Boolean(renderOpts.mask),
       pathTrace: Boolean(renderOpts.pathTrace),
       ptSamples: renderOpts.ptSamples ?? 32,
       views: views.map((name) => ({ name, ...VIEW_SPECS[name] })),
@@ -463,16 +482,14 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
 
     const viewReports = [];
     for (const vo of rendered.viewOutputs) {
-      const b64 = vo.dataUrl.slice(vo.dataUrl.indexOf(',') + 1);
       const outPath = join(outDir, `${vo.name}.png`);
-      writeFileSync(outPath, Buffer.from(b64, 'base64'));
-      viewReports.push({
-        name: vo.name,
-        path: outPath,
-        width,
-        height,
-        nonBackgroundRatio: Number(vo.nonBackgroundRatio.toFixed(6)),
-      });
+      writeFileSync(outPath, Buffer.from(vo.dataUrl.slice(vo.dataUrl.indexOf(',') + 1), 'base64'));
+      let maskPath;
+      if (vo.maskDataUrl) {
+        maskPath = join(outDir, `${vo.name}-mask.png`);
+        writeFileSync(maskPath, Buffer.from(vo.maskDataUrl.slice(vo.maskDataUrl.indexOf(',') + 1), 'base64'));
+      }
+      viewReports.push({ name: vo.name, path: outPath, ...(maskPath ? { maskPath } : {}), width, height, nonBackgroundRatio: Number(vo.nonBackgroundRatio.toFixed(6)) });
     }
     const contactSheetPath = join(outDir, 'contact-sheet.png');
     const sheetB64 = rendered.contactSheetDataUrl.slice(rendered.contactSheetDataUrl.indexOf(',') + 1);
@@ -492,18 +509,9 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
   }
 }
 
-async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme) {
+async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask) {
   return renderWithCpuMode({
-    core,
-    compiled,
-    bodies,
-    views,
-    width,
-    height,
-    outDir,
-    fallbackReason,
-    cpuMode,
-    cpuTheme,
+    core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask,
     deps: {
       viewSpecs: VIEW_SPECS,
       defaultPalette: DEFAULT_PALETTE,
@@ -673,12 +681,13 @@ export async function verifyAndRenderBarocad(options) {
     } else if (options.backend === 'cpu') {
       renderResult = await renderWithCpuFallback(
         core, compiled, bodies, options.views, options.width, options.height, outDir,
-        'requested cpu backend', cpuMode, options.cpuTheme,
+        'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask),
       );
     } else {
-      const scenePayload = buildScenePayload(compiled, bodies, renderStyle);
+      const scenePayload = buildScenePayload(compiled, bodies, renderStyle, options.bg);
       try {
         renderResult = await renderWithWebGpu(scenePayload, options.views, options.width, options.height, outDir, {
+          mask: Boolean(options.mask),
           pathTrace: Boolean(options.pathTrace),
           ptSamples: options.ptSamples,
           aoStrength: options.aoStrength,
@@ -690,7 +699,7 @@ export async function verifyAndRenderBarocad(options) {
         const reason = err instanceof Error ? err.message : String(err);
         renderResult = await renderWithCpuFallback(
           core, compiled, bodies, options.views, options.width, options.height, outDir,
-          reason, cpuMode, options.cpuTheme,
+          reason, cpuMode, options.cpuTheme, Boolean(options.mask),
         );
       }
     }
@@ -773,6 +782,7 @@ export async function verifyAndRenderBarocad(options) {
     backend: assemblyVideo?.backend ?? renderResult?.backend ?? 'none',
     cpuMode: renderResult?.backend === 'cpu-fallback' ? (renderResult.cpuMode ?? cpuMode) : cpuMode,
     ...(options.cpuTheme ? { cpuTheme: options.cpuTheme } : {}),
+    ...(options.mask ? { maskFiles: (renderResult?.views ?? []).map((v) => v.maskPath).filter(Boolean) } : {}),
     renderStyle,
     pathTrace: Boolean(options.pathTrace),
     ...(options.pathTrace ? { ptSamples: options.ptSamples ?? 32 } : {}),

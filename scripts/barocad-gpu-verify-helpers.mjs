@@ -14,6 +14,7 @@ import {
 } from './barocad-motion-verify.mjs';
 import {
   DEFAULT_CPU_MODE,
+  parseBgMode,
   parseCpuMode,
   parseCpuTheme,
 } from './barocad-cpu-render.mjs';
@@ -94,6 +95,8 @@ export const USAGE = [
   '  --backend <auto|webgpu|cpu>    Rendering backend (default: auto)',
   '  --cpu-mode <flat|shaded|studio> CPU render mode (default: flat)',
   '  --cpu-theme <light|dark>       Override CPU studio theme (default: from look)',
+  '  --bg <light|white|dark>        Backdrop alias for CPU theme & WebGPU background',
+  '  --mask                         Emit binary silhouette <view>-mask.png alongside views',
   '  --render-style <cad|product>   Visual PBR style preset (default: cad)',
   '  --motion                       Sweep articulated params across keyframes',
   '  --motion-frames <N>            Keyframe count, clamped 2..8 (default: 4)',
@@ -156,6 +159,8 @@ export function parseCliArgs(argv) {
     backend: 'auto',
     cpuMode: DEFAULT_CPU_MODE,
     cpuTheme: undefined,
+    bg: undefined,
+    mask: false,
     renderStyle: DEFAULT_RENDER_STYLE,
     motion: false,
     motionFrames: DEFAULT_MOTION_FRAMES,
@@ -177,6 +182,7 @@ export function parseCliArgs(argv) {
     if (token === '--help' || token === '-h') { args.help = true; return args; }
     if (token === '--json') { args.json = true; continue; }
     if (token === '--motion') { args.motion = true; continue; }
+    if (token === '--mask') { args.mask = true; continue; }
     if (token === '--path-trace') { args.pathTrace = true; continue; }
     if (token === '--no-ao') { args.aoStrength = 0; continue; }
     if (token === '--skip-clearance') { args.skipClearance = true; continue; }
@@ -258,6 +264,13 @@ export function parseCliArgs(argv) {
       const val = argv[++i];
       if (!val || val.startsWith('-')) throw new Error('Missing value for --cpu-theme.');
       args.cpuTheme = parseCpuTheme(val); continue;
+    }
+    if (token === '--bg') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --bg.');
+      args.bg = parseBgMode(val);
+      args.cpuTheme = args.bg === 'dark' ? 'dark' : 'light';
+      continue;
     }
     if (token === '--render-style') {
       const val = argv[++i];
@@ -440,7 +453,7 @@ export function materialFinishOption(finish, proceduralFinishes = []) {
   return {};
 }
 
-export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE) {
+export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE, bg) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
@@ -489,7 +502,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
   });
   return {
     bodies: sceneBodies,
-    studio: resolveStudioStyle(compiled.render, renderStyle),
+    studio: resolveStudioStyle(compiled.render, renderStyle, bg),
   };
 }
 
