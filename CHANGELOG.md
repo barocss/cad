@@ -4,6 +4,20 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.144] - 2026-12-28
+
+### Added (`@barocss/gpu`, `@barocss/barocad`)
+- **Darker `wire_mesh` Cavities & `scale_ticks labels=deg` (#5812)**: Darkened `wire_mesh` recessed cavities and added `scale_ticks labels=deg` degree-label engraving support.
+- **Diamond-Turned Anisotropy & `+Y` Butterfly Contrast (#5811)**: Sharpened diamond-turned anisotropy and `+Y` butterfly contrast in the path-tracer.
+- **Softer `studio-warm` HDR Strips & Curved-Glass Denoising (#5808)**: Softened `studio-warm` HDR strip lights with warm `+Y/+X` fill and smoother curved-glass denoising.
+- **Linear HDR Studio Lighting & Physical Beer-Lambert Glass/Water (#5806)**: Added true linear HDR studio lighting and physical millimeter Beer-Lambert absorption for glass and water.
+- **Rounded `bellows` & Conical/Beveled `scale_ticks` (#5805)**: Added `bellows profile=round` and conical/beveled `scale_ticks` support.
+- **Studio-Grade Warm Lighting, Shadow Catcher & Finer Micro-Finishes (#5804)**: Upgraded studio warm lighting, added path-trace shadow catcher, clearer optical glass, and finer procedural micro-finishes.
+
+### Fixed (`@barocss/gpu`)
+- **Auto-Centered Turned Finish Origin & Realtime Parity (#5810)**: Auto-centered turned finish origins and balanced `studio-warm` realtime rendering parity with path-tracing.
+- **`brushed_metal` Groove Alignment to `finishAxis` (#5809)**: Aligned `brushed_metal` grooves and tangents to `finishAxis` and hardened turned cap shading.
+
 ## [0.5.143] - 2026-12-28
 
 ### Added (`@barocss/gpu`, `scripts`)
