@@ -1352,4 +1352,40 @@ box bar size=[30, 8, 6] at=[0, 0, 3] rot=[0, 0, rot_angle]
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('emits structured coplanar_overlap (z-fighting) warnings and diagnostics while ignoring flush mates (#5791)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-coplanar-5791-'));
+    try {
+      const zfightPath = join(tmp, 'zfight.barocad');
+      writeFileSync(zfightPath, 'box slab size=[40, 20, 22] at=[0, 0, 37]\nbox lobe_rl size=[20, 30, 22] at=[15, 10, 37]\n', 'utf8');
+      const report = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, zfightPath, '--backend', 'cpu', '--views', 'iso', '--size', '128x96', '--out', join(tmp, 'out-zf'), '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(report.ok, true, JSON.stringify(report.errors));
+      assert.ok(Array.isArray(report.coplanarOverlaps) && report.coplanarOverlaps.length === 2);
+      const cpDiags = (report.diagnostics ?? []).filter((d) => d.kind === 'coplanar_overlap');
+      assert.equal(cpDiags.length, 2, `expected 2 coplanar_overlap diagnostics, got ${JSON.stringify(report.diagnostics)}`);
+      const topDiag = cpDiags.find((d) => d.coplanarOverlap?.plane?.axis === 'z' && d.coplanarOverlap?.plane?.offset === 48);
+      assert.ok(topDiag, `expected z=48 coplanar_overlap diagnostic, got ${JSON.stringify(cpDiags)}`);
+      assert.equal(topDiag.severity, 'warning');
+      assert.deepEqual(topDiag.coplanarOverlap?.bodies, ['slab', 'lobe_rl']);
+      assert.ok(Math.abs((topDiag.coplanarOverlap?.areaMm2 ?? 0) - 225) < 0.05);
+      assert.equal(topDiag.remediation?.action, 'adjust_value');
+
+      const flushPath = join(tmp, 'flush.barocad');
+      writeFileSync(flushPath, 'box lower size=[40, 40, 20] at=[0, 0, 10]\nbox upper size=[40, 40, 20] at=[0, 0, 30]\n', 'utf8');
+      const flushReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, flushPath, '--backend', 'cpu', '--views', 'iso', '--size', '128x96', '--out', join(tmp, 'out-flush'), '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(flushReport.ok, true);
+      assert.equal(flushReport.coplanarOverlaps, undefined);
+      assert.equal((flushReport.diagnostics ?? []).filter((d) => d.kind === 'coplanar_overlap').length, 0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

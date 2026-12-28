@@ -45,6 +45,7 @@ export {
   suggestClosestIdentifier,
   type BarocadBrokenRefKind,
   type BarocadBrokenReference,
+  type BarocadCoplanarOverlapDiagnostic,
   type BarocadDiagnostic,
   type BarocadDiagnosticKind,
   type BarocadDiagnosticSeverity,
@@ -77,6 +78,9 @@ export {
   type AssemblyClearanceReport,
   type AssemblyPairClearance,
   type BarocadClearanceStatus,
+  type CoplanarOverlapEntry,
+  type CoplanarOverlapPlane,
+  type CoplanarPlaneAxis,
 } from './assemblyClearance.js';
 export { BAROCAD_SYSTEM_PROMPT } from './prompt.js';
 export {

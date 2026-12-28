@@ -643,6 +643,9 @@ export async function verifyAndRenderBarocad(options) {
   if (interferenceCount > 0) {
     warnings.push(`Assembly clearance detected ${interferenceCount} overlapping pair(s), total interference ${totalInterferenceVolumeMm3} mm^3.`);
   }
+  for (const ov of (clearance.coplanarOverlaps ?? [])) {
+    warnings.push(`Coplanar overlap (z-fighting) between "${ov.bodyA}" and "${ov.bodyB}" on plane ${ov.plane.axis}=${Number(ov.plane.offset.toFixed(3))} (${ov.areaMm2.toFixed(2)} mm^2).`);
+  }
 
   const renderT0 = performance.now();
   let renderResult = null;
@@ -800,6 +803,7 @@ export async function verifyAndRenderBarocad(options) {
     interferenceCount,
     totalInterferenceVolumeMm3,
     minClearanceMm,
+    ...(Array.isArray(clearance.coplanarOverlaps) && clearance.coplanarOverlaps.length > 0 ? { coplanarOverlaps: clearance.coplanarOverlaps } : {}),
     views: renderResult?.views ?? [],
     contactSheetPath: assemblyVideo?.contactSheetPath ?? renderResult?.contactSheetPath ?? null,
     ...(assemblyVideo ? { assemblyVideo } : {}),

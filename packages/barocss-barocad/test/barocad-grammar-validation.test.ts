@@ -2946,6 +2946,112 @@ test('#5774 classifyBarocadWarning and classifyBarocadError classify motion_no_o
   assert.equal(errDiag.remediation?.parameter, 'dial_angle');
 });
 
+test('#5791 coplanar_overlap detects same-facing z-fighting planes, ignores flush opposing mates, and handles offset & oblique faces', () => {
+  // 1. Exact #5791 repro: slab (x=-20..20, y=-10..10, z=26..48) + lobe_rl (x=0..20, y=-10..20, z=26..48)
+  // shares x=20 (440 mm^2), y=-10 (440 mm^2), z=26 (400 mm^2), and z=48 (400 mm^2).
+  const repro = compileBarocad(`
+box slab size=[40, 20, 22] at=[0, 0, 37]
+box lobe_rl size=[20, 30, 22] at=[10, 5, 37]
+`);
+  assert.equal(repro.ok, true, repro.ok ? '' : repro.errors.join('; '));
+  if (repro.ok) {
+    const rep = analyzeBarocadAssemblyClearance(repro, { maxDistanceMm: 2.0 });
+    const ovs = rep.coplanarOverlaps ?? [];
+    assert.equal(ovs.length, 4, `expected x=20, y=-10, z=26 & z=48 coplanar overlaps, got ${JSON.stringify(ovs)}`);
+    const top = ovs.find((o) => o.plane.axis === 'z' && Math.abs(o.plane.offset - 48) < 1e-4);
+    const bot = ovs.find((o) => o.plane.axis === 'z' && Math.abs(o.plane.offset - 26) < 1e-4);
+    const px = ovs.find((o) => o.plane.axis === 'x' && Math.abs(o.plane.offset - 20) < 1e-4);
+    const ny = ovs.find((o) => o.plane.axis === 'y' && Math.abs(o.plane.offset + 10) < 1e-4);
+    assert.ok(top && bot && px && ny, `expected all 4 shared planes, got ${JSON.stringify(ovs)}`);
+    assert.ok(Math.abs(top.areaMm2 - 400) < 1e-2, `expected top area 400 mm^2, got ${top.areaMm2}`);
+    assert.ok(Math.abs(bot.areaMm2 - 400) < 1e-2, `expected bottom area 400 mm^2, got ${bot.areaMm2}`);
+    assert.ok(Math.abs(px.areaMm2 - 440) < 1e-2, `expected x=20 area 440 mm^2, got ${px.areaMm2}`);
+    assert.ok(Math.abs(ny.areaMm2 - 440) < 1e-2, `expected y=-10 area 440 mm^2, got ${ny.areaMm2}`);
+    assert.equal(top.plane.normal[2], 1);
+    assert.equal(bot.plane.normal[2], -1);
+    assert.deepEqual(top.bodies, ['slab', 'lobe_rl']);
+  }
+
+  // 2. Negative control: stacked flush boxes sharing z=20 with opposing normals (+Z vs -Z, dot = -1) -> 0 coplanar overlaps!
+  const stacked = compileBarocad(`
+box lower size=[40, 40, 20] at=[0, 0, 10]
+box upper size=[40, 40, 20] at=[0, 0, 30]
+`);
+  assert.equal(stacked.ok, true);
+  if (stacked.ok) {
+    const rep = analyzeBarocadAssemblyClearance(stacked, { maxDistanceMm: 2.0 });
+    assert.equal((rep.coplanarOverlaps ?? []).length, 0, `flush opposing mate must not trigger z-fighting: ${JSON.stringify(rep.coplanarOverlaps)}`);
+  }
+
+  // 3. Negative control: +0.2 mm top offset eliminates z=48 overlap while retaining z=26.
+  const offset = compileBarocad(`
+box slab size=[40, 20, 22] at=[0, 0, 37]
+box lobe_rl size=[20, 30, 22.2] at=[10, 5, 37.1]
+`);
+  assert.equal(offset.ok, true);
+  if (offset.ok) {
+    const rep = analyzeBarocadAssemblyClearance(offset, { maxDistanceMm: 2.0 });
+    const ovs = rep.coplanarOverlaps ?? [];
+    assert.equal(ovs.some((o) => o.plane.axis === 'z' && Math.abs(o.plane.offset - 48) < 0.05), false);
+    assert.equal(ovs.some((o) => o.plane.axis === 'z' && Math.abs(o.plane.offset - 26) < 0.05), true);
+  }
+
+  // 4. Rotated flat (rot=[0,0,45] -> axis='z') and oblique (rot=[0,30,45] -> axis='custom') coplanar overlaps.
+  const rotZ = compileBarocad(`
+box a size=[30, 30, 10] at=[0, 0, 5] rot=[0, 0, 45]
+box b size=[20, 20, 10] at=[5, 0, 5] rot=[0, 0, 45]
+`);
+  assert.equal(rotZ.ok, true);
+  if (rotZ.ok) {
+    const ovs = analyzeBarocadAssemblyClearance(rotZ, { maxDistanceMm: 2.0 }).coplanarOverlaps ?? [];
+    assert.ok(ovs.some((o) => o.plane.axis === 'z' && Math.abs(o.plane.offset - 10) < 1e-3 && o.areaMm2 > 300));
+  }
+  const oblique = compileBarocad(`
+box a size=[30, 30, 10] at=[0, 0, 20] rot=[0, 30, 45]
+box b size=[20, 20, 10] at=[3 * cos(30deg) * cos(45deg), 3 * cos(30deg) * sin(45deg), 20 - 3 * sin(30deg)] rot=[0, 30, 45]
+`);
+  assert.equal(oblique.ok, true);
+  if (oblique.ok) {
+    const ovs = analyzeBarocadAssemblyClearance(oblique, { maxDistanceMm: 2.0 }).coplanarOverlaps ?? [];
+    assert.ok(ovs.some((o) => o.plane.axis === 'custom' && o.areaMm2 > 100), `expected custom oblique coplanar overlap, got ${JSON.stringify(ovs)}`);
+  }
+
+  // 5. Diagnostic classification produces structured coplanarOverlap payload.
+  const diag = classifyBarocadWarning('Coplanar overlap (z-fighting) between "slab" and "lobe_rl" on plane z=48 (400.00 mm^2).');
+  assert.equal(diag.kind, 'coplanar_overlap');
+  assert.equal(diag.severity, 'warning');
+  assert.deepEqual(diag.coplanarOverlap, {
+    bodies: ['slab', 'lobe_rl'],
+    plane: { axis: 'z', offset: 48 },
+    areaMm2: 400,
+  });
+  assert.equal(diag.remediation?.action, 'adjust_value');
+
+  // 6. Critic R1 adversarial regressions: 0.5°-tilted coplanar (FN) & non-coplanar (FP) planes!
+  // 6a. Two 0.5°-tilted boxes shifted 35 mm strictly along the slope -> overlap = 10 x 10 = 100 mm^2 on custom top/bottom.
+  const tiltedFn = compileBarocad(`
+box a size=[45, 10, 10] at=[0, 0, 20] rot=[0, 0.5, 0]
+box b size=[45, 10, 10] at=[35 * cos(0.5deg), 0, 20 - 35 * sin(0.5deg)] rot=[0, 0.5, 0]
+`);
+  assert.equal(tiltedFn.ok, true);
+  if (tiltedFn.ok) {
+    const ovs = analyzeBarocadAssemblyClearance(tiltedFn, { maxDistanceMm: 2.0 }).coplanarOverlaps ?? [];
+    const topTilted = ovs.find((o) => o.plane.axis === 'custom' && o.plane.normal[2] > 0.99);
+    assert.ok(topTilted, `expected 0.5°-tilted coplanar overlap (~100 mm^2), got ${JSON.stringify(ovs)}`);
+    assert.ok(Math.abs(topTilted.areaMm2 - 100) < 0.5, `expected ~100 mm^2, got ${topTilted.areaMm2}`);
+  }
+  // 6b. Two 0.5°-tilted boxes separated by 0.26 mm strictly along the slope normal (plus 30 mm along slope, narrower in Y to isolate ±slope faces) -> 0 overlaps!
+  const tiltedFp = compileBarocad(`
+box a size=[40, 10, 10] at=[0, 0, 20] rot=[0, 0.5, 0]
+box b size=[40, 8, 10] at=[30 * cos(0.5deg) + 0.26 * sin(0.5deg), 0, 20 - 30 * sin(0.5deg) + 0.26 * cos(0.5deg)] rot=[0, 0.5, 0]
+`);
+  assert.equal(tiltedFp.ok, true);
+  if (tiltedFp.ok) {
+    const ovs = analyzeBarocadAssemblyClearance(tiltedFp, { maxDistanceMm: 2.0 }).coplanarOverlaps ?? [];
+    assert.equal(ovs.length, 0, `0.5°-tilted non-coplanar boxes (0.26 mm normal gap) must report 0 overlaps, got ${JSON.stringify(ovs)}`);
+  }
+});
+
 test('hollow_fill rejects missing/unknown/consumed tank, invalid bounds, non-finite inputs, and unknown keys (#5776)', () => {
   const badScripts = [
     ['box t size=[40,40,40]\nhollow_fill f', /requires tank=/i],

@@ -9,11 +9,18 @@ export type BarocadDiagnosticKind =
   | 'invalid_params'
   | 'geometry_refused'
   | 'interference_detected'
+  | 'coplanar_overlap'
   | 'motion_no_op'
   | 'geometry_clamped'
   | 'syntax_error'
   | 'unsupported'
   | 'info';
+
+export interface BarocadCoplanarOverlapDiagnostic {
+  readonly bodies: readonly [string, string];
+  readonly plane: { readonly axis: 'x' | 'y' | 'z' | 'custom'; readonly offset: number };
+  readonly areaMm2: number;
+}
 
 export type BarocadDiagnosticSeverity = 'error' | 'warning' | 'info';
 
@@ -61,6 +68,7 @@ export interface BarocadDiagnostic {
   readonly line?: number;
   readonly statement?: string;
   readonly brokenRef?: BarocadBrokenReference;
+  readonly coplanarOverlap?: BarocadCoplanarOverlapDiagnostic;
   readonly remediation?: BarocadRemediation;
 }
 
@@ -315,6 +323,29 @@ export function classifyBarocadWarning(
       severity: 'info',
       message: msg,
       ...loc,
+    };
+  }
+
+  // 1b. Same-facing coplanar overlap (z-fighting) warnings — check before generic interference/overlap rules.
+  const coplanarMatch = msg.match(
+    /^Coplanar overlap(?:\s*\(z-fighting\))?\s+between\s+"([^"]+)"\s+and\s+"([^"]+)"\s+on\s+plane\s+(x|y|z|custom)=([+-]?\d+(?:\.\d+)?)\s*\((\d+(?:\.\d+)?)\s*mm\^?2\)/i,
+  );
+  if (coplanarMatch) {
+    const [, bodyA, bodyB, axisRaw, offRaw, areaRaw] = coplanarMatch;
+    return {
+      kind: 'coplanar_overlap',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      coplanarOverlap: {
+        bodies: [bodyA, bodyB],
+        plane: { axis: axisRaw.toLowerCase() as 'x' | 'y' | 'z' | 'custom', offset: Number(offRaw) },
+        areaMm2: Number(areaRaw),
+      },
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Union coplanar bodies or offset one face by >= 0.1 mm to eliminate z-fighting.',
+      },
     };
   }
 
