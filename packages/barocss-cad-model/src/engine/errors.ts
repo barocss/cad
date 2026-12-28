@@ -1,4 +1,4 @@
-import { kernelDiagnosticOf, type KernelDiagnostic } from '@barocss/cad';
+import { CadPartLimits, kernelDiagnosticOf, type KernelDiagnostic } from '@barocss/cad';
 
 export type { KernelDiagnostic };
 
@@ -679,7 +679,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     title: 'The value is out of range',
     hint: 'Lengths are limited to ±10000 mm.' },
   { code: 'FINISH_EDGES_LIMIT', title: 'Too many edges in one finish',
-    hint: 'A fillet or chamfer takes up to 64 edges at once. Split the edges between two fillets (or two chamfers).' },
+    hint: `A fillet or chamfer takes up to ${CadPartLimits.edges} edges at once. Split the edges between two fillets (or two chamfers).` },
   { text: /edges must list/i,
     title: 'This chamfer has no edges',
     hint: 'Select the edges again and re-apply it (files saved before edges had names keep the chamfer without its selection).' },
@@ -909,7 +909,7 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
     case 'FINISH_EDGES_LIMIT':
       return {
         title: 'Too many edges in one finish',
-        hint: 'A fillet or chamfer takes up to 64 edges at once. Split the edges between two fillets (or two chamfers).',
+        hint: `A fillet or chamfer takes up to ${CadPartLimits.edges} edges at once. Split the edges between two fillets (or two chamfers).`,
       };
     case 'RADIUS_EXCEEDS_FACE':
       return {

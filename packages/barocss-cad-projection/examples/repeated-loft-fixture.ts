@@ -32,8 +32,8 @@ export function repeatedLoftFeatures(): CadPartFeature[] {
 }
 export function repeatedLoftInvalidCases(): { id: string; features: CadPartFeature[]; category: 'INPUT' | 'PARAMETER'; messagePattern: string }[] {
   return [
-    { id: 'zero-count', features: repeatedLoftFeatures().map(f => f.kind === 'linear-pattern' ? { ...f, count: 0 } : f), category: 'INPUT', messagePattern: 'count must be an integer from 1 to 64' },
-    { id: 'excess-count', features: repeatedLoftFeatures().map(f => f.kind === 'linear-pattern' ? { ...f, count: 65 } : f), category: 'INPUT', messagePattern: 'count must be an integer from 1 to 64' },
+    { id: 'zero-count', features: repeatedLoftFeatures().map(f => f.kind === 'linear-pattern' ? { ...f, count: 0 } : f), category: 'INPUT', messagePattern: 'count must be an integer from 1 to 512' },
+    { id: 'excess-count', features: repeatedLoftFeatures().map(f => f.kind === 'linear-pattern' ? { ...f, count: 513 } : f), category: 'INPUT', messagePattern: 'count must be an integer from 1 to 512' },
     { id: 'zero-spacing', features: repeatedLoftFeatures().map(f => f.kind === 'linear-pattern' ? { ...f, spacing: 0 } : f), category: 'PARAMETER', messagePattern: 'spacing must not be zero' },
   ];
 }

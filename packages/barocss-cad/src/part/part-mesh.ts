@@ -118,7 +118,7 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
         };
       }
       const list = f.surfaces as unknown;
-      if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.edges) fail('INPUT', 'surfaces must list 2 to 64 NURBS surfaces');
+      if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.edges) fail('INPUT', `surfaces must list 2 to ${CadPartLimits.edges} NURBS surfaces`);
       const surfaces = (list as unknown[]).map((g, k) => {
         if (!isRecord(g)) fail('INPUT', `surfaces[${k}] must be a NURBS surface { degreeU, degreeV, knotsU, knotsV, controlPoints, weights }`);
         const r = g as Record<string, unknown>, s = makeSurface(`surface${k}`, r.degreeU as number, r.degreeV as number, r.knotsU as number[], r.knotsV as number[], r.controlPoints as Point[][], r.weights as number[][]);

@@ -128,7 +128,7 @@ export function textReliefFeatures(node: TextReliefNode & Pick<ModelNode, 'sigs'
   let count = 0;
   for (let g = 0; g < run.glyphs.length; g++) count += run.glyphs[g].components.length;
   if (!count) throw refusal('BAD_VALUE', 'Text relief: the scalar run has no filled component.', { source: 'text-relief' });
-  if (count > CadPartLimits.edges) throw refusal('LIMIT', 'Text relief: the run exceeds the native 64-component relief budget.', { source: 'text-relief' });
+  if (count > CadPartLimits.edges) throw refusal('LIMIT', `Text relief: the run exceeds the native ${CadPartLimits.edges}-component relief budget.`, { source: 'text-relief' });
   if (count + 1 > available) throw refusal('LIMIT', `Text relief: expanded components exceed the native ${CadPartLimits.features}-feature budget.`, { source: 'text-relief' });
   const root = id(index), reserved = new Set<string>(), axes = textAxes(), features: CadPartFeature[] = [], sketches: string[] = [];
   for (let i = 0; i < current.length; i++) reserved.add(featureId(current, i));
@@ -170,7 +170,7 @@ export function surfaceEmbossTextFeatures(node: SurfaceEmbossNode & Pick<ModelNo
   let count = 0;
   for (let g = 0; g < run.glyphs.length; g++) count += run.glyphs[g].components.length;
   if (!count) throw refusal('BAD_VALUE', 'Surface emboss: the scalar text run has no filled component.', { source: 'surface-emboss' });
-  if (count > CadPartLimits.edges) throw refusal('LIMIT', 'Surface emboss: the text run exceeds the native 64-component budget.', { source: 'surface-emboss' });
+  if (count > CadPartLimits.edges) throw refusal('LIMIT', `Surface emboss: the text run exceeds the native ${CadPartLimits.edges}-component budget.`, { source: 'surface-emboss' });
   if (count + 1 > available) throw refusal('LIMIT', `Surface emboss: expanded text components exceed the native ${CadPartLimits.features}-feature budget.`, { source: 'surface-emboss' });
   const root = id(index), reserved = new Set<string>(), axes = textAxes(tSpec.plane), features: CadPartFeature[] = [], sketches: string[] = [];
   for (let i = 0; i < current.length; i++) reserved.add(featureId(current, i));

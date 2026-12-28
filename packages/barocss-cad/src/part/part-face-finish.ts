@@ -286,7 +286,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
   switch (f.kind) {
     case 'full-round': {
       const target = solids(f.target, 'target'), names = f.faces as unknown, along = f.along as unknown;
-      if (!Array.isArray(names) || !names.length || names.length > CadPartLimits.edges || !names.every(x => typeof x === 'string') || new Set(names).size !== names.length) fail('INPUT', 'faces must list 1 to 64 distinct face names');
+      if (!Array.isArray(names) || !names.length || names.length > CadPartLimits.edges || !names.every(x => typeof x === 'string') || new Set(names).size !== names.length) fail('INPUT', `faces must list 1 to ${CadPartLimits.edges} distinct face names`);
       if (along !== undefined && along !== 'x' && along !== 'y') fail('INPUT', 'along must be x or y');
       if (target.length !== 1) fail('REFERENCE', 'full round one part at a time (name it as id/k)');
       return () => {
@@ -993,7 +993,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
     }
     case 'draft': {
       const target = solids(f.target, 'target'), requested = f.faces as unknown, angle = f.angle as unknown, angle2 = f.angle2 as unknown, hinge = f.hingeEdge;
-      if (!Array.isArray(requested) || !requested.length || requested.length > CadPartLimits.edges || !requested.every(x => typeof x === 'string')) fail('INPUT', 'faces must list 1 to 64 face names');
+      if (!Array.isArray(requested) || !requested.length || requested.length > CadPartLimits.edges || !requested.every(x => typeof x === 'string')) fail('INPUT', `faces must list 1 to ${CadPartLimits.edges} face names`);
       const names = requested as string[];
       if (typeof angle !== 'number' || !Number.isFinite(angle) || angle === 0 || Math.abs(angle) >= 45) fail('INPUT', 'angle must be a number of degrees, not 0, below 45 in size', {
         diagnosticCode: 'DRAFT_ANGLE_RANGE',

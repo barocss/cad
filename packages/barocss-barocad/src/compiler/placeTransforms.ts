@@ -207,8 +207,8 @@ export function expandPlaceStatement(
     const pat = pl.pattern;
     const countRaw = evalScalarExpr(pat.countRaw, env, 'place pattern count');
     const count = Math.round(countRaw);
-    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 128) {
-      throw new Error(`place pattern requires integer count between 2 and 128, got "${pat.countRaw}" (${countRaw})`);
+    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 512) {
+      throw new Error(`place pattern requires integer count between 2 and 512, got "${pat.countRaw}" (${countRaw})`);
     }
     const mirrorMul = pl.mirror && (pl.mirrorKeep ?? true) ? 2 : 1;
     if (count * mirrorMul > maxTotalInstances) {

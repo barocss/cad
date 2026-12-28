@@ -17,7 +17,7 @@ export const bodyOperationSources = {
   "prep-shell-open-box": {
     "kind": "shell",
     "source": "packages/barocss-cad/test/part-model.test.mjs",
-    "sourceSha256": "09266ff50577d45749ed290a64ddafad4467b9f2bfd95f3e12ea5e4544a16923",
+    "sourceSha256": "258f59846f1bacf8fd88916b72c387f5e8f6e44a54ee042bbdb81a75af0d1ca0",
     "selection": "literal-test-helper-expansion",
     "selectionBasis": "Literal test helper expansion of the admitted open-box case",
     "owner": "packages/barocss-cad/src/part/part-shell.ts:63",
@@ -39,7 +39,7 @@ export const bodyOperationSources = {
   "prep-draft-one-wall": {
     "kind": "draft",
     "source": "packages/barocss-cad/test/part-model.test.mjs",
-    "sourceSha256": "09266ff50577d45749ed290a64ddafad4467b9f2bfd95f3e12ea5e4544a16923",
+    "sourceSha256": "258f59846f1bacf8fd88916b72c387f5e8f6e44a54ee042bbdb81a75af0d1ca0",
     "selection": "literal-test-helper-expansion",
     "selectionBasis": "Literal test helper expansion of the admitted one-wall positive-angle case",
     "owner": "packages/barocss-cad/src/part/part-face-finish.ts:177",

@@ -52,7 +52,7 @@ export function chainFeatures(id: ChainCaseId): CadPartFeature[] {
 export function chainInvalidCases(id: ChainCaseId): ChainInvalidCase[] {
   const features = chainFeatures(id);
   if (id === 'extrude-hole-fillet' || id === 'boolean-fillet') return [{ id: `${id}-zero-radius`, features: features.map(feature => feature.kind === 'fillet' ? { ...feature, radius: 0 } : feature), expectedCategory: 'PARAMETER', messagePattern: 'radius must be positive' }];
-  if (id === 'loft-rotate') return [{ id: 'loft-one-section-before-rotate', features: features.map(feature => feature.kind === 'loft' ? { ...feature, sections: feature.sections.slice(0, 1) } : feature), expectedCategory: 'INPUT', messagePattern: 'sections must list 2 to 64' }];
+  if (id === 'loft-rotate') return [{ id: 'loft-one-section-before-rotate', features: features.map(feature => feature.kind === 'loft' ? { ...feature, sections: feature.sections.slice(0, 1) } : feature), expectedCategory: 'INPUT', messagePattern: 'sections must list 2 to 512' }];
   return [{ id: 'sweep-axis-crossing-before-rotate', features: features.map(feature => feature.kind === 'sweep' ? { ...feature, path: [{ kind: 'straight', length: 10 }, { kind: 'bend', radius: 1, angle: 90, toward: 'x' }, { kind: 'straight', length: 10 }] } : feature), expectedCategory: 'PARAMETER', messagePattern: 'crosses or touches the bend.s axis' }];
 }
 const pointError = (a: Point, b: Point) => Math.hypot(...a.map((value, k) => value - b[k]));

@@ -26,7 +26,7 @@ function parsePrincipalAxisOpt(raw: string, construct: string): 'x' | 'y' | 'z' 
   throw new Error(`${construct} axis must be x | y | z (got ${raw})`);
 }
 
-const MAX_CIRCULAR_COPIES = 64;
+const MAX_CIRCULAR_COPIES = 512;
 const MAX_ENGRAVE_TICKS = 72;
 const MIN_TICK_COUNT = 4;
 const MAX_TICK_COUNT = 360;

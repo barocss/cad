@@ -132,9 +132,9 @@ test('friendly() dispatches on structured KernelDiagnostic first even when Engli
       hintMatch: /Adjust Baseline X\/Y or Em size/,
     },
     {
-      diagnostic: { diagnosticCode: 'FINISH_EDGES_LIMIT', measured: 65, limit: 64, unit: 'count' },
+      diagnostic: { diagnosticCode: 'FINISH_EDGES_LIMIT', measured: 513, limit: 512, unit: 'count' },
       title: 'Too many edges in one finish',
-      hintMatch: /up to 64 edges/,
+      hintMatch: /up to 512 edges/,
     },
     {
       diagnostic: { diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: ['n1.side0|n1.top'], measured: 12, limit: 10, unit: 'mm' },

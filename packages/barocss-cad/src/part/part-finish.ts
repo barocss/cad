@@ -92,8 +92,8 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
           };
         }
       }
-      if (Array.isArray(f.edges) && f.edges.length > CadPartLimits.edges && f.edges.every(e => typeof e === 'string')) fail('INPUT', `[FINISH_EDGES_LIMIT] a ${f.kind} takes at most ${CadPartLimits.edges} edges: this one lists ${f.edges.length}`, makeDiagnostic('FINISH_EDGES_LIMIT', undefined, 'A fillet or chamfer takes up to 64 edges at once. Split the edges between two fillets (or two chamfers).', f.edges.length, CadPartLimits.edges, 'count'));
-      if (!Array.isArray(f.edges) || !f.edges.length || f.edges.length > CadPartLimits.edges || !f.edges.every(e => typeof e === 'string')) fail('INPUT', 'edges must list 1 to 64 edge names');
+      if (Array.isArray(f.edges) && f.edges.length > CadPartLimits.edges && f.edges.every(e => typeof e === 'string')) fail('INPUT', `[FINISH_EDGES_LIMIT] a ${f.kind} takes at most ${CadPartLimits.edges} edges: this one lists ${f.edges.length}`, makeDiagnostic('FINISH_EDGES_LIMIT', undefined, `A fillet or chamfer takes up to ${CadPartLimits.edges} edges at once. Split the edges between two fillets (or two chamfers).`, f.edges.length, CadPartLimits.edges, 'count'));
+      if (!Array.isArray(f.edges) || !f.edges.length || f.edges.length > CadPartLimits.edges || !f.edges.every(e => typeof e === 'string')) fail('INPUT', `edges must list 1 to ${CadPartLimits.edges} edge names`);
       if (target.length !== 1) fail('REFERENCE', 'finish one part at a time (name it as id/k)');
       const keepTopEdge = f.kind === 'fillet' ? f.keepTopEdge : undefined;
       const rollOver = f.kind === 'fillet' ? f.rollOver : undefined;

@@ -41,7 +41,7 @@ export function operationInvalidCases(kind: OperationKind): OperationInvalidCase
   if (kind === 'chamfer') return [{ id: 'chamfer-zero-distance', features: [...boxFeatures(), { id: 'c', kind: 'chamfer', target: 'e', edges: ['e.side0|e.side1'], distance: 0 }], expectedCategory: 'PARAMETER', messagePattern: 'distance' }];
   if (kind === 'loft') return [{ id: 'loft-one-section', features: [
     { id: 'a', kind: 'sketch', profile: 'rectangle', min: [-10, -10], max: [10, 10] }, { id: 'L', kind: 'loft', sections: [{ sketch: 'a', z: 0 }] },
-  ], expectedCategory: 'INPUT', messagePattern: 'sections must list 2 to 64' }];
+  ], expectedCategory: 'INPUT', messagePattern: 'sections must list 2 to 512' }];
   throw new Error(`Unknown operation ${String(kind)}.`);
 }
 

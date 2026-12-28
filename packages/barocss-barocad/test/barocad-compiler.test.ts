@@ -2845,7 +2845,7 @@ repeat 3 linear step=[25, 0, 0]:
 
   for (const badRepeat of [
     'part p:\n  box b size=[2,2,2]\nrepeat 0 circular:\n  place p',
-    'part p:\n  box b size=[2,2,2]\nrepeat 129 linear step=[5,0,0]:\n  place p',
+    'part p:\n  box b size=[2,2,2]\nrepeat 513 linear step=[5,0,0]:\n  place p',
     'part p:\n  box b size=[2,2,2]\nrepeat 2.5 linear step=[5,0,0]:\n  place p',
     'part p:\n  box b size=[2,2,2]\nrepeat 4 linear step=[0,0,0]:\n  place p',
     'part p:\n  box b size=[2,2,2]\nrepeat 4 circular axis=w:\n  place p',

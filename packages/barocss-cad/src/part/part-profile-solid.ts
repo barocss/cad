@@ -528,7 +528,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       assertClosedSketch(s, 'sweep', fail);
       if (s.regions?.length) fail('CAPABILITY', 'sweep takes a sketch of one loop (no regions) yet');
       const path = f.path as unknown;
-      if (!Array.isArray(path) || !path.length || path.length > CadPartLimits.copies) fail('INPUT', 'path must list 1 to 64 steps');
+      if (!Array.isArray(path) || !path.length || path.length > CadPartLimits.copies) fail('INPUT', `path must list 1 to ${CadPartLimits.copies} steps`);
       const steps = (path as unknown[]).map((st, i): { kind: 'straight'; length: number } | { kind: 'bend'; radius: number; angle: number; toward: 'x' | '-x' | 'y' | '-y' } => {
         if (!isRecord(st)) return fail('INPUT', `path[${i}] must be a step`);
         if (st.kind === 'straight') return { kind: 'straight', length: dim(st.length as CadPartDim, `path[${i}].length`, true) };
@@ -548,7 +548,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
     }
     case 'loft': {
       const list = f.sections as unknown;
-      if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.copies) fail('INPUT', 'sections must list 2 to 64 sections');
+      if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.copies) fail('INPUT', `sections must list 2 to ${CadPartLimits.copies} sections`);
       const twoGuides = Object.hasOwn(f, 'guides');
       const multiGuides = twoGuides && Array.isArray(f.guides) && f.guides.length >= 3;
       const framedSections = (list as unknown[]).some(sec => isRecord(sec)
