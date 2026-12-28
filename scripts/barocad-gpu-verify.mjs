@@ -745,14 +745,15 @@ export async function verifyAndRenderBarocad(options) {
     });
     if (Array.isArray(motion.warnings) && motion.warnings.length > 0) {
       warnings.push(...motion.warnings);
-    } else if (skipStaticBaseClearance && motion.frames[0]) {
+    }
+    if (skipStaticBaseClearance && motion.frames[0] && !motion.frames[0].clearanceSkipped && motion.frames[0].interferenceCount !== null) {
       interferenceCount = motion.frames[0].interferenceCount;
-      totalInterferenceVolumeMm3 = motion.frames[0].interferenceVolumeMm3;
+      totalInterferenceVolumeMm3 = motion.frames[0].interferenceVolumeMm3 ?? 0;
       minClearanceMm = interferenceCount > 0 ? 0 : null;
       const reason = options.skipClearance ? '--skip-clearance' : `${bodies.length} bodies > 400`;
       warnings.push(`Static base clearance skipped (${reason}) for --motion run; reporting articulating motion interference from frame 0.`);
     }
-    if (motion.effectiveCleanStrokeRatio < 1) {
+    if (motion.effectiveCleanStrokeRatio !== null && motion.effectiveCleanStrokeRatio < 1) {
       warnings.push(`Motion sweep clean-stroke ratio: ${(motion.effectiveCleanStrokeRatio * 100).toFixed(1)}% (${motion.frameCount} frames).`);
     }
   }
