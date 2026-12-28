@@ -825,7 +825,11 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const trim = trims.get(e.id), runs = trim ? run.map((r, i) => trim[i] ? 0 : r) : run;
     const cliffPlan = cliffPlans.get(e.id);
     const ec = pair === 'coaxial' && kind === 'chamfer' ? circleOf(curve) : null;
-    const otherRim = ec ? [...chain.values()].find(o => { const oc = o.id !== e.id ? circleOf(o.curve) : null; return !!oc && dist(oc.c, ec.c) > 1e3 * tol; }) : undefined;
+    const coneUse = ec ? uses.find(u => u.geometry.kind === 'revolution') : undefined;
+    const otherRim = ec && coneUse ? [...chain.values()].find(o => {
+      const oc = o.id !== e.id ? circleOf(o.curve) : null;
+      return !!oc && dist(oc.c, ec.c) > 1e3 * tol && (usesOf.get(o.id) ?? []).some(u => u.geometry.kind === 'revolution' && u.face.id === coneUse.face.id);
+    }) : undefined;
     let otherConeLeg = 0;
     if (otherRim) {
       const oUses = usesOf.get(otherRim.id) ?? [], oCone = oUses.findIndex(u => u.geometry.kind === 'revolution');

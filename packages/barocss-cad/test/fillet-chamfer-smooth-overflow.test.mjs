@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BrepError,
   CadPartError,
   brepMassProperties,
   checkBrep,
@@ -10,6 +11,8 @@ import {
   finishBrepEdges,
   importStep,
   outputOf,
+  revolveProfile,
+  tessellateBrep,
   transformBrep,
 } from '../dist/index.js';
 import { part } from '../dist/api/index.js';
@@ -447,4 +450,120 @@ test('C-collar cylindrical-arc + planar-cut inside-corner chamfer succeeds acros
     { id: 'n4', kind: 'chamfer', target: 'n1', edges: ['n1.side0#1|n1.side3#1', 'n1.side0#1|n1.start'], distance: 0.4 },
   ])), 'n4').brep;
   assertValidAndStepRoundTrip(mixedRes, 'arc_collar_part_finish_mixed');
+});
+
+test('cone frustum chamfer: large-cap, small-cap, both-caps, asymmetric, rotated off-origin, and typed refusals (#5790)', () => {
+  const pi = Math.PI;
+  const near = (a, b, rel) => Math.abs(a - b) <= rel * Math.abs(b);
+  const coneTopFrustum = (bottom = 8, top = 5, height = 4, angle = 360) => revolveProfile({
+    id: 'cone',
+    profile: [[0, 0], [bottom, 0], [top, height], [0, height]].map(start => ({ kind: 'line', start })),
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle,
+  });
+  const circularRimsAtY = (body, y) => body.edges.filter(e => e.curve.degree === 2 && e.curve.controlPoints.every(p => Math.abs(p[1] - y) <= 1e-6));
+  const watertight = (b) => {
+    const m = tessellateBrep(b, { segmentsPerQuarter: 16 }), p = m.positions, ix = m.indices, he = new Map();
+    const key = i => p[i * 3] + ',' + p[i * 3 + 1] + ',' + p[i * 3 + 2];
+    for (let t = 0; t < ix.length; t += 3) for (let e = 0; e < 3; e++) {
+      const s = key(ix[t + e]) + '>' + key(ix[t + (e + 1) % 3]);
+      he.set(s, (he.get(s) ?? 0) + 1);
+    }
+    return [...he].every(([s, n]) => { const [x, y] = s.split('>'); return he.get(y + '>' + x) === n; });
+  };
+  const expVol = (r1, r2, h, d1Cap, d1Cone, d2Cap, d2Cone) => {
+    const L = Math.hypot(r2 - r1, h), sinA = Math.abs(r2 - r1) / L, cosA = h / L;
+    const rem = (r, isLarge, dc, dk) => (dc <= 0 || dk <= 0) ? 0 : 2 * pi * ((r + (r - dc) + (r + (isLarge ? -sinA : sinA) * dk)) / 3) * (0.5 * dc * dk * cosA);
+    return (pi * h / 3) * (r1 * r1 + r1 * r2 + r2 * r2) - rem(r1, r1 > r2, d1Cap, d1Cone) - rem(r2, r2 > r1, d2Cap, d2Cone);
+  };
+  const assertSignedOutward = (b, axisCenter = [0, 0, 0], midY = 2) => {
+    const m = tessellateBrep(b, { segmentsPerQuarter: 16 }), pos = m.positions, idx = m.indices;
+    for (let t = 0; t < idx.length; t += 3) {
+      const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
+      const ax = pos[i1] - pos[i0], ay = pos[i1 + 1] - pos[i0 + 1], az = pos[i1 + 2] - pos[i0 + 2];
+      const bx = pos[i2] - pos[i0], by = pos[i2 + 1] - pos[i0 + 1], bz = pos[i2 + 2] - pos[i0 + 2];
+      const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      const cx = (pos[i0] + pos[i1] + pos[i2]) / 3 - axisCenter[0];
+      const cy = (pos[i0 + 1] + pos[i1 + 1] + pos[i2 + 1]) / 3 - (axisCenter[1] + midY);
+      const cz = (pos[i0 + 2] + pos[i1 + 2] + pos[i2 + 2]) / 3 - axisCenter[2];
+      assert.ok(nx * cx + ny * cy + nz * cz > -1e-6, `inverted triangle normal at [${cx},${cy},${cz}]`);
+    }
+  };
+
+  // 1. Small cap only (one half-rim finishes full circle, exact Pappus volume & centroid).
+  const f85 = coneTopFrustum(8, 5, 4), before = structuredClone(f85);
+  const smallOnly = finishBrepEdges(f85, [circularRimsAtY(f85, 4)[0].name], 1, 'chamfer', 'c');
+  assert.equal(checkBrep(smallOnly, { strict: true }).valid, true);
+  assert.ok(watertight(smallOnly));
+  const mSmall = brepMassProperties(smallOnly, 1);
+  assert.ok(near(mSmall.volume, 12608 * pi / 75, 1e-9));
+  mSmall.centroid.forEach((x, i) => assert.ok(Math.abs(x - [0, 1626 / 985, 0][i]) <= 1e-9));
+  assert.deepEqual(f85, before);
+
+  // 2. Large cap only on (8,5,4): removed triangle (8,0),(7,0),(37/5,4/5), V = 12452*pi/75.
+  const largeOnly = finishBrepEdges(f85, [circularRimsAtY(f85, 0)[0].name], 1, 'chamfer', 'c');
+  assert.equal(checkBrep(largeOnly, { strict: true }).valid, true);
+  assert.ok(watertight(largeOnly));
+  assert.ok(near(brepMassProperties(largeOnly, 1).volume, 12452 * pi / 75, 1e-10));
+  assertSignedOutward(largeOnly, [0, 0, 0], 2);
+
+  // 3. Both caps simultaneously across r1>r2, near-kiss (d=2.4 on L=5), and r2>r1 eye_flare.
+  for (const [r1, r2, h, d] of [[8, 5, 4, 1], [9, 6, 4, 2.4], [13.5, 19, 18, 1]]) {
+    const f = coneTopFrustum(r1, r2, h);
+    const allRims = [...circularRimsAtY(f, 0), ...circularRimsAtY(f, h)].map(e => e.name);
+    const out = finishBrepEdges(f, allRims, d, 'chamfer', 'c');
+    const report = checkBrep(out, { strict: true });
+    assert.equal(report.valid, true, JSON.stringify(report.issues));
+    assert.equal(out.faces.length, 8);
+    assert.ok(watertight(out));
+    assert.ok(near(brepMassProperties(out, 1).volume, expVol(r1, r2, h, d, d, d, d), 1e-10));
+    assertSignedOutward(out, [0, 0, 0], h * 0.5);
+  }
+
+  // 4. Asymmetric distance2 chamfer on both caps (L=5, 1+3=4 < 5) + large cap only when r2>r1.
+  const fAsym = coneTopFrustum(9, 6, 4);
+  const asymOut = finishBrepEdges(fAsym, [...circularRimsAtY(fAsym, 0), ...circularRimsAtY(fAsym, 4)].map(e => e.name), 1, 'chamfer', 'c', { chamfer: { distance2: 3 } });
+  assert.equal(checkBrep(asymOut, { strict: true }).valid, true);
+  assert.ok(watertight(asymOut));
+  assert.ok(near(brepMassProperties(asymOut, 1).volume, expVol(9, 6, 4, 1, 3, 3, 1), 1e-10));
+
+  const ef = coneTopFrustum(13.5, 19, 18);
+  const efLarge = finishBrepEdges(ef, [circularRimsAtY(ef, 18)[0].name], 1, 'chamfer', 'c');
+  assert.equal(checkBrep(efLarge, { strict: true }).valid, true);
+  assert.ok(near(brepMassProperties(efLarge, 1).volume, expVol(13.5, 19, 18, 0, 0, 1, 1), 1e-10));
+
+  // 5. Far-origin rotated SE(3) frame ([35, -50, 72] deg at [1200, -900, 500]).
+  const rx = 35 * pi / 180, ry = -50 * pi / 180, rz = 72 * pi / 180;
+  const cx = Math.cos(rx), sx = Math.sin(rx), cy = Math.cos(ry), sy = Math.sin(ry), cz = Math.cos(rz), sz = Math.sin(rz);
+  const mat = [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx, sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx, -sy, cy * sx, cy * cx];
+  const moved = transformBrep(ef, { matrix: mat, offset: [1200, -900, 500] });
+  const movedOut = finishBrepEdges(moved, moved.edges.filter(e => e.curve.degree === 2).map(e => e.name), 1, 'chamfer', 'c');
+  assert.equal(checkBrep(movedOut, { strict: true }).valid, true);
+  assert.equal(movedOut.faces.length, 8);
+  assert.ok(near(brepMassProperties(movedOut, 1).volume, expVol(13.5, 19, 18, 1, 1, 1, 1), 1e-10));
+
+  // 6. Typed refusals: partial rim, concave stepped rim, non-positive/non-finite d, oversized, kiss, and overlap.
+  const scope = (body, y, distance, radius) => {
+    const edge = circularRimsAtY(body, y).find(e => radius === undefined || Math.abs(Math.hypot(e.curve.controlPoints[0][0], e.curve.controlPoints[0][2]) - radius) <= 1e-9);
+    assert.ok(edge);
+    assert.throws(() => finishBrepEdges(body, [edge.name], distance, 'chamfer', 'c'),
+      e => e instanceof BrepError && e.code === 'GEOMETRY' && e.message === `B-rep: CAPABILITY: [CONE_TOP_CHAMFER_SCOPE] edge ${edge.name}: only a convex full-circle cap rim of one solid conical frustum is supported`);
+  };
+  const size = (body, distance, both = false) => {
+    const edges = both ? [...circularRimsAtY(body, 0), ...circularRimsAtY(body, 4)].map(e => e.name) : [circularRimsAtY(body, 4)[0].name];
+    assert.throws(() => finishBrepEdges(body, edges, distance, 'chamfer', 'c'),
+      e => e instanceof BrepError && e.code === 'INPUT' && /^B-rep: PARAMETER: \[CONE_TOP_CHAMFER_SIZE\] edge [^:]+: the distance must stay strictly inside both faces and away from the axis$/.test(e.message));
+  };
+  scope(coneTopFrustum(8, 5, 4, 180), 4, 1);
+  scope(revolveProfile({ id: 'concave', profile: [[0, 0], [8, 0], [8, 1], [6, 1], [4, 4], [0, 4]].map(start => ({ kind: 'line', start })), axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 }), 1, 1, 6);
+  for (const distance of [0, -1, NaN, Infinity]) size(coneTopFrustum(), distance);
+  size(coneTopFrustum(), 5);
+  size(coneTopFrustum(9, 6), 5);
+  size(coneTopFrustum(9, 6, 4), 2.5, true);
+  size(coneTopFrustum(9, 6, 4), 3.0, true);
+  const largeRim = circularRimsAtY(f85, 0)[0];
+  for (const d of [5, 8, 9]) {
+    assert.throws(() => finishBrepEdges(f85, [largeRim.name], d, 'chamfer', 'c'),
+      e => e instanceof BrepError && e.code === 'INPUT' && e.message.includes('[CONE_TOP_CHAMFER_SIZE]'));
+  }
 });
