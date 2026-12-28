@@ -1,4 +1,5 @@
 import type { DocPlane, LoopSegment, SweepCurvePath } from '@barocss/cad-model/doc';
+import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
   assertAllowedKvKeys,
   axisPlane,
@@ -10,7 +11,6 @@ import {
   parseKvArgs,
   parseStrictBool,
   parseVec2,
-  parseVec3,
   revolvePlaneForAxis,
 } from './parseHelpers.js';
 import {
@@ -18,7 +18,6 @@ import {
   buildHelixSweepCurvePath,
   buildPolylineSweepCurvePath,
   buildSmoothSweepCurvePath,
-  parsePipePathPoints3D,
 } from './pathAndSweepBuilders.js';
 import {
   VALID_DOME_KEYS,
@@ -70,7 +69,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_BOX_KEYS, 'box');
-    const [w, d, h] = parseVec3(kv.size, env, [0, 0, 0], 'length', 'box size');
+    const [w, d, h] = resolvePointRefOrVec3(kv.size, env, [0, 0, 0], 'length', 'box size');
     if (!Number.isFinite(w) || !Number.isFinite(d) || !Number.isFinite(h) || w <= 0 || d <= 0 || h <= 0) {
       throw new Error('box requires positive size=[w,d,h]');
     }
@@ -85,7 +84,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const finalIdx = ctx.applyTransforms(
       extIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'box rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'box at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'box at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
@@ -122,7 +121,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const finalIdx = ctx.applyTransforms(
       extIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'cylinder rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'cylinder at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'cylinder at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
@@ -150,7 +149,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const finalIdx = ctx.applyTransforms(
       revIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'sphere rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'sphere at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'sphere at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
@@ -183,7 +182,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const finalIdx = ctx.applyTransforms(
       revIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'cone rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'cone at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'cone at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
@@ -216,7 +215,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const finalIdx = ctx.applyTransforms(
       revIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'torus rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'torus at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'torus at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
@@ -232,8 +231,8 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (!kv.from || !kv.to) {
       throw new Error('strut requires from=[x1,y1,z1] and to=[x2,y2,z2]');
     }
-    const fromPt = parseVec3(kv.from, env, [0, 0, 0], 'length', 'strut from');
-    const toPt = parseVec3(kv.to, env, [0, 0, 0], 'length', 'strut to');
+    const fromPt = resolvePointRefOrVec3(kv.from, env, [0, 0, 0], 'length', 'strut from', scope);
+    const toPt = resolvePointRefOrVec3(kv.to, env, [0, 0, 0], 'length', 'strut to', scope);
     if (
       !Number.isFinite(fromPt[0]) || !Number.isFinite(fromPt[1]) || !Number.isFinite(fromPt[2]) ||
       !Number.isFinite(toPt[0]) || !Number.isFinite(toPt[1]) || !Number.isFinite(toPt[2])
@@ -374,12 +373,20 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       if (hasCornerR) explicitCornerR = val;
       else explicitBendR = val;
     }
-    const points3D = parsePipePathPoints3D(
-      kv.path,
-      env,
-      hasCornerR || hasBendR,
-      hasCornerR ? 'corner_r' : 'bend_r',
-    );
+    const { points: points3D } = parsePointListWithAnchors(kv.path, env, 'pipe', true, scope);
+    if ((hasCornerR || hasBendR) && points3D.length < 3) {
+      throw new Error(`pipe path with ${hasCornerR ? 'corner_r' : 'bend_r'} requires at least 3 points`);
+    }
+    for (let i = 1; i < points3D.length; i++) {
+      const d = Math.hypot(
+        points3D[i][0] - points3D[i - 1][0],
+        points3D[i][1] - points3D[i - 1][1],
+        points3D[i][2] - points3D[i - 1][2],
+      );
+      if (d <= 1e-6) {
+        throw new Error('pipe path requires distinct consecutive points');
+      }
+    }
     const curvePath: SweepCurvePath = explicitCornerR !== undefined
       ? buildFilletedPolylineSweepCurvePath(points3D, explicitCornerR)
       : explicitBendR !== undefined
@@ -422,7 +429,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const finalIdx = ctx.applyTransforms(
       sweepIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'pipe rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'pipe at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'pipe at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
@@ -478,7 +485,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const finalIdx = ctx.applyTransforms(
       revIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'dome rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'dome at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'dome at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
@@ -539,7 +546,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const finalIdx = ctx.applyTransforms(
       sweepIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'helix rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'helix at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'helix at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });

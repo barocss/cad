@@ -12281,3 +12281,145 @@ test('Track A B-Rep hardening: off-origin frame_base_plate join, sphere multi-em
     assert.equal(v.bodyCount, 1);
   }
 });
+
+test('Phase 2-A named 3D anchors: double-wishbone corner with mirror=xz, strut/flex_pipe/pipe/frame/linkage, and nested subassembly pattern', () => {
+  const wishboneSrc = [
+    'param track_half = 320',
+    'param upper_z = 90',
+    'param lower_z = -40',
+    'part chassis_bracket:',
+    '  box blk size=[120, 24, 160] at=[0, 12, 25]',
+    '  anchor upper_f at=[50, 24, upper_z] dir=[0, 1, 0]',
+    '  anchor upper_r at=[-50, 24, upper_z] dir=[0, 1, 0]',
+    '  anchor lower_f at=[55, 24, lower_z] dir=[0, 1, 0]',
+    '  anchor lower_r at=[-55, 24, lower_z] dir=[0, 1, 0]',
+    'part upright:',
+    '  cylinder knuckle r=18 h=150 at=[0, 0, 25]',
+    '  anchor ball_top at=[0, -18, upper_z] dir=[0, -1, 0]',
+    '  anchor ball_bot at=[0, -18, lower_z] dir=[0, -1, 0]',
+    'place chassis_bracket as br at=[0, 100, 0] mirror=xz mirror_keep=true',
+    'place upright as up at=[0, track_half, 0] mirror=xz mirror_keep=true',
+    'strut uca_f from=br.upper_f to=up.ball_top r=5',
+    'strut uca_r from=br.upper_r to=up.ball_top r=5',
+    'strut lca_f from=br.lower_f to=up.ball_bot r=6',
+    'strut lca_r from=br.lower_r to=up.ball_bot r=6',
+    'strut uca_f_m from=br_mirror.upper_f to=up_mirror.ball_top r=5',
+    'strut uca_r_m from=br_mirror.upper_r to=up_mirror.ball_top r=5',
+    'strut lca_f_m from=br_mirror.lower_f to=up_mirror.ball_bot r=6',
+    'strut lca_r_m from=br_mirror.lower_r to=up_mirror.ball_bot r=6',
+    'flex_pipe brake_l from=br.upper_f to=up.ball_top r=2.5 dir_from=anchor_dir(br.upper_f) dir_to=-up.ball_top sag=12',
+    'flex_pipe brake_r from=br_mirror.upper_f to=up_mirror.ball_top r=2.5 dir_from=anchor_dir(br_mirror.upper_f) dir_to=-anchor_dir(up_mirror.ball_top) sag=12',
+    'anchor hose_in at=[50, 260, 120] dir=[0, 0, -1]',
+    'flex_pipe brake_arch from=br.upper_f to=hose_in r=2.5 dir_from=br.upper_f dir_to=hose_in',
+    'sphere joint_tl r=8 at=up.ball_top',
+    'sphere joint_tr r=8 at=up_mirror.ball_top',
+  ].join('\n');
+
+  const compiled = compileBarocad(wishboneSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('\n'));
+  if (!compiled.ok) return;
+  assert.ok(compiled.anchors, 'expected compiled anchor table');
+
+  const assertPtClose = (actual: readonly [number, number, number], expected: readonly [number, number, number], label: string) => {
+    for (let i = 0; i < 3; i++) {
+      assert.ok(Math.abs(actual[i] - expected[i]) <= 1e-9, `${label}[${i}]: ${actual[i]} != ${expected[i]}`);
+    }
+  };
+
+  assertPtClose(compiled.anchors['br.upper_f'].at, [50, 124, 90], 'br.upper_f.at');
+  assertPtClose(compiled.anchors['br.upper_f'].dir!, [0, 1, 0], 'br.upper_f.dir');
+  assertPtClose(compiled.anchors['up.ball_top'].at, [0, 302, 90], 'up.ball_top.at');
+  assertPtClose(compiled.anchors['up.ball_top'].dir!, [0, -1, 0], 'up.ball_top.dir');
+  assertPtClose(compiled.anchors['br_mirror.upper_f'].at, [50, -124, 90], 'br_mirror.upper_f.at');
+  assertPtClose(compiled.anchors['br_mirror.upper_f'].dir!, [0, -1, 0], 'br_mirror.upper_f.dir');
+  assertPtClose(compiled.anchors['up_mirror.ball_top'].at, [0, -302, 90], 'up_mirror.ball_top.at');
+  assertPtClose(compiled.anchors['up_mirror.ball_top'].dir!, [0, 1, 0], 'up_mirror.ball_top.dir');
+
+  // Verify exact strut endpoints in compiled DocNode sketches (zero drift, zero trig).
+  const nodeIdxByName = new Map<string, number>();
+  for (let i = 0; i < compiled.doc.nodes.length; i++) {
+    const meta = compiled.doc.bodies?.[bodyKey({ node: i, side: 'solid' }, compiled.doc.nodes)];
+    if (meta?.name) nodeIdxByName.set(meta.name, i);
+  }
+  const assertStrutEndpoints = (name: string, fromExp: readonly [number, number, number], toExp: readonly [number, number, number]) => {
+    const nodeIdx = nodeIdxByName.get(name);
+    assert.ok(nodeIdx !== undefined, `missing body ${name}`);
+    const ext = compiled.doc.nodes[nodeIdx];
+    assert.equal(ext.kind, 'extrude');
+    if (ext.kind !== 'extrude') return;
+    const sk = compiled.doc.nodes[ext.sketch];
+    assert.equal(sk.kind, 'sketch');
+    if (sk.kind !== 'sketch' || !sk.plane) return;
+    const o = sk.plane.origin;
+    const n = sk.plane.normal;
+    const h = ext.height as number;
+    assertPtClose(o, fromExp, `${name}.from`);
+    assertPtClose([o[0] + n[0] * h, o[1] + n[1] * h, o[2] + n[2] * h], toExp, `${name}.to`);
+  };
+  assertStrutEndpoints('uca_f', [50, 124, 90], [0, 302, 90]);
+  assertStrutEndpoints('uca_f_m', [50, -124, 90], [0, -302, 90]);
+  assertStrutEndpoints('lca_r_m', [-55, -124, -40], [0, -302, -40]);
+
+  // Verify flex_pipe anchors and anchor_dir tangent propagation (signed and negated port normals).
+  const brakeL = compiled.flexPipes.find((f) => f.id === 'brake_l');
+  const brakeR = compiled.flexPipes.find((f) => f.id === 'brake_r');
+  const brakeArch = compiled.flexPipes.find((f) => f.id === 'brake_arch');
+  assert.ok(brakeL && brakeR && brakeArch);
+  assertPtClose(brakeL.anchorA, [50, 124, 90], 'brake_l.anchorA');
+  assertPtClose(brakeL.anchorB, [0, 302, 90], 'brake_l.anchorB');
+  assertPtClose(brakeL.dirFrom, [0, 1, 0], 'brake_l.dirFrom');
+  assertPtClose(brakeL.dirTo, [0, 1, 0], 'brake_l.dirTo');
+  assertPtClose(brakeR.anchorA, [50, -124, 90], 'brake_r.anchorA');
+  assertPtClose(brakeR.anchorB, [0, -302, 90], 'brake_r.anchorB');
+  assertPtClose(brakeR.dirFrom, [0, -1, 0], 'brake_r.dirFrom');
+  assertPtClose(brakeR.dirTo, [0, -1, 0], 'brake_r.dirTo');
+  assertPtClose(brakeArch.dirFrom, [0, 1, 0], 'brake_arch.dirFrom');
+  assertPtClose(brakeArch.dirTo, [0, 0, -1], 'brake_arch.dirTo');
+
+  const verified = verifyBarocadScript(wishboneSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(verified.ok, true, `wishbone verify failed: ${verified.errors.join('; ')}`);
+  assert.ok(verified.roundTripVolRelErr !== null && verified.roundTripVolRelErr <= 1e-6);
+
+  // Verify nested subassembly + rot + mirror + pattern + pipe/frame/rod_end/turnbuckle/clevis_fork/box/cylinder + local self-ref.
+  const nestedSrc = [
+    'material steel base="#94a3b8" metalness=0.88 roughness=0.25',
+    'anchor world_origin at=[0, 0, 20] dir=[0, 0, 1]',
+    'part arm material=steel at=[10, 0, 0] rot=[0, 0, 0]:',
+    '  let arm_len = 40',
+    '  anchor base at=[0, 0, 0] dir=[1, 0, 0]',
+    '  anchor tip at=[arm_len, 5, 0] dir=[0, 1, 0]',
+    '  strut beam from=base to=tip r=3',
+    'subassembly rig at=[0, 10, 0]:',
+    '  anchor mount at=[0, 0, 5] dir=[0, 0, 1]',
+    '  place arm as a at=[0, 20, 0] rot=[0, 0, 90]',
+    'place rig as r at=[100, 0, 0] rot=[0, 0, 90] mirror=xz mirror_keep=true pattern=linear(count=2, step=[0, 0, 50])',
+    'pipe coolant path=[world_origin, r_1.mount, r_1.a.tip] r=3',
+    'frame link_f path=[r_1.a.tip, r_2.a.tip, r_2_mirror.a.tip] profile=rect size=[12, 12] wall=2 corner=miter',
+    'box cap_b size=[10, 10, 10] at=r_1.mount',
+    'cylinder pin_c r=4 h=20 at=r_1_mirror.mount',
+    'clevis_fork cf len=20 w=16 h=16 slot_w=8 slot_d=12 pin_d=5 at=r_2.a.base',
+    'rod_end re bore=6 ball_w=9 head_d=18 head_t=8 len=24 shank_d=8 at=r_2_mirror.a.tip',
+    'turnbuckle tb style=hex-body len=40 w=14 bore=6 at=r_2.mount',
+  ].join('\n');
+
+  const nestedRes = compileBarocad(nestedSrc);
+  assert.equal(nestedRes.ok, true, nestedRes.ok ? '' : nestedRes.errors.join('\n'));
+  if (!nestedRes.ok) return;
+  assert.ok(nestedRes.anchors);
+  // Hand-trace r_1: rig at [0,10,0], place at [100,0,0] rot=[0,0,90] -> rig origin at [100,0,0] + Rz(90)*[0,10,0] = [90,0,0]
+  assertPtClose(nestedRes.anchors['r_1.mount'].at, [90, 0, 5], 'r_1.mount.at');
+  // r_1.a: child at=[0,20,0] rot=[0,0,90], part arm at=[10,0,0] -> in rig: [0,30,0] rot=[0,0,90]
+  // in world (r_1 at [90,0,0] rot=[0,0,90]): arm origin at [60,0,0], rot=[0,0,180] -> tip [40,5,0] -> [20,-5,0]
+  assertPtClose(nestedRes.anchors['r_1.a.base'].at, [60, 0, 0], 'r_1.a.base.at');
+  assertPtClose(nestedRes.anchors['r_1.a.tip'].at, [20, -5, 0], 'r_1.a.tip.at');
+  assertPtClose(nestedRes.anchors['r_1.a.tip'].dir!, [0, -1, 0], 'r_1.a.tip.dir');
+  // r_1_mirror (mirror=xz): rig origin reflected -> [90,0,0] rot=[0,0,-90] mirror=xz;
+  // child a reflected -> [0,-30,0] rot=[0,0,-90] mirror=xz; arm origin at [60,0,0], rot=[0,0,-180] mirror=xz -> tip [40,-5,0] -> [20,5,0]
+  assertPtClose(nestedRes.anchors['r_1_mirror.a.tip'].at, [20, 5, 0], 'r_1_mirror.a.tip.at');
+  assertPtClose(nestedRes.anchors['r_1_mirror.a.tip'].dir!, [0, 1, 0], 'r_1_mirror.a.tip.dir');
+  // r_2: linear step=[0,0,50] -> z + 50
+  assertPtClose(nestedRes.anchors['r_2.a.base'].at, [60, 0, 50], 'r_2.a.base.at');
+  assertPtClose(nestedRes.anchors['r_2_mirror.a.tip'].at, [20, 5, 50], 'r_2_mirror.a.tip.at');
+  const nestedVer = verifyBarocadScript(nestedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(nestedVer.ok, true, `nested anchor verify failed: ${nestedVer.errors.join('; ')}`);
+});

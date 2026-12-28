@@ -1,4 +1,5 @@
 import type { StudioDoc } from '@barocss/cad-model/doc';
+import { resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
   assertAllowedKvKeys,
   dot3,
@@ -137,7 +138,7 @@ function emitClevisFork(
   const rodBoreDepth = optLen(kv, 'rod_depth', env, 'clevis_fork rod_depth', true);
   const axis = parseAxisOpt(kv.axis, 'clevis_fork');
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'clevis_fork rot');
-  const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'clevis_fork at');
+  const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'clevis_fork at', scope);
   const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
   const nodeIdx = ctx.pushNode({
     kind: 'clevis-fork',
@@ -189,7 +190,7 @@ function emitRodEnd(
   }
   const axis = parseAxisOpt(kv.axis, 'rod_end');
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'rod_end rot');
-  const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'rod_end at');
+  const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'rod_end at', scope);
   const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
   const nodeIdx = ctx.pushNode({
     kind: 'rod-end',
@@ -244,7 +245,7 @@ function emitBellcrank(
   }
   const axis = parseAxisOpt(kv.axis, 'bellcrank');
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'bellcrank rot');
-  const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'bellcrank at');
+  const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'bellcrank at', scope);
   const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
   const nodeIdx = ctx.pushNode({
     kind: 'bellcrank',
@@ -298,7 +299,7 @@ function emitTurnbuckle(
   const boreDiameter = optLen(kv, 'bore', env, 'turnbuckle bore', true);
   const axis = parseAxisOpt(kv.axis, 'turnbuckle');
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'turnbuckle rot');
-  const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'turnbuckle at');
+  const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'turnbuckle at', scope);
   const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
   const nodeIdx = ctx.pushNode({
     kind: 'turnbuckle',

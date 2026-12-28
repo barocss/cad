@@ -4,6 +4,8 @@ import {
   instantiateAssemblyAndRepeats,
   partitionBarocadSourceLines,
 } from './compiler/assemblyAndRepeat.js';
+import { anchorsMapToRecord } from './compiler/anchorHelpers.js';
+import { precomputePlacedAnchors } from './compiler/anchorPrecompute.js';
 import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import { buildCompiledGearsList, solveGearAndRackPhases } from './compiler/gearRackPhaseSolver.js';
 import { resolveCompiledFlexPipes } from './compiler/flexPipeBuilders.js';
@@ -36,6 +38,7 @@ import {
 } from './compiler/renderMatesStudies.js';
 import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/types.js';
 import type {
+  BarocadAnchorSpec,
   BarocadCheckResult,
   BarocadCompileOptions,
   BarocadCompileResult,
@@ -94,6 +97,7 @@ export function compileBarocad(
   const ringRowsMap = new Map<string, BarocadRingRow>();
   const connectorRowsMap = new Map<string, BarocadConnectorRow>();
   const flexPipesList: BarocadFlexPipeSpec[] = [];
+  const anchorsMap = new Map<string, BarocadAnchorSpec>();
   const rawInstances: BarocadInstanceSpec[] = [];
   const partsList: string[] = [];
 
@@ -121,19 +125,22 @@ export function compileBarocad(
     ringRowsMap,
     connectorRowsMap,
     flexPipesList,
+    anchorsMap,
     errors,
     sliceCtx,
   };
+
+  // Detect any cyclic subassembly references upfront and pre-resolve template anchors so
+  // top-level geometry can reference `<alias>.<anchorName>` regardless of statement order.
+  detectSubassemblyCycles(partitioned.subassemblyTemplates, partitioned.subassemblyOrder, errors);
+  if (errors.length > 0) return { ok: false, errors, kernelErrors };
+  precomputePlacedAnchors(partitioned, topEnv, anchorsMap, maxTotalInstances);
 
   // Pass 2: Evaluate top-level params/lets/materials/checks/flat geometry first.
   emitGeometryLines(partitioned.topLevelLines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] }, emitterState);
 
   // Parse `render:` block after params are evaluated.
   const initialRenderSpec = parseRenderSpec(partitioned.renderLines, topEnv, warnings, errors);
-
-  // Detect any cyclic subassembly references upfront.
-  detectSubassemblyCycles(partitioned.subassemblyTemplates, partitioned.subassemblyOrder, errors);
-  if (errors.length > 0) return { ok: false, errors, kernelErrors };
 
   // Instantiate unplaced parts/subassemblies and unroll top-level `place` & `repeat` blocks.
   instantiateAssemblyAndRepeats(
@@ -145,6 +152,7 @@ export function compileBarocad(
     (lines, scope) => emitGeometryLines(lines, scope, emitterState),
     rawInstances,
     maxTotalInstances,
+    { anchorsOut: anchorsMap, validateSubassemblyAnchors: true },
   );
 
   // Solve unified spanning-tree tooth phase alignment across all meshing gears & racks.
@@ -264,6 +272,7 @@ export function compileBarocad(
     params,
     parts: finalParts,
     instances,
+    ...(anchorsMap.size > 0 ? { anchors: anchorsMapToRecord(anchorsMap) } : {}),
     checks,
     materials: materialsList,
     mates: matesList,

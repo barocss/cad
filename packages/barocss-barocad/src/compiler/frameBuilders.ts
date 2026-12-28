@@ -1,4 +1,5 @@
 import { bodyKey, type FrameCorners, type MemberSection, type ModelNode } from '@barocss/cad-model/doc';
+import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
   assertAllowedKvKeys,
   dot3,
@@ -11,7 +12,6 @@ import {
   parseKvArgs,
   parseQuotedString,
   parseStrictBool,
-  parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import { evaluateBarocadDocCached } from './sliceEvalCache.js';
@@ -141,23 +141,12 @@ function splitTopLevelBrackets(raw: string): string[] {
   return out;
 }
 
-function parseFramePointList(raw: string | undefined, env: Readonly<Record<string, number>>): [number, number, number][] {
-  if (!raw) throw new Error('frame requires path=[[x1,y1,z1], [x2,y2,z2], ...]');
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
-    throw new Error(`Invalid frame path "${raw}" (expected [[x1,y1,z1], ...])`);
-  }
-  const items = splitTopLevelBrackets(trimmed.slice(1, -1));
-  if (items.length < 2) {
-    throw new Error('frame path requires at least 2 3D points');
-  }
-  return items.map((item, idx) => {
-    const pt = parseVec3(item, env, [0, 0, 0], 'length', `frame path[${idx}]`);
-    if (!pt.every((v) => Number.isFinite(v))) {
-      throw new Error(`frame path[${idx}] must contain finite coordinates`);
-    }
-    return pt;
-  });
+function parseFramePointList(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+  scope?: GeometryScopeSpec,
+): [number, number, number][] {
+  return parsePointListWithAnchors(raw, env, 'frame', false, scope).points;
 }
 
 function parseFramePairList(
@@ -359,7 +348,7 @@ export function tryEmitFrameStatement(
     }
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_FRAME_KEYS, 'frame');
-    const points = parseFramePointList(kv.path, env);
+    const points = parseFramePointList(kv.path, env, scope);
     const closed = parseStrictBool(kv.closed, 'closed', false);
     if (closed && kv.segments !== undefined) {
       throw new Error('frame: cannot combine closed=true with explicit segments=');
@@ -395,7 +384,7 @@ export function tryEmitFrameStatement(
     const finalIdx = ctx.applyTransforms(
       frameIdx,
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'frame rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'frame at'),
+      resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'frame at', scope),
     );
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, {
@@ -717,7 +706,7 @@ export function tryEmitFrameStatement(
     }
     const axis = parseAxisOpt(kv.axis, 'frame_corner_bracket');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'frame_corner_bracket rot');
-    const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'frame_corner_bracket at');
+    const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'frame_corner_bracket at', scope);
     const uprightOnly = axis === 'z' && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9;
     const nodeIdx = ctx.pushNode({
       kind: 'frame-corner-bracket',
