@@ -59,6 +59,7 @@ BaroCAD v10 DSL Grammar:
     ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] [corner_r=<e>]
     spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
     # use rect ... r=<e> (analytic 4-line+4-arc) for rounded boxes/bezels instead of faceted polygons
+    move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | close
 
 [Solids, Primitives & Sweeps]
   extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=...] [rot=...] [color=...] [material=...]

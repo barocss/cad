@@ -766,6 +766,7 @@ export function offsetSketchToXYPlane(
       ...profileNode,
       plane: xyPlane,
       segments,
+      ...(profileNode.end ? { end: [Number(profileNode.end[0]) + dx, Number(profileNode.end[1]) + dy] as [number, number] } : {}),
       ...(profileNode.slot
         ? {
             slot: {

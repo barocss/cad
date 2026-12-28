@@ -2651,7 +2651,8 @@ test('v8: gear, pipe, and dome high-order primitives compile to 2-node watertigh
       ],
     };
     const decompiledStar = decompileStudioDocToBarocad(syntheticDoc);
-    assert.match(decompiledStar, /polygon \[/);
+    assert.match(decompiledStar, /move \[20, 0\]/);
+    assert.match(decompiledStar, /arc to=/);
     const recompiledStar = compileBarocad(decompiledStar);
     assert.equal(recompiledStar.ok, true, recompiledStar.ok ? '' : recompiledStar.errors.join('; '));
   }
@@ -14025,5 +14026,126 @@ test('thin_extrude honors analytic path corner_r with exact round-trip parity an
     const r = compileBarocad(bad);
     assert.equal(r.ok, false, `expected failure for:\n${bad}`);
     assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
+  }
+});
+
+test('sketch mixed analytic curve chaining (move/line/arc r=/arc via=/bezier/close) compiles, extrudes, thin-extrudes, round-trips, and rejects invalid inputs', () => {
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('move [x,y] | line [x,y] | arc to=[x,y]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+
+  // 1. Closed mixed profile: line + arc r= (minor CCW) + arc via= (upper arch) + bezier + close -> extrude -> fillet -> decompile round-trip
+  const mixedSrc = `
+param w = 60
+sketch prof on xy:
+  move [0, 0]
+  line [w, 0]
+  arc to=[w, 20] r=10
+  arc via=[45, 38] to=[30, 30]
+  bezier c1=[20, 42] c2=[5, 36] to=[0, 22]
+  close
+extrude body from prof depth=12
+fillet body r=1.5 edges=top
+`;
+  const cMixed = compileBarocad(mixedSrc);
+  assert.equal(cMixed.ok, true, cMixed.ok ? '' : cMixed.errors.join('; '));
+  if (!cMixed.ok) return;
+  const evMixed = evaluateDoc(cMixed.doc, 1);
+  assert.equal(evMixed.ok, true, evMixed.ok ? '' : String((evMixed as { error?: unknown }).error));
+  if (!evMixed.ok) return;
+  const topoMixed = countNonManifoldMeshEdges(evMixed.bodies[0].mesh.indices, evMixed.bodies[0].mesh.positions);
+  assert.equal(topoMixed.boundaryEdges, 0);
+  assert.equal(topoMixed.nonManifoldEdges, 0);
+  const dMixed = decompileStudioDocToBarocad(cMixed.doc);
+  assert.match(dMixed, /\bmove \[/);
+  assert.match(dMixed, /\bline \[/);
+  assert.match(dMixed, /\barc to=\[/);
+  assert.match(dMixed, /\bbezier c1=\[/);
+  assert.match(dMixed, /\bclose\b/);
+  const rtMixed = verifyBarocadScript(mixedSrc, { checkRoundTrip: true });
+  assert.equal(rtMixed.ok, true, rtMixed.errors.join('; '));
+  assert.ok((rtMixed.roundTripVolRelErr ?? 1) <= 1e-6, `mixed roundTripVolRelErr=${rtMixed.roundTripVolRelErr}`);
+
+  // 2. Open curved path (no close) -> thin_extrude with round end caps (curved leather strap in 5 lines)
+  const strapSrc = `
+sketch strap_path on xy:
+  move [-40, 0]
+  line [-25, 0]
+  arc to=[25, 0] r=25 cw=true
+  line [40, 0]
+thin_extrude strap from strap_path t=4.2 depth=38 end_cap=round
+`;
+  const cStrap = compileBarocad(strapSrc);
+  assert.equal(cStrap.ok, true, cStrap.ok ? '' : cStrap.errors.join('; '));
+  if (!cStrap.ok) return;
+  const evStrap = evaluateDoc(cStrap.doc, 1);
+  assert.equal(evStrap.ok, true, evStrap.ok ? '' : String((evStrap as { error?: unknown }).error));
+  if (!evStrap.ok) return;
+  const topoStrap = countNonManifoldMeshEdges(evStrap.bodies[0].mesh.indices, evStrap.bodies[0].mesh.positions);
+  assert.equal(topoStrap.boundaryEdges, 0);
+  assert.equal(topoStrap.nonManifoldEdges, 0);
+  const dStrap = decompileStudioDocToBarocad(cStrap.doc);
+  assert.match(dStrap, /\bmove \[-40, 0\]/);
+  assert.match(dStrap, /\barc to=\[25, 0\] r=25 cw=true/);
+  assert.doesNotMatch(dStrap, /\bclose\b/);
+  const rtStrap = verifyBarocadScript(strapSrc, { checkRoundTrip: true });
+  assert.equal(rtStrap.ok, true, rtStrap.errors.join('; '));
+  assert.ok((rtStrap.roundTripVolRelErr ?? 1) <= 1e-6, `strap roundTripVolRelErr=${rtStrap.roundTripVolRelErr}`);
+
+  // 3. >180 deg major arc (`large=true`) exact volume check: circle R=20 minus minor chord segment (chord=20, theta=60 deg)
+  const majorSrc = `
+sketch maj on xy:
+  move [0, 0]
+  arc to=[20, 0] r=20 large=true
+  close
+extrude disc from maj depth=10
+`;
+  const cMajor = compileBarocad(majorSrc);
+  assert.equal(cMajor.ok, true, cMajor.ok ? '' : cMajor.errors.join('; '));
+  if (!cMajor.ok) return;
+  const evMajor = evaluateDoc(cMajor.doc, 1);
+  assert.equal(evMajor.ok, true);
+  if (!evMajor.ok) return;
+  const r = 20;
+  const theta = Math.PI / 3;
+  const minorSegArea = 0.5 * r * r * (theta - Math.sin(theta));
+  const expectedMajorVol = (Math.PI * r * r - minorSegArea) * 10;
+  const relErr = Math.abs((evMajor.bodies[0].volume ?? 0) - expectedMajorVol) / expectedMajorVol;
+  assert.ok(relErr < 1e-3, `major arc volume relErr=${relErr}, got ${evMajor.bodies[0].volume} vs ${expectedMajorVol}`);
+  const dMajor = decompileStudioDocToBarocad(cMajor.doc);
+  assert.match(dMajor, /\blarge=true\b/);
+  const rtMajor = verifyBarocadScript(majorSrc, { checkRoundTrip: true });
+  assert.equal(rtMajor.ok, true, rtMajor.errors.join('; '));
+  assert.ok((rtMajor.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 4. EOF flush runs when a curve-chain sketch is the last block in the file (no trailing statement)
+  const eofSrc = 'box anchor_box size=[10, 10, 10]\nsketch tail on xy:\n  move [0, 0]\n  line [10, 0]\n  line [10, 10]\n  close';
+  const cEof = compileBarocad(eofSrc);
+  assert.equal(cEof.ok, true, cEof.ok ? '' : cEof.errors.join('; '));
+  const eofEmpty = compileBarocad('box anchor_box size=[10, 10, 10]\nsketch tail on xy:\n  move [0, 0]');
+  assert.equal(eofEmpty.ok, false);
+  assert.match(eofEmpty.errors.join(' '), /at least one segment/i);
+
+  // 5. Strict invalid refusals
+  for (const [bad, pattern] of [
+    ['sketch s on xy:\n  move [0, 0]\n  arc to=[20, 0] r=9\n  close\nextrude b from s depth=5', /half chord/i],
+    ['sketch s on xy:\n  move [0, 0]\n  arc via=[10, 0] to=[20, 0]\n  close\nextrude b from s depth=5', /collinear/i],
+    ['sketch s on xy:\n  move [0, 0]\n  arc via=[10, 10] to=[20, 0] cw=true\n  close', /omit cw\/large/i],
+    ['sketch s on xy:\n  move [0, 0]\n  arc via=[10, 10] to=[20, 0] r=10\n  close', /either r=.* or via=/i],
+    ['sketch s on xy:\n  line [10, 0]\n  close', /preceding move/i],
+    ['sketch s on xy:\n  arc to=[10, 0] r=10', /preceding move/i],
+    ['sketch s on xy:\n  bezier c1=[3, 5] c2=[7, 5] to=[10, 0]', /preceding move/i],
+    ['sketch s on xy:\n  move [0, 0]\n  line [0, 0]\n  close', /> 1e-6 mm/i],
+    ['sketch s on xy:\n  move [0, 0]\n  line [10, 0]\n  close\n  line [10, 10]', /after close/i],
+    ['sketch s on xy:\n  move [0, 0]\n  move [10, 0]\n  line [20, 0]', /Duplicate move/i],
+    ['sketch s on xy:\n  rect w=10 h=10\n  move [0, 0]', /Cannot mix/i],
+    ['sketch s on xy:\n  move [0, 0]\n  line [NaN, 0]\n  close', /finite|NaN/i],
+    ['sketch s on xy:\n  move [0, 0]\n  line [Infinity, 0]\n  close', /finite|Infinity/i],
+    ['sketch s on xy:\n  move [0, 0]\n  close', /at least one segment/i],
+    ['sketch s on xy:\n  move [0, 0]\n  bezier c1=[0, 0] c2=[0, 0] to=[0, 0]', /degenerate/i],
+  ] as const) {
+    const res = compileBarocad(bad);
+    assert.equal(res.ok, false, `expected refusal for:\n${bad}`);
+    assert.match(res.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${res.errors.join(' ')}`);
   }
 });

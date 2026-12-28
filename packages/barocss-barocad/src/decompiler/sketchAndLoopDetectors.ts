@@ -1,4 +1,5 @@
 import type { SketchNode, SweepCurvePath } from '@barocss/cad-model/doc';
+import { tryEmitMixedCurveChainLines } from './sketchChainEmitter.js';
 import {
   cross3,
   detectPlaneSpec,
@@ -864,6 +865,10 @@ export function emitSketchPrimitiveLines(
         const ptsStr = waypoints.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
         return [`  spline [${ptsStr}]`];
       }
+    }
+    const curveChainLines = tryEmitMixedCurveChainLines(sk, params);
+    if (curveChainLines) {
+      return curveChainLines;
     }
     const pts: [number, number][] = [];
     const maxPolygonPoints = 1024;

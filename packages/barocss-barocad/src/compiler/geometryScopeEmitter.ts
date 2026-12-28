@@ -68,6 +68,7 @@ import {
   offsetSketchToXYPlane,
   validateAndBuildRectSketch,
 } from './sketchBuilders.js';
+import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand, type SketchCurveChainState } from './sketchCurveChain.js';
 import type {
   AnalyticSectionSpec,
   BodyRecord,
@@ -205,6 +206,7 @@ export function emitGeometryLines(
     planeRef?: number;
     indent: number;
     failed?: boolean;
+    curveChain?: SketchCurveChainState;
   } | null = null;
 
   for (const { lineNo, indent, text } of lines) {
@@ -220,7 +222,11 @@ export function emitGeometryLines(
         }
         const plane = activeSketch.plane;
         try {
-          if (/^rect\b/i.test(text)) {
+          if (isCurveChainSketchCommand(text)) {
+            applyCurveChainCommand(text, env, activeSketch, sketches);
+          } else if (activeSketch.curveChain) {
+            throw new Error('Cannot mix single-primitive sketch statements with curve chain commands');
+          } else if (/^rect\b/i.test(text)) {
             const kv = parseKvArgs(text.replace(/^rect\b/i, ''));
             assertAllowedKvKeys(kv, VALID_RECT_KEYS, 'rect');
             const wRaw = kv.w ?? kv.width;
@@ -357,6 +363,7 @@ export function emitGeometryLines(
         }
         continue;
       }
+      flushCurveChainSketch(activeSketch, sketches, failedSketches, state.errors);
       activeSketch = null;
 
       if (
@@ -945,6 +952,7 @@ export function emitGeometryLines(
     }
   }
 
+  flushCurveChainSketch(activeSketch, sketches, failedSketches, state.errors);
   const tailLineNo = lines.length > 0 ? lines[lines.length - 1].lineNo : undefined;
   for (const [childId, rec] of localBodies) {
     if (rec.consumed) continue;
