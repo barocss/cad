@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.143] - 2026-12-28
+
+### Added (`@barocss/gpu`, `scripts`)
+- **Path-Tracer Procedural Finishes & `studio-warm` Softbox (#5802)**: Preserved procedural finishes in the `@barocss/gpu` path-tracer, calibrated brushed/knurl finishes, and added the `studio-warm` softbox lighting preset.
+- **Custom Inline `--views` Specs & `--views-json` Camera Rigs (#5799)**: Added custom inline `--views` camera directions and `--views-json` camera rig support in `barocad-gpu-verify`.
+
+### Fixed (`@barocss/barocad`)
+- **System Prompt Hardening & Colliding-Pair Interference Diagnostics (#5801)**: Hardened system prompt rules and surfaced colliding body pairs in interference diagnostics.
+
 ## [0.5.142] - 2026-12-28
 
 ### Added (`@barocss/cad`, `@barocss/barocad`)
