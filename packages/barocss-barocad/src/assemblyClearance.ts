@@ -1,4 +1,4 @@
-import { bodyKey, type StudioDoc } from '@barocss/cad-model/doc';
+import { bodyKey, unwrapTransformNodeIndex, type StudioDoc } from '@barocss/cad-model/doc';
 import {
   booleanAnalytic,
   brepMassProperties,
@@ -45,6 +45,8 @@ export interface AssemblyClearanceOptions {
   readonly maxDistanceMm?: number;
   /** Pairs of body IDs to skip during assembly analysis. */
   readonly ignorePairs?: readonly (readonly [string, string])[];
+  /** Skip pairs belonging to the same welded `frame` node (default: `true`). */
+  readonly excludeIntraFrame?: boolean;
 }
 
 export interface AssemblyClearanceReport {
@@ -80,6 +82,7 @@ interface PreparedBody {
   readonly key: string;
   readonly brep: Brep;
   readonly aabb: Aabb3;
+  readonly frameRootIdx?: number;
 }
 
 const DEFAULT_TIGHT_CLEARANCE_MM = 0.5;
@@ -253,6 +256,30 @@ function resolveConservativeAabb(
   return brepBox ?? meshBox;
 }
 
+function buildFrameRootByBodyKey(doc: StudioDoc, candidateKeys: readonly string[]): Map<string, number> {
+  const map = new Map<string, number>();
+  const nodes = doc.nodes ?? [];
+  const matchers: { baseKey: string; partPrefix: string; rootIdx: number }[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const rootIdx = unwrapTransformNodeIndex(nodes, i);
+    if (nodes[rootIdx]?.kind !== 'frame') continue;
+    const baseKey = bodyKey({ node: i, side: 'solid' }, nodes);
+    const part0Key = bodyKey({ node: i, side: 'part0' }, nodes);
+    const partPrefix = part0Key.endsWith('0') ? part0Key.slice(0, -1) : `${baseKey}_part`;
+    matchers.push({ baseKey, partPrefix, rootIdx });
+  }
+  if (matchers.length === 0) return map;
+  for (const k of candidateKeys) {
+    for (const m of matchers) {
+      if (k === m.baseKey || (k.startsWith(m.partPrefix) && /^\d+$/.test(k.slice(m.partPrefix.length)))) {
+        map.set(k, m.rootIdx);
+        break;
+      }
+    }
+  }
+  return map;
+}
+
 function buildPreparedBodiesFromDoc(
   doc: StudioDoc,
   evalRes: EvalResult | undefined,
@@ -267,8 +294,9 @@ function buildPreparedBodiesFromDoc(
       bodyByKey.set(b.key, b);
     }
   }
-  const out: PreparedBody[] = [];
   const docBodies = doc.bodies ?? {};
+  const frameRootByKey = buildFrameRootByBodyKey(doc, [...Object.keys(docBodies), ...brepByKey.keys()]);
+  const out: PreparedBody[] = [];
   const seenKeys = new Set<string>();
   for (const [key, meta] of Object.entries(docBodies)) {
     const brep = brepByKey.get(key);
@@ -276,13 +304,15 @@ function buildPreparedBodiesFromDoc(
     const aabb = resolveConservativeAabb(brep, bodyByKey.get(key));
     if (!aabb) continue;
     seenKeys.add(key);
-    out.push({ id: meta.name || key, key, brep, aabb });
+    const frameRootIdx = frameRootByKey.get(key);
+    out.push({ id: meta.name || key, key, brep, aabb, ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
   }
   for (const [key, brep] of brepByKey) {
     if (seenKeys.has(key)) continue;
     const aabb = resolveConservativeAabb(brep, bodyByKey.get(key));
     if (!aabb) continue;
-    out.push({ id: key, key, brep, aabb });
+    const frameRootIdx = frameRootByKey.get(key);
+    out.push({ id: key, key, brep, aabb, ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
   }
   return out;
 }
@@ -340,10 +370,12 @@ export function analyzeBarocadAssemblyClearance(
   let totalInterferenceVolumeMm3 = 0;
   let hasInterference = false;
 
+  const excludeIntraFrame = options.excludeIntraFrame !== false;
   for (let i = 0; i < bodies.length; i++) {
     for (let j = i + 1; j < bodies.length; j++) {
       const a = bodies[i];
       const b = bodies[j];
+      if (excludeIntraFrame && a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx) continue;
       if (ignored.has(pairSetKey(a.id, b.id)) || ignored.has(pairSetKey(a.key, b.key))) continue;
       const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, pairBudgetMs, maxDistanceMm);
       if (!measured) continue;
