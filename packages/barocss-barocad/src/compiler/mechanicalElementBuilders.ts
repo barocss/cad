@@ -39,7 +39,7 @@ const VALID_BEARING_KEYS: ReadonlySet<string> = new Set([
   'axis', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_SHAFT_KEYS: ReadonlySet<string> = new Set([
-  'steps', 'axis', 'chamfer', 'at', 'rot', 'color', 'material',
+  'steps', 'grooves', 'holes', 'axis', 'chamfer', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_BEVEL_GEAR_KEYS: ReadonlySet<string> = new Set([
   'teeth', 'n', 'mate_teeth', 'mate', 'module', 'm', 'face', 'bore',
@@ -126,7 +126,10 @@ function parseIsoFastener(rawSize: string | undefined, construct: string): { rea
   return { size: key, row };
 }
 
-function parseShaftSteps(raw: string | undefined, env: Readonly<Record<string, number>>): { diameter: number; length: number }[] {
+function parseShaftSteps(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+): { diameter: number; length: number; grooves?: { diameter: number; width: number; at: number }[] }[] {
   if (!raw) throw new Error('shaft requires steps=[[d1, len1], ...]');
   const trimmed = raw.trim();
   if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
@@ -287,6 +290,79 @@ function emitBearing(
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
 }
 
+function attachShaftGrooves(
+  steps: { diameter: number; length: number; grooves?: { diameter: number; width: number; at: number }[] }[],
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+): void {
+  if (!raw) return;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    throw new Error(`Invalid shaft grooves "${raw}" (expected [[step, diameter, width, at], ...])`);
+  }
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return;
+  const items = splitTopLevelCommas(inner);
+  for (let i = 0; i < items.length; i++) {
+    const t = items[i].trim();
+    if (!t.startsWith('[') || !t.endsWith(']')) {
+      throw new Error(`Invalid shaft groove ${i + 1} "${t}" (expected [step, diameter, width, at])`);
+    }
+    const elems = splitTopLevelCommas(t.slice(1, -1));
+    if (elems.length !== 4) {
+      throw new Error(`shaft groove ${i + 1} must be [step, diameter, width, at] (got "${t}")`);
+    }
+    const step = parsePositiveIntInRange(elems[0].trim(), `shaft groove ${i + 1} step`, 1, steps.length, env);
+    const diameter = evalLengthExpr(elems[1].trim(), env, `shaft groove ${i + 1} diameter`);
+    const width = evalLengthExpr(elems[2].trim(), env, `shaft groove ${i + 1} width`);
+    const at = evalLengthExpr(elems[3].trim(), env, `shaft groove ${i + 1} at`);
+    if (!Number.isFinite(diameter) || diameter <= 0 || !Number.isFinite(width) || width <= 0 || !Number.isFinite(at) || at < 0) {
+      throw new Error(`shaft groove ${i + 1} requires positive diameter/width and non-negative at`);
+    }
+    const st = steps[step - 1];
+    if (!st.grooves) st.grooves = [];
+    st.grooves.push({ diameter, width, at });
+  }
+}
+
+function parseShaftHoles(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+): { diameter: number; at: number; angle?: number }[] | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    throw new Error(`Invalid shaft holes "${raw}" (expected [[diameter, at, angle?], ...])`);
+  }
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return undefined;
+  const items = splitTopLevelCommas(inner);
+  const out: { diameter: number; at: number; angle?: number }[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const t = items[i].trim();
+    if (!t.startsWith('[') || !t.endsWith(']')) {
+      throw new Error(`Invalid shaft hole ${i + 1} "${t}" (expected [diameter, at, angle?])`);
+    }
+    const elems = splitTopLevelCommas(t.slice(1, -1));
+    if (elems.length !== 2 && elems.length !== 3) {
+      throw new Error(`shaft hole ${i + 1} must be [diameter, at] or [diameter, at, angle] (got "${t}")`);
+    }
+    const diameter = evalLengthExpr(elems[0].trim(), env, `shaft hole ${i + 1} diameter`);
+    const at = evalLengthExpr(elems[1].trim(), env, `shaft hole ${i + 1} at`);
+    if (!Number.isFinite(diameter) || diameter <= 0 || !Number.isFinite(at) || at < 0) {
+      throw new Error(`shaft hole ${i + 1} requires positive diameter and non-negative at`);
+    }
+    if (elems.length === 3) {
+      const angle = evalAngleExpr(elems[2].trim(), env, `shaft hole ${i + 1} angle`);
+      if (!Number.isFinite(angle)) throw new Error(`shaft hole ${i + 1} angle must be finite`);
+      out.push({ diameter, at, angle });
+    } else {
+      out.push({ diameter, at });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function emitShaft(
   id: string,
   rest: string,
@@ -299,6 +375,8 @@ function emitShaft(
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_SHAFT_KEYS, 'shaft');
   const steps = parseShaftSteps(kv.steps, env);
+  attachShaftGrooves(steps, kv.grooves, env);
+  const holes = parseShaftHoles(kv.holes, env);
   const totalLen = steps.reduce((acc, s) => acc + s.length, 0);
   let chamfers: [number, number] | undefined;
   if (kv.chamfer !== undefined) {
@@ -318,6 +396,7 @@ function emitShaft(
     kind: 'shaft',
     steps,
     ...(chamfers ? { chamfers } : {}),
+    ...(holes ? { holes } : {}),
     center: uprightOnly ? [at[0], at[1]] : [0, 0],
     from: (uprightOnly ? at[2] : 0) - totalLen / 2,
     ...(uprightOnly && Math.abs(rot[2]) > 1e-9 ? { rotation: rot[2] } : {}),

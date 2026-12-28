@@ -29,6 +29,8 @@ const STRICT_IDENT_KEYWORDS = new Set([
   'bearing', 'shaft', 'bevel_gear', 'worm', 'worm_wheel', 'bolt', 'nut', 'cam',
   'sprocket', 'pulley', 'belt', 'coupling', 'keyway', 'spring',
   'clevis_fork', 'rod_end', 'bellcrank', 'turnbuckle', 'oring_gland',
+  'internal_gear', 'pipe_flange', 'lobed_knob', 'ratchet_wheel', 'geneva_wheel', 'handwheel',
+  'eye_bolt', 'shaft_collar', 't_slot_nut', 'pillow_block', 'wing_nut', 'retaining_ring', 'pin', 'oring',
   'frame_base_plate', 'frame_corner_bracket', 'weld_bead',
   'split', 'split_face', 'paint_face', 'offset_face', 'delete_face',
   'ruled_surface', 'extend_surface', 'replace_face', 'untrim_surface', 'unstitch_surface',

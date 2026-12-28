@@ -14,6 +14,7 @@ import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
 import { tryEmitDriveOrSpringStatement, type BarocadDriveRow } from './driveHardwareBuilders.js';
 import { tryEmitLinkageOrSealStatement, type BarocadOringRow } from './linkageHardwareBuilders.js';
+import { tryEmitWave7bMechanicalStatement, type BarocadRingRow } from './wave7bMechanicalBuilders.js';
 import { tryEmitDirectShapingStatement } from './directShapingBuilders.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
@@ -166,6 +167,7 @@ export interface GeometryEmitterState {
   readonly bearingRowsMap: Map<string, BarocadBearingRow>;
   readonly driveRowsMap: Map<string, BarocadDriveRow>;
   readonly oringRowsMap: Map<string, BarocadOringRow>;
+  readonly ringRowsMap: Map<string, BarocadRingRow>;
   readonly flexPipesList: BarocadFlexPipeSpec[];
   readonly errors: string[];
   readonly sliceCtx: SliceEvaluatorContext;
@@ -894,6 +896,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitLinkageOrSealStatement(text, env, scope, sliceCtx, localBodies, state.oringRowsMap)) {
+        continue;
+      }
+      if (tryEmitWave7bMechanicalStatement(text, env, scope, sliceCtx, localBodies, state.ringRowsMap)) {
         continue;
       }
       if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches)) {

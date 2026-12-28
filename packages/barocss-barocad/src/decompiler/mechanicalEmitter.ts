@@ -29,6 +29,19 @@ export function tryDecompileMechanicalNode(
     const stepPairs = node.steps
       .map((s) => `[${fmtNum(numDim(s.diameter, params, 10))}, ${fmtNum(numDim(s.length, params, 20))}]`)
       .join(', ');
+    const grooveEntries: string[] = [];
+    node.steps.forEach((s, k) => {
+      for (const g of s.grooves ?? []) {
+        grooveEntries.push(`[${k + 1}, ${fmtNum(g.diameter)}, ${fmtNum(g.width)}, ${fmtNum(g.at)}]`);
+      }
+    });
+    const grooveArg = grooveEntries.length > 0 ? ` grooves=[${grooveEntries.join(', ')}]` : '';
+    const holeEntries = (node.holes ?? []).map((h) => (
+      h.angle !== undefined && Math.abs(h.angle - 90) > 1e-6
+        ? `[${fmtNum(h.diameter)}, ${fmtNum(h.at)}, ${fmtNum(h.angle)}]`
+        : `[${fmtNum(h.diameter)}, ${fmtNum(h.at)}]`
+    ));
+    const holeArg = holeEntries.length > 0 ? ` holes=[${holeEntries.join(', ')}]` : '';
     const totalLen = node.steps.reduce((acc, s) => acc + numDim(s.length, params, 20), 0);
     const chArg = node.chamfers && node.chamfers[0] > 0 ? ` chamfer=${fmtNum(node.chamfers[0])}` : '';
     const localAt: [number, number, number] = [
@@ -37,7 +50,7 @@ export function tryDecompileMechanicalNode(
       (node.from ?? 0) + totalLen / 2,
     ];
     const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
-    lines.push(`shaft ${id} steps=[${stepPairs}]${chArg}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
+    lines.push(`shaft ${id} steps=[${stepPairs}]${grooveArg}${holeArg}${chArg}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
     return true;
   }
 

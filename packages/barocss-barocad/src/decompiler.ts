@@ -12,6 +12,7 @@ import {
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './decompiler/driveHardwareEmitter.js';
 import { createLinkageDecompileState, tryDecompileLinkageOrSealNode } from './decompiler/linkageHardwareEmitter.js';
+import { createWave7bDecompileState, tryDecompileWave7bMechanicalNode } from './decompiler/wave7bMechanicalEmitter.js';
 import { tryDecompileDirectShapingNode } from './decompiler/directShapingEmitter.js';
 import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/flexPipeEmitter.js';
 import { tryDecompileInstancesSection } from './decompiler/instanceGroupingEmitter.js';
@@ -149,6 +150,7 @@ export function decompileStudioDocToBarocad(
   const frameState = createFrameDecompileState();
   const driveState = createDriveDecompileState(doc);
   const linkageState = createLinkageDecompileState();
+  const wave7bState = createWave7bDecompileState();
   let sketchSeq = 1;
 
   // 3b. Reconstruct compiled part/subassembly/place instance hierarchy when registered (#5656)
@@ -182,6 +184,9 @@ export function decompileStudioDocToBarocad(
       continue;
     }
     if (tryDecompileLinkageOrSealNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), linkageState }, lines)) {
+      continue;
+    }
+    if (tryDecompileWave7bMechanicalNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), wave7bState }, lines)) {
       continue;
     }
     if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out, side) => tf.emitTrailingTransformIfNeeded(pid, idx, out, side) }, lines)) {

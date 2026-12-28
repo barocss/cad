@@ -554,6 +554,7 @@ function buildPartSubDoc(
       ...(doc.bearings ? { bearings: doc.bearings } : {}),
       ...(doc.drives ? { drives: doc.drives } : {}),
       ...(doc.orings ? { orings: doc.orings } : {}),
+      ...(doc.rings ? { rings: doc.rings } : {}),
     },
     usedOrigIndices,
     bodyCount: bodySpecs.length,
