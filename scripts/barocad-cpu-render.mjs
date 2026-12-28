@@ -263,6 +263,11 @@ export async function renderWithCpuMode({
         width: rendered.width,
         height: rendered.height,
         nonBackgroundRatio: Number(nonBgRatio.toFixed(6)),
+        projection: spec.projection,
+        dir: spec.dir,
+        up: spec.up,
+        fovY: spec.fovY,
+        ...(spec.fill !== undefined ? { fill: spec.fill } : {}),
       });
       decodedTiles.push({ width: rendered.width, height: rendered.height, rgba: rendered.rgba });
       labels.push(spec.label);
@@ -318,6 +323,11 @@ export async function renderWithCpuMode({
       width: res.width,
       height: res.height,
       nonBackgroundRatio: Number(nonBgRatio.toFixed(6)),
+      projection: spec.projection,
+      dir: spec.dir,
+      up: spec.up,
+      fovY: spec.fovY,
+      ...(spec.fill !== undefined ? { fill: spec.fill } : {}),
     });
     decodedTiles.push({ width: decoded.width, height: decoded.height, rgba: decoded.rgba });
     labels.push(spec.label);

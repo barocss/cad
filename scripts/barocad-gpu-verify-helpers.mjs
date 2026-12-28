@@ -32,13 +32,22 @@ import {
   parseVideoFps,
 } from './barocad-assemble-video.mjs';
 
+import {
+  ALLOWED_VIEWS,
+  DEFAULT_VIEWS,
+  VIEW_SPECS,
+  parseViewSpecs,
+  parseViewsJson,
+  resolveViewsAndSpecs,
+} from './barocad-gpu-view-specs.mjs';
+
+export { ALLOWED_VIEWS, DEFAULT_VIEWS, VIEW_SPECS, parseViewSpecs, parseViewsJson, resolveViewsAndSpecs };
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
 
 export class ExplicitOverrideError extends Error {}
 
-export const ALLOWED_VIEWS = Object.freeze(['iso', 'front', 'right', 'top', 'back', 'left', 'bottom']);
-export const DEFAULT_VIEWS = Object.freeze(['iso', 'front', 'right', 'top']);
 export const DEFAULT_SIZE = Object.freeze({ width: 800, height: 600 });
 export const MIN_NON_BACKGROUND_RATIO = 0.01;
 export const DEFAULT_PT_SAMPLES = 32;
@@ -75,22 +84,14 @@ export const DEFAULT_PALETTE = Object.freeze([
   '#64748b',
 ]);
 
-export const VIEW_SPECS = Object.freeze({
-  iso: { label: 'ISO', dir: [1, -1, 0.72], up: [0, 0, 1], projection: 'perspective', fovY: 32, pictureView: 'isometric' },
-  front: { label: 'FRONT', dir: [1, 0, 0], up: [0, 0, 1], projection: 'orthographic', fovY: 30, pictureView: 'front' },
-  back: { label: 'BACK', dir: [-1, 0, 0], up: [0, 0, 1], projection: 'orthographic', fovY: 30, pictureView: 'back' },
-  right: { label: 'RIGHT', dir: [0, -1, 0], up: [0, 0, 1], projection: 'orthographic', fovY: 30, pictureView: 'right' },
-  left: { label: 'LEFT', dir: [0, 1, 0], up: [0, 0, 1], projection: 'orthographic', fovY: 30, pictureView: 'left' },
-  top: { label: 'TOP', dir: [0, 0, 1], up: [1, 0, 0], projection: 'orthographic', fovY: 30, pictureView: 'top' },
-  bottom: { label: 'BOTTOM', dir: [0, 0, -1], up: [1, 0, 0], projection: 'orthographic', fovY: 30, camera: { position: [0, 0, -1000], target: [0, 0, 0], up: [1, 0, 0] } },
-});
-
 export const USAGE = [
   'Usage: node scripts/barocad-gpu-verify.mjs <input.barocad> [options]',
   'Options:',
   '  --out <dir>                    Output directory for PNGs and report.json',
-  '  --views <v1,v2,...>            Comma-separated views (default: iso,front,right,top)',
-  '                                 Allowed: iso, front, right, top, back, left, bottom',
+  '  --views <v1,v2,...>            Comma-separated presets or inline specs (default: iso,front,right,top)',
+  '                                 Presets: iso, front, right, top, back, left, bottom',
+  '                                 Inline: name[:az=deg][:el=deg][:dir=x/y/z][:up=x/y/z][:persp|ortho][:fov=deg][:fill=n]',
+  '  --views-json <file|json>       JSON array of view objects [{name,dir?,az?,el?,up?,projection?,fovY?,fill?}]',
   '  --size <WxH>                   Render size in pixels (default: 800x600)',
   '  --backend <auto|webgpu|cpu>    Rendering backend (default: auto)',
   '  --cpu-mode <flat|shaded|studio> CPU render mode (default: flat)',
@@ -127,33 +128,12 @@ function parseSize(raw) {
   return { width, height };
 }
 
-function parseViews(raw) {
-  const parts = String(raw ?? '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  if (parts.length === 0) {
-    throw new Error('Invalid --views value: must specify at least one view.');
-  }
-  const seen = new Set();
-  const out = [];
-  for (const v of parts) {
-    if (!ALLOWED_VIEWS.includes(v)) {
-      throw new Error(`Unknown view "${v}". Allowed: ${ALLOWED_VIEWS.join(', ')}.`);
-    }
-    if (!seen.has(v)) {
-      seen.add(v);
-      out.push(v);
-    }
-  }
-  return out;
-}
-
 export function parseCliArgs(argv) {
   const args = {
     input: '',
     out: '',
     views: [...DEFAULT_VIEWS],
+    viewSpecs: { ...VIEW_SPECS },
     width: DEFAULT_SIZE.width,
     height: DEFAULT_SIZE.height,
     backend: 'auto',
@@ -176,6 +156,8 @@ export function parseCliArgs(argv) {
     json: false,
     help: false,
   };
+  let hasViewsFlag = false;
+  let hasViewsJsonFlag = false;
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
@@ -206,7 +188,7 @@ export function parseCliArgs(argv) {
     }
     if (token === '--motion-view') {
       const val = (argv[++i] ?? '').trim().toLowerCase();
-      if (!ALLOWED_VIEWS.includes(val)) throw new Error(`Unknown --motion-view "${val}". Allowed: ${ALLOWED_VIEWS.join(', ')}.`);
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --motion-view.');
       args.motionView = val;
       continue;
     }
@@ -244,7 +226,19 @@ export function parseCliArgs(argv) {
     }
     if (token === '--views') {
       const val = argv[++i]; if (!val || val.startsWith('-')) throw new Error('Missing value for --views.');
-      args.views = parseViews(val); continue;
+      const parsed = parseViewSpecs(val);
+      args.views = parsed.views;
+      args.viewSpecs = parsed.viewSpecs;
+      hasViewsFlag = true;
+      continue;
+    }
+    if (token === '--views-json') {
+      const val = argv[++i]; if (val === undefined || val === '' || /^-[a-z-]/i.test(val)) throw new Error('Missing value for --views-json.');
+      const parsed = parseViewsJson(val);
+      args.views = parsed.views;
+      args.viewSpecs = parsed.viewSpecs;
+      hasViewsJsonFlag = true;
+      continue;
     }
     if (token === '--size') {
       const val = argv[++i]; if (!val || val.startsWith('-')) throw new Error('Missing value for --size.');
@@ -282,6 +276,12 @@ export function parseCliArgs(argv) {
     args.input = token;
   }
   if (!args.input) throw new Error('Missing required <input.barocad> path.');
+  if (hasViewsFlag && hasViewsJsonFlag) {
+    throw new Error('Cannot combine --views and --views-json.');
+  }
+  if (!args.viewSpecs[args.motionView]) {
+    throw new Error(`Unknown --motion-view "${args.motionView}". Allowed: ${ALLOWED_VIEWS.join(', ')} (or a custom view name from --views/--views-json).`);
+  }
   if (args.assembleVideo && args.backend === 'cpu') {
     throw new Error('--assemble-video requires WebGPU and cannot be combined with --backend cpu.');
   }
