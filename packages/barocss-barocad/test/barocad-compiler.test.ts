@@ -12926,3 +12926,42 @@ test('optical glass material keys (transmission, ior, film) compile into doc/pai
   assert.equal(vr.ok, true, vr.errors.join('; '));
   assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-12);
 });
+
+test('arc_collar native DSL compiles across axes/start/anchors with chamfer edges=outer and exact round-trip (#5768)', () => {
+  const src = `
+anchor mount at=[10, -5, 12]
+material grip base="#343A40" metalness=0.12 roughness=0.45
+part collar_y:
+  arc_collar c1 r_in=10.9 r_out=13.6 h=6.5 span=240 start=30 axis=y material=grip
+  chamfer c1 d=0.4 edges=outer
+part collar_z:
+  arc_collar c2 r_in=8 r_out=12 h=5 span=300 axis=z at=mount
+  chamfer c2 d=0.4 edges=outer
+part collar_x:
+  arc_collar c3 r_in=6 r_out=10 h=8 span=180 start=45 axis=x at=[-40, 0, 0] rot=[0, 20, 0]
+  chamfer c3 d=0.4 edges=outer
+`;
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  assert.equal(compiled.warnings?.length ?? 0, 0, (compiled.warnings ?? []).join('; '));
+  const dsl = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(dsl, /\barc_collar\b[^\n]*\bspan=240\b[^\n]*\bstart=30\b[^\n]*\baxis=y\b/);
+  assert.match(dsl, /\barc_collar\b[^\n]*\bspan=300\b/);
+  assert.match(dsl, /\barc_collar\b[^\n]*\bspan=180\b[^\n]*\bstart=45\b[^\n]*\baxis=x\b/);
+
+  const vr = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vr.ok, true, vr.errors.join('; '));
+  assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-6);
+
+  // Bare arc_collar closed-form volume parity (zero boolean box subtraction).
+  const pureSrc = 'arc_collar p r_in=10.9 r_out=13.6 h=6.5 span=240 start=15 axis=y at=[5, 0, -3]';
+  const pureVr = verifyBarocadScript(pureSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pureVr.ok, true, pureVr.errors.join('; '));
+  assert.ok(pureVr.roundTripVolRelErr !== null && pureVr.roundTripVolRelErr <= 1e-12);
+  const expectedVol = (240 / 360) * Math.PI * (13.6 * 13.6 - 10.9 * 10.9) * 6.5;
+  assert.ok(
+    Math.abs((pureVr.totalVolumeMm3 ?? 0) - expectedVol) / expectedVol <= 1e-10,
+    `expected volume ${expectedVol}, got ${pureVr.totalVolumeMm3}`,
+  );
+});

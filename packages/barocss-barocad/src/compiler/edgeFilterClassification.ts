@@ -378,6 +378,9 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     Math.abs(p[1] - maxY) <= tol;
 
   const out: string[] = [];
+  let outerTrisByFace: Map<number, TriData[]> | null = null;
+  let outerSegsByEdge: Map<number, [Vec3, Vec3][]> | null = null;
+  let outerDihedralTol = 0;
   for (const e of edges) {
     const name = e.names?.[0];
     if (!name) continue;
@@ -418,6 +421,17 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
         } else {
           const pts = getCurvedPoints(e.index);
           match = pts.some(onOuterXY);
+        }
+      }
+      if (match && e.faces && e.faces.length >= 2) {
+        if (!outerTrisByFace || !outerSegsByEdge) {
+          const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+          outerDihedralTol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
+          outerTrisByFace = buildFaceTriangles(mesh);
+          outerSegsByEdge = collectEdgeSegments(mesh);
+        }
+        if (classifyEdgeDihedral(mesh, e, outerTrisByFace, outerSegsByEdge, outerDihedralTol) === 'smooth') {
+          match = false;
         }
       }
     }

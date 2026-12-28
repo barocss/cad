@@ -4,6 +4,7 @@ import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './compiler/edgeFilter
 import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
 import {
   tryDetectDomeLoop,
+  tryFormatArcCollar,
   tryDetectGearLoop,
   tryDetectInternalGearSketch,
   tryDetectRackPolygon,
@@ -449,6 +450,9 @@ export function decompileStudioDocToBarocad(
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
+
+      const arcCollarLine = tryFormatArcCollar(node, id, rot, at, suffix);
+      if (arcCollarLine) { lines.push(arcCollarLine); continue; }
 
       if (node.axis !== 'x') {
         const dome = tryDetectDomeLoop(skNode, params);

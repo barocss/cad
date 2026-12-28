@@ -741,13 +741,14 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       if (meeting.length) {
         // Only where their shared face turns outward (a convex corner of it): at a reflex corner the
         // tools would run on into the material beyond; for straight planar chamfers, clip both by their exact miter plane.
-        const tangent = sub(E1.x, E0.x), sides = intoFaces(e, uses, end.x, len(tangent) > 0 ? unit(tangent) : end.out);
+        const edgeDir = isStraightCurve(e.curve) ? (len(sub(E1.x, E0.x)) > 0 ? unit(sub(E1.x, E0.x)) : end.out) : (i === 0 ? end.out : neg(end.out));
+        const sides = intoFaces(e, uses, end.x, edgeDir);
         for (const o of meeting) {
           const shared = uses.findIndex(u => facesOf(o).includes(u.face.id)), oe = ends(o).find(x => x.v === end.v)!;
           if (dot(oe.out, sides[shared].w) < 1e-9) {
             const oUses = usesOf.get(o.id) ?? [];
             const planeOf = (ed: Brep['edges'][number], ul: Use[]) => {
-              const [a0, a1] = ends(ed), d = dir3(a1.x, a0.x), sd = intoFaces(ed, ul, end.x, d);
+              const [a0, a1] = ends(ed), d = isStraightCurve(ed.curve) ? dir3(a1.x, a0.x) : (a0.v === end.v ? a0.out : neg(a1.out)), sd = intoFaces(ed, ul, end.x, d);
               const [t0, t1] = chamferLegs(ul[0].face.name, ul[1].face.name, Math.acos(clamp(dot(sd[0].w, sd[1].w), -1, 1)), size, options.chamfer, ed.name ?? ed.id);
               const a = addScaled(end.x, sd[0].w, t0), raw = cross(sub(addScaled(end.x, sd[1].w, t1), a), d);
               if (len(raw) <= 1e-12) return null;
@@ -755,7 +756,9 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
               if (fv < 0) { n = neg(n); fv = -fv; }
               return { n, fv, convex: convexAt(sd) };
             };
-            const pe = kind === 'chamfer' && meeting.length === 1 && isStraightCurve(e.curve) && isStraightCurve(o.curve) && [...uses, ...oUses].every(u => u.geometry.kind === 'plane') ? planeOf(e, uses) : null;
+            const okChamferPair = (ul: Use[]) => ul.every(u => u.geometry.kind === 'plane')
+              || (ul.length === 2 && ul.some(u => u.geometry.kind === 'plane') && ul.some(u => u.geometry.kind === 'cylinder'));
+            const pe = kind === 'chamfer' && meeting.length === 1 && uses[shared].geometry.kind === 'plane' && okChamferPair(uses) && okChamferPair(oUses) ? planeOf(e, uses) : null;
             const po = pe ? planeOf(o, oUses) : null;
             const nM = po && pe!.convex === po.convex ? sub(scale(pe!.n, po.fv), scale(po.n, pe!.fv)) : null;
             if (nM && len(nM) > 1e-12) {

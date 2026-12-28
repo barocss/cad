@@ -4,9 +4,12 @@ import {
   assertAllowedKvKeys,
   axisPlane,
   buildStrutXAxis,
+  eulerXYZToMat3,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
+  mat3ToEulerXYZ,
+  mulMat3,
   parseAngleVec3,
   parseKvArgs,
   parseStrictBool,
@@ -20,6 +23,7 @@ import {
   buildSmoothSweepCurvePath,
 } from './pathAndSweepBuilders.js';
 import {
+  VALID_ARC_COLLAR_KEYS,
   VALID_DOME_KEYS,
   VALID_PIPE_KEYS,
   VALID_STRUT_KEYS,
@@ -487,6 +491,66 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       parseAngleVec3(kv.rot, env, [0, 0, 0], 'dome rot'),
       resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'dome at', scope),
     );
+    const look = ctx.resolveAppearance(kv, scope);
+    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
+    return true;
+  }
+
+  const arcCollarMatch = text.match(/^arc_collar\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+  if (arcCollarMatch) {
+    const [, id, rest] = arcCollarMatch;
+    assertUniqueBodyId(localBodies, id);
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, VALID_ARC_COLLAR_KEYS, 'arc_collar');
+    if (kv.r_in === undefined) throw new Error('arc_collar requires r_in=<mm>');
+    if (kv.r_out === undefined) throw new Error('arc_collar requires r_out=<mm>');
+    const hRaw = kv.h ?? kv.height;
+    if (hRaw === undefined) throw new Error('arc_collar requires h=<mm>');
+    if (kv.span === undefined) throw new Error('arc_collar requires span=<deg> in (0, 360)');
+    const rIn = evalLengthExpr(kv.r_in, env, 'arc_collar r_in');
+    const rOut = evalLengthExpr(kv.r_out, env, 'arc_collar r_out');
+    const h = evalLengthExpr(hRaw, env, 'arc_collar h');
+    const span = evalAngleExpr(kv.span, env, 'arc_collar span');
+    const start = kv.start !== undefined ? evalAngleExpr(kv.start, env, 'arc_collar start') : 0;
+    if (!Number.isFinite(rIn) || rIn <= 0) {
+      throw new Error(`arc_collar r_in must be > 0 mm (got ${kv.r_in})`);
+    }
+    if (!Number.isFinite(rOut) || rOut <= rIn) {
+      throw new Error(`arc_collar r_out (${rOut} mm) must be strictly greater than r_in (${rIn} mm)`);
+    }
+    if (!Number.isFinite(h) || h <= 0) {
+      throw new Error(`arc_collar h must be > 0 mm (got ${hRaw})`);
+    }
+    if (!Number.isFinite(span) || span <= 0 || span >= 360) {
+      throw new Error(`arc_collar span must be strictly in (0, 360) degrees (got ${kv.span})`);
+    }
+    if (!Number.isFinite(start)) {
+      throw new Error(`arc_collar start must be finite degrees (got ${kv.start})`);
+    }
+    const axis = parsePrincipalAxisOpt(kv.axis, 'arc_collar');
+    const userRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'arc_collar rot');
+    const userAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'arc_collar at', scope);
+    const axisRot: [number, number, number] = axis === 'x' ? [0, 90, 0] : axis === 'y' ? [-90, 0, 0] : [0, 0, 0];
+    const baseMat = mulMat3(eulerXYZToMat3(axisRot), eulerXYZToMat3([0, 0, start]));
+    const totalRot = mat3ToEulerXYZ(mulMat3(eulerXYZToMat3(userRot), baseMat));
+    const skIdx = ctx.pushNode({
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [rIn, -h / 2],
+      max: [rOut, h / 2],
+      plane: revolvePlaneForAxis('z'),
+    });
+    const revIdx = ctx.pushNode({
+      kind: 'revolve',
+      sketch: skIdx,
+      axis: 'y',
+      angle: span,
+      made: {
+        command: 'arc-collar',
+        values: { rIn, rOut, h, span, start, axis },
+      },
+    });
+    const finalIdx = ctx.applyTransforms(revIdx, totalRot, userAt);
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
     return true;

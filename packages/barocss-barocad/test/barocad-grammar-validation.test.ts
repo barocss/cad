@@ -2814,3 +2814,27 @@ test('Phase 3-C persistent edge/face TNP survival and broken-reference diagnosti
   assert.equal(hyphenWarn.brokenRef?.missingRef, 'n1.tpo');
   assert.equal(hyphenWarn.remediation?.suggestedReference, 'n1.top');
 });
+
+test('arc_collar rejects missing, non-finite, out-of-range, invalid-axis, and unknown parameters (#5768)', () => {
+  const badScripts = [
+    ['arc_collar c r_out=12 h=5 span=180', /r_in/i],
+    ['arc_collar c r_in=8 h=5 span=180', /r_out/i],
+    ['arc_collar c r_in=8 r_out=12 span=180', /h/i],
+    ['arc_collar c r_in=8 r_out=12 h=5', /span/i],
+    ['arc_collar c r_in=0 r_out=12 h=5 span=180', /r_in/i],
+    ['arc_collar c r_in=-2 r_out=12 h=5 span=180', /r_in/i],
+    ['arc_collar c r_in=12 r_out=12 h=5 span=180', /strictly greater/i],
+    ['arc_collar c r_in=14 r_out=12 h=5 span=180', /strictly greater/i],
+    ['arc_collar c r_in=8 r_out=12 h=0 span=180', /h must be > 0/i],
+    ['arc_collar c r_in=8 r_out=12 h=5 span=0', /span/i],
+    ['arc_collar c r_in=8 r_out=12 h=5 span=360', /span/i],
+    ['arc_collar c r_in=8 r_out=12 h=5 span=180 axis=w', /axis/i],
+    ['arc_collar c r_in=8 r_out=12 h=5 span=180 bogus=1', /unknown|bogus|unsupported/i],
+    ['arc_collar c r_in=8 r_out=12 h=5 span=180 start=NaN', /start|finite|NaN/i],
+  ] as const;
+  for (const [script, pattern] of badScripts) {
+    const res = compileBarocad(script);
+    assert.equal(res.ok, false, `expected failure for: ${script}`);
+    if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
+  }
+});
