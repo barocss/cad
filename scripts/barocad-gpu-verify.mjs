@@ -639,7 +639,8 @@ export async function verifyAndRenderBarocad(options) {
   let totalInterferenceVolumeMm3 = Number(clearance.totalInterferenceVolumeMm3.toFixed(6));
   let minClearanceMm = clearance.minClearanceMm === null ? null : Number(clearance.minClearanceMm.toFixed(6));
   if (interferenceCount > 0) {
-    warnings.push(`Assembly clearance detected ${interferenceCount} overlapping pair(s), total interference ${totalInterferenceVolumeMm3} mm^3.`);
+    const topPairs = [...clearance.overlappingPairs].sort((a, b) => b.interferenceVolumeMm3 - a.interferenceVolumeMm3).slice(0, 5).map((p) => `${p.bodyA} <-> ${p.bodyB} (${p.interferenceVolumeMm3.toFixed(2)} mm^3)`).join(', ');
+    warnings.push(`Assembly clearance detected ${interferenceCount} overlapping pair(s), total interference ${totalInterferenceVolumeMm3} mm^3: ${topPairs}.`);
   }
   for (const ov of (clearance.coplanarOverlaps ?? [])) {
     warnings.push(`Coplanar overlap (z-fighting) between "${ov.bodyA}" and "${ov.bodyB}" on plane ${ov.plane.axis}=${Number(ov.plane.offset.toFixed(3))} (${ov.areaMm2.toFixed(2)} mm^2).`);

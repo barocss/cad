@@ -3122,3 +3122,32 @@ test('scale_ticks rejects unknown target, invalid count/major_every/face/h/width
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('BAROCAD_SYSTEM_PROMPT documents single-line arrays, bellows span, multi-body part note, and actionable diagnostics', () => {
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('no multi-line arrays'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('`bellows` spans 0..length along axis'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('remain separate bodies unless `union`ed'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+
+  const intDiag = classifyBarocadWarning(
+    'Assembly clearance detected 2 overlapping pair(s), total interference 15.5 mm^3: hub <-> shaft (10.25 mm^3), cap <-> bolt (5.25 mm^3).',
+  );
+  assert.equal(intDiag.kind, 'interference_detected');
+  assert.equal(intDiag.severity, 'warning');
+  assert.match(intDiag.message, /hub <-> shaft \(10\.25 mm\^3\)/);
+  assert.match(intDiag.remediation?.hint ?? '', /hub <-> shaft \(10\.25 mm\^3\)/);
+  assert.match(intDiag.remediation?.hint ?? '', /cap <-> bolt \(5\.25 mm\^3\)/);
+
+  const legacyIntDiag = classifyBarocadWarning('Assembly clearance detected 1 overlapping pair(s), total interference 2.0 mm^3.');
+  assert.equal(legacyIntDiag.kind, 'interference_detected');
+  assert.match(legacyIntDiag.remediation?.hint ?? '', /Separate overlapping parts/);
+
+  const arrErr = classifyBarocadError('Line 12: Unterminated polygon array in "polygon [["');
+  assert.equal(arrErr.kind, 'syntax_error');
+  assert.match(arrErr.remediation?.hint ?? '', /keep arrays on a single line/i);
+
+  const unrecArrErr = classifyBarocadError('Line 13: Unrecognized statement "[[0, 0],"');
+  assert.equal(unrecArrErr.kind, 'syntax_error');
+  assert.match(unrecArrErr.remediation?.hint ?? '', /keep arrays on a single line/i);
+});

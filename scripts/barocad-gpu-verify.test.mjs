@@ -970,6 +970,8 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
       assert.ok(overlapDiag, `expected interference_detected diagnostic, got ${JSON.stringify(overlapReport.diagnostics)}`);
       assert.equal(overlapDiag.severity, 'warning');
       assert.equal(overlapDiag.remediation?.action, 'adjust_value');
+      assert.match(overlapDiag.message, /\ba <-> b \(/);
+      assert.match(overlapDiag.remediation?.hint ?? '', /\ba <-> b \(/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
