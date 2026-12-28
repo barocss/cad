@@ -402,11 +402,11 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     preparedFrames.push({ index, t, params, compiled, bodies, byName, errors: [] });
   }
 
-  const isLargeAssembly = preparedFrames.some((pf) => pf.bodies.length > 80);
+  const isLargeAssembly = preparedFrames.some((pf) => pf.bodies.length > 400);
   const skipClearance = Boolean(options?.skipClearance || isLargeAssembly);
   if (skipClearance && preparedFrames.some((pf) => pf.bodies.length >= 2)) {
     const maxBodies = Math.max(...preparedFrames.map((pf) => pf.bodies.length));
-    const reason = options?.skipClearance ? '--skip-clearance' : `${maxBodies} bodies > 80`;
+    const reason = options?.skipClearance ? '--skip-clearance' : `${maxBodies} bodies > 400`;
     warnings.push(`Motion pairwise assembly clearance skipped (${reason}).`);
   }
   // On non-skipped frames we still compute rigid constant ignore pairs (helper retained cleanly).
