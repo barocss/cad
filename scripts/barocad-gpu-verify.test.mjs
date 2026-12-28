@@ -13,9 +13,12 @@ import {
   materialFinishOption,
   parseCliArgs,
   parseRenderStyle,
+  parseViewSpecs,
+  parseViewsJson,
   resolveStudioStyle,
   resolveWorkspaceSourceSpec,
 } from './barocad-gpu-verify.mjs';
+import { dirFromAzEl, orthonormalizeUp } from './barocad-gpu-view-specs.mjs';
 import {
   detectMotionSweepParams,
   evaluateMotionFrames,
@@ -1384,6 +1387,145 @@ box bar size=[30, 8, 6] at=[0, 0, 3] rot=[0, 0, rot_angle]
       assert.equal(flushReport.ok, true);
       assert.equal(flushReport.coplanarOverlaps, undefined);
       assert.equal((flushReport.diagnostics ?? []).filter((d) => d.kind === 'coplanar_overlap').length, 0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('parses custom inline --views specs, az/el math, orthonormalized up, and preset inheritance', () => {
+    const close = (a, b, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol, `expected ${a} ≈ ${b} (tol=${tol})`);
+    const closeVec = (a, b, tol = 1e-9) => {
+      assert.equal(a.length, 3);
+      for (let i = 0; i < 3; i++) close(a[i], b[i], tol);
+    };
+
+    closeVec(dirFromAzEl(0, 0), [1, 0, 0]);
+    closeVec(dirFromAzEl(90, 0), [0, 1, 0]);
+    closeVec(dirFromAzEl(-90, 0), [0, -1, 0]);
+    closeVec(dirFromAzEl(0, 90), [0, 0, 1]);
+    closeVec(dirFromAzEl(0, -90), [0, 0, -1]);
+    const azRad = (-35 * Math.PI) / 180;
+    const elRad = (22 * Math.PI) / 180;
+    closeVec(dirFromAzEl(-35, 22), [Math.cos(elRad) * Math.cos(azRad), Math.cos(elRad) * Math.sin(azRad), Math.sin(elRad)]);
+
+    const orthoUp = orthonormalizeUp([0, 1, 1], [0, 0, 1], 'test');
+    closeVec(orthoUp, [0, 1, 0]);
+
+    const raw = 'hero:az=-35:el=22:persp,front:az=90:el=0:ortho,side:dir=0,-1,0:ortho:up=0,0,1,top:az=0:el=90:up=0,1,0:ortho,detail:dir=1,1,0.4:persp:fov=32:fill=0.88';
+    const parsed = parseViewSpecs(raw);
+    assert.deepEqual(parsed.views, ['hero', 'front', 'side', 'top', 'detail']);
+    assert.equal(parsed.viewSpecs.hero.projection, 'perspective');
+    closeVec(parsed.viewSpecs.hero.dir, dirFromAzEl(-35, 22));
+    assert.equal(parsed.viewSpecs.front.projection, 'orthographic');
+    closeVec(parsed.viewSpecs.front.dir, [0, 1, 0]);
+    closeVec(parsed.viewSpecs.side.dir, [0, -1, 0]);
+    closeVec(parsed.viewSpecs.side.up, [0, 0, 1]);
+    closeVec(parsed.viewSpecs.top.dir, [0, 0, 1]);
+    closeVec(parsed.viewSpecs.top.up, [0, 1, 0]);
+    assert.equal(parsed.viewSpecs.detail.fovY, 32);
+    assert.equal(parsed.viewSpecs.detail.fill, 0.88);
+    assert.equal(parsed.viewSpecs.detail.projection, 'perspective');
+
+    const slashAndBracket = parseViewSpecs('a:dir=1/-1/0.6:persp,b:dir=[1,-1,0.6]:persp,iso:az=-35:el=22');
+    assert.deepEqual(slashAndBracket.views, ['a', 'b', 'iso']);
+    closeVec(slashAndBracket.viewSpecs.a.dir, slashAndBracket.viewSpecs.b.dir);
+    assert.equal(slashAndBracket.viewSpecs.iso.projection, 'perspective');
+    assert.equal(slashAndBracket.viewSpecs.iso.fovY, 32);
+
+    // Preset zenith without explicit up still produces a safe unit perpendicular up.
+    const zenith = parseViewSpecs('zenith:az=45:el=90:ortho').viewSpecs.zenith;
+    closeVec(zenith.dir, [0, 0, 1]);
+    close(zenith.up[0] * zenith.dir[0] + zenith.up[1] * zenith.dir[1] + zenith.up[2] * zenith.dir[2], 0);
+    close(Math.hypot(...zenith.up), 1);
+
+    // CLI supports --motion-view referencing a custom inline view declared later in argv.
+    const cli = parseCliArgs(['part.barocad', '--motion', '--motion-view', 'hero', '--views', 'hero:az=-35:el=22:persp']);
+    assert.equal(cli.motionView, 'hero');
+    assert.equal(cli.viewSpecs.hero.projection, 'perspective');
+  });
+
+  it('rejects invalid view specs, collinear up, out-of-range numbers, and path-traversal names', () => {
+    assert.throws(() => parseViewSpecs('../evil:az=0:el=0'), /Invalid view name/);
+    assert.throws(() => parseViewSpecs('a/b:az=0:el=0'), /Invalid view name/);
+    assert.throws(() => parseViewSpecs('a\\b:az=0:el=0'), /Invalid view name/);
+    assert.throws(() => parseViewSpecs('.hidden:az=0:el=0'), /Invalid view name/);
+    assert.throws(() => parseViewSpecs('foo..bar:az=0:el=0'), /Invalid view name/);
+    assert.throws(() => parseViewSpecs('bad:dir=0/0/0'), /non-zero/);
+    assert.throws(() => parseViewSpecs('bad:dir=0,0,1:up=0,0,2'), /collinear/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:az=10'), /cannot combine dir with az\/el/);
+    assert.throws(() => parseViewSpecs('bad:az=0:el=95'), /elevation/);
+    assert.throws(() => parseViewSpecs('bad:az=NaN:el=0'), /finite number/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:fov=1'), /fov/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:fov=121'), /fov/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:fill=0.05'), /fill/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:fill=1.2'), /fill/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:bogus=1'), /Unknown view option/);
+    assert.throws(() => parseViewsJson('[]'), /non-empty JSON array/);
+    assert.throws(() => parseViewsJson('[{"name":"a","dir":[1,0,0],"extra":1}]'), /Unknown key/);
+    assert.throws(() => parseViewsJson('[{"name":"a","dir":[1,0,0],"fov":30,"fovY":30}]'), /both "fov" and "fovY"/);
+    assert.throws(() => parseViewsJson('[{"name":"a","dir":[1,0,0]},{"name":"a","dir":[0,1,0]}]'), /Duplicate view name/);
+    assert.throws(() => parseViewsJson('[{"name":"../pwn","dir":[1,0,0]}]'), /Invalid view name/);
+    assert.throws(() => parseViewsJson('/nonexistent/views.json'), /not found/);
+    assert.throws(() => parseCliArgs(['part.barocad', '--views', 'iso', '--views-json', '[{"name":"a","dir":[1,0,0]}]']), /Cannot combine/);
+    assert.throws(() => parseCliArgs(['part.barocad', '--motion-view', 'nonexistent']), /Unknown --motion-view/);
+  });
+
+  it('renders custom inline views and --views-json rigs end-to-end with distinct <name>.png outputs', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-custom-views-'));
+    try {
+      const inputPath = join(tmp, 'fixture.barocad');
+      writeFileSync(inputPath, SIMPLE_MODEL, 'utf8');
+
+      // 1. Inline custom specs via --views
+      const outInline = join(tmp, 'out-inline');
+      const inlineReport = JSON.parse(execFileSync(
+        process.execPath,
+        [
+          SCRIPT_PATH, inputPath,
+          '--out', outInline,
+          '--views', 'hero_cam:az=-35:el=22:persp:fov=36:fill=0.86,zenith:az=0:el=90:up=0,1,0:ortho',
+          '--size', '256x192', '--backend', 'cpu', '--cpu-mode', 'studio', '--json',
+        ],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(inlineReport.ok, true, JSON.stringify(inlineReport.errors));
+      assert.deepEqual(inlineReport.views.map((v) => v.name), ['hero_cam', 'zenith']);
+      assert.equal(inlineReport.views[0].projection, 'perspective');
+      assert.equal(inlineReport.views[0].fovY, 36);
+      assert.equal(inlineReport.views[0].fill, 0.86);
+      assert.equal(inlineReport.views[1].projection, 'orthographic');
+      assert.ok(existsSync(join(outInline, 'hero_cam.png')));
+      assert.ok(existsSync(join(outInline, 'zenith.png')));
+      assert.ok(inlineReport.contactSheetPath && existsSync(inlineReport.contactSheetPath));
+      for (const v of inlineReport.views) {
+        assert.ok(v.nonBackgroundRatio > 0.05, `blank custom view ${v.name}`);
+      }
+      const heroPx = decodePngToRgba(readFileSync(join(outInline, 'hero_cam.png'))).rgba;
+      const zenithPx = decodePngToRgba(readFileSync(join(outInline, 'zenith.png'))).rgba;
+      let diffPx = 0;
+      for (let i = 0; i < heroPx.length; i += 4) {
+        if (Math.abs(heroPx[i] - zenithPx[i]) + Math.abs(heroPx[i + 1] - zenithPx[i + 1]) + Math.abs(heroPx[i + 2] - zenithPx[i + 2]) > 20) diffPx++;
+      }
+      assert.ok(diffPx > 500, `expected hero_cam and zenith renders to differ meaningfully, diffPx=${diffPx}`);
+
+      // 2. --views-json file input
+      const rigPath = join(tmp, 'rig.json');
+      writeFileSync(rigPath, JSON.stringify([
+        { name: 'concept_34', label: 'CONCEPT 3/4', dir: [1, -1.2, 0.55], projection: 'perspective', fovY: 34, fill: 0.82 },
+        { name: 'concept_side', dir: [0, -1, 0], up: [0, 0, 1], projection: 'orthographic' },
+      ]), 'utf8');
+      const outJson = join(tmp, 'out-json');
+      const jsonReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--out', outJson, '--views-json', rigPath, '--size', '256x192', '--backend', 'cpu', '--cpu-mode', 'studio', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(jsonReport.ok, true, JSON.stringify(jsonReport.errors));
+      assert.deepEqual(jsonReport.views.map((v) => v.name), ['concept_34', 'concept_side']);
+      assert.ok(existsSync(join(outJson, 'concept_34.png')));
+      assert.ok(existsSync(join(outJson, 'concept_side.png')));
+      assert.equal(jsonReport.views[0].fovY, 34);
+      assert.equal(jsonReport.views[0].fill, 0.82);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

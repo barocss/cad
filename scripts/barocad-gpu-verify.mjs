@@ -64,6 +64,9 @@ import {
   loadWorkspaceSourceMap,
   materialFinishOption,
   parseCliArgs,
+  parseViewSpecs,
+  parseViewsJson,
+  resolveViewsAndSpecs,
   resolveWorkspaceSourceSpec,
 } from './barocad-gpu-verify-helpers.mjs';
 
@@ -74,6 +77,7 @@ export {
   DEFAULT_SIZE,
   DEFAULT_VIEWS,
   MIN_NON_BACKGROUND_RATIO,
+  VIEW_SPECS,
   buildScenePayload,
   computeNonBackgroundRatio,
   hexToRgb,
@@ -81,7 +85,10 @@ export {
   materialFinishOption,
   parseCliArgs,
   parseRenderStyle,
+  parseViewSpecs,
+  parseViewsJson,
   resolveStudioStyle,
+  resolveViewsAndSpecs,
   resolveWorkspaceSourceSpec,
 };
 export const decodePngToRgba = (pngBytes) => decodePngBytesToRgba(pngBytes, inflateSync);
@@ -370,7 +377,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         const unitDir = [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len];
         viewer.camera.projection = view.projection;
         viewer.camera.fovY = view.fovY;
-        const fill = view.projection === 'perspective' ? 0.84 : 0.78;
+        const fill = typeof view.fill === 'number' ? view.fill : (view.projection === 'perspective' ? 0.84 : 0.78);
         fitBoxToCamera(viewer.camera, bounds, unitDir, view.up, aspect, fill);
 
         let img;
@@ -407,12 +414,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         }
         const ratio = nonBg / Math.max(1, totalPx);
         const dataUrl = scratch.toDataURL('image/png');
-        viewOutputs.push({
-          name: view.name,
-          label: view.label,
-          dataUrl,
-          nonBackgroundRatio: ratio,
-        });
+        viewOutputs.push({ name: view.name, label: view.label, dataUrl, nonBackgroundRatio: ratio, projection: view.projection, dir: unitDir, up: view.up, fovY: view.fovY, ...(typeof view.fill === 'number' ? { fill: view.fill } : {}) });
       }
 
       if (opts.mask) {
@@ -423,7 +425,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         for (let vi = 0; vi < opts.views.length; vi++) {
           const view = opts.views[vi], len = Math.hypot(view.dir[0], view.dir[1], view.dir[2]) || 1;
           viewer.camera.projection = view.projection; viewer.camera.fovY = view.fovY;
-          fitBoxToCamera(viewer.camera, bounds, [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len], view.up, aspect, view.projection === 'perspective' ? 0.84 : 0.78);
+          fitBoxToCamera(viewer.camera, bounds, [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len], view.up, aspect, typeof view.fill === 'number' ? view.fill : (view.projection === 'perspective' ? 0.84 : 0.78));
           for (let f = 0; f < 2; f++) { viewer.render(); await new Promise((r) => requestAnimationFrame(r)); }
           viewer.render(); sctx.clearRect(0, 0, opts.width, opts.height); sctx.drawImage(canvas, 0, 0, opts.width, opts.height);
           const id = sctx.getImageData(0, 0, opts.width, opts.height), d = id.data;
@@ -457,10 +459,11 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         cctx.strokeStyle = studio.isBright ? 'rgba(15, 23, 42, 0.16)' : 'rgba(148, 163, 184, 0.25)';
         cctx.lineWidth = 2;
         cctx.strokeRect(ox + 1, oy + 1, opts.width - 2, opts.height - 2);
-        cctx.fillStyle = studio.isBright ? 'rgba(15, 23, 42, 0.78)' : 'rgba(15, 23, 42, 0.76)';
-        cctx.fillRect(ox + 14, oy + 14, 90, 26);
-        cctx.fillStyle = '#f8fafc';
         cctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const pillW = Math.max(72, Math.ceil(cctx.measureText(vo.label).width) + 24);
+        cctx.fillStyle = studio.isBright ? 'rgba(15, 23, 42, 0.78)' : 'rgba(15, 23, 42, 0.76)';
+        cctx.fillRect(ox + 14, oy + 14, pillW, 26);
+        cctx.fillStyle = '#f8fafc';
         cctx.fillText(vo.label, ox + 26, oy + 32);
       }
       const contactSheetDataUrl = sheet.toDataURL('image/png');
@@ -473,7 +476,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       mask: Boolean(renderOpts.mask),
       pathTrace: Boolean(renderOpts.pathTrace),
       ptSamples: renderOpts.ptSamples ?? 32,
-      views: views.map((name) => ({ name, ...VIEW_SPECS[name] })),
+      views: views.map((name) => ({ name, ...(renderOpts.viewSpecs ?? VIEW_SPECS)[name] })),
     });
 
     if (consoleErrors.length > 0) {
@@ -489,7 +492,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         maskPath = join(outDir, `${vo.name}-mask.png`);
         writeFileSync(maskPath, Buffer.from(vo.maskDataUrl.slice(vo.maskDataUrl.indexOf(',') + 1), 'base64'));
       }
-      viewReports.push({ name: vo.name, path: outPath, ...(maskPath ? { maskPath } : {}), width, height, nonBackgroundRatio: Number(vo.nonBackgroundRatio.toFixed(6)) });
+      viewReports.push({ name: vo.name, path: outPath, ...(maskPath ? { maskPath } : {}), width, height, nonBackgroundRatio: Number(vo.nonBackgroundRatio.toFixed(6)), projection: vo.projection, dir: vo.dir, up: vo.up, fovY: vo.fovY, ...(vo.fill !== undefined ? { fill: vo.fill } : {}) });
     }
     const contactSheetPath = join(outDir, 'contact-sheet.png');
     const sheetB64 = rendered.contactSheetDataUrl.slice(rendered.contactSheetDataUrl.indexOf(',') + 1);
@@ -509,16 +512,10 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
   }
 }
 
-async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask) {
+async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask, viewSpecs = VIEW_SPECS) {
   return renderWithCpuMode({
     core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask,
-    deps: {
-      viewSpecs: VIEW_SPECS,
-      defaultPalette: DEFAULT_PALETTE,
-      hexToRgb,
-      decodePngToRgba,
-      computeNonBackgroundRatio,
-    },
+    deps: { viewSpecs, defaultPalette: DEFAULT_PALETTE, hexToRgb, decodePngToRgba, computeNonBackgroundRatio },
   });
 }
 
@@ -527,6 +524,7 @@ export async function verifyAndRenderBarocad(options) {
   if (!existsSync(absInput) || !statSync(absInput).isFile()) {
     throw new Error(`Input file not found: ${absInput}`);
   }
+  const { views: viewNames, viewSpecs: activeViewSpecs } = resolveViewsAndSpecs(options);
   const stem = basename(absInput, extname(absInput)) || 'model';
   const outDir = resolve(options.out || join(tmpdir(), `barocad-gpu-verify-${stem}`));
   mkdirSync(outDir, { recursive: true });
@@ -682,28 +680,17 @@ export async function verifyAndRenderBarocad(options) {
         }
       }
     } else if (options.backend === 'cpu') {
-      renderResult = await renderWithCpuFallback(
-        core, compiled, bodies, options.views, options.width, options.height, outDir,
-        'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask),
-      );
+      renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, 'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs);
     } else {
       const scenePayload = buildScenePayload(compiled, bodies, renderStyle, options.bg);
       try {
-        renderResult = await renderWithWebGpu(scenePayload, options.views, options.width, options.height, outDir, {
-          mask: Boolean(options.mask),
-          pathTrace: Boolean(options.pathTrace),
-          ptSamples: options.ptSamples,
-          aoStrength: options.aoStrength,
+        renderResult = await renderWithWebGpu(scenePayload, viewNames, options.width, options.height, outDir, {
+          mask: Boolean(options.mask), pathTrace: Boolean(options.pathTrace), ptSamples: options.ptSamples, aoStrength: options.aoStrength, viewSpecs: activeViewSpecs,
         });
       } catch (err) {
-        if (err instanceof ExplicitOverrideError || options.backend === 'webgpu' || options.pathTrace) {
-          throw err;
-        }
+        if (err instanceof ExplicitOverrideError || options.backend === 'webgpu' || options.pathTrace) throw err;
         const reason = err instanceof Error ? err.message : String(err);
-        renderResult = await renderWithCpuFallback(
-          core, compiled, bodies, options.views, options.width, options.height, outDir,
-          reason, cpuMode, options.cpuTheme, Boolean(options.mask),
-        );
+        renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, reason, cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs);
       }
     }
     if (renderResult) {
@@ -742,7 +729,7 @@ export async function verifyAndRenderBarocad(options) {
         cpuTheme: options.cpuTheme,
         decodePngToRgba,
         computeNonBackgroundRatio,
-        viewSpecs: VIEW_SPECS,
+        viewSpecs: activeViewSpecs,
         isExplicitOverrideError: (err) => err instanceof ExplicitOverrideError,
       },
     });
