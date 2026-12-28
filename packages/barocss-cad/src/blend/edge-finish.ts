@@ -824,10 +824,20 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const run = (convex ? reach : reach.map((_, i) => sharedCorner[i] || blocked[i] || miterClip[i] ? 1 : 0)).map((x, i) => clipAt[i] ? ends1[i] : x);
     const trim = trims.get(e.id), runs = trim ? run.map((r, i) => trim[i] ? 0 : r) : run;
     const cliffPlan = cliffPlans.get(e.id);
+    const ec = pair === 'coaxial' && kind === 'chamfer' ? circleOf(curve) : null;
+    const otherRim = ec ? [...chain.values()].find(o => { const oc = o.id !== e.id ? circleOf(o.curve) : null; return !!oc && dist(oc.c, ec.c) > 1e3 * tol; }) : undefined;
+    let otherConeLeg = 0;
+    if (otherRim) {
+      const oUses = usesOf.get(otherRim.id) ?? [], oCone = oUses.findIndex(u => u.geometry.kind === 'revolution');
+      if (oCone >= 0) {
+        const [oE0] = ends(otherRim), oSd = intoFaces(otherRim, oUses, oE0.x, oE0.out);
+        otherConeLeg = chamferLegs(oUses[0].face.name, oUses[1].face.name, Math.acos(clamp(dot(oSd[0].w, oSd[1].w), -1, 1)), size, options.chamfer, otherRim.name ?? otherRim.id)[oCone];
+      }
+    }
     const buildTool = (rVec: number[]) => pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, rVec, size, kind, id, trim, options.chamfer, cliffPlan)
       : pair === 'translational' ? translationalTool(body, e, uses, E0.x, E1.x, rVec, size, kind, id, scaleMM, options.chamfer)
       : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, options.chamfer, allowCliff, geom)
-      : coaxialTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, closedCircle.has(e.id), options.chamfer);
+      : coaxialTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, closedCircle.has(e.id), options.chamfer, otherConeLeg);
     let tool = buildTool(runs);
     // Unclipped concave tools running into an exterior cylinder wall must stop at the vertex when their
     // protruding end overhangs the cylinder flank or punches past the far wall (avoids phantom fins).
