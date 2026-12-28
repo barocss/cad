@@ -253,7 +253,7 @@ fn finishLook(kind: u32) -> vec3f {
     case 1u: { return vec3f(0.35, 0.10, 0.0); }
     case 2u: { return vec3f(0.9, 0.22, 0.0); }
     case 3u: { return vec3f(0.3, 0.02, 0.45); }
-    case 4u: { return vec3f(0.18, 0.02, 0.6); }
+    case 4u: { return vec3f(0.18, 0.02, 0.82); }
     case 5u: { return vec3f(0.08, 0.04, 0.75); }
     case 6u: { return vec3f(1.15, 0.08, 0.0); }
     case 7u: { return vec3f(0.3, 0.25, 0.0); }
@@ -327,7 +327,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     return layer;
   }
   if (kind == 4u) {
-    layer.albedoScale = mix(1.0, mix(0.96, 1.04, h0), fade * k);
+    layer.albedoScale = mix(1.0, mix(0.93, 1.06, h0), fade * k);
   } else if (kind == 9u) {
     let brFade = band(4.0, fp);
     layer.albedoScale = mix(1.0, mix(0.97, 1.03, h0), brFade * k);

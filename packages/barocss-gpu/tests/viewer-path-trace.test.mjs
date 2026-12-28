@@ -208,6 +208,9 @@ test('true HDR studioEnvironmentHdr, HDR CDF, rgba16float packing, and mm Beer-L
   assert.ok(fill[0] >= 2.0 && fill[0] > fill[2], `expected warm +Y/+X fill card >= 2.0 with R > B (fill=${fill})`);
   assert.ok(mid[0] > 0.015 && mid[0] <= 0.06, `expected dark negative fill 0.015..0.06 linear (mid=${mid[0]})`);
   assert.ok(strip[0] / mid[0] >= 120, `expected >= 120:1 HDR dynamic range (ratio=${strip[0] / mid[0]})`);
+  const darkTrough = at(142, -5), bounceAccent = at(162, -36), barrelFill = at(112, -16);
+  assert.ok(barrelFill[0] >= 1.9 && barrelFill[0] <= 2.3, `expected warm satin barrel fill near 2.05 (got ${barrelFill[0]})`);
+  assert.ok(bounceAccent[0] >= 7.0 && darkTrough[0] <= 2.0 && bounceAccent[0] > darkTrough[0] * 4, `expected directional +Y bounce contrast for turned butterfly (trough=${darkTrough[0]}, accent=${bounceAccent[0]})`);
 
   const half = encodeRgba16Float(new Float32Array([0, 0.02, 13.5, 1]));
   assert.equal(half.length, 4);
@@ -253,8 +256,9 @@ test('brushed_metal aligns grooves and tangent frame to finishAxis, and turned r
   // Zero finishAxis falls back cleanly to +Z without NaN.
   assert.ok(materialLayerWGSL.includes('let aLen2 = dot(object.finishAxis.xyz, object.finishAxis.xyz);'));
 
-  // turned (kind 4u) adds subtle concentric albedo modulation and guards radial=0 at flat cap centers.
-  assert.ok(materialLayerWGSL.includes('if (kind == 4u) {\n    layer.albedoScale = mix(1.0, mix(0.96, 1.04, h0), fade * k);'));
+  // turned (kind 4u) uses high diamond-turned anisotropy, concentric albedo modulation, and guards radial=0 at cap centers.
+  assert.ok(materialLayerWGSL.includes('case 4u: { return vec3f(0.18, 0.02, 0.82); }'));
+  assert.ok(materialLayerWGSL.includes('if (kind == 4u) {\n    layer.albedoScale = mix(1.0, mix(0.93, 1.06, h0), fade * k);'));
   assert.ok(materialLayerWGSL.includes('if (radLen2 > 1e-12) {'));
   assert.ok(materialLayerWGSL.includes('anisoScale = smoothstep(0.0, 0.25 * s, sqrt(radLen2));'));
   assert.ok(materialLayerWGSL.includes('if (anisoScale > 0.0 && dot(d, d) > 1e-12)'));

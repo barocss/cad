@@ -87,7 +87,11 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
       { azimuth: 14, elevation: 34, halfWidth: 18, halfHeight: 24, brightness: 5.6 },
       { azimuth: 126, elevation: 28, halfWidth: 18, halfHeight: 26, brightness: 5.8 },
       { azimuth: 62, elevation: 24, halfWidth: 17, halfHeight: 16, brightness: 2.6, tint: [1.04, 0.99, 0.92] },
-      { azimuth: 142, elevation: -16, halfWidth: 38, halfHeight: 20, brightness: 2.1, tint: [1.04, 0.99, 0.92] },
+      // Keep satin barrels warm via az=112 and leave a negative-fill trough beside the +Y mirror ray
+      // (az~142, el~-21) paired with an az=162 bright bounce accent so +Y diamond-turned caps carve a crisp
+      // 4-quadrant radial butterfly while holding brass L50~68 and satin barrels L50~48.
+      { azimuth: 112, elevation: -16, halfWidth: 18, halfHeight: 18, brightness: 2.05, tint: [1.04, 0.99, 0.92] },
+      { azimuth: 162, elevation: -36, halfWidth: 16, halfHeight: 13, brightness: 7.8, tint: [1.04, 0.99, 0.92] },
       { azimuth: -38, elevation: -16, halfWidth: 26, halfHeight: 16, brightness: 1.0, tint: [1.02, 0.99, 0.94] },
     ],
     sky: e => 0.025 + 0.045 * Math.max(0, e) / 90,
