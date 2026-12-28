@@ -1,11 +1,78 @@
-import type { ModelNode } from '@barocss/cad-model/doc';
+import { bodyKey, prefixDoc, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { dot3 } from '../compiler/parseHelpers.js';
+import { SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
+import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import type { SliceBody } from '../compiler/types.js';
 import { fmtNum, numDim } from './transformFolding.js';
 
 interface PlasticDecompileContext {
+  readonly doc: StudioDoc;
   readonly params: Readonly<Record<string, number>>;
   readonly bodyIdOfNode: Map<number, string>;
   readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
+}
+
+const PLASTIC_SEMANTIC_DIRS: readonly (readonly [string, readonly [number, number, number]])[] = [
+  ['top', SHEET_DIR_VECTORS.top],
+  ['floor', SHEET_DIR_VECTORS.top],
+  ['bottom', SHEET_DIR_VECTORS.bottom],
+  ['front', SHEET_DIR_VECTORS.front],
+  ['back', SHEET_DIR_VECTORS.back],
+  ['left', SHEET_DIR_VECTORS.left],
+  ['right', SHEET_DIR_VECTORS.right],
+];
+
+function faceCentroid(body: SliceBody, faceIdx: number): [number, number, number] {
+  const pos = body.mesh.positions;
+  const fids = body.mesh.faceOfVertex;
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let count = 0;
+  for (let v = 0; v < fids.length; v++) {
+    if (fids[v] !== faceIdx) continue;
+    sx += pos[v * 3];
+    sy += pos[v * 3 + 1];
+    sz += pos[v * 3 + 2];
+    count++;
+  }
+  return count === 0 ? [0, 0, 0] : [sx / count, sy / count, sz / count];
+}
+
+function formatPlasticFaceArg(
+  doc: StudioDoc,
+  parent: BodyRef,
+  rawFace: string,
+  preferExtreme: 'outer' | 'inner',
+): string {
+  try {
+    const subDoc = prefixDoc(doc, parent.node + 1);
+    const ev = evaluateBarocadDocCached(subDoc);
+    if (ev.ok) {
+      const targetKey = bodyKey(parent, subDoc.nodes);
+      const body = ev.bodies.find((b) => b.key === targetKey);
+      if (body) {
+        for (const [token, dirVec] of PLASTIC_SEMANTIC_DIRS) {
+          const effExtreme = token === 'floor' ? 'inner' : preferExtreme;
+          let bestName: string | undefined;
+          let bestProj = effExtreme === 'outer' ? -Infinity : Infinity;
+          for (let idx = 0; idx < body.mesh.faces.length; idx++) {
+            const f = body.mesh.faces[idx];
+            if (f.kind !== 'plane' || !f.name || !f.normal) continue;
+            if (dot3(f.normal, dirVec) < 0.99) continue;
+            const proj = dot3(faceCentroid(body, idx), dirVec);
+            if (bestName === undefined || (effExtreme === 'outer' ? proj > bestProj : proj < bestProj)) {
+              bestName = f.name;
+              bestProj = proj;
+            }
+          }
+          if (bestName === rawFace) return `face=${token}`;
+        }
+      }
+    }
+  } catch { /* Fall back to raw face ref. */ }
+  return `face=${JSON.stringify(rawFace)}`;
 }
 
 /**
@@ -18,7 +85,7 @@ export function tryDecompilePlasticNode(
   ctx: PlasticDecompileContext,
   lines: string[],
 ): boolean {
-  const { params, bodyIdOfNode, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;
+  const { doc, params, bodyIdOfNode, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;
 
   if (node.kind === 'rib') {
     const parentId = bodyIdOfNode.get(node.parent.node);
@@ -87,7 +154,7 @@ export function tryDecompilePlasticNode(
       `boss ${parentId} od=${fmtNum(numDim(node.outerDiameter, params, 8))}`,
       `h=${fmtNum(numDim(node.height, params, 10))}`,
       `at=[${fmtNum(cx)}, ${fmtNum(cy)}]`,
-      `face="${node.face}"`,
+      formatPlasticFaceArg(doc, node.parent, node.face, 'inner'),
     ];
     if (node.holeDiameter !== undefined) parts.push(`id=${fmtNum(numDim(node.holeDiameter, params, 0))}`);
     if (node.holeDepth !== undefined) parts.push(`hole_depth=${fmtNum(numDim(node.holeDepth, params, 0))}`);
@@ -115,7 +182,7 @@ export function tryDecompilePlasticNode(
       parts.push(`clearance=${fmtNum(numDim(node.clearance, params, 0))}`);
     }
     if (node.side) parts.push(`side=${node.side}`);
-    parts.push(`face="${node.face}"`);
+    parts.push(formatPlasticFaceArg(doc, node.parent, node.face, 'outer'));
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
@@ -139,7 +206,7 @@ export function tryDecompilePlasticNode(
     if (node.direction !== undefined && Math.abs(node.direction) > 1e-4) parts.push(`dir=${fmtNum(node.direction)}`);
     if (node.entryAngle !== undefined) parts.push(`entry=${fmtNum(node.entryAngle)}`);
     if (node.retentionAngle !== undefined) parts.push(`retention=${fmtNum(node.retentionAngle)}`);
-    parts.push(`face="${node.face}"`);
+    parts.push(formatPlasticFaceArg(doc, node.parent, node.face, 'outer'));
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
@@ -165,7 +232,7 @@ export function tryDecompilePlasticNode(
     if (node.angle !== undefined && Math.abs(node.angle) > 1e-4) parts.push(`angle=${fmtNum(node.angle)}`);
     if (node.spokeCount !== undefined) parts.push(`count=${node.spokeCount}`);
     parts.push(`at=[${fmtNum(cx)}, ${fmtNum(cy)}]`);
-    parts.push(`face="${node.face}"`);
+    parts.push(formatPlasticFaceArg(doc, node.parent, node.face, 'outer'));
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);

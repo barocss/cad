@@ -10244,3 +10244,101 @@ test('#5718: 600-body and 1000-body arrays plus fastener-heavy (>250 bodies, >25
     assert.ok(cFast.evalResult!.bodies.length >= 256, `expected >= 256 bodies, got ${cFast.evalResult!.bodies.length}`);
   }
 });
+
+test('multi-part and subassembly decompile normalizes plastic/sheet face refs and remaps persistent n<k>.<face> safely', () => {
+  // 1. Exact #5717 10-line reproducer (dummy + tbox_shell fillet + shell + vent inside subassembly)
+  const repro5717 = `
+part dummy:
+  box d size=[10, 10, 10] at=[0, 0, 5]
+
+part tbox_shell:
+  box outer size=[76, 68, 36] at=[0, 0, 18]
+  fillet outer r=2.0 edges=vertical
+  shell outer t=2.5 open=bottom
+  vent outer pattern=slots w=34 h=22 count=4 at=[0, 0, 36] face=top
+
+subassembly tbox_sub:
+  place tbox_shell as shell at=[0, 0, 0]
+
+place tbox_sub as tbox at=[100, 0, 100]
+`.trim();
+  const cRepro = compileBarocad(repro5717);
+  assert.equal(cRepro.ok, true, cRepro.ok ? '' : cRepro.errors.join('; '));
+  if (cRepro.ok) {
+    const dec = decompileStudioDocToBarocad(cRepro.doc);
+    assert.match(dec, /\bvent\b.*\bface=top\b/, `expected semantic face=top in decompiled output:\n${dec}`);
+    assert.doesNotMatch(dec, /face="n\d+\.top"/, `unexpected raw n*.top face ref:\n${dec}`);
+  }
+  const vRepro = verifyBarocadScript(repro5717, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRepro.ok, true, vRepro.errors.join('; '));
+  assert.equal(vRepro.bodyCount, 2);
+  assert.ok((vRepro.roundTripVolRelErr ?? Infinity) <= 1e-6, `repro rtErr=${vRepro.roundTripVolRelErr}`);
+
+  // 2. Multi-part + subassembly combining vent (top), louver (sheet top), and boss (top + front side1) preceded by dummy
+  const multiSrc = `
+part dummy:
+  box d size=[12, 12, 12] at=[0, 0, 6]
+
+part vent_unit:
+  box outer size=[70, 60, 30] at=[0, 0, 15]
+  fillet outer r=2 edges=vertical
+  shell outer t=2.5 open=bottom
+  vent outer pattern=slots w=30 h=20 count=4 at=[0, 0, 30] face=top
+
+part louver_unit:
+  sketch p on xy:
+    rect w=80 h=50
+  sheet sh from p t=2 r=2
+  louver sh w=24 h=6 depth=3.5 at=[0, 0] face=top
+
+part boss_unit:
+  box blk size=[50, 40, 20] at=[0, 0, 10]
+  boss blk od=10 id=4 h=8 at=[0, 0, 20] face=top
+  boss blk od=8 id=3 h=6 at=[25, 0, 10] face=front
+
+subassembly enc_sub:
+  place vent_unit as v at=[0, 0, 0]
+  place louver_unit as lv at=[100, 0, 0]
+  place boss_unit as bs at=[200, 0, 0]
+
+place enc_sub as enc at=[50, 20, 40]
+`.trim();
+  const cMulti = compileBarocad(multiSrc);
+  assert.equal(cMulti.ok, true, cMulti.ok ? '' : cMulti.errors.join('; '));
+  if (cMulti.ok) {
+    const dec = decompileStudioDocToBarocad(cMulti.doc);
+    assert.match(dec, /\bvent\b.*\bface=top\b/, dec);
+    assert.match(dec, /\blouver\b.*\bface=top\b/, dec);
+    assert.match(dec, /\bboss\b.*\bface=top\b/, dec);
+    assert.match(dec, /\bboss\b.*\bface=front\b/, dec);
+    assert.doesNotMatch(dec, /face="n\d+\.(top|side\d+)"/, dec);
+  }
+  const vMulti = verifyBarocadScript(multiSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vMulti.ok, true, vMulti.errors.join('; '));
+  assert.equal(vMulti.bodyCount, 4);
+  assert.ok((vMulti.roundTripVolRelErr ?? Infinity) <= 1e-6, `multi rtErr=${vMulti.roundTripVolRelErr}`);
+
+  // 3. Structural persistent-face remap when raw face="n1.side1" / "n1.top" is shifted by preceding geometry,
+  //    plus strict refusal when two unioned solids make n*.side1 ambiguous
+  const shiftedRawSrc = `
+box dummy size=[10, 10, 10] at=[-60, 0, 5]
+part shifted_box:
+  box b size=[40, 30, 20] at=[0, 0, 10]
+  boss b od=8 id=3 h=6 at=[20, 0, 10] face="n1.side1"
+  vent b pattern=slots w=20 h=14 count=3 at=[0, 0, 20] face="n1.top"
+place shifted_box as sb at=[80, 0, 0]
+`.trim();
+  const vShifted = verifyBarocadScript(shiftedRawSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vShifted.ok, true, vShifted.errors.join('; '));
+  assert.ok((vShifted.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  const ambigSrc = `
+box a size=[20, 20, 20] at=[0, 0, 10]
+box b size=[20, 20, 20] at=[10, 10, 10]
+union a b
+boss a od=6 id=2 h=5 at=[20, 10, 10] face="n9.side1"
+`.trim();
+  const cAmbig = compileBarocad(ambigSrc);
+  assert.equal(cAmbig.ok, false);
+  if (!cAmbig.ok) assert.match(cAmbig.errors.join('\n'), /could not find planar face "n9\.side1"/);
+});

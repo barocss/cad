@@ -140,15 +140,29 @@ function resolvePlanarFace(
   const dirVec = DIR_VECTORS[tokenLower];
 
   if (!dirVec) {
-    const exactIdx = body.mesh.faces.findIndex((f) => f.kind === 'plane' && f.normal && f.name === rawToken);
-    if (exactIdx < 0) {
+    let matchIdx = body.mesh.faces.findIndex((f) => f.kind === 'plane' && f.normal && f.name === rawToken);
+    if (matchIdx < 0) {
+      const structKey = (nm: string): string => nm.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+      const targetKey = structKey(rawToken);
+      const uniqueBases = new Map<string, number>();
+      for (let idx = 0; idx < body.mesh.faces.length; idx++) {
+        const f = body.mesh.faces[idx];
+        if (f.kind !== 'plane' || !f.normal || !f.name) continue;
+        if (structKey(f.name) === targetKey) {
+          const base = f.name.replace(/#\d+$/, '');
+          if (!uniqueBases.has(base)) uniqueBases.set(base, idx);
+        }
+      }
+      if (uniqueBases.size === 1) matchIdx = [...uniqueBases.values()][0];
+    }
+    if (matchIdx < 0) {
       throw new Error(`${construct} could not find planar face "${rawToken}" on target solid`);
     }
-    const exact = body.mesh.faces[exactIdx];
+    const exact = body.mesh.faces[matchIdx];
     return {
       name: exact.name!,
       normal: exact.normal!,
-      centroid: faceCentroid(body, exactIdx),
+      centroid: faceCentroid(body, matchIdx),
     };
   }
 
