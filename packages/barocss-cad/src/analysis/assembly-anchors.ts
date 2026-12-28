@@ -918,6 +918,212 @@ interface PreparedMesh {
   readonly maxCurvedSagittaMm: number;
   readonly cylinders: readonly AnalyticCylinderFace[];
   readonly nonCylTriIndices: readonly number[];
+  exactBounds?: { readonly min: Point; readonly max: Point };
+  shellBounds?: readonly TriAabb[];
+}
+
+function exactBoundsOf(prep: PreparedMesh): { readonly min: Point; readonly max: Point } {
+  if (!prep.exactBounds) prep.exactBounds = brepEnclosingBounds(prep.brep);
+  return prep.exactBounds;
+}
+
+function shellBoundsOf(prep: PreparedMesh): readonly TriAabb[] {
+  if (prep.shellBounds) return prep.shellBounds;
+  const shells = prep.brep.shells;
+  if (shells.length <= 1) {
+    prep.shellBounds = [prep.bounds];
+    return prep.shellBounds;
+  }
+  const faceRangeById = new Map<string, { triStart: number; triEnd: number }>();
+  for (let fi = 0; fi < prep.mesh.faces.length; fi++) {
+    const mf = prep.mesh.faces[fi];
+    const triStart = Math.floor(mf.indexOffset / 3);
+    faceRangeById.set(mf.faceId, { triStart, triEnd: triStart + Math.floor(mf.indexCount / 3) });
+  }
+  const out: TriAabb[] = [];
+  for (let si = 0; si < shells.length; si++) {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const faceId of shells[si].faces) {
+      const range = faceRangeById.get(faceId);
+      if (!range) continue;
+      for (let t = range.triStart; t < range.triEnd && t < prep.triCount; t++) {
+        const tb = prep.triBounds[t];
+        if (tb.minX < minX) minX = tb.minX;
+        if (tb.minY < minY) minY = tb.minY;
+        if (tb.minZ < minZ) minZ = tb.minZ;
+        if (tb.maxX > maxX) maxX = tb.maxX;
+        if (tb.maxY > maxY) maxY = tb.maxY;
+        if (tb.maxZ > maxZ) maxZ = tb.maxZ;
+      }
+    }
+    if (Number.isFinite(minX)) out.push({ minX, minY, minZ, maxX, maxY, maxZ });
+  }
+  prep.shellBounds = out.length > 0 ? out : [prep.bounds];
+  return prep.shellBounds;
+}
+
+function dualBvhMinDistance(
+  prepA: PreparedMesh,
+  prepB: PreparedMesh,
+  touchTol: number,
+  aabbOverlap: boolean,
+  initBestSq: number,
+  initBestA: Point,
+  initBestB: Point,
+  ignoreCrossing = false,
+): { bestSq: number; bestA: Point; bestB: Point; strictCrossing: boolean; crossingPairSagitta: number } {
+  const PA = prepA.mesh.positions;
+  const IA = prepA.mesh.indices;
+  const PB = prepB.mesh.positions;
+  const IB = prepB.mesh.indices;
+  const bvhA = prepA.bvh;
+  const bvhB = prepB.bvh;
+  let bestSq = initBestSq;
+  let bestA: Point = initBestA;
+  let bestB: Point = initBestB;
+  let strictCrossing = false;
+  let crossingPairSagitta = Infinity;
+  if (bvhA.nodeCount > 0 && bvhB.nodeCount > 0) {
+    const stackA = [0];
+    const stackB = [0];
+    while (stackA.length > 0 && !strictCrossing) {
+      const nA = stackA.pop()!;
+      const nB = stackB.pop()!;
+      const nodeD2 = bvhNodeDistSq(bvhA, nA, bvhB, nB);
+      if (nodeD2 > bestSq && !(aabbOverlap && nodeD2 <= 1e-12)) continue;
+      if (!aabbOverlap && nodeD2 >= bestSq) continue;
+
+      const cntA = bvhA.countOrNegRight[nA];
+      const cntB = bvhB.countOrNegRight[nB];
+      if (cntA > 0 && cntB > 0) {
+        const startA = bvhA.leftOrStart[nA];
+        const startB = bvhB.leftOrStart[nB];
+        for (let ka = startA; ka < startA + cntA && !strictCrossing; ka++) {
+          const ta = bvhA.triOrder[ka];
+          const ba = prepA.triBounds[ta];
+          const ia0 = IA[3 * ta] * 3, ia1 = IA[3 * ta + 1] * 3, ia2 = IA[3 * ta + 2] * 3;
+          const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
+          const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
+          const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
+          const sagA = prepA.triSagitta[ta];
+
+          for (let kb = startB; kb < startB + cntB; kb++) {
+            const tb = bvhB.triOrder[kb];
+            const bb = prepB.triBounds[tb];
+            const boxD2 = aabbDistSq(ba, bb);
+            if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
+            const ib0 = IB[3 * tb] * 3, ib1 = IB[3 * tb + 1] * 3, ib2 = IB[3 * tb + 2] * 3;
+            const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
+            const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
+            const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
+
+            const res = trianglePairDistance(a0, a1, a2, b0, b1, b2, touchTol);
+            if (res.strictCrossing) {
+              if (ignoreCrossing) continue;
+              strictCrossing = true;
+              crossingPairSagitta = sagA + prepB.triSagitta[tb];
+              bestSq = 0;
+              bestA = res.ptA;
+              bestB = res.ptB;
+              break;
+            }
+            if (res.distSq < bestSq) {
+              bestSq = res.distSq;
+              bestA = res.ptA;
+              bestB = res.ptB;
+            }
+          }
+        }
+      } else if (cntB > 0 || (cntA === 0 && (bvhA.maxX[nA] - bvhA.minX[nA] + bvhA.maxY[nA] - bvhA.minY[nA] + bvhA.maxZ[nA] - bvhA.minZ[nA]) >= (bvhB.maxX[nB] - bvhB.minX[nB] + bvhB.maxY[nB] - bvhB.minY[nB] + bvhB.maxZ[nB] - bvhB.minZ[nB]))) {
+        const leftA = bvhA.leftOrStart[nA];
+        const rightA = -cntA;
+        const dL = bvhNodeDistSq(bvhA, leftA, bvhB, nB);
+        const dR = bvhNodeDistSq(bvhA, rightA, bvhB, nB);
+        if (dL <= dR) {
+          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(rightA); stackB.push(nB); }
+          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(leftA); stackB.push(nB); }
+        } else {
+          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(leftA); stackB.push(nB); }
+          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(rightA); stackB.push(nB); }
+        }
+      } else {
+        const leftB = bvhB.leftOrStart[nB];
+        const rightB = -cntB;
+        const dL = bvhNodeDistSq(bvhA, nA, bvhB, leftB);
+        const dR = bvhNodeDistSq(bvhA, nA, bvhB, rightB);
+        if (dL <= dR) {
+          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(nA); stackB.push(rightB); }
+          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(nA); stackB.push(leftB); }
+        } else {
+          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(nA); stackB.push(leftB); }
+          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(nA); stackB.push(rightB); }
+        }
+      }
+    }
+  }
+  return { bestSq, bestA, bestB, strictCrossing, crossingPairSagitta };
+}
+
+function probeTriangleInwardWitness(
+  prep: PreparedMesh,
+  ov: TriAabb,
+  touchTol: number,
+  probe: (pt: Point) => boolean,
+): boolean {
+  const bvh = prep.bvh;
+  if (bvh.nodeCount === 0) return false;
+  const minDim = Math.min(ov.maxX - ov.minX, ov.maxY - ov.minY, ov.maxZ - ov.minZ);
+  const eps = Math.min(minDim * 0.4, Math.max(touchTol * 2, 1e-3));
+  if (!(eps > touchTol)) return false;
+  const P = prep.mesh.positions;
+  const I = prep.mesh.indices;
+  const stack = [0];
+  let checked = 0;
+  while (stack.length > 0 && checked < 64) {
+    const n = stack.pop()!;
+    if (
+      bvh.maxX[n] < ov.minX || bvh.minX[n] > ov.maxX ||
+      bvh.maxY[n] < ov.minY || bvh.minY[n] > ov.maxY ||
+      bvh.maxZ[n] < ov.minZ || bvh.minZ[n] > ov.maxZ
+    ) continue;
+    const cnt = bvh.countOrNegRight[n];
+    if (cnt > 0) {
+      const start = bvh.leftOrStart[n];
+      for (let k = start; k < start + cnt && checked < 64; k++) {
+        const t = bvh.triOrder[k];
+        const tb = prep.triBounds[t];
+        if (
+          tb.maxX < ov.minX || tb.minX > ov.maxX ||
+          tb.maxY < ov.minY || tb.minY > ov.maxY ||
+          tb.maxZ < ov.minZ || tb.minZ > ov.maxZ
+        ) continue;
+        const i0 = I[3 * t] * 3, i1 = I[3 * t + 1] * 3, i2 = I[3 * t + 2] * 3;
+        const a0: Point = [P[i0], P[i0 + 1], P[i0 + 2]];
+        const a1: Point = [P[i1], P[i1 + 1], P[i1 + 2]];
+        const a2: Point = [P[i2], P[i2 + 1], P[i2 + 2]];
+        const cx = (a0[0] + a1[0] + a2[0]) / 3;
+        const cy = (a0[1] + a1[1] + a2[1]) / 3;
+        const cz = (a0[2] + a1[2] + a2[2]) / 3;
+        if (
+          cx < ov.minX - touchTol || cx > ov.maxX + touchTol ||
+          cy < ov.minY - touchTol || cy > ov.maxY + touchTol ||
+          cz < ov.minZ - touchTol || cz > ov.maxZ + touchTol
+        ) continue;
+        const nVec = cross(sub(a1, a0), sub(a2, a0));
+        const nLen = len(nVec);
+        if (!(nLen > 1e-12)) continue;
+        const inv = 1 / nLen;
+        const ux = nVec[0] * inv, uy = nVec[1] * inv, uz = nVec[2] * inv;
+        checked++;
+        if (probe([cx - ux * eps, cy - uy * eps, cz - uz * eps])) return true;
+        if (probe([cx + ux * eps, cy + uy * eps, cz + uz * eps])) return true;
+      }
+    } else {
+      stack.push(bvh.leftOrStart[n], -cnt);
+    }
+  }
+  return false;
 }
 
 function extractAnalyticCurvedInfo(
@@ -1627,91 +1833,12 @@ function measurePreparedClearance(
   const boxGapSq = aabbDistSq(prepA.bounds, prepB.bounds);
   const aabbOverlap = boxGapSq <= touchTol * touchTol;
   const seeded = seedUpperBoundClearance(PA, PB, prepA.bounds, prepB.bounds);
-  let bestSq = seeded.bestSq;
-  let bestA: Point = seeded.bestA;
-  let bestB: Point = seeded.bestB;
-  let strictCrossing = false;
-  let crossingPairSagitta = Infinity;
-
-  const bvhA = prepA.bvh;
-  const bvhB = prepB.bvh;
-  if (bvhA.nodeCount > 0 && bvhB.nodeCount > 0) {
-    const stackA = [0];
-    const stackB = [0];
-    while (stackA.length > 0 && !strictCrossing) {
-      const nA = stackA.pop()!;
-      const nB = stackB.pop()!;
-      const nodeD2 = bvhNodeDistSq(bvhA, nA, bvhB, nB);
-      if (nodeD2 > bestSq && !(aabbOverlap && nodeD2 <= 1e-12)) continue;
-      if (!aabbOverlap && nodeD2 >= bestSq) continue;
-
-      const cntA = bvhA.countOrNegRight[nA];
-      const cntB = bvhB.countOrNegRight[nB];
-      if (cntA > 0 && cntB > 0) {
-        const startA = bvhA.leftOrStart[nA];
-        const startB = bvhB.leftOrStart[nB];
-        for (let ka = startA; ka < startA + cntA && !strictCrossing; ka++) {
-          const ta = bvhA.triOrder[ka];
-          const ba = prepA.triBounds[ta];
-          const ia0 = IA[3 * ta] * 3, ia1 = IA[3 * ta + 1] * 3, ia2 = IA[3 * ta + 2] * 3;
-          const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
-          const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
-          const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
-          const sagA = prepA.triSagitta[ta];
-
-          for (let kb = startB; kb < startB + cntB; kb++) {
-            const tb = bvhB.triOrder[kb];
-            const bb = prepB.triBounds[tb];
-            const boxD2 = aabbDistSq(ba, bb);
-            if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
-            const ib0 = IB[3 * tb] * 3, ib1 = IB[3 * tb + 1] * 3, ib2 = IB[3 * tb + 2] * 3;
-            const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
-            const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
-            const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
-
-            const res = trianglePairDistance(a0, a1, a2, b0, b1, b2, touchTol);
-            if (res.strictCrossing) {
-              strictCrossing = true;
-              crossingPairSagitta = sagA + prepB.triSagitta[tb];
-              bestSq = 0;
-              bestA = res.ptA;
-              bestB = res.ptB;
-              break;
-            }
-            if (res.distSq < bestSq) {
-              bestSq = res.distSq;
-              bestA = res.ptA;
-              bestB = res.ptB;
-            }
-          }
-        }
-      } else if (cntB > 0 || (cntA === 0 && (bvhA.maxX[nA] - bvhA.minX[nA] + bvhA.maxY[nA] - bvhA.minY[nA] + bvhA.maxZ[nA] - bvhA.minZ[nA]) >= (bvhB.maxX[nB] - bvhB.minX[nB] + bvhB.maxY[nB] - bvhB.minY[nB] + bvhB.maxZ[nB] - bvhB.minZ[nB]))) {
-        const leftA = bvhA.leftOrStart[nA];
-        const rightA = -cntA;
-        const dL = bvhNodeDistSq(bvhA, leftA, bvhB, nB);
-        const dR = bvhNodeDistSq(bvhA, rightA, bvhB, nB);
-        if (dL <= dR) {
-          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(rightA); stackB.push(nB); }
-          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(leftA); stackB.push(nB); }
-        } else {
-          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(leftA); stackB.push(nB); }
-          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(rightA); stackB.push(nB); }
-        }
-      } else {
-        const leftB = bvhB.leftOrStart[nB];
-        const rightB = -cntB;
-        const dL = bvhNodeDistSq(bvhA, nA, bvhB, leftB);
-        const dR = bvhNodeDistSq(bvhA, nA, bvhB, rightB);
-        if (dL <= dR) {
-          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(nA); stackB.push(rightB); }
-          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(nA); stackB.push(leftB); }
-        } else {
-          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(nA); stackB.push(leftB); }
-          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(nA); stackB.push(rightB); }
-        }
-      }
-    }
-  }
+  const bvhRes = dualBvhMinDistance(prepA, prepB, touchTol, aabbOverlap, seeded.bestSq, seeded.bestA, seeded.bestB);
+  let bestSq = bvhRes.bestSq;
+  let bestA: Point = bvhRes.bestA;
+  let bestB: Point = bvhRes.bestB;
+  const strictCrossing = bvhRes.strictCrossing;
+  const crossingPairSagitta = bvhRes.crossingPairSagitta;
 
   let contained = false;
   if (!strictCrossing && aabbOverlap) {
@@ -1726,13 +1853,42 @@ function measurePreparedClearance(
       if (!isPointStrictlyInsideMesh(pt, firstPrep, touchTol) || !isPointStrictlyInsideMesh(pt, secondPrep, touchTol)) return false;
       contained = true; bestSq = 0; bestA = pt; bestB = pt; return true;
     };
-    const hit = probe([0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)])
+    let hit = probe([0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)])
       || probe([0.5 * (a.minX + a.maxX), 0.5 * (a.minY + a.maxY), 0.5 * (a.minZ + a.maxZ)])
-      || probe([0.5 * (b.minX + b.maxX), 0.5 * (b.minY + b.maxY), 0.5 * (b.minZ + b.minZ)]);
+      || probe([0.5 * (b.minX + b.maxX), 0.5 * (b.minY + b.maxY), 0.5 * (b.minZ + b.maxZ)]);
     if (!hit && x1 - x0 > 2 * touchTol && y1 - y0 > 2 * touchTol && z1 - z0 > 2 * touchTol) {
       for (let i = 0; i < 27; i++) {
-        if (i !== 13 && probe([x0 + (x1 - x0) * ((i % 3) + 1) * 0.25, y0 + (y1 - y0) * ((Math.floor(i / 3) % 3) + 1) * 0.25, z0 + (z1 - z0) * (Math.floor(i / 9) + 1) * 0.25])) break;
+        if (i !== 13 && probe([x0 + (x1 - x0) * ((i % 3) + 1) * 0.25, y0 + (y1 - y0) * ((Math.floor(i / 3) % 3) + 1) * 0.25, z0 + (z1 - z0) * (Math.floor(i / 9) + 1) * 0.25])) {
+          hit = true;
+          break;
+        }
       }
+    }
+    // Disjoint multi-shell bodies (e.g. patterned ticks or multi-component unions) have empty gaps at the combined AABB center.
+    if (!hit && (prepA.brep.shells.length > 1 || prepB.brep.shells.length > 1)) {
+      const shellsA = shellBoundsOf(prepA);
+      const shellsB = shellBoundsOf(prepB);
+      for (let i = 0; i < shellsA.length && !hit; i++) {
+        const sa = shellsA[i];
+        for (let j = 0; j < shellsB.length; j++) {
+          const sb = shellsB[j];
+          const sx0 = Math.max(sa.minX, sb.minX), sx1 = Math.min(sa.maxX, sb.maxX);
+          const sy0 = Math.max(sa.minY, sb.minY), sy1 = Math.min(sa.maxY, sb.maxY);
+          const sz0 = Math.max(sa.minZ, sb.minZ), sz1 = Math.min(sa.maxZ, sb.maxZ);
+          if (sx1 - sx0 > 2 * touchTol && sy1 - sy0 > 2 * touchTol && sz1 - sz0 > 2 * touchTol) {
+            if (probe([0.5 * (sx0 + sx1), 0.5 * (sy0 + sy1), 0.5 * (sz0 + sz1)])) {
+              hit = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    // Non-convex / empty-kernel coplanar overlaps where AABB centers lie outside solid interior.
+    if (!hit && bestSq <= touchTol * touchTol && x1 - x0 > 2 * touchTol && y1 - y0 > 2 * touchTol && z1 - z0 > 2 * touchTol) {
+      const ov: TriAabb = { minX: x0, minY: y0, minZ: z0, maxX: x1, maxY: y1, maxZ: z1 };
+      hit = probeTriangleInwardWitness(firstPrep, ov, touchTol, probe)
+        || probeTriangleInwardWitness(secondPrep, ov, touchTol, probe);
     }
   }
 
@@ -1762,12 +1918,30 @@ function measurePreparedClearance(
   ) {
     let booleanConfirmed: boolean | null = null;
     let interPt: Point | null = null;
+    let exactAabbDisjoint = false;
+    let exactAabbGapSq = 0;
     const maxCurveExpansion = sagBound + touchTol;
     if (boxGapSq > maxCurveExpansion * maxCurveExpansion) {
       booleanConfirmed = false;
-    } else if (interfering && hasDeepInteriorWitnessBeyondSagitta(prepA, prepB, bestA, touchTol)) {
-      booleanConfirmed = true;
     } else {
+      const exA = exactBoundsOf(prepA);
+      const exB = exactBoundsOf(prepB);
+      const exDx = Math.min(exA.max[0], exB.max[0]) - Math.max(exA.min[0], exB.min[0]);
+      const exDy = Math.min(exA.max[1], exB.max[1]) - Math.max(exA.min[1], exB.min[1]);
+      const exDz = Math.min(exA.max[2], exB.max[2]) - Math.max(exA.min[2], exB.min[2]);
+      const exOverlapVol = exDx > 0 && exDy > 0 && exDz > 0 ? exDx * exDy * exDz : 0;
+      if (exOverlapVol <= 1e-9) {
+        // Exact curved AABBs enclose at most <= 1e-9 mm³ (far below the 1e-6 mm³ interference threshold).
+        exactAabbDisjoint = true;
+        exactAabbGapSq = Math.max(0, -exDx) ** 2 + Math.max(0, -exDy) ** 2 + Math.max(0, -exDz) ** 2;
+        booleanConfirmed = false;
+        exactBooleanChecked = true;
+        exactIntersectionVolumeMm3 = 0;
+      }
+    }
+    if (booleanConfirmed === null && interfering && hasDeepInteriorWitnessBeyondSagitta(prepA, prepB, bestA, touchTol)) {
+      booleanConfirmed = true;
+    } else if (booleanConfirmed === null) {
       let outerCancelled = false;
       try {
         const budget = Number.isFinite(pairBudgetMs) && pairBudgetMs > 0 ? pairBudgetMs : 5000;
@@ -1942,36 +2116,19 @@ function measurePreparedClearance(
         finalDist = exactBest;
         finalA = exactA;
         finalB = exactB;
+      } else if (exactAabbDisjoint && exactAabbGapSq === 0) {
+        // Exact flush contact on an axis-aligned separating plane: skip fine tessellation.
+        finalDist = 0;
       } else if (strictCrossing || contained) {
-        // Non-cylindrical curved false-positive: re-measure at higher angular resolution.
+        // Non-cylindrical curved false-positive: re-measure at higher angular resolution with dual-BVH acceleration.
         const fineSegs = clamp(prepA.segs * 3, 24, 48);
         const fineA = prepareClearanceMesh(prepA.brep, fineSegs);
         const fineB = prepareClearanceMesh(prepB.brep, fineSegs);
-        let fBestSq = Infinity;
-        for (let ta = 0; ta < fineA.triCount; ta++) {
-          const ba = fineA.triBounds[ta];
-          if (aabbDistSq(ba, fineB.bounds) >= fBestSq) continue;
-          const ia0 = fineA.mesh.indices[3 * ta] * 3, ia1 = fineA.mesh.indices[3 * ta + 1] * 3, ia2 = fineA.mesh.indices[3 * ta + 2] * 3;
-          const a0: Point = [fineA.mesh.positions[ia0], fineA.mesh.positions[ia0 + 1], fineA.mesh.positions[ia0 + 2]];
-          const a1: Point = [fineA.mesh.positions[ia1], fineA.mesh.positions[ia1 + 1], fineA.mesh.positions[ia1 + 2]];
-          const a2: Point = [fineA.mesh.positions[ia2], fineA.mesh.positions[ia2 + 1], fineA.mesh.positions[ia2 + 2]];
-          for (let tb = 0; tb < fineB.triCount; tb++) {
-            if (aabbDistSq(ba, fineB.triBounds[tb]) >= fBestSq) continue;
-            const ib0 = fineB.mesh.indices[3 * tb] * 3, ib1 = fineB.mesh.indices[3 * tb + 1] * 3, ib2 = fineB.mesh.indices[3 * tb + 2] * 3;
-            const res = trianglePairDistance(
-              a0, a1, a2,
-              [fineB.mesh.positions[ib0], fineB.mesh.positions[ib0 + 1], fineB.mesh.positions[ib0 + 2]],
-              [fineB.mesh.positions[ib1], fineB.mesh.positions[ib1 + 1], fineB.mesh.positions[ib1 + 2]],
-              [fineB.mesh.positions[ib2], fineB.mesh.positions[ib2 + 1], fineB.mesh.positions[ib2 + 2]],
-              touchTol,
-            );
-            if (!res.strictCrossing && res.distSq < fBestSq) {
-              fBestSq = res.distSq;
-              finalDist = Math.sqrt(Math.max(0, res.distSq));
-              finalA = res.ptA;
-              finalB = res.ptB;
-            }
-          }
+        const fineRes = dualBvhMinDistance(fineA, fineB, touchTol, false, Infinity, finalA, finalB, true);
+        if (Number.isFinite(fineRes.bestSq)) {
+          finalDist = Math.sqrt(Math.max(0, fineRes.bestSq));
+          finalA = fineRes.bestA;
+          finalB = fineRes.bestB;
         }
       }
     }
@@ -2197,7 +2354,7 @@ export function checkAssemblyInterference(
       const b = prepared[j];
       const key = a.id < b.id ? `${a.id}\0${b.id}` : `${b.id}\0${a.id}`;
       if (ignored.has(key)) continue;
-      const fastLargeAsm = options.exactCurvedBoolean === false && prepared.length > 24;
+      const fastLargeAsm = prepared.length > 24;
       let res: ClearanceResult3D;
       if (fastLargeAsm) {
         const boxGap = Math.sqrt(aabbDistSq(a.prep.bounds, b.prep.bounds));
@@ -2211,7 +2368,7 @@ export function checkAssemblyInterference(
             closestPointB: cleanPt(seeded.bestB),
           };
         } else {
-          res = measurePreparedClearance(a.prep, b.prep, touchTol, false);
+          res = measurePreparedClearance(a.prep, b.prep, touchTol, options.exactCurvedBoolean !== false, options.pairBudgetMs);
         }
       } else {
         res = measurePreparedClearance(a.prep, b.prep, touchTol, options.exactCurvedBoolean !== false, options.pairBudgetMs);
