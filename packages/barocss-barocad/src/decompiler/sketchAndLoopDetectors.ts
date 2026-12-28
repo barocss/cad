@@ -445,6 +445,7 @@ export function tryDetectRoundedPolygonLoop(
   sk: Extract<SketchNode, { profile: 'loop' }>,
   params: Readonly<Record<string, number>>,
 ): { points: [number, number][]; cornerR: number } | null {
+  if (sk.closed === false) return null;
   const segs = sk.segments;
   if (segs.length < 3 || segs.some((s) => s.kind === 'nurbs')) return null;
 
@@ -530,6 +531,107 @@ export function tryDetectRoundedPolygonLoop(
     const nxt = (j + 1) % points.length;
     const edgeLen = Math.hypot(points[nxt][0] - points[j][0], points[nxt][1] - points[j][1]);
     if (!(edgeLen > 1e-6) || setbacks[j] + setbacks[nxt] > edgeLen + 1e-3 * Math.max(1, edgeLen)) {
+      return null;
+    }
+  }
+  return { points, cornerR: inferredR };
+}
+
+export function tryDetectFilletedOpenPathLoop(
+  sk: Extract<SketchNode, { profile: 'loop' }>,
+  params: Readonly<Record<string, number>>,
+): { points: [number, number][]; cornerR: number } | null {
+  if (sk.closed !== false || !sk.end) return null;
+  if (sk.segments.length < 1 || sk.segments.some((s) => s.kind === 'nurbs')) return null;
+  const segs = sk.segments as readonly Extract<typeof sk.segments[number], { kind: 'line' | 'arc' }>[];
+
+  interface OpenSegTangentInfo {
+    readonly uIn: [number, number];
+    readonly uOut: [number, number];
+    readonly cornerPt?: [number, number];
+    readonly setback: number;
+  }
+
+  let inferredR: number | null = null;
+  let arcCount = 0;
+  const infos: OpenSegTangentInfo[] = new Array(segs.length);
+  const start0: [number, number] = [numDim(segs[0].start[0], params), numDim(segs[0].start[1], params)];
+  const lastEndRaw = segs[segs.length - 1].end ?? sk.end;
+  const endPtLast: [number, number] = [numDim(lastEndRaw[0], params), numDim(lastEndRaw[1], params)];
+
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    const endRaw = seg.end ?? (i + 1 < segs.length ? segs[i + 1].start : sk.end);
+    const sx = numDim(seg.start[0], params);
+    const sy = numDim(seg.start[1], params);
+    const ex = numDim(endRaw[0], params);
+    const ey = numDim(endRaw[1], params);
+    if (i + 1 < segs.length) {
+      const nsx = numDim(segs[i + 1].start[0], params);
+      const nsy = numDim(segs[i + 1].start[1], params);
+      if (Math.hypot(ex - nsx, ey - nsy) > 1e-3) return null;
+    }
+    if (seg.kind === 'arc') {
+      arcCount++;
+      const cx = numDim(seg.center[0], params);
+      const cy = numDim(seg.center[1], params);
+      const r0x = sx - cx;
+      const r0y = sy - cy;
+      const r1x = ex - cx;
+      const r1y = ey - cy;
+      const r = Math.hypot(r0x, r0y);
+      const rEnd = Math.hypot(r1x, r1y);
+      if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-3 * Math.max(1, r)) return null;
+      if (inferredR === null) inferredR = r;
+      else if (Math.abs(r - inferredR) > 1e-3 * Math.max(1, inferredR)) return null;
+      const sgn = seg.direction === 'ccw' ? 1 : -1;
+      const uIn: [number, number] = [(-sgn * r0y) / r, (sgn * r0x) / r];
+      const uOut: [number, number] = [(-sgn * r1y) / r, (sgn * r1x) / r];
+      const crossTurn = uIn[0] * uOut[1] - uIn[1] * uOut[0];
+      if (sgn * crossTurn <= 0) return null;
+      const cosTheta = Math.max(-1, Math.min(1, uIn[0] * uOut[0] + uIn[1] * uOut[1]));
+      const theta = Math.acos(cosTheta);
+      if (!(theta > 1e-4 && theta < Math.PI - 1e-3)) return null;
+      const setback = r * Math.tan(theta / 2);
+      infos[i] = {
+        uIn,
+        uOut,
+        cornerPt: [sx + setback * uIn[0], sy + setback * uIn[1]],
+        setback,
+      };
+    } else if (seg.kind === 'line') {
+      const dx = ex - sx;
+      const dy = ey - sy;
+      const len = Math.hypot(dx, dy);
+      if (!(len > 1e-6)) return null;
+      const u: [number, number] = [dx / len, dy / len];
+      infos[i] = { uIn: u, uOut: u, setback: 0 };
+    }
+  }
+
+  if (inferredR === null || arcCount < 1) return null;
+
+  const points: [number, number][] = [start0];
+  const setbacks: number[] = [0];
+  for (let i = 0; i < segs.length; i++) {
+    const cur = infos[i];
+    if (i + 1 < segs.length) {
+      const nxt = infos[i + 1];
+      const dotTangents = cur.uOut[0] * nxt.uIn[0] + cur.uOut[1] * nxt.uIn[1];
+      if (dotTangents < 1 - 1e-4) return null;
+    }
+    if (cur.cornerPt) {
+      points.push(cur.cornerPt);
+      setbacks.push(cur.setback);
+    }
+  }
+  points.push(endPtLast);
+  setbacks.push(0);
+
+  if (points.length < 3) return null;
+  for (let j = 0; j < points.length - 1; j++) {
+    const edgeLen = Math.hypot(points[j + 1][0] - points[j][0], points[j + 1][1] - points[j][1]);
+    if (!(edgeLen > 1e-6) || setbacks[j] + setbacks[j + 1] > edgeLen + 1e-3 * Math.max(1, edgeLen)) {
       return null;
     }
   }
@@ -683,6 +785,11 @@ export function emitSketchPrimitiveLines(
         ? ` cx=${fmtNum(roundedRect.cx)} cy=${fmtNum(roundedRect.cy)}`
         : '';
       return [`  rect w=${fmtNum(roundedRect.w)} h=${fmtNum(roundedRect.h)} r=${fmtNum(roundedRect.r)}${centerArgs}`];
+    }
+    const filletedPath = tryDetectFilletedOpenPathLoop(sk, params);
+    if (filletedPath) {
+      const ptsStr = filletedPath.points.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
+      return [`  path [${ptsStr}] corner_r=${fmtNum(filletedPath.cornerR)}`];
     }
     const roundedPoly = tryDetectRoundedPolygonLoop(sk, params);
     if (roundedPoly) {

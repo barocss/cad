@@ -20,6 +20,7 @@ import {
   resolvePersistentFaceToken,
 } from './edgeKeyMatching.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
+import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import {
   SHELL_OPEN_DIRS,
   type BodyRecord,
@@ -643,7 +644,22 @@ function emitThinExtrude(
   const from = kv.offset !== undefined ? evalLengthExpr(kv.offset, env, 'thin_extrude offset') : undefined;
   const draft = kv.draft !== undefined ? evalAngleExpr(kv.draft, env, 'thin_extrude draft') : undefined;
   const draft2 = kv.draft2 !== undefined ? evalAngleExpr(kv.draft2, env, 'thin_extrude draft2') : undefined;
-  const skIdx = ctx.pushNode(sk.profileNode);
+  let thinProfileNode = sk.profileNode;
+  if (sk.pathCornerR !== undefined && sk.profileNode.profile === 'polygon') {
+    if (sk.pathPoints3D) {
+      const o = sk.plane.origin;
+      const n = sk.plane.normal;
+      for (const p of sk.pathPoints3D) {
+        const d = dot3([p[0] - Number(o[0]), p[1] - Number(o[1]), p[2] - Number(o[2])], n);
+        if (!Number.isFinite(d) || Math.abs(d) > 1e-4) {
+          throw new Error(`thin_extrude path "${skId}" with corner_r must lie on the sketch plane`);
+        }
+      }
+    }
+    const pts2 = sk.profileNode.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
+    thinProfileNode = buildFilletedOpenPathLoopNode(pts2, sk.pathCornerR, sk.plane);
+  }
+  const skIdx = ctx.pushNode(thinProfileNode);
   const node: Extract<ModelNode, { kind: 'thin-extrude' }> = {
     kind: 'thin-extrude', sketch: skIdx, wallThickness, height,
     ...(wallSide ? { wallSide } : {}), ...(endCap ? { endCap } : {}), ...(extent ? { extent } : {}),
