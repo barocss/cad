@@ -10,7 +10,7 @@ export const STUDIO_ENVIRONMENTS: readonly StudioEnvironment[] = ['softbox', 'cy
 
 /** A softbox on the sphere: its centre (azimuth from +X toward +Y, elevation above the horizon; degrees), its half size
  *  (degrees) and its brightness (linear). */
-interface Panel { azimuth: number; elevation: number; halfWidth: number; halfHeight: number; brightness: number }
+interface Panel { azimuth: number; elevation: number; halfWidth: number; halfHeight: number; brightness: number; tint?: readonly [number, number, number] }
 interface Studio { panels: readonly Panel[]; sky: (elevation: number) => number; floor: (elevation: number) => number; tint: readonly [number, number, number] }
 
 const STUDIOS: Record<StudioEnvironment, Studio> = {
@@ -78,17 +78,20 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
     tint: [1, 0.985, 0.96],
   },
   'studio-warm': {
-    // True HDR commercial product studio dome: ~0.016–0.038 negative fill vs 9.5–12.5 sleek softbox strips
-    // (~400:1 dynamic range) so satin machined metals and optical glass gleam with broad white-to-dark wrap.
+    // Satin-friendly true HDR commercial studio dome: softer 5.6–7.0 strip peaks over ~0.025 negative
+    // fill (~280:1 DR), plus warm +Y/+X fill & tabletop bounce cards so flat brass dials (+Y) and
+    // front optics (+X) hold luminous warm gold tones without harsh chrome glare.
     panels: [
-      { azimuth: -120, elevation: 50, halfWidth: 20, halfHeight: 14, brightness: 10.5 },
-      { azimuth: 20, elevation: 60, halfWidth: 62, halfHeight: 10, brightness: 12.5 },
-      { azimuth: 14, elevation: 32, halfWidth: 12, halfHeight: 22, brightness: 9.8 },
-      { azimuth: 126, elevation: 28, halfWidth: 13, halfHeight: 24, brightness: 10.2 },
-      { azimuth: 74, elevation: 22, halfWidth: 13, halfHeight: 16, brightness: 2.4 },
+      { azimuth: -120, elevation: 50, halfWidth: 26, halfHeight: 18, brightness: 6.4 },
+      { azimuth: 20, elevation: 60, halfWidth: 70, halfHeight: 16, brightness: 7.0 },
+      { azimuth: 14, elevation: 34, halfWidth: 18, halfHeight: 24, brightness: 5.6 },
+      { azimuth: 126, elevation: 28, halfWidth: 18, halfHeight: 26, brightness: 5.8 },
+      { azimuth: 62, elevation: 24, halfWidth: 17, halfHeight: 16, brightness: 2.6, tint: [1.04, 0.99, 0.92] },
+      { azimuth: 142, elevation: -16, halfWidth: 38, halfHeight: 20, brightness: 2.1, tint: [1.04, 0.99, 0.92] },
+      { azimuth: -38, elevation: -16, halfWidth: 26, halfHeight: 16, brightness: 1.0, tint: [1.02, 0.99, 0.94] },
     ],
-    sky: e => 0.018 + 0.022 * Math.max(0, e) / 90,
-    floor: e => 0.014 + 0.010 * Math.exp(e / 20),
+    sky: e => 0.025 + 0.045 * Math.max(0, e) / 90,
+    floor: e => 0.022 + 0.024 * Math.exp(e / 22),
     tint: [1, 0.988, 0.965],
   },
 };
@@ -130,17 +133,24 @@ export function studioEnvironmentHdr(kind: StudioEnvironment, width = 512): Stud
     const base = elevation >= 0 ? s.sky(elevation) : s.floor(elevation);
     for (let x = 0; x < width; x++) {
       const azimuth = ((x + 0.5) / width) * 360 - 180;
-      let v = base;
+      let vr = base * s.tint[0];
+      let vg = base * s.tint[1];
+      let vb = base * s.tint[2];
       for (const p of s.panels) {
         const dx = Math.abs(turn(azimuth - p.azimuth)) * Math.cos((elevation * Math.PI) / 180) - p.halfWidth;
         const dy = Math.abs(elevation - p.elevation) - p.halfHeight;
-        const k = soft(Math.max(dx, dy, 0), Math.min(p.halfWidth, p.halfHeight) * 0.52 + 1.8);
-        if (k > 0) v = Math.max(v, p.brightness * k + base * (1 - k));
+        const k = soft(Math.max(dx, dy, 0), Math.min(p.halfWidth, p.halfHeight) * 0.48 + 2.0);
+        if (k > 0) {
+          const pt = p.tint ?? s.tint;
+          vr = Math.max(vr, (p.brightness * k + base * (1 - k)) * pt[0]);
+          vg = Math.max(vg, (p.brightness * k + base * (1 - k)) * pt[1]);
+          vb = Math.max(vb, (p.brightness * k + base * (1 - k)) * pt[2]);
+        }
       }
       const i = (y * width + x) * 4;
-      data[i] = v * s.tint[0];
-      data[i + 1] = v * s.tint[1];
-      data[i + 2] = v * s.tint[2];
+      data[i] = vr;
+      data[i + 1] = vg;
+      data[i + 2] = vb;
       data[i + 3] = 1;
     }
   }

@@ -254,7 +254,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       const envTex = (isWarm || (isProduct && !usePathTrace)) ? null : viewer.createTexture(studioEnvironment(studio.envPreset, 512), { srgb: true, mipmaps: true });
       const baseEnv = envTex ? { ...sceneData.rig.environment, map: envTex } : sceneData.rig.environment;
       viewer.environment = usePathTrace
-        ? { ...baseEnv, toneMapping: 'agx', exposure: isWarm ? 0.64 : isProduct ? 1.05 : baseEnv.exposure, mapIntensity: isWarm ? 1.0 : isProduct ? 1.15 : 1.0 }
+        ? { ...baseEnv, toneMapping: 'agx', exposure: isWarm ? 0.78 : isProduct ? 1.05 : baseEnv.exposure, mapIntensity: isWarm ? 1.0 : isProduct ? 1.15 : 1.0 }
         : baseEnv;
       viewer.lights = (usePathTrace && isWarm) ? [] : sceneData.rig.lights;
       viewer.grid = { visible: false };

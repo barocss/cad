@@ -118,8 +118,8 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   assert.ok(pathTraceWGSL.includes('guide = vec4f(gLayer.n, h.t);'));
   assert.ok(pathTraceWGSL.includes('textureStore(guideAlbedoOut,'));
   assert.ok(pathTraceAtrousWGSL.includes('guideAlbedo: texture_2d<f32>'));
-  assert.ok(pathTraceAtrousWGSL.includes('albedoSigma'));
-  assert.ok(pathTraceAtrousWGSL.includes('normalPow'));
+  assert.ok(pathTraceAtrousWGSL.includes('let albedoSigma = select(0.08, 0.032, isFinish);'));
+  assert.ok(pathTraceAtrousWGSL.includes('let normalPow = select(14.0, 48.0, isFinish);'));
 
   // Calibrated brushed_metal, straight_knurl, bead_blasted, and wire_mesh parameters stay wired identically across raster & path-trace.
   assert.ok(materialLayerWGSL.includes('q.z * 5.2'));
@@ -201,10 +201,11 @@ test('true HDR studioEnvironmentHdr, HDR CDF, rgba16float packing, and mm Beer-L
     const o = (y * hdr.width + x) * 4;
     return [hdr.data[o], hdr.data[o + 1], hdr.data[o + 2]];
   };
-  const key = at(-120, 50), strip = at(20, 62), mid = at(40, 10);
-  assert.ok(key[0] >= 10 && strip[0] >= 12, `expected true HDR softbox strips >= 10 linear (key=${key[0]}, strip=${strip[0]})`);
-  assert.ok(mid[0] > 0.01 && mid[0] <= 0.05, `expected dark negative fill 0.01..0.05 linear (mid=${mid[0]})`);
-  assert.ok(strip[0] / mid[0] >= 250, `expected >= 250:1 HDR dynamic range (ratio=${strip[0] / mid[0]})`);
+  const key = at(-120, 50), strip = at(20, 60), fill = at(62, 24), mid = at(-80, 5);
+  assert.ok(key[0] >= 5.5 && key[0] <= 7.5 && strip[0] >= 5.5 && strip[0] <= 7.5, `expected satin HDR softbox strips 5.5..7.5 linear (key=${key[0]}, strip=${strip[0]})`);
+  assert.ok(fill[0] >= 2.0 && fill[0] > fill[2], `expected warm +Y/+X fill card >= 2.0 with R > B (fill=${fill})`);
+  assert.ok(mid[0] > 0.015 && mid[0] <= 0.06, `expected dark negative fill 0.015..0.06 linear (mid=${mid[0]})`);
+  assert.ok(strip[0] / mid[0] >= 120, `expected >= 120:1 HDR dynamic range (ratio=${strip[0] / mid[0]})`);
 
   const half = encodeRgba16Float(new Float32Array([0, 0.02, 13.5, 1]));
   assert.equal(half.length, 4);
