@@ -677,12 +677,24 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
   let guideA = textureLoad(guideAlbedo, vec2i(id.xy), 0);
   let isFinish = guideA.a > 0.5;
   let step = i32(atrous.z);
+  // Preserve high-frequency procedural micro-surface contrast by skipping wide multi-step blur on finish pixels.
+  if (isFinish && step >= 2) {
+    dst[index] = center;
+    return;
+  }
   let samples = max(f32(atrous.w), 1.0);
-  let colorSigma = (select(0.38, 0.14, isFinish) + 0.85 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0));
-  let albedoSigma = select(0.08, 0.032, isFinish);
-  let normalPow = select(14.0, 48.0, isFinish);
+  // SVGF albedo demodulation on finish pixels filters irradiance only so wires, twill, knurls, and brush lines stay crisp.
+  let centerAlb = max(guideA.rgb * guideA.rgb, vec3f(0.03));
+  let centerFilt = select(center.rgb, center.rgb / centerAlb, isFinish);
+  let colorSigma = select(
+    (0.38 + 0.85 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0)),
+    (0.12 + 0.55 * length(centerFilt)) / sqrt(max(samples * 0.25, 1.0)),
+    isFinish,
+  );
+  let albedoSigma = select(0.08, 0.025, isFinish);
+  let normalPow = select(14.0, 64.0, isFinish);
   let depthSigma = max(guide.w * 0.01 * f32(step), 1e-6);
-  var sum = vec4f(0.0);
+  var sum = vec3f(0.0);
   var weight = 0.0;
   for (var dy = -2; dy <= 2; dy++) {
     let ky = K[dy + 2];
@@ -694,17 +706,22 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
       let c = src[k];
       if (g.w <= 0.0 || c.a <= 0.99) { continue; }
       let ga = textureLoad(guideAlbedo, p, 0);
+      if (isFinish != (ga.a > 0.5)) { continue; }
+      let cAlb = max(ga.rgb * ga.rgb, vec3f(0.03));
+      let cFilt = select(c.rgb, c.rgb / cAlb, isFinish);
       let spatial = K[dx + 2] * ky;
       let normal = pow(max(dot(g.xyz, guide.xyz), 0.0), normalPow);
       let depth = exp(-abs(g.w - guide.w) / depthSigma);
       let albedo = exp(-length(ga.rgb - guideA.rgb) / albedoSigma);
-      let color = exp(-length(c.rgb - center.rgb) / max(colorSigma, 1e-4));
+      let color = exp(-length(cFilt - centerFilt) / max(colorSigma, 1e-4));
       let w = spatial * normal * depth * albedo * color;
-      sum += c * w;
+      sum += cFilt * w;
       weight += w;
     }
   }
-  dst[index] = select(center, sum / weight, weight > 1e-8);
+  let resolved = select(centerFilt, sum / weight, weight > 1e-8);
+  let outRgb = select(resolved, resolved * centerAlb, isFinish);
+  dst[index] = vec4f(outRgb, center.a);
 }
 `;
 

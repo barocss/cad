@@ -17,7 +17,7 @@ import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgb
 import { packFrame, packOutput } from '../dist/viewer/lights.js';
 import { MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT } from '../dist/viewer/shaders.js';
 import { renderStyleOf } from '../dist/viewer/viewer-types.js';
-import { Geometry, Mesh, localBboxCenter } from '../dist/viewer/scene.js';
+import { Geometry, Mesh, localBboxCenter, resolveFinishAxis, hasExplicitFinishAxis } from '../dist/viewer/scene.js';
 import { Scene } from '../dist/api/scene.js';
 import { productStudioWGSL } from '../dist/viewer/shaders/product-studio.js';
 import { prepareGeometry } from '../dist/viewer/geometry.js';
@@ -120,12 +120,12 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   assert.ok(pathTraceWGSL.includes('guide = vec4f(gLayer.n, h.t);'));
   assert.ok(pathTraceWGSL.includes('textureStore(guideAlbedoOut,'));
   assert.ok(pathTraceAtrousWGSL.includes('guideAlbedo: texture_2d<f32>'));
-  assert.ok(pathTraceAtrousWGSL.includes('let albedoSigma = select(0.08, 0.032, isFinish);'));
-  assert.ok(pathTraceAtrousWGSL.includes('let normalPow = select(14.0, 48.0, isFinish);'));
+  assert.ok(pathTraceAtrousWGSL.includes('let albedoSigma = select(0.08, 0.025, isFinish);'));
+  assert.ok(pathTraceAtrousWGSL.includes('let normalPow = select(14.0, 64.0, isFinish);'));
 
   // Calibrated brushed_metal, straight_knurl, bead_blasted, and wire_mesh parameters stay wired identically across raster & path-trace.
-  assert.ok(materialLayerWGSL.includes('q.z * 5.2'));
-  assert.ok(materialLayerWGSL.includes('case 9u: { return vec3f(0.18, 0.04, 0.62); }'));
+  assert.ok(materialLayerWGSL.includes('q.z * 3.6'));
+  assert.ok(materialLayerWGSL.includes('case 9u: { return vec3f(0.24, 0.04, 0.62); }'));
   assert.ok(materialLayerWGSL.includes('case 12u: { return vec3f(0.14, 0.025, 0.0); }'));
   assert.ok(materialLayerWGSL.includes('case 13u: { return vec3f(0.72, 0.03, 0.48); }'));
   assert.ok(materialLayerWGSL.includes('case 14u: { return vec3f(1.10, 0.06, 0.0); }'));
@@ -450,4 +450,78 @@ test('path trace uses transparent glass shadow rays, glass pass-through denoiser
   const mirrorMetal = integrateConductor(1.0, 0.04);
   assert.ok(Math.abs(mirrorMetal.fMs - 1) < 0.01, `expected mirror metal fMs ~ 1.0, got ${mirrorMetal.fMs}`);
   assert.ok(maxFurnace <= 1.02);
+});
+
+test('#5845 #5846 #5847: turned auto-axis detection, brushed_metal contrast, and À-Trous finish demodulation', () => {
+  const makeCylinder = (axisVec, r, h, segs = 24) => {
+    const aLen = Math.hypot(...axisVec);
+    const a = axisVec.map((v) => v / aLen);
+    const ref = Math.abs(a[0]) > 0.7 ? [0, 1, 0] : [1, 0, 0];
+    const ux = a[1] * ref[2] - a[2] * ref[1], uy = a[2] * ref[0] - a[0] * ref[2], uz = a[0] * ref[1] - a[1] * ref[0];
+    const ul = Math.hypot(ux, uy, uz);
+    const u = [ux / ul, uy / ul, uz / ul];
+    const v = [a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2], a[0] * u[1] - a[1] * u[0]];
+    const pos = [], norm = [];
+    const pt = (c, rad, th) => [
+      c[0] + rad * (Math.cos(th) * u[0] + Math.sin(th) * v[0]),
+      c[1] + rad * (Math.cos(th) * u[1] + Math.sin(th) * v[1]),
+      c[2] + rad * (Math.cos(th) * u[2] + Math.sin(th) * v[2]),
+    ];
+    const radDir = (th) => [
+      Math.cos(th) * u[0] + Math.sin(th) * v[0],
+      Math.cos(th) * u[1] + Math.sin(th) * v[1],
+      Math.cos(th) * u[2] + Math.sin(th) * v[2],
+    ];
+    const c0 = [-0.5 * h * a[0], -0.5 * h * a[1], -0.5 * h * a[2]];
+    const c1 = [0.5 * h * a[0], 0.5 * h * a[1], 0.5 * h * a[2]];
+    for (let i = 0; i < segs; i++) {
+      const t0 = (2 * Math.PI * i) / segs, t1 = (2 * Math.PI * (i + 1)) / segs;
+      const p00 = pt(c0, r, t0), p01 = pt(c0, r, t1), p10 = pt(c1, r, t0), p11 = pt(c1, r, t1);
+      const n0 = radDir(t0), n1 = radDir(t1);
+      pos.push(...p00, ...p01, ...p11, ...p00, ...p11, ...p10);
+      norm.push(...n0, ...n1, ...n1, ...n0, ...n1, ...n0);
+      pos.push(...c1, ...p10, ...p11);
+      norm.push(...a, ...a, ...a);
+      pos.push(...c0, ...p01, ...p00);
+      norm.push(-a[0], -a[1], -a[2], -a[0], -a[1], -a[2], -a[0], -a[1], -a[2]);
+    }
+    return prepareGeometry({ positions: pos, normals: norm });
+  };
+
+  const align = (u, v) => Math.abs(u[0] * v[0] + u[1] * v[1] + u[2] * v[2]);
+  // X, Y, Z discs + slender long X shaft (r=2, h=100) + tilted 45-deg cylinder
+  assert.ok(align(resolveFinishAxis({ kind: 'turned' }, false, makeCylinder([1, 0, 0], 15, 12)), [1, 0, 0]) > 0.9999);
+  assert.ok(align(resolveFinishAxis({ kind: 'turned' }, false, makeCylinder([0, 1, 0], 15, 12)), [0, 1, 0]) > 0.9999);
+  assert.ok(align(resolveFinishAxis({ kind: 'turned' }, false, makeCylinder([0, 0, 1], 15, 12)), [0, 0, 1]) > 0.9999);
+  assert.ok(align(resolveFinishAxis({ kind: 'turned' }, false, makeCylinder([1, 0, 0], 2, 100)), [1, 0, 0]) > 0.9999, 'slender shaft must still resolve axial end-cap axis');
+  const tilted = [1 / Math.SQRT2, 0, 1 / Math.SQRT2];
+  assert.ok(align(resolveFinishAxis({ kind: 'turned' }, false, makeCylinder(tilted, 10, 20)), tilted) > 0.9999);
+  // Explicit axis wins verbatim; non-turned falls back to Z; empty geometry falls back to Z.
+  assert.deepEqual(resolveFinishAxis({ kind: 'turned', axis: [0, 1, 0] }, true, makeCylinder([1, 0, 0], 15, 12)), [0, 1, 0]);
+  assert.deepEqual(resolveFinishAxis({ kind: 'brushed_metal' }, false, makeCylinder([1, 0, 0], 15, 12)), [0, 0, 1]);
+  assert.deepEqual(resolveFinishAxis({ kind: 'turned' }, false, null), [0, 0, 1]);
+  assert.equal(hasExplicitFinishAxis({ kind: 'turned' }), false);
+  assert.equal(hasExplicitFinishAxis({ kind: 'turned', axis: [0, 0, 0] }), false);
+  assert.equal(hasExplicitFinishAxis({ kind: 'turned', axis: [0, 2, 0] }), true);
+
+  // Shallow material spread preserves auto-axis detection on Mesh.pack and traceScene
+  const owner = { alive() {}, requestRender() {}, sceneMoved() {} };
+  const mesh = new Mesh(new Geometry(makeCylinder([1, 0, 0], 15, 12), owner), owner, 1, {
+    material: { color: '#d8ad56', metallic: 0.94, roughness: 0.2, finish: { kind: 'turned', scale: 1, strength: 0.9 } },
+  });
+  assert.equal(mesh.explicitFinishAxis, false);
+  assert.equal(mesh.material.finish.axis, undefined);
+  mesh.material = { ...mesh.material, roughness: 0.25 };
+  assert.equal(mesh.explicitFinishAxis, false);
+  const packed = new Float32Array(72);
+  mesh.pack(packed, 0, 1);
+  assert.ok(Math.abs(packed[56]) > 0.999 && Math.abs(packed[57]) < 1e-4 && Math.abs(packed[58]) < 1e-4);
+  const traced = traceScene([mesh]);
+  assert.ok(Math.abs(traced.materials[28]) > 0.999 && Math.abs(traced.materials[29]) < 1e-4 && Math.abs(traced.materials[30]) < 1e-4);
+
+  // Shader contracts for #5846 and #5847
+  assert.match(materialLayerWGSL, /case 9u: \{ return vec3f\(0\.24, 0\.04, 0\.62\); \}/);
+  assert.match(materialLayerWGSL, /mix\(0\.88, 1\.10, h0\)/);
+  assert.match(pathTraceAtrousWGSL, /if \(isFinish && step >= 2\)/);
+  assert.match(pathTraceAtrousWGSL, /center\.rgb \/ centerAlb/);
 });

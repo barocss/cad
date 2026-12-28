@@ -78,12 +78,12 @@ fn triplanarBrushed(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> f32 {
   let v = cross(a, u);
   let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;
   let w = triplanarWeights(vec3f(dot(nl, u), dot(nl, v), dot(nl, a)));
-  let b1 = band(4.0, fp);
-  let b2 = band(8.5, fp);
+  let b1 = band(3.0, fp);
+  let b2 = band(6.5, fp);
   let base = 0.5;
-  let gx = mix(base, vnoise(vec3f(q.y * 0.065, q.z * 5.2, 1.3)), b1) * 0.58 + mix(base, vnoise(vec3f(q.y * 0.04, q.z * 11.5, 4.7)), b2) * 0.42;
-  let gy = mix(base, vnoise(vec3f(q.x * 0.065, q.z * 5.2, 8.1)), b1) * 0.58 + mix(base, vnoise(vec3f(q.x * 0.04, q.z * 11.5, 2.9)), b2) * 0.42;
-  let gz = mix(base, vnoise(vec3f(q.x * 0.065, q.y * 5.2, 5.5)), b1) * 0.58 + mix(base, vnoise(vec3f(q.x * 0.04, q.y * 11.5, 7.2)), b2) * 0.42;
+  let gx = mix(base, vnoise(vec3f(q.y * 0.065, q.z * 3.6, 1.3)), b1) * 0.58 + mix(base, vnoise(vec3f(q.y * 0.04, q.z * 7.5, 4.7)), b2) * 0.42;
+  let gy = mix(base, vnoise(vec3f(q.x * 0.065, q.z * 3.6, 8.1)), b1) * 0.58 + mix(base, vnoise(vec3f(q.x * 0.04, q.z * 7.5, 2.9)), b2) * 0.42;
+  let gz = mix(base, vnoise(vec3f(q.x * 0.065, q.y * 3.6, 5.5)), b1) * 0.58 + mix(base, vnoise(vec3f(q.x * 0.04, q.y * 7.5, 7.2)), b2) * 0.42;
   return gx * w.x + gy * w.y + gz * w.z;
 }
 /** Triplanar high-frequency isotropic sand-cast grain. */
@@ -278,7 +278,7 @@ fn finishLook(kind: u32) -> vec3f {
     case 6u: { return vec3f(1.15, 0.08, 0.0); }
     case 7u: { return vec3f(0.3, 0.25, 0.0); }
     case 8u: { return vec3f(0.52, 0.04, 0.65); }
-    case 9u: { return vec3f(0.18, 0.04, 0.62); }
+    case 9u: { return vec3f(0.24, 0.04, 0.62); }
     case 10u: { return vec3f(0.88, 0.14, 0.0); }
     case 11u: { return vec3f(0.46, 0.10, 0.0); }
     case 12u: { return vec3f(0.14, 0.025, 0.0); }
@@ -326,7 +326,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   }
   let h0 = relief(kind, local, nl, a, o, s, fp);
   if (fade > 0.0) {
-    let e = select(select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u), 0.06 * s, kind == 9u);
+    let e = select(select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u), 0.10 * s, kind == 9u);
     let g = vec3f(relief(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp) - h0) / (e / s);
     let gt = g - dot(g, nl) * nl;
     layer.n = normalize(r * normalize(nl - look.x * k * fade * gt));
@@ -350,9 +350,9 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   if (kind == 4u) {
     layer.albedoScale = mix(1.0, mix(0.93, 1.06, h0), fade * k);
   } else if (kind == 9u) {
-    let brFade = band(4.0, fp);
-    layer.albedoScale = mix(1.0, mix(0.97, 1.03, h0), brFade * k);
-    layer.rough = clamp(rough0 + mix(-0.02, 0.055, 1.0 - h0) * k + (1.0 - brFade) * 0.03 * k, 0.04, 1.0);
+    let brFade = band(3.0, fp);
+    layer.albedoScale = mix(1.0, mix(0.88, 1.10, h0), brFade * k);
+    layer.rough = clamp(rough0 + mix(-0.04, 0.09, 1.0 - h0) * k + (1.0 - brFade) * 0.03 * k, 0.04, 1.0);
   } else if (kind == 10u) {
     layer.albedoScale = mix(1.0, mix(0.91, 1.06, h0), fade * k);
     layer.rough = clamp(rough0 + (0.10 + (0.5 - h0) * 0.12) * k + (1.0 - fade) * 0.07 * k, 0.04, 1.0);
