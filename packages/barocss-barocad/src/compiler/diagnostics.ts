@@ -145,7 +145,10 @@ const REDUCE_PARAM_ORDER: readonly string[] = [
 
 function parsePositiveParam(text: string): { parameter: string; value: number } | undefined {
   for (const param of REDUCE_PARAM_ORDER) {
-    const re = new RegExp(`(?:^|[\\s,(])${param}\\s*=\\s*(\\d+(?:\\.\\d+)?)`, 'i');
+    const re = new RegExp(
+      `(?:^|[\\s,(])${param}\\s*=\\s*(\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)(?=$|[\\s,;)]|(?:mm|cm|in)(?=$|[\\s,;)]))`,
+      'i',
+    );
     const m = text.match(re);
     if (!m) continue;
     const val = Number(m[1]);
@@ -156,11 +159,14 @@ function parsePositiveParam(text: string): { parameter: string; value: number } 
   return undefined;
 }
 
-function computeReducedValue(parameter: string, value: number): number {
+function computeReducedValue(parameter: string, value: number): number | undefined {
   if (parameter.toLowerCase() === 'count') {
+    if (value <= 1) return undefined;
     return Math.max(1, Math.floor(value * 0.5));
   }
-  return Number((value * 0.5).toFixed(4));
+  const half = value * 0.5;
+  if (!Number.isFinite(half) || !(half > 0)) return undefined;
+  return half < 1e-3 ? half : half < 0.1 ? Number(half.toPrecision(6)) : Number(half.toFixed(4));
 }
 
 function extractInvalidParamName(message: string, statement?: string): string | undefined {
@@ -276,11 +282,14 @@ export function classifyBarocadError(
     const extracted = parsePositiveParam(msg) ?? (loc.statement ? parsePositiveParam(loc.statement) : undefined);
     const suggestedValue = extracted ? computeReducedValue(extracted.parameter, extracted.value) : undefined;
     const isMissingEdges = /matched 0 edges|no edges found/i.test(msg);
+    const isCountAtMin = extracted?.parameter.toLowerCase() === 'count' && extracted.value <= 1;
     const hint = isMissingEdges
       ? 'Verify the edges= filter or explicit edge key list matches an edge on the target solid.'
-      : extracted && suggestedValue !== undefined
-        ? `Reduce ${extracted.parameter} from ${extracted.value} to ${suggestedValue} (50%) and retry.`
-        : 'Reduce feature radius/distance/thickness by 50% or increase local clearance/wall thickness.';
+      : isCountAtMin
+        ? 'Adjust count or slot dimensions and retry.'
+        : extracted && suggestedValue !== undefined
+          ? `Reduce ${extracted.parameter} from ${extracted.value} to ${suggestedValue} (50%) and retry.`
+          : 'Reduce feature radius/distance/thickness by 50% or increase local clearance/wall thickness.';
     return {
       kind: 'geometry_refused',
       message: msg,

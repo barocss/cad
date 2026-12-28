@@ -503,11 +503,19 @@ export async function verifyAndRenderBarocad(options) {
 
   const renderStyle = parseRenderStyle(options.renderStyle ?? DEFAULT_RENDER_STYLE);
   if (!compiled.ok) {
-    const diagnostics = compiled.diagnostic
-      ? [compiled.diagnostic]
-      : typeof core.classifyBarocadError === 'function'
-        ? compiled.errors.map((e) => core.classifyBarocadError(e, { source }))
-        : undefined;
+    const diagSeen = new Set();
+    const diagnostics = [];
+    if (compiled.diagnostic && typeof compiled.diagnostic.message === 'string') {
+      diagSeen.add(compiled.diagnostic.message);
+      diagnostics.push(compiled.diagnostic);
+    }
+    if (typeof core.classifyBarocadError === 'function') {
+      for (const e of compiled.errors) {
+        if (diagSeen.has(e)) continue;
+        diagSeen.add(e);
+        diagnostics.push(core.classifyBarocadError(e, { source }));
+      }
+    }
     const report = {
       ok: false,
       input: absInput,

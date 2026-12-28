@@ -311,6 +311,17 @@ export function verifyBarocadScript(
   const compileMs = Math.round((nowMs() - t0) * 1000) / 1000;
 
   if (!compiled.ok) {
+    const diagSeen = new Set<string>();
+    const diagnostics = [];
+    if (compiled.diagnostic) {
+      diagSeen.add(compiled.diagnostic.message);
+      diagnostics.push(compiled.diagnostic);
+    }
+    for (const err of compiled.errors) {
+      if (diagSeen.has(err)) continue;
+      diagSeen.add(err);
+      diagnostics.push(classifyBarocadError(err, { source }));
+    }
     return {
       ok: false,
       compileMs,
@@ -324,9 +335,7 @@ export function verifyBarocadScript(
       hasRenderSpec: false,
       roundTripVolRelErr: null,
       errors: [...compiled.errors],
-      diagnostics: compiled.diagnostic
-        ? [compiled.diagnostic]
-        : compiled.errors.map((e) => classifyBarocadError(e, { source })),
+      diagnostics,
     };
   }
 

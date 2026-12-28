@@ -2506,4 +2506,24 @@ test('structured machine-readable refusal diagnostics & remediation hints', () =
   // 7. Unsupported & syntax_error fallback classification
   assert.equal(classifyBarocadError('Associative sketch: placed part recipes are not supported.').kind, 'unsupported');
   assert.equal(classifyBarocadError('Unclosed quote on line 3').kind, 'syntax_error');
+
+  // 8. Scientific notation, compound expression refusal, and count=1 guard
+  const sciTiny = classifyBarocadError('Line 2: fillet failed', { source: 'box b size=[1,1,1]\nfillet b r=1e-9' });
+  assert.equal(sciTiny.remediation?.suggestedValue, 5e-10);
+  const sciSmall = classifyBarocadError('Line 2: fillet failed', { source: 'box b size=[1,1,1]\nfillet b r=2.5e-3' });
+  assert.equal(sciSmall.remediation?.suggestedValue, 1.25e-3);
+  const exprMul = classifyBarocadError('Line 2: fillet failed', { source: 'box b size=[10,10,10]\nfillet b r=10*2' });
+  assert.equal(exprMul.remediation?.suggestedValue, undefined);
+  const exprAdd = classifyBarocadError('Line 2: fillet failed', { source: 'box b size=[10,10,10]\nfillet b r=10+20' });
+  assert.equal(exprAdd.remediation?.suggestedValue, undefined);
+  const countOne = classifyBarocadError('Line 2: vent count=1 leaves insufficient slot width', { source: 'box b size=[5,5,5]\nvent b face=top count=1' });
+  assert.equal(countOne.remediation?.suggestedValue, undefined);
+  assert.match(countOne.remediation?.hint ?? '', /Adjust count or slot dimensions/);
+
+  // 9. Multi-error compile failure preserves diagnostics for EVERY error
+  const multiVerify = verifyBarocadScript('box a size=[10,10,10] bogus1=1\nbox b size=[10,10,10] bogus2=2');
+  assert.equal(multiVerify.ok, false);
+  assert.equal(multiVerify.errors.length, 2);
+  assert.equal(multiVerify.diagnostics?.length, 2);
+  assert.deepEqual(multiVerify.diagnostics?.map((d) => d.remediation?.parameter), ['bogus1', 'bogus2']);
 });

@@ -906,6 +906,19 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
       assert.ok(fd, `expected geometry_refused diagnostic, got ${JSON.stringify(filletReport.diagnostics)}`);
       assert.equal(fd.remediation?.action, 'reduce_50');
       assert.equal(fd.remediation?.suggestedValue, 4);
+
+      const multiPath = join(tmp, 'multi-err.barocad');
+      writeFileSync(multiPath, 'box a size=[10,10,10] bogus1=1\nbox b size=[10,10,10] bogus2=2\n', 'utf8');
+      let multiStdout = '';
+      try {
+        execFileSync(process.execPath, [SCRIPT_PATH, multiPath, '--out', join(tmp, 'out-multi'), '--backend', 'cpu', '--json'], { encoding: 'utf8' });
+      } catch (err) {
+        multiStdout = String(err.stdout ?? '');
+      }
+      const multiReport = JSON.parse(multiStdout.trim());
+      assert.equal(multiReport.ok, false);
+      assert.equal(multiReport.diagnostics?.length, 2);
+      assert.deepEqual(multiReport.diagnostics.map((d) => d.remediation?.parameter), ['bogus1', 'bogus2']);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
