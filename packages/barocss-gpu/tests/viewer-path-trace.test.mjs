@@ -17,7 +17,9 @@ import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgb
 import { packFrame, packOutput } from '../dist/viewer/lights.js';
 import { MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT } from '../dist/viewer/shaders.js';
 import { renderStyleOf } from '../dist/viewer/viewer-types.js';
-import { Geometry, Mesh } from '../dist/viewer/scene.js';
+import { Geometry, Mesh, localBboxCenter } from '../dist/viewer/scene.js';
+import { Scene } from '../dist/api/scene.js';
+import { productStudioWGSL } from '../dist/viewer/shaders/product-studio.js';
 import { prepareGeometry } from '../dist/viewer/geometry.js';
 import { translation } from '../dist/viewer/math.js';
 import { packedRayHit } from '../dist/compute/bvhPack.js';
@@ -256,4 +258,68 @@ test('brushed_metal aligns grooves and tangent frame to finishAxis, and turned r
   assert.ok(materialLayerWGSL.includes('if (radLen2 > 1e-12) {'));
   assert.ok(materialLayerWGSL.includes('anisoScale = smoothstep(0.0, 0.25 * s, sqrt(radLen2));'));
   assert.ok(materialLayerWGSL.includes('if (anisoScale > 0.0 && dot(d, d) > 1e-12)'));
+});
+
+test('turned auto-centers omitted finish.origin to local bbox center across realtime & path-trace, and studio-warm RT lifts dark metal fill', () => {
+  // Offset triangle with local bbox [10..20, 30..50, -4..6] -> center [15, 40, 1].
+  const pos = [10, 30, -4, 20, 30, -4, 15, 50, 6];
+  const offGeom = new Geometry(prepareGeometry({ positions: pos, uvs: [0, 0, 1, 0, 0.5, 1] }), owner);
+  const autoTurned = new Mesh(offGeom, owner, 1, { material: { finish: { kind: 'turned', axis: [0, 1, 0], scale: 1 } } });
+  const packed = new Float32Array(68);
+  autoTurned.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [15, 40, 1], 'realtime Mesh.pack auto-centers turned finishOrigin');
+  const ptAuto = traceScene([autoTurned]);
+  assert.deepEqual([...ptAuto.materials.slice(32, 35)], [15, 40, 1], 'path-trace TraceMaterial auto-centers turned finishOrigin');
+
+  // Explicit finish.origin (including [0, 0, 0]) is preserved verbatim.
+  const explicitTurned = new Mesh(offGeom, owner, 2, { material: { finish: { kind: 'turned', axis: [0, 1, 0], origin: [1, 2, 3] } } });
+  explicitTurned.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [1, 2, 3]);
+  assert.deepEqual([...traceScene([explicitTurned]).materials.slice(32, 35)], [1, 2, 3]);
+  const zeroOrigin = new Mesh(offGeom, owner, 3, { material: { finish: { kind: 'turned', origin: [0, 0, 0] } } });
+  zeroOrigin.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [0, 0, 0]);
+
+  // Empty & non-finite vertex arrays fall back safely to [0, 0, 0].
+  assert.deepEqual(localBboxCenter([]), [0, 0, 0]);
+  assert.deepEqual(localBboxCenter([10, NaN, 2]), [0, 0, 0]);
+  assert.deepEqual(localBboxCenter(pos), [15, 40, 1]);
+
+  // api/scene.ts Scene dataCopy auto-centers inline turned material origin (omitted or non-finite) & preserves explicit origin.
+  const sc = new Scene({
+    frame: 'z-up',
+    meshes: [
+      { key: 'auto', positions: pos, material: { finish: { kind: 'turned', axis: [0, 1, 0] } } },
+      { key: 'nan', positions: pos, material: { finish: { kind: 'turned', axis: [0, 1, 0], origin: [NaN, 1, 2] } } },
+      { key: 'explicit', positions: pos, material: { finish: { kind: 'turned', axis: [0, 1, 0], origin: [0, 0, 0] } } },
+    ],
+  });
+  assert.deepEqual(sc.data.meshes[0].material.finish.origin, [15, 40, 1]);
+  assert.deepEqual(sc.data.meshes[1].material.finish.origin, [15, 40, 1]);
+  assert.deepEqual(sc.data.meshes[2].material.finish.origin, [0, 0, 0]);
+
+  // Setting unrelated material property or shallow-spreading material/finish preserves auto-centering (origin stays omitted).
+  assert.equal(autoTurned.material.finish.origin, undefined);
+  autoTurned.material = { roughness: 0.25 };
+  autoTurned.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [15, 40, 1]);
+  assert.deepEqual([...traceScene([autoTurned]).materials.slice(32, 35)], [15, 40, 1]);
+  autoTurned.material = { ...autoTurned.material, roughness: 0.35 };
+  autoTurned.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [15, 40, 1]);
+  assert.deepEqual([...traceScene([autoTurned]).materials.slice(32, 35)], [15, 40, 1]);
+  autoTurned.material = { ...autoTurned.material, finish: { ...autoTurned.material.finish, scale: 2 } };
+  autoTurned.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [15, 40, 1]);
+  assert.deepEqual([...traceScene([autoTurned]).materials.slice(32, 35)], [15, 40, 1]);
+  autoTurned.material = { finish: { kind: 'turned', origin: [5, 6, 7] } };
+  autoTurned.pack(packed, 0, 1);
+  assert.deepEqual([...packed.slice(60, 63)], [5, 6, 7]);
+  assert.deepEqual([...traceScene([autoTurned]).materials.slice(32, 35)], [5, 6, 7]);
+
+  // studio-warm realtime parity lifts cyclorama base + adds front wrap while leaving cad/product untouched.
+  assert.ok(productStudioWGSL.includes('let skyCol = mix(vec3f(0.11, 0.107, 0.102), vec3f(0.22, 0.214, 0.205)'));
+  assert.ok(productStudioWGSL.includes('let frontDir = normalize(-b.fwd * 0.88 - b.right * 0.22 + b.up * 0.42);'));
+  assert.ok(productStudioWGSL.includes('let hemi = mix(vec3f(0.13, 0.126, 0.120), vec3f(0.26, 0.254, 0.244)'));
+  assert.ok(productStudioWGSL.includes('let skyCol = mix(vec3f(0.10, 0.115, 0.14), vec3f(0.27, 0.30, 0.35)'), 'product preset stays unchanged');
 });
