@@ -260,4 +260,36 @@ test('Acute-notch concave fillets stay manifold across <60 deg notch angles, rad
       }
     }
   }
+
+  // Exact symmetric 60-degree V-notch (CCW and CW) at far off-origin rotations: verifies straight fillet strips
+  // remain recognized as exact analytic cylinders at coordScale ~ 5000-10000 mm rather than degrading to NURBS.
+  const depth60 = 18;
+  const hw60 = depth60 * Math.tan(Math.PI / 6);
+  const ccw60 = [[0, 0], [80, 0], [80, 50], [40 + hw60, 50], [40, 50 - depth60], [40 - hw60, 50], [0, 50]];
+  const R60 = rotMat(35, -50, 72, 61);
+  const expectedTopN60 = mulMatVec(R60, [0, 0, 1]);
+  for (const [wind, pts] of [['CCW', ccw60], ['CW', ccw60.slice().reverse()]]) {
+    const base60 = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 's', kind: 'sketch', profile: 'polygon', points: pts, closed: true },
+        { id: 'b', kind: 'extrude', sketch: 's', height: 20 },
+      ],
+    }).outputs.at(-1).brep;
+    const top60 = base60.faces.find(f => f.name === 'b.top');
+    const ref60 = finishBrepEdges(base60, faceEdges(base60, top60), 1.5, 'fillet', 'ref');
+    const refVol60 = brepMassProperties(ref60, 1).volume;
+    assertStrictSolidParity(ref60, `notch60_${wind}_origin`, refVol60, [0, 0, 1], 1e-9, 'b.top');
+    for (const off of [[1000, -600, 400], [5000, -3000, 2000], [10000, -6000, 4000]]) {
+      const tb = transformBrep(base60, { matrix: R60, offset: off }, '_t');
+      const tf = tb.faces[base60.faces.indexOf(top60)];
+      const res = finishBrepEdges(tb, faceEdges(tb, tf), 1.5, 'fillet', 'ft');
+      assertStrictSolidParity(res, `notch60_${wind}_${off.join('_')}`, refVol60, expectedTopN60, 1e-7, tf.name);
+      const filletKinds = res.faces.filter(f => f.name?.startsWith('ft.face')).map(f => f.analytic?.kind ?? 'nurbs');
+      assert.equal(filletKinds.includes('nurbs'), false, `notch60_${wind}_${off.join('_')}: expected all exact analytic fillet faces, got ${JSON.stringify(filletKinds)}`);
+    }
+  }
 });

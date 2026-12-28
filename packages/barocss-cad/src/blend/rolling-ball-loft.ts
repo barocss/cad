@@ -143,11 +143,13 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
       const r0 = dist(sStart.corners[0], sStart.c), w0 = sStart.w;
       if (axisLen > 1e-9 && r0 > 1e-9 && w0 > 1e-9 && w0 < 1 - 1e-9) {
         const ax = div3(axisVec, axisLen);
-        const tolCyl = 1e-9 * Math.max(1, axisLen, r0);
+        const coordScale = Math.max(1, Math.abs(sStart.c[0]), Math.abs(sStart.c[1]), Math.abs(sStart.c[2]), Math.abs(sEnd.c[0]), Math.abs(sEnd.c[1]), Math.abs(sEnd.c[2]));
+        const tolCyl = Math.max(1e-9 * Math.max(1, axisLen, r0), 1e-11 * coordScale);
+        const wTol = Math.max(1e-9, tolCyl / Math.max(1, 5 * r0));
         const checkStation = (sc: Section, t: number): boolean => {
           const cExp = addScaled(sStart.c, axisVec, t);
           if (dist(sc.c, cExp) > tolCyl) return false;
-          if (Math.abs(sc.w - w0) > 1e-9) return false;
+          if (Math.abs(sc.w - w0) > wTol) return false;
           if (dist(sc.corners[0], addScaled(sStart.corners[0], axisVec, t)) > tolCyl) return false;
           if (dist(sc.corners[4], addScaled(sStart.corners[4], axisVec, t)) > tolCyl) return false;
           if (dist(sc.mid, addScaled(sStart.mid, axisVec, t)) > tolCyl) return false;
