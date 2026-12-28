@@ -118,10 +118,17 @@ function emitSplitFace(
   const isAll = faceTok.toLowerCase() === 'all';
   let targetFaces: string[];
   if (isAll) {
-    if (!hasPull) throw new Error('split_face face=all is only supported with pull=[dx,dy,dz]');
-    const curved = slice.body.mesh.faces.filter((f) => f.kind === 'curved' && f.name && !f.name.includes('+'));
+    if (!hasPull && !hasCurve) {
+      throw new Error('split_face face=all is only supported with pull=[dx,dy,dz] or curve=<sketchId|[[...]]> dir=[dx,dy,dz]');
+    }
+    if (hasCurve && kv.dir === undefined) {
+      throw new Error('split_face face=all curve=... requires explicit dir=[dx,dy,dz]');
+    }
+    const candidates = slice.body.mesh.faces.filter((f) => (
+      Boolean(f.name) && !f.name!.includes('+') && (hasCurve || f.kind === 'curved')
+    ));
     const expanded: string[] = [];
-    for (const f of curved) {
+    for (const f of candidates) {
       if (f.nativeFaces?.length) {
         for (const nf of f.nativeFaces) {
           if (nf.name && !nf.name.includes('+') && !expanded.includes(nf.name)) expanded.push(nf.name);
@@ -131,7 +138,7 @@ function emitSplitFace(
       }
     }
     if (expanded.length === 0) {
-      throw new Error(`split_face face=all found no curved faces on "${targetId}"`);
+      throw new Error(`split_face face=all found no ${hasCurve ? 'eligible' : 'curved'} faces on "${targetId}"`);
     }
     targetFaces = expanded;
   } else {
@@ -232,6 +239,12 @@ function emitSplitFace(
   let lastErr = '';
   const runSingleSplitFace = (fName: string, allowAutoSubExpand: boolean): boolean => {
     let curveNodeIdx: number | undefined;
+    const discardUnusedProjNode = (): void => {
+      if (curveNodeIdx !== undefined && curveNodeIdx === ctx.nodes.length - 1) {
+        ctx.nodes.pop();
+        curveNodeIdx = undefined;
+      }
+    };
     if (projCurves && projDir) {
       const projNode: ModelNode = {
         kind: 'project-curve',
@@ -262,9 +275,10 @@ function emitSplitFace(
       names: pieceNames,
     };
     let probe = ctx.tryExtraNodeSlice(node);
-    if (!probe.ok && !names && allowAutoSubExpand && pullVec) {
+    if (!probe.ok && !names && allowAutoSubExpand && (pullVec || (isAll && hasCurve))) {
       const ambig = probe.errorMessage.match(/\[AMBIGUOUS\]\s+\S+\s+names\s+\d+\s+faces\s*\(([^)]+)\)/i);
       if (ambig) {
+        discardUnusedProjNode();
         const subFaces = ambig[1].split(',').map((s) => s.trim()).filter(Boolean);
         if (subFaces.length > 1) {
           let subApplied = 0;
@@ -289,10 +303,12 @@ function emitSplitFace(
       }
     }
     if (!probe.ok) {
-      if ((isAll || !allowAutoSubExpand) && /NO_ISOCLINE|ON_BOUNDARY|NO_SPLIT/i.test(probe.errorMessage)) {
+      if ((isAll || !allowAutoSubExpand) && /NO_ISOCLINE|ON_BOUNDARY|NO_SPLIT|OFF_FACE|NO_INTERSECTION/i.test(probe.errorMessage)) {
+        discardUnusedProjNode();
         lastErr = probe.errorMessage;
         return false;
       }
+      discardUnusedProjNode();
       throw new Error(`split_face failed on "${targetId}" (${fName}): ${probe.errorMessage}`);
     }
     for (const nm of pieceNames) takenFaceNames.add(nm);

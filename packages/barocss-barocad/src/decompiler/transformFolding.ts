@@ -324,9 +324,9 @@ export interface DecompileTransformContext {
     outId: string;
     asArg: string;
   };
-  appearanceSuffixFor(terminalIdx: number, side?: 'solid' | `part${number}`): string;
+  appearanceSuffixFor(terminalIdx: number, side?: 'solid' | 'negative' | 'positive' | `part${number}`): string;
   lookSuffixFor(terminalIdx: number): { id: string; suffix: string };
-  emitTrailingTransformIfNeeded(targetId: string, nodeIdx: number, lines: string[]): void;
+  emitTrailingTransformIfNeeded(targetId: string, nodeIdx: number, lines: string[], side?: 'solid' | 'negative' | 'positive'): void;
 }
 
 export function createDecompileTransformContext(
@@ -523,7 +523,7 @@ export function createDecompileTransformContext(
   const peekTransformChain = (startIdx: number) => walkTransformChain(startIdx, false);
   const foldTransformChain = (startIdx: number) => walkTransformChain(startIdx, true);
 
-  const appearanceSuffixFor = (terminalIdx: number, side: 'solid' | `part${number}` = 'solid'): string => {
+  const appearanceSuffixFor = (terminalIdx: number, side: 'solid' | 'negative' | 'positive' | `part${number}` = 'solid'): string => {
     const key = bodyKey({ node: terminalIdx, side }, nodes);
     const bodyMeta = doc.bodies?.[key];
     const matName = materialByKey.get(key);
@@ -588,12 +588,13 @@ export function createDecompileTransformContext(
     targetId: string,
     nodeIdx: number,
     lines: string[],
+    side: 'solid' | 'negative' | 'positive' = 'solid',
   ): void => {
     const { terminalIdx, rot, at } = foldTransformChain(nodeIdx);
     bodyIdOfNode.set(nodeIdx, targetId);
     bodyIdOfNode.set(terminalIdx, targetId);
     const tSuffix = transformSuffix(rot, at);
-    const aSuffix = appearanceSuffixFor(terminalIdx);
+    const aSuffix = appearanceSuffixFor(terminalIdx, terminalIdx === nodeIdx ? side : 'solid');
     if (tSuffix || aSuffix) {
       lines.push(`transform ${targetId}${tSuffix}${aSuffix}`);
     }

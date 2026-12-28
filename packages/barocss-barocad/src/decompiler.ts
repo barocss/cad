@@ -104,6 +104,25 @@ function inferDecompiledEdgeFilterArg(
  * shell, hole, mirror, linear/circular pattern, booleans, transforms, body colors, and render
  * settings) into clean, compilable BaroCAD DSL source text.
  */
+function resolveSplitAwareRefId(
+  nodes: readonly ModelNode[],
+  bodyIdOfNode: ReadonlyMap<number, string>,
+  ref: { readonly node: number; readonly side?: string },
+): string | undefined {
+  const id = bodyIdOfNode.get(ref.node);
+  if (!id) return undefined;
+  const refNode = nodes[ref.node];
+  if (
+    refNode?.kind === 'split'
+    && (refNode.outputSide ?? 'both') === 'both'
+    && (ref.side === 'negative' || ref.side === 'positive')
+  ) {
+    const baseId = id.endsWith('_pos') || id.endsWith('_neg') ? id.slice(0, -4) : id;
+    return `${baseId}_${ref.side === 'negative' ? 'neg' : 'pos'}`;
+  }
+  return id;
+}
+
 export function decompileStudioDocToBarocad(
   doc: StudioDoc,
   options?: {
@@ -164,7 +183,7 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileLinkageOrSealNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), linkageState }, lines)) {
       continue;
     }
-    if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
+    if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out, side) => tf.emitTrailingTransformIfNeeded(pid, idx, out, side) }, lines)) {
       continue;
     }
     if (tryDecompilePlasticNode(node, i, { doc, params, bodyIdOfNode, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
@@ -687,7 +706,7 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'mirror') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = resolveSplitAwareRefId(nodes, bodyIdOfNode, node.parent);
       if (!parentId) continue;
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);

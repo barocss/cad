@@ -977,6 +977,7 @@ export async function verifyAndRenderBarocad(options) {
       height: options.height,
       backend: options.backend,
       cpuMode,
+      skipClearance: Boolean(options.skipClearance),
       deps: {
         findChromeBinary,
         loadPlaywrightChromium,
@@ -992,7 +993,9 @@ export async function verifyAndRenderBarocad(options) {
         isExplicitOverrideError: (err) => err instanceof ExplicitOverrideError,
       },
     });
-    if (skipStaticBaseClearance && motion.frames[0]) {
+    if (Array.isArray(motion.warnings) && motion.warnings.length > 0) {
+      warnings.push(...motion.warnings);
+    } else if (skipStaticBaseClearance && motion.frames[0]) {
       interferenceCount = motion.frames[0].interferenceCount;
       totalInterferenceVolumeMm3 = motion.frames[0].interferenceVolumeMm3;
       minClearanceMm = interferenceCount > 0 ? 0 : null;

@@ -626,4 +626,44 @@ part upper_block material=cobalt:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('skips pairwise motion clearance under --skip-clearance and auto-skips on >80-body assemblies', async () => {
+    const { evaluateMotionFrames } = await import('./barocad-motion-verify.mjs');
+    let clearanceCalls = 0;
+    const makeCore = (bodyCount) => ({
+      compileBarocad: () => ({
+        ok: true,
+        doc: { bodies: Object.fromEntries(Array.from({ length: bodyCount }, (_, i) => [`b${i}`, { name: `p${i}` }])) },
+        evalResult: {
+          ok: true,
+          bodies: Array.from({ length: bodyCount }, (_, i) => ({
+            key: `b${i}`,
+            centroid: [i * 10, 0, 0],
+            volume: 100,
+            mesh: { positions: new Float32Array([i * 10, 0, 0, i * 10 + 1, 1, 1]), indices: new Uint32Array([0, 1, 0]) },
+          })),
+        },
+        errors: [],
+        warnings: [],
+      }),
+      verifyBarocadScript: () => ({ ok: true, errors: [] }),
+      analyzeBarocadAssemblyClearance: () => {
+        clearanceCalls++;
+        return { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null };
+      },
+      evaluateDoc: () => ({ ok: true, bodies: [] }),
+    });
+
+    const explicitSkip = evaluateMotionFrames(makeCore(2), SIMPLE_MODEL, 'small.barocad', [], 2, { skipClearance: true });
+    assert.equal(clearanceCalls, 0);
+    assert.ok(explicitSkip.warnings.some((w) => w.includes('--skip-clearance')));
+
+    const largeAutoSkip = evaluateMotionFrames(makeCore(85), SIMPLE_MODEL, 'large.barocad', [], 2);
+    assert.equal(clearanceCalls, 0);
+    assert.ok(largeAutoSkip.warnings.some((w) => w.includes('85 bodies > 80')));
+
+    const smallNormal = evaluateMotionFrames(makeCore(2), SIMPLE_MODEL, 'small.barocad', [], 2);
+    assert.equal(clearanceCalls, 2);
+    assert.equal(smallNormal.warnings.length, 0);
+  });
 });
