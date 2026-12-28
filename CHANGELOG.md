@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.142] - 2026-12-28
+
+### Added (`@barocss/cad`, `@barocss/barocad`)
+- **Cylindrical `scale_ticks` Decal/Engrave Command (#5795, closes #5789)**: Added cylindrical `scale_ticks` command supporting dial/ring tick decals and engraving.
+- **Large-Cap & Dual-Cap Conical Frustum Chamfers (#5794, closes #5790)**: Extended conical frustum chamfers to support large-cap and dual-cap chamfering.
+- **Same-Facing Coplanar Overlap (Z-Fighting) Detection (#5793, closes #5791)**: Detected same-facing coplanar overlaps and emitted structured diagnostics.
+
+### Fixed (`@barocss/cad`)
+- **Multi-Shell / Non-Convex Interference & Large-Assembly Acceleration (#5798, #4942)**: Fixed multi-shell and non-convex interference detection and accelerated large-assembly `checkAssemblyInterference`.
+- **Stitched Open Circular Arc Re-Anchoring & Edge-Finish Sync (#5797, #4942)**: Re-anchored stitched open circular arcs and synchronized edge-finish tests.
+- **STEP Core Test Fixes (#5796, #4942)**: Resolved 4 pre-existing STEP core test failures.
+
 ## [0.5.141] - 2026-12-28
 
 ### Added (`@barocss/barocad`)
