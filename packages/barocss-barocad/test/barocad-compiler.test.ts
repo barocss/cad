@@ -10829,3 +10829,187 @@ test('split keep=positive dotted name sanitization, mirror of split half body pa
     }
   }
 });
+
+test('Wave 7A Class-A surfacing and direct-shaping statements compile, validate strictBrep, and round-trip with exact parity', () => {
+  const cases: readonly (readonly [string, string, boolean, number | null, number])[] = [
+    [
+      'ruled_surface_curves',
+      'ruled_surface rs curves=[[[0,0,0],[20,0,5],[40,0,0]]] length=15 mode=direction dir=[0,1,0]\nthicken rs t=2 dir=both as rs_solid',
+      true,
+      null,
+      1,
+    ],
+    [
+      'ruled_surface_edge',
+      'sketch s on xy:\n  rect w=40 h=30\nsurface_extrude sh from s depth=15\nruled_surface rs from sh edges=[top] length=10 mode=direction dir=[0,0,1]',
+      false,
+      null,
+      2,
+    ],
+    [
+      'extend_surface',
+      'sketch s on xy:\n  rect w=40 h=30\nsurface_patch p from s\nextend_surface p d=8 side=u-max mode=linear\nthicken p t=2 dir=both as p_solid',
+      true,
+      2880,
+      1,
+    ],
+    [
+      'replace_face',
+      'box b size=[40, 30, 20] at=[0, 0, 10]\nsketch s on xz at=[0, 0, 22]:\n  path [[-25, -4], [0, 4], [25, -4]] smooth=true\nsurface_extrude sh from s depth=40 symmetric=true\nreplace_face b face=top sheet=sh',
+      true,
+      null,
+      2,
+    ],
+    [
+      'untrim_surface',
+      'sketch outer on xy:\n  rect w=40 h=30\nsurface_patch p from outer\ntrim_surface p plane=yz at=5 keep=positive\nuntrim_surface p mode=all',
+      false,
+      null,
+      1,
+    ],
+    [
+      'unstitch_surface',
+      'box b size=[40, 30, 20]\nunstitch_surface b face=top as b_un',
+      false,
+      null,
+      2,
+    ],
+    [
+      'reverse_surface',
+      'sketch s on xy:\n  rect w=40 h=30\nsurface_patch p from s\nreverse_surface p\nthicken p t=2 dir=out as p_solid',
+      true,
+      2400,
+      1,
+    ],
+    [
+      'boundary_fill',
+      'box b1 size=[40, 40, 40]\nboundary_fill cell tools=[b1, plane(normal=[0,0,1], origin=[0,0,0]), plane(normal=[1,0,0], origin=[0,0,0])] select=largest consume=true',
+      true,
+      16000,
+      1,
+    ],
+    [
+      'face_dome',
+      'box b size=[40, 30, 20]\nface_dome b face=top h=6 shape=elliptical dir=convex',
+      true,
+      null,
+      1,
+    ],
+    [
+      'face_fillet',
+      'box b size=[40, 30, 20]\nface_fillet b faces=[top, front] r=4',
+      true,
+      null,
+      1,
+    ],
+    [
+      'full_round',
+      'box b size=[40, 6, 20]\nfull_round b face=top',
+      true,
+      40 * (6 * 17 + (Math.PI * 9) / 2),
+      1,
+    ],
+    [
+      'full_round_along_y',
+      'box b size=[6, 40, 20]\nfull_round b face=top along=y',
+      true,
+      40 * (6 * 17 + (Math.PI * 9) / 2),
+      1,
+    ],
+    [
+      'transform_face_normal_offset',
+      'box b size=[40, 30, 20]\ntransform_face b faces=[top, front] mode=normal-offset d=5',
+      true,
+      45 * 30 * 25,
+      1,
+    ],
+    [
+      'transform_face_translate',
+      'box b size=[40, 30, 20]\ntransform_face b face=top mode=translate offset=[0, 0, 5]',
+      true,
+      40 * 30 * 25,
+      1,
+    ],
+    [
+      'transform_face_resize_cylinder',
+      'box b size=[40, 30, 20]\nhole b d=8 through=true at=[0, 0, 0]\ntransform_face b face="n2.side0" mode=resize-cylinder r=6',
+      true,
+      (40 * 30 - Math.PI * 36) * 20,
+      1,
+    ],
+    [
+      'thin_extrude',
+      'sketch p on xy:\n  path [[0, 0], [30, 0], [30, 20]]\nthin_extrude wall from p t=3 depth=15 wall_side=symmetric end_cap=square',
+      true,
+      null,
+      1,
+    ],
+    [
+      'rail_revolve',
+      'sketch prof on xz:\n  polygon [[15, 0], [22, 0], [22, 18], [15, 18]]\nsketch rail on xy:\n  circle r=15\nrail_revolve vase profile=prof rail=rail axis=y scale_mode=radial-proportional',
+      true,
+      null,
+      1,
+    ],
+    [
+      'cylindrical_wrap',
+      'cylinder c r=20 h=50\ncylindrical_wrap c face=side0 u=[0.1, 0.4] v=[0.2, 0.7] h=20',
+      true,
+      null,
+      1,
+    ],
+  ];
+  for (const [label, src, strictBrep, expectedVol, expectedBodies] of cases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expectedBodies, `${label} body count mismatch`);
+    if (expectedVol !== null) {
+      const actualVol = c1.evalResult!.bodies[0].volume ?? 0;
+      const rel = Math.abs(actualVol - expectedVol) / Math.max(1, expectedVol);
+      assert.ok(rel <= 1e-4, `${label} volume mismatch: got ${actualVol}, expected ${expectedVol} (rel=${rel})`);
+    }
+    const rt = verifyBarocadScript(src, { strictBrep, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 0) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+  }
+
+  // Critic R1 regression: targetKey (not hardcoded b${targetIdx}) on leading dummy nodes & 2nd+ placed part instances.
+  const offsetCases: readonly (readonly [string, string, boolean, number])[] = [
+    [
+      'boundary_fill_with_dummy_and_placed_parts',
+      [
+        'box dummy size=[10, 10, 10] at=[-120, 0, 0]',
+        'part qcell:',
+        '  box b1 size=[40, 40, 40]',
+        '  boundary_fill cell tools=[b1, plane(normal=[0,0,1], origin=[0,0,0]), plane(normal=[1,0,0], origin=[0,0,0])] select=largest consume=true',
+        'place qcell as q1 at=[0, 0, 0]',
+        'place qcell as q2 at=[80, 0, 0]',
+      ].join('\n'),
+      true,
+      3,
+    ],
+    [
+      'unstitch_surface_with_dummy_and_placed_parts',
+      [
+        'box dummy size=[10, 10, 10] at=[-120, 0, 0]',
+        'part peeled:',
+        '  box b size=[40, 30, 20]',
+        '  unstitch_surface b face=top as b_un',
+        'place peeled as p1 at=[0, 0, 0]',
+        'place peeled as p2 at=[80, 0, 0]',
+      ].join('\n'),
+      false,
+      5,
+    ],
+  ];
+  for (const [label, src, strictBrep, expBodies] of offsetCases) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.evalResult!.bodies.length, expBodies, `${label} body count mismatch`);
+    const rt = verifyBarocadScript(src, { strictBrep, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 0) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
+  }
+});

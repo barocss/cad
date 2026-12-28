@@ -19,6 +19,7 @@ import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
 import { tryEmitClassASurfacingStatement } from './classASurfacingBuilders.js';
+import { tryEmitWave7AStatement } from './wave7aSurfacingBuilders.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import {
   elevateStraightPathForSectionLaw,
@@ -905,6 +906,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitClassASurfacingStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
+        continue;
+      }
+      if (tryEmitWave7AStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
       if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
