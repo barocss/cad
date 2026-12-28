@@ -500,6 +500,18 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const frozenEdge = new Map<Brep, Map<string, number>>();
   const frozenEdgeIdx = new Map<Brep, Int32Array>();
   const skippedBetween = { count: 0 };
+  const addFrozenEdge = (e: { curve: Curve } & Brep['edges'][number], a: number, b: number): number => {
+    if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
+    const i = edges.length;
+    edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve, srcEdge: e });
+    if (activeEndpointMask[a] && activeEndpointMask[b]) {
+      const lo = a < b ? a : b, hi = a < b ? b : a;
+      insertBetween(lo * EDGE_KEY_STRIDE + hi, i);
+    } else {
+      skippedBetween.count++;
+    }
+    return i;
+  };
   for (let pi = 0; pi < pieces.length; pi++) {
     const z = frozenAt[pi]; if (!z) continue;
     const srcIdx = preFaceSrcIdx(pi, z);
@@ -511,33 +523,15 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       const bEdges = z.brep.edges;
       forEachPreFaceCoedge(z.brep, pre, srcIdx, (_ci, ei) => {
         if (eArr![ei] >= 0) return;
-        const e = bEdges[ei], a = canon(vArr[pre.eV0Idx[ei]]), b = canon(vArr[pre.eV1Idx[ei]]);
-        if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
-        const i = edges.length;
-        edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve, srcEdge: e });
-        if (activeEndpointMask[a] && activeEndpointMask[b]) {
-          const lo = a < b ? a : b, hi = a < b ? b : a;
-          insertBetween(lo * EDGE_KEY_STRIDE + hi, i);
-        } else {
-          skippedBetween.count++;
-        }
-        eArr![ei] = i;
+        const e = bEdges[ei];
+        eArr![ei] = addFrozenEdge(e, canon(vArr[pre.eV0Idx[ei]]), canon(vArr[pre.eV1Idx[ei]]));
       });
     } else {
       const R = records(z.brep), vIdx = addedVertex.get(z.brep)!; let seen = frozenEdge.get(z.brep); if (!seen) { seen = new Map(); frozenEdge.set(z.brep, seen); }
       for (const loop of frozenLoops(z)) for (const c of loop) {
         if (seen.has(c.edge)) continue;
-        const e = R.edges.get(c.edge)!, a = canon(vIdx.get(e.vertices[0])!), b = canon(vIdx.get(e.vertices[1])!);
-        if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
-        const i = edges.length;
-        edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve, srcEdge: e });
-        if (activeEndpointMask[a] && activeEndpointMask[b]) {
-          const lo = a < b ? a : b, hi = a < b ? b : a;
-          insertBetween(lo * EDGE_KEY_STRIDE + hi, i);
-        } else {
-          skippedBetween.count++;
-        }
-        seen.set(c.edge, i);
+        const e = R.edges.get(c.edge)!;
+        seen.set(c.edge, addFrozenEdge(e, canon(vIdx.get(e.vertices[0])!), canon(vIdx.get(e.vertices[1])!)));
       }
     }
   }

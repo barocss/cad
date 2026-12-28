@@ -1,7 +1,7 @@
 // Curve-driven body pattern: exact arc-length parameterization, Wang et al. double-reflection RMF,
 // B-rep edge chain resolution, host face-normal alignment, and rigid placement planning.
 import { validateCurve, makeCurve } from '../core/math.js';
-import { add, cross, dist, dot, len, lerp, scale, sub, unit, addScaled, subScaled, clamp, triCross, unitCross, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
+import { cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, clamp, triCross, unitCross, div3, lenSq, reject3, clone3 } from '../core/vec3.js';
 import { nurbsNormal, nurbsParam, readFaceGeometry, surfaceOf } from '../brep/analytic-surface.js';
 import type { Brep, BrepEdge, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
@@ -123,29 +123,6 @@ function evalCurveOnSpanD1(curve: Curve, span: number, u: number): { point: Poin
   const knots = curve.knots;
   const poles = curve.controlPoints;
   const weights = curve.weights;
-
-  if (p === 1) {
-    const k0 = knots[span], k1 = knots[span + 1], dt = k1 - k0;
-    const t = dt > 0 ? (u - k0) / dt : 0;
-    const i0 = span - 1, i1 = span;
-    const w0 = weights[i0], w1 = weights[i1];
-    const p0 = poles[i0], p1 = poles[i1];
-    if (w0 === w1) {
-      const point: Point = lerp(p0, p1, t);
-      const invDt = dt > 0 ? 1 / dt : 0;
-      const derivative: Point = [(p1[0] - p0[0]) * invDt, (p1[1] - p0[1]) * invDt, (p1[2] - p0[2]) * invDt];
-      return { point, derivative };
-    }
-    const f0 = (1 - t) * w0, f1 = t * w1, w = f0 + f1;
-    const df0 = -w0 / dt, df1 = w1 / dt, dw = df0 + df1;
-    const point: Point = [(f0 * p0[0] + f1 * p1[0]) / w, (f0 * p0[1] + f1 * p1[1]) / w, (f0 * p0[2] + f1 * p1[2]) / w];
-    const derivative: Point = [
-      (df0 * p0[0] + df1 * p1[0] - dw * point[0]) / w,
-      (df0 * p0[1] + df1 * p1[1] - dw * point[1]) / w,
-      (df0 * p0[2] + df1 * p1[2] - dw * point[2]) / w,
-    ];
-    return { point, derivative };
-  }
 
   // General Cox-de Boor basis values N_{j,p}(u) and derivatives N'_{j,p}(u) on explicit `span`.
   const values = new Float64Array(p + 1);

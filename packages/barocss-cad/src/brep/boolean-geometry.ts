@@ -1577,50 +1577,33 @@ export class PointSet3 {
   constructor(readonly eps: number) { this.cell = eps * 16; }
   // (Integer cell hash avoids string allocations; adjacent cells never collide and distance ≤ eps rejects far collisions.
   // A neighbour cell is checked only when p lies within 2 eps of the shared wall.)
+  private cellMatch(g: number[] | undefined, px: number, py: number, pz: number): number {
+    if (!g) return -1;
+    const P = this.points, eps = this.eps;
+    for (let k = 0; k < g.length; k++) {
+      const v = g[k], q = P[v];
+      if (hypotWithin3(q[0] - px, q[1] - py, q[2] - pz, eps)) return v;
+    }
+    return -1;
+  }
   find(p: P3): number {
-    const px = p[0], py = p[1], pz = p[2], c = this.cell, P = this.points, eps = this.eps, r = 2 * eps;
+    const px = p[0], py = p[1], pz = p[2], c = this.cell, r = 2 * this.eps;
     const gx = Math.floor(px / c), gy = Math.floor(py / c), gz = Math.floor(pz / c);
     const x0 = px - gx * c <= r ? -1 : 0, x1 = (gx + 1) * c - px <= r ? 1 : 0;
     const y0 = py - gy * c <= r ? -1 : 0, y1 = (gy + 1) * c - py <= r ? 1 : 0;
     const z0 = pz - gz * c <= r ? -1 : 0, z1 = (gz + 1) * c - pz <= r ? 1 : 0;
-    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && z0 === 0 && z1 === 0) {
-      const g = this.grid.get(hashCell3(gx, gy, gz));
-      if (g) for (let k = 0; k < g.length; k++) {
-        const v = g[k], q = P[v];
-        if (hypotWithin3(q[0] - px, q[1] - py, q[2] - pz, eps)) return v;
-      }
-      return -1;
-    }
     for (let i = x0; i <= x1; i++) for (let j = y0; j <= y1; j++) for (let m = z0; m <= z1; m++) {
-      const g = this.grid.get(hashCell3(gx + i, gy + j, gz + m));
-      if (g) for (let k = 0; k < g.length; k++) {
-        const v = g[k], q = P[v];
-        if (hypotWithin3(q[0] - px, q[1] - py, q[2] - pz, eps)) return v;
-      }
+      const v = this.cellMatch(this.grid.get(hashCell3(gx + i, gy + j, gz + m)), px, py, pz);
+      if (v >= 0) return v;
     }
     return -1;
   }
   add(p: P3): number {
-    const px = p[0], py = p[1], pz = p[2], c = this.cell, P = this.points, eps = this.eps, r = 2 * eps;
-    const gx = Math.floor(px / c), gy = Math.floor(py / c), gz = Math.floor(pz / c);
-    const x0 = px - gx * c <= r ? -1 : 0, x1 = (gx + 1) * c - px <= r ? 1 : 0;
-    const y0 = py - gy * c <= r ? -1 : 0, y1 = (gy + 1) * c - py <= r ? 1 : 0;
-    const z0 = pz - gz * c <= r ? -1 : 0, z1 = (gz + 1) * c - pz <= r ? 1 : 0;
-    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && z0 === 0 && z1 === 0) {
-      const key = hashCell3(gx, gy, gz);
-      const g = this.grid.get(key);
-      if (g) {
-        for (let k = 0; k < g.length; k++) {
-          const v = g[k], q = P[v];
-          if (hypotWithin3(q[0] - px, q[1] - py, q[2] - pz, eps)) return v;
-        }
-        const v = P.length; P.push(p); g.push(v); return v;
-      }
-      const v = P.length; P.push(p); this.grid.set(key, [v]); return v;
-    }
-    const f = this.find(p); if (f >= 0) return f;
-    const v = P.length, k = hashCell3(gx, gy, gz);
-    P.push(p); appendToMapArray(this.grid, k, v); return v;
+    const f = this.find(p);
+    if (f >= 0) return f;
+    const c = this.cell, v = this.points.length;
+    const k = hashCell3(Math.floor(p[0] / c), Math.floor(p[1] / c), Math.floor(p[2] / c));
+    this.points.push(p); appendToMapArray(this.grid, k, v); return v;
   }
   /**
    * Look up `p` against already-indexed active points in `this.grid`, or append `p` to `this.points`

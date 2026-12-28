@@ -448,12 +448,7 @@ function resizeCylindricalFeatureBoolean(
   if (!check.valid) {
     brepGeometry(`GEOMETRY: resized cylinder failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
   }
-  const volAfter = safeVolume(rebuilt);
-  if (!(volAfter > 1e-12)) {
-    brepGeometry('GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
-  }
-  const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
-  return directResult(withLineage, 'resize-cylinder', [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid), volBefore, volAfter, check);
+  return finishResizedCylinder(rebuilt, brep, id, cylFaceIds, idx, volBefore, check);
 }
 
 /**
@@ -664,17 +659,11 @@ export function resizeCylindricalFeature(
       coedges: newCoedges,
     };
 
-    const check = checkBrepStrict(rebuilt);
+      const check = checkBrepStrict(rebuilt);
     if (!check.valid) {
       brepGeometry(`GEOMETRY: resized cylinder failed strict validation: ${check.issues[0] ?? 'unknown issue'}`);
     }
-    const volAfter = safeVolume(rebuilt);
-    if (!(volAfter > 1e-12)) {
-      brepGeometry('GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
-    }
-
-    const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
-    return directResult(withLineage, 'resize-cylinder', [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid), volBefore, volAfter, check);
+    return finishResizedCylinder(rebuilt, brep, id, cylFaceIds, idx, volBefore, check);
   }
 
   // Exact affine axial-plane projection path for oblique (sloped) planar adjacent faces:
@@ -834,11 +823,20 @@ export function resizeCylindricalFeature(
   };
 
   const check = checkDirectPlanarTrim(rebuilt);
-  const volAfter = safeVolume(rebuilt);
-  if (!(volAfter > 1e-12)) {
-    brepGeometry('GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
-  }
+  return finishResizedCylinder(rebuilt, brep, id, cylFaceIds, idx, volBefore, check);
+}
 
+function finishResizedCylinder(
+  rebuilt: Brep,
+  brep: Brep,
+  id: string,
+  cylFaceIds: ReadonlySet<string>,
+  idx: { readonly faceById: ReadonlyMap<string, Brep['faces'][number]> },
+  volBefore: number,
+  check: BrepCheckReport,
+): DirectModelingResult {
+  const volAfter = safeVolume(rebuilt);
+  if (!(volAfter > 1e-12)) brepGeometry('GEOMETRY: resized cylinder resulted in invalid or negative solid volume');
   const withLineage = attachOperationLineage(rebuilt, [brep], id, 'resize-cylinder');
   return directResult(withLineage, 'resize-cylinder', [...cylFaceIds].map(fid => idx.faceById.get(fid)!.name ?? fid), volBefore, volAfter, check);
 }
@@ -1172,13 +1170,16 @@ export function directMoveFacesWithAutoReblend(
     const finishOpts = grp.kind === 'fillet' && grp.continuity === 'G2'
       ? { shape: { kind: 'g2' as const, tension: g2Tension } }
       : {};
-    const resolvedEdges: string[] = [];
-    for (const b of grp.items) {
+    const findEdgeOrThrow = (b: { supportFaceNames: readonly [string, string]; supportNormals: readonly [Point, Point] }): string => {
       const edgeName = findSharedSharpEdgeBetweenSupports(currentBrep, b.supportFaceNames, b.supportNormals);
       if (!edgeName) {
-        brepGeometry(`AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
-        );
+        brepGeometry(`AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`);
       }
+      return edgeName;
+    };
+    const resolvedEdges: string[] = [];
+    for (const b of grp.items) {
+      const edgeName = findEdgeOrThrow(b);
       if (!resolvedEdges.includes(edgeName)) resolvedEdges.push(edgeName);
     }
     try {
@@ -1192,11 +1193,7 @@ export function directMoveFacesWithAutoReblend(
     } catch (batchErr) {
       if (grp.items.length <= 1) throw batchErr;
       for (const b of grp.items) {
-        const edgeName = findSharedSharpEdgeBetweenSupports(currentBrep, b.supportFaceNames, b.supportNormals);
-        if (!edgeName) {
-          brepGeometry(`AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
-          );
-        }
+        const edgeName = findEdgeOrThrow(b);
         currentBrep = ensureNamedFacesAndEdges(
           finishBrepEdges(currentBrep, [edgeName], grp.sizeMM, grp.kind, `${opId}_reblend_${reblendSeq++}`, finishOpts),
         );

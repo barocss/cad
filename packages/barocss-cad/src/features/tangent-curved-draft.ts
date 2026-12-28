@@ -333,40 +333,25 @@ function makeRuledExtendedPatch(
     const r = evaluateSurfaceD1(surface, u, vc);
     return addScaled(r.point, r.dv, v - vc);
   };
+  const writeD1 = (out: Float64Array | number[], pt: Point, duVec: Point, dvVec: Point): true => {
+    out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
+    out[3] = duVec[0]; out[4] = duVec[1]; out[5] = duVec[2];
+    out[6] = dvVec[0]; out[7] = dvVec[1]; out[8] = dvVec[2];
+    return true;
+  };
   const d1 = ([u, v]: readonly [number, number], out: Float64Array | number[]): boolean => {
     const vNorm = (v - v0) / vSpan;
     const dvScale = 1 / vSpan;
-    if (u < u0) {
-      const s = (u - u0) / uSpan;
-      const pBot = addScaled(d00.point, duLeftBot, s);
-      const pTop = addScaled(d01.point, duLeftTop, s);
-      const pt = addScaled(scale(pBot, 1 - vNorm), pTop, vNorm);
-      const duVec = addScaled(scale(d00.du, 1 - vNorm), d01.du, vNorm);
-      const dvVec = scale(sub(pTop, pBot), dvScale);
-      out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
-      out[3] = duVec[0]; out[4] = duVec[1]; out[5] = duVec[2];
-      out[6] = dvVec[0]; out[7] = dvVec[1]; out[8] = dvVec[2];
-      return true;
-    }
-    if (u > u1) {
-      const s = (u - u1) / uSpan;
-      const pBot = addScaled(d10.point, duRightBot, s);
-      const pTop = addScaled(d11.point, duRightTop, s);
-      const pt = addScaled(scale(pBot, 1 - vNorm), pTop, vNorm);
-      const duVec = addScaled(scale(d10.du, 1 - vNorm), d11.du, vNorm);
-      const dvVec = scale(sub(pTop, pBot), dvScale);
-      out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
-      out[3] = duVec[0]; out[4] = duVec[1]; out[5] = duVec[2];
-      out[6] = dvVec[0]; out[7] = dvVec[1]; out[8] = dvVec[2];
-      return true;
+    if (u < u0 || u > u1) {
+      const s = (u < u0 ? u - u0 : u - u1) / uSpan;
+      const dB = u < u0 ? d00 : d10, dT = u < u0 ? d01 : d11;
+      const duB = u < u0 ? duLeftBot : duRightBot, duT = u < u0 ? duLeftTop : duRightTop;
+      const pBot = addScaled(dB.point, duB, s), pTop = addScaled(dT.point, duT, s);
+      return writeD1(out, addScaled(scale(pBot, 1 - vNorm), pTop, vNorm), addScaled(scale(dB.du, 1 - vNorm), dT.du, vNorm), scale(sub(pTop, pBot), dvScale));
     }
     const vc = Math.min(v1, Math.max(v0, v));
     const r = evaluateSurfaceD1(surface, u, vc);
-    const pt = vc === v ? r.point : addScaled(r.point, r.dv, v - vc);
-    out[0] = pt[0]; out[1] = pt[1]; out[2] = pt[2];
-    out[3] = r.du[0]; out[4] = r.du[1]; out[5] = r.du[2];
-    out[6] = r.dv[0]; out[7] = r.dv[1]; out[8] = r.dv[2];
-    return true;
+    return writeD1(out, vc === v ? r.point : addScaled(r.point, r.dv, v - vc), r.du, r.dv);
   };
   return {
     at,

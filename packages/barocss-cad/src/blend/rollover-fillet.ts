@@ -5,11 +5,11 @@
 // Pillar 2: Automatic overflow / roll-over analysis and multi-strategy execution (direct,
 //           smooth face-consumption overflow, cliff roll-over, narrow-face defeature-and-refillet,
 //           and deterministic multi-wave boolean-intersection execution) with strict manifold proof.
-import { BrepError, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace, forEachFaceCoedge, brepInput, brepGeometry, orientSense, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace, forEachFaceCoedge, brepInput, brepGeometry, orientSense, checkBrepStrict, brepEdgeMaps } from '../brep/brep-core.js';
 import { BarocssError, kernelDiagnosticOf, type KernelDiagnostic, makeDiagnostic } from '../core/barocss-error.js';
 import { isAbortError, withOperationDeadline, type OperationDeadline } from '../core/cancel.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { computeUnwrappedArcSpan, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
+import { computeUnwrappedArcSpan, appendToMapArray, addToMapSet, incMapCount, indexById } from '../core/kernel-ssot-utils.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { sameAnalyticCarrier } from '../brep/analytic-descriptor.js';
 import {
@@ -1413,18 +1413,12 @@ function tryConsumeNarrowFacesAndRefillet(
   // so we never blindly fillet unrelated newly-named edges after deleteFacesAndHeal (#492).
   const consumedSet = new Set(consumedFaceNames);
   const consumedBaseSet = new Set(consumedFaceNames.map(baseFaceNameOf));
-  const faceById = new Map(body.faces.map(f => [f.id, f]));
-  const loopById = new Map(body.loops.map(l => [l.id, l]));
-  const coById = new Map(body.coedges.map(c => [c.id, c]));
-  const edgeById = new Map(body.edges.map(e => [e.id, e]));
+  const faceById = indexById(body.faces);
+  const { loops: loopById, coedges: coById, edges: edgeById } = brepEdgeMaps(body);
   const edgeFacesMap = new Map<string, BrepFace[]>();
   for (const co of body.coedges) {
-    const lp = loopById.get(co.loop);
-    const f = lp ? faceById.get(lp.face) : undefined;
-    if (!f) continue;
-    let list = edgeFacesMap.get(co.edge);
-    if (!list) { list = []; edgeFacesMap.set(co.edge, list); }
-    if (!list.includes(f)) list.push(f);
+    const lp = loopById.get(co.loop), f = lp ? faceById.get(lp.face) : undefined;
+    if (f && !edgeFacesMap.get(co.edge)?.includes(f)) appendToMapArray(edgeFacesMap, co.edge, f);
   }
 
   const supportFaceBases = new Set<string>();
@@ -1490,16 +1484,12 @@ function tryConsumeNarrowFacesAndRefillet(
   }
 
   // Map each edge of `healedBrep` to its incident face base names for support face-pair verification.
-  const hFaceById = new Map(healedBrep.faces.map(f => [f.id, f]));
-  const hLoopById = new Map(healedBrep.loops.map(l => [l.id, l]));
+  const hFaceById = indexById(healedBrep.faces);
+  const hLoopById = indexById(healedBrep.loops);
   const hEdgeFaces = new Map<string, Set<string>>();
   for (const co of healedBrep.coedges) {
-    const lp = hLoopById.get(co.loop);
-    const f = lp ? hFaceById.get(lp.face) : undefined;
-    if (!f) continue;
-    let set = hEdgeFaces.get(co.edge);
-    if (!set) { set = new Set<string>(); hEdgeFaces.set(co.edge, set); }
-    set.add(baseFaceNameOf(f.name ?? f.id));
+    const lp = hLoopById.get(co.loop), f = lp ? hFaceById.get(lp.face) : undefined;
+    if (f) addToMapSet(hEdgeFaces, co.edge, baseFaceNameOf(f.name ?? f.id));
   }
 
   const newEdges: string[] = [];

@@ -637,11 +637,7 @@ export function offsetCircularWallIfAdmitted(brep: Brep, faceName: string, dista
   const factor = radius / stock.radius;
   const candidate = admitted.bore ? resizeAnnularOutside(brep, admitted, radius) : transformBrep(brep, { matrix: [factor, 0, 0, 0, factor, 0, 0, 0, 1],
     offset: [stock.center[0] * (1 - factor), stock.center[1] * (1 - factor), 0] });
-  const poles = [...candidate.vertices.map(vertex => vertex.point), ...candidate.edges.flatMap(edge => edge.curve.controlPoints),
-    ...candidate.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])];
-  const nextExtent = geometryScaleMM(poles);
-  if (!poles.every(point => point.every(Number.isFinite)) || !(nextExtent <= CadNumericPolicy.coordinateAbs))
-    brepGeometry('circular wall offset: the wall leaves the modeling range');
+  const { nextExtent } = measureDraftExtent(candidate, 'circular wall offset', 'the wall');
   const round = cylinderPair(candidate.faces.filter(face => walls.some(wall => wall.id === face.id)), nextExtent, 1);
   const roundoff = 64 * Number.EPSILON * Math.max(1, nextExtent);
   const capsUnchanged = [stock.bottom, stock.top].every((cap, index) => {
@@ -843,11 +839,7 @@ export function offsetBoreWallIfAdmitted(brep: Brep, faceName: string, distance:
       ? { ...face, surface: { ...face.surface, controlPoints: face.surface.controlPoints.map(row => row.map(moved)) } } : face),
     coedges: projectCapCoedges(brep.coedges, capTrims, edgeById),
   };
-  const poles = [...candidate.vertices.map(vertex => vertex.point), ...nextEdges.flatMap(edge => edge.curve.controlPoints),
-    ...candidate.faces.flatMap(face => isNurbsFace(face) ? face.surface.controlPoints.flat() : [])];
-  const nextExtent = geometryScaleMM(poles);
-  if (!poles.every(point => point.every(Number.isFinite)) || !(nextExtent <= CadNumericPolicy.coordinateAbs))
-    brepGeometry('bore wall offset: the bore leaves the modeling range');
+  const { nextExtent } = measureDraftExtent(candidate, 'bore wall offset', 'the bore');
   const nextRound = cylinderPair(candidate.faces.filter(face => walls.some(wall => wall.id === face.id)), nextExtent, -1);
   const roundoff = 64 * Number.EPSILON * Math.max(1, nextExtent);
   if (!nextRound || Math.abs(nextRound.radius - radius) > roundoff || dist(nextRound.center, round.center) > roundoff)

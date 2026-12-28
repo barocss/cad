@@ -75,6 +75,13 @@ interface FaceFinishHelpers {
   readonly draftWedge: (prism: PrismaticSolid, u0: number, u1: number, v0: number, v1: number, neutral: number,
     angle: number, frame: BrepAffine['matrix'], origin: Point, tag: string) => Solid;
 }
+const parseOptionalThreadToleranceClass = (raw: unknown, fail: Tools['fail']): string | undefined => {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !parseThreadToleranceClass(raw)) {
+    fail('PARAMETER', `[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class ${JSON.stringify(raw)}`);
+  }
+  return raw.trim();
+};
 const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
 
 function resolveCylinderFinishFace(
@@ -398,15 +405,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         ? dim(f.flankAngle as CadPartDim, 'flankAngle')
         : (parsedDesig ? parsedDesig.flankAngleDeg : 60);
       const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
-      let toleranceClass: string | undefined;
-      if (f.toleranceClass !== undefined) {
-        if (typeof f.toleranceClass !== 'string' || !parseThreadToleranceClass(f.toleranceClass)) {
-          fail('PARAMETER', `[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class ${JSON.stringify(f.toleranceClass)}`);
-        }
-        toleranceClass = f.toleranceClass.trim();
-      } else if (parsedDesig?.toleranceClass) {
-        toleranceClass = parsedDesig.toleranceClass;
-      }
+      const toleranceClass = parseOptionalThreadToleranceClass(f.toleranceClass, fail) ?? parsedDesig?.toleranceClass;
       if (f.flankAngle !== undefined) checkFlankAngle(flankAngle, fail);
       if (!(Number.isFinite(startOffset) && startOffset >= 0)) {
         fail('PARAMETER', `[THREAD_START_OFFSET] startOffset must be non-negative`);
@@ -1142,7 +1141,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         // Signed permutations put the pull on local Z with determinant +1 and no trigonometric rotation.
         const negativePull = pull === '-x' || pull === '-y' || pull === '-z';
         const toZ: BrepAffine['matrix'] | null = pull === 'x' ? [0, 1, 0, 0, 0, 1, 1, 0, 0] : pull === 'y' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : pull === '-x' ? [0, 1, 0, 0, 0, -1, -1, 0, 0] : pull === '-y' ? [0, 0, 1, -1, 0, 0, 0, -1, 0] : pull === '-z' ? [1, 0, 0, 0, -1, 0, 0, 0, -1] : null;
-        const fromZ: BrepAffine['matrix'] | null = pull === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : pull === 'y' ? [0, 1, 0, 0, 0, 1, 1, 0, 0] : pull === '-x' ? [0, 0, -1, 1, 0, 0, 0, -1, 0] : pull === '-y' ? [0, -1, 0, 0, 0, -1, 1, 0, 0] : pull === '-z' ? [1, 0, 0, 0, -1, 0, 0, 0, -1] : null;
+        const fromZ: BrepAffine['matrix'] | null = toZ ? [toZ[0], toZ[3], toZ[6], toZ[1], toZ[4], toZ[7], toZ[2], toZ[5], toZ[8]] : null;
         const a = (angle as number) * Math.PI / 180;
         if (typeof hinge === 'string') {
           // Convert the original output first. Converting a local prismatic solid would assign new IDs.
@@ -1411,13 +1410,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       if (clearance !== undefined && !(Number.isFinite(clearance) && clearance >= 0 && clearance < p / 4)) {
         fail('PARAMETER', 'clearance must be at least 0 and below a quarter of the pitch');
       }
-      let toleranceClass: string | undefined;
-      if (f.toleranceClass !== undefined) {
-        if (typeof f.toleranceClass !== 'string' || !parseThreadToleranceClass(f.toleranceClass)) {
-          fail('PARAMETER', `[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class ${JSON.stringify(f.toleranceClass)}`);
-        }
-        toleranceClass = f.toleranceClass.trim();
-      }
+      const toleranceClass = parseOptionalThreadToleranceClass(f.toleranceClass, fail);
       const form = (f.form as 'faceted' | 'helical' | undefined) ?? 'faceted';
       return () => {
         try {

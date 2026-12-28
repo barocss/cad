@@ -1830,31 +1830,19 @@ export function buildLivingHingeTools(
   const angleRad = (angleDeg * Math.PI) / 180;
 
   const slitSpecs: Array<{ x: number; y0: number; y1: number }> = [];
+  const pushFullSlit = (x: number) => {
+    const y0 = -halfLen + bridgeWidth, y1 = halfLen - bridgeWidth;
+    if (y1 - y0 < minSlitLen) fail('PARAMETER', 'living-hinge hingeLength is too short for the requested bridgeWidth and slitWidth');
+    slitSpecs.push({ x, y0, y1 });
+  };
   for (let k = 0; k < colCount; k++) {
     const x = (k - (colCount - 1) / 2) * slitPitch;
-    if (pattern === 'straight') {
-      const y0 = -halfLen + bridgeWidth;
-      const y1 = halfLen - bridgeWidth;
-      if (y1 - y0 < minSlitLen) {
-        fail('PARAMETER', 'living-hinge hingeLength is too short for the requested bridgeWidth and slitWidth');
-      }
-      slitSpecs.push({ x, y0, y1 });
+    if (pattern === 'straight' || (pattern === 'staggered' && k % 2 === 0)) {
+      pushFullSlit(x);
     } else if (pattern === 'staggered') {
-      if (k % 2 === 0) {
-        const y0 = -halfLen + bridgeWidth;
-        const y1 = halfLen - bridgeWidth;
-        if (y1 - y0 < minSlitLen) {
-          fail('PARAMETER', 'living-hinge hingeLength is too short for the requested bridgeWidth and slitWidth');
-        }
-        slitSpecs.push({ x, y0, y1 });
-      } else {
-        const halfBridge = bridgeWidth / 2;
-        if (halfLen - halfBridge < minSlitLen) {
-          fail('PARAMETER', 'living-hinge hingeLength is too short for staggered split slits at this bridgeWidth');
-        }
-        slitSpecs.push({ x, y0: -halfLen, y1: -halfBridge });
-        slitSpecs.push({ x, y0: halfBridge, y1: halfLen });
-      }
+      const halfBridge = bridgeWidth / 2;
+      if (halfLen - halfBridge < minSlitLen) fail('PARAMETER', 'living-hinge hingeLength is too short for staggered split slits at this bridgeWidth');
+      slitSpecs.push({ x, y0: -halfLen, y1: -halfBridge }, { x, y0: halfBridge, y1: halfLen });
     } else {
       // 'lattice': 2 slits on even columns (with outer rim bridges) + 3 slits on odd columns (reaching outer edges).
       const halfBridge = bridgeWidth / 2;

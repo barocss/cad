@@ -1215,7 +1215,9 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           // hyperbola branches near asymptotes (den = na + k·n·e(θ) ≈ 0) are never missed by grid sampling.
           const n1 = dot(P.n, R.e1), n2 = dot(P.n, R.e2), nPerp = Math.hypot(n1, n2);
           const hMin = Math.min(pr.p[1], pr.q[1]), hMax = Math.max(pr.p[1], pr.q[1]);
-          const hPad = 1e-7 * Math.max(1, hMax - hMin);
+          // Keep hPad tight above floating-point rounding so out-of-frustum grazing tails past exact
+          // rim roots are not clamped onto the rim and turned into hairline back-and-forth lenses.
+          const hPad = Math.min(tol * 0.25, 1e-9 * Math.max(1, hMax - hMin));
           let spans: [number, number][];
           if (nPerp > 1e-12) {
             const alpha = Math.atan2(n2, n1);
