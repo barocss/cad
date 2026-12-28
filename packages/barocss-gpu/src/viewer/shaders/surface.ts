@@ -519,7 +519,7 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   if ((pbrMaps.flags & 4u) != 0u) { metallic *= textureSample(pbrMetallicMap, pbrMetallicSampler, in.uv).b; }
   // (G15a: the point in the mesh's own frame and its change per pixel, before any fragment is discarded.)
   let local = meshPoint(in.world);
-  let footprint = length(fwidth(local));
+  let footprint = max(length(dpdx(local)), length(dpdy(local)));
   if (clippedAway(in.world)) { discard; }
   // Alpha cutout (pick.w: the cutoff × 1000; 0 off).
   if (object.pick.w > 0u && alpha < f32(object.pick.w) / 1000.0) { discard; }

@@ -387,11 +387,13 @@ export class Mesh {
   cost: MeshCost | null = null;
   /** Pick id (1-based; 0 is empty space). */
   private _explicitFinishOrigin = false;
+  private _explicitFinishAxis = false;
   readonly id: number;
 
   constructor(readonly geometry: Geometry, private readonly owner: Viewer, id: number, options: AddMeshOptions) {
     this.id = id;
     this._explicitFinishOrigin = hasExplicitFinishOrigin(options.material?.finish);
+    this._explicitFinishAxis = hasExplicitFinishAxis(options.material?.finish);
     const material = materialOf(options.material);
     this.checkMaterialMaps(material);
     this._material = material;
@@ -439,8 +441,13 @@ export class Mesh {
     }
     const next = materialOf(merged);
     this.checkMaterialMaps(next);
-    if (m.finish !== undefined) this._explicitFinishOrigin = hasExplicitFinishOrigin(m.finish);
-    else if (m.surfaceFinish !== undefined) this._explicitFinishOrigin = false;
+    if (m.finish !== undefined) {
+      this._explicitFinishOrigin = hasExplicitFinishOrigin(m.finish);
+      this._explicitFinishAxis = hasExplicitFinishAxis(m.finish);
+    } else if (m.surfaceFinish !== undefined) {
+      this._explicitFinishOrigin = false;
+      this._explicitFinishAxis = false;
+    }
     this._material = next; this._params = null; this.touch();
   }
   private checkMaterialMaps(m: Material): void {
@@ -543,6 +550,8 @@ export class Mesh {
 
   /** @internal Whether the mesh's material supplied an explicit finite `finish.origin`. */
   get explicitFinishOrigin(): boolean { return this._explicitFinishOrigin; }
+  /** @internal Whether the mesh's material supplied an explicit finite non-zero `finish.axis`. */
+  get explicitFinishAxis(): boolean { return this._explicitFinishAxis; }
   /** @internal The object block (see Object in shaders.ts); lines carry their width in device pixels. */
   pack(into: Float32Array, at: number, pixelRatio: number): void {
     const f = into, m = this._material, o = at / 4;
@@ -568,7 +577,7 @@ export class Mesh {
     const fin = m.finish, surface = this.geometry.topology === 'triangles';
     if (surface && (fin || m.clearcoat > 0 || m.film > 0)) {
       f[o + 52] = fin ? SURFACE_FINISHES.indexOf(fin.kind) + 1 : 0; f[o + 53] = fin?.scale ?? 1; f[o + 54] = fin?.strength ?? 0; f[o + 55] = m.clearcoat;
-      const ax = fin?.axis ?? [0, 0, 1], og = resolveFinishOrigin(fin, this._explicitFinishOrigin, this.geometry.bounds);
+      const ax = resolveFinishAxis(fin, this._explicitFinishAxis, this.geometry.data), og = resolveFinishOrigin(fin, this._explicitFinishOrigin, this.geometry.bounds);
       f[o + 56] = ax[0]; f[o + 57] = ax[1]; f[o + 58] = ax[2]; f[o + 59] = m.clearcoatRoughness;
       f[o + 60] = og[0]; f[o + 61] = og[1]; f[o + 62] = og[2]; f[o + 63] = m.film;
     } else f.fill(0, o + 52, o + 64);
@@ -595,7 +604,7 @@ export function hatchOf(h: CapHatch): CapHatch | null {
 }
 
 /** @internal (R2c: used by the viewer too.) */
-type PackedSurfaceFinish = Required<Omit<SurfaceFinish, 'origin'>> & { origin?: Vec3 };
+type PackedSurfaceFinish = Required<Omit<SurfaceFinish, 'origin' | 'axis'>> & { origin?: Vec3; axis?: Vec3 };
 export function materialOf(m: Material = {}): Required<Omit<Material, 'color' | 'emissiveColor' | 'map' | 'shader' | 'lineDash' | 'lineHiddenDash' | 'pointBorder' | 'finish' | 'surfaceFinish'>> & { color: Vec3; emissiveColor: Vec3 | null; map: ImageTexture | RenderTargetTexture | null; shader: ShaderMaterial | null; lineDash: readonly [number, number] | null; lineHiddenDash: readonly [number, number] | null | undefined; pointBorder: { width: number; color: Vec3 } | null; finish: PackedSurfaceFinish | null; surfaceFinish: ProceduralSurfaceFinish | null } {
   const hiddenDash = m.lineHiddenDash;
   const normalMap = dataMapOf(m.normalMap), roughnessMap = dataMapOf(m.roughnessMap), metallicMap = dataMapOf(m.metallicMap);
@@ -639,6 +648,82 @@ const unit = (v: number | undefined) => Number.isFinite(v) ? Math.min(1, Math.ma
 export const hasExplicitFinishOrigin = (f: SurfaceFinish | null | undefined): boolean =>
   Boolean(f?.origin && f.origin.length === 3 && f.origin.every(Number.isFinite));
 
+/** Returns true when `finish.axis` supplies three finite coordinates with non-zero length. */
+export const hasExplicitFinishAxis = (f: SurfaceFinish | null | undefined): boolean =>
+  Boolean(
+    f?.axis
+    && f.axis.length === 3
+    && f.axis.every(Number.isFinite)
+    && Math.hypot(f.axis[0], f.axis[1], f.axis[2]) > 1e-12,
+  );
+
+function normalizeAxisVec(a: Vec3, fallback: Vec3 = [0, 0, 1]): Vec3 {
+  const l = Math.hypot(a[0], a[1], a[2]);
+  return l > 1e-12 && Number.isFinite(l) ? [a[0] / l, a[1] / l, a[2] / l] : fallback;
+}
+
+/**
+ * Infers the dominant planar-cap axis of a turned mesh (cylinder, disc, knob, shaft, or tilted lathe body)
+ * by accumulating area across flat triangles whose vertex normals agree with their face normal.
+ * Falls back to `[0, 0, 1]` when no flat cap exists (e.g., sphere or torus).
+ */
+export function resolveFinishAxis(
+  finish: SurfaceFinish | null | undefined,
+  explicitAxis: boolean,
+  geometry: Pick<Geometry['data'], 'positions' | 'normals' | 'indices' | 'elementCount'> | null | undefined,
+  fallback: Vec3 = [0, 0, 1],
+): Vec3 {
+  if (!finish) return fallback;
+  if (explicitAxis && hasExplicitFinishAxis(finish)) return normalizeAxisVec(finish.axis!, fallback);
+  if (finish.kind !== 'turned') return hasExplicitFinishAxis(finish) ? normalizeAxisVec(finish.axis!, fallback) : fallback;
+  if (!geometry || !geometry.positions || geometry.elementCount < 3) return fallback;
+  const { positions, normals, indices, elementCount } = geometry;
+  const hasNormals = Boolean(normals && normals.length >= 9);
+  const clusters: { dir: [number, number, number]; weight: number }[] = [];
+  for (let t = 0; t + 2 < elementCount; t += 3) {
+    const i0 = (indices ? indices[t] : t) * 3;
+    const i1 = (indices ? indices[t + 1] : t + 1) * 3;
+    const i2 = (indices ? indices[t + 2] : t + 2) * 3;
+    if (i0 + 2 >= positions.length || i1 + 2 >= positions.length || i2 + 2 >= positions.length) continue;
+    const ax = positions[i1] - positions[i0], ay = positions[i1 + 1] - positions[i0 + 1], az = positions[i1 + 2] - positions[i0 + 2];
+    const bx = positions[i2] - positions[i0], by = positions[i2 + 1] - positions[i0 + 1], bz = positions[i2 + 2] - positions[i0 + 2];
+    const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+    const area2 = Math.hypot(cx, cy, cz);
+    if (!(area2 > 1e-12) || !Number.isFinite(area2)) continue;
+    let nx = cx / area2, ny = cy / area2, nz = cz / area2;
+    if (hasNormals && normals && i0 + 2 < normals.length && i1 + 2 < normals.length && i2 + 2 < normals.length) {
+      const n0x = normals[i0], n0y = normals[i0 + 1], n0z = normals[i0 + 2];
+      const n1x = normals[i1], n1y = normals[i1 + 1], n1z = normals[i1 + 2];
+      const n2x = normals[i2], n2y = normals[i2 + 1], n2z = normals[i2 + 2];
+      const d01 = n0x * n1x + n0y * n1y + n0z * n1z;
+      const d02 = n0x * n2x + n0y * n2y + n0z * n2z;
+      const d0f = Math.abs(n0x * nx + n0y * ny + n0z * nz);
+      if (d01 < 0.999 || d02 < 0.999 || d0f < 0.998) continue;
+    }
+    // Canonicalize antipodal cap normals onto one hemisphere so top & bottom caps accumulate together.
+    if (nx < -1e-6 || (Math.abs(nx) <= 1e-6 && (ny < -1e-6 || (Math.abs(ny) <= 1e-6 && nz < 0)))) {
+      nx = -nx; ny = -ny; nz = -nz;
+    }
+    let matched = false;
+    for (let c = 0; c < clusters.length; c++) {
+      const cl = clusters[c];
+      if (cl.dir[0] * nx + cl.dir[1] * ny + cl.dir[2] * nz > 0.995) {
+        cl.weight += area2;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched && clusters.length < 64) {
+      clusters.push({ dir: [nx, ny, nz], weight: area2 });
+    }
+  }
+  let best: { dir: [number, number, number]; weight: number } | null = null;
+  for (let c = 0; c < clusters.length; c++) {
+    if (!best || clusters[c].weight > best.weight) best = clusters[c];
+  }
+  return best ? best.dir : fallback;
+}
+
 /** Computes the local bounding-box center of vertex positions; falls back to `[0, 0, 0]` if empty or non-finite. */
 export function localBboxCenter(positions: ArrayLike<number> | null | undefined): Vec3 {
   if (!positions || positions.length < 3) return [0, 0, 0];
@@ -670,13 +755,13 @@ export function resolveFinishOrigin(
   return finish.origin ? [finish.origin[0], finish.origin[1], finish.origin[2]] : fallback;
 }
 
-/** A finish as packed: known kind, positive scale, strength 0–1, a unit axis (Z when none or zero), optional explicit origin. */
+/** A finish as packed: known kind, positive scale, strength 0–1, optional unit axis & explicit origin. */
 function finishOf(f: SurfaceFinish | null | undefined): PackedSurfaceFinish | null {
   if (!f || !SURFACE_FINISHES.includes(f.kind)) return null;
-  const a = f.axis ?? [0, 0, 1], l = Math.hypot(a[0], a[1], a[2]);
+  const axis = hasExplicitFinishAxis(f) ? normalizeAxisVec(f.axis!) : undefined;
   const origin = hasExplicitFinishOrigin(f) ? ([f.origin![0], f.origin![1], f.origin![2]] as Vec3) : undefined;
   return { kind: f.kind, scale: Number.isFinite(f.scale) && f.scale! > 0 ? f.scale! : 1, strength: f.strength === undefined ? 0.5 : unit(f.strength),
-    axis: l > 1e-12 && Number.isFinite(l) ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1],
+    ...(axis ? { axis } : {}),
     ...(origin ? { origin } : {}) };
 }
 
