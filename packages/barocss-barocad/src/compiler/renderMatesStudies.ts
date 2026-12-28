@@ -289,7 +289,10 @@ export function parseMateSpecs(
       let at: [number, number, number] | undefined;
       if (kv.at !== undefined) {
         const trimmedAt = kv.at.trim();
-        const scopedRef = prefix && ANCHOR_REF_RE.test(trimmedAt) && anchors?.has(`${prefix}.${trimmedAt}`)
+        const scopedRef = prefix && ANCHOR_REF_RE.test(trimmedAt) && (
+          anchors?.has(`${prefix}.${trimmedAt}`)
+          || (trimmedAt.includes('.') && !anchors?.has(trimmedAt))
+        )
           ? `${prefix}.${trimmedAt}`
           : trimmedAt;
         const resolvedFromAnchor = ANCHOR_REF_RE.test(scopedRef)

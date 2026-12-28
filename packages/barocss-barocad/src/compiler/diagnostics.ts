@@ -276,6 +276,16 @@ export function classifyBarocadError(
     };
   }
 
+  // 3b. Informational notices (e.g. skipped clearance checks, motion sweep ratio) must be checked
+  // before geometry_refused (which matches `\bsweep\b`) and must not become syntax_error.
+  if (/^(?:Static (?:pairwise assembly|base)|Motion pairwise assembly) clearance skipped\b|^Motion sweep clean-stroke ratio\b/i.test(msg)) {
+    return {
+      kind: 'info',
+      message: msg,
+      ...loc,
+    };
+  }
+
   // 4. Geometry refusal (fillet, chamfer, shell, offset, vent, louver, loft, sweep, boolean, manifold, slot width, wall thickness).
   if (
     /\b(fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
@@ -314,15 +324,6 @@ export function classifyBarocadError(
         action: 'check_syntax',
         hint: 'Replace this unsupported construct or option combination with a supported alternative.',
       },
-    };
-  }
-
-  // 5b. Informational notices (e.g. skipped clearance checks) must not become syntax_error.
-  if (/\b(?:Static (?:pairwise assembly|base) clearance skipped|Motion sweep clean-stroke ratio)\b/i.test(msg)) {
-    return {
-      kind: 'info',
-      message: msg,
-      ...loc,
     };
   }
 
