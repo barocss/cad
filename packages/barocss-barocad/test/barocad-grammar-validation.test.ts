@@ -3026,6 +3026,30 @@ box b size=[20, 20, 10] at=[3 * cos(30deg) * cos(45deg), 3 * cos(30deg) * sin(45
     areaMm2: 400,
   });
   assert.equal(diag.remediation?.action, 'adjust_value');
+
+  // 6. Critic R1 adversarial regressions: 0.5°-tilted coplanar (FN) & non-coplanar (FP) planes!
+  // 6a. Two 0.5°-tilted boxes shifted 35 mm strictly along the slope -> overlap = 10 x 10 = 100 mm^2 on custom top/bottom.
+  const tiltedFn = compileBarocad(`
+box a size=[45, 10, 10] at=[0, 0, 20] rot=[0, 0.5, 0]
+box b size=[45, 10, 10] at=[35 * cos(0.5deg), 0, 20 - 35 * sin(0.5deg)] rot=[0, 0.5, 0]
+`);
+  assert.equal(tiltedFn.ok, true);
+  if (tiltedFn.ok) {
+    const ovs = analyzeBarocadAssemblyClearance(tiltedFn, { maxDistanceMm: 2.0 }).coplanarOverlaps ?? [];
+    const topTilted = ovs.find((o) => o.plane.axis === 'custom' && o.plane.normal[2] > 0.99);
+    assert.ok(topTilted, `expected 0.5°-tilted coplanar overlap (~100 mm^2), got ${JSON.stringify(ovs)}`);
+    assert.ok(Math.abs(topTilted.areaMm2 - 100) < 0.5, `expected ~100 mm^2, got ${topTilted.areaMm2}`);
+  }
+  // 6b. Two 0.5°-tilted boxes separated by 0.26 mm strictly along the slope normal (plus 30 mm along slope, narrower in Y to isolate ±slope faces) -> 0 overlaps!
+  const tiltedFp = compileBarocad(`
+box a size=[40, 10, 10] at=[0, 0, 20] rot=[0, 0.5, 0]
+box b size=[40, 8, 10] at=[30 * cos(0.5deg) + 0.26 * sin(0.5deg), 0, 20 - 30 * sin(0.5deg) + 0.26 * cos(0.5deg)] rot=[0, 0.5, 0]
+`);
+  assert.equal(tiltedFp.ok, true);
+  if (tiltedFp.ok) {
+    const ovs = analyzeBarocadAssemblyClearance(tiltedFp, { maxDistanceMm: 2.0 }).coplanarOverlaps ?? [];
+    assert.equal(ovs.length, 0, `0.5°-tilted non-coplanar boxes (0.26 mm normal gap) must report 0 overlaps, got ${JSON.stringify(ovs)}`);
+  }
 });
 
 test('hollow_fill rejects missing/unknown/consumed tank, invalid bounds, non-finite inputs, and unknown keys (#5776)', () => {

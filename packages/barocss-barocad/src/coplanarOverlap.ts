@@ -38,7 +38,7 @@ const PLANE_CLUSTER_OFFSET_TOL_MM = 1e-3;
 const COPLANAR_OFFSET_TOL_MM = 0.05;
 const MIN_COPLANAR_AREA_MM2 = 1.0;
 const MIN_TRI_AREA2 = 1e-10;
-const AXIS_ALIGN_DOT_MIN = 1 - 1e-4;
+const AXIS_ALIGN_DOT_MIN = 1 - 1e-9;
 
 interface Tri2D {
   readonly ax: number;
@@ -56,9 +56,9 @@ interface Tri2D {
 interface PlaneCluster {
   readonly normal: [number, number, number];
   readonly axis: CoplanarPlaneAxis;
-  offsetSum: number;
-  offsetWeight: number;
-  offset: number;
+  planeDistSum: number;
+  planeDistWeight: number;
+  planeDist: number;
   aabb: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number };
   readonly tris3D: [number, number, number, number, number, number, number, number, number][];
 }
@@ -74,11 +74,12 @@ function classifyPlaneAxis(nx: number, ny: number, nz: number): CoplanarPlaneAxi
   return 'custom';
 }
 
-function planeOffsetCoord(axis: CoplanarPlaneAxis, nx: number, ny: number, nz: number, px: number, py: number, pz: number): number {
-  if (axis === 'x') return cleanZero(px);
-  if (axis === 'y') return cleanZero(py);
-  if (axis === 'z') return cleanZero(pz);
-  return cleanZero(nx * px + ny * py + nz * pz);
+function formatReportedOffset(axis: CoplanarPlaneAxis, normal: readonly [number, number, number], planeDist: number): number {
+  let raw = planeDist;
+  if (axis === 'x') raw = planeDist * (normal[0] < 0 ? -1 : 1);
+  else if (axis === 'y') raw = planeDist * (normal[1] < 0 ? -1 : 1);
+  else if (axis === 'z') raw = planeDist * (normal[2] < 0 ? -1 : 1);
+  return cleanZero(Number(raw.toFixed(6)));
 }
 
 function buildPlaneBasis(nx: number, ny: number, nz: number): {
@@ -205,7 +206,7 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
     const i0 = ind[t] * 3;
     const i1 = ind[t + 1] * 3;
     const i2 = ind[t + 2] * 3;
-    if (i0 + 2 >= pos.length || i1 + 2 >= pos.length || i2 + 2 >= pos.length) continue;
+    if (i0 < 0 || i1 < 0 || i2 < 0 || i0 + 2 >= pos.length || i1 + 2 >= pos.length || i2 + 2 >= pos.length) continue;
     const p0x = pos[i0], p0y = pos[i0 + 1], p0z = pos[i0 + 2];
     const p1x = pos[i1], p1y = pos[i1 + 1], p1z = pos[i1 + 2];
     const p2x = pos[i2], p2y = pos[i2 + 1], p2z = pos[i2 + 2];
@@ -238,7 +239,11 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
       }
     }
     const axis = classifyPlaneAxis(nx, ny, nz);
-    const offset = planeOffsetCoord(axis, nx, ny, nz, (p0x + p1x + p2x) / 3, (p0y + p1y + p2y) / 3, (p0z + p1z + p2z) / 3);
+    const planeDist = cleanZero(
+      nx * ((p0x + p1x + p2x) / 3) +
+      ny * ((p0y + p1y + p2y) / 3) +
+      nz * ((p0z + p1z + p2z) / 3),
+    );
     const minX = Math.min(p0x, p1x, p2x), maxX = Math.max(p0x, p1x, p2x);
     const minY = Math.min(p0y, p1y, p2y), maxY = Math.max(p0y, p1y, p2y);
     const minZ = Math.min(p0z, p1z, p2z), maxZ = Math.max(p0z, p1z, p2z);
@@ -247,9 +252,8 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
     for (let c = 0; c < clusters.length; c++) {
       const cl = clusters[c];
       if (
-        cl.axis === axis &&
         cl.normal[0] * nx + cl.normal[1] * ny + cl.normal[2] * nz >= SAME_NORMAL_DOT_MIN &&
-        Math.abs(cl.offset - offset) <= PLANE_CLUSTER_OFFSET_TOL_MM
+        Math.abs(cl.planeDist - planeDist) <= PLANE_CLUSTER_OFFSET_TOL_MM
       ) {
         target = cl;
         break;
@@ -259,9 +263,9 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
       p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z,
     ];
     if (target) {
-      target.offsetSum += offset * len;
-      target.offsetWeight += len;
-      target.offset = cleanZero(target.offsetSum / target.offsetWeight);
+      target.planeDistSum += planeDist * len;
+      target.planeDistWeight += len;
+      target.planeDist = cleanZero(target.planeDistSum / target.planeDistWeight);
       if (minX < target.aabb.minX) target.aabb.minX = minX;
       if (maxX > target.aabb.maxX) target.aabb.maxX = maxX;
       if (minY < target.aabb.minY) target.aabb.minY = minY;
@@ -273,9 +277,9 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
       clusters.push({
         normal: [cleanZero(nx), cleanZero(ny), cleanZero(nz)],
         axis,
-        offsetSum: offset * len,
-        offsetWeight: len,
-        offset,
+        planeDistSum: planeDist * len,
+        planeDistWeight: len,
+        planeDist,
         aabb: { minX, minY, minZ, maxX, maxY, maxZ },
         tris3D: [tri],
       });
@@ -319,7 +323,7 @@ export function detectCoplanarOverlaps(
         const pB = planesB[b];
         const dot = pA.normal[0] * pB.normal[0] + pA.normal[1] * pB.normal[1] + pA.normal[2] * pB.normal[2];
         if (dot < SAME_NORMAL_DOT_MIN) continue;
-        if (Math.abs(pA.offset - pB.offset) > COPLANAR_OFFSET_TOL_MM) continue;
+        if (Math.abs(pA.planeDist - pB.planeDist) > COPLANAR_OFFSET_TOL_MM) continue;
         if (aabbGapMm(pA.aabb, pB.aabb) > COPLANAR_OFFSET_TOL_MM) continue;
 
         const basis = buildPlaneBasis(pA.normal[0], pA.normal[1], pA.normal[2]);
@@ -332,22 +336,30 @@ export function detectCoplanarOverlaps(
           }
         }
         if (area >= MIN_COPLANAR_AREA_MM2) {
-          const offset = cleanZero(Number(((pA.offset + pB.offset) * 0.5).toFixed(6)));
+          const avgDist = (pA.planeDist + pB.planeDist) * 0.5;
+          const normal: [number, number, number] = [cleanZero(pA.normal[0]), cleanZero(pA.normal[1]), cleanZero(pA.normal[2])];
+          const offset = formatReportedOffset(pA.axis, normal, avgDist);
           results.push({
             bodyA: bodyA.id,
             bodyB: bodyB.id,
             bodies: [bodyA.id, bodyB.id],
-            plane: {
-              axis: pA.axis,
-              normal: [cleanZero(pA.normal[0]), cleanZero(pA.normal[1]), cleanZero(pA.normal[2])],
-              offset,
-            },
+            plane: { axis: pA.axis, normal, offset },
             areaMm2: Number(area.toFixed(4)),
           });
         }
       }
     }
   }
-  results.sort((x, y) => y.areaMm2 - x.areaMm2 || (x.bodyA < y.bodyA ? -1 : x.bodyA > y.bodyA ? 1 : 0));
+  const lexCmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  results.sort((x, y) =>
+    (y.areaMm2 - x.areaMm2) ||
+    lexCmp(x.bodyA, y.bodyA) ||
+    lexCmp(x.bodyB, y.bodyB) ||
+    lexCmp(x.plane.axis, y.plane.axis) ||
+    (x.plane.offset - y.plane.offset) ||
+    (x.plane.normal[0] - y.plane.normal[0]) ||
+    (x.plane.normal[1] - y.plane.normal[1]) ||
+    (x.plane.normal[2] - y.plane.normal[2]),
+  );
   return results;
 }
