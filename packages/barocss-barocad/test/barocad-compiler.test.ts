@@ -9,6 +9,7 @@ import { bodyKey, emptyDoc, prefixDoc, readStudioDoc, type ModelNode, type Studi
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { runStrictKernelBrepCheck } from '../src/benchmark.ts';
+import { filterTargetEdges } from '../src/compiler/edgeFilterClassification.ts';
 import { tryComputeAnalyticTargetBounds } from '../src/compiler/threadAndTextModifiers.ts';
 import {
   BAROCAD_DESIGN_CRAFT_PROMPT,
@@ -12666,4 +12667,139 @@ test('hollow chamfered/filleted cylinders in subassembly preserve rims and chain
     'place p as inst at=[50, 20, 10] rot=[0, 0, 90]',
   ].join('\n');
   assertCentroidParity('2G', mk2G(true), mk2G(false), [46, 20, 17], 12);
+});
+
+test('edges=junction, concave, and convex classify boolean seams, dihedral signs, SE(3) transforms, and tangent deadzones', () => {
+  const assertStrictAndRoundTrip = (label: string, src: string) => {
+    const vr = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(vr.ok, true, `${label} verify failed: ${vr.errors.join('; ')}`);
+    assert.ok(
+      vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-6,
+      `${label} roundTripVolRelErr=${vr.roundTripVolRelErr}`,
+    );
+    return vr;
+  };
+
+  // 1. Box + rectangular boss union -> fillet ONLY the 4 base junction edges.
+  const boxBossSrc = [
+    'box base size=[40, 40, 10] at=[0, 0, 5]',
+    'box boss size=[16, 16, 12] at=[0, 0, 16]',
+    'union base boss',
+    'fillet base r=2 edges=junction',
+  ].join('\n');
+  const boxBossRes = compileBarocad(boxBossSrc);
+  assert.equal(boxBossRes.ok, true);
+  const boxBossFillet = boxBossRes.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.equal(boxBossFillet?.edges?.length, 4);
+  assert.ok(
+    boxBossFillet?.edges?.every((e) => e.includes('n1.top|n4.side')),
+    `expected 4 base junction edges, got ${JSON.stringify(boxBossFillet?.edges)}`,
+  );
+  const bbVol = assertStrictAndRoundTrip('boxBossJunction', boxBossSrc).totalVolumeMm3;
+  const bbRawVol = 40 * 40 * 10 + 16 * 16 * 12;
+  assert.ok(bbVol > bbRawVol + 50 && bbVol < bbRawVol + 65, `unexpected filleted junction volume ${bbVol}`);
+  assert.match(decompileStudioDocToBarocad(boxBossRes.doc), /fillet\s+\S+\s+r=2\s+edges=junction/);
+
+  // After filleting the 4 concave junction seams, the 1° deadzone ignores smooth tangent fillet edges.
+  const afterFilletMesh = boxBossRes.evalResult!.bodies[0].mesh;
+  assert.equal(filterTargetEdges(afterFilletMesh, 'concave').length, 0);
+  assert.equal(filterTargetEdges(afterFilletMesh, 'convex').length, 20);
+
+  // 2. Box + cylinder boss union -> curved circular junction seam.
+  const boxCylSrc = [
+    'box base size=[40, 40, 10] at=[0, 0, 5]',
+    'cylinder boss r=8 h=12 at=[0, 0, 16]',
+    'union base boss',
+    'fillet base r=2 edges=junction',
+  ].join('\n');
+  const boxCylRes = compileBarocad(boxCylSrc);
+  assert.equal(boxCylRes.ok, true);
+  const bcFillet = boxCylRes.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.equal(bcFillet?.edges?.length, 1);
+  assert.match(bcFillet!.edges![0], /^n1\.top\|n4\.side0/);
+  const bcVol = assertStrictAndRoundTrip('boxCylJunction', boxCylSrc).totalVolumeMm3;
+  const bcRawVol = 40 * 40 * 10 + Math.PI * 8 * 8 * 12;
+  // Pappus-Guldinus circular concave R=2 fillet around cylinder R=8 adds ~45.558 mm³.
+  assert.ok(Math.abs(bcVol - (bcRawVol + 45.558)) < 0.5, `unexpected boxCyl fillet vol ${bcVol}`);
+  assert.match(decompileStudioDocToBarocad(boxCylRes.doc), /fillet\s+\S+\s+r=2\s+edges=junction/);
+
+  // 3. Box - blind rectangular pocket -> concave fillet (8 pocket edges) & convex chamfer (16 outer + lip edges).
+  const pocketConcaveSrc = [
+    'box base size=[40, 40, 20] at=[0, 0, 10]',
+    'box pocket size=[20, 16, 12] at=[0, 0, 16]',
+    'subtract base pocket',
+    'fillet base r=2 edges=concave',
+  ].join('\n');
+  const pocketConcaveRes = compileBarocad(pocketConcaveSrc);
+  assert.equal(pocketConcaveRes.ok, true);
+  assert.equal(pocketConcaveRes.doc.nodes.find((n) => n.kind === 'fillet')?.edges?.length, 8);
+  const pocketRawVol = 40 * 40 * 20 - 20 * 16 * 10;
+  const pcVol = assertStrictAndRoundTrip('pocketConcave', pocketConcaveSrc).totalVolumeMm3;
+  assert.ok(pcVol > pocketRawVol + 60, `concave fillet should add material inside pocket, got ${pcVol}`);
+  assert.match(decompileStudioDocToBarocad(pocketConcaveRes.doc), /fillet\s+\S+\s+r=2\s+edges=concave/);
+
+  const pocketConvexSrc = [
+    'box base size=[40, 40, 20] at=[0, 0, 10]',
+    'box pocket size=[20, 16, 12] at=[0, 0, 16]',
+    'subtract base pocket',
+    'chamfer base d=1 edges=convex',
+  ].join('\n');
+  const pocketConvexRes = compileBarocad(pocketConvexSrc);
+  assert.equal(pocketConvexRes.ok, true);
+  assert.equal(pocketConvexRes.doc.nodes.find((n) => n.kind === 'chamfer')?.edges?.length, 16);
+  const pxVol = assertStrictAndRoundTrip('pocketConvex', pocketConvexSrc).totalVolumeMm3;
+  assert.ok(pxVol < pocketRawVol - 200, `convex chamfer should remove bevel material, got ${pxVol}`);
+  assert.match(decompileStudioDocToBarocad(pocketConvexRes.doc), /chamfer\s+\S+\s+d=1\s+edges=convex/);
+
+  // 4. Blind cylindrical hole: junction = top lip (1), concave = floor rim (1), convex = 12 outer + 1 top lip (13).
+  const holeMesh = compileBarocad([
+    'box plate size=[40, 40, 16] at=[0, 0, 8]',
+    'cylinder hole r=7 h=10 at=[0, 0, 14]',
+    'subtract plate hole',
+  ].join('\n')).evalResult!.bodies[0].mesh;
+  assert.equal(filterTargetEdges(holeMesh, 'junction').length, 1);
+  assert.equal(filterTargetEdges(holeMesh, 'concave').length, 1);
+  assert.equal(filterTargetEdges(holeMesh, 'convex').length, 13);
+
+  // 5. SE(3) invariance: translated + rotated solid BEFORE concave fillet gives identical counts and volume.
+  const axisAlignedVol = compileBarocad([
+    'box base size=[40, 40, 20] at=[0, 0, 10]',
+    'box boss size=[16, 16, 12] at=[0, 0, 26]',
+    'union base boss',
+    'fillet base r=2 edges=concave',
+  ].join('\n')).evalResult!.bodies[0].volume!;
+  const rotBeforeFilletSrc = [
+    'box base size=[40, 40, 20] at=[0, 0, 10]',
+    'box boss size=[16, 16, 12] at=[0, 0, 26]',
+    'union base boss',
+    'transform base at=[40, -30, 20] rot=[25, -15, 60]',
+    'fillet base r=2 edges=concave',
+  ].join('\n');
+  const rotVol = assertStrictAndRoundTrip('rotBeforeFillet', rotBeforeFilletSrc).totalVolumeMm3;
+  assert.ok(Math.abs(rotVol - axisAlignedVol) / axisAlignedVol < 1e-8, `SE(3) drift: ${rotVol} vs ${axisAlignedVol}`);
+  const rotMesh = compileBarocad([
+    'part p:',
+    '  box base size=[40, 40, 20] at=[0, 0, 10]',
+    '  box boss size=[16, 16, 12] at=[0, 0, 26]',
+    '  union base boss',
+    'place p as p1 at=[40, -30, 20] rot=[25, -15, 60]',
+  ].join('\n')).evalResult!.bodies[0].mesh;
+  assert.equal(filterTargetEdges(rotMesh, 'junction').length, 4);
+  assert.equal(filterTargetEdges(rotMesh, 'concave').length, 4);
+  assert.equal(filterTargetEdges(rotMesh, 'convex').length, 20);
+
+  // 6. Plain box & plain cylinder gracefully skip edges=junction with warning; unknown filter fails cleanly.
+  const plainBox = compileBarocad('box b size=[20, 20, 20] at=[0, 0, 10]\nfillet b r=2 edges=junction');
+  assert.equal(plainBox.ok, true);
+  assert.ok(plainBox.warnings.some((w) => w.includes('edges=junction matched 0 edges')));
+  assert.equal(plainBox.evalResult!.bodies[0].volume, 8000);
+
+  const plainCyl = compileBarocad('cylinder c r=10 h=20 at=[0, 0, 10]\nfillet c r=2 edges=junction');
+  assert.equal(plainCyl.ok, true);
+  assert.ok(plainCyl.warnings.some((w) => w.includes('edges=junction matched 0 edges')));
+  assert.ok(Math.abs(plainCyl.evalResult!.bodies[0].volume! - Math.PI * 100 * 20) < 1e-2);
+
+  const badFilter = compileBarocad('box b size=[20, 20, 20]\nfillet b r=2 edges=diagonal');
+  assert.equal(badFilter.ok, false);
+  assert.ok(badFilter.errors.some((e) => e.includes('junction | concave | convex')));
 });

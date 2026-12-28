@@ -1,5 +1,4 @@
 import type { DocPlane, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
-import type { DisplayMesh } from '@barocss/cad-model/engine';
 import {
   assertAllowedKvKeys,
   clamp,
@@ -13,7 +12,7 @@ import {
   rotateEulerXYZ,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { BarocadEdgeFilter, ParsedPathSpec } from './types.js';
+import type { ParsedPathSpec } from './types.js';
 import { collectSurfaceNodeRefs, remapSurfaceNodeRefs } from './sliceMeshRemap.js';
 
 export function parsePipePathPoints3D(
@@ -664,104 +663,7 @@ export function buildHelixSweepCurvePath(
 }
 
 export { edgeStructuralKey } from './edgeKeyMatching.js';
-
-export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter): string[] {
-  const edges = mesh.edges ?? [];
-  if (edges.length === 0) return [];
-  if (filter === 'all') {
-    const out: string[] = [];
-    for (const e of edges) {
-      const name = e.names?.[0];
-      if (name && !out.includes(name)) out.push(name);
-    }
-    return out;
-  }
-
-  const tol = 1e-3;
-  const { min, max } = mesh.bounds;
-  const minX = min[0];
-  const maxX = max[0];
-  const minY = min[1];
-  const maxY = max[1];
-  const minZ = min[2];
-  const maxZ = max[2];
-
-  let curvedPointsByEdge: Map<number, [number, number, number][]> | null = null;
-  const getCurvedPoints = (edgeIndex: number): readonly [number, number, number][] => {
-    if (!curvedPointsByEdge) {
-      curvedPointsByEdge = new Map();
-      const lines = mesh.edgeLines;
-      const segOf = mesh.edgeOfSegment;
-      const segCount = Math.min(Math.floor(lines.length / 6), Math.floor(segOf.length / 2));
-      for (let s = 0; s < segCount; s++) {
-        const eIdx = segOf[s * 2];
-        let arr = curvedPointsByEdge.get(eIdx);
-        if (!arr) {
-          arr = [];
-          curvedPointsByEdge.set(eIdx, arr);
-        }
-        const off = s * 6;
-        arr.push([lines[off], lines[off + 1], lines[off + 2]]);
-        arr.push([lines[off + 3], lines[off + 4], lines[off + 5]]);
-      }
-    }
-    return curvedPointsByEdge.get(edgeIndex) ?? [];
-  };
-
-  const onOuterXY = (p: readonly [number, number, number]): boolean =>
-    Math.abs(p[0] - minX) <= tol ||
-    Math.abs(p[0] - maxX) <= tol ||
-    Math.abs(p[1] - minY) <= tol ||
-    Math.abs(p[1] - maxY) <= tol;
-
-  const out: string[] = [];
-  for (const e of edges) {
-    const name = e.names?.[0];
-    if (!name) continue;
-    const a = e.a;
-    const b = e.b;
-    let match = false;
-    if (filter === 'top') {
-      if (a[2] >= maxZ - tol && b[2] >= maxZ - tol) {
-        if (e.straight) {
-          match = true;
-        } else {
-          const pts = getCurvedPoints(e.index);
-          match = pts.length === 0 || pts.every((p) => p[2] >= maxZ - tol);
-        }
-      }
-    } else if (filter === 'bottom') {
-      if (a[2] <= minZ + tol && b[2] <= minZ + tol) {
-        if (e.straight) {
-          match = true;
-        } else {
-          const pts = getCurvedPoints(e.index);
-          match = pts.length === 0 || pts.every((p) => p[2] <= minZ + tol);
-        }
-      }
-    } else if (filter === 'vertical') {
-      const dx = b[0] - a[0];
-      const dy = b[1] - a[1];
-      const dz = b[2] - a[2];
-      const len = Math.hypot(dx, dy, dz);
-      match = len > 1e-6 && Math.abs(dz) / len >= 0.985;
-    } else if (filter === 'outer') {
-      if (e.straight) {
-        const mid: [number, number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-        match = onOuterXY(a) && onOuterXY(b) && onOuterXY(mid);
-      } else {
-        if (onOuterXY(a) || onOuterXY(b)) {
-          match = true;
-        } else {
-          const pts = getCurvedPoints(e.index);
-          match = pts.some(onOuterXY);
-        }
-      }
-    }
-    if (match && !out.includes(name)) out.push(name);
-  }
-  return out;
-}
+export { filterTargetEdges } from './edgeFilterClassification.js';
 
 export function getUpstreamNodeRefs(node: ModelNode): number[] {
   const refs: number[] = [];

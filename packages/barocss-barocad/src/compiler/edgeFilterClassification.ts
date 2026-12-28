@@ -1,0 +1,427 @@
+/**
+ * Semantic edge filter classification for `.barocad` `fillet` and `chamfer`:
+ * - Geometric bounds filters: `all | top | bottom | vertical | outer`
+ * - Topological boolean-seam filter: `junction` (`nA.*|nB.*` with distinct node IDs `nA !== nB`)
+ * - SE(3)-invariant dihedral sign filters: `concave | convex` (with `1°` tangent deadzone)
+ */
+import type { DisplayEdge, DisplayMesh } from '@barocss/cad-model/engine';
+import type { BarocadEdgeFilter } from './types.js';
+
+type Vec3 = readonly [number, number, number];
+
+export const EDGE_FILTER_CANDIDATES: readonly BarocadEdgeFilter[] = [
+  'all',
+  'top',
+  'bottom',
+  'vertical',
+  'outer',
+  'junction',
+  'concave',
+  'convex',
+];
+
+export type EdgeDihedralClass = 'convex' | 'concave' | 'smooth';
+
+const DIHEDRAL_DEADZONE_DEG = 1.0;
+const SIGNED_DOT_EPS = 1e-6;
+const MAX_DIHEDRAL_SAMPLES = 24;
+
+/** True when a persistent B-Rep edge name joins at least two distinct `n<id>.` feature nodes. */
+export function isJunctionEdgeName(edgeName: string): boolean {
+  const nodeIds = new Set<string>();
+  for (const part of edgeName.split('|')) {
+    const m = part.trim().match(/^n(\d+)\./);
+    if (m) nodeIds.add(m[1]);
+  }
+  return nodeIds.size >= 2;
+}
+
+interface TriData {
+  readonly ax: number;
+  readonly ay: number;
+  readonly az: number;
+  readonly bx: number;
+  readonly by: number;
+  readonly bz: number;
+  readonly cx: number;
+  readonly cy: number;
+  readonly cz: number;
+  readonly ia: number;
+  readonly ib: number;
+  readonly ic: number;
+  readonly nx: number;
+  readonly ny: number;
+  readonly nz: number;
+}
+
+function unitVec3(x: number, y: number, z: number): Vec3 | null {
+  const len = Math.hypot(x, y, z);
+  return len > 1e-9 ? [x / len, y / len, z / len] : null;
+}
+
+function distPointSegSq(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const denom = abx * abx + aby * aby + abz * abz;
+  let t = 0;
+  if (denom > 1e-18) {
+    t = ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / denom;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+  }
+  const dx = px - (ax + abx * t);
+  const dy = py - (ay + aby * t);
+  const dz = pz - (az + abz * t);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function buildFaceTriangles(mesh: DisplayMesh): Map<number, TriData[]> {
+  const map = new Map<number, TriData[]>();
+  const pos = mesh.positions;
+  const idx = mesh.indices;
+  const fov = mesh.faceOfVertex;
+  const triCount = Math.floor(idx.length / 3);
+  for (let t = 0; t < triCount; t++) {
+    const ia = idx[t * 3];
+    const ib = idx[t * 3 + 1];
+    const ic = idx[t * 3 + 2];
+    const fa = fov[ia];
+    if (fa < 0 || fa !== fov[ib] || fa !== fov[ic]) continue;
+    const ax = pos[ia * 3], ay = pos[ia * 3 + 1], az = pos[ia * 3 + 2];
+    const bx = pos[ib * 3], by = pos[ib * 3 + 1], bz = pos[ib * 3 + 2];
+    const cx = pos[ic * 3], cy = pos[ic * 3 + 1], cz = pos[ic * 3 + 2];
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    if (nx * nx + ny * ny + nz * nz <= 1e-18) continue;
+    let list = map.get(fa);
+    if (!list) {
+      list = [];
+      map.set(fa, list);
+    }
+    list.push({ ax, ay, az, bx, by, bz, cx, cy, cz, ia, ib, ic, nx, ny, nz });
+  }
+  return map;
+}
+
+interface SegmentFaceSample {
+  readonly normal: Vec3;
+  readonly intoFace: Vec3;
+}
+
+function sampleFaceAtSegment(
+  mesh: DisplayMesh,
+  tris: readonly TriData[] | undefined,
+  p0: Vec3,
+  p1: Vec3,
+  segDir: Vec3,
+  tolSq: number,
+  fallbackTolSq: number,
+): SegmentFaceSample | null {
+  if (!tris || tris.length === 0) return null;
+  const mx = 0.5 * (p0[0] + p1[0]);
+  const my = 0.5 * (p0[1] + p1[1]);
+  const mz = 0.5 * (p0[2] + p1[2]);
+
+  const evalTri = (
+    tri: TriData,
+    v0Idx: number,
+    v1Idx: number,
+    qx: number,
+    qy: number,
+    qz: number,
+  ): SegmentFaceSample | null => {
+    const dx = qx - mx;
+    const dy = qy - my;
+    const dz = qz - mz;
+    const proj = dx * segDir[0] + dy * segDir[1] + dz * segDir[2];
+    const intoFace = unitVec3(dx - segDir[0] * proj, dy - segDir[1] * proj, dz - segDir[2] * proj);
+    if (!intoFace) return null;
+
+    const geoNormal = unitVec3(tri.nx, tri.ny, tri.nz);
+    if (!geoNormal) return null;
+    const nArr = mesh.normals;
+    let normal: Vec3 = geoNormal;
+    if (nArr && (v0Idx + 1) * 3 <= nArr.length && (v1Idx + 1) * 3 <= nArr.length) {
+      const avg = unitVec3(
+        nArr[v0Idx * 3] + nArr[v1Idx * 3],
+        nArr[v0Idx * 3 + 1] + nArr[v1Idx * 3 + 1],
+        nArr[v0Idx * 3 + 2] + nArr[v1Idx * 3 + 2],
+      );
+      if (avg && avg[0] * geoNormal[0] + avg[1] * geoNormal[1] + avg[2] * geoNormal[2] > 0.25) {
+        normal = avg;
+      }
+    }
+    return { normal, intoFace };
+  };
+
+  let bestTri: TriData | null = null;
+  let bestOppX = 0, bestOppY = 0, bestOppZ = 0;
+  let bestV0 = 0, bestV1 = 0;
+  let bestScore = Infinity;
+
+  // Exact vertex-pair match against the 3 edges of each face triangle.
+  for (let i = 0; i < tris.length; i++) {
+    const tri = tris[i];
+    const verts: readonly [number, number, number, number][] = [
+      [tri.ax, tri.ay, tri.az, tri.ia],
+      [tri.bx, tri.by, tri.bz, tri.ib],
+      [tri.cx, tri.cy, tri.cz, tri.ic],
+    ];
+    for (let e = 0; e < 3; e++) {
+      const a = verts[e];
+      const b = verts[(e + 1) % 3];
+      const q = verts[(e + 2) % 3];
+      const d00 = (a[0] - p0[0]) ** 2 + (a[1] - p0[1]) ** 2 + (a[2] - p0[2]) ** 2;
+      const d11 = (b[0] - p1[0]) ** 2 + (b[1] - p1[1]) ** 2 + (b[2] - p1[2]) ** 2;
+      const sFwd = Math.max(d00, d11);
+      if (sFwd <= tolSq && sFwd < bestScore) {
+        bestScore = sFwd;
+        bestTri = tri;
+        bestV0 = a[3]; bestV1 = b[3];
+        bestOppX = q[0]; bestOppY = q[1]; bestOppZ = q[2];
+      }
+      const d01 = (a[0] - p1[0]) ** 2 + (a[1] - p1[1]) ** 2 + (a[2] - p1[2]) ** 2;
+      const d10 = (b[0] - p0[0]) ** 2 + (b[1] - p0[1]) ** 2 + (b[2] - p0[2]) ** 2;
+      const sRev = Math.max(d01, d10);
+      if (sRev <= tolSq && sRev < bestScore) {
+        bestScore = sRev;
+        bestTri = tri;
+        bestV0 = a[3]; bestV1 = b[3];
+        bestOppX = q[0]; bestOppY = q[1]; bestOppZ = q[2];
+      }
+    }
+  }
+  if (bestTri) {
+    return evalTri(bestTri, bestV0, bestV1, bestOppX, bestOppY, bestOppZ);
+  }
+
+  // Fallback for T-junction or subdivided edge segments: nearest triangle edge containing midpoint `m`.
+  bestScore = fallbackTolSq;
+  for (let i = 0; i < tris.length; i++) {
+    const tri = tris[i];
+    const verts: readonly [number, number, number, number][] = [
+      [tri.ax, tri.ay, tri.az, tri.ia],
+      [tri.bx, tri.by, tri.bz, tri.ib],
+      [tri.cx, tri.cy, tri.cz, tri.ic],
+    ];
+    for (let e = 0; e < 3; e++) {
+      const a = verts[e];
+      const b = verts[(e + 1) % 3];
+      const q = verts[(e + 2) % 3];
+      const dSq = distPointSegSq(mx, my, mz, a[0], a[1], a[2], b[0], b[1], b[2]);
+      if (dSq <= bestScore) {
+        bestScore = dSq;
+        bestTri = tri;
+        bestV0 = a[3]; bestV1 = b[3];
+        bestOppX = q[0]; bestOppY = q[1]; bestOppZ = q[2];
+      }
+    }
+  }
+  if (!bestTri) return null;
+  return evalTri(bestTri, bestV0, bestV1, bestOppX, bestOppY, bestOppZ);
+}
+
+/**
+ * Classifies a display edge as `'convex'`, `'concave'`, or `'smooth'` (deadzone `<= 1°` or mixed)
+ * using outward face normals and interior edge-bisector vectors (`SE(3)`-invariant).
+ */
+export function classifyEdgeDihedral(
+  mesh: DisplayMesh,
+  edge: DisplayEdge,
+  trisByFace: ReadonlyMap<number, readonly TriData[]>,
+  segmentsByEdge: ReadonlyMap<number, readonly [Vec3, Vec3][]>,
+  tol: number,
+): EdgeDihedralClass {
+  if (edge.boundary || !edge.faces || edge.faces.length < 2) return 'smooth';
+  const [fa, fb] = edge.faces;
+  if (fa < 0 || fb < 0 || fa === fb) return 'smooth';
+  const rawSegs = segmentsByEdge.get(edge.index);
+  const segs: readonly [Vec3, Vec3][] = rawSegs && rawSegs.length > 0
+    ? rawSegs
+    : [[edge.a, edge.b]];
+  const sampleCount = Math.min(segs.length, MAX_DIHEDRAL_SAMPLES);
+  const tolSq = tol * tol;
+
+  let convexVotes = 0;
+  let concaveVotes = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const segIdx = sampleCount === segs.length
+      ? i
+      : Math.min(segs.length - 1, Math.round((i * (segs.length - 1)) / Math.max(1, sampleCount - 1)));
+    const [p0, p1] = segs[segIdx];
+    const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+    if (segLen <= 1e-9) continue;
+    const segDir: Vec3 = [(p1[0] - p0[0]) / segLen, (p1[1] - p0[1]) / segLen, (p1[2] - p0[2]) / segLen];
+    const fallbackTol = Math.max(tol * 4, segLen * 0.01);
+    const fbSq = fallbackTol * fallbackTol;
+    const sa = sampleFaceAtSegment(mesh, trisByFace.get(fa), p0, p1, segDir, tolSq, fbSq);
+    const sb = sampleFaceAtSegment(mesh, trisByFace.get(fb), p0, p1, segDir, tolSq, fbSq);
+    if (!sa || !sb) continue;
+    const cosAng = Math.max(-1, Math.min(1,
+      sa.normal[0] * sb.normal[0] + sa.normal[1] * sb.normal[1] + sa.normal[2] * sb.normal[2],
+    ));
+    const dihedralDeg = Math.acos(cosAng) * (180 / Math.PI);
+    if (dihedralDeg <= DIHEDRAL_DEADZONE_DEG) continue;
+    // Each face points into its own interior; positive projection onto the neighbor's outward normal => concave valley.
+    const signedSum =
+      sa.normal[0] * sb.intoFace[0] + sa.normal[1] * sb.intoFace[1] + sa.normal[2] * sb.intoFace[2]
+      + sb.normal[0] * sa.intoFace[0] + sb.normal[1] * sa.intoFace[1] + sb.normal[2] * sa.intoFace[2];
+    if (signedSum > SIGNED_DOT_EPS) concaveVotes++;
+    else if (signedSum < -SIGNED_DOT_EPS) convexVotes++;
+  }
+  if (concaveVotes > 0 && convexVotes === 0) return 'concave';
+  if (convexVotes > 0 && concaveVotes === 0) return 'convex';
+  return 'smooth';
+}
+
+function collectEdgeSegments(mesh: DisplayMesh): Map<number, [Vec3, Vec3][]> {
+  const segsByEdge = new Map<number, [Vec3, Vec3][]>();
+  const lines = mesh.edgeLines;
+  const segOf = mesh.edgeOfSegment;
+  const segCount = Math.min(Math.floor(lines.length / 6), Math.floor(segOf.length / 2));
+  for (let s = 0; s < segCount; s++) {
+    const eIdx = segOf[s * 2];
+    let arr = segsByEdge.get(eIdx);
+    if (!arr) {
+      arr = [];
+      segsByEdge.set(eIdx, arr);
+    }
+    const off = s * 6;
+    arr.push([
+      [lines[off], lines[off + 1], lines[off + 2]],
+      [lines[off + 3], lines[off + 4], lines[off + 5]],
+    ]);
+  }
+  return segsByEdge;
+}
+
+export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter): string[] {
+  const edges = mesh.edges ?? [];
+  if (edges.length === 0) return [];
+  if (filter === 'all') {
+    const out: string[] = [];
+    for (const e of edges) {
+      const name = e.names?.[0];
+      if (name && !out.includes(name)) out.push(name);
+    }
+    return out;
+  }
+  if (filter === 'junction') {
+    const out: string[] = [];
+    for (const e of edges) {
+      const name = e.names?.[0];
+      if (!name) continue;
+      if (e.names.some(isJunctionEdgeName) && !out.includes(name)) out.push(name);
+    }
+    return out;
+  }
+  if (filter === 'concave' || filter === 'convex') {
+    const { min, max } = mesh.bounds;
+    const diag = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+    const tol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
+    const trisByFace = buildFaceTriangles(mesh);
+    const segsByEdge = collectEdgeSegments(mesh);
+    const out: string[] = [];
+    for (const e of edges) {
+      const name = e.names?.[0];
+      if (!name) continue;
+      if (classifyEdgeDihedral(mesh, e, trisByFace, segsByEdge, tol) === filter && !out.includes(name)) {
+        out.push(name);
+      }
+    }
+    return out;
+  }
+
+  const tol = 1e-3;
+  const { min, max } = mesh.bounds;
+  const minX = min[0];
+  const maxX = max[0];
+  const minY = min[1];
+  const maxY = max[1];
+  const minZ = min[2];
+  const maxZ = max[2];
+
+  let curvedPointsByEdge: Map<number, Vec3[]> | null = null;
+  const getCurvedPoints = (edgeIndex: number): readonly Vec3[] => {
+    if (!curvedPointsByEdge) {
+      curvedPointsByEdge = new Map();
+      const lines = mesh.edgeLines;
+      const segOf = mesh.edgeOfSegment;
+      const segCount = Math.min(Math.floor(lines.length / 6), Math.floor(segOf.length / 2));
+      for (let s = 0; s < segCount; s++) {
+        const eIdx = segOf[s * 2];
+        let arr = curvedPointsByEdge.get(eIdx);
+        if (!arr) {
+          arr = [];
+          curvedPointsByEdge.set(eIdx, arr);
+        }
+        const off = s * 6;
+        arr.push([lines[off], lines[off + 1], lines[off + 2]]);
+        arr.push([lines[off + 3], lines[off + 4], lines[off + 5]]);
+      }
+    }
+    return curvedPointsByEdge.get(edgeIndex) ?? [];
+  };
+
+  const onOuterXY = (p: Vec3): boolean =>
+    Math.abs(p[0] - minX) <= tol ||
+    Math.abs(p[0] - maxX) <= tol ||
+    Math.abs(p[1] - minY) <= tol ||
+    Math.abs(p[1] - maxY) <= tol;
+
+  const out: string[] = [];
+  for (const e of edges) {
+    const name = e.names?.[0];
+    if (!name) continue;
+    const a = e.a;
+    const b = e.b;
+    let match = false;
+    if (filter === 'top') {
+      if (a[2] >= maxZ - tol && b[2] >= maxZ - tol) {
+        if (e.straight) {
+          match = true;
+        } else {
+          const pts = getCurvedPoints(e.index);
+          match = pts.length === 0 || pts.every((p) => p[2] >= maxZ - tol);
+        }
+      }
+    } else if (filter === 'bottom') {
+      if (a[2] <= minZ + tol && b[2] <= minZ + tol) {
+        if (e.straight) {
+          match = true;
+        } else {
+          const pts = getCurvedPoints(e.index);
+          match = pts.length === 0 || pts.every((p) => p[2] <= minZ + tol);
+        }
+      }
+    } else if (filter === 'vertical') {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const dz = b[2] - a[2];
+      const len = Math.hypot(dx, dy, dz);
+      match = len > 1e-6 && Math.abs(dz) / len >= 0.985;
+    } else if (filter === 'outer') {
+      if (e.straight) {
+        const mid: Vec3 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+        match = onOuterXY(a) && onOuterXY(b) && onOuterXY(mid);
+      } else {
+        if (onOuterXY(a) || onOuterXY(b)) {
+          match = true;
+        } else {
+          const pts = getCurvedPoints(e.index);
+          match = pts.some(onOuterXY);
+        }
+      }
+    }
+    if (match && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
