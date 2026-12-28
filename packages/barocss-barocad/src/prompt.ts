@@ -23,8 +23,8 @@ BaroCAD v10 DSL Grammar:
     presets: titanium_satin stainless_brushed aluminum_champagne aluminum_anodized_black gunmetal_satin chrome_mirror brass_turned brass_knurl copper_turned wire_mesh_steel
       walnut_oiled oak_natural carbon_twill_gloss leather_cognac rubber_matte ceramic_ivory borosilicate_glass sapphire_crystal acrylic_frosted
     [transmission=0..1] [ior=1..3] [film=0..1]
-    [finish=none|carbon_weave|brushed_metal|cast_grain|knurled|leather_grain|bead_blasted|straight_knurl|wire_mesh|wood_grain|turned]
-    [finish_scale=<num>] [finish_strength=0..1] [finish_axis=x|y|z]
+    [finish=none|carbon_weave|brushed_metal|cast_grain|knurled|leather_grain|bead_blasted|straight_knurl|wire_mesh|wood_grain|turned|machined|brushed|cast|sand-cast|blasted]
+    [finish_scale=<num>] [finish_strength=0..1] [finish_axis=x|y|z]  # finish=turned + finish_axis=x|y|z for radial diamond-turned anisotropic sheen
   render:
     look dark-rim | studio-white | matte-black | warm-hero | cad-clay
     exposure <0.3..2.5> | rim <0..3> | roughness <0.02..1> | background "#hex" | fov <10..120> | ground_shadow true|false
@@ -206,7 +206,7 @@ BaroCAD v10 DSL Grammar:
   sheet_jog <targetId> edge=<e> offset=<e> [len=<e> angle=<deg> r=<e> dir=up|down] [as <id>]
     # (front=+X, back=-X, left=+Y, right=-Y)
   louver <targetId> w=<e> h=<e> [depth=<e>] [count=<n>] [at=[x,y[,z]]] [face=top] [dir=up|down] [as <id>]
-  sheet_dimple <targetId> [shape=round|rectangle|hex] [size=<e> depth=<e> hole_d=<e>] [face=...] [as <id>]
+  sheet_dimple <targetId> [shape=round|rectangle|hex] [size=<e> depth=<e> hole_d=<e>] [at=[u,v]] [face=...] [as <id>]  # at=[u,v] in face-plane coords (omit to center)
   sheet_bead <targetId> {from=<sId>|path=[...]} [w=<e> depth=<e> draft=<deg>] [face=...] [as <id>]
   sheet_gusset <targetId> [w=<e> leg1=<e> leg2=<e> count=<n>] [face=...] [as <id>]
   sheet_extruded_hole <targetId> [d=<e> h=<e> wall=<e> flare=<deg>] [face=...] [as <id>]
@@ -215,7 +215,7 @@ BaroCAD v10 DSL Grammar:
   sheet_bridge_lance <targetId> len=<e> w=<e> h=<e> [count=<n>] [face=...] [as <id>]
   sheet_perforate <targetId> hole=<e> pitch=<e> [pattern=hex|round|square|slotted] [slot_len=<e>] [face=...] [as <id>]
   sheet_lofted_flange <id> from [<s1>,<s2>] t=<e> r=<e> [k=0.5]
-  sheet_path_flange <id> {from=<sId>|path=[[x,y],...]} t=<e> r=<e> [width=<e>|len=<e>]
+  sheet_path_flange <id> {from=<sId>|path=[[x,y],...]} t=<e> r=<e> [width=<e>] [len=<e>] [corner_r=<e>] [side=left|right]  # auto-fillets sharp path corners; corner_r > width-r-t on concave bends
 
 [Plastics, Enclosures & Joinery]
   shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]

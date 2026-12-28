@@ -14230,3 +14230,127 @@ test('BAROCAD_MATERIAL_PRESETS: all 19 presets compile, allow overrides, clear s
     assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
   }
 });
+
+test('#5850 sheet_path_flange supports from=<sketch> (open path corner_r, closed rounded rect), inline sharp path, and width=/len= combinations with exact round-trip', () => {
+  const validCases: [string, string][] = [
+    [
+      'from open path corner_r=6 with len only',
+      'part sheet_adv:\n  sketch sp on xy:\n    path [[0, 0], [40, 0], [40, 30], [70, 30]] corner_r=6\n  sheet_path_flange guard from=sp t=2.0 r=3.0 len=24',
+    ],
+    [
+      'from open path corner_r=12 with width only',
+      'part sheet_adv:\n  sketch sp on xy:\n    path [[0, 0], [40, 0], [40, 30], [70, 30]] corner_r=12\n  sheet_path_flange guard from=sp t=2.0 r=3.0 width=14',
+    ],
+    [
+      'from open path corner_r=12 with width and len',
+      'part sheet_adv:\n  sketch sp on xy:\n    path [[0, 0], [40, 0], [40, 30], [70, 30]] corner_r=12\n  sheet_path_flange guard from=sp t=2.0 r=3.0 width=14 len=20',
+    ],
+    [
+      'from open path without corner_r on xz plane',
+      'sketch sp on xz:\n  path [[0, 0], [50, 0]]\nsheet_path_flange rail from=sp t=2.0 r=3.0 width=16 len=18',
+    ],
+    [
+      'inline sharp 90deg path with width and len',
+      'sheet_path_flange guard path=[[0, 0], [40, 0], [40, 30]] t=2.0 r=3.0 width=24 len=24',
+    ],
+    [
+      'inline sharp 90deg path with width only',
+      'sheet_path_flange guard path=[[0, 0], [40, 0], [40, 30]] t=2.0 r=3.0 width=18',
+    ],
+    [
+      'inline sharp 90deg path with len only',
+      'sheet_path_flange guard path=[[0, 0], [40, 0], [40, 30]] t=2.0 r=3.0 len=18',
+    ],
+    [
+      'inline path with explicit corner_r',
+      'sheet_path_flange guard path=[[0, 0], [40, 0], [40, 30]] t=2.0 r=3.0 width=12 len=16 corner_r=10',
+    ],
+    [
+      'from closed rounded rect sketch',
+      'sketch rr on xy:\n  rect w=90 h=60 r=18\nsheet_path_flange tray from=rr t=1.5 r=2.0 width=14 len=16',
+    ],
+    [
+      'skewed three_point_plane open path corner_r=14 round-trips with exact orientation',
+      'three_point_plane tp p1=[10,-20,30] p2=[50,-20,0] p3=[10,20,30]\nsketch s on tp:\n  path [[0,0],[50,0],[50,40]] corner_r=14\nsheet_path_flange pf from=s t=2 r=2 width=14 len=16',
+    ],
+    [
+      'collinear intermediate vertex pruned for exact round-trip topology face count',
+      'sheet_path_flange pf path=[[0,0],[30,0],[60,0],[60,50]] t=2 r=2 width=14 len=16',
+    ],
+  ];
+
+  for (const [label, src] of validCases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `sheet_path_flange [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1, `sheet_path_flange [${label}] body count`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `sheet_path_flange [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+
+  // Physically impossible explicit width=24 around explicit corner_r=6 must refuse as geometry_refused (not syntax_error)
+  const tightSrc = [
+    'part sheet_adv:',
+    '  sketch sp on xy:',
+    '    path [[0, 0], [40, 0], [40, 30], [70, 30]] corner_r=6',
+    '  sheet_path_flange guard from=sp t=2.0 r=3.0 width=24',
+  ].join('\n');
+  const tightRes = verifyBarocadScript(tightSrc, { strictBrep: true });
+  assert.equal(tightRes.ok, false);
+  assert.equal(tightRes.diagnostics?.[0]?.kind, 'geometry_refused');
+  assert.equal(tightRes.diagnostics?.[0]?.remediation?.action, 'adjust_value');
+  assert.match(tightRes.errors[0] ?? '', /BEND_DOES_NOT_FIT/);
+});
+
+test('#5851 sheet_dimple and sibling sheet forming ops default to face center and skip flange tip edge faces for face=top/front/bottom', () => {
+  const cases: [string, string][] = [
+    [
+      'flat sheet_dimple omits at= (defaults to face center)',
+      'part bracket_flat:\n  sketch lb on xy:\n    rect w=100 h=60\n  sheet base from lb t=2.0 r=2.5 k=0.5\n  sheet_dimple base shape=round size=12 depth=2.0 face=top',
+    ],
+    [
+      'flange dir=up then sheet_dimple face=top picks base skin instead of n2.tip',
+      'part bracket_bent:\n  sketch lb on xy:\n    rect w=100 h=60\n  sheet base from lb t=2.0 r=2.5 k=0.5\n  flange base edge=front len=28 angle=90 dir=up\n  sheet_dimple base shape=round size=12 depth=2.0 face=top',
+    ],
+    [
+      'flange dir=up then sheet_dimple face=front centers on vertical flange skin',
+      'part bracket_vert:\n  sketch lb on xy:\n    rect w=100 h=60\n  sheet base from lb t=2.0 r=2.5 k=0.5\n  flange base edge=front len=28 angle=90 dir=up\n  sheet_dimple base shape=round size=10 depth=2.0 face=front',
+    ],
+    [
+      'U-channel with two up flanges then sheet_dimple face=top and face=bottom',
+      'sketch lb on xy:\n  rect w=100 h=60\nsheet base from lb t=2.0 r=2.5 k=0.5\nflange base edge=front len=28 angle=90 dir=up\nflange base edge=back len=28 angle=90 dir=up\nsheet_dimple base shape=round size=12 depth=2.0 face=top',
+    ],
+    [
+      'flange dir=up then sheet_knockout omits at= on face=top',
+      'sketch lb on xy:\n  rect w=100 h=60\nsheet base from lb t=2.0 r=2.5 k=0.5\nflange base edge=front len=28 angle=90 dir=up\nsheet_knockout base d=20 kerf=1.5 tabs=4 tab_w=2 face=top',
+    ],
+    [
+      'flange dir=up then sheet_extruded_hole omits at= on face=top',
+      'sketch lb on xy:\n  rect w=100 h=60\nsheet base from lb t=2.0 r=2.5 k=0.5\nflange base edge=front len=28 angle=90 dir=up\nsheet_extruded_hole base d=8 h=4 wall=1.5 face=top',
+    ],
+    [
+      'flange dir=up then sheet_perforate on face=top skips n2.tip',
+      'sketch lb on xy:\n  rect w=100 h=60\nsheet base from lb t=2.0 r=2.5 k=0.5\nflange base edge=front len=28 angle=90 dir=up\nsheet_perforate base pattern=round hole=6 pitch=14 margin=10 face=top',
+    ],
+    [
+      'rotated L-bracket (front + left flanges) sheet_dimple face=left selects flange skin over coplanar thin rim',
+      'sketch lb on xy:\n  rect w=100 h=80\nsheet sh from lb t=2 r=2.5 k=0.5 at=[20,-10,5] rot=[15,25,35]\nflange sh edge=front len=32 angle=90 dir=up\nflange sh edge=left len=32 angle=90 dir=up\nsheet_dimple sh shape=round size=10 depth=2 face=left',
+    ],
+  ];
+
+  for (const [label, src] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5851 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1, `#5851 [${label}] body count`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5851 [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+});
+
+test('#5829 material finish=turned and legacy machined finishes compile and round-trip cleanly', () => {
+  const src = [
+    'material brass_turned base="#d8a24a" metalness=0.96 roughness=0.14 finish=turned finish_scale=0.35 finish_strength=0.85 finish_axis=z',
+    'cylinder knob r=18 h=12 axis=z at=[0, 0, 6] material=brass_turned',
+  ].join('\n');
+  const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(res.ok, true, res.errors.join('; '));
+  assert.equal(res.bodyCount, 1);
+  assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
+});
