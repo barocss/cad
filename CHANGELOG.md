@@ -4,6 +4,17 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.138] - 2026-12-28
+
+### Added (`@barocss/cad-model`, `@barocss/barocad`, `@barocss/gpu`, `scripts`)
+- **Optical Glass, GTAO+AgX & `--path-trace` WebGPU CLI (#5762)**: Wired `transmission`, `ior`, and `film` optical glass properties, GTAO+AgX rendering, and the `--path-trace` WebGPU CLI flag.
+- **Persistent Edge/Face TNP Survival & `brokenRef` Diagnostics (#5764, #4942)**: Hardened persistent edge/face TNP recovery with `brokenRef` diagnostics and `tnpReviewQueue` structured refusal receipts.
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`)
+- **Tiny-Tilt Cylinder/Cone Booleans, Grazing Sphere-Torus SSI & Planar Chord-Sweep (#5765, #4942)**: Added 6-point Gauss-Legendre `loopVectorAreaWith`, grazing sphere-torus SSI retry, equal-cone × equal-cone SE(3) analytic solver, and `dy=1e-5` 128-sample `joinPieces` fix.
+- **Multi-Corner, Acute-Notch & Off-Origin Fillet/Chamfer Hardening (#5766, #4942)**: Added staircase coplanar stale edge-name guard, rotated/off-origin L/T/U fillet mitre tolerance, `< 60°` acute notch `keepInWedge`, off-origin `[10000]` horn-torus analytic normal and Hermite Bernstein convex-hull guard, plus `coordScale` `exactCyl`.
+- **Warning Diagnostics Classification (#5763, closes #5758)**: Classified warnings with explicit `severity` and warning-specific kinds (`interference_detected`, `geometry_clamped`, `info`).
+
 ## [0.5.137] - 2026-12-28
 
 ### Added (`@barocss/gpu`, `@barocss/cad-model`, `@barocss/barocad`)

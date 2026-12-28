@@ -1,6 +1,6 @@
 {
   "name": "@barocss/viewer",
-  "version": "0.5.137",
+  "version": "0.5.138",
   "private": false,
   "publishConfig": {
     "access": "public",
