@@ -55,9 +55,10 @@ BaroCAD v10 DSL Grammar:
   three_point_plane <id> p1=[x,y,z] p2=[x,y,z] p3=[x,y,z] [flip=true]
   tangent_plane <id> on=<bId> face=<name|curved> [angle=<deg>|parallel=<p>] [flip=true]
   sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
-    rect w=<e> h=<e> [cx=<e> cy=<e>] | circle r=<e> [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
+    rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>] | circle r=<e> [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
     ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] [corner_r=<e>]
     spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
+    # use rect ... r=<e> (analytic 4-line+4-arc) for rounded boxes/bezels instead of faceted polygons
 
 [Solids, Primitives & Sweeps]
   extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=...] [rot=...] [color=...] [material=...]

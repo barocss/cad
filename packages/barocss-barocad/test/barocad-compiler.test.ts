@@ -13784,3 +13784,124 @@ paint_face panel face=top material=filament
     assert.equal(r.ok, false, `expected failure for: ${bad}`);
   }
 });
+
+test('sketch rect w= h= r= emits exact analytic 4-line+4-arc loop, supports extrude/fillet/loft/boolean/decompile round-trip, and rejects invalid r', () => {
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+
+  // 1. Extrude rect w=110 h=110 r=28: exact 8-side B-Rep (4 planar + 4 analytic cylinders), exact volume, rect r= decompile
+  const baseSrc = `
+param size_xy = 110
+param corner_r = 28
+sketch s on xy:
+  rect w=size_xy h=size_xy r=corner_r
+extrude body from s depth=50
+`;
+  const cBase = compileBarocad(baseSrc);
+  assert.equal(cBase.ok, true, cBase.ok ? '' : cBase.errors.join('; '));
+  if (!cBase.ok) return;
+  const evBase = evaluateDoc(cBase.doc, 1);
+  assert.equal(evBase.ok, true);
+  if (!evBase.ok) return;
+  const bBase = evBase.bodies[0];
+  assert.equal(bBase.mesh.faces.filter((f) => f.kind === 'curved').length, 4, 'expected 4 exact analytic cylindrical corner faces');
+  assert.equal(bBase.mesh.faces.filter((f) => f.kind === 'plane').length, 6, 'expected 4 planar sides + top + bottom');
+  assert.ok(bBase.mesh.faces.every((f) => !f.facet), 'rounded rect extrusion must have 0 faceted faces');
+  const topoBase = countNonManifoldMeshEdges(bBase.mesh.indices, bBase.mesh.positions);
+  assert.equal(topoBase.boundaryEdges, 0);
+  assert.equal(topoBase.nonManifoldEdges, 0);
+  const expectedBaseVol = (110 * 110 - (4 - Math.PI) * 28 * 28) * 50;
+  assert.ok(Math.abs((bBase.volume ?? 0) - expectedBaseVol) / expectedBaseVol < 1e-4);
+  const dBase = decompileStudioDocToBarocad(cBase.doc);
+  assert.match(dBase, /rect w=110 h=110 r=28\b/);
+  const rtBase = verifyBarocadScript(baseSrc, { checkRoundTrip: true });
+  assert.equal(rtBase.ok, true, rtBase.errors.join('; '));
+  assert.ok((rtBase.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 2. Extrude + fillet r=8 edges=all (and boolean subtract + union) stays well below FINISH_EDGES_LIMIT=64
+  const filletSrc = `
+sketch s on xy:
+  rect w=110 h=110 r=28
+extrude body from s depth=50
+fillet body r=8 edges=all
+cylinder hole r=14 h=60 at=[0, 0, -5]
+subtract body hole
+box foot size=[60, 40, 12] at=[0, 0, -10]
+union body foot
+`;
+  const rtFillet = verifyBarocadScript(filletSrc, { checkRoundTrip: true });
+  assert.equal(rtFillet.ok, true, rtFillet.errors.join('; '));
+  assert.ok((rtFillet.roundTripVolRelErr ?? 1) <= 1e-6, `fillet+boolean roundTripVolRelErr=${rtFillet.roundTripVolRelErr}`);
+  for (const edgeSel of ['top', 'bottom']) {
+    const eSrc = `sketch s on xy:\n  rect w=110 h=110 r=28\nextrude b from s depth=50\nfillet b r=8 edges=${edgeSel}`;
+    const eRt = verifyBarocadScript(eSrc, { checkRoundTrip: true });
+    assert.equal(eRt.ok, true, `edges=${edgeSel}: ${eRt.errors.join('; ')}`);
+    assert.ok((eRt.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // 3. Multi-station smooth loft across rounded rectangles produces smooth watertight cushion monocoque
+  const loftSrc = `
+sketch s0 on xy at=[0, 0, 0]:
+  rect w=80 h=80 r=20
+sketch s1 on xy at=[0, 0, 22]:
+  rect w=110 h=110 r=28
+sketch s2 on xy at=[0, 0, 44]:
+  rect w=84 h=84 r=21
+loft cushion from [s0, s1, s2] smooth=true
+`;
+  const cLoft = compileBarocad(loftSrc);
+  assert.equal(cLoft.ok, true, cLoft.ok ? '' : cLoft.errors.join('; '));
+  if (!cLoft.ok) return;
+  const evLoft = evaluateDoc(cLoft.doc, 1);
+  assert.equal(evLoft.ok, true);
+  if (!evLoft.ok) return;
+  const topoLoft = countNonManifoldMeshEdges(evLoft.bodies[0].mesh.indices, evLoft.bodies[0].mesh.positions);
+  assert.equal(topoLoft.boundaryEdges, 0);
+  assert.equal(topoLoft.nonManifoldEdges, 0);
+  const dLoft = decompileStudioDocToBarocad(cLoft.doc);
+  assert.match(dLoft, /rect w=80 h=80 r=20/);
+  assert.match(dLoft, /rect w=110 h=110 r=28/);
+  assert.match(dLoft, /rect w=84 h=84 r=21/);
+  const rtLoft = verifyBarocadScript(loftSrc, { checkRoundTrip: true });
+  assert.equal(rtLoft.ok, true, rtLoft.errors.join('; '));
+  assert.ok((rtLoft.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 4. Offset cx/cy + r=0 exact equivalence to omitted r
+  const offSrc = `
+sketch s on xy:
+  rect w=70 h=40 r=10 cx=15 cy=-20
+extrude b from s depth=12
+`;
+  const cOff = compileBarocad(offSrc);
+  assert.equal(cOff.ok, true, cOff.ok ? '' : cOff.errors.join('; '));
+  if (!cOff.ok) return;
+  const dOff = decompileStudioDocToBarocad(cOff.doc);
+  assert.match(dOff, /rect w=70 h=40 r=10 cx=15 cy=-20/);
+  const rtOff = verifyBarocadScript(offSrc, { checkRoundTrip: true });
+  assert.equal(rtOff.ok, true, rtOff.errors.join('; '));
+  assert.ok((rtOff.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  const cSharp = compileBarocad('sketch s on xy:\n  rect w=50 h=30\nextrude b from s depth=10');
+  const cZeroR = compileBarocad('sketch s on xy:\n  rect w=50 h=30 r=0\nextrude b from s depth=10');
+  assert.equal(cSharp.ok, true);
+  assert.equal(cZeroR.ok, true);
+  if (cSharp.ok && cZeroR.ok) {
+    assert.deepEqual(cZeroR.doc.nodes, cSharp.doc.nodes, 'r=0 must match omitted r node graph exactly');
+  }
+
+  // 5. Strict invalid refusals (and slot rejects unknown r= key)
+  for (const [bad, pattern] of [
+    ['sketch s on xy:\n  rect w=40 h=30 r=-2\nextrude b from s depth=5', /non-negative/i],
+    ['sketch s on xy:\n  rect w=40 h=30 r=15\nextrude b from s depth=5', /must be < min\(w, h\) \/ 2/i],
+    ['sketch s on xy:\n  rect w=40 h=30 r=20\nextrude b from s depth=5', /must be < min\(w, h\) \/ 2/i],
+    ['sketch s on xy:\n  rect w=40 h=30 r=14.99999\nextrude b from s depth=5', /must be < min\(w, h\) \/ 2/i],
+    ['sketch s on xy:\n  rect w=40 h=30 r=NaN\nextrude b from s depth=5', /finite|number|NaN/i],
+    ['sketch s on xy:\n  rect w=40 h=30 r=Infinity\nextrude b from s depth=5', /finite|number|Infinity/i],
+    ['sketch s on xy:\n  slot w=40 h=20 r=5\nextrude b from s depth=5', /unknown/i],
+  ] as const) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for:\n${bad}`);
+    assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
+  }
+});

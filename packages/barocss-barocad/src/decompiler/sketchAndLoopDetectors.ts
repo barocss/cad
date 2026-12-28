@@ -536,6 +536,46 @@ export function tryDetectRoundedPolygonLoop(
   return { points, cornerR: inferredR };
 }
 
+function tryDetectRoundedRectLoop(
+  sk: Extract<SketchNode, { profile: 'loop' }>,
+  params: Readonly<Record<string, number>>,
+): { w: number; h: number; r: number; cx: number; cy: number } | null {
+  if (sk.closed === false || sk.segments.length !== 8) return null;
+  if (!sk.segments.every((s) => (s.kind === 'line' || s.kind === 'arc') && s.end !== undefined)) return null;
+  const arcCount = sk.segments.reduce((cnt, s) => cnt + (s.kind === 'arc' ? 1 : 0), 0);
+  if (arcCount !== 4) return null;
+  const rp = tryDetectRoundedPolygonLoop(sk, params);
+  if (!rp || rp.points.length !== 4) return null;
+  const xs = rp.points.map((p) => p[0]);
+  const ys = rp.points.map((p) => p[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const w = maxX - minX;
+  const h = maxY - minY;
+  const tol = 1e-4 * Math.max(1, w, h);
+  if (!(w > 1e-6 && h > 1e-6) || rp.cornerR <= 0 || rp.cornerR >= Math.min(w, h) / 2 - 1e-4) {
+    return null;
+  }
+  const corners = new Set<string>();
+  for (let i = 0; i < 4; i++) {
+    const a = rp.points[i];
+    const b = rp.points[(i + 1) % 4];
+    const isH = Math.abs(a[1] - b[1]) <= tol && Math.abs(a[0] - b[0]) > tol;
+    const isV = Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) > tol;
+    if (!isH && !isV) return null;
+    const onMinX = Math.abs(a[0] - minX) <= tol;
+    const onMaxX = Math.abs(a[0] - maxX) <= tol;
+    const onMinY = Math.abs(a[1] - minY) <= tol;
+    const onMaxY = Math.abs(a[1] - maxY) <= tol;
+    if ((!onMinX && !onMaxX) || (!onMinY && !onMaxY)) return null;
+    corners.add(`${onMaxX ? 1 : 0}:${onMaxY ? 1 : 0}`);
+  }
+  if (corners.size !== 4) return null;
+  return { w, h, r: rp.cornerR, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+}
+
 export function tryDetectConcentricHoleRadius(
   sk: SketchNode,
   params: Readonly<Record<string, number>>,
@@ -636,6 +676,13 @@ export function emitSketchPrimitiveLines(
         ? ` cx=${fmtNum(ellipse.cx)} cy=${fmtNum(ellipse.cy)}`
         : '';
       return [`  ellipse rx=${fmtNum(ellipse.rx)} ry=${fmtNum(ellipse.ry)}${centerArgs}`];
+    }
+    const roundedRect = tryDetectRoundedRectLoop(sk, params);
+    if (roundedRect) {
+      const centerArgs = Math.abs(roundedRect.cx) > 1e-6 || Math.abs(roundedRect.cy) > 1e-6
+        ? ` cx=${fmtNum(roundedRect.cx)} cy=${fmtNum(roundedRect.cy)}`
+        : '';
+      return [`  rect w=${fmtNum(roundedRect.w)} h=${fmtNum(roundedRect.h)} r=${fmtNum(roundedRect.r)}${centerArgs}`];
     }
     const roundedPoly = tryDetectRoundedPolygonLoop(sk, params);
     if (roundedPoly) {
