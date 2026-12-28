@@ -303,7 +303,11 @@ test('shell revolved and swept bodies: the section eroded and made again, exact 
   assert.equal(checkBrep(halfCup.brep, { strict: true }).valid, true);
   assert.deepEqual(checkBrep(halfCup.brep, { strict: true }).topology.map(t => t.shells), [2]);
   assert.ok(volume(halfCup) > 0 && volume(halfCup) < 0.5 * pi * 400 * 30);
-  refused(shell(pipe, 'w', 1, ['w.s1.side0']), 'CAPABILITY', /end faces/);
+  // Opening the curved bend side face now shells cleanly via the general shell route (#5599).
+  const openBend = evaluateCadPart(shell(pipe, 'w', 1, ['w.s1.side0'])).outputs.at(-1);
+  assert.equal(checkBrep(openBend.brep, { strict: true }).valid, true);
+  assert.deepEqual(checkBrep(openBend.brep, { strict: true }).topology.map(t => t.shells), [1]);
+  assert.ok(volume(openBend) > 0 && volume(openBend) < volume(evaluateCadPart(D(pipe)).outputs.at(-1)));
   refused(shell([circle('c', 0, 0, 3), { id: 'w', kind: 'sweep', sketch: 'c', path: [{ kind: 'bend', radius: 20, angle: 90, toward: 'x' }] }], 'w', 1), 'CAPABILITY', /straight run/);
   refused(shell(cup, 'r', 2, ['r.side7']), 'SELECTION', /no face named r\.side7/);
 });
@@ -334,7 +338,13 @@ test('shell any body of planes and cylinders: the wall as a slab per face, never
   assert.ok(volume(cases[1][1]) < volume(cases[0][1]));
   // (A lofted boss on the box: refused for its freeform faces until R11.2c-2, D113; now for the box's top, which the boss
   // crosses at a concave edge — the region route takes bounding planes only.)
-  refused(D([...box, rect('a', 10, 10, 30, 30), circle('b', 20, 20, 5), { id: 'L', kind: 'loft', sections: [{ sketch: 'a', z: 20 }, { sketch: 'b', z: 30 }] }, { id: 'u', kind: 'union', target: 'e', tool: 'L' }, { id: 'sh', kind: 'shell', target: 'u', thickness: 2 }]), 'CAPABILITY', /\[SHELL_PLANE_NOT_BOUNDING\] face e\.top is a plane the body crosses/);
+  // A lofted boss joined to the box now shells cleanly as a closed 2-shell hollow solid (#5395/#5599).
+  const loftBossFeatures = [...box, rect('a', 10, 10, 30, 30), circle('b', 20, 20, 5), { id: 'L', kind: 'loft', sections: [{ sketch: 'a', z: 20 }, { sketch: 'b', z: 30 }] }, { id: 'u', kind: 'union', target: 'e', tool: 'L' }];
+  const loftBossSolid = evaluateCadPart(D(loftBossFeatures)).outputs.at(-1);
+  const loftBossShell = evaluateCadPart(D([...loftBossFeatures, { id: 'sh', kind: 'shell', target: 'u', thickness: 2 }])).outputs.at(-1);
+  assert.equal(checkBrep(loftBossShell.brep, { strict: true }).valid, true);
+  assert.deepEqual(checkBrep(loftBossShell.brep, { strict: true }).topology.map(t => t.shells), [2]);
+  assert.ok(volume(loftBossShell) > 15744 && volume(loftBossShell) < volume(loftBossSolid));
   refused(D([...bracket, { id: 'sh', kind: 'shell', target: 'u', thickness: 1, open: ['nope'] }]), 'SELECTION', /no face named nope/);
 });
 
