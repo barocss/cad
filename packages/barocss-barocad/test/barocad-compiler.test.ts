@@ -1714,7 +1714,7 @@ engrave plate text="A-1" depth=1.0 size=5 face=front at=[0, 1]
   const badTextOps = [
     'box b size=[20, 20, 10]\nemboss b text="" depth=1',
     'box b size=[20, 20, 10]\nemboss b text="   " depth=1',
-    'box b size=[20, 20, 10]\nengrave b text="A!" depth=1',
+    'box b size=[20, 20, 10]\nengrave b text="A§" depth=1',
     'box b size=[20, 20, 10]\nemboss b text="OK" depth=0',
     'box b size=[20, 20, 10]\nemboss b text="OK" depth=1 size=-2',
     'box b size=[20, 20, 10]\nemboss b text="OK" depth=1 face=diagonal',
