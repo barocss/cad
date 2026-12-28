@@ -131,7 +131,9 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   assert.ok(materialLayerWGSL.includes('case 14u: { return vec3f(1.10, 0.06, 0.0); }'));
   assert.ok(materialLayerWGSL.includes('clamp(136.0 / max(s, 0.15), 24.0, 320.0)'));
   assert.ok(materialLayerWGSL.includes('let q = (p * 1.8) / s;'));
-  assert.ok(materialLayerWGSL.includes('mix(1.06, 1.62, wm.x)'));
+  assert.ok(materialLayerWGSL.includes('mix(1.08, 1.72, wm.x)'));
+  assert.ok(materialLayerWGSL.includes('let cavityAlbedo = 0.03;'));
+  assert.ok(materialLayerWGSL.includes('let cavityRough = 0.76;'));
   assert.ok(materialLayerWGSL.includes('mix(0.92, 1.12, kn.x)'));
   assert.ok(pathTraceWGSL.includes('let hitProb = select(base.a, 1.0, transmissive);'));
   assert.ok(pathTraceWGSL.includes('fn traceShadowCatcher('));

@@ -13661,3 +13661,81 @@ transform d at=[10, -20, 15] rot=[0, 30, 0]
     assert.ok(tfVr.roundTripVolRelErr !== null && tfVr.roundTripVolRelErr <= 1e-6);
   }
 });
+
+test('scale_ticks labels=deg emits upright 7-segment degree decals on conical and curved dials with round-trip', () => {
+  // 1. Conical dial with labels=deg (explicit label_every & label_size): upright above ticks, zero host interference.
+  const coneNoLblSrc = `
+cone dial r1=38.5 r2=30.0 h=10 at=[0, 0, 5]
+scale_ticks dial face=conical count=36 major_every=6 h=4.5 width=0.3 depth=0.12 color="#f2f5f8"
+`;
+  const coneLblSrc = `
+cone dial r1=38.5 r2=30.0 h=10 at=[0, 0, 5]
+scale_ticks dial face=conical count=36 major_every=6 h=4.5 width=0.3 depth=0.12 labels=deg label_every=6 label_size=1.8 color="#f2f5f8"
+`;
+  const cNoLbl = compileBarocad(coneNoLblSrc);
+  const cLbl = compileBarocad(coneLblSrc);
+  assert.equal(cNoLbl.ok, true, cNoLbl.ok ? '' : cNoLbl.errors.join('; '));
+  assert.equal(cLbl.ok, true, cLbl.ok ? '' : cLbl.errors.join('; '));
+  if (!cNoLbl.ok || !cLbl.ok) return;
+  assert.equal(cLbl.evalResult!.bodies.length, 2);
+  const volNo = cNoLbl.evalResult!.bodies.find((b) => cNoLbl.doc.bodies?.[b.key]?.name === 'dial_ticks')!.volume ?? 0;
+  const ticksLbl = cLbl.evalResult!.bodies.find((b) => cLbl.doc.bodies?.[b.key]?.name === 'dial_ticks')!;
+  assert.ok((ticksLbl.volume ?? 0) > volNo + 1.0, `expected digit strokes to add volume (${ticksLbl.volume} vs ${volNo})`);
+  // Confirm zero host interference and vertices strictly outside the cone surface (offset >= 0.015 mm).
+  assert.equal(analyzeBarocadAssemblyClearance(cLbl).hasInterference, false);
+  const slopeCos = 10 / Math.hypot(10, 8.5);
+  const pos = ticksLbl.mesh.positions;
+  let minPerp = Infinity;
+  let maxZNearPosY = -Infinity;
+  let minYOnLabel = Infinity;
+  let maxYOnLabel = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    const r = Math.hypot(x, y);
+    const rCone = 38.5 - (8.5 / 10) * z;
+    const perp = (r - rCone) * slopeCos;
+    if (perp < minPerp) minPerp = perp;
+    // buildOrthonormalBasis([0,0,-1]) places i=0 ("00") along +Y (e1=[0,1,0]).
+    if (y > 25 && Math.abs(x) < 3 && z > maxZNearPosY) maxZNearPosY = z;
+    if (y > 25 && z > 7.0) {
+      if (x < minYOnLabel) minYOnLabel = x;
+      if (x > maxYOnLabel) maxYOnLabel = x;
+    }
+  }
+  assert.ok(minPerp >= 0.015, `expected decal strokes outside cone (>=0.015 mm), got ${minPerp}`);
+  assert.ok(maxZNearPosY > 7.9, `expected "00" numeral placed above ticks near smaller upper end, got maxZ=${maxZNearPosY}`);
+  assert.ok(maxYOnLabel - minYOnLabel > 2.0, `expected two-digit "00" width > 2.0 mm, got ${maxYOnLabel - minYOnLabel}`);
+  const dsl = decompileStudioDocToBarocad(cLbl.doc);
+  assert.match(dsl, /\bscale_ticks\s+dial\s+face=conical\s+count=36\s+major_every=6\b[^\n]*\blabels=deg\s+label_every=6\s+label_size=1\.8\b/);
+  const vrCone = verifyBarocadScript(coneLblSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrCone.ok, true, vrCone.errors.join('; '));
+  assert.ok(vrCone.roundTripVolRelErr !== null && vrCone.roundTripVolRelErr <= 1e-6, `cone labels rtErr=${vrCone.roundTripVolRelErr}`);
+
+  // 2. Curved cylinder dial with default label_every/label_size + transform preserving labels=deg.
+  const cylLblSrc = `
+cylinder drum r=22 h=16 at=[0, 0, 8]
+scale_ticks drum face=curved count=36 major_every=3 h=6 width=0.25 depth=0.12 labels=deg color="#ffffff"
+transform drum at=[12, -8, 4] rot=[0, 20, 0]
+`;
+  const cCyl = compileBarocad(cylLblSrc);
+  assert.equal(cCyl.ok, true, cCyl.ok ? '' : cCyl.errors.join('; '));
+  if (!cCyl.ok) return;
+  assert.equal(cCyl.evalResult!.bodies.length, 2);
+  assert.equal(analyzeBarocadAssemblyClearance(cCyl).hasInterference, false);
+  assert.match(decompileStudioDocToBarocad(cCyl.doc), /\bscale_ticks\s+drum\s+face=curved\s+count=36\s+major_every=3\b[^\n]*\blabels=deg\s+label_every=3\b/);
+  const vrCyl = verifyBarocadScript(cylLblSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrCyl.ok, true, vrCyl.errors.join('; '));
+  assert.ok(vrCyl.roundTripVolRelErr !== null && vrCyl.roundTripVolRelErr <= 1e-6, `cyl labels rtErr=${vrCyl.roundTripVolRelErr}`);
+
+  // 3. Conical dial with dense ticks (h fills slant, e.g. theodolite azimuth_dial) still builds cleanly with 0 interference.
+  const denseConeSrc = `
+cone az r1=38.5 r2=33.8 h=2.6 at=[0, 0, 1.3]
+scale_ticks az face=conical count=120 major_every=10 h=5.2 width=0.17 depth=0.09 labels=deg color="#f2f5f8"
+`;
+  const vrDense = verifyBarocadScript(denseConeSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrDense.ok, true, vrDense.errors.join('; '));
+  assert.ok(vrDense.roundTripVolRelErr !== null && vrDense.roundTripVolRelErr <= 1e-6);
+  const cDense = compileBarocad(denseConeSrc);
+  assert.equal(cDense.ok, true);
+  if (cDense.ok) assert.equal(analyzeBarocadAssemblyClearance(cDense).hasInterference, false);
+});

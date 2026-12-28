@@ -344,11 +344,11 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.rough = clamp(rough0 + (0.015 + (0.5 - h0) * 0.055) * k + (1.0 - fade) * 0.02 * k, 0.04, 1.0);
   } else if (kind == 14u) {
     let wm = triplanarWireMesh(local, nl, s, fp);
-    let wireAlbedo = mix(1.06, 1.62, wm.x);
-    let cavityAlbedo = 0.22;
+    let wireAlbedo = mix(1.08, 1.72, wm.x);
+    let cavityAlbedo = 0.03;
     layer.albedoScale = mix(1.0, mix(cavityAlbedo, wireAlbedo, wm.y), fade * k);
     let wireRough = mix(0.02, -0.09, wm.x);
-    let cavityRough = 0.54;
+    let cavityRough = 0.76;
     layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.10 * k, 0.04, 1.0);
   } else if (kind == 6u) {
     layer.albedoScale = mix(1.0, mix(0.78, 1.10, h0), fade * k);

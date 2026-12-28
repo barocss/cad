@@ -283,6 +283,9 @@ export const VALID_SCALE_TICKS_KEYS: ReadonlySet<string> = new Set([
   'axis',
   'color',
   'material',
+  'labels',
+  'label_every',
+  'label_size',
 ]);
 
 export type BarocadEdgeFilter =
@@ -434,6 +437,9 @@ export interface DecalScaleTicksMeta {
   readonly axis?: 'x' | 'y' | 'z';
   readonly color?: string;
   readonly materialName?: string;
+  readonly labels?: 'deg';
+  readonly labelEvery?: number;
+  readonly labelSize?: number;
 }
 
 export interface BodyRecord {

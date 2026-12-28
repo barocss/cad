@@ -591,6 +591,9 @@ export function tryEmitBodyModifierStatement(
                   depth: depRec.decalScaleTicks.depth,
                   ...(depRec.decalScaleTicks.color ? { color: depRec.decalScaleTicks.color } : {}),
                   ...(depRec.decalScaleTicks.materialName ? { materialName: depRec.decalScaleTicks.materialName } : {}),
+                  ...(depRec.decalScaleTicks.labels ? { labels: depRec.decalScaleTicks.labels } : {}),
+                  ...(depRec.decalScaleTicks.labelEvery !== undefined ? { labelEvery: depRec.decalScaleTicks.labelEvery } : {}),
+                  ...(depRec.decalScaleTicks.labelSize !== undefined ? { labelSize: depRec.decalScaleTicks.labelSize } : {}),
                 }
               : depRec.decalScaleTicks)
           : undefined;
