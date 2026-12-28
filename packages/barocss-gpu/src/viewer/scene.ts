@@ -73,6 +73,8 @@ export interface Material {
   shader?: ShaderMaterial | null;
   /** A surface finish (G15a): relief and roughness made per pixel from the mesh's own coordinates; none by default. */
   finish?: SurfaceFinish | null;
+  /** Convenience triplanar micro-surface preset ('none' | 'carbon_weave' | 'brushed_metal' | 'cast_grain' | 'knurled'). */
+  surfaceFinish?: ProceduralSurfaceFinish | null;
   /** A clear lacquer over the surface (G15a, paint): 0 none – 1, its own roughness (default 0.08). */
   clearcoat?: number;
   clearcoatRoughness?: number;
@@ -100,9 +102,29 @@ export interface SurfaceFinish {
   /** Turned, knurled: a point on the axis (mesh frame; default its origin). */
   origin?: Vec3;
 }
-export type SurfaceFinishKind = 'cast' | 'sand-cast' | 'machined' | 'turned' | 'brushed' | 'knurled' | 'blasted';
+export type SurfaceFinishKind =
+  | 'cast' | 'sand-cast' | 'machined' | 'turned' | 'brushed' | 'knurled' | 'blasted'
+  | 'carbon_weave' | 'brushed_metal' | 'cast_grain';
 /** The finish kinds in the order the shader numbers them from 1. */
-export const SURFACE_FINISHES: readonly SurfaceFinishKind[] = ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted'];
+export const SURFACE_FINISHES: readonly SurfaceFinishKind[] = [
+  'cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted',
+  'carbon_weave', 'brushed_metal', 'cast_grain',
+];
+/** Triplanar procedural micro-surface presets selectable directly via `Material.surfaceFinish`. */
+export const PROCEDURAL_SURFACE_FINISHES = ['none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled'] as const;
+export type ProceduralSurfaceFinish = typeof PROCEDURAL_SURFACE_FINISHES[number];
+export const DEFAULT_PROCEDURAL_FINISH_SCALE: Readonly<Record<Exclude<ProceduralSurfaceFinish, 'none'>, number>> = {
+  carbon_weave: 2.0,
+  brushed_metal: 0.32,
+  cast_grain: 0.9,
+  knurled: 1.7,
+};
+export const DEFAULT_PROCEDURAL_FINISH_STRENGTH: Readonly<Record<Exclude<ProceduralSurfaceFinish, 'none'>, number>> = {
+  carbon_weave: 0.85,
+  brushed_metal: 0.72,
+  cast_grain: 0.68,
+  knurled: 0.85,
+};
 export interface ShaderMaterial extends SurfaceShader {
   /** Up to 16 numbers for materialParams. */
   params?: ArrayLike<number>;
@@ -393,7 +415,13 @@ export class Mesh {
   }
   get material(): Readonly<Material> { return this._material; }
   set material(m: Material) {
-    const next = materialOf({ ...this._material, ...m });
+    const merged: Material = { ...this._material, ...m };
+    if (m.surfaceFinish !== undefined && m.finish === undefined) {
+      merged.finish = m.surfaceFinish === null || m.surfaceFinish === 'none' ? null : undefined;
+    } else if (m.finish !== undefined && m.surfaceFinish === undefined) {
+      merged.surfaceFinish = null;
+    }
+    const next = materialOf(merged);
     this.checkMaterialMaps(next);
     this._material = next; this._params = null; this.touch();
   }
@@ -541,20 +569,37 @@ export function hatchOf(h: CapHatch): CapHatch | null {
 }
 
 /** @internal (R2c: used by the viewer too.) */
-export function materialOf(m: Material = {}): Required<Omit<Material, 'color' | 'map' | 'shader' | 'lineDash' | 'lineHiddenDash' | 'pointBorder' | 'finish'>> & { color: Vec3; map: ImageTexture | RenderTargetTexture | null; shader: ShaderMaterial | null; lineDash: readonly [number, number] | null; lineHiddenDash: readonly [number, number] | null | undefined; pointBorder: { width: number; color: Vec3 } | null; finish: Required<SurfaceFinish> | null } {
+export function materialOf(m: Material = {}): Required<Omit<Material, 'color' | 'map' | 'shader' | 'lineDash' | 'lineHiddenDash' | 'pointBorder' | 'finish' | 'surfaceFinish'>> & { color: Vec3; map: ImageTexture | RenderTargetTexture | null; shader: ShaderMaterial | null; lineDash: readonly [number, number] | null; lineHiddenDash: readonly [number, number] | null | undefined; pointBorder: { width: number; color: Vec3 } | null; finish: Required<SurfaceFinish> | null; surfaceFinish: ProceduralSurfaceFinish | null } {
   const hiddenDash = m.lineHiddenDash;
   const normalMap = dataMapOf(m.normalMap), roughnessMap = dataMapOf(m.roughnessMap), metallicMap = dataMapOf(m.metallicMap);
   const scale = m.normalScale === undefined ? [1, 1] : m.normalScale;
   if (!scale || scale.length !== 2 || ![scale[0], scale[1]].every(v => typeof v === 'number' && Number.isFinite(v) && Number.isFinite(Math.fround(v)))) throw new ViewerError('MATERIAL_INVALID', 'normalScale needs exactly two finite f32 numbers');
+  const resolvedSurfaceFinish = proceduralFinishOf(m.surfaceFinish);
+  const resolvedFinish = m.finish !== undefined
+    ? finishOf(m.finish)
+    : resolvedSurfaceFinish && resolvedSurfaceFinish !== 'none'
+      ? finishOf({
+          kind: resolvedSurfaceFinish,
+          scale: DEFAULT_PROCEDURAL_FINISH_SCALE[resolvedSurfaceFinish],
+          strength: DEFAULT_PROCEDURAL_FINISH_STRENGTH[resolvedSurfaceFinish],
+        })
+      : null;
   return {
     normalMap, roughnessMap, metallicMap, normalScale: [scale[0], scale[1]],
     color: parseColor(m.color, m.shadowOnly ? [0, 0, 0] : [0.8, 0.8, 0.8]), opacity: Math.min(1, Math.max(0, m.opacity ?? 1)),
     colorWrite: m.colorWrite ?? true, lineHiddenDash: hiddenDash === undefined ? undefined : hiddenDash && hiddenDash[0] > 0 && hiddenDash[1] > 0 ? [hiddenDash[0], hiddenDash[1]] : null,
     metallic: m.metallic ?? 0, roughness: m.roughness ?? 0.55, emissive: m.emissive ?? 0, unlit: m.unlit ?? false, doubleSided: m.doubleSided ?? false, lineWidth: m.lineWidth ?? 1, lineDash: m.lineDash && m.lineDash[0] > 0 && m.lineDash[1] > 0 ? [m.lineDash[0], m.lineDash[1]] : null, lineOver: m.lineOver ?? false, lineHidden: Math.min(1, Math.max(0, m.lineHidden ?? 0)), decal: m.decal ?? false,
     pointSize: Math.max(0, m.pointSize ?? 4), pointShape: m.pointShape ?? 'circle', pointBorder: m.pointBorder && m.pointBorder.width > 0 ? { width: m.pointBorder.width, color: parseColor(m.pointBorder.color, [1, 1, 1]) } : null, shadowOnly: m.shadowOnly ?? false, map: m.map ?? null, shader: m.shader ?? null, alphaCutoff: Math.min(1, Math.max(0, m.alphaCutoff ?? 0)),
-    finish: finishOf(m.finish), clearcoat: unit(m.clearcoat), clearcoatRoughness: Math.min(1, Math.max(0.02, m.clearcoatRoughness ?? 0.08)), film: unit(m.film),
+    finish: resolvedFinish, surfaceFinish: resolvedSurfaceFinish, clearcoat: unit(m.clearcoat), clearcoatRoughness: Math.min(1, Math.max(0.02, m.clearcoatRoughness ?? 0.08)), film: unit(m.film),
     transmission: unit(m.transmission), ior: Number.isFinite(m.ior) ? Math.min(2.5, Math.max(1.0, m.ior!)) : 1.5,
   };
+}
+function proceduralFinishOf(raw: ProceduralSurfaceFinish | null | undefined): ProceduralSurfaceFinish | null {
+  if (raw === undefined || raw === null) return null;
+  if (!(PROCEDURAL_SURFACE_FINISHES as readonly string[]).includes(raw)) {
+    throw new ViewerError('MATERIAL_INVALID', `Unsupported surfaceFinish "${String(raw)}"; expected one of ${PROCEDURAL_SURFACE_FINISHES.join(', ')}`);
+  }
+  return raw;
 }
 function dataMapOf(map: ImageTexture | null | undefined): ImageTexture | null {
   if (map == null) return null;

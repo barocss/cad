@@ -528,7 +528,7 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, footprint); }
   // On the interior back face of a transparent volume, suppress clearcoat glare so dark tinted glass does not double-reflect the sky.
   if (alpha < 0.999 && !front) { layer.coat = 0.0; }
-  var c = shadeLayered(in.world, base, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
+  var c = shadeLayered(in.world, base * layer.albedoScale, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
   if (alpha < 0.999 && !front && metallic < 0.5) { c *= 0.45; }
   return vec4f(c * alpha, alpha);
 }

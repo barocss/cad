@@ -416,16 +416,28 @@ function loadPlaywrightChromium() {
   return null;
 }
 
+export function materialFinishOption(finish, proceduralFinishes = []) {
+  if (!finish || finish === 'none') return {};
+  if (typeof finish === 'object' && typeof finish.kind === 'string') return { finish };
+  if (typeof finish === 'string') {
+    return proceduralFinishes.includes(finish) ? { surfaceFinish: finish } : { finish: { kind: finish } };
+  }
+  return {};
+}
+
 function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE) {
   const appearances = compiled.render?.bodyAppearances ?? {};
+  const docAppearances = compiled.doc?.render?.appearances ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
   const sceneBodies = bodies.map((body, idx) => {
     const app = appearances[body.key];
+    const docApp = docAppearances[body.key];
     const color = app?.color ?? docBodies[body.key]?.color ?? DEFAULT_PALETTE[idx % DEFAULT_PALETTE.length];
     const metallic = app?.metallic ?? 0.18;
     const roughness = app?.roughness ?? compiled.render?.roughness ?? 0.34;
     const opacity = app?.opacity ?? 1;
     const clearcoat = app?.clearcoat ?? 0;
+    const finish = docApp?.finish ?? (app?.finish && app.finish !== 'none' ? app.finish : null);
     const edgeLines = body.mesh.edgeLines && body.mesh.edgeLines.length >= 6
       ? Array.from(body.mesh.edgeLines)
       : [];
@@ -440,6 +452,7 @@ function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE)
       roughness,
       opacity,
       clearcoat,
+      ...(finish ? { finish } : {}),
     };
   });
   return {
@@ -526,7 +539,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
           }
         : {};
 
-      const { createViewer, productGroundShadow, studioEnvironment } = await import('/gpu-viewer.js');
+      const { createViewer, productGroundShadow, studioEnvironment, PROCEDURAL_SURFACE_FINISHES } = await import('/gpu-viewer.js');
       const sceneData = await (await fetch('/scene.json')).json();
       const studio = sceneData.studio;
       const isProduct = studio.renderStyle === 'product';
@@ -559,6 +572,15 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir) {
               roughness: body.roughness,
               opacity: body.opacity,
               ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: 0.08 } : {}),
+              ...(body.finish && body.finish !== 'none'
+                ? typeof body.finish === 'object' && typeof body.finish.kind === 'string'
+                  ? { finish: body.finish }
+                  : typeof body.finish === 'string' && PROCEDURAL_SURFACE_FINISHES.includes(body.finish)
+                    ? { surfaceFinish: body.finish }
+                    : typeof body.finish === 'string'
+                      ? { finish: { kind: body.finish } }
+                      : {}
+                : {}),
             },
           },
         );

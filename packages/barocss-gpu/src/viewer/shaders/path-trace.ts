@@ -345,9 +345,9 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
     let entering = dot(rawGn, d) < 0.0;
     var gn = select(-rawGn, rawGn, entering);
     var n = normalize(attr.n0.xyz * bary.x + attr.n1.xyz * bary.y + attr.n2.xyz * bary.z); if (dot(n, gn) < 0.0) { n = -n; }
-    let base = baseAt(h).rgb;
-    if (object.params.w > 0.5) { radiance += throughput * base; break; }
-    radiance += throughput * base * object.params.z;
+    let rawBase = baseAt(h).rgb;
+    if (object.params.w > 0.5) { radiance += throughput * rawBase; break; }
+    radiance += throughput * rawBase * object.params.z;
     let uv = attr.uv01.xy * bary.x + attr.uv01.zw * bary.y + attr.uv2.xy * bary.z;
     n = mappedNormal(h, n, uv);
     let mapFlags = u32(object.pbrMaps.w);
@@ -356,6 +356,7 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
     if (object.pbrMaps.z > 0.0) { metal *= dataTexel(uv, i32(object.pbrMaps.z), (mapFlags >> 4u) & 3u).b; }
     let footprint = 2.0 * params.up.w / f32(params.size.y) * select(1.0, h.t, params.eye.w > 0.0);
     let layer = finishLayer(meshPoint(world), n, clamp(rough, 0.04, 1.0), footprint);
+    let base = rawBase * layer.albedoScale;
     metal = clamp(metal, 0.0, 1.0); let v = -d;
     let epsilon = max(1e-6, max(max(abs(world.x), abs(world.y)), abs(world.z)) * 4e-7);
     let transmission = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);

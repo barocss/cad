@@ -9,6 +9,7 @@ import {
   computeNonBackgroundRatio,
   decodePngToRgba,
   hexToRgb,
+  materialFinishOption,
   parseCliArgs,
   parseRenderStyle,
   resolveStudioStyle,
@@ -553,5 +554,21 @@ part upper_block material=cobalt:
     } finally {
       rmSync(tmpPkg, { recursive: true, force: true });
     }
+  });
+
+  it('routes procedural surfaceFinish presets and legacy G15a finish kinds without crashing', () => {
+    const proc = ['none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled'];
+    assert.deepEqual(materialFinishOption(undefined, proc), {});
+    assert.deepEqual(materialFinishOption('none', proc), {});
+    for (const kind of ['carbon_weave', 'brushed_metal', 'cast_grain', 'knurled']) {
+      assert.deepEqual(materialFinishOption(kind, proc), { surfaceFinish: kind });
+    }
+    for (const kind of ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted']) {
+      assert.deepEqual(materialFinishOption(kind, proc), { finish: { kind } });
+    }
+    assert.deepEqual(
+      materialFinishOption({ kind: 'machined', scale: 0.4, strength: 0.6 }, proc),
+      { finish: { kind: 'machined', scale: 0.4, strength: 0.6 } },
+    );
   });
 });

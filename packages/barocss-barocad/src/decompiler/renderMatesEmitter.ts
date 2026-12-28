@@ -59,10 +59,11 @@ export function emitDecompiledMaterialsAndRender(
     for (const [bKey, app] of Object.entries(doc.render.appearances)) {
       if (!app || typeof app.color !== 'string') continue;
       const cc = typeof app.clearcoat === 'number' && Number.isFinite(app.clearcoat) ? app.clearcoat : undefined;
+      const finish = typeof app.finish?.kind === 'string' && app.finish.kind.length > 0 ? app.finish.kind : undefined;
       const emissive = typeof matMeta[`barocad:emissive:${bKey}`] === 'string'
         ? matMeta[`barocad:emissive:${bKey}`]
         : undefined;
-      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${emissive ?? ''}`;
+      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${emissive ?? ''}|${finish ?? ''}`;
       let matName = matDedupe.get(sig);
       if (!matName) {
         matName = `mat_${matSeq++}`;
@@ -70,8 +71,9 @@ export function emitDecompiledMaterialsAndRender(
         const opacityArg = app.opacity < 0.999 ? ` opacity=${fmtNum(app.opacity)}` : '';
         const clearcoatArg = cc !== undefined ? ` clearcoat=${fmtNum(cc)}` : '';
         const emissiveArg = emissive ? ` emissive="${emissive}"` : '';
+        const finishArg = finish ? ` finish=${finish}` : '';
         lines.push(
-          `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}${clearcoatArg}${emissiveArg}`,
+          `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}${clearcoatArg}${emissiveArg}${finishArg}`,
         );
       }
       materialByKey.set(bKey, matName);

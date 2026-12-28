@@ -17,7 +17,15 @@ export type { GeometryInput } from './geometry.js';
 export { capHatchAxes } from './geometry.js';
 export type { Light, DirectionalLight, PointLight, SpotLight, Environment, Color, ColorGrading, Vignette } from './lights.js';
 export { whiteBalance } from './lights.js';
-export { SURFACE_FINISHES, type SurfaceFinish, type SurfaceFinishKind } from './scene.js';
+export {
+  SURFACE_FINISHES,
+  PROCEDURAL_SURFACE_FINISHES,
+  DEFAULT_PROCEDURAL_FINISH_SCALE,
+  DEFAULT_PROCEDURAL_FINISH_STRENGTH,
+  type SurfaceFinish,
+  type SurfaceFinishKind,
+  type ProceduralSurfaceFinish,
+} from './scene.js';
 export { STUDIO_ENVIRONMENTS, studioEnvironment, type StudioEnvironment } from './studio-env.js';
 export { productGroundShadow, type ProductGroundShadowOptions, type ProductGroundShadowSpec } from './product-ground.js';
 export type { Box3 } from './bounds.js';

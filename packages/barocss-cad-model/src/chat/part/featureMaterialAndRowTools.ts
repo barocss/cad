@@ -56,6 +56,9 @@ const DEFAULT_FINISH_SPEC: Readonly<Record<FinishKind, AppearanceFinish>> = {
   brushed: { kind: 'brushed', scale: 0.15, strength: 0.7, axis: [1, 0, 0] },
   knurled: { kind: 'knurled', scale: 1.2, strength: 0.8, axis: [0, 0, 1] },
   blasted: { kind: 'blasted', scale: 0.2, strength: 0.7 },
+  carbon_weave: { kind: 'carbon_weave', scale: 2.0, strength: 0.85 },
+  brushed_metal: { kind: 'brushed_metal', scale: 0.32, strength: 0.72 },
+  cast_grain: { kind: 'cast_grain', scale: 0.9, strength: 0.68 },
 };
 
 function resolveAppearancePreset(raw: string): (typeof APPEARANCES)[number] | undefined {

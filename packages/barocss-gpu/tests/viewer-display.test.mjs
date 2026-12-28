@@ -196,3 +196,30 @@ test('renderStyle packs bit 16 in shadowActive.z and contactK.z without perturbi
   assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: 1.1 }), /opacity/);
   assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: NaN }), /opacity/);
 });
+
+test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, cast_grain, knurled and none cleanly', () => {
+  const tri = material => new Mesh(new Geometry(prepareGeometry({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] }), owner()), owner(), 3, { material });
+  const f = new Float32Array(64);
+  const cases = [
+    ['carbon_weave', 8, 2.0, 0.85],
+    ['brushed_metal', 9, 0.32, 0.72],
+    ['cast_grain', 10, 0.9, 0.68],
+    ['knurled', 6, 1.7, 0.85],
+  ];
+  for (const [name, expectedKind, expectedScale, expectedStrength] of cases) {
+    const m = tri({ surfaceFinish: name, clearcoat: 0.65 });
+    m.pack(f, 0, 1);
+    assert.equal(f[52], expectedKind, `${name} shader finish id`);
+    assert.equal(f[53], Math.fround(expectedScale), `${name} default scale`);
+    assert.equal(f[54], Math.fround(expectedStrength), `${name} default strength`);
+    assert.equal(f[55], Math.fround(0.65), `${name} clearcoat preserved`);
+  }
+  const m = tri({ surfaceFinish: 'carbon_weave' });
+  m.material = { surfaceFinish: 'brushed_metal' };
+  m.pack(f, 0, 1);
+  assert.equal(f[52], 9, 'updating surfaceFinish overrides previous resolved finish');
+  m.material = { surfaceFinish: 'none' };
+  m.pack(f, 0, 1);
+  assert.equal(f[52], 0, 'surfaceFinish none clears finish slot');
+  assert.throws(() => tri({ surfaceFinish: 'invalid_weave' }), /Unsupported surfaceFinish/);
+});

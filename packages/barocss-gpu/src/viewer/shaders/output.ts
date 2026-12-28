@@ -34,9 +34,7 @@ fn viewAt(p: vec2i, d: f32) -> vec3f {
   let v = output.invProj * vec4f(ndc, d, 1.0);
   return v.xyz / v.w;
 }
-/** Share of ambient light reaching a pixel: samples on a disc around it, against the normal from depth. */
-fn occlusion(p: vec2i, d: f32) -> f32 {
-  let P = viewAt(p, d);
+fn viewNormalAt(p: vec2i, P: vec3f) -> vec3f {
   // The normal from the nearer neighbour on each axis (no smearing across silhouettes).
   let r = viewAt(p + vec2i(1, 0), depthAt(p + vec2i(1, 0))) - P;
   let l = P - viewAt(p - vec2i(1, 0), depthAt(p - vec2i(1, 0)));
@@ -44,8 +42,16 @@ fn occlusion(p: vec2i, d: f32) -> f32 {
   let w = P - viewAt(p - vec2i(0, 1), depthAt(p - vec2i(0, 1)));
   let dx = select(l, r, dot(r, r) < dot(l, l));
   let dy = select(w, u, dot(u, u) < dot(w, w));
-  var n = normalize(cross(dx, dy));
+  let c = cross(dx, dy);
+  if (dot(c, c) <= 1e-20) { return vec3f(0.0, 0.0, 1.0); }
+  var n = normalize(c);
   if (dot(n, -P) < 0.0) { n = -n; }
+  return n;
+}
+/** Share of ambient light reaching a pixel: samples on a disc around it, against the normal from depth. */
+fn occlusion(p: vec2i, d: f32) -> f32 {
+  let P = viewAt(p, d);
+  let n = viewNormalAt(p, P);
   let radius = output.ao.x;
   let px = select(output.ao.z * radius / max(-P.z, 1e-6), output.ao.z * radius, output.ao.w < 0.0);
   if (px < 1.0) { return 1.0; }
@@ -104,6 +110,15 @@ fn occlusion(p: vec2i, d: f32) -> f32 {
 /** G15b: the share of direct light a pixel keeps along a short ray toward the light through the depth buffer — 0.0 to 1.0. */
 fn contactShadow(p: vec2i, d: f32) -> f32 {
   let P = viewAt(p, d);
+  var facingScale = 1.0;
+  var selfBias = 1e-4;
+  if (output.contactK.z > 0.5) {
+    // Avoid self-shadow stipple on faces turned away from the key light in product studio renders.
+    let vn = viewNormalAt(p, P);
+    facingScale = smoothstep(0.06, 0.28, dot(vn, output.contact.xyz));
+    if (facingScale <= 0.001) { return 1.0; }
+    selfBias = 3.0e-3;
+  }
   let size = vec2f(textureDimensions(depth));
   let jitter = fract(52.9829189 * fract(0.06711056 * f32(p.x) + 0.00583715 * f32(p.y)));
   let N = 14;
@@ -118,9 +133,9 @@ fn contactShadow(p: vec2i, d: f32) -> f32 {
     if (dq <= 0.0) { continue; }
     // (A surface in front of the ray's point there, by less than a blocker's thickness: the light is blocked.)
     let s = viewAt(q, dq).z - Q.z;
-    if (s > 1e-4 * output.contact.w && s < output.contactK.y) {
+    if (s > selfBias * output.contact.w && s < output.contactK.y) {
       // (Weaker toward the ray's end, so its reach shows as a soft fall-off.)
-      return 1.0 - output.contactK.x * (1.0 - f32(i) / f32(N));
+      return 1.0 - output.contactK.x * facingScale * (1.0 - f32(i) / f32(N));
     }
   }
   return 1.0;
