@@ -12,6 +12,7 @@ import {
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import { formatRefCandidatesSuffix, resolvePersistentFaceToken } from './edgeKeyMatching.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
@@ -486,24 +487,17 @@ export function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetI
     }
     return bestName;
   }
-  const exact = body.mesh.faces.find((f) => f.name === cleaned) ?? body.mesh.faces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
-  if (exact?.name) return exact.name;
   const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
-  const reqBase = reqSuffix.replace(/#\d+$/, '');
   if (/#\d+$/.test(cleaned)) {
     const nativeOwner = body.mesh.faces.find((f) => f.nativeFaces?.some(
       (nf) => nf.name === cleaned || nf.name?.replace(/\bn\d+\./g, '') === reqSuffix,
     ));
     if (nativeOwner?.name) return nativeOwner.name;
   }
-  const matches = body.mesh.faces.filter((f) => {
-    if (!f.name) return false;
-    const s = f.name.replace(/\bn\d+\./g, '');
-    return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
-  });
-  const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
-  if (uniqueBases.size === 1) return matches[0].name!;
-  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"`);
+  const availableFaces = body.mesh.faces.map((f) => f.name).filter((n): n is string => Boolean(n));
+  const faceRes = resolvePersistentFaceToken(cleaned, availableFaces);
+  if (faceRes.match) return faceRes.match;
+  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatRefCandidatesSuffix(faceRes)}`);
 }
 
 export function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): Record<string, Sig> {

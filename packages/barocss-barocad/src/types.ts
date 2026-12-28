@@ -1,7 +1,19 @@
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type { EvalResult } from '@barocss/cad-model/engine';
-import type { BarocadDiagnostic, BarocadDiagnosticKind, BarocadDiagnosticSeverity } from './compiler/diagnostics.js';
-export type { BarocadDiagnostic, BarocadDiagnosticKind, BarocadDiagnosticSeverity };
+import type {
+  BarocadBrokenRefKind,
+  BarocadBrokenReference,
+  BarocadDiagnostic,
+  BarocadDiagnosticKind,
+  BarocadDiagnosticSeverity,
+} from './compiler/diagnostics.js';
+export type {
+  BarocadBrokenRefKind,
+  BarocadBrokenReference,
+  BarocadDiagnostic,
+  BarocadDiagnosticKind,
+  BarocadDiagnosticSeverity,
+};
 
 export type BarocadParamDimensionType = 'length' | 'angle' | 'count' | 'ratio';
 export type BarocadParamUnit = 'mm' | 'cm' | 'm' | 'in' | 'deg' | 'rad';

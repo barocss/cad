@@ -14,11 +14,9 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import {
-  buildEdgeNodeRankMap,
-  canonicalEdgeKey,
-  edgeRankStructuralKey,
-  edgeStructuralKey,
-  edgeTopologyPatternKey,
+  formatRefCandidatesSuffix,
+  resolvePersistentEdgeToken,
+  type PersistentRefMatchResult,
 } from './edgeKeyMatching.js';
 import { filterTargetEdges } from './pathAndSweepBuilders.js';
 import { buildOffsetAnalyticSectionSketch } from './sketchBuilders.js';
@@ -619,36 +617,17 @@ export function tryEmitBodyModifierStatement(
       return true;
     }
     let edgeNames: string[];
+    const unresolvedEdges: { req: string; res: PersistentRefMatchResult }[] = [];
     if (explicitEdgeKeys) {
       edgeNames = [];
       const allMeshNames = slice.body.mesh.edges.flatMap((e) => e.names ?? []);
-      const reqRankMap = buildEdgeNodeRankMap(explicitEdgeKeys);
-      const meshRankMap = buildEdgeNodeRankMap(allMeshNames);
-      const canUseRank = reqRankMap.size > 0 && reqRankMap.size === meshRankMap.size;
       for (const req of explicitEdgeKeys) {
-        const exact = slice.body.mesh.edges.find((e) => e.names?.includes(req));
-        let resolved = exact?.names?.[0];
-        if (!resolved && req.includes('|')) {
-          const canon = canonicalEdgeKey(req);
-          const canonHits = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => canonicalEdgeKey(nm) === canon));
-          if (canonHits.length === 1) resolved = canonHits[0].names?.[0];
+        const res = resolvePersistentEdgeToken(req, allMeshNames, explicitEdgeKeys);
+        if (res.match) {
+          if (!edgeNames.includes(res.match)) edgeNames.push(res.match);
+        } else {
+          unresolvedEdges.push({ req, res });
         }
-        if (!resolved && canUseRank && (req.includes('|') || /^n\d+\./.test(req))) {
-          const rSig = edgeRankStructuralKey(req, reqRankMap);
-          const rankHits = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => edgeRankStructuralKey(nm, meshRankMap) === rSig));
-          if (rankHits.length === 1) resolved = rankHits[0].names?.[0];
-        }
-        if (!resolved && req.includes('|')) {
-          const pat = edgeTopologyPatternKey(req);
-          const patHits = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => edgeTopologyPatternKey(nm) === pat));
-          if (patHits.length === 1) resolved = patHits[0].names?.[0];
-        }
-        if (!resolved && (req.includes('|') || /^n\d+\./.test(req))) {
-          const sig = edgeStructuralKey(req);
-          const matches = slice.body.mesh.edges.filter((e) => e.names?.some((nm) => edgeStructuralKey(nm) === sig));
-          if (matches.length === 1) resolved = matches[0].names?.[0];
-        }
-        if (resolved && !edgeNames.includes(resolved)) edgeNames.push(resolved);
       }
     } else {
       edgeNames = filterTargetEdges(slice.body.mesh, edgeFilter);
@@ -686,17 +665,31 @@ export function tryEmitBodyModifierStatement(
       }
     }
     const isStrictG2 = continuity === 'g2' || continuity === 'curvature' || corner === 'g2';
+    if (isStrictG2 && unresolvedEdges.length > 0) {
+      const u = unresolvedEdges[0];
+      throw new Error(`fillet: could not find edge "${u.req}" on "${targetId}"${formatRefCandidatesSuffix(u.res)}`);
+    }
+    if (!isStrictG2 && unresolvedEdges.length > 0) {
+      for (const u of unresolvedEdges) {
+        const kindTag = u.res.reason === 'ambiguous' ? 'ambiguous' : 'missing';
+        ctx.warnings.push(
+          `Line ${lineNo}: skipped ${op} edge "${u.req}" on "${targetId}" (${kindTag} edge "${u.req}"${formatRefCandidatesSuffix(u.res)})`,
+        );
+      }
+    }
     if (edgeNames.length === 0) {
       if (isStrictG2) {
         throw new Error(`fillet continuity/corner G2 on "${targetId}" matched 0 edges`);
       }
-      ctx.warnings.push(
-        explicitEdgeKeys
-          ? `Line ${lineNo}: skipped ${op} on "${targetId}" (explicit edges list matched 0 edges)`
-          : edgeFilter === 'all'
-            ? `Line ${lineNo}: skipped ${op} on "${targetId}" (no edges found)`
-            : `Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched 0 edges)`,
-      );
+      if (!explicitEdgeKeys || unresolvedEdges.length === 0) {
+        ctx.warnings.push(
+          explicitEdgeKeys
+            ? `Line ${lineNo}: skipped ${op} on "${targetId}" (explicit edges list matched 0 edges)`
+            : edgeFilter === 'all'
+              ? `Line ${lineNo}: skipped ${op} on "${targetId}" (no edges found)`
+              : `Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched 0 edges)`,
+        );
+      }
     } else {
       const edgeNode: ModelNode = op === 'fillet'
         ? {

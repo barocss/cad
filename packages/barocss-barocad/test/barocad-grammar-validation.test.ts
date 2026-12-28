@@ -24,6 +24,10 @@ import {
 import { solveFlexPipeCenterline } from '../src/flexPipeSolver.js';
 import { evaluateBarocadExprDetailed } from '../src/expr.js';
 import {
+  resolvePersistentEdgeToken,
+  resolvePersistentFaceToken,
+} from '../src/compiler/edgeKeyMatching.js';
+import {
   parseQuotedString,
   parseShellOpenTokens,
   parseStrictBool,
@@ -2693,4 +2697,120 @@ test('optical glass material keys (transmission, ior, film) reject out-of-range 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('ior=1..3'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('film=0..1'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+});
+
+test('Phase 3-C persistent edge/face TNP survival and broken-reference diagnostic metadata (#4942)', () => {
+  // 1. Reversed pair, shifted node prefix, and unambiguous `#piece` suffix survive; split ambiguity refuses silently picking #1.
+  const availEdges = ['n4.side0|n4.top', 'n4.side1|n4.top', 'n4.side2|n4.bottom'];
+  const rev = resolvePersistentEdgeToken('n4.top|n4.side0', availEdges);
+  assert.equal(rev.match, 'n4.side0|n4.top');
+  assert.equal(rev.reason, 'canonical');
+  const shifted = resolvePersistentEdgeToken('n1.top|n1.side0', availEdges);
+  assert.equal(shifted.match, 'n4.side0|n4.top');
+  assert.ok(shifted.reason === 'rank' || shifted.reason === 'pattern' || shifted.reason === 'structural');
+  const pieceSingle = resolvePersistentEdgeToken('n4.side0#1|n4.top', availEdges);
+  assert.equal(pieceSingle.match, 'n4.side0|n4.top');
+  assert.equal(pieceSingle.reason, 'piece_stripped');
+  const ambig = resolvePersistentEdgeToken('n1.side0|n1.top', ['n1.side0#1|n1.top', 'n1.side0#2|n1.top', 'n1.side1|n1.top']);
+  assert.equal(ambig.match, undefined);
+  assert.equal(ambig.reason, 'ambiguous');
+  assert.deepEqual(ambig.candidates, ['n1.side0#1|n1.top', 'n1.side0#2|n1.top']);
+  const missing = resolvePersistentEdgeToken('n4.side0|n4.typ', availEdges);
+  assert.equal(missing.match, undefined);
+  assert.equal(missing.reason, 'missing');
+  assert.equal(missing.suggested, 'n4.side0|n4.top');
+  assert.equal(missing.candidates[0], 'n4.side0|n4.top');
+  const faceShifted = resolvePersistentFaceToken('n9.side0', ['n1.side0', 'n1.side1', 'n1.top']);
+  assert.equal(faceShifted.match, 'n1.side0');
+  const faceMissing = resolvePersistentFaceToken('n1.tpo', ['n1.top', 'n1.bottom', 'n1.side0']);
+  assert.equal(faceMissing.match, undefined);
+  assert.equal(faceMissing.suggested, 'n1.top');
+
+  // 2. Partial unresolved explicit edge in `fillet` still fillets the valid edge AND emits structured brokenRef warning.
+  const baseBox = compileBarocad('box b size=[20,20,10]');
+  assert.equal(baseBox.ok, true);
+  if (!baseBox.ok) return;
+  const realEdges = baseBox.evalResult!.bodies[0].mesh.edges.map((e) => e.names?.[0]).filter((n): n is string => Boolean(n));
+  const validEdge = realEdges.find((n) => n.includes('top'))!;
+  assert.ok(validEdge);
+  const partialSrc = `box b size=[20,20,10]\nfillet b edges=[${validEdge}, n1.side0|n1.typ] r=1`;
+  const partialRes = compileBarocad(partialSrc);
+  assert.equal(partialRes.ok, true, `partial fillet failed: ${(partialRes as { errors?: string[] }).errors?.join('; ')}`);
+  if (partialRes.ok) {
+    assert.ok(partialRes.evalResult!.bodies[0].volume! < 20 * 20 * 10 - 0.1, 'valid edge must still be filleted');
+    const wd = partialRes.warningDiagnostics?.find((d) => d.brokenRef?.missingRef === 'n1.side0|n1.typ');
+    assert.ok(wd, `expected brokenRef warning diagnostic, got ${JSON.stringify(partialRes.warningDiagnostics)}`);
+    assert.equal(wd!.kind, 'unknown_reference');
+    assert.equal(wd!.severity, 'warning');
+    assert.equal(wd!.brokenRef?.refKind, 'edge');
+    assert.equal(wd!.brokenRef?.featureKind, 'fillet');
+    assert.equal(wd!.brokenRef?.targetBody, 'b');
+    assert.ok((wd!.brokenRef?.candidates.length ?? 0) >= 1);
+    assert.equal(wd!.remediation?.action, 'replace_reference');
+  }
+
+  // 3. `ruled_surface` accepts reversed `a|b` -> `b|a` edge names, and missing edge reports unknown_reference + brokenRef.
+  const reversedEdge = validEdge.split('|').reverse().join('|');
+  const ruledOk = compileBarocad(`box b size=[20,20,10]\nruled_surface rs from=b edges=[${reversedEdge}] length=5`);
+  assert.equal(ruledOk.ok, true, `ruled_surface reversed edge failed: ${(ruledOk as { errors?: string[] }).errors?.join('; ')}`);
+  const ruledBad = compileBarocad('box b size=[20,20,10]\nruled_surface rs from=b edges=[n1.side0|n1.typ] length=5');
+  assert.equal(ruledBad.ok, false);
+  if (!ruledBad.ok) {
+    assert.equal(ruledBad.diagnostic?.kind, 'unknown_reference');
+    assert.equal(ruledBad.diagnostic?.severity, 'error');
+    assert.equal(ruledBad.diagnostic?.brokenRef?.refKind, 'edge');
+    assert.equal(ruledBad.diagnostic?.brokenRef?.missingRef, 'n1.side0|n1.typ');
+    assert.equal(ruledBad.diagnostic?.brokenRef?.featureKind, 'ruled_surface');
+    assert.equal(ruledBad.diagnostic?.brokenRef?.targetBody, 'b');
+    assert.ok((ruledBad.diagnostic?.brokenRef?.candidates.length ?? 0) >= 1);
+    assert.equal(ruledBad.diagnostic?.remediation?.action, 'replace_reference');
+  }
+
+  // 4. `paint_face` with missing face reports unknown_reference + brokenRef + surviving candidates.
+  const paintBad = compileBarocad('box b size=[20,20,10]\npaint_face b face=n1.tpo color="#ff0000"');
+  assert.equal(paintBad.ok, false);
+  if (!paintBad.ok) {
+    assert.equal(paintBad.diagnostic?.kind, 'unknown_reference');
+    assert.equal(paintBad.diagnostic?.brokenRef?.refKind, 'face');
+    assert.equal(paintBad.diagnostic?.brokenRef?.missingRef, 'n1.tpo');
+    assert.equal(paintBad.diagnostic?.brokenRef?.targetBody, 'b');
+    assert.ok((paintBad.diagnostic?.brokenRef?.candidates.length ?? 0) >= 1);
+  }
+
+  // 5. Critic R1 guards: split-piece face ambiguity, multi-node rank context, partial strict G2 fillet refusal,
+  //    and multi-word/hyphenated brokenRef diagnostic parsing.
+  const faceAmbig = resolvePersistentFaceToken('n1.top', ['n2.top#1', 'n2.top#2']);
+  assert.equal(faceAmbig.match, undefined);
+  assert.equal(faceAmbig.reason, 'ambiguous');
+  assert.deepEqual(faceAmbig.candidates, ['n2.top#1', 'n2.top#2']);
+
+  const rankCtxReq = ['n1.side0|n1.top', 'n4.side0|n4.top'];
+  const rankCtxAvail = ['n10.side0|n10.top', 'n20.side0|n20.top'];
+  const rank0 = resolvePersistentEdgeToken('n1.side0|n1.top', rankCtxAvail, rankCtxReq);
+  const rank1 = resolvePersistentEdgeToken('n4.side0|n4.top', rankCtxAvail, rankCtxReq);
+  assert.equal(rank0.match, 'n10.side0|n10.top');
+  assert.equal(rank0.reason, 'rank');
+  assert.equal(rank1.match, 'n20.side0|n20.top');
+  assert.equal(rank1.reason, 'rank');
+
+  const g2Partial = compileBarocad(`box b size=[20,20,10]\nfillet b edges=[${validEdge}, n1.side0|n1.typ] r=1 continuity=g2`);
+  assert.equal(g2Partial.ok, false);
+  if (!g2Partial.ok) {
+    assert.equal(g2Partial.diagnostic?.kind, 'unknown_reference');
+    assert.equal(g2Partial.diagnostic?.brokenRef?.missingRef, 'n1.side0|n1.typ');
+    assert.equal(g2Partial.diagnostic?.remediation?.action, 'replace_reference');
+  }
+
+  const multiWordErr = classifyBarocadError('Line 4: face fillet could not find edge "n1.side0|n1.typ" on "b" (candidates: n1.side0|n1.top; did you mean "n1.side0|n1.top"?)');
+  assert.equal(multiWordErr.kind, 'unknown_reference');
+  assert.equal(multiWordErr.brokenRef?.featureKind, 'face fillet');
+  assert.equal(multiWordErr.brokenRef?.missingRef, 'n1.side0|n1.typ');
+  assert.equal(multiWordErr.remediation?.suggestedReference, 'n1.side0|n1.top');
+
+  const hyphenWarn = classifyBarocadWarning('Line 5: skipped offset-face face "n1.tpo" on "b" (missing face "n1.tpo"; candidates: n1.top; did you mean "n1.top"?)');
+  assert.equal(hyphenWarn.kind, 'unknown_reference');
+  assert.equal(hyphenWarn.severity, 'warning');
+  assert.equal(hyphenWarn.brokenRef?.featureKind, 'offset-face');
+  assert.equal(hyphenWarn.brokenRef?.missingRef, 'n1.tpo');
+  assert.equal(hyphenWarn.remediation?.suggestedReference, 'n1.top');
 });
