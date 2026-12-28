@@ -806,24 +806,37 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
       { key: 'b0', volume: 1000, mesh: { bounds: { min: [0, 0, 0], max: [10, 10, 10] } } },
       { key: 'b1', volume: 200, mesh: { bounds: { min: [20, 0, 0], max: [26, 6, 4] } } },
     ];
-    const compiled = { doc: { bodies: { b0: { name: 'base' }, b1: { name: 'bolt' } } }, render: { bodyAppearances: {} } };
+    const compiled = {
+      doc: { bodies: { b0: { name: 'gb_inst.base' }, b1: { name: 'gb_inst.bolt' } } },
+      mates: [{ id: 'sun_spin', kind: 'revolute', partA: 'gb_inst.base', partB: 'gb_inst.bolt', axis: 'y' }],
+      render: { bodyAppearances: {} },
+    };
+    let capturedMates;
     const mockCore = {
       computeKnollingLayout(inBodies) {
         calls.layout++;
         assert.equal(inBodies.length, 2);
+        assert.equal(inBodies[0].subassemblyId, 'gb_inst');
+        assert.equal(inBodies[1].subassemblyId, 'gb_inst');
         return {
           floorZ: 0,
           bounds: { min: [-20, -10, 0], max: [40, 10, 10] },
           assembledBounds: { min: [0, 0, 0], max: [26, 10, 10] },
         };
       },
-      computeAssemblySequence(_b, layout) {
+      computeAssemblySequence(_b, layout, opts) {
         calls.seq++;
+        capturedMates = opts?.mates;
         return {
           assembleEndT: 0.78,
+          motionMode: 'linear-insert',
           floorZ: layout.floorZ,
           layoutBounds: layout.bounds,
           assembledBounds: layout.assembledBounds,
+          steps: [
+            { order: 0, key: 'b0', name: 'gb_inst.base', stage: 'core', waveDepth: 0, parentIds: [], insertionAxis: [0, 0, 1], screwTurns: 0 },
+            { order: 1, key: 'b1', name: 'gb_inst.bolt', stage: 'fastener', waveDepth: 1, parentIds: ['b0'], insertionAxis: [0, 1, 0], screwTurns: 1.5 },
+          ],
           byKey: new Map([
             ['b0', { key: 'b0', assembledCenter: [5, 5, 5] }],
             ['b1', { key: 'b1', assembledCenter: [23, 3, 2] }],
@@ -845,6 +858,11 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
     const tl = buildAssemblyTimelinePayload(mockCore, compiled, bodies, { fps: 10, durationSec: 2 });
     assert.equal(calls.layout, 1);
     assert.equal(calls.seq, 1);
+    assert.deepEqual(capturedMates, [{ bodyA: 'gb_inst.base', bodyB: 'gb_inst.bolt', kind: 'revolute', axis: [0, 1, 0] }]);
+    assert.equal(tl.stageSummary?.motionMode, 'linear-insert');
+    assert.equal(tl.stageSummary?.maxWaveDepth, 1);
+    assert.equal(tl.stageSummary?.threadedFastenerCount, 1);
+    assert.deepEqual(tl.stageSummary?.stageCounts, { core: 1, fastener: 1 });
     assert.equal(tl.totalFrames, 20);
     assert.equal(calls.pose, 20);
     assert.equal(calls.cam, 20);
