@@ -930,10 +930,43 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
       );
       const skipReport = JSON.parse(skipOut.trim());
       assert.equal(skipReport.ok, true);
+      assert.equal(skipReport.diagnostics?.filter((d) => d.kind === 'syntax_error').length, 0);
       const infoDiag = skipReport.diagnostics?.find((d) => /clearance skipped/i.test(d.message));
       assert.ok(infoDiag, `expected info diagnostic, got ${JSON.stringify(skipReport.diagnostics)}`);
       assert.equal(infoDiag.kind, 'info');
+      assert.equal(infoDiag.severity, 'info');
       assert.equal(infoDiag.remediation, undefined);
+
+      const clampPath = join(tmp, 'pipe-clamp.barocad');
+      writeFileSync(clampPath, 'pipe jb_conduit_1 path=[[0,0,0],[12,0,0],[12,12,0]] r=1.5 bend_r=15\n', 'utf8');
+      const clampOut = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, clampPath, '--out', join(tmp, 'out-clamp'), '--views', 'iso', '--size', '128x96', '--backend', 'cpu', '--skip-clearance', '--json'],
+        { encoding: 'utf8' },
+      );
+      const clampReport = JSON.parse(clampOut.trim());
+      assert.equal(clampReport.ok, true);
+      assert.equal(clampReport.diagnostics?.filter((d) => d.kind === 'syntax_error').length, 0);
+      const clampDiag = clampReport.diagnostics?.find((d) => d.kind === 'geometry_clamped');
+      assert.ok(clampDiag, `expected geometry_clamped diagnostic, got ${JSON.stringify(clampReport.diagnostics)}`);
+      assert.equal(clampDiag.severity, 'warning');
+      assert.equal(clampDiag.remediation?.action, 'adjust_value');
+      assert.equal(clampDiag.remediation?.parameter, 'bend_r');
+
+      const overlapPath = join(tmp, 'overlap.barocad');
+      writeFileSync(overlapPath, 'box a size=[10,10,10]\nbox b size=[10,10,10] at=[5,0,0]\n', 'utf8');
+      const overlapOut = execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, overlapPath, '--out', join(tmp, 'out-overlap'), '--views', 'iso', '--size', '128x96', '--backend', 'cpu', '--json'],
+        { encoding: 'utf8' },
+      );
+      const overlapReport = JSON.parse(overlapOut.trim());
+      assert.equal(overlapReport.ok, true);
+      assert.equal(overlapReport.diagnostics?.filter((d) => d.kind === 'syntax_error').length, 0);
+      const overlapDiag = overlapReport.diagnostics?.find((d) => d.kind === 'interference_detected');
+      assert.ok(overlapDiag, `expected interference_detected diagnostic, got ${JSON.stringify(overlapReport.diagnostics)}`);
+      assert.equal(overlapDiag.severity, 'warning');
+      assert.equal(overlapDiag.remediation?.action, 'adjust_value');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

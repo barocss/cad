@@ -39,11 +39,13 @@ export type {
 
 export {
   classifyBarocadError,
+  classifyBarocadWarning,
   levenshteinDistance,
   rankClosestIdentifiers,
   suggestClosestIdentifier,
   type BarocadDiagnostic,
   type BarocadDiagnosticKind,
+  type BarocadDiagnosticSeverity,
   type BarocadErrorContext,
   type BarocadRemediation,
   type BarocadRemediationAction,

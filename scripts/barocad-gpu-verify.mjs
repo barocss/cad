@@ -98,7 +98,7 @@ async function loadCoreModules() {
       await build({
         stdin: {
           contents: [
-            `export { classifyBarocadError, compileBarocad, verifyBarocadScript, analyzeBarocadAssemblyClearance } from '@barocss/barocad';`,
+            `export { classifyBarocadError, classifyBarocadWarning, compileBarocad, verifyBarocadScript, analyzeBarocadAssemblyClearance } from '@barocss/barocad';`,
             `export { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';`,
             `export { computeKnollingLayout, computeAssemblySequence, evaluateAssemblyPoseAt, evaluateAssemblyCameraAt } from '@barocss/cad-model/assembly';`,
             `export { renderViews, renderPictureView } from '@barocss/cad-agent/views';`,
@@ -768,10 +768,15 @@ export async function verifyAndRenderBarocad(options) {
     diagnostics.push(d);
   };
   for (const d of (verify.diagnostics ?? [])) pushDiag(d);
-  for (const d of (compiled.warningDiagnostics ?? [])) pushDiag(d);
   if (typeof core.classifyBarocadError === 'function') {
-    for (const msg of [...errors, ...warnings]) {
+    for (const msg of errors) {
       if (!diagSeen.has(msg)) pushDiag(core.classifyBarocadError(msg, { source }));
+    }
+  }
+  for (const d of (compiled.warningDiagnostics ?? [])) pushDiag(d);
+  if (typeof core.classifyBarocadWarning === 'function') {
+    for (const msg of warnings) {
+      if (!diagSeen.has(msg)) pushDiag(core.classifyBarocadWarning(msg, { source }));
     }
   }
   const report = {
