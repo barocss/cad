@@ -1,13 +1,13 @@
 import type { ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import { solveFlexPipeCenterline, splitCubicBezierMid, type FlexPipeCubicBezier } from '../flexPipeSolver.js';
 import type { BarocadFlexPipeSpec } from '../types.js';
+import { resolveFlexDirRefOrVec3, resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
   assertAllowedKvKeys,
   composeAffine,
   evalLengthExpr,
   normalize3,
   parseKvArgs,
-  parseScalarVec3,
   parseVec3,
   rodriguesRotate3,
 } from './parseHelpers.js';
@@ -22,8 +22,9 @@ function parseFlexAnchor(
   raw: string | undefined,
   env: Readonly<Record<string, number>>,
   label: string,
+  scope?: GeometryScopeSpec,
 ): { part?: string; pt: [number, number, number] } {
-  if (!raw) throw new Error(`${label} requires [x,y,z] or partName[x,y,z]`);
+  if (!raw) throw new Error(`${label} requires [x,y,z], partName[x,y,z], or anchor reference`);
   const trimmed = raw.trim();
   const boundMatch = trimmed.match(/^([A-Za-z_][A-Za-z0-9_.]*)\s*(\[[\s\S]*\])$/);
   if (boundMatch) {
@@ -31,7 +32,7 @@ function parseFlexAnchor(
     const pt = parseVec3(vecRaw, env, [0, 0, 0], 'length', label);
     return { part, pt };
   }
-  const pt = parseVec3(trimmed, env, [0, 0, 0], 'length', label);
+  const pt = resolvePointRefOrVec3(trimmed, env, [0, 0, 0], 'length', label, scope);
   return { pt };
 }
 
@@ -103,13 +104,13 @@ export function tryEmitFlexPipeStatement(
     }
   }
 
-  const fromAnchor = parseFlexAnchor(kv.from, env, 'flex_pipe from');
-  const toAnchor = parseFlexAnchor(kv.to, env, 'flex_pipe to');
+  const fromAnchor = parseFlexAnchor(kv.from, env, 'flex_pipe from', scope);
+  const toAnchor = parseFlexAnchor(kv.to, env, 'flex_pipe to', scope);
   const dirFrom = kv.dir_from !== undefined
-    ? parseScalarVec3(kv.dir_from, env, [0, 0, 1], 'flex_pipe dir_from')
+    ? resolveFlexDirRefOrVec3(kv.dir_from, env, [0, 0, 1], 'flex_pipe dir_from', scope)
     : undefined;
   const dirTo = kv.dir_to !== undefined
-    ? parseScalarVec3(kv.dir_to, env, [0, 0, -1], 'flex_pipe dir_to')
+    ? resolveFlexDirRefOrVec3(kv.dir_to, env, [0, 0, -1], 'flex_pipe dir_to', scope)
     : undefined;
   const lenRaw = kv.length ?? kv.len ?? kv.l;
   const length = lenRaw !== undefined ? evalLengthExpr(lenRaw, env, 'flex_pipe length') : undefined;

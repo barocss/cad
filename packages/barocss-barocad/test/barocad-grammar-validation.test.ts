@@ -2386,4 +2386,39 @@ test('BAROCAD_SYSTEM_PROMPT documents all Wave 6D/6E and Wave 7A–7D statements
     BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145,
     `BAROCAD_SYSTEM_PROMPT exceeded 145 lines (got ${BAROCAD_SYSTEM_PROMPT.split('\n').length})`,
   );
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('anchor <name> at=[x,y,z] [dir=[dx,dy,dz]]'), true);
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('anchor_dir(a)'), true);
+});
+
+test('Phase 2-A anchor validation refuses unknown, duplicate, non-finite, zero-dir, and missing-dir refs', () => {
+  const cases: readonly [string, RegExp][] = [
+    ['box b size=[10,10,10] at=br.missing', /Unknown anchor "br\.missing"/],
+    ['strut s from=missing_pt to=[10,0,0] r=2', /Unknown anchor "missing_pt"/],
+    ['anchor a at=[0,0,0]\nanchor a at=[1,0,0]\nbox b size=[10,10,10]', /Duplicate anchor "a"/],
+    ['part p:\n  anchor a at=[0,0,0]\n  anchor a at=[1,0,0]\n  box b size=[10,10,10]', /Duplicate anchor "a"/],
+    ['part p:\n  box b size=[10,10,10]\nsubassembly s:\n  place p\n  anchor a at=[0,0,0]\n  anchor a at=[1,0,0]', /Duplicate anchor "a"/],
+    ['anchor a at=[NaN, 0, 0]\nbox b size=[10,10,10]', /Unknown parameter "NaN"|finite/i],
+    ['anchor a at=[pow(10, 400), 0, 0]\nbox b size=[10,10,10]', /Domain error|finite/i],
+    ['anchor a at=[0/0, 0, 0]\nbox b size=[10,10,10]', /Division by zero|finite/i],
+    ['anchor a at=[1/0, 0, 0]\nbox b size=[10,10,10]', /Division by zero|finite/i],
+    ['anchor a at=[-1/0, 0, 0]\nbox b size=[10,10,10]', /Division by zero|finite/i],
+    ['anchor a at=[0, 0, 0] dir=[0, 0, 0]\nbox b size=[10,10,10]', /non-zero/i],
+    ['anchor a at=[0, 0, 0] dir=[NaN, 0, 1]\nbox b size=[10,10,10]', /Unknown parameter "NaN"|finite/i],
+    ['anchor a at=[0, 0, 0] dir=[pow(10, 400), 0, 1]\nbox b size=[10,10,10]', /Domain error|finite/i],
+    ['anchor a at=[0, 0, 0] dir=[0/0, 0, 1]\nbox b size=[10,10,10]', /Division by zero|finite/i],
+    ['anchor a\nbox b size=[10,10,10]', /requires at=/],
+    ['anchor a at=[0,0,0] bogus=1\nbox b size=[10,10,10]', /Unknown option "bogus" on anchor/],
+    ['anchor 1bad at=[0,0,0]\nbox b size=[10,10,10]', /Invalid identifier "1bad" in anchor/],
+    ['anchor a at=[0,0,0]\nanchor b at=[100,0,0]\nflex_pipe fp from=a to=b r=3 dir_from=anchor_dir(a)', /no dir= vector defined/],
+    ['anchor a at=[0,0,0]\nanchor b at=[100,0,0]\nflex_pipe fp from=a to=b r=3 dir_to=b', /no dir= vector defined/],
+    ['anchor a at=[0,0,0] dir=[1,0,0]\nflex_pipe fp from=a to=[100,0,0] r=3 dir_from=anchor_dir(ghost.pt)', /Unknown anchor "ghost\.pt"/],
+    ['anchor a at=[0,0,0]\npipe p path=[a, [10, 0]] r=2', /all be 2D.*or all 3D/],
+  ];
+  for (const [src, pattern] of cases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected failure for:\n${src}`);
+    if (!res.ok) {
+      assert.match(res.errors.join('\n'), pattern, `unexpected error for:\n${src}`);
+    }
+  }
 });

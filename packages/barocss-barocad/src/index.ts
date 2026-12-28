@@ -1,4 +1,5 @@
 export type {
+  BarocadAnchorSpec,
   BarocadBodyAppearanceSpec,
   BarocadCheck,
   BarocadCheckResult,

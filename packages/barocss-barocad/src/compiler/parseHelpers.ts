@@ -51,7 +51,7 @@ const STRICT_IDENT_KEYWORDS = new Set([
   'sheet_lofted_flange', 'sheet_path_flange', 'frame_clamp', 'frame_lug', 'frame_splice',
   'emboss', 'engrave', 'mirror', 'pattern', 'transform', 'move',
   'union', 'subtract', 'intersect',
-  'part', 'subassembly', 'place',
+  'part', 'subassembly', 'place', 'anchor',
 ]);
 
 const DASH_IDENT_KEYWORDS = new Set(['material', 'study', 'mate']);

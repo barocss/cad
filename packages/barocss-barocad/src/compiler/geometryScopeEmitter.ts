@@ -5,7 +5,8 @@ import {
   evaluateBarocadExprDetailed,
   getOrAttachEnvSymbols,
 } from '../expr.js';
-import type { BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
+import type { BarocadAnchorSpec, BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
+import { resolvePointRefOrVec3, tryEmitAnchorStatement } from './anchorHelpers.js';
 import { containsAssemblyQuery, type DeferredAssemblyCheckSpec } from '../assemblyClearance.js';
 import { emitScopedBodyWithMirror } from './placeTransforms.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
@@ -31,7 +32,7 @@ import {
   parseLoftGuidesOption,
   parseSweepSectionLaw,
 } from './sculptingHelpers.js';
-import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
+import { splitTopLevelComparison, tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
   buildSketchPlane,
@@ -79,58 +80,6 @@ import type {
 
 export const MAX_TOTAL_DOC_NODES = 16384;
 
-/**
- * Splits a `check <lhs> <op> <rhs>` body at the unique top-level relational operator
- * (depth 0 across `(...)` and `[...]`) so parenthesized comparisons/ternaries like
- * `check (10mm < 30deg) == 1` and `check (10mm < 20mm ? 10mm : 20mm) <= 30deg` split cleanly,
- * while rejecting chained or compound expressions like `check 10mm < 20mm < 30mm`,
- * `check 10mm < 20mm && 30deg < 40deg`, and `check 10mm < 20mm ? 1 : 0`.
- */
-function splitTopLevelComparison(raw: string): readonly [string, string, string] | null {
-  let paren = 0;
-  let bracket = 0;
-  const ops: { idx: number; op: string; len: number }[] = [];
-  let hasCompoundOrTernary = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '(') paren++;
-    else if (ch === ')' && paren > 0) paren--;
-    else if (ch === '[') bracket++;
-    else if (ch === ']' && bracket > 0) bracket--;
-    else if (paren === 0 && bracket === 0) {
-      const two = raw.slice(i, i + 2);
-      if (two === '<=' || two === '>=' || two === '==' || two === '!=') {
-        ops.push({ idx: i, op: two, len: 2 });
-        i++;
-      } else if (two === '&&' || two === '||') {
-        hasCompoundOrTernary = true;
-        i++;
-      } else if (ch === '<' || ch === '>') {
-        ops.push({ idx: i, op: ch, len: 1 });
-      } else if (ch === '?' || ch === ':' || ch === '=') {
-        hasCompoundOrTernary = true;
-      }
-    }
-  }
-  if (ops.length > 1 || (ops.length > 0 && hasCompoundOrTernary)) {
-    throw new Error(
-      `Chained or compound comparison in check "${raw}" is not supported; parenthesize sub-expressions into a single <lhs> <op> <rhs>`,
-    );
-  }
-  if (ops.length === 0) {
-    if (hasCompoundOrTernary) {
-      throw new Error(
-        `Chained or compound comparison in check "${raw}" is not supported; parenthesize sub-expressions into a single <lhs> <op> <rhs>`,
-      );
-    }
-    return null;
-  }
-  const { idx, op, len } = ops[0];
-  const lhs = raw.slice(0, idx).trim();
-  const rhs = raw.slice(idx + len).trim();
-  return lhs && rhs ? [lhs, op, rhs] : null;
-}
-
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
   'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive', 'finish', 'finish_scale', 'finish_strength',
 ]);
@@ -174,6 +123,7 @@ export interface GeometryEmitterState {
   readonly ringRowsMap: Map<string, BarocadRingRow>;
   readonly connectorRowsMap: Map<string, BarocadConnectorRow>;
   readonly flexPipesList: BarocadFlexPipeSpec[];
+  readonly anchorsMap?: Map<string, BarocadAnchorSpec>;
   readonly errors: string[];
   readonly sliceCtx: SliceEvaluatorContext;
 }
@@ -232,6 +182,12 @@ export function emitGeometryLines(
   const planes = new Map<string, PlaneRecord>();
   const failedSketches = new Set<string>();
   const localBodies = new Map<string, BodyRecord>();
+  const localAnchors = new Map<string, BarocadAnchorSpec>();
+  const anchorScope: GeometryScopeSpec = {
+    ...scope,
+    anchors: state.anchorsMap,
+    localAnchors,
+  };
   let activeSketch: {
     id: string;
     planeName: 'xy' | 'xz' | 'yz';
@@ -416,6 +372,9 @@ export function emitGeometryLines(
       ) {
         continue;
       }
+      if (tryEmitAnchorStatement(text, env, localAnchors, state.anchorsMap, anchorScope)) {
+        continue;
+      }
 
       const matMatch = text.match(/^material\s+([A-Za-z_][A-Za-z0-9_-]*)\b(.*)$/i);
       if (matMatch) {
@@ -588,7 +547,7 @@ export function emitGeometryLines(
         const finalIdx = sliceCtx.applyTransforms(
           extIdx,
           parseAngleVec3(kv.rot, env, [0, 0, 0], 'extrude rot'),
-          parseVec3(kv.at, env, [0, 0, 0], 'length', 'extrude at'),
+          resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'extrude at', anchorScope),
         );
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
@@ -619,7 +578,7 @@ export function emitGeometryLines(
         const finalIdx = sliceCtx.applyTransforms(
           revIdx,
           parseAngleVec3(kv.rot, env, [0, 0, 0], 'revolve rot'),
-          parseVec3(kv.at, env, [0, 0, 0], 'length', 'revolve at'),
+          resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'revolve at', anchorScope),
         );
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
@@ -781,7 +740,7 @@ export function emitGeometryLines(
           orientedIdx = sliceCtx.applyTransforms(orientedIdx, baseRot, [0, 0, 0]);
         }
         const loftRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'loft rot');
-        const loftAt = parseVec3(kv.at, env, [0, 0, 0], 'length', 'loft at');
+        const loftAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'loft at', anchorScope);
         const finalIdx = sliceCtx.applyTransforms(orientedIdx, loftRot, loftAt);
         const look = sliceCtx.resolveAppearance(kv, scope);
         const loftMeta: LoftShellMeta | undefined = allAnalytic && !hasGuide
@@ -870,17 +829,17 @@ export function emitGeometryLines(
         const finalIdx = sliceCtx.applyTransforms(
           sweepIdx,
           parseAngleVec3(kv.rot, env, [0, 0, 0], 'sweep rot'),
-          parseVec3(kv.at, env, [0, 0, 0], 'length', 'sweep at'),
+          resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'sweep at', anchorScope),
         );
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
         continue;
       }
 
-      if (tryEmitFlexPipeStatement(text, env, scope, sliceCtx, localBodies, state.flexPipesList)) {
+      if (tryEmitFlexPipeStatement(text, env, anchorScope, sliceCtx, localBodies, state.flexPipesList)) {
         continue;
       }
-      if (tryEmitPrimitiveOrPipeDomeStrut(text, env, scope, sliceCtx, localBodies)) {
+      if (tryEmitPrimitiveOrPipeDomeStrut(text, env, anchorScope, sliceCtx, localBodies)) {
         continue;
       }
       if (
@@ -902,7 +861,7 @@ export function emitGeometryLines(
       if (tryEmitDriveOrSpringStatement(text, env, scope, sliceCtx, localBodies, state.driveRowsMap)) {
         continue;
       }
-      if (tryEmitLinkageOrSealStatement(text, env, scope, sliceCtx, localBodies, state.oringRowsMap)) {
+      if (tryEmitLinkageOrSealStatement(text, env, anchorScope, sliceCtx, localBodies, state.oringRowsMap)) {
         continue;
       }
       if (tryEmitWave7bMechanicalStatement(text, env, scope, sliceCtx, localBodies, state.ringRowsMap)) {
@@ -935,7 +894,7 @@ export function emitGeometryLines(
       if (tryEmitWave7dStatement(text, env, sliceCtx, localBodies, sketches, planes)) {
         continue;
       }
-      if (tryEmitFrameStatement(text, env, scope, sliceCtx, localBodies)) {
+      if (tryEmitFrameStatement(text, env, anchorScope, sliceCtx, localBodies)) {
         continue;
       }
       if (tryEmitBodyModifierStatement(lineNo, text, env, scope, sliceCtx, localBodies)) {

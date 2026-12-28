@@ -1,4 +1,5 @@
-import type { BarocadInstanceSpec, BarocadMaterialDef } from '../types.js';
+import type { BarocadAnchorSpec, BarocadInstanceSpec, BarocadMaterialDef } from '../types.js';
+import { parseAnchorLine, transformAnchor } from './anchorHelpers.js';
 import {
   assertAllowedKvKeys,
   collectPlacedPartNames,
@@ -276,7 +277,11 @@ export function partitionBarocadSourceLines(
           currentSubassembly.mates.push({ lineNo, indent, text });
           continue;
         }
-        errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside subassembly "${currentSubassembly.name}" (expected place, repeat, or mate)`);
+        if (/^anchor\b/i.test(text)) {
+          currentSubassembly.anchors.push({ lineNo, indent, text });
+          continue;
+        }
+        errors.push(`Line ${lineNo}: Unrecognized statement "${text}" inside subassembly "${currentSubassembly.name}" (expected place, repeat, mate, or anchor)`);
         continue;
       }
       currentSubassembly = null;
@@ -352,6 +357,7 @@ export function partitionBarocadSourceLines(
           rotRaw: kv.rot,
           entries: [],
           mates: [],
+          anchors: [],
         };
         subassemblyTemplates.set(name, currentSubassembly);
         subassemblyOrder.push(currentSubassembly);
@@ -480,6 +486,19 @@ interface RawRepeatSeed {
   readonly indices: readonly number[];
 }
 
+export interface AssemblyInstantiateHooks {
+  readonly anchorsOut?: Map<string, BarocadAnchorSpec>;
+  readonly ignoreMissingMaterials?: boolean;
+  readonly validateSubassemblyAnchors?: boolean;
+  readonly onPartPose?: (
+    partName: string,
+    instancePrefix: string,
+    rot: readonly [number, number, number],
+    at: readonly [number, number, number],
+    mirror?: MirrorPlane,
+  ) => void;
+}
+
 export function instantiateAssemblyAndRepeats(
   partitioned: PartitionedBarocadSource,
   env: Readonly<Record<string, number>>,
@@ -489,6 +508,7 @@ export function instantiateAssemblyAndRepeats(
   emitScope: (lines: readonly SourceLine[], scope: GeometryScopeSpec) => void,
   instancesOut?: BarocadInstanceSpec[],
   maxTotalInstances: number = MAX_TOTAL_INSTANCES,
+  hooks?: AssemblyInstantiateHooks,
 ): void {
   const {
     partTemplates,
@@ -524,7 +544,10 @@ export function instantiateAssemblyAndRepeats(
   ): { color?: string; material?: BarocadMaterialDef } => {
     if (spec.materialName) {
       const mat = materialsMap.get(spec.materialName);
-      if (!mat) throw new Error(`Unknown material "${spec.materialName}" on ${label}`);
+      if (!mat) {
+        if (hooks?.ignoreMissingMaterials) return { color: spec.color };
+        throw new Error(`Unknown material "${spec.materialName}" on ${label}`);
+      }
       return { color: spec.color ?? mat.base, material: mat };
     }
     return { color: spec.color };
@@ -742,6 +765,7 @@ export function instantiateAssemblyAndRepeats(
           bodyIds: [],
         });
       }
+      hooks?.onPartPose?.(targetName, instancePrefix, composed.rot, composed.at, composed.mirror);
       emitScope(partTpl.bodyLines, {
         prefix: instancePrefix,
         isPartScope: true,
@@ -772,6 +796,23 @@ export function instantiateAssemblyAndRepeats(
       const subLook = resolveTemplateMaterial(subTpl, `subassembly "${subTpl.name}"`);
       const inheritedLook = mergeAppearance(overrideLook, subLook);
       partsList.push(instancePrefix);
+      if (subTpl.anchors.length > 0 && hooks?.anchorsOut) {
+        const localSubAnchors = new Map<string, BarocadAnchorSpec>();
+        for (const al of subTpl.anchors) {
+          try {
+            const { name, def } = parseAnchorLine(al.text, env, localSubAnchors);
+            localSubAnchors.set(name, def);
+            hooks.anchorsOut.set(
+              `${instancePrefix}.${name}`,
+              transformAnchor(def, composedSub.rot, composedSub.at, composedSub.mirror),
+            );
+          } catch (err) {
+            if (hooks.validateSubassemblyAnchors) {
+              pushUniqueError(`Line ${al.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }
+        }
+      }
       if (isPlaced && instancesOut) {
         instancesOut.push({
           templateName: targetName,

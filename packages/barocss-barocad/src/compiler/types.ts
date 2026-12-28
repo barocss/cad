@@ -1,6 +1,7 @@
 import type { DocPlane, ModelNode, StudioDoc, SweepCurvePath } from '@barocss/cad-model/doc';
 import type { evaluateDoc } from '@barocss/cad-model/engine';
 import type {
+  BarocadAnchorSpec,
   BarocadFaceDirection,
   BarocadMateKind,
   BarocadMaterialDef,
@@ -359,6 +360,7 @@ export interface SubassemblyTemplate {
   readonly rotRaw?: string;
   readonly entries: PlacementEntry[];
   readonly mates: SourceLine[];
+  readonly anchors: SourceLine[];
 }
 
 export interface ScopedMateLine {
@@ -453,6 +455,8 @@ export interface GeometryScopeSpec {
   readonly instanceAt: [number, number, number];
   readonly instanceRot: [number, number, number];
   readonly instanceMirror?: 'xy' | 'xz' | 'yz';
+  readonly anchors?: ReadonlyMap<string, BarocadAnchorSpec>;
+  readonly localAnchors?: ReadonlyMap<string, BarocadAnchorSpec>;
 }
 
 export interface SliceEvaluatorContext {
