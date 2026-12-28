@@ -13505,3 +13505,44 @@ transform dial rot=[0, 30, 0] at=[100, 20, 10]
     assert.ok(tfRt.roundTripVolRelErr !== null && tfRt.roundTripVolRelErr <= 1e-6, `tf rtErr=${tfRt.roundTripVolRelErr}`);
   }
 });
+
+test('analyzeBarocadAssemblyClearance detects exact volume for overlapping disjoint multi-shell bodies and clears staggered gaps', () => {
+  const overlapSrc = `
+box a1 at=[0, 0, 2.5] size=[4, 10, 5]
+box a2 at=[20, 0, 2.5] size=[4, 10, 5]
+union a1 a2 as ticksA
+box b1 at=[1, 0, 2.5] size=[4, 10, 5]
+box b2 at=[21, 0, 2.5] size=[4, 10, 5]
+union b1 b2 as ticksB
+`;
+  const cOv = compileBarocad(overlapSrc);
+  assert.equal(cOv.ok, true, cOv.ok ? '' : cOv.errors.join('; '));
+  if (cOv.ok) {
+    const rep = analyzeBarocadAssemblyClearance(cOv);
+    assert.equal(rep.hasInterference, true);
+    assert.equal(rep.pairs.length, 1);
+    assert.equal(rep.pairs[0].status, 'interference');
+    assert.equal(rep.pairs[0].minClearanceMm, 0);
+    assert.ok(Math.abs(rep.pairs[0].interferenceVolumeMm3 - 300) < 1e-6, `got ${rep.pairs[0].interferenceVolumeMm3}`);
+    assert.ok(Math.abs(rep.totalInterferenceVolumeMm3 - 300) < 1e-6);
+  }
+
+  const staggerSrc = `
+box a1 at=[0, 0, 2.5] size=[4, 10, 5]
+box a2 at=[20, 0, 2.5] size=[4, 10, 5]
+union a1 a2 as ticksA
+box b1 at=[10, 0, 2.5] size=[4, 10, 5]
+box b2 at=[30, 0, 2.5] size=[4, 10, 5]
+union b1 b2 as ticksB
+`;
+  const cStag = compileBarocad(staggerSrc);
+  assert.equal(cStag.ok, true, cStag.ok ? '' : cStag.errors.join('; '));
+  if (cStag.ok) {
+    const rep = analyzeBarocadAssemblyClearance(cStag);
+    assert.equal(rep.hasInterference, false);
+    assert.equal(rep.pairs.length, 1);
+    assert.equal(rep.pairs[0].status, 'clear');
+    assert.ok(Math.abs(rep.pairs[0].minClearanceMm - 6) < 1e-6, `got ${rep.pairs[0].minClearanceMm}`);
+    assert.equal(rep.pairs[0].interferenceVolumeMm3, 0);
+  }
+});
