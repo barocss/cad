@@ -33,6 +33,8 @@ export type BarocadMaterialFinish =
   | 'cast_grain'
   | 'knurled'
   | 'leather_grain'
+  | 'bead_blasted'
+  | 'straight_knurl'
   | 'cast'
   | 'sand-cast'
   | 'machined'
@@ -51,6 +53,7 @@ export interface BarocadMaterialDef {
   readonly finish?: BarocadMaterialFinish;
   readonly finishScale?: number;
   readonly finishStrength?: number;
+  readonly finishAxis?: readonly [number, number, number];
 }
 
 /** Compatibility alias for `BarocadMaterialDef`. */
@@ -96,6 +99,7 @@ export interface BarocadBodyAppearanceSpec {
   readonly finish?: Exclude<BarocadMaterialFinish, 'none'>;
   readonly finishScale?: number;
   readonly finishStrength?: number;
+  readonly finishAxis?: readonly [number, number, number];
 }
 
 export interface BarocadRenderSpec {

@@ -73,7 +73,7 @@ export interface Material {
   shader?: ShaderMaterial | null;
   /** A surface finish (G15a): relief and roughness made per pixel from the mesh's own coordinates; none by default. */
   finish?: SurfaceFinish | null;
-  /** Convenience triplanar micro-surface preset ('none' | 'carbon_weave' | 'brushed_metal' | 'cast_grain' | 'knurled' | 'leather_grain'). */
+  /** Convenience triplanar micro-surface preset ('none' | 'carbon_weave' | 'brushed_metal' | 'cast_grain' | 'knurled' | 'leather_grain' | 'bead_blasted' | 'straight_knurl'). */
   surfaceFinish?: ProceduralSurfaceFinish | null;
   /** A clear lacquer over the surface (G15a, paint): 0 none – 1, its own roughness (default 0.08). */
   clearcoat?: number;
@@ -104,28 +104,34 @@ export interface SurfaceFinish {
 }
 export type SurfaceFinishKind =
   | 'cast' | 'sand-cast' | 'machined' | 'turned' | 'brushed' | 'knurled' | 'blasted'
-  | 'carbon_weave' | 'brushed_metal' | 'cast_grain' | 'leather_grain';
+  | 'carbon_weave' | 'brushed_metal' | 'cast_grain' | 'leather_grain' | 'bead_blasted' | 'straight_knurl';
 /** The finish kinds in the order the shader numbers them from 1. */
 export const SURFACE_FINISHES: readonly SurfaceFinishKind[] = [
   'cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted',
-  'carbon_weave', 'brushed_metal', 'cast_grain', 'leather_grain',
+  'carbon_weave', 'brushed_metal', 'cast_grain', 'leather_grain', 'bead_blasted', 'straight_knurl',
 ];
 /** Triplanar procedural micro-surface presets selectable directly via `Material.surfaceFinish`. */
-export const PROCEDURAL_SURFACE_FINISHES = ['none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain'] as const;
+export const PROCEDURAL_SURFACE_FINISHES = [
+  'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain', 'bead_blasted', 'straight_knurl',
+] as const;
 export type ProceduralSurfaceFinish = typeof PROCEDURAL_SURFACE_FINISHES[number];
 export const DEFAULT_PROCEDURAL_FINISH_SCALE: Readonly<Record<Exclude<ProceduralSurfaceFinish, 'none'>, number>> = {
   carbon_weave: 2.0,
   brushed_metal: 0.32,
   cast_grain: 0.9,
   knurled: 1.7,
-  leather_grain: 1.4,
+  leather_grain: 0.54,
+  bead_blasted: 0.22,
+  straight_knurl: 0.95,
 };
 export const DEFAULT_PROCEDURAL_FINISH_STRENGTH: Readonly<Record<Exclude<ProceduralSurfaceFinish, 'none'>, number>> = {
   carbon_weave: 0.85,
   brushed_metal: 0.72,
   cast_grain: 0.68,
   knurled: 0.85,
-  leather_grain: 0.75,
+  leather_grain: 0.52,
+  bead_blasted: 0.42,
+  straight_knurl: 0.78,
 };
 export interface ShaderMaterial extends SurfaceShader {
   /** Up to 16 numbers for materialParams. */

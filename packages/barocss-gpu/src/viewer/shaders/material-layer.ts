@@ -132,12 +132,12 @@ fn leatherPlane(uv: vec2f, fp: f32) -> vec2f {
   }
   let r1 = sqrt(max(d1, 0.0));
   let r2 = sqrt(max(d2, 0.0));
-  let crevice = smoothstep(0.0, 0.22, r2 - r1);
-  let dome = sqrt(clamp(1.0 - r1 * r1 * 2.1, 0.0, 1.0));
-  let micro = 1.0 + (vnoise(vec3f(uv * 5.2, 3.7)) - 0.5) * 0.14 * band(4.0, fp);
-  let h = clamp(dome * (0.28 + 0.72 * crevice) * micro, 0.0, 1.0);
+  let crevice = smoothstep(0.0, 0.28, r2 - r1);
+  let dome = sqrt(clamp(1.0 - r1 * r1 * 1.65, 0.0, 1.0));
+  let micro = 1.0 + (vnoise(vec3f(uv * 5.2, 3.7)) - 0.5) * 0.08 * band(4.0, fp);
+  let h = clamp(dome * (0.48 + 0.52 * crevice) * micro, 0.0, 1.0);
   let bf = band(1.0, fp);
-  return vec2f(mix(0.55, h, bf), mix(0.65, crevice, bf));
+  return vec2f(mix(0.58, h, bf), mix(0.72, crevice, bf));
 }
 /** Seamless triplanar pebbled leatherette grain (zero pole NaNs, zero UV seams). */
 fn triplanarLeather(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
@@ -149,6 +149,36 @@ fn triplanarLeather(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
   if (w.y > 1e-3) { acc += leatherPlane(q.xz, fp) * w.y; ws += w.y; }
   if (w.z > 1e-3) { acc += leatherPlane(q.xy, fp) * w.z; ws += w.z; }
   return acc / max(ws, 1e-6);
+}
+/** Ultra-fine isotropic bead-blasted anodized aluminum micro-surface (zero directional banding). */
+fn triplanarBeadBlasted(p: vec3f, s: f32, fp: f32) -> f32 {
+  let q = p / s;
+  let g1 = vnoise(q);
+  let g2 = vnoise(q * 2.13 + vec3f(7.3, 13.1, 4.7));
+  let g3 = vnoise(q * 4.37 + vec3f(2.9, 5.5, 19.3));
+  let b1 = band(0.9, fp);
+  let b2 = band(2.0, fp);
+  let b3 = band(3.8, fp);
+  return mix(0.5, g1, b1) * 0.45 + mix(0.5, g2, b2) * 0.35 + mix(0.5, g3, b3) * 0.20;
+}
+/** Origin-independent seam-free straight axial flutes/ribs around finish axis \`a\` (zero pole NaNs).
+ *  Returns (height 0..1, analytic d(height)/d(theta) slope, sideMask 0..1). */
+fn straightKnurlEval(nl: vec3f, a: vec3f, s: f32) -> vec3f {
+  let u = crossAxis(a);
+  let v = cross(a, u);
+  let nu = dot(nl, u);
+  let nv = dot(nl, v);
+  let nRad = length(vec2f(nu, nv));
+  let sideMask = 1.0 - smoothstep(0.55, 0.85, abs(dot(nl, a)));
+  if (nRad < 1e-4 || sideMask <= 1e-4) { return vec3f(0.5, 0.0, 0.0); }
+  let theta = atan2(nv, nu);
+  // Exact integer rib count prevents any seam jump at theta = ±PI.
+  let ribCount = floor(clamp(72.0 / max(s, 0.15), 16.0, 240.0) + 0.5);
+  let ang = ribCount * theta;
+  let wave = 0.5 + 0.5 * cos(ang);
+  let h = pow(clamp(wave, 0.0, 1.0), 0.78);
+  let slope = -sin(ang) * 0.55;
+  return vec3f(h, slope, sideMask);
 }
 /** The finish's relief at a point of the mesh's frame (nl its normal there), in units of its scale (0–1 about); fp the
  *  pixel's footprint in the same units. */
@@ -173,6 +203,8 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     case 9u: { return triplanarBrushed(p, nl, s, fp); }
     case 10u: { return triplanarCastGrain(p, nl, s, fp); }
     case 11u: { return triplanarLeather(p, nl, s, fp).x; }
+    case 12u: { return triplanarBeadBlasted(p, s, fp); }
+    case 13u: { return straightKnurlEval(nl, a, s).x; }
     default: { return 0.0; }
   }
 }
@@ -189,7 +221,9 @@ fn finishLook(kind: u32) -> vec3f {
     case 8u: { return vec3f(0.52, 0.04, 0.65); }
     case 9u: { return vec3f(0.62, 0.06, 0.72); }
     case 10u: { return vec3f(0.88, 0.14, 0.0); }
-    case 11u: { return vec3f(0.95, 0.08, 0.0); }
+    case 11u: { return vec3f(0.46, 0.10, 0.0); }
+    case 12u: { return vec3f(0.09, 0.08, 0.0); }
+    case 13u: { return vec3f(0.92, 0.06, 0.45); }
     default: { return vec3f(0.0); }
   }
 }
@@ -210,6 +244,24 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   let fade = band(1.0, fp);
   let r = meshAxes();
   let nl = normalize(transpose(r) * n);
+  if (kind == 13u) {
+    let kn = straightKnurlEval(nl, a, s);
+    let eff = fade * k * kn.z;
+    if (kn.z > 1e-4 && fade > 0.0) {
+      let rawT = cross(a, nl);
+      let tLen2 = dot(rawT, rawT);
+      if (tLen2 > 1e-10) {
+        let tangent = rawT * inverseSqrt(tLen2);
+        layer.n = normalize(r * normalize(nl - look.x * eff * kn.y * tangent));
+        if (dot(layer.n, n) < 0.05) { layer.n = n; }
+      }
+      let axT = r * (a - dot(a, nl) * nl);
+      if (dot(axT, axT) > 1e-12) { layer.along = normalize(axT); layer.aniso = look.z * eff; }
+    }
+    layer.albedoScale = mix(1.0, mix(0.76, 1.12, kn.x), eff);
+    layer.rough = clamp(rough0 + mix(0.14, -0.04, kn.x) * k * kn.z + (1.0 - fade) * 0.05 * k * kn.z, 0.04, 1.0);
+    return layer;
+  }
   let h0 = relief(kind, local, nl, a, o, s, fp);
   if (fade > 0.0) {
     let e = select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u);
@@ -241,8 +293,11 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.rough = clamp(rough0 + (0.10 + (0.5 - h0) * 0.12) * k + (1.0 - fade) * 0.07 * k, 0.04, 1.0);
   } else if (kind == 11u) {
     let leath = triplanarLeather(local, nl, s, fp);
-    layer.albedoScale = mix(1.0, mix(0.86, 1.06, clamp(leath.x * 0.55 + leath.y * 0.45, 0.0, 1.0)), fade * k);
-    layer.rough = clamp(rough0 + mix(0.16, -0.06, leath.x) * k + (1.0 - fade) * 0.08 * k, 0.04, 1.0);
+    layer.albedoScale = mix(1.0, mix(0.93, 1.03, clamp(leath.x * 0.6 + leath.y * 0.4, 0.0, 1.0)), fade * k);
+    layer.rough = clamp(rough0 + mix(0.12, -0.02, leath.x) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
+  } else if (kind == 12u) {
+    layer.albedoScale = mix(1.0, mix(0.985, 1.015, h0), fade * k);
+    layer.rough = clamp(rough0 + (0.04 + (0.5 - h0) * 0.05) * k + (1.0 - fade) * 0.04 * k, 0.04, 1.0);
   } else if (kind == 6u) {
     layer.albedoScale = mix(1.0, mix(0.78, 1.10, h0), fade * k);
     layer.rough = clamp(rough0 + (0.04 + (1.0 - h0) * 0.14) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);

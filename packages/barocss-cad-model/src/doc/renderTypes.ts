@@ -3,7 +3,7 @@ import type { Vec3 } from './refTypes';
 
 // --- Render settings ---
 export type Hex = `#${string}`;
-export const FINISH_KINDS = ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted', 'carbon_weave', 'brushed_metal', 'cast_grain', 'leather_grain'] as const;
+export const FINISH_KINDS = ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted', 'carbon_weave', 'brushed_metal', 'cast_grain', 'leather_grain', 'bead_blasted', 'straight_knurl'] as const;
 export type FinishKind = typeof FINISH_KINDS[number];
 export interface AppearanceFinish { kind: FinishKind; scale: number; strength: number; axis?: [number, number, number] }
 

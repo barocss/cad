@@ -397,11 +397,12 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     const clearcoat = app?.clearcoat ?? 0;
     const finish = docApp?.finish ?? (
       app?.finish && app.finish !== 'none'
-        ? (app.finishScale !== undefined || app.finishStrength !== undefined
+        ? (app.finishScale !== undefined || app.finishStrength !== undefined || app.finishAxis !== undefined
             ? {
                 kind: app.finish,
                 ...(app.finishScale !== undefined ? { scale: app.finishScale } : {}),
                 ...(app.finishStrength !== undefined ? { strength: app.finishStrength } : {}),
+                ...(app.finishAxis !== undefined ? { axis: [...app.finishAxis] } : {}),
               }
             : app.finish)
         : null
