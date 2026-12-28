@@ -55,6 +55,7 @@ import {
   numDim,
   rotateVec3,
   transformSuffix,
+  tryFoldMirroredMultiBody,
 } from './decompiler/transformFolding.js';
 
 const EDGE_FILTER_CANDIDATES: readonly BarocadEdgeFilter[] = [
@@ -717,8 +718,11 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'mirror') {
-      const parentId = resolveSplitAwareRefId(nodes, bodyIdOfNode, node.parent);
+      const originIdx = tf.mirroredCloneOrigin.get(node.parent.node);
+      const refForLookup = originIdx !== undefined ? { node: originIdx, side: node.parent.side } : node.parent;
+      const parentId = resolveSplitAwareRefId(nodes, bodyIdOfNode, refForLookup);
       if (!parentId) continue;
+      if (tryFoldMirroredMultiBody(doc, i, node, parentId, tf, lines)) continue;
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
@@ -939,8 +943,9 @@ export function decompileStudioDocToBarocad(
     }
   }
 
-  // Flush any deferred frame transforms whose children did not emit inside the main loop.
+  // Flush any deferred frame and mirrored-pattern transforms whose children did not emit inside the main loop.
   flushDeferredFrameTransforms(frameState, lines);
+  tf.flushDeferredPatternTransforms(lines);
 
   // 4b. Face-level colors / materials (Wave 6E)
   emitDecompiledFacePaints(doc, bodyIdOfNode, lines, options?._forcedFaceMaterialsByKey);

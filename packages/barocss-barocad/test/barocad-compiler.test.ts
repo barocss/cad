@@ -11743,3 +11743,186 @@ test('#5726 & #5732: hollow pipe corner_r collapses collinear waypoints identica
     }
   }
 });
+
+test('#5733 and #5721: separate pattern mirror preserves all bodies/appearances and subassembly rib/flex_pipe from=[x,y,z] decompiles cleanly', () => {
+  // #5733: pattern ... separate=true + mirror (keep=true default)
+  const patMirrorSrc = [
+    'material bare_steel base="#cbd5e1" metalness=0.92 roughness=0.20',
+    'part hull_body:',
+    '  box h size=[200, 100, 20] at=[0, 0, 10]',
+    '  cylinder ab_seed r=3 h=6 axis=y at=[-60, 52, 10] material=bare_steel',
+    '  pattern armor_bolts_l from ab_seed linear count=4 step=[40, 0, 0] separate=true material=bare_steel',
+    '  mirror armor_bolts_r from armor_bolts_l across xz material=bare_steel',
+    'place hull_body as hull at=[0, 0, 0]',
+  ].join('\n');
+  const pmVer = verifyBarocadScript(patMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pmVer.ok, true, pmVer.errors.join('; '));
+  assert.equal(pmVer.bodyCount, 9);
+  const wantPmVol = 200 * 100 * 20 + 8 * Math.PI * 9 * 6;
+  assert.ok(Math.abs(pmVer.totalVolumeMm3 - wantPmVol) <= 1e-2, `pm vol ${pmVer.totalVolumeMm3} vs ${wantPmVol}`);
+  assert.ok((pmVer.roundTripVolRelErr ?? 1) <= 1e-6);
+  const pmC1 = compileBarocad(patMirrorSrc);
+  assert.equal(pmC1.ok, true, pmC1.ok ? '' : pmC1.errors.join('; '));
+  if (pmC1.ok) {
+    const apps1 = Object.keys(pmC1.doc.render?.appearances ?? {}).length;
+    assert.equal(apps1, 8, `expected 8 bare_steel bolt appearances, got ${apps1}`);
+    const pmDsl = decompileStudioDocToBarocad(pmC1.doc);
+    assert.doesNotMatch(pmDsl, /keep=false/);
+    const pmC2 = compileBarocad(pmDsl);
+    assert.equal(pmC2.ok, true, pmC2.ok ? '' : `${pmC2.errors.join('; ')}\n---\n${pmDsl}`);
+    if (pmC2.ok) {
+      assert.equal(Object.keys(pmC2.doc.bodies ?? {}).length, 9);
+      assert.equal(Object.keys(pmC2.doc.render?.appearances ?? {}).length, apps1);
+    }
+  }
+
+  // #5733 variant: keep=false drops originals and preserves 5 bodies + 4 appearances
+  const patMirrorNoKeepSrc = patMirrorSrc.replace(
+    'mirror armor_bolts_r from armor_bolts_l across xz material=bare_steel',
+    'mirror armor_bolts_r from armor_bolts_l across xz keep=false material=bare_steel',
+  );
+  const pmnkVer = verifyBarocadScript(patMirrorNoKeepSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pmnkVer.ok, true, pmnkVer.errors.join('; '));
+  assert.equal(pmnkVer.bodyCount, 5);
+  assert.ok((pmnkVer.roundTripVolRelErr ?? 1) <= 1e-6);
+  const pmnkC1 = compileBarocad(patMirrorNoKeepSrc);
+  assert.equal(pmnkC1.ok, true);
+  if (pmnkC1.ok) {
+    assert.equal(Object.keys(pmnkC1.doc.render?.appearances ?? {}).length, 4);
+    const pmnkDsl = decompileStudioDocToBarocad(pmnkC1.doc);
+    assert.match(pmnkDsl, /keep=false/);
+  }
+
+  // #5721: rib with from=[x,y,z] inside subassembly
+  const ribSubSrc = [
+    'part bp:',
+    '  box plate size=[200, 200, 12] at=[0, 0, 6]',
+    '  rib plate from=[-95, 0, 12] to=[95, 0, 12] t=6 h=18 face=top as floor_rib_x',
+    'subassembly base_pedestal:',
+    '  place bp as ped_body',
+    'place base_pedestal as pedestal at=[0, 0, 0]',
+  ].join('\n');
+  const ribVer = verifyBarocadScript(ribSubSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(ribVer.ok, true, ribVer.errors.join('; '));
+  assert.equal(ribVer.bodyCount, 1);
+  assert.ok((ribVer.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // #5721 companion: flex_pipe with from=[x,y,z] inside subassembly
+  const flexSubSrc = [
+    'part arm_link:',
+    '  box base size=[30, 30, 10] at=[0, 0, 5]',
+    '  flex_pipe cable from=[0, 0, 10] to=[60, 0, 10] r=2.5 wall=0.6 length=85 sag=4',
+    'subassembly arm_asm:',
+    '  place arm_link as link1',
+    'place arm_asm as main at=[0, 0, 0]',
+  ].join('\n');
+  const flexVer = verifyBarocadScript(flexSubSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(flexVer.ok, true, flexVer.errors.join('; '));
+  assert.equal(flexVer.bodyCount, 2);
+  assert.ok((flexVer.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // R1 critic gap: curve_body_pattern result=separate + mirror (keep=true, keep=false, and spacing mode)
+  const cbpMirrorSrc = [
+    'material bare_steel base="#cbd5e1" metalness=0.92 roughness=0.20',
+    'box lug size=[4, 2, 2] at=[0, 10, 1]',
+    'sketch rail on xy:',
+    '  path [[0, 10], [30, 10], [60, 25]]',
+    'curve_body_pattern lug path=rail count=4 result=separate as clips_l',
+    'transform clips_l material=bare_steel',
+    'mirror clips_r from clips_l across xz material=bare_steel',
+  ].join('\n');
+  const cmv = verifyBarocadScript(cbpMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cmv.ok, true, cmv.errors.join('; '));
+  assert.equal(cmv.bodyCount, 8);
+  assert.ok((cmv.roundTripVolRelErr ?? 1) <= 1e-6);
+  const cmc1 = compileBarocad(cbpMirrorSrc);
+  assert.equal(cmc1.ok, true, cmc1.ok ? '' : cmc1.errors.join('; '));
+  if (cmc1.ok) {
+    const apps1 = Object.keys(cmc1.doc.render?.appearances ?? {}).length;
+    assert.equal(apps1, 8, `expected 8 bare_steel clip appearances, got ${apps1}`);
+    const cmDsl = decompileStudioDocToBarocad(cmc1.doc);
+    assert.doesNotMatch(cmDsl, /keep=false/);
+    const cmc2 = compileBarocad(cmDsl);
+    assert.equal(cmc2.ok, true, cmc2.ok ? '' : `${cmc2.errors.join('; ')}\n---\n${cmDsl}`);
+    if (cmc2.ok) {
+      assert.equal(Object.keys(cmc2.doc.bodies ?? {}).length, 8);
+      assert.equal(Object.keys(cmc2.doc.render?.appearances ?? {}).length, apps1);
+    }
+  }
+
+  const cbpMirrorNoKeepSrc = cbpMirrorSrc.replace(
+    'mirror clips_r from clips_l across xz material=bare_steel',
+    'mirror clips_r from clips_l across xz keep=false material=bare_steel',
+  );
+  const cmnk = verifyBarocadScript(cbpMirrorNoKeepSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cmnk.ok, true, cmnk.errors.join('; '));
+  assert.equal(cmnk.bodyCount, 4);
+  assert.ok((cmnk.roundTripVolRelErr ?? 1) <= 1e-6);
+  const cmnkc1 = compileBarocad(cbpMirrorNoKeepSrc);
+  assert.equal(cmnkc1.ok, true);
+  if (cmnkc1.ok) {
+    assert.equal(Object.keys(cmnkc1.doc.render?.appearances ?? {}).length, 4);
+    assert.match(decompileStudioDocToBarocad(cmnkc1.doc), /keep=false/);
+  }
+
+  const cbpSpacingMirrorSrc = [
+    'material bare_steel base="#cbd5e1" metalness=0.92 roughness=0.20',
+    'box lug size=[4, 2, 2] at=[0, 10, 1]',
+    'sketch rail on xy:',
+    '  path [[0, 10], [45, 10]]',
+    'curve_body_pattern lug path=rail spacing=15 result=separate as studs_l',
+    'transform studs_l material=bare_steel',
+    'mirror studs_r from studs_l across xz material=bare_steel',
+  ].join('\n');
+  const csm = verifyBarocadScript(cbpSpacingMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(csm.ok, true, csm.errors.join('; '));
+  assert.equal(csm.bodyCount, 8);
+  assert.ok((csm.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // R2 critic edge case: part + curve_body_pattern result=separate + mirror keep=true + place at/rot
+  for (const [label, modeExpr, expBodies] of [
+    ['count', 'count=3', 6],
+    ['spacing', 'spacing=15', 8],
+  ] as const) {
+    const partCbpRotSrc = [
+      'material bare_steel base="#cbd5e1" metalness=0.92 roughness=0.20',
+      'part clip_row:',
+      '  box lug size=[4, 2, 2] at=[0, 10, 1]',
+      '  sketch rail on xy:',
+      '    path [[0, 10], [45, 10]]',
+      `  curve_body_pattern lug path=rail ${modeExpr} result=separate as clips_l`,
+      '  transform clips_l material=bare_steel',
+      '  mirror clips_r from clips_l across xz material=bare_steel',
+      'place clip_row as row at=[20, 30, 10] rot=[15, 20, 30]',
+    ].join('\n');
+    const ver = verifyBarocadScript(partCbpRotSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(ver.ok, true, `${label}: ${ver.errors.join('; ')}`);
+    assert.equal(ver.bodyCount, expBodies, label);
+    assert.ok((ver.roundTripVolRelErr ?? 1) <= 1e-6, label);
+    const c1 = compileBarocad(partCbpRotSrc);
+    assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+    if (c1.ok) {
+      const apps1 = Object.keys(c1.doc.render?.appearances ?? {}).length;
+      assert.equal(apps1, expBodies, `${label} apps1`);
+      const dsl = decompileStudioDocToBarocad(c1.doc);
+      assert.doesNotMatch(dsl, /keep=false/, label);
+      const c2 = compileBarocad(dsl);
+      assert.equal(c2.ok, true, c2.ok ? '' : `${label}: ${c2.errors.join('; ')}\n---\n${dsl}`);
+      if (c2.ok) {
+        assert.equal(Object.keys(c2.doc.bodies ?? {}).length, expBodies, `${label} bodies2`);
+        assert.equal(Object.keys(c2.doc.render?.appearances ?? {}).length, apps1, `${label} apps2`);
+        const sortBodies = (bs: typeof c1.evalResult.bodies) =>
+          [...bs].sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0] || a.mesh.bounds.min[1] - b.mesh.bounds.min[1] || a.mesh.bounds.min[2] - b.mesh.bounds.min[2]);
+        const b1s = sortBodies(c1.evalResult!.bodies);
+        const b2s = sortBodies(c2.evalResult!.bodies);
+        assert.equal(b1s.length, b2s.length, label);
+        for (let k = 0; k < b1s.length; k++) {
+          for (let a = 0; a < 3; a++) {
+            assert.ok(Math.abs(b1s[k].mesh.bounds.min[a] - b2s[k].mesh.bounds.min[a]) <= 1e-4, `${label} b${k} min[${a}]`);
+            assert.ok(Math.abs(b1s[k].mesh.bounds.max[a] - b2s[k].mesh.bounds.max[a]) <= 1e-4, `${label} b${k} max[${a}]`);
+          }
+        }
+      }
+    }
+  }
+});

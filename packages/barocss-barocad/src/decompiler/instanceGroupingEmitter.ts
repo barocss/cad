@@ -108,7 +108,7 @@ function collectNodeDeps(node: ModelNode, out: Set<number>): void {
           out.add((s as { sketch: number }).sketch);
         }
       }
-    } else if (k === 'from' && Array.isArray(v)) {
+    } else if (k === 'from' && node.kind === 'loft' && Array.isArray(v)) {
       for (const item of v) {
         if (typeof item === 'number') out.add(item);
       }
@@ -192,7 +192,7 @@ function remapNodeIndices(node: ModelNode, map: ReadonlyMap<number, number>, new
           if (m !== undefined) (s as { sketch: number }).sketch = m;
         }
       }
-    } else if (k === 'from' && Array.isArray(v)) {
+    } else if (k === 'from' && clone.kind === 'loft' && Array.isArray(v)) {
       for (let idx = 0; idx < v.length; idx++) {
         const item = v[idx];
         if (typeof item === 'number') {
@@ -529,7 +529,7 @@ function buildPartSubDoc(
     const deps = new Set<number>();
     collectNodeDeps(n, deps);
     for (const d of deps) {
-      if (!usedOrigIndices.has(d)) {
+      if (Number.isInteger(d) && d >= 0 && d < nodes.length && nodes[d] && !usedOrigIndices.has(d)) {
         usedOrigIndices.add(d);
         queue.push(d);
       }

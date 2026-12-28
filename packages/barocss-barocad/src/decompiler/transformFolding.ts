@@ -360,6 +360,8 @@ export interface DecompileTransformContext {
   readonly partPrefixToBodyId: Map<string, string>;
   readonly partPrefixToBodyIds: Map<string, string[]>;
   readonly threadOpByBoolNodeIdx: ReadonlyMap<number, DecompiledThreadOpSpec>;
+  readonly mirroredCloneOrigin: ReadonlyMap<number, number>;
+  readonly flushDeferredPatternTransforms: (lines: string[]) => void;
   foldTransformChain(startIdx: number): {
     terminalIdx: number;
     rot: [number, number, number];
@@ -573,8 +575,29 @@ export function createDecompileTransformContext(
   const peekTransformChain = (startIdx: number) => walkTransformChain(startIdx, false);
   const foldTransformChain = (startIdx: number) => walkTransformChain(startIdx, true);
 
+  const unwrapOriginNode = (idx: number): ModelNode | undefined => {
+    let cur = idx;
+    const seen = new Set<number>();
+    while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+      const n = nodes[cur];
+      if (!n || (n.kind !== 'translate' && n.kind !== 'rotate') || n.parent.side !== 'solid') return n;
+      seen.add(cur);
+      cur = n.parent.node;
+    }
+    return undefined;
+  };
+
+  const isSeparatePatternAt = (idx: number): boolean => {
+    const origin = unwrapOriginNode(idx);
+    return Boolean(origin && (origin.kind === 'linear-pattern' || origin.kind === 'curve-body-pattern') && origin.result === 'separate');
+  };
+
   const appearanceSuffixFor = (terminalIdx: number, side: 'solid' | 'negative' | 'positive' | `part${number}` = 'solid'): string => {
-    const key = bodyKey({ node: terminalIdx, side }, nodes);
+    let key = bodyKey({ node: terminalIdx, side }, nodes);
+    if (side === 'solid' && !doc.bodies?.[key] && isSeparatePatternAt(terminalIdx)) {
+      const p0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
+      if (doc.bodies?.[p0Key]) key = p0Key;
+    }
     const bodyMeta = doc.bodies?.[key];
     const matName = materialByKey.get(key);
     const parts: string[] = [];
@@ -589,6 +612,16 @@ export function createDecompileTransformContext(
   const lookSuffixFor = (terminalIdx: number): { id: string; suffix: string } => {
     const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
     let bodyMeta = doc.bodies?.[key];
+    let suffixSide: 'solid' | `part${number}` = 'solid';
+    let stripPartSuffix = false;
+    if (!bodyMeta?.name && isSeparatePatternAt(terminalIdx)) {
+      const p0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
+      if (doc.bodies?.[p0Key]) {
+        bodyMeta = doc.bodies[p0Key];
+        suffixSide = 'part0';
+        stripPartSuffix = true;
+      }
+    }
     if (!bodyMeta?.name) {
       const modTerminalIdx = findModifierTerminalIdx(terminalIdx);
       if (modTerminalIdx !== terminalIdx) {
@@ -596,7 +629,10 @@ export function createDecompileTransformContext(
         bodyMeta = doc.bodies?.[modKey] ?? bodyMeta;
       }
     }
-    const id = sanitizeId(bodyMeta?.name, usedIds, `body_${terminalIdx}`);
+    const rawName = stripPartSuffix && bodyMeta?.name?.endsWith('_1')
+      ? bodyMeta.name.slice(0, -2)
+      : bodyMeta?.name;
+    const id = sanitizeId(rawName, usedIds, `body_${terminalIdx}`);
     if (bodyMeta?.name) {
       if (!partPrefixToBodyId.has(bodyMeta.name)) {
         partPrefixToBodyId.set(bodyMeta.name, id);
@@ -614,7 +650,7 @@ export function createDecompileTransformContext(
         searchFrom = dotIdx + 1;
       }
     }
-    return { id, suffix: appearanceSuffixFor(terminalIdx) };
+    return { id, suffix: appearanceSuffixFor(terminalIdx, suffixSide) };
   };
 
   const resolveBranchAlias = (
@@ -634,6 +670,46 @@ export function createDecompileTransformContext(
     return { outId: id, asArg: ` as ${id}` };
   };
 
+  const mirroredCloneOrigin = new Map<number, number>();
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!n || (n.kind !== 'linear-pattern' && n.kind !== 'curve-body-pattern') || n.result !== 'separate') continue;
+    const isLive = Boolean(doc.bodies?.[bodyKey({ node: peekTransformChain(i).terminalIdx, side: 'part0' }, nodes)]);
+    if (isLive) continue;
+    const cons = consumers.get(i) ?? [];
+    if (cons.length === 0 || cons.some((c) => nodes[c]?.kind !== 'mirror' || (nodes[c] as { keep?: boolean }).keep !== false)) continue;
+    const origIdx = nodes.findIndex((cand, j) => {
+      if (j >= i || !cand || cand.kind !== n.kind || (cand as { result?: string }).result !== 'separate') return false;
+      if (!doc.bodies?.[bodyKey({ node: peekTransformChain(j).terminalIdx, side: 'part0' }, nodes)]) return false;
+      if (n.kind === 'linear-pattern' && cand.kind === 'linear-pattern') {
+        return cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
+          cand.axis === n.axis && cand.spacing === n.spacing && cand.count === n.count &&
+          JSON.stringify(cand.direction ?? null) === JSON.stringify(n.direction ?? null);
+      }
+      if (n.kind === 'curve-body-pattern' && cand.kind === 'curve-body-pattern') {
+        return cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
+          JSON.stringify(cand.path) === JSON.stringify(n.path) &&
+          cand.spacingMode === n.spacingMode && cand.count === n.count && cand.spacing === n.spacing &&
+          JSON.stringify(cand.ratios ?? null) === JSON.stringify(n.ratios ?? null) &&
+          cand.startOffset === n.startOffset && cand.endOffset === n.endOffset &&
+          cand.orientation === n.orientation && cand.bankDeg === n.bankDeg && cand.anchor === n.anchor;
+      }
+      return false;
+    });
+    if (origIdx >= 0) {
+      mirroredCloneOrigin.set(i, origIdx);
+      folded.add(i);
+    }
+  }
+  const mirroredCloneSources = new Set<number>(mirroredCloneOrigin.values());
+  const deferredPatternTransforms: string[] = [];
+  const flushDeferredPatternTransforms = (outLines: string[]): void => {
+    if (deferredPatternTransforms.length > 0) {
+      outLines.push(...deferredPatternTransforms);
+      deferredPatternTransforms.length = 0;
+    }
+  };
+
   const emitTrailingTransformIfNeeded = (
     targetId: string,
     nodeIdx: number,
@@ -646,7 +722,9 @@ export function createDecompileTransformContext(
     const tSuffix = transformSuffix(rot, at);
     const aSuffix = appearanceSuffixFor(terminalIdx, terminalIdx === nodeIdx ? side : 'solid');
     if (tSuffix || aSuffix) {
-      lines.push(`transform ${targetId}${tSuffix}${aSuffix}`);
+      const stmt = `transform ${targetId}${tSuffix}${aSuffix}`;
+      if (mirroredCloneSources.has(nodeIdx)) deferredPatternTransforms.push(stmt);
+      else lines.push(stmt);
     }
   };
 
@@ -656,6 +734,8 @@ export function createDecompileTransformContext(
     partPrefixToBodyId,
     partPrefixToBodyIds,
     threadOpByBoolNodeIdx,
+    mirroredCloneOrigin,
+    flushDeferredPatternTransforms,
     foldTransformChain,
     peekTransformChain,
     resolveBranchAlias,
@@ -663,4 +743,84 @@ export function createDecompileTransformContext(
     lookSuffixFor,
     emitTrailingTransformIfNeeded,
   };
+}
+
+export function tryFoldMirroredMultiBody(
+  doc: StudioDoc,
+  nodeIdx: number,
+  node: Extract<ModelNode, { kind: 'mirror' }>,
+  parentId: string,
+  tf: DecompileTransformContext,
+  lines: string[],
+): boolean {
+  const nodes = doc.nodes ?? [];
+  const sideMatch = /^part(\d+)$/.exec(node.parent.side);
+  if (!sideMatch || node.keep !== false || typeof node.plane !== 'string') return false;
+  if (sideMatch[1] !== '0') return tf.folded.has(nodeIdx);
+  const parentNode = nodes[node.parent.node];
+  if (!parentNode || (parentNode.kind !== 'linear-pattern' && parentNode.kind !== 'curve-body-pattern') || parentNode.result !== 'separate') return false;
+  let expectedCount: number;
+  if (parentNode.kind === 'linear-pattern') {
+    expectedCount = parentNode.count;
+  } else if (parentNode.spacingMode === 'count' && typeof parentNode.count === 'number') {
+    expectedCount = parentNode.count;
+  } else if (parentNode.spacingMode === 'ratios' && Array.isArray(parentNode.ratios)) {
+    expectedCount = parentNode.ratios.length;
+  } else {
+    // spacing mode: derive contiguous mirrored part count from sibling mirror nodes matching this plane.
+    expectedCount = 0;
+    while (
+      nodes.some((cand) =>
+        cand && cand.kind === 'mirror' &&
+        cand.parent.node === node.parent.node &&
+        cand.parent.side === `part${expectedCount}` &&
+        cand.plane === node.plane &&
+        cand.keep === false,
+      )
+    ) {
+      expectedCount++;
+    }
+    if (expectedCount === 0) return false;
+  }
+  const origNodeIdx = tf.mirroredCloneOrigin.get(node.parent.node);
+  if (origNodeIdx !== undefined) {
+    const origTermIdx = tf.peekTransformChain(origNodeIdx).terminalIdx;
+    let liveCount = 0;
+    while (doc.bodies?.[bodyKey({ node: origTermIdx, side: `part${liveCount}` }, nodes)]) liveCount++;
+    if (liveCount !== expectedCount) return false;
+  }
+  const firstChain = tf.peekTransformChain(nodeIdx);
+  const firstSuffix = tf.appearanceSuffixFor(firstChain.terminalIdx);
+  const matched: { idx: number; terminalIdx: number }[] = [];
+  for (let k = 0; k < expectedCount; k++) {
+    const side = `part${k}`;
+    const sibIdx = nodes.findIndex((cand) =>
+      cand && cand.kind === 'mirror' &&
+      cand.parent.node === node.parent.node &&
+      cand.parent.side === side &&
+      cand.plane === node.plane &&
+      cand.keep === false,
+    );
+    if (sibIdx < 0) return false;
+    const ch = tf.peekTransformChain(sibIdx);
+    if (!vec3Near(ch.rot, firstChain.rot) || !vec3Near(ch.at, firstChain.at)) return false;
+    if (tf.appearanceSuffixFor(ch.terminalIdx) !== firstSuffix) return false;
+    matched.push({ idx: sibIdx, terminalIdx: ch.terminalIdx });
+  }
+  const firstMeta = doc.bodies?.[bodyKey({ node: firstChain.terminalIdx, side: 'solid' }, nodes)];
+  const baseName = firstMeta?.name?.endsWith('_1') ? firstMeta.name.slice(0, -2) : undefined;
+  const outId = baseName && /^[A-Za-z_][A-Za-z0-9_]*$/.test(baseName)
+    ? baseName
+    : tf.lookSuffixFor(firstChain.terminalIdx).id.replace(/_1$/, '');
+  const hasKeptOriginal = tf.mirroredCloneOrigin.has(node.parent.node) ||
+    Boolean(doc.bodies?.[bodyKey({ node: tf.peekTransformChain(node.parent.node).terminalIdx, side: 'part0' }, nodes)]);
+  for (const m of matched) {
+    tf.foldTransformChain(m.idx);
+    tf.folded.add(m.idx);
+    tf.bodyIdOfNode.set(m.idx, outId);
+    tf.bodyIdOfNode.set(m.terminalIdx, outId);
+  }
+  const keepArg = hasKeptOriginal ? '' : ' keep=false';
+  lines.push(`mirror ${outId} from ${parentId} across ${node.plane}${keepArg}${transformSuffix(firstChain.rot, firstChain.at)}${firstSuffix}`);
+  return true;
 }
