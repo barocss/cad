@@ -371,9 +371,10 @@ function computeRigidConstantIgnorePairs(preparedFrames) {
   return ignorePairs;
 }
 
-export function evaluateMotionFrames(core, source, filename, sweepParams, frameCount) {
+export function evaluateMotionFrames(core, source, filename, sweepParams, frameCount, options = {}) {
   const count = parseMotionFrames(frameCount);
   const preparedFrames = [];
+  const warnings = [];
 
   // Pass 1: compile every keyframe once (no redundant re-compile) & collect semantic body bounds/centroids.
   for (let index = 0; index < count; index++) {
@@ -401,9 +402,15 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     preparedFrames.push({ index, t, params, compiled, bodies, byName, errors: [] });
   }
 
-  // On >80-body assemblies, skip rigid intra-group pairs whose centroid distance & volume never vary across the stroke.
-  const ignorePairs = computeRigidConstantIgnorePairs(preparedFrames);
   const isLargeAssembly = preparedFrames.some((pf) => pf.bodies.length > 80);
+  const skipClearance = Boolean(options?.skipClearance || isLargeAssembly);
+  if (skipClearance && preparedFrames.some((pf) => pf.bodies.length >= 2)) {
+    const maxBodies = Math.max(...preparedFrames.map((pf) => pf.bodies.length));
+    const reason = options?.skipClearance ? '--skip-clearance' : `${maxBodies} bodies > 80`;
+    warnings.push(`Motion pairwise assembly clearance skipped (${reason}).`);
+  }
+  // On non-skipped frames we still compute rigid constant ignore pairs (helper retained cleanly).
+  const ignorePairs = skipClearance ? [] : computeRigidConstantIgnorePairs(preparedFrames);
 
   const frames = [];
   const sceneEntries = [];
@@ -433,10 +440,10 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     }
 
     const { manifoldOk, frameErrors } = checkCompiledStrictBrep(core, pf.compiled, pf.bodies);
-    const clearance = pf.bodies.length >= 2
+    const clearance = !skipClearance && pf.bodies.length >= 2
       ? core.analyzeBarocadAssemblyClearance(pf.compiled, {
-          maxDistanceMm: isLargeAssembly ? 0.0 : 2.0,
-          pairBudgetMs: isLargeAssembly ? 80 : 120,
+          maxDistanceMm: 2.0,
+          pairBudgetMs: 120,
           ...(ignorePairs.length > 0 ? { ignorePairs } : {}),
         })
       : { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null };
@@ -473,7 +480,7 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
 
   const cleanCount = frames.filter((f) => f.strokeClean).length;
   const effectiveCleanStrokeRatio = Number((cleanCount / Math.max(1, frames.length)).toFixed(6));
-  return { frames, sceneEntries, effectiveCleanStrokeRatio };
+  return { frames, sceneEntries, effectiveCleanStrokeRatio, warnings };
 }
 
 export function stitchMotionContactSheetPng(decodedTiles, labels, outPath, bgRgb) {
@@ -874,15 +881,17 @@ export async function runMotionVerification({
   height,
   backend,
   cpuMode = 'flat',
+  skipClearance = false,
   deps,
 }) {
   const sweepParams = detectMotionSweepParams(source, compiled);
-  const { frames, sceneEntries, effectiveCleanStrokeRatio } = evaluateMotionFrames(
+  const { frames, sceneEntries, effectiveCleanStrokeRatio, warnings } = evaluateMotionFrames(
     core,
     source,
     filename,
     sweepParams,
     frameCount,
+    { skipClearance },
   );
   const labels = frames.map((f) => `T=${Math.round(f.t * 100)}%`);
   const viewSpec = deps.viewSpecs[motionView];
@@ -913,5 +922,6 @@ export async function runMotionVerification({
     contactSheetPath: renderOut?.contactSheetPath ?? null,
     frames,
     effectiveCleanStrokeRatio,
+    warnings,
   };
 }

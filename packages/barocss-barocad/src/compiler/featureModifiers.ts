@@ -111,7 +111,7 @@ export function tryEmitBodyModifierStatement(
     const keep = parseStrictBoolOption(kv.keep, 'keep', 'mirror') ?? true;
     const mirrorIdx = ctx.pushNode({
       kind: 'mirror',
-      parent: { node: target.nodeIdx, side: 'solid' },
+      parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
       plane,
       keep,
     });

@@ -9,9 +9,9 @@ interface DirectShapingDecompileContext {
   readonly folded: Set<number>;
   readonly bodyIdOfNode: Map<number, string>;
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
-  readonly appearanceSuffixFor: (idx: number, side?: 'solid' | `part${number}`) => string;
+  readonly appearanceSuffixFor: (idx: number, side?: 'solid' | 'negative' | 'positive' | `part${number}`) => string;
   readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
-  readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
+  readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[], side?: 'solid' | 'negative' | 'positive') => void;
 }
 
 function foldSplitSideChain(
@@ -138,23 +138,32 @@ export function tryDecompileDirectShapingNode(
         const tSuffix = transformSuffix(negChain.rot, negChain.at);
         const aSuffix = appearanceSuffixFor(negChain.terminalIdx);
         if (tSuffix || aSuffix) lines.push(`transform ${negId}${tSuffix}${aSuffix}`);
+      } else {
+        const aSuffix = appearanceSuffixFor(i, 'negative');
+        if (aSuffix) lines.push(`transform ${negId}${aSuffix}`);
       }
       if (posChain) {
         bodyIdOfNode.set(posChain.terminalIdx, posId);
         const tSuffix = transformSuffix(posChain.rot, posChain.at);
         const aSuffix = appearanceSuffixFor(posChain.terminalIdx);
         if (tSuffix || aSuffix) lines.push(`transform ${posId}${tSuffix}${aSuffix}`);
+      } else {
+        const aSuffix = appearanceSuffixFor(i, 'positive');
+        if (aSuffix) lines.push(`transform ${posId}${aSuffix}`);
       }
       bodyIdOfNode.set(i, posId);
       return true;
     }
     const sideKey = bodyKey({ node: i, side: keep }, doc.nodes);
     const sideName = doc.bodies?.[sideKey]?.name;
-    const outId = sideName ? sideName : resolveBranchAlias(node.parent.node, i, parentId).outId;
+    const sanitizedSideName = sideName
+      ? sideName.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '')
+      : undefined;
+    const outId = sanitizedSideName || resolveBranchAlias(node.parent.node, i, parentId).outId;
     const asArg = outId !== parentId ? ` as ${outId}` : '';
     lines.push(`split ${parentId} ${planeArg}${atArg} keep=${keep}${asArg}`);
     bodyIdOfNode.set(i, outId);
-    emitTrailingTransformIfNeeded(outId, i, lines);
+    emitTrailingTransformIfNeeded(outId, i, lines, keep);
     void lookSuffixFor;
     return true;
   }

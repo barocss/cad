@@ -10680,3 +10680,152 @@ test('Wave 6E Class-A 3D curve-network surface, split_face, and paint_face round
     }
   }
 });
+
+test('split keep=positive dotted name sanitization, mirror of split half body parity, and split keep=both material-only transform round-trip', () => {
+  // Bug 1: split keep=positive inside an unplaced part produces dotted body name (e.g. sidepod_l.pod_shell_w);
+  // decompiler must sanitize dots to valid BaroCAD identifier instead of emitting invalid `as sidepod_l.pod_shell_w`.
+  const dottedKeepPos = [
+    'material shell_white base="#f8fafc" metalness=0.1 roughness=0.25',
+    'part sidepod_l:',
+    '  box pod_shell_w size=[40, 24, 16] at=[0, 20, 8] material=shell_white',
+    '  split pod_shell_w plane=xy at=8 keep=positive',
+  ].join('\n');
+  const c1 = compileBarocad(dottedKeepPos);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (c1.ok) {
+    const dsl1 = decompileStudioDocToBarocad(c1.doc);
+    assert.doesNotMatch(dsl1, /keep=positive\s+as\s+[A-Za-z0-9_]*\.[A-Za-z0-9_]/, `dotted alias leaked:\n${dsl1}`);
+    const rc1 = compileBarocad(dsl1);
+    assert.equal(rc1.ok, true, rc1.ok ? '' : `${rc1.errors.join('; ')}\n---\n${dsl1}`);
+    const rt1 = verifyBarocadScript(dottedKeepPos, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt1.ok, true, `dottedKeepPos verify failed: ${rt1.errors.join('; ')}`);
+    assert.ok((rt1.roundTripVolRelErr ?? 1) <= 1e-6);
+    if (rc1.ok) {
+      assert.equal(Object.keys(rc1.doc.render?.appearances ?? {}).length, Object.keys(c1.doc.render?.appearances ?? {}).length);
+    }
+  }
+
+  // Bug 2: mirror of a split keep=both half must mirror strictly that side (not side:'solid').
+  const mirrorSplitHalf = [
+    'material white base="#f8fafc" metalness=0.1 roughness=0.24',
+    'material carbon base="#1f2329" metalness=0.18 roughness=0.35',
+    'box pod_l_raw size=[60, 24, 20] at=[0, 30, 10]',
+    'split pod_l_raw plane=xy at=10 keep=both as pod_l',
+    'transform pod_l_pos material=white',
+    'transform pod_l_neg material=carbon',
+    'mirror pod_r_pos from pod_l_pos across xz material=white',
+    'mirror pod_r_neg from pod_l_neg across xz material=carbon',
+  ].join('\n');
+  const c2 = compileBarocad(mirrorSplitHalf);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+  if (c2.ok) {
+    assert.equal(c2.evalResult!.bodies.length, 2);
+    assert.equal(Object.keys(c2.doc.bodies ?? {}).length, 2);
+    assert.equal(Object.keys(c2.doc.render?.appearances ?? {}).length, 2);
+    for (const b of c2.evalResult!.bodies) {
+      assert.ok(c2.doc.bodies?.[b.key]?.name, `missing doc.bodies metadata for ${b.key}`);
+      assert.ok(Math.abs((b.volume ?? 0) - 28800) <= 1e-3, `expected mirrored half pair volume 28800, got ${b.volume}`);
+    }
+    const rt2 = verifyBarocadScript(mirrorSplitHalf, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt2.ok, true, `mirrorSplitHalf verify failed: ${rt2.errors.join('; ')}`);
+    assert.ok((rt2.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+  const mirrorSplitSingle = [
+    'material white base="#f8fafc" metalness=0.1 roughness=0.24',
+    'box pod_l_raw size=[60, 24, 20] at=[0, 30, 10]',
+    'split pod_l_raw plane=xy at=10 keep=both as pod_l',
+    'transform pod_l_pos material=white',
+    'mirror pod_r_pos from pod_l_pos across xz keep=false material=white',
+  ].join('\n');
+  const c2b = compileBarocad(mirrorSplitSingle);
+  assert.equal(c2b.ok, true, c2b.ok ? '' : c2b.errors.join('; '));
+  if (c2b.ok) {
+    assert.equal(c2b.evalResult!.bodies.length, 2);
+    assert.equal(Object.keys(c2b.doc.bodies ?? {}).length, 2);
+    for (const b of c2b.evalResult!.bodies) {
+      assert.ok(c2b.doc.bodies?.[b.key]?.name, `missing doc.bodies metadata for ${b.key}`);
+      assert.ok(Math.abs((b.volume ?? 0) - 14400) <= 1e-3, `expected single half volume 14400, got ${b.volume}`);
+    }
+    const rt2b = verifyBarocadScript(mirrorSplitSingle, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt2b.ok, true, `mirrorSplitSingle verify failed: ${rt2b.errors.join('; ')}`);
+    assert.ok((rt2b.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // Bug 3: split keep=both followed by material-only transform (no translate/rotate) must preserve appearances on round-trip.
+  const splitMatOnly = [
+    'material aero_white base="#f8fafc" metalness=0.1 roughness=0.25 clearcoat=0.4',
+    'material carbon_weave_mat base="#1f2329" metalness=0.18 roughness=0.35 clearcoat=0.3',
+    'box nose_monocoque size=[80, 30, 24] at=[0, 0, 12]',
+    'split nose_monocoque normal=[0.3413, 0, 0.94] at=12 keep=both as nose_split',
+    'transform nose_split_pos material=aero_white',
+    'transform nose_split_neg material=carbon_weave_mat',
+  ].join('\n');
+  const c3 = compileBarocad(splitMatOnly);
+  assert.equal(c3.ok, true, c3.ok ? '' : c3.errors.join('; '));
+  if (c3.ok) {
+    assert.equal(Object.keys(c3.doc.render?.appearances ?? {}).length, 2);
+    const dsl3 = decompileStudioDocToBarocad(c3.doc);
+    assert.match(dsl3, /transform nose_split_neg material=/);
+    assert.match(dsl3, /transform nose_split_pos material=/);
+    const rc3 = compileBarocad(dsl3);
+    assert.equal(rc3.ok, true, rc3.ok ? '' : `${rc3.errors.join('; ')}\n---\n${dsl3}`);
+    if (rc3.ok) {
+      assert.equal(Object.keys(rc3.doc.render?.appearances ?? {}).length, 2);
+    }
+    const rt3 = verifyBarocadScript(splitMatOnly, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt3.ok, true, `splitMatOnly verify failed: ${rt3.errors.join('; ')}`);
+    assert.ok((rt3.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // Bonus: split_face face=all curve=<path> dir=[dx,dy,dz] projects a 3D S-curve across a multi-face lofted nose cone
+  // and keeps both white/carbon face paints alive across round-trip recompile with 0 unused project-curve nodes.
+  const loftSCurve = [
+    'material white base="#f8fafc" metalness=0.12 roughness=0.22 clearcoat=0.45',
+    'material carbon base="#1f2937" metalness=0.18 roughness=0.35 clearcoat=0.30',
+    'sketch s0 on yz at=[0, 0, 0]:',
+    '  ellipse rx=24 ry=18',
+    'sketch s1 on yz at=[55, 0, 0]:',
+    '  ellipse rx=16 ry=11',
+    'sketch s2 on yz at=[110, 0, 0]:',
+    '  ellipse rx=6 ry=4',
+    'loft nose from [s0, s1, s2] smooth=true',
+    'sketch scurve on xz at=[0, 40, 0]:',
+    '  path [[-10, 12], [35, 6], [75, -2], [120, -6]] smooth=true',
+    'split_face nose face=all curve=scurve dir=[0, -1, 0]',
+    'paint_face nose face=all side=+z material=white',
+    'paint_face nose face=all side=-z material=carbon',
+  ].join('\n');
+  const c4 = compileBarocad(loftSCurve);
+  assert.equal(c4.ok, true, c4.ok ? '' : c4.errors.join('; '));
+  if (c4.ok) {
+    const b4 = c4.evalResult!.bodies[0];
+    assert.equal(b4.mesh.faces.length, 10);
+    const countColors = (docArg: typeof c4.doc, keyArg: string): Record<string, number> => {
+      const out: Record<string, number> = {};
+      for (const hex of Object.values(docArg.bodies?.[keyArg]?.faces ?? {})) {
+        out[hex] = (out[hex] ?? 0) + 1;
+      }
+      return out;
+    };
+    const cols1 = countColors(c4.doc, b4.key);
+    assert.deepEqual(cols1, { '#1f2937': 4, '#f8fafc': 4 });
+    // Ensure skipped non-intersected faces did not leak orphan project-curve nodes.
+    const usedProjNodes = new Set(
+      (c4.doc.nodes ?? [])
+        .filter((n): n is Extract<NonNullable<typeof n>, { kind: 'split-face' }> => n?.kind === 'split-face' && n.curveNode !== undefined)
+        .map((n) => n.curveNode),
+    );
+    const allProjNodes = (c4.doc.nodes ?? []).map((n, idx) => (n?.kind === 'project-curve' ? idx : -1)).filter((idx) => idx >= 0);
+    assert.equal(allProjNodes.length, usedProjNodes.size, 'orphan project-curve node leaked during face=all curve projection');
+    const rt4 = verifyBarocadScript(loftSCurve, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt4.ok, true, `loftSCurve verify failed: ${rt4.errors.join('; ')}`);
+    assert.ok((rt4.roundTripVolRelErr ?? 1) <= 1e-6);
+    const dsl4 = decompileStudioDocToBarocad(c4.doc);
+    assert.doesNotMatch(dsl4, /project_curve|project-curve/);
+    const rc4 = compileBarocad(dsl4);
+    assert.equal(rc4.ok, true, rc4.ok ? '' : `${rc4.errors.join('; ')}\n---\n${dsl4}`);
+    if (rc4.ok) {
+      assert.deepEqual(countColors(rc4.doc, rc4.evalResult!.bodies[0].key), { '#1f2937': 4, '#f8fafc': 4 });
+    }
+  }
+});
