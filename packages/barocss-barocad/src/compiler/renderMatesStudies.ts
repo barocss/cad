@@ -539,6 +539,7 @@ export function attachBodiesRenderAndMatesToDoc(
   const bodyAppearances: Record<string, BarocadBodyAppearanceSpec> = {};
   const faceMaterialMeta: Record<string, string> = {};
   const faceMatDefMeta: Record<string, string> = {};
+  const hollowFillMeta: Record<string, string> = {};
   let expectedBodyCount = 0;
 
   for (const [id, rec] of emittedBodies) {
@@ -583,6 +584,13 @@ export function attachBodiesRenderAndMatesToDoc(
           }
         }
       }
+      if (sides.length === 1 && rec.hollowFillTankRef) {
+        const tankRec = emittedBodies.get(rec.hollowFillTankRef);
+        if (tankRec) {
+          const tankKey = bodyKey({ node: tankRec.nodeIdx, side: tankRec.side ?? 'solid' }, doc.nodes);
+          hollowFillMeta[`barocad:hollowFill:${key}`] = tankKey;
+        }
+      }
       if (rec.material) {
         bodyAppearances[key] = {
           color: rec.color ?? rec.material.base,
@@ -612,11 +620,13 @@ export function attachBodiesRenderAndMatesToDoc(
   }
 
   const hasFaceMatMeta = Object.keys(faceMaterialMeta).length > 0 || Object.keys(faceMatDefMeta).length > 0;
-  if (renderSpec || hasFaceMatMeta) {
+  const hasHollowFillMeta = Object.keys(hollowFillMeta).length > 0;
+  if (renderSpec || hasFaceMatMeta || hasHollowFillMeta) {
     const effRenderSpec = renderSpec ?? {};
     const renderMaterialsMeta: Record<string, string> = {
       ...faceMatDefMeta,
       ...faceMaterialMeta,
+      ...hollowFillMeta,
       ...(!renderSpec ? { 'barocad:syntheticRender': 'true' } : {}),
     };
     const appearances: RenderSettings['appearances'] = {};

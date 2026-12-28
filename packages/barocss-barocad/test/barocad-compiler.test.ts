@@ -13114,3 +13114,150 @@ place boot_unit as boot_a at=[0, 50, 10] rot=[0, 0, 35]
     assert.match(edgeDsl, /\bbellows\s+many_ribs\b[^\n]*\bribs=32\b/);
   }
 });
+
+test('hollow_fill and optical-glass containment exemption work across shelled/solid/cylindrical tanks and opaque regressions (#5776)', () => {
+  // 1. Shelled optical-glass box tank (bottom fillet) + hollow_fill: 0.000 mm^3 interference & strict round-trip.
+  const shelledBottomSrc = `
+material tank_glass base="#dbeafe" metalness=0.04 roughness=0.06 transmission=0.88 ior=1.52 clearcoat=0.9
+material brake_fluid base="#d8cfa8" metalness=0.02 roughness=0.12 opacity=0.82
+box res_tank size=[60, 40, 40] at=[0, 0, 20] material=tank_glass
+fillet res_tank r=8 edges=bottom
+shell res_tank t=3 open=top
+hollow_fill fluid tank=res_tank wall=3 fill_ratio=0.55 material=brake_fluid
+`;
+  const vrShelled = verifyBarocadScript(shelledBottomSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrShelled.ok, true, vrShelled.errors.join('; '));
+  assert.ok(vrShelled.roundTripVolRelErr !== null && vrShelled.roundTripVolRelErr <= 1e-6);
+  const cShelled = compileBarocad(shelledBottomSrc);
+  assert.equal(cShelled.ok, true, cShelled.ok ? '' : cShelled.errors.join('; '));
+  if (cShelled.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cShelled);
+    assert.equal(clr.hasInterference, false, JSON.stringify(clr.overlappingPairs));
+    assert.equal(clr.overlappingPairs.length, 0);
+    assert.equal(clr.totalInterferenceVolumeMm3, 0);
+    assert.ok(clr.minClearanceMm !== null && clr.minClearanceMm >= 0.35, `expected ~0.4 mm gap, got ${clr.minClearanceMm}`);
+  }
+
+  // 2. Shelled optical-glass tank with all-edge fillet (bottom + vertical) + hollow_fill stays clear of inner fillets.
+  const shelledAllSrc = `
+material res_glass base="#dce6e8" metalness=0.0 roughness=0.10 transmission=0.68 ior=1.49
+material brake_fluid base="#d8cfa8" metalness=0.02 roughness=0.12 opacity=0.85
+box res_tank size=[58, 98, 56] at=[0, 91, 194] material=res_glass
+fillet res_tank r=8
+shell res_tank t=3 open=top
+hollow_fill res_fluid tank=res_tank wall=3 fill_ratio=0.55 material=brake_fluid
+`;
+  const vrShelledAll = verifyBarocadScript(shelledAllSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrShelledAll.ok, true, vrShelledAll.errors.join('; '));
+  const cShelledAll = compileBarocad(shelledAllSrc);
+  assert.equal(cShelledAll.ok, true, cShelledAll.ok ? '' : cShelledAll.errors.join('; '));
+  if (cShelledAll.ok) {
+    const clrAll = analyzeBarocadAssemblyClearance(cShelledAll);
+    assert.equal(clrAll.hasInterference, false, JSON.stringify(clrAll.overlappingPairs));
+    assert.equal(clrAll.overlappingPairs.length, 0);
+    assert.equal(clrAll.totalInterferenceVolumeMm3, 0);
+  }
+
+  // 3. Unfilleted shelled tank + hollow_fill matches exact closed-form cavity volume & explicit corner_r works.
+  const plainSrc = `
+material glass base="#dbeafe" transmission=0.75 ior=1.5
+box res_tank size=[50, 40, 30] at=[10, -5, 15] material=glass
+shell res_tank t=2.5 open=top
+hollow_fill fluid tank=res_tank wall=2.5 fill_ratio=0.6 clearance=0.5
+`;
+  const cPlain = compileBarocad(plainSrc);
+  assert.equal(cPlain.ok, true, cPlain.ok ? '' : cPlain.errors.join('; '));
+  if (cPlain.ok) {
+    const expectedVol = (50 - 6) * (40 - 6) * ((30 - 6) * 0.6);
+    const fluidBody = cPlain.evalResult!.bodies.find((b) => cPlain.doc.bodies?.[b.key]?.name === 'fluid');
+    assert.ok(fluidBody && typeof fluidBody.volume === 'number');
+    assert.ok(Math.abs(fluidBody.volume - expectedVol) / expectedVol <= 1e-6, `got ${fluidBody.volume} vs ${expectedVol}`);
+    assert.equal(analyzeBarocadAssemblyClearance(cPlain).hasInterference, false);
+  }
+
+  // 4. Vertical cylindrical sight-glass tank + hollow_fill matches exact closed-form cylinder volume.
+  const cylSrc = `
+material sight_glass base="#e0f2fe" transmission=0.8 ior=1.5
+cylinder gauge r=15 h=40 at=[0, 0, 20] material=sight_glass
+shell gauge t=2 open=top
+hollow_fill oil tank=gauge wall=2 fill_ratio=0.5 clearance=0.5
+`;
+  const vrCyl = verifyBarocadScript(cylSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrCyl.ok, true, vrCyl.errors.join('; '));
+  const cCyl = compileBarocad(cylSrc);
+  assert.equal(cCyl.ok, true, cCyl.ok ? '' : cCyl.errors.join('; '));
+  if (cCyl.ok) {
+    const expectedCylVol = Math.PI * (12.5 * 12.5) * (35 * 0.5);
+    const oilBody = cCyl.evalResult!.bodies.find((b) => cCyl.doc.bodies?.[b.key]?.name === 'oil');
+    assert.ok(oilBody && typeof oilBody.volume === 'number');
+    assert.ok(Math.abs(oilBody.volume - expectedCylVol) / expectedCylVol <= 1e-3, `got ${oilBody.volume} vs ${expectedCylVol}`);
+    assert.equal(analyzeBarocadAssemblyClearance(cCyl).hasInterference, false);
+  }
+
+  // 5. Solid optical-glass box (transmission=0.7) enclosing fluid core -> containedPairs=1, overlappingPairs=0.
+  const solidGlassSrc = `
+material res_glass base="#dce6e8" transmission=0.7 ior=1.49
+box res_tank size=[58, 98, 56] at=[0, 91, 194] material=res_glass
+box res_fluid size=[48, 86, 24] at=[0, 91, 180] color="#d8cfa8"
+`;
+  const cGlass = compileBarocad(solidGlassSrc);
+  assert.equal(cGlass.ok, true, cGlass.ok ? '' : cGlass.errors.join('; '));
+  if (cGlass.ok) {
+    const clrGlass = analyzeBarocadAssemblyClearance(cGlass);
+    assert.equal(clrGlass.hasInterference, false);
+    assert.equal(clrGlass.overlappingPairs.length, 0);
+    assert.equal(clrGlass.containedPairs.length, 1);
+    assert.equal(clrGlass.containedPairs[0].status, 'contained');
+    assert.equal(clrGlass.totalInterferenceVolumeMm3, 0);
+    assert.equal(clrGlass.minClearanceMm, null);
+  }
+
+  // 6. Identical opaque box enclosing the same core MUST still report structural interference.
+  const solidOpaqueSrc = `
+material steel base="#64748b" metalness=0.8 roughness=0.3
+box res_tank size=[58, 98, 56] at=[0, 91, 194] material=steel
+box res_fluid size=[48, 86, 24] at=[0, 91, 180] color="#d8cfa8"
+`;
+  const cOpaque = compileBarocad(solidOpaqueSrc);
+  assert.equal(cOpaque.ok, true, cOpaque.ok ? '' : cOpaque.errors.join('; '));
+  if (cOpaque.ok) {
+    const clrOpaque = analyzeBarocadAssemblyClearance(cOpaque);
+    assert.equal(clrOpaque.hasInterference, true);
+    assert.equal(clrOpaque.overlappingPairs.length, 1);
+    assert.equal(clrOpaque.containedPairs.length, 0);
+    assert.ok(clrOpaque.totalInterferenceVolumeMm3 > 90000);
+  }
+
+  // 7. Rod piercing straight through optical-glass box is NOT strictly enclosed -> still interference.
+  const pierceSrc = `
+material res_glass base="#dce6e8" transmission=0.7 ior=1.49
+box res_tank size=[40, 40, 40] at=[0, 0, 20] material=res_glass
+box rod size=[60, 10, 10] at=[0, 0, 20]
+`;
+  const cPierce = compileBarocad(pierceSrc);
+  assert.equal(cPierce.ok, true, cPierce.ok ? '' : cPierce.errors.join('; '));
+  if (cPierce.ok) {
+    const clrPierce = analyzeBarocadAssemblyClearance(cPierce);
+    assert.equal(clrPierce.hasInterference, true);
+    assert.equal(clrPierce.overlappingPairs.length, 1);
+    assert.equal(clrPierce.containedPairs.length, 0);
+  }
+
+  // 8. Explicit hollow_fill inside solid opaque tank (and placed part instances) exempts only paired tank+fluid.
+  const solidOpaqueHfSrc = `
+part unit:
+  box res_tank size=[40, 30, 30] at=[0, 0, 15]
+  hollow_fill fluid tank=res_tank wall=3 fill_ratio=0.6
+place unit as u1 at=[0, 0, 0]
+place unit as u2 at=[80, 0, 0]
+`;
+  const cOpaqueHf = compileBarocad(solidOpaqueHfSrc);
+  assert.equal(cOpaqueHf.ok, true, cOpaqueHf.ok ? '' : cOpaqueHf.errors.join('; '));
+  if (cOpaqueHf.ok) {
+    const clrHf = analyzeBarocadAssemblyClearance(cOpaqueHf);
+    assert.equal(clrHf.hasInterference, false);
+    assert.equal(clrHf.overlappingPairs.length, 0);
+    assert.equal(clrHf.containedPairs.length, 2);
+    assert.equal(clrHf.totalInterferenceVolumeMm3, 0);
+  }
+});

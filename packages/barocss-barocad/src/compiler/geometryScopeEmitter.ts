@@ -895,7 +895,7 @@ export function emitGeometryLines(
       if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
-      if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies)) {
+      if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies, scope)) {
         continue;
       }
       if (tryEmitSheetMetalStatement(text, env, scope, sliceCtx, localBodies, sketches)) {

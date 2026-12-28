@@ -2945,3 +2945,33 @@ test('#5774 classifyBarocadWarning and classifyBarocadError classify motion_no_o
   assert.equal(errDiag.remediation?.action, 'adjust_value');
   assert.equal(errDiag.remediation?.parameter, 'dial_angle');
 });
+
+test('hollow_fill rejects missing/unknown/consumed tank, invalid bounds, non-finite inputs, and unknown keys (#5776)', () => {
+  const badScripts = [
+    ['box t size=[40,40,40]\nhollow_fill f', /requires tank=/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=missing', /unknown tank/i],
+    ['box t size=[40,40,40]\nbox c size=[5,5,5]\nsubtract t c as t2\nhollow_fill f tank=t', /consumed/i],
+    ['box t size=[40,40,40]\nhollow_fill t tank=t', /duplicate body/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t wall=0', /wall must be/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t wall=-1', /wall must be/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t wall=20', /insufficient cavity/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t fill_ratio=0', /fill_ratio/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t fill_ratio=-0.2', /fill_ratio/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t fill_ratio=1', /fill_ratio/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t fill_ratio=1.5', /fill_ratio/i],
+    ['box t size=[40,40,10]\nhollow_fill f tank=t wall=2 fill_ratio=0.02', /fluid height/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t clearance=-0.5', /clearance must be/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t corner_r=-1', /corner_r must be/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t wall=5 fill_ratio=0.5 corner_r=20', /exceeds fluid solid bounds/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t wall=NaN', /wall|finite|NaN/i],
+    ['box t size=[40,40,40]\nhollow_fill f tank=t bogus=1', /unknown|bogus|unsupported/i],
+  ] as const;
+  for (const [script, pattern] of badScripts) {
+    const res = compileBarocad(script);
+    assert.equal(res.ok, false, `expected failure for: ${script}`);
+    if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
+  }
+  assert.equal(BAROCAD_SYSTEM_PROMPT.includes('hollow_fill <'), true);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

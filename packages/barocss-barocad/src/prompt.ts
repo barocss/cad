@@ -215,6 +215,7 @@ BaroCAD v10 DSL Grammar:
 
 [Plastics, Enclosures & Joinery]
   shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
+  hollow_fill <id> tank=<tankId> [wall=<e>] [fill_ratio=<0.05..0.98>] [clearance=<e>] [corner_r=<e>] [color=...] [material=...]
   hole <targetId> d=<e> [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
   rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [at_z=<e>] [dir=[dx,dy,dz]] [face=floor|...] [as <id>]
   boss <targetId> od=<e> [id=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [draft=<deg>] [ribs=<n>] [as <id>]

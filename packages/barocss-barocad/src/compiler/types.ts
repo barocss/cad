@@ -422,6 +422,7 @@ export interface BodyRecord {
   partCount?: number;
   instanceTransformed?: boolean;
   loftMeta?: LoftShellMeta;
+  hollowFillTankRef?: string;
 }
 
 export interface PlaneRecord {
