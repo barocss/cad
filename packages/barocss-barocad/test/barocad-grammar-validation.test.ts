@@ -2086,7 +2086,7 @@ test('Wave 6D-1 frame fasteners and place mirror/pattern validation refusals and
     ['frame f path=[[0,0,0],[0,0,600],[400,0,300],[0,0,300]] segments=[[0,1],[2,3]] profile=rect size=[40,40] wall=3 tee=butt\nweld_bead w1 on f member=1 end=end leg=3\nweld_bead w2 on f member=1 end=end leg=2 inner=true', /BEAD_SHARED_CONTEXT/],
     ['part p:\n  box b size=[10,10,10]\nplace p mirror=ab', /expected xy \| xz \| yz/],
     ['part p:\n  box b size=[10,10,10]\nplace p mirror_keep=false', /requires mirror=/],
-    ['part p:\n  box b size=[10,10,10]\nplace p pattern=linear(count=1, step=[10,0,0])', /between 2 and 128/],
+    ['part p:\n  box b size=[10,10,10]\nplace p pattern=linear(count=1, step=[10,0,0])', /between 2 and 512/],
     ['part p:\n  box b size=[10,10,10]\nplace p pattern=linear(count=3, step=[0,0,0])', /non-zero step/],
     ['part p:\n  box b size=[10,10,10]\nplace p pattern=circular(count=4, axis=w)', /expected x \| y \| z/],
     ['part p:\n  box b size=[10,10,10]\nplace p pattern=circular(count=4, span=0)', /non-zero and in \[-360, 360\]/],

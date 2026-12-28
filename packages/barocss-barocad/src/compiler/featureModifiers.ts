@@ -479,8 +479,8 @@ export function tryEmitBodyModifierStatement(
     const separate = parseStrictBoolOption(kv.separate, 'separate', `pattern ${mode}`) ?? false;
     const countRaw = evalScalarExpr(kv.count ?? '', env, 'pattern count');
     const count = Math.round(countRaw);
-    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 64) {
-      throw new Error('pattern requires integer count between 2 and 64');
+    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 512) {
+      throw new Error('pattern requires integer count between 2 and 512');
     }
     const localRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'pattern rot');
     const localAt = parseVec3(kv.at, env, [0, 0, 0], 'length', 'pattern at');

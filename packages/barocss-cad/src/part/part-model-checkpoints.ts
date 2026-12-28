@@ -31,7 +31,7 @@ export function admit(input: unknown): CadPartDocument {
   const fail = (detail: string, feature: string | null = null): never => { throw new CadPartError('FORMAT', feature, detail); };
   if (!isRecord(input) || input.format !== 'barocss-cad-part' || input.version !== 1 || input.units !== 'mm') fail('a barocss-cad-part version 1 document in mm is required');
   const doc = input as unknown as CadPartDocument;
-  if (!isRecord(doc.parameters) || Object.keys(doc.parameters).length > CadPartLimits.parameters) fail('parameters must be an object of at most 256 entries');
+  if (!isRecord(doc.parameters) || Object.keys(doc.parameters).length > CadPartLimits.parameters) fail(`parameters must be an object of at most ${CadPartLimits.parameters} entries`);
   for (const [k, v] of Object.entries(doc.parameters)) if (!ID.test(k) || typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > CadPartLimits.length) fail(`parameter ${k} must be a finite number within ±10000`);
   if (!Array.isArray(doc.features) || doc.features.length > CadPartLimits.features) fail(`features must be an array of at most ${CadPartLimits.features} features`);
   const seen = new Set<string>();
@@ -743,14 +743,14 @@ export function resolveSketchResult(
   const loops = (key: 'regions' | 'holes') => {
     const list = f[key] as unknown;
     if (list === undefined) return {};
-    if (!Array.isArray(list) || list.length > CadPartLimits.edges) fail('INPUT', `${key} must list up to 64 loops`);
+    if (!Array.isArray(list) || list.length > CadPartLimits.edges) fail('INPUT', `${key} must list up to ${CadPartLimits.edges} loops`);
     return { [key]: (list as unknown[]).map((segments, i) => sketchOuter({ profile: 'loop', segments }, xyTrack, (code, detail) => fail(code, `${key}[${i}]: ${detail}`))) };
   };
   const isExplicitOpen = (f.profile === 'polygon' || f.profile === 'loop') && f.closed === false;
   if (f.profile === 'curve') {
     if (f.regions !== undefined || f.holes !== undefined) fail('INPUT', 'curve sketches cannot specify regions or holes');
     const rawCurves = f.curves as unknown;
-    if (!Array.isArray(rawCurves) || !rawCurves.length || rawCurves.length > CadPartLimits.edges) fail('INPUT', 'curve sketch needs 1 to 64 NURBS curves');
+    if (!Array.isArray(rawCurves) || !rawCurves.length || rawCurves.length > CadPartLimits.edges) fail('INPUT', `curve sketch needs 1 to ${CadPartLimits.edges} NURBS curves`);
     const curves = (rawCurves as Record<string, unknown>[]).map((c, idx) => {
       if (!isRecord(c) || !Array.isArray(c.knots) || !Array.isArray(c.controlPoints) || !Array.isArray(c.weights) || typeof c.degree !== 'number') {
         fail('INPUT', `curves[${idx}] must be a NURBS curve`);

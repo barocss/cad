@@ -119,7 +119,7 @@ test('rectangular cut: empty or outside tools do not create stock copies; cap bo
   const entering = structuredClone(outside); entering.parameters.seedX = 72; entering.parameters.spacing = -16;
   output(evaluateCadPart(entering), 23360);
   const max = structuredClone(outside); Object.assign(max.features.at(-1), { count: 8, count2: 8 });
-  assert.equal(CadPartLimits.copies, 64); output(evaluateCadPart(max), 24000);
+  assert.equal(CadPartLimits.copies, 512); output(evaluateCadPart(max), 24000);
   const empty = document(); empty.features.splice(5, 0, { id: 'emptyTool', kind: 'difference', target: 'seedPosition', tool: 'seedPosition' });
   empty.features.find(f => f.id === 'seed').tool = 'emptyTool';
   output(evaluateCadPart(empty), 24000);

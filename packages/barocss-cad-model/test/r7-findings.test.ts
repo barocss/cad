@@ -31,8 +31,8 @@ test('R7: exportStudioStep with a fixed timestamp writes the same bytes; without
   const now = exportStudioStep(doc, { name: 'plate' }); assert.ok(!now.text.includes(`'${at}'`));
 });
 
-test('R7: a fillet of more than 64 edges names its own limit, not "no edges"; an empty list keeps the old title', () => {
-  const edges = Array.from({ length: 65 }, (_, i) => `e1.side${i}|e1.top`);
+test('R7: a fillet of more than 512 edges names its own limit, not "no edges"; an empty list keeps the old title', () => {
+  const edges = Array.from({ length: 513 }, (_, i) => `e1.side${i}|e1.top`);
   const part = { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] }, { id: 'e1', kind: 'extrude', sketch: 's', height: 5 }, { id: 'f', kind: 'fillet', target: 'e1', edges, radius: 1 }] };
   let cause: unknown;
   try { evaluateCadPart(part as never); } catch (e) { cause = e; }
@@ -40,8 +40,8 @@ test('R7: a fillet of more than 64 edges names its own limit, not "no edges"; an
   const fe = friendlyCause(cause);
   assert.equal(fe.title, 'Too many edges in one finish');
   assert.equal(fe.code, 'FINISH_EDGES_LIMIT');
-  assert.ok(fe.detail?.startsWith('[FINISH_EDGES_LIMIT] f: a fillet takes at most 64 edges'), fe.detail);
-  assert.equal(friendly('n2: edges must list 1 to 64 edge names').title, 'This chamfer has no edges');
+  assert.ok(fe.detail?.startsWith('[FINISH_EDGES_LIMIT] f: a fillet takes at most 512 edges'), fe.detail);
+  assert.equal(friendly('n2: edges must list 1 to 512 edge names').title, 'This chamfer has no edges');
 });
 
 

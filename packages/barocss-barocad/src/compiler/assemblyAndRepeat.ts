@@ -571,8 +571,8 @@ export function instantiateAssemblyAndRepeats(
   const evalRepeatSeeds = (rb: NestedRepeatBlock): RawRepeatSeed[] => {
     const countRaw = evalScalarExpr(rb.countRaw, env, 'repeat count');
     const count = Math.round(countRaw);
-    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 128) {
-      throw new Error(`repeat requires integer count between 1 and 128, got "${rb.countRaw}" (${countRaw})`);
+    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 512) {
+      throw new Error(`repeat requires integer count between 1 and 512, got "${rb.countRaw}" (${countRaw})`);
     }
 
     let axis: 'x' | 'y' | 'z' = 'z';

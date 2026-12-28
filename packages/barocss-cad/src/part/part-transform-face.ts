@@ -33,7 +33,7 @@ export function transformFaceOperation(
   const rawFaces = f.faces as unknown;
   if (!Array.isArray(rawFaces) || !rawFaces.length || rawFaces.length > CadPartLimits.edges
     || rawFaces.some(name => typeof name !== 'string' || !name.trim())) {
-    return fail('INPUT', 'transform-face faces must list 1 to 64 non-empty face names');
+    return fail('INPUT', `transform-face faces must list 1 to ${CadPartLimits.edges} non-empty face names`);
   }
   const faces = rawFaces as string[];
   if (new Set(faces).size !== faces.length) {

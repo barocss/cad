@@ -456,7 +456,7 @@ test('loft: ruled sections at heights, exact volumes, quadrature mass, watertigh
   const holed = evaluateCadPart(D([circle('a', 0, 0, 10), circle('b', 6, 0, 4), loft(['a', 0], ['b', 6]), { id: 'h', kind: 'hole', target: 'L', center: [5, 0], radius: 1.5 }])).outputs.at(-1);
   assert.equal(checkBrep(holed.brep).valid, true);
   assert.ok(Math.abs(volume(holed) - (2 * pi * (100 + 16 + 40) - 2.25 * pi * 6)) < 2e-3 * volume(holed), String(volume(holed)));
-  refused(D([circle('a', 0, 0, 5), loft(['a', 0])]), 'INPUT', /2 to 64 sections/);
+  refused(D([circle('a', 0, 0, 5), loft(['a', 0])]), 'INPUT', /2 to 512 sections/);
   refused(D([circle('a', 0, 0, 5), circle('b', 0, 0, 3), loft(['a', 4], ['b', 4])]), 'PARAMETER', /must lie above/);
 });
 

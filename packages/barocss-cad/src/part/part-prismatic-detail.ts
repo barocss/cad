@@ -94,7 +94,7 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
       if (!Array.isArray(selected) || selected.length !== 1 || typeof selected[0] !== 'string' || !selected[0] || selected[0].includes('+')) fail('INPUT', 'profile relief faces must contain exactly one exact cap face name');
       const face = (selected as string[])[0];
       if (f.clearance !== undefined && (typeof f.clearance !== 'number' || !Number.isFinite(f.clearance) || f.clearance < 0 || f.clearance > CadPartLimits.length)) fail('INPUT', 'profile relief clearance must be a finite nonnegative native length');
-      if (!Array.isArray(names) || !names.length || names.length > CadPartLimits.edges) fail('INPUT', 'profile relief needs 1..64 distinct component sketch references');
+      if (!Array.isArray(names) || !names.length || names.length > CadPartLimits.edges) fail('INPUT', `profile relief needs 1..${CadPartLimits.edges} distinct component sketch references`);
       if (target.length !== 1) fail('REFERENCE', 'profile relief target must be one nonempty solid');
       const seen = new Set<string>(), sketches: ReliefSketch[] = [];
       for (const name of names as unknown[]) {

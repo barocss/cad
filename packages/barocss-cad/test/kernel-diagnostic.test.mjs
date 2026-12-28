@@ -245,7 +245,7 @@ test('Profile relief containment refusal emits PROFILE_RELIEF_OUTSIDE_CAP diagno
 
 test('Fillet/chamfer refusals emit structured limits and propagate through @barocss/cad/api', () => {
   // FINISH_EDGES_LIMIT
-  const edges = Array.from({ length: 65 }, (_, i) => `e1.side${i}|e1.top`);
+  const edges = Array.from({ length: 513 }, (_, i) => `e1.side${i}|e1.top`);
   assert.throws(
     () => evaluateCadPart(doc([
       { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
@@ -257,8 +257,8 @@ test('Fillet/chamfer refusals emit structured limits and propagate through @baro
       assert.equal(e.code, 'FINISH_EDGES_LIMIT');
       const d = kernelDiagnosticOf(e);
       assert.equal(d?.diagnosticCode, 'FINISH_EDGES_LIMIT');
-      assert.equal(d?.measured, 65);
-      assert.equal(d?.limit, 64);
+      assert.equal(d?.measured, 513);
+      assert.equal(d?.limit, 512);
       assert.equal(d?.unit, 'count');
       return true;
     },

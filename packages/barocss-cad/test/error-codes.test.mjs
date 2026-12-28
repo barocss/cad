@@ -81,24 +81,24 @@ test('R7.3a batch 2: a part-model refusal carries its message\'s specific code, 
   const coded = new CadPartError('PARAMETER', 'n3', '[RADIUS_EXCEEDS_FACE] the radius 9 mm exceeds the face');
   assert.equal(coded.code, 'RADIUS_EXCEEDS_FACE'); assert.deepEqual(coded.details, { category: 'PARAMETER' });
   assert.equal(coded.message, 'n3: [RADIUS_EXCEEDS_FACE] the radius 9 mm exceeds the face');
-  const plain = new CadPartError('INPUT', 'n2', 'edges must list 1 to 64 edge names');
-  assert.equal(plain.code, 'INPUT'); assert.deepEqual(plain.details, { category: 'INPUT' }); assert.equal(plain.message, 'n2: edges must list 1 to 64 edge names');
+  const plain = new CadPartError('INPUT', 'n2', 'edges must list 1 to 512 edge names');
+  assert.equal(plain.code, 'INPUT'); assert.deepEqual(plain.details, { category: 'INPUT' }); assert.equal(plain.message, 'n2: edges must list 1 to 512 edge names');
   // (A bracketed word that is no refusal code of the kernel's is left in the words.)
   assert.equal(refusalCodeOf('no edge named [NOT_A_CODE_X]'), undefined);
   assert.throws(() => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [{ id: 'a', kind: 'extrude', sketch: 'nope', height: 1 }] }),
     e => e.code === 'REFERENCE' && e.details.category === 'REFERENCE' && e.message === 'a: sketch: no earlier feature nope');
 });
 
-test('a fillet or chamfer listing more than 64 edges is refused by its own code; an empty list keeps the old message', () => {
+test('a fillet or chamfer listing more than 512 edges is refused by its own code; an empty list keeps the old message', () => {
   const doc = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
   const base = [{ id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] }, { id: 'e1', kind: 'extrude', sketch: 's', height: 5 }];
-  const edges = Array.from({ length: 65 }, (_, i) => `e1.side${i}|e1.top`);
+  const edges = Array.from({ length: 513 }, (_, i) => `e1.side${i}|e1.top`);
   for (const kind of ['fillet', 'chamfer']) {
     assert.throws(() => evaluateCadPart(doc([...base, { id: 'f', kind, target: 'e1', edges, ...(kind === 'fillet' ? { radius: 1 } : { distance: 1 }) }])),
-      e => e.code === 'FINISH_EDGES_LIMIT' && e.details.category === 'INPUT' && e.message.includes(`a ${kind} takes at most 64 edges`) && e.message.includes('lists 65'));
+      e => e.code === 'FINISH_EDGES_LIMIT' && e.details.category === 'INPUT' && e.message.includes(`a ${kind} takes at most 512 edges`) && e.message.includes('lists 513'));
   }
   assert.throws(() => evaluateCadPart(doc([...base, { id: 'f', kind: 'fillet', target: 'e1', edges: [], radius: 1 }])),
-    e => e.code === 'INPUT' && e.message.includes('edges must list 1 to 64 edge names'));
+    e => e.code === 'INPUT' && e.message.includes('edges must list 1 to 512 edge names'));
 });
 
 

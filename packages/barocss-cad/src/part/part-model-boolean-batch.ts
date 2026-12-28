@@ -768,7 +768,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         const curveRes = picked.result as Extract<Result, { kind: 'curve' }>;
         curves = picked.part === null ? [...curveRes.curves] : [curveRes.curves[picked.part]];
       } else if (given !== undefined) {
-        if (!Array.isArray(given) || !given.length || given.length > CadPartLimits.edges) fail('INPUT', 'curves must list 1 to 64 NURBS curves');
+        if (!Array.isArray(given) || !given.length || given.length > CadPartLimits.edges) fail('INPUT', `curves must list 1 to ${CadPartLimits.edges} NURBS curves`);
         curves = (given as Record<string, unknown>[]).map((c, i) => {
           if (!isRecord(c)) fail('INPUT', `curves[${i}] must be a NURBS curve { degree, knots, controlPoints, weights }`);
           const curve = makeCurve(`split_curve${i}`, c.degree as number, c.knots as number[], c.controlPoints as Point[], c.weights as number[]);
