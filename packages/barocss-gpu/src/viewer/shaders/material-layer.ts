@@ -433,6 +433,16 @@ fn filmTint(nov: f32, film: f32, world: vec3f) -> vec3f {
   // (A film tints what it reflects, most at grazing angles: a sheen of colours, not a paint.)
   return mix(vec3f(1.0), 0.75 + 0.5 * t, film * (0.35 + 0.65 * pow(1.0 - nov, 2.0)));
 }
+/** Analytical directional albedo E_ss(nov, a) for height-correlated Smith GGX (a = rough^2),
+ *  bounded to [0.15, 1.0] and NaN-safe for energy-conserving multiscattering compensation. */
+fn ggxDirAlbedo(nov: f32, a: f32) -> f32 {
+  let mc = clamp(nov, 0.0, 1.0);
+  let ac = clamp(a, 0.0, 1.0);
+  let a2 = ac * ac;
+  let g = (mc * ac) / (mc * mc + a2 + 1e-4);
+  let e = 1.0 - (a2 * (0.19 + 2.42 * mc)) / (1.0 + 1.50 * a2 + 1.62 * mc) - 0.10 * g * (1.0 - 0.5 * ac);
+  return clamp(e, 0.15, 1.0);
+}
 fn brdfLayered(v: vec3f, l: vec3f, base: vec3f, metallic: f32, a: f32, layer: Layer, tint: vec3f) -> vec3f {
   let n = layer.n;
   let h = normalize(v + l);
@@ -442,7 +452,9 @@ fn brdfLayered(v: vec3f, l: vec3f, base: vec3f, metallic: f32, a: f32, layer: La
   let f = schlick(f0, max(dot(v, h), 0.0));
   var dist = ggx(max(dot(n, h), 0.0), a);
   if (layer.aniso > 0.0) { dist = ggxAniso(n, h, layer.along, a, layer.aniso); }
-  let spec = dist * smith(nov, nol, a) * f;
+  let eGgx = ggxDirAlbedo(nov, a);
+  let fMs = vec3f(1.0) + clamp(f0, vec3f(0.0), vec3f(1.0)) * (1.0 / eGgx - 1.0);
+  let spec = dist * smith(nov, nol, a) * f * fMs;
   let diffuse = (vec3f(1.0) - f) * (1.0 - metallic) * base / PI;
   var c = (diffuse + spec) * nol;
   if (layer.coat > 0.0) {
