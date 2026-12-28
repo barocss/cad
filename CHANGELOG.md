@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.132] - 2026-12-28
+
+### Added (`@barocss/barocad`, `@barocss/cad-model`, `@barocss/cad-parts`, `@barocss/cad-sheet`, `@barocss/cad-frames`)
+- **Wave 7A — 14 Class-A Surfacing & Direct Shaping Statements (#5728)**: Added `ruled_surface`, `extend_surface`, `replace_face`, `untrim_surface`, `unstitch_surface`, `reverse_surface`, `boundary_fill`, `face_dome`, `face_fillet`, `full_round`, `transform_face`, `thin_extrude`, `rail_revolve`, and `cylindrical_wrap`.
+- **Wave 7B — 14 Mechanical, Robotics & Powertrain Hardware Statements (#5729)**: Added `internal_gear`, `ratchet_wheel`, `geneva_wheel`, `pillow_block`, `shaft_collar`, `retaining_ring`, `oring`, `pin`, `eye_bolt`, `wing_nut`, `t_slot_nut`, `handwheel`, `lobed_knob`, and `pipe_flange`, plus `shaft grooves=/holes=`.
+- **Wave 7C — 26 Enclosure, Joinery, Sheet Metal, T-Slot & Frame Attachment Statements (#5730)**: Added `cable_grommet`, `connector_body`, `connector_opening`, `panel_cutout`, `keyhole_slot`, `captive_nut_slot`, `tslot`, `dogbone`, `finger_joint`, `tab_and_slot`, `living_hinge`, `crush_rib`, `sheet_jog`, `sheet_dimple`, `sheet_bead`, `sheet_gusset`, `sheet_extruded_hole`, `sheet_knockout`, `sheet_lance_tab`, `sheet_bridge_lance`, `sheet_perforate`, `sheet_lofted_flange`, `sheet_path_flange`, `frame_clamp`, `frame_lug`, and `frame_splice`.
+- **Wave 7D — 13 Feature Patterns, Construction Planes & Surface Detail Statements (#5731)**: Added `curve_body_pattern`, `linear_feature_pattern`, `circular_feature_pattern`, `fill_feature_pattern`, `curve_feature_pattern`, `offset_plane`, `plane_along_path`, `plane_at_angle`, `three_point_plane`, and `tangent_plane` (with `sketch ... on <planeId>:`), plus `face_knurl`, `face_thread`, and `surface_emboss`.
+
 ## [0.5.131] - 2026-12-28
 
 ### Added (`@barocss/barocad`, `@barocss/cad-model`, `@barocss/gpu`, `scripts`)
