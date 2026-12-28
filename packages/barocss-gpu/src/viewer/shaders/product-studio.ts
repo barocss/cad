@@ -51,37 +51,41 @@ fn productStudioEnv(d: vec3f, rough: f32) -> vec3f {
   let elev = dot(d, b.up);
   let warm = warmStudioStyle();
   if (warm) {
-    // Studio-grade warm-neutral dome: softer satin-friendly HDR softbox strips (~5.5–7.0 peaks) over
-    // negative-fill bands plus warm side/front fill and tabletop bounce so flat brass dials & optics stay luminous.
-    let horizon = 1.0 - smoothstep(0.0, 0.38 + rough * 0.32, abs(elev));
-    let skyCol = mix(vec3f(0.025, 0.024, 0.023), vec3f(0.095, 0.093, 0.090), smoothstep(0.08, 0.90, elev));
-    let floorCol = mix(vec3f(0.022, 0.021, 0.020), vec3f(0.068, 0.065, 0.061), smoothstep(-0.75, -0.02, elev));
+    // Studio-grade warm-neutral dome tuned to match path-trace studio-warm luminance without multi-bounce GI:
+    // lifted cyclorama walls + front wrap keep dark satin metals (FRONT/SIDE/HERO) sculpted instead of crushed.
+    let horizon = 1.0 - smoothstep(0.0, 0.36 + rough * 0.30, abs(elev));
+    let skyCol = mix(vec3f(0.11, 0.107, 0.102), vec3f(0.22, 0.214, 0.205), smoothstep(0.06, 0.90, elev));
+    let floorCol = mix(vec3f(0.09, 0.087, 0.081), vec3f(0.18, 0.174, 0.164), smoothstep(-0.75, -0.02, elev));
     var env = mix(floorCol, skyCol, smoothstep(-0.08, 0.08, elev));
-    env = mix(env, vec3f(0.024, 0.023, 0.022), horizon * 0.72);
+    env = mix(env, vec3f(0.042, 0.040, 0.038), horizon * 0.56);
     // 1. Overhead-left key softbox (primary sculpted satin wrap).
     let keyDir = normalize(-b.fwd * 0.28 - b.right * 0.56 + b.up * 0.78);
     let keyRight = normalize(cross(keyDir, b.up));
-    env += vec3f(1.0, 0.985, 0.96) * 5.8 * softboxPanel(d, keyDir, keyRight, 0.30, 0.20, rough);
+    env += vec3f(1.0, 0.985, 0.96) * 4.2 * softboxPanel(d, keyDir, keyRight, 0.30, 0.21, rough);
     // 2. Overhead broad satin ribbon strip (smooth highlight sweep across barrels, collars, and vials).
     let stripDir = normalize(-b.fwd * 0.22 + b.right * 0.08 + b.up * 0.97);
     let stripRight = b.right;
-    env += vec3f(1.0, 0.992, 0.975) * 6.8 * softboxPanel(d, stripDir, stripRight, 0.58, 0.12, rough);
+    env += vec3f(1.0, 0.992, 0.975) * 4.3 * softboxPanel(d, stripDir, stripRight, 0.56, 0.13, rough);
     // 3. Right warm-neutral side fill & rim softbox (keeps flat +Y brass dials luminous instead of olive).
     let rimDir = normalize(-b.fwd * 0.22 + b.right * 0.88 + b.up * 0.38);
     let rimRight = normalize(cross(rimDir, b.up));
-    env += vec3f(1.04, 0.99, 0.92) * 5.2 * softboxPanel(d, rimDir, rimRight, 0.24, 0.40, rough);
+    env += vec3f(1.04, 0.99, 0.92) * 3.9 * softboxPanel(d, rimDir, rimRight, 0.28, 0.40, rough);
     // 4. Front-left warm fill card (gentle gradient separated from key by soft negative fill).
     let fillDir = normalize(-b.fwd * 0.38 - b.right * 0.86 + b.up * 0.32);
     let fillRight = normalize(cross(fillDir, b.up));
-    env += vec3f(1.03, 0.98, 0.92) * 2.4 * softboxPanel(d, fillDir, fillRight, 0.26, 0.30, rough);
+    env += vec3f(1.03, 0.98, 0.92) * 2.4 * softboxPanel(d, fillDir, fillRight, 0.32, 0.36, rough);
     // 5. Rear overhead kicker strip (top rim and chamfer highlights).
     let kickDir = normalize(b.fwd * 0.64 - b.right * 0.34 + b.up * 0.69);
     let kickRight = normalize(cross(kickDir, b.up));
-    env += vec3f(0.99, 0.985, 0.97) * 4.4 * softboxPanel(d, kickDir, kickRight, 0.36, 0.12, rough);
-    // 6. Subtle warm lower tabletop bounce card illuminating downward-tilted metal reflections & dial faces.
+    env += vec3f(0.99, 0.985, 0.97) * 3.3 * softboxPanel(d, kickDir, kickRight, 0.36, 0.14, rough);
+    // 6. Front slightly-offset soft studio wrap (lifts dark satin metals in FRONT/SIDE without flattening radial sheen).
+    let frontDir = normalize(-b.fwd * 0.88 - b.right * 0.22 + b.up * 0.42);
+    let frontRight = normalize(cross(frontDir, b.up));
+    env += vec3f(1.02, 0.99, 0.94) * 2.2 * softboxPanel(d, frontDir, frontRight, 0.34, 0.24, rough);
+    // 7. Subtle warm lower tabletop bounce card illuminating downward-tilted metal reflections & dial faces.
     let bounceDir = normalize(-b.fwd * 0.55 + b.right * 0.68 - b.up * 0.32);
     let bounceRight = normalize(cross(bounceDir, b.up));
-    env += vec3f(1.04, 0.99, 0.92) * 1.9 * softboxPanel(d, bounceDir, bounceRight, 0.42, 0.26, rough);
+    env += vec3f(1.04, 0.99, 0.92) * 2.0 * softboxPanel(d, bounceDir, bounceRight, 0.44, 0.26, rough);
     return env;
   }
   // Cyclorama dome with deeper negative-fill studio bands so curved white holds sculpted gradients and metals gleam.
@@ -128,10 +132,10 @@ fn productStudioIrradiance(n: vec3f) -> vec3f {
   let rimDir = normalize(-b.fwd * 0.22 + b.right * 0.90 + b.up * 0.37);
   let upDot = dot(n, b.up);
   if (warmStudioStyle()) {
-    let hemi = mix(vec3f(0.075, 0.073, 0.070), vec3f(0.195, 0.191, 0.184), upDot * 0.5 + 0.5);
-    let keyW = max(dot(n, keyDir), 0.0) * 0.28;
-    let fillW = pow(max(dot(n, fillDir) * 0.5 + 0.5, 0.0), 1.45) * 0.11;
-    let rimW = pow(max(dot(n, rimDir), 0.0), 1.6) * 0.18;
+    let hemi = mix(vec3f(0.13, 0.126, 0.120), vec3f(0.26, 0.254, 0.244), upDot * 0.5 + 0.5);
+    let keyW = max(dot(n, keyDir), 0.0) * 0.30;
+    let fillW = pow(max(dot(n, fillDir) * 0.5 + 0.5, 0.0), 1.35) * 0.15;
+    let rimW = pow(max(dot(n, rimDir), 0.0), 1.5) * 0.21;
     return hemi + vec3f(1.0, 0.985, 0.96) * keyW + vec3f(0.99, 0.965, 0.93) * fillW + vec3f(0.95, 0.96, 0.97) * rimW;
   }
   // Keep shadow side deep enough for bright painted white (#f2f4f8) to hold unmistakable form shading.

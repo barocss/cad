@@ -382,10 +382,12 @@ export class Mesh {
   /** @internal Its frame cost record while the viewer counts (Viewer.costs, O10), made when first drawn counting. */
   cost: MeshCost | null = null;
   /** Pick id (1-based; 0 is empty space). */
+  private _explicitFinishOrigin = false;
   readonly id: number;
 
   constructor(readonly geometry: Geometry, private readonly owner: Viewer, id: number, options: AddMeshOptions) {
     this.id = id;
+    this._explicitFinishOrigin = hasExplicitFinishOrigin(options.material?.finish);
     const material = materialOf(options.material);
     this.checkMaterialMaps(material);
     this._material = material;
@@ -433,6 +435,8 @@ export class Mesh {
     }
     const next = materialOf(merged);
     this.checkMaterialMaps(next);
+    if (m.finish !== undefined) this._explicitFinishOrigin = hasExplicitFinishOrigin(m.finish);
+    else if (m.surfaceFinish !== undefined) this._explicitFinishOrigin = false;
     this._material = next; this._params = null; this.touch();
   }
   private checkMaterialMaps(m: Material): void {
@@ -533,6 +537,8 @@ export class Mesh {
   remove(): void { this.owner.remove(this); }
   private touch(): void { this.dirty = true; this.owner.requestRender(); }
 
+  /** @internal Whether the mesh's material supplied an explicit finite `finish.origin`. */
+  get explicitFinishOrigin(): boolean { return this._explicitFinishOrigin; }
   /** @internal The object block (see Object in shaders.ts); lines carry their width in device pixels. */
   pack(into: Float32Array, at: number, pixelRatio: number): void {
     const f = into, m = this._material, o = at / 4;
@@ -558,7 +564,7 @@ export class Mesh {
     const fin = m.finish, surface = this.geometry.topology === 'triangles';
     if (surface && (fin || m.clearcoat > 0 || m.film > 0)) {
       f[o + 52] = fin ? SURFACE_FINISHES.indexOf(fin.kind) + 1 : 0; f[o + 53] = fin?.scale ?? 1; f[o + 54] = fin?.strength ?? 0; f[o + 55] = m.clearcoat;
-      const ax = fin?.axis ?? [0, 0, 1], og = fin?.origin ?? [0, 0, 0];
+      const ax = fin?.axis ?? [0, 0, 1], og = resolveFinishOrigin(fin, this._explicitFinishOrigin, this.geometry.bounds);
       f[o + 56] = ax[0]; f[o + 57] = ax[1]; f[o + 58] = ax[2]; f[o + 59] = m.clearcoatRoughness;
       f[o + 60] = og[0]; f[o + 61] = og[1]; f[o + 62] = og[2]; f[o + 63] = m.film;
     } else f.fill(0, o + 52, o + 64);
@@ -618,6 +624,40 @@ function dataMapOf(map: ImageTexture | null | undefined): ImageTexture | null {
 }
 const hasDataMaps = (m: Material): boolean => !!(m.normalMap || m.roughnessMap || m.metallicMap);
 const unit = (v: number | undefined) => Number.isFinite(v) ? Math.min(1, Math.max(0, v!)) : 0;
+const hasExplicitFinishOrigin = (f: SurfaceFinish | null | undefined): boolean =>
+  Boolean(f?.origin && f.origin.length === 3 && f.origin.every(Number.isFinite));
+
+/** Computes the local bounding-box center of vertex positions; falls back to `[0, 0, 0]` if empty or non-finite. */
+export function localBboxCenter(positions: ArrayLike<number> | null | undefined): Vec3 {
+  if (!positions || positions.length < 3) return [0, 0, 0];
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return [0, 0, 0];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  if (!Number.isFinite(minX)) return [0, 0, 0];
+  return [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)];
+}
+
+/** Returns explicit finite `finish.origin`, or the mesh's local bbox center for `turned` finishes when omitted. */
+export function resolveFinishOrigin(
+  finish: SurfaceFinish | null | undefined,
+  explicitOrigin: boolean,
+  bounds: Box3 | null,
+  fallback: Vec3 = [0, 0, 0],
+): Vec3 {
+  if (!finish) return fallback;
+  if (explicitOrigin) return finish.origin ? [finish.origin[0], finish.origin[1], finish.origin[2]] : fallback;
+  if (finish.kind === 'turned' && bounds && bounds.min.every(Number.isFinite) && bounds.max.every(Number.isFinite)) {
+    return [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), 0.5 * (bounds.min[2] + bounds.max[2])];
+  }
+  return finish.origin ? [finish.origin[0], finish.origin[1], finish.origin[2]] : fallback;
+}
+
 /** A finish as packed: known kind, positive scale, strength 0–1, a unit axis (Z when none or zero). */
 function finishOf(f: SurfaceFinish | null | undefined): Required<SurfaceFinish> | null {
   if (!f || !SURFACE_FINISHES.includes(f.kind)) return null;
