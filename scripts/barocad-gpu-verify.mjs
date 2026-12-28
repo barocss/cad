@@ -40,6 +40,12 @@ import {
   resolveStudioStyle,
 } from './barocad-gpu-style.mjs';
 import {
+  DEFAULT_DOF_APERTURE,
+  DEFAULT_VIDEO_DURATION,
+  DEFAULT_VIDEO_FPS,
+  renderAssemblyVideo,
+} from './barocad-assemble-video.mjs';
+import {
   ALLOWED_VIEWS,
   DEFAULT_PALETTE,
   DEFAULT_SIZE,
@@ -94,6 +100,7 @@ async function loadCoreModules() {
           contents: [
             `export { compileBarocad, verifyBarocadScript, analyzeBarocadAssemblyClearance } from '@barocss/barocad';`,
             `export { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';`,
+            `export { computeKnollingLayout, computeAssemblySequence, evaluateAssemblyPoseAt, evaluateAssemblyCameraAt } from '@barocss/cad-model/assembly';`,
             `export { renderViews, renderPictureView } from '@barocss/cad-agent/views';`,
             `export { encodePng, renderStudioPreviewRgba } from '@barocss/cad-projection';`,
           ].join('\n'),
@@ -581,9 +588,39 @@ export async function verifyAndRenderBarocad(options) {
 
   const renderT0 = performance.now();
   let renderResult = null;
+  let assemblyVideo = null;
   const cpuMode = options.cpuMode ?? DEFAULT_CPU_MODE;
   if (bodies.length > 0) {
-    if (options.backend === 'cpu') {
+    if (options.assembleVideo) {
+      const scenePayload = buildScenePayload(compiled, bodies, renderStyle);
+      assemblyVideo = await renderAssemblyVideo({
+        core,
+        compiled,
+        bodies,
+        scenePayload,
+        width: options.width,
+        height: options.height,
+        outDir,
+        videoPath: options.assembleVideo,
+        fps: options.videoFps ?? DEFAULT_VIDEO_FPS,
+        durationSec: options.videoDuration ?? DEFAULT_VIDEO_DURATION,
+        dofAperture: options.dofAperture ?? DEFAULT_DOF_APERTURE,
+        deps: {
+          findChromeBinary,
+          loadPlaywrightChromium,
+          loadGpuViewerBundle,
+          buildHarnessHtml,
+          buildViewerRigConfig,
+          hexToRgb,
+        },
+      });
+      if (assemblyVideo.warnings.length > 0) warnings.push(...assemblyVideo.warnings);
+      for (const kf of assemblyVideo.keyframes) {
+        if (!(kf.nonBackgroundRatio > MIN_NON_BACKGROUND_RATIO)) {
+          errors.push(`Assembly video keyframe t=${kf.t} appears blank (nonBackgroundRatio=${kf.nonBackgroundRatio} <= ${MIN_NON_BACKGROUND_RATIO}).`);
+        }
+      }
+    } else if (options.backend === 'cpu') {
       renderResult = await renderWithCpuFallback(
         core,
         compiled,
@@ -617,9 +654,11 @@ export async function verifyAndRenderBarocad(options) {
         );
       }
     }
-    for (const view of renderResult.views) {
-      if (!(view.nonBackgroundRatio > MIN_NON_BACKGROUND_RATIO)) {
-        errors.push(`View "${view.name}" appears blank (nonBackgroundRatio=${view.nonBackgroundRatio} <= ${MIN_NON_BACKGROUND_RATIO}).`);
+    if (renderResult) {
+      for (const view of renderResult.views) {
+        if (!(view.nonBackgroundRatio > MIN_NON_BACKGROUND_RATIO)) {
+          errors.push(`View "${view.name}" appears blank (nonBackgroundRatio=${view.nonBackgroundRatio} <= ${MIN_NON_BACKGROUND_RATIO}).`);
+        }
       }
     }
   }
@@ -671,11 +710,11 @@ export async function verifyAndRenderBarocad(options) {
   const report = {
     ok: errors.length === 0 && verify.ok && manifoldOk,
     input: absInput,
-    backend: renderResult?.backend ?? 'none',
+    backend: assemblyVideo?.backend ?? renderResult?.backend ?? 'none',
     cpuMode: renderResult?.backend === 'cpu-fallback' ? (renderResult.cpuMode ?? cpuMode) : cpuMode,
     renderStyle,
     fallbackReason: renderResult?.fallbackReason ?? null,
-    adapterInfo: renderResult?.adapterInfo ?? null,
+    adapterInfo: assemblyVideo?.adapterInfo ?? renderResult?.adapterInfo ?? null,
     compileMs,
     evalMs,
     roundTripMs,
@@ -688,7 +727,8 @@ export async function verifyAndRenderBarocad(options) {
     totalInterferenceVolumeMm3,
     minClearanceMm,
     views: renderResult?.views ?? [],
-    contactSheetPath: renderResult?.contactSheetPath ?? null,
+    contactSheetPath: assemblyVideo?.contactSheetPath ?? renderResult?.contactSheetPath ?? null,
+    ...(assemblyVideo ? { assemblyVideo } : {}),
     ...(motion ? { motion } : {}),
     errors,
     warnings,
