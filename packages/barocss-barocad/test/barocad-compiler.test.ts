@@ -11653,4 +11653,40 @@ test('Wave 7D: feature patterns, construction planes, and surface detail round-t
     assert.match(pcbpDsl, /curve_body_pattern\s+.*result=separate/);
     assert.match(pcbpDsl, /place\s+clip_row\s+as\s+row_b\b.*mirror=yz/);
   }
+
+  // R2 critic regression: P1C_no_mirror_part_body_plane (at + rot without mirror)
+  const partNoMirrorSrc = [
+    'part pln:',
+    '  box blk size=[20, 20, 10] at=[0, 0, 5]',
+    '  offset_plane op_f from=blk face=top offset=6',
+    '  sketch s1 on op_f:',
+    '    rect w=6 h=6',
+    '  extrude e1 from s1 depth=4',
+    'place pln as p1 at=[30, 0, 0]',
+    'place pln as p2 at=[-30, 0, 0] rot=[15, 20, 30]',
+  ].join('\n');
+  const pnm = verifyBarocadScript(partNoMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pnm.ok, true, pnm.errors.join('; '));
+  assert.equal(pnm.bodyCount, 4);
+  const wantPnmVol = 2 * (20 * 20 * 10 + 6 * 6 * 4);
+  assert.ok(Math.abs(pnm.totalVolumeMm3 - wantPnmVol) <= 1e-3, `pnm vol ${pnm.totalVolumeMm3} vs ${wantPnmVol}`);
+  assert.ok((pnm.roundTripVolRelErr ?? 1) <= 1e-6);
+  const pnmC1 = compileBarocad(partNoMirrorSrc);
+  assert.equal(pnmC1.ok, true, pnmC1.ok ? '' : pnmC1.errors.join('; '));
+  if (pnmC1.ok) {
+    const pnmDsl = decompileStudioDocToBarocad(pnmC1.doc);
+    const pnmC2 = compileBarocad(pnmDsl);
+    assert.equal(pnmC2.ok, true, pnmC2.ok ? '' : `${pnmC2.errors.join('; ')}\n---\n${pnmDsl}`);
+    if (pnmC2.ok) {
+      const b1s = [...pnmC1.evalResult!.bodies].sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0] || a.mesh.bounds.min[2] - b.mesh.bounds.min[2]);
+      const b2s = [...pnmC2.evalResult!.bodies].sort((a, b) => a.mesh.bounds.min[0] - b.mesh.bounds.min[0] || a.mesh.bounds.min[2] - b.mesh.bounds.min[2]);
+      assert.equal(b1s.length, b2s.length);
+      for (let k = 0; k < b1s.length; k++) {
+        for (let a = 0; a < 3; a++) {
+          assert.ok(Math.abs(b1s[k].mesh.bounds.min[a] - b2s[k].mesh.bounds.min[a]) <= 1e-4, `pnm body ${k} min[${a}] ${b1s[k].mesh.bounds.min[a]} vs ${b2s[k].mesh.bounds.min[a]}`);
+          assert.ok(Math.abs(b1s[k].mesh.bounds.max[a] - b2s[k].mesh.bounds.max[a]) <= 1e-4, `pnm body ${k} max[${a}] ${b1s[k].mesh.bounds.max[a]} vs ${b2s[k].mesh.bounds.max[a]}`);
+        }
+      }
+    }
+  }
 });
