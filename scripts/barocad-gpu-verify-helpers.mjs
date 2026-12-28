@@ -218,6 +218,9 @@ export function parseCliArgs(argv) {
     args.input = token;
   }
   if (!args.input) throw new Error('Missing required <input.barocad> path.');
+  if (args.assembleVideo && args.backend === 'cpu') {
+    throw new Error('--assemble-video requires WebGPU and cannot be combined with --backend cpu.');
+  }
   return args;
 }
 

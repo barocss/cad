@@ -33,7 +33,11 @@ export function parseVideoDuration(raw) {
 }
 
 export function parseDofAperture(raw) {
-  const n = Number(String(raw ?? '').trim());
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) {
+    throw new Error(`Invalid --dof-aperture "${raw}". Expected finite number between 0 and 2.`);
+  }
+  const n = Number(trimmed);
   if (!Number.isFinite(n) || n < 0 || n > 2) {
     throw new Error(`Invalid --dof-aperture "${raw}". Expected finite number between 0 and 2.`);
   }
@@ -179,7 +183,11 @@ export function buildAssemblyTimelinePayload(core, compiled, bodies, opts = {}) 
 export function findFfmpegBinary() {
   const override = process.env.FFMPEG?.trim();
   if (override) {
-    return existsSync(override) ? resolve(override) : null;
+    const resolved = resolve(override);
+    if (!existsSync(resolved) || !statSync(resolved).isFile()) {
+      throw new Error(`Explicit FFMPEG override is missing or not a file: ${resolved}`);
+    }
+    return resolved;
   }
   const probe = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' });
   return probe.status === 0 ? 'ffmpeg' : null;
@@ -207,6 +215,10 @@ export async function renderAssemblyVideo({
 
   const t0 = performance.now();
   const absVideoPath = resolve(videoPath);
+  if (existsSync(absVideoPath) && statSync(absVideoPath).isDirectory()) {
+    throw new Error(`Output video path is an existing directory: ${absVideoPath}`);
+  }
+  const ffmpeg = findFfmpegBinary();
   mkdirSync(dirname(absVideoPath), { recursive: true });
   mkdirSync(outDir, { recursive: true });
 
@@ -506,7 +518,6 @@ export async function renderAssemblyVideo({
       });
     }
 
-    const ffmpeg = findFfmpegBinary();
     let encoded = false;
     let videoBytes = 0;
     if (ffmpeg) {
@@ -514,6 +525,7 @@ export async function renderAssemblyVideo({
         '-y',
         '-framerate', String(fps),
         '-i', join(framesDir, 'frame-%04d.png'),
+        '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2',
         '-c:v', 'libx264',
         '-pix_fmt', 'yuv420p',
         '-movflags', '+faststart',
@@ -545,9 +557,15 @@ export async function renderAssemblyVideo({
       warnings,
     };
   } finally {
-    if (browser) await browser.close();
-    server.closeAllConnections?.();
-    await new Promise((resolveClose) => server.close(resolveClose));
-    rmSync(framesDir, { recursive: true, force: true });
+    if (browser) {
+      try { await browser.close(); } catch { /* ignore teardown error so server/temp cleanup still runs */ }
+    }
+    try {
+      server.closeAllConnections?.();
+      await new Promise((resolveClose) => server.close(resolveClose));
+    } catch { /* ignore server teardown error */ }
+    try {
+      rmSync(framesDir, { recursive: true, force: true });
+    } catch { /* ignore temp cleanup error */ }
   }
 }

@@ -26,6 +26,7 @@ import {
   KEYFRAME_FRACTIONS,
   buildAssemblyTimelinePayload,
   buildPoseTransformMatrix,
+  findFfmpegBinary,
   parseDofAperture,
   parseVideoDuration,
   parseVideoFps,
@@ -762,10 +763,24 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
     assert.throws(() => parseDofAperture('-0.01'), /Invalid --dof-aperture/);
     assert.throws(() => parseDofAperture('2.5'), /Invalid --dof-aperture/);
     assert.throws(() => parseDofAperture('NaN'), /Invalid --dof-aperture/);
+    assert.throws(() => parseDofAperture(''), /Invalid --dof-aperture/);
+    assert.throws(() => parseDofAperture('   '), /Invalid --dof-aperture/);
+    assert.throws(() => parseCliArgs(['model.barocad', '--assemble-video', '/tmp/a.mp4', '--backend', 'cpu']), /requires WebGPU/);
     assert.throws(() => parseCliArgs(['model.barocad', '--assemble-video']), /Missing value for --assemble-video/);
     assert.throws(() => parseCliArgs(['model.barocad', '--video-fps']), /Missing value for --video-fps/);
     assert.throws(() => parseCliArgs(['model.barocad', '--video-duration']), /Missing value for --video-duration/);
     assert.throws(() => parseCliArgs(['model.barocad', '--dof-aperture']), /Missing value for --dof-aperture/);
+
+    const prevFfmpeg = process.env.FFMPEG;
+    try {
+      process.env.FFMPEG = '/tmp/nonexistent-ffmpeg-binary-check';
+      assert.throws(() => findFfmpegBinary(), /Explicit FFMPEG override is missing or not a file/);
+      process.env.FFMPEG = '/tmp';
+      assert.throws(() => findFfmpegBinary(), /Explicit FFMPEG override is missing or not a file/);
+    } finally {
+      if (prevFfmpeg === undefined) delete process.env.FFMPEG;
+      else process.env.FFMPEG = prevFfmpeg;
+    }
   });
 
   it('builds exact identity and pivoted extrinsic Euler XYZ rigid transforms', () => {
