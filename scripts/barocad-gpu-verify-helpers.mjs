@@ -21,6 +21,14 @@ import {
   parseRenderStyle,
   resolveStudioStyle,
 } from './barocad-gpu-style.mjs';
+import {
+  DEFAULT_DOF_APERTURE,
+  DEFAULT_VIDEO_DURATION,
+  DEFAULT_VIDEO_FPS,
+  parseDofAperture,
+  parseVideoDuration,
+  parseVideoFps,
+} from './barocad-assemble-video.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');
@@ -66,6 +74,10 @@ export const USAGE = [
   '  --motion                       Sweep articulated params across keyframes',
   '  --motion-frames <N>            Keyframe count, clamped 2..8 (default: 4)',
   '  --motion-view <view>           View for motion strip (default: iso)',
+  '  --assemble-video <out.mp4>     Render knolling -> assembly -> orbit MP4 + contact sheet',
+  '  --video-fps <N>                Assembly video framerate, 1..60 (default: 24)',
+  '  --video-duration <s>           Assembly video duration in seconds, 0.5..60 (default: 6)',
+  '  --dof-aperture <n>             Optional aperture bokeh DoF strength, 0..2 (default: 0)',
   '  --skip-clearance               Skip static pairwise assembly clearance checks',
   '  --json                         Emit only structured JSON report to stdout',
   '  -h, --help                     Show this help message',
@@ -119,6 +131,10 @@ export function parseCliArgs(argv) {
     motion: false,
     motionFrames: DEFAULT_MOTION_FRAMES,
     motionView: DEFAULT_MOTION_VIEW,
+    assembleVideo: '',
+    videoFps: DEFAULT_VIDEO_FPS,
+    videoDuration: DEFAULT_VIDEO_DURATION,
+    dofAperture: DEFAULT_DOF_APERTURE,
     skipClearance: false,
     json: false,
     help: false,
@@ -140,6 +156,30 @@ export function parseCliArgs(argv) {
       const val = (argv[++i] ?? '').trim().toLowerCase();
       if (!ALLOWED_VIEWS.includes(val)) throw new Error(`Unknown --motion-view "${val}". Allowed: ${ALLOWED_VIEWS.join(', ')}.`);
       args.motionView = val;
+      continue;
+    }
+    if (token === '--assemble-video') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --assemble-video.');
+      args.assembleVideo = val;
+      continue;
+    }
+    if (token === '--video-fps') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --video-fps.');
+      args.videoFps = parseVideoFps(val);
+      continue;
+    }
+    if (token === '--video-duration') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --video-duration.');
+      args.videoDuration = parseVideoDuration(val);
+      continue;
+    }
+    if (token === '--dof-aperture') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --dof-aperture.');
+      args.dofAperture = parseDofAperture(val);
       continue;
     }
     if (token === '--input' || token === '-i') {
@@ -178,6 +218,9 @@ export function parseCliArgs(argv) {
     args.input = token;
   }
   if (!args.input) throw new Error('Missing required <input.barocad> path.');
+  if (args.assembleVideo && args.backend === 'cpu') {
+    throw new Error('--assemble-video requires WebGPU and cannot be combined with --backend cpu.');
+  }
   return args;
 }
 

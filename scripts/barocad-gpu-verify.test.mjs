@@ -22,6 +22,16 @@ import {
   parseMotionFrames,
   rewriteBarocadParamValues,
 } from './barocad-motion-verify.mjs';
+import {
+  KEYFRAME_FRACTIONS,
+  buildAssemblyTimelinePayload,
+  buildPoseTransformMatrix,
+  findFfmpegBinary,
+  parseDofAperture,
+  parseVideoDuration,
+  parseVideoFps,
+  unionKnollingBounds,
+} from './barocad-assemble-video.mjs';
 
 const SCRIPT_PATH = resolve(fileURLToPath(new URL('./barocad-gpu-verify.mjs', import.meta.url)));
 
@@ -720,5 +730,131 @@ part upper_block material=cobalt:
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('barocad-assemble-video CLI & timeline helpers', () => {
+  it('parses --assemble-video, --video-fps, --video-duration, and --dof-aperture with strict bounds', () => {
+    const parsed = parseCliArgs([
+      'model.barocad',
+      '--assemble-video', '/tmp/out/anim.mp4',
+      '--video-fps', '30',
+      '--video-duration', '4.5',
+      '--dof-aperture', '0.18',
+      '--size', '720x720',
+      '--render-style', 'product',
+      '--skip-clearance',
+      '--json',
+    ]);
+    assert.equal(parsed.assembleVideo, '/tmp/out/anim.mp4');
+    assert.equal(parsed.videoFps, 30);
+    assert.equal(parsed.videoDuration, 4.5);
+    assert.equal(parsed.dofAperture, 0.18);
+    assert.equal(parsed.width, 720);
+    assert.equal(parsed.height, 720);
+    assert.equal(parsed.renderStyle, 'product');
+    assert.equal(parsed.skipClearance, true);
+
+    assert.throws(() => parseVideoFps('0'), /Invalid --video-fps/);
+    assert.throws(() => parseVideoFps('61'), /Invalid --video-fps/);
+    assert.throws(() => parseVideoFps('24.5'), /Invalid --video-fps/);
+    assert.throws(() => parseVideoDuration('0.1'), /Invalid --video-duration/);
+    assert.throws(() => parseVideoDuration('61'), /Invalid --video-duration/);
+    assert.throws(() => parseDofAperture('-0.01'), /Invalid --dof-aperture/);
+    assert.throws(() => parseDofAperture('2.5'), /Invalid --dof-aperture/);
+    assert.throws(() => parseDofAperture('NaN'), /Invalid --dof-aperture/);
+    assert.throws(() => parseDofAperture(''), /Invalid --dof-aperture/);
+    assert.throws(() => parseDofAperture('   '), /Invalid --dof-aperture/);
+    assert.throws(() => parseCliArgs(['model.barocad', '--assemble-video', '/tmp/a.mp4', '--backend', 'cpu']), /requires WebGPU/);
+    assert.throws(() => parseCliArgs(['model.barocad', '--assemble-video']), /Missing value for --assemble-video/);
+    assert.throws(() => parseCliArgs(['model.barocad', '--video-fps']), /Missing value for --video-fps/);
+    assert.throws(() => parseCliArgs(['model.barocad', '--video-duration']), /Missing value for --video-duration/);
+    assert.throws(() => parseCliArgs(['model.barocad', '--dof-aperture']), /Missing value for --dof-aperture/);
+
+    const prevFfmpeg = process.env.FFMPEG;
+    try {
+      process.env.FFMPEG = '/tmp/nonexistent-ffmpeg-binary-check';
+      assert.throws(() => findFfmpegBinary(), /Explicit FFMPEG override is missing or not a file/);
+      process.env.FFMPEG = '/tmp';
+      assert.throws(() => findFfmpegBinary(), /Explicit FFMPEG override is missing or not a file/);
+    } finally {
+      if (prevFfmpeg === undefined) delete process.env.FFMPEG;
+      else process.env.FFMPEG = prevFfmpeg;
+    }
+  });
+
+  it('builds exact identity and pivoted extrinsic Euler XYZ rigid transforms', () => {
+    const idMat = buildPoseTransformMatrix([10, 20, 30], [0, 0, 0], [0, 0, 0]);
+    const expId = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    for (let i = 0; i < 16; i++) assert.ok(Math.abs(idMat[i] - expId[i]) < 1e-12, `id[${i}]=${idMat[i]}`);
+
+    // Rotate point (15, 20, 30) around center (10, 20, 30) by +90° Z -> (10, 25, 30), then translate (+5, -3, +2) -> (15, 22, 32)
+    const m = buildPoseTransformMatrix([10, 20, 30], [5, -3, 2], [0, 0, 90]);
+    const px = 15, py = 20, pz = 30;
+    const x = m[0] * px + m[4] * py + m[8] * pz + m[12];
+    const y = m[1] * px + m[5] * py + m[9] * pz + m[13];
+    const z = m[2] * px + m[6] * py + m[10] * pz + m[14];
+    assert.ok(Math.abs(x - 15) < 1e-9 && Math.abs(y - 22) < 1e-9 && Math.abs(z - 32) < 1e-9, `got (${x},${y},${z})`);
+
+    const u = unionKnollingBounds({ min: [-50, -10, 2], max: [50, 20, 40] }, { min: [-20, -30, 5], max: [30, 60, 80] }, 0);
+    assert.deepEqual(u, { min: [-50, -30, 0], max: [50, 60, 80] });
+  });
+
+  it('wires assembly sequence pose, camera, dynamic DoF focusDistance, and 4 keyframe indices', () => {
+    const calls = { layout: 0, seq: 0, pose: 0, cam: 0 };
+    const bodies = [
+      { key: 'b0', volume: 1000, mesh: { bounds: { min: [0, 0, 0], max: [10, 10, 10] } } },
+      { key: 'b1', volume: 200, mesh: { bounds: { min: [20, 0, 0], max: [26, 6, 4] } } },
+    ];
+    const compiled = { doc: { bodies: { b0: { name: 'base' }, b1: { name: 'bolt' } } }, render: { bodyAppearances: {} } };
+    const mockCore = {
+      computeKnollingLayout(inBodies) {
+        calls.layout++;
+        assert.equal(inBodies.length, 2);
+        return {
+          floorZ: 0,
+          bounds: { min: [-20, -10, 0], max: [40, 10, 10] },
+          assembledBounds: { min: [0, 0, 0], max: [26, 10, 10] },
+        };
+      },
+      computeAssemblySequence(_b, layout) {
+        calls.seq++;
+        return {
+          assembleEndT: 0.78,
+          floorZ: layout.floorZ,
+          layoutBounds: layout.bounds,
+          assembledBounds: layout.assembledBounds,
+          byKey: new Map([
+            ['b0', { key: 'b0', assembledCenter: [5, 5, 5] }],
+            ['b1', { key: 'b1', assembledCenter: [23, 3, 2] }],
+          ]),
+        };
+      },
+      evaluateAssemblyPoseAt(_seq, t) {
+        calls.pose++;
+        return [
+          { key: 'b0', translation: [0, 0, (1 - t) * 10], rotationDeg: [0, 0, 0], progress: t },
+          { key: 'b1', translation: [(1 - t) * 20, 0, (1 - t) * 5], rotationDeg: [0, (1 - t) * 90, 0], progress: t },
+        ];
+      },
+      evaluateAssemblyCameraAt(_seq, t) {
+        calls.cam++;
+        return { eye: [100 * t, -100, 50], target: [0, 0, 50], up: [0, 0, 1], phase: t < 0.78 ? 'assemble' : 'orbit' };
+      },
+    };
+    const tl = buildAssemblyTimelinePayload(mockCore, compiled, bodies, { fps: 10, durationSec: 2 });
+    assert.equal(calls.layout, 1);
+    assert.equal(calls.seq, 1);
+    assert.equal(tl.totalFrames, 20);
+    assert.equal(calls.pose, 20);
+    assert.equal(calls.cam, 20);
+    assert.deepEqual(
+      tl.keyframeIndices,
+      KEYFRAME_FRACTIONS.map((f) => Math.round(f * 19)),
+    );
+    assert.equal(tl.frames[0].focusDistance, Math.hypot(0, -100, 0));
+    assert.equal(tl.frames[19].focusDistance, Math.hypot(100, -100, 0));
+    assert.deepEqual(tl.frames[0].poses[1], [20, 0, 5, 0, 90, 0]);
+    assert.deepEqual(tl.frames[19].poses[1], [0, 0, 0, 0, 0, 0]);
   });
 });
