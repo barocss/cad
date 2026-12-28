@@ -1,4 +1,5 @@
-import type { DocPlane, ModelNode, PlanarFaceOrPlaneSource, StudioDoc } from '@barocss/cad-model/doc';
+import { bodyKey, prefixDoc, type DocPlane, type ModelNode, type PlanarFaceOrPlaneSource, type StudioDoc } from '@barocss/cad-model/doc';
+import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim } from './transformFolding.js';
 
@@ -40,7 +41,10 @@ export function formatSketchPlaneHeader(
 ): string {
   if (skNode.planeRef !== undefined) {
     const pName = planeNameOfNode.get(skNode.planeRef);
-    if (pName) return `sketch ${skId} on ${pName}:`;
+    if (!pName) {
+      throw new Error(`Cannot decompile sketch "${skId}": unresolved construction plane reference n${skNode.planeRef}`);
+    }
+    return `sketch ${skId} on ${pName}:`;
   }
   const plane = skNode.plane;
   const spec = detectPlaneSpec(plane);
@@ -48,6 +52,49 @@ export function formatSketchPlaneHeader(
   const atArg = !isZeroVec3(origin) ? ` at=${fmtVec3(origin)}` : '';
   const rotArg = !isZeroVec3(spec.rot) ? ` rot=${fmtVec3(spec.rot)}` : '';
   return `sketch ${skId} on ${spec.planeName}${atArg}${rotArg}:`;
+}
+
+function resolveBodyId(nodeIdx: number, ctx: Wave7dDecompileContext): string | undefined {
+  let cur = nodeIdx;
+  const seen = new Set<number>();
+  while (cur >= 0 && cur < ctx.nodes.length && !seen.has(cur)) {
+    const hit = ctx.bodyIdOfNode.get(cur);
+    if (hit) return hit;
+    seen.add(cur);
+    const n = ctx.nodes[cur];
+    if (n && (n.kind === 'translate' || n.kind === 'rotate') && n.parent.side === 'solid') {
+      cur = n.parent.node;
+      continue;
+    }
+    break;
+  }
+  return undefined;
+}
+
+function semanticCurvedFaceToken(
+  doc: StudioDoc,
+  parentRef: { readonly node: number; readonly side: string },
+  faceName: string,
+): string {
+  const probeDoc = prefixDoc(doc, parentRef.node + 1);
+  const probeEval = evaluateBarocadDocCached(probeDoc);
+  if (probeEval.ok) {
+    const parentKey = bodyKey(parentRef as { node: number; side: 'solid' }, probeDoc.nodes);
+    const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
+    if (parentBody) {
+      const curved = parentBody.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+      if (curved.length === 1) {
+        const cf = curved[0];
+        const reqSuffix = faceName.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
+        const cfSuffix = cf.name!.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
+        const nativeMatch = cf.nativeFaces?.some(
+          (nf) => nf.name === faceName || nf.name?.replace(/\bn\d+\./g, '').replace(/#\d+$/, '') === reqSuffix,
+        );
+        if (cf.name === faceName || cfSuffix === reqSuffix || nativeMatch) return 'curved';
+      }
+    }
+  }
+  return JSON.stringify(faceName);
 }
 
 function ensureSketchEmitted(skIdx: number, ctx: Wave7dDecompileContext, lines: string[]): string | null {
@@ -75,7 +122,7 @@ function formatPlanarSourceArgs(
     const pName = ctx.planeNameOfNode.get(src.planeRef);
     return pName ? `${key}=${pName}` : null;
   }
-  const bodyId = ctx.bodyIdOfNode.get(src.parent.node);
+  const bodyId = resolveBodyId(src.parent.node, ctx);
   if (!bodyId || !src.faces[0]) return null;
   if (key === 'from') return `from=${bodyId} face=${JSON.stringify(src.faces[0])}`;
   if (key === 'ref') return `ref_body=${bodyId} ref_face=${JSON.stringify(src.faces[0])}`;
@@ -88,7 +135,7 @@ function fmtPt2List(pts: readonly (readonly [number, number])[]): string {
 
 function sourceArg(node: { source?: { node: number } }, ctx: Wave7dDecompileContext): string {
   if (!node.source) return '';
-  const srcId = ctx.bodyIdOfNode.get(node.source.node);
+  const srcId = resolveBodyId(node.source.node, ctx);
   return srcId ? ` source=${srcId}` : '';
 }
 
@@ -101,7 +148,7 @@ export function tryDecompileWave7dNode(
   const { bodyIdOfNode, planeNameOfNode, params, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;
 
   if (node.kind === 'linear-feature-pattern') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     lines.push(`linear_feature_pattern ${parentId} axis=${node.axis} spacing=${fmtNum(numDim(node.spacing, params))} count=${node.count}${sourceArg(node, ctx)}${asArg}`);
@@ -111,7 +158,7 @@ export function tryDecompileWave7dNode(
   }
 
   if (node.kind === 'circular-feature-pattern') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const parts = [`circular_feature_pattern ${parentId} count=${node.count}`];
@@ -128,7 +175,7 @@ export function tryDecompileWave7dNode(
   }
 
   if (node.kind === 'fill-feature-pattern') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const parts = [
@@ -149,7 +196,7 @@ export function tryDecompileWave7dNode(
   }
 
   if (node.kind === 'curve-feature-pattern') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId || !('sketch' in node.path)) return false;
     const skId = ensureSketchEmitted(node.path.sketch, ctx, lines);
     if (!skId) return false;
@@ -161,7 +208,7 @@ export function tryDecompileWave7dNode(
   }
 
   if (node.kind === 'curve-body-pattern') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId) return false;
     let pathArg = '';
     if ('sketch' in node.path) {
@@ -169,7 +216,7 @@ export function tryDecompileWave7dNode(
       if (!skId) return false;
       pathArg = `path=${skId}`;
     } else if ('body' in node.path && node.path.edges[0]) {
-      const gId = bodyIdOfNode.get(node.path.body.node);
+      const gId = resolveBodyId(node.path.body.node, ctx);
       if (!gId) return false;
       const fArg = node.path.face ? ` face=${JSON.stringify(node.path.face)}` : '';
       pathArg = `target=${gId} edge=${JSON.stringify(node.path.edges[0])}${fArg}`;
@@ -210,7 +257,7 @@ export function tryDecompileWave7dNode(
       if (!skId) return false;
       srcArg = `path=${skId}`;
     } else if (node.source.kind === 'edge') {
-      const bId = bodyIdOfNode.get(node.source.parent.node);
+      const bId = resolveBodyId(node.source.parent.node, ctx);
       if (!bId) return false;
       srcArg = `target=${bId} edge=${JSON.stringify(node.source.edge)}`;
     } else {
@@ -232,7 +279,7 @@ export function tryDecompileWave7dNode(
     if (node.axis.kind === 'datum') {
       axArg = `axis=${node.axis.axis}`;
     } else if (node.axis.kind === 'edge') {
-      const bId = bodyIdOfNode.get(node.axis.parent.node);
+      const bId = resolveBodyId(node.axis.parent.node, ctx);
       if (!bId) return false;
       axArg = `target=${bId} edge=${JSON.stringify(node.axis.edge)}`;
     } else if (node.axis.kind === 'line') {
@@ -267,12 +314,13 @@ export function tryDecompileWave7dNode(
   }
 
   if (node.kind === 'tangent-plane') {
-    const bId = bodyIdOfNode.get(node.source.parent.node);
+    const bId = resolveBodyId(node.source.parent.node, ctx);
     if (!bId || !node.source.faces[0]) return false;
     const parArg = node.parallelPlane ? formatPlanarSourceArgs(node.parallelPlane, ctx, 'parallel') : null;
     if (node.parallelPlane && !parArg) return false;
     const pId = uniquePlaneId(node.name, i, ctx.usedIds);
-    const parts = [`tangent_plane ${pId}`, `on=${bId}`, `face=${JSON.stringify(node.source.faces[0])}`];
+    const faceTok = semanticCurvedFaceToken(ctx.doc, node.source.parent, node.source.faces[0]);
+    const parts = [`tangent_plane ${pId}`, `on=${bId}`, `face=${faceTok}`];
     if (node.angleDeg !== undefined) parts.push(`angle=${fmtNum(numDim(node.angleDeg, params))}`);
     if (node.elevationDeg !== undefined) parts.push(`elevation=${fmtNum(numDim(node.elevationDeg, params))}`);
     if (parArg) parts.push(parArg);
@@ -283,10 +331,11 @@ export function tryDecompileWave7dNode(
   }
 
   if (node.kind === 'face-knurl') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
-    const parts = [`face_knurl ${parentId}`, `face=${JSON.stringify(node.face)}`];
+    const faceTok = semanticCurvedFaceToken(ctx.doc, node.parent, node.face);
+    const parts = [`face_knurl ${parentId}`, `face=${faceTok}`];
     if (node.pattern) parts.push(`pattern=${node.pattern}`);
     if (node.mode) parts.push(`mode=${node.mode}`);
     if (node.count !== undefined) parts.push(`count=${node.count}`);
@@ -302,10 +351,11 @@ export function tryDecompileWave7dNode(
   }
 
   if (node.kind === 'face-thread') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
-    const parts = [`face_thread ${parentId}`, `face=${JSON.stringify(node.face)}`];
+    const faceTok = semanticCurvedFaceToken(ctx.doc, node.parent, node.face);
+    const parts = [`face_thread ${parentId}`, `face=${faceTok}`];
     if (node.mode) parts.push(`mode=${node.mode}`);
     if (node.designation) parts.push(`designation=${JSON.stringify(node.designation)}`);
     if (node.pitch !== undefined) parts.push(`pitch=${fmtNum(numDim(node.pitch, params))}`);
@@ -325,7 +375,7 @@ export function tryDecompileWave7dNode(
   }
 
   if (node.kind === 'surface-emboss' && node.text === undefined) {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId) return false;
     let skArg = '';
     if (node.sketch !== undefined) {

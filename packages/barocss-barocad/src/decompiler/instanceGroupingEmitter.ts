@@ -364,28 +364,40 @@ function stripTrailingInstanceTransform(
     for (const cIdx of consumers) {
       if (cIdx === consumerIdx) continue;
       const cn = nodes[cIdx];
+      const isPlaneChild =
+        Boolean(cn) &&
+        consumerNode?.kind === 'mirror' &&
+        (cn.kind === 'offset-plane' || cn.kind === 'tangent-plane' || cn.kind === 'plane-along-path' || cn.kind === 'plane-at-angle' || cn.kind === 'three-point-plane');
       const isAttachedSibling =
         cn &&
-        (((cn.kind === 'gusset' || cn.kind === 'end-cap' || cn.kind === 'weld-bead') && cn.frame === parentIdx) ||
+        (isPlaneChild ||
+          ((cn.kind === 'gusset' || cn.kind === 'end-cap' || cn.kind === 'weld-bead') && cn.frame === parentIdx) ||
           (cn.kind === 'weld-bead' && 'gusset' in cn.on && cn.on.gusset === parentIdx) ||
           (cn.kind === 'frame-base-plate' && cn.parent.node === parentIdx) ||
-          (parentNode?.kind === 'frame' && cn.kind === 'mirror' && cn.parent.node === parentIdx && /^part\d+$/.test(cn.parent.side)));
-      if (!isAttachedSibling || !sharedFrameChildren.has(cIdx)) {
+          (parentNode && MULTI_BODY_NODE_KINDS.has(parentNode.kind) && cn.kind === 'mirror' && cn.parent.node === parentIdx && /^part\d+$/.test(cn.parent.side)));
+      if (!isAttachedSibling || (!isPlaneChild && !sharedFrameChildren.has(cIdx))) {
         return false;
       }
     }
     return true;
   };
   let accumR: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  let prevCur: number | undefined;
   while (true) {
     const n = nodes[cur];
     if (!n) break;
+    const curConsumers = consumersByNode.get(cur);
+    const hasOtherConsumer = prevCur !== undefined
+      ? Boolean(curConsumers && [...curConsumers].some((c) => c !== prevCur))
+      : Boolean(curConsumers && curConsumers.size > 0);
+    if (hasOtherConsumer) break;
     if (n.kind === 'translate' && n.parent.side === 'solid' && canUnwrapFrom(cur, n.parent.node)) {
       const ox = typeof n.offset[0] === 'number' ? n.offset[0] : 0;
       const oy = typeof n.offset[1] === 'number' ? n.offset[1] : 0;
       const oz = typeof n.offset[2] === 'number' ? n.offset[2] : 0;
       const delta = mulMat3Vec3(accumR, [ox, oy, oz]);
       at = [at[0] + delta[0], at[1] + delta[1], at[2] + delta[2]];
+      prevCur = cur;
       cur = n.parent.node;
       continue;
     }
@@ -393,6 +405,7 @@ function stripTrailingInstanceTransform(
       const stepR = eulerXYZToMat3(n.axis === 'x' ? [n.angle, 0, 0] : n.axis === 'y' ? [0, n.angle, 0] : [0, 0, n.angle]);
       accumR = mulMat3(accumR, stepR);
       rot = mat3ToEulerXYZ(accumR);
+      prevCur = cur;
       cur = n.parent.node;
       continue;
     }

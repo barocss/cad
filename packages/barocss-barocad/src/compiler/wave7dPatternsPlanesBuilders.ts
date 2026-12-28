@@ -235,7 +235,7 @@ function resolveEdgeNameOnBody(body: SliceBody, rawToken: string, targetId: stri
   throw new Error(`${construct} could not find edge "${cleaned}" on "${targetId}"`);
 }
 
-function resolveCurvedFaceOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string): string {
+function resolveCurvedFaceOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string, requireCurved = true): string {
   const cleaned = unquote(rawToken);
   if (cleaned.toLowerCase() === 'curved') {
     const curved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
@@ -243,7 +243,19 @@ function resolveCurvedFaceOnBody(body: SliceBody, rawToken: string, targetId: st
     if (curved.length === 0) throw new Error(`${construct} could not find a curved face on "${targetId}"`);
     throw new Error(`${construct} found ${curved.length} curved faces on "${targetId}"; specify an explicit face name`);
   }
-  return resolveFaceNameOnBody(body, rawToken, targetId, construct);
+  if (!requireCurved) return resolveFaceNameOnBody(body, rawToken, targetId, construct);
+  const curvedFaces = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+  const exact = curvedFaces.find((f) => f.name === cleaned) ?? curvedFaces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
+  if (exact?.name) return exact.name;
+  const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
+  const reqBase = reqSuffix.replace(/#\d+$/, '');
+  const matches = curvedFaces.filter((f) => {
+    const s = f.name!.replace(/\bn\d+\./g, '');
+    return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
+  });
+  const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
+  if (uniqueBases.size === 1) return matches[0].name!;
+  throw new Error(`${construct} could not find curved face "${cleaned}" on "${targetId}"`);
 }
 
 function resolvePlanarSource(
@@ -851,6 +863,7 @@ function emitSurfaceEmboss(
   const mode = (kv.mode ? unquote(kv.mode) : '').toLowerCase();
   if (!VALID_EMBOSS_MODES.has(mode)) throw new Error(`Invalid surface_emboss mode "${kv.mode ?? ''}" (expected emboss | deboss | split-face)`);
   const depth = parseOptPosLen(kv.depth, env, 'surface_emboss depth');
+  if (mode === 'split-face' && depth !== undefined) throw new Error('surface_emboss mode=split-face does not accept depth=');
   if (mode !== 'split-face' && depth === undefined) throw new Error(`surface_emboss mode=${mode} requires depth=<mm>`);
   const projection = kv.projection !== undefined ? unquote(kv.projection).toLowerCase() : undefined;
   if (projection !== undefined && !VALID_EMBOSS_PROJ.has(projection)) {
@@ -881,14 +894,14 @@ function emitSurfaceEmboss(
         }
       }
     } else {
-      const resolved = resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'surface_emboss');
+      const resolved = resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'surface_emboss', false);
       for (const piece of resolved.split('+')) {
         if (piece && !faces.includes(piece)) faces.push(piece);
       }
     }
   } else {
     for (const rawItem of parseStringOrIdentList(kv.faces, 'surface_emboss faces')) {
-      const resolved = resolveCurvedFaceOnBody(slice.body, rawItem, targetId, 'surface_emboss');
+      const resolved = resolveCurvedFaceOnBody(slice.body, rawItem, targetId, 'surface_emboss', false);
       for (const piece of resolved.split('+')) {
         if (piece && !faces.includes(piece)) faces.push(piece);
       }

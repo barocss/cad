@@ -11584,4 +11584,73 @@ test('Wave 7D: feature patterns, construction planes, and surface detail round-t
   assert.equal(spl.ok, true, spl.errors.join('; '));
   assert.ok(Math.abs(spl.totalVolumeMm3 - sphVol) / sphVol <= 1e-6, `split-face vol ${spl.totalVolumeMm3} vs base ${sphVol}`);
   assert.ok((spl.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // R1 critic regressions:
+  // (a) part with box + offset_plane from=blk face=top placed x2 + mirror=yz
+  const partOffSrc = [
+    'part bracket:',
+    '  box blk size=[20, 14, 8] at=[10, 7, 4]',
+    '  offset_plane top_pl from=blk face=top offset=6',
+    '  sketch s1 on top_pl:',
+    '    rect w=8 h=6',
+    '  extrude lug from s1 depth=4',
+    'place bracket as left_b at=[0, 0, 0]',
+    'place bracket as right_b at=[40, 0, 0] mirror=yz',
+  ].join('\n');
+  const partOff = verifyBarocadScript(partOffSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(partOff.ok, true, partOff.errors.join('; '));
+  assert.equal(partOff.bodyCount, 6);
+  const wantPartOffVol = 3 * (20 * 14 * 8 + 8 * 6 * 4);
+  assert.ok(Math.abs(partOff.totalVolumeMm3 - wantPartOffVol) <= 1e-3, `partOff vol ${partOff.totalVolumeMm3} vs ${wantPartOffVol}`);
+  assert.ok((partOff.roundTripVolRelErr ?? 1) <= 1e-6);
+  const partOffComp = compileBarocad(partOffSrc);
+  assert.equal(partOffComp.ok, true, partOffComp.ok ? '' : partOffComp.errors.join('; '));
+  if (partOffComp.ok) {
+    const partOffDsl = decompileStudioDocToBarocad(partOffComp.doc);
+    assert.match(partOffDsl, /offset_plane\s+top_pl\s+from=blk\s+face=/);
+    assert.match(partOffDsl, /sketch\s+sk_\d+\s+on\s+top_pl:/);
+    assert.match(partOffDsl, /mirror=yz/);
+  }
+
+  // (b) part with box + hole + internal face_thread + rot=[15,-25,30]
+  const partHoleThreadSrc = [
+    'part nut_block:',
+    '  box blk size=[24, 24, 10] at=[12, 12, 5]',
+    '  hole blk d=5 through=true at=[12, 12, 0]',
+    '  face_thread blk face=curved pitch=1 d=6',
+    'place nut_block as n1 at=[0, 0, 0] rot=[15, -25, 30]',
+  ].join('\n');
+  const partHoleThread = verifyBarocadScript(partHoleThreadSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(partHoleThread.ok, true, partHoleThread.errors.join('; '));
+  assert.equal(partHoleThread.bodyCount, 1);
+  assert.ok((partHoleThread.roundTripVolRelErr ?? 1) <= 1e-6);
+  const phtComp = compileBarocad(partHoleThreadSrc);
+  assert.equal(phtComp.ok, true, phtComp.ok ? '' : phtComp.errors.join('; '));
+  if (phtComp.ok) {
+    const phtDsl = decompileStudioDocToBarocad(phtComp.doc);
+    assert.match(phtDsl, /face_thread\s+\w+\s+face=curved\b/);
+  }
+
+  // (c) part with curve_body_pattern result=separate + place mirror=yz (10 === 10 bodies)
+  const partCbpMirrorSrc = [
+    'part clip_row:',
+    '  box lug size=[4, 2, 2] at=[0, 0, 1]',
+    '  sketch rail on xy:',
+    '    path [[0, 0], [30, 0], [60, 20]]',
+    '  curve_body_pattern lug path=rail count=5 result=separate',
+    'place clip_row as row_b at=[0, 40, 0] mirror=yz',
+  ].join('\n');
+  const partCbpMirror = verifyBarocadScript(partCbpMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(partCbpMirror.ok, true, partCbpMirror.errors.join('; '));
+  assert.equal(partCbpMirror.bodyCount, 10);
+  assert.ok(Math.abs(partCbpMirror.totalVolumeMm3 - 10 * 16) <= 1e-3, `partCbpMirror vol ${partCbpMirror.totalVolumeMm3}`);
+  assert.ok((partCbpMirror.roundTripVolRelErr ?? 1) <= 1e-6);
+  const pcbpComp = compileBarocad(partCbpMirrorSrc);
+  assert.equal(pcbpComp.ok, true, pcbpComp.ok ? '' : pcbpComp.errors.join('; '));
+  if (pcbpComp.ok) {
+    const pcbpDsl = decompileStudioDocToBarocad(pcbpComp.doc);
+    assert.match(pcbpDsl, /part\s+clip_row:/);
+    assert.match(pcbpDsl, /curve_body_pattern\s+.*result=separate/);
+    assert.match(pcbpDsl, /place\s+clip_row\s+as\s+row_b\b.*mirror=yz/);
+  }
 });

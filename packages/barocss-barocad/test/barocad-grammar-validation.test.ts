@@ -2321,6 +2321,7 @@ test('Wave 7D refuses invalid, degenerate, collinear, non-finite, and unknown-re
     ['cylinder c r=10 h=20\nface_thread c face=curved hand=up', /expected left \| right/],
     ['cylinder c r=10 h=20\nface_thread c face=curved pitch=0', /finite > 0/],
     ['sphere s r=20\nsketch sk on xy at=[0, 0, 20]:\n  circle r=5\nsurface_emboss s face=all sketch=sk mode=emboss', /requires depth=/],
+    ['sphere s r=20\nsketch sk on xy at=[0, 0, 20]:\n  circle r=5\nsurface_emboss s face=all sketch=sk mode=split-face depth=2', /does not accept depth=/],
     ['sphere s r=20\nsketch sk on xy:\n  path [[0, 0], [5, 0]]\nsurface_emboss s face=all sketch=sk mode=split-face', /closed profile sketch/],
     ['sphere s r=20\nsketch sk on xy at=[0, 0, 20]:\n  circle r=5\nsurface_emboss s face=all sketch=sk mode=invalid', /expected emboss \| deboss \| split-face/],
   ];
