@@ -25,6 +25,19 @@ export interface BarocadCheckResult {
 /** Compatibility alias for `BarocadCheckResult`. */
 export type BarocadCheck = BarocadCheckResult;
 
+export type BarocadMaterialFinish =
+  | 'none'
+  | 'carbon_weave'
+  | 'brushed_metal'
+  | 'cast_grain'
+  | 'knurled'
+  | 'cast'
+  | 'sand-cast'
+  | 'machined'
+  | 'turned'
+  | 'brushed'
+  | 'blasted';
+
 export interface BarocadMaterialDef {
   readonly name: string;
   readonly base: string;
@@ -33,6 +46,7 @@ export interface BarocadMaterialDef {
   readonly opacity?: number;
   readonly clearcoat?: number;
   readonly emissive?: string;
+  readonly finish?: BarocadMaterialFinish;
 }
 
 /** Compatibility alias for `BarocadMaterialDef`. */
@@ -75,6 +89,7 @@ export interface BarocadBodyAppearanceSpec {
   readonly opacity?: number;
   readonly clearcoat?: number;
   readonly emissive?: string;
+  readonly finish?: Exclude<BarocadMaterialFinish, 'none'>;
 }
 
 export interface BarocadRenderSpec {

@@ -24,7 +24,7 @@ export function resolveStudioStyle(renderSpec, renderStyle = DEFAULT_RENDER_STYL
     : (renderSpec?.background ?? (isBright ? '#eef2f6' : '#182234'));
   const envPreset = isBright ? 'cyclorama' : 'softbox';
   const edgeColor = isBright ? '#0f172a' : '#475569';
-  const exposure = isProduct ? 1.0 : (renderSpec?.exposure ?? (isBright ? 1.05 : 1.24));
+  const exposure = isProduct ? 0.94 : (renderSpec?.exposure ?? (isBright ? 1.05 : 1.24));
   const rimScale = renderSpec?.rim ?? 1.1;
   return {
     renderStyle: style,
@@ -48,9 +48,9 @@ export function buildViewerRigConfig(studio) {
           renderStyle: 'product',
           exposure: studio.exposure,
           toneMapping: 'aces',
-          softShadows: 18,
+          softShadows: 10,
           ambientOcclusion: { strength: 1.25 },
-          contactShadows: { strength: 0.45 },
+          contactShadows: { strength: 0.35 },
           vignette: { amount: 0.07, size: 0.48, softness: 0.72 },
         }
       : {
@@ -63,10 +63,10 @@ export function buildViewerRigConfig(studio) {
         },
     lights: isProduct
       ? [
-          { kind: 'directional', direction: [-0.22, 0.20, -0.95], intensity: 0.76, color: '#fffaf2', castShadow: true },
-          { kind: 'directional', direction: [0.68, -0.32, -0.58], intensity: 0.26, color: '#e6efff' },
-          { kind: 'directional', direction: [-0.62, -0.45, -0.42], intensity: 0.22, color: '#fff3df' },
-          { kind: 'directional', direction: [0.24, 0.78, 0.32], intensity: 0.38, color: '#dbeafe' },
+          { kind: 'directional', direction: [-0.24, 0.22, -0.94], intensity: 0.58, color: '#fff9f0', castShadow: true },
+          { kind: 'directional', direction: [0.72, -0.34, -0.56], intensity: 0.14, color: '#dce8ff' },
+          { kind: 'directional', direction: [-0.66, -0.45, -0.38], intensity: 0.08, color: '#ffefd6' },
+          { kind: 'directional', direction: [0.24, 0.78, 0.34], intensity: 0.28, color: '#d8e8ff' },
         ]
       : [
           { kind: 'directional', direction: [-0.52, 0.58, -0.78], intensity: 2.35, color: '#ffffff', castShadow: true },

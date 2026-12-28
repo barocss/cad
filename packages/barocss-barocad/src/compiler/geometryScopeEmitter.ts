@@ -126,7 +126,11 @@ function splitTopLevelComparison(raw: string): readonly [string, string, string]
 }
 
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
-  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive',
+  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive', 'finish',
+]);
+const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
+  'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled',
+  'cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted',
 ]);
 const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
 const VALID_RECT_SLOT_KEYS: ReadonlySet<string> = new Set(['w', 'width', 'h', 'height', 'cx', 'cy']);
@@ -418,6 +422,7 @@ export function emitGeometryLines(
         const opacityRaw = kv.opacity;
         const clearcoatRaw = kv.clearcoat;
         const emissiveRaw = kv.emissive;
+        const finishRaw = kv.finish;
 
         let metalness: number | undefined;
         if (metalnessRaw !== undefined) {
@@ -452,6 +457,14 @@ export function emitGeometryLines(
           clearcoat = cc;
         }
         const emissive = emissiveRaw !== undefined ? parseColor(emissiveRaw) : undefined;
+        let finish: BarocadMaterialDef['finish'];
+        if (finishRaw !== undefined) {
+          const cleanedFinish = finishRaw.replace(/^["']|["']$/g, '').trim().toLowerCase();
+          if (!VALID_MATERIAL_FINISHES.has(cleanedFinish)) {
+            throw new Error(`Invalid material finish "${finishRaw}" (expected ${Array.from(VALID_MATERIAL_FINISHES).join(', ')})`);
+          }
+          finish = cleanedFinish as BarocadMaterialDef['finish'];
+        }
         const mat: BarocadMaterialDef = {
           name,
           base,
@@ -460,6 +473,7 @@ export function emitGeometryLines(
           ...(opacity !== undefined ? { opacity } : {}),
           ...(clearcoat !== undefined ? { clearcoat } : {}),
           ...(emissive !== undefined ? { emissive } : {}),
+          ...(finish !== undefined ? { finish } : {}),
         };
         state.materialsMap.set(name, mat);
         state.materialLineByName.set(name, lineNo);

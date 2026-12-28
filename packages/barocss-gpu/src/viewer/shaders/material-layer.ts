@@ -1,8 +1,8 @@
 // G15a material evaluation shared by the raster surface and the G15c path tracer.
 // The caller provides PI, ggx, smith, schlick and its per-hit object (model and finish vectors).
 export const materialLayerWGSL = /* wgsl */ `
-struct Layer { n: vec3f, rough: f32, along: vec3f, aniso: f32, coatN: vec3f, coat: f32, coatRough: f32, film: f32 }
-fn plainLayer(n: vec3f, rough: f32) -> Layer { return Layer(n, rough, vec3f(0.0), 0.0, n, 0.0, 0.0, 0.0); }
+struct Layer { n: vec3f, rough: f32, along: vec3f, aniso: f32, coatN: vec3f, coat: f32, coatRough: f32, film: f32, albedoScale: f32 }
+fn plainLayer(n: vec3f, rough: f32) -> Layer { return Layer(n, rough, vec3f(0.0), 0.0, n, 0.0, 0.0, 0.0, 1.0); }
 /** The mesh's linear part (rotation and a uniform scale) and the world point in its frame. */
 fn meshAxes() -> mat3x3f { return mat3x3f(object.model[0].xyz, object.model[1].xyz, object.model[2].xyz); }
 fn meshPoint(world: vec3f) -> vec3f {
@@ -36,6 +36,73 @@ fn fbm(q: vec3f, octaves: i32, fp: f32) -> f32 {
 }
 /** A unit direction square to a (the knurl's and the brush's frame across the axis). */
 fn crossAxis(a: vec3f) -> vec3f { return normalize(select(cross(a, vec3f(1.0, 0.0, 0.0)), cross(a, vec3f(0.0, 1.0, 0.0)), abs(a.x) > 0.7)); }
+/** Triplanar blend weights from local surface normal (sharpened to prevent ghosting across corners). */
+fn triplanarWeights(nl: vec3f) -> vec3f {
+  let w = pow(abs(nl), vec3f(6.0));
+  return w / max(w.x + w.y + w.z, 1e-6);
+}
+/** 2×2 twill woven carbon fiber cell sampled on a 2D plane.
+ *  Returns (height 0..1, albedo 0.72..1.18, warpWeight 0..1, edgeMask 0..1). */
+fn twillPlane(uv: vec2f, fp: f32) -> vec4f {
+  let cell = vec2i(floor(uv));
+  let f = fract(uv);
+  let parity = (cell.x + cell.y) & 3;
+  let isWarp = select(0.0, 1.0, parity < 2);
+  let alongCoord = select(f.y, f.x, parity < 2);
+  let acrossCoord = select(f.x, f.y, parity < 2);
+  let arch = sin(PI * clamp(acrossCoord, 0.0, 1.0));
+  let swell = 0.62 + 0.38 * sin(PI * clamp(alongCoord, 0.0, 1.0));
+  let strand = 0.5 + 0.5 * sin(6.2831853 * acrossCoord * 5.0);
+  let seamX = smoothstep(0.0, 0.10, min(f.x, 1.0 - f.x));
+  let seamY = smoothstep(0.0, 0.10, min(f.y, 1.0 - f.y));
+  let edge = seamX * seamY;
+  let fineFade = band(3.0, fp);
+  let h = (0.20 + 0.80 * arch * swell + (strand - 0.5) * 0.09 * fineFade) * (0.62 + 0.38 * edge);
+  // Crisp warp/weft tonal flip produces unmistakable motorsport 2x2 twill under clearcoat.
+  let towShade = mix(0.75, 1.15, isWarp) * (0.88 + 0.18 * swell) * (0.88 + 0.12 * edge) + (strand - 0.5) * 0.07 * fineFade;
+  return vec4f(clamp(h, 0.0, 1.0), clamp(towShade, 0.72, 1.18), isWarp, edge);
+}
+/** Triplanar 2x2 twill carbon fiber sampling (seamless on spheres, curved panels, and flat faces). */
+fn triplanarCarbon(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec4f {
+  let q = p / s;
+  let w = triplanarWeights(nl);
+  let cx = twillPlane(q.yz, fp);
+  let cy = twillPlane(q.xz, fp);
+  let cz = twillPlane(q.xy, fp);
+  return cx * w.x + cy * w.y + cz * w.z;
+}
+/** Triplanar directional brushed-metal micro-grooves. */
+fn triplanarBrushed(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
+  let q = p / s;
+  let w = triplanarWeights(nl);
+  let b1 = band(1.0, fp);
+  let b2 = band(2.2, fp);
+  let gx = vnoise(vec3f(q.y * 0.055, q.z * 3.2, 1.3)) * 0.60 * b1 + vnoise(vec3f(q.y * 0.03, q.z * 7.8, 4.7)) * 0.40 * b2;
+  let gy = vnoise(vec3f(q.x * 0.055, q.z * 3.2, 8.1)) * 0.60 * b1 + vnoise(vec3f(q.x * 0.03, q.z * 7.8, 2.9)) * 0.40 * b2;
+  let gz = vnoise(vec3f(q.x * 0.055, q.y * 3.2, 5.5)) * 0.60 * b1 + vnoise(vec3f(q.x * 0.03, q.y * 7.8, 7.2)) * 0.40 * b2;
+  return gx * w.x + gy * w.y + gz * w.z;
+}
+/** Triplanar high-frequency isotropic sand-cast grain. */
+fn triplanarCastGrain(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
+  let q = p / s;
+  let w = triplanarWeights(nl);
+  let g1 = vnoise(vec3f(q.yz * 1.4, 2.1)) * w.x + vnoise(vec3f(q.xz * 1.4, 6.3)) * w.y + vnoise(vec3f(q.xy * 1.4, 9.7)) * w.z;
+  let g2 = vnoise(vec3f(q.yz * 3.0, 11.4)) * w.x + vnoise(vec3f(q.xz * 3.0, 15.2)) * w.y + vnoise(vec3f(q.xy * 3.0, 19.8)) * w.z;
+  let g3 = vnoise(q * 6.0);
+  return g1 * 0.48 * band(0.9, fp) + g2 * 0.32 * band(2.0, fp) + g3 * 0.20 * band(3.8, fp);
+}
+/** Triplanar ±45° diamond knurl heightfield (seamless across spheres, cylinders, collars, and flat grips). */
+fn knurlPlane(uv: vec2f) -> f32 {
+  let d1 = abs(fract(uv.x + uv.y) - 0.5) * 2.0;
+  let d2 = abs(fract(uv.x - uv.y) - 0.5) * 2.0;
+  return min(d1, d2);
+}
+fn triplanarKnurl(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
+  let q = p / s;
+  let w = triplanarWeights(nl);
+  let d = knurlPlane(q.yz) * w.x + knurlPlane(q.xz) * w.y + knurlPlane(q.xy) * w.z;
+  return mix(0.5, d, band(1.0, fp));
+}
 /** The finish's relief at a point of the mesh's frame (nl its normal there), in units of its scale (0–1 about); fp the
  *  pixel's footprint in the same units. */
 fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -> f32 {
@@ -53,17 +120,11 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
       let b = crossAxis(a);
       return (vnoise(vec3f(along * 0.03, dot(rel, b) / s, dot(rel, cross(a, b)) / s)) * 0.7 * b1 + 0.3 * vnoise(q * vec3f(0.2, 2.0, 2.0)) * band(2.0, fp));
     }
-    case 6u: {
-      // (Two helical grooves at ±45° round the axis: the arc length round it against the length along it.)
-      let b = crossAxis(a);
-      let arc = atan2(dot(radial, cross(a, b)), dot(radial, b)) * length(radial) / s;
-      let g1 = abs(fract(along + arc) - 0.5);
-      let g2 = abs(fract(along - arc) - 0.5);
-      // (A knurl is rolled into the round surface: none on faces square to its axis, where its lines would meet.)
-      let side = 1.0 - smoothstep(0.5, 0.9, abs(dot(nl, a)));
-      return mix(0.5, min(g1, g2) * 2.0, band(2.0, fp) * side);
-    }
+    case 6u: { return triplanarKnurl(p, nl, s, fp); }
     case 7u: { return vnoise(q) * 0.7 * b1 + 0.3 * vnoise(q * 2.7) * band(2.7, fp); }
+    case 8u: { return triplanarCarbon(p, nl, s, fp).x; }
+    case 9u: { return triplanarBrushed(p, nl, s, fp); }
+    case 10u: { return triplanarCastGrain(p, nl, s, fp); }
     default: { return 0.0; }
   }
 }
@@ -75,8 +136,11 @@ fn finishLook(kind: u32) -> vec3f {
     case 3u: { return vec3f(0.3, 0.02, 0.45); }
     case 4u: { return vec3f(0.18, 0.02, 0.6); }
     case 5u: { return vec3f(0.08, 0.04, 0.75); }
-    case 6u: { return vec3f(1.2, 0.05, 0.0); }
+    case 6u: { return vec3f(1.15, 0.08, 0.0); }
     case 7u: { return vec3f(0.3, 0.25, 0.0); }
+    case 8u: { return vec3f(0.52, 0.04, 0.65); }
+    case 9u: { return vec3f(0.62, 0.06, 0.72); }
+    case 10u: { return vec3f(0.88, 0.14, 0.0); }
     default: { return vec3f(0.0); }
   }
 }
@@ -92,25 +156,60 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   let o = object.finishOrigin.xyz;
   let look = finishLook(kind);
   let k = object.finish.z;
-  // (Marks finer than a pixel can't be drawn: their relief fades into roughness as the footprint nears a mark's size.)
-  let fp = footprint / s;
+  // Use slightly tighter effective footprint scaling for triplanar procedural finishes so curved silhouettes stay crisp.
+  let fp = select(footprint / s, (footprint * 0.42) / s, kind >= 8u || kind == 6u);
   let fade = band(1.0, fp);
   let r = meshAxes();
   let nl = normalize(transpose(r) * n);
+  let h0 = relief(kind, local, nl, a, o, s, fp);
   if (fade > 0.0) {
-    let e = 0.12 * s;
-    let h0 = relief(kind, local, nl, a, o, s, fp);
-    let g = vec3f(relief(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp) - h0) / 0.12;
+    let e = select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u);
+    let g = vec3f(relief(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp) - h0) / (e / s);
     let gt = g - dot(g, nl) * nl;
     layer.n = normalize(r * normalize(nl - look.x * k * fade * gt));
     if (dot(layer.n, n) < 0.05) { layer.n = n; }
   }
   layer.rough = clamp(rough0 + look.y * k + (1.0 - fade) * look.x * k * 0.25, 0.04, 1.0);
+  if (kind == 8u) {
+    let carb = triplanarCarbon(local, nl, s, fp);
+    layer.albedoScale = mix(1.0, carb.y, fade * k);
+    layer.rough = clamp(rough0 + mix(0.07, -0.04, carb.x) * k + (1.0 - fade) * 0.05 * k, 0.04, 1.0);
+    // Flip anisotropic fiber orientation smoothly between warp and weft tows (zero seam jump at blend = 0.5).
+    let an = abs(nl);
+    let uAxis = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), an.x >= an.y && an.x >= an.z);
+    let vAxis = select(select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), an.y >= an.z), vec3f(0.0, 0.0, 1.0), an.x >= an.y && an.x >= an.z);
+    let dirl = select(vAxis, uAxis, carb.z >= 0.5);
+    let d = r * (dirl - dot(dirl, nl) * nl);
+    let anisoMix = abs(carb.z * 2.0 - 1.0);
+    if (dot(d, d) > 1e-12) { layer.along = normalize(d); layer.aniso = look.z * anisoMix * fade * k; }
+    return layer;
+  }
+  if (kind == 9u) {
+    layer.albedoScale = mix(1.0, mix(0.92, 1.07, h0), fade * k);
+    layer.rough = clamp(rough0 + mix(-0.05, 0.14, 1.0 - h0) * k + (1.0 - fade) * 0.05 * k, 0.04, 1.0);
+  } else if (kind == 10u) {
+    layer.albedoScale = mix(1.0, mix(0.91, 1.06, h0), fade * k);
+    layer.rough = clamp(rough0 + (0.10 + (0.5 - h0) * 0.12) * k + (1.0 - fade) * 0.07 * k, 0.04, 1.0);
+  } else if (kind == 6u) {
+    layer.albedoScale = mix(1.0, mix(0.78, 1.10, h0), fade * k);
+    layer.rough = clamp(rough0 + (0.04 + (1.0 - h0) * 0.14) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
+  }
   if (look.z > 0.0) {
     // (The marks' direction on the surface: machined lines run across the axis, a turned groove round it, a brush along it.)
     var dirl = a;
     if (kind == 3u) { dirl = cross(nl, a); }
     if (kind == 4u) { let rel = local - o; dirl = cross(a, rel - dot(rel, a) * a); }
+    if (kind == 9u) {
+      // Smoothly blend horizontal circumference tangent into +X tangent across top/bottom poles (no disc seam).
+      let poleBlend = smoothstep(0.55, 0.88, abs(nl.z));
+      let dH = cross(nl, vec3f(0.0, 0.0, 1.0));
+      let dT = vec3f(1.0, 0.0, 0.0) - nl * nl.x;
+      let hLen2 = dot(dH, dH);
+      let tLen2 = dot(dT, dT);
+      let dHn = dH * inverseSqrt(max(hLen2, 1e-12));
+      let dTn = dT * inverseSqrt(max(tLen2, 1e-12));
+      dirl = mix(select(vec3f(0.0, 1.0, 0.0), dHn, hLen2 > 1e-6), select(vec3f(0.0, 1.0, 0.0), dTn, tLen2 > 1e-6), poleBlend);
+    }
     let d = r * (dirl - dot(dirl, nl) * nl);
     if (dot(d, d) > 1e-12) { layer.along = normalize(d); layer.aniso = look.z; }
   }

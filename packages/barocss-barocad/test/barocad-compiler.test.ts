@@ -10144,3 +10144,44 @@ trim_surface cowl_sl_raw plane=yz at=0 keep=positive as cowl_trim color="#ef4444
   assert.equal(dupAs.ok, false);
   if (!dupAs.ok) assert.match(dupAs.errors.join('\n'), /only once/);
 });
+
+test('material finish compiles into render metadata, rejects unknown values, and round-trips through decompiler', () => {
+  const src = `
+material carbon base="#1f2329" metalness=0.18 roughness=0.32 clearcoat=0.65 finish=carbon_weave
+material alu base="#c9cdd4" metalness=0.92 roughness=0.26 finish=brushed_metal
+material block base="#525866" metalness=0.65 roughness=0.55 finish=cast_grain
+material grip base="#2d333b" metalness=0.15 roughness=0.50 finish=knurled
+material plain base="#f2f4f8" metalness=0.05 roughness=0.24 clearcoat=0.75 finish=none
+
+box p_carbon size=[20, 20, 10] material=carbon
+box p_alu size=[20, 20, 10] at=[25, 0, 0] material=alu
+box p_block size=[20, 20, 10] at=[50, 0, 0] material=block
+box p_grip size=[20, 20, 10] at=[75, 0, 0] material=grip
+box p_plain size=[20, 20, 10] at=[100, 0, 0] material=plain
+`;
+  const c1 = compileBarocad(src);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (!c1.ok) return;
+  const bodyApps = Object.values(c1.render?.bodyAppearances ?? {});
+  assert.deepEqual(bodyApps.map((a) => a.finish ?? 'none').sort(), ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'none']);
+  const docApps = Object.values(c1.doc.render?.appearances ?? {});
+  assert.deepEqual(docApps.map((a) => a.finish?.kind ?? 'none').sort(), ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'none']);
+  assert.equal(docApps.find((a) => a.finish?.kind === 'carbon_weave')?.clearcoat, 0.65);
+
+  const dsl = decompileStudioDocToBarocad(c1.doc);
+  assert.match(dsl, /\bfinish=carbon_weave\b/);
+  assert.match(dsl, /\bfinish=brushed_metal\b/);
+  assert.match(dsl, /\bfinish=cast_grain\b/);
+  assert.match(dsl, /\bfinish=knurled\b/);
+  const c2 = compileBarocad(dsl);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+  if (!c2.ok) return;
+  assert.deepEqual(
+    Object.values(c2.doc.render?.appearances ?? {}).map((a) => a.finish?.kind ?? 'none').sort(),
+    ['brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'none'],
+  );
+
+  const bad = compileBarocad(`material x base="#ffffff" finish=bogus_finish\nbox p size=[10, 10, 10] material=x`);
+  assert.equal(bad.ok, false);
+  if (!bad.ok) assert.match(bad.errors.join('; '), /Invalid material finish/);
+});

@@ -47,39 +47,38 @@ fn studioBasis() -> StudioBasis {
 fn productStudioEnv(d: vec3f, rough: f32) -> vec3f {
   let b = studioBasis();
   let elev = dot(d, b.up);
-  // Cyclorama dome with balanced studio negative-fill bands so metals read silky silver at all angles.
-  let horizon = 1.0 - smoothstep(0.0, 0.34 + rough * 0.36, abs(elev));
-  let skyCol = mix(vec3f(0.18, 0.20, 0.24), vec3f(0.40, 0.43, 0.48), smoothstep(0.08, 0.88, elev));
-  let floorCol = mix(vec3f(0.16, 0.165, 0.18), vec3f(0.28, 0.295, 0.32), smoothstep(-0.75, -0.02, elev));
-  var env = select(floorCol, skyCol, elev >= 0.0);
-  // Controlled negative-fill studio flags around the horizon for crisp metallic bevel separation without dead black sides.
-  env = mix(env, vec3f(0.10, 0.115, 0.14), horizon * 0.44);
+  // Cyclorama dome with deeper negative-fill studio bands so curved white holds sculpted gradients and metals gleam.
+  let horizon = 1.0 - smoothstep(0.0, 0.36 + rough * 0.38, abs(elev));
+  let skyCol = mix(vec3f(0.10, 0.115, 0.14), vec3f(0.27, 0.30, 0.35), smoothstep(0.08, 0.88, elev));
+  let floorCol = mix(vec3f(0.09, 0.095, 0.11), vec3f(0.19, 0.20, 0.22), smoothstep(-0.75, -0.02, elev));
+  var env = mix(floorCol, skyCol, smoothstep(-0.08, 0.08, elev));
+  // Crisp negative-fill studio flags around the horizon separate curved white highlights and bare metallic bevels.
+  env = mix(env, vec3f(0.055, 0.065, 0.08), horizon * 0.56);
 
-  // 1. Overhead-left rectangular key softbox (deliberately off the camera vertical plane so front-tilted
-  //    silver plates catch sculpted mid-silver gradients with bright bevel edges instead of clipping white).
-  let keyDir = normalize(-b.fwd * 0.24 - b.right * 0.62 + b.up * 0.74);
+  // 1. Overhead-left rectangular key softbox (tighter angle for crisp glossy specular reflections across curved forms).
+  let keyDir = normalize(-b.fwd * 0.26 - b.right * 0.62 + b.up * 0.74);
   let keyRight = normalize(cross(keyDir, b.up));
-  env += vec3f(1.0, 0.975, 0.94) * 1.38 * softboxPanel(d, keyDir, keyRight, 0.38, 0.26, rough);
+  env += vec3f(1.0, 0.975, 0.94) * 1.55 * softboxPanel(d, keyDir, keyRight, 0.30, 0.22, rough);
 
-  // 2. Left warm fill softbox (keeps amber side faces warm golden-ochre in both iso and orthographic views).
+  // 2. Left warm fill softbox (gentle warm rolloff across side curvature).
   let fillDir = normalize(-b.fwd * 0.32 - b.right * 0.88 + b.up * 0.34);
   let fillRight = normalize(cross(fillDir, b.up));
-  env += vec3f(1.0, 0.935, 0.84) * 1.08 * softboxPanel(d, fillDir, fillRight, 0.36, 0.42, rough);
+  env += vec3f(1.0, 0.93, 0.83) * 0.72 * softboxPanel(d, fillDir, fillRight, 0.34, 0.40, rough);
 
-  // 3. Right cool rim softbox (angled off-axis so both iso and orthographic metals gleam evenly).
+  // 3. Right cool rim softbox (carves cool silhouette separation on both white clearcoat and dark metals).
   let rimDir = normalize(-b.fwd * 0.22 + b.right * 0.90 + b.up * 0.37);
   let rimRight = normalize(cross(rimDir, b.up));
-  env += vec3f(0.84, 0.91, 1.0) * 1.28 * softboxPanel(d, rimDir, rimRight, 0.26, 0.44, rough);
+  env += vec3f(0.82, 0.90, 1.0) * 1.15 * softboxPanel(d, rimDir, rimRight, 0.24, 0.42, rough);
 
-  // 4. High narrow accent strip (offset from dead-on center so flat front shins read medium satin silver).
-  let stripDir = normalize(-b.fwd * 0.36 + b.right * 0.46 + b.up * 0.81);
+  // 4. High narrow accent strip (sharp automotive/industrial specular ribbon on curved hoods and domes).
+  let stripDir = normalize(-b.fwd * 0.36 + b.right * 0.44 + b.up * 0.82);
   let stripRight = normalize(cross(stripDir, b.up));
-  env += vec3f(0.95, 0.97, 1.0) * 0.62 * softboxPanel(d, stripDir, stripRight, 0.38, 0.10, rough);
+  env += vec3f(0.95, 0.97, 1.0) * 0.78 * softboxPanel(d, stripDir, stripRight, 0.36, 0.08, rough);
 
   // 5. Rear-side overhead kicker strip for 360-degree top/rear metallic separation.
   let kickDir = normalize(b.fwd * 0.68 - b.right * 0.46 + b.up * 0.56);
   let kickRight = normalize(cross(kickDir, b.up));
-  env += vec3f(0.94, 0.96, 1.0) * 0.78 * softboxPanel(d, kickDir, kickRight, 0.36, 0.13, rough);
+  env += vec3f(0.94, 0.96, 1.0) * 0.66 * softboxPanel(d, kickDir, kickRight, 0.34, 0.12, rough);
 
   return env;
 }
@@ -87,14 +86,15 @@ fn productStudioEnv(d: vec3f, rough: f32) -> vec3f {
 /** Smooth cosine-weighted diffuse studio irradiance aligned to the analytical softbox rig. */
 fn productStudioIrradiance(n: vec3f) -> vec3f {
   let b = studioBasis();
-  let keyDir = normalize(-b.fwd * 0.24 - b.right * 0.62 + b.up * 0.74);
+  let keyDir = normalize(-b.fwd * 0.26 - b.right * 0.62 + b.up * 0.74);
   let fillDir = normalize(-b.fwd * 0.32 - b.right * 0.88 + b.up * 0.34);
   let rimDir = normalize(-b.fwd * 0.22 + b.right * 0.90 + b.up * 0.37);
   let upDot = dot(n, b.up);
-  let hemi = mix(vec3f(0.28, 0.285, 0.30), vec3f(0.42, 0.44, 0.48), upDot * 0.5 + 0.5);
+  // Keep shadow side deep enough for bright painted white (#f2f4f8) to hold unmistakable form shading.
+  let hemi = mix(vec3f(0.08, 0.085, 0.10), vec3f(0.19, 0.205, 0.235), upDot * 0.5 + 0.5);
   let keyW = max(dot(n, keyDir), 0.0) * 0.24;
-  let fillW = (dot(n, fillDir) * 0.5 + 0.5) * 0.24;
-  let rimW = pow(max(dot(n, rimDir), 0.0), 1.35) * 0.24;
-  return hemi + vec3f(1.0, 0.975, 0.94) * keyW + vec3f(1.0, 0.935, 0.84) * fillW + vec3f(0.84, 0.91, 1.0) * rimW;
+  let fillW = pow(max(dot(n, fillDir) * 0.5 + 0.5, 0.0), 1.4) * 0.09;
+  let rimW = pow(max(dot(n, rimDir), 0.0), 1.65) * 0.14;
+  return hemi + vec3f(1.0, 0.975, 0.94) * keyW + vec3f(1.0, 0.93, 0.83) * fillW + vec3f(0.82, 0.90, 1.0) * rimW;
 }
 `;

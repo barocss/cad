@@ -63,6 +63,18 @@ import {
 const VALID_RENDER_CAMERA_KEYS: ReadonlySet<string> = new Set(['pos', 'target']);
 const VALID_RENDER_SECTION_KEYS: ReadonlySet<string> = new Set(['offset']);
 const VALID_RENDER_TURNTABLE_KEYS: ReadonlySet<string> = new Set(['seconds']);
+const FINISH_PRESET_DEFAULTS: Readonly<Record<string, { scale: number; strength: number }>> = {
+  carbon_weave: { scale: 2.0, strength: 0.85 },
+  brushed_metal: { scale: 0.32, strength: 0.72 },
+  cast_grain: { scale: 0.9, strength: 0.68 },
+  knurled: { scale: 1.7, strength: 0.85 },
+  cast: { scale: 0.6, strength: 0.7 },
+  'sand-cast': { scale: 1.2, strength: 0.8 },
+  machined: { scale: 0.4, strength: 0.6 },
+  turned: { scale: 0.3, strength: 0.6 },
+  brushed: { scale: 0.15, strength: 0.7 },
+  blasted: { scale: 0.2, strength: 0.7 },
+};
 const VALID_RENDER_OUTPUT_KEYS: ReadonlySet<string> = new Set(['format']);
 
 export function parseRenderSpec(
@@ -525,6 +537,7 @@ export function attachBodiesRenderAndMatesToDoc(
           ...(rec.material.opacity !== undefined ? { opacity: rec.material.opacity } : {}),
           ...(rec.material.clearcoat !== undefined ? { clearcoat: rec.material.clearcoat } : {}),
           ...(rec.material.emissive !== undefined ? { emissive: rec.material.emissive } : {}),
+          ...(rec.material.finish && rec.material.finish !== 'none' ? { finish: rec.material.finish } : {}),
         };
       }
     }
@@ -541,12 +554,14 @@ export function attachBodiesRenderAndMatesToDoc(
     const appearances: RenderSettings['appearances'] = {};
     if (renderSpec.bodyAppearances) {
       for (const [bKey, app] of Object.entries(renderSpec.bodyAppearances)) {
+        const preset = app.finish ? FINISH_PRESET_DEFAULTS[app.finish] : undefined;
         appearances[bKey] = {
           color: app.color as Hex,
           metallic: app.metallic ?? 0.1,
           roughness: app.roughness ?? 0.35,
           opacity: app.opacity ?? 1,
           ...(app.clearcoat !== undefined ? { clearcoat: app.clearcoat } : {}),
+          ...(app.finish && preset ? { finish: { kind: app.finish, scale: preset.scale, strength: preset.strength } } : {}),
         };
         if (app.emissive) {
           renderMaterialsMeta[`barocad:emissive:${bKey}`] = app.emissive;
