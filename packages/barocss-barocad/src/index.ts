@@ -82,6 +82,11 @@ export {
   type CoplanarOverlapPlane,
   type CoplanarPlaneAxis,
 } from './assemblyClearance.js';
+export {
+  BAROCAD_MATERIAL_PRESETS,
+  type BarocadMaterialPreset,
+  type BarocadMaterialPresetId,
+} from './compiler/materialPresets.js';
 export { BAROCAD_SYSTEM_PROMPT } from './prompt.js';
 export {
   BAROCAD_DESIGN_CRAFT_PROMPT,
