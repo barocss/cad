@@ -31,6 +31,7 @@ export type BarocadMaterialFinish =
   | 'brushed_metal'
   | 'cast_grain'
   | 'knurled'
+  | 'leather_grain'
   | 'cast'
   | 'sand-cast'
   | 'machined'

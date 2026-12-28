@@ -15,8 +15,8 @@ export { OrbitControls, orbit, pan, zoom } from './controls.js';
 export type { OrbitOptions } from './controls.js';
 export type { GeometryInput } from './geometry.js';
 export { capHatchAxes } from './geometry.js';
-export type { Light, DirectionalLight, PointLight, SpotLight, Environment, Color, ColorGrading, Vignette } from './lights.js';
-export { whiteBalance } from './lights.js';
+export type { Light, DirectionalLight, PointLight, SpotLight, Environment, DepthOfFieldOptions, LegacyDepthOfFieldOptions, ApertureDepthOfFieldOptions, Color, ColorGrading, Vignette } from './lights.js';
+export { whiteBalance, resolveApertureDepthOfField } from './lights.js';
 export {
   SURFACE_FINISHES,
   PROCEDURAL_SURFACE_FINISHES,

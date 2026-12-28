@@ -9,11 +9,11 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const temp = await mkdtemp(join(tmpdir(), 'viewer-display-'));
-let Viewer, Mesh, Geometry, Camera, prepareGeometry, prepareScalars, identity, packFrame, packOutput, productGroundShadow, renderStyleOf, surfaceAnalysisOf, MAX_SHADOWS;
+let Viewer, Mesh, Geometry, Camera, prepareGeometry, prepareScalars, identity, packFrame, packOutput, productGroundShadow, renderStyleOf, surfaceAnalysisOf, MAX_SHADOWS, SURFACE_FINISHES, PROCEDURAL_SURFACE_FINISHES, isFocusEnabled, isApertureFocusEnabled, materialLayerWGSL, outputWGSL, ViewerError;
 try {
   const outfile = join(temp, 'source.mjs');
-  await build({ stdin: { contents: "export {Viewer,Mesh,Geometry} from './viewer.ts'; export {Camera} from './camera.ts'; export {prepareGeometry,prepareScalars} from './geometry.ts'; export {identity} from './math.ts'; export {packFrame,packOutput} from './lights.ts'; export {productGroundShadow} from './product-ground.ts'; export {renderStyleOf,surfaceAnalysisOf} from './viewer-types.ts'; export {MAX_SHADOWS} from './shaders.ts';", resolveDir: fileURLToPath(new URL('../src/viewer/', import.meta.url)), loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
-  ({ Viewer, Mesh, Geometry, Camera, prepareGeometry, prepareScalars, identity, packFrame, packOutput, productGroundShadow, renderStyleOf, surfaceAnalysisOf, MAX_SHADOWS } = await import(pathToFileURL(outfile).href));
+  await build({ stdin: { contents: "export {Viewer,Mesh,Geometry} from './viewer.ts'; export {Camera} from './camera.ts'; export {prepareGeometry,prepareScalars} from './geometry.ts'; export {identity} from './math.ts'; export {packFrame,packOutput} from './lights.ts'; export {productGroundShadow} from './product-ground.ts'; export {renderStyleOf,surfaceAnalysisOf} from './viewer-types.ts'; export {MAX_SHADOWS,outputWGSL} from './shaders.ts'; export {materialLayerWGSL} from './shaders/material-layer.ts'; export {SURFACE_FINISHES,PROCEDURAL_SURFACE_FINISHES} from './scene.ts'; export {isFocusEnabled,isApertureFocusEnabled} from './viewer-post.ts'; export {ViewerError} from './viewer-error.ts';", resolveDir: fileURLToPath(new URL('../src/viewer/', import.meta.url)), loader: 'ts' }, outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
+  ({ Viewer, Mesh, Geometry, Camera, prepareGeometry, prepareScalars, identity, packFrame, packOutput, productGroundShadow, renderStyleOf, surfaceAnalysisOf, MAX_SHADOWS, SURFACE_FINISHES, PROCEDURAL_SURFACE_FINISHES, isFocusEnabled, isApertureFocusEnabled, materialLayerWGSL, outputWGSL, ViewerError } = await import(pathToFileURL(outfile).href));
 } finally { await rm(temp, { recursive: true, force: true }); }
 const owner = () => Object.assign(Object.create(Viewer.prototype), { camera: new Camera(), alive() {}, requestRender() {}, sceneMoved() {} });
 const line = material => new Mesh(new Geometry(prepareGeometry({ positions: [-1, 0, 0, 1, 0, 0], topology: 'lines', edges: [41] }), owner()), owner(), 1, { material });
@@ -197,7 +197,7 @@ test('renderStyle packs bit 16 in shadowActive.z and contactK.z without perturbi
   assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: NaN }), /opacity/);
 });
 
-test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, cast_grain, knurled and none cleanly', () => {
+test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, cast_grain, knurled, leather_grain and none cleanly', () => {
   const tri = material => new Mesh(new Geometry(prepareGeometry({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] }), owner()), owner(), 3, { material });
   const f = new Float32Array(64);
   const cases = [
@@ -205,7 +205,10 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
     ['brushed_metal', 9, 0.32, 0.72],
     ['cast_grain', 10, 0.9, 0.68],
     ['knurled', 6, 1.7, 0.85],
+    ['leather_grain', 11, 1.4, 0.75],
   ];
+  assert.equal(SURFACE_FINISHES.indexOf('leather_grain') + 1, 11);
+  assert.ok(PROCEDURAL_SURFACE_FINISHES.includes('leather_grain'));
   for (const [name, expectedKind, expectedScale, expectedStrength] of cases) {
     const m = tri({ surfaceFinish: name, clearcoat: 0.65 });
     m.pack(f, 0, 1);
@@ -226,5 +229,58 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
   assert.equal(f[52], 8, 'explicit carbon_weave finish object keeps shader id');
   assert.equal(f[53], Math.fround(14), 'explicit carbon_weave scale overrides default');
   assert.equal(f[54], Math.fround(0.85), 'explicit carbon_weave strength overrides default');
+  m.material = { finish: { kind: 'leather_grain', scale: 3.2, strength: 0.9 } };
+  m.pack(f, 0, 1);
+  assert.equal(f[52], 11, 'explicit leather_grain finish object keeps shader id 11');
+  assert.equal(f[53], Math.fround(3.2), 'explicit leather_grain scale overrides default');
+  assert.equal(f[54], Math.fround(0.9), 'explicit leather_grain strength overrides default');
   assert.throws(() => tri({ surfaceFinish: 'invalid_weave' }), /Unsupported surfaceFinish/);
+  assert.match(materialLayerWGSL, /fn triplanarLeather/);
+  assert.match(materialLayerWGSL, /case 11u:/);
+  assert.match(materialLayerWGSL, /mix\(0\.86, 1\.06,/);
+  assert.doesNotMatch(materialLayerWGSL, /pow\(abs\(nl\), vec3f\(6\.0\)\)/);
+});
+
+test('aperture depthOfField packs bokeh uniforms, preserves disabled bytes, skips half-res focusPass, and rejects invalid inputs', () => {
+  const id = identity();
+  const frame = { inverseProjection: id, pixelRatio: 2 };
+  const base = packOutput({});
+  for (const cfg of [false, { focusDistance: 80, aperture: 0 }, { focusDistance: 80, aperture: 10, maxBlurPx: 0 }]) {
+    assert.deepEqual(packOutput({ depthOfField: cfg }, [], 2, null, null, null, null, null, frame), base);
+    assert.equal(isApertureFocusEnabled({ depthOfField: cfg }), false);
+    assert.equal(isFocusEnabled({ depthOfField: cfg }), false);
+  }
+  const def = new Float32Array(packOutput({ depthOfField: { focusDistance: 80, aperture: 10 } }, [], 2, null, null, null, null, null, frame));
+  assert.deepEqual([...def.slice(-4)], [80, 0, 10, 12]);
+  assert.deepEqual([...def.slice(44, 60)], [...id], 'aperture DoF populates invProj even without AO');
+  assert.equal(isApertureFocusEnabled({ depthOfField: { focusDistance: 80, aperture: 10 } }), true);
+  assert.equal(isFocusEnabled({ depthOfField: { focusDistance: 80, aperture: 10 } }), false, 'aperture bokeh runs in output.ts without half-res focusPass');
+  const clamped = new Float32Array(packOutput({ depthOfField: { focusDistance: 50, aperture: 14, maxBlurPx: 48 } }, [], 2, null, null, null, null, null, frame));
+  assert.deepEqual([...clamped.slice(-4)], [50, 0, 14, 24], 'maxBlurPx clamps to [0..24]');
+  // Legacy { focus, blur } continues to route through half-res focusPass.
+  assert.equal(isFocusEnabled({ depthOfField: { focus: 30, blur: 8 } }), true);
+  assert.equal(isApertureFocusEnabled({ depthOfField: { focus: 30, blur: 8 } }), false);
+  for (const bad of [
+    { focusDistance: 0, aperture: 8 },
+    { focusDistance: -10, aperture: 8 },
+    { focusDistance: NaN, aperture: 8 },
+    { focusDistance: Infinity, aperture: 8 },
+    { focusDistance: 80, aperture: -1 },
+    { focusDistance: 80, aperture: NaN },
+    { focusDistance: 80, aperture: Infinity },
+    { focusDistance: 80, aperture: 8, maxBlurPx: -0.5 },
+    { focusDistance: 80, aperture: 8, maxBlurPx: NaN },
+    { focusDistance: 80, aperture: 8, maxBlurPx: Infinity },
+    { focus: 120, focusDistance: 200, aperture: 0.5 },
+    { blur: 4, focusDistance: 200, aperture: 0.5 },
+    { focus: 120, focusDistance: 200, aperture: 0 },
+  ]) {
+    assert.throws(() => packOutput({ depthOfField: bad }, [], 1, null, null, null, null, null, frame), e => e instanceof ViewerError && e.code === 'MATERIAL_INVALID');
+    assert.throws(() => packOutput({ depthOfField: bad }), e => e instanceof ViewerError && e.code === 'MATERIAL_INVALID');
+  }
+  for (const msaa of [false, true]) {
+    const wgsl = outputWGSL(msaa);
+    assert.match(wgsl, /else if \(output\.focus\.z > 0\.0\)/);
+    assert.match(wgsl, /for \(var i = 0; i < 12; i\+\+\)/);
+  }
 });

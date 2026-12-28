@@ -558,10 +558,10 @@ part upper_block material=cobalt:
   });
 
   it('routes procedural surfaceFinish presets and legacy G15a finish kinds without crashing', () => {
-    const proc = ['none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled'];
+    const proc = ['none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain'];
     assert.deepEqual(materialFinishOption(undefined, proc), {});
     assert.deepEqual(materialFinishOption('none', proc), {});
-    for (const kind of ['carbon_weave', 'brushed_metal', 'cast_grain', 'knurled']) {
+    for (const kind of ['carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain']) {
       assert.deepEqual(materialFinishOption(kind, proc), { surfaceFinish: kind });
     }
     for (const kind of ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted']) {

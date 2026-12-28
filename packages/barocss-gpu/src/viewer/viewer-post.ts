@@ -1,6 +1,6 @@
 import type { Camera } from './camera.js';
 import { BufferUsage, TextureUsage, type BindGroup, type Buffer, type Device, type Pipeline, type RenderPass, type Texture } from './gpu.js';
-import type { Environment } from './lights.js';
+import { resolveApertureDepthOfField, type Environment } from './lights.js';
 import { invert } from './math.js';
 import { BLOOM_LEVELS, bloomWGSL, depthOfFieldWGSL } from './shaders.js';
 import { SCENE_FORMAT, type View, type ViewerBloomChain, type ViewerFocusPass, type ViewerTargets } from './viewer-types.js';
@@ -9,7 +9,11 @@ export type MakeOutputGroupFn = (scene: Texture, mask: Texture, depth: Texture, 
 
 export function isFocusEnabled(environment: Environment): boolean {
   const f = environment.depthOfField;
-  return !!f && Number.isFinite(f.focus) && f.focus > 0 && Number.isFinite(f.blur ?? 8) && (f.blur ?? 8) > 0;
+  return !!f && 'focus' in f && Number.isFinite(f.focus) && f.focus > 0 && Number.isFinite(f.blur ?? 8) && (f.blur ?? 8) > 0;
+}
+
+export function isApertureFocusEnabled(environment: Environment): boolean {
+  return resolveApertureDepthOfField(environment.depthOfField) !== null;
 }
 
 export function getBloomPipeline(device: Device, bloomPipelines: Map<string, Pipeline>, entry: string): Pipeline {
@@ -171,8 +175,8 @@ export function drawFocusPass(
   if (f.bloom !== bloom) { f.bloom = bloom; f.output = makeOutputGroup(t.scene, t.mask, t.depth, bloom, f.color); }
   const cfg = environment.depthOfField;
   focusParams.set(invert(camera.projectionMatrix(aspect)));
-  focusParams[16] = cfg ? cfg.focus : 1;
-  focusParams[17] = cfg ? Math.max(0, Math.min(24, cfg.blur ?? 8)) * pixelRatio : 0;
+  focusParams[16] = cfg && 'focus' in cfg ? cfg.focus : 1;
+  focusParams[17] = cfg && 'focus' in cfg ? Math.max(0, Math.min(24, cfg.blur ?? 8)) * pixelRatio : 0;
   device.queue.writeBuffer(f.params, 0, focusParams);
   const pass = enc.beginRenderPass({ label: 'viewer depth of field', colorAttachments: [{ view: f.color.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }] });
   pass.setPipeline(pipeline); pass.setBindGroup(0, f.group); pass.draw(3); pass.end();

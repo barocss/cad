@@ -149,6 +149,41 @@ fn contactShadow(p: vec2i, d: f32) -> f32 {
     if (d > 0.0) { radius *= clamp(abs(1.0 - output.focus.x / max(-viewAt(p, d).z, 1e-6)), 0.0, 1.0); }
     let blurred = textureSampleLevel(focusTex, bloomSampler, at.xy / vec2f(textureDimensions(scene)), 0.0);
     s = mix(s, blurred, smoothstep(0.0, 1.0, radius));
+  } else if (output.focus.z > 0.0) {
+    let d = depthAt(p);
+    if (d > 0.0) {
+      let focusDist = max(output.focus.x, 1e-3);
+      let dofAperture = output.focus.z;
+      let maxBlurPx = clamp(output.focus.w, 0.0, 24.0);
+      let centerZ = max(-viewAt(p, d).z, 1e-6);
+      let centerCoc = clamp(abs(centerZ - focusDist) / focusDist * dofAperture, 0.0, maxBlurPx);
+      if (centerCoc > 0.25) {
+        var sum = s;
+        var wSum = 1.0;
+        let maxCoord = vec2i(textureDimensions(scene)) - 1;
+        let turn = fract(52.9829189 * fract(0.06711056 * f32(p.x) + 0.00583715 * f32(p.y))) * 6.2831853;
+        for (var i = 0; i < 12; i++) {
+          let r = sqrt((f32(i) + 0.5) / 12.0) * centerCoc;
+          let angle = f32(i) * 2.39996323 + turn;
+          let q = clamp(p + vec2i(i32(round(cos(angle) * r)), i32(round(sin(angle) * r))), vec2i(0), maxCoord);
+          let dq = depthAt(q);
+          var w = 1.0;
+          if (dq > 0.0) {
+            let otherZ = max(-viewAt(q, dq).z, 1e-6);
+            let otherCoc = clamp(abs(otherZ - focusDist) / focusDist * dofAperture, 0.0, maxBlurPx);
+            // Depth-weighted gather prevents sharp foreground silhouettes from bleeding into blurred background.
+            if (otherZ < centerZ) {
+              w = smoothstep(0.0, 1.0, (otherCoc - r + 1.0) * 0.5);
+            } else {
+              w = smoothstep(0.0, 1.0, (otherCoc + 0.5) / max(r, 0.5));
+            }
+          }
+          sum += textureLoad(scene, q, 0) * w;
+          wSum += w;
+        }
+        s = sum / max(wSum, 1e-6);
+      }
+    }
   }
   let size = vec2f(textureDimensions(scene));
   // The background (sRGB, straight alpha) under the scene.

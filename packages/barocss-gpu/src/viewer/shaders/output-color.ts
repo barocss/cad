@@ -22,7 +22,7 @@ struct Output {
   vignette: vec4f,
   // Where an outline can be (pixels: x0, y0, x1, y1): the outlined meshes' screen box and the outline's reach.
   outlineRect: vec4f,
-  // G15d.3: view-axis focus distance and maximum blur radius in backing pixels; zero radius disables it.
+  // G15d.3: x = focus distance, y = legacy half-res blur radius (px; 0 off), z = aperture bokeh scale (0 off), w = max bokeh blur (px, 0..24).
   focus: vec4f,
 }
 `;

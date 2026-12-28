@@ -27,6 +27,34 @@ export interface DirectionalLight { kind: 'directional'; direction: Vec3; color?
 export interface PointLight { kind: 'point'; position: Vec3; color?: Color; intensity?: number; /** Zero: no cut-off. */ range?: number; /** Enables a six-face shadow; at most one of the first eight point lights may enable it. */ castShadow?: boolean; /** World-unit disk radius; when castShadow is enabled, positive values enable bounded raster PCSS and sampled path-traced shadow visibility. Zero or omission retains raster PCF and delta-light visibility. */ shadowRadius?: number }
 export interface SpotLight { kind: 'spot'; position: Vec3; direction: Vec3; color?: Color; intensity?: number; range?: number; /** Degrees from the axis. */ angle?: number; /** 0–1: share of the cone that fades. */ penumbra?: number; /** Enables a shadow among the first four spot lights. */ castShadow?: boolean; /** Light disk radius in world units (finite nonnegative f32); when castShadow is enabled, positive values enable raster PCSS and sampled path-traced shadow visibility. Zero or omission retains raster PCF and delta-light visibility. Independent of cone penumbra. */ shadowRadius?: number }
 export type Light = DirectionalLight | PointLight | SpotLight;
+export interface LegacyDepthOfFieldOptions { focus: number; blur?: number }
+export interface ApertureDepthOfFieldOptions { focusDistance: number; aperture: number; maxBlurPx?: number }
+export type DepthOfFieldOptions = LegacyDepthOfFieldOptions | ApertureDepthOfFieldOptions;
+
+/** Validate optional aperture-based DoF options; returns null when disabled (`aperture: 0` or `maxBlurPx: 0`). */
+export function resolveApertureDepthOfField(
+  dof: DepthOfFieldOptions | false | undefined,
+): { focusDistance: number; aperture: number; maxBlurPx: number } | null {
+  if (!dof || !('focusDistance' in dof || 'aperture' in dof)) return null;
+  if ('focus' in dof || 'blur' in dof) {
+    throw new ViewerError('MATERIAL_INVALID', 'depthOfField cannot mix legacy focus/blur with focusDistance/aperture');
+  }
+  const a = dof as Partial<ApertureDepthOfFieldOptions>;
+  if (typeof a.focusDistance !== 'number' || !Number.isFinite(a.focusDistance) || !(a.focusDistance > 0)) {
+    throw new ViewerError('MATERIAL_INVALID', 'depthOfField.focusDistance must be a finite positive number');
+  }
+  if (typeof a.aperture !== 'number' || !Number.isFinite(a.aperture) || a.aperture < 0) {
+    throw new ViewerError('MATERIAL_INVALID', 'depthOfField.aperture must be a finite non-negative number');
+  }
+  const rawMax = a.maxBlurPx === undefined ? 12 : a.maxBlurPx;
+  if (typeof rawMax !== 'number' || !Number.isFinite(rawMax) || rawMax < 0) {
+    throw new ViewerError('MATERIAL_INVALID', 'depthOfField.maxBlurPx must be a finite non-negative number');
+  }
+  const maxBlurPx = Math.min(24, rawMax);
+  if (a.aperture === 0 || maxBlurPx === 0) return null;
+  return { focusDistance: a.focusDistance, aperture: a.aperture, maxBlurPx };
+}
+
 export interface Environment {
   /** Hemisphere ambient: sky above the up axis, ground below. */
   sky?: Color; ground?: Color; ambient?: number;
@@ -49,8 +77,8 @@ export interface Environment {
   /** Bloom (G15d.2): light above `threshold` (linear, default 1: brighter than white) glowing past its edges, added at
    *  `strength` (default 0.05) before the tone map; `knee` the threshold's soft width (default a quarter of it). */
   bloom?: { strength?: number; threshold?: number; knee?: number } | false;
-  /** Depth of field: positive view-axis focus distance (world units), maximum blur radius (CSS pixels, 0–24). */
-  depthOfField?: { focus: number; blur?: number } | false;
+  /** Depth of field: legacy `{ focus, blur? }` half-res pass, or optional shallow bokeh `{ focusDistance, aperture, maxBlurPx? }`. */
+  depthOfField?: DepthOfFieldOptions | false;
   /** Screen-space ambient occlusion: radius in world units (default a twelfth of the scene's), strength 0–2. */
   ambientOcclusion?: { radius?: number; strength?: number } | false;
   /**
@@ -306,7 +334,13 @@ export function packOutput(env: Environment, outlines: readonly Vec3[] = [], out
   }
   f.set(outlineRect ?? [-1e9, -1e9, 1e9, 1e9], o + 76);
   const dof = env.depthOfField;
-  if (focus && dof && Number.isFinite(dof.focus) && dof.focus > 0 && Number.isFinite(dof.blur ?? 8) && (dof.blur ?? 8) > 0) {
+  const apertureDof = resolveApertureDepthOfField(dof);
+  if (apertureDof) {
+    if (focus) {
+      f.set(focus.inverseProjection, o + 8);
+      f.set([apertureDof.focusDistance, 0, apertureDof.aperture, apertureDof.maxBlurPx], o + 80);
+    }
+  } else if (focus && dof && 'focus' in dof && Number.isFinite(dof.focus) && dof.focus > 0 && Number.isFinite(dof.blur ?? 8) && (dof.blur ?? 8) > 0) {
     f.set(focus.inverseProjection, o + 8);
     f.set([dof.focus, Math.min(24, dof.blur ?? 8) * focus.pixelRatio, 0, 0], o + 80);
   }
