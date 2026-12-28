@@ -64,6 +64,7 @@ export class PathTraceSession {
   private readonly buffers: Buffer[] = [];
   private atlas!: Texture;
   private dataAtlas!: Texture;
+  private guideAlbedo!: Texture;
   private target!: Texture;
   private params!: Buffer;
   private tracePipeline!: Pipeline;
@@ -212,7 +213,8 @@ export class PathTraceSession {
       session.dataAtlas = device.createTexture({ label: 'trace data atlas', size: [dataWidth, dataHeight, dataMaps.length + 1], format: 'rgba8unorm', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
       const dataWhite = new Uint8Array(dataWidth * dataHeight * 4).fill(255);
       for (const [i, data] of [dataWhite, ...dataPixels].entries()) device.queue.writeTexture({ texture: session.dataAtlas, origin: [0, 0, i] }, data, { bytesPerRow: dataWidth * 4 }, [dataWidth, dataHeight, 1]);
-      session.traceGroup = device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [...[nodes, triangles, attributes, materials, accumulation, guides, session.params, lights].map((b, binding) => ({ binding, resource: { buffer: b } })), { binding: 8, resource: session.atlas.createView({ dimension: '2d-array' }) }, { binding: 9, resource: session.dataAtlas.createView({ dimension: '2d-array' }) }, { binding: 10, resource: { buffer: envCdfBuffer } }] });
+      session.guideAlbedo = device.createTexture({ label: 'trace guide albedo', size: [width, height], format: 'rgba8unorm', usage: TextureUsage.STORAGE_BINDING | TextureUsage.TEXTURE_BINDING });
+      session.traceGroup = device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [...[nodes, triangles, attributes, materials, accumulation, guides, session.params, lights].map((b, binding) => ({ binding, resource: { buffer: b } })), { binding: 8, resource: session.atlas.createView({ dimension: '2d-array' }) }, { binding: 9, resource: session.dataAtlas.createView({ dimension: '2d-array' }) }, { binding: 10, resource: { buffer: envCdfBuffer } }, { binding: 11, resource: session.guideAlbedo.createView() }] });
       let displaySource = accumulation;
       if (temporalEnabled && temporal) {
         const historyColor = storage(width * height * 16, 'trace temporal history color');
@@ -259,6 +261,7 @@ export class PathTraceSession {
         const group = device.createBindGroup({ layout: atrousLayout, entries: [
           { binding: 0, resource: { buffer: src } }, { binding: 1, resource: { buffer: guides } },
           { binding: 2, resource: { buffer: dst } }, { binding: 3, resource: { buffer: params } },
+          { binding: 4, resource: session.guideAlbedo.createView() },
         ] });
         return { group, params, step };
       };
@@ -485,7 +488,7 @@ export class PathTraceSession {
     }
     this.blitPipelines.clear();
     this.blitGroup = null;
-    for (const tex of [this.atlas, this.dataAtlas, this.target]) {
+    for (const tex of [this.atlas, this.dataAtlas, this.guideAlbedo, this.target]) {
       if (!tex) continue;
       try { tex.destroy(); } catch { /* Best-effort cleanup. */ }
     }

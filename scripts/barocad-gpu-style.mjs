@@ -3,13 +3,13 @@
  * and `barocad-motion-verify.mjs` for `cad` (default) and `product` (photo-studio PBR) modes.
  */
 
-export const ALLOWED_RENDER_STYLES = Object.freeze(['cad', 'product']);
+export const ALLOWED_RENDER_STYLES = Object.freeze(['cad', 'product', 'studio-warm']);
 export const DEFAULT_RENDER_STYLE = 'cad';
 
 export function parseRenderStyle(raw) {
   const val = String(raw ?? '').trim().toLowerCase();
   if (!ALLOWED_RENDER_STYLES.includes(val)) {
-    throw new Error(`Invalid --render-style "${raw}". Expected ${ALLOWED_RENDER_STYLES.join(' or ')}.`);
+    throw new Error(`Invalid --render-style "${raw}". Expected ${ALLOWED_RENDER_STYLES.join(', ')}.`);
   }
   return val;
 }
@@ -17,8 +17,9 @@ export function parseRenderStyle(raw) {
 export function resolveStudioStyle(renderSpec, renderStyle = DEFAULT_RENDER_STYLE, bgOverride) {
   const style = parseRenderStyle(renderStyle);
   const bg = bgOverride ? String(bgOverride).trim().toLowerCase() : '';
-  const look = renderSpec?.look ?? (style === 'product' ? 'studio-white' : 'dark-rim');
-  const isProduct = style === 'product';
+  const isWarm = style === 'studio-warm';
+  const isProduct = style === 'product' || isWarm;
+  const look = renderSpec?.look ?? (isProduct ? 'studio-white' : 'dark-rim');
   const isBright = bg === 'light' || bg === 'white'
     ? true
     : bg === 'dark'
@@ -27,18 +28,21 @@ export function resolveStudioStyle(renderSpec, renderStyle = DEFAULT_RENDER_STYL
   const background = bg === 'white'
     ? '#FFFFFF'
     : bg === 'light'
-      ? '#ECEFF3'
+      ? (isWarm ? '#F4F3EF' : '#ECEFF3')
       : bg === 'dark'
         ? '#182234'
-        : isProduct
-          ? '#ECEFF3'
-          : (renderSpec?.background ?? (isBright ? '#eef2f6' : '#182234'));
-  const envPreset = isBright ? 'cyclorama' : 'softbox';
+        : isWarm
+          ? '#F4F3EF'
+          : isProduct
+            ? '#ECEFF3'
+            : (renderSpec?.background ?? (isBright ? '#eef2f6' : '#182234'));
+  const envPreset = isWarm ? 'studio-warm' : isBright ? 'cyclorama' : 'softbox';
   const edgeColor = isBright ? '#0f172a' : '#475569';
-  const exposure = isProduct ? 0.94 : (renderSpec?.exposure ?? (isBright ? 1.05 : 1.24));
+  const exposure = isWarm ? 0.96 : isProduct ? 0.94 : (renderSpec?.exposure ?? (isBright ? 1.05 : 1.24));
   const rimScale = renderSpec?.rim ?? 1.1;
   return {
     renderStyle: style,
+    isStudio: isProduct,
     look,
     isBright,
     background,
@@ -54,7 +58,8 @@ export function resolveStudioStyle(renderSpec, renderStyle = DEFAULT_RENDER_STYL
 export const DEFAULT_AO_STRENGTH = 0.55;
 
 export function buildViewerRigConfig(studio, opts = {}) {
-  const isProduct = studio.renderStyle === 'product';
+  const isWarm = studio.renderStyle === 'studio-warm';
+  const isProduct = studio.renderStyle === 'product' || isWarm;
   const aoStrength = opts.aoStrength !== undefined ? opts.aoStrength : (isProduct ? DEFAULT_AO_STRENGTH : 1.0);
   const aoRadius = opts.aoRadius;
   const aoConfig = aoStrength > 0
@@ -63,13 +68,13 @@ export function buildViewerRigConfig(studio, opts = {}) {
   return {
     environment: isProduct
       ? {
-          renderStyle: 'product',
+          renderStyle: studio.renderStyle,
           exposure: studio.exposure,
           toneMapping: 'agx',
-          softShadows: 10,
+          softShadows: isWarm ? 14 : 10,
           ambientOcclusion: aoConfig,
-          contactShadows: { strength: 0.35 },
-          vignette: { amount: 0.06, size: 0.48, softness: 0.72 },
+          contactShadows: { strength: isWarm ? 0.30 : 0.35 },
+          vignette: { amount: isWarm ? 0.04 : 0.06, size: 0.48, softness: 0.72 },
         }
       : {
           sky: studio.isBright ? [0.96, 0.97, 0.99] : [0.22, 0.27, 0.36],
@@ -79,20 +84,31 @@ export function buildViewerRigConfig(studio, opts = {}) {
           toneMapping: 'aces',
           ambientOcclusion: aoConfig,
         },
-    lights: isProduct
+    lights: isWarm
       ? [
-          { kind: 'directional', direction: [-0.24, 0.22, -0.94], intensity: 0.58, color: '#fff9f0', castShadow: true },
-          { kind: 'directional', direction: [0.72, -0.34, -0.56], intensity: 0.14, color: '#dce8ff' },
-          { kind: 'directional', direction: [-0.66, -0.45, -0.38], intensity: 0.08, color: '#ffefd6' },
-          { kind: 'directional', direction: [0.24, 0.78, 0.34], intensity: 0.28, color: '#d8e8ff' },
+          { kind: 'directional', direction: [-0.26, 0.24, -0.93], intensity: 0.62, color: '#fffaf2', castShadow: true },
+          { kind: 'directional', direction: [0.72, -0.32, -0.58], intensity: 0.20, color: '#f4f1ea' },
+          { kind: 'directional', direction: [-0.66, -0.44, -0.40], intensity: 0.16, color: '#f8f4ec' },
+          { kind: 'directional', direction: [0.22, 0.78, 0.36], intensity: 0.24, color: '#eeede9' },
         ]
-      : [
-          { kind: 'directional', direction: [-0.52, 0.58, -0.78], intensity: 2.35, color: '#ffffff', castShadow: true },
-          { kind: 'directional', direction: [0.78, -0.32, -0.45], intensity: 0.85, color: '#dbeafe' },
-          { kind: 'directional', direction: [0.18, 0.82, 0.48], intensity: 1.35 * studio.rimScale, color: '#fef3c7' },
-          { kind: 'directional', direction: [-0.25, -0.75, 0.35], intensity: 0.55 * studio.rimScale, color: '#cbd5e1' },
-        ],
-    shadowCatcher: isProduct ? { opacity: 0.22, color: '#1b2230' } : null,
+      : isProduct
+        ? [
+            { kind: 'directional', direction: [-0.24, 0.22, -0.94], intensity: 0.58, color: '#fff9f0', castShadow: true },
+            { kind: 'directional', direction: [0.72, -0.34, -0.56], intensity: 0.14, color: '#dce8ff' },
+            { kind: 'directional', direction: [-0.66, -0.45, -0.38], intensity: 0.08, color: '#ffefd6' },
+            { kind: 'directional', direction: [0.24, 0.78, 0.34], intensity: 0.28, color: '#d8e8ff' },
+          ]
+        : [
+            { kind: 'directional', direction: [-0.52, 0.58, -0.78], intensity: 2.35, color: '#ffffff', castShadow: true },
+            { kind: 'directional', direction: [0.78, -0.32, -0.45], intensity: 0.85, color: '#dbeafe' },
+            { kind: 'directional', direction: [0.18, 0.82, 0.48], intensity: 1.35 * studio.rimScale, color: '#fef3c7' },
+            { kind: 'directional', direction: [-0.25, -0.75, 0.35], intensity: 0.55 * studio.rimScale, color: '#cbd5e1' },
+          ],
+    shadowCatcher: isWarm
+      ? { opacity: 0.18, color: '#262420' }
+      : isProduct
+        ? { opacity: 0.22, color: '#1b2230' }
+        : null,
   };
 }
 

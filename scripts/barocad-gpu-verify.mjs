@@ -230,7 +230,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       const { createViewer, productGroundShadow, studioEnvironment, PROCEDURAL_SURFACE_FINISHES } = await import('/gpu-viewer.js');
       const sceneData = await (await fetch('/scene.json')).json();
       const studio = sceneData.studio;
-      const isProduct = studio.renderStyle === 'product';
+      const isProduct = Boolean(studio.isStudio || studio.renderStyle === 'product' || studio.renderStyle === 'studio-warm');
       const canvas = document.getElementById('viewport');
       canvas.width = opts.width;
       canvas.height = opts.height;
@@ -304,7 +304,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         const span = diag * 18, z = bounds.min[2] - 0.02;
         overlayHandles.push(viewer.add(
           { positions: new Float64Array([cx - span, cy - span, z, cx + span, cy - span, z, cx + span, cy + span, z, cx - span, cy + span, z]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) },
-          { material: { color: '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false },
+          { material: { color: studio.renderStyle === 'studio-warm' ? '#F1EFE9' : '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false },
         ));
       } else if (sceneData.rig.shadowCatcher) {
         const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);

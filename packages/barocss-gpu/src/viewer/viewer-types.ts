@@ -35,12 +35,12 @@ export const pixelRatioOf = (ratio: number): number => {
   return ratio;
 };
 
-/** Viewer rendering preset: `'cad'` preserves legacy lighting & edge overlays; `'product'` enables procedural studio softbox IBL & crevice AO. */
-export type RenderStyle = 'cad' | 'product';
+/** Viewer rendering preset: `'cad'` preserves legacy lighting & edge overlays; `'product'` enables procedural studio softbox IBL & crevice AO; `'studio-warm'` uses warm-neutral `#f4f3ef` softbox fill. */
+export type RenderStyle = 'cad' | 'product' | 'studio-warm';
 
 export const renderStyleOf = (style: RenderStyle | undefined): RenderStyle => {
   if (style === undefined || style === 'cad') return 'cad';
-  if (style === 'product') return 'product';
+  if (style === 'product' || style === 'studio-warm') return style;
   throw new ViewerError('MATERIAL_INVALID', `Unsupported renderStyle: ${String(style)}`);
 };
 

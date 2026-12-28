@@ -247,7 +247,8 @@ export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly
   }
   u[shadowStart + MAX_SHADOWS * 20] = shadowMask;
   u[shadowStart + MAX_SHADOWS * 20 + 1] = pointActive ? pointCaster + 1 : 0;
-  const styleBit = env.renderStyle === 'product' ? (1 << 16) : 0;
+  const isStudio = env.renderStyle === 'product' || env.renderStyle === 'studio-warm';
+  const styleBit = (isStudio ? (1 << 16) : 0) | (env.renderStyle === 'studio-warm' ? (1 << 17) : 0);
   if (surfaceAnalysis && surfaceAnalysis.mode !== 'none') {
     if (surfaceAnalysis.mode === 'zebra') {
       const axisCode = surfaceAnalysis.axis === 'vertical' ? 1 : surfaceAnalysis.axis === 'diagonal' ? 2 : 0;
@@ -308,7 +309,7 @@ export function packOutput(env: Environment, outlines: readonly Vec3[] = [], out
   // (G15d.2: the bloom's strength; 0 off.)
   if (env.bloom) f[o + 28] = Math.max(0, env.bloom.strength ?? 0.05);
   // (G15b: the contact shadows' projection, direction and length, strength and thickness; none: zeros.)
-  const isProduct = env.renderStyle === 'product';
+  const isProduct = env.renderStyle === 'product' || env.renderStyle === 'studio-warm';
   if (contact && contact.strength > 0 && contact.length > 0) {
     // (It reads view positions as the occlusion does: the inverse projection, set here when the occlusion is off.)
     if (!(ao && env.ambientOcclusion)) f.set(contact.inverseProjection, o + 8);

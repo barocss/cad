@@ -97,7 +97,7 @@ export const USAGE = [
   '  --cpu-theme <light|dark>       Override CPU studio theme (default: from look)',
   '  --bg <light|white|dark>        Backdrop alias for CPU theme & WebGPU background',
   '  --mask                         Emit binary silhouette <view>-mask.png alongside views',
-  '  --render-style <cad|product>   Visual PBR style preset (default: cad)',
+  '  --render-style <cad|product|studio-warm> Visual PBR style preset (default: cad)',
   '  --motion                       Sweep articulated params across keyframes',
   '  --motion-frames <N>            Keyframe count, clamped 2..8 (default: 4)',
   '  --motion-view <view>           View for motion strip (default: iso)',

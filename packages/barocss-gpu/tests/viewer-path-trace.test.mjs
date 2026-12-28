@@ -8,7 +8,12 @@ import {
   packEnvCdfBuffer,
   sampleEnvImportanceCdf,
 } from '../dist/viewer/path-trace-env.js';
-import { pathTraceBlitWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
+import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
+import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
+import { STUDIO_ENVIRONMENTS, studioEnvironment } from '../dist/viewer/studio-env.js';
+import { packFrame, packOutput } from '../dist/viewer/lights.js';
+import { MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT } from '../dist/viewer/shaders.js';
+import { renderStyleOf } from '../dist/viewer/viewer-types.js';
 import { Geometry, Mesh } from '../dist/viewer/scene.js';
 import { prepareGeometry } from '../dist/viewer/geometry.js';
 import { translation } from '../dist/viewer/math.js';
@@ -100,4 +105,50 @@ test('#1547 Phase 2: pathTraceWGSL & pathTraceBlitWGSL include section cap hatch
   assert.ok(pathTraceWGSL.includes('fn misBalance('));
   assert.ok(pathTraceWGSL.includes('exp(-sigmaA * h.t)'));
   assert.ok(pathTraceBlitWGSL.includes('textureSample(srcTex, srcSampler, in.uv)'));
+});
+
+test('path-tracer preserves micro-surface finishes via finished guide normals and albedo edge-stopping, plus studio-warm preset', () => {
+  // Trace keeps <= 8 storage buffer bindings (binding 11 is a storage texture, not a storage buffer).
+  const storageMatches = pathTraceWGSL.match(/var<storage,/g) ?? [];
+  assert.ok(storageMatches.length <= 8, `expected <= 8 storage buffers in trace shader, got ${storageMatches.length}`);
+  assert.ok(pathTraceWGSL.includes('guideAlbedoOut: texture_storage_2d<rgba8unorm, write>'));
+  assert.ok(pathTraceWGSL.includes('guide = vec4f(gLayer.n, h.t);'));
+  assert.ok(pathTraceWGSL.includes('textureStore(guideAlbedoOut,'));
+  assert.ok(pathTraceAtrousWGSL.includes('guideAlbedo: texture_2d<f32>'));
+  assert.ok(pathTraceAtrousWGSL.includes('albedoSigma'));
+  assert.ok(pathTraceAtrousWGSL.includes('normalPow'));
+
+  // Calibrated brushed_metal, straight_knurl, and wire_mesh parameters stay wired identically across raster & path-trace.
+  assert.ok(materialLayerWGSL.includes('q.z * 5.2'));
+  assert.ok(materialLayerWGSL.includes('case 9u: { return vec3f(0.18, 0.04, 0.62); }'));
+  assert.ok(materialLayerWGSL.includes('case 13u: { return vec3f(0.62, 0.04, 0.42); }'));
+  assert.ok(materialLayerWGSL.includes('mix(1.00, 1.52, wm.x)'));
+  assert.ok(materialLayerWGSL.includes('mix(0.86, 1.11, kn.x)'));
+
+  // Warm-neutral softbox preset is backward-compatible with cad & product.
+  assert.equal(renderStyleOf('studio-warm'), 'studio-warm');
+  assert.ok(STUDIO_ENVIRONMENTS.includes('studio-warm'));
+  const env = studioEnvironment('studio-warm', 256);
+  assert.equal(env.data.length, 256 * 128 * 4);
+  const at = (az, el) => {
+    const x = Math.floor(((az + 180) / 360) * env.width);
+    const y = Math.floor(((90 - el) / 180) * env.height);
+    const o = (y * env.width + x) * 4;
+    return [env.data[o], env.data[o + 1], env.data[o + 2]];
+  };
+  const key = at(-120, 52), mid = at(40, 10);
+  assert.ok(key[0] >= key[2], 'studio-warm key panel is warm-neutral (R >= B)');
+  assert.ok(key[0] > mid[0] + 40, 'studio-warm preserves negative-fill contrast between panels');
+
+  const vp = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const cam = { position: [0, 0, 5], target: [0, 0, 0], up: [0, 0, 1], basis: () => ({ right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] }), near: 0.1, far: 100 };
+  const shadowActiveZ = 40 + (MAX_DIRECTIONAL + MAX_POINT) * 8 + MAX_SPOT * 16 + 52 + MAX_CLIP_PLANES * 4 + MAX_SHADOWS * 20 + 2;
+  const fCad = new Uint32Array(packFrame(vp, cam, [], { renderStyle: 'cad' }).buffer);
+  const fProd = new Uint32Array(packFrame(vp, cam, [], { renderStyle: 'product' }).buffer);
+  const fWarm = new Uint32Array(packFrame(vp, cam, [], { renderStyle: 'studio-warm' }).buffer);
+  assert.equal(fCad[shadowActiveZ] >>> 16, 0);
+  assert.equal(fProd[shadowActiveZ] >>> 16, 1);
+  assert.equal(fWarm[shadowActiveZ] >>> 16, 3);
+  const outWarm = new Float32Array(packOutput({ renderStyle: 'studio-warm' }));
+  assert.equal(outWarm[4 + MAX_OUTLINES * 4 + 54], 1, 'packOutput activates studio floor treatment for studio-warm');
 });
