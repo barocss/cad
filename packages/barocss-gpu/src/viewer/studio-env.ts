@@ -33,7 +33,7 @@ const STUDIOS: Record<StudioEnvironment, Studio> = {
     tint: [1, 0.985, 0.96],
   },
   'studio-warm': {
-    // High-contrast KeyShot-style studio strips against dark negative-fill walls (~0.02–0.05 base;
+    // High-contrast studio strips against dark negative-fill walls (~0.02–0.05 base;
     // paired with mapIntensity ~2.8 in path-tracing so strips hit HDR radiance and walls sit ~0.04–0.14).
     panels: [
       { azimuth: -120, elevation: 52, halfWidth: 28, halfHeight: 18, brightness: 1.0 },

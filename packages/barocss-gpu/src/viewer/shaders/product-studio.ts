@@ -51,7 +51,7 @@ fn productStudioEnv(d: vec3f, rough: f32) -> vec3f {
   let elev = dot(d, b.up);
   let warm = warmStudioStyle();
   if (warm) {
-    // KeyShot-grade warm-neutral studio dome: rich dark negative-fill bands contrasted against
+    // Studio-grade warm-neutral dome: rich dark negative-fill bands contrasted against
     // crisp strip softboxes so bare titanium, stainless, brass, and glass catch silky specular wraps
     // without crushing dark anodized gunmetal undersides to pure black.
     let horizon = 1.0 - smoothstep(0.0, 0.40 + rough * 0.34, abs(elev));

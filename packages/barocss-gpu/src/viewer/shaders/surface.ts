@@ -534,7 +534,7 @@ fn litColor(in: VOut, front: bool) -> vec4f {
     let vGlass = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
     let cn = layer.coatN;
     let crGlass = productStudioEnv(reflect(-vGlass, cn), layer.coatRough);
-    let fcGlass = (0.04 + 0.96 * pow(1.0 - max(dot(cn, vGlass), 0.0), 5.0)) * layer.coat;
+    let fcGlass = (0.04 + 0.96 * pow(1.0 - clamp(dot(cn, vGlass), 0.0, 1.0), 5.0)) * layer.coat;
     return vec4f(c * alpha + crGlass * fcGlass * (1.0 - alpha), alpha);
   }
   if (alpha < 0.999 && !front && metallic < 0.5) { c *= 0.45; }

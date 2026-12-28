@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PathTraceSession } from '../dist/viewer/path-trace.js';
+import { Camera } from '../dist/viewer/camera.js';
 import { traceScene, traceSize } from '../dist/viewer/path-trace-scene.js';
 import {
   balanceHeuristicMis,
@@ -158,4 +160,31 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   assert.equal(fWarm[shadowActiveZ] >>> 16, 3);
   const outWarm = new Float32Array(packOutput({ renderStyle: 'studio-warm' }));
   assert.equal(outWarm[4 + MAX_OUTLINES * 4 + 54], 1, 'packOutput activates studio floor treatment for studio-warm');
+});
+
+test('PathTraceSession rejects non-finite shadowCatcher center/color/keyDir and negative color before allocation', async () => {
+  const fakeDevice = { limits: { maxTextureDimension2D: 4096 } };
+  const snap = {
+    meshes: [mesh()],
+    camera: new Camera({ position: [0, 0, 5], target: [0, 0, 0] }),
+    environment: {},
+    lights: [],
+    background: null,
+    width: 2,
+    height: 2,
+    clipped: false,
+  };
+  for (const shadowCatcher of [
+    { height: 0, center: [NaN, 0, 0] },
+    { height: 0, center: [0, Infinity, 0] },
+    { height: 0, color: [NaN, 0, 0] },
+    { height: 0, color: [-0.1, 0, 0] },
+    { height: 0, keyDir: [NaN, 0, 1] },
+    { height: 0, keyDir: [0, -Infinity, 1] },
+  ]) {
+    await assert.rejects(
+      PathTraceSession.create(fakeDevice, snap, { shadowCatcher }, () => {}),
+      { code: 'MATERIAL_INVALID' },
+    );
+  }
 });
