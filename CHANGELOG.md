@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.135] - 2026-12-28
+
+### Added (`@barocss/cad-model`, `@barocss/gpu`, `@barocss/barocad`, `scripts`)
+- **Assembly Sequencer v2 — Contact-Graph BFS & 2-Stage Linear Insertion (#5752)**: Upgraded assembly sequencing with contact-graph BFS ordering and two-stage linear insertion trajectories.
+- **Named 3D Anchor Points & Cross-Instance Auto-Resolution (#5751)**: Added named 3D anchor points in `@barocss/barocad` with automatic cross-instance resolution.
+- **Knolling-to-Assembly WebGPU MP4 CLI (#5749)**: Added `--assemble-video` for rendering knolling-to-assembly videos with WebGPU and optional DoF.
+- **`leather_grain` Triplanar Finish & Aperture Bokeh DoF Post-Pass (#5748)**: Added the `leather_grain` procedural triplanar finish and optional aperture bokeh depth-of-field post-pass across `@barocss/gpu`, `@barocss/cad-model`, and `@barocss/barocad`.
+- **Pure Knolling Flat-Lay Layout & Inside-Out Assembly Sequence (#5746)**: Added pure knolling flat-lay layout and inside-out assembly sequence planning in `@barocss/cad-model`.
+
+### Fixed (`@barocss/barocad`)
+- **Hollow Cylinder Chamfer/Fillet Rims & Chained Separate Pattern `partCount` (#5750, closes #5745, #5740)**: Preserved hollow cylinder chamfer/fillet rims and fixed `partCount` propagation across chained `separate` patterns.
+
 ## [0.5.134] - 2026-12-28
 
 ### Fixed (`@barocss/cad`, `@barocss/cad-frames`, `@barocss/cad-model`, `@barocss/barocad`)
