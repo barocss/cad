@@ -353,17 +353,87 @@ export function tryDecompileSurfaceOrSubdNode(
   }
 
   if (node.kind === 'subd') {
-    if (node.mirror) return false;
-    const detected = tryDetectSubdBoxCage(node.cage);
-    if (!detected) return false;
     const { terminalIdx, rot, at } = foldTransformChain(i);
     const { id, suffix } = lookSuffixFor(terminalIdx);
     bodyIdOfNode.set(i, id);
     bodyIdOfNode.set(terminalIdx, id);
-    const divsArg = detected.divs !== 1 ? ` divs=${detected.divs}` : '';
     const levelArg = node.steps === 2 || node.steps === 3 ? ` level=${node.steps}` : '';
+    const mirrorArg = node.mirror ? ` mirror=${node.mirror}` : '';
+    const made = node.made;
+    if (made) {
+      const v = made.values;
+      if (made.command === 'barocad-subd-box') {
+        const w = Number(v.w);
+        const d = Number(v.d);
+        const h = Number(v.h);
+        const divs = Number(v.divs);
+        const divsArg = divs !== (node.mirror ? 2 : 1) ? ` divs=${divs}` : '';
+        lines.push(`subd_box ${id} size=${fmtVec3([w, d, h])}${divsArg}${levelArg}${mirrorArg}${transformSuffix(rot, at)}${suffix}`);
+        return true;
+      }
+      if (made.command === 'barocad-subd-cylinder') {
+        const r = Number(v.r);
+        const h = Number(v.h);
+        const segs = Number(v.segs);
+        const rings = Number(v.rings);
+        const segsArg = segs !== 8 ? ` segs=${segs}` : '';
+        const ringsArg = rings !== 2 ? ` rings=${rings}` : '';
+        lines.push(`subd_cylinder ${id} r=${fmtExactNum(r)} h=${fmtExactNum(h)}${segsArg}${ringsArg}${levelArg}${mirrorArg}${transformSuffix(rot, at)}${suffix}`);
+        return true;
+      }
+      if (made.command === 'barocad-subd-sphere') {
+        const r = Number(v.r);
+        lines.push(`subd_sphere ${id} r=${fmtExactNum(r)}${levelArg}${mirrorArg}${transformSuffix(rot, at)}${suffix}`);
+        return true;
+      }
+      if (made.command === 'subd-torus' && !node.mirror) {
+        const R = Number(v.R);
+        const r = Number(v.r);
+        const nu = Number(v.nu);
+        const nv = Number(v.nv);
+        const zOff = Number(v.z ?? -r) + r;
+        const center: [number, number, number] = [Number(v.x ?? 0), Number(v.y ?? 0), zOff];
+        const majArg = nu !== 16 ? ` major_segs=${nu}` : '';
+        const minArg = nv !== 8 ? ` minor_segs=${nv}` : '';
+        lines.push(`subd_torus ${id} R=${fmtExactNum(R)} r=${fmtExactNum(r)}${majArg}${minArg}${levelArg}${composePlacementSuffix(rot, at, [0, 0, 0], center)}${suffix}`);
+        return true;
+      }
+      if (made.command === 'subd-tube' && !node.mirror) {
+        const rOut = Number(v.r);
+        const rIn = Number(v.ri);
+        const h = Number(v.h);
+        const nu = Number(v.nu);
+        const nh = Number(v.nh);
+        const center: [number, number, number] = [Number(v.x ?? 0), Number(v.y ?? 0), Number(v.z ?? -h / 2) + h / 2];
+        const segsArg = nu !== 16 ? ` segs=${nu}` : '';
+        const ringsArg = nh !== 3 ? ` rings=${nh}` : '';
+        lines.push(`subd_tube ${id} r_out=${fmtExactNum(rOut)} r_in=${fmtExactNum(rIn)} h=${fmtExactNum(h)}${segsArg}${ringsArg}${levelArg}${composePlacementSuffix(rot, at, [0, 0, 0], center)}${suffix}`);
+        return true;
+      }
+    }
+    if (!node.mirror) {
+      const detected = tryDetectSubdBoxCage(node.cage);
+      if (detected) {
+        const divsArg = detected.divs !== 1 ? ` divs=${detected.divs}` : '';
+        lines.push(
+          `subd_box ${id} size=${fmtVec3(detected.size)}${divsArg}${levelArg}${composePlacementSuffix(rot, at, [0, 0, 0], detected.center)}${suffix}`,
+        );
+        return true;
+      }
+    }
+    const vertsParts: string[] = [];
+    for (let k = 0; k < node.cage.positions.length; k += 3) {
+      vertsParts.push(`[${fmtExactNum(node.cage.positions[k])}, ${fmtExactNum(node.cage.positions[k + 1])}, ${fmtExactNum(node.cage.positions[k + 2])}]`);
+    }
+    const facesStr = node.cage.faces.map((f) => `[${f.join(', ')}]`).join(', ');
+    const creasesArg = node.cage.creases?.length
+      ? ` creases=[${node.cage.creases.map(([a, b]) => `[${a}, ${b}]`).join(', ')}]`
+      : '';
+    const weightedArg = node.cage.weightedCreases?.length
+      ? ` weighted_creases=[${node.cage.weightedCreases.map((w) => `[${w.edge[0]}, ${w.edge[1]}, ${fmtExactNum(w.sharpness)}]`).join(', ')}]`
+      : '';
     lines.push(
-      `subd_box ${id} size=${fmtVec3(detected.size)}${divsArg}${levelArg}${composePlacementSuffix(rot, at, [0, 0, 0], detected.center)}${suffix}`,
+      `subd_cage ${id} verts=[${vertsParts.join(', ')}] faces=[${facesStr}]${creasesArg}${weightedArg}${mirrorArg}${levelArg}${transformSuffix(rot, at)}${suffix}`,
     );
     return true;
   }

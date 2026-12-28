@@ -24,6 +24,7 @@ import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
 import { tryEmitClassASurfacingStatement } from './classASurfacingBuilders.js';
 import { tryEmitWave7AStatement } from './wave7aSurfacingBuilders.js';
+import { tryEmitSubdSculptStatement } from './subdSculptBuilders.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
 import {
@@ -886,6 +887,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitWave7AStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
+        continue;
+      }
+      if (tryEmitSubdSculptStatement(text, env, anchorScope, sliceCtx, localBodies)) {
         continue;
       }
       if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {

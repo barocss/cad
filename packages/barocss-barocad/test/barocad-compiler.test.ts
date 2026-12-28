@@ -12803,3 +12803,76 @@ test('edges=junction, concave, and convex classify boolean seams, dihedral signs
   assert.equal(badFilter.ok, false);
   assert.ok(badFilter.errors.some((e) => e.includes('junction | concave | convex')));
 });
+
+test('Phase 2-C Sub-D primitives (cylinder/sphere/torus/tube + mirror + anchors) and cage sculpting round-trip', () => {
+  // 1. All 4 new Sub-D primitives + mirrored subd_box + named anchor placement
+  const primsSrc = [
+    'material clay base="#d97706" metalness=0.12 roughness=0.32 clearcoat=0.35',
+    'anchor a_cyl at=[-80, 0, 0]',
+    'anchor a_sph at=[-20, 0, 0]',
+    'anchor a_tor at=[50, 0, 0]',
+    'anchor a_tub at=[120, 0, 0]',
+    'anchor a_box at=[190, 0, 0]',
+    'subd_cylinder sc r=14 h=32 segs=8 rings=2 level=1 mirror=x at=a_cyl material=clay',
+    'subd_sphere ss r=16 level=2 mirror=y at=a_sph',
+    'subd_torus st R=20 r=6 major_segs=16 minor_segs=8 level=1 at=a_tor',
+    'subd_tube su r_out=18 r_in=13 h=28 segs=16 rings=3 level=1 at=a_tub',
+    'subd_box sb size=[28, 22, 18] level=1 mirror=z at=a_box',
+  ].join('\n');
+  const pRes = compileBarocad(primsSrc);
+  assert.equal(pRes.ok, true, pRes.ok ? '' : pRes.errors.join('\n'));
+  if (!pRes.ok) return;
+  assert.equal(pRes.evaluatedBodyCount, 5);
+  const pDsl = decompileStudioDocToBarocad(pRes.doc);
+  assert.match(pDsl, /subd_cylinder sc\b.*mirror=x/);
+  assert.match(pDsl, /subd_sphere ss\b.*level=2 mirror=y/);
+  assert.match(pDsl, /subd_torus st\b.*R=20 r=6/);
+  assert.match(pDsl, /subd_tube su\b.*r_out=18 r_in=13 h=28/);
+  assert.match(pDsl, /subd_box sb\b.*size=\[28, 22, 18\].*mirror=z/);
+  const pVer = verifyBarocadScript(primsSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pVer.ok, true, `Sub-D primitives verify failed: ${pVer.errors.join('; ')}`);
+  assert.ok(pVer.roundTripVolRelErr !== null && pVer.roundTripVolRelErr <= 1e-6);
+
+  // 2. Sculpted organic ergonomic handle: mirrored subd_box + extrude + scale + move + weighted/sharp creases + mounting bore
+  const handleSrc = [
+    'material grip_mat base="#1e293b" metalness=0.08 roughness=0.55',
+    'subd_box grip size=[34, 24, 30] divs=2 level=1 mirror=x material=grip_mat',
+    'subd_extrude grip face=top d=24 scale=0.72 offset=[0, 4, 0]',
+    'subd_scale grip face=top factor=[1.15, 0.85, 1.0]',
+    'subd_move grip face=top by=[0, 2, 4]',
+    'subd_crease grip edges=bottom weight=1',
+    'subd_crease grip edges=top weight=0.5',
+    'cylinder bore r=4.5 h=80 at=[0, 0, 15]',
+    'subtract grip bore',
+  ].join('\n');
+  const hRes = compileBarocad(handleSrc);
+  assert.equal(hRes.ok, true, hRes.ok ? '' : hRes.errors.join('\n'));
+  if (!hRes.ok) return;
+  assert.equal(hRes.evaluatedBodyCount, 1);
+  const hDsl = decompileStudioDocToBarocad(hRes.doc);
+  assert.match(hDsl, /subd_cage \w+\b.*creases=\[.*weighted_creases=\[.*mirror=x/);
+  assert.match(hDsl, /subtract \w+ \w+ as grip/);
+  const hVer = verifyBarocadScript(handleSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(hVer.ok, true, `Sculpted handle verify failed: ${hVer.errors.join('; ')}`);
+  assert.ok(hVer.roundTripVolRelErr !== null && hVer.roundTripVolRelErr <= 1e-6);
+
+  // Verify JSON-cloned StudioDoc preserves sculpted subd_cage round-trip parity (0 drift)
+  const clonedDsl = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(hRes.doc)));
+  const hRe = compileBarocad(clonedDsl);
+  assert.equal(hRe.ok, true, hRe.ok ? '' : hRe.errors.join('\n'));
+  if (!hRe.ok) return;
+  const vol1 = hRes.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  const vol2 = hRe.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  assert.ok(Math.abs(vol1 - vol2) / Math.max(1e-6, vol1) <= 1e-6, `cloned subd vol drift: ${vol1} vs ${vol2}`);
+
+  // 3. Sharp edge crease + smooth reset (weight=0) + face-index extrude
+  const sharpSrc = [
+    'subd_box blk size=[24, 24, 20] divs=1 level=1',
+    'subd_crease blk edges=sharp weight=0.8',
+    'subd_extrude blk face=0 d=6',
+    'subd_crease blk edges=all weight=0',
+  ].join('\n');
+  const sVer = verifyBarocadScript(sharpSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(sVer.ok, true, `Sharp/reset subd verify failed: ${sVer.errors.join('; ')}`);
+  assert.ok(sVer.roundTripVolRelErr !== null && sVer.roundTripVolRelErr <= 1e-6);
+});

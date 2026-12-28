@@ -40,6 +40,8 @@ const STRICT_IDENT_KEYWORDS = new Set([
   'linear_feature_pattern', 'circular_feature_pattern', 'fill_feature_pattern', 'curve_feature_pattern', 'curve_body_pattern',
   'offset_plane', 'plane_along_path', 'plane_at_angle', 'three_point_plane', 'tangent_plane',
   'face_knurl', 'face_thread', 'surface_emboss',
+  'subd_box', 'subd_cylinder', 'subd_sphere', 'subd_torus', 'subd_tube',
+  'subd_cage', 'subd_extrude', 'subd_crease', 'subd_scale', 'subd_move',
   'sketch', 'extrude', 'revolve', 'loft', 'sweep',
   'param', 'let', 'fn',
   'fillet', 'chamfer', 'shell', 'hole', 'draft', 'thread',
