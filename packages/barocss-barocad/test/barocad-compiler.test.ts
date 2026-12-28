@@ -11105,4 +11105,34 @@ test('Wave 7B mechanical, robotics & powertrain hardware: all 14 statements comp
     rtAdv.roundTripVolRelErr !== null && rtAdv.roundTripVolRelErr <= 1e-6,
     `advSrc roundTripVolRelErr=${rtAdv.roundTripVolRelErr}`,
   );
+
+  // Regression: part with shaft + retaining_ring + pin placed with mirror=yz + mirror_keep=true
+  // (verifies instanceGroupingEmitter INDEX_FIELDS remaps retaining-ring.shaft and pin.shaft).
+  const mirrorPartSrc = [
+    'box dummy size=[10, 10, 10] at=[-50, 0, 0]',
+    'part m:',
+    '  shaft sh steps=[[16, 20], [20, 40]] grooves=[[2, 18, 2, 10]] holes=[[4, 10, 45]]',
+    '  retaining_ring rr shaft=sh groove=1 t=1.5 od=26 row="DIN471-20M" shaft_d=20 groove_d=18 groove_w=2 source="DIN 471"',
+    '  pin pn shaft=sh hole=1 d=3.8 len=16',
+    'place m at=[0, 0, 0]',
+    'place m at=[40, 0, 0] mirror=yz mirror_keep=true',
+  ].join('\n');
+  const mc = compileBarocad(mirrorPartSrc);
+  assert.equal(mc.ok, true, `mirrorPartSrc compile failed: ${mc.ok ? '' : mc.errors.join('; ')}`);
+  if (mc.ok) {
+    assert.equal(mc.evalResult!.bodies.length, 10);
+    const mdsl = decompileStudioDocToBarocad(mc.doc);
+    assert.match(mdsl, /retaining_ring /);
+    assert.match(mdsl, /pin /);
+    assert.match(mdsl, /mirror=yz/);
+    const mrc = compileBarocad(mdsl);
+    assert.equal(mrc.ok, true, `mirrorPartSrc recompile failed: ${mrc.ok ? '' : `${mrc.errors.join('; ')}\n---\n${mdsl}`}`);
+    if (mrc.ok) assert.equal(mrc.evalResult!.bodies.length, 10);
+    const mrt = verifyBarocadScript(mirrorPartSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(mrt.ok, true, `mirrorPartSrc verify failed: ${mrt.errors.join('; ')}`);
+    assert.ok(
+      mrt.roundTripVolRelErr !== null && mrt.roundTripVolRelErr <= 1e-6,
+      `mirrorPartSrc roundTripVolRelErr=${mrt.roundTripVolRelErr}`,
+    );
+  }
 });

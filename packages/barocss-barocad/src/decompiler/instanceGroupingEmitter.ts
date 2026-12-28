@@ -73,7 +73,7 @@ function isBodyRefObj(v: unknown): v is { node: number; side: string } {
 }
 
 const INDEX_FIELDS = new Set([
-  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode',
+  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'shaft', 'housing', 'hub', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode',
 ]);
 
 const TOPOLOGY_REF_FIELDS = new Set([

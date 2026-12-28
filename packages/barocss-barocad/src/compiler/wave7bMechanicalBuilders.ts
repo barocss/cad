@@ -310,6 +310,9 @@ export function tryEmitWave7bMechanicalStatement(
   }
   if (cmd === 'pipe_flange') {
     const style = parseEnum(kv.style, ['slip-on', 'weld-neck', 'blind'] as const, 'slip-on', 'pipe_flange style');
+    if (style === 'blind' && (kv.bore !== undefined || kv.hub_d !== undefined || kv.hub_h !== undefined)) {
+      throw new Error('pipe_flange bore/hub_d/hub_h are not applicable to style=blind');
+    }
     const outerDiameter = reqLen(kv, 'od', env, cmd);
     const flangeThickness = reqLen(kv, 't', env, cmd);
     const boltCircleDiameter = reqLen(kv, 'bcd', env, cmd);
@@ -449,6 +452,9 @@ export function tryEmitWave7bMechanicalStatement(
     const chamfer = optLen(kv, 'chamfer', env, cmd, true);
     const screwDiameter = optLen(kv, 'screw_d', env, cmd, false);
     const screwCount = kv.screw_count !== undefined ? parseIntRange(kv.screw_count, 'shaft_collar screw_count', 1, 8, env) : undefined;
+    if (style === 'set-screw' && kv.slit_w !== undefined) {
+      throw new Error('shaft_collar slit_w requires style=split-clamp');
+    }
     const slitWidth = optLen(kv, 'slit_w', env, cmd, style === 'set-screw');
     emitPlacedNode(id, cmd, kv, env, scope, ctx, localBodies, (u) => ({
       kind: 'shaft-collar', ...(style !== 'split-clamp' ? { style } : {}), boreDiameter, outerDiameter, width,
