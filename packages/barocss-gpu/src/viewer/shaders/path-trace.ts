@@ -191,6 +191,58 @@ fn surface(o: vec3f, d: vec3f) -> Hit {
   }
   return Hit(INF, 0xffffffffu, vec2f(0.0));
 }
+// Transmits direct-light and HDRI shadow rays through up to 4 clear smooth dielectric glass interfaces.
+// Callers must save and restore the private \`object\` uniform across this traversal.
+fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
+  if (maxT <= 0.0) { return vec3f(1.0); }
+  var minT = 0.0;
+  var glassHits = 0;
+  var trans = vec3f(1.0);
+  for (var layer = 0; layer < 128; layer++) {
+    let h = closest(o, d, minT);
+    if (h.index == 0xffffffffu || h.t >= maxT) { return trans; }
+    let world = o + d * h.t;
+    let stepEps = max(1e-7, abs(h.t) * 2e-7);
+    if (clippedAway(world)) {
+      minT = h.t + stepEps;
+      continue;
+    }
+    let tr = tris[h.index];
+    let attr = attrs[tr.id];
+    object = materials[u32(attr.n0.w)];
+    let base = baseAt(h);
+    let back = dot(cross(tr.b - tr.a, tr.c - tr.a), d) >= 0.0;
+    let transmissive = object.normalScale.z > 0.0;
+    if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z) {
+      if (transmissive) {
+        let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
+        let uv = attr.uv01.xy * bary.x + attr.uv01.zw * bary.y + attr.uv2.xy * bary.z;
+        let mapFlags = u32(object.pbrMaps.w);
+        var rough = object.params.y;
+        var metal = object.params.x;
+        if (object.pbrMaps.y > 0.0) { rough *= dataTexel(uv, i32(object.pbrMaps.y), (mapFlags >> 2u) & 3u).g; }
+        if (object.pbrMaps.z > 0.0) { metal *= dataTexel(uv, i32(object.pbrMaps.z), (mapFlags >> 4u) & 3u).b; }
+        metal = clamp(metal, 0.0, 1.0);
+        let clearTrans = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
+        if (clearTrans >= 0.5 && rough < 0.25) {
+          if (glassHits >= 4) { return vec3f(0.0); }
+          glassHits++;
+          let ior = clamp(object.normalScale.w, 1.0, 2.5);
+          let r0 = (ior - 1.0) / (ior + 1.0);
+          let f0 = r0 * r0;
+          let rawTint = clamp(base.rgb, vec3f(0.0), vec3f(1.0));
+          trans *= clamp(mix(vec3f(1.0), rawTint, 0.15) * (1.0 - f0), vec3f(0.05), vec3f(0.98));
+          minT = h.t + stepEps;
+          continue;
+        }
+        return vec3f(0.0);
+      }
+      if (random() < base.a) { return vec3f(0.0); }
+    }
+    minT = h.t + stepEps;
+  }
+  return vec3f(0.0);
+}
 fn misBalance(pdfA: f32, pdfB: f32) -> f32 {
   let denom = pdfA + pdfB;
   return select(0.0, pdfA / denom, denom > 1e-12);
@@ -361,17 +413,38 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let cd = select(params.forward.xyz, normalize(params.forward.xyz + center), params.eye.w > 0.0);
     var minGuideT = 0.0;
     var h = Hit(INF, 0xffffffffu, vec2f(0.0));
+    var guideGlassSteps = 0;
     for (var gl = 0; gl < 32; gl++) {
       let cand = closest(co, cd, minGuideT);
       if (cand.index == 0xffffffffu) { break; }
       let gw = co + cd * cand.t;
       if (clippedAway(gw)) { minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7); continue; }
       let gtr = tris[cand.index];
-      object = materials[u32(attrs[gtr.id].n0.w)];
+      let gAttr = attrs[gtr.id];
+      object = materials[u32(gAttr.n0.w)];
       let gbase = baseAt(cand);
       let gback = dot(cross(gtr.b - gtr.a, gtr.c - gtr.a), cd) >= 0.0;
       let gtrans = object.normalScale.z > 0.0;
-      if ((!gback || object.tex.y > 0.5 || gtrans) && gbase.a >= max(object.tex.z, 1e-3)) { h = cand; break; }
+      if ((!gback || object.tex.y > 0.5 || gtrans) && gbase.a >= max(object.tex.z, 1e-3)) {
+        // Step through up to 4 clear smooth dielectric glass interfaces so À-Trous keeps
+        // dials, hands, markers, and filaments sharp behind curved glass.
+        let gb = vec3f(1.0 - cand.uv.x - cand.uv.y, cand.uv);
+        let gUv0 = gAttr.uv01.xy * gb.x + gAttr.uv01.zw * gb.y + gAttr.uv2.xy * gb.z;
+        let gFlags0 = u32(object.pbrMaps.w);
+        var gRough0 = object.params.y;
+        var gMetal0 = object.params.x;
+        if (object.pbrMaps.y > 0.0) { gRough0 *= dataTexel(gUv0, i32(object.pbrMaps.y), (gFlags0 >> 2u) & 3u).g; }
+        if (object.pbrMaps.z > 0.0) { gMetal0 *= dataTexel(gUv0, i32(object.pbrMaps.z), (gFlags0 >> 4u) & 3u).b; }
+        let gClearTrans = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - clamp(gMetal0, 0.0, 1.0));
+        if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 4) {
+          guideGlassSteps++;
+          h = cand;
+          minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7);
+          continue;
+        }
+        h = cand;
+        break;
+      }
       minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7);
     }
     let gCap = sectionCap(co, cd);
@@ -525,26 +598,36 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         if (light.direction.w > 0.0) { let q = clamp(1.0 - pow(distance / light.direction.w, 4.0), 0.0, 1.0); fall *= q * q; }
         if (light.position.w > 1.5) { fall *= smoothstep(light.cone.y, light.cone.x, dot(-l, light.direction.xyz)); }
       }
-      var visible = false;
+      var shadowTrans = vec3f(0.0);
       if (dot(gn, l) > 0.0) {
         if (light.position.w > 0.5 && light.cone.z > 0.0) {
           let shadow = diskShadowRay(l, light.position.xyz - origin, light.cone.z);
-          visible = shadow.w > 0.0 && dot(gn, shadow.xyz) > 0.0 && surface(origin, shadow.xyz).t >= max(shadow.w - epsilon, 0.0);
-        } else { visible = surface(origin, l).t >= distance - epsilon; }
+          if (shadow.w > 0.0 && dot(gn, shadow.xyz) > 0.0) {
+            shadowTrans = shadowTransmittance(origin, shadow.xyz, max(shadow.w - epsilon, 0.0));
+          }
+        } else {
+          shadowTrans = shadowTransmittance(origin, l, max(distance - epsilon, 0.0));
+        }
       }
-      if (visible) { object = own; radiance += throughput * brdfLayered(v, l, base, metal, layer.rough * layer.rough, layer, tint) * light.color.rgb * light.color.w * fall * PI; }
+      if (any(shadowTrans > vec3f(0.0))) {
+        object = own;
+        radiance += throughput * shadowTrans * brdfLayered(v, l, base, metal, layer.rough * layer.rough, layer, tint) * light.color.rgb * light.color.w * fall * PI;
+      }
       object = own;
     }
     // HDRI 2D CDF Next-Event Estimation with balance-heuristic MIS against BRDF sampling.
     if (params.clipMeta.z > 0u && abs(params.env.x) > 0.5) {
       let es = sampleEnvImportance();
-      if (es.pdf > 1e-8 && dot(gn, es.dir) > 0.0 && surface(origin, es.dir).index == 0xffffffffu) {
-        object = own;
-        let brdfPdf = pdf(v, es.dir, layer, w);
-        let misW = misBalance(es.pdf, brdfPdf);
-        var envNee = throughput * brdfLayered(v, es.dir, base, metal, layer.rough * layer.rough, layer, tint) * es.radiance * (misW / es.pdf);
-        if (params.env.x < -0.5) { envNee = min(envNee, vec3f(8.0)); }
-        radiance += envNee;
+      if (es.pdf > 1e-8 && dot(gn, es.dir) > 0.0) {
+        let envTrans = shadowTransmittance(origin, es.dir, INF);
+        if (any(envTrans > vec3f(0.0))) {
+          object = own;
+          let brdfPdf = pdf(v, es.dir, layer, w);
+          let misW = misBalance(es.pdf, brdfPdf);
+          var envNee = throughput * envTrans * brdfLayered(v, es.dir, base, metal, layer.rough * layer.rough, layer, tint) * es.radiance * (misW / es.pdf);
+          if (params.env.x < -0.5) { envNee = min(envNee, vec3f(8.0)); }
+          radiance += envNee;
+        }
       }
       object = own;
     }

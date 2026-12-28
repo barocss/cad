@@ -377,3 +377,77 @@ test('path trace packs physical HDR emissive vec4f, guards negative/NaN, and sup
   badNaN.pack(rtPacked, 0, 1);
   assert.deepEqual([...rtPacked.slice(68, 72)], [0, 0, 0, 0]);
 });
+
+test('path trace uses transparent glass shadow rays, glass pass-through denoiser guides, and energy-safe multiscatter GGX', () => {
+  // Storage buffer budget stays <= 8 bindings.
+  const storageMatches = pathTraceWGSL.match(/var<storage,/g) ?? [];
+  assert.ok(storageMatches.length <= 8, `expected <= 8 storage buffers, got ${storageMatches.length}`);
+
+  // Fix 1: shadowTransmittance steps through up to 4 clear transmissive dielectric glass interfaces in both NEE paths.
+  assert.ok(pathTraceWGSL.includes('fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f'));
+  assert.ok(pathTraceWGSL.includes('if (clearTrans >= 0.5 && rough < 0.25)'));
+  assert.ok(pathTraceWGSL.includes('if (glassHits >= 4) { return vec3f(0.0); }'));
+  assert.ok(pathTraceWGSL.includes('shadowTrans = shadowTransmittance(origin, shadow.xyz, max(shadow.w - epsilon, 0.0));'));
+  assert.ok(pathTraceWGSL.includes('shadowTrans = shadowTransmittance(origin, l, max(distance - epsilon, 0.0));'));
+  assert.ok(pathTraceWGSL.includes('let envTrans = shadowTransmittance(origin, es.dir, INF);'));
+
+  // Fix 2: central denoiser guide ray passes through up to 4 clear smooth glass interfaces so underlying surface drives guides/isFinish.
+  assert.ok(pathTraceWGSL.includes('if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 4)'));
+  assert.ok(pathTraceWGSL.includes('object.finish.x > 0.5 || gIsEm'));
+
+  // Fix 3: multiscattering GGX compensation wired into shared brdfLayered with bounded, energy-safe white furnace (<= 1.02).
+  assert.ok(materialLayerWGSL.includes('fn ggxDirAlbedo(nov: f32, a: f32) -> f32'));
+  assert.ok(materialLayerWGSL.includes('let fMs = vec3f(1.0) + clamp(f0, vec3f(0.0), vec3f(1.0)) * (1.0 / eGgx - 1.0);'));
+  assert.ok(materialLayerWGSL.includes('let spec = dist * smith(nov, nol, a) * f * fMs;'));
+
+  const smith = (nov, nol, a) => {
+    const a2 = a * a;
+    return 0.5 / Math.max(nol * Math.sqrt(nov * nov * (1 - a2) + a2) + nov * Math.sqrt(nol * nol * (1 - a2) + a2), 1e-5);
+  };
+  const ggxDirAlbedo = (nov, a) => {
+    const mc = Math.max(0, Math.min(1, nov));
+    const ac = Math.max(0, Math.min(1, a));
+    const a2 = ac * ac;
+    const g = (mc * ac) / (mc * mc + a2 + 1e-4);
+    const e = 1 - (a2 * (0.19 + 2.42 * mc)) / (1 + 1.50 * a2 + 1.62 * mc) - 0.10 * g * (1 - 0.5 * ac);
+    return Math.max(0.15, Math.min(1, e));
+  };
+  const integrateConductor = (nov, rough) => {
+    const a = Math.max(rough * rough, 1e-4);
+    const vx = Math.sqrt(Math.max(0, 1 - nov * nov)), vz = nov;
+    const nU = 64, nPhi = 48;
+    let ss = 0;
+    for (let iu = 0; iu < nU; iu++) {
+      const u = (iu + 0.5) / nU;
+      const cosH = Math.sqrt((1 - u) / (1 + (a * a - 1) * u));
+      const sinH = Math.sqrt(Math.max(0, 1 - cosH * cosH));
+      for (let ip = 0; ip < nPhi; ip++) {
+        const phi = 2 * Math.PI * (ip + 0.5) / nPhi;
+        const hx = sinH * Math.cos(phi), hz = cosH;
+        const voh = vx * hx + vz * hz;
+        if (voh <= 0) continue;
+        const lz = 2 * voh * hz - vz;
+        if (lz <= 0) continue;
+        ss += 4 * voh * smith(nov, lz, a) * lz / Math.max(cosH, 1e-7);
+      }
+    }
+    const eSs = ss / (nU * nPhi);
+    const eEst = ggxDirAlbedo(nov, a);
+    const fMs = 1 + (1 / eEst - 1);
+    return { eSs, eMs: eSs * fMs, fMs };
+  };
+  let maxFurnace = 0;
+  for (const nov of [0.05, 0.2, 0.35, 0.5, 0.75, 1.0]) {
+    for (const rough of [0.04, 0.2, 0.36, 0.6, 0.8, 1.0]) {
+      const r = integrateConductor(nov, rough);
+      assert.ok(Number.isFinite(r.eMs) && Number.isFinite(r.fMs));
+      assert.ok(r.eMs <= 1.02, `white furnace exceeded 1.02 at nov=${nov}, rough=${rough}: ${r.eMs}`);
+      if (r.eMs > maxFurnace) maxFurnace = r.eMs;
+    }
+  }
+  const roughMetal = integrateConductor(1.0, 1.0);
+  assert.ok(roughMetal.eSs < 0.35 && roughMetal.eMs >= 0.88, `expected rough metal energy recovery (>=0.88), got SS=${roughMetal.eSs}, MS=${roughMetal.eMs}`);
+  const mirrorMetal = integrateConductor(1.0, 0.04);
+  assert.ok(Math.abs(mirrorMetal.fMs - 1) < 0.01, `expected mirror metal fMs ~ 1.0, got ${mirrorMetal.fMs}`);
+  assert.ok(maxFurnace <= 1.02);
+});
