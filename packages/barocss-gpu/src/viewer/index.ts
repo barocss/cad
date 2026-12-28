@@ -26,7 +26,7 @@ export {
   type SurfaceFinishKind,
   type ProceduralSurfaceFinish,
 } from './scene.js';
-export { STUDIO_ENVIRONMENTS, studioEnvironment, type StudioEnvironment } from './studio-env.js';
+export { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgba16Float, floatToHalf, type StudioEnvironment, type StudioHdrEnvironment } from './studio-env.js';
 export { productGroundShadow, type ProductGroundShadowOptions, type ProductGroundShadowSpec } from './product-ground.js';
 export type { Box3 } from './bounds.js';
 export { boxCenter, boxRadius } from './bounds.js';

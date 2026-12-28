@@ -529,16 +529,20 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   // On the interior back face of a transparent volume, suppress clearcoat glare so dark tinted glass does not double-reflect the sky.
   if (alpha < 0.999 && !front) { layer.coat = 0.0; }
   var c = shadeLayered(in.world, base * layer.albedoScale, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
-  if (productStyle() && alpha < 0.999 && front && metallic < 0.5 && layer.coat > 0.0) {
-    // Keep Fresnel studio softbox streaks gleaming on clearcoated glass even at low body opacity.
+  let trans = clamp(object.meshOrigin.w, 0.0, 1.0) * (1.0 - metallic);
+  let effAlpha = select(alpha, min(alpha, mix(1.0, 0.18, trans * trans)), productStyle() && trans > 0.3);
+  if (productStyle() && effAlpha < 0.999 && front && metallic < 0.5 && (layer.coat > 0.0 || trans > 0.3)) {
+    // Keep Fresnel studio softbox streaks gleaming on clearcoated glass/water even at low body opacity.
     let vGlass = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
     let cn = layer.coatN;
-    let crGlass = productStudioEnv(reflect(-vGlass, cn), layer.coatRough);
-    let fcGlass = (0.04 + 0.96 * pow(1.0 - clamp(dot(cn, vGlass), 0.0, 1.0), 5.0)) * layer.coat;
-    return vec4f(c * alpha + crGlass * fcGlass * (1.0 - alpha), alpha);
+    let glassCoat = max(layer.coat, select(0.0, trans * 0.9, trans > 0.3));
+    let glassRough = select(layer.coatRough, roughness, layer.coat <= 0.0);
+    let crGlass = productStudioEnv(reflect(-vGlass, cn), glassRough);
+    let fcGlass = (0.04 + 0.96 * pow(1.0 - clamp(dot(cn, vGlass), 0.0, 1.0), 5.0)) * glassCoat;
+    return vec4f(c * effAlpha + crGlass * fcGlass * (1.0 - effAlpha), effAlpha);
   }
-  if (alpha < 0.999 && !front && metallic < 0.5) { c *= 0.45; }
-  return vec4f(c * alpha, alpha);
+  if (effAlpha < 0.999 && !front && metallic < 0.5) { c *= 0.45; }
+  return vec4f(c * effAlpha, effAlpha);
 }
 
 // ---- G15a: surface finishes, a clear coat, an oil film ----------------------------------------------------------------

@@ -5,7 +5,8 @@ import { linear, packOutput, parseColor, type Background, type Environment, type
 import { normalize } from './math.js';
 import { ImageTexture, type Mesh } from './scene.js';
 import { traceLights } from './path-trace-lights.js';
-import { packEnvCdfBuffer } from './path-trace-env.js';
+import { buildEnvImportanceCdfHdr, packEnvCdfBuffer } from './path-trace-env.js';
+import { encodeRgba16Float, type StudioHdrEnvironment } from './studio-env.js';
 import {
   EnvImportanceCdfCache,
   TEMPORAL_REPROJECTION_WGSL,
@@ -55,6 +56,10 @@ export interface PathTraceOptions {
   hatchCaps?: boolean;
   /** Optional primary-ray-only shadow catcher plane composited over the transparent/cyclorama backdrop. */
   shadowCatcher?: PathTraceShadowCatcher | null;
+  /** Optional unclamped linear RGBA float32 equirectangular HDR environment (uploaded as `rgba16float`). */
+  hdrEnvironment?: StudioHdrEnvironment | null;
+  /** Physical Beer-Lambert attenuation distance in world units (defaults to `max(16, sceneDiag * 0.12)` mm). */
+  attenuationDistance?: number;
   /** Enable interactive temporal reprojection compute pass + live `setCamera()` history blending (default false). */
   temporalReprojection?: boolean;
   /** Optional custom HDRI MIS CDF cache instance (defaults to a shared bounded LRU cache). */
@@ -86,6 +91,7 @@ export class PathTraceSession {
   private atlas!: Texture;
   private dataAtlas!: Texture;
   private guideAlbedo!: Texture;
+  private envHdr!: Texture;
   private target!: Texture;
   private params!: Buffer;
   private tracePipeline!: Pipeline;
@@ -164,14 +170,49 @@ export class PathTraceSession {
         keyDir[0], keyDir[1], keyDir[2], 0,
       ]);
     }
+    let hdrEnv: StudioHdrEnvironment | null = null;
+    if (options.hdrEnvironment) {
+      const h = options.hdrEnvironment;
+      if (
+        !Number.isInteger(h.width) || !Number.isInteger(h.height) || h.width < 1 || h.height < 1
+        || h.width > device.limits.maxTextureDimension2D || h.height > device.limits.maxTextureDimension2D
+        || !(h.data instanceof Float32Array) || h.data.length !== h.width * h.height * 4
+        || !h.data.every(v => Number.isFinite(v) && v >= 0)
+      ) {
+        throw new ViewerError('MATERIAL_INVALID', 'Invalid path trace hdrEnvironment parameters');
+      }
+      hdrEnv = h;
+    }
+    if (options.attenuationDistance !== undefined && (!Number.isFinite(options.attenuationDistance) || !(options.attenuationDistance > 0))) {
+      throw new ViewerError('MATERIAL_INVALID', 'Path tracing attenuationDistance must be a finite positive number');
+    }
     const clipPlanes = snapshot.clipped ? (snapshot.clipPlanes ?? []).slice(0, 6) : [];
     const hatchCaps = options.hatchCaps !== false;
     const frozenCamera = new Camera(structuredClone(snapshot.camera.state())); frozenCamera.near = snapshot.camera.near;
     snapshot = { ...snapshot, camera: frozenCamera, environment: { ...structuredClone({ ...snapshot.environment, map: null }), map: snapshot.environment.map }, lights: structuredClone(snapshot.lights), background: structuredClone(snapshot.background) };
     const lightData = traceLights(snapshot.lights);
     const scene = traceScene(snapshot.meshes), env = snapshot.environment, maps = [...scene.maps];
+    let sceneDiag = 1;
+    let bMin: [number, number, number] | null = null;
+    let bMax: [number, number, number] | null = null;
+    for (const m of snapshot.meshes) {
+      if (!m.visible || !m.bounded || m.material.shadowOnly || !m.bounds) continue;
+      if (!bMin || !bMax) {
+        bMin = [m.bounds.min[0], m.bounds.min[1], m.bounds.min[2]];
+        bMax = [m.bounds.max[0], m.bounds.max[1], m.bounds.max[2]];
+      } else {
+        for (let k = 0; k < 3; k++) {
+          bMin[k] = Math.min(bMin[k], m.bounds.min[k]);
+          bMax[k] = Math.max(bMax[k], m.bounds.max[k]);
+        }
+      }
+    }
+    if (bMin && bMax) sceneDiag = Math.max(1e-3, Math.hypot(bMax[0] - bMin[0], bMax[1] - bMin[1], bMax[2] - bMin[2]));
+    const attenuationDistance = options.attenuationDistance ?? Math.max(16.0, sceneDiag * 0.12);
     let envLayer = 0;
-    if (env.map) {
+    if (hdrEnv) {
+      envLayer = -1;
+    } else if (env.map) {
       if (!(env.map instanceof ImageTexture) || env.map.disposed) throw new ViewerError('TEXTURE_INVALID', 'Path tracing needs a live viewer environment texture');
       let i = maps.indexOf(env.map); if (i < 0) { i = maps.length; maps.push(env.map); } envLayer = i + 1;
     }
@@ -234,12 +275,17 @@ export class PathTraceSession {
       f.set([...origin, camera.projection === 'perspective' ? 1 : 0], 0);
       f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, 0], 12);
       f.set([...linear(parseColor(env.sky, [0.85, 0.9, 1])), env.ambient ?? 0.3], 16); f.set([...linear(parseColor(env.ground, [0.45, 0.42, 0.4])), 0], 20);
-      u.set([width, height, 0, bounces], 24); f.set([envLayer, env.mapIntensity ?? 1, snapshot.lights.length, 0], 28); f.set([...normalize(camera.up), 0], 32);
+      u.set([width, height, 0, bounces], 24); f.set([envLayer, env.mapIntensity ?? 1, snapshot.lights.length, attenuationDistance], 28); f.set([...normalize(camera.up), 0], 32);
       const envCdfCache = options.envCdfCache ?? SHARED_ENV_CDF_CACHE;
       let envCdfWidth = 0;
       let envCdfHeight = 0;
       let envPacked: Float32Array;
-      if (envLayer > 0) {
+      if (hdrEnv) {
+        const cdf = buildEnvImportanceCdfHdr(hdrEnv.data, hdrEnv.width, hdrEnv.height);
+        envCdfWidth = cdf.width;
+        envCdfHeight = cdf.height;
+        envPacked = packEnvCdfBuffer(cdf);
+      } else if (envLayer > 0) {
         const envPixels = pixels[envLayer - 1];
         const cacheKey = options.envCacheKey ?? fingerprintEnvPixels(envPixels, atlasWidth, atlasHeight);
         const hitsBefore = envCdfCache.stats().hits;
@@ -268,7 +314,11 @@ export class PathTraceSession {
       const dataWhite = new Uint8Array(dataWidth * dataHeight * 4).fill(255);
       for (const [i, data] of [dataWhite, ...dataPixels].entries()) device.queue.writeTexture({ texture: session.dataAtlas, origin: [0, 0, i] }, data, { bytesPerRow: dataWidth * 4 }, [dataWidth, dataHeight, 1]);
       session.guideAlbedo = device.createTexture({ label: 'trace guide albedo', size: [width, height], format: 'rgba8unorm', usage: TextureUsage.STORAGE_BINDING | TextureUsage.TEXTURE_BINDING });
-      session.traceGroup = device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [...[nodes, triangles, attributes, materials, accumulation, guides, session.params, lights].map((b, binding) => ({ binding, resource: { buffer: b } })), { binding: 8, resource: session.atlas.createView({ dimension: '2d-array' }) }, { binding: 9, resource: session.dataAtlas.createView({ dimension: '2d-array' }) }, { binding: 10, resource: { buffer: envCdfBuffer } }, { binding: 11, resource: session.guideAlbedo.createView() }] });
+      const hdrW = hdrEnv ? hdrEnv.width : 1, hdrH = hdrEnv ? hdrEnv.height : 1;
+      session.envHdr = device.createTexture({ label: 'trace env HDR', size: [hdrW, hdrH], format: 'rgba16float', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
+      const hdrBytes = hdrEnv ? encodeRgba16Float(hdrEnv.data) : new Uint16Array(4);
+      device.queue.writeTexture({ texture: session.envHdr }, hdrBytes, { bytesPerRow: hdrW * 8 }, [hdrW, hdrH, 1]);
+      session.traceGroup = device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [...[nodes, triangles, attributes, materials, accumulation, guides, session.params, lights].map((b, binding) => ({ binding, resource: { buffer: b } })), { binding: 8, resource: session.atlas.createView({ dimension: '2d-array' }) }, { binding: 9, resource: session.dataAtlas.createView({ dimension: '2d-array' }) }, { binding: 10, resource: { buffer: envCdfBuffer } }, { binding: 11, resource: session.guideAlbedo.createView() }, { binding: 12, resource: session.envHdr.createView() }] });
       let displaySource = accumulation;
       if (temporalEnabled && temporal) {
         const historyColor = storage(width * height * 16, 'trace temporal history color');
@@ -542,7 +592,7 @@ export class PathTraceSession {
     }
     this.blitPipelines.clear();
     this.blitGroup = null;
-    for (const tex of [this.atlas, this.dataAtlas, this.guideAlbedo, this.target]) {
+    for (const tex of [this.atlas, this.dataAtlas, this.guideAlbedo, this.envHdr, this.target]) {
       if (!tex) continue;
       try { tex.destroy(); } catch { /* Best-effort cleanup. */ }
     }

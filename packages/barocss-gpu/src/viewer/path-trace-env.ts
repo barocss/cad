@@ -72,6 +72,59 @@ export function buildEnvImportanceCdf(rgba: Uint8Array, width: number, height: n
   return { width: w, height: h, totalWeight, marginalCdf, conditionalCdf, texelPdf };
 }
 
+/**
+ * Builds a 2D separable importance-sampling CDF from an unclamped linear HDR RGBA float32
+ * equirectangular environment map using true linear luminance weighted by `sin(theta)`.
+ */
+export function buildEnvImportanceCdfHdr(rgba: Float32Array, width: number, height: number): EnvImportanceCdf {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  const marginalCdf = new Float32Array(h);
+  const conditionalCdf = new Float32Array(w * h);
+  const texelPdf = new Float32Array(w * h);
+
+  let totalWeight = 0;
+  for (let y = 0; y < h; y++) {
+    const theta = ((y + 0.5) / h) * PI;
+    const sinTheta = Math.max(1e-4, Math.sin(theta));
+    let rowSum = 0;
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      const p = (rowOff + x) * 4;
+      const r = Math.max(0, Number.isFinite(rgba[p]) ? rgba[p] : 0);
+      const g = Math.max(0, Number.isFinite(rgba[p + 1]) ? rgba[p + 1] : 0);
+      const b = Math.max(0, Number.isFinite(rgba[p + 2]) ? rgba[p + 2] : 0);
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const weight = Math.max(1e-6, lum) * sinTheta;
+      rowSum += weight;
+      conditionalCdf[rowOff + x] = rowSum;
+      texelPdf[rowOff + x] = weight;
+    }
+    totalWeight += rowSum;
+    marginalCdf[y] = totalWeight;
+    if (rowSum > 0) {
+      for (let x = 0; x < w; x++) conditionalCdf[rowOff + x] /= rowSum;
+      conditionalCdf[rowOff + w - 1] = 1;
+    }
+  }
+
+  if (totalWeight > 0) {
+    for (let y = 0; y < h; y++) marginalCdf[y] /= totalWeight;
+    marginalCdf[h - 1] = 1;
+    const scalePdf = (w * h) / (TWO_PI * PI * totalWeight);
+    for (let y = 0; y < h; y++) {
+      const theta = ((y + 0.5) / h) * PI;
+      const sinTheta = Math.max(1e-4, Math.sin(theta));
+      const rowOff = y * w;
+      for (let x = 0; x < w; x++) {
+        texelPdf[rowOff + x] = (texelPdf[rowOff + x] * scalePdf) / sinTheta;
+      }
+    }
+  }
+
+  return { width: w, height: h, totalWeight, marginalCdf, conditionalCdf, texelPdf };
+}
+
 /** Packs the 2D CDF into a single `Float32Array` storage buffer for WebGPU compute shader binding. */
 export function packEnvCdfBuffer(cdf: EnvImportanceCdf | null): Float32Array {
   if (!cdf || cdf.totalWeight <= 0) {

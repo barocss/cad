@@ -53,6 +53,96 @@ const soft = (d: number, edge: number) => { const t = Math.min(1, Math.max(0, d 
 /** The angle between two azimuths (degrees, −180 – 180). */
 const turn = (a: number) => ((a + 540) % 360) - 180;
 
+export interface StudioHdrEnvironment {
+  readonly width: number;
+  readonly height: number;
+  /** Linear RGBA float32 equirectangular radiance (`width * height * 4`, unclamped HDR). */
+  readonly data: Float32Array;
+}
+
+const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
+  softbox: {
+    panels: [
+      { azimuth: -120, elevation: 50, halfWidth: 24, halfHeight: 14, brightness: 9.0 },
+      { azimuth: -30, elevation: 20, halfWidth: 10, halfHeight: 20, brightness: 3.6 },
+      { azimuth: 90, elevation: 30, halfWidth: 36, halfHeight: 4, brightness: 7.5 },
+    ],
+    sky: e => 0.02 + 0.025 * Math.max(0, e) / 90,
+    floor: () => 0.015,
+    tint: [1, 1, 1],
+  },
+  cyclorama: {
+    panels: [{ azimuth: -90, elevation: 72, halfWidth: 56, halfHeight: 12, brightness: 6.0 }],
+    sky: e => 0.55 + 0.20 * Math.max(0, e) / 90,
+    floor: e => 0.28 + 0.26 * Math.exp(e / 12),
+    tint: [1, 0.985, 0.96],
+  },
+  'studio-warm': {
+    // True HDR commercial product studio dome: ~0.016–0.038 negative fill vs 9.5–12.5 sleek softbox strips
+    // (~400:1 dynamic range) so satin machined metals and optical glass gleam with broad white-to-dark wrap.
+    panels: [
+      { azimuth: -120, elevation: 50, halfWidth: 20, halfHeight: 14, brightness: 10.5 },
+      { azimuth: 20, elevation: 60, halfWidth: 62, halfHeight: 10, brightness: 12.5 },
+      { azimuth: 14, elevation: 32, halfWidth: 12, halfHeight: 22, brightness: 9.8 },
+      { azimuth: 126, elevation: 28, halfWidth: 13, halfHeight: 24, brightness: 10.2 },
+      { azimuth: 74, elevation: 22, halfWidth: 13, halfHeight: 16, brightness: 2.4 },
+    ],
+    sky: e => 0.018 + 0.022 * Math.max(0, e) / 90,
+    floor: e => 0.014 + 0.010 * Math.exp(e / 20),
+    tint: [1, 0.988, 0.965],
+  },
+};
+
+const F32_SCRATCH = new Float32Array(1);
+const U32_SCRATCH = new Uint32Array(F32_SCRATCH.buffer);
+/** IEEE-754 binary32 to binary16 conversion for universal `rgba16float` WebGPU texture upload. */
+export function floatToHalf(value: number): number {
+  F32_SCRATCH[0] = value;
+  const x = U32_SCRATCH[0];
+  const sign = (x >>> 16) & 0x8000;
+  const exp = ((x >>> 23) & 0xff) - 127 + 15;
+  const mant = x & 0x007fffff;
+  if (exp <= 0) {
+    if (exp < -10) return sign;
+    const sub = (mant | 0x00800000) >>> (1 - exp);
+    return sign | ((sub + 0x00001000) >>> 13);
+  }
+  if (exp >= 31) return sign | 0x7c00 | (mant ? 0x0200 : 0);
+  return sign | (exp << 10) | ((mant + 0x00001000) >>> 13);
+}
+
+/** Packs linear RGBA float32 pixels into IEEE-754 half-float `Uint16Array` for `rgba16float` upload. */
+export function encodeRgba16Float(rgba: Float32Array): Uint16Array {
+  const out = new Uint16Array(rgba.length);
+  for (let i = 0; i < rgba.length; i++) out[i] = floatToHalf(rgba[i]);
+  return out;
+}
+
+/** Generates an unclamped linear HDR equirectangular studio environment (`width * width/2` RGBA f32). */
+export function studioEnvironmentHdr(kind: StudioEnvironment, width = 512): StudioHdrEnvironment {
+  const s = STUDIOS_HDR[kind], height = width / 2, data = new Float32Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const elevation = 90 - ((y + 0.5) / height) * 180;
+    const base = elevation >= 0 ? s.sky(elevation) : s.floor(elevation);
+    for (let x = 0; x < width; x++) {
+      const azimuth = ((x + 0.5) / width) * 360 - 180;
+      let v = base;
+      for (const p of s.panels) {
+        const dx = Math.abs(turn(azimuth - p.azimuth)) * Math.cos((elevation * Math.PI) / 180) - p.halfWidth;
+        const dy = Math.abs(elevation - p.elevation) - p.halfHeight;
+        const k = soft(Math.max(dx, dy, 0), Math.min(p.halfWidth, p.halfHeight) * 0.52 + 1.8);
+        if (k > 0) v = Math.max(v, p.brightness * k + base * (1 - k));
+      }
+      const i = (y * width + x) * 4;
+      data[i] = v * s.tint[0];
+      data[i + 1] = v * s.tint[1];
+      data[i + 2] = v * s.tint[2];
+      data[i + 3] = 1;
+    }
+  }
+  return { width, height, data };
+}
+
 /** A studio environment's pixels: `width` × width/2, RGBA sRGB bytes, rows top (overhead) to bottom. */
 export function studioEnvironment(kind: StudioEnvironment, width = 1024): { width: number; height: number; data: Uint8Array } {
   const s = STUDIOS[kind], height = width / 2, data = new Uint8Array(width * height * 4);
