@@ -12,8 +12,19 @@
  *   through hero tracking (`0..assembleEndT`) to a seamless 360° hero orbit (`assembleEndT..1`).
  */
 import type { Vec3 } from '../doc/refTypes';
+import {
+  axisAngleToEulerXYZDeg,
+  buildStructuralAssemblyPlan,
+  inferSubassemblyId,
+  isFastenerLabel,
+  isThreadedFastenerLabel,
+  normalizeAxisOption,
+  type AssemblyMateHint,
+  type SequencerBodyNode,
+  type Vec3Tuple,
+} from './assemblySequencerV2';
 
-export type Vec3Tuple = readonly [number, number, number];
+export type { AssemblyMateHint, Vec3Tuple } from './assemblySequencerV2';
 
 export interface KnollingBounds {
   readonly min: Vec3Tuple;
@@ -27,11 +38,18 @@ export interface KnollingBodyInput {
   readonly materialKey?: string;
   readonly group?: string;
   readonly volumeMm3?: number;
+  /** Optional explicit subassembly grouping identifier (inferred from `name` prefix before `.` when omitted). */
+  readonly subassemblyId?: string;
+  /** Optional preferred mate/insertion axis vector (normalized; validated finite non-zero). */
+  readonly mateAxis?: Vec3Tuple;
+  /** Optional explicit fastener override (auto-inferred from label/size when omitted). */
+  readonly isFastener?: boolean;
 }
 
 export type KnollingTier = 'large' | 'medium' | 'fastener';
 export type AssemblyStage = 'core' | 'internal' | 'structure' | 'shell' | 'fastener';
 export type AssemblyCameraPhase = 'knoll' | 'assemble' | 'orbit';
+export type AssemblyMotionMode = 'linear-insert' | 'arc';
 
 export interface KnollingLayoutOptions {
   /** Minimum spacing between neighboring knolled AABBs in mm (default: auto-scaled from median footprint). */
@@ -86,6 +104,10 @@ export interface AssemblySequenceOptions {
   readonly liftArcMm?: number;
   /** Optional normalized per-body animation window fraction in `(0, assembleEndT]`. */
   readonly stepDuration?: number;
+  /** Optional explicit mate edges linking bodies or subassembly prefixes for contact/mate sequencing. */
+  readonly mates?: readonly AssemblyMateHint[];
+  /** Approach/seating motion profile (`'linear-insert'` default 2-stage mechanical insertion, or `'arc'` legacy lift arc). */
+  readonly motionMode?: AssemblyMotionMode;
 }
 
 export interface AssemblyStep {
@@ -94,6 +116,13 @@ export interface AssemblyStep {
   readonly order: number;
   readonly stage: AssemblyStage;
   readonly stageIndex: number;
+  readonly subassemblyId: string;
+  readonly waveDepth: number;
+  readonly parentIds: readonly string[];
+  readonly insertionAxis: Vec3Tuple;
+  readonly standoffDistance: number;
+  readonly screwTurns: number;
+  readonly isFastener: boolean;
   readonly tStart: number;
   readonly tEnd: number;
   readonly liftArcMm: number;
@@ -106,6 +135,7 @@ export interface AssemblyStep {
 export interface AssemblySequence {
   readonly assembleEndT: number;
   readonly floorZ: number;
+  readonly motionMode: AssemblyMotionMode;
   readonly steps: readonly AssemblyStep[];
   readonly byKey: ReadonlyMap<string, AssemblyStep>;
   readonly layoutBounds: KnollingBounds;
@@ -504,8 +534,9 @@ function classifyAssemblyStage(
 }
 
 /**
- * Computes an inside-out assembly choreography from a knolling layout back to assembled pose:
- * `core` → `internal` → `structure` → `shell` → `fastener`.
+ * Computes a structural contact/mate-graph assembly sequence from a knolling layout back to
+ * assembled pose: grounded base seeds → contact/mate BFS waves → fasteners attached immediately
+ * after their highest-depth touching parent → swept-AABB collision-free insertion axes.
  */
 export function computeAssemblySequence(
   bodies: readonly KnollingBodyInput[],
@@ -530,12 +561,17 @@ export function computeAssemblySequence(
   if (explicitDuration !== undefined && !(explicitDuration > 0 && explicitDuration <= assembleEndT)) {
     throw new RangeError(`Assembly stepDuration must be in (0, ${assembleEndT}], got ${explicitDuration}.`);
   }
+  const motionMode: AssemblyMotionMode = options.motionMode ?? 'linear-insert';
+  if (motionMode !== 'linear-insert' && motionMode !== 'arc') {
+    throw new RangeError(`Assembly motionMode must be "linear-insert" or "arc", got "${String(motionMode)}".`);
+  }
 
-  validateBodies(bodies);
+  const { sizes } = validateBodies(bodies);
   if (bodies.length === 0) {
     return {
       assembleEndT,
       floorZ: layout.floorZ,
+      motionMode,
       steps: [],
       byKey: new Map(),
       layoutBounds: layout.bounds,
@@ -545,31 +581,48 @@ export function computeAssemblySequence(
 
   const asmCenter = boundsCenter(layout.assembledBounds);
   const asmSize = boundsSize(layout.assembledBounds);
-  const asmRadius = Math.max(1e-6, 0.5 * Math.hypot(asmSize[0], asmSize[1], asmSize[2]));
+  const asmDiag = Math.max(1e-3, Math.hypot(asmSize[0], asmSize[1], asmSize[2]));
+  const asmRadius = Math.max(1e-6, 0.5 * asmDiag);
   const baseArc = Math.max(1e-3, Math.max(asmSize[2], Math.hypot(asmSize[0], asmSize[1]) * 0.25));
 
-  const entries = bodies.map((b) => {
+  const entries = bodies.map((b, idx) => {
     const p = layout.byKey.get(b.key);
     if (!p) {
       throw new RangeError(`Assembly sequence body "${b.key}" is missing from the provided KnollingLayout.`);
     }
+    const explicitMateAxis = normalizeAxisOption(b.mateAxis, `body "${b.key}" mateAxis`);
     const dx = p.assembledCenter[0] - asmCenter[0];
     const dy = p.assembledCenter[1] - asmCenter[1];
     const dz = p.assembledCenter[2] - asmCenter[2];
     const dist = Math.hypot(dx, dy, dz);
     const radialNorm = dist / asmRadius;
-    return { placement: p, dist, radialNorm, volume: p.volumeMm3 };
+    const label = `${b.group ?? ''} ${p.name} ${p.key}`;
+    const isFastener = b.isFastener ?? (p.tier === 'fastener' || isFastenerLabel(label));
+    const isThreadedFastener = isFastener && isThreadedFastenerLabel(label);
+    const subassemblyId = inferSubassemblyId(p.key, p.name, p.group, b.subassemblyId);
+    return {
+      input: b,
+      placement: p,
+      size: sizes[idx],
+      dist,
+      radialNorm,
+      volume: p.volumeMm3,
+      isFastener,
+      isThreadedFastener,
+      subassemblyId,
+      explicitMateAxis,
+    };
   });
 
   // Always guarantee at least one core anchor even when part names are generic.
   let hasNamedCore = entries.some((e) =>
-    e.placement.tier !== 'fastener' && CORE_RE.test(`${e.placement.group} ${e.placement.name} ${e.placement.key}`),
+    !e.isFastener && CORE_RE.test(`${e.placement.group} ${e.placement.name} ${e.placement.key}`),
   );
   let primaryCoreKey = '';
   if (!hasNamedCore) {
     let bestScore = -Infinity;
     for (const e of entries) {
-      if (e.placement.tier === 'fastener') continue;
+      if (e.isFastener) continue;
       const score = e.volume / Math.pow(1 + e.radialNorm, 1.5);
       if (score > bestScore) {
         bestScore = score;
@@ -580,21 +633,37 @@ export function computeAssemblySequence(
   }
 
   const staged = entries.map((e) => {
-    const stage = classifyAssemblyStage(e.placement, e.radialNorm, e.placement.key === primaryCoreKey);
+    const stage = e.isFastener
+      ? 'fastener'
+      : classifyAssemblyStage(e.placement, e.radialNorm, e.placement.key === primaryCoreKey);
     const stageIndex = STAGE_ORDER.indexOf(stage);
     return { ...e, stage, stageIndex };
   });
 
-  staged.sort((a, b) =>
-    (a.stageIndex - b.stageIndex)
-    || (a.stage === 'fastener'
-      ? (a.placement.assembledCenter[2] - b.placement.assembledCenter[2])
-        || lexicalCmp(a.placement.group, b.placement.group)
-        || (a.dist - b.dist)
-      : (a.dist - b.dist) || (b.volume - a.volume))
-    || lexicalCmp(a.placement.key, b.placement.key));
+  const seqNodes: SequencerBodyNode[] = staged.map((s) => ({
+    key: s.placement.key,
+    name: s.placement.name,
+    group: s.placement.group,
+    subassemblyId: s.subassemblyId,
+    boundsMin: s.input.bounds.min,
+    boundsMax: s.input.bounds.max,
+    center: s.placement.assembledCenter,
+    size: s.size,
+    volume: s.volume,
+    isFastener: s.isFastener,
+    isThreadedFastener: s.isThreadedFastener,
+    explicitMateAxis: s.explicitMateAxis,
+    stageIndex: s.stageIndex,
+  }));
 
-  const n = staged.length;
+  const plan = buildStructuralAssemblyPlan(
+    seqNodes,
+    asmDiag,
+    layout.assembledBounds.min[2],
+    options.mates ?? [],
+  );
+
+  const n = plan.length;
   const stepWindow = explicitDuration ?? (
     n === 1 ? assembleEndT : clamp((2.4 / n) * assembleEndT, assembleEndT * 0.08, assembleEndT * 0.34)
   );
@@ -603,7 +672,8 @@ export function computeAssemblySequence(
   const steps: AssemblyStep[] = [];
   const byKey = new Map<string, AssemblyStep>();
   for (let i = 0; i < n; i++) {
-    const s = staged[i];
+    const item = plan[i];
+    const s = staged[item.index];
     const tStart = n === 1 ? 0 : (i / (n - 1)) * startSpan;
     const tEnd = n === 1 ? assembleEndT : Math.min(assembleEndT, tStart + stepWindow);
     const stageRatio = s.stageIndex / Math.max(1, STAGE_ORDER.length - 1);
@@ -614,6 +684,13 @@ export function computeAssemblySequence(
       order: i,
       stage: s.stage,
       stageIndex: s.stageIndex,
+      subassemblyId: s.subassemblyId,
+      waveDepth: item.waveDepth,
+      parentIds: item.parentIndices.map((pIdx) => staged[pIdx].placement.key),
+      insertionAxis: item.insertionAxis,
+      standoffDistance: item.standoffDistance,
+      screwTurns: item.screwTurns,
+      isFastener: s.isFastener,
       tStart,
       tEnd,
       liftArcMm,
@@ -629,6 +706,7 @@ export function computeAssemblySequence(
   return {
     assembleEndT,
     floorZ: layout.floorZ,
+    motionMode,
     steps,
     byKey,
     layoutBounds: layout.bounds,
@@ -636,16 +714,22 @@ export function computeAssemblySequence(
   };
 }
 
+const STAGE1_END_U = 0.68;
+
 /**
  * Evaluates exact per-body animation poses at normalized time `t ∈ [0, 1]`.
  * Finite `t` outside `[0, 1]` is clamped; non-finite `t` throws `RangeError`.
  * Guarantees exact knolling floor pose at `t = 0` and exact `[0,0,0]` assembled delta at `t = 1`.
+ * In default `'linear-insert'` mode:
+ * - Stage 1 (`u ∈ [0, 0.68]`): eased approach & orient to pre-insertion standoff along `insertionAxis`.
+ * - Stage 2 (`u ∈ [0.68, 1.0]`): strictly linear slide along `-insertionAxis` (with helical spin for threaded fasteners).
  */
 export function evaluateAssemblyPoseAt(
   sequence: AssemblySequence,
   t: number,
 ): readonly AssemblyBodyPose[] {
   const clamped = clamp(assertFinite(t, 't'), 0, 1);
+  const mode = sequence.motionMode ?? 'linear-insert';
   return sequence.steps.map((step) => {
     const span = step.tEnd - step.tStart;
     const u = span > 0 ? clamp((clamped - step.tStart) / span, 0, 1) : (clamped >= step.tEnd ? 1 : 0);
@@ -665,31 +749,83 @@ export function evaluateAssemblyPoseAt(
         progress: 1,
       };
     }
-    const s = quinticEase(u);
-    const inv = 1 - s;
-    // C1-smooth parabolic lift: 0 at u=0 and u=1, exact peak `liftArcMm` at u=0.5.
-    const liftZ = step.liftArcMm * 4 * s * inv;
+    if (mode === 'arc') {
+      const s = quinticEase(u);
+      const inv = 1 - s;
+      // C1-smooth parabolic lift: 0 at u=0 and u=1, exact peak `liftArcMm` at u=0.5.
+      const liftZ = step.liftArcMm * 4 * s * inv;
+      return {
+        key: step.key,
+        translation: [
+          step.knollTranslation[0] * inv,
+          step.knollTranslation[1] * inv,
+          step.knollTranslation[2] * inv + liftZ,
+        ],
+        rotationDeg: [
+          step.knollRotDeg[0] * inv,
+          step.knollRotDeg[1] * inv,
+          step.knollRotDeg[2] * inv,
+        ],
+        progress: s,
+      };
+    }
+
+    const ax = step.insertionAxis;
+    const standoff = step.standoffDistance;
+    if (u <= STAGE1_END_U) {
+      const u1 = u / STAGE1_END_U;
+      const s1 = quinticEase(u1);
+      const inv1 = 1 - s1;
+      const liftZ = step.liftArcMm * 0.45 * 4 * s1 * inv1;
+      const standoffTx = ax[0] * standoff;
+      const standoffTy = ax[1] * standoff;
+      const standoffTz = ax[2] * standoff;
+      const spinStart = step.screwTurns > 0
+        ? axisAngleToEulerXYZDeg(ax, step.screwTurns * 360)
+        : ([0, 0, 0] as Vec3);
+      return {
+        key: step.key,
+        translation: [
+          step.knollTranslation[0] * inv1 + standoffTx * s1,
+          step.knollTranslation[1] * inv1 + standoffTy * s1,
+          step.knollTranslation[2] * inv1 + standoffTz * s1 + liftZ,
+        ],
+        rotationDeg: [
+          step.knollRotDeg[0] * inv1 + spinStart[0] * s1,
+          step.knollRotDeg[1] * inv1 + spinStart[1] * s1,
+          step.knollRotDeg[2] * inv1 + spinStart[2] * s1,
+        ],
+        progress: STAGE1_END_U * s1,
+      };
+    }
+
+    const u2 = (u - STAGE1_END_U) / (1 - STAGE1_END_U);
+    const s2 = quinticEase(u2);
+    const inv2 = 1 - s2;
+    const dist = standoff * inv2;
+    const rotDeg: Vec3 = step.screwTurns > 0
+      ? axisAngleToEulerXYZDeg(ax, step.screwTurns * 360 * inv2)
+      : [0, 0, 0];
     return {
       key: step.key,
-      translation: [
-        step.knollTranslation[0] * inv,
-        step.knollTranslation[1] * inv,
-        step.knollTranslation[2] * inv + liftZ,
-      ],
-      rotationDeg: [
-        step.knollRotDeg[0] * inv,
-        step.knollRotDeg[1] * inv,
-        step.knollRotDeg[2] * inv,
-      ],
-      progress: s,
+      translation: [ax[0] * dist, ax[1] * dist, ax[2] * dist],
+      rotationDeg: rotDeg,
+      progress: STAGE1_END_U + (1 - STAGE1_END_U) * s2,
     };
   });
 }
 
+function smoothstepRange(lo: number, hi: number, x: number): number {
+  const span = hi - lo;
+  if (!(span > 0)) return x >= hi ? 1 : 0;
+  const u = clamp((x - lo) / span, 0, 1);
+  return u * u * (3 - 2 * u);
+}
+
 /**
  * Evaluates a continuous studio camera trajectory across `[0, 1]`:
- * overhead angled knolling flat-lay (`t = 0`) → tracking assembly (`0..assembleEndT`)
- * → seamless 360° hero orbit (`assembleEndT..1`).
+ * overhead angled knolling flat-lay (`t = 0`) → Gaussian-smoothed active-zone focus tracking
+ * (`0..assembleEndT`) → seamless 360° hero orbit (`assembleEndT..1`).
  */
 export function evaluateAssemblyCameraAt(
   sequence: AssemblySequence,
@@ -730,9 +866,32 @@ export function evaluateAssemblyCameraAt(
   if (clamped < sequence.assembleEndT) {
     const u = clamp(clamped / sequence.assembleEndT, 0, 1);
     const s = quinticEase(u);
+    const baseTarget = lerpVec3(knollTarget, asmTarget, s);
+    let target = baseTarget;
+    const focusStart = Math.min(0.14, sequence.assembleEndT * 0.25);
+    if (clamped > focusStart && sequence.steps.length > 1) {
+      let sumW = 0;
+      let cx = 0, cy = 0, cz = 0;
+      for (const step of sequence.steps) {
+        const tMid = 0.5 * (step.tStart + step.tEnd);
+        const sigma = Math.max(0.06 * sequence.assembleEndT, 0.75 * (step.tEnd - step.tStart));
+        const d = (clamped - tMid) / sigma;
+        const w = Math.exp(-0.5 * d * d);
+        sumW += w;
+        cx += step.assembledCenter[0] * w;
+        cy += step.assembledCenter[1] * w;
+        cz += step.assembledCenter[2] * w;
+      }
+      if (sumW > 1e-9) {
+        const activeCenter: Vec3Tuple = [cx / sumW, cy / sumW, cz / sumW];
+        const env = Math.sin(Math.PI * smoothstepRange(focusStart, sequence.assembleEndT, clamped));
+        const focusBlend = 0.42 * env;
+        target = lerpVec3(baseTarget, activeCenter, focusBlend);
+      }
+    }
     return {
       eye: lerpVec3(knollEye, heroEyeAtAz(heroAz0), s),
-      target: lerpVec3(knollTarget, asmTarget, s),
+      target,
       up: [0, 0, 1],
       phase: 'assemble',
     };

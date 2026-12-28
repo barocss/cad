@@ -98,25 +98,101 @@ export function unionKnollingBounds(a, b, floorZ) {
   };
 }
 
+const CARDINAL_AXIS_VEC = Object.freeze({
+  x: Object.freeze([1, 0, 0]),
+  y: Object.freeze([0, 1, 0]),
+  z: Object.freeze([0, 0, 1]),
+});
+
+function inferSubassemblyPrefix(name) {
+  if (typeof name !== 'string') return undefined;
+  const dot = name.indexOf('.');
+  return dot > 0 ? name.slice(0, dot) : undefined;
+}
+
+function mapMateHints(compiled) {
+  const rawMates = Array.isArray(compiled?.mates) ? compiled.mates : [];
+  const hints = [];
+  for (const m of rawMates) {
+    const bodyA = m?.partA ?? m?.bodyA;
+    const bodyB = m?.partB ?? m?.bodyB;
+    if (typeof bodyA !== 'string' || typeof bodyB !== 'string' || !bodyA || !bodyB) continue;
+    const axis = typeof m.axis === 'string' && CARDINAL_AXIS_VEC[m.axis]
+      ? [...CARDINAL_AXIS_VEC[m.axis]]
+      : Array.isArray(m.axis) && m.axis.length === 3
+        ? [m.axis[0], m.axis[1], m.axis[2]]
+        : undefined;
+    hints.push({
+      bodyA,
+      bodyB,
+      ...(typeof m.kind === 'string' ? { kind: m.kind } : {}),
+      ...(axis ? { axis } : {}),
+    });
+  }
+  return hints;
+}
+
+function summarizeAssemblySteps(sequence) {
+  if (!Array.isArray(sequence?.steps)) return undefined;
+  const stageCounts = {};
+  let maxWaveDepth = 0;
+  let threadedFastenerCount = 0;
+  for (const st of sequence.steps) {
+    stageCounts[st.stage] = (stageCounts[st.stage] ?? 0) + 1;
+    if (typeof st.waveDepth === 'number' && st.waveDepth > maxWaveDepth) maxWaveDepth = st.waveDepth;
+    if (typeof st.screwTurns === 'number' && st.screwTurns > 0) threadedFastenerCount++;
+  }
+  const toSummary = (st) => ({
+    order: st.order,
+    key: st.key,
+    name: st.name,
+    stage: st.stage,
+    waveDepth: st.waveDepth,
+    parentIds: st.parentIds,
+    insertionAxis: st.insertionAxis,
+    screwTurns: st.screwTurns,
+  });
+  return {
+    motionMode: sequence.motionMode ?? 'linear-insert',
+    totalSteps: sequence.steps.length,
+    maxWaveDepth,
+    threadedFastenerCount,
+    stageCounts,
+    firstSteps: sequence.steps.slice(0, 6).map(toSummary),
+    lastSteps: sequence.steps.slice(Math.max(0, sequence.steps.length - 6)).map(toSummary),
+  };
+}
+
 export function buildAssemblyTimelinePayload(core, compiled, bodies, opts = {}) {
   const fps = opts.fps ?? DEFAULT_VIDEO_FPS;
   const durationSec = opts.durationSec ?? DEFAULT_VIDEO_DURATION;
   const totalFrames = Math.max(2, Math.round(fps * durationSec));
   const docBodies = compiled.doc?.bodies ?? {};
   const appearances = compiled.render?.bodyAppearances ?? {};
-  const knollingBodies = bodies.map((body, idx) => ({
-    key: body.key,
-    name: docBodies[body.key]?.name ?? body.key,
-    bounds: {
-      min: [body.mesh.bounds.min[0], body.mesh.bounds.min[1], body.mesh.bounds.min[2]],
-      max: [body.mesh.bounds.max[0], body.mesh.bounds.max[1], body.mesh.bounds.max[2]],
-    },
-    ...(typeof body.volume === 'number' && Number.isFinite(body.volume) && body.volume > 0 ? { volumeMm3: body.volume } : {}),
-    materialKey: appearances[body.key]?.color ?? docBodies[body.key]?.color ?? `mat_${idx}`,
-  }));
+  const knollingBodies = bodies.map((body, idx) => {
+    const name = docBodies[body.key]?.name ?? body.key;
+    const subassemblyId = inferSubassemblyPrefix(name);
+    return {
+      key: body.key,
+      name,
+      ...(subassemblyId ? { subassemblyId } : {}),
+      bounds: {
+        min: [body.mesh.bounds.min[0], body.mesh.bounds.min[1], body.mesh.bounds.min[2]],
+        max: [body.mesh.bounds.max[0], body.mesh.bounds.max[1], body.mesh.bounds.max[2]],
+      },
+      ...(typeof body.volume === 'number' && Number.isFinite(body.volume) && body.volume > 0 ? { volumeMm3: body.volume } : {}),
+      materialKey: appearances[body.key]?.color ?? docBodies[body.key]?.color ?? `mat_${idx}`,
+    };
+  });
 
+  const mateHints = mapMateHints(compiled);
   const layout = core.computeKnollingLayout(knollingBodies);
-  const sequence = core.computeAssemblySequence(knollingBodies, layout);
+  const sequence = core.computeAssemblySequence(
+    knollingBodies,
+    layout,
+    mateHints.length > 0 ? { mates: mateHints } : {},
+  );
+  const stageSummary = summarizeAssemblySteps(sequence);
   const stepByKey = sequence.byKey;
   const bodyOrder = bodies.map((b) => {
     const step = stepByKey.get(b.key);
@@ -176,6 +252,7 @@ export function buildAssemblyTimelinePayload(core, compiled, bodies, opts = {}) 
     bodyCenters: bodyOrder.map((b) => b.assembledCenter),
     keyframeIndices,
     keyframeLabels: [...KEYFRAME_LABELS],
+    ...(stageSummary ? { stageSummary } : {}),
     frames,
   };
 }
@@ -551,6 +628,7 @@ export async function renderAssemblyVideo({
       totalFrames: timeline.totalFrames,
       dofAperture,
       maxBlurPx: dofAperture > 0 ? maxBlurPx : 0,
+      ...(timeline.stageSummary ? { stageSummary: timeline.stageSummary } : {}),
       contactSheetPath,
       keyframes: frameRatios,
       renderMs: Number((performance.now() - t0).toFixed(3)),
