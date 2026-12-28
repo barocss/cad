@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.134] - 2026-12-28
+
+### Fixed (`@barocss/cad`, `@barocss/cad-frames`, `@barocss/cad-model`, `@barocss/barocad`)
+- **Track A — B-Rep Manifold Hardening (#5744)**: Centered off-origin `frame_base_plate`, `frame_clamp`, `frame_lug`, and `frame_splice` at `x=400`/`-1200`, fixed `part-surface-emboss` parent solid consumption and mitered continuous seam normals on multi-sketch sphere `surface_emboss`/`deboss`, refused coplanar Z-fold normal reversals in `blend_surface`, and hardened `cable_grommet` chamfered solid box manifoldness.
+- **Track C — Topological Naming & Ergonomics (#5742)**: Added default face-centroid UV projection for `cable_grommet`, dominant cylinder selection for `face_thread`/`face_knurl` `face=curved` after `chamfer edges=all`, end-to-end `pattern circular separate=true` + `mirror` with deferred transforms, fixed `flex_pipe` `sag` rotation drift (`0.6769mm -> 4.68e-7mm`), and aligned `gear axis=x|y|z` parity.
+
+### Performance (`@barocss/barocad`, `scripts`)
+- **Track B — Large-Assembly Clearance Acceleration (#5743)**: Added flat binary BVH, dual-BVH triangle narrowphase, and lazy single-node B-Rep extraction, speeding 114-body actuator clearance `19.2s -> 2.46s` and 351-body FSAE `>120s -> 3.42s`, and raising the auto-skip threshold from `80 -> 400` bodies.
+
+### Refactored (`@barocss/cad`, `@barocss/cad-model`, `scripts`)
+- **Track D — Architecture Hygiene & Test Zeroing (#5741, #4942)**: Fixed 4 pre-existing `@barocss/cad-model` tests (`43/43`), modularized `scripts/barocad-gpu-verify.mjs` (`1,125 -> 779` lines), and trimmed 5 `upward-layer` edges (`@barocss/cad 32 -> 29`, `@barocss/cad-model 55 -> 53`) with `runtime-sccs=0` on both.
+
 ## [0.5.133] - 2026-12-28
 
 ### Added (`@barocss/barocad`)
