@@ -22,7 +22,7 @@ export function traceScene(meshes: readonly Mesh[]): TraceScene {
     const m = mesh.material, g = mesh.geometry.data;
     if (m.map instanceof RenderTargetTexture) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing cannot sample a render target');
     if (m.shader || mesh.colorMap || g.contour) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing needs triangle surfaces without custom shaders, scalar maps, contours');
-    const material = materials.length / 48, color = linear(parseColor(m.color));
+    const material = materials.length / 52, color = linear(parseColor(m.color));
     // The exact G15a object frame (instance transforms affect geometry, not the finish frame).
     materials.push(...mesh.transform, ...color, m.opacity ?? 1, m.metallic ?? 0, m.roughness ?? 0.5, m.emissive ?? 0, m.unlit ? 1 : 0);
     const f = m.finish;
@@ -32,6 +32,12 @@ export function traceScene(meshes: readonly Mesh[]): TraceScene {
     const normalScale = m.normalScale ?? [1, 1];
     materials.push(dataLayer(m.normalMap), dataLayer(m.roughnessMap), dataLayer(m.metallicMap),
       flags(m.normalMap) | (flags(m.roughnessMap) << 2) | (flags(m.metallicMap) << 4), normalScale[0], normalScale[1], m.transmission ?? 0, m.ior ?? 1.5);
+    const emIntensity = typeof m.emissive === 'number' && Number.isFinite(m.emissive) && m.emissive > 0 ? m.emissive : 0;
+    const emLinear = emIntensity > 0 ? linear(m.emissiveColor != null ? parseColor(m.emissiveColor) : parseColor(m.color)) : [0, 0, 0];
+    const emR = Number.isFinite(emLinear[0]) && emLinear[0] > 0 ? emLinear[0] * emIntensity : 0;
+    const emG = Number.isFinite(emLinear[1]) && emLinear[1] > 0 ? emLinear[1] * emIntensity : 0;
+    const emB = Number.isFinite(emLinear[2]) && emLinear[2] > 0 ? emLinear[2] * emIntensity : 0;
+    materials.push(emR, emG, emB, emIntensity);
     const copies = mesh.instances?.matrices ?? [identity()], colors = mesh.instances ? new Uint8Array(mesh.instances.data) : null;
     for (let instance = 0; instance < copies.length; instance++) {
       const model = multiply(mesh.transform, copies[instance]), inv = invert(model);

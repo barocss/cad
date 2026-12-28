@@ -220,6 +220,22 @@ fn triplanarWireMesh(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
 }
 /** The finish's relief at a point of the mesh's frame (nl its normal there), in units of its scale (0–1 about); fp the
  *  pixel's footprint in the same units. */
+/** Domain-warped 3D growth-ring wood fiber and fine open-pore grain oriented along finish axis a.
+ *  Returns (ring 0..1 latewood..earlywood, pore 0..1 open pore mask). */
+fn woodGrainEval(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec2f {
+  let u = crossAxis(a);
+  let v = cross(a, u);
+  let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;
+  let warp = fbm(vec3f(q.x * 0.28, q.y * 0.28, q.z * 0.045), 3, fp * 0.35);
+  let radial = length(q.xy + vec2f(3.2, -1.7)) * 0.95 + warp * 2.4;
+  let ringWave = sin(radial * 6.2831853);
+  let ring = smoothstep(-0.45, 0.55, ringWave) * band(1.4, fp) + 0.5 * (1.0 - band(1.4, fp));
+  let fineWarp = vnoise(vec3f(q.x * 1.6, q.y * 1.6, q.z * 0.14)) * 0.6;
+  let fiber = vnoise(vec3f(q.x * 5.2 + fineWarp, q.y * 5.2, q.z * 0.42)) * band(2.4, fp) + 0.5 * (1.0 - band(2.4, fp));
+  let pore = smoothstep(0.68, 0.92, fiber) * band(2.8, fp);
+  let endBlend = smoothstep(0.75, 0.96, abs(dot(nl, a)));
+  return vec2f(clamp(mix(ring, ring * 0.85 + fiber * 0.15, endBlend), 0.0, 1.0), pore);
+}
 fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -> f32 {
   let q = p / s;
   let rel = p - o;
@@ -244,6 +260,10 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     case 12u: { return triplanarBeadBlasted(p, s, fp); }
     case 13u: { return straightKnurlEval(nl, a, s).x; }
     case 14u: { return triplanarWireMesh(p, nl, s, fp).x; }
+    case 15u: {
+      let wd = woodGrainEval(p, nl, a, s, fp);
+      return wd.x - wd.y * 0.35;
+    }
     default: { return 0.0; }
   }
 }
@@ -264,6 +284,7 @@ fn finishLook(kind: u32) -> vec3f {
     case 12u: { return vec3f(0.14, 0.025, 0.0); }
     case 13u: { return vec3f(0.72, 0.03, 0.48); }
     case 14u: { return vec3f(1.10, 0.06, 0.0); }
+    case 15u: { return vec3f(0.24, 0.04, 0.0); }
     default: { return vec3f(0.0); }
   }
 }
@@ -350,6 +371,11 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     let wireRough = mix(0.02, -0.09, wm.x);
     let cavityRough = 0.76;
     layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.10 * k, 0.04, 1.0);
+  } else if (kind == 15u) {
+    let wd = woodGrainEval(local, nl, a, s, fp);
+    let woodAlb = mix(0.62, 1.15, wd.x) * (1.0 - wd.y * 0.28);
+    layer.albedoScale = mix(1.0, woodAlb, fade * k);
+    layer.rough = clamp(rough0 + (mix(0.14, -0.05, wd.x) + wd.y * 0.16) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
   } else if (kind == 6u) {
     layer.albedoScale = mix(1.0, mix(0.78, 1.10, h0), fade * k);
     layer.rough = clamp(rough0 + (0.04 + (1.0 - h0) * 0.14) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);

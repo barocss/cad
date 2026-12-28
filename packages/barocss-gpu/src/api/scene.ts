@@ -62,6 +62,7 @@ const colorCopy = <T extends string | Vec3 | undefined>(c: T): T => (Array.isArr
 function materialCopy(m: Material): Material {
   return { ...m,
     ...(m.color !== undefined ? { color: colorCopy(m.color) } : {}),
+    ...(m.emissiveColor != null ? { emissiveColor: colorCopy(m.emissiveColor) } : {}),
     ...(m.lineDash ? { lineDash: [...m.lineDash] as [number, number] } : {}),
     ...(m.lineHiddenDash ? { lineHiddenDash: [...m.lineHiddenDash] as [number, number] } : {}),
     ...(m.pointBorder ? { pointBorder: { ...m.pointBorder, color: colorCopy(m.pointBorder.color) } } : {}),

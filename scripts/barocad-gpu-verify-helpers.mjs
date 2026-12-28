@@ -456,6 +456,7 @@ export function materialFinishOption(finish, proceduralFinishes = []) {
 export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE, bg) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
+  const docMatMeta = compiled.doc?.render?.materials ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
   const sceneBodies = bodies.map((body, idx) => {
     const app = appearances[body.key];
@@ -468,6 +469,11 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     const transmission = docApp?.transmission ?? app?.transmission;
     const ior = docApp?.ior ?? app?.ior;
     const film = docApp?.film ?? app?.film;
+    const rawEmissive = typeof docMatMeta[`barocad:emissive:${body.key}`] === 'string'
+      ? docMatMeta[`barocad:emissive:${body.key}`]
+      : app?.emissive;
+    const emissiveColor = typeof rawEmissive === 'string' && rawEmissive.trim() !== '' ? rawEmissive.trim() : undefined;
+    const emissive = emissiveColor ? (renderStyle === 'studio-warm' ? 4.5 : 2.5) : undefined;
     const finish = docApp?.finish ?? (
       app?.finish && app.finish !== 'none'
         ? (app.finishScale !== undefined || app.finishStrength !== undefined || app.finishAxis !== undefined
@@ -494,6 +500,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       roughness,
       opacity,
       clearcoat,
+      ...(emissiveColor ? { emissiveColor, emissive } : {}),
       ...(typeof transmission === 'number' && Number.isFinite(transmission) ? { transmission } : {}),
       ...(typeof ior === 'number' && Number.isFinite(ior) ? { ior } : {}),
       ...(typeof film === 'number' && Number.isFinite(film) ? { film } : {}),

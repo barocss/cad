@@ -583,10 +583,10 @@ part upper_block material=cobalt:
   });
 
   it('routes procedural surfaceFinish presets and legacy G15a finish kinds without crashing', () => {
-    const proc = ['none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain', 'bead_blasted', 'straight_knurl', 'wire_mesh'];
+    const proc = ['none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain', 'bead_blasted', 'straight_knurl', 'wire_mesh', 'wood_grain'];
     assert.deepEqual(materialFinishOption(undefined, proc), {});
     assert.deepEqual(materialFinishOption('none', proc), {});
-    for (const kind of ['carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain', 'bead_blasted', 'straight_knurl', 'wire_mesh']) {
+    for (const kind of ['carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain', 'bead_blasted', 'straight_knurl', 'wire_mesh', 'wood_grain']) {
       assert.deepEqual(materialFinishOption(kind, proc), { surfaceFinish: kind });
     }
     for (const kind of ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted']) {
@@ -611,6 +611,18 @@ part upper_block material=cobalt:
       doc: { bodies: { b1: { name: 'panel' } } },
     }, dummyBody, 'product');
     assert.deepEqual(payloadFromApp.bodies[0].finish, { kind: 'carbon_weave', scale: 14, strength: 0.85 });
+    const payloadEm = buildScenePayload({
+      render: { bodyAppearances: { b1: { color: '#222222' } } },
+      doc: { bodies: { b1: { name: 'filament' } }, render: { materials: { 'barocad:emissive:b1': '#ff8c2a' } } },
+    }, dummyBody, 'studio-warm');
+    assert.equal(payloadEm.bodies[0].emissiveColor, '#ff8c2a');
+    assert.equal(payloadEm.bodies[0].emissive, 4.5);
+    const payloadEmCad = buildScenePayload({
+      render: { bodyAppearances: { b1: { color: '#222222', emissive: '#ffaa44' } } },
+      doc: { bodies: { b1: { name: 'meter' } } },
+    }, dummyBody, 'cad');
+    assert.equal(payloadEmCad.bodies[0].emissiveColor, '#ffaa44');
+    assert.equal(payloadEmCad.bodies[0].emissive, 2.5);
   });
 
   it('emits evalMs, roundTripMs, clearanceMs and wraps thrown errors into JSON report under --json', () => {
