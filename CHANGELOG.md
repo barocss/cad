@@ -4,6 +4,23 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.130] - 2026-12-28
+
+### Added (`@barocss/barocad`, `@barocss/cad-model`, `@barocss/gpu`)
+- **Wave 6E 3D Curve-Network, `split_face` & `paint_face` Grammar (#5720)**: Added 3D curve-network `network_surface u_curves/v_curves`, `split_face` auto-unique parting lines, and zero-gap `paint_face` with `finish=` forwarding.
+- **Triplanar Procedural Surface Finishes & Product-PBR Fix (#5719)**: Fixed `@barocss/gpu` Product-PBR white-shading blowout and added triplanar WGSL `carbon_weave`, `brushed_metal`, `cast_grain`, and `knurled` finishes wired to `.barocad` `material ... finish=`.
+- **Wave 6D-1 Structural Frame Fasteners & `place` Mirror/Pattern DSL (#5713)**: Added `frame_base_plate`, `frame_corner_bracket`, `weld_bead`, and `place ... mirror=/pattern=` with exact O(3)/SE(3) Klein-4 closure plus multi-member frame LRU and decompiler fixes.
+- **Wave 6D-2 Class-A Surfacing DSL (#5712)**: Added `sew`, `offset_surface ... as <id>`, `trim_surface`, `blend_surface`, and `network_surface`, plus fixed C0 interior-knot `evaluateSurfaceD1` handling in `mesh.ts`.
+
+### Fixed (`@barocss/cad`, `@barocss/cad-model`, `@barocss/barocad`, `scripts`)
+- **Multi-Part Plastic/Sheet Face Normalization & Nested `n<k>` Remap (#5723, closes #5717)**: Normalized `vent`, `louver`, and `boss` semantic face references across multi-part and `subassembly` bodies and remapped nested `n<k>` refs on decompile.
+- **1,000+ Body Assembly Limits & GPU Verifier Telemetry (#5722, closes #5718)**: Raised `MAX_TOTAL_INSTANCES` (`512 -> 4096`), `MAX_TOTAL_DOC_NODES` (`4096 -> 16384`), and `CadPartLimits.features` (`2048 -> 16384`), and added `--json` error wrapping plus `evalMs`/`roundTripMs`/`clearanceMs`.
+- **Intra-Frame Clearance Exclusion, `--skip-clearance` & Inline `as <alias>` (#5716)**: Excluded intra-`frame` sibling pairs from clearance reports, added `--skip-clearance`, and allowed inline `as <alias>` anywhere among key-value arguments on surfacing ops.
+- **Wildcard Exports, Typed Angles & Keyway-Before-Belt Refs (#5711, closes #5710)**: Resolved wildcard `./*` `exports` in `scripts/barocad-gpu-verify.mjs`, added typed `angle` `deg(...)` expression handling, and preserved `keyway ... as <alias>` references before `belt` during decompilation.
+
+### Refactored (`@barocss/cad-model`)
+- **Zero Runtime SCCs (#5714)**: Eliminated both runtime dependency cycles in `@barocss/cad-model` (`runtime-sccs 2 (42 files) -> 0 (0 files)`, `upward-layer 56 -> 55`) and tightened `check-deps-baseline.json`.
+
 ## [0.5.129] - 2026-12-28
 
 ### Added (`@barocss/barocad`, `@barocss/cad-model`)
