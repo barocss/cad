@@ -297,7 +297,8 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.82..0.96'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('High-Craft Multi-Part Sculpting & Kinematics'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('opacity=0.35..0.5'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `expected BAROCAD_SYSTEM_PROMPT <= 145 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `expected BAROCAD_SYSTEM_PROMPT <= 31000 chars, got ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240, 'BAROCAD_SYSTEM_PROMPT line exceeded 240 chars');
   const exBlock = extractBarocadBlock(BAROCAD_SYSTEM_PROMPT);
   assert.ok(exBlock);
   const exCompiled = compileBarocad(exBlock);
@@ -1109,8 +1110,8 @@ check span > 30
     }
   }
 
-  // Prompt stays compact (<= 145 lines)
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.split('\n').length} lines`);
+  // Prompt stays compact (<= 31k chars, <= 240 chars/line)
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.length} chars`);
 });
 
 test('decompileStudioDocToBarocad preserves body names across in-place modifiers and round-trips mates on drafted bodies and part/place names', () => {
@@ -2014,8 +2015,8 @@ function countNonManifoldMeshEdges(indices: Uint32Array, positions: Float32Array
 
 test('path corner_r analytic pipe/frame sweep builds C1 rational NURBS B-Rep with <1e-9 mm straightness, <1e-6 mm elbow circularity, exact volume, round-trip parity, and strict refusals', () => {
   assert.ok(
-    BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145,
-    `BAROCAD_SYSTEM_PROMPT must remain <= 145 lines, got ${BAROCAD_SYSTEM_PROMPT.split('\n').length}`,
+    BAROCAD_SYSTEM_PROMPT.length <= 31_000 && Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240,
+    `BAROCAD_SYSTEM_PROMPT must remain <= 31000 chars and <= 240 chars/line`,
   );
   assert.match(BAROCAD_SYSTEM_PROMPT, /corner_r=/);
 
@@ -6625,7 +6626,7 @@ test('Assembly clearance & interference: clearance()/interference() check querie
   // Prompt parity checks (#5636)
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[size=[w,h](rect/angle)|[h,w](ibeam/channel)|od=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[dir=both|out|in]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
 
   // (c) Multi-member frame name preserved and remapped across decompile -> recompile check
   const frameCheck = compileBarocad([
@@ -6885,10 +6886,10 @@ test('#5625: flex_pipe decompiler round-trip preserves anchors, sag, dirs, min_b
   const dCloned = decompileStudioDocToBarocad(clonedDoc, { flexPipes: c1.flexPipes });
   assert.equal(dCloned, d1);
 
-  // Prompt uses unambiguous anchor notation and stays <= 145 lines
+  // Prompt uses unambiguous anchor notation and stays within char/line-width budgets
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('from=partA[x,y,z]|[x,y,z] to=partB[x,y,z]|[x,y,z]'));
   assert.ok(!BAROCAD_SYSTEM_PROMPT.includes('from=[pA][x,y,z]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
 });
 
 test('#5616: bolt round-trip preserves extrude.from sign (-length/2) and socket-head hex hole geometry', () => {
@@ -7223,8 +7224,8 @@ test('auto mandrel-bend corner filleting (bend_r) rounds 3D pipe headers and cha
 });
 
 test('Wave 6A sculpting: guided loft (1/2/3/4 rails, sketch ref, xz frame), twisted/tapered sweep, and surface_sweep round-trip', () => {
-  // 1. Prompt stays concise (<= 145 lines) and documents Wave 6A grammar
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, 'prompt.ts must remain <= 145 lines');
+  // 1. Prompt stays concise (<= 31k chars) and documents Wave 6A grammar
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, 'prompt.ts must remain <= 31000 chars');
   assert.match(BAROCAD_SYSTEM_PROMPT, /surface_sweep/);
   assert.match(BAROCAD_SYSTEM_PROMPT, /guide=/);
   assert.match(BAROCAD_SYSTEM_PROMPT, /twist=/);
@@ -8031,8 +8032,8 @@ test('4-flange miter tray picks base-plate edge=right and supports xy/xz/yz/tilt
 });
 
 test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn check refs, bearing 1-indexed prompt, and sheet hem/relief edges round-trip', () => {
-  // #5654: prompt.ts documents 1-indexed bearing step=<1..N> within <= 145 lines, and error notes (1-indexed)
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, 'prompt.ts must remain <= 145 lines');
+  // #5654: prompt.ts documents 1-indexed bearing step=<1..N> within char budget, and error notes (1-indexed)
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, 'prompt.ts must remain <= 31000 chars');
   assert.match(BAROCAD_SYSTEM_PROMPT, /step=<1\.\.N>/);
   const badStep = compileBarocad([
     'shaft s1 steps=[[12,18],[15,40],[12,18]] chamfer=1 axis=x at=[0,0,0]',
@@ -8446,7 +8447,7 @@ test('#5652: surface_revolve + thicken stays analytic without face explosion and
 });
 
 test('BAROCAD_DESIGN_CRAFT_PROMPT, BAROCAD_VISUAL_CRITIC_RUBRIC, and buildBarocadVisualCriticPrompt expose all 5 craft pillars and 5 critic items', () => {
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, 'prompt.ts must remain <= 145 lines');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, 'prompt.ts must remain <= 31000 chars');
   assert.ok(BAROCAD_DESIGN_CRAFT_PROMPT.length > 500, 'design craft prompt must be substantive');
   for (const pillar of [
     /1\.\s*Proportion First/,

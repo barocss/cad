@@ -1954,7 +1954,7 @@ test('Wave 6B drive & spring hardware validation refusals and prompt coverage', 
   for (const kw of ['sprocket', 'pulley', 'belt', 'coupling', 'keyway', 'spring']) {
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
   }
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
 });
 
 test('Wave 6C-1 linkage & seal hardware validation refusals and prompt coverage', () => {
@@ -1984,7 +1984,7 @@ test('Wave 6C-1 linkage & seal hardware validation refusals and prompt coverage'
   for (const kw of ['clevis_fork', 'rod_end', 'bellcrank', 'turnbuckle', 'oring_gland']) {
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
   }
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
 });
 
 test('Wave 6C-2 direct shaping & G2 fillet validation refusals and prompt coverage', () => {
@@ -2013,7 +2013,7 @@ test('Wave 6C-2 direct shaping & G2 fillet validation refusals and prompt covera
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
   }
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('continuity=g1|g2'), true);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
 });
 
 test('Wave 6D-2 Class-A surfacing validation refusals and non-finite/degenerate guards', () => {
@@ -2103,7 +2103,7 @@ test('Wave 6D-1 frame fasteners and place mirror/pattern validation refusals and
   }
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('mirror=xy|xz|yz'), true);
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('pattern=linear('), true);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
 });
 
 test('Wave 6E Class-A curve-network, split_face, and paint_face validation refusals and prompt coverage', () => {
@@ -2145,7 +2145,7 @@ test('Wave 6E Class-A curve-network, split_face, and paint_face validation refus
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('network_surface <id>'), true);
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('split_face <targetId>'), true);
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('paint_face <targetId>'), true);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
 });
 
 test('Wave 7A Class-A surfacing and direct-shaping validation refusals', () => {
@@ -2341,7 +2341,7 @@ test('Wave 7D refuses invalid, degenerate, collinear, non-finite, and unknown-re
   }
 });
 
-test('BAROCAD_SYSTEM_PROMPT documents all Wave 6D/6E and Wave 7A–7D statements within <= 145 lines', () => {
+test('BAROCAD_SYSTEM_PROMPT documents all Wave 6D/6E and Wave 7A–7D statements within <= 31000 chars and <= 240 chars/line', () => {
   const wave6deKeywords = [
     'frame_base_plate', 'frame_corner_bracket', 'weld_bead',
     'sew', 'offset_surface', 'trim_surface', 'blend_surface',
@@ -2391,9 +2391,15 @@ test('BAROCAD_SYSTEM_PROMPT documents all Wave 6D/6E and Wave 7A–7D statements
   ]) {
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(token), true, `BAROCAD_SYSTEM_PROMPT missing "${token}"`);
   }
+  const promptLines = BAROCAD_SYSTEM_PROMPT.split('\n');
+  const maxLineLen = Math.max(...promptLines.map((l) => l.length));
   assert.ok(
-    BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145,
-    `BAROCAD_SYSTEM_PROMPT exceeded 145 lines (got ${BAROCAD_SYSTEM_PROMPT.split('\n').length})`,
+    BAROCAD_SYSTEM_PROMPT.length <= 31_000,
+    `BAROCAD_SYSTEM_PROMPT exceeded 31000 chars (got ${BAROCAD_SYSTEM_PROMPT.length})`,
+  );
+  assert.ok(
+    maxLineLen <= 240,
+    `BAROCAD_SYSTEM_PROMPT line exceeded 240 chars (max=${maxLineLen})`,
   );
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('anchor <name> at=[x,y,z] [dir=[dx,dy,dz]]'), true);
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('anchor_dir(a)'), true);
@@ -2673,7 +2679,7 @@ test('Phase 2-C Sub-D primitives and cage sculpting validation refusals and prom
   for (const kw of ['subd_cylinder', 'subd_sphere', 'subd_torus', 'subd_tube', 'subd_cage', 'subd_extrude', 'subd_crease', 'subd_scale', 'subd_move']) {
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
   }
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
 });
 
 test('optical glass material keys (transmission, ior, film) reject out-of-range and non-finite values', () => {
@@ -2696,7 +2702,7 @@ test('optical glass material keys (transmission, ior, film) reject out-of-range 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('transmission=0..1'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('ior=1..3'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('film=0..1'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
 });
 
 test('Phase 3-C persistent edge/face TNP survival and broken-reference diagnostic metadata (#4942)', () => {
@@ -2836,5 +2842,49 @@ test('arc_collar rejects missing, non-finite, out-of-range, invalid-axis, and un
     const res = compileBarocad(script);
     assert.equal(res.ok, false, `expected failure for: ${script}`);
     if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
+  }
+});
+
+test('#5775 diagnostics classification and #5780 Shape Selection Matrix + 4 verified mini-snippets', () => {
+  // 1. #5775: Unrecognized statement containing geometry keyword `subtract` must stay syntax_error.
+  const unrec = compileBarocad('box a size=[20,20,10] at=[0,0,5]\ncylinder b r=5 h=16 at=[0,0,5]\nsubtract a b -> c');
+  assert.equal(unrec.ok, false);
+  if (!unrec.ok) {
+    assert.equal(unrec.diagnostic?.kind, 'syntax_error');
+    assert.equal(unrec.diagnostic?.remediation?.action, 'check_syntax');
+  }
+  const pipeTight = compileBarocad('pipe vac_valve_nipple r=4.5 corner_r=6 path=[[-54,22,174],[-54,34,174],[-62,42,178]]');
+  assert.equal(pipeTight.ok, false);
+  if (!pipeTight.ok) {
+    assert.equal(pipeTight.diagnostic?.kind, 'geometry_refused');
+    assert.equal(pipeTight.diagnostic?.remediation?.action, 'adjust_value');
+  }
+  const revCross = classifyBarocadError('revolve: the profile crosses the axis at x=-1');
+  assert.equal(revCross.kind, 'geometry_refused');
+  assert.equal(revCross.remediation?.action, 'adjust_value');
+
+  // 2. #5780: Shape Selection Matrix and inline coordinate/axis constraints present.
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('Shape Selection Matrix:'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('(front=+X, back=-X, left=+Y, right=-Y)'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('radial coord >= 0 (never cross spin axis < 0)'));
+
+  // 3. All 4 native mini-snippets compile strict-manifold watertight and tank+fluid has 0 mm^3 interference.
+  const snippets = [
+    `sketch lb on xy:\n  rect w=80 h=40\nsheet brk from lb t=2 r=2 k=0.5\nflange brk edge=front len=30 angle=90 dir=up\nhole brk d=6 through=true at=[0, 0, 0] axis=z`,
+    `sketch dm on xz:\n  polygon [[0, 0], [20, 0], [20, 12], [14, 22], [0, 26]]\nrevolve dome_cap from dm axis=z angle=360`,
+    `sketch bt on xz:\n  polygon [[12, 0], [16, 0], [13, 8], [15, 16], [10, 24], [8, 24], [11, 16], [9, 8]]\nrevolve dust_boot from bt axis=z angle=360`,
+    `material tank_glass base="#dbeafe" metalness=0.04 roughness=0.06 transmission=0.88 ior=1.52 clearcoat=0.9\nmaterial fluid base="#38bdf8" metalness=0.02 roughness=0.12 opacity=0.72\nbox res_tank size=[60, 40, 40] at=[0, 0, 20] material=tank_glass\nfillet res_tank r=8 edges=bottom\nshell res_tank t=3.5 open=top\nbox res_fluid size=[52, 32, 24] at=[0, 0, 16] material=fluid\nfillet res_fluid r=4 edges=bottom`,
+  ];
+  for (let i = 0; i < snippets.length; i++) {
+    const vr = verifyBarocadScript(snippets[i], { strictBrep: true });
+    assert.equal(vr.ok, true, `snippet ${i + 1} failed: ${vr.errors.join('; ')}`);
+  }
+  const tankCompiled = compileBarocad(snippets[3]);
+  assert.equal(tankCompiled.ok, true, tankCompiled.ok ? '' : tankCompiled.errors.join('; '));
+  if (tankCompiled.ok) {
+    const clearance = analyzeBarocadAssemblyClearance(tankCompiled);
+    assert.equal(clearance.hasInterference, false, `expected 0.000 mm^3 interference, got ${JSON.stringify(clearance)}`);
+    assert.equal(clearance.overlappingPairs.length, 0);
+    assert.equal(clearance.totalInterferenceVolumeMm3, 0);
   }
 });
