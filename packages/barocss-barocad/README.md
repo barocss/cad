@@ -84,7 +84,7 @@ const recompiled = compileBarocad(updated);
 | Wave 7C (Enclosure, Joinery, Sheet & Frame Ext) | 26 | `cable_grommet`, `connector_body`, `connector_opening`, `panel_cutout`, `keyhole_slot`, `captive_nut_slot`, `tslot`, `dogbone`, `finger_joint`, `tab_and_slot`, `living_hinge`, `crush_rib`, `sheet_jog`, `sheet_dimple`, `sheet_bead`, `sheet_gusset`, `sheet_extruded_hole`, `sheet_knockout`, `sheet_lance_tab`, `sheet_bridge_lance`, `sheet_perforate`, `sheet_lofted_flange`, `sheet_path_flange`, `frame_clamp`, `frame_lug`, `frame_splice` |
 | Wave 7D (Patterns, Planes & Surface Detail) | 13 | `curve_body_pattern`, `linear_feature_pattern`, `circular_feature_pattern`, `fill_feature_pattern`, `curve_feature_pattern`, `offset_plane`, `plane_along_path`, `plane_at_angle`, `three_point_plane`, `tangent_plane` (`sketch ... on <planeId>:`), `face_knurl`, `face_thread`, `surface_emboss` |
 
-All 67 Wave 7A–7D statements plus the Wave 6D/6E surfacing and frame statements are documented in `BAROCAD_SYSTEM_PROMPT` (`<= 145` lines).
+All 67 Wave 7A–7D statements plus the Wave 6D/6E surfacing and frame statements are documented in `BAROCAD_SYSTEM_PROMPT` (`<= 31,000` chars, `<= 240` chars/line).
 
 ### BaroCAD v8 Examples
 
@@ -110,7 +110,7 @@ dome skylight r=25 wall=1.8 at=[25, 0, 40]
 - `updateBarocadParam(source, name, newValue)` — rewrites a single `param` declaration in place.
 - `buildBarocadDownloadFilename(fileName)` — normalizes `.barocad` download filenames.
 - `formatKernelEvalError(rawErr)` — formats kernel `FriendlyError` payloads concisely.
-- `BAROCAD_SYSTEM_PROMPT` — compact (`<= 145` lines) canonical LLM system prompt for BaroCAD v10 generation.
+- `BAROCAD_SYSTEM_PROMPT` — readable (`<= 31,000` chars, `<= 240` chars/line) canonical LLM system prompt for BaroCAD v10 generation.
 
 ## Verification
 

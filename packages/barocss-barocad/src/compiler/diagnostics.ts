@@ -401,6 +401,20 @@ export function classifyBarocadError(
   const msg = String(message ?? '');
   const loc = extractLineAndStatement(msg, context);
 
+  // 0. Explicit unrecognized-statement syntax errors must never be shadowed by rules 1-4 (e.g. `subtract`, `NaN`, `unknown option`).
+  if (/^(?:Line\s+\d+(?:,\s*Col\s+\d+)?:\s*)?Unrecognized statement\b/i.test(msg)) {
+    return {
+      kind: 'syntax_error',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'check_syntax',
+        hint: 'Check statement syntax, keyword spelling, required arguments, quotes, and bracket balance on this line.',
+      },
+    };
+  }
+
   // 1. Unknown parameter / option key (e.g. typo `materal=steel`, `raduis=5`).
   const unkParamMatch = msg.match(
     /\bUnknown\s+(?:option|key|parameter|argument|attribute)\s+"([^"]+)"/i,
@@ -528,7 +542,31 @@ export function classifyBarocadError(
     };
   }
 
-  // 4. Geometry refusal (fillet, chamfer, shell, offset, vent, louver, loft, sweep, boolean, manifold, slot width, wall thickness).
+  // 4. Geometry refusal (fillet, chamfer, shell, offset, vent, louver, loft, sweep, bend radius, revolve axis, boolean, manifold, slot width, wall thickness).
+  if (/\b(bends too tightly|path bend radius|minimum bend radius)\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Reduce the profile radius or increase corner_r/bend_r (or lengthen adjacent path segments).',
+      },
+    };
+  }
+  if (/\brevolve:\s*the profile crosses the axis\b|\bcrosses the spin axis\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Keep all profile radial coordinates >= 0 so the sketch does not cross the revolve axis.',
+      },
+    };
+  }
   if (
     /\b(fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
   ) {
