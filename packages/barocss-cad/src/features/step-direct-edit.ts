@@ -17,7 +17,6 @@ import {
   recognizeDirectFeatures,
   resizeCylindricalFeature,
   type DirectFeatureKind,
-  type RecognizedDirectFeature,
 } from './direct-modeling.js';
 import type { XY } from './extruded-profile-solid.js';
 import { revolveProfile } from './revolve.js';
@@ -675,7 +674,10 @@ export function removeStepDirectFeature(
       check: chk,
     };
   } catch (err) {
-    if (err instanceof Error && 'details' in err && (err as { details?: { diagnostic?: unknown } }).details?.diagnostic) {
+    const diag = err instanceof Error && 'details' in err
+      ? (err as { details?: { diagnostic?: { diagnosticCode?: string } } }).details?.diagnostic
+      : undefined;
+    if (diag?.diagnosticCode?.startsWith('DIRECT_EDIT_')) {
       throw err;
     }
     const msg = err instanceof Error ? err.message : String(err);

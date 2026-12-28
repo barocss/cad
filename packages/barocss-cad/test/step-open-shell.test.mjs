@@ -239,7 +239,7 @@ test('exportStepAssembly / importStepAssembly preserves placed open SubD sheet b
   assert.ok(brepBounds(flat).max[0] >= 170, 'placed sheet retains x=100mm offset');
 });
 
-test('CadPartFeature subd exposes steps?: 1 | 2 with higher patch count, lower G1 cap deviation, and invalid value rejection', () => {
+test('CadPartFeature subd exposes steps?: 1 | 2 | 3 with higher patch count, lower G1 cap deviation, and invalid value rejection', () => {
   const cage = openBoxCage();
   const basePart = {
     format: 'barocss-cad-part',
@@ -253,14 +253,22 @@ test('CadPartFeature subd exposes steps?: 1 | 2 with higher patch count, lower G
     ...basePart,
     features: [{ id: 'fender', kind: 'subd', cage, steps: 2 }],
   });
+  const r3 = evaluateCadPart({
+    ...basePart,
+    features: [{ id: 'fender', kind: 'subd', cage, steps: 3 }],
+  });
 
   const out1 = r1.outputs[0];
   const out2 = r2.outputs[0];
+  const out3 = r3.outputs[0];
   assert.equal(out1.subd.steps, 1);
   assert.equal(out2.subd.steps, 2);
+  assert.equal(out3.subd.steps, 3);
   assert.ok(out2.brep.faces.length > out1.brep.faces.length, `steps=2 faces (${out2.brep.faces.length}) > steps=1 (${out1.brep.faces.length})`);
+  assert.ok(out3.brep.faces.length > out2.brep.faces.length, `steps=3 faces (${out3.brep.faces.length}) > steps=2 (${out2.brep.faces.length})`);
   assert.ok(out2.subd.maxDeviation < out1.subd.maxDeviation / 3, `steps=2 maxDeviation (${out2.subd.maxDeviation}) < steps=1 (${out1.subd.maxDeviation}) / 3`);
   assert.equal(checkBrep(out2.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(out3.brep, { strict: true }).valid, true);
 
   const step2 = exportStep(out2.brep, { name: 'subd_steps2', timestamp: '2026-12-01T00:00:00' });
   const rt2 = importStep(step2, { id: 'subd_steps2_rt' });
@@ -271,8 +279,8 @@ test('CadPartFeature subd exposes steps?: 1 | 2 with higher patch count, lower G
   assert.throws(
     () => evaluateCadPart({
       ...basePart,
-      features: [{ id: 'fender', kind: 'subd', cage, steps: 3 }],
+      features: [{ id: 'fender', kind: 'subd', cage, steps: 4 }],
     }),
-    err => err?.code === 'INPUT' && /steps must be 1 or 2/.test(err.message),
+    err => err?.code === 'INPUT' && /steps must be 1, 2, or 3/.test(err.message),
   );
 });
