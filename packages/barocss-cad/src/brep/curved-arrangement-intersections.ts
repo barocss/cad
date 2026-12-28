@@ -492,12 +492,16 @@ export function joinLooseEnds(points: readonly XY[], edges: Edge[], eps: number,
  * agrees with it in angle and curvature both. Where the chords also agree (a copy), by angle + κδ/2.
  */
 export function tangentOrder(a: CurveSegment2, b: CurveSegment2, relA: number, relB: number, from: number, d: number, ka: number, kb: number, delta: number): number {
-  const L = 0.25 * Math.min(segLength(a), segLength(b)), p0 = segAt(a, 0), pa = pointAlong(a, L), pb = pointAlong(b, L);
+  const minL = Math.min(segLength(a), segLength(b)), p0 = segAt(a, 0);
   const ang = (q: XY) => ((Math.atan2(q[1] - p0[1], q[0] - p0[0]) - from) % TWO_PI + TWO_PI) % TWO_PI;
   // (The chords' angles read about the same origin as the tangents: near ±π a chord off by rounding would wrap.)
   const fix = (x: number, ref: number) => x - ref > Math.PI ? x - TWO_PI : ref - x > Math.PI ? x + TWO_PI : x;
-  const c = fix(ang(pa), relA) - fix(ang(pb), relB);
-  if (Math.abs(c) > 1e-12) return c;
+  // Probe further along the shared span when a curve stays clamped/coincident past 0.25·minL before departing.
+  for (const frac of [0.25, 0.5, 0.75, 0.99]) {
+    const L = frac * minL, pa = pointAlong(a, L), pb = pointAlong(b, L);
+    const c = fix(ang(pa), relA) - fix(ang(pb), relB);
+    if (Math.abs(c) > 1e-12) return c;
+  }
   const k = d + (ka - kb) * delta / 2;
   return Math.abs(k) > 1e-15 ? k : ka - kb;
 }

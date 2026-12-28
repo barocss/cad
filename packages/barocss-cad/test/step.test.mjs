@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, exportStep, importStep, checkBrep, brepMassProperties, BrepError, massPropertiesOf } from '../dist/index.js';
+import { evaluateCadPart, exportStep, importStep, checkBrep, brepMassProperties, BrepError, massPropertiesOf, booleanAnalytic, transformBrep } from '../dist/index.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
 const rect = (id, x0, y0, x1, y1) => ({ id, kind: 'sketch', profile: 'rectangle', min: [x0, y0], max: [x1, y1] });
@@ -122,4 +122,92 @@ test('curved bodies read back from STEP keep their exact volume (quadrature over
     assert.equal(back.method, 'quadrature', name);
     assert.ok(Math.abs(back.volume - exact) <= 1e-9 * exact, `${name}: ${back.volume} vs ${exact}`);
   }
+});
+
+test('Phase 4 STEP stress corpus: export -> import -> hole/fillet/chamfer/boolean -> re-export stays strict-valid in local and SE(3) frames', () => {
+  const pref = n => n.split('|').map(s => `imp.${s}`).join('|');
+  const rotSE3 = b => transformBrep(b, {
+    matrix: [0.8, -0.6, 0, 0.48, 0.64, -0.6, 0.36, 0.48, 0.8],
+    offset: [150, -75, 42],
+  });
+  const cylTool = (cx, cy, z0, h) => evaluateCadPart(D([
+    { id: 'ts', kind: 'sketch', profile: 'circle', center: [cx, cy], radius: 3, plane: { origin: [0, 0, z0], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 't', kind: 'extrude', sketch: 'ts', height: h },
+  ])).outputs[0].brep;
+
+  // 1. Hollow chamfered cone: round-trip + rim chamfer after STEP import.
+  const hcone = evaluateCadPart(D([
+    { id: 'cs', kind: 'sketch', profile: 'polygon', points: [[6, 0], [20, 0], [20, 4], [12, 28], [6, 28]], plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] } },
+    { id: 'c', kind: 'revolve', sketch: 'cs', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+  ])).outputs[0].brep;
+  const coneStep = exportStep(hcone, { name: 'hcone' });
+  const coneImp = importStep(coneStep, { id: 'imp' });
+  assert.equal(checkBrep(coneImp, { strict: true }).valid, true);
+  assert.ok(Math.abs(volume(coneImp) - volume(hcone)) / volume(hcone) < 1e-12);
+  const rimEdges = coneImp.edges.filter(e => e.curve.controlPoints.length > 2 && e.curve.controlPoints.every(p => Math.abs(p[2]) < 0.01 && Math.hypot(p[0], p[1]) > 19.9)).map(e => pref(e.name));
+  assert.equal(rimEdges.length, 2);
+  const coneCham = evaluateCadPart(D([
+    { id: 'imp', kind: 'import', step: coneStep },
+    { id: 'ch', kind: 'chamfer', target: 'imp', edges: rimEdges, distance: 1 },
+  ])).outputs[0].brep;
+  assert.equal(checkBrep(coneCham, { strict: true }).valid, true);
+  const expectedConeDrop = Math.PI * (20 - 1 / 3);
+  assert.ok(Math.abs((volume(coneImp) - volume(coneCham)) - expectedConeDrop) < 1e-3);
+
+  // 2. Acute-notch filleted plate (non-convex): STEP import + hole + SE(3) boolean + re-export.
+  const notchPts = [[0, 0], [80, 0], [80, 50], [50, 50], [40, 22], [30, 50], [0, 50]];
+  const rawPlate = evaluateCadPart(D([
+    { id: 'ps', kind: 'sketch', profile: 'polygon', points: notchPts },
+    { id: 'p', kind: 'extrude', sketch: 'ps', height: 12 },
+  ])).outputs[0].brep;
+  const notchEdge = rawPlate.edges.find(e => e.curve.controlPoints.length === 2 && Math.abs(e.curve.controlPoints[0][0] - 40) < 0.1 && Math.abs(e.curve.controlPoints[0][1] - 22) < 0.1 && Math.abs(e.curve.controlPoints[1][0] - 40) < 0.1);
+  const plate = evaluateCadPart(D([
+    { id: 'ps', kind: 'sketch', profile: 'polygon', points: notchPts },
+    { id: 'p', kind: 'extrude', sketch: 'ps', height: 12 },
+    { id: 'f', kind: 'fillet', target: 'p', edges: [notchEdge.name], radius: 3 },
+  ])).outputs[0].brep;
+  const plateStep = exportStep(plate, { name: 'plate' });
+  const plateImp = importStep(plateStep, { id: 'imp' });
+  assert.equal(checkBrep(plateImp, { strict: true }).valid, true);
+  const topFace = plateImp.faces.find(f => f.analytic?.kind === 'plane' && f.analytic.normal[2] > 0.99 && f.analytic.origin[2] > 11);
+  const plateHole = evaluateCadPart(D([
+    { id: 'imp', kind: 'import', step: plateStep },
+    { id: 'h1', kind: 'hole', target: 'imp', face: `imp.${topFace.name}`, center: [65, 15], radius: 3, depth: 12 },
+  ])).outputs[0].brep;
+  assert.equal(checkBrep(plateHole, { strict: true }).valid, true);
+  assert.ok(Math.abs((volume(plateImp) - volume(plateHole)) - Math.PI * 9 * 12) < 1e-6);
+  const plateSE3Imp = importStep(exportStep(rotSE3(plate), { name: 'plate_se3' }), { id: 'p_se3' });
+  assert.equal(checkBrep(plateSE3Imp, { strict: true }).valid, true);
+  const plateSE3Cut = booleanAnalytic(plateSE3Imp, rotSE3(cylTool(15, 15, -5, 30)), 'difference', { id: 'p_cut' });
+  const plateSE3Re = importStep(exportStep(plateSE3Cut, { name: 'p_cut' }), { id: 'p_re' });
+  assert.equal(checkBrep(plateSE3Re, { strict: true }).valid, true);
+  assert.ok(Math.abs(volume(plateSE3Re) - volume(plateSE3Cut)) / volume(plateSE3Cut) < 1e-12);
+
+  // 3. Through-hole stepped boss with counterbore: STEP import + fillet + re-export + SE(3) boolean.
+  const boss = evaluateCadPart(D([
+    rect('bs', -30, -20, 30, 20),
+    { id: 'base', kind: 'extrude', sketch: 'bs', height: 10 },
+    { id: 'bcs', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 14, plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+    { id: 'boss', kind: 'extrude', sketch: 'bcs', height: 15 },
+    { id: 'u', kind: 'union', target: 'base', tool: 'boss' },
+    { id: 'h', kind: 'hole', target: 'u', face: 'boss.top', center: [0, 0], radius: 5, depth: 25, counterbore: { diameter: 18, depth: 5 } },
+  ])).outputs[0].brep;
+  const bossStep = exportStep(boss, { name: 'boss' });
+  const bossImp = importStep(bossStep, { id: 'imp' });
+  assert.equal(checkBrep(bossImp, { strict: true }).valid, true);
+  const bossEdge = bossImp.edges.find(e => e.curve.controlPoints.length === 2 && Math.abs(e.curve.controlPoints[0][2] - 10) < 0.01 && Math.abs(e.curve.controlPoints[1][2] - 10) < 0.01 && Math.abs(e.curve.controlPoints[0][0] - 30) < 0.01 && Math.abs(e.curve.controlPoints[1][0] - 30) < 0.01);
+  const bossFillet = evaluateCadPart(D([
+    { id: 'imp', kind: 'import', step: bossStep },
+    { id: 'fl', kind: 'fillet', target: 'imp', edges: [pref(bossEdge.name)], radius: 2 },
+  ])).outputs[0].brep;
+  assert.equal(checkBrep(bossFillet, { strict: true }).valid, true);
+  assert.ok(Math.abs((volume(bossImp) - volume(bossFillet)) - (1 - Math.PI / 4) * 4 * 40) < 1e-3);
+  const bossFilletRe = importStep(exportStep(bossFillet, { name: 'bf' }), { id: 'bf_rt' });
+  assert.equal(checkBrep(bossFilletRe, { strict: true }).valid, true);
+  assert.ok(Math.abs(volume(bossFilletRe) - volume(bossFillet)) / volume(bossFillet) < 1e-12);
+  const bossSE3Imp = importStep(exportStep(rotSE3(boss), { name: 'boss_se3' }), { id: 'b_se3' });
+  const bossSE3Cut = booleanAnalytic(bossSE3Imp, rotSE3(cylTool(20, 0, -5, 25)), 'difference', { id: 'b_cut' });
+  const bossSE3Re = importStep(exportStep(bossSE3Cut, { name: 'b_cut' }), { id: 'b_re' });
+  assert.equal(checkBrep(bossSE3Re, { strict: true }).valid, true);
+  assert.ok(Math.abs(volume(bossSE3Re) - volume(bossSE3Cut)) / volume(bossSE3Cut) < 1e-12);
 });

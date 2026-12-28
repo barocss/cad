@@ -282,4 +282,46 @@ describe('Phase 3-A (#4942): tiny-tilt coaxial cylinders and crossing equal cone
       assert.ok(brepMassProperties(rR1, 1, { quadratureSegments: 16 }).volume > 0);
     }
   });
+
+  it('passes almost-antiparallel equal cones across 179.5..180 deg and SE(3) with exact inclusion-exclusion volume', () => {
+    const a = evalPartSingleBrep([makeCone('a', 15, 5, 30, -15)]);
+    const vCone = (Math.PI * 30 / 3) * (225 + 75 + 25);
+    for (const ang of [179.5, 179.9, 179.95, 179.98, 179.99, 179.995, 179.999, 180]) {
+      const b = evalPartSingleBrep([makeCone('b', 15, 5, 30, -15), { id: 'rb', kind: 'rotate', target: 'b', axis: 'x', angle: ang, pivot: [0, 0, 0] }]);
+      const u = booleanAnalytic(a, b, 'union', { id: 'r' });
+      const d = booleanAnalytic(a, b, 'difference', { id: 'r' });
+      const n = booleanAnalytic(a, b, 'intersection', { id: 'r' });
+      for (const [op, r] of [['union', u], ['difference', d], ['intersection', n]]) {
+        const strict = checkBrep(r, { strict: true });
+        assert.equal(strict.valid, true, `cone ${ang} ${op}: ${strict.issues.join('; ')}`);
+      }
+      const qOpts = { quadratureSegments: ang >= 179.995 && ang < 180 ? 64 : 16 };
+      const mU = brepMassProperties(u, 1, qOpts);
+      const mI = brepMassProperties(n, 1, qOpts);
+      const mD = brepMassProperties(d, 1, qOpts);
+      assert.equal(mU.method, 'quadrature', `cone ${ang} union method`);
+      assert.equal(mI.method, 'quadrature', `cone ${ang} intersection method`);
+      assert.equal(mD.method, 'quadrature', `cone ${ang} difference method`);
+      assert.ok(Math.abs(mU.volume + mI.volume - 2 * vCone) < 1e-3, `cone ${ang} U+I=${mU.volume + mI.volume} vs ${2 * vCone}`);
+      assert.ok(Math.abs(mU.volume - mI.volume - 2 * mD.volume) < 1e-3, `cone ${ang} U-I=${mU.volume - mI.volume} vs ${2 * mD.volume}`);
+      for (const f of u.faces) {
+        if (f.name?.startsWith('a.side0')) assert.ok(dot3(signedPlaneNormal(f), [0, 0, -1]) >= 1 - 1e-6);
+        if (f.name?.startsWith('a.side2')) assert.ok(dot3(signedPlaneNormal(f), [0, 0, 1]) >= 1 - 1e-6);
+      }
+    }
+    const aSE3 = se3(a);
+    const b17995SE3 = se3(evalPartSingleBrep([makeCone('b', 15, 5, 30, -15), { id: 'rb', kind: 'rotate', target: 'b', axis: 'x', angle: 179.95, pivot: [0, 0, 0] }]));
+    const uSE3 = booleanAnalytic(aSE3, b17995SE3, 'union', { id: 'r' });
+    const dSE3 = booleanAnalytic(aSE3, b17995SE3, 'difference', { id: 'r' });
+    const iSE3 = booleanAnalytic(aSE3, b17995SE3, 'intersection', { id: 'r' });
+    for (const [op, r] of [['union', uSE3], ['difference', dSE3], ['intersection', iSE3]]) {
+      assert.equal(checkBrep(r, { strict: true }).valid, true, `cone SE3 179.95 ${op}`);
+    }
+    const qOpts = { quadratureSegments: 16 };
+    const vU = brepMassProperties(uSE3, 1, qOpts).volume;
+    const vI = brepMassProperties(iSE3, 1, qOpts).volume;
+    const vD = brepMassProperties(dSE3, 1, qOpts).volume;
+    assert.ok(Math.abs(vU + vI - 2 * vCone) < 1e-2, `cone SE3 179.95 U+I=${vU + vI} vs ${2 * vCone}`);
+    assert.ok(Math.abs(vU - vI - 2 * vD) < 1e-2, `cone SE3 179.95 U-I=${vU - vI} vs ${2 * vD}`);
+  });
 });

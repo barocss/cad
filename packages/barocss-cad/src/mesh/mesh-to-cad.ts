@@ -1652,17 +1652,33 @@ function buildComponentBrep(
         }
         const desc = descriptorOf(m);
 
+        const revOutwardMid = (pm: number): Point => {
+          const rad = addScaled(scale(U, Math.cos(pm)), V, Math.sin(pm));
+          return m.kind === 'cone'
+            ? scale(subScaled(scale(rad, Math.cos(m.halfAngle)), axis, Math.sin(m.halfAngle)), m.outward)
+            : scale(rad, m.outward);
+        };
+        const revHalfSurf = (fid: string, phi0: number, phi1: number, h0: number) => m.kind === 'cylinder'
+          ? buildCylinderSurface(fid, m, U, V, phi0, phi1, h0, hMax)
+          : m.kind === 'cone'
+            ? buildConeSurface(fid, m, U, V, phi0, phi1, h0, hMax)
+            : buildSphereSurface(fid, m, U, V, axis, phi0, phi1, -Math.PI / 2, Math.PI / 2);
+        const sphereMeridian = (sm: Extract<typeof m, { kind: 'sphere' }>, id: string, p0: Point, p1: Point): Curve => {
+          const tOf = (pt: Point) => Math.atan2(dotSub(pt, sm.center, axis), dist(sub(pt, sm.center), scale(axis, dotSub(pt, sm.center, axis))));
+          const lat0 = tOf(p0), lat1 = tOf(p1);
+          const planeU = dir3(p0, addScaled(sm.center, axis, dotSub(p0, sm.center, axis)));
+          return circularArcCurve3(id, sm.center, planeU, axis, sm.radius, lat0, lat1 - lat0);
+        };
+        const pushRevFace = (fid: string, k: number, surf: Surface, outwardMid: Point, uses: { edge: string; sense: 'forward' | 'reversed' }[], extraLoops: GraphLoopRef[] = []) => {
+          const name = `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`;
+          faces.push({ id: fid, name, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [brepOuterLoop(uses), ...extraLoops] });
+          faceReports.push({ faceId: fid, name, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+        };
+
         if (loopInfo.length === 2 && loopInfo[0].splitVerts && loopInfo[1].splitVerts) {
           // Two closed loops (cylinder, cone frustum, or sphere zone): connect splitVerts[0..1] along phi=0 and phi=pi
           const bot = loopInfo[0], top = loopInfo[1];
-          const seamCurve = (id: string, p0: Point, p1: Point): Curve => {
-            if (m.kind !== 'sphere') return lineCurve(id, p0, p1);
-            // Meridian arc on sphere between bottom lat and top lat
-            const tOf = (pt: Point) => Math.atan2(dotSub(pt, m.center, axis), dist(sub(pt, m.center), scale(axis, dotSub(pt, m.center, axis))));
-            const lat0 = tOf(p0), lat1 = tOf(p1);
-            const planeU = dir3(p0, addScaled(m.center, axis, dotSub(p0, m.center, axis)));
-            return circularArcCurve3(id, m.center, planeU, axis, m.radius, lat0, lat1 - lat0);
-          };
+          const seamCurve = (id: string, p0: Point, p1: Point): Curve => m.kind !== 'sphere' ? lineCurve(id, p0, p1) : sphereMeridian(m, id, p0, p1);
           const seam0 = addEdge(bot.splitVerts![0].id, top.splitVerts![0].id, seamCurve(`${idPrefix}_e${edges.length}`, bot.splitVerts![0].point, top.splitVerts![0].point), scaleEdgeTol);
           const seam1 = addEdge(bot.splitVerts![1].id, top.splitVerts![1].id, seamCurve(`${idPrefix}_e${edges.length}`, bot.splitVerts![1].point, top.splitVerts![1].point), scaleEdgeTol);
 
@@ -1691,30 +1707,18 @@ function buildComponentBrep(
 
           for (const [k, [phi0, phi1]] of [[0, [0, Math.PI]], [1, [Math.PI, TAU]]] as const) {
             const fid = `${idPrefix}_f${faces.length}`;
-            const surf = m.kind === 'cylinder'
-              ? buildCylinderSurface(fid, m, U, V, phi0, phi1, hMin, hMax)
-              : m.kind === 'cone'
-                ? buildConeSurface(fid, m, U, V, phi0, phi1, hMin, hMax)
-                : buildSphereSurface(fid, m, U, V, axis, phi0, phi1, -Math.PI / 2, Math.PI / 2);
-            const pm = (phi0 + phi1) / 2;
-            const rad = addScaled(scale(U, Math.cos(pm)), V, Math.sin(pm));
-            const outwardMid = m.kind === 'cone'
-              ? scale(subScaled(scale(rad, Math.cos(m.halfAngle)), axis, Math.sin(m.halfAngle)), m.outward)
-              : scale(rad, m.outward);
-            const rawUses = makeChain(k);
-            // Fix winding if edge order didn't match endpoints cleanly: stitch directly by vertex matching
-            const uses = orientUses(rawUses, outwardMid);
+            const surf = revHalfSurf(fid, phi0, phi1, hMin);
+            const outwardMid = revOutwardMid((phi0 + phi1) / 2);
+            const uses = orientUses(makeChain(k), outwardMid);
             const innerHoleLoops: GraphLoopRef[] = [];
             for (const hCh of sideHoleChains) {
               const q0 = sub(rawPos(hCh.vIndices[0]), refOrigin);
               const hPhi = normalizeAngle(Math.atan2(dot(q0, V), dot(q0, U)));
-              const halfOfHole = hPhi < Math.PI ? 0 : 1;
-              if (halfOfHole === k) {
+              if ((hPhi < Math.PI ? 0 : 1) === k) {
                 innerHoleLoops.push(brepInnerLoop(orientUses(chainUsesForRegion(hCh), neg(outwardMid))));
               }
             }
-            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [brepOuterLoop(uses), ...innerHoleLoops] });
-            faceReports.push({ faceId: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+            pushRevFace(fid, k, surf, outwardMid, uses, innerHoleLoops);
           }
           continue;
         }
@@ -1726,46 +1730,27 @@ function buildComponentBrep(
             ? m.apex
             : (() => {
               // Sphere dome pole on opposite axial side of rim from sphere center
-              const meanH = dotSub(verts[0], m.center, axis);
               let sign = 0;
               for (const p of verts) sign += dotSub(p, m.center, axis);
-              return addScaled(m.center, axis, (sign >= meanH * 0 ? 1 : -1) * (sign >= 0 ? m.radius : -m.radius));
+              return addScaled(m.center, axis, sign >= 0 ? m.radius : -m.radius);
             })();
           const vPole = newFreeVertex(polePt);
-          const seamCurve = (id: string, p0: Point): Curve => {
-            if (m.kind === 'cone') return lineCurve(id, p0, polePt);
-            const tOf = (pt: Point) => Math.atan2(dotSub(pt, m.center, axis), dist(sub(pt, m.center), scale(axis, dotSub(pt, m.center, axis))));
-            const lat0 = tOf(p0), lat1 = tOf(polePt);
-            const planeU = dir3(p0, addScaled(m.center, axis, dotSub(p0, m.center, axis)));
-            return circularArcCurve3(id, m.center, planeU, axis, m.radius, lat0, lat1 - lat0);
-          };
+          const seamCurve = (id: string, p0: Point): Curve => m.kind === 'cone' ? lineCurve(id, p0, polePt) : sphereMeridian(m, id, p0, polePt);
           const rimSplit = rim.splitVerts!;
           const seam0 = addEdge(rimSplit[0].id, vPole.id, seamCurve(`${idPrefix}_e${edges.length}`, rimSplit[0].point), scaleEdgeTol);
           const seam1 = addEdge(rimSplit[1].id, vPole.id, seamCurve(`${idPrefix}_e${edges.length}`, rimSplit[1].point), scaleEdgeTol);
 
           for (const [k, [phi0, phi1]] of [[0, [0, Math.PI]], [1, [Math.PI, TAU]]] as const) {
             const fid = `${idPrefix}_f${faces.length}`;
-            const surf = m.kind === 'cone'
-              ? buildConeSurface(fid, m, U, V, phi0, phi1, 0, hMax)
-              : buildSphereSurface(fid, m, U, V, axis, phi0, phi1, -Math.PI / 2, Math.PI / 2);
-            const pm = (phi0 + phi1) / 2;
-            const rad = addScaled(scale(U, Math.cos(pm)), V, Math.sin(pm));
-            const outwardMid = m.kind === 'cone'
-              ? scale(subScaled(scale(rad, Math.cos(m.halfAngle)), axis, Math.sin(m.halfAngle)), m.outward)
-              : scale(rad, m.outward);
+            const surf = revHalfSurf(fid, phi0, phi1, 0);
+            const outwardMid = revOutwardMid((phi0 + phi1) / 2);
             const arcU = k === 0 ? rim.uFirstHalf : rim.uSecondHalf;
             const eA = edgeById.get(arcU.edge)!;
             const aStart = isForward(arcU) ? eA.v0 : eA.v1;
             const firstSeam = aStart === rimSplit[0].id ? seam0 : seam1;
             const secondSeam = aStart === rimSplit[0].id ? seam1 : seam0;
-            const rawUses: { edge: string; sense: 'forward' | 'reversed' }[] = [
-              arcU,
-              brepUse(secondSeam.id, 'forward'),
-              brepUse(firstSeam.id, 'reversed'),
-            ];
-            const uses = orientUses(rawUses, outwardMid);
-            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [brepOuterLoop(uses)] });
-            faceReports.push({ faceId: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+            const uses = orientUses([arcU, brepUse(secondSeam.id, 'forward'), brepUse(firstSeam.id, 'reversed')], outwardMid);
+            pushRevFace(fid, k, surf, outwardMid, uses);
           }
           continue;
         }

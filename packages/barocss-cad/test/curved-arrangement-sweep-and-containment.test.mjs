@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { booleanCurveRegions, curveFaceRegions, curveRegionArea } from '../dist/index.js';
+import { tangentOrder } from '../dist/brep/curved-arrangement-intersections.js';
 
 function rectRing(x0, y0, x1, y1, ccw = true) {
   const pts = ccw
@@ -85,4 +86,18 @@ test('curved-arrangement: parametric curve pockets preserve exact area with lazy
   assert.equal(regions[0].holes.length, 16);
   const expected = Math.PI * 100 * 100 - 16 * Math.PI * rx * ry;
   assert.ok(Math.abs(curveRegionArea(regions[0]) - expected) < 1e-4);
+});
+
+test('tangentOrder resolves curves that stay clamped past 0.25*minL before departing', () => {
+  const flatLine = { kind: 'line', a: [0, 0], b: [10, 0] };
+  const dipDown = { kind: 'curve', t0: 0, t1: 1, f: t => [t, t <= 0.5 ? 0 : -1e-4 * (t - 0.5)] };
+  const bendUp = { kind: 'curve', t0: 0, t1: 1, f: t => [t, t <= 0.5 ? 0 : 1e-4 * (t - 0.5)] };
+  // All three leave (0, 0) along +X (angle 0) with identical curvature on [0, 0.5];
+  // probing past 0.25*minL must rank dipDown < flatLine < bendUp deterministically.
+  assert.ok(tangentOrder(dipDown, flatLine, 0, 0, 0, 0, 0, 0, 1e-4) < 0);
+  assert.ok(tangentOrder(flatLine, dipDown, 0, 0, 0, 0, 0, 0, 1e-4) > 0);
+  assert.ok(tangentOrder(flatLine, bendUp, 0, 0, 0, 0, 0, 0, 1e-4) < 0);
+  assert.ok(tangentOrder(bendUp, dipDown, 0, 0, 0, 0, 0, 0, 1e-4) > 0);
+  // Identical curves fall back cleanly to curvature difference without NaN.
+  assert.equal(tangentOrder(flatLine, flatLine, 0, 0, 0, 0, 1, 2, 1e-4), -5e-5);
 });

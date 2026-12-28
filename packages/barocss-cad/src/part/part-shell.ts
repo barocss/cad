@@ -43,6 +43,10 @@ import { finishEdges } from './part-finish.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import { indexById, appendToMapArray, addToMapSet } from '../core/kernel-ssot-utils.js';
 
+const erodeOrCapability = <T>(fn: () => T, fail: Tools['fail']): T => {
+  try { return fn(); }
+  catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
+};
 const IDENTITY_MATRIX_3X3 = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1] as const);
 const MAX_SHELL_OPEN_FACES = 512;
 const SKIP_OPEN_SHEET_FALLBACK_RE = /\[(?:OFFSET_FOLDS|WALL_TOO_THIN|WALL_NEAR_RADIUS|APPROX_TOLERANCE_NOT_MET|SHELL_FACE_KIND)\]/;
@@ -1604,9 +1608,7 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
     ? booleanCurveRegions([orient(ring)], holeRings.map(orient), 'difference', tol)
     : [{ outer: orient(ring), holes: [] }];
 
-  let inner: CurveRegion2[] = [];
-  try { inner = erodeSection(baseRegions, t, tag => !!tag && openSideTags.has(tag), () => 'wall', tol, false); }
-  catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
+  let inner = erodeOrCapability(() => erodeSection(baseRegions, t, tag => !!tag && openSideTags.has(tag), () => 'wall', tol, false), fail);
 
   // Clip eroded hollow strictly to the profile half-plane (rho >= tol) so opened inner-radius walls never cross the axis.
   if (!inner.length || area(inner) <= tol * tol) failNoHollow(fail, t);
@@ -1816,9 +1818,7 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
   const sectionRegions: CurveRegion2[] = holeRings.length
     ? booleanCurveRegions([ring], holeRings, 'difference', tol)
     : [{ outer: ring, holes: [] }];
-  let inner: CurveRegion2[] = [];
-  try { inner = erodeSection(sectionRegions, t, () => false, () => 'wall', tol); }
-  catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
+  const inner = erodeOrCapability(() => erodeSection(sectionRegions, t, () => false, () => 'wall', tol), fail);
   const area = (rs: readonly CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
   if (!inner.length || area(inner) <= tol * tol) failNoHollow(fail, t, 'inside this section');
   // Its ends: a closed end on a straight run starts the hollow a wall into it.
@@ -1878,9 +1878,7 @@ function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, 
     if (!inWindow.length) continue;
     let section: CurveRegion2[] = inWindow[0].regions as CurveRegion2[];
     for (const s of inWindow.slice(1)) section = booleanCurveRegions(section.flatMap(r => [r.outer, ...r.holes]), s.regions.flatMap(r => [r.outer, ...r.holes]), 'intersection', tol);
-    let inner: CurveRegion2[] = [];
-    try { inner = section.length ? erodeSection(section, t, tag => !!tag && openSides.has(tag), tag => `${at}.in.${tag ?? 'wall'}`, tol) : []; }
-    catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
+    let inner = erodeOrCapability(() => section.length ? erodeSection(section, t, tag => !!tag && openSides.has(tag), tag => `${at}.in.${tag ?? 'wall'}`, tol) : [], fail);
     if (inner.length && openSides.size) {
       const insideSection = booleanCurveRegions(ringsOfRegions(inner), ringsOfRegions(section), 'intersection', tol);
       if (!insideSection.length || insideSection.reduce((a, r) => a + regionMoments(r)[0], 0) <= tol * tol) inner = [];

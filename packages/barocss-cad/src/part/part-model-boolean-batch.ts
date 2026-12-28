@@ -595,6 +595,10 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       const target = solids(f.target, 'target'), face = f.face;
       if (target.length !== 1) return fail('REFERENCE', 'Replace face needs one closed solid.');
       if (typeof face !== 'string' || !face.trim() || /[+\0]/.test(face)) return fail('INPUT', 'Replace face needs one exact native face name.');
+      const checkSingleFace = (brep: Brep) => {
+        if (brep.faces.filter(candidate => candidate.name === face).length !== 1)
+          return fail('REFERENCE', 'Replace face: the selected native face is missing or ambiguous.');
+      };
       if (f.sheet !== undefined) {
         if (typeof f.sheet !== 'string' || !f.sheet.trim()) return fail('INPUT', 'Replace face sheet must name an open surface sheet feature.');
         const sheetRef = ref(f.sheet, 'target sheet');
@@ -603,18 +607,12 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         if (sheetParts.length !== 1 || !sheetParts[0]) return fail('REFERENCE', 'Replace face sheet target must resolve to one open surface sheet.');
         return () => {
           const brep = namedFaceTargetBrep(t, f.target, target[0]);
-          if (brep.faces.filter(candidate => candidate.name === face).length !== 1)
-            return fail('REFERENCE', 'Replace face: the selected native face is missing or ambiguous.');
+          checkSingleFace(brep);
           const sheetBrep = brepOf(sheetParts[0], `${at}_sheet`);
           if (sheetBrep.bodies.length !== 1 || sheetBrep.bodies[0].kind !== 'sheet')
             return fail('REFERENCE', 'Replace face sheet target must be an open surface sheet (kind: "sheet").');
-          try {
-            const replaced = replaceFaceWithSheet(brep, face, sheetBrep, { id: at });
-            return one({ kind: 'brep', brep: replaced });
-          } catch (cause) {
-            if (cause instanceof BrepError) return fail(cause.code === 'INPUT' ? 'INPUT' : 'GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause));
-            throw cause;
-          }
+          try { return one({ kind: 'brep', brep: replaceFaceWithSheet(brep, face, sheetBrep, { id: at }) }); }
+          catch (cause) { rethrowBrepAsPartFail(cause, fail); }
         };
       }
       const plane = f.plane;
@@ -622,20 +620,16 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       const sweep = exactSweepFaceEditSource(author, ref);
       const firstReplacement = author?.kind === 'replace-face' && author.plane ? author : undefined;
       const replacedSweep = firstReplacement ? exactSweepFaceEditSource(ref(firstReplacement.target, 'original sweep source').author, ref) : undefined;
-      const exactCylinder = author?.kind === 'thicken' && author.mode === 'exact-cylinder' && author.surface ? {
-        id: author.id, surface: cloneSurface(author.surface, 'surface'),
-        thickness: dim(author.thickness, 'Thicken thickness', true), side: author.side,
+      const exactCylOf = (a: typeof author) => a?.kind === 'thicken' && a.mode === 'exact-cylinder' && a.surface ? {
+        id: a.id, surface: cloneSurface(a.surface, 'surface'),
+        thickness: dim(a.thickness, 'Thicken thickness', true), side: a.side,
       } : undefined;
+      const exactCylinder = exactCylOf(author);
       const firstOffset = author?.kind === 'offset-face' ? author : undefined;
-      const original = firstOffset ? ref(firstOffset.target, 'original radial source').author : undefined;
-      const radialCylinder = original?.kind === 'thicken' && original.mode === 'exact-cylinder' && original.surface ? {
-        id: original.id, surface: cloneSurface(original.surface, 'surface'),
-        thickness: dim(original.thickness, 'Thicken thickness', true), side: original.side,
-      } : undefined;
+      const radialCylinder = exactCylOf(firstOffset ? ref(firstOffset.target, 'original radial source').author : undefined);
       return () => {
         const brep = namedFaceTargetBrep(t, f.target, target[0]);
-        if (brep.faces.filter(candidate => candidate.name === face).length !== 1)
-          return fail('REFERENCE', 'Replace face: the selected native face is missing or ambiguous.');
+        checkSingleFace(brep);
         try {
           if (exactCylinder) {
             const replaced = replaceExactSemicylinderCapIfAdmitted(brep, face, exactCylinder, plane);
@@ -664,10 +658,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
             ?? replacePrismWallIfAdmitted(brep, face, plane)
             ?? replaceRectangularSolidFace(brep, face, plane);
           return one({ kind: 'brep', brep: replaced });
-        } catch (cause) {
-          if (cause instanceof BrepError) return fail(cause.code === 'INPUT' ? 'INPUT' : 'GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause));
-          throw cause;
-        }
+        } catch (cause) { rethrowBrepAsPartFail(cause, fail); }
       };
     }
     case 'delete-face': return deleteFaceOperation(f, t, { namedFaceTargetBrep, one });
@@ -1025,15 +1016,13 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         } else {
           return fail('INPUT', `toolSketch ${skRec.id} has no curve or profile segments`);
         }
-        return () => {
-          const targetBrep = brepOf(target[0], `${at}_src`);
+        const finishSplitResult = (run: () => { negative?: Brep | null; positive?: Brep | null }) => {
           try {
-            const res = splitSolidWithCurve(targetBrep, profile2D, plane, { id: at, outputSide: side });
-            const negSolid: Solid = res.negative ? { kind: 'brep', brep: res.negative } : emptySolid;
-            const posSolid: Solid = res.positive ? { kind: 'brep', brep: res.positive } : emptySolid;
-            return wrapSplitPieces([negSolid, posSolid]);
+            const res = run();
+            return wrapSplitPieces([res.negative ? { kind: 'brep', brep: res.negative } : emptySolid, res.positive ? { kind: 'brep', brep: res.positive } : emptySolid]);
           } catch (cause) { rethrowBrepAsPartFail(cause, fail); }
         };
+        return () => finishSplitResult(() => splitSolidWithCurve(brepOf(target[0], `${at}_src`), profile2D, plane, { id: at, outputSide: side }));
       }
       if (toolKind === 'surface') {
         if (typeof f.toolSurface !== 'string' || !f.toolSurface) {
@@ -1053,9 +1042,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
           const sheetBrep = brepOf(surfPart, `${at}_sheet`);
           try {
             const res = splitSolidWithSheet(targetBrep, sheetBrep, { id: at, outputSide: side });
-            const negSolid: Solid = res.negative ? { kind: 'brep', brep: res.negative } : emptySolid;
-            const posSolid: Solid = res.positive ? { kind: 'brep', brep: res.positive } : emptySolid;
-            return wrapSplitPieces([negSolid, posSolid]);
+            return wrapSplitPieces([res.negative ? { kind: 'brep', brep: res.negative } : emptySolid, res.positive ? { kind: 'brep', brep: res.positive } : emptySolid]);
           } catch (cause) { rethrowBrepAsPartFail(cause, fail); }
         };
       }

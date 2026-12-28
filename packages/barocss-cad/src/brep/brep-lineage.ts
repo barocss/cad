@@ -7,7 +7,7 @@
 import type { Brep, BrepFace } from './brep-core.js';
 import type { Curve, Point } from '../types.js';
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { clamp, midpoint3, dot, clone3 } from '../core/vec3.js';
+import { clamp, midpoint3, dot, clone3, dist as dist3 } from '../core/vec3.js';
 
 import { appendToMapArray, addToMapSet } from '../core/kernel-ssot-utils.js';
 
@@ -2573,6 +2573,34 @@ export function captureEntitySignature(
  * 3. Bounded geometric + topological fallback when lineage is broken or deleted (`recovered` / `deleted` / `missing`).
  * 4. Incident-face + proximity matching for vertices across topology regeneration (`vertex-topology`).
  */
+function scoreTnpCandidate(
+  sig: BrepFaceSignature | BrepEdgeSignature,
+  cSig: BrepEntitySignature,
+  expectedAdj: ReadonlySet<string>,
+  scale: number,
+): { score: number; dist: number; relDist: number; normSim: number; adj: number } | null {
+  if (cSig.kind !== sig.kind) return null;
+  const pA = sig.kind === 'face' ? sig.centroid : sig.midpoint;
+  const pB = cSig.kind === 'face' ? cSig.centroid : (cSig as BrepEdgeSignature).midpoint;
+  const rA = sig.kind === 'face' ? sig.relativeCentroid : sig.relativeMidpoint;
+  const rB = cSig.kind === 'face' ? cSig.relativeCentroid : (cSig as BrepEdgeSignature).relativeMidpoint;
+  const d = dist3(pB, pA);
+  const relDist = rA && rB ? dist3(rB, rA) : d / scale;
+  const prox = Math.max(Math.exp(-d / scale), Math.exp(-relDist / 0.35));
+  const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
+  if (sig.kind === 'face' && cSig.kind === 'face') {
+    const normSim = sig.normal && cSig.normal ? Math.max(0, dot(sig.normal, cSig.normal)) : 0.5;
+    const kindBonus = sig.surfaceKind && cSig.surfaceKind ? (sig.surfaceKind === cSig.surfaceKind ? 1 : 0) : 0.5;
+    const topoSim = 1 / (1 + Math.abs(cSig.loopCount - sig.loopCount) + 0.25 * Math.abs(cSig.edgeCount - sig.edgeCount));
+    return { score: 0.40 * prox + 0.25 * normSim + 0.15 * adj + 0.10 * kindBonus + 0.10 * topoSim, dist: d, relDist, normSim, adj };
+  }
+  const eSig = sig as BrepEdgeSignature;
+  const ecSig = cSig as BrepEdgeSignature;
+  const normSim = eSig.direction && ecSig.direction ? Math.abs(dot(eSig.direction, ecSig.direction)) : 0.5;
+  const lenSim = Math.min(eSig.length, ecSig.length) / Math.max(eSig.length, ecSig.length, 1e-6);
+  return { score: 0.42 * prox + 0.25 * normSim + 0.23 * adj + 0.10 * lenSim, dist: d, relDist, normSim, adj };
+}
+
 export function resolveEntityV3(
   beforeBrep: Brep,
   afterBrep: Brep,
@@ -2653,40 +2681,8 @@ export function resolveEntityV3(
       const candId = pool[i];
       const cSig = captureEntitySignature(afterBrep, candId, kind);
       if (!cSig) continue;
-      if (sig.kind === 'face' && cSig.kind === 'face') {
-        const dist = Math.hypot(cSig.centroid[0] - sig.centroid[0], cSig.centroid[1] - sig.centroid[1], cSig.centroid[2] - sig.centroid[2]);
-        const absProx = Math.exp(-dist / scale);
-        const relDist = sig.relativeCentroid && cSig.relativeCentroid
-          ? Math.hypot(cSig.relativeCentroid[0] - sig.relativeCentroid[0], cSig.relativeCentroid[1] - sig.relativeCentroid[1], cSig.relativeCentroid[2] - sig.relativeCentroid[2])
-          : dist / scale;
-        const relProx = Math.exp(-relDist / 0.35);
-        // Scale-invariant proximity: use max(absolute, bbox-relative) so large resizes/translations remain invariant.
-        const prox = Math.max(absProx, relProx);
-        const normalSim = sig.normal && cSig.normal
-          ? Math.max(0, dot(sig.normal, cSig.normal))
-          : 0.5;
-        const kindBonus = sig.surfaceKind && cSig.surfaceKind ? (sig.surfaceKind === cSig.surfaceKind ? 1 : 0) : 0.5;
-        const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
-        const topoSim = 1 / (1 + Math.abs(cSig.loopCount - sig.loopCount) + 0.25 * Math.abs(cSig.edgeCount - sig.edgeCount));
-        const score = 0.40 * prox + 0.25 * normalSim + 0.15 * adj + 0.10 * kindBonus + 0.10 * topoSim;
-        out.push({ entityId: candId, score, distanceMM: dist, adjacencyOverlap: adj });
-      } else if (sig.kind === 'edge' && cSig.kind === 'edge') {
-        const dist = Math.hypot(cSig.midpoint[0] - sig.midpoint[0], cSig.midpoint[1] - sig.midpoint[1], cSig.midpoint[2] - sig.midpoint[2]);
-        const absProx = Math.exp(-dist / scale);
-        const relDist = sig.relativeMidpoint && cSig.relativeMidpoint
-          ? Math.hypot(cSig.relativeMidpoint[0] - sig.relativeMidpoint[0], cSig.relativeMidpoint[1] - sig.relativeMidpoint[1], cSig.relativeMidpoint[2] - sig.relativeMidpoint[2])
-          : dist / scale;
-        const relProx = Math.exp(-relDist / 0.35);
-        const prox = Math.max(absProx, relProx);
-        const dirSim = sig.direction && cSig.direction
-          ? Math.abs(dot(sig.direction, cSig.direction))
-          : 0.5;
-        const adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
-        const maxLen = Math.max(sig.length, cSig.length, 1e-6);
-        const lenSim = Math.min(sig.length, cSig.length) / maxLen;
-        const score = 0.42 * prox + 0.25 * dirSim + 0.23 * adj + 0.10 * lenSim;
-        out.push({ entityId: candId, score, distanceMM: dist, adjacencyOverlap: adj });
-      }
+      const scored = scoreTnpCandidate(sig, cSig, expectedAdj, scale);
+      if (scored) out.push({ entityId: candId, score: scored.score, distanceMM: scored.dist, adjacencyOverlap: scored.adj });
     }
     out.sort((a, b) => b.score - a.score || a.distanceMM - b.distanceMM || a.entityId.localeCompare(b.entityId));
     return out;
@@ -2837,38 +2833,9 @@ function computeRemapCandidates(
     const candId = pool[i];
     const cSig = captureEntitySignature(afterBrep, candId, kind);
     if (!cSig || cSig.kind !== sig.kind) continue;
-    let dist = 0, relDist = 0, normSim = 0.5, adj = 0, score = 0;
-    if (sig.kind === 'face' && cSig.kind === 'face') {
-      dist = Math.hypot(cSig.centroid[0] - sig.centroid[0], cSig.centroid[1] - sig.centroid[1], cSig.centroid[2] - sig.centroid[2]);
-      relDist = sig.relativeCentroid && cSig.relativeCentroid
-        ? Math.hypot(cSig.relativeCentroid[0] - sig.relativeCentroid[0], cSig.relativeCentroid[1] - sig.relativeCentroid[1], cSig.relativeCentroid[2] - sig.relativeCentroid[2])
-        : dist / scale;
-      const absProx = Math.exp(-dist / scale);
-      const relProx = Math.exp(-relDist / 0.35);
-      const prox = Math.max(absProx, relProx);
-      normSim = sig.normal && cSig.normal
-        ? Math.max(0, dot(sig.normal, cSig.normal))
-        : 0.5;
-      const kindBonus = sig.surfaceKind && cSig.surfaceKind ? (sig.surfaceKind === cSig.surfaceKind ? 1 : 0) : 0.5;
-      adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
-      const topoSim = 1 / (1 + Math.abs(cSig.loopCount - sig.loopCount) + 0.25 * Math.abs(cSig.edgeCount - sig.edgeCount));
-      score = 0.40 * prox + 0.25 * normSim + 0.15 * adj + 0.10 * kindBonus + 0.10 * topoSim;
-    } else if (sig.kind === 'edge' && cSig.kind === 'edge') {
-      dist = Math.hypot(cSig.midpoint[0] - sig.midpoint[0], cSig.midpoint[1] - sig.midpoint[1], cSig.midpoint[2] - sig.midpoint[2]);
-      relDist = sig.relativeMidpoint && cSig.relativeMidpoint
-        ? Math.hypot(cSig.relativeMidpoint[0] - sig.relativeMidpoint[0], cSig.relativeMidpoint[1] - sig.relativeMidpoint[1], cSig.relativeMidpoint[2] - sig.relativeMidpoint[2])
-        : dist / scale;
-      const absProx = Math.exp(-dist / scale);
-      const relProx = Math.exp(-relDist / 0.35);
-      const prox = Math.max(absProx, relProx);
-      normSim = sig.direction && cSig.direction
-        ? Math.abs(dot(sig.direction, cSig.direction))
-        : 0.5;
-      adj = jaccardOverlap(expectedAdj, cSig.adjacentFaces);
-      const maxLen = Math.max(sig.length, cSig.length, 1e-6);
-      const lenSim = Math.min(sig.length, cSig.length) / maxLen;
-      score = 0.42 * prox + 0.25 * normSim + 0.23 * adj + 0.10 * lenSim;
-    }
+    const scored = scoreTnpCandidate(sig, cSig, expectedAdj, scale);
+    if (!scored) continue;
+    const { dist, relDist, normSim, adj, score } = scored;
     const reason: RemapCandidate['reason'] = liveTargets.length > 1
       ? 'split-piece'
       : adj >= 0.75 && relDist > 0.35

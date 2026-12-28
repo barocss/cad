@@ -1334,7 +1334,7 @@ function tryPerFacePolyhedralShell(
       return { id: `${sat}_ie_${ek}`, curve: lineCurve(`${sat}_ic_${ek}`, a, b), vertices: [`${sat}_iv_${vKey.get(e.vertices[0])}`, `${sat}_iv_${vKey.get(e.vertices[1])}`] as [string, string] };
     });
     const edgeVerts = indexFieldById(brep.edges, 'vertices');
-    const facesInput = brep.faces.map(f => {
+  const facesInput = brep.faces.map(f => {
       const fk = fKey.get(f.id)!;
       const p = planes.get(f.id)!;
       const origLoop = loops.get(f.loops[0])!;
@@ -1389,6 +1389,15 @@ function tryPerFacePolyhedralShell(
     edgesInput.push({ id: `${sat}_ie_${ek}`, curve: lineCurve(`${sat}_ic_${ek}`, a, b), vertices: [`${sat}_iv_${vKey.get(e.vertices[0])}`, `${sat}_iv_${vKey.get(e.vertices[1])}`] });
   }
 
+  const makeInnerUses = (origLoop: { readonly coedges: readonly string[] }, chart: Parameters<typeof uvPoint>[0], tag: string) =>
+    [...origLoop.coedges].reverse().map(cid => {
+      const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
+      return {
+        edge: `${sat}_ie_${eKey.get(c.edge)}`,
+        sense: flipSense(c.sense) as 'forward' | 'reversed',
+        pcurve: lineCurve(`${sat}_${tag}_${cKey.get(cid)}`, uvPoint(chart, shiftedVertex.get(vs[0])!), uvPoint(chart, shiftedVertex.get(vs[1])!)),
+      };
+    });
   const facesInput = brep.faces.map(f => {
     const fk = fKey.get(f.id)!;
     const origLoop = loops.get(f.loops[0])!;
@@ -1409,16 +1418,7 @@ function tryPerFacePolyhedralShell(
         const pa = vertices.get(vs[0])!.point, pb = vertices.get(vs[1])!.point;
         return { edge: `${sat}_oe_${eKey.get(c.edge)}`, sense: c.sense, pcurve: lineCurve(`${sat}_op_${cKey.get(cid)}`, uvPoint(chart, pa), uvPoint(chart, pb)) };
       });
-      // Inner hole winds opposite to outer boundary.
-      const innerUses = [...origLoop.coedges].reverse().map(cid => {
-        const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
-        const pa = shiftedVertex.get(vs[0])!, pb = shiftedVertex.get(vs[1])!;
-        return {
-          edge: `${sat}_ie_${eKey.get(c.edge)}`,
-          sense: (flipSense(c.sense)) as 'forward' | 'reversed',
-          pcurve: lineCurve(`${sat}_ip_${cKey.get(cid)}`, uvPoint(chart, pa), uvPoint(chart, pb)),
-        };
-      });
+      const innerUses = makeInnerUses(origLoop, chart, 'ip');
       return {
         id: `${sat}_of_${fk}`,
         name: f.name,
@@ -1455,15 +1455,7 @@ function tryPerFacePolyhedralShell(
       return shiftedVertex.get(isForward(c) ? vs[0] : vs[1])!;
     });
     const { surface, chart } = makePlanarFaceSurface(`${sat}_is_${fk}`, f, corners, invN);
-    const uses = [...origLoop.coedges].reverse().map(cid => {
-      const c = coedges.get(cid)!, vs = edgeVerts.get(c.edge)!;
-      const pa = shiftedVertex.get(vs[0])!, pb = shiftedVertex.get(vs[1])!;
-      return {
-        edge: `${sat}_ie_${eKey.get(c.edge)}`,
-        sense: (flipSense(c.sense)) as 'forward' | 'reversed',
-        pcurve: lineCurve(`${sat}_ipk_${cKey.get(cid)}`, uvPoint(chart, pa), uvPoint(chart, pb)),
-      };
-    });
+    const uses = makeInnerUses(origLoop, chart, 'ipk');
     facesInput.push({
       id: `${sat}_if_${fk}`,
       name: `${at}.in.${f.name}`,
