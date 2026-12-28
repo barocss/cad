@@ -45,7 +45,7 @@ const STRICT_IDENT_KEYWORDS = new Set([
   'sketch', 'extrude', 'revolve', 'loft', 'sweep',
   'param', 'let', 'fn',
   'fillet', 'chamfer', 'shell', 'hole', 'draft', 'thread',
-  'rib', 'boss', 'snap_fit', 'lip_groove', 'vent',
+  'rib', 'boss', 'snap_fit', 'lip_groove', 'vent', 'hollow_fill',
   'cable_grommet', 'connector_opening', 'connector_body', 'panel_cutout', 'keyhole_slot',
   'captive_nut_slot', 'living_hinge', 'crush_rib', 'tslot', 'dogbone', 'finger_joint', 'tab_and_slot',
   'sheet', 'sheet_convert', 'flange', 'hem', 'louver', 'corner_relief',

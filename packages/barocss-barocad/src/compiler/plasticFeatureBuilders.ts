@@ -1,4 +1,5 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
+import { filterTargetEdges } from './edgeFilterClassification.js';
 import {
   assertAllowedKvKeys,
   cross3,
@@ -7,13 +8,14 @@ import {
   evalLengthExpr,
   evalScalarExpr,
   normalize3,
+  parseIdent,
   parseKvArgs,
   parseQuotedString,
   parseScalarVec3,
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { BodyRecord, SliceBody, SliceEvaluatorContext } from './types.js';
+import type { BodyRecord, GeometryScopeSpec, SliceBody, SliceEvaluatorContext } from './types.js';
 
 const DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> = {
   top: [0, 0, 1],
@@ -40,6 +42,142 @@ const VALID_LIP_GROOVE_KEYS: ReadonlySet<string> = new Set([
 const VALID_VENT_KEYS: ReadonlySet<string> = new Set([
   'pattern', 'w', 'width', 'h', 'height', 'count', 'rib_w', 'spar_w', 'slot_w', 'rim', 'depth', 'angle', 'at', 'face', 'as',
 ]);
+const VALID_HOLLOW_FILL_KEYS: ReadonlySet<string> = new Set([
+  'tank', 'wall', 'fill_ratio', 'clearance', 'corner_r', 'color', 'material',
+]);
+
+interface TankFilletInfo {
+  readonly radius: number;
+  readonly hasBottom: boolean;
+  readonly hasVertical: boolean;
+}
+
+function resolveDimNumber(dim: unknown, paramEnv: Readonly<Record<string, number>>): number {
+  if (typeof dim === 'number') return Number.isFinite(dim) ? dim : 0;
+  if (dim && typeof dim === 'object' && 'parameter' in dim) {
+    const p = (dim as { parameter?: unknown }).parameter;
+    if (typeof p === 'string' && Number.isFinite(paramEnv[p])) return paramEnv[p];
+  }
+  return 0;
+}
+
+interface TankFrameInfo {
+  readonly rootIdx: number;
+  readonly root: ModelNode;
+  readonly rotZDeg: number;
+  readonly offset: readonly [number, number, number];
+  readonly isVerticalCylinder: boolean;
+}
+
+function rotateZVec(v: readonly [number, number, number], deg: number): [number, number, number] {
+  const rad = (deg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
+}
+
+function analyzeTankFrame(nodes: readonly ModelNode[], startIdx: number, tankId: string): TankFrameInfo {
+  const visited = new Set<number>();
+  let cur = startIdx;
+  let rotZDeg = 0;
+  let ox = 0;
+  let oy = 0;
+  let oz = 0;
+  while (cur >= 0 && cur < nodes.length && !visited.has(cur)) {
+    visited.add(cur);
+    const n = nodes[cur];
+    if (n.kind === 'shell' || n.kind === 'fillet' || n.kind === 'chamfer') {
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'translate') {
+      const off: [number, number, number] = [
+        resolveDimNumber(n.offset[0], {}),
+        resolveDimNumber(n.offset[1], {}),
+        resolveDimNumber(n.offset[2], {}),
+      ];
+      const rOff = rotateZVec(off, rotZDeg);
+      ox += rOff[0];
+      oy += rOff[1];
+      oz += rOff[2];
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'rotate') {
+      const angle = n.angle;
+      const modAngle = Math.abs(angle % 360);
+      if (modAngle > 1e-4 && Math.abs(modAngle - 360) > 1e-4) {
+        if (n.axisVector !== undefined || n.axis !== 'z') {
+          throw new Error(
+            `hollow_fill requires an upright Z-aligned tank; "${tankId}" has non-Z rotation (${n.axisVector ? 'custom axis' : `${n.axis}-axis`} ${angle}°)`,
+          );
+        }
+        const piv: [number, number, number] = n.pivot
+          ? [resolveDimNumber(n.pivot[0], {}), resolveDimNumber(n.pivot[1], {}), resolveDimNumber(n.pivot[2], {})]
+          : [0, 0, 0];
+        const rPiv = rotateZVec(piv, angle);
+        const rDp = rotateZVec([piv[0] - rPiv[0], piv[1] - rPiv[1], piv[2] - rPiv[2]], rotZDeg);
+        ox += rDp[0];
+        oy += rDp[1];
+        oz += rDp[2];
+        rotZDeg += angle;
+      }
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'extrude') {
+      const sk = nodes[n.sketch];
+      if (!sk || sk.kind !== 'sketch') {
+        throw new Error(`hollow_fill cannot inspect extrusion sketch for tank "${tankId}"`);
+      }
+      const normal = sk.plane?.normal ?? [0, 0, 1];
+      if (Math.abs(normal[2]) <= 0.99) {
+        throw new Error(
+          `hollow_fill requires an upright Z-aligned tank; "${tankId}" is extruded along [${normal.map((v) => v.toFixed(2)).join(', ')}]`,
+        );
+      }
+      return { rootIdx: cur, root: n, rotZDeg, offset: [ox, oy, oz], isVerticalCylinder: sk.profile === 'circle' };
+    }
+    if (Math.abs(rotZDeg % 360) > 1e-4 && Math.abs(Math.abs(rotZDeg % 360) - 360) > 1e-4) {
+      throw new Error(
+        `hollow_fill does not support Z-rotated non-extruded tank "${tankId}" (rotZ=${rotZDeg.toFixed(2)}°); keep it axis-aligned`,
+      );
+    }
+    return { rootIdx: cur, root: n, rotZDeg: 0, offset: [0, 0, 0], isVerticalCylinder: false };
+  }
+  throw new Error(`hollow_fill could not resolve geometry frame for tank "${tankId}"`);
+}
+
+function detectTankFilletInfo(ctx: SliceEvaluatorContext, tankNodeIdx: number): TankFilletInfo | null {
+  const visited = new Set<number>();
+  let cur = tankNodeIdx;
+  while (cur >= 0 && cur < ctx.nodes.length && !visited.has(cur)) {
+    visited.add(cur);
+    const n = ctx.nodes[cur];
+    if (n.kind === 'fillet') {
+      const radius = resolveDimNumber(n.radius, ctx.paramEnv);
+      if (radius <= 0) return null;
+      if (!n.edges || n.edges.length === 0) {
+        return { radius, hasBottom: true, hasVertical: true };
+      }
+      const parentSlice = ctx.evaluateTargetSlice(n.parent.node);
+      if (!parentSlice.ok) {
+        return { radius, hasBottom: true, hasVertical: false };
+      }
+      const mesh = parentSlice.body.mesh;
+      const wanted = new Set(n.edges);
+      const hasBottom = filterTargetEdges(mesh, 'bottom').some((name) => wanted.has(name));
+      const hasVertical = filterTargetEdges(mesh, 'vertical').some((name) => wanted.has(name));
+      return { radius, hasBottom, hasVertical };
+    }
+    if (n.kind === 'shell' || n.kind === 'translate' || n.kind === 'rotate') {
+      cur = n.parent.node;
+      continue;
+    }
+    break;
+  }
+  return null;
+}
 
 function splitTargetAndAsAlias(
   rawHeader: string,
@@ -292,8 +430,145 @@ export function tryEmitPlasticFeatureStatement(
   env: Readonly<Record<string, number>>,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  scope: GeometryScopeSpec = { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] },
 ): boolean {
   let m: RegExpMatchArray | null;
+
+  if ((m = text.match(/^hollow_fill\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
+    const [, id, rest] = m;
+    if (localBodies.has(id)) {
+      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+    }
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, VALID_HOLLOW_FILL_KEYS, 'hollow_fill');
+    const tankId = parseIdent(kv.tank);
+    if (!tankId) {
+      throw new Error('hollow_fill requires tank=<tankId>');
+    }
+    const tankRec = localBodies.get(tankId);
+    if (!tankRec) {
+      throw new Error(`Unknown tank body "${tankId}" in hollow_fill`);
+    }
+    if (tankRec.consumed) {
+      throw new Error(`Tank body "${tankId}" was already consumed before hollow_fill`);
+    }
+    const wall = kv.wall !== undefined ? evalLengthExpr(kv.wall, env, 'hollow_fill wall') : 2.5;
+    if (!Number.isFinite(wall) || wall <= 0) {
+      throw new Error(`hollow_fill wall must be a finite number > 0 (got ${wall})`);
+    }
+    const fillRatio = kv.fill_ratio !== undefined ? evalScalarExpr(kv.fill_ratio, env, 'hollow_fill fill_ratio') : 0.6;
+    if (!Number.isFinite(fillRatio) || fillRatio <= 0 || fillRatio >= 1) {
+      throw new Error(`hollow_fill fill_ratio must be strictly between 0 and 1 (got ${fillRatio})`);
+    }
+    const clearance = kv.clearance !== undefined ? evalLengthExpr(kv.clearance, env, 'hollow_fill clearance') : 0.4;
+    if (!Number.isFinite(clearance) || clearance < 0) {
+      throw new Error(`hollow_fill clearance must be a finite number >= 0 (got ${clearance})`);
+    }
+    const explicitCornerR = kv.corner_r !== undefined ? evalLengthExpr(kv.corner_r, env, 'hollow_fill corner_r') : undefined;
+    if (explicitCornerR !== undefined && (!Number.isFinite(explicitCornerR) || explicitCornerR < 0)) {
+      throw new Error(`hollow_fill corner_r must be a finite number >= 0 (got ${explicitCornerR})`);
+    }
+
+    const frame = analyzeTankFrame(ctx.nodes, tankRec.nodeIdx, tankId);
+    const isCyl = frame.isVerticalCylinder;
+    const useLocalFrame = frame.root.kind === 'extrude';
+    const tankSlice = ctx.evaluateTargetSlice(useLocalFrame ? frame.rootIdx : tankRec.nodeIdx);
+    if (!tankSlice.ok) {
+      throw new Error(`Could not evaluate tank "${tankId}" for hollow_fill: ${tankSlice.errorMessage}`);
+    }
+    const [minX, minY, minZ] = tankSlice.body.mesh.bounds.min;
+    const [maxX, maxY, maxZ] = tankSlice.body.mesh.bounds.max;
+    if (![minX, minY, minZ, maxX, maxY, maxZ].every(Number.isFinite)) {
+      throw new Error(`Tank "${tankId}" produced non-finite bounds in hollow_fill`);
+    }
+    const inset = wall + clearance;
+    const inW = maxX - minX - 2 * inset;
+    const inD = maxY - minY - 2 * inset;
+    const inH = maxZ - minZ - 2 * inset;
+    if (inW <= 0.2 || inD <= 0.2 || inH <= 0.2) {
+      throw new Error(
+        `hollow_fill inset (${inset.toFixed(2)} mm per side from wall=${wall} + clearance=${clearance}) leaves insufficient cavity in "${tankId}" (${inW.toFixed(2)} x ${inD.toFixed(2)} x ${inH.toFixed(2)} mm; each must be > 0.2 mm)`,
+      );
+    }
+    const fluidH = inH * fillRatio;
+    if (fluidH <= 0.2) {
+      throw new Error(`hollow_fill fill_ratio=${fillRatio} leaves fluid height ${fluidH.toFixed(2)} mm (must be > 0.2 mm)`);
+    }
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const cz = minZ + inset + fluidH * 0.5;
+    const tankFillet = detectTankFilletInfo(ctx, tankRec.nodeIdx);
+
+    let skIdx: number;
+    if (isCyl) {
+      const rIn = Math.min(inW, inD) * 0.5;
+      skIdx = ctx.pushNode({
+        kind: 'sketch',
+        profile: 'circle',
+        center: [0, 0],
+        radius: rIn,
+        plane: { origin: [0, 0, -fluidH / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      });
+    } else {
+      skIdx = ctx.pushNode({
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [-inW / 2, -inD / 2],
+        max: [inW / 2, inD / 2],
+        plane: { origin: [0, 0, -fluidH / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      });
+    }
+    const extIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: fluidH });
+    const baseIdx = ctx.applyTransforms(extIdx, [0, 0, 0], [cx, cy, cz]);
+
+    let fluidCornerR = 0;
+    let filletBottom = false;
+    let filletVertical = false;
+    const maxCornerR = (isCyl ? Math.min(inW, inD) * 0.5 : Math.min(inW * 0.5, inD * 0.5)) - 0.05;
+    if (explicitCornerR !== undefined) {
+      if (explicitCornerR > 0) {
+        if (explicitCornerR >= Math.min(maxCornerR + 0.05, fluidH) - 1e-3) {
+          throw new Error(`hollow_fill corner_r=${explicitCornerR} exceeds fluid solid bounds (${(isCyl ? Math.min(inW, inD) * 0.5 : Math.min(inW * 0.5, inD * 0.5)).toFixed(2)} x ${fluidH.toFixed(2)} mm)`);
+        }
+        fluidCornerR = explicitCornerR;
+        filletBottom = true;
+        filletVertical = !isCyl && Boolean(tankFillet?.hasVertical);
+      }
+    } else if (tankFillet && tankFillet.radius > inset + 0.05 && (tankFillet.hasBottom || (!isCyl && tankFillet.hasVertical))) {
+      const concentric = tankFillet.radius - inset;
+      const safeCap = Math.min(maxCornerR, fluidH * 0.9);
+      if (safeCap >= 0.05) {
+        fluidCornerR = Math.min(concentric, safeCap);
+        filletBottom = tankFillet.hasBottom;
+        filletVertical = !isCyl && tankFillet.hasVertical;
+      }
+    }
+
+    let localFinalIdx = baseIdx;
+    if (fluidCornerR > 0 && (filletBottom || filletVertical)) {
+      const fluidSlice = ctx.evaluateTargetSlice(baseIdx);
+      if (!fluidSlice.ok) {
+        throw new Error(`Could not evaluate hollow_fill solid "${id}" for corner fillet: ${fluidSlice.errorMessage}`);
+      }
+      const edges: string[] = [];
+      if (filletBottom) edges.push(...filterTargetEdges(fluidSlice.body.mesh, 'bottom'));
+      if (filletVertical) {
+        for (const e of filterTargetEdges(fluidSlice.body.mesh, 'vertical')) {
+          if (!edges.includes(e)) edges.push(e);
+        }
+      }
+      if (edges.length > 0) {
+        localFinalIdx = ctx.pushNode({ kind: 'fillet', parent: { node: baseIdx, side: 'solid' }, radius: fluidCornerR, edges });
+      }
+    }
+
+    const finalIdx = useLocalFrame
+      ? ctx.applyTransforms(localFinalIdx, [0, 0, frame.rotZDeg], [frame.offset[0], frame.offset[1], frame.offset[2]])
+      : localFinalIdx;
+    const look = ctx.resolveAppearance(kv, scope);
+    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
+    return true;
+  }
 
   if ((m = text.match(/^rib\s+(.+)$/i))) {
     const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'rib');

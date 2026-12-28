@@ -32,7 +32,7 @@ import {
   type MeshBvh,
 } from './clearanceMeshBvh.js';
 
-export type BarocadClearanceStatus = 'interference' | 'touching' | 'tight' | 'clear';
+export type BarocadClearanceStatus = 'interference' | 'contained' | 'touching' | 'tight' | 'clear';
 
 export interface AssemblyPairClearance {
   readonly bodyA: string;
@@ -75,6 +75,7 @@ export interface AssemblyClearanceOptions {
 export interface AssemblyClearanceReport {
   readonly pairs: readonly AssemblyPairClearance[];
   readonly overlappingPairs: readonly AssemblyPairClearance[];
+  readonly containedPairs: readonly AssemblyPairClearance[];
   readonly tightClearancePairs: readonly AssemblyPairClearance[];
   readonly minClearanceMm: number | null;
   readonly totalInterferenceVolumeMm3: number;
@@ -100,7 +101,32 @@ interface PreparedBody {
   readonly aabb: Aabb3;
   readonly bvh: MeshBvh | null;
   readonly isClosed: boolean;
+  readonly isTransmissive: boolean;
   readonly frameRootIdx?: number;
+}
+
+function aabbStrictlyEncloses(outer: Aabb3, inner: Aabb3, tol: number): boolean {
+  return (
+    outer.minX < inner.minX - tol &&
+    outer.maxX > inner.maxX + tol &&
+    outer.minY < inner.minY - tol &&
+    outer.maxY > inner.maxY + tol &&
+    outer.minZ < inner.minZ - tol &&
+    outer.maxZ > inner.maxZ + tol
+  );
+}
+
+function isBodyTransmissive(
+  doc: StudioDoc,
+  key: string,
+  bodyAppearances?: Readonly<Record<string, { readonly transmission?: number; readonly opacity?: number }>>,
+): boolean {
+  const app = bodyAppearances?.[key] ?? doc.render?.appearances?.[key];
+  if (!app) return false;
+  return (
+    (typeof app.transmission === 'number' && Number.isFinite(app.transmission) && app.transmission >= 0.2) ||
+    (typeof app.opacity === 'number' && Number.isFinite(app.opacity) && app.opacity <= 0.75)
+  );
 }
 
 const DEFAULT_TIGHT_CLEARANCE_MM = 0.5;
@@ -394,6 +420,7 @@ function buildPreparedBodiesFromDoc(
   doc: StudioDoc,
   evalRes: EvalResult | undefined,
   lazyBreps = false,
+  bodyAppearances?: Readonly<Record<string, { readonly transmission?: number; readonly opacity?: number }>>,
 ): PreparedBody[] {
   const docBodies = doc.bodies ?? {};
   const lazyBrepCache = new Map<string, Brep | null>();
@@ -439,7 +466,7 @@ function buildPreparedBodiesFromDoc(
         lazyBrepCache.set(key, brep);
         return brep;
       };
-      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, isClosed, ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, isClosed, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
     };
     for (const [key, meta] of Object.entries(docBodies)) {
       const evalBody = bodyByKey.get(key);
@@ -471,7 +498,7 @@ function buildPreparedBodiesFromDoc(
     const bvh = evalBody ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
     const isClosed = typeof evalBody?.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0;
     const frameRootIdx = frameRootByKey.get(key);
-    out.push({ id, key, getBrep: () => brep, aabb, bvh, isClosed, ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+    out.push({ id, key, getBrep: () => brep, aabb, bvh, isClosed, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
   };
   for (const [key, meta] of Object.entries(docBodies)) {
     const brep = brepByKey.get(key);
@@ -521,11 +548,12 @@ export function analyzeBarocadAssemblyClearance(
   }
 
   const useLazyBreps = maxDistanceMm !== undefined && Boolean(result.evalResult?.ok && result.evalResult.bodies.length >= 32);
-  const bodies = buildPreparedBodiesFromDoc(result.doc, result.evalResult, useLazyBreps);
+  const bodies = buildPreparedBodiesFromDoc(result.doc, result.evalResult, useLazyBreps, result.render?.bodyAppearances);
   if (bodies.length < 2) {
     return {
       pairs: [],
       overlappingPairs: [],
+      containedPairs: [],
       tightClearancePairs: [],
       minClearanceMm: null,
       totalInterferenceVolumeMm3: 0,
@@ -535,6 +563,7 @@ export function analyzeBarocadAssemblyClearance(
 
   const pairs: AssemblyPairClearance[] = [];
   const overlappingPairs: AssemblyPairClearance[] = [];
+  const containedPairs: AssemblyPairClearance[] = [];
   const tightClearancePairs: AssemblyPairClearance[] = [];
   let minClearanceMm = Infinity;
   let totalInterferenceVolumeMm3 = 0;
@@ -558,7 +587,10 @@ export function analyzeBarocadAssemblyClearance(
     if (!measured) return;
     let status: BarocadClearanceStatus;
     if (measured.interfering) {
-      status = 'interference';
+      const opticalContained =
+        (a.isTransmissive && aabbStrictlyEncloses(a.aabb, b.aabb, touchTol)) ||
+        (b.isTransmissive && aabbStrictlyEncloses(b.aabb, a.aabb, touchTol));
+      status = opticalContained ? 'contained' : 'interference';
     } else if (measured.minClearanceMm <= touchTol) {
       status = 'touching';
     } else if (measured.minClearanceMm < tightClearanceMm) {
@@ -578,10 +610,12 @@ export function analyzeBarocadAssemblyClearance(
       hasInterference = true;
       overlappingPairs.push(entry);
       totalInterferenceVolumeMm3 += entry.interferenceVolumeMm3;
+    } else if (status === 'contained') {
+      containedPairs.push(entry);
     } else if (status === 'tight') {
       tightClearancePairs.push(entry);
     }
-    if (entry.minClearanceMm < minClearanceMm) {
+    if (status !== 'contained' && entry.minClearanceMm < minClearanceMm) {
       minClearanceMm = entry.minClearanceMm;
     }
   };
@@ -600,6 +634,7 @@ export function analyzeBarocadAssemblyClearance(
   return {
     pairs,
     overlappingPairs,
+    containedPairs,
     tightClearancePairs,
     minClearanceMm: pairs.length === 0 || !Number.isFinite(minClearanceMm) ? null : minClearanceMm,
     totalInterferenceVolumeMm3,
