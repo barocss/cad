@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_CPU_MODE,
   parseCpuMode,
+  parseCpuTheme,
 } from './barocad-cpu-render.mjs';
 import {
   DEFAULT_RENDER_STYLE,
@@ -92,6 +93,7 @@ export const USAGE = [
   '  --size <WxH>                   Render size in pixels (default: 800x600)',
   '  --backend <auto|webgpu|cpu>    Rendering backend (default: auto)',
   '  --cpu-mode <flat|shaded|studio> CPU render mode (default: flat)',
+  '  --cpu-theme <light|dark>       Override CPU studio theme (default: from look)',
   '  --render-style <cad|product>   Visual PBR style preset (default: cad)',
   '  --motion                       Sweep articulated params across keyframes',
   '  --motion-frames <N>            Keyframe count, clamped 2..8 (default: 4)',
@@ -153,6 +155,7 @@ export function parseCliArgs(argv) {
     height: DEFAULT_SIZE.height,
     backend: 'auto',
     cpuMode: DEFAULT_CPU_MODE,
+    cpuTheme: undefined,
     renderStyle: DEFAULT_RENDER_STYLE,
     motion: false,
     motionFrames: DEFAULT_MOTION_FRAMES,
@@ -250,6 +253,11 @@ export function parseCliArgs(argv) {
       const val = argv[++i];
       if (!val || val.startsWith('-')) throw new Error('Missing value for --cpu-mode.');
       args.cpuMode = parseCpuMode(val); continue;
+    }
+    if (token === '--cpu-theme') {
+      const val = argv[++i];
+      if (!val || val.startsWith('-')) throw new Error('Missing value for --cpu-theme.');
+      args.cpuTheme = parseCpuTheme(val); continue;
     }
     if (token === '--render-style') {
       const val = argv[++i];

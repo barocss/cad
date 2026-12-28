@@ -1,6 +1,24 @@
 import type { Brep } from '@barocss/cad';
 import { preparedMeshFor } from './fill-visibility.js';
 import { encodePng } from './png.js';
+import {
+  SRGB_TO_LINEAR_LUT,
+  applyThinFilmTint,
+  clamp01,
+  evaluateProceduralFinish,
+  isTransparentParams,
+  linearToSrgbByte,
+  resolveCpuFinish,
+  resolveFilm,
+  resolveIor,
+  resolveOpacity,
+  resolveTransmission,
+  toneMapAcesLinear,
+  toneMapAcesSrgb,
+  type FinishEvalOutput,
+  type ResolvedCpuFinish,
+  type ThinFilmOutput,
+} from './studio-preview-materials.js';
 
 export type StudioPreviewTheme = 'dark' | 'light';
 
@@ -25,6 +43,22 @@ export interface StudioPreviewMesh {
   readonly metallic?: number;
   /** Roughness factor in `[0.08, 1]` (default `0.34`). */
   readonly roughness?: number;
+  /** Opacity factor in `[0, 1]` (default `1`). Values `< 0.999` use the 2-pass transparent renderer. */
+  readonly opacity?: number;
+  /** Dielectric glass transmission in `[0, 1]` (default `0`). Values `> 0.01` use the 2-pass glass renderer. */
+  readonly transmission?: number;
+  /** Dielectric index of refraction in `[1, 3]` (default `1.5`). */
+  readonly ior?: number;
+  /** Thin-film optical AR coating intensity in `[0, 1]` (default `0`). */
+  readonly film?: number;
+  /** Procedural surface finish name (e.g. `'straight_knurl'`, `'knurled'`, `'brushed_metal'`, `'leather_grain'`, `'bead_blasted'`, `'carbon_weave'`, `'cast_grain'`, `'wire_mesh'`). */
+  readonly finish?: string;
+  /** Procedural finish feature scale in world mm (`> 0`). */
+  readonly finishScale?: number;
+  /** Procedural finish modulation strength in `[0, 1]`. */
+  readonly finishStrength?: number;
+  /** Optional world-space axis for directional finishes (`straight_knurl`, `brushed_metal`). */
+  readonly finishAxis?: readonly [number, number, number];
   /** Optional stable integer body identifier for multi-body silhouette/crease isolation. */
   readonly bodyId?: number;
 }
@@ -116,25 +150,6 @@ export const DEFAULT_STUDIO_PREVIEW_PALETTE: readonly (readonly [number, number,
     Object.freeze([0.82, 0.66, 0.36] as const), // Brushed Brass
     Object.freeze([0.56, 0.60, 0.68] as const), // Titanium Slate
   ]);
-
-const LUT_SIZE = 4096;
-const LUT_MAX_LINEAR = 2.5;
-const ACES_SRGB_LUT: Uint8Array = /*#__PURE__*/ (() => {
-  const lut = new Uint8Array(LUT_SIZE);
-  for (let i = 0; i < LUT_SIZE; i++) {
-    const x = (i / (LUT_SIZE - 1)) * LUT_MAX_LINEAR;
-    const v = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-    const clamped = v <= 0 ? 0 : v >= 1 ? 1 : v;
-    lut[i] = Math.min(255, Math.max(0, Math.round(Math.pow(clamped, 1 / 2.2) * 255)));
-  }
-  return lut;
-})();
-
-function toneMapAcesSrgb(linear: number): number {
-  if (linear <= 0) return 0;
-  if (linear >= LUT_MAX_LINEAR) return ACES_SRGB_LUT[LUT_SIZE - 1];
-  return ACES_SRGB_LUT[((linear * ((LUT_SIZE - 1) / LUT_MAX_LINEAR)) + 0.5) | 0];
-}
 
 function validatePreviewDimensions(width: number, height: number, ssaa: number): void {
   if (!Number.isInteger(width) || width < 32 || width > 4096) {
@@ -470,6 +485,34 @@ export class ArenaStudioRenderer {
     // Auto-smooth threshold within a face (cos 38 deg) so curved cylinders/fillets interpolate smoothly
     // while 90-degree corners remain strictly flat even on welded meshes.
     const smoothCosThreshold = 0.788;
+    const finishOut: FinishEvalOutput = { nx: 0, ny: 0, nz: 1, albedoScale: 1, roughness: 0.34 };
+    const filmOut: ThinFilmOutput = { r: 1, g: 1, b: 1, sheen: 0 };
+
+    interface TransparentMeshData {
+      readonly order: number;
+      readonly pos: ArrayLike<number>;
+      readonly ind: ArrayLike<number>;
+      readonly proj: Float32Array;
+      readonly vNorm: Float32Array;
+      readonly triFace: Int32Array;
+      readonly baseR: number;
+      readonly baseG: number;
+      readonly baseB: number;
+      readonly metallic: number;
+      readonly roughness: number;
+      readonly opacity: number;
+      readonly transmission: number;
+      readonly ior: number;
+      readonly film: number;
+      readonly finish: ResolvedCpuFinish | null;
+      readonly bodyTagBase: number;
+    }
+    interface TransparentTriRef {
+      readonly meshData: TransparentMeshData;
+      readonly triIndex: number;
+      readonly avgZ: number;
+    }
+    const transTris: TransparentTriRef[] = [];
 
     for (let mi = 0; mi < meshes.length; mi++) {
       const mesh = meshes[mi];
@@ -479,10 +522,17 @@ export class ArenaStudioRenderer {
       const triCount = Math.floor(ind.length / 3);
       if (vCount === 0 || triCount === 0) continue;
 
+      const opacity = resolveOpacity(mesh.opacity);
+      const transmission = resolveTransmission(mesh.transmission);
+      const ior = resolveIor(mesh.ior);
+      const film = resolveFilm(mesh.film);
+      const isTransparent = isTransparentParams(opacity, transmission);
+      const finishCfg = resolveCpuFinish(mesh.finish, mesh.finishScale, mesh.finishStrength, mesh.finishAxis);
+
       this.ensureScratch(vCount, triCount);
-      const scr = this.projScratch;
-      const vNorm = this.smoothNormalScratch;
-      const triFace = this.triFaceScratch;
+      const scr = isTransparent ? new Float32Array(vCount * 4) : this.projScratch;
+      const vNorm = isTransparent ? new Float32Array(vCount * 3) : this.smoothNormalScratch;
+      const triFace = isTransparent ? new Int32Array(triCount) : this.triFaceScratch;
 
       // Resolve per-triangle B-Rep faceId
       const fovMap = mesh.faceOfVertex;
@@ -584,13 +634,45 @@ export class ArenaStudioRenderer {
       const baseR = color[0];
       const baseG = color[1];
       const baseB = color[2];
-      const metallic = Math.min(1, Math.max(0, mesh.metallic ?? 0.35));
-      const roughness = Math.min(1, Math.max(0.08, mesh.roughness ?? 0.34));
+      const metallic = Number.isFinite(mesh.metallic) ? clamp01(mesh.metallic!) : 0.35;
+      const roughness = Number.isFinite(mesh.roughness) ? Math.min(1, Math.max(0.08, mesh.roughness!)) : 0.34;
       const alpha = roughness * roughness;
       const alpha2 = alpha * alpha;
       const f0Base = 0.04 * (1 - metallic) + ((baseR + baseG + baseB) / 3) * metallic;
       const diffuseScale = 1 - metallic * 0.45;
       const bodyTagBase = ((mesh.bodyId ?? (mi + 1)) & 0x3fff) * 65536;
+
+      if (isTransparent) {
+        if (opacity <= 1e-3 && transmission <= 0.01) continue;
+        const meshData: TransparentMeshData = {
+          order: mi,
+          pos,
+          ind,
+          proj: scr,
+          vNorm,
+          triFace,
+          baseR,
+          baseG,
+          baseB,
+          metallic,
+          roughness,
+          opacity,
+          transmission,
+          ior,
+          film,
+          finish: finishCfg,
+          bodyTagBase,
+        };
+        for (let t = 0; t < triCount; t++) {
+          const base = t * 3;
+          const z0 = scr[ind[base] * 4 + 2];
+          const z1 = scr[ind[base + 1] * 4 + 2];
+          const z2 = scr[ind[base + 2] * 4 + 2];
+          if (z0 <= 1e-3 || z1 <= 1e-3 || z2 <= 1e-3) continue;
+          transTris.push({ meshData, triIndex: t, avgZ: (z0 + z1 + z2) / 3 });
+        }
+        continue;
+      }
 
       for (let t = 0; t < triCount; t++) {
         const base = t * 3;
@@ -621,12 +703,18 @@ export class ArenaStudioRenderer {
         const p0x = pos[i0 * 3];
         const p0y = pos[i0 * 3 + 1];
         const p0z = pos[i0 * 3 + 2];
-        const e1x = pos[i1 * 3] - p0x;
-        const e1y = pos[i1 * 3 + 1] - p0y;
-        const e1z = pos[i1 * 3 + 2] - p0z;
-        const e2x = pos[i2 * 3] - p0x;
-        const e2y = pos[i2 * 3 + 1] - p0y;
-        const e2z = pos[i2 * 3 + 2] - p0z;
+        const p1x = pos[i1 * 3];
+        const p1y = pos[i1 * 3 + 1];
+        const p1z = pos[i1 * 3 + 2];
+        const p2x = pos[i2 * 3];
+        const p2y = pos[i2 * 3 + 1];
+        const p2z = pos[i2 * 3 + 2];
+        const e1x = p1x - p0x;
+        const e1y = p1y - p0y;
+        const e1z = p1z - p0z;
+        const e2x = p2x - p0x;
+        const e2y = p2y - p0y;
+        const e2z = p2z - p0z;
         let fnX = e1y * e2z - e1z * e2y;
         let fnY = e1z * e2x - e1x * e2z;
         let fnZ = e1x * e2y - e1y * e2x;
@@ -638,9 +726,9 @@ export class ArenaStudioRenderer {
         fnZ *= invFn;
 
         // Centroid view direction for two-sided orientation & fast half-vector
-        const midX = (p0x + pos[i1 * 3] + pos[i2 * 3]) / 3;
-        const midY = (p0y + pos[i1 * 3 + 1] + pos[i2 * 3 + 1]) / 3;
-        const midZ = (p0z + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) / 3;
+        const midX = (p0x + p1x + p2x) / 3;
+        const midY = (p0y + p1y + p2y) / 3;
+        const midZ = (p0z + p1z + p2z) / 3;
         let viewX = eyeX - midX;
         let viewY = eyeY - midY;
         let viewZ = eyeZ - midZ;
@@ -748,6 +836,42 @@ export class ArenaStudioRenderer {
                 nyBuf[idx] = gNy;
                 nzBuf[idx] = gNz;
 
+                let effBaseR = baseR;
+                let effBaseG = baseG;
+                let effBaseB = baseB;
+                let effAlpha2 = alpha2;
+                if (finishCfg) {
+                  const pb0 = b0 * invZ0 * z;
+                  const pb1 = b1 * invZ1 * z;
+                  const pb2 = 1 - pb0 - pb1;
+                  const wx = pb0 * p0x + pb1 * p1x + pb2 * p2x;
+                  const wy = pb0 * p0y + pb1 * p1y + pb2 * p2y;
+                  const wz = pb0 * p0z + pb1 * p1z + pb2 * p2z;
+                  evaluateProceduralFinish(
+                    finishCfg,
+                    wx,
+                    wy,
+                    wz,
+                    gNx,
+                    gNy,
+                    gNz,
+                    wnX,
+                    wnY,
+                    wnZ,
+                    roughness,
+                    z / focal,
+                    finishOut,
+                  );
+                  wnX = finishOut.nx;
+                  wnY = finishOut.ny;
+                  wnZ = finishOut.nz;
+                  effBaseR = baseR * finishOut.albedoScale;
+                  effBaseG = baseG * finishOut.albedoScale;
+                  effBaseB = baseB * finishOut.albedoScale;
+                  const effA = finishOut.roughness * finishOut.roughness;
+                  effAlpha2 = effA * effA;
+                }
+
                 const ndotlKey = wnX * keyX + wnY * keyY + wnZ * keyZ;
                 const kDiff = ndotlKey > 0 ? ndotlKey : 0;
                 const fDot = wnX * fillX + wnY * fillY + wnZ * fillZ;
@@ -757,8 +881,8 @@ export class ArenaStudioRenderer {
                 const hDot = wnX * hx + wnY * hy + wnZ * hz;
                 const ndoth = hDot > 0 ? hDot : 0;
 
-                const denom = ndoth * ndoth * (alpha2 - 1) + 1;
-                const specD = alpha2 / (Math.PI * denom * denom);
+                const denom = ndoth * ndoth * (effAlpha2 - 1) + 1;
+                const specD = effAlpha2 / (Math.PI * denom * denom);
                 const oneMinusV = 1 - ndotv;
                 const om2 = oneMinusV * oneMinusV;
                 const fresnel = f0Base + (1 - f0Base) * (om2 * om2 * oneMinusV);
@@ -768,9 +892,17 @@ export class ArenaStudioRenderer {
                 const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
                 const diff = (hemi + kDiff * 0.78 + (fDot > 0 ? fDot : 0) * 0.28 + (rDot > 0 ? rDot : 0) * 0.18) * diffuseScale;
 
-                rBuf[idx] = toneMapAcesSrgb(baseR * diff + spec + fresnel * 0.06);
-                gBuf[idx] = toneMapAcesSrgb(baseG * diff + spec + fresnel * 0.07);
-                bBuf[idx] = toneMapAcesSrgb(baseB * diff + spec * 1.05 + fresnel * 0.10);
+                if (film > 1e-4) {
+                  applyThinFilmTint(film, ndotv, filmOut);
+                  const sheen = fresnel * filmOut.sheen * 0.35;
+                  rBuf[idx] = toneMapAcesSrgb(effBaseR * diff + spec * filmOut.r + fresnel * 0.06 + sheen * 0.28);
+                  gBuf[idx] = toneMapAcesSrgb(effBaseG * diff + spec * filmOut.g + fresnel * 0.07 + sheen * 0.78);
+                  bBuf[idx] = toneMapAcesSrgb(effBaseB * diff + spec * 1.05 * filmOut.b + fresnel * 0.10 + sheen);
+                } else {
+                  rBuf[idx] = toneMapAcesSrgb(effBaseR * diff + spec + fresnel * 0.06);
+                  gBuf[idx] = toneMapAcesSrgb(effBaseG * diff + spec + fresnel * 0.07);
+                  bBuf[idx] = toneMapAcesSrgb(effBaseB * diff + spec * 1.05 + fresnel * 0.10);
+                }
               }
             }
             w0 += dw0;
@@ -821,6 +953,235 @@ export class ArenaStudioRenderer {
             rBuf[idx] = (rBuf[idx] * keep + er * k + 0.5) | 0;
             gBuf[idx] = (gBuf[idx] * keep + eg * k + 0.5) | 0;
             bBuf[idx] = (bBuf[idx] * keep + eb * k + 0.5) | 0;
+          }
+        }
+      }
+    }
+
+    // Pass 2: Back-to-front depth-sorted glass / translucent alpha + Fresnel + thin-film pass.
+    // Runs after the opaque edge pass so inner opaque components keep crisp silhouettes through glass
+    // and never writes opaque Z depth so layered glass panes blend cleanly.
+    if (transTris.length > 0) {
+      transTris.sort((a, b) => (b.avgZ - a.avgZ) || (a.meshData.order - b.meshData.order) || (a.triIndex - b.triIndex));
+      for (let ti = 0; ti < transTris.length; ti++) {
+        const ref = transTris[ti];
+        const m = ref.meshData;
+        const t = ref.triIndex;
+        const pos = m.pos;
+        const ind = m.ind;
+        const scr = m.proj;
+        const vNorm = m.vNorm;
+        const base = t * 3;
+        const i0 = ind[base];
+        const i1 = ind[base + 1];
+        const i2 = ind[base + 2];
+        const ax = scr[i0 * 4];
+        const ay = scr[i0 * 4 + 1];
+        const bx = scr[i1 * 4];
+        const by = scr[i1 * 4 + 1];
+        const cxS = scr[i2 * 4];
+        const cyS = scr[i2 * 4 + 1];
+
+        const area = (bx - ax) * (cyS - ay) - (by - ay) * (cxS - ax);
+        if (Math.abs(area) < 1e-6) continue;
+
+        const xMin = Math.max(0, Math.floor(Math.min(ax, bx, cxS)));
+        const xMax = Math.min(W - 1, Math.ceil(Math.max(ax, bx, cxS)));
+        const yMin = Math.max(0, Math.floor(Math.min(ay, by, cyS)));
+        const yMax = Math.min(H - 1, Math.ceil(Math.max(ay, by, cyS)));
+        if (xMin > xMax || yMin > yMax) continue;
+
+        const p0x = pos[i0 * 3];
+        const p0y = pos[i0 * 3 + 1];
+        const p0z = pos[i0 * 3 + 2];
+        const p1x = pos[i1 * 3];
+        const p1y = pos[i1 * 3 + 1];
+        const p1z = pos[i1 * 3 + 2];
+        const p2x = pos[i2 * 3];
+        const p2y = pos[i2 * 3 + 1];
+        const p2z = pos[i2 * 3 + 2];
+        const e1x = p1x - p0x;
+        const e1y = p1y - p0y;
+        const e1z = p1z - p0z;
+        const e2x = p2x - p0x;
+        const e2y = p2y - p0y;
+        const e2z = p2z - p0z;
+        let fnX = e1y * e2z - e1z * e2y;
+        let fnY = e1z * e2x - e1x * e2z;
+        let fnZ = e1x * e2y - e1y * e2x;
+        const fnLen = Math.hypot(fnX, fnY, fnZ);
+        if (fnLen < 1e-12) continue;
+        const invFn = 1 / fnLen;
+        fnX *= invFn;
+        fnY *= invFn;
+        fnZ *= invFn;
+
+        const midX = (p0x + p1x + p2x) / 3;
+        const midY = (p0y + p1y + p2y) / 3;
+        const midZ = (p0z + p1z + p2z) / 3;
+        let viewX = eyeX - midX;
+        let viewY = eyeY - midY;
+        let viewZ = eyeZ - midZ;
+        const vLen = Math.hypot(viewX, viewY, viewZ) || 1;
+        viewX /= vLen;
+        viewY /= vLen;
+        viewZ /= vLen;
+
+        const flip = fnX * viewX + fnY * viewY + fnZ * viewZ < 0 ? -1 : 1;
+        const gNx = fnX * flip;
+        const gNy = fnY * flip;
+        const gNz = fnZ * flip;
+
+        let n0x = vNorm[i0 * 3] * flip;
+        let n0y = vNorm[i0 * 3 + 1] * flip;
+        let n0z = vNorm[i0 * 3 + 2] * flip;
+        if (n0x * gNx + n0y * gNy + n0z * gNz < smoothCosThreshold) { n0x = gNx; n0y = gNy; n0z = gNz; }
+        let n1x = vNorm[i1 * 3] * flip;
+        let n1y = vNorm[i1 * 3 + 1] * flip;
+        let n1z = vNorm[i1 * 3 + 2] * flip;
+        if (n1x * gNx + n1y * gNy + n1z * gNz < smoothCosThreshold) { n1x = gNx; n1y = gNy; n1z = gNz; }
+        let n2x = vNorm[i2 * 3] * flip;
+        let n2y = vNorm[i2 * 3 + 1] * flip;
+        let n2z = vNorm[i2 * 3 + 2] * flip;
+        if (n2x * gNx + n2y * gNy + n2z * gNz < smoothCosThreshold) { n2x = gNx; n2y = gNy; n2z = gNz; }
+
+        let hx = keyX + viewX;
+        let hy = keyY + viewY;
+        let hz = keyZ + viewZ;
+        const hLen = Math.hypot(hx, hy, hz) || 1;
+        hx /= hLen;
+        hy /= hLen;
+        hz /= hLen;
+
+        const f0Ior = Math.pow((m.ior - 1) / (m.ior + 1), 2);
+        const f0 = f0Ior * (1 - m.metallic) + ((m.baseR + m.baseG + m.baseB) / 3) * m.metallic;
+        const diffuseScale = 1 - m.metallic * 0.45;
+        const baseAlpha = m.transmission > 0.01 ? Math.min(m.opacity, 1 - m.transmission * 0.85) : m.opacity;
+        const alpha = m.roughness * m.roughness;
+        const alpha2 = alpha * alpha;
+        const faceId = m.bodyTagBase + (m.triFace[t] & 0xffff);
+        const invArea = 1 / area;
+        const invZ0 = scr[i0 * 4 + 3];
+        const invZ1 = scr[i1 * 4 + 3];
+        const invZ2 = scr[i2 * 4 + 3];
+        const e01x = bx - ax;
+        const e01y = by - ay;
+        const e12x = cxS - bx;
+        const e12y = cyS - by;
+        const e20x = ax - cxS;
+        const e20y = ay - cyS;
+        const sign = area > 0 ? 1 : -1;
+        const signedInvArea = sign * invArea;
+        const dw2 = -e01y * sign;
+        const dw0 = -e12y * sign;
+        const dw1 = -e20y * sign;
+
+        for (let py = yMin; py <= yMax; py++) {
+          const sampleY = py + 0.5;
+          const rowOff = py * W;
+          const sampleX0 = xMin + 0.5;
+          let w2 = (e01x * (sampleY - ay) - e01y * (sampleX0 - ax)) * sign;
+          let w0 = (e12x * (sampleY - by) - e12y * (sampleX0 - bx)) * sign;
+          let w1 = (e20x * (sampleY - cyS) - e20y * (sampleX0 - cxS)) * sign;
+
+          for (let px = xMin; px <= xMax; px++) {
+            if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+              const b0 = w0 * signedInvArea;
+              const b1 = w1 * signedInvArea;
+              const b2 = 1 - b0 - b1;
+              const interpInvZ = b0 * invZ0 + b1 * invZ1 + b2 * invZ2;
+              const z = interpInvZ > 0 ? 1 / interpInvZ : 1e30;
+              const idx = rowOff + px;
+              if (z < depth[idx]) {
+                let wnX = b0 * n0x + b1 * n1x + b2 * n2x;
+                let wnY = b0 * n0y + b1 * n1y + b2 * n2y;
+                let wnZ = b0 * n0z + b1 * n1z + b2 * n2z;
+                const nLen2 = wnX * wnX + wnY * wnY + wnZ * wnZ;
+                if (nLen2 > 1e-12) {
+                  const invN = 1 / Math.sqrt(nLen2);
+                  wnX *= invN;
+                  wnY *= invN;
+                  wnZ *= invN;
+                } else {
+                  wnX = gNx;
+                  wnY = gNy;
+                  wnZ = gNz;
+                }
+
+                let effBaseR = m.baseR;
+                let effBaseG = m.baseG;
+                let effBaseB = m.baseB;
+                let effAlpha2 = alpha2;
+                if (m.finish) {
+                  const pb0 = b0 * invZ0 * z;
+                  const pb1 = b1 * invZ1 * z;
+                  const pb2 = 1 - pb0 - pb1;
+                  evaluateProceduralFinish(
+                    m.finish,
+                    pb0 * p0x + pb1 * p1x + pb2 * p2x,
+                    pb0 * p0y + pb1 * p1y + pb2 * p2y,
+                    pb0 * p0z + pb1 * p1z + pb2 * p2z,
+                    gNx,
+                    gNy,
+                    gNz,
+                    wnX,
+                    wnY,
+                    wnZ,
+                    m.roughness,
+                    z / focal,
+                    finishOut,
+                  );
+                  wnX = finishOut.nx;
+                  wnY = finishOut.ny;
+                  wnZ = finishOut.nz;
+                  effBaseR = m.baseR * finishOut.albedoScale;
+                  effBaseG = m.baseG * finishOut.albedoScale;
+                  effBaseB = m.baseB * finishOut.albedoScale;
+                  const effA = finishOut.roughness * finishOut.roughness;
+                  effAlpha2 = effA * effA;
+                }
+
+                const ndotlKey = wnX * keyX + wnY * keyY + wnZ * keyZ;
+                const kDiff = ndotlKey > 0 ? ndotlKey : 0;
+                const fDot = wnX * fillX + wnY * fillY + wnZ * fillZ;
+                const rDot = wnX * rimX + wnY * rimY + wnZ * rimZ;
+                const vDot = wnX * viewX + wnY * viewY + wnZ * viewZ;
+                const ndotv = vDot > 0 ? vDot : 0;
+                const hDot = wnX * hx + wnY * hy + wnZ * hz;
+                const ndoth = hDot > 0 ? hDot : 0;
+
+                const denom = ndoth * ndoth * (effAlpha2 - 1) + 1;
+                const specD = effAlpha2 / (Math.PI * denom * denom);
+                const oneMinusV = 1 - ndotv;
+                const om2 = oneMinusV * oneMinusV;
+                const fresnel = f0 + (1 - f0) * (om2 * om2 * oneMinusV);
+                const rawSpec = specD * fresnel * (0.28 + kDiff * 0.55);
+                const spec = rawSpec > 1.6 ? 1.6 : rawSpec;
+                const effAlpha = clamp01(baseAlpha + fresnel * (0.22 + m.transmission * 0.35));
+                if (effAlpha <= 1e-4 && spec <= 1e-4) continue;
+
+                const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
+                const diff = (hemi + kDiff * 0.78 + (fDot > 0 ? fDot : 0) * 0.28 + (rDot > 0 ? rDot : 0) * 0.18) * diffuseScale;
+                const srcR = toneMapAcesLinear(effBaseR * diff);
+                const srcG = toneMapAcesLinear(effBaseG * diff);
+                const srcB = toneMapAcesLinear(effBaseB * diff);
+                const specLin = toneMapAcesLinear(spec);
+                applyThinFilmTint(m.film, ndotv, filmOut);
+                const arSheen = (fresnel * 0.65 + 0.05) * filmOut.sheen;
+                const keep = 1 - effAlpha;
+                const dstR = SRGB_TO_LINEAR_LUT[rBuf[idx]];
+                const dstG = SRGB_TO_LINEAR_LUT[gBuf[idx]];
+                const dstB = SRGB_TO_LINEAR_LUT[bBuf[idx]];
+
+                rBuf[idx] = linearToSrgbByte(dstR * keep + srcR * effAlpha + specLin * filmOut.r + arSheen * 0.18);
+                gBuf[idx] = linearToSrgbByte(dstG * keep + srcG * effAlpha + specLin * filmOut.g + arSheen * 0.72);
+                bBuf[idx] = linearToSrgbByte(dstB * keep + srcB * effAlpha + specLin * 1.05 * filmOut.b + arSheen);
+                faceBuf[idx] = faceId;
+              }
+            }
+            w0 += dw0;
+            w1 += dw1;
+            w2 += dw2;
           }
         }
       }

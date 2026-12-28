@@ -1009,4 +1009,108 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
     assert.equal(glassPayload.bodies[0].ior, 1.52);
     assert.equal(glassPayload.bodies[0].film, 0.65);
   });
+
+  it('supports --cpu-theme light|dark, forwards glass/finish fields, and renders #5769 reproducer transparently', async () => {
+    const { buildStudioPreviewMeshes, parseCpuTheme, resolveStudioPreviewTheme } = await import('./barocad-cpu-render.mjs');
+    assert.equal(parseCliArgs(['p.barocad']).cpuTheme, undefined);
+    assert.equal(parseCliArgs(['p.barocad', '--cpu-theme', 'light']).cpuTheme, 'light');
+    assert.equal(parseCliArgs(['p.barocad', '--cpu-theme', 'DARK']).cpuTheme, 'dark');
+    assert.throws(() => parseCpuTheme('neon'), /Invalid --cpu-theme/);
+    assert.throws(() => parseCliArgs(['p.barocad', '--cpu-theme']), /Missing value for --cpu-theme/);
+    assert.throws(() => parseCliArgs(['p.barocad', '--cpu-theme', 'sepia']), /Invalid --cpu-theme/);
+
+    assert.equal(resolveStudioPreviewTheme({ look: 'dark-rim' }, 'light').theme, 'light');
+    assert.equal(resolveStudioPreviewTheme({ look: 'studio-white' }, 'dark').theme, 'dark');
+    assert.equal(resolveStudioPreviewTheme({ look: 'studio-white' }, undefined).theme, 'light');
+
+    const forwarded = buildStudioPreviewMeshes({
+      render: {
+        bodyAppearances: {
+          b1: {
+            color: '#1f2d38',
+            metallic: 0.1,
+            roughness: 0.06,
+            opacity: 0.35,
+            transmission: 0.82,
+            ior: 1.52,
+            film: 0.45,
+            finish: 'straight_knurl',
+            finishScale: 0.95,
+            finishStrength: 0.8,
+            finishAxis: [0, 1, 0],
+          },
+          b2: {
+            color: '#484e56',
+            opacity: Number.NaN,
+            finish: 'none',
+            finishScale: 0,
+            finishAxis: [0, 0, 0],
+          },
+        },
+      },
+      doc: { bodies: { b1: { name: 'win' }, b2: { name: 'bad' } } },
+    }, [
+      { key: 'b1', mesh: { positions: [0, 0, 0], indices: [0] } },
+      { key: 'b2', mesh: { positions: [0, 0, 0], indices: [0] } },
+    ], ['#888888'], hexToRgb);
+    assert.equal(forwarded[0].opacity, 0.35);
+    assert.equal(forwarded[0].transmission, 0.82);
+    assert.equal(forwarded[0].ior, 1.52);
+    assert.equal(forwarded[0].film, 0.45);
+    assert.equal(forwarded[0].finish, 'straight_knurl');
+    assert.equal(forwarded[0].finishScale, 0.95);
+    assert.equal(forwarded[0].finishStrength, 0.8);
+    assert.deepEqual(forwarded[0].finishAxis, [0, 1, 0]);
+    assert.equal(forwarded[1].opacity, undefined);
+    assert.equal(forwarded[1].finish, undefined);
+    assert.equal(forwarded[1].finishScale, undefined);
+    assert.equal(forwarded[1].finishAxis, undefined);
+
+    // End-to-end #5769 reproducer on --backend cpu --cpu-mode studio --cpu-theme light.
+    const glassModel = `
+material chassis_ti base="#484e56" metalness=0.65 roughness=0.42 finish=bead_blasted
+material knob_knurl base="#adb5bd" metalness=0.92 roughness=0.28 finish=straight_knurl finish_axis=y
+material lcd_glass base="#1f2d38" metalness=0.10 roughness=0.06 opacity=0.35 transmission=0.82 ior=1.52 film=0.45
+
+part sample:
+  box housing size=[40,60,20] at=[0,0,10] material=chassis_ti
+  cylinder inner_marker r=8 h=6 at=[0,0,18] color="#d95b2b"
+  box window size=[30,44,1.6] at=[0,0,22] material=lcd_glass
+  cylinder knob r=8 h=10 axis=y at=[0,35,10] material=knob_knurl
+`.trim();
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-cpu-studio-5769-'));
+    try {
+      const inputPath = join(tmp, 'glass_cpu.barocad');
+      const outDir = join(tmp, 'out');
+      writeFileSync(inputPath, glassModel, 'utf8');
+      const report = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light', '--views', 'iso,top', '--size', '320x240', '--out', outDir, '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(report.ok, true, JSON.stringify(report.errors));
+      assert.equal(report.cpuMode, 'studio');
+      assert.equal(report.cpuTheme, 'light');
+
+      const topPng = decodePngToRgba(readFileSync(join(outDir, 'top.png')));
+      // Bright light-theme backdrop in top-left corner
+      assert.ok(topPng.rgba[0] > 215 && topPng.rgba[1] > 215 && topPng.rgba[2] > 215, `expected light corner, got ${[...topPng.rgba.slice(0, 3)]}`);
+      // Orange inner_marker shows clearly through lcd_glass near center of top.png
+      let maxWarmDiff = -999;
+      const x0 = Math.floor(topPng.width * 0.35);
+      const x1 = Math.floor(topPng.width * 0.65);
+      const y0 = Math.floor(topPng.height * 0.35);
+      const y1 = Math.floor(topPng.height * 0.65);
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const o = (y * topPng.width + x) * 4;
+          const diff = topPng.rgba[o] - topPng.rgba[o + 2];
+          if (diff > maxWarmDiff) maxWarmDiff = diff;
+        }
+      }
+      assert.ok(maxWarmDiff > 30, `expected orange marker transmitted through lcd_glass in top.png (max R-B=${maxWarmDiff})`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

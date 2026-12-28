@@ -492,7 +492,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
   }
 }
 
-async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode) {
+async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme) {
   return renderWithCpuMode({
     core,
     compiled,
@@ -503,6 +503,7 @@ async function renderWithCpuFallback(core, compiled, bodies, views, width, heigh
     outDir,
     fallbackReason,
     cpuMode,
+    cpuTheme,
     deps: {
       viewSpecs: VIEW_SPECS,
       defaultPalette: DEFAULT_PALETTE,
@@ -671,15 +672,8 @@ export async function verifyAndRenderBarocad(options) {
       }
     } else if (options.backend === 'cpu') {
       renderResult = await renderWithCpuFallback(
-        core,
-        compiled,
-        bodies,
-        options.views,
-        options.width,
-        options.height,
-        outDir,
-        'requested cpu backend',
-        cpuMode,
+        core, compiled, bodies, options.views, options.width, options.height, outDir,
+        'requested cpu backend', cpuMode, options.cpuTheme,
       );
     } else {
       const scenePayload = buildScenePayload(compiled, bodies, renderStyle);
@@ -695,15 +689,8 @@ export async function verifyAndRenderBarocad(options) {
         }
         const reason = err instanceof Error ? err.message : String(err);
         renderResult = await renderWithCpuFallback(
-          core,
-          compiled,
-          bodies,
-          options.views,
-          options.width,
-          options.height,
-          outDir,
-          reason,
-          cpuMode,
+          core, compiled, bodies, options.views, options.width, options.height, outDir,
+          reason, cpuMode, options.cpuTheme,
         );
       }
     }
@@ -740,6 +727,7 @@ export async function verifyAndRenderBarocad(options) {
         defaultPalette: DEFAULT_PALETTE,
         renderMotionWithCpuStudio,
         hexToRgb,
+        cpuTheme: options.cpuTheme,
         decodePngToRgba,
         computeNonBackgroundRatio,
         viewSpecs: VIEW_SPECS,
@@ -784,6 +772,7 @@ export async function verifyAndRenderBarocad(options) {
     input: absInput,
     backend: assemblyVideo?.backend ?? renderResult?.backend ?? 'none',
     cpuMode: renderResult?.backend === 'cpu-fallback' ? (renderResult.cpuMode ?? cpuMode) : cpuMode,
+    ...(options.cpuTheme ? { cpuTheme: options.cpuTheme } : {}),
     renderStyle,
     pathTrace: Boolean(options.pathTrace),
     ...(options.pathTrace ? { ptSamples: options.ptSamples ?? 32 } : {}),
