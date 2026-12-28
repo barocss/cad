@@ -82,10 +82,12 @@ import type {
 export const MAX_TOTAL_DOC_NODES = 16384;
 
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
-  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive', 'finish', 'finish_scale', 'finish_strength',
+  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive',
+  'finish', 'finish_scale', 'finish_strength', 'finish_axis',
 ]);
 const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
   'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain',
+  'bead_blasted', 'straight_knurl',
   'cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted',
 ]);
 const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
@@ -418,8 +420,16 @@ export function emitGeometryLines(
           finishScale = sc;
         }
         const finishStrength = readOptRange(kv.finish_strength, 'finish_strength', 0, 1);
-        if ((finishScale !== undefined || finishStrength !== undefined) && (!finish || finish === 'none')) {
-          throw new Error(`material "${name}": finish_scale/finish_strength requires a non-"none" finish`);
+        let finishAxis: readonly [number, number, number] | undefined;
+        if (kv.finish_axis !== undefined) {
+          const axTok = kv.finish_axis.replace(/^["']|["']$/g, '').trim().toLowerCase();
+          if (axTok === 'x') finishAxis = [1, 0, 0];
+          else if (axTok === 'y') finishAxis = [0, 1, 0];
+          else if (axTok === 'z') finishAxis = [0, 0, 1];
+          else throw new Error(`Invalid material finish_axis "${kv.finish_axis}" (expected x | y | z)`);
+        }
+        if ((finishScale !== undefined || finishStrength !== undefined || finishAxis !== undefined) && (!finish || finish === 'none')) {
+          throw new Error(`material "${name}": finish_scale/finish_strength/finish_axis requires a non-"none" finish`);
         }
         const mat: BarocadMaterialDef = {
           name,
@@ -432,6 +442,7 @@ export function emitGeometryLines(
           ...(finish !== undefined ? { finish } : {}),
           ...(finishScale !== undefined ? { finishScale } : {}),
           ...(finishStrength !== undefined ? { finishStrength } : {}),
+          ...(finishAxis !== undefined ? { finishAxis } : {}),
         };
         state.materialsMap.set(name, mat);
         state.materialLineByName.set(name, lineNo);

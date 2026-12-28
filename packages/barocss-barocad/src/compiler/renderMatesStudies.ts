@@ -71,7 +71,9 @@ const FINISH_PRESET_DEFAULTS: Readonly<Record<string, { scale: number; strength:
   brushed_metal: { scale: 0.32, strength: 0.72 },
   cast_grain: { scale: 0.9, strength: 0.68 },
   knurled: { scale: 1.7, strength: 0.85 },
-  leather_grain: { scale: 1.4, strength: 0.75 },
+  leather_grain: { scale: 0.54, strength: 0.52 },
+  bead_blasted: { scale: 0.22, strength: 0.42 },
+  straight_knurl: { scale: 0.95, strength: 0.78 },
   cast: { scale: 0.6, strength: 0.7 },
   'sand-cast': { scale: 1.2, strength: 0.8 },
   machined: { scale: 0.4, strength: 0.6 },
@@ -571,6 +573,7 @@ export function attachBodiesRenderAndMatesToDoc(
                 finish: matDef.finish,
                 ...(matDef.finishScale !== undefined ? { finish_scale: matDef.finishScale } : {}),
                 ...(matDef.finishStrength !== undefined ? { finish_strength: matDef.finishStrength } : {}),
+                ...(matDef.finishAxis !== undefined ? { finish_axis: matDef.finishAxis[0] > 0.5 ? 'x' : matDef.finishAxis[1] > 0.5 ? 'y' : 'z' } : {}),
               } : {}),
             });
           }
@@ -588,6 +591,7 @@ export function attachBodiesRenderAndMatesToDoc(
             finish: rec.material.finish,
             ...(rec.material.finishScale !== undefined ? { finishScale: rec.material.finishScale } : {}),
             ...(rec.material.finishStrength !== undefined ? { finishStrength: rec.material.finishStrength } : {}),
+            ...(rec.material.finishAxis !== undefined ? { finishAxis: rec.material.finishAxis } : {}),
           } : {}),
         };
       }
@@ -623,6 +627,7 @@ export function attachBodiesRenderAndMatesToDoc(
               kind: app.finish,
               scale: app.finishScale ?? preset.scale,
               strength: app.finishStrength ?? preset.strength,
+              ...(app.finishAxis ? { axis: [app.finishAxis[0], app.finishAxis[1], app.finishAxis[2]] as [number, number, number] } : {}),
             },
           } : {}),
         };

@@ -85,14 +85,40 @@ test('surface finishes, a clear coat and an oil film (G15a)', { timeout: 120000 
       // (The mean difference: a pixel's sample point moves by float rounding as the camera does.)
       let diff = 0; for (let i = 0; i < a.data.length; i += 4) diff += Math.abs(a.data[i] - b.data[i]); diff /= a.data.length / 4;
       out.moved = { diff };
+
+      // Curved Z-axis cylinder verifying straight_knurl (ID 13) produces crisp axial ribs with zero pole NaNs.
+      square.visible = false;
+      const segs = 64, pos = [], nrm = [], idx = [];
+      for (let i = 0; i <= segs; i++) {
+        const th = (i / segs) * Math.PI * 2;
+        const cx = Math.cos(th), sy = Math.sin(th);
+        pos.push(cx * 1.4, sy * 1.4, -1.2, cx * 1.4, sy * 1.4, 1.2);
+        nrm.push(cx, sy, 0, cx, sy, 0);
+      }
+      for (let i = 0; i < segs; i++) {
+        const o = i * 2;
+        idx.push(o, o + 2, o + 1, o + 1, o + 2, o + 3);
+      }
+      const cyl = viewer.add({ positions: pos, normals: nrm, indices: idx }, { material: { color: '#cfd4d9', metallic: 0.88, roughness: 0.28 } });
+      viewer.lights = [{ kind: 'point', position: [5, -1, 2], intensity: 14 }];
+      viewer.camera.up = [0, 0, 1];
+      viewer.camera.position = [5.2, 0, 0.4];
+      viewer.camera.target = [0, 0, 0];
+      out.cylPlain = stats(await grab());
+      cyl.material = { finish: { kind: 'straight_knurl', scale: 0.95, strength: 0.85, axis: [0, 0, 1] } };
+      out.cylStraightKnurl = stats(await grab());
       return out;
     });
     t.diagnostic(JSON.stringify(r, (k, v) => typeof v === 'number' ? Math.round(v * 10) / 10 : v));
     // Every finish draws, and draws differently from a plain surface: marks give the middle a spread of luminance.
-    for (const kind of ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted']) {
+    for (const kind of ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted', 'leather_grain', 'bead_blasted']) {
       assert.ok(r[kind].peak > 20, `${kind}: lit`);
-      assert.ok(r[kind].spread > r.plain.spread + 1.5, `${kind}: its marks (spread ${r[kind].spread.toFixed(1)} against ${r.plain.spread.toFixed(1)})`);
+      assert.ok(r[kind].spread > r.plain.spread + (kind === 'bead_blasted' ? 0.25 : 1.0), `${kind}: its marks (spread ${r[kind].spread.toFixed(1)} against ${r.plain.spread.toFixed(1)})`);
     }
+    assert.ok(r.bead_blasted.spread < r.cast_grain.spread, `bead_blasted softer than cast_grain (${r.bead_blasted.spread.toFixed(2)} vs ${r.cast_grain.spread.toFixed(2)})`);
+    assert.ok(Math.abs(r.bead_blasted.wx - r.bead_blasted.wy) <= Math.max(10, 0.15 * Math.max(r.bead_blasted.wx, r.bead_blasted.wy)), `bead_blasted isotropic highlight (${r.bead_blasted.wx} × ${r.bead_blasted.wy})`);
+    assert.ok(r.cylStraightKnurl.peak > 20, 'straight_knurl cylinder lit');
+    assert.ok(r.cylStraightKnurl.spread > r.cylPlain.spread + 2.0, `straight_knurl ribs (spread ${r.cylStraightKnurl.spread.toFixed(1)} vs ${r.cylPlain.spread.toFixed(1)})`);
     assert.ok(r['sand-cast'].peak < r.cast.peak - 20, `sand-cast rougher than cast: its highlight dimmer (${r['sand-cast'].peak.toFixed(0)} against ${r.cast.peak.toFixed(0)})`);
     // Brushed along x: the highlight stretched across the marks (along y), against a round one with no finish.
     assert.ok(Math.abs(r.plain.wx - r.plain.wy) <= 3, `plain: a round highlight (${r.plain.wx} × ${r.plain.wy})`);

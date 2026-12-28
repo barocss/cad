@@ -197,7 +197,7 @@ test('renderStyle packs bit 16 in shadowActive.z and contactK.z without perturbi
   assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: NaN }), /opacity/);
 });
 
-test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, cast_grain, knurled, leather_grain and none cleanly', () => {
+test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, cast_grain, knurled, leather_grain, bead_blasted, straight_knurl and none cleanly', () => {
   const tri = material => new Mesh(new Geometry(prepareGeometry({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] }), owner()), owner(), 3, { material });
   const f = new Float32Array(64);
   const cases = [
@@ -205,10 +205,16 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
     ['brushed_metal', 9, 0.32, 0.72],
     ['cast_grain', 10, 0.9, 0.68],
     ['knurled', 6, 1.7, 0.85],
-    ['leather_grain', 11, 1.4, 0.75],
+    ['leather_grain', 11, 0.54, 0.52],
+    ['bead_blasted', 12, 0.22, 0.42],
+    ['straight_knurl', 13, 0.95, 0.78],
   ];
   assert.equal(SURFACE_FINISHES.indexOf('leather_grain') + 1, 11);
+  assert.equal(SURFACE_FINISHES.indexOf('bead_blasted') + 1, 12);
+  assert.equal(SURFACE_FINISHES.indexOf('straight_knurl') + 1, 13);
   assert.ok(PROCEDURAL_SURFACE_FINISHES.includes('leather_grain'));
+  assert.ok(PROCEDURAL_SURFACE_FINISHES.includes('bead_blasted'));
+  assert.ok(PROCEDURAL_SURFACE_FINISHES.includes('straight_knurl'));
   for (const [name, expectedKind, expectedScale, expectedStrength] of cases) {
     const m = tri({ surfaceFinish: name, clearcoat: 0.65 });
     m.pack(f, 0, 1);
@@ -234,10 +240,27 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
   assert.equal(f[52], 11, 'explicit leather_grain finish object keeps shader id 11');
   assert.equal(f[53], Math.fround(3.2), 'explicit leather_grain scale overrides default');
   assert.equal(f[54], Math.fround(0.9), 'explicit leather_grain strength overrides default');
+  m.material = { finish: { kind: 'bead_blasted', scale: 0.3, strength: 0.5 } };
+  m.pack(f, 0, 1);
+  assert.equal(f[52], 12, 'explicit bead_blasted finish object keeps shader id 12');
+  assert.equal(f[53], Math.fround(0.3));
+  assert.equal(f[54], Math.fround(0.5));
+  m.material = { finish: { kind: 'straight_knurl', scale: 0.65, strength: 0.82, axis: [1, 0, 0] } };
+  m.pack(f, 0, 1);
+  assert.equal(f[52], 13, 'explicit straight_knurl finish object keeps shader id 13');
+  assert.equal(f[53], Math.fround(0.65));
+  assert.equal(f[54], Math.fround(0.82));
+  assert.equal(f[56], 1);
+  assert.equal(f[57], 0);
+  assert.equal(f[58], 0);
   assert.throws(() => tri({ surfaceFinish: 'invalid_weave' }), /Unsupported surfaceFinish/);
   assert.match(materialLayerWGSL, /fn triplanarLeather/);
   assert.match(materialLayerWGSL, /case 11u:/);
-  assert.match(materialLayerWGSL, /mix\(0\.86, 1\.06,/);
+  assert.match(materialLayerWGSL, /mix\(0\.93, 1\.03,/);
+  assert.match(materialLayerWGSL, /fn triplanarBeadBlasted/);
+  assert.match(materialLayerWGSL, /case 12u:/);
+  assert.match(materialLayerWGSL, /fn straightKnurlEval/);
+  assert.match(materialLayerWGSL, /case 13u:/);
   assert.doesNotMatch(materialLayerWGSL, /pow\(abs\(nl\), vec3f\(6\.0\)\)/);
 });
 
