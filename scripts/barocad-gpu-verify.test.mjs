@@ -1216,4 +1216,120 @@ part block material=dark_body:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('keeps motion interference parity with static clearance (incl. >80 bodies), flags skipped frames honestly, and detects unbound no-op params (#5774)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-motion-5774-'));
+    try {
+      // 1. Overlapping 2-body model: every motion frame matches static interference (>0, strokeClean=false, ratio=0).
+      const overlapSrc = `
+param slide_pos = 0 [0..10]
+box a size=[20, 20, 20] at=[0, 0, 10]
+box b size=[20, 20, 20] at=[5, 0, 10]
+`.trim();
+      const overlapPath = join(tmp, 'overlap.barocad');
+      writeFileSync(overlapPath, overlapSrc, 'utf8');
+      const overlapReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, overlapPath, '--backend', 'cpu', '--motion', '--motion-frames', '3', '--views', 'iso', '--size', '128x96', '--out', join(tmp, 'out-overlap'), '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(overlapReport.ok, true, JSON.stringify(overlapReport.errors));
+      assert.ok(overlapReport.interferenceCount > 0, `expected static interferenceCount > 0, got ${overlapReport.interferenceCount}`);
+      assert.equal(overlapReport.motion.frames.length, 3);
+      for (const f of overlapReport.motion.frames) {
+        assert.equal(f.clearanceSkipped, false);
+        assert.equal(f.interferenceCount, overlapReport.interferenceCount);
+        assert.equal(f.strokeClean, false);
+      }
+      assert.equal(overlapReport.motion.effectiveCleanStrokeRatio, 0);
+      assert.deepEqual(overlapReport.motion.noOpParams, ['slide_pos']);
+      const noOpDiag1 = overlapReport.diagnostics?.find((d) => d.kind === 'motion_no_op');
+      assert.ok(noOpDiag1, `expected motion_no_op diagnostic, got ${JSON.stringify(overlapReport.diagnostics)}`);
+      assert.equal(noOpDiag1.severity, 'warning');
+      assert.equal(noOpDiag1.remediation?.action, 'adjust_value');
+
+      // 2. Unbound param dial_angle on clean non-overlapping solid: noOpParams includes 'dial_angle', ratio=0 (never 1).
+      const unboundSrc = `
+param dial_angle = 0 [-180..180] type=angle unit=deg
+box body size=[20, 20, 20] at=[0, 0, 10]
+`.trim();
+      const unboundPath = join(tmp, 'unbound.barocad');
+      writeFileSync(unboundPath, unboundSrc, 'utf8');
+      const unboundReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, unboundPath, '--backend', 'cpu', '--motion', '--motion-frames', '3', '--views', 'iso', '--size', '128x96', '--out', join(tmp, 'out-unbound'), '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(unboundReport.ok, true, JSON.stringify(unboundReport.errors));
+      assert.deepEqual(unboundReport.motion.noOpParams, ['dial_angle']);
+      assert.equal(unboundReport.motion.effectiveCleanStrokeRatio, 0);
+      assert.ok(unboundReport.warnings.some((w) => /Motion sweep for param "dial_angle" produced zero geometric change/i.test(w)));
+      const noOpDiag2 = unboundReport.diagnostics?.find((d) => d.kind === 'motion_no_op');
+      assert.ok(noOpDiag2 && noOpDiag2.severity === 'warning' && noOpDiag2.remediation?.parameter === 'dial_angle');
+
+      // 3. Mixed 1 bound + 1 unbound param: detects unbound dial_angle even though slide_pos moves!
+      const mixedSrc = `
+param slide_pos = 0 [0..20]
+param dial_angle = 0 [-180..180] type=angle unit=deg
+box a size=[10, 10, 10] at=[slide_pos, 0, 5]
+box b size=[10, 10, 10] at=[0, 40, 5]
+`.trim();
+      const mixedPath = join(tmp, 'mixed.barocad');
+      writeFileSync(mixedPath, mixedSrc, 'utf8');
+      const mixedReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, mixedPath, '--backend', 'cpu', '--motion', '--motion-frames', '3', '--views', 'iso', '--size', '128x96', '--out', join(tmp, 'out-mixed'), '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(mixedReport.ok, true, JSON.stringify(mixedReport.errors));
+      assert.deepEqual(mixedReport.motion.noOpParams, ['dial_angle']);
+      assert.equal(mixedReport.motion.effectiveCleanStrokeRatio, 0.5);
+
+      // 4. --skip-clearance reports clearanceSkipped=true, interferenceCount=null, strokeClean=null (never 0/true).
+      const skipReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, overlapPath, '--backend', 'cpu', '--motion', '--motion-frames', '2', '--skip-clearance', '--views', 'iso', '--size', '128x96', '--out', join(tmp, 'out-skip'), '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      for (const f of skipReport.motion.frames) {
+        assert.equal(f.clearanceSkipped, true);
+        assert.equal(f.interferenceCount, null);
+        assert.equal(f.strokeClean, null);
+      }
+
+      // 5. >80 bodies (90 bodies) still preserves static overlapping pairs instead of ignoring them.
+      const mockBodies = Array.from({ length: 90 }, (_, i) => ({
+        key: `b${i}`,
+        centroid: [i * 10, 0, 0],
+        volume: 100,
+        mesh: { positions: new Float32Array([i * 10, 0, 0, i * 10 + 1, 1, 1]), indices: new Uint32Array([0, 1, 0]) },
+      }));
+      let capturedOpts;
+      const mockCore90 = {
+        compileBarocad: () => ({
+          ok: true,
+          doc: { bodies: Object.fromEntries(mockBodies.map((b) => [b.key, { name: b.key }])) },
+          evalResult: { ok: true, bodies: mockBodies },
+          checks: [],
+          kernelErrors: [],
+        }),
+        analyzeBarocadAssemblyClearance: (_c, opts) => {
+          capturedOpts = opts;
+          return {
+            overlappingPairs: [{ bodyA: 'b0', bodyB: 'b1', interferenceVolumeMm3: 42, minClearanceMm: 0 }],
+            totalInterferenceVolumeMm3: 42,
+            minClearanceMm: 0,
+          };
+        },
+      };
+      const res90 = evaluateMotionFrames(mockCore90, 'param s = 0 [0..10]\nbox b0 size=[10,10,10]\n', 'm90.barocad', [], 2);
+      assert.equal(capturedOpts?.ignorePairs, undefined);
+      assert.equal(capturedOpts?.pairBudgetMs, undefined);
+      assert.equal(res90.frames[0].interferenceCount, 1);
+      assert.equal(res90.frames[0].strokeClean, false);
+      assert.equal(res90.effectiveCleanStrokeRatio, 0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

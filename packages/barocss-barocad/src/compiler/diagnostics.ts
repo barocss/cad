@@ -9,6 +9,7 @@ export type BarocadDiagnosticKind =
   | 'invalid_params'
   | 'geometry_refused'
   | 'interference_detected'
+  | 'motion_no_op'
   | 'geometry_clamped'
   | 'syntax_error'
   | 'unsupported'
@@ -331,6 +332,23 @@ export function classifyBarocadWarning(
     };
   }
 
+  // 2b. Unbound / no-op motion sweep parameters.
+  const noOpMatch = msg.match(/^Motion sweep for param "([^"]+)" produced zero geometric change/i);
+  if (noOpMatch) {
+    const param = noOpMatch[1];
+    return {
+      kind: 'motion_no_op',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: param,
+        hint: `Bind param "${param}" to geometry or a mate, or remove it from the motion sweep.`,
+      },
+    };
+  }
+
   // 3. Auto-clamped geometry warnings (e.g. `pipe ... bend_r ... clamped to ...`).
   if (/\b(?:clamped to|exceeds segment limit)\b/i.test(msg)) {
     const clampedParam = msg.match(/\b(bend_r|corner_r)\b/i)?.[1]?.toLowerCase();
@@ -533,6 +551,21 @@ export function classifyBarocadError(
 
   // 3b. Informational notices (e.g. skipped clearance checks, motion sweep ratio) must be checked
   // before geometry_refused (which matches `\bsweep\b`) and must not become syntax_error.
+  const noOpErrMatch = msg.match(/^Motion sweep for param "([^"]+)" produced zero geometric change/i);
+  if (noOpErrMatch) {
+    const param = noOpErrMatch[1];
+    return {
+      kind: 'motion_no_op',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: param,
+        hint: `Bind param "${param}" to geometry or a mate, or remove it from the motion sweep.`,
+      },
+    };
+  }
   if (INFO_NOTICE_RE.test(msg)) {
     return {
       kind: 'info',

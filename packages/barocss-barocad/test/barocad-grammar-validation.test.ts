@@ -2930,3 +2930,18 @@ test('bellows rejects invalid radii, non-integer/out-of-range ribs, spin-axis cr
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('#5774 classifyBarocadWarning and classifyBarocadError classify motion_no_op warnings cleanly', () => {
+  const msg = 'Motion sweep for param "dial_angle" produced zero geometric change (unbound or no-op param).';
+  const warnDiag = classifyBarocadWarning(msg);
+  assert.equal(warnDiag.kind, 'motion_no_op');
+  assert.equal(warnDiag.severity, 'warning');
+  assert.equal(warnDiag.remediation?.action, 'adjust_value');
+  assert.equal(warnDiag.remediation?.parameter, 'dial_angle');
+
+  const errDiag = classifyBarocadError(msg);
+  assert.equal(errDiag.kind, 'motion_no_op');
+  assert.equal(errDiag.severity, 'warning');
+  assert.equal(errDiag.remediation?.action, 'adjust_value');
+  assert.equal(errDiag.remediation?.parameter, 'dial_angle');
+});

@@ -297,10 +297,6 @@ function getBodyAabb(body) {
   return Number.isFinite(minX) ? [minX, minY, minZ, maxX, maxY, maxZ] : null;
 }
 
-function boxesOverlap(a, b) {
-  return a && b && a[0] <= b[3] && a[3] >= b[0] && a[1] <= b[4] && a[4] >= b[1] && a[2] <= b[5] && a[5] >= b[2];
-}
-
 function checkCompiledStrictBrep(core, compiled, bodies) {
   const frameErrors = [];
   for (const chk of compiled.checks ?? []) {
@@ -332,43 +328,84 @@ function checkCompiledStrictBrep(core, compiled, bodies) {
   return { manifoldOk, frameErrors };
 }
 
-function computeRigidConstantIgnorePairs(preparedFrames) {
-  const valid = preparedFrames.filter((pf) => pf.compiled && pf.byName.size > 0);
-  if (valid.length < 2) return [];
-  const allNames = new Set();
-  for (const pf of valid) {
-    for (const name of pf.byName.keys()) allNames.add(name);
-  }
-  if (allNames.size <= 80) return [];
-
-  const names = [...allNames];
-  const ignorePairs = [];
-  for (let i = 0; i < names.length; i++) {
-    const na = names[i];
-    for (let j = i + 1; j < names.length; j++) {
-      const nb = names[j];
-      let everOverlap = false;
-      let missing = false;
-      let dMin = Infinity; let dMax = -Infinity;
-      let vaMin = Infinity; let vaMax = -Infinity;
-      let vbMin = Infinity; let vbMax = -Infinity;
-      for (const pf of valid) {
-        const ea = pf.byName.get(na);
-        const eb = pf.byName.get(nb);
-        if (!ea || !eb) { missing = true; break; }
-        if (boxesOverlap(ea.aabb, eb.aabb)) everOverlap = true;
-        const ca = ea.centroid; const cb = eb.centroid;
-        const d = Math.hypot(ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]);
-        if (d < dMin) dMin = d; if (d > dMax) dMax = d;
-        if (ea.vol < vaMin) vaMin = ea.vol; if (ea.vol > vaMax) vaMax = ea.vol;
-        if (eb.vol < vbMin) vbMin = eb.vol; if (eb.vol > vbMax) vbMax = eb.vol;
-      }
-      if (everOverlap && !missing && (dMax - dMin < 0.05) && (vaMax - vaMin < 0.01) && (vbMax - vbMin < 0.01)) {
-        ignorePairs.push([na, nb]);
+function maxBodyGeometricDelta(basePf, testPf) {
+  if (!basePf?.compiled || !testPf?.compiled) return Infinity;
+  if (basePf.byName.size !== testPf.byName.size) return Infinity;
+  let maxDelta = 0;
+  for (const [name, a] of basePf.byName.entries()) {
+    const b = testPf.byName.get(name);
+    if (!b) return Infinity;
+    const dVol = Math.abs(a.vol - b.vol);
+    if (dVol > maxDelta) maxDelta = dVol;
+    for (let i = 0; i < 3; i++) {
+      const dc = Math.abs((a.centroid[i] ?? 0) - (b.centroid[i] ?? 0));
+      if (dc > maxDelta) maxDelta = dc;
+    }
+    if (Boolean(a.aabb) !== Boolean(b.aabb)) return Infinity;
+    if (a.aabb && b.aabb) {
+      for (let i = 0; i < 6; i++) {
+        const db = Math.abs(a.aabb[i] - b.aabb[i]);
+        if (db > maxDelta) maxDelta = db;
       }
     }
   }
-  return ignorePairs;
+  return maxDelta;
+}
+
+function snapshotPreparedFrame(core, frameSource, filename) {
+  const compiled = core.compileBarocad(frameSource, filename);
+  if (!compiled.ok) return null;
+  const evalResult = compiled.evalResult ?? core.evaluateDoc(compiled.doc, 1);
+  const bodies = evalResult.ok ? evalResult.bodies : [];
+  const byName = new Map();
+  const docBodies = compiled.doc?.bodies ?? {};
+  for (const b of bodies) {
+    const name = docBodies[b.key]?.name || b.key;
+    const c = Array.isArray(b.centroid) ? b.centroid : [0, 0, 0];
+    const vol = typeof b.volume === 'number' && Number.isFinite(b.volume) ? b.volume : 0;
+    byName.set(name, { key: b.key, name, centroid: c, vol, aabb: getBodyAabb(b) });
+  }
+  return { compiled, bodies, byName };
+}
+
+function detectNoOpSweepParams(core, source, filename, sweepParams, preparedFrames) {
+  const noOpParams = [];
+  if (sweepParams.length === 0) return noOpParams;
+  const validFrames = preparedFrames.filter((pf) => pf.compiled);
+  if (validFrames.length < 2) return noOpParams;
+
+  if (sweepParams.length === 1) {
+    const p = sweepParams[0];
+    let maxDelta = 0;
+    for (let k = 1; k < validFrames.length; k++) {
+      const d = maxBodyGeometricDelta(validFrames[0], validFrames[k]);
+      if (d > maxDelta) maxDelta = d;
+    }
+    if (maxDelta < 1e-6) noOpParams.push(p.name);
+    return noOpParams;
+  }
+
+  for (const p of sweepParams) {
+    if (p.max === p.min) {
+      noOpParams.push(p.name);
+      continue;
+    }
+    const baseSnap = snapshotPreparedFrame(core, rewriteBarocadParamValues(source, { [p.name]: p.min }), filename);
+    if (!baseSnap) continue;
+    let maxDelta = 0;
+    for (const frac of [0.37, 1]) {
+      const val = Number((p.min + frac * (p.max - p.min)).toFixed(6));
+      const testSnap = snapshotPreparedFrame(core, rewriteBarocadParamValues(source, { [p.name]: val }), filename);
+      if (!testSnap) {
+        maxDelta = Infinity;
+        break;
+      }
+      const d = maxBodyGeometricDelta(baseSnap, testSnap);
+      if (d > maxDelta) maxDelta = d;
+    }
+    if (maxDelta < 1e-6) noOpParams.push(p.name);
+  }
+  return noOpParams;
 }
 
 export function evaluateMotionFrames(core, source, filename, sweepParams, frameCount, options = {}) {
@@ -409,8 +446,10 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     const reason = options?.skipClearance ? '--skip-clearance' : `${maxBodies} bodies > 400`;
     warnings.push(`Motion pairwise assembly clearance skipped (${reason}).`);
   }
-  // On non-skipped frames we still compute rigid constant ignore pairs (helper retained cleanly).
-  const ignorePairs = skipClearance ? [] : computeRigidConstantIgnorePairs(preparedFrames);
+  const noOpParams = detectNoOpSweepParams(core, source, filename, sweepParams, preparedFrames);
+  for (const name of noOpParams) {
+    warnings.push(`Motion sweep for param "${name}" produced zero geometric change (unbound or no-op param).`);
+  }
 
   const frames = [];
   const sceneEntries = [];
@@ -427,8 +466,9 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
         params: pf.params,
         bodyCount: 0,
         manifoldOk: false,
-        interferenceCount: 0,
-        interferenceVolumeMm3: 0,
+        clearanceSkipped: skipClearance,
+        interferenceCount: skipClearance ? null : 0,
+        interferenceVolumeMm3: skipClearance ? null : 0,
         interferingPairs: [],
         newInterferencePairs: [],
         strokeClean: false,
@@ -440,12 +480,9 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     }
 
     const { manifoldOk, frameErrors } = checkCompiledStrictBrep(core, pf.compiled, pf.bodies);
-    const clearance = !skipClearance && pf.bodies.length >= 2
-      ? core.analyzeBarocadAssemblyClearance(pf.compiled, {
-          maxDistanceMm: 2.0,
-          pairBudgetMs: 120,
-          ...(ignorePairs.length > 0 ? { ignorePairs } : {}),
-        })
+    const frameSkipped = skipClearance && pf.bodies.length >= 2;
+    const clearance = !frameSkipped && pf.bodies.length >= 2
+      ? core.analyzeBarocadAssemblyClearance(pf.compiled, { maxDistanceMm: 2.0 })
       : { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null };
 
     const sortedPairs = [...clearance.overlappingPairs].sort(
@@ -459,7 +496,11 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     const newPairs = pf.index === 0
       ? []
       : sortedPairs.filter((pair) => !baseSet.has(canonicalPairKey(pair)));
-    const strokeClean = manifoldOk && pf.bodies.length > 0 && newPairs.length === 0 && frameErrors.length === 0;
+    const strokeClean = !manifoldOk || pf.bodies.length === 0 || frameErrors.length > 0
+      ? false
+      : frameSkipped
+        ? null
+        : (sortedPairs.length === 0 && newPairs.length === 0);
 
     frames.push({
       index: pf.index,
@@ -467,8 +508,9 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
       params: pf.params,
       bodyCount: pf.bodies.length,
       manifoldOk,
-      interferenceCount: sortedPairs.length,
-      interferenceVolumeMm3: Number(clearance.totalInterferenceVolumeMm3.toFixed(6)),
+      clearanceSkipped: frameSkipped,
+      interferenceCount: frameSkipped ? null : sortedPairs.length,
+      interferenceVolumeMm3: frameSkipped ? null : Number(clearance.totalInterferenceVolumeMm3.toFixed(6)),
       interferingPairs: sortedPairs.slice(0, 10).map(formatPairSummary),
       newInterferencePairs: newPairs.slice(0, 25).map(formatPairSummary),
       strokeClean,
@@ -478,9 +520,12 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     sceneEntries.push({ compiled: pf.compiled, bodies: pf.bodies });
   }
 
-  const cleanCount = frames.filter((f) => f.strokeClean).length;
-  const effectiveCleanStrokeRatio = Number((cleanCount / Math.max(1, frames.length)).toFixed(6));
-  return { frames, sceneEntries, effectiveCleanStrokeRatio, warnings };
+  const cleanCount = frames.filter((f) => f.strokeClean === true).length;
+  const activeRatio = sweepParams.length > 0
+    ? (sweepParams.length - noOpParams.length) / sweepParams.length
+    : 1;
+  const effectiveCleanStrokeRatio = Number(((cleanCount / Math.max(1, frames.length)) * activeRatio).toFixed(6));
+  return { frames, sceneEntries, effectiveCleanStrokeRatio, noOpParams, warnings };
 }
 
 export function stitchMotionContactSheetPng(decodedTiles, labels, outPath, bgRgb) {
@@ -885,7 +930,7 @@ export async function runMotionVerification({
   deps,
 }) {
   const sweepParams = detectMotionSweepParams(source, compiled);
-  const { frames, sceneEntries, effectiveCleanStrokeRatio, warnings } = evaluateMotionFrames(
+  const { frames, sceneEntries, effectiveCleanStrokeRatio, noOpParams, warnings } = evaluateMotionFrames(
     core,
     source,
     filename,
@@ -919,6 +964,7 @@ export async function runMotionVerification({
     frameCount: frames.length,
     view: motionView,
     sweptParams: sweepParams.map((p) => p.name),
+    noOpParams,
     contactSheetPath: renderOut?.contactSheetPath ?? null,
     frames,
     effectiveCleanStrokeRatio,
