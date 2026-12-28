@@ -53,6 +53,7 @@ struct Params {
 @group(0) @binding(8) var atlas: texture_2d_array<f32>;
 @group(0) @binding(9) var dataAtlas: texture_2d_array<f32>;
 @group(0) @binding(10) var<storage, read> envCdf: array<f32>;
+@group(0) @binding(11) var guideAlbedoOut: texture_storage_2d<rgba8unorm, write>;
 var<private> object: TraceMaterial;
 var<private> rng: u32;
 const PI = 3.14159265359;
@@ -295,10 +296,50 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
     let center = primary(vec2f(id.xy) + 0.5);
     let co = select(params.eye.xyz + center, params.eye.xyz, params.eye.w > 0.0);
     let cd = select(params.forward.xyz, normalize(params.forward.xyz + center), params.eye.w > 0.0);
-    let h = closest(co, cd, 0.0);
+    var minGuideT = 0.0;
+    var h = Hit(INF, 0xffffffffu, vec2f(0.0));
+    for (var gl = 0; gl < 32; gl++) {
+      let cand = closest(co, cd, minGuideT);
+      if (cand.index == 0xffffffffu) { break; }
+      let gw = co + cd * cand.t;
+      if (clippedAway(gw)) { minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7); continue; }
+      let gtr = tris[cand.index];
+      object = materials[u32(attrs[gtr.id].n0.w)];
+      let gbase = baseAt(cand);
+      let gback = dot(cross(gtr.b - gtr.a, gtr.c - gtr.a), cd) >= 0.0;
+      let gtrans = object.normalScale.z > 0.0;
+      if ((!gback || object.tex.y > 0.5 || gtrans) && gbase.a >= max(object.tex.z, 1e-3)) { h = cand; break; }
+      minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7);
+    }
+    let gCap = sectionCap(co, cd);
     var guide = vec4f(0.0);
-    if (h.index != 0xffffffffu) { let tr = tris[h.index]; guide = vec4f(normalize(cross(tr.b - tr.a, tr.c - tr.a)), h.t); }
+    var guideAlb = vec4f(0.0);
+    if (gCap.hit && gCap.t < h.t) {
+      let capMat = materials[gCap.materialIdx];
+      guide = vec4f(gCap.normal, gCap.t);
+      guideAlb = vec4f(sqrt(clamp(capMat.color.rgb, vec3f(0.0), vec3f(1.0))), 0.0);
+    } else if (h.index != 0xffffffffu) {
+      let tr = tris[h.index]; let attr = attrs[tr.id]; object = materials[u32(attr.n0.w)];
+      let gbary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
+      let gw = co + cd * h.t;
+      let gRawGn = normalize(cross(tr.b - tr.a, tr.c - tr.a));
+      let gEntering = dot(gRawGn, cd) < 0.0;
+      let gGn = select(-gRawGn, gRawGn, gEntering);
+      var gN = normalize(attr.n0.xyz * gbary.x + attr.n1.xyz * gbary.y + attr.n2.xyz * gbary.z);
+      if (dot(gN, gGn) < 0.0) { gN = -gN; }
+      let gUv = attr.uv01.xy * gbary.x + attr.uv01.zw * gbary.y + attr.uv2.xy * gbary.z;
+      gN = mappedNormal(h, gN, gUv);
+      let gMapFlags = u32(object.pbrMaps.w);
+      var gRough = object.params.y;
+      if (object.pbrMaps.y > 0.0) { gRough *= dataTexel(gUv, i32(object.pbrMaps.y), (gMapFlags >> 2u) & 3u).g; }
+      let gFootprint = 2.0 * params.up.w / f32(params.size.y) * select(1.0, h.t, params.eye.w > 0.0);
+      let gLayer = finishLayer(meshPoint(gw), gN, clamp(gRough, 0.04, 1.0), gFootprint);
+      let gRawBase = baseAt(h).rgb;
+      guide = vec4f(gLayer.n, h.t);
+      guideAlb = vec4f(sqrt(clamp(gRawBase * gLayer.albedoScale, vec3f(0.0), vec3f(1.0))), select(0.0, 1.0, object.finish.x > 0.5));
+    }
     guides[index] = guide;
+    textureStore(guideAlbedoOut, vec2i(id.xy), guideAlb);
   }
   var throughput = vec3f(1.0); var radiance = vec3f(0.0); var alpha = 0.0;
   var lastBrdfPdf = 0.0;
@@ -451,6 +492,7 @@ export const pathTraceAtrousWGSL = /* wgsl */ `
 @group(0) @binding(1) var<storage, read> guides: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> dst: array<vec4f>;
 @group(0) @binding(3) var<uniform> atrous: vec4u;
+@group(0) @binding(4) var guideAlbedo: texture_2d<f32>;
 const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
 @compute @workgroup_size(8, 8) fn denoise(@builtin(global_invocation_id) id: vec3u) {
   let size = atrous.xy;
@@ -462,9 +504,13 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
     dst[index] = center;
     return;
   }
+  let guideA = textureLoad(guideAlbedo, vec2i(id.xy), 0);
+  let isFinish = guideA.a > 0.5;
   let step = i32(atrous.z);
   let samples = max(f32(atrous.w), 1.0);
-  let colorSigma = (0.35 + 0.5 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0));
+  let colorSigma = (select(0.24, 0.04, isFinish) + 0.5 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0));
+  let albedoSigma = select(0.12, 0.032, isFinish);
+  let normalPow = select(32.0, 48.0, isFinish);
   let depthSigma = max(guide.w * 0.01 * f32(step), 1e-6);
   var sum = vec4f(0.0);
   var weight = 0.0;
@@ -477,11 +523,13 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
       let g = guides[k];
       let c = src[k];
       if (g.w <= 0.0 || c.a <= 0.99) { continue; }
+      let ga = textureLoad(guideAlbedo, p, 0);
       let spatial = K[dx + 2] * ky;
-      let normal = pow(max(dot(g.xyz, guide.xyz), 0.0), 32.0);
+      let normal = pow(max(dot(g.xyz, guide.xyz), 0.0), normalPow);
       let depth = exp(-abs(g.w - guide.w) / depthSigma);
+      let albedo = exp(-length(ga.rgb - guideA.rgb) / albedoSigma);
       let color = exp(-length(c.rgb - center.rgb) / max(colorSigma, 1e-4));
-      let w = spatial * normal * depth * color;
+      let w = spatial * normal * depth * albedo * color;
       sum += c * w;
       weight += w;
     }

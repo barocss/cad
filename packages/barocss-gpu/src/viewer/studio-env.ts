@@ -3,9 +3,10 @@
 // studio's light on a part: softboxes in a dark room, or a white cyclorama with a light bank over it.
 
 /** The studios: `softbox` — a dark room, a large key overhead in front, a fill to the side and a strip behind;
- *  `cyclorama` — a seamless white backdrop curving into the floor, a light bank above. */
-export type StudioEnvironment = 'softbox' | 'cyclorama';
-export const STUDIO_ENVIRONMENTS: readonly StudioEnvironment[] = ['softbox', 'cyclorama'];
+ *  `cyclorama` — a seamless white backdrop curving into the floor, a light bank above;
+ *  `studio-warm` — a warm-neutral `#f4f3ef` industrial-design softbox studio with sculpted negative fill. */
+export type StudioEnvironment = 'softbox' | 'cyclorama' | 'studio-warm';
+export const STUDIO_ENVIRONMENTS: readonly StudioEnvironment[] = ['softbox', 'cyclorama', 'studio-warm'];
 
 /** A softbox on the sphere: its centre (azimuth from +X toward +Y, elevation above the horizon; degrees), its half size
  *  (degrees) and its brightness (linear). */
@@ -30,6 +31,18 @@ const STUDIOS: Record<StudioEnvironment, Studio> = {
     // (The floor brightest where it meets the backdrop, darker straight down: the cove's soft horizon.)
     floor: e => 0.32 + 0.3 * Math.exp(e / 12),
     tint: [1, 0.985, 0.96],
+  },
+  'studio-warm': {
+    // Sculpted warm-neutral softboxes with darker horizon band so metals & knurls show crisp contrast in path-tracing.
+    panels: [
+      { azimuth: -120, elevation: 52, halfWidth: 30, halfHeight: 20, brightness: 1.0 },
+      { azimuth: -18, elevation: 22, halfWidth: 22, halfHeight: 28, brightness: 0.72 },
+      { azimuth: 125, elevation: 28, halfWidth: 28, halfHeight: 20, brightness: 0.82 },
+      { azimuth: 45, elevation: 62, halfWidth: 38, halfHeight: 10, brightness: 0.92 },
+    ],
+    sky: e => 0.24 + 0.28 * Math.max(0, e) / 90,
+    floor: e => 0.18 + 0.18 * Math.exp(e / 18),
+    tint: [1, 0.988, 0.962],
   },
 };
 

@@ -507,6 +507,17 @@ part upper_block material=cobalt:
     assert.equal(productStyle.edgeOverlay, false);
     assert.equal(productStyle.groundShadow, true);
 
+    const warmStyle = resolveStudioStyle({ look: 'dark-rim', background: '#111111' }, 'studio-warm');
+    assert.equal(warmStyle.renderStyle, 'studio-warm');
+    assert.equal(warmStyle.isStudio, true);
+    assert.equal(warmStyle.background, '#F4F3EF');
+    assert.equal(warmStyle.envPreset, 'studio-warm');
+    assert.equal(warmStyle.edgeOverlay, false);
+    assert.equal(warmStyle.groundShadow, true);
+    const warmRig = buildViewerRigConfig(warmStyle);
+    assert.equal(warmRig.environment.renderStyle, 'studio-warm');
+    assert.equal(warmRig.environment.toneMapping, 'agx');
+
     const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-style-'));
     try {
       const inputPath = join(tmp, 'fixture.barocad');
