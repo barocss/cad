@@ -73,7 +73,7 @@ function isBodyRefObj(v: unknown): v is { node: number; side: string } {
 }
 
 const INDEX_FIELDS = new Set([
-  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode',
+  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'shaft', 'housing', 'hub', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode',
 ]);
 
 const TOPOLOGY_REF_FIELDS = new Set([
@@ -554,6 +554,7 @@ function buildPartSubDoc(
       ...(doc.bearings ? { bearings: doc.bearings } : {}),
       ...(doc.drives ? { drives: doc.drives } : {}),
       ...(doc.orings ? { orings: doc.orings } : {}),
+      ...(doc.rings ? { rings: doc.rings } : {}),
     },
     usedOrigIndices,
     bodyCount: bodySpecs.length,

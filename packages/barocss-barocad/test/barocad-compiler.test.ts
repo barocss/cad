@@ -11013,3 +11013,126 @@ test('Wave 7A Class-A surfacing and direct-shaping statements compile, validate 
     assert.ok((rt.roundTripVolRelErr ?? 0) <= 1e-6, `${label} rtVolErr=${rt.roundTripVolRelErr}`);
   }
 });
+
+test('Wave 7B mechanical, robotics & powertrain hardware: all 14 statements compile strictBrep, preserve SE(3) placement in parts, and round-trip losslessly', () => {
+  const cases: readonly (readonly [string, string])[] = [
+    ['internal_gear', 'internal_gear ig module=2 teeth=40 face=10 rim=96'],
+    ['internal_gear_helical', 'internal_gear igh module=2 teeth=36 face=10 rim=90 helix_angle=15 hand=left pressure_angle=20 profile_shift=0.1 reduction=0.05'],
+    ['internal_gear_shaper', 'internal_gear igs module=2 teeth=48 face=6 rim=126 cutter_teeth=30 cutter_shift=0 cutter_tip_r=0.5'],
+    ['pipe_flange', 'pipe_flange pf style=slip-on od=120 t=14 bore=45 bcd=92 bolt_count=6 bolt_d=12 rf_d=70 rf_h=2 hub_d=64 hub_h=12'],
+    ['pipe_flange_blind', 'pipe_flange pfb style=blind od=110 t=14 bcd=85 bolt_count=4 bolt_d=11'],
+    ['lobed_knob', 'lobed_knob lk od=48 grip_h=18 lobes=5 scallop_r=8 scallop_d=5 hub_d=22 hub_h=10 bore=6.4 pocket_side=top hex_af=10.2 hex_depth=5.5 top_chamfer=1.5'],
+    ['ratchet_wheel', 'ratchet_wheel rw od=64 teeth=16 tooth_d=6 t=10 tip_land=1 rake=10 hand=cw hub_d=28 hub_h=8 bore=12 kw_w=4 kw_d=1.8'],
+    ['geneva_wheel', 'geneva_wheel gw slots=4 center_dist=60 pin_d=8 clearance=0.2 t=8 lock_r=18 hub_d=22 hub_h=8 bore=10 kw_w=3 kw_d=1.4'],
+    ['handwheel', 'handwheel hw od=110 rim_d=14 spokes=3 spoke_w=10 spoke_t=8 hub_d=28 hub_h=22 bore=12 kw_w=4 kw_d=1.8 handle_h=30 handle_d=14'],
+    ['eye_bolt', 'eye_bolt eb style=bolt eye_id=28 ring_d=10 shoulder_d=28 shoulder_h=12 shank_d=12 shank_len=24'],
+    ['eye_bolt_nut', 'eye_bolt ebn style=nut eye_id=28 ring_d=10 shoulder_d=28 shoulder_h=12 bore=10 bore_depth=8'],
+    ['shaft_collar', 'shaft_collar sc style=split-clamp bore=20 od=38 w=12 chamfer=1 screw_d=4.5 slit_w=2'],
+    ['shaft_collar_set', 'shaft_collar scs style=set-screw bore=20 od=38 w=12 chamfer=1 screw_d=5 screw_count=2'],
+    ['t_slot_nut', 't_slot_nut tsn style=din-508 flange_w=18 flange_t=7 neck_w=11 neck_h=6 len=20 bore=8.5 neck_bevel=1.2'],
+    ['pillow_block', 'pillow_block pb bore=20 housing_od=46 center_h=32 housing_w=24 base_len=120 base_w=32 base_t=12 bolt_spacing=90 bolt_d=10 slot_len=6 grease_h=5'],
+    ['wing_nut', 'wing_nut wn bore=8 hub_d=15 hub_h=12 flange_d=20 flange_h=2.5 wing_span=42 wing_h=18 wing_t=4.5 wing_tip_r=6.5'],
+  ];
+
+  for (const [label, bodyLine] of cases) {
+    const src = [
+      'material steel_m base="#8a95a3" metalness=0.85 roughness=0.28',
+      'part p:',
+      `  ${bodyLine} material=steel_m`,
+      'place p at=[25, -15, 18] rot=[20, 35, 50]',
+    ].join('\n');
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `${label} compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) continue;
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `${label} verify failed: ${rt.errors.join('; ')}`);
+    assert.ok(
+      rt.roundTripVolRelErr !== null && rt.roundTripVolRelErr <= 1e-6,
+      `${label} roundTripVolRelErr=${rt.roundTripVolRelErr}`,
+    );
+  }
+
+  // Reference-linked trio (retaining_ring with doc.rings row + pin + oring) inside a rotated/translated part!
+  const refSrc = [
+    'material rubber base="#1d2026" metalness=0.05 roughness=0.82',
+    'material steel_m base="#8a95a3" metalness=0.85 roughness=0.28',
+    'part shaft_unit:',
+    '  shaft sh steps=[[16, 20], [20, 40]] grooves=[[2, 18, 2, 10], [2, 18, 2, 26]] holes=[[4, 10, 45]] chamfer=1 material=steel_m',
+    '  retaining_ring rr1 shaft=sh groove=1 t=1.5 od=26 row="DIN471-20" shaft_d=20 groove_d=18 groove_w=2 source="DIN 471 nominal" material=steel_m',
+    '  retaining_ring rr2 shaft=sh groove=2 t=1.5 od=26 row="DIN471-20" material=steel_m',
+    '  pin pn shaft=sh hole=1 d=3.8 len=16 material=steel_m',
+    '  cylinder cyl r=12 h=30 material=steel_m',
+    '  oring_gland cyl type=piston ring_id=20 ring_cs=2 d=20.6 w=2.8 at=15 seal=24 as og',
+    '  oring og_ring gland=og material=rubber',
+    'place shaft_unit at=[30, -20, 12] rot=[25, -15, 40]',
+  ].join('\n');
+  const rc = compileBarocad(refSrc);
+  assert.equal(rc.ok, true, `refSrc compile failed: ${rc.ok ? '' : rc.errors.join('; ')}`);
+  if (rc.ok) {
+    assert.equal(rc.doc.rings?.rows.length, 1);
+    assert.equal(rc.doc.rings?.rows[0].id, 'DIN471-20');
+    const rtRef = verifyBarocadScript(refSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rtRef.ok, true, `refSrc verify failed: ${rtRef.errors.join('; ')}`);
+    assert.ok(
+      rtRef.roundTripVolRelErr !== null && rtRef.roundTripVolRelErr <= 1e-6,
+      `refSrc roundTripVolRelErr=${rtRef.roundTripVolRelErr}`,
+    );
+    const dsl = decompileStudioDocToBarocad(rc.doc);
+    assert.match(dsl, /grooves=\[\[2, 18, 2, 10\], \[2, 18, 2, 26\]\]/);
+    assert.match(dsl, /holes=\[\[4, 10, 45\]\]/);
+    assert.match(dsl, /retaining_ring .*row="DIN471-20" shaft_d=20 groove_d=18 groove_w=2 source="DIN 471 nominal"/);
+    assert.match(dsl, /pin .*shaft=.* hole=1 d=3\.8 len=16/);
+    assert.match(dsl, /oring .*gland=/);
+  }
+
+  // Adversarial check: shaft axis=x + retaining_ring + pin + weld-neck pipe_flange axis=x + transformed oring_gland -> oring
+  const advSrc = [
+    'material steel_m base="#8a95a3" metalness=0.85 roughness=0.28',
+    'pipe_flange pf_wn style=weld-neck od=120 t=14 bore=45 bcd=92 bolt_count=6 bolt_d=12 hub_d=64 hub_h=12 neck_d=52 axis=x at=[15, -10, 5] material=steel_m',
+    'part horiz_shaft:',
+    '  shaft hs steps=[[16, 20], [20, 40]] grooves=[[2, 18, 2, 10]] holes=[[4, 10, 30]] axis=x material=steel_m',
+    '  retaining_ring hrr shaft=hs groove=1 t=1.5 od=26 row="DIN471-20H" shaft_d=20 groove_d=18 groove_w=2 source="DIN 471" material=steel_m',
+    '  pin hpn shaft=hs hole=1 d=3.8 len=16 material=steel_m',
+    '  cylinder hcyl r=12 h=30 material=steel_m',
+    '  oring_gland hcyl type=piston ring_id=20 ring_cs=2 d=20.6 w=2.8 at=15 seal=24 as hog',
+    '  transform hog at=[12, -8, 6] rot=[15, 25, 35]',
+    '  oring ho gland=hog',
+    'place horiz_shaft at=[30, -20, 12] rot=[25, -15, 40]',
+  ].join('\n');
+  const rtAdv = verifyBarocadScript(advSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtAdv.ok, true, `advSrc verify failed: ${rtAdv.errors.join('; ')}`);
+  assert.ok(
+    rtAdv.roundTripVolRelErr !== null && rtAdv.roundTripVolRelErr <= 1e-6,
+    `advSrc roundTripVolRelErr=${rtAdv.roundTripVolRelErr}`,
+  );
+
+  // Regression: part with shaft + retaining_ring + pin placed with mirror=yz + mirror_keep=true
+  // (verifies instanceGroupingEmitter INDEX_FIELDS remaps retaining-ring.shaft and pin.shaft).
+  const mirrorPartSrc = [
+    'box dummy size=[10, 10, 10] at=[-50, 0, 0]',
+    'part m:',
+    '  shaft sh steps=[[16, 20], [20, 40]] grooves=[[2, 18, 2, 10]] holes=[[4, 10, 45]]',
+    '  retaining_ring rr shaft=sh groove=1 t=1.5 od=26 row="DIN471-20M" shaft_d=20 groove_d=18 groove_w=2 source="DIN 471"',
+    '  pin pn shaft=sh hole=1 d=3.8 len=16',
+    'place m at=[0, 0, 0]',
+    'place m at=[40, 0, 0] mirror=yz mirror_keep=true',
+  ].join('\n');
+  const mc = compileBarocad(mirrorPartSrc);
+  assert.equal(mc.ok, true, `mirrorPartSrc compile failed: ${mc.ok ? '' : mc.errors.join('; ')}`);
+  if (mc.ok) {
+    assert.equal(mc.evalResult!.bodies.length, 10);
+    const mdsl = decompileStudioDocToBarocad(mc.doc);
+    assert.match(mdsl, /retaining_ring /);
+    assert.match(mdsl, /pin /);
+    assert.match(mdsl, /mirror=yz/);
+    const mrc = compileBarocad(mdsl);
+    assert.equal(mrc.ok, true, `mirrorPartSrc recompile failed: ${mrc.ok ? '' : `${mrc.errors.join('; ')}\n---\n${mdsl}`}`);
+    if (mrc.ok) assert.equal(mrc.evalResult!.bodies.length, 10);
+    const mrt = verifyBarocadScript(mirrorPartSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(mrt.ok, true, `mirrorPartSrc verify failed: ${mrt.errors.join('; ')}`);
+    assert.ok(
+      mrt.roundTripVolRelErr !== null && mrt.roundTripVolRelErr <= 1e-6,
+      `mirrorPartSrc roundTripVolRelErr=${mrt.roundTripVolRelErr}`,
+    );
+  }
+});

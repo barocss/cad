@@ -2187,3 +2187,54 @@ test('Wave 7A Class-A surfacing and direct-shaping validation refusals', () => {
     if (!res.ok) assert.match(res.errors.join('\n'), re, src);
   }
 });
+
+test('Wave 7B mechanical, robotics & powertrain hardware validation refusals', () => {
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    ['internal_gear g module=2 face=10 rim=80', /requires teeth=/],
+    ['internal_gear g teeth=32 face=10 rim=80', /requires module=/],
+    ['internal_gear g teeth=32 module=2 face=10 rim=80 hand=left', /requires non-zero helix_angle/],
+    ['internal_gear g teeth=32 module=2 face=10 rim=80 helix_angle=15 cutter_teeth=12', /straight rings only/],
+    ['internal_gear g teeth=32 module=2 face=10 rim=80 pressure_angle=50', /\[12, 35\]/],
+    ['internal_gear g teeth=32 module=2 face=10 rim=80 profile_shift=1.5', /\[-0\.5, 0\.75\]/],
+    ['internal_gear g teeth=32 module=2 face=10 rim=80 cutter_shift=0.1', /require cutter_teeth/],
+    ['internal_gear g teeth=32 module=0/0 face=10 rim=80', /Division by zero|finite/],
+    ['pipe_flange pf style=threaded od=120 t=14 bcd=92 bolt_d=12', /slip-on \| weld-neck \| blind/],
+    ['pipe_flange pf od=120 t=14 bcd=92 bolt_d=12 bolt_count=0', /integer in \[1, 128\]/],
+    ['pipe_flange pf style=blind od=120 t=14 bcd=92 bolt_d=12 bore=20', /not applicable to style=blind/],
+    ['pipe_flange pf style=blind od=120 t=14 bcd=92 bolt_d=12 hub_d=40', /not applicable to style=blind/],
+    ['pipe_flange pf style=blind od=120 t=14 bcd=92 bolt_d=12 hub_h=10', /not applicable to style=blind/],
+    ['shaft_collar sc style=set-screw bore=20 od=38 w=12 slit_w=2', /requires? style=split-clamp/],
+    ['lobed_knob lk od=48 grip_h=18 pocket_side=left', /top \| bottom \| none/],
+    ['lobed_knob lk od=48 grip_h=18 lobes=1', /integer in \[2, 64\]/],
+    ['ratchet_wheel rw od=64 tooth_d=6 t=10 hand=up', /ccw \| cw/],
+    ['ratchet_wheel rw od=64 tooth_d=6 t=10 kw_w=4', /both kw_w > 0 and kw_d > 0/],
+    ['ratchet_wheel rw od=64 tooth_d=6 t=10 rake=60', /\[-45, 45\]/],
+    ['geneva_wheel gw center_dist=45 pin_d=8 t=8', /slots is required/],
+    ['geneva_wheel gw slots=2 center_dist=45 pin_d=8 t=8', /integer in \[3, 24\]/],
+    ['handwheel hw od=110 spokes=1', /integer in \[2, 24\]/],
+    ['handwheel hw od=110 kw_d=2', /both kw_w > 0 and kw_d > 0/],
+    ['eye_bolt eb style=bolt eye_id=20 ring_d=36 shoulder_d=24 shoulder_h=6 bore=10', /require style=nut/],
+    ['eye_bolt eb style=nut eye_id=20 ring_d=36 shoulder_d=24 shoulder_h=14 shank_d=12', /require style=bolt/],
+    ['shaft_collar sc style=clamp bore=20 od=38 w=12', /set-screw \| split-clamp/],
+    ['shaft_collar sc bore=20 od=38 w=12 screw_count=9', /integer in \[1, 8\]/],
+    ['t_slot_nut tsn style=iso flange_w=18 flange_t=7 neck_w=11 neck_h=6 len=20', /din-508 \| extrusion/],
+    ['pillow_block pb bore=20 housing_od=46 center_h=32 housing_w=24 base_len=120 base_w=32 base_t=0', /must be > 0/],
+    ['wing_nut wn hub_d=15 hub_h=12 wing_span=42 wing_h=18 wing_t=4.5 wing_tip_r=0', /must be > 0/],
+    ['retaining_ring rr shaft=missing groove=1 t=1.5 od=26', /earlier shaft/],
+    ['shaft sh steps=[[20, 40]] grooves=[[1, 18, 2, 10]]\nretaining_ring rr shaft=sh groove=1 t=1.5 od=26 row="MISSING"', /Unknown retaining ring row/],
+    ['shaft sh steps=[[20, 40]] grooves=[[1, 18, 2, 10]]\nretaining_ring rr shaft=sh groove=1 t=1.5 od=26 row="R1" shaft_d=20 groove_d=18 groove_w=2 source=""', /cannot be empty/],
+    ['shaft sh steps=[[20, 40]] grooves=[[1, 18, 2, 10]]\nretaining_ring rr1 shaft=sh groove=1 t=1.5 od=26 row="R1" shaft_d=20 groove_d=18 groove_w=2\nretaining_ring rr2 shaft=sh groove=1 t=1.5 od=26 row="R1" shaft_d=20 groove_d=17 groove_w=2', /different dimensions/],
+    ['pin p shaft=missing hole=1', /earlier shaft/],
+    ['shaft sh steps=[[20, 40]]\npin p shaft=sh hole=0', /integer in \[1, 128\]/],
+    ['oring o gland=missing', /earlier oring_gland/],
+    ['box b size=[20, 20, 20]\noring o gland=b', /must reference an oring_gland body/],
+    ['shaft sh steps=[[20, 40]] grooves=[[2, 18, 2, 10]]', /integer in \[1, 1\]/],
+    ['shaft sh steps=[[20, 40]] holes=[[4]]', /must be \[diameter, at\] or \[diameter, at, angle\]/],
+    ['wing_nut wn hub_d=15 hub_h=12 wing_span=42 wing_h=18 wing_t=4.5\nwing_nut wn hub_d=15 hub_h=12 wing_span=42 wing_h=18 wing_t=4.5', /Duplicate body identifier/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+});
