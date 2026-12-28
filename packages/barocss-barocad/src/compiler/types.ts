@@ -374,6 +374,8 @@ export interface BodyRecord {
   side?: 'solid' | 'negative' | 'positive';
   color?: string;
   material?: BarocadMaterialDef;
+  faceColors?: Record<string, string>;
+  faceMaterials?: Record<string, string>;
   consumed?: boolean;
   partCount?: number;
   instanceTransformed?: boolean;

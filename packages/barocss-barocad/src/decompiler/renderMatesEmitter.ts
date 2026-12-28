@@ -1,4 +1,4 @@
-import type { StudioDoc } from '@barocss/cad-model/doc';
+import { bodyKey, type StudioDoc } from '@barocss/cad-model/doc';
 import { UNIT_SPECS } from '../expr.js';
 import { fmtNum, fmtVec3 } from './transformFolding.js';
 
@@ -53,7 +53,15 @@ export function emitDecompiledMaterialsAndRender(
   if (!doc.render) return materialByKey;
 
   const matMeta = doc.render.materials ?? {};
+  const faceMatDefPrefix = 'barocad:faceMatDef:';
+  const reservedMatNames = new Set<string>();
+  for (const mk of Object.keys(matMeta)) {
+    if (mk.startsWith(faceMatDefPrefix)) {
+      reservedMatNames.add(mk.slice(faceMatDefPrefix.length));
+    }
+  }
   const matDedupe = new Map<string, string>();
+  const emittedMatNames = new Set<string>();
   let matSeq = 1;
   if (doc.render.appearances) {
     for (const [bKey, app] of Object.entries(doc.render.appearances)) {
@@ -66,8 +74,10 @@ export function emitDecompiledMaterialsAndRender(
       const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${emissive ?? ''}|${finish ?? ''}`;
       let matName = matDedupe.get(sig);
       if (!matName) {
+        while (reservedMatNames.has(`mat_${matSeq}`) || emittedMatNames.has(`mat_${matSeq}`)) matSeq++;
         matName = `mat_${matSeq++}`;
         matDedupe.set(sig, matName);
+        emittedMatNames.add(matName);
         const opacityArg = app.opacity < 0.999 ? ` opacity=${fmtNum(app.opacity)}` : '';
         const clearcoatArg = cc !== undefined ? ` clearcoat=${fmtNum(cc)}` : '';
         const emissiveArg = emissive ? ` emissive="${emissive}"` : '';
@@ -78,7 +88,41 @@ export function emitDecompiledMaterialsAndRender(
       }
       materialByKey.set(bKey, matName);
     }
-    if (matDedupe.size > 0) lines.push('');
+  }
+  let emittedFaceMat = false;
+  for (const [mk, mv] of Object.entries(matMeta)) {
+    if (!mk.startsWith(faceMatDefPrefix) || typeof mv !== 'string') continue;
+    const matName = mk.slice(faceMatDefPrefix.length);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(matName) || emittedMatNames.has(matName)) continue;
+    try {
+      const def = JSON.parse(mv) as {
+        base?: unknown;
+        metalness?: unknown;
+        roughness?: unknown;
+        opacity?: unknown;
+        clearcoat?: unknown;
+        emissive?: unknown;
+        finish?: unknown;
+      };
+      if (typeof def.base !== 'string') continue;
+      const parts = [`material ${matName} base="${def.base}"`];
+      if (typeof def.metalness === 'number' && Number.isFinite(def.metalness)) parts.push(`metalness=${fmtNum(def.metalness)}`);
+      if (typeof def.roughness === 'number' && Number.isFinite(def.roughness)) parts.push(`roughness=${fmtNum(def.roughness)}`);
+      if (typeof def.opacity === 'number' && Number.isFinite(def.opacity) && def.opacity < 0.999) parts.push(`opacity=${fmtNum(def.opacity)}`);
+      if (typeof def.clearcoat === 'number' && Number.isFinite(def.clearcoat)) parts.push(`clearcoat=${fmtNum(def.clearcoat)}`);
+      if (typeof def.emissive === 'string') parts.push(`emissive="${def.emissive}"`);
+      if (typeof def.finish === 'string' && def.finish.length > 0 && def.finish !== 'none') parts.push(`finish=${def.finish}`);
+      lines.push(parts.join(' '));
+      emittedMatNames.add(matName);
+      emittedFaceMat = true;
+    } catch {
+      // Ignore malformed metadata entry
+    }
+  }
+  if (matDedupe.size > 0 || emittedFaceMat) lines.push('');
+
+  if (matMeta['barocad:syntheticRender'] === 'true') {
+    return materialByKey;
   }
 
   const renderBlock: string[] = [];
@@ -151,6 +195,56 @@ export function emitDecompiledMaterialsAndRender(
   }
 
   return materialByKey;
+}
+
+export function emitDecompiledFacePaints(
+  doc: StudioDoc,
+  bodyIdOfNode: ReadonlyMap<number, string>,
+  lines: string[],
+  forcedFaceMaterialsByKey?: ReadonlyMap<string, ReadonlyMap<string, string>>,
+): void {
+  if (!doc.bodies || !doc.nodes) return;
+  const matMeta = doc.render?.materials ?? {};
+  const emittedKeys = new Set<string>();
+  const paintLines: string[] = [];
+  const candidateSides = ['solid', 'negative', 'positive'] as const;
+  for (const [nodeIdx, bodyId] of bodyIdOfNode) {
+    if (nodeIdx < 0 || nodeIdx >= doc.nodes.length) continue;
+    for (const side of candidateSides) {
+      const bKey = bodyKey({ node: nodeIdx, side }, doc.nodes);
+      if (emittedKeys.has(bKey)) continue;
+      const faces = doc.bodies[bKey]?.faces;
+      if (!faces) continue;
+      const entries = Object.entries(faces);
+      if (entries.length === 0) continue;
+      emittedKeys.add(bKey);
+      const forcedForKey = forcedFaceMaterialsByKey?.get(bKey);
+      const groups = new Map<string, { paintArg: string; faces: string[] }>();
+      for (const [fName, hex] of entries) {
+        const metaKey = `barocad:faceMaterial:${bKey}:${fName}`;
+        const matName = forcedForKey?.get(fName)
+          ?? (typeof matMeta[metaKey] === 'string' ? matMeta[metaKey] : undefined);
+        const validMat = matName && /^[A-Za-z_][A-Za-z0-9_]*$/.test(matName) ? matName : undefined;
+        const gKey = validMat ? `mat:${validMat}` : `col:${hex.toLowerCase()}`;
+        const paintArg = validMat ? `material=${validMat}` : `color="${hex.toLowerCase()}"`;
+        let g = groups.get(gKey);
+        if (!g) {
+          g = { paintArg, faces: [] };
+          groups.set(gKey, g);
+        }
+        g.faces.push(fName);
+      }
+      for (const g of groups.values()) {
+        const targetArg = g.faces.length === 1
+          ? `face=${JSON.stringify(g.faces[0])}`
+          : `faces=[${g.faces.map((f) => JSON.stringify(f)).join(', ')}]`;
+        paintLines.push(`paint_face ${bodyId} ${targetArg} ${g.paintArg}`);
+      }
+    }
+  }
+  if (paintLines.length > 0) {
+    lines.push(...paintLines);
+  }
 }
 
 export function emitDecompiledMates(

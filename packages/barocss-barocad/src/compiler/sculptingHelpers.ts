@@ -160,6 +160,102 @@ function parseInlineNurbsGuide(
   return { controlPoints: pts, degree, knots, ...(weights ? { weights } : {}) };
 }
 
+/**
+ * Parses a 3D open NURBS curve from a `path`/`spline` sketch ref, inline `[[x,y,z], ...]`,
+ * or exact `nurbs(pts=[...], knots=[...], degree=<1..5>[, weights=[...]])`.
+ * Returns `'skip'` when referencing a sketch that already failed upstream.
+ */
+export function parseCurveSpec3D(
+  raw: string,
+  env: Readonly<Record<string, number>>,
+  sketches: ReadonlyMap<string, SketchRecord>,
+  failedSketches: ReadonlySet<string>,
+  label: string,
+): SweepCurvePath | 'skip' {
+  const trimmed = raw.trim();
+  if (/^nurbs\(/i.test(trimmed)) {
+    const parsed = parseInlineNurbsGuide(trimmed, env, label);
+    const pts = parsed.controlPoints;
+    return {
+      degree: parsed.degree!,
+      knots: parsed.knots!,
+      controlPoints: pts,
+      weights: parsed.weights ?? pts.map(() => 1),
+    };
+  }
+  if (trimmed.startsWith('[')) {
+    const pts = parseInlinePointList3D(trimmed, env, label);
+    const degree = Math.min(3, pts.length - 1);
+    return {
+      degree,
+      knots: clampedUniformKnots(pts.length, degree),
+      controlPoints: pts,
+      weights: pts.map(() => 1),
+    };
+  }
+  if (!IDENT_RE.test(trimmed)) {
+    throw new Error(`${label} must be a 3D point list [[x,y,z], ...], nurbs(...), or an open path/spline sketch ID, got "${raw}"`);
+  }
+  const sk = sketches.get(trimmed);
+  if (!sk) {
+    if (failedSketches.has(trimmed)) return 'skip';
+    throw new Error(`Unknown curve sketch "${trimmed}" in ${label}`);
+  }
+  if (!sk.isPath || (!sk.splineSweepPath && (!sk.pathPoints3D || sk.pathPoints3D.length < 2))) {
+    throw new Error(`${label} sketch "${trimmed}" must be an open path or spline sketch`);
+  }
+  if (sk.splineSweepPath) {
+    const sp = sk.splineSweepPath;
+    return {
+      degree: sp.degree,
+      knots: [...sp.knots],
+      controlPoints: sp.controlPoints.map((p) => [p[0], p[1], p[2]] as [number, number, number]),
+      weights: [...sp.weights],
+    };
+  }
+  const pts = sk.pathPoints3D!.map((p) => [p[0], p[1], p[2]] as [number, number, number]);
+  const degree = Math.min(3, pts.length - 1);
+  return {
+    degree,
+    knots: clampedUniformKnots(pts.length, degree),
+    controlPoints: pts,
+    weights: pts.map(() => 1),
+  };
+}
+
+function fmtCurveNum(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const r = Math.round(n * 1e9) / 1e9;
+  return Object.is(r, -0) ? '0' : String(r);
+}
+
+/**
+ * Serializes a 3D NURBS curve compactly as `[[x,y,z], ...]` when it uses default clamped
+ * uniform knots and unit weights, or as exact `nurbs(pts=..., knots=..., degree=..., weights=...)`
+ * otherwise so decompile -> recompile is mathematically lossless.
+ */
+export function formatCurveSpec3D(curve: {
+  readonly degree: number;
+  readonly knots: readonly number[];
+  readonly controlPoints: readonly (readonly [number, number, number])[];
+  readonly weights: readonly number[];
+}): string {
+  const ptsStr = `[${curve.controlPoints.map((p) => `[${fmtCurveNum(p[0])}, ${fmtCurveNum(p[1])}, ${fmtCurveNum(p[2])}]`).join(', ')}]`;
+  const defDeg = Math.min(3, curve.controlPoints.length - 1);
+  const defKnots = clampedUniformKnots(curve.controlPoints.length, defDeg);
+  const hasDefaultKnots =
+    curve.degree === defDeg &&
+    curve.knots.length === defKnots.length &&
+    curve.knots.every((k, idx) => Math.abs(k - defKnots[idx]) <= 1e-6);
+  const hasUnitWeights = curve.weights.every((w) => Math.abs(w - 1) <= 1e-6);
+  if (hasDefaultKnots && hasUnitWeights) {
+    return ptsStr;
+  }
+  const knotsStr = `[${curve.knots.map(fmtCurveNum).join(', ')}]`;
+  const wArg = hasUnitWeights ? '' : `, weights=[${curve.weights.map(fmtCurveNum).join(', ')}]`;
+  return `nurbs(pts=${ptsStr}, knots=${knotsStr}, degree=${curve.degree}${wArg})`;
+}
+
 function resolveGuideCurveData(
   raw: string,
   env: Readonly<Record<string, number>>,

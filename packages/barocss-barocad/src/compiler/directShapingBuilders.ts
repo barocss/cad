@@ -1,16 +1,19 @@
-import { type ModelNode, type Side } from '@barocss/cad-model/doc';
+import { type ModelNode, type Side, type SweepCurvePath } from '@barocss/cad-model/doc';
 import { signaturesOf, toSig, type Sig } from '@barocss/cad-model/engine';
 import {
   assertAllowedKvKeys,
   dot3,
   evalLengthExpr,
+  parseColor,
+  parseIdent,
   parseKvArgs,
   parseQuotedString,
   parseStrictBool,
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import { SHELL_OPEN_DIRS, type BodyRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
+import { parseCurveSpec3D } from './sculptingHelpers.js';
+import { SHELL_OPEN_DIRS, type BodyRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
 const VALID_SPLIT_KEYS: ReadonlySet<string> = new Set([
   'plane', 'axis', 'normal', 'at', 'keep', 'as',
@@ -21,6 +24,391 @@ const VALID_OFFSET_FACE_KEYS: ReadonlySet<string> = new Set([
 const VALID_DELETE_FACE_KEYS: ReadonlySet<string> = new Set([
   'face', 'faces', 'generalized', 'expand_coaxial', 'as',
 ]);
+const VALID_SPLIT_FACE_KEYS: ReadonlySet<string> = new Set([
+  'face', 'pull', 'curve', 'curves', 'dir', 'names', 'as',
+]);
+const VALID_PAINT_FACE_KEYS: ReadonlySet<string> = new Set([
+  'face', 'faces', 'side', 'color', 'material',
+]);
+
+function expandHex6(raw: string, label: string): string {
+  const parsed = parseColor(raw);
+  if (!parsed) throw new Error(`Invalid ${label} "${raw}" (expected "#rrggbb" hex color)`);
+  if (/^#[0-9a-f]{6}$/i.test(parsed)) return parsed.toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(parsed)) {
+    const [, r, g, b] = parsed;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  throw new Error(`Invalid ${label} "${raw}" (expected "#rrggbb" hex color)`);
+}
+
+function resolveSideNormalFilter(raw: string): { axis: 0 | 1 | 2; sign: 1 | -1 } {
+  const s = unquote(raw).toLowerCase();
+  switch (s) {
+    case '+x': return { axis: 0, sign: 1 };
+    case '-x': return { axis: 0, sign: -1 };
+    case '+y': return { axis: 1, sign: 1 };
+    case '-y': return { axis: 1, sign: -1 };
+    case '+z': return { axis: 2, sign: 1 };
+    case '-z': return { axis: 2, sign: -1 };
+    default: throw new Error(`Invalid paint_face side "${raw}" (expected +x | -x | +y | -y | +z | -z)`);
+  }
+}
+
+function findDisplayFace(body: SliceBody, rawToken: string, targetId: string, construct: string) {
+  const name = resolveFaceNameOnBody(body, rawToken, targetId, construct);
+  return body.mesh.faces.find((f) => f.name === name);
+}
+
+function expandNativeFaceTargets(body: SliceBody, rawToken: string, targetId: string, construct: string): string[] {
+  const cleaned = unquote(rawToken);
+  const df = findDisplayFace(body, rawToken, targetId, construct);
+  if (!df?.name) throw new Error(`${construct} could not find face "${rawToken}" on "${targetId}"`);
+  if (/#\d+$/.test(cleaned) && df.nativeFaces?.length) {
+    const reqSuffix = cleaned.replace(/^n\d+\./, '');
+    const exactNative = df.nativeFaces.find(
+      (nf) => nf.name === cleaned || nf.name?.replace(/^n\d+\./, '') === reqSuffix,
+    );
+    if (exactNative?.name) return [exactNative.name];
+  }
+  if (/#\d+$/.test(cleaned) && (!df.nativeFaces || df.nativeFaces.length === 0)) {
+    const baseOfDf = df.name.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
+    const baseOfCleaned = cleaned.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
+    if (baseOfDf === baseOfCleaned) {
+      const prefixMatch = df.name.match(/^(n\d+\.)/);
+      const suffix = cleaned.replace(/\bn\d+\./g, '');
+      return [prefixMatch ? `${prefixMatch[1]}${suffix}` : cleaned];
+    }
+  }
+  if (df.nativeFaces?.length) {
+    const names = df.nativeFaces.map((nf) => nf.name).filter((n) => Boolean(n) && !n.includes('+'));
+    if (names.length > 0) return names;
+  }
+  return [df.name];
+}
+
+function emitSplitFace(
+  rawHeader: string,
+  env: Readonly<Record<string, number>>,
+  ctx: SliceEvaluatorContext,
+  localBodies: Map<string, BodyRecord>,
+  sketches: ReadonlyMap<string, SketchRecord>,
+  failedSketches: ReadonlySet<string>,
+): void {
+  const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'split_face');
+  const targetRec = localBodies.get(targetId);
+  if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in split_face`);
+  const kv = parseKvArgs(rest);
+  assertAllowedKvKeys(kv, VALID_SPLIT_FACE_KEYS, 'split_face');
+  const outId = resolveAlias(kv, trailingAlias, targetId, 'split_face', localBodies);
+  const hasPull = kv.pull !== undefined;
+  const hasCurve = kv.curve !== undefined;
+  const hasCurves = kv.curves !== undefined;
+  if ([hasPull, hasCurve, hasCurves].filter(Boolean).length !== 1) {
+    throw new Error('split_face requires exactly one of pull=[dx,dy,dz], curve=<sketchId>, or curves=[...]');
+  }
+  if (kv.dir !== undefined && !hasCurve) {
+    throw new Error('split_face dir= is only valid with curve=<sketchId>');
+  }
+  if (!kv.face) throw new Error('split_face requires face=<name|top|...|all>');
+  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
+  if (!slice.ok) throw new Error(`split_face cannot inspect target "${targetId}": ${slice.errorMessage}`);
+
+  const faceTok = unquote(kv.face);
+  const isAll = faceTok.toLowerCase() === 'all';
+  let targetFaces: string[];
+  if (isAll) {
+    if (!hasPull) throw new Error('split_face face=all is only supported with pull=[dx,dy,dz]');
+    const curved = slice.body.mesh.faces.filter((f) => f.kind === 'curved' && f.name && !f.name.includes('+'));
+    const expanded: string[] = [];
+    for (const f of curved) {
+      if (f.nativeFaces?.length) {
+        for (const nf of f.nativeFaces) {
+          if (nf.name && !nf.name.includes('+') && !expanded.includes(nf.name)) expanded.push(nf.name);
+        }
+      } else if (f.name && !expanded.includes(f.name)) {
+        expanded.push(f.name);
+      }
+    }
+    if (expanded.length === 0) {
+      throw new Error(`split_face face=all found no curved faces on "${targetId}"`);
+    }
+    targetFaces = expanded;
+  } else {
+    targetFaces = expandNativeFaceTargets(slice.body, faceTok, targetId, 'split_face');
+  }
+
+  let names: string[] | undefined;
+  if (kv.names !== undefined) {
+    const trimmed = kv.names.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+      throw new Error(`split_face names must be a bracketed list [a, b], got "${kv.names}"`);
+    }
+    names = splitTopLevelCommas(trimmed.slice(1, -1)).map((s) => unquote(s)).filter(Boolean);
+    if (names.length === 0) throw new Error('split_face names list must not be empty');
+    if (targetFaces.length > 1) {
+      throw new Error('split_face names= requires a single target sub-face (omit names= when splitting multiple sub-faces)');
+    }
+  }
+
+  let pullVec: [number, number, number] | undefined;
+  let explicitCurves: SweepCurvePath[] | undefined;
+  let projCurves: SweepCurvePath[] | undefined;
+  let projDir: [number, number, number] | undefined;
+
+  if (hasPull) {
+    const rawPull = parseVec3(kv.pull, env, [0, 0, 0], 'scalar', 'split_face pull');
+    const len = Math.hypot(rawPull[0], rawPull[1], rawPull[2]);
+    if (!Number.isFinite(len) || len <= 1e-9) {
+      throw new Error('split_face pull must be a finite non-zero 3D vector');
+    }
+    pullVec = [rawPull[0] / len, rawPull[1] / len, rawPull[2] / len];
+  } else if (hasCurve) {
+    const parsed = parseCurveSpec3D(kv.curve, env, sketches, failedSketches, 'split_face curve');
+    if (parsed === 'skip') return;
+    projCurves = [parsed];
+    if (kv.dir !== undefined) {
+      const rawDir = parseVec3(kv.dir, env, [0, 0, 0], 'scalar', 'split_face dir');
+      const dLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+      if (!Number.isFinite(dLen) || dLen <= 1e-9) {
+        throw new Error('split_face dir must be a finite non-zero 3D vector');
+      }
+      projDir = [rawDir[0] / dLen, rawDir[1] / dLen, rawDir[2] / dLen];
+    } else {
+      const df = findDisplayFace(slice.body, faceTok, targetId, 'split_face');
+      const fn = df?.normal;
+      projDir = fn && Math.hypot(fn[0], fn[1], fn[2]) > 1e-6
+        ? [-fn[0], -fn[1], -fn[2]]
+        : [0, 0, -1];
+    }
+  } else {
+    const trimmed = kv.curves.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+      throw new Error(`split_face curves must be a bracketed list [...], got "${kv.curves}"`);
+    }
+    const items = splitTopLevelCommas(trimmed.slice(1, -1)).map((s) => s.trim()).filter(Boolean);
+    if (items.length === 0 || items.length > 64) {
+      throw new Error(`split_face curves requires 1 to 64 curves (got ${items.length})`);
+    }
+    explicitCurves = [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const parsed = parseCurveSpec3D(items[idx], env, sketches, failedSketches, `split_face curves[${idx}]`);
+      if (parsed === 'skip') return;
+      explicitCurves.push(parsed);
+    }
+  }
+
+  const takenFaceNames = new Set<string>();
+  for (const f of slice.body.mesh.faces) {
+    if (f.name) takenFaceNames.add(f.name);
+    if (f.nativeFaces?.length) {
+      for (const nf of f.nativeFaces) {
+        if (nf.name) takenFaceNames.add(nf.name);
+      }
+    }
+  }
+  const makeAutoSplitNames = (fName: string, count: number): string[] => {
+    const base = fName.replace(/#/g, '_');
+    const pool = count === 2 ? ['a', 'b'] : Array.from({ length: count }, (_, idx) => `p${idx + 1}`);
+    const out: string[] = [];
+    for (let idx = 0; idx < count; idx++) {
+      let attempt = 0;
+      while (true) {
+        const suffix = attempt === 0 ? pool[idx] : `${pool[idx]}_${attempt}`;
+        const cand = `${base}_${suffix}`;
+        if (!takenFaceNames.has(cand) && !out.includes(cand)) {
+          out.push(cand);
+          break;
+        }
+        attempt++;
+      }
+    }
+    return out;
+  };
+
+  let curIdx = targetRec.nodeIdx;
+  let curSide: Side = targetRec.side ?? 'solid';
+  let splitApplied = 0;
+  let lastErr = '';
+  const runSingleSplitFace = (fName: string, allowAutoSubExpand: boolean): boolean => {
+    let curveNodeIdx: number | undefined;
+    if (projCurves && projDir) {
+      const projNode: ModelNode = {
+        kind: 'project-curve',
+        parent: { node: curIdx, side: curSide },
+        faces: [fName],
+        curves: projCurves,
+        mode: 'along-direction',
+        direction: projDir,
+      };
+      const projProbe = ctx.tryExtraNodeSlice(projNode);
+      if (!projProbe.ok) {
+        if (isAll) {
+          lastErr = projProbe.errorMessage;
+          return false;
+        }
+        throw new Error(`split_face curve projection failed on "${targetId}" (${fName}): ${projProbe.errorMessage}`);
+      }
+      curveNodeIdx = ctx.pushNode(projNode);
+    }
+    let pieceNames = names ?? makeAutoSplitNames(fName, 2);
+    let node: ModelNode = {
+      kind: 'split-face',
+      parent: { node: curIdx, side: curSide },
+      face: fName,
+      ...(pullVec ? { pull: pullVec } : {}),
+      ...(curveNodeIdx !== undefined ? { curveNode: curveNodeIdx } : {}),
+      ...(explicitCurves ? { curves: explicitCurves } : {}),
+      names: pieceNames,
+    };
+    let probe = ctx.tryExtraNodeSlice(node);
+    if (!probe.ok && !names && allowAutoSubExpand && pullVec) {
+      const ambig = probe.errorMessage.match(/\[AMBIGUOUS\]\s+\S+\s+names\s+\d+\s+faces\s*\(([^)]+)\)/i);
+      if (ambig) {
+        const subFaces = ambig[1].split(',').map((s) => s.trim()).filter(Boolean);
+        if (subFaces.length > 1) {
+          let subApplied = 0;
+          for (const subFace of subFaces) {
+            if (runSingleSplitFace(subFace, false)) subApplied++;
+          }
+          if (subApplied > 0) return true;
+          if (isAll) return false;
+          throw new Error(`split_face failed on "${targetId}" (${fName})${lastErr ? `: ${lastErr}` : ''}`);
+        }
+      }
+    }
+    if (!probe.ok && !names) {
+      const countMatch = probe.errorMessage.match(/give\s+(\d+)\s+distinct\s+names/i);
+      if (countMatch) {
+        const needed = Number(countMatch[1]);
+        if (Number.isInteger(needed) && needed >= 2) {
+          pieceNames = makeAutoSplitNames(fName, needed);
+          node = { ...node, names: pieceNames };
+          probe = ctx.tryExtraNodeSlice(node);
+        }
+      }
+    }
+    if (!probe.ok) {
+      if ((isAll || !allowAutoSubExpand) && /NO_ISOCLINE|ON_BOUNDARY|NO_SPLIT/i.test(probe.errorMessage)) {
+        lastErr = probe.errorMessage;
+        return false;
+      }
+      throw new Error(`split_face failed on "${targetId}" (${fName}): ${probe.errorMessage}`);
+    }
+    for (const nm of pieceNames) takenFaceNames.add(nm);
+    curIdx = ctx.pushNode(node);
+    curSide = 'solid';
+    splitApplied++;
+    return true;
+  };
+
+  for (const fName of targetFaces) {
+    runSingleSplitFace(fName, true);
+  }
+  if (splitApplied === 0) {
+    throw new Error(`split_face face=all did not split any face on "${targetId}"${lastErr ? `: ${lastErr}` : ''}`);
+  }
+  if (outId === targetId) {
+    targetRec.nodeIdx = curIdx;
+    targetRec.side = curSide;
+    targetRec.loftMeta = undefined;
+  } else {
+    targetRec.consumed = true;
+    localBodies.set(outId, { nodeIdx: curIdx, rootIdx: curIdx, consumed: false, color: targetRec.color, material: targetRec.material });
+  }
+}
+
+function emitPaintFace(
+  rawHeader: string,
+  ctx: SliceEvaluatorContext,
+  localBodies: Map<string, BodyRecord>,
+): void {
+  const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
+  if (!m) throw new Error('paint_face requires syntax: paint_face <targetId> face=<name|dir|all> {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]');
+  const [, targetId, rest] = m;
+  const targetRec = localBodies.get(targetId);
+  if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in paint_face`);
+  const kv = parseKvArgs(rest);
+  assertAllowedKvKeys(kv, VALID_PAINT_FACE_KEYS, 'paint_face');
+  const hasFace = kv.face !== undefined;
+  const hasFaces = kv.faces !== undefined;
+  if (hasFace === hasFaces) {
+    throw new Error('paint_face requires exactly one of face=<name|dir|all> or faces=[...]');
+  }
+  const hasColor = kv.color !== undefined;
+  const hasMaterial = kv.material !== undefined;
+  if (hasColor === hasMaterial) {
+    throw new Error('paint_face requires exactly one of color="#rrggbb" or material=<matName>');
+  }
+  let hexColor: string;
+  let matName: string | undefined;
+  if (hasMaterial) {
+    matName = parseIdent(kv.material);
+    if (!matName) throw new Error(`Invalid material identifier "${kv.material}" in paint_face`);
+    const mat = ctx.materialsMap.get(matName);
+    if (!mat) throw new Error(`Unknown material "${matName}" in paint_face`);
+    hexColor = expandHex6(mat.base, `material "${matName}" base color`);
+  } else {
+    hexColor = expandHex6(kv.color, 'paint_face color');
+  }
+  const sideFilter = kv.side !== undefined ? resolveSideNormalFilter(kv.side) : undefined;
+  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
+  if (!slice.ok) throw new Error(`paint_face cannot inspect target "${targetId}": ${slice.errorMessage}`);
+
+  const chosen: string[] = [];
+  const pushUnique = (name: string): void => {
+    if (!chosen.includes(name)) chosen.push(name);
+  };
+  if (hasFace) {
+    const faceTok = unquote(kv.face);
+    if (faceTok.toLowerCase() === 'all') {
+      for (const f of slice.body.mesh.faces) {
+        if (!f.name) continue;
+        if (sideFilter) {
+          const n = f.normal;
+          if (!n || n[sideFilter.axis] * sideFilter.sign <= 1e-4) continue;
+        }
+        if (f.nativeFaces?.length) {
+          for (const nf of f.nativeFaces) {
+            if (nf.name) {
+              if (sideFilter && (!nf.normal || nf.normal[sideFilter.axis] * sideFilter.sign <= 1e-4)) continue;
+              pushUnique(nf.name);
+            }
+          }
+        } else {
+          pushUnique(f.name);
+        }
+      }
+    } else {
+      const resolved = expandNativeFaceTargets(slice.body, faceTok, targetId, 'paint_face');
+      for (const name of resolved) pushUnique(name);
+    }
+  } else {
+    const trimmed = kv.faces.trim();
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+      throw new Error(`paint_face faces must be a bracketed list [...], got "${kv.faces}"`);
+    }
+    const items = splitTopLevelCommas(trimmed.slice(1, -1)).map((s) => s.trim()).filter(Boolean);
+    if (items.length === 0) throw new Error('paint_face faces list must not be empty');
+    for (const item of items) {
+      const resolved = expandNativeFaceTargets(slice.body, item, targetId, 'paint_face');
+      for (const name of resolved) pushUnique(name);
+    }
+  }
+  if (chosen.length === 0) {
+    throw new Error(`paint_face matched 0 faces on "${targetId}"`);
+  }
+  const faceColors = { ...(targetRec.faceColors ?? {}) };
+  const faceMaterials = { ...(targetRec.faceMaterials ?? {}) };
+  for (const name of chosen) {
+    faceColors[name] = hexColor;
+    if (matName) faceMaterials[name] = matName;
+    else delete faceMaterials[name];
+  }
+  targetRec.faceColors = faceColors;
+  if (Object.keys(faceMaterials).length > 0) targetRec.faceMaterials = faceMaterials;
+  else targetRec.faceMaterials = undefined;
+}
 
 function unquote(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
@@ -84,11 +472,17 @@ function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: stri
   }
   const exact = body.mesh.faces.find((f) => f.name === cleaned) ?? body.mesh.faces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
   if (exact?.name) return exact.name;
-  const reqSuffix = cleaned.replace(/^n\d+\./, '');
+  const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
   const reqBase = reqSuffix.replace(/#\d+$/, '');
+  if (/#\d+$/.test(cleaned)) {
+    const nativeOwner = body.mesh.faces.find((f) => f.nativeFaces?.some(
+      (nf) => nf.name === cleaned || nf.name?.replace(/\bn\d+\./g, '') === reqSuffix,
+    ));
+    if (nativeOwner?.name) return nativeOwner.name;
+  }
   const matches = body.mesh.faces.filter((f) => {
     if (!f.name) return false;
-    const s = f.name.replace(/^n\d+\./, '');
+    const s = f.name.replace(/\bn\d+\./g, '');
     return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
   });
   const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
@@ -306,8 +700,18 @@ export function tryEmitDirectShapingStatement(
   env: Readonly<Record<string, number>>,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  sketches: ReadonlyMap<string, SketchRecord> = new Map(),
+  failedSketches: ReadonlySet<string> = new Set(),
 ): boolean {
   let m: RegExpMatchArray | null;
+  if ((m = text.match(/^split_face\s+(.+)$/i))) {
+    emitSplitFace(m[1], env, ctx, localBodies, sketches, failedSketches);
+    return true;
+  }
+  if ((m = text.match(/^paint_face\s+(.+)$/i))) {
+    emitPaintFace(m[1], ctx, localBodies);
+    return true;
+  }
   if ((m = text.match(/^split\s+(.+)$/i))) {
     emitSplit(m[1], env, ctx, localBodies);
     return true;

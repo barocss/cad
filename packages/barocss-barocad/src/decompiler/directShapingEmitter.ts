@@ -1,4 +1,5 @@
 import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
 import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
 import { SHELL_DIR_NAMES, composeEulerWithAxisRot, dot3, fmtNum, fmtVec3, isZeroVec3, numDim, rotateVec3, transformSuffix } from './transformFolding.js';
 
@@ -183,6 +184,41 @@ export function tryDecompileDirectShapingNode(
       node.expandCoaxial ? 'expand_coaxial=true' : '',
     ].filter(Boolean).join(' ');
     lines.push(`delete_face ${parentId} ${faceArg}${extra ? ` ${extra}` : ''}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
+    return true;
+  }
+
+  if (node.kind === 'project-curve') {
+    const usedBySplitFace = (doc.nodes ?? []).some((cand) => cand?.kind === 'split-face' && cand.curveNode === i);
+    if (usedBySplitFace) {
+      folded.add(i);
+      return true;
+    }
+    return false;
+  }
+
+  if (node.kind === 'split-face') {
+    const parentId = bodyIdOfNode.get(node.parent.node);
+    if (!parentId) return false;
+    let srcArg = '';
+    if (node.pull) {
+      srcArg = `pull=${fmtVec3(node.pull)}`;
+    } else if (node.curveNode !== undefined) {
+      const proj = doc.nodes?.[node.curveNode];
+      if (!proj || proj.kind !== 'project-curve' || !proj.curves || proj.curves.length !== 1) return false;
+      const dirArg = proj.direction ? ` dir=${fmtVec3(proj.direction)}` : '';
+      srcArg = `curve=${formatCurveSpec3D(proj.curves[0])}${dirArg}`;
+    } else if (node.curves?.length) {
+      srcArg = `curves=[${node.curves.map((c) => formatCurveSpec3D(c)).join(', ')}]`;
+    } else {
+      return false;
+    }
+    const namesArg = node.names?.length
+      ? ` names=[${node.names.map((nm) => JSON.stringify(nm)).join(', ')}]`
+      : '';
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
+    lines.push(`split_face ${parentId} face=${JSON.stringify(node.face)} ${srcArg}${namesArg}${asArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
     return true;

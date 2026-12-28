@@ -73,7 +73,7 @@ function isBodyRefObj(v: unknown): v is { node: number; side: string } {
 }
 
 const INDEX_FIELDS = new Set([
-  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch',
+  'sketch', 'profile', 'path', 'pathNode', 'rail', 'skeleton', 'frame', 'gusset', 'cap', 'opening', 'gland', 'toolSketch', 'curveNode',
 ]);
 
 const TOPOLOGY_REF_FIELDS = new Set([
@@ -148,7 +148,7 @@ function remapNodeIndices(node: ModelNode, map: ReadonlyMap<number, number>, new
         const m = map.get(on.cap);
         if (m !== undefined) on.cap = m;
       }
-    } else if (TOPOLOGY_REF_FIELDS.has(k)) {
+    } else if (TOPOLOGY_REF_FIELDS.has(k) || (k === 'names' && clone.kind === 'split-face')) {
       if (typeof v === 'string') {
         clone[k] = remapTopologyString(v, map);
       } else if (Array.isArray(v)) {
@@ -372,7 +372,13 @@ function buildPartSubDoc(
   consumersByNode: ReadonlyMap<number, ReadonlySet<number>>,
   materialByKey: ReadonlyMap<string, string>,
   forcedMaterials: Map<string, string>,
-): { subDoc: StudioDoc; usedOrigIndices: Set<number>; bodyCount: number; resolvedSig: string } | null {
+): {
+  subDoc: StudioDoc;
+  usedOrigIndices: Set<number>;
+  bodyCount: number;
+  resolvedSig: string;
+  forcedFaceMaterials: Map<string, Map<string, string>>;
+} | null {
   const nodes = doc.nodes ?? [];
   const leafEntries: BodyLookupEntry[] = [];
   for (const bid of leaf.bodyIds) {
@@ -459,7 +465,9 @@ function buildPartSubDoc(
   const remap = new Map<number, number>();
   ordered.forEach((orig, idx) => remap.set(orig, idx));
   const subNodes: ModelNode[] = ordered.map((orig, idx) => remapNodeIndices(nodes[orig], remap, `n${idx}`));
-  const subBodies: Record<string, { name?: string; color?: string }> = {};
+  const subBodies: Record<string, { name?: string; color?: string; faces?: Record<string, string> }> = {};
+  const subFaceMaterials = new Map<string, Map<string, string>>();
+  const matMeta = doc.render?.materials ?? {};
   const finalIdxByTerminal = new Map<number, number>();
   for (const spec of bodySpecs) {
     let finalIdx = finalIdxByTerminal.get(spec.origTerminal);
@@ -485,13 +493,41 @@ function buildPartSubDoc(
     const newKey = bodyKey({ node: finalIdx, side: spec.side }, subNodes);
     const matName = materialByKey.get(spec.origKey);
     if (matName) forcedMaterials.set(newKey, matName);
-    subBodies[newKey] = { ...(origMeta?.color ? { color: origMeta.color } : {}), name: spec.localName };
+    let remappedFaces: Record<string, string> | undefined;
+    if (origMeta?.faces && Object.keys(origMeta.faces).length > 0) {
+      remappedFaces = {};
+      const faceMatMap = new Map<string, string>();
+      for (const [origFace, hex] of Object.entries(origMeta.faces)) {
+        const mappedFace = remapTopologyString(origFace, remap);
+        remappedFaces[mappedFace] = hex;
+        const fm = matMeta[`barocad:faceMaterial:${spec.origKey}:${origFace}`];
+        if (typeof fm === 'string' && fm.length > 0) {
+          faceMatMap.set(mappedFace, fm);
+        }
+      }
+      if (faceMatMap.size > 0) subFaceMaterials.set(newKey, faceMatMap);
+    }
+    subBodies[newKey] = {
+      ...(origMeta?.color ? { color: origMeta.color } : {}),
+      ...(remappedFaces ? { faces: remappedFaces } : {}),
+      name: spec.localName,
+    };
   }
   const resolvedSig = bodySpecs
     .map((spec) => {
       const matName = materialByKey.get(spec.origKey);
-      const col = doc.bodies?.[spec.origKey]?.color;
-      return `${spec.localName}|${spec.side}|${matName ?? ''}|${col ?? ''}`;
+      const origMeta = doc.bodies?.[spec.origKey];
+      const col = origMeta?.color;
+      const facesSig = origMeta?.faces
+        ? Object.entries(origMeta.faces)
+          .map(([fn, hx]) => {
+            const fm = matMeta[`barocad:faceMaterial:${spec.origKey}:${fn}`] ?? '';
+            return `${remapTopologyString(fn, remap)}=${fm || hx.toLowerCase()}`;
+          })
+          .sort()
+          .join(',')
+        : '';
+      return `${spec.localName}|${spec.side}|${matName ?? ''}|${col ?? ''}|${facesSig}`;
     })
     .sort()
     .join(';');
@@ -522,6 +558,7 @@ function buildPartSubDoc(
     usedOrigIndices,
     bodyCount: bodySpecs.length,
     resolvedSig,
+    forcedFaceMaterials: subFaceMaterials,
   };
 }
 
@@ -532,7 +569,11 @@ function buildPartSubDoc(
  */
 export function tryDecompileInstancesSection(
   doc: StudioDoc,
-  decompileSubDoc: (subDoc: StudioDoc, forcedMaterials: ReadonlyMap<string, string>) => string,
+  decompileSubDoc: (
+    subDoc: StudioDoc,
+    forcedMaterials: ReadonlyMap<string, string>,
+    forcedFaceMaterials?: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  ) => string,
   usedIds: Set<string>,
   partPrefixToBodyId: Map<string, string>,
   partPrefixToBodyIds: Map<string, string[]>,
@@ -629,7 +670,7 @@ export function tryDecompileInstancesSection(
       claimedNodes.add(idx);
     }
     if (!partBodyLines.has(inst.templateName)) {
-      const text = decompileSubDoc(built.subDoc, forcedMaterials).trim();
+      const text = decompileSubDoc(built.subDoc, forcedMaterials, built.forcedFaceMaterials).trim();
       if (!text) return null;
       partBodyLines.set(inst.templateName, text.split('\n').map((l) => `  ${l}`));
       partBodyCount.set(inst.templateName, built.bodyCount);

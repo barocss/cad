@@ -1,4 +1,5 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
+import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
 import { fmtNum, fmtVec3, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
 
 interface ClassASurfacingDecompileContext {
@@ -123,13 +124,24 @@ export function tryDecompileClassASurfacingNode(
   }
 
   if (node.kind === 'network-surface') {
-    if (node.uCurves?.length || node.vCurves?.length || node.origin || node.xAxis || node.normal) {
+    if (node.origin || node.xAxis || node.normal) {
       return false;
     }
     const { terminalIdx, rot, at } = foldTransformChain(i);
     const { id, suffix } = lookSuffixFor(terminalIdx);
     const parts = [`network_surface ${id}`];
-    if (node.uSides?.length || node.vSides?.length) {
+    if (node.uCurves?.length || node.vCurves?.length) {
+      if (!node.uCurves || node.uCurves.length < 2 || !node.vCurves || node.vCurves.length < 2) {
+        return false;
+      }
+      parts.push(
+        `u_curves=[${node.uCurves.map((c) => formatCurveSpec3D(c)).join(', ')}]`,
+        `v_curves=[${node.vCurves.map((c) => formatCurveSpec3D(c)).join(', ')}]`,
+      );
+      if (node.intersectionTolerance !== undefined) {
+        parts.push(`tol=${fmtNum(node.intersectionTolerance)}`);
+      }
+    } else if (node.uSides?.length || node.vSides?.length) {
       const uList: string[] = [];
       for (const s of node.uSides ?? []) {
         const sid = bodyIdOfNode.get(s.parent.node);

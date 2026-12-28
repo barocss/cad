@@ -118,9 +118,13 @@ export function renameNodePersistentRefs(
     node.kind === 'sheet-convert' ||
     node.kind === 'keyway' ||
     node.kind === 'oring-gland' ||
-    node.kind === 'frame-base-plate'
+    node.kind === 'frame-base-plate' ||
+    node.kind === 'split-face'
   ) {
     return { ...node, face: renamePersistentName(node.face, idMap, knownSourceFaces) };
+  }
+  if (node.kind === 'project-curve') {
+    return { ...node, faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
   }
   if (node.kind === 'sheet-flange' || node.kind === 'sheet-hem' || node.kind === 'sheet-corner-relief') {
     return { ...node, edges: [renamePersistentName(node.edges[0], idMap, knownSourceFaces)] };

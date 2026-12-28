@@ -908,7 +908,7 @@ export function emitGeometryLines(
       if (tryEmitLinkageOrSealStatement(text, env, scope, sliceCtx, localBodies, state.oringRowsMap)) {
         continue;
       }
-      if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies)) {
+      if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
       if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies)) {
@@ -917,7 +917,7 @@ export function emitGeometryLines(
       if (tryEmitSheetMetalStatement(text, env, scope, sliceCtx, localBodies, sketches)) {
         continue;
       }
-      if (tryEmitClassASurfacingStatement(text, env, scope, sliceCtx, localBodies)) {
+      if (tryEmitClassASurfacingStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
       if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
