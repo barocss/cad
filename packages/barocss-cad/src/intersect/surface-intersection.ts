@@ -1368,9 +1368,41 @@ export function intersectPatches(A: Patch, B: Patch, options: {
             const ext = extendGrazingBoundary(last, next, t);
             if (ext) last = ext;
           }
+          // If bisection stalled strictly inside both patches (e.g. an oversized step jumped past a tight
+          // curve end or sphere pole and linear chord Newton failed mid-domain), keep marching with a halved step.
+          const cLast = cross(normalOf(A, last.pa, scratch), normalOf(B, last.pb, scratch));
+          const onAnyBoxSide = (P: Patch, q: XY): boolean => {
+            const [[u0, v0], [u1, v1]] = P.box;
+            const m = Math.max(100 * tol, 1e-4);
+            return q[0] <= u0 + m || q[0] >= u1 - m || q[1] <= v0 + m || q[1] >= v1 - m;
+          };
+          if (!endTan && len(cLast) >= 1e-4 && taken > 2 * minMarchSubStep && !onAnyBoxSide(A, last.pa) && !onAnyBoxSide(B, last.pb)) {
+            const adv = len(sub(last.x, x)) > tol;
+            if (adv) { pts.push(last.x); uvA.push(last.pa); uvB.push(last.pb); }
+            curStep = Math.max(minMarchSubStep, taken * 0.5);
+            if (adv || !options.adaptiveStep) {
+              // Retry from `last` (or `x`) using halved step limit so the march tracks tight bends to the true edge.
+              let subOk = false;
+              for (let sTry = curStep; sTry >= minMarchSubStep && !subOk; sTry *= 0.5) {
+                const lx = pts[pts.length - 1], lpa = uvA[uvA.length - 1], lpb = uvB[uvB.length - 1];
+                const lc = cross(normalOf(A, lpa, scratch), normalOf(B, lpb, scratch));
+                if (len(lc) < 1e-4) break;
+                const lt = scale(unit(lc), sign);
+                const lg = addScaled(lx, lt, sTry);
+                const lr = onBoth(A, B, project(A, lg, lpa, scratch), project(B, lg, lpb, scratch), scratch, { o: lg, n: lt });
+                if (lr && withinTolerance(lr) && len(sub(lr.x, lg)) < sTry && strictlyInside(lr) && dotSub(lr.x, lx, lt) > 0) {
+                  if (adv) tans.push(lt);
+                  pts.push(lr.x); uvA.push(lr.pa); uvB.push(lr.pb);
+                  curStep = sTry;
+                  subOk = true;
+                }
+              }
+              if (subOk) continue;
+            }
+            if (adv) { pts.pop(); uvA.pop(); uvB.pop(); }
+          }
           // The end lies exactly on the edge: a point closer than the step tolerance replaces the last one. (At a touch the
           // normals' cross has no direction: resolve onto the shared tangent plane.)
-          const cLast = cross(normalOf(A, last.pa, scratch), normalOf(B, last.pb, scratch));
           const resolvedTan = endTan ?? (len(cLast) >= 1e-3 ? scale(unit(cLast), sign) : tangentAtEndpoint(A, B, last.pa, last.pb, t, scratch));
           if (len(sub(last.x, x)) > tol) { pts.push(last.x); uvA.push(last.pa); uvB.push(last.pb); tans.push(resolvedTan); }
           else if (last.x !== x) { pts[pts.length - 1] = last.x; uvA[uvA.length - 1] = last.pa; uvB[uvB.length - 1] = last.pb; tans[tans.length - 1] = resolvedTan; }

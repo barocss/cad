@@ -405,7 +405,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   const diagonals = new Map<string, string>();
   let dirty: Set<string> | null = null;
   const repairedPlanar = new Set<string>();
-  let curvedRounds = 0, planarRounds = 0, remainingCrossingChecks = 262144;
+  let curvedRounds = 0, planarRounds = 0;
+  const crossingBudget = { remaining: 262144 };
   for (;;) {
     const splits = new Map<string, Set<number>>();
     let curvedSplit = false, planarSplit = false;
@@ -505,7 +506,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         try {
           tris = triangulatePolygon(flatOuter, flatHoles, undefined, false, capacity, face.id);
         } catch (e) {
-          if (holes.length > 0 && planarRounds < 6 && e instanceof BrepError && e.message === 'B-rep: A hole is not inside its face boundary') {
+          if (holes.length > 0 && planarRounds < 14 && e instanceof BrepError && e.message === 'B-rep: A hole is not inside its face boundary') {
             holeError = e;
           } else {
             throw e;
@@ -513,16 +514,12 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         }
         if (!tris || repairedPlanar.has(face.id)) {
           // Independently sampled curves can cross as chords on a narrow planar trim (with or without holes).
-          // Propagate added stations through the existing shared-edge pass and retry up to planarRounds < 6.
+          // Propagate added stations through the existing shared-edge pass and retry up to planarRounds < 14.
           const allRings = holes.length ? [flatOuter, ...flatHoles] : [flatOuter];
-          const totalRingPts = holes.length ? allRings.reduce((sum, r) => sum + r.length, 0) : flatOuter.length;
-          remainingCrossingChecks -= Math.max(0, totalRingPts * (totalRingPts - 3) / 2);
-          const retry = remainingCrossingChecks >= 0
-            ? (holes.length
-              ? requestMultiRingCrossingChordSplits(allRings, [outline, ...holeOutlines], edges, params, facetEdges, splits)
-              : requestCrossingChordSplits(flatOuter, outline, edges, params, facetEdges, splits))
-            : 'blocked';
-          if (retry === 'split' && planarRounds < 6) {
+          const retry = holes.length
+            ? requestMultiRingCrossingChordSplits(allRings, [outline, ...holeOutlines], edges, params, facetEdges, splits, crossingBudget)
+            : requestCrossingChordSplits(flatOuter, outline, edges, params, facetEdges, splits, crossingBudget);
+          if (retry === 'split' && planarRounds < 14) {
             repairedPlanar.add(face.id);
             planarSplit = true;
             continue;
@@ -546,11 +543,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const parts = kept.map(cs => cs.map(c => { const co = coedges.get(c)!; return { points: along(co).slice(0, -1), seam: seam.has(co.edge) }; }));
         const cylRes = cylinderTriangles(face, frame, parts, Math.PI / 2 / perQuarter, capacity);
         if ('crossingRings' in cylRes) {
-          const totalRingPts = cylRes.crossingRings.reduce((sum, r) => sum + r.length, 0);
-          remainingCrossingChecks -= Math.max(0, totalRingPts * (totalRingPts - 3) / 2);
           const boundaries = kept.map(cs => cs.map(c => coedges.get(c)!));
-          const retry = remainingCrossingChecks >= 0
-            ? requestMultiRingCrossingChordSplits(cylRes.crossingRings, boundaries, edges, params, facetEdges, splits) : 'blocked';
+          const retry = requestMultiRingCrossingChordSplits(cylRes.crossingRings, boundaries, edges, params, facetEdges, splits, crossingBudget);
           if (retry === 'split' && curvedRounds < 6) {
             curvedSplit = true;
             continue;
@@ -572,14 +566,10 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const rings = [ring(outerId), ...innerIds.map(ring)];
         const surfRes = surfaceTriangles(face, rings, Math.PI / 2 / perQuarter, near, capacity);
         if ('crossingRings' in surfRes) {
-          const totalRingPts = surfRes.crossingRings.reduce((sum, r) => sum + r.length, 0);
-          remainingCrossingChecks -= Math.max(0, totalRingPts * (totalRingPts - 3) / 2);
           const boundaries = [outerId, ...innerIds].map(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!));
-          const retry = remainingCrossingChecks >= 0
-            ? (innerIds.length > 0
-              ? requestMultiRingCrossingChordSplits(surfRes.crossingRings, boundaries, edges, params, facetEdges, splits)
-              : requestCrossingChordSplits(surfRes.crossingRings[0], boundaries[0], edges, params, facetEdges, splits))
-            : 'blocked';
+          const retry = innerIds.length > 0
+            ? requestMultiRingCrossingChordSplits(surfRes.crossingRings, boundaries, edges, params, facetEdges, splits, crossingBudget)
+            : requestCrossingChordSplits(surfRes.crossingRings[0], boundaries[0], edges, params, facetEdges, splits, crossingBudget);
           if (retry === 'split' && curvedRounds < 6) {
             curvedSplit = true;
             continue;

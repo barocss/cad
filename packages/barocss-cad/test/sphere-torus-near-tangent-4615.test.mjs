@@ -100,3 +100,72 @@ test('near-tangent sphere x torus difference and intersection succeed for eps = 
     }
   }
 });
+
+test('Phase 3-A (#4942): sphere grazing torus crown across eps = 1e-4..0.01 mm and SE(3) frame preserves strict manifold and volume identity', () => {
+  const evalSingle = (rawFeatures) => {
+    const features = [];
+    for (const f of rawFeatures) {
+      if (f.sketch && typeof f.sketch === 'object') {
+        const skId = `${f.id}_sk`;
+        features.push({ id: skId, kind: 'sketch', ...f.sketch });
+        features.push({ ...f, sketch: skId });
+      } else features.push(f);
+    }
+    const r = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+    return Object.values(r.outputs)[0].brep;
+  };
+  const makeTorus = () => evalSingle([{
+    id: 't', kind: 'revolve', axis: { origin: [0, 0], direction: 'y' }, angle: 360,
+    sketch: { profile: 'circle', center: [20, 0], radius: 6, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] } },
+  }]);
+  const makeSphereAt = (z) => evalSingle([{
+    id: 's', kind: 'revolve', axis: { origin: [0, 0], direction: 'y' }, angle: 360,
+    sketch: {
+      profile: 'loop',
+      segments: [
+        { kind: 'arc', start: [0, -6], center: [0, 0], direction: 'ccw' },
+        { kind: 'line', start: [0, 6] },
+      ],
+      plane: { origin: [20, 0, z], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    },
+  }]);
+
+  const torus = makeTorus();
+  const vT = 2 * Math.PI * Math.PI * 20 * 36;
+  const vS = (4 / 3) * Math.PI * 6 ** 3;
+  for (const eps of [0.0001, 0.0002, 0.0005, 0.0007, 0.001, 0.002, 0.005, 0.01]) {
+    const sphere = makeSphereAt(12 - eps);
+    const u = booleanAnalytic(torus, sphere, 'union');
+    const d = booleanAnalytic(torus, sphere, 'difference');
+    const n = booleanAnalytic(torus, sphere, 'intersection');
+    for (const [op, brep] of [['union', u], ['difference', d], ['intersection', n]]) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `crown eps=${eps} ${op}: ${rep.issues.join('; ')}`);
+    }
+    const vU = brepMassProperties(u, 1).volume;
+    const vD = brepMassProperties(d, 1).volume;
+    const vI = brepMassProperties(n, 1).volume;
+    assert.ok(vI > 0 && vI < 0.01, `crown eps=${eps} int volume ${vI}`);
+    assert.ok(Math.abs(vU + vI - vT - vS) < 1e-2, `crown eps=${eps} U+I=${vU + vI} vs ${vT + vS}`);
+    assert.ok(Math.abs(vU - vI - 2 * vD - vS + vT) < 1e-2, `crown eps=${eps} U-I identity`);
+  }
+
+  // Off-origin + rotated SE(3) variant at eps = 0.0005
+  const rx = (35 * Math.PI) / 180, ry = (-50 * Math.PI) / 180, rz = (72 * Math.PI) / 180;
+  const [cx, sx] = [Math.cos(rx), Math.sin(rx)], [cy, sy] = [Math.cos(ry), Math.sin(ry)], [cz, sz] = [Math.cos(rz), Math.sin(rz)];
+  const matrix = [
+    cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx,
+    sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx,
+    -sy, cy * sx, cy * cx,
+  ];
+  const offset = [1200, -800, 500];
+  const tSE3 = transformBrep(torus, { matrix, offset });
+  const sSE3 = transformBrep(makeSphereAt(12 - 0.0005), { matrix, offset });
+  for (const op of ['difference', 'intersection']) {
+    const res = booleanAnalytic(tSE3, sSE3, op);
+    const rep = checkBrep(res, { strict: true });
+    assert.equal(rep.valid, true, `crown SE3 eps=0.0005 ${op}: ${rep.issues.join('; ')}`);
+    const v = brepMassProperties(res, 1).volume;
+    assert.ok(op === 'difference' ? Math.abs(v - vT) < 1e-2 : v > 0 && v < 1e-3, `crown SE3 eps=0.0005 ${op} vol=${v}`);
+  }
+});
