@@ -84,6 +84,7 @@ export const MAX_TOTAL_DOC_NODES = 16384;
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
   'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive',
   'finish', 'finish_scale', 'finish_strength', 'finish_axis',
+  'transmission', 'ior', 'film',
 ]);
 const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
   'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain',
@@ -402,6 +403,9 @@ export function emitGeometryLines(
         const roughness = readOptRange(kv.roughness, 'roughness', 0.02, 1);
         const opacity = readOptRange(kv.opacity, 'opacity', 0.05, 1);
         const clearcoat = readOptRange(kv.clearcoat, 'clearcoat', 0, 1);
+        const transmission = readOptRange(kv.transmission, 'transmission', 0, 1);
+        const ior = readOptRange(kv.ior, 'ior', 1.0, 3.0);
+        const film = readOptRange(kv.film, 'film', 0, 1);
         const emissive = kv.emissive !== undefined ? parseColor(kv.emissive) : undefined;
         let finish: BarocadMaterialDef['finish'];
         if (kv.finish !== undefined) {
@@ -438,6 +442,9 @@ export function emitGeometryLines(
           ...(roughness !== undefined ? { roughness } : {}),
           ...(opacity !== undefined ? { opacity } : {}),
           ...(clearcoat !== undefined ? { clearcoat } : {}),
+          ...(transmission !== undefined ? { transmission } : {}),
+          ...(ior !== undefined ? { ior } : {}),
+          ...(film !== undefined ? { film } : {}),
           ...(emissive !== undefined ? { emissive } : {}),
           ...(finish !== undefined ? { finish } : {}),
           ...(finishScale !== undefined ? { finishScale } : {}),

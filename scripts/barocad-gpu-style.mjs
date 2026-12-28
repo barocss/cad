@@ -40,18 +40,25 @@ export function resolveStudioStyle(renderSpec, renderStyle = DEFAULT_RENDER_STYL
   };
 }
 
-export function buildViewerRigConfig(studio) {
+export const DEFAULT_AO_STRENGTH = 0.55;
+
+export function buildViewerRigConfig(studio, opts = {}) {
   const isProduct = studio.renderStyle === 'product';
+  const aoStrength = opts.aoStrength !== undefined ? opts.aoStrength : (isProduct ? DEFAULT_AO_STRENGTH : 1.0);
+  const aoRadius = opts.aoRadius;
+  const aoConfig = aoStrength > 0
+    ? (aoRadius !== undefined ? { radius: aoRadius, strength: aoStrength } : { strength: aoStrength })
+    : false;
   return {
     environment: isProduct
       ? {
           renderStyle: 'product',
           exposure: studio.exposure,
-          toneMapping: 'aces',
+          toneMapping: 'agx',
           softShadows: 10,
-          ambientOcclusion: { strength: 1.25 },
+          ambientOcclusion: aoConfig,
           contactShadows: { strength: 0.35 },
-          vignette: { amount: 0.07, size: 0.48, softness: 0.72 },
+          vignette: { amount: 0.06, size: 0.48, softness: 0.72 },
         }
       : {
           sky: studio.isBright ? [0.96, 0.97, 0.99] : [0.22, 0.27, 0.36],
@@ -59,7 +66,7 @@ export function buildViewerRigConfig(studio) {
           ambient: studio.isBright ? 0.36 : 0.28,
           exposure: studio.exposure,
           toneMapping: 'aces',
-          ambientOcclusion: true,
+          ambientOcclusion: aoConfig,
         },
     lights: isProduct
       ? [

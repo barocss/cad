@@ -420,6 +420,9 @@ export async function renderAssemblyVideo({
               roughness: body.roughness,
               opacity: body.opacity,
               ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: 0.08 } : {}),
+              ...(body.transmission > 0 ? { transmission: body.transmission } : {}),
+              ...(body.ior !== undefined ? { ior: body.ior } : {}),
+              ...(body.film > 0 ? { film: body.film } : {}),
               ...(body.finish && body.finish !== 'none'
                 ? typeof body.finish === 'object' && typeof body.finish.kind === 'string'
                   ? { finish: body.finish }
