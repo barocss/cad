@@ -68,6 +68,8 @@ export function tryFormatBellows(
   const length = Number(v.length);
   const wall = v.wall !== undefined ? Number(v.wall) : undefined;
   const amplitude = v.amplitude !== undefined ? Number(v.amplitude) : undefined;
+  if (v.profile !== undefined && v.profile !== 'sharp' && v.profile !== 'round') return null;
+  const profile = v.profile === 'round' ? 'round' : 'sharp';
   const axis = v.axis === 'x' || v.axis === 'y' || v.axis === 'z' ? v.axis : 'z';
   if (
     ![rBase, rTip, ribs, length].every(Number.isFinite)
@@ -87,8 +89,9 @@ export function tryFormatBellows(
   const userRot = mat3ToEulerXYZ(mulMat3(eulerXYZToMat3(rot), baseT));
   const wallArg = wall !== undefined ? ` wall=${fmtNum(wall)}` : '';
   const ampArg = amplitude !== undefined ? ` amplitude=${fmtNum(amplitude)}` : '';
+  const profileArg = profile === 'round' ? ' profile=round' : '';
   const axisArg = axis !== 'z' ? ` axis=${axis}` : '';
-  return `bellows ${id} r_base=${fmtNum(rBase)} r_tip=${fmtNum(rTip)} ribs=${ribs} length=${fmtNum(length)}${wallArg}${ampArg}${axisArg}${transformSuffix(userRot, [at[0], at[1], at[2]])}${suffix}`;
+  return `bellows ${id} r_base=${fmtNum(rBase)} r_tip=${fmtNum(rTip)} ribs=${ribs} length=${fmtNum(length)}${wallArg}${ampArg}${profileArg}${axisArg}${transformSuffix(userRot, [at[0], at[1], at[2]])}${suffix}`;
 }
 
 export function tryDetectDomeLoop(

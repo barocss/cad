@@ -583,6 +583,7 @@ export function tryEmitBodyModifierStatement(
         const nextScaleTicks = depRec.decalScaleTicks
           ? (hasRot && depRec.decalScaleTicks.axis
               ? {
+                  ...(depRec.decalScaleTicks.face ? { face: depRec.decalScaleTicks.face } : {}),
                   count: depRec.decalScaleTicks.count,
                   majorEvery: depRec.decalScaleTicks.majorEvery,
                   h: depRec.decalScaleTicks.h,

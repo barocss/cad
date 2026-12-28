@@ -614,6 +614,13 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
           : `bellows amplitude (${amplitude} mm) crosses the spin axis (min valley radius ${minInnerR.toFixed(3)} mm <= 0)`,
       );
     }
+    const profileRaw = kv.profile !== undefined
+      ? kv.profile.trim().replace(/^["']|["']$/g, '').toLowerCase()
+      : 'sharp';
+    if (profileRaw !== 'sharp' && profileRaw !== 'round') {
+      throw new Error(`bellows profile must be sharp | round (got ${kv.profile})`);
+    }
+    const profile: 'sharp' | 'round' = profileRaw;
     const axis = parsePrincipalAxisOpt(kv.axis, 'bellows');
     const userRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'bellows rot');
     const userAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'bellows at', scope);
@@ -621,14 +628,28 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const totalRot = mat3ToEulerXYZ(mulMat3(eulerXYZToMat3(userRot), eulerXYZToMat3(axisRot)));
 
     const outer: [number, number][] = [[rBase, 0], [rBase, cuff]];
-    for (let i = 0; i < ribs; i++) {
-      const tV = (i + 0.5) / ribs;
-      const rV = rBase + (rTip - rBase) * tV - amplitude;
-      outer.push([rV, cuff + (i + 0.5) * pitch]);
-      if (i < ribs - 1) {
-        const tC = (i + 1) / ribs;
-        const rC = rBase + (rTip - rBase) * tC;
-        outer.push([rC, cuff + (i + 1) * pitch]);
+    if (profile === 'round' && amplitude > 0) {
+      // Bold rounded-crest accordion ribs peaking on the taper envelope with deep V-valleys between ribs.
+      const segsPerRib = ribs <= 12 ? 8 : 6;
+      const totalSegs = ribs * segsPerRib;
+      for (let step = 1; step < totalSegs; step++) {
+        const ribPos = (step % segsPerRib) / segsPerRib;
+        const s = 1 - 2 * Math.abs(ribPos - 0.5);
+        const t = step / totalSegs;
+        const rEnv = rBase + (rTip - rBase) * t;
+        const r = rEnv - amplitude * (1 - Math.cos(s * Math.PI * 0.5));
+        outer.push([r, cuff + t * pleatLen]);
+      }
+    } else if (amplitude > 0) {
+      for (let i = 0; i < ribs; i++) {
+        const tV = (i + 0.5) / ribs;
+        const rV = rBase + (rTip - rBase) * tV - amplitude;
+        outer.push([rV, cuff + (i + 0.5) * pitch]);
+        if (i < ribs - 1) {
+          const tC = (i + 1) / ribs;
+          const rC = rBase + (rTip - rBase) * tC;
+          outer.push([rC, cuff + (i + 1) * pitch]);
+        }
       }
     }
     outer.push([rTip, length - cuff], [rTip, length]);
@@ -657,6 +678,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
           length,
           ...(wall !== undefined ? { wall } : {}),
           amplitude,
+          ...(profile === 'round' ? { profile } : {}),
           axis,
         },
       },

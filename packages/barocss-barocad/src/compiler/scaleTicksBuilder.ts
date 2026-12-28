@@ -37,11 +37,13 @@ interface Vec3 {
   readonly z: number;
 }
 
-interface CylinderSpec {
+interface CurvedHostSpec {
+  readonly kind: 'cylinder' | 'cone';
   readonly center: readonly [number, number, number];
   readonly axis: readonly [number, number, number];
   readonly outerRadius: number;
-  readonly innerRadius?: number;
+  readonly halfAngle: number;
+  readonly minWallThickness?: number;
   readonly tMin: number;
   readonly tMax: number;
 }
@@ -139,45 +141,55 @@ function areAxesCoaxial(aOrigin: Vec3, aAxis: Vec3, bOrigin: Vec3, bAxis: Vec3):
   return Math.hypot(perp.x, perp.y, perp.z) <= 1e-2;
 }
 
-interface CylinderGroup {
+interface RevolutionGroup {
+  kind: 'cylinder' | 'cone';
   origin: Vec3;
   axis: Vec3;
   radius: number;
+  halfAngle: number;
   outward: 1 | -1;
   tMin: number;
   tMax: number;
   approxArea: number;
 }
 
-function extractTargetCylinder(
+function radiusAlongGroup(g: RevolutionGroup, t: number): number {
+  return g.kind === 'cone' ? g.radius + t * Math.tan(g.halfAngle) : g.radius;
+}
+
+function extractTargetCurvedHost(
   ctx: SliceEvaluatorContext,
   targetNodeIdx: number,
   targetId: string,
+  faceMode: 'curved' | 'conical',
   explicitAxis?: 'x' | 'y' | 'z',
-): CylinderSpec {
+): CurvedHostSpec {
   const brep = extractTargetBrep(ctx, targetNodeIdx);
   if (!brep) {
-    throw new Error(`scale_ticks could not evaluate cylindrical target "${targetId}"`);
+    throw new Error(`scale_ticks could not evaluate target "${targetId}"`);
   }
-  const outerGroups: CylinderGroup[] = [];
-  const innerGroups: CylinderGroup[] = [];
+  const outerCylinders: RevolutionGroup[] = [];
+  const outerCones: RevolutionGroup[] = [];
+  const innerGroups: RevolutionGroup[] = [];
   const wantedVec = explicitAxis ? principalAxisVec(explicitAxis) : undefined;
 
   for (const face of brep.faces) {
     const a = face.analytic;
-    if (!a || a.kind !== 'cylinder') continue;
-    if (!Number.isFinite(a.radius) || a.radius <= 0) continue;
+    if (!a || (a.kind !== 'cylinder' && a.kind !== 'cone')) continue;
+    if (a.kind === 'cylinder' && (!Number.isFinite(a.radius) || a.radius <= 0)) continue;
+    if (a.kind === 'cone' && (!Number.isFinite(a.radius) || a.radius < 0 || !Number.isFinite(a.halfAngle) || a.halfAngle <= 0 || a.halfAngle >= Math.PI / 2)) continue;
     const rawAxis = normalize3({ x: a.axis[0], y: a.axis[1], z: a.axis[2] });
-    // Canonicalize sign along explicit axis or first dominant component for deterministic grouping.
+    // Keep cone axis pointing toward increasing radius; canonicalize cylinder axis sign deterministically.
     let sign = 1;
     if (wantedVec) {
       const dp = dot3(rawAxis, wantedVec);
       if (Math.abs(dp) < 0.999) continue;
-      if (dp < 0) sign = -1;
+      if (a.kind === 'cylinder' && dp < 0) sign = -1;
     } else if (
-      rawAxis.z < -1e-6
-      || (Math.abs(rawAxis.z) <= 1e-6 && rawAxis.y < -1e-6)
-      || (Math.abs(rawAxis.z) <= 1e-6 && Math.abs(rawAxis.y) <= 1e-6 && rawAxis.x < 0)
+      a.kind === 'cylinder'
+      && (rawAxis.z < -1e-6
+        || (Math.abs(rawAxis.z) <= 1e-6 && rawAxis.y < -1e-6)
+        || (Math.abs(rawAxis.z) <= 1e-6 && Math.abs(rawAxis.y) <= 1e-6 && rawAxis.x < 0))
     ) {
       sign = -1;
     }
@@ -185,55 +197,90 @@ function extractTargetCylinder(
     const origin: Vec3 = { x: a.origin[0], y: a.origin[1], z: a.origin[2] };
     const span = collectFaceAxialSpan(brep, face, origin, axis);
     if (!span) continue;
-    const list = a.outward === -1 ? innerGroups : outerGroups;
-    const existing = list.find(
-      (g) => Math.abs(g.radius - a.radius) <= 1e-3 && areAxesCoaxial(g.origin, g.axis, origin, axis),
-    );
-    const height = span.tMax - span.tMin;
+    const halfAngle = a.kind === 'cone' ? a.halfAngle : 0;
+    const outerList = a.kind === 'cone' ? outerCones : outerCylinders;
+    const list = a.outward === -1 ? innerGroups : outerList;
+    const existing = list.find((g) => {
+      if (g.kind !== a.kind || !areAxesCoaxial(g.origin, g.axis, origin, axis)) return false;
+      if (g.kind === 'cylinder') return Math.abs(g.radius - a.radius) <= 1e-3;
+      if (dot3(g.axis, axis) < 0.999 || Math.abs(g.halfAngle - halfAngle) > 1e-4) return false;
+      const dt = (origin.x - g.origin.x) * g.axis.x + (origin.y - g.origin.y) * g.axis.y + (origin.z - g.origin.z) * g.axis.z;
+      return Math.abs(radiusAlongGroup(g, dt) - a.radius) <= 1e-3;
+    });
+    const approxAreaOf = (g: RevolutionGroup): number => {
+      const r0 = Math.max(0, radiusAlongGroup(g, g.tMin));
+      const r1 = Math.max(0, radiusAlongGroup(g, g.tMax));
+      const slant = (g.tMax - g.tMin) / Math.cos(g.halfAngle);
+      return Math.PI * (r0 + r1) * slant;
+    };
     if (existing) {
-      existing.tMin = Math.min(existing.tMin, span.tMin);
-      existing.tMax = Math.max(existing.tMax, span.tMax);
-      existing.approxArea = 2 * Math.PI * existing.radius * (existing.tMax - existing.tMin);
+      const dt = (origin.x - existing.origin.x) * existing.axis.x
+        + (origin.y - existing.origin.y) * existing.axis.y
+        + (origin.z - existing.origin.z) * existing.axis.z;
+      existing.tMin = Math.min(existing.tMin, span.tMin + dt);
+      existing.tMax = Math.max(existing.tMax, span.tMax + dt);
+      existing.approxArea = approxAreaOf(existing);
     } else {
-      list.push({
+      const created: RevolutionGroup = {
+        kind: a.kind,
         origin,
         axis,
         radius: a.radius,
+        halfAngle,
         outward: a.outward,
         tMin: span.tMin,
         tMax: span.tMax,
-        approxArea: 2 * Math.PI * a.radius * height,
-      });
+        approxArea: 0,
+      };
+      created.approxArea = approxAreaOf(created);
+      list.push(created);
     }
   }
 
-  if (outerGroups.length === 0) {
+  // Prefer external cylinders when face="curved" so chamfered cylinders stay unchanged; fall back to cones.
+  const candidates = faceMode === 'conical'
+    ? outerCones
+    : (outerCylinders.length > 0 ? outerCylinders : outerCones);
+  if (candidates.length === 0) {
+    const kindLabel = faceMode === 'conical' ? 'conical' : 'cylindrical or conical';
     throw new Error(
       explicitAxis
-        ? `scale_ticks found no external cylindrical face aligned with axis=${explicitAxis} on "${targetId}"`
-        : `scale_ticks requires an external cylindrical face on "${targetId}"`,
+        ? `scale_ticks found no external ${kindLabel} face aligned with axis=${explicitAxis} on "${targetId}"`
+        : `scale_ticks requires an external ${kindLabel} face on "${targetId}"`,
     );
   }
-  outerGroups.sort((x, y) => y.approxArea - x.approxArea || y.radius - x.radius);
-  const chosen = outerGroups[0];
-  let innerRadius: number | undefined;
+  candidates.sort((x, y) => y.approxArea - x.approxArea || radiusAlongGroup(y, y.tMax) - radiusAlongGroup(x, x.tMax));
+  const chosen = candidates[0];
+  let minWallThickness: number | undefined;
+  const cosA = Math.cos(chosen.halfAngle);
   for (const inner of innerGroups) {
-    if (
-      inner.radius < chosen.radius - 1e-4
-      && areAxesCoaxial(chosen.origin, chosen.axis, inner.origin, inner.axis)
-      && inner.tMax > chosen.tMin + 1e-4
-      && inner.tMin < chosen.tMax - 1e-4
-    ) {
-      if (innerRadius === undefined || inner.radius > innerRadius) {
-        innerRadius = inner.radius;
+    if (!areAxesCoaxial(chosen.origin, chosen.axis, inner.origin, inner.axis)) continue;
+    const dt = (inner.origin.x - chosen.origin.x) * chosen.axis.x
+      + (inner.origin.y - chosen.origin.y) * chosen.axis.y
+      + (inner.origin.z - chosen.origin.z) * chosen.axis.z;
+    const inAlign = dot3(inner.axis, chosen.axis) >= 0 ? 1 : -1;
+    const iMin = Math.min(dt + inAlign * inner.tMin, dt + inAlign * inner.tMax);
+    const iMax = Math.max(dt + inAlign * inner.tMin, dt + inAlign * inner.tMax);
+    const oLo = Math.max(chosen.tMin, iMin);
+    const oHi = Math.min(chosen.tMax, iMax);
+    if (oHi <= oLo + 1e-4) continue;
+    for (const t of [oLo, oHi]) {
+      const rOut = radiusAlongGroup(chosen, t);
+      const rIn = radiusAlongGroup(inner, inAlign * (t - dt));
+      if (rIn >= rOut - 1e-4) continue;
+      const wallT = (rOut - rIn) * cosA;
+      if (minWallThickness === undefined || wallT < minWallThickness) {
+        minWallThickness = wallT;
       }
     }
   }
   return {
+    kind: chosen.kind,
     center: [chosen.origin.x, chosen.origin.y, chosen.origin.z],
     axis: [chosen.axis.x, chosen.axis.y, chosen.axis.z],
     outerRadius: chosen.radius,
-    ...(innerRadius !== undefined ? { innerRadius } : {}),
+    halfAngle: chosen.halfAngle,
+    ...(minWallThickness !== undefined ? { minWallThickness } : {}),
     tMin: chosen.tMin,
     tMax: chosen.tMax,
   };
@@ -263,7 +310,7 @@ function reduceBalancedUnion(ctx: SliceEvaluatorContext, bodyIndices: readonly n
 
 function buildTickToolIdx(
   ctx: SliceEvaluatorContext,
-  cyl: CylinderSpec,
+  host: CurvedHostSpec,
   count: number,
   majorEvery: number,
   h: number,
@@ -272,15 +319,19 @@ function buildTickToolIdx(
   mode: 'decal' | 'engrave',
   explicitAxis?: 'x' | 'y' | 'z',
 ): number {
-  const { e1, e2 } = buildOrthonormalBasis(cyl.axis);
-  const u = cyl.axis;
-  const c = cyl.center;
-  const cylH = cyl.tMax - cyl.tMin;
-  const tBase = cyl.tMin + 0.5 * (cylH - h);
-  const r0 = mode === 'decal' ? cyl.outerRadius + 0.02 : cyl.outerRadius - depth;
-  const r1 = mode === 'decal' ? cyl.outerRadius + 0.02 + depth : cyl.outerRadius + Math.max(0.05, depth * 0.5);
-  const rMid = 0.5 * (r0 + r1);
-  const rSpan = r1 - r0;
+  const { e1, e2 } = buildOrthonormalBasis(host.axis);
+  const u = host.axis;
+  const c = host.center;
+  const cosA = Math.cos(host.halfAngle);
+  const sinA = Math.sin(host.halfAngle);
+  const tanA = Math.tan(host.halfAngle);
+  const slantLen = (host.tMax - host.tMin) / cosA;
+  const tStart = host.tMin + 0.5 * (slantLen - h) * cosA;
+  const rStart = host.kind === 'cone' ? host.outerRadius + tStart * tanA : host.outerRadius;
+  const d0 = mode === 'decal' ? 0.02 : -depth;
+  const d1 = mode === 'decal' ? 0.02 + depth : Math.max(0.05, depth * 0.5);
+  const dMid = 0.5 * (d0 + d1);
+  const rSpan = d1 - d0;
 
   const pushTickAt = (i: number): number => {
     const theta = (2 * Math.PI * i) / count;
@@ -292,15 +343,22 @@ function buildTickToolIdx(
     const tx = -sn * e1.x + cs * e2.x;
     const ty = -sn * e1.y + cs * e2.y;
     const tz = -sn * e1.z + cs * e2.z;
+    // Generatrix tangent (extrusion axis) and outward surface normal collapse to (u, rad) for cylinders (halfAngle=0).
+    const gx = cosA * u[0] + sinA * rx;
+    const gy = cosA * u[1] + sinA * ry;
+    const gz = cosA * u[2] + sinA * rz;
+    const nx = cosA * rx - sinA * u[0];
+    const ny = cosA * ry - sinA * u[1];
+    const nz = cosA * rz - sinA * u[2];
     const isMajor = majorEvery === 0 || i % majorEvery === 0;
     const tickH = isMajor ? h : 0.55 * h;
     const plane: DocPlane = {
       origin: [
-        c[0] + u[0] * tBase + rx * rMid,
-        c[1] + u[1] * tBase + ry * rMid,
-        c[2] + u[2] * tBase + rz * rMid,
+        c[0] + u[0] * tStart + rx * rStart + nx * dMid,
+        c[1] + u[1] * tStart + ry * rStart + ny * dMid,
+        c[2] + u[2] * tStart + rz * rStart + nz * dMid,
       ],
-      normal: [u[0], u[1], u[2]],
+      normal: [gx, gy, gz],
       xAxis: [tx, ty, tz],
     };
     const skIdx = ctx.pushNode({
@@ -388,9 +446,11 @@ export function tryEmitScaleTicksStatement(
   }
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_SCALE_TICKS_KEYS, 'scale_ticks');
-  if (kv.face !== undefined && unquote(kv.face).toLowerCase() !== 'curved') {
-    throw new Error(`scale_ticks face must be "curved" (got ${kv.face})`);
+  const faceRaw = kv.face !== undefined ? unquote(kv.face).toLowerCase() : 'curved';
+  if (faceRaw !== 'curved' && faceRaw !== 'conical') {
+    throw new Error(`scale_ticks face must be "curved" or "conical" (got ${kv.face})`);
   }
+  const faceMode: 'curved' | 'conical' = faceRaw;
   if (kv.count === undefined) {
     throw new Error('scale_ticks requires count=<4..360>');
   }
@@ -419,24 +479,27 @@ export function tryEmitScaleTicksStatement(
   }
 
   const explicitAxis = kv.axis !== undefined ? parsePrincipalAxisOpt(kv.axis, 'scale_ticks') : undefined;
-  const cyl = extractTargetCylinder(ctx, targetRec.nodeIdx, targetId, explicitAxis);
-  const cylH = cyl.tMax - cyl.tMin;
-  if (!Number.isFinite(cylH) || cylH <= 1e-4) {
-    throw new Error(`scale_ticks cylinder "${targetId}" has degenerate axial span (${cylH} mm)`);
+  const host = extractTargetCurvedHost(ctx, targetRec.nodeIdx, targetId, faceMode, explicitAxis);
+  const cosA = Math.cos(host.halfAngle);
+  const slantLen = (host.tMax - host.tMin) / cosA;
+  if (!Number.isFinite(slantLen) || slantLen <= 1e-4) {
+    throw new Error(`scale_ticks "${targetId}" has degenerate curved span (${slantLen} mm)`);
   }
 
   let h: number;
   if (kv.h !== undefined) {
     h = evalLengthExpr(kv.h, env, 'scale_ticks h');
-    if (!Number.isFinite(h) || h <= 0 || h > cylH + 1e-6) {
-      throw new Error(`scale_ticks h must be in (0, ${cylH.toFixed(3)}] mm (got ${kv.h})`);
+    if (!Number.isFinite(h) || h <= 0 || h > slantLen + 1e-6) {
+      throw new Error(`scale_ticks h must be in (0, ${slantLen.toFixed(3)}] mm (got ${kv.h})`);
     }
-    h = Math.min(h, cylH);
+    h = Math.min(h, slantLen);
   } else {
-    h = Math.min(cylH * 0.85, Math.max(1.0, 0.45 * cylH));
+    h = Math.min(slantLen * 0.85, Math.max(1.0, 0.45 * slantLen));
   }
 
-  const circumference = 2 * Math.PI * cyl.outerRadius;
+  const tStart = host.tMin + 0.5 * (slantLen - h) * cosA;
+  const minTickR = host.kind === 'cone' ? host.outerRadius + tStart * Math.tan(host.halfAngle) : host.outerRadius;
+  const circumference = 2 * Math.PI * minTickR;
   let width: number;
   if (kv.width !== undefined) {
     width = evalLengthExpr(kv.width, env, 'scale_ticks width');
@@ -462,17 +525,17 @@ export function tryEmitScaleTicksStatement(
     depth = mode === 'decal' ? 0.12 : 0.25;
   }
   if (mode === 'engrave') {
-    if (depth >= cyl.outerRadius) {
-      throw new Error(`scale_ticks engrave depth (${depth} mm) must be < cylinder radius (${cyl.outerRadius.toFixed(3)} mm)`);
+    if (depth >= minTickR) {
+      throw new Error(`scale_ticks engrave depth (${depth} mm) must be < curved face radius (${minTickR.toFixed(3)} mm)`);
     }
-    if (cyl.innerRadius !== undefined && depth >= cyl.outerRadius - cyl.innerRadius - 1e-4) {
+    if (host.minWallThickness !== undefined && depth >= host.minWallThickness - 1e-4) {
       throw new Error(
-        `scale_ticks engrave depth (${depth} mm) exceeds collar wall thickness (${(cyl.outerRadius - cyl.innerRadius).toFixed(3)} mm)`,
+        `scale_ticks engrave depth (${depth} mm) exceeds collar wall thickness (${host.minWallThickness.toFixed(3)} mm)`,
       );
     }
   }
 
-  const ticksIdx = buildTickToolIdx(ctx, cyl, count, majorEvery, h, width, depth, mode, explicitAxis);
+  const ticksIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, explicitAxis);
 
   if (mode === 'decal') {
     const look = ctx.resolveAppearance(kv, scope);
@@ -487,6 +550,7 @@ export function tryEmitScaleTicksStatement(
       decalOf: fullTargetId,
       decalTargetNodeIdx: targetRec.nodeIdx,
       decalScaleTicks: {
+        ...(faceMode === 'conical' ? { face: 'conical' as const } : {}),
         count,
         majorEvery,
         h,
@@ -510,6 +574,7 @@ export function tryEmitScaleTicksStatement(
     made: {
       command: 'scale_ticks',
       values: {
+        ...(faceMode === 'conical' ? { face: 'conical' } : {}),
         count,
         majorEvery,
         h,

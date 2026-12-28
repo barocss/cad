@@ -74,7 +74,7 @@ BaroCAD v10 DSL Grammar:
   sphere <id> r=<e> [at=...] [color=...] [material=...]
   dome <id> r=<e> [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]
   arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  bellows <id> r_base=<e> r_tip=<e> ribs=<N> length=<e> [wall=<e>] [amplitude=<e>] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  bellows <id> r_base=<e> r_tip=<e> ribs=<N> length=<e> [wall=<e>] [amplitude=<e>] [profile=sharp|round] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   strut <id> from=[x1,y1,z1]|<anchor> to=[x2,y2,z2]|<anchor> {r=<e> | size=[w,h]} [wall=<t>] [color=...] [material=...]
@@ -255,8 +255,8 @@ BaroCAD v10 DSL Grammar:
     [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [as <id>]
   face_thread <targetId> face=<name|curved> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
     [hand=left|right] [as <id>]
-  scale_ticks <targetId> [face=curved] count=<4..360> [major_every=<M>] [h=<e>] [width=<e>] [depth=<e>]
-    [mode=decal|engrave] [axis=x|y|z] [color=...] [material=...]
+  scale_ticks <targetId> [face=curved|conical] count=<4..360> [major_every=<M>] [h=<e>] [width=<e>] [depth=<e>]
+    [mode=decal|engrave] [axis=x|y|z] [color=...] [material=...]  # h <= host curved face height
   surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face
     [depth=<e>] [projection=along-direction|closest-point|wrap] [as <id>]
   emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]]

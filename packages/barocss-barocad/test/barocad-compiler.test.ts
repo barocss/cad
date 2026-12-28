@@ -13546,3 +13546,118 @@ union b1 b2 as ticksB
     assert.equal(rep.pairs[0].interferenceVolumeMm3, 0);
   }
 });
+
+test('bellows profile=round builds bolder rounded-crest ribs, handles hollow/taper/axes/boundaries, and round-trips losslessly', () => {
+  const sharpVr = verifyBarocadScript('bellows b r_base=24 r_tip=16 ribs=4 length=48 amplitude=3', { strictBrep: true, checkRoundTrip: true });
+  const roundVr = verifyBarocadScript('bellows b r_base=24 r_tip=16 ribs=4 length=48 amplitude=3 profile=round', { strictBrep: true, checkRoundTrip: true });
+  assert.equal(sharpVr.ok, true, sharpVr.errors.join('; '));
+  assert.equal(roundVr.ok, true, roundVr.errors.join('; '));
+  assert.ok(roundVr.totalVolumeMm3 > sharpVr.totalVolumeMm3 * 1.01, `expected rounded ribs (${roundVr.totalVolumeMm3}) > sharp (${sharpVr.totalVolumeMm3})`);
+  assert.ok(roundVr.roundTripVolRelErr !== null && roundVr.roundTripVolRelErr <= 1e-6, `round rtErr=${roundVr.roundTripVolRelErr}`);
+
+  const multiSrc = `
+material boot base="#1f2937" metalness=0.05 roughness=0.78
+bellows round_hollow r_base=28 r_tip=16 ribs=4 length=52 wall=2 amplitude=2.5 profile=round axis=y material=boot
+bellows round_expand r_base=12 r_tip=22 ribs=1 length=26 wall=1.5 profile=round axis=x at=[50, 0, 0]
+bellows round_dense r_base=18 r_tip=14 ribs=32 length=80 wall=1 profile=round at=[-50, 0, 0]
+bellows round_flat r_base=20 r_tip=12 ribs=4 length=50 amplitude=0 profile=round at=[0, 50, 0]
+bellows sharp_default r_base=20 r_tip=14 ribs=3 length=36 at=[0, -50, 0]
+`;
+  const c = compileBarocad(multiSrc);
+  assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+  if (!c.ok) return;
+  assert.equal(c.evalResult!.bodies.length, 5);
+  const dsl = decompileStudioDocToBarocad(c.doc);
+  assert.match(dsl, /\bbellows\s+round_hollow\b[^\n]*\bprofile=round\b[^\n]*\baxis=y\b/);
+  assert.match(dsl, /\bbellows\s+round_expand\b[^\n]*\bprofile=round\b[^\n]*\baxis=x\b/);
+  assert.match(dsl, /\bbellows\s+round_dense\b[^\n]*\bribs=32\b[^\n]*\bprofile=round\b/);
+  assert.doesNotMatch(dsl, /\bbellows\s+sharp_default\b[^\n]*\bprofile=/);
+  const vr = verifyBarocadScript(multiSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vr.ok, true, vr.errors.join('; '));
+  assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-6, `multi rtErr=${vr.roundTripVolRelErr}`);
+});
+
+test('scale_ticks supports conical/beveled frustum faces flush along slope in decal and engrave modes with round-trip', () => {
+  // 1. Taper-up cone frustum (r1=24 -> r2=16, h=12, z=0..12): ticks sit flush along exact cone normal in [0.02, 0.14] mm.
+  const coneDecalSrc = `
+cone dial r1=24 r2=16 h=12 at=[0, 0, 6]
+scale_ticks dial face=conical count=36 major_every=6 h=8 width=0.5 depth=0.12 color="#d1d5db"
+`;
+  const c = compileBarocad(coneDecalSrc);
+  assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+  if (!c.ok) return;
+  assert.equal(c.evalResult!.bodies.length, 2);
+  const ticksBody = c.evalResult!.bodies.find((b) => c.doc.bodies?.[b.key]?.name === 'dial_ticks');
+  assert.ok(ticksBody, 'dial_ticks body must exist');
+  const slopeCos = 12 / Math.hypot(12, 8);
+  const pos = ticksBody.mesh.positions;
+  let minOff = Infinity;
+  let maxOff = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const r = Math.hypot(pos[i], pos[i + 1]);
+    const z = pos[i + 2];
+    const rCone = 24 - (8 / 12) * z;
+    const perpDist = (r - rCone) * slopeCos;
+    if (perpDist < minOff) minOff = perpDist;
+    if (perpDist > maxOff) maxOff = perpDist;
+  }
+  assert.ok(minOff >= 0.015 && minOff <= 0.03, `expected decal inner offset ~0.02 mm, got ${minOff}`);
+  assert.ok(maxOff >= 0.13 && maxOff <= 0.15, `expected decal outer offset ~0.14 mm, got ${maxOff}`);
+  const clr = analyzeBarocadAssemblyClearance(c);
+  assert.equal(clr.hasInterference, false, JSON.stringify(clr.overlappingPairs));
+  const dsl = decompileStudioDocToBarocad(c.doc);
+  assert.match(dsl, /\bscale_ticks\s+dial\s+face=conical\s+count=36\s+major_every=6\b/);
+  const vr = verifyBarocadScript(coneDecalSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vr.ok, true, vr.errors.join('; '));
+  assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-6, `cone decal rtErr=${vr.roundTripVolRelErr}`);
+
+  // 2. Fallback without face=conical on pure cone + taper-down + axis=y + conical bevel on revolved cylinder-cone dial.
+  const comboSrc = `
+cone auto_cone r1=16 r2=24 h=12 axis=y at=[-50, 0, 0]
+scale_ticks auto_cone count=24 major_every=4 h=8 axis=y
+sketch dial_prof on xz:
+  polygon [[0, 0], [26, 0], [26, 6], [18, 16], [0, 16]]
+revolve vernier from dial_prof axis=z angle=360 at=[50, 0, 0]
+scale_ticks vernier face=conical count=30 major_every=5 h=8 color="#e2e8f0"
+`;
+  const comboC = compileBarocad(comboSrc);
+  assert.equal(comboC.ok, true, comboC.ok ? '' : comboC.errors.join('; '));
+  if (!comboC.ok) return;
+  assert.equal(comboC.evalResult!.bodies.length, 4);
+  assert.equal(analyzeBarocadAssemblyClearance(comboC).hasInterference, false);
+  const comboVr = verifyBarocadScript(comboSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(comboVr.ok, true, comboVr.errors.join('; '));
+  assert.ok(comboVr.roundTripVolRelErr !== null && comboVr.roundTripVolRelErr <= 1e-6, `combo rtErr=${comboVr.roundTripVolRelErr}`);
+
+  // 3. mode=engrave on cone frustum + transform after conical decal.
+  const baseConeVr = verifyBarocadScript('cone c r1=24 r2=16 h=12 at=[0, 0, 6]', { strictBrep: true });
+  const engConeSrc = `
+cone c r1=24 r2=16 h=12 at=[0, 0, 6]
+scale_ticks c face=conical count=12 major_every=4 h=8 width=0.8 depth=0.3 mode=engrave
+`;
+  const engConeVr = verifyBarocadScript(engConeSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(engConeVr.ok, true, engConeVr.errors.join('; '));
+  const deltaV = baseConeVr.totalVolumeMm3 - engConeVr.totalVolumeMm3;
+  assert.ok(deltaV > 12 && deltaV < 20, `unexpected conical engrave deltaV=${deltaV.toFixed(3)}`);
+  assert.ok(engConeVr.roundTripVolRelErr !== null && engConeVr.roundTripVolRelErr <= 1e-6, `engCone rtErr=${engConeVr.roundTripVolRelErr}`);
+  const engConeC = compileBarocad(engConeSrc);
+  assert.equal(engConeC.ok, true);
+  if (engConeC.ok) {
+    assert.match(decompileStudioDocToBarocad(engConeC.doc), /\bscale_ticks\s+c\s+face=conical\s+count=12\s+major_every=4\b[^\n]*\bmode=engrave\b/);
+  }
+
+  const tfConeSrc = `
+cone d r1=22 r2=14 h=12 at=[0, 0, 6]
+scale_ticks d face=conical count=16 major_every=4 h=7 axis=z
+transform d at=[10, -20, 15] rot=[0, 30, 0]
+`;
+  const tfC = compileBarocad(tfConeSrc);
+  assert.equal(tfC.ok, true, tfC.ok ? '' : tfC.errors.join('; '));
+  if (tfC.ok) {
+    assert.equal(analyzeBarocadAssemblyClearance(tfC).hasInterference, false);
+    assert.match(decompileStudioDocToBarocad(tfC.doc), /\bscale_ticks\s+d\s+face=conical\b/);
+    const tfVr = verifyBarocadScript(tfConeSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(tfVr.ok, true, tfVr.errors.join('; '));
+    assert.ok(tfVr.roundTripVolRelErr !== null && tfVr.roundTripVolRelErr <= 1e-6);
+  }
+});
