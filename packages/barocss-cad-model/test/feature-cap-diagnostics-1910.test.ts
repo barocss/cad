@@ -10,9 +10,9 @@ import type { ChatState } from '../src/chat/toolKit';
 
 const evalDoc = async (doc: StudioDoc) => evaluatePart(doc, 1);
 
-describe('#1910 raised feature budget (2048) & kernel refusal detail propagation', () => {
-  it('supports >512 features (e.g. 600 features) without hitting the legacy 512 cap while still enforcing CadPartLimits.features (2048)', () => {
-    assert.equal(CadPartLimits.features, 2048);
+describe('#1910 raised feature budget (16384) & kernel refusal detail propagation', () => {
+  it('supports >512 features (e.g. 600 features) without hitting the legacy 512 cap while still enforcing CadPartLimits.features (16384)', () => {
+    assert.equal(CadPartLimits.features, 16384);
     let doc = emptyDoc();
     for (let i = 0; i < 300; i++) {
       const sk = doc.nodes.length;

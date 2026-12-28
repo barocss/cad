@@ -283,4 +283,9 @@ export interface BarocadCompileFailure {
   readonly kernelErrors: readonly string[];
 }
 
+export interface BarocadCompileOptions {
+  /** Override the default maximum expanded placed instance count (`4096`). */
+  readonly maxTotalInstances?: number;
+}
+
 export type BarocadCompileResult = BarocadCompileSuccess | BarocadCompileFailure;

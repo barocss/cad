@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { BarocssError, checkOutput, evaluateCadPart, massPropertiesOf, outputOf } from '@barocss/cad';
+import { BarocssError, CadPartLimits, checkOutput, evaluateCadPart, massPropertiesOf, outputOf } from '@barocss/cad';
 import { blobRefs, blobsAsBase64, blobsFromBase64, dropBlobs, evictBlobs, fontRefs, getBlob, hasBlob, loadRecoveryBlobs, putKnownBlob, saveRecoveryBlobs, setBlobStore, type BlobArray, type BlobStore, type BlobType } from '../src/engine/blobs';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { emptyDoc, leafBodies, parentsOf, prefixDoc, textNodeProblem, usesOf, withNode, type ModelNode, type StudioDoc, type TextNode } from '../src/engine/doc';
@@ -227,12 +227,13 @@ test('current-format text validation rejects malformed or non-printing recipes w
 });
 test('expanded features and placed coordinates are refused before native evaluation exceeds its limits', async () => {
   const font = await realFont();
-  // Each 'A' expands to 3 features - 1 union = 3*n - 1 (so 4×171 = 2048 features exactly).
+  // Each 'A' expands to 3 features - 1 union = 3*n - 1 (n=171 gives 512 features per node; CadPartLimits.features / 512 = 32 nodes exact).
+  const chunkCount = Math.floor(CadPartLimits.features / 512);
   let exact = document(recipe(font, 'A'.repeat(171)));
-  for (let k = 0; k < 3; k++) exact = withNode(exact, recipe(font, 'A'.repeat(171)));
-  assert.equal(toPartDocument(exact).features.length, 2048);
+  for (let k = 1; k < chunkCount; k++) exact = withNode(exact, recipe(font, 'A'.repeat(171)));
+  assert.equal(toPartDocument(exact).features.length, chunkCount * 512);
   let over = document(recipe(font, 'A'.repeat(172)));
-  for (let k = 0; k < 3; k++) over = withNode(over, recipe(font, 'A'.repeat(171)));
+  for (let k = 1; k < chunkCount; k++) over = withNode(over, recipe(font, 'A'.repeat(171)));
   typed(() => toPartDocument(over), 'LIMIT');
   typed(() => toPartDocument(withNode(exact, { kind: 'translate', parent: { node: 0, side: 'solid' }, offset: [1, 0, 0] })), 'LIMIT');
   typed(() => toPartDocument(document({ ...recipe(font), plane: { origin: [9999, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } })), 'LIMIT');

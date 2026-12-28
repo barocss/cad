@@ -71,7 +71,7 @@ import type {
   SourceLine,
 } from './types.js';
 
-export const MAX_TOTAL_DOC_NODES = 4096;
+export const MAX_TOTAL_DOC_NODES = 16384;
 
 /**
  * Splits a `check <lhs> <op> <rhs>` body at the unique top-level relational operator

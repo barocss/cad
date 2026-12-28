@@ -3,6 +3,7 @@ export type {
   BarocadCheck,
   BarocadCheckResult,
   BarocadCompileFailure,
+  BarocadCompileOptions,
   BarocadCompileResult,
   BarocadCompileSuccess,
   BarocadFaceDirection,
