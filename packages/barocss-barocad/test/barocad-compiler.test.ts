@@ -11744,6 +11744,98 @@ test('#5726 & #5732: hollow pipe corner_r collapses collinear waypoints identica
   }
 });
 
+test('BVH + triangle fast-path clearance: diagonal false-AABB separation, nested containment vs hollow sleeve, flush touch, and 120-body sweep performance', () => {
+  // 1. Diagonal struts with overlapping AABBs but > 10 mm true Euclidean separation -> omitted at maxDistanceMm=2.0.
+  const diagSrc = [
+    'strut s1 from=[0, 0, 0] to=[60, 60, 0] r=3',
+    'strut s2 from=[0, 25, 0] to=[60, 85, 0] r=3',
+  ].join('\n');
+  const diagC = compileBarocad(diagSrc);
+  assert.equal(diagC.ok, true, diagC.ok ? '' : diagC.errors.join('; '));
+  if (diagC.ok) {
+    const diagR = analyzeBarocadAssemblyClearance(diagC, { maxDistanceMm: 2.0 });
+    assert.equal(diagR.pairs.length, 0, `expected 0 pairs within 2 mm, got ${JSON.stringify(diagR.pairs)}`);
+    assert.equal(diagR.hasInterference, false);
+  }
+
+  // 2. Strictly nested solid sphere inside larger solid box (zero triangle intersections!) -> detected as interference.
+  const nestedSrc = [
+    'box outer size=[40, 40, 40] at=[0, 0, 20]',
+    'sphere inner r=6 at=[0, 0, 20]',
+  ].join('\n');
+  const nestedC = compileBarocad(nestedSrc);
+  assert.equal(nestedC.ok, true, nestedC.ok ? '' : nestedC.errors.join('; '));
+  if (nestedC.ok) {
+    const nestedR = analyzeBarocadAssemblyClearance(nestedC, { maxDistanceMm: 2.0 });
+    assert.equal(nestedR.hasInterference, true);
+    assert.equal(nestedR.overlappingPairs.length, 1);
+    assert.equal(nestedR.overlappingPairs[0].status, 'interference');
+    const expectedVol = (4 / 3) * Math.PI * 6 * 6 * 6;
+    assert.ok(
+      Math.abs(nestedR.overlappingPairs[0].interferenceVolumeMm3 - expectedVol) / expectedVol <= 1e-2,
+      `nested volume ${nestedR.overlappingPairs[0].interferenceVolumeMm3} vs ${expectedVol}`,
+    );
+  }
+
+  // 3. Solid shaft cleanly inside hollow sleeve (even ray parity) -> NOT interference!
+  const sleeveSrc = [
+    'cylinder outer r=12 h=30 at=[0, 0, 15]',
+    'cylinder bore r=7 h=40 at=[0, 0, 15]',
+    'subtract outer bore as sleeve',
+    'cylinder shaft r=5 h=40 at=[0, 0, 15]',
+  ].join('\n');
+  const sleeveC = compileBarocad(sleeveSrc);
+  assert.equal(sleeveC.ok, true, sleeveC.ok ? '' : sleeveC.errors.join('; '));
+  if (sleeveC.ok) {
+    const sleeveR = analyzeBarocadAssemblyClearance(sleeveC, { maxDistanceMm: 2.5 });
+    assert.equal(sleeveR.hasInterference, false, `false interference: ${JSON.stringify(sleeveR.overlappingPairs)}`);
+    assert.equal(sleeveR.pairs.length, 1);
+    assert.ok(Math.abs(sleeveR.pairs[0].minClearanceMm - 2.0) <= 0.15, `expected ~2 mm gap, got ${sleeveR.pairs[0].minClearanceMm}`);
+  }
+
+  // 4. Flush touching boxes -> touching, NOT interference; overlapping boxes -> interference with exact volume.
+  const touchSrc = [
+    'box a size=[20, 20, 10] at=[0, 0, 5]',
+    'box b size=[20, 20, 10] at=[0, 0, 15]',
+    'box c size=[10, 10, 10] at=[40, 0, 5]',
+    'box d size=[10, 10, 10] at=[48, 0, 5]',
+  ].join('\n');
+  const touchC = compileBarocad(touchSrc);
+  assert.equal(touchC.ok, true, touchC.ok ? '' : touchC.errors.join('; '));
+  if (touchC.ok) {
+    const touchR = analyzeBarocadAssemblyClearance(touchC, { maxDistanceMm: 2.0 });
+    const ab = touchR.pairs.find((p) => (p.bodyA === 'a' && p.bodyB === 'b') || (p.bodyA === 'b' && p.bodyB === 'a'));
+    const cd = touchR.pairs.find((p) => (p.bodyA === 'c' && p.bodyB === 'd') || (p.bodyA === 'd' && p.bodyB === 'c'));
+    assert.equal(ab?.status, 'touching');
+    assert.equal(cd?.status, 'interference');
+    assert.ok(Math.abs((cd?.interferenceVolumeMm3 ?? 0) - 200) <= 1e-3, `expected 200 mm^3, got ${cd?.interferenceVolumeMm3}`);
+  }
+
+  // 5. Invalid maxExactBooleanMs rejected strictly.
+  if (touchC.ok) {
+    assert.throws(() => analyzeBarocadAssemblyClearance(touchC, { maxExactBooleanMs: 0 }), RangeError);
+    assert.throws(() => analyzeBarocadAssemblyClearance(touchC, { maxExactBooleanMs: Number.NaN }), RangeError);
+  }
+
+  // 6. 120-body assembly with 1 planted interference completes well under 3s using lazy B-Rep + BVH.
+  const rows: string[] = [];
+  for (let i = 0; i < 118; i++) {
+    rows.push(`strut st${i} from=[${(i % 12) * 20}, ${Math.floor(i / 12) * 20}, 0] to=[${(i % 12) * 20 + 12}, ${Math.floor(i / 12) * 20 + 12}, 20] r=2`);
+  }
+  rows.push('box hit_a size=[10, 10, 10] at=[-40, 0, 5]');
+  rows.push('box hit_b size=[10, 10, 10] at=[-35, 0, 5]');
+  const bigC = compileBarocad(rows.join('\n'));
+  assert.equal(bigC.ok, true, bigC.ok ? '' : bigC.errors.join('; '));
+  if (bigC.ok) {
+    const t0 = performance.now();
+    const bigR = analyzeBarocadAssemblyClearance(bigC, { maxDistanceMm: 2.0 });
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 3000, `120-body BVH clearance took ${elapsedMs.toFixed(1)} ms (>= 3000 ms)`);
+    assert.equal(bigR.overlappingPairs.length, 1, `expected exactly 1 overlapping pair, got ${JSON.stringify(bigR.overlappingPairs)}`);
+    assert.ok(Math.abs(bigR.overlappingPairs[0].interferenceVolumeMm3 - 500) <= 1e-3);
+  }
+});
+
 test('#5733 and #5721: separate pattern mirror preserves all bodies/appearances and subassembly rib/flex_pipe from=[x,y,z] decompiles cleanly', () => {
   // #5733: pattern ... separate=true + mirror (keep=true default)
   const patMirrorSrc = [

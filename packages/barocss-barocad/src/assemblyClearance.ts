@@ -1,4 +1,4 @@
-import { bodyKey, unwrapTransformNodeIndex, type StudioDoc } from '@barocss/cad-model/doc';
+import { bodyKey, emptyDoc, prefixDoc, unwrapTransformNodeIndex, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import {
   booleanAnalytic,
   brepMassProperties,
@@ -8,6 +8,14 @@ import {
   type EvalResult,
 } from '@barocss/cad-model/engine';
 import {
+  collectBearingsForNodes,
+  collectDrivesForNodes,
+  collectOringsForNodes,
+  getUpstreamNodeRefs,
+  remapNodeRefs,
+} from './compiler/pathAndSweepBuilders.js';
+import { collectRingsForNodes } from './compiler/wave7bMechanicalBuilders.js';
+import {
   cloneEnvWithSymbols,
   combineAdditiveDim,
   evaluateBarocadExprDetailed,
@@ -15,6 +23,14 @@ import {
 } from './expr.js';
 import type { BodyRecord } from './compiler/types.js';
 import type { BarocadCheckResult, BarocadCompileSuccess } from './types.js';
+import {
+  aabbGapMm,
+  buildMeshBvh,
+  collectBodyBroadphasePairs,
+  meshBvhsOverlapOrNear,
+  type Aabb3,
+  type MeshBvh,
+} from './clearanceMeshBvh.js';
 
 export type BarocadClearanceStatus = 'interference' | 'touching' | 'tight' | 'clear';
 
@@ -38,6 +54,13 @@ export interface AssemblyClearanceOptions {
   /** Per-pair Boolean deadline in ms passed to `@barocss/cad` `measureMinClearance`. */
   readonly pairBudgetMs?: number;
   /**
+   * Optional total Stage-2 exact Boolean volume budget (ms) for large broadphase sweeps
+   * (`maxDistanceMm !== undefined` and `bodies.length >= 32`). Once exceeded, remaining
+   * BVH-proven intersecting pairs are still reported as `status: 'interference'` with
+   * `interferenceVolumeMm3: 0` (never fabricated) so dense 100-500 body sweeps finish fast.
+   */
+  readonly maxExactBooleanMs?: number;
+  /**
    * Optional AABB broadphase cutoff in mm. When set (finite `>= 0`), pairs whose conservative
    * AABB gap exceeds `Math.max(maxDistanceMm, touchToleranceMm)` skip narrowphase B-Rep distance
    * measurement and are omitted from `pairs`. Omit to measure all pairs.
@@ -56,6 +79,7 @@ export interface AssemblyClearanceReport {
   readonly minClearanceMm: number | null;
   readonly totalInterferenceVolumeMm3: number;
   readonly hasInterference: boolean;
+  readonly exactVolumeDeferredCount?: number;
 }
 
 export interface DeferredAssemblyCheckSpec {
@@ -68,20 +92,14 @@ export interface DeferredAssemblyCheckSpec {
   readonly env: Record<string, number>;
 }
 
-interface Aabb3 {
-  readonly minX: number;
-  readonly minY: number;
-  readonly minZ: number;
-  readonly maxX: number;
-  readonly maxY: number;
-  readonly maxZ: number;
-}
-
 interface PreparedBody {
   readonly id: string;
   readonly key: string;
-  readonly brep: Brep;
+  readonly nodeIdx?: number;
+  readonly getBrep: () => Brep | null;
   readonly aabb: Aabb3;
+  readonly bvh: MeshBvh | null;
+  readonly isClosed: boolean;
   readonly frameRootIdx?: number;
 }
 
@@ -168,11 +186,9 @@ function computeBodyAabbFromBrep(brep: Brep): Aabb3 | null {
   return hasPt ? { minX, minY, minZ, maxX, maxY, maxZ } : null;
 }
 
-function aabbGapMm(a: Aabb3, b: Aabb3): number {
-  const dx = Math.max(b.minX - a.maxX, a.minX - b.maxX, 0);
-  const dy = Math.max(b.minY - a.maxY, a.minY - b.maxY, 0);
-  const dz = Math.max(b.minZ - a.maxZ, a.minZ - b.maxZ, 0);
-  return Math.hypot(dx, dy, dz);
+function nowMs(): number {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
+  return typeof perf?.now === 'function' ? perf.now() : Date.now();
 }
 
 function measurePreparedPair(
@@ -183,15 +199,58 @@ function measurePreparedPair(
   segmentsPerQuarter?: number,
   pairBudgetMs?: number,
   maxDistanceMm?: number,
+  exactBudgetState?: { readonly limitMs: number; spentMs: number; deferredCount: number },
 ): { minClearanceMm: number; interferenceVolumeMm3: number; interfering: boolean } | null {
   const boxGap = aabbGapMm(a.aabb, b.aabb);
   if (maxDistanceMm !== undefined && boxGap > Math.max(maxDistanceMm, touchTol)) {
     return null;
   }
-  const exactCurvedBoolean = boxGap <= touchTol;
-  const res = measureMinClearance(a.brep, b.brep, {
+
+  let runExactBoolean = boxGap <= touchTol;
+  if (a.bvh && b.bvh) {
+    const np = meshBvhsOverlapOrNear(
+      a.bvh,
+      b.bvh,
+      touchTol,
+      maxDistanceMm ?? Math.max(touchTol + 0.25, boxGap),
+      a.isClosed,
+      b.isClosed,
+    );
+    if (maxDistanceMm !== undefined && !np.withinDist) {
+      return null;
+    }
+    if (!np.intersecting && !np.contained && !np.budgetExceeded) {
+      // Meshes do not intersect and neither encloses the other: skip heavy exact B-Rep Boolean.
+      runExactBoolean = false;
+      if (maxDistanceMm !== undefined && np.minDistUpper > touchTol + 0.05) {
+        return { minClearanceMm: np.minDistUpper, interferenceVolumeMm3: 0, interfering: false };
+      }
+      if (maxDistanceMm !== undefined && np.minDistUpper <= touchTol) {
+        return { minClearanceMm: Math.max(0, np.minDistUpper), interferenceVolumeMm3: 0, interfering: false };
+      }
+    } else if (exactBudgetState && exactBudgetState.spentMs >= exactBudgetState.limitMs) {
+      // BVH triangle narrowphase already proved real interference/containment; defer exact Boolean
+      // volume honestly (0, never fabricated) once the sweep's exact-volume budget is exhausted.
+      if (np.intersecting || np.contained) {
+        exactBudgetState.deferredCount++;
+        return { minClearanceMm: 0, interferenceVolumeMm3: 0, interfering: true };
+      }
+      return { minClearanceMm: Math.max(0, np.minDistUpper), interferenceVolumeMm3: 0, interfering: false };
+    } else {
+      runExactBoolean = true;
+    }
+  }
+
+  const stage2T0 = exactBudgetState ? nowMs() : 0;
+  const brepA = a.getBrep();
+  const brepB = b.getBrep();
+  if (!brepA || !brepB) {
+    if (exactBudgetState) exactBudgetState.spentMs += nowMs() - stage2T0;
+    return null;
+  }
+  const res = measureMinClearance(brepA, brepB, {
     touchToleranceMm: touchTol,
-    exactCurvedBoolean,
+    exactCurvedBoolean: runExactBoolean,
     ...(segmentsPerQuarter !== undefined ? { segmentsPerQuarter } : {}),
     ...(pairBudgetMs !== undefined ? { pairBudgetMs } : {}),
   });
@@ -203,7 +262,7 @@ function measurePreparedPair(
     // `measureMinClearance` skips Boolean volume computation on pure-planar pairs;
     // compute exact intersection volume via `@barocss/cad` `booleanAnalytic` + `brepMassProperties`.
     try {
-      const inter = booleanAnalytic(a.brep, b.brep, 'intersection', { id: 'asm_inter' });
+      const inter = booleanAnalytic(brepA, brepB, 'intersection', { id: 'asm_inter' });
       exactKnown = true;
       if (inter.bodies.length > 0 && inter.faces.length > 0) {
         const vol = brepMassProperties(inter, 1).volume;
@@ -216,6 +275,9 @@ function measurePreparedPair(
       exactKnown = false;
       rawVol = 0;
     }
+  }
+  if (exactBudgetState) {
+    exactBudgetState.spentMs += nowMs() - stage2T0;
   }
   const interferenceVolumeMm3 = Number.isFinite(rawVol) && rawVol > interferenceVolTol ? rawVol : 0;
   const interfering = interferenceVolumeMm3 > 0 || (res.interfering && !exactKnown);
@@ -280,39 +342,146 @@ function buildFrameRootByBodyKey(doc: StudioDoc, candidateKeys: readonly string[
   return map;
 }
 
+function extractSingleNodeBrep(doc: StudioDoc, nodeIdx: number, targetSide: string, targetKey: string): Brep | null {
+  const nodes = doc.nodes ?? [];
+  if (nodeIdx < 0 || nodeIdx >= nodes.length) return null;
+  const visited = new Set<number>();
+  const stack: number[] = [nodeIdx];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur < 0 || cur >= nodes.length || visited.has(cur)) continue;
+    visited.add(cur);
+    for (const ref of getUpstreamNodeRefs(nodes[cur])) {
+      if (!visited.has(ref)) stack.push(ref);
+    }
+  }
+  const sorted = [...visited].sort((x, y) => x - y);
+  const oldToNew = new Map<number, number>();
+  const subNodes: ModelNode[] = [];
+  for (const oldIdx of sorted) {
+    oldToNew.set(oldIdx, subNodes.length);
+    const remapped = remapNodeRefs(nodes[oldIdx], oldToNew);
+    subNodes.push({ ...(remapped as Record<string, unknown>), id: nodes[oldIdx]?.id ?? `n${oldIdx}` } as ModelNode);
+  }
+  const subBearings = collectBearingsForNodes(subNodes, doc.bearings?.rows);
+  const subDrives = collectDrivesForNodes(subNodes, doc.drives?.rows);
+  const subOrings = collectOringsForNodes(subNodes, doc.orings?.rows);
+  const subRings = collectRingsForNodes(subNodes, doc.rings?.rows);
+  const subDoc = prefixDoc({
+    ...emptyDoc(),
+    parameters: { ...(doc.parameters ?? {}) },
+    nodes: subNodes,
+    ...(subBearings ? { bearings: subBearings } : {}),
+    ...(subDrives ? { drives: subDrives } : {}),
+    ...(subOrings ? { orings: subOrings } : {}),
+    ...(subRings ? { rings: subRings } : {}),
+    ...(doc.connectors ? { connectors: doc.connectors } : {}),
+  }, subNodes.length);
+  const entries = partBreps(subDoc);
+  const hit = entries.find((e) => e.key === targetKey);
+  if (hit) return hit.brep;
+  const lastNewIdx = oldToNew.get(nodeIdx);
+  if (lastNewIdx !== undefined) {
+    const side = targetSide as 'solid' | 'negative' | 'positive' | `part${number}`;
+    const fallbackKey = bodyKey({ node: lastNewIdx, side }, subDoc.nodes);
+    const fallback = entries.find((e) => e.key === fallbackKey);
+    if (fallback) return fallback.brep;
+  }
+  return entries.length === 1 ? entries[0].brep : null;
+}
+
 function buildPreparedBodiesFromDoc(
   doc: StudioDoc,
   evalRes: EvalResult | undefined,
+  lazyBreps = false,
 ): PreparedBody[] {
-  const brepByKey = new Map<string, Brep>();
-  for (const entry of partBreps(doc)) {
-    brepByKey.set(entry.key, entry.brep);
+  const docBodies = doc.bodies ?? {};
+  const lazyBrepCache = new Map<string, Brep | null>();
+  let eagerBrepByKey: Map<string, Brep> | null = null;
+  const ensureEagerBreps = (): Map<string, Brep> => {
+    if (!eagerBrepByKey) {
+      eagerBrepByKey = new Map<string, Brep>();
+      for (const entry of partBreps(doc)) {
+        eagerBrepByKey.set(entry.key, entry.brep);
+      }
+    }
+    return eagerBrepByKey;
+  };
+
+  if (lazyBreps && evalRes?.ok && evalRes.bodies.length > 0) {
+    const bodyByKey = new Map<string, (typeof evalRes.bodies)[number]>();
+    for (const b of evalRes.bodies) bodyByKey.set(b.key, b);
+    const frameRootByKey = buildFrameRootByBodyKey(doc, [...Object.keys(docBodies), ...bodyByKey.keys()]);
+    const out: PreparedBody[] = [];
+    const seenKeys = new Set<string>();
+    const pushLazy = (key: string, id: string, evalBody: (typeof evalRes.bodies)[number]): void => {
+      const aabb = computeBodyAabbFromMesh(evalBody.mesh);
+      if (!aabb) return;
+      const bvh = buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices);
+      const isClosed = typeof evalBody.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0;
+      const frameRootIdx = frameRootByKey.get(key);
+      const nodeIdx = evalBody.ref?.node;
+      const targetSide = evalBody.ref?.side ?? 'solid';
+      const getBrep = (): Brep | null => {
+        if (lazyBrepCache.has(key)) return lazyBrepCache.get(key)!;
+        if (eagerBrepByKey) {
+          const hit = eagerBrepByKey.get(key) ?? null;
+          lazyBrepCache.set(key, hit);
+          return hit;
+        }
+        let brep: Brep | null = null;
+        if (nodeIdx !== undefined) {
+          brep = extractSingleNodeBrep(doc, nodeIdx, targetSide, key);
+        }
+        if (!brep) {
+          brep = ensureEagerBreps().get(key) ?? null;
+        }
+        lazyBrepCache.set(key, brep);
+        return brep;
+      };
+      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, isClosed, ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+    };
+    for (const [key, meta] of Object.entries(docBodies)) {
+      const evalBody = bodyByKey.get(key);
+      if (!evalBody) continue;
+      seenKeys.add(key);
+      pushLazy(key, meta.name || key, evalBody);
+    }
+    for (const [key, evalBody] of bodyByKey) {
+      if (seenKeys.has(key)) continue;
+      pushLazy(key, key, evalBody);
+    }
+    return out;
   }
-  const bodyByKey = new Map<string, { readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>();
+
+  const brepByKey = ensureEagerBreps();
+  const bodyByKey = new Map<string, { readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>();
   if (evalRes?.ok) {
     for (const b of evalRes.bodies) {
       bodyByKey.set(b.key, b);
     }
   }
-  const docBodies = doc.bodies ?? {};
   const frameRootByKey = buildFrameRootByBodyKey(doc, [...Object.keys(docBodies), ...brepByKey.keys()]);
   const out: PreparedBody[] = [];
   const seenKeys = new Set<string>();
+  const pushBody = (key: string, id: string, brep: Brep): void => {
+    const evalBody = bodyByKey.get(key);
+    const aabb = resolveConservativeAabb(brep, evalBody);
+    if (!aabb) return;
+    const bvh = evalBody ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
+    const isClosed = typeof evalBody?.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0;
+    const frameRootIdx = frameRootByKey.get(key);
+    out.push({ id, key, getBrep: () => brep, aabb, bvh, isClosed, ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+  };
   for (const [key, meta] of Object.entries(docBodies)) {
     const brep = brepByKey.get(key);
     if (!brep) continue;
-    const aabb = resolveConservativeAabb(brep, bodyByKey.get(key));
-    if (!aabb) continue;
     seenKeys.add(key);
-    const frameRootIdx = frameRootByKey.get(key);
-    out.push({ id: meta.name || key, key, brep, aabb, ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+    pushBody(key, meta.name || key, brep);
   }
   for (const [key, brep] of brepByKey) {
     if (seenKeys.has(key)) continue;
-    const aabb = resolveConservativeAabb(brep, bodyByKey.get(key));
-    if (!aabb) continue;
-    const frameRootIdx = frameRootByKey.get(key);
-    out.push({ id: key, key, brep, aabb, ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+    pushBody(key, key, brep);
   }
   return out;
 }
@@ -351,7 +520,8 @@ export function analyzeBarocadAssemblyClearance(
     }
   }
 
-  const bodies = buildPreparedBodiesFromDoc(result.doc, result.evalResult);
+  const useLazyBreps = maxDistanceMm !== undefined && Boolean(result.evalResult?.ok && result.evalResult.bodies.length >= 32);
+  const bodies = buildPreparedBodiesFromDoc(result.doc, result.evalResult, useLazyBreps);
   if (bodies.length < 2) {
     return {
       pairs: [],
@@ -371,41 +541,58 @@ export function analyzeBarocadAssemblyClearance(
   let hasInterference = false;
 
   const excludeIntraFrame = options.excludeIntraFrame !== false;
-  for (let i = 0; i < bodies.length; i++) {
-    for (let j = i + 1; j < bodies.length; j++) {
-      const a = bodies[i];
-      const b = bodies[j];
-      if (excludeIntraFrame && a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx) continue;
-      if (ignored.has(pairSetKey(a.id, b.id)) || ignored.has(pairSetKey(a.key, b.key))) continue;
-      const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, pairBudgetMs, maxDistanceMm);
-      if (!measured) continue;
-      let status: BarocadClearanceStatus;
-      if (measured.interfering) {
-        status = 'interference';
-      } else if (measured.minClearanceMm <= touchTol) {
-        status = 'touching';
-      } else if (measured.minClearanceMm < tightClearanceMm) {
-        status = 'tight';
-      } else {
-        status = 'clear';
-      }
-      const entry: AssemblyPairClearance = {
-        bodyA: a.id,
-        bodyB: b.id,
-        minClearanceMm: measured.minClearanceMm,
-        interferenceVolumeMm3: measured.interferenceVolumeMm3,
-        status,
-      };
-      pairs.push(entry);
-      if (status === 'interference') {
-        hasInterference = true;
-        overlappingPairs.push(entry);
-        totalInterferenceVolumeMm3 += entry.interferenceVolumeMm3;
-      } else if (status === 'tight') {
-        tightClearancePairs.push(entry);
-      }
-      if (entry.minClearanceMm < minClearanceMm) {
-        minClearanceMm = entry.minClearanceMm;
+  const effectivePairBudgetMs = pairBudgetMs ?? (bodies.length >= 32 ? 150 : undefined);
+  const maxExactBooleanMs = validatePositiveFiniteOption(options.maxExactBooleanMs, 'maxExactBooleanMs');
+  const exactBudgetState = maxDistanceMm !== undefined && (maxExactBooleanMs !== undefined || bodies.length >= 32)
+    ? { limitMs: maxExactBooleanMs ?? 1500, spentMs: 0, deferredCount: 0 }
+    : undefined;
+  const candidatePairs: [number, number][] = maxDistanceMm !== undefined
+    ? collectBodyBroadphasePairs(bodies.map((b) => b.aabb), Math.max(maxDistanceMm, touchTol))
+    : [];
+  const visitPair = (i: number, j: number): void => {
+    const a = bodies[i];
+    const b = bodies[j];
+    if (excludeIntraFrame && a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx) return;
+    if (ignored.has(pairSetKey(a.id, b.id)) || ignored.has(pairSetKey(a.key, b.key))) return;
+    const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs, maxDistanceMm, exactBudgetState);
+    if (!measured) return;
+    let status: BarocadClearanceStatus;
+    if (measured.interfering) {
+      status = 'interference';
+    } else if (measured.minClearanceMm <= touchTol) {
+      status = 'touching';
+    } else if (measured.minClearanceMm < tightClearanceMm) {
+      status = 'tight';
+    } else {
+      status = 'clear';
+    }
+    const entry: AssemblyPairClearance = {
+      bodyA: a.id,
+      bodyB: b.id,
+      minClearanceMm: measured.minClearanceMm,
+      interferenceVolumeMm3: measured.interferenceVolumeMm3,
+      status,
+    };
+    pairs.push(entry);
+    if (status === 'interference') {
+      hasInterference = true;
+      overlappingPairs.push(entry);
+      totalInterferenceVolumeMm3 += entry.interferenceVolumeMm3;
+    } else if (status === 'tight') {
+      tightClearancePairs.push(entry);
+    }
+    if (entry.minClearanceMm < minClearanceMm) {
+      minClearanceMm = entry.minClearanceMm;
+    }
+  };
+  if (maxDistanceMm !== undefined) {
+    for (let k = 0; k < candidatePairs.length; k++) {
+      visitPair(candidatePairs[k][0], candidatePairs[k][1]);
+    }
+  } else {
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        visitPair(i, j);
       }
     }
   }
@@ -417,6 +604,7 @@ export function analyzeBarocadAssemblyClearance(
     minClearanceMm: pairs.length === 0 || !Number.isFinite(minClearanceMm) ? null : minClearanceMm,
     totalInterferenceVolumeMm3,
     hasInterference,
+    ...(exactBudgetState && exactBudgetState.deferredCount > 0 ? { exactVolumeDeferredCount: exactBudgetState.deferredCount } : {}),
   };
 }
 
