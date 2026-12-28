@@ -11743,3 +11743,81 @@ test('#5726 & #5732: hollow pipe corner_r collapses collinear waypoints identica
     }
   }
 });
+
+test('#5733 and #5721: separate pattern mirror preserves all bodies/appearances and subassembly rib/flex_pipe from=[x,y,z] decompiles cleanly', () => {
+  // #5733: pattern ... separate=true + mirror (keep=true default)
+  const patMirrorSrc = [
+    'material bare_steel base="#cbd5e1" metalness=0.92 roughness=0.20',
+    'part hull_body:',
+    '  box h size=[200, 100, 20] at=[0, 0, 10]',
+    '  cylinder ab_seed r=3 h=6 axis=y at=[-60, 52, 10] material=bare_steel',
+    '  pattern armor_bolts_l from ab_seed linear count=4 step=[40, 0, 0] separate=true material=bare_steel',
+    '  mirror armor_bolts_r from armor_bolts_l across xz material=bare_steel',
+    'place hull_body as hull at=[0, 0, 0]',
+  ].join('\n');
+  const pmVer = verifyBarocadScript(patMirrorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pmVer.ok, true, pmVer.errors.join('; '));
+  assert.equal(pmVer.bodyCount, 9);
+  const wantPmVol = 200 * 100 * 20 + 8 * Math.PI * 9 * 6;
+  assert.ok(Math.abs(pmVer.totalVolumeMm3 - wantPmVol) <= 1e-2, `pm vol ${pmVer.totalVolumeMm3} vs ${wantPmVol}`);
+  assert.ok((pmVer.roundTripVolRelErr ?? 1) <= 1e-6);
+  const pmC1 = compileBarocad(patMirrorSrc);
+  assert.equal(pmC1.ok, true, pmC1.ok ? '' : pmC1.errors.join('; '));
+  if (pmC1.ok) {
+    const apps1 = Object.keys(pmC1.doc.render?.appearances ?? {}).length;
+    assert.equal(apps1, 8, `expected 8 bare_steel bolt appearances, got ${apps1}`);
+    const pmDsl = decompileStudioDocToBarocad(pmC1.doc);
+    assert.doesNotMatch(pmDsl, /keep=false/);
+    const pmC2 = compileBarocad(pmDsl);
+    assert.equal(pmC2.ok, true, pmC2.ok ? '' : `${pmC2.errors.join('; ')}\n---\n${pmDsl}`);
+    if (pmC2.ok) {
+      assert.equal(Object.keys(pmC2.doc.bodies ?? {}).length, 9);
+      assert.equal(Object.keys(pmC2.doc.render?.appearances ?? {}).length, apps1);
+    }
+  }
+
+  // #5733 variant: keep=false drops originals and preserves 5 bodies + 4 appearances
+  const patMirrorNoKeepSrc = patMirrorSrc.replace(
+    'mirror armor_bolts_r from armor_bolts_l across xz material=bare_steel',
+    'mirror armor_bolts_r from armor_bolts_l across xz keep=false material=bare_steel',
+  );
+  const pmnkVer = verifyBarocadScript(patMirrorNoKeepSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pmnkVer.ok, true, pmnkVer.errors.join('; '));
+  assert.equal(pmnkVer.bodyCount, 5);
+  assert.ok((pmnkVer.roundTripVolRelErr ?? 1) <= 1e-6);
+  const pmnkC1 = compileBarocad(patMirrorNoKeepSrc);
+  assert.equal(pmnkC1.ok, true);
+  if (pmnkC1.ok) {
+    assert.equal(Object.keys(pmnkC1.doc.render?.appearances ?? {}).length, 4);
+    const pmnkDsl = decompileStudioDocToBarocad(pmnkC1.doc);
+    assert.match(pmnkDsl, /keep=false/);
+  }
+
+  // #5721: rib with from=[x,y,z] inside subassembly
+  const ribSubSrc = [
+    'part bp:',
+    '  box plate size=[200, 200, 12] at=[0, 0, 6]',
+    '  rib plate from=[-95, 0, 12] to=[95, 0, 12] t=6 h=18 face=top as floor_rib_x',
+    'subassembly base_pedestal:',
+    '  place bp as ped_body',
+    'place base_pedestal as pedestal at=[0, 0, 0]',
+  ].join('\n');
+  const ribVer = verifyBarocadScript(ribSubSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(ribVer.ok, true, ribVer.errors.join('; '));
+  assert.equal(ribVer.bodyCount, 1);
+  assert.ok((ribVer.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // #5721 companion: flex_pipe with from=[x,y,z] inside subassembly
+  const flexSubSrc = [
+    'part arm_link:',
+    '  box base size=[30, 30, 10] at=[0, 0, 5]',
+    '  flex_pipe cable from=[0, 0, 10] to=[60, 0, 10] r=2.5 wall=0.6 length=85 sag=4',
+    'subassembly arm_asm:',
+    '  place arm_link as link1',
+    'place arm_asm as main at=[0, 0, 0]',
+  ].join('\n');
+  const flexVer = verifyBarocadScript(flexSubSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(flexVer.ok, true, flexVer.errors.join('; '));
+  assert.equal(flexVer.bodyCount, 2);
+  assert.ok((flexVer.roundTripVolRelErr ?? 1) <= 1e-6);
+});

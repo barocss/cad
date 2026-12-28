@@ -109,6 +109,44 @@ export function tryEmitBodyModifierStatement(
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_MIRROR_KEYS, 'mirror');
     const keep = parseStrictBoolOption(kv.keep, 'keep', 'mirror') ?? true;
+    const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'mirror rot');
+    const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'mirror at');
+    const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
+    if (target.partCount && target.partCount > 1 && (!target.side || target.side === 'solid')) {
+      for (let k = 0; k < target.partCount; k++) {
+        const partId = `${id}_${k + 1}`;
+        if (localBodies.has(partId)) {
+          throw new Error(`Duplicate body identifier "${partId}" in the same scope`);
+        }
+      }
+      const srcNode = ctx.nodes[target.nodeIdx];
+      let mirrorParentNodeIdx = target.nodeIdx;
+      if (keep && srcNode && (srcNode.kind === 'linear-pattern' || srcNode.kind === 'curve-body-pattern')) {
+        // Clone the multi-body pattern node so mirroring partK with keep=false never consumes the original parts.
+        const clone = { ...srcNode } as Record<string, unknown>;
+        delete clone.id;
+        mirrorParentNodeIdx = ctx.pushNode(clone as unknown as ModelNode);
+      }
+      for (let k = 0; k < target.partCount; k++) {
+        const mIdx = ctx.pushNode({
+          kind: 'mirror',
+          parent: { node: mirrorParentNodeIdx, side: `part${k}` as const },
+          plane,
+          keep: false,
+        });
+        const finalIdx = ctx.applyTransforms(mIdx, rot, at, 'solid');
+        localBodies.set(`${id}_${k + 1}`, {
+          nodeIdx: finalIdx,
+          rootIdx: target.rootIdx,
+          side: 'solid',
+          color: look.color,
+          material: look.material,
+          ...(target.instanceTransformed ? { instanceTransformed: true } : {}),
+        });
+      }
+      target.consumed = !keep;
+      return true;
+    }
     const mirrorIdx = ctx.pushNode({
       kind: 'mirror',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -116,12 +154,7 @@ export function tryEmitBodyModifierStatement(
       keep,
     });
     target.consumed = true;
-    const finalIdx = ctx.applyTransforms(
-      mirrorIdx,
-      parseAngleVec3(kv.rot, env, [0, 0, 0], 'mirror rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'mirror at'),
-    );
-    const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
+    const finalIdx = ctx.applyTransforms(mirrorIdx, rot, at);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: target.rootIdx, color: look.color, material: look.material });
     return true;
   }

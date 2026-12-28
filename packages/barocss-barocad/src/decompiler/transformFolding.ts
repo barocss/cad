@@ -360,6 +360,7 @@ export interface DecompileTransformContext {
   readonly partPrefixToBodyId: Map<string, string>;
   readonly partPrefixToBodyIds: Map<string, string[]>;
   readonly threadOpByBoolNodeIdx: ReadonlyMap<number, DecompiledThreadOpSpec>;
+  readonly mirroredCloneOrigin: ReadonlyMap<number, number>;
   foldTransformChain(startIdx: number): {
     terminalIdx: number;
     rot: [number, number, number];
@@ -589,6 +590,16 @@ export function createDecompileTransformContext(
   const lookSuffixFor = (terminalIdx: number): { id: string; suffix: string } => {
     const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
     let bodyMeta = doc.bodies?.[key];
+    let suffixSide: 'solid' | `part${number}` = 'solid';
+    let stripPartSuffix = false;
+    if (!bodyMeta?.name && nodes[terminalIdx]?.kind === 'linear-pattern' && (nodes[terminalIdx] as { result?: string }).result === 'separate') {
+      const p0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
+      if (doc.bodies?.[p0Key]) {
+        bodyMeta = doc.bodies[p0Key];
+        suffixSide = 'part0';
+        stripPartSuffix = true;
+      }
+    }
     if (!bodyMeta?.name) {
       const modTerminalIdx = findModifierTerminalIdx(terminalIdx);
       if (modTerminalIdx !== terminalIdx) {
@@ -596,7 +607,10 @@ export function createDecompileTransformContext(
         bodyMeta = doc.bodies?.[modKey] ?? bodyMeta;
       }
     }
-    const id = sanitizeId(bodyMeta?.name, usedIds, `body_${terminalIdx}`);
+    const rawName = stripPartSuffix && bodyMeta?.name?.endsWith('_1')
+      ? bodyMeta.name.slice(0, -2)
+      : bodyMeta?.name;
+    const id = sanitizeId(rawName, usedIds, `body_${terminalIdx}`);
     if (bodyMeta?.name) {
       if (!partPrefixToBodyId.has(bodyMeta.name)) {
         partPrefixToBodyId.set(bodyMeta.name, id);
@@ -614,7 +628,7 @@ export function createDecompileTransformContext(
         searchFrom = dotIdx + 1;
       }
     }
-    return { id, suffix: appearanceSuffixFor(terminalIdx) };
+    return { id, suffix: appearanceSuffixFor(terminalIdx, suffixSide) };
   };
 
   const resolveBranchAlias = (
@@ -650,12 +664,34 @@ export function createDecompileTransformContext(
     }
   };
 
+  const mirroredCloneOrigin = new Map<number, number>();
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!n || n.kind !== 'linear-pattern' || n.result !== 'separate') continue;
+    const isLive = Boolean(doc.bodies?.[bodyKey({ node: i, side: 'part0' }, nodes)]);
+    if (isLive) continue;
+    const cons = consumers.get(i) ?? [];
+    if (cons.length === 0 || cons.some((c) => nodes[c]?.kind !== 'mirror' || (nodes[c] as { keep?: boolean }).keep !== false)) continue;
+    const origIdx = nodes.findIndex((cand, j) =>
+      j < i && cand && cand.kind === 'linear-pattern' && cand.result === 'separate' &&
+      cand.parent.node === n.parent.node && cand.parent.side === n.parent.side &&
+      cand.axis === n.axis && cand.spacing === n.spacing && cand.count === n.count &&
+      JSON.stringify(cand.direction ?? null) === JSON.stringify(n.direction ?? null) &&
+      Boolean(doc.bodies?.[bodyKey({ node: j, side: 'part0' }, nodes)]),
+    );
+    if (origIdx >= 0) {
+      mirroredCloneOrigin.set(i, origIdx);
+      folded.add(i);
+    }
+  }
+
   return {
     folded,
     bodyIdOfNode,
     partPrefixToBodyId,
     partPrefixToBodyIds,
     threadOpByBoolNodeIdx,
+    mirroredCloneOrigin,
     foldTransformChain,
     peekTransformChain,
     resolveBranchAlias,
@@ -663,4 +699,55 @@ export function createDecompileTransformContext(
     lookSuffixFor,
     emitTrailingTransformIfNeeded,
   };
+}
+
+export function tryFoldMirroredMultiBody(
+  doc: StudioDoc,
+  nodeIdx: number,
+  node: Extract<ModelNode, { kind: 'mirror' }>,
+  parentId: string,
+  tf: DecompileTransformContext,
+  lines: string[],
+): boolean {
+  const nodes = doc.nodes ?? [];
+  const sideMatch = /^part(\d+)$/.exec(node.parent.side);
+  if (!sideMatch || node.keep !== false || typeof node.plane !== 'string') return false;
+  if (sideMatch[1] !== '0') return tf.folded.has(nodeIdx);
+  const parentNode = nodes[node.parent.node];
+  if (!parentNode || parentNode.kind !== 'linear-pattern' || parentNode.result !== 'separate') return false;
+  const expectedCount = parentNode.count;
+  const firstChain = tf.peekTransformChain(nodeIdx);
+  const firstSuffix = tf.appearanceSuffixFor(firstChain.terminalIdx);
+  const matched: { idx: number; terminalIdx: number }[] = [];
+  for (let k = 0; k < expectedCount; k++) {
+    const side = `part${k}`;
+    const sibIdx = nodes.findIndex((cand) =>
+      cand && cand.kind === 'mirror' &&
+      cand.parent.node === node.parent.node &&
+      cand.parent.side === side &&
+      cand.plane === node.plane &&
+      cand.keep === false,
+    );
+    if (sibIdx < 0) return false;
+    const ch = tf.peekTransformChain(sibIdx);
+    if (!vec3Near(ch.rot, firstChain.rot) || !vec3Near(ch.at, firstChain.at)) return false;
+    if (tf.appearanceSuffixFor(ch.terminalIdx) !== firstSuffix) return false;
+    matched.push({ idx: sibIdx, terminalIdx: ch.terminalIdx });
+  }
+  const firstMeta = doc.bodies?.[bodyKey({ node: firstChain.terminalIdx, side: 'solid' }, nodes)];
+  const baseName = firstMeta?.name?.endsWith('_1') ? firstMeta.name.slice(0, -2) : undefined;
+  const outId = baseName && /^[A-Za-z_][A-Za-z0-9_]*$/.test(baseName)
+    ? baseName
+    : tf.lookSuffixFor(firstChain.terminalIdx).id.replace(/_1$/, '');
+  const hasKeptOriginal = tf.mirroredCloneOrigin.has(node.parent.node) ||
+    Boolean(doc.bodies?.[bodyKey({ node: node.parent.node, side: 'part0' }, nodes)]);
+  for (const m of matched) {
+    tf.foldTransformChain(m.idx);
+    tf.folded.add(m.idx);
+    tf.bodyIdOfNode.set(m.idx, outId);
+    tf.bodyIdOfNode.set(m.terminalIdx, outId);
+  }
+  const keepArg = hasKeptOriginal ? '' : ' keep=false';
+  lines.push(`mirror ${outId} from ${parentId} across ${node.plane}${keepArg}${transformSuffix(firstChain.rot, firstChain.at)}${firstSuffix}`);
+  return true;
 }
