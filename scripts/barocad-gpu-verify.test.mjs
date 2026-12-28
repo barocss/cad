@@ -1113,4 +1113,107 @@ part sample:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('aligns flat vs studio view axes (#5779), emits binary --mask PNGs, and supports --bg light|white|dark (#5778)', async () => {
+    const { parseBgMode } = await import('./barocad-cpu-render.mjs');
+    // --bg validation & mapping
+    assert.equal(parseCliArgs(['a.barocad']).bg, undefined);
+    assert.equal(parseCliArgs(['a.barocad']).mask, false);
+    const bgWhite = parseCliArgs(['a.barocad', '--bg', 'white', '--mask']);
+    assert.equal(bgWhite.bg, 'white');
+    assert.equal(bgWhite.cpuTheme, 'light');
+    assert.equal(bgWhite.mask, true);
+    const bgLight = parseCliArgs(['a.barocad', '--bg', 'LIGHT']);
+    assert.equal(bgLight.bg, 'light');
+    assert.equal(bgLight.cpuTheme, 'light');
+    const bgDark = parseCliArgs(['a.barocad', '--bg', 'dark']);
+    assert.equal(bgDark.bg, 'dark');
+    assert.equal(bgDark.cpuTheme, 'dark');
+    assert.throws(() => parseBgMode('neon'), /Invalid --bg/);
+    assert.throws(() => parseCliArgs(['a.barocad', '--bg']), /Missing value for --bg/);
+    assert.throws(() => parseCliArgs(['a.barocad', '--bg', 'neon']), /Invalid --bg/);
+
+    assert.equal(resolveStudioStyle({}, 'product', 'white').background, '#FFFFFF');
+    assert.equal(resolveStudioStyle({}, 'product', 'light').background, '#ECEFF3');
+    assert.equal(resolveStudioStyle({}, 'product', 'dark').background, '#182234');
+    assert.equal(resolveStudioStyle({}, 'product', 'dark').isBright, false);
+
+    // Asymmetric 120 x 40 x 60 dark solid (#1a1d22) with corner lug to verify both AR and orientation parity.
+    const asymModel = `
+material dark_body base="#1a1d22" metalness=0.12 roughness=0.55
+part block material=dark_body:
+  box main size=[120, 40, 60] at=[0, 0, 30]
+  box lug size=[16, 16, 16] at=[44, 12, 68]
+`.trim();
+    const maskBbox = (decoded) => {
+      let minX = decoded.width, minY = decoded.height, maxX = -1, maxY = -1, fg = 0;
+      const total = decoded.width * decoded.height;
+      for (let y = 0; y < decoded.height; y++) {
+        for (let x = 0; x < decoded.width; x++) {
+          const o = (y * decoded.width + x) * 4;
+          const r = decoded.rgba[o], g = decoded.rgba[o + 1], b = decoded.rgba[o + 2];
+          assert.ok((r === 0 && g === 0 && b === 0) || (r === 255 && g === 255 && b === 255),
+            `non-binary mask pixel (${r},${g},${b}) at (${x},${y})`);
+          if (r === 255) {
+            fg++;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      assert.ok(fg > 200, `expected substantial foreground mask pixels, got ${fg}`);
+      const w = maxX - minX + 1;
+      const h = maxY - minY + 1;
+      return { w, h, ar: w / h, fgRatio: fg / total };
+    };
+
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-align-mask-'));
+    try {
+      const inputPath = join(tmp, 'asym.barocad');
+      const flatOut = join(tmp, 'flat');
+      const studioOut = join(tmp, 'studio');
+      writeFileSync(inputPath, asymModel, 'utf8');
+
+      const flatReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--backend', 'cpu', '--cpu-mode', 'flat', '--mask', '--views', 'iso,front,right,top', '--size', '320x320', '--out', flatOut, '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(flatReport.ok, true, JSON.stringify(flatReport.errors));
+      assert.equal(flatReport.maskFiles?.length, 4);
+
+      const studioReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, inputPath, '--backend', 'cpu', '--cpu-mode', 'studio', '--bg', 'dark', '--mask', '--views', 'iso,front,right,top', '--size', '320x320', '--out', studioOut, '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(studioReport.ok, true, JSON.stringify(studioReport.errors));
+      assert.equal(studioReport.cpuTheme, 'dark');
+      assert.equal(studioReport.maskFiles?.length, 4);
+
+      // Verify AR parity across front (Y/Z=40/76), right (X/Z=120/76), and top (Y/X=40/120).
+      for (const view of ['front', 'right', 'top']) {
+        const fm = maskBbox(decodePngToRgba(readFileSync(join(flatOut, `${view}-mask.png`))));
+        const sm = maskBbox(decodePngToRgba(readFileSync(join(studioOut, `${view}-mask.png`))));
+        const relArErr = Math.abs(fm.ar - sm.ar) / sm.ar;
+        assert.ok(relArErr < 0.05, `${view}: AR mismatch flat=${fm.ar.toFixed(3)} (${fm.w}x${fm.h}) vs studio=${sm.ar.toFixed(3)} (${sm.w}x${sm.h}), err=${(relArErr * 100).toFixed(2)}%`);
+      }
+
+      // Check expected orientation ratios on flat & studio: front is tall (W < H), right is wide (W > H), top is tall (Y=40 < X=120).
+      const frontFlat = maskBbox(decodePngToRgba(readFileSync(join(flatOut, 'front-mask.png'))));
+      const rightFlat = maskBbox(decodePngToRgba(readFileSync(join(flatOut, 'right-mask.png'))));
+      const topFlat = maskBbox(decodePngToRgba(readFileSync(join(flatOut, 'top-mask.png'))));
+      assert.ok(frontFlat.ar < 0.7, `expected narrow tall front view (40x76), got ${frontFlat.ar.toFixed(3)}`);
+      assert.ok(rightFlat.ar > 1.35, `expected wide right view (120x76), got ${rightFlat.ar.toFixed(3)}`);
+      assert.ok(topFlat.ar < 0.45, `expected narrow tall top view (40x120), got ${topFlat.ar.toFixed(3)}`);
+
+      // Verify dark-on-dark studio mask still captures full solid (no dropped shadow/dark-albedo regions).
+      const frontDarkMask = maskBbox(decodePngToRgba(readFileSync(join(studioOut, 'front-mask.png'))));
+      assert.ok(frontDarkMask.fgRatio > 0.08, `expected dark solid fully captured on dark-theme mask, got ${frontDarkMask.fgRatio}`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

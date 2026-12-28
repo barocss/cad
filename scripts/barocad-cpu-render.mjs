@@ -10,6 +10,7 @@ import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 export const ALLOWED_CPU_MODES = Object.freeze(['flat', 'shaded', 'studio']);
 export const DEFAULT_CPU_MODE = 'flat';
 export const ALLOWED_CPU_THEMES = Object.freeze(['light', 'dark']);
+export const ALLOWED_BG_MODES = Object.freeze(['light', 'white', 'dark']);
 
 export function parseCpuMode(raw) {
   const val = String(raw ?? '').trim().toLowerCase();
@@ -25,6 +26,62 @@ export function parseCpuTheme(raw) {
     throw new Error(`Invalid --cpu-theme "${raw}". Expected ${ALLOWED_CPU_THEMES.join(', ')}.`);
   }
   return val;
+}
+
+export function parseBgMode(raw) {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (!ALLOWED_BG_MODES.includes(val)) {
+    throw new Error(`Invalid --bg "${raw}". Expected ${ALLOWED_BG_MODES.join(', ')}.`);
+  }
+  return val;
+}
+
+/** Converts a white-background raster (`flat`/`shaded`, zero ground shadow) into a binary `{0, 255}` silhouette RGBA buffer. */
+export function buildBinaryMaskFromWhiteBg(rgba, width, height, threshold = 252) {
+  const out = new Uint8ClampedArray(width * height * 4);
+  const n = width * height;
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const isFg = rgba[o] < threshold || rgba[o + 1] < threshold || rgba[o + 2] < threshold;
+    const v = isFg ? 255 : 0;
+    out[o] = v;
+    out[o + 1] = v;
+    out[o + 2] = v;
+    out[o + 3] = 255;
+  }
+  return out;
+}
+
+/** Computes axis-aligned world bounds center & diagonal across evaluated bodies for unified camera framing. */
+function computeBodiesCameraAnchor(bodies) {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const body of bodies) {
+    const pos = body.mesh?.positions;
+    if (!pos) continue;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+  }
+  if (!Number.isFinite(minX)) return { center: [0, 0, 0], dist: 1000 };
+  const cx = 0.5 * (minX + maxX), cy = 0.5 * (minY + maxY), cz = 0.5 * (minZ + maxZ);
+  const diag = Math.max(1, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+  return { center: [cx, cy, cz], dist: Math.max(100, diag * 4) };
+}
+
+function buildUnifiedCameraForViewSpec(viewSpec, anchor) {
+  const [dx, dy, dz] = viewSpec.dir;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const [cx, cy, cz] = anchor.center;
+  return {
+    position: [cx + (dx / len) * anchor.dist, cy + (dy / len) * anchor.dist, cz + (dz / len) * anchor.dist],
+    target: [cx, cy, cz],
+    up: viewSpec.up,
+  };
 }
 
 function srgbToLinearChannel(u8) {
@@ -164,6 +221,7 @@ export async function renderWithCpuMode({
   fallbackReason,
   cpuMode = DEFAULT_CPU_MODE,
   cpuTheme,
+  mask = false,
   deps,
 }) {
   if (cpuMode === 'studio') {
@@ -182,18 +240,26 @@ export async function renderWithCpuMode({
         theme,
         azimuth,
         elevation,
+        up: spec.up,
         fovDeg: spec.fovY ?? 34,
         groundShadow: true,
         edges: true,
+        includeMask: Boolean(mask),
       });
       const png = await core.encodePng(rendered.rgba, rendered.width, rendered.height);
       const outPath = join(outDir, `${name}.png`);
       writeFileSync(outPath, png);
+      let maskPath;
+      if (mask && rendered.mask) {
+        maskPath = join(outDir, `${name}-mask.png`);
+        writeFileSync(maskPath, await core.encodePng(rendered.mask, rendered.width, rendered.height));
+      }
       const totalPx = Math.max(1, rendered.width * rendered.height);
       const nonBgRatio = rendered.visiblePixels / totalPx;
       viewReports.push({
         name,
         path: outPath,
+        ...(maskPath ? { maskPath } : {}),
         width: rendered.width,
         height: rendered.height,
         nonBackgroundRatio: Number(nonBgRatio.toFixed(6)),
@@ -219,11 +285,15 @@ export async function renderWithCpuMode({
 
   const shading = cpuMode === 'shaded' ? 'shaded' : 'flat';
   const cellSize = Math.max(64, Math.min(1000, Math.min(width, height)));
+  const anchor = computeBodiesCameraAnchor(bodies);
   const viewReports = [];
+  const decodedTiles = [];
+  const labels = [];
   for (const name of views) {
     const spec = deps.viewSpecs[name];
+    const camera = buildUnifiedCameraForViewSpec(spec, anchor);
     const res = await core.renderPictureView(compiled.doc, bodies, {
-      ...(spec.camera ? { camera: spec.camera } : { view: spec.pictureView }),
+      camera,
       size: cellSize,
       hiddenLines: false,
       shading,
@@ -234,27 +304,31 @@ export async function renderWithCpuMode({
     const outPath = join(outDir, `${name}.png`);
     writeFileSync(outPath, res.png);
     const decoded = deps.decodePngToRgba(res.png);
+    let maskPath;
+    if (mask) {
+      const maskRgba = buildBinaryMaskFromWhiteBg(decoded.rgba, decoded.width, decoded.height);
+      maskPath = join(outDir, `${name}-mask.png`);
+      writeFileSync(maskPath, await core.encodePng(maskRgba, decoded.width, decoded.height));
+    }
     const nonBgRatio = deps.computeNonBackgroundRatio(decoded.rgba, [255, 255, 255], 8);
     viewReports.push({
       name,
       path: outPath,
+      ...(maskPath ? { maskPath } : {}),
       width: res.width,
       height: res.height,
       nonBackgroundRatio: Number(nonBgRatio.toFixed(6)),
     });
+    decodedTiles.push({ width: decoded.width, height: decoded.height, rgba: decoded.rgba });
+    labels.push(spec.label);
   }
 
-  const sheetRes = await core.renderViews(
-    compiled.doc,
-    bodies,
-    async (doc) => core.evaluateDoc(doc, 1),
-    { labels: 'none', shading },
+  const contactSheetPath = stitchMotionContactSheetPng(
+    decodedTiles,
+    labels,
+    join(outDir, 'contact-sheet.png'),
+    [255, 255, 255],
   );
-  if (typeof sheetRes === 'string') {
-    throw new Error(`CPU fallback (${cpuMode}) contact sheet failed: ${sheetRes}`);
-  }
-  const contactSheetPath = join(outDir, 'contact-sheet.png');
-  writeFileSync(contactSheetPath, Buffer.from(sheetRes.image, 'base64'));
 
   return {
     backend: 'cpu-fallback',
