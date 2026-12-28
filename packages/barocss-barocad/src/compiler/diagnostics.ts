@@ -8,9 +8,13 @@ export type BarocadDiagnosticKind =
   | 'unknown_reference'
   | 'invalid_params'
   | 'geometry_refused'
+  | 'interference_detected'
+  | 'geometry_clamped'
   | 'syntax_error'
   | 'unsupported'
   | 'info';
+
+export type BarocadDiagnosticSeverity = 'error' | 'warning' | 'info';
 
 export type BarocadRemediationAction =
   | 'replace_parameter'
@@ -31,6 +35,7 @@ export interface BarocadRemediation {
 
 export interface BarocadDiagnostic {
   readonly kind: BarocadDiagnosticKind;
+  readonly severity?: BarocadDiagnosticSeverity;
   readonly message: string;
   readonly line?: number;
   readonly statement?: string;
@@ -182,6 +187,103 @@ function extractInvalidParamName(message: string, statement?: string): string | 
   return undefined;
 }
 
+function buildGeometryRefusedDiagnostic(
+  msg: string,
+  loc: { line?: number; statement?: string },
+  severity: BarocadDiagnosticSeverity,
+): BarocadDiagnostic {
+  const extracted = parsePositiveParam(msg) ?? (loc.statement ? parsePositiveParam(loc.statement) : undefined);
+  const suggestedValue = extracted ? computeReducedValue(extracted.parameter, extracted.value) : undefined;
+  const isMissingEdges = /matched 0 edges|no edges found/i.test(msg);
+  const isCountAtMin = extracted?.parameter.toLowerCase() === 'count' && extracted.value <= 1;
+  const hint = isMissingEdges
+    ? 'Verify the edges= filter or explicit edge key list matches an edge on the target solid.'
+    : isCountAtMin
+      ? 'Adjust count or slot dimensions and retry.'
+      : extracted && suggestedValue !== undefined
+        ? `Reduce ${extracted.parameter} from ${extracted.value} to ${suggestedValue} (50%) and retry.`
+        : 'Reduce feature radius/distance/thickness by 50% or increase local clearance/wall thickness.';
+  return {
+    kind: 'geometry_refused',
+    severity,
+    message: msg,
+    ...loc,
+    remediation: {
+      action: isMissingEdges ? 'check_syntax' : 'reduce_50',
+      ...(extracted ? { parameter: extracted.parameter } : {}),
+      ...(suggestedValue !== undefined && !isMissingEdges ? { suggestedValue } : {}),
+      hint,
+    },
+  };
+}
+
+const INFO_NOTICE_RE = /^(?:Static (?:pairwise assembly|base)|Motion pairwise assembly) clearance skipped\b|^Motion sweep clean-stroke ratio\b/i;
+
+/**
+ * Classifies a non-fatal BaroCAD compiler or verifier warning without ever falling
+ * back to `syntax_error` / `check_syntax`.
+ */
+export function classifyBarocadWarning(
+  message: string,
+  context?: BarocadErrorContext,
+): BarocadDiagnostic {
+  const msg = String(message ?? '');
+  const loc = extractLineAndStatement(msg, context);
+
+  // 1. Pure informational notices (skipped clearance checks, motion sweep ratio).
+  if (INFO_NOTICE_RE.test(msg)) {
+    return {
+      kind: 'info',
+      severity: 'info',
+      message: msg,
+      ...loc,
+    };
+  }
+
+  // 2. Assembly clearance / motion interference warnings.
+  if (/\b(?:Assembly clearance detected\b.*\boverlapping\b|interference\b)/i.test(msg)) {
+    return {
+      kind: 'interference_detected',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Separate overlapping parts or increase clearance between mating bodies.',
+      },
+    };
+  }
+
+  // 3. Auto-clamped geometry warnings (e.g. `pipe ... bend_r ... clamped to ...`).
+  if (/\b(?:clamped to|exceeds segment limit)\b/i.test(msg)) {
+    const clampedParam = msg.match(/\b(bend_r|corner_r)\b/i)?.[1]?.toLowerCase();
+    return {
+      kind: 'geometry_clamped',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        ...(clampedParam ? { parameter: clampedParam } : {}),
+        hint: 'Reduce the requested bend/corner radius or lengthen adjacent segments to avoid clamping.',
+      },
+    };
+  }
+
+  // 4. Known non-fatal geometry skip warnings (skipped fillet/chamfer/shell).
+  if (/\bskipped\s+(?:fillet|chamfer|shell)\b/i.test(msg)) {
+    return buildGeometryRefusedDiagnostic(msg, loc, 'warning');
+  }
+
+  // 5. Safe default for all other warnings: never emit syntax_error / check_syntax.
+  return {
+    kind: 'info',
+    severity: 'warning',
+    message: msg,
+    ...loc,
+  };
+}
+
 /**
  * Classifies a BaroCAD compiler, verifier, or kernel refusal message into a
  * machine-readable `BarocadDiagnostic` with an actionable remediation hint.
@@ -217,6 +319,7 @@ export function classifyBarocadError(
         : 'Replace or remove the unknown option key.';
     return {
       kind: 'unknown_parameter',
+      severity: 'error',
       message: msg,
       ...loc,
       remediation: {
@@ -246,6 +349,7 @@ export function classifyBarocadError(
       : `Define or correct the referenced ${refKind} "${badRef}" before using it.`;
     return {
       kind: 'unknown_reference',
+      severity: 'error',
       message: msg,
       ...loc,
       remediation: {
@@ -264,6 +368,7 @@ export function classifyBarocadError(
     const parameter = extractInvalidParamName(msg, loc.statement);
     return {
       kind: 'invalid_params',
+      severity: 'error',
       message: msg,
       ...loc,
       remediation: {
@@ -278,9 +383,10 @@ export function classifyBarocadError(
 
   // 3b. Informational notices (e.g. skipped clearance checks, motion sweep ratio) must be checked
   // before geometry_refused (which matches `\bsweep\b`) and must not become syntax_error.
-  if (/^(?:Static (?:pairwise assembly|base)|Motion pairwise assembly) clearance skipped\b|^Motion sweep clean-stroke ratio\b/i.test(msg)) {
+  if (INFO_NOTICE_RE.test(msg)) {
     return {
       kind: 'info',
+      severity: 'info',
       message: msg,
       ...loc,
     };
@@ -290,34 +396,14 @@ export function classifyBarocadError(
   if (
     /\b(fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
   ) {
-    const extracted = parsePositiveParam(msg) ?? (loc.statement ? parsePositiveParam(loc.statement) : undefined);
-    const suggestedValue = extracted ? computeReducedValue(extracted.parameter, extracted.value) : undefined;
-    const isMissingEdges = /matched 0 edges|no edges found/i.test(msg);
-    const isCountAtMin = extracted?.parameter.toLowerCase() === 'count' && extracted.value <= 1;
-    const hint = isMissingEdges
-      ? 'Verify the edges= filter or explicit edge key list matches an edge on the target solid.'
-      : isCountAtMin
-        ? 'Adjust count or slot dimensions and retry.'
-        : extracted && suggestedValue !== undefined
-          ? `Reduce ${extracted.parameter} from ${extracted.value} to ${suggestedValue} (50%) and retry.`
-          : 'Reduce feature radius/distance/thickness by 50% or increase local clearance/wall thickness.';
-    return {
-      kind: 'geometry_refused',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: isMissingEdges ? 'check_syntax' : 'reduce_50',
-        ...(extracted ? { parameter: extracted.parameter } : {}),
-        ...(suggestedValue !== undefined && !isMissingEdges ? { suggestedValue } : {}),
-        hint,
-      },
-    };
+    return buildGeometryRefusedDiagnostic(msg, loc, 'error');
   }
 
   // 5. Unsupported feature / kernel limitation.
   if (/\b(not supported|unsupported|not implemented|engine gap|kernel limitation|cannot be combined)\b/i.test(msg)) {
     return {
       kind: 'unsupported',
+      severity: 'error',
       message: msg,
       ...loc,
       remediation: {
@@ -330,6 +416,7 @@ export function classifyBarocadError(
   // 6. Syntax / parse / structural error.
   return {
     kind: 'syntax_error',
+    severity: 'error',
     message: msg,
     ...loc,
     remediation: {

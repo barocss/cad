@@ -1,4 +1,4 @@
-import { classifyBarocadError } from './compiler/diagnostics.js';
+import { classifyBarocadError, classifyBarocadWarning } from './compiler/diagnostics.js';
 import { emptyDoc, prefixDoc, type ModelNode } from '@barocss/cad-model/doc';
 import {
   detectSubassemblyCycles,
@@ -286,7 +286,7 @@ export function compileBarocad(
     evalResult: evalRes,
     warnings,
     ...(warnings.length > 0
-      ? { warningDiagnostics: warnings.map((w) => classifyBarocadError(w, { source })) }
+      ? { warningDiagnostics: warnings.map((w) => classifyBarocadWarning(w, { source })) }
       : {}),
     kernelErrors,
   };

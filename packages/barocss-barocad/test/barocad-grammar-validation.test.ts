@@ -6,6 +6,7 @@ import {
   analyzeBarocadAssemblyClearance,
   buildBarocadDownloadFilename,
   classifyBarocadError,
+  classifyBarocadWarning,
   compileBarocad,
   decompileStudioDocToBarocad,
   evaluateBarocadExpr,
@@ -2474,6 +2475,7 @@ test('structured machine-readable refusal diagnostics & remediation hints', () =
     assert.ok((filletRes.warningDiagnostics?.length ?? 0) >= 1);
     const wd = filletRes.warningDiagnostics!.find((d) => d.kind === 'geometry_refused');
     assert.ok(wd, `expected geometry_refused warning diagnostic, got ${JSON.stringify(filletRes.warningDiagnostics)}`);
+    assert.equal(wd!.severity, 'warning');
     assert.equal(wd!.remediation?.action, 'reduce_50');
     assert.equal(wd!.remediation?.parameter, 'r');
     assert.equal(wd!.remediation?.suggestedValue, 4);
@@ -2590,6 +2592,39 @@ test('structured machine-readable refusal diagnostics & remediation hints', () =
     assert.equal(subMateTypo.diagnostic?.kind, 'unknown_reference');
     assert.equal(subMateTypo.diagnostic?.remediation?.suggestedReference, 'u1.base.pivot');
   }
+
+  // 12. #5758: non-fatal warnings classify via classifyBarocadWarning (never syntax_error / check_syntax)
+  const wSkip = classifyBarocadWarning('Static pairwise assembly clearance skipped (--skip-clearance).');
+  assert.equal(wSkip.kind, 'info');
+  assert.equal(wSkip.severity, 'info');
+  assert.equal(wSkip.remediation, undefined);
+  const wRatio = classifyBarocadWarning('Motion sweep clean-stroke ratio: 75.0% (4 frames).');
+  assert.equal(wRatio.kind, 'info');
+  assert.equal(wRatio.severity, 'info');
+  assert.equal(wRatio.remediation, undefined);
+  const wInterf = classifyBarocadWarning('Assembly clearance detected 343 overlapping pair(s), total interference 20056.034644 mm^3.');
+  assert.equal(wInterf.kind, 'interference_detected');
+  assert.equal(wInterf.severity, 'warning');
+  assert.equal(wInterf.remediation?.action, 'adjust_value');
+  const wClamp = classifyBarocadWarning('pipe "jb_conduit_1" bend_r (10 mm) exceeds segment limit at vertex 2; clamped to 7.20 mm');
+  assert.equal(wClamp.kind, 'geometry_clamped');
+  assert.equal(wClamp.severity, 'warning');
+  assert.equal(wClamp.remediation?.action, 'adjust_value');
+  assert.equal(wClamp.remediation?.parameter, 'bend_r');
+  const wSkipFillet = classifyBarocadWarning('Line 2: skipped fillet on "b" (fillet failed)', { source: 'box b size=[10,10,10]\nfillet b r=8' });
+  assert.equal(wSkipFillet.kind, 'geometry_refused');
+  assert.equal(wSkipFillet.severity, 'warning');
+  assert.equal(wSkipFillet.remediation?.action, 'reduce_50');
+  assert.equal(wSkipFillet.remediation?.suggestedValue, 4);
+  const wMissingEdges = classifyBarocadWarning('Line 2: skipped chamfer on "b" (edges=top matched 0 edges)');
+  assert.equal(wMissingEdges.kind, 'geometry_refused');
+  assert.equal(wMissingEdges.severity, 'warning');
+  assert.equal(wMissingEdges.remediation?.action, 'check_syntax');
+  const wArbitrary = classifyBarocadWarning('Some future informational runtime warning without a special pattern.');
+  assert.equal(wArbitrary.kind, 'info');
+  assert.equal(wArbitrary.severity, 'warning');
+  assert.equal(wArbitrary.remediation, undefined);
+  assert.equal(classifyBarocadError('Unclosed quote on line 3').severity, 'error');
 });
 
 test('Phase 2-C Sub-D primitives and cage sculpting validation refusals and prompt coverage', () => {
