@@ -72,10 +72,12 @@ fn triplanarCarbon(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec4f {
   let cz = twillPlane(q.xy, fp);
   return cx * w.x + cy * w.y + cz * w.z;
 }
-/** Triplanar directional brushed-metal micro-grooves (Nyquist-filtered silky satin CNC hairlines). */
-fn triplanarBrushed(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
-  let q = p / s;
-  let w = triplanarWeights(nl);
+/** Triplanar directional brushed-metal micro-grooves aligned around finish axis a (Nyquist-filtered silky satin CNC hairlines). */
+fn triplanarBrushed(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> f32 {
+  let u = crossAxis(a);
+  let v = cross(a, u);
+  let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;
+  let w = triplanarWeights(vec3f(dot(nl, u), dot(nl, v), dot(nl, a)));
   let b1 = band(4.0, fp);
   let b2 = band(8.5, fp);
   let base = 0.5;
@@ -236,7 +238,7 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     case 6u: { return triplanarKnurl(p, nl, s, fp); }
     case 7u: { return vnoise(q) * 0.7 * b1 + 0.3 * vnoise(q * 2.7) * band(2.7, fp); }
     case 8u: { return triplanarCarbon(p, nl, s, fp).x; }
-    case 9u: { return triplanarBrushed(p, nl, s, fp); }
+    case 9u: { return triplanarBrushed(p, nl, a, s, fp); }
     case 10u: { return triplanarCastGrain(p, nl, s, fp); }
     case 11u: { return triplanarLeather(p, nl, s, fp).x; }
     case 12u: { return triplanarBeadBlasted(p, s, fp); }
@@ -273,7 +275,8 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   let kind = u32(object.finish.x + 0.5);
   if (kind == 0u) { return layer; }
   let s = max(object.finish.y, 1e-6);
-  let a = normalize(object.finishAxis.xyz);
+  let aLen2 = dot(object.finishAxis.xyz, object.finishAxis.xyz);
+  let a = select(vec3f(0.0, 0.0, 1.0), object.finishAxis.xyz * inverseSqrt(max(aLen2, 1e-12)), aLen2 > 1e-12);
   let o = object.finishOrigin.xyz;
   let look = finishLook(kind);
   let k = object.finish.z;
@@ -323,7 +326,9 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     if (dot(d, d) > 1e-12) { layer.along = normalize(d); layer.aniso = look.z * anisoMix * fade * k; }
     return layer;
   }
-  if (kind == 9u) {
+  if (kind == 4u) {
+    layer.albedoScale = mix(1.0, mix(0.96, 1.04, h0), fade * k);
+  } else if (kind == 9u) {
     let brFade = band(4.0, fp);
     layer.albedoScale = mix(1.0, mix(0.97, 1.03, h0), brFade * k);
     layer.rough = clamp(rough0 + mix(-0.02, 0.055, 1.0 - h0) * k + (1.0 - brFade) * 0.03 * k, 0.04, 1.0);
@@ -352,21 +357,35 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   if (look.z > 0.0) {
     // (The marks' direction on the surface: machined lines run across the axis, a turned groove round it, a brush along it.)
     var dirl = a;
+    var anisoScale = 1.0;
     if (kind == 3u) { dirl = cross(nl, a); }
-    if (kind == 4u) { let rel = local - o; dirl = cross(a, rel - dot(rel, a) * a); }
+    if (kind == 4u) {
+      let rel = local - o;
+      let rad = rel - dot(rel, a) * a;
+      let radLen2 = dot(rad, rad);
+      if (radLen2 > 1e-12) {
+        dirl = cross(a, rad);
+        anisoScale = smoothstep(0.0, 0.25 * s, sqrt(radLen2));
+      } else {
+        dirl = vec3f(0.0);
+        anisoScale = 0.0;
+      }
+    }
     if (kind == 9u) {
-      // Smoothly blend horizontal circumference tangent into +X tangent across top/bottom poles (no disc seam).
-      let poleBlend = smoothstep(0.55, 0.88, abs(nl.z));
-      let dH = cross(nl, vec3f(0.0, 0.0, 1.0));
-      let dT = vec3f(1.0, 0.0, 0.0) - nl * nl.x;
+      // Smoothly blend circumferential tangent around finish axis a into crossAxis(a) across axis poles (no disc seam).
+      let u = crossAxis(a);
+      let v = cross(a, u);
+      let poleBlend = smoothstep(0.55, 0.88, abs(dot(nl, a)));
+      let dH = cross(nl, a);
+      let dT = u - nl * dot(u, nl);
       let hLen2 = dot(dH, dH);
       let tLen2 = dot(dT, dT);
       let dHn = dH * inverseSqrt(max(hLen2, 1e-12));
       let dTn = dT * inverseSqrt(max(tLen2, 1e-12));
-      dirl = mix(select(vec3f(0.0, 1.0, 0.0), dHn, hLen2 > 1e-6), select(vec3f(0.0, 1.0, 0.0), dTn, tLen2 > 1e-6), poleBlend);
+      dirl = mix(select(v, dHn, hLen2 > 1e-6), select(v, dTn, tLen2 > 1e-6), poleBlend);
     }
     let d = r * (dirl - dot(dirl, nl) * nl);
-    if (dot(d, d) > 1e-12) { layer.along = normalize(d); layer.aniso = look.z; }
+    if (anisoScale > 0.0 && dot(d, d) > 1e-12) { layer.along = normalize(d); layer.aniso = look.z * anisoScale; }
   }
   return layer;
 }

@@ -236,3 +236,24 @@ test('true HDR studioEnvironmentHdr, HDR CDF, rgba16float packing, and mm Beer-L
   await assert.rejects(PathTraceSession.create(fakeDevice, snap, { attenuationDistance: -5 }, () => {}), { code: 'MATERIAL_INVALID' });
   await assert.rejects(PathTraceSession.create(fakeDevice, snap, { hdrEnvironment: { width: 2, height: 2, data: new Float32Array(4) } }, () => {}), { code: 'MATERIAL_INVALID' });
 });
+
+test('brushed_metal aligns grooves and tangent frame to finishAxis, and turned radial caps stay NaN-safe with albedo modulation', () => {
+  // brushed_metal (kind 9u) rotates triplanar space & pole blend around object.finishAxis instead of hardcoding +Z.
+  assert.ok(materialLayerWGSL.includes('fn triplanarBrushed(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> f32'));
+  assert.ok(materialLayerWGSL.includes('case 9u: { return triplanarBrushed(p, nl, a, s, fp); }'));
+  assert.ok(materialLayerWGSL.includes('let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;'));
+  assert.ok(materialLayerWGSL.includes('let poleBlend = smoothstep(0.55, 0.88, abs(dot(nl, a)));'));
+  assert.ok(materialLayerWGSL.includes('let dH = cross(nl, a);'));
+  assert.ok(materialLayerWGSL.includes('let dT = u - nl * dot(u, nl);'));
+  assert.ok(!materialLayerWGSL.includes('abs(nl.z)'), 'brushed_metal poleBlend must not hardcode +Z');
+  assert.ok(!materialLayerWGSL.includes('cross(nl, vec3f(0.0, 0.0, 1.0))'), 'brushed_metal tangent must not hardcode +Z');
+
+  // Zero finishAxis falls back cleanly to +Z without NaN.
+  assert.ok(materialLayerWGSL.includes('let aLen2 = dot(object.finishAxis.xyz, object.finishAxis.xyz);'));
+
+  // turned (kind 4u) adds subtle concentric albedo modulation and guards radial=0 at flat cap centers.
+  assert.ok(materialLayerWGSL.includes('if (kind == 4u) {\n    layer.albedoScale = mix(1.0, mix(0.96, 1.04, h0), fade * k);'));
+  assert.ok(materialLayerWGSL.includes('if (radLen2 > 1e-12) {'));
+  assert.ok(materialLayerWGSL.includes('anisoScale = smoothstep(0.0, 0.25 * s, sqrt(radLen2));'));
+  assert.ok(materialLayerWGSL.includes('if (anisoScale > 0.0 && dot(d, d) > 1e-12)'));
+});
