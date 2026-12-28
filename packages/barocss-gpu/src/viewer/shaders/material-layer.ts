@@ -180,6 +180,40 @@ fn straightKnurlEval(nl: vec3f, a: vec3f, s: f32) -> vec3f {
   let slope = -sin(ang) * 0.55;
   return vec3f(h, slope, sideMask);
 }
+/** 2D orthogonal plain-weave metallic wire grill cell: returns (height 0..1, wireMask 0..1). */
+fn wireMeshPlane(uv: vec2f, fp: f32) -> vec2f {
+  let cell = vec2i(floor(uv));
+  let f = fract(uv);
+  let hw = 0.23;
+  let parity = ((cell.x + cell.y) & 1) == 0;
+  let dH = abs(f.y - 0.5);
+  let dV = abs(f.x - 0.5);
+  let uH = clamp(dH / hw, 0.0, 1.0);
+  let uV = clamp(dV / hw, 0.0, 1.0);
+  let profH = sqrt(max(1.0 - uH * uH, 0.0));
+  let profV = sqrt(max(1.0 - uV * uV, 0.0));
+  let maskH = 1.0 - smoothstep(hw - 0.045, hw + 0.025, dH);
+  let maskV = 1.0 - smoothstep(hw - 0.045, hw + 0.025, dV);
+  let archH = 0.40 + 0.60 * (0.5 + 0.5 * cos(6.2831853 * (f.x - 0.5))) * select(0.55, 1.0, parity);
+  let archV = 0.40 + 0.60 * (0.5 + 0.5 * cos(6.2831853 * (f.y - 0.5))) * select(1.0, 0.55, parity);
+  let hH = profH * archH * maskH;
+  let hV = profV * archV * maskV;
+  let rawH = clamp(max(hH, hV), 0.0, 1.0);
+  let rawMask = clamp(max(maskH, maskV), 0.0, 1.0);
+  let bf = band(1.0, fp);
+  return vec2f(mix(0.42, rawH, bf), mix(0.62, rawMask, bf));
+}
+/** Seamless triplanar woven metallic wire mesh (zero UV seams, zero pole NaNs). */
+fn triplanarWireMesh(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
+  let q = p / s;
+  let w = triplanarWeights(nl);
+  var acc = vec2f(0.0);
+  var ws = 0.0;
+  if (w.x > 1e-3) { acc += wireMeshPlane(q.yz, fp) * w.x; ws += w.x; }
+  if (w.y > 1e-3) { acc += wireMeshPlane(q.xz, fp) * w.y; ws += w.y; }
+  if (w.z > 1e-3) { acc += wireMeshPlane(q.xy, fp) * w.z; ws += w.z; }
+  return acc / max(ws, 1e-6);
+}
 /** The finish's relief at a point of the mesh's frame (nl its normal there), in units of its scale (0–1 about); fp the
  *  pixel's footprint in the same units. */
 fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -> f32 {
@@ -205,6 +239,7 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     case 11u: { return triplanarLeather(p, nl, s, fp).x; }
     case 12u: { return triplanarBeadBlasted(p, s, fp); }
     case 13u: { return straightKnurlEval(nl, a, s).x; }
+    case 14u: { return triplanarWireMesh(p, nl, s, fp).x; }
     default: { return 0.0; }
   }
 }
@@ -224,6 +259,7 @@ fn finishLook(kind: u32) -> vec3f {
     case 11u: { return vec3f(0.46, 0.10, 0.0); }
     case 12u: { return vec3f(0.09, 0.08, 0.0); }
     case 13u: { return vec3f(0.92, 0.06, 0.45); }
+    case 14u: { return vec3f(1.25, 0.08, 0.0); }
     default: { return vec3f(0.0); }
   }
 }
@@ -298,6 +334,14 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   } else if (kind == 12u) {
     layer.albedoScale = mix(1.0, mix(0.985, 1.015, h0), fade * k);
     layer.rough = clamp(rough0 + (0.04 + (0.5 - h0) * 0.05) * k + (1.0 - fade) * 0.04 * k, 0.04, 1.0);
+  } else if (kind == 14u) {
+    let wm = triplanarWireMesh(local, nl, s, fp);
+    let wireAlbedo = mix(0.82, 1.18, wm.x);
+    let cavityAlbedo = 0.12;
+    layer.albedoScale = mix(1.0, mix(cavityAlbedo, wireAlbedo, wm.y), fade * k);
+    let wireRough = mix(0.08, -0.06, wm.x);
+    let cavityRough = 0.55;
+    layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.12 * k, 0.04, 1.0);
   } else if (kind == 6u) {
     layer.albedoScale = mix(1.0, mix(0.78, 1.10, h0), fade * k);
     layer.rough = clamp(rough0 + (0.04 + (1.0 - h0) * 0.14) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
