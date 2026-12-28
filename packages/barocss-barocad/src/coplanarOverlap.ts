@@ -1,0 +1,353 @@
+/**
+ * Pure, framework-free detector for same-facing coplanar face overlaps (z-fighting)
+ * across distinct assembly bodies.
+ *
+ * Opposing flush-contact faces (`dot(nA, nB) <= -1 + 1e-4`, e.g. stacked boxes sharing `z=20`)
+ * are intentionally ignored so normal mates never trigger z-fighting warnings.
+ */
+import { aabbGapMm, type Aabb3 } from './clearanceMeshBvh.js';
+
+export type CoplanarPlaneAxis = 'x' | 'y' | 'z' | 'custom';
+
+export interface CoplanarOverlapPlane {
+  readonly axis: CoplanarPlaneAxis;
+  readonly normal: readonly [number, number, number];
+  readonly offset: number;
+}
+
+export interface CoplanarOverlapEntry {
+  readonly bodyA: string;
+  readonly bodyB: string;
+  readonly bodies: readonly [string, string];
+  readonly plane: CoplanarOverlapPlane;
+  readonly areaMm2: number;
+}
+
+export interface CoplanarBodyInput {
+  readonly id: string;
+  readonly aabb: Aabb3;
+  readonly mesh?: {
+    readonly positions: ArrayLike<number>;
+    readonly indices: ArrayLike<number>;
+    readonly normals?: ArrayLike<number>;
+  };
+}
+
+const SAME_NORMAL_DOT_MIN = 1 - 1e-4;
+const PLANE_CLUSTER_OFFSET_TOL_MM = 1e-3;
+const COPLANAR_OFFSET_TOL_MM = 0.05;
+const MIN_COPLANAR_AREA_MM2 = 1.0;
+const MIN_TRI_AREA2 = 1e-10;
+const AXIS_ALIGN_DOT_MIN = 1 - 1e-4;
+
+interface Tri2D {
+  readonly ax: number;
+  readonly ay: number;
+  readonly bx: number;
+  readonly by: number;
+  readonly cx: number;
+  readonly cy: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+interface PlaneCluster {
+  readonly normal: [number, number, number];
+  readonly axis: CoplanarPlaneAxis;
+  offsetSum: number;
+  offsetWeight: number;
+  offset: number;
+  aabb: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number };
+  readonly tris3D: [number, number, number, number, number, number, number, number, number][];
+}
+
+function cleanZero(v: number): number {
+  return Math.abs(v) < 1e-12 ? 0 : v;
+}
+
+function classifyPlaneAxis(nx: number, ny: number, nz: number): CoplanarPlaneAxis {
+  if (Math.abs(nx) >= AXIS_ALIGN_DOT_MIN) return 'x';
+  if (Math.abs(ny) >= AXIS_ALIGN_DOT_MIN) return 'y';
+  if (Math.abs(nz) >= AXIS_ALIGN_DOT_MIN) return 'z';
+  return 'custom';
+}
+
+function planeOffsetCoord(axis: CoplanarPlaneAxis, nx: number, ny: number, nz: number, px: number, py: number, pz: number): number {
+  if (axis === 'x') return cleanZero(px);
+  if (axis === 'y') return cleanZero(py);
+  if (axis === 'z') return cleanZero(pz);
+  return cleanZero(nx * px + ny * py + nz * pz);
+}
+
+function buildPlaneBasis(nx: number, ny: number, nz: number): {
+  readonly ux: number;
+  readonly uy: number;
+  readonly uz: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly vz: number;
+} {
+  const refX = Math.abs(nx) > 0.7 ? 0 : 1;
+  const refY = Math.abs(nx) > 0.7 ? 1 : 0;
+  let ux = ny * 0 - nz * refY;
+  let uy = nz * refX - nx * 0;
+  let uz = nx * refY - ny * refX;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen;
+  uy /= uLen;
+  uz /= uLen;
+  const vx = ny * uz - nz * uy;
+  const vy = nz * ux - nx * uz;
+  const vz = nx * uy - ny * ux;
+  return { ux, uy, uz, vx, vy, vz };
+}
+
+function projectTri2D(
+  t: readonly [number, number, number, number, number, number, number, number, number],
+  basis: { readonly ux: number; readonly uy: number; readonly uz: number; readonly vx: number; readonly vy: number; readonly vz: number },
+): Tri2D {
+  const ax = t[0] * basis.ux + t[1] * basis.uy + t[2] * basis.uz;
+  const ay = t[0] * basis.vx + t[1] * basis.vy + t[2] * basis.vz;
+  let bx = t[3] * basis.ux + t[4] * basis.uy + t[5] * basis.uz;
+  let by = t[3] * basis.vx + t[4] * basis.vy + t[5] * basis.vz;
+  let cx = t[6] * basis.ux + t[7] * basis.uy + t[8] * basis.uz;
+  let cy = t[6] * basis.vx + t[7] * basis.vy + t[8] * basis.vz;
+  // Ensure CCW winding for Sutherland-Hodgman half-plane clipping.
+  const area2 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  if (area2 < 0) {
+    const tx = bx;
+    const ty = by;
+    bx = cx;
+    by = cy;
+    cx = tx;
+    cy = ty;
+  }
+  return {
+    ax, ay, bx, by, cx, cy,
+    minX: Math.min(ax, bx, cx),
+    maxX: Math.max(ax, bx, cx),
+    minY: Math.min(ay, by, cy),
+    maxY: Math.max(ay, by, cy),
+  };
+}
+
+function clipPolyAgainstEdge(
+  poly: readonly [number, number][],
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): [number, number][] {
+  if (poly.length === 0) return [];
+  const ex = x2 - x1;
+  const ey = y2 - y1;
+  const out: [number, number][] = [];
+  let prev = poly[poly.length - 1];
+  let prevSide = ex * (prev[1] - y1) - ey * (prev[0] - x1);
+  for (let i = 0; i < poly.length; i++) {
+    const cur = poly[i];
+    const curSide = ex * (cur[1] - y1) - ey * (cur[0] - x1);
+    const prevIn = prevSide >= -1e-12;
+    const curIn = curSide >= -1e-12;
+    if (curIn) {
+      if (!prevIn) {
+        const denom = prevSide - curSide;
+        const t = Math.abs(denom) > 1e-15 ? prevSide / denom : 0;
+        out.push([prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])]);
+      }
+      out.push(cur);
+    } else if (prevIn) {
+      const denom = prevSide - curSide;
+      const t = Math.abs(denom) > 1e-15 ? prevSide / denom : 0;
+      out.push([prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])]);
+    }
+    prev = cur;
+    prevSide = curSide;
+  }
+  return out;
+}
+
+function intersectTri2DArea(a: Tri2D, b: Tri2D): number {
+  if (a.maxX <= b.minX + 1e-9 || b.maxX <= a.minX + 1e-9 || a.maxY <= b.minY + 1e-9 || b.maxY <= a.minY + 1e-9) {
+    return 0;
+  }
+  let poly: [number, number][] = [
+    [a.ax, a.ay],
+    [a.bx, a.by],
+    [a.cx, a.cy],
+  ];
+  poly = clipPolyAgainstEdge(poly, b.ax, b.ay, b.bx, b.by);
+  if (poly.length < 3) return 0;
+  poly = clipPolyAgainstEdge(poly, b.bx, b.by, b.cx, b.cy);
+  if (poly.length < 3) return 0;
+  poly = clipPolyAgainstEdge(poly, b.cx, b.cy, b.ax, b.ay);
+  if (poly.length < 3) return 0;
+  let area2 = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    const q = poly[(i + 1) % poly.length];
+    area2 += p[0] * q[1] - q[0] * p[1];
+  }
+  return area2 > 0 ? area2 * 0.5 : 0;
+}
+
+function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
+  const mesh = body.mesh;
+  if (!mesh || mesh.positions.length < 9 || mesh.indices.length < 3) return [];
+  const pos = mesh.positions;
+  const ind = mesh.indices;
+  const vNorms = mesh.normals;
+  const clusters: PlaneCluster[] = [];
+
+  for (let t = 0; t + 2 < ind.length; t += 3) {
+    const i0 = ind[t] * 3;
+    const i1 = ind[t + 1] * 3;
+    const i2 = ind[t + 2] * 3;
+    if (i0 + 2 >= pos.length || i1 + 2 >= pos.length || i2 + 2 >= pos.length) continue;
+    const p0x = pos[i0], p0y = pos[i0 + 1], p0z = pos[i0 + 2];
+    const p1x = pos[i1], p1y = pos[i1 + 1], p1z = pos[i1 + 2];
+    const p2x = pos[i2], p2y = pos[i2 + 1], p2z = pos[i2 + 2];
+    if (
+      !Number.isFinite(p0x) || !Number.isFinite(p0y) || !Number.isFinite(p0z) ||
+      !Number.isFinite(p1x) || !Number.isFinite(p1y) || !Number.isFinite(p1z) ||
+      !Number.isFinite(p2x) || !Number.isFinite(p2y) || !Number.isFinite(p2z)
+    ) {
+      continue;
+    }
+    const e1x = p1x - p0x, e1y = p1y - p0y, e1z = p1z - p0z;
+    const e2x = p2x - p0x, e2y = p2y - p0y, e2z = p2z - p0z;
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const area2 = nx * nx + ny * ny + nz * nz;
+    if (area2 < MIN_TRI_AREA2) continue;
+    const len = Math.sqrt(area2);
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    if (vNorms && i0 + 2 < vNorms.length && i1 + 2 < vNorms.length && i2 + 2 < vNorms.length) {
+      const anX = vNorms[i0] + vNorms[i1] + vNorms[i2];
+      const anY = vNorms[i0 + 1] + vNorms[i1 + 1] + vNorms[i2 + 1];
+      const anZ = vNorms[i0 + 2] + vNorms[i1 + 2] + vNorms[i2 + 2];
+      if (nx * anX + ny * anY + nz * anZ < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+    }
+    const axis = classifyPlaneAxis(nx, ny, nz);
+    const offset = planeOffsetCoord(axis, nx, ny, nz, (p0x + p1x + p2x) / 3, (p0y + p1y + p2y) / 3, (p0z + p1z + p2z) / 3);
+    const minX = Math.min(p0x, p1x, p2x), maxX = Math.max(p0x, p1x, p2x);
+    const minY = Math.min(p0y, p1y, p2y), maxY = Math.max(p0y, p1y, p2y);
+    const minZ = Math.min(p0z, p1z, p2z), maxZ = Math.max(p0z, p1z, p2z);
+
+    let target: PlaneCluster | undefined;
+    for (let c = 0; c < clusters.length; c++) {
+      const cl = clusters[c];
+      if (
+        cl.axis === axis &&
+        cl.normal[0] * nx + cl.normal[1] * ny + cl.normal[2] * nz >= SAME_NORMAL_DOT_MIN &&
+        Math.abs(cl.offset - offset) <= PLANE_CLUSTER_OFFSET_TOL_MM
+      ) {
+        target = cl;
+        break;
+      }
+    }
+    const tri: [number, number, number, number, number, number, number, number, number] = [
+      p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z,
+    ];
+    if (target) {
+      target.offsetSum += offset * len;
+      target.offsetWeight += len;
+      target.offset = cleanZero(target.offsetSum / target.offsetWeight);
+      if (minX < target.aabb.minX) target.aabb.minX = minX;
+      if (maxX > target.aabb.maxX) target.aabb.maxX = maxX;
+      if (minY < target.aabb.minY) target.aabb.minY = minY;
+      if (maxY > target.aabb.maxY) target.aabb.maxY = maxY;
+      if (minZ < target.aabb.minZ) target.aabb.minZ = minZ;
+      if (maxZ > target.aabb.maxZ) target.aabb.maxZ = maxZ;
+      target.tris3D.push(tri);
+    } else {
+      clusters.push({
+        normal: [cleanZero(nx), cleanZero(ny), cleanZero(nz)],
+        axis,
+        offsetSum: offset * len,
+        offsetWeight: len,
+        offset,
+        aabb: { minX, minY, minZ, maxX, maxY, maxZ },
+        tris3D: [tri],
+      });
+    }
+  }
+  return clusters;
+}
+
+/**
+ * Detects same-facing coplanar face overlaps (`dot(nA, nB) >= 1 - 1e-4`, offset diff `<= 0.05 mm`,
+ * overlap area `>= 1.0 mm^2`) across candidate body pairs whose AABBs overlap or touch within `0.05 mm`.
+ */
+export function detectCoplanarOverlaps(
+  bodies: readonly CoplanarBodyInput[],
+  candidatePairs: readonly (readonly [number, number])[],
+): CoplanarOverlapEntry[] {
+  if (bodies.length < 2 || candidatePairs.length === 0) return [];
+  const clusterCache = new Map<number, PlaneCluster[]>();
+  const getClusters = (idx: number): PlaneCluster[] => {
+    let cl = clusterCache.get(idx);
+    if (!cl) {
+      cl = extractBodyPlaneClusters(bodies[idx]);
+      clusterCache.set(idx, cl);
+    }
+    return cl;
+  };
+
+  const results: CoplanarOverlapEntry[] = [];
+  for (let k = 0; k < candidatePairs.length; k++) {
+    const [i, j] = candidatePairs[k];
+    const bodyA = bodies[i];
+    const bodyB = bodies[j];
+    if (aabbGapMm(bodyA.aabb, bodyB.aabb) > COPLANAR_OFFSET_TOL_MM) continue;
+    const planesA = getClusters(i);
+    const planesB = getClusters(j);
+    if (planesA.length === 0 || planesB.length === 0) continue;
+
+    for (let a = 0; a < planesA.length; a++) {
+      const pA = planesA[a];
+      for (let b = 0; b < planesB.length; b++) {
+        const pB = planesB[b];
+        const dot = pA.normal[0] * pB.normal[0] + pA.normal[1] * pB.normal[1] + pA.normal[2] * pB.normal[2];
+        if (dot < SAME_NORMAL_DOT_MIN) continue;
+        if (Math.abs(pA.offset - pB.offset) > COPLANAR_OFFSET_TOL_MM) continue;
+        if (aabbGapMm(pA.aabb, pB.aabb) > COPLANAR_OFFSET_TOL_MM) continue;
+
+        const basis = buildPlaneBasis(pA.normal[0], pA.normal[1], pA.normal[2]);
+        const trisA = pA.tris3D.map((t) => projectTri2D(t, basis));
+        const trisB = pB.tris3D.map((t) => projectTri2D(t, basis));
+        let area = 0;
+        for (let ta = 0; ta < trisA.length; ta++) {
+          for (let tb = 0; tb < trisB.length; tb++) {
+            area += intersectTri2DArea(trisA[ta], trisB[tb]);
+          }
+        }
+        if (area >= MIN_COPLANAR_AREA_MM2) {
+          const offset = cleanZero(Number(((pA.offset + pB.offset) * 0.5).toFixed(6)));
+          results.push({
+            bodyA: bodyA.id,
+            bodyB: bodyB.id,
+            bodies: [bodyA.id, bodyB.id],
+            plane: {
+              axis: pA.axis,
+              normal: [cleanZero(pA.normal[0]), cleanZero(pA.normal[1]), cleanZero(pA.normal[2])],
+              offset,
+            },
+            areaMm2: Number(area.toFixed(4)),
+          });
+        }
+      }
+    }
+  }
+  results.sort((x, y) => y.areaMm2 - x.areaMm2 || (x.bodyA < y.bodyA ? -1 : x.bodyA > y.bodyA ? 1 : 0));
+  return results;
+}
