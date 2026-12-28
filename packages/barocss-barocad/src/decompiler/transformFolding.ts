@@ -49,6 +49,16 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'offset-face',
   'delete-face',
   'split-face',
+  'extend-surface',
+  'replace-face',
+  'untrim-surface',
+  'unstitch-surface',
+  'reverse-surface',
+  'face-dome',
+  'face-fillet',
+  'full-round',
+  'transform-face',
+  'cylindrical-wrap',
 ]);
 
 export function fmtNum(n: number): string {
@@ -250,6 +260,24 @@ export function parentIndicesOf(node: ModelNode): number[] {
   if ('targets' in node && Array.isArray(node.targets)) {
     for (const t of node.targets) {
       if (t && typeof t === 'object' && 'node' in t && typeof t.node === 'number') out.push(t.node);
+    }
+  }
+  for (const refKey of ['sheet', 'target'] as const) {
+    if (refKey in node) {
+      const refVal = (node as Record<string, unknown>)[refKey];
+      if (refVal && typeof refVal === 'object' && 'node' in refVal && typeof (refVal as { node: unknown }).node === 'number') {
+        out.push((refVal as { node: number }).node);
+      }
+    }
+  }
+  if ('tools' in node && Array.isArray(node.tools)) {
+    for (const item of node.tools) {
+      if (item && typeof item === 'object' && (item as { kind?: unknown }).kind === 'body') {
+        const tgt = (item as { target?: unknown }).target;
+        if (tgt && typeof tgt === 'object' && 'node' in tgt && typeof (tgt as { node: unknown }).node === 'number') {
+          out.push((tgt as { node: number }).node);
+        }
+      }
     }
   }
   for (const sideKey of ['a', 'b'] as const) {

@@ -20,6 +20,7 @@ import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
 import { tryDecompileSheetMetalNode } from './decompiler/sheetMetalEmitter.js';
 import { createFrameDecompileState, flushDeferredFrameTransforms, tryDecompileFrameNode } from './decompiler/frameEmitter.js';
 import { tryDecompileClassASurfacingNode } from './decompiler/classASurfacingEmitter.js';
+import { tryDecompileWave7ANode } from './decompiler/wave7aSurfacingEmitter.js';
 import { tryDecompileSurfaceOrSubdNode } from './decompiler/surfaceAndSubdEmitter.js';
 import {
   emitDecompiledChecks,
@@ -193,6 +194,9 @@ export function decompileStudioDocToBarocad(
       continue;
     }
     if (tryDecompileClassASurfacingNode(node, i, { params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
+      continue;
+    }
+    if (tryDecompileWave7ANode(node, i, { nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
     if (tryDecompileSurfaceOrSubdNode(node, i, { nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {

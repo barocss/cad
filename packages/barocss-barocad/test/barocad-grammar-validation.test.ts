@@ -2138,3 +2138,50 @@ test('Wave 6E Class-A curve-network, split_face, and paint_face validation refus
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('paint_face <targetId>'), true);
   assert.ok(BAROCAD_SYSTEM_PROMPT.split('\n').length <= 145, `prompt.ts exceeded 145 lines`);
 });
+
+test('Wave 7A Class-A surfacing and direct-shaping validation refusals', () => {
+  const refusals: readonly (readonly [string, RegExp])[] = [
+    ['ruled_surface rs length=10', /either from <bodyId> edges=\[\.\.\.\] or curves=\[\.\.\.\]/],
+    ['box b size=[20,20,10]\nruled_surface rs from b edges=[top] curves=[[[0,0,0],[10,0,0]]] length=10', /not both/],
+    ['ruled_surface rs curves=[[[0,0,0],[10,0,0]]] length=0', /finite and > 0/],
+    ['ruled_surface rs curves=[[[0,0,0],[10,0,0]]] length=10 mode=direction', /mode=direction requires dir=/],
+    ['ruled_surface rs curves=[[[0,0,0],[10,0,0]]] length=10 draft=90', /in \(-89\.\.89\)/],
+    ['ruled_surface rs curves=[[[0,0,0],[10,0,0]]] length=10 mode=direction dir=[0,0,0]', /non-zero vector/],
+    ['sketch s on xy:\n  rect w=20 h=20\nsurface_patch p from s\nextend_surface p d=0', /finite and > 0/],
+    ['sketch s on xy:\n  rect w=20 h=20\nsurface_patch p from s\nextend_surface p d=5 edges=[top] side=u-max', /not both/],
+    ['sketch s on xy:\n  rect w=20 h=20\nsurface_patch p from s\nextend_surface p d=5 side=bad', /expected u-min \| u-max \| v-min \| v-max/],
+    ['box b size=[20,20,10]\nreplace_face b face=top sheet=b', /cannot be the same body/],
+    ['box b size=[20,20,10]\nreplace_face b face=top', /requires sheet=/],
+    ['sketch s on xy:\n  rect w=20 h=20\nsurface_patch p from s\nuntrim_surface p keep_parent=true', /requires an alias "as <id>"/],
+    ['sketch s on xy:\n  rect w=20 h=20\nsurface_patch p from s\nuntrim_surface p mode=bad', /expected internal \| all/],
+    ['reverse_surface ghost', /Unknown body "ghost"/],
+    ['box b size=[20,20,10]\nboundary_fill cell tools=[b]', /at least 2 tools/],
+    ['box b size=[20,20,10]\nboundary_fill cell tools=[b, plane(normal=[0,0,0])]', /non-zero vector/],
+    ['box b size=[20,20,10]\nboundary_fill cell tools=[b, plane(normal=[0,0,1])] select=all indices=[0]', /at most one of select=/],
+    ['box b size=[20,20,10]\nboundary_fill cell tools=[b, plane(normal=[0,0,1])] indices=[]', /must not be empty/],
+    ['box b size=[20,20,10]\nface_dome b face=top h=0', /finite and > 0/],
+    ['box b size=[20,20,10]\nface_dome b face=top h=5 shape=conical', /expected elliptical \| spherical/],
+    ['box b size=[20,20,10]\nface_dome b face=top h=5 inset=-1', /finite and >= 0/],
+    ['box b size=[20,20,10]\nface_fillet b faces=[top] r=2', /exactly 2 faces/],
+    ['box b size=[20,20,10]\nface_fillet b faces=[top, top] r=2', /2 distinct faces/],
+    ['box b size=[20,20,10]\nface_fillet b faces=[top, front] r=0', /finite and > 0/],
+    ['box b size=[20,20,10]\nfull_round b', /exactly one of face=/],
+    ['box b size=[20,20,10]\nfull_round b face=top along=z', /expected x \| y/],
+    ['box b size=[20,20,10]\ntransform_face b face=top mode=normal-offset d=0', /finite and non-zero/],
+    ['box b size=[20,20,10]\ntransform_face b face=top mode=translate offset=[0,0,0]', /must be non-zero/],
+    ['box b size=[20,20,10]\ntransform_face b face=top mode=rotate angle=0', /finite and non-zero/],
+    ['box b size=[20,20,10]\ntransform_face b face=top mode=resize-cylinder r=-2', /finite and > 0/],
+    ['sketch p on xy:\n  path [[0,0],[20,0]]\nthin_extrude w from p t=0 depth=10', /t must be finite and > 0/],
+    ['sketch p on xy:\n  path [[0,0],[20,0]]\nthin_extrude w from p t=2 depth=10 extent=two-sided', /requires depth2 > 0/],
+    ['sketch p on xz:\n  rect w=4 h=8 cx=15 cy=0\nrail_revolve v profile=p', /both profile=/],
+    ['sketch p on xz:\n  rect w=4 h=8 cx=15 cy=0\nsketch r on xy:\n  circle r=15\nrail_revolve v profile=p rail=r ref_r=0', /finite and > 0/],
+    ['cylinder c r=20 h=50\ncylindrical_wrap c face=side0 u=[0.4, 0.1] v=[0.2, 0.7] h=20', /u1 > u0/],
+    ['cylinder c r=20 h=50\ncylindrical_wrap c face=side0 u=[0.1, 0.4] v=[0.7, 0.2] h=20', /v1 > v0/],
+    ['cylinder c r=20 h=50\ncylindrical_wrap c face=side0 u=[0.1, 0.4] v=[0.2, 0.7] h=0', /finite and non-zero/],
+  ];
+  for (const [src, re] of refusals) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) assert.match(res.errors.join('\n'), re, src);
+  }
+});

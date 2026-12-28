@@ -153,6 +153,36 @@ export function renameNodePersistentRefs(
       ...(node.vSides ? { vSides: node.vSides.map((s) => ({ ...s, edges: s.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) })) } : {}),
     } as ModelNode;
   }
+  if (node.kind === 'ruled-surface') {
+    return {
+      ...node,
+      ...(node.edges ? { edges: node.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) } : {}),
+      ...(node.referenceFace ? { referenceFace: renamePersistentName(node.referenceFace, idMap, knownSourceFaces) } : {}),
+    } as ModelNode;
+  }
+  if (node.kind === 'extend-surface' && node.edges) {
+    return { ...node, edges: node.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) };
+  }
+  if ((node.kind === 'untrim-surface' || node.kind === 'unstitch-surface') && node.faces) {
+    return { ...node, faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
+  }
+  if (node.kind === 'face-dome') {
+    return { ...node, face: renamePersistentName(node.face, idMap, knownSourceFaces) };
+  }
+  if (
+    node.kind === 'replace-face' ||
+    node.kind === 'cylindrical-wrap' ||
+    node.kind === 'face-fillet' ||
+    node.kind === 'full-round' ||
+    node.kind === 'transform-face'
+  ) {
+    const sigs = renameSigsMap((node as { sigs?: Record<string, unknown> }).sigs, idMap, knownSourceFaces);
+    return {
+      ...node,
+      faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)),
+      ...(sigs ? { sigs } : {}),
+    } as ModelNode;
+  }
   return node;
 }
 
@@ -173,6 +203,22 @@ export function collectSurfaceNodeRefs(obj: Record<string, unknown>, out: number
   }
   if (Array.isArray(obj.targets)) {
     for (const tgt of obj.targets) {
+      if (tgt && typeof tgt === 'object' && typeof (tgt as { node?: unknown }).node === 'number') {
+        out.push((tgt as { node: number }).node);
+      }
+    }
+  }
+  for (const refField of ['sheet', 'target'] as const) {
+    const val = obj[refField];
+    if (val && typeof val === 'object' && typeof (val as { node?: unknown }).node === 'number') {
+      out.push((val as { node: number }).node);
+    }
+  }
+  if (Array.isArray(obj.tools)) {
+    for (const item of obj.tools) {
+      const tgt = item && typeof item === 'object' && (item as { kind?: unknown }).kind === 'body'
+        ? (item as { target?: unknown }).target
+        : undefined;
       if (tgt && typeof tgt === 'object' && typeof (tgt as { node?: unknown }).node === 'number') {
         out.push((tgt as { node: number }).node);
       }
@@ -218,6 +264,26 @@ export function remapSurfaceNodeRefs(clone: Record<string, unknown>, mapIdx: (id
         ? { ...(tgt as Record<string, unknown>), node: mapIdx((tgt as { node: number }).node) }
         : tgt,
     );
+  }
+  for (const refField of ['sheet', 'target'] as const) {
+    const val = clone[refField];
+    if (val && typeof val === 'object' && typeof (val as { node?: unknown }).node === 'number') {
+      clone[refField] = { ...(val as Record<string, unknown>), node: mapIdx((val as { node: number }).node) };
+    }
+  }
+  if (Array.isArray(clone.tools)) {
+    clone.tools = clone.tools.map((item) => {
+      if (item && typeof item === 'object' && (item as { kind?: unknown }).kind === 'body') {
+        const tgt = (item as { target?: unknown }).target;
+        if (tgt && typeof tgt === 'object' && typeof (tgt as { node?: unknown }).node === 'number') {
+          return {
+            ...(item as Record<string, unknown>),
+            target: { ...(tgt as Record<string, unknown>), node: mapIdx((tgt as { node: number }).node) },
+          };
+        }
+      }
+      return item;
+    });
   }
   for (const listField of ['uSides', 'vSides', 'sides'] as const) {
     const list = clone[listField];
