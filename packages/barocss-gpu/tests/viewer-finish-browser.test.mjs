@@ -111,10 +111,11 @@ test('surface finishes, a clear coat and an oil film (G15a)', { timeout: 120000 
     });
     t.diagnostic(JSON.stringify(r, (k, v) => typeof v === 'number' ? Math.round(v * 10) / 10 : v));
     // Every finish draws, and draws differently from a plain surface: marks give the middle a spread of luminance.
-    for (const kind of ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted', 'leather_grain', 'bead_blasted']) {
+    for (const kind of ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted', 'leather_grain', 'bead_blasted', 'wire_mesh']) {
       assert.ok(r[kind].peak > 20, `${kind}: lit`);
       assert.ok(r[kind].spread > r.plain.spread + (kind === 'bead_blasted' ? 0.25 : 1.0), `${kind}: its marks (spread ${r[kind].spread.toFixed(1)} against ${r.plain.spread.toFixed(1)})`);
     }
+    assert.ok(r.wire_mesh.spread > r.plain.spread + 3.0, `wire_mesh grill weave contrast (spread ${r.wire_mesh.spread.toFixed(1)} vs ${r.plain.spread.toFixed(1)})`);
     assert.ok(r.bead_blasted.spread < r.cast_grain.spread, `bead_blasted softer than cast_grain (${r.bead_blasted.spread.toFixed(2)} vs ${r.cast_grain.spread.toFixed(2)})`);
     assert.ok(Math.abs(r.bead_blasted.wx - r.bead_blasted.wy) <= Math.max(10, 0.15 * Math.max(r.bead_blasted.wx, r.bead_blasted.wy)), `bead_blasted isotropic highlight (${r.bead_blasted.wx} × ${r.bead_blasted.wy})`);
     assert.ok(r.cylStraightKnurl.peak > 20, 'straight_knurl cylinder lit');

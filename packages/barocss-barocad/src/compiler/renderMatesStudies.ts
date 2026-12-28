@@ -74,6 +74,7 @@ const FINISH_PRESET_DEFAULTS: Readonly<Record<string, { scale: number; strength:
   leather_grain: { scale: 0.54, strength: 0.52 },
   bead_blasted: { scale: 0.22, strength: 0.42 },
   straight_knurl: { scale: 0.95, strength: 0.78 },
+  wire_mesh: { scale: 1.0, strength: 0.78 },
   cast: { scale: 0.6, strength: 0.7 },
   'sand-cast': { scale: 1.2, strength: 0.8 },
   machined: { scale: 0.4, strength: 0.6 },

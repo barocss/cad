@@ -197,7 +197,7 @@ test('renderStyle packs bit 16 in shadowActive.z and contactK.z without perturbi
   assert.throws(() => productGroundShadow({ min: [0, 0, 0], max: [1, 1, 1] }, { opacity: NaN }), /opacity/);
 });
 
-test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, cast_grain, knurled, leather_grain, bead_blasted, straight_knurl and none cleanly', () => {
+test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, cast_grain, knurled, leather_grain, bead_blasted, straight_knurl, wire_mesh and none cleanly', () => {
   const tri = material => new Mesh(new Geometry(prepareGeometry({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] }), owner()), owner(), 3, { material });
   const f = new Float32Array(64);
   const cases = [
@@ -208,13 +208,16 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
     ['leather_grain', 11, 0.54, 0.52],
     ['bead_blasted', 12, 0.22, 0.42],
     ['straight_knurl', 13, 0.95, 0.78],
+    ['wire_mesh', 14, 1.0, 0.78],
   ];
   assert.equal(SURFACE_FINISHES.indexOf('leather_grain') + 1, 11);
   assert.equal(SURFACE_FINISHES.indexOf('bead_blasted') + 1, 12);
   assert.equal(SURFACE_FINISHES.indexOf('straight_knurl') + 1, 13);
+  assert.equal(SURFACE_FINISHES.indexOf('wire_mesh') + 1, 14);
   assert.ok(PROCEDURAL_SURFACE_FINISHES.includes('leather_grain'));
   assert.ok(PROCEDURAL_SURFACE_FINISHES.includes('bead_blasted'));
   assert.ok(PROCEDURAL_SURFACE_FINISHES.includes('straight_knurl'));
+  assert.ok(PROCEDURAL_SURFACE_FINISHES.includes('wire_mesh'));
   for (const [name, expectedKind, expectedScale, expectedStrength] of cases) {
     const m = tri({ surfaceFinish: name, clearcoat: 0.65 });
     m.pack(f, 0, 1);
@@ -253,7 +256,14 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
   assert.equal(f[56], 1);
   assert.equal(f[57], 0);
   assert.equal(f[58], 0);
+  m.material = { finish: { kind: 'wire_mesh', scale: 1.2, strength: 0.82 } };
+  m.pack(f, 0, 1);
+  assert.equal(f[52], 14, 'explicit wire_mesh finish object keeps shader id 14');
+  assert.equal(f[53], Math.fround(1.2));
+  assert.equal(f[54], Math.fround(0.82));
   assert.throws(() => tri({ surfaceFinish: 'invalid_weave' }), /Unsupported surfaceFinish/);
+  assert.match(materialLayerWGSL, /fn triplanarWireMesh/);
+  assert.match(materialLayerWGSL, /case 14u:/);
   assert.match(materialLayerWGSL, /fn triplanarLeather/);
   assert.match(materialLayerWGSL, /case 11u:/);
   assert.match(materialLayerWGSL, /mix\(0\.93, 1\.03,/);

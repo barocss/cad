@@ -8,6 +8,8 @@ import { buildHangulGlyphDef, type WeightedGlyphSeg } from './glyphsHangul.js';
  *   - ASCII `A-Z` (case-insensitive) and `0-9`
  *   - Korean Hangul syllables (`가-힣`, U+AC00..U+D7A3) & Compatibility Jamo (`ㄱ-ㅣ`, U+3131..U+3163)
  *   - Engineering / CAD symbols: `°`, `Ø`/`ø`, `±`, `×`, `#`, `(`, `)`, `[`, `]`, `=`, `+`, `-`, `*`, `/`, `.`, `,`, `:`, `%`, `_`, `'`, `"`, space
+ *   - Control & punctuation symbols: `<`, `>`, `|`, `~`, `^`, `@`, `&`, `!`, `?`
+ *   - Hardware / media panel symbols: `▶`, `⏸`, `⏹`, `⏮`, `⏭`, `▲`, `▼`, `◀`, `●`, `⏻`
  *
  * Every stroke is emitted as either an axis-aligned rectangle (`kind: 'rect'`) or a clean CCW
  * 4-vertex oriented bar polygon (`kind: 'poly'`) so B-Rep extrusion + boolean union/difference
@@ -22,6 +24,31 @@ interface GlyphDef {
   readonly width: number;
   /** Segment list `[x0, y0, x1, y1, thicknessScale?]` in normalized glyph coordinates `[0..width] x [0..1]`. */
   readonly segs: readonly WeightedGlyphSeg[];
+  /** Optional solid CCW polygon contours (used for crisp filled hardware/media icons). */
+  readonly polys?: readonly (readonly (readonly [number, number])[])[];
+}
+
+function buildRegularDiscPoly(cx: number, cy: number, r: number, sides = 12): (readonly [number, number])[] {
+  const pts: [number, number][] = [];
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2;
+    pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+  }
+  return pts;
+}
+
+function buildPowerArcSegs(cx: number, cy: number, r: number): WeightedGlyphSeg[] {
+  const segs: WeightedGlyphSeg[] = [];
+  const startDeg = 128;
+  const endDeg = 412;
+  const steps = 8;
+  for (let i = 0; i < steps; i++) {
+    const a0 = ((startDeg + ((endDeg - startDeg) * i) / steps) * Math.PI) / 180;
+    const a1 = ((startDeg + ((endDeg - startDeg) * (i + 1)) / steps) * Math.PI) / 180;
+    segs.push([cx + Math.cos(a0) * r, cy + Math.sin(a0) * r, cx + Math.cos(a1) * r, cy + Math.sin(a1) * r, 0.78]);
+  }
+  segs.push([cx, cy + 0.02, cx, cy + r + 0.16, 0.85]);
+  return segs;
 }
 
 const W = 0.6;
@@ -506,6 +533,137 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
       [0.24, 0.7, 0.24, TOP, 0.75],
     ],
   },
+  '<': {
+    width: 0.52,
+    segs: [
+      [0.42, 0.8, 0.1, MID, 0.9],
+      [0.1, MID, 0.42, 0.2, 0.9],
+    ],
+  },
+  '>': {
+    width: 0.52,
+    segs: [
+      [0.1, 0.8, 0.42, MID, 0.9],
+      [0.42, MID, 0.1, 0.2, 0.9],
+    ],
+  },
+  '|': {
+    width: 0.26,
+    segs: [[0.13, B, 0.13, TOP, 0.95]],
+  },
+  '~': {
+    width: 0.58,
+    segs: [
+      [L, 0.48, 0.19, 0.6, 0.82],
+      [0.19, 0.6, 0.39, 0.4, 0.82],
+      [0.39, 0.4, 0.58 - HALF_T, 0.52, 0.82],
+    ],
+  },
+  '^': {
+    width: 0.52,
+    segs: [
+      [0.1, 0.62, 0.26, TOP, 0.88],
+      [0.26, TOP, 0.42, 0.62, 0.88],
+    ],
+  },
+  '!': {
+    width: 0.26,
+    segs: [
+      [0.13, 0.34, 0.13, TOP, 0.95],
+      [0.13, B, 0.13, B + 0.06, 0.95],
+    ],
+  },
+  '?': {
+    width: 0.54,
+    segs: [
+      [L, 0.78, 0.14, TOP, 0.85],
+      [0.14, TOP, 0.4, TOP, 0.85],
+      [0.4, TOP, 0.47, 0.74, 0.85],
+      [0.47, 0.74, 0.27, 0.52, 0.85],
+      [0.27, 0.52, 0.27, 0.34, 0.85],
+      [0.27, B, 0.27, B + 0.06, 0.9],
+    ],
+  },
+  '@': {
+    width: 0.64,
+    segs: [
+      [L, Q1, L, Q3, 0.7],
+      [L, Q3, 0.16, TOP, 0.7],
+      [0.16, TOP, 0.48, TOP, 0.7],
+      [0.48, TOP, 0.57, Q3, 0.7],
+      [0.57, Q3, 0.57, 0.36, 0.7],
+      [0.57, 0.36, 0.4, 0.36, 0.7],
+      [L, Q1, 0.16, B, 0.7],
+      [0.16, B, 0.48, B, 0.7],
+      [0.24, 0.36, 0.24, 0.64, 0.68],
+      [0.24, 0.64, 0.4, 0.64, 0.68],
+      [0.4, 0.64, 0.4, 0.36, 0.68],
+      [0.4, 0.36, 0.24, 0.36, 0.68],
+    ],
+  },
+  '&': {
+    width: 0.6,
+    segs: [
+      [0.14, TOP, 0.4, TOP, 0.78],
+      [0.14, TOP, 0.14, 0.58, 0.78],
+      [0.4, TOP, 0.4, 0.62, 0.78],
+      [0.14, 0.58, 0.52, B, 0.78],
+      [0.1, Q1, 0.4, 0.62, 0.78],
+      [0.1, Q1, 0.18, B, 0.78],
+      [0.18, B, 0.36, B, 0.78],
+      [0.36, B, 0.52, 0.36, 0.78],
+    ],
+  },
+  '▶': {
+    width: 0.56,
+    segs: [],
+    polys: [[[0.08, 0.16], [0.5, 0.5], [0.08, 0.84]]],
+  },
+  '◀': {
+    width: 0.56,
+    segs: [],
+    polys: [[[0.48, 0.16], [0.48, 0.84], [0.06, 0.5]]],
+  },
+  '▲': {
+    width: 0.56,
+    segs: [],
+    polys: [[[0.08, 0.22], [0.48, 0.22], [0.28, 0.78]]],
+  },
+  '▼': {
+    width: 0.56,
+    segs: [],
+    polys: [[[0.08, 0.78], [0.28, 0.22], [0.48, 0.78]]],
+  },
+  '⏸': {
+    width: 0.52,
+    segs: [
+      [0.15, 0.2, 0.15, 0.8, 1.3],
+      [0.37, 0.2, 0.37, 0.8, 1.3],
+    ],
+  },
+  '⏹': {
+    width: 0.56,
+    segs: [[0.28, 0.5, 0.28, 0.5, 3.6]],
+  },
+  '⏮': {
+    width: 0.62,
+    segs: [[0.12, 0.22, 0.12, 0.78, 1.05]],
+    polys: [[[0.55, 0.18], [0.55, 0.82], [0.19, 0.5]]],
+  },
+  '⏭': {
+    width: 0.62,
+    segs: [[0.5, 0.22, 0.5, 0.78, 1.05]],
+    polys: [[[0.07, 0.18], [0.43, 0.5], [0.07, 0.82]]],
+  },
+  '●': {
+    width: 0.56,
+    segs: [],
+    polys: [buildRegularDiscPoly(0.28, 0.5, 0.24, 12)],
+  },
+  '⏻': {
+    width: 0.58,
+    segs: buildPowerArcSegs(0.29, 0.44, 0.22),
+  },
 };
 
 export const MAX_VECTOR_TEXT_LENGTH = 64;
@@ -553,10 +711,10 @@ export function layoutVectorTextStrokes(
     const def = resolveGlyphDef(ch);
     if (!def) {
       throw new Error(
-        `Unsupported character "${ch}" in text "${text}" (supported: A-Z, 0-9, Korean Hangul 가-힣/ㄱ-ㅣ, and CAD symbols ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " space)`,
+        `Unsupported character "${ch}" in text "${text}" (supported: A-Z, 0-9, Korean Hangul 가-힣/ㄱ-ㅣ, CAD symbols ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " space, control < > | ~ ^ @ & ! ?, and panel symbols ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻)`,
       );
     }
-    totalStrokes += def.segs.length;
+    totalStrokes += def.segs.length + (def.polys?.length ?? 0);
     defs.push(def);
   }
   if (totalStrokes > MAX_VECTOR_TEXT_STROKES) {
@@ -631,6 +789,14 @@ export function layoutVectorTextStrokes(
             [sx1 + nx, sy1 + ny],
             [sx0 + nx, sy0 + ny],
           ],
+        });
+      }
+    }
+    if (def.polys) {
+      for (const poly of def.polys) {
+        strokes.push({
+          kind: 'poly',
+          points: poly.map(([px, py]) => [xOrigin + (cursor + px) * size, yOrigin + py * size] as const),
         });
       }
     }

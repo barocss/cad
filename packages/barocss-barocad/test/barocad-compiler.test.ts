@@ -11,6 +11,7 @@ import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/st
 import { runStrictKernelBrepCheck } from '../src/benchmark.ts';
 import { filterTargetEdges } from '../src/compiler/edgeFilterClassification.ts';
 import { tryComputeAnalyticTargetBounds } from '../src/compiler/threadAndTextModifiers.ts';
+import { layoutVectorTextStrokes } from '../src/glyphs.ts';
 import {
   BAROCAD_DESIGN_CRAFT_PROMPT,
   BAROCAD_SYSTEM_PROMPT,
@@ -10155,6 +10156,7 @@ material grip base="#2d333b" metalness=0.15 roughness=0.50 finish=knurled
 material leather base="#3a2a20" metalness=0.05 roughness=0.58 finish=leather_grain
 material satin base="#d4d8dd" metalness=0.84 roughness=0.30 finish=bead_blasted
 material fluted base="#cfd4d9" metalness=0.86 roughness=0.28 finish=straight_knurl finish_axis=x
+material grill base="#9aa2ab" metalness=0.92 roughness=0.25 finish=wire_mesh
 material plain base="#f2f4f8" metalness=0.05 roughness=0.24 clearcoat=0.75 finish=none
 
 box p_carbon size=[20, 20, 10] material=carbon
@@ -10164,19 +10166,21 @@ box p_grip size=[20, 20, 10] at=[75, 0, 0] material=grip
 box p_leather size=[20, 20, 10] at=[100, 0, 0] material=leather
 box p_satin size=[20, 20, 10] at=[125, 0, 0] material=satin
 box p_fluted size=[20, 20, 10] at=[150, 0, 0] material=fluted
-box p_plain size=[20, 20, 10] at=[175, 0, 0] material=plain
+box p_grill size=[20, 20, 10] at=[175, 0, 0] material=grill
+box p_plain size=[20, 20, 10] at=[200, 0, 0] material=plain
 `;
   const c1 = compileBarocad(src);
   assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
   if (!c1.ok) return;
   const bodyApps = Object.values(c1.render?.bodyAppearances ?? {});
-  assert.deepEqual(bodyApps.map((a) => a.finish ?? 'none').sort(), ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl']);
+  assert.deepEqual(bodyApps.map((a) => a.finish ?? 'none').sort(), ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh']);
   const docApps = Object.values(c1.doc.render?.appearances ?? {});
-  assert.deepEqual(docApps.map((a) => a.finish?.kind ?? 'none').sort(), ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl']);
+  assert.deepEqual(docApps.map((a) => a.finish?.kind ?? 'none').sort(), ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh']);
   assert.equal(docApps.find((a) => a.finish?.kind === 'carbon_weave')?.clearcoat, 0.65);
   assert.deepEqual(docApps.find((a) => a.finish?.kind === 'leather_grain')?.finish, { kind: 'leather_grain', scale: 0.54, strength: 0.52 });
   assert.deepEqual(docApps.find((a) => a.finish?.kind === 'bead_blasted')?.finish, { kind: 'bead_blasted', scale: 0.22, strength: 0.42 });
   assert.deepEqual(docApps.find((a) => a.finish?.kind === 'straight_knurl')?.finish, { kind: 'straight_knurl', scale: 0.95, strength: 0.78, axis: [1, 0, 0] });
+  assert.deepEqual(docApps.find((a) => a.finish?.kind === 'wire_mesh')?.finish, { kind: 'wire_mesh', scale: 1.0, strength: 0.78 });
 
   const dsl = decompileStudioDocToBarocad(c1.doc);
   assert.match(dsl, /\bfinish=carbon_weave\b/);
@@ -10186,12 +10190,13 @@ box p_plain size=[20, 20, 10] at=[175, 0, 0] material=plain
   assert.match(dsl, /\bfinish=leather_grain\b/);
   assert.match(dsl, /\bfinish=bead_blasted\b/);
   assert.match(dsl, /\bfinish=straight_knurl\b.*\bfinish_axis=x\b/);
+  assert.match(dsl, /\bfinish=wire_mesh\b/);
   const c2 = compileBarocad(dsl);
   assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
   if (!c2.ok) return;
   assert.deepEqual(
     Object.values(c2.doc.render?.appearances ?? {}).map((a) => a.finish?.kind ?? 'none').sort(),
-    ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl'],
+    ['bead_blasted', 'brushed_metal', 'carbon_weave', 'cast_grain', 'knurled', 'leather_grain', 'none', 'straight_knurl', 'wire_mesh'],
   );
   assert.deepEqual(
     Object.values(c2.doc.render?.appearances ?? {}).find((a) => a.finish?.kind === 'straight_knurl')?.finish?.axis,
@@ -12964,4 +12969,72 @@ part collar_x:
     Math.abs((pureVr.totalVolumeMm3 ?? 0) - expectedVol) / expectedVol <= 1e-10,
     `expected volume ${expectedVol}, got ${pureVr.totalVolumeMm3}`,
   );
+});
+
+test('control/punctuation and hardware panel glyphs layout cleanly and engrave/emboss as strict manifold B-Rep solids', () => {
+  const newChars = ['<', '>', '|', '~', '^', '@', '&', '!', '?', '▶', '⏸', '⏹', '⏮', '⏭', '▲', '▼', '◀', '●', '⏻'];
+  for (const ch of newChars) {
+    const strokes = layoutVectorTextStrokes(ch, 4.0);
+    assert.ok(strokes.length >= 1, `glyph "${ch}" must produce >= 1 stroke`);
+    for (const s of strokes) {
+      if (s.kind === 'rect') {
+        assert.ok(s.max[0] > s.min[0] && s.max[1] > s.min[1], `glyph "${ch}" rect must have positive area`);
+      } else {
+        assert.ok(s.points.length >= 3, `glyph "${ch}" poly must have >= 3 vertices`);
+        let area2 = 0;
+        for (let i = 0; i < s.points.length; i++) {
+          const [x0, y0] = s.points[i];
+          const [x1, y1] = s.points[(i + 1) % s.points.length];
+          assert.ok(Number.isFinite(x0) && Number.isFinite(y0), `glyph "${ch}" finite coords`);
+          area2 += x0 * y1 - x1 * y0;
+        }
+        assert.ok(area2 > 1e-6, `glyph "${ch}" poly must be strictly CCW positive area (got ${area2})`);
+      }
+    }
+  }
+
+  // Repro from #5770: cylinder transport button with "|<<" engraved on front face + "▶" button + embossed "⏻".
+  const panelSrc = `
+material btn_mat base="#2b3038" metalness=0.35 roughness=0.45 finish=bead_blasted
+part btn_prev:
+  cylinder b r=6.0 h=3.2 axis=x at=[0, 0, 0] material=btn_mat
+  engrave b text="|<<" depth=0.4 size=3.5 face=front
+part btn_play:
+  cylinder p r=6.0 h=3.2 axis=x at=[0, 16, 0] material=btn_mat
+  engrave p text="▶" depth=0.4 size=4.0 face=front
+part btn_pwr:
+  box k size=[14, 14, 3.2] at=[0, 32, 0] material=btn_mat
+  emboss k text="⏻" depth=0.4 size=5.0 face=top
+place btn_prev as prev_1 at=[0, 0, 0]
+place btn_play as play_1 at=[0, 0, 0]
+place btn_pwr as pwr_1 at=[0, 0, 0]
+`;
+  const c = compileBarocad(panelSrc);
+  assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+  if (!c.ok) return;
+  const errs: string[] = [];
+  runStrictKernelBrepCheck('panel-glyphs', c.doc, c.evalResult!.bodies, errs);
+  assert.deepEqual(errs, [], errs.join('\n'));
+  const byCenterY = (y: number) =>
+    c.evalResult!.bodies.find((b) => Math.abs((b.mesh.bounds.min[1] + b.mesh.bounds.max[1]) * 0.5 - y) < 1)?.volume ?? 0;
+  const prevVol = byCenterY(0);
+  const playVol = byCenterY(16);
+  const pwrVol = byCenterY(32);
+  const baseCylVol = Math.PI * 6 * 6 * 3.2;
+  assert.ok(prevVol > 0 && prevVol < baseCylVol - 0.2, `engrave "|<<" must remove material (${prevVol} vs ${baseCylVol})`);
+  assert.ok(playVol > 0 && playVol < baseCylVol - 0.2, `engrave "▶" must remove material (${playVol} vs ${baseCylVol})`);
+  assert.ok(pwrVol > 14 * 14 * 3.2 + 0.1, `emboss "⏻" must add material (${pwrVol})`);
+
+  // Also verify every single remaining new symbol compiles watertight on a clean box face.
+  const allRest = compileBarocad(`
+box plate_a size=[60, 14, 4]
+engrave plate_a text=">~^@&!?" depth=0.35 size=4.0 face=top
+box plate_b size=[60, 14, 4] at=[0, 20, 0]
+engrave plate_b text="⏸⏹⏮⏭▲▼◀●" depth=0.35 size=4.0 face=top
+`);
+  assert.equal(allRest.ok, true, allRest.ok ? '' : allRest.errors.join('; '));
+  if (!allRest.ok) return;
+  const restErrs: string[] = [];
+  runStrictKernelBrepCheck('all-new-glyphs', allRest.doc, allRest.evalResult!.bodies, restErrs);
+  assert.deepEqual(restErrs, [], restErrs.join('\n'));
 });

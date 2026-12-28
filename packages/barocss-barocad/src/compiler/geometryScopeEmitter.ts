@@ -88,7 +88,7 @@ const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
 ]);
 const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
   'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain',
-  'bead_blasted', 'straight_knurl',
+  'bead_blasted', 'straight_knurl', 'wire_mesh',
   'cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted',
 ]);
 const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
