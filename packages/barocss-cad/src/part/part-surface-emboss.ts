@@ -285,12 +285,7 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
   if (typeof f.target !== 'string' || !f.target) {
     fail('INPUT', '[SURFACE_EMBOSS_FACES] target must name a body');
   }
-  const targetRef = ref(f.target, 'target');
-  if (targetRef.result.kind !== 'solid') {
-    return fail('REFERENCE', `[SURFACE_EMBOSS_FACES] target ${targetRef.id} is not a body`);
-  }
-  const targetSolid = targetRef.result as Extract<Result, { kind: 'solid' }>;
-  const targetParts = targetRef.part === null ? targetSolid.parts : [targetSolid.parts[targetRef.part]];
+  const targetParts = t.solids(f.target, 'target');
   if (targetParts.length !== 1) {
     return fail('REFERENCE', '[SURFACE_EMBOSS_FACES] target must resolve to one body (name as id/k)');
   }

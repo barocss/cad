@@ -12207,3 +12207,58 @@ test('Engine Deepening Track C (C1-C5): cable_grommet centroid default, chamfere
   assert.equal(compileBarocad('gear bad teeth=12 module=2 h=10 axis=w').ok, false, 'C5 invalid gear axis must refuse');
   assert.equal(compileBarocad('rack bad teeth=10 module=2 h=10 axis=y').ok, false, 'C5 rack must reject unsupported axis');
 });
+
+test('Track A B-Rep hardening: off-origin frame_base_plate join, sphere multi-emboss, flipped blend refusal, and chamfered cable_grommet', () => {
+  // A1: frame_base_plate join=true at x=0, x=400, x=-1200
+  for (const x of [0, 400, -1200]) {
+    const src = [
+      `frame col path=[[${x},0,0],[${x},0,120]] profile=rect size=[40,40] wall=3 r=4`,
+      'frame_base_plate bp on col face=top w=90 len=90 t=8 r=6 bolts=4-bolt bolt_d=10 margin=14 join=true',
+    ].join('\n');
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `A1 x=${x}: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, 1);
+  }
+
+  // A2: simultaneous & sequential off-center sphere surface_emboss / deboss
+  for (const src of [
+    'sphere s r=25\nsketch sk1 on xy at=[-7,0,35]:\n  circle r=4\nsketch sk2 on xy at=[7,0,35]:\n  circle r=4\nsurface_emboss s face=all sketches=[sk1,sk2] mode=emboss depth=2',
+    'sphere s r=25\nsketch sk1 on xy at=[-7,0,35]:\n  circle r=4\nsketch sk2 on xy at=[7,0,35]:\n  circle r=4\nsurface_emboss s face=all sketch=sk1 mode=emboss depth=2\nsurface_emboss s face=all sketch=sk2 mode=emboss depth=2',
+    'sphere s r=25\nsketch sk1 on xy at=[-7,0,35]:\n  circle r=4\nsketch sk2 on xy at=[7,0,35]:\n  circle r=4\nsurface_emboss s face=all sketches=[sk1,sk2] mode=deboss depth=1.5',
+    'sphere s r=25\nsketch sk1 on xy at=[0,7,35]:\n  circle r=4\nsurface_emboss s face=all sketch=sk1 mode=emboss depth=2',
+  ]) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, true, `A2 failed: ${r.ok ? '' : r.errors.join('; ')}`);
+    if (r.ok) {
+      const bs = partBreps(r.doc);
+      assert.equal(bs.length, 1);
+      assert.equal(checkBrep(bs[0].brep, { strict: true }).valid, true);
+    }
+  }
+
+  // A3: coplanar flipped blend_surface refused cleanly instead of non-watertight folded mesh
+  for (const continuity of ['g1', 'g2']) {
+    const r = compileBarocad([
+      'box b1 size=[40,40,20] at=[-40,0,0]',
+      'box b2 size=[40,40,20] at=[40,0,0]',
+      'offset_surface b1 face=top d=0 as s_left',
+      'offset_surface b2 face=top d=0 as s_right',
+      `blend_surface bl a=s_left edges_a=[front] b=s_right edges_b=[back] continuity=${continuity} flip_a=true flip_b=true`,
+    ].join('\n'));
+    assert.equal(r.ok, false, `A3 ${continuity} should refuse folded blend`);
+    if (!r.ok) assert.match(r.errors.join('\n'), /folds back onto itself|reversed normal/);
+  }
+
+  // A4: chamfered solid box + cable_grommet depth=6 (centered, resting on z=0, and off-origin)
+  for (const src of [
+    'box b size=[60,40,30]\nchamfer b d=2 edges=top\ncable_grommet b face=front bore=10 depth=6',
+    'box b size=[60,40,30] at=[0,0,15]\nchamfer b d=2 edges=all\ncable_grommet b face=front bore=8 flange_d=16 flange_depth=2 collar_h=4 collar_wall=2 depth=6',
+    'box b size=[60,40,30] at=[100,0,15]\nchamfer b d=2\ncable_grommet b face=top bore=10 depth=6',
+    'box b size=[60,40,30] at=[0,100,0]\nchamfer b d=2\ncable_grommet b face=front bore=10 depth=6',
+    'box b size=[60,40,30] at=[0,0,100]\nchamfer b d=2\ncable_grommet b face=front bore=10 depth=6',
+  ]) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `A4 failed (${src}): ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, 1);
+  }
+});
