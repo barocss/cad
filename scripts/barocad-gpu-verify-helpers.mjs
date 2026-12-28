@@ -473,7 +473,14 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       ? docMatMeta[`barocad:emissive:${body.key}`]
       : app?.emissive;
     const emissiveColor = typeof rawEmissive === 'string' && rawEmissive.trim() !== '' ? rawEmissive.trim() : undefined;
-    const emissive = emissiveColor ? (renderStyle === 'studio-warm' ? 4.5 : 2.5) : undefined;
+    const rawEmStr = docMatMeta[`barocad:emissiveStrength:${body.key}`] !== undefined
+      ? Number(docMatMeta[`barocad:emissiveStrength:${body.key}`])
+      : app?.emissiveStrength;
+    const emissive = emissiveColor
+      ? (typeof rawEmStr === 'number' && Number.isFinite(rawEmStr) && rawEmStr >= 0 && rawEmStr <= 20
+          ? rawEmStr
+          : (renderStyle === 'studio-warm' ? 4.5 : 2.5))
+      : undefined;
     const finish = docApp?.finish ?? (
       app?.finish && app.finish !== 'none'
         ? (app.finishScale !== undefined || app.finishStrength !== undefined || app.finishAxis !== undefined

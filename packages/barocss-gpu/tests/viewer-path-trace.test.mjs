@@ -213,6 +213,10 @@ test('true HDR studioEnvironmentHdr, HDR CDF, rgba16float packing, and mm Beer-L
   const darkTrough = at(142, -5), bounceAccent = at(162, -36), barrelFill = at(112, -16);
   assert.ok(barrelFill[0] >= 1.9 && barrelFill[0] <= 2.3, `expected warm satin barrel fill near 2.05 (got ${barrelFill[0]})`);
   assert.ok(bounceAccent[0] >= 7.0 && darkTrough[0] <= 2.0 && bounceAccent[0] > darkTrough[0] * 4, `expected directional +Y bounce contrast for turned butterfly (trough=${darkTrough[0]}, accent=${bounceAccent[0]})`);
+  // Symmetric -Y directional bounce contrast for -Y diamond-turned knobs (mirror ray az~-54, el~-20).
+  const negFill = at(-20, -16), negTrough = at(-50, -12), negAccent = at(-74, -36);
+  assert.ok(negFill[0] >= 1.0 && negFill[0] <= 1.3, `expected -Y warm fill near 1.1 (got ${negFill[0]})`);
+  assert.ok(negAccent[0] >= 6.0 && negTrough[0] <= 1.5 && negAccent[0] > negTrough[0] * 4, `expected directional -Y bounce contrast for turned butterfly (trough=${negTrough[0]}, accent=${negAccent[0]})`);
 
   const half = encodeRgba16Float(new Float32Array([0, 0.02, 13.5, 1]));
   assert.equal(half.length, 4);
@@ -271,7 +275,7 @@ test('turned auto-centers omitted finish.origin to local bbox center across real
   const pos = [10, 30, -4, 20, 30, -4, 15, 50, 6];
   const offGeom = new Geometry(prepareGeometry({ positions: pos, uvs: [0, 0, 1, 0, 0.5, 1] }), owner);
   const autoTurned = new Mesh(offGeom, owner, 1, { material: { finish: { kind: 'turned', axis: [0, 1, 0], scale: 1 } } });
-  const packed = new Float32Array(68);
+  const packed = new Float32Array(72);
   autoTurned.pack(packed, 0, 1);
   assert.deepEqual([...packed.slice(60, 63)], [15, 40, 1], 'realtime Mesh.pack auto-centers turned finishOrigin');
   const ptAuto = traceScene([autoTurned]);
@@ -360,4 +364,16 @@ test('path trace packs physical HDR emissive vec4f, guards negative/NaN, and sup
   assert.ok(materialLayerWGSL.includes('mix(0.62, 1.15, wd.x)'));
   assert.ok(materialLayerWGSL.includes('mix(0.14, -0.05, wd.x)'));
   assert.ok((pathTraceWGSL.match(/var<storage,/g) ?? []).length <= 8);
+
+  // Realtime Mesh.pack writes linear HDR emissiveColor * emissive into slots 68..71 (OBJECT_BYTES = 288).
+  const rtPacked = new Float32Array(72);
+  filament.pack(rtPacked, 0, 1);
+  assert.ok(rtPacked[68] > 4.0 && rtPacked[69] > 0.8 && rtPacked[69] < rtPacked[68] && rtPacked[70] < rtPacked[69]);
+  assert.equal(rtPacked[71], 4.5);
+  fallbackBase.pack(rtPacked, 0, 1);
+  assert.deepEqual([...rtPacked.slice(68, 72)], [2, 0, 0, 2]);
+  badNeg.pack(rtPacked, 0, 1);
+  assert.deepEqual([...rtPacked.slice(68, 72)], [0, 0, 0, 0]);
+  badNaN.pack(rtPacked, 0, 1);
+  assert.deepEqual([...rtPacked.slice(68, 72)], [0, 0, 0, 0]);
 });

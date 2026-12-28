@@ -612,7 +612,9 @@ fn shadeLayered(world: vec3f, base: vec3f, metallicIn: f32, emissive: f32, recei
   }
   // Avoid double-stacking dielectric sky reflection underneath an active clear coat so dark clearcoated paints/glass keep deep richness.
   let baseReflectScale = 1.0 - layer.coat * (1.0 - metallic) * 0.75;
-  var c = ambient * base * (1.0 - metallic) + reflected * fresnel * baseReflectScale + emissive * base;
+  let emRgb = clamp(max(object.emissive.rgb, vec3f(0.0)), vec3f(0.0), vec3f(64.0));
+  let emContrib = select(emissive * base, emRgb, emissive > 0.0 && object.emissive.w > 0.0 && any(emRgb > vec3f(0.0)));
+  var c = ambient * base * (1.0 - metallic) + reflected * fresnel * baseReflectScale + emContrib;
   if (layer.coat > 0.0) {
     // (The coat's own reflection, sharp, on the surface's unfinished normal; it takes its share from what lies under it.)
     let cn = layer.coatN;

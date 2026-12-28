@@ -83,7 +83,7 @@ import type {
 export const MAX_TOTAL_DOC_NODES = 16384;
 
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
-  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive',
+  'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'emissive', 'emissive_strength',
   'finish', 'finish_scale', 'finish_strength', 'finish_axis',
   'transmission', 'ior', 'film',
 ]);
@@ -408,6 +408,10 @@ export function emitGeometryLines(
         const ior = readOptRange(kv.ior, 'ior', 1.0, 3.0);
         const film = readOptRange(kv.film, 'film', 0, 1);
         const emissive = kv.emissive !== undefined ? parseColor(kv.emissive) : undefined;
+        const emissiveStrength = readOptRange(kv.emissive_strength, 'emissive_strength', 0, 20);
+        if (emissiveStrength !== undefined && emissive === undefined) {
+          throw new Error(`material "${name}": emissive_strength requires emissive="#hex"`);
+        }
         let finish: BarocadMaterialDef['finish'];
         if (kv.finish !== undefined) {
           const cleanedFinish = kv.finish.replace(/^["']|["']$/g, '').trim().toLowerCase();
@@ -447,6 +451,7 @@ export function emitGeometryLines(
           ...(ior !== undefined ? { ior } : {}),
           ...(film !== undefined ? { film } : {}),
           ...(emissive !== undefined ? { emissive } : {}),
+          ...(emissiveStrength !== undefined ? { emissiveStrength } : {}),
           ...(finish !== undefined ? { finish } : {}),
           ...(finishScale !== undefined ? { finishScale } : {}),
           ...(finishStrength !== undefined ? { finishStrength } : {}),

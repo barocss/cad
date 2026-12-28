@@ -13743,3 +13743,44 @@ scale_ticks az face=conical count=120 major_every=10 h=5.2 width=0.17 depth=0.09
   assert.equal(cDense.ok, true);
   if (cDense.ok) assert.equal(analyzeBarocadAssemblyClearance(cDense).hasInterference, false);
 });
+
+test('material emissive_strength parses in [0..20], preserves face paint metadata, rejects invalid, and round-trips', () => {
+  const src = `
+material filament base="#ff8c28" metalness=0.0 roughness=0.2 emissive="#ff7818" emissive_strength=7.5
+material vu_face base="#dfd0a8" metalness=0.0 roughness=0.52 emissive="#ffe29a" emissive_strength=0.45
+material led_off base="#222428" metalness=0.1 roughness=0.4 emissive="#ff0000" emissive_strength=0
+box fil size=[10, 10, 10] material=filament
+box panel size=[20, 20, 4] at=[25, 0, 0] material=vu_face
+box led size=[6, 6, 6] at=[50, 0, 0] material=led_off
+paint_face panel face=top material=filament
+`;
+  const c1 = compileBarocad(src);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (!c1.ok) return;
+  const matMeta = c1.doc.render?.materials ?? {};
+  const filKey = Object.keys(c1.doc.bodies ?? {}).find((k) => c1.doc.bodies?.[k]?.name === 'fil')!;
+  const vuKey = Object.keys(c1.doc.bodies ?? {}).find((k) => c1.doc.bodies?.[k]?.name === 'panel')!;
+  const ledKey = Object.keys(c1.doc.bodies ?? {}).find((k) => c1.doc.bodies?.[k]?.name === 'led')!;
+  assert.equal(matMeta[`barocad:emissiveStrength:${filKey}`], '7.5');
+  assert.equal(matMeta[`barocad:emissiveStrength:${vuKey}`], '0.45');
+  assert.equal(matMeta[`barocad:emissiveStrength:${ledKey}`], '0');
+  const dsl = decompileStudioDocToBarocad(c1.doc);
+  assert.match(dsl, /emissive="#ff7818"\s+emissive_strength=7\.5\b/);
+  assert.match(dsl, /emissive="#ffe29a"\s+emissive_strength=0\.45\b/);
+  assert.match(dsl, /emissive="#ff0000"\s+emissive_strength=0\b/);
+  const c2 = compileBarocad(dsl);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+  if (!c2.ok) return;
+  const strs = Object.values(c2.render?.bodyAppearances ?? {}).map((a) => a.emissiveStrength).filter((x): x is number => x !== undefined).sort((a, b) => a - b);
+  assert.deepEqual(strs, [0, 0.45, 7.5]);
+
+  for (const bad of [
+    'material a base="#fff" emissive_strength=2\nbox b size=[10,10,10] material=a',
+    'material a base="#fff" emissive="#ff8800" emissive_strength=-1\nbox b size=[10,10,10] material=a',
+    'material a base="#fff" emissive="#ff8800" emissive_strength=21\nbox b size=[10,10,10] material=a',
+    'material a base="#fff" emissive="#ff8800" emissive_strength=NaN\nbox b size=[10,10,10] material=a',
+  ]) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for: ${bad}`);
+  }
+});

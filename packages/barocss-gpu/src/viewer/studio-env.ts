@@ -92,7 +92,10 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
       // 4-quadrant radial butterfly while holding brass L50~68 and satin barrels L50~48.
       { azimuth: 112, elevation: -16, halfWidth: 18, halfHeight: 18, brightness: 2.05, tint: [1.04, 0.99, 0.92] },
       { azimuth: 162, elevation: -36, halfWidth: 16, halfHeight: 13, brightness: 7.8, tint: [1.04, 0.99, 0.92] },
-      { azimuth: -38, elevation: -16, halfWidth: 26, halfHeight: 16, brightness: 1.0, tint: [1.02, 0.99, 0.94] },
+      // Mirror the directional bounce on -Y around the hero mirror ray (az~-54, el~-20) so -Y diamond-turned
+      // caps carve a crisp 4-quadrant butterfly while preserving +Y saturation and warm copper midtones.
+      { azimuth: -20, elevation: -16, halfWidth: 14, halfHeight: 14, brightness: 1.1, tint: [1.02, 0.99, 0.94] },
+      { azimuth: -74, elevation: -36, halfWidth: 14, halfHeight: 11, brightness: 7.0, tint: [1.04, 0.99, 0.92] },
     ],
     sky: e => 0.025 + 0.045 * Math.max(0, e) / 90,
     floor: e => 0.022 + 0.024 * Math.exp(e / 22),

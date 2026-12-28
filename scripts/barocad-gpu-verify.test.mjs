@@ -623,6 +623,17 @@ part upper_block material=cobalt:
     }, dummyBody, 'cad');
     assert.equal(payloadEmCad.bodies[0].emissiveColor, '#ffaa44');
     assert.equal(payloadEmCad.bodies[0].emissive, 2.5);
+    const payloadEmExplicit = buildScenePayload({
+      render: { bodyAppearances: { b1: { color: '#222222', emissive: '#ffaa44' } } },
+      doc: { bodies: { b1: { name: 'vu' } }, render: { materials: { 'barocad:emissive:b1': '#ffaa44', 'barocad:emissiveStrength:b1': '0.35' } } },
+    }, dummyBody, 'studio-warm');
+    assert.equal(payloadEmExplicit.bodies[0].emissiveColor, '#ffaa44');
+    assert.equal(payloadEmExplicit.bodies[0].emissive, 0.35);
+    const payloadEmZero = buildScenePayload({
+      render: { bodyAppearances: { b1: { color: '#222222', emissive: '#ffaa44' } } },
+      doc: { bodies: { b1: { name: 'off' } }, render: { materials: { 'barocad:emissive:b1': '#ffaa44', 'barocad:emissiveStrength:b1': '0' } } },
+    }, dummyBody, 'studio-warm');
+    assert.equal(payloadEmZero.bodies[0].emissive, 0);
   });
 
   it('emits evalMs, roundTripMs, clearanceMs and wraps thrown errors into JSON report under --json', () => {
