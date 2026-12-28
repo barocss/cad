@@ -173,19 +173,19 @@ fn straightKnurlEval(nl: vec3f, a: vec3f, s: f32) -> vec3f {
   let sideMask = 1.0 - smoothstep(0.55, 0.85, abs(dot(nl, a)));
   if (nRad < 1e-4 || sideMask <= 1e-4) { return vec3f(0.5, 0.0, 0.0); }
   let theta = atan2(nv, nu);
-  // Exact integer rib count prevents any seam jump at theta = ±PI.
-  let ribCount = floor(clamp(72.0 / max(s, 0.15), 16.0, 240.0) + 0.5);
+  // Exact integer rib count prevents any seam jump at theta = ±PI; fine Swiss micro-knurl pitch.
+  let ribCount = floor(clamp(136.0 / max(s, 0.15), 24.0, 320.0) + 0.5);
   let ang = ribCount * theta;
   let wave = 0.5 + 0.5 * cos(ang);
-  let h = pow(clamp(wave, 0.0, 1.0), 0.78);
-  let slope = -sin(ang) * 0.55;
+  let h = pow(clamp(wave, 0.0, 1.0), 0.68);
+  let slope = -sin(ang) * 0.72;
   return vec3f(h, slope, sideMask);
 }
 /** 2D orthogonal plain-weave metallic wire grill cell: returns (height 0..1, wireMask 0..1). */
 fn wireMeshPlane(uv: vec2f, fp: f32) -> vec2f {
   let cell = vec2i(floor(uv));
   let f = fract(uv);
-  let hw = 0.23;
+  let hw = 0.25;
   let parity = ((cell.x + cell.y) & 1) == 0;
   let dH = abs(f.y - 0.5);
   let dV = abs(f.x - 0.5);
@@ -206,13 +206,14 @@ fn wireMeshPlane(uv: vec2f, fp: f32) -> vec2f {
 }
 /** Seamless triplanar woven metallic wire mesh (zero UV seams, zero pole NaNs). */
 fn triplanarWireMesh(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
-  let q = p / s;
+  let q = (p * 1.8) / s;
   let w = triplanarWeights(nl);
+  let mfp = fp * 1.35;
   var acc = vec2f(0.0);
   var ws = 0.0;
-  if (w.x > 1e-3) { acc += wireMeshPlane(q.yz, fp) * w.x; ws += w.x; }
-  if (w.y > 1e-3) { acc += wireMeshPlane(q.xz, fp) * w.y; ws += w.y; }
-  if (w.z > 1e-3) { acc += wireMeshPlane(q.xy, fp) * w.z; ws += w.z; }
+  if (w.x > 1e-3) { acc += wireMeshPlane(q.yz, mfp) * w.x; ws += w.x; }
+  if (w.y > 1e-3) { acc += wireMeshPlane(q.xz, mfp) * w.y; ws += w.y; }
+  if (w.z > 1e-3) { acc += wireMeshPlane(q.xy, mfp) * w.z; ws += w.z; }
   return acc / max(ws, 1e-6);
 }
 /** The finish's relief at a point of the mesh's frame (nl its normal there), in units of its scale (0–1 about); fp the
@@ -258,9 +259,9 @@ fn finishLook(kind: u32) -> vec3f {
     case 9u: { return vec3f(0.18, 0.04, 0.62); }
     case 10u: { return vec3f(0.88, 0.14, 0.0); }
     case 11u: { return vec3f(0.46, 0.10, 0.0); }
-    case 12u: { return vec3f(0.09, 0.08, 0.0); }
-    case 13u: { return vec3f(0.62, 0.04, 0.42); }
-    case 14u: { return vec3f(1.25, 0.08, 0.0); }
+    case 12u: { return vec3f(0.14, 0.025, 0.0); }
+    case 13u: { return vec3f(0.72, 0.03, 0.48); }
+    case 14u: { return vec3f(1.10, 0.06, 0.0); }
     default: { return vec3f(0.0); }
   }
 }
@@ -295,8 +296,8 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
       let axT = r * (a - dot(a, nl) * nl);
       if (dot(axT, axT) > 1e-12) { layer.along = normalize(axT); layer.aniso = look.z * eff; }
     }
-    layer.albedoScale = mix(1.0, mix(0.86, 1.11, kn.x), eff);
-    layer.rough = clamp(rough0 + mix(0.09, -0.03, kn.x) * k * kn.z + (1.0 - fade) * 0.04 * k * kn.z, 0.04, 1.0);
+    layer.albedoScale = mix(1.0, mix(0.92, 1.12, kn.x), eff);
+    layer.rough = clamp(rough0 + mix(0.05, -0.04, kn.x) * k * kn.z + (1.0 - fade) * 0.03 * k * kn.z, 0.04, 1.0);
     return layer;
   }
   let h0 = relief(kind, local, nl, a, o, s, fp);
@@ -334,16 +335,16 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.albedoScale = mix(1.0, mix(0.93, 1.03, clamp(leath.x * 0.6 + leath.y * 0.4, 0.0, 1.0)), fade * k);
     layer.rough = clamp(rough0 + mix(0.12, -0.02, leath.x) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
   } else if (kind == 12u) {
-    layer.albedoScale = mix(1.0, mix(0.985, 1.015, h0), fade * k);
-    layer.rough = clamp(rough0 + (0.04 + (0.5 - h0) * 0.05) * k + (1.0 - fade) * 0.04 * k, 0.04, 1.0);
+    layer.albedoScale = mix(1.0, mix(0.96, 1.03, h0), fade * k);
+    layer.rough = clamp(rough0 + (0.015 + (0.5 - h0) * 0.055) * k + (1.0 - fade) * 0.02 * k, 0.04, 1.0);
   } else if (kind == 14u) {
     let wm = triplanarWireMesh(local, nl, s, fp);
-    let wireAlbedo = mix(1.00, 1.52, wm.x);
-    let cavityAlbedo = 0.14;
+    let wireAlbedo = mix(1.06, 1.62, wm.x);
+    let cavityAlbedo = 0.22;
     layer.albedoScale = mix(1.0, mix(cavityAlbedo, wireAlbedo, wm.y), fade * k);
-    let wireRough = mix(0.05, -0.08, wm.x);
-    let cavityRough = 0.58;
-    layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.12 * k, 0.04, 1.0);
+    let wireRough = mix(0.02, -0.09, wm.x);
+    let cavityRough = 0.54;
+    layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.10 * k, 0.04, 1.0);
   } else if (kind == 6u) {
     layer.albedoScale = mix(1.0, mix(0.78, 1.10, h0), fade * k);
     layer.rough = clamp(rough0 + (0.04 + (1.0 - h0) * 0.14) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);

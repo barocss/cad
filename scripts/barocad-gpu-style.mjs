@@ -38,7 +38,7 @@ export function resolveStudioStyle(renderSpec, renderStyle = DEFAULT_RENDER_STYL
             : (renderSpec?.background ?? (isBright ? '#eef2f6' : '#182234'));
   const envPreset = isWarm ? 'studio-warm' : isBright ? 'cyclorama' : 'softbox';
   const edgeColor = isBright ? '#0f172a' : '#475569';
-  const exposure = isWarm ? 0.96 : isProduct ? 0.94 : (renderSpec?.exposure ?? (isBright ? 1.05 : 1.24));
+  const exposure = isWarm ? 1.0 : isProduct ? 0.94 : (renderSpec?.exposure ?? (isBright ? 1.05 : 1.24));
   const rimScale = renderSpec?.rim ?? 1.1;
   return {
     renderStyle: style,
@@ -86,10 +86,10 @@ export function buildViewerRigConfig(studio, opts = {}) {
         },
     lights: isWarm
       ? [
-          { kind: 'directional', direction: [-0.26, 0.24, -0.93], intensity: 0.62, color: '#fffaf2', castShadow: true },
-          { kind: 'directional', direction: [0.72, -0.32, -0.58], intensity: 0.20, color: '#f4f1ea' },
-          { kind: 'directional', direction: [-0.66, -0.44, -0.40], intensity: 0.16, color: '#f8f4ec' },
-          { kind: 'directional', direction: [0.22, 0.78, 0.36], intensity: 0.24, color: '#eeede9' },
+          { kind: 'directional', direction: [-0.26, 0.24, -0.93], intensity: 0.86, color: '#fffaf2', castShadow: true },
+          { kind: 'directional', direction: [0.72, -0.32, -0.58], intensity: 0.15, color: '#f4f1ea' },
+          { kind: 'directional', direction: [-0.66, -0.44, -0.40], intensity: 0.14, color: '#f8f4ec' },
+          { kind: 'directional', direction: [0.22, 0.78, 0.36], intensity: 0.32, color: '#eeede9' },
         ]
       : isProduct
         ? [
@@ -105,7 +105,7 @@ export function buildViewerRigConfig(studio, opts = {}) {
             { kind: 'directional', direction: [-0.25, -0.75, 0.35], intensity: 0.55 * studio.rimScale, color: '#cbd5e1' },
           ],
     shadowCatcher: isWarm
-      ? { opacity: 0.18, color: '#262420' }
+      ? { opacity: 0.22, color: '#24221e' }
       : isProduct
         ? { opacity: 0.22, color: '#1b2230' }
         : null,

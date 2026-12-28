@@ -529,6 +529,14 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   // On the interior back face of a transparent volume, suppress clearcoat glare so dark tinted glass does not double-reflect the sky.
   if (alpha < 0.999 && !front) { layer.coat = 0.0; }
   var c = shadeLayered(in.world, base * layer.albedoScale, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
+  if (productStyle() && alpha < 0.999 && front && metallic < 0.5 && layer.coat > 0.0) {
+    // Keep Fresnel studio softbox streaks gleaming on clearcoated glass even at low body opacity.
+    let vGlass = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
+    let cn = layer.coatN;
+    let crGlass = productStudioEnv(reflect(-vGlass, cn), layer.coatRough);
+    let fcGlass = (0.04 + 0.96 * pow(1.0 - max(dot(cn, vGlass), 0.0), 5.0)) * layer.coat;
+    return vec4f(c * alpha + crGlass * fcGlass * (1.0 - alpha), alpha);
+  }
   if (alpha < 0.999 && !front && metallic < 0.5) { c *= 0.45; }
   return vec4f(c * alpha, alpha);
 }
