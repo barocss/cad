@@ -89,8 +89,12 @@ export function prepareDecompiledScaleTicks(
         if (![count, majorEvery, h, width, depth].every(Number.isFinite)) continue;
         const targetKey = typeof parsed.targetKey === 'string' ? parsed.targetKey : undefined;
         const axis = parsed.axis === 'x' || parsed.axis === 'y' || parsed.axis === 'z' ? parsed.axis : undefined;
-        const color = typeof parsed.color === 'string' ? parsed.color : undefined;
-        const materialName = typeof parsed.materialName === 'string' ? parsed.materialName : undefined;
+        const mappedMat = materialByKey?.get(decalKey);
+        const rawColor = typeof parsed.color === 'string' ? parsed.color : doc.bodies?.[decalKey]?.color;
+        const color = mappedMat
+          ? (typeof parsed.color === 'string' ? parsed.color : undefined)
+          : rawColor;
+        const materialName = mappedMat;
         decalEntries.push({
           targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
           count,

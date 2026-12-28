@@ -13427,4 +13427,81 @@ scale_ticks dial face=curved count=360 major_every=5 h=8
     assert.equal(dense360.evalResult!.bodies.length, 2, '360 ticks must still be 1 combined decal body');
     assert.equal(analyzeBarocadAssemblyClearance(dense360).hasInterference, false);
   }
+
+  // 4. Regression (Critic R1 P1 #1): mode=decal with material=<name> must remap to emitted material name on round-trip.
+  const matDecalSrc = `
+material m base="#ef4444"
+cylinder d r=15 h=12 axis=x at=[10, 20, 30]
+scale_ticks d count=24 major_every=0 mode=decal axis=x material=m
+`;
+  const matDecalCompiled = compileBarocad(matDecalSrc);
+  assert.equal(matDecalCompiled.ok, true, matDecalCompiled.ok ? '' : matDecalCompiled.errors.join('; '));
+  if (matDecalCompiled.ok) {
+    const matDecalDsl = decompileStudioDocToBarocad(matDecalCompiled.doc);
+    assert.doesNotMatch(matDecalDsl, /\bmaterial=m\b/, `raw unmapped material name leaked:\n${matDecalDsl}`);
+    const matDecalRt = verifyBarocadScript(matDecalSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(matDecalRt.ok, true, matDecalRt.errors.join('; '));
+    assert.ok(matDecalRt.roundTripVolRelErr !== null && matDecalRt.roundTripVolRelErr <= 1e-6);
+  }
+
+  // 5. Regression (Critic R1 P1 #2): transform after scale_ticks mode=decal must move/rotate attached ticks together.
+  const centerOf = (b: { mesh: { bounds: { min: readonly number[]; max: readonly number[] } } }): [number, number, number] => [
+    0.5 * (b.mesh.bounds.min[0] + b.mesh.bounds.max[0]),
+    0.5 * (b.mesh.bounds.min[1] + b.mesh.bounds.max[1]),
+    0.5 * (b.mesh.bounds.min[2] + b.mesh.bounds.max[2]),
+  ];
+  for (const { tfSrc, maxSep } of [
+    {
+      tfSrc: `
+cylinder dial r=20 h=10 at=[0, 0, 5]
+scale_ticks dial count=12 mode=decal
+transform dial at=[100, 0, 0]
+`,
+      maxSep: 1e-4,
+    },
+    {
+      tfSrc: `
+cylinder dial r=20 h=10 at=[0, 0, 5]
+scale_ticks dial count=12 major_every=0 mode=decal axis=z
+transform dial rot=[0, 30, 0] at=[100, 20, 10]
+`,
+      maxSep: 1e-4,
+    },
+    {
+      // Asymmetric common-baseline major/minor heights tilt the AABB center slightly (~0.821 mm);
+      // compile vs round-trip must still match within < 1e-4 mm (and stale axis=z must be dropped).
+      tfSrc: `
+cylinder dial r=20 h=10 at=[0, 0, 5]
+scale_ticks dial count=12 major_every=4 mode=decal axis=z
+transform dial rot=[0, 30, 0] at=[100, 20, 10]
+`,
+      maxSep: 1.0,
+    },
+  ]) {
+    const tfCompiled = compileBarocad(tfSrc);
+    assert.equal(tfCompiled.ok, true, tfCompiled.ok ? '' : tfCompiled.errors.join('; '));
+    if (!tfCompiled.ok) continue;
+    const dialB = tfCompiled.evalResult!.bodies.find((b) => tfCompiled.doc.bodies?.[b.key]?.name === 'dial');
+    const tickB = tfCompiled.evalResult!.bodies.find((b) => tfCompiled.doc.bodies?.[b.key]?.name === 'dial_ticks');
+    assert.ok(dialB && tickB, 'dial and dial_ticks must both exist');
+    const cD = centerOf(dialB);
+    const cT = centerOf(tickB);
+    const sep = Math.hypot(cD[0] - cT[0], cD[1] - cT[1], cD[2] - cT[2]);
+    assert.ok(sep < maxSep, `attached decal ticks stranded from host cylinder (sep=${sep.toFixed(4)} mm, limit=${maxSep})`);
+    assert.equal(analyzeBarocadAssemblyClearance(tfCompiled).hasInterference, false);
+    const tfDsl = decompileStudioDocToBarocad(tfCompiled.doc);
+    assert.doesNotMatch(tfDsl, /\bscale_ticks\b[^\n]*\baxis=z\b/, `stale axis=z leaked after rotation:\n${tfDsl}`);
+    const tfRecompiled = compileBarocad(tfDsl);
+    assert.equal(tfRecompiled.ok, true, tfRecompiled.ok ? '' : tfRecompiled.errors.join('; '));
+    if (tfRecompiled.ok) {
+      const tickRt = tfRecompiled.evalResult!.bodies.find((b) => tfRecompiled.doc.bodies?.[b.key]?.name === 'dial_ticks');
+      assert.ok(tickRt, 'round-tripped dial_ticks must exist');
+      const cTRt = centerOf(tickRt);
+      const rtSep = Math.hypot(cT[0] - cTRt[0], cT[1] - cTRt[1], cT[2] - cTRt[2]);
+      assert.ok(rtSep < 1e-4, `compile vs round-trip decal center drift (rtSep=${rtSep.toFixed(6)} mm)`);
+    }
+    const tfRt = verifyBarocadScript(tfSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(tfRt.ok, true, tfRt.errors.join('; '));
+    assert.ok(tfRt.roundTripVolRelErr !== null && tfRt.roundTripVolRelErr <= 1e-6, `tf rtErr=${tfRt.roundTripVolRelErr}`);
+  }
 });
