@@ -336,7 +336,7 @@ export type Mat3 = readonly [
 export type AnalyticSectionSpec =
   | { readonly kind: 'circle'; readonly r: number; readonly cx: number; readonly cy: number }
   | { readonly kind: 'ellipse'; readonly rx: number; readonly ry: number; readonly cx: number; readonly cy: number }
-  | { readonly kind: 'rect'; readonly w: number; readonly h: number; readonly cx: number; readonly cy: number }
+  | { readonly kind: 'rect'; readonly w: number; readonly h: number; readonly cx: number; readonly cy: number; readonly r?: number }
   | { readonly kind: 'slot'; readonly w: number; readonly h: number; readonly cx: number; readonly cy: number };
 
 export interface LoftShellMeta {

@@ -66,6 +66,7 @@ import {
   buildSplineSketchSpec,
   computeProfileRadialExtent,
   offsetSketchToXYPlane,
+  validateAndBuildRectSketch,
 } from './sketchBuilders.js';
 import type {
   AnalyticSectionSpec,
@@ -93,6 +94,7 @@ const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
   'cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted',
 ]);
 const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
+const VALID_RECT_KEYS: ReadonlySet<string> = new Set(['w', 'width', 'h', 'height', 'cx', 'cy', 'r']);
 const VALID_RECT_SLOT_KEYS: ReadonlySet<string> = new Set(['w', 'width', 'h', 'height', 'cx', 'cy']);
 const VALID_CIRCLE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'cx', 'cy']);
 const VALID_ELLIPSE_KEYS: ReadonlySet<string> = new Set(['rx', 'a', 'ry', 'b', 'cx', 'cy']);
@@ -220,31 +222,23 @@ export function emitGeometryLines(
         try {
           if (/^rect\b/i.test(text)) {
             const kv = parseKvArgs(text.replace(/^rect\b/i, ''));
-            assertAllowedKvKeys(kv, VALID_RECT_SLOT_KEYS, 'rect');
+            assertAllowedKvKeys(kv, VALID_RECT_KEYS, 'rect');
             const wRaw = kv.w ?? kv.width;
             const hRaw = kv.h ?? kv.height;
             if (wRaw === undefined || hRaw === undefined) throw new Error('rect requires w=<mm> and h=<mm>');
             const w = evalLengthExpr(wRaw, env, 'rect w');
             const h = evalLengthExpr(hRaw, env, 'rect h');
+            const r = kv.r !== undefined ? evalLengthExpr(kv.r, env, 'rect r') : 0;
             const cx = kv.cx ? evalLengthExpr(kv.cx, env, 'rect cx') : 0;
             const cy = kv.cy ? evalLengthExpr(kv.cy, env, 'rect cy') : 0;
-            if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
-              throw new Error('rect requires positive w and h');
-            }
+            const built = validateAndBuildRectSketch(w, h, r, cx, cy, plane);
             sketches.set(activeSketch.id, {
               planeName: activeSketch.planeName,
               origin: activeSketch.origin,
               rot: activeSketch.rot,
               tilt: activeSketch.tilt,
               plane,
-              analyticSpec: { kind: 'rect', w, h, cx, cy },
-              profileNode: {
-                kind: 'sketch',
-                profile: 'rectangle',
-                min: [cx - w / 2, cy - h / 2],
-                max: [cx + w / 2, cy + h / 2],
-                plane,
-              },
+              ...built,
             });
           } else if (/^circle\b/i.test(text)) {
             const kv = parseKvArgs(text.replace(/^circle\b/i, ''));

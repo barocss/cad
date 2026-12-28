@@ -523,6 +523,75 @@ export function buildEllipseSketchNode(
   return { kind: 'sketch', profile: 'loop', segments, plane };
 }
 
+export function buildRoundedRectSketchNode(
+  w: number,
+  h: number,
+  r: number,
+  cx: number,
+  cy: number,
+  plane: DocPlane,
+): Extract<ModelNode, { kind: 'sketch' }> {
+  const hx = w / 2;
+  const hy = h / 2;
+  const ix = hx - r;
+  const iy = hy - r;
+  const segments: LoopSegment[] = [
+    { kind: 'line', start: [cx - ix, cy - hy], end: [cx + ix, cy - hy] },
+    { kind: 'arc', start: [cx + ix, cy - hy], end: [cx + hx, cy - iy], center: [cx + ix, cy - iy], direction: 'ccw' },
+    { kind: 'line', start: [cx + hx, cy - iy], end: [cx + hx, cy + iy] },
+    { kind: 'arc', start: [cx + hx, cy + iy], end: [cx + ix, cy + hy], center: [cx + ix, cy + iy], direction: 'ccw' },
+    { kind: 'line', start: [cx + ix, cy + hy], end: [cx - ix, cy + hy] },
+    { kind: 'arc', start: [cx - ix, cy + hy], end: [cx - hx, cy + iy], center: [cx - ix, cy + iy], direction: 'ccw' },
+    { kind: 'line', start: [cx - hx, cy + iy], end: [cx - hx, cy - iy] },
+    { kind: 'arc', start: [cx - hx, cy - iy], end: [cx - ix, cy - hy], center: [cx - ix, cy - iy], direction: 'ccw' },
+  ];
+  return { kind: 'sketch', profile: 'loop', segments, plane };
+}
+
+export function validateAndBuildRectSketch(
+  w: number,
+  h: number,
+  r: number,
+  cx: number,
+  cy: number,
+  plane: DocPlane,
+): {
+  readonly analyticSpec: AnalyticSectionSpec;
+  readonly profileNode: Extract<ModelNode, { kind: 'sketch' }>;
+} {
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    throw new Error('rect requires positive w and h');
+  }
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    throw new Error('rect cx and cy must be finite numbers');
+  }
+  if (!Number.isFinite(r) || r < 0) {
+    throw new Error('rect r must be a finite non-negative length');
+  }
+  if (r === 0) {
+    return {
+      analyticSpec: { kind: 'rect', w, h, cx, cy },
+      profileNode: {
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [cx - w / 2, cy - h / 2],
+        max: [cx + w / 2, cy + h / 2],
+        plane,
+      },
+    };
+  }
+  const maxR = Math.min(w, h) / 2;
+  if (r >= maxR - 1e-4) {
+    throw new Error(
+      `rect r (${r} mm) must be < min(w, h) / 2 (${maxR} mm); use a smaller r, or use slot / circle for full-round ends`,
+    );
+  }
+  return {
+    analyticSpec: { kind: 'rect', w, h, cx, cy, r },
+    profileNode: buildRoundedRectSketchNode(w, h, r, cx, cy, plane),
+  };
+}
+
 export function buildSlotSketchNode(
   w: number,
   h: number,
@@ -593,6 +662,12 @@ export function buildOffsetAnalyticSectionSketch(
     );
   }
   if (sec.kind === 'rect') {
+    if (sec.r !== undefined && sec.r > 0) {
+      const innerR = sec.r - thickness;
+      if (innerR > 1e-4) {
+        return buildRoundedRectSketchNode(innerW, innerH, innerR, sec.cx, sec.cy, xyPlane);
+      }
+    }
     return {
       kind: 'sketch',
       profile: 'rectangle',
@@ -710,7 +785,11 @@ export function computeProfileRadialExtent(profileSk: SketchRecord): number {
   if (spec) {
     if (spec.kind === 'circle') return spec.r;
     if (spec.kind === 'ellipse') return Math.max(spec.rx, spec.ry);
-    if (spec.kind === 'rect') return Math.hypot(spec.w / 2, spec.h / 2);
+    if (spec.kind === 'rect') {
+      return spec.r && spec.r > 0
+        ? Math.hypot(spec.w / 2 - spec.r, spec.h / 2 - spec.r) + spec.r
+        : Math.hypot(spec.w / 2, spec.h / 2);
+    }
     if (spec.kind === 'slot') return Math.max(spec.w, spec.h) / 2;
   }
   const node = profileSk.profileNode;
