@@ -4,6 +4,13 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.136] - 2026-12-28
+
+### Added (`@barocss/barocad`, `scripts`)
+- **Sub-D Primitives & Cage Sculpting Modifiers (#5755)**: Added `subd_*` primitives (`cylinder`, `sphere`, `torus`, `tube`, `cage`) and cage sculpting modifiers.
+- **Structured Refusal Diagnostics & Remediation Hints (#5756)**: Added machine-readable refusal diagnostics and remediation hints across `@barocss/barocad` and `barocad-gpu-verify`.
+- **Edge Transition Filters (#5754)**: Added `edges=junction|concave|convex` transition filters for fillet and chamfer edge selection.
+
 ## [0.5.135] - 2026-12-28
 
 ### Added (`@barocss/cad-model`, `@barocss/gpu`, `@barocss/barocad`, `scripts`)
