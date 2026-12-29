@@ -8,6 +8,7 @@ import {
   exportStep,
   finishBrepEdges,
   importStep,
+  kernelDiagnosticOf,
   tessellateBrep,
 } from '../dist/index.js';
 import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
@@ -499,5 +500,31 @@ test('#6078: multi-bezier closed extrusion (walnut_handle) fillets all 24 sharp 
   );
   for (const bad of [...makeNonFiniteValues(), 0, -2]) {
     assert.throws(() => finishBrepEdges(base, sharpEdges, bad, 'fillet', 'fl_bad'));
+  }
+
+  // Pillar 3 (Critic R1 counterexample): pre-rounded vertical corners (R=3.0) accept top-cap fillet at r=3.0,
+  // and refuse r=3.05 and r=3.5 immediately with [RADIUS_EXCEEDS_FACE] and diagnostic.limit ≈ 3.0 instead of
+  // building an inverted horn-torus tool.
+  const preVert = finishBrepEdges(base, ['wh.side0|wh.side10', 'wh.side10|wh.side9'], 3.0, 'fillet', 'pv');
+  assert.equal(checkBrep(preVert, { strict: true }).valid, true);
+  const preTopEdges = preVert.edges.filter(e => e.name?.includes('.top')).map(e => e.name);
+  assert.equal(preTopEdges.length, 13);
+  const preTopEq = finishBrepEdges(preVert, preTopEdges, 3.0, 'fillet', 'pt_eq');
+  assert.equal(checkBrep(preTopEq, { strict: true }).valid, true);
+  assert.equal(preTopEq.shells.length, 1);
+  assert.equal(preTopEq.shells[0].closed, true);
+  for (const overR of [3.05, 3.5]) {
+    assert.throws(
+      () => finishBrepEdges(preVert, preTopEdges, overR, 'fillet', `pt_over_${overR}`),
+      err => {
+        assert.match(String(err?.message ?? ''), /RADIUS_EXCEEDS_FACE/);
+        const diag = kernelDiagnosticOf(err);
+        assert.ok(diag, `expected KernelDiagnostic on error: ${err?.message}`);
+        assert.equal(diag.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+        assert.ok(Math.abs(diag.measured - overR) <= 1e-6, `expected measured ${overR}, got ${diag.measured}`);
+        assert.ok(Math.abs(diag.limit - 3.0) < 1e-4, `expected limit ≈ 3.0, got ${diag.limit}`);
+        return true;
+      },
+    );
   }
 });

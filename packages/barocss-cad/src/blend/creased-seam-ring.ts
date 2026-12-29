@@ -2,10 +2,12 @@
 // whose adjacent curved side patches are G1 at the shared planar rim edge but have a
 // subtle convex crease below the rim (e.g., smooth loft from rounded rectangle to circle).
 import { type Brep, type BrepFace } from '../brep/brep-core.js';
+import { makeDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
 import { add, cross, dist, dot, len, neg, reject3, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
+import { refuseFillet } from './fillet-section.js';
 import { chainPath, invertOn, loftTool, normalOn, sectionOf, solveStation, type FilletReport, type Section, type Station } from './rolling-ball.js';
 import { contactsOf, sideOf, strictlyInside, type Side } from './rolling-ball-chain.js';
 import type { Edge } from './edge-finish-diagnostics.js';
@@ -140,11 +142,22 @@ export function tryBuildCreasedSeamConvexRing(
   const g = 0.05 * radius;
   // Detect equal-radius convex corner cylinders orthogonal to `sharedPlane` (r === R from vertical-first Wave 0, #6078):
   // their planar contact collapses to one exact pole `axisPt` on `sharedPlane`, enabling exact spherical octant patches.
-  const eqCylPole: ({ readonly axisPt: Point; readonly axis: Point; readonly center: Point; readonly r: number; readonly uvTop: XY } | null)[] = sideUses.map(su => {
+  // Refuse strictly oversized radii (r > R) immediately so `solveStation` never builds an inverted horn-torus tool.
+  const eqCylPole: ({ readonly axisPt: Point; readonly axis: Point; readonly center: Point; readonly r: number; readonly uvTop: XY } | null)[] = sideUses.map((su, k) => {
     const geo = su.geometry;
-    if (geo.kind !== 'cylinder' || geo.out !== 1 || Math.abs(geo.r - radius) > 1e-6 * Math.max(1, radius)) return null;
+    if (geo.kind !== 'cylinder' || geo.out !== 1) return null;
     const ax = unit(geo.a), dn = dot(ax, nPlane);
     if (Math.abs(dn) < 1 - 1e-6) return null;
+    if (radius > geo.r + 1e-6 * Math.max(1, radius)) {
+      const en = loop[k].e.name ?? loop[k].e.id;
+      const rad = +geo.r.toFixed(6);
+      refuseFillet(
+        'RADIUS_EXCEEDS_FACE',
+        `edge ${en}: a fillet of ${+radius.toFixed(6)} mm exceeds the ${rad} mm adjacent arc radius (max fillet radius <= ${rad} mm)`,
+        makeDiagnostic('RADIUS_EXCEEDS_FACE', [en], `Use a fillet radius at most ${rad} mm.`, +radius.toFixed(6), rad, 'mm', undefined, { safeMax: rad, circleRadiusMM: rad }),
+      );
+    }
+    if (Math.abs(geo.r - radius) > 1e-6 * Math.max(1, radius)) return null;
     const axisPt = add(geo.c, scale(ax, dot(sub(pPlane0, geo.c), nPlane) / dn));
     const center = sub(axisPt, scale(nPlane, radius));
     return { axisPt, axis: ax, center, r: geo.r, uvTop: invertOn(sTop.sheet, axisPt) };
