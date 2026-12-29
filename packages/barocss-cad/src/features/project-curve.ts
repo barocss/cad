@@ -1644,139 +1644,185 @@ function fitRunToNurbs(
   targetTol: number,
   curveId: string,
   maxPoles = MAX_ADAPTIVE_POINTS,
-): Curve | null {
+): Curve[] {
   const runFaces = [...run.faceSet].map(idx => faces[idx]);
   const scaleTol = linearToleranceMM(runFaces[0].scaleMM);
   const fitTol = Math.min(targetTol * 0.1, scaleTol);
+  const surfTol = Math.min(targetTol, 5e-5);
   const poleCap = Math.max(8, Math.min(MAX_ADAPTIVE_POINTS, maxPoles));
   const useChebyshev = run.trimmed && runFaces.some(f => f.gface.surf.kind !== 'plane');
-  const runSpan = run.tEnd - run.tStart;
-  const toCheb = (t: number): number => {
-    const u = Math.min(1, Math.max(0, (t - run.tStart) / runSpan));
-    return Math.acos(Math.min(1, Math.max(-1, 1 - 2 * u))) / Math.PI;
+  const fullSpan = run.tEnd - run.tStart;
+
+  const fitSegment = (
+    tStart: number,
+    tEnd: number,
+    startHit: SurfaceHit,
+    endHit: SurfaceHit,
+    segId: string,
+    depth: number,
+  ): Curve[] => {
+    const segSpan = tEnd - tStart;
+    if (!(segSpan > 0)) return [];
+    const toCheb = (t: number): number => {
+      const u = Math.min(1, Math.max(0, (t - tStart) / segSpan));
+      return Math.acos(Math.min(1, Math.max(-1, 1 - 2 * u))) / Math.PI;
+    };
+    const fromCheb = (s: number): number => tStart + segSpan * 0.5 * (1 - Math.cos(Math.PI * s));
+    const initCount = Math.min(useChebyshev ? 36 : 16, poleCap - 1);
+    let samples: { t: number; hit: SurfaceHit }[] = [{ t: tStart, hit: startHit }];
+    let prev = startHit;
+
+    for (let i = 1; i < initCount; i++) {
+      const t = useChebyshev ? fromCheb(i / initCount) : tStart + (segSpan * i) / initCount;
+      const h = projectPointOntoFaces(runFaces, at(t), mode, dir, basis, prev, run.branchSign)
+        ?? projectPointOntoFaces(faces, at(t), mode, dir, basis, prev, run.branchSign);
+      if (h) {
+        samples.push({ t, hit: h });
+        prev = h;
+      }
+    }
+    samples.push({ t: tEnd, hit: endHit });
+    samples = dedupeSamples(samples);
+    if (samples.length < 2) return [];
+
+    const totalChord = samples.reduce((acc, s, i) => i === 0 ? 0 : acc + dist(samples[i - 1].hit.point, s.hit.point), 0);
+    if (!(totalChord > 1e-7)) return [];
+
+    // 1. Exact straight-line fast path (e.g., line onto plane or cylinder ruling).
+    const initPts = samples.map(s => s.hit.point);
+    if (isCollinearPoints(initPts, Math.min(1e-7, targetTol * 0.05))) {
+      const p0 = samples[0].hit.point, p1 = samples[samples.length - 1].hit.point;
+      const mid: Point = midpoint3(p0, p1);
+      if (minDistanceToTargetFaces(mid, runFaces) <= Math.min(fitTol, targetTol * 0.1)) {
+        return [makeCurve(segId, 1, [0, 0, 1, 1], [[...p0], [...p1]], [1, 1])];
+      }
+    }
+
+    // 2. Exact rational quadratic circular-arc fast path (e.g. horizontal line onto cylinder/cone/sphere).
+    const exactArc = tryFitExactCircularArc(initPts, runFaces, segId, Math.max(1e-8, fitTol));
+    if (exactArc) return [exactArc];
+
+    // 3. Adaptive cubic B-spline interpolation with guaranteed point-on-surface refinement.
+    let fitted: Curve | null = null;
+    const checkFracs = [0.25, 0.5, 0.75] as const;
+
+    for (let pass = 0; pass < 12; pass++) {
+      const pts: PlainPoint[] = samples.map(s => [s.hit.point[0], s.hit.point[1], s.hit.point[2]]);
+      const deg = Math.min(3, pts.length - 1);
+      const plain = interpolateCurvePlain(pts, deg);
+      fitted = makeCurve(segId, plain.degree, plain.knots, plain.points, plain.weights);
+
+      if (samples.length >= poleCap) break;
+
+      const evalFit = curveEvaluator(fitted);
+      const [u0, u1] = curveDomain(fitted);
+      // Chord parameters matching interpolateCurvePlain
+      const ch = [0];
+      for (let i = 1; i < pts.length; i++) ch.push(ch[i - 1] + dist(pts[i - 1], pts[i]));
+      const chTotal = ch[ch.length - 1] || 1;
+      const params = ch.map(v => u0 + (u1 - u0) * (v / chTotal));
+
+      const insertions: { t: number; hit: SurfaceHit; err: number }[] = [];
+      for (let i = 0; i + 1 < samples.length; i++) {
+        let worstErr = 0;
+        let worstFrac = 0.5;
+        for (const frac of checkFracs) {
+          const uTest = params[i] + frac * (params[i + 1] - params[i]);
+          const err = minDistanceToTargetFaces(evalFit(uTest), runFaces);
+          if (err > worstErr) {
+            worstErr = err;
+            worstFrac = frac;
+          }
+        }
+        if (worstErr > fitTol) {
+          const tIns = useChebyshev
+            ? fromCheb(toCheb(samples[i].t) + worstFrac * (toCheb(samples[i + 1].t) - toCheb(samples[i].t)))
+            : samples[i].t + worstFrac * (samples[i + 1].t - samples[i].t);
+          const hIns = projectPointOntoFaces(runFaces, at(tIns), mode, dir, basis, samples[i].hit, run.branchSign)
+            ?? projectPointOntoFaces(faces, at(tIns), mode, dir, basis, samples[i].hit, run.branchSign);
+          if (hIns) insertions.push({ t: tIns, hit: hIns, err: worstErr });
+        }
+      }
+
+      if (!insertions.length) break;
+      const room = poleCap - samples.length;
+      if (room <= 0) break;
+      insertions.sort((a, b) => b.err - a.err);
+      const chosen = insertions.slice(0, room).map(({ t, hit }) => ({ t, hit }));
+      samples = dedupeSamples([...samples, ...chosen].sort((a, b) => a.t - b.t));
+    }
+
+    let bestErr = fitted ? measureMaxSurfaceError(fitted, runFaces, 128) : Infinity;
+    if (fitted && poleCap >= 12 && bestErr > fitTol) {
+      // Cubic B-splines with <= 64 poles cannot always achieve <= 1e-7 mm across wide curved arcs
+      // (e.g. a 180 deg S-curve on an R=30 cylinder floors at ~5.6e-6 mm in degree 3).
+      // Promote to a degree-5 (quintic) uniform Chebyshev B-spline (O(h^6) -> ~3e-8 mm at 64 poles).
+      const qN = Math.min(poleCap - 1, 63);
+      const qPts: PlainPoint[] = [[...startHit.point]];
+      let qPrev = startHit;
+      for (let i = 1; i < qN; i++) {
+        const t = useChebyshev ? fromCheb(i / qN) : tStart + (segSpan * i) / qN;
+        const h = projectPointOntoFaces(runFaces, at(t), mode, dir, basis, qPrev, run.branchSign)
+          ?? projectPointOntoFaces(faces, at(t), mode, dir, basis, qPrev, run.branchSign);
+        if (h && dist(h.point, qPts[qPts.length - 1]) > 1e-8) {
+          qPts.push([h.point[0], h.point[1], h.point[2]]);
+          qPrev = h;
+        }
+      }
+      if (dist(endHit.point, qPts[qPts.length - 1]) <= 1e-8 && qPts.length > 1) {
+        qPts[qPts.length - 1] = [...endHit.point];
+      } else {
+        qPts.push([...endHit.point]);
+      }
+      if (qPts.length >= 6) {
+        try {
+          const plain5 = interpolateCurvePlain(qPts, 5);
+          const quintic = makeCurve(segId, plain5.degree, plain5.knots, plain5.points, plain5.weights);
+          const qErr = measureMaxSurfaceError(quintic, runFaces, 128);
+          if (qErr < bestErr) {
+            fitted = quintic;
+            bestErr = qErr;
+          }
+        } catch {
+          // Keep cubic fit if quintic collocation is ill-conditioned on degenerate point spacing.
+        }
+      }
+    }
+
+    // Adaptive knot/piece subdivision (#5995): if a single <= 64-pole curve still exceeds surfTol
+    // (e.g., multi-station smooth NURBS loft with internal curvature jumps), split at the worst-error
+    // station into exact-endpoint contiguous <= 64-pole pieces until every piece converges within surfTol.
+    if (fitted && bestErr > surfTol && depth < 6 && segSpan > 1e-4 * fullSpan) {
+      const ev = curveEvaluator(fitted);
+      const [u0, u1] = curveDomain(fitted);
+      let worstIdx = 32;
+      let worstD = -1;
+      for (let i = 1; i < 64; i++) {
+        const d = minDistanceToTargetFaces(ev(u0 + ((u1 - u0) * i) / 64), runFaces);
+        if (d > worstD) { worstD = d; worstIdx = i; }
+      }
+      const frac = Math.min(0.8, Math.max(0.2, worstIdx / 64));
+      const tMid = tStart + segSpan * frac;
+      let seedHit = startHit;
+      for (const s of samples) {
+        if (s.t <= tMid) seedHit = s.hit;
+        else break;
+      }
+      const midHit = projectPointOntoFaces(runFaces, at(tMid), mode, dir, basis, seedHit, run.branchSign)
+        ?? projectPointOntoFaces(faces, at(tMid), mode, dir, basis, seedHit, run.branchSign);
+      if (midHit && dist(midHit.point, startHit.point) > 1e-6 && dist(midHit.point, endHit.point) > 1e-6) {
+        const left = fitSegment(tStart, tMid, startHit, midHit, `${segId}_a`, depth + 1);
+        const right = fitSegment(tMid, tEnd, midHit, endHit, `${segId}_b`, depth + 1);
+        if (left.length > 0 && right.length > 0) return [...left, ...right];
+      }
+    }
+
+    return fitted ? [fitted] : [];
   };
-  const fromCheb = (s: number): number => run.tStart + runSpan * 0.5 * (1 - Math.cos(Math.PI * s));
-  const initCount = Math.min(useChebyshev ? 36 : 16, poleCap - 1);
-  let samples: { t: number; hit: SurfaceHit }[] = [{ t: run.tStart, hit: run.startHit }];
-  let prev = run.startHit;
 
-  for (let i = 1; i < initCount; i++) {
-    const t = useChebyshev ? fromCheb(i / initCount) : run.tStart + (runSpan * i) / initCount;
-    const h = projectPointOntoFaces(runFaces, at(t), mode, dir, basis, prev, run.branchSign)
-      ?? projectPointOntoFaces(faces, at(t), mode, dir, basis, prev, run.branchSign);
-    if (h) {
-      samples.push({ t, hit: h });
-      prev = h;
-    }
-  }
-  samples.push({ t: run.tEnd, hit: run.endHit });
-  samples = dedupeSamples(samples);
-  if (samples.length < 2) return null;
-
-  const totalChord = samples.reduce((acc, s, i) => i === 0 ? 0 : acc + dist(samples[i - 1].hit.point, s.hit.point), 0);
-  if (!(totalChord > 1e-7)) return null;
-
-  const orientResult = (c: Curve): Curve => run.reversed ? reverseNurbsCurve(c) : c;
-
-  // 1. Exact straight-line fast path (e.g., line onto plane or cylinder ruling).
-  const initPts = samples.map(s => s.hit.point);
-  if (isCollinearPoints(initPts, Math.min(1e-7, targetTol * 0.05))) {
-    const p0 = samples[0].hit.point, p1 = samples[samples.length - 1].hit.point;
-    const mid: Point = midpoint3(p0, p1);
-    if (minDistanceToTargetFaces(mid, runFaces) <= Math.min(fitTol, targetTol * 0.1)) {
-      return orientResult(makeCurve(curveId, 1, [0, 0, 1, 1], [[...p0], [...p1]], [1, 1]));
-    }
-  }
-
-  // 2. Exact rational quadratic circular-arc fast path (e.g. horizontal line onto cylinder/cone/sphere).
-  const exactArc = tryFitExactCircularArc(initPts, runFaces, curveId, Math.max(1e-8, fitTol));
-  if (exactArc) return orientResult(exactArc);
-
-  // 3. Adaptive cubic B-spline interpolation with guaranteed point-on-surface refinement.
-  let fitted: Curve | null = null;
-  const checkFracs = [0.25, 0.5, 0.75] as const;
-
-  for (let pass = 0; pass < 12; pass++) {
-    const pts: PlainPoint[] = samples.map(s => [s.hit.point[0], s.hit.point[1], s.hit.point[2]]);
-    const deg = Math.min(3, pts.length - 1);
-    const plain = interpolateCurvePlain(pts, deg);
-    fitted = makeCurve(curveId, plain.degree, plain.knots, plain.points, plain.weights);
-
-    if (samples.length >= poleCap) break;
-
-    const evalFit = curveEvaluator(fitted);
-    const [u0, u1] = curveDomain(fitted);
-    // Chord parameters matching interpolateCurvePlain
-    const ch = [0];
-    for (let i = 1; i < pts.length; i++) ch.push(ch[i - 1] + dist(pts[i - 1], pts[i]));
-    const chTotal = ch[ch.length - 1] || 1;
-    const params = ch.map(v => u0 + (u1 - u0) * (v / chTotal));
-
-    const insertions: { t: number; hit: SurfaceHit; err: number }[] = [];
-    for (let i = 0; i + 1 < samples.length; i++) {
-      let worstErr = 0;
-      let worstFrac = 0.5;
-      for (const frac of checkFracs) {
-        const uTest = params[i] + frac * (params[i + 1] - params[i]);
-        const err = minDistanceToTargetFaces(evalFit(uTest), runFaces);
-        if (err > worstErr) {
-          worstErr = err;
-          worstFrac = frac;
-        }
-      }
-      if (worstErr > fitTol) {
-        const tIns = useChebyshev
-          ? fromCheb(toCheb(samples[i].t) + worstFrac * (toCheb(samples[i + 1].t) - toCheb(samples[i].t)))
-          : samples[i].t + worstFrac * (samples[i + 1].t - samples[i].t);
-        const hIns = projectPointOntoFaces(runFaces, at(tIns), mode, dir, basis, samples[i].hit, run.branchSign)
-          ?? projectPointOntoFaces(faces, at(tIns), mode, dir, basis, samples[i].hit, run.branchSign);
-        if (hIns) insertions.push({ t: tIns, hit: hIns, err: worstErr });
-      }
-    }
-
-    if (!insertions.length) break;
-    const room = poleCap - samples.length;
-    if (room <= 0) break;
-    insertions.sort((a, b) => b.err - a.err);
-    const chosen = insertions.slice(0, room).map(({ t, hit }) => ({ t, hit }));
-    samples = dedupeSamples([...samples, ...chosen].sort((a, b) => a.t - b.t));
-  }
-
-  if (fitted && poleCap >= 12 && measureMaxSurfaceError(fitted, runFaces, 128) > fitTol) {
-    // Cubic B-splines with <= 64 poles cannot always achieve <= 1e-7 mm across wide curved arcs
-    // (e.g. a 180 deg S-curve on an R=30 cylinder floors at ~5.6e-6 mm in degree 3).
-    // Promote to a degree-5 (quintic) uniform Chebyshev B-spline (O(h^6) -> ~3e-8 mm at 64 poles).
-    const qN = Math.min(poleCap - 1, 63);
-    const qPts: PlainPoint[] = [[...run.startHit.point]];
-    let qPrev = run.startHit;
-    for (let i = 1; i < qN; i++) {
-      const t = useChebyshev ? fromCheb(i / qN) : run.tStart + (runSpan * i) / qN;
-      const h = projectPointOntoFaces(runFaces, at(t), mode, dir, basis, qPrev, run.branchSign)
-        ?? projectPointOntoFaces(faces, at(t), mode, dir, basis, qPrev, run.branchSign);
-      if (h && dist(h.point, qPts[qPts.length - 1]) > 1e-8) {
-        qPts.push([h.point[0], h.point[1], h.point[2]]);
-        qPrev = h;
-      }
-    }
-    if (dist(run.endHit.point, qPts[qPts.length - 1]) <= 1e-8 && qPts.length > 1) {
-      qPts[qPts.length - 1] = [...run.endHit.point];
-    } else {
-      qPts.push([...run.endHit.point]);
-    }
-    if (qPts.length >= 6) {
-      try {
-        const plain5 = interpolateCurvePlain(qPts, 5);
-        const quintic = makeCurve(curveId, plain5.degree, plain5.knots, plain5.points, plain5.weights);
-        if (measureMaxSurfaceError(quintic, runFaces, 128) < measureMaxSurfaceError(fitted, runFaces, 128)) {
-          fitted = quintic;
-        }
-      } catch {
-        // Keep cubic fit if quintic collocation is ill-conditioned on degenerate point spacing.
-      }
-    }
-  }
-
-  return fitted ? orientResult(fitted) : null;
+  const pieces = fitSegment(run.tStart, run.tEnd, run.startHit, run.endHit, curveId, 0);
+  if (!pieces.length) return [];
+  return run.reversed ? pieces.reverse().map(c => reverseNurbsCurve(c)) : pieces;
 }
 
 /**
@@ -2188,16 +2234,18 @@ export function projectCurvesOntoFaces(input: ProjectCurveInput): ProjectCurveRe
             }
           }
         }
-        const curve = fitRunToNurbs(at, run, targetFaces, input.mode, dir, basis, tolerance, `${idPrefix}_r${ci}_${si}_${ri}`, perRunPoleCap);
-        if (!curve) continue;
+        const curves = fitRunToNurbs(at, run, targetFaces, input.mode, dir, basis, tolerance, `${idPrefix}_r${ci}_${si}_${ri}`, perRunPoleCap);
+        if (!curves.length) continue;
         const faceNames = [...run.faceSet].map(idx => targetFaces[idx].name);
-        allFitted.push({
-          curve,
-          faces: faceNames,
-          trimmed: run.trimmed,
-          chainedTransitions: run.chainedTransitions,
-          inputClosed,
-        });
+        for (const curve of curves) {
+          allFitted.push({
+            curve,
+            faces: faceNames,
+            trimmed: run.trimmed,
+            chainedTransitions: run.chainedTransitions,
+            inputClosed,
+          });
+        }
       }
     }
   }

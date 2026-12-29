@@ -336,6 +336,15 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       context: { safeMax, edgeLengthMM: +L.toFixed(6), requiredSetbackMM: +need.toFixed(6) },
     };
   };
+  // Pre-validate competing opposite/adjacent planar finishes BEFORE 3-edge corner setbacks so
+  // symmetric impossible batches (e.g. box 20x20x10 fillet r=8 > h/2=5) report [RADIUS_EXCEEDS_FACE]
+  // with the exact limiting face span rather than a secondary corner setback error (#6041).
+  const allowOverflow = options.overflow === 'auto';
+  const allowCliff = kind === 'fillet' && !!(options.keepTopEdge || options.rollOver || allowOverflow);
+  const cliffPlans = (kind === 'fillet' && !options.radii) || (kind === 'chamfer' && !allowOverflow)
+    ? validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom, allowCliff, allowOverflow, kind, options.chamfer)
+    : new Map<string, StraightCliffPlan>();
+
   const trims = new Map<string, number[]>();
   if (kind === 'fillet' && !options.radii && !(options.shape && options.shape.kind !== 'circular')) for (const [v, incident] of atVertex) {
     const here = incident.filter(e => chain.has(e.id) && !skip.has(e.id));
@@ -352,7 +361,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const outs = here.map(e => ends(e).find(x => x.v === v)!.out), setbacks = outs.map(d => dotSub(C, V, d));
     here.forEach((e, k) => {
       const L = dist(ends(e)[1].x, ends(e)[0].x);
-      if (!(setbacks[k] > 0) || setbacks[k] >= L) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm does not fit (the corner needs ${+setbacks[k].toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`, setbackDiag(e.name ?? e.id, setbacks[k], L));
+      if (!(setbacks[k] > 0) || setbacks[k] >= L) refuse('PARAMETER', `edge ${e.name ?? e.id}: a fillet of ${size} mm does not fit (the corner needs ${+setbacks[k].toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`, setbackDiag(e.name ?? e.id, setbacks[k], L));
       const t = trims.get(e.id) ?? [0, 0]; t[ends(e)[0].v === v ? 0 : 1] = setbacks[k]; trims.set(e.id, t);
     });
     // (Added, a concave corner's tool is kept within g of the air side of each face: its cone reaches well past V, and
@@ -364,13 +373,8 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   // Corner blends at both ends of one edge must leave some of it between them.
   for (const [eid, [t0, t1]] of trims) {
     const e = body.edges.find(x => x.id === eid)!, [E0, E1] = ends(e), L = dist(E1.x, E0.x);
-    if (t0 + t1 >= L - tol) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm is too large (the corners at its ends need ${+(t0 + t1).toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`, setbackDiag(e.name ?? e.id, t0 + t1, L));
+    if (t0 + t1 >= L - tol) refuse('PARAMETER', `edge ${e.name ?? e.id}: a fillet of ${size} mm is too large (the corners at its ends need ${+(t0 + t1).toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`, setbackDiag(e.name ?? e.id, t0 + t1, L));
   }
-  const allowOverflow = options.overflow === 'auto';
-  const allowCliff = kind === 'fillet' && !!(options.keepTopEdge || options.rollOver || allowOverflow);
-  const cliffPlans = (kind === 'fillet' && !options.radii) || (kind === 'chamfer' && !allowOverflow)
-    ? validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom, allowCliff, allowOverflow, kind, options.chamfer)
-    : new Map<string, StraightCliffPlan>();
   // R10.3a (D92): two finished edges meeting at an inside corner of the face they share, where the edge between their
   // other faces (not finished) turns the other way to the fillet — convex for a concave fillet (a lug's corner standing
   // on a tube), concave for a convex one: the ball rolls round that edge from one to the other, and they are one chain.
@@ -516,7 +520,19 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
               if (po) { computedPast[i] = { o: po.a, n: po.n }; continue; }
             }
             const ga = geom(across!);
-            computedPast[i] = ga.kind === 'plane' ? { o: ga.o, n: ga.n } : { o: end.x, n: normalOf(ga, end.x) ?? sheetNormal(faces.get(across!)!, end.x) };
+            // At a shallow/near-tangent convex planar-cap corner (dot(nO, nA) > 0.9, e.g. G2 squircle
+            // cylinder-to-plane 0.086 deg transitions, #5996), across's tangent plane is nearly parallel
+            // to the chain tangent so an inward-curving arc's inner offset circle can never cross it.
+            // Stop marchPast at the exact angle-bisector miter plane unit(nA - nO) instead.
+            const otherOfO = facesOf(o.e).find(f => f !== shared[0]);
+            const nO = otherOfO ? (normalOf(geom(otherOfO), end.x) ?? sheetNormal(faces.get(otherOfO)!, end.x)) : null;
+            const nA = normalOf(ga, end.x) ?? sheetNormal(faces.get(across!)!, end.x);
+            const bis = planarCapCorner && convex0 && nO && dot(nO, nA) > 0.9 ? sub(nA, nO) : null;
+            if (bis && len(bis) > 1e-6) {
+              computedPast[i] = { o: end.x, n: unit(bis) };
+            } else {
+              computedPast[i] = ga.kind === 'plane' ? { o: ga.o, n: ga.n } : { o: end.x, n: nA };
+            }
             continue;
           }
           // (The end's other faces: not the sides, nor a side's smooth continuation past the end — the same normal there.)
@@ -713,7 +729,35 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
             refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edges ${e.name} and ${o.name} meet at an inside corner of their face; finishing both there is not supported yet`, vertexBlendDiagnostic(e.name ?? o.name));
           }
         }
-        sharedCorner[i] = true; return 1;
+        sharedCorner[i] = true;
+        // Scale the miter overrun to the actual corner turn angle theta (#5996):
+        // - At a 90 deg corner tan(theta/2) = 1 (unchanged).
+        // - At a near-tangent planar-cap joint (< 1.14 deg, e.g. G2 squircle straight-to-arc 0.086 deg),
+        //   clip both analytic cylinder/torus tools at the exact angle-bisector plane unit(end.out - oe.out)
+        //   to eliminate grazing torus-cylinder sliver intersections (radial mismatch is O(theta^2*r/R) < 1e-7 mm).
+        // - At transverse shallow convex corners (e.g. 8.6 deg), scale the overrun to 2.5 * tan(theta/2).
+        let maxTanHalf = 0;
+        for (const o of meeting) {
+          const oe = ends(o).find(x => x.v === end.v)!;
+          const cosTurn = clamp(-dot(end.out, oe.out), -1, 1);
+          const tanHalf = Math.sqrt(Math.max(0, 1 - cosTurn) / Math.max(1e-12, 1 + cosTurn));
+          if (tanHalf > maxTanHalf) maxTanHalf = tanHalf;
+        }
+        if (kind === 'fillet' && meeting.length === 1 && maxTanHalf < 0.01 && convexAt(sides)) {
+          const o = meeting[0], oUses = usesOf.get(o.id) ?? [];
+          const shared = uses.findIndex(u => facesOf(o).includes(u.face.id));
+          if (shared >= 0 && uses[shared].geometry.kind === 'plane' && okChamferPair(uses) && okChamferPair(oUses)) {
+            const oe = ends(o).find(x => x.v === end.v)!;
+            const bis = sub(end.out, oe.out);
+            if (len(bis) > 1e-6) {
+              endPlanes[i] = { kind: 'plane', o: end.x, n: unit(bis) };
+              ends1[i] = 0.15;
+              miterClip[i] = true;
+              return ends1[i];
+            }
+          }
+        }
+        return Math.min(1, Math.max(0.15, 2.5 * maxTanHalf));
       }
       // (Not the edge's faces, nor their smooth continuations past the end — the same normal there, D90.)
       const own = uses.map(u => outwardNormal(u.geometry, end.x) ?? normalOf(u.geometry, end.x));
@@ -789,7 +833,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     }
     for (const [i, pl] of clipAt.entries()) if (pl && !(trim && trim[i])) {
       const end = i === 0 ? E0 : E1, kept = addScaled(end.x, end.out, 1e-3 * dist(E1.x, E0.x));
-      tool.brep = clipTool(tool.brep, pl.kind === 'plane' ? { kind: 'plane', o: end.x, n: pl.n } : pl, kept, 4 * scaleMM + 10, ends1[i] * 4 * size, id, `${id}_t`, { x: end.x, out: end.out, back: Math.min(0.45 * dist(E1.x, E0.x), 4 * size) });
+      tool.brep = clipTool(tool.brep, pl.kind === 'plane' ? { kind: 'plane', o: end.x, n: pl.n } : pl, kept, 4 * scaleMM + 10, Math.max(1, ends1[i]) * 4 * size, id, `${id}_t`, { x: end.x, out: end.out, back: Math.min(0.45 * dist(E1.x, E0.x), 4 * size) });
     }
     (tool.convex ? convexTools : concaveTools).push(tool.brep);
     if (kind === 'fillet' && pair === 'plane-cylinder' && tool.convex && closedCircle.has(e.id) && chain.size === 2

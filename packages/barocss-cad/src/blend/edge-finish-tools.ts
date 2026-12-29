@@ -527,6 +527,13 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
       g = gClip;
       clippedApexChamfer = true;
     } else {
+      // On an open circular arc (e.g. a quarter-circle transition on a planar side face), validate
+      // adjacent face spans before reporting a closed-circle curvature limit so callers see the
+      // true limiting face dimension ([RADIUS_EXCEEDS_FACE]) rather than a bogus circle radius (#6041).
+      if (!closed && (tip < 1e-9 * R || minRho(profile) < -1e-9 * R)) {
+        fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex, size);
+        refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm exceeds the ${+R.toFixed(6)} mm adjacent arc radius (max ${kind} radius < ${+R.toFixed(6)} mm)`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
+      }
       if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
       if (minRho(profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the ${kind} reaches the axis`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
       supportTurnAwayIdx = kind === 'fillet' && closed && !convex

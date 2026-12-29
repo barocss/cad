@@ -580,8 +580,25 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const { pts, tris, uv, domain, normals: exact, boundaryCount: boundary } = surfRes;
         // (A point added there takes the surface's own normal, along Su × Sv, as the others have.)
         let D1: ReturnType<typeof surfaceD1Evaluator> | undefined;
+        let domUV: { readonly u: readonly [number, number]; readonly v: readonly [number, number] } | undefined;
         for (let i = exact.length, n = splitTakenDiagonals(face.id, pts, uv, tris, domain, boundary, surfaceEvaluator(face.surface), segIndex, diagonals, capacity); n && i < pts.length; i++) {
-          const d = (D1 ??= surfaceD1Evaluator(face.surface))(uv[i][0], uv[i][1]), c = cross(d.du, d.dv);
+          const evD1 = (D1 ??= surfaceD1Evaluator(face.surface));
+          let d: ReturnType<typeof evD1>;
+          try {
+            d = evD1(uv[i][0], uv[i][1]);
+          } catch {
+            // One-sided limit at exact C0 interior surface knots (#6028).
+            const dom = (domUV ??= {
+              u: [face.surface.knotsU[face.surface.degreeU], face.surface.knotsU[face.surface.controlPoints.length]],
+              v: [face.surface.knotsV[face.surface.degreeV], face.surface.knotsV[face.surface.controlPoints[0].length]],
+            });
+            const eu = 1e-9 * Math.max(1e-12, dom.u[1] - dom.u[0]);
+            const ev = 1e-9 * Math.max(1e-12, dom.v[1] - dom.v[0]);
+            const nu = uv[i][0] + eu < dom.u[1] ? uv[i][0] + eu : Math.max(dom.u[0], uv[i][0] - eu);
+            const nv = uv[i][1] + ev < dom.v[1] ? uv[i][1] + ev : Math.max(dom.v[0], uv[i][1] - ev);
+            d = evD1(nu, nv);
+          }
+          const c = cross(d.du, d.dv);
           exact.push(len(c) > 0 ? unit(c) : null);
         }
         emit(face.id, 'trimmed', pts, tris, null, exact, sign);

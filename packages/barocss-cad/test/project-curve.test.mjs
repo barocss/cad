@@ -992,3 +992,127 @@ test('#5835: project-curve + split-face accuracy (<= 1e-7 mm) on analytic cylind
     e => e instanceof CadPartError && /positive parameter range/i.test(e.message),
   );
 });
+
+test('#5995: adaptive run subdivision converges <= 1e-4 mm on 5-station smooth elliptical NURBS loft split_face', () => {
+  // 45-deg rotated quarter-ellipses so side0 (+Y) and side2 (-Y) span the S-curve seamlessly
+  const ellipseNurbsSeg = (rx, ry, cy) => {
+    const w = Math.SQRT1_2;
+    const pt = th => [rx * Math.cos(th), cy + ry * Math.sin(th)];
+    const tan = th => [-rx * Math.sin(th), ry * Math.cos(th)];
+    const corner = (a, b) => {
+      const p0 = pt(a), t0 = tan(a), p1 = pt(b), t1 = tan(b);
+      const det = t0[0] * (-t1[1]) - t0[1] * (-t1[0]);
+      const s = ((p1[0] - p0[0]) * (-t1[1]) - (p1[1] - p0[1]) * (-t1[0])) / det;
+      return [p0[0] + s * t0[0], p0[1] + s * t0[1]];
+    };
+    const angs = [-Math.PI / 4, Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4];
+    return [0, 1, 2, 3].map(i => ({
+      kind: 'nurbs',
+      start: pt(angs[i]),
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [pt(angs[i]), corner(angs[i], angs[i + 1]), pt(angs[i + 1])],
+      weights: [1, w, 1],
+    }));
+  };
+  const stations = [
+    ['s0', -76, 10, 7, 34],
+    ['s1', -42, 24, 17, 36],
+    ['s2', 0, 34, 22, 37],
+    ['s3', 44, 26, 18, 35],
+    ['s4', 72, 11, 8, 33],
+  ];
+  const hullDoc = docOf([
+    ...stations.map(([id, , rx, ry, cy]) => ({
+      id,
+      kind: 'sketch',
+      profile: 'loop',
+      segments: ellipseNurbsSeg(rx, ry, cy),
+    })),
+    {
+      id: 'hull',
+      kind: 'loft',
+      sections: stations.map(([id, z]) => ({ sketch: id, z })),
+      smooth: true,
+    },
+  ]);
+  // Rotate Z-axis loft onto X-axis (matching the YZ-station fuselage orientation)
+  const zToX = [0, 0, 1, 1, 0, 0, 0, 1, 0];
+  const hullBrep = transformBrep(outputOf(evaluateCadPart(hullDoc), 'hull').brep, { matrix: zToX, offset: [0, 0, 0] });
+  assert.equal(checkBrep(hullBrep, { strict: true }).valid, true);
+  const volBefore = brepMassProperties(hullBrep, 1).volume;
+
+  // S-curve projected along +Y onto the 5-station smooth NURBS loft
+  const sCurve = {
+    kind: 'curve',
+    id: 's_split',
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [[-80, -40, 35], [-25, -40, 41], [25, -40, 33], [78, -40, 37]],
+    weights: [1, 1, 1, 1],
+  };
+  const sideFaces = hullBrep.faces.filter(f => f.name?.includes('.side')).map(f => f.name);
+  const proj = projectCurvesOntoFaces({
+    brep: hullBrep,
+    faces: sideFaces,
+    curves: [sCurve],
+    mode: 'along-direction',
+    direction: [0, 1, 0],
+    tolerance: 1e-4,
+    id: 'proj_5995',
+  });
+  assert.ok(proj.pieces.length >= 2, `expected multi-piece adaptive projection, got ${proj.pieces.length}`);
+  assert.ok(proj.report.maxSurfaceErrorMM <= 1e-4, `maxSurfaceErrorMM ${proj.report.maxSurfaceErrorMM} > 1e-4`);
+  for (const piece of proj.pieces) {
+    assert.ok(piece.curve.controlPoints.length <= 64, 'every adaptive piece respects <= 64 kernel pole cap');
+    assert.doesNotThrow(() => validateCurve(piece.curve));
+  }
+
+  // Split every hit curved side face cleanly using per-face adaptive projection without [OFF_SURFACE]
+  let splitBrep = hullBrep;
+  let splitCount = 0;
+  for (const faceName of ['hull.side0', 'hull.side2']) {
+    const faceProj = projectCurvesOntoFaces({
+      brep: splitBrep,
+      faces: [faceName],
+      curves: [sCurve],
+      mode: 'along-direction',
+      direction: [0, 1, 0],
+      tolerance: 1e-4,
+      id: `proj_${faceName.replace(/[^a-zA-Z0-9_]/g, '_')}`,
+    });
+    assert.ok(faceProj.report.maxSurfaceErrorMM <= 1e-4, `${faceName} maxSurfaceErrorMM ${faceProj.report.maxSurfaceErrorMM} > 1e-4`);
+    const splitRes = splitFaceAlongCurve(splitBrep, faceName, faceProj.curves);
+    assert.equal(splitRes.pieces.length, 2, `${faceName} must split into 2 faces`);
+    splitBrep = splitRes.brep;
+    splitCount++;
+  }
+  assert.equal(splitCount, 2);
+  assert.equal(checkBrep(splitBrep, { strict: true }).valid, true);
+  assert.equal(splitBrep.faces.length, hullBrep.faces.length + 2, 'splitting 2 side faces adds 2 faces');
+  const volAfter = brepMassProperties(splitBrep, 1).volume;
+  assert.ok(Math.abs(volAfter - volBefore) / volBefore < 1e-6, `volume drifted: ${volAfter} vs ${volBefore}`);
+
+  // Rotated / off-origin SE(3) invariance check
+  const th = 22 * Math.PI / 180;
+  const rotM = [Math.cos(th), -Math.sin(th), 0, Math.sin(th), Math.cos(th), 0, 0, 0, 1];
+  const shift = [12, -18, 9];
+  const xformPt = p => [
+    rotM[0] * p[0] + rotM[1] * p[1] + rotM[2] * p[2] + shift[0],
+    rotM[3] * p[0] + rotM[4] * p[1] + rotM[5] * p[2] + shift[1],
+    rotM[6] * p[0] + rotM[7] * p[1] + rotM[8] * p[2] + shift[2],
+  ];
+  const rotHull = transformBrep(hullBrep, { matrix: rotM, offset: shift });
+  const rotCurve = { ...sCurve, id: 's_split_rot', controlPoints: sCurve.controlPoints.map(xformPt) };
+  const rotDir = [rotM[1], rotM[4], rotM[7]];
+  const rotProj = projectCurvesOntoFaces({
+    brep: rotHull,
+    faces: rotHull.faces.filter(f => f.name?.includes('.side')).map(f => f.name),
+    curves: [rotCurve],
+    mode: 'along-direction',
+    direction: rotDir,
+    tolerance: 1e-4,
+    id: 'proj_5995_rot',
+  });
+  assert.ok(rotProj.report.maxSurfaceErrorMM <= 1e-4, `rotated maxSurfaceErrorMM ${rotProj.report.maxSurfaceErrorMM} > 1e-4`);
+});

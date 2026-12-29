@@ -91,3 +91,67 @@ test('a translated ellipse retains its per-triangle fallback instead of getting 
     near(vector(mesh.normals, i), unit(sum), 'noncircular ruled tessellation uses triangle normals');
   }
 });
+
+test('#6018: 3-station rounded-rect loft + top fillet preserves clean ruled horizontal strips with zero sideways sawtooth normal tilt', () => {
+  const roundedRect = (w, h, r) => {
+    const x = w / 2, y = h / 2;
+    return [
+      { kind: 'line', start: [-x + r, -y] },
+      { kind: 'arc', start: [x - r, -y], center: [x - r, -y + r], direction: 'ccw' },
+      { kind: 'line', start: [x, -y + r] },
+      { kind: 'arc', start: [x, y - r], center: [x - r, y - r], direction: 'ccw' },
+      { kind: 'line', start: [x - r, y] },
+      { kind: 'arc', start: [-x + r, y], center: [-x + r, y - r], direction: 'ccw' },
+      { kind: 'line', start: [-x, y - r] },
+      { kind: 'arc', start: [-x, -y + r], center: [-x + r, -y + r], direction: 'ccw' },
+    ];
+  };
+  const loftDoc = [
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: roundedRect(232, 164, 16) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: roundedRect(232, 164, 16) },
+    { id: 's2', kind: 'sketch', profile: 'loop', segments: roundedRect(206, 138, 13) },
+    {
+      id: 'plinth',
+      kind: 'loft',
+      smooth: true,
+      sections: [
+        { sketch: 's0', z: 0 },
+        { sketch: 's1', z: 7 },
+        { sketch: 's2', z: 33 },
+      ],
+    },
+  ];
+  const base = brepOf(loftDoc);
+  const topEdges = base.edges.filter(e => e.name?.includes('plinth.top')).map(e => e.name);
+  const filleted = brepOf([...loftDoc, { id: 'f', kind: 'fillet', target: 'plinth', edges: topEdges, radius: 2.4 }]);
+  const mesh = tessellateBrep(filleted, { segmentsPerQuarter: 8 });
+  const faceById = new Map(filleted.faces.map(f => [f.id, f]));
+  // Verify every flat-in-U ruled loft side (degreeU === 1, degreeV === 3) retains clean ruled strip tessellation
+  const flatSides = filleted.faces.filter(f => f.name?.startsWith('plinth.side') && f.surface.degreeU === 1);
+  assert.equal(flatSides.length, 4, `expected 4 flat-in-U loft sides, got ${flatSides.map(f => f.name).join(',')}`);
+  for (const bf of flatSides) {
+    const name = bf.name;
+    const mf = mesh.faces.find(f => f.faceId === bf.id);
+    assert.ok(mf, `missing tessellated face ${name}`);
+    assert.equal(mf.kind, 'ruled', `${name} must retain ruled strip tessellation after top fillet`);
+    let maxSpanZ = 0;
+    let maxSideTilt = 0;
+    // Detect whether the wall's horizontal ruling runs along X (side normal has nx === 0) or Y (ny === 0)
+    const cp0 = bf.surface.controlPoints[0][0], cp1 = bf.surface.controlPoints[1][0];
+    const isYWall = Math.abs(cp1[0] - cp0[0]) > Math.abs(cp1[1] - cp0[1]);
+    for (let k = mf.indexOffset; k < mf.indexOffset + mf.indexCount; k += 3) {
+      const i0 = mesh.indices[k], i1 = mesh.indices[k + 1], i2 = mesh.indices[k + 2];
+      const p0 = vector(mesh.positions, i0), p1 = vector(mesh.positions, i1), p2 = vector(mesh.positions, i2);
+      maxSpanZ = Math.max(maxSpanZ, Math.max(p0[2], p1[2], p2[2]) - Math.min(p0[2], p1[2], p2[2]));
+      const tn = unit(cross(sub(p1, p0), sub(p2, p0)));
+      maxSideTilt = Math.max(maxSideTilt, Math.abs(isYWall ? tn[0] : tn[1]));
+      for (const vi of [i0, i1, i2]) {
+        const vn = vector(mesh.normals, vi);
+        maxSideTilt = Math.max(maxSideTilt, Math.abs(isYWall ? vn[0] : vn[1]));
+      }
+    }
+    assert.ok(maxSideTilt < 1e-6, `${name} sideways sawtooth normal tilt ${maxSideTilt} >= 1e-6`);
+    assert.ok(maxSpanZ <= 5.0, `${name} triangle Z-span ${maxSpanZ} mm exceeds 5.0 mm`);
+  }
+  assert.ok(faceById.size >= 34);
+});
