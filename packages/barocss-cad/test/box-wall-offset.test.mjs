@@ -148,12 +148,21 @@ test('the native API restricts this wall route to the original rectangular Extru
   assert.ok(movedReport.valid, JSON.stringify(movedReport.issues)); assert.equal(movedReport.counts.shells, 1);
   close(brepMassProperties(moved, 1).volume, cutVolume + 2 * 800, 'disjoint cut + side0 offset volume', 1e-6);
   close(Math.min(...moved.vertices.map(v => v.point[1])), -2, 'offset side0 y_min', 1e-9);
-  // A full-height notch through side0 splits that wall into two faces: the offset still refuses (no single face).
+  // A full-height notch through side0 splits that wall into two coplanar pieces (side0#1, side0#2); since #5348
+  // baseMatches offsets both coplanar split pieces together (23,600 mm^3 + 2 * 36 * 20 = 25,040 mm^3), while a
+  // truly nonexistent face still refuses cleanly.
   const notch = document(); notch.features.splice(2, 0,
     { id: 'slot', kind: 'sketch', profile: 'rectangle', min: [18, -1], max: [22, 5] },
     { id: 'tool', kind: 'extrude', sketch: 'slot', height: 20 }, { id: 'cut', kind: 'difference', target: 'box', tool: 'tool' });
-  notch.features.at(-1).target = 'cut'; assert.doesNotThrow(() => evaluateCadPart({ ...notch, features: notch.features.slice(0, -1) }));
-  assert.throws(() => evaluateCadPart(notch), error => ['GEOMETRY', 'CAPABILITY', 'REFERENCE'].includes(error.code) && /missing or ambiguous/.test(error.message));
+  notch.features.at(-1).target = 'cut';
+  const notchedMoved = evaluateCadPart(notch).outputs.at(-1).brep;
+  assert.equal(checkBrep(notchedMoved, { strict: true }).valid, true);
+  close(brepMassProperties(notchedMoved, 1).volume, (40 * 30 - 4 * 5) * 20 + 2 * 36 * 20, 'coplanar split side0 offset volume', 1e-6);
+  const missing = document('box.nonexistent', 2); missing.features.splice(2, 0,
+    { id: 'slot', kind: 'sketch', profile: 'rectangle', min: [18, -1], max: [22, 5] },
+    { id: 'tool', kind: 'extrude', sketch: 'slot', height: 20 }, { id: 'cut', kind: 'difference', target: 'box', tool: 'tool' });
+  missing.features.at(-1).target = 'cut';
+  assert.throws(() => evaluateCadPart(missing), error => ['GEOMETRY', 'CAPABILITY', 'REFERENCE'].includes(error.code));
 });
 
 test('legacy cap native bytes, cap refusal strings and tilted Replace remain unchanged', () => {
