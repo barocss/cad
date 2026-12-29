@@ -382,5 +382,6 @@ export function emitScopedBodyWithMirror(
     ...(rec.decalOf ? { decalOf: rec.decalOf } : {}),
     ...(rec.decalTargetNodeIdx !== undefined ? { decalTargetNodeIdx: rec.decalTargetNodeIdx } : {}),
     ...(rec.decalScaleTicks ? { decalScaleTicks: rec.decalScaleTicks } : {}),
+    ...(rec.decalText ? { decalText: rec.decalText } : {}),
   });
 }

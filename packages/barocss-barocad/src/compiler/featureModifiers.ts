@@ -162,7 +162,7 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  if (tryEmitThreadOrTextModifier(text, env, ctx, localBodies)) {
+  if (tryEmitThreadOrTextModifier(text, env, scope, ctx, localBodies)) {
     return true;
   }
 
@@ -603,6 +603,7 @@ export function tryEmitBodyModifierStatement(
           ...(depNextSide ? { side: depNextSide } : {}),
           decalTargetNodeIdx: nextIdx,
           ...(nextScaleTicks ? { decalScaleTicks: nextScaleTicks } : {}),
+          ...(!hasRot && depRec.decalText ? { decalText: depRec.decalText } : {}),
         });
       }
     }

@@ -15,8 +15,8 @@ import { midpoint3, dot2 } from '../core/vec3.js';
 const KEYS = new Set([
   'id', 'kind', 'target', 'faces', 'sketch', 'curves', 'mode', 'direction', 'trimToFace', 'tolerance', 'expect', 'suppressed',
 ]);
-const MAX_FACES = 64;
-const MAX_CURVES = 64;
+const MAX_FACES = 256;
+const MAX_CURVES = 256;
 
 export function mapPoint2To3(p: readonly [number, number], frame?: Frame): Point {
   if (!frame) return [p[0], p[1], 0];

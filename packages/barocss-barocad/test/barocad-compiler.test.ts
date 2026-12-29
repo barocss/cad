@@ -14030,6 +14030,91 @@ test('thin_extrude honors analytic path corner_r with exact round-trip parity an
   }
 });
 
+test('emboss mode=decal emits silkscreen text bodies 0.02 mm proud with zero fusion, zero interference, round-trip parity, and strict refusals', () => {
+  const src = [
+    'material chassis base="#1e2228" metalness=0.6 roughness=0.35',
+    'material silkscreen base="#f5e6c8" metalness=0.0 roughness=0.6',
+    'box panel size=[120, 40, 60] material=chassis',
+    'emboss panel text="VOL" depth=0.12 size=6 face=front at=[0, 12] mode=decal material=silkscreen',
+    'emboss panel text="TONE" depth=0.1 size=5 face=front at=[0, -12] mode=decal color="#ffaa22"',
+    'emboss panel text="TOP" depth=0.1 size=6 face=top mode=decal material=silkscreen color="#fff8e8"',
+  ].join('\n');
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  assert.equal(compiled.evaluatedBodyCount, 4, 'expected host + 3 separate decal bodies (zero boolean fusion)');
+  const ev = evaluateDoc(compiled.doc, 1);
+  assert.equal(ev.ok, true, ev.ok ? '' : JSON.stringify(ev.diagnostics));
+  if (!ev.ok) return;
+
+  // Host volume unchanged (120 * 40 * 60 = 288,000 mm^3)
+  const hostBody = ev.bodies.find((b) => Math.abs((b.volume ?? 0) - 288_000) < 1e-3);
+  assert.ok(hostBody, 'host panel volume must remain untouched at 288000 mm^3');
+  const volDecal = ev.bodies.find((b) => Math.abs(b.mesh.bounds.min[0] - (hostBody.mesh.bounds.max[0] + 0.02)) < 1e-4 && b.mesh.bounds.max[2] > (hostBody.mesh.bounds.min[2] + hostBody.mesh.bounds.max[2]) / 2 + 5);
+  assert.ok(volDecal, 'VOL decal must sit exactly 0.02 mm proud of host +X front face');
+  assert.ok(Math.abs((volDecal.mesh.bounds.max[0] - volDecal.mesh.bounds.min[0]) - 0.12) < 1e-4);
+  const topDecal = ev.bodies.find((b) => Math.abs(b.mesh.bounds.min[2] - (hostBody.mesh.bounds.max[2] + 0.02)) < 1e-4);
+  assert.ok(topDecal, 'TOP decal must sit exactly 0.02 mm proud of host +Z top face');
+
+  // Zero interference across all bodies
+  const clearance = analyzeBarocadAssemblyClearance(compiled);
+  assert.equal(clearance.hasInterference, false, `expected 0 interference, got ${JSON.stringify(clearance.interferingPairs)}`);
+  assert.equal(clearance.totalInterferenceVolumeMm3, 0);
+
+  // Exact decompile round-trip preserving mode=decal, material, color, face, size, and at
+  const decompiled = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(decompiled, /emboss panel text="VOL" depth=0\.12 face=front at=\[0, 12\] mode=decal material=mat_2/);
+  assert.match(decompiled, /emboss panel text="TONE" depth=0\.1 size=5 face=front at=\[0, -12\] mode=decal color="#ffaa22"/);
+  assert.match(decompiled, /emboss panel text="TOP" depth=0\.1 mode=decal color="#fff8e8" material=mat_3/);
+  const rt = verifyBarocadScript(src, { checkRoundTrip: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `expected exact round-trip parity, got ${rt.roundTripVolRelErr}`);
+
+  // Rotated transform after emboss mode=decal preserves exact rotated BBox & volume on round-trip
+  for (const rotStr of ['[0, 0, 45]', '[25, 35, 45]']) {
+    const rotSrc = [
+      'material chassis base="#1e2228" metalness=0.6 roughness=0.35',
+      'material silkscreen base="#f5e6c8" metalness=0.0 roughness=0.6',
+      'box c size=[80, 40, 30] material=chassis',
+      'emboss c text="VOL" depth=0.12 size=6 face=front at=[0, 4] mode=decal material=silkscreen',
+      `transform c rot=${rotStr} at=[10, -5, 8]`,
+    ].join('\n');
+    const rotRt = verifyBarocadScript(rotSrc, { checkRoundTrip: true });
+    assert.equal(rotRt.ok, true, `rot=${rotStr} round-trip failed: ${rotRt.errors.join('; ')}`);
+    assert.ok((rotRt.roundTripVolRelErr ?? 1) <= 1e-6, `rot=${rotStr} volRelErr=${rotRt.roundTripVolRelErr}`);
+  }
+
+  // Pure translation after emboss mode=decal still folds cleanly as `emboss ... mode=decal`
+  const trSrc = [
+    'material silkscreen base="#f5e6c8" metalness=0.0 roughness=0.6',
+    'box c size=[80, 40, 30]',
+    'emboss c text="VOL" depth=0.12 size=6 face=front at=[0, 4] mode=decal material=silkscreen',
+    'transform c at=[10, -5, 8]',
+  ].join('\n');
+  const trCompiled = compileBarocad(trSrc);
+  assert.equal(trCompiled.ok, true, trCompiled.ok ? '' : trCompiled.errors.join('; '));
+  if (trCompiled.ok) {
+    assert.match(decompileStudioDocToBarocad(trCompiled.doc), /emboss c text="VOL" depth=0\.12 face=front at=\[0, 4\] mode=decal/);
+  }
+  const trRt = verifyBarocadScript(trSrc, { checkRoundTrip: true });
+  assert.equal(trRt.ok, true, trRt.errors.join('; '));
+  assert.ok((trRt.roundTripVolRelErr ?? 1) <= 1e-6, `tr volRelErr=${trRt.roundTripVolRelErr}`);
+
+  // Strict refusals for invalid mode / color / material combinations
+  for (const [bad, pattern] of [
+    ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=paint', /expected solid \| decal/i],
+    ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 color="#ffffff"', /requires mode=decal/i],
+    ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=solid material=steel', /requires mode=decal/i],
+    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 mode=decal', /does not support mode/i],
+    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 color="#ffffff"', /does not support mode/i],
+    ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=decal material=missing_mat', /unknown material/i],
+  ] as const) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for:\n${bad}`);
+    assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
+  }
+});
+
 test('sketch mixed analytic curve chaining (move/line/arc r=/arc via=/bezier/close) compiles, extrudes, thin-extrudes, round-trips, and rejects invalid inputs', () => {
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('move [x,y] | line [x,y] | arc to=[x,y]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);

@@ -730,7 +730,7 @@ const UNTRIM_SURFACE_KEYS = keySet('target faces mode keepParent');
 const BLEND_SURFACE_KEYS = keySet('a b continuity bulge1 bulge2 flipA flipB reverse expect');
 const BLEND_SIDE_KEYS = new Set(['target', 'edges', 'face']);
 const BLEND_SIDE_NAMES = ['a', 'b'] as const;
-const BLEND_MAX_EDGES = 32;
+const BLEND_MAX_EDGES = 256;
 
 export function blendSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;

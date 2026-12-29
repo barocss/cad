@@ -518,20 +518,14 @@ test('general open NURBS sweep enforces typed refusals for velocity mismatch, fo
   assert.throws(() => evaluateCadPart(selfCross),
     error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');
 
-  // 5) Over segment budget (> 8 segments)
-  const nineSegs = [
-    { kind: 'line', start: [-2, -2] },
-    { kind: 'line', start: [0, -2] },
-    { kind: 'arc', start: [1, -2], center: [1, -1], direction: 'ccw' },
-    { kind: 'line', start: [2, -1] },
-    { kind: 'line', start: [2, 1] },
-    { kind: 'line', start: [1, 2] },
-    { kind: 'line', start: [-1, 2] },
-    { kind: 'line', start: [-2, 1] },
-    { kind: 'line', start: [-2, 0] },
-  ];
+  // 5) Over segment budget (> 64 segments)
+  const sixtyFiveSegs = Array.from({ length: 65 }, (_, i) => {
+    const a = (2 * Math.PI * i) / 65;
+    const p = [2 * Math.cos(a), 2 * Math.sin(a)];
+    return i === 0 ? { kind: 'arc', start: p, center: [0, 0], direction: 'ccw' } : { kind: 'line', start: p };
+  });
   const tooMany = document(validRail);
-  tooMany.features[0].segments = nineSegs;
+  tooMany.features[0].segments = sixtyFiveSegs;
   delete tooMany.features[0].sideTags;
   assert.throws(() => evaluateCadPart(tooMany),
     error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');

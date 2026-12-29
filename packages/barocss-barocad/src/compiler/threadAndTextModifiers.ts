@@ -18,6 +18,7 @@ import {
   VALID_TEXT_OP_KEYS,
   VALID_THREAD_KEYS,
   type BodyRecord,
+  type GeometryScopeSpec,
   type SliceEvaluatorContext,
 } from './types.js';
 
@@ -370,6 +371,7 @@ function reduceBalancedUnion(ctx: SliceEvaluatorContext, bodyIndices: readonly n
 export function tryEmitThreadOrTextModifier(
   text: string,
   env: Readonly<Record<string, number>>,
+  scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
 ): boolean {
@@ -499,6 +501,21 @@ export function tryEmitThreadOrTextModifier(
     if (!VALID_FACE_DIRECTIONS.has(faceRaw)) {
       throw new Error(`Invalid ${op} face "${kv.face}" (expected top | bottom | front | back | left | right)`);
     }
+    const modeRaw = kv.mode !== undefined
+      ? (parseQuotedString(kv.mode) ?? kv.mode).trim().toLowerCase()
+      : 'solid';
+    if (op === 'engrave') {
+      if (kv.mode !== undefined || kv.color !== undefined || kv.material !== undefined) {
+        throw new Error('engrave does not support mode, color, or material');
+      }
+    } else {
+      if (modeRaw !== 'solid' && modeRaw !== 'decal') {
+        throw new Error(`Invalid emboss mode "${kv.mode}" (expected solid | decal)`);
+      }
+      if (modeRaw !== 'decal' && (kv.color !== undefined || kv.material !== undefined)) {
+        throw new Error('emboss color/material requires mode=decal');
+      }
+    }
     const offset2D: [number, number] = kv.at !== undefined ? parseVec2(kv.at, env, 'length', `${op} at`) : [0, 0];
     const strokes = layoutVectorTextStrokes(label, size, offset2D);
     if (strokes.length === 0) {
@@ -523,12 +540,15 @@ export function tryEmitThreadOrTextModifier(
         `engrave depth (${depth} mm) must be strictly less than body thickness along ${faceRaw} (${faceSpan.toFixed(2)} mm) to avoid through-cut`,
       );
     }
+    const isDecal = op === 'emboss' && modeRaw === 'decal';
     const baseMargin = Math.min(0.2, Math.max(0.05, depth * 0.5));
     const margin = op === 'emboss' ? Math.min(baseMargin, faceSpan * 0.45) : baseMargin;
-    const plane = op === 'emboss'
-      ? buildFacePlane(bounds, faceRaw, -margin)
-      : buildFacePlane(bounds, faceRaw, -depth);
-    const extHeight = depth + margin;
+    const plane = isDecal
+      ? buildFacePlane(bounds, faceRaw, 0.02)
+      : op === 'emboss'
+        ? buildFacePlane(bounds, faceRaw, -margin)
+        : buildFacePlane(bounds, faceRaw, -depth);
+    const extHeight = isDecal ? depth : depth + margin;
 
     const strokeBodyIndices: number[] = [];
     for (const stroke of strokes) {
@@ -551,6 +571,35 @@ export function tryEmitThreadOrTextModifier(
       strokeBodyIndices.push(ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: extHeight }));
     }
     const combinedStrokeToolIdx = reduceBalancedUnion(ctx, strokeBodyIndices);
+    if (isDecal) {
+      const look = ctx.resolveAppearance(kv, scope);
+      const rawMatName = kv.material !== undefined ? (parseQuotedString(kv.material) ?? kv.material).trim() : undefined;
+      let k = 1;
+      let decalId = `__text_decal_${targetId}_${k}`;
+      while (localBodies.has(decalId)) {
+        k++;
+        decalId = `__text_decal_${targetId}_${k}`;
+      }
+      const fullTargetId = scope.prefix ? `${scope.prefix}.${targetId}` : targetId;
+      localBodies.set(decalId, {
+        nodeIdx: combinedStrokeToolIdx,
+        rootIdx: combinedStrokeToolIdx,
+        color: look.color,
+        material: look.material,
+        decalOf: fullTargetId,
+        decalTargetNodeIdx: target.nodeIdx,
+        decalText: {
+          text: label,
+          depth,
+          size,
+          face: faceRaw,
+          ...(Math.abs(offset2D[0]) > 1e-6 || Math.abs(offset2D[1]) > 1e-6 ? { at: [offset2D[0], offset2D[1]] as const } : {}),
+          ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
+          ...(rawMatName ? { materialName: rawMatName } : {}),
+        },
+      });
+      return true;
+    }
     const nextIdx = op === 'emboss'
       ? ctx.pushNode({
           kind: 'union',

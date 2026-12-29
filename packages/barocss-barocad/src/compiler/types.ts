@@ -149,6 +149,9 @@ export const VALID_TEXT_OP_KEYS: ReadonlySet<string> = new Set([
   'size',
   'face',
   'at',
+  'mode',
+  'color',
+  'material',
 ]);
 
 export const VALID_HOLE_KEYS: ReadonlySet<string> = new Set([
@@ -442,6 +445,16 @@ export interface DecalScaleTicksMeta {
   readonly labelSize?: number;
 }
 
+export interface DecalTextMeta {
+  readonly text: string;
+  readonly depth: number;
+  readonly size: number;
+  readonly face: 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right';
+  readonly at?: readonly [number, number];
+  readonly color?: string;
+  readonly materialName?: string;
+}
+
 export interface BodyRecord {
   nodeIdx: number;
   rootIdx: number;
@@ -457,6 +470,7 @@ export interface BodyRecord {
   decalOf?: string;
   decalTargetNodeIdx?: number;
   decalScaleTicks?: DecalScaleTicksMeta;
+  decalText?: DecalTextMeta;
 }
 
 export interface PlaneRecord {

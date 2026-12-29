@@ -177,7 +177,9 @@ function tryExactDyadicArc(segment: Extract<ProfileSegment, { kind: 'arc' }>, or
   };
 }
 
-/** Admit a simple closed line-and-arc section (up to 8 segments); preserve exact dyadic charts when available. */
+const OPEN_RMF_MIXED_MAX_SIDES = 64;
+
+/** Admit a simple closed line-and-arc section (up to 64 segments); preserve exact dyadic charts when available. */
 export function admitOpenRmfMixedProfile(
   outer: readonly ProfileSegmentInput[],
   tags: SideTags | undefined,
@@ -185,8 +187,8 @@ export function admitOpenRmfMixedProfile(
   allowGeneral = false,
 ): OpenRmfMixedProfile {
   const unsupported = () => refuse('CAPABILITY', allowGeneral
-    ? '[OPEN_SWEEP_PROFILE] Fitted section-law sweep needs one simple closed line/arc section with valid circular arcs and at most eight sides.'
-    : '[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one simple closed line-and-arc section with valid circular arcs and at most eight sides.');
+    ? `[OPEN_SWEEP_PROFILE] Fitted section-law sweep needs one simple closed line/arc section with valid circular arcs and at most ${OPEN_RMF_MIXED_MAX_SIDES} sides.`
+    : `[OPEN_SWEEP_PROFILE] Fitted mixed sweep needs one simple closed line-and-arc section with valid circular arcs and at most ${OPEN_RMF_MIXED_MAX_SIDES} sides.`);
   const expanded: readonly ProfileSegmentInput[] =
     allowGeneral && outer.length === 1 && outer[0].kind === 'arc'
       ? [
@@ -205,7 +207,7 @@ export function admitOpenRmfMixedProfile(
   const effectiveTags = expanded !== outer && tags?.outer.length === 1
     ? { ...tags, outer: [`${tags.outer[0]}_0`, `${tags.outer[0]}_1`] }
     : tags;
-  if (expanded.length < 2 || expanded.length > 8
+  if (expanded.length < 2 || expanded.length > OPEN_RMF_MIXED_MAX_SIDES
     || (!allowGeneral && (!expanded.some(segment => segment.kind === 'line') || !expanded.some(segment => segment.kind === 'arc')))) return unsupported();
   let loop;
   try { loop = buildProfileLoop(expanded); } catch { return unsupported(); }

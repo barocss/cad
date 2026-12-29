@@ -277,7 +277,7 @@ repeat 2 linear step=[10, 0, 0]:
     }
   }
 
-  const tooDeepRepeat = compileBarocad(`
+  const nested4Repeat = compileBarocad(`
 part pin:
   box b size=[2, 2, 2]
 repeat 2 linear step=[5, 0, 0]:
@@ -286,9 +286,26 @@ repeat 2 linear step=[5, 0, 0]:
       repeat 2 linear step=[5, 5, 0]:
         place pin as p
 `);
+  assert.equal(nested4Repeat.ok, true, nested4Repeat.ok ? '' : nested4Repeat.errors.join('; '));
+  if (nested4Repeat.ok) {
+    assert.equal(nested4Repeat.evaluatedBodyCount, 16);
+  }
+
+  const tooDeepRepeat = compileBarocad(`
+part pin:
+  box b size=[2, 2, 2]
+repeat 2 linear step=[5, 0, 0]:
+  repeat 2 linear step=[0, 5, 0]:
+    repeat 2 linear step=[0, 0, 5]:
+      repeat 2 linear step=[5, 5, 0]:
+        repeat 2 linear step=[10, 0, 0]:
+          repeat 2 linear step=[0, 10, 0]:
+            repeat 2 linear step=[0, 0, 10]:
+              place pin as p
+`);
   assert.equal(tooDeepRepeat.ok, false);
   if (!tooDeepRepeat.ok) {
-    assert.match(tooDeepRepeat.errors[0], /repeat nesting depth exceeds maximum limit of 3/);
+    assert.match(tooDeepRepeat.errors[0], /repeat nesting depth exceeds maximum limit of 6/);
   }
 
   // 4. Repeat unknown-part error deduplication (1 error instead of count=3 or 128)
@@ -1900,7 +1917,7 @@ boss housing od=8 id=3 h=10 hole_depth=14 at=[0,0] face=floor ribs=0 rib_t=1.2
     /exceeds maximum/,
   );
   assert.throws(
-    () => layoutVectorTextStrokes('갉'.repeat(55), 4),
+    () => layoutVectorTextStrokes('갉'.repeat(110), 4),
     new RegExp(`exceeding maximum \\(${MAX_VECTOR_TEXT_STROKES}\\)`),
   );
   const deepEngrave = compileBarocad('box plate size=[80, 40, 6]\nengrave plate text="TEST" depth=25 size=6 face=top');
@@ -3106,7 +3123,7 @@ test('scale_ticks rejects unknown target, invalid count/major_every/face/h/width
     [`${cyl}scale_ticks c face=curved count=12 depth=0`, /depth/i],
     [`${cyl}scale_ticks c face=curved count=12 mode=engrave depth=25`, /radius/i],
     [`${hollow}scale_ticks c face=curved count=12 mode=engrave depth=2.5`, /wall thickness/i],
-    [`${cyl}scale_ticks c face=curved count=80 mode=engrave`, /72/i],
+    [`${cyl}scale_ticks c face=curved count=241 mode=engrave`, /240/i],
     [`${cyl}scale_ticks c face=curved count=12 mode=paint`, /mode/i],
     [`${cyl}scale_ticks c face=curved count=12 axis=w`, /axis/i],
     [`${cyl}scale_ticks c face=curved count=12 axis=x`, /aligned with axis=x/i],
@@ -3117,7 +3134,7 @@ test('scale_ticks rejects unknown target, invalid count/major_every/face/h/width
     [`${cyl}scale_ticks c face=curved count=12 labels=deg label_every=0`, /label_every/i],
     [`${cyl}scale_ticks c face=curved count=12 labels=deg label_every=2.5`, /label_every/i],
     [`${cyl}scale_ticks c face=curved count=12 labels=deg label_every=99`, /label_every/i],
-    [`${cyl}scale_ticks c face=curved count=360 labels=deg label_every=1`, /max 36/i],
+    [`${cyl}scale_ticks c face=curved count=360 labels=deg label_every=1`, /max 120/i],
     [`${cyl}scale_ticks c face=curved count=12 labels=deg label_size=0`, /label_size/i],
     [`${cyl}scale_ticks c face=curved count=12 labels=deg label_size=-1`, /label_size/i],
     [`${cyl}scale_ticks c face=curved count=12 labels=deg label_size=20`, /label_size/i],

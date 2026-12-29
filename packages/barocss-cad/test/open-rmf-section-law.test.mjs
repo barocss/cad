@@ -309,10 +309,28 @@ test('section-law open RMF sweep supports general simple closed line/arc profile
   assert.equal(checkBrep(multiSpanCircle.brep, { strict: true }).valid, true);
   assert.ok(massPropertiesOf(multiSpanCircle, 1).volume > 3000);
 
-  // Negative refusals: > 8 sides, self-intersecting bowtie, degenerate zero-radius arc, holes
-  const nineSides = polySegs(Array.from({ length: 9 }, (_, i) => [5 * Math.cos((2 * Math.PI * i) / 9), 5 * Math.sin((2 * Math.PI * i) / 9)]));
+  // 12-side contoured line+arc profile (previously refused at > 8 sides) sweeps cleanly along a 3D cubic rail
+  const contoured12 = [];
+  const octR = 6;
+  const chamferAng = Math.PI / 6; // 6 straight + 6 arc = 12 sides
+  for (let i = 0; i < 6; i++) {
+    const a0 = (2 * Math.PI * i) / 6;
+    const a1 = a0 + chamferAng;
+    contoured12.push(
+      { kind: 'line', start: [octR * Math.cos(a0), octR * Math.sin(a0)] },
+      { kind: 'arc', start: [octR * Math.cos(a1), octR * Math.sin(a1)], center: [0, 0], direction: 'ccw' },
+    );
+  }
+  const swept12 = evalSegs(contoured12, openCubicRail, { twist: 30, scale: 0.85 }, {
+    sketch: { plane: { origin: [0, 0, 0], normal: [30, 0, 10], xAxis: [0, 1, 0] } },
+  });
+  assert.equal(checkBrep(swept12.brep, { strict: true }).valid, true);
+  assert.equal(swept12.brep.faces.length, 14, 'expected 12 side faces + 2 end caps');
+
+  // Negative refusals: > 64 sides, self-intersecting bowtie, degenerate zero-radius arc, holes
+  const sixtyFiveSides = polySegs(Array.from({ length: 65 }, (_, i) => [5 * Math.cos((2 * Math.PI * i) / 65), 5 * Math.sin((2 * Math.PI * i) / 65)]));
   const bowtie = polySegs([[-5, -5], [5, 5], [5, -5], [-5, 5]]);
-  assert.throws(() => evalSegs(nineSides, makeStraight(40), { twist: 45, scale: 0.8 }), (e) => e.code === 'OPEN_SWEEP_PROFILE');
+  assert.throws(() => evalSegs(sixtyFiveSides, makeStraight(40), { twist: 45, scale: 0.8 }), (e) => e.code === 'OPEN_SWEEP_PROFILE');
   assert.throws(() => evalSegs(bowtie, makeStraight(40), { twist: 45, scale: 0.8 }), (e) => e.code === 'OPEN_SWEEP_PROFILE');
   assert.throws(() => evaluateCadPart({
     format: 'barocss-cad-part',
