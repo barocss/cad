@@ -2333,7 +2333,7 @@ test('Wave 7D refuses invalid, degenerate, collinear, non-finite, and unknown-re
     ['offset_plane xy from=xz offset=5', /conflicts with built-in datum plane/],
     ['offset_plane p1 from=xy face=top offset=5', /cannot combine datum plane/],
     ['offset_plane p1 from=missing offset=5', /Unknown plane or body/],
-    ['offset_plane p1 from=xy offset=10\nsketch s on p1 at=[0, 0, 5]:\n  rect w=5 h=5', /cannot also specify at=/],
+    ['offset_plane p1 from=xy offset=10\nsketch s on p1 at=[0, 0]:\n  rect w=5 h=5', /Expected 3 components/],
     ['sketch s on no_such_plane:\n  rect w=5 h=5', /Unknown sketch plane "no_such_plane"/],
     ['sketch p on xy:\n  path [[0, 0], [10, 0]]\nplane_along_path mp path=p t=0.5 distance=5', /both t= and distance=/],
     ['sketch p on xy:\n  path [[0, 0], [10, 0]]\nplane_along_path mp path=p t=1.5', /expected 0\.\.1/],
@@ -3493,4 +3493,34 @@ test('#5899, #5900, #5881, #5880 adversarial refusals and structured diagnostics
   );
   assert.equal(untrimDiag.kind, 'geometry_refused');
   assert.equal(untrimDiag.remediation?.action, 'adjust_value');
+});
+
+test('#5838/#5889/#5859 ergonomics validation refusals and prompt coverage', () => {
+  const badCases: readonly [string, RegExp][] = [
+    // #5838 construction plane sketch invalid at/rot/tilt
+    ['plane_at_angle p axis=y angle=30\nsketch s on p at=[1, 2]:\n  rect w=5 h=5', /Expected 3 components/i],
+    ['plane_at_angle p axis=y angle=30\nsketch s on p rot=10mm:\n  rect w=5 h=5', /Dimension mismatch/i],
+    ['plane_at_angle p axis=y angle=30\nsketch s on p tilt=10mm:\n  rect w=5 h=5', /Dimension mismatch/i],
+    // #5889 invalid anchor values
+    ['box b size=[10, 10, 10] anchor=top', /Invalid box anchor "top" \(expected center \| base\)/i],
+    ['cylinder c r=5 h=10 anchor=bottom', /Invalid cylinder anchor "bottom" \(expected center \| base\)/i],
+    ['cone cn r1=5 h=10 anchor=tip', /Invalid cone anchor "tip" \(expected center \| base\)/i],
+    // #5859 pipe_flange flat/hub conflicts & invalid bounds
+    ['pipe_flange pf style=weld-neck od=120 t=14 bore=45 bcd=92 bolt_d=12 hub=false', /not applicable to style=weld-neck/i],
+    ['pipe_flange pf style=blind od=120 t=14 bcd=92 bolt_d=12 hub=false', /not applicable to style=blind/i],
+    ['pipe_flange pf od=54 t=4 bore=16 bcd=42 bolt_d=3.4 hub=false hub_h=10', /cannot be combined with positive hub_h/i],
+    ['pipe_flange pf od=54 t=4 bore=16 bcd=42 bolt_d=3.4 hub=false hub_d=24', /cannot be combined with hub_d/i],
+    ['pipe_flange pf od=54 t=4 bore=16 bcd=42 bolt_d=3.4 hub_h=1', /hubHeight must be 0 \(flat\) or at least 2 mm/i],
+    ['pipe_flange pf style=weld-neck od=120 t=14 bore=45 bcd=92 bolt_d=12 hub_h=0', /must be > 0/i],
+  ];
+  for (const [src, re] of badCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('; '), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('; ')}`);
+  }
+
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[anchor=center|base]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('hub=false|hub_h=0'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });

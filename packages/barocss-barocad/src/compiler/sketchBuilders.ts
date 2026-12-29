@@ -2,10 +2,16 @@ import type { DocPlane, LoopSegment, ModelNode } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
   clamp,
+  cross3,
+  dot3,
+  eulerXYZToMat3,
+  evalAngleExpr,
   evalLengthExpr,
   extractLeadingArrayAndRest,
+  parseAngleVec3,
   parseKvArgs,
   parseStrictBool,
+  parseVec3,
   projectSketchPointTo3D,
   splitTopLevelCommas,
 } from './parseHelpers.js';
@@ -898,4 +904,63 @@ export function computeProfileRadialExtent(profileSk: SketchRecord): number {
     return maxR;
   }
   return 0;
+}
+
+/** Composes local `at=[u,v,n]`, `rot=[rx,ry,rz]` or scalar `rot=<deg>`, and `tilt=<deg>` onto a construction plane. */
+export function composeConstructionSketchPlane(
+  base: DocPlane,
+  kv: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, number>>,
+): DocPlane {
+  const norm3 = (v: readonly [number, number, number]): [number, number, number] => {
+    const l = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / l, v[1] / l, v[2] / l];
+  };
+  const ez = norm3(base.normal);
+  const rawX = base.xAxis;
+  const xDotZ = dot3(rawX, ez);
+  const ex = norm3([rawX[0] - xDotZ * ez[0], rawX[1] - xDotZ * ez[1], rawX[2] - xDotZ * ez[2]]);
+  const ey = norm3(cross3(ez, ex));
+
+  const localAt = kv.at !== undefined ? parseVec3(kv.at, env, [0, 0, 0], 'length', 'sketch at') : [0, 0, 0];
+  const origin: [number, number, number] = [
+    base.origin[0] + localAt[0] * ex[0] + localAt[1] * ey[0] + localAt[2] * ez[0],
+    base.origin[1] + localAt[0] * ex[1] + localAt[1] * ey[1] + localAt[2] * ez[1],
+    base.origin[2] + localAt[0] * ex[2] + localAt[1] * ey[2] + localAt[2] * ez[2],
+  ];
+
+  let localRot: [number, number, number] = [0, 0, 0];
+  if (kv.rot !== undefined) {
+    const trimmed = kv.rot.trim();
+    if (trimmed.startsWith('[')) {
+      localRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'sketch rot');
+    } else {
+      const rz = evalAngleExpr(kv.rot, env, 'sketch rot');
+      if (!Number.isFinite(rz)) throw new Error(`Invalid sketch rot "${kv.rot}"`);
+      localRot = [0, 0, rz];
+    }
+  }
+  const tilt = kv.tilt !== undefined ? evalAngleExpr(kv.tilt, env, 'sketch tilt') : 0;
+  if (!Number.isFinite(tilt)) throw new Error(`Invalid sketch tilt "${kv.tilt}"`);
+
+  const hasRot =
+    Math.abs(localRot[0]) > 1e-9 ||
+    Math.abs(localRot[1]) > 1e-9 ||
+    Math.abs(localRot[2]) > 1e-9 ||
+    Math.abs(tilt) > 1e-9;
+  if (!hasRot) {
+    return { origin, normal: ez, xAxis: ex };
+  }
+
+  const m = eulerXYZToMat3([localRot[0] + tilt, localRot[1], localRot[2]]);
+  const toWorld = (lx: number, ly: number, lz: number): [number, number, number] => [
+    lx * ex[0] + ly * ey[0] + lz * ez[0],
+    lx * ex[1] + ly * ey[1] + lz * ez[1],
+    lx * ex[2] + ly * ey[2] + lz * ez[2],
+  ];
+  const newN = norm3(toWorld(m[2], m[5], m[8]));
+  const rawNewX = toWorld(m[0], m[3], m[6]);
+  const nxDot = dot3(rawNewX, newN);
+  const newX = norm3([rawNewX[0] - nxDot * newN[0], rawNewX[1] - nxDot * newN[1], rawNewX[2] - nxDot * newN[2]]);
+  return { origin, normal: newN, xAxis: newX };
 }

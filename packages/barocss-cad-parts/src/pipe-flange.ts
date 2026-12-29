@@ -116,33 +116,49 @@ export function buildPipeFlange(
   } else {
     if (!(boreDiameter >= 4)) fail('PARAMETER', 'pipe-flange boreDiameter must be at least 4 mm');
     const rBore = boreDiameter / 2;
-    const rHub = hubDiameter / 2;
+    const isFlatSlipOn = style === 'slip-on' && hubHeight >= 0 && hubHeight <= 1e-4;
     if (hasRF && !(rRF >= rBore + 1.5)) {
       fail('PARAMETER', 'pipe-flange raisedFaceDiameter must exceed boreDiameter by at least 3 mm');
     }
-    if (!(rHub >= rBore + 2)) {
-      fail('PARAMETER', 'pipe-flange hubDiameter must exceed boreDiameter by at least 4 mm');
-    }
-    if (!(rHub <= rPCD - rBolt - 1.0)) {
-      fail('PARAMETER', 'pipe-flange hubDiameter must clear the inner edge of the bolt holes by at least 1 mm');
-    }
-    if (!(hubHeight >= 2)) fail('PARAMETER', 'pipe-flange hubHeight must be at least 2 mm');
-
-    const rNeck = style === 'weld-neck'
-      ? (spec.neckDiameter !== undefined ? spec.neckDiameter / 2 : rBore + Math.max(2.5, (rHub - rBore) * 0.45))
-      : rHub;
-    if (style === 'weld-neck' && (!(rNeck >= rBore + 1.5) || !(rNeck <= rHub))) {
-      fail('PARAMETER', 'pipe-flange weld-neck neckDiameter must lie between boreDiameter + 3 mm and hubDiameter');
-    }
-
-    if (hasRF) {
-      pts.push([rBore, 0], [rRF, 0], [rRF, rfH], [rOD, rfH], [rOD, rfH + flangeThickness]);
+    if (isFlatSlipOn) {
+      if (hasRF) {
+        pts.push([rBore, 0], [rRF, 0], [rRF, rfH], [rOD, rfH], [rOD, rfH + flangeThickness], [rBore, rfH + flangeThickness]);
+      } else {
+        pts.push([rBore, 0], [rOD, 0], [rOD, flangeThickness], [rBore, flangeThickness]);
+      }
     } else {
-      pts.push([rBore, 0], [rOD, 0], [rOD, flangeThickness]);
+      const rHub = hubDiameter / 2;
+      if (!(rHub >= rBore + 2)) {
+        fail('PARAMETER', 'pipe-flange hubDiameter must exceed boreDiameter by at least 4 mm');
+      }
+      if (!(rHub <= rPCD - rBolt - 1.0)) {
+        fail('PARAMETER', 'pipe-flange hubDiameter must clear the inner edge of the bolt holes by at least 1 mm');
+      }
+      if (!(hubHeight >= 2)) {
+        fail(
+          'PARAMETER',
+          style === 'slip-on'
+            ? 'pipe-flange hubHeight must be 0 (flat) or at least 2 mm'
+            : 'pipe-flange hubHeight must be at least 2 mm',
+        );
+      }
+
+      const rNeck = style === 'weld-neck'
+        ? (spec.neckDiameter !== undefined ? spec.neckDiameter / 2 : rBore + Math.max(2.5, (rHub - rBore) * 0.45))
+        : rHub;
+      if (style === 'weld-neck' && (!(rNeck >= rBore + 1.5) || !(rNeck <= rHub))) {
+        fail('PARAMETER', 'pipe-flange weld-neck neckDiameter must lie between boreDiameter + 3 mm and hubDiameter');
+      }
+
+      if (hasRF) {
+        pts.push([rBore, 0], [rRF, 0], [rRF, rfH], [rOD, rfH], [rOD, rfH + flangeThickness]);
+      } else {
+        pts.push([rBore, 0], [rOD, 0], [rOD, flangeThickness]);
+      }
+      pts.push([rHub, rfH + flangeThickness]);
+      pts.push([rNeck, rfH + flangeThickness + hubHeight]);
+      pts.push([rBore, rfH + flangeThickness + hubHeight]);
     }
-    pts.push([rHub, rfH + flangeThickness]);
-    pts.push([rNeck, rfH + flangeThickness + hubHeight]);
-    pts.push([rBore, rfH + flangeThickness + hubHeight]);
   }
 
   const profile: ProfileSegmentInput[] = pts.map(p => ({ kind: 'line', start: p }));

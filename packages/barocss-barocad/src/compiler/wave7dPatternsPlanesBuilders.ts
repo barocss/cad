@@ -32,6 +32,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import { evaluateBarocadDocCached } from './sliceEvalCache.js';
+import { composeConstructionSketchPlane } from './sketchBuilders.js';
 import type { BodyRecord, PlaneRecord, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 
 const VALID_LIN_FP_KEYS = new Set(['axis', 'spacing', 'count', 'source', 'as']);
@@ -88,24 +89,24 @@ export function resolveSketchPlaneTarget(
   targetRaw: string,
   planes: ReadonlyMap<string, PlaneRecord>,
   kv: Readonly<Record<string, string>>,
-): { planeName: 'xy' | 'xz' | 'yz'; plane: DocPlane; planeRef: number } | null {
+  env: Readonly<Record<string, number>> = {},
+): { planeName: 'xy' | 'xz' | 'yz'; plane: DocPlane; planeRef?: number } | null {
   const lower = targetRaw.toLowerCase();
   if (DATUM_PLANES.has(lower)) return null;
   const rec = planes.get(targetRaw);
   if (!rec) {
     throw new Error(`Unknown sketch plane "${targetRaw}" (expected xy | xz | yz or a defined construction plane)`);
   }
-  if (kv.at !== undefined || kv.rot !== undefined || kv.tilt !== undefined) {
-    throw new Error(`sketch on construction plane "${targetRaw}" cannot also specify at=, rot=, or tilt=`);
-  }
-  const n = rec.plane.normal;
+  const hasOffsetOrRot = kv.at !== undefined || kv.rot !== undefined || kv.tilt !== undefined;
+  const plane = hasOffsetOrRot ? composeConstructionSketchPlane(rec.plane, kv, env) : rec.plane;
+  const n = plane.normal;
   const planeName: 'xy' | 'xz' | 'yz' =
     Math.abs(n[0]) >= Math.abs(n[1]) && Math.abs(n[0]) >= Math.abs(n[2])
       ? 'yz'
       : Math.abs(n[1]) >= Math.abs(n[2])
         ? 'xz'
         : 'xy';
-  return { planeName, plane: rec.plane, planeRef: rec.nodeIdx };
+  return { planeName, plane, ...(hasOffsetOrRot ? {} : { planeRef: rec.nodeIdx }) };
 }
 
 function parseIntInRange(raw: string | undefined, env: Readonly<Record<string, number>>, label: string, min: number, max: number): number {

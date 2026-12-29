@@ -400,9 +400,18 @@ export function emitGeometryLines(
         try {
           const kv = parseKvArgs(restRaw.replace(/:\s*$/, ''));
           assertAllowedKvKeys(kv, VALID_SKETCH_KEYS, 'sketch');
-          const cPlane = resolveSketchPlaneTarget(planeRaw, planes, kv);
+          const cPlane = resolveSketchPlaneTarget(planeRaw, planes, kv, env);
           if (cPlane) {
-            activeSketch = { id, planeName: cPlane.planeName, origin: [0, 0, 0], rot: [0, 0, 0], tilt: 0, plane: cPlane.plane, planeRef: cPlane.planeRef, indent };
+            activeSketch = {
+              id,
+              planeName: cPlane.planeName,
+              origin: [0, 0, 0],
+              rot: [0, 0, 0],
+              tilt: 0,
+              plane: cPlane.plane,
+              ...(cPlane.planeRef !== undefined ? { planeRef: cPlane.planeRef } : {}),
+              indent,
+            };
           } else {
             const origin = parseVec3(kv.at, env, [0, 0, 0], 'length', 'sketch at');
             const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'sketch rot');
