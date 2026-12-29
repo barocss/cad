@@ -155,13 +155,15 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (rRaw === undefined) throw new Error('sphere requires positive r');
     const r = evalLengthExpr(rRaw, env, 'sphere radius');
     if (!Number.isFinite(r) || r <= 0) throw new Error('sphere requires positive r');
-    const pts: [number, number][] = [[0, -r]];
-    for (let s = 1; s < 20; s++) {
-      const a = -Math.PI / 2 + (Math.PI * s) / 20;
-      pts.push([Math.max(1e-3, r * Math.cos(a)), r * Math.sin(a)]);
-    }
-    pts.push([0, r]);
-    const skIdx = ctx.pushNode({ kind: 'sketch', profile: 'polygon', points: pts, plane: revolvePlaneForAxis('z') });
+    const skIdx = ctx.pushNode({
+      kind: 'sketch',
+      profile: 'loop',
+      segments: [
+        { kind: 'arc', start: [0, -r], center: [0, 0], direction: 'ccw' },
+        { kind: 'line', start: [0, r] },
+      ],
+      plane: revolvePlaneForAxis('z'),
+    });
     const revIdx = ctx.pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
     const finalIdx = ctx.applyTransforms(
       revIdx,

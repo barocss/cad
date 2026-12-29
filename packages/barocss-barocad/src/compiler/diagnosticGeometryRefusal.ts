@@ -76,6 +76,32 @@ export function buildGeometryRefusedDiagnostic(
     };
   }
 
+  // Cliff-to-end [CONTACT_LEAVES_FACE] (#5914) and [SHELL_FACE_KIND] (#5870): reducing radius/wall by 50% does not resolve topology/face-kind limits.
+  if (/rolls along a sharp edge to the end of its run/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity,
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Exclude narrow/cliff junction edges with explicit edges=[...] or increase face offset/clearance.',
+      },
+    };
+  }
+  if (/\[SHELL_FACE_KIND\]|cannot be untrimmed for shelling/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity,
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Shell before adding fillets/trims, or use supported analytic/untrimmed faces.',
+      },
+    };
+  }
+
   // Corner setback exceeds edge length: parse actual `<L> mm edge` so we never suggest a radius > L (#5897).
   const edgeLenMatch = msg.match(/\bof a (\d+(?:\.\d+)?) mm edge\b/i);
   if (edgeLenMatch) {

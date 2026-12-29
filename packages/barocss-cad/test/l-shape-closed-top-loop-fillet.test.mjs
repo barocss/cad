@@ -293,3 +293,69 @@ test('Acute-notch concave fillets stay manifold across <60 deg notch angles, rad
     }
   }
 });
+
+test('#5911: 180-degree tangent-cusp mirror-seam closed top-loop fillet succeeds across radii and SE(3) frames', () => {
+  // Build a mirrored rounded half-profile whose corner_r=4 arcs meet tangentially at x=0 (180-deg antipodal cusp).
+  const halfPts = [[0, -20], [32, -16], [36, 0], [28, 22], [0, 24]];
+  const cornerR = 4;
+  const segs = [];
+  for (let i = 0; i < halfPts.length; i++) {
+    const pPrev = halfPts[(i + halfPts.length - 1) % halfPts.length];
+    const pCur = halfPts[i];
+    const pNext = halfPts[(i + 1) % halfPts.length];
+    const v1 = [pPrev[0] - pCur[0], pPrev[1] - pCur[1]];
+    const v2 = [pNext[0] - pCur[0], pNext[1] - pCur[1]];
+    const l1 = Math.hypot(v1[0], v1[1]), l2 = Math.hypot(v2[0], v2[1]);
+    const u1 = [v1[0] / l1, v1[1] / l1], u2 = [v2[0] / l2, v2[1] / l2];
+    const cosA = Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1]));
+    const halfAng = Math.acos(cosA) / 2;
+    const d = cornerR / Math.tan(halfAng);
+    const tIn = [pCur[0] + u1[0] * d, pCur[1] + u1[1] * d];
+    const tOut = [pCur[0] + u2[0] * d, pCur[1] + u2[1] * d];
+    const bis = [u1[0] + u2[0], u1[1] + u2[1]];
+    const bl = Math.hypot(bis[0], bis[1]);
+    const cDist = cornerR / Math.sin(halfAng);
+    const ctr = [pCur[0] + (bis[0] / bl) * cDist, pCur[1] + (bis[1] / bl) * cDist];
+    segs.push({ kind: 'arc', start: tIn, center: ctr, direction: 'ccw' });
+    segs.push({ kind: 'line', start: tOut });
+  }
+  const baseSym = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'loop', segments: segs },
+      { id: 'hr', kind: 'extrude', sketch: 'sk', height: 18 },
+      { id: 'hl', kind: 'mirror', target: 'hr', plane: { origin: [0, 0, 0], normal: [1, 0, 0] }, keep: true },
+    ],
+  }).outputs.at(-1).brep;
+  const baseVol = brepMassProperties(baseSym, 1).volume;
+  const topFace = baseSym.faces.find(f => f.name === 'hr.top');
+  assert.ok(topFace, 'expected hr.top on mirrored solid');
+
+  // Sweep radii r = 1.0, 2.0, 2.5 mm: strict watertight B-Rep + exact closed-form volume reduction (1 - pi/4)*r^2*P
+  let vol25 = 0;
+  for (const r of [1.0, 2.0, 2.5]) {
+    const res = finishBrepEdges(baseSym, faceEdges(baseSym, topFace), r, 'fillet', `sym_r${String(r).replace('.', '_')}`);
+    const v = brepMassProperties(res, 1).volume;
+    const expectedDelta = (1 - Math.PI / 4) * r * r * 204;
+    assert.ok(Math.abs((baseVol - v) - expectedDelta) < 0.05 * expectedDelta, `r=${r} delta=${baseVol - v} vs ~${expectedDelta}`);
+    assertStrictSolidParity(res, `sym_cusp_r${r}`, v, [0, 0, 1], 1e-8, 'hr.top');
+    if (r === 2.5) vol25 = v;
+  }
+
+  // Rotated + off-origin SE(3) invariance on the 180-deg cusp fillet
+  const R = rotMat(25, -15, 35, 42);
+  const expectedTopN = mulMatVec(R, [0, 0, 1]);
+  const tb = transformBrep(baseSym, { matrix: R, offset: [15, -20, 30] }, '_t');
+  const tf = tb.faces[baseSym.faces.indexOf(topFace)];
+  const resRot = finishBrepEdges(tb, faceEdges(tb, tf), 2.5, 'fillet', 'sym_rot');
+  assertStrictSolidParity(resRot, 'sym_cusp_rot', vol25, expectedTopN, 1e-6, tf.name);
+
+  // Oversized radius (> corner_r=4) refuses cleanly without corrupting B-Rep
+  assert.throws(
+    () => finishBrepEdges(baseSym, faceEdges(baseSym, topFace), 5.0, 'fillet', 'sym_too_big'),
+    err => err instanceof Error && /RADIUS|CONTACT|CAPABILITY|PARAMETER/i.test(err.message),
+  );
+});

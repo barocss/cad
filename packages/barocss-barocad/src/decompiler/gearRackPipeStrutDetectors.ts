@@ -167,6 +167,36 @@ export function tryDetectDomeLoop(
   return null;
 }
 
+export function tryDetectSphereLoop(
+  sk: SketchNode,
+  params: Readonly<Record<string, number>>,
+): number | null {
+  if (sk.profile !== 'loop' || sk.holes?.length || sk.regions?.length) return null;
+  if (detectRevolveAxis(sk.plane) !== 'z') return null;
+  const segs = sk.segments;
+  if (segs.length !== 2) return null;
+  const [s0, s1] = segs;
+  if (s0.kind !== 'arc' || s0.direction !== 'ccw' || s1.kind !== 'line') return null;
+  const p0x = numDim(s0.start[0], params);
+  const p0y = numDim(s0.start[1], params);
+  const cx = numDim(s0.center[0], params);
+  const cy = numDim(s0.center[1], params);
+  const p1x = numDim(s1.start[0], params);
+  const p1y = numDim(s1.start[1], params);
+  const r = p1y;
+  if (!(r > 0)) return null;
+  if (
+    Math.abs(p0x) < 1e-5 &&
+    Math.abs(p1x) < 1e-5 &&
+    Math.abs(cx) < 1e-5 &&
+    Math.abs(cy) < 1e-5 &&
+    Math.abs(p0y + r) < 1e-4
+  ) {
+    return r;
+  }
+  return null;
+}
+
 export function tryDetectGearLoop(
   sk: SketchNode,
   params: Readonly<Record<string, number>>,

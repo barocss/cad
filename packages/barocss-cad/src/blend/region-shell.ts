@@ -24,7 +24,7 @@ import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { brepFromPrismatic, prismaticExtrude } from '../brep/prismatic-solid.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { frameMat, grownRegion, joined, orthoBasis, parsePlanarRing2D, unifyArcRing2D } from './general-shell.js';
-import { chunksOf, curvePiece, edgeAngles, faceNormalNear, interpolateRationalCurve, isTrimmedPatchFace, offsetFace, regionSlab, SMOOTH_EDGE, untrimNurbsRegion, type OffsetCavityReport } from './offset-cavity.js';
+import { chunksOf, curvePiece, edgeAngles, faceNormalNear, interpolateRationalCurve, isTrimmedPatchFace, offsetFace, regionSlab, retrimIsoBoxNurbsFaces, SMOOTH_EDGE, untrimNurbsRegion, type OffsetCavityReport } from './offset-cavity.js';
 import { tryStackedLoftShell } from './stacked-loft-shell.js';
 import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg, clone3, lineSeg2 } from '../core/vec3.js';
@@ -58,12 +58,13 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
   if (!(t > 0)) refuse('the wall must be positive');
   const stacked = tryStackedLoftShell(body, t, open, id);
   if (stacked) return stacked;
-  let parts = partsOf(body, open);
+  // Clip iso-box-trimmed NURBS faces (e.g. elliptical/spline walls trimmed by a fillet) to exact untrimmed sub-patches.
+  let work = retrimIsoBoxNurbsFaces(body);
+  let parts = partsOf(work, open);
   // A face opened beside a region: the body run out through it (a tangent-continuous extension on it), the parts the extended body's.
-  let work = body;
   const opened = new Set(open);
   const besideRegion = (b: Brep, p: ReturnType<typeof partsOf>) => b.faces.filter(f => f.name && opened.has(f.name) && p.neighbours(f).some(g => p.regionOf.has(g.id)));
-  const exits = besideRegion(body, parts);
+  const exits = besideRegion(work, parts);
   let extendedWork = false;
   if (exits.length) {
     for (const f0 of exits) {
@@ -83,7 +84,10 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
       opened.delete(f.name!); opened.add(`${f.name}.ext`);
       extendedWork = true;
     }
-    if (extendedWork) parts = partsOf(work, opened);
+    if (extendedWork) {
+      work = retrimIsoBoxNurbsFaces(work);
+      parts = partsOf(work, opened);
+    }
   }
   const size = parts.size, slabs: Brep[] = [], reports: OffsetCavityReport[] = [];
   parts.bands.forEach((P, k) => slabs.push(bandOf(P.n, P.o, t, 4 * size * (1 + 0.013 * k), `${id}_p${k}`)));

@@ -20,7 +20,7 @@ import { deleteFacesAndHeal } from '../brep/direct-heal.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
 import { generalShell, type ShellJoin } from './general-shell.js';
-import { offsetCavity, offsetShell, smoothOffsetBody } from './offset-cavity.js';
+import { offsetCavity, offsetShell, retrimIsoBoxNurbsFaces, smoothOffsetBody } from './offset-cavity.js';
 import { groupLogicalFaces, perFaceShell } from './per-face-shell.js';
 import { regionShellWithReport } from './region-shell.js';
 import {
@@ -1162,17 +1162,20 @@ function shellSolidResilientWithin(
   }
 
   // Route 2: Smooth closed/open NURBS/SubD body via exact/fitted offset route.
-  if (!brep && smoothOffsetBody(workBody, openSet)) {
-    try {
-      const made = openSet.size > 0
-        ? offsetShell(workBody, t, openSet, id).shell
-        : withCavities(workBody, offsetCavity(workBody, t, id).cavity, { family: 'shell', id });
-      if (checkBrep(made, { strict: true }).valid) {
-        brep = attachOperationLineage(made, [body], id, 'shell');
-        routeUsed = 'smooth-offset';
+  if (!brep) {
+    const offsetWork = retrimIsoBoxNurbsFaces(workBody);
+    if (smoothOffsetBody(offsetWork, openSet)) {
+      try {
+        const made = openSet.size > 0
+          ? offsetShell(offsetWork, t, openSet, id).shell
+          : withCavities(offsetWork, offsetCavity(offsetWork, t, id).cavity, { family: 'shell', id });
+        if (checkBrep(made, { strict: true }).valid) {
+          brep = attachOperationLineage(made, [body], id, 'shell');
+          routeUsed = 'smooth-offset';
+        }
+      } catch (err) {
+        lastError = err;
       }
-    } catch (err) {
-      lastError = err;
     }
   }
 

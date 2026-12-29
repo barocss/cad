@@ -12,6 +12,7 @@ import { assertBrepShape, buildBrep, isFacetFace, lineCurve, nurbsOf, type Brep,
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { basis, bsplineBasisDersAtSpan, curveDomain, curveEvaluator, evaluateCurve, findSpan as findSpanCore, surfaceDomain, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
+import { splitSurfaceAtParameterGeometry } from '../nurbs/surfaces/surface-parameter-split.js';
 import { tessellateBrepWithParameters } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, unitCross, dir3, div3, solveDenseLinearMulti, neg, reject3, clone3 } from '../core/vec3.js';
@@ -198,6 +199,84 @@ export function offsetFace(body: Brep, f: BrepFace): boolean { return keptFace(b
 export function isTrimmedPatchFace(body: Brep, f: BrepFace): boolean {
   const size = sizeOf(body);
   return keptFace(body, f, size) === null && trimmedPatchOf(f, size) !== null;
+}
+/**
+ * Exact iso-box UV sub-patch clipping for trimmed NURBS faces (`degU, degV <= 3`) whose single outer loop
+ * runs strictly along an axis-aligned UV sub-rectangle `[uLo, uHi] × [vLo, vHi]` (e.g. an elliptical or spline
+ * extrusion wall shortened by a bottom/top fillet). Uses exact Boehm knot-insertion splitting so the resulting
+ * face is an exact untrimmed NURBS patch with zero geometric approximation.
+ */
+export function retrimIsoBoxNurbsFaces(body: Brep): Brep {
+  const size = sizeOf(body), near = 1e-5 * size, { loops, coedges, edges } = brepEdgeMaps(body);
+  let changed = false;
+  const faces = body.faces.map(f => {
+    if (isFacetFace(f) || exactOf(f, size) || keptFace(body, f, size) !== null) return f;
+    if (f.loops.length !== 1 || loops.get(f.loops[0])!.kind !== 'outer') return f;
+    const S = nurbsOf(f);
+    if (S.degreeU > 3 || S.degreeV > 3) return f;
+    const F = patchOf(f, size), dU = F.U[1] - F.U[0], dV = F.V[1] - F.V[0];
+    if (!(dU > 1e-12 && dV > 1e-12)) return f;
+    const invUV = (p: Point): [number, number] | null => {
+      let bu = (F.U[0] + F.U[1]) / 2, bv = (F.V[0] + F.V[1]) / 2, bd = Infinity;
+      for (let i = 0; i <= 6; i++) {
+        const uu = F.U[0] + dU * i / 6;
+        for (let j = 0; j <= 6; j++) {
+          const vv = F.V[0] + dV * j / 6, d = dist(F.at(uu, vv), p);
+          if (d < bd) { bd = d; bu = uu; bv = vv; }
+        }
+      }
+      const [u, v] = nearestOn(F, p, bu, bv);
+      return dist(F.at(u, v), p) <= near ? [u, v] : null;
+    };
+    const uTol = 1e-4 * dU, vTol = 1e-4 * dV;
+    const edgeTags: { kind: 'u' | 'v'; val: number }[] = [];
+    let uLo = Infinity, uHi = -Infinity, vLo = Infinity, vHi = -Infinity;
+    for (const cid of loops.get(f.loops[0])!.coedges) {
+      const curve = edges.get(coedges.get(cid)!.edge)!.curve, [t0, t1] = curveDomain(curve);
+      let eULo = Infinity, eUHi = -Infinity, eVLo = Infinity, eVHi = -Infinity;
+      for (let k = 0; k <= 4; k++) {
+        const uv = invUV(evaluateCurve(curve, t0 + (t1 - t0) * k / 4));
+        if (!uv) return f;
+        eULo = Math.min(eULo, uv[0]); eUHi = Math.max(eUHi, uv[0]);
+        eVLo = Math.min(eVLo, uv[1]); eVHi = Math.max(eVHi, uv[1]);
+      }
+      uLo = Math.min(uLo, eULo); uHi = Math.max(uHi, eUHi);
+      vLo = Math.min(vLo, eVLo); vHi = Math.max(vHi, eVHi);
+      const constU = eUHi - eULo <= uTol, constV = eVHi - eVLo <= vTol;
+      if (!constU && !constV) return f;
+      if (constU) edgeTags.push({ kind: 'u', val: 0.5 * (eULo + eUHi) });
+      if (constV) edgeTags.push({ kind: 'v', val: 0.5 * (eVLo + eVHi) });
+    }
+    if (!(uHi - uLo > uTol && vHi - vLo > vTol)) return f;
+    for (const tag of edgeTags) {
+      if (tag.kind === 'u' && Math.abs(tag.val - uLo) > uTol && Math.abs(tag.val - uHi) > uTol) return f;
+      if (tag.kind === 'v' && Math.abs(tag.val - vLo) > vTol && Math.abs(tag.val - vHi) > vTol) return f;
+    }
+    const epsU = 1e-6 * dU, epsV = 1e-6 * dV;
+    const cutULo = uLo > F.U[0] + epsU, cutUHi = uHi < F.U[1] - epsU;
+    const cutVLo = vLo > F.V[0] + epsV, cutVHi = vHi < F.V[1] - epsV;
+    if (!cutULo && !cutUHi && !cutVLo && !cutVHi) return f;
+    let cur = S, step = 0;
+    const tag = ident(`${f.id}_iso`);
+    try {
+      if (cutULo) cur = splitSurfaceAtParameterGeometry(cur, { axis: 'u', parameter: uLo, lowerSurfaceId: `${tag}_${++step}l`, upperSurfaceId: `${tag}_${step}u` }).upper;
+      if (cutUHi) cur = splitSurfaceAtParameterGeometry(cur, { axis: 'u', parameter: uHi, lowerSurfaceId: `${tag}_${++step}l`, upperSurfaceId: `${tag}_${step}u` }).lower;
+      if (cutVLo) cur = splitSurfaceAtParameterGeometry(cur, { axis: 'v', parameter: vLo, lowerSurfaceId: `${tag}_${++step}l`, upperSurfaceId: `${tag}_${step}u` }).upper;
+      if (cutVHi) cur = splitSurfaceAtParameterGeometry(cur, { axis: 'v', parameter: vHi, lowerSurfaceId: `${tag}_${++step}l`, upperSurfaceId: `${tag}_${step}u` }).lower;
+    } catch { return f; }
+    // Normalize knot vectors to [0, 1] (exact affine reparameterization) so downstream regionSlab / boolean assumes [0, 1].
+    const normKnots = (ks: readonly number[]) => {
+      const a = ks[0], b = ks[ks.length - 1], span = b - a;
+      if (!(span > 0) || (Math.abs(a) < 1e-12 && Math.abs(b - 1) < 1e-12)) return [...ks];
+      return ks.map(k => (k <= a ? 0 : k >= b ? 1 : (k - a) / span));
+    };
+    cur = makeSurface(cur.id, cur.degreeU, cur.degreeV, normKnots(cur.knotsU), normKnots(cur.knotsV), cur.controlPoints, cur.weights);
+    const clipped: BrepFace = { ...f, surface: cur };
+    if (keptFace(body, clipped, size) === null) return f;
+    changed = true;
+    return clipped;
+  });
+  return changed ? { ...body, faces } : body;
 }
 function trimmedPatchOf(f: BrepFace, size: number): Patch | null {
   if (isFacetFace(f) || exactOf(f, size)) return null;

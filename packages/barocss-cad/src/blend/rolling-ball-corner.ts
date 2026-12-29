@@ -56,11 +56,14 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     const rk = rAt(sV);
     // (Seeded at the vertex: the foot about rk up the edge, the shared face's contact under the centre.)
     const V = path.at(sV).X, tV = footOn(k.edge, V), nV = normalOn(S.sheet, ...invertOn(S.sheet, V));
+    const hh = 1e-6 * L, tBefore = spanAt(P, hh, sV, lo, sV).t, tAfter = spanAt(P, hh, sV, sV, hi).t;
+    const turnDiff = sub(tBefore, tAfter), eV = unit(curveTangent(k.edge, tV));
+    const mid: Point | undefined = len(turnDiff) > 1e-6 ? across(turnDiff, eV) : undefined;
     const at = (theta: number, prev?: { uvS: XY; t: number }) => {
-      if (prev) return solveCorner(S.sheet, sigma, rk, k.edge, before, next, theta, prev.uvS, prev.t, scaleMM);
-      const e = unit(curveTangent(k.edge, tV)), fr = edgeNormals(before, next, V, [undefined, undefined]), m = slerpUnit(across(scale(fr.n1, sigma), e), across(scale(fr.n2, sigma), e), theta);
+      if (prev) return solveCorner(S.sheet, sigma, rk, k.edge, before, next, theta, prev.uvS, prev.t, scaleMM, mid);
+      const e = unit(curveTangent(k.edge, tV)), fr = edgeNormals(before, next, V, [undefined, undefined]), m = slerpUnit(across(scale(fr.n1, sigma), e), across(scale(fr.n2, sigma), e), theta, mid ? across(mid, e) : undefined);
       const guess = add(V, addScaled(scale(m, rk), nV, sigma * rk));
-      return solveCorner(S.sheet, sigma, rk, k.edge, before, next, theta, invertOn(S.sheet, subScaled(guess, nV, sigma * rk)), footOn(k.edge, guess, tV), scaleMM);
+      return solveCorner(S.sheet, sigma, rk, k.edge, before, next, theta, invertOn(S.sheet, subScaled(guess, nV, sigma * rk)), footOn(k.edge, guess, tV), scaleMM, mid);
     };
     // (The last ball stepped to from the first: Newton from across the turn need not find it.)
     const b0 = at(0);
@@ -68,8 +71,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     for (let j = 1; j <= 8 && b1; j++) b1 = at(j / 8, b1);
     if (!b0 || !b1) throw unsupported(`the ball does not roll round the edge at the corner near (${V.map(x => +x.toFixed(3)).join(', ')})`, V);
     // The span before ends where its station plane passes through b0's centre; the span after starts at b1's.
-    const hh = 1e-6 * L, reachMM = back + 2 * g + 2 * rk;
-    const tBefore = spanAt(P, hh, sV, lo, sV).t, tAfter = spanAt(P, hh, sV, sV, hi).t;
+    const reachMM = back + 2 * g + 2 * rk;
     const f0 = dotSub(b0.c, V, tBefore), f1 = dotSub(b1.c, V, tAfter), eps = 1e-9 * scaleMM;
     const smoothSpine = dot(tBefore, tAfter) > 0.99;
     let s1: number, s2: number;
@@ -98,25 +100,30 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     // (It turns as the ball does, from halfway between the bisector and the first face's inward normal to halfway towards
     // the second's: where the feet are one point — a plane square to the edge — the grown points still sweep an arc, so
     // the tool's wall there is a fan, not a line.)
-    const fr = edgeNormals(before, next, b0.foot, [undefined, undefined]), wedge = scale(unit(add(fr.n1, fr.n2)), -sigma);
+    const fr = edgeNormals(before, next, b0.foot, [undefined, undefined]), sumN = add(fr.n1, fr.n2);
+    const isAntipodal = len(sumN) <= 1e-6;
+    const wedge = isAntipodal && mid ? scale(mid, -1) : scale(unit(sumN), -sigma);
     const sN1 = scale(fr.n1, -sigma), sN2 = scale(fr.n2, -sigma);
     const keepInWedge = (cand: Point, opp: Point): Point => {
       const floor = 0.25 * Math.max(dot(wedge, opp), 0);
       if (dot(cand, opp) >= floor) return cand;
       let lo = 0, hi = 1;
       for (let it = 0; it < 20; it++) {
-        const mid = 0.5 * (lo + hi);
-        const test = unit(addScaled(scale(wedge, 1 - mid), cand, mid));
-        if (dot(test, opp) >= floor) lo = mid; else hi = mid;
+        const midT = 0.5 * (lo + hi);
+        const test = unit(addScaled(scale(wedge, 1 - midT), cand, midT));
+        if (dot(test, opp) >= floor) lo = midT; else hi = midT;
       }
       return unit(addScaled(scale(wedge, 1 - lo), cand, lo));
     };
-    let w0 = keepInWedge(unit(addScaled(wedge, fr.n1, -sigma)), sN2);
-    let w1 = keepInWedge(unit(addScaled(wedge, fr.n2, -sigma)), sN1);
+    // For a 180-deg tangent cusp, sweep strictly inside the symmetry plane (wedge, fanAxis) across [0.25, 0.85] rad
+    // so the outer tool wall stays strictly in the cusp air gap with well-conditioned non-zero ∂O/∂u everywhere.
+    const fanAxis = scale(nV, -sigma);
+    let w0 = isAntipodal ? unit(addScaled(wedge, fanAxis, 0.25)) : keepInWedge(unit(addScaled(wedge, fr.n1, -sigma)), sN2);
+    let w1 = isAntipodal ? unit(addScaled(wedge, fanAxis, 0.85)) : keepInWedge(unit(addScaled(wedge, fr.n2, -sigma)), sN1);
     // Keep the outer-wall fan advancing in the same sense as the rolling ball's contact along the shared face,
     // so concave-corner tool walls do not fold back onto themselves (self-intersecting outer wall, #4285).
-    if (dotSub(w1, w0, sub(b1.pS, b0.pS)) < 0) [w0, w1] = [w1, w0];
-    return { k, S, si, before, next, b0, b1, s1, s2, sV, lo, hi, w0, w1, rk, length: Math.max(rk * om, 1e-3 * rk) };
+    if (!isAntipodal && dotSub(w1, w0, sub(b1.pS, b0.pS)) < 0) [w0, w1] = [w1, w0];
+    return { k, S, si, before, next, b0, b1, s1, s2, sV, lo, hi, w0, w1, rk, mid, length: Math.max(rk * om, 1e-3 * rk) };
   });
   // The spans in order. A loop: from the end of the last corner round, an edge span (wrapped below 0) and its corner, and
   // so on. An open chain: from its start, edge span, corner, …, edge span to its end (run past either end, R10.2b).
@@ -377,7 +384,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       const roll = rolls[sp.k];
       let prev: { uvS: XY; t: number } = roll.b0;
       for (let j = 0; j <= 8; j++) {
-        const b = solveCorner(roll.S.sheet, sigma, roll.rk, roll.k.edge, roll.before, roll.next, j / 8, prev.uvS, prev.t, scaleMM);
+        const b = solveCorner(roll.S.sheet, sigma, roll.rk, roll.k.edge, roll.before, roll.next, j / 8, prev.uvS, prev.t, scaleMM, roll.mid);
         if (!b || !insideFace(roll.S, b.uvS)) throw leaves(b?.pS ?? path.at(clamp(roll.sV, 0, L)).X);
         prev = b;
       }
@@ -499,7 +506,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
         let prev: { uvS: XY; t: number } = roll.b0;
         for (let j = 0; j < cnt; j++) {
           if ((j & 7) === 0) throwIfCancelled();
-          const b = solveCorner(roll.S.sheet, sigma, roll.rk, roll.k.edge, roll.before, roll.next, (a0 + (a1 - a0) * j / cnt - sp.rho) / sp.length, prev.uvS, prev.t, scaleMM);
+          const b = solveCorner(roll.S.sheet, sigma, roll.rk, roll.k.edge, roll.before, roll.next, (a0 + (a1 - a0) * j / cnt - sp.rho) / sp.length, prev.uvS, prev.t, scaleMM, roll.mid);
           if (!b) throw unsupported('the ball does not roll round the edge all the way');
           sols.push(cornerStation(b, roll.k.side, sigma, roll.rk, b.foot, unit(curveTangent(roll.k.edge, b.t)))); prev = b;
           radiiOf.push(roll.rk);
