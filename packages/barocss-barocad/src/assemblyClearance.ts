@@ -92,6 +92,10 @@ export interface AssemblyClearanceOptions {
 export interface AssemblyClearanceReport {
   readonly pairs: readonly AssemblyPairClearance[];
   readonly overlappingPairs: readonly AssemblyPairClearance[];
+  readonly touchingPairs: readonly AssemblyPairClearance[];
+  readonly touchingCount: number;
+  readonly volumetricInterferenceCount: number;
+  readonly unresolvedInterferenceCount: number;
   readonly containedPairs: readonly AssemblyPairClearance[];
   readonly tightClearancePairs: readonly AssemblyPairClearance[];
   readonly minClearanceMm: number | null;
@@ -665,6 +669,10 @@ export function analyzeBarocadAssemblyClearance(
     return {
       pairs: [],
       overlappingPairs: [],
+      touchingPairs: [],
+      touchingCount: 0,
+      volumetricInterferenceCount: 0,
+      unresolvedInterferenceCount: 0,
       containedPairs: [],
       tightClearancePairs: [],
       minClearanceMm: null,
@@ -770,9 +778,16 @@ export function analyzeBarocadAssemblyClearance(
       `Exact interference volume deferred on ${exactVolumeDeferredCount} colliding pair(s) (complexity cap or budget): ${deferredList}. Reported interferenceVolumeMm3=0 does not imply zero collision.`,
     );
   }
+  const touchingPairs = pairs.filter((p) => p.status === 'touching');
+  const volumetricInterferenceCount = overlappingPairs.filter((p) => p.interferenceVolumeMm3 > 0).length;
+  const unresolvedInterferenceCount = overlappingPairs.filter((p) => p.interferenceVolumeMm3 <= 0).length;
   return {
     pairs,
     overlappingPairs,
+    touchingPairs,
+    touchingCount: touchingPairs.length,
+    volumetricInterferenceCount,
+    unresolvedInterferenceCount,
     containedPairs,
     tightClearancePairs,
     minClearanceMm: pairs.length === 0 || !Number.isFinite(minClearanceMm) ? null : minClearanceMm,

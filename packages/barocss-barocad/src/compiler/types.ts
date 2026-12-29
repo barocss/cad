@@ -152,6 +152,10 @@ export const VALID_TEXT_OP_KEYS: ReadonlySet<string> = new Set([
   'mode',
   'color',
   'material',
+  'arc_r',
+  'arc_start',
+  'clockwise',
+  'axis',
 ]);
 
 export const VALID_HOLE_KEYS: ReadonlySet<string> = new Set([
@@ -459,6 +463,7 @@ export interface DecalScaleTicksMeta {
   readonly color?: string;
   readonly materialName?: string;
   readonly labels?: 'deg';
+  readonly customLabels?: readonly string[];
   readonly labelEvery?: number;
   readonly labelSize?: number;
   readonly labelMin?: number;
@@ -474,8 +479,12 @@ export interface DecalTextMeta {
   readonly text: string;
   readonly depth: number;
   readonly size: number;
-  readonly face: 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right';
+  readonly face: 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'curved';
   readonly at?: readonly [number, number];
+  readonly arcR?: number;
+  readonly arcStart?: number;
+  readonly clockwise?: boolean;
+  readonly axis?: 'x' | 'y' | 'z';
   readonly color?: string;
   readonly materialName?: string;
 }

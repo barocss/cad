@@ -2344,3 +2344,53 @@ test('#5932: coplanar_overlap merges 32-facet custom/cylindrical rings (origin a
     for (const c of custom) assert.equal(c.facetCount, 32);
   }
 });
+
+test('#5908: AssemblyClearanceReport separates touchingCount/touchingPairs, volumetricInterferenceCount, and unresolvedInterferenceCount', () => {
+  // 1. Exact #5908 repro: two boxes touching flush at z=10
+  const touchRes = compileBarocad([
+    'part base:',
+    '  box b1 size=[40, 40, 10] at=[0, 0, 5]',
+    'part top:',
+    '  box b2 size=[20, 20, 10] at=[0, 0, 15]',
+  ].join('\n'));
+  assert.equal(touchRes.ok, true);
+  if (touchRes.ok) {
+    const clr = analyzeBarocadAssemblyClearance(touchRes);
+    assert.equal(clr.overlappingPairs.length, 0);
+    assert.equal(clr.volumetricInterferenceCount, 0);
+    assert.equal(clr.unresolvedInterferenceCount, 0);
+    assert.equal(clr.touchingCount, 1);
+    assert.equal(clr.touchingPairs.length, 1);
+    assert.equal(clr.touchingPairs[0].status, 'touching');
+    assert.equal(clr.minClearanceMm, 0);
+  }
+
+  // 2. Real volumetric overlap: volumetricInterferenceCount=1, unresolvedInterferenceCount=0, touchingCount=0
+  const overlapRes = compileBarocad([
+    'box a size=[20, 20, 20] at=[0, 0, 10]',
+    'box b size=[20, 20, 20] at=[10, 0, 10]',
+  ].join('\n'));
+  assert.equal(overlapRes.ok, true);
+  if (overlapRes.ok) {
+    const clr = analyzeBarocadAssemblyClearance(overlapRes);
+    assert.equal(clr.overlappingPairs.length, 1);
+    assert.equal(clr.volumetricInterferenceCount, 1);
+    assert.equal(clr.unresolvedInterferenceCount, 0);
+    assert.equal(clr.touchingCount, 0);
+    assert.equal(clr.touchingPairs.length, 0);
+  }
+
+  // 3. Budget-exceeded unresolved overlap: unresolvedInterferenceCount >= 1
+  const budgetRes = compileBarocad([
+    'box a size=[20, 20, 20] at=[0, 0, 10]',
+    'box b size=[20, 20, 20] at=[10, 0, 10]',
+    'box c size=[20, 20, 20] at=[15, 0, 10]',
+  ].join('\n'));
+  assert.equal(budgetRes.ok, true);
+  if (budgetRes.ok) {
+    const clr = analyzeBarocadAssemblyClearance(budgetRes, { maxExactBooleanMs: 0.0001 });
+    assert.ok(clr.overlappingPairs.length >= 2);
+    assert.ok(clr.unresolvedInterferenceCount >= 1, `expected unresolvedInterferenceCount >= 1, got ${clr.unresolvedInterferenceCount}`);
+    assert.equal(clr.volumetricInterferenceCount + clr.unresolvedInterferenceCount, clr.overlappingPairs.length);
+  }
+});

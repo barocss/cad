@@ -664,6 +664,15 @@ const GLYPHS: Readonly<Record<string, GlyphDef>> = {
     width: 0.58,
     segs: buildPowerArcSegs(0.29, 0.44, 0.22),
   },
+  '∞': {
+    width: 0.86,
+    segs: [
+      [0.22, 0.30, 0.08, 0.42], [0.08, 0.42, 0.08, 0.58], [0.08, 0.58, 0.22, 0.70],
+      [0.22, 0.70, 0.43, 0.50], [0.43, 0.50, 0.64, 0.30], [0.64, 0.30, 0.78, 0.42],
+      [0.78, 0.42, 0.78, 0.58], [0.78, 0.58, 0.64, 0.70], [0.64, 0.70, 0.43, 0.50],
+      [0.43, 0.50, 0.22, 0.30],
+    ],
+  },
 };
 
 export const MAX_VECTOR_TEXT_LENGTH = 128;
@@ -679,25 +688,97 @@ function resolveGlyphDef(rawChar: string): GlyphDef | null {
   return buildHangulGlyphDef(rawChar);
 }
 
-/**
- * Converts a string into centered 2D vector stroke shapes scaled by `size` (mm) and shifted by `offset`.
- * Throws a clear error if `text` is empty/whitespace-only, exceeds length/stroke caps, or contains an unsupported character.
- */
-export function layoutVectorTextStrokes(
-  text: string,
+export interface VectorTextCharGroup {
+  /** Character horizontal center offset from the whole string center, in mm. */
+  readonly centerX: number;
+  /** Strokes in character-local 2D coordinates (centered at x=0, y=0). */
+  readonly strokes: readonly GlyphStroke2D[];
+}
+
+export interface VectorTextCharLayout {
+  readonly totalWidth: number;
+  readonly chars: readonly VectorTextCharGroup[];
+}
+
+function appendGlyphDefStrokes(
+  def: GlyphDef,
+  xBase: number,
+  yOrigin: number,
   size: number,
-  offset: readonly [number, number] = [0, 0],
-): GlyphStroke2D[] {
+  baseHalfT: number,
+  strokes: GlyphStroke2D[],
+): void {
+  for (const seg of def.segs) {
+    const [ax, ay, bx, by, tScale] = seg;
+    const halfT = baseHalfT * (tScale ?? 1);
+    const x0 = xBase + ax * size;
+    const y0 = yOrigin + ay * size;
+    const x1 = xBase + bx * size;
+    const y1 = yOrigin + by * size;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) {
+      strokes.push({
+        kind: 'rect',
+        min: [x0 - halfT, y0 - halfT],
+        max: [x0 + halfT, y0 + halfT],
+      });
+    } else if (Math.abs(dy) < 1e-6) {
+      const minX = Math.min(x0, x1) - halfT;
+      const maxX = Math.max(x0, x1) + halfT;
+      strokes.push({
+        kind: 'rect',
+        min: [minX, y0 - halfT],
+        max: [maxX, y0 + halfT],
+      });
+    } else if (Math.abs(dx) < 1e-6) {
+      const minY = Math.min(y0, y1) - halfT;
+      const maxY = Math.max(y0, y1) + halfT;
+      strokes.push({
+        kind: 'rect',
+        min: [x0 - halfT, minY],
+        max: [x0 + halfT, maxY],
+      });
+    } else {
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = -uy * halfT;
+      const ny = ux * halfT;
+      const ex = ux * halfT;
+      const ey = uy * halfT;
+      const sx0 = x0 - ex;
+      const sy0 = y0 - ey;
+      const sx1 = x1 + ex;
+      const sy1 = y1 + ey;
+      strokes.push({
+        kind: 'poly',
+        points: [
+          [sx0 - nx, sy0 - ny],
+          [sx1 - nx, sy1 - ny],
+          [sx1 + nx, sy1 + ny],
+          [sx0 + nx, sy0 + ny],
+        ],
+      });
+    }
+  }
+  if (def.polys) {
+    for (const poly of def.polys) {
+      strokes.push({
+        kind: 'poly',
+        points: poly.map(([px, py]) => [xBase + px * size, yOrigin + py * size] as const),
+      });
+    }
+  }
+}
+
+function resolveValidatedTextGlyphs(text: string, size: number): { defs: GlyphDef[]; totalNormW: number } {
   if (typeof text !== 'string' || text.trim().length === 0) {
     throw new Error('Text must be a non-empty string');
   }
   if (!Number.isFinite(size) || size <= 0) {
     throw new Error('Text size must be a positive finite number');
   }
-  if (!Number.isFinite(offset[0]) || !Number.isFinite(offset[1])) {
-    throw new Error('Text offset must be finite');
-  }
-
   const normalized = text.normalize('NFC');
   const chars = Array.from(normalized);
   if (chars.length > MAX_VECTOR_TEXT_LENGTH) {
@@ -711,7 +792,7 @@ export function layoutVectorTextStrokes(
     const def = resolveGlyphDef(ch);
     if (!def) {
       throw new Error(
-        `Unsupported character "${ch}" in text "${text}" (supported: A-Z, 0-9, Korean Hangul 가-힣/ㄱ-ㅣ, CAD symbols ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " space, control < > | ~ ^ @ & ! ?, and panel symbols ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻)`,
+        `Unsupported character "${ch}" in text "${text}" (supported: A-Z, 0-9, Korean Hangul 가-힣/ㄱ-ㅣ, CAD symbols ° Ø ± × ∞ # ( ) [ ] = + - * / . , : % _ ' " space, control < > | ~ ^ @ & ! ?, and panel symbols ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻)`,
       );
     }
     totalStrokes += def.segs.length + (def.polys?.length ?? 0);
@@ -722,86 +803,58 @@ export function layoutVectorTextStrokes(
       `Text "${text}" generates ${totalStrokes} strokes, exceeding maximum (${MAX_VECTOR_TEXT_STROKES})`,
     );
   }
-
   let totalNormW = 0;
   for (let i = 0; i < defs.length; i++) {
     totalNormW += defs[i].width;
     if (i < defs.length - 1) totalNormW += CHAR_SPACING;
   }
+  return { defs, totalNormW };
+}
 
+/**
+ * Lays out a string as per-character stroke groups in character-local coordinates
+ * so callers can place each glyph tangent along a planar circular arc or cylinder.
+ */
+export function layoutVectorTextCharGroups(text: string, size: number): VectorTextCharLayout {
+  const { defs, totalNormW } = resolveValidatedTextGlyphs(text, size);
+  const totalWidth = totalNormW * size;
+  const baseHalfT = HALF_T * size;
+  const yOrigin = -size / 2;
+  const chars: VectorTextCharGroup[] = [];
+  let cursor = 0;
+  for (let i = 0; i < defs.length; i++) {
+    const def = defs[i];
+    const strokes: GlyphStroke2D[] = [];
+    appendGlyphDefStrokes(def, (-def.width * size) / 2, yOrigin, size, baseHalfT, strokes);
+    const centerX = (cursor + def.width * 0.5 - totalNormW * 0.5) * size;
+    if (strokes.length > 0) chars.push({ centerX, strokes });
+    cursor += def.width + CHAR_SPACING;
+  }
+  return { totalWidth, chars };
+}
+
+/**
+ * Converts a string into centered 2D vector stroke shapes scaled by `size` (mm) and shifted by `offset`.
+ * Throws a clear error if `text` is empty/whitespace-only, exceeds length/stroke caps, or contains an unsupported character.
+ */
+export function layoutVectorTextStrokes(
+  text: string,
+  size: number,
+  offset: readonly [number, number] = [0, 0],
+): GlyphStroke2D[] {
+  if (!Number.isFinite(offset[0]) || !Number.isFinite(offset[1])) {
+    throw new Error('Text offset must be finite');
+  }
+  const { defs, totalNormW } = resolveValidatedTextGlyphs(text, size);
   const xOrigin = offset[0] - (totalNormW * size) / 2;
   const yOrigin = offset[1] - size / 2;
   const baseHalfT = HALF_T * size;
-
   const strokes: GlyphStroke2D[] = [];
   let cursor = 0;
-
   for (let i = 0; i < defs.length; i++) {
     const def = defs[i];
-    for (const seg of def.segs) {
-      const [ax, ay, bx, by, tScale] = seg;
-      const halfT = baseHalfT * (tScale ?? 1);
-      const x0 = xOrigin + (cursor + ax) * size;
-      const y0 = yOrigin + ay * size;
-      const x1 = xOrigin + (cursor + bx) * size;
-      const y1 = yOrigin + by * size;
-      const dx = x1 - x0;
-      const dy = y1 - y0;
-      const len = Math.hypot(dx, dy);
-      if (len < 1e-6) {
-        strokes.push({
-          kind: 'rect',
-          min: [x0 - halfT, y0 - halfT],
-          max: [x0 + halfT, y0 + halfT],
-        });
-      } else if (Math.abs(dy) < 1e-6) {
-        const minX = Math.min(x0, x1) - halfT;
-        const maxX = Math.max(x0, x1) + halfT;
-        strokes.push({
-          kind: 'rect',
-          min: [minX, y0 - halfT],
-          max: [maxX, y0 + halfT],
-        });
-      } else if (Math.abs(dx) < 1e-6) {
-        const minY = Math.min(y0, y1) - halfT;
-        const maxY = Math.max(y0, y1) + halfT;
-        strokes.push({
-          kind: 'rect',
-          min: [x0 - halfT, minY],
-          max: [x0 + halfT, maxY],
-        });
-      } else {
-        const ux = dx / len;
-        const uy = dy / len;
-        const nx = -uy * halfT;
-        const ny = ux * halfT;
-        const ex = ux * halfT;
-        const ey = uy * halfT;
-        const sx0 = x0 - ex;
-        const sy0 = y0 - ey;
-        const sx1 = x1 + ex;
-        const sy1 = y1 + ey;
-        strokes.push({
-          kind: 'poly',
-          points: [
-            [sx0 - nx, sy0 - ny],
-            [sx1 - nx, sy1 - ny],
-            [sx1 + nx, sy1 + ny],
-            [sx0 + nx, sy0 + ny],
-          ],
-        });
-      }
-    }
-    if (def.polys) {
-      for (const poly of def.polys) {
-        strokes.push({
-          kind: 'poly',
-          points: poly.map(([px, py]) => [xOrigin + (cursor + px) * size, yOrigin + py * size] as const),
-        });
-      }
-    }
+    appendGlyphDefStrokes(def, xOrigin + cursor * size, yOrigin, size, baseHalfT, strokes);
     cursor += def.width + CHAR_SPACING;
   }
-
   return strokes;
 }

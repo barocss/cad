@@ -18,6 +18,7 @@ interface DecalScaleTickEntry {
   readonly color?: string;
   readonly materialName?: string;
   readonly labels?: 'deg';
+  readonly customLabels?: readonly string[];
   readonly labelEvery?: number;
   readonly labelSize?: number;
   readonly labelMin?: number;
@@ -34,8 +35,12 @@ interface DecalTextEntry {
   readonly text: string;
   readonly depth: number;
   readonly size: number;
-  readonly face: 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right';
+  readonly face: 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'curved';
   readonly at?: readonly [number, number];
+  readonly arcR?: number;
+  readonly arcStart?: number;
+  readonly clockwise?: boolean;
+  readonly axis?: 'x' | 'y' | 'z';
   readonly color?: string;
   readonly materialName?: string;
 }
@@ -104,7 +109,9 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
   const matArg = mode === 'decal' && spec.materialName ? ` material=${spec.materialName}` : '';
   const labelsArg = mode === 'decal' && spec.labels === 'deg'
     ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelMin !== undefined ? ` label_min=${fmtNum(spec.labelMin)}` : ''}${spec.labelMax !== undefined ? ` label_max=${fmtNum(spec.labelMax)}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}`
-    : '';
+    : spec.customLabels && spec.customLabels.length > 0
+      ? ` labels=[${spec.customLabels.map((s) => JSON.stringify(s)).join(', ')}]${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}`
+      : '';
   return `scale_ticks ${targetId} face=${spec.face ?? 'curved'}${sideArg}${rArg} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${startArg}${spanArg}${cwArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
 }
 
@@ -114,10 +121,14 @@ function formatTextDecalLine(targetId: string, spec: DecalTextEntry): string {
   const atArg = spec.at && (Math.abs(spec.at[0]) > 1e-6 || Math.abs(spec.at[1]) > 1e-6)
     ? ` at=[${fmtNum(spec.at[0])}, ${fmtNum(spec.at[1])}]`
     : '';
+  const arcRArg = spec.arcR !== undefined ? ` arc_r=${fmtNum(spec.arcR)}` : '';
+  const arcStartArg = spec.arcStart !== undefined && Math.abs(spec.arcStart) > 1e-6 ? ` arc_start=${fmtNum(spec.arcStart)}` : '';
+  const cwArg = spec.arcR !== undefined && spec.clockwise === false ? ' clockwise=false' : '';
+  const axisArg = spec.axis ? ` axis=${spec.axis}` : '';
   const colorArg = spec.color ? ` color="${spec.color}"` : '';
   const matArg = spec.materialName ? ` material=${spec.materialName}` : '';
   const op = spec.op === 'engrave' ? 'engrave' : 'emboss';
-  return `${op} ${targetId} text=${JSON.stringify(spec.text)} depth=${fmtNum(spec.depth)}${sizeArg}${faceArg}${atArg} mode=decal${colorArg}${matArg}`;
+  return `${op} ${targetId} text=${JSON.stringify(spec.text)} depth=${fmtNum(spec.depth)}${sizeArg}${faceArg}${atArg}${arcRArg}${arcStartArg}${cwArg}${axisArg} mode=decal${colorArg}${matArg}`;
 }
 
 export function prepareDecompiledScaleTicks(
@@ -149,9 +160,10 @@ export function prepareDecompiledScaleTicks(
       if (k.startsWith(TEXT_DECAL_PREFIX) && typeof raw === 'string') {
         const decalKey = k.slice(TEXT_DECAL_PREFIX.length);
         const decalIdx = keyToNodeIdx.get(decalKey);
-        if (decalIdx === undefined || hasRotateTransform(nodes, decalIdx)) continue;
+        if (decalIdx === undefined) continue;
         try {
           const parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (parsed.arcR === undefined && parsed.face !== 'curved' && hasRotateTransform(nodes, decalIdx)) continue;
           const text = typeof parsed.text === 'string' ? parsed.text : undefined;
           const depth = Number(parsed.depth);
           const size = Number(parsed.size);
@@ -160,7 +172,7 @@ export function prepareDecompiledScaleTicks(
             !text ||
             !Number.isFinite(depth) ||
             !Number.isFinite(size) ||
-            (face !== 'top' && face !== 'bottom' && face !== 'front' && face !== 'back' && face !== 'left' && face !== 'right')
+            (face !== 'top' && face !== 'bottom' && face !== 'front' && face !== 'back' && face !== 'left' && face !== 'right' && face !== 'curved')
           ) {
             continue;
           }
@@ -174,6 +186,12 @@ export function prepareDecompiledScaleTicks(
             ? [Number(parsed.at[0]), Number(parsed.at[1])] as const
             : undefined;
           const at = rawAt && Number.isFinite(rawAt[0]) && Number.isFinite(rawAt[1]) ? rawAt : undefined;
+          const arcRRaw = parsed.arcR !== undefined ? Number(parsed.arcR) : undefined;
+          const arcR = arcRRaw !== undefined && Number.isFinite(arcRRaw) && arcRRaw > 0 ? arcRRaw : undefined;
+          const arcStartRaw = parsed.arcStart !== undefined ? Number(parsed.arcStart) : undefined;
+          const arcStart = arcStartRaw !== undefined && Number.isFinite(arcStartRaw) ? arcStartRaw : undefined;
+          const clockwise = parsed.clockwise === false ? false : undefined;
+          const axis = parsed.axis === 'x' || parsed.axis === 'y' || parsed.axis === 'z' ? parsed.axis : undefined;
           const op = parsed.op === 'engrave' ? 'engrave' : undefined;
           textDecalEntries.push({
             targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
@@ -183,6 +201,10 @@ export function prepareDecompiledScaleTicks(
             size,
             face,
             ...(at ? { at } : {}),
+            ...(arcR !== undefined ? { arcR } : {}),
+            ...(arcStart !== undefined ? { arcStart } : {}),
+            ...(clockwise === false ? { clockwise: false } : {}),
+            ...(axis ? { axis } : {}),
             ...(color ? { color } : {}),
             ...(mappedMat ? { materialName: mappedMat } : {}),
           });
@@ -226,10 +248,14 @@ export function prepareDecompiledScaleTicks(
           : rawColor;
         const materialName = mappedMat;
         const labels = parsed.labels === 'deg' ? 'deg' : undefined;
+        const customLabels = Array.isArray(parsed.customLabels) && parsed.customLabels.every((s) => typeof s === 'string' && s.trim().length > 0)
+          ? (parsed.customLabels as string[])
+          : undefined;
+        const hasAnyLabels = Boolean(labels || customLabels?.length);
         const labelEveryRaw = parsed.labelEvery !== undefined ? Number(parsed.labelEvery) : undefined;
-        const labelEvery = labels && labelEveryRaw !== undefined && Number.isFinite(labelEveryRaw) ? labelEveryRaw : undefined;
+        const labelEvery = hasAnyLabels && labelEveryRaw !== undefined && Number.isFinite(labelEveryRaw) ? labelEveryRaw : undefined;
         const labelSizeRaw = parsed.labelSize !== undefined ? Number(parsed.labelSize) : undefined;
-        const labelSize = labels && labelSizeRaw !== undefined && Number.isFinite(labelSizeRaw) ? labelSizeRaw : undefined;
+        const labelSize = hasAnyLabels && labelSizeRaw !== undefined && Number.isFinite(labelSizeRaw) ? labelSizeRaw : undefined;
         const labelMinRaw = parsed.labelMin !== undefined ? Number(parsed.labelMin) : undefined;
         const labelMin = labels && labelMinRaw !== undefined && Number.isFinite(labelMinRaw) ? labelMinRaw : undefined;
         const labelMaxRaw = parsed.labelMax !== undefined ? Number(parsed.labelMax) : undefined;
@@ -239,7 +265,7 @@ export function prepareDecompiledScaleTicks(
         const spanRaw = parsed.span !== undefined ? Number(parsed.span) : undefined;
         const span = spanRaw !== undefined && Number.isFinite(spanRaw) ? spanRaw : undefined;
         const clockwise = parsed.clockwise === true ? true : undefined;
-        const labelOrientation = labels && (parsed.labelOrientation === 'radial' || parsed.labelOrientation === 'upright')
+        const labelOrientation = hasAnyLabels && (parsed.labelOrientation === 'radial' || parsed.labelOrientation === 'upright')
           ? parsed.labelOrientation
           : undefined;
         decalEntries.push({
@@ -259,6 +285,7 @@ export function prepareDecompiledScaleTicks(
           ...(color ? { color } : {}),
           ...(materialName ? { materialName } : {}),
           ...(labels ? { labels } : {}),
+          ...(customLabels ? { customLabels } : {}),
           ...(labelEvery !== undefined ? { labelEvery } : {}),
           ...(labelSize !== undefined ? { labelSize } : {}),
           ...(labelMin !== undefined ? { labelMin } : {}),
@@ -303,6 +330,18 @@ export function prepareDecompiledScaleTicks(
     const span = spanVal !== undefined && Number.isFinite(spanVal) ? spanVal : undefined;
     const clockwise = v.clockwise === 1 || v.clockwise === 'true' ? true : undefined;
     const axis = v.axis === 'x' || v.axis === 'y' || v.axis === 'z' ? v.axis : undefined;
+    let customLabels: string[] | undefined;
+    if (typeof v.labelsJson === 'string') {
+      try {
+        const arr = JSON.parse(v.labelsJson) as unknown;
+        if (Array.isArray(arr) && arr.every((s) => typeof s === 'string' && s.trim().length > 0)) customLabels = arr as string[];
+      } catch { /* ignore malformed */ }
+    }
+    const labelEveryVal = v.labelEvery !== undefined ? Number(v.labelEvery) : undefined;
+    const labelEvery = customLabels && labelEveryVal !== undefined && Number.isFinite(labelEveryVal) ? labelEveryVal : undefined;
+    const labelSizeVal = v.labelSize !== undefined ? Number(v.labelSize) : undefined;
+    const labelSize = customLabels && labelSizeVal !== undefined && Number.isFinite(labelSizeVal) ? labelSizeVal : undefined;
+    const labelOrientation = customLabels && (v.labelOrientation === 'radial' || v.labelOrientation === 'upright') ? v.labelOrientation : undefined;
     engraveOpByNodeIdx.set(i, {
       ...(face ? { face } : {}),
       ...(side ? { side } : {}),
@@ -316,6 +355,10 @@ export function prepareDecompiledScaleTicks(
       ...(span !== undefined ? { span } : {}),
       ...(clockwise ? { clockwise } : {}),
       ...(axis ? { axis } : {}),
+      ...(customLabels ? { customLabels } : {}),
+      ...(labelEvery !== undefined ? { labelEvery } : {}),
+      ...(labelSize !== undefined ? { labelSize } : {}),
+      ...(labelOrientation ? { labelOrientation } : {}),
     });
     for (const u of collectExclusiveUpstream(nodes, n.tool.node, refCounts)) folded.add(u);
     // Alias the engraved body's terminal name/color/material onto the host parent node so decompile preserves its ID.
