@@ -158,6 +158,7 @@ export * from './bom/procurementManifest';
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';
 export * from './analysis/forwardDynamics';
+export * from './analysis/trajectoryOptimization';
 export * from './analysis/outcomeLedger';
 export {
   executePromoteAction,

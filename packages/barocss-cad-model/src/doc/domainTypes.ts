@@ -97,6 +97,8 @@ export interface MotionPath {
   waypoints: Record<string, number>[];
   profile?: 'trapezoid' | 's-curve';
   limits?: Record<string, MotionLimits>;
+  /** Optional per-segment joint rate limits (index k applies to segment waypoints[k] -> waypoints[k + 1]). */
+  segmentLimits?: (Record<string, MotionLimits> | null | undefined)[];
 }
 
 export interface Motion {

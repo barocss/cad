@@ -28,6 +28,12 @@ import {
 import { readRobot } from '../robot/settings';
 import { coreValues, durationOf, refuseLoop, gravityOf, inertiaOf, jointsOf, mjcfOf, motionOf, poseAtOf, poseOf, problemsOf, sdfOf, sweepOf, treeOf, urdfOf, usdOf, viewOf, withJoints, withMotion } from './robotCore';
 import { verifyForwardDynamics, type ForwardDynamicsReport, type ForwardDynamicsVerificationOptions } from '../analysis/forwardDynamics';
+import {
+  optimizeRobotTrajectory,
+  saveOptimizedTrajectoryMotion,
+  type TrajectoryOptimizationOptions,
+  type TrajectoryOptimizationReport,
+} from '../analysis/trajectoryOptimization';
 import type { MotionLimits, MotionPath } from '../robot/motion';
 import { GravityExperiment } from './experiment';
 import type { GravityExperimentOptions } from './experimentInput';
@@ -125,6 +131,17 @@ export class Robot {
   forwardDynamics(options: ForwardDynamicsVerificationOptions = {}): ForwardDynamicsReport {
     const view = viewOf(this.#doc);
     return verifyForwardDynamics(this.#doc, view.bodies, { ...options, instanceBodies: options.instanceBodies ?? view.parts });
+  }
+
+  /** Optimize a joint-space trajectory under per-joint torque, velocity, and acceleration limits (#4791). */
+  optimizeTrajectory(options: TrajectoryOptimizationOptions): TrajectoryOptimizationReport {
+    const view = viewOf(this.#doc);
+    return optimizeRobotTrajectory(this.#doc, view.bodies, { ...options, instanceBodies: options.instanceBodies ?? view.parts });
+  }
+
+  /** Persist an optimized trajectory profile as a named motion on this robot (returns a new immutable Robot). */
+  withOptimizedMotion(name: string, report: Pick<TrajectoryOptimizationReport, 'optimizedMotion'>): Robot {
+    return new Robot(saveOptimizedTrajectoryMotion(this.#doc, name, report));
   }
 
   /** `assembly.urdf` and `assembly.mjcf`: the robot as URDF or MJCF, checked — the tools' replies, each file's data beside it. */
