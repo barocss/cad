@@ -921,24 +921,18 @@ function emitOuterSketchPrimitiveLines(
         const myB = numDim(sB.controlPoints[0][1], params);
         const q1x = numDim(sB.controlPoints[1][0], params);
         const q1y = numDim(sB.controlPoints[1][1], params);
-        if (
-          Math.hypot(mxA - mxB, myA - myB) > 1e-3 ||
-          Math.hypot(mxA - 0.5 * (q0x + q1x), myA - 0.5 * (q0y + q1y)) > 1e-3
-        ) {
+        if (Math.hypot(mxA - mxB, myA - myB) > 1e-3 || Math.hypot(mxA - 0.5 * (q0x + q1x), myA - 0.5 * (q0y + q1y)) > 1e-3) {
           isBiQuadSpline = false;
           break;
         }
         waypoints.push([numDim(sA.controlPoints[0][0], params), numDim(sA.controlPoints[0][1], params)]);
       }
       if (isBiQuadSpline && waypoints.length >= 3) {
-        const ptsStr = waypoints.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
-        return [`  spline [${ptsStr}]`];
+        return [`  spline [${waypoints.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]`];
       }
     }
     const curveChainLines = tryEmitMixedCurveChainLines(sk, params);
-    if (curveChainLines) {
-      return curveChainLines;
-    }
+    if (curveChainLines) return curveChainLines;
     const pts: [number, number][] = [];
     const maxPolygonPoints = 1024;
     const arcSegCount = sk.segments.reduce((cnt, s) => cnt + (s.kind === 'arc' ? 1 : 0), 0);
@@ -947,22 +941,18 @@ function emitOuterSketchPrimitiveLines(
     for (let sIdx = 0; sIdx < sk.segments.length; sIdx++) {
       const seg = sk.segments[sIdx];
       const nextSeg = sk.segments[(sIdx + 1) % sk.segments.length];
-      const sx = numDim(seg.start[0], params);
-      const sy = numDim(seg.start[1], params);
+      const sx = numDim(seg.start[0], params), sy = numDim(seg.start[1], params);
       pts.push([sx, sy]);
       if (seg.kind === 'arc' && maxStepsPerArc > 1) {
         const endPt = seg.end ?? nextSeg.start;
-        const ex = numDim(endPt[0], params);
-        const ey = numDim(endPt[1], params);
-        const cx = numDim(seg.center[0], params);
-        const cy = numDim(seg.center[1], params);
+        const ex = numDim(endPt[0], params), ey = numDim(endPt[1], params);
+        const cx = numDim(seg.center[0], params), cy = numDim(seg.center[1], params);
         const a0 = Math.atan2(sy - cy, sx - cx);
         let a1 = Math.atan2(ey - cy, ex - cx);
         const r = Math.hypot(sx - cx, sy - cy);
         if (seg.direction === 'ccw' && a1 <= a0) a1 += Math.PI * 2;
         if (seg.direction === 'cw' && a1 >= a0) a1 -= Math.PI * 2;
-        const desiredSteps = Math.max(2, Math.min(64, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 96))));
-        const steps = Math.min(maxStepsPerArc, desiredSteps);
+        const steps = Math.min(maxStepsPerArc, Math.max(2, Math.min(64, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 96)))));
         for (let k = 1; k < steps; k++) {
           const a = a0 + ((a1 - a0) * k) / steps;
           pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
@@ -972,9 +962,7 @@ function emitOuterSketchPrimitiveLines(
     const cappedPts = pts.length <= maxPolygonPoints
       ? pts
       : Array.from({ length: maxPolygonPoints }, (_, k) => pts[Math.floor((k * pts.length) / maxPolygonPoints)]);
-    if (cappedPts.length >= 3) {
-      return [`  polygon [${cappedPts.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]`];
-    }
+    if (cappedPts.length >= 3) return [`  polygon [${cappedPts.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]`];
   }
   return ['  rect w=10 h=10'];
 }
