@@ -229,10 +229,20 @@ function parseStepIsolate(
   if (targets.length === 0 || targets.some((t) => !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(t))) {
     throw new Error(`Invalid tour step isolate "${trimmed}" (expected isolate <id | [a, b] | none> [ghost_opacity=<0.02..0.6>])`);
   }
+  const resolvedTargets: string[] = [];
   for (const t of targets) {
-    if (!matchesBodyOrPart(t, bodyIds, partSet)) {
-      throw new Error(`Unknown isolate target "${t}" in tour step "${stepTitle}"`);
+    if (matchesBodyOrPart(t, bodyIds, partSet)) {
+      resolvedTargets.push(t);
+      continue;
     }
+    if (!t.includes('.')) {
+      const suffixHits = [...bodyIds].filter((id) => id.endsWith(`.${t}`));
+      if (suffixHits.length === 1) {
+        resolvedTargets.push(suffixHits[0]);
+        continue;
+      }
+    }
+    throw new Error(`Unknown isolate target "${t}" in tour step "${stepTitle}"`);
   }
   const kv = parseKvArgs(tail);
   assertAllowedKvKeys(kv, VALID_TOUR_ISOLATE_KEYS, 'tour step isolate');
@@ -244,7 +254,7 @@ function parseStepIsolate(
     }
     ghostOpacity = go;
   }
-  return { targets, ...(ghostOpacity !== undefined ? { ghostOpacity } : {}) };
+  return { targets: resolvedTargets, ...(ghostOpacity !== undefined ? { ghostOpacity } : {}) };
 }
 
 function parseStepCallout(

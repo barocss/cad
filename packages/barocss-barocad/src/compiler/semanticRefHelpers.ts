@@ -116,6 +116,57 @@ export function resolveSemanticCurvedOrFilletFaces(
   return { matched: true, names: [sorted[0].name!] };
 }
 
+/**
+ * Resolves `face=curved` / `face=all` / `faces=all` for `surface_emboss` on multi-curved bodies
+ * such as 20-face NURBS spheres and multi-patch lofts (#6023).
+ */
+export function resolveSurfaceEmbossCurvedFaces(
+  body: SliceBody,
+  targetId: string,
+  projection: string | undefined,
+  sketchOrigin?: readonly [number, number, number],
+): string[] {
+  const curved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+  if (curved.length === 0) {
+    throw new Error(`surface_emboss could not find a curved face on "${targetId}"`);
+  }
+  const nonBevel = curved.filter((f) => !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!));
+  const pool = nonBevel.length > 0 ? nonBevel : curved;
+  const expandNames = (list: typeof pool): string[] => {
+    const out: string[] = [];
+    for (const f of list) {
+      for (const piece of f.name!.split('+')) {
+        if (piece && !out.includes(piece)) out.push(piece);
+      }
+    }
+    return out;
+  };
+  if (pool.length === 1) return expandNames(pool);
+
+  const distToSketch = (f: (typeof pool)[number]): number => {
+    if (!sketchOrigin || !f.centroid) return Infinity;
+    const dx = f.centroid[0] - sketchOrigin[0];
+    const dy = f.centroid[1] - sketchOrigin[1];
+    const dz = f.centroid[2] - sketchOrigin[2];
+    const d = Math.hypot(dx, dy, dz);
+    // Prefer faces whose outward normal faces toward sketchOrigin.
+    const facingPenalty = f.normal && d > 1e-6 && dot3(f.normal, [-dx / d, -dy / d, -dz / d]) < -0.15 ? 1e3 : 0;
+    return d + facingPenalty;
+  };
+  const ordered = [...pool].sort((a, b) => {
+    const da = distToSketch(a);
+    const db = distToSketch(b);
+    if (Math.abs(da - db) > 1e-4) return da - db;
+    return ((b.area ?? -Infinity) - (a.area ?? -Infinity)) || lexCmp(a.name!, b.name!);
+  });
+  if (projection === 'wrap') {
+    return expandNames([ordered[0]]);
+  }
+  // For closest-point / along-direction on multi-patch curved solids (e.g. 20-face sphere), pass all
+  // non-bevel curved faces ordered nearest-first so profiles spanning patch seams project cleanly.
+  return expandNames(ordered);
+}
+
 function collectAllEdgeNames(body: SliceBody): string[] {
   const out: string[] = [];
   for (const e of body.mesh.edges) {

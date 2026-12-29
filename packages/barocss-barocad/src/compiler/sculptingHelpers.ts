@@ -165,8 +165,149 @@ function parseInlineNurbsGuide(
 }
 
 /**
- * Parses a 3D open NURBS curve from a `path`/`spline` sketch ref, inline `[[x,y,z], ...]`,
- * or exact `nurbs(pts=[...], knots=[...], degree=<1..5>[, weights=[...]])`.
+ * Centripetal (alpha = 0.5) global B-spline curve interpolation (Piegl & Tiller Algorithm A9.1)
+ * so inline 3D point lists `[[x,y,z], ...]` pass through every specified waypoint (#6029).
+ */
+export function interpolatePoints3DToNurbs(pts: readonly Point3[], label: string): SweepCurvePath {
+  const n = pts.length;
+  if (n < 2) {
+    throw new Error(`${label} requires at least 2 finite 3D points`);
+  }
+  if (n === 2) {
+    return {
+      degree: 1,
+      knots: [0, 0, 1, 1],
+      controlPoints: [
+        [pts[0][0], pts[0][1], pts[0][2]],
+        [pts[1][0], pts[1][1], pts[1][2]],
+      ],
+      weights: [1, 1],
+    };
+  }
+  const params = new Array<number>(n).fill(0);
+  let total = 0;
+  for (let i = 1; i < n; i++) {
+    const d = Math.hypot(
+      pts[i][0] - pts[i - 1][0],
+      pts[i][1] - pts[i - 1][1],
+      pts[i][2] - pts[i - 1][2],
+    );
+    if (!(d > 1e-9)) {
+      throw new Error(`${label} has duplicate consecutive 3D points at index ${i}`);
+    }
+    total += Math.sqrt(d);
+    params[i] = total;
+  }
+  for (let i = 1; i < n - 1; i++) params[i] /= total;
+  params[n - 1] = 1;
+
+  const p = Math.min(3, n - 1);
+  const knots: number[] = [];
+  for (let i = 0; i <= p; i++) knots.push(0);
+  for (let j = 1; j <= n - p - 1; j++) {
+    let sum = 0;
+    for (let i = j; i < j + p; i++) sum += params[i];
+    knots.push(sum / p);
+  }
+  for (let i = 0; i <= p; i++) knots.push(1);
+
+  // Assemble n x n B-spline collocation matrix A[k][i] = N_{i,p}(params[k]).
+  const A: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const rhsX = pts.map((pt) => pt[0]);
+  const rhsY = pts.map((pt) => pt[1]);
+  const rhsZ = pts.map((pt) => pt[2]);
+
+  for (let k = 0; k < n; k++) {
+    const u = params[k];
+    if (k === 0) {
+      A[0][0] = 1;
+      continue;
+    }
+    if (k === n - 1) {
+      A[n - 1][n - 1] = 1;
+      continue;
+    }
+    let span = p;
+    while (span + 1 < n && knots[span + 1] <= u) span++;
+    const N = new Array<number>(p + 1).fill(0);
+    N[0] = 1;
+    const left = new Array<number>(p + 1).fill(0);
+    const right = new Array<number>(p + 1).fill(0);
+    for (let j = 1; j <= p; j++) {
+      left[j] = u - knots[span + 1 - j];
+      right[j] = knots[span + j] - u;
+      let saved = 0;
+      for (let r = 0; r < j; r++) {
+        const denom = right[r + 1] + left[j - r];
+        const temp = denom > 1e-15 ? N[r] / denom : 0;
+        N[r] = saved + right[r + 1] * temp;
+        saved = left[j - r] * temp;
+      }
+      N[j] = saved;
+    }
+    for (let j = 0; j <= p; j++) {
+      A[k][span - p + j] = N[j];
+    }
+  }
+
+  // Gaussian elimination with partial pivoting across all 3 coordinates.
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    let maxAbs = Math.abs(A[col][col]);
+    for (let row = col + 1; row < n; row++) {
+      const v = Math.abs(A[row][col]);
+      if (v > maxAbs) {
+        maxAbs = v;
+        pivot = row;
+      }
+    }
+    if (!(maxAbs > 1e-12)) {
+      throw new Error(`${label} points form a singular interpolation system`);
+    }
+    if (pivot !== col) {
+      [A[col], A[pivot]] = [A[pivot], A[col]];
+      [rhsX[col], rhsX[pivot]] = [rhsX[pivot], rhsX[col]];
+      [rhsY[col], rhsY[pivot]] = [rhsY[pivot], rhsY[col]];
+      [rhsZ[col], rhsZ[pivot]] = [rhsZ[pivot], rhsZ[col]];
+    }
+    const diag = A[col][col];
+    for (let row = col + 1; row < n; row++) {
+      const factor = A[row][col] / diag;
+      if (factor === 0) continue;
+      A[row][col] = 0;
+      for (let j = col + 1; j < n; j++) A[row][j] -= factor * A[col][j];
+      rhsX[row] -= factor * rhsX[col];
+      rhsY[row] -= factor * rhsY[col];
+      rhsZ[row] -= factor * rhsZ[col];
+    }
+  }
+
+  const controlPoints: Point3[] = new Array(n);
+  for (let i = n - 1; i >= 0; i--) {
+    let sx = rhsX[i], sy = rhsY[i], sz = rhsZ[i];
+    for (let j = i + 1; j < n; j++) {
+      const a = A[i][j];
+      if (a === 0) continue;
+      sx -= a * controlPoints[j][0];
+      sy -= a * controlPoints[j][1];
+      sz -= a * controlPoints[j][2];
+    }
+    const diag = A[i][i];
+    controlPoints[i] = [sx / diag, sy / diag, sz / diag];
+  }
+
+  return {
+    degree: p,
+    knots,
+    controlPoints,
+    weights: controlPoints.map(() => 1),
+  };
+}
+
+/**
+ * Parses a 3D open NURBS curve from a `path`/`spline` sketch ref, inline `[[x,y,z], ...]`
+ * (interpolated via centripetal global B-spline interpolation so curves pass through every waypoint),
+ * or exact `nurbs(pts=[...], knots=[...], degree=<1..5>[, weights=[...]])` (raw control points).
  * Returns `'skip'` when referencing a sketch that already failed upstream.
  */
 export function parseCurveSpec3D(
@@ -189,13 +330,7 @@ export function parseCurveSpec3D(
   }
   if (trimmed.startsWith('[')) {
     const pts = parseInlinePointList3D(trimmed, env, label);
-    const degree = Math.min(3, pts.length - 1);
-    return {
-      degree,
-      knots: clampedUniformKnots(pts.length, degree),
-      controlPoints: pts,
-      weights: pts.map(() => 1),
-    };
+    return interpolatePoints3DToNurbs(pts, label);
   }
   if (!IDENT_RE.test(trimmed)) {
     throw new Error(`${label} must be a 3D point list [[x,y,z], ...], nurbs(...), or an open path/spline sketch ID, got "${raw}"`);
@@ -218,13 +353,7 @@ export function parseCurveSpec3D(
     };
   }
   const pts = sk.pathPoints3D!.map((p) => [p[0], p[1], p[2]] as [number, number, number]);
-  const degree = Math.min(3, pts.length - 1);
-  return {
-    degree,
-    knots: clampedUniformKnots(pts.length, degree),
-    controlPoints: pts,
-    weights: pts.map(() => 1),
-  };
+  return interpolatePoints3DToNurbs(pts, label);
 }
 
 function fmtCurveNum(n: number): string {
@@ -234,9 +363,9 @@ function fmtCurveNum(n: number): string {
 }
 
 /**
- * Serializes a 3D NURBS curve compactly as `[[x,y,z], ...]` when it uses default clamped
- * uniform knots and unit weights, or as exact `nurbs(pts=..., knots=..., degree=..., weights=...)`
- * otherwise so decompile -> recompile is mathematically lossless.
+ * Serializes a 3D NURBS curve compactly as `[[x,y,z], ...]` for exact 2-point straight lines
+ * (idempotent under interpolation), or as exact `nurbs(pts=..., knots=..., degree=..., weights=...)`
+ * for all curved splines so decompile -> recompile never double-interpolates control points.
  */
 export function formatCurveSpec3D(curve: {
   readonly degree: number;
@@ -245,14 +374,17 @@ export function formatCurveSpec3D(curve: {
   readonly weights: readonly number[];
 }): string {
   const ptsStr = `[${curve.controlPoints.map((p) => `[${fmtCurveNum(p[0])}, ${fmtCurveNum(p[1])}, ${fmtCurveNum(p[2])}]`).join(', ')}]`;
-  const defDeg = Math.min(3, curve.controlPoints.length - 1);
-  const defKnots = clampedUniformKnots(curve.controlPoints.length, defDeg);
-  const hasDefaultKnots =
-    curve.degree === defDeg &&
-    curve.knots.length === defKnots.length &&
-    curve.knots.every((k, idx) => Math.abs(k - defKnots[idx]) <= 1e-6);
   const hasUnitWeights = curve.weights.every((w) => Math.abs(w - 1) <= 1e-6);
-  if (hasDefaultKnots && hasUnitWeights) {
+  const isExactLine =
+    curve.degree === 1 &&
+    curve.controlPoints.length === 2 &&
+    curve.knots.length === 4 &&
+    Math.abs(curve.knots[0]) <= 1e-6 &&
+    Math.abs(curve.knots[1]) <= 1e-6 &&
+    Math.abs(curve.knots[2] - 1) <= 1e-6 &&
+    Math.abs(curve.knots[3] - 1) <= 1e-6 &&
+    hasUnitWeights;
+  if (isExactLine) {
     return ptsStr;
   }
   const knotsStr = `[${curve.knots.map(fmtCurveNum).join(', ')}]`;

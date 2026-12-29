@@ -4496,3 +4496,45 @@ test('#5854 & #5858: flex_pipe tight-bend mapping/remediation, pipe_flange hub/b
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('path=<skId>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
 });
+
+test('#6035/#6029/#6023/#6000: clone/split tool validation, duplicate inline curve pts, multi-curved diagnostic classification, and organic prompt guidance', () => {
+  // 1. #6035 clone & split tool= validation refusals
+  const bad6035: readonly [string, RegExp][] = [
+    ['clone b from missing', /Unknown body "missing" in clone/i],
+    ['box a size=[10,10,10]\nclone a from a', /Duplicate body identifier "a"/i],
+    ['box a size=[10,10,10]\nbox b size=[10,10,10]\nclone b from a', /Duplicate body identifier "b"/i],
+    ['box a size=[10,10,10]\nsplit a tool=a keep=both', /Cannot split body "a" with itself/i],
+    ['box a size=[10,10,10]\nsplit a tool=missing keep=both', /Unknown cutter body "missing"/i],
+    ['box a size=[10,10,10]\nbox c size=[10,10,10]\nsplit a tool=c plane=xy keep=both', /cannot combine tool= with plane=/i],
+    ['box a size=[10,10,10]\nbox c size=[10,10,10]\nsplit a tool=c keep=both gap=-0.5', /Invalid split gap/i],
+    ['box a size=[10,10,10]\nbox c size=[10,10,10]\nsplit a tool=c keep=inside gap=0.5', /split gap= requires keep=both/i],
+    ['box a size=[10,10,10]\nsplit a plane=xy keep=both gap=0.5', /split gap= is only supported with tool=/i],
+  ];
+  for (const [src, re] of bad6035) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected failure for:\n${src}`);
+    if (!r.ok) assert.match(r.errors.join('; '), re);
+  }
+
+  // 2. #6029 duplicate consecutive inline 3D points refused cleanly (never singular NaN poles)
+  const dupPts = compileBarocad('network_surface s u_curves=[[[0,0,0],[0,0,0],[10,0,0]],[[0,10,0],[5,10,0],[10,10,0]]] v_curves=[[[0,0,0],[0,10,0]],[[10,0,0],[10,10,0]]]');
+  assert.equal(dupPts.ok, false);
+  if (!dupPts.ok) assert.match(dupPts.errors.join('; '), /duplicate consecutive 3D points/i);
+
+  // 3. #6023 multi-curved-face refusal classifies as invalid_params (NEVER syntax_error)
+  const multiCurvedDiag = classifyBarocadError('Line 5: surface_emboss found 20 curved faces on "sp"; specify an explicit face name');
+  assert.equal(multiCurvedDiag.kind, 'invalid_params');
+  assert.equal(multiCurvedDiag.remediation?.parameter, 'face');
+
+  // 4. #6000 isolate warning classifies as unknown_reference
+  const isoWarn = classifyBarocadWarning('render: isolate target "foo" matched no body in scene (candidates: asm.core, asm.box)');
+  assert.equal(isoWarn.kind, 'unknown_reference');
+  assert.deepEqual(isoWarn.remediation?.candidates, ['asm.core', 'asm.box']);
+
+  // 5. #6035 BAROCAD_SYSTEM_PROMPT guides organic spline loft + clone/split tool= within strict budget
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('clone <id> from <targetId>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('tool=<cutterId>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('spline [...] closed=true'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

@@ -1885,3 +1885,86 @@ test('#5921 scale_ticks inherits host rot= on curved, chamfered, and planar dial
     assert.ok(maxAabbDelta > 1e-3, `expected AABB delta > 1e-3 mm, got ${maxAabbDelta}`);
   }
 });
+
+test('#6032: 360-deg revolved planar ring bezel merges coplanar half-rings for scale_ticks face=planar (incl. translated/rotated & engrave)', () => {
+  const bezelSrc = [
+    'material mat_c preset=ceramic_ivory',
+    'part bezel_p:',
+    '  sketch bezel_prof on xz:',
+    '    move [15, 0]',
+    '    line [20, 0]',
+    '    line [20, 3]',
+    '    line [15, 3]',
+    '    close',
+    '  revolve bezel from bezel_prof axis=z angle=360 material=mat_c',
+    '  scale_ticks bezel face=planar count=12 major_every=3 labels=deg label_every=3 label_size=2.2 radius=17.5 mode=decal',
+  ].join('\n');
+  const vBezel = verifyBarocadScript(bezelSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vBezel.ok, true, `#6032 bezel decal failed: ${vBezel.errors.join('; ')}`);
+  assert.equal(vBezel.bodyCount, 2);
+  assert.ok((vBezel.roundTripVolRelErr ?? Infinity) <= 1e-6, `bezel rtErr=${vBezel.roundTripVolRelErr}`);
+  const cBezel = compileBarocad(bezelSrc);
+  assert.equal(cBezel.ok, true);
+  if (cBezel.ok) {
+    const ticks = cBezel.evalResult.bodies.find((b) => cBezel.doc.bodies?.[b.key]?.name?.endsWith('_ticks'));
+    assert.ok(ticks, 'expected bezel ticks body');
+    // Ticks at radius=17.5 must be centered around [0, 0] with extent ~[-17.5, +17.5] (NOT half-ring offset!)
+    assert.ok(ticks!.mesh.bounds.max[0] > 16.5 && ticks!.mesh.bounds.min[0] < -16.5, `X bounds=${JSON.stringify(ticks!.mesh.bounds)}`);
+    assert.ok(ticks!.mesh.bounds.max[1] > 16.5 && ticks!.mesh.bounds.min[1] < -16.5, `Y bounds=${JSON.stringify(ticks!.mesh.bounds)}`);
+  }
+
+  // Also verify off-origin & rotated revolved bezel + engrave mode
+  const rotEngraveSrc = [
+    'part tilted_bezel:',
+    '  sketch prof on xz:',
+    '    move [14, 0]',
+    '    line [22, 0]',
+    '    line [22, 4]',
+    '    line [14, 4]',
+    '    close',
+    '  revolve ring from prof axis=z angle=360 at=[12, -8, 5] rot=[20, 0, 0]',
+    '  scale_ticks ring face=planar count=24 major_every=6 radius=19.5 h=2.0 width=0.4 depth=0.3 mode=engrave',
+  ].join('\n');
+  const vRot = verifyBarocadScript(rotEngraveSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRot.ok, true, `#6032 rotated bezel engrave failed: ${vRot.errors.join('; ')}`);
+  assert.ok((vRot.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});
+
+test('#6023: surface_emboss projection=wrap preserves -Y/+Y cylinder orientation and sphere face=curved / faces=all compiles watertight', () => {
+  // 1. -Y text "BARO" wrap places all raised vertices strictly on -Y front (NOT 180-deg flipped to +Y)
+  const wrapNegY = [
+    'part wrap_flip_repro:',
+    '  cylinder c r=22 h=40 at=[0, 0, 20]',
+    '  sketch s on xz at=[0, -25, 20]:',
+    '    text "BARO" size=8',
+    '  surface_emboss c face=curved sketch=s mode=emboss depth=1.0 projection=wrap',
+  ].join('\n');
+  const cNegY = compileBarocad(wrapNegY);
+  assert.equal(cNegY.ok, true, cNegY.ok ? '' : cNegY.errors.join('; '));
+  if (cNegY.ok) {
+    const brep = partBreps(cNegY.doc)[0].brep;
+    assert.equal(checkBrep(brep, { strict: true }).valid, true);
+    const raised = brep.vertices.filter((v) => Math.hypot(v.point[0], v.point[1]) > 22.5);
+    assert.ok(raised.length >= 20, `expected raised text vertices, got ${raised.length}`);
+    assert.ok(raised.every((v) => v.point[1] < -15), `expected -Y wrap vertices, got maxY=${Math.max(...raised.map((v) => v.point[1]))}`);
+  }
+
+  // 2. Sphere primitive with face=curved AND faces=all
+  for (const faceOpt of ['face=curved', 'faces=all'] as const) {
+    const spSrc = [
+      'part sphere_emboss_repro:',
+      '  sphere sp r=24 at=[0, 0, 24]',
+      '  sketch s on xy at=[0, 0, 30]:',
+      '    circle r=8',
+      `  surface_emboss sp ${faceOpt} sketch=s mode=emboss depth=1.5 projection=closest-point`,
+    ].join('\n');
+    const cSp = compileBarocad(spSrc);
+    assert.equal(cSp.ok, true, `#6023 sphere ${faceOpt} failed: ${cSp.ok ? '' : cSp.errors.join('; ')}`);
+    if (cSp.ok) {
+      const brep = partBreps(cSp.doc)[0].brep;
+      assert.equal(checkBrep(brep, { strict: true }).valid, true);
+      const baseSphereVol = (4 / 3) * Math.PI * 24 ** 3;
+      assert.ok((cSp.evalResult.bodies[0].volume ?? 0) > baseSphereVol + 1500, 'sphere emboss must add finite cap volume');
+    }
+  }
+});

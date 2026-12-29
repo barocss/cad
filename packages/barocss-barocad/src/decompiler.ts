@@ -751,11 +751,13 @@ export function decompileStudioDocToBarocad(
       const leftId = refId(node.left);
       const rightId = refId(node.right);
       if (!leftId || !rightId) continue;
+      const effLeft = tf.consumeOrCloneRef(node.left, leftId, i, lines);
+      const effRight = tf.consumeOrCloneRef(node.right, rightId, i, lines);
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
-      lines.push(`${node.kind} ${leftId} ${rightId} as ${id}`);
+      lines.push(`${node.kind} ${effLeft} ${effRight} as ${id}`);
       const tSuffix = transformSuffix(rot, at);
       if (tSuffix || suffix) lines.push(`transform ${id}${tSuffix}${suffix}`);
       continue;
@@ -765,11 +767,13 @@ export function decompileStudioDocToBarocad(
       const parentId = refId(node.parent);
       const toolId = refId(node.tool);
       if (!parentId || !toolId) continue;
+      const effParent = tf.consumeOrCloneRef(node.parent, parentId, i, lines);
+      const effTool = tf.consumeOrCloneRef(node.tool, toolId, i, lines);
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
-      lines.push(`subtract ${parentId} ${toolId} as ${id}`);
+      lines.push(`subtract ${effParent} ${effTool} as ${id}`);
       const tSuffix = transformSuffix(rot, at);
       if (tSuffix || suffix) lines.push(`transform ${id}${tSuffix}${suffix}`);
       continue;
@@ -875,6 +879,7 @@ export function decompileStudioDocToBarocad(
     if (node.kind === 'translate') {
       const parentId = refId(node.parent);
       if (!parentId) continue;
+      if (tf.tryEmitSharedTransformClone(i, node, parentId, lines)) continue;
       const at: [number, number, number] = [
         numDim(node.offset[0], params),
         numDim(node.offset[1], params),
@@ -891,6 +896,7 @@ export function decompileStudioDocToBarocad(
     if (node.kind === 'rotate' && !node.axisVector) {
       const parentId = refId(node.parent);
       if (!parentId) continue;
+      if (tf.tryEmitSharedTransformClone(i, node, parentId, lines)) continue;
       const rot: [number, number, number] = [
         node.axis === 'x' ? node.angle : 0,
         node.axis === 'y' ? node.angle : 0,

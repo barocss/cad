@@ -210,6 +210,7 @@ export function compileBarocad(
     params,
     materialsMap,
     calloutsList,
+    warnings,
   );
   attachToursToDoc(doc, toursList);
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);

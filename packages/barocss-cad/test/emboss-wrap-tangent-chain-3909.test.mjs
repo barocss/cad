@@ -737,6 +737,7 @@ test('#5126: STEP round-trip recovers analytic cone/cylinder descriptors and sup
     ...reimported,
     faces: reimported.faces.map(f => {
       const { analytic: _an, ...rest } = f;
+      void _an;
       return rest;
     }),
   };
@@ -839,4 +840,66 @@ test('#5409: facing 3D offset sketchPlane aligns along-direction and wrap modes 
   ])), 'cone_wrap');
   assertStrictValidAndTessellates(coneWrapOut, '#5409 cone facing-plane wrap emboss');
   assert.ok(volumeOf(coneWrapOut) > volumeOf(coneBase) + 80);
+});
+
+test('#6023: full 2-half 360-deg cylinder & cone wrap anchors s=0 at sketchPlane.origin azimuth (-Y, +Y, +X seam) matching along-direction', () => {
+  const cylBase = [
+    { id: 'c_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 22 },
+    { id: 'cyl', kind: 'extrude', sketch: 'c_sk', height: 40 },
+  ];
+  const baseOut = solidOf(evaluateCadPart(docOf(cylBase)), 'cyl');
+  const baseVol = volumeOf(baseOut);
+  const allCylFaces = baseOut.brep.faces.filter(f => f.analytic?.kind === 'cylinder').map(f => f.name);
+  assert.equal(allCylFaces.length, 2, 'full cylinder must have 2 half-cylinder faces');
+
+  // Case 1: -Y facing sketch with base face name 'cyl.side0' (expands to [#1 (+Y), #2 (-Y)]) must wrap onto -Y front, NOT +Y back!
+  const negYOut = solidOf(evaluateCadPart(docOf([
+    ...cylBase,
+    { id: 'sk_ny', kind: 'sketch', profile: 'rectangle', min: [-6, -4], max: [6, 4], plane: { origin: [0, -25, 20], normal: [0, -1, 0], xAxis: [1, 0, 0] } },
+    { id: 'emb_ny', kind: 'surface-emboss', target: 'cyl', faces: ['cyl.side0'], sketch: 'sk_ny', mode: 'emboss', depth: 1.5, projection: 'wrap' },
+  ])), 'emb_ny');
+  assertStrictValidAndTessellates(negYOut, '#6023 -Y wrap');
+  const nyVerts = negYOut.brep.vertices.filter(v => Math.hypot(v.point[0], v.point[1]) > 22.8);
+  assert.ok(nyVerts.length >= 4, 'expected raised emboss vertices on -Y wall');
+  assert.ok(nyVerts.every(v => v.point[1] < -15), `expected all raised vertices on -Y (y < -15), got y in [${Math.min(...nyVerts.map(v => v.point[1])).toFixed(2)}, ${Math.max(...nyVerts.map(v => v.point[1])).toFixed(2)}]`);
+  // Exact arc-length emboss volume for w=12, h=8, R=22, depth=1.5: 0.5*(23.5^2 - 22^2)*(12/22)*8 = 148.91 mm³
+  const expVol = 0.5 * (23.5 * 23.5 - 22 * 22) * (12 / 22) * 8;
+  assert.ok(Math.abs((volumeOf(negYOut) - baseVol) - expVol) < 1.5, `expected dV≈${expVol.toFixed(2)}, got ${(volumeOf(negYOut) - baseVol).toFixed(2)}`);
+
+  // Case 2: +Y facing sketch wraps onto +Y wall
+  const posYOut = solidOf(evaluateCadPart(docOf([
+    ...cylBase,
+    { id: 'sk_py', kind: 'sketch', profile: 'rectangle', min: [-6, -4], max: [6, 4], plane: { origin: [0, 25, 20], normal: [0, 1, 0], xAxis: [-1, 0, 0] } },
+    { id: 'emb_py', kind: 'surface-emboss', target: 'cyl', faces: ['cyl.side0'], sketch: 'sk_py', mode: 'emboss', depth: 1.5, projection: 'wrap' },
+  ])), 'emb_py');
+  assertStrictValidAndTessellates(posYOut, '#6023 +Y wrap');
+  const pyVerts = posYOut.brep.vertices.filter(v => Math.hypot(v.point[0], v.point[1]) > 22.8);
+  assert.ok(pyVerts.length >= 4 && pyVerts.every(v => v.point[1] > 15), 'expected all raised vertices on +Y wall');
+
+  // Case 3: +X seam-crossing sketch wraps centered across the seam on +X wall
+  const posXOut = solidOf(evaluateCadPart(docOf([
+    ...cylBase,
+    { id: 'sk_px', kind: 'sketch', profile: 'rectangle', min: [-6, -4], max: [6, 4], plane: { origin: [25, 0, 20], normal: [1, 0, 0], xAxis: [0, 1, 0] } },
+    { id: 'emb_px', kind: 'surface-emboss', target: 'cyl', faces: ['cyl.side0'], sketch: 'sk_px', mode: 'emboss', depth: 1.5, projection: 'wrap' },
+  ])), 'emb_px');
+  assertStrictValidAndTessellates(posXOut, '#6023 +X seam-crossing wrap');
+  const pxVerts = posXOut.brep.vertices.filter(v => Math.hypot(v.point[0], v.point[1]) > 22.8);
+  assert.ok(pxVerts.length >= 4 && pxVerts.every(v => v.point[0] > 15), 'expected all raised vertices on +X seam wall');
+
+  // Case 4: 2-half 360-deg cone with sketch facing the -Z (second) half wraps onto -Z half
+  const coneBaseFeats = revolveConeFeatures('cone6023', 24, 12, 36);
+  const coneBaseOut = solidOf(evaluateCadPart(docOf(coneBaseFeats)), 'cone6023');
+  const coneFaces = coneBaseOut.brep.faces.filter(f => f.analytic?.kind === 'cone').map(f => f.name);
+  assert.equal(coneFaces.length, 2, 'revolved cone must have 2 half-cone faces');
+  const coneNegZ = solidOf(evaluateCadPart(docOf([
+    ...coneBaseFeats,
+    { id: 'c_sk_nz', kind: 'sketch', profile: 'rectangle', min: [-3, 12], max: [3, 22], plane: { origin: [0, 0, -30], normal: [0, 0, -1], xAxis: [-1, 0, 0] } },
+    { id: 'c_emb_nz', kind: 'surface-emboss', target: 'cone6023', faces: coneFaces, sketch: 'c_sk_nz', mode: 'emboss', depth: 1.5, projection: 'wrap' },
+  ])), 'c_emb_nz');
+  assertStrictValidAndTessellates(coneNegZ, '#6023 2-half cone -Z wrap');
+  const coneRaised = coneNegZ.brep.vertices.filter(v => {
+    const rAtY = 24 - (12 * v.point[1]) / 36;
+    return v.point[1] > 5 && v.point[1] < 30 && Math.hypot(v.point[0], v.point[2]) > rAtY + 0.8;
+  });
+  assert.ok(coneRaised.length >= 4 && coneRaised.every(v => v.point[2] < -10), 'expected cone emboss strictly on -Z half');
 });

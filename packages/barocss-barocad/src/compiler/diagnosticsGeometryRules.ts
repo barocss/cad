@@ -205,6 +205,12 @@ export function matchSpecificGeometryRefusal(
   if (/\bU\/V curves do not intersect within tolerance\b|\bcurves do not intersect within tolerance\b/i.test(msg)) {
     return geomRefused('Align U/V curve endpoints and intersection coordinates so every U curve meets every V curve within tolerance.');
   }
+  if (/\bfound\s+\d+\s+curved faces on\s+"[^"]+";\s*specify an explicit face name\b/i.test(msg)) {
+    return invalidParam(
+      'Specify an explicit curved face name, or use face=all / faces=all when targeting a multi-patch curved body.',
+      'face',
+    );
+  }
   if (/\bscale_ticks\s+requires\s+an?\s+external\b/i.test(msg)) {
     return geomRefused('Target a body with an external curved or conical face (outer surface), or adjust face=curved|conical and axis=.', 'face');
   }

@@ -2791,4 +2791,38 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('#6000: resolves unique short body suffixes and disables ghosting on 0-match/ambiguous isolate targets', async () => {
+    const {
+      matchesIsolateTarget,
+      resolveIsolateTargetsAgainstBodies,
+      resolveVerifySceneExtras,
+    } = await import('./barocad-callout-overlay.mjs');
+    const sceneBodies = [
+      { id: 'asm_demo.shell_box' },
+      { id: 'asm_demo.core__mat0' },
+      { id: 'asm_demo.core__mat1' },
+    ];
+    const rShort = resolveIsolateTargetsAgainstBodies(['core'], sceneBodies);
+    assert.deepEqual(rShort, { targets: ['asm_demo.core'], unmatched: [] });
+    assert.equal(matchesIsolateTarget('asm_demo.core__mat0', rShort.targets), true);
+    assert.equal(matchesIsolateTarget('asm_demo.shell_box', rShort.targets), false);
+
+    assert.deepEqual(resolveIsolateTargetsAgainstBodies(['asm_demo'], sceneBodies), { targets: ['asm_demo'], unmatched: [] });
+
+    const extrasMiss = resolveVerifySceneExtras(
+      { doc: { render: { materials: {} } }, render: { isolate: { targets: ['nonexistent'], ghostOpacity: 0.22 } } },
+      { sceneBodies },
+    );
+    assert.equal(extrasMiss.isolate, undefined, '0-match isolate must omit isolate from scene payload');
+
+    const extrasHit = resolveVerifySceneExtras(
+      { doc: { render: { materials: {} } }, render: { isolate: { targets: ['core'], ghostOpacity: 0.22 } } },
+      { sceneBodies },
+    );
+    assert.deepEqual(extrasHit.isolate, { targets: ['asm_demo.core'], ghostOpacity: 0.22 });
+
+    const ambigBodies = [{ id: 'left.core' }, { id: 'right.core' }];
+    assert.deepEqual(resolveIsolateTargetsAgainstBodies(['core'], ambigBodies), { targets: [], unmatched: ['core'] });
+  });
 });
