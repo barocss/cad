@@ -47,6 +47,41 @@ export {
   type SelectCommandOptions,
 } from './app/selectionTools';
 export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type MadeLine } from './bom/bom';
+export {
+  DEFAULT_PRINT_MATERIAL_ASSUMPTIONS,
+  normalizeMaterialPriceTable,
+  estimatePrintedPartMaterialUsage,
+  attachPrintMaterialCostsToBom,
+  computeBomPrintMaterialCostsOf,
+  computeBomPrintMaterialCosts,
+  purchaseCsvWithPrintMaterialCosts,
+  formatBomPrintMaterialCostCsv,
+  queryBomPrintMaterialCosts,
+  type PrintMaterialAssumptionsInput,
+  type PrintDensitySource,
+  type ShellVolumeMethod,
+  type ResolvedPrintMaterialAssumptions,
+  type SlicerActualUsage,
+  type MaterialUsageSource,
+  type EstimatePrintedPartMaterialUsageInput,
+  type PrintedPartMaterialUsage,
+  type MaterialUnitPriceInput,
+  type ResolvedMaterialUnitPrice,
+  type MaterialPriceTableInput,
+  type BomPrintLineKind,
+  type PrintMaterialPricingStatus,
+  type BomPartGeometryMeasure,
+  type BomPrintMaterialCostOptions,
+  type BomPrintMaterialLine,
+  type UnpricedPrintMaterialPart,
+  type BomPrintMaterialCostSummary,
+  type BomWithPrintMaterialCosts,
+  type BomPrintMaterialCostReport,
+  type BomPrintMaterialCsvOptions,
+  type BomPrintMaterialQueryFilter,
+  type BomPrintMaterialQueryRow,
+  type BomPrintMaterialQueryResult,
+} from './bom/printMaterialCost';
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';
 export {
