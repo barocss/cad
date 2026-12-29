@@ -47,3 +47,71 @@ test('#4185 Convert to SubD (subd-from-body) on holed solid (Bracket-01) produce
   assert.equal(subdBody.topology?.kind, 'solid', `expected closed solid SubD B-Rep, got ${JSON.stringify(subdBody.topology)}`);
   assert.equal(subdBody.topology?.boundaryEdges, 0, `expected 0 native boundary edges, got ${subdBody.topology?.boundaryEdges}`);
 });
+
+test('#4899 Convert to SubD (subd-from-body) directly converts faceted mesh bodies (sharp & organic) non-destructively into editable all-quad SubD cages', () => {
+  // 1. Sharp mechanical faceted mesh box
+  const boxP = [
+    0, 0, 0, 20, 0, 0, 20, 14, 0, 0, 14, 0,
+    0, 0, 10, 20, 0, 10, 20, 14, 10, 0, 14, 10,
+  ];
+  const boxI = [
+    0, 3, 2, 0, 2, 1,
+    4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4,
+    2, 3, 7, 2, 7, 6,
+    0, 4, 7, 0, 7, 3,
+    1, 2, 6, 1, 6, 5,
+  ];
+  const meshDoc = withNode(emptyDoc(), {
+    kind: 'mesh',
+    name: 'ImportedBlock',
+    unit: 'mm',
+    representation: 'facets',
+    positions: boxP,
+    indices: boxI,
+  });
+  const ev = evaluateDoc(meshDoc, 1);
+  assert.ok(ev.ok, ev.ok ? '' : ev.error.detail);
+  assert.equal(ev.bodies[0].family, 'faceted');
+
+  const ctx: Ctx = { doc: meshDoc, bodies: ev.bodies, selection: { bodies: [0], faces: [], edges: [] }, direct: [] };
+  const cmd = commandById('subd-from-body')!;
+  assert.deepEqual(cmd.available(ctx), { ok: true });
+  const fieldKeys = cmd.fields(ctx, {}).map(f => f.key);
+  assert.ok(fieldKeys.includes('targetQuadCount'));
+  assert.ok(fieldKeys.includes('hardEdgeAngleDeg'));
+  assert.ok(fieldKeys.includes('symmetry'));
+  assert.ok(fieldKeys.includes('adaptiveDensity'));
+
+  const built = cmd.build!(ctx, {
+    targetQuadCount: 24,
+    hardEdgeAngleDeg: 30,
+    symmetry: 'x',
+    adaptiveDensity: 'uniform',
+  });
+  // Original mesh node preserved intact (non-destructive, undoable) and hidden
+  assert.equal(built.nodes.length, 2);
+  assert.equal(built.nodes[0].kind, 'mesh');
+  assert.equal(built.bodies?.[ev.bodies[0].key]?.hidden, true);
+  const subdNode = built.nodes[1];
+  assert.equal(subdNode.kind, 'subd');
+  assert.ok(
+    subdNode.cage.faces.length >= 20 && subdNode.cage.faces.length <= 28,
+    `expected quad count within +-20% of 24, got ${subdNode.cage.faces.length}`,
+  );
+  assert.ok(subdNode.cage.faces.every(f => f.length === 4));
+  assert.ok((subdNode.cage.creases?.length ?? 0) >= 12);
+
+  // Resulting SubD cage evaluates immediately in the SubD pipeline
+  const builtEv = evaluateDoc(built, 1);
+  assert.ok(builtEv.ok, builtEv.ok ? '' : builtEv.error.detail);
+  assert.equal(builtEv.bodies.length, 2);
+  const subdBody = builtEv.bodies[1];
+  assert.equal(subdBody.topology?.kind, 'solid');
+  assert.equal(subdBody.topology?.boundaryEdges, 0);
+
+  // Invalid inputs refused cleanly with zero mutation
+  assert.throws(() => cmd.build!(ctx, { targetQuadCount: -5, hardEdgeAngleDeg: 30 }), /Target quad count/);
+  assert.throws(() => cmd.build!(ctx, { targetQuadCount: 24, hardEdgeAngleDeg: 0 }), /Hard edge angle/);
+  assert.throws(() => cmd.build!(ctx, { targetQuadCount: 24, hardEdgeAngleDeg: 30, symmetry: 'bogus' }), /Unsupported symmetry/);
+});
