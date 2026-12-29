@@ -373,6 +373,11 @@ export function createToolOffsetTable(
     const diameterWearMM = diameterDeclared && hasDiameterWear
       ? assertFiniteNumber(item.diameterWearMM, `ToolOffsetTable[T${toolNumber}].diameterWearMM`)
       : undefined;
+    if (diameterOffsetMM !== undefined && diameterOffsetMM + (diameterWearMM ?? 0) < 0) {
+      throw new RangeError(
+        `ToolOffsetTable: T${toolNumber} effective diameter (diameterOffsetMM + diameterWearMM = ${diameterOffsetMM + (diameterWearMM ?? 0)}) must be >= 0`,
+      );
+    }
 
     normalized.push(Object.freeze({
       toolNumber,
@@ -609,8 +614,26 @@ export function deserializeCamOffsetDeclaration(json: string): CamOffsetDeclarat
   if (obj.schema !== undefined && obj.schema !== CAM_OFFSET_DECLARATION_SCHEMA) {
     throw new RangeError(`Unsupported offset declaration schema "${String(obj.schema)}"`);
   }
+  if (
+    obj.workOffsets !== undefined
+    && (!obj.workOffsets || typeof obj.workOffsets !== 'object' || Array.isArray(obj.workOffsets))
+  ) {
+    throw new RangeError('Offset declaration workOffsets must be an object');
+  }
+  if (
+    obj.toolOffsets !== undefined
+    && (!obj.toolOffsets || typeof obj.toolOffsets !== 'object' || Array.isArray(obj.toolOffsets))
+  ) {
+    throw new RangeError('Offset declaration toolOffsets must be an object');
+  }
   const workOffsetsObj = (obj.workOffsets ?? {}) as Record<string, unknown>;
   const toolOffsetsObj = (obj.toolOffsets ?? {}) as Record<string, unknown>;
+  if (workOffsetsObj.entries !== undefined && !Array.isArray(workOffsetsObj.entries)) {
+    throw new RangeError('Offset declaration workOffsets.entries must be an array');
+  }
+  if (toolOffsetsObj.entries !== undefined && !Array.isArray(toolOffsetsObj.entries)) {
+    throw new RangeError('Offset declaration toolOffsets.entries must be an array');
+  }
   return createCamOffsetDeclaration({
     activeWcs: workOffsetsObj.activeWcs as CamWcsCode | undefined,
     workOffsets: (workOffsetsObj.entries ?? []) as readonly WorkOffsetEntryInput[],

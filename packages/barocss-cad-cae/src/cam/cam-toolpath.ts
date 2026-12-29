@@ -1698,7 +1698,7 @@ export function emitGCodeWithOffsets(
       const tNum = Math.round(tp.tool.number ?? 1);
       return {
         toolNumber: tNum,
-        usesLengthComp: usesPostLengthComp || Boolean(resolveToolOffsetByToolNumber(options.offsets, tNum)),
+        usesLengthComp: usesPostLengthComp,
         usesDiameterComp,
       };
     });
@@ -2099,7 +2099,11 @@ function parseWcsFromTokens(
   let pToken: string | null = null;
   let stdWcs: CamWcsCode | null = null;
   for (const tok of tokens) {
-    if (tok === 'G54.1') {
+    const packedExt = tok.match(/^G54\.1(P[+-]?(?:\d+\.?\d*|\.\d+))$/);
+    if (packedExt) {
+      sawG54Dot1 = true;
+      pToken = packedExt[1];
+    } else if (tok === 'G54.1') {
       sawG54Dot1 = true;
     } else if (/^P[+-]?(?:\d+\.?\d*|\.\d+)$/.test(tok)) {
       pToken = tok;
@@ -2670,10 +2674,18 @@ export function validateGCodeRapidClearance(
     const next: CamVec3 = [targetX, targetY, targetZ];
 
     if (offsetsDecl) {
-      if (activeWcs === null && offsetsDecl.workOffsets.activeWcs && !options.requireSafetyModals && !reportedMissingDeclaredWcs) {
+      if (
+        activeWcs === null
+        && (offsetsDecl.workOffsets.activeWcs || offsetsDecl.workOffsets.entries.length > 0)
+        && !options.requireSafetyModals
+        && !reportedMissingDeclaredWcs
+      ) {
         reportedMissingDeclaredWcs = true;
+        const expectedLabel = offsetsDecl.workOffsets.activeWcs
+          ? `declared WCS ${offsetsDecl.workOffsets.activeWcs}`
+          : 'any declared WCS from WorkOffsetTable';
         modalErrors.push(
-          `Line ${lineIdx + 1}: Motion issued without activating declared WCS ${offsetsDecl.workOffsets.activeWcs}`,
+          `Line ${lineIdx + 1}: Motion issued without activating ${expectedLabel}`,
         );
       }
       expandMachineBounds(prev);

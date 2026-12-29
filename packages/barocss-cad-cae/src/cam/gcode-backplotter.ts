@@ -300,6 +300,7 @@ export function backplotGCodeProgram(
   let feed = 500;
   let spindle = 0;
   let tool = 0;
+  let stagedTool = 0;
   let activeWcs: CamWcsCode | undefined = undefined;
   let activeHRegister: number | null = null;
   let lengthCompSign: 0 | 1 | -1 = 0;
@@ -368,6 +369,10 @@ export function backplotGCodeProgram(
     : null;
 
   const lines = gcode.split(/\r?\n/);
+  // Detect ATC M6/M06 usage across program so Fanuc T# carousel pre-staging does not prematurely
+  // overwrite the active spindle tool before M06 executes, while preserving direct T# switching on non-ATC programs.
+  const hasToolChangeM6 = lines.some(raw => /\bM0*6\b/.test(stripComments(raw).toUpperCase()));
+
   for (let i = 0; i < lines.length; i++) {
     const lineNumber = i + 1;
     const rawLine = lines[i];
@@ -403,6 +408,7 @@ export function backplotGCodeProgram(
     let blockCutterComp: 'G40' | 'G41' | 'G42' | null = null;
     let blockH: number | null = null;
     let blockD: number | null = null;
+    let sawM6 = false;
 
     for (const { code, val } of tokens) {
       if (code === 'G') {
@@ -429,20 +435,31 @@ export function backplotGCodeProgram(
         else if (g >= 54 && g <= 59 && Math.abs(val - g) < 1e-6) blockStdWcs = `G${g}` as CamWcsCode;
         else if (g === 90) absolute = true;
         else if (g === 91) absolute = false;
+      } else if (code === 'M') {
+        if (Math.round(val) === 6 && Math.abs(val - 6) < 1e-6) {
+          sawM6 = true;
+        }
       } else if (code === 'P') {
         blockP = val;
       } else if (code === 'H') {
-        blockH = Math.round(val);
+        blockH = val;
       } else if (code === 'D') {
-        blockD = Math.round(val);
+        blockD = val;
       } else if (code === 'S') {
         if (val >= 0) spindle = val;
       } else if (code === 'T') {
         if (val >= 0) {
-          tool = Math.round(val);
-          recordToolUsage(tool, false, false);
+          stagedTool = Math.round(val);
+          if (!hasToolChangeM6) {
+            tool = stagedTool;
+            recordToolUsage(tool, false, false);
+          }
         }
       }
+    }
+    if (sawM6 && stagedTool >= 0) {
+      tool = stagedTool;
+      recordToolUsage(tool, false, false);
     }
 
     if (sawG54Dot1) {
@@ -489,36 +506,37 @@ export function backplotGCodeProgram(
     }
     if (sawG43 || sawG44) {
       const lenCode = sawG44 ? 'G44' : 'G43';
+      const hReg = blockH !== null && Number.isInteger(blockH) && blockH >= 1 ? blockH : null;
       lengthCompSign = sawG44 ? -1 : 1;
-      activeHRegister = blockH;
+      activeHRegister = hReg;
       if (tool >= 1) recordToolUsage(tool, true, false);
       if (offsetsDecl) {
         const declaredTool = tool >= 1 ? resolveToolOffsetByToolNumber(offsetsDecl, tool) : undefined;
         const expectedH = declaredTool?.lengthOffsetRegister ?? (tool >= 1 ? tool : null);
-        if (blockH === null || blockH < 1) {
+        if (hReg === null) {
           violations.push({
             code: 'OFFSET_MODAL_MISMATCH',
             severity: 'error',
             lineNumber,
-            message: `${lenCode} tool-length compensation missing valid positive H-register word`,
+            message: `${lenCode} tool-length compensation requires a positive integer H-register (got H=${String(blockH)})`,
             positionMM: cur,
           });
-        } else if (expectedH !== null && blockH !== expectedH) {
+        } else if (expectedH !== null && hReg !== expectedH) {
           violations.push({
             code: 'OFFSET_MODAL_MISMATCH',
             severity: 'error',
             lineNumber,
-            message: `${lenCode} H${blockH} does not match declared lengthOffsetRegister H${expectedH} for active tool T${tool}`,
+            message: `${lenCode} H${hReg} does not match declared lengthOffsetRegister H${expectedH} for active tool T${tool}`,
             positionMM: cur,
           });
         } else {
-          const hEntry = resolveToolOffsetByLengthRegister(offsetsDecl, blockH);
+          const hEntry = resolveToolOffsetByLengthRegister(offsetsDecl, hReg);
           if (!hEntry || !hEntry.lengthDeclared || hEntry.lengthOffsetMM === undefined) {
             violations.push({
               code: 'OFFSET_MODAL_MISMATCH',
               severity: 'error',
               lineNumber,
-              message: `${lenCode} H${blockH} references undeclared tool length offset in ToolOffsetTable`,
+              message: `${lenCode} H${hReg} references undeclared tool length offset in ToolOffsetTable`,
               positionMM: cur,
             });
           }
@@ -530,36 +548,37 @@ export function backplotGCodeProgram(
       cutterCompMode = 'off';
       activeDRegister = null;
     } else if (blockCutterComp === 'G41' || blockCutterComp === 'G42') {
+      const dReg = blockD !== null && Number.isInteger(blockD) && blockD >= 1 ? blockD : null;
       cutterCompMode = blockCutterComp === 'G41' ? 'left' : 'right';
-      activeDRegister = blockD;
+      activeDRegister = dReg;
       if (tool >= 1) recordToolUsage(tool, false, true);
       if (offsetsDecl) {
         const declaredTool = tool >= 1 ? resolveToolOffsetByToolNumber(offsetsDecl, tool) : undefined;
         const expectedD = declaredTool?.diameterOffsetRegister ?? (tool >= 1 ? tool : null);
-        if (blockD === null || blockD < 1) {
+        if (dReg === null) {
           violations.push({
             code: 'OFFSET_MODAL_MISMATCH',
             severity: 'error',
             lineNumber,
-            message: `${blockCutterComp} cutter compensation missing valid positive D-register word`,
+            message: `${blockCutterComp} cutter compensation requires a positive integer D-register (got D=${String(blockD)})`,
             positionMM: cur,
           });
-        } else if (expectedD !== null && blockD !== expectedD) {
+        } else if (expectedD !== null && dReg !== expectedD) {
           violations.push({
             code: 'OFFSET_MODAL_MISMATCH',
             severity: 'error',
             lineNumber,
-            message: `${blockCutterComp} D${blockD} does not match declared diameterOffsetRegister D${expectedD} for active tool T${tool}`,
+            message: `${blockCutterComp} D${dReg} does not match declared diameterOffsetRegister D${expectedD} for active tool T${tool}`,
             positionMM: cur,
           });
         } else {
-          const dEntry = resolveToolOffsetByDiameterRegister(offsetsDecl, blockD);
+          const dEntry = resolveToolOffsetByDiameterRegister(offsetsDecl, dReg);
           if (!dEntry || !dEntry.diameterDeclared || dEntry.diameterOffsetMM === undefined) {
             violations.push({
               code: 'OFFSET_MODAL_MISMATCH',
               severity: 'error',
               lineNumber,
-              message: `${blockCutterComp} D${blockD} references undeclared tool diameter offset in ToolOffsetTable`,
+              message: `${blockCutterComp} D${dReg} references undeclared tool diameter offset in ToolOffsetTable`,
               positionMM: cur,
             });
           }
@@ -622,13 +641,21 @@ export function backplotGCodeProgram(
       : null;
     const len = arc ? arc.lengthMM : Math.hypot(to[0] - cur[0], to[1] - cur[1], to[2] - cur[2]);
 
-    if (offsetsDecl && !activeWcs && offsetsDecl.workOffsets.activeWcs && !reportedMissingDeclaredWcs) {
+    if (
+      offsetsDecl
+      && !activeWcs
+      && (offsetsDecl.workOffsets.activeWcs || offsetsDecl.workOffsets.entries.length > 0)
+      && !reportedMissingDeclaredWcs
+    ) {
       reportedMissingDeclaredWcs = true;
+      const expectedLabel = offsetsDecl.workOffsets.activeWcs
+        ? `declared WCS ${offsetsDecl.workOffsets.activeWcs}`
+        : 'any declared WCS from WorkOffsetTable';
       violations.push({
         code: 'OFFSET_MODAL_MISMATCH',
         severity: 'error',
         lineNumber,
-        message: `Motion issued before activating declared WCS ${offsetsDecl.workOffsets.activeWcs}`,
+        message: `Motion issued before activating ${expectedLabel}`,
         positionMM: to,
       });
     }

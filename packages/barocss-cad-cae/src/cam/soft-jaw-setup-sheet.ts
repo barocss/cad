@@ -34,7 +34,7 @@ export const STANDARD_6IN_VISE_BLANK = Object.freeze({
 export interface SetupSheetToolEntry {
   readonly number: number;
   readonly description: string;
-  readonly diameterMM: number;
+  readonly diameterMM?: number;
   readonly fluteLengthMM?: number;
   readonly spindleRpm?: number;
   readonly feedRateMMPerMin?: number;
@@ -203,7 +203,7 @@ export function renderCncSetupSheetHtml(sheet: CncSetupSheet): string {
       <tr>
         <td>T${escapeHtml(String(t.number))}</td>
         <td>${escapeHtml(t.description)}</td>
-        <td>${t.diameterMM.toFixed(2)} mm</td>
+        <td>${t.diameterMM !== undefined ? `${t.diameterMM.toFixed(2)} mm` : 'UNDECLARED'}</td>
         <td>${formatToolOffsetCell('H', t.lengthOffsetRegister ?? t.number, t.lengthOffsetDeclared, t.lengthOffsetMM, t.lengthWearMM)}</td>
         <td>${formatToolOffsetCell('D', t.diameterOffsetRegister ?? t.number, t.diameterOffsetDeclared, t.diameterOffsetMM, t.diameterWearMM)}</td>
         <td>${t.spindleRpm ?? '-'}</td>
@@ -359,7 +359,7 @@ export function buildSoftJawSetupPackage(input: SoftJawSetupInput): SoftJawSetup
     : (input.offsets?.toolOffsets.entries ?? []).map(te => ({
         number: te.toolNumber,
         description: te.description ?? `Tool T${te.toolNumber}`,
-        diameterMM: te.diameterDeclared && te.diameterOffsetMM !== undefined ? te.diameterOffsetMM : 0,
+        ...(te.diameterDeclared && te.diameterOffsetMM !== undefined ? { diameterMM: te.diameterOffsetMM } : {}),
       }));
 
   const resolvedTools: SetupSheetToolEntry[] = baseTools.map(t => {
@@ -395,26 +395,50 @@ export function buildSoftJawSetupPackage(input: SoftJawSetupInput): SoftJawSetup
     };
   });
 
-  // Compute undeclared assumptions consistently via `inspectCamOffsetUsage`.
-  const effectiveDeclForInspection: CamOffsetDeclaration | undefined = input.offsets
-    ? input.offsets
-    : wcsDeclared && wcsOriginMM
-      ? createCamOffsetDeclaration({
-          activeWcs: wcsCode,
-          workOffsets: [{ wcs: wcsCode, originMM: wcsOriginMM, declared: true }],
-          toolOffsets: resolvedTools.map(t => ({
-            toolNumber: t.number,
-            lengthOffsetRegister: t.lengthOffsetRegister ?? t.number,
-            diameterOffsetRegister: t.diameterOffsetRegister ?? t.number,
-            lengthDeclared: Boolean(t.lengthOffsetDeclared),
-            ...(t.lengthOffsetDeclared && t.lengthOffsetMM !== undefined ? { lengthOffsetMM: t.lengthOffsetMM } : {}),
-            ...(t.lengthOffsetDeclared && t.lengthWearMM !== undefined ? { lengthWearMM: t.lengthWearMM } : {}),
-            diameterDeclared: Boolean(t.diameterOffsetDeclared),
-            ...(t.diameterOffsetDeclared && t.diameterOffsetMM !== undefined ? { diameterOffsetMM: t.diameterOffsetMM } : {}),
-            ...(t.diameterOffsetDeclared && t.diameterWearMM !== undefined ? { diameterWearMM: t.diameterWearMM } : {}),
-          })),
-        })
-      : undefined;
+  // Compute undeclared assumptions consistently from resolved WCS and tool declarations
+  // so `setupSheet.wcsDeclared`, `setupSheet.tools`, and `setupSheet.undeclaredAssumptions` never contradict.
+  const dedupToolOffsets: Array<{
+    readonly toolNumber: number;
+    readonly lengthOffsetRegister: number;
+    readonly diameterOffsetRegister: number;
+    readonly lengthDeclared: boolean;
+    readonly lengthOffsetMM?: number;
+    readonly lengthWearMM?: number;
+    readonly diameterDeclared: boolean;
+    readonly diameterOffsetMM?: number;
+    readonly diameterWearMM?: number;
+  }> = [];
+  const seenToolNums = new Set<number>();
+  for (const t of resolvedTools) {
+    const tNum = Math.round(t.number);
+    if (!Number.isFinite(tNum) || tNum < 1 || seenToolNums.has(tNum)) continue;
+    seenToolNums.add(tNum);
+    dedupToolOffsets.push({
+      toolNumber: tNum,
+      lengthOffsetRegister: t.lengthOffsetRegister ?? tNum,
+      diameterOffsetRegister: t.diameterOffsetRegister ?? tNum,
+      lengthDeclared: Boolean(t.lengthOffsetDeclared),
+      ...(t.lengthOffsetDeclared && t.lengthOffsetMM !== undefined ? { lengthOffsetMM: t.lengthOffsetMM } : {}),
+      ...(t.lengthOffsetDeclared && t.lengthWearMM !== undefined ? { lengthWearMM: t.lengthWearMM } : {}),
+      diameterDeclared: Boolean(t.diameterOffsetDeclared),
+      ...(t.diameterOffsetDeclared && t.diameterOffsetMM !== undefined ? { diameterOffsetMM: t.diameterOffsetMM } : {}),
+      ...(t.diameterOffsetDeclared && t.diameterWearMM !== undefined ? { diameterWearMM: t.diameterWearMM } : {}),
+    });
+  }
+  const effectiveDeclForInspection = createCamOffsetDeclaration({
+    activeWcs: wcsCode,
+    workOffsets: [
+      wcsDeclared && wcsOriginMM
+        ? {
+            wcs: wcsCode,
+            originMM: wcsOriginMM,
+            declared: true,
+            ...(wcsRotaryOffsetsDeg ? { rotaryDeg: wcsRotaryOffsetsDeg } : {}),
+          }
+        : { wcs: wcsCode, declared: false },
+    ],
+    toolOffsets: dedupToolOffsets,
+  });
 
   const inspection = inspectCamOffsetUsage(effectiveDeclForInspection, {
     activeWcs: wcsCode,

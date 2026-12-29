@@ -479,3 +479,164 @@ test('cam-offset-tables: backplotter, replay validator, and safety modal audit r
     1,
   );
 });
+
+test('cam-offset-tables R2 regressions: malformed deserialization, negative effective diameter, setup-sheet consistency, fractional H/D, omitted activeWcs, Fanuc ATC pre-staging, GRBL D-only, and packed G54.1P12', () => {
+  // 1a) deserializeCamOffsetDeclaration rejects non-object/array/null/primitive workOffsets & toolOffsets
+  for (const malformed of [
+    JSON.stringify({ workOffsets: [] }),
+    JSON.stringify({ workOffsets: null }),
+    JSON.stringify({ workOffsets: 'G54' }),
+    JSON.stringify({ workOffsets: { entries: null } }),
+    JSON.stringify({ toolOffsets: [] }),
+    JSON.stringify({ toolOffsets: null }),
+    JSON.stringify({ toolOffsets: 42 }),
+    JSON.stringify({ toolOffsets: { entries: 'bad' } }),
+  ]) {
+    assert.throws(() => deserializeCamOffsetDeclaration(malformed), RangeError, `expected reject for ${malformed}`);
+  }
+
+  // 1b) Negative effective diameter (diameterOffsetMM + diameterWearMM < 0) rejected
+  assert.throws(
+    () => createToolOffsetTable([{ toolNumber: 1, diameterOffsetMM: 10, diameterWearMM: -15 }]),
+    /effective diameter/i,
+  );
+  assert.throws(
+    () => createToolOffsetTable([{ toolNumber: 1, diameterOffsetMM: 0, diameterWearMM: -0.05 }]),
+    /effective diameter/i,
+  );
+
+  // 2a) Setup sheet: hybrid undeclared offsets WCS + explicit wcsOriginMM must not contradict
+  const undeclWcsDecl = createCamOffsetDeclaration({
+    activeWcs: 'G55',
+    workOffsets: [{ wcs: 'G55', declared: false }],
+    toolOffsets: [{ toolNumber: 1, lengthOffsetRegister: 11, lengthOffsetMM: 84.5, diameterOffsetRegister: 21 }],
+  });
+  const hybridPkg = buildSoftJawSetupPackage({
+    partName: 'Hybrid-WCS',
+    workpieceContourMM: RECT_CONTOUR,
+    offsets: undeclWcsDecl,
+    wcsOriginMM: [10, 20, 30],
+  });
+  assert.equal(hybridPkg.setupSheet.wcsCode, 'G55');
+  assert.equal(hybridPkg.setupSheet.wcsDeclared, true);
+  assert.deepEqual(hybridPkg.setupSheet.wcsOriginMM, [10, 20, 30]);
+  assert.equal(
+    hybridPkg.setupSheet.undeclaredAssumptions.some(a => a.kind === 'UNDECLARED_WCS'),
+    false,
+    'hybrid declared wcsOriginMM must not emit contradictory UNDECLARED_WCS assumption',
+  );
+  // Polish: synthesized tool without diameterDeclared must render UNDECLARED, not 0.00 mm
+  assert.equal(hybridPkg.setupSheet.tools[0].diameterMM, undefined);
+  assert.equal(hybridPkg.setupSheetHtml.includes('<td>0.00 mm</td>'), false);
+  assert.ok(hybridPkg.setupSheetHtml.includes('<td>UNDECLARED</td>'));
+
+  // 2b) Setup sheet: omitted offsets & wcsOriginMM with pre-declared tool keeps tool declaration
+  const toolOnlyPkg = buildSoftJawSetupPackage({
+    partName: 'Tool-Only-Declared',
+    workpieceContourMM: RECT_CONTOUR,
+    tools: [{
+      number: 1,
+      description: '8mm Endmill',
+      diameterMM: 8,
+      lengthOffsetDeclared: true,
+      lengthOffsetMM: 84.5,
+    }],
+  });
+  assert.equal(toolOnlyPkg.setupSheet.wcsDeclared, false);
+  assert.ok(toolOnlyPkg.setupSheet.undeclaredAssumptions.some(a => a.kind === 'UNDECLARED_WCS'));
+  assert.equal(
+    toolOnlyPkg.setupSheet.undeclaredAssumptions.some(a => a.kind === 'UNDECLARED_TOOL_LENGTH_OFFSET'),
+    false,
+    'declared tool length offset on input.tools must not be dropped when WCS is undeclared',
+  );
+
+  // 3a) Backplotter rejects fractional H/D registers (G43 H13.4, G41 D23.2)
+  const atcDecl = createCamOffsetDeclaration({
+    activeWcs: 'G54',
+    workOffsets: [{ wcs: 'G54', originMM: [10, 20, 30] }],
+    toolOffsets: [
+      { toolNumber: 3, lengthOffsetRegister: 13, diameterOffsetRegister: 23, lengthOffsetMM: 75, diameterOffsetMM: 8 },
+      { toolNumber: 4, lengthOffsetRegister: 14, diameterOffsetRegister: 24, lengthOffsetMM: 90, diameterOffsetMM: 12 },
+    ],
+  });
+  const fracHNc = 'G90 G21 G17 G54\nT3 M06\nG43 H13.4 Z15\nG1 X10 Y0 F500\nM30\n';
+  const bpFracH = backplotGCodeProgram(fracHNc, { offsets: atcDecl });
+  assert.equal(bpFracH.ok, false);
+  assert.ok(bpFracH.violations.some(v => v.code === 'OFFSET_MODAL_MISMATCH' && /integer H-register/i.test(v.message)));
+
+  const fracDNc = 'G90 G21 G17 G54\nT3 M06\nG43 H13 Z15\nG41 D23.2\nG1 X10 Y0 F500\nG40\nM30\n';
+  const bpFracD = backplotGCodeProgram(fracDNc, { offsets: atcDecl });
+  assert.equal(bpFracD.ok, false);
+  assert.ok(bpFracD.violations.some(v => v.code === 'OFFSET_MODAL_MISMATCH' && /integer D-register/i.test(v.message)));
+
+  // 3b) Motion without any WCS modal fails when WorkOffsetTable has entries even if activeWcs is omitted
+  const noActiveWcsDecl = createCamOffsetDeclaration({
+    workOffsets: [{ wcs: 'G54', originMM: [10, 20, 30] }],
+  });
+  const noWcsNc = 'G90 G21 G17\nG1 X10 Y0 Z-1 F300\nM30\n';
+  const bpNoWcs = backplotGCodeProgram(noWcsNc, { offsets: noActiveWcsDecl });
+  assert.equal(bpNoWcs.ok, false);
+  assert.equal(bpNoWcs.modalMismatchCount, 1);
+  const repNoWcs = validateGCodeRapidClearance(noWcsNc, { number: 1, kind: 'flat-endmill', diameterMM: 6 }, {
+    dialect: 'fanuc',
+    offsets: noActiveWcsDecl,
+  });
+  assert.equal(repNoWcs.ok, false);
+  assert.equal(repNoWcs.modalErrors.length, 1);
+
+  // 3c) Fanuc ATC pre-staging (T3 M06 -> T4 pre-stage -> G43 H13 Z15) checks against active spindle tool T3
+  const preStageNc = [
+    'G90 G21 G17 G54',
+    'T3 M06',
+    'T4', // pre-stage next tool in ATC carousel while T3 is in spindle
+    'G43 H13 Z15',
+    'G1 X20 Y0 Z-2 F600',
+    'G49',
+    'M06', // execute tool change to pre-staged T4
+    'G43 H14 Z15',
+    'G1 X30 Y0 Z-2 F600',
+    'M30',
+  ].join('\n');
+  const bpPreStage = backplotGCodeProgram(preStageNc, { offsets: atcDecl });
+  assert.equal(bpPreStage.ok, true, `Fanuc ATC pre-staging failed: ${bpPreStage.violations.map(v => v.message).join('; ')}`);
+  assert.equal(bpPreStage.modalMismatchCount, 0);
+  const t3Move = bpPreStage.moves.find(m => m.lineNumber === 5);
+  assert.equal(t3Move?.toolNumber, 3);
+  assert.equal(t3Move?.appliedLengthOffsetMM, 75);
+  assert.equal(t3Move?.machineTo?.[2], 30 - 2 + 75); // 103
+  const t4Move = bpPreStage.moves.find(m => m.lineNumber === 9);
+  assert.equal(t4Move?.toolNumber, 4);
+  assert.equal(t4Move?.appliedLengthOffsetMM, 90);
+  assert.equal(t4Move?.machineTo?.[2], 30 - 2 + 90); // 118
+
+  // 4a) GRBL post with D-only tool entry does not falsely emit UNDECLARED_TOOL_LENGTH_OFFSET
+  const dOnlyDecl = createCamOffsetDeclaration({
+    activeWcs: 'G54',
+    workOffsets: [{ wcs: 'G54', originMM: [0, 0, 0] }],
+    toolOffsets: [{ toolNumber: 1, diameterOffsetMM: 6.0 }],
+  });
+  const t1: CamToolSpec = { number: 1, kind: 'flat-endmill', diameterMM: 6, flutes: 3 };
+  const tp = generateProfileToolpath2D(t1, { spindleRpm: 10000, feedRateMMPerMin: 800, safeZMM: 10, stepdownMM: 2 }, {
+    contour: RECT_CONTOUR, topZMM: 0, bottomZMM: -2, side: 'outside',
+  });
+  const grblEmit = emitGCodeWithOffsets([tp], { dialect: 'grbl', offsets: dOnlyDecl });
+  assert.equal(grblEmit.offsetInspection.complete, true);
+  assert.equal(grblEmit.undeclaredAssumptions.length, 0);
+
+  // 4b) Packed RS-274 G54.1P12 parsed identically by auditGCodeSafetyModals, validateGCodeRapidClearance, and backplotGCodeProgram
+  const packedDecl = createCamOffsetDeclaration({
+    activeWcs: 'G54.1 P12',
+    workOffsets: [{ wcs: 'G54.1 P12', originMM: [5, 10, 15] }],
+    toolOffsets: [{ toolNumber: 1, lengthOffsetMM: 50 }],
+  });
+  const packedNc = 'G90 G21 G17 G54.1P12\nT1 M06\nG43 H1 Z10\nG1 X10 Y0 Z-1 F500\nM30\n';
+  const fanucCfg = getBuiltinPostConfig('fanuc');
+  const auditPacked = auditGCodeSafetyModals(packedNc, fanucCfg, packedDecl);
+  assert.equal(auditPacked.ok, true, auditPacked.errors.join('; '));
+  assert.equal(auditPacked.modals.wcs, 'G54.1 P12');
+  const repPacked = validateGCodeRapidClearance(packedNc, t1, { dialect: 'fanuc', offsets: packedDecl, requireSafetyModals: true });
+  assert.equal(repPacked.ok, true, repPacked.modalErrors.join('; '));
+  const bpPacked = backplotGCodeProgram(packedNc, { offsets: packedDecl });
+  assert.equal(bpPacked.ok, true, bpPacked.violations.map(v => v.message).join('; '));
+  assert.equal(bpPacked.moves[0].activeWcs, 'G54.1 P12');
+});
