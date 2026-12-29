@@ -18,7 +18,8 @@ import { BrepError, checkBrep, type Brep, type BrepFace, isLineCurve, brepMaps, 
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { collectCoplanarSiblingFaces, extractChainedBoundaryCoedges } from './face-dome.js';
-import { curveDomain, evaluateCurve, makeCurve } from '../core/math.js';
+import { buildArcCurve3D } from './cell-grid-clip-and-walls.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dist2, neg, div3, orthonormalBasis3, signedArea2D, aabb3OfPoints } from '../core/vec3.js';
 
 export type DomeShape = 'spherical' | 'elliptical';
@@ -190,24 +191,8 @@ let splitCurveSeq = 0;
 
 const makeLineCurve3 = (a: Point, b: Point): Curve => lineCurve(`sl_line_${splitCurveSeq++}`, a, b);
 
-function makeArcCurve3(center: Point, xAxis: Point, yAxis: Point, radius: number, a0: number, sweep: number): Curve {
-  const spans = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-12));
-  const dt = sweep / spans;
-  const wm = Math.cos(dt / 2);
-  const ptAt = (a: number, r: number): Point => add(center, addScaled(scale(xAxis, r * Math.cos(a)), yAxis, r * Math.sin(a)));
-  const controlPoints: Point[] = [ptAt(a0, radius)];
-  const weights: number[] = [1];
-  const knots: number[] = [0, 0, 0];
-  for (let s = 0; s < spans; s++) {
-    const mid = a0 + dt * (s + 0.5);
-    const end = a0 + dt * (s + 1);
-    controlPoints.push(ptAt(mid, radius / wm), ptAt(end, radius));
-    weights.push(wm, 1);
-    if (s < spans - 1) knots.push((s + 1) / spans, (s + 1) / spans);
-  }
-  knots.push(1, 1, 1);
-  return makeCurve(`sl_arc_${splitCurveSeq++}`, 2, knots, controlPoints, weights);
-}
+const makeArcCurve3 = (center: Point, xAxis: Point, yAxis: Point, radius: number, a0: number, sweep: number): Curve =>
+  buildArcCurve3D(`sl_arc_${splitCurveSeq++}`, center, xAxis, yAxis, radius, a0, sweep);
 
 // =====================================================================================================================
 // 1. DOME ON PLANAR FACE
@@ -452,27 +437,13 @@ function planeFaceIntersectionCurves(
   brepGeometry(`[SPLIT_LINE_SURFACE] intersection split-line does not support ${geo.kind} faces yet`);
 }
 
-/**
- * Partition one or more faces of a solid B-rep cleanly without adding or removing volume
- * (SolidWorks / Onshape Split Line: projection, plane intersection, or silhouette isocline).
- */
+/** Partition one or more faces of a solid B-rep cleanly without adding or removing volume. */
 function faceSignaturePoints(brep: Brep, face: BrepFace): Point[] {
-  const { loops: loopById, coedges: coedgeById, edges: edgeById, vertices: vertById } = brepMaps(brep);
-  const pts: Point[] = [];
-  for (const lid of face.loops) {
-    const lp = loopById.get(lid);
-    if (!lp) continue;
-    for (const cid of lp.coedges) {
-      const ce = coedgeById.get(cid);
-      const ed = ce ? edgeById.get(ce.edge) : undefined;
-      if (!ed) continue;
-      const v0 = vertById.get(ed.vertices[0])?.point;
-      const v1 = vertById.get(ed.vertices[1])?.point;
-      if (v0) pts.push(v0);
-      if (v1) pts.push(v1);
-    }
-  }
-  return pts;
+  const { loops, coedges, edges, vertices } = brepMaps(brep);
+  return face.loops.flatMap(lid => (loops.get(lid)?.coedges ?? []).flatMap(cid => {
+    const ed = edges.get(coedges.get(cid)?.edge ?? '');
+    return ed ? ed.vertices.map(vid => vertices.get(vid)?.point).filter((p): p is Point => Boolean(p)) : [];
+  }));
 }
 
 function sameFaceGeometrySnapshot(origBrep: Brep, origFace: BrepFace, curBrep: Brep, candFace: BrepFace): boolean {

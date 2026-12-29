@@ -6,7 +6,7 @@ import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, makeCurve, makeSurface, surfaceDomain } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import { splitCurveAtParameterGeometry } from '../nurbs/curves/curve-parameter-split.js';
-import { cross, cross2, dot, len, scale, sub, unit, dist, dist2, clamp, dot2, lerp2, lineSeg2, pointInPolygon2D } from '../core/vec3.js';
+import { cross, cross2, dot, len, scale, sub, unit, dist, dist2, clamp, dot2, lerp2, lineSeg2, pointInPolygon2D, aabb3OfPoints } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
   buildBrep, bilinearSurface, brepOuterLoop, brepSolidBody, brepUse, checkBrepStrict,
@@ -653,16 +653,6 @@ export function replacePlanarCapWithG1Dome(opts: {
   if (!capStar) domeErr('GEOMETRY', 'not star-shaped');
   if (!(minEdgeDistance2D(capStar, sampledRim) > 0.25)) domeErr('GEOMETRY', 'face too small');
 
-  const pad = Math.max(1e-2, 1e-3 * Math.max(maxU - minU, maxV - minV));
-  let minHostZ = Infinity;
-  for (const { point } of brep.vertices) {
-    const z = dot(sub(point, origin), n);
-    if (z < minHostZ) minHostZ = z;
-    const [pu, pv] = project2(point);
-    if (pu >= minU - pad && pu <= maxU + pad && pv >= minV - pad && pv <= maxV + pad && (sgn > 0 ? z > 1e-3 : (z < -1e-3 && z > -height - 1e-2))) return null;
-  }
-  if (sgn < 0 && !(minHostZ < -height - 1e-2)) return null;
-
   const faceById = new Map(brep.faces.map(f => [f.id, f]));
   const sideOfEdge = new Map<string, Brep['faces'][number]>();
   for (const ce of brep.coedges) {
@@ -670,6 +660,27 @@ export function replacePlanarCapWithG1Dome(opts: {
     if (fid && !faceIdSet.has(fid)) sideOfEdge.set(ce.edge, faceById.get(fid)!);
   }
   if (ordered.some(ce => !sideOfEdge.has(ce.edge))) return null;
+  const sideFaceIds = new Set(ordered.map(ce => sideOfEdge.get(ce.edge)!.id));
+
+  const pad = Math.max(1e-2, 1e-3 * Math.max(maxU - minU, maxV - minV));
+  let minHostZ = Infinity;
+  for (const fc of brep.faces) {
+    if (faceIdSet.has(fc.id)) continue;
+    const pts: Point[] = [];
+    for (const lid of fc.loops) for (const cid of loopsById.get(lid)?.coedges ?? []) {
+      const ed = edgesById.get(coedgesById.get(cid)?.edge ?? '');
+      if (ed) pts.push(...ed.curve.controlPoints);
+    }
+    if (fc.surface.kind === 'surface' && fc.analytic?.kind !== 'plane' && (fc.surface.degreeU > 1 || fc.surface.degreeV > 1)) {
+      for (const row of fc.surface.controlPoints) pts.push(...row);
+    }
+    if (!pts.length) continue;
+    const { min: [fMinU, fMinV, fMinZ], max: [fMaxU, fMaxV, fMaxZ] } = aabb3OfPoints(pts.map(pt => { const d = sub(pt, origin); return [dot(d, e1), dot(d, e2), dot(d, n)] as Point; }));
+    if (fMinZ < minHostZ) minHostZ = fMinZ;
+    if (fMaxU >= minU - pad && fMinU <= maxU + pad && fMaxV >= minV - pad && fMinV <= maxV + pad
+      && (sgn > 0 ? fMaxZ > 1e-3 : (!sideFaceIds.has(fc.id) && fMaxZ > -height - 1e-2 && fMinZ < -1e-3))) return null;
+  }
+  if (sgn < 0 && !(minHostZ < -height - 1e-2)) return null;
 
   const clampIn = (x: number, a: number, b: number, eps = 1e-6) => clamp(x, a + eps * (b - a), b - eps * (b - a));
   const tryNudge = <T>(fn: () => T, fb: () => T): T => { try { return fn(); } catch { return fb(); } };

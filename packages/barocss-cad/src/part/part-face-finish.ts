@@ -162,9 +162,13 @@ function buildFacesByEdgeMap(
   }
   return facesByEdge;
 }
+function hasSharedEdge(sets: readonly ReadonlySet<string>[]): boolean {
+  for (let i = 0; i < sets.length; i++) for (let j = i + 1; j < sets.length; j++) if ([...sets[i]].some(e => sets[j].has(e))) return true;
+  return false;
+}
+
 const singleSlab = (slabs: readonly { readonly regions: readonly { readonly holes: readonly unknown[] }[] }[], holes: number) =>
   slabs.length === 1 && slabs[0].regions.length === 1 && slabs[0].regions[0].holes.length === holes;
-
 function originalExtrudeDraftAuthor(reference: unknown, part: Part, t: Tools, label: string) {
   const owner = t.ref(reference, label), author = owner.author;
   if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
@@ -1131,16 +1135,9 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
                 }
               }
             }
-            const edgeSets = resolvedFaces.map(face => faceEdgeSet(face!, worldLoops, worldCoedges));
-            let hasAdjacent = false;
-            for (let i = 0; i < edgeSets.length && !hasAdjacent; i++) {
-              for (let j = i + 1; j < edgeSets.length && !hasAdjacent; j++) {
-                if ([...edgeSets[i]].some(eid => edgeSets[j].has(eid))) hasAdjacent = true;
-              }
-            }
-            if (hasAdjacent) {
+            if (hasSharedEdge(resolvedFaces.map(face => faceEdgeSet(face!, worldLoops, worldCoedges)))) {
               const drafted = draftPlanarWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
-              if (drafted) return one({ kind: 'brep', brep: drafted });
+              if (drafted) return oneBrep(drafted);
             } else if (a < 0 && names.length === 1) {
               // Outward (a < 0) single-wall draft via surface-turning preserves clean unfragmented neighbor faces
               // and exact TNP edge identity across +angle <-> -angle sign flips (#5347).
@@ -1163,7 +1160,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
                   const mapped = parts.map(p => (p === srcName || p.split('#')[0] === srcName ? dstName : p)).sort();
                   return { ...ed, name: mapped.join('|') };
                 });
-                return one({ kind: 'brep', brep: { ...drafted, faces, edges } });
+                return oneBrep({ ...drafted, faces, edges });
               }
             }
           } else if (allResolved && !allPlanar) {
@@ -1204,7 +1201,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             const isFullCircleCylHold = !isRevolvedSplitCap && resolvedFaces.every(face => face !== undefined && fullCylHalf(face));
             if (!isFullCircleCylHold) {
               const drafted = draftTangentCurvedWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
-              if (drafted) return one({ kind: 'brep', brep: drafted });
+              if (drafted) return oneBrep(drafted);
             }
           }
         }

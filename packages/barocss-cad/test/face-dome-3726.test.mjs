@@ -1004,4 +1004,63 @@ test('face-dome (#6177): zero-bezel G1 wall-tangent domes on tapered frustums/co
   assert.equal(checkBrep(hollowDome, { strict: true }).valid, true);
   assert.equal(hollowDome.shells.length, 2, 'multi-shell cavity must be preserved by zero-bezel dome replacement');
   assert.equal(hollowDome.faces.some(f => f.name === 'b0.top'), false);
+
+  // 5. Pillar 4 R2 counterexample: overhanging bridge beam with ZERO vertices inside pedestal [0..20]^2 must fall back
+  //    to Boolean union (never pierce unsplit through beam.bottom!), and spanning concave tunnel must fall back to Boolean difference.
+  const bridgeBase = [
+    { id: 's_floor', kind: 'sketch', profile: 'rectangle', min: [-40, 0], max: [60, 20] },
+    { id: 'floor', kind: 'extrude', sketch: 's_floor', from: -5, height: 5 },
+    { id: 's_ped', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+    { id: 'ped', kind: 'extrude', sketch: 's_ped', from: 0, height: 10 },
+    { id: 's_pL', kind: 'sketch', profile: 'rectangle', min: [-40, 2], max: [-30, 18] },
+    { id: 'pL', kind: 'extrude', sketch: 's_pL', from: 0, height: 13 },
+    { id: 's_pR', kind: 'sketch', profile: 'rectangle', min: [50, 2], max: [60, 18] },
+    { id: 'pR', kind: 'extrude', sketch: 's_pR', from: 0, height: 13 },
+    { id: 's_beam', kind: 'sketch', profile: 'rectangle', min: [-40, 2], max: [60, 18] },
+    { id: 'beam', kind: 'extrude', sketch: 's_beam', from: 13, height: 5 },
+    { id: 'u1', kind: 'union', target: 'floor', tool: 'ped' },
+    { id: 'u2', kind: 'union', target: 'u1', tool: 'pL' },
+    { id: 'u3', kind: 'union', target: 'u2', tool: 'pR' },
+    { id: 'u4', kind: 'union', target: 'u3', tool: 'beam' },
+  ];
+  const bridgeVolBefore = brepMassProperties(
+    evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: bridgeBase }).outputs.at(-1).brep,
+    1,
+  ).volume;
+  const bridgeDome = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...bridgeBase, { id: 'dm', kind: 'face-dome', target: 'u4', face: 'ped.top', height: 8, shape: 'elliptical', direction: 'convex', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(bridgeDome, { strict: true }).valid, true);
+  const bridgeVolAfter = brepMassProperties(bridgeDome, 1).volume;
+  // Unclipped dome volume would add (2/3)*400*8 = 2133.33 mm³ (26,293.33 total), over-counting the overlap inside the beam;
+  // Boolean union cleanly trims the upper dome intersecting beam [z=13..18], adding ~1118.3 mm³ (<< 1800 mm³).
+  const bridgeDelta = bridgeVolAfter - bridgeVolBefore;
+  assert.ok(bridgeDelta > 900 && bridgeDelta < 1400, `bridge dome must clip against overhead beam via Boolean fallback (got delta=${bridgeDelta.toFixed(2)} mm³)`);
+  const bridgeRt = importStep(exportStep(bridgeDome, { name: 'bridge_dome' }));
+  assert.ok(Math.abs(brepMassProperties(bridgeRt, 1).volume - bridgeVolAfter) / bridgeVolAfter <= 1e-6);
+
+  // Spanning undercut tunnel below top face (vertices at x=-40,+60, outside cap [0..20]): concave dome h=8 must fall back to Boolean
+  const tunnelBase = [
+    { id: 's_blk', kind: 'sketch', profile: 'rectangle', min: [-40, 0], max: [60, 20] },
+    { id: 'blk', kind: 'extrude', sketch: 's_blk', from: 0, height: 15 },
+    { id: 's_cap', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+    { id: 'cap', kind: 'extrude', sketch: 's_cap', from: 15, height: 3 },
+    { id: 'u', kind: 'union', target: 'blk', tool: 'cap' },
+    { id: 's_tun', kind: 'sketch', profile: 'rectangle', min: [-42, 4], max: [62, 16] },
+    { id: 'tun', kind: 'extrude', sketch: 's_tun', from: 8, height: 5 },
+    { id: 'd_tun', kind: 'difference', target: 'u', tool: 'tun' },
+  ];
+  const tunVolBefore = brepMassProperties(
+    evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: tunnelBase }).outputs.at(-1).brep,
+    1,
+  ).volume;
+  const tunDome = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...tunnelBase, { id: 'dm', kind: 'face-dome', target: 'd_tun', face: 'cap.top', height: 8, shape: 'elliptical', direction: 'concave', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(tunDome, { strict: true }).valid, true);
+  const tunDelta = tunVolBefore - brepMassProperties(tunDome, 1).volume;
+  // Unclipped concave dome would subtract ~2133 mm³; intersecting the hollow tunnel [z=8..13] subtracts strictly less!
+  assert.ok(tunDelta > 1100 && tunDelta < 1950, `concave tunnel dome must fall back to Boolean difference (got removed=${tunDelta.toFixed(2)} mm³)`);
 });
