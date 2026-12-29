@@ -664,10 +664,90 @@ function normalizeAxisVec(a: Vec3, fallback: Vec3 = [0, 0, 1]): Vec3 {
   return l > 1e-12 && Number.isFinite(l) ? [a[0] / l, a[1] / l, a[2] / l] : fallback;
 }
 
+/** Finish kinds whose pattern revolves around an axis of revolution (cylinder/lathe/knob/disc). */
+const ROTATIONAL_FINISH_KINDS: ReadonlySet<string> = new Set([
+  'turned',
+  'straight_knurl',
+  'knurled',
+  'diamond_knurl',
+  'radial_brush',
+]);
+
+function isRotationalFinishKind(kind: string): boolean {
+  return ROTATIONAL_FINISH_KINDS.has(kind);
+}
+
+/** Canonicalizes an undirected unit axis onto a consistent positive hemisphere. */
+function canonicalizeAxisHemisphere(nx: number, ny: number, nz: number): [number, number, number] {
+  if (nx < -1e-6 || (Math.abs(nx) <= 1e-6 && (ny < -1e-6 || (Math.abs(ny) <= 1e-6 && nz < 0)))) {
+    return [-nx, -ny, -nz];
+  }
+  return [nx, ny, nz];
+}
+
 /**
- * Infers the dominant planar-cap axis of a turned mesh (cylinder, disc, knob, shaft, or tilted lathe body)
- * by accumulating area across flat triangles whose vertex normals agree with their face normal.
- * Falls back to `[0, 0, 1]` when no flat cap exists (e.g., sphere or torus).
+ * Finds the smallest-eigenvalue unit eigenvector of a symmetric 3x3 normal covariance matrix
+ * `sum(area * n * n^T)` via Jacobi rotations. Returns `null` if isotropic (e.g. a sphere).
+ */
+function smallestCovarianceAxis(
+  c00: number, c01: number, c02: number,
+  c11: number, c12: number, c22: number,
+): Vec3 | null {
+  const trace = c00 + c11 + c22;
+  if (!(trace > 1e-12) || !Number.isFinite(trace)) return null;
+  const a = [
+    [c00, c01, c02],
+    [c01, c11, c12],
+    [c02, c12, c22],
+  ];
+  const v = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let iter = 0; iter < 16; iter++) {
+    let p = 0, q = 1, maxOff = Math.abs(a[0][1]);
+    if (Math.abs(a[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(a[0][2]); }
+    if (Math.abs(a[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(a[1][2]); }
+    if (maxOff <= 1e-12 * trace) break;
+    const app = a[p][p], aqq = a[q][q], apq = a[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0 ? 1 / (tau + Math.hypot(1, tau)) : -1 / (-tau + Math.hypot(1, tau));
+    const c = 1 / Math.hypot(1, t);
+    const s = t * c;
+    for (let r = 0; r < 3; r++) {
+      if (r === p || r === q) continue;
+      const arp = a[r][p], arq = a[r][q];
+      a[r][p] = a[p][r] = c * arp - s * arq;
+      a[r][q] = a[q][r] = s * arp + c * arq;
+    }
+    a[p][p] = c * c * app - 2 * s * c * apq + s * s * aqq;
+    a[q][q] = s * s * app + 2 * s * c * apq + c * c * aqq;
+    a[p][q] = a[q][p] = 0;
+    for (let r = 0; r < 3; r++) {
+      const vrp = v[r][p], vrq = v[r][q];
+      v[r][p] = c * vrp - s * vrq;
+      v[r][q] = s * vrp + c * vrq;
+    }
+  }
+  const eigs = [
+    { val: a[0][0], col: 0 },
+    { val: a[1][1], col: 1 },
+    { val: a[2][2], col: 2 },
+  ].sort((x, y) => x.val - y.val);
+  // Require strong cylindrical/revolved normal anisotropy (min eigenvalue well below the other two; rejects spheres).
+  if (!(eigs[1].val > 1e-12) || eigs[0].val > eigs[1].val * 0.35) return null;
+  const col = eigs[0].col;
+  const len = Math.hypot(v[0][col], v[1][col], v[2][col]);
+  if (!(len > 1e-12)) return null;
+  return canonicalizeAxisHemisphere(v[0][col] / len, v[1][col] / len, v[2][col] / len);
+}
+
+/**
+ * Infers the dominant rotational axis of a turned or knurled mesh (cylinder, disc, knob, shaft,
+ * or tilted/domed lathe body) by accumulating area across flat planar cap triangles, falling back
+ * to the curved-barrel normal-covariance symmetry axis when no flat cap exists.
+ * Falls back to `[0, 0, 1]` for isotropic shapes (e.g. spheres) or non-rotational finishes.
  */
 export function resolveFinishAxis(
   finish: SurfaceFinish | null | undefined,
@@ -677,11 +757,12 @@ export function resolveFinishAxis(
 ): Vec3 {
   if (!finish) return fallback;
   if (explicitAxis && hasExplicitFinishAxis(finish)) return normalizeAxisVec(finish.axis!, fallback);
-  if (finish.kind !== 'turned') return hasExplicitFinishAxis(finish) ? normalizeAxisVec(finish.axis!, fallback) : fallback;
+  if (!isRotationalFinishKind(finish.kind)) return hasExplicitFinishAxis(finish) ? normalizeAxisVec(finish.axis!, fallback) : fallback;
   if (!geometry || !geometry.positions || geometry.elementCount < 3) return fallback;
   const { positions, normals, indices, elementCount } = geometry;
   const hasNormals = Boolean(normals && normals.length >= 9);
   const clusters: { dir: [number, number, number]; weight: number }[] = [];
+  let c00 = 0, c01 = 0, c02 = 0, c11 = 0, c12 = 0, c22 = 0;
   for (let t = 0; t + 2 < elementCount; t += 3) {
     const i0 = (indices ? indices[t] : t) * 3;
     const i1 = (indices ? indices[t + 1] : t + 1) * 3;
@@ -693,6 +774,8 @@ export function resolveFinishAxis(
     const area2 = Math.hypot(cx, cy, cz);
     if (!(area2 > 1e-12) || !Number.isFinite(area2)) continue;
     let nx = cx / area2, ny = cy / area2, nz = cz / area2;
+    c00 += area2 * nx * nx; c01 += area2 * nx * ny; c02 += area2 * nx * nz;
+    c11 += area2 * ny * ny; c12 += area2 * ny * nz; c22 += area2 * nz * nz;
     if (hasNormals && normals && i0 + 2 < normals.length && i1 + 2 < normals.length && i2 + 2 < normals.length) {
       const n0x = normals[i0], n0y = normals[i0 + 1], n0z = normals[i0 + 2];
       const n1x = normals[i1], n1y = normals[i1 + 1], n1z = normals[i1 + 2];
@@ -703,9 +786,7 @@ export function resolveFinishAxis(
       if (d01 < 0.999 || d02 < 0.999 || d0f < 0.998) continue;
     }
     // Canonicalize antipodal cap normals onto one hemisphere so top & bottom caps accumulate together.
-    if (nx < -1e-6 || (Math.abs(nx) <= 1e-6 && (ny < -1e-6 || (Math.abs(ny) <= 1e-6 && nz < 0)))) {
-      nx = -nx; ny = -ny; nz = -nz;
-    }
+    [nx, ny, nz] = canonicalizeAxisHemisphere(nx, ny, nz);
     let matched = false;
     for (let c = 0; c < clusters.length; c++) {
       const cl = clusters[c];
@@ -723,7 +804,8 @@ export function resolveFinishAxis(
   for (let c = 0; c < clusters.length; c++) {
     if (!best || clusters[c].weight > best.weight) best = clusters[c];
   }
-  return best ? best.dir : fallback;
+  if (best) return best.dir;
+  return smallestCovarianceAxis(c00, c01, c02, c11, c12, c22) ?? fallback;
 }
 
 /** Computes the local bounding-box center of vertex positions; falls back to `[0, 0, 0]` if empty or non-finite. */
@@ -742,7 +824,7 @@ export function localBboxCenter(positions: ArrayLike<number> | null | undefined)
   return [0.5 * minX + 0.5 * maxX, 0.5 * minY + 0.5 * maxY, 0.5 * minZ + 0.5 * maxZ];
 }
 
-/** Returns explicit finite `finish.origin`, or the mesh's local bbox center for `turned` finishes when omitted. */
+/** Returns explicit finite `finish.origin`, or the mesh's local bbox center for rotational finishes when omitted. */
 export function resolveFinishOrigin(
   finish: SurfaceFinish | null | undefined,
   explicitOrigin: boolean,
@@ -751,7 +833,7 @@ export function resolveFinishOrigin(
 ): Vec3 {
   if (!finish) return fallback;
   if (explicitOrigin) return finish.origin ? [finish.origin[0], finish.origin[1], finish.origin[2]] : fallback;
-  if (finish.kind === 'turned' && bounds && bounds.min.every(Number.isFinite) && bounds.max.every(Number.isFinite)) {
+  if (isRotationalFinishKind(finish.kind) && bounds && bounds.min.every(Number.isFinite) && bounds.max.every(Number.isFinite)) {
     return [0.5 * bounds.min[0] + 0.5 * bounds.max[0], 0.5 * bounds.min[1] + 0.5 * bounds.max[1], 0.5 * bounds.min[2] + 0.5 * bounds.max[2]];
   }
   return finish.origin ? [finish.origin[0], finish.origin[1], finish.origin[2]] : fallback;

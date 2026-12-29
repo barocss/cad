@@ -75,7 +75,7 @@ export function toneMapHdrRgb(r: number, g: number, b: number, out: HdrSrgbOut):
   const chromaB = cb0 * invPeak;
 
   const hdrRamp = smoothstep(0.85, 2.0, peak);
-  const keepChroma = sat * hdrRamp * 0.56;
+  const keepChroma = sat * hdrRamp * 0.80;
   const mr = ar + (chromaR - ar) * keepChroma;
   const mg = ag + (chromaG - ag) * keepChroma;
   const mb = ab + (chromaB - ab) * keepChroma;
@@ -184,6 +184,7 @@ function normalizeFinishKind(raw?: string | null): NormalizedCpuFinishKind | nul
     case 'straight_knurl':
       return 'straight_knurl';
     case 'knurled':
+    case 'diamond_knurl':
       return 'knurled';
     case 'brushed_metal':
     case 'brushed':
@@ -205,10 +206,199 @@ function normalizeFinishKind(raw?: string | null): NormalizedCpuFinishKind | nul
     case 'wood_grain':
       return 'wood_grain';
     case 'turned':
+    case 'radial_brush':
       return 'turned';
     default:
       return null;
   }
+}
+
+export function isRotationalCpuFinish(rawKind?: string | null): boolean {
+  const kind = normalizeFinishKind(rawKind);
+  return kind === 'turned' || kind === 'straight_knurl' || kind === 'knurled';
+}
+
+function canonicalizeAxisHemisphere(nx: number, ny: number, nz: number): readonly [number, number, number] {
+  if (nx < -1e-6 || (Math.abs(nx) <= 1e-6 && (ny < -1e-6 || (Math.abs(ny) <= 1e-6 && nz < 0)))) {
+    return [-nx, -ny, -nz];
+  }
+  return [nx, ny, nz];
+}
+
+function smallestNormalCovAxis(
+  c00: number, c01: number, c02: number,
+  c11: number, c12: number, c22: number,
+): readonly [number, number, number] | undefined {
+  const trace = c00 + c11 + c22;
+  if (!(trace > 1e-12) || !Number.isFinite(trace)) return undefined;
+  const a = [
+    [c00, c01, c02],
+    [c01, c11, c12],
+    [c02, c12, c22],
+  ];
+  const v = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let iter = 0; iter < 16; iter++) {
+    let p = 0;
+    let q = 1;
+    let maxOff = Math.abs(a[0][1]);
+    if (Math.abs(a[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(a[0][2]); }
+    if (Math.abs(a[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(a[1][2]); }
+    if (maxOff <= 1e-12 * trace) break;
+    const app = a[p][p];
+    const aqq = a[q][q];
+    const apq = a[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0 ? 1 / (tau + Math.hypot(1, tau)) : -1 / (-tau + Math.hypot(1, tau));
+    const c = 1 / Math.hypot(1, t);
+    const s = t * c;
+    for (let r = 0; r < 3; r++) {
+      if (r === p || r === q) continue;
+      const arp = a[r][p];
+      const arq = a[r][q];
+      a[r][p] = a[p][r] = c * arp - s * arq;
+      a[r][q] = a[q][r] = s * arp + c * arq;
+    }
+    a[p][p] = c * c * app - 2 * s * c * apq + s * s * aqq;
+    a[q][q] = s * s * app + 2 * s * c * apq + c * c * aqq;
+    a[p][q] = a[q][p] = 0;
+    for (let r = 0; r < 3; r++) {
+      const vrp = v[r][p];
+      const vrq = v[r][q];
+      v[r][p] = c * vrp - s * vrq;
+      v[r][q] = s * vrp + c * vrq;
+    }
+  }
+  const eigs = [
+    { val: a[0][0], col: 0 },
+    { val: a[1][1], col: 1 },
+    { val: a[2][2], col: 2 },
+  ].sort((x, y) => x.val - y.val);
+  if (!(eigs[1].val > 1e-12) || eigs[0].val > eigs[1].val * 0.35) return undefined;
+  const col = eigs[0].col;
+  const len = Math.hypot(v[0][col], v[1][col], v[2][col]);
+  if (!(len > 1e-12)) return undefined;
+  return canonicalizeAxisHemisphere(v[0][col] / len, v[1][col] / len, v[2][col] / len);
+}
+
+/**
+ * Infers the dominant rotational axis of a cylinder, disc, knob, shaft, or revolved body
+ * for rotational finishes (`turned`, `straight_knurl`, `knurled`, `diamond_knurl`, `radial_brush`)
+ * when `finishAxis` is omitted. Matches `@barocss/gpu` `resolveFinishAxis`.
+ */
+export function inferRotationalFinishAxis(
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number>,
+  normals: ArrayLike<number>,
+  triFace: Int32Array,
+  hasExplicitNormals: boolean,
+  hasFaceIds: boolean,
+): readonly [number, number, number] | undefined {
+  const triCount = Math.floor(indices.length / 3);
+  if (triCount <= 0) return undefined;
+  const clusters: { dir: readonly [number, number, number]; weight: number }[] = [];
+  let c00 = 0;
+  let c01 = 0;
+  let c02 = 0;
+  let c11 = 0;
+  let c12 = 0;
+  let c22 = 0;
+
+  const pushCluster = (nx: number, ny: number, nz: number, weight: number): void => {
+    const canon = canonicalizeAxisHemisphere(nx, ny, nz);
+    for (let c = 0; c < clusters.length; c++) {
+      const cl = clusters[c];
+      if (cl.dir[0] * canon[0] + cl.dir[1] * canon[1] + cl.dir[2] * canon[2] > 0.995) {
+        cl.weight += weight;
+        return;
+      }
+    }
+    if (clusters.length < 64) {
+      clusters.push({ dir: canon, weight });
+    }
+  };
+
+  // When explicit vertex normals are absent but B-Rep face IDs exist, identify planar faces directly.
+  const facePlanar = !hasExplicitNormals && hasFaceIds
+    ? new Map<number, { nx: number; ny: number; nz: number; area: number; planar: boolean }>()
+    : null;
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indices[t * 3] * 3;
+    const i1 = indices[t * 3 + 1] * 3;
+    const i2 = indices[t * 3 + 2] * 3;
+    if (i0 + 2 >= positions.length || i1 + 2 >= positions.length || i2 + 2 >= positions.length) continue;
+    const ax = positions[i1] - positions[i0];
+    const ay = positions[i1 + 1] - positions[i0 + 1];
+    const az = positions[i1 + 2] - positions[i0 + 2];
+    const bx = positions[i2] - positions[i0];
+    const by = positions[i2 + 1] - positions[i0 + 1];
+    const bz = positions[i2 + 2] - positions[i0 + 2];
+    const cx = ay * bz - az * by;
+    const cy = az * bx - ax * bz;
+    const cz = ax * by - ay * bx;
+    const area2 = Math.hypot(cx, cy, cz);
+    if (!(area2 > 1e-12) || !Number.isFinite(area2)) continue;
+    const nx = cx / area2;
+    const ny = cy / area2;
+    const nz = cz / area2;
+    c00 += area2 * nx * nx;
+    c01 += area2 * nx * ny;
+    c02 += area2 * nx * nz;
+    c11 += area2 * ny * ny;
+    c12 += area2 * ny * nz;
+    c22 += area2 * nz * nz;
+
+    if (facePlanar) {
+      const fid = triFace[t];
+      const existing = facePlanar.get(fid);
+      if (!existing) {
+        facePlanar.set(fid, { nx, ny, nz, area: area2, planar: true });
+      } else if (existing.planar) {
+        if (Math.abs(existing.nx * nx + existing.ny * ny + existing.nz * nz) < 0.998) {
+          existing.planar = false;
+        } else {
+          existing.area += area2;
+        }
+      }
+      continue;
+    }
+
+    if (i0 + 2 < normals.length && i1 + 2 < normals.length && i2 + 2 < normals.length) {
+      const n0x = normals[i0];
+      const n0y = normals[i0 + 1];
+      const n0z = normals[i0 + 2];
+      const n1x = normals[i1];
+      const n1y = normals[i1 + 1];
+      const n1z = normals[i1 + 2];
+      const n2x = normals[i2];
+      const n2y = normals[i2 + 1];
+      const n2z = normals[i2 + 2];
+      const d01 = n0x * n1x + n0y * n1y + n0z * n1z;
+      const d02 = n0x * n2x + n0y * n2y + n0z * n2z;
+      const d0f = Math.abs(n0x * nx + n0y * ny + n0z * nz);
+      if (d01 < 0.999 || d02 < 0.999 || d0f < 0.998) continue;
+    }
+    pushCluster(nx, ny, nz, area2);
+  }
+
+  if (facePlanar) {
+    for (const f of facePlanar.values()) {
+      if (f.planar && f.area > 1e-12) {
+        pushCluster(f.nx, f.ny, f.nz, f.area);
+      }
+    }
+  }
+
+  let best: { dir: readonly [number, number, number]; weight: number } | null = null;
+  for (let c = 0; c < clusters.length; c++) {
+    if (!best || clusters[c].weight > best.weight) best = clusters[c];
+  }
+  if (best) return best.dir;
+  return smallestNormalCovAxis(c00, c01, c02, c11, c12, c22);
 }
 
 export function resolveCpuFinish(
@@ -776,6 +966,50 @@ export function evaluateProceduralFinish(
 
   switch (cfg.kind) {
     case 'knurled': {
+      // Orient diamond knurl cylindrically around finish axis on curved side walls (matching horizontal/vertical knobs),
+      // while keeping triplanar knurl on planar faces.
+      const dotA = Math.abs(wnX * cfg.ax + wnY * cfg.ay + wnZ * cfg.az);
+      const sideMask = 1 - smoothstep(0.55, 0.85, dotA);
+      if (cfg.hasExplicitAxis && sideMask > 1e-4) {
+        const relX = wx - cfg.ox;
+        const relY = wy - cfg.oy;
+        const relZ = wz - cfg.oz;
+        const along = relX * cfg.ax + relY * cfg.ay + relZ * cfg.az;
+        const radX = relX - along * cfg.ax;
+        const radY = relY - along * cfg.ay;
+        const radZ = relZ - along * cfg.az;
+        const rDist = Math.hypot(radX, radY, radZ);
+        if (rDist > 1e-4) {
+          const ru = radX * cfg.ux + radY * cfg.uy + radZ * cfg.uz;
+          const rv = radX * cfg.vx + radY * cfg.vy + radZ * cfg.vz;
+          const theta = Math.atan2(rv, ru);
+          const circCount = Math.max(8, Math.round((2 * Math.PI * rDist) / Math.max(s, 0.25)));
+          const ku = (theta / (2 * Math.PI)) * circCount;
+          const kv = along / Math.max(s, 0.25);
+          const e = 0.08;
+          const h0 = knurlHeight2D(ku, kv);
+          const du = (knurlHeight2D(ku + e, kv) - h0) / e;
+          const dv = (knurlHeight2D(ku, kv + e) - h0) / e;
+          const tx = cfg.ay * wnZ - cfg.az * wnY;
+          const ty = cfg.az * wnX - cfg.ax * wnZ;
+          const tz = cfg.ax * wnY - cfg.ay * wnX;
+          const tLen = Math.hypot(tx, ty, tz);
+          const eff = k * sideMask;
+          if (tLen > 1e-6) {
+            const invT = (-0.48 * eff * du) / tLen;
+            const aDotN = cfg.ax * wnX + cfg.ay * wnY + cfg.az * wnZ;
+            const axT = cfg.ax - aDotN * wnX;
+            const ayT = cfg.ay - aDotN * wnY;
+            const azT = cfg.az - aDotN * wnZ;
+            const aLen = Math.hypot(axT, ayT, azT);
+            const invA = aLen > 1e-6 ? (-0.48 * eff * dv) / aLen : 0;
+            writePerturbedNormal(wnX, wnY, wnZ, tx * invT + axT * invA, ty * invT + ayT * invA, tz * invT + azT * invA, out);
+          }
+          out.albedoScale = 1 + (0.78 + 0.34 * h0 - 1) * eff;
+          out.roughness = Math.min(1, Math.max(0.02, rough0 + (0.04 + (1 - h0) * 0.14) * eff));
+          return;
+        }
+      }
       const e = 0.08;
       const h0 = knurlHeight2D(pu, pv);
       const du = (knurlHeight2D(pu + e, pv) - h0) / e;
