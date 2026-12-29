@@ -9,6 +9,17 @@ import {
   type FixVec3,
   type SoftJawSynthesisResult,
 } from '../analysis/workholding-fixture.js';
+import {
+  createCamOffsetDeclaration,
+  inspectCamOffsetUsage,
+  normalizeWcsCode,
+  resolveToolOffsetByToolNumber,
+  resolveWorkOffset,
+  type CamOffsetAssumption,
+  type CamOffsetDeclaration,
+  type CamRotaryOffsetsDeg,
+  type CamWcsCode,
+} from './cam-offset-tables.js';
 import type { CamPostDialect } from './post-processor.js';
 
 export const SOFT_JAW_SETUP_SHEET_SCHEMA = 'barocss-cnc-setup-sheet-v1' as const;
@@ -23,10 +34,18 @@ export const STANDARD_6IN_VISE_BLANK = Object.freeze({
 export interface SetupSheetToolEntry {
   readonly number: number;
   readonly description: string;
-  readonly diameterMM: number;
+  readonly diameterMM?: number;
   readonly fluteLengthMM?: number;
   readonly spindleRpm?: number;
   readonly feedRateMMPerMin?: number;
+  readonly lengthOffsetRegister?: number;
+  readonly diameterOffsetRegister?: number;
+  readonly lengthOffsetDeclared?: boolean;
+  readonly diameterOffsetDeclared?: boolean;
+  readonly lengthOffsetMM?: number;
+  readonly lengthWearMM?: number;
+  readonly diameterOffsetMM?: number;
+  readonly diameterWearMM?: number;
 }
 
 export interface DogboneReliefCenter {
@@ -47,6 +66,10 @@ export interface SoftJawSetupInput {
   readonly partName: string;
   readonly workpieceContourMM: readonly FixVec2[];
   readonly wcsOriginMM?: FixVec3;
+  /** Active WCS code (defaults to `offsets.workOffsets.activeWcs` or `'G54'`). */
+  readonly wcsCode?: CamWcsCode;
+  /** Declarative WCS & tool offset table shared with post-processor and backplotter (#4945). */
+  readonly offsets?: CamOffsetDeclaration;
   readonly machineId?: string;
   readonly postDialect?: CamPostDialect;
   readonly viseGripForceN?: number;
@@ -64,7 +87,18 @@ export interface CncSetupSheet {
   readonly partName: string;
   readonly machineId: string;
   readonly postDialect: CamPostDialect;
-  readonly wcsOriginMM: FixVec3;
+  /** Active work coordinate system code (`G54..G59` or `G54.1 P1..P48`). */
+  readonly wcsCode: CamWcsCode;
+  /** True only when the WCS origin was explicitly declared (never silently defaulted to [0,0,0]). */
+  readonly wcsDeclared: boolean;
+  /** Declared WCS origin [x, y, z] in mm; `undefined` when undeclared. */
+  readonly wcsOriginMM?: FixVec3;
+  /** Optional declared rotary axis offsets in degrees. */
+  readonly wcsRotaryOffsetsDeg?: CamRotaryOffsetsDeg;
+  /** Declarative offset table bound to this setup sheet, if supplied. */
+  readonly offsetDeclaration?: CamOffsetDeclaration;
+  /** Explicit undeclared offset assumptions for operator visibility. */
+  readonly undeclaredAssumptions: readonly CamOffsetAssumption[];
   readonly blankSpec: {
     readonly widthMM: number;
     readonly thicknessMM: number;
@@ -126,21 +160,61 @@ function computeDogboneReliefs(
   return corners.map(centerMM => ({ jawId, centerMM, radiusMM }));
 }
 
+function formatSignedWearMM(wear: number | undefined): string {
+  if (wear === undefined) return '';
+  const sign = wear >= 0 ? '+' : '';
+  return ` (wear ${sign}${wear.toFixed(3)} mm)`;
+}
+
+function formatToolOffsetCell(
+  prefix: 'H' | 'D',
+  register: number | undefined,
+  declared: boolean | undefined,
+  offsetMM: number | undefined,
+  wearMM: number | undefined,
+): string {
+  const regLabel = register !== undefined ? `${prefix}${register}` : `${prefix}?`;
+  if (declared && offsetMM !== undefined) {
+    return `${escapeHtml(regLabel)}: ${offsetMM.toFixed(3)} mm${escapeHtml(formatSignedWearMM(wearMM))}`;
+  }
+  return `${escapeHtml(regLabel)}: UNDECLARED`;
+}
+
 /**
  * Render a self-contained printable HTML CNC Setup Sheet suitable for browser Print-to-PDF.
  */
 export function renderCncSetupSheetHtml(sheet: CncSetupSheet): string {
-  const [wx, wy, wz] = sheet.wcsOriginMM;
+  const wcsOriginCell = (() => {
+    if (!sheet.wcsDeclared || !sheet.wcsOriginMM) {
+      return 'UNDECLARED (must be probed/set on controller; not defaulted to 0, 0, 0)';
+    }
+    const [wx, wy, wz] = sheet.wcsOriginMM;
+    const rot = sheet.wcsRotaryOffsetsDeg;
+    const rotParts: string[] = [];
+    if (rot?.a !== undefined) rotParts.push(`A${rot.a.toFixed(3)}°`);
+    if (rot?.b !== undefined) rotParts.push(`B${rot.b.toFixed(3)}°`);
+    if (rot?.c !== undefined) rotParts.push(`C${rot.c.toFixed(3)}°`);
+    const rotText = rotParts.length > 0 ? ` | Rotary: ${rotParts.join(' ')}` : '';
+    return `(${wx.toFixed(3)}, ${wy.toFixed(3)}, ${wz.toFixed(3)}) mm${escapeHtml(rotText)} [DECLARED]`;
+  })();
+
   const toolRows = sheet.tools.length > 0
     ? sheet.tools.map(t => `
       <tr>
         <td>T${escapeHtml(String(t.number))}</td>
         <td>${escapeHtml(t.description)}</td>
-        <td>${t.diameterMM.toFixed(2)} mm</td>
+        <td>${t.diameterMM !== undefined ? `${t.diameterMM.toFixed(2)} mm` : 'UNDECLARED'}</td>
+        <td>${formatToolOffsetCell('H', t.lengthOffsetRegister ?? t.number, t.lengthOffsetDeclared, t.lengthOffsetMM, t.lengthWearMM)}</td>
+        <td>${formatToolOffsetCell('D', t.diameterOffsetRegister ?? t.number, t.diameterOffsetDeclared, t.diameterOffsetMM, t.diameterWearMM)}</td>
         <td>${t.spindleRpm ?? '-'}</td>
         <td>${t.feedRateMMPerMin ?? '-'}</td>
       </tr>`).join('')
-    : '<tr><td colspan="5">No tools specified</td></tr>';
+    : '<tr><td colspan="7">No tools specified</td></tr>';
+  const assumptionSection = sheet.undeclaredAssumptions.length > 0
+    ? `
+  <h2>Undeclared Offset Assumptions</h2>
+  <ul>${sheet.undeclaredAssumptions.map(a => `<li>[${escapeHtml(a.kind)}] ${escapeHtml(a.message)}</li>`).join('')}</ul>`
+    : '';
   const noteItems = sheet.safetyNotes
     .map(n => `<li>${escapeHtml(n)}</li>`)
     .join('');
@@ -160,9 +234,9 @@ export function renderCncSetupSheetHtml(sheet: CncSetupSheet): string {
 </head>
 <body>
   <h1>CNC Setup Sheet: ${escapeHtml(sheet.partName)}</h1>
-  <div class="meta">Schema: ${escapeHtml(sheet.schema)} | Machine: ${escapeHtml(sheet.machineId)} | Post: ${escapeHtml(sheet.postDialect)}</div>
+  <div class="meta">Schema: ${escapeHtml(sheet.schema)} | Machine: ${escapeHtml(sheet.machineId)} | Post: ${escapeHtml(sheet.postDialect)} | WCS: ${escapeHtml(sheet.wcsCode)}</div>
   <table>
-    <tr><th>WCS Origin (G54)</th><td>(${wx.toFixed(3)}, ${wy.toFixed(3)}, ${wz.toFixed(3)}) mm</td></tr>
+    <tr><th>WCS Origin (${escapeHtml(sheet.wcsCode)})</th><td>${wcsOriginCell}</td></tr>
     <tr><th>Vise Jaw Blank</th><td>${sheet.blankSpec.widthMM} × ${sheet.blankSpec.thicknessMM} × ${sheet.blankSpec.heightMM} mm (${escapeHtml(sheet.blankSpec.material)})</td></tr>
     <tr><th>Clamping Force</th><td>${sheet.clampingForceN.toFixed(0)} N (${sheet.jawContactPressureMPa.toFixed(2)} MPa contact pressure)</td></tr>
     <tr><th>Pocket Step / Clearance</th><td>${sheet.pocketStepDepthMM.toFixed(2)} mm depth / ${sheet.radialClearanceMM.toFixed(3)} mm radial</td></tr>
@@ -171,9 +245,9 @@ export function renderCncSetupSheetHtml(sheet: CncSetupSheet): string {
   </table>
   <h2>Tool List</h2>
   <table>
-    <thead><tr><th>Tool</th><th>Description</th><th>Diameter</th><th>RPM</th><th>Feed (mm/min)</th></tr></thead>
+    <thead><tr><th>Tool</th><th>Description</th><th>Diameter</th><th>Length Offset (H)</th><th>Diameter Offset (D)</th><th>RPM</th><th>Feed (mm/min)</th></tr></thead>
     <tbody>${toolRows}</tbody>
-  </table>
+  </table>${assumptionSection}
   <h2>Safety Notes</h2>
   <ul>${noteItems}</ul>
 </body>
@@ -248,13 +322,144 @@ export function buildSoftJawSetupPackage(input: SoftJawSetupInput): SoftJawSetup
     stickoutMM: stopPinStickoutMM,
   };
 
-  const wcsOriginMM: FixVec3 = input.wcsOriginMM ?? [0, 0, 0];
+  if (input.wcsOriginMM !== undefined) {
+    if (
+      !Array.isArray(input.wcsOriginMM)
+      || input.wcsOriginMM.length !== 3
+      || !input.wcsOriginMM.every(v => typeof v === 'number' && Number.isFinite(v))
+    ) {
+      throw new RangeError('SoftJawSetup: wcsOriginMM must be a 3-element finite [x, y, z] vector');
+    }
+  }
+
+  const wcsCode: CamWcsCode = normalizeWcsCode(
+    input.wcsCode ?? input.offsets?.workOffsets.activeWcs ?? 'G54',
+  );
+  const wcsEntry = resolveWorkOffset(input.offsets, wcsCode);
+  if (input.wcsOriginMM && wcsEntry?.declared && wcsEntry.originMM) {
+    const mismatch = Math.max(
+      Math.abs(input.wcsOriginMM[0] - wcsEntry.originMM[0]),
+      Math.abs(input.wcsOriginMM[1] - wcsEntry.originMM[1]),
+      Math.abs(input.wcsOriginMM[2] - wcsEntry.originMM[2]),
+    );
+    if (mismatch > 1e-6) {
+      throw new RangeError(
+        `SoftJawSetup: wcsOriginMM [${input.wcsOriginMM.join(', ')}] conflicts with declared ${wcsCode} origin [${wcsEntry.originMM.join(', ')}]`,
+      );
+    }
+  }
+  const wcsOriginMM: FixVec3 | undefined = wcsEntry?.declared && wcsEntry.originMM
+    ? wcsEntry.originMM
+    : input.wcsOriginMM;
+  const wcsDeclared = wcsOriginMM !== undefined;
+  const wcsRotaryOffsetsDeg = wcsEntry?.declared ? wcsEntry.rotaryDeg : undefined;
+
+  const baseTools: readonly SetupSheetToolEntry[] = input.tools && input.tools.length > 0
+    ? input.tools
+    : (input.offsets?.toolOffsets.entries ?? []).map(te => ({
+        number: te.toolNumber,
+        description: te.description ?? `Tool T${te.toolNumber}`,
+        ...(te.diameterDeclared && te.diameterOffsetMM !== undefined ? { diameterMM: te.diameterOffsetMM } : {}),
+      }));
+
+  const resolvedTools: SetupSheetToolEntry[] = baseTools.map(t => {
+    const off = resolveToolOffsetByToolNumber(input.offsets, t.number);
+    const lengthDeclared = off ? off.lengthDeclared : Boolean(t.lengthOffsetDeclared && t.lengthOffsetMM !== undefined);
+    const diameterDeclared = off ? off.diameterDeclared : Boolean(t.diameterOffsetDeclared && t.diameterOffsetMM !== undefined);
+    return {
+      ...t,
+      lengthOffsetRegister: off?.lengthOffsetRegister ?? t.lengthOffsetRegister ?? t.number,
+      diameterOffsetRegister: off?.diameterOffsetRegister ?? t.diameterOffsetRegister ?? t.number,
+      lengthOffsetDeclared: lengthDeclared,
+      diameterOffsetDeclared: diameterDeclared,
+      ...(off?.lengthOffsetMM !== undefined
+        ? { lengthOffsetMM: off.lengthOffsetMM }
+        : t.lengthOffsetMM !== undefined && lengthDeclared
+          ? { lengthOffsetMM: t.lengthOffsetMM }
+          : {}),
+      ...(off?.lengthWearMM !== undefined
+        ? { lengthWearMM: off.lengthWearMM }
+        : t.lengthWearMM !== undefined && lengthDeclared
+          ? { lengthWearMM: t.lengthWearMM }
+          : {}),
+      ...(off?.diameterOffsetMM !== undefined
+        ? { diameterOffsetMM: off.diameterOffsetMM }
+        : t.diameterOffsetMM !== undefined && diameterDeclared
+          ? { diameterOffsetMM: t.diameterOffsetMM }
+          : {}),
+      ...(off?.diameterWearMM !== undefined
+        ? { diameterWearMM: off.diameterWearMM }
+        : t.diameterWearMM !== undefined && diameterDeclared
+          ? { diameterWearMM: t.diameterWearMM }
+          : {}),
+    };
+  });
+
+  // Compute undeclared assumptions consistently from resolved WCS and tool declarations
+  // so `setupSheet.wcsDeclared`, `setupSheet.tools`, and `setupSheet.undeclaredAssumptions` never contradict.
+  const dedupToolOffsets: Array<{
+    readonly toolNumber: number;
+    readonly lengthOffsetRegister: number;
+    readonly diameterOffsetRegister: number;
+    readonly lengthDeclared: boolean;
+    readonly lengthOffsetMM?: number;
+    readonly lengthWearMM?: number;
+    readonly diameterDeclared: boolean;
+    readonly diameterOffsetMM?: number;
+    readonly diameterWearMM?: number;
+  }> = [];
+  const seenToolNums = new Set<number>();
+  for (const t of resolvedTools) {
+    const tNum = Math.round(t.number);
+    if (!Number.isFinite(tNum) || tNum < 1 || seenToolNums.has(tNum)) continue;
+    seenToolNums.add(tNum);
+    dedupToolOffsets.push({
+      toolNumber: tNum,
+      lengthOffsetRegister: t.lengthOffsetRegister ?? tNum,
+      diameterOffsetRegister: t.diameterOffsetRegister ?? tNum,
+      lengthDeclared: Boolean(t.lengthOffsetDeclared),
+      ...(t.lengthOffsetDeclared && t.lengthOffsetMM !== undefined ? { lengthOffsetMM: t.lengthOffsetMM } : {}),
+      ...(t.lengthOffsetDeclared && t.lengthWearMM !== undefined ? { lengthWearMM: t.lengthWearMM } : {}),
+      diameterDeclared: Boolean(t.diameterOffsetDeclared),
+      ...(t.diameterOffsetDeclared && t.diameterOffsetMM !== undefined ? { diameterOffsetMM: t.diameterOffsetMM } : {}),
+      ...(t.diameterOffsetDeclared && t.diameterWearMM !== undefined ? { diameterWearMM: t.diameterWearMM } : {}),
+    });
+  }
+  const effectiveDeclForInspection = createCamOffsetDeclaration({
+    activeWcs: wcsCode,
+    workOffsets: [
+      wcsDeclared && wcsOriginMM
+        ? {
+            wcs: wcsCode,
+            originMM: wcsOriginMM,
+            declared: true,
+            ...(wcsRotaryOffsetsDeg ? { rotaryDeg: wcsRotaryOffsetsDeg } : {}),
+          }
+        : { wcs: wcsCode, declared: false },
+    ],
+    toolOffsets: dedupToolOffsets,
+  });
+
+  const inspection = inspectCamOffsetUsage(effectiveDeclForInspection, {
+    activeWcs: wcsCode,
+    tools: resolvedTools.map(t => ({
+      toolNumber: t.number,
+      usesLengthComp: true,
+      usesDiameterComp: true,
+    })),
+  });
+
   const setupSheet: CncSetupSheet = {
     schema: SOFT_JAW_SETUP_SHEET_SCHEMA,
     partName: input.partName.trim(),
     machineId: input.machineId ?? 'haas-vf2-fanuc',
     postDialect: input.postDialect ?? 'fanuc',
-    wcsOriginMM,
+    wcsCode,
+    wcsDeclared,
+    ...(wcsOriginMM ? { wcsOriginMM } : {}),
+    ...(wcsRotaryOffsetsDeg ? { wcsRotaryOffsetsDeg } : {}),
+    ...(input.offsets ? { offsetDeclaration: input.offsets } : {}),
+    undeclaredAssumptions: inspection.undeclaredAssumptions,
     blankSpec: { ...STANDARD_6IN_VISE_BLANK },
     clampingForceN: viseGripForceN,
     jawContactPressureMPa: softJaws.jawContactPressureMPa,
@@ -262,9 +467,9 @@ export function buildSoftJawSetupPackage(input: SoftJawSetupInput): SoftJawSetup
     radialClearanceMM,
     stopPin,
     dogboneReliefs,
-    tools: input.tools ? [...input.tools] : [],
+    tools: resolvedTools,
     safetyNotes: [
-      'Confirm jaw bolt torque and parallel seating before probing G54 WCS.',
+      `Confirm jaw bolt torque and parallel seating before probing ${wcsCode} WCS.`,
       'Verify corner dogbone relief clearance matches the actual finishing endmill radius.',
       'Keep G-code in gated preview mode until Z-map, clearance, and replay checks pass.',
     ],
