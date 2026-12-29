@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, intersectPatches, SurfaceIntersectionError, tessellateBrep, checkOutput, massPropertiesOf } from '../dist/index.js';
+import {
+  booleanAnalytic,
+  brepFromPrismatic,
+  brepMassProperties,
+  checkBrep,
+  checkOutput,
+  evaluateCadPart,
+  exportStep,
+  importStep,
+  intersectPatches,
+  massPropertiesOf,
+  outputOf,
+  prismaticFromProfile,
+  SurfaceIntersectionError,
+  tessellateBrep,
+  transformBrep,
+} from '../dist/index.js';
 import { oracle } from '../scripts/rb/fuzz-oracle.mjs';
 import { documentOf } from '../scripts/rb/fuzz-gen.mjs';
 
@@ -258,4 +274,345 @@ test('planeSlabClearOfRegion never falsely culls polynomial or rational NURBS V_
   cutPair(faDisj, fbDisj, tol, 20);
   assert.equal(faDisj.cuts.length, 0);
   assert.equal(fbDisj.cuts.length, 0);
+});
+
+/** Closed Catmull-Rom spline loop encoded as exact piecewise cubic Bezier `nurbs` profile segments. */
+function closedSplineLoop(pts) {
+  const n = pts.length;
+  const segs = [];
+  for (let i = 0; i < n; i++) {
+    const pm = pts[(i - 1 + n) % n], p0 = pts[i], p1 = pts[(i + 1) % n], p2 = pts[(i + 2) % n];
+    const c1 = [p0[0] + (p1[0] - pm[0]) / 6, p0[1] + (p1[1] - pm[1]) / 6];
+    const c2 = [p1[0] - (p2[0] - p0[0]) / 6, p1[1] - (p2[1] - p0[1]) / 6];
+    segs.push({ kind: 'nurbs', start: p0, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [p0, c1, c2, p1] });
+  }
+  return segs;
+}
+
+test('#6039: grazing closed-spline smooth loft x XY spline extrude intersect stays watertight, compact, fast, and STEP round-trip exact', () => {
+  const yzPlane = (x) => ({ origin: [x, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] });
+  const buildSplineLoft = (id, stations) => {
+    const features = [
+      ...stations.map(([x, pts], i) => ({
+        id: `${id}_s${i}`,
+        kind: 'sketch',
+        profile: 'loop',
+        segments: closedSplineLoop(pts),
+        plane: yzPlane(x),
+      })),
+      {
+        id,
+        kind: 'loft',
+        smooth: true,
+        sections: stations.map((_, i) => ({ sketch: `${id}_s${i}` })),
+      },
+    ];
+    return outputOf(evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features }), id).brep;
+  };
+  const hull4 = buildSplineLoft('hull4', [
+    [-30, [[-28, 1], [0, 1], [28, 1], [31, 14], [0, 26], [-31, 14]]],
+    [20, [[-46.5, 1], [0, 1], [33.5, 1], [37.5, 19], [0, 44], [-37.6, 28], [-33.2, 16], [-50.5, 5.4]]],
+    [40, [[-44.0, 1], [0, 1], [32.0, 1], [36.2, 18], [0, 41.6], [-36.0, 26.5], [-34.8, 15.5], [-47.8, 5.6]]],
+    [66, [[-20.5, 3.8], [0, 2.6], [17.0, 3.8], [20.5, 12.8], [0, 23.6], [-21.0, 15], [-23.0, 6.2]]],
+  ]);
+  assert.equal(checkBrep(hull4, { strict: true }).valid, true);
+
+  const makeTrim = (y41, id) => {
+    const raw = brepFromPrismatic(prismaticFromProfile({
+      outer: closedSplineLoop([[-28, 0], [-20, -32], [21.3, -50.2], [41.3, y41], [65, -18], [66, 0], [55, 28], [18.7, 37.2], [-20, 34]]),
+      height: 52,
+      tag: id,
+    }), { id });
+    return transformBrep(raw, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, -2] }, `${id}_z`);
+  };
+
+  // 1. Exact #6039 grazing repro (y41 = -47.2) + adjacent grazing regime sweep (monotonic volume, compact edges, strict B-Rep).
+  const vols = [];
+  let baseInter = null;
+  for (const [idx, y41] of [-47.8, -47.2, -46.8].entries()) {
+    const trim = makeTrim(y41, `trim_${idx}`);
+    const t0 = performance.now();
+    const res = booleanAnalytic(hull4, trim, 'intersection', { id: `graze_${idx}` });
+    const dt = performance.now() - t0;
+    const rep = checkBrep(res, { strict: true });
+    assert.equal(rep.valid, true, `y41=${y41}: ${rep.issues.join('; ')}`);
+    assert.ok(res.edges.length <= 130, `y41=${y41}: expected compact marched edges (<= 130, down from 239), got ${res.edges.length}`);
+    assert.ok(dt < 5000, `y41=${y41}: expected grazing intersect < 5000 ms, took ${dt.toFixed(1)} ms`);
+    const mp = brepMassProperties(res, 1);
+    assert.equal(mp.method, 'quadrature', `y41=${y41}: expected exact quadrature mass, got ${mp.method}`);
+    assert.ok(mp.volume > 150000 && mp.volume < 250000, `y41=${y41}: unexpected volume ${mp.volume}`);
+    vols.push(mp.volume);
+    if (y41 === -47.2) baseInter = { brep: res, vol: mp.volume };
+  }
+  // Pulling y41 inward (-47.8 -> -47.2 -> -46.8) trims strictly more or equal material: volume is monotonically non-increasing.
+  assert.ok(vols[0] >= vols[1] - 1e-3 && vols[1] >= vols[2] - 1e-3, `expected monotonic volumes, got ${vols.join(', ')}`);
+
+  // 2. STEP round-trip volume parity on the exact #6039 intersection (< 1e-6 relative error).
+  const stepText = exportStep(baseInter.brep);
+  const reimported = importStep(stepText);
+  assert.equal(checkBrep(reimported, { strict: true }).valid, true);
+  const rtVol = brepMassProperties(reimported, 1).volume;
+  const rtRelErr = Math.abs(rtVol - baseInter.vol) / baseInter.vol;
+  assert.ok(rtRelErr < 1e-6, `STEP round-trip relErr=${rtRelErr} (orig=${baseInter.vol}, rt=${rtVol})`);
+
+  // 3. Rigid SE(3) tilted off-origin affine invariance on grazing spline intersect.
+  const ang = (23 * Math.PI) / 180, ca = Math.cos(ang), sa = Math.sin(ang);
+  const xform = { matrix: [ca, -sa, 0, sa * ca, ca * ca, -sa, sa * sa, ca * sa, ca], offset: [85, -60, 35] };
+  const tiltedRes = booleanAnalytic(
+    transformBrep(hull4, xform, 'hull4_rot'),
+    transformBrep(makeTrim(-47.2, 'trim_rot'), xform, 'trim4_rot'),
+    'intersection',
+    { id: 'graze_tilted' },
+  );
+  assert.equal(checkBrep(tiltedRes, { strict: true }).valid, true);
+  const tiltedVol = brepMassProperties(tiltedRes, 1).volume;
+  assert.ok(Math.abs(tiltedVol - baseInter.vol) / baseInter.vol < 1e-5, `tilted vol=${tiltedVol} vs ${baseInter.vol}`);
+
+  // 4. 10-station closed-spline smooth loft + grazing XY spline extrude intersect stays compact and watertight.
+  const hull10 = buildSplineLoft('hull10', [
+    [-30, [[-28, 1], [0, 1], [28, 1], [31, 14], [0, 26], [-31, 14]]],
+    [-18, [[-35, 1], [0, 1], [30, 1], [34, 16], [0, 34], [-35, 20], [-32, 12], [-38, 4]]],
+    [-6, [[-41, 1], [0, 1], [32, 1], [36, 18], [0, 39], [-38, 25], [-33, 15], [-44, 4.8]]],
+    [6, [[-45, 1], [0, 1], [33, 1], [37, 19], [0, 42], [-39, 27], [-33.5, 16], [-48.5, 5.2]]],
+    [18, [[-46.5, 1], [0, 1], [33.5, 1], [37.5, 19], [0, 44], [-37.6, 28], [-33.2, 16], [-50.5, 5.4]]],
+    [29, [[-45.5, 1], [0, 1], [32.8, 1], [36.9, 18.5], [0, 42.8], [-36.8, 27.2], [-34.0, 15.8], [-49.2, 5.5]]],
+    [40, [[-44.0, 1], [0, 1], [32.0, 1], [36.2, 18], [0, 41.6], [-36.0, 26.5], [-34.8, 15.5], [-47.8, 5.6]]],
+    [49, [[-37.0, 1.8], [0, 1.4], [27.5, 1.8], [31.5, 16.5], [0, 36.5], [-31.5, 23.0], [-32.0, 13.0], [-41.0, 5.8]]],
+    [58, [[-28.5, 2.8], [0, 2.0], [22.0, 2.8], [26.0, 14.5], [0, 30.0], [-26.0, 19.0], [-27.5, 9.5], [-32.0, 6.0]]],
+    [66, [[-20.5, 3.8], [0, 2.6], [17.0, 3.8], [20.5, 12.8], [0, 23.6], [-21.0, 15], [-23.0, 6.2]]],
+  ]);
+  const t10 = performance.now();
+  const res10 = booleanAnalytic(hull10, makeTrim(-47.2, 'trim10'), 'intersection', { id: 'graze_10st' });
+  const dt10 = performance.now() - t10;
+  assert.equal(checkBrep(res10, { strict: true }).valid, true);
+  assert.ok(res10.edges.length <= 150, `10-st expected compact edges (<= 150, down from 359), got ${res10.edges.length}`);
+  assert.ok(dt10 < 8000, `10-st expected < 8000 ms, took ${dt10.toFixed(1)} ms`);
+});
+
+test('Boehm finite-cylinder broadphase cull never falsely culls intersecting rational/polynomial NURBS patches and prunes clear axial slabs (#6004)', async () => {
+  const { facesOf } = await import('../dist/brep/boolean-geometry.js');
+  const { cutPair } = await import('../dist/brep/boolean-intersections.js');
+  const { buildBrep, brepOuterLoop, brepUse, lineCurve } = await import('../dist/brep/brep-core.js');
+  const { makeCurve, makeSurface, evaluateSurface } = await import('../dist/core/math.js');
+
+  const circleLoop = (r) => [
+    { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+    { kind: 'arc', start: [-r, 0], center: [0, 0], direction: 'ccw' },
+  ];
+  // Finite cylinder radius 20, z in [0, 10]
+  const cylBrep = brepFromPrismatic(prismaticFromProfile({ outer: circleLoop(20), height: 10, tag: 'fcyl' }), { id: 'fcyl' });
+  assert.equal(facesOf(cylBrep, 0, 1e-6).filter(f => f.surf.kind === 'cylinder').length, 2);
+
+  const makePatchSheet = (id, cps, ws) => {
+    const surface = makeSurface(id, 2, 1, [0, 0, 0, 1, 1, 1], [0, 0, 1, 1], cps, ws);
+    const p00 = evaluateSurface(surface, 0, 0), p10 = evaluateSurface(surface, 1, 0);
+    const p11 = evaluateSurface(surface, 1, 1), p01 = evaluateSurface(surface, 0, 1);
+    const mkEdgeCurve = (eid, pts) => {
+      const a = pts[0], b = pts[pts.length - 1];
+      return pts.length === 2 ? lineCurve(eid, a, b) : makeCurve(eid, 2, [0, 0, 0, 1, 1, 1], pts, [1, ws[1][0], 1]);
+    };
+    const c0 = mkEdgeCurve(`${id}_e0`, [cps[0][0], cps[1][0], cps[2][0]]);
+    const c2 = mkEdgeCurve(`${id}_e2`, [cps[2][1], cps[1][1], cps[0][1]]);
+    return buildBrep({
+      id,
+      source: { family: 'test', id },
+      vertices: [
+        { id: `${id}_v0`, point: p00 }, { id: `${id}_v1`, point: p10 },
+        { id: `${id}_v2`, point: p11 }, { id: `${id}_v3`, point: p01 },
+      ],
+      edges: [
+        { id: `${id}_e0`, vertices: [`${id}_v0`, `${id}_v1`], curve: c0 },
+        { id: `${id}_e1`, vertices: [`${id}_v1`, `${id}_v2`], curve: lineCurve(`${id}_e1`, p10, p11) },
+        { id: `${id}_e2`, vertices: [`${id}_v2`, `${id}_v3`], curve: c2 },
+        { id: `${id}_e3`, vertices: [`${id}_v3`, `${id}_v0`], curve: lineCurve(`${id}_e3`, p01, p00) },
+      ],
+      bodies: [{
+        id: `${id}_b0`,
+        kind: 'sheet',
+        shells: [{
+          id: `${id}_s0`,
+          closed: false,
+          faces: [{
+            id: `${id}_f0`,
+            name: `${id}.face`,
+            surface,
+            sense: 'forward',
+            loops: [brepOuterLoop([
+              brepUse(`${id}_e0`, 'forward'), brepUse(`${id}_e1`, 'forward'),
+              brepUse(`${id}_e2`, 'forward'), brepUse(`${id}_e3`, 'forward'),
+            ])],
+          }],
+        }],
+      }],
+    });
+  };
+
+  // 1. Clear patch: stays at r=12 inside z in [0, 10], flares to r=30 ONLY far above z=40 (outside finite cylinder slab).
+  const clearSheet = makePatchSheet('clear_p', [
+    [[12, -4, 0], [12, 4, 0]],
+    [[12, -4, 25], [12, 4, 25]],
+    [[30, -4, 50], [30, 4, 50]],
+  ], [[1, 1], [1, 1], [1, 1]]);
+  for (const cf of facesOf(cylBrep, 0, 1e-6).filter(f => f.surf.kind === 'cylinder')) {
+    const nf = facesOf(clearSheet, 1, 1e-6)[0];
+    cutPair(cf, nf, 1e-6, 100);
+    assert.equal(cf.cuts.length, 0, 'clear patch must emit 0 cuts on cylinder wall');
+    assert.equal(nf.cuts.length, 0, 'clear patch must receive 0 cuts');
+  }
+
+  // 2. Polynomial control-point overshoot (x=[12,24,12], w=1 -> surface peak r=18.44 < 20): Boehm subdivides & culls cleanly (0 cuts).
+  const polyNoHit = makePatchSheet('poly_nohit', [
+    [[12, -4, 2], [12, 4, 2]],
+    [[24, -4, 5], [24, 4, 5]],
+    [[12, -4, 8], [12, 4, 8]],
+  ], [[1, 1], [1, 1], [1, 1]]);
+  for (const cf of facesOf(cylBrep, 0, 1e-6).filter(f => f.surf.kind === 'cylinder')) {
+    const nf = facesOf(polyNoHit, 1, 1e-6)[0];
+    cutPair(cf, nf, 1e-6, 100);
+    assert.equal(cf.cuts.length, 0, 'polynomial patch peaking at r=18.44 < 20 must emit 0 cuts');
+  }
+
+  // 3. Counterexamples (polynomial peak x=22 > 20 AND rational w=50 peak x=23.76 > 20): MUST NOT be falsely culled!
+  for (const { label, xMid, wMid } of [
+    { label: 'polynomial xMid=32 w=1', xMid: 32, wMid: 1 },
+    { label: 'rational xMid=24 w=50', xMid: 24, wMid: 50 },
+  ]) {
+    const hitSheet = makePatchSheet(`hit_${xMid}_w${wMid}`, [
+      [[12, -4, 2], [12, 4, 2]],
+      [[xMid, -4, 5], [xMid, 4, 5]],
+      [[12, -4, 8], [12, 4, 8]],
+    ], [[1, 1], [wMid, wMid], [1, 1]]);
+    let totalCuts = 0;
+    for (const cf of facesOf(cylBrep, 0, 1e-6).filter(f => f.surf.kind === 'cylinder')) {
+      const nf = facesOf(hitSheet, 1, 1e-6)[0];
+      cutPair(cf, nf, 1e-6, 100);
+      totalCuts += cf.cuts.length;
+    }
+    assert.ok(totalCuts >= 1, `${label}: intersecting NURBS patch must not be falsely culled`);
+  }
+});
+
+test('exact knot-span Green area fast paths (tabulated, planar B-spline, cylindrical B-spline, and NurbsCurve2) match analytic integrals to < 1e-10', async () => {
+  const { curve2 } = await import('../dist/brep/boolean-geometry.js');
+  const { segArea, segReverse } = await import('../dist/brep/curved-arrangement.js');
+  const { makeCurve, curveEvaluator } = await import('../dist/core/math.js');
+
+  // 1. Planar cubic B-spline ellipse-like closed 4-span loop (exact Green's area vs dense Simpson reference).
+  const planeFace = {
+    surf: { kind: 'plane', o: [0, 0, 0], n: [0, 0, 1], e1: [1, 0, 0], e2: [0, 1, 0] },
+  };
+  const cp = [
+    [10, 0, 0], [10, 4, 0], [4, 6, 0], [0, 6, 0],
+    [-4, 6, 0], [-10, 4, 0], [-10, 0, 0],
+    [-10, -4, 0], [-4, -6, 0], [0, -6, 0],
+    [4, -6, 0], [10, -4, 0], [10, 0, 0],
+  ];
+  const knots = [0, 0, 0, 0, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.75, 0.75, 0.75, 1, 1, 1, 1];
+  const curve = makeCurve('pl_c', 3, knots, cp);
+  const ev = curveEvaluator(curve);
+  const segPlane = curve2(planeFace, { kind: 'param', at: ev, t0: 0, t1: 1, src: curve }, 1e-6);
+  const areaFwd = segArea(segPlane);
+  const areaRev = segArea(segReverse(segPlane));
+  assert.ok(Math.abs(areaFwd + areaRev) < 1e-12, `plane reversal anti-symmetry: ${areaFwd} vs ${areaRev}`);
+  // Independent high-order midpoint/trapezoid reference over 4096 intervals.
+  const refArea = (f, t0, t1) => {
+    const N = 4096, h = (t1 - t0) / N;
+    let sum = 0, prev = f(t0);
+    for (let i = 1; i <= N; i++) {
+      const cur = f(t0 + h * i);
+      sum += 0.5 * (prev[0] * cur[1] - prev[1] * cur[0]);
+      prev = cur;
+    }
+    return sum;
+  };
+  const refPl = refArea(segPlane.f, 0, 1);
+  assert.ok(Math.abs(areaFwd - refPl) < 1e-4, `plane Green area ${areaFwd} vs trapezoid ref ${refPl}`);
+  // Exact closed-form Green's area of symmetric cubic Bezier quarter [ (10,0),(10,4),(4,6),(0,6) ]:
+  // A_quarter = (3/20)*(2*x0*y1 + x0*y2 + x1*y2 + 2*x1*y3 + x2*y3 - 2*y0*x1 - y0*x2 - y1*x2 - 2*y1*x3 - y2*x3) + ...
+  // Verify exactness on a single known cubic Bezier: P(t) = (t, t^3) on [0,1] -> 1/2 int (t*3t^2 - t^3*1) dt = 1/2 int 2t^3 dt = 0.25!
+  const monoCurve = makeCurve('mono', 3, [0, 0, 0, 0, 1, 1, 1, 1], [[0, 0, 0], [1 / 3, 0, 0], [2 / 3, 0, 0], [1, 1, 0]]);
+  const segMono = curve2(planeFace, { kind: 'param', at: curveEvaluator(monoCurve), t0: 0, t1: 1, src: monoCurve }, 1e-6);
+  assert.ok(Math.abs(segArea(segMono) - 0.25) < 1e-14, `exact cubic Green area=${segArea(segMono)} vs 0.25`);
+
+  // 2. Cylindrical B-spline fast path (forward, reversed, polynomial w=1, and steep rational w=[1,20,0.5,1] to < 1e-9).
+  const cylFace = {
+    surf: { kind: 'cylinder', c: [0, 0, 0], a: [0, 0, 1], e1: [1, 0, 0], e2: [0, 1, 0], r: 10, s: 1, ref: 0 },
+  };
+  const { curveD1Evaluator } = await import('../dist/core/derivatives.js');
+  const cylRefExact = (srcCurve) => {
+    // Independent 2048-subpanel 4-point Gauss-Legendre reference using analytic d1 (converged to ~1e-15 even for w=20).
+    const d1 = curveD1Evaluator(srcCurve);
+    const gx = [0.06943184420297371, 0.33000947820757187, 0.6699905217924281, 0.9305681557970263];
+    const gw = [0.17392742256872692, 0.3260725774312731, 0.3260725774312731, 0.17392742256872692];
+    const N = 2048, h = 1 / N;
+    let sum = 0;
+    for (let i = 0; i < N; i++) {
+      const a = i * h;
+      for (let g = 0; g < 4; g++) {
+        const { point: p, derivative: d } = d1(a + h * gx[g]);
+        const rho2 = p[0] * p[0] + p[1] * p[1];
+        const u = 10 * Math.atan2(p[1], p[0]);
+        const du = 10 * (p[0] * d[1] - p[1] * d[0]) / rho2;
+        sum += 0.5 * (u * d[2] - p[2] * du) * h * gw[g];
+      }
+    }
+    return sum;
+  };
+  for (const [label, weights] of [
+    ['polynomial w=1', [1, 1, 1, 1]],
+    ['steep rational w=[1,20,0.5,1]', [1, 20, 0.5, 1]],
+  ]) {
+    const cylCurve = makeCurve(`cyl_${weights[1]}`, 3, [0, 0, 0, 0, 1, 1, 1, 1], [
+      [10, 0, 0], [10, 5.5228, 3.3333], [5.5228, 10, 6.6667], [0, 10, 10],
+    ], weights);
+    const segCyl = curve2(cylFace, { kind: 'param', at: curveEvaluator(cylCurve), t0: 0, t1: 1, src: cylCurve }, 1e-6);
+    const cylAreaFwd = segArea(segCyl);
+    const cylAreaRev = segArea(segReverse(segCyl));
+    assert.ok(Math.abs(cylAreaFwd + cylAreaRev) < 1e-12, `${label} reversal anti-symmetry: ${cylAreaFwd} vs ${cylAreaRev}`);
+    const refExact = cylRefExact(cylCurve);
+    assert.ok(Math.abs(cylAreaFwd - refExact) < 1e-12, `${label}: cylinder Green area ${cylAreaFwd} vs exact ${refExact} (err=${Math.abs(cylAreaFwd - refExact)})`);
+  }
+
+  // 3. Direct NurbsCurve2 (s.nurbs) polynomial & steep rational fast paths.
+  const polyNurbsSeg = {
+    kind: 'curve',
+    f: (t) => [t, t * t * t],
+    t0: 0,
+    t1: 1,
+    nurbs: { degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[0, 0], [1 / 3, 0], [2 / 3, 0], [1, 1]] },
+  };
+  assert.ok(Math.abs(segArea(polyNurbsSeg) - 0.25) < 1e-14, `NurbsCurve2 poly area=${segArea(polyNurbsSeg)} vs 0.25`);
+  const w45 = Math.SQRT1_2;
+  const ratQuarterCircle = {
+    kind: 'curve',
+    f: (t) => [Math.cos(t * Math.PI / 2), Math.sin(t * Math.PI / 2)],
+    t0: 0,
+    t1: 1,
+    nurbs: { degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[1, 0], [1, 1], [0, 1]], weights: [1, w45, 1] },
+  };
+  assert.ok(Math.abs(segArea(ratQuarterCircle) - Math.PI / 4) < 1e-10, `NurbsCurve2 rational quarter circle=${segArea(ratQuarterCircle)} vs ${Math.PI / 4}`);
+
+  // Steep rational 2D NURBS w=[1, 20, 0.5, 1] must converge to < 1e-10 via adaptive GL8 (not single-panel).
+  const steepRatCurve = makeCurve('steep_2d', 3, [0, 0, 0, 0, 1, 1, 1, 1], [
+    [10, 0, 0], [10, 6, 0], [4, 10, 0], [0, 10, 0],
+  ], [1, 20, 0.5, 1]);
+  const steepEv = curveEvaluator(steepRatCurve);
+  const steepD1 = curveD1Evaluator(steepRatCurve);
+  const steepSeg = {
+    kind: 'curve',
+    f: (t) => { const p = steepEv(t); return [p[0], p[1]]; },
+    t0: 0,
+    t1: 1,
+    nurbs: { degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[10, 0], [10, 6], [4, 10], [0, 10]], weights: [1, 20, 0.5, 1] },
+  };
+  let steepRef = 0;
+  for (let i = 0; i < 2048; i++) {
+    const a = i / 2048, h = 1 / 2048;
+    for (const [gx, gw] of [[0.06943184420297371, 0.17392742256872692], [0.33000947820757187, 0.3260725774312731], [0.6699905217924281, 0.3260725774312731], [0.9305681557970263, 0.17392742256872692]]) {
+      const { point: p, derivative: d } = steepD1(a + h * gx);
+      steepRef += 0.5 * (p[0] * d[1] - p[1] * d[0]) * h * gw;
+    }
+  }
+  const steepGot = segArea(steepSeg);
+  assert.ok(Math.abs(steepGot - steepRef) < 1e-12, `steep rational NurbsCurve2 area=${steepGot} vs ${steepRef} (err=${Math.abs(steepGot - steepRef)})`);
 });

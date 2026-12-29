@@ -93,7 +93,8 @@ test('four-view projection of adjacent circular and conic top fillets renders co
   const render = { width: 800, height: 600, padding: 40, hiddenLines: true } as const;
   for (const [label, extra, prefix, expectedCount] of [
     ['circular', {}, 'n3.face#1|n3.face#2', 2],
-    ['conic', { section: { kind: 'conic', rho: 0.6 } }, 'n3.face#3|n3.face#4', 7],
+    // Conic miter curve is packed into a single continuous G1 B-spline edge (coalesced from 7 fragments, #6004/#6039).
+    ['conic', { section: { kind: 'conic', rho: 0.6 } }, 'n3.face#3|n3.face#4', 1],
   ] as const) {
     const brep = adjacentFilletBox(extra);
     const four = projectFourViews([brep], { segmentsPerQuarter: 12 });
@@ -132,13 +133,13 @@ test('adjacent-fillet projection preserves positive foreground occluder coverage
   for (const [viewId, occ] of [['top', frontTop], ['iso', frontIso]] as const) {
     const doc = projectBreps([brep, occ], { view: viewId, prefixes: ['part/', 'occ/'], segmentsPerQuarter: 12 });
     const miters = doc.views[0].projection.edges.filter(e => e.name.startsWith('part/n3.face#3|n3.face#4'));
-    assert.equal(miters.length, 7);
+    assert.equal(miters.length, 1);
     assert.equal(
       miters.some(e => e.pieces.some(p => p.visible && p.ink !== false)),
       false,
       `${viewId}: foreground occluder must hide the corner miter curve`,
     );
     const svg = renderSvg(doc, { width: 800, height: 600, hiddenLines: true, semanticMetadata: true });
-    assert.match(svg, /data-edge="part\/n3\.face#3\|n3\.face#4#1"[^>]*data-visible="false"/);
+    assert.match(svg, /data-edge="part\/n3\.face#3\|n3\.face#4(?:#1)?"[^>]*data-visible="false"/);
   }
 });

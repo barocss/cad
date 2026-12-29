@@ -2,8 +2,11 @@ import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.j
 import { evaluateNurbs2D1, nurbs2Domain, restrictNurbs2Interval, type NurbsCurve2 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import type { XY } from '../types.js';
 import { clamp } from '../core/vec3.js';
-/** Optional zero-allocation evaluator attached to tabulated domain curves (`(t, out) => void`). */
-export type CurveEval2 = ((t: number) => XY) & { readonly into?: (t: number, out: [number, number]) => void };
+/** Optional zero-allocation evaluator & exact Green's area callback attached to tabulated/B-spline domain curves. */
+export type CurveEval2 = ((t: number) => XY) & {
+  readonly into?: (t: number, out: [number, number]) => void;
+  readonly area?: (t0: number, t1: number) => number | undefined;
+};
 /**
  * A line from a to b, or an arc about c with radius r from angle t0 through the signed sweep. `tag`
  * (optional) names where the segment came from; pieces of it keep the tag through every Boolean.
@@ -308,10 +311,88 @@ export const CURVE_SAMPLES = 64;
 const LIES_ALONG_FIRST: readonly number[] = [0.5, 0, 1];
 /** The parameters crossingsAt reads a general curve at (those of its dense samples). */
 export const DENSE_US: readonly number[] = Array.from({ length: CURVE_SAMPLES * 2 + 1 }, (_, k) => k / (CURVE_SAMPLES * 2));
+// 3-point Gauss–Legendre on [0, 1] (exact for polynomials up to degree 5: cubic Green's integrand ½(x y' − y x')).
+const GL3_X = [0.11270166537925831, 0.5, 0.8872983346207417];
+const GL3_W = [0.2777777777777778, 0.4444444444444444, 0.2777777777777778];
+/** Exact knot-span Green's area ½∫(x y' − y x') dt for a 2D NURBS segment (zero adaptive thrashing across internal knots). */
+function nurbsSegArea(s: ParamCurve): number | undefined {
+  const nurbs = s.nurbs!;
+  if (s.t0 === s.t1) return 0;
+  const [dom0, dom1] = nurbs2Domain(nurbs);
+  const sign = s.t1 > s.t0 ? 1 : -1;
+  const lo = Math.min(s.t0, s.t1), hi = Math.max(s.t0, s.t1);
+  if (lo < dom0 - 1e-12 || hi > dom1 + 1e-12) return undefined;
+  const polyCubic = nurbs.degree <= 3 && (!nurbs.weights || nurbs.weights.every(w => w === 1));
+  const K = nurbs.knots;
+  const breaks: number[] = [lo];
+  for (let i = 0; i < K.length; i++) {
+    const k = K[i];
+    if (k > lo + 1e-14 && k < hi - 1e-14 && k > breaks[breaks.length - 1] + 1e-14) breaks.push(k);
+  }
+  breaks.push(hi);
+  let sum = 0;
+  if (polyCubic) {
+    for (let bi = 0; bi + 1 < breaks.length; bi++) {
+      const a = breaks[bi], b = breaks[bi + 1], dt = b - a;
+      if (!(dt > 0)) continue;
+      for (let gi = 0; gi < 3; gi++) {
+        const { point, derivative } = evaluateNurbs2D1(nurbs, a + dt * GL3_X[gi]);
+        sum += 0.5 * (point[0] * derivative[1] - point[1] * derivative[0]) * dt * GL3_W[gi];
+      }
+    }
+    return sign * sum;
+  }
+  const panelGL8 = (a: number, b: number): number => {
+    const dt = b - a;
+    if (!(dt > 0)) return 0;
+    let acc = 0;
+    for (let gi = 0; gi < GL8.length; gi++) {
+      const [u, w] = GL8[gi];
+      const { point, derivative } = evaluateNurbs2D1(nurbs, a + dt * u);
+      acc += 0.5 * (point[0] * derivative[1] - point[1] * derivative[0]) * dt * w;
+    }
+    return acc;
+  };
+  const adaptPanel = (a: number, b: number, whole: number, depth: number): number => {
+    if (!Number.isFinite(whole)) return NaN;
+    const mid = 0.5 * (a + b);
+    const left = panelGL8(a, mid), right = panelGL8(mid, b);
+    const combined = left + right;
+    if (Math.abs(combined - whole) <= 1e-11 * (1 + Math.abs(combined))) return combined;
+    if (depth >= 8) return NaN;
+    const lRes = adaptPanel(a, mid, left, depth + 1);
+    if (!Number.isFinite(lRes)) return NaN;
+    const rRes = adaptPanel(mid, b, right, depth + 1);
+    return Number.isFinite(rRes) ? lRes + rRes : NaN;
+  };
+  for (let bi = 0; bi + 1 < breaks.length; bi++) {
+    const a = breaks[bi], b = breaks[bi + 1];
+    if (!(b > a)) continue;
+    const spanVal = adaptPanel(a, b, panelGL8(a, b), 0);
+    if (!Number.isFinite(spanVal)) return undefined;
+    sum += spanVal;
+  }
+  return sign * sum;
+}
 /** Area contribution ½∮(x dy − y dx) of a segment. */
 export function segArea(s: CurveSegment2): number {
   if (s.kind === 'line') return (s.a[0] * s.b[1] - s.b[0] * s.a[1]) / 2;
-  if (s.kind === 'curve') { let a = areas.get(s); if (a === undefined) { a = integrate(s, (p, d) => (p[0] * d[1] - p[1] * d[0]) / 2); areas.set(s, a); } return a; }
+  if (s.kind === 'curve') {
+    let a = areas.get(s);
+    if (a === undefined) {
+      if (s.f.area) {
+        const fast = s.f.area(s.t0, s.t1);
+        if (fast !== undefined && Number.isFinite(fast)) { areas.set(s, fast); return fast; }
+      }
+      if (s.nurbs) {
+        const fastNurbs = nurbsSegArea(s);
+        if (fastNurbs !== undefined && Number.isFinite(fastNurbs)) { areas.set(s, fastNurbs); return fastNurbs; }
+      }
+      a = integrate(s, (p, d) => (p[0] * d[1] - p[1] * d[0]) / 2);
+      areas.set(s, a);
+    }
+    return a;
+  }
   const t1 = s.t0 + s.sweep;
   return (s.r * s.r * s.sweep + s.c[0] * s.r * (Math.sin(t1) - Math.sin(s.t0)) - s.c[1] * s.r * (Math.cos(t1) - Math.cos(s.t0))) / 2;
 }

@@ -23,7 +23,7 @@ import { scale, unit, dot, cross, dist, addScaled, clamp, dir3, midpoint3 } from
 import { Bvh3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
 import { type P3, type Curve3, arcAt, wrap, to3, type GFace, normalOut, TWO_PI } from './analytic-surface.js';
-import { midOf, curve3, curve3BoxInto, onCurve, offSurface, pointOf, type Piece, type FrozenFace, type BooleanFaceSourceTrace, type NonManifoldMode, PointSet3, startOf, endOf, curve3Of, exactly, hypotWithin3, part, StitchIncidenceError, nonManifoldContactDiagnostic, buildFaceBvh, DegenerateRays, frozenFaceCache, propagateFrozenFaceCache, type BooleanEdgeSource, recordFaceSources, sourcesOfPiece, getUntouchedHoleLoopOrigin, type UntouchedHoleLoopOrigin } from './boolean-geometry.js';
+import { midOf, curve3, curve3BoxInto, onCurve, offSurface, pointOf, type Piece, type FrozenFace, type BooleanFaceSourceTrace, type NonManifoldMode, PointSet3, startOf, endOf, curve3Of, exactly, hypotWithin3, part, StitchIncidenceError, nonManifoldContactDiagnostic, buildFaceBvh, DegenerateRays, frozenFaceCache, propagateFrozenFaceCache, type BooleanEdgeSource, recordFaceSources, sourcesOfPiece, getUntouchedHoleLoopOrigin, type UntouchedHoleLoopOrigin, marchedCurveMeta } from './boolean-geometry.js';
 import { faceViewOf, classify, clearWhere } from './boolean-regions.js';
 
 const _volP: [number, number] = [0, 0], _volA: [number, number] = [0, 0], _volB: [number, number] = [0, 0];
@@ -94,9 +94,24 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   };
   // Curves of no length (a domain side at a pole) are not edges.
   const point = (k: Curve3) => [0.25, 0.5, 0.75, 1].every(u => dist(pointOf(k, u), startOf(k)) <= tol);
-  // (A piece of an input edge's own curve stays that curve: no fit, D90.)
+  // (A piece of an input edge's own curve stays that curve: no fit, D90. A marched B-spline `src` is kept whenever
+  // its certified coalescing error meets `fitTol`; tighter strict `edgeFitTolerance` re-fits the raw chain.)
   const fitTol = edgeFitTolerance ?? edgeFitTol;
-  const ringsOf = (p: Piece) => regionRings(p.region).map(r => r.flatMap(g => { const k = curve3Of(p.face, g, solveTol); return point(k) ? [] : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(x => x.kind === 'param' && x.src ? [x] : fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined)); }));
+  const keepOrFit = (x: Curve3): Curve3[] => {
+    if (x.kind === 'param' && x.src) {
+      if (edgeFitTolerance !== undefined) {
+        const meta = marchedCurveMeta.get(x.src);
+        if (meta && meta.maxErr > fitTol) {
+          const r0 = meta.rawT0 + (meta.rawT1 - meta.rawT0) * x.t0;
+          const r1 = meta.rawT0 + (meta.rawT1 - meta.rawT0) * x.t1;
+          return fitPieces({ kind: 'param', at: meta.rawAt, t0: r0, t1: r1 }, fitTol, 0, true);
+        }
+      }
+      return [x];
+    }
+    return fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined);
+  };
+  const ringsOf = (p: Piece) => regionRings(p.region).map(r => r.flatMap(g => { const k = curve3Of(p.face, g, solveTol); return point(k) ? [] : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(keepOrFit); }));
   // (A frozen face's input records, its loops outer first.)
   const records = (b: Brep) => cachedBrepEntityMaps(b);
   const preTopoCache = new Map<Brep, PreindexedBrepTopology | null>();
@@ -233,9 +248,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       const k = curve3Of(f, g, solveTol);
       return point(k)
         ? []
-        : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(x =>
-            x.kind === 'param' && x.src ? [x] : fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined),
-          );
+        : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(keepOrFit);
     });
   for (let pi = 0; pi < pieces.length; pi++) {
     if (frozenAt[pi] || rings[pi] !== undefined) continue;
@@ -748,52 +761,78 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
           }
         }
       }
+      const splitOpenEdgesAtTol = (splitTol: number, curUse: Int32Array, verts: readonly number[]): boolean => {
+        let didSplit = false;
+        for (let pi = 0; pi < loops.length; pi++) {
+          if (frozenAt[pi]) continue;
+          piece = pi;
+          const ls = loops[pi];
+          for (let li = 0; li < ls.length; li++) {
+            const ring = ls[li];
+            let changed = false;
+            for (let ki = 0; ki < ring.length; ki++) {
+              const idx = ring[ki].index;
+              if (idx < curUse.length && curUse[idx] === 1) { changed = true; break; }
+            }
+            if (!changed) continue;
+            const nextRing: ReturnType<typeof edgeOf>[] = [];
+            for (let ki = 0; ki < ring.length; ki++) {
+              const co = ring[ki], idx = co.index;
+              if (idx >= curUse.length || curUse[idx] !== 1) { nextRing.push(co); continue; }
+              const rec = edges[idx], a = rec.v[0], b = rec.v[1], k = edgeCurveOf(rec);
+              const chord = dist(P[a], P[b]);
+              const effTol = splitTol > curveSnapTol ? Math.min(splitTol, Math.max(curveSnapTol, chord * 0.25)) : splitTol;
+              let stops: { t: number; v: number }[] | null = null;
+              for (let vi = 0; vi < verts.length; vi++) {
+                const v = verts[vi];
+                if (v === a || v === b) continue;
+                const t = onCurve(k, P[v], effTol);
+                if (t !== null) {
+                  if (stops === null) stops = [{ t: 0, v: a }];
+                  stops.push({ t, v });
+                }
+              }
+              if (stops === null) { nextRing.push(co); continue; }
+              didSplit = true;
+              stops.sort((x, y) => x.t - y.t);
+              stops.push({ t: 1, v: b });
+              const subs: ReturnType<typeof edgeOf>[] = [];
+              for (let si = 0; si + 1 < stops.length; si++) {
+                if (stops[si].v !== stops[si + 1].v) {
+                  subs.push(edgeOf(part(k, stops[si].t, stops[si + 1].t, P[stops[si].v], P[stops[si + 1].v]), stops[si].v, stops[si + 1].v));
+                }
+              }
+              if (isForward(co)) {
+                for (let si = 0; si < subs.length; si++) nextRing.push(subs[si]);
+              } else {
+                for (let si = subs.length - 1; si >= 0; si--) {
+                  nextRing.push({ edge: subs[si].edge, edgeIndex: -1, sense: flipSense(subs[si].sense), index: subs[si].index });
+                }
+              }
+            }
+            ls[li] = nextRing;
+          }
+        }
+        return didSplit;
+      };
       const openVertList = [...openVerts];
-      for (let pi = 0; pi < loops.length; pi++) {
-        if (frozenAt[pi]) continue;
-        piece = pi;
-        const ls = loops[pi];
-        for (let li = 0; li < ls.length; li++) {
-          const ring = ls[li];
-          let changed = false;
-          for (let ki = 0; ki < ring.length; ki++) {
-            const idx = ring[ki].index;
-            if (idx < preUse.length && preUse[idx] === 1) { changed = true; break; }
+      splitOpenEdgesAtTol(curveSnapTol, preUse, openVertList);
+      // Grazing-tangency fallback (#6039): if any 1-use open edges remain after the strict curveSnapTol pass,
+      // retry T-junction splitting ONLY on those remaining 1-use edges up to marchTol (clamped to 25% chord).
+      if (marchTol > curveSnapTol) {
+        const postUse = new Int32Array(edges.length);
+        for (let pi = 0; pi < loops.length; pi++) {
+          for (let li = 0; li < loops[pi].length; li++) {
+            const ring = loops[pi][li];
+            for (let ki = 0; ki < ring.length; ki++) postUse[ring[ki].index]++;
           }
-          if (!changed) continue;
-          const nextRing: ReturnType<typeof edgeOf>[] = [];
-          for (let ki = 0; ki < ring.length; ki++) {
-            const co = ring[ki], idx = co.index;
-            if (idx >= preUse.length || preUse[idx] !== 1) { nextRing.push(co); continue; }
-            const rec = edges[idx], a = rec.v[0], b = rec.v[1], k = edgeCurveOf(rec);
-            let stops: { t: number; v: number }[] | null = null;
-            for (let vi = 0; vi < openVertList.length; vi++) {
-              const v = openVertList[vi];
-              if (v === a || v === b) continue;
-              const t = onCurve(k, P[v], curveSnapTol);
-              if (t !== null) {
-                if (stops === null) stops = [{ t: 0, v: a }];
-                stops.push({ t, v });
-              }
-            }
-            if (stops === null) { nextRing.push(co); continue; }
-            stops.sort((x, y) => x.t - y.t);
-            stops.push({ t: 1, v: b });
-            const subs: ReturnType<typeof edgeOf>[] = [];
-            for (let si = 0; si + 1 < stops.length; si++) {
-              if (stops[si].v !== stops[si + 1].v) {
-                subs.push(edgeOf(part(k, stops[si].t, stops[si + 1].t, P[stops[si].v], P[stops[si + 1].v]), stops[si].v, stops[si + 1].v));
-              }
-            }
-            if (isForward(co)) {
-              for (let si = 0; si < subs.length; si++) nextRing.push(subs[si]);
-            } else {
-              for (let si = subs.length - 1; si >= 0; si--) {
-                nextRing.push({ edge: subs[si].edge, edgeIndex: -1, sense: flipSense(subs[si].sense), index: subs[si].index });
-              }
-            }
-          }
-          ls[li] = nextRing;
+        }
+        const remOpenVerts = new Set<number>();
+        for (let ei = 0; ei < postUse.length; ei++) {
+          if (postUse[ei] === 1) { remOpenVerts.add(edges[ei].v[0]); remOpenVerts.add(edges[ei].v[1]); }
+        }
+        if (remOpenVerts.size > 0) {
+          splitOpenEdgesAtTol(marchTol, postUse, [...remOpenVerts]);
         }
       }
     }

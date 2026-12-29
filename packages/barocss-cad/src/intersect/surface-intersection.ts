@@ -1462,6 +1462,17 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   }
 }
 
+export interface ChainHermiteData {
+  readonly pts: readonly Point[];
+  readonly tans: readonly Point[];
+  readonly s: readonly number[];
+  readonly L: number;
+}
+const _chainHermiteData = new WeakMap<(t: number) => Point, ChainHermiteData>();
+export function chainCurveHermiteData(fn: (t: number) => Point): ChainHermiteData | undefined {
+  return _chainHermiteData.get(fn);
+}
+
 /**
  * A chain as a C¹ curve on t ∈ [0, 1] (cubic Hermite between consecutive points, by chord length).
  * With the two patches, every chain step is first subdivided in four by points corrected onto both
@@ -1579,12 +1590,26 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
   }
   const s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + len(sub(pts[i], pts[i - 1])));
   const L = s[s.length - 1] || 1;
-  return t => {
+  const evalInto = (t: number, out: Float64Array | number[]): void => {
     const target = clamp(t, 0, 1) * L;
-    let i = 0, hi = pts.length - 2; while (i < hi) { const m = (i + hi + 1) >> 1; if (s[m] <= target) i = m; else hi = m - 1; }
+    let i = 0, hi = pts.length - 2;
+    while (i < hi) { const m = (i + hi + 1) >> 1; if (s[m] <= target) i = m; else hi = m - 1; }
     const d = s[i + 1] - s[i] || 1;
-    return hermite(pts, tans, i, d, (target - s[i]) / d).x;
+    const u = (target - s[i]) / d, u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1, h10 = (u3 - 2 * u2 + u) * d, h01 = -2 * u3 + 3 * u2, h11 = (u3 - u2) * d;
+    const p0 = pts[i], p1 = pts[i + 1], t0 = tans[i], t1 = tans[i + 1];
+    out[0] = p0[0] * h00 + t0[0] * h10 + p1[0] * h01 + t1[0] * h11;
+    out[1] = p0[1] * h00 + t0[1] * h10 + p1[1] * h01 + t1[1] * h11;
+    out[2] = p0[2] * h00 + t0[2] * h10 + p1[2] * h01 + t1[2] * h11;
   };
+  const fn = ((t: number): Point => {
+    const out: Point = [0, 0, 0];
+    evalInto(t, out);
+    return out;
+  }) as ((t: number) => Point) & { into?: (t: number, out: Float64Array | number[]) => void };
+  fn.into = evalInto;
+  _chainHermiteData.set(fn, { pts, tans, s, L });
+  return fn;
 }
 
 /** Evaluate a 3D rational or non-rational NURBS curve at parameter `u`. */

@@ -10,7 +10,7 @@ import { assertBoundaryBindings } from './brep-boundary-binding-internal.js';
 // falls back to the tessellation). Planar faces are integrated by Green's theorem along their exact edge
 // curves (a disc's rim is a circle, not its chords).
 import { planar, polesOf, segmentKey, tessellateBrepWithParameters, type FaceParameters } from './brep-tessellate.js';
-import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
+import { curveDomain, curveEvaluator, surfaceD1Into, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import { curveD1Evaluator, type CurveD1Result } from '../core/derivatives.js';
 import type { Brep, BrepFace } from './brep-core.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -55,6 +55,7 @@ const _smu = new Float64Array(3);
 const _sp0 = new Float64Array(3);
 const _spv = new Float64Array(3);
 const _smv = new Float64Array(3);
+const _spD1 = new Float64Array(9);
 const _segA: [number, number, number] = [0, 0, 0];
 const _segB: [number, number, number] = [0, 0, 0];
 
@@ -291,7 +292,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     }
     if (!sigma) { if (areaSum <= tinyArea) { flatInto(cubed, flat, areaSum); continue; } return null; }
     // (The hottest loop of a curved body's mass: no callbacks or temporary vectors per point.)
-    sink.at = at; sink.atInto = own && !fp.analytic ? surfaceEvaluatorInto(S) : null; sink.hu = hu; sink.hv = hv; sink.sigma = sigma; sink.curved = curved; sink.vec = curvedVec; sink.area = 0; sink.signed = 0; sink.dropped = 0;
+    sink.at = at; sink.atInto = own && !fp.analytic ? surfaceEvaluatorInto(S) : null; sink.d1Into = own && !fp.analytic ? surfaceD1Into(S) : null; sink.hu = hu; sink.hv = hv; sink.sigma = sigma; sink.curved = curved; sink.vec = curvedVec; sink.area = 0; sink.signed = 0; sink.dropped = 0;
     // (A pole counts where the face reaches it: a ball's patch away from both poles — a corner blend's, D93 — is a plain
     // trimmed face.)
     const span = Math.max(du, dv, 1e-300), poles = polesOf(S).filter(q => uv.some(x => Math.abs(x[q.along === 0 ? 1 : 0] - q.at) <= 1e-9 * span)).map(q => q.point);
@@ -299,6 +300,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
     // (Each domain triangle cut along the surface's knot lines first, so the rule never spans a knot: FRk8b, D167.)
     const us = own ? interiorKnots(S.knotsU, dom.u) : [], vs = own ? interiorKnots(S.knotsV, dom.v) : [];
     const spanSpec = own ? cellSpanSpec(S, dom, pole) : null;
+    sink.us = us; sink.vs = vs; sink.spanSpec = spanSpec;
     for (let ti = 0; ti < domain.length; ti++) { const t = domain[ti]; cellTriangles(sink, uv[t[0] - off], uv[t[1] - off], uv[t[2] - off], us, vs, spanSpec); }
     // The surface over the domain and the flat triangles share the boundary samples: their areas differ by the
     // surface's sag inside the triangles alone, a few % at most at 8 segments a quarter. Coverage gone wrong
@@ -468,7 +470,7 @@ function curveMoment(curve: Curve, moments: Map<Curve, Point>): Point {
  * its derivatives, the orientation `sigma`, the integrals, its vector area and area; for its trims' strips the
  * edge's evaluators `ev` (points) and `d1` (with derivatives).
  */
-const sink = { at: null as unknown as (u: number, v: number) => Point, atInto: null as ((u: number, v: number, out: Float64Array | number[]) => void) | null, analytic: undefined as FaceParameters['analytic'], hu: 0, hv: 0, u0: 0, u1: 1, v0: 0, v1: 1, lu0: 0, lu1: 1, lv0: 0, lv1: 1, dropped: 0, sigma: 1, curved: [] as number[], vec: [0, 0, 0] as Point, area: 0, signed: 0,
+const sink = { at: null as unknown as (u: number, v: number) => Point, atInto: null as ((u: number, v: number, out: Float64Array | number[]) => void) | null, d1Into: null as ((u: number, v: number, out: Float64Array | number[]) => boolean) | null, analytic: undefined as FaceParameters['analytic'], us: [] as readonly number[], vs: [] as readonly number[], spanSpec: null as CellSpanSpec | null, hu: 0, hv: 0, u0: 0, u1: 1, v0: 0, v1: 1, lu0: 0, lu1: 1, lv0: 0, lv1: 1, dropped: 0, sigma: 1, curved: [] as number[], vec: [0, 0, 0] as Point, area: 0, signed: 0,
   ev: null as unknown as (t: number) => Point, d1: null as unknown as (t: number) => CurveD1Result };
 /**
  * Where a derivative's central difference about u is taken: u itself, else (u within a step of its domain's edge — a
@@ -640,21 +642,28 @@ function surfacePoint(s: typeof sink, u: number, v: number, k: number, I: number
     vec[0] += n0 * k; vec[1] += n1 * k; vec[2] += n2 * k; s.area += a * Math.abs(k); s.signed += a * k;
     return;
   }
-  // (The point itself between the two stencils: each of its parameters then repeats the call before, and the evaluator
-  // keeps that basis. K13, D244.)
-  const cu = stencilU(s, u), cv = stencilV(s, v), su = 2 * hu, sv = 2 * hv;
+  const d1Into = s.d1Into;
   let px: number, py: number, pz: number, ux: number, uy: number, uz: number, vx: number, vy: number, vz: number;
-  const atInto = s.atInto;
-  if (atInto) {
-    atInto(cu + hu, v, _spu); atInto(cu - hu, v, _smu); atInto(u, v, _sp0); atInto(u, cv + hv, _spv); atInto(u, cv - hv, _smv);
-    px = _sp0[0]; py = _sp0[1]; pz = _sp0[2];
-    ux = (_spu[0] - _smu[0]) / su; uy = (_spu[1] - _smu[1]) / su; uz = (_spu[2] - _smu[2]) / su;
-    vx = (_spv[0] - _smv[0]) / sv; vy = (_spv[1] - _smv[1]) / sv; vz = (_spv[2] - _smv[2]) / sv;
+  if (d1Into && u >= s.u0 && u <= s.u1 && v >= s.v0 && v <= s.v1 && d1Into(u, v, _spD1)) {
+    px = _spD1[0]; py = _spD1[1]; pz = _spD1[2];
+    ux = _spD1[3]; uy = _spD1[4]; uz = _spD1[5];
+    vx = _spD1[6]; vy = _spD1[7]; vz = _spD1[8];
   } else {
-    const at = s.at, pu = at(cu + hu, v), mu = at(cu - hu, v), p = at(u, v), pv = at(u, cv + hv), mv = at(u, cv - hv);
-    px = p[0]; py = p[1]; pz = p[2];
-    ux = (pu[0] - mu[0]) / su; uy = (pu[1] - mu[1]) / su; uz = (pu[2] - mu[2]) / su;
-    vx = (pv[0] - mv[0]) / sv; vy = (pv[1] - mv[1]) / sv; vz = (pv[2] - mv[2]) / sv;
+    // (The point itself between the two stencils: each of its parameters then repeats the call before, and the evaluator
+    // keeps that basis. K13, D244.)
+    const cu = stencilU(s, u), cv = stencilV(s, v), su = 2 * hu, sv = 2 * hv;
+    const atInto = s.atInto;
+    if (atInto) {
+      atInto(cu + hu, v, _spu); atInto(cu - hu, v, _smu); atInto(u, v, _sp0); atInto(u, cv + hv, _spv); atInto(u, cv - hv, _smv);
+      px = _sp0[0]; py = _sp0[1]; pz = _sp0[2];
+      ux = (_spu[0] - _smu[0]) / su; uy = (_spu[1] - _smu[1]) / su; uz = (_spu[2] - _smu[2]) / su;
+      vx = (_spv[0] - _smv[0]) / sv; vy = (_spv[1] - _smv[1]) / sv; vz = (_spv[2] - _smv[2]) / sv;
+    } else {
+      const at = s.at, pu = at(cu + hu, v), mu = at(cu - hu, v), p = at(u, v), pv = at(u, cv + hv), mv = at(u, cv - hv);
+      px = p[0]; py = p[1]; pz = p[2];
+      ux = (pu[0] - mu[0]) / su; uy = (pu[1] - mu[1]) / su; uz = (pu[2] - mu[2]) / su;
+      vx = (pv[0] - mv[0]) / sv; vy = (pv[1] - mv[1]) / sv; vz = (pv[2] - mv[2]) / sv;
+    }
   }
   // The mesh is wound outward throughout: sigma times the signed (u, v) area is outward.
   const n0 = uy * vz - uz * vy, n1 = uz * vx - ux * vz, n2 = ux * vy - uy * vx;
@@ -674,10 +683,41 @@ const stripE = new Float64Array(24), stripT = new Float64Array(24), ribbonN: Poi
  * put on the surface, or lands far off its chord (a seam), drops the strip, counted (`dropped`): the face's
  * vector-area check then holds it to 1e-9.
  */
-function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnDrop = false): boolean {
+function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnDrop = false, depth = 0): boolean {
   const fail = (): false => { if (!fallbackOnDrop) s.dropped++; return false; };
   const ex = q[0] - p[0], ey = q[1] - p[1], chord2 = ex * ex + ey * ey;
   if (!(chord2 > 0)) return true;
+  // Subdivide a strongly bowed boundary chord in (u, v) using the exact geometric identity:
+  // Strip(p->q, C[tp,tq]) = Tri(p, M, q) + Strip(p->M, C[tp,tm]) + Strip(M->q, C[tm,tq]).
+  const trySubdivide = (): boolean => {
+    // Never subdivide beside a surface pole (`fallbackOnDrop` routes cleanly to `ribbonOnly`, preserving Richardson error order),
+    // and guard against periodic seam jumps by requiring `midUV` to stay strictly within the chord neighborhood and shrink both halves.
+    if (depth >= 3 || (depth === 0 && fallbackOnDrop)) return false;
+    const tm = 0.5 * (tp + tq);
+    const mx = 0.5 * (p[0] + q[0]), my = 0.5 * (p[1] + q[1]);
+    let midUV: XY | null, eMid: Point;
+    try { eMid = s.ev(tm); midUV = nearUV(s, eMid, [mx, my]); } catch { return false; }
+    if (!midUV) return false;
+    if (midUV[0] < s.lu0 || midUV[0] > s.lu1 || midUV[1] < s.lv0 || midUV[1] > s.lv1) return false;
+    const dmx = midUV[0] - mx, dmy = midUV[1] - my;
+    if (dmx * dmx + dmy * dmy > chord2) return false;
+    const d1x = midUV[0] - p[0], d1y = midUV[1] - p[1];
+    const d2x = q[0] - midUV[0], d2y = q[1] - midUV[1];
+    if (d1x * d1x + d1y * d1y >= 0.85 * chord2 || d2x * d2x + d2y * d2y >= 0.85 * chord2) return false;
+    const surfMid = s.at(midUV[0], midUV[1]);
+    if (dist(surfMid, eMid) > 1e-6 * (1 + Math.abs(eMid[0]) + Math.abs(eMid[1]) + Math.abs(eMid[2]))) return false;
+    const savedI = s.curved.slice(), savedVec: Point = [s.vec[0], s.vec[1], s.vec[2]], savedArea = s.area, savedSigned = s.signed;
+    const ok1 = strip(s, p, midUV, tp, tm, true, depth + 1);
+    const ok2 = ok1 && strip(s, midUV, q, tm, tq, true, depth + 1);
+    if (!ok2) {
+      for (let k = 0; k < 10; k++) s.curved[k] = savedI[k];
+      s.vec[0] = savedVec[0]; s.vec[1] = savedVec[1]; s.vec[2] = savedVec[2];
+      s.area = savedArea; s.signed = savedSigned;
+      return false;
+    }
+    cellTriangles(s, p, midUV, q, s.us, s.vs, s.spanSpec);
+    return true;
+  };
   // An edge straight in (u, v) to rounding (a circle about a cylinder's axis, a ruling) leaves no strip. (Its
   // points only: the probes can fall on a circle's C0 knots, where it has no derivative.)
   // (Straight in (u, v) but off the surface — a facet mesh's chord against an exact wall — it still has its ribbon: the
@@ -699,7 +739,7 @@ function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnD
     try { ({ point: E, derivative: dE } = s.d1(tp + (tq - tp) * t)); c = nearUV(s, E, [l0, l1]); } catch { return fail(); }
     if (!c) return fail();
     const off = ex * (c[1] - l1) - ey * (c[0] - l0);
-    if (off * off > 0.25 * chord2 * chord2) return fail();
+    if (off * off > 0.25 * chord2 * chord2) return trySubdivide() ? true : fail();
     if (s.analytic) {
       try {
         const dc = s.analytic.projectDerivative(E, dE), [su, sv] = s.analytic.partials(c[0], c[1]), d0 = dc[0] * (tq - tp), d1 = dc[1] * (tq - tp);

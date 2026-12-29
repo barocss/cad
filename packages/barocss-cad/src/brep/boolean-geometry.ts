@@ -10,6 +10,7 @@ import { circleOf } from './brep-tessellate.js';
 import { type CurveSegment2, type XY, type CurveEval2, segAt as segAtAny, type CurveRegion2 } from './curved-arrangement.js';
 import { baseName } from './polyhedral-boolean.js';
 import { curveDomain, evaluateCurve, curveEvaluator } from '../core/math.js';
+import { curveD1Evaluator } from '../core/derivatives.js';
 import { booleanTolerancesFromBase, linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
 import { scale, cross, unit, sub, dot, len, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, midpoint3, lenSq, clone3, lineSeg2 } from '../core/vec3.js';
 import { Bvh3, hashCell3 } from '../core/bvh.js';
@@ -37,6 +38,139 @@ export const INNER_QUARTERS: readonly number[] = [0.25, 0.5, 0.75], INNER_3: rea
 export const ZERO3: P3 = [0, 0, 0];
 const _rateD1 = new Float64Array(9);
 export const _to2P3 = new Float64Array(3);
+/** Provenance for marched chainCurve B-splines so strict edgeFitTolerance can verify coalescing error. */
+export const marchedCurveMeta = new WeakMap<Curve, { readonly maxErr: number; readonly rawAt: (t: number) => P3; readonly rawT0: number; readonly rawT1: number }>();
+const _GL3_X = [0.11270166537925831, 0.5, 0.8872983346207417];
+const _GL3_W = [0.2777777777777778, 0.4444444444444444, 0.2777777777777778];
+const _GL8_X = [0.019855071751231884, 0.10166676129318664, 0.2372337950418355, 0.4082826787521751, 0.591717321247825, 0.7627662049581645, 0.8983332387068134, 0.9801449282487681];
+const _GL8_W = [0.05061426814518813, 0.11119051722668723, 0.15685332293894363, 0.18134189168918097, 0.18134189168918097, 0.15685332293894363, 0.11119051722668723, 0.05061426814518813];
+/** Exact adaptive knot-span Green's area ½∮(u v' − v u') dt for a 3D B-spline curve mapped onto a cylinder domain (away from ±π seam). */
+function makeCylinderCurveArea(cyl: Extract<Surf, { kind: 'cylinder' }>, src: Curve): ((tA: number, tB: number) => number | undefined) {
+  const [dom0, dom1] = curveDomain(src);
+  const K = src.knots;
+  const cx = cyl.c[0], cy = cyl.c[1], cz = cyl.c[2];
+  const ax = cyl.a[0], ay = cyl.a[1], az = cyl.a[2];
+  const e1x = cyl.e1[0], e1y = cyl.e1[1], e1z = cyl.e1[2];
+  const e2x = cyl.e2[0], e2y = cyl.e2[1], e2z = cyl.e2[2];
+  const sr = cyl.s * cyl.r, r = cyl.r, ref = cyl.ref;
+  const maxStepU = Math.PI * r * 0.5;
+  let d1: ReturnType<typeof curveD1Evaluator> | null = null;
+  let evPos: ((t: number) => P3) | null = null;
+  const uAt = (t: number): number => {
+    const point = evPos!(t);
+    const rx = point[0] - cx, ry = point[1] - cy, rz = point[2] - cz;
+    const px = rx * e1x + ry * e1y + rz * e1z;
+    const py = rx * e2x + ry * e2y + rz * e2z;
+    if (!(px * px + py * py > 1e-24)) return NaN;
+    let th = Math.atan2(py, px) - ref;
+    th -= Math.round(th / TWO_PI) * TWO_PI;
+    return sr * (ref + th);
+  };
+  const panelGL8 = (a: number, b: number): number => {
+    const dt = b - a;
+    if (!(dt > 0)) return 0;
+    let acc = 0, prevU = uAt(a);
+    if (!Number.isFinite(prevU)) return NaN;
+    for (let gi = 0; gi < 8; gi++) {
+      const { point, derivative } = d1!(a + dt * _GL8_X[gi]);
+      const rx = point[0] - cx, ry = point[1] - cy, rz = point[2] - cz;
+      const px = rx * e1x + ry * e1y + rz * e1z;
+      const py = rx * e2x + ry * e2y + rz * e2z;
+      const rho2 = px * px + py * py;
+      if (!(rho2 > 1e-24)) return NaN;
+      let th = Math.atan2(py, px) - ref;
+      th -= Math.round(th / TWO_PI) * TWO_PI;
+      const u = sr * (ref + th);
+      if (Math.abs(u - prevU) > maxStepU) return NaN;
+      prevU = u;
+      const v = rx * ax + ry * ay + rz * az;
+      const dpx = derivative[0] * e1x + derivative[1] * e1y + derivative[2] * e1z;
+      const dpy = derivative[0] * e2x + derivative[1] * e2y + derivative[2] * e2z;
+      const du = sr * (px * dpy - py * dpx) / rho2;
+      const dv = derivative[0] * ax + derivative[1] * ay + derivative[2] * az;
+      acc += 0.5 * (u * dv - v * du) * dt * _GL8_W[gi];
+    }
+    const endU = uAt(b);
+    if (!Number.isFinite(endU) || Math.abs(endU - prevU) > maxStepU) return NaN;
+    return acc;
+  };
+  const adaptPanel = (a: number, b: number, whole: number, depth: number): number => {
+    if (!Number.isFinite(whole)) return NaN;
+    const mid = 0.5 * (a + b);
+    const left = panelGL8(a, mid);
+    if (!Number.isFinite(left)) return NaN;
+    const right = panelGL8(mid, b);
+    if (!Number.isFinite(right)) return NaN;
+    const combined = left + right;
+    if (Math.abs(combined - whole) <= 1e-11 * (1 + Math.abs(combined))) return combined;
+    if (depth >= 8) return NaN;
+    const lRes = adaptPanel(a, mid, left, depth + 1);
+    if (!Number.isFinite(lRes)) return NaN;
+    const rRes = adaptPanel(mid, b, right, depth + 1);
+    return Number.isFinite(rRes) ? lRes + rRes : NaN;
+  };
+  return (tA: number, tB: number): number | undefined => {
+    if (tA === tB) return 0;
+    const sign = tB > tA ? 1 : -1;
+    const lo = Math.min(tA, tB), hi = Math.max(tA, tB);
+    if (lo < dom0 - 1e-12 || hi > dom1 + 1e-12) return undefined;
+    if (!d1) { d1 = curveD1Evaluator(src); evPos = curveEvaluator(src); }
+    let sum = 0;
+    let prev = lo;
+    for (let i = 0; i <= K.length; i++) {
+      const next = i < K.length ? K[i] : hi;
+      if (next <= prev + 1e-14) continue;
+      const b = next < hi ? next : hi;
+      if (b > prev) {
+        const spanVal = adaptPanel(prev, b, panelGL8(prev, b), 0);
+        if (!Number.isFinite(spanVal)) return undefined;
+        sum += spanVal;
+      }
+      prev = b;
+      if (prev >= hi - 1e-14) break;
+    }
+    return sign * sum;
+  };
+}
+/** Exact knot-span Green's area ½∮(x y' − y x') dt for a polynomial degree-<=3 3D curve projected onto a plane. */
+function makePlanarCurveArea(pl: Plane, src: Curve): ((tA: number, tB: number) => number | undefined) | undefined {
+  if (src.degree > 3 || !src.weights.every(w => w === 1)) return undefined;
+  const [dom0, dom1] = curveDomain(src);
+  const K = src.knots;
+  const ox = pl.o[0], oy = pl.o[1], oz = pl.o[2];
+  const e1x = pl.e1[0], e1y = pl.e1[1], e1z = pl.e1[2];
+  const e2x = pl.e2[0], e2y = pl.e2[1], e2z = pl.e2[2];
+  let d1: ReturnType<typeof curveD1Evaluator> | null = null;
+  return (tA: number, tB: number): number | undefined => {
+    if (tA === tB) return 0;
+    const sign = tB > tA ? 1 : -1;
+    const lo = Math.min(tA, tB), hi = Math.max(tA, tB);
+    if (lo < dom0 - 1e-12 || hi > dom1 + 1e-12) return undefined;
+    if (!d1) d1 = curveD1Evaluator(src);
+    let sum = 0;
+    let prev = lo;
+    for (let i = 0; i <= K.length; i++) {
+      const next = i < K.length ? K[i] : hi;
+      if (next <= prev + 1e-14) continue;
+      const b = next < hi ? next : hi;
+      const dt = b - prev;
+      if (dt > 0) {
+        for (let gi = 0; gi < 3; gi++) {
+          const { point, derivative } = d1(prev + dt * _GL3_X[gi]);
+          const rx = point[0] - ox, ry = point[1] - oy, rz = point[2] - oz;
+          const x = rx * e1x + ry * e1y + rz * e1z;
+          const y = rx * e2x + ry * e2y + rz * e2z;
+          const dx = derivative[0] * e1x + derivative[1] * e1y + derivative[2] * e1z;
+          const dy = derivative[0] * e2x + derivative[1] * e2y + derivative[2] * e2z;
+          sum += 0.5 * (x * dy - y * dx) * dt * _GL3_W[gi];
+        }
+      }
+      prev = b;
+      if (prev >= hi - 1e-14) break;
+    }
+    return sign * sum;
+  };
+}
 
 export function appendAll<T>(dst: T[], src: readonly T[]): void {
   for (let i = 0; i < src.length; i++) dst.push(src[i]);
@@ -198,6 +332,9 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
   }
   if (k.kind === 'param') {
     const at = k.at as ((t: number) => P3) & { readonly into?: (t: number, out: Float64Array) => void };
+    const fastArea = k.src
+      ? (s.kind === 'plane' ? makePlanarCurveArea(s, k.src) : s.kind === 'cylinder' ? makeCylinderCurveArea(s, k.src) : undefined)
+      : undefined;
     if (at.into) {
       const atInto = at.into;
       const fn = ((x: number): XY => {
@@ -205,11 +342,14 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
         const out: [number, number] = [0, 0];
         to2XYZInto(f, _to2P3[0], _to2P3[1], _to2P3[2], out);
         return out;
-      }) as CurveEval2 & { into?: (t: number, out: [number, number]) => void };
+      }) as CurveEval2 & { into?: (t: number, out: [number, number]) => void; area?: (t0: number, t1: number) => number | undefined };
       fn.into = (x, out) => { atInto(x, _to2P3); to2XYZInto(f, _to2P3[0], _to2P3[1], _to2P3[2], out); };
+      if (fastArea) fn.area = fastArea;
       return { kind: 'curve', f: fn, t0: k.t0, t1: k.t1, src: k.at, ...t, ...(k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
     }
-    return { kind: 'curve', f: cached(x => to2(f, k.at(x))), t0: k.t0, t1: k.t1, src: k.at, ...t, ...(k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
+    const cf = cached(x => to2(f, k.at(x))) as CurveEval2 & { area?: (t0: number, t1: number) => number | undefined };
+    if (fastArea) cf.area = fastArea;
+    return { kind: 'curve', f: cf, t0: k.t0, t1: k.t1, src: k.at, ...t, ...(k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
   }
   if (k.kind === 'line') {
     const a = to2(f, k.p), b = to2(f, k.q);
@@ -696,8 +836,49 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
     const out: [number, number] = [0, 0];
     evalInto(x, out);
     return out;
-  }) as ((x: number) => XY) & { into?: (t: number, out: [number, number]) => void };
+  }) as ((x: number) => XY) & { into?: (t: number, out: [number, number]) => void; area?: (tA: number, tB: number) => number | undefined };
   fn.into = evalInto;
+  // Exact 3-point Gauss–Legendre Green's area over active cubic Hermite spans (degree-5 integrand -> machine precision).
+  fn.area = (tA: number, tB: number): number | undefined => {
+    if (table === null) table = build();
+    if (table === false || !(span !== 0)) return undefined;
+    if (tA === tB) return 0;
+    const fA = (tA - t0) / span, fB = (tB - t0) / span;
+    if (fA === fB) return 0;
+    const sign = fB > fA ? 1 : -1;
+    const lo = Math.min(fA, fB), hi = Math.max(fA, fB);
+    if (lo < -1e-12 || hi > 1 + 1e-12) return undefined;
+    const fLo = lo < 0 ? 0 : lo, fHi = hi > 1 ? 1 : hi;
+    const Farr = table.Farr, d = table.data, mask = table.exactMask;
+    let a = 0, b = n;
+    while (b - a > 1) { const m = (a + b) >> 1; if (Farr[m] <= fLo) a = m; else b = m; }
+    let sum = 0;
+    for (; a < n; a++) {
+      const fa = Farr[a];
+      if (fa >= fHi) break;
+      if (mask && mask[a]) return undefined;
+      const fb = Farr[a + 1], h = fb - fa;
+      if (!(h > 0)) continue;
+      const u0 = fLo > fa ? (fLo - fa) / h : 0;
+      const u1 = fHi < fb ? (fHi - fa) / h : 1;
+      const du = u1 - u0;
+      if (!(du > 0)) continue;
+      const H = h * span, oa = a * 6, ob = oa + 6;
+      const x0 = d[oa], y0 = d[oa + 1], rx0 = d[oa + 4] * H, ry0 = d[oa + 5] * H;
+      const x1 = d[ob], y1 = d[ob + 1], lx1 = d[ob + 2] * H, ly1 = d[ob + 3] * H;
+      for (let gi = 0; gi < 3; gi++) {
+        const u = u0 + du * _GL3_X[gi], u2 = u * u, u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+        const g00 = 6 * u2 - 6 * u, g10 = 3 * u2 - 4 * u + 1, g01 = -6 * u2 + 6 * u, g11 = 3 * u2 - 2 * u;
+        const px = x0 * h00 + rx0 * h10 + x1 * h01 + lx1 * h11;
+        const py = y0 * h00 + ry0 * h10 + y1 * h01 + ly1 * h11;
+        const dx = x0 * g00 + rx0 * g10 + x1 * g01 + lx1 * g11;
+        const dy = y0 * g00 + ry0 * g10 + y1 * g01 + ly1 * g11;
+        sum += 0.5 * (px * dy - py * dx) * du * _GL3_W[gi];
+      }
+    }
+    return sign * sum;
+  };
   return fn;
 }
 /** Whether F[i - 2] < F[i - 1] < F[i] with a bounded step ratio safe for linear Newton warm-start. */

@@ -5,6 +5,7 @@ import {
   BrepError,
   brepEnclosingBounds,
   brepFromPrismatic,
+  brepMassProperties,
   CadAssemblyError,
   checkAssemblyInterference,
   checkBrep,
@@ -13,6 +14,7 @@ import {
   deriveBboxAnchor,
   deriveFaceAnchor,
   evaluateCadPart,
+  faceGeometry,
   isAbortError,
   kernelDiagnosticOf,
   mat3ToQuat,
@@ -23,6 +25,7 @@ import {
   prismaticFromProfile,
   quatToMat3,
   solveAnchoredAssembly,
+  transformBrep,
 } from '../dist/index.js';
 import { withOperationCancel } from '../dist/core/cancel.js';
 
@@ -417,4 +420,134 @@ test('#5877: booleanAnalytic enforces budgetMs with typed BOOLEAN_BUDGET_EXCEEDE
   assert.equal(c1.interfering, true);
   assert.equal(c2.interfering, true);
   assert.equal(c1.minClearanceMm, c2.minClearanceMm);
+});
+
+test('#6004: 3D non-parallel smooth loft clearance & exact Boolean intersection stay fast, compact, and quantitatively exact across regimes', async () => {
+  const circleLoop = (r) => [
+    { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+    { kind: 'arc', start: [-r, 0], center: [0, 0], direction: 'ccw' },
+  ];
+  const planeAtAngleY = (origin, angleDeg) => {
+    const rad = (angleDeg * Math.PI) / 180;
+    return { origin, normal: [Math.sin(rad), 0, Math.cos(rad)], xAxis: [0, 1, 0] };
+  };
+  const yzPlane = (origin) => ({ origin, normal: [1, 0, 0], xAxis: [0, 1, 0] });
+  const loftDoc = evaluateCadPart(doc([
+    { id: 's0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 29, plane: yzPlane([-34, 0, 62]) },
+    { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 29, plane: yzPlane([2, 0, 62]) },
+    { id: 's2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 28, plane: planeAtAngleY([28, 0, 56], 107.5) },
+    { id: 's3', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 26, plane: planeAtAngleY([56, 0, 40], 125) },
+    { id: 'bent_barrel', kind: 'loft', smooth: true, sections: [{ sketch: 's0' }, { sketch: 's1' }, { sketch: 's2' }, { sketch: 's3' }] },
+  ]));
+  const bentBarrel = outputOf(loftDoc, 'bent_barrel').brep;
+  assert.equal(checkBrep(bentBarrel, { strict: true }).valid, true);
+
+  // Cylinder along +X centered at [cx, cy, cz] with radius r and length h.
+  const makeCylX = (r, h, cx, cy, cz, id) => {
+    const raw = brepFromPrismatic(prismaticFromProfile({ outer: circleLoop(r), height: h, tag: id }), { id });
+    // Rotate Z -> X: [0,0,1; 0,1,0; -1,0,0]
+    return transformBrep(raw, { matrix: [0, 0, 1, 0, 1, 0, -1, 0, 0], offset: [cx - h / 2, cy, cz] }, `${id}_x`);
+  };
+  const flange = makeCylX(46, 10, -38, 0, 62, 'flange');
+
+  // 1. Exact Boolean intersection: compact edge count (no 16x fitPieces explosion), strict validity, signed normals, exact volume.
+  const tBool0 = performance.now();
+  const inter = booleanAnalytic(bentBarrel, flange, 'intersection', { id: 'loft_flange_inter' });
+  const boolMs = performance.now() - tBool0;
+  assert.equal(checkBrep(inter, { strict: true }).valid, true);
+  assert.equal(inter.faces.length, 6);
+  assert.ok(inter.edges.length <= 16, `expected compact marched edges (<= 16, down from 72), got ${inter.edges.length}`);
+  assert.ok(inter.vertices.length <= 12, `expected compact vertices (<= 12, down from 68), got ${inter.vertices.length}`);
+  assert.ok(boolMs < 1000, `expected smooth loft x flange booleanAnalytic < 1000 ms, took ${boolMs.toFixed(1)} ms`);
+
+  const mp = brepMassProperties(inter, 1);
+  assert.equal(mp.method, 'quadrature');
+  // Analytical cross-check: barrel slices x in [-34, -33] (~1 mm thick slice of r≈29 mm -> ~pi*29^2*1 = 2642.08 mm^3).
+  assert.ok(mp.volume > 2640 && mp.volume < 2655, `bent_barrel ∩ flange volume=${mp.volume}`);
+  near(mp.volume, 2647.497888, 5e-3, 'bent_barrel ∩ flange exact quadrature volume');
+
+  // Verify signed outward normals on both planar caps (-X at x=-34 and +X at x=-33).
+  const capNormals = inter.faces
+    .map(f => faceGeometry(f))
+    .filter(g => g.kind === 'plane')
+    .map(g => ({ x: g.o[0], nx: g.n[0] }))
+    .sort((a, b) => a.x - b.x);
+  assert.equal(capNormals.length, 2);
+  near(capNormals[0].nx, -1, 1e-6, 'left cap outward normal (-X)');
+  near(capNormals[1].nx, 1, 1e-6, 'right cap outward normal (+X)');
+
+  // 2. measureMinClearance with computeExactVolume=true: fast (< 500 ms warm) and exact volume.
+  measureMinClearance(bentBarrel, flange, { computeExactVolume: true }); // warm JIT
+  const tClr0 = performance.now();
+  const clrInter = measureMinClearance(bentBarrel, flange, { computeExactVolume: true });
+  const clrMs = performance.now() - tClr0;
+  assert.equal(clrInter.interfering, true);
+  assert.equal(clrInter.minClearanceMm, 0);
+  assert.equal(clrInter.exactBooleanChecked, true);
+  near(clrInter.exactIntersectionVolumeMm3, mp.volume, 1e-3, 'clearance exact volume');
+  assert.ok(clrMs < 500, `expected warm 2-body smooth loft clearance < 500 ms, took ${clrMs.toFixed(1)} ms`);
+
+  // 3. Adversarial regimes: disjoint (exact gap), flush touching (0 clearance, non-interfering), and SE(3) tilted off-origin.
+  const flangeDisjoint = makeCylX(46, 10, -58, 0, 62, 'flange_disj'); // x in [-63, -53], gap to x=-34 is 19.0 mm
+  const clrDisj = measureMinClearance(bentBarrel, flangeDisjoint, { computeExactVolume: true });
+  assert.equal(clrDisj.interfering, false);
+  near(clrDisj.minClearanceMm, 19.0, 0.05, 'disjoint flange clearance');
+
+  const flangeTouch = makeCylX(46, 10, -39, 0, 62, 'flange_touch'); // x in [-44, -34], flush with s0 at x=-34
+  const clrTouch = measureMinClearance(bentBarrel, flangeTouch, { computeExactVolume: true });
+  assert.equal(clrTouch.interfering, false);
+  assert.ok(clrTouch.minClearanceMm <= 1e-3, `flush touching clearance=${clrTouch.minClearanceMm}`);
+
+  // Rigid SE(3) rotation + off-origin translation: volume must be invariant.
+  const ax = [0.3, -0.7, 0.5];
+  const al = Math.hypot(...ax);
+  const [ux, uy, uz] = ax.map(v => v / al);
+  const ang = (37 * Math.PI) / 180, ca = Math.cos(ang), sa = Math.sin(ang), oc = 1 - ca;
+  const R = [
+    ca + ux * ux * oc, ux * uy * oc - uz * sa, ux * uz * oc + uy * sa,
+    uy * ux * oc + uz * sa, ca + uy * uy * oc, uy * uz * oc - ux * sa,
+    uz * ux * oc - uy * sa, uz * uy * oc + ux * sa, ca + uz * uz * oc,
+  ];
+  const xform = { matrix: R, offset: [120, -85, 40] };
+  const clrRot = measureMinClearance(
+    transformBrep(bentBarrel, xform, 'bb_rot'),
+    transformBrep(flange, xform, 'fl_rot'),
+    { computeExactVolume: true },
+  );
+  assert.equal(clrRot.interfering, true);
+  near(clrRot.exactIntersectionVolumeMm3, mp.volume, 5e-3, 'SE(3) tilted off-origin clearance volume');
+
+  // 4. Tight strict edgeFitTolerance (< coalesceTol) exercises marchedCurveMeta re-fit fallback cleanly.
+  const interTight = booleanAnalytic(bentBarrel, flange, 'intersection', { id: 'loft_flange_tight', edgeFitTolerance: 1e-8 });
+  assert.equal(checkBrep(interTight, { strict: true }).valid, true);
+  near(brepMassProperties(interTight, 1).volume, mp.volume, 5e-3, 'strict 1e-8 edgeFitTolerance volume');
+
+  // 5. Multi-body assembly clearance (exercises planar + cylindrical Green's area fast paths and Boehm cylinder culling).
+  const { checkAssemblyInterference: checkFullAssemblyInterference } = await import('../dist/assembly/analysis.js');
+  const shaft = makeCylX(12, 35, -55, 0, 62, 'shaft');
+  const capRear = makeCylX(28, 12, 52, 0, 38, 'cap_rear');
+  const portA = brepFromPrismatic(prismaticFromProfile({ outer: circleLoop(10), height: 20, tag: 'port_a' }), { id: 'port_a' });
+  const portAPlaced = transformBrep(portA, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 75] }, 'port_a_p');
+  const portBPlaced = transformBrep(portA, { matrix: [1, 0, 0, 0, 0, -1, 0, 1, 0], offset: [10, 22, 60] }, 'port_b_p');
+  const asmBodies = [
+    { id: 'bent_barrel', brep: bentBarrel },
+    { id: 'flange', brep: flange },
+    { id: 'shaft', brep: shaft },
+    { id: 'cap_rear', brep: capRear },
+    { id: 'port_a', brep: portAPlaced },
+    { id: 'port_b', brep: portBPlaced },
+  ];
+  const tAsm0 = performance.now();
+  const asmReport = checkFullAssemblyInterference({
+    assembly: { parts: [], instances: [], mates: [] },
+    resolvedBodies: asmBodies.map(b => ({ id: b.id, brep: b.brep, bounds: brepEnclosingBounds(b.brep) })),
+  }, { computeExactVolume: true });
+  const asmMs = performance.now() - tAsm0;
+  assert.equal(asmReport.hasInterference, true);
+  const bfPair = asmReport.pairs.find(p => p.idA === 'bent_barrel' && p.idB === 'flange');
+  assert.ok(bfPair?.interfering);
+  near(bfPair.interferenceVolumeMm3, mp.volume, 5e-3, 'assembly bent_barrel x flange volume');
+  const paPair = asmReport.pairs.find(p => p.idA === 'bent_barrel' && p.idB === 'port_a');
+  assert.ok(paPair?.interfering && paPair.interferenceVolumeMm3 > 1000);
+  assert.ok(asmMs < 3000, `expected 6-body smooth loft assembly clearance < 3000 ms, took ${asmMs.toFixed(1)} ms`);
 });
