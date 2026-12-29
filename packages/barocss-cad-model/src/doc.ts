@@ -28,6 +28,7 @@ export * from './io/designContainer';
 export type * from './doc/kicadPcbTypes';
 export type * from './doc/designFormTypes';
 export { dimNumber, isReservedParameterIdentifier, splitInlineParamAssignment, type Dim } from './doc/dim';
+export { renumber } from './doc/renumber';
 export { featureLabel } from './doc/labels';
 export { MM_PER_INCH } from './util/units';
 export * from './doc/featureNodeRegistry';

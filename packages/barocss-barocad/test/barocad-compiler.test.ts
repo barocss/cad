@@ -2617,3 +2617,191 @@ test('#5841 shelled thin-wall oversized fillet reports structured skippedBlends 
     assert.ok(!compZero.warnings.some((w) => /shell wall thickness/i.test(w)));
   }
 });
+
+test('#6079: fill_feature_pattern stagger/shape regions, repeat 3D coordinate list, and sub-part import / cut import with caching & regularized booleans', () => {
+  // 1. fill_feature_pattern stagger=0.5 + margin + polygon/rect/circle/slot shortcuts + boss union & hole
+  const holeVol = Math.PI * 3 * 3 * 6;
+  const polyStagger = [
+    'box plate size=[120, 60, 6] at=[60, 30, 3]',
+    'cylinder h0 r=3 h=10 at=[10, 10, 3]',
+    'subtract plate h0',
+    'fill_feature_pattern plate region=[[0,0],[120,0],[120,60],[0,60]] anchor=[10,10] spacing=16 spacing2=14 stagger=0.5 margin=8',
+  ].join('\n');
+  const vPoly = verifyBarocadScript(polyStagger, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vPoly.ok, true, `#6079 poly stagger failed: ${vPoly.errors.join('; ')}`);
+  assert.ok((vPoly.roundTripVolRelErr ?? Infinity) <= 1e-6, `poly stagger rtErr=${vPoly.roundTripVolRelErr}`);
+  const holesCarved = (120 * 60 * 6 - (vPoly.totalVolumeMm3 ?? 0)) / holeVol;
+  assert.ok(Math.abs(holesCarved - Math.round(holesCarved)) < 1e-3 && holesCarved >= 20, `expected >= 20 exact staggered holes, got ${holesCarved}`);
+
+  for (const [label, reg] of [
+    ['rect', 'rect(80, 40)'],
+    ['circle', 'circle(32)'],
+    ['slot', 'slot(80, 32)'],
+  ] as const) {
+    const src = [
+      'box plate size=[100, 80, 6] at=[0, 0, 3]',
+      'cylinder h0 r=2.5 h=10 at=[0, 0, 3]',
+      'subtract plate h0',
+      `fill_feature_pattern plate region=${reg} anchor=[0, 0] spacing=16 spacing2=14 stagger=0.5 margin=6`,
+    ].join('\n');
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6079 ${label} stagger failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6079 ${label} rtErr=${v.roundTripVolRelErr}`);
+    assert.ok((v.totalVolumeMm3 ?? Infinity) < 100 * 80 * 6 - Math.PI * 2.5 * 2.5 * 6 * 3, `${label} stagger must carve multiple holes`);
+  }
+
+  // Also verify stagger on union bosses and hole features
+  const bossStagger = [
+    'box plate size=[80, 60, 4] at=[0, 0, 2]',
+    'cylinder b0 r=3 h=6 at=[0, 0, 7]',
+    'union plate b0',
+    'fill_feature_pattern plate region=rect(60, 40) anchor=[0, 0] spacing=20 spacing2=16 stagger=0.5 margin=4',
+  ].join('\n');
+  const vBoss = verifyBarocadScript(bossStagger, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vBoss.ok, true, vBoss.errors.join('; '));
+  assert.ok((vBoss.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  assert.ok((vBoss.totalVolumeMm3 ?? 0) > 80 * 60 * 4 + Math.PI * 9 * 6 * 4);
+
+  const holeStagger = [
+    'box plate size=[80, 60, 6] at=[0, 0, 3]',
+    'hole plate d=5 through=true at=[0, 0, 3]',
+    'fill_feature_pattern plate region=circle(26) anchor=[0, 0] spacing=16 spacing2=14 stagger=0.5 margin=4',
+  ].join('\n');
+  const vHole = verifyBarocadScript(holeStagger, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vHole.ok, true, vHole.errors.join('; '));
+  assert.ok((vHole.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 2. repeat 3D coordinate list (let variable + inline + inside subassembly)
+  const repeatVarSrc = [
+    'let mount_pts = [[10, 10, 0], [50, 12, 0], [90, 10, 5]]',
+    'part standoff:',
+    '  cylinder post r=4 h=12 at=[0, 0, 6]',
+    'repeat at=mount_pts:',
+    '  place standoff as post',
+  ].join('\n');
+  const cRep = compileBarocad(repeatVarSrc);
+  assert.equal(cRep.ok, true, cRep.ok ? '' : cRep.errors.join('; '));
+  if (cRep.ok && cRep.evalResult?.ok) {
+    assert.equal(cRep.evalResult.bodies.length, 3);
+    const expected = [[10, 10, 6], [50, 12, 6], [90, 10, 11]];
+    for (let k = 0; k < 3; k++) {
+      const c = cRep.evalResult.bodies[k].centroid!;
+      assert.ok(Math.hypot(c[0] - expected[k][0], c[1] - expected[k][1], c[2] - expected[k][2]) < 1e-4);
+    }
+  }
+  const vRep = verifyBarocadScript(repeatVarSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRep.ok, true, vRep.errors.join('; '));
+  assert.equal(vRep.roundTripVolRelErr, 0);
+
+  const repeatInlineSub = [
+    'part pin:',
+    '  cylinder p r=2 h=8 at=[0, 0, 4]',
+    'subassembly rack:',
+    '  repeat at=[[0, 0, 0], [20, 0, 0], [10, 15, 3]]:',
+    '    place pin as p',
+    'place rack as r1 at=[5, 0, 0]',
+  ].join('\n');
+  const vRepSub = verifyBarocadScript(repeatInlineSub, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRepSub.ok, true, vRepSub.errors.join('; '));
+  assert.equal(vRepSub.bodyCount, 3);
+  assert.equal(vRepSub.roundTripVolRelErr, 0);
+
+  // 3. .barocad sub-part import & cut import (params override, SiblingSolids cache, empty & disjoint stock preservation, self-contained RT)
+  const files: Record<string, string> = {
+    'core.barocad': 'param wall = 1.5 [0.5..10]\nbox body size=[40, 30, wall] at=[0, 0, wall/2]',
+    'numerals.barocad': 'param text = "00"\nbox stamp size=[14, 8, 6]\nemboss stamp text=text face=top size=3 depth=0.5',
+    'empty.barocad': '# intentionally empty sibling file',
+  };
+  let resolveCalls = 0;
+  const importSrc = [
+    'import "core.barocad" as core1 params={wall: 2.5} at=[0, 0, 0]',
+    'import "core.barocad" as core2 params={wall: 2.5} at=[60, 0, 0]',
+    'box housing size=[40, 30, 10] at=[0, 50, 5]',
+    'cut target=housing import="numerals.barocad" at=[0, 50, 8] params={text: "A1"}',
+    'cut target=housing import="numerals.barocad" at=[200, 200, 200] params={text: "A1"}',
+    'cut housing import="empty.barocad" at=[0, 50, 5]',
+  ].join('\n');
+  const cImp = compileBarocad(importSrc, undefined, {
+    sourcePath: 'main.barocad',
+    resolveImport: (spec) => {
+      resolveCalls++;
+      return files[spec] ?? null;
+    },
+  });
+  assert.equal(cImp.ok, true, cImp.ok ? '' : cImp.errors.join('; '));
+  if (cImp.ok && cImp.evalResult?.ok) {
+    // core.barocad (x2) -> 1 resolve, numerals.barocad (x2) -> 1 resolve, empty.barocad (x1) -> 1 resolve = 3 total!
+    assert.equal(resolveCalls, 3, `expected SiblingSolids cache to limit resolves to 3, got ${resolveCalls}`);
+    // Disjoint/empty cut imports must NOT leak orphaned tool bodies (exact 3 bodies: core1, core2, housing)
+    assert.equal(cImp.evalResult.bodies.length, 3);
+    assert.ok(Math.abs((cImp.evalResult.bodies[0].volume ?? 0) - 40 * 30 * 2.5) < 1e-3);
+    assert.ok(Math.abs((cImp.evalResult.bodies[1].volume ?? 0) - 40 * 30 * 2.5) < 1e-3);
+    assert.ok((cImp.evalResult.bodies[2].volume ?? Infinity) < 40 * 30 * 10 - 100, 'active cut import must carve real volume');
+    assert.equal(cImp.warnings.length, 2);
+    assert.deepEqual(cImp.warningDiagnostics?.map((d) => d.kind), ['info', 'info']);
+    // Self-contained decompile round-trip parity
+    const dsl = decompileStudioDocToBarocad(cImp.doc);
+    const reComp = compileBarocad(dsl);
+    assert.equal(reComp.ok, true, reComp.ok ? '' : reComp.errors.join('; '));
+    if (reComp.ok && reComp.evalResult?.ok) {
+      const vol1 = cImp.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      const vol2 = reComp.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(vol1 - vol2) / vol1 <= 1e-6, `import RT relErr=${Math.abs(vol1 - vol2) / vol1}`);
+    }
+    // R2 Blocker #1: Zero duplicate node.id entries when importing the same sub-part twice
+    const nodeIds = cImp.doc.nodes.map((n) => (n as { id?: string }).id).filter(Boolean);
+    assert.equal(new Set(nodeIds).size, nodeIds.length, 'cloned sub-part nodes must not have duplicate node.id');
+  }
+
+  // R2 Blocker #1: Canonical renumber() rebases mechanical node refs (shaft + pin) cleanly at baseOffset > 0
+  const shaftPinFiles: Record<string, string> = {
+    'shaft_pin.barocad': [
+      'shaft sh steps=[[16, 20], [20, 40]] holes=[[4, 10, 45]]',
+      'pin p shaft=sh hole=1 d=3.8 len=16',
+    ].join('\n'),
+  };
+  const cShaftImp = compileBarocad(
+    'box base_blk size=[30, 30, 10] at=[0, -40, 5]\nimport "shaft_pin.barocad" as sp at=[0, 0, 15]',
+    undefined,
+    { files: shaftPinFiles },
+  );
+  assert.equal(cShaftImp.ok, true, cShaftImp.ok ? '' : cShaftImp.errors.join('; '));
+  if (cShaftImp.ok && cShaftImp.evalResult?.ok) {
+    assert.equal(cShaftImp.evalResult.bodies.length, 3);
+    const ids = cShaftImp.doc.nodes.map((n) => (n as { id?: string }).id).filter(Boolean);
+    assert.equal(new Set(ids).size, ids.length);
+  }
+
+  // R2 Blocker #3: region=rect(80, 40) fills all 4 quadrants symmetrically (15 holes at stagger=0 vs 13 at stagger=0.5)
+  const rectHoleVol = Math.PI * 2.5 * 2.5 * 6;
+  const rectBase = 'box plate size=[100, 80, 6] at=[0, 0, 3]\ncylinder h0 r=2.5 h=10 at=[0, 0, 3]\nsubtract plate h0\n';
+  const vRect0 = verifyBarocadScript(
+    `${rectBase}fill_feature_pattern plate region=rect(80, 40) anchor=[0, 0] spacing=16 spacing2=14 stagger=0 margin=6`,
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  const vRectHalf = verifyBarocadScript(
+    `${rectBase}fill_feature_pattern plate region=rect(80, 40) anchor=[0, 0] spacing=16 spacing2=14 stagger=0.5 margin=6`,
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  assert.equal(vRect0.ok && vRectHalf.ok, true, [...vRect0.errors, ...vRectHalf.errors].join('; '));
+  const count0 = Math.round((100 * 80 * 6 - (vRect0.totalVolumeMm3 ?? 0)) / rectHoleVol);
+  const countHalf = Math.round((100 * 80 * 6 - (vRectHalf.totalVolumeMm3 ?? 0)) / rectHoleVol);
+  assert.equal(count0, 15, `expected 15 symmetric 4-quadrant holes at stagger=0, got ${count0}`);
+  assert.equal(countHalf, 13, `expected 13 staggered holes at stagger=0.5, got ${countHalf}`);
+
+  // R2 Polish #5: overlapping-AABB disjoint cut import (small peg inside a hollow ring bore) keeps stock intact with warning
+  const hollowFiles = { 'peg.barocad': 'cylinder peg r=4 h=20 at=[0, 0, 10]' };
+  const cHollowCut = compileBarocad(
+    'cylinder ring r=20 h=10 at=[0, 0, 5]\ncylinder bore r=12 h=14 at=[0, 0, 5]\nsubtract ring bore\ncut target=ring import="peg.barocad"',
+    undefined,
+    { files: hollowFiles },
+  );
+  assert.equal(cHollowCut.ok, true, cHollowCut.ok ? '' : cHollowCut.errors.join('; '));
+  if (cHollowCut.ok && cHollowCut.evalResult?.ok) {
+    assert.equal(cHollowCut.evalResult.bodies.length, 1);
+    const expectedRingVol = Math.PI * (20 * 20 - 12 * 12) * 10;
+    assert.ok(Math.abs((cHollowCut.evalResult.bodies[0].volume ?? 0) - expectedRingVol) < 1e-2);
+    assert.equal(cHollowCut.warnings.length, 1);
+    assert.equal(cHollowCut.warningDiagnostics?.[0]?.kind, 'info');
+  }
+});

@@ -5096,6 +5096,66 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
       assert.equal(res.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(res.diagnostic)} for: ${badSrc}`);
     }
   }
+
+  // 22. #6079: fill_feature_pattern stagger/shape, repeat 3D points, and sub-part import guards (cycle / depth / reads / unknown)
+  for (const badSrc of [
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=rect(50, 30) anchor=[0, 0] spacing=10 stagger=-0.1',
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=rect(50, 30) anchor=[0, 0] spacing=10 stagger=1.5',
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=circle(-5) anchor=[0, 0] spacing=10',
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=rect(10) anchor=[0, 0] spacing=10',
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=rect(40, 20) anchor=[0, 0] spacing=10 stagger=0.5 margin=12',
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=rect(40, 20) anchor=[0, 0] spacing=10 stagger=0 margin=12',
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=circle(10) anchor=[0, 0] spacing=6 margin=12',
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=slot(40, 16) anchor=[0, 0] spacing=8 margin=9',
+    'box p size=[60, 40, 6]\ncylinder h r=2 h=10\nsubtract p h\nfill_feature_pattern p region=[[0,0],[20,0],[20,20],[0,20]] anchor=[10, 10] spacing=6 margin=12',
+    'part s:\n  box b size=[5,5,5]\nrepeat at=[]:\n  place s as p',
+    'part s:\n  box b size=[5,5,5]\nrepeat at=[[1, 2]]:\n  place s as p',
+    'part s:\n  box b size=[5,5,5]\nrepeat at=[[10deg, 0, 0]]:\n  place s as p',
+  ]) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.equal(res.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(res.diagnostic)} for: ${badSrc}`);
+    }
+  }
+  const cycFiles = { 'cyc_a.barocad': 'import "cyc_b.barocad" as b', 'cyc_b.barocad': 'import "cyc_a.barocad" as a' };
+  const cCyc = compileBarocad('import "cyc_a.barocad" as a', undefined, { sourcePath: 'root.barocad', files: cycFiles });
+  assert.equal(cCyc.ok, false);
+  if (!cCyc.ok) {
+    assert.equal(cCyc.diagnostic?.kind, 'invalid_params');
+    assert.match(cCyc.errors[0]!, /Circular import detected: cyc_a\.barocad -> cyc_b\.barocad -> cyc_a\.barocad/);
+  }
+  const depthFiles: Record<string, string> = {};
+  for (let k = 0; k < 10; k++) depthFiles[`d${k}.barocad`] = k < 9 ? `import "d${k + 1}.barocad" as n${k}` : 'box leaf size=[10,10,10]';
+  const cDepth = compileBarocad('import "d0.barocad" as root', undefined, { sourcePath: 'entry.barocad', files: depthFiles, maxImportDepth: 5 });
+  assert.equal(cDepth.ok, false);
+  if (!cDepth.ok) {
+    assert.equal(cDepth.diagnostic?.kind, 'invalid_params');
+    assert.equal(cDepth.diagnostic?.remediation?.parameter, 'maxImportDepth');
+  }
+  const cReads = compileBarocad(
+    [1, 2, 3, 4].map((k) => `import "leaf.barocad" as c${k} at=[${k * 20}, 0, 0]`).join('\n'),
+    undefined,
+    { files: { 'leaf.barocad': 'box b size=[10, 10, 10]' }, maxImportReads: 3 },
+  );
+  assert.equal(cReads.ok, false);
+  if (!cReads.ok) {
+    assert.equal(cReads.diagnostic?.kind, 'invalid_params');
+    assert.equal(cReads.diagnostic?.remediation?.parameter, 'maxImportReads');
+  }
+  const cUnkImp = compileBarocad('import "missing.barocad" as m', undefined, { files: {} });
+  assert.equal(cUnkImp.ok, false);
+  if (!cUnkImp.ok) assert.equal(cUnkImp.diagnostic?.kind, 'unknown_reference');
+
+  // R2 Blocker #4: Duplicate alias on multi-body import and duplicate cut ... as <outId> refuse cleanly
+  const twoBodyFiles = { 'two.barocad': 'box a size=[10, 10, 10]\nbox b size=[10, 10, 10] at=[20, 0, 0]' };
+  const cDupMulti = compileBarocad('import "two.barocad" as dup\nimport "two.barocad" as dup at=[50, 0, 0]', undefined, { files: twoBodyFiles });
+  assert.equal(cDupMulti.ok, false);
+  if (!cDupMulti.ok) assert.match(cDupMulti.errors[0]!, /Duplicate body name "dup_a" in import/);
+  const cDupCutAs = compileBarocad('box stock size=[20, 20, 10]\nbox taken size=[5, 5, 5] at=[40, 0, 0]\ncut target=stock import="two.barocad" as taken', undefined, { files: twoBodyFiles });
+  assert.equal(cDupCutAs.ok, false);
+  if (!cDupCutAs.ok) assert.match(cDupCutAs.errors[0]!, /Duplicate body name "taken" in cut/);
+
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 

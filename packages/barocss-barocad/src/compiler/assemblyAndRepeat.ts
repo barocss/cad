@@ -10,6 +10,7 @@ import {
   composeReflectedAffine, expandPlaceStatement, parsePlaceMirrorOptions, parsePlacePatternOpt,
   reflectEulerXYZ, reflectVec3, type MirrorPlane,
 } from './placeTransforms.js';
+import { resolveRepeatPoints3D } from './patternSpreadHelper.js';
 import type {
   GeometryScopeSpec, PartTemplate, PlaceStatement, PlacementEntry, ScopedMateLine, SourceLine,
   StudyBlock, SubassemblyTemplate, TourBlock,
@@ -584,41 +585,36 @@ export function instantiateAssemblyAndRepeats(
     resolvePlaceAtPoint(atRaw, env, hooks?.anchorsOut, subFrame);
 
   const evalRepeatSeeds = (rb: NestedRepeatBlock, subFrame?: SubPlaceAnchorFrame): RawRepeatSeed[] => {
-    const countRaw = evalScalarExpr(rb.countRaw, env, 'repeat count');
-    const count = Math.round(countRaw);
-    if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 512) {
-      throw new Error(`repeat requires integer count between 1 and 512, got "${rb.countRaw}" (${countRaw})`);
+    const pointsList = rb.mode === 'points' ? resolveRepeatPoints3D(rb.kv.at ?? '', env) : null;
+    let count: number;
+    if (pointsList) {
+      count = pointsList.length;
+    } else {
+      const countRaw = evalScalarExpr(rb.countRaw, env, 'repeat count');
+      count = Math.round(countRaw);
+      if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 512) {
+        throw new Error(`repeat requires integer count between 1 and 512, got "${rb.countRaw}" (${countRaw})`);
+      }
     }
-
-    let axis: 'x' | 'y' | 'z' = 'z';
-    let span = 360;
-    let start = 0;
-    let center: [number, number, number] = [0, 0, 0];
-    let step: [number, number, number] = [0, 0, 0];
-
+    let axis: 'x' | 'y' | 'z' = 'z', span = 360, start = 0;
+    let center: [number, number, number] = [0, 0, 0], step: [number, number, number] = [0, 0, 0];
     if (rb.mode === 'circular') {
       if (rb.kv.axis !== undefined) {
         const a = rb.kv.axis.replace(/^["']|["']$/g, '').trim().toLowerCase();
-        if (a !== 'x' && a !== 'y' && a !== 'z') {
-          throw new Error(`Invalid repeat circular axis "${rb.kv.axis}" (expected x | y | z)`);
-        }
+        if (a !== 'x' && a !== 'y' && a !== 'z') throw new Error(`Invalid repeat circular axis "${rb.kv.axis}" (expected x | y | z)`);
         axis = a;
       }
       const spanRaw = rb.kv.span ?? rb.kv.angle;
       if (spanRaw !== undefined) {
         span = evalAngleExpr(spanRaw, env, 'repeat circular span');
-        if (!Number.isFinite(span) || Math.abs(span) <= 1e-6 || Math.abs(span) > 360) {
-          throw new Error('repeat circular span must be non-zero and in [-360, 360]');
-        }
+        if (!Number.isFinite(span) || Math.abs(span) <= 1e-6 || Math.abs(span) > 360) throw new Error('repeat circular span must be non-zero and in [-360, 360]');
       }
       if (rb.kv.start !== undefined) {
         start = evalAngleExpr(rb.kv.start, env, 'repeat circular start');
-        if (!Number.isFinite(start)) {
-          throw new Error(`Invalid repeat circular start "${rb.kv.start}"`);
-        }
+        if (!Number.isFinite(start)) throw new Error(`Invalid repeat circular start "${rb.kv.start}"`);
       }
       center = parseVec3(rb.kv.center, env, [0, 0, 0], 'length', 'repeat circular center');
-    } else {
+    } else if (rb.mode === 'linear') {
       step = parseVec3(rb.kv.step, env, [0, 0, 0], 'length', 'repeat linear step');
       if (!(Math.hypot(step[0], step[1], step[2]) > 1e-6)) {
         throw new Error('repeat linear requires non-zero step=[dx,dy,dz]');
@@ -671,7 +667,11 @@ export function instantiateAssemblyAndRepeats(
           const seedRotMat = eulerXYZToMat3(seed.rot);
           let instAt: [number, number, number];
           let instRot: [number, number, number];
-          if (rb.mode === 'circular') {
+          if (rb.mode === 'points' && pointsList) {
+            const pt = pointsList[i];
+            instAt = [seed.at[0] + pt[0], seed.at[1] + pt[1], seed.at[2] + pt[2]];
+            instRot = [seed.rot[0], seed.rot[1], seed.rot[2]];
+          } else if (rb.mode === 'circular') {
             const theta = start + i * stepDeg;
             const axisRotDeg: [number, number, number] =
               axis === 'x' ? [theta, 0, 0] : axis === 'y' ? [0, theta, 0] : [0, 0, theta];
