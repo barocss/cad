@@ -6,8 +6,11 @@ import {
   brepMassProperties,
   checkBrep,
   evaluateCadPart,
+  exportStep,
   finishBrepEdges,
+  importStep,
   kernelDiagnosticOf,
+  outputOf,
   prismaticFromProfile,
   tessellateBrep,
   transformBrep,
@@ -275,8 +278,9 @@ test('Issue #5910: competing curved/annular fillets & chamfers on shared planar 
   const rimEdges = tube.edges.filter((e) => e.curve.degree > 1).map((e) => e.name);
   assert.ok(rimEdges.length >= 4);
 
-  // Over-radius r=1.2 (2.4 > 1.8) and exact-collapse r=0.9 (1.8 >= 1.8) refuse immediately with safeMax=0.9.
-  for (const badR of [1.2, 0.9]) {
+  // Strictly over-radius r=1.2 (2.4 > 1.8) and r=0.91 (1.82 > 1.8) refuse immediately with safeMax=0.9,
+  // while exact tangency r=0.9 (0.9 + 0.9 = 1.8 mm) succeeds cleanly with exact Pappus volume and preserved 84 mm height (#6037).
+  for (const badR of [1.2, 0.91]) {
     const t0 = performance.now();
     assertRefusedExceedsFace(
       () => finishBrepEdges(tube, rimEdges, badR, 'fillet', 'f_bad'),
@@ -286,6 +290,19 @@ test('Issue #5910: competing curved/annular fillets & chamfers on shared planar 
     );
     const dt = performance.now() - t0;
     assert.ok(dt < 50, `expected <50ms analytic pre-check refusal for r=${badR}, took ${dt.toFixed(2)} ms`);
+  }
+  const tanTube = finishBrepEdges(tube, rimEdges, 0.9, 'fillet', 'f_tan');
+  assert.equal(checkBrep(tanTube, { strict: true }).valid, true);
+  {
+    let tMinZ = Infinity, tMaxZ = -Infinity;
+    for (const v of tanTube.vertices) {
+      if (v.point[2] < tMinZ) tMinZ = v.point[2];
+      if (v.point[2] > tMaxZ) tMaxZ = v.point[2];
+    }
+    assert.ok(Math.abs((tMaxZ - tMinZ) - 84) < 1e-6, `tangent tube length must remain 84 mm, got ${tMaxZ - tMinZ}`);
+    const rTan = 0.9, aTan = rTan * rTan * (1 - Math.PI / 4), dTan = rTan * (10 - 3 * Math.PI) / (3 * (4 - Math.PI));
+    const vExpTan = Math.PI * (6.6 * 6.6 - 4.8 * 4.8) * 84 - 2 * (2 * Math.PI * (6.6 - dTan) * aTan + 2 * Math.PI * (4.8 + dTan) * aTan);
+    assert.ok(Math.abs(brepMassProperties(tanTube, 1).volume - vExpTan) / vExpTan < 1e-6);
   }
 
   // Valid r=0.6 (0.6 + 0.6 = 1.2 < 1.8 mm) succeeds with strict manifold B-Rep, preserved 84 mm height, and exact closed-form volume.
@@ -498,4 +515,67 @@ test('#6041: box(20x20x10) all-12-edge fillet r=8 refuses symmetrically with RAD
     + (4 / 3) * Math.PI * r * r * r;
   const actualVol = brepMassProperties(ok45, 1).volume;
   assert.ok(Math.abs(actualVol - exactVol) / exactVol < 1e-6, `rounded box vol ${actualVol} vs ${exactVol}`);
+});
+
+test('#6037: shell(t=3) exact boundary r=1.5 succeeds for both G1 and G2 (upright & tilted) while r=1.51 refuses cleanly with max radius 1.5 mm', () => {
+  const rectR = (w, h, r) => {
+    const x = w / 2, y = h / 2;
+    return [
+      { kind: 'line', start: [-x + r, -y] },
+      { kind: 'arc', start: [x - r, -y], center: [x - r, -y + r], direction: 'ccw' },
+      { kind: 'line', start: [x, -y + r] },
+      { kind: 'arc', start: [x, y - r], center: [x - r, y - r], direction: 'ccw' },
+      { kind: 'line', start: [x - r, y] },
+      { kind: 'arc', start: [-x + r, y], center: [-x + r, y - r], direction: 'ccw' },
+      { kind: 'line', start: [-x, y - r] },
+      { kind: 'arc', start: [-x, -y + r], center: [-x + r, -y + r], direction: 'ccw' },
+    ];
+  };
+  const shBrep = outputOf(evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'b', kind: 'sketch', profile: 'loop', segments: rectR(60, 40, 10) },
+      { id: 'box1', kind: 'extrude', sketch: 'b', height: 24 },
+      { id: 'sh', kind: 'shell', target: 'box1', thickness: 3, open: ['box1.top'] },
+    ],
+  }), 'sh').brep;
+  const sharpEdges = shBrep.edges.filter((e) => e.name?.includes('.top') || e.name?.includes('.bottom')).map((e) => e.name);
+  assert.equal(sharpEdges.length, 24);
+
+  // Exact thickness/2 boundary r=1.5 passes for both G1 (circular) and G2 with strict B-Rep and lossless STEP round-trip.
+  const g1Out = finishBrepEdges(shBrep, sharpEdges, 1.5, 'fillet', 'f_g1');
+  const g2Out = finishBrepEdges(shBrep, sharpEdges, 1.5, 'fillet', 'f_g2', { shape: { kind: 'g2', tension: 0.5 }, strictG2Planar: true });
+  assert.equal(checkBrep(g1Out, { strict: true }).valid, true);
+  assert.equal(checkBrep(g2Out, { strict: true }).valid, true);
+  const vG1 = brepMassProperties(g1Out, 1).volume;
+  const vG2 = brepMassProperties(g2Out, 1).volume;
+  const vG1Rt = brepMassProperties(importStep(exportStep(g1Out)), 1).volume;
+  const vG2Rt = brepMassProperties(importStep(exportStep(g2Out)), 1).volume;
+  assert.ok(Math.abs(vG1 - vG1Rt) / vG1 < 1e-12, `G1 STEP RT err ${(Math.abs(vG1 - vG1Rt) / vG1)}`);
+  assert.ok(Math.abs(vG2 - vG2Rt) / vG2 < 1e-12, `G2 STEP RT err ${(Math.abs(vG2 - vG2Rt) / vG2)}`);
+  assert.ok(vG2 > vG1, 'G2 curvature-continuous fillet removes strictly less corner volume than circular G1');
+
+  // SE(3) tilted + translated frame invariance for G2 at exact r=1.5
+  const cT = Math.cos(0.67), sT = Math.sin(0.67), ux = 0.6, uy = -0.8, uz = 0, k = 1 - cT;
+  const rotMat = [
+    cT + ux * ux * k, ux * uy * k - uz * sT, ux * uz * k + uy * sT,
+    uy * ux * k + uz * sT, cT + uy * uy * k, uy * uz * k - ux * sT,
+    uz * ux * k - uy * sT, uz * uy * k + ux * sT, cT + uz * uz * k,
+  ];
+  const tiltedSh = transformBrep(shBrep, { matrix: rotMat, offset: [11, -19, 7] });
+  const tiltedSharp = tiltedSh.edges.filter((e) => e.name?.includes('.top') || e.name?.includes('.bottom')).map((e) => e.name);
+  const tiltedG2 = finishBrepEdges(tiltedSh, tiltedSharp, 1.5, 'fillet', 'f_g2_tilt', { shape: { kind: 'g2', tension: 0.5 }, strictG2Planar: true });
+  assert.equal(checkBrep(tiltedG2, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(tiltedG2, 1).volume - vG2) / vG2 < 1e-9);
+
+  // Strictly over-span r=1.51 refuses cleanly with non-contradictory diagnostic (measured 1.51 > limit 1.5)
+  assertRefusedExceedsFace(
+    () => finishBrepEdges(shBrep, sharpEdges, 1.51, 'fillet', 'f_g2_over', { shape: { kind: 'g2', tension: 0.5 }, strictG2Planar: true }),
+    1.51,
+    1.5,
+    ['box1.top'],
+  );
 });
