@@ -10,6 +10,7 @@ import { deleteFeatures, featureDependents, renumber } from '../features';
 import { factsOf } from '../observe';
 import { treeDiff } from '../transactions';
 import { approvalOf, diffLine, DIRECT_GEOMETRY_APPROVAL, nextProposalId, PLAN_CHARS, PROMPT_CHARS, proposalIsStale, proposalRevisionOf, riskOf, riskRank, withHistory } from '../proposals';
+import { findPriorRejection, listRejectedCandidates } from '../../team/rejectedCandidates';
 import type { ChecksDelta, FollowUpRepairSource, Proposal, Risk } from '../../engine/schema/proposals';
 import { checkSpec, expectedOf, meets, modelHash, runCheck } from '../spec';
 import { isThickenWallQuery } from '../thickenWall';
@@ -366,8 +367,9 @@ export async function proposeWith(dispatch: PartRun, state: ChatState, args: Rec
   const plan = typeof args.plan === 'string' ? args.plan : undefined;
   const p: Proposal = { id: nextProposalId(state.doc), title: title.slice(0, 120), status: 'open', by, at: new Date().toISOString(), ...(plan ? { plan: plan.slice(0, PLAN_CHARS) } : {}),
     ...(reqs.length ? { requirements: reqs } : {}), ...(env?.CAD_PROMPT ? { prompt: env.CAD_PROMPT.slice(0, PROMPT_CHARS) } : {}), base: modelHash(state.doc), base_evidence_revision: requirementEvidenceRevision(state.doc), ...(repair ? { follow_up_repair: repair.source } : {}), ops: made.ops, orders: made.orders, risk: made.risk, summary: made.summary, ...(made.checks ? { checks: made.checks } : {}) };
+  const priorRejection = findPriorRejection(state.doc, { ops: made.ops });
   const doc = withHistory({ ...state.doc, proposals: [...(state.doc.proposals ?? []), p] }, { kind: 'proposal', by, proposal: p.id, summary: `${p.id} ${p.title}: ${p.summary}`, ...(plan ? { plan } : {}), ...(reqs.length ? { requirements: reqs } : {}), risk: p.risk });
-  return { state: { ...state, doc }, content: json({ ok: true, proposal: p.id, applied: false, note: 'The part is unchanged: the user accepts or rejects the proposal in the studio.', ...(nestedParameterOps(made.ops) !== undefined ? { summary: made.summary } : {}), diff: made.diff, change: made.change, ...(made.broken.length ? { broken_references: made.broken } : {}), ...(made.checks ? { checks: made.checks } : {}), risk: p.risk }), isError: false, changed: true, summary: `proposed ${p.id}: ${p.summary}` };
+  return { state: { ...state, doc }, content: json({ ok: true, proposal: p.id, applied: false, note: 'The part is unchanged: the user accepts or rejects the proposal in the studio.', ...(priorRejection ? { prior_rejection: priorRejection } : {}), ...(nestedParameterOps(made.ops) !== undefined ? { summary: made.summary } : {}), diff: made.diff, change: made.change, ...(made.broken.length ? { broken_references: made.broken } : {}), ...(made.checks ? { checks: made.checks } : {}), risk: p.risk }), isError: false, changed: true, summary: `proposed ${p.id}: ${p.summary}` };
 }
 
 export function proposeNestedFaceReferenceRepair(state: ChatState, repair: NestedFaceRepair, evaluate: Evaluate) {
@@ -414,15 +416,19 @@ export function createProposalHandlers(registry: ProposalReviewRegistry = defaul
   async function listProposalsTool(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
     const list = (state.doc.proposals ?? []).filter(p => args.all === true || p.status === 'open');
     const revision = list.some(p => p.status === 'open') ? requirementEvidenceRevision(state.doc) : '';
-    return { state, content: json({ proposals: list.map(p => {
-      const { ops, ...details } = p;
-      const direct = registry.directReviewRevision(p);
-      const model = state.partOf ? undefined : registry.modelReviewRevision(state.doc, p);
-      return { ...details, ops: ops.length, stale: proposalIsStale(p, revision),
-        ...(p.status === 'open' ? { proposalRevision: proposalRevisionOf(p) } : {}),
-        ...(direct ? { directReviewRevision: direct } : {}),
-        ...(model ? { modelReviewRevision: model } : {}) };
-    }) }), isError: false, changed: false, summary: `${list.length} proposal${list.length === 1 ? '' : 's'}` };
+    const rejectedCandidates = args.all === true ? listRejectedCandidates(state.doc) : [];
+    return { state, content: json({
+      proposals: list.map(p => {
+        const { ops, ...details } = p;
+        const direct = registry.directReviewRevision(p);
+        const model = state.partOf ? undefined : registry.modelReviewRevision(state.doc, p);
+        return { ...details, ops: ops.length, stale: proposalIsStale(p, revision),
+          ...(p.status === 'open' ? { proposalRevision: proposalRevisionOf(p) } : {}),
+          ...(direct ? { directReviewRevision: direct } : {}),
+          ...(model ? { modelReviewRevision: model } : {}) };
+      }),
+      ...(rejectedCandidates.length > 0 ? { rejected_candidates: rejectedCandidates } : {}),
+    }), isError: false, changed: false, summary: `${list.length} proposal${list.length === 1 ? '' : 's'}` };
   }
   return { propose: proposeTool, accept_proposal: acceptProposalTool, list_proposals: listProposalsTool };
 }

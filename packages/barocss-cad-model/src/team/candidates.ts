@@ -22,8 +22,49 @@ import type { Op } from '../engine/schema/proposals';
 import { checkSpec } from '../chat/spec';
 import { factsOf } from '../chat/observe';
 import { integrate, revisionOf, runGates, type GateResult } from './team';
+import {
+  candidateFingerprintOf,
+  computeRejectedCandidateEvidenceHash,
+  createRejectedCandidateRecord,
+  findAllPriorRejections,
+  findPriorRejection,
+  listRejectedCandidates,
+  recordRejectedCandidate,
+  REJECTED_CANDIDATE_LEDGER_SCHEMA,
+  verifyRejectedCandidateRecord,
+  type PriorRejectionQuery,
+  type RecordRejectedCandidateInput,
+  type RejectedCandidateFilter,
+  type RejectedCandidateFinding,
+  type RejectedCandidateGateSummary,
+  type RejectedCandidateGateVerdict,
+  type RejectedCandidateReason,
+  type RejectedCandidateRecord,
+  type RejectedCandidateVerificationResult,
+} from './rejectedCandidates';
 import { canonical } from '../util/revision';
 import { r9 } from '../util/round';
+
+export {
+  candidateFingerprintOf,
+  computeRejectedCandidateEvidenceHash,
+  createRejectedCandidateRecord,
+  findAllPriorRejections,
+  findPriorRejection,
+  listRejectedCandidates,
+  recordRejectedCandidate,
+  REJECTED_CANDIDATE_LEDGER_SCHEMA,
+  verifyRejectedCandidateRecord,
+  type PriorRejectionQuery,
+  type RecordRejectedCandidateInput,
+  type RejectedCandidateFilter,
+  type RejectedCandidateFinding,
+  type RejectedCandidateGateSummary,
+  type RejectedCandidateGateVerdict,
+  type RejectedCandidateReason,
+  type RejectedCandidateRecord,
+  type RejectedCandidateVerificationResult,
+};
 
 export type BoardCode = 'DUPLICATE' | 'CANCELLED' | 'TIMED_OUT' | 'BUDGET_EXCEEDED' | 'STALE_BASE' | 'UNSUPPORTED_OP' | 'WRONG_UNIT' | 'WRONG_TARGET'
   | 'MISSING_DEPENDENCY' | 'NOT_BUILT' | 'UNKNOWN_CANDIDATE' | 'GATE_FAILED' | 'REPLAY_UNREADABLE' | 'REPLAY_FACTS_DIFFER' | 'REPLAY_VERDICT_DIFFERS'
@@ -46,11 +87,15 @@ export interface Evidence {
 }
 export type CandidateStatus = 'pending' | 'built' | 'failed' | 'cancelled' | 'timed_out' | 'accepted' | 'refused';
 interface Candidate {
-  id: string; token: number; base: string; ops: Op[]; prerequisites: Candidate[];
+  id: string; token: number; base: string; ops: Op[]; units?: string; prerequisites: Candidate[];
   budget: Partial<Record<BudgetName, number>>; startedAt: number; deadline: number | null;
   status: CandidateStatus; state?: ChatState; evidence?: Evidence;
 }
-export interface Outcome { seq: number; op: string; operationId: string; candidate?: string; ok: boolean; code?: BoardCode; message?: string; duplicate?: true; revision: string; token: number; volume: number | null; evidence?: Evidence }
+export interface Outcome {
+  seq: number; op: string; operationId: string; candidate?: string; ok: boolean; code?: BoardCode; message?: string;
+  duplicate?: true; revision: string; token: number; volume: number | null; evidence?: Evidence;
+  priorRejection?: RejectedCandidateRecord;
+}
 /** A document read back by a fresh reader: its evidence, or why it could not be read. */
 export type Reopen = (bytes: Uint8Array) => Promise<Evidence | { error: string }>;
 
@@ -83,7 +128,7 @@ interface AcceptedGeneration { candidate: Candidate; previous: AcceptedGeneratio
 interface Operation {
   op: string; operationId: string; key: string; candidate?: string; outcome?: Outcome;
 }
-type OutcomeFields = Pick<Outcome, 'ok' | 'code' | 'message' | 'evidence'>;
+type OutcomeFields = Pick<Outcome, 'ok' | 'code' | 'message' | 'evidence' | 'priorRejection'>;
 
 /** The evidence of a state: facts and the requirements' verdicts (their measures where numeric). */
 export async function evidenceOf(doc: StudioDoc, bodies: ChatState['bodies'], evaluate: Evaluate, token: number): Promise<Evidence> {
@@ -135,8 +180,52 @@ export class CandidateBoard {
   get outcomes(): Outcome[] { return clone(this.trace); }
   statusOf(id: string): CandidateStatus | null { return this.candidates.get(id)?.status ?? null; }
   evidenceOf(id: string): Evidence | null { return clone(this.candidates.get(id)?.evidence ?? null); }
+  /** Query persisted rejected candidates recorded on the accepted document (#4972). */
+  rejectedCandidates(filter?: RejectedCandidateFilter): readonly RejectedCandidateRecord[] {
+    return listRejectedCandidates(this.accepted.state.doc, filter);
+  }
+  /** Check whether a candidate (by ops/fingerprint or candidateId) was previously rejected (#4972). */
+  findPriorRejection(query: PriorRejectionQuery): RejectedCandidateRecord | null {
+    return findPriorRejection(this.accepted.state.doc, query);
+  }
   /** The logical clock: ticks pass. */
   tick(n = 1): void { this.now += n; }
+
+  private persistRejection(input: Omit<RecordRejectedCandidateInput, 'rejectedAt'> & { rejectedAt?: string }): RejectedCandidateRecord {
+    const { doc, record } = recordRejectedCandidate(this.accepted.state.doc, {
+      ...input,
+      rejectedAt: input.rejectedAt ?? `tick:${this.now}`,
+    });
+    this.accepted = { ...this.accepted, state: { ...this.accepted.state, doc } };
+    return record;
+  }
+
+  private summarizeGates(gates: readonly GateResult[] | undefined): {
+    gateVerdict: RejectedCandidateGateVerdict;
+    findings: RejectedCandidateFinding[];
+    gates?: RejectedCandidateGateSummary[];
+  } {
+    if (!gates || gates.length === 0) return { gateVerdict: 'none', findings: [] };
+    const gateSummaries: RejectedCandidateGateSummary[] = gates.map(g => ({
+      gate: g.gate,
+      verdict: g.verdict,
+      findings: g.findings.map(f => ({
+        code: f.code,
+        message: f.message,
+        gate: g.gate,
+        ...(f.entities ? { entities: [...f.entities] } : {}),
+      })),
+    }));
+    const findings = gateSummaries.flatMap(g => g.findings);
+    const gateVerdict: RejectedCandidateGateVerdict = gates.some(g => g.verdict === 'fail')
+      ? 'fail'
+      : gates.some(g => g.verdict === 'undecided')
+        ? 'undecided'
+        : gates.some(g => g.verdict === 'pass')
+          ? 'pass'
+          : 'skipped';
+    return { gateVerdict, findings, gates: gateSummaries };
+  }
 
   /** The accepted part's volume (mm³), null with no body. */
   volume(): number | null { const v = this.accepted.state.bodies.reduce((s, b) => s + (b.volume ?? 0), 0); return this.accepted.state.bodies.length ? r9(v) : null; }
@@ -218,24 +307,52 @@ export class CandidateBoard {
     const op = this.begin('start', operationId, candidate, payload); if ('ok' in op) return op;
     try {
       const units = req.patch.units ?? 'mm', ops = req.patch.ops;
-      if (units !== 'mm') return this.refuse(op, 'WRONG_UNIT', `the patch's values are in ${units}; the studio's documents are mm`);
+      const baseRevision = revisionOf(this.accepted.state.doc);
+      const refuseAndRecord = (code: BoardCode, message: string): Outcome => {
+        this.persistRejection({
+          candidateId: candidate,
+          ops,
+          units,
+          baseRevision,
+          gateVerdict: 'fail',
+          findings: [{ code, message }],
+          rejectionReason: 'gate_failed',
+        });
+        return this.refuse(op, code, message);
+      };
+      if (units !== 'mm') return refuseAndRecord('WRONG_UNIT', `the patch's values are in ${units}; the studio's documents are mm`);
       const unsupported = ops.find(o => !BATCHABLE_TOOLS.has(o.tool));
-      if (unsupported) return this.refuse(op, 'UNSUPPORTED_OP', `${unsupported.tool} is not an operation a candidate may hold`);
+      if (unsupported) return refuseAndRecord('UNSUPPORTED_OP', `${unsupported.tool} is not an operation a candidate may hold`);
       const prerequisites: Candidate[] = [], missing: string[] = [];
       for (const id of req.patch.dependsOn ?? []) {
         const required = this.candidates.get(id);
         if (required && id !== candidate && this.includes(required)) prerequisites.push(required);
         else missing.push(id);
       }
-      if (missing.length) return this.refuse(op, 'MISSING_DEPENDENCY', `it depends on ${missing.join(', ')}, not accepted`);
-      if (budget?.ops !== undefined && ops.length > budget.ops) return this.refuse(op, 'BUDGET_EXCEEDED', `budget ops: ${ops.length} over ${budget.ops}`);
+      if (missing.length) return refuseAndRecord('MISSING_DEPENDENCY', `it depends on ${missing.join(', ')}, not accepted`);
+      if (budget?.ops !== undefined && ops.length > budget.ops) return refuseAndRecord('BUDGET_EXCEEDED', `budget ops: ${ops.length} over ${budget.ops}`);
+      const replaced = this.candidates.get(candidate);
+      if (replaced && (replaced.status === 'pending' || replaced.status === 'built')) {
+        const gateInfo = this.summarizeGates(replaced.evidence?.gates);
+        this.persistRejection({
+          candidateId: replaced.id,
+          ops: replaced.ops,
+          units: replaced.units,
+          baseRevision: replaced.base,
+          gateVerdict: gateInfo.gateVerdict,
+          findings: gateInfo.findings.length > 0 ? gateInfo.findings : [{ code: 'CANDIDATE_REPLACED', message: `${replaced.id} was superseded by a new candidate` }],
+          ...(gateInfo.gates ? { gates: gateInfo.gates } : {}),
+          rejectionReason: 'superseded',
+        });
+      }
+      const priorRejection = this.findPriorRejection({ candidateId: candidate, ops, units }) ?? undefined;
       const state = copyState(this.accepted.state);
       state.turnBase = clone(state.doc);
       this.candidates.set(candidate, {
-        id: candidate, token: this.token, base: revisionOf(state.doc), ops: clone(ops), prerequisites,
+        id: candidate, token: this.token, base: revisionOf(state.doc), ops: clone(ops), units, prerequisites,
         budget: { ...budget }, startedAt: this.now, deadline: req.deadline ?? null, status: 'pending', state,
       });
-      return this.finish(op, { ok: true });
+      return this.finish(op, { ok: true, ...(priorRejection ? { priorRejection } : {}) });
     } catch (error) {
       return this.refuse(op, 'GATE_FAILED', errorText(error));
     }
@@ -246,8 +363,19 @@ export class CandidateBoard {
     const op = this.begin('run', operationId, id); if ('ok' in op) return op;
     const c = this.candidates.get(id); if (!c) return this.refuse(op, 'UNKNOWN_CANDIDATE', `no candidate ${id}`);
     const initial = this.candidateProblem(c, 'pending'); if (initial) return this.refuse(op, initial.code, initial.message);
-    const fail = (code: BoardCode, message: string) => {
+    const fail = (code: BoardCode, message: string, gates?: readonly GateResult[]) => {
       c.status = 'failed'; delete c.state;
+      const gateInfo = this.summarizeGates(gates);
+      this.persistRejection({
+        candidateId: c.id,
+        ops: c.ops,
+        units: c.units,
+        baseRevision: c.base,
+        gateVerdict: 'fail',
+        findings: gateInfo.findings.length > 0 ? gateInfo.findings : [{ code, message }],
+        ...(gateInfo.gates ? { gates: gateInfo.gates } : {}),
+        rejectionReason: 'gate_failed',
+      });
       return this.refuse(op, code, message);
     };
     try {
@@ -273,7 +401,7 @@ export class CandidateBoard {
       const final = this.candidateProblem(c, 'pending');
       if (final) return this.refuse(op, final.code, final.message);
       const denied = personRowsRefusal(this.accepted.state.doc, result.doc, this.accepted.state.rowFiles);
-      if (denied) return fail('GATE_FAILED', denied);
+      if (denied) return fail('GATE_FAILED', denied, gates);
       c.status = 'built'; c.evidence = evidence; delete c.state;
       return this.finish(op, { ok: true, evidence });
     } catch (error) {
@@ -291,6 +419,28 @@ export class CandidateBoard {
     return this.finish(op, { ok: true });
   }
 
+  /** Explicitly reject an uncommitted candidate with a user reason and persist it to the document ledger (#4972). */
+  reject(operationId: string, id: string, note?: string, by = 'user'): Outcome {
+    const op = this.begin('reject', operationId, id, { note, by }); if ('ok' in op) return op;
+    const c = this.candidates.get(id); if (!c) return this.refuse(op, 'UNKNOWN_CANDIDATE', `no candidate ${id}`);
+    if (c.status === 'accepted') return this.refuse(op, 'ALREADY_COMMITTED', `${id} is accepted: undo it instead`);
+    const gateInfo = this.summarizeGates(c.evidence?.gates);
+    c.status = 'refused'; delete c.state;
+    this.persistRejection({
+      candidateId: c.id,
+      ops: c.ops,
+      units: c.units,
+      baseRevision: c.base,
+      gateVerdict: gateInfo.gateVerdict,
+      findings: gateInfo.findings,
+      ...(gateInfo.gates ? { gates: gateInfo.gates } : {}),
+      rejectionReason: 'user_rejected',
+      rejectedBy: by,
+      ...(note ? { note } : {}),
+    });
+    return this.finish(op, { ok: true });
+  }
+
   /** Prepare and replay independently, then commit at a single synchronous check of the board's current state. */
   async accept(operationId: string, id: string): Promise<Outcome> {
     const op = this.begin('accept', operationId, id); if ('ok' in op) return op;
@@ -303,7 +453,20 @@ export class CandidateBoard {
       if (afterIntegration) return this.refuse(op, afterIntegration.code, afterIntegration.message);
       if (out.trace.decision !== 'applied') {
         const finding = out.trace.gates.flatMap(x => x.findings)[0];
-        return this.refuse(op, out.trace.decision === 'stale' ? 'STALE_BASE' : 'GATE_FAILED', finding ? `${finding.code}: ${finding.message}` : out.trace.decision);
+        const code: BoardCode = out.trace.decision === 'stale' ? 'STALE_BASE' : 'GATE_FAILED';
+        const message = finding ? `${finding.code}: ${finding.message}` : out.trace.decision;
+        const gateInfo = this.summarizeGates(out.trace.gates);
+        this.persistRejection({
+          candidateId: c.id,
+          ops: c.ops,
+          units: c.units,
+          baseRevision: c.base,
+          gateVerdict: gateInfo.gateVerdict === 'none' ? 'fail' : gateInfo.gateVerdict,
+          findings: gateInfo.findings.length > 0 ? gateInfo.findings : [{ code, message }],
+          ...(gateInfo.gates ? { gates: gateInfo.gates } : {}),
+          rejectionReason: 'gate_failed',
+        });
+        return this.refuse(op, code, message);
       }
       accepted = out.state;
       live = await evidenceOf(accepted.doc, accepted.bodies, this.evaluate, c.token + 1);
@@ -322,34 +485,61 @@ export class CandidateBoard {
     const final = this.candidateProblem(c, 'built');
     if (final) return this.refuse(op, final.code, final.message);
     try {
-      if ('error' in replay) return this.refuse(op, 'REPLAY_UNREADABLE', `saved candidate could not be replayed: ${replay.error}`);
+      if ('error' in replay) {
+        const message = `saved candidate could not be replayed: ${replay.error}`;
+        this.persistRejection({ candidateId: c.id, ops: c.ops, units: c.units, baseRevision: c.base, gateVerdict: 'fail', findings: [{ code: 'REPLAY_UNREADABLE', message }], rejectionReason: 'gate_failed' });
+        return this.refuse(op, 'REPLAY_UNREADABLE', message);
+      }
       const tol = Object.fromEntries((accepted.doc.requirements ?? []).map(q => [q.id, 'kind' in q.check ? 1e-9 : (q.check.tol ?? 1e-9)]));
       const diff = replayDiff(live, replay, tol);
-      if (diff) return this.refuse(op, diff.code, diff.message);
+      if (diff) {
+        this.persistRejection({ candidateId: c.id, ops: c.ops, units: c.units, baseRevision: c.base, gateVerdict: 'fail', findings: [{ code: diff.code, message: diff.message }], rejectionReason: 'gate_failed' });
+        return this.refuse(op, diff.code, diff.message);
+      }
     } catch (error) {
-      return this.refuse(op, 'REPLAY_UNREADABLE', `saved candidate could not be replayed: ${errorText(error)}`);
+      const message = `saved candidate could not be replayed: ${errorText(error)}`;
+      this.persistRejection({ candidateId: c.id, ops: c.ops, units: c.units, baseRevision: c.base, gateVerdict: 'fail', findings: [{ code: 'REPLAY_UNREADABLE', message }], rejectionReason: 'gate_failed' });
+      return this.refuse(op, 'REPLAY_UNREADABLE', message);
     }
 
     const denied = personRowsRefusal(this.accepted.state.doc, accepted.doc, this.accepted.state.rowFiles);
-    if (denied) return this.refuse(op, 'GATE_FAILED', denied);
+    if (denied) {
+      this.persistRejection({ candidateId: c.id, ops: c.ops, units: c.units, baseRevision: c.base, gateVerdict: 'fail', findings: [{ code: 'GATE_FAILED', message: denied }], rejectionReason: 'gate_failed' });
+      return this.refuse(op, 'GATE_FAILED', denied);
+    }
+    // Preserve persisted rejected candidates on the newly accepted snapshot (audit history is monotonic).
+    const priorRejected = this.accepted.state.doc.rejectedCandidates;
+    if (priorRejected && priorRejected.length > 0 && accepted.doc.rejectedCandidates !== priorRejected) {
+      accepted = { ...accepted, doc: { ...accepted.doc, rejectedCandidates: clone(priorRejected) } };
+    }
     // No await or callback from the host between checking the generation and publishing this snapshot.
     this.undoStack.push(this.accepted); this.redoStack.length = 0;
     this.accepted = { state: accepted, lineage: { candidate: c, previous: this.accepted.lineage } };
     this.token++; c.status = 'accepted';
     return this.finish(op, { ok: true, evidence: live });
   }
-  /** Restore the previous accepted state on a new token. */
+  /** Restore the previous accepted state on a new token (preserving persisted rejected candidate records). */
   undo(operationId: string): Outcome {
     const op = this.begin('undo', operationId); if ('ok' in op) return op;
     const prev = this.undoStack.pop(); if (!prev) return this.refuse(op, 'NOTHING_TO_UNDO', 'nothing accepted to undo');
-    this.redoStack.push(this.accepted); this.accepted = prev; this.token++;
+    const keptRejected = this.accepted.state.doc.rejectedCandidates;
+    this.redoStack.push(this.accepted);
+    this.accepted = keptRejected && keptRejected.length > 0
+      ? { ...prev, state: { ...prev.state, doc: { ...prev.state.doc, rejectedCandidates: clone(keptRejected) } } }
+      : prev;
+    this.token++;
     return this.finish(op, { ok: true });
   }
-  /** Restore the undone accepted state on a new token. */
+  /** Restore the undone accepted state on a new token (preserving persisted rejected candidate records). */
   redo(operationId: string): Outcome {
     const op = this.begin('redo', operationId); if ('ok' in op) return op;
     const next = this.redoStack.pop(); if (!next) return this.refuse(op, 'NOTHING_TO_REDO', 'nothing undone to redo');
-    this.undoStack.push(this.accepted); this.accepted = next; this.token++;
+    const keptRejected = this.accepted.state.doc.rejectedCandidates;
+    this.undoStack.push(this.accepted);
+    this.accepted = keptRejected && keptRejected.length > 0
+      ? { ...next, state: { ...next.state, doc: { ...next.state.doc, rejectedCandidates: clone(keptRejected) } } }
+      : next;
+    this.token++;
     return this.finish(op, { ok: true });
   }
   /** The accepted document as the studio saves it. */
