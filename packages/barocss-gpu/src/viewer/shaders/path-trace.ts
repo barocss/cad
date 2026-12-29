@@ -443,7 +443,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         if (object.pbrMaps.y > 0.0) { gRough0 *= dataTexel(gUv0, i32(object.pbrMaps.y), (gFlags0 >> 2u) & 3u).g; }
         if (object.pbrMaps.z > 0.0) { gMetal0 *= dataTexel(gUv0, i32(object.pbrMaps.z), (gFlags0 >> 4u) & 3u).b; }
         let gClearTrans = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - clamp(gMetal0, 0.0, 1.0));
-        if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 4) {
+        if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 6) {
           guideGlassSteps++;
           h = cand;
           minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7);
@@ -578,6 +578,27 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         let rs = (eta * cosI - cosT) / max(eta * cosI + cosT, 1e-6);
         let rp = (cosI - eta * cosT) / max(cosI + eta * cosT, 1e-6);
         fresnel = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+        // Multi-layer anti-reflective coating (film) attenuates dielectric reflectance while conserving R + T = 1.
+        if (layer.film > 0.0) {
+          fresnel *= 1.0 - 0.82 * smoothstep(0.0, 0.55, clamp(layer.film, 0.0, 1.0));
+        }
+      }
+      // Deterministic Fresnel splitting for smooth optical glass eliminates Bernoulli sky-reflection noise while conserving energy.
+      if (sin2T < 1.0 && transmission >= 0.5 && layer.rough < 0.08) {
+        var reflSplit = reflect(d, hVec);
+        if (dot(gn, reflSplit) <= 0.0) { reflSplit = reflect(d, gn); }
+        if (dot(gn, reflSplit) > 0.0 && surface(world + gn * epsilon, reflSplit).index == 0xffffffffu) {
+          var glassEnv = throughput * fresnel * environment(reflSplit);
+          if (params.env.x < -0.5) { glassEnv = min(glassEnv, vec3f(6.0)); }
+          radiance += glassEnv;
+          let refrSplit = refract(d, hVec, eta);
+          if (dot(refrSplit, refrSplit) < 1e-12) { break; }
+          throughput *= (1.0 - fresnel);
+          o = world - gn * epsilon; d = normalize(refrSplit);
+          prevWasDelta = true;
+          if (bounce >= 4u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
+          continue;
+        }
       }
       if (sin2T >= 1.0 || random() < fresnel) {
         var refl = reflect(d, hVec);

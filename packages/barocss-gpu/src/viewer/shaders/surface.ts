@@ -528,17 +528,34 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, footprint); }
   // On the interior back face of a transparent volume, suppress clearcoat glare so dark tinted glass does not double-reflect the sky.
   if (alpha < 0.999 && !front) { layer.coat = 0.0; }
-  var c = shadeLayered(in.world, base * layer.albedoScale, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
   let trans = clamp(object.meshOrigin.w, 0.0, 1.0) * (1.0 - metallic);
-  let effAlpha = select(alpha, min(alpha, mix(1.0, 0.18, trans * trans)), productStyle() && trans > 0.3);
-  if (productStyle() && effAlpha < 0.999 && front && metallic < 0.5 && (layer.coat > 0.0 || trans > 0.3)) {
-    // Keep Fresnel studio softbox streaks gleaming on clearcoated glass/water even at low body opacity.
+  if (trans > 0.3 && metallic < 0.5) {
     let vGlass = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
     let cn = layer.coatN;
-    let glassCoat = max(layer.coat, select(0.0, trans * 0.9, trans > 0.3));
-    let glassRough = select(layer.coatRough, roughness, layer.coat <= 0.0);
-    let crGlass = productStudioEnv(reflect(-vGlass, cn), glassRough);
-    let fcGlass = (0.04 + 0.96 * pow(1.0 - clamp(dot(cn, vGlass), 0.0, 1.0), 5.0)) * glassCoat;
+    if (!front) {
+      let backAlpha = clamp((1.0 - trans) * 0.25 + 0.015, 0.015, 0.25);
+      return vec4f(base * 0.15 * backAlpha, backAlpha);
+    }
+    let novGlass = clamp(dot(cn, vGlass), 0.0, 1.0);
+    let rawF = 0.04 + 0.96 * pow(1.0 - novGlass, 5.0);
+    let arScale = 1.0 - 0.80 * clamp(layer.film, 0.0, 1.0);
+    let glassF = clamp(rawF * arScale, 0.006, 0.85);
+    let glassAlpha = clamp(mix(0.025, 0.44, glassF) + (1.0 - trans) * 0.30, 0.02, 0.62);
+    let reflDir = reflect(-vGlass, cn);
+    var crGlass = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, smoothstep(-0.3, 0.3, dot(reflDir, frame.up.xyz)));
+    if (productStyle()) { crGlass = productStudioEnv(reflDir, roughness); }
+    else if (frame.up.w > 0.0) { crGlass = envReflect(reflDir, roughness) * frame.up.w; }
+    let tintCol = base * (1.0 - trans) * 0.35;
+    return vec4f(tintCol * glassAlpha + crGlass * glassF, glassAlpha);
+  }
+  var c = shadeLayered(in.world, base * layer.albedoScale, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
+  let effAlpha = alpha;
+  if (productStyle() && effAlpha < 0.999 && front && metallic < 0.5 && layer.coat > 0.0) {
+    // Keep Fresnel studio softbox streaks gleaming on clearcoated translucent materials at low body opacity.
+    let vGlass = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
+    let cn = layer.coatN;
+    let crGlass = productStudioEnv(reflect(-vGlass, cn), layer.coatRough);
+    let fcGlass = (0.04 + 0.96 * pow(1.0 - clamp(dot(cn, vGlass), 0.0, 1.0), 5.0)) * layer.coat;
     return vec4f(c * effAlpha + crGlass * fcGlass * (1.0 - effAlpha), effAlpha);
   }
   if (effAlpha < 0.999 && !front && metallic < 0.5) { c *= 0.45; }

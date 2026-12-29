@@ -44,6 +44,12 @@ export interface KnollingBodyInput {
   readonly mateAxis?: Vec3Tuple;
   /** Optional explicit fastener override (auto-inferred from label/size when omitted). */
   readonly isFastener?: boolean;
+  /** Optional explicit host body key for rigidly attached decals (`scale_ticks`, `emboss mode=decal`). */
+  readonly hostKey?: string;
+  /** Optional optical transmission in `[0, 1]` (optical glass `> 0.5` is excluded from fastener classification). */
+  readonly transmission?: number;
+  /** Optional explicit optical glass flag (excluded from fastener classification). */
+  readonly isOptical?: boolean;
 }
 
 export type KnollingTier = 'large' | 'medium' | 'fastener';
@@ -157,6 +163,7 @@ export interface AssemblyCameraPose {
 }
 
 const FASTENER_RE = /(?:^|[\s._/-])(bolt|bolts|screw|screws|setscrew|nut|nuts|washer|washers|rivet|rivets|pin|pins|dowel|stud|studs|fastener|fasteners|circlip|clip|snapring|plug)(?:$|[\s._/-]|\d)/i;
+const OPTICAL_RE = /(?:^|[\s._/-])(lens|lenses|prism|prisms|mirror|mirrors|window|crystal|glass|optic|optics|eyepiece|objective)(?:$|[\s._/-]|\d)/i;
 const CORE_RE = /(?:^|[\s._/-])(chassis|frame|base|block|crankcase|bed|spine|core|skeleton|pcb|board|hub|body_frame|subframe|foundation)(?:$|[\s._/-]|\d)/i;
 const INTERNAL_RE = /(?:^|[\s._/-])(gear|gears|pinion|shaft|axle|spindle|bearing|bushing|piston|conrod|rod|crank|cam|rotor|stator|motor|spring|valve|impeller|pulley|sprocket|belt|chain|coil|magnet|worm|spline|sleeve)(?:$|[\s._/-]|\d)/i;
 const SHELL_RE = /(?:^|[\s._/-])(shell|shells|housing|cover|lid|case|enclosure|cowl|shroud|guard|hood|door|panel|fairing|canopy|fender|skin|bezel|bumper|cap|outer|casing|body_shell)(?:$|[\s._/-]|\d)/i;
@@ -298,6 +305,99 @@ function bodyLabel(b: KnollingBodyInput): string {
   return `${b.group ?? ''} ${b.name ?? ''} ${b.key}`;
 }
 
+function isOpticalBody(b: KnollingBodyInput): boolean {
+  if (b.isFastener === true) return false;
+  if (b.isOptical === true) return true;
+  if (typeof b.transmission === 'number' && Number.isFinite(b.transmission) && b.transmission > 0.5) return true;
+  return OPTICAL_RE.test(bodyLabel(b));
+}
+
+function aabbGap3(a: KnollingBounds, b: KnollingBounds): number {
+  const gx = Math.max(0, a.min[0] - b.max[0], b.min[0] - a.max[0]);
+  const gy = Math.max(0, a.min[1] - b.max[1], b.min[1] - a.max[1]);
+  const gz = Math.max(0, a.min[2] - b.max[2], b.min[2] - a.max[2]);
+  return Math.max(gx, gy, gz);
+}
+
+/** Resolves rigid decal/ticks children (`*_ticks`, `__text_decal_*`, `*_decal`, or explicit `hostKey`) to their host body key. */
+function buildRigidChildHostMap(bodies: readonly KnollingBodyInput[], asmDiag: number): Map<string, string> {
+  const byKey = new Map<string, KnollingBodyInput>();
+  const byName = new Map<string, KnollingBodyInput[]>();
+  for (const b of bodies) {
+    byKey.set(b.key, b);
+    const nm = b.name ?? b.key;
+    const arr = byName.get(nm);
+    if (arr) arr.push(b);
+    else byName.set(nm, [b]);
+  }
+  const proxTol = Math.max(5.0, 0.05 * asmDiag);
+  const resolveByRef = (ref: string, child: KnollingBodyInput): string | undefined => {
+    const exact = byKey.get(ref);
+    if (exact && exact.key !== child.key) return exact.key;
+    const list = byName.get(ref);
+    if (list && list.length > 0) {
+      let best: KnollingBodyInput | undefined;
+      let bestGap = Infinity;
+      for (const cand of list) {
+        if (cand.key === child.key) continue;
+        const g = aabbGap3(child.bounds, cand.bounds);
+        if (g < bestGap) { bestGap = g; best = cand; }
+      }
+      if (best) return best.key;
+    }
+    return undefined;
+  };
+
+  const hostMap = new Map<string, string>();
+  for (const b of bodies) {
+    if (b.hostKey && b.hostKey !== b.key && byKey.has(b.hostKey)) {
+      hostMap.set(b.key, b.hostKey);
+      continue;
+    }
+    for (const raw of [b.name ?? '', b.key]) {
+      if (!raw) continue;
+      const lastDot = raw.lastIndexOf('.');
+      const prefix = lastDot >= 0 ? raw.slice(0, lastDot + 1) : '';
+      const leaf = lastDot >= 0 ? raw.slice(lastDot + 1) : raw;
+      const candidates: string[] = [];
+      const ticksMatch = leaf.match(/^(.+?)_ticks(?:_\d+)?$/i);
+      if (ticksMatch) candidates.push(`${prefix}${ticksMatch[1]}`, ticksMatch[1]);
+      const textDecalMatch = leaf.match(/^__text_decal_(.+?)_\d+$/i);
+      if (textDecalMatch) candidates.push(`${prefix}${textDecalMatch[1]}`, textDecalMatch[1]);
+      const decalMatch = leaf.match(/^(.+?)_(?:decal|silkscreen)(?:_\d+)?$/i);
+      if (decalMatch) candidates.push(`${prefix}${decalMatch[1]}`, decalMatch[1]);
+      let found: string | undefined;
+      for (const candRef of candidates) {
+        const hostKey = resolveByRef(candRef, b);
+        if (!hostKey) continue;
+        const hostBody = byKey.get(hostKey)!;
+        if (aabbGap3(b.bounds, hostBody.bounds) <= proxTol) {
+          found = hostKey;
+          break;
+        }
+      }
+      if (found) {
+        hostMap.set(b.key, found);
+        break;
+      }
+    }
+  }
+  // Break any accidental cycles deterministically.
+  for (const [childKey, hostKey] of [...hostMap.entries()]) {
+    if (hostMap.has(hostKey)) {
+      let cur: string | undefined = hostKey;
+      const visited = new Set<string>([childKey]);
+      while (cur && hostMap.has(cur)) {
+        if (visited.has(cur)) { hostMap.delete(childKey); cur = undefined; break; }
+        visited.add(cur);
+        cur = hostMap.get(cur);
+      }
+      if (cur) hostMap.set(childKey, cur);
+    }
+  }
+  return hostMap;
+}
+
 function classifyTier(
   b: KnollingBodyInput,
   size: Vec3Tuple,
@@ -305,6 +405,13 @@ function classifyTier(
   globalMaxDim: number,
   maxVolume: number,
 ): KnollingTier {
+  if (isOpticalBody(b)) {
+    const maxDim = Math.max(size[0], size[1], size[2]);
+    if ((globalMaxDim > 0 && maxDim >= globalMaxDim * 0.45) || (maxVolume > 0 && volume >= maxVolume * 0.18)) {
+      return 'large';
+    }
+    return 'medium';
+  }
   if (FASTENER_RE.test(bodyLabel(b))) return 'fastener';
   const maxDim = Math.max(size[0], size[1], size[2]);
   if (globalMaxDim > 0 && maxDim <= globalMaxDim * 0.14 && (maxVolume <= 0 || volume <= maxVolume * 0.004)) {
@@ -364,15 +471,37 @@ export function computeKnollingLayout(
     };
   }
 
+  const asmSize0 = boundsSize(assembledBounds);
+  const asmDiag0 = Math.max(1e-3, Math.hypot(asmSize0[0], asmSize0[1], asmSize0[2]));
+  const rigidHostMap = buildRigidChildHostMap(bodies, asmDiag0);
+
   let globalMaxDim = 0;
   let maxVolume = 0;
-  const prepared = bodies.map((b, i) => {
+  const rigidChildren: { input: KnollingBodyInput; hostKey: string; size: Vec3Tuple; volume: number }[] = [];
+  const prepared: {
+    input: KnollingBodyInput;
+    assembledCenter: Vec3Tuple;
+    rotDeg: Vec3Tuple;
+    knollSize: Vec3Tuple;
+    footprint: number;
+    volume: number;
+    group: string;
+    materialKey: string;
+    tier: KnollingTier;
+  }[] = [];
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
     const size = sizes[i];
     const volume = volumes[i];
+    const hostKey = rigidHostMap.get(b.key);
+    if (hostKey) {
+      rigidChildren.push({ input: b, hostKey, size, volume });
+      continue;
+    }
     const flat = layFlat ? pickFlatRotation(size) : { rotDeg: [0, 0, 0] as Vec3Tuple, knollSize: size };
     globalMaxDim = Math.max(globalMaxDim, size[0], size[1], size[2]);
     maxVolume = Math.max(maxVolume, volume);
-    return {
+    prepared.push({
       input: b,
       assembledCenter: centers[i],
       rotDeg: flat.rotDeg,
@@ -382,8 +511,8 @@ export function computeKnollingLayout(
       group: b.group ?? '',
       materialKey: b.materialKey ?? '',
       tier: 'medium' as KnollingTier,
-    };
-  });
+    });
+  }
 
   for (const item of prepared) {
     item.tier = classifyTier(item.input, item.knollSize, item.volume, globalMaxDim, maxVolume);
@@ -507,6 +636,29 @@ export function computeKnollingLayout(
     if (maxZ > bMaxZ) bMaxZ = maxZ;
   }
 
+  // Rigidly attach decals (`scale_ticks`, `emboss mode=decal`) to their host's exact knolling transform & pivot.
+  for (const child of rigidChildren) {
+    const host = byKey.get(child.hostKey);
+    if (!host) continue;
+    const placement: KnollingPlacement = {
+      key: child.input.key,
+      name: child.input.name ?? child.input.key,
+      tier: host.tier,
+      row: host.row,
+      group: child.input.group ?? host.group,
+      materialKey: child.input.materialKey ?? host.materialKey,
+      knollRotDeg: host.knollRotDeg,
+      knollTranslation: host.knollTranslation,
+      assembledCenter: host.assembledCenter,
+      knollCenter: host.knollCenter,
+      knollBounds: host.knollBounds,
+      knollSize: host.knollSize,
+      volumeMm3: child.volume,
+    };
+    placements.push(placement);
+    byKey.set(placement.key, placement);
+  }
+
   return {
     floorZ,
     gapMm,
@@ -585,11 +737,26 @@ export function computeAssemblySequence(
   const asmRadius = Math.max(1e-6, 0.5 * asmDiag);
   const baseArc = Math.max(1e-3, Math.max(asmSize[2], Math.hypot(asmSize[0], asmSize[1]) * 0.25));
 
-  let globalMaxDim = 0;
-  for (const s of sizes) {
-    globalMaxDim = Math.max(globalMaxDim, s[0], s[1], s[2]);
+  const rigidHostMap = buildRigidChildHostMap(bodies, asmDiag);
+  const rigidChildrenByHost = new Map<string, KnollingBodyInput[]>();
+  const independentBodies: { input: KnollingBodyInput; size: Vec3Tuple }[] = [];
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
+    const hostKey = rigidHostMap.get(b.key);
+    if (hostKey) {
+      const list = rigidChildrenByHost.get(hostKey);
+      if (list) list.push(b);
+      else rigidChildrenByHost.set(hostKey, [b]);
+    } else {
+      independentBodies.push({ input: b, size: sizes[i] });
+    }
   }
-  const entries = bodies.map((b, idx) => {
+
+  let globalMaxDim = 0;
+  for (const item of independentBodies) {
+    globalMaxDim = Math.max(globalMaxDim, item.size[0], item.size[1], item.size[2]);
+  }
+  const entries = independentBodies.map(({ input: b, size }) => {
     const p = layout.byKey.get(b.key);
     if (!p) {
       throw new RangeError(`Assembly sequence body "${b.key}" is missing from the provided KnollingLayout.`);
@@ -601,17 +768,19 @@ export function computeAssemblySequence(
     const dist = Math.hypot(dx, dy, dz);
     const radialNorm = dist / asmRadius;
     const label = `${b.group ?? ''} ${p.name} ${p.key}`;
-    const bodyMaxDim = Math.max(sizes[idx][0], sizes[idx][1], sizes[idx][2]);
-    const isFastener = b.isFastener ?? (p.tier === 'fastener' || isFastenerLabel(label, bodyMaxDim, globalMaxDim));
+    const bodyMaxDim = Math.max(size[0], size[1], size[2]);
+    const optical = isOpticalBody(b);
+    const isFastener = b.isFastener ?? (!optical && (p.tier === 'fastener' || isFastenerLabel(label, bodyMaxDim, globalMaxDim)));
     const isThreadedFastener = isFastener && isThreadedFastenerLabel(label);
     const subassemblyId = inferSubassemblyId(p.key, p.name, p.group, b.subassemblyId);
     return {
       input: b,
       placement: p,
-      size: sizes[idx],
+      size,
       dist,
       radialNorm,
       volume: p.volumeMm3,
+      optical,
       isFastener,
       isThreadedFastener,
       subassemblyId,
@@ -640,7 +809,9 @@ export function computeAssemblySequence(
   const staged = entries.map((e) => {
     const stage = e.isFastener
       ? 'fastener'
-      : classifyAssemblyStage(e.placement, e.radialNorm, e.placement.key === primaryCoreKey);
+      : e.optical
+        ? 'internal'
+        : classifyAssemblyStage(e.placement, e.radialNorm, e.placement.key === primaryCoreKey);
     const stageIndex = STAGE_ORDER.indexOf(stage);
     return { ...e, stage, stageIndex };
   });
@@ -676,6 +847,7 @@ export function computeAssemblySequence(
 
   const steps: AssemblyStep[] = [];
   const byKey = new Map<string, AssemblyStep>();
+  let orderCounter = 0;
   for (let i = 0; i < n; i++) {
     const item = plan[i];
     const s = staged[item.index];
@@ -686,7 +858,7 @@ export function computeAssemblySequence(
     const step: AssemblyStep = {
       key: s.placement.key,
       name: s.placement.name,
-      order: i,
+      order: orderCounter++,
       stage: s.stage,
       stageIndex: s.stageIndex,
       subassemblyId: s.subassemblyId,
@@ -706,6 +878,36 @@ export function computeAssemblySequence(
     };
     steps.push(step);
     byKey.set(step.key, step);
+
+    // Rigidly co-animate attached decals (`scale_ticks`, `emboss mode=decal`) with their host body.
+    const decals = rigidChildrenByHost.get(step.key);
+    if (decals) {
+      for (const d of decals) {
+        const decalStep: AssemblyStep = {
+          key: d.key,
+          name: d.name ?? d.key,
+          order: orderCounter++,
+          stage: step.stage,
+          stageIndex: step.stageIndex,
+          subassemblyId: step.subassemblyId,
+          waveDepth: step.waveDepth,
+          parentIds: [step.key],
+          insertionAxis: step.insertionAxis,
+          standoffDistance: step.standoffDistance,
+          screwTurns: step.screwTurns,
+          isFastener: false,
+          tStart: step.tStart,
+          tEnd: step.tEnd,
+          liftArcMm: step.liftArcMm,
+          knollRotDeg: step.knollRotDeg,
+          knollTranslation: step.knollTranslation,
+          assembledCenter: step.assembledCenter,
+          knollCenter: step.knollCenter,
+        };
+        steps.push(decalStep);
+        byKey.set(decalStep.key, decalStep);
+      }
+    }
   }
 
   return {

@@ -444,3 +444,62 @@ test('handles empty assembly, layFlat=false, and refuses invalid/non-finite/inve
   assert.throws(() => evaluateAssemblyCameraAt(seq, Infinity), /finite/);
   assert.throws(() => computeAssemblySequence([makeBox('missing', 0, 0, 0, 5, 5, 5)], upright), /missing from/);
 });
+
+test('rigidly attaches scale_ticks/text decals, anchors largest ground base at order 0, aligns coaxial X knobs, and excludes optical lenses from fasteners (#5882)', () => {
+  const microscope: KnollingBodyInput[] = [
+    // Deliberately put floating subassembly alphabetically BEFORE base_plate to catch alphabetical tie-break bugs.
+    makeBox('b_barrel', 0, 22, 95, 16, 16, 26, { name: 'a_lenses_asm.obj_4.barrel' }),
+    makeBox('b_lens', 0, 22, 80, 8, 8, 2, { name: 'a_lenses_asm.obj_4.tip_lens', transmission: 0.94 }),
+    makeBox('b_cap', 0, 22, 130, 32, 32, 10, { name: 'head_asm.eyepiece_cap' }),
+    makeBox('b_ticks', 0, 22, 130, 33, 33, 5, { name: 'head_asm.eyepiece_cap_ticks' }),
+    makeBox('b_text', 0, 22, 135.2, 12, 6, 0.2, { name: 'head_asm.__text_decal_eyepiece_cap_0' }),
+    makeBox('b_base', 0, 0, 9, 110, 140, 18, { name: 'z_stand.base_plate' }),
+    makeBox('b_pillar', 0, -48, 68.2, 34, 28, 100, { name: 'z_stand.pillar' }),
+    makeBox('b_knob_l', -23.2, -48, 56, 12, 28, 28, { name: 'knobs_asm.knob_l' }),
+    makeBox('b_knob_fine', -34.4, -48, 56, 10, 18, 18, { name: 'knobs_asm.knob_l_fine' }),
+  ];
+
+  const layout = computeKnollingLayout(microscope, { floorZ: 0, gapMm: 6 });
+  const seq = computeAssemblySequence(microscope, layout, { assembleEndT: 0.78 });
+
+  // 1. Largest ground base (`base_plate`) MUST be order 0, waveDepth 0 (never floating barrel).
+  const baseStep = seq.byKey.get('b_base')!;
+  const pillarStep = seq.byKey.get('b_pillar')!;
+  const barrelStep = seq.byKey.get('b_barrel')!;
+  assert.equal(baseStep.order, 0);
+  assert.equal(baseStep.waveDepth, 0);
+  assert.ok(baseStep.order < pillarStep.order);
+  assert.ok(pillarStep.order < barrelStep.order);
+
+  // 2. scale_ticks & __text_decal_* stay rigidly welded to eyepiece_cap across every t in [0, 1].
+  const capStep = seq.byKey.get('b_cap')!;
+  const ticksStep = seq.byKey.get('b_ticks')!;
+  const textStep = seq.byKey.get('b_text')!;
+  assert.deepEqual(ticksStep.parentIds, ['b_cap']);
+  assert.deepEqual(textStep.parentIds, ['b_cap']);
+  assert.deepEqual(ticksStep.assembledCenter, capStep.assembledCenter);
+  assert.deepEqual(textStep.assembledCenter, capStep.assembledCenter);
+  assert.deepEqual(ticksStep.insertionAxis, capStep.insertionAxis);
+  assert.equal(ticksStep.tStart, capStep.tStart);
+  assert.equal(ticksStep.tEnd, capStep.tEnd);
+  for (const t of [0, 0.25, 0.5, 0.7, 1]) {
+    const poses = new Map(evaluateAssemblyPoseAt(seq, t).map((p) => [p.key, p]));
+    assert.deepEqual(poses.get('b_ticks')!.translation, poses.get('b_cap')!.translation, `ticks drifted from cap at t=${t}`);
+    assert.deepEqual(poses.get('b_ticks')!.rotationDeg, poses.get('b_cap')!.rotationDeg, `ticks rotated away from cap at t=${t}`);
+    assert.deepEqual(poses.get('b_text')!.translation, poses.get('b_cap')!.translation, `text decal drifted from cap at t=${t}`);
+    assert.deepEqual(poses.get('b_text')!.rotationDeg, poses.get('b_cap')!.rotationDeg, `text decal rotated away from cap at t=${t}`);
+  }
+
+  // 3. Coaxial side-mounted X-axis knobs MUST approach along [-1, 0, 0], NOT [0, 0, 1].
+  const knobL = seq.byKey.get('b_knob_l')!;
+  const knobFine = seq.byKey.get('b_knob_fine')!;
+  assert.deepEqual(knobL.insertionAxis, [-1, 0, 0]);
+  assert.deepEqual(knobFine.insertionAxis, [-1, 0, 0]);
+  assert.ok(pillarStep.order < knobL.order && knobL.order < knobFine.order);
+
+  // 4. Optical glass tip_lens (transmission=0.94) MUST NOT be classified as a fastener.
+  const lensStep = seq.byKey.get('b_lens')!;
+  assert.equal(lensStep.isFastener, false);
+  assert.notEqual(lensStep.stage, 'fastener');
+  assert.equal(lensStep.stage, 'internal');
+});
