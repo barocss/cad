@@ -174,7 +174,7 @@ export function matchSpecificGeometryRefusal(
     return geomRefused('Adjust the statement dimensions or options to satisfy the geometric input constraints.');
   }
 
-  if (/\bG2_FILLET_UNSUPPORTED_TOPOLOGY\b|G2 curvature continuity requires|G2 cross-section strips cannot be combined/i.test(msg)) {
+  if (/\bG2_FILLET_UNSUPPORTED_TOPOLOGY\b|G2 curvature continuity requires|G2 cross-section (?:strips|continuity)/i.test(msg)) {
     return {
       kind: 'geometry_refused',
       severity: 'error',
@@ -184,7 +184,7 @@ export function matchSpecificGeometryRefusal(
         action: 'adjust_value',
         parameter: 'continuity',
         candidates: ['g1'],
-        hint: 'Switch to continuity=g1 for curved or multi-face edges, or apply continuity=g2 only to straight edges between two planar faces.',
+        hint: 'Use continuity=g1 (optionally with corner=g2 for smooth 3+ edge corners), or apply continuity=g2 only to non-intersecting straight edges between two planar faces.',
       },
     };
   }

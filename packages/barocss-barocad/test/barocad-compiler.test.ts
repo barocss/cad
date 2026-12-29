@@ -13814,8 +13814,8 @@ scale_ticks dial face=conical count=36 major_every=6 h=4.5 width=0.3 depth=0.12 
     }
   }
   assert.ok(minPerp >= 0.015, `expected decal strokes outside cone (>=0.015 mm), got ${minPerp}`);
-  assert.ok(maxZNearPosY > 7.9, `expected "00" numeral placed above ticks near smaller upper end, got maxZ=${maxZNearPosY}`);
-  assert.ok(maxYOnLabel - minYOnLabel > 2.0, `expected two-digit "00" width > 2.0 mm, got ${maxYOnLabel - minYOnLabel}`);
+  assert.ok(maxZNearPosY > 7.9, `expected "0" numeral placed above ticks near smaller upper end, got maxZ=${maxZNearPosY}`);
+  assert.ok(maxYOnLabel - minYOnLabel > 0.9, `expected single-digit "0" width > 0.9 mm, got ${maxYOnLabel - minYOnLabel}`);
   const dsl = decompileStudioDocToBarocad(cLbl.doc);
   assert.match(dsl, /\bscale_ticks\s+dial\s+face=conical\s+count=36\s+major_every=6\b[^\n]*\blabels=deg\s+label_every=6\s+label_size=1\.8\b/);
   const vrCone = verifyBarocadScript(coneLblSrc, { strictBrep: true, checkRoundTrip: true });
@@ -16853,4 +16853,225 @@ test('#5877 & #5890: 43-body 18-turn helix assembly clearance stays fast (<3s) a
   assert.equal(pairOnlyClr.overlappingPairs[0]?.volumeDeferred, true);
   assert.equal(pairOnlyClr.overlappingPairs[0]?.exactVolumeStatus, 'deferred_budget');
   assert.equal(pairOnlyClr.overlappingPairs[0]?.exactVolumeMm3, null);
+});
+
+test('#5982 bezier revolve -> shell open=bottom|top|axis=x|axis=y|multi-bezier -> rim fillet completes fast (<2s) with analytic torus rims and lossless round-trip', () => {
+  const cases: readonly { readonly label: string; readonly src: string }[] = [
+    {
+      label: 'open=bottom z bell',
+      src: `sketch s on xz:
+  move [0, 0]
+  line [50, 0]
+  bezier c1=[50, 35] c2=[36, 65] to=[0, 70]
+  close
+revolve dome_bell from s axis=z angle=360
+shell dome_bell t=3.0 open=bottom
+fillet dome_bell r=1.0 edges=bottom`,
+    },
+    {
+      label: 'open=top z vase',
+      src: `sketch s on xz:
+  move [0, 0]
+  line [24, 0]
+  bezier c1=[35, 25] c2=[28, 55] to=[20, 70]
+  line [0, 70]
+  close
+revolve vase from s axis=z angle=360
+shell vase t=3.0 open=top
+fillet vase r=1.0 edges=top`,
+    },
+    {
+      label: 'multi-bezier open=bottom bell',
+      src: `sketch s on xz:
+  move [0, 0]
+  line [50, 0]
+  bezier c1=[50, 20] c2=[44, 32] to=[34, 42]
+  bezier c1=[24, 52] c2=[16, 64] to=[0, 70]
+  close
+revolve bell2 from s axis=z angle=360
+shell bell2 t=3.0 open=bottom
+fillet bell2 r=1.0 edges=bottom`,
+    },
+    {
+      label: 'horizontal axis=x open=back bell',
+      src: `sketch s on xy:
+  move [0, 0]
+  line [0, 50]
+  bezier c1=[35, 50] c2=[65, 36] to=[70, 0]
+  close
+revolve bell_x from s axis=x angle=360
+shell bell_x t=3.0 open=back
+fillet bell_x r=1.0 edges=all`,
+    },
+    {
+      label: 'horizontal axis=y open=right bell',
+      src: `sketch s on xy:
+  move [0, 0]
+  line [50, 0]
+  bezier c1=[50, 35] c2=[36, 65] to=[0, 70]
+  close
+revolve bell_y from s axis=y angle=360
+shell bell_y t=3.0 open=right
+fillet bell_y r=1.0 edges=all`,
+    },
+  ];
+  for (const tc of cases) {
+    const t0 = performance.now();
+    const comp = compileBarocad(tc.src, { strictBrep: true });
+    const dt = performance.now() - t0;
+    assert.equal(comp.ok, true, `#5982 [${tc.label}] failed: ${comp.ok ? '' : comp.errors.join('; ')}`);
+    assert.ok(dt < 2000, `#5982 [${tc.label}] took ${dt.toFixed(1)} ms (budget < 2000 ms)`);
+    if (comp.ok) {
+      assert.equal(comp.warnings.length, 0, `#5982 [${tc.label}] unexpected warnings: ${comp.warnings.join('; ')}`);
+      const brep = partBreps(comp.doc)[0]?.brep;
+      assert.ok(brep, `#5982 [${tc.label}] missing brep`);
+      assert.equal(checkBrep(brep, { strict: true }).valid, true);
+      const torusFaces = brep.faces.filter((f) => f.analytic?.kind === 'torus').length;
+      assert.ok(torusFaces >= 4, `#5982 [${tc.label}] expected >=4 analytic torus faces, got ${torusFaces}`);
+    }
+    const v = verifyBarocadScript(tc.src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5982 [${tc.label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5982 [${tc.label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+});
+
+test('#5967 yz/xz/tangent/inverted arch extrusions match curved top/bottom arch rims on edges=top|bottom with lossless round-trip', () => {
+  const cases: readonly [string, string][] = [
+    [
+      'yz arch edges=top',
+      `part arch_body:
+  sketch s_arch on yz at=[-40, 0, 0]:
+    move [-50, 0]
+    line [50, 0]
+    line [50, 30]
+    arc to=[-50, 30] via=[0, 55]
+    close
+  extrude arch from s_arch depth=80
+  fillet arch r=2.0 edges=top
+place arch_body as ab at=[0, 0, 0]`,
+    ],
+    [
+      'xz arch edges=top',
+      `sketch s on xz at=[0, -40, 0]:
+  move [-50, 0]
+  line [50, 0]
+  line [50, 30]
+  arc to=[-50, 30] via=[0, 55]
+  close
+extrude a from s depth=80
+fillet a r=2.0 edges=top`,
+    ],
+    [
+      'yz tangent semicircle arch edges=top',
+      `sketch s on yz at=[-40, 0, 0]:
+  move [-50, 0]
+  line [50, 0]
+  line [50, 30]
+  arc to=[-50, 30] via=[0, 80]
+  close
+extrude a from s depth=80
+fillet a r=2.0 edges=top`,
+    ],
+    [
+      'yz inverted arch edges=bottom',
+      `sketch s on yz at=[-40, 0, 0]:
+  move [-50, 55]
+  line [50, 55]
+  line [50, 25]
+  arc to=[-50, 25] via=[0, 0]
+  close
+extrude a from s depth=80
+fillet a r=2.0 edges=bottom`,
+    ],
+  ];
+  for (const [label, src] of cases) {
+    const comp = compileBarocad(src, { strictBrep: true });
+    assert.equal(comp.ok, true, `#5967 [${label}] failed`);
+    if (comp.ok) {
+      assert.equal(comp.warnings.length, 0, `#5967 [${label}] unexpected skip warnings: ${comp.warnings.join('; ')}`);
+    }
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5967 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5967 [${label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+});
+
+test('#5975 scale_ticks face=conical labels=deg orients digits upright on reverse-taper (r1 < r2) and horizontal (axis=x|y) cones', () => {
+  const src = `material brass preset=brass_turned
+material ink base="#1a1d24" metalness=0.05 roughness=0.55
+cone flared_z r1=14 r2=22 h=10 at=[0, -32, 5] material=brass
+scale_ticks flared_z face=conical mode=decal count=12 major_every=3 labels=deg label_every=3 label_size=2.4 h=3.2 color="#1a1d24" material=ink
+sketch prof on xz:
+  polygon [[-6, 14], [6, 22], [6, 0], [-6, 0]]
+revolve dial_x from prof axis=x material=brass
+transform dial_x at=[0, 32, 24]
+scale_ticks dial_x face=conical axis=x mode=decal count=12 major_every=3 labels=deg label_every=3 label_size=2.4 h=3.2 color="#1a1d24" material=ink`;
+  const comp = compileBarocad(src, { strictBrep: true });
+  assert.equal(comp.ok, true, comp.ok ? '' : comp.errors.join('; '));
+  if (comp.ok) {
+    const cross = (a: readonly number[], b: readonly number[]) => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const loopSketches = comp.doc.nodes.filter(
+      (n): n is Extract<typeof n, { kind: 'sketch'; profile: 'loop' }> => n.kind === 'sketch' && n.profile === 'loop' && Boolean(n.plane),
+    );
+    const flaredPlanes = loopSketches.filter((n) => n.plane!.origin[1] < 0).map((n) => n.plane!);
+    const dialXPlanes = loopSketches.filter((n) => n.plane!.origin[1] > 0).map((n) => n.plane!);
+    assert.equal(flaredPlanes.length, 9, 'expected 9 digit sketches (0, 90, 180, 270) on flared_z');
+    assert.equal(dialXPlanes.length, 9, 'expected 9 digit sketches (0, 90, 180, 270) on dial_x');
+    const cosZ = 10 / Math.hypot(10, 8);
+    for (const p of flaredPlanes) {
+      const up = cross(p.normal, p.xAxis);
+      assert.ok(Math.abs(up[2] - cosZ) < 1e-4, `flared_z digit up.z must be +${cosZ.toFixed(4)} (upright +Z), got ${up[2]}`);
+      const handed = cross(p.xAxis, up);
+      const nDot = handed[0] * p.normal[0] + handed[1] * p.normal[1] + handed[2] * p.normal[2];
+      assert.ok(nDot > 0.999, `flared_z digit plane must be right-handed, dot=${nDot}`);
+    }
+    const sinX = 8 / Math.hypot(12, 8);
+    for (const p of dialXPlanes) {
+      const up = cross(p.normal, p.xAxis);
+      const ry = p.origin[1] - 32;
+      const rz = p.origin[2] - 24;
+      const rl = Math.hypot(ry, rz) || 1;
+      const radUp = (up[1] * ry + up[2] * rz) / rl;
+      assert.ok(Math.abs(radUp - sinX) < 1e-4, `dial_x digit radial up must be +${sinX.toFixed(4)} (radially outward), got ${radUp}`);
+    }
+  }
+  const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v.ok, true, v.errors.join('; '));
+  assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v.roundTripVolRelErr}`);
+});
+
+test('#5990 scale_ticks count=12 defaults to divisor-aware major_every=3 (0, 90, 180, 270), formats 0° as "0", and preserves explicit major_every=5 on round-trip', () => {
+  const defaultSrc = `material dial_dark preset=aluminum_anodized_black
+sketch dial_sk on xy at=[0, 0, 0]:
+  circle r=32
+extrude dial_body from dial_sk h=4 material=dial_dark
+scale_ticks dial_body face=planar r=26 count=12 h=3.5 width=0.8 depth=0.4 labels=deg mode=decal color="#f5f5f5"`;
+  const cDef = compileBarocad(defaultSrc, { strictBrep: true });
+  assert.equal(cDef.ok, true, cDef.ok ? '' : cDef.errors.join('; '));
+  if (cDef.ok) {
+    const digits = cDef.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop');
+    // 0 (1 digit) + 90 (2) + 180 (3) + 270 (3) = 9 digits (NOT 00, 150, 300 = 8 digits!)
+    assert.equal(digits.length, 9, `expected 9 digits for symmetric 0/90/180/270, got ${digits.length}`);
+    const dsl = decompileStudioDocToBarocad(cDef.doc);
+    assert.match(dsl, /\bmajor_every=3\b/, 'default divisor-aware major_every=3 for count=12 must round-trip explicitly');
+  }
+  const vDef = verifyBarocadScript(defaultSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vDef.ok, true, vDef.errors.join('; '));
+  assert.ok((vDef.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Explicit major_every=5 override on count=12 must be preserved on decompile & round-trip
+  const exp5Src = defaultSrc.replace('count=12 ', 'count=12 major_every=5 ');
+  const cExp5 = compileBarocad(exp5Src, { strictBrep: true });
+  assert.equal(cExp5.ok, true);
+  if (cExp5.ok) {
+    const dsl5 = decompileStudioDocToBarocad(cExp5.doc);
+    assert.match(dsl5, /\bmajor_every=5\b/, 'explicit major_every=5 on count=12 must be preserved in decompiled DSL');
+  }
+  const vExp5 = verifyBarocadScript(exp5Src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vExp5.ok, true, vExp5.errors.join('; '));
+  assert.ok((vExp5.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });

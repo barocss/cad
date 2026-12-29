@@ -451,7 +451,13 @@ export function runFinishBrepEdgesWithFallback(
     || !!Object.keys(options.edgeSetbacks ?? {}).length;
   if (hasCustomSetback && (kind !== 'fillet' || (options.shape && options.shape.kind !== 'circular'))) {
     if (options.strictG2Planar) {
-      refuseFillet('G2_FILLET_UNSUPPORTED_TOPOLOGY', 'G2 cross-section strips cannot be combined directly with setback corners; use corner: "g2" on circular strips or apply G2 continuity to non-intersecting planar edges.', makeDiagnostic('G2_FILLET_UNSUPPORTED_TOPOLOGY', [...names]));
+      const msg = options.corner === 'g2'
+        ? 'G2 cross-section continuity (continuity=g2) cannot be combined with G2 corner patches (corner=g2); use continuity=g1 with corner=g2 for smooth 3+ edge corners, or apply continuity=g2 (without corner=g2) to non-intersecting straight planar edges.'
+        : 'G2 cross-section continuity (continuity=g2) cannot be combined directly with setback corners; use continuity=g1 with corner=g2 or setback on circular strips, or apply continuity=g2 to non-intersecting straight planar edges.';
+      const hint = options.corner === 'g2'
+        ? 'Use continuity=g1 with corner=g2 for smooth 3+ edge corners, or apply continuity=g2 without corner=g2 to non-intersecting planar edges.'
+        : 'Use continuity=g1 with corner=g2 or setback, or apply continuity=g2 to non-intersecting planar edges.';
+      refuseFillet('G2_FILLET_UNSUPPORTED_TOPOLOGY', msg, makeDiagnostic('G2_FILLET_UNSUPPORTED_TOPOLOGY', [...names], hint));
     }
     refuse('PARAMETER', 'Custom setbacks require a circular fillet.');
   }

@@ -117,17 +117,24 @@ function computeTickAndLabelLayout(
   };
 }
 
+export function defaultScaleTicksMajorEvery(count: number): number {
+  if (count % 5 === 0) return 5;
+  if (count % 3 === 0) return 3;
+  if (count % 4 === 0) return 4;
+  if (count % 2 === 0) return 2;
+  return Math.min(5, count);
+}
+
 function formatScaleLabelValue(
   i: number,
   count: number,
   labelMin: number,
   labelMax: number,
-  hasCustomRange: boolean,
 ): string {
   const raw = labelMin + ((labelMax - labelMin) * i) / count;
   const rounded = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : Number(raw.toFixed(1));
   const val = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
-  return !hasCustomRange && val >= 0 && val < 10 ? String(val).padStart(2, '0') : String(val);
+  return String(val);
 }
 
 function buildLabelDecalIndices(
@@ -140,7 +147,6 @@ function buildLabelDecalIndices(
   labelSize: number,
   labelMin: number,
   labelMax: number,
-  hasCustomRange: boolean,
 ): number[] {
   const { e1, e2 } = buildOrthonormalBasis(host.axis);
   const u = host.axis;
@@ -180,7 +186,9 @@ function buildLabelDecalIndices(
     const nx = ns * (cosA * rx - sinA * u[0]);
     const ny = ns * (cosA * ry - sinA * u[1]);
     const nz = ns * (cosA * rz - sinA * u[2]);
-    const upSign = isCone ? (ns === -1 ? (u[2] >= 0 ? 1 : -1) : -1) : 1;
+    // Vertical cones orient labels upright toward +Z (handling both r1>r2 and reverse-taper r1<r2);
+    // horizontal cones (axis=x|y) orient labels radially outward toward the wider rim (+g, upward at 12 o'clock).
+    const upSign = isCone ? (Math.abs(u[2]) > 0.5 ? (u[2] >= 0 ? 1 : -1) : 1) : 1;
     const upVec: Vec3 = { x: gx * upSign, y: gy * upSign, z: gz * upSign };
     const nVec: Vec3 = { x: nx, y: ny, z: nz };
     // Right-reading horizontal axis facing outward normal: cross(upVec, nVec), so yAxis = cross(nVec, xAxis) = upVec.
@@ -194,7 +202,7 @@ function buildLabelDecalIndices(
       normal: [nx, ny, nz],
       xAxis: [rightVec.x, rightVec.y, rightVec.z],
     };
-    const text = formatScaleLabelValue(i, count, labelMin, labelMax, hasCustomRange);
+    const text = formatScaleLabelValue(i, count, labelMin, labelMax);
     const widths: number[] = [];
     let totalW = 0;
     for (let ci = 0; ci < text.length; ci++) {
@@ -664,7 +672,7 @@ export function tryEmitScaleTicksStatement(
   }
   const count = countRaw;
 
-  let majorEvery = 5;
+  let majorEvery = defaultScaleTicksMajorEvery(count);
   if (kv.major_every !== undefined) {
     const meRaw = evalScalarExpr(kv.major_every, env, 'scale_ticks major_every');
     if (!Number.isFinite(meRaw) || !Number.isInteger(meRaw) || meRaw < 0) {
@@ -846,7 +854,6 @@ export function tryEmitScaleTicksStatement(
           bandLayout.effLabelSize!,
           labelMin,
           labelMax,
-          hasCustomLabelRange,
         ),
       ])
     : ticksBaseIdx;

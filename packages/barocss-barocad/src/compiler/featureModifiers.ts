@@ -18,7 +18,7 @@ import {
   resolvePersistentEdgeToken,
   type PersistentRefMatchResult,
 } from './edgeKeyMatching.js';
-import { filterTargetEdges } from './pathAndSweepBuilders.js';
+import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './edgeFilterClassification.js';
 import { applySelectiveEdgeFinishFallback } from './selectiveEdgeFinish.js';
 import { buildOffsetAnalyticSectionSketch } from './sketchBuilders.js';
 import {
@@ -745,13 +745,22 @@ export function tryEmitBodyModifierStatement(
         throw new Error(`fillet continuity/corner G2 on "${targetId}" matched 0 edges`);
       }
       if (!explicitEdgeKeys || unresolvedEdges.length === 0) {
-        ctx.warnings.push(
-          explicitEdgeKeys
-            ? `Line ${lineNo}: skipped ${op} on "${targetId}" (explicit edges list matched 0 edges)`
-            : edgeFilter === 'all'
-              ? `Line ${lineNo}: skipped ${op} on "${targetId}" (no edges found)`
-              : `Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched 0 edges)`,
-        );
+        if (explicitEdgeKeys) {
+          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (explicit edges list matched 0 edges)`);
+        } else if (edgeFilter === 'all') {
+          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (no edges found)`);
+        } else {
+          const suggestions: string[] = [];
+          for (const cand of EDGE_FILTER_CANDIDATES) {
+            if (cand === edgeFilter) continue;
+            const n = filterTargetEdges(slice.body.mesh, cand).length;
+            if (n > 0) suggestions.push(`${cand} (${n})`);
+          }
+          const hint = suggestions.length > 0
+            ? `; try edges=${suggestions.slice(0, 5).join(' | ')}`
+            : '';
+          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched 0 edges${hint})`);
+        }
       }
     } else {
       const makeEdgeNode = (parentNodeIdx: number, parentSide: Side, edges: string[]): ModelNode => (
