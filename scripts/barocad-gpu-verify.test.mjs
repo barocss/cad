@@ -2954,4 +2954,84 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('threads --isolate/--ghost-opacity into CPU studio ghost shells and warns explicitly on CPU flat/shaded (#6063)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-cpu-isolate-6063-'));
+    try {
+      const srcPath = join(tmp, 'isolate.barocad');
+      writeFileSync(srcPath, [
+        'material m_slate preset=gunmetal_satin',
+        'material m_brass preset=brass_turned finish=turned finish_axis=x',
+        'part net_cap material=m_slate:',
+        '  box cap size=[36, 28, 12] anchor=base',
+        'part knob_side material=m_brass:',
+        '  cylinder k1 r=9 h=14 axis=x at=[26, 0, 8]',
+      ].join('\n'), 'utf8');
+      const unisoDir = join(tmp, 'studio-uniso');
+      const isoDir = join(tmp, 'studio-iso');
+      const flatDir = join(tmp, 'flat-iso');
+      const repUniso = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, srcPath, '--out', unisoDir, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light',
+        '--views', 'iso', '--size', '320x240', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+      const repIso = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, srcPath, '--out', isoDir, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light',
+        '--isolate', 'net_cap.cap', '--ghost-opacity', '0.18', '--views', 'iso', '--size', '320x240', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+      const repFlat = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, srcPath, '--out', flatDir, '--backend', 'cpu', '--cpu-mode', 'flat',
+        '--isolate', 'net_cap.cap', '--ghost-opacity', '0.18', '--views', 'iso', '--size', '320x240', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+
+      assert.equal(repUniso.ok, true);
+      assert.equal(repIso.ok, true);
+      assert.equal(repIso.warnings.length, 0, `expected zero warnings on CPU studio --isolate, got ${JSON.stringify(repIso.warnings)}`);
+      const a = decodePngToRgba(readFileSync(join(unisoDir, 'iso.png'))).rgba;
+      const b = decodePngToRgba(readFileSync(join(isoDir, 'iso.png'))).rgba;
+      let diffPx = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) diffPx++;
+      }
+      assert.ok(diffPx > 800, `expected CPU studio --isolate to ghost non-target body (diffPx=${diffPx})`);
+      assert.equal(repFlat.ok, true);
+      assert.ok(
+        repFlat.warnings.some((w) => /--isolate ignored on cpu flat backend/i.test(w)),
+        `expected explicit --isolate warning on CPU flat mode, got ${JSON.stringify(repFlat.warnings)}`,
+      );
+
+      // #6063 R2: unmatched & ambiguous CPU --isolate targets emit canonical unknown_reference diagnostics matching #6000.
+      const missDir = join(tmp, 'studio-miss');
+      const repMiss = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, srcPath, '--out', missDir, '--backend', 'cpu', '--cpu-mode', 'studio',
+        '--isolate', 'nonexistent_part', '--views', 'iso', '--size', '200x150', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+      assert.equal(repMiss.ok, true);
+      assert.ok(
+        repMiss.warnings.some((w) => /^render: isolate target "nonexistent_part" matched no body/i.test(w)),
+        `expected canonical isolate warning, got ${JSON.stringify(repMiss.warnings)}`,
+      );
+      assert.ok(
+        Array.isArray(repMiss.diagnostics) && repMiss.diagnostics.some((d) => d.kind === 'unknown_reference'),
+        `expected unknown_reference diagnostic on unmatched CPU --isolate, got ${JSON.stringify(repMiss.diagnostics)}`,
+      );
+
+      const ambSrc = join(tmp, 'ambig.barocad');
+      writeFileSync(ambSrc, 'part a:\n  box dup size=[10,10,10]\npart b:\n  box dup size=[10,10,10] at=[20,0,0]\n', 'utf8');
+      const repAmb = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, ambSrc, '--out', join(tmp, 'studio-amb'), '--backend', 'cpu', '--cpu-mode', 'studio',
+        '--isolate', 'dup', '--views', 'iso', '--size', '200x150', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+      assert.equal(repAmb.ok, true);
+      assert.ok(
+        repAmb.warnings.some((w) => /^render: isolate target "dup" is ambiguous/i.test(w)),
+        `expected canonical ambiguous isolate warning, got ${JSON.stringify(repAmb.warnings)}`,
+      );
+      assert.ok(
+        Array.isArray(repAmb.diagnostics) && repAmb.diagnostics.some((d) => d.kind === 'unknown_reference'),
+        `expected unknown_reference diagnostic on ambiguous CPU --isolate, got ${JSON.stringify(repAmb.diagnostics)}`,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -255,7 +255,7 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
   let rel = p - o;
   let along = dot(rel, a) / s;
   let radial = rel - dot(rel, a) * a;
-  let b1 = band(1.0, fp);
+  let b1 = select(band(1.0, fp), 1.0 - smoothstep(0.18, 0.44, fp), kind == 4u);
   switch kind {
     case 1u: { return fbm(q, 3, fp); }
     case 2u: { return fbm(q, 4, fp) + 0.35 * smoothstep(0.62, 0.8, vnoise(q * 0.7 + vec3f(5.0))) * band(0.7, fp); }
@@ -319,7 +319,9 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   // while keeping leather_grain (11u) properly Nyquist-filtered to prevent RT moire (#6017).
   let fpScale = select(select(1.0, 0.42, kind >= 8u || kind == 6u), 0.65, kind == 11u);
   let fp = (footprint * fpScale) / s;
-  let fade = select(band(1.0, fp), band(0.45, fp), kind == 11u);
+  // Strictly pre-Nyquist band-limit concentric turned grooves (4u) so RT never produces concentric moire (#6054),
+  // while keeping radial azimuthal anisotropy (aniso = 0.82) at full strength for sunburst/butterfly sheen.
+  let fade = select(select(band(1.0, fp), band(0.45, fp), kind == 11u), 1.0 - smoothstep(0.18, 0.44, fp), kind == 4u);
   let r = meshAxes();
   let nl = normalize(transpose(r) * n);
   if (kind == 13u) {

@@ -523,6 +523,7 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   let dpy = dpdy(local);
   let areaFp = sqrt(length(cross(dpx, dpy)));
   let footprint = select(max(length(dpx), length(dpy)), areaFp, areaFp > 1e-9);
+  let maxFp = max(length(dpx), length(dpy));
   if (clippedAway(in.world)) { discard; }
   // Alpha cutout (pick.w: the cutoff × 1000; 0 off).
   if (object.pick.w > 0u && alpha < f32(object.pick.w) / 1000.0) { discard; }
@@ -536,7 +537,9 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   }
   let base = in.color.rgb * texel.rgb * shaderColor(in.uv, in.world, n);
   var layer = plainLayer(n, roughness);
-  if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, footprint); }
+  // Concentric turned grooves (kind 4u) use max screen derivative so oblique radial rings never alias in 1-spp RT (#6054).
+  let finishFp = select(footprint, maxFp, u32(object.finish.x + 0.5) == 4u);
+  if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, finishFp); }
   // On the interior back face of a transparent volume, suppress clearcoat glare so dark tinted glass does not double-reflect the sky.
   if (alpha < 0.999 && !front) { layer.coat = 0.0; }
   let trans = clamp(object.meshOrigin.w, 0.0, 1.0) * (1.0 - metallic);
@@ -557,14 +560,19 @@ fn litColor(in: VOut, front: bool) -> vec4f {
       let airyR = thinFilmAiry(novGlass, layer.film, 1.52);
       let airyPeak = max(max(airyR.r, airyR.g), max(airyR.b, 1e-4));
       let airyNorm = clamp(airyR / airyPeak, vec3f(0.30), vec3f(1.0));
-      let filmChroma = smoothstep(0.38, 0.78, clamp(layer.film, 0.0, 1.0));
-      glassRefl = mix(vec3f(glassF) * airyNorm, airyR, filmChroma);
+      let arTint = mix(vec3f(0.78, 0.88, 1.0), airyNorm, smoothstep(0.48, 0.80, clamp(layer.film, 0.0, 1.0)));
+      let filmChroma = smoothstep(0.48, 0.82, clamp(layer.film, 0.0, 1.0));
+      glassRefl = mix(vec3f(glassF) * arTint, airyR, filmChroma);
     }
     let glassEffF = max(max(glassRefl.r, glassRefl.g), glassRefl.b);
     let glassAlpha = clamp(mix(0.025, 0.44, glassF) + (1.0 - trans) * 0.30 + max(0.0, glassEffF - glassF) * 0.45 + frost * 0.54, 0.02, 0.82);
     let reflDir = reflect(-vGlass, cn);
     var crGlass = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, smoothstep(-0.3, 0.3, dot(reflDir, frame.up.xyz)));
-    if (productStyle()) { crGlass = productStudioEnv(reflDir, roughness); }
+    if (productStyle()) {
+      crGlass = productStudioEnv(reflDir, roughness);
+      // Warm-studio RT lifts softboxes ~3x for opaque metals; keep clear AR crystals physically restrained so dark dials keep deep chroma (#6054).
+      if (warmStudioStyle()) { crGlass *= mix(0.24, 1.0, frost); }
+    }
     else if (frame.up.w > 0.0) { crGlass = envReflect(reflDir, roughness) * frame.up.w; }
     var frostScatter = vec3f(0.0);
     if (frost > 1e-4) {

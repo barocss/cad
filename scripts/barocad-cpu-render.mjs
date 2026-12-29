@@ -6,6 +6,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildSectionClipPlane, expandBodyMaterialGroups } from './barocad-gpu-verify-helpers.mjs';
+import { matchesIsolateTarget, resolveIsolateTargetsAgainstBodies, resolveVerifySceneExtras } from './barocad-callout-overlay.mjs';
 import { resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
@@ -256,14 +257,34 @@ function sanitizeFinishAxis(axis) {
  * sRGB -> linear RGB), metallic, roughness, optical glass (`opacity`/`transmission`/`ior`/`film`),
  * and procedural surface finish (`finish`/`finishScale`/`finishStrength`/`finishAxis`) metadata.
  */
-export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexToRgb) {
+export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexToRgb, isolate = null) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
   const docMaterials = compiled.doc?.render?.materials ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
+  const isolateTargets = isolate?.targets?.length > 0 ? isolate.targets : null;
+  const ghostOpacity = finiteClamp(isolate?.ghostOpacity, 0.02, 0.6) ?? 0.14;
+  const ghostColor = [srgbToLinearChannel(0xcb), srgbToLinearChannel(0xd5), srgbToLinearChannel(0xe1)];
   const out = [];
   for (let idx = 0; idx < bodies.length; idx++) {
     const body = bodies[idx];
+    const bodyId = docBodies[body.key]?.name ?? body.key;
+    const isGhost = Boolean(isolateTargets && !matchesIsolateTarget(bodyId, isolateTargets) && !matchesIsolateTarget(body.key, isolateTargets));
+    if (isGhost) {
+      out.push({
+        positions: body.mesh.positions,
+        indices: body.mesh.indices,
+        normals: body.mesh.normals && body.mesh.normals.length === body.mesh.positions.length ? body.mesh.normals : null,
+        faceOfVertex: body.mesh.faceOfVertex,
+        color: ghostColor,
+        metallic: 0,
+        roughness: 0.4,
+        opacity: ghostOpacity,
+        ghost: true,
+        bodyId: idx + 1,
+      });
+      continue;
+    }
     const app = appearances[body.key];
     const docApp = docAppearances[body.key];
     const rawHex = app?.color ?? docBodies[body.key]?.color;
@@ -428,11 +449,34 @@ export async function renderWithCpuMode({
   cpuMode = DEFAULT_CPU_MODE,
   cpuTheme,
   mask = false,
+  isolateTargets,
+  ghostOpacity,
   deps,
 }) {
+  const docBodies = compiled.doc?.bodies ?? {};
+  const sceneBodies = bodies.map((b) => ({ id: docBodies[b.key]?.name ?? b.key }));
+  const rawExtras = resolveVerifySceneExtras(compiled, { isolateTargets, ghostOpacity });
+  const existingWarnings = new Set(Array.isArray(compiled.warnings) ? compiled.warnings : []);
+  const cpuWarnings = [];
+  let isolate = null;
+  if (rawExtras.isolate && rawExtras.isolate.targets.length > 0) {
+    const res = resolveIsolateTargetsAgainstBodies(rawExtras.isolate.targets, sceneBodies);
+    if (res.targets.length > 0) {
+      isolate = { ...rawExtras.isolate, targets: res.targets };
+    }
+    const baseIds = [...new Set(sceneBodies.map((b) => String(b.id).split('__')[0]).filter(Boolean))];
+    const candStr = baseIds.length > 0 ? ` (available: ${baseIds.slice(0, 8).join(', ')})` : '';
+    for (const u of res.unmatched) {
+      const suffixHits = !u.includes('.') ? baseIds.filter((id) => id.endsWith(`.${u}`)) : [];
+      const msg = suffixHits.length > 1
+        ? `render: isolate target "${u}" is ambiguous across multiple parts (candidates: ${suffixHits.slice(0, 8).join(', ')}); use a qualified body ID`
+        : `render: isolate target "${u}" matched no body in scene${candStr}`;
+      if (!existingWarnings.has(msg)) cpuWarnings.push(msg);
+    }
+  }
   if (cpuMode === 'studio') {
     const section = buildStudioSectionOption(compiled, deps.hexToRgb);
-    const meshes = buildStudioPreviewMeshes(compiled, bodies, deps.defaultPalette, deps.hexToRgb);
+    const meshes = buildStudioPreviewMeshes(compiled, bodies, deps.defaultPalette, deps.hexToRgb, isolate);
     const { theme, bgRgb } = resolveStudioPreviewTheme(compiled.render, cpuTheme);
     const viewReports = [];
     const decodedTiles = [];
@@ -495,9 +539,13 @@ export async function renderWithCpuMode({
       adapterInfo: null,
       views: viewReports,
       contactSheetPath,
+      ...(cpuWarnings.length > 0 ? { warnings: cpuWarnings } : {}),
     };
   }
 
+  if (isolate) {
+    cpuWarnings.push(`--isolate ignored on cpu ${cpuMode} backend (use --cpu-mode studio or --backend webgpu for ghost isolation).`);
+  }
   const renderBodies = clipBodiesForSection(compiled, bodies);
   const shading = cpuMode === 'shaded' ? 'shaded' : 'flat';
   const cellW = Math.max(64, Math.min(4096, Math.round(width)));
@@ -561,6 +609,7 @@ export async function renderWithCpuMode({
     adapterInfo: null,
     views: viewReports,
     contactSheetPath,
+    ...(cpuWarnings.length > 0 ? { warnings: cpuWarnings } : {}),
   };
 }
 

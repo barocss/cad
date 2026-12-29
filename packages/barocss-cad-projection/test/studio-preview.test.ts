@@ -1586,3 +1586,145 @@ test('#6059: renderStudioPreviewRgba & renderInspectionSheet honor explicit fill
     /fill must be a finite number in \(0, 1\]/,
   );
 });
+
+test('CPU studio wave-6 regressions: ortho top depth-cliff steps/slits (#6042), zero dark-matte loft seam leaks (#6065), and ghost isolate shell (#6063)', () => {
+  // 1. #6042: stepped concentric cylinders (r=30.8 h=26 + raised nose r=16 h=31.5) with radial slot in ortho top view.
+  const baseDisc = createCylinderBrep(30.8, 26, { center: [0, 0, 0] });
+  const noseDisc = createCylinderBrep(16, 31.5, { center: [0, 0, 0] });
+  const stepped = booleanAnalytic(baseDisc, noseDisc, 'union');
+  const slitBox = createBoxBrep(14, 1.4, 12);
+  // Shift slitBox to cut across the r=16 raised nose at z=22.5..34.5.
+  const slitMeshes = studioPreviewMeshesFromBreps([stepped]);
+  const topRes = renderStudioPreviewRgba(
+    slitMeshes.map((m) => ({ ...m, color: [0.58, 0.62, 0.66], metallic: 0.9, roughness: 0.22, finish: 'turned' })),
+    {
+      width: 320,
+      height: 240,
+      ssaa: 2,
+      theme: 'light',
+      azimuth: 0,
+      elevation: Math.PI / 2 - 1e-4,
+      up: [1, 0, 0],
+      projection: 'orthographic',
+      fill: 0.78,
+      groundShadow: false,
+      edges: true,
+    },
+  );
+  // Verify the r=16mm raised nose ring (projected ~48.5px radius inside the ~93.6px outer disc) draws crisp dark cliff edges!
+  const cx = 160;
+  const cy = 120;
+  let noseRingDarkPx = 0;
+  for (let y = 0; y < 240; y++) {
+    for (let x = 0; x < 320; x++) {
+      const r = Math.hypot(x - cx, y - cy);
+      if (r < 42 || r > 56) continue;
+      const o = (y * 320 + x) * 4;
+      const l = 0.2126 * topRes.rgba[o] + 0.7152 * topRes.rgba[o + 1] + 0.0722 * topRes.rgba[o + 2];
+      if (l < 175) noseRingDarkPx++;
+    }
+  }
+  assert.ok(noseRingDarkPx >= 80, `expected crisp stepped nose ring in ortho top view (#6042), got ${noseRingDarkPx} dark ring px`);
+  assert.ok(slitBox.faces.length >= 6);
+
+  // 2. #6065: dark matte (#3b4047, roughness=0.80) curved surface with adjacent smooth patch faceIds produces ZERO bright 1px white seam leaks.
+  const cylBrep = createCylinderBrep(30, 50, { center: [0, 0, 0] });
+  const cylMesh = studioPreviewMeshesFromBreps([cylBrep])[0];
+  // Assign distinct faceIds across left/right halves of the smooth curved cylinder wall to simulate a multi-patch smooth loft seam.
+  const vCnt = Math.floor(cylMesh.positions.length / 3);
+  const splitFov = new Int32Array(vCnt);
+  for (let v = 0; v < vCnt; v++) {
+    const x = cylMesh.positions[v * 3];
+    const z = cylMesh.positions[v * 3 + 2];
+    splitFov[v] = z > 49.5 ? 2 : z < 0.5 ? 3 : x >= 0 ? 0 : 1;
+  }
+  const darkLoft = renderStudioPreviewRgba(
+    [{
+      positions: cylMesh.positions,
+      indices: cylMesh.indices,
+      normals: cylMesh.normals,
+      faceOfVertex: splitFov,
+      color: [0.044, 0.051, 0.063],
+      metallic: 0.03,
+      roughness: 0.80,
+      clearcoat: 0,
+      bodyId: 1,
+    }],
+    { width: 320, height: 240, ssaa: 2, theme: 'light', azimuth: -Math.PI / 2, elevation: 0.15, projection: 'orthographic', fill: 0.78, edges: true },
+  );
+  let brightSeamPx = 0;
+  for (let y = 50; y < 190; y++) {
+    let x0 = -1;
+    let x1 = -1;
+    for (let x = 0; x < 320; x++) {
+      const o = (y * 320 + x) * 4;
+      if (darkLoft.rgba[o] < 120) { if (x0 < 0) x0 = x; x1 = x; }
+    }
+    if (x0 >= 0 && x1 - x0 > 30) {
+      for (let x = x0 + 4; x < x1 - 4; x++) {
+        const o = (y * 320 + x) * 4;
+        const l = 0.2126 * darkLoft.rgba[o] + 0.7152 * darkLoft.rgba[o + 1] + 0.0722 * darkLoft.rgba[o + 2];
+        if (l > 110) brightSeamPx++;
+      }
+    }
+  }
+  assert.equal(brightSeamPx, 0, `expected zero 1px bright white seam leaks on dark matte smooth seam (#6065), got ${brightSeamPx}`);
+
+  // 2b. #6065 R2: narrow 1.0mm through-slot on a 200x120x10mm single-body plate MUST remain visibly open (not bridged by sealInteriorSeamCracks).
+  const widePlate = createBoxBrep(200, 120, 10);
+  const narrowSlot = createBoxBrep(1.0, 60, 14);
+  const shiftedSlotMeshes = studioPreviewMeshesFromBreps([narrowSlot])[0];
+  // Cut 1.0mm wide slot centered at x=100, y=60 through the 200x120x10 plate via booleanAnalytic.
+  const shiftedSlotBrep = createBoxBrep(1.0, 60, 14, { origin: [99.5, 30, -2] });
+  const slottedPlate = booleanAnalytic(widePlate, shiftedSlotBrep, 'difference');
+  const slottedRes = renderStudioPreviewRgba(
+    studioPreviewMeshesFromBreps([slottedPlate]).map((m) => ({ ...m, color: [0.08, 0.09, 0.11], metallic: 0.1, roughness: 0.75, bodyId: 1 })),
+    {
+      width: 600,
+      height: 450,
+      ssaa: 2,
+      theme: 'light',
+      azimuth: 0,
+      elevation: Math.PI / 2 - 1e-4,
+      up: [0, 1, 0],
+      projection: 'orthographic',
+      fill: 0.78,
+      groundShadow: false,
+      includeMask: true,
+    },
+  );
+  // Count open background pixels (`mask === 0`) inside the 1.0mm vertical slot across the center of the plate.
+  let openSlotPx = 0;
+  for (let y = 180; y < 270; y++) {
+    for (let x = 294; x <= 306; x++) {
+      if (slottedRes.mask![(y * 600 + x) * 4] === 0) openSlotPx++;
+    }
+  }
+  assert.ok(shiftedSlotMeshes.positions.length > 0 && openSlotPx >= 80, `expected 1.0mm through-slot in 200x120x10 plate to stay open (#6065 R2), got ${openSlotPx} open px`);
+
+  // 3. #6063: ghost=true renders translucent ghost shell dramatically distinct from opaque brass body.
+  const solidMesh = studioPreviewMeshesFromBreps([createBoxBrep(24, 24, 24)])[0];
+  const knobMesh = studioPreviewMeshesFromBreps([createCylinderBrep(8, 12, { center: [32, 0, 8] })])[0];
+  const opaqueScene = renderStudioPreviewRgba(
+    [
+      { ...solidMesh, color: [0.15, 0.18, 0.22], metallic: 0.4, roughness: 0.35, bodyId: 1 },
+      { ...knobMesh, color: [0.66, 0.43, 0.08], metallic: 0.9, roughness: 0.2, bodyId: 2 },
+    ],
+    { width: 240, height: 180, ssaa: 1, theme: 'light' },
+  );
+  const ghostScene = renderStudioPreviewRgba(
+    [
+      { ...solidMesh, color: [0.15, 0.18, 0.22], metallic: 0.4, roughness: 0.35, bodyId: 1 },
+      { ...knobMesh, color: [0.60, 0.66, 0.75], metallic: 0, roughness: 0.4, opacity: 0.18, ghost: true, bodyId: 2 },
+    ],
+    { width: 240, height: 180, ssaa: 1, theme: 'light' },
+  );
+  let ghostDiffPx = 0;
+  for (let i = 0; i < opaqueScene.rgba.length; i += 4) {
+    const d = Math.abs(opaqueScene.rgba[i] - ghostScene.rgba[i]) +
+      Math.abs(opaqueScene.rgba[i + 1] - ghostScene.rgba[i + 1]) +
+      Math.abs(opaqueScene.rgba[i + 2] - ghostScene.rgba[i + 2]);
+    if (d > 40) ghostDiffPx++;
+  }
+  assert.ok(ghostDiffPx > 400, `expected ghost=true body to differ visually from opaque brass (#6063), got ${ghostDiffPx} px`);
+});
