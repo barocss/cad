@@ -16,6 +16,10 @@ import {
   readNamedCoordinateSystemsFromData,
   type StepNamedCoordinateSystemReport,
 } from './step-ucs.js';
+import {
+  readStepPersistentUuidsFromData,
+  type StepPersistentUuidReport,
+} from './step-uuid.js';
 import { healBrep, type HealBrepOptions, type HealBrepResult } from '../brep/brep-heal.js';
 import { checkBrep, mergeBreps, type Brep } from '../brep/brep-core.js';
 import { kernelRefusal, makeDiagnostic, type KernelDiagnostic } from '../core/barocss-error.js';
@@ -119,6 +123,29 @@ export function inspectStepSemanticPmi(source: string): StepSemanticPmiReport {
 /** Independently inspects semantic named coordinate systems (UCS) from CONSTRUCTIVE_GEOMETRY_REPRESENTATION entities (#205). */
 export function inspectStepNamedCoordinateSystems(source: string): StepNamedCoordinateSystemReport {
   return readNamedCoordinateSystemsFromData(parseStepData(source));
+}
+
+/** Independently inspects and validates AP242 deterministic UUIDv5 face metadata from STEP Part 21 entities (#6081). */
+export function inspectStepPersistentUuids(source: string): StepPersistentUuidReport {
+  return readStepPersistentUuidsFromData(parseStepData(source), extractStepSchema(source));
+}
+
+/** Independently verifies AP242 deterministic UUIDv5 identifiers, optionally asserting an expected namespace UUID (#6081). */
+export function verifyAp242PersistentUuids(
+  source: string,
+  options: { readonly uuidNamespace?: string; readonly minEntries?: number } = {},
+): { readonly verified: boolean; readonly report: StepPersistentUuidReport; readonly mismatches: readonly string[] } {
+  const report = inspectStepPersistentUuids(source);
+  const mismatches = [...report.mismatches];
+  if (!report.isAp242) mismatches.push(`Expected AP242 FILE_SCHEMA, got "${report.schema ?? '(none)'}".`);
+  if (options.uuidNamespace !== undefined && report.namespace?.toLowerCase() !== options.uuidNamespace.toLowerCase()) {
+    mismatches.push(`Expected uuidNamespace "${options.uuidNamespace}", got "${report.namespace ?? '(none)'}".`);
+  }
+  const minEntries = options.minEntries ?? 1;
+  if (report.entries.length < minEntries) {
+    mismatches.push(`Expected at least ${minEntries} UUIDv5 face entries, found ${report.entries.length}.`);
+  }
+  return { verified: mismatches.length === 0, report, mismatches };
 }
 
 /** Independently verifies expected AP242 flatness tolerances and face bindings against parsed Part 21 entities. */
@@ -366,6 +393,7 @@ export function importStepWithReport(
   readonly flatnessPmi: readonly StepFlatnessPmiRecord[];
   readonly pmiReport: StepPmiInspectionReport;
   readonly semanticPmi: StepSemanticPmiReport;
+  readonly persistentUuids: StepPersistentUuidReport;
   readonly validation: StepImportValidationReport;
   readonly healReport: HealBrepResult | null;
 } {
@@ -375,6 +403,7 @@ export function importStepWithReport(
   const presentationLosses = stepPresentationLosses(data);
   const pmiReport = readFlatnessPmiFromData(data, extractedSchema, faceIdByStepEntity);
   const semanticPmi = readSemanticPmiFromData(data, extractedSchema, faceIdByStepEntity);
+  const persistentUuids = readStepPersistentUuidsFromData(data, extractedSchema, faceIdByStepEntity);
   const checkReport = healReport ? healReport.checkReport : checkBrep(finalBrep);
   const failingEdgeIndices = extractFailingEdgeIndices(finalBrep, checkReport, 8);
   const validation: StepImportValidationReport = {
@@ -383,7 +412,7 @@ export function importStepWithReport(
     failingEdgeIndices,
     diagnostic: buildStepBrepCheckDiagnostic(finalBrep, checkReport),
   };
-  return { brep: finalBrep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport, semanticPmi, validation, healReport };
+  return { brep: finalBrep, splitReport, offsetApproximations, presentationLosses, flatnessPmi: pmiReport.flatness, pmiReport, semanticPmi, persistentUuids, validation, healReport };
 }
 
 /**

@@ -26,6 +26,10 @@
       "types": "./src/api/index.ts",
       "import": "./src/api/index.ts"
     },
+    "./analysis": {
+      "types": "./src/analysis/index.ts",
+      "import": "./src/analysis/index.ts"
+    },
     "./assembly": {
       "types": "./src/assembly/index.ts",
       "import": "./src/assembly/index.ts"
@@ -67,6 +71,10 @@
       "./api": {
         "types": "./dist/api/index.d.ts",
         "import": "./dist/api/index.js"
+      },
+      "./analysis": {
+        "types": "./dist/analysis/index.d.ts",
+        "import": "./dist/analysis/index.js"
       },
       "./assembly": {
         "types": "./dist/assembly/index.d.ts",

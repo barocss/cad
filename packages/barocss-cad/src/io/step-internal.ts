@@ -1,7 +1,7 @@
 // Internal shared STEP Part 21 writer helpers used by both single-part exportStep and assembly exportStepAssembly.
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
 import { facetedCopy } from '../mesh/facet-boolean.js';
-import { BrepError, checkBrep, type Brep, isLineCurve, brepInput, brepGeometry, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { type Brep, isLineCurve, brepInput, brepGeometry, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { stepValidationBounds } from '../brep/brep-bounds.js';
@@ -79,6 +79,10 @@ export function createVec3EntityCache(prefix: string, add_: (e: string) => strin
   let slots = new Int32Array(cap);
   const idList: string[] = [];
   let fallback: Map<string, string> | null = null;
+  const hash3 = (x: number, y: number, z: number): number => {
+    _hashF64[0] = x; _hashF64[1] = y; _hashF64[2] = z;
+    return (Math.imul(_hashI32[0] ^ _hashI32[1], 2654435761) ^ Math.imul(_hashI32[2] ^ _hashI32[3], 2246822519) ^ Math.imul(_hashI32[4] ^ _hashI32[5], 3266489917)) & mask;
+  };
   const grow = () => {
     const oldCap = cap, oldCoords = coords, oldSlots = slots;
     cap = oldCap << 1;
@@ -90,8 +94,7 @@ export function createVec3EntityCache(prefix: string, add_: (e: string) => strin
       if (slotId === 0) continue;
       const o = i * 3;
       const x = oldCoords[o], y = oldCoords[o + 1], z = oldCoords[o + 2];
-      _hashF64[0] = x; _hashF64[1] = y; _hashF64[2] = z;
-      let h = (Math.imul(_hashI32[0] ^ _hashI32[1], 2654435761) ^ Math.imul(_hashI32[2] ^ _hashI32[3], 2246822519) ^ Math.imul(_hashI32[4] ^ _hashI32[5], 3266489917)) & mask;
+      let h = hash3(x, y, z);
       while (slots[h] !== 0) h = (h + 1) & mask;
       const no = h * 3;
       coords[no] = x; coords[no + 1] = y; coords[no + 2] = z; slots[h] = slotId;
@@ -105,13 +108,9 @@ export function createVec3EntityCache(prefix: string, add_: (e: string) => strin
       if (!id) { id = add_(`${prefix}(${k}))`); fallback.set(k, id); }
       return id;
     }
-    const x0 = p[0], y0 = p[1], z0 = p[2];
-    const x = x0 === 0 ? 0 : x0, y = y0 === 0 ? 0 : y0, z = z0 === 0 ? 0 : z0;
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-      brepInput('STEP: a coordinate is not finite');
-    }
-    _hashF64[0] = x; _hashF64[1] = y; _hashF64[2] = z;
-    let h = (Math.imul(_hashI32[0] ^ _hashI32[1], 2654435761) ^ Math.imul(_hashI32[2] ^ _hashI32[3], 2246822519) ^ Math.imul(_hashI32[4] ^ _hashI32[5], 3266489917)) & mask;
+    const x = p[0] === 0 ? 0 : p[0], y = p[1] === 0 ? 0 : p[1], z = p[2] === 0 ? 0 : p[2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) brepInput('STEP: a coordinate is not finite');
+    let h = hash3(x, y, z);
     while (true) {
       const slotId = slots[h];
       if (slotId === 0) break;
@@ -121,8 +120,7 @@ export function createVec3EntityCache(prefix: string, add_: (e: string) => strin
     }
     if ((count + 1) * 2 > cap) {
       grow();
-      _hashF64[0] = x; _hashF64[1] = y; _hashF64[2] = z;
-      h = (Math.imul(_hashI32[0] ^ _hashI32[1], 2654435761) ^ Math.imul(_hashI32[2] ^ _hashI32[3], 2246822519) ^ Math.imul(_hashI32[4] ^ _hashI32[5], 3266489917)) & mask;
+      h = hash3(x, y, z);
       while (slots[h] !== 0) h = (h + 1) & mask;
     }
     const id = add_(`${prefix}(${real(x)},${real(y)},${real(z)}))`);
