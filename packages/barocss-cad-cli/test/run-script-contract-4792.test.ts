@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
 import {
   CORE_MCP_TOOL_NAMES,
   DEFAULT_RUN_SCRIPT_LIMITS,
+  RepairLoopBudgetController,
   STRUCTURED_MCP_TOOLS,
   buildCommandsSchemas,
   checkRunScriptBudget,
   createMcpDispatcher,
+  evaluateSinglePass,
   isReadOnlyScriptQuery,
   isRunScriptExposed,
+  runCli,
   validateRunScriptRequest,
 } from '../src/index.ts';
 
@@ -219,6 +224,341 @@ describe('runScriptContract (#4792)', () => {
       assert.equal(checked.structuredContent.ok, true);
     } finally {
       mcp.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs single-pass eval --json with topology, exports, semantic hints, failureSignature & repairLoopBudget compatibility (#4927)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'barocss-eval-4927-'));
+    try {
+      // 1. Standalone .bcad single-pass evaluation + all 5 exports from ONE evaluateDoc pass
+      const boxDoc: StudioDoc = {
+        ...emptyDoc(),
+        nodes: [
+          { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+          { kind: 'extrude', sketch: 0, height: 12 },
+        ],
+      };
+      let docEvalCalls = 0;
+      const outBcad = join(dir, 'part.bcad');
+      const outStep = join(dir, 'part.step');
+      const outStl = join(dir, 'part.stl');
+      const outGlb = join(dir, 'part.glb');
+      const outSvg = join(dir, 'part.svg');
+      const resDoc = await evaluateSinglePass({
+        doc: boxDoc,
+        exports: { out: outBcad, step: outStep, stl: outStl, glb: outGlb, drawingSvg: outSvg },
+        evaluateDocFn: (d, a, b, c) => {
+          docEvalCalls += 1;
+          return evaluateDoc(d, a, b, c);
+        },
+      });
+      assert.equal(docEvalCalls, 1, 'doc eval + all 5 exports must call evaluateDoc strictly once');
+      assert.equal(resDoc.verdict.evalPassCount, 1);
+      assert.equal(resDoc.verdict.ok, true);
+      assert.equal(resDoc.verdict.exitCode, 0);
+      assert.equal(resDoc.verdict.failureSignature, null);
+      assert.equal(resDoc.bodies.length, 1);
+      const b0 = resDoc.bodies[0];
+      assert.equal(b0.valid, true);
+      assert.equal(b0.watertight, true);
+      assert.equal(b0.manifold, true);
+      assert.equal(b0.openShells, 0);
+      assert.equal(b0.boundaryEdges, 0);
+      assert.equal(b0.genus, 0);
+      assert.equal(b0.faces, 6);
+      assert.equal(b0.edges, 12);
+      assert.ok(Math.abs((b0.volumeMm3 ?? 0) - 14400) < 1e-3);
+      assert.equal(resDoc.verdict.wrote.length, 5);
+      for (const p of [outBcad, outStep, outStl, outGlb, outSvg]) {
+        assert.equal(existsSync(p), true, `expected exported artifact ${p}`);
+        assert.ok(statSync(p).size > 32, `expected non-empty artifact ${p}`);
+      }
+      assert.match(readFileSync(outSvg, 'utf8'), /<svg/);
+
+      // 2. Semantic hint: BOOLEAN_NOOP_CUT (disjoint difference refusal AND zero-delta duplicate hole!) with exact line number
+      const noopCutScript = [
+        'const a = box({ w: 20, d: 20, h: 10 })',
+        'const miss = box({ w: 5, d: 5, h: 5, x: 100, y: 100, z: 0 })',
+        'difference([a, miss])',
+      ].join('\n');
+      const noopRes = await evaluateSinglePass({ source: noopCutScript });
+      const noopHint = noopRes.hints.find(h => h.code === 'BOOLEAN_NOOP_CUT');
+      assert.ok(noopHint, `expected BOOLEAN_NOOP_CUT hint on disjoint difference, got: ${JSON.stringify(noopRes.hints)}`);
+      assert.equal(noopHint.line, 3);
+      assert.match(noopHint.repairHint, /intersects|depth|position/i);
+
+      // Also verify Δvolume === 0 on a non-refusing duplicate cut (same hole twice on a.top)
+      const dupHoleScript = [
+        'const a = box({ w: 30, d: 30, h: 10 })',
+        'hole(a.top, { d: 6, x: 15, y: 15 })',
+        'hole(a.top, { d: 6, x: 15, y: 15 })',
+      ].join('\n');
+      const dupHoleRes = await evaluateSinglePass({ source: dupHoleScript });
+      const dupHint = dupHoleRes.hints.find(h => h.code === 'BOOLEAN_NOOP_CUT');
+      assert.ok(dupHint, `expected BOOLEAN_NOOP_CUT on Δvolume===0 cut, got: ${JSON.stringify({ verdict: dupHoleRes.verdict, hints: dupHoleRes.hints })}`);
+      assert.equal(dupHint.line, 3);
+
+      // 3. Semantic hint: KISSING_CONTACT_MULTI_BODY (tangent boxes at x=20)
+      const kissingScript = [
+        'const a = box({ w: 20, d: 20, h: 10, x: 0, y: 0, z: 0 })',
+        'const b = box({ w: 20, d: 20, h: 10, x: 20, y: 0, z: 0 })',
+      ].join('\n');
+      const kissingRes = await evaluateSinglePass({ source: kissingScript });
+      assert.ok(
+        kissingRes.hints.some(h => h.code === 'KISSING_CONTACT_MULTI_BODY'),
+        `expected KISSING_CONTACT_MULTI_BODY hint, got: ${JSON.stringify(kissingRes.hints)}`,
+      );
+
+      // 4. Semantic hint: SKIN_WALL_WARNING (thin <= 0.05 mm leftover sliver)
+      const skinScript = [
+        'const a = box({ w: 20, d: 20, h: 10, x: 0, y: 0, z: 0 })',
+        'const c = box({ w: 20, d: 20, h: 9.98, x: 0, y: 0, z: 0.02 })',
+        'difference([a, c])',
+      ].join('\n');
+      const skinRes = await evaluateSinglePass({ source: skinScript });
+      const skinHint = skinRes.hints.find(h => h.code === 'SKIN_WALL_WARNING');
+      assert.ok(skinHint, `expected SKIN_WALL_WARNING hint, got: ${JSON.stringify(skinRes.hints)}`);
+      assert.equal(skinHint.line, 3);
+
+      // 5. Semantic hint: FILLET_OVERFLOW_SUGGEST + deterministic failureSignature compatible with RepairLoopBudgetController
+      const badFilletScript = [
+        'const b = box({ w: 10, d: 10, h: 10 })',
+        'fillet([edge(b.top, b.side0)], { radius: 50 })',
+      ].join('\n');
+      const filletRes = await evaluateSinglePass({ source: badFilletScript });
+      assert.equal(filletRes.verdict.ok, false);
+      assert.equal(filletRes.verdict.exitCode, 1);
+      const filletHint = filletRes.hints.find(h => h.code === 'FILLET_OVERFLOW_SUGGEST');
+      assert.ok(filletHint, `expected FILLET_OVERFLOW_SUGGEST hint, got: ${JSON.stringify(filletRes.hints)}`);
+      assert.equal(filletHint.line, 2);
+      assert.ok(typeof filletRes.verdict.failureSignature === 'string' && filletRes.verdict.failureSignature.length > 0);
+
+      // 1:1 compatibility with RepairLoopBudgetController
+      const budget = new RepairLoopBudgetController({ defaultAutoRepairs: 1, maxAttempts: 3 });
+      const a1 = budget.recordAttempt({
+        strategyId: 'try_fillet_50',
+        passed: filletRes.verdict.ok,
+        failureSignature: filletRes.verdict.failureSignature ?? undefined,
+      });
+      assert.equal(a1.decision, 'retry_auto');
+      const a2 = budget.recordAttempt({
+        strategyId: 'try_fillet_50',
+        passed: filletRes.verdict.ok,
+        failureSignature: filletRes.verdict.failureSignature ?? undefined,
+      });
+      assert.equal(a2.decision, 'escalate_human_review');
+      assert.equal(a2.escalationReason, 'repeated_failure_unresolved');
+
+      // 6. Assembly clash -> ASSEMBLY_CLASH_AT_MATE + interferingPairs + minClearanceMm === 0
+      const partA: StudioDoc = {
+        ...emptyDoc(),
+        nodes: [
+          { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+          { kind: 'extrude', sketch: 0, height: 10 },
+        ],
+      };
+      const clashDoc: StudioDoc = {
+        ...emptyDoc(),
+        instances: [
+          { id: 'inst_a', name: 'A', doc: partA, position: [0, 0, 0], rotation: [0, 0, 0] },
+          { id: 'inst_b', name: 'B', doc: partA, position: [10, 0, 0], rotation: [0, 0, 0] },
+        ],
+      };
+      const clashRes = await evaluateSinglePass({ doc: clashDoc });
+      assert.equal(clashRes.verdict.ok, false);
+      assert.equal(clashRes.verdict.exitCode, 1);
+      assert.equal(clashRes.verdict.interferingPairs.length, 1);
+      assert.ok(Math.abs(clashRes.verdict.interferingPairs[0].overlapMm3 - 2000) < 1e-2);
+      assert.equal(clashRes.verdict.minClearanceMm, 0);
+      assert.ok(clashRes.hints.some(h => h.code === 'ASSEMBLY_CLASH_AT_MATE'));
+      assert.match(clashRes.verdict.failureSignature ?? '', /ASSEMBLY_INTERFERENCE/);
+
+      // 7. Hard requirement failure -> exitCode === 3
+      const reqFailScript = [
+        'const b = box({ w: 10, d: 10, h: 10 })',
+        'requirements([{ id: "min_vol", source: "volume >= 50000", hard: true, check: { op: ">=", query: { fn: "volume" }, value: 50000 } }])',
+      ].join('\n');
+      const reqFailRes = await evaluateSinglePass({ source: reqFailScript });
+      assert.equal(reqFailRes.verdict.ok, false);
+      assert.equal(reqFailRes.verdict.exitCode, 3);
+      assert.equal(reqFailRes.verdict.requirements.hardFail, true);
+      assert.match(reqFailRes.verdict.failureSignature ?? '', /REQUIREMENT_FAILED/);
+
+      // 8. CLI `barocss-cad eval <script> --json --no-warm` streams valid NDJSON
+      const scriptFile = join(dir, 'plate.js');
+      writeFileSync(scriptFile, 'const p = box({ w: 30, d: 20, h: 8 })\n', 'utf8');
+      const stdoutLines: string[] = [];
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        stdoutLines.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      }) as typeof process.stdout.write;
+      let cliCode = -1;
+      try {
+        cliCode = await runCli(['eval', scriptFile, '--json', '--no-warm']);
+      } finally {
+        process.stdout.write = origWrite;
+      }
+      assert.equal(cliCode, 0);
+      const ndjsonRecords = stdoutLines
+        .join('')
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line) as { kind: string; ok?: boolean; routedVia?: string });
+      assert.equal(ndjsonRecords[0].kind, 'body');
+      assert.equal(ndjsonRecords[ndjsonRecords.length - 1].kind, 'verdict');
+      assert.equal(ndjsonRecords[ndjsonRecords.length - 1].ok, true);
+      assert.equal(ndjsonRecords[ndjsonRecords.length - 1].routedVia, 'in-process');
+
+      // 9. MCP `eval_script` tool: core-restricted, full-exposed, dryRun default & transactional commit
+      assert.equal(CORE_MCP_TOOL_NAMES.size, 10);
+      assert.equal(CORE_MCP_TOOL_NAMES.has('eval_script'), false);
+      const mcp = await createMcpDispatcher({ workspaceDir: dir, toolExposure: 'full', loadEnvPlugins: false });
+      try {
+        const rev0 = mcp.getSessionState().revision;
+        const dryEval = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'eval_script', arguments: { source: 'const b = box({ w: 20, d: 20, h: 10 })' } },
+        });
+        const drySc = (dryEval?.result as { structuredContent: { ok: boolean; dryRun: boolean; applied: boolean; bodies: unknown[] } }).structuredContent;
+        assert.equal(drySc.ok, true);
+        assert.equal(drySc.dryRun, true);
+        assert.equal(drySc.applied, false);
+        assert.equal(drySc.bodies.length, 1);
+        assert.equal(mcp.getSessionState().revision, rev0);
+
+        const commitEval = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'eval_script', arguments: { source: 'const b = box({ w: 20, d: 20, h: 10 })', dryRun: false } },
+        });
+        const commitSc = (commitEval?.result as { structuredContent: { ok: boolean; applied: boolean; revisionAfter: string } }).structuredContent;
+        assert.equal(commitSc.ok, true);
+        assert.equal(commitSc.applied, true);
+        assert.notEqual(commitSc.revisionAfter, rev0);
+
+        // Blocker #1 regression: allowAssembly: true MUST succeed on root doc (part omitted AND part: 'base')
+        const asmRootDefault = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'eval_script',
+            arguments: {
+              source: 'add_part({ name: "SubPart" })',
+              allowAssembly: true,
+              dryRun: false,
+            },
+          },
+        });
+        const asmRootRes = asmRootDefault?.result as { isError?: boolean; structuredContent: { ok: boolean; applied: boolean } };
+        assert.notEqual(asmRootRes.isError, true, JSON.stringify(asmRootRes.structuredContent));
+        assert.equal(asmRootRes.structuredContent.ok, true);
+        assert.equal(asmRootRes.structuredContent.applied, true);
+
+        const asmRootExplicitBase = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: {
+            name: 'eval_script',
+            arguments: {
+              source: 'add_part({ name: "SubPart2" })',
+              part: 'base',
+              allowAssembly: true,
+              dryRun: true,
+            },
+          },
+        });
+        assert.notEqual((asmRootExplicitBase?.result as { isError?: boolean }).isError, true);
+
+        // allowAssembly: true on a non-base sub-part instance MUST be refused with ASSEMBLY_SCOPE_DISABLED
+        const snapResp = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'doc_save', arguments: { path: join(dir, 'asm-sub.bcad') } },
+        });
+        assert.notEqual((snapResp?.result as { isError?: boolean }).isError, true);
+        const docJson = JSON.parse(readFileSync(join(dir, 'asm-sub.bcad'), 'utf8')) as { instances?: Array<{ id: string }> };
+        const subId = docJson.instances?.[0]?.id;
+        assert.ok(subId, 'expected created assembly instance id');
+        const asmSubBlocked = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: {
+            name: 'eval_script',
+            arguments: {
+              source: 'add_part({ name: "Nested" })',
+              part: subId,
+              allowAssembly: true,
+            },
+          },
+        });
+        const asmSubRes = asmSubBlocked?.result as { isError: boolean; structuredContent: { refusal?: { code: string } } };
+        assert.equal(asmSubRes.isError, true);
+        assert.equal(asmSubRes.structuredContent.refusal?.code, 'ASSEMBLY_SCOPE_DISABLED');
+      } finally {
+        mcp.dispose();
+      }
+
+      // Blocker #2 regression: eval_script with paramCheck: 'off' strictly validates args, types, and prototype keys
+      const mcpNoParamCheck = await createMcpDispatcher({ workspaceDir: dir, toolExposure: 'full', paramCheck: 'off', loadEnvPlugins: false });
+      try {
+        for (const badArgs of [
+          null,
+          ['not-an-object'],
+          'raw-string',
+          JSON.parse('{"source":"box({w:10,d:10,h:10})","__proto__":{"polluted":true}}'),
+          { source: 123 },
+          { source: null },
+          { source: 'box({w:10,d:10,h:10})', dryRun: 'false' },
+          { source: 'box({w:10,d:10,h:10})', allowAssembly: 'true' },
+          { source: 'box({w:10,d:10,h:10})', allowInterference: 1 },
+          { source: 'box({w:10,d:10,h:10})', dryRun: Number.NaN },
+        ]) {
+          const resp = await mcpNoParamCheck.handleMessage({
+            jsonrpc: '2.0',
+            id: 20,
+            method: 'tools/call',
+            params: { name: 'eval_script', arguments: badArgs as Record<string, unknown> },
+          });
+          const res = resp?.result as { isError: boolean; structuredContent: { refusal?: { code: string } } };
+          assert.equal(res.isError, true, `expected refusal for badArgs=${JSON.stringify(badArgs)}`);
+          assert.equal(res.structuredContent.refusal?.code, 'INVALID_INPUT');
+        }
+      } finally {
+        mcpNoParamCheck.dispose();
+      }
+
+      // 10. Adversarial fail-closed input guards (zero raw TypeError)
+      await assert.rejects(() => evaluateSinglePass(null as unknown as Parameters<typeof evaluateSinglePass>[0]), /plain object/i);
+      await assert.rejects(
+        () => evaluateSinglePass(JSON.parse('{"source":"box({w:1,d:1,h:1})","__proto__":{"x":1}}')),
+        /Forbidden prototype-polluting key/i,
+      );
+      await assert.rejects(
+        () => evaluateSinglePass({ source: 'box({w:10,d:10,h:10})', exports: { step: 'bad\0.step' } }),
+        /null byte/i,
+      );
+      await assert.rejects(
+        () => evaluateSinglePass({ source: 'box({w:10,d:10,h:10})', allowAssembly: 'true' as unknown as boolean }),
+        /allowAssembly.*boolean/i,
+      );
+      await assert.rejects(
+        () => evaluateSinglePass({ source: 'box({w:10,d:10,h:10})', allowInterference: 1 as unknown as boolean }),
+        /allowInterference.*boolean/i,
+      );
+      await assert.rejects(
+        () => evaluateSinglePass({ source: 'box({w:10,d:10,h:10})', exports: { unknownTarget: 'x.step' } as unknown as Record<string, string> }),
+        /Unknown export target key/i,
+      );
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -18,6 +18,7 @@ import {
   runCli,
   startWarmMcpHttpSession,
   stopWarmSessionDaemon,
+  tryEvalViaWarmSession,
 } from '../src/index.ts';
 
 function rawHttpRequest(
@@ -576,6 +577,205 @@ test('#3656 hardening: loopback descriptor URL validation, 0o700 runtime dir, sy
       await capHandle.close();
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#4927 warm session POST /eval: enforces auth/DNS/sandbox guards, auto-routes CLI eval --json in <15ms median, and falls back transparently', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-warm-eval-4927-'));
+  const descPath = join(dir, 'session.json');
+  const scriptPath = join(dir, 'box.js');
+  writeFileSync(scriptPath, 'const b = box({ w: 25, d: 15, h: 10 })\n', 'utf8');
+
+  const handle = await startWarmMcpHttpSession({
+    workspaceDir: dir,
+    descriptorPath: descPath,
+    toolExposure: 'full',
+  });
+
+  try {
+    // 1. Security guards on POST /eval: missing Bearer -> 401, forged Host -> 403, sandbox escape -> 403
+    const noAuth = await rawHttpRequest(handle.port, {
+      method: 'POST',
+      path: '/eval',
+      headers: { Host: `127.0.0.1:${handle.port}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'box({ w: 10, d: 10, h: 10 })' }),
+    });
+    assert.equal(noAuth.status, 401);
+
+    const forgedHost = await rawHttpRequest(handle.port, {
+      method: 'POST',
+      path: '/eval',
+      headers: {
+        Host: 'evil.rebind.test:4380',
+        Authorization: `Bearer ${handle.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ source: 'box({ w: 10, d: 10, h: 10 })' }),
+    });
+    assert.equal(forgedHost.status, 403);
+
+    const escapeExport = await rawHttpRequest(handle.port, {
+      method: 'POST',
+      path: '/eval',
+      headers: {
+        Host: `127.0.0.1:${handle.port}`,
+        Authorization: `Bearer ${handle.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        source: 'box({ w: 10, d: 10, h: 10 })',
+        exports: { step: '../outside-escape.step' },
+      }),
+    });
+    assert.equal(escapeExport.status, 403);
+    assert.equal(JSON.parse(escapeExport.body).refusal.code, 'FILE_SCOPE_DENIED');
+
+    // Blocker #3 regressions: raw prototype-polluting keys, non-boolean flags, unknown export key -> 400 INVALID_INPUT
+    for (const rawJson of [
+      '{"source":"box({ w: 10, d: 10, h: 10 })","__proto__":{"polluted":true}}',
+      '{"source":"box({ w: 10, d: 10, h: 10 })","exports":{"constructor":"x.step"}}',
+      '{"source":"box({ w: 10, d: 10, h: 10 })","allowAssembly":"true"}',
+      '{"source":"box({ w: 10, d: 10, h: 10 })","allowInterference":1}',
+      '{"source":"box({ w: 10, d: 10, h: 10 })","exports":{"bogusKey":"a.step"}}',
+    ]) {
+      const badReq = await rawHttpRequest(handle.port, {
+        method: 'POST',
+        path: '/eval',
+        headers: {
+          Host: `127.0.0.1:${handle.port}`,
+          Authorization: `Bearer ${handle.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: rawJson,
+      });
+      assert.equal(badReq.status, 400, `expected 400 for ${rawJson}, got ${badReq.status}: ${badReq.body}`);
+      assert.equal(JSON.parse(badReq.body).refusal.code, 'INVALID_INPUT');
+    }
+
+    // Symlink escape inside workspaceDir -> HTTP 403 (SYMLINK_ESCAPE_DENIED / FILE_SCOPE_DENIED)
+    const outsideDir = mkdtempSync(join(tmpdir(), 'barocss-warm-symlink-outside-'));
+    try {
+      const linkPath = join(dir, 'escape-link');
+      symlinkSync(outsideDir, linkPath);
+      const symRes = await rawHttpRequest(handle.port, {
+        method: 'POST',
+        path: '/eval',
+        headers: {
+          Host: `127.0.0.1:${handle.port}`,
+          Authorization: `Bearer ${handle.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          source: 'box({ w: 10, d: 10, h: 10 })',
+          exports: { step: join(linkPath, 'escaped.step') },
+        }),
+      });
+      assert.equal(symRes.status, 403, `expected 403 on symlink escape, got ${symRes.status}: ${symRes.body}`);
+      assert.match(JSON.parse(symRes.body).refusal.code, /SYMLINK_ESCAPE_DENIED|FILE_SCOPE_DENIED/);
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    // Security polish: warm session with NO workspaceDir / NO allowedDirs MUST refuse POST /eval export writes with 403
+    const unscopedHandle = await startWarmMcpHttpSession({ toolExposure: 'full' });
+    try {
+      const unscopedWrite = await rawHttpRequest(unscopedHandle.port, {
+        method: 'POST',
+        path: '/eval',
+        headers: {
+          Host: `127.0.0.1:${unscopedHandle.port}`,
+          Authorization: `Bearer ${unscopedHandle.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          source: 'box({ w: 10, d: 10, h: 10 })',
+          exports: { step: join(dir, 'should-not-write.step') },
+        }),
+      });
+      assert.equal(unscopedWrite.status, 403);
+      assert.equal(JSON.parse(unscopedWrite.body).refusal.code, 'FILE_SCOPE_DENIED');
+    } finally {
+      await unscopedHandle.close();
+    }
+
+    // 2. Warm repeat evaluation latency (< 15 ms median locally; CI-contended shared runners allow 60 ms median / 30 ms min)
+    for (let w = 0; w < 2; w++) {
+      const warmup = await tryEvalViaWarmSession(
+        { source: 'const b = box({ w: 25, d: 15, h: 10 })' },
+        { descriptorPath: descPath },
+      );
+      assert.equal(warmup.routed, true);
+      assert.equal(warmup.verdict.ok, true);
+      assert.equal(warmup.verdict.routedVia, 'warm-session');
+    }
+
+    const timingsMs: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const r = await tryEvalViaWarmSession(
+        { source: 'const b = box({ w: 25, d: 15, h: 10 })' },
+        { descriptorPath: descPath },
+      );
+      assert.equal(r.routed, true);
+      assert.equal(r.verdict.ok, true);
+      timingsMs.push(r.roundTripMs);
+    }
+    timingsMs.sort((a, b) => a - b);
+    const minMs = timingsMs[0];
+    const medianMs = timingsMs[Math.floor(timingsMs.length / 2)];
+    const maxMedianMs = process.env.CI ? 60 : 15;
+    const maxMinMs = process.env.CI ? 30 : 15;
+    assert.ok(
+      medianMs < maxMedianMs,
+      `Expected warm /eval median latency < ${maxMedianMs} ms, got ${medianMs} ms (${timingsMs.join(', ')})`,
+    );
+    assert.ok(
+      minMs < maxMinMs,
+      `Expected warm /eval minimum latency < ${maxMinMs} ms, got ${minMs} ms (${timingsMs.join(', ')})`,
+    );
+
+    // 3. CLI `barocss-cad eval --json --state <descPath>` auto-routes to warm daemon
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      const codeWarm = await runCli(['eval', scriptPath, '--json', '--state', descPath]);
+      assert.equal(codeWarm, 0);
+      const warmLines = chunks.join('').trim().split('\n').map(l => JSON.parse(l) as { kind: string; routedVia?: string });
+      assert.equal(warmLines[warmLines.length - 1].routedVia, 'warm-session');
+
+      // `--no-warm` forces in-process execution
+      chunks.length = 0;
+      const codeDirect = await runCli(['eval', scriptPath, '--json', '--state', descPath, '--no-warm']);
+      assert.equal(codeDirect, 0);
+      const directLines = chunks.join('').trim().split('\n').map(l => JSON.parse(l) as { kind: string; routedVia?: string });
+      assert.equal(directLines[directLines.length - 1].routedVia, 'in-process');
+    } finally {
+      process.stdout.write = origWrite;
+    }
+
+    // 4. Stop daemon -> CLI eval transparently falls back to in-process execution
+    await handle.close();
+    const fallbackChunks: string[] = [];
+    const origWrite2 = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      fallbackChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      const codeFallback = await runCli(['eval', scriptPath, '--json', '--state', descPath]);
+      assert.equal(codeFallback, 0);
+      const fbLines = fallbackChunks.join('').trim().split('\n').map(l => JSON.parse(l) as { kind: string; ok?: boolean; routedVia?: string });
+      assert.equal(fbLines[fbLines.length - 1].ok, true);
+      assert.equal(fbLines[fbLines.length - 1].routedVia, 'in-process');
+    } finally {
+      process.stdout.write = origWrite2;
+    }
+  } finally {
+    await handle.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

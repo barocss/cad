@@ -1,5 +1,6 @@
 import {
   encodeBinaryStl,
+  type Brep,
   type ExportCrossValidationReport,
   type ExportCrossValidationTolerances,
 } from '@barocss/cad';
@@ -92,6 +93,11 @@ export interface ExportSkippedVerification {
 
 export type ExportVerificationSummary = ExportCrossValidationReport | ExportSkippedVerification;
 
+export interface ExportPreEvaluated {
+  readonly bodies: readonly BodyResult[];
+  readonly breps?: readonly { readonly key: string; readonly brep: Brep }[];
+}
+
 export interface ExportOptions {
   format: ExportFormat;
   out: string;
@@ -99,6 +105,8 @@ export interface ExportOptions {
   sheet?: number;
   name?: string;
   timestamp?: string;
+  /** Optional single-pass pre-evaluated bodies/breps to avoid redundant `evaluateDoc` calls (#4927). */
+  preEvaluated?: ExportPreEvaluated;
   /** Re-import exported STEP and verify geometric invariants against the source B-reps (default: true). */
   verify?: boolean;
   /** Discrepancy handling for export self cross-validation ('refuse' | 'warn', default: 'refuse'). */
@@ -285,11 +293,13 @@ function exportProjectedDrawing(
   docName: string,
   options: ExportOptions,
 ): ExportResult {
-  const evaluated = evaluateDoc(doc, 0, 8, false);
-  if (!evaluated.ok) {
-    throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+  if (!options.preEvaluated) {
+    const evaluated = evaluateDoc(doc, 0, 8, false);
+    if (!evaluated.ok) {
+      throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+    }
   }
-  const brepEntries = partBreps(doc);
+  const brepEntries = options.preEvaluated?.breps ?? partBreps(doc);
   const selectedEntries = options.body
     ? brepEntries.filter(b => b.key === options.body)
     : brepEntries;
@@ -704,38 +714,44 @@ function validateStudioRenderOptions(options: ExportOptions): {
 /** Builds canonical binary STL bytes for a `StudioDoc` (single body or sorted multi-body merge). */
 export function buildDocumentStlBytes(
   doc: StudioDoc,
-  options: { readonly body?: string; readonly name?: string } = {},
+  options: { readonly body?: string; readonly name?: string; readonly preEvaluated?: ExportPreEvaluated } = {},
 ): {
   readonly bytes: Uint8Array;
   readonly bodyKeys: readonly string[];
   readonly triangles: number;
 } {
-  const evaluated = evaluateDoc(doc, 0, 8, false);
-  if (!evaluated.ok) {
-    throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+  let bodies: readonly BodyResult[];
+  if (options.preEvaluated) {
+    bodies = options.preEvaluated.bodies;
+  } else {
+    const evaluated = evaluateDoc(doc, 0, 8, false);
+    if (!evaluated.ok) {
+      throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+    }
+    bodies = evaluated.bodies;
   }
-  if (evaluated.bodies.length === 0) {
+  if (bodies.length === 0) {
     throw new CliRefusalError({ code: 'NO_BODY', message: 'There is no evaluated body to export to STL.' });
   }
   const stlHeaderStem = sanitizeExportFileStem(options.name || doc.drawing?.title || 'part');
   let stlBytes: Uint8Array;
   let bodyKeys: string[];
   if (options.body) {
-    const target = evaluated.bodies.find(b => b.key === options.body);
+    const target = bodies.find(b => b.key === options.body);
     if (!target) {
       throw new CliRefusalError({
         code: 'NO_BODY',
-        message: `Body "${options.body}" not found. Available bodies: ${evaluated.bodies.map(b => b.key).join(', ')}.`,
+        message: `Body "${options.body}" not found. Available bodies: ${bodies.map(b => b.key).join(', ')}.`,
       });
     }
-    stlBytes = stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key);
+    stlBytes = options.preEvaluated ? meshToStl(target.mesh, target.key) : (stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key));
     bodyKeys = [target.key];
-  } else if (evaluated.bodies.length === 1) {
-    const target = evaluated.bodies[0];
-    stlBytes = stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key);
+  } else if (bodies.length === 1) {
+    const target = bodies[0];
+    stlBytes = options.preEvaluated ? meshToStl(target.mesh, target.key) : (stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key));
     bodyKeys = [target.key];
   } else {
-    const sortedBodies = [...evaluated.bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const sortedBodies = [...bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     stlBytes = combineMeshesToStl(sortedBodies, `barocss-cad ${stlHeaderStem}`);
     bodyKeys = sortedBodies.map(b => b.key);
   }
@@ -792,9 +808,11 @@ function exportDocumentInner(doc: StudioDoc, options: ExportOptions): ExportResu
   );
 
   if (format === 'step') {
-    const evaluated = evaluateDoc(doc, 0, 8, false);
-    if (!evaluated.ok) {
-      throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+    if (!options.preEvaluated) {
+      const evaluated = evaluateDoc(doc, 0, 8, false);
+      if (!evaluated.ok) {
+        throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+      }
     }
     const verify = options.verify !== false;
     const verifyMode: ExportVerifyMode = options.verifyMode ?? 'refuse';
@@ -874,6 +892,7 @@ function exportDocumentInner(doc: StudioDoc, options: ExportOptions): ExportResu
     const { bytes: stlBytes, bodyKeys, triangles: triangleCount } = buildDocumentStlBytes(doc, {
       ...(options.body ? { body: options.body } : {}),
       ...(options.name ? { name: options.name } : {}),
+      ...(options.preEvaluated ? { preEvaluated: options.preEvaluated } : {}),
     });
     const meshValidation = validateBinaryStlMesh(stlBytes, { policy: meshPolicy });
     enforceMeshValidationPolicy(meshValidation, meshPolicy);
@@ -906,18 +925,24 @@ function exportDocumentInner(doc: StudioDoc, options: ExportOptions): ExportResu
   }
 
   if (format === 'glb') {
-    const evaluated = evaluateDoc(doc, 0, 8, false);
-    if (!evaluated.ok) {
-      throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+    let glbBodies: readonly BodyResult[];
+    if (options.preEvaluated) {
+      glbBodies = options.preEvaluated.bodies;
+    } else {
+      const evaluated = evaluateDoc(doc, 0, 8, false);
+      if (!evaluated.ok) {
+        throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+      }
+      glbBodies = evaluated.bodies;
     }
     const meshPolicy = resolveMeshValidationMode('glb', options.meshValidationMode);
     const targetBodies = options.body
-      ? evaluated.bodies.filter(b => b.key === options.body)
-      : evaluated.bodies;
+      ? glbBodies.filter(b => b.key === options.body)
+      : glbBodies;
     if (options.body && targetBodies.length === 0) {
       throw new CliRefusalError({
         code: 'NO_BODY',
-        message: `Body "${options.body}" not found. Available bodies: ${evaluated.bodies.map(b => b.key).join(', ')}.`,
+        message: `Body "${options.body}" not found. Available bodies: ${glbBodies.map(b => b.key).join(', ')}.`,
       });
     }
     const encoded = encodeBodiesGlbWithReport(targetBodies, doc, docName);

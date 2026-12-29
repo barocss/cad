@@ -6,6 +6,17 @@ import {
   verifyScriptApiReferenceAlignment,
   type ScriptCommandSpec,
 } from '../src/scriptApiHelp.ts';
+import {
+  DSL_SPEC_DEFAULT_TOKEN_BUDGET,
+  DSL_SPEC_DOMAINS,
+  MCP_SCRIPT_SPEC_BASE_URI,
+  createMcpDispatcher,
+  listMcpScriptSpecResources,
+  readMcpScriptSpecResource,
+  renderDslSpec,
+  runCli,
+  verifyCanonicalDslSpecAlignment,
+} from '../src/index.ts';
 
 const sampleCommands: readonly ScriptCommandSpec[] = [
   {
@@ -64,5 +75,109 @@ describe('scriptApiHelp (#4795)', () => {
     assert.equal(drifted.aligned, false);
     assert.deepEqual(drifted.missingFromReference, ['mesh.export']);
     assert.deepEqual(drifted.staleInReference, ['solid.extrude']);
+  });
+
+  it('renders ultra-compact barocss-cad spec <= 1,000 tokens aligned 100% with cadCommandRegistry (#4927)', () => {
+    const base = renderDslSpec();
+    assert.equal(base.mode, 'base');
+    assert.equal(base.domain, 'core');
+    assert.equal(base.alignment.aligned, true);
+    assert.deepEqual(base.alignment.missingFromReference, []);
+    assert.deepEqual(base.alignment.staleInReference, []);
+    assert.ok(
+      base.tokens.estimatedTokens <= DSL_SPEC_DEFAULT_TOKEN_BUDGET,
+      `Base DSL spec must stay <= ${DSL_SPEC_DEFAULT_TOKEN_BUDGET} tokens (got ${base.tokens.estimatedTokens})`,
+    );
+    assert.match(base.text, /Units:\s*mm/i);
+    assert.match(base.text, /\+Z up/i);
+    assert.match(base.text, /edge\(faceA,\s*faceB\)/);
+    assert.match(base.text, /barocss-cad eval/);
+
+    const alignment = verifyCanonicalDslSpecAlignment();
+    assert.equal(alignment.aligned, true);
+
+    // Every domain drill-down renders cleanly
+    for (const domain of DSL_SPEC_DOMAINS) {
+      const domRes = renderDslSpec({ domain });
+      assert.equal(domRes.domain, domain);
+      assert.ok(domRes.text.length > 40);
+    }
+
+    // Single-command lookup works for both cadCommandRegistry IDs and chat DSL commands
+    const filletSpec = renderDslSpec({ id: 'fillet' });
+    assert.equal(filletSpec.mode, 'command');
+    assert.equal(filletSpec.commandId, 'fillet');
+    assert.match(filletSpec.text, /fillet/);
+
+    const rectSpec = renderDslSpec({ id: 'sketch.rectangle' });
+    assert.equal(rectSpec.commandId, 'sketch.rectangle');
+
+    // Adversarial inputs: unknown domain, unknown command, prototype-polluting keys
+    assert.throws(() => renderDslSpec({ domain: 'nonexistent_domain' }), /Unknown spec domain/i);
+    assert.throws(() => renderDslSpec({ id: 'no_such_cmd_xyz' }), /Unknown command/i);
+    assert.throws(() => renderDslSpec(JSON.parse('{"__proto__":{"polluted":true}}')), /Forbidden option key/i);
+  });
+
+  it('serves barocss-cad spec CLI and MCP barocss://script_spec resources cleanly (#4927)', async () => {
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      const codeBase = await runCli(['spec']);
+      assert.equal(codeBase, 0);
+      const outBase = chunks.join('');
+      assert.match(outBase, /barocss-cad-script-v1/);
+
+      chunks.length = 0;
+      const codeJson = await runCli(['spec', 'assembly', '--json']);
+      assert.equal(codeJson, 0);
+      const parsed = JSON.parse(chunks.join('')) as { domain: string; alignment: { aligned: boolean } };
+      assert.equal(parsed.domain, 'assembly');
+      assert.equal(parsed.alignment.aligned, true);
+    } finally {
+      process.stdout.write = origWrite;
+    }
+
+    // MCP resources/list & resources/read
+    const resources = listMcpScriptSpecResources();
+    assert.ok(resources.some(r => r.uri === MCP_SCRIPT_SPEC_BASE_URI));
+    assert.equal(readMcpScriptSpecResource('script_spec').uri, MCP_SCRIPT_SPEC_BASE_URI);
+    assert.match(readMcpScriptSpecResource(`${MCP_SCRIPT_SPEC_BASE_URI}/drawing`).text, /drawing/i);
+    assert.match(readMcpScriptSpecResource(`${MCP_SCRIPT_SPEC_BASE_URI}/cmd/fillet`).text, /fillet/i);
+    assert.throws(() => readMcpScriptSpecResource(`${MCP_SCRIPT_SPEC_BASE_URI}/../etc/passwd`), /Invalid resource URI/i);
+
+    const mcp = await createMcpDispatcher({ toolExposure: 'core', loadEnvPlugins: false });
+    try {
+      const init = await mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+      assert.ok((init?.result as { capabilities?: { resources?: unknown } }).capabilities?.resources);
+
+      const listRes = await mcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'resources/list' });
+      const listed = (listRes?.result as { resources: Array<{ uri: string }> }).resources;
+      assert.ok(listed.some(r => r.uri === MCP_SCRIPT_SPEC_BASE_URI));
+
+      const readRes = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'resources/read',
+        params: { uri: MCP_SCRIPT_SPEC_BASE_URI },
+      });
+      const contents = (readRes?.result as { contents: Array<{ uri: string; text: string }> }).contents;
+      assert.equal(contents.length, 1);
+      assert.equal(contents[0].uri, MCP_SCRIPT_SPEC_BASE_URI);
+      assert.match(contents[0].text, /barocss-cad-script-v1/);
+
+      const badRead = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'resources/read',
+        params: { uri: 'barocss://script_spec/../secret' },
+      });
+      assert.equal(badRead?.error?.code, -32602);
+    } finally {
+      mcp.dispose();
+    }
   });
 });

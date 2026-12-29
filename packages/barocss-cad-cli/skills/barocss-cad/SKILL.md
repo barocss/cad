@@ -29,6 +29,7 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE anal
      - `mechanical-verification` — end-to-end stage gates (design -> check -> tolerance -> FEA/thermal/fatigue/DFM -> assembly -> STEP cross-check) & pre-manufacturing revision re-run rules
 
 3. **Model Parametrically & Edit Directly (Never Hardcode Critical Dimensions)**
+   - For rapid CLI/script iteration, inspect the ultra-compact DSL spec (`barocss-cad spec` / MCP resource `barocss://script_spec`, `<= 1,000` tokens) and run single-pass evaluation + topology + semantic diagnostics via `barocss-cad eval <script|doc|-> --json` (or MCP `eval_script` in `--tools full`). Start `barocss-cad session serve` to auto-route repeat `eval --json` runs through the warm daemon.
    - Define named design variables first using `parameter_set` (e.g., `width`, `depth`, `height`, `wall`, `hole_d`, `fillet_r`).
    - Build features using `feature_add`, `feature_modify`, or deterministic scripts via `replay_script` referencing those named parameters so downstream edits propagate cleanly.
    - For Instant3D-style edits on an existing 3D face or edge, call `inspect_entity_provenance` then `edit_upstream_feature` to mutate the upstream feature or bound parameter **in place** without growing history. For direct push/pull, edge slide/tilt/fillet/chamfer (including `autoReblend`), or hole resizing, call `move_edge`, `move_face`, or `resize_cylinder`.

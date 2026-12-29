@@ -1668,6 +1668,55 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     annotations: { title: 'Execute Parametric CAD Script', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    name: 'eval_script',
+    title: 'Single-Pass Script Evaluation & Diagnostics',
+    description:
+      'Run a single-pass evaluation of a barocss-cad-script-v1 script (dryRun defaults to true; transactional commit on dryRun: false only when verdict.ok is true). Returns per-body strict B-Rep topology (valid, watertight, manifold, pieces, shells, openShells, boundaryEdges, genus, maxGapMm, volumeMm3, areaMm2, bboxMm), step-delta semantic hints (BOOLEAN_NOOP_CUT, KISSING_CONTACT_MULTI_BODY, SKIN_WALL_WARNING, FILLET_OVERFLOW_SUGGEST, ASSEMBLY_CLASH_AT_MATE), normalized failureSignature compatible with repairLoopBudget, and NDJSON output. Exposed in `--tools full` profile only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: {
+          type: 'string',
+          description: 'Parametric CAD script source (barocss-cad-script-v1, max 20,000 chars).',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'When true (default), evaluates without mutating the active session document. Pass false to commit transactionally only when verdict.ok is true.',
+        },
+        expectedRevision: {
+          type: 'string',
+          description: 'Optional 16-hex revision pin.',
+        },
+        part: {
+          type: 'string',
+          description: 'Optional assembly instance id (default "base").',
+        },
+        allowAssembly: {
+          type: 'boolean',
+          description: 'Opt-in to permit assembly-scope script calls on the root document (default false; part-scoped).',
+        },
+        allowInterference: {
+          type: 'boolean',
+          description: 'Allow non-zero assembly solid interference without failing verdict (default false).',
+        },
+      },
+      required: ['source'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      dryRun: { type: 'boolean' },
+      applied: { type: 'boolean' },
+      revisionBefore: { type: 'string' },
+      revisionAfter: { type: 'string' },
+      bodies: { type: 'array', items: { type: 'object' } },
+      hints: { type: 'array', items: { type: 'object' } },
+      verdict: { type: 'object' },
+      ndjson: { type: 'string' },
+      savedPath: { type: ['string', 'null'] },
+    }, ['dryRun', 'applied', 'revisionBefore', 'revisionAfter', 'bodies', 'hints', 'verdict', 'ndjson']),
+    annotations: { title: 'Single-Pass Script Evaluation & Diagnostics', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: 'proposal_create',
     title: 'Stage Work Transaction Proposal',
     description:

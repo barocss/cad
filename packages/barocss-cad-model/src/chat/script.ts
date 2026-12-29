@@ -253,7 +253,7 @@ export interface ScriptHost {
   /** The body key of a feature's solid. */
   bodyOf(id: string): string;
   /** Runs one tool call on the working part; the new features' ids, optional created part id, or the refusal. */
-  call(tool: string, args: Record<string, unknown>): Promise<{ ok: true; added: string[]; did: string; part?: string } | { ok: false; why: string }>;
+  call(tool: string, args: Record<string, unknown>, meta?: { readonly line: number; readonly col: number }): Promise<{ ok: true; added: string[]; did: string; part?: string } | { ok: false; why: string }>;
   /** Evaluates a read-only geometry/analysis query and returns a number, boolean, or plain structured value (#4792). */
   query?(name: ScriptQueryName, args: readonly unknown[]): Promise<{ ok: true; value: Value } | { ok: false; why: string }>;
 }
@@ -625,7 +625,7 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
   }
   async function tool(name: string, args: Record<string, unknown>, at: Pos): Promise<Value> {
     if (run.calls.length + queryCalls >= SCRIPT_LIMITS.calls) fail('LIMIT', `more than ${SCRIPT_LIMITS.calls} commands and features in one script`, at);
-    const r = await host.call(name, args);
+    const r = await host.call(name, args, { line: at.line, col: at.col });
     if (!r.ok) return fail('REFUSED', r.why, at);
     run.calls.push({ line: at.line, tool: name, did: r.did, features: r.added });
     if (typeof r.part === 'string' && r.part) return r.part;

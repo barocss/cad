@@ -82,7 +82,10 @@ import {
   probeWarmSessionDaemon,
   startWarmMcpHttpSession,
   stopWarmSessionDaemon,
+  tryEvalViaWarmSession,
 } from './mcpHttpSession.ts';
+import { renderDslSpec } from './dslSpec.ts';
+import { evaluateSinglePass, type EvalExportTargets } from './evalLoop.ts';
 import { loadBcadDocument, saveBcadDocumentSafe, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 import { buildCommandsSchemas } from './schemas.ts';
 import { buildMcpPrintConfig, type McpConfigClient } from './skills.ts';
@@ -236,6 +239,14 @@ Usage:
   barocss-cad commands [--schemas] [--group <name>] [--id <id>] [--out <path>]
       Emit machine-readable JSON Schemas for modeling, assembly, inspection, and MCP commands.
 
+  barocss-cad spec [domain] [--id <cmd>] [--json]
+      Emit the ultra-compact BaroCAD DSL specification (<= 1,000 tokens default) or drill down by domain (assembly|sheet|drawing|cae|queries|export|modeling|sketch) or command --id.
+
+  barocss-cad eval <script|doc.bcad|-> [--json] [--doc <base.bcad>] [--out <out.bcad>] [--step <out.step>] [--stl <out.stl>] [--glb <out.glb>] [--drawing-svg <out.svg>] [--allow-interference] [--no-warm] [--state <file>]
+      Single-pass evaluation with strict B-Rep topology metrics, step-delta semantic hints, failureSignature, optional single-pass exports, and automatic warm session serve routing.
+      With --json, streams NDJSON lines: {"kind":"body",...} -> {"kind":"hint",...} -> {"kind":"verdict",...}.
+      Exit codes: 0 passed, 1 refused/invalid/error, 2 usage, 3 hard requirement fail.
+
   barocss-cad run <script.js|script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
       Evaluate a parametric build script or timeline script headlessly.
 
@@ -348,6 +359,177 @@ async function readAllStdin(): Promise<string> {
     out += chunk;
   }
   return out;
+}
+
+async function handleSpec(argv: readonly string[]): Promise<number> {
+  const valueFlags = new Set(['--id']);
+  const domain = firstPositional(argv, valueFlags);
+  const id = getFlagValue(argv, ['--id']);
+  const asJson = argv.includes('--json');
+
+  try {
+    const rendered = renderDslSpec({
+      ...(domain !== undefined ? { domain } : {}),
+      ...(id !== undefined ? { id } : {}),
+      json: asJson,
+    });
+    if (asJson) {
+      writeOut(rendered);
+    } else {
+      process.stdout.write(`${rendered.text}\n`);
+    }
+    return 0;
+  } catch (err) {
+    const refusal = toCliRefusal(err, 'SPEC_ERROR');
+    if (asJson) {
+      writeOut({ ok: false, refusal });
+    } else {
+      writeErr(refusal.message);
+    }
+    return 1;
+  }
+}
+
+async function handleEval(argv: readonly string[]): Promise<number> {
+  const valueFlags = new Set([
+    '--doc',
+    '-o',
+    '--out',
+    '--step',
+    '--stl',
+    '--glb',
+    '--drawing-svg',
+    '--state',
+  ]);
+  const target = firstPositional(argv, valueFlags);
+  if (!target) {
+    writeErr(
+      'usage: barocss-cad eval <script|doc.bcad|-> [--json] [--doc <base.bcad>] [-o|--out <out.bcad>] [--step <out.step>] [--stl <out.stl>] [--glb <out.glb>] [--drawing-svg <out.svg>] [--allow-interference] [--no-warm] [--state <file>]',
+    );
+    return 2;
+  }
+
+  const asJson = argv.includes('--json');
+  const allowInterference = argv.includes('--allow-interference');
+  const noWarm = argv.includes('--no-warm');
+  const statePath = getFlagValue(argv, ['--state']);
+  const basePath = getFlagValue(argv, ['--doc']);
+
+  const outBcad = getFlagValue(argv, ['-o', '--out']);
+  const outStep = getFlagValue(argv, ['--step']);
+  const outStl = getFlagValue(argv, ['--stl']);
+  const outGlb = getFlagValue(argv, ['--glb']);
+  const outSvg = getFlagValue(argv, ['--drawing-svg']);
+  const hasExports = Boolean(outBcad || outStep || outStl || outGlb || outSvg);
+  const exportsTarget: EvalExportTargets | undefined = hasExports
+    ? {
+        ...(outBcad ? { out: resolve(outBcad) } : {}),
+        ...(outStep ? { step: resolve(outStep) } : {}),
+        ...(outStl ? { stl: resolve(outStl) } : {}),
+        ...(outGlb ? { glb: resolve(outGlb) } : {}),
+        ...(outSvg ? { drawingSvg: resolve(outSvg) } : {}),
+      }
+    : undefined;
+
+  const emitFailure = (refusal: ReturnType<typeof toCliRefusal>): number => {
+    const verdict = {
+      kind: 'verdict' as const,
+      schema: 'barocss-cad-eval' as const,
+      version: 1 as const,
+      ok: false,
+      exitCode: 1 as const,
+      revision: '',
+      digest: '',
+      elapsedMs: 0,
+      evalPassCount: 0,
+      routedVia: 'in-process' as const,
+      bodyCount: 0,
+      hintCount: 0,
+      interferingPairs: [],
+      minClearanceMm: null,
+      requirements: { present: false, ok: true, hardFail: false, passCount: 0, failCount: 0, unknownCount: 0 },
+      failureSignature: refusal.code,
+      refusals: [refusal],
+      wrote: [],
+    };
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(verdict)}\n`);
+    } else {
+      writeOut({ ok: false, refusal });
+    }
+    return 1;
+  };
+
+  let source: string | undefined;
+  let doc: StudioDoc | undefined;
+
+  const isBcadFile = target !== '-' && target.toLowerCase().endsWith('.bcad');
+  if (isBcadFile) {
+    const loaded = await loadBcadDocument(target);
+    if (!loaded.ok) return emitFailure(loaded.refusal);
+    doc = loaded.doc;
+  } else {
+    try {
+      source = target === '-' ? await readAllStdin() : readFileSync(resolve(target), 'utf8');
+    } catch (err) {
+      return emitFailure(toCliRefusal(err, 'SCRIPT_READ_ERROR'));
+    }
+    if (basePath) {
+      const loaded = await loadBcadDocument(basePath);
+      if (!loaded.ok) return emitFailure(loaded.refusal);
+      doc = loaded.doc;
+    }
+  }
+
+  // Transparent warm-daemon auto-routing when `session serve` is running locally (#4927)
+  if (!noWarm) {
+    const warmRes = await tryEvalViaWarmSession(
+      {
+        ...(source !== undefined ? { source } : {}),
+        ...(doc !== undefined ? { doc } : {}),
+        allowAssembly: true,
+        allowInterference,
+        ...(exportsTarget ? { exports: exportsTarget } : {}),
+      },
+      { ...(statePath ? { descriptorPath: statePath } : {}) },
+    );
+    if (warmRes.routed) {
+      if (asJson) {
+        process.stdout.write(warmRes.ndjson);
+      } else {
+        writeOut({
+          bodies: warmRes.bodies,
+          hints: warmRes.hints,
+          verdict: warmRes.verdict,
+          warmRoundTripMs: warmRes.roundTripMs,
+        });
+      }
+      return warmRes.verdict.exitCode;
+    }
+  }
+
+  try {
+    const res = await evaluateSinglePass({
+      ...(source !== undefined ? { source } : {}),
+      ...(doc !== undefined ? { doc } : {}),
+      allowAssembly: true,
+      allowInterference,
+      ...(exportsTarget ? { exports: exportsTarget } : {}),
+      routedVia: 'in-process',
+    });
+    if (asJson) {
+      process.stdout.write(res.ndjson);
+    } else {
+      writeOut({
+        bodies: res.bodies,
+        hints: res.hints,
+        verdict: res.verdict,
+      });
+    }
+    return res.verdict.exitCode;
+  } catch (err) {
+    return emitFailure(toCliRefusal(err, 'EVAL_FAILED'));
+  }
 }
 
 async function handleRun(argv: readonly string[]): Promise<number> {
@@ -3155,6 +3337,14 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       writeOut({ ok: false, refusal: toCliRefusal(err, COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE) });
       return 1;
     }
+  }
+
+  if (sub === 'spec') {
+    return handleSpec(rest);
+  }
+
+  if (sub === 'eval') {
+    return handleEval(rest);
   }
 
   if (sub === 'run' || sub === 'replay-script') {

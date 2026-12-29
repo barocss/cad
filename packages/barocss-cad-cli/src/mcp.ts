@@ -178,6 +178,8 @@ import {
 } from './exportVariants.ts';
 import { normalizeMcpFeatures } from './mcpNormalize.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
+import { listMcpScriptSpecResources, readMcpScriptSpecResource } from './dslSpec.ts';
+import { evaluateSinglePass } from './evalLoop.ts';
 import { isRunScriptExposed, validateRunScriptRequest } from './runScriptContract.ts';
 import { listDomainSkills, readDomainSkill, readMasterSkillIndex } from './skills.ts';
 import { buildDocSnapshot } from './snapshot.ts';
@@ -2371,7 +2373,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const scope = resolvePartScope(session.doc, args.part);
         if ('refusal' in scope) return toolRefusal(scope.refusal);
         const allowAssembly = args.allowAssembly === true;
-        if (allowAssembly && scope.part !== 'base') {
+        if (allowAssembly && scope.part !== undefined) {
           return toolRefusal({
             code: 'ASSEMBLY_SCOPE_DISABLED',
             message: 'allowAssembly: true is only permitted on the root document (omit `part` or pass part: "base").',
@@ -2479,6 +2481,122 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           change: result.change,
           brokenReferences: result.broken,
           savedPath: session.docPath,
+        });
+      }
+
+      case 'eval_script': {
+        if (!isRunScriptExposed(session.toolExposure)) {
+          return toolRefusal({
+            code: 'PROFILE_RESTRICTED',
+            message: `eval_script is not exposed in profile "${session.toolExposure}". Start MCP with --tools full.`,
+            details: {
+              tool: 'eval_script',
+              profile: session.toolExposure,
+              atomic: true,
+              applied: false,
+            },
+          });
+        }
+        if (rawArgs === null || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+          return toolRefusal({
+            code: 'INVALID_INPUT',
+            message: 'eval_script arguments must be a plain object.',
+            details: { atomic: true, applied: false },
+          });
+        }
+        const findForbiddenKey = (value: unknown, path = 'arguments'): string | null => {
+          if (value === null || typeof value !== 'object') return null;
+          if (Array.isArray(value)) {
+            for (let i = 0; i < value.length; i++) {
+              const hit = findForbiddenKey(value[i], `${path}[${i}]`);
+              if (hit) return hit;
+            }
+            return null;
+          }
+          for (const key of Object.getOwnPropertyNames(value)) {
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+              return `${path}.${key}`;
+            }
+            const hit = findForbiddenKey((value as Record<string, unknown>)[key], `${path}.${key}`);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        const badKeyPath = findForbiddenKey(rawArgs);
+        if (badKeyPath) {
+          return toolRefusal({
+            code: 'INVALID_INPUT',
+            message: `Forbidden prototype-polluting key at ${badKeyPath}.`,
+            details: { path: badKeyPath, atomic: true, applied: false },
+          });
+        }
+        if (typeof args.source !== 'string') {
+          return toolRefusal({
+            code: 'INVALID_INPUT',
+            message: 'eval_script requires a string `source`.',
+            details: { field: 'source', atomic: true, applied: false },
+          });
+        }
+        for (const boolField of ['dryRun', 'allowAssembly', 'allowInterference'] as const) {
+          const val = args[boolField];
+          if (val !== undefined && typeof val !== 'boolean') {
+            return toolRefusal({
+              code: 'INVALID_INPUT',
+              message: `eval_script \`${boolField}\` must be a boolean.`,
+              details: { field: boolField, atomic: true, applied: false },
+            });
+          }
+        }
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const allowAssembly = args.allowAssembly === true;
+        if (allowAssembly && scope.part !== undefined) {
+          return toolRefusal({
+            code: 'ASSEMBLY_SCOPE_DISABLED',
+            message: 'allowAssembly: true is only permitted on the root document (omit `part` or pass part: "base").',
+            details: { part: scope.part, atomic: true, applied: false },
+          });
+        }
+        const revBefore = revisionOf(scope.doc);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+        if (revRefusal) {
+          return toolRefusal({
+            ...revRefusal,
+            details: { ...(revRefusal.details ?? {}), atomic: true, applied: false },
+          });
+        }
+        const source = args.source;
+        const dryRun = args.dryRun !== false;
+        const allowInterference = args.allowInterference === true;
+        const evalResult = await evaluateSinglePass({
+          source,
+          doc: scope.doc,
+          allowAssembly,
+          allowInterference,
+          routedVia: 'in-process',
+        });
+
+        let applied = false;
+        let revisionAfter = revBefore;
+        let savedPath = session.docPath;
+        if (!dryRun && evalResult.verdict.ok) {
+          const nextRoot = applyScopedPartDoc(session.doc, scope.part, evalResult.doc);
+          const finalized = commitSessionDoc(session, nextRoot);
+          applied = true;
+          revisionAfter = finalized.revision;
+          savedPath = finalized.path;
+        }
+        return toolOk({
+          ok: evalResult.verdict.ok,
+          dryRun,
+          applied,
+          revisionBefore: revBefore,
+          revisionAfter,
+          bodies: evalResult.bodies,
+          hints: evalResult.hints,
+          verdict: evalResult.verdict,
+          ndjson: evalResult.ndjson,
+          savedPath,
         });
       }
 
@@ -5446,7 +5564,7 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
           id: id ?? null,
           result: {
             protocolVersion,
-            capabilities: { tools: {} },
+            capabilities: { tools: {}, resources: {} },
             serverInfo: { name: 'barocss-cad-mcp', version: CLI_PACKAGE_VERSION },
           },
         };
@@ -5458,6 +5576,46 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
 
       case 'ping':
         return isNotification ? null : { jsonrpc: '2.0', id, result: {} };
+
+      case 'resources/list': {
+        if (isNotification) return null;
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            resources: listMcpScriptSpecResources(),
+          },
+        };
+      }
+
+      case 'resources/read': {
+        if (isNotification) return null;
+        const uri = req.params?.uri;
+        if (typeof uri !== 'string' || !uri.trim()) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: 'Invalid params: resources/read requires a non-empty string "uri".' },
+          };
+        }
+        try {
+          const content = readMcpScriptSpecResource(uri);
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              contents: [content],
+            },
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return {
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: msg },
+          };
+        }
+      }
 
       case 'tools/list': {
         if (isNotification) return null;
