@@ -683,7 +683,25 @@ export function buildMountingBossTools(
     ]));
     if (!faceRings.length) return [{ outer: ribRing, holes: [] }];
     const clipped = booleanCurveRegions([ribRing], faceRings, 'intersection', faceTol);
-    return clipped.filter(r => regionArea(r) > 1e-4);
+    const rLim = outerRadius + Math.max(faceTol, 1e-4);
+    const touchesBoss = (region: CurveRegion2): boolean => {
+      for (const seg of region.outer) {
+        const pts: XY[] = seg.kind === 'line'
+          ? [seg.a, [(seg.a[0] + seg.b[0]) * 0.5, (seg.a[1] + seg.b[1]) * 0.5], seg.b]
+          : seg.kind === 'arc'
+            ? [
+                [seg.c[0] + seg.r * Math.cos(seg.t0), seg.c[1] + seg.r * Math.sin(seg.t0)],
+                [seg.c[0] + seg.r * Math.cos(seg.t0 + seg.sweep * 0.5), seg.c[1] + seg.r * Math.sin(seg.t0 + seg.sweep * 0.5)],
+                [seg.c[0] + seg.r * Math.cos(seg.t0 + seg.sweep), seg.c[1] + seg.r * Math.sin(seg.t0 + seg.sweep)],
+              ]
+            : [seg.f(0), seg.f(0.5), seg.f(1)];
+        for (const p of pts) {
+          if (Math.hypot(p[0] - cx, p[1] - cy) <= rLim) return true;
+        }
+      }
+      return false;
+    };
+    return clipped.filter(r => regionArea(r) > 1e-4 && touchesBoss(r));
   };
 
   const shiftRegions2D = (regions: readonly CurveRegion2[], dx: number, dy: number): CurveRegion2[] => {

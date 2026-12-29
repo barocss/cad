@@ -16475,3 +16475,87 @@ test('batch polish: centered sheet_bead, inline pulley row hash, sheet_lofted_fl
     }
   }
 });
+
+test('#5906, #5897, #5896, #5832: P1 kernel blend/fillet/chamfer edge fixes compile watertight with verified volume deltas', () => {
+  // 1. #5906: rect(r=2.5) top/bottom chamfer with d > corner_r (5.5 and 4.8 mm)
+  const src5906 = [
+    'sketch s on xy at=[0,0,0]:',
+    '  rect w=196 h=240 r=2.5',
+    'extrude plinth from s depth=25',
+    'chamfer plinth d=5.5 edges=top',
+    'chamfer plinth d=4.8 edges=bottom',
+  ].join('\n');
+  const c5906 = compileBarocad(src5906);
+  assert.equal(c5906.ok, true, c5906.ok ? '' : c5906.errors.join('; '));
+  if (c5906.ok) {
+    assert.equal(c5906.warnings.length, 0, `unexpected #5906 warnings: ${c5906.warnings.join('; ')}`);
+    const v5906 = verifyBarocadScript(src5906, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v5906.ok, true, v5906.errors.join('; '));
+    assert.ok(Math.abs(v5906.totalVolumeMm3 - 1153047.0414) < 0.05, `#5906 vol=${v5906.totalVolumeMm3}`);
+    assert.ok((v5906.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5906 rtErr=${v5906.roundTripVolRelErr}`);
+  }
+
+  // 2. #5896: 3-section smooth loft + shell t=2.5 open=top + fillet r=1.0 edges=top (both outer & inner rims!)
+  const base5896 = [
+    'sketch a on xy at=[0,0,0]:',
+    '  rect w=60 h=40 r=8',
+    'sketch b on xy at=[0,0,25]:',
+    '  rect w=48 h=34 r=6',
+    'sketch c on xy at=[0,0,50]:',
+    '  circle d=28',
+    'loft body_l from [a, b, c] smooth=true',
+    'shell body_l t=2.5 open=top',
+  ].join('\n');
+  const src5896 = `${base5896}\nfillet body_l r=1.0 edges=top`;
+  const vBase5896 = verifyBarocadScript(base5896, { strictBrep: true });
+  const c5896 = compileBarocad(src5896);
+  assert.equal(c5896.ok, true, c5896.ok ? '' : c5896.errors.join('; '));
+  if (c5896.ok) {
+    assert.equal(c5896.warnings.length, 0, `unexpected #5896 warnings: ${c5896.warnings.join('; ')}`);
+    const v5896 = verifyBarocadScript(src5896, { strictBrep: true });
+    assert.equal(v5896.ok, true, v5896.errors.join('; '));
+    const delta5896 = v5896.totalVolumeMm3 - vBase5896.totalVolumeMm3;
+    assert.ok(delta5896 < -40 && delta5896 > -55, `expected both outer+inner top rim fillets (~-45.7 mm^3), got ${delta5896.toFixed(3)}`);
+  }
+
+  // 3. #5897: shelled gearbox housing + crossing rib + boss(ribs=4) + fillet r=1.5 edges=concave
+  const base5897 = [
+    'material iron preset=gunmetal_satin',
+    'sketch h_sk on xy at=[0,0,0]:',
+    '  rect w=80 h=60 r=6.0',
+    'extrude housing from h_sk depth=30 material=iron',
+    'shell housing thickness=4.0 open=top',
+    'rib housing from=[-30,18] to=[30,18] t=3.2 h=10 at_z=4.0',
+    'boss housing od=20 id=10 h=8 at=[0,0,4.0] ribs=4',
+  ].join('\n');
+  const src5897 = `${base5897}\nfillet housing r=1.5 edges=concave`;
+  const vBase5897 = verifyBarocadScript(base5897, { strictBrep: true });
+  const v5897 = verifyBarocadScript(src5897, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v5897.ok, true, v5897.errors.join('; '));
+  assert.ok(v5897.totalVolumeMm3 - vBase5897.totalVolumeMm3 > 100, `expected positive concave fillet volume (>100 mm^3), got ${(v5897.totalVolumeMm3 - vBase5897.totalVolumeMm3).toFixed(3)}`);
+  assert.ok((v5897.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5897 rtErr=${v5897.roundTripVolRelErr}`);
+
+  // 4. #5832: split clamp (revolve axis=x -> subtract slit -> union ear lug -> fillet r=1.0 edges=concave)
+  const base5832 = [
+    'material clamp_mat base="#6c7580" metalness=0.88 roughness=0.28',
+    'sketch clamp_sk on xy:',
+    '  polygon [[-8,28],[8,28],[8,34],[-8,34]]',
+    'revolve split_clamp from clamp_sk axis=x material=clamp_mat',
+    'box clamp_slit size=[18,2.6,12] at=[0,0,34]',
+    'subtract split_clamp clamp_slit',
+    'box clamp_ear_l size=[14,6.5,11] at=[0,-4.6,37.0] material=clamp_mat',
+    'union split_clamp clamp_ear_l',
+  ].join('\n');
+  const src5832 = `${base5832}\nfillet split_clamp r=1.0 edges=concave`;
+  const vBase5832 = verifyBarocadScript(base5832, { strictBrep: true });
+  const c5832 = compileBarocad(src5832);
+  assert.equal(c5832.ok, true, c5832.ok ? '' : c5832.errors.join('; '));
+  if (c5832.ok) {
+    const v5832 = verifyBarocadScript(src5832, { strictBrep: true });
+    assert.equal(v5832.ok, true, v5832.errors.join('; '));
+    // All 5 feasible concave edges (2 slit floor + 3 ear-cylinder junctions) must be filleted (~+34.4 mm^3)
+    const dV = v5832.totalVolumeMm3 - vBase5832.totalVolumeMm3;
+    assert.ok(dV > 30, `expected slit + ear concave fillets (>30 mm^3), got ${dV.toFixed(3)}`);
+    assert.ok(c5832.warnings.some((w) => /partially applied fillet on "split_clamp" \(5\/6 edges; skipped 1:/.test(w)), `unexpected #5832 warnings: ${c5832.warnings.join('; ')}`);
+  }
+});

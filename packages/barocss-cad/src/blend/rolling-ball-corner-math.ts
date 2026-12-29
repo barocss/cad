@@ -132,6 +132,14 @@ export function cornerStation(b: NonNullable<ReturnType<typeof solveCorner>>, si
  * central, second-order one-sided within a step of lo or hi.
  */
 export function spanAt(P: (x: number) => Point, h: number, x: number, lo: number, hi: number): { X: Point; t: Point } {
+  if (x < lo) {
+    const X0 = P(lo), t0 = unit(addScaled(addScaled(scale(X0, -3), P(lo + h), 4), P(lo + 2 * h), -1));
+    return { X: addScaled(X0, t0, x - lo), t: t0 };
+  }
+  if (x > hi) {
+    const X1 = P(hi), t1 = unit(add(addScaled(scale(X1, 3), P(hi - h), -4), P(hi - 2 * h)));
+    return { X: addScaled(X1, t1, x - hi), t: t1 };
+  }
   const X = P(x);
   if (x - h < lo) return { X, t: unit(addScaled(addScaled(scale(X, -3), P(x + h), 4), P(x + 2 * h), -1)) };
   if (x + h > hi) return { X, t: unit(add(addScaled(scale(X, 3), P(x - h), -4), P(x - 2 * h))) };

@@ -140,3 +140,113 @@ test('mixed line/arc/bezier extrusions support planar-cap fillet and reflex-corn
     prevDelta = delta;
   }
 });
+
+test('rounded-rectangle top and bottom chamfers with setback d >= corner_r clip apex cleanly with exact closed-form volume (#5906)', () => {
+  const makeRoundedRect = (w, h, r, ox = 0, oy = 0) => [
+    { kind: 'line', start: [ox - w / 2 + r, oy - h / 2] },
+    { kind: 'arc', start: [ox + w / 2 - r, oy - h / 2], center: [ox + w / 2 - r, oy - h / 2 + r], direction: 'ccw' },
+    { kind: 'line', start: [ox + w / 2, oy - h / 2 + r] },
+    { kind: 'arc', start: [ox + w / 2, oy + h / 2 - r], center: [ox + w / 2 - r, oy + h / 2 - r], direction: 'ccw' },
+    { kind: 'line', start: [ox + w / 2 - r, oy + h / 2] },
+    { kind: 'arc', start: [ox - w / 2 + r, oy + h / 2], center: [ox - w / 2 + r, oy + h / 2 - r], direction: 'ccw' },
+    { kind: 'line', start: [ox - w / 2, oy + h / 2 - r] },
+    { kind: 'arc', start: [ox - w / 2, oy - h / 2 + r], center: [ox - w / 2 + r, oy - h / 2 + r], direction: 'ccw' },
+  ];
+
+  // Closed-form volume removed by a 45-deg bevel of setback d >= r around a rounded rect (w x h, corner radius r):
+  // Straight sides: 2*((w-2r) + (h-2r)) * d^2/2; four quarter-corner mitered cone-pyramid corners:
+  // Integrate cross-section area A(z) from z=0..d:
+  //   For u = d - z in [0, d]:
+  //   - when u >= r: sharp square corner of side u removes (4-pi)*r^2 + 4*r*(u-r) + 0? Better: exact slice area!
+  //   Original cross-section area = w*h - (4 - pi)*r^2.
+  //   At height z above bevel bottom (setback u = d - z from outer box wall):
+  //     if u <= r: inset rounded rect has corner radius (r - u), area = (w-2u)*(h-2u) - (4-pi)*(r-u)^2
+  //     if u > r: sharp rectangle of size (w-2u) x (h-2u), area = (w-2u)*(h-2u)
+  const exactBevelRemoved = (w, h, r, d) => {
+    const a0 = w * h - (4 - Math.PI) * r * r;
+    // Exact integral of (a0 - A(u)) du for u in [0, d]:
+    // int_0^d [ a0 - (w - 2u)(h - 2u) ] du + int_0^r (4 - pi)(r - u)^2 du
+    const rectPart = a0 * d - (w * h * d - (w + h) * d * d + (4 / 3) * d * d * d);
+    const arcPart = (4 - Math.PI) * (r * r * r) / 3;
+    return rectPart + arcPart;
+  };
+
+  // 1. Exact #5906 walnut plinth repro: w=196, h=240, r=2.5, depth=25, top d=5.5, bottom d=4.8
+  const topLoop = Array.from({ length: 8 }, (_, i) => `ext.side${i}|ext.top`);
+  const botLoop = Array.from({ length: 8 }, (_, i) => `ext.bottom|ext.side${i}`);
+  const plinth = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'loop', segments: makeRoundedRect(196, 240, 2.5) },
+      { id: 'ext', kind: 'extrude', sketch: 'sk', height: 25 },
+      { id: 'ch_top', kind: 'chamfer', target: 'ext', edges: topLoop, distance: 5.5 },
+      { id: 'ch_bot', kind: 'chamfer', target: 'ch_top', edges: botLoop, distance: 4.8 },
+    ],
+  }).outputs.at(-1).brep;
+  const chkPlinth = checkBrep(plinth, { strict: true });
+  assert.equal(chkPlinth.valid, true, `plinth strict failed: ${chkPlinth.issues.join('; ')}`);
+  const baseVol = (196 * 240 - (4 - Math.PI) * 2.5 * 2.5) * 25;
+  const expectedVol = baseVol - exactBevelRemoved(196, 240, 2.5, 5.5) - exactBevelRemoved(196, 240, 2.5, 4.8);
+  const actualVol = brepMassProperties(plinth, 1).volume;
+  assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 1e-9, `plinth vol=${actualVol} vs exact=${expectedVol}`);
+
+  // 2. Boundary equality d === corner_r (r=4, d=4) and off-origin translated frame (ox=35, oy=-22)
+  const eqRes = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'loop', segments: makeRoundedRect(40, 30, 4, 35, -22) },
+      { id: 'ext', kind: 'extrude', sketch: 'sk', height: 15 },
+      { id: 'ch', kind: 'chamfer', target: 'ext', edges: topLoop, distance: 4 },
+    ],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(eqRes, { strict: true }).valid, true);
+  const eqExpected = (40 * 30 - (4 - Math.PI) * 16) * 15 - exactBevelRemoved(40, 30, 4, 4);
+  assert.ok(Math.abs(brepMassProperties(eqRes, 1).volume - eqExpected) / eqExpected < 1e-9);
+
+  // 3. Asymmetric chamfer with planar leg > corner_r (distance=6, distance2=3, r=2.5)
+  const asymRes = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'loop', segments: makeRoundedRect(60, 40, 2.5) },
+      { id: 'ext', kind: 'extrude', sketch: 'sk', height: 20 },
+      { id: 'ch', kind: 'chamfer', target: 'ext', edges: topLoop, distance: 6, distance2: 3 },
+    ],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(asymRes, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(asymRes, 1).volume < (60 * 40 - (4 - Math.PI) * 6.25) * 20 - 100);
+
+  // 4. Adversarial refusal: full closed circular rim with d >= R must STILL refuse cleanly
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 4 },
+      { id: 'cyl', kind: 'extrude', sketch: 'sk', height: 20 },
+      { id: 'ch', kind: 'chamfer', target: 'cyl', edges: ['cyl.side0#1|cyl.top', 'cyl.side0#2|cyl.top'], distance: 4.5 },
+    ],
+  }), /does not fit inside a circle|RADIUS_EXCEEDS_FACE/);
+
+  // 5. Adversarial refusal: oversized d >= depth on rounded rect must STILL refuse cleanly
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'loop', segments: makeRoundedRect(60, 40, 2.5) },
+      { id: 'ext', kind: 'extrude', sketch: 'sk', height: 5 },
+      { id: 'ch', kind: 'chamfer', target: 'ext', edges: ['ext.side0|ext.top'], distance: 5.5 },
+    ],
+  }), /too large|RADIUS_EXCEEDS_FACE/);
+});

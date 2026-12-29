@@ -449,3 +449,50 @@ test('#5617: oriented diagonal/side-wall rib and grid vent cutout stay strict ma
   assert.equal(checkBrep(gridBrep, { strict: true }).valid, true);
   assert.ok(Math.abs(plateVol - brepMassProperties(gridBrep, 1).volume - 405) < 1e-2);
 });
+
+test('#5897: mounting-boss radial ribs discard detached sliver nubs beyond an intersecting floor rib', () => {
+  const baseDoc = [
+    {
+      id: 'sk', kind: 'sketch', profile: 'loop',
+      segments: [
+        { kind: 'line', start: [-34, -30] },
+        { kind: 'arc', start: [34, -30], center: [34, -24], direction: 'ccw' },
+        { kind: 'line', start: [40, -24] },
+        { kind: 'arc', start: [40, 24], center: [34, 24], direction: 'ccw' },
+        { kind: 'line', start: [34, 30] },
+        { kind: 'arc', start: [-34, 30], center: [-34, 24], direction: 'ccw' },
+        { kind: 'line', start: [-40, 24] },
+        { kind: 'arc', start: [-40, -24], center: [-34, -24], direction: 'ccw' },
+      ],
+    },
+    { id: 'housing', kind: 'extrude', sketch: 'sk', height: 30 },
+    { id: 'sh', kind: 'shell', target: 'housing', open: ['housing.top'], thickness: 4 },
+    { id: 'r1', kind: 'rib', target: 'sh', min: [-30, 16.4, 3.5], max: [30, 19.6, 14], from: [-30, 18, 3.5], to: [30, 18, 3.5], thickness: 3.2, height: 10.5, normal: [0, 0, 1] },
+  ];
+
+  // Boss at (0,0,4) od=20 (outerRadius=10) with ribs=4 (default ribLength=2*outerRadius=20 reaches y=20,
+  // crossing the existing rib spanning y=[16.4, 19.6]). The detached [19.6, 20.0] 0.4 mm sliver must be discarded.
+  for (const draftAngle of [0, 2]) {
+    const res = evaluateCadPart(doc([
+      ...baseDoc,
+      {
+        id: 'b1', kind: 'mounting-boss', target: 'sh',
+        face: 'sh.floor', center: [0, 0], outerDiameter: 20, innerDiameter: 10, height: 8,
+        draftAngle,
+        ribs: { count: 4, thickness: 2, height: 5.2, length: 10, angleOffset: 0 },
+      },
+    ]));
+    const brep = res.outputs[0].brep;
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `draft=${draftAngle}: strict B-Rep failed`);
+
+    // Verify no boss rib face/edge extends past the crossing rib at y = 19.6 (where the 0.4 mm detached nub used to live).
+    const vMap = new Map(brep.vertices.map(v => [v.id, v.point]));
+    const detachedNubEdges = brep.edges.filter(e => {
+      if (!e.name?.includes('b1.rib')) return false;
+      const p0 = vMap.get(e.vertices[0]);
+      const p1 = vMap.get(e.vertices[1]);
+      return p0 && p1 && Math.max(p0[1], p1[1]) > 16.5;
+    });
+    assert.equal(detachedNubEdges.length, 0, `draft=${draftAngle}: found detached boss rib nub edge(s): ${detachedNubEdges.map(e => e.name).join(', ')}`);
+  }
+});

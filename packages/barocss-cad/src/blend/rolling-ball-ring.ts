@@ -360,7 +360,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   for (let tries = 0; ; tries++) {
     throwIfCancelled();
     const totalStations = stretchCounts.reduce((acc, c) => acc + c, 0);
-    if (totalStations > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${secTolMM} mm off the true ones) at 4096 stations`);
+    if (totalStations > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${+tolMM.toPrecision(6)} mm off their faces (or its sections over ${+secTolMM.toPrecision(6)} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], radiusOf: number[] = [], sOf: number[] = [], sheetsOf: [Sheet, Sheet][] = [], ownersOf: [string, string][] = [];
     for (let k = 0; k < breaks.length; k++) {
       const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1, n = stretchCounts[k];
