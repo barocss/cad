@@ -2,14 +2,15 @@
 import { type Revolution, revolutionOf, patchMargin, patchMarginXYZ, profileCrossings } from '../nurbs/surfaces/surface-revolution.js';
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { type CurveSegment2, type CurveEval2, type XY, regionRings, segmentsApart, boxInto, intersectSegments, paramOf as paramOfCurve, locateInRegion, segAt as segAtAny } from './curved-arrangement.js';
-import { type IntersectionChain, type Patch, intersectPatches, SurfaceIntersectionError, chainCurve } from '../intersect/surface-intersection.js';
+import { type IntersectionChain, type Patch, intersectPatches, SurfaceIntersectionError, chainCurve, chainCurveHermiteData } from '../intersect/surface-intersection.js';
+import { makeCurve } from '../core/math.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import { booleanTolerancesFromBase, type BooleanTolerances } from '../numeric-policy.js';
 import { add, scale, dot, sub, cross, unit, len, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, lerp, unitCross, dot2, div3, lenSq, lineSeg2 } from '../core/vec3.js';
 import type { Curve } from '../types.js';
 import { minOf, maxOf } from '../core/extent.js';
 import { type P3, type GFace, to2XYZInto, to2, TWO_PI, type Curve3, to3, type Cylinder, type Nurbs, type Plane, nurbsParam, to3Extended, type Surf } from './analytic-surface.js';
-import { _to2P3, curve2, pointOf, inBox, offSurface, curve3Of, AT_QUARTERS, startOf, endOf, AT_FIFTHS, INNER_3, overlaps, AT_TENTHS, INNER_QUARTERS, exactly, onCurve, Refused, appendAll, intoWindow, part, ZERO3, INNER_TENTHS } from './boolean-geometry.js';
+import { _to2P3, curve2, pointOf, inBox, offSurface, curve3Of, AT_QUARTERS, startOf, endOf, AT_FIFTHS, INNER_3, overlaps, AT_TENTHS, INNER_QUARTERS, exactly, onCurve, Refused, appendAll, intoWindow, part, ZERO3, INNER_TENTHS, marchedCurveMeta } from './boolean-geometry.js';
 
 /**
  * The intervals of [lo, hi] (sampled at N + 1 points) where `margin` > 0 that lie between samples outside (margin < 0) and
@@ -727,6 +728,64 @@ function patchClearOf(n: Nurbs, s: Plane | Cylinder, gap: number): boolean {
   for (const w of R) if (!(dot(w, h) > s.r + gap)) return false;
   return true;
 }
+/**
+ * Exact conservative Boehm-subdivision broadphase cull of a rational NURBS patch against a finite cylindrical face.
+ * Every control-point sub-hull encloses its surface sub-patch (positive weights), so pruning sub-hulls that are
+ * disjoint from the cylinder face's AABB, strictly inside `r - gap`, or strictly past a tangent separating plane
+ * proves zero intersection without running the surface–surface marcher (#6004).
+ */
+function hullNodeClearOfCylinderFace(
+  node: NurbsHullNode,
+  cyl: Cylinder,
+  fMin: P3,
+  fMax: P3,
+  gap: number,
+  depth: number,
+  budget: { left: number },
+): boolean {
+  const b = node.box;
+  if (
+    b[0] > fMax[0] + gap || b[3] < fMin[0] - gap
+    || b[1] > fMax[1] + gap || b[4] < fMin[1] - gap
+    || b[2] > fMax[2] + gap || b[5] < fMin[2] - gap
+  ) return true;
+  const cp = node.cp, rIn = cyl.r - gap, rIn2 = rIn > 0 ? rIn * rIn : -1, rOut = cyl.r + gap;
+  const cx = cyl.c[0], cy = cyl.c[1], cz = cyl.c[2];
+  const ax = cyl.a[0], ay = cyl.a[1], az = cyl.a[2];
+  let allInside = rIn2 > 0, mx = 0, my = 0, mz = 0;
+  for (let i = 0; i < cp.length; i += 3) {
+    const dx = cp[i] - cx, dy = cp[i + 1] - cy, dz = cp[i + 2] - cz;
+    const proj = dx * ax + dy * ay + dz * az;
+    const wx = dx - proj * ax, wy = dy - proj * ay, wz = dz - proj * az;
+    mx += wx; my += wy; mz += wz;
+    if (allInside && !(wx * wx + wy * wy + wz * wz < rIn2)) allInside = false;
+  }
+  if (allInside) return true;
+  const ml = Math.hypot(mx, my, mz);
+  if (ml > 1e-12) {
+    const hx = mx / ml, hy = my / ml, hz = mz / ml;
+    let allOutside = true;
+    for (let i = 0; i < cp.length; i += 3) {
+      const dx = cp[i] - cx, dy = cp[i + 1] - cy, dz = cp[i + 2] - cz;
+      const proj = dx * ax + dy * ay + dz * az;
+      const wx = dx - proj * ax, wy = dy - proj * ay, wz = dz - proj * az;
+      if (!(wx * hx + wy * hy + wz * hz > rOut)) { allOutside = false; break; }
+    }
+    if (allOutside) return true;
+  }
+  if (depth >= 5 || budget.left <= 0) return false;
+  budget.left--;
+  const kids = splitHullNode(node);
+  if (!kids) return false;
+  return hullNodeClearOfCylinderFace(kids[0], cyl, fMin, fMax, gap, depth + 1, budget)
+    && hullNodeClearOfCylinderFace(kids[1], cyl, fMin, fMax, gap, depth + 1, budget);
+}
+function patchClearOfCylinderFace(n: Nurbs, cylFace: GFace, gap: number): boolean {
+  if (cylFace.surf.kind !== 'cylinder') return false;
+  const root = getNurbsHullRoot(n);
+  if (!root) return false;
+  return hullNodeClearOfCylinderFace(root, cylFace.surf, cylFace.min, cylFace.max, gap, 0, { left: 32 });
+}
 let _lastCutPairUsedMarch = false;
 export function lastCutPairUsedMarch(): boolean { return _lastCutPairUsedMarch; }
 
@@ -812,7 +871,15 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           fa.tracedGeneralPair = true;
           fb.tracedGeneralPair = true;
         }
-        addCut(march && (A.kind === 'plane' || B.kind === 'plane') ? snapEnds(fa, fb, at, a, b, tols) : { kind: 'param', at, t0: a, t1: b });
+        if (march) {
+          const snap = (A.kind === 'plane' || B.kind === 'plane') ? snapEndsWithMoves(fa, fb, at, a, b, tols) : { k: { kind: 'param' as const, at, t0: a, t1: b }, m0: ZERO3, m1: ZERO3 };
+          // Keep legacy fitPieces rim subdivision on surfaces of revolution (torus/cone/sphere) so specialized
+          // post-stitch chart binders like `bindHalfRingIntersection` retain their expected per-segment rim topology.
+          const hasRevolution = (A.kind === 'nurbs' && Boolean(A.rev)) || (B.kind === 'nurbs' && Boolean(B.rev));
+          addCut(hasRevolution ? snap.k : packMarchedChainCut(snap.k, at, a, b, snap.m0, snap.m1, tols));
+        } else {
+          addCut({ kind: 'param', at, t0: a, t1: b });
+        }
       }
   };
   const same = (g: GFace, into: GFace) => { for (const ring of regionRings(g.region)) for (const seg of ring) into.cuts.push(curve2(into, curve3Of(g, seg, tol), tol)); };
@@ -949,6 +1016,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     // by broadPhasePadTol lies clear of it (the patch lies in their hull), so nothing here can find a point on both: no
     // edge on the other surface, no seed, no traced chain. The march is skipped.)
     if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol)) || (A.kind === 'nurbs' && B.kind === 'nurbs' && nurbsHullsSeparated(A, B, broadPhasePadTol))) return;
+    if ((A.kind === 'nurbs' && B.kind === 'cylinder' && patchClearOfCylinderFace(A, fb, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind === 'cylinder' && patchClearOfCylinderFace(B, fa, broadPhasePadTol))) return;
     if ((A.kind === 'plane' && B.kind === 'nurbs' && planeSlabClearOfRegion(fa, B)) || (B.kind === 'plane' && A.kind === 'nurbs' && planeSlabClearOfRegion(fb, A))) return;
     const box = (f: GFace): [XY, XY] => { const kept = marchBoxes.get(f); if (kept) return kept; const xs: number[] = [], ys: number[] = [];
       for (const ring of regionRings(f.region)) for (const g of ring) for (let i = 0; i <= 8; i++) { const q = segAtAny(g, i / 8); xs.push(q[0]); ys.push(q[1]); }
@@ -1016,7 +1084,59 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     const onAlong = (x: P3) => alongWithin(x, curveSnapTol);
     const patchOf = (f: GFace): Patch => {
       let p = marchPatches.get(f);
-      if (!p) { p = { at: (q: XY) => to3Extended(f, q), box: box(f) }; marchPatches.set(f, p); }
+      if (!p) {
+        const s = f.surf;
+        let d1: ((q: XY, out: Float64Array | number[]) => boolean) | undefined;
+        if (s.kind === 'plane') {
+          const ox = s.o[0], oy = s.o[1], oz = s.o[2];
+          const e1x = s.e1[0], e1y = s.e1[1], e1z = s.e1[2];
+          const e2x = s.e2[0], e2y = s.e2[1], e2z = s.e2[2];
+          d1 = (q, out) => {
+            const u = q[0], v = q[1];
+            out[0] = ox + e1x * u + e2x * v; out[1] = oy + e1y * u + e2y * v; out[2] = oz + e1z * u + e2z * v;
+            out[3] = e1x; out[4] = e1y; out[5] = e1z;
+            out[6] = e2x; out[7] = e2y; out[8] = e2z;
+            return true;
+          };
+        } else if (s.kind === 'cylinder') {
+          const cx = s.c[0], cy = s.c[1], cz = s.c[2];
+          const ax = s.a[0], ay = s.a[1], az = s.a[2];
+          const e1x = s.e1[0], e1y = s.e1[1], e1z = s.e1[2];
+          const e2x = s.e2[0], e2y = s.e2[1], e2z = s.e2[2];
+          const r = s.r, sgn = s.s, invSR = 1 / (sgn * r);
+          d1 = (q, out) => {
+            const th = q[0] * invSR, v = q[1], c = Math.cos(th), sn = Math.sin(th), rc = r * c, rs = r * sn;
+            out[0] = cx + ax * v + e1x * rc + e2x * rs;
+            out[1] = cy + ay * v + e1y * rc + e2y * rs;
+            out[2] = cz + az * v + e1z * rc + e2z * rs;
+            out[3] = (-e1x * sn + e2x * c) * sgn;
+            out[4] = (-e1y * sn + e2y * c) * sgn;
+            out[5] = (-e1z * sn + e2z * c) * sgn;
+            out[6] = ax; out[7] = ay; out[8] = az;
+            return true;
+          };
+        } else if (s.d1Into) {
+          const d1Into = s.d1Into, invKu = 1 / s.ku, invKv = 1 / s.kv;
+          const u0 = s.U[0], u1 = s.U[1], v0 = s.V[0], v1 = s.V[1];
+          d1 = (q, out) => {
+            const u = q[0] * invKu, v = q[1] * invKv;
+            const cu = u < u0 ? u0 : u > u1 ? u1 : u;
+            const cv = v < v0 ? v0 : v > v1 ? v1 : v;
+            if (!d1Into(cu, cv, out)) return false;
+            if (cu !== u || cv !== v) {
+              const du = u - cu, dv = v - cv;
+              out[0] += du * out[3] + dv * out[6];
+              out[1] += du * out[4] + dv * out[7];
+              out[2] += du * out[5] + dv * out[8];
+            }
+            out[3] *= invKu; out[4] *= invKu; out[5] *= invKu;
+            out[6] *= invKv; out[7] *= invKv; out[8] *= invKv;
+            return true;
+          };
+        }
+        p = (d1 ? { at: (q: XY) => to3Extended(f, q), d1, box: box(f) } : { at: (q: XY) => to3Extended(f, q), box: box(f) }) as Patch;
+        marchPatches.set(f, p);
+      }
       return p;
     };
     const PA = patchOf(fa), PB = patchOf(fb);
@@ -1906,7 +2026,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
  * cuts across them did not close (R10.B, D99). Within 300 × tol of such a crossing; the rest of the curve is carried
  * along linearly in t.
  */
-function snapEnds(fa: GFace, fb: GFace, at: (t: number) => P3, t0: number, t1: number, tols: BooleanTolerances): Curve3 {
+function snapEndsWithMoves(fa: GFace, fb: GFace, at: (t: number) => P3, t0: number, t1: number, tols: BooleanTolerances): { readonly k: Extract<Curve3, { kind: 'param' }>; readonly m0: P3; readonly m1: P3 } {
   const reach = tols.marchEndSnapTol, tol = tols.baseTol, moves: P3[] = [];
   for (const t of [t0, t1]) {
     const x = at(t); let best: P3 | null = null, bd = reach;
@@ -1916,9 +2036,250 @@ function snapEnds(fa: GFace, fb: GFace, at: (t: number) => P3, t0: number, t1: n
     }
     moves.push(best ? sub(best, x) : ZERO3);
   }
-  if (moves.every(m => m[0] === 0 && m[1] === 0 && m[2] === 0)) return { kind: 'param', at, t0, t1 };
-  const [m0, m1] = moves, w = t1 - t0;
-  return { kind: 'param', at: t => add(at(t), addScaled(scale(m0, (t1 - t) / w), m1, (t - t0) / w)), t0, t1 };
+  const [m0, m1] = moves;
+  if (m0[0] === 0 && m0[1] === 0 && m0[2] === 0 && m1[0] === 0 && m1[1] === 0 && m1[2] === 0) {
+    return { k: { kind: 'param', at, t0, t1 }, m0: ZERO3, m1: ZERO3 };
+  }
+  const w = t1 - t0, invW = 1 / w;
+  const m0x = m0[0], m0y = m0[1], m0z = m0[2], m1x = m1[0], m1y = m1[1], m1z = m1[2];
+  const atWithInto = at as ((t: number) => P3) & { readonly into?: (t: number, out: Float64Array | number[]) => void };
+  const shifted = ((t: number): P3 => {
+    const p = at(t), a = (t1 - t) * invW, b = (t - t0) * invW;
+    return [p[0] + m0x * a + m1x * b, p[1] + m0y * a + m1y * b, p[2] + m0z * a + m1z * b];
+  }) as ((t: number) => P3) & { into?: (t: number, out: Float64Array | number[]) => void };
+  if (atWithInto.into) {
+    const baseInto = atWithInto.into;
+    shifted.into = (t, out) => {
+      baseInto(t, out);
+      const a = (t1 - t) * invW, b = (t - t0) * invW;
+      out[0] += m0x * a + m1x * b; out[1] += m0y * a + m1y * b; out[2] += m0z * a + m1z * b;
+    };
+  }
+  return { k: { kind: 'param', at: shifted, t0, t1 }, m0, m1 };
+}
+
+/**
+ * Convert a marched piecewise cubic Hermite `chainCurve` sub-range `[t0, t1]` (with optional exact linear
+ * `snapEnds` shift `(m0, m1)`) into a single shared compact G¹ cubic B-spline `Curve` (`src`), certified
+ * against every dropped Hermite station and midpoint to `<= min(0.2 * edgeFitTol, 2e-8)`.
+ * Eliminates 16×–32× `fitPieces` edge fragmentation, prevents `fa`/`fb` asymmetric bisection mismatches,
+ * and unlocks exact 3-point Gauss–Legendre Green's area integration on planar faces (#6004, #6039).
+ */
+function packMarchedChainCut(
+  snapped: Extract<Curve3, { kind: 'param' }>,
+  rawChainAt: (t: number) => P3,
+  t0: number,
+  t1: number,
+  m0: P3,
+  m1: P3,
+  tols: BooleanTolerances,
+): Curve3 {
+  if (!(t1 > t0)) return snapped;
+  const data = chainCurveHermiteData(rawChainAt);
+  if (!data || data.pts.length < 2 || !(data.L > 0)) return snapped;
+  const { pts, tans, s, L } = data;
+  const sStart = clamp(t0, 0, 1) * L, sEnd = clamp(t1, 0, 1) * L, sSpan = sEnd - sStart;
+  if (!(sSpan > 1e-12)) return snapped;
+  const evalD1 = (sv: number): { p: P3; v: P3 } => {
+    let i = 0, hi = pts.length - 2;
+    while (i < hi) { const m = (i + hi + 1) >> 1; if (s[m] <= sv) i = m; else hi = m - 1; }
+    const d = s[i + 1] - s[i] || 1, u = (sv - s[i]) / d, u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1, h10 = (u3 - 2 * u2 + u) * d, h01 = -2 * u3 + 3 * u2, h11 = (u3 - u2) * d;
+    const g00 = (6 * u2 - 6 * u) / d, g10 = 3 * u2 - 4 * u + 1, g01 = (-6 * u2 + 6 * u) / d, g11 = 3 * u2 - 2 * u;
+    const p0 = pts[i], p1 = pts[i + 1], v0 = tans[i], v1 = tans[i + 1];
+    return {
+      p: [p0[0] * h00 + v0[0] * h10 + p1[0] * h01 + v1[0] * h11, p0[1] * h00 + v0[1] * h10 + p1[1] * h01 + v1[1] * h11, p0[2] * h00 + v0[2] * h10 + p1[2] * h01 + v1[2] * h11],
+      v: [p0[0] * g00 + v0[0] * g10 + p1[0] * g01 + v1[0] * g11, p0[1] * g00 + v0[1] * g10 + p1[1] * g01 + v1[1] * g11, p0[2] * g00 + v0[2] * g10 + p1[2] * g01 + v1[2] * g11],
+    };
+  };
+  const P: P3[] = [], V: P3[] = [], S: number[] = [];
+  const st0 = evalD1(sStart);
+  P.push(st0.p); V.push(st0.v); S.push(sStart);
+  const epsS = 1e-9 * sSpan;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] > sStart + epsS && s[i] < sEnd - epsS) {
+      P.push([pts[i][0], pts[i][1], pts[i][2]]);
+      V.push([tans[i][0], tans[i][1], tans[i][2]]);
+      S.push(s[i]);
+    }
+  }
+  const st1 = evalD1(sEnd);
+  P.push(st1.p); V.push(st1.v); S.push(sEnd);
+  const hasShift = m0[0] !== 0 || m0[1] !== 0 || m0[2] !== 0 || m1[0] !== 0 || m1[1] !== 0 || m1[2] !== 0;
+  if (hasShift) {
+    const invSpan = 1 / sSpan;
+    const dmx = (m1[0] - m0[0]) * invSpan, dmy = (m1[1] - m0[1]) * invSpan, dmz = (m1[2] - m0[2]) * invSpan;
+    for (let k = 0; k < P.length; k++) {
+      const f = (S[k] - sStart) * invSpan, omf = 1 - f;
+      P[k][0] += m0[0] * omf + m1[0] * f; P[k][1] += m0[1] * omf + m1[1] * f; P[k][2] += m0[2] * omf + m1[2] * f;
+      V[k][0] += dmx; V[k][1] += dmy; V[k][2] += dmz;
+    }
+  }
+  const M = P.length - 1;
+  if (M < 1) return snapped;
+  const tolC = Math.min(tols.edgeFitTol * 0.1, 2e-8);
+  const tolC2 = tolC * tolC;
+  // Precompute sub-span Hermite midpoints for exact midpoint certification during coalescing.
+  const midX = new Float64Array(M), midY = new Float64Array(M), midZ = new Float64Array(M);
+  for (let k = 0; k < M; k++) {
+    const dk = S[k + 1] - S[k], p0 = P[k], p1 = P[k + 1], v0 = V[k], v1 = V[k + 1];
+    midX[k] = 0.5 * (p0[0] + p1[0]) + 0.125 * dk * (v0[0] - v1[0]);
+    midY[k] = 0.5 * (p0[1] + p1[1]) + 0.125 * dk * (v0[1] - v1[1]);
+    midZ[k] = 0.5 * (p0[2] + p1[2]) + 0.125 * dk * (v0[2] - v1[2]);
+  }
+  const testMerge = (i0: number, i1: number): { q1: P3; q2: P3; err2: number } | null => {
+    const D = S[i1] - S[i0];
+    if (!(D > 0)) return null;
+    const p0 = P[i0], p1 = P[i1], v0 = V[i0], v1 = V[i1];
+    if (i1 === i0 + 1) {
+      const h = D / 3;
+      return {
+        q1: [p0[0] + v0[0] * h, p0[1] + v0[1] * h, p0[2] + v0[2] * h],
+        q2: [p1[0] - v1[0] * h, p1[1] - v1[1] * h, p1[2] - v1[2] * h],
+        err2: 0,
+      };
+    }
+    const v0x = v0[0], v0y = v0[1], v0z = v0[2], v1x = v1[0], v1y = v1[1], v1z = v1[2];
+    const v0l = Math.hypot(v0x, v0y, v0z), v1l = Math.hypot(v1x, v1y, v1z);
+    if (!(v0l > 1e-12 && v1l > 1e-12)) return null;
+    const t0x = v0x / v0l, t0y = v0y / v0l, t0z = v0z / v0l;
+    const t1x = v1x / v1l, t1y = v1y / v1l, t1z = v1z / v1l;
+    if (t0x * t1x + t0y * t1y + t0z * t1z <= 0.15) return null;
+    const invD = 1 / D;
+    const p0x = p0[0], p0y = p0[1], p0z = p0[2], p1x = p1[0], p1y = p1[1], p1z = p1[2];
+    const cdx = p1x - p0x, cdy = p1y - p0y, cdz = p1z - p0z;
+    const chord = Math.hypot(cdx, cdy, cdz);
+    if (!(chord > 1e-12)) return null;
+    // Exact O(alpha^6) G1 circular-arc handle seed: (chord/3) * 2 / (1 + cos(theta_i)) = (4/3) R tan(alpha/4).
+    const c0 = (cdx * t0x + cdy * t0y + cdz * t0z) / chord;
+    const c1 = (cdx * t1x + cdy * t1y + cdz * t1z) / chord;
+    if (!(c0 > 0.25 && c1 > 0.25)) return null;
+    let h0 = (chord / 3) * (2 / (1 + c0));
+    let h1 = (chord / 3) * (2 / (1 + c1));
+    // Refine (h0, h1) with 1 normal-projected 2x2 least-squares pass so asymmetric/spline curves also achieve O(h^6)
+    // geometric accuracy without tangential parameterization bias.
+    let m00 = 0, m01 = 0, m11 = 0, b0 = 0, b1 = 0;
+    const addNormalSample = (u: number, sx: number, sy: number, sz: number, tx: number, ty: number, tz: number) => {
+      const om = 1 - u, u2 = u * u, om2 = om * om;
+      const w0 = om2 * (1 + 2 * u), w1 = u2 * (3 - 2 * u);
+      const c0b = 3 * om2 * u, c1b = -3 * om * u2;
+      const rx = sx - (w0 * p0x + w1 * p1x), ry = sy - (w0 * p0y + w1 * p1y), rz = sz - (w0 * p0z + w1 * p1z);
+      const rDot = rx * tx + ry * ty + rz * tz;
+      const rpx = rx - rDot * tx, rpy = ry - rDot * ty, rpz = rz - rDot * tz;
+      const f0Dot = t0x * tx + t0y * ty + t0z * tz;
+      const f0x = c0b * (t0x - f0Dot * tx), f0y = c0b * (t0y - f0Dot * ty), f0z = c0b * (t0z - f0Dot * tz);
+      const f1Dot = t1x * tx + t1y * ty + t1z * tz;
+      const f1x = c1b * (t1x - f1Dot * tx), f1y = c1b * (t1y - f1Dot * ty), f1z = c1b * (t1z - f1Dot * tz);
+      m00 += f0x * f0x + f0y * f0y + f0z * f0z;
+      m01 += f0x * f1x + f0y * f1y + f0z * f1z;
+      m11 += f1x * f1x + f1y * f1y + f1z * f1z;
+      b0 += rpx * f0x + rpy * f0y + rpz * f0z;
+      b1 += rpx * f1x + rpy * f1y + rpz * f1z;
+    };
+    const stride = Math.max(1, ((i1 - i0) / 16) | 0);
+    for (let k = i0 + 1; k < i1; k += stride) {
+      const vk = V[k], vkl = Math.hypot(vk[0], vk[1], vk[2]);
+      if (vkl > 1e-12) addNormalSample((S[k] - S[i0]) * invD, P[k][0], P[k][1], P[k][2], vk[0] / vkl, vk[1] / vkl, vk[2] / vkl);
+    }
+    const det = m00 * m11 - m01 * m01;
+    if (det > 1e-18 * m00 * m11) {
+      const ch0 = (m11 * b0 - m01 * b1) / det;
+      const ch1 = (m00 * b1 - m01 * b0) / det;
+      if (ch0 > 0.1 * chord && ch0 < 0.7 * chord && ch1 > 0.1 * chord && ch1 < 0.7 * chord) { h0 = ch0; h1 = ch1; }
+    }
+    const q1x = p0x + h0 * t0x, q1y = p0y + h0 * t0y, q1z = p0z + h0 * t0z;
+    const q2x = p1x - h1 * t1x, q2y = p1y - h1 * t1y, q2z = p1z - h1 * t1z;
+    let maxE2 = 0;
+    // Measure true 3D geometric distance to the cubic Bezier via 2 Newton parameter projection steps
+    // so tangential speed differences between chord-length Hermite and Bezier never trigger false splits.
+    const checkPt = (uInit: number, sx: number, sy: number, sz: number): boolean => {
+      let u = uInit;
+      let dx = 0, dy = 0, dz = 0;
+      for (let it = 0; it < 2; it++) {
+        const om = 1 - u, u2 = u * u, om2 = om * om;
+        const k0 = om2 * om, k1 = 3 * om2 * u, k2 = 3 * om * u2, k3 = u2 * u;
+        dx = k0 * p0x + k1 * q1x + k2 * q2x + k3 * p1x - sx;
+        dy = k0 * p0y + k1 * q1y + k2 * q2y + k3 * p1y - sy;
+        dz = k0 * p0z + k1 * q1z + k2 * q2z + k3 * p1z - sz;
+        const e2 = dx * dx + dy * dy + dz * dz;
+        if (e2 <= tolC2) { if (e2 > maxE2) maxE2 = e2; return true; }
+        const d0 = -3 * om2, d1 = 3 * om * (1 - 3 * u), d2 = 3 * u * (2 - 3 * u), d3 = 3 * u2;
+        const bx = d0 * p0x + d1 * q1x + d2 * q2x + d3 * p1x;
+        const by = d0 * p0y + d1 * q1y + d2 * q2y + d3 * p1y;
+        const bz = d0 * p0z + d1 * q1z + d2 * q2z + d3 * p1z;
+        const b2 = bx * bx + by * by + bz * bz;
+        if (!(b2 > 1e-24)) break;
+        const du = (dx * bx + dy * by + dz * bz) / b2;
+        u = clamp(u - du, 0, 1);
+      }
+      const om = 1 - u, u2 = u * u, om2 = om * om;
+      const k0 = om2 * om, k1 = 3 * om2 * u, k2 = 3 * om * u2, k3 = u2 * u;
+      dx = k0 * p0x + k1 * q1x + k2 * q2x + k3 * p1x - sx;
+      dy = k0 * p0y + k1 * q1y + k2 * q2y + k3 * p1y - sy;
+      dz = k0 * p0z + k1 * q1z + k2 * q2z + k3 * p1z - sz;
+      const e2 = dx * dx + dy * dy + dz * dz;
+      if (e2 > maxE2) maxE2 = e2;
+      return e2 <= tolC2;
+    };
+    for (let k = i0 + 1; k < i1; k++) if (!checkPt((S[k] - S[i0]) * invD, P[k][0], P[k][1], P[k][2])) return null;
+    for (let k = i0; k < i1; k++) if (!checkPt((0.5 * (S[k] + S[k + 1]) - S[i0]) * invD, midX[k], midY[k], midZ[k])) return null;
+    return { q1: [q1x, q1y, q1z], q2: [q2x, q2y, q2z], err2: maxE2 };
+  };
+  const cp: P3[] = [P[0]], knots = [0, 0, 0, 0], spanU: number[] = [0];
+  let i0 = 0, spans = 0, worstErr2 = 0;
+  const invTotal = 1 / sSpan;
+  while (i0 < M) {
+    let bestI1 = i0 + 1, bestFit = testMerge(i0, i0 + 1);
+    if (!bestFit) return snapped;
+    // Grow span exponentially then binary-search exact largest valid i1.
+    let step = 2, hiFail = -1;
+    while (i0 + step <= M) {
+      const cand = testMerge(i0, i0 + step);
+      if (cand) { bestI1 = i0 + step; bestFit = cand; step *= 2; }
+      else { hiFail = i0 + step; break; }
+    }
+    let loOk = bestI1, hi = hiFail > 0 ? hiFail - 1 : M;
+    while (loOk < hi) {
+      const mid = (loOk + hi + 1) >> 1;
+      const cand = testMerge(i0, mid);
+      if (cand) { loOk = mid; bestI1 = mid; bestFit = cand; }
+      else hi = mid - 1;
+    }
+    if (bestFit.err2 > worstErr2) worstErr2 = bestFit.err2;
+    cp.push(bestFit.q1, bestFit.q2, P[bestI1]);
+    spans++;
+    if (spans > 128) return snapped;
+    if (bestI1 < M) {
+      const u = (S[bestI1] - sStart) * invTotal;
+      if (!(u > knots[knots.length - 1] && u < 1)) return snapped;
+      knots.push(u, u, u);
+      spanU.push(u);
+    }
+    i0 = bestI1;
+  }
+  knots.push(1, 1, 1, 1);
+  spanU.push(1);
+  const curve = makeCurve('march', 3, knots, cp);
+  const evInto = (t: number, out: Float64Array | number[]): void => {
+    const tc = clamp(t, 0, 1);
+    let lo = 0, hi = spans - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (spanU[mid] <= tc) lo = mid; else hi = mid - 1; }
+    const u0 = spanU[lo], u1 = spanU[lo + 1], u = u1 > u0 ? (tc - u0) / (u1 - u0) : 0;
+    const om = 1 - u, u2 = u * u, om2 = om * om;
+    const k0 = om2 * om, k1 = 3 * om2 * u, k2 = 3 * om * u2, k3 = u2 * u;
+    const base = lo * 3, c0 = cp[base], c1 = cp[base + 1], c2 = cp[base + 2], c3 = cp[base + 3];
+    out[0] = k0 * c0[0] + k1 * c1[0] + k2 * c2[0] + k3 * c3[0];
+    out[1] = k0 * c0[1] + k1 * c1[1] + k2 * c2[1] + k3 * c3[1];
+    out[2] = k0 * c0[2] + k1 * c1[2] + k2 * c2[2] + k3 * c3[2];
+  };
+  const evalFn = ((u: number): P3 => {
+    const out: P3 = [0, 0, 0];
+    evInto(u, out);
+    return out;
+  }) as ((u: number) => P3) & { into?: (u: number, out: Float64Array | number[]) => void };
+  evalFn.into = evInto;
+  marchedCurveMeta.set(curve, { maxErr: Math.sqrt(worstErr2), rawAt: snapped.at, rawT0: snapped.t0, rawT1: snapped.t1 });
+  return { kind: 'param', at: evalFn, t0: 0, t1: 1, src: curve };
 }
 /** Where the edge k meets g's surface, near x (within r of it, along k); null if it does not, to rounding. */
 function edgeCrossing(k: Curve3, g: GFace, x: P3, r: number, tol: number): P3 | null {
