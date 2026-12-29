@@ -30,11 +30,13 @@ import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
 import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import {
+  classifyParallelLoftFrame,
   elevateStraightPathForSectionLaw,
   parseCurveSpec3D,
   parseLoftGuideOption,
   parseLoftGuidesOption,
   parseSweepSectionLaw,
+  projectParallelLoftSection,
 } from './sculptingHelpers.js';
 import { splitTopLevelComparison, tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
@@ -45,6 +47,7 @@ import {
   dot3,
   evalAngleExpr,
   evalLengthExpr,
+  mat3ToEulerXYZ,
   parseAngleVec3,
   parseIdent,
   parseKvArgs,
@@ -433,7 +436,7 @@ export function emitGeometryLines(
             activeSketch = {
               id,
               planeName: cPlane.planeName,
-              origin: [0, 0, 0],
+              origin: [cPlane.plane.origin[0], cPlane.plane.origin[1], cPlane.plane.origin[2]],
               rot: [0, 0, 0],
               tilt: 0,
               plane: cPlane.plane,
@@ -579,23 +582,9 @@ export function emitGeometryLines(
         const planeName = records[0].planeName;
         const baseRot = records[0].rot;
         const baseTilt = records[0].tilt;
-        const refPlane = records[0].plane;
-        const isTilted =
-          Math.abs(baseTilt) > 1e-6 ||
-          Math.abs(baseRot[0]) > 1e-6 ||
-          Math.abs(baseRot[1]) > 1e-6 ||
-          Math.abs(baseRot[2]) > 1e-6;
-        const samePlanesAndOrientation = records.every((rec) =>
-          rec.planeName === planeName &&
-          Math.abs(rec.tilt - baseTilt) <= 1e-5 &&
-          Math.abs(rec.rot[0] - baseRot[0]) <= 1e-5 &&
-          Math.abs(rec.rot[1] - baseRot[1]) <= 1e-5 &&
-          Math.abs(rec.rot[2] - baseRot[2]) <= 1e-5 &&
-          dot3(rec.plane.normal, refPlane.normal) >= 1 - 1e-5 &&
-          dot3(rec.plane.xAxis, refPlane.xAxis) >= 1 - 1e-5 &&
-          rec.planeRef === records[0].planeRef,
-        );
-        if (!samePlanesAndOrientation || closed) {
+        const loftFrame = classifyParallelLoftFrame(records);
+        const { refPlane, refN, refX, refYAxis, isTilted, useGeneralCPlaneFrame } = loftFrame;
+        if (!loftFrame.canUseParallelLoft || closed) {
           if (hasGuide) {
             throw new Error('loft: guide/guides require parallel section planes on the same orientation');
           }
@@ -625,35 +614,15 @@ export function emitGeometryLines(
         }
         const sections: LoftSection[] = [];
         const analyticSections: (AnalyticSectionSpec & { readonly z: number })[] = [];
-        let allAnalytic = !isTilted;
+        let allAnalytic = !isTilted && !useGeneralCPlaneFrame;
         const seenZ: number[] = [];
-        const refYAxis = cross3(refPlane.normal, refPlane.xAxis);
         for (const rec of records) {
-          let dx = 0;
-          let dy = 0;
-          let zHeight = 0;
-          if (isTilted) {
-            dx = dot3(rec.origin, refPlane.xAxis);
-            dy = dot3(rec.origin, refYAxis);
-            zHeight = dot3(rec.origin, refPlane.normal);
-          } else if (planeName === 'xy') {
-            dx = rec.origin[0];
-            dy = rec.origin[1];
-            zHeight = rec.origin[2];
-          } else if (planeName === 'xz') {
-            dx = rec.origin[0];
-            dy = rec.origin[2];
-            zHeight = -rec.origin[1];
-          } else {
-            dx = rec.origin[1];
-            dy = rec.origin[2];
-            zHeight = rec.origin[0];
-          }
+          const { dx, dy, zHeight, basis2D } = projectParallelLoftSection(rec, planeName, loftFrame);
           if (seenZ.some((prev) => Math.abs(prev - zHeight) < 1e-4)) {
             throw new Error('loft sections must be placed at distinct offsets along the loft axis');
           }
           seenZ.push(zHeight);
-          const skIdx = sliceCtx.pushNode(offsetSketchToXYPlane(rec.profileNode, dx, dy, true));
+          const skIdx = sliceCtx.pushNode(offsetSketchToXYPlane(rec.profileNode, dx, dy, true, basis2D));
           sections.push({ sketch: skIdx, z: zHeight });
           if (allAnalytic && rec.analyticSpec) {
             analyticSections.push({
@@ -712,23 +681,36 @@ export function emitGeometryLines(
           ...(loftGuides !== undefined ? { guides: loftGuides } : {}),
         });
         let orientedIdx = loftIdx;
-        if (planeName === 'xz') {
-          orientedIdx = sliceCtx.applyTransforms(loftIdx, [90, 0, 0], [0, 0, 0]);
-        } else if (planeName === 'yz') {
-          orientedIdx = sliceCtx.applyTransforms(loftIdx, [90, 0, 90], [0, 0, 0]);
-        }
-        if (Math.abs(baseTilt) > 1e-6) {
-          const tiltAxis: 'x' | 'y' = planeName === 'yz' ? 'y' : 'x';
-          orientedIdx = sliceCtx.pushNode({
-            kind: 'rotate',
-            parent: { node: orientedIdx, side: 'solid' },
-            axis: tiltAxis,
-            angle: baseTilt,
-            pivot: [0, 0, 0],
-          });
-        }
-        if (Math.abs(baseRot[0]) > 1e-6 || Math.abs(baseRot[1]) > 1e-6 || Math.abs(baseRot[2]) > 1e-6) {
-          orientedIdx = sliceCtx.applyTransforms(orientedIdx, baseRot, [0, 0, 0]);
+        if (useGeneralCPlaneFrame) {
+          const frameRot = mat3ToEulerXYZ([
+            refX[0], refYAxis[0], refN[0],
+            refX[1], refYAxis[1], refN[1],
+            refX[2], refYAxis[2], refN[2],
+          ]);
+          orientedIdx = sliceCtx.applyTransforms(
+            loftIdx,
+            frameRot,
+            [refPlane.origin[0], refPlane.origin[1], refPlane.origin[2]],
+          );
+        } else {
+          if (planeName === 'xz') {
+            orientedIdx = sliceCtx.applyTransforms(loftIdx, [90, 0, 0], [0, 0, 0]);
+          } else if (planeName === 'yz') {
+            orientedIdx = sliceCtx.applyTransforms(loftIdx, [90, 0, 90], [0, 0, 0]);
+          }
+          if (Math.abs(baseTilt) > 1e-6) {
+            const tiltAxis: 'x' | 'y' = planeName === 'yz' ? 'y' : 'x';
+            orientedIdx = sliceCtx.pushNode({
+              kind: 'rotate',
+              parent: { node: orientedIdx, side: 'solid' },
+              axis: tiltAxis,
+              angle: baseTilt,
+              pivot: [0, 0, 0],
+            });
+          }
+          if (Math.abs(baseRot[0]) > 1e-6 || Math.abs(baseRot[1]) > 1e-6 || Math.abs(baseRot[2]) > 1e-6) {
+            orientedIdx = sliceCtx.applyTransforms(orientedIdx, baseRot, [0, 0, 0]);
+          }
         }
         const loftRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'loft rot');
         const loftAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'loft at', anchorScope);

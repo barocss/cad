@@ -109,7 +109,7 @@ const clampAngleDelta = (start: number, end: number, ccw: boolean): number => {
 export function offsetShape(s: SketchShape, d: number): { shape: SketchShape } | { error: string } {
   if (!Number.isFinite(d) || d === 0) return ERR_OFFSET_DIST_SIMPLE;
   if (s.kind === 'polygon' && !s.closed) return ERR_OFFSET_CLOSE_SIMPLE;
-  const res = offsetSingleShape(s, d, 'miter', false);
+  const res = offsetSingleShape(s, d, 'miter', false, false);
   return res.ok ? { shape: res.shape } : { error: res.error };
 }
 
@@ -155,7 +155,7 @@ export function offsetShapes(s: SketchShape, options: OffsetShapesOptions): Offs
     const sign = currentSide === primarySide ? primarySign : -primarySign;
     for (let k = 1; k <= rawInstances; k++) {
       const signedDist = sign * step * k;
-      const single = offsetSingleShape(s, signedDist, cornerStyle, true);
+      const single = offsetSingleShape(s, signedDist, cornerStyle, true, true);
       if (!single.ok) {
         return {
           ok: false,
@@ -181,6 +181,7 @@ function offsetSingleShape(
   d: number,
   cornerStyle: SketchOffsetCornerStyle,
   allowOpen: boolean,
+  collapseVanishingArcs: boolean,
 ): SingleResult {
   if (s.kind === 'bezier') return ERR_OFFSET_BEZIER;
   if (s.kind === 'equation-curve') {
@@ -238,7 +239,7 @@ function offsetSingleShape(
   if (!s.closed && !allowOpen) {
     return ERR_OFFSET_CLOSE_FIRST;
   }
-  return offsetPolygon(s, d, cornerStyle);
+  return offsetPolygon(s, d, cornerStyle, collapseVanishingArcs);
 }
 
 interface MovedLine {
@@ -488,6 +489,7 @@ function offsetPolygon(
   s: Extract<SketchShape, { kind: 'polygon' }>,
   d: number,
   cornerStyle: SketchOffsetCornerStyle,
+  collapseVanishingArcs: boolean,
 ): SingleResult {
   const n = s.points.length;
   const hasInputArc = Boolean(s.bulges?.some(b => Math.abs(b) >= 1e-9));
@@ -509,6 +511,7 @@ function offsetPolygon(
   const segCount = s.closed ? n : n - 1;
 
   const moved: MovedPiece[] = [];
+  let collapsedArcErr: SingleResult | null = null;
   for (let i = 0; i < segCount; i++) {
     const a = s.points[i], b = s.points[(i + 1) % n];
     const bz = s.beziers?.[i];
@@ -535,11 +538,15 @@ function offsetPolygon(
       const { center, radius, start: startAng, sweep } = arcOf(a, b, bulge);
       const ccw = sweep > 0;
       const newR = radius + (ccw ? 1 : -1) * outSign * d;
-      if (!Number.isFinite(newR) || newR <= 0) {
-        return ERR_OFFSET_ARC_NEG;
-      }
-      if (r6(newR) <= MIN_RADIUS_MM) {
-        return ERR_OFFSET_ARC_MIN;
+      if (!Number.isFinite(newR) || newR <= 0 || r6(newR) <= MIN_RADIUS_MM) {
+        const arcErr = (!Number.isFinite(newR) || newR <= 0) ? ERR_OFFSET_ARC_NEG : ERR_OFFSET_ARC_MIN;
+        // A corner fillet arc (< 180 deg) shrinking to r <= 0 collapses naturally into a sharp corner
+        // between its flanking offset segments; semi-circular / full-body arcs still refuse (#5939).
+        if (collapseVanishingArcs && Math.abs(sweep) < Math.PI - 1e-3 && segCount >= 3) {
+          collapsedArcErr ??= arcErr;
+          continue;
+        }
+        return arcErr;
       }
       const scale = newR / radius;
       const start: P2 = [center[0] + (a[0] - center[0]) * scale, center[1] + (a[1] - center[1]) * scale];
@@ -581,6 +588,10 @@ function offsetPolygon(
   }
 
   const m = moved.length;
+  const minRequiredMoved = s.closed ? (moved.some(x => x.kind !== 'line') ? 2 : 3) : 1;
+  if (m < minRequiredMoved) {
+    return collapsedArcErr ?? ERR_OFFSET_TOO_FEW;
+  }
   const geomOf = (p: MovedPiece, atEnd: boolean) => p.kind === 'line'
     ? ({ kind: 'line' as const, p: p.start, dir: p.dir })
     : p.kind === 'arc'
@@ -635,7 +646,7 @@ function offsetPolygon(
   for (let i = 0; i < jointCount; i++) {
     const iNext = (i + 1) % m;
     const p0 = moved[i], p1 = moved[iNext];
-    const V = p0.origEnd;
+    const V: P2 = [(p0.origEnd[0] + p1.origStart[0]) * 0.5, (p0.origEnd[1] + p1.origStart[1]) * 0.5];
     const gapDist = Math.hypot(p0.end[0] - p1.start[0], p0.end[1] - p1.start[1]);
     const tDot = p0.tanEnd[0] * p1.tanStart[0] + p0.tanEnd[1] * p1.tanStart[1];
     const cross = p0.tanEnd[0] * p1.tanStart[1] - p0.tanEnd[1] * p1.tanStart[0];

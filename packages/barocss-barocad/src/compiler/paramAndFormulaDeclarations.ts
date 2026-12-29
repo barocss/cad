@@ -268,6 +268,7 @@ export function tryEmitParamLetOrFnDeclaration(
 
     const explicitUnitSpec = explicitUnit !== undefined ? UNIT_SPECS.get(explicitUnit) : undefined;
     const unit: BarocadParamUnit | undefined = explicitUnit ?? detailed.unit;
+    const rangeUnitSpec = unit !== undefined ? UNIT_SPECS.get(unit) : undefined;
     const value =
       detailed.dim === 'scalar' && explicitUnitSpec !== undefined
         ? detailed.value * explicitUnitSpec.scale
@@ -305,8 +306,8 @@ export function tryEmitParamLetOrFnDeclaration(
               `Dimension mismatch in ${boundLabel} bound of parameter "${name}": expected ${paramDim}, got ${formatDimLabel(boundDet.dim)}`,
             );
           }
-          return boundDet.dim === 'scalar' && explicitUnitSpec !== undefined
-            ? boundDet.value * explicitUnitSpec.scale
+          return boundDet.dim === 'scalar' && rangeUnitSpec !== undefined
+            ? boundDet.value * rangeUnitSpec.scale
             : boundDet.value;
         }
         if (paramDim === 'scalar') {

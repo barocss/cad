@@ -544,7 +544,7 @@ test('typed param metadata, failed-param sentinel suppression, pure non-recursiv
 
   // 2. Dimension-typed param metadata (auto-inferred + explicit type/unit/label), updateBarocadParam, and StudioDoc round-trip fixed point
   const typedSrc = [
-    'param w = 4cm [10..100] label="Bracket Width"',
+    'param w = 4cm [1..10] label="Bracket Width"',
     'param draft_ang = 45deg [5..85] label="Tilt Angle"',
     'param holes = 3 [1..8] type=count label="Hole Count"',
     'param k_scale = 0.5 [0.2..1.5] type=ratio',
@@ -4379,4 +4379,46 @@ test('#5924, #5922, #5930, #5964, #5948 diagnostics classification and validatio
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('{rim=<outer_diam>|rim_t=<wall>}'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
+
+test('#5871, #5955, #5939: inline-unit param range validation, non-parallel guided construction-plane loft refusal, and total offset collapse refusal', () => {
+  // 1. #5871: out-of-range cm/in param converts [min..max] to mm and classifies as invalid_params (not syntax_error)
+  const oobCm = compileBarocad('param base_w = 12 cm [4..10]\nbox b size=[base_w, 10, 10]');
+  assert.equal(oobCm.ok, false);
+  if (!oobCm.ok) {
+    assert.match(oobCm.errors[0] ?? '', /value 120 is outside declared range \[40\.\.100\]/);
+    assert.equal(oobCm.diagnostic?.kind, 'invalid_params');
+  }
+  // Mixed explicit unit bounds [40 mm..10 cm] work alongside inline cm default
+  const mixedUnits = compileBarocad('param base_w = 6 cm [40 mm..10 cm]\nbox b size=[base_w, 10, 10]');
+  assert.equal(mixedUnits.ok, true, mixedUnits.ok ? '' : mixedUnits.errors.join('; '));
+
+  // 2. #5955: non-parallel construction planes with guide= still refused cleanly in loft
+  const nonParallelGuided = compileBarocad([
+    'offset_plane p0 from=xy offset=0',
+    'offset_plane p1 from=xz offset=20',
+    'sketch c0 on p0:',
+    '  circle r=10',
+    'sketch c1 on p1:',
+    '  circle r=10',
+    'sketch g on xz:',
+    '  path [[10, 0], [10, 20]]',
+    'loft bad from [c0, c1] guide=g',
+  ].join('\n'));
+  assert.equal(nonParallelGuided.ok, false);
+  if (!nonParallelGuided.ok) {
+    assert.match(nonParallelGuided.errors[0] ?? '', /parallel section planes/i);
+  }
+
+  // 3. #5939: inward hole offset exceeding half-width still refuses total collapse
+  const collapse = compileBarocad([
+    'sketch sk on xy:',
+    '  rect w=60 h=40 r=3',
+    '  hole offset d=-25 join=round',
+    'extrude wall from sk depth=10',
+  ].join('\n'));
+  assert.equal(collapse.ok, false);
+  if (!collapse.ok) {
+    assert.match(collapse.errors[0] ?? '', /hole offset failed/i);
+  }
 });

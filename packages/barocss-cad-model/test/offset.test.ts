@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { offsetShape } from '../src/sketch/offset';
+import { offsetShape, offsetShapes } from '../src/sketch/offset';
 import { splitAt } from '../src/sketch/trim';
 
 test('offset: rectangles, circles, slots and straight outlines grow or shrink; too far is refused', () => {
@@ -236,4 +236,56 @@ test('#5328 offset: 2-arc crescent loop keeps analytic arcs without acute miter 
     assert.ok('error' in offsetShape(crescent, d), `expected inward offset ${d} mm on crescent to be refused`);
     assert.ok('error' in offsetShape(sharpCrescent, d), `expected inward offset ${d} mm on sharp crescent to be refused`);
   }
+});
+
+test('#5939 offset: inward offset exceeding corner fillet radius (d <= -r) collapses fillet arcs to exact sharp corners (CCW & CW)', () => {
+  const b8 = Math.tan(Math.PI / 8); // 90-degree CCW corner fillet
+  const roundedRect = {
+    kind: 'polygon' as const,
+    closed: true,
+    points: [
+      [-27, -20], [27, -20],
+      [30, -17], [30, 17],
+      [27, 20], [-27, 20],
+      [-30, 17], [-30, -17],
+    ] as [number, number][],
+    bulges: [0, b8, 0, b8, 0, b8, 0, b8],
+  };
+
+  for (const d of [-3, -4]) {
+    const res = offsetShapes(roundedRect, { distance: d, cornerStyle: 'round' });
+    assert.equal(res.ok, true, `d=${d}: ${res.ok ? '' : res.error}`);
+    if (!res.ok) continue;
+    const out = res.shapes[0];
+    assert.equal(out.kind, 'polygon');
+    if (out.kind !== 'polygon') continue;
+    // All 4 corner arcs collapsed cleanly -> exact sharp rectangle of size (60+2d) x (40+2d)
+    assert.equal(out.points.length, 4);
+    assert.equal(out.bulges, undefined);
+    const xs = out.points.map(p => p[0]);
+    const ys = out.points.map(p => p[1]);
+    assert.ok(Math.abs((Math.max(...xs) - Math.min(...xs)) - (60 + 2 * d)) < 1e-5);
+    assert.ok(Math.abs((Math.max(...ys) - Math.min(...ys)) - (40 + 2 * d)) < 1e-5);
+  }
+
+  // Reversed (CW) winding yields identical sharp inner rectangle dimensions
+  const cwRounded = {
+    kind: 'polygon' as const,
+    closed: true,
+    points: [...roundedRect.points].reverse(),
+    bulges: [0, -b8, 0, -b8, 0, -b8, 0, -b8],
+  };
+  const cwRes = offsetShapes(cwRounded, { distance: -4, cornerStyle: 'miter' });
+  assert.equal(cwRes.ok, true);
+  if (cwRes.ok && cwRes.shapes[0].kind === 'polygon') {
+    assert.equal(cwRes.shapes[0].points.length, 4);
+    const xs = cwRes.shapes[0].points.map(p => p[0]);
+    const ys = cwRes.shapes[0].points.map(p => p[1]);
+    assert.ok(Math.abs((Math.max(...xs) - Math.min(...xs)) - 52) < 1e-5);
+    assert.ok(Math.abs((Math.max(...ys) - Math.min(...ys)) - 32) < 1e-5);
+  }
+
+  // Oversized inward offset collapsing the entire rectangle still refuses cleanly
+  const tooDeep = offsetShapes(roundedRect, { distance: -25, cornerStyle: 'round' });
+  assert.equal(tooDeep.ok, false);
 });
