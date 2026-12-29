@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep } from '@barocss/cad';
+import { CadPartLimits, checkBrep } from '@barocss/cad';
 import { rectanglePart, withNode, type StudioDoc } from '../src/engine/doc';
 import { evaluateDoc, partBreps } from '../src/engine/evaluate';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
@@ -345,10 +345,52 @@ test('#4873: variable-radius fillet eligibility & re-edit works on general non-e
   for (const bad of [NaN, Infinity, -Infinity, 0, -2]) {
     assert.throws(() => cmd.build!(ctx, { ...cmd.defaults!(ctx), r: bad }), /finite number greater than 0/);
   }
-  // Creation-time fillet command refuses invalid conic rho cleanly
+  // Creation-time fillet command refuses invalid conic rho, start radius, endRadius, and interior station radii (including > CadPartLimits.length)
   const createCmd = commands.find(c => c.id === 'fillet')!;
   const createCtx: Ctx = { doc: revBase, bodies: revEval.bodies, selection: { faces: [], edges: [{ body: 0, edge: revStraightEdge.index }], bodies: [] } };
+  const overMax = CadPartLimits.length + 1;
   for (const badRho of [NaN, Infinity, -Infinity, -0.1, 0, 1, 1.5]) {
     assert.throws(() => createCmd.build!(createCtx, { ...createCmd.defaults!(createCtx), radius: 1.5, shape: 'conic', rho: badRho }), /INVALID_CONIC_RHO|strictly between 0 and 1/);
+  }
+  for (const badRadius of [NaN, Infinity, -Infinity, 0, -1, overMax]) {
+    assert.throws(() => createCmd.build!(createCtx, { ...createCmd.defaults!(createCtx), radius: badRadius }), /finite number greater than 0/);
+  }
+  for (const badEnd of [NaN, Infinity, -Infinity, -1, overMax]) {
+    assert.throws(() => createCmd.build!(createCtx, { ...createCmd.defaults!(createCtx), radius: 1.5, endRadius: badEnd }), /end radius of 0 or greater/);
+  }
+  // Interior station radius guards on a straight native edge (box)
+  const boxDoc = rectanglePart(40, 30, 10);
+  const boxEval = evaluateDoc(boxDoc, 0);
+  assert.ok(boxEval.ok);
+  const boxEdgeIdx = boxEval.bodies[0].mesh.edges.findIndex(e => e.names.includes('n1.side0|n1.top'));
+  assert.ok(boxEdgeIdx >= 0);
+  const boxCtx: Ctx = { doc: boxDoc, bodies: boxEval.bodies, selection: { faces: [], edges: [{ body: 0, edge: boxEdgeIdx }], bodies: [] } };
+  for (const badStationR of [NaN, Infinity, -Infinity, 0, -1, overMax]) {
+    assert.throws(
+      () => createCmd.build!(boxCtx, { ...createCmd.defaults!(boxCtx), radius: 1.5, endRadius: 2.5, stationMode: 'interior', stationAt: 50, stationRadius: badStationR }),
+      /positive interior radii/i,
+    );
+    assert.throws(
+      () => createCmd.build!(boxCtx, { ...createCmd.defaults!(boxCtx), radius: 1.5, endRadius: 2.5, stationMode: 'two-interior', stationAt: 30, stationRadius: 2, station2At: 70, station2Radius: badStationR }),
+      /positive interior radii/i,
+    );
+  }
+  // editCommand positioned-radii keys (/^r\d+$/) also refuse invalid / over-limit radii
+  const posFilletDoc = withNode(boxDoc, {
+    kind: 'fillet',
+    parent: { node: 1, side: 'solid' },
+    edges: ['n1.side0|n1.top', 'n1.side1|n1.top', 'n1.side2|n1.top'],
+    radius: 2,
+    radii: [
+      { at: [20, 0, 10], radius: 2 },
+      { at: [40, 15, 10], radius: 2 },
+      { at: [20, 30, 10], radius: 2 },
+    ],
+  });
+  const posCmd = editCommand(2, posFilletDoc.nodes, posFilletDoc)!;
+  const posCtx: Ctx = { doc: posFilletDoc, bodies: [], selection: { faces: [], edges: [], bodies: [] } };
+  for (const badPosR of [NaN, Infinity, -Infinity, 0, -1, overMax]) {
+    assert.throws(() => posCmd.build!(posCtx, { ...posCmd.defaults!(posCtx), r0: badPosR }), /finite number greater than 0/);
+    assert.throws(() => posCmd.build!(posCtx, { ...posCmd.defaults!(posCtx), r2: badPosR }), /finite number greater than 0/);
   }
 });

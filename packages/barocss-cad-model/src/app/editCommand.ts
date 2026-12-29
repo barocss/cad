@@ -469,8 +469,8 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
       if (isSketchAnchoredCut(ctx.doc.nodes, index) && 'h' in v && (!Number.isFinite(Number(v.h)) || Number(v.h) <= 0))
         throw refusal('VALUE', 'Cut Distance must be greater than 0 mm.');
       if (ctx.doc.nodes[index]?.kind === 'fillet') {
-        for (const rk of ['r', 'r1', 'stationRadius', 'station2Radius'] as const) {
-          if (rk in v) {
+        for (const rk of Object.keys(v)) {
+          if (rk === 'r' || rk === 'stationRadius' || rk === 'station2Radius' || /^r\d+$/.test(rk)) {
             const rv = Number(v[rk]);
             if (!Number.isFinite(rv) || rv <= 0 || rv > CadPartLimits.length)
               throw refusal('VALUE', 'Fillet radius must be a finite number greater than 0 mm and within model limits.');

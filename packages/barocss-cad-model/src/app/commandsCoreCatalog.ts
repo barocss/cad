@@ -1,5 +1,5 @@
 // Core sketch, solid, face, blend, and transform command definitions.
-import { blindDrillPointHeight } from '@barocss/cad';
+import { blindDrillPointHeight, CadPartLimits } from '@barocss/cad';
 import { profileCommands } from './profileCommands';
 import { deleteFaceCommand } from './deleteFaceCommand';
 import { defeatureCommand } from './defeatureCommand';
@@ -1087,8 +1087,10 @@ export const coreModelingAndBlendCommands: Command[] = [
       const { body, edges } = edgesOfOneBody(ctx)!, why = ellipseSideRefusal(ctx, edges);
       if (why) throw refusal('VALUE', why);
       const r = Number(v.radius), endRadius = Number(v.endRadius ?? 0), r1 = endRadius || 0, names = edges.flatMap(e => e.names);
-      if (!Number.isFinite(endRadius) || endRadius < 0)
-        throw refusal('VALUE', 'Set an end radius of 0 or greater. Use 0 for the same radius.');
+      if (!Number.isFinite(r) || r <= 0 || r > CadPartLimits.length)
+        throw refusal('VALUE', 'Fillet radius must be a finite number greater than 0 mm and within model limits.');
+      if (!Number.isFinite(endRadius) || endRadius < 0 || endRadius > CadPartLimits.length)
+        throw refusal('VALUE', 'Set an end radius of 0 or greater (within model limits). Use 0 for the same radius.');
       const section = sectionOf(v), shaped = section ? { section } : {};
       if (section?.kind === 'conic') {
         const rhoCheck = validateConicRho(section.rho);
@@ -1116,8 +1118,8 @@ export const coreModelingAndBlendCommands: Command[] = [
           throw refusal('VALUE', 'Set each interior position above 0% and below 100%.');
         if (controls.length === 2 && controls[1].fraction - controls[0].fraction <= 1e-9)
           throw refusal('VALUE', 'Set interior position 2 after interior position 1.');
-        if (controls.some(({ radius }) => !(Number.isFinite(radius) && radius > 0)) || !Number.isFinite(endRadius) || endRadius < 0)
-          throw refusal('VALUE', 'Set positive interior radii and a nonnegative end radius.');
+        if (controls.some(({ radius }) => !(Number.isFinite(radius) && radius > 0 && radius <= CadPartLimits.length)) || !Number.isFinite(endRadius) || endRadius < 0 || endRadius > CadPartLimits.length)
+          throw refusal('VALUE', 'Set positive interior radii (within model limits) and a nonnegative end radius.');
         const a: V3 = [...edge.a], b: V3 = [...edge.b];
         const stations = controls.map(control => ({ ...control, at: a.map((x, i) => x + (b[i] - x) * control.fraction) as V3 }));
         return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, radii: [
