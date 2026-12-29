@@ -30,7 +30,7 @@ import {
   type KnurlMode, type KnurlPattern,
 } from '../features/face-knurl.js';
 import {
-  buildFaceDomeSolid, extractPlanarFacesLoop2D, FaceDomeError,
+  buildFaceDomeSolid, extractPlanarFaceNurbsRim2D, extractPlanarFacesLoop2D, FaceDomeError,
   type FaceDomeDirection, type FaceDomeShape,
 } from '../features/face-dome.js';
 import { extractPlanarFaceRegion2D } from '../features/cell-grid-custom.js';
@@ -886,7 +886,12 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         let built: { brep: Brep; faceArea: number };
         try {
           const loop2D = extractPlanarFacesLoop2D(brep, domeFaces.map(fc => fc.id), o, e1, e2);
-          const exactRegion = domeFaces.length === 1
+          const exactNurbsRim = domeFaces.length === 1
+            ? extractPlanarFaceNurbsRim2D(brep, domeFaces[0].id, o, e1, e2)
+            : null;
+          // Only use extractPlanarFaceRegion2D when the face is pure Line+Arc (not spline/NURBS edges
+          // which extractPlanarFaceRegion2D would polygonize into 24 segments per edge, #6129).
+          const exactRegion = domeFaces.length === 1 && !exactNurbsRim
             ? extractPlanarFaceRegion2D(brep, domeFaces[0], { origin: o, e1, e2, n })
             : null;
           const exactLineArcs = exactRegion && exactRegion.holes.length === 0
@@ -897,6 +902,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             id: at,
             boundary2D: loop2D,
             ...(exactLineArcs ? { boundarySegments2D: exactLineArcs } : {}),
+            ...(exactNurbsRim ? { boundaryCurves2D: exactNurbsRim } : {}),
             height,
             shape,
             direction,
