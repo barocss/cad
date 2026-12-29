@@ -33,6 +33,8 @@ import {
   rewriteBarocadParamValues,
 } from './barocad-motion-verify.mjs';
 import { applyRigidMateSweepsToSource } from './barocad-motion-mates.mjs';
+import { resolveTourStepViewSpec, selectTourSpec } from './barocad-tour-verify.mjs';
+import { layoutCalloutLabels } from './barocad-callout-overlay.mjs';
 import { clipMeshByPlane } from './barocad-cpu-render.mjs';
 import {
   KEYFRAME_FRACTIONS,
@@ -2324,5 +2326,168 @@ part dark_housing:
     assert.equal(isManifoldOk({ errors: ['n14: [FILLET_BUDGET_EXCEEDED] fillet exceeded its 12000 ms budget'] }), false);
     assert.equal(isManifoldOk({ errors: ['[BOOLEAN_BUDGET_EXCEEDED] analytic intersection exceeded budget'] }), false);
     assert.equal(isManifoldOk({ errors: [] }), true);
+  });
+
+  it('parses --tour/--tour-video, keeps az/el tour cameras upright, biases callout side=, and renders CPU storyboard + manifest (#5894)', () => {
+    // 1. CLI flags
+    const a1 = parseCliArgs(['demo.barocad', '--tour']);
+    assert.equal(a1.tour, true);
+    assert.equal(a1.tourName, '');
+    const a2 = parseCliArgs(['demo.barocad', '--tour', 'inspection', '--tour-video']);
+    assert.equal(a2.tour, true);
+    assert.equal(a2.tourName, 'inspection');
+    assert.equal(a2.tourVideo, 'auto');
+    const a3 = parseCliArgs(['demo.barocad', '--tour=custom_tour', '--tour-video=out.mp4']);
+    assert.equal(a3.tourName, 'custom_tour');
+    assert.equal(a3.tourVideo, 'out.mp4');
+    assert.throws(() => parseCliArgs(['demo.barocad', '--tour=123bad']), /Invalid --tour name/);
+
+    // 2. Tour camera view spec keeps +Z upright (regression guard on orthonormalizeUp arg order) and handles nadir/zenith
+    const vAz = resolveTourStepViewSpec({ az: 38, el: 26, zoom: 1.1 });
+    assert.ok(vAz.up[2] > 0.5, `expected upright +Z up vector, got ${JSON.stringify(vAz.up)}`);
+    assert.ok(Math.abs(vAz.dir[0] * vAz.up[0] + vAz.dir[1] * vAz.up[1] + vAz.dir[2] * vAz.up[2]) < 1e-6);
+    const vZenith = resolveTourStepViewSpec({ pos: [0, 0, 100], target: [0, 0, 0] });
+    assert.deepEqual(vZenith.up, [1, 0, 0]);
+    const vHero = resolveTourStepViewSpec({ view: 'hero-low', zoom: 1.2 });
+    assert.equal(vHero.fovY, 32);
+    assert.ok(vHero.fill > 0.9);
+
+    // 3. Tour selection & actionable errors
+    assert.throws(() => selectTourSpec({ tours: [] }), /No tour: block declared/);
+    const tPicked = selectTourSpec({ tours: [{ name: 'a', steps: [] }, { name: 'b', steps: [] }] }, 'b');
+    assert.equal(tPicked.name, 'b');
+    assert.throws(() => selectTourSpec({ tours: [{ name: 'a', steps: [] }] }, 'missing'), /available tours: a/);
+
+    // 4. Callout side=left|right|top|bottom placement bias
+    const placedSides = layoutCalloutLabels([
+      { label: 'LeftLbl', anchor: { x: 400, y: 300 }, side: 'left' },
+      { label: 'RightLbl', anchor: { x: 400, y: 300 }, side: 'right' },
+      { label: 'TopLbl', anchor: { x: 400, y: 300 }, side: 'top' },
+      { label: 'BotLbl', anchor: { x: 400, y: 300 }, side: 'bottom' },
+    ], 800, 600);
+    assert.ok(placedSides[0].x + placedSides[0].w < 400, 'side=left should place label left of anchor');
+    assert.ok(placedSides[1].x > 400, 'side=right should place label right of anchor');
+    assert.ok(placedSides[2].y + placedSides[2].h < 300, 'side=top should place label above anchor');
+    assert.ok(placedSides[3].y > 300, 'side=bottom should place label below anchor');
+
+    // 5. End-to-end CLI --tour CPU studio render -> step-01..03.png, storyboard.png, manifest.json
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-5894-'));
+    try {
+      const file = join(tmp, 'tour-demo.barocad');
+      writeFileSync(file, [
+        'param lift = 0 [0..14]',
+        'part housing:',
+        '  box b size=[40, 30, 24] at=[0, 0, 12]',
+        '  anchor rim at=[20, 0, 24]',
+        'part pin:',
+        '  cylinder p r=5 h=16 axis=z at=[0, 0, 26 + lift]',
+        'place housing as h at=[0, 0, 0]',
+        'place pin as p at=[0, 0, 0]',
+        'tour inspection:',
+        '  step "Overview":',
+        '    camera az=35 el=25',
+        '    callout "Housing Rim" at=h.rim side=right',
+        '    caption "Base configuration"',
+        '  step "Cutaway":',
+        '    camera iso zoom=1.1',
+        '    section y offset=0 outline="#3b82f6"',
+        '    caption "Y=0 cutaway"',
+        '  step "Lifted Pin":',
+        '    camera az=40 el=20',
+        '    isolate p ghost_opacity=0.14',
+        '    param lift=10',
+        '    caption "Pin lifted +10 mm"',
+      ].join('\n'), 'utf8');
+      const outDir = join(tmp, 'out');
+      const raw = execFileSync(process.execPath, [
+        SCRIPT_PATH, file, '--out', outDir, '--backend', 'cpu', '--cpu-mode', 'studio',
+        '--size', '160x120', '--views', 'iso', '--tour', 'inspection', '--json',
+      ], { encoding: 'utf8' });
+      const report = JSON.parse(raw);
+      assert.equal(report.ok, true);
+      assert.equal(report.tour.tourName, 'inspection');
+      assert.equal(report.tour.stepCount, 3);
+      assert.ok(existsSync(report.tour.storyboardPath));
+      assert.ok(existsSync(report.tour.manifestPath));
+      for (let i = 0; i < 3; i++) {
+        assert.ok(existsSync(report.tour.steps[i].imagePath));
+        assert.ok(report.tour.steps[i].nonBackgroundRatio > 0.01);
+      }
+      assert.deepEqual(report.tour.steps[2].params, { lift: 10 });
+      const manifest = JSON.parse(readFileSync(report.tour.manifestPath, 'utf8'));
+      assert.equal(manifest.tourName, 'inspection');
+      assert.equal(manifest.steps.length, 3);
+
+      // 6. R2 blockers (#5894):
+      // (a) rewriteBarocadParamValues with { canonicalUnits: true } converts cm/rad back to declared units,
+      //     replaces full expression RHS (10 + 5, w / 2), and never touches indented tour step param lines.
+      const unitExprSrc = [
+        'param stroke_cm = 1 cm [0..5 cm]',
+        'param ang_rad = 0.5 rad [0..2 rad]',
+        'param expr_lift = 10 + 5',
+        'param w = 40',
+        'param h = w / 2',
+        'part block:',
+        '  box b size=[20, 20, h] at=[0, 0, h / 2 + stroke_cm] rot=[0, 0, ang_rad]',
+        '  anchor marker at=[stroke_cm, expr_lift, h]',
+        'place block as blk at=[0, 0, 0]',
+        'tour units_check:',
+        '  step "Base":',
+        '    camera iso target=[0, 0, h]',
+        '    section z offset=expr_lift',
+        '    callout "Marker" at=blk.marker',
+        '  step "Overridden":',
+        '    camera iso target=[0, 0, h]',
+        '    section z offset=expr_lift',
+        '    callout "Marker" at=blk.marker',
+        '    callout "Angle" at=[cos(ang_rad) * 10, sin(ang_rad) * 10, 0]',
+        '    param stroke_cm=3 cm',
+        '    param ang_rad=1.5 rad',
+        '    param expr_lift=35',
+        '    param h=42',
+      ].join('\n');
+      const rewrittenCanon = rewriteBarocadParamValues(unitExprSrc, {
+        stroke_cm: 30,
+        ang_rad: (1.5 * 180) / Math.PI,
+        expr_lift: 35,
+        h: 42,
+      }, { canonicalUnits: true });
+      assert.match(rewrittenCanon, /^param stroke_cm = 3 cm \[0\.\.5 cm\]$/m);
+      assert.match(rewrittenCanon, /^param ang_rad = 1\.5 rad \[0\.\.2 rad\]$/m);
+      assert.match(rewrittenCanon, /^param expr_lift = 35$/m);
+      assert.match(rewrittenCanon, /^param h = 42$/m);
+      assert.match(rewrittenCanon, /^ {4}param stroke_cm=3 cm$/m, 'indented tour param must stay untouched');
+
+      // (b) Live CLI --tour + nested --tour-video path with spaces/parens:
+      //     re-evaluates step callouts, section offset, and camera target with overridden params + creates parent dirs.
+      const unitFile = join(tmp, 'tour-units.barocad');
+      writeFileSync(unitFile, unitExprSrc, 'utf8');
+      const unitOutDir = join(tmp, 'out-units');
+      const nestedVideoDir = join(tmp, 'nested (tour dir)', 'sub');
+      const nestedVideoPath = join(nestedVideoDir, 'demo (v2).mp4');
+      const unitRaw = execFileSync(process.execPath, [
+        SCRIPT_PATH, unitFile, '--out', unitOutDir, '--backend', 'cpu', '--cpu-mode', 'flat',
+        '--size', '160x120', '--views', 'iso', '--tour', 'units_check', '--tour-video', nestedVideoPath, '--json',
+      ], { encoding: 'utf8' });
+      const unitReport = JSON.parse(unitRaw);
+      assert.equal(unitReport.ok, true, `unit tour failed: ${JSON.stringify(unitReport.errors)}`);
+      assert.equal(unitReport.errors.length, 0);
+      assert.ok(existsSync(nestedVideoDir), 'nested --tour-video parent directory must be created');
+      if (findFfmpegBinary()) {
+        assert.ok(existsSync(nestedVideoPath), 'nested --tour-video MP4 must be written');
+      }
+      const stepBase = unitReport.tour.steps[0];
+      const stepOver = unitReport.tour.steps[1];
+      assert.deepEqual(stepBase.callouts[0].at, [10, 15, 20]);
+      assert.equal(stepBase.section.offset, 15);
+      assert.deepEqual(stepBase.camera.target, [0, 0, 20]);
+      assert.deepEqual(stepOver.callouts[0].at, [30, 35, 42], 'step callout at= must re-evaluate with overridden params');
+      assert.ok(Math.abs(stepOver.callouts[1].at[0] - Math.cos(1.5) * 10) < 1e-3, 'rad param cos(1.5 rad) must not corrupt by 57.3x');
+      assert.ok(Math.abs(stepOver.callouts[1].at[1] - Math.sin(1.5) * 10) < 1e-3, 'rad param sin(1.5 rad) must not corrupt by 57.3x');
+      assert.equal(stepOver.section.offset, 35, 'step section offset= must re-evaluate with overridden expr_lift=35');
+      assert.deepEqual(stepOver.camera.target, [0, 0, 42], 'step camera target= must re-evaluate with overridden h=42');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

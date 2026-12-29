@@ -17360,3 +17360,116 @@ test('#5966, #5945, #5916 & #5915: G2 rounded-rect rim, 3-face full_round + diag
   assert.ok(cylYFillet.totalVolumeMm3 < vCylFull - 100);
   assert.ok((cylYFillet.roundTripVolRelErr ?? 1) <= 1e-6);
 });
+
+test('#5894 declarative tour: storyboard blocks compile, persist in StudioDoc, and round-trip losslessly', () => {
+  const src = [
+    'param lift = 0 [0..16]',
+    'param angle = 15 deg [0..90]',
+    'part casing:',
+    '  box outer size=[50, 40, 30] at=[0, 0, 15]',
+    '  anchor top_edge at=[25, 0, 30]',
+    'part core:',
+    '  cylinder shaft r=8 h=24 axis=z at=[0, 0, 12 + lift]',
+    '  anchor tip at=[0, 0, 24 + lift]',
+    'place casing as h1 at=[0, 0, 0]',
+    'place core as c1 at=[0, 0, 0]',
+    'tour:',
+    '  step "Overview":',
+    '    camera az=38 el=26 zoom=1.05',
+    '    section none',
+    '    isolate none',
+    '    floor dots',
+    '    callout "Outer Casing" at=h1.top_edge side=right color="#2563eb"',
+    '    caption "External assembly overview"',
+    '    duration=2.5',
+    '  step "Cutaway & Lift":',
+    '    camera iso fov=34 zoom=1.15',
+    '    section y offset=0 flip=true outline="#3b82f6" outline_width=2.5',
+    '    isolate [c1] ghost_opacity=0.18',
+    '    callout "Lifted Core" at=c1.tip offset=[8, 0, 6] side=left color="#ea580c"',
+    '    param lift=12',
+    '    set angle=45 deg',
+    '    caption "Internal cutaway with +12 mm stroke"',
+    '    duration=4',
+    'tour quick_view:',
+    '  step "Hero Low":',
+    '    view hero-low zoom=1.2',
+    '    caption "Low-angle hero shot"',
+  ].join('\n');
+
+  const res = compileBarocad(src, { strictBrep: true });
+  assert.equal(res.ok, true, `compile failed: ${(res as { errors?: string[] }).errors?.join('; ')}`);
+  if (!res.ok) return;
+
+  assert.equal(res.tours?.length, 2);
+  assert.equal(res.tours?.[0].name, 'default');
+  assert.equal(res.tours?.[0].steps.length, 2);
+  const s0 = res.tours![0].steps[0];
+  const s1 = res.tours![0].steps[1];
+  assert.equal(s0.title, 'Overview');
+  assert.deepEqual(s0.camera, { az: 38, el: 26, zoom: 1.05 });
+  assert.equal(s0.section, 'none');
+  assert.equal(s0.isolate, 'none');
+  assert.equal(s0.floor, 'dots');
+  assert.equal(s0.duration, 2.5);
+  assert.equal(s0.caption, 'External assembly overview');
+  assert.deepEqual(s0.callouts, [{ label: 'Outer Casing', at: [25, 0, 30], side: 'right', color: '#2563eb' }]);
+
+  assert.equal(s1.title, 'Cutaway & Lift');
+  assert.deepEqual(s1.camera, { view: 'iso', fov: 34, zoom: 1.15 });
+  assert.deepEqual(s1.section, { axis: 'y', offset: 0, flip: true, outline: '#3b82f6', outlineWidth: 2.5 });
+  assert.deepEqual(s1.isolate, { targets: ['c1'], ghostOpacity: 0.18 });
+  assert.deepEqual(s1.params, { lift: 12, angle: 45 });
+  assert.deepEqual(s1.callouts, [{ label: 'Lifted Core', at: [0, 0, 24], offset: [8, 0, 6], side: 'left', color: '#ea580c' }]);
+
+  assert.equal(res.tours?.[1].name, 'quick_view');
+  assert.deepEqual(res.tours?.[1].steps[0].camera, { view: 'hero-low', zoom: 1.2 });
+
+  // Verify StudioDoc persistence and lossless round-trip + fixed-point stability
+  const docTours = JSON.parse(res.doc.render?.materials?.['barocad:tours'] ?? '[]');
+  assert.deepEqual(docTours, res.tours);
+
+  const d1 = decompileStudioDocToBarocad(res.doc);
+  assert.match(d1, /^tour:/m);
+  assert.match(d1, /^tour quick_view:/m);
+  const rt1 = compileBarocad(d1, { strictBrep: true });
+  assert.equal(rt1.ok, true, `round-trip compile failed: ${(rt1 as { errors?: string[] }).errors?.join('; ')}`);
+  if (rt1.ok) {
+    assert.deepEqual(rt1.tours, res.tours);
+    const d2 = decompileStudioDocToBarocad(rt1.doc);
+    assert.equal(d2, d1, 'tour decompile must reach exact textual fixed point on pass 2');
+  }
+  const verify = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(verify.ok, true, `verifyBarocadScript failed: ${verify.errors.join('; ')}`);
+  assert.ok((verify.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Unit-bearing params (inline cm/rad and metadata unit=cm) in tour step overrides + lossless round-trip (#5894 R2)
+  const unitTourSrc = [
+    'param stroke_cm = 1 cm [0..5 cm]',
+    'param ang_rad = 0.5 rad [0..2 rad]',
+    'param stroke_u = 1 [0..5] unit=cm',
+    'box b size=[20, 20, 10 + stroke_cm + stroke_u] rot=[0, 0, ang_rad]',
+    'tour:',
+    '  step "Units":',
+    '    camera iso',
+    '    param stroke_cm=3 cm',
+    '    param ang_rad=1.5 rad',
+    '    param stroke_u=3',
+  ].join('\n');
+  const unitRes = compileBarocad(unitTourSrc, { strictBrep: true });
+  assert.equal(unitRes.ok, true, `unit tour failed: ${(unitRes as { errors?: string[] }).errors?.join('; ')}`);
+  if (unitRes.ok) {
+    const p = unitRes.tours?.[0]?.steps[0]?.params;
+    assert.ok(p);
+    assert.ok(Math.abs(p!.stroke_cm - 30) < 1e-6);
+    assert.ok(Math.abs(p!.ang_rad - (1.5 * 180) / Math.PI) < 1e-4);
+    assert.ok(Math.abs(p!.stroke_u - 30) < 1e-6);
+    const unitVerify = verifyBarocadScript(unitTourSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(unitVerify.ok, true, `unit tour RT failed: ${unitVerify.errors.join('; ')}`);
+    const rtUnit = compileBarocad(decompileStudioDocToBarocad(unitRes.doc), { strictBrep: true });
+    assert.equal(rtUnit.ok, true);
+    if (rtUnit.ok) {
+      assert.ok(Math.abs((rtUnit.tours?.[0]?.steps[0]?.params?.stroke_u ?? 0) - 30) < 1e-6);
+    }
+  }
+});

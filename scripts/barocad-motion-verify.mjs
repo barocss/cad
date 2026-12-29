@@ -30,7 +30,7 @@ const MOTION_LABEL_RE = /\b(angle|deg|rad|pitch|yaw|roll|stroke|tilt|hinge|open|
 const NUM_SRC = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?';
 const UNIT_SRC = '(?:\\s*(?:mm|cm|deg|rad|in|m)\\b)?';
 const PARAM_LINE_RE = new RegExp(
-  `^(\\s*param\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*)(${NUM_SRC})(${UNIT_SRC})(\\s*\\[\\s*(${NUM_SRC})${UNIT_SRC}\\s*\\.\\.\\s*(${NUM_SRC})${UNIT_SRC}\\s*\\])?(.*)$`,
+  `^(param\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*)(${NUM_SRC})(${UNIT_SRC})(\\s*\\[\\s*(${NUM_SRC})${UNIT_SRC}\\s*\\.\\.\\s*(${NUM_SRC})${UNIT_SRC}\\s*\\])?(.*)$`,
 );
 
 function splitCommentOutsideQuotes(line) {
@@ -243,18 +243,74 @@ export function detectMotionSweepParams(source, compiled) {
   return ranged;
 }
 
-export function rewriteBarocadParamValues(source, paramValues) {
+const PARAM_UNIT_SCALE = Object.freeze({
+  mm: 1,
+  cm: 10,
+  m: 1000,
+  in: 25.4,
+  deg: 1,
+  rad: 180 / Math.PI,
+});
+const TOP_LEVEL_PARAM_RE = /^(param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)(.+)$/;
+const SIMPLE_NUM_UNIT_RE = new RegExp(`^(${NUM_SRC})(\\s*(mm|cm|m|in|deg|rad))\\s*$`, 'i');
+
+function splitParamRhsAndMeta(rest) {
+  let quote = '';
+  let depth = 0;
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(') { depth++; continue; }
+    if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth === 0) {
+      if (ch === '[' && /^\[\s*[^,\]]*\.\./.test(rest.slice(i))) {
+        const wsStart = rest.slice(0, i).trimEnd().length;
+        return [rest.slice(0, wsStart), rest.slice(wsStart)];
+      }
+      if (/\s/.test(ch) && /^\s+(?:type|unit|label)\s*=/i.test(rest.slice(i))) {
+        const wsStart = rest.slice(0, i).trimEnd().length;
+        return [rest.slice(0, wsStart), rest.slice(wsStart)];
+      }
+    }
+  }
+  return [rest.trimEnd(), rest.slice(rest.trimEnd().length)];
+}
+
+export function rewriteBarocadParamValues(source, paramValues, options = {}) {
+  const canonicalUnits = Boolean(options?.canonicalUnits);
   const lines = source.split(/\r?\n/);
   const updated = lines.map((rawLine) => {
     const [code, comment] = splitCommentOutsideQuotes(rawLine);
-    const match = PARAM_LINE_RE.exec(code);
+    // Only rewrite top-level `param` declarations (never indented `param` lines inside `tour:` blocks).
+    const match = TOP_LEVEL_PARAM_RE.exec(code);
     if (!match) return rawLine;
+    const prefix = match[1];
     const name = match[2];
     if (!Object.prototype.hasOwnProperty.call(paramValues, name)) return rawLine;
     const val = paramValues[name];
     if (!Number.isFinite(val)) return rawLine;
-    const formatted = Number(val.toFixed(6));
-    return `${match[1]}${formatted}${match[4] ?? ''}${match[5] ?? ''}${match[8] ?? ''}${comment}`;
+
+    const [rhsRaw, metaTail] = splitParamRhsAndMeta(match[3]);
+    const simpleMatch = SIMPLE_NUM_UNIT_RE.exec(rhsRaw.trim());
+    const inlineUnitSuffix = simpleMatch ? simpleMatch[2] : '';
+    const inlineUnit = simpleMatch ? simpleMatch[3].toLowerCase() : '';
+    const metaUnitMatch = /\bunit\s*=\s*(mm|cm|m|in|deg|rad)\b/i.exec(metaTail);
+    const metaUnit = metaUnitMatch ? metaUnitMatch[1].toLowerCase() : '';
+
+    let outVal = val;
+    if (canonicalUnits) {
+      const declaredUnit = metaUnit || inlineUnit;
+      const scale = declaredUnit ? (PARAM_UNIT_SCALE[declaredUnit] ?? 1) : 1;
+      outVal = val / scale;
+    }
+    const formatted = Number(outVal.toFixed(6));
+    const unitOut = metaUnit ? '' : inlineUnitSuffix;
+    return `${prefix}${formatted}${unitOut}${metaTail}${comment}`;
   });
   return updated.join('\n');
 }

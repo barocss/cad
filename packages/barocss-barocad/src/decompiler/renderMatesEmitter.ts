@@ -1,5 +1,6 @@
 import { bodyKey, type StudioDoc } from '@barocss/cad-model/doc';
 import { UNIT_SPECS } from '../expr.js';
+import { emitDecompiledTours } from '../compiler/tourBuilder.js';
 import { fmtNum, fmtVec3 } from './transformFolding.js';
 
 export function emitDecompiledParams(
@@ -160,6 +161,7 @@ export function emitDecompiledMaterialsAndRender(
 
   if (matMeta['barocad:syntheticRender'] === 'true') {
     emitCalloutsFromMeta(matMeta, lines);
+    emitDecompiledTours(matMeta, lines, doc.parameterMeta);
     return materialByKey;
   }
 
@@ -255,6 +257,7 @@ export function emitDecompiledMaterialsAndRender(
     lines.push('');
   }
   emitCalloutsFromMeta(matMeta, lines);
+  emitDecompiledTours(matMeta, lines, doc.parameterMeta);
 
   return materialByKey;
 }

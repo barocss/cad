@@ -18,6 +18,7 @@ import { inflateSync } from 'node:zlib';
 import { build } from 'esbuild';
 import { computeNonBackgroundRatio, decodePngToRgba as decodePngBytesToRgba, hexToRgb } from './barocad-png-decode.mjs';
 import { DEFAULT_MOTION_FRAMES, DEFAULT_MOTION_VIEW, runMotionVerification } from './barocad-motion-verify.mjs';
+import { runTourVerification } from './barocad-tour-verify.mjs';
 import { ALLOWED_CPU_MODES, DEFAULT_CPU_MODE, renderMotionWithCpuStudio, renderWithCpuMode } from './barocad-cpu-render.mjs';
 import {
   DEFAULT_RENDER_STYLE,
@@ -735,6 +736,22 @@ export async function verifyAndRenderBarocad(options) {
       warnings.push(`Motion sweep clean-stroke ratio: ${(motion.effectiveCleanStrokeRatio * 100).toFixed(1)}% (${motion.frameCount} frames).`);
     }
   }
+  let tour = null;
+  if (options.tour && bodies.length > 0) {
+    tour = await runTourVerification({
+      core, source, filename: basename(absInput), compiled, bodies, outDir,
+      tourName: options.tourName ?? '', tourVideo: options.tourVideo ?? '',
+      width: options.width, height: options.height, backend: options.backend,
+      cpuMode, cpuTheme: options.cpuTheme, renderStyle, bg: options.bg,
+      pathTrace: Boolean(options.pathTrace), ptSamples: options.ptSamples, aoStrength: options.aoStrength,
+      deps: {
+        findChromeBinary, loadPlaywrightChromium, loadGpuViewerBundle, buildHarnessHtml, buildViewerRigConfig,
+        buildScenePayload, defaultPalette: DEFAULT_PALETTE, hexToRgb, decodePngToRgba, computeNonBackgroundRatio,
+        readFileSync, viewSpecs: activeViewSpecs, isExplicitOverrideError: (err) => err instanceof ExplicitOverrideError,
+      },
+    });
+    if (Array.isArray(tour.warnings) && tour.warnings.length > 0) warnings.push(...tour.warnings);
+  }
 
   const diagSeen = new Set();
   const diagnostics = [];
@@ -784,6 +801,7 @@ export async function verifyAndRenderBarocad(options) {
     contactSheetPath: assemblyVideo?.contactSheetPath ?? renderResult?.contactSheetPath ?? null,
     ...(assemblyVideo ? { assemblyVideo } : {}),
     ...(motion ? { motion } : {}),
+    ...(tour ? { tour } : {}),
     errors,
     warnings,
     ...(diagnostics.length > 0 ? { diagnostics } : {}),

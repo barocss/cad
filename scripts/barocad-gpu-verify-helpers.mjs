@@ -122,6 +122,8 @@ export const USAGE = [
   '  --ghost-opacity <0.02..0.6>    Opacity for ghosted bodies (default: 0.14)',
   '  --floor <solid|dots|none>      Studio floor style override',
   '  --section-outline <#hex>       Colored cut-edge contour outline on section cap',
+  '  --tour [name]                  Render declarative tour: steps into tour/step-XX.png, storyboard.png & manifest.json',
+  '  --tour-video [out.mp4]         Encode tour steps into MP4 with crossfade transitions (implies --tour)',
   '  --skip-clearance               Skip static pairwise assembly clearance checks',
   '  --json                         Emit only structured JSON report to stdout',
   '  -h, --help                     Show this help message',
@@ -168,6 +170,9 @@ export function parseCliArgs(argv) {
     ghostOpacity: undefined,
     floor: undefined,
     sectionOutline: undefined,
+    tour: false,
+    tourName: '',
+    tourVideo: '',
     skipClearance: false,
     json: false,
     help: false,
@@ -184,6 +189,36 @@ export function parseCliArgs(argv) {
     if (token === '--path-trace') { args.pathTrace = true; continue; }
     if (token === '--no-ao') { args.aoStrength = 0; continue; }
     if (token === '--skip-clearance') { args.skipClearance = true; continue; }
+    if (token === '--tour' || token.startsWith('--tour=')) {
+      args.tour = true;
+      if (token.startsWith('--tour=')) {
+        const val = token.slice('--tour='.length).trim();
+        if (!val || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(val)) throw new Error(`Invalid --tour name "${val}".`);
+        args.tourName = val;
+      } else {
+        const next = argv[i + 1];
+        if (next && !next.startsWith('-') && !/\.barocad$/i.test(next) && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(next)) {
+          args.tourName = argv[++i];
+        }
+      }
+      continue;
+    }
+    if (token === '--tour-video' || token.startsWith('--tour-video=')) {
+      args.tour = true;
+      if (token.startsWith('--tour-video=')) {
+        const val = token.slice('--tour-video='.length).trim();
+        if (!val) throw new Error('Missing value for --tour-video.');
+        args.tourVideo = val;
+      } else {
+        const next = argv[i + 1];
+        if (next && !next.startsWith('-') && !/\.barocad$/i.test(next)) {
+          args.tourVideo = argv[++i];
+        } else {
+          args.tourVideo = 'auto';
+        }
+      }
+      continue;
+    }
     if (token === '--pt-samples') {
       const val = argv[++i];
       if (val === undefined || val === '' || /^-[a-z-]/i.test(val)) throw new Error('Missing value for --pt-samples.');
@@ -820,11 +855,17 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       });
     }
   }
-  const section = buildSectionClipPlane(compiled.render, compiled.doc, extras.sectionOutline);
+  const section = extras.section === 'none'
+    ? null
+    : extras.section && typeof extras.section === 'object'
+      ? buildSectionClipPlane({ section: extras.section }, null, extras.sectionOutline)
+      : buildSectionClipPlane(compiled.render, compiled.doc, extras.sectionOutline);
   const resolvedExtras = resolveVerifySceneExtras(compiled, {
+    isolate: extras.isolate,
     isolateTargets: extras.isolateTargets,
     ghostOpacity: extras.ghostOpacity ?? (extras.isolateTargets ? DEFAULT_GHOST_OPACITY : undefined),
     floor: extras.floor,
+    callouts: extras.callouts,
   });
   return {
     bodies: sceneBodies,
