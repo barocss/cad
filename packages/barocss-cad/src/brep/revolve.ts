@@ -5,7 +5,7 @@
 // seams); a partial turn gets two planar end caps. The profile may reach the axis at vertices (poles:
 // spheres, cone tips, discs) and run along it (axis segments bound no wall; the caps of a partial turn
 // share them), but not touch or cross it anywhere else.
-import { BrepError, buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, bilinearSurface, brepInput, brepGeometry, brepOuterLoop, brepUse, brepSolidBody } from './brep-core.js';
+import { buildBrep, mergeBreps, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, bilinearSurface, brepInput, brepGeometry, brepOuterLoop, brepUse, brepSolidBody } from './brep-core.js';
 import { analyticCone, analyticCylinder, analyticPlane, analyticSphere, analyticTorus, flipAnalyticDescriptor } from './analytic-descriptor.js';
 import { exactPoint2, exactPoint2FromXY, exactOrient2, type ExactPoint2 } from './planar-arrangement.js';
 import { sideName, SIDE_TAG } from '../document/side-names.js';
@@ -193,6 +193,42 @@ export function revolveSweepProfile(input: RevolveInput, clearance: SweepClearan
   return input.holes?.length ? revolveHollow(input, clearance) : revolveOuterProfile(input, clearance);
 }
 
+/**
+ * When a closed spline profile has all authored vertices on one side of the revolve axis (r >= 0 or
+ * r <= 0, with at least one vertex strictly off-axis), periodic spline interpolation across two
+ * consecutive axis vertices (`[0, z1] -> [0, z0]`) bows into the opposite half-plane (r < 0).
+ * Replace such axis-spanning spline chords with exact straight axial lines so they bound no wall
+ * while preserving strict rejection whenever any authored vertex or off-axis curve crosses the axis.
+ */
+function sanitizeAxisBoundaryNurbs(
+  segments: readonly ProfileSegment[],
+  axisOrigin: Point,
+  sVec: Point,
+): ProfileSegment[] {
+  if (!segments.some(seg => seg.kind === 'nurbs')) return [...segments];
+  const rhoOf = (p: readonly number[]): number => (p[0] - axisOrigin[0]) * sVec[0] + (p[1] - axisOrigin[1]) * sVec[1];
+  const tolOf = (p: readonly number[]): number => 1e-9 * Math.max(1, Math.abs(p[0]), Math.abs(p[1]));
+  let vertexSide = 0;
+  for (const seg of segments) {
+    const r = rhoOf(seg.start);
+    if (Math.abs(r) <= tolOf(seg.start)) continue;
+    const sg = Math.sign(r);
+    if (vertexSide && sg !== vertexSide) return [...segments];
+    vertexSide = sg;
+  }
+  if (!vertexSide) return [...segments];
+  return segments.map((seg): ProfileSegment => {
+    if (seg.kind !== 'nurbs') return seg;
+    if (Math.abs(rhoOf(seg.start)) > tolOf(seg.start) || Math.abs(rhoOf(seg.end)) > tolOf(seg.end)) {
+      return seg;
+    }
+    const allNonPositive = seg.controlPoints.every(cp => rhoOf(cp) * vertexSide <= tolOf(cp));
+    if (!allNonPositive) return seg;
+    const length = Math.hypot(seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]);
+    return { kind: 'line', start: seg.start, end: seg.end, length };
+  });
+}
+
 function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, prefixShellIds = false): Brep {
   const id = input.id ?? 'revolve', deg = input.angle;
   if (!(typeof deg === 'number' && deg > 0 && deg <= 360)) brepInput('revolve: the angle must be in (0, 360] degrees');
@@ -204,7 +240,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
   const [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy);
   if (!(dl > 0)) brepInput('revolve: the axis needs a direction');
   const d: Point = [dx / dl, dy / dl, 0], s: Point = [-d[1], d[0], 0], z: Point = [0, 0, 1], A0: Point = [input.axis.origin[0], input.axis.origin[1], 0];
-  const loop0 = buildProfileLoop(input.profile, { maximumSegments: 1024 }), built = loop0.segments;
+  const loop0 = buildProfileLoop(input.profile, { maximumSegments: 1024 }), built = sanitizeAxisBoundaryNurbs(loop0.segments, A0, s);
   // (Tagged sides by the authored segment, a clockwise loop having been reversed; a circle's two halves its one tag.)
   const tags = input.sideTags, sideOf = (i: number) => tags ? sideName(id, built.length > 1 ? (loop0.reversed ? built.length - 1 - i : i) : 0, tags) : `${id}.side${i}`;
   // A single closed arc (a circle) or NURBS loop becomes two halves, so every profile edge has two vertices.
@@ -438,7 +474,8 @@ export function revolveMassProperties(input: RevolveInput, density: number): { v
   if (!(density > 0 && Number.isFinite(density))) brepInput('a positive finite density is required');
   const alpha = input.angle * Math.PI / 180, [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy);
   let D: Point = [dx / dl, dy / dl, 0], S: Point = [-D[1], D[0], 0]; const Z: Point = [0, 0, 1], A0: Point = [input.axis.origin[0], input.axis.origin[1], 0];
-  const { loops, depths } = profileLoops(input), loop = loops[0];
+  const { loops: rawLoops, depths } = profileLoops(input);
+  const loops = rawLoops.map(l => sanitizeAxisBoundaryNurbs(l, A0, S)), loop = loops[0];
   const hrOf = (x: number, y: number): XY => { const q: Point = [x - A0[0], y - A0[1], 0]; return [dot(q, D), dot(q, S)]; };
   // The side of the axis the profile lies on (from a point off it: a vertex may be on the axis).
   const off = loop.map(sg => {

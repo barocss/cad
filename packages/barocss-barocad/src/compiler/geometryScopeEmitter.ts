@@ -60,6 +60,7 @@ import {
 } from './pathAndSweepBuilders.js';
 import { tryEmitPrimitiveOrPipeDomeStrut } from './pipeDomeStrutBuilders.js';
 import { tryEmitScaleTicksStatement } from './scaleTicksBuilder.js';
+import { buildAxisAwareRevolveSplineProfile, splinePointsCrossRevolveAxis } from './revolveSplineProfile.js';
 import {
   buildPolygonSketchNode,
   buildSplineSketchSpec,
@@ -299,6 +300,7 @@ export function emitGeometryLines(
               tilt: activeSketch.tilt,
               plane,
               profileNode: built.profileNode,
+              splinePoints: built.points,
               ...(!built.closed
                 ? {
                     isPath: true,
@@ -494,9 +496,13 @@ export function emitGeometryLines(
           if (failedSketches.has(sketchId)) continue;
           throw new Error(`Unknown sketch "${sketchId}"`);
         }
-        if (sk.isPath) throw new Error(`Cannot revolve open path sketch "${sketchId}"`);
+        if (sk.isPath && !sk.splinePoints) throw new Error(`Cannot revolve open path sketch "${sketchId}"`);
         const axis = resolveRevolveAxisForSketch(kv.axis, sk);
-        const skIdx = pushSketchNodeForRef(sliceCtx, sk);
+        if (sk.splinePoints && splinePointsCrossRevolveAxis(sk.splinePoints, axis)) {
+          throw new Error('B-rep: revolve: the profile crosses the axis');
+        }
+        const revProfile = sk.splinePoints ? buildAxisAwareRevolveSplineProfile(sk.splinePoints, !sk.isPath, axis, sk.plane) : null;
+        const skIdx = revProfile ? pushSketchNodeForRef(sliceCtx, { ...sk, profileNode: revProfile }) : pushSketchNodeForRef(sliceCtx, sk);
         const revIdx = sliceCtx.pushNode({ kind: 'revolve', sketch: skIdx, axis, angle });
         const finalIdx = sliceCtx.applyTransforms(
           revIdx,

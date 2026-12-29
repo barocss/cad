@@ -25,6 +25,7 @@ import { closedLShellWallLimit } from '../features/closed-l-shell-profile.js';
 import { closedBoxShellWithWalls, threeOrFourOpeningBoxShellWithWalls, twoOpeningBoxShellWithWalls, boxShellWallLimit, boxShellWithWalls } from './part-box-shell.js';
 import { originalCylinderCaps, closedCylinderCaps, topOpenCylinderFloor, bottomOpenCylinderCeiling } from './part-cylinder-shell-caps.js';
 import { isCanonicalCapsuleRevolve, openRevolvedCapsuleShell } from './part-capsule-shell.js';
+import { shellRevolvedNurbs } from './part-revolve-nurbs-shell.js';
 import { perFaceShellOperation } from './part-per-face-shell.js';
 import { offsetCavity, offsetShell, smoothOffsetBody, type OffsetCavityReport } from '../blend/offset-cavity.js';
 import { regionShellWithReport } from '../blend/region-shell.js';
@@ -1722,6 +1723,14 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   }
   const capsule = openRevolvedCapsuleShell(input, t, open, at, fail);
   if (capsule) return capsule;
+  if (input.profile.some(seg => seg.kind === 'nurbs')) {
+    const nurbsShelled = shellRevolvedNurbs(part, input, t, open, at, fail);
+    if (nurbsShelled) return nurbsShelled;
+    if (open.length) {
+      return tryOpenSheetFallback(() => fail('CAPABILITY', 'a section with curves other than lines and arcs'));
+    }
+    fail('CAPABILITY', 'a section with curves other than lines and arcs');
+  }
   const canonicalCapsule = isCanonicalCapsuleRevolve(input);
   const hasNonLineArc = input.profile.some(seg => seg.kind !== 'line' && seg.kind !== 'arc')
     || (input.holes ?? []).some(h => h.some(seg => seg.kind !== 'line' && seg.kind !== 'arc'));

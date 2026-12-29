@@ -15639,10 +15639,10 @@ test('#5879/#5903/#5878/#5904 mixed analytic curve chains across sweep, thin_ext
     }
   }
 
-  // #5878: verify decanter t=15 refuses with OFFSET_FOLDS and closed shell refuses as geometry_refused
+  // #5878: verify decanter t=15 refuses with OFFSET_FOLDS or SHELL_NO_HOLLOW (neck r=13 < t=15)
   const thickRes = compileBarocad('sketch prof on xz:\n  move [0, 0]\n  line [24, 0]\n  bezier c1=[32, 18] c2=[28, 42] to=[14, 58]\n  arc to=[16, 72] via=[13, 65]\n  line [0, 72]\n  close\nrevolve bottle from prof axis=z angle=360\nshell bottle t=15 open=top', { strictBrep: true });
   assert.equal(thickRes.ok, false);
-  assert.match(thickRes.kernelErrors?.[0] ?? thickRes.errors?.[0] ?? '', /OFFSET_FOLDS/);
+  assert.match(thickRes.kernelErrors?.[0] ?? thickRes.errors?.[0] ?? '', /OFFSET_FOLDS|SHELL_NO_HOLLOW/);
 
   // #5878 & #5904: verify CW winding yields identical chamfer/fillet volumes to CCW
   const gripBase = compileBarocad('sketch prof on xy:\n  move [0, 0]\n  line [40, 0]\n  arc to=[50, 10] r=10\n  line [50, 30]\n  bezier c1=[50, 45] c2=[20, 50] to=[0, 35]\n  close\nextrude body from prof depth=20', { strictBrep: true });
@@ -15652,5 +15652,227 @@ test('#5879/#5903/#5878/#5904 mixed analytic curve chains across sweep, thin_ext
   if (gripBase.ok && gripF2.ok && gripF2Cw.ok) {
     assert.ok(gripF2.evalResult.bodies[0].volume < gripBase.evalResult.bodies[0].volume - 100);
     assert.ok(Math.abs(gripF2.evalResult.bodies[0].volume - gripF2Cw.evalResult.bodies[0].volume) < 1e-4);
+  }
+});
+
+test('#5835/#5836/#5837: split_face on cylinder/cone/sphere + paint_face curved, open spline curve_body_pattern & surface_loft, and spline revolve + shell', () => {
+  // 1. #5835: straight & S-curve projection onto cylinder + cone + sphere + paint_face face=curved side=-z
+  const cylStraight = `
+material red_lacquer base="#b91c1c" metalness=0.10 roughness=0.16 clearcoat=0.80
+material carbon_skirt base="#1f2530" metalness=0.16 roughness=0.30 clearcoat=0.40 finish=carbon_weave
+part shell_body material=red_lacquer:
+  cylinder body r=30 h=60 axis=z at=[0, 0, 30]
+  split_face body face=all curve=[[-40, 0, 24], [40, 0, 24]] dir=[0, 1, 0]
+  paint_face body face=curved side=-z material=carbon_skirt
+`;
+  const rt5835 = verifyBarocadRoundTripFixedPoint(cylStraight, { checkStepManifold: true });
+  assert.equal(rt5835.ok, true, rt5835.errors.join('; '));
+  assert.equal(rt5835.stepManifold?.openBoundaryEdgeCount, 0);
+  assert.ok(rt5835.volRelErr <= 1e-6);
+  const comp5835 = compileBarocad(cylStraight);
+  assert.equal(comp5835.ok, true);
+  if (comp5835.ok) {
+    const ev5835 = evaluateDoc(comp5835.doc, 1);
+    assert.equal(ev5835.ok, true);
+    if (ev5835.ok) {
+      const curvedFaces = ev5835.bodies[0].mesh.faces.filter((f) => f.kind === 'curved');
+      assert.equal(curvedFaces.length, 4, 'cylinder split at z=24 must produce 2 lower + 2 upper curved half-faces');
+      const matKeys = Object.keys(comp5835.doc.render?.materials ?? {}).filter((k) => k.startsWith('barocad:faceMaterial:'));
+      assert.equal(matKeys.length, 2, 'paint_face face=curved side=-z must paint ONLY the 2 lower curved faces');
+      for (const mk of matKeys) {
+        const fName = mk.split(':').pop()!;
+        const f = curvedFaces.find((cf) => cf.name === fName);
+        assert.ok(f && f.centroid[2] < 24, `painted face ${fName} must be below z=24, got z=${f?.centroid[2]}`);
+      }
+    }
+  }
+
+  for (const variant of [
+    `
+material red_lacquer base="#b91c1c"
+material carbon_skirt base="#1f2530"
+part shell_body material=red_lacquer:
+  cylinder body r=30 h=60 axis=z at=[0, 0, 30]
+  split_face body face=all curve=[[-40, 0, 20], [-15, 0, 26], [15, 0, 18], [40, 0, 24]] dir=[0, 1, 0]
+  paint_face body face=curved side=-z material=carbon_skirt
+`,
+    `
+material red_lacquer base="#b91c1c"
+material carbon_skirt base="#1f2530"
+part cone_body material=red_lacquer:
+  cone body r1=30 r2=12 h=60 axis=z at=[0, 0, 30]
+  split_face body face=all curve=[[-40, 0, 25], [40, 0, 25]] dir=[0, 1, 0]
+  paint_face body face=curved side=-z material=carbon_skirt
+`,
+    `
+material red_lacquer base="#b91c1c"
+material carbon_skirt base="#1f2530"
+part sph_body material=red_lacquer:
+  sphere body r=30 at=[0, 0, 0]
+  split_face body face=all curve=[[-40, 0, 5], [40, 0, 5]] dir=[0, 1, 0]
+  paint_face body face=curved side=-z material=carbon_skirt
+`,
+  ]) {
+    const rtVar = verifyBarocadRoundTripFixedPoint(variant, { checkStepManifold: true });
+    assert.equal(rtVar.ok, true, rtVar.errors.join('; '));
+    assert.equal(rtVar.stepManifold?.openBoundaryEdgeCount, 0);
+  }
+
+  // 2. #5836-A: curve_body_pattern on open spline with follow-tangent orientation
+  const grilleSrc = `
+part grille:
+  sketch arc_p on xy:
+    spline [[20, 0], [14, 14], [0, 20], [-14, 14], [-20, 0]] closed=false
+  cylinder dot r=1.5 h=3 axis=z at=[20, 0, 1.5]
+  curve_body_pattern dot path=arc_p count=12 orientation=follow-tangent result=separate
+`;
+  const rt5836A = verifyBarocadRoundTripFixedPoint(grilleSrc, { checkStepManifold: true });
+  assert.equal(rt5836A.ok, true, rt5836A.errors.join('; '));
+  assert.equal(rt5836A.bodyCount, 12);
+  assert.equal(rt5836A.stepManifold?.openBoundaryEdgeCount, 0);
+  const expectedDotsVol = 12 * Math.PI * 1.5 * 1.5 * 3;
+  assert.ok(Math.abs(rt5836A.totalVolumeMm3 - expectedDotsVol) / expectedDotsVol < 1e-4);
+
+  // 3. #5836-B: surface_loft from open splines (3-section & 4-section) + thicken
+  const hoodSrc = `
+part aero_hood:
+  sketch s0 on yz at=[-40, 0, 0]:
+    spline [[-24, 0], [0, 12], [24, 0]] closed=false
+  sketch s1 on yz at=[0, 0, 0]:
+    spline [[-32, 0], [0, 22], [32, 0]] closed=false
+  sketch s2 on yz at=[40, 0, 0]:
+    spline [[-20, 0], [0, 8], [20, 0]] closed=false
+  surface_loft hood_s from [s0, s1, s2] smooth=true
+  thicken hood_s t=2.4 dir=in as hood
+`;
+  const rt5836B = verifyBarocadRoundTripFixedPoint(hoodSrc, { checkStepManifold: true });
+  assert.equal(rt5836B.ok, true, rt5836B.errors.join('; '));
+  assert.equal(rt5836B.bodyCount, 1);
+  assert.equal(rt5836B.stepManifold?.openBoundaryEdgeCount, 0);
+  assert.ok(rt5836B.totalVolumeMm3 > 10000);
+
+  // 4. #5837: closed & open spline revolve with r >= 0 + shell open=top, and negative-r spline still refused
+  const solidVaseSrc = `
+part ceramic_vase:
+  sketch prof on xz:
+    spline [[0, 0], [22, 0], [30, 20], [18, 52], [22, 74], [0, 74]]
+  revolve vase from prof axis=z angle=360
+`;
+  const shelledVaseSrc = `${solidVaseSrc}  shell vase t=2.8 open=top\n`;
+  const openVaseSrc = `
+part ceramic_vase:
+  sketch prof on xz:
+    spline [[22, 0], [30, 20], [18, 52], [22, 74]] closed=false
+  revolve vase from prof axis=z angle=360
+  shell vase t=2.8 open=top
+`;
+  const rtSolid = verifyBarocadRoundTripFixedPoint(solidVaseSrc, { checkStepManifold: true });
+  const rtShelled = verifyBarocadRoundTripFixedPoint(shelledVaseSrc, { checkStepManifold: true });
+  const rtOpen = verifyBarocadRoundTripFixedPoint(openVaseSrc, { checkStepManifold: true });
+  assert.equal(rtSolid.ok, true, rtSolid.errors.join('; '));
+  assert.equal(rtShelled.ok, true, rtShelled.errors.join('; '));
+  assert.equal(rtOpen.ok, true, rtOpen.errors.join('; '));
+  assert.equal(rtShelled.stepManifold?.openBoundaryEdgeCount, 0);
+  assert.equal(rtOpen.stepManifold?.openBoundaryEdgeCount, 0);
+  assert.ok(rtShelled.totalVolumeMm3 > 0 && rtShelled.totalVolumeMm3 < rtSolid.totalVolumeMm3 * 0.5);
+  assert.ok(Math.abs(rtShelled.totalVolumeMm3 - rtOpen.totalVolumeMm3) / rtShelled.totalVolumeMm3 < 1e-6);
+
+  // Negative-r spline (both closed AND open) MUST still be refused with geometry_refused
+  for (const badVase of [
+    `
+part bad_vase:
+  sketch prof on xz:
+    spline [[-2, 0], [22, 0], [30, 20], [18, 52], [22, 74], [-2, 74]]
+  revolve vase from prof axis=z angle=360
+`,
+    `
+part bad_open_vase:
+  sketch prof on xz:
+    spline [[-1, 0], [22, 10], [18, 50], [22, 74]] closed=false
+  revolve vase from prof axis=z angle=360
+`,
+  ]) {
+    const negRes = compileBarocad(badVase);
+    assert.equal(negRes.ok, false, 'negative-r spline revolve must be refused');
+    if (!negRes.ok) {
+      assert.match(negRes.errors.join(' '), /crosses the axis/i);
+      assert.equal(negRes.diagnostic?.kind, 'geometry_refused');
+    }
+  }
+
+  // 5. #5835 R2: off-seam rotated/tilted cylinders (straight & S-curve) + tapered cone paint_face side=+z/-z
+  for (const offSeamSrc of [
+    `
+part rotz_cyl:
+  cylinder body r=30 h=60 axis=z at=[0, 0, 30] rot=[0, 0, 35]
+  split_face body face=all curve=[[-50, 0, 24], [50, 0, 24]] dir=[0, 1, 0]
+`,
+    `
+part rotz1_cyl:
+  cylinder body r=30 h=60 axis=z at=[0, 0, 30] rot=[0, 0, 1]
+  split_face body face=all curve=[[-50, 0, 24], [50, 0, 24]] dir=[0, 1, 0]
+`,
+    `
+part tilt_cyl_line:
+  cylinder body r=30 h=60 axis=z at=[15, -20, 30] rot=[25, -15, 40]
+  split_face body face=all curve=[[-40, -20, 30], [70, -20, 30]] dir=[0, 1, 0]
+`,
+    `
+part tilt_cyl_s:
+  cylinder body r=30 h=60 axis=z at=[15, -20, 30] rot=[25, -15, 40]
+  sketch sc on xz at=[0, -20, 0]:
+    spline [[-40, 26], [0, 34], [30, 26], [70, 34]] closed=false
+  split_face body face=all curve=sc dir=[0, 1, 0]
+`,
+  ]) {
+    const rt = verifyBarocadRoundTripFixedPoint(offSeamSrc, { checkStepManifold: true });
+    assert.equal(rt.ok, true, rt.errors.join('; '));
+    assert.equal(rt.stepManifold?.openBoundaryEdgeCount, 0);
+    assert.ok(rt.volRelErr <= 1e-6, `volRelErr=${rt.volRelErr}`);
+  }
+
+  for (const side of ['+z', '-z'] as const) {
+    const conePaintSrc = `
+material red_lacquer base="#b91c1c"
+material blue_top base="#1d4ed8"
+part cone_body material=red_lacquer:
+  cone body r1=30 r2=12 h=60 axis=z at=[0, 0, 30]
+  split_face body face=all curve=[[-40, 0, 25], [40, 0, 25]] dir=[0, 1, 0]
+  paint_face body face=curved side=${side} material=blue_top
+`;
+    const comp = compileBarocad(conePaintSrc);
+    assert.equal(comp.ok, true, comp.ok ? '' : comp.errors.join('; '));
+    if (comp.ok) {
+      const ev = evaluateDoc(comp.doc, 1);
+      assert.equal(ev.ok, true);
+      if (ev.ok) {
+        const matKeys = Object.keys(comp.doc.render?.materials ?? {}).filter((k) => k.startsWith('barocad:faceMaterial:'));
+        assert.equal(matKeys.length, 2, `tapered cone side=${side} must paint exactly 2 curved faces, got ${matKeys.length}`);
+        const curved = ev.bodies[0].mesh.faces.filter((f) => f.kind === 'curved');
+        for (const k of matKeys) {
+          const nm = k.split(':').pop();
+          const df = curved.find((cf) => cf.name === nm || cf.nativeFaces?.some((nf) => nf.name === nm));
+          const nf = df?.nativeFaces?.find((x) => x.name === nm) ?? df;
+          const z = nf?.centroid?.[2] ?? NaN;
+          if (side === '+z') assert.ok(z > 30, `side=+z painted non-upper face z=${z}`);
+          else assert.ok(z < 20, `side=-z painted non-lower face z=${z}`);
+        }
+      }
+    }
+  }
+
+  // 6. #5837 R2: over-thick wide bowl shell refuses cleanly as geometry_refused (never syntax_error)
+  for (const [t, openStr] of [[16, 'none'], [35, 'top']] as const) {
+    const bowlRes = compileBarocad(`
+part wide_bowl:
+  sketch bp on xz:
+    spline [[0, 0], [60, 0], [64, 15], [60, 30], [0, 30]]
+  revolve bowl from bp axis=z angle=360
+  shell bowl t=${t} open=${openStr}
+`);
+    assert.equal(bowlRes.ok, false);
+    if (!bowlRes.ok) {
+      assert.equal(bowlRes.diagnostic?.kind, 'geometry_refused', `got ${bowlRes.diagnostic?.kind}: ${bowlRes.errors.join('; ')}`);
+    }
   }
 });

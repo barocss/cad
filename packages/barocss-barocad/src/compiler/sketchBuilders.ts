@@ -444,6 +444,7 @@ export function buildSplineSketchSpec(
   if (closed) {
     return {
       closed: true,
+      points,
       profileNode: { kind: 'sketch', profile: 'loop', segments, plane },
     };
   }
@@ -473,6 +474,7 @@ export function buildSplineSketchSpec(
 
   return {
     closed: false,
+    points,
     profileNode: {
       kind: 'sketch',
       profile: 'loop',

@@ -318,3 +318,63 @@ test('B-rep edge with surface-normal orientation aligns Z to host face normal an
     assert.ok(Math.abs(det3(st.matrix) - 1) < 1e-12);
   }
 });
+
+test('#5836: open loop sketches with NURBS spline segments are admitted in evaluateCadPart for surface-loft + thicken and refuse malformed NURBS', () => {
+  const makeSection = (id, x, w, h) => ({
+    id,
+    kind: 'sketch',
+    profile: 'loop',
+    closed: false,
+    plane: { origin: [x, 0, 0], xAxis: [0, 1, 0], normal: [1, 0, 0] },
+    segments: [
+      {
+        kind: 'nurbs',
+        start: [-w, 0],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[-w, 0], [-w * 0.5, h * 0.8], [-w * 0.2, h], [0, h]],
+        weights: [1, 1, 1, 1],
+      },
+      {
+        kind: 'nurbs',
+        start: [0, h],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[0, h], [w * 0.2, h], [w * 0.5, h * 0.8], [w, 0]],
+        weights: [1, 1, 1, 1],
+      },
+    ],
+  });
+  const snap = evaluateCadPart(partDoc([
+    makeSection('s0', -40, 24, 12),
+    makeSection('s1', 0, 32, 22),
+    makeSection('s2', 40, 20, 8),
+    { id: 'hood_s', kind: 'surface-loft', sections: ['s0', 's1', 's2'], smooth: true },
+    { id: 'hood', kind: 'thicken', target: 'hood_s', thickness: 2.4, side: 'reverse' },
+  ]));
+  assert.equal(snap.outputs.length, 1);
+  assert.equal(checkOutput(snap.outputs[0]).valid, true);
+  assert.ok(massPropertiesOf(snap.outputs[0]).volume > 10000);
+
+  // Non-finite NURBS control point in open loop must be refused cleanly (Pillar 3).
+  assert.throws(
+    () => evaluateCadPart(partDoc([
+      {
+        id: 'bad_open',
+        kind: 'sketch',
+        profile: 'loop',
+        closed: false,
+        segments: [
+          {
+            kind: 'nurbs',
+            start: [0, 0],
+            degree: 3,
+            knots: [0, 0, 0, 0, 1, 1, 1, 1],
+            controlPoints: [[0, 0], [NaN, 10], [10, 10], [20, 0]],
+          },
+        ],
+      },
+    ])),
+    /finite|NaN|number/i,
+  );
+});
