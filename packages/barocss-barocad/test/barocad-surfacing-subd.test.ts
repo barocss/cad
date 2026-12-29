@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
+import { checkNode } from '../../barocss-cad-model/src/chat/features.ts';
+import { surfaceLoftNodeProblem } from '../../barocss-cad-model/src/doc/validateFreeformSurface.ts';
 import {
   analyzeBarocadAssemblyClearance,
   compileBarocad,
@@ -2025,4 +2027,34 @@ test('#6038: YZ/XZ/rotated smooth+guide loft (single & 2-guide, closed spline & 
     'thicken canopy t=2 dir=both as canopy_solid',
   ].join('\n');
   assertWatertightAndRT('#6038 open surface_loft+guide', openSurfSrc);
+
+  // 6. @barocss/cad-model admission validators (checkNode + surfaceLoftNodeProblem) accept every compiled #6038 node shape, including rational NURBS weights.
+  const ratGuideSrc = [
+    'sketch c0 on yz at=[-40, 0, 0]:',
+    '  circle r=15',
+    'sketch c1 on yz at=[40, 0, 0]:',
+    '  circle r=12',
+    'loft hull from [c0, c1] smooth=true guides=[nurbs(pts=[[-40, 0, 15], [0, 0, 28], [40, 0, 12]], knots=[0,0,0,1,1,1], degree=2, weights=[1, 0.7071067811865476, 1]), [[-40, 15, 0], [0, 22, 0], [40, 12, 0]]]',
+  ].join('\n');
+  assertWatertightAndRT('#6038 rational NURBS weights 2-guide loft', ratGuideSrc);
+  for (const [label, src] of [
+    ['yzRepro', yzRepro],
+    ['mouse3x2', mouse3x2],
+    ['openSurfSrc', openSurfSrc],
+    ['ratGuideSrc', ratGuideSrc],
+  ] as const) {
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true, `${label} compile`);
+    if (!compiled.ok) continue;
+    const nodes = compiled.doc.nodes;
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const n = nodes[ni];
+      if (n.kind === 'loft' || n.kind === 'surface-loft') {
+        assert.equal(checkNode(n, nodes.slice(0, ni), compiled.doc.parameters), null, `${label} checkNode(${n.kind})`);
+        if (n.kind === 'surface-loft') {
+          assert.equal(surfaceLoftNodeProblem(n, nodes.slice(0, ni)), null, `${label} surfaceLoftNodeProblem`);
+        }
+      }
+    }
+  }
 });
