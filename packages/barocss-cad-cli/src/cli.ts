@@ -29,7 +29,7 @@ import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cach
 import { checkDocument } from './check.ts';
 import type { DocDesignRulesOptions } from './designRules.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
-import { checkMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
+import { checkMeshFile, quadGateMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
 import { evaluateFileManufacturingReadiness } from './readiness.ts';
 import type { MeshRepairSteps } from '@barocss/cad';
 import {
@@ -106,6 +106,9 @@ Usage:
 
   barocss-cad mesh-repair <file.stl|obj> --out <repaired.stl|obj> [--unit mm|cm|m|in] [--strict] [--no-weld] [--no-degenerate] [--no-fins] [--no-orient] [--no-fill] [--no-floaters] [--floater-min-fraction <f>] [--weld-distance <mm>]
       Repair a triangle mesh file into a separate output file (never overwrites source) and emit post-repair re-diagnosis JSON.
+
+  barocss-cad mesh-quad-gate <file.stl|obj> [--unit mm|cm|m|in] [--auto-repair] [--out <quad.obj>] [--weld-distance <mm>] [--max-dihedral-deg <deg>]
+      Run the pre-quad-conversion mesh quality gate (blocking vs warning defects, optional non-destructive auto-repair + re-diagnosis, and quad conversion quality report).
 
   barocss-cad pcb import <board.kicad_pcb> [--name <title>] [--out <doc.bcad>]
   barocss-cad pcb fit-check <doc.bcad|json> <fit-spec.json> [--evaluate] [--out <report.json>]
@@ -1940,6 +1943,57 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return report.passed ? 0 : 1;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, 'MESH_REPAIR_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'mesh-quad-gate') {
+    const valueFlags = new Set(['--unit', '--out', '-o', '--weld-distance', '--max-dihedral-deg']);
+    const positionals: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i];
+      if (valueFlags.has(tok)) { i += 1; continue; }
+      if (tok.startsWith('-')) continue;
+      positionals.push(tok);
+    }
+    const meshPath = positionals[0];
+    if (!meshPath) {
+      writeErr('Usage: barocss-cad mesh-quad-gate <file.stl|obj> [--unit mm|cm|m|in] [--auto-repair] [--out <quad.obj>] [--weld-distance <mm>] [--max-dihedral-deg <deg>]');
+      return 2;
+    }
+    const unit = getFlagValue(rest, ['--unit']);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    const autoRepair = rest.includes('--auto-repair');
+    const weldDistRaw = getFlagValue(rest, ['--weld-distance']);
+    const maxDihedralRaw = getFlagValue(rest, ['--max-dihedral-deg']);
+    try {
+      let weldDistance: number | undefined;
+      if (weldDistRaw !== undefined) {
+        const n = Number(weldDistRaw);
+        if (!Number.isFinite(n) || n <= 0) {
+          throw new Error(`--weld-distance must be a positive finite number in mm (got "${weldDistRaw}").`);
+        }
+        weldDistance = n;
+      }
+      let maxDihedralDeg: number | undefined;
+      if (maxDihedralRaw !== undefined) {
+        const n = Number(maxDihedralRaw);
+        if (!Number.isFinite(n) || n < 0 || n >= 180) {
+          throw new Error(`--max-dihedral-deg must be a finite number in [0, 180) (got "${maxDihedralRaw}").`);
+        }
+        maxDihedralDeg = n;
+      }
+      const report = quadGateMeshFile(meshPath, {
+        ...(unit ? { unit } : {}),
+        autoRepair,
+        ...(outPath ? { out: outPath } : {}),
+        ...(weldDistance !== undefined ? { weldDistance } : {}),
+        ...(maxDihedralDeg !== undefined ? { maxDihedralDeg } : {}),
+      });
+      writeOut({ ok: report.passed, ...report });
+      return report.passed ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'MESH_QUAD_GATE_FAILED') });
       return 1;
     }
   }

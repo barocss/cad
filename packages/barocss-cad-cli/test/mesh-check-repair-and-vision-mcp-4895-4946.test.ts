@@ -311,3 +311,82 @@ test('#4946 MCP render_preview and compare_picture emit native image/png MCP con
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#4900 CLI & MCP mesh-quad-gate enforces pre-conversion quality gate, non-destructive auto-repair, and unrepairable halt', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-mesh-quad-gate-4900-'));
+  try {
+    const cleanPath = join(dir, 'clean.stl');
+    const brokenPath = join(dir, 'broken.stl');
+    const crossingPath = join(dir, 'crossing.stl');
+    const quadOutPath = join(dir, 'repaired-quad.obj');
+
+    writeFileSync(cleanPath, buildTestStlBytes('clean'));
+    const brokenBytes = buildTestStlBytes('defective');
+    writeFileSync(brokenPath, brokenBytes);
+    const brokenSha = createHash('sha256').update(brokenBytes).digest('hex');
+    writeFileSync(crossingPath, buildTestStlBytes('self-intersecting'));
+
+    // 1. Clean STL fast-paths directly (repaired: false, exit 0)
+    const cleanGate = await runCliJson(['mesh-quad-gate', cleanPath]);
+    assert.equal(cleanGate.code, 0, JSON.stringify(cleanGate.payload));
+    assert.equal(cleanGate.payload?.status, 'converted');
+    assert.equal(cleanGate.payload?.repaired, false);
+    assert.equal(cleanGate.payload?.passed, true);
+    const cleanQual = cleanGate.payload?.conversionQuality as Record<string, number>;
+    assert.ok(cleanQual.quadCount > 0, JSON.stringify(cleanQual));
+    assert.equal(cleanQual.nonManifoldAfter, 0);
+
+    // 2. Defective STL without --auto-repair -> blocked (exit 1) with repairProposal, source untouched
+    const blockedGate = await runCliJson(['mesh-quad-gate', brokenPath]);
+    assert.equal(blockedGate.code, 1);
+    assert.equal(blockedGate.payload?.status, 'blocked');
+    assert.equal(blockedGate.payload?.passed, false);
+    assert.equal((blockedGate.payload?.repairProposal as { canAutoRepair: boolean })?.canAutoRepair, true);
+    assert.equal(createHash('sha256').update(readFileSync(brokenPath)).digest('hex'), brokenSha);
+
+    // 3. In-place overwrite refused explicitly
+    const overwriteGate = await runCliJson(['mesh-quad-gate', brokenPath, '--auto-repair', '--out', brokenPath]);
+    assert.equal(overwriteGate.code, 1);
+    assert.equal((overwriteGate.payload?.refusal as { code: string })?.code, 'OVERWRITE_FORBIDDEN');
+    assert.equal(createHash('sha256').update(readFileSync(brokenPath)).digest('hex'), brokenSha);
+
+    // 4. Defective STL with --auto-repair --out <quad.obj> -> non-destructive repair + conversion (exit 0)
+    const repairedGate = await runCliJson(['mesh-quad-gate', brokenPath, '--auto-repair', '--out', quadOutPath]);
+    assert.equal(repairedGate.code, 0, JSON.stringify(repairedGate.payload));
+    assert.equal(repairedGate.payload?.status, 'converted');
+    assert.equal(repairedGate.payload?.repaired, true);
+    assert.equal(repairedGate.payload?.passed, true);
+    assert.equal(existsSync(quadOutPath), true);
+    assert.equal(createHash('sha256').update(readFileSync(brokenPath)).digest('hex'), brokenSha);
+    const objText = readFileSync(quadOutPath, 'utf8');
+    assert.ok(/^f \d+ \d+ \d+ \d+$/m.test(objText), 'written OBJ should contain quad faces');
+
+    // 5. MCP mesh_quad_gate parity + self-intersecting blocked_after_repair stopping signal
+    const dispatcher = await createMcpDispatcher({
+      workspaceDir: dir,
+      toolExposure: 'full',
+      paramCheck: 'strict',
+    });
+    try {
+      const mcpBlocked = await callMcpTool(dispatcher, 1, 'mesh_quad_gate', { path: brokenPath });
+      assert.equal(mcpBlocked.isError, false);
+      assert.equal(mcpBlocked.structuredContent.status, 'blocked');
+      assert.equal(mcpBlocked.structuredContent.passed, false);
+
+      const mcpCrossing = await callMcpTool(dispatcher, 2, 'mesh_quad_gate', {
+        path: crossingPath,
+        autoRepair: true,
+      });
+      assert.equal(mcpCrossing.isError, false);
+      assert.equal(mcpCrossing.structuredContent.status, 'blocked_after_repair');
+      assert.equal(mcpCrossing.structuredContent.passed, false);
+      assert.equal(mcpCrossing.structuredContent.needsHumanReview, true);
+      const rem = mcpCrossing.structuredContent.remainingBlockingDefects as Array<{ kind: string; repairable: boolean }>;
+      assert.ok(rem.some(d => d.kind === 'selfIntersections' && d.repairable === false));
+    } finally {
+      dispatcher.dispose();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
