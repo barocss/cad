@@ -137,3 +137,4 @@ export * from './assembly/linkedDesign';
 export * from './assembly/tnpMateRematch';
 export * from './assembly/replicateHoles';
 export * from './assembly/knollingSequence';
+export * from './routing/flexibleCableChain';
