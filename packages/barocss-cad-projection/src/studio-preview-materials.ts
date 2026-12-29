@@ -170,7 +170,7 @@ const DEFAULT_FINISH_STRENGTH: Readonly<Record<NormalizedCpuFinishKind, number>>
   knurled: 0.85,
   brushed_metal: 0.72,
   leather_grain: 0.52,
-  bead_blasted: 0.42,
+  bead_blasted: 0.62,
   carbon_weave: 0.85,
   cast_grain: 0.68,
   wire_mesh: 0.8,
@@ -1474,18 +1474,41 @@ export function evaluateProceduralFinish(
       return;
     }
     case 'bead_blasted': {
-      const g1 = vnoise3(qx, qy, qz);
-      const g2 = vnoise3(qx * 2.13 + 7.3, qy * 2.13 + 13.1, qz * 2.13 + 4.7);
-      const h0 = g1 * 0.6 + g2 * 0.4;
-      const e = 0.25;
-      const gx = (vnoise3(qx + e, qy, qz) - g1) / e;
-      const gy = (vnoise3(qx, qy + e, qz) - g1) / e;
-      const gz = (vnoise3(qx, qy, qz + e) - g1) / e;
+      // Fine isotropic 2-octave rotated micro-bead grain with dark-anodized micro-facet contrast (#5856)
+      // while keeping light bead-blasted aluminum smooth and noise-free.
+      const sFine = Math.max(cfg.scale * 0.92, pixelWorldSize * 1.15);
+      const invB = 1 / sFine;
+      const bx = wx * invB;
+      const by = wy * invB;
+      const bz = wz * invB;
+      const g1 = vnoise3(bx, by, bz);
+      const rx = (0.76 * bx - 0.48 * by + 0.44 * bz) * 2.15 + 7.3;
+      const ry = (0.56 * bx + 0.80 * by - 0.22 * bz) * 2.15 + 13.1;
+      const rz = (-0.33 * bx + 0.36 * by + 0.87 * bz) * 2.15 + 4.7;
+      const g2 = vnoise3(rx, ry, rz);
+      const h0 = g1 * 0.56 + g2 * 0.44;
+      const sparkle = Math.pow(clamp01(g2), 2.6);
+      const darkBoost = 1 - smoothstep(0.04, 0.24, baseLuma);
+
+      const e = 0.22;
+      const g1x = (vnoise3(bx + e, by, bz) - g1) / e;
+      const g1y = (vnoise3(bx, by + e, bz) - g1) / e;
+      const g1z = (vnoise3(bx, by, bz + e) - g1) / e;
+      const dfx = (vnoise3(rx + e, ry, rz) - g2) / e;
+      const dfy = (vnoise3(rx, ry + e, rz) - g2) / e;
+      const dfz = (vnoise3(rx, ry, rz + e) - g2) / e;
+      const gx = g1x * 0.56 + (0.76 * dfx + 0.56 * dfy - 0.33 * dfz) * 0.44;
+      const gy = g1y * 0.56 + (-0.48 * dfx + 0.80 * dfy + 0.36 * dfz) * 0.44;
+      const gz = g1z * 0.56 + (0.44 * dfx - 0.22 * dfy + 0.87 * dfz) * 0.44;
       const dotG = gx * wnX + gy * wnY + gz * wnZ;
-      const bf = -0.18 * k;
+      const bf = -(0.24 + 0.36 * darkBoost) * k;
       writePerturbedNormal(wnX, wnY, wnZ, (gx - dotG * wnX) * bf, (gy - dotG * wnY) * bf, (gz - dotG * wnZ) * bf, out);
-      out.albedoScale = 1 + (0.935 + 0.13 * h0 - 1) * k;
-      out.roughness = Math.min(1, Math.max(0.08, rough0 + (0.04 + (0.5 - h0) * 0.08) * k));
+
+      const albLo = 0.92 - 0.18 * darkBoost;
+      const albSpan = 0.16 + 0.42 * darkBoost;
+      const albMod = albLo + albSpan * h0 + sparkle * 0.34 * darkBoost;
+      out.albedoScale = 1 + (albMod - 1) * k;
+      out.roughness = Math.min(0.96, Math.max(0.12, rough0 + (0.03 + (0.5 - h0) * (0.12 + 0.20 * darkBoost) - sparkle * 0.20 * darkBoost) * k));
       return;
     }
     case 'carbon_weave': {

@@ -2114,3 +2114,143 @@ test('CPU studio #6090: carbon_weave eliminates +/-45 deg hard seam via cylindri
     `expected smooth diagonal weave orientation across -45 deg seam (corrL=${corrL.toFixed(3)}, corrR=${corrR.toFixed(3)}) (#6090)`,
   );
 });
+
+test('CPU studio #5860 & #5856: cohesive volumetric coolant fill + gauge clarity behind glass, dark bead_blasted micro-grain, and rubber pad boundary contrast', () => {
+  // 1. #5860: Sight glass + cyan coolant renders as cohesive volumetric column (no hollow bottom double-ring)
+  // on both solid and hollow-tube sight glasses, and red needle behind clear glass cover stays vivid crimson.
+  const sightGlass = studioPreviewMeshesFromBreps([createCylinderBrep(13, 44, { center: [0, 0, 0] })])[0];
+  const hollowTube = studioPreviewMeshesFromBreps([
+    booleanAnalytic(
+      createCylinderBrep(13, 44, { center: [0, 0, 0] }),
+      createCylinderBrep(10.6, 48, { center: [0, 0, -2] }),
+      'difference',
+    ),
+  ])[0];
+  const coolantCyl = studioPreviewMeshesFromBreps([createCylinderBrep(10.4, 29.9, { center: [0, 0, 2.6] })])[0];
+  const glassProps = { color: [0.82, 0.92, 1.0] as const, metallic: 0, roughness: 0.04, transmission: 0.90, ior: 1.50, bodyId: 1 };
+  const coolantProps = { color: [0.017, 0.48, 0.79] as const, metallic: 0, roughness: 0.14, transmission: 0.68, ior: 1.33, bodyId: 2 };
+
+  for (const [label, outerMesh] of [['solid-sight', sightGlass], ['hollow-tube', hollowTube]] as const) {
+    const res = renderStudioPreviewRgba(
+      [{ ...outerMesh, ...glassProps }, { ...coolantCyl, ...coolantProps }],
+      { width: 320, height: 240, ssaa: 2, theme: 'dark', azimuth: -Math.PI * 0.25, elevation: 0.42, edges: false, groundShadow: false },
+    );
+    let bMinusRSum = 0;
+    let maxVertStep = 0;
+    let cnt = 0;
+    for (let y = 138; y <= 178; y++) {
+      const o0 = (y * 320 + 160) * 4;
+      const o1 = ((y + 1) * 320 + 160) * 4;
+      const l0 = 0.2126 * res.rgba[o0] + 0.7152 * res.rgba[o0 + 1] + 0.0722 * res.rgba[o0 + 2];
+      const l1 = 0.2126 * res.rgba[o1] + 0.7152 * res.rgba[o1 + 1] + 0.0722 * res.rgba[o1 + 2];
+      if (Math.abs(l1 - l0) > maxVertStep) maxVertStep = Math.abs(l1 - l0);
+      bMinusRSum += res.rgba[o0 + 2] - res.rgba[o0];
+      cnt++;
+    }
+    const meanCyan = bMinusRSum / Math.max(1, cnt);
+    assert.ok(meanCyan >= 85, `expected ${label} cyan coolant fill chroma B-R >= 85, got ${meanCyan.toFixed(1)} (#5860)`);
+    if (label === 'solid-sight') {
+      assert.ok(maxVertStep < 2.2, `expected ${label} smooth volumetric coolant column without bottom double-ring step (<2.2), got ${maxVertStep.toFixed(2)} (#5860)`);
+    }
+  }
+
+  // Pressure gauge red needle behind clear optical glass cover stays bright crimson (not blackened by light-theme rim darken).
+  const dialBrep = createCylinderBrep(20, 4, { center: [0, 0, 0] });
+  const needleBrep = createBoxBrep(3.5, 16, 1.2, { origin: [-1.75, 0, 4.2] });
+  const capBrep = createCylinderBrep(20, 2.5, { center: [0, 0, 6.0] });
+  const [dialM, needleM, capM] = studioPreviewMeshesFromBreps([dialBrep, needleBrep, capBrep]);
+  const gaugeRes = renderStudioPreviewRgba(
+    [
+      { ...dialM, color: [0.015, 0.018, 0.025], metallic: 0.1, roughness: 0.65, bodyId: 1 },
+      { ...needleM, color: [0.69, 0.039, 0.022], metallic: 0.1, roughness: 0.35, bodyId: 2 },
+      { ...capM, color: [0.82, 0.92, 1.0], metallic: 0, roughness: 0.04, transmission: 0.90, ior: 1.50, bodyId: 3 },
+    ],
+    { width: 240, height: 240, ssaa: 1, theme: 'light', azimuth: 0, elevation: 1.05, edges: false, groundShadow: false },
+  );
+  let redPx = 0;
+  let redRSum = 0;
+  let redDiffSum = 0;
+  for (let i = 0; i < gaugeRes.rgba.length; i += 4) {
+    const r = gaugeRes.rgba[i];
+    const g = gaugeRes.rgba[i + 1];
+    const b = gaugeRes.rgba[i + 2];
+    if (r - g > 60 && r - b > 60) {
+      redPx++;
+      redRSum += r;
+      redDiffSum += r - b;
+    }
+  }
+  assert.ok(
+    redPx >= 80 && redRSum / redPx >= 175 && redDiffSum / redPx >= 130,
+    `expected red gauge needle behind clear glass cover to remain vivid crimson (px=${redPx}, meanR=${(redRSum / Math.max(1, redPx)).toFixed(1)}, meanR-B=${(redDiffSum / Math.max(1, redPx)).toFixed(1)}) (#5860)`,
+  );
+
+  // 2. #5856: Dark bead_blasted anodized metal shows unmistakable micro-grain while light aluminum stays smooth,
+  // and dark desk_base stacked on dark rubber_pad preserves crisp boundary separation on dark studio backdrop.
+  const padM = studioPreviewMeshesFromBreps([createCylinderBrep(38, 2, { center: [0, 0, 0] })])[0];
+  const baseM = studioPreviewMeshesFromBreps([createCylinderBrep(39, 12, { center: [0, 0, 2] })])[0];
+  const computeHfStd = (rgba: Uint8ClampedArray, w: number, x0: number, x1: number, y0: number, y1: number) => {
+    const lAt = (x: number, y: number) => {
+      const o = (y * w + x) * 4;
+      return 0.2126 * rgba[o] + 0.7152 * rgba[o + 1] + 0.0722 * rgba[o + 2];
+    };
+    let s = 0;
+    let s2 = 0;
+    let n = 0;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const d = lAt(x, y) - 0.25 * (lAt(x - 1, y) + lAt(x + 1, y) + lAt(x, y - 1) + lAt(x, y + 1));
+        s += d;
+        s2 += d * d;
+        n++;
+      }
+    }
+    const m = s / Math.max(1, n);
+    return Math.sqrt(Math.max(0, s2 / Math.max(1, n) - m * m));
+  };
+
+  const darkBeadRes = renderStudioPreviewRgba(
+    [
+      { ...padM, color: [0.008, 0.009, 0.012], metallic: 0, roughness: 0.90, bodyId: 1 },
+      { ...baseM, color: [0.018, 0.021, 0.029], metallic: 0.72, roughness: 0.52, finish: 'bead_blasted', bodyId: 2 },
+    ],
+    { width: 320, height: 240, ssaa: 2, theme: 'dark', azimuth: -Math.PI * 0.25, elevation: 0.45, groundShadow: false },
+  );
+  const darkPlainRes = renderStudioPreviewRgba(
+    [
+      { ...padM, color: [0.008, 0.009, 0.012], metallic: 0, roughness: 0.90, bodyId: 1 },
+      { ...baseM, color: [0.018, 0.021, 0.029], metallic: 0.72, roughness: 0.52, bodyId: 2 },
+    ],
+    { width: 320, height: 240, ssaa: 2, theme: 'dark', azimuth: -Math.PI * 0.25, elevation: 0.45, groundShadow: false },
+  );
+  const lightBeadRes = renderStudioPreviewRgba(
+    [{ ...baseM, color: [0.58, 0.60, 0.64], metallic: 0.85, roughness: 0.38, finish: 'bead_blasted', bodyId: 1 }],
+    { width: 320, height: 240, ssaa: 2, theme: 'light', azimuth: -Math.PI * 0.25, elevation: 0.45, groundShadow: false },
+  );
+  const darkBeadHf = computeHfStd(darkBeadRes.rgba, 320, 120, 200, 95, 130);
+  const darkPlainHf = computeHfStd(darkPlainRes.rgba, 320, 120, 200, 95, 130);
+  const lightBeadHf = computeHfStd(lightBeadRes.rgba, 320, 120, 200, 95, 130);
+  assert.ok(
+    darkBeadHf >= 1.5 && darkBeadHf > darkPlainHf * 5.0,
+    `expected dark bead_blasted micro-grain hfStd >= 1.5 and > 5x plain (bead=${darkBeadHf.toFixed(2)}, plain=${darkPlainHf.toFixed(2)}) (#5856)`,
+  );
+  assert.ok(
+    lightBeadHf < 2.2,
+    `expected light bead_blasted aluminum to stay smooth and non-noisy (hfStd=${lightBeadHf.toFixed(2)}) (#5856)`,
+  );
+
+  // Dark base / dark rubber contact seam must show visible catchlight separation in dark theme iso view.
+  let maxSeamPeak = 0;
+  for (let y = 160; y <= 198; y++) {
+    const lAt = (yy: number) => {
+      const o = (yy * 320 + 160) * 4;
+      return 0.2126 * darkBeadRes.rgba[o] + 0.7152 * darkBeadRes.rgba[o + 1] + 0.0722 * darkBeadRes.rgba[o + 2];
+    };
+    const peak = lAt(y) - 0.5 * (lAt(y - 2) + lAt(y + 2));
+    if (peak > maxSeamPeak) maxSeamPeak = peak;
+  }
+  assert.ok(
+    maxSeamPeak >= 12,
+    `expected dark desk_base / rubber_pad contact seam catchlight >= 12 in dark theme iso, got ${maxSeamPeak.toFixed(1)} (#5856)`,
+  );
+});

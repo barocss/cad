@@ -463,8 +463,11 @@ interface TransparentMeshData {
   readonly maxX: number;
   readonly maxY: number;
   readonly maxZ: number;
+  readonly centerZ: number;
+  readonly boundRadius: number;
   readonly ghost: boolean;
   nestDepth: number;
+  hasNestedChild: boolean;
 }
 
 interface TransparentTriRef {
@@ -1169,6 +1172,10 @@ export class ArenaStudioRenderer {
 
       if (isTransparent) {
         if (opacity <= 1e-3 && transmission <= 0.01) continue;
+        const centerZ = (meshCenter[0] - eyeX) * fx + (meshCenter[1] - eyeY) * fy + (meshCenter[2] - eyeZ) * fz;
+        const boundRadius = Number.isFinite(mMinX)
+          ? 0.5 * Math.hypot(mMaxX - mMinX, mMaxY - mMinY, mMaxZ - mMinZ)
+          : 1;
         const meshData: TransparentMeshData = {
           order: mi,
           pos,
@@ -1200,8 +1207,11 @@ export class ArenaStudioRenderer {
           maxX: mMaxX,
           maxY: mMaxY,
           maxZ: mMaxZ,
+          centerZ,
+          boundRadius,
           ghost: isGhost,
           nestDepth: 0,
+          hasNestedChild: false,
         };
         transMeshes.push(meshData);
         for (let t = 0; t < triCount; t++) {
@@ -1843,6 +1853,15 @@ export class ArenaStudioRenderer {
               let outR = envOut.r * frR * envWeight;
               let outG = envOut.g * frG * envWeight;
               let outB = envOut.b * frB * envWeight;
+              // Soft grazing-angle velvet rim sheen on dark matte elastomers/rubbers (#5856) so rubber pads
+              // remain distinct from dark studio backgrounds & dark metal bases without adding center gloss.
+              if (metallic < 0.15 && effRough >= 0.72 && baseLuma < 0.05) {
+                const rubberMask = (1 - metallic / 0.15) * clamp01((effRough - 0.70) / 0.20) * (1 - clamp01((baseLuma - 0.025) / 0.03));
+                const velvetRim = Math.pow(oneMinusV, 2.6) * (0.026 + 0.050 * (rDiff + fDiff * 0.65)) * rubberMask;
+                outR += velvetRim * 0.94;
+                outG += velvetRim * 0.97;
+                outB += velvetRim * 1.04;
+              }
 
               if (clearcoat > 0.01) {
                 const useSmoothCoat = finishCfg !== null && clearcoat > 0.25;
@@ -2037,11 +2056,17 @@ export class ArenaStudioRenderer {
         const n0z = nzBuf[idx];
         const z0 = depth[idx];
         let isCrease = false;
+        let isBodyBoundary = false;
         let isDepthCliff = false;
+        let bodyBoundaryCloser = false;
         if (!isSilhouette && (fR !== f0 || fD !== f0)) {
           if (fR !== f0 && fR >= 0) {
             const ndot = n0x * nxBuf[idx + 1] + n0y * nyBuf[idx + 1] + n0z * nzBuf[idx + 1];
-            if ((fR >> 16) !== body0 || ndot < creaseCos) {
+            if ((fR >> 16) !== body0) {
+              isCrease = true;
+              isBodyBoundary = true;
+              if (z0 <= depth[idx + 1]) bodyBoundaryCloser = true;
+            } else if (ndot < creaseCos) {
               isCrease = true;
             } else if (ndot > 0.70) {
               // Parallel coplanar-normal faces separated by a vertical step/slit wall seen edge-on in ortho top view (#6042).
@@ -2056,7 +2081,11 @@ export class ArenaStudioRenderer {
           }
           if (!isCrease && fD !== f0 && fD >= 0) {
             const ndot = n0x * nxBuf[idx + W] + n0y * nyBuf[idx + W] + n0z * nzBuf[idx + W];
-            if ((fD >> 16) !== body0 || ndot < creaseCos) {
+            if ((fD >> 16) !== body0) {
+              isCrease = true;
+              isBodyBoundary = true;
+              if (z0 <= depth[idx + W]) bodyBoundaryCloser = true;
+            } else if (ndot < creaseCos) {
               isCrease = true;
             } else if (ndot > 0.70) {
               const hasOpp = faceBuf[idx - W] === f0;
@@ -2134,6 +2163,23 @@ export class ArenaStudioRenderer {
         if (isSilhouette || isCrease) {
           const luma = 0.2126 * linR[idx] + 0.7152 * linG[idx] + 0.0722 * linB[idx];
           if (luma > 1.25 && !isDepthCliff) continue;
+          // Dark-on-dark multi-body seam separation (#5856): a dark contact line on two black/charcoal parts
+          // (e.g. dark anodized metal base resting on dark rubber pad) disappears unless the nearer body's bevel
+          // catches a subtle chamfer rim highlight.
+          if (isBodyBoundary && bodyBoundaryCloser && luma < 0.045) {
+            const sepLift = darkTheme ? 0.042 : 0.040;
+            linR[idx] += sepLift;
+            linG[idx] += sepLift * 1.04;
+            linB[idx] += sepLift * 1.12;
+            continue;
+          }
+          if (isSilhouette && darkTheme && luma < 0.030) {
+            const silLift = 0.018;
+            linR[idx] += silLift;
+            linG[idx] += silLift * 1.05;
+            linB[idx] += silLift * 1.14;
+            continue;
+          }
           const k = isSilhouette ? 0.74 : isDepthCliff ? 0.62 : 0.46;
           const keep = 1 - k;
           linR[idx] = linR[idx] * keep + edgeLinR * k;
@@ -2271,19 +2317,31 @@ export class ArenaStudioRenderer {
           a.maxZ >= b.minZ && a.minZ <= b.maxZ;
         if (centerInside && overlaps) {
           depthNest++;
+          b.hasNestedChild = true;
         }
       }
       a.nestDepth = depthNest;
     }
 
+    const triLayerRank = (ref: TransparentTriRef): number => {
+      const m = ref.meshData;
+      if (!ref.isFront) return -200 + m.nestDepth * 10;
+      // On hollow enclosing shells (e.g. hollow sight-glass tube around coolant), inner-bore back triangles
+      // face the camera (isFront=true) yet lie physically behind the nested child; rank them behind the child (#5860).
+      if (m.hasNestedChild && ref.avgZ > m.centerZ + m.boundRadius * 0.08) {
+        return -195 + m.nestDepth * 10;
+      }
+      return 100 - m.nestDepth * 10;
+    };
+
     transTris.sort((a, b) => {
-      const ra = a.isFront ? (100 - a.meshData.nestDepth) : (-100 + a.meshData.nestDepth);
-      const rb = b.isFront ? (100 - b.meshData.nestDepth) : (-100 + b.meshData.nestDepth);
+      const ra = triLayerRank(a);
+      const rb = triLayerRank(b);
       return (ra - rb) || (a.meshData.order - b.meshData.order) || (b.avgZ - a.avgZ) || (a.triIndex - b.triIndex);
     });
 
-    let activeFrostedMesh: TransparentMeshData | null = null;
-    let activeFrostedTag = 0;
+    let activeFrontZMesh: TransparentMeshData | null = null;
+    let activeFrontZTag = 0;
     const frostedZEps = radius * 2e-4;
 
     for (let ti = 0; ti < transTris.length; ti++) {
@@ -2293,16 +2351,22 @@ export class ArenaStudioRenderer {
       const isFront = ref.isFront;
       const isGlass = m.transmission > 0.01;
       const isFrosted = isGlass && m.roughness >= 0.20;
-      if (isFrosted && !isFront && m.emStr > 0.05) continue;
-      if (isFrosted && isFront && m !== activeFrostedMesh) {
+      const isBubbleMesh = m.ior <= 1.02 && m.transmission > 0.3 && m.opacity > 0.05 && m.nestDepth > 0;
+      const baseChroma = Math.max(m.baseR, m.baseG, m.baseB) - Math.min(m.baseR, m.baseG, m.baseB);
+      // Colored transmissive liquid columns (e.g. cyan coolant inside a sight glass) use single-hit nearest-front-Z
+      // volumetric shading so elevated iso views never show hollow double-ring bottom/back-wall sorting artifacts (#5860).
+      const isColoredLiquid = isGlass && !isFrosted && !isBubbleMesh && m.transmission < 0.82 && baseChroma > 0.12;
+      if ((isFrosted && !isFront && m.emStr > 0.05) || (isColoredLiquid && !isFront)) continue;
+      const useFrontZPrepass = (isFrosted || isColoredLiquid) && isFront;
+      if (useFrontZPrepass && m !== activeFrontZMesh) {
         this.frostedTagSeq = (this.frostedTagSeq + 1) & 0x3fffffff;
         if (this.frostedTagSeq === 0) {
           frostedFrontTag.fill(0);
           this.frostedTagSeq = 1;
         }
-        activeFrostedMesh = m;
-        activeFrostedTag = this.frostedTagSeq;
-        this.rasterizeFrostedZPrepass(transTris, ti, m, activeFrostedTag);
+        activeFrontZMesh = m;
+        activeFrontZTag = this.frostedTagSeq;
+        this.rasterizeFrostedZPrepass(transTris, ti, m, activeFrontZTag);
       }
       const pos = m.pos;
       const ind = m.ind;
@@ -2420,11 +2484,11 @@ export class ArenaStudioRenderer {
               z = interpInvZ > 0 ? 1 / interpInvZ : 1e30;
             }
             const idx = rowOff + px;
-            const passFrostedFront = !isFrosted || !isFront
-              || (frostedFrontTag[idx] === activeFrostedTag && z <= frostedFrontZ[idx] + frostedZEps);
+            const passFrostedFront = !useFrontZPrepass
+              || (frostedFrontTag[idx] === activeFrontZTag && z <= frostedFrontZ[idx] + frostedZEps);
             if (passFrostedFront && z < depth[idx] - glassDepthBias) {
-              if (isFrosted && isFront) {
-                frostedFrontTag[idx] = -activeFrostedTag;
+              if (useFrontZPrepass) {
+                frostedFrontTag[idx] = -activeFrontZTag;
               }
               let wnX = b0 * n0x + b1 * n1x + b2 * n2x;
               let wnY = b0 * n0y + b1 * n1y + b2 * n2y;
@@ -2557,12 +2621,30 @@ export class ArenaStudioRenderer {
                   linB[idx] = airB * (1 - darkBand) + rimBright * (1.00 + envOut.b * 0.18);
                 }
                 faceBuf[idx] = faceId;
+              } else if (isColoredLiquid) {
+                // Cohesive solid volumetric liquid shading (Beer-Lambert chord depth + subtle top meniscus rim, #5860).
+                const chordDepth = 0.58 + 0.42 * ndotv;
+                const absorb = clamp01(((1 - m.transmission) * 1.70 + 0.38) * chordDepth);
+                const transR = clamp01(1 - absorb * (1 - effBaseR));
+                const transG = clamp01(1 - absorb * (1 - effBaseG));
+                const transB = clamp01(1 - absorb * (1 - effBaseB));
+                const isTopMeniscus = wnZ > 0.72;
+                const volScatter = clamp01((1 - m.transmission) * (isTopMeniscus ? 0.88 : 0.74) + (isTopMeniscus ? 0.16 : 0.20 * chordDepth));
+                const hemi = 0.30 + 0.18 * (wnZ * 0.5 + 0.5);
+                const diff = hemi + kDiff * 0.62 + (fDot > 0 ? fDot : 0) * 0.24 + (rDot > 0 ? rDot : 0) * 0.18;
+                const reflWeight = clamp01((fresnel * 0.30 + schlick * 0.32) * (isTopMeniscus ? 1.15 : 0.85));
+                const meniscusGlow = isTopMeniscus ? (0.04 + 0.10 * oneMinusV) : (0.05 * Math.pow(oneMinusV, 1.8));
+                const keep = 1 - volScatter;
+                linR[idx] = dstR * transR * keep + effBaseR * (diff * volScatter + meniscusGlow) + envOut.r * reflWeight * filmOut.r + spec * 0.82 * filmOut.r;
+                linG[idx] = dstG * transG * keep + effBaseG * (diff * volScatter + meniscusGlow) + envOut.g * reflWeight * filmOut.g + spec * 0.82 * filmOut.g;
+                linB[idx] = dstB * transB * keep + effBaseB * (diff * volScatter + meniscusGlow) + envOut.b * reflWeight * 1.04 * filmOut.b + spec * 0.86 * filmOut.b;
+                faceBuf[idx] = faceId;
               } else if (isGlass) {
-                const wallScale = isFront ? 1.0 : (isFrosted ? 0.16 * ndotv : 0.20);
                 const chroma = Math.max(effBaseR, effBaseG, effBaseB) - Math.min(effBaseR, effBaseG, effBaseB);
-                const isClearOptical = m.transmission >= 0.80 && effRough <= 0.15;
+                const isClearOptical = (m.transmission >= 0.80 || (m.transmission >= 0.72 && chroma <= 0.12)) && effRough <= 0.15;
+                const wallScale = isFront ? 1.0 : (isFrosted ? 0.16 * ndotv : isClearOptical ? 0.10 : 0.20);
                 const absStrength = isClearOptical
-                  ? ((1 - m.transmission) * 0.55 + 0.04) * wallScale
+                  ? ((1 - m.transmission) * 0.42 + 0.025) * wallScale
                   : ((1 - m.transmission) * (0.72 + chroma * 0.95) + (isFrosted ? 0.18 : 0.12 + chroma * 0.35)) * wallScale;
                 const transR = clamp01(1 - absStrength * (1 - effBaseR));
                 const transG = clamp01(1 - absStrength * (1 - effBaseG));
@@ -2625,7 +2707,9 @@ export class ArenaStudioRenderer {
                   const rimCurve = Math.pow(oneMinusV, 1.85);
                   const dstLuma = 0.2126 * dstR + 0.7152 * dstG + 0.0722 * dstB;
                   const bgBright = clamp01((dstLuma - 0.15) * 1.35);
-                  const rimDark = clamp01(rimCurve * (0.44 + 0.44 * bgBright));
+                  // Scale light-theme glass rim darkening strictly by backdrop brightness so opaque dark gauge dials/needles
+                  // directly behind clear glass covers are never blackened (#5860) while light-backdrop rims stay crisp (#5968).
+                  const rimDark = clamp01(rimCurve * 0.88 * bgBright);
                   outLinR = outLinR * (1 - rimDark) + 0.08 * rimDark + spec * 0.22;
                   outLinG = outLinG * (1 - rimDark * 0.94) + 0.12 * rimDark + spec * 0.22;
                   outLinB = outLinB * (1 - rimDark * 0.86) + 0.18 * rimDark + spec * 0.25;
