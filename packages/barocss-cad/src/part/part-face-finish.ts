@@ -292,9 +292,42 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       return () => {
         rejectFacetedSolid(target[0].solid, 'full round on mesh faces is not supported yet', fail);
         const brep = brepOf(target[0], at), edges = indexById(brep.edges), points = indexFieldById(brep.vertices, 'point'), coedges = indexById(brep.coedges);
+        // Detect canonical 3-face full-round triplet [sideA, center, sideB] (in any order):
+        // two opposing parallel side planes perpendicular & edge-adjacent to a single rectangular center face (#5945).
+        let targetNames: string[] = names as string[];
+        let tripletSideNormal: Point | null = null;
+        if (targetNames.length === 3) {
+          const tripletFaces = targetNames.map(nm => brep.faces.find(x => x.name === nm || (x.name ?? '').split('#')[0] === nm));
+          if (tripletFaces.every(fc => fc !== undefined) && new Set(tripletFaces.map(fc => fc!.id)).size === 3) {
+            const tripletGeoms = tripletFaces.map(fc => faceGeometry(fc!));
+            if (tripletGeoms.every(g => g.kind === 'plane')) {
+              const loopById = indexById(brep.loops);
+              const edgeSetOf = (fc: typeof brep.faces[number]) => new Set(
+                fc.loops.flatMap(lid => (loopById.get(lid)?.coedges ?? []).map(cid => coedges.get(cid)!.edge)),
+              );
+              const eSets = tripletFaces.map(fc => edgeSetOf(fc!));
+              const sharesEdge = (i: number, j: number) => [...eSets[i]].some(eid => eSets[j].has(eid));
+              const normals = tripletGeoms.map(g => unit((g as { n: Point }).n));
+              for (let ci = 0; ci < 3; ci++) {
+                const ai = (ci + 1) % 3, bi = (ci + 2) % 3;
+                if (
+                  dot(normals[ai], normals[bi]) <= -1 + 1e-5 &&
+                  Math.abs(dot(normals[ai], normals[ci])) <= 1e-5 &&
+                  Math.abs(dot(normals[bi], normals[ci])) <= 1e-5 &&
+                  sharesEdge(ci, ai) &&
+                  sharesEdge(ci, bi)
+                ) {
+                  targetNames = [targetNames[ci]];
+                  tripletSideNormal = normals[ai];
+                  break;
+                }
+              }
+            }
+          }
+        }
         // Each face's rectangle, read from the body as it was (before any round) in its own right-handed
         // orthonormal frame (ex, ey, n) where n is the face's outward unit normal.
-        const rounds = (names as string[]).map(name => {
+        const rounds = targetNames.map(name => {
           const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name);
           if (!face) return fail('REFERENCE', `no face ${name} on the target`);
           const g = faceGeometry(face);
@@ -332,7 +365,14 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
           const Lx = x1 - x0, Ly = y1 - y0;
           const baseOrigin = add(add(ring[0], scale(ex, x0)), scale(ey, y0));
-          const dir = along ?? (Lx >= Ly ? 'x' : 'y');
+          let inferredAlong: 'x' | 'y' | undefined;
+          if (tripletSideNormal) {
+            inferredAlong = Math.abs(dot(ex, tripletSideNormal)) < Math.abs(dot(ey, tripletSideNormal)) ? 'x' : 'y';
+            if (along !== undefined && along !== inferredAlong) {
+              fail('CAPABILITY', `[FULL_ROUND_FACE] full_round along=${along} conflicts with side faces spanning across ${inferredAlong === 'x' ? 'y' : 'x'}`);
+            }
+          }
+          const dir = along ?? inferredAlong ?? (Lx >= Ly ? 'x' : 'y');
           const alongAxis = dir === 'x' ? ex : ey;
           const acrossAxis = dir === 'x' ? ey : neg(ex);
           const startOrigin = dir === 'x' ? baseOrigin : add(baseOrigin, scale(ex, Lx));
