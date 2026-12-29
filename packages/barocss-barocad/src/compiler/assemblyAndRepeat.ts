@@ -1,44 +1,18 @@
 import type { BarocadAnchorSpec, BarocadInstanceSpec, BarocadMaterialDef } from '../types.js';
-import { parseAnchorLine, transformAnchor } from './anchorHelpers.js';
+import { parseAnchorLine, resolvePlaceAtPoint, transformAnchor, type SubPlaceAnchorFrame } from './anchorHelpers.js';
 import {
-  assertAllowedKvKeys,
-  collectPlacedPartNames,
-  diagnoseStatementIdentifierError,
-  eulerXYZToMat3,
-  evalAngleExpr,
-  evalScalarExpr,
-  mat3ToEulerXYZ,
-  mulMat3,
-  mulMat3Vec3,
-  parseAngleVec3,
-  parseColor,
-  parseIdent,
-  parseKvArgs,
-  parseRepeatHeader,
-  parseVec3,
-  stripCommentWithQuoteCheck,
-  type NestedPlacementEntry,
-  type NestedRepeatBlock,
+  assertAllowedKvKeys, collectPlacedPartNames, diagnoseStatementIdentifierError, eulerXYZToMat3,
+  evalAngleExpr, evalScalarExpr, mat3ToEulerXYZ, mulMat3, mulMat3Vec3, parseAngleVec3, parseColor,
+  parseIdent, parseKvArgs, parseRepeatHeader, parseVec3, stripCommentWithQuoteCheck,
+  type NestedPlacementEntry, type NestedRepeatBlock,
 } from './parseHelpers.js';
 import {
-  composeReflectedAffine,
-  expandPlaceStatement,
-  parsePlaceMirrorOptions,
-  parsePlacePatternOpt,
-  reflectEulerXYZ,
-  reflectVec3,
-  type MirrorPlane,
+  composeReflectedAffine, expandPlaceStatement, parsePlaceMirrorOptions, parsePlacePatternOpt,
+  reflectEulerXYZ, reflectVec3, type MirrorPlane,
 } from './placeTransforms.js';
 import type {
-  GeometryScopeSpec,
-  PartTemplate,
-  PlaceStatement,
-  PlacementEntry,
-  ScopedMateLine,
-  SourceLine,
-  StudyBlock,
-  SubassemblyTemplate,
-  TourBlock,
+  GeometryScopeSpec, PartTemplate, PlaceStatement, PlacementEntry, ScopedMateLine, SourceLine,
+  StudyBlock, SubassemblyTemplate, TourBlock,
 } from './types.js';
 
 export const MAX_TOTAL_INSTANCES = 4096;
@@ -593,7 +567,10 @@ export function instantiateAssemblyAndRepeats(
     }
   }
 
-  const evalRepeatSeeds = (rb: NestedRepeatBlock): RawRepeatSeed[] => {
+  const resolvePlaceAt = (atRaw: string | undefined, subFrame?: SubPlaceAnchorFrame): [number, number, number] =>
+    resolvePlaceAtPoint(atRaw, env, hooks?.anchorsOut, subFrame);
+
+  const evalRepeatSeeds = (rb: NestedRepeatBlock, subFrame?: SubPlaceAnchorFrame): RawRepeatSeed[] => {
     const countRaw = evalScalarExpr(rb.countRaw, env, 'repeat count');
     const count = Math.round(countRaw);
     if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 1 || count > 512) {
@@ -648,12 +625,12 @@ export function instantiateAssemblyAndRepeats(
       if (child.kind === 'place') {
         childSeeds.push({
           place: child,
-          at: parseVec3(child.atRaw, env, [0, 0, 0], 'length', 'place at'),
+          at: resolvePlaceAt(child.atRaw, subFrame),
           rot: parseAngleVec3(child.rotRaw, env, [0, 0, 0], 'place rot'),
           indices: [],
         });
       } else {
-        childSeeds.push(...evalRepeatSeeds(child));
+        childSeeds.push(...evalRepeatSeeds(child, subFrame));
       }
     }
 
@@ -714,8 +691,9 @@ export function instantiateAssemblyAndRepeats(
     rb: NestedRepeatBlock,
     unaliasedCounts: Map<string, number>,
     usedInstanceIds: Set<string>,
+    subFrame?: SubPlaceAnchorFrame,
   ): UnrolledPlacement[] => {
-    const seeds = evalRepeatSeeds(rb);
+    const seeds = evalRepeatSeeds(rb, subFrame);
     const out: UnrolledPlacement[] = [];
     const perPlaceOffset = new Map<PlaceStatement, number>();
     const perPlaceCount = new Map<PlaceStatement, number>();
@@ -866,9 +844,10 @@ export function instantiateAssemblyAndRepeats(
       const subUsedIds = new Set<string>();
       const nextStack = [...callStack, targetName];
 
+      const subFrame: SubPlaceAnchorFrame = { prefix: instancePrefix, rot: composedSub.rot, at: composedSub.at, ...(composedSub.mirror ? { mirror: composedSub.mirror } : {}) };
       for (const entry of subTpl.entries) {
         if (entry.kind === 'place') {
-          const plAt = parseVec3(entry.atRaw, env, [0, 0, 0], 'length', 'place at');
+          const plAt = resolvePlaceAt(entry.atRaw, subFrame);
           const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
           const subEntry = !entry.alias && !entry.pattern && !entry.mirror && (unaliasedTotals.get(entry.partName) ?? 1) === 1
             ? { ...entry, alias: entry.partName }
@@ -881,7 +860,7 @@ export function instantiateAssemblyAndRepeats(
             instantiateTarget(ep.partName, `${instancePrefix}.${ep.instanceId}`, childAffine.rot, childAffine.at, childLook, nextStack, ep.lineNo, true, childAffine.mirror);
           }
         } else {
-          const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, unaliasedSeen, subUsedIds);
+          const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, unaliasedSeen, subUsedIds, subFrame);
           for (const up of unrolled) {
             const childAffine = composeReflectedAffine(composedSub.rot, composedSub.at, composedSub.mirror, up.rot, up.at, up.mirror);
             const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
@@ -932,7 +911,7 @@ export function instantiateAssemblyAndRepeats(
     for (const entry of placementEntries) {
       if (entry.kind === 'place') {
         try {
-          const plAt = parseVec3(entry.atRaw, env, [0, 0, 0], 'length', 'place at');
+          const plAt = resolvePlaceAt(entry.atRaw);
           const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
           const expanded = expandPlaceStatement(entry, plAt, plRot, env, placeCounts, topUsedIds, instanceCap);
           for (const ep of expanded) {

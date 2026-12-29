@@ -26,6 +26,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import { pickSemanticSheetEdge } from './sheetEdgeFrame.js';
+import { resolveFrameAttachmentFaceName } from './semanticRefHelpers.js';
 import { buildSheetPathFlangeNode, resolveSheetSkinSemanticFace } from './sheetFormingHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 
@@ -834,7 +835,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const join = kv.join !== undefined ? parseStrictBool(kv.join, 'frame_clamp join', false) : undefined;
     const center = parseCenter2D(kv.center ?? kv.at, env, [0, 0], 'frame_clamp center');
     const { side: parentSide, body: clampBody } = resolveFrameMemberBody(ctx, target, targetId, kv.member, env, 'frame_clamp');
-    const face = resolvePlanarSemanticFace(clampBody, kv.face ?? 'top', targetId, 'frame_clamp').name;
+    const face = resolveFrameAttachmentFaceName(clampBody, kv.face, targetId, 'frame_clamp', resolvePlanarSemanticFace);
     const node: ModelNode = {
       kind: 'frame-clamp',
       parent: { node: target.nodeIdx, side: parentSide },
@@ -877,7 +878,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const join = kv.join !== undefined ? parseStrictBool(kv.join, 'frame_lug join', false) : undefined;
     const center = parseCenter2D(kv.center ?? kv.at, env, [0, 0], 'frame_lug center');
     const { side: parentSide, body: lugBody } = resolveFrameMemberBody(ctx, target, targetId, kv.member, env, 'frame_lug');
-    const face = resolvePlanarSemanticFace(lugBody, kv.face ?? 'top', targetId, 'frame_lug').name;
+    const face = resolveFrameAttachmentFaceName(lugBody, kv.face, targetId, 'frame_lug', resolvePlanarSemanticFace);
     const node: ModelNode = {
       kind: 'frame-lug',
       parent: { node: target.nodeIdx, side: parentSide },

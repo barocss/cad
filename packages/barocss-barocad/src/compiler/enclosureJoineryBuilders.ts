@@ -15,6 +15,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import { SHEET_DIR_VECTORS } from './sheetEdgeFrame.js';
+import { resolveCylinderFaceOnTarget, resolveDogboneEdges } from './semanticRefHelpers.js';
 import {
   SHELL_OPEN_DIRS,
   type BodyRecord,
@@ -298,39 +299,6 @@ export function resolvePlanarSemanticFace(
     return { name: f.name!, centroid: c, ...(normal ? { normal } : {}) };
   }
   throw new Error(`${construct} could not find planar face "${cleaned}" on "${targetId}"`);
-}
-
-function resolveCylinderFace(body: SliceBody, rawFace: string, targetId: string, construct: string): string {
-  const cleaned = unquoteStr(rawFace);
-  const lower = cleaned.toLowerCase();
-  const exact = body.mesh.faces.find((f) => f.name === cleaned);
-  if (exact?.name) return exact.name;
-  const cyls = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
-  if (lower === 'auto' || lower === 'cylinder' || lower === 'cyl' || lower === 'bore' || lower === 'inner' || lower === 'outer') {
-    if (cyls.length === 0) {
-      throw new Error(`${construct} found no cylindrical face on "${targetId}"`);
-    }
-    if (lower === 'inner' || lower === 'bore') {
-      const inner = cyls.filter((f) => f.name!.includes('hole') || f.name!.includes('inner'));
-      if (inner.length > 0) return inner[0].name!;
-      const sorted = [...cyls].sort((a, b) => (a.area ?? Infinity) - (b.area ?? Infinity));
-      return sorted[0].name!;
-    }
-    if (lower === 'outer') {
-      const sorted = [...cyls].sort((a, b) => (b.area ?? -Infinity) - (a.area ?? -Infinity));
-      return sorted[0].name!;
-    }
-    return cyls[0].name!;
-  }
-  const reqNorm = cleaned.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
-  const reqBase = reqNorm.replace(/#\d+$/, '');
-  const matches = cyls.filter((f) => {
-    const nrm = f.name!.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
-    return nrm === reqNorm || nrm.replace(/#\d+$/, '') === reqBase;
-  });
-  const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
-  if (uniqueBases.size === 1) return matches[0].name!;
-  throw new Error(`${construct} could not find cylindrical face "${cleaned}" on "${targetId}"`);
 }
 
 export function resolveDirOpt(raw: string | undefined, construct: string): 'up' | 'down' | undefined {
@@ -739,9 +707,7 @@ export function tryEmitEnclosureJoineryStatement(
     const length = kv.len !== undefined ? parseStrictPositiveLength(kv.len, env, 'crush_rib len') : undefined;
     const startOffset = kv.offset !== undefined ? parseNonNegativeLength(kv.offset, env, 0, 'crush_rib offset') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'crush_rib angle') : undefined;
-    const slice = ctx.evaluateTargetSlice(target.nodeIdx);
-    if (!slice.ok) throw new Error(`crush_rib failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolveCylinderFace(slice.body, kv.face ?? 'inner', targetId, 'crush_rib');
+    const face = resolveCylinderFaceOnTarget(ctx, target, kv.face ?? 'inner', targetId, 'crush_rib', { preferInner: true });
     const node: ModelNode = {
       kind: 'crush-rib',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -786,11 +752,11 @@ export function tryEmitEnclosureJoineryStatement(
       const rawItems = t.startsWith('[') && t.endsWith(']') ? splitTopLevelCommas(t.slice(1, -1)) : [t];
       faces = rawItems.map((item) => resolvePlanarSemanticFace(slice.body, item, targetId, 'dogbone').name);
     } else if (kv.edges !== undefined || kv.edge !== undefined) {
+      const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+      if (!slice.ok) throw new Error(`dogbone failed on "${targetId}": ${slice.errorMessage}`);
       const raw = (kv.edges ?? kv.edge)!.trim();
-      edges = raw.startsWith('[') && raw.endsWith(']')
-        ? splitTopLevelCommas(raw.slice(1, -1)).map((item) => unquoteStr(item))
-        : [unquoteStr(raw)];
-      if (edges.some((e) => !e)) throw new Error('dogbone edges must not be empty');
+      const rawItems = raw.startsWith('[') && raw.endsWith(']') ? splitTopLevelCommas(raw.slice(1, -1)) : [raw];
+      edges = resolveDogboneEdges(slice.body, rawItems, targetId);
     }
     const node: ModelNode = {
       kind: 'dogbone',

@@ -127,3 +127,50 @@ test('frame-lug rejects oversized pin hole cleanly (#2801)', () => {
     /leaves less than 1 mm radial wall/,
   );
 });
+
+test('frame-lug attaches cleanly to round-tube frame members (separate & joined, including oblique axes, #5952)', () => {
+  for (const [label, start, end, join] of [
+    ['horizontal-separate', [0, 0, 0], [160, 0, 0], false],
+    ['horizontal-joined', [0, 0, 0], [160, 0, 0], true],
+    ['oblique-separate', [0, 0, 0], [80, 0, 60], false],
+  ]) {
+    const res = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        {
+          id: 'tube',
+          kind: 'frame-member',
+          start,
+          end,
+          section: { kind: 'round-tube', diameter: 24, wall: 2.5 },
+        },
+        {
+          id: 'lug',
+          kind: 'frame-lug',
+          target: 'tube',
+          face: 'tube.outside',
+          center: [0, 0],
+          style: 'single',
+          width: 20,
+          height: 18,
+          thickness: 6,
+          holeDiameter: 8,
+          join,
+        },
+      ],
+    });
+    assert.equal(res.outputs.length, join ? 1 : 2, `${label}: unexpected output count`);
+    const targetBrep = res.outputs[res.outputs.length - 1].brep;
+    assert.ok(targetBrep);
+    const check = checkBrep(targetBrep, { strict: true });
+    assert.equal(check.valid, true, `${label}: strict checkBrep failed: ${check.issues.join('; ')}`);
+    const mp = brepMassProperties(targetBrep, 1);
+    assert.ok(mp.volume > 2000, `${label}: unexpected volume ${mp.volume}`);
+    if (!join && label === 'horizontal-separate') {
+      assert.ok(mp.centroid[2] > 18, `expected +Z outward lug centroid > 18, got ${mp.centroid[2]}`);
+    }
+  }
+});

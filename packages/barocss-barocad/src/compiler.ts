@@ -227,7 +227,7 @@ export function compileBarocad(
 
   if (deferredAssemblyChecks.length > 0) {
     const beforeCount = checks.length;
-    evaluateDeferredAssemblyChecks(deferredAssemblyChecks, doc, emittedBodies, evalRes, checks, errors);
+    evaluateDeferredAssemblyChecks(deferredAssemblyChecks, doc, emittedBodies, evalRes, checks, errors, warnings);
     if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
     if (checks.length > beforeCount) {
       doc.checks = checks.map((c) => ({

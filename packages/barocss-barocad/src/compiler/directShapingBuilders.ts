@@ -13,6 +13,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import { formatRefCandidatesSuffix, resolvePersistentFaceToken } from './edgeKeyMatching.js';
+import { resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
@@ -552,6 +553,8 @@ export function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetI
     }
     return bestName;
   }
+  const semanticCurved = resolveSemanticCurvedOrFilletFaces(body, cleaned, targetId, construct);
+  if (semanticCurved.matched) return semanticCurved.names[0];
   const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
   if (/#\d+$/.test(cleaned)) {
     const nativeOwner = body.mesh.faces.find((f) => f.nativeFaces?.some(
@@ -782,10 +785,13 @@ function emitDeleteFace(
   if (!slice.ok) throw new Error(`delete_face cannot inspect "${targetId}": ${slice.errorMessage}`);
   const resolvedFaces: string[] = [];
   for (const item of rawList) {
-    const nm = resolveFaceNameOnBody(slice.body, item, targetId, 'delete_face');
-    if (!resolvedFaces.includes(nm)) resolvedFaces.push(nm);
+    const sem = resolveSemanticCurvedOrFilletFaces(slice.body, item, targetId, 'delete_face', { allowMultiple: true });
+    const names = sem.matched ? sem.names : [resolveFaceNameOnBody(slice.body, item, targetId, 'delete_face')];
+    for (const nm of names) {
+      if (!resolvedFaces.includes(nm)) resolvedFaces.push(nm);
+    }
   }
-  const useGeneralized = generalized || resolvedFaces.length > 1;
+  const useGeneralized = generalized || resolvedFaces.length > 1 || expandCoaxial !== undefined;
   const sigs = useGeneralized ? undefined : buildFaceSigMap(slice.body, resolvedFaces);
   const node: ModelNode = {
     kind: 'delete-face',

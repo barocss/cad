@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type * as TsApi from 'typescript';
-import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
+import { brepMassProperties, checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
 import { bodyKey, emptyDoc, prefixDoc, readStudioDoc, type ModelNode, type StudioDoc, type SweepCurvePath } from '@barocss/cad-model/doc';
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
@@ -17471,5 +17471,331 @@ test('#5894 declarative tour: storyboard blocks compile, persist in StudioDoc, a
     if (rtUnit.ok) {
       assert.ok(Math.abs((rtUnit.tours?.[0]?.steps[0]?.params?.stroke_u ?? 0) - 30) < 1e-6);
     }
+  }
+});
+
+test('#5963 worm + worm_wheel pair compiles and runs assembly clearance rapidly with strict watertight B-Reps', () => {
+  const src = `
+part worm_drive:
+  worm_wheel ww teeth=24 module=2.0 starts=1 d1=22 face=12 bore=8 at=[0, 0, 0]
+  worm wm module=2.0 starts=1 length=36 wheel=ww bore=6
+`;
+  const tCompile0 = performance.now();
+  const compiled = compileBarocad(src, 'worm-pair-5963.barocad');
+  const compileMs = performance.now() - tCompile0;
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+
+  const tClr0 = performance.now();
+  const clearance = analyzeBarocadAssemblyClearance(compiled, { maxDistanceMm: 2.0 });
+  const clearanceMs = performance.now() - tClr0;
+  assert.ok(compileMs < 25_000, `worm+worm_wheel compile took ${compileMs.toFixed(0)} ms (expected < 25000 ms)`);
+  assert.ok(clearanceMs < 5_000, `worm+worm_wheel clearance took ${clearanceMs.toFixed(0)} ms (expected < 5000 ms, previously >71s hang)`);
+  assert.equal((clearance.coplanarOverlaps ?? []).length, 0);
+  // R2 (#5963): colliding high-complexity NURBS pair must honestly surface exactVolumeDeferredCount & warning even for 2 bodies.
+  assert.equal(clearance.hasInterference, true);
+  assert.ok((clearance.exactVolumeDeferredCount ?? 0) >= 1, `expected exactVolumeDeferredCount >= 1, got ${JSON.stringify(clearance)}`);
+  assert.equal(clearance.overlappingPairs[0]?.exactVolumeDeferred, true);
+  assert.ok((clearance.warnings ?? []).some((w) => /deferred/i.test(w)), `expected explicit deferred-volume warning, got ${JSON.stringify(clearance.warnings)}`);
+
+  // R2 (#5963): check interference(worm_drive.ww, worm_drive.wm) == 0 must NEVER falsely pass when bodies collide with deferred exact volume.
+  const chkCompiled = compileBarocad(`${src}\ncheck interference(worm_drive.ww, worm_drive.wm) == 0\n`, 'worm-check-5963.barocad');
+  assert.equal(chkCompiled.ok, true, chkCompiled.ok ? '' : chkCompiled.errors.join('; '));
+  if (chkCompiled.ok) {
+    assert.equal(chkCompiled.checks.length, 1);
+    assert.equal(chkCompiled.checks[0].passed, false, 'colliding worm pair must NOT falsely pass check interference == 0');
+    assert.ok(Number.isNaN(chkCompiled.checks[0].lhs), `expected NaN lhs for deferred collision volume, got ${chkCompiled.checks[0].lhs}`);
+    assert.match(chkCompiled.checks[0].note ?? '', /exact interference volume deferred/i);
+    assert.ok(chkCompiled.warnings.some((w) => /exact interference volume deferred/i.test(w)));
+  }
+
+  const breps = partBreps(compiled.doc);
+  assert.equal(breps.length, 2);
+  const vols = breps.map(({ key, brep }) => {
+    const chk = checkBrep(brep, { strict: true });
+    assert.equal(chk.valid, true, `strict checkBrep failed on ${key}: ${chk.issues.join('; ')}`);
+    const mp = brepMassProperties(brep, 1);
+    assert.ok(Number.isFinite(mp.volume) && mp.volume > 10_000, `unexpected volume on ${key}: ${mp.volume}`);
+    return mp.volume;
+  });
+  assert.ok(Math.abs(vols[0] - 21764.79) < 25, `worm_wheel volume drift: ${vols[0]}`);
+  assert.ok(Math.abs(vols[1] - 12742.83) < 25, `worm volume drift: ${vols[1]}`);
+
+  // Confirm pure-planar overlapping boxes still report exact non-zero intersection volume (no regression from #5963).
+  const planarOverlap = compileBarocad('box a size=[20, 20, 10] at=[0, 0, 5]\nbox b size=[20, 20, 10] at=[15, 0, 5]');
+  assert.equal(planarOverlap.ok, true);
+  if (planarOverlap.ok) {
+    const pClr = analyzeBarocadAssemblyClearance(planarOverlap, { maxDistanceMm: 2.0 });
+    assert.equal(pClr.hasInterference, true);
+    assert.ok(Math.abs(pClr.totalInterferenceVolumeMm3 - 5 * 20 * 10) < 0.5, `expected exact 1000 mm^3 overlap, got ${pClr.totalInterferenceVolumeMm3}`);
+  }
+});
+
+test('#5957, #5952, #5951, #5947 semantic face/edge refs, round-tube frame clamp/lug, dogbone/crush_rib, and place at=<alias.anchor>', () => {
+  // 1. #5957: transform_face resize-cylinder face=curved
+  const resizeRes = compileBarocad(`
+part resize_cyl:
+  box blk size=[60, 40, 20] at=[0, 0, 10]
+  hole blk d=10 through=true at=[0, 0, 20] axis=z
+  transform_face blk face=curved mode=resize-cylinder r=8
+`);
+  assert.equal(resizeRes.ok, true, resizeRes.ok ? '' : resizeRes.errors.join('; '));
+  if (resizeRes.ok) {
+    const b = partBreps(resizeRes.doc)[0].brep;
+    assert.equal(checkBrep(b, { strict: true }).valid, true);
+    const expectedVol = 60 * 40 * 20 - Math.PI * 8 * 8 * 20;
+    assert.ok(Math.abs(brepMassProperties(b, 1).volume - expectedVol) < 1.0);
+  }
+
+  // 2. #5957: delete_face expand_coaxial=true face=curved heals through-hole cleanly back to 40,000 mm^3
+  const healRes = compileBarocad(`
+part heal_hole:
+  box blk size=[50, 40, 20] at=[0, 0, 10]
+  hole blk d=12 through=true at=[0, 0, 20] axis=z
+  delete_face blk face=curved expand_coaxial=true
+`);
+  assert.equal(healRes.ok, true, healRes.ok ? '' : healRes.errors.join('; '));
+  if (healRes.ok) {
+    const b = partBreps(healRes.doc)[0].brep;
+    assert.equal(checkBrep(b, { strict: true }).valid, true);
+    assert.ok(Math.abs(brepMassProperties(b, 1).volume - 50 * 40 * 20) < 1.0);
+  }
+
+  // 3. #5957: plane_at_angle edge=top|front|vertical resolves semantic edge and supports tilted sketch+extrude
+  const planeRes = compileBarocad(`
+part edge_plane:
+  box b size=[50, 40, 20] at=[0, 0, 10]
+  plane_at_angle p1 target=b edge=top angle=45
+  plane_at_angle p2 target=b edge=front angle=30
+  sketch s on p1:
+    rect w=10 h=10
+  extrude fin from s depth=6
+`);
+  assert.equal(planeRes.ok, true, planeRes.ok ? '' : planeRes.errors.join('; '));
+  if (planeRes.ok) {
+    const breps = partBreps(planeRes.doc);
+    assert.equal(breps.length, 2);
+    for (const { brep } of breps) assert.equal(checkBrep(brep, { strict: true }).valid, true);
+    assert.ok(Math.abs(brepMassProperties(breps[1].brep, 1).volume - 600) < 0.5);
+  }
+
+  // 4. #5952: frame_clamp & frame_lug on round tube frames (horizontal, vertical, oblique, join=false & join=true)
+  const roundFrameRes = compileBarocad(`
+part frame_hw:
+  frame f path=[[0,0,0],[200,0,0],[200,120,0]] profile=round od=24 wall=2.5 corner=miter
+  frame_clamp cl_top on f tube_d=24 band_w=14 t=2.5 ear_len=16 style=u-strap member=0 bolt_d=6
+  frame_clamp cl_bot on f face=bottom tube_d=24 band_w=14 t=2.5 ear_len=16 style=p-clip member=1 bolt_d=6
+  frame_lug lg_sep on f w=20 h=18 t=6 hole_d=8 style=single member=0
+`);
+  assert.equal(roundFrameRes.ok, true, roundFrameRes.ok ? '' : roundFrameRes.errors.join('; '));
+  if (roundFrameRes.ok) {
+    const breps = partBreps(roundFrameRes.doc);
+    assert.equal(breps.length, 5);
+    for (const { key, brep } of breps) {
+      assert.equal(checkBrep(brep, { strict: true }).valid, true, `round frame strict check failed on ${key}`);
+      assert.ok(brepMassProperties(brep, 1).volume > 1000);
+    }
+    const lugCentroid = brepMassProperties(breps[4].brep, 1).centroid;
+    assert.ok(lugCentroid[2] > 18, `expected top round-tube lug centroid Z > 18 mm, got ${lugCentroid[2]}`);
+  }
+
+  const roundLugJoin = compileBarocad(`
+part frame_hw_join:
+  frame f path=[[0,0,0],[160,0,0]] profile=round od=24 wall=2.5
+  frame_lug lg on f w=20 h=18 t=6 hole_d=8 style=single member=0 join=true
+`);
+  assert.equal(roundLugJoin.ok, true, roundLugJoin.ok ? '' : roundLugJoin.errors.join('; '));
+  if (roundLugJoin.ok) {
+    const breps = partBreps(roundLugJoin.doc);
+    assert.equal(breps.length, 1);
+    assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+  }
+
+  // R2 (#5952): round-trip on @<dir> cylindrical faces (face=left, face=front) AND join=true for u-strap & p-clip on round tubes
+  for (const [label, rtSrc] of [
+    [
+      'frame_clamp face=left separate round-trip',
+      `part rt_cl_left:
+  frame f path=[[0,0,0],[160,0,0]] profile=round od=24 wall=2.5
+  frame_clamp cl on f face=left tube_d=24 band_w=14 t=2.5 ear_len=16 style=u-strap member=0 bolt_d=6`,
+    ],
+    [
+      'frame_lug face=front separate round-trip',
+      `part rt_lg_front:
+  frame f path=[[0,0,0],[160,0,0]] profile=round od=24 wall=2.5
+  frame_lug lg on f face=front w=20 h=18 t=6 hole_d=8 style=single member=0`,
+    ],
+    [
+      'frame_clamp face=front p-clip join=true round-trip',
+      `part rt_pclip_join:
+  frame f path=[[0,0,0],[160,0,0]] profile=round od=24 wall=2.5
+  frame_clamp cl on f face=front style=p-clip tube_d=24 band_w=14 t=2.5 ear_len=16 bolt_d=6 member=0 join=true`,
+    ],
+    [
+      'frame_clamp face=left u-strap join=true round-trip',
+      `part rt_ustrap_join:
+  frame f path=[[0,0,0],[160,0,0]] profile=round od=24 wall=2.5
+  frame_clamp cl on f face=left style=u-strap tube_d=24 band_w=14 t=2.5 ear_len=16 bolt_d=6 member=0 join=true`,
+    ],
+  ] as const) {
+    const rt = verifyBarocadRoundTripFixedPoint(rtSrc);
+    assert.equal(rt.ok, true, `${label} failed: ${rt.errors.join('; ')}`);
+    assert.ok(rt.volRelErr <= 1e-6, `${label} volRelErr=${rt.volRelErr}`);
+  }
+
+  // 5. #5951: dogbone edges=vertical & crush_rib face=curved
+  const dogboneRes = compileBarocad(`
+part cnc_plate:
+  sketch sk on xy:
+    rect w=80 h=60
+    hole rect w=30 h=20
+  extrude plate from sk depth=10
+  dogbone plate bit_d=6 style=classic-dogbone edges=vertical
+`);
+  assert.equal(dogboneRes.ok, true, dogboneRes.ok ? '' : dogboneRes.errors.join('; '));
+  if (dogboneRes.ok) {
+    const b = partBreps(dogboneRes.doc)[0].brep;
+    assert.equal(checkBrep(b, { strict: true }).valid, true);
+    const v = brepMassProperties(b, 1).volume;
+    assert.ok(v < 42000 - 100 && v > 40000, `expected dogbone pocket volume ~41413, got ${v}`);
+  }
+
+  const crushRes = compileBarocad(`
+part press_fit_hub:
+  cylinder hub r=16 h=20 axis=z at=[0, 0, 10]
+  hole hub d=12 through=true at=[0, 0, 20] axis=z
+  crush_rib hub h=0.6 w=1.0 len=16 count=3 face=curved
+`);
+  assert.equal(crushRes.ok, true, crushRes.ok ? '' : crushRes.errors.join('; '));
+  if (crushRes.ok) {
+    const b = partBreps(crushRes.doc)[0].brep;
+    assert.equal(checkBrep(b, { strict: true }).valid, true);
+    const hollowVol = Math.PI * (16 * 16 - 6 * 6) * 20;
+    const v = brepMassProperties(b, 1).volume;
+    assert.ok(v > hollowVol + 5, `expected crush ribs to add positive volume above ${hollowVol.toFixed(1)}, got ${v.toFixed(1)}`);
+  }
+
+  // R2 (#5951): crush_rib face=curved on filleted hollow cut-bore must pick inner cylindrical bore (NOT smaller toroidal fillet face)
+  const crushFilletBase = compileBarocad(`
+part filleted_bore_base:
+  cylinder outer_c r=16 h=20 axis=z at=[0, 0, 10]
+  cylinder bore_c r=6 h=24 axis=z at=[0, 0, 10]
+  subtract outer_c bore_c as hub
+  fillet hub r=1.0 edges=top
+`);
+  const crushFilletRes = compileBarocad(`
+part filleted_bore_crush:
+  cylinder outer_c r=16 h=20 axis=z at=[0, 0, 10]
+  cylinder bore_c r=6 h=24 axis=z at=[0, 0, 10]
+  subtract outer_c bore_c as hub
+  fillet hub r=1.0 edges=top
+  crush_rib hub h=0.6 w=1.0 len=14 count=3 face=curved
+`);
+  assert.equal(crushFilletBase.ok, true, crushFilletBase.ok ? '' : crushFilletBase.errors.join('; '));
+  assert.equal(crushFilletRes.ok, true, crushFilletRes.ok ? '' : crushFilletRes.errors.join('; '));
+  if (crushFilletBase.ok && crushFilletRes.ok) {
+    const baseVol = brepMassProperties(partBreps(crushFilletBase.doc)[0].brep, 1).volume;
+    const ribBrep = partBreps(crushFilletRes.doc)[0].brep;
+    assert.equal(checkBrep(ribBrep, { strict: true }).valid, true);
+    const ribVol = brepMassProperties(ribBrep, 1).volume;
+    assert.ok(ribVol > baseVol + 5, `expected crush ribs on filleted bore to add volume above ${baseVol.toFixed(1)}, got ${ribVol.toFixed(1)}`);
+  }
+
+  // 6. #5947: place ... at=<alias.anchor> (chained, rotated parent, and rotated subassembly) + cylindrical_wrap face=curved
+  const placeAnchorRes = compileBarocad(`
+part base_blk:
+  box body size=[40, 40, 12] at=[0, 0, 6]
+  anchor pivot at=[10, 0, 12] dir=[0, 0, 1]
+part arm_link:
+  box arm size=[60, 12, 8] at=[24, 0, 4]
+  anchor tip at=[54, 0, 4] dir=[1, 0, 0]
+part end_cap:
+  cylinder cap r=5 h=6 at=[0, 0, 3]
+place base_blk as b at=[100, 0, 0] rot=[0, 0, 90]
+place arm_link as a at=b.pivot
+place end_cap as c at=a.tip
+`);
+  assert.equal(placeAnchorRes.ok, true, placeAnchorRes.ok ? '' : placeAnchorRes.errors.join('; '));
+  if (placeAnchorRes.ok) {
+    const breps = partBreps(placeAnchorRes.doc);
+    assert.equal(breps.length, 3);
+    // b rotated +90 deg around Z at [100, 0, 0] maps local [10, 0, 12] -> world [100, 10, 12]
+    // a placed at [100, 10, 12] puts arm centroid at [124, 10, 16] and tip anchor at [154, 10, 16]
+    // c placed at [154, 10, 16] puts cap centroid at [154, 10, 19]
+    const cArm = brepMassProperties(breps[1].brep, 1).centroid;
+    const cCap = brepMassProperties(breps[2].brep, 1).centroid;
+    assert.ok(Math.abs(cArm[0] - 124) < 1e-3 && Math.abs(cArm[1] - 10) < 1e-3 && Math.abs(cArm[2] - 16) < 1e-3);
+    assert.ok(Math.abs(cCap[0] - 154) < 1e-3 && Math.abs(cCap[1] - 10) < 1e-3 && Math.abs(cCap[2] - 19) < 1e-3);
+  }
+
+  const subAnchorRes = compileBarocad(`
+part base_blk:
+  box body size=[20, 20, 10] at=[0, 0, 5]
+  anchor top_pt at=[0, 0, 10]
+part peg:
+  cylinder p r=4 h=12 at=[0, 0, 6]
+subassembly pair:
+  place base_blk as b at=[0, 0, 0]
+  place peg as pg at=b.top_pt
+place pair as u1 at=[50, 20, 0] rot=[0, 0, 90]
+`);
+  assert.equal(subAnchorRes.ok, true, subAnchorRes.ok ? '' : subAnchorRes.errors.join('; '));
+  if (subAnchorRes.ok) {
+    const breps = partBreps(subAnchorRes.doc);
+    assert.equal(breps.length, 2);
+    const cPeg = brepMassProperties(breps[1].brep, 1).centroid;
+    assert.ok(Math.abs(cPeg[0] - 50) < 1e-3 && Math.abs(cPeg[1] - 20) < 1e-3 && Math.abs(cPeg[2] - 16) < 1e-3);
+  }
+
+  const wrapRes = compileBarocad(`
+part wrapped_barrel:
+  cylinder barrel r=20 h=50 axis=z at=[0, 0, 25]
+  cylindrical_wrap barrel face=curved u=[0.1, 0.4] v=[0.3, 0.7] h=1.5
+`);
+  assert.equal(wrapRes.ok, true, wrapRes.ok ? '' : wrapRes.errors.join('; '));
+  if (wrapRes.ok) {
+    const b = partBreps(wrapRes.doc)[0].brep;
+    assert.equal(checkBrep(b, { strict: true }).valid, true);
+    const bareVol = Math.PI * 20 * 20 * 50;
+    assert.ok(brepMassProperties(b, 1).volume > bareVol + 100);
+  }
+
+  // R2 (#5947): cylindrical_wrap face=curved on hollow (cylinder + hole) AND filleted (cylinder + fillet) cylinders
+  const wrapHollowBase = compileBarocad(`
+part wrapped_hollow_base:
+  cylinder barrel r=20 h=50 axis=z at=[0, 0, 25]
+  hole barrel d=16 through=true at=[0, 0, 50] axis=z
+`);
+  const wrapHollowRes = compileBarocad(`
+part wrapped_hollow:
+  cylinder barrel r=20 h=50 axis=z at=[0, 0, 25]
+  hole barrel d=16 through=true at=[0, 0, 50] axis=z
+  cylindrical_wrap barrel face=curved u=[0.1, 0.4] v=[0.3, 0.7] h=1.5
+`);
+  assert.equal(wrapHollowBase.ok && wrapHollowRes.ok, true, wrapHollowRes.ok ? '' : wrapHollowRes.errors.join('; '));
+  if (wrapHollowBase.ok && wrapHollowRes.ok) {
+    const baseV = brepMassProperties(partBreps(wrapHollowBase.doc)[0].brep, 1).volume;
+    const wrapB = partBreps(wrapHollowRes.doc)[0].brep;
+    assert.equal(checkBrep(wrapB, { strict: true }).valid, true);
+    assert.ok(brepMassProperties(wrapB, 1).volume > baseV + 100);
+  }
+
+  const wrapFilletBase = compileBarocad(`
+part wrapped_fillet_base:
+  cylinder barrel r=20 h=50 axis=z at=[0, 0, 25]
+  fillet barrel r=2 edges=top
+`);
+  const wrapFilletRes = compileBarocad(`
+part wrapped_fillet:
+  cylinder barrel r=20 h=50 axis=z at=[0, 0, 25]
+  fillet barrel r=2 edges=top
+  cylindrical_wrap barrel face=curved u=[0.1, 0.4] v=[0.3, 0.7] h=1.5
+`);
+  assert.equal(wrapFilletBase.ok && wrapFilletRes.ok, true, wrapFilletRes.ok ? '' : wrapFilletRes.errors.join('; '));
+  if (wrapFilletBase.ok && wrapFilletRes.ok) {
+    const baseV = brepMassProperties(partBreps(wrapFilletBase.doc)[0].brep, 1).volume;
+    const wrapB = partBreps(wrapFilletRes.doc)[0].brep;
+    assert.equal(checkBrep(wrapB, { strict: true }).valid, true);
+    assert.ok(brepMassProperties(wrapB, 1).volume > baseV + 100);
   }
 });

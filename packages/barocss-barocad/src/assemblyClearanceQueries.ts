@@ -24,6 +24,14 @@ export interface PreparedAssemblyBodyRef {
   readonly key: string;
 }
 
+export interface AssemblyQueryPairMeasurement {
+  readonly minClearanceMm: number;
+  readonly interferenceVolumeMm3: number;
+  readonly interfering: boolean;
+  readonly volumeDeferred?: boolean;
+  readonly exactVolumeDeferred?: boolean;
+}
+
 export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
   readonly buildPreparedBodies: (doc: StudioDoc, evalRes: EvalResult) => TBody[];
   readonly measurePair: (
@@ -31,7 +39,7 @@ export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
     b: TBody,
     touchTol: number,
     interferenceVolTol: number,
-  ) => { minClearanceMm: number; interferenceVolumeMm3: number; interfering: boolean } | null;
+  ) => AssemblyQueryPairMeasurement | null;
   readonly pairKey: (a: string, b: string) => string;
   readonly touchTolMm: number;
   readonly interferenceVolTolMm3: number;
@@ -167,7 +175,13 @@ function resolveGroupBodies<TBody extends PreparedAssemblyBodyRef>(
 export function resolveAssemblyQueryAggregate(
   fn: 'clearance' | 'interference',
   pairLabel: string,
-  measurements: readonly { readonly minClearanceMm: number; readonly interferenceVolumeMm3: number }[],
+  measurements: readonly {
+    readonly minClearanceMm: number;
+    readonly interferenceVolumeMm3: number;
+    readonly interfering?: boolean;
+    readonly volumeDeferred?: boolean;
+    readonly exactVolumeDeferred?: boolean;
+  }[],
 ): number {
   let minDist = Infinity;
   let totalVol = 0;
@@ -178,6 +192,9 @@ export function resolveAssemblyQueryAggregate(
       }
       if (m.minClearanceMm < minDist) minDist = m.minClearanceMm;
     } else {
+      if (m.interfering && (m.exactVolumeDeferred || m.volumeDeferred)) {
+        throw new Error(`Exact interference volume deferred for interference(${pairLabel}) (bodies collide)`);
+      }
       if (!Number.isFinite(m.interferenceVolumeMm3)) {
         throw new Error(`Non-finite interference volume for interference(${pairLabel}); check for empty or degenerate geometry`);
       }
@@ -208,13 +225,14 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
   checksOut: BarocadCheckResult[],
   errorsOut: string[],
   deps: AssemblyQueryDeps<TBody>,
+  warningsOut?: string[],
 ): void {
   if (deferredChecks.length === 0) return;
   const preparedList = deps.buildPreparedBodies(doc, evalRes);
   const preparedByKey = new Map<string, TBody>();
   for (const p of preparedList) preparedByKey.set(p.key, p);
 
-  const pairCache = new Map<string, { minClearanceMm: number; interferenceVolumeMm3: number; interfering: boolean }>();
+  const pairCache = new Map<string, AssemblyQueryPairMeasurement>();
   const measureCached = (a: TBody, b: TBody) => {
     const key = deps.pairKey(a.key, b.key);
     const hit = pairCache.get(key);
@@ -235,6 +253,8 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
 
       const lhsResolvedPairs: [string, string][] = [];
       const rhsResolvedPairs: [string, string][] = [];
+      let lhsDeferred = false;
+      let rhsDeferred = false;
       for (let qi = 0; qi < allQueries.length; qi++) {
         const q = allQueries[qi];
         if (q.argA === q.argB) {
@@ -247,17 +267,45 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
         if (resB.bodies.some((b) => keysA.has(b.key))) {
           throw new Error(`Overlapping body references in ${q.fn}(${q.argA}, ${q.argB})`);
         }
-        if (qi < lhsRw.queries.length) lhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
+        const isLhs = qi < lhsRw.queries.length;
+        if (isLhs) lhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
         else rhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
-        const pairMeasurements: { readonly minClearanceMm: number; readonly interferenceVolumeMm3: number }[] = [];
+        const pairMeasurements: AssemblyQueryPairMeasurement[] = [];
         for (const ba of resA.bodies) {
           for (const bb of resB.bodies) {
             pairMeasurements.push(measureCached(ba, bb));
           }
         }
+        const deferredCollision =
+          q.fn === 'interference' &&
+          pairMeasurements.some((m) => m.interfering && (m.exactVolumeDeferred || m.volumeDeferred));
+        if (deferredCollision) {
+          if (isLhs) lhsDeferred = true;
+          else rhsDeferred = true;
+          evalEnv[q.placeholder] = 0;
+          syms.varDims.set(q.placeholder, VOLUME_DIM);
+          continue;
+        }
         const value = resolveAssemblyQueryAggregate(q.fn, pairLabel, pairMeasurements);
         evalEnv[q.placeholder] = value;
         syms.varDims.set(q.placeholder, q.fn === 'clearance' ? 'length' : VOLUME_DIM);
+      }
+
+      const qualifiedLhs = qualifyExprWithResolvedQueries(dc.lhsRaw, lhsRw.queries, lhsResolvedPairs);
+      const qualifiedRhs = qualifyExprWithResolvedQueries(dc.rhsRaw, rhsRw.queries, rhsResolvedPairs);
+      if (lhsDeferred || rhsDeferred) {
+        const lhsVal = lhsDeferred ? Number.NaN : evaluateBarocadExprDetailed(lhsRw.rewritten, evalEnv).value;
+        const rhsVal = rhsDeferred ? Number.NaN : evaluateBarocadExprDetailed(rhsRw.rewritten, evalEnv).value;
+        const note = 'exact interference volume deferred (bodies collide)';
+        checksOut.push({
+          expr: `${qualifiedLhs} ${dc.op} ${qualifiedRhs}`,
+          passed: false,
+          lhs: lhsVal,
+          rhs: rhsVal,
+          note,
+        });
+        warningsOut?.push(`Line ${dc.lineNo}: check ${qualifiedLhs} ${dc.op} ${qualifiedRhs} failed — ${note}`);
+        continue;
       }
 
       const lhsDet = evaluateBarocadExprDetailed(lhsRw.rewritten, evalEnv);
@@ -281,8 +329,6 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
               : dc.op === '=='
                 ? Math.abs(lhs - rhs) < 1e-6
                 : Math.abs(lhs - rhs) >= 1e-6;
-      const qualifiedLhs = qualifyExprWithResolvedQueries(dc.lhsRaw, lhsRw.queries, lhsResolvedPairs);
-      const qualifiedRhs = qualifyExprWithResolvedQueries(dc.rhsRaw, rhsRw.queries, rhsResolvedPairs);
       checksOut.push({ expr: `${qualifiedLhs} ${dc.op} ${qualifiedRhs}`, passed, lhs, rhs });
     } catch (err) {
       errorsOut.push(`Line ${dc.lineNo}: ${err instanceof Error ? err.message : String(err)}`);

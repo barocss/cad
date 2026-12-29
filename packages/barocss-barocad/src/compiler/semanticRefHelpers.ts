@@ -1,0 +1,447 @@
+/**
+ * Shared semantic face and edge resolution helpers for BaroCAD direct shaping,
+ * surfacing, joinery, construction planes, and frame attachments (#5947, #5951, #5952, #5957).
+ */
+import { bodyKey, type Side } from '@barocss/cad-model/doc';
+import { partBreps, type Brep } from '@barocss/cad-model/engine';
+import { filterTargetEdges } from './edgeFilterClassification.js';
+import { formatRefCandidatesSuffix, resolvePersistentEdgeToken } from './edgeKeyMatching.js';
+import { dot3, parseQuotedString } from './parseHelpers.js';
+import {
+  SHELL_OPEN_DIRS,
+  type BarocadEdgeFilter,
+  type BodyRecord,
+  type SliceBody,
+  type SliceEvaluatorContext,
+} from './types.js';
+
+const unquoteToken = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
+
+const SEMANTIC_EDGE_FILTERS: ReadonlySet<string> = new Set([
+  'all',
+  'top',
+  'bottom',
+  'vertical',
+  'outer',
+  'junction',
+  'concave',
+  'convex',
+]);
+
+const DIRECTIONAL_EDGE_SIDES: ReadonlySet<string> = new Set([
+  'front',
+  'back',
+  'left',
+  'right',
+]);
+
+const FRAME_DIR_TOKENS: ReadonlySet<string> = new Set([
+  'top',
+  'bottom',
+  'front',
+  'back',
+  'left',
+  'right',
+]);
+
+const lexCmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Resolves semantic curved/fillet face tokens (`curved`, `cylinder`, `cyl`, `hole`, `inner`,
+ * `bore`, `outer`, `fillet`) on an evaluated slice body.
+ * Returns `{ matched: false }` when `rawToken` is not one of these semantic keywords.
+ */
+export function resolveSemanticCurvedOrFilletFaces(
+  body: SliceBody,
+  rawToken: string,
+  targetId: string,
+  construct: string,
+  opts?: { readonly preferInner?: boolean; readonly allowMultiple?: boolean },
+): { readonly matched: true; readonly names: string[] } | { readonly matched: false } {
+  const cleaned = unquoteToken(rawToken);
+  const lower = cleaned.toLowerCase();
+
+  if (lower === 'fillet') {
+    const filletNames: string[] = [];
+    for (const f of body.mesh.faces) {
+      if (f.name && /(?:^|\.)fillet\b/i.test(f.name) && !filletNames.includes(f.name)) {
+        filletNames.push(f.name);
+      }
+    }
+    if (filletNames.length === 0) {
+      throw new Error(`${construct} could not find a fillet face on "${targetId}"`);
+    }
+    return { matched: true, names: opts?.allowMultiple ? filletNames : [filletNames[0]] };
+  }
+
+  if (
+    lower !== 'curved' &&
+    lower !== 'cylinder' &&
+    lower !== 'cyl' &&
+    lower !== 'hole' &&
+    lower !== 'inner' &&
+    lower !== 'bore' &&
+    lower !== 'outer'
+  ) {
+    return { matched: false };
+  }
+
+  const allCurved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+  if (allCurved.length === 0) {
+    throw new Error(`${construct} could not find a curved face on "${targetId}"`);
+  }
+  const nonBevel = allCurved.filter((f) => !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!));
+  const pool = nonBevel.length > 0 ? nonBevel : allCurved;
+
+  if (lower === 'hole' || lower === 'inner' || lower === 'bore' || (opts?.preferInner && lower !== 'outer')) {
+    const innerNamed = pool.filter((f) => /(?:^|\.)(?:hole|inner|bore)/i.test(f.name!));
+    const sorted = [...(innerNamed.length > 0 ? innerNamed : pool)].sort(
+      (a, b) => ((a.area ?? Infinity) - (b.area ?? Infinity)) || lexCmp(a.name!, b.name!),
+    );
+    return { matched: true, names: [sorted[0].name!] };
+  }
+
+  if (lower === 'outer') {
+    const outerNamed = pool.filter((f) => !/(?:^|\.)(?:hole|inner|bore)/i.test(f.name!));
+    const sorted = [...(outerNamed.length > 0 ? outerNamed : pool)].sort(
+      (a, b) => ((b.area ?? -Infinity) - (a.area ?? -Infinity)) || lexCmp(a.name!, b.name!),
+    );
+    return { matched: true, names: [sorted[0].name!] };
+  }
+
+  // `curved` / `cylinder` / `cyl`: pick unique non-bevel curved face, or largest-area curved face.
+  const sorted = [...pool].sort(
+    (a, b) => ((b.area ?? -Infinity) - (a.area ?? -Infinity)) || lexCmp(a.name!, b.name!),
+  );
+  return { matched: true, names: [sorted[0].name!] };
+}
+
+function collectAllEdgeNames(body: SliceBody): string[] {
+  const out: string[] = [];
+  for (const e of body.mesh.edges) {
+    for (const nm of e.names) {
+      if (nm && !out.includes(nm)) out.push(nm);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves `dogbone edges=...` supporting semantic concave edge selectors
+ * (`vertical`, `concave`, `inner`, `all`) alongside explicit persistent edge names (#5951).
+ */
+export function resolveDogboneEdges(
+  body: SliceBody,
+  rawTokens: readonly string[],
+  targetId: string,
+): string[] {
+  const allEdgeNames = collectAllEdgeNames(body);
+  const rankContext = rawTokens.map(unquoteToken);
+  const out: string[] = [];
+  const pushUnique = (name: string): void => {
+    if (name && !out.includes(name)) out.push(name);
+  };
+
+  for (const raw of rawTokens) {
+    const tok = unquoteToken(raw);
+    if (!tok) throw new Error('dogbone edges must not be empty');
+    const lower = tok.toLowerCase();
+    if (lower === 'vertical') {
+      const vert = new Set(filterTargetEdges(body.mesh, 'vertical'));
+      const conc = filterTargetEdges(body.mesh, 'concave');
+      const hits = conc.filter((e) => vert.has(e));
+      if (hits.length === 0) {
+        throw new Error(`dogbone edges="vertical" matched no concave vertical edges on "${targetId}"`);
+      }
+      for (const h of hits) pushUnique(h);
+      continue;
+    }
+    if (lower === 'concave' || lower === 'all') {
+      const hits = filterTargetEdges(body.mesh, 'concave');
+      if (hits.length === 0) {
+        throw new Error(`dogbone edges="${lower}" matched no concave edges on "${targetId}"`);
+      }
+      for (const h of hits) pushUnique(h);
+      continue;
+    }
+    if (lower === 'inner') {
+      const conc = filterTargetEdges(body.mesh, 'concave');
+      const outer = new Set(filterTargetEdges(body.mesh, 'outer'));
+      const holeNamed = conc.filter((e) => /(?:hole|inner|pocket)/i.test(e));
+      const nonOuter = conc.filter((e) => !outer.has(e));
+      const hits = holeNamed.length > 0 ? holeNamed : nonOuter.length > 0 ? nonOuter : conc;
+      if (hits.length === 0) {
+        throw new Error(`dogbone edges="inner" matched no concave inner edges on "${targetId}"`);
+      }
+      for (const h of hits) pushUnique(h);
+      continue;
+    }
+    const edgeRes = resolvePersistentEdgeToken(tok, allEdgeNames, rankContext);
+    if (edgeRes.match) {
+      pushUnique(edgeRes.match);
+      continue;
+    }
+    throw new Error(`dogbone could not find edge "${tok}" on "${targetId}"${formatRefCandidatesSuffix(edgeRes)}`);
+  }
+  return out;
+}
+
+/**
+ * Resolves a single edge on a body for construction planes (`plane_at_angle`) and similar single-edge
+ * references: accepts exact/persistent edge keys AND semantic edge filters (`top`, `bottom`, `front`,
+ * `back`, `left`, `right`, `vertical`, `outer`, `concave`, `convex`, `junction`, `all`), preferring the
+ * longest straight edge when multiple edges match, and populating surviving edge candidates on failure (#5957).
+ */
+export function resolveSingleSemanticEdgeOnBody(
+  body: SliceBody,
+  rawToken: string,
+  targetId: string,
+  construct: string,
+): string {
+  const cleaned = unquoteToken(rawToken);
+  if (!cleaned) throw new Error(`${construct} requires a non-empty edge name`);
+
+  const allEdgeNames = collectAllEdgeNames(body);
+  const edgeRes = resolvePersistentEdgeToken(cleaned, allEdgeNames);
+  if (edgeRes.match) return edgeRes.match;
+
+  const pickBestEdge = (candidates: readonly (typeof body.mesh.edges)[number][]): string | null => {
+    let best: { name: string; straight: boolean; length: number } | null = null;
+    for (const e of candidates) {
+      const name = e.names?.[0];
+      if (!name) continue;
+      const length = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]);
+      const straight = Boolean(e.straight);
+      if (
+        !best ||
+        (straight !== best.straight ? straight : Math.abs(length - best.length) > 1e-6 ? length > best.length : lexCmp(name, best.name) < 0)
+      ) {
+        best = { name, straight, length };
+      }
+    }
+    return best?.name ?? null;
+  };
+
+  const lower = cleaned.toLowerCase();
+  if (SEMANTIC_EDGE_FILTERS.has(lower)) {
+    const matchedSet = new Set(filterTargetEdges(body.mesh, lower as BarocadEdgeFilter));
+    const matchedEdges = body.mesh.edges.filter((e) => e.names.some((nm) => matchedSet.has(nm)));
+    const picked = pickBestEdge(matchedEdges);
+    if (picked) return picked;
+  } else if (DIRECTIONAL_EDGE_SIDES.has(lower)) {
+    const dirVec = SHELL_OPEN_DIRS[lower];
+    if (dirVec && body.mesh.edges.length > 0) {
+      let maxProj = -Infinity;
+      for (const e of body.mesh.edges) {
+        maxProj = Math.max(maxProj, dot3(e.a, dirVec), dot3(e.b, dirVec));
+      }
+      const sideEdges = body.mesh.edges.filter(
+        (e) => dot3(e.a, dirVec) >= maxProj - 1e-3 && dot3(e.b, dirVec) >= maxProj - 1e-3,
+      );
+      const picked = pickBestEdge(sideEdges);
+      if (picked) return picked;
+    }
+  }
+
+  throw new Error(`${construct} could not find edge "${cleaned}" on "${targetId}"${formatRefCandidatesSuffix(edgeRes)}`);
+}
+
+const CYL_SEMANTIC_TOKENS: ReadonlySet<string> = new Set([
+  'auto',
+  'curved',
+  'cylinder',
+  'cyl',
+  'hole',
+  'inner',
+  'bore',
+  'outer',
+]);
+
+/**
+ * Resolves a cylindrical face name directly from live B-Rep analytic face descriptors
+ * (`face.analytic?.kind === 'cylinder'`), strictly ignoring toroidal fillets and conical chamfers
+ * and returning exact native B-Rep face names (e.g. `n1.side0#1`) even when split by holes/fillets
+ * (#5947, #5951).
+ *
+ * Returns `null` only when `rawToken` is neither a semantic cylinder keyword nor matches any
+ * live B-Rep face name.
+ */
+export function resolveBrepCylinderFaceName(
+  brep: Brep,
+  rawToken: string,
+  targetId: string,
+  construct: string,
+  opts?: { readonly preferInner?: boolean },
+): string | null {
+  const cleaned = unquoteToken(rawToken);
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+
+  const cylFaces = brep.faces.filter((f) => f.analytic?.kind === 'cylinder' && Boolean(f.name));
+  if (CYL_SEMANTIC_TOKENS.has(lower)) {
+    if (cylFaces.length === 0) {
+      throw new Error(`${construct} found no cylindrical face on "${targetId}"`);
+    }
+    const wantInner =
+      lower === 'hole' ||
+      lower === 'inner' ||
+      lower === 'bore' ||
+      (Boolean(opts?.preferInner) && lower !== 'outer');
+    if (wantInner) {
+      const inward = cylFaces.filter((f) => f.analytic?.kind === 'cylinder' && f.analytic.outward === -1);
+      const pool = inward.length > 0 ? inward : cylFaces;
+      const sorted = [...pool].sort((a, b) => {
+        const aHole = /(?:^|\.)(?:hole|inner|bore)/i.test(a.name!) ? 0 : 1;
+        const bHole = /(?:^|\.)(?:hole|inner|bore)/i.test(b.name!) ? 0 : 1;
+        if (aHole !== bHole) return aHole - bHole;
+        const ra = a.analytic?.kind === 'cylinder' ? a.analytic.radius : Infinity;
+        const rb = b.analytic?.kind === 'cylinder' ? b.analytic.radius : Infinity;
+        if (Math.abs(ra - rb) > 1e-4) return ra - rb;
+        return lexCmp(a.name!, b.name!);
+      });
+      return sorted[0].name!;
+    }
+    const outward = cylFaces.filter((f) => f.analytic?.kind === 'cylinder' && f.analytic.outward === 1);
+    const pool = outward.length > 0 ? outward : cylFaces;
+    const sorted = [...pool].sort((a, b) => {
+      const ra = a.analytic?.kind === 'cylinder' ? a.analytic.radius : -Infinity;
+      const rb = b.analytic?.kind === 'cylinder' ? b.analytic.radius : -Infinity;
+      if (Math.abs(ra - rb) > 1e-4) return rb - ra;
+      const aHole = /(?:^|\.)(?:hole|inner|bore)/i.test(a.name!) ? 1 : 0;
+      const bHole = /(?:^|\.)(?:hole|inner|bore)/i.test(b.name!) ? 1 : 0;
+      if (aHole !== bHole) return aHole - bHole;
+      return lexCmp(a.name!, b.name!);
+    });
+    return sorted[0].name!;
+  }
+
+  const exact = brep.faces.find((f) => f.name === cleaned);
+  if (exact?.name) return exact.name;
+
+  const reqNorm = cleaned.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+  const reqBase = reqNorm.replace(/#\d+$/, '');
+  const cylMatches = cylFaces
+    .filter((f) => {
+      const nrm = f.name!.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+      return nrm === reqNorm || nrm.replace(/#\d+$/, '') === reqBase;
+    })
+    .sort((a, b) => lexCmp(a.name!, b.name!));
+  if (cylMatches.length > 0) {
+    const uniqueBases = new Set(cylMatches.map((f) => f.name!.replace(/#\d+$/, '')));
+    if (uniqueBases.size === 1) return cylMatches[0].name!;
+  }
+  return null;
+}
+
+/**
+ * Extracts the live B-Rep for `target` and resolves a cylindrical face name (semantic or explicit),
+ * throwing a clear domain error when no cylindrical face matches.
+ */
+export function resolveCylinderFaceOnTarget(
+  ctx: SliceEvaluatorContext,
+  target: BodyRecord,
+  rawToken: string,
+  targetId: string,
+  construct: string,
+  opts?: { readonly preferInner?: boolean },
+): string {
+  const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([target.nodeIdx]);
+  const key = bodyKey({ node: targetIdx, side: (target.side ?? 'solid') as Side }, subDoc.nodes);
+  const entries = partBreps(subDoc);
+  const entry = entries.find((e) => e.key === key) ?? (entries.length === 1 ? entries[0] : undefined);
+  if (!entry) throw new Error(`${construct} could not inspect B-Rep topology for "${targetId}"`);
+  const resolved = resolveBrepCylinderFaceName(entry.brep, rawToken, targetId, construct, opts);
+  if (resolved) return resolved;
+  throw new Error(`${construct} could not find cylindrical face "${unquoteToken(rawToken)}" on "${targetId}"`);
+}
+
+/**
+ * Resolves the mounting face for `frame_clamp` and `frame_lug`, supporting both planar rectangular
+ * frame members and cylindrical round-tube frame members (`frame profile=round`, #5952), including
+ * lossless round-trip of explicit `<cylFaceName>` and `<cylFaceName>@<dir>` tokens.
+ */
+export function resolveFrameAttachmentFaceName(
+  body: SliceBody,
+  rawFace: string | undefined,
+  targetId: string,
+  construct: string,
+  resolvePlanar: (body: SliceBody, raw: string, targetId: string, construct: string) => { name: string },
+): string {
+  const cleaned = rawFace !== undefined ? unquoteToken(rawFace) : 'top';
+  const lower = cleaned.toLowerCase();
+
+  const atIdx = cleaned.lastIndexOf('@');
+  const dirSuffix = atIdx > 0 ? cleaned.slice(atIdx + 1).trim().toLowerCase() : '';
+  const hasDirSuffix = atIdx > 0 && FRAME_DIR_TOKENS.has(dirSuffix);
+  const baseFace = hasDirSuffix ? cleaned.slice(0, atIdx).trim() : cleaned;
+
+  const findOuterCylinder = (): string | null => {
+    const curved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+    if (curved.length === 0) return null;
+    const outer = curved.filter((f) => !/(?:^|\.)(?:bore|inner|hole)\b/i.test(f.name!));
+    const pool = outer.length > 0 ? outer : curved;
+    const sorted = [...pool].sort(
+      (a, b) => ((b.area ?? -Infinity) - (a.area ?? -Infinity)) || lexCmp(a.name!, b.name!),
+    );
+    return sorted[0]?.name ?? null;
+  };
+
+  const matchExplicitCurvedFace = (token: string): string | null => {
+    if (!token) return null;
+    const curved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+    if (curved.length === 0) return null;
+    const exact = curved.find((f) => f.name === token);
+    if (exact?.name) return exact.name;
+    const reqNorm = token.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+    const reqBase = reqNorm.replace(/#\d+$/, '');
+    const matches = curved
+      .filter((f) => {
+        const nrm = f.name!.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+        return nrm === reqNorm || nrm.replace(/#\d+$/, '') === reqBase;
+      })
+      .sort((a, b) => lexCmp(a.name!, b.name!));
+    if (matches.length > 0) {
+      const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
+      if (uniqueBases.size === 1) return matches[0].name!;
+    }
+    return null;
+  };
+
+  if (lower === 'curved' || lower === 'outer' || lower === 'cylinder' || lower === 'cyl') {
+    const cyl = findOuterCylinder();
+    if (cyl) return cyl;
+    throw new Error(`${construct} could not find a cylindrical face on "${targetId}"`);
+  }
+
+  if (hasDirSuffix) {
+    const matchedCyl = matchExplicitCurvedFace(baseFace);
+    if (matchedCyl) {
+      return dirSuffix === 'top' ? matchedCyl : `${matchedCyl}@${dirSuffix}`;
+    }
+    return resolvePlanar(body, baseFace, targetId, construct).name;
+  }
+
+  try {
+    const planarName = resolvePlanar(body, cleaned, targetId, construct).name;
+    // On round-tube frame members (`profile=round`), directional queries like `face=front`/`back`
+    // can match the hollow tube's planar `.start`/`.end` end-cap instead of the cylindrical wall;
+    // route directional attachments onto the outer cylindrical tube wall (#5952).
+    if (FRAME_DIR_TOKENS.has(lower) && /(?:^|\.)(?:start|end)(?:#\d+)?$/i.test(planarName)) {
+      const cyl = findOuterCylinder();
+      if (cyl) {
+        return lower === 'top' ? cyl : `${cyl}@${lower}`;
+      }
+    }
+    return planarName;
+  } catch (err) {
+    if (FRAME_DIR_TOKENS.has(lower)) {
+      const cyl = findOuterCylinder();
+      if (cyl) {
+        return lower === 'top' ? cyl : `${cyl}@${lower}`;
+      }
+    }
+    const matchedCyl = matchExplicitCurvedFace(cleaned);
+    if (matchedCyl) return matchedCyl;
+    throw err;
+  }
+}
