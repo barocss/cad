@@ -68,7 +68,7 @@ export function tryEmitMixedCurveChainLines(
       const large = sweep > Math.PI + 1e-5;
       const cw = seg.direction === 'cw';
       const minR = chordR / 2;
-      const rSafe = r < minR ? minR : r;
+      const rSafe = r < minR ? Math.ceil(minR * 1e6) / 1e6 : r;
       out.push(`  arc to=[${fmtNum(ex)}, ${fmtNum(ey)}] r=${fmtNum(rSafe)}${cw ? ' cw=true' : ''}${large ? ' large=true' : ''}`);
     } else {
       const c1 = seg.controlPoints[1];

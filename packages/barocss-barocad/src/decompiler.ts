@@ -36,6 +36,7 @@ import {
   tryDecompileOpenPlanarSplinePath,
   tryDetectConcentricHoleRadius,
 } from './decompiler/sketchAndLoopDetectors.js';
+import { formatExactNurbsCurveSpec } from './decompiler/sketchWave1Emitter.js';
 import {
   SHELL_DIR_NAMES,
   createDecompileTransformContext,
@@ -388,53 +389,7 @@ export function decompileStudioDocToBarocad(
       const skId = `sk_${sketchSeq++}`;
       lines.push(formatSketchPlaneHeader(skId, skNode, planeNameOfNode, skOrigin));
       lines.push(...emitSketchPrimitiveLines(skNode, params));
-      const boreR = tryDetectConcentricHoleRadius(skNode, params);
-      if (boreR !== null && planeSpec.planeName === 'xy' && isZeroVec3(planeSpec.rot)) {
-        lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${suffix}`);
-        lines.push(`hole ${id} d=${fmtNum(boreR * 2)} through=true at=${fmtVec3([skOrigin[0], skOrigin[1], 0])}`);
-        const tSuffix = transformSuffix(rot, at);
-        if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
-      } else if (skNode.holes && skNode.holes.length > 0) {
-        // Preserve polygonal/multi-loop sketch holes (e.g. socket-head bolt hex recess) as exact subtracted cuts (#5616).
-        lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${suffix}`);
-        const cutOrigin: [number, number, number] = [
-          skOrigin[0] - nUnit[0] * 0.01,
-          skOrigin[1] - nUnit[1] * 0.01,
-          skOrigin[2] - nUnit[2] * 0.01,
-        ];
-        const cutAtArg = !isZeroVec3(cutOrigin) ? ` at=${fmtVec3(cutOrigin)}` : '';
-        const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
-        for (let hIdx = 0; hIdx < skNode.holes.length; hIdx++) {
-          const holeSegs = skNode.holes[hIdx];
-          if (!holeSegs || holeSegs.length === 0) continue;
-          const hSkId = `sk_${sketchSeq++}`;
-          let hCutId = `${id}_hole_${hIdx + 1}`;
-          let hSuffix = 2;
-          while (usedIds.has(hCutId)) {
-            hCutId = `${id}_hole_${hIdx + 1}_${hSuffix++}`;
-          }
-          usedIds.add(hCutId);
-          lines.push(`sketch ${hSkId} on ${planeSpec.planeName}${cutAtArg}${rotArg}:`);
-          if (holeSegs.length === 1 && holeSegs[0].kind === 'arc') {
-            const arc = holeSegs[0];
-            const cxH = numDim(arc.center[0], params);
-            const cyH = numDim(arc.center[1], params);
-            const sxH = numDim(arc.start[0], params);
-            const syH = numDim(arc.start[1], params);
-            const rH = Math.hypot(sxH - cxH, syH - cyH);
-            const cArgs = Math.abs(cxH) > 1e-6 || Math.abs(cyH) > 1e-6 ? ` cx=${fmtNum(cxH)} cy=${fmtNum(cyH)}` : '';
-            lines.push(`  circle r=${fmtNum(rH)}${cArgs}`);
-          } else {
-            lines.push(...emitSketchPrimitiveLines({ kind: 'sketch', profile: 'loop', segments: holeSegs }, params));
-          }
-          lines.push(`extrude ${hCutId} from ${hSkId} depth=${fmtNum(height + 0.02)}`);
-          lines.push(`subtract ${id} ${hCutId}`);
-        }
-        const tSuffix = transformSuffix(rot, at);
-        if (tSuffix) lines.push(`transform ${id}${tSuffix}`);
-      } else {
-        lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${transformSuffix(rot, at)}${suffix}`);
-      }
+      lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${transformSuffix(rot, at)}${suffix}`);
       continue;
     }
 
@@ -656,48 +611,56 @@ export function decompileStudioDocToBarocad(
           lines.push(`sketch ${pathId} on ${openSpline.planeName}${pathAtArg}${pathRotArg}:`);
           lines.push(...emitSketchPrimitiveLines(openSpline.sketchNode, params));
         } else {
-          const isSmoothCubic =
-            !filleted &&
+          const hasPiecewiseCubicKnots =
             node.path.degree === 3 &&
             (rawPts3.length - 1) % 3 === 0 &&
             rawPts3.length >= 4 &&
-            node.path.weights.every((w) => Math.abs(w - 1) < 1e-6);
-          const pts3 = filleted
-            ? filleted.points
-            : isSmoothCubic
-              ? rawPts3.filter((_, idx) => idx % 3 === 0)
-              : rawPts3;
-          const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
-          const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
-          const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
-          const pathOptArg = filleted
-            ? ` corner_r=${fmtNum(filleted.cornerR)}`
-            : isSmoothCubic
-              ? ' smooth=true'
-              : '';
-          if (Math.min(spanX, spanY, spanZ) > 1e-4) {
+            node.path.weights.every((w) => Math.abs(w - 1) < 1e-6) &&
+            node.path.knots.length === rawPts3.length + 4 &&
+            node.path.knots.slice(4, -4).every((k, idx, arr) => idx % 3 !== 0 || (arr[idx + 1] === k && arr[idx + 2] === k));
+          const isSmoothCubic = !filleted && hasPiecewiseCubicKnots;
+          const isGeneralBSpline = !filleted && !isSmoothCubic && node.path.degree >= 2 && rawPts3.length >= 4;
+          if (isGeneralBSpline) {
             lines.push(`sketch ${pathId} on xy:`);
-            lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${pathOptArg}`);
+            lines.push(`  path ${formatExactNurbsCurveSpec(node.path)}`);
           } else {
-            let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
-            let pathOrigin: [number, number, number] = [0, 0, 0];
-            let pts2: [number, number][];
-            if (spanZ <= spanX && spanZ <= spanY) {
-              pathPlane = 'xy';
-              pathOrigin = [0, 0, pts3[0][2]];
-              pts2 = pts3.map((p) => [p[0], p[1]]);
-            } else if (spanY <= spanX && spanY <= spanZ) {
-              pathPlane = 'xz';
-              pathOrigin = [0, pts3[0][1], 0];
-              pts2 = pts3.map((p) => [p[0], p[2]]);
+            const pts3 = filleted
+              ? filleted.points
+              : isSmoothCubic
+                ? rawPts3.filter((_, idx) => idx % 3 === 0)
+                : rawPts3;
+            const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
+            const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
+            const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
+            const pathOptArg = filleted
+              ? ` corner_r=${fmtNum(filleted.cornerR)}`
+              : isSmoothCubic
+                ? ' smooth=true'
+                : '';
+            if (Math.min(spanX, spanY, spanZ) > 1e-4) {
+              lines.push(`sketch ${pathId} on xy:`);
+              lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${pathOptArg}`);
             } else {
-              pathPlane = 'yz';
-              pathOrigin = [pts3[0][0], 0, 0];
-              pts2 = pts3.map((p) => [p[1], p[2]]);
+              let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
+              let pathOrigin: [number, number, number] = [0, 0, 0];
+              let pts2: [number, number][];
+              if (spanZ <= spanX && spanZ <= spanY) {
+                pathPlane = 'xy';
+                pathOrigin = [0, 0, pts3[0][2]];
+                pts2 = pts3.map((p) => [p[0], p[1]]);
+              } else if (spanY <= spanX && spanY <= spanZ) {
+                pathPlane = 'xz';
+                pathOrigin = [0, pts3[0][1], 0];
+                pts2 = pts3.map((p) => [p[0], p[2]]);
+              } else {
+                pathPlane = 'yz';
+                pathOrigin = [pts3[0][0], 0, 0];
+                pts2 = pts3.map((p) => [p[1], p[2]]);
+              }
+              const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
+              lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
+              lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${pathOptArg}`);
             }
-            const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
-            lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
-            lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${pathOptArg}`);
           }
         }
         const law = node.sectionLaw;

@@ -3324,3 +3324,81 @@ test('#5823, #5850, #5851 diagnostics classification, prefix-aware suggestions, 
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('Sketch Wave 1 adversarial validation refusals and prompt coverage', () => {
+  const badCases: readonly [string, RegExp][] = [
+    // ngon guards
+    ['sketch s on xy:\n  ngon sides=2 r=10\nextrude b from s depth=5', /sides must be an integer in 3\.\.64/i],
+    ['sketch s on xy:\n  ngon sides=65 r=10\nextrude b from s depth=5', /sides must be an integer in 3\.\.64/i],
+    ['sketch s on xy:\n  ngon sides=4.5 r=10\nextrude b from s depth=5', /sides must be an integer in 3\.\.64/i],
+    ['sketch s on xy:\n  ngon sides=6 r=0\nextrude b from s depth=5', /positive finite r/i],
+    ['sketch s on xy:\n  ngon sides=6 r=10 d=20\nextrude b from s depth=5', /either r= or d=/i],
+    ['sketch s on xy:\n  ngon sides=6 r=10 flat=true corner_r=10\nextrude b from s depth=5', /corner_r.*inradius/i],
+    ['sketch s on xy:\n  ngon sides=6 r=10 rot=1/0\nextrude b from s depth=5', /finite|division by zero/i],
+    // rot guards
+    ['sketch s on xy:\n  rect w=20 h=10 rot=1/0\nextrude b from s depth=5', /finite|division by zero/i],
+    ['sketch s on xy:\n  slot w=20 h=10 rot=1/0\nextrude b from s depth=5', /finite|division by zero/i],
+    ['sketch s on xy:\n  ellipse rx=20 ry=10 rot=1/0\nextrude b from s depth=5', /finite|division by zero/i],
+    // hole & hole_pattern guards
+    ['sketch s on xy:\n  hole circle r=5\nextrude b from s depth=5', /requires an outer sketch profile first/i],
+    ['sketch s on xy:\n  path [[0,0],[20,0],[20,20]]\n  hole circle r=3\nextrude b from s depth=5', /closed outer sketch profile/i],
+    ['sketch s on xy:\n  circle r=10\n  hole circle r=15\nextrude b from s depth=5', /strictly inside|touch or cross/i],
+    ['sketch s on xy:\n  circle r=30\n  hole circle r=8 cx=0 cy=0\n  hole circle r=8 cx=5 cy=0\nextrude b from s depth=5', /touch or cross/i],
+    ['sketch s on xy:\n  rect w=40 h=40\n  hole offset d=4\nextrude b from s depth=5', /negative d/i],
+    ['sketch s on xy:\n  circle r=30\n  hole_pattern circular count=1 r=15 circle r=3\nextrude b from s depth=5', /integer in 2\.\.512/i],
+    ['sketch s on xy:\n  circle r=30\n  hole_pattern circular count=6 r=0 circle r=3\nextrude b from s depth=5', /positive finite r/i],
+    ['sketch s on xy:\n  circle r=30\n  hole_pattern circular count=4 r=15 span=0 circle r=3\nextrude b from s depth=5', /span must be non-zero/i],
+    ['sketch s on xy:\n  rect w=80 h=40\n  hole_pattern linear count=3 step=[0,0] circle r=3\nextrude b from s depth=5', /non-zero finite 2D vector/i],
+    ['sketch s on xy:\n  rect w=80 h=40\n  hole_pattern circular count=4 r=15\nextrude b from s depth=5', /requires a hole shape/i],
+    // offset guards
+    ['sketch s on xy:\n  rect w=20 h=20\n  offset d=0\nextrude b from s depth=5', /non-zero finite distance/i],
+    ['sketch s on xy:\n  rect w=20 h=20\n  offset d=-15\nextrude b from s depth=5', /offset failed/i],
+    ['sketch s on xy:\n  rect w=20 h=20\n  offset d=2 join=chamfer\nextrude b from s depth=5', /round \| miter \| bevel/i],
+    ['sketch s on xy:\n  ellipse rx=20 ry=10\n  offset d=2\nextrude b from s depth=5', /offset supports/i],
+    // mirror guards
+    ['sketch s on xy:\n  move [0,0]\n  line [10,0]\n  line [10,10]\n  mirror axis=z\nextrude b from s depth=5', /axis=x or axis=y/i],
+    ['sketch s on xy:\n  move [0,0]\n  line [10,0]\n  line [10,10]\n  close\n  mirror axis=y\nextrude b from s depth=5', /open curve chain/i],
+    ['sketch s on xy:\n  rect w=20 h=10\n  mirror axis=y\nextrude b from s depth=5', /open curve chain/i],
+    ['sketch s on xy:\n  move [-5,0]\n  line [10,0]\n  line [10,10]\n  mirror axis=y\nextrude b from s depth=5', /crosses mirror axis/i],
+    ['sketch s on xy:\n  move [0,0]\n  line [0,20]\n  mirror axis=y\nextrude b from s depth=5', /entirely on the mirror axis/i],
+    // R2 Defect #5: exact analytical Bezier & arc axis-crossing guards (crossings missed by coarse [0.25,0.5,0.75] sampling)
+    ['sketch s on xy:\n  move [0.2, 0]\n  bezier c1=[-4, 0.5] c2=[20, 4] to=[10, 10]\n  mirror axis=y at=0\nextrude p from s depth=8', /crosses mirror axis/i],
+    ['sketch s on xy:\n  move [0, 5.2]\n  bezier c1=[0.5, 1] c2=[4, 25] to=[10, 15]\n  mirror axis=x at=5\nextrude p from s depth=8', /crosses mirror axis/i],
+    ['sketch s on xy:\n  move [1, 0]\n  arc to=[1, 10] r=6 cw=true\n  mirror axis=y at=0\nextrude p from s depth=8', /crosses mirror axis/i],
+    // R2 Defect #3: offset shrinking outer profile past existing holes must refuse immediately
+    ['sketch s on xy:\n  rect w=60 h=60\n  hole circle r=5 cx=22 cy=0\n  offset d=-12\nextrude p from s depth=10', /outside outer profile|strictly inside/i],
+    // R2 Defect #4: complete 2D multi-loop validation (non-convex L-notch, non-circle overlaps, nested holes)
+    ['sketch s on xy:\n  polygon [[0,0],[60,0],[60,20],[20,20],[20,60],[0,60]]\n  hole circle r=5 cx=45 cy=45\nextrude p from s depth=10', /outside outer profile/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole rect w=20 h=20 cx=-5 cy=0\n  hole rect w=20 h=20 cx=5 cy=0\nextrude p from s depth=10', /holes overlap|touch or cross/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole rect w=20 h=20 cx=0 cy=0\n  hole circle r=6 cx=12 cy=0\nextrude p from s depth=10', /holes overlap|touch or cross/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole slot w=24 h=8 cx=0 cy=0\n  hole polygon [[5, -8], [20, 0], [5, 8]]\nextrude p from s depth=10', /holes overlap|touch or cross/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole circle r=20 cx=0 cy=0\n  hole circle r=8 cx=0 cy=0\nextrude p from s depth=10', /nested holes are not allowed/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole circle r=8 cx=0 cy=0\n  hole circle r=20 cx=0 cy=0\nextrude p from s depth=10', /nested holes are not allowed/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole rect w=30 h=30 cx=0 cy=0\n  hole circle r=5 cx=2 cy=2\nextrude p from s depth=10', /nested holes are not allowed/i],
+    ['sketch s on xy:\n  circle r=20\n  hole rect w=30 h=30\nextrude p from s depth=10', /outside outer profile|touch or cross/i],
+    // equation_curve guards
+    ['sketch s on xy:\n  equation_curve y="0.02*x*x" x=[0, 20] unit=deg close=y-axis\nextrude b from s depth=5', /Invalid equation_curve unit/i],
+    ['sketch s on xy:\n  equation_curve y="0.02*x*x" x=[20, 0] close=y-axis\nextrude b from s depth=5', /upper bound.*greater than lower bound/i],
+    ['sketch s on xy:\n  equation_curve y="unknown_var * x" x=[0, 20] close=y-axis\nextrude b from s depth=5', /Unknown parameter/i],
+    ['sketch s on xy:\n  equation_curve y="0.02*x*x" x=[0, 20] samples=2 close=y-axis\nextrude b from s depth=5', /samples must be an integer in 4\.\.64/i],
+    ['sketch s on xy:\n  equation_curve y="sin(x)" x=[0, 10] close=none\nextrude b from s depth=5', /Cannot extrude open path sketch/i],
+    ['sketch s on xy:\n  equation_curve x=[0, 10] y="x*x" t=[0, 1]\nextrude b from s depth=5', /not both/i],
+  ];
+
+  for (const [script, pattern] of badCases) {
+    const res = compileBarocad(script);
+    assert.equal(res.ok, false, `expected failure for:\n${script}`);
+    if (!res.ok) {
+      assert.match(res.errors.join('; '), pattern, `unexpected error for:\n${script}\ngot: ${res.errors.join('; ')}`);
+    }
+  }
+
+  // Prompt documents all Sketch Wave 1 primitives & modifiers within budget
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('ngon sides=<3..64>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('equation_curve '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('mirror axis=x|y'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('offset d=<e>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('hole_pattern '));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

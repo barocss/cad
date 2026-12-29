@@ -63,10 +63,31 @@ function collectAllBrepFaceNames(doc: StudioDoc): Set<string> {
   return out;
 }
 
-function collectReferencedParams(value: unknown, out: Set<string>): void {
+function collectExprParams(
+  expr: string,
+  paramEnv: Readonly<Record<string, number>>,
+  out: Set<string>,
+  boundVar?: string,
+): void {
+  const re = /\b[A-Za-z_][A-Za-z0-9_]*\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(expr)) !== null) {
+    const ident = m[0];
+    if (ident === boundVar) continue;
+    if (Object.prototype.hasOwnProperty.call(paramEnv, ident)) {
+      out.add(ident);
+    }
+  }
+}
+
+function collectReferencedParams(
+  value: unknown,
+  paramEnv: Readonly<Record<string, number>>,
+  out: Set<string>,
+): void {
   if (!value || typeof value !== 'object') return;
   if (Array.isArray(value)) {
-    for (const item of value) collectReferencedParams(item, out);
+    for (const item of value) collectReferencedParams(item, paramEnv, out);
     return;
   }
   const rec = value as Record<string, unknown>;
@@ -74,7 +95,20 @@ function collectReferencedParams(value: unknown, out: Set<string>): void {
     out.add(rec.parameter);
     return;
   }
-  for (const v of Object.values(rec)) collectReferencedParams(v, out);
+  if (typeof rec.expr === 'string' && Object.keys(rec).length === 1) {
+    collectExprParams(rec.expr, paramEnv, out);
+    return;
+  }
+  if (
+    rec.kind === 'sketch' &&
+    rec.profile === 'equation-curve' &&
+    (rec.mode === 'parametric' || rec.mode === 'explicit')
+  ) {
+    const boundVar = rec.mode === 'parametric' ? 't' : 'x';
+    if (typeof rec.xExpr === 'string') collectExprParams(rec.xExpr, paramEnv, out, boundVar);
+    if (typeof rec.yExpr === 'string') collectExprParams(rec.yExpr, paramEnv, out, boundVar);
+  }
+  for (const v of Object.values(rec)) collectReferencedParams(v, paramEnv, out);
 }
 
 function collectUpstreamIndicesInNodes(allNodes: readonly ModelNode[], rootIdx: number): number[] {
@@ -239,7 +273,7 @@ function buildCanonicalSubgraph(
   }
 
   const refParams = new Set<string>();
-  collectReferencedParams(canonNodes, refParams);
+  collectReferencedParams(canonNodes, paramEnv, refParams);
   const canonParams: Record<string, number> = {};
   const paramParts: string[] = [];
   if (refParams.size > 0) {

@@ -1,6 +1,14 @@
 import type { SketchNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import { tryEmitMixedCurveChainLines } from './sketchChainEmitter.js';
 import {
+  emitCurveSketchLine,
+  emitEquationCurveLine,
+  emitSketchHoleLines,
+  formatSlotPrimitiveLine,
+  tryDetectAnyRoundedRectFromCorners,
+  tryDetectRotatedEllipseLoop,
+} from './sketchWave1Emitter.js';
+import {
   cross3,
   detectPlaneSpec,
   dot3,
@@ -740,6 +748,21 @@ export function emitSketchPrimitiveLines(
   sk: SketchNode,
   params: Readonly<Record<string, number>>,
 ): string[] {
+  const outerLines = emitOuterSketchPrimitiveLines(sk, params);
+  const holeLines = emitSketchHoleLines(sk.holes, params, tryDetectRoundedPolygonLoop);
+  return holeLines.length > 0 ? [...outerLines, ...holeLines] : outerLines;
+}
+
+function emitOuterSketchPrimitiveLines(
+  sk: SketchNode,
+  params: Readonly<Record<string, number>>,
+): string[] {
+  if (sk.profile === 'equation-curve') {
+    return [emitEquationCurveLine(sk, params)];
+  }
+  if (sk.profile === 'curve') {
+    return emitCurveSketchLine(sk, params);
+  }
   if (sk.profile === 'rectangle') {
     const x0 = numDim(sk.min[0], params);
     const y0 = numDim(sk.min[1], params);
@@ -765,20 +788,18 @@ export function emitSketchPrimitiveLines(
   }
   if (sk.profile === 'loop') {
     if (sk.slot) {
-      const { a, b, r } = sk.slot;
-      const w = Math.abs(b[0] - a[0]) + 2 * r;
-      const h = Math.abs(b[1] - a[1]) + 2 * r;
-      const cx = (a[0] + b[0]) / 2;
-      const cy = (a[1] + b[1]) / 2;
-      const centerArgs = Math.abs(cx) > 1e-6 || Math.abs(cy) > 1e-6 ? ` cx=${fmtNum(cx)} cy=${fmtNum(cy)}` : '';
-      return [`  slot w=${fmtNum(w)} h=${fmtNum(h)}${centerArgs}`];
+      return [formatSlotPrimitiveLine(sk.slot)];
     }
-    const ellipse = tryDetectEllipseLoop(sk, params);
-    if (ellipse) {
-      const centerArgs = Math.abs(ellipse.cx) > 1e-6 || Math.abs(ellipse.cy) > 1e-6
-        ? ` cx=${fmtNum(ellipse.cx)} cy=${fmtNum(ellipse.cy)}`
+    const rotEllipse = sk.closed !== false ? tryDetectRotatedEllipseLoop(sk.segments, params) : null;
+    if (rotEllipse) {
+      const centerArgs = Math.abs(rotEllipse.cx) > 1e-6 || Math.abs(rotEllipse.cy) > 1e-6
+        ? ` cx=${fmtNum(rotEllipse.cx)} cy=${fmtNum(rotEllipse.cy)}`
         : '';
-      return [`  ellipse rx=${fmtNum(ellipse.rx)} ry=${fmtNum(ellipse.ry)}${centerArgs}`];
+      const normRot = ((((rotEllipse.rotDeg + 180) % 360) + 360) % 360) - 180;
+      const rotArg = Math.abs(normRot) > 1e-5 && Math.abs(Math.abs(normRot) - 180) > 1e-5
+        ? ` rot=${fmtNum(normRot)}`
+        : '';
+      return [`  ellipse rx=${fmtNum(rotEllipse.rx)} ry=${fmtNum(rotEllipse.ry)}${centerArgs}${rotArg}`];
     }
     const roundedRect = tryDetectRoundedRectLoop(sk, params);
     if (roundedRect) {
@@ -794,6 +815,24 @@ export function emitSketchPrimitiveLines(
     }
     const roundedPoly = tryDetectRoundedPolygonLoop(sk, params);
     if (roundedPoly) {
+      const hasExplicitEnds =
+        sk.segments.length === 8 &&
+        sk.segments.every((s) => (s.kind === 'line' || s.kind === 'arc') && s.end !== undefined);
+      const anyRoundedRect = hasExplicitEnds
+        ? tryDetectAnyRoundedRectFromCorners(roundedPoly.points, roundedPoly.cornerR)
+        : null;
+      if (anyRoundedRect) {
+        const centerArgs = Math.abs(anyRoundedRect.cx) > 1e-6 || Math.abs(anyRoundedRect.cy) > 1e-6
+          ? ` cx=${fmtNum(anyRoundedRect.cx)} cy=${fmtNum(anyRoundedRect.cy)}`
+          : '';
+        const normRot = ((((anyRoundedRect.rotDeg + 180) % 360) + 360) % 360) - 180;
+        const rotArg = Math.abs(normRot) > 1e-5 && Math.abs(Math.abs(normRot) - 180) > 1e-5
+          ? ` rot=${fmtNum(normRot)}`
+          : '';
+        return [
+          `  rect w=${fmtNum(anyRoundedRect.w)} h=${fmtNum(anyRoundedRect.h)} r=${fmtNum(anyRoundedRect.r)}${centerArgs}${rotArg}`,
+        ];
+      }
       const ptsStr = roundedPoly.points.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
       return [`  polygon [${ptsStr}] corner_r=${fmtNum(roundedPoly.cornerR)}`];
     }
