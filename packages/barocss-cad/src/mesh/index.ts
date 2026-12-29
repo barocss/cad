@@ -23,6 +23,11 @@ export {
   type QuadGateConvertedResult, type QuadGateResult,
 } from './quad-quality-gate.js';
 export {
+  convertMeshToQuadCage,
+  type MeshQuadSymmetryOption, type MeshToQuadCageOptions, type MeshQuadCageData,
+  type MeshToQuadCageReport, type MeshToQuadCageResult,
+} from './mesh-to-quad-cage.js';
+export {
   convertMeshToCad,
   meshConvert,
   mesh,

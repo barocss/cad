@@ -507,6 +507,11 @@ export {
   type QuadGateOptions, type QuadGateBlockedResult, type QuadGateBlockedAfterRepairResult,
   type QuadGateConvertedResult, type QuadGateResult,
 } from './mesh/quad-quality-gate.js';
+export {
+  convertMeshToQuadCage,
+  type MeshQuadSymmetryOption, type MeshToQuadCageOptions, type MeshQuadCageData,
+  type MeshToQuadCageReport, type MeshToQuadCageResult,
+} from './mesh/mesh-to-quad-cage.js';
 export { isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, threadSolid, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './features/thread-solid.js';
 export {
   THREAD_CATALOG, listThreadCatalog, lookupThreadCatalog, parseThreadDesignation, checkCosmeticThreadDiameter, formatThreadCallout,
