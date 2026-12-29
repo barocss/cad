@@ -5,15 +5,24 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   ALL_TEST_SUITES,
+  BAROCAD_TEST_SUITES,
+  CLI_TEST_SUITES,
+  SDK_TEST_SUITES,
   classifyChangedFiles,
   isAnTTOnlyChange,
   isPureReleaseBumpCommit,
   isReleaseBumpAllowedFile,
   parsePureSemverBumpFileDiff,
+  partitionAffectedTestSuites,
   resolveCiLanes,
   selectAffectedTestSuites,
   shouldRunInteropWorldReader,
 } from './ci-affected.mjs';
+import {
+  CLI_TEST_WEIGHTS_SEC,
+  getCliTestWeight,
+  partitionCliTestsLpt,
+} from '../packages/barocss-cad-cli/scripts/test.mjs';
 import {
   normalizePackageJsonForHash,
   parseArgs as parseBuildLibraryArgs,
@@ -349,11 +358,11 @@ test('selectAffectedTestSuites filters PR suites safely while preserving full su
   );
   assert.deepEqual(
     selectAffectedTestSuites(['packages/barocss-cad-cli/src/cli.ts']),
-    ['cad-cli-1', 'cad-cli-2', 'cad-cli-3', 'ci-scripts'],
+    ['cad-cli-1', 'cad-cli-2', 'cad-cli-3', 'cad-cli-4', 'ci-scripts'],
   );
   assert.deepEqual(
     selectAffectedTestSuites(['packages/barocss-cad-agent/src/index.ts']),
-    ['cad-cli-1', 'cad-cli-2', 'cad-cli-3', 'cad-separated-packages', 'ci-scripts'],
+    ['cad-cli-1', 'cad-cli-2', 'cad-cli-3', 'cad-cli-4', 'cad-separated-packages', 'ci-scripts'],
   );
   assert.deepEqual(
     selectAffectedTestSuites(['packages/barocss-plugin-convergent-mesh/src/index.ts']),
@@ -369,7 +378,7 @@ test('selectAffectedTestSuites filters PR suites safely while preserving full su
   );
   assert.deepEqual(
     selectAffectedTestSuites(['packages/barocss-plugin-runtime/src/index.ts']),
-    ['plugin-runtime', 'ci-scripts'],
+    ['ci-scripts', 'plugin-runtime'],
   );
   assert.deepEqual(
     selectAffectedTestSuites(['examples/starters/basic/index.ts']),
@@ -414,16 +423,57 @@ test('barocad edits select dedicated barocad suite without dragging unrelated se
   );
 });
 
-test('ALL_TEST_SUITES stays 100% consistent with cad-ci.yml ci-parallel labels', () => {
-  const repoRoot = resolve(import.meta.dirname, '..');
-  const workflow = readFileSync(resolve(repoRoot, '.github/workflows/cad-ci.yml'), 'utf8');
-  const parallelMatch = workflow.match(/node scripts\/ci-parallel\.mjs[^\n]*\n([\s\S]*?)\n\n/);
-  assert.ok(parallelMatch, 'expected ci-parallel.mjs invocation in cad-ci.yml');
-  const labels = [...parallelMatch[1].matchAll(/"([a-z0-9-]+)::/g)].map(m => m[1]);
-  assert.deepEqual(labels, [...ALL_TEST_SUITES]);
+test('partitionAffectedTestSuites routes PR suites cleanly to test-barocad, test-cli, and test-sdk runners', () => {
+  const barocadPr = partitionAffectedTestSuites(selectAffectedTestSuites(['packages/barocss-barocad/src/compiler.ts']));
+  assert.equal(barocadPr.run_test_barocad, true);
+  assert.equal(barocadPr.run_test_cli, false);
+  assert.equal(barocadPr.run_test_sdk, true);
+  assert.deepEqual(barocadPr.test_suites_barocad, ['barocad']);
+  assert.deepEqual(barocadPr.test_suites_cli, []);
+  assert.deepEqual(barocadPr.test_suites_sdk, ['ci-scripts']);
+
+  const cliPr = partitionAffectedTestSuites(selectAffectedTestSuites(['packages/barocss-cad-cli/src/cli.ts']));
+  assert.equal(cliPr.run_test_barocad, false);
+  assert.equal(cliPr.run_test_cli, true);
+  assert.equal(cliPr.run_test_sdk, true);
+  assert.deepEqual(cliPr.test_suites_cli, ['cad-cli-1', 'cad-cli-2', 'cad-cli-3', 'cad-cli-4']);
+
+  const viewerPr = partitionAffectedTestSuites(selectAffectedTestSuites(['packages/barocss-viewer/src/index.ts']));
+  assert.equal(viewerPr.run_test_barocad, false);
+  assert.equal(viewerPr.run_test_cli, false);
+  assert.equal(viewerPr.run_test_sdk, true);
+  assert.deepEqual(viewerPr.test_suites_sdk, ['viewer', 'cad-react', 'ci-scripts']);
+
+  const fullRun = partitionAffectedTestSuites(selectAffectedTestSuites(['pnpm-lock.yaml']));
+  assert.equal(fullRun.run_test_barocad, true);
+  assert.equal(fullRun.run_test_cli, true);
+  assert.equal(fullRun.run_test_sdk, true);
+  assert.deepEqual(
+    [...fullRun.test_suites_barocad, ...fullRun.test_suites_cli, ...fullRun.test_suites_sdk],
+    [...ALL_TEST_SUITES],
+  );
 });
 
-test('cad-cli test runner --shard=1/3, 2/3, 3/3 partitions all 76 tests disjointly and completely', () => {
+test('ALL_TEST_SUITES stays 100% consistent with cad-ci.yml parallel runner ci-parallel labels and test gate', () => {
+  const repoRoot = resolve(import.meta.dirname, '..');
+  const workflow = readFileSync(resolve(repoRoot, '.github/workflows/cad-ci.yml'), 'utf8');
+  const blocks = [...workflow.matchAll(/node scripts\/ci-parallel\.mjs[^\n]*\n([\s\S]*?)(?:\n\n|$)/g)];
+  assert.equal(blocks.length, 3, `expected 3 ci-parallel.mjs blocks (barocad, cli, sdk), got ${blocks.length}`);
+
+  const perRunnerLabels = blocks.map(b => [...b[1].matchAll(/"([a-z0-9-]+)::/g)].map(m => m[1]));
+  assert.deepEqual(perRunnerLabels[0], [...BAROCAD_TEST_SUITES]);
+  assert.deepEqual(perRunnerLabels[1], [...CLI_TEST_SUITES]);
+  assert.deepEqual(perRunnerLabels[2], [...SDK_TEST_SUITES]);
+
+  const combined = perRunnerLabels.flat();
+  assert.equal(new Set(combined).size, combined.length, 'duplicate suite label across parallel runners');
+  assert.deepEqual(combined, [...ALL_TEST_SUITES]);
+
+  // Verify the lightweight `test` gate job aggregates all 3 parallel runners with `always()`.
+  assert.match(workflow, /\n {2}test:\n {4}needs: \[changes, test-barocad, test-cli, test-sdk\]\n {4}if: "always\(\) && /);
+});
+
+test('cad-cli test runner --shard=1/4..4/4 partitions all 76 tests LPT-balanced, disjointly, and completely', () => {
   const repoRoot = resolve(import.meta.dirname, '..');
   const cliScript = resolve(repoRoot, 'packages/barocss-cad-cli/scripts/test.mjs');
   const list = args => {
@@ -438,34 +488,51 @@ test('cad-cli test runner --shard=1/3, 2/3, 3/3 partitions all 76 tests disjoint
   const all = list([]);
   assert.equal(all.length, 76, `expected 76 cad-cli tests, got ${all.length}`);
 
-  const shards = [list(['--shard=1/3']), list(['--shard=2/3']), list(['--shard=3/3'])];
-  assert.deepEqual(shards.map(s => s.length), [26, 25, 25]);
+  const shards4 = [
+    list(['--shard=1/4']),
+    list(['--shard=2/4']),
+    list(['--shard=3/4']),
+    list(['--shard=4/4']),
+  ];
 
-  // Pairwise intersection === 0
-  for (let i = 0; i < shards.length; i++) {
-    const setI = new Set(shards[i]);
-    for (let j = i + 1; j < shards.length; j++) {
-      for (const name of shards[j]) {
+  // Pairwise intersection === 0 across all 4 shards
+  for (let i = 0; i < shards4.length; i++) {
+    assert.ok(shards4[i].length > 0, `shard ${i + 1}/4 must be non-empty`);
+    const setI = new Set(shards4[i]);
+    for (let j = i + 1; j < shards4.length; j++) {
+      for (const name of shards4[j]) {
         assert.ok(!setI.has(name), `duplicate test ${name} in shards ${i + 1} and ${j + 1}`);
       }
     }
   }
 
-  // Union === all 76 tests
-  const union = shards.flat().sort();
-  assert.equal(union.length, all.length);
-  assert.deepEqual(union, [...all].sort());
+  // Union === all 76 tests (0 dropped, 0 duplicated)
+  const union4 = shards4.flat().sort();
+  assert.equal(union4.length, all.length);
+  assert.deepEqual(union4, [...all].sort());
 
-  // Deterministic interleaved distribution (not alphabetical contiguous chunks)
-  assert.equal(shards[0][0], all[0]);
-  assert.equal(shards[1][0], all[1]);
-  assert.equal(shards[2][0], all[2]);
-  assert.equal(shards[0][1], all[3]);
+  // Top 4 slowest tests must each lead a distinct shard (LPT distribution, never stacked)
+  assert.equal(shards4[0][0], 'cli.test.ts');
+  assert.equal(shards4[1][0], 'feat-1348-e2e.test.ts');
+  assert.equal(shards4[2][0], 'mcp-e2e.test.ts');
+  assert.equal(shards4[3][0], 'plugin-cli.test.ts');
+
+  // Balanced estimated load across all 4 shards (max/min <= 1.15)
+  const loads4 = shards4.map(s => s.reduce((acc, f) => acc + getCliTestWeight(f), 0));
+  const maxLoad = Math.max(...loads4);
+  const minLoad = Math.min(...loads4);
+  assert.ok(maxLoad / minLoad <= 1.15, `expected balanced 4-shard LPT loads, got ${JSON.stringify(loads4)}`);
+
+  // Direct helper parity + 3-shard partitioning completeness
+  assert.deepEqual(partitionCliTestsLpt(all, 4), shards4);
+  const shards3 = partitionCliTestsLpt(all, 3);
+  assert.deepEqual(shards3.flat().sort(), [...all].sort());
+  assert.ok(CLI_TEST_WEIGHTS_SEC['cli.test.ts'] > 30);
 
   // Invalid shard and concurrency arguments exit 1
   for (const badArgs of [
-    ['--shard=0/3'],
-    ['--shard=4/3'],
+    ['--shard=0/4'],
+    ['--shard=5/4'],
     ['--shard=1/0'],
     ['--shard=abc'],
     ['--shard=1/2/3'],

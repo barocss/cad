@@ -175,3 +175,23 @@ test('planChangedTestRuns skips packages already covered in full by AFFECTED_TES
   assert.equal(plans.length, 3);
   assert.deepEqual(plans.map(p => p.pkgDir).sort(), ['barocss-cad', 'barocss-cad-react', 'barocss-viewer']);
 });
+
+test('resolveCoveredPackagesFromEnv marks barocss-cad-cli covered only when all 4 shards are active (preserves CAE reverse-dep tests)', () => {
+  const fullCli = resolveCoveredPackagesFromEnv({
+    EVENT_NAME: 'pull_request',
+    AFFECTED_TEST_SUITES: 'cad-cli-1,cad-cli-2,cad-cli-3,cad-cli-4,ci-scripts',
+  });
+  assert.equal(fullCli.has('barocss-cad-cli'), true);
+
+  const partialCli = resolveCoveredPackagesFromEnv({
+    EVENT_NAME: 'pull_request',
+    AFFECTED_TEST_SUITES: 'cad-cli-1,cad-cli-2,ci-scripts',
+  });
+  assert.equal(partialCli.has('barocss-cad-cli'), false);
+
+  const caeOnly = resolveCoveredPackagesFromEnv({
+    EVENT_NAME: 'pull_request',
+    AFFECTED_TEST_SUITES: 'cad-separated-packages,ci-scripts',
+  });
+  assert.equal(caeOnly.has('barocss-cad-cli'), false);
+});

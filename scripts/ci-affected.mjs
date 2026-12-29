@@ -39,27 +39,42 @@ const GLOBAL_CONFIG_FILES = Object.freeze([
   'scripts/ci-affected.mjs',
 ]);
 
-export const ALL_TEST_SUITES = Object.freeze([
+export const BAROCAD_TEST_SUITES = Object.freeze([
+  'barocad',
+]);
+
+export const CLI_TEST_SUITES = Object.freeze([
   'cad-cli-1',
   'cad-cli-2',
   'cad-cli-3',
+  'cad-cli-4',
+]);
+
+// Ordered LPT (Longest Processing Time first) so slowest suites start immediately
+// on all 4 vCPUs and never stall the tail of `test-sdk`.
+export const SDK_TEST_SUITES = Object.freeze([
   'viewer',
-  'plugin-convergent-mesh',
-  'plugin-lattice-3mf',
-  'plugin-vcarve-text',
-  'plugin-runtime',
-  'gpu-contracts',
   'cad-api-and-step',
-  'barocad',
-  'cad-separated-packages',
+  'gpu-contracts',
+  'plugin-convergent-mesh',
   'plugin-wave2',
-  'plugin-plm-streaming',
   'cad-parts-frames',
-  'cad-model-smoke',
   'cad-react',
+  'plugin-lattice-3mf',
+  'cad-separated-packages',
+  'cad-model-smoke',
   'physics',
+  'plugin-vcarve-text',
   'starters',
   'ci-scripts',
+  'plugin-plm-streaming',
+  'plugin-runtime',
+]);
+
+export const ALL_TEST_SUITES = Object.freeze([
+  ...BAROCAD_TEST_SUITES,
+  ...CLI_TEST_SUITES,
+  ...SDK_TEST_SUITES,
 ]);
 
 const INTEROP_WORLD_READER_PREFIXES = Object.freeze([
@@ -78,6 +93,7 @@ const SUITE_PATH_TRIGGERS = Object.freeze([
   { suite: 'cad-cli-1', prefixes: ['packages/barocss-cad-cli/', 'packages/barocss-cad-agent/'] },
   { suite: 'cad-cli-2', prefixes: ['packages/barocss-cad-cli/', 'packages/barocss-cad-agent/'] },
   { suite: 'cad-cli-3', prefixes: ['packages/barocss-cad-cli/', 'packages/barocss-cad-agent/'] },
+  { suite: 'cad-cli-4', prefixes: ['packages/barocss-cad-cli/', 'packages/barocss-cad-agent/'] },
   { suite: 'barocad', prefixes: ['packages/barocss-barocad/'] },
   { suite: 'cad-separated-packages', prefixes: ['packages/barocss-cad-solver/', 'packages/barocss-cad-drawing/', 'packages/barocss-cad-agent/', 'packages/barocss-cad-cae/'] },
   { suite: 'plugin-plm-streaming', prefixes: ['packages/barocss-plugin-plm-streaming/'] },
@@ -336,6 +352,25 @@ export function selectAffectedTestSuites(files, { forceAll = false } = {}) {
 }
 
 /**
+ * Splits affected test suites across the 3 parallel GitHub Actions test runners
+ * (`test-barocad`, `test-cli`, `test-sdk`), preserving each runner's LPT order.
+ */
+export function partitionAffectedTestSuites(suites) {
+  const selected = new Set(Array.isArray(suites) ? suites : []);
+  const test_suites_barocad = BAROCAD_TEST_SUITES.filter(suite => selected.has(suite));
+  const test_suites_cli = CLI_TEST_SUITES.filter(suite => selected.has(suite));
+  const test_suites_sdk = SDK_TEST_SUITES.filter(suite => selected.has(suite));
+  return {
+    run_test_barocad: test_suites_barocad.length > 0,
+    run_test_cli: test_suites_cli.length > 0,
+    run_test_sdk: test_suites_sdk.length > 0,
+    test_suites_barocad,
+    test_suites_cli,
+    test_suites_sdk,
+  };
+}
+
+/**
  * Resolves full GitHub Actions lane flags, routing verified pure release bumps
  * to the lightweight `release-check` lane instead of rebuilding/retesting unchanged code.
  */
@@ -524,13 +559,21 @@ function main() {
   });
   const run_antt_only = !result.run_release_check && isAnTTOnlyChange(detected.files, { forceAll: detected.forceAll });
   const run_interop_world_reader = !result.run_release_check && shouldRunInteropWorldReader(detected.files, { forceAll: detected.forceAll });
-  const test_suites = selectAffectedTestSuites(detected.files, { forceAll: detected.forceAll }).join(',');
+  const selectedSuites = selectAffectedTestSuites(detected.files, { forceAll: detected.forceAll });
+  const test_suites = selectedSuites.join(',');
+  const partitioned = partitionAffectedTestSuites(selectedSuites);
 
   const outputs = {
     ...result,
     run_antt_only,
     run_interop_world_reader,
     test_suites,
+    run_test_barocad: partitioned.run_test_barocad,
+    run_test_cli: partitioned.run_test_cli,
+    run_test_sdk: partitioned.run_test_sdk,
+    test_suites_barocad: partitioned.test_suites_barocad.join(','),
+    test_suites_cli: partitioned.test_suites_cli.join(','),
+    test_suites_sdk: partitioned.test_suites_sdk.join(','),
   };
   const summary = {
     forceAll: detected.forceAll,

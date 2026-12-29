@@ -3,6 +3,69 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Measured relative execution weights (seconds) for heavy CLI test files.
+ * Used by `partitionCliTestsLpt` for deterministic LPT (Longest Processing Time
+ * first) bin-packing across `--shard=i/N` buckets so no shard becomes a tail bottleneck.
+ * Any unlisted test file receives `DEFAULT_CLI_TEST_WEIGHT_SEC`.
+ */
+export const CLI_TEST_WEIGHTS_SEC = Object.freeze({
+  'cli.test.ts': 64.0,
+  'feat-1348-e2e.test.ts': 33.2,
+  'mcp-e2e.test.ts': 31.2,
+  'plugin-cli.test.ts': 13.2,
+  'clean-room-plugin-e2e.test.ts': 12.0,
+  'snapshot-bbox-1290.test.ts': 10.7,
+  'skills-mcp.test.ts': 8.5,
+  'explode-text-mcp-cli.test.ts': 8.2,
+  'trusted-cache-plugin-namespace-cli-3869.test.ts': 6.3,
+  'init-studio-mcp.test.ts': 6.2,
+  'skills-marketplace-evals-4684-4685-4687.test.ts': 4.9,
+  'mcp-step-log.test.ts': 4.6,
+  'fea-mesh-convergence.test.ts': 2.7,
+  'export-studio-preview.test.ts': 2.6,
+  'compare-picture.test.ts': 2.6,
+  'mesh-check-repair-and-vision-mcp-4895-4946.test.ts': 2.5,
+  'export-variants-3872.test.ts': 2.2,
+  'pcb-mcp-cli-4890.test.ts': 2.2,
+  'mcp-plugin-discovery.test.ts': 2.1,
+  'mcp-normalize.test.ts': 2.0,
+});
+
+export const DEFAULT_CLI_TEST_WEIGHT_SEC = 1.2;
+
+export function getCliTestWeight(fileName) {
+  return CLI_TEST_WEIGHTS_SEC[fileName] ?? DEFAULT_CLI_TEST_WEIGHT_SEC;
+}
+
+/**
+ * Deterministic LPT (Longest Processing Time first) bin-packer.
+ * Partitions 100% of `files` disjointly into `totalShards` balanced buckets,
+ * preserving descending weight order within each bucket so intra-shard
+ * concurrency also starts the slowest tests first.
+ */
+export function partitionCliTestsLpt(files, totalShards) {
+  const total = parsePositiveInt(totalShards, 'totalShards');
+  const sorted = [...files].sort((a, b) => {
+    const dw = getCliTestWeight(b) - getCliTestWeight(a);
+    if (dw !== 0) return dw;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  const buckets = Array.from({ length: total }, () => ({ load: 0, files: [] }));
+  for (const file of sorted) {
+    let bestIdx = 0;
+    for (let i = 1; i < buckets.length; i++) {
+      if (buckets[i].load < buckets[bestIdx].load) {
+        bestIdx = i;
+      }
+    }
+    buckets[bestIdx].files.push(file);
+    buckets[bestIdx].load += getCliTestWeight(file);
+  }
+  return buckets.map(b => b.files);
+}
 
 function parsePositiveInt(raw, label) {
   const n = Number(raw);
@@ -12,7 +75,7 @@ function parsePositiveInt(raw, label) {
   return n;
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const patterns = [];
   let shard = null;
   let testConcurrency = null;
@@ -64,63 +127,72 @@ function parseArgs(argv) {
   return { patterns, shard, testConcurrency, listOnly };
 }
 
-const root = resolve(import.meta.dirname, '..');
-const dir = join(root, 'test');
+async function main() {
+  const root = resolve(import.meta.dirname, '..');
+  const dir = join(root, 'test');
 
-let parsed;
-try {
-  parsed = parseArgs(process.argv.slice(2));
-} catch (err) {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-}
-
-const { patterns, shard, testConcurrency, listOnly } = parsed;
-let tests = readdirSync(dir)
-  .filter(name => name.endsWith('.test.ts') && (!patterns.length || patterns.some(p => name.includes(p))))
-  .sort();
-
-if (shard) {
-  tests = tests.filter((_, idx) => idx % shard.total === shard.index - 1);
-}
-
-if (!tests.length) {
-  console.error(`no test file matches ${patterns.join(', ') || '(all)'}${shard ? ` (shard ${shard.index}/${shard.total})` : ''}`);
-  process.exit(1);
-}
-
-if (listOnly) {
-  process.stdout.write(`${tests.join('\n')}\n`);
-  process.exit(0);
-}
-
-const out = mkdtempSync(join(tmpdir(), 'barocss-cad-cli-test-'));
-let exitCode = 1;
-try {
-  await build({
-    entryPoints: tests.map(t => join(dir, t)),
-    outdir: out,
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node22',
-    define: {
-      'import.meta.dirname': JSON.stringify(dir),
-    },
-    splitting: true,
-    chunkNames: 'chunks/[name]-[hash]',
-    outExtension: { '.js': '.mjs' },
-    logLevel: 'warning',
-  });
-  const built = tests.map(t => join(out, t.replace(/\.ts$/, '.mjs')));
-  const nodeTestArgs = ['--test'];
-  if (testConcurrency !== null) {
-    nodeTestArgs.push(`--test-concurrency=${Math.min(testConcurrency, built.length)}`);
+  let parsed;
+  try {
+    parsed = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
   }
-  nodeTestArgs.push(...built);
-  const res = spawnSync(process.execPath, nodeTestArgs, { stdio: 'inherit' });
-  exitCode = res.status ?? 1;
-} finally {
-  rmSync(out, { recursive: true, force: true });
+
+  const { patterns, shard, testConcurrency, listOnly } = parsed;
+  let tests = readdirSync(dir)
+    .filter(name => name.endsWith('.test.ts') && (!patterns.length || patterns.some(p => name.includes(p))))
+    .sort();
+
+  if (shard) {
+    tests = partitionCliTestsLpt(tests, shard.total)[shard.index - 1] ?? [];
+  } else {
+    // Also order unsharded runs LPT (slowest first) so parallel workers finish together.
+    tests = partitionCliTestsLpt(tests, 1)[0] ?? [];
+  }
+
+  if (!tests.length) {
+    console.error(`no test file matches ${patterns.join(', ') || '(all)'}${shard ? ` (shard ${shard.index}/${shard.total})` : ''}`);
+    process.exit(1);
+  }
+
+  if (listOnly) {
+    process.stdout.write(`${tests.join('\n')}\n`);
+    process.exit(0);
+  }
+
+  const out = mkdtempSync(join(tmpdir(), 'barocss-cad-cli-test-'));
+  let exitCode = 1;
+  try {
+    await build({
+      entryPoints: tests.map(t => join(dir, t)),
+      outdir: out,
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node22',
+      define: {
+        'import.meta.dirname': JSON.stringify(dir),
+      },
+      splitting: true,
+      chunkNames: 'chunks/[name]-[hash]',
+      outExtension: { '.js': '.mjs' },
+      logLevel: 'warning',
+    });
+    const built = tests.map(t => join(out, t.replace(/\.ts$/, '.mjs')));
+    const nodeTestArgs = ['--test'];
+    if (testConcurrency !== null) {
+      nodeTestArgs.push(`--test-concurrency=${Math.min(testConcurrency, built.length)}`);
+    }
+    nodeTestArgs.push(...built);
+    const res = spawnSync(process.execPath, nodeTestArgs, { stdio: 'inherit' });
+    exitCode = res.status ?? 1;
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+  process.exit(exitCode);
 }
-process.exit(exitCode);
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

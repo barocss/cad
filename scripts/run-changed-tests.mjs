@@ -37,19 +37,26 @@ export const FULL_SUITE_COVERED_PACKAGES = Object.freeze({
   'plugin-wave2': ['barocss-plugin-ai-diff', 'barocss-plugin-mold-plastics'],
 });
 
+const FULL_CLI_SHARD_SUITES = Object.freeze(['cad-cli-1', 'cad-cli-2', 'cad-cli-3', 'cad-cli-4']);
+
 /**
  * Resolves package directory names that will already be tested in full by the
- * subsequent `ci-parallel.mjs` step, given `AFFECTED_TEST_SUITES` and `EVENT_NAME`.
+ * parallel CI test runners (`test-barocad`, `test-cli`, `test-sdk`), given
+ * `AFFECTED_TEST_SUITES` and `EVENT_NAME`.
  */
 export function resolveCoveredPackagesFromEnv(env = process.env) {
   const eventName = env.EVENT_NAME ?? '';
   const rawSuites = (env.AFFECTED_TEST_SUITES ?? '').trim();
   const covered = new Set();
   if (eventName === 'pull_request' && rawSuites) {
-    for (const suite of rawSuites.split(',').map(s => s.trim()).filter(Boolean)) {
+    const suiteSet = new Set(rawSuites.split(',').map(s => s.trim()).filter(Boolean));
+    for (const suite of suiteSet) {
       for (const pkg of FULL_SUITE_COVERED_PACKAGES[suite] ?? []) {
         covered.add(pkg);
       }
+    }
+    if (FULL_CLI_SHARD_SUITES.every(s => suiteSet.has(s))) {
+      covered.add('barocss-cad-cli');
     }
     return covered;
   }
@@ -57,6 +64,7 @@ export function resolveCoveredPackagesFromEnv(env = process.env) {
     for (const pkgs of Object.values(FULL_SUITE_COVERED_PACKAGES)) {
       for (const pkg of pkgs) covered.add(pkg);
     }
+    covered.add('barocss-cad-cli');
   }
   return covered;
 }

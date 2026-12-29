@@ -26,6 +26,12 @@ jobs:
       run_antt_only: ${{ steps.affected.outputs.run_antt_only }}
       run_interop_world_reader: ${{ steps.affected.outputs.run_interop_world_reader }}
       test_suites: ${{ steps.affected.outputs.test_suites }}
+      run_test_barocad: ${{ steps.affected.outputs.run_test_barocad }}
+      run_test_cli: ${{ steps.affected.outputs.run_test_cli }}
+      run_test_sdk: ${{ steps.affected.outputs.run_test_sdk }}
+      test_suites_barocad: ${{ steps.affected.outputs.test_suites_barocad }}
+      test_suites_cli: ${{ steps.affected.outputs.test_suites_cli }}
+      test_suites_sdk: ${{ steps.affected.outputs.test_suites_sdk }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -222,11 +228,138 @@ jobs:
           pnpm check:antt-invariants
           node --test scripts/check-antt-invariants.test.mjs
 
-  test:
+  test-barocad:
     needs: changes
-    if: "needs.changes.outputs.run_tests == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true')"
+    if: "needs.changes.outputs.run_tests == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true') && (github.event_name != 'pull_request' || needs.changes.outputs.run_test_barocad == 'true')"
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Restore built library artifacts cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .libbuild
+            packages/barocss-cad/dist
+            packages/barocss-cad-solver/dist
+            packages/barocss-cad-cae/dist
+            packages/barocss-cad-frames/dist
+            packages/barocss-cad-sheet/dist
+            packages/barocss-cad-parts/dist
+            packages/barocss-cad-interop/dist
+            packages/barocss-gpu/dist
+            packages/barocss-physics/dist
+            packages/barocss-cad-projection/dist
+            packages/barocss-viewer/dist
+            packages/barocss-cad-react/dist
+            packages/barocss-cad-model/dist
+            packages/barocss-cad-drawing/dist
+            packages/barocss-cad-agent/dist
+            packages/barocss-barocad/dist
+            packages/barocss-cad-cli/dist
+            packages/barocss-plugin-plm-streaming/dist
+            packages/barocss-plugin-ai-diff/dist
+            packages/barocss-plugin-mold-plastics/dist
+            packages/barocss-plugin-convergent-mesh/dist
+            packages/barocss-plugin-lattice-3mf/dist
+            packages/barocss-plugin-vcarve-text/dist
+            packages/barocss-plugin-runtime/dist
+          key: libbuild-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs', 'packages/barocss-cad/scripts/tool.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            libbuild-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs', 'packages/barocss-cad/scripts/tool.mjs') }}-
+            libbuild-tsgo-sdk-${{ runner.os }}-
+      - name: Build @barocss/cad dist if missing or stale
+        run: node scripts/build-library.mjs --only=barocss-cad
+      - name: Run @barocss/barocad test suite on dedicated runner
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          AFFECTED_TEST_SUITES_BAROCAD: ${{ needs.changes.outputs.test_suites_barocad }}
+        run: |
+          ONLY_FLAG=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$AFFECTED_TEST_SUITES_BAROCAD" ]; then
+            ONLY_FLAG="--only=${AFFECTED_TEST_SUITES_BAROCAD}"
+          fi
+          node scripts/ci-parallel.mjs --concurrency=4 $ONLY_FLAG \
+            "barocad::pnpm --filter @barocss/barocad test"
+
+  test-cli:
+    needs: changes
+    if: "needs.changes.outputs.run_tests == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true') && (github.event_name != 'pull_request' || needs.changes.outputs.run_test_cli == 'true')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Restore built library artifacts cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .libbuild
+            packages/barocss-cad/dist
+            packages/barocss-cad-solver/dist
+            packages/barocss-cad-cae/dist
+            packages/barocss-cad-frames/dist
+            packages/barocss-cad-sheet/dist
+            packages/barocss-cad-parts/dist
+            packages/barocss-cad-interop/dist
+            packages/barocss-gpu/dist
+            packages/barocss-physics/dist
+            packages/barocss-cad-projection/dist
+            packages/barocss-viewer/dist
+            packages/barocss-cad-react/dist
+            packages/barocss-cad-model/dist
+            packages/barocss-cad-drawing/dist
+            packages/barocss-cad-agent/dist
+            packages/barocss-barocad/dist
+            packages/barocss-cad-cli/dist
+            packages/barocss-plugin-plm-streaming/dist
+            packages/barocss-plugin-ai-diff/dist
+            packages/barocss-plugin-mold-plastics/dist
+            packages/barocss-plugin-convergent-mesh/dist
+            packages/barocss-plugin-lattice-3mf/dist
+            packages/barocss-plugin-vcarve-text/dist
+            packages/barocss-plugin-runtime/dist
+          key: libbuild-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs', 'packages/barocss-cad/scripts/tool.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            libbuild-tsgo-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs', 'packages/barocss-cad/scripts/tool.mjs') }}-
+            libbuild-tsgo-sdk-${{ runner.os }}-
+      - name: Build @barocss/cad and @barocss/cad-cae dists for CLI contract tests
+        run: node scripts/build-library.mjs --only=barocss-cad,barocss-cad-cae
+      - name: Run LPT-balanced @barocss/cad-cli 4-shard test suites in parallel
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          AFFECTED_TEST_SUITES_CLI: ${{ needs.changes.outputs.test_suites_cli }}
+        run: |
+          ONLY_FLAG=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$AFFECTED_TEST_SUITES_CLI" ]; then
+            ONLY_FLAG="--only=${AFFECTED_TEST_SUITES_CLI}"
+          fi
+          node scripts/ci-parallel.mjs --concurrency=4 $ONLY_FLAG \
+            "cad-cli-1::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=1/4 --test-concurrency=2" \
+            "cad-cli-2::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=2/4 --test-concurrency=2" \
+            "cad-cli-3::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=3/4 --test-concurrency=2" \
+            "cad-cli-4::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=4/4 --test-concurrency=2"
+
+  test-sdk:
+    needs: changes
+    if: "needs.changes.outputs.run_tests == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true') && (github.event_name != 'pull_request' || needs.changes.outputs.run_test_sdk == 'true')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -281,36 +414,61 @@ jobs:
           PUSH_SHA: ${{ github.sha }}
           AFFECTED_TEST_SUITES: ${{ needs.changes.outputs.test_suites }}
         run: node scripts/run-changed-tests.mjs
-      - name: Run SDK unit and integration test suites in parallel
+      - name: Run SDK & plugin test suites in LPT order (slowest first)
         env:
           EVENT_NAME: ${{ github.event_name }}
-          AFFECTED_TEST_SUITES: ${{ needs.changes.outputs.test_suites }}
+          AFFECTED_TEST_SUITES_SDK: ${{ needs.changes.outputs.test_suites_sdk }}
         run: |
           ONLY_FLAG=""
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$AFFECTED_TEST_SUITES" ]; then
-            ONLY_FLAG="--only=${AFFECTED_TEST_SUITES}"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$AFFECTED_TEST_SUITES_SDK" ]; then
+            ONLY_FLAG="--only=${AFFECTED_TEST_SUITES_SDK}"
           fi
           node scripts/ci-parallel.mjs --concurrency=4 $ONLY_FLAG \
-            "cad-cli-1::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=1/3 --test-concurrency=2" \
-            "cad-cli-2::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=2/3 --test-concurrency=2" \
-            "cad-cli-3::pnpm --filter @barocss/cad-cli exec node scripts/test.mjs --shard=3/3 --test-concurrency=2" \
             "viewer::pnpm --filter @barocss/viewer test" \
-            "plugin-convergent-mesh::pnpm --filter @barocss/plugin-convergent-mesh test" \
-            "plugin-lattice-3mf::pnpm --filter @barocss/plugin-lattice-3mf test" \
-            "plugin-vcarve-text::pnpm --filter @barocss/plugin-vcarve-text test" \
-            "plugin-runtime::pnpm --filter @barocss/plugin-runtime test" \
-            "gpu-contracts::pnpm --filter @barocss/gpu test:headless" \
             "cad-api-and-step::pnpm --filter @barocss/cad exec node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs && pnpm --filter @barocss/cad exec node --test test/api-primitives.test.mjs test/adversarial-fixtures-meta.test.mjs test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs test/plugin-spi.test.mjs test/public-capabilities-and-subpaths.test.mjs test/v030-diagnostics-sanitizer-solidcraft.test.mjs" \
-            "barocad::pnpm --filter @barocss/barocad test" \
-            "cad-separated-packages::pnpm --filter @barocss/cad-solver test && pnpm --filter @barocss/cad-drawing test && pnpm --filter @barocss/cad-agent test" \
+            "gpu-contracts::pnpm --filter @barocss/gpu test:headless" \
+            "plugin-convergent-mesh::pnpm --filter @barocss/plugin-convergent-mesh test" \
             "plugin-wave2::pnpm --filter @barocss/plugin-ai-diff test && pnpm --filter @barocss/plugin-mold-plastics test" \
-            "plugin-plm-streaming::pnpm --filter @barocss/plugin-plm-streaming test" \
             "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
-            "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts direct-manipulation-instant3d.test.ts selective-edge-extrude.test.ts p0-command-matrix-and-overflow.test.ts thin-wall-edge-defaults.test.ts" \
             "cad-react::pnpm --filter @barocss/cad-react test" \
+            "plugin-lattice-3mf::pnpm --filter @barocss/plugin-lattice-3mf test" \
+            "cad-separated-packages::pnpm --filter @barocss/cad-solver test && pnpm --filter @barocss/cad-drawing test && pnpm --filter @barocss/cad-agent test" \
+            "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts direct-manipulation-instant3d.test.ts selective-edge-extrude.test.ts p0-command-matrix-and-overflow.test.ts thin-wall-edge-defaults.test.ts" \
             "physics::pnpm --filter @barocss/physics test" \
+            "plugin-vcarve-text::pnpm --filter @barocss/plugin-vcarve-text test" \
             "starters::pnpm test:starters" \
-            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/run-changed-tests.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs scripts/check-microkernel-boundary.test.mjs scripts/check-kernel-antipatterns.test.mjs"
+            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/run-changed-tests.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs scripts/check-microkernel-boundary.test.mjs scripts/check-kernel-antipatterns.test.mjs" \
+            "plugin-plm-streaming::pnpm --filter @barocss/plugin-plm-streaming test" \
+            "plugin-runtime::pnpm --filter @barocss/plugin-runtime test"
+
+  test:
+    needs: [changes, test-barocad, test-cli, test-sdk]
+    if: "always() && needs.changes.outputs.run_tests == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all parallel test runners succeeded
+        env:
+          RES_BAROCAD: ${{ needs.test-barocad.result }}
+          RES_CLI: ${{ needs.test-cli.result }}
+          RES_SDK: ${{ needs.test-sdk.result }}
+        run: |
+          echo "test-barocad=${RES_BAROCAD} test-cli=${RES_CLI} test-sdk=${RES_SDK}"
+          ran=0
+          for r in "$RES_BAROCAD" "$RES_CLI" "$RES_SDK"; do
+            case "$r" in
+              success) ran=$((ran + 1)) ;;
+              skipped) ;;
+              *)
+                echo "Test gate failed: runner status '${r}'" >&2
+                exit 1
+                ;;
+            esac
+          done
+          if [ "$ran" -eq 0 ]; then
+            echo "Test gate failed: all parallel test runners were skipped unexpectedly." >&2
+            exit 1
+          fi
 
   test-projection:
     needs: changes
