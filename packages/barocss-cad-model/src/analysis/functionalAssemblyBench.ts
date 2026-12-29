@@ -3,17 +3,12 @@
 // Researcher reference results are tracked separately from model baselines (NOT_RUN by default).
 
 import { digestOf } from '../util/digest';
+import { BENCH_FAMILIES, type BenchFamily } from './functionalAssemblyBenchBrep';
+
+export { BENCH_FAMILIES, type BenchFamily };
 
 export const FUNCTIONAL_BENCH_SCHEMA = 'barocss-functional-assembly-bench' as const;
 export const FUNCTIONAL_BENCH_VERSION = 1 as const;
-
-export const BENCH_FAMILIES = [
-  'hinge',
-  'slider-crank',
-  'disassembly-order',
-  'planetary-gear',
-] as const;
-export type BenchFamily = (typeof BENCH_FAMILIES)[number];
 
 export const BENCH_EVIDENCE_LAYERS = [
   'identity',
@@ -382,3 +377,47 @@ export function evaluateFunctionalBenchGate(
       .filter((r): r is BenchCaseResult => r !== undefined),
   };
 }
+
+export {
+  FUNCTIONAL_BREP_BENCH_SCHEMA,
+  FUNCTIONAL_BREP_BENCH_VERSION,
+  BREP_BENCH_STATES,
+  BREP_BENCH_EVIDENCE_LAYERS,
+  BREP_BENCH_EVIDENCE_REPAIR_TARGETS,
+  BREP_BENCH_FAMILY_LADDERS,
+  FUNCTIONAL_BENCH_ERROR_CODES,
+  FunctionalBenchError,
+  BREP_FUNCTIONAL_BENCH_CASES,
+  FROZEN_BREP_BENCH_CORPUS_DIGEST,
+  computeFunctionalBenchCorpusDigest,
+  runBrepFunctionalBenchCase,
+  evaluateBrepFunctionalBenchGate,
+  runBrepFunctionalBenchSuite,
+  verifyFunctionalBenchDigestDrift,
+  renderFunctionalBenchMatrixMarkdown,
+  checkFunctionalBenchMatrixDrift,
+  type BrepBenchState,
+  type BrepBenchEvidenceLayer,
+  type BrepBenchLadderCode,
+  type BrepBenchFamilyLadderSpec,
+  type BrepBenchRole,
+  type BrepBenchCheatKind,
+  type FunctionalBenchErrorCode,
+  type HingeBrepParams,
+  type SliderCrankBrepParams,
+  type PlanetaryGearBrepParams,
+  type DisassemblyOrderBrepParams,
+  type BrepBenchCaseParams,
+  type BrepBenchCaseSpec,
+  type BrepBenchEvidenceRecord,
+  type BrepBenchCaseReport,
+  type BrepBenchStateCounts,
+  type BrepBenchModelBaseline,
+  type BrepBenchCoverageReport,
+  type BrepBenchGateViolation,
+  type BrepBenchSelfCheckReport,
+  type BrepBenchDigestDriftReport,
+  type BrepBenchMatrixDriftReport,
+  type EvaluateBrepBenchGateOptions,
+  type RunBrepFunctionalBenchSuiteOptions,
+} from './functionalAssemblyBenchBrep';
