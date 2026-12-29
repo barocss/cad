@@ -12,7 +12,12 @@ import {
   renderStudioTurntableStrip,
   studioPreviewMeshesFromBreps,
 } from '../src/index.js';
-import { toneMapHdrRgb } from '../src/studio-preview-materials.js';
+import {
+  evaluateProceduralFinish,
+  inferCarbonWrapGeometry,
+  resolveCpuFinish,
+  toneMapHdrRgb,
+} from '../src/studio-preview-materials.js';
 
 const PNG_MAGIC = [137, 80, 78, 71, 13, 10, 26, 10];
 
@@ -1872,4 +1877,178 @@ test('CPU studio #6085 & #6076: zero multi-view stale bloom leak, depth-aware fo
     );
     assert.ok(safe.visiblePixels > 200, `expected finite render for clearcoatRoughness=${bad}`);
   }
+});
+
+test('CPU studio #6090: carbon_weave eliminates +/-45 deg hard seam via cylindrical arc-length wrap and smooth C5 triplanar blend', () => {
+  // 1. inferCarbonWrapGeometry detects cylindrical wrap on cylinders and falls back to smooth triplanar on boxes & spheres.
+  const cyl = studioPreviewMeshesFromBreps([createCylinderBrep(16, 10, { center: [0, 0, 5] })])[0];
+  const cylTriCount = Math.floor(cyl.indices.length / 3);
+  const cylTriFace = new Int32Array(cylTriCount);
+  if (cyl.faceRanges && cyl.faceRanges.length > 0) {
+    for (const fr of cyl.faceRanges) {
+      const tStart = Math.max(0, Math.floor(fr.indexOffset / 3));
+      const tEnd = Math.min(cylTriCount, Math.floor((fr.indexOffset + fr.indexCount) / 3));
+      for (let t = tStart; t < tEnd; t++) cylTriFace[t] = fr.faceIndex;
+    }
+  } else if (cyl.faceOfVertex) {
+    for (let t = 0; t < cylTriCount; t++) cylTriFace[t] = cyl.faceOfVertex[cyl.indices[t * 3]] | 0;
+  }
+  const cylWrap = inferCarbonWrapGeometry(
+    cyl.positions,
+    cyl.indices,
+    cyl.normals ?? [],
+    cylTriFace,
+    Boolean(cyl.normals && cyl.normals.length === cyl.positions.length),
+    Boolean((cyl.faceRanges && cyl.faceRanges.length > 0) || cyl.faceOfVertex),
+    [0, 0, 5],
+  );
+  assert.ok(cylWrap, 'expected cylinder r=16 h=10 to infer cylindrical carbon wrap geometry');
+  assert.ok(Math.abs(cylWrap.axis[2]) > 0.99, `expected Z wrap axis on vertical cylinder, got ${JSON.stringify(cylWrap.axis)}`);
+  assert.ok(Math.abs(cylWrap.wrapRadius - 16) < 0.5, `expected wrapRadius ~16mm on r=16 cylinder, got ${cylWrap.wrapRadius.toFixed(3)}`);
+
+  const box = studioPreviewMeshesFromBreps([createBoxBrep(40, 30, 12)])[0];
+  const boxTriFace = new Int32Array(Math.floor(box.indices.length / 3));
+  const boxWrap = inferCarbonWrapGeometry(box.positions, box.indices, box.normals ?? [], boxTriFace, Boolean(box.normals), false, [20, 15, 6]);
+  assert.equal(boxWrap, undefined, 'expected flat box to return undefined and use smooth triplanar');
+
+  // 2. Direct continuity check across +/-45 deg and +/-180 deg for BOTH cylindrical wrap (wrapRadius=16) and C5 triplanar (wrapRadius=0).
+  const outA = { nx: 0, ny: 0, nz: 1, albedoScale: 1, roughness: 0.12, aniso: 0, alongX: 1, alongY: 0, alongZ: 0 };
+  const outB = { nx: 0, ny: 0, nz: 1, albedoScale: 1, roughness: 0.12, aniso: 0, alongX: 1, alongY: 0, alongZ: 0 };
+
+  const cylCfg = resolveCpuFinish('carbon_weave', 1.15, 0.95, [0, 0, 1], [0, 0, 5], 16)!;
+  const triCfg = resolveCpuFinish('carbon_weave', 1.15, 0.95, undefined, [0, 0, 5], 0)!;
+  assert.equal(resolveCpuFinish('carbon_weave', 1.15, 0.95, undefined, [0, 0, 5], Number.NaN)!.wrapRadius, 0);
+  assert.equal(resolveCpuFinish('carbon_weave', 1.15, 0.95, undefined, [0, 0, 5], -10)!.wrapRadius, 0);
+
+  // 2a. Cylindrical-wrap continuity across +/-45 deg along the cylinder circumference.
+  for (const deg of [-45, 45]) {
+    const eps = 0.08 * (Math.PI / 180);
+    const rad = deg * (Math.PI / 180);
+    const thA = rad - eps;
+    const thB = rad + eps;
+    const nAx = Math.cos(thA);
+    const nAy = Math.sin(thA);
+    const nBx = Math.cos(thB);
+    const nBy = Math.sin(thB);
+    evaluateProceduralFinish(cylCfg, 16 * nAx, 16 * nAy, 5.2, nAx, nAy, 0, nAx, nAy, 0, 0.12, 0.05, outA, 1, 0.006);
+    evaluateProceduralFinish(cylCfg, 16 * nBx, 16 * nBy, 5.2, nBx, nBy, 0, nBx, nBy, 0, 0.12, 0.05, outB, 1, 0.006);
+    const dAlb = Math.abs(outB.albedoScale - outA.albedoScale);
+    const dNorm = Math.hypot(outB.nx - outA.nx, outB.ny - outA.ny, outB.nz - outA.nz);
+    assert.ok(
+      dAlb < 0.06 && dNorm < 0.08,
+      `expected cylindrical-wrap carbon_weave to be continuous across ${deg} deg (dAlb=${dAlb.toFixed(4)}, dNorm=${dNorm.toFixed(4)}) (#6090)`,
+    );
+  }
+  // 2b. Smooth C5 triplanar normal-transition continuity across +/-45 deg and 90 deg at fixed world point
+  // (old dominant-axis hard switch jumped ~0.42 across 45 deg when |nx| crossed |ny|!).
+  for (const deg of [-45, 45, 90, 180]) {
+    const eps = 0.08 * (Math.PI / 180);
+    const rad = deg * (Math.PI / 180);
+    const nAx = Math.cos(rad - eps);
+    const nAy = Math.sin(rad - eps);
+    const nBx = Math.cos(rad + eps);
+    const nBy = Math.sin(rad + eps);
+    evaluateProceduralFinish(triCfg, 11.1, 11.7, 5.2, nAx, nAy, 0, nAx, nAy, 0, 0.12, 0.05, outA, 1, 0.006);
+    evaluateProceduralFinish(triCfg, 11.1, 11.7, 5.2, nBx, nBy, 0, nBx, nBy, 0, 0.12, 0.05, outB, 1, 0.006);
+    const dAlb = Math.abs(outB.albedoScale - outA.albedoScale);
+    const dNorm = Math.hypot(outB.nx - outA.nx, outB.ny - outA.ny, outB.nz - outA.nz);
+    assert.ok(
+      dAlb < 0.01 && dNorm < 0.02,
+      `expected smooth-triplanar carbon_weave to be C5-smooth across ${deg} deg (dAlb=${dAlb.toFixed(4)}, dNorm=${dNorm.toFixed(4)}) (#6090)`,
+    );
+  }
+  // Verify atan2 branch cut at +/-180 deg wraps cleanly (exact period-4 multiple => albedo matches across +/-180 deg
+  // and normal transition matches an interior tow boundary at 0 deg with zero branch-cut seam).
+  {
+    const eps = 0.08 * (Math.PI / 180);
+    const evalAt = (th: number, out: typeof outA) => {
+      const nx = Math.cos(th);
+      const ny = Math.sin(th);
+      evaluateProceduralFinish(cylCfg, 16 * nx, 16 * ny, 5.2, nx, ny, 0, nx, ny, 0, 0.12, 0.05, out, 1, 0.006);
+    };
+    const towScale = Math.max(0.20, 1.15 * 0.56);
+    const circTows = 4 * Math.max(4, Math.round((2 * Math.PI * 16) / (4 * towScale)));
+    const halfParityAngle = (((circTows / 2) % 4) / circTows) * (2 * Math.PI);
+    evalAt(Math.PI - eps, outA);
+    evalAt(-Math.PI + eps, outB);
+    const dAlb180 = Math.abs(outB.albedoScale - outA.albedoScale);
+    const dNorm180 = Math.hypot(outB.nx - outA.nx, outB.ny - outA.ny, outB.nz - outA.nz);
+    evalAt(halfParityAngle - eps, outA);
+    evalAt(halfParityAngle + eps, outB);
+    const dNormInterior = Math.hypot(outB.nx - outA.nx, outB.ny - outA.ny, outB.nz - outA.nz);
+    assert.ok(
+      dAlb180 < 0.02 && Math.abs(dNorm180 - dNormInterior) < 0.005,
+      `expected +/-180 deg atan2 branch cut to match same-parity interior tow boundary (dAlb180=${dAlb180.toFixed(4)}, dNorm180=${dNorm180.toFixed(4)}, dNormInterior=${dNormInterior.toFixed(4)})`,
+    );
+  }
+
+  // 3. End-to-end cylinder front-view render: continuous diagonal weave orientation across -45 deg (-70.7% radius) with deep carbon tone.
+  const cylCarbon = {
+    ...cyl,
+    color: [0.005, 0.0056, 0.0069] as const,
+    metallic: 0.18,
+    roughness: 0.12,
+    clearcoat: 1.0,
+    finish: 'carbon_weave',
+    finishScale: 1.15,
+    finishStrength: 0.95,
+    bodyId: 1,
+  };
+  const front = renderStudioPreviewRgba([cylCarbon], {
+    width: 400,
+    height: 300,
+    ssaa: 2,
+    azimuth: -Math.PI * 0.5,
+    elevation: 0,
+    projection: 'orthographic',
+    fill: 0.78,
+    theme: 'light',
+    edges: false,
+    groundShadow: false,
+    includeMask: true,
+  });
+  let xL = 400;
+  let xR = -1;
+  for (let x = 0; x < 400; x++) {
+    if (front.mask![(150 * 400 + x) * 4] > 127) {
+      if (x < xL) xL = x;
+      if (x > xR) xR = x;
+    }
+  }
+  const cx = (xL + xR) * 0.5;
+  const radPx = (xR - xL) * 0.5;
+  const lumaAt = (x: number, y: number) => {
+    const o = (y * 400 + x) * 4;
+    return 0.2126 * front.rgba[o] + 0.7152 * front.rgba[o + 1] + 0.0722 * front.rgba[o + 2];
+  };
+  const hp = new Float32Array(400 * 300);
+  for (let y = 108; y <= 192; y++) {
+    for (let x = xL + 6; x <= xR - 6; x++) {
+      let s = 0;
+      for (let dx = -4; dx <= 4; dx++) s += lumaAt(x + dx, y);
+      hp[y * 400 + x] = lumaAt(x, y) - s / 9;
+    }
+  }
+  const diagCorr = (a: number, b: number) => {
+    let num = 0;
+    let d1 = 0;
+    let d2 = 0;
+    for (let y = 112; y <= 188; y++) {
+      for (let x = a; x <= b; x++) {
+        const dx = hp[y * 400 + x + 1] - hp[y * 400 + x - 1];
+        const dy = hp[(y + 1) * 400 + x] - hp[(y - 1) * 400 + x];
+        num += dx * dy;
+        d1 += dx * dx;
+        d2 += dy * dy;
+      }
+    }
+    return num / Math.sqrt(Math.max(1e-6, d1 * d2));
+  };
+  const xSeamL = Math.round(cx - radPx * Math.SQRT1_2);
+  const corrL = diagCorr(xSeamL - 12, xSeamL - 2);
+  const corrR = diagCorr(xSeamL + 2, xSeamL + 12);
+  assert.ok(
+    corrL * corrR > 0 && Math.abs(corrL - corrR) < 0.10,
+    `expected smooth diagonal weave orientation across -45 deg seam (corrL=${corrL.toFixed(3)}, corrR=${corrR.toFixed(3)}) (#6090)`,
+  );
 });

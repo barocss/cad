@@ -8,6 +8,7 @@ import {
   clamp01,
   evaluateProceduralFinish,
   ggxAniso,
+  inferCarbonWrapGeometry,
   inferRotationalFinishAxis,
   inferWoodGrainAxis,
   isRotationalCpuFinish,
@@ -1084,22 +1085,40 @@ export class ArenaStudioRenderer {
       //   infer the dominant planar-cap or cylindrical symmetry axis when finishAxis is omitted (#5976).
       // - For wood_grain, infer the extrusion/end-cap axis on curved capsules/cylinders, or longest bbox axis on boards (#6007).
       let resolvedFinishAxis = mesh.finishAxis;
-      if (!resolvedFinishAxis && typeof mesh.finish === 'string') {
+      let resolvedWrapRadius = 0;
+      if (typeof mesh.finish === 'string') {
         const finKey = mesh.finish.trim().toLowerCase();
-        if (finKey === 'wood_grain' && Number.isFinite(mMinX)) {
-          resolvedFinishAxis = inferWoodGrainAxis(
+        if (finKey === 'carbon_weave') {
+          const wrap = inferCarbonWrapGeometry(
             pos,
             ind,
             vNorm,
             triFace,
             hasExplicitNormals,
             hasFaceIds,
-            mMaxX - mMinX,
-            mMaxY - mMinY,
-            mMaxZ - mMinZ,
+            mesh.finishOrigin ?? meshCenter,
+            resolvedFinishAxis,
           );
-        } else if (isRotationalCpuFinish(finKey)) {
-          resolvedFinishAxis = inferRotationalFinishAxis(pos, ind, vNorm, triFace, hasExplicitNormals, hasFaceIds);
+          if (wrap) {
+            resolvedFinishAxis = wrap.axis;
+            resolvedWrapRadius = wrap.wrapRadius;
+          }
+        } else if (!resolvedFinishAxis) {
+          if (finKey === 'wood_grain' && Number.isFinite(mMinX)) {
+            resolvedFinishAxis = inferWoodGrainAxis(
+              pos,
+              ind,
+              vNorm,
+              triFace,
+              hasExplicitNormals,
+              hasFaceIds,
+              mMaxX - mMinX,
+              mMaxY - mMinY,
+              mMaxZ - mMinZ,
+            );
+          } else if (isRotationalCpuFinish(finKey)) {
+            resolvedFinishAxis = inferRotationalFinishAxis(pos, ind, vNorm, triFace, hasExplicitNormals, hasFaceIds);
+          }
         }
       }
       const finishCfg = resolveCpuFinish(
@@ -1108,6 +1127,7 @@ export class ArenaStudioRenderer {
         mesh.finishStrength,
         resolvedFinishAxis,
         mesh.finishOrigin ?? meshCenter,
+        resolvedWrapRadius,
       );
 
       // Project vertices into screen space (parallel orthographic or perspective)
