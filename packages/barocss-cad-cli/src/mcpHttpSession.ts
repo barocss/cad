@@ -25,7 +25,14 @@ import {
   type McpDispatcher,
   type McpOptions,
 } from './mcp.ts';
-import { writeAtomicBytes } from './refusal.ts';
+import type { StudioDoc } from '@barocss/cad-model/engine/doc';
+import {
+  evaluateSinglePass,
+  type EvalExportTargets,
+  type EvaluateSinglePassResult,
+} from './evalLoop.ts';
+import { resolveScopedFilePath } from './mcpHardening.ts';
+import { CliRefusalError, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 
 export const SESSION_DESCRIPTOR_SCHEMA = 'barocss-cad-session' as const;
 export const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -448,6 +455,135 @@ export async function startWarmMcpHttpSession(
           sessions.delete(clientSessionId);
         }
         sendJsonResponse(res, 200, { ok: true, detached: true, sessionId: clientSessionId || rootSessionId });
+        return;
+      }
+
+      // 5.5. Fast Single-Pass Warm Eval Endpoint (`POST /eval`, `#4927`)
+      // Protected by the same Host/Origin 403, Bearer 401, body limit 413, FIFO backpressure 503,
+      // and workspace file-scope sandbox guards as `POST /mcp`.
+      if (req.method === 'POST' && pathname === '/eval') {
+        let rawBody: string;
+        try {
+          rawBody = await readBoundedBody(req, maxBodyBytes);
+        } catch (err) {
+          const code = (err as { statusCode?: number }).statusCode === 413 ? 413 : 400;
+          sendJsonResponse(res, code, {
+            ok: false,
+            refusal: {
+              code: code === 413 ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+          return;
+        }
+        let parsedBody: unknown;
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch {
+          sendJsonResponse(res, 400, {
+            ok: false,
+            refusal: { code: 'BAD_REQUEST', message: 'Invalid JSON payload for /eval.' },
+          });
+          return;
+        }
+        if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+          sendJsonResponse(res, 400, {
+            ok: false,
+            refusal: { code: 'BAD_REQUEST', message: 'POST /eval requires a JSON object body.' },
+          });
+          return;
+        }
+        if (closed) {
+          sendJsonResponse(
+            res,
+            503,
+            { ok: false, refusal: { code: 'SESSION_CLOSED', message: 'Warm session server is shutting down.' } },
+            { 'Retry-After': '1' },
+          );
+          return;
+        }
+        if (queueDepth >= maxFifoQueueDepth) {
+          sendJsonResponse(
+            res,
+            503,
+            {
+              ok: false,
+              refusal: {
+                code: 'FIFO_QUEUE_OVERLOADED',
+                message: `Warm session FIFO queue depth limit reached (${queueDepth}/${maxFifoQueueDepth}). Retry shortly.`,
+              },
+            },
+            { 'Retry-After': '1' },
+          );
+          return;
+        }
+
+        const evalPayload = parsedBody as Record<string, unknown>;
+        const stateSnap = dispatcher.getSessionState();
+        const allowedDirs = [
+          ...(options.allowedDirs ?? []),
+          ...(stateSnap.workspaceDir ? [stateSnap.workspaceDir] : []),
+        ];
+        let safeExports: EvalExportTargets | undefined;
+        if (evalPayload.exports !== undefined) {
+          if (!evalPayload.exports || typeof evalPayload.exports !== 'object' || Array.isArray(evalPayload.exports)) {
+            sendJsonResponse(res, 400, {
+              ok: false,
+              refusal: { code: 'INVALID_INPUT', message: '`exports` must be a plain object.' },
+            });
+            return;
+          }
+          const rawEx = evalPayload.exports as Record<string, unknown>;
+          const policy = allowedDirs.length > 0 ? { allowedDirs, denyHidden: true } : undefined;
+          const resolvedExports: Record<string, string> = {};
+          try {
+            for (const key of ['out', 'step', 'stl', 'glb', 'drawingSvg'] as const) {
+              const v = rawEx[key];
+              if (v === undefined) continue;
+              if (typeof v !== 'string' || !v.trim()) {
+                throw new CliRefusalError({ code: 'INVALID_INPUT', message: `exports.${key} must be a non-empty string.` });
+              }
+              resolvedExports[key] = resolveScopedFilePath(v, policy, stateSnap.workspaceDir);
+            }
+          } catch (err) {
+            const ref = toCliRefusal(err, 'FILE_SCOPE_DENIED');
+            const status = ref.code === 'FILE_SCOPE_DENIED' || ref.code === 'HIDDEN_PATH_DENIED' ? 403 : 400;
+            sendJsonResponse(res, status, { ok: false, refusal: ref });
+            return;
+          }
+          safeExports = resolvedExports as EvalExportTargets;
+        }
+
+        const evalOutcome = await enqueueFifo(async () => {
+          totalRequests += 1;
+          try {
+            const resEval = await evaluateSinglePass({
+              ...(typeof evalPayload.source === 'string' ? { source: evalPayload.source } : {}),
+              ...(evalPayload.doc !== undefined ? { doc: evalPayload.doc as StudioDoc } : {}),
+              ...(typeof evalPayload.allowAssembly === 'boolean' ? { allowAssembly: evalPayload.allowAssembly } : {}),
+              ...(typeof evalPayload.allowInterference === 'boolean' ? { allowInterference: evalPayload.allowInterference } : {}),
+              ...(safeExports ? { exports: safeExports } : {}),
+              routedVia: 'warm-session',
+            });
+            return {
+              httpStatus: 200,
+              body: {
+                ok: true,
+                bodies: resEval.bodies,
+                hints: resEval.hints,
+                verdict: resEval.verdict,
+                ndjson: resEval.ndjson,
+              },
+            };
+          } catch (err) {
+            const ref = toCliRefusal(err, 'EVAL_FAILED');
+            return { httpStatus: 400, body: { ok: false, refusal: ref } };
+          }
+        });
+        sendJsonResponse(res, evalOutcome.httpStatus, evalOutcome.body, {
+          'Mcp-Session-Id': rootSessionId,
+          'X-Barocss-Routed-Via': 'warm-session',
+        });
         return;
       }
 
@@ -887,4 +1023,100 @@ export async function connectOrStartWarmSession(
   const handle = await startWarmMcpHttpSession({ ...options, descriptorPath });
   const descriptor = readSessionDescriptor(descriptorPath)!;
   return { reused: false, handle, descriptor };
+}
+
+export interface WarmEvalClientRequest {
+  readonly source?: string;
+  readonly doc?: StudioDoc;
+  readonly allowAssembly?: boolean;
+  readonly allowInterference?: boolean;
+  readonly exports?: EvalExportTargets;
+}
+
+export interface WarmEvalClientOptions {
+  readonly descriptorPath?: string;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * Attempts to route a single-pass `barocss-cad eval` request through an active local
+ * `session serve` warm daemon (`POST /eval`) for low-latency (`< 15 ms`) repeat evaluations.
+ * Falls back transparently (`{ routed: false }`) when no daemon is active, unreachable, or
+ * when requested export targets fall outside the daemon's sandboxed `workspaceDir`.
+ */
+export async function tryEvalViaWarmSession(
+  request: WarmEvalClientRequest,
+  options: WarmEvalClientOptions = {},
+): Promise<
+  | {
+      readonly routed: true;
+      readonly bodies: EvaluateSinglePassResult['bodies'];
+      readonly hints: EvaluateSinglePassResult['hints'];
+      readonly verdict: EvaluateSinglePassResult['verdict'];
+      readonly ndjson: string;
+      readonly roundTripMs: number;
+    }
+  | { readonly routed: false; readonly reason: string }
+> {
+  const descPath =
+    options.descriptorPath
+    ?? process.env.BAROCSS_SESSION_STATE?.trim()
+    ?? defaultSessionDescriptorPath();
+  const desc = readSessionDescriptor(descPath);
+  if (!desc) {
+    return { routed: false, reason: 'No active warm session descriptor found.' };
+  }
+
+  // Respect daemon workspaceDir sandbox before routing export-writing requests
+  if (request.exports && desc.workspaceDir) {
+    const policy = { allowedDirs: [desc.workspaceDir], denyHidden: true };
+    for (const key of ['out', 'step', 'stl', 'glb', 'drawingSvg'] as const) {
+      const target = request.exports[key];
+      if (!target) continue;
+      try {
+        resolveScopedFilePath(target, policy, desc.workspaceDir);
+      } catch {
+        return { routed: false, reason: `Export path "${target}" lies outside warm session workspace sandbox.` };
+      }
+    }
+  }
+
+  const timeoutMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : 5_000;
+  const start = performance.now();
+  try {
+    const res = await fetch(`${desc.url}/eval`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${desc.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(request),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return { routed: false, reason: `Warm session /eval returned HTTP ${res.status}.` };
+    }
+    const payload = (await res.json()) as {
+      ok?: boolean;
+      bodies?: EvaluateSinglePassResult['bodies'];
+      hints?: EvaluateSinglePassResult['hints'];
+      verdict?: EvaluateSinglePassResult['verdict'];
+      ndjson?: string;
+    };
+    if (!payload.ok || !Array.isArray(payload.bodies) || !Array.isArray(payload.hints) || !payload.verdict || typeof payload.ndjson !== 'string') {
+      return { routed: false, reason: 'Warm session /eval returned malformed response.' };
+    }
+    return {
+      routed: true,
+      bodies: payload.bodies,
+      hints: payload.hints,
+      verdict: payload.verdict,
+      ndjson: payload.ndjson,
+      roundTripMs: Number((performance.now() - start).toFixed(3)),
+    };
+  } catch (err) {
+    return { routed: false, reason: err instanceof Error ? err.message : String(err) };
+  }
 }

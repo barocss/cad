@@ -49,6 +49,16 @@ export {
   type ExecuteModelScriptResult,
 } from './chat/part/history';
 export {
+  detectPostEvalBodyHints,
+  detectRefusalSemanticHints,
+  detectStepSemanticHints,
+  type RefusalSemanticHintInput,
+  type ScriptSemanticHint,
+  type ScriptSemanticHintCode,
+  type ScriptSemanticHintSeverity,
+  type StepSemanticHintInput,
+} from './chat/part/semanticHints';
+export {
   approvalOf,
   proposalIsStale,
   proposalRevisionOf,

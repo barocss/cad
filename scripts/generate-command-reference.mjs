@@ -165,6 +165,47 @@ function renderMarkdown(commands) {
   return `${lines.join('\n')}`;
 }
 
+async function verifySpecAlignment(commands) {
+  const helpFile = resolve(ROOT, 'packages/barocss-cad-cli/src/scriptApiHelp.ts');
+  const scratch = mkdtempSync(join(tmpdir(), 'barocss-spec-align-'));
+  const tmpOut = join(scratch, 'scriptApiHelp.mjs');
+  try {
+    await esbuild.build({
+      entryPoints: [helpFile],
+      outfile: tmpOut,
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node22',
+      logLevel: 'silent',
+    });
+    const mod = await import(`${pathToFileURL(tmpOut).href}?t=${Date.now()}`);
+    const refSpecs = commands.map(cmd => ({
+      id: cmd.id,
+      domain: cmd.category,
+      summary: cmd.description,
+      params: Object.entries(cmd.inputSchema?.properties ?? {}).map(([name, prop]) => ({
+        name,
+        type: Array.isArray(prop.type) ? prop.type.join('|') : String(prop.type ?? 'unknown'),
+        required: (cmd.inputSchema?.required ?? []).includes(name),
+      })),
+      returnsHandle: cmd.category === 'sketch' ? 'sk_' : cmd.category === 'solid' || cmd.category === 'modify' ? 'body_' : 'doc_',
+      example: `${cmd.id}({})`,
+    }));
+    const ref = mod.buildScriptApiReference(refSpecs);
+    const liveIds = commands.map(c => c.id);
+    const report = mod.verifyScriptApiReferenceAlignment(ref, liveIds);
+    if (!report.aligned) {
+      throw new Error(
+        `DSL spec alignment drift detected: missing=${report.missingFromReference.join(',')} stale=${report.staleInReference.join(',')}`,
+      );
+    }
+    return report;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const args = new Set(process.argv.slice(2));
   const checkMode = args.has('--check');
@@ -185,7 +226,8 @@ async function main() {
       );
       process.exit(1);
     }
-    console.log(`check:commands PASSED: ${commands.length} registered commands match docs/commands-reference.md`);
+    await verifySpecAlignment(commands);
+    console.log(`check:commands PASSED: ${commands.length} registered commands match docs/commands-reference.md & scriptApiHelp alignment`);
     return;
   }
 

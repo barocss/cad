@@ -24,6 +24,11 @@ import { CHAT_COMMANDS } from './features';
 import { type ChatState, type Evaluate, type ToolOutcome, type PartRun, type PartHandler, type CallOptions, json, CHECKPOINTS, accept, fail } from '../toolKit';
 import { isObj } from '../../util/guards';
 import { isRefusal } from '../../engine/refusal';
+import {
+  detectRefusalSemanticHints,
+  detectStepSemanticHints,
+  type ScriptSemanticHint,
+} from './semanticHints';
 
 /** Ops run in order on a copy, each on what the one before left: the result, or the first refusal (nothing applied). */
 export interface OpsRun { cur: ChatState; results: Record<string, unknown>[]; ops: Op[]; /** The feature ids in order before each op kept (O133: what its indices name). */ orders: string[][]; diff: TreeDiff; change: Record<string, unknown>; broken: Record<string, unknown>[] }
@@ -73,6 +78,7 @@ const scriptCommands = CHAT_COMMANDS.filter(command => command !== 'ruled-turn' 
 class ScriptOn implements ScriptHost {
   readonly commands = scriptCommands;
   readonly allowAssembly: boolean;
+  readonly semanticHints: ScriptSemanticHint[] = [];
   constructor(
     private readonly dispatch: PartRun,
     public cur: ChatState,
@@ -267,8 +273,13 @@ class ScriptOn implements ScriptHost {
       }
     }
   }
-  async call(tool: string, args: Record<string, unknown>): Promise<{ ok: true; added: string[]; did: string; part?: string } | { ok: false; why: string }> {
+  async call(
+    tool: string,
+    args: Record<string, unknown>,
+    meta?: { readonly line: number; readonly col: number },
+  ): Promise<{ ok: true; added: string[]; did: string; part?: string } | { ok: false; why: string }> {
     const scopePart = typeof args.part === 'string' && args.part !== 'base' ? args.part : null;
+    const beforeBodies = this.cur.bodies;
     const was = scopePart
       ? (this.cur.doc.instances?.find(i => i.id === scopePart)?.doc.nodes ?? [])
       : this.cur.doc.nodes;
@@ -278,8 +289,27 @@ class ScriptOn implements ScriptHost {
     const v1 = v1Call(tool, args), named = v1 && !('error' in v1) ? v1.name : tool;
     const r = await this.dispatch(this.cur, tool, { ...args, ...(takesArgument(named, 'response_format') ? { response_format: 'concise' } : {}), ...(this.because && takesArgument(named, 'because') ? { because: this.because } : {}) }, this.evaluate);
     let out: Record<string, unknown> = {}; try { out = JSON.parse(r.content); } catch { /* plain text */ }
-    if (r.isError) return { ok: false, why: formatRefusalReason(out, r.content) };
+    if (r.isError) {
+      const reason = formatRefusalReason(out, r.content);
+      const refusalHints = detectRefusalSemanticHints({
+        tool,
+        args,
+        line: meta?.line ?? null,
+        reason,
+        beforeBodies,
+      });
+      if (refusalHints.length > 0) this.semanticHints.push(...refusalHints);
+      return { ok: false, why: reason };
+    }
     this.cur = r.state;
+    const stepHints = detectStepSemanticHints({
+      tool,
+      args,
+      line: meta?.line ?? null,
+      beforeBodies,
+      afterBodies: r.state.bodies,
+    });
+    if (stepHints.length > 0) this.semanticHints.push(...stepHints);
     const now = scopePart
       ? (r.state.doc.instances?.find(i => i.id === scopePart)?.doc.nodes ?? [])
       : r.state.doc.nodes;
@@ -296,17 +326,20 @@ async function runScriptOn(
   evaluate: Evaluate,
   because: string,
   allowAssembly = true,
-): Promise<{ fail: ToolOutcome } | { cur: ChatState; calls: ScriptRun['calls']; names: Record<string, string>; queriesUsed: ScriptRun['queriesUsed']; diff: TreeDiff; change: Record<string, unknown>; broken: Record<string, unknown>[] }> {
-  if (typeof source !== 'string' || !source.trim()) return { fail: fail(state, 'Pass "source": the script (its language is in the tool description).') };
+): Promise<{ fail: ToolOutcome; semanticHints: ScriptSemanticHint[] } | { cur: ChatState; calls: ScriptRun['calls']; names: Record<string, string>; queriesUsed: ScriptRun['queriesUsed']; diff: TreeDiff; change: Record<string, unknown>; broken: Record<string, unknown>[]; semanticHints: ScriptSemanticHint[] }> {
+  if (typeof source !== 'string' || !source.trim()) return { fail: fail(state, 'Pass "source": the script (its language is in the tool description).'), semanticHints: [] };
   const host = new ScriptOn(dispatch, state, rememberedEvaluate(evaluate), because, allowAssembly);
   let run: ScriptRun;
   try { run = await runScript(parse(source), host); } catch (e) {
     if (!isRefusal(e, ...SCRIPT_CODES)) throw e;
-    return { fail: fail(state, `${e.message}${e.code === 'REFUSED' ? '' : '.'} Nothing was applied.`, { code: `script_${e.code.toLowerCase()}`, line: e.details?.line, col: e.details?.col, kept: 'nothing was applied' }) };
+    return {
+      fail: fail(state, `${e.message}${e.code === 'REFUSED' ? '' : '.'} Nothing was applied.`, { code: `script_${e.code.toLowerCase()}`, line: e.details?.line, col: e.details?.col, kept: 'nothing was applied' }),
+      semanticHints: host.semanticHints,
+    };
   }
   const cur = host.cur, diff = treeDiff(state.doc, cur.doc), change = changeOf(factsOf(state.doc, state.bodies), factsOf(cur.doc, cur.bodies));
   const refs = await verifyReferences(cur.doc, cur.bodies, evaluate), broken = [...refs.problems.map(p => ({ where: p.where, name: p.name, ...(p.candidates.length ? { could_be: p.candidates } : { gone: true }) })), ...refs.changes.map(c => ({ where: c.where, name: c.was, now: c.now }))];
-  return { cur, calls: run.calls, names: run.names, queriesUsed: run.queriesUsed, diff, change, broken };
+  return { cur, calls: run.calls, names: run.names, queriesUsed: run.queriesUsed, diff, change, broken, semanticHints: host.semanticHints };
 }
 
 export interface ExecuteModelScriptOptions {
@@ -321,11 +354,14 @@ export type ExecuteModelScriptResult =
       readonly dryRun: boolean;
       readonly script: typeof SCRIPT_VERSION;
       readonly state: ChatState;
+      /** Final evaluated state (even when `dryRun: true`, so single-pass callers can inspect bodies without re-evaluating). */
+      readonly evaluatedState: ChatState;
       readonly bodyCount: number;
       readonly volumeMm3: number | null;
       readonly calls: ScriptRun['calls'];
       readonly names: Record<string, string>;
       readonly queriesUsed: readonly ScriptQueryName[];
+      readonly semanticHints: readonly ScriptSemanticHint[];
       readonly diff: TreeDiff;
       readonly change: Record<string, unknown>;
       readonly broken: Record<string, unknown>[];
@@ -337,6 +373,7 @@ export type ExecuteModelScriptResult =
       readonly message: string;
       readonly line: number | null;
       readonly col: number | null;
+      readonly semanticHints: readonly ScriptSemanticHint[];
       readonly state: ChatState;
     };
 
@@ -363,6 +400,7 @@ export async function executeModelScript(
       message: formatRefusalReason(parsed, run.fail.content),
       line: typeof parsed.line === 'number' ? parsed.line : null,
       col: typeof parsed.col === 'number' ? parsed.col : null,
+      semanticHints: run.semanticHints,
       state,
     };
   }
@@ -379,11 +417,13 @@ export async function executeModelScript(
     dryRun,
     script: SCRIPT_VERSION,
     state: dryRun ? state : run.cur,
+    evaluatedState: run.cur,
     bodyCount: run.cur.bodies.length,
     volumeMm3: hasVol ? r6(volSum) : null,
     calls: run.calls,
     names: run.names,
     queriesUsed: run.queriesUsed,
+    semanticHints: run.semanticHints,
     diff: run.diff,
     change: run.change,
     broken: run.broken,
