@@ -2293,3 +2293,42 @@ test('#5866: replace_face consumes tool sheet by default (0 open sheets, 0 copla
   assert.equal(vPlaced.bodyCount, 2);
   assert.ok((vPlaced.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });
+
+test('#6177: tapered multi-station closed-spline loft + face_dome continuous=true eliminates minBezel G0 step and 90-deg nipple blister (uniform & mixed 8->10->8pt)', () => {
+  const uniformMouse = [
+    'sketch s_back on yz at=[-58, 0, 0]:',
+    '  spline [[0,0],[14,0.4],[22,6],[18,16],[0,21],[-18,16],[-22,6],[-14,0.4]] closed=true',
+    'sketch s_palm on yz at=[-28, 0, 0]:',
+    '  spline [[0,0],[24,0.3],[32,10],[25,28],[0,36],[-25,28],[-32,10],[-24,0.3]] closed=true',
+    'sketch s_mid on yz at=[18, 0, 0]:',
+    '  spline [[0,0],[20,0.3],[28,7],[22,22],[0,28],[-22,22],[-28,7],[-20,0.3]] closed=true',
+    'sketch s_nose on yz at=[58, 0, 0]:',
+    '  spline [[0,0],[13,0.3],[19,4],[14,11],[0,15],[-14,11],[-19,4],[-13,0.3]] closed=true',
+    'loft hull from [s_back, s_palm, s_mid, s_nose] smooth=true',
+    'face_dome hull face=back h=5.0 shape=elliptical dir=convex continuous=true',
+    'face_dome hull face=front h=5.0 shape=elliptical dir=convex continuous=true',
+  ].join('\n');
+
+  const mixedMouse = uniformMouse.replace(
+    'spline [[0,0],[24,0.3],[32,10],[25,28],[0,36],[-25,28],[-32,10],[-24,0.3]] closed=true',
+    'spline [[0,0],[14,0.3],[27,4],[32,12],[24,29],[0,36],[-24,29],[-32,12],[-27,4],[-14,0.3]] closed=true',
+  );
+
+  for (const [label, src, expFaces] of [
+    ['uniform-8-8-8-8', uniformMouse, 20],
+    ['mixed-8-10-8-8', mixedMouse, 24],
+  ] as const) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6177 [${label}] failed: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, 1);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6177 [${label}] rtErr=${v.roundTripVolRelErr}`);
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true);
+    if (!compiled.ok) continue;
+    const brep = partBreps(compiled.doc)[0]?.brep;
+    assert.ok(brep, `#6177 [${label}] expected B-Rep`);
+    assert.equal(brep.faces.length, expFaces, `#6177 [${label}] expected ${expFaces} zero-bezel faces, got ${brep.faces.length}`);
+    const planarCaps = brep.faces.filter(f => f.name?.endsWith('.bottom') || f.name?.endsWith('.top'));
+    assert.equal(planarCaps.length, 0, `#6177 [${label}] must have 0 remaining planar cap rims`);
+  }
+});

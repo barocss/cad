@@ -14,12 +14,12 @@ import {
   splitFaceAlongIsocline,
   type FaceGeometry,
 } from '../brep/analytic-boolean.js';
-import { BrepError, checkBrep, type Brep, type BrepFace, isLineCurve, brepMaps, brepInput, brepGeometry, coedgeStartVertex, coedgeEndVertex, isNurbsFace, isForward } from '../brep/brep-core.js';
+import { BrepError, checkBrep, type Brep, type BrepFace, isLineCurve, brepMaps, brepInput, brepGeometry, isNurbsFace, lineCurve } from '../brep/brep-core.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
+import { collectCoplanarSiblingFaces, extractChainedBoundaryCoedges } from './face-dome.js';
 import { curveDomain, evaluateCurve, makeCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dist2, neg, div3, reject3 } from '../core/vec3.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
+import { add, cross, dot, len, scale, sub, dist, addScaled, subScaled, dotSub, dist2, neg, div3, orthonormalBasis3, signedArea2D, aabb3OfPoints } from '../core/vec3.js';
 
 export type DomeShape = 'spherical' | 'elliptical';
 export type DomeDirection = 'convex' | 'concave';
@@ -117,6 +117,8 @@ const WORLD_FRAME: SplitLineFrame = {
   normal: [0, 0, 1],
 };
 
+const avgPt3 = (ps: readonly Point[]): Point => [0, 1, 2].map(k => ps.reduce((s, p) => s + p[k], 0) / ps.length) as Point;
+const colMat = (a: Point, b: Point, c: Point): BrepAffine['matrix'] => [a[0], b[0], c[0], a[1], b[1], c[1], a[2], b[2], c[2]];
 function unit3(v: Point): Point {
   const l = len(v);
   if (!(l > 1e-12)) brepInput('zero-length direction vector');
@@ -124,10 +126,8 @@ function unit3(v: Point): Point {
 }
 
 function basisForNormal(n: Point): readonly [Point, Point] {
-  const seed: Point = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
-  const e1 = unit3(reject3(seed, n));
-  const e2 = unit3(cross(n, e1));
-  return [e1, e2];
+  const b = orthonormalBasis3(n);
+  return [b.u as Point, b.v as Point];
 }
 
 function baseFaceName(name: string): string {
@@ -153,118 +153,14 @@ function findNamedFaces(brep: Brep, name: string): BrepFace[] {
   if (!seed) brepInput(`face "${name}" not found on B-rep`);
   const g0 = faceGeometry(seed);
   if (g0.kind !== 'plane' || siblings.length <= 1) return [seed];
-  const loopMap = indexById(brep.loops);
-  const coMap = indexById(brep.coedges);
-  const edgesOf = (fc: BrepFace) => {
-    const s = new Set<string>();
-    for (const lid of fc.loops) {
-      const lp = loopMap.get(lid);
-      if (!lp) continue;
-      for (const cid of lp.coedges) {
-        const ce = coMap.get(cid);
-        if (ce) s.add(ce.edge);
-      }
-    }
-    return s;
-  };
-  const coplanar = siblings.filter(fc => {
+  return collectCoplanarSiblingFaces(brep, seed, siblings.filter(fc => {
     const g = faceGeometry(fc);
     return g.kind === 'plane' && dot(g.n, g0.n) >= 1 - 1e-6 && Math.abs(dotSub(g.o, g0.o, g0.n)) <= 1e-4;
-  });
-  const eSets = new Map(coplanar.map(fc => [fc.id, edgesOf(fc)]));
-  const group: BrepFace[] = [seed];
-  const visited = new Set<string>([seed.id]);
-  const queue = [seed];
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    const curE = eSets.get(cur.id);
-    if (!curE) continue;
-    for (const cand of coplanar) {
-      if (visited.has(cand.id)) continue;
-      const candE = eSets.get(cand.id);
-      if (!candE) continue;
-      let shared = false;
-      for (const eid of curE) {
-        if (candE.has(eid)) { shared = true; break; }
-      }
-      if (shared) {
-        visited.add(cand.id);
-        group.push(cand);
-        queue.push(cand);
-      }
-    }
-  }
-  return group;
+  }));
 }
 
 function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly points: Point[]; readonly isCircular: boolean; readonly center?: Point; readonly radius?: number } {
-  const coMap = indexById(brep.coedges);
-  const edgeMap = indexById(brep.edges);
-  const allCoedges: { readonly id: string; readonly edge: string; readonly sense: 'forward' | 'reversed' }[] = [];
-  for (const face of faces) {
-    const outerLoopId = face.loops[0];
-    const loop = brep.loops.find(l => l.id === outerLoopId);
-    if (!loop) brepGeometry(`face ${face.name ?? face.id} has no outer loop`);
-    for (const cid of loop.coedges) {
-      const ce = coMap.get(cid);
-      if (ce) allCoedges.push(ce);
-    }
-  }
-  // Cancel internal/shared seam edges and skip degenerate pole edges
-  const counts = new Map<string, { fwd: number; rev: number }>();
-  for (const ce of allCoedges) {
-    const rec = counts.get(ce.edge) ?? { fwd: 0, rev: 0 };
-    if (isForward(ce)) rec.fwd++;
-    else rec.rev++;
-    counts.set(ce.edge, rec);
-  }
-  const exterior = allCoedges.filter(ce => {
-    const rec = counts.get(ce.edge)!;
-    if (rec.fwd > 0 && rec.rev > 0 && rec.fwd === rec.rev) return false;
-    const e = edgeMap.get(ce.edge);
-    if (!e) return false;
-    const p0 = e.curve.controlPoints[0];
-    if (e.curve.controlPoints.every(cp => dist(cp, p0) <= 1e-9)) return false;
-    return true;
-  });
-  let ordered = exterior;
-  if (faces.length > 1 || exterior.length !== allCoedges.length) {
-    const eps = exterior.map(ce => {
-      const e = edgeMap.get(ce.edge)!;
-      const [t0, t1] = curveDomain(e.curve);
-      return {
-        ce,
-        vStart: coedgeStartVertex(ce, e),
-        vEnd: coedgeEndVertex(ce, e),
-        pStart: evaluateCurve(e.curve, isForward(ce) ? t0 : t1),
-        pEnd: evaluateCurve(e.curve, isForward(ce) ? t1 : t0),
-      };
-    });
-    if (eps.length > 0) {
-      const used = new Uint8Array(eps.length);
-      const chained: typeof exterior = [eps[0].ce];
-      used[0] = 1;
-      let curV = eps[0].vEnd;
-      let curP = eps[0].pEnd;
-      for (let step = 1; step < eps.length; step++) {
-        let nextIdx = eps.findIndex((item, j) => !used[j] && item.vStart === curV);
-        if (nextIdx < 0) {
-          let best = 1e-4;
-          for (let j = 0; j < eps.length; j++) {
-            if (used[j]) continue;
-            const d = dist(eps[j].pStart, curP);
-            if (d < best) { best = d; nextIdx = j; }
-          }
-        }
-        if (nextIdx < 0) break;
-        used[nextIdx] = 1;
-        chained.push(eps[nextIdx].ce);
-        curV = eps[nextIdx].vEnd;
-        curP = eps[nextIdx].pEnd;
-      }
-      ordered = chained;
-    }
-  }
+  const { orderedCoedges: ordered, maps: { edges: edgeMap } } = extractChainedBoundaryCoedges(brep, faces.map(f => f.id), true);
 
   const pts: Point[] = [];
   for (const ce of ordered) {
@@ -281,16 +177,9 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
   // Test if all sampled outer-loop points lie on a single circle in the face plane
   const geo = faceGeometry(faces[0]);
   if (geo.kind === 'plane') {
-    const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
-    const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
-    const cz = pts.reduce((s, p) => s + p[2], 0) / pts.length;
-    const center: Point = [cx, cy, cz];
-    const dists = pts.map(p => dist(p, center));
-    const avgR = dists.reduce((s, d) => s + d, 0) / dists.length;
+    const center = avgPt3(pts), dists = pts.map(p => dist(p, center)), avgR = dists.reduce((s, d) => s + d, 0) / dists.length;
     const maxDev = Math.max(...dists.map(d => Math.abs(d - avgR)));
-    // Only treat as exact circle if every exterior edge has degree > 1 (rational circular arcs) AND deviation < 1e-4 * R
-    const allCurved = ordered.every(ce => edgeMap.get(ce.edge)!.curve.degree > 1);
-    if (allCurved && avgR > 1e-5 && maxDev <= 1e-4 * Math.max(1, avgR)) {
+    if (ordered.every(ce => edgeMap.get(ce.edge)!.curve.degree > 1) && avgR > 1e-5 && maxDev <= 1e-4 * Math.max(1, avgR)) {
       return { points: pts, isCircular: true, center, radius: avgR };
     }
   }
@@ -299,9 +188,7 @@ function faceOuterLoopPoints(brep: Brep, faces: readonly BrepFace[]): { readonly
 
 let splitCurveSeq = 0;
 
-function makeLineCurve3(a: Point, b: Point): Curve {
-  return makeCurve(`sl_line_${splitCurveSeq++}`, 1, [0, 0, 1, 1], [a, b], [1, 1]);
-}
+const makeLineCurve3 = (a: Point, b: Point): Curve => lineCurve(`sl_line_${splitCurveSeq++}`, a, b);
 
 function makeArcCurve3(center: Point, xAxis: Point, yAxis: Point, radius: number, a0: number, sweep: number): Curve {
   const spans = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-12));
@@ -360,61 +247,24 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
     center = loopInfo.center;
     rimRadius = loopInfo.radius;
   } else {
-    // Centroid + circumradius of the planar polygonal loop
-    const cx = loopInfo.points.reduce((s, p) => s + p[0], 0) / loopInfo.points.length;
-    const cy = loopInfo.points.reduce((s, p) => s + p[1], 0) / loopInfo.points.length;
-    const cz = loopInfo.points.reduce((s, p) => s + p[2], 0) / loopInfo.points.length;
-    // Project onto exact face plane
-    const rawC: Point = [cx, cy, cz];
+    const rawC = avgPt3(loopInfo.points);
     center = subScaled(rawC, n, dotSub(rawC, geo.o, n));
     rimRadius = Math.max(...loopInfo.points.map(p => dist(p, center)));
   }
 
-  // Construct the revolved dome cap in local (X = radial >= 0, Y = axial height >= 0), revolved about Y axis!
-  // Wait: in revolveProfile, the sketch lies in XY and revolves around axis { origin: [0,0], direction: [0,1] },
-  // so X is radial distance and Y is the revolution axis!
+  const revY = (profile: ProfileSegmentInput[]) => revolveProfile({ id: `${id}_cap`, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
   let domeLocal: Brep;
   if (shape === 'spherical') {
-    const Rs = (rimRadius * rimRadius + height * height) / (2 * height);
-    const yc = height - Rs;
-    // Arc from (rimRadius, 0) CCW around (0, yc) up to pole (0, height)
-    // Split if sweep > 90 deg so the arc stays well-conditioned
-    const aStart = Math.atan2(0 - yc, rimRadius);
-    const aEnd = Math.PI / 2;
-    const sweep = aEnd - aStart;
-    const segs: ProfileSegmentInput[] = [
-      { kind: 'line', start: [0, 0] },
-    ];
-    if (sweep > Math.PI / 2 + 1e-6) {
-      const aMid = (aStart + aEnd) / 2;
-      const midPt: XY = [Rs * Math.cos(aMid), yc + Rs * Math.sin(aMid)];
-      segs.push(
-        { kind: 'arc', start: [rimRadius, 0], center: [0, yc], direction: 'ccw' },
-        { kind: 'arc', start: midPt, center: [0, yc], direction: 'ccw' },
-      );
-    } else {
-      segs.push({ kind: 'arc', start: [rimRadius, 0], center: [0, yc], direction: 'ccw' });
+    const Rs = (rimRadius * rimRadius + height * height) / (2 * height), yc = height - Rs, aStart = Math.atan2(-yc, rimRadius);
+    const segs: ProfileSegmentInput[] = [{ kind: 'line', start: [0, 0] }, { kind: 'arc', start: [rimRadius, 0], center: [0, yc], direction: 'ccw' }];
+    if (Math.PI / 2 - aStart > Math.PI / 2 + 1e-6) {
+      const aMid = (aStart + Math.PI / 2) / 2;
+      segs.push({ kind: 'arc', start: [Rs * Math.cos(aMid), yc + Rs * Math.sin(aMid)], center: [0, yc], direction: 'ccw' });
     }
     segs.push({ kind: 'line', start: [0, height] });
-    domeLocal = revolveProfile({
-      id: `${id}_cap`,
-      profile: segs,
-      axis: { origin: [0, 0], direction: [0, 1] },
-      angle: 360,
-    });
+    domeLocal = revY(segs);
   } else {
-    // Exact rational elliptical dome: revolve hemisphere of radius rimRadius and scale axial Y by (height / rimRadius)
-    const hemi = revolveProfile({
-      id: `${id}_cap`,
-      profile: [
-        { kind: 'line', start: [0, 0] },
-        { kind: 'arc', start: [rimRadius, 0], center: [0, 0], direction: 'ccw' },
-        { kind: 'line', start: [0, rimRadius] },
-      ],
-      axis: { origin: [0, 0], direction: [0, 1] },
-      angle: 360,
-    });
-    domeLocal = transformBrep(hemi, {
+    domeLocal = transformBrep(revY([{ kind: 'line', start: [0, 0] }, { kind: 'arc', start: [rimRadius, 0], center: [0, 0], direction: 'ccw' }, { kind: 'line', start: [0, rimRadius] }]), {
       matrix: [1, 0, 0, 0, height / rimRadius, 0, 0, 0, 1],
     });
   }
@@ -422,12 +272,7 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
   // Map revolved dome (X=radial -> e1, Y=axis -> faceDir, Z -> e1 x faceDir = -e2Oriented) into 3D face frame!
   // Right-handed check: cross(e1, faceDir) = -cross(faceDir, e1) = -e2Oriented
   const zAxis = cross(e1, faceDir);
-  const matrix: BrepAffine['matrix'] = [
-    e1[0], faceDir[0], zAxis[0],
-    e1[1], faceDir[1], zAxis[1],
-    e1[2], faceDir[2], zAxis[2],
-  ];
-  let domeWorld = transformBrep(domeLocal, { matrix, offset: center });
+  let domeWorld = transformBrep(domeLocal, { matrix: colMat(e1, faceDir, zAxis), offset: center });
 
   // For non-circular polygonal faces, clip the dome cap cleanly to the exact face outer boundary prism!
   if (!loopInfo.isCircular) {
@@ -435,27 +280,14 @@ export function buildDomeOnFace(input: DomeOnFaceInput): DomeOnFaceResult {
       const d = sub(p, center);
       return [dot(d, e1), dot(d, e2Oriented)];
     });
-    // Ensure CCW winding in (e1, e2Oriented)
-    let area2 = 0;
-    for (let i = 0; i < poly2D.length; i++) {
-      const a = poly2D[i], b = poly2D[(i + 1) % poly2D.length];
-      area2 += a[0] * b[1] - b[0] * a[1];
-    }
-    const ordered = area2 >= 0 ? poly2D : [...poly2D].reverse();
+    const ordered = signedArea2D(poly2D) >= 0 ? poly2D : [...poly2D].reverse();
     const prism = prismaticFromProfile({
       outer: ordered.map(start => ({ kind: 'line' as const, start })),
       height: height + 2,
       from: -1,
       tag: `${id}_clip`,
     });
-    const clipBrep = transformBrep(brepFromPrismatic(prism, { id: `${id}_clip` }), {
-      matrix: [
-        e1[0], e2Oriented[0], faceDir[0],
-        e1[1], e2Oriented[1], faceDir[1],
-        e1[2], e2Oriented[2], faceDir[2],
-      ],
-      offset: center,
-    });
+    const clipBrep = transformBrep(brepFromPrismatic(prism, { id: `${id}_clip` }), { matrix: colMat(e1, e2Oriented, faceDir), offset: center });
     domeWorld = booleanAnalytic(domeWorld, clipBrep, 'intersection', { id: `${id}_clipped` });
   }
 
@@ -660,20 +492,8 @@ function sameFaceGeometrySnapshot(origBrep: Brep, origFace: BrepFace, curBrep: B
   const origPts = faceSignaturePoints(origBrep, origFace);
   const candPts = faceSignaturePoints(curBrep, candFace);
   if (!origPts.length || !candPts.length) return true;
-  const bboxOf = (ps: readonly Point[]): [number, number, number, number, number, number] => {
-    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-    for (const p of ps) {
-      if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-      if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
-      if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2];
-    }
-    return [x0, y0, z0, x1, y1, z1];
-  };
-  const ba = bboxOf(origPts), bb = bboxOf(candPts);
-  for (let d = 0; d < 6; d++) {
-    if (Math.abs(ba[d] - bb[d]) > 1e-4) return false;
-  }
-  return true;
+  const ba = aabb3OfPoints(origPts), bb = aabb3OfPoints(candPts);
+  return [0, 1, 2].every(d => Math.abs(ba.min[d] - bb.min[d]) <= 1e-4 && Math.abs(ba.max[d] - bb.max[d]) <= 1e-4);
 }
 
 export function applySplitLine(brep: Brep, spec: SplitLineSpec, id = 'split_line'): SplitLineResult {
@@ -797,67 +617,33 @@ function buildFramedPrism(
     tag: id,
   });
   const base = brepFromPrismatic(prism, { id });
-  const matrix: BrepAffine['matrix'] = [
-    frame.xAxis[0], frame.yAxis[0], frame.normal[0],
-    frame.xAxis[1], frame.yAxis[1], frame.normal[1],
-    frame.xAxis[2], frame.yAxis[2], frame.normal[2],
-  ];
-  return transformBrep(base, { matrix, offset: frame.origin });
+  return transformBrep(base, { matrix: colMat(frame.xAxis, frame.yAxis, frame.normal), offset: frame.origin });
 }
 
 /** Extract the single body lump from a multi-body B-rep whose vertices come closest to `startZ` along `frame.normal`. */
 function keepStartSideLump(brep: Brep, frame: SplitLineFrame, startZ: number, id: string): Brep {
   if (brep.bodies.length <= 1) return brep;
-  const shellBody = new Map<string, string>();
-  for (const b of brep.bodies) for (const s of b.shells) shellBody.set(s, b.id);
-  const faceBody = new Map<string, string>();
-  for (const f of brep.faces) faceBody.set(f.id, shellBody.get(f.shell)!);
-  const loopBody = new Map<string, string>();
-  for (const l of brep.loops) loopBody.set(l.id, faceBody.get(l.face)!);
-  const edgeBody = new Map<string, string>();
-  for (const co of brep.coedges) edgeBody.set(co.edge, loopBody.get(co.loop)!);
-
-  let bestBodyId = brep.bodies[0].id;
-  let bestDist = Infinity;
+  const { edges: edgeById } = brepMaps(brep);
+  const bodyOf = (b: Brep['bodies'][number]) => {
+    const keepShells = new Set(b.shells), keepFaces = new Set(brep.faces.filter(f => keepShells.has(f.shell)).map(f => f.id));
+    const keepLoops = new Set(brep.loops.filter(l => keepFaces.has(l.face)).map(l => l.id));
+    const keepCoedges = brep.coedges.filter(c => keepLoops.has(c.loop)), keepEdges = new Set(keepCoedges.map(c => c.edge));
+    return { keepShells, keepFaces, keepLoops, keepCoedges, keepEdges };
+  };
+  let best = brep.bodies[0], bestData = bodyOf(best), bestDist = Infinity;
   for (const b of brep.bodies) {
+    const data = bodyOf(b);
     let minD = Infinity;
-    for (const e of brep.edges) {
-      if (edgeBody.get(e.id) !== b.id) continue;
-      for (const p of e.curve.controlPoints) {
-        const z = dotSub(p, frame.origin, frame.normal);
-        const d = Math.abs(z - startZ);
-        if (d < minD) minD = d;
-      }
-    }
-    if (minD < bestDist) {
-      bestDist = minD;
-      bestBodyId = b.id;
-    }
+    for (const eid of data.keepEdges) for (const p of edgeById.get(eid)!.curve.controlPoints) minD = Math.min(minD, Math.abs(dotSub(p, frame.origin, frame.normal) - startZ));
+    if (minD < bestDist) { bestDist = minD; best = b; bestData = data; }
   }
-
-  const body = brep.bodies.find(b => b.id === bestBodyId)!;
-  const keepShells = new Set(body.shells);
-  const keepFaces = new Set(brep.faces.filter(f => keepShells.has(f.shell)).map(f => f.id));
-  const keepLoops = new Set(brep.loops.filter(l => keepFaces.has(l.face)).map(l => l.id));
-  const keepCoedges = brep.coedges.filter(c => keepLoops.has(c.loop));
-  const keepEdges = new Set(keepCoedges.map(c => c.edge));
-  const keepVerts = new Set<string>();
-  for (const e of brep.edges) {
-    if (keepEdges.has(e.id)) {
-      keepVerts.add(e.vertices[0]);
-      keepVerts.add(e.vertices[1]);
-    }
-  }
+  const { keepShells, keepFaces, keepLoops, keepCoedges, keepEdges } = bestData;
+  const keepVerts = new Set(brep.edges.filter(e => keepEdges.has(e.id)).flatMap(e => e.vertices));
   return {
-    ...brep,
-    source: { family: brep.source.family, id },
-    bodies: [body],
-    shells: brep.shells.filter(s => keepShells.has(s.id)),
-    faces: brep.faces.filter(f => keepFaces.has(f.id)),
-    loops: brep.loops.filter(l => keepLoops.has(l.id)),
-    coedges: keepCoedges,
-    edges: brep.edges.filter(e => keepEdges.has(e.id)),
-    vertices: brep.vertices.filter(v => keepVerts.has(v.id)),
+    ...brep, source: { family: brep.source.family, id }, bodies: [best],
+    shells: brep.shells.filter(s => keepShells.has(s.id)), faces: brep.faces.filter(f => keepFaces.has(f.id)),
+    loops: brep.loops.filter(l => keepLoops.has(l.id)), coedges: keepCoedges,
+    edges: brep.edges.filter(e => keepEdges.has(e.id)), vertices: brep.vertices.filter(v => keepVerts.has(v.id)),
   };
 }
 
@@ -891,6 +677,13 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
   let tool: Brep;
   let endZ: number;
 
+  const trimToTargetBody = (targetBrep: Brep): Brep => {
+    const farZ = Math.max(targetExtentAlongFrame(targetBrep, frame).maxZ, startZ) + 20;
+    const rawPrism = buildFramedPrism(input.outer, input.holes, startZ, farZ, frame, `${id}_raw`);
+    const hit = booleanAnalytic(rawPrism, targetBrep, 'intersection', { id: `${id}_hit` });
+    if (hit.bodies.length === 0) brepGeometry('[UP_TO_BODY_MISS] extruded profile does not intersect the target body');
+    return keepStartSideLump(booleanAnalytic(rawPrism, targetBrep, 'difference', { id: `${id}_diff`, nonManifold: 'split' }), frame, startZ, `${id}_tool`);
+  };
   if (end.kind === 'blind') {
     endZ = startZ + end.distance;
     tool = buildFramedPrism(input.outer, input.holes, startZ, endZ, frame, `${id}_tool`);
@@ -906,11 +699,9 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
     const geo = faceGeometry(face);
     const off = end.offset ?? 0;
     if (geo.kind === 'plane' && Math.abs(Math.abs(dot(geo.n, frame.normal)) - 1) <= 1e-6) {
-      // Exact parallel planar face -> closed-form endZ
       endZ = dotSub(geo.o, frame.origin, frame.normal) + off;
       tool = buildFramedPrism(input.outer, input.holes, startZ, endZ, frame, `${id}_tool`);
     } else if (geo.kind === 'plane') {
-      // Tilted planar face -> extrude past target and trim with exact half-space slab on the tilted plane!
       const ext = targetExtentAlongFrame(end.target, frame);
       const farZ = Math.max(ext.maxZ, startZ) + 50;
       const rawPrism = buildFramedPrism(input.outer, input.holes, startZ, farZ, frame, `${id}_raw`);
@@ -919,56 +710,20 @@ export function extrudeWithBounds(input: ExtrudeBoundedInput): ExtrudeBoundedRes
       const [px, py] = basisForNormal(planeN);
       const M = Math.max(200, Math.abs(farZ - startZ) * 4);
       const slab = brepFromPrismatic(prismaticFromProfile({
-        outer: [
-          { kind: 'line', start: [-M, -M] },
-          { kind: 'line', start: [M, -M] },
-          { kind: 'line', start: [M, M] },
-          { kind: 'line', start: [-M, M] },
-        ],
-        height: M,
-        from: 0,
-        tag: `${id}_trim`,
+        outer: [[-M, -M], [M, -M], [M, M], [-M, M]].map(start => ({ kind: 'line' as const, start: start as XY })),
+        height: M, from: 0, tag: `${id}_trim`,
       }), { id: `${id}_trim` });
-      const slabWorld = transformBrep(slab, {
-        matrix: [
-          px[0], py[0], planeN[0],
-          px[1], py[1], planeN[1],
-          px[2], py[2], planeN[2],
-        ],
-        offset: planeO,
-      });
+      const slabWorld = transformBrep(slab, { matrix: colMat(px, py, planeN), offset: planeO });
       tool = booleanAnalytic(rawPrism, slabWorld, 'difference', { id: `${id}_tool` });
-      const tExt = targetExtentAlongFrame(tool, frame);
-      endZ = tExt.maxZ;
+      endZ = targetExtentAlongFrame(tool, frame).maxZ;
     } else {
-      // Curved face (cylinder/sphere/cone) -> delegate to conformal up-to-body termination!
-      const ext = targetExtentAlongFrame(end.target, frame);
-      const farZ = Math.max(ext.maxZ, startZ) + 20;
-      const rawPrism = buildFramedPrism(input.outer, input.holes, startZ, farZ, frame, `${id}_raw`);
-      const hit = booleanAnalytic(rawPrism, end.target, 'intersection', { id: `${id}_hit` });
-      if (hit.bodies.length === 0) {
-        brepGeometry('[UP_TO_BODY_MISS] extruded profile does not intersect the target face/body');
-      }
-      const trimmed = booleanAnalytic(rawPrism, end.target, 'difference', { id: `${id}_diff`, nonManifold: 'split' });
-      tool = keepStartSideLump(trimmed, frame, startZ, `${id}_tool`);
+      tool = trimToTargetBody(end.target);
       endZ = targetExtentAlongFrame(tool, frame).maxZ;
     }
   } else {
-    // up-to-body: conformal termination onto arbitrary solid/curved body!
-    const ext = targetExtentAlongFrame(end.target, frame);
-    const farZ = Math.max(ext.maxZ, startZ) + 20;
-    const rawPrism = buildFramedPrism(input.outer, input.holes, startZ, farZ, frame, `${id}_raw`);
-    const hit = booleanAnalytic(rawPrism, end.target, 'intersection', { id: `${id}_hit` });
-    if (hit.bodies.length === 0) {
-      brepGeometry('[UP_TO_BODY_MISS] extruded profile does not intersect the target body');
-    }
-    const trimmed = booleanAnalytic(rawPrism, end.target, 'difference', { id: `${id}_diff`, nonManifold: 'split' });
-    tool = keepStartSideLump(trimmed, frame, startZ, `${id}_tool`);
+    tool = trimToTargetBody(end.target);
     if (end.offset && Math.abs(end.offset) > 1e-9) {
-      tool = transformBrep(tool, {
-        matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],
-        offset: scale(frame.normal, end.offset),
-      });
+      tool = transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: scale(frame.normal, end.offset) });
     }
     endZ = targetExtentAlongFrame(tool, frame).maxZ;
   }
