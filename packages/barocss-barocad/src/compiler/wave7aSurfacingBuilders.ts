@@ -792,11 +792,12 @@ function emitCylindricalWrap(
   failedSketches: ReadonlySet<string>,
 ): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'cylindrical_wrap');
+  const explicitTrailingAs = /\bas\s+[A-Za-z_][A-Za-z0-9_]*\s*$/i.test(rawHeader) ? trailingAlias : undefined;
   const targetRec = requireBody(localBodies, targetId, 'cylindrical_wrap');
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_CYL_WRAP_KEYS, 'cylindrical_wrap');
   if (kv.sketch !== undefined) {
-    emitSketchCylindricalWrap(targetId, targetRec, trailingAlias, kv, env, scope, ctx, localBodies, sketches, failedSketches);
+    emitSketchCylindricalWrap(targetId, targetRec, explicitTrailingAs, kv, env, scope, ctx, localBodies, sketches, failedSketches);
     return;
   }
   if (!kv.face) throw new Error('cylindrical_wrap requires face=<name> or sketch=<sketchId>');

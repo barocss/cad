@@ -3353,6 +3353,20 @@ part p:
   if (overDecal.ok) {
     assert.equal(overDecal.warnings.length, 1);
     assert.match(overDecal.warnings[0], /extends past "panel" front face bounds/i);
+    assert.match(overDecal.warnings[0], /shift at=\[u,v\] toward face center/i);
+    assert.doesNotMatch(overDecal.warnings[0], /reduce size<=/i);
+  }
+
+  // Offset-only overflow when text fits face width must not suggest increasing size
+  const offsetOnlyOverflow = compileBarocad(`
+box b size=[40, 40, 10]
+emboss b text="AB" size=5 depth=0.5 face=top at=[19, 0] mode=decal
+`);
+  assert.equal(offsetOnlyOverflow.ok, true);
+  if (offsetOnlyOverflow.ok) {
+    assert.equal(offsetOnlyOverflow.warnings.length, 1);
+    assert.match(offsetOnlyOverflow.warnings[0], /shift at=\[u,v\] toward face center/i);
+    assert.doesNotMatch(offsetOnlyOverflow.warnings[0], /reduce size<=/i);
   }
 
   const fitsCleanly = compileBarocad(`
@@ -3389,11 +3403,23 @@ part p:
     ['cylinder c r=10 h=10\nsketch s on xy:\n  rect w=20 h=6\ncylindrical_wrap c sketch=s depth=0', /depth must be finite and > 0/i],
     ['cylinder c r=10 h=10\nsketch s on xy:\n  rect w=80 h=6\ncylindrical_wrap c sketch=s r=10.2 depth=2', /exceeds cylinder circumference/i],
     ['cylinder c r=10 h=10\nsketch s on xy:\n  rect w=20 h=6\ncylindrical_wrap c sketch=s face=n1.side0 depth=2', /cannot be combined with face=, u=, or v=/i],
+    ['cylinder core r=20 h=30 axis=z\nsketch s on xy:\n  path [[0,0],[10,0],[10,10]]\ncylindrical_wrap core sketch=s depth=2 offset=0.02 as w', /cylindrical_wrap sketch= requires a closed 2D sketch profile/i],
+    ['cylinder core r=20 h=30 axis=z\nsketch s on xy:\n  spline [[0,0],[5,5],[10,0]] closed=false\ncylindrical_wrap core sketch=s depth=2 offset=0.02 as w', /cylindrical_wrap sketch= requires a closed 2D sketch profile/i],
+    ['cylinder core r=20 h=30 axis=z\nsketch s on xy:\n  move [0,0]\n  line [10,0]\n  line [10,10]\ncylindrical_wrap core sketch=s depth=2 offset=0.02 as w', /cylindrical_wrap sketch= requires a closed 2D sketch profile/i],
+    ['cylinder core r=20 h=30 axis=z\nsketch s on xy:\n  rect w=10 h=10\ncylindrical_wrap core sketch=s depth=2 offset=0.02 as core', /Duplicate body identifier "core"/i],
+    ['cylinder core r=20 h=30 axis=z\nsketch s on xy:\n  rect w=10 h=10\ncylindrical_wrap core sketch=s depth=2 offset=0.02 as=core', /Duplicate body identifier "core"/i],
+    ['box b size=[20, 20, 20]\nsketch s on xy:\n  rect w=10 h=10\ncylindrical_wrap b sketch=s depth=2 as w', /requires an outward cylindrical face/i],
+    ['cylinder core r=20 h=30 axis=z rot=[35,0,0]\nsketch s on xy:\n  rect w=10 h=10\ncylindrical_wrap core sketch=s depth=2 axis=z as w', /could not find an outward cylindrical face aligned with axis=z/i],
   ];
   for (const [src, re] of refusedCases) {
     const res = compileBarocad(src);
     assert.equal(res.ok, false, `expected refusal for:\n${src}`);
     assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
+  const openPathRes = compileBarocad('cylinder core r=20 h=30 axis=z\nsketch s on xy:\n  path [[0,0],[10,0],[10,10]]\ncylindrical_wrap core sketch=s depth=2 offset=0.02 as w');
+  assert.equal(openPathRes.ok, false);
+  if (!openPathRes.ok) {
+    assert.equal(classifyBarocadError(openPathRes.errors[0]).kind, 'geometry_refused');
   }
 });
 

@@ -833,6 +833,22 @@ export function classifyBarocadError(
   if (/\b(bends too tightly|path bend radius|minimum bend radius)\b/i.test(msg)) {
     return geomRefused('Reduce the profile radius or increase corner_r/bend_r (or lengthen adjacent path segments).');
   }
+  if (/\bcylindrical_wrap\b.*(?:requires a closed 2D sketch profile|exceeds cylinder circumference|meets or exceeds cylinder circumference|requires an outward cylindrical face|could not find an outward cylindrical face|degenerate dimensions|failed on)/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: /requires a closed 2D sketch profile/i.test(msg)
+          ? 'Use a closed 2D sketch profile (rect, circle, slot, ellipse, polygon, or closed loop) for cylindrical_wrap sketch=.'
+          : /circumference/i.test(msg)
+            ? 'Reduce sketch width or increase wrap radius so width stays below cylinder circumference (2*pi*r).'
+            : 'Target a body with an outward cylindrical face or specify explicit r=<mm> and compatible sketch dimensions.',
+      },
+    };
+  }
   if (/\brevolve:\s*the profile crosses the axis\b|\bcrosses the spin axis\b/i.test(msg)) {
     return geomRefused('Keep all profile radial coordinates >= 0 so the sketch does not cross the revolve axis.');
   }

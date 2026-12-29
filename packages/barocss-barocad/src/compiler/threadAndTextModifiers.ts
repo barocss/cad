@@ -584,14 +584,18 @@ export function tryEmitThreadOrTextModifier(
     ) {
       const scaleW = textW > 1e-6 ? (faceW * 0.9) / textW : 1;
       const scaleH = textH > 1e-6 ? (faceH * 0.9) / textH : 1;
-      const suggestedSize = Math.max(0.5, Math.floor(size * Math.min(scaleW, scaleH) * 10) / 10);
+      const rawSuggested = Math.floor(size * Math.min(scaleW, scaleH) * 10) / 10;
+      const suggestedSize = Math.max(0.1, rawSuggested);
+      const canReduceSize = rawSuggested > 0 && suggestedSize < size - 1e-6;
       if (textW > faceW + 1e-3 || textH > faceH + 1e-3) {
+        const sizeHint = canReduceSize ? `reduce size<=${suggestedSize.toFixed(1)} or ` : '';
         ctx.warnings.push(
-          `${op} text "${label}" (${textW.toFixed(1)}×${textH.toFixed(1)} mm at size=${size}) overflows "${targetId}" ${faceRaw} face (${faceW.toFixed(1)}×${faceH.toFixed(1)} mm); reduce size<=${suggestedSize.toFixed(1)} or choose a wider face (front/back=+X/-X, left/right=+Y/-Y, top/bottom=+Z/-Z)`,
+          `${op} text "${label}" (${textW.toFixed(1)}×${textH.toFixed(1)} mm at size=${size}) overflows "${targetId}" ${faceRaw} face (${faceW.toFixed(1)}×${faceH.toFixed(1)} mm); ${sizeHint}choose a wider face (front/back=+X/-X, left/right=+Y/-Y, top/bottom=+Z/-Z)`,
         );
       } else {
+        const sizeHint = canReduceSize ? ` or reduce size<=${suggestedSize.toFixed(1)}` : '';
         ctx.warnings.push(
-          `${op} text "${label}" at=[${offset2D[0]}, ${offset2D[1]}] (${textW.toFixed(1)}×${textH.toFixed(1)} mm) extends past "${targetId}" ${faceRaw} face bounds (±${halfFaceW.toFixed(1)}×±${halfFaceH.toFixed(1)} mm); adjust at=[u,v] or reduce size<=${suggestedSize.toFixed(1)}`,
+          `${op} text "${label}" at=[${offset2D[0]}, ${offset2D[1]}] (${textW.toFixed(1)}×${textH.toFixed(1)} mm) extends past "${targetId}" ${faceRaw} face bounds (±${halfFaceW.toFixed(1)}×±${halfFaceH.toFixed(1)} mm); shift at=[u,v] toward face center${sizeHint}`,
         );
       }
     }
