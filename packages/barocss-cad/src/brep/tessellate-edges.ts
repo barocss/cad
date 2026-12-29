@@ -70,12 +70,41 @@ function unitCircleOf(curve: Curve): ReturnType<typeof circleOf> {
 }
 
 /**
+ * Scale-invariant geometric sagitta tolerance for shallow circular/revolved arcs (`< 90°`):
+ * caps chord deviation at `0.002 * refScale / perQuarter` so shallow optical domes and lenses
+ * subdivide smoothly while leaving tiny tooth fillets (e.g. worm-wheel arcs with sagitta <= 0.012 mm
+ * on ~145 mm bodies) and regular >= 90° arcs completely untouched (#6052).
+ */
+export function shallowArcSagittaTol(refScale: number, perQuarter: number): number {
+  const s = Number.isFinite(refScale) && refScale > 0 ? refScale : 1;
+  const q = Number.isFinite(perQuarter) && perQuarter >= 1 ? perQuarter : 8;
+  return (0.002 * s) / q;
+}
+
+/** Evaluates a circular arc's parameter `t` at angular offset `beta` (`0 < beta < total`) from its start. */
+function circleParamAtBeta(spans: readonly { k0: number; k1: number; phi: number }[], beta: number): number {
+  let acc = 0, s = 0;
+  while (s < spans.length - 1 && acc + spans[s].phi < beta) acc += spans[s++].phi;
+  const sp = spans[s];
+  const tau = (Math.tan((beta - acc - sp.phi / 2) / 2) / Math.tan(sp.phi / 4) + 1) / 2;
+  return sp.k0 + (sp.k1 - sp.k0) * clamp(tau, 0, 1);
+}
+
+/**
  * Parameters along an edge: its ends for a line; for a circular arc, the points of one angular grid
  * (shared by all circles of a plane) — internally tangent circles then sample as scaled copies of each
- * other about the tangent point, so their polylines never cross; otherwise by the control polygon's
+ * other about the tangent point, so their polylines never cross; shallow arcs whose chord sagitta
+ * exceeds `shallowArcSagittaTol` refine on a power-of-two sub-grid; otherwise by the control polygon's
  * turning angle.
  */
-export function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshPreparationGuard, owner = '', brepScale = 0): number[] {
+export function edgeParameters(
+  curve: Curve,
+  perQuarter: number,
+  capacity?: NativeMeshPreparationGuard,
+  owner = '',
+  brepScale = 0,
+  onShallowSagittaRefined?: () => void,
+): number[] {
   const [t0, t1] = curveDomain(curve);
   if (isLine(curve)) { capacity?.check('edge-stations', owner, 2); return [t0, t1]; }
   // A polyline (a facet face's edge): exactly its corners, the mesh vertices both faces share — any other
@@ -83,19 +112,47 @@ export function edgeParameters(curve: Curve, perQuarter: number, capacity?: Nati
   if (curve.degree === 1) { const out: number[] = []; for (const k of curve.knots) if (out[out.length - 1] !== k) { capacity?.check('edge-stations', owner, out.length + 1); out.push(k); } return out; }
   const circle = circleOf(curve);
   if (circle) {
-    const step = Math.PI / 2 / perQuarter, total = circle.spans.reduce((a, s) => a + s.phi, 0), out = [t0];
-    // Angles measured from the start along the curve; grid angles are absolute (sign: frame orientation).
+    const step = Math.PI / 2 / perQuarter, total = circle.spans.reduce((a, s) => a + s.phi, 0);
     const dir = circle.sign, from = circle.a0;
-    const first = dir > 0 ? Math.ceil(from / step) : Math.floor(from / step);
-    for (let k = first; ; k += dir) {
-      const beta = (k * step - from) * dir; if (beta >= total - step / 4) break;
-      if (beta <= step / 4) continue;
-      let acc = 0, s = 0; while (s < circle.spans.length - 1 && acc + circle.spans[s].phi < beta) acc += circle.spans[s++].phi;
-      const sp = circle.spans[s], tau = (Math.tan((beta - acc - sp.phi / 2) / 2) / Math.tan(sp.phi / 4) + 1) / 2;
+    const sampleGrid = (gridStep: number): { params: number[]; maxGap: number } => {
+      const out = [t0];
+      let prevBeta = 0, maxGap = 0;
+      const first = dir > 0 ? Math.ceil(from / gridStep) : Math.floor(from / gridStep);
+      for (let k = first; ; k += dir) {
+        const beta = (k * gridStep - from) * dir;
+        if (beta >= total - gridStep / 4) break;
+        if (beta <= gridStep / 4) continue;
+        if (beta - prevBeta > maxGap) maxGap = beta - prevBeta;
+        prevBeta = beta;
+        capacity?.check('edge-stations', owner, out.length + 1);
+        out.push(circleParamAtBeta(circle.spans, beta));
+      }
+      if (total - prevBeta > maxGap) maxGap = total - prevBeta;
       capacity?.check('edge-stations', owner, out.length + 1);
-      out.push(sp.k0 + (sp.k1 - sp.k0) * clamp(tau, 0, 1));
+      out.push(t1);
+      return { params: out, maxGap };
+    };
+    const base = sampleGrid(step);
+    // Shallow circular arc sagitta guard (#6052): an arc with total angle < 90° (e.g. a watch crystal
+    // dome with R=105 mm, r=18.1 mm, angle=9.93° < 11.25°) can collapse to 1 segment with large chord
+    // error. Refine on a power-of-two sub-grid (keeping internally tangent circles aligned) until
+    // per-segment sagitta <= shallowArcSagittaTol.
+    if (total > 1e-9 && total < Math.PI / 2 - 1e-6) {
+      const maxSegSag = circle.r * (1 - Math.cos(Math.min(Math.PI, base.maxGap) / 2));
+      const arcChord = 2 * circle.r * Math.sin(total / 2);
+      const refScale = brepScale > 0 ? brepScale : Math.max(1e-6, arcChord * 2);
+      const sagTol = shallowArcSagittaTol(refScale, perQuarter);
+      if (maxSegSag > sagTol && circle.r > sagTol) {
+        const targetPhi = 2 * Math.acos(clamp(1 - sagTol / circle.r, -1, 1));
+        const maxSegs = Math.max(16, perQuarter * 4);
+        const desiredStep = Math.min(total * 0.5, Math.max(total / maxSegs, targetPhi));
+        let subDiv = 2;
+        while (step / subDiv > desiredStep) subDiv *= 2;
+        onShallowSagittaRefined?.();
+        return sampleGrid(step / subDiv).params;
+      }
     }
-    capacity?.check('edge-stations', owner, out.length + 1); out.push(t1); return out;
+    return base.params;
   }
   let turning = 0; const p = curve.controlPoints;
   for (let i = 1; i + 1 < p.length; i++) {
