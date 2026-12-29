@@ -38,6 +38,51 @@ export function toneMapAcesSrgb(linear: number): number {
   return ACES_SRGB_LUT[((linear * ((LUT_SIZE - 1) / LUT_MAX_LINEAR)) + 0.5) | 0];
 }
 
+export interface HdrSrgbOut {
+  r: number;
+  g: number;
+  b: number;
+}
+
+/**
+ * Chroma-preserving hybrid ACES tone-mapper: matches fast per-channel `toneMapAcesSrgb`
+ * for standard PBR pixels (`<= 0.85`) while preserving vivid hue/saturation on high-energy
+ * HDR emissive colors (e.g. `#ff7a14` at `emissive_strength=8` stays glowing orange rather
+ * than clipping to desaturated lemon yellow/peach).
+ */
+export function toneMapHdrRgb(r: number, g: number, b: number, out: HdrSrgbOut): void {
+  const peak = r > g ? (r > b ? r : b) : (g > b ? g : b);
+  if (!(peak > 0.85)) {
+    out.r = toneMapAcesSrgb(r);
+    out.g = toneMapAcesSrgb(g);
+    out.b = toneMapAcesSrgb(b);
+    return;
+  }
+  const cr0 = r > 0 ? r : 0;
+  const cg0 = g > 0 ? g : 0;
+  const cb0 = b > 0 ? b : 0;
+  const ar = toneMapAcesLinear(cr0);
+  const ag = toneMapAcesLinear(cg0);
+  const ab = toneMapAcesLinear(cb0);
+
+  const minC = cr0 < cg0 ? (cr0 < cb0 ? cr0 : cb0) : (cg0 < cb0 ? cg0 : cb0);
+  const sat = (peak - minC) / peak;
+  const mappedPeak = toneMapAcesLinear(peak);
+  const invPeak = mappedPeak / peak;
+  const chromaR = cr0 * invPeak;
+  const chromaG = cg0 * invPeak;
+  const chromaB = cb0 * invPeak;
+
+  const hdrRamp = smoothstep(0.85, 2.0, peak);
+  const keepChroma = sat * hdrRamp * 0.56;
+  const mr = ar + (chromaR - ar) * keepChroma;
+  const mg = ag + (chromaG - ag) * keepChroma;
+  const mb = ab + (chromaB - ab) * keepChroma;
+  out.r = linearToSrgbByte(mr);
+  out.g = linearToSrgbByte(mg);
+  out.b = linearToSrgbByte(mb);
+}
+
 export function linearToSrgbByte(v: number): number {
   if (!(v > 0)) return 0;
   if (v >= 1) return 255;
@@ -476,46 +521,70 @@ export function sampleStudioEnv(
   out: StudioEnvSample,
 ): void {
   const sharp = clamp01(1 - roughness * 1.15);
+  const ultraSharp = clamp01((0.18 - roughness) / 0.16);
   const blur = roughness * roughness;
 
-  // Base vertical studio gradient: overhead light dome, dark negative-fill horizon band, soft sweep floor.
+  // Base vertical studio gradient: overhead light dome, deep negative-fill horizon belt, studio table sweep.
   const skyBand = smoothstep(0.08 - blur * 0.25, 0.72 + blur * 0.15, rz);
   const horizonDark = 1 - smoothstep(0.0, 0.24 + blur * 0.42, Math.abs(rz + 0.04));
   const floorBand = smoothstep(-0.08 + blur * 0.2, -0.58, rz);
 
   let lum = darkTheme
-    ? (0.14 + 0.42 * skyBand + 0.09 * floorBand) * (1 - 0.72 * sharp * horizonDark)
-    : (0.26 + 0.68 * skyBand + 0.22 * floorBand) * (1 - 0.78 * sharp * horizonDark);
+    ? (0.14 + 0.42 * skyBand + 0.09 * floorBand) * (1 - (0.72 + 0.10 * ultraSharp) * sharp * horizonDark)
+    : (0.26 + 0.68 * skyBand + 0.22 * floorBand) * (1 - (0.78 + 0.10 * ultraSharp) * sharp * horizonDark);
 
-  // Overhead primary softbox panel with crisp diagonal dark studio baffle split so flat mirror-chrome tops show bold metallic contrast!
+  // Overhead primary softbox panel with crisp diagonal dark studio baffle split so flat mirror-chrome tops
+  // and glossy black ceramic tops show unmistakable studio reflection contrast.
   const diagSplit = rx * 0.62 - ry * 0.78;
   const overBaffle = smoothstep(-0.14 - blur * 0.35, 0.16 + blur * 0.35, diagSplit);
   const overStrip = smoothstep(0.54 - blur * 0.35, 0.82, rz);
-  const overDarkBand = overStrip * (1 - overBaffle) * sharp * 0.72;
-  const overPulse = overStrip * (0.28 + 0.72 * overBaffle) * (0.65 + 1.05 * sharp);
+  const overDarkBand = overStrip * (1 - overBaffle) * sharp * (0.72 + 0.16 * ultraSharp);
+  const overPulse = overStrip * (0.28 + 0.72 * overBaffle) * (0.65 + 1.05 * sharp + 0.45 * ultraSharp);
+
+  // Lower-hemisphere studio cyclorama horizon reflection strip so flat vertical mirror-chrome box faces
+  // (whose reflected vector tilts slightly downward under an elevated iso camera) reflect a crisp
+  // bright-silver-to-dark-charcoal metallic mirror gradient rather than uniform flat matte gray!
+  const lowerHorizonCoord = rz + 0.36 + (rx * 0.34 - ry * 0.28);
+  const lowerRibbon = smoothstep(-0.12 - blur * 0.30, 0.04 + blur * 0.20, lowerHorizonCoord)
+    * (1 - smoothstep(0.06 - blur * 0.16, 0.24 + blur * 0.28, lowerHorizonCoord));
+  const lowerDarkBelt = (1 - smoothstep(0.0, 0.26 + blur * 0.30, Math.abs(rz + 0.44 + rx * 0.20))) * ultraSharp;
+  const lowerChromeGlow = lowerRibbon * (1.75 * ultraSharp);
+
+  // Diagonal studio baffle across upper/mid reflections for ultra-smooth mirror chrome (roughness <= 0.12)
+  // so flat chrome box panels show unmistakable high-contrast dark-slate to bright-white studio sweeps.
+  const mirrorBandArg = rx * 3.8 - ry * 3.2 + rz * 4.8;
+  const mirrorStripe = smoothstep(0.28, 0.88, Math.sin(mirrorBandArg));
+  const mirrorDarkCut = (1 - smoothstep(-0.45, 0.32, Math.sin(mirrorBandArg + 1.4))) * ultraSharp;
 
   // Key softbox card at (-0.48, -0.62, 0.62)
   const kDot = rx * -0.4789 + ry * -0.6186 + rz * 0.623;
-  const keyCard = smoothstep(0.70 - blur * 0.40, 0.95, kDot) * (0.45 + 1.55 * sharp);
+  const keyCard = smoothstep(0.70 - blur * 0.40, 0.95, kDot) * (0.45 + 1.55 * sharp + 0.45 * ultraSharp);
 
   // Cool side fill softbox at (0.68, 0.25, 0.69)
   const fDot = rx * 0.6793 + ry * 0.2497 + rz * 0.6893;
-  const fillCard = smoothstep(0.74 - blur * 0.40, 0.95, fDot) * (0.28 + 0.90 * sharp);
+  const fillCard = smoothstep(0.74 - blur * 0.40, 0.95, fDot) * (0.28 + 0.90 * sharp + 0.30 * ultraSharp);
 
-  // Azimuthal dark vertical studio flags (creates unmistakable crisp metallic chrome reflection contrast on vertical cylinders)
+  // Front-right studio reflector card at (0.58, -0.74, -0.34) for crisp reflections on vertical iso faces
+  const frDot = rx * 0.58 + ry * -0.74 + rz * -0.34;
+  const frontCard = smoothstep(0.74 - blur * 0.32, 0.94, frDot) * (1.55 * ultraSharp);
+
+  // Azimuthal dark vertical studio flags (creates unmistakable crisp metallic chrome reflection bands on cylinders)
   const az = Math.atan2(ry, rx);
   const azMod = 0.5 + 0.5 * Math.cos(az * 2.0 + 0.7);
   const sideMask = 1 - smoothstep(0.55, 0.92, Math.abs(rz));
-  const flagContrast = 1 - sideMask * sharp * 0.76 * (1 - azMod);
+  const flagContrast = 1 - sideMask * sharp * (0.76 + 0.16 * ultraSharp) * (1 - azMod);
 
   // Bright vertical accent strip opposite key light for crisp chrome highlights
   const stripDot = rx * 0.34 + ry * -0.88 + rz * 0.32;
-  const accentStrip = smoothstep(0.80 - blur * 0.38, 0.96, stripDot) * (0.35 + 1.15 * sharp);
+  const accentStrip = smoothstep(0.80 - blur * 0.38, 0.96, stripDot) * (0.35 + 1.15 * sharp + 0.35 * ultraSharp);
 
-  lum = lum * flagContrast * (1 - overDarkBand);
-  out.r = lum + overPulse * 1.02 + keyCard * 1.05 + fillCard * 0.90 + accentStrip * 0.98;
-  out.g = lum + overPulse * 1.00 + keyCard * 1.01 + fillCard * 0.97 + accentStrip * 1.00;
-  out.b = lum * (darkTheme ? 1.08 : 1.04) + overPulse * 0.98 + keyCard * 0.95 + fillCard * 1.12 + accentStrip * 1.06;
+  const darkCut = (1 - 0.78 * lowerDarkBelt) * (1 - 0.72 * mirrorDarkCut);
+  lum = lum * flagContrast * (1 - overDarkBand) * darkCut;
+  const mirrorBoost = mirrorStripe * ultraSharp * 1.10;
+  const overAtten = 1 - 0.48 * mirrorDarkCut;
+  out.r = lum + mirrorBoost * 0.98 + overPulse * overAtten * 1.02 + keyCard * 1.06 + fillCard * 0.90 + accentStrip * 0.98 + lowerChromeGlow * 0.96 + frontCard * 1.00;
+  out.g = lum + mirrorBoost * 1.00 + overPulse * overAtten * 1.00 + keyCard * 1.02 + fillCard * 0.97 + accentStrip * 1.00 + lowerChromeGlow * 0.99 + frontCard * 1.01;
+  out.b = lum * (darkTheme ? 1.08 : 1.04) + mirrorBoost * 1.05 + overPulse * overAtten * 0.98 + keyCard * 0.96 + fillCard * 1.12 + accentStrip * 1.06 + lowerChromeGlow * 1.06 + frontCard * 1.05;
 }
 
 function fbm3(x: number, y: number, z: number): number {
@@ -540,15 +609,15 @@ function evalWoodGrain(
   const qu = (wx * cfg.ux + wy * cfg.uy + wz * cfg.uz) / s;
   const qv = (wx * cfg.vx + wy * cfg.vy + wz * cfg.vz) / s;
   const qa = (wx * cfg.ax + wy * cfg.ay + wz * cfg.az) / s;
-  const warp = fbm3(qu * 0.18, qv * 0.18, qa * 0.032);
-  const radial = Math.hypot(qu * 0.42 + 2.4, qv * 0.42 - 1.5) + warp * 2.1;
-  const ringWave = Math.sin(radial * 6.2831853);
-  const ring = smoothstep(-0.48, 0.54, ringWave);
-  const fineWarp = vnoise3(qu * 0.85, qv * 0.85, qa * 0.08) * 0.65;
-  const fiber = vnoise3(qu * 2.6 + fineWarp, qv * 2.6, qa * 0.22);
-  const pore = smoothstep(0.64, 0.90, fiber);
+  const warp = fbm3(qu * 0.16, qv * 0.16, qa * 0.018);
+  const radial = Math.hypot(qu * 0.34 + 3.1, qv * 0.34 - 2.2) + warp * 2.25;
+  const ringWave = Math.sin(radial * 5.2);
+  const ring = smoothstep(-0.56, 0.58, ringWave);
+  const fineWarp = vnoise3(qu * 0.72, qv * 0.72, qa * 0.045) * 0.65;
+  const fiber = vnoise3(qu * 2.4 + fineWarp, qv * 2.4, qa * 0.12);
+  const pore = smoothstep(0.60, 0.88, fiber);
   const endBlend = smoothstep(0.75, 0.96, Math.abs(gnX * cfg.ax + gnY * cfg.ay + gnZ * cfg.az));
-  const effRing = ring * (1 - endBlend) + (ring * 0.82 + fiber * 0.18) * endBlend;
+  const effRing = ring * (1 - endBlend) + (ring * 0.80 + fiber * 0.20) * endBlend;
   return { ring: clamp01(effRing), pore };
 }
 
@@ -677,11 +746,12 @@ export function evaluateProceduralFinish(
     const gy = cfg.uy * du + cfg.vy * dv;
     const gz = cfg.uz * du + cfg.vz * dv;
     const gDotN = gx * wnX + gy * wnY + gz * wnZ;
-    const bf = -0.14 * k;
+    const bf = -0.18 * k;
     writePerturbedNormal(wnX, wnY, wnZ, (gx - gDotN * wnX) * bf, (gy - gDotN * wnY) * bf, (gz - gDotN * wnZ) * bf, out);
-    const woodAlb = (0.48 + 0.74 * wd.ring) * (1 - wd.pore * 0.34);
+    // Rich oiled earlywood-to-latewood contrast so dark woods (e.g. walnut_oiled #381606) show distinct warm grain bands.
+    const woodAlb = (0.30 + 1.68 * Math.pow(wd.ring, 0.86)) * (1 - wd.pore * 0.48);
     out.albedoScale = 1 + (woodAlb - 1) * k;
-    out.roughness = Math.min(1, Math.max(0.04, rough0 + (0.14 - 0.19 * wd.ring + wd.pore * 0.16) * k));
+    out.roughness = Math.min(1, Math.max(0.04, rough0 + (0.18 - 0.26 * wd.ring + wd.pore * 0.20) * k));
     return;
   }
 

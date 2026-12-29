@@ -1,6 +1,7 @@
 import type { Brep } from '@barocss/cad';
 import { preparedMeshFor } from './fill-visibility.js';
 import { encodePng } from './png.js';
+import { clipMeshWithSectionCap } from './section-cap.js';
 import {
   SRGB_TO_LINEAR_LUT,
   applyThinFilmTint,
@@ -15,13 +16,24 @@ import {
   resolveTransmission,
   sampleStudioEnv,
   toneMapAcesSrgb,
+  toneMapHdrRgb,
   type FinishEvalOutput,
+  type HdrSrgbOut,
   type ResolvedCpuFinish,
   type StudioEnvSample,
   type ThinFilmOutput,
 } from './studio-preview-materials.js';
 
 export type StudioPreviewTheme = 'dark' | 'light';
+
+export interface StudioPreviewSectionPlane {
+  /** Half-space inward normal: points with `dot(normal, p) >= offset` are kept. */
+  readonly normal: readonly [number, number, number];
+  /** Signed plane offset along `normal`. */
+  readonly offset: number;
+  /** Optional linear RGB color for generated solid cutaway cap polygons (defaults to CAD amber `#f5b938`). */
+  readonly capColor?: readonly [number, number, number];
+}
 
 export interface StudioPreviewFaceRange {
   readonly faceIndex: number;
@@ -99,6 +111,8 @@ export interface StudioPreviewOptions {
   readonly edges?: boolean;
   /** Optional radial assembly explode factor (`>= 0`, default `0`). Does not mutate input meshes. */
   readonly explode?: number;
+  /** Optional half-space section cutaway plane with watertight solid cap generation. */
+  readonly section?: StudioPreviewSectionPlane | null;
   /** When `true`, also return a binary pure-geometry RGBA silhouette mask (`mask` on result). */
   readonly includeMask?: boolean;
 }
@@ -268,6 +282,121 @@ function applyExplodeMeshes(
   });
 }
 
+const DEFAULT_SECTION_CAP_LINEAR: readonly [number, number, number] = [0.916, 0.493, 0.039];
+
+function applySectionMeshes(
+  meshes: readonly StudioPreviewMesh[],
+  section: StudioPreviewSectionPlane,
+): StudioPreviewMesh[] {
+  const capColor = section.capColor ?? DEFAULT_SECTION_CAP_LINEAR;
+  const out: StudioPreviewMesh[] = [];
+  // Group meshes sharing a bodyId so multi-material bodies (e.g. paint_face) form a single watertight cap loop.
+  const bodyGroups = new Map<number, number[]>();
+  const ungrouped: number[] = [];
+  for (let i = 0; i < meshes.length; i++) {
+    const bid = meshes[i].bodyId;
+    if (typeof bid === 'number' && Number.isFinite(bid)) {
+      let arr = bodyGroups.get(bid);
+      if (!arr) {
+        arr = [];
+        bodyGroups.set(bid, arr);
+      }
+      arr.push(i);
+    } else {
+      ungrouped.push(i);
+    }
+  }
+
+  const clipSingle = (m: StudioPreviewMesh): { clipped: StudioPreviewMesh | null; cap: StudioPreviewMesh | null } => {
+    const res = clipMeshWithSectionCap(
+      { positions: m.positions, indices: m.indices, normals: m.normals, faceOfVertex: m.faceOfVertex },
+      section,
+    );
+    const clipped: StudioPreviewMesh | null = res.indices.length >= 3
+      ? {
+          ...m,
+          positions: res.positions,
+          indices: res.indices,
+          normals: res.normals ?? null,
+          faceOfVertex: res.faceOfVertex,
+          faceRanges: undefined,
+        }
+      : null;
+    const cap: StudioPreviewMesh | null = res.cap.triangleCount > 0
+      ? {
+          positions: res.cap.positions,
+          normals: res.cap.normals,
+          indices: res.cap.indices,
+          faceOfVertex: new Int32Array(res.cap.positions.length / 3).fill(res.capFaceIndex),
+          color: capColor,
+          metallic: 0.06,
+          roughness: 0.56,
+          clearcoat: 0,
+          bodyId: m.bodyId,
+        }
+      : null;
+    return { clipped, cap };
+  };
+
+  for (const idx of ungrouped) {
+    const { clipped, cap } = clipSingle(meshes[idx]);
+    if (clipped) out.push(clipped);
+    if (cap) out.push(cap);
+  }
+
+  for (const [bid, groupIndices] of bodyGroups.entries()) {
+    if (groupIndices.length === 1) {
+      const { clipped, cap } = clipSingle(meshes[groupIndices[0]]);
+      if (clipped) out.push(clipped);
+      if (cap) out.push(cap);
+      continue;
+    }
+    // Clip each sub-mesh individually to preserve its material, and run combined body geometry for watertight capping.
+    const combPos: number[] = [];
+    const combIdx: number[] = [];
+    let maxFace = 0;
+    for (let gi = 0; gi < groupIndices.length; gi++) {
+      const m = meshes[groupIndices[gi]];
+      const res = clipMeshWithSectionCap(
+        { positions: m.positions, indices: m.indices, normals: m.normals, faceOfVertex: m.faceOfVertex },
+        section,
+      );
+      if (res.capFaceIndex > maxFace) maxFace = res.capFaceIndex;
+      if (res.indices.length >= 3) {
+        out.push({
+          ...m,
+          positions: res.positions,
+          indices: res.indices,
+          normals: res.normals ?? null,
+          faceOfVertex: res.faceOfVertex,
+          faceRanges: undefined,
+        });
+      }
+      const vOff = combPos.length / 3;
+      for (let k = 0; k < m.positions.length; k++) combPos.push(m.positions[k]);
+      for (let k = 0; k < m.indices.length; k++) combIdx.push(m.indices[k] + vOff);
+    }
+    const capRes = clipMeshWithSectionCap(
+      { positions: combPos, indices: combIdx },
+      { normal: section.normal, offset: section.offset, capFaceIndex: maxFace + 1 },
+    );
+    if (capRes.cap.triangleCount > 0) {
+      out.push({
+        positions: capRes.cap.positions,
+        normals: capRes.cap.normals,
+        indices: capRes.cap.indices,
+        faceOfVertex: new Int32Array(capRes.cap.positions.length / 3).fill(capRes.capFaceIndex),
+        color: capColor,
+        metallic: 0.06,
+        roughness: 0.56,
+        clearcoat: 0,
+        bodyId: bid,
+      });
+    }
+  }
+  return out;
+}
+
 /**
  * Zero-browser, edge-safe Arena Software 3D PBR + B-Rep Feature Edge Renderer.
  *
@@ -289,6 +418,7 @@ export class ArenaStudioRenderer {
   private readonly linR: Float32Array;
   private readonly linG: Float32Array;
   private readonly linB: Float32Array;
+  private readonly emMask: Uint8Array;
   private readonly rBuf: Uint8Array;
   private readonly gBuf: Uint8Array;
   private readonly bBuf: Uint8Array;
@@ -313,6 +443,7 @@ export class ArenaStudioRenderer {
     this.linR = new Float32Array(total);
     this.linG = new Float32Array(total);
     this.linB = new Float32Array(total);
+    this.emMask = new Uint8Array(total);
     this.rBuf = new Uint8Array(total);
     this.gBuf = new Uint8Array(total);
     this.bBuf = new Uint8Array(total);
@@ -343,9 +474,12 @@ export class ArenaStudioRenderer {
     options: Omit<StudioPreviewOptions, 'width' | 'height' | 'ssaa'> = {},
     copyOutput = true,
   ): StudioPreviewRgbaResult {
-    const meshes = options.explode && options.explode > 0
+    const explodedMeshes = options.explode && options.explode > 0
       ? applyExplodeMeshes(rawMeshes, options.explode)
       : rawMeshes;
+    const meshes = options.section
+      ? applySectionMeshes(explodedMeshes, options.section)
+      : explodedMeshes;
 
     const W = this.internalW;
     const H = this.internalH;
@@ -353,10 +487,11 @@ export class ArenaStudioRenderer {
     const outH = this.height;
     const ssaa = this.ssaa;
     const total = W * H;
-    const { depth, faceBuf, nxBuf, nyBuf, nzBuf, linR, linG, linB, rBuf, gBuf, bBuf, rgbaOut } = this;
+    const { depth, faceBuf, nxBuf, nyBuf, nzBuf, linR, linG, linB, emMask, rBuf, gBuf, bBuf, rgbaOut } = this;
 
     depth.fill(1e30);
     faceBuf.fill(-1);
+    emMask.fill(0);
 
     const darkTheme = (options.theme ?? 'dark') !== 'light';
     for (let y = 0; y < H; y++) {
@@ -550,7 +685,9 @@ export class ArenaStudioRenderer {
       alongZ: 0,
     };
     const envOut: StudioEnvSample = { r: 0, g: 0, b: 0 };
+    const ccEnvOut: StudioEnvSample = { r: 0, g: 0, b: 0 };
     const filmOut: ThinFilmOutput = { r: 1, g: 1, b: 1, sheen: 0 };
+    const hdrOut: HdrSrgbOut = { r: 0, g: 0, b: 0 };
 
     interface EmissiveSourceProxy {
       readonly points: readonly (readonly [number, number, number])[];
@@ -664,11 +801,24 @@ export class ArenaStudioRenderer {
       }
 
       const isTransparent = isTransparentParams(opacity, transmission);
+      // When wood_grain omits an explicit axis, align longitudinal grain along the mesh's longest axis
+      // (so horizontal walnut cabinets show natural flowing plank grain on top/front rather than bullseye end-grain).
+      let resolvedFinishAxis = mesh.finishAxis;
+      if (!resolvedFinishAxis && typeof mesh.finish === 'string' && mesh.finish.trim().toLowerCase() === 'wood_grain' && Number.isFinite(mMinX)) {
+        const spanX = mMaxX - mMinX;
+        const spanY = mMaxY - mMinY;
+        const spanZ = mMaxZ - mMinZ;
+        resolvedFinishAxis = spanX >= spanY && spanX >= spanZ
+          ? [1, 0, 0]
+          : spanY >= spanZ
+            ? [0, 1, 0]
+            : [0, 0, 1];
+      }
       const finishCfg = resolveCpuFinish(
         mesh.finish,
         mesh.finishScale,
         mesh.finishStrength,
-        mesh.finishAxis,
+        resolvedFinishAxis,
         mesh.finishOrigin ?? meshCenter,
       );
 
@@ -780,7 +930,6 @@ export class ArenaStudioRenderer {
       const metallic = Number.isFinite(mesh.metallic) ? clamp01(mesh.metallic!) : 0.35;
       const roughness = Number.isFinite(mesh.roughness) ? Math.min(1, Math.max(0.02, mesh.roughness!)) : 0.34;
       const alpha = roughness * roughness;
-      const alpha2 = alpha * alpha;
       const diffuseScale = 1 - metallic * 0.86;
       const bodyTagBase = ((mesh.bodyId ?? (mi + 1)) & 0x3fff) * 65536;
 
@@ -1019,7 +1168,6 @@ export class ArenaStudioRenderer {
                 let effBaseB = baseB;
                 let effRough = roughness;
                 let effAlpha = alpha;
-                let effAlpha2 = alpha2;
                 let effAniso = 0;
                 if (finishCfg) {
                   evaluateProceduralFinish(
@@ -1043,9 +1191,20 @@ export class ArenaStudioRenderer {
                   effBaseR = baseR * finishOut.albedoScale;
                   effBaseG = baseG * finishOut.albedoScale;
                   effBaseB = baseB * finishOut.albedoScale;
+                  // Subtle warm oiled-wood earlywood lift for very dark woods (e.g. walnut_oiled #381606)
+                  // so shaded vertical cabinet panels stay richly readable instead of crushing to near-black.
+                  if (finishCfg.kind === 'wood_grain') {
+                    const baseLuma = 0.2126 * baseR + 0.7152 * baseG + 0.0722 * baseB;
+                    if (baseLuma < 0.08 && finishOut.albedoScale > 0.95) {
+                      const darkBoost = ((0.08 - baseLuma) / 0.08) * finishCfg.strength;
+                      const warmAmt = clamp01((finishOut.albedoScale - 0.95) * 1.15) * darkBoost;
+                      effBaseR += warmAmt * 0.078;
+                      effBaseG += warmAmt * 0.028;
+                      effBaseB += warmAmt * 0.009;
+                    }
+                  }
                   effRough = finishOut.roughness;
                   effAlpha = effRough * effRough;
-                  effAlpha2 = effAlpha * effAlpha;
                   effAniso = finishOut.aniso;
                 }
 
@@ -1066,6 +1225,22 @@ export class ArenaStudioRenderer {
                 hy /= hLen;
                 hz /= hLen;
 
+                let hfx = fillX + pvX;
+                let hfy = fillY + pvY;
+                let hfz = fillZ + pvZ;
+                const hfLen = Math.hypot(hfx, hfy, hfz) || 1;
+                hfx /= hfLen;
+                hfy /= hfLen;
+                hfz /= hfLen;
+
+                let hrx = rimX + pvX;
+                let hry = rimY + pvY;
+                let hrz = rimZ + pvZ;
+                const hrLen = Math.hypot(hrx, hry, hrz) || 1;
+                hrx /= hrLen;
+                hry /= hrLen;
+                hrz /= hrLen;
+
                 const oneMinusV = 1 - ndotv;
                 const om2 = oneMinusV * oneMinusV;
                 const schlick = om2 * om2 * oneMinusV;
@@ -1077,28 +1252,18 @@ export class ArenaStudioRenderer {
                 const frB = f0B + (1 - f0B) * schlick;
                 const fresnelAvg = (frR + frG + frB) / 3;
 
-                let specK: number;
-                let specF = 0;
-                let specR = 0;
+                let specR_ch = 0;
+                let specG_ch = 0;
+                let specB_ch = 0;
                 let anisoButterfly = 1;
                 if (effAniso > 0.01) {
-                  specK = ggxAniso(wnX, wnY, wnZ, hx, hy, hz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * kDiff * 0.38;
-                  let hfx = fillX + pvX;
-                  let hfy = fillY + pvY;
-                  let hfz = fillZ + pvZ;
-                  const hfLen = Math.hypot(hfx, hfy, hfz) || 1;
-                  hfx /= hfLen;
-                  hfy /= hfLen;
-                  hfz /= hfLen;
-                  specF = ggxAniso(wnX, wnY, wnZ, hfx, hfy, hfz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * fDiff * 0.26;
-                  let hrx = rimX + pvX;
-                  let hry = rimY + pvY;
-                  let hrz = rimZ + pvZ;
-                  const hrLen = Math.hypot(hrx, hry, hrz) || 1;
-                  hrx /= hrLen;
-                  hry /= hrLen;
-                  hrz /= hrLen;
-                  specR = ggxAniso(wnX, wnY, wnZ, hrx, hry, hrz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * rDiff * 0.18;
+                  const specK = ggxAniso(wnX, wnY, wnZ, hx, hy, hz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * kDiff * 0.38;
+                  const specF = ggxAniso(wnX, wnY, wnZ, hfx, hfy, hfz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * fDiff * 0.26;
+                  const specR = ggxAniso(wnX, wnY, wnZ, hrx, hry, hrz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * rDiff * 0.18;
+                  const specTotal = Math.min(2.4, specK + specF + specR);
+                  specR_ch = specTotal * frR;
+                  specG_ch = specTotal * frG;
+                  specB_ch = specTotal * frB * 1.03;
                   // Directional anisotropic studio reflection modulation (carves crisp 4-quadrant butterfly sheen on lathe-turned caps on all ±X/±Y/±Z faces!).
                   const tDotK = finishOut.alongX * hx + finishOut.alongY * hy + finishOut.alongZ * hz;
                   const tDotV = finishOut.alongX * pvX + finishOut.alongY * pvY + finishOut.alongZ * pvZ;
@@ -1107,49 +1272,101 @@ export class ArenaStudioRenderer {
                   const butterflyLobe = Math.pow(clamp01(crossAlign * 0.72 + viewAlign * 0.28), 2.2);
                   anisoButterfly = (1 - effAniso * 0.42) + effAniso * 0.92 * butterflyLobe;
                 } else {
-                  const hDot = wnX * hx + wnY * hy + wnZ * hz;
-                  const ndoth = hDot > 0 ? hDot : 0;
-                  const denom = ndoth * ndoth * (effAlpha2 - 1) + 1;
-                  specK = (effAlpha2 / (Math.PI * denom * denom)) * kDiff * 0.30;
+                  // Area-light regularized GGX across Key + Fill + Rim, applying Fresnel BEFORE clamping
+                  // so low-roughness dielectrics (e.g. glossy black ceramic F0=0.04) produce crisp highlights
+                  // while matte rubber (roughness=0.88) stays softly diffuse.
+                  const isGlossyDielectric = metallic < 0.35 && effRough < 0.25;
+                  const specAlpha = isGlossyDielectric ? Math.max(effAlpha, 0.028) : effAlpha;
+                  const specA2 = specAlpha * specAlpha;
+                  const ndothK = wnX * hx + wnY * hy + wnZ * hz;
+                  let rawSpec = 0;
+                  if (ndothK > 0 && kDiff > 0) {
+                    const dK = ndothK * ndothK * (specA2 - 1) + 1;
+                    rawSpec += (specA2 / (Math.PI * dK * dK)) * kDiff * 0.30;
+                  }
+                  if (isGlossyDielectric || (metallic >= 0.9 && effRough <= 0.14)) {
+                    const ndothF = wnX * hfx + wnY * hfy + wnZ * hfz;
+                    const ndothR = wnX * hrx + wnY * hry + wnZ * hrz;
+                    if (ndothF > 0 && fDiff > 0) {
+                      const dF = ndothF * ndothF * (specA2 - 1) + 1;
+                      rawSpec += (specA2 / (Math.PI * dF * dF)) * fDiff * 0.24;
+                    }
+                    if (ndothR > 0 && rDiff > 0) {
+                      const dR = ndothR * ndothR * (specA2 - 1) + 1;
+                      rawSpec += (specA2 / (Math.PI * dR * dR)) * rDiff * 0.16;
+                    }
+                  }
+                  // Clamp AFTER multiplying by Fresnel so metals and glossy dielectrics both peak cleanly without 20x crushing.
+                  specR_ch = Math.min(2.2, rawSpec * frR);
+                  specG_ch = Math.min(2.2, rawSpec * frG);
+                  specB_ch = Math.min(2.2, rawSpec * frB * 1.03);
                 }
-                const specTotal = Math.min(2.4, specK + specF + specR);
 
                 // Studio environment reflection along reflected vector R = 2*(N·V)*N - V
                 const refX = 2 * ndotv * wnX - pvX;
                 const refY = 2 * ndotv * wnY - pvY;
                 const refZ = 2 * ndotv * wnZ - pvZ;
                 sampleStudioEnv(refX, refY, refZ, effRough, darkTheme, envOut);
-                const envWeight = (metallic * (0.94 - effRough * 0.42) + (1 - metallic) * (0.14 + (1 - effRough) * 0.24)) * anisoButterfly;
+                const dielecGloss = Math.pow(clamp01(1 - effRough), 2.4);
+                const metalEnvBoost = metallic >= 0.9 && effRough <= 0.14 ? 1.14 : 1.0;
+                const envWeight = (metallic * (0.94 - effRough * 0.42) * metalEnvBoost + (1 - metallic) * (0.03 + dielecGloss * 0.34)) * anisoButterfly;
                 let outR = envOut.r * frR * envWeight;
                 let outG = envOut.g * frG * envWeight;
                 let outB = envOut.b * frB * envWeight;
 
-                // Optional clearcoat glossy top layer (lacquered walnut, coated metals)
+                // Dual-lobe clearcoat glossy top layer (piano-black ceramic, glazed porcelain, oiled walnut, coated metals).
+                // Preserves deep dark body albedo while reflecting razor-sharp bright studio softboxes & grazing Fresnel rim!
                 if (clearcoat > 0.01) {
-                  const ccAlpha2 = 0.008;
-                  const hDot = wnX * hx + wnY * hy + wnZ * hz;
-                  const ndoth = hDot > 0 ? hDot : 0;
-                  const ccDenom = ndoth * ndoth * (ccAlpha2 - 1) + 1;
-                  const ccSpec = Math.min(1.4, (ccAlpha2 / (Math.PI * ccDenom * ccDenom)) * kDiff * 0.22);
+                  const ccAlpha2 = 0.0009;
                   const ccFr = 0.04 + 0.96 * schlick;
-                  outR += (ccSpec + envOut.r * 0.18) * ccFr * clearcoat;
-                  outG += (ccSpec + envOut.g * 0.18) * ccFr * clearcoat;
-                  outB += (ccSpec + envOut.b * 0.18) * ccFr * clearcoat;
+                  const ndothK = wnX * hx + wnY * hy + wnZ * hz;
+                  const ndothF = wnX * hfx + wnY * hfy + wnZ * hfz;
+                  const ndothR = wnX * hrx + wnY * hry + wnZ * hrz;
+                  let ccRaw = 0;
+                  if (ndothK > 0 && kDiff > 0) {
+                    const dK = ndothK * ndothK * (ccAlpha2 - 1) + 1;
+                    ccRaw += (ccAlpha2 / (Math.PI * dK * dK)) * kDiff * 0.44;
+                  }
+                  if (ndothF > 0 && fDiff > 0) {
+                    const dF = ndothF * ndothF * (ccAlpha2 - 1) + 1;
+                    ccRaw += (ccAlpha2 / (Math.PI * dF * dF)) * fDiff * 0.28;
+                  }
+                  if (ndothR > 0 && rDiff > 0) {
+                    const dR = ndothR * ndothR * (ccAlpha2 - 1) + 1;
+                    ccRaw += (ccAlpha2 / (Math.PI * dR * dR)) * rDiff * 0.20;
+                  }
+                  const ccSpec = Math.min(2.1, ccRaw * ccFr);
+                  sampleStudioEnv(refX, refY, refZ, 0.05, darkTheme, ccEnvOut);
+                  // Physically-grounded F0=0.04 base reflection + thresholded bright studio softbox reflection
+                  // so glossy black ceramic stays jet-black off-axis with crisp bright white studio catchlights!
+                  const ccEnvLuma = 0.2126 * ccEnvOut.r + 0.7152 * ccEnvOut.g + 0.0722 * ccEnvOut.b;
+                  const softboxMask = ccEnvLuma > 1.05 ? Math.min(1, (ccEnvLuma - 1.05) * 1.15) : 0;
+                  const ccSoftboxR = Math.max(0, ccEnvOut.r - 0.95) * softboxMask;
+                  const ccSoftboxG = Math.max(0, ccEnvOut.g - 0.95) * softboxMask;
+                  const ccSoftboxB = Math.max(0, ccEnvOut.b - 0.95) * softboxMask;
+                  const ccBaseGain = (0.018 + 0.34 * schlick) * clearcoat;
+                  const ccCardGain = (0.14 + 0.42 * schlick) * clearcoat;
+                  outR += ccSpec * clearcoat + ccEnvOut.r * ccBaseGain + ccSoftboxR * ccCardGain;
+                  outG += ccSpec * clearcoat + ccEnvOut.g * ccBaseGain + ccSoftboxG * ccCardGain;
+                  outB += ccSpec * clearcoat + (ccEnvOut.b * ccBaseGain + ccSoftboxB * ccCardGain) * 1.04;
                 }
 
                 const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
                 const diff = (hemi + kDiff * 0.78 + fDiff * 0.28 + rDiff * 0.18) * diffuseScale;
+                if (emStr > 0.05) {
+                  emMask[idx] = 1;
+                }
 
                 if (film > 1e-4) {
                   applyThinFilmTint(film, ndotv, filmOut);
                   const sheen = fresnelAvg * filmOut.sheen * 0.35;
-                  linR[idx] = effBaseR * diff + outR + specTotal * frR * filmOut.r + sheen * 0.28 + emR;
-                  linG[idx] = effBaseG * diff + outG + specTotal * frG * filmOut.g + sheen * 0.78 + emG;
-                  linB[idx] = effBaseB * diff + outB + specTotal * frB * 1.05 * filmOut.b + sheen + emB;
+                  linR[idx] = effBaseR * diff + outR + specR_ch * filmOut.r + sheen * 0.28 + emR;
+                  linG[idx] = effBaseG * diff + outG + specG_ch * filmOut.g + sheen * 0.78 + emG;
+                  linB[idx] = effBaseB * diff + outB + specB_ch * 1.02 * filmOut.b + sheen + emB;
                 } else {
-                  linR[idx] = effBaseR * diff + outR + specTotal * frR + emR;
-                  linG[idx] = effBaseG * diff + outG + specTotal * frG + emG;
-                  linB[idx] = effBaseB * diff + outB + specTotal * frB * 1.03 + emB;
+                  linR[idx] = effBaseR * diff + outR + specR_ch + emR;
+                  linG[idx] = effBaseG * diff + outG + specG_ch + emG;
+                  linB[idx] = effBaseB * diff + outB + specB_ch + emB;
                 }
               }
             }
@@ -1403,7 +1620,9 @@ export class ArenaStudioRenderer {
               const interpInvZ = b0 * invZ0 + b1 * invZ1 + b2 * invZ2;
               const z = interpInvZ > 0 ? 1 / interpInvZ : 1e30;
               const idx = rowOff + px;
-              if (z < depth[idx]) {
+              // Skip back-facing glass triangles coplanar with an opaque support face (eliminates diagonal z-fighting stripes).
+              const glassDepthBias = isFront ? 0 : radius * 4e-4;
+              if (z < depth[idx] - glassDepthBias) {
                 let wnX = b0 * n0x + b1 * n1x + b2 * n2x;
                 let wnY = b0 * n0y + b1 * n1y + b2 * n2y;
                 let wnZ = b0 * n0z + b1 * n1z + b2 * n2z;
@@ -1583,6 +1802,7 @@ export class ArenaStudioRenderer {
                   linR[idx] = dstR * transR * keep + effBaseR * diff * scatterAlpha + envOut.r * reflWeight * filmOut.r + spec * specScale * filmOut.r + arSheen * 0.18 + scatterEmR;
                   linG[idx] = dstG * transG * keep + effBaseG * diff * scatterAlpha + envOut.g * reflWeight * filmOut.g + spec * specScale * filmOut.g + arSheen * 0.72 + scatterEmG;
                   linB[idx] = dstB * transB * keep + effBaseB * diff * scatterAlpha + envOut.b * reflWeight * 1.04 * filmOut.b + spec * specScale * 1.05 * filmOut.b + arSheen + scatterEmB;
+                  if (scatterEmR + scatterEmG + scatterEmB > 0.12) emMask[idx] = 1;
                   faceBuf[idx] = faceId;
                 } else {
                   // Non-transmissive alpha-blended translucent material (opacity < 1, transmission <= 0.01)
@@ -1608,7 +1828,7 @@ export class ArenaStudioRenderer {
       }
     }
 
-    // Optional soft HDR bloom for emissive filaments / backlit displays / LED rings (zero cost when no emissive bodies exist!)
+    // Emissive-only HDR bloom for filaments / backlit displays / LED rings (never blooms non-emissive chrome speculars!)
     if (hasEmissive) {
       const bw = Math.max(1, W >> 1);
       const bh = Math.max(1, H >> 1);
@@ -1619,7 +1839,7 @@ export class ArenaStudioRenderer {
       const tR = new Float32Array(bLen);
       const tG = new Float32Array(bLen);
       const tB = new Float32Array(bLen);
-      const thresh = 1.15;
+      const thresh = 0.65;
       for (let by = 0; by < bh; by++) {
         const sy = by << 1;
         const r0 = sy * W;
@@ -1628,19 +1848,28 @@ export class ArenaStudioRenderer {
         for (let bx = 0; bx < bw; bx++) {
           const sx = bx << 1;
           const sx1 = Math.min(W - 1, sx + 1);
-          const ar = 0.25 * (linR[r0 + sx] + linR[r0 + sx1] + linR[r1 + sx] + linR[r1 + sx1]);
-          const ag = 0.25 * (linG[r0 + sx] + linG[r0 + sx1] + linG[r1 + sx] + linG[r1 + sx1]);
-          const ab = 0.25 * (linB[r0 + sx] + linB[r0 + sx1] + linB[r1 + sx] + linB[r1 + sx1]);
+          const i00 = r0 + sx;
+          const i01 = r0 + sx1;
+          const i10 = r1 + sx;
+          const i11 = r1 + sx1;
+          const m00 = emMask[i00];
+          const m01 = emMask[i01];
+          const m10 = emMask[i10];
+          const m11 = emMask[i11];
+          if ((m00 | m01 | m10 | m11) === 0) continue;
+          const ar = 0.25 * (linR[i00] * m00 + linR[i01] * m01 + linR[i10] * m10 + linR[i11] * m11);
+          const ag = 0.25 * (linG[i00] * m00 + linG[i01] * m01 + linG[i10] * m10 + linG[i11] * m11);
+          const ab = 0.25 * (linB[i00] * m00 + linB[i01] * m01 + linB[i10] * m10 + linB[i11] * m11);
           const peak = Math.max(ar, ag, ab);
           if (peak > thresh) {
-            const gain = Math.min(4.0, peak - thresh) / peak;
+            const gain = Math.min(5.0, peak - thresh) / peak;
             bR[dstRow + bx] = ar * gain;
             bG[dstRow + bx] = ag * gain;
             bB[dstRow + bx] = ab * gain;
           }
         }
       }
-      const rad = ssaa === 2 ? 6 : 3;
+      const rad = ssaa === 2 ? 7 : 4;
       const invSpan = 1 / (rad * 2 + 1);
       // 2-pass separable box blur -> smooth Gaussian-like emissive halo
       for (let pass = 0; pass < 2; pass++) {
@@ -1689,30 +1918,61 @@ export class ArenaStudioRenderer {
           const gr = bR[bo];
           const gg = bG[bo];
           const gb = bB[bo];
-          if (gr > 1e-4 || gg > 1e-4 || gb > 1e-4) {
+          const gPeak = gr > gg ? (gr > gb ? gr : gb) : (gg > gb ? gg : gb);
+          if (gPeak > 1e-4) {
             const idx = row + x;
-            linR[idx] += gr * 0.42;
-            linG[idx] += gg * 0.42;
-            linB[idx] += gb * 0.42;
-            if (faceBuf[idx] < 0) {
-              // Add soft bloom onto adjacent backdrop pixels without tone-mapping clean background corners.
-              rBuf[idx] = Math.min(255, rBuf[idx] + Math.round(Math.pow(clamp01(gr * 0.42), 1 / 2.2) * 140));
-              gBuf[idx] = Math.min(255, gBuf[idx] + Math.round(Math.pow(clamp01(gg * 0.42), 1 / 2.2) * 140));
-              bBuf[idx] = Math.min(255, bBuf[idx] + Math.round(Math.pow(clamp01(gb * 0.42), 1 / 2.2) * 140));
+            if (faceBuf[idx] >= 0) {
+              if (gPeak > 0.12 && emMask[idx] === 0) emMask[idx] = 2;
+              // On light surfaces (e.g. clear glass over light studio backdrop), blend bloom chromatically so
+              // saturated emissive glow stays vivid orange instead of washing out to white/peach.
+              if (!darkTheme && emMask[idx] === 0) {
+                const bgLuma = 0.2126 * linR[idx] + 0.7152 * linG[idx] + 0.0722 * linB[idx];
+                const tintBlend = clamp01(gPeak * 0.42) * clamp01((bgLuma - 0.30) * 1.4);
+                const nr = gr / gPeak;
+                const ng = gg / gPeak;
+                const nb = gb / gPeak;
+                linR[idx] = linR[idx] * (1 - tintBlend * 0.45) + nr * tintBlend * 1.25 + gr * 0.36;
+                linG[idx] = linG[idx] * (1 - tintBlend * 0.45) + ng * tintBlend * 1.25 + gg * 0.36;
+                linB[idx] = linB[idx] * (1 - tintBlend * 0.45) + nb * tintBlend * 1.25 + gb * 0.36;
+              } else {
+                linR[idx] += gr * 0.48;
+                linG[idx] += gg * 0.48;
+                linB[idx] += gb * 0.48;
+              }
+            } else if (darkTheme) {
+              rBuf[idx] = Math.min(255, rBuf[idx] + Math.round(Math.pow(clamp01(gr * 0.48), 1 / 2.2) * 155));
+              gBuf[idx] = Math.min(255, gBuf[idx] + Math.round(Math.pow(clamp01(gg * 0.48), 1 / 2.2) * 155));
+              bBuf[idx] = Math.min(255, bBuf[idx] + Math.round(Math.pow(clamp01(gb * 0.48), 1 / 2.2) * 155));
+            } else {
+              // Subtle chromatic emissive halo onto light backdrop (never clips to invisible white-on-white).
+              const halo = clamp01(Math.pow(clamp01(gPeak * 0.55), 0.75) * 0.36);
+              const nr = Math.pow(clamp01(gr / gPeak), 1 / 2.2) * 255;
+              const ng = Math.pow(clamp01(gg / gPeak), 1 / 2.2) * 255;
+              const nb = Math.pow(clamp01(gb / gPeak), 1 / 2.2) * 255;
+              rBuf[idx] = Math.round(rBuf[idx] * (1 - halo) + nr * halo);
+              gBuf[idx] = Math.round(gBuf[idx] * (1 - halo) + ng * halo);
+              bBuf[idx] = Math.round(bBuf[idx] * (1 - halo) + nb * halo);
             }
           }
         }
       }
     }
 
-    // ACES filmic tone-map all geometry & glass pixels from HDR linear into sRGB framebuffer (preserving exact backdrop sRGB!).
+    // ACES filmic tone-map for PBR surfaces + chroma-preserving HDR tone-map for emissive/glow pixels.
     let visibleInternal = 0;
     for (let i = 0; i < total; i++) {
       if (faceBuf[i] >= 0) {
         visibleInternal++;
-        rBuf[i] = toneMapAcesSrgb(linR[i]);
-        gBuf[i] = toneMapAcesSrgb(linG[i]);
-        bBuf[i] = toneMapAcesSrgb(linB[i]);
+        if (hasEmissive && emMask[i] !== 0) {
+          toneMapHdrRgb(linR[i], linG[i], linB[i], hdrOut);
+          rBuf[i] = hdrOut.r;
+          gBuf[i] = hdrOut.g;
+          bBuf[i] = hdrOut.b;
+        } else {
+          rBuf[i] = toneMapAcesSrgb(linR[i]);
+          gBuf[i] = toneMapAcesSrgb(linG[i]);
+          bBuf[i] = toneMapAcesSrgb(linB[i]);
+        }
       }
     }
     const visiblePixels = ssaa === 2 ? Math.round(visibleInternal / 4) : visibleInternal;
