@@ -3334,4 +3334,40 @@ test('#5858 curved bellows path=<sketchId> (hollow elbow, tapered round, open sp
     const vStraight = parity.evalResult.bodies[1].volume ?? 0;
     assert.ok(vCurved > 3000 && Math.abs(vCurved - vStraight) / vStraight < 1e-6, `curved=${vCurved} vs straight=${vStraight}`);
   }
+
+  // #6046: bellows path= accepts open move/line/arc/bezier chain sketches (strict B-Rep + STEP manifold + lossless RT)
+  for (const [label, src] of [
+    [
+      'move+arc open chain',
+      [
+        'sketch s_arc on xz:',
+        '  move [0, 0]',
+        '  arc to=[40, 40] r=40 cw=true',
+        'bellows elbow_boot r_base=9 r_tip=9 ribs=5 path=s_arc wall=1.2 amplitude=1.8',
+      ].join('\n'),
+    ],
+    [
+      'move+line+arc+line open chain',
+      [
+        'sketch s_chain on xy:',
+        '  move [0, 0]',
+        '  line [25, 0]',
+        '  arc to=[50, 25] r=25 cw=false',
+        '  line [50, 50]',
+        'bellows duct_boot r_base=8 r_tip=7 ribs=7 path=s_chain wall=1.0 amplitude=1.6',
+      ].join('\n'),
+    ],
+  ] as const) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#6046 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6046 [${label}] rtErr=${res.roundTripVolRelErr}`);
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true);
+    if (compiled.ok) {
+      const stepText = exportStudioStep(compiled.doc, { name: 'barocad_test' }).text;
+      const manifold = verifyStepClosedShellManifold(stepText);
+      assert.equal(manifold.valid, true, `#6046 [${label}] STEP manifold failed: ${JSON.stringify(manifold)}`);
+    }
+  }
 });

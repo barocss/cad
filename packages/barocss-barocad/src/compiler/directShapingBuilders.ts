@@ -4,8 +4,8 @@ import {
   assertAllowedKvKeys, dot3, evalLengthExpr, parseColor, parseIdent, parseKvArgs,
   parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas,
 } from './parseHelpers.js';
-import { formatRefCandidatesSuffix, resolvePersistentFaceToken } from './edgeKeyMatching.js';
-import { resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
+import { resolvePersistentFaceToken } from './edgeKeyMatching.js';
+import { formatFaceNotFoundHint, resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
@@ -531,6 +531,8 @@ export function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetI
       }
     }
     if (!bestName) {
+      const hint = formatFaceNotFoundHint(body);
+      if (hint) throw new Error(`${construct} could not find face "${lower}" on "${targetId}"${hint}`);
       throw new Error(`${construct} could not find a "${lower}" face on "${targetId}"`);
     }
     return bestName;
@@ -547,7 +549,7 @@ export function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetI
   const availableFaces = body.mesh.faces.map((f) => f.name).filter((n): n is string => Boolean(n));
   const faceRes = resolvePersistentFaceToken(cleaned, availableFaces);
   if (faceRes.match) return faceRes.match;
-  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatRefCandidatesSuffix(faceRes)}`);
+  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatFaceNotFoundHint(body, faceRes)}`);
 }
 
 export function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): Record<string, Sig> {
@@ -717,8 +719,9 @@ function emitSplit(
     }
     return;
   }
-  if (kv.gap !== undefined) {
-    throw new Error('split gap= is only supported with tool=<cutterBodyId> and keep=both');
+  const gap = kv.gap !== undefined ? evalLengthExpr(kv.gap, env, 'split gap') : 0;
+  if (!Number.isFinite(gap) || gap < 0) {
+    throw new Error(`Invalid split gap "${kv.gap}" (expected finite number >= 0)`);
   }
   const specCount = Number(kv.plane !== undefined) + Number(kv.axis !== undefined) + Number(kv.normal !== undefined);
   if (specCount !== 1) {
@@ -726,6 +729,7 @@ function emitSplit(
   }
   let axis: 'x' | 'y' | 'z' = 'z';
   let normal: [number, number, number] | undefined;
+  let normalLen = 1;
   if (kv.plane !== undefined) {
     const p = unquote(kv.plane).toLowerCase();
     if (p === 'xy') axis = 'z';
@@ -738,8 +742,8 @@ function emitSplit(
     else throw new Error(`Invalid split axis "${kv.axis}" (expected x | y | z)`);
   } else if (kv.normal !== undefined) {
     normal = parseVec3(kv.normal, env, [0, 0, 1], 'scalar', 'split normal');
-    const len = Math.hypot(normal[0], normal[1], normal[2]);
-    if (!Number.isFinite(len) || len <= 1e-9) {
+    normalLen = Math.hypot(normal[0], normal[1], normal[2]);
+    if (!Number.isFinite(normalLen) || normalLen <= 1e-9) {
       throw new Error('split normal must be a non-zero vector');
     }
     axis = Math.abs(normal[0]) >= Math.abs(normal[1]) && Math.abs(normal[0]) >= Math.abs(normal[2])
@@ -754,23 +758,36 @@ function emitSplit(
   if (keepRaw !== 'both' && keepRaw !== 'positive' && keepRaw !== 'negative') {
     throw new Error(`Invalid split keep "${keepRaw}" (expected both | positive | negative)`);
   }
+  if (gap > 0 && keepRaw !== 'both') {
+    throw new Error('split gap= requires keep=both');
+  }
   if (tupleAlias && keepRaw !== 'both') {
     throw new Error(`split with keep=${keepRaw} expects a single alias "as <id>", not a 2-tuple`);
   }
   const outId = tupleAlias ? targetId : resolveAlias(kv, trailingAlias, targetId, 'split', localBodies);
-  const splitNode: ModelNode = {
-    kind: 'split',
-    parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
-    axis,
-    ...(normal ? { normal } : {}),
-    at,
-    ...(keepRaw === 'both' ? {} : { outputSide: keepRaw }),
-  };
-  const probe = ctx.tryExtraNodeSlice(splitNode);
-  if (!probe.ok) {
-    throw new Error(`split failed on "${targetId}": ${probe.errorMessage}`);
+  const parentRef = { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' };
+  const hasGap = keepRaw === 'both' && gap > 1e-6;
+  let posIdx = -1;
+  let negIdx = -1;
+  if (hasGap) {
+    const gapHalf = gap * 0.5 * normalLen;
+    const baseNode: ModelNode = { kind: 'split', parent: parentRef, axis, ...(normal ? { normal } : {}), at };
+    const posProbe = ctx.tryExtraNodeSlice({ ...baseNode, at: at + gapHalf, outputSide: 'positive' });
+    if (!posProbe.ok) throw new Error(`split failed on "${targetId}": ${posProbe.errorMessage}`);
+    const negProbe = ctx.tryExtraNodeSlice({ ...baseNode, at: at - gapHalf, outputSide: 'negative' });
+    if (!negProbe.ok) throw new Error(`split failed on "${targetId}": ${negProbe.errorMessage}`);
+    const baseProbe = ctx.tryExtraNodeSlice(baseNode);
+    if (!baseProbe.ok) throw new Error(`split failed on "${targetId}": ${baseProbe.errorMessage}`);
+    const baseIdx = ctx.pushNode(baseNode);
+    negIdx = ctx.pushNode({ kind: 'split', parent: { node: baseIdx, side: 'negative' }, axis, ...(normal ? { normal } : {}), at: at - gapHalf, outputSide: 'negative' });
+    posIdx = ctx.pushNode({ kind: 'split', parent: { node: baseIdx, side: 'positive' }, axis, ...(normal ? { normal } : {}), at: at + gapHalf, outputSide: 'positive' });
+  } else {
+    const splitNode: ModelNode = { kind: 'split', parent: parentRef, axis, ...(normal ? { normal } : {}), at, ...(keepRaw === 'both' ? {} : { outputSide: keepRaw }) };
+    const probe = ctx.tryExtraNodeSlice(splitNode);
+    if (!probe.ok) throw new Error(`split failed on "${targetId}": ${probe.errorMessage}`);
+    posIdx = ctx.pushNode(splitNode);
+    negIdx = posIdx;
   }
-  const splitIdx = ctx.pushNode(splitNode);
   if (keepRaw === 'both') {
     const posId = tupleAlias ? tupleAlias[0] : `${outId}_pos`;
     const negId = tupleAlias ? tupleAlias[1] : `${outId}_neg`;
@@ -787,27 +804,20 @@ function emitSplit(
       : axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1];
     targetRec.consumed = true;
     if (!tupleAlias) {
-      localBodies.set(outId, {
-        nodeIdx: splitIdx,
-        rootIdx: splitIdx,
-        consumed: true,
-        splitGroup: { posId, negId, normal: effNormal },
-        color: targetRec.color,
-        material: targetRec.material,
-      });
+      localBodies.set(outId, { nodeIdx: posIdx, rootIdx: posIdx, consumed: true, splitGroup: { posId, negId, normal: effNormal }, color: targetRec.color, material: targetRec.material });
     }
-    localBodies.set(negId, { nodeIdx: splitIdx, rootIdx: splitIdx, side: 'negative', consumed: false, color: targetRec.color, material: targetRec.material });
-    localBodies.set(posId, { nodeIdx: splitIdx, rootIdx: splitIdx, side: 'positive', consumed: false, color: targetRec.color, material: targetRec.material });
+    localBodies.set(negId, { nodeIdx: negIdx, rootIdx: negIdx, side: 'negative', consumed: false, color: targetRec.color, material: targetRec.material });
+    localBodies.set(posId, { nodeIdx: posIdx, rootIdx: posIdx, side: 'positive', consumed: false, color: targetRec.color, material: targetRec.material });
     return;
   }
   const side: Side = keepRaw;
   if (outId === targetId) {
-    targetRec.nodeIdx = splitIdx;
+    targetRec.nodeIdx = posIdx;
     targetRec.side = side;
     targetRec.loftMeta = undefined;
   } else {
     targetRec.consumed = true;
-    localBodies.set(outId, { nodeIdx: splitIdx, rootIdx: splitIdx, side, consumed: false, color: targetRec.color, material: targetRec.material });
+    localBodies.set(outId, { nodeIdx: posIdx, rootIdx: posIdx, side, consumed: false, color: targetRec.color, material: targetRec.material });
   }
 }
 

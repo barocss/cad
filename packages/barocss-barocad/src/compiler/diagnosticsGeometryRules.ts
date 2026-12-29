@@ -319,9 +319,9 @@ export function matchSpecificGeometryRefusal(
   if (/\barc\s+(?:via=\s*(?:points are collinear|requires three distinct|circumcenter overflowed)|requires distinct start and end points|requires either r=|specify either r=)|\b(?:bezier segment is degenerate|line segment length must be|close requires at least one segment)\b/i.test(msg)) {
     return geomRefused('Adjust curve chain coordinates or arc parameters (distinct endpoints, non-collinear via= point, non-degenerate segment).');
   }
-  if (/\bExtruded profile:\s*(?:The loop crosses itself|A loop needs 1\.\.64 segments)\b/i.test(msg)) {
-    return geomRefused(/crosses itself/i.test(msg)
-      ? 'Reorder or adjust sketch curve control points so the closed loop does not self-intersect.'
+  if (/\bExtruded profile:\s*(?:The loop (?:crosses|touches or overlaps) itself|A loop needs 1\.\.64 segments)\b/i.test(msg)) {
+    return geomRefused(/(?:crosses|touches or overlaps) itself/i.test(msg)
+      ? 'Reorder or adjust sketch curve control points so the closed loop does not self-intersect or touch itself.'
       : 'Simplify the sketch loop to between 1 and 64 analytic curve segments.');
   }
   if (/\b(?:extrude requires a closed sketch loop|Cannot (?:extrude|revolve|loft) open path sketch)\b/i.test(msg)) {
@@ -336,7 +336,7 @@ export function matchSpecificGeometryRefusal(
   if (/\[(?:OPEN_SWEEP_(?:RAIL|CLEARANCE|PROFILE|BREP)|SWEEP_(?:SECTION_LAW|SELF_INTERSECTS|GUIDE|FRENET|BINORMAL|FIXED_FRAME)|APPROX_TOLERANCE_NOT_MET)\]/i.test(msg)) {
     return geomRefused('Ensure the sweep rail is C1-continuous with bend radius greater than the scaled profile radius, or adjust arc/bezier control points, scale=, or twist=.');
   }
-  if (/\b(?:sweep|curve_feature_pattern)\s+path\s+"[^"]+"\s+must be\b/i.test(msg)) {
+  if (/\b(?:sweep|bellows|curve_feature_pattern)\s+path\s+"[^"]+"\s+must be\b/i.test(msg)) {
     return invalidParam('Provide an open path sketch (path [...], spline [...] closed=false, or open move/line/arc/bezier chain).', 'path');
   }
   if (/\bsegment \d+ must be a line or an arc with direction\b/i.test(msg)) {
@@ -375,6 +375,21 @@ export function matchSpecificGeometryRefusal(
   }
   if (/\bcould not determine local wall thickness\b.*\bspecify an explicit cut depth\b/i.test(msg)) {
     return geomRefused('Specify an explicit depth=<mm> option because local wall thickness could not be probed automatically.', 'depth');
+  }
+  if (/\bframe_splice\s+failed:.*\b(?:bolt array exceeds plate length|bolt rows exceed plate width)\b/i.test(msg)) {
+    return invalidParam(
+      'Increase frame_splice len=/w= or reduce bolts_per_side=/rows=/pitch=/seam_span=/row_gauge=/bolt_d= so the bolt pattern fits inside the splice plate.',
+      /width/i.test(msg) ? 'w' : 'len',
+    );
+  }
+  if (/\bframe_splice\s+could not find a planar\b/i.test(msg)) {
+    return geomRefused(
+      'frame_splice requires a planar face (e.g. square/rectangular tube or box); circular tubes have no planar side face — use frame_clamp for round tubes or switch to a square/rectangular member.',
+      'face',
+    );
+  }
+  if (/\bframe_splice\s+failed:/i.test(msg)) {
+    return geomRefused('Adjust frame_splice dimensions (len, w, t, bolt_d, bolts_per_side, rows, pitch, seam_span) or target planar face.');
   }
   if (/\bframe-corner-bracket\b.*\bboltDiameter\b|\bexceeds clear pocket width\b/i.test(msg)) {
     return geomRefused('Reduce bolt_d, widen the bracket w=, or switch style=center|none so the bolt fits between gussets.', 'bolt_d');

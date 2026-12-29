@@ -813,7 +813,7 @@ export function tryEmitThreadOrTextModifier(
 
     if (planarInfo && !planarInfo.hasPlanarFace) {
       ctx.warnings.push(
-        `${op} text "${label}" on "${targetId}" ${faceRaw} face targets a non-planar surface (no flat "${faceRaw}" face at body extremum); planar text may float off the curved surface — target a flat face (e.g. top/bottom) or use surface_emboss projection=wrap with a text sketch`,
+        `${op} text "${label}" on "${targetId}" ${faceRaw} face targets a non-planar surface (no flat "${faceRaw}" face at body extremum); planar text may float off the curved surface — target a flat face (e.g. top/bottom) or use surface_emboss face=outer projection=wrap with a text sketch`,
       );
     } else {
       const fMinU = planarInfo ? planarInfo.minU : -halfFaceW;

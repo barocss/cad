@@ -90,6 +90,19 @@ export function buildGeometryRefusedDiagnostic(
       },
     };
   }
+  if (/\[TANGENT_FACES\]|\bmeet tangentially\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity,
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'edges',
+        hint: 'Selected edge joins tangent (smooth) faces and cannot be filleted or chamfered; target sharp edges (e.g. edges=top, edges=bottom, or explicit edges=[...]) instead.',
+      },
+    };
+  }
   if (/\[VERTEX_BLEND_UNSUPPORTED\]/i.test(msg)) {
     return {
       kind: 'geometry_refused',

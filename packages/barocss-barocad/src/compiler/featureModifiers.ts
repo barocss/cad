@@ -4,6 +4,7 @@ import {
   axisPlane,
   clamp,
   dot3,
+  eulerXYZToMat3,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
@@ -631,7 +632,36 @@ export function tryEmitBodyModifierStatement(
     assertAllowedKvKeys(kv, VALID_TRANSFORM_KEYS, 'transform');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'transform rot');
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'transform at');
-    const nextIdx = ctx.applyTransforms(target.nodeIdx, rot, at, target.side ?? 'solid');
+    const hasRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
+    let pivot: [number, number, number] = [0, 0, 0];
+    if (kv.pivot !== undefined) {
+      const rawPivot = kv.pivot.trim().replace(/^["']|["']$/g, '');
+      const pivotLower = rawPivot.toLowerCase();
+      if (pivotLower === 'origin') {
+        pivot = [0, 0, 0];
+      } else if (pivotLower === 'center') {
+        const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+        if (!slice.ok) {
+          throw new Error(`transform pivot=center cannot inspect "${targetId}": ${slice.errorMessage}`);
+        }
+        const { min, max } = slice.body.mesh.bounds;
+        pivot = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5];
+      } else if (rawPivot.startsWith('[')) {
+        pivot = parseVec3(rawPivot, env, [0, 0, 0], 'length', 'transform pivot');
+      } else {
+        throw new Error(`Invalid transform pivot "${kv.pivot}" (expected origin | center | [px,py,pz])`);
+      }
+    }
+    const hasPivot = Math.abs(pivot[0]) > 1e-9 || Math.abs(pivot[1]) > 1e-9 || Math.abs(pivot[2]) > 1e-9;
+    let effectiveAt: [number, number, number] = at;
+    if (hasRot && hasPivot) {
+      const m = eulerXYZToMat3(rot);
+      const rpx = m[0] * pivot[0] + m[1] * pivot[1] + m[2] * pivot[2];
+      const rpy = m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2];
+      const rpz = m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2];
+      effectiveAt = [at[0] + pivot[0] - rpx, at[1] + pivot[1] - rpy, at[2] + pivot[2] - rpz];
+    }
+    const nextIdx = ctx.applyTransforms(target.nodeIdx, rot, effectiveAt, target.side ?? 'solid');
     const nextSide = nextIdx !== target.nodeIdx ? 'solid' : target.side;
     const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
     localBodies.set(targetId, {
@@ -644,18 +674,17 @@ export function tryEmitBodyModifierStatement(
         ? {
             loftMeta: {
               ...target.loftMeta,
-              transforms: [...target.loftMeta.transforms, { rot, at }],
+              transforms: [...target.loftMeta.transforms, { rot, at: effectiveAt }],
             },
           }
         : {}),
     });
     const fullTargetId = scope.prefix ? `${scope.prefix}.${targetId}` : targetId;
-    const hasRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
-    const hasAt = Math.abs(at[0]) > 1e-9 || Math.abs(at[1]) > 1e-9 || Math.abs(at[2]) > 1e-9;
+    const hasAt = Math.abs(effectiveAt[0]) > 1e-9 || Math.abs(effectiveAt[1]) > 1e-9 || Math.abs(effectiveAt[2]) > 1e-9;
     if (hasRot || hasAt) {
       for (const [depId, depRec] of localBodies) {
         if (depId === targetId || depRec.decalOf !== fullTargetId) continue;
-        const depNextIdx = ctx.applyTransforms(depRec.nodeIdx, rot, at, depRec.side ?? 'solid');
+        const depNextIdx = ctx.applyTransforms(depRec.nodeIdx, rot, effectiveAt, depRec.side ?? 'solid');
         const depNextSide = depNextIdx !== depRec.nodeIdx ? 'solid' : depRec.side;
         const nextScaleTicks = depRec.decalScaleTicks
           ? (hasRot && depRec.decalScaleTicks.face === 'planar'
@@ -831,15 +860,35 @@ export function tryEmitBodyModifierStatement(
             }
           : { kind: 'chamfer', parent: { node: parentNodeIdx, side: parentSide }, edges, distance: val }
       );
-      const edgeNode = makeEdgeNode(target.nodeIdx, target.side ?? 'solid', edgeNames);
-      const tryRes = ctx.tryExtraNodeSlice(edgeNode);
-      if (tryRes.ok) {
+      let activeEdges = edgeNames;
+      let edgeNode = makeEdgeNode(target.nodeIdx, target.side ?? 'solid', activeEdges);
+      let tryRes = ctx.tryExtraNodeSlice(edgeNode);
+      // #6053: When semantic edges=all|outer|vertical includes a smooth tangent seam on a curved spline/extrusion
+      // whose display-mesh chord normals exceed 2°, strip exact [TANGENT_FACES] edges reported by the kernel and retry.
+      if (!tryRes.ok && !explicitEdgeKeys && (edgeFilter === 'all' || edgeFilter === 'outer' || edgeFilter === 'vertical')) {
+        let stripped = 0;
+        while (!tryRes.ok && /\[TANGENT_FACES\]/i.test(tryRes.errorMessage) && activeEdges.length > 0 && stripped < edgeNames.length) {
+          const tm = tryRes.errorMessage.match(/\[TANGENT_FACES\]\s+edge\s+([^\s:]+):/i);
+          if (!tm) break;
+          const badKey = tm[1].trim();
+          const nextEdges = activeEdges.filter((e) => e !== badKey);
+          if (nextEdges.length === activeEdges.length) break;
+          activeEdges = nextEdges;
+          stripped++;
+          if (activeEdges.length === 0) break;
+          edgeNode = makeEdgeNode(target.nodeIdx, target.side ?? 'solid', activeEdges);
+          tryRes = ctx.tryExtraNodeSlice(edgeNode);
+        }
+      }
+      if (activeEdges.length === 0) {
+        ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched only tangent seam edges)`);
+      } else if (tryRes.ok) {
         localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(edgeNode), side: 'solid', loftMeta: undefined });
       } else if (isStrictG2) {
         throw new Error(`fillet G2 failed on "${targetId}": ${tryRes.errorMessage}`);
       } else if (
         !explicitEdgeKeys
-        && edgeNames.length > 1
+        && activeEdges.length > 1
         && !(op === 'fillet' && edgeFilter === 'all' && /\[RADIUS_EXCEEDS_FACE\]/.test(tryRes.errorMessage))
       ) {
         const fallback = applySelectiveEdgeFinishFallback(
@@ -847,7 +896,7 @@ export function tryEmitBodyModifierStatement(
           target.nodeIdx,
           target.side ?? 'solid',
           slice.body.mesh,
-          edgeNames,
+          activeEdges,
           edgeFilter,
           makeEdgeNode,
         );
@@ -856,7 +905,7 @@ export function tryEmitBodyModifierStatement(
           if (fallback.skippedCount > 0) {
             const detail = fallback.firstSkipError ?? tryRes.errorMessage;
             ctx.warnings.push(
-              `Line ${lineNo}: partially applied ${op} on "${targetId}" (${fallback.appliedCount}/${edgeNames.length} edges; skipped ${fallback.skippedCount}: ${detail})`,
+              `Line ${lineNo}: partially applied ${op} on "${targetId}" (${fallback.appliedCount}/${activeEdges.length} edges; skipped ${fallback.skippedCount}: ${detail})`,
             );
           }
         } else {

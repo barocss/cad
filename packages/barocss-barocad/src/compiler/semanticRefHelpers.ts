@@ -5,7 +5,7 @@
 import { bodyKey, type Side } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import { filterTargetEdges } from './edgeFilterClassification.js';
-import { formatRefCandidatesSuffix, resolvePersistentEdgeToken } from './edgeKeyMatching.js';
+import { formatRefCandidatesSuffix, resolvePersistentEdgeToken, type PersistentRefMatchResult } from './edgeKeyMatching.js';
 import { dot3, parseQuotedString } from './parseHelpers.js';
 import {
   SHELL_OPEN_DIRS,
@@ -48,7 +48,7 @@ const lexCmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * Resolves semantic curved/fillet face tokens (`curved`, `cylinder`, `cyl`, `hole`, `inner`,
- * `bore`, `outer`, `fillet`) on an evaluated slice body.
+ * `bore`, `outer`, `side`, `fillet`) on an evaluated slice body.
  * Returns `{ matched: false }` when `rawToken` is not one of these semantic keywords.
  */
 export function resolveSemanticCurvedOrFilletFaces(
@@ -81,19 +81,21 @@ export function resolveSemanticCurvedOrFilletFaces(
     lower !== 'hole' &&
     lower !== 'inner' &&
     lower !== 'bore' &&
-    lower !== 'outer'
+    lower !== 'outer' &&
+    lower !== 'side'
   ) {
     return { matched: false };
   }
 
   const allCurved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
   if (allCurved.length === 0) {
+    if (lower === 'side') return { matched: false };
     throw new Error(`${construct} could not find a curved face on "${targetId}"`);
   }
   const nonBevel = allCurved.filter((f) => !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!));
   const pool = nonBevel.length > 0 ? nonBevel : allCurved;
 
-  if (lower === 'hole' || lower === 'inner' || lower === 'bore' || (opts?.preferInner && lower !== 'outer')) {
+  if (lower === 'hole' || lower === 'inner' || lower === 'bore' || (opts?.preferInner && lower !== 'outer' && lower !== 'side')) {
     const innerNamed = pool.filter((f) => /(?:^|\.)(?:hole|inner|bore)/i.test(f.name!));
     const sorted = [...(innerNamed.length > 0 ? innerNamed : pool)].sort(
       (a, b) => ((a.area ?? Infinity) - (b.area ?? Infinity)) || lexCmp(a.name!, b.name!),
@@ -101,7 +103,7 @@ export function resolveSemanticCurvedOrFilletFaces(
     return { matched: true, names: [sorted[0].name!] };
   }
 
-  if (lower === 'outer') {
+  if (lower === 'outer' || lower === 'side') {
     const outerNamed = pool.filter((f) => !/(?:^|\.)(?:hole|inner|bore)/i.test(f.name!));
     const sorted = [...(outerNamed.length > 0 ? outerNamed : pool)].sort(
       (a, b) => ((b.area ?? -Infinity) - (a.area ?? -Infinity)) || lexCmp(a.name!, b.name!),
@@ -114,6 +116,26 @@ export function resolveSemanticCurvedOrFilletFaces(
     (a, b) => ((b.area ?? -Infinity) - (a.area ?? -Infinity)) || lexCmp(a.name!, b.name!),
   );
   return { matched: true, names: [sorted[0].name!] };
+}
+
+/**
+ * Formats semantic face hint suffixes when a face lookup fails on a body,
+ * prioritizing semantic curved selectors (`outer`, `cyl`, `side`, `curved`) over
+ * raw internal face IDs like `n1.side0` on cylindrical/revolved solids (#6071).
+ */
+export function formatFaceNotFoundHint(
+  body: SliceBody,
+  faceRes?: PersistentRefMatchResult,
+): string {
+  const curvedFaces = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+  if (curvedFaces.length > 0) {
+    const semantic: string[] = ['outer', 'cyl', 'side', 'curved'];
+    if (curvedFaces.some((f) => /(?:^|\.)(?:hole|inner|bore)/i.test(f.name!))) {
+      semantic.push('inner');
+    }
+    return ` (did you mean "outer"?; candidates: ${semantic.join(', ')})`;
+  }
+  return faceRes ? formatRefCandidatesSuffix(faceRes) : '';
 }
 
 /**
