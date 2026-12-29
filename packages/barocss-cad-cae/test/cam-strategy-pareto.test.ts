@@ -469,4 +469,43 @@ test('strict input guards: refuse missing material/tool, NaN/negative values, im
     ),
     err => isCamStrategyParetoError(err, 'CAM_STRATEGY_INVALID_INPUT'),
   );
+
+  // extractLoadSegmentsFromToolpath refuses NaN/Infinity move coords, non-positive feed, and all-degenerate zero-length toolpaths.
+  const baseToolpath = {
+    operation: 'profile-2d' as const,
+    tool: { kind: 'flat-endmill' as const, diameterMM: 6, flutes: 3, fluteLengthMM: 16 },
+    params: { spindleRpm: 14000, feedRateMMPerMin: 1200, safeZMM: 5, stepdownMM: 1.5, stepoverRatio: 0.4 },
+    stats: { moveCount: 2, cuttingLengthMM: 10, rapidLengthMM: 0, estimatedTimeSec: 1, minZMM: 0, maxZMM: 5 },
+  };
+  for (const badMoves of [
+    [
+      { kind: 'rapid' as const, x: 0, y: 0, z: 5 },
+      { kind: 'feed' as const, x: Number.NaN, y: 10, z: 0 },
+    ],
+    [
+      { kind: 'rapid' as const, x: Number.POSITIVE_INFINITY, y: 0, z: 5 },
+      { kind: 'feed' as const, x: 10, y: 0, z: 0 },
+    ],
+    [
+      { kind: 'rapid' as const, x: 0, y: 0, z: 5 },
+      { kind: 'feed' as const, x: 10, y: 0, z: 0, feedMMPerMin: 0 },
+    ],
+    [
+      { kind: 'rapid' as const, x: 0, y: 0, z: 5 },
+      { kind: 'feed' as const, x: 10, y: 0, z: 0, feedMMPerMin: -500 },
+    ],
+    [
+      { kind: 'rapid' as const, x: 0, y: 0, z: 5 },
+      { kind: 'feed' as const, x: 10, y: 0, z: 0, feedMMPerMin: Number.NaN },
+    ],
+    [
+      { kind: 'rapid' as const, x: 5, y: 5, z: 5 },
+      { kind: 'feed' as const, x: 5, y: 5, z: 5 }, // all-degenerate zero-length toolpath
+    ],
+  ]) {
+    assert.throws(
+      () => extractLoadSegmentsFromToolpath({ ...baseToolpath, moves: badMoves }),
+      err => isCamStrategyParetoError(err, 'CAM_STRATEGY_INVALID_INPUT'),
+    );
+  }
 });

@@ -1222,13 +1222,36 @@ export function extractLoadSegmentsFromToolpath(
     throw new CamStrategyParetoError('CAM_STRATEGY_INVALID_INPUT', 'toolpath must contain at least 2 moves to extract load segments.');
   }
   const D = requirePositiveFinite(toolpath.tool?.diameterMM, 'toolpath.tool.diameterMM', 'CAM_STRATEGY_MISSING_TOOL');
-  const nomAp = options?.nominalAxialDepthMM ?? toolpath.params.stepdownMM;
-  const nomAe = options?.nominalRadialEngagementMM ?? (D * (toolpath.params.stepoverRatio ?? 0.4));
+  const nomAp = options?.nominalAxialDepthMM ?? toolpath.params?.stepdownMM;
+  const nomAe = options?.nominalRadialEngagementMM ?? (D * (toolpath.params?.stepoverRatio ?? 0.4));
   requirePositiveFinite(nomAp, 'nominalAxialDepthMM');
   requirePositiveFinite(nomAe, 'nominalRadialEngagementMM');
+  if (nomAe > D + 1e-9) {
+    throw new CamStrategyParetoError('CAM_STRATEGY_INVALID_RANGE', `nominalRadialEngagementMM (${nomAe}) exceeds tool diameter (${D}).`);
+  }
   const cornerGain = options?.cornerEngagementGain !== undefined
     ? requireNonNegativeFinite(options.cornerEngagementGain, 'cornerEngagementGain')
     : 0.65;
+
+  // Validate every move upfront (finite coordinates, valid kind, and positive finite feed when present).
+  for (let i = 0; i < toolpath.moves.length; i++) {
+    const m = toolpath.moves[i];
+    if (!m || !isPlainObject(m)) {
+      throw new CamStrategyParetoError('CAM_STRATEGY_INVALID_INPUT', `toolpath.moves[${i}] must be an object.`);
+    }
+    if (m.kind !== 'feed' && m.kind !== 'rapid' && m.kind !== 'plunge') {
+      throw new CamStrategyParetoError('CAM_STRATEGY_INVALID_INPUT', `toolpath.moves[${i}].kind must be "feed", "rapid", or "plunge" (got ${String(m.kind)}).`);
+    }
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const coord = m[axis];
+      if (typeof coord !== 'number' || !Number.isFinite(coord)) {
+        throw new CamStrategyParetoError('CAM_STRATEGY_INVALID_INPUT', `toolpath.moves[${i}].${axis} must be a finite number (got ${String(coord)}).`, { moveIndex: i, axis, value: coord });
+      }
+    }
+    if (m.feedMMPerMin !== undefined) {
+      requirePositiveFinite(m.feedMMPerMin, `toolpath.moves[${i}].feedMMPerMin`);
+    }
+  }
 
   const segments: CamToolpathLoadSegment[] = [];
   let prevDir: [number, number] | null = null;
@@ -1239,6 +1262,9 @@ export function extractLoadSegmentsFromToolpath(
     const dy = b.y - a.y;
     const dz = b.z - a.z;
     const len = Math.hypot(dx, dy, dz);
+    if (!Number.isFinite(len)) {
+      throw new CamStrategyParetoError('CAM_STRATEGY_INVALID_INPUT', `toolpath segment [${i - 1} -> ${i}] produced non-finite length.`);
+    }
     if (len <= 1e-9) continue;
 
     if (b.kind === 'feed') {
@@ -1271,6 +1297,9 @@ export function extractLoadSegmentsFromToolpath(
         ...(b.feedMMPerMin !== undefined ? { baseFeedRateMmMin: b.feedMMPerMin } : {}),
       });
     }
+  }
+  if (segments.length === 0) {
+    throw new CamStrategyParetoError('CAM_STRATEGY_INVALID_INPUT', 'toolpath contains no non-zero length segments.');
   }
   return segments;
 }
