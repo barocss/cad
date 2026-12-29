@@ -1159,3 +1159,368 @@ test('CPU studio wave-3 regressions: smooth curved revolve shading (#5980), orth
     assert.equal(rodShadowOn.rgba[o], rodShadowOff.rgba[o], `expected far corner (${cxP},${cyP}) untouched by ortho shadow`);
   }
 });
+
+test('CPU studio wave-4 regressions: smooth loft end-cap rims (#6005), 1:1 ortho framing parity (#6034), refined cast_grain (#6036), seam-free frosted emissive rings (#6026), deep glossy carbon twill (#6013), adaptive oak_natural & extrusion axis (#6007), and moire-free turned dome (#6003)', () => {
+  const maskBbox = (mask: Uint8ClampedArray, w: number, h: number) => {
+    let minX = w;
+    let maxX = -1;
+    let minY = h;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (mask[(y * w + x) * 4] > 127) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    return { minX, maxX, minY, maxY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  };
+
+  // 1. #6034: Default orthographic framing matches `renderInspectionSheet` padding=28px (height 544px on 800x600, within 2px).
+  const baseCyl = createCylinderBrep(50, 20, { center: [0, 0, 0] });
+  const topCyl = createCylinderBrep(50, 20, { center: [0, 0, 160] });
+  const rodCyl = createCylinderBrep(4, 140, { center: [40, 0, 20] });
+  const orthoMeshes = studioPreviewMeshesFromBreps([baseCyl, topCyl, rodCyl]);
+  const orthoFront = renderStudioPreviewRgba(orthoMeshes, {
+    width: 800,
+    height: 600,
+    ssaa: 1,
+    azimuth: -Math.PI * 0.5,
+    elevation: 0,
+    projection: 'orthographic',
+    groundShadow: false,
+    includeMask: true,
+    theme: 'light',
+  });
+  const orthoTop = renderStudioPreviewRgba(orthoMeshes, {
+    width: 800,
+    height: 600,
+    ssaa: 1,
+    azimuth: 0,
+    elevation: Math.PI * 0.5 - 1e-4,
+    projection: 'orthographic',
+    groundShadow: false,
+    includeMask: true,
+    theme: 'light',
+  });
+  const bFront = maskBbox(orthoFront.mask!, 800, 600);
+  const bTop = maskBbox(orthoTop.mask!, 800, 600);
+  // 800x600 with 28px padding -> 544px height (ratio >= 0.99 vs flat --mask 546px, instead of 470px / 0.86 before).
+  assert.ok(Math.abs(bFront.h - 544) <= 2, `expected ortho front height ~544px (+/-2px), got ${bFront.h}px`);
+  assert.ok(Math.abs(bFront.minY - 28) <= 2 && Math.abs(bFront.maxY - 571) <= 2, `expected ortho front Y in 28..571, got ${bFront.minY}..${bFront.maxY}`);
+  assert.ok(Math.abs(bTop.w - 544) <= 2 && Math.abs(bTop.h - 544) <= 2, `expected ortho top 544x544 (+/-2px), got ${bTop.w}x${bTop.h}`);
+
+  // 2. #6026: Hollow revolved acrylic_frosted + emissive ring inside borosilicate_glass dome renders smoothly with zero vertical seam jump.
+  const outerRing = createCylinderBrep(36, 14, { center: [0, 0, 0] });
+  const innerHole = createCylinderBrep(20, 20, { center: [0, 0, -3] });
+  const hollowRing = booleanAnalytic(outerRing, innerHole, 'difference');
+  const outerBell = createCylinderBrep(41.3, 55, { center: [0, 0, 0] });
+  const innerBell = createCylinderBrep(39.3, 58, { center: [0, 0, -1] });
+  const hollowBell = booleanAnalytic(outerBell, innerBell, 'difference');
+  const [ringMeshRaw, bellMeshRaw] = studioPreviewMeshesFromBreps([hollowRing, hollowBell]);
+  const ringMesh = {
+    ...ringMeshRaw,
+    color: [0.051, 1.0, 0.687] as const,
+    emissive: [0.009, 0.687, 0.434] as const,
+    emissiveStrength: 2.2,
+    metallic: 0,
+    roughness: 0.3,
+    transmission: 0.72,
+    ior: 1.49,
+    opacity: 0.68,
+    bodyId: 1,
+  };
+  const bellMesh = {
+    ...bellMeshRaw,
+    color: [0.93, 0.97, 1.0] as const,
+    metallic: 0,
+    roughness: 0.02,
+    transmission: 0.98,
+    ior: 1.48,
+    opacity: 0.22,
+    clearcoat: 1.0,
+    bodyId: 2,
+  };
+  const glassRingRes = renderStudioPreviewRgba([ringMesh, bellMesh], {
+    width: 320,
+    height: 240,
+    ssaa: 1,
+    azimuth: -Math.PI * 0.5,
+    elevation: 0,
+    projection: 'orthographic',
+    theme: 'light',
+    groundShadow: false,
+  });
+  let bestRingY = -1;
+  let bestRingCount = 0;
+  for (let y = 140; y < 230; y++) {
+    let c = 0;
+    for (let x = 0; x < 320; x++) {
+      const o = (y * 320 + x) * 4;
+      if (glassRingRes.rgba[o + 1] - glassRingRes.rgba[o] > 35) c++;
+    }
+    if (c > bestRingCount) {
+      bestRingCount = c;
+      bestRingY = y;
+    }
+  }
+  assert.ok(bestRingY > 0 && bestRingCount > 80, `expected visible cyan frosted emissive ring row, got y=${bestRingY} count=${bestRingCount}`);
+  const ringXs: number[] = [];
+  for (let x = 0; x < 320; x++) {
+    const o = (bestRingY * 320 + x) * 4;
+    if (glassRingRes.rgba[o + 1] - glassRingRes.rgba[o] > 35) ringXs.push(x);
+  }
+  let maxRedStep = 0;
+  for (let x = ringXs[0] + 10; x < ringXs[ringXs.length - 1] - 14; x++) {
+    const r0 = glassRingRes.rgba[(bestRingY * 320 + x) * 4];
+    const r1 = glassRingRes.rgba[(bestRingY * 320 + x + 4) * 4];
+    const step = Math.abs(r1 - r0);
+    if (step > maxRedStep) maxRedStep = step;
+  }
+  assert.ok(maxRedStep < 15, `expected smooth frosted emissive ring across inner bore (max|dR(x->x+4)|=${maxRedStep} < 15, was 54)`);
+
+  // 3. #6013: carbon_twill_gloss stays deep glossy dark carbon (p5 < 25, median < 60, clearcoat highlight > 120) instead of bright gray checkerboard.
+  const rotZtoX = <T extends { positions: ArrayLike<number> }>(m: T): T => {
+    const p = new Float32Array(m.positions.length);
+    for (let i = 0; i < m.positions.length; i += 3) {
+      p[i] = m.positions[i + 2];
+      p[i + 1] = m.positions[i + 1];
+      p[i + 2] = -m.positions[i];
+    }
+    return { ...m, positions: p };
+  };
+  const cushionRaw = rotZtoX(studioPreviewMeshesFromBreps([createCylinderBrep(44, 44, { center: [0, 0, -22] })])[0]);
+  const carbonCushion = {
+    ...cushionRaw,
+    color: [0.005, 0.0056, 0.0069] as const,
+    metallic: 0.18,
+    roughness: 0.12,
+    clearcoat: 1.0,
+    finish: 'carbon_weave',
+    finishScale: 1.15,
+    finishStrength: 0.95,
+    finishAxis: [1, 0, 0] as const,
+  };
+  const carbonRes = renderStudioPreviewRgba([carbonCushion], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    azimuth: -Math.PI * 0.25,
+    elevation: 0.35,
+    theme: 'light',
+    groundShadow: false,
+    includeMask: true,
+  });
+  const carbonLumas: number[] = [];
+  for (let i = 0; i < 240 * 180; i++) {
+    if (carbonRes.mask![i * 4] > 127) {
+      const o = i * 4;
+      carbonLumas.push(0.2126 * carbonRes.rgba[o] + 0.7152 * carbonRes.rgba[o + 1] + 0.0722 * carbonRes.rgba[o + 2]);
+    }
+  }
+  carbonLumas.sort((a, b) => a - b);
+  const cP5 = carbonLumas[Math.floor(carbonLumas.length * 0.05)];
+  const cMed = carbonLumas[Math.floor(carbonLumas.length * 0.5)];
+  const cP95 = carbonLumas[Math.floor(carbonLumas.length * 0.95)];
+  assert.ok(cP5 < 25, `expected carbon_twill_gloss deep shadow p5 < 25, got ${cP5.toFixed(1)}`);
+  assert.ok(cMed < 60, `expected carbon_twill_gloss deep dark carbon median < 60, got ${cMed.toFixed(1)}`);
+  assert.ok(cP95 > 120, `expected carbon_twill_gloss smooth clearcoat highlight p95 > 120, got ${cP95.toFixed(1)}`);
+
+  // 4. #6036: cast_aluminum on small 24x12x20 curved part keeps refined sand-cast micro-grain without extreme mottled blotches.
+  const lugCyl = studioPreviewMeshesFromBreps([createCylinderBrep(10, 12, { center: [0, 0, -6] })])[0];
+  const castLug = {
+    ...lugCyl,
+    color: [0.479, 0.497, 0.533] as const,
+    metallic: 0.76,
+    roughness: 0.42,
+    finish: 'cast_grain',
+    finishScale: 0.9,
+    finishStrength: 0.6,
+  };
+  const castRes = renderStudioPreviewRgba([castLug], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    azimuth: -Math.PI * 0.25,
+    elevation: 0.35,
+    theme: 'light',
+    groundShadow: false,
+    includeMask: true,
+  });
+  const castLumas: number[] = [];
+  for (let i = 0; i < 240 * 180; i++) {
+    if (castRes.mask![i * 4] > 127) {
+      const o = i * 4;
+      castLumas.push(0.2126 * castRes.rgba[o] + 0.7152 * castRes.rgba[o + 1] + 0.0722 * castRes.rgba[o + 2]);
+    }
+  }
+  castLumas.sort((a, b) => a - b);
+  const castP5 = castLumas[Math.floor(castLumas.length * 0.05)];
+  const castP95 = castLumas[Math.floor(castLumas.length * 0.95)];
+  assert.ok(castP5 > 85 && castP95 - castP5 < 105, `expected refined sand-cast aluminum without black/white camo blotches (p5=${castP5.toFixed(1)}, p95=${castP95.toFixed(1)})`);
+
+  // 5. #6007: oak_natural avoids zebra-stripe contrast (p95/p5 < 2.3) and auto-aligns grain along extrusion axis on curved X-cylinder.
+  const cylZ = studioPreviewMeshesFromBreps([createCylinderBrep(26, 48, { center: [0, 0, -24] })])[0];
+  // Stretch Z slightly (spanZ=62 > spanX=48) so naive longest-bbox would pick Z, whereas opposing planar caps are along X!
+  const oakCylX = (() => {
+    const m = rotZtoX(cylZ);
+    const p = new Float32Array(m.positions.length);
+    for (let i = 0; i < m.positions.length; i += 3) {
+      p[i] = m.positions[i];
+      p[i + 1] = m.positions[i + 1];
+      p[i + 2] = m.positions[i + 2] * 1.2;
+    }
+    return {
+      ...m,
+      positions: p,
+      color: [0.262, 0.122, 0.041] as const,
+      metallic: 0,
+      roughness: 0.6,
+      finish: 'wood_grain',
+      finishScale: 1.4,
+      finishStrength: 0.85,
+    };
+  })();
+  const oakAuto = renderStudioPreviewRgba([oakCylX], {
+    width: 200, height: 160, ssaa: 1, azimuth: -Math.PI * 0.25, elevation: 0.35, theme: 'light', groundShadow: false, includeMask: true,
+  });
+  const oakExplicitX = renderStudioPreviewRgba([{ ...oakCylX, finishAxis: [1, 0, 0] }], {
+    width: 200, height: 160, ssaa: 1, azimuth: -Math.PI * 0.25, elevation: 0.35, theme: 'light', groundShadow: false, includeMask: true,
+  });
+  let oakAxisDiff = 0;
+  const oakLumas: number[] = [];
+  for (let i = 0; i < 200 * 160; i++) {
+    const o = i * 4;
+    oakAxisDiff += Math.abs(oakAuto.rgba[o] - oakExplicitX.rgba[o]);
+    if (oakAuto.mask![o] > 127) {
+      oakLumas.push(0.2126 * oakAuto.rgba[o] + 0.7152 * oakAuto.rgba[o + 1] + 0.0722 * oakAuto.rgba[o + 2]);
+    }
+  }
+  oakLumas.sort((a, b) => a - b);
+  const oP5 = oakLumas[Math.floor(oakLumas.length * 0.05)];
+  const oP95 = oakLumas[Math.floor(oakLumas.length * 0.95)];
+  assert.equal(oakAxisDiff, 0, `expected oak_natural on X-extruded curved body to auto-infer [1,0,0] identically to explicit finishAxis (diff=${oakAxisDiff})`);
+  assert.ok(oP5 > 55 && oP95 / Math.max(1, oP5) < 2.35, `expected natural oak tone without dark zebra stripes (p5=${oP5.toFixed(1)}, p95=${oP95.toFixed(1)}, ratio=${(oP95 / Math.max(1, oP5)).toFixed(2)})`);
+
+  // 6. #6003: Curved dome with finish=turned eliminates concentric moire waves on grazing slopes while preserving 4-quadrant butterfly sheen.
+  const buildDomeMesh = (uSegs = 40, vSegs = 24) => {
+    const pos: number[] = [];
+    const nor: number[] = [];
+    const ind: number[] = [];
+    const fov: number[] = [];
+    for (let iv = 0; iv <= vSegs; iv++) {
+      const phi = (Math.PI * 0.48 * iv) / vSegs;
+      const r = 80.5 * Math.sin(phi);
+      const z = 143 + 50 * Math.cos(phi);
+      const dr = 80.5 * Math.cos(phi);
+      const dz = -50 * Math.sin(phi);
+      const mLen = Math.hypot(dr, dz) || 1;
+      const nr = -dz / mLen;
+      const nz = dr / mLen;
+      for (let iu = 0; iu <= uSegs; iu++) {
+        const th = (2 * Math.PI * iu) / uSegs;
+        const c = Math.cos(th);
+        const s = Math.sin(th);
+        pos.push(r * c, r * s, z);
+        nor.push(nr * c, nr * s, nz);
+        fov.push(1);
+      }
+    }
+    const stride = uSegs + 1;
+    for (let iv = 0; iv < vSegs; iv++) {
+      for (let iu = 0; iu < uSegs; iu++) {
+        const a = iv * stride + iu;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        ind.push(a, b, d, a, d, c);
+      }
+    }
+    return {
+      positions: new Float32Array(pos),
+      normals: new Float32Array(nor),
+      indices: new Uint32Array(ind),
+      faceOfVertex: new Int32Array(fov),
+      color: [0.55, 0.51, 0.44] as const,
+      metallic: 0.76,
+      roughness: 0.33,
+      finish: 'turned',
+      finishScale: 0.35,
+      finishStrength: 0.75,
+      finishAxis: [0, 0, 1] as const,
+      bodyId: 1,
+    };
+  };
+  const domeMesh = buildDomeMesh();
+  const domeViewOpts = {
+    width: 320, height: 240, ssaa: 2 as const, azimuth: 0, elevation: Math.PI * 0.5 - 1e-4, projection: 'orthographic' as const, edges: false, groundShadow: false, theme: 'light' as const,
+  };
+  const domeTop = renderStudioPreviewRgba([domeMesh], domeViewOpts);
+  const plainDomeTop = renderStudioPreviewRgba([{ ...domeMesh, finish: undefined }], domeViewOpts);
+  // Measure high-frequency adjacent-pixel radial oscillation across the grazing outer slope (r in 64..86 px)
+  // against the plain un-finished dome so moire aliasing cannot hide behind reflection curvature.
+  const cxD = 160;
+  const cyD = 120;
+  const radialOsc = (rgba: Uint8ClampedArray) => {
+    let sum = 0;
+    let n = 0;
+    for (let rPx = 64; rPx <= 86; rPx++) {
+      const o0 = (cyD * 320 + (cxD + rPx - 1)) * 4;
+      const o1 = (cyD * 320 + (cxD + rPx)) * 4;
+      const o2 = (cyD * 320 + (cxD + rPx + 1)) * 4;
+      const l0 = 0.2126 * rgba[o0] + 0.7152 * rgba[o0 + 1] + 0.0722 * rgba[o0 + 2];
+      const l1 = 0.2126 * rgba[o1] + 0.7152 * rgba[o1 + 1] + 0.0722 * rgba[o1 + 2];
+      const l2 = 0.2126 * rgba[o2] + 0.7152 * rgba[o2 + 1] + 0.0722 * rgba[o2 + 2];
+      sum += Math.abs(l1 - 0.5 * (l0 + l2));
+      n++;
+    }
+    return sum / Math.max(1, n);
+  };
+  const turnedOsc = radialOsc(domeTop.rgba);
+  const plainOsc = radialOsc(plainDomeTop.rgba);
+  assert.ok(
+    turnedOsc <= plainOsc + 0.6,
+    `expected moire-free turned curved dome slope (turned 2nd-diff=${turnedOsc.toFixed(2)} <= plain ${plainOsc.toFixed(2)} + 0.6)`,
+  );
+  // Verify 4-quadrant butterfly azimuthal sheen remains strong around mid-radius ring (r=45px).
+  let azMin = 255;
+  let azMax = 0;
+  for (let a = 0; a < 36; a++) {
+    const th = (2 * Math.PI * a) / 36;
+    const px = Math.round(cxD + 45 * Math.cos(th));
+    const py = Math.round(cyD + 45 * Math.sin(th));
+    const o = (py * 320 + px) * 4;
+    const l = 0.2126 * domeTop.rgba[o] + 0.7152 * domeTop.rgba[o + 1] + 0.0722 * domeTop.rgba[o + 2];
+    if (l < azMin) azMin = l;
+    if (l > azMax) azMax = l;
+  }
+  assert.ok(azMax - azMin > 16, `expected preserved 4-quadrant butterfly sheen on turned dome (azRange=${(azMax - azMin).toFixed(1)} > 16)`);
+
+  // 7. #6005: Smooth curved cylinder/loft meeting a 90-deg planar cap with edges=true produces zero bright rim-lift sawtooth flecks on shaded underside.
+  const barrel = studioPreviewMeshesFromBreps([createCylinderBrep(28, 80, { center: [0, 0, -40] })])[0];
+  const shadedBarrel = {
+    ...barrel,
+    color: [0.22, 0.26, 0.32] as const,
+    metallic: 0.18,
+    roughness: 0.34,
+    bodyId: 1,
+  };
+  const bEdgesOn = renderStudioPreviewRgba([shadedBarrel], {
+    width: 240, height: 180, ssaa: 1, azimuth: 0.6, elevation: -0.35, edges: true, groundShadow: false, theme: 'light', includeMask: true,
+  });
+  const bEdgesOff = renderStudioPreviewRgba([shadedBarrel], {
+    width: 240, height: 180, ssaa: 1, azimuth: 0.6, elevation: -0.35, edges: false, groundShadow: false, theme: 'light', includeMask: true,
+  });
+  let brightRimFlecks = 0;
+  for (let i = 0; i < 240 * 180; i++) {
+    const o = i * 4;
+    if (bEdgesOn.mask![o] <= 127) continue;
+    const lOn = 0.2126 * bEdgesOn.rgba[o] + 0.7152 * bEdgesOn.rgba[o + 1] + 0.0722 * bEdgesOn.rgba[o + 2];
+    const lOff = 0.2126 * bEdgesOff.rgba[o] + 0.7152 * bEdgesOff.rgba[o + 1] + 0.0722 * bEdgesOff.rgba[o + 2];
+    if (lOn - lOff > 12) brightRimFlecks++;
+  }
+  assert.equal(brightRimFlecks, 0, `expected zero spurious bright rim-lift sawtooth flecks on 90-deg shaded cylinder/loft cap rim, got ${brightRimFlecks}`);
+});
