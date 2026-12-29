@@ -1181,12 +1181,14 @@ test('WebGPU PT/RT vertical flat-glass negative-fill (#6116), -Y turned brass bu
   assert.match(productStudioWGSL, /vec3f\(1\.02, 0\.99, 0\.94\) \* 1\.15 \* softboxPanel/);
   assert.match(productStudioWGSL, /vec3f\(1\.04, 0\.99, 0\.92\) \* 1\.35 \* softboxPanel/);
 
-  // #6116 PT denoiser: 3-tier guideAlb.a encodes glass-back surfaces at 0.5 for tight albedoSigma + demodulation
-  // while still running multi-step Atrous passes on smooth surfaces behind clear optical glass.
+  // #6116 PT denoiser: 3-tier guideAlb.a encodes glass-back surfaces at 0.5 for tight albedoSigma (0.025)
+  // without albedo demodulation (avoiding dark-mask 33x variance amplification) while keeping multi-step smoothing.
   assert.match(pathTraceWGSL, /let gTag = select\(select\(0\.0, 0\.5, guideGlassSteps > 0\), 1\.0, object\.finish\.x > 0\.5 \|\| gIsEm\);/);
   assert.match(pathTraceAtrousWGSL, /let isFinish = guideA\.a > 0\.75;/);
   assert.match(pathTraceAtrousWGSL, /let isGlassBack = guideA\.a > 0\.25 && !isFinish;/);
   assert.match(pathTraceAtrousWGSL, /let effAlbSigma = select\(albedoSigma, 0\.025, isGlassBack\);/);
+  assert.match(pathTraceAtrousWGSL, /let centerFilt = select\(center\.rgb, center\.rgb \/ centerAlb, isFinish\);/);
+  assert.match(pathTraceAtrousWGSL, /let outRgb = select\(resolved, resolved \* centerAlb, isFinish\);/);
 
   // #6115 PT sliver-triangle geometric normal guard: Metal-safe non-zero denominators, planar sliver fallback, <= 8 storage bindings.
   const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;

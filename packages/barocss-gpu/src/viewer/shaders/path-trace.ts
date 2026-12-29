@@ -938,9 +938,8 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
     return;
   }
   let samples = max(f32(atrous.w), 1.0);
-  let useDemod = isFinish || isGlassBack;
   let centerAlb = max(guideA.rgb * guideA.rgb, vec3f(0.03));
-  let centerFilt = select(center.rgb, center.rgb / centerAlb, useDemod);
+  let centerFilt = select(center.rgb, center.rgb / centerAlb, isFinish);
   let colorSigma = select(
     (0.38 + 0.85 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0)),
     (0.12 + 0.55 * length(centerFilt)) / sqrt(max(samples * 0.25, 1.0)),
@@ -964,7 +963,7 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
       let ga = textureLoad(guideAlbedo, p, 0);
       if (abs(ga.a - guideA.a) > 0.25) { continue; }
       let cAlb = max(ga.rgb * ga.rgb, vec3f(0.03));
-      let cFilt = select(c.rgb, c.rgb / cAlb, useDemod);
+      let cFilt = select(c.rgb, c.rgb / cAlb, isFinish);
       let spatial = K[dx + 2] * ky;
       let normal = pow(max(dot(g.xyz, guide.xyz), 0.0), normalPow);
       let depth = exp(-abs(g.w - guide.w) / depthSigma);
@@ -976,7 +975,7 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
     }
   }
   let resolved = select(centerFilt, sum / weight, weight > 1e-8);
-  let outRgb = select(resolved, resolved * centerAlb, useDemod);
+  let outRgb = select(resolved, resolved * centerAlb, isFinish);
   dst[index] = vec4f(outRgb, center.a);
 }
 `;
