@@ -14,11 +14,14 @@ import {
   classifyMcpEvidenceEnvelope,
   createEvidenceCheck,
   createFrozenB01B05B06B09Manifest,
+  encodeBinaryStl,
   isEvidenceError,
   qualificationToEvidenceReport,
+  tessellateBrep,
   verifyEvidenceReportFreshness,
   verifyMultiAgentWebMcpDelivery,
 } from '@barocss/cad';
+import { createBoxBrep } from '@barocss/cad/api';
 import { part } from '@barocss/cad-model/api';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/doc';
 import { encodeStudioFile } from '@barocss/cad-model/engine/container';
@@ -503,6 +506,93 @@ test('CLI check --strict and MCP check distinguish measured FAIL (isError: false
     assert.equal(softMcpResult.structuredContent.evidence.gate.exitCode, 0);
     assert.equal(softMcpResult.structuredContent.evidence.gate.counts.FAIL, 0);
     assert.equal(softMcpResult.structuredContent.mcpEnvelope.outcome, 'pass');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI readiness command returns unified verdict for closed vs holed STL and .bcad with disabled-check not_run and provenance breakdown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-readiness-cli-'));
+  try {
+    const box = createBoxBrep(20, 20, 20);
+    const tess = tessellateBrep(box);
+    const closedStlPath = join(dir, 'closed-cube.stl');
+    writeFileSync(closedStlPath, encodeBinaryStl(tess.positions, tess.indices, 'closed_cube'));
+
+    const openIndices = tess.indices.slice(0, tess.indices.length - 6);
+    const openStlPath = join(dir, 'open-hole-cube.stl');
+    writeFileSync(openStlPath, encodeBinaryStl(tess.positions, openIndices, 'open_cube'));
+
+    const bcadPath = join(dir, 'solid-box.bcad');
+    writeFileSync(bcadPath, encodeStudioFile(validBoxDoc()));
+
+    const runReadiness = async (args: string[]) => {
+      const origWrite = process.stdout.write.bind(process.stdout);
+      const out: string[] = [];
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        out.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      }) as typeof process.stdout.write;
+      let code = -1;
+      try {
+        code = await runCli(args);
+      } finally {
+        process.stdout.write = origWrite;
+      }
+      return { code, payload: JSON.parse(out.join('')) };
+    };
+
+    // 1. Closed STL -> ready (exit 0), verified_tool provenance
+    const closedRes = await runReadiness(['readiness', closedStlPath]);
+    assert.equal(closedRes.code, 0, JSON.stringify(closedRes.payload));
+    assert.equal(closedRes.payload.verdict, 'ready');
+    assert.equal(closedRes.payload.ready, true);
+    assert.equal(closedRes.payload.byProvenance.verified_tool.pass, 4);
+    assert.equal(closedRes.payload.score.finalScore, 100);
+    assert.deepEqual(closedRes.payload.score.deductions, []);
+
+    // 2. Open-hole STL -> not_ready (exit 1), direct hole defect identifier + itemized score deduction
+    const openRes = await runReadiness(['readiness', openStlPath]);
+    assert.equal(openRes.code, 1);
+    assert.equal(openRes.payload.verdict, 'not_ready');
+    assert.equal(openRes.payload.ready, false);
+    assert.equal(openRes.payload.failedChecks[0].checkId, 'mesh_watertight');
+    assert.ok(openRes.payload.failedChecks[0].defectIds.some((d: string) => d.includes('#hole:0')));
+    assert.equal(openRes.payload.score.totalDeducted, 30);
+    assert.equal(openRes.payload.score.finalScore, 70);
+    assert.equal(openRes.payload.score.deductions.length, 1);
+
+    // 3. Disabling mesh check on closed STL -> incomplete (exit 1), not_run explicitly listed
+    const disabledMesh = await runReadiness(['readiness', closedStlPath, '--no-mesh']);
+    assert.equal(disabledMesh.code, 1);
+    assert.equal(disabledMesh.payload.verdict, 'incomplete');
+    assert.equal(disabledMesh.payload.ready, false);
+    assert.deepEqual(
+      disabledMesh.payload.notRunChecks.map((c: { checkId: string }) => c.checkId),
+      ['mesh_watertight', 'mesh_manifold', 'mesh_self_intersections'],
+    );
+
+    // 4. Parametric .bcad solid -> ready (exit 0) across B-Rep + mesh + DFM + STL export
+    const bcadRes = await runReadiness(['readiness', bcadPath]);
+    assert.equal(bcadRes.code, 0, JSON.stringify(bcadRes.payload));
+    assert.equal(bcadRes.payload.verdict, 'ready');
+    assert.equal(bcadRes.payload.ready, true);
+    assert.ok(bcadRes.payload.byProvenance.verified_tool.pass >= 6);
+
+    // 5. Disabling DFM on .bcad solid -> incomplete (exit 1), DFM checks explicitly marked not_run
+    const disabledDfm = await runReadiness(['readiness', bcadPath, '--no-dfm']);
+    assert.equal(disabledDfm.code, 1);
+    assert.equal(disabledDfm.payload.verdict, 'incomplete');
+    assert.deepEqual(
+      disabledDfm.payload.notRunChecks.map((c: { checkId: string }) => c.checkId),
+      ['dfm_wall_thickness', 'dfm_cnc_machinability'],
+    );
+
+    // 6. checkDocument stamps retroactive provenance onto built-in evidence checks
+    const checkRep = await checkDocument(validBoxDoc(), bcadPath, { strict: true });
+    assert.equal(checkRep.evidence.provenance.byClass.verified_tool.passed, 2);
+    assert.equal(checkRep.evidence.provenance.hasAuthoritativePass, true);
+    assert.deepEqual(checkRep.evidence.provenance.unclassifiedIds, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

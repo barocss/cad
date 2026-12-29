@@ -7,6 +7,12 @@ import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '
 import { computeExportSha256 } from '../io/export-determinism.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
+import {
+  normalizeCheckProvenance,
+  type EvidenceProvenance,
+  type EvidenceProvenanceClass,
+  type EvidenceProvenanceInput,
+} from './evidence-provenance.js';
 
 export const EVIDENCE_CONTRACT_VERSION = 'barocss-evidence-v1' as const;
 
@@ -133,6 +139,8 @@ export interface EvidenceCheckInput {
   readonly reason?: string;
   readonly durationMs?: number;
   readonly meta?: Readonly<Record<string, unknown>>;
+  /** Trust provenance metadata (#4971); omitted defaults to `'heuristic'` and is explicitly flagged. */
+  readonly provenance?: EvidenceProvenanceInput;
 }
 
 export interface EvidenceCheckEntry {
@@ -145,6 +153,28 @@ export interface EvidenceCheckEntry {
   readonly durationMs?: number;
   readonly meta?: Readonly<Record<string, unknown>>;
   readonly qualificationStatus?: CheckerQualificationStatus;
+  readonly provenance: EvidenceProvenance;
+  readonly provenanceDeclared: boolean;
+  readonly outOfScope?: boolean;
+  readonly outOfScopeReason?: string;
+}
+
+export interface EvidenceProvenanceBucket {
+  readonly total: number;
+  readonly passed: number;
+  readonly failed: number;
+  readonly errored: number;
+  readonly skipped: number;
+  readonly notRun: number;
+  readonly outOfScope: number;
+}
+
+export interface EvidenceProvenanceSummary {
+  readonly byClass: Readonly<Record<EvidenceProvenanceClass, EvidenceProvenanceBucket>>;
+  readonly unclassifiedIds: readonly string[];
+  readonly outOfScopeIds: readonly string[];
+  /** True iff at least one `verified_tool` or `cited_standard` check passed (heuristics-only passes cannot establish readiness). */
+  readonly hasAuthoritativePass: boolean;
 }
 
 export interface CheckerContrastPair<TInput = unknown> {
@@ -257,6 +287,7 @@ export interface EvidenceReport {
   readonly gate: EvidenceGateSummary;
   readonly coverage: EvidenceCoverageSummary;
   readonly gaps: EvidenceGapSummary;
+  readonly provenance: EvidenceProvenanceSummary;
   readonly qualification?: EvidenceQualificationSummary;
 }
 
@@ -420,7 +451,16 @@ export function createEvidenceCheck(input: EvidenceCheckInput): EvidenceCheckEnt
   if (input.gap !== undefined && !VALID_GAP_SET.has(input.gap)) {
     throw evidenceError('INVALID_INPUT', `Unknown evidence gap kind "${String(input.gap)}" on check "${input.id}".`, undefined, 'INVALID_INPUT');
   }
-  if (input.status === 'PASS' && !isValidObservation(input.observation)) {
+  const normProv = normalizeCheckProvenance(input.provenance, input.id.trim());
+  const effectiveStatus: EvidenceStatus =
+    normProv.outOfScope && input.status !== 'NOT_RUN' && input.status !== 'ERROR'
+      ? 'SKIP'
+      : input.status;
+  const effectiveReason = normProv.outOfScope
+    ? (normProv.outOfScopeReason ?? input.reason)
+    : input.reason;
+
+  if (effectiveStatus === 'PASS' && !isValidObservation(input.observation)) {
     throw evidenceError(
       'OBSERVATION',
       `Check "${input.id}" cannot claim PASS without an attached measured observation (metric + observed value).`,
@@ -431,9 +471,9 @@ export function createEvidenceCheck(input: EvidenceCheckInput): EvidenceCheckEnt
 
   let gap: EvidenceGapKind | undefined = input.gap;
   if (gap === undefined) {
-    if (input.status === 'FAIL') gap = 'failed';
-    else if (input.status === 'NOT_RUN') gap = 'not_attempted';
-    else if (input.status === 'ERROR') gap = 'cannot_measure';
+    if (effectiveStatus === 'FAIL') gap = 'failed';
+    else if (effectiveStatus === 'NOT_RUN') gap = 'not_attempted';
+    else if (effectiveStatus === 'ERROR') gap = 'cannot_measure';
   }
 
   const frozenObs: EvidenceObservation | undefined = input.observation
@@ -458,14 +498,17 @@ export function createEvidenceCheck(input: EvidenceCheckInput): EvidenceCheckEnt
   return Object.freeze({
     id: input.id.trim(),
     name: input.name.trim(),
-    status: input.status,
+    status: effectiveStatus,
     ...(frozenObs ? { observation: frozenObs } : {}),
     ...(gap !== undefined ? { gap } : {}),
-    ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    ...(effectiveReason !== undefined ? { reason: effectiveReason } : {}),
     ...(input.durationMs !== undefined && Number.isFinite(input.durationMs)
       ? { durationMs: Math.max(0, input.durationMs) }
       : {}),
     ...(input.meta !== undefined ? { meta: Object.freeze({ ...input.meta }) } : {}),
+    provenance: normProv.provenance,
+    provenanceDeclared: normProv.declared,
+    ...(normProv.outOfScope ? { outOfScope: true, outOfScopeReason: normProv.outOfScopeReason } : {}),
   });
 }
 
@@ -535,9 +578,38 @@ export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceRe
     failed: 0,
   };
   const gapEntries: EvidenceGapEntry[] = [];
+  const provByClass: Record<EvidenceProvenanceClass, {
+    total: number;
+    passed: number;
+    failed: number;
+    errored: number;
+    skipped: number;
+    notRun: number;
+    outOfScope: number;
+  }> = {
+    verified_tool: { total: 0, passed: 0, failed: 0, errored: 0, skipped: 0, notRun: 0, outOfScope: 0 },
+    cited_standard: { total: 0, passed: 0, failed: 0, errored: 0, skipped: 0, notRun: 0, outOfScope: 0 },
+    heuristic: { total: 0, passed: 0, failed: 0, errored: 0, skipped: 0, notRun: 0, outOfScope: 0 },
+  };
+  const unclassifiedIds: string[] = [];
+  const outOfScopeIds: string[] = [];
 
   for (const c of checks) {
     counts[c.status]++;
+    const pb = provByClass[c.provenance.kind];
+    pb.total++;
+    if (c.status === 'PASS') pb.passed++;
+    else if (c.status === 'FAIL') pb.failed++;
+    else if (c.status === 'ERROR') pb.errored++;
+    else if (c.status === 'SKIP') pb.skipped++;
+    else if (c.status === 'NOT_RUN') pb.notRun++;
+    if (c.outOfScope) {
+      pb.outOfScope++;
+      outOfScopeIds.push(c.id);
+    }
+    if (!c.provenanceDeclared) {
+      unclassifiedIds.push(c.id);
+    }
     const sem = EVIDENCE_STATUS_SEMANTICS[c.status];
     if (sem.gateBlocking === 'always' || (strict && sem.gateBlocking === 'strict-only')) {
       blockingChecks.push(c.id);
@@ -553,6 +625,17 @@ export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceRe
       }));
     }
   }
+
+  const provenanceSummary: EvidenceProvenanceSummary = Object.freeze({
+    byClass: Object.freeze({
+      verified_tool: Object.freeze({ ...provByClass.verified_tool }),
+      cited_standard: Object.freeze({ ...provByClass.cited_standard }),
+      heuristic: Object.freeze({ ...provByClass.heuristic }),
+    }),
+    unclassifiedIds: Object.freeze(unclassifiedIds),
+    outOfScopeIds: Object.freeze(outOfScopeIds),
+    hasAuthoritativePass: (provByClass.verified_tool.passed + provByClass.cited_standard.passed) > 0,
+  });
 
   const total = checks.length;
   const attempted = counts.PASS + counts.FAIL + counts.ERROR;
@@ -629,6 +712,7 @@ export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceRe
       byKind: Object.freeze(byKind),
       entries: Object.freeze(gapEntries),
     }),
+    provenance: provenanceSummary,
     ...(qualification ? { qualification } : {}),
   });
 }

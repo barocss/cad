@@ -3,6 +3,7 @@ import {
   booleanAnalytic,
   buildEvidenceReport,
   checkOutput,
+  resolveRegisteredCheckProvenance,
   transformBrep,
   type Brep,
   type BrepBodyTopology,
@@ -818,7 +819,7 @@ export async function checkDocument(
     surface,
     strict,
     inputs: evidenceInputs,
-    checks: evidenceChecks,
+    checks: evidenceChecks.map(c => (c.provenance !== undefined ? c : { ...c, provenance: resolveRegisteredCheckProvenance(c.id) })),
   });
 
   const strictGrounding = options.strictGrounding === true;

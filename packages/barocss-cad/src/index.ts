@@ -1690,6 +1690,8 @@ export {
   type EvidenceCoverageSummary,
   type EvidenceGapEntry,
   type EvidenceGapSummary,
+  type EvidenceProvenanceBucket,
+  type EvidenceProvenanceSummary,
   type EvidenceReport,
   type BuildEvidenceReportInput,
   type EvidenceFreshnessInput,
@@ -1697,6 +1699,45 @@ export {
   type McpEvidenceEnvelope,
   type OracleEvidenceRowInput,
 } from './analysis/evidence-vocabulary.js';
+
+export {
+  EVIDENCE_PROVENANCE_CLASSES,
+  CHECK_PROVENANCE_REGISTRY,
+  normalizeCheckProvenance,
+  resolveRegisteredCheckProvenance,
+  listCheckProvenanceChecklist,
+  type EvidenceProvenanceClass,
+  type CitedApplicabilityRange,
+  type EvidenceProvenance,
+  type EvidenceProvenanceInput,
+  type NormalizedCheckProvenance,
+  type ProvenanceRegistryEntry,
+} from './analysis/evidence-provenance.js';
+
+export {
+  READINESS_CONTRACT_VERSION,
+  READINESS_CHECK_STATUSES,
+  READINESS_CATEGORIES,
+  READINESS_VERDICTS,
+  evaluateManufacturingReadiness,
+  buildMeshReadinessChecks,
+  buildBrepReadinessChecks,
+  buildDfmReadinessChecks,
+  buildExportReadinessCheck,
+  readinessReportToEvidenceReport,
+  type ReadinessCheckStatus,
+  type ReadinessCategory,
+  type ReadinessVerdict,
+  type ReadinessCheckEvidence,
+  type ReadinessCheckInput,
+  type ReadinessCheckResult,
+  type ReadinessProvenanceBucket,
+  type ReadinessScoreDeduction,
+  type ReadinessScoreBreakdown,
+  type ReadinessBlockingItem,
+  type ManufacturingReadinessReport,
+  type EvaluateManufacturingReadinessInput,
+} from './analysis/manufacturing-readiness.js';
 
 export {
   evaluateSignedScrewPitchLaw,

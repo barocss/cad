@@ -14,7 +14,7 @@ import {
 } from '@barocss/cad-model/commands/commandScript';
 import { dispatchTool } from '@barocss/cad-agent/tools';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { applyDesignForm, listDesignForms } from '@barocss/cad-model/engine/designForms';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
@@ -29,6 +29,7 @@ import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cach
 import { checkDocument } from './check.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
 import { checkMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
+import { evaluateFileManufacturingReadiness } from './readiness.ts';
 import type { MeshRepairSteps } from '@barocss/cad';
 import {
   EXPORT_FORMATS,
@@ -97,6 +98,10 @@ Usage:
 
   barocss-cad mesh-check <file.stl|obj> [--unit mm|cm|m|in] [--strict] [--out <report.json>]
       Diagnose an external triangle mesh file (holes, non-manifold edges, inconsistent winding, fins, floaters, degenerate/duplicate triangles, self-intersections) with non-zero exit on failure.
+
+  barocss-cad readiness <file.bcad|stl|obj> [--unit mm|cm|m|in] [--body <key>] [--min-wall <mm>] [--strict] [--no-brep] [--no-mesh] [--no-dfm] [--no-export] [--out <report.json>]
+      Unified manufacturing / print readiness verdict aggregating B-Rep, mesh diagnosis, DFM, and export checks with provenance accounting and itemized score breakdown (JSON).
+      Disabling any required check marks it not_run and prevents a ready verdict. Exit codes: 0 ready, 1 not_ready/incomplete/error, 2 usage.
 
   barocss-cad mesh-repair <file.stl|obj> --out <repaired.stl|obj> [--unit mm|cm|m|in] [--strict] [--no-weld] [--no-degenerate] [--no-fins] [--no-orient] [--no-fill] [--no-floaters] [--floater-min-fraction <f>] [--weld-distance <mm>]
       Repair a triangle mesh file into a separate output file (never overwrites source) and emit post-repair re-diagnosis JSON.
@@ -1743,6 +1748,56 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return 0;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, 'COMPARE_BODIES_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'readiness') {
+    const valueFlags = new Set(['--unit', '--body', '--min-wall', '--out', '-o']);
+    const positionals: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i];
+      if (valueFlags.has(tok)) { i += 1; continue; }
+      if (tok.startsWith('-')) continue;
+      positionals.push(tok);
+    }
+    const targetPath = positionals[0];
+    if (!targetPath) {
+      writeErr('Usage: barocss-cad readiness <file.bcad|stl|obj> [--unit mm|cm|m|in] [--body <key>] [--min-wall <mm>] [--strict] [--no-brep] [--no-mesh] [--no-dfm] [--no-export] [--out <report.json>]');
+      return 2;
+    }
+    const unit = getFlagValue(rest, ['--unit']);
+    const body = getFlagValue(rest, ['--body']);
+    const minWallRaw = getFlagValue(rest, ['--min-wall']);
+    const outReport = getFlagValue(rest, ['--out', '-o']);
+    const strict = rest.includes('--strict');
+    try {
+      let minWallMM: number | undefined;
+      if (minWallRaw !== undefined) {
+        const n = Number(minWallRaw);
+        if (!Number.isFinite(n) || n <= 0) {
+          throw new Error(`--min-wall must be a positive finite number in mm (got "${minWallRaw}").`);
+        }
+        minWallMM = n;
+      }
+      const report = await evaluateFileManufacturingReadiness(targetPath, {
+        ...(unit ? { unit } : {}),
+        ...(body ? { body } : {}),
+        ...(minWallMM !== undefined ? { minWallMM } : {}),
+        strict,
+        runBrep: !rest.includes('--no-brep'),
+        runMesh: !rest.includes('--no-mesh'),
+        runDfm: !rest.includes('--no-dfm'),
+        runExport: !rest.includes('--no-export'),
+      });
+      const payload = { ok: report.ready, ...report };
+      if (outReport) {
+        writeAtomicBytes(resolve(outReport), Buffer.from(JSON.stringify(payload, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(payload);
+      return report.ready ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'READINESS_FAILED') });
       return 1;
     }
   }
