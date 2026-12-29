@@ -17,6 +17,7 @@ export interface MeshBvh {
   readonly indices: ArrayLike<number>;
   readonly triCount: number;
   readonly triOrder: Int32Array;
+  readonly triBounds: Float64Array;
   readonly nodeBounds: Float64Array;
   readonly nodeLeftOrStart: Int32Array;
   readonly nodeRightOrCount: Int32Array;
@@ -32,10 +33,11 @@ export interface MeshNarrowphaseResult {
 }
 
 const LEAF_SIZE = 8;
-const DEFAULT_MAX_PAIR_CHECKS = 64_000;
+const DEFAULT_MAX_PAIR_CHECKS = 128_000;
 const RAY_DIRS: readonly (readonly [number, number, number])[] = [
   [0.9197351748, 0.3415730649, 0.194525037],
   [-0.419573012, 0.873129041, -0.248193008],
+  [0.2417819312, -0.3198746125, 0.9160582314],
 ];
 
 export function aabbGapMm(a: Aabb3, b: Aabb3): number {
@@ -174,6 +176,7 @@ export function buildMeshBvh(
     indices,
     triCount,
     triOrder: built.order,
+    triBounds,
     nodeBounds: nb,
     nodeLeftOrStart: built.nodeLeftOrStart,
     nodeRightOrCount: built.nodeRightOrCount,
@@ -436,7 +439,7 @@ function pointInAabb(pt: readonly [number, number, number], box: Aabb3): boolean
 
 function hasInteriorPointInClosedMesh(outer: MeshBvh, inner: MeshBvh): boolean {
   const { positions, indices, triCount } = inner;
-  const maxSamples = 24;
+  const maxSamples = 32;
   const stride = Math.max(1, Math.floor(triCount / maxSamples));
   let tested = 0;
   for (let t = 0; t < triCount && tested < maxSamples; t += stride) {
@@ -460,9 +463,15 @@ function hasInteriorPointInClosedMesh(outer: MeshBvh, inner: MeshBvh): boolean {
     if (!pointInAabb(pt, outer.root)) continue;
     tested++;
     const p0 = rayParityInClosedMesh(outer, pt, RAY_DIRS[0]);
-    if (p0 !== 1) continue;
     const p1 = rayParityInClosedMesh(outer, pt, RAY_DIRS[1]);
-    if (p1 === 1) return true;
+    if (p0 >= 0 && p0 === p1) {
+      if (p0 === 1) return true;
+      continue;
+    }
+    const p2 = rayParityInClosedMesh(outer, pt, RAY_DIRS[2]);
+    const insideVotes = (p0 === 1 ? 1 : 0) + (p1 === 1 ? 1 : 0) + (p2 === 1 ? 1 : 0);
+    const outsideVotes = (p0 === 0 ? 1 : 0) + (p1 === 0 ? 1 : 0) + (p2 === 0 ? 1 : 0);
+    if (insideVotes >= 2 || (insideVotes === 1 && outsideVotes === 0)) return true;
   }
   return false;
 }
@@ -551,6 +560,7 @@ export function meshBvhsOverlapOrNear(
   const stackA: number[] = [0];
   const stackB: number[] = [0];
   const nbA = a.nodeBounds, nbB = b.nodeBounds;
+  const tbA = a.triBounds, tbB = b.triBounds;
   const lcA = a.nodeLeftOrStart, rcA = a.nodeRightOrCount;
   const lcB = b.nodeLeftOrStart, rcB = b.nodeRightOrCount;
 
@@ -566,13 +576,16 @@ export function meshBvhsOverlapOrNear(
       const sB = lcB[nB], eB = sB - rB;
       for (let i = sA; i < eA; i++) {
         const triA = a.triOrder[i];
+        const oA = triA * 6;
         for (let j = sB; j < eB; j++) {
+          const triB = b.triOrder[j];
+          const tGapSq = nodeGapSq(tbA, oA, tbB, triB * 6);
+          if (tGapSq > cutoffSq || (tGapSq > touchTolSq && tGapSq >= bestDistSq)) continue;
           if (++checks > maxPairChecks) {
             budgetExceeded = true;
             break;
           }
-          const triB = b.triOrder[j];
-          const skipDist = bestDistSq <= touchTolSq || gapSq >= bestDistSq;
+          const skipDist = bestDistSq <= touchTolSq || tGapSq >= bestDistSq;
           const hit = triPairIntersectAndDistSq(a.positions, a.indices, triA, b.positions, b.indices, triB, touchTolSq, skipDist);
           if (hit.intersects) {
             return { intersecting: true, contained: false, minDistUpper: 0, withinDist: true, budgetExceeded: false };
@@ -583,21 +596,37 @@ export function meshBvhsOverlapOrNear(
       }
       if (budgetExceeded) break;
     } else if (rA < 0) {
-      stackA.push(nA, nA);
-      stackB.push(lcB[nB], rB);
+      const c0 = lcB[nB], c1 = rB;
+      if (nodeGapSq(nbA, nA * 6, nbB, c0 * 6) <= nodeGapSq(nbA, nA * 6, nbB, c1 * 6)) {
+        stackA.push(nA, nA); stackB.push(c1, c0);
+      } else {
+        stackA.push(nA, nA); stackB.push(c0, c1);
+      }
     } else if (rB < 0) {
-      stackA.push(lcA[nA], rA);
-      stackB.push(nB, nB);
+      const c0 = lcA[nA], c1 = rA;
+      if (nodeGapSq(nbA, c0 * 6, nbB, nB * 6) <= nodeGapSq(nbA, c1 * 6, nbB, nB * 6)) {
+        stackA.push(c1, c0); stackB.push(nB, nB);
+      } else {
+        stackA.push(c0, c1); stackB.push(nB, nB);
+      }
     } else {
       const offA = nA * 6, offB = nB * 6;
       const volA = (nbA[offA + 3] - nbA[offA]) * (nbA[offA + 4] - nbA[offA + 1]) * (nbA[offA + 5] - nbA[offA + 2]);
       const volB = (nbB[offB + 3] - nbB[offB]) * (nbB[offB + 4] - nbB[offB + 1]) * (nbB[offB + 5] - nbB[offB + 2]);
       if (volA >= volB) {
-        stackA.push(lcA[nA], rA);
-        stackB.push(nB, nB);
+        const c0 = lcA[nA], c1 = rA;
+        if (nodeGapSq(nbA, c0 * 6, nbB, offB) <= nodeGapSq(nbA, c1 * 6, nbB, offB)) {
+          stackA.push(c1, c0); stackB.push(nB, nB);
+        } else {
+          stackA.push(c0, c1); stackB.push(nB, nB);
+        }
       } else {
-        stackA.push(nA, nA);
-        stackB.push(lcB[nB], rB);
+        const c0 = lcB[nB], c1 = rB;
+        if (nodeGapSq(nbA, offA, nbB, c0 * 6) <= nodeGapSq(nbA, offA, nbB, c1 * 6)) {
+          stackA.push(nA, nA); stackB.push(c1, c0);
+        } else {
+          stackA.push(nA, nA); stackB.push(c0, c1);
+        }
       }
     }
   }

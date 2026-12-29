@@ -3169,3 +3169,77 @@ test('#6082: precision edge selectors (near, overrun recovery, pair/between, poc
   assert.equal(asymOuterV.ok, true, `asym outer failed: ${asymOuterV.errors.join('; ')}`);
   assert.equal(asymOuterV.roundTripVolRelErr, 0);
 });
+
+test('#6146: composite XZ bezier+line extruded C-handles fillet 100% of edges=left and edges=right with zero [CONTACT_LEAVES_FACE] skips', () => {
+  const cases: readonly [string, string][] = [
+    [
+      '10-edge walnut C-handle with subtle 7.6deg convex & 6.3deg reflex G0 bezier+line junctions',
+      [
+        'sketch s_hnd on xz:',
+        '  move [55, 168]',
+        '  line [78, 168]',
+        '  bezier c1=[108, 168] c2=[118, 145] to=[118, 112]',
+        '  bezier c1=[118, 78] c2=[108, 52] to=[78, 48]',
+        '  line [55, 48]',
+        '  line [55, 62]',
+        '  line [76, 62]',
+        '  bezier c1=[94, 64] c2=[102, 82] to=[102, 112]',
+        '  bezier c1=[102, 140] c2=[94, 154] to=[76, 154]',
+        '  line [55, 154]',
+        '  close',
+        'extrude hnd from s_hnd depth=14 at=[0, -7, 0]',
+        'fillet hnd r=4.6 edges=left',
+        'fillet hnd r=4.6 edges=right',
+      ].join('\n'),
+    ],
+    [
+      '10-edge depth=12 C-handle with mixed G0 bezier-bezier + bezier-line junctions',
+      [
+        'sketch s_hnd on xz:',
+        '  move [52, 170]',
+        '  line [72, 170]',
+        '  bezier c1=[95, 172] c2=[115, 150] to=[116, 115]',
+        '  bezier c1=[117, 80] c2=[102, 54] to=[74, 48]',
+        '  line [52, 48]',
+        '  line [52, 62]',
+        '  line [72, 62]',
+        '  bezier c1=[90, 64] c2=[100, 86] to=[100, 112]',
+        '  bezier c1=[100, 138] c2=[90, 154] to=[72, 156]',
+        '  line [52, 156]',
+        '  close',
+        'extrude hnd from s_hnd depth=12 at=[0, -6, 0]',
+        'fillet hnd r=4.6 edges=left',
+        'fillet hnd r=4.6 edges=right',
+      ].join('\n'),
+    ],
+    [
+      '6-edge C-handle with G1 bezier-bezier seams & sharp G0 bezier-line corners',
+      [
+        'sketch s_hnd on xz:',
+        '  move [55, 168]',
+        '  bezier c1=[98, 172] c2=[122, 148] to=[122, 110]',
+        '  bezier c1=[122, 72] c2=[98, 48] to=[55, 52]',
+        '  line [55, 66]',
+        '  bezier c1=[88, 63] c2=[106, 82] to=[106, 110]',
+        '  bezier c1=[106, 138] c2=[88, 157] to=[55, 154]',
+        '  close',
+        'extrude hnd from s_hnd depth=14 at=[0, -7, 0]',
+        'fillet hnd r=4.6 edges=left',
+        'fillet hnd r=4.6 edges=right',
+      ].join('\n'),
+    ],
+  ];
+
+  for (const [label, src] of cases) {
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true, `#6146 [${label}] compile failed: ${compiled.ok ? '' : compiled.errors.join('; ')}`);
+    if (compiled.ok) {
+      assert.equal(compiled.warnings.length, 0, `#6146 [${label}] unexpected warnings: ${compiled.warnings.join('; ')}`);
+      const b = partBreps(compiled.doc)[0].brep;
+      assert.equal(checkBrep(b, { strict: true }).valid, true, `#6146 [${label}] strict B-Rep invalid`);
+    }
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6146 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.equal(v.roundTripVolRelErr, 0, `#6146 [${label}] round-trip drift: ${v.roundTripVolRelErr}`);
+  }
+});

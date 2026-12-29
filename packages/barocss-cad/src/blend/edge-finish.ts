@@ -449,6 +449,81 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           for (const e of subEdges) handled.add(e.id);
         }
       }
+      // Open planar-cap chains mixing freeform NURBS walls and straight/curved walls across subtle convex creases
+      // (0.05..12 deg, e.g. composite bezier+line C-handles, #6146): bridge each subtle convex crease into one
+      // continuous open rolling-ball tool so grazing spline-cylinder miter Booleans never leave open edges.
+      const maxOpenCreaseCos = Math.cos((15 * Math.PI) / 180);
+      const minOpenCreaseCos = Math.cos((0.05 * Math.PI) / 180);
+      const perpCapEdges = capEdges.filter(e => !handled.has(e.id) && isPlanarCapChamferPair(e, usesOf.get(e.id) ?? [], capId, ends(e)[0].x));
+      const joinsSubtleConvex = (a: Brep['edges'][number], b: Brep['edges'][number]): boolean => {
+        const vId = a.vertices.find(v => b.vertices.includes(v));
+        if (!vId) return false;
+        if ((atVertex.get(vId) ?? []).filter(x => chain.has(x.id)).length !== 2) return false;
+        if (cornerOf.has(`${a.id}|${b.id}`)) return false;
+        const endA = ends(a).find(x => x.v === vId)!;
+        if (continues(a, endA).some(x => x.id === b.id)) return true;
+        const fA = (usesOf.get(a.id) ?? []).find(u => u.face.id !== capId);
+        const fB = (usesOf.get(b.id) ?? []).find(u => u.face.id !== capId);
+        if (!fA || !fB) return false;
+        const nA = normalOf(fA.geometry, endA.x) ?? sheetNormal(fA.face, endA.x);
+        const nB = normalOf(fB.geometry, endA.x) ?? sheetNormal(fB.face, endA.x);
+        return dot(nA, nB) >= maxOpenCreaseCos;
+      };
+      for (const subEdges of components(perpCapEdges, joinsSubtleConvex)) {
+        if (subEdges.length < 2 || subEdges.some(e => handled.has(e.id))) continue;
+        if (!subEdges.some(e => (usesOf.get(e.id) ?? []).some(u => u.geometry.kind === 'other'))) continue;
+        const openLp = openChain(subEdges);
+        if (!openLp) continue;
+        let hasCrease = false;
+        for (let k = 0; k < openLp.length - 1; k++) {
+          const cur = openLp[k], nxt = openLp[k + 1];
+          const vId = cur.reversed ? cur.e.vertices[0] : cur.e.vertices[1];
+          const vPt = body.vertices.find(v => v.id === vId)!.point;
+          const fA = (usesOf.get(cur.e.id) ?? []).find(u => u.face.id !== capId);
+          const fB = (usesOf.get(nxt.e.id) ?? []).find(u => u.face.id !== capId);
+          if (!fA || !fB) { hasCrease = false; break; }
+          const nA = normalOf(fA.geometry, vPt) ?? sheetNormal(fA.face, vPt);
+          const nB = normalOf(fB.geometry, vPt) ?? sheetNormal(fB.face, vPt);
+          const dN = dot(nA, nB);
+          if (dN < maxOpenCreaseCos) { hasCrease = false; break; }
+          if (dN < minOpenCreaseCos) hasCrease = true;
+        }
+        if (!hasCrease) continue;
+        const openPast: (EndPlane | null)[] = [null, null];
+        let endsOk = true;
+        for (let i = 0; i < 2; i++) {
+          const o = openLp[i === 0 ? 0 : openLp.length - 1], E = ends(o.e);
+          const end = i === 0 ? (o.reversed ? E[1] : E[0]) : (o.reversed ? E[0] : E[1]);
+          const meet = (atVertex.get(end.v) ?? []).filter(x => !subEdges.includes(x) && chain.has(x.id));
+          if (meet.length === 1) {
+            const x = meet[0];
+            const across = facesOf(x).find(f => f !== capId);
+            if (!across || !facesOf(x).includes(capId) || cornerOf.has(`${o.e.id}|${x.id}`)) { endsOk = false; break; }
+            const ga = geom(across);
+            const ownWall = facesOf(o.e).find(f => f !== capId);
+            const nO = ownWall ? (normalOf(geom(ownWall), end.x) ?? sheetNormal(faces.get(ownWall)!, end.x)) : null;
+            const nA = normalOf(ga, end.x) ?? sheetNormal(faces.get(across)!, end.x);
+            const bis = nO && dot(nO, nA) > 0.9 ? sub(nA, nO) : null;
+            openPast[i] = bis && len(bis) > 1e-6 ? { o: end.x, n: unit(bis) } : ga.kind === 'plane' ? { o: ga.o, n: ga.n } : { o: end.x, n: nA };
+          } else if (meet.length === 0) {
+            const ownFs = new Set(subEdges.flatMap(facesOf));
+            const others = [...new Set((atVertex.get(end.v) ?? []).flatMap(facesOf).filter(f => !ownFs.has(f)))];
+            if (others.length === 1) {
+              const g = geom(others[0]);
+              const n = normalOf(g, end.x) ?? sheetNormal(faces.get(others[0])!, end.x);
+              if (-dot(n, end.out) <= 1e-6) { endsOk = false; break; }
+              openPast[i] = g.kind === 'plane' ? { o: g.o, n: g.n } : { o: end.x, n };
+            } else { endsOk = false; break; }
+          } else { endsOk = false; break; }
+        }
+        if (!endsOk) continue;
+        const bridged = tryBuildCreasedSeamConvexRing(body, openLp, usesOf, size, id, scaleMM, { past: openPast });
+        if (bridged) {
+          rings.unshift(bridged);
+          reports?.push(bridged.report);
+          for (const e of subEdges) handled.add(e.id);
+        }
+      }
     }
   }
   // R10.2a (D89): a closed loop of the chain with an edge no closed form finishes gets one rolling-ball tool.

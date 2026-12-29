@@ -3,13 +3,13 @@
 // subtle convex crease below the rim (e.g., smooth loft from rounded rectangle to circle).
 import { type Brep, type BrepFace } from '../brep/brep-core.js';
 import { makeDiagnostic } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dist, dot, len, neg, reject3, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface, XY } from '../types.js';
+import type { Point, XY } from '../types.js';
 import { refuseFillet } from './fillet-section.js';
-import { chainPath, invertOn, loftTool, normalOn, sectionOf, solveStation, type FilletReport, type Section, type Station } from './rolling-ball.js';
-import { contactsOf, sideOf, strictlyInside, type Side } from './rolling-ball-chain.js';
+import { chainPath, invertOn, loftTool, normalOn, pointOn, sectionOf, solveStation, type EndPlane, type FilletReport, type Section, type Station } from './rolling-ball.js';
+import { contactsOf, pastSignedDistance, sideOf, strictlyInside, type Side } from './rolling-ball-chain.js';
 import type { Edge } from './edge-finish-diagnostics.js';
 import type { Use } from './edge-finish-reach.js';
 
@@ -85,9 +85,11 @@ export function tryBuildCreasedSeamConvexRing(
   radius: number,
   id: string,
   scaleMM: number,
+  openOptions?: { readonly past: readonly (EndPlane | null)[] },
 ): CreasedSeamConvexRing | null {
+  const closed = !openOptions;
   const m = loop.length;
-  if (m < 3 || !Number.isFinite(radius) || !(radius > 0)) return null;
+  if (m < (closed ? 3 : 2) || !Number.isFinite(radius) || !(radius > 0)) return null;
 
   // 1. Identify the single shared planar face across every edge in the loop.
   const firstUses = usesOf.get(loop[0].e.id);
@@ -113,13 +115,14 @@ export function tryBuildCreasedSeamConvexRing(
     const planeUse = uses.find(u => u.face.id === sharedPlane!.id);
     if (!sideUse || !planeUse) return null;
     if (sideUse.geometry.kind !== 'plane') hasCurvedSide = true;
-    sides.push(sideOf(body, sideUse.face, false, scaleMM));
+    const extendSide = !closed && (k === 0 || k === m - 1);
+    sides.push(sideOf(body, sideUse.face, extendSide, scaleMM));
     sideUses.push(sideUse);
   }
   if (!hasCurvedSide) return null;
 
-  const sTop = sideOf(body, sharedPlane, false, scaleMM);
-  const path = chainPath(loop.map(l => ({ curve: l.e.curve, reversed: l.reversed })), true);
+  const sTop = sideOf(body, sharedPlane, !closed, scaleMM);
+  const path = chainPath(loop.map(l => ({ curve: l.e.curve, reversed: l.reversed })), closed);
   const L = path.length;
   if (!Number.isFinite(L) || !(L > 1e-6)) return null;
 
@@ -127,7 +130,7 @@ export function tryBuildCreasedSeamConvexRing(
   const startPt = path.at(0);
   const uvTop0 = invertOn(sTop.sheet, startPt.X);
   const nPlane = normalOn(sTop.sheet, uvTop0[0], uvTop0[1]);
-  const pPlane0 = evaluateSurface(sharedPlane.surface as Surface, uvTop0[0], uvTop0[1]);
+  const pPlane0 = pointOn(sTop.sheet, uvTop0[0], uvTop0[1]);
   const uvSide0 = invertOn(sides[0].sheet, startPt.X);
   const nSide0 = normalOn(sides[0].sheet, uvSide0[0], uvSide0[1]);
   const u0 = usesOf.get(loop[0].e.id)!;
@@ -139,7 +142,7 @@ export function tryBuildCreasedSeamConvexRing(
   if (!(len(wA0) > 1e-12 && len(wB0) > 1e-12)) return null;
   if (!(dot(unit(wA0), nPlane) < -1e-6 && dot(unit(wB0), nSide0) < -1e-6)) return null;
 
-  const g = 0.05 * radius;
+  const g = (closed ? 0.05 : 0.25) * radius;
   // Detect equal-radius convex corner cylinders orthogonal to `sharedPlane` (r === R from vertical-first Wave 0, #6078):
   // their planar contact collapses to one exact pole `axisPt` on `sharedPlane`, enabling exact spherical octant patches.
   // Refuse strictly oversized radii (r > R) immediately so `solveStation` never builds an inverted horn-torus tool.
@@ -191,9 +194,11 @@ export function tryBuildCreasedSeamConvexRing(
     const eLen = ej.eLen;
     // Evaluate X and tangent t strictly on edge k's own single-edge path (with C2 osculating continuation
     // when sLocal extends slightly past 0 or eLen) so boundary queries never experience a cross-seam tangent jump.
-    let sLocal = ((s % L) + L) % L - sEdgeStart;
-    if (sLocal < -L * 0.5) sLocal += L;
-    if (sLocal > L * 0.5) sLocal -= L;
+    let sLocal = closed ? (((s % L) + L) % L) - sEdgeStart : s - sEdgeStart;
+    if (closed) {
+      if (sLocal < -L * 0.5) sLocal += L;
+      if (sLocal > L * 0.5) sLocal -= L;
+    }
     const p = sLocal < 0
       ? evalOsculating(ej.p0, ej.k0, sLocal)
       : sLocal > eLen
@@ -213,14 +218,15 @@ export function tryBuildCreasedSeamConvexRing(
     return solveStation(A.sheet, -1, sTop.sheet, -1, radius, p.X, p.t, seedA ?? invertOn(A.sheet, p.X), seedB ?? invertOn(sTop.sheet, p.X), scaleMM);
   };
   const seamData: SeamBridge[] = [];
-  const maxCreaseCos = Math.cos((10 * Math.PI) / 180);
+  const maxCreaseCos = Math.cos(((closed ? 10 : 15) * Math.PI) / 180);
   // Require at least one seam to exhibit a genuine sub-rim normal crease (> 0.05 deg) so
   // truly smooth multi-patch rims continue through the standard rolling-ball solver untouched.
   const minCreaseCos = Math.cos((0.05 * Math.PI) / 180);
   let hasSubRimCrease = false;
 
   // 3. Locate exact seam exit/entry stations (sL, sR) and build shared seam bridge sections.
-  for (let k = 0; k < m; k++) {
+  const seamCount = closed ? m : m - 1;
+  for (let k = 0; k < seamCount; k++) {
     const nextIdx = (k + 1) % m;
     const sStart = path.starts[k];
     const sEnd = k + 1 < m ? path.starts[k + 1] : L;
@@ -306,7 +312,8 @@ export function tryBuildCreasedSeamConvexRing(
     const seamDot = dot(nAL, nAR);
     if (!(seamDot >= maxCreaseCos)) return null;
     if (seamDot < minCreaseCos) hasSubRimCrease = true;
-    if (dist(stL.pA, stR.pA) > 0.25 * radius || dist(stL.pB, stR.pB) > 0.25 * radius) return null;
+    const maxSeamOff = (closed ? 0.25 : 0.3) * radius;
+    if (dist(stL.pA, stR.pA) > maxSeamOff || dist(stL.pB, stR.pB) > maxSeamOff) return null;
 
     const nAavg = unit(add(nAL, nAR));
     const pBmid = scale(add(stL.pB, stR.pB), 0.5);
@@ -329,6 +336,40 @@ export function tryBuildCreasedSeamConvexRing(
   }
   if (!hasSubRimCrease && !eqCylPole.some(Boolean)) return null;
 
+  // 3b. For open chains, march outer ends past any convex miter / end planes so the Boolean trims cleanly.
+  let sStartOpen = 0;
+  let sEndOpen = L;
+  if (!closed) {
+    const midPt = path.at(L * 0.5).X;
+    for (const endIdx of [0, 1] as const) {
+      const plane = openOptions.past[endIdx];
+      if (!plane) continue;
+      const edgeIdx = endIdx === 0 ? 0 : m - 1;
+      const away = dot(plane.n, sub(midPt, plane.o)) < 0 ? plane.n : neg(plane.n);
+      const endObj = { o: plane.o, n: away, surface: plane.surface };
+      const stepH = Math.max(0.25 * radius, 0.1);
+      const sgn = endIdx === 0 ? -1 : 1;
+      const baseS = endIdx === 0 ? 0 : L;
+      let prevSt = solveForSide(edgeIdx, baseS);
+      if (!prevSt) return null;
+      let cleared = false;
+      for (let step = 1; step <= 64; step++) {
+        const x = baseS + sgn * step * stepH;
+        const st = solveForSide(edgeIdx, x, prevSt.uvA, prevSt.uvB);
+        if (!st) return null;
+        const sec = sectionOf(st, -1, -1, radius, g);
+        if (!sec) return null;
+        prevSt = st;
+        if ([...sec.corners, sec.mid].every(p => pastSignedDistance(endObj, p) > 1e-9 * scaleMM)) {
+          if (endIdx === 0) sStartOpen = x; else sEndOpen = x;
+          cleared = true;
+          break;
+        }
+      }
+      if (!cleared) return null;
+    }
+  }
+
   // 4. Adaptively refine station counts per stretch until tight contact & section tolerances are met.
   const maxEdgeTol = loop.reduce((acc, item) => Math.max(acc, item.e.tolerance ?? 0), 0);
   const tolMM = 0.25 * 10 * linearToleranceMM(scaleMM);
@@ -344,59 +385,70 @@ export function tryBuildCreasedSeamConvexRing(
 
     for (let k = 0; k < m; k++) {
       const n = stretchCounts[k];
-      const prevSeam = seamData[(k + m - 1) % m];
-      const nextSeam = seamData[k];
+      const prevSeam = closed ? seamData[(k + m - 1) % m] : (k > 0 ? seamData[k - 1] : null);
+      const nextSeam = closed ? seamData[k] : (k < m - 1 ? seamData[k] : null);
       const side = sides[k];
-      let a0 = prevSeam.sR;
-      const a1 = nextSeam.sL;
-      if (a0 > a1) a0 -= L;
+      let a0 = prevSeam ? prevSeam.sR : sStartOpen;
+      const a1 = nextSeam ? nextSeam.sL : sEndOpen;
+      if (closed && a0 > a1) a0 -= L;
       if (!(a1 - a0 > 1e-6)) {
         failed = true;
         break;
       }
 
       cuts.push(sections.length / 2);
-      sections.push(prevSeam.sec);
+      let prev: Station;
+      if (prevSeam) {
+        sections.push(prevSeam.sec);
+        prev = prevSeam.stR;
+      } else {
+        const st0 = solveForSide(k, a0);
+        const sec0 = st0 ? sectionOf(st0, -1, -1, radius, g) : null;
+        if (!st0 || !sec0) { failed = true; break; }
+        sections.push(sec0);
+        prev = st0;
+      }
 
-      const dUv0: readonly [number, number] = [prevSeam.uvOnNext[0] - prevSeam.stR.uvA[0], prevSeam.uvOnNext[1] - prevSeam.stR.uvA[1]];
-      const dUv1: readonly [number, number] = [nextSeam.uvOnPrev[0] - nextSeam.stL.uvA[0], nextSeam.uvOnPrev[1] - nextSeam.stL.uvA[1]];
-      const dPB0 = sub(prevSeam.pBpl, prevSeam.stR.pB);
-      const dPB1 = sub(nextSeam.pBpl, nextSeam.stL.pB);
-      const dC0 = sub(prevSeam.c, prevSeam.stR.c);
-      const dC1 = sub(nextSeam.c, nextSeam.stL.c);
-      const dN0 = sub(prevSeam.nAavg, normalOn(side.sheet, prevSeam.stR.uvA[0], prevSeam.stR.uvA[1]));
-      const dN1 = sub(nextSeam.nAavg, normalOn(side.sheet, nextSeam.stL.uvA[0], nextSeam.stL.uvA[1]));
+      const dUv0: readonly [number, number] = prevSeam ? [prevSeam.uvOnNext[0] - prevSeam.stR.uvA[0], prevSeam.uvOnNext[1] - prevSeam.stR.uvA[1]] : [0, 0];
+      const dUv1: readonly [number, number] = nextSeam ? [nextSeam.uvOnPrev[0] - nextSeam.stL.uvA[0], nextSeam.uvOnPrev[1] - nextSeam.stL.uvA[1]] : [0, 0];
+      const dPB0 = prevSeam ? sub(prevSeam.pBpl, prevSeam.stR.pB) : ([0, 0, 0] as Point);
+      const dPB1 = nextSeam ? sub(nextSeam.pBpl, nextSeam.stL.pB) : ([0, 0, 0] as Point);
+      const dC0 = prevSeam ? sub(prevSeam.c, prevSeam.stR.c) : ([0, 0, 0] as Point);
+      const dC1 = nextSeam ? sub(nextSeam.c, nextSeam.stL.c) : ([0, 0, 0] as Point);
+      const dN0 = prevSeam ? sub(prevSeam.nAavg, normalOn(side.sheet, prevSeam.stR.uvA[0], prevSeam.stR.uvA[1])) : ([0, 0, 0] as Point);
+      const dN1 = nextSeam ? sub(nextSeam.nAavg, normalOn(side.sheet, nextSeam.stL.uvA[0], nextSeam.stL.uvA[1])) : ([0, 0, 0] as Point);
 
-      let prev = prevSeam.stR;
       const isPoleSide = !!eqCylPole[k];
-      const prevIsPole = !!eqCylPole[(k + m - 1) % m];
-      const nextIsPole = !!eqCylPole[(k + 1) % m];
-      for (let j = 1; j < n; j++) {
+      const prevIsPole = !!prevSeam && !!eqCylPole[(k + m - 1) % m];
+      const nextIsPole = !!nextSeam && !!eqCylPole[(k + 1) % m];
+      const lastOpen = !closed && k === m - 1;
+      for (let j = 1; j < n + (lastOpen ? 1 : 0); j++) {
         const f = j / n;
         const s = a0 + (a1 - a0) * f;
         const st = solveForSide(k, s, prev.uvA, prev.uvB);
-        if (!st || (!isPoleSide && (!strictlyInside(side, st.uvA) || !strictlyInside(sTop, st.uvB)))) {
+        const insideSpan = closed || (s >= 0 && s <= L);
+        if (!st || (!isPoleSide && insideSpan && (!strictlyInside(side, st.uvA) || !strictlyInside(sTop, st.uvB)))) {
           failed = true;
           break;
         }
         prev = st;
 
-        const w0 = isPoleSide ? 0 : quinticFade(f, 0.5);
-        const w1 = isPoleSide ? 0 : quinticFade(1 - f, 0.5);
+        const w0 = isPoleSide || !prevSeam ? 0 : quinticFade(f, 0.5);
+        const w1 = isPoleSide || !nextSeam ? 0 : quinticFade(1 - f, 0.5);
         let growB: Point | undefined;
         if (isPoleSide) {
           growB = unit(add(nPlane, scale(st.nA, 0.5)));
         } else if ((prevIsPole && w0 > 0) || (nextIsPole && w1 > 0)) {
           let gVec = nPlane;
-          if (prevIsPole && w0 > 0) gVec = add(gVec, scale(prevSeam.nAavg, 0.5 * w0));
-          if (nextIsPole && w1 > 0) gVec = add(gVec, scale(nextSeam.nAavg, 0.5 * w1));
+          if (prevIsPole && prevSeam && w0 > 0) gVec = add(gVec, scale(prevSeam.nAavg, 0.5 * w0));
+          if (nextIsPole && nextSeam && w1 > 0) gVec = add(gVec, scale(nextSeam.nAavg, 0.5 * w1));
           growB = unit(gVec);
         }
         let sec: Section | null;
         if (w0 > 0 || w1 > 0) {
           const uA = Math.min(side.sheet.u1, Math.max(side.sheet.u0, st.uvA[0] + w0 * dUv0[0] + w1 * dUv1[0]));
           const vA = Math.min(side.sheet.v1, Math.max(side.sheet.v0, st.uvA[1] + w0 * dUv0[1] + w1 * dUv1[1]));
-          const pA = evaluateSurface(side.face.surface as Surface, uA, vA);
+          const pA = pointOn(side.sheet, uA, vA);
           const pB = add(st.pB, add(scale(dPB0, w0), scale(dPB1, w1)));
           const pBproj = sub(pB, scale(nPlane, dot(sub(pB, pPlane0), nPlane)));
           const cPt = add(st.c, add(scale(dC0, w0), scale(dC1, w1)));
@@ -415,7 +467,7 @@ export function tryBuildCreasedSeamConvexRing(
     }
     if (failed) return null;
 
-    const { brep, report, contactFaces, contactStations, patchDeviations } = loftTool(sections, id, cuts, true, 48);
+    const { brep, report, contactFaces, contactStations, patchDeviations } = loftTool(sections, id, cuts, closed, 48);
     const { contact, turn, patchContacts } = contactsOf(brep, id, sides, [sTop], []);
     if (contact <= tolMM && report.maxDeviationMM <= secTolMM) {
       return {

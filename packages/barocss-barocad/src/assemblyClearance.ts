@@ -380,8 +380,29 @@ function measurePreparedPair(
   // Fast Stage-2 path: when display-mesh BVH already proved overlap/containment, run deadline-bounded
   // exact B-Rep intersection directly without re-tessellating high-poly bodies inside measureMinClearance.
   if (bvhProvedOverlap) {
+    const hasCurved = brepHasCurvedFace(brepA) || brepHasCurvedFace(brepB);
+    const tryCertifyCurvedClear = (): MeasuredPairResult | null => {
+      if (!hasCurved) return null;
+      if ((a.bvh?.triCount ?? 0) + (b.bvh?.triCount ?? 0) > 40_000) return null;
+      if (exactBudgetState && exactBudgetState.spentMs + 250 >= exactBudgetState.limitMs) return null;
+      const certT0 = exactBudgetState ? nowMs() : 0;
+      const certRes = measureMinClearance(brepA, brepB, {
+        touchToleranceMm: touchTol,
+        exactCurvedBoolean: true,
+        computeExactVolume: false,
+        segmentsPerQuarter: 12,
+        pairBudgetMs: 1,
+      });
+      if (exactBudgetState) exactBudgetState.spentMs += nowMs() - certT0;
+      if (!certRes.interfering && certRes.exactBooleanChecked && (certRes.exactIntersectionVolumeMm3 ?? 0) === 0) {
+        return { minClearanceMm: Math.max(0, certRes.minClearanceMm), interferenceVolumeMm3: 0, interfering: false };
+      }
+      return null;
+    };
     const facePairProduct = brepA.faces.length * brepB.faces.length;
-    if (facePairProduct > 4096 && (brepHasCurvedFace(brepA) || brepHasCurvedFace(brepB))) {
+    if (facePairProduct > 4096 && hasCurved) {
+      const certified = tryCertifyCurvedClear();
+      if (certified) return certified;
       if (exactBudgetState) {
         exactBudgetState.deferredCount++;
         exactBudgetState.budgetExceeded = true;
@@ -410,6 +431,8 @@ function measurePreparedPair(
     } catch (err) {
       if (exactBudgetState) exactBudgetState.spentMs += nowMs() - stage2T0;
       if (isBooleanBudgetError(err)) {
+        const certified = tryCertifyCurvedClear();
+        if (certified) return certified;
         if (exactBudgetState) {
           exactBudgetState.deferredCount++;
           exactBudgetState.budgetExceeded = true;
