@@ -280,4 +280,73 @@ test('fail-closed guards: reject invalid waypoints, NaN/zero tool axes, bad kine
   const stock = createMultiDexelStock({ min: [0, 0, 0], max: [10, 10, 10], step: 1 });
   assert.throws(() => subtractTiltedToolFromStock(stock, [5, 5, 5], [0, 0, 0], 10, 2), RangeError);
   assert.throws(() => subtractTiltedToolFromStock(stock, [Number.NaN, 5, 5], [0, 0, 1], 10, 2), RangeError);
+
+  // shankLengthMM < fluteLengthMM rejected fail-closed
+  assert.throws(
+    () => createFiveAxisReplay({ waypoints: validWps, tool: { radiusMM: 3, fluteLengthMM: 20, shankLengthMM: 10 } }),
+    err => isFiveAxisReplayError(err, 'FIVE_AXIS_REPLAY_INVALID_TOOL'),
+  );
+});
+
+test('R2 regression: ball-nose hemisphere & stub cap clipping (zero overshoot / zero tip gouge) and zero-duration pure-rotary / trailing-dwell scrubbing', () => {
+  // 1a. Ball-nose with fluteLength === radius (R=5): exact lower hemisphere volume = (2/3)*pi*R^3 = 261.80 mm^3, cut strictly within z in [10, 15].
+  const hemiStock = createMultiDexelStock({ min: [-12, -12, 0], max: [12, 12, 24], step: 0.25 });
+  const hemiInit = inspectMultiDexelStock(hemiStock).remainingVolumeMm3;
+  const hemiRes = subtractTiltedToolFromStock(hemiStock, [0, 0, 10], [0, 0, 1], 5, 5, 'ball');
+  const hemiRemoved = hemiInit - inspectMultiDexelStock(hemiStock).remainingVolumeMm3;
+  const exactHemiVol = (2 / 3) * Math.PI * 125; // 261.799 mm^3
+  assert.ok(Math.abs(hemiRemoved - exactHemiVol) / exactHemiVol < 0.015, `Expected hemisphere ~${exactHemiVol.toFixed(1)} mm³, got ${hemiRemoved.toFixed(1)} mm³`);
+  assert.ok(hemiRes.cutBoundsMM !== null);
+  assert.ok(hemiRes.cutBoundsMM.min[2] >= 10 - 1e-6, `Ball hemisphere must not gouge below tip Z=10 (got ${hemiRes.cutBoundsMM.min[2]})`);
+  assert.ok(hemiRes.cutBoundsMM.max[2] <= 15 + 1e-6, `Ball hemisphere must not cut past fluteLength Z=15 (got ${hemiRes.cutBoundsMM.max[2]})`);
+
+  // 1b. Stub ball-nose with fluteLength < radius (fluteLength=3, R=5): spherical cap volume = pi*h^2*(3R-h)/3 = 113.10 mm^3, ZERO gouge below tip Z=10!
+  const capStock = createMultiDexelStock({ min: [-12, -12, 0], max: [12, 12, 24], step: 0.25 });
+  const capInit = inspectMultiDexelStock(capStock).remainingVolumeMm3;
+  const capRes = subtractTiltedToolFromStock(capStock, [0, 0, 10], [0, 0, 1], 3, 5, 'ball');
+  const capRemoved = capInit - inspectMultiDexelStock(capStock).remainingVolumeMm3;
+  const exactCapVol = (Math.PI * 9 * (15 - 3)) / 3; // 113.097 mm^3
+  assert.ok(Math.abs(capRemoved - exactCapVol) / exactCapVol < 0.02, `Expected spherical cap ~${exactCapVol.toFixed(1)} mm³, got ${capRemoved.toFixed(1)} mm³`);
+  assert.ok(capRes.cutBoundsMM !== null);
+  assert.ok(capRes.cutBoundsMM.min[2] >= 10 - 1e-6, `Stub ball cap must NEVER gouge below programmed tip Z=10 (got ${capRes.cutBoundsMM.min[2]})`);
+  assert.ok(capRes.cutBoundsMM.max[2] <= 13 + 1e-6, `Stub ball cap must not exceed fluteLength Z=13 (got ${capRes.cutBoundsMM.max[2]})`);
+
+  // 2a. Zero-duration pure-rotary timeline (coincident tip, 0° -> 30° -> 60° tilt, no maxRotarySpeedDegPerSec):
+  const pureRotary = createFiveAxisReplay({
+    waypoints: [
+      { tipMM: [0, 0, 10], toolAxis: [0, 0, 1] },
+      { tipMM: [0, 0, 10], toolAxis: [0, Math.sin(Math.PI / 6), Math.cos(Math.PI / 6)] }, // 30°
+      { tipMM: [0, 0, 10], toolAxis: [0, Math.sin(Math.PI / 3), Math.cos(Math.PI / 3)] }, // 60°
+    ],
+    kinematics: 'trunnion-ac',
+    rotaryConfig: { primaryLimitsDeg: { minDeg: -45, maxDeg: 45 } }, // frame 2 exceeds 45°!
+    tool: { radiusMM: 3, fluteLengthMM: 20 },
+  });
+  assert.equal(pureRotary.totalDurationSec, 0);
+  const p0 = sampleFiveAxisReplayAtProgress(pureRotary, 0);
+  const pMid = sampleFiveAxisReplayAtProgress(pureRotary, 0.5);
+  const pEnd = sampleFiveAxisReplayAtProgress(pureRotary, 1.0);
+  assert.ok(Math.abs(p0.rotary.primaryDeg - 0) < 0.05);
+  assert.ok(Math.abs(pMid.rotary.primaryDeg - 30) < 0.05, `Expected 30° at progress=0.5, got ${pMid.rotary.primaryDeg}°`);
+  assert.ok(Math.abs(pEnd.rotary.primaryDeg - 60) < 0.05, `Expected 60° at progress=1.0, got ${pEnd.rotary.primaryDeg}°`);
+  assert.equal(p0.hasActiveInterference, false);
+  assert.equal(pMid.hasActiveInterference, false);
+  assert.equal(pEnd.hasActiveInterference, true);
+  assert.equal(pEnd.activeInterferenceIntervals[0].code, 'ROTARY_LIMIT_EXCEEDED');
+
+  // 2b. Linear move followed by trailing zero-duration pure-rotary reorientation at the end:
+  const trailingRotary = createFiveAxisReplay({
+    waypoints: [
+      { tipMM: [0, 0, 10], toolAxis: [0, 0, 1] },
+      { tipMM: [20, 0, 10], toolAxis: [0, 0, 1] },
+      { tipMM: [20, 0, 10], toolAxis: [0, Math.SQRT1_2, Math.SQRT1_2] }, // 45° trailing rotary move at same tip
+    ],
+    kinematics: 'trunnion-ac',
+    tool: { radiusMM: 3, fluteLengthMM: 20 },
+  });
+  assert.ok(trailingRotary.totalDurationSec > 0);
+  const atEndTime = sampleFiveAxisReplayAtTime(trailingRotary, trailingRotary.totalDurationSec);
+  const atEndProg = sampleFiveAxisReplayAtProgress(trailingRotary, 1.0);
+  assert.ok(Math.abs(atEndTime.rotary.primaryDeg - 45) < 0.05, `Expected terminal 45° at totalDurationSec, got ${atEndTime.rotary.primaryDeg}°`);
+  assert.ok(Math.abs(atEndProg.rotary.primaryDeg - 45) < 0.05, `Expected terminal 45° at progress=1.0, got ${atEndProg.rotary.primaryDeg}°`);
 });

@@ -304,6 +304,37 @@ function intersectRaySphere(
   return [t0, t1];
 }
 
+function clipIntervalToAxialSlab(
+  interval: readonly [number, number],
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  tip: Vec3Tuple,
+  axis: Vec3Tuple,
+  sMin: number,
+  sMax: number,
+): readonly [number, number] | null {
+  const mu = (ox - tip[0]) * axis[0] + (oy - tip[1]) * axis[1] + (oz - tip[2]) * axis[2];
+  const du = dx * axis[0] + dy * axis[1] + dz * axis[2];
+  let tSlabMin = -Infinity;
+  let tSlabMax = Infinity;
+  if (Math.abs(du) <= 1e-12) {
+    if (mu < sMin - EPS || mu >= sMax - EPS) return null;
+  } else {
+    const t0 = (sMin - mu) / du;
+    const t1 = (sMax - mu) / du;
+    tSlabMin = Math.min(t0, t1);
+    tSlabMax = Math.max(t0, t1);
+  }
+  const tEnter = Math.max(interval[0], tSlabMin);
+  const tExit = Math.min(interval[1], tSlabMax);
+  if (tExit <= tEnter + EPS) return null;
+  return [tEnter, tExit];
+}
+
 function intersectRayTiltedTool(
   ox: number,
   oy: number,
@@ -319,18 +350,23 @@ function intersectRayTiltedTool(
 ): readonly [number, number] | null {
   const r2 = radius * radius;
   if (tipKind === 'ball') {
-    const ballOffset = Math.min(radius, fluteLength);
-    const cx = tip[0] + axis[0] * ballOffset;
-    const cy = tip[1] + axis[1] * ballOffset;
-    const cz = tip[2] + axis[2] * ballOffset;
-    const sphereHit = intersectRaySphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, r2);
-    const cylLen = fluteLength - ballOffset;
+    // Ball sphere is always centered at tip + radius * axis (lowest point == tip, never gouges below tip)
+    // and clipped strictly to the axial slab s in [0, min(radius, fluteLength)] (exact lower hemisphere/cap).
+    const cx = tip[0] + axis[0] * radius;
+    const cy = tip[1] + axis[1] * radius;
+    const cz = tip[2] + axis[2] * radius;
+    const rawSphereHit = intersectRaySphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, r2);
+    const ballCapMaxS = Math.min(radius, fluteLength);
+    const ballHit = rawSphereHit
+      ? clipIntervalToAxialSlab(rawSphereHit, ox, oy, oz, dx, dy, dz, tip, axis, 0, ballCapMaxS)
+      : null;
+    const cylLen = fluteLength - radius;
     const cylHit = cylLen > EPS
       ? intersectRayFiniteCylinder(ox, oy, oz, dx, dy, dz, cx, cy, cz, axis[0], axis[1], axis[2], cylLen, r2)
       : null;
-    if (!sphereHit) return cylHit;
-    if (!cylHit) return sphereHit;
-    return [Math.min(sphereHit[0], cylHit[0]), Math.max(sphereHit[1], cylHit[1])];
+    if (!ballHit) return cylHit;
+    if (!cylHit) return ballHit;
+    return [Math.min(ballHit[0], cylHit[0]), Math.max(ballHit[1], cylHit[1])];
   }
   return intersectRayFiniteCylinder(
     ox,

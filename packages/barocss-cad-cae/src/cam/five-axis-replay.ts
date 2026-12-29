@@ -414,6 +414,12 @@ function resolveTool(raw: FiveAxisReplayToolSpec | undefined | null): ResolvedTo
   const shankLengthMM = raw.shankLengthMM !== undefined
     ? requirePositiveFinite(raw.shankLengthMM, 'tool.shankLengthMM', 'FIVE_AXIS_REPLAY_INVALID_TOOL')
     : Math.max(fluteLengthMM * 1.5, fluteLengthMM + 6);
+  if (shankLengthMM < fluteLengthMM - 1e-9) {
+    throw new FiveAxisReplayError(
+      'FIVE_AXIS_REPLAY_INVALID_TOOL',
+      `tool.shankLengthMM (${shankLengthMM}) must be >= tool.fluteLengthMM (${fluteLengthMM}).`,
+    );
+  }
   const shankRadiusMM = raw.shankRadiusMM !== undefined
     ? requirePositiveFinite(raw.shankRadiusMM, 'tool.shankRadiusMM', 'FIVE_AXIS_REPLAY_INVALID_TOOL')
     : radiusMM;
@@ -1101,6 +1107,68 @@ export function createFiveAxisReplay(input: FiveAxisReplayInput): FiveAxisReplay
   };
 }
 
+function interpolateReplaySample(
+  replay: FiveAxisReplayResult,
+  segIdx: number,
+  frac: number,
+  timeSec: number,
+  normalizedProgress: number,
+  matchByProgress: boolean,
+): FiveAxisReplaySample {
+  const f0 = replay.frames[segIdx];
+  const f1 = replay.frames[segIdx + 1];
+
+  const tipMM: Cam5Vec3 = [
+    r6(f0.tipMM[0] + (f1.tipMM[0] - f0.tipMM[0]) * frac),
+    r6(f0.tipMM[1] + (f1.tipMM[1] - f0.tipMM[1]) * frac),
+    r6(f0.tipMM[2] + (f1.tipMM[2] - f0.tipMM[2]) * frac),
+  ];
+  const axis = slerpUnitAxis(f0.toolAxis, f1.toolAxis, frac);
+  const primaryDeg = r4(f0.rotary.primaryDeg + (f1.rotary.primaryDeg - f0.rotary.primaryDeg) * frac);
+  const cDeg = r4(f0.rotary.cDeg + (f1.rotary.cDeg - f0.rotary.cDeg) * frac);
+  const rotary: FiveAxisRotaryPose = {
+    kinematics: replay.kinematics,
+    aDeg: replay.kinematics === 'trunnion-ac' ? primaryDeg : null,
+    bDeg: replay.kinematics === 'head-head-bc' ? primaryDeg : null,
+    cDeg,
+    primaryDeg,
+  };
+  const tiltAngleDeg = r4((Math.acos(clamp(axis[2], -1, 1)) * 180) / Math.PI);
+
+  let stockState: FiveAxisStepStockState | null = null;
+  if (f0.stockState && f1.stockState) {
+    stockState = {
+      remainingVolumeMm3: r4(f0.stockState.remainingVolumeMm3 + (f1.stockState.remainingVolumeMm3 - f0.stockState.remainingVolumeMm3) * frac),
+      removedVolumeMm3: r4(f0.stockState.removedVolumeMm3 + (f1.stockState.removedVolumeMm3 - f0.stockState.removedVolumeMm3) * frac),
+      stepRemovedVolumeMm3: f1.stockState.stepRemovedVolumeMm3,
+      removedFraction: r6(f0.stockState.removedFraction + (f1.stockState.removedFraction - f0.stockState.removedFraction) * frac),
+      undercutRayCount: frac < 0.5 ? f0.stockState.undercutRayCount : f1.stockState.undercutRayCount,
+    };
+  }
+
+  const activeInterferenceIntervals = matchByProgress
+    ? replay.interferenceIntervals.filter(
+        iv => normalizedProgress >= iv.startProgress - 1e-6 && normalizedProgress <= iv.endProgress + 1e-6,
+      )
+    : replay.interferenceIntervals.filter(
+        iv => timeSec >= iv.startTimeSec - 1e-6 && timeSec <= iv.endTimeSec + 1e-6,
+      );
+
+  return {
+    timeSec: r6(timeSec),
+    normalizedProgress: r6(normalizedProgress),
+    segmentIndex: segIdx,
+    segmentFraction: r6(frac),
+    tipMM,
+    toolAxis: [r6(axis[0]), r6(axis[1]), r6(axis[2])],
+    tiltAngleDeg,
+    rotary,
+    stockState,
+    activeInterferenceIntervals,
+    hasActiveInterference: activeInterferenceIntervals.length > 0,
+  };
+}
+
 /**
  * Samples the 5-axis replay timeline at an arbitrary timestamp `timeSec ∈ [0, totalDurationSec]`,
  * interpolating tip position linearly, tool axis along exact S² geodesic SLERP, and rotary angles
@@ -1123,9 +1191,19 @@ export function sampleFiveAxisReplayAtTime(
   const clampedT = clamp(timeSec, 0, replay.totalDurationSec);
   const frames = replay.frames;
 
+  // Handle pure zero-duration timelines (timeSec === 0) cleanly at the initial frame.
+  if (replay.totalDurationSec <= 1e-12) {
+    return interpolateReplaySample(replay, 0, 0, 0, 0, false);
+  }
+
+  // At the terminal timestamp, always resolve directly to the final frame (including trailing zero-duration rotary moves).
+  if (clampedT >= replay.totalDurationSec - 1e-9) {
+    return interpolateReplaySample(replay, frames.length - 2, 1, replay.totalDurationSec, 1, false);
+  }
+
   let segIdx = 0;
   for (let i = 0; i < frames.length - 1; i++) {
-    if (clampedT <= frames[i + 1].timeSec + 1e-9 || i === frames.length - 2) {
+    if (clampedT < frames[i + 1].timeSec - 1e-9 || (clampedT <= frames[i + 1].timeSec + 1e-9 && frames[i + 1].timeSec > frames[i].timeSec + 1e-12) || i === frames.length - 2) {
       segIdx = i;
       break;
     }
@@ -1133,66 +1211,50 @@ export function sampleFiveAxisReplayAtTime(
   const f0 = frames[segIdx];
   const f1 = frames[segIdx + 1];
   const span = f1.timeSec - f0.timeSec;
-  const frac = span > 1e-12 ? clamp((clampedT - f0.timeSec) / span, 0, 1) : 0;
+  const frac = span > 1e-12 ? clamp((clampedT - f0.timeSec) / span, 0, 1) : 1;
+  const normalizedProgress = clampedT / replay.totalDurationSec;
 
-  const tipMM: Cam5Vec3 = [
-    r6(f0.tipMM[0] + (f1.tipMM[0] - f0.tipMM[0]) * frac),
-    r6(f0.tipMM[1] + (f1.tipMM[1] - f0.tipMM[1]) * frac),
-    r6(f0.tipMM[2] + (f1.tipMM[2] - f0.tipMM[2]) * frac),
-  ];
-  const axis = slerpUnitAxis(f0.toolAxis, f1.toolAxis, frac);
-  const primaryDeg = r4(f0.rotary.primaryDeg + (f1.rotary.primaryDeg - f0.rotary.primaryDeg) * frac);
-  const cDeg = r4(f0.rotary.cDeg + (f1.rotary.cDeg - f0.rotary.cDeg) * frac);
-  const rotary: FiveAxisRotaryPose = {
-    kinematics: replay.kinematics,
-    aDeg: replay.kinematics === 'trunnion-ac' ? primaryDeg : null,
-    bDeg: replay.kinematics === 'head-head-bc' ? primaryDeg : null,
-    cDeg,
-    primaryDeg,
-  };
-  const tiltAngleDeg = r4((Math.acos(clamp(axis[2], -1, 1)) * 180) / Math.PI);
-  const normalizedProgress = replay.totalDurationSec > 0 ? r6(clampedT / replay.totalDurationSec) : 0;
-
-  let stockState: FiveAxisStepStockState | null = null;
-  if (f0.stockState && f1.stockState) {
-    stockState = {
-      remainingVolumeMm3: r4(f0.stockState.remainingVolumeMm3 + (f1.stockState.remainingVolumeMm3 - f0.stockState.remainingVolumeMm3) * frac),
-      removedVolumeMm3: r4(f0.stockState.removedVolumeMm3 + (f1.stockState.removedVolumeMm3 - f0.stockState.removedVolumeMm3) * frac),
-      stepRemovedVolumeMm3: f1.stockState.stepRemovedVolumeMm3,
-      removedFraction: r6(f0.stockState.removedFraction + (f1.stockState.removedFraction - f0.stockState.removedFraction) * frac),
-      undercutRayCount: frac < 0.5 ? f0.stockState.undercutRayCount : f1.stockState.undercutRayCount,
-    };
-  }
-
-  const activeInterferenceIntervals = replay.interferenceIntervals.filter(
-    iv => clampedT >= iv.startTimeSec - 1e-6 && clampedT <= iv.endTimeSec + 1e-6,
-  );
-
-  return {
-    timeSec: r6(clampedT),
-    normalizedProgress,
-    segmentIndex: segIdx,
-    segmentFraction: r6(frac),
-    tipMM,
-    toolAxis: [r6(axis[0]), r6(axis[1]), r6(axis[2])],
-    tiltAngleDeg,
-    rotary,
-    stockState,
-    activeInterferenceIntervals,
-    hasActiveInterference: activeInterferenceIntervals.length > 0,
-  };
+  return interpolateReplaySample(replay, segIdx, frac, clampedT, normalizedProgress, false);
 }
 
 /**
  * Samples the 5-axis replay timeline at normalized scrubber progress `progress ∈ [0, 1]`.
+ * On zero-duration pure-rotary timelines (`totalDurationSec === 0`), interpolates smoothly over
+ * `frames[i].normalizedProgress` rather than collapsing all scrub positions to frame 0.
  */
 export function sampleFiveAxisReplayAtProgress(
   replay: FiveAxisReplayResult,
   progress: number,
 ): FiveAxisReplaySample {
+  if (!replay || !Array.isArray(replay.frames) || replay.frames.length < 2) {
+    throw new FiveAxisReplayError('FIVE_AXIS_REPLAY_INVALID_WAYPOINTS', 'replay must contain at least 2 frames.');
+  }
   if (typeof progress !== 'number' || !Number.isFinite(progress) || progress < 0 || progress > 1) {
     throw new FiveAxisReplayError('FIVE_AXIS_REPLAY_INVALID_TIME', `progress must be a finite number in [0, 1] (got ${String(progress)}).`, { progress });
   }
+  const frames = replay.frames;
+
+  // Terminal progress always reaches the final frame cleanly (including trailing zero-duration rotary moves).
+  if (progress >= 1 - 1e-12) {
+    return interpolateReplaySample(replay, frames.length - 2, 1, replay.totalDurationSec, 1, replay.totalDurationSec <= 1e-12);
+  }
+
+  // Zero-duration pure-rotary timeline: interpolate directly across frame normalizedProgress.
+  if (replay.totalDurationSec <= 1e-12) {
+    let segIdx = 0;
+    for (let i = 0; i < frames.length - 1; i++) {
+      if (progress <= frames[i + 1].normalizedProgress + 1e-9 || i === frames.length - 2) {
+        segIdx = i;
+        break;
+      }
+    }
+    const f0 = frames[segIdx];
+    const f1 = frames[segIdx + 1];
+    const span = f1.normalizedProgress - f0.normalizedProgress;
+    const frac = span > 1e-12 ? clamp((progress - f0.normalizedProgress) / span, 0, 1) : 0;
+    return interpolateReplaySample(replay, segIdx, frac, 0, progress, true);
+  }
+
   return sampleFiveAxisReplayAtTime(replay, progress * replay.totalDurationSec);
 }
 
