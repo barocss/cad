@@ -16,6 +16,22 @@ import {
   type CamWorkCoordinateSystem,
 } from './post-processor.js';
 import {
+  MAX_EXTENDED_WCS_P,
+  formatOffsetHeaderComments,
+  getEffectiveToolDiameterOffsetMM,
+  getEffectiveToolLengthOffsetMM,
+  inspectCamOffsetUsage,
+  normalizeWcsCode,
+  resolveToolOffsetByDiameterRegister,
+  resolveToolOffsetByLengthRegister,
+  resolveToolOffsetByToolNumber,
+  resolveWorkOffset,
+  type CamOffsetAssumption,
+  type CamOffsetDeclaration,
+  type CamOffsetInspectionReport,
+  type CamWcsCode,
+} from './cam-offset-tables.js';
+import {
   validateGCodeAgainstMachine,
   validateToolpathAgainstMachine,
   type CamMachineDefinition,
@@ -217,8 +233,14 @@ export interface CamGCodeReplayOptions {
   /** Optional multi-tool lookup table (tool number -> spec) switched on `T{n}` / `M6` blocks during replay. */
   readonly toolTable?: ReadonlyMap<number, CamToolSpec> | Readonly<Record<number, CamToolSpec>>;
   /**
+   * Optional declarative WCS & tool offset table (#4945). When provided, replay applies declared
+   * WCS origins and H/D offsets to compute machine coordinates and flags modal mismatches or
+   * undeclared register invocations as `modalErrors`.
+   */
+  readonly offsets?: CamOffsetDeclaration;
+  /**
    * When true, enforces mandatory CNC safety modal post-conditions before motion (`G90`, `G21|G20`,
-   * `G17`, `G54..G59`, and `G43 Hn` after every `Tn M06`/`M6` before any Z move on Fanuc/ATC posts).
+   * `G17`, `G54..G59` / `G54.1 P1..P48`, and `G43 Hn` after every `Tn M06`/`M6` before any Z move on Fanuc/ATC posts).
    * Always enforced by `emitGatedGCode` (#5449).
    */
   readonly requireSafetyModals?: boolean;
@@ -245,6 +267,12 @@ export interface CamGCodeValidationResult {
   readonly collisions: readonly CamRapidCollision[];
   readonly modalErrors: readonly string[];
   readonly machineViolations?: readonly CamMachineViolation[];
+  /** Machine-space motion bounds computed by applying declared WCS + H offsets (#4945). */
+  readonly machineBoundsMM?: { readonly min: CamVec3; readonly max: CamVec3 } | null;
+  /** Offset declaration inspection report for the replayed G-code (#4945). */
+  readonly offsetInspection?: CamOffsetInspectionReport;
+  /** Explicit undeclared offset assumptions encountered during replay (#4945). */
+  readonly undeclaredAssumptions?: readonly CamOffsetAssumption[];
 }
 
 export interface CamZMapSpec {
@@ -299,8 +327,12 @@ export interface CamGCodeOptions {
   readonly postConfig?: CamPostConfig | CamPostConfigOverride;
   /** Optional unit override (`mm` -> G21, `inch` -> G20). */
   readonly units?: CamPostUnits;
-  /** Optional active work coordinate system override (`G54`..`G59`, default `G54`). */
+  /** Optional active work coordinate system override (`G54`..`G59` or `G54.1 P1`..`P48`, default `G54`). */
   readonly wcs?: CamWorkCoordinateSystem;
+  /** Optional declarative WCS & tool offset table (#4945). Single source of truth for WCS code, H/D registers, and comments. */
+  readonly offsets?: CamOffsetDeclaration;
+  /** Optional cutter radius/diameter compensation modal (`off` default, `left` -> G41 D#, `right` -> G42 D#). */
+  readonly cutterComp?: 'off' | 'left' | 'right';
   /** Optional default coolant mode override (`off`, `flood`, `mist`, `both`). */
   readonly coolant?: CamCoolantMode;
   /** Optional per-operation coolant overrides keyed by `toolpath.operation`. */
@@ -310,6 +342,13 @@ export interface CamGCodeOptions {
   readonly lineNumbers?: boolean;
   readonly includeComments?: boolean;
   readonly decimals?: number;
+}
+
+export interface CamGCodeEmitResult {
+  readonly gcode: string;
+  readonly activeWcs: CamWcsCode;
+  readonly offsetInspection: CamOffsetInspectionReport;
+  readonly undeclaredAssumptions: readonly CamOffsetAssumption[];
 }
 
 // ---- Feeds, Speeds & Toolpath Stats ----
@@ -1614,30 +1653,34 @@ export function simulateCutZMap(
 // ---- Data-Driven ISO / Fanuc / GRBL / LinuxCNC G-Code Post-Processor (#3746) ----
 
 /**
- * Low-level modal-optimized G-code emitter driven by `CamPostConfig` (Fanuc, GRBL, LinuxCNC, or custom).
- * User-facing emission paths must use `emitGatedGCode` per `docs/cnc-safety-contract.md`.
+ * Emits G-code together with structured WCS & tool offset inspection metadata and explicit
+ * `undeclaredAssumptions` (#4945).
  */
-export function emitGCode(
+export function emitGCodeWithOffsets(
   toolpaths: readonly CamToolpath[],
   options: CamGCodeOptions = {},
-): string {
+): CamGCodeEmitResult {
+  const effectiveWcs = options.wcs ?? options.offsets?.workOffsets.activeWcs ?? options.postConfig?.wcs;
   const baseInput: CamPostConfigOverride = options.postConfig
     ? {
         ...options.postConfig,
         ...(options.dialect ? { dialect: options.dialect } : {}),
         ...(options.units ? { units: options.units } : {}),
-        ...(options.wcs ? { wcs: options.wcs } : {}),
+        ...(effectiveWcs ? { wcs: effectiveWcs } : {}),
         ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
       }
     : {
         dialect: options.dialect ?? 'grbl',
         ...(options.units ? { units: options.units } : {}),
-        ...(options.wcs ? { wcs: options.wcs } : {}),
+        ...(effectiveWcs ? { wcs: effectiveWcs } : {}),
         ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
       };
   const config = resolvePostConfig(baseInput);
   const unitCode: 'G21' | 'G20' = config.units === 'inch' ? 'G20' : 'G21';
   const coordScale = config.units === 'inch' ? 1 / MM_PER_INCH : 1;
+  const cutterComp: 'off' | 'left' | 'right' = options.cutterComp ?? 'off';
+  const usesDiameterComp = cutterComp === 'left' || cutterComp === 'right';
+  const usesPostLengthComp = config.toolChange.supported && Boolean(config.toolChange.lengthOffsetFormat);
 
   if (config.toolChange.requireSingleTool) {
     const active = toolpaths.filter(tp => tp.moves.length > 0);
@@ -1648,6 +1691,21 @@ export function emitGCode(
       || other.fluteLengthMM !== tool.fluteLengthMM
     )) throw new RangeError('Stock Grbl preview requires one preinstalled tool; split programs by tool');
   }
+
+  const activeToolsForInspection = toolpaths
+    .filter(tp => tp.moves.length > 0)
+    .map(tp => {
+      const tNum = Math.round(tp.tool.number ?? 1);
+      return {
+        toolNumber: tNum,
+        usesLengthComp: usesPostLengthComp || Boolean(resolveToolOffsetByToolNumber(options.offsets, tNum)),
+        usesDiameterComp,
+      };
+    });
+  const offsetInspection = inspectCamOffsetUsage(options.offsets, {
+    activeWcs: config.wcs,
+    tools: activeToolsForInspection,
+  });
 
   const decimals = config.decimals;
   const useN = options.lineNumbers ?? false;
@@ -1695,6 +1753,9 @@ export function emitGCode(
       if (rendered) {
         lines.push(formatPostComment(rendered, config.commentStyle));
       }
+    }
+    for (const offsetLine of formatOffsetHeaderComments(offsetInspection)) {
+      lines.push(formatPostComment(offsetLine, config.commentStyle));
     }
   }
   for (const safeLine of config.safeStartBlock) {
@@ -1759,6 +1820,11 @@ export function emitGCode(
       ));
     }
     const clearanceZStr = fmt(clearanceZ * coordScale);
+    const roundedToolNum = Math.round(tNum);
+    const declaredToolOffset = resolveToolOffsetByToolNumber(options.offsets, roundedToolNum);
+    const lengthOffsetRegister = declaredToolOffset?.lengthOffsetRegister ?? roundedToolNum;
+    const diameterOffsetRegister = declaredToolOffset?.diameterOffsetRegister ?? roundedToolNum;
+
     if (config.toolChange.supported && tNum !== lastToolNum) {
       if (lastToolNum !== -1) {
         emitCoolantTransition('off');
@@ -1775,8 +1841,10 @@ export function emitGCode(
       }
       const toolCtx: CamPostTemplateContext = {
         ...templateCtx,
-        toolNumber: Math.round(tNum),
+        toolNumber: roundedToolNum,
         toolName: `${tp.tool.kind}_D${fmt(tp.tool.diameterMM)}`,
+        lengthOffsetRegister,
+        diameterOffsetRegister,
         clearanceZ: clearanceZStr,
       };
       if (config.toolChange.format) {
@@ -1794,7 +1862,7 @@ export function emitGCode(
       push(`G0 Z${clearanceZStr}`);
       if (comments) {
         lines.push(formatPostComment(
-          `MANUAL TOOL CHANGE: T${Math.round(tNum)} ${sanitizePostComment(tp.tool.kind)} D${fmt(tp.tool.diameterMM)}mm`,
+          `MANUAL TOOL CHANGE: T${roundedToolNum} ${sanitizePostComment(tp.tool.kind)} D${fmt(tp.tool.diameterMM)}mm`,
           config.commentStyle,
         ));
       }
@@ -1812,6 +1880,9 @@ export function emitGCode(
     // Establish the configured clearance before issuing any lateral travel.
     push(`G0 Z${clearanceZStr}`);
     push(`G0 X${fmt(first.x * coordScale)} Y${fmt(first.y * coordScale)}`);
+    if (usesDiameterComp) {
+      push(`${cutterComp === 'left' ? 'G41' : 'G42'} D${diameterOffsetRegister}`);
+    }
     let lastG = 'G0';
     let lastX = first.x;
     let lastY = first.y;
@@ -1852,6 +1923,9 @@ export function emitGCode(
       }
       emitSingleMove(g, m.x, m.y, m.z, m.feedMMPerMin);
     }
+    if (usesDiameterComp) {
+      push('G40');
+    }
   }
 
   if (activeCoolant !== 'off') {
@@ -1863,7 +1937,23 @@ export function emitGCode(
     if (rendered) push(rendered);
   }
   if (config.programPercentDelimiters) lines.push('%');
-  return lines.join('\n') + '\n';
+  return {
+    gcode: lines.join('\n') + '\n',
+    activeWcs: config.wcs,
+    offsetInspection,
+    undeclaredAssumptions: offsetInspection.undeclaredAssumptions,
+  };
+}
+
+/**
+ * Low-level modal-optimized G-code emitter driven by `CamPostConfig` (Fanuc, GRBL, LinuxCNC, or custom).
+ * User-facing emission paths must use `emitGatedGCode` per `docs/cnc-safety-contract.md`.
+ */
+export function emitGCode(
+  toolpaths: readonly CamToolpath[],
+  options: CamGCodeOptions = {},
+): string {
+  return emitGCodeWithOffsets(toolpaths, options).gcode;
 }
 
 
@@ -2001,18 +2091,49 @@ export function validateCamToolpathClearance(
   };
 }
 
+function parseWcsFromTokens(
+  tokens: readonly string[],
+  wcsSet: ReadonlySet<string>,
+): { readonly wcs: CamWcsCode | null; readonly error?: string } {
+  let sawG54Dot1 = false;
+  let pToken: string | null = null;
+  let stdWcs: CamWcsCode | null = null;
+  for (const tok of tokens) {
+    if (tok === 'G54.1') {
+      sawG54Dot1 = true;
+    } else if (/^P[+-]?(?:\d+\.?\d*|\.\d+)$/.test(tok)) {
+      pToken = tok;
+    } else if (wcsSet.has(tok)) {
+      stdWcs = tok as CamWcsCode;
+    }
+  }
+  if (sawG54Dot1) {
+    if (!pToken) {
+      return { wcs: null, error: `G54.1 extended WCS missing P-number (expected P1..P${MAX_EXTENDED_WCS_P})` };
+    }
+    try {
+      return { wcs: normalizeWcsCode(`G54.1 ${pToken}`) };
+    } catch (err) {
+      return { wcs: null, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  return { wcs: stdWcs };
+}
+
 /**
- * Mechanically audits emitted G-code text for mandatory CNC safety modals (#5449):
+ * Mechanically audits emitted G-code text for mandatory CNC safety modals (#5449, #4945):
  * - Positioning mode (`G90`) before first motion
  * - Units (`G21` or `G20`) before first motion
  * - Work plane (`G17`) before first motion
- * - Active work coordinate system (`G54`..`G59`) before first motion
+ * - Active work coordinate system (`G54`..`G59` or `G54.1 P1..P48`) before first motion
  * - Tool-length compensation (`G43 Hn`) after every `Tn M06`/`M6` before any non-home Z-axis move
  *   (mandatory for `fanuc` and any post config declaring `toolChange.lengthOffsetFormat`).
+ * - When `offsets` is provided, verifies emitted WCS / H# / D# modals match declared offset tables.
  */
 export function auditGCodeSafetyModals(
   gcode: string,
   config: CamPostConfig,
+  offsets?: CamOffsetDeclaration,
 ): CamGCodeSafetyModalAuditResult {
   const errors: string[] = [];
   const requiresLengthComp = config.dialect === 'fanuc' || Boolean(config.toolChange.lengthOffsetFormat);
@@ -2044,10 +2165,31 @@ export function auditGCodeSafetyModals(
     const tokens = cleaned.toUpperCase().split(/\s+/).filter(t => !/^N\d+$/.test(t));
     if (tokens.length === 0) continue;
 
+    const parsedWcs = parseWcsFromTokens(tokens, wcsSet);
+    if (parsedWcs.error) {
+      errors.push(`Line ${lineIdx + 1}: ${parsedWcs.error}`);
+    } else if (parsedWcs.wcs) {
+      activeWcs = parsedWcs.wcs;
+      if (offsets) {
+        if (offsets.workOffsets.activeWcs && activeWcs !== offsets.workOffsets.activeWcs) {
+          errors.push(
+            `Line ${lineIdx + 1}: WCS modal ${activeWcs} does not match declared activeWcs ${offsets.workOffsets.activeWcs}`,
+          );
+        }
+        const entry = resolveWorkOffset(offsets, activeWcs);
+        if (!entry || !entry.declared || !entry.originMM) {
+          errors.push(`Line ${lineIdx + 1}: WCS modal ${activeWcs} references undeclared work offset in WorkOffsetTable`);
+        }
+      }
+    }
+
     let sawToolChange = false;
     let sawG43 = false;
+    let sawG44 = false;
     let sawG49 = false;
+    let cutterCompWord: 'G41' | 'G42' | null = null;
     let hRegister: number | null = null;
+    let dRegister: number | null = null;
     let isMachineHomeBlock = false;
     let hasMotionAxis = false;
     let hasZWord = false;
@@ -2056,11 +2198,14 @@ export function auditGCodeSafetyModals(
       if (tok === 'G90') hasG90 = true;
       else if (tok === 'G20' || tok === 'G21') hasUnits = true;
       else if (tok === 'G17') hasG17 = true;
-      else if (wcsSet.has(tok)) activeWcs = tok as CamWorkCoordinateSystem;
       else if (tok === 'G28' || tok === 'G30' || tok === 'G53') isMachineHomeBlock = true;
       else if (tok === 'G43') sawG43 = true;
+      else if (tok === 'G44') sawG44 = true;
       else if (tok === 'G49') sawG49 = true;
+      else if (tok === 'G41') cutterCompWord = 'G41';
+      else if (tok === 'G42') cutterCompWord = 'G42';
       else if (/^H\d+$/.test(tok)) hRegister = Number(tok.slice(1));
+      else if (/^D\d+$/.test(tok)) dRegister = Number(tok.slice(1));
       else if (/^T\d+$/.test(tok)) stagedToolNumber = Number(tok.slice(1));
       else if (tok === 'M6' || tok === 'M06') sawToolChange = true;
       else if (/^[XYZ][+-]?(?:\d|\.)/.test(tok)) {
@@ -2081,15 +2226,49 @@ export function auditGCodeSafetyModals(
       reportedMissingCompForCurrentTool = false;
     }
 
-    if (sawG43) {
+    const declaredTool = activeToolNumber !== null
+      ? resolveToolOffsetByToolNumber(offsets, activeToolNumber)
+      : undefined;
+
+    if (sawG43 || sawG44) {
+      const lenCode = sawG44 ? 'G44' : 'G43';
+      const expectedH = declaredTool?.lengthOffsetRegister ?? activeToolNumber;
       if (hRegister === null) {
-        errors.push(`Line ${lineIdx + 1}: G43 tool-length compensation missing H-register word (expected G43 H${activeToolNumber ?? 'n'})`);
-      } else if (activeToolNumber !== null && hRegister !== activeToolNumber) {
-        errors.push(`Line ${lineIdx + 1}: G43 H${hRegister} does not match active tool T${activeToolNumber}`);
+        errors.push(`Line ${lineIdx + 1}: ${lenCode} tool-length compensation missing H-register word (expected ${lenCode} H${expectedH ?? 'n'})`);
+      } else if (expectedH !== null && hRegister !== expectedH) {
+        if (declaredTool) {
+          errors.push(
+            `Line ${lineIdx + 1}: ${lenCode} H${hRegister} does not match declared lengthOffsetRegister H${expectedH} for active tool T${activeToolNumber}`,
+          );
+        } else {
+          errors.push(`Line ${lineIdx + 1}: ${lenCode} H${hRegister} does not match active tool T${activeToolNumber}`);
+        }
       } else {
+        if (offsets) {
+          const hEntry = resolveToolOffsetByLengthRegister(offsets, hRegister);
+          if (!hEntry || !hEntry.lengthDeclared || hEntry.lengthOffsetMM === undefined) {
+            errors.push(`Line ${lineIdx + 1}: ${lenCode} H${hRegister} references undeclared tool length offset in ToolOffsetTable`);
+          }
+        }
         lengthCompCount++;
         pendingLengthComp = false;
         lengthCompActive = true;
+      }
+    }
+
+    if (cutterCompWord && offsets) {
+      const expectedD = declaredTool?.diameterOffsetRegister ?? activeToolNumber;
+      if (dRegister === null) {
+        errors.push(`Line ${lineIdx + 1}: ${cutterCompWord} cutter compensation missing D-register word (expected ${cutterCompWord} D${expectedD ?? 'n'})`);
+      } else if (expectedD !== null && dRegister !== expectedD) {
+        errors.push(
+          `Line ${lineIdx + 1}: ${cutterCompWord} D${dRegister} does not match declared diameterOffsetRegister D${expectedD} for active tool T${activeToolNumber}`,
+        );
+      } else {
+        const dEntry = resolveToolOffsetByDiameterRegister(offsets, dRegister);
+        if (!dEntry || !dEntry.diameterDeclared || dEntry.diameterOffsetMM === undefined) {
+          errors.push(`Line ${lineIdx + 1}: ${cutterCompWord} D${dRegister} references undeclared tool diameter offset in ToolOffsetTable`);
+        }
       }
     }
 
@@ -2107,13 +2286,14 @@ export function auditGCodeSafetyModals(
           errors.push(`Line ${lineIdx + 1}: Missing required work-plane modal G17 before motion`);
         }
         if (!activeWcs) {
-          errors.push(`Line ${lineIdx + 1}: Missing required work coordinate system modal (G54-G59) before motion`);
+          errors.push(`Line ${lineIdx + 1}: Missing required work coordinate system modal (G54-G59 or G54.1 P1-P${MAX_EXTENDED_WCS_P}) before motion`);
         }
       }
       if (hasZWord && requiresLengthComp && (pendingLengthComp || (toolChangeCount > 0 && !lengthCompActive))) {
         if (!reportedMissingCompForCurrentTool) {
+          const expectedH = declaredTool?.lengthOffsetRegister ?? activeToolNumber ?? 'n';
           errors.push(
-            `Line ${lineIdx + 1}: Z-axis move issued after T${activeToolNumber ?? '?'} M06 without G43 H${activeToolNumber ?? 'n'} tool-length compensation`,
+            `Line ${lineIdx + 1}: Z-axis move issued after T${activeToolNumber ?? '?'} M06 without G43 H${expectedH} tool-length compensation`,
           );
           reportedMissingCompForCurrentTool = true;
         }
@@ -2168,6 +2348,8 @@ export function validateGCodeRapidClearance(
   const expectedUnits: CamPostUnits | null = options.units ?? (options.postConfig?.units ?? null);
   const collisions: CamRapidCollision[] = [];
   const modalErrors: string[] = [];
+  const offsetsDecl = options.offsets;
+  const wcsSet = new Set<string>(VALID_WCS_CODES);
 
   let pos: [number, number, number] = options.startPosition
     ? [options.startPosition[0], options.startPosition[1], options.startPosition[2]]
@@ -2184,6 +2366,46 @@ export function validateGCodeRapidClearance(
   let feedMovesChecked = 0;
   let activeTool: CamToolSpec = tool;
   let stagedToolNumber: number | null = tool.number ?? null;
+  let activeToolNumber: number | null = tool.number ?? 1;
+  let activeWcs: CamWcsCode | null = null;
+  let activeHRegister: number | null = null;
+  let lengthCompSign: 0 | 1 | -1 = 0;
+  let activeDRegister: number | null = null;
+  let cutterCompMode: 'off' | 'left' | 'right' = 'off';
+  let reportedMissingDeclaredWcs = false;
+  const seenToolUsage = new Map<number, { usesLengthComp: boolean; usesDiameterComp: boolean }>();
+  const recordToolUsage = (tNum: number, lenComp: boolean, diamComp: boolean) => {
+    const prevU = seenToolUsage.get(tNum);
+    seenToolUsage.set(tNum, {
+      usesLengthComp: (prevU?.usesLengthComp ?? false) || lenComp,
+      usesDiameterComp: (prevU?.usesDiameterComp ?? false) || diamComp,
+    });
+  };
+
+  let mMinX = Number.POSITIVE_INFINITY, mMaxX = Number.NEGATIVE_INFINITY;
+  let mMinY = Number.POSITIVE_INFINITY, mMaxY = Number.NEGATIVE_INFINITY;
+  let mMinZ = Number.POSITIVE_INFINITY, mMaxZ = Number.NEGATIVE_INFINITY;
+  let hasMachinePoint = false;
+  const expandMachineBounds = (pt: CamVec3) => {
+    const wcsEntry = activeWcs ? resolveWorkOffset(offsetsDecl, activeWcs) : undefined;
+    const wOrigin = wcsEntry?.declared && wcsEntry.originMM ? wcsEntry.originMM : null;
+    if (!wOrigin) return;
+    const hEntry = activeHRegister !== null
+      ? resolveToolOffsetByLengthRegister(offsetsDecl, activeHRegister)
+      : undefined;
+    const hEff = lengthCompSign !== 0 ? (getEffectiveToolLengthOffsetMM(hEntry) ?? 0) * lengthCompSign : 0;
+    const mx = wOrigin[0] + pt[0];
+    const my = wOrigin[1] + pt[1];
+    const mz = wOrigin[2] + pt[2] + hEff;
+    if (mx < mMinX) mMinX = mx;
+    if (mx > mMaxX) mMaxX = mx;
+    if (my < mMinY) mMinY = my;
+    if (my > mMaxY) mMaxY = my;
+    if (mz < mMinZ) mMinZ = mz;
+    if (mz > mMaxZ) mMaxZ = mz;
+    hasMachinePoint = true;
+  };
+
   const lookupTool = (toolNum: number): CamToolSpec | undefined => {
     const tbl = options.toolTable;
     if (!tbl) return undefined;
@@ -2273,6 +2495,33 @@ export function validateGCodeRapidClearance(
     // Pass 1: Process modal words and tool staging/changes before evaluating coordinates.
     let sawToolChange = false;
     let isMachineHomeBlock = false;
+    let sawG43 = false;
+    let sawG44 = false;
+    let sawG49 = false;
+    let blockCutterComp: 'G40' | 'G41' | 'G42' | null = null;
+    let blockH: number | null = null;
+    let blockD: number | null = null;
+
+    const parsedWcs = parseWcsFromTokens(tokens, wcsSet);
+    if (parsedWcs.error) {
+      if (!options.requireSafetyModals) {
+        modalErrors.push(`Line ${lineIdx + 1}: ${parsedWcs.error}`);
+      }
+    } else if (parsedWcs.wcs) {
+      activeWcs = parsedWcs.wcs;
+      if (offsetsDecl && !options.requireSafetyModals) {
+        if (offsetsDecl.workOffsets.activeWcs && activeWcs !== offsetsDecl.workOffsets.activeWcs) {
+          modalErrors.push(
+            `Line ${lineIdx + 1}: WCS modal ${activeWcs} does not match declared activeWcs ${offsetsDecl.workOffsets.activeWcs}`,
+          );
+        }
+        const entry = resolveWorkOffset(offsetsDecl, activeWcs);
+        if (!entry || !entry.declared || !entry.originMM) {
+          modalErrors.push(`Line ${lineIdx + 1}: WCS modal ${activeWcs} references undeclared work offset in WorkOffsetTable`);
+        }
+      }
+    }
+
     for (const tok of tokens) {
       if (tok === 'G0' || tok === 'G00') motion = 'G0';
       else if (tok === 'G1' || tok === 'G01') motion = 'G1';
@@ -2282,6 +2531,14 @@ export function validateGCodeRapidClearance(
       else if (tok === 'G18') plane = 'XZ';
       else if (tok === 'G19') plane = 'YZ';
       else if (tok === 'G28' || tok === 'G30' || tok === 'G53') isMachineHomeBlock = true;
+      else if (tok === 'G43') sawG43 = true;
+      else if (tok === 'G44') sawG44 = true;
+      else if (tok === 'G49') sawG49 = true;
+      else if (tok === 'G40') blockCutterComp = 'G40';
+      else if (tok === 'G41') blockCutterComp = 'G41';
+      else if (tok === 'G42') blockCutterComp = 'G42';
+      else if (/^H\d+$/.test(tok)) blockH = Number(tok.slice(1));
+      else if (/^D\d+$/.test(tok)) blockD = Number(tok.slice(1));
       else if (tok === 'G20') {
         sawUnitWord = true;
         unitScaleToMM = MM_PER_INCH;
@@ -2301,6 +2558,7 @@ export function validateGCodeRapidClearance(
       else if (/^T\d+$/.test(tok)) {
         stagedToolNumber = Number(tok.slice(1));
         if (!config.toolChange.supported) {
+          activeToolNumber = stagedToolNumber;
           const resolved = lookupTool(stagedToolNumber);
           if (resolved) activeTool = resolved;
         }
@@ -2326,8 +2584,64 @@ export function validateGCodeRapidClearance(
       }
     }
     if (sawToolChange && stagedToolNumber !== null) {
+      activeToolNumber = stagedToolNumber;
       const resolved = lookupTool(stagedToolNumber);
       if (resolved) activeTool = resolved;
+      recordToolUsage(stagedToolNumber, false, false);
+    }
+    if (sawG49) {
+      lengthCompSign = 0;
+      activeHRegister = null;
+    }
+    if (sawG43 || sawG44) {
+      const lenCode = sawG44 ? 'G44' : 'G43';
+      lengthCompSign = sawG44 ? -1 : 1;
+      activeHRegister = blockH;
+      if (activeToolNumber !== null) recordToolUsage(activeToolNumber, true, false);
+      if (offsetsDecl && !options.requireSafetyModals) {
+        const declaredTool = activeToolNumber !== null
+          ? resolveToolOffsetByToolNumber(offsetsDecl, activeToolNumber)
+          : undefined;
+        const expectedH = declaredTool?.lengthOffsetRegister ?? activeToolNumber;
+        if (blockH === null) {
+          modalErrors.push(`Line ${lineIdx + 1}: ${lenCode} tool-length compensation missing H-register word`);
+        } else if (expectedH !== null && blockH !== expectedH) {
+          modalErrors.push(
+            `Line ${lineIdx + 1}: ${lenCode} H${blockH} does not match declared lengthOffsetRegister H${expectedH} for active tool T${activeToolNumber}`,
+          );
+        } else {
+          const hEntry = resolveToolOffsetByLengthRegister(offsetsDecl, blockH);
+          if (!hEntry || !hEntry.lengthDeclared || hEntry.lengthOffsetMM === undefined) {
+            modalErrors.push(`Line ${lineIdx + 1}: ${lenCode} H${blockH} references undeclared tool length offset in ToolOffsetTable`);
+          }
+        }
+      }
+    }
+    if (blockCutterComp === 'G40') {
+      cutterCompMode = 'off';
+      activeDRegister = null;
+    } else if (blockCutterComp === 'G41' || blockCutterComp === 'G42') {
+      cutterCompMode = blockCutterComp === 'G41' ? 'left' : 'right';
+      activeDRegister = blockD;
+      if (activeToolNumber !== null) recordToolUsage(activeToolNumber, false, true);
+      if (offsetsDecl && !options.requireSafetyModals) {
+        const declaredTool = activeToolNumber !== null
+          ? resolveToolOffsetByToolNumber(offsetsDecl, activeToolNumber)
+          : undefined;
+        const expectedD = declaredTool?.diameterOffsetRegister ?? activeToolNumber;
+        if (blockD === null) {
+          modalErrors.push(`Line ${lineIdx + 1}: ${blockCutterComp} cutter compensation missing D-register word`);
+        } else if (expectedD !== null && blockD !== expectedD) {
+          modalErrors.push(
+            `Line ${lineIdx + 1}: ${blockCutterComp} D${blockD} does not match declared diameterOffsetRegister D${expectedD} for active tool T${activeToolNumber}`,
+          );
+        } else {
+          const dEntry = resolveToolOffsetByDiameterRegister(offsetsDecl, blockD);
+          if (!dEntry || !dEntry.diameterDeclared || dEntry.diameterOffsetMM === undefined) {
+            modalErrors.push(`Line ${lineIdx + 1}: ${blockCutterComp} D${blockD} references undeclared tool diameter offset in ToolOffsetTable`);
+          }
+        }
+      }
     }
 
     // Pass 2: Evaluate axis and arc offset words (X/Y/Z/I/J/K/R) using resolved modal state.
@@ -2355,6 +2669,24 @@ export function validateGCodeRapidClearance(
     const prev: CamVec3 = [pos[0], pos[1], pos[2]];
     const next: CamVec3 = [targetX, targetY, targetZ];
 
+    if (offsetsDecl) {
+      if (activeWcs === null && offsetsDecl.workOffsets.activeWcs && !options.requireSafetyModals && !reportedMissingDeclaredWcs) {
+        reportedMissingDeclaredWcs = true;
+        modalErrors.push(
+          `Line ${lineIdx + 1}: Motion issued without activating declared WCS ${offsetsDecl.workOffsets.activeWcs}`,
+        );
+      }
+      expandMachineBounds(prev);
+      expandMachineBounds(next);
+    }
+
+    const declaredDiamEff = cutterCompMode !== 'off' && activeDRegister !== null
+      ? getEffectiveToolDiameterOffsetMM(resolveToolOffsetByDiameterRegister(offsetsDecl, activeDRegister))
+      : undefined;
+    const effectiveToolForCheck: CamToolSpec = declaredDiamEff !== undefined && declaredDiamEff > 0
+      ? { ...activeTool, diameterMM: declaredDiamEff }
+      : activeTool;
+
     if (motion === 'G0') {
       rapidMovesChecked++;
       const hasXY = Math.hypot(next[0] - prev[0], next[1] - prev[1]) > 1e-6;
@@ -2369,7 +2701,7 @@ export function validateGCodeRapidClearance(
         });
       }
       if (fixtures.length > 0) {
-        checkSegmentFixtures(lineIdx + 1, prev, next, activeTool, fixtures, options.holder, margin, collisions, 'Rapid');
+        checkSegmentFixtures(lineIdx + 1, prev, next, effectiveToolForCheck, fixtures, options.holder, margin, collisions, 'Rapid');
       }
     } else if (motion === 'G1') {
       feedMovesChecked++;
@@ -2377,7 +2709,7 @@ export function validateGCodeRapidClearance(
         modalErrors.push(`Line ${lineIdx + 1}: G1 feed move issued without G94 units-per-minute feed mode`);
       }
       if (fixtures.length > 0) {
-        checkSegmentFixtures(lineIdx + 1, prev, next, activeTool, fixtures, options.holder, margin, collisions, 'Feed');
+        checkSegmentFixtures(lineIdx + 1, prev, next, effectiveToolForCheck, fixtures, options.holder, margin, collisions, 'Feed');
       }
     } else if (motion === 'G2' || motion === 'G3') {
       feedMovesChecked++;
@@ -2390,7 +2722,7 @@ export function validateGCodeRapidClearance(
       } else if (fixtures.length > 0) {
         const lineHits: CamRapidCollision[] = [];
         for (let k = 1; k < arcPts.length; k++) {
-          checkSegmentFixtures(lineIdx + 1, arcPts[k - 1], arcPts[k], activeTool, fixtures, options.holder, margin, lineHits, 'Arc');
+          checkSegmentFixtures(lineIdx + 1, arcPts[k - 1], arcPts[k], effectiveToolForCheck, fixtures, options.holder, margin, lineHits, 'Arc');
         }
         // Keep worst penetration per (fixtureId, target) on this arc block
         const worstByKey = new Map<string, CamRapidCollision>();
@@ -2412,11 +2744,27 @@ export function validateGCodeRapidClearance(
   }
 
   if (options.requireSafetyModals) {
-    const safetyAudit = auditGCodeSafetyModals(gcode, config);
+    const safetyAudit = auditGCodeSafetyModals(gcode, config, offsetsDecl);
     for (const err of safetyAudit.errors) {
       modalErrors.push(err);
     }
   }
+
+  const inspectionWcs: CamWcsCode = activeWcs ?? offsetsDecl?.workOffsets.activeWcs ?? config.wcs;
+  if (seenToolUsage.size === 0 && activeToolNumber !== null) {
+    recordToolUsage(activeToolNumber, lengthCompSign !== 0, cutterCompMode !== 'off');
+  }
+  const offsetInspection = inspectCamOffsetUsage(offsetsDecl, {
+    activeWcs: inspectionWcs,
+    tools: [...seenToolUsage.entries()].map(([toolNumber, flags]) => ({
+      toolNumber,
+      usesLengthComp: flags.usesLengthComp,
+      usesDiameterComp: flags.usesDiameterComp,
+    })),
+  });
+  const machineBoundsMM = hasMachinePoint
+    ? { min: [mMinX, mMinY, mMinZ] as CamVec3, max: [mMaxX, mMaxY, mMaxZ] as CamVec3 }
+    : null;
 
   const machineRes = options.machine
     ? validateGCodeAgainstMachine(gcode, options.machine)
@@ -2429,8 +2777,51 @@ export function validateGCodeRapidClearance(
     collisions,
     modalErrors,
     ...(machineRes ? { machineViolations: machineRes.violations } : {}),
+    ...(offsetsDecl !== undefined ? { machineBoundsMM } : {}),
+    offsetInspection,
+    undeclaredAssumptions: offsetInspection.undeclaredAssumptions,
   };
 }
+
+export {
+  CAM_OFFSET_DECLARATION_SCHEMA,
+  VALID_STANDARD_WCS_CODES,
+  MAX_EXTENDED_WCS_P,
+  normalizeWcsCode,
+  isValidWcsCode,
+  createWorkOffsetTable,
+  createToolOffsetTable,
+  createCamOffsetDeclaration,
+  resolveWorkOffset,
+  resolveToolOffsetByToolNumber,
+  resolveToolOffsetByLengthRegister,
+  resolveToolOffsetByDiameterRegister,
+  getEffectiveToolLengthOffsetMM,
+  getEffectiveToolDiameterOffsetMM,
+  inspectCamOffsetUsage,
+  formatOffsetHeaderComments,
+  serializeCamOffsetDeclaration,
+  deserializeCamOffsetDeclaration,
+  type CamStandardWcsCode,
+  type CamExtendedWcsCode,
+  type CamWcsCode,
+  type CamOffsetVec3,
+  type CamRotaryOffsetsDeg,
+  type WorkOffsetEntryInput,
+  type WorkOffsetEntry,
+  type WorkOffsetTable,
+  type ToolOffsetEntryInput,
+  type ToolOffsetEntry,
+  type ToolOffsetTable,
+  type CamOffsetDeclarationInput,
+  type CamOffsetDeclaration,
+  type CamOffsetAssumptionKind,
+  type CamOffsetAssumption,
+  type CamOffsetToolUsageSpec,
+  type CamOffsetUsageInput,
+  type CamOffsetResolvedToolSummary,
+  type CamOffsetInspectionReport,
+} from './cam-offset-tables.js';
 
 export {
   CAM_POST_CONFIG_SCHEMA,

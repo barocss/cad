@@ -2,6 +2,23 @@
 // Parses modal unit (G20/G21), distance (G90/G91), and motion (G0/G1/G2/G3) blocks into
 // normalized millimeter segments and flags rapid gouges and holder-vs-fixture collisions.
 
+import {
+  MAX_EXTENDED_WCS_P,
+  getEffectiveToolDiameterOffsetMM,
+  getEffectiveToolLengthOffsetMM,
+  inspectCamOffsetUsage,
+  normalizeWcsCode,
+  resolveToolOffsetByDiameterRegister,
+  resolveToolOffsetByLengthRegister,
+  resolveToolOffsetByToolNumber,
+  resolveWorkOffset,
+  type CamOffsetAssumption,
+  type CamOffsetDeclaration,
+  type CamOffsetInspectionReport,
+  type CamOffsetVec3,
+  type CamWcsCode,
+} from './cam-offset-tables.js';
+
 export const GCODE_BACKPLOTTER_SCHEMA = 'barocss-gcode-backplot-v1' as const;
 
 export type BackplotVec3 = readonly [number, number, number];
@@ -27,10 +44,26 @@ export interface BackplotMove {
   readonly spindleRpm: number;
   readonly toolNumber: number;
   readonly lengthMM: number;
+  /** Active WCS modal on this block (if declared/selected in program). */
+  readonly activeWcs?: CamWcsCode;
+  /** Active tool length offset register (`H#`) when G43/G44 is active, or `null` when G49/inactive. */
+  readonly activeHRegister?: number | null;
+  /** Active tool diameter offset register (`D#`) when G41/G42 is active, or `null` when G40/inactive. */
+  readonly activeDRegister?: number | null;
+  /** Machine-space start point computed from declared WCS origin + active H/D offsets (#4945). */
+  readonly machineFrom?: BackplotVec3;
+  /** Machine-space end point computed from declared WCS origin + active H/D offsets (#4945). */
+  readonly machineTo?: BackplotVec3;
+  /** Declared WCS origin applied to this move (present only when WCS is declared). */
+  readonly appliedWcsOriginMM?: CamOffsetVec3;
+  /** Signed effective tool length offset (mm) applied on Z when G43/G44 is active and H# is declared. */
+  readonly appliedLengthOffsetMM?: number;
+  /** Effective tool diameter offset (mm) applied when G41/G42 is active and D# is declared. */
+  readonly appliedDiameterOffsetMM?: number;
 }
 
 export interface BackplotViolation {
-  readonly code: 'RAPID_GOUGE' | 'FIXTURE_COLLISION' | 'INVALID_LINE';
+  readonly code: 'RAPID_GOUGE' | 'FIXTURE_COLLISION' | 'INVALID_LINE' | 'OFFSET_MODAL_MISMATCH';
   readonly severity: 'error' | 'warning';
   readonly lineNumber: number;
   readonly message: string;
@@ -54,6 +87,10 @@ export interface BackplotOptions {
   readonly holderRadiusMM?: number;
   /** Fixture keep-out AABBs (mm). */
   readonly fixtureZones?: readonly BackplotAabb3[];
+  /** Optional declarative WCS & tool offset table (#4945) used to compute machine coordinates and audit modal consistency. */
+  readonly offsets?: CamOffsetDeclaration;
+  /** Coordinate space of `fixtureZones` ('part' default, or 'machine' when checking in machine coordinates). */
+  readonly fixtureCoordinateSpace?: 'part' | 'machine';
 }
 
 export interface BackplotResult {
@@ -64,6 +101,7 @@ export interface BackplotResult {
   readonly violations: readonly BackplotViolation[];
   readonly rapidGougeCount: number;
   readonly fixtureCollisionCount: number;
+  readonly modalMismatchCount: number;
   readonly totalRapidDistanceMM: number;
   readonly totalCutDistanceMM: number;
   readonly estimatedCycleTimeSec: number;
@@ -71,6 +109,15 @@ export interface BackplotResult {
     readonly min: BackplotVec3;
     readonly max: BackplotVec3;
   } | null;
+  /** Machine-space bounds computed by applying declared WCS + tool offsets (#4945). */
+  readonly machineBoundsMM: {
+    readonly min: BackplotVec3;
+    readonly max: BackplotVec3;
+  } | null;
+  /** WCS & tool offset inspection summary for the backplotted program (#4945). */
+  readonly offsetInspection?: CamOffsetInspectionReport;
+  /** Explicit undeclared offset assumptions recorded during backplot (#4945). */
+  readonly undeclaredAssumptions: readonly CamOffsetAssumption[];
 }
 
 const MM_PER_INCH = 25.4;
@@ -242,6 +289,8 @@ export function backplotGCodeProgram(
   const stockTopZ = options.stockTopZMM;
   const stockXY = options.stockBoundsXY;
   const fixtures = options.fixtureZones ?? [];
+  const offsetsDecl = options.offsets;
+  const fixtureSpace = options.fixtureCoordinateSpace ?? 'part';
 
   let unitScale = 1; // G21 mm default
   let absolute = true; // G90 default
@@ -251,6 +300,21 @@ export function backplotGCodeProgram(
   let feed = 500;
   let spindle = 0;
   let tool = 0;
+  let activeWcs: CamWcsCode | undefined = undefined;
+  let activeHRegister: number | null = null;
+  let lengthCompSign: 0 | 1 | -1 = 0;
+  let activeDRegister: number | null = null;
+  let cutterCompMode: 'off' | 'left' | 'right' = 'off';
+  let reportedMissingDeclaredWcs = false;
+  const seenToolUsage = new Map<number, { usesLengthComp: boolean; usesDiameterComp: boolean }>();
+  const recordToolUsage = (tNum: number, lenComp: boolean, diamComp: boolean) => {
+    if (tNum < 1) return;
+    const prev = seenToolUsage.get(tNum);
+    seenToolUsage.set(tNum, {
+      usesLengthComp: (prev?.usesLengthComp ?? false) || lenComp,
+      usesDiameterComp: (prev?.usesDiameterComp ?? false) || diamComp,
+    });
+  };
 
   const moves: BackplotMove[] = [];
   const violations: BackplotViolation[] = [];
@@ -265,6 +329,14 @@ export function backplotGCodeProgram(
   let minZ = Number.POSITIVE_INFINITY;
   let maxZ = Number.NEGATIVE_INFINITY;
 
+  let mMinX = Number.POSITIVE_INFINITY;
+  let mMaxX = Number.NEGATIVE_INFINITY;
+  let mMinY = Number.POSITIVE_INFINITY;
+  let mMaxY = Number.NEGATIVE_INFINITY;
+  let mMinZ = Number.POSITIVE_INFINITY;
+  let mMaxZ = Number.NEGATIVE_INFINITY;
+  let hasMachineBounds = false;
+
   const expandBounds = (p: BackplotVec3) => {
     if (p[0] < minX) minX = p[0];
     if (p[0] > maxX) maxX = p[0];
@@ -272,6 +344,16 @@ export function backplotGCodeProgram(
     if (p[1] > maxY) maxY = p[1];
     if (p[2] < minZ) minZ = p[2];
     if (p[2] > maxZ) maxZ = p[2];
+  };
+
+  const expandMachineBounds = (p: BackplotVec3) => {
+    if (p[0] < mMinX) mMinX = p[0];
+    if (p[0] > mMaxX) mMaxX = p[0];
+    if (p[1] < mMinY) mMinY = p[1];
+    if (p[1] > mMaxY) mMaxY = p[1];
+    if (p[2] < mMinZ) mMinZ = p[2];
+    if (p[2] > mMaxZ) mMaxZ = p[2];
+    hasMachineBounds = true;
   };
 
   const stockBox: BackplotAabb3 | null = stockTopZ !== undefined
@@ -311,9 +393,23 @@ export function backplotGCodeProgram(
       tokens.push({ code, val });
     }
 
-    // Pass 1: Modal group words, spindle, and tool selection.
+    // Pass 1: Modal group words, WCS/offset registers, spindle, and tool selection.
+    let sawG54Dot1 = false;
+    let blockP: number | null = null;
+    let blockStdWcs: CamWcsCode | null = null;
+    let sawG43 = false;
+    let sawG44 = false;
+    let sawG49 = false;
+    let blockCutterComp: 'G40' | 'G41' | 'G42' | null = null;
+    let blockH: number | null = null;
+    let blockD: number | null = null;
+
     for (const { code, val } of tokens) {
       if (code === 'G') {
+        if (Math.abs(val - 54.1) < 1e-6) {
+          sawG54Dot1 = true;
+          continue;
+        }
         const g = Math.round(val);
         if (g === 0) motion = 'rapid';
         else if (g === 1) motion = 'linear';
@@ -324,12 +420,150 @@ export function backplotGCodeProgram(
         else if (g === 19) plane = 'YZ';
         else if (g === 20) unitScale = MM_PER_INCH;
         else if (g === 21) unitScale = 1;
+        else if (g === 40) blockCutterComp = 'G40';
+        else if (g === 41) blockCutterComp = 'G41';
+        else if (g === 42) blockCutterComp = 'G42';
+        else if (g === 43) sawG43 = true;
+        else if (g === 44) sawG44 = true;
+        else if (g === 49) sawG49 = true;
+        else if (g >= 54 && g <= 59 && Math.abs(val - g) < 1e-6) blockStdWcs = `G${g}` as CamWcsCode;
         else if (g === 90) absolute = true;
         else if (g === 91) absolute = false;
+      } else if (code === 'P') {
+        blockP = val;
+      } else if (code === 'H') {
+        blockH = Math.round(val);
+      } else if (code === 'D') {
+        blockD = Math.round(val);
       } else if (code === 'S') {
         if (val >= 0) spindle = val;
       } else if (code === 'T') {
-        if (val >= 0) tool = Math.round(val);
+        if (val >= 0) {
+          tool = Math.round(val);
+          recordToolUsage(tool, false, false);
+        }
+      }
+    }
+
+    if (sawG54Dot1) {
+      if (blockP === null || !Number.isInteger(blockP) || blockP < 1 || blockP > MAX_EXTENDED_WCS_P) {
+        violations.push({
+          code: 'OFFSET_MODAL_MISMATCH',
+          severity: 'error',
+          lineNumber,
+          message: `G54.1 extended WCS requires integer P1..P${MAX_EXTENDED_WCS_P} (got P=${String(blockP)})`,
+          positionMM: cur,
+        });
+      } else {
+        activeWcs = normalizeWcsCode(`G54.1 P${blockP}`);
+      }
+    } else if (blockStdWcs) {
+      activeWcs = blockStdWcs;
+    }
+
+    if ((sawG54Dot1 || blockStdWcs) && activeWcs && offsetsDecl) {
+      if (offsetsDecl.workOffsets.activeWcs && activeWcs !== offsetsDecl.workOffsets.activeWcs) {
+        violations.push({
+          code: 'OFFSET_MODAL_MISMATCH',
+          severity: 'error',
+          lineNumber,
+          message: `WCS modal ${activeWcs} does not match declared activeWcs ${offsetsDecl.workOffsets.activeWcs}`,
+          positionMM: cur,
+        });
+      }
+      const wEntry = resolveWorkOffset(offsetsDecl, activeWcs);
+      if (!wEntry || !wEntry.declared || !wEntry.originMM) {
+        violations.push({
+          code: 'OFFSET_MODAL_MISMATCH',
+          severity: 'error',
+          lineNumber,
+          message: `WCS modal ${activeWcs} references undeclared work offset in WorkOffsetTable`,
+          positionMM: cur,
+        });
+      }
+    }
+
+    if (sawG49) {
+      lengthCompSign = 0;
+      activeHRegister = null;
+    }
+    if (sawG43 || sawG44) {
+      const lenCode = sawG44 ? 'G44' : 'G43';
+      lengthCompSign = sawG44 ? -1 : 1;
+      activeHRegister = blockH;
+      if (tool >= 1) recordToolUsage(tool, true, false);
+      if (offsetsDecl) {
+        const declaredTool = tool >= 1 ? resolveToolOffsetByToolNumber(offsetsDecl, tool) : undefined;
+        const expectedH = declaredTool?.lengthOffsetRegister ?? (tool >= 1 ? tool : null);
+        if (blockH === null || blockH < 1) {
+          violations.push({
+            code: 'OFFSET_MODAL_MISMATCH',
+            severity: 'error',
+            lineNumber,
+            message: `${lenCode} tool-length compensation missing valid positive H-register word`,
+            positionMM: cur,
+          });
+        } else if (expectedH !== null && blockH !== expectedH) {
+          violations.push({
+            code: 'OFFSET_MODAL_MISMATCH',
+            severity: 'error',
+            lineNumber,
+            message: `${lenCode} H${blockH} does not match declared lengthOffsetRegister H${expectedH} for active tool T${tool}`,
+            positionMM: cur,
+          });
+        } else {
+          const hEntry = resolveToolOffsetByLengthRegister(offsetsDecl, blockH);
+          if (!hEntry || !hEntry.lengthDeclared || hEntry.lengthOffsetMM === undefined) {
+            violations.push({
+              code: 'OFFSET_MODAL_MISMATCH',
+              severity: 'error',
+              lineNumber,
+              message: `${lenCode} H${blockH} references undeclared tool length offset in ToolOffsetTable`,
+              positionMM: cur,
+            });
+          }
+        }
+      }
+    }
+
+    if (blockCutterComp === 'G40') {
+      cutterCompMode = 'off';
+      activeDRegister = null;
+    } else if (blockCutterComp === 'G41' || blockCutterComp === 'G42') {
+      cutterCompMode = blockCutterComp === 'G41' ? 'left' : 'right';
+      activeDRegister = blockD;
+      if (tool >= 1) recordToolUsage(tool, false, true);
+      if (offsetsDecl) {
+        const declaredTool = tool >= 1 ? resolveToolOffsetByToolNumber(offsetsDecl, tool) : undefined;
+        const expectedD = declaredTool?.diameterOffsetRegister ?? (tool >= 1 ? tool : null);
+        if (blockD === null || blockD < 1) {
+          violations.push({
+            code: 'OFFSET_MODAL_MISMATCH',
+            severity: 'error',
+            lineNumber,
+            message: `${blockCutterComp} cutter compensation missing valid positive D-register word`,
+            positionMM: cur,
+          });
+        } else if (expectedD !== null && blockD !== expectedD) {
+          violations.push({
+            code: 'OFFSET_MODAL_MISMATCH',
+            severity: 'error',
+            lineNumber,
+            message: `${blockCutterComp} D${blockD} does not match declared diameterOffsetRegister D${expectedD} for active tool T${tool}`,
+            positionMM: cur,
+          });
+        } else {
+          const dEntry = resolveToolOffsetByDiameterRegister(offsetsDecl, blockD);
+          if (!dEntry || !dEntry.diameterDeclared || dEntry.diameterOffsetMM === undefined) {
+            violations.push({
+              code: 'OFFSET_MODAL_MISMATCH',
+              severity: 'error',
+              lineNumber,
+              message: `${blockCutterComp} D${blockD} references undeclared tool diameter offset in ToolOffsetTable`,
+              positionMM: cur,
+            });
+          }
+        }
       }
     }
 
@@ -387,6 +621,61 @@ export function backplotGCodeProgram(
       ? buildArcGeometry(cur, to, motion, plane, arcOffsets)
       : null;
     const len = arc ? arc.lengthMM : Math.hypot(to[0] - cur[0], to[1] - cur[1], to[2] - cur[2]);
+
+    if (offsetsDecl && !activeWcs && offsetsDecl.workOffsets.activeWcs && !reportedMissingDeclaredWcs) {
+      reportedMissingDeclaredWcs = true;
+      violations.push({
+        code: 'OFFSET_MODAL_MISMATCH',
+        severity: 'error',
+        lineNumber,
+        message: `Motion issued before activating declared WCS ${offsetsDecl.workOffsets.activeWcs}`,
+        positionMM: to,
+      });
+    }
+
+    const wcsEntry = activeWcs ? resolveWorkOffset(offsetsDecl, activeWcs) : undefined;
+    const appliedWcsOriginMM = wcsEntry?.declared && wcsEntry.originMM ? wcsEntry.originMM : undefined;
+    const hEntry = lengthCompSign !== 0 && activeHRegister !== null
+      ? resolveToolOffsetByLengthRegister(offsetsDecl, activeHRegister)
+      : undefined;
+    const hEffRaw = lengthCompSign !== 0 ? getEffectiveToolLengthOffsetMM(hEntry) : undefined;
+    const appliedLengthOffsetMM = hEffRaw !== undefined ? round3(lengthCompSign * hEffRaw) : undefined;
+    const dEntry = cutterCompMode !== 'off' && activeDRegister !== null
+      ? resolveToolOffsetByDiameterRegister(offsetsDecl, activeDRegister)
+      : undefined;
+    const appliedDiameterOffsetMM = cutterCompMode !== 'off' ? getEffectiveToolDiameterOffsetMM(dEntry) : undefined;
+
+    let compDx = 0;
+    let compDy = 0;
+    if (appliedDiameterOffsetMM !== undefined && appliedDiameterOffsetMM > 0 && cutterCompMode !== 'off') {
+      const dx = to[0] - cur[0];
+      const dy = to[1] - cur[1];
+      const xyLen = Math.hypot(dx, dy);
+      if (xyLen > 1e-9) {
+        const compR = appliedDiameterOffsetMM * 0.5;
+        const sign = cutterCompMode === 'left' ? 1 : -1;
+        compDx = sign * (-dy / xyLen) * compR;
+        compDy = sign * (dx / xyLen) * compR;
+      }
+    }
+
+    const toMachinePoint = (pt: BackplotVec3): BackplotVec3 | undefined => {
+      if (!appliedWcsOriginMM) return undefined;
+      const zOff = appliedLengthOffsetMM ?? 0;
+      return [
+        round3(appliedWcsOriginMM[0] + pt[0] + compDx),
+        round3(appliedWcsOriginMM[1] + pt[1] + compDy),
+        round3(appliedWcsOriginMM[2] + pt[2] + zOff),
+      ];
+    };
+
+    const machineFrom = toMachinePoint(cur);
+    const machineTo = toMachinePoint(to);
+    if (machineFrom && machineTo) {
+      expandMachineBounds(machineFrom);
+      expandMachineBounds(machineTo);
+    }
+
     const move: BackplotMove = {
       lineNumber,
       rawLine,
@@ -397,6 +686,14 @@ export function backplotGCodeProgram(
       spindleRpm: spindle,
       toolNumber: tool,
       lengthMM: round3(len),
+      ...(activeWcs ? { activeWcs } : {}),
+      ...(offsetsDecl !== undefined || activeHRegister !== null ? { activeHRegister } : {}),
+      ...(offsetsDecl !== undefined || activeDRegister !== null ? { activeDRegister } : {}),
+      ...(machineFrom ? { machineFrom } : {}),
+      ...(machineTo ? { machineTo } : {}),
+      ...(appliedWcsOriginMM ? { appliedWcsOriginMM } : {}),
+      ...(appliedLengthOffsetMM !== undefined ? { appliedLengthOffsetMM } : {}),
+      ...(appliedDiameterOffsetMM !== undefined ? { appliedDiameterOffsetMM } : {}),
     };
     moves.push(move);
     expandBounds(cur);
@@ -410,17 +707,26 @@ export function backplotGCodeProgram(
         if (arc.sweep > 0) {
           delta = ((delta % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
           if (delta > 1e-9 && delta < arc.sweep - 1e-9) {
-            expandBounds(evalArcPoint(cur, to, arc, delta / arc.sweep));
+            const pt = evalArcPoint(cur, to, arc, delta / arc.sweep);
+            expandBounds(pt);
+            const mPt = toMachinePoint(pt);
+            if (mPt) expandMachineBounds(mPt);
           }
         } else {
           delta = ((delta % (Math.PI * 2)) - Math.PI * 2) % (Math.PI * 2);
           if (delta < -1e-9 && delta > arc.sweep + 1e-9) {
-            expandBounds(evalArcPoint(cur, to, arc, delta / arc.sweep));
+            const pt = evalArcPoint(cur, to, arc, delta / arc.sweep);
+            expandBounds(pt);
+            const mPt = toMachinePoint(pt);
+            if (mPt) expandMachineBounds(mPt);
           }
         }
       }
       if (fixtures.length > 0) {
-        sweptPts = sampleArcSegments(cur, to, arc);
+        const partArcPts = sampleArcSegments(cur, to, arc);
+        sweptPts = fixtureSpace === 'machine' && appliedWcsOriginMM
+          ? partArcPts.map(p => toMachinePoint(p)!)
+          : partArcPts;
       }
     }
 
@@ -448,12 +754,15 @@ export function backplotGCodeProgram(
     }
 
     // Check holder/tool collision against fixture keep-out zones (exact swept polyline for arcs).
+    const effectivePadR = Math.max(holderR, appliedDiameterOffsetMM !== undefined ? appliedDiameterOffsetMM * 0.5 : 0);
+    const segFrom = fixtureSpace === 'machine' && machineFrom ? machineFrom : cur;
+    const segTo = fixtureSpace === 'machine' && machineTo ? machineTo : to;
     for (const zone of fixtures) {
       if (sweptPts) {
         for (let k = 1; k < sweptPts.length; k++) {
           const p0 = sweptPts[k - 1];
           const p1 = sweptPts[k];
-          if (segmentIntersectsAabb(p0, p1, zone, holderR)) {
+          if (segmentIntersectsAabb(p0, p1, zone, effectivePadR)) {
             violations.push({
               code: 'FIXTURE_COLLISION',
               severity: 'error',
@@ -465,13 +774,13 @@ export function backplotGCodeProgram(
             break;
           }
         }
-      } else if (segmentIntersectsAabb(cur, to, zone, holderR)) {
+      } else if (segmentIntersectsAabb(segFrom, segTo, zone, effectivePadR)) {
         violations.push({
           code: 'FIXTURE_COLLISION',
           severity: 'error',
           lineNumber,
           message: `Tool/holder segment intersects fixture zone '${zone.id ?? 'fixture'}'`,
-          positionMM: to,
+          positionMM: segTo,
           fixtureId: zone.id,
         });
       }
@@ -482,20 +791,39 @@ export function backplotGCodeProgram(
 
   const rapidGougeCount = violations.filter(v => v.code === 'RAPID_GOUGE').length;
   const fixtureCollisionCount = violations.filter(v => v.code === 'FIXTURE_COLLISION').length;
+  const modalMismatchCount = violations.filter(v => v.code === 'OFFSET_MODAL_MISMATCH').length;
+
+  const inspectionWcs: CamWcsCode | undefined = activeWcs ?? offsetsDecl?.workOffsets.activeWcs;
+  const offsetInspection = inspectionWcs
+    ? inspectCamOffsetUsage(offsetsDecl, {
+        activeWcs: inspectionWcs,
+        tools: [...seenToolUsage.entries()].map(([toolNumber, flags]) => ({
+          toolNumber,
+          usesLengthComp: flags.usesLengthComp,
+          usesDiameterComp: flags.usesDiameterComp,
+        })),
+      })
+    : undefined;
 
   return {
     schema: GCODE_BACKPLOTTER_SCHEMA,
-    ok: rapidGougeCount === 0 && fixtureCollisionCount === 0,
+    ok: rapidGougeCount === 0 && fixtureCollisionCount === 0 && modalMismatchCount === 0,
     moveCount: moves.length,
     moves,
     violations,
     rapidGougeCount,
     fixtureCollisionCount,
+    modalMismatchCount,
     totalRapidDistanceMM: round3(totalRapid),
     totalCutDistanceMM: round3(totalCut),
     estimatedCycleTimeSec: round3(timeSec),
     boundsMM: moves.length > 0
       ? { min: [round3(minX), round3(minY), round3(minZ)], max: [round3(maxX), round3(maxY), round3(maxZ)] }
       : null,
+    machineBoundsMM: hasMachineBounds
+      ? { min: [round3(mMinX), round3(mMinY), round3(mMinZ)], max: [round3(mMaxX), round3(mMaxY), round3(mMaxZ)] }
+      : null,
+    ...(offsetInspection ? { offsetInspection } : {}),
+    undeclaredAssumptions: offsetInspection?.undeclaredAssumptions ?? Object.freeze([]),
   };
 }

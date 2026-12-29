@@ -4,19 +4,26 @@
 // First additional dialect verified beyond Fanuc & GRBL: LinuxCNC (RS274NGC).
 // See docs/cam-post-processor-guide.md for dialect comparison and extension workflow.
 
+import {
+  MAX_EXTENDED_WCS_P,
+  VALID_STANDARD_WCS_CODES,
+  isValidWcsCode,
+  normalizeWcsCode,
+  type CamStandardWcsCode,
+  type CamWcsCode,
+} from './cam-offset-tables.js';
+
 export const CAM_POST_CONFIG_SCHEMA = 'barocss-cam-post-config-v1' as const;
 
 export const MM_PER_INCH = 25.4 as const;
 
 export type CamPostDialect = 'fanuc' | 'grbl' | 'linuxcnc';
 export type CamPostUnits = 'mm' | 'inch';
-export type CamWorkCoordinateSystem = 'G54' | 'G55' | 'G56' | 'G57' | 'G58' | 'G59';
+export type CamWorkCoordinateSystem = CamWcsCode;
 export type CamCoolantMode = 'off' | 'flood' | 'mist' | 'both';
 export type CamCommentStyle = 'parentheses' | 'semicolon';
 
-export const VALID_WCS_CODES: readonly CamWorkCoordinateSystem[] = Object.freeze([
-  'G54', 'G55', 'G56', 'G57', 'G58', 'G59',
-]);
+export const VALID_WCS_CODES: readonly CamStandardWcsCode[] = VALID_STANDARD_WCS_CODES;
 
 export interface CamPostToolChangeConfig {
   /** Whether the controller supports automatic / programmed tool-change blocks (M6/M06). */
@@ -116,6 +123,8 @@ export interface CamPostTemplateContext {
   readonly notForProduction?: boolean;
   readonly toolNumber?: number;
   readonly toolName?: string;
+  readonly lengthOffsetRegister?: number;
+  readonly diameterOffsetRegister?: number;
   readonly coolantOff?: string;
   readonly spindleStop?: string;
 }
@@ -147,7 +156,7 @@ const FANUC_POST_CONFIG: CamPostConfig = Object.freeze({
     supported: true,
     requireSingleTool: false,
     format: 'T{toolNumber} M06',
-    lengthOffsetFormat: 'G43 H{toolNumber} Z{clearanceZ}',
+    lengthOffsetFormat: 'G43 H{lengthOffsetRegister} Z{clearanceZ}',
     cancelLengthOffsetCode: 'G49',
     safeRetractBlock: 'G91 G28 Z0',
   }),
@@ -238,7 +247,7 @@ const LINUXCNC_POST_CONFIG: CamPostConfig = Object.freeze({
     supported: true,
     requireSingleTool: false,
     format: 'T{toolNumber} M6',
-    lengthOffsetFormat: 'G43 H{toolNumber}',
+    lengthOffsetFormat: 'G43 H{lengthOffsetRegister}',
     cancelLengthOffsetCode: 'G49',
   }),
   coolant: Object.freeze({
@@ -298,6 +307,12 @@ export function renderPostTemplate(template: string, context: CamPostTemplateCon
     notForProduction: context.notForProduction ? 'NOT_FOR_PRODUCTION' : 'VERIFIED',
     toolNumber: context.toolNumber !== undefined ? String(Math.round(context.toolNumber)) : '1',
     toolName: context.toolName ?? '',
+    lengthOffsetRegister: context.lengthOffsetRegister !== undefined
+      ? String(Math.round(context.lengthOffsetRegister))
+      : (context.toolNumber !== undefined ? String(Math.round(context.toolNumber)) : '1'),
+    diameterOffsetRegister: context.diameterOffsetRegister !== undefined
+      ? String(Math.round(context.diameterOffsetRegister))
+      : (context.toolNumber !== undefined ? String(Math.round(context.toolNumber)) : '1'),
     coolantOff: context.coolantOff ?? 'M9',
     spindleStop: context.spindleStop ?? 'M5',
   };
@@ -330,10 +345,13 @@ export function resolvePostConfig(
     throw new RangeError(`PostConfig units must be "mm" or "inch" (got ${String(units)})`);
   }
 
-  const wcs: CamWorkCoordinateSystem = input.wcs ?? base.wcs;
-  if (!VALID_WCS_CODES.includes(wcs)) {
-    throw new RangeError(`PostConfig wcs must be one of ${VALID_WCS_CODES.join(', ')} (got ${String(wcs)})`);
+  const wcsRaw = input.wcs ?? base.wcs;
+  if (typeof wcsRaw !== 'string' || !isValidWcsCode(wcsRaw)) {
+    throw new RangeError(
+      `PostConfig wcs must be one of ${VALID_WCS_CODES.join(', ')} or G54.1 P1..P${MAX_EXTENDED_WCS_P} (got ${String(wcsRaw)})`,
+    );
   }
+  const wcs: CamWorkCoordinateSystem = normalizeWcsCode(wcsRaw);
 
   const toolChange: CamPostToolChangeConfig = {
     supported: input.toolChange?.supported ?? base.toolChange.supported,

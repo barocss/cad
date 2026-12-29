@@ -16,7 +16,7 @@ import {
 } from './post-processor.js';
 import {
   auditGCodeSafetyModals,
-  emitGCode,
+  emitGCodeWithOffsets,
   simulateCutZMap,
   validateCamToolpathClearance,
   validateGCodeRapidClearance,
@@ -26,6 +26,8 @@ import {
   type CamGCodeOptions,
   type CamGCodeReplayOptions,
   type CamGCodeValidationResult,
+  type CamOffsetAssumption,
+  type CamOffsetInspectionReport,
   type CamToolpath,
   type CamZMapSpec,
 } from './cam-toolpath.js';
@@ -134,6 +136,10 @@ export interface CamGCodeReleaseArtifact {
   readonly verification: CamGCodeVerificationSummary;
   readonly evidenceReport: EvidenceReport;
   readonly blockingReasons: readonly string[];
+  /** WCS & tool offset inspection metadata from the post-processor (#4945). */
+  readonly offsetInspection: CamOffsetInspectionReport;
+  /** Explicit undeclared WCS / H / D assumptions recorded during emission (#4945). */
+  readonly undeclaredAssumptions: readonly CamOffsetAssumption[];
   readonly bypass?: CamGCodePolicyBypassRecord;
 }
 
@@ -214,19 +220,20 @@ export function emitGatedGCode(
   toolpaths: readonly CamToolpath[],
   options: CamGCodeReleaseOptions = {},
 ): CamGCodeReleaseArtifact {
+  const effectiveWcs = options.wcs ?? options.offsets?.workOffsets.activeWcs ?? options.postConfig?.wcs;
   const resolvedPost = resolvePostConfig(
     options.postConfig
       ? {
           ...options.postConfig,
           ...(options.dialect ? { dialect: options.dialect } : {}),
           ...(options.units ? { units: options.units } : {}),
-          ...(options.wcs ? { wcs: options.wcs } : {}),
+          ...(effectiveWcs ? { wcs: effectiveWcs } : {}),
           ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
         }
       : {
           dialect: options.dialect ?? 'grbl',
           ...(options.units ? { units: options.units } : {}),
-          ...(options.wcs ? { wcs: options.wcs } : {}),
+          ...(effectiveWcs ? { wcs: effectiveWcs } : {}),
           ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
         },
   );
@@ -264,11 +271,14 @@ export function emitGatedGCode(
     }),
   );
 
-  const rawGcode = emitGCode(toolpaths, {
+  const rawEmit = emitGCodeWithOffsets(toolpaths, {
     ...options,
     postConfig: resolvedPost,
     dialect,
   });
+  const rawGcode = rawEmit.gcode;
+  const offsetInspection = rawEmit.offsetInspection;
+  const undeclaredAssumptions = rawEmit.undeclaredAssumptions;
   const activeToolpaths = toolpaths.filter(tp => tp.moves.length > 0);
   const blockingReasons: string[] = [];
 
@@ -424,6 +434,7 @@ export function emitGatedGCode(
         }
       }
     }
+    const replayOffsets = verificationInput.replay?.offsets ?? options.offsets;
     const replayOpts: CamGCodeReplayOptions = {
       dialect,
       postConfig: verificationInput.replay?.postConfig ?? resolvedPost,
@@ -433,16 +444,18 @@ export function emitGatedGCode(
       startPosition: verificationInput.replay?.startPosition ?? verificationInput.clearance?.startPosition,
       clearanceMarginMM: verificationInput.replay?.clearanceMarginMM ?? verificationInput.clearance?.clearanceMarginMM,
       toolTable,
+      ...(replayOffsets ? { offsets: replayOffsets } : {}),
       requireSafetyModals: true,
     };
     replayResult = validateGCodeRapidClearance(rawGcode, activeToolpaths[0].tool, replayOpts);
   }
 
-  // Permanent CNC safety modal post-condition invariant (#5449):
+  // Permanent CNC safety modal post-condition invariant (#5449, #4945):
   // Even when a pre-computed replayResult is supplied, verify the emitted G-code itself
-  // declares required safety modals (G90, G21|G20, G17, G54..G59, and Fanuc/ATC G43 Hn).
+  // declares required safety modals (G90, G21|G20, G17, G54..G59 / G54.1 P1..P48, and Fanuc/ATC G43 Hn).
+  const safetyOffsets = verificationInput?.replay?.offsets ?? options.offsets;
   const safetyModalAudit = activeToolpaths.length > 0
-    ? auditGCodeSafetyModals(rawGcode, resolvedPost)
+    ? auditGCodeSafetyModals(rawGcode, resolvedPost, safetyOffsets)
     : { ok: true, errors: [] as readonly string[] };
 
   let replayExecuted = false;
@@ -566,7 +579,7 @@ export function emitGatedGCode(
   headerComments.push(`JOB SHA256: ${jobHash}`);
   headerComments.push(`EVIDENCE SHA256: ${evidenceReport.inputHashes.combinedHash}`);
 
-  const finalRawGcode = emitGCode(toolpaths, {
+  const finalRawGcode = emitGCodeWithOffsets(toolpaths, {
     ...options,
     postConfig: resolvedPost,
     dialect,
@@ -577,7 +590,7 @@ export function emitGatedGCode(
       evidenceHash: evidenceReport.inputHashes.combinedHash,
       notForProduction,
     },
-  });
+  }).gcode;
   const gcode = injectPolicyHeader(
     finalRawGcode,
     resolvedPost.programPercentDelimiters,
@@ -614,6 +627,8 @@ export function emitGatedGCode(
     verification,
     evidenceReport,
     blockingReasons,
+    offsetInspection,
+    undeclaredAssumptions,
     ...(bypassRecord ? { bypass: bypassRecord } : {}),
   };
 }
