@@ -2373,7 +2373,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const scope = resolvePartScope(session.doc, args.part);
         if ('refusal' in scope) return toolRefusal(scope.refusal);
         const allowAssembly = args.allowAssembly === true;
-        if (allowAssembly && scope.part !== 'base') {
+        if (allowAssembly && scope.part !== undefined) {
           return toolRefusal({
             code: 'ASSEMBLY_SCOPE_DISABLED',
             message: 'allowAssembly: true is only permitted on the root document (omit `part` or pass part: "base").',
@@ -2497,10 +2497,60 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             },
           });
         }
+        if (rawArgs === null || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+          return toolRefusal({
+            code: 'INVALID_INPUT',
+            message: 'eval_script arguments must be a plain object.',
+            details: { atomic: true, applied: false },
+          });
+        }
+        const findForbiddenKey = (value: unknown, path = 'arguments'): string | null => {
+          if (value === null || typeof value !== 'object') return null;
+          if (Array.isArray(value)) {
+            for (let i = 0; i < value.length; i++) {
+              const hit = findForbiddenKey(value[i], `${path}[${i}]`);
+              if (hit) return hit;
+            }
+            return null;
+          }
+          for (const key of Object.getOwnPropertyNames(value)) {
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+              return `${path}.${key}`;
+            }
+            const hit = findForbiddenKey((value as Record<string, unknown>)[key], `${path}.${key}`);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        const badKeyPath = findForbiddenKey(rawArgs);
+        if (badKeyPath) {
+          return toolRefusal({
+            code: 'INVALID_INPUT',
+            message: `Forbidden prototype-polluting key at ${badKeyPath}.`,
+            details: { path: badKeyPath, atomic: true, applied: false },
+          });
+        }
+        if (typeof args.source !== 'string') {
+          return toolRefusal({
+            code: 'INVALID_INPUT',
+            message: 'eval_script requires a string `source`.',
+            details: { field: 'source', atomic: true, applied: false },
+          });
+        }
+        for (const boolField of ['dryRun', 'allowAssembly', 'allowInterference'] as const) {
+          const val = args[boolField];
+          if (val !== undefined && typeof val !== 'boolean') {
+            return toolRefusal({
+              code: 'INVALID_INPUT',
+              message: `eval_script \`${boolField}\` must be a boolean.`,
+              details: { field: boolField, atomic: true, applied: false },
+            });
+          }
+        }
         const scope = resolvePartScope(session.doc, args.part);
         if ('refusal' in scope) return toolRefusal(scope.refusal);
         const allowAssembly = args.allowAssembly === true;
-        if (allowAssembly && scope.part !== 'base') {
+        if (allowAssembly && scope.part !== undefined) {
           return toolRefusal({
             code: 'ASSEMBLY_SCOPE_DISABLED',
             message: 'allowAssembly: true is only permitted on the root document (omit `part` or pass part: "base").',
@@ -2515,7 +2565,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             details: { ...(revRefusal.details ?? {}), atomic: true, applied: false },
           });
         }
-        const source = typeof args.source === 'string' ? args.source : '';
+        const source = args.source;
         const dryRun = args.dryRun !== false;
         const allowInterference = args.allowInterference === true;
         const evalResult = await evaluateSinglePass({

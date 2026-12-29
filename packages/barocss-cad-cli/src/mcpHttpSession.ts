@@ -519,6 +519,57 @@ export async function startWarmMcpHttpSession(
         }
 
         const evalPayload = parsedBody as Record<string, unknown>;
+        const findForbiddenKey = (value: unknown, path = 'body'): string | null => {
+          if (value === null || typeof value !== 'object') return null;
+          if (Array.isArray(value)) {
+            for (let i = 0; i < value.length; i++) {
+              const hit = findForbiddenKey(value[i], `${path}[${i}]`);
+              if (hit) return hit;
+            }
+            return null;
+          }
+          for (const key of Object.getOwnPropertyNames(value)) {
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+              return `${path}.${key}`;
+            }
+            const hit = findForbiddenKey((value as Record<string, unknown>)[key], `${path}.${key}`);
+            if (hit) return hit;
+          }
+          return null;
+        };
+        const badKeyPath = findForbiddenKey(evalPayload);
+        if (badKeyPath) {
+          sendJsonResponse(res, 400, {
+            ok: false,
+            refusal: {
+              code: 'INVALID_INPUT',
+              message: `Forbidden prototype-polluting key at ${badKeyPath}.`,
+            },
+          });
+          return;
+        }
+        if (evalPayload.source !== undefined && typeof evalPayload.source !== 'string') {
+          sendJsonResponse(res, 400, {
+            ok: false,
+            refusal: { code: 'INVALID_INPUT', message: '`source` must be a string.' },
+          });
+          return;
+        }
+        if (evalPayload.allowAssembly !== undefined && typeof evalPayload.allowAssembly !== 'boolean') {
+          sendJsonResponse(res, 400, {
+            ok: false,
+            refusal: { code: 'INVALID_INPUT', message: '`allowAssembly` must be a boolean.' },
+          });
+          return;
+        }
+        if (evalPayload.allowInterference !== undefined && typeof evalPayload.allowInterference !== 'boolean') {
+          sendJsonResponse(res, 400, {
+            ok: false,
+            refusal: { code: 'INVALID_INPUT', message: '`allowInterference` must be a boolean.' },
+          });
+          return;
+        }
+
         const stateSnap = dispatcher.getSessionState();
         const allowedDirs = [
           ...(options.allowedDirs ?? []),
@@ -534,7 +585,30 @@ export async function startWarmMcpHttpSession(
             return;
           }
           const rawEx = evalPayload.exports as Record<string, unknown>;
-          const policy = allowedDirs.length > 0 ? { allowedDirs, denyHidden: true } : undefined;
+          const allowedExportKeys = new Set(['out', 'step', 'stl', 'glb', 'drawingSvg']);
+          for (const k of Object.keys(rawEx)) {
+            if (!allowedExportKeys.has(k)) {
+              sendJsonResponse(res, 400, {
+                ok: false,
+                refusal: {
+                  code: 'INVALID_INPUT',
+                  message: `Unknown export target key "${k}". Expected one of: out, step, stl, glb, drawingSvg.`,
+                },
+              });
+              return;
+            }
+          }
+          if (allowedDirs.length === 0) {
+            sendJsonResponse(res, 403, {
+              ok: false,
+              refusal: {
+                code: 'FILE_SCOPE_DENIED',
+                message: 'Refusing POST /eval export writes when warm session has no configured workspaceDir or allowedDirs.',
+              },
+            });
+            return;
+          }
+          const policy = { allowedDirs, denyHidden: true };
           const resolvedExports: Record<string, string> = {};
           try {
             for (const key of ['out', 'step', 'stl', 'glb', 'drawingSvg'] as const) {
@@ -547,7 +621,12 @@ export async function startWarmMcpHttpSession(
             }
           } catch (err) {
             const ref = toCliRefusal(err, 'FILE_SCOPE_DENIED');
-            const status = ref.code === 'FILE_SCOPE_DENIED' || ref.code === 'HIDDEN_PATH_DENIED' ? 403 : 400;
+            const status =
+              ref.code === 'FILE_SCOPE_DENIED'
+              || ref.code === 'HIDDEN_PATH_DENIED'
+              || ref.code === 'SYMLINK_ESCAPE_DENIED'
+                ? 403
+                : 400;
             sendJsonResponse(res, status, { ok: false, refusal: ref });
             return;
           }
@@ -1068,7 +1147,10 @@ export async function tryEvalViaWarmSession(
   }
 
   // Respect daemon workspaceDir sandbox before routing export-writing requests
-  if (request.exports && desc.workspaceDir) {
+  if (request.exports) {
+    if (!desc.workspaceDir) {
+      return { routed: false, reason: 'Warm session has no workspaceDir configured for scoped export writes.' };
+    }
     const policy = { allowedDirs: [desc.workspaceDir], denyHidden: true };
     for (const key of ['out', 'step', 'stl', 'glb', 'drawingSvg'] as const) {
       const target = request.exports[key];

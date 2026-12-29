@@ -440,8 +440,100 @@ describe('runScriptContract (#4792)', () => {
         assert.equal(commitSc.ok, true);
         assert.equal(commitSc.applied, true);
         assert.notEqual(commitSc.revisionAfter, rev0);
+
+        // Blocker #1 regression: allowAssembly: true MUST succeed on root doc (part omitted AND part: 'base')
+        const asmRootDefault = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'eval_script',
+            arguments: {
+              source: 'add_part({ name: "SubPart" })',
+              allowAssembly: true,
+              dryRun: false,
+            },
+          },
+        });
+        const asmRootRes = asmRootDefault?.result as { isError?: boolean; structuredContent: { ok: boolean; applied: boolean } };
+        assert.notEqual(asmRootRes.isError, true, JSON.stringify(asmRootRes.structuredContent));
+        assert.equal(asmRootRes.structuredContent.ok, true);
+        assert.equal(asmRootRes.structuredContent.applied, true);
+
+        const asmRootExplicitBase = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: {
+            name: 'eval_script',
+            arguments: {
+              source: 'add_part({ name: "SubPart2" })',
+              part: 'base',
+              allowAssembly: true,
+              dryRun: true,
+            },
+          },
+        });
+        assert.notEqual((asmRootExplicitBase?.result as { isError?: boolean }).isError, true);
+
+        // allowAssembly: true on a non-base sub-part instance MUST be refused with ASSEMBLY_SCOPE_DISABLED
+        const snapResp = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'doc_save', arguments: { path: join(dir, 'asm-sub.bcad') } },
+        });
+        assert.notEqual((snapResp?.result as { isError?: boolean }).isError, true);
+        const docJson = JSON.parse(readFileSync(join(dir, 'asm-sub.bcad'), 'utf8')) as { instances?: Array<{ id: string }> };
+        const subId = docJson.instances?.[0]?.id;
+        assert.ok(subId, 'expected created assembly instance id');
+        const asmSubBlocked = await mcp.handleMessage({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: {
+            name: 'eval_script',
+            arguments: {
+              source: 'add_part({ name: "Nested" })',
+              part: subId,
+              allowAssembly: true,
+            },
+          },
+        });
+        const asmSubRes = asmSubBlocked?.result as { isError: boolean; structuredContent: { refusal?: { code: string } } };
+        assert.equal(asmSubRes.isError, true);
+        assert.equal(asmSubRes.structuredContent.refusal?.code, 'ASSEMBLY_SCOPE_DISABLED');
       } finally {
         mcp.dispose();
+      }
+
+      // Blocker #2 regression: eval_script with paramCheck: 'off' strictly validates args, types, and prototype keys
+      const mcpNoParamCheck = await createMcpDispatcher({ workspaceDir: dir, toolExposure: 'full', paramCheck: 'off', loadEnvPlugins: false });
+      try {
+        for (const badArgs of [
+          null,
+          ['not-an-object'],
+          'raw-string',
+          JSON.parse('{"source":"box({w:10,d:10,h:10})","__proto__":{"polluted":true}}'),
+          { source: 123 },
+          { source: null },
+          { source: 'box({w:10,d:10,h:10})', dryRun: 'false' },
+          { source: 'box({w:10,d:10,h:10})', allowAssembly: 'true' },
+          { source: 'box({w:10,d:10,h:10})', allowInterference: 1 },
+          { source: 'box({w:10,d:10,h:10})', dryRun: Number.NaN },
+        ]) {
+          const resp = await mcpNoParamCheck.handleMessage({
+            jsonrpc: '2.0',
+            id: 20,
+            method: 'tools/call',
+            params: { name: 'eval_script', arguments: badArgs as Record<string, unknown> },
+          });
+          const res = resp?.result as { isError: boolean; structuredContent: { refusal?: { code: string } } };
+          assert.equal(res.isError, true, `expected refusal for badArgs=${JSON.stringify(badArgs)}`);
+          assert.equal(res.structuredContent.refusal?.code, 'INVALID_INPUT');
+        }
+      } finally {
+        mcpNoParamCheck.dispose();
       }
 
       // 10. Adversarial fail-closed input guards (zero raw TypeError)
@@ -453,6 +545,18 @@ describe('runScriptContract (#4792)', () => {
       await assert.rejects(
         () => evaluateSinglePass({ source: 'box({w:10,d:10,h:10})', exports: { step: 'bad\0.step' } }),
         /null byte/i,
+      );
+      await assert.rejects(
+        () => evaluateSinglePass({ source: 'box({w:10,d:10,h:10})', allowAssembly: 'true' as unknown as boolean }),
+        /allowAssembly.*boolean/i,
+      );
+      await assert.rejects(
+        () => evaluateSinglePass({ source: 'box({w:10,d:10,h:10})', allowInterference: 1 as unknown as boolean }),
+        /allowInterference.*boolean/i,
+      );
+      await assert.rejects(
+        () => evaluateSinglePass({ source: 'box({w:10,d:10,h:10})', exports: { unknownTarget: 'x.step' } as unknown as Record<string, string> }),
+        /Unknown export target key/i,
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

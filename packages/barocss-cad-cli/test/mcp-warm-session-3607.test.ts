@@ -631,6 +631,74 @@ test('#4927 warm session POST /eval: enforces auth/DNS/sandbox guards, auto-rout
     assert.equal(escapeExport.status, 403);
     assert.equal(JSON.parse(escapeExport.body).refusal.code, 'FILE_SCOPE_DENIED');
 
+    // Blocker #3 regressions: raw prototype-polluting keys, non-boolean flags, unknown export key -> 400 INVALID_INPUT
+    for (const rawJson of [
+      '{"source":"box({ w: 10, d: 10, h: 10 })","__proto__":{"polluted":true}}',
+      '{"source":"box({ w: 10, d: 10, h: 10 })","exports":{"constructor":"x.step"}}',
+      '{"source":"box({ w: 10, d: 10, h: 10 })","allowAssembly":"true"}',
+      '{"source":"box({ w: 10, d: 10, h: 10 })","allowInterference":1}',
+      '{"source":"box({ w: 10, d: 10, h: 10 })","exports":{"bogusKey":"a.step"}}',
+    ]) {
+      const badReq = await rawHttpRequest(handle.port, {
+        method: 'POST',
+        path: '/eval',
+        headers: {
+          Host: `127.0.0.1:${handle.port}`,
+          Authorization: `Bearer ${handle.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: rawJson,
+      });
+      assert.equal(badReq.status, 400, `expected 400 for ${rawJson}, got ${badReq.status}: ${badReq.body}`);
+      assert.equal(JSON.parse(badReq.body).refusal.code, 'INVALID_INPUT');
+    }
+
+    // Symlink escape inside workspaceDir -> HTTP 403 (SYMLINK_ESCAPE_DENIED / FILE_SCOPE_DENIED)
+    const outsideDir = mkdtempSync(join(tmpdir(), 'barocss-warm-symlink-outside-'));
+    try {
+      const linkPath = join(dir, 'escape-link');
+      symlinkSync(outsideDir, linkPath);
+      const symRes = await rawHttpRequest(handle.port, {
+        method: 'POST',
+        path: '/eval',
+        headers: {
+          Host: `127.0.0.1:${handle.port}`,
+          Authorization: `Bearer ${handle.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          source: 'box({ w: 10, d: 10, h: 10 })',
+          exports: { step: join(linkPath, 'escaped.step') },
+        }),
+      });
+      assert.equal(symRes.status, 403, `expected 403 on symlink escape, got ${symRes.status}: ${symRes.body}`);
+      assert.match(JSON.parse(symRes.body).refusal.code, /SYMLINK_ESCAPE_DENIED|FILE_SCOPE_DENIED/);
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    // Security polish: warm session with NO workspaceDir / NO allowedDirs MUST refuse POST /eval export writes with 403
+    const unscopedHandle = await startWarmMcpHttpSession({ toolExposure: 'full' });
+    try {
+      const unscopedWrite = await rawHttpRequest(unscopedHandle.port, {
+        method: 'POST',
+        path: '/eval',
+        headers: {
+          Host: `127.0.0.1:${unscopedHandle.port}`,
+          Authorization: `Bearer ${unscopedHandle.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          source: 'box({ w: 10, d: 10, h: 10 })',
+          exports: { step: join(dir, 'should-not-write.step') },
+        }),
+      });
+      assert.equal(unscopedWrite.status, 403);
+      assert.equal(JSON.parse(unscopedWrite.body).refusal.code, 'FILE_SCOPE_DENIED');
+    } finally {
+      await unscopedHandle.close();
+    }
+
     // 2. Warm repeat evaluation latency (< 15 ms median after 1 warmup call)
     const warmup = await tryEvalViaWarmSession(
       { source: 'const b = box({ w: 25, d: 15, h: 10 })' },

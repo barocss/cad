@@ -217,12 +217,33 @@ function validateOptions(raw: unknown): EvaluateSinglePassOptions {
       message: '`doc` must be a valid StudioDoc object with a `nodes` array.',
     });
   }
+  if (opts.allowAssembly !== undefined && typeof opts.allowAssembly !== 'boolean') {
+    throw new CliRefusalError({
+      code: 'INVALID_INPUT',
+      message: '`allowAssembly` must be a boolean.',
+    });
+  }
+  if (opts.allowInterference !== undefined && typeof opts.allowInterference !== 'boolean') {
+    throw new CliRefusalError({
+      code: 'INVALID_INPUT',
+      message: '`allowInterference` must be a boolean.',
+    });
+  }
   if (opts.exports !== undefined) {
     if (opts.exports === null || typeof opts.exports !== 'object' || Array.isArray(opts.exports)) {
       throw new CliRefusalError({
         code: 'INVALID_INPUT',
         message: '`exports` must be a plain object.',
       });
+    }
+    const allowedExportKeys = new Set(['out', 'step', 'stl', 'glb', 'drawingSvg']);
+    for (const k of Object.keys(opts.exports)) {
+      if (!allowedExportKeys.has(k)) {
+        throw new CliRefusalError({
+          code: 'INVALID_INPUT',
+          message: `Unknown export target key "${k}". Expected one of: out, step, stl, glb, drawingSvg.`,
+        });
+      }
     }
     validateExportPath(opts.exports.out, 'exports.out');
     validateExportPath(opts.exports.step, 'exports.step');
