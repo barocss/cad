@@ -4,6 +4,8 @@ import {
   brepMassProperties,
   checkBrep,
   evaluateCadPart,
+  exportStep,
+  importStep,
   tessellateBrep,
 } from '../dist/index.js';
 
@@ -249,4 +251,81 @@ test('rounded-rectangle top and bottom chamfers with setback d >= corner_r clip 
       { id: 'ch', kind: 'chamfer', target: 'ext', edges: ['ext.side0|ext.top'], distance: 5.5 },
     ],
   }), /too large|RADIUS_EXCEEDS_FACE/);
+});
+
+test('#6012: closed 4-bezier extrude cushion fillet edges=outer completes fast with compact patches at r=4.5 and r=2.25', () => {
+  const mkBez = (p0, c1, c2, p3) => ({
+    kind: 'nurbs',
+    start: p0,
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [p0, c1, c2, p3],
+  });
+  const segs = [
+    mkBez([0, 110], [32, 110], [46, 96], [46, 66]),
+    mkBez([46, 66], [46, 36], [32, 22], [0, 22]),
+    mkBez([0, 22], [-32, 22], [-46, 36], [-46, 66]),
+    mkBez([-46, 66], [-46, 96], [-32, 110], [0, 110]),
+  ];
+  const yzPlane = { origin: [-21, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+  const baseFeatures = [
+    { id: 'cush', kind: 'sketch', profile: 'loop', plane: yzPlane, segments: segs },
+    { id: 'cush_body', kind: 'extrude', sketch: 'cush', height: 42 },
+  ];
+  const base = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: baseFeatures }).outputs[0].brep;
+  const baseVol = brepMassProperties(base, 1).volume;
+  const outerEdges = base.edges.filter(e => e.name?.includes('.top') || e.name?.includes('.bottom')).map(e => e.name);
+  assert.equal(outerEdges.length, 8);
+
+  const vols = new Map();
+  for (const r of [2.25, 4.5]) {
+    const t0 = performance.now();
+    const out = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [...baseFeatures, { id: 'f1', kind: 'fillet', target: 'cush_body', edges: outerEdges, radius: r }],
+    }).outputs[0].brep;
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 6000, `r=${r} exceeded performance ceiling: ${elapsedMs.toFixed(1)} ms`);
+    const chk = checkBrep(out, { strict: true });
+    assert.equal(chk.valid, true, `r=${r} strict check failed: ${chk.issues.join('; ')}`);
+    assert.ok(out.faces.length <= 30, `r=${r} expected compact multi-span fillet patches (<= 30 faces), got ${out.faces.length}`);
+    const vol = brepMassProperties(out, 1).volume;
+    assert.ok(vol < baseVol && vol > baseVol * 0.9, `r=${r} unexpected vol=${vol} vs base=${baseVol}`);
+    const rt = importStep(exportStep(out));
+    const rtVol = brepMassProperties(rt, 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol < 1e-6, `r=${r} STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+    vols.set(r, vol);
+  }
+  assert.ok(vols.get(4.5) < vols.get(2.25), 'larger fillet radius must remove strictly more material');
+
+  // Tilted SE(3) off-origin frame invariance
+  const tiltedPlane = { origin: [15, -18, 24], normal: [0.6, 0, 0.8], xAxis: [0, 1, 0] };
+  const tiltedBase = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'cush', kind: 'sketch', profile: 'loop', plane: tiltedPlane, segments: segs },
+      { id: 'cush_body', kind: 'extrude', sketch: 'cush', height: 42 },
+    ],
+  }).outputs[0].brep;
+  const tiltedOuter = tiltedBase.edges.filter(e => e.name?.includes('.top') || e.name?.includes('.bottom')).map(e => e.name);
+  const tiltedOut = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'cush', kind: 'sketch', profile: 'loop', plane: tiltedPlane, segments: segs },
+      { id: 'cush_body', kind: 'extrude', sketch: 'cush', height: 42 },
+      { id: 'f1', kind: 'fillet', target: 'cush_body', edges: tiltedOuter, radius: 4.5 },
+    ],
+  }).outputs[0].brep;
+  assert.equal(checkBrep(tiltedOut, { strict: true }).valid, true);
+  const tiltedVol = brepMassProperties(tiltedOut, 1).volume;
+  assert.ok(Math.abs(tiltedVol - vols.get(4.5)) / vols.get(4.5) < 1e-6, `SE(3) tilted vol mismatch: ${tiltedVol} vs ${vols.get(4.5)}`);
 });

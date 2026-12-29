@@ -424,7 +424,7 @@ function perpendicularSweepInletWall(body: Brep, edge: Edge, uses: Use[], closed
   return { width: outside - bore, margin: Math.max(10 * linearToleranceMM(scaleMM), 2 * roundoff) };
 }
 
-export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, chamfer?: ChamferProfile, allowCliff = false, geom?: (fid: string) => Geo): { brep: Brep; convex: boolean } {
+export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Point, Q: Point, reach: number[], size: number, kind: EdgeFinishKind, id: string, tol: number, scaleMM: number, chamfer?: ChamferProfile, allowCliff = false, geom?: (fid: string) => Geo, tangentBothEndsInChain = false): { brep: Brep; convex: boolean } {
   const wall = uses.find(u => u.geometry.kind === 'cylinder')!;
   const cyl = wall.geometry as Extract<FaceGeometry, { kind: 'cylinder' }>;
   // The circle's centre on the axis; the radial direction at the start; the axis oriented so that
@@ -488,6 +488,7 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
 
   let supportTurnAwayIdx = -1;
   let clippedApexChamfer = false;
+  let sphericalCornerReach: number[] | undefined;
   if (!cliffTags) {
     const planeIdx = uses.findIndex(u => u.geometry.kind === 'plane');
     const cylIdx = uses.findIndex(u => u.geometry.kind === 'cylinder');
@@ -496,6 +497,52 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
     const legP = planeIdx === 0 ? leg1 : leg2;
     const legC = cylIdx === 0 ? leg1 : leg2;
     if (
+      kind === 'fillet'
+      && !closed
+      && convex
+      && tangentBothEndsInChain
+      && sweep <= Math.PI + 1e-6
+      && wP && wC
+      && wP[0] < -1 + 1e-6
+      && Math.abs(wC[0]) < 1e-6
+      && Math.abs(wC[1]) > 1 - 1e-6
+      && Math.abs(legP - R) <= 1e-5 * Math.max(1, R)
+      && Math.abs(size - R) <= 1e-5 * Math.max(1, R)
+    ) {
+      // Equal-radius convex corner fillet (r === R on a perpendicular cylinder-plane corner, e.g. staged
+      // vertical-corner + top/bottom-loop fillet at the same radius r, #6019): the rolling ball stays
+      // centered on the cylinder axis at (0, sZ * R), sweeping an exact spherical wedge of radius R whose
+      // pole touches the planar cap at (0, 0). Validate cylinder reach along the vertical wall first.
+      const cylNeed = acrossOf(sec[cylIdx], [R, 0], contacts[cylIdx]);
+      const cylLim = trueReach(body, uses[cylIdx].face.id, e, ch, sec[cylIdx], [R, 0], scaleMM, convex, { smooth: Infinity });
+      if (!(cylNeed < cylLim - 1e-6 * scaleMM)) {
+        fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex, size);
+      }
+      const sZ = Math.sign(wC[1]);
+      const zCyl = sZ * R;
+      const gSph = Math.max(t, size) * 0.5;
+      const zOut = -sZ * gSph;
+      profile = sZ < 0
+        ? [
+          { kind: 'arc', start: [0, 0], center: [0, zCyl], direction: 'cw' },
+          { kind: 'line', start: [R, zCyl] },
+          { kind: 'line', start: [R + gSph, zCyl] },
+          { kind: 'line', start: [R + gSph, zOut] },
+          { kind: 'line', start: [0, zOut] },
+        ]
+        : [
+          { kind: 'line', start: [0, zOut] },
+          { kind: 'line', start: [R + gSph, zOut] },
+          { kind: 'line', start: [R + gSph, zCyl] },
+          { kind: 'arc', start: [R, zCyl], center: [0, zCyl], direction: 'cw' },
+          { kind: 'line', start: [0, 0] },
+        ];
+      cliffTags = sZ < 0 ? ['f', 't0', 't1', 't2', 't3'] : ['t0', 't1', 't2', 'f', 't3'];
+      g = gSph;
+      // Keep the spherical wedge strictly within its exact tangent angular sweep [0, sweep] so it never
+      // tangentially overlaps the adjacent equal-radius straight fillet cylinders along their meridian seams.
+      sphericalCornerReach = [0, 0];
+    } else if (
       kind === 'chamfer'
       && !closed
       && convex
@@ -545,5 +592,5 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
       }
     }
   }
-  return finalizeRevolvedTool(body, e, uses, ch, sec, contacts, `a ${kind} of ${+t.toFixed(6)} mm`, profile, R, centre, er0, et0, axis, sweep, closed || clippedApexChamfer, reach, t, g, size, id, scaleMM, convex, supportTurnAwayIdx, cliffTags);
+  return finalizeRevolvedTool(body, e, uses, ch, sec, contacts, `a ${kind} of ${+t.toFixed(6)} mm`, profile, R, centre, er0, et0, axis, sweep, closed || clippedApexChamfer, sphericalCornerReach ?? reach, t, g, size, id, scaleMM, convex, supportTurnAwayIdx, cliffTags);
 }

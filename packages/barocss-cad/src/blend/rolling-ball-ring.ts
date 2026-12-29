@@ -1,18 +1,18 @@
 // Rolling-ball ring fillet & curved-face chamfer solver (R10.2 / R10.5 / R10.5b).
 import { BrepError, type Brep, brepInput, brepGeometry } from '../brep/brep-core.js';
-import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { cross, dot, len, sub, unit, dist, addScaled, clamp, unitCross } from '../core/vec3.js';
-import type { Curve, Point, Surface, XY } from '../types.js';
+import { throwIfCancelled } from '../core/cancel.js';
+import { cross, dot, len, dist, addScaled, clamp, unitCross } from '../core/vec3.js';
+import type { Point, XY } from '../types.js';
 import { QUARTER_CONTACT_TANGENT, quarterSweepContactAt, quarterSweepContactFit, quarterSweepRimPath } from './rolling-contact-fit.js';
-import { finiteRuledContactChart, finiteRuledEndContact, registerFiniteRuledRollingTool, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
+import { finiteRuledContactChart, registerFiniteRuledRollingTool } from '../brep/finite-ruled-contact.js';
 import {
-  chamferSectionOf, invertOn, norm, normalOn, offsetPoint, pointOn, sectionAt, sectionOf, shapeAt, solveChamferStation, solveStation, unfoldSectionApexes,
+  chamferSectionOf, invertOn, normalOn, sectionOf, shapeAt, solveChamferStation, solveStation, unfoldSectionApexes,
   type Section, type Sheet, type Station,
 } from './rolling-ball-sheet.js';
-import { arcMiddle, distanceTo, facesOut, loftTool } from './rolling-ball-loft.js';
+import { loftTool } from './rolling-ball-loft.js';
 import {
-  breakBeyond, breakOnEnd, chainPath, contactOk, contactsOf, getFixedStations, growSides, hermiteStation, marchPast, pastAt, pastEnds, pastSignedDistance, radiusOn, radiusProfile, ringTrace, sideOf, stationOn, strictlyInside,
-  type Check, type Ext, type Face, type FilletReport, type FirstStation, type RingInput, type Side,
+  breakBeyond, breakOnEnd, chainPath, contactOk, contactsOf, getFixedStations, growSides, marchPast, pastAt, pastEnds, radiusOn, radiusProfile, ringTrace, sideOf, stationOn, strictlyInside,
+  type Check, type Ext, type Face, type FilletReport, type RingInput, type Side,
 } from './rolling-ball-chain.js';
 import { cornerFillet } from './rolling-ball-corner.js';
 
@@ -76,7 +76,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   //    bisection to rounding, so the tool's patches break there with the contacts on the seam. An open chain run past
   //    an end goes on, a step at a time, until the section there lies beyond that end's plane (the body ends there; the
   //    Boolean trims the tool), refused where the ball no longer touches both faces first.
-  const g = 0.5 * (chamfer ? Math.max(backA, backB) : r), rawN0 = Math.max(64, 2 * Math.ceil(L / (Math.max(rMin, 1e-3) / 4) / 2)), N0 = chamfer ? Math.min(256, rawN0) : rawN0, h = L / N0, first: { st: Station; a: number; b: number; s: number }[] = [];
+  const g = 0.5 * (chamfer ? Math.max(backA, backB) : r), rawN0 = Math.max(64, 2 * Math.ceil(L / (Math.max(rMin, 1e-3) / 4) / 2)), N0 = chamfer ? Math.min(256, rawN0) : (closed && rawN0 > 256 ? Math.min(Math.max(256, 8 * input.loop.length), rawN0) : rawN0), h = L / N0, first: { st: Station; a: number; b: number; s: number }[] = [];
   const solvePair = (A: Sheet, B: Sheet, x: number, X: Point, t: Point, seedA: XY, seedB: XY): Station | null => {
     if (!chamfer) return solveStation(A, sigma, B, sigma, rAt(x), X, t, seedA, seedB, scaleMM);
     const [dA, dB] = chamferDistancesAt(A, B, X, seedA, seedB);
@@ -354,7 +354,9 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1;
     return (a1 - a0) / span;
   });
-  let N = getFixedStations() ?? N0;
+  // For large closed rings (rawN0 > 256), start Phase 2 from a compact per-break station count (>= 128 so O(h^4)
+  // extrapolation is already asymptotic) instead of blindly starting at 500+ stations (#6012).
+  let N = getFixedStations() ?? (closed && rawN0 > 256 ? Math.min(N0, Math.max(128, 16 * breaks.length)) : N0);
   let usedPerStretch = false;
   const stretchCounts = stretchFrac.map(f => Math.max(4, 2 * Math.round(N * f / 2)));
   for (let tries = 0; ; tries++) {

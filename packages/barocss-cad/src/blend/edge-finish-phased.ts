@@ -7,7 +7,7 @@ import { refuseFillet } from './fillet-section.js';
 import { cross, dist, neg, unitCross } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import {
-  convexAt, normalOf, onCurve, Overflow,
+  convexAt, isStraightCurve, normalOf, onCurve, Overflow,
   type EdgeFinishKind, type Geo, type Use,
 } from './edge-finish-reach.js';
 import { tryBuildLocalSetbackSolid, validateSetbackNumericOptions } from './setback-corner.js';
@@ -86,6 +86,7 @@ export function tryPhasedMixedOrSetbackFillet(params: {
     };
       let balancedMultiInfo: { count: number; where: string; pt: Point; entityIds: string[] } | null = null;
       let hasTwoEdgeMixed = false;
+      const phasedCapFaceNames = new Set<string>();
       for (const [v, incident] of atVertex) {
         const here = [...new Set(incident.filter(e => chain.has(e.id)))];
         if (here.length < 2) continue;
@@ -125,6 +126,62 @@ export function tryPhasedMixedOrSetbackFillet(params: {
           // Balanced N>=4 mixed corner (e.g. 2 convex + 2 concave saddle or 3+3 stepped L-boss): convex pass then concave pass.
           balancedMultiInfo ??= { count: here.length, where, pt, entityIds: here.map(e => e.name ?? e.id) };
           for (const cEdge of convEdges) for (const vEdge of concEdges) addOrder(cEdge.id, vEdge.id);
+        }
+      }
+      // Two-stage vertical-first phasing for planar-cap extrusions with curved (arc/cylinder) side walls (#6019):
+      // At a homogeneous 3-edge corner where two cap edges share a single planar cap face and at least one
+      // incident edge is curved, rounding the transverse vertical edges in Wave 0 creates tangent R=r corner
+      // cylinders so Wave 1 blends the top/bottom loops cleanly with exact spherical corner patches instead of
+      // [VERTEX_BLEND_UNSUPPORTED]. Never introduce cycles against existing mixed-convexity edges or across
+      // orthogonal curved caps sharing a vertex.
+      if (kind === 'fillet' && isPlainCircular && !hasCustomSetback) {
+        const canReach = (start: string, target: string): boolean => {
+          if (start === target) return true;
+          const visited = new Set<string>([start]);
+          const stack = [start];
+          while (stack.length) {
+            const curId = stack.pop()!;
+            for (const next of afterOf.get(curId) ?? []) {
+              if (next === target) return true;
+              if (!visited.has(next)) { visited.add(next); stack.push(next); }
+            }
+          }
+          return false;
+        };
+        const curvedCapFaceIds = new Set<string>();
+        const threeEdgeVerts: { here: Edge[]; fCounts: Map<string, Edge[]> }[] = [];
+        for (const [, incident] of atVertex) {
+          const here = [...new Set(incident.filter(e => chain.has(e.id)))];
+          if (here.length !== 3) continue;
+          const fCounts = new Map<string, Edge[]>();
+          for (const e of here) for (const fid of facesOf(e)) appendToMapArray(fCounts, fid, e);
+          threeEdgeVerts.push({ here, fCounts });
+          const c0 = convex(here[0]);
+          if (convex(here[1]) !== c0 || convex(here[2]) !== c0) continue;
+          const curvedEdges = here.filter(e => !isStraightCurve(e.curve));
+          if (!curvedEdges.length) continue;
+          for (const ce of curvedEdges) {
+            for (const fid of facesOf(ce)) {
+              if (geom(fid).kind === 'plane' && (fCounts.get(fid)?.length ?? 0) === 2) curvedCapFaceIds.add(fid);
+            }
+          }
+        }
+        if (curvedCapFaceIds.size) {
+          for (const { here, fCounts } of threeEdgeVerts) {
+            const c0 = convex(here[0]);
+            if (convex(here[1]) !== c0 || convex(here[2]) !== c0) continue;
+            const matchingCaps = [...curvedCapFaceIds].filter(capId => (fCounts.get(capId)?.length ?? 0) === 2);
+            if (matchingCaps.length !== 1) continue;
+            const capId = matchingCaps[0];
+            const capPair = fCounts.get(capId)!;
+            const trans = here.find(e => !capPair.includes(e));
+            if (!trans) continue;
+            if (canReach(capPair[0].id, trans.id) || canReach(capPair[1].id, trans.id)) continue;
+            addOrder(trans.id, capPair[0].id);
+            addOrder(trans.id, capPair[1].id);
+            const capFace = body.faces.find(f => f.id === capId);
+            if (capFace?.name) phasedCapFaceNames.add(capFace.name.replace(/#\d+$/, ''));
+          }
         }
       }
     if (inDag.size) {
@@ -213,6 +270,36 @@ export function tryPhasedMixedOrSetbackFillet(params: {
                 for (const e of cands) {
                   const nm = e.name ?? e.id;
                   if (!seen.has(nm)) {
+                    seen.add(nm);
+                    matched.push(nm);
+                  }
+                }
+              }
+              // Include tangent corner-arc cap edges created when Wave 0 rounded vertical corners onto a phased cap (#6019),
+              // ONLY when both endpoints bridge already-matched Wave 1 edges on that cap face so partial selections
+              // never silently fillet unselected edges.
+              if (phasedCapFaceNames.size) {
+                const matchedCapVertsByCap = new Map<string, Set<string>>();
+                for (const nm of seen) {
+                  if (!nm.includes('|')) continue;
+                  const ce = cur.edges.find(e => (e.name ?? e.id) === nm);
+                  if (!ce) continue;
+                  for (const part of nm.split('|').map(x => x.replace(/#\d+$/, ''))) {
+                    if (!phasedCapFaceNames.has(part)) continue;
+                    let vs = matchedCapVertsByCap.get(part);
+                    if (!vs) matchedCapVertsByCap.set(part, vs = new Set());
+                    for (const vid of ce.vertices) vs.add(vid);
+                  }
+                }
+                for (const e of cur.edges) {
+                  const nm = e.name ?? e.id;
+                  if (seen.has(nm) || !nm.includes('|') || e.vertices.length < 2) continue;
+                  const parts = nm.split('|').map(x => x.replace(/#\d+$/, ''));
+                  const capPart = parts.find(p => phasedCapFaceNames.has(p));
+                  const hasWave0Face = parts.some(p => p === `${id}.face`);
+                  if (!capPart || !hasWave0Face) continue;
+                  const capVerts = matchedCapVertsByCap.get(capPart);
+                  if (capVerts && e.vertices.every(vid => capVerts.has(vid))) {
                     seen.add(nm);
                     matched.push(nm);
                   }

@@ -468,13 +468,18 @@ test('#6041: box(20x20x10) all-12-edge fillet r=8 refuses symmetrically with RAD
   assert.match(caught.message, /max radius 5 mm/i);
   assert.doesNotMatch(caught.message, /inside a circle/i);
 
-  // Open arc after single-edge r=8 fillet also reports RADIUS_EXCEEDS_FACE (never bogus closed-circle message)
+  // Open quarter-circle transition arc: equal radius r === R (8 mm) succeeds as an exact spherical octant corner
+  // (#6019), while strictly oversized r = 8.5 > R reports RADIUS_EXCEEDS_FACE (never bogus closed-circle message, #6041).
   const afterSingle = finishBrepEdges(box, ['b.bottom|b.side0'], 8, 'fillet', 'f_one');
   const arcEdge = afterSingle.edges.find((e) => e.name?.includes('b.side1') && e.name?.includes('f_one.face'));
   assert.ok(arcEdge, 'expected open quarter-circle transition edge');
+  const equalSph = finishBrepEdges(afterSingle, [arcEdge.name], 8, 'fillet', 'f_arc_eq');
+  assert.equal(checkBrep(equalSph, { strict: true }).valid, true);
+  const expectedEqVol = 20 * 20 * 10 - (1 - Math.PI / 4) * 64 * (12 + 12 + 2) - 512 * (1 - Math.PI / 6);
+  assert.ok(Math.abs(brepMassProperties(equalSph, 1).volume - expectedEqVol) / expectedEqVol < 1e-6);
   let arcCaught;
   assert.throws(
-    () => finishBrepEdges(afterSingle, [arcEdge.name], 8, 'fillet', 'f_arc'),
+    () => finishBrepEdges(afterSingle, [arcEdge.name], 8.5, 'fillet', 'f_arc'),
     (err) => { arcCaught = err; return true; },
   );
   assert.match(arcCaught.message, /RADIUS_EXCEEDS_FACE/);

@@ -1,9 +1,9 @@
 // Rolling-ball lofting, ring tool construction, and end-plane/contact helpers.
-import { BrepError, buildBrep, type AnalyticSurfaceDescriptor, type Brep, bilinearSurface, brepInput, isForward, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, type AnalyticSurfaceDescriptor, type Brep, bilinearSurface, brepInput, isForward, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
 import { analyticCylinder, analyticTorus } from '../brep/analytic-descriptor.js';
 import { throwIfCancelled } from '../core/cancel.js';
 import { basis, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, dist, addScaled, subScaled, clamp, neg, div3, reject3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, solveDenseLinearMulti, sub, unit, dist, addScaled, clamp, neg, div3, reject3 } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
 import {
   invertOn, pointOn, sectionAt, sheetOf,
@@ -91,9 +91,10 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   // (A G2 section's inner poles, each along the chain: the fillet a quartic across, weights 1, R10.5b.)
   const inner = used[0].poles ? used[0].poles.map((_, j) => used.map(s => s.poles![j] as number[])) : null;
   // Patches: between the breaks, each cut into pieces of at most `per` spans; an open loft ends at its last station.
-  // Linear-section (chamfer) strips use wider multi-span patches (up to 48 spans) to keep multi-patch Boolean face
-  // counts compact without relaxing contact/section tolerance (#5438).
-  const per = maxSpansPerPatch ?? (used[0].linear ? 96 : 13), cuts = [...new Set(closed ? breaks : [0, ...breaks])].filter(c => closed || (c >= 0 && c < n - 1)).sort((x, y) => x - y), bounds: number[] = [];
+  // Linear-section (chamfer) strips use up to 96 spans; high-station closed curved fillet rings (n > 260, i.e. >520 stations)
+  // use up to 56 spans (59 poles <= 64) so smooth multi-station NURBS rings stay compact in downstream analytic Booleans
+  // without changing patch counts on compact/open rings or relaxing tolerance (#5438, #6012).
+  const per = maxSpansPerPatch ?? (used[0].linear ? 96 : (closed && n > 260) ? 56 : 13), cuts = [...new Set(closed ? breaks : [0, ...breaks])].filter(c => closed || (c >= 0 && c < n - 1)).sort((x, y) => x - y), bounds: number[] = [];
   const end = closed ? cuts[0] + n : n - 1;
   for (let k = 0; k < cuts.length; k++) {
     const x = cuts[k], y = k + 1 < cuts.length ? cuts[k + 1] : end, pieces = Math.ceil((y - x) / per);
