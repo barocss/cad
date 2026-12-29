@@ -83,6 +83,8 @@ export type CadModelCode =
   // direct (NURBS) editing and IGES
   | 'DIRECT_SOURCE' | 'DIRECT_PICK' | 'DIRECT_DEGREE' | 'DIRECT_LOOP' | 'DIRECT_VALUE' | 'DIRECT_KNOT' | 'DIRECT_LOFT' | 'DIRECT_RANGE'
   | 'DIRECT_PLANE' | 'DIRECT_INTERSECT' | 'DIRECT_ID' | 'IGES_READ' | 'IGES_EXPORT' | 'TRIM_CURVE'
+  // flexible cable / hose static chain solver (#4937)
+  | 'CABLE_INVALID_ANCHOR' | 'CABLE_LENGTH_TOO_SHORT' | 'CABLE_INVALID_PARAMETER' | 'CABLE_INVALID_OBSTACLE' | 'CABLE_SOLVER_NON_CONVERGENT'
   // the person's row files, libraries, archives, the chat's merge
   // versions, compare and merge (CG6, versions/codes.ts)
   | VersionCode
