@@ -1219,6 +1219,18 @@ export function normalizeGcsSketch2(sketch: GcsSketch2): GcsSketch2 {
   for (let i = 0; i < sketch.points.length; i++) {
     assertSafeGcsRecord(sketch.points[i], `points[${i}]`);
   }
+  if (sketch.lines !== undefined && !Array.isArray(sketch.lines)) {
+    throw new RangeError('GCS2D: sketch.lines must be an array when provided');
+  }
+  if (sketch.circles !== undefined && !Array.isArray(sketch.circles)) {
+    throw new RangeError('GCS2D: sketch.circles must be an array when provided');
+  }
+  if (sketch.arcs !== undefined && !Array.isArray(sketch.arcs)) {
+    throw new RangeError('GCS2D: sketch.arcs must be an array when provided');
+  }
+  if (sketch.splines !== undefined && !Array.isArray(sketch.splines)) {
+    throw new RangeError('GCS2D: sketch.splines must be an array when provided');
+  }
 
   let linesChanged = false;
   const lines = sketch.lines?.map((raw, i): GcsLine2 => {

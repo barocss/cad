@@ -31,6 +31,16 @@ export interface NormalizedFeaBoundaryInput<TConstraint, TLoad> {
 }
 
 const RATIO_TOLERANCE = 1e-12;
+const FORBIDDEN_OWN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Rejects own prototype-polluting keys (`__proto__`, `constructor`, `prototype`) on plain input objects. */
+export function assertNoForbiddenInputKeys(obj: object, context: string): void {
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_OWN_KEYS.has(key)) {
+      throw new RangeError(`${context} contains forbidden property key "${key}"`);
+    }
+  }
+}
 
 /**
  * Resolves Poisson's ratio from either `poissonsRatio` or `poissonRatio`,
@@ -42,6 +52,7 @@ export function resolvePoissonsRatio(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('material input must be an object');
   }
+  assertNoForbiddenInputKeys(input, 'material input');
   const plural = input.poissonsRatio;
   const singular = input.poissonRatio;
 
@@ -82,6 +93,7 @@ export function resolveOptionalPoissonsRatio(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('material input must be an object');
   }
+  assertNoForbiddenInputKeys(input, 'material input');
   if (input.poissonsRatio === undefined && input.poissonRatio === undefined) {
     return defaultValue;
   }
@@ -96,6 +108,7 @@ export function normalizeFeaMaterialInput(input: FeaMaterialInputLike): Normaliz
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('material input must be an object');
   }
+  assertNoForbiddenInputKeys(input, 'material input');
   if (typeof input.youngsModulusMPa !== 'number' || !Number.isFinite(input.youngsModulusMPa) || !(input.youngsModulusMPa > 0)) {
     throw new RangeError(`youngsModulusMPa must be finite and positive (got ${String(input.youngsModulusMPa)})`);
   }
@@ -128,6 +141,7 @@ export function normalizeFeaBoundaryInput<TConstraint, TLoad>(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('boundary input must be an object');
   }
+  assertNoForbiddenInputKeys(input, 'boundary input');
   if (input.constraints !== undefined && input.fixedConstraints !== undefined) {
     throw new RangeError('provide either constraints or fixedConstraints, not both');
   }

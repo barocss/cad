@@ -265,5 +265,17 @@ describe('FEA input alias normalization (#4802)', () => {
     );
     assert.throws(() => voxelizeBrepToHexFeaMesh(box, null as never), RangeError);
     assert.throws(() => voxelizeBrepToHexFeaMesh(box, { targetVoxelSizeMM: Number.NaN }), RangeError);
+
+    // Own prototype-polluting keys must be rejected across material, boundary, and voxel options
+    const poisonedMat = JSON.parse('{"youngsModulusMPa":200000,"poissonRatio":0.3,"__proto__":{"polluted":true}}');
+    const poisonedBoundary = JSON.parse('{"constraints":[],"loads":[],"constructor":{"polluted":true}}');
+    const poisonedVoxel = JSON.parse('{"targetVoxelSizeMM":5,"__proto__":{"polluted":true}}');
+    const poisonedVoxelOpt = JSON.parse('{"minAxisDivisions":2,"prototype":{"polluted":true}}');
+    assert.throws(() => resolvePoissonsRatio(poisonedMat), /forbidden property key/);
+    assert.throws(() => resolveOptionalPoissonsRatio(poisonedMat, 0.3), /forbidden property key/);
+    assert.throws(() => normalizeFeaMaterialInput(poisonedMat), /forbidden property key/);
+    assert.throws(() => normalizeFeaBoundaryInput(poisonedBoundary), /forbidden property key/);
+    assert.throws(() => voxelizeBrepToHexFeaMesh(box, poisonedVoxel), /forbidden property key/);
+    assert.throws(() => voxelizeBrepToHexFeaMesh(box, 5, poisonedVoxelOpt), /forbidden property key/);
   });
 });

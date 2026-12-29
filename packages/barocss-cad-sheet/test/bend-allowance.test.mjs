@@ -118,4 +118,6 @@ test('din6935EffectiveKFactor supports both positional and options-object overlo
 
   assert.throws(() => din6935EffectiveKFactor(null), /plain object/);
   assert.throws(() => din6935EffectiveKFactor({ baseKFactor: 0.38, innerRadius: 2, thickness: 2 }, 2), /not both/);
+  const poisoned = JSON.parse('{"baseKFactor":0.38,"innerRadius":2,"thickness":2,"__proto__":{"polluted":true}}');
+  assert.throws(() => din6935EffectiveKFactor(poisoned), /forbidden property key/);
 });

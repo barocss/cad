@@ -7,6 +7,19 @@ export const NUT_FACTORS = Object.freeze({
   zincPlated: 0.22,
 });
 
+const FORBIDDEN_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertSafeOptionsObject(obj: unknown, fnName: string): void {
+  if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new RangeError(`${fnName}: options must be a plain object`);
+  }
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_OPTION_KEYS.has(key)) {
+      throw new RangeError(`${fnName}: options contains forbidden property key "${key}"`);
+    }
+  }
+}
+
 function assertFinitePositive(name: string, value: number): void {
   if (!Number.isFinite(value) || value <= 0) {
     throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
@@ -51,9 +64,7 @@ export function computeTighteningTorqueNm(
   let f: number;
   let k: number;
   if (typeof nominalDiameterMmOrOptions === 'object') {
-    if (nominalDiameterMmOrOptions === null || Array.isArray(nominalDiameterMmOrOptions)) {
-      throw new RangeError('computeTighteningTorqueNm: options must be a plain object');
-    }
+    assertSafeOptionsObject(nominalDiameterMmOrOptions, 'computeTighteningTorqueNm');
     if (preloadN !== undefined || nutFactorK !== undefined) {
       throw new RangeError(
         'computeTighteningTorqueNm: pass either positional (nominalDiameterMm, preloadN, nutFactorK?) or an options object, not both',
@@ -93,9 +104,7 @@ export function computeBoltPreloadN(
   let d: number;
   let k: number;
   if (typeof torqueNmOrOptions === 'object') {
-    if (torqueNmOrOptions === null || Array.isArray(torqueNmOrOptions)) {
-      throw new RangeError('computeBoltPreloadN: options must be a plain object');
-    }
+    assertSafeOptionsObject(torqueNmOrOptions, 'computeBoltPreloadN');
     if (nominalDiameterMm !== undefined || nutFactorK !== undefined) {
       throw new RangeError(
         'computeBoltPreloadN: pass either positional (torqueNm, nominalDiameterMm, nutFactorK?) or an options object, not both',

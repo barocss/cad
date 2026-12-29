@@ -107,6 +107,11 @@ export function din6935EffectiveKFactor(
     if (baseKFactorOrOptions === null || Array.isArray(baseKFactorOrOptions)) {
       throw sheetMetalError('PARAMETER', 'din6935EffectiveKFactor options must be a plain object');
     }
+    for (const key of Object.getOwnPropertyNames(baseKFactorOrOptions)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        throw sheetMetalError('PARAMETER', `din6935EffectiveKFactor options contains forbidden property key "${key}"`);
+      }
+    }
     if (innerRadius !== undefined || thickness !== undefined || threshold !== undefined) {
       throw sheetMetalError(
         'PARAMETER',

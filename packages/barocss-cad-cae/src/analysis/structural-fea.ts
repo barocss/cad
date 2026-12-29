@@ -8,7 +8,11 @@ import { tessellateBrep } from '@barocss/cad/brep';
 
 import type { Vec3 } from '@barocss/cad';
 import { assertIntegerRange, assertOwnKey, assertPositive } from '../internal/validation.js';
-import { normalizeFeaBoundaryInput, resolvePoissonsRatio } from './material-input.js';
+import {
+  assertNoForbiddenInputKeys,
+  normalizeFeaBoundaryInput,
+  resolvePoissonsRatio,
+} from './material-input.js';
 
 const MAX_FEA_ITERATIONS = 100_000;
 
@@ -1896,6 +1900,7 @@ export function voxelizeBrepToHexFeaMesh(
     if (targetVoxelSizeMMOrOptions === null || Array.isArray(targetVoxelSizeMMOrOptions)) {
       throw new RangeError('voxelizeBrepToHexFeaMesh: options must be a plain object with targetVoxelSizeMM');
     }
+    assertNoForbiddenInputKeys(targetVoxelSizeMMOrOptions, 'voxelizeBrepToHexFeaMesh options');
     if (options !== undefined) {
       throw new RangeError('voxelizeBrepToHexFeaMesh: pass either (brep, targetVoxelSizeMM, options?) or (brep, { targetVoxelSizeMM, ... }), not both');
     }
@@ -1903,8 +1908,11 @@ export function voxelizeBrepToHexFeaMesh(
     resolvedOptions = targetVoxelSizeMMOrOptions;
   } else {
     targetVoxelSizeMM = targetVoxelSizeMMOrOptions;
-    if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {
-      throw new RangeError('voxelizeBrepToHexFeaMesh: options must be an object when provided');
+    if (options !== undefined) {
+      if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+        throw new RangeError('voxelizeBrepToHexFeaMesh: options must be an object when provided');
+      }
+      assertNoForbiddenInputKeys(options, 'voxelizeBrepToHexFeaMesh options');
     }
     resolvedOptions = options ?? {};
   }

@@ -21,6 +21,19 @@ import type {
 } from './types.js';
 import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
+const FORBIDDEN_MATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertNoForbiddenMateKeys(obj: object, context: string): void {
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_MATE_KEYS.has(key)) {
+      throw new CadAssemblyError(
+        CadAssemblyDiagnosticCode.INPUT,
+        `${context} contains forbidden property key "${key}"`,
+      );
+    }
+  }
+}
+
 const IDENTITY_QUAT: Quat4 = Object.freeze([0, 0, 0, 1] as const);
 const ZERO_POINT: Point = Object.freeze([0, 0, 0]) as Point;
 const DEFAULT_STEEL_DENSITY = 7850;
@@ -729,6 +742,7 @@ export class Assembly implements AssemblyLike {
     if (!mate || typeof mate !== 'object' || Array.isArray(mate)) {
       throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, 'mate must be an object');
     }
+    assertNoForbiddenMateKeys(mate, 'mate');
     const cleanId = typeof mate.id === 'string' ? mate.id.trim() : '';
     if (!cleanId) {
       throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, 'mate id must be non-empty');

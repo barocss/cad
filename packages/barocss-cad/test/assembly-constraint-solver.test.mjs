@@ -987,4 +987,16 @@ test('Distance mate accepts backward-compatible distance alias and rejects confl
       }),
     /requires a finite distanceMm/,
   );
+
+  // Own prototype-polluting keys on mate payloads must throw CadAssemblyError before spreading
+  const poisonedDistanceMate = JSON.parse(
+    '{"id":"d_poison","kind":"distance","distance":10,"targetA":{"part":"base","side":"top"},"targetB":{"part":"cap","side":"bottom"},"__proto__":{"polluted":true}}',
+  );
+  assert.throws(
+    () => createAssembly('DistPoison')
+      .addPart('base', base, { fixed: true })
+      .addPart('cap', cap)
+      .addMate(poisonedDistanceMate),
+    /forbidden property key/,
+  );
 });

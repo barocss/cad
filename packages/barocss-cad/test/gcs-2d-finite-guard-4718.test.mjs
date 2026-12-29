@@ -106,4 +106,16 @@ test('normalizeGcsSketch2 & solveGcs2D canonicalize entity/constraint aliases an
     '{"points":[{"id":"p0","x":0,"y":0,"fixed":true}],"constraints":[{"id":"c1","kind":"fixed","pointId":"p0","x":0,"y":0,"__proto__":{"polluted":true}}]}',
   );
   assert.throws(() => solveGcs2D(poisoned), /forbidden property key/);
+
+  // Non-array optional entity collections must throw RangeError (never raw TypeError or silent skip)
+  for (const field of ['lines', 'circles', 'arcs', 'splines']) {
+    assert.throws(
+      () => normalizeGcsSketch2({
+        points: [{ id: 'p0', x: 0, y: 0, fixed: true }],
+        [field]: {},
+        constraints: [],
+      }),
+      RangeError,
+    );
+  }
 });
