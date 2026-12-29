@@ -2073,3 +2073,245 @@ test('#6096: closed 4-Bezier & mixed-curve loft/surface_loft/revolve/extrude sec
   assert.equal(vCompact.ok, true, `#6096 compact spline/rect/circle loft failed: ${vCompact.errors.join('; ')}`);
   assert.ok((vCompact.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6096 compact rtErr=${vCompact.roundTripVolRelErr}`);
 });
+
+test('#6097: sweep supports closed-loop paths (move/bezier/close, circle, rect r=, slot, ellipse, spline, polygon, ngon) with Pappus volume, STEP manifold, downstream fillet/boolean, and fold-over guards', () => {
+  const assertClosedSweep = (
+    label: string,
+    src: string,
+    opts?: { readonly expectedVol?: number; readonly volTol?: number; readonly checkFixedPoint?: boolean },
+  ): number => {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `#6097 [${label}] compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) return 0;
+    assert.equal(c.warnings.length, 0, `#6097 [${label}] unexpected warnings: ${c.warnings.join(' | ')}`);
+    const breps = partBreps(c.doc);
+    assert.equal(breps.length, 1, `#6097 [${label}] expected 1 body`);
+    const rep = checkBrep(breps[0].brep, { strict: true });
+    assert.equal(rep.valid, true, `#6097 [${label}] strict B-Rep failed: ${rep.issues.join('; ')}`);
+    assert.equal(breps[0].brep.shells.filter((s) => !s.closed).length, 0, `#6097 [${label}] open shells`);
+    const vol = c.evalResult.bodies[0].volume ?? 0;
+    assert.ok(vol > 0, `#6097 [${label}] positive volume`);
+    if (opts?.expectedVol !== undefined) {
+      const relErr = Math.abs(vol - opts.expectedVol) / opts.expectedVol;
+      assert.ok(relErr <= (opts.volTol ?? 1e-5), `#6097 [${label}] Pappus vol=${vol} expected=${opts.expectedVol} relErr=${relErr}`);
+    }
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6097 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6097 [${label}] rtErr=${v.roundTripVolRelErr}`);
+    if (opts?.checkFixedPoint !== false) {
+      const fp = verifyBarocadRoundTripFixedPoint(src);
+      assert.equal(fp.ok, true, `#6097 [${label}] fixed-point RT failed: ${fp.errors.join('; ')}`);
+    }
+    const stepText = exportStudioStep(c.doc, { name: label }).text;
+    const stepMan = verifyStepClosedShellManifold(stepText);
+    assert.equal(stepMan.valid, true, `#6097 [${label}] STEP manifold failed: ${JSON.stringify(stepMan)}`);
+    return vol;
+  };
+
+  // 1. Exact #6097 oval headphone earpad repro (4-Bezier closed loop + circle r=8) + implicit closure + CW/CCW parity
+  const exactOvalSrc = [
+    'part oval_pad_repro:',
+    '  sketch oval on xy:',
+    '    move [0, 40]',
+    '    bezier c1=[20, 40] c2=[34, 24] to=[34, 0]',
+    '    bezier c1=[34, -24] c2=[20, -40] to=[0, -40]',
+    '    bezier c1=[-20, -40] c2=[-34, -24] to=[-34, 0]',
+    '    bezier c1=[-34, 24] c2=[-20, 40] to=[0, 40]',
+    '    close',
+    '  sketch sec on xz:',
+    '    circle r=8',
+    '  sweep ring profile=sec path=oval',
+  ].join('\n');
+  const volOvalCw = assertClosedSweep('exact_6097_oval', exactOvalSrc);
+  const volOvalImplicit = assertClosedSweep('implicit_closed_bezier', exactOvalSrc.replace('    close\n', ''));
+  assert.ok(Math.abs(volOvalCw - volOvalImplicit) / volOvalCw <= 1e-12);
+  const ovalCcwSrc = [
+    'sketch oval on xy:',
+    '  move [0, 40]',
+    '  bezier c1=[-20, 40] c2=[-34, 24] to=[-34, 0]',
+    '  bezier c1=[-34, -24] c2=[-20, -40] to=[0, -40]',
+    '  bezier c1=[20, -40] c2=[34, -24] to=[34, 0]',
+    '  bezier c1=[34, 24] c2=[20, 40] to=[0, 40]',
+    '  close',
+    'sketch sec on xz:',
+    '  circle r=8',
+    'sweep ring profile=sec path=oval',
+  ].join('\n');
+  const volOvalCcw = assertClosedSweep('oval_ccw_parity', ovalCcwSrc);
+  assert.ok(Math.abs(volOvalCw - volOvalCcw) / volOvalCw <= 1e-6, `CW vs CCW drift: ${volOvalCw} vs ${volOvalCcw}`);
+
+  // 2. Closed-form Pappus volume verification: circle O-ring, hollow O-ring tube, stadium rect r=, slot gasket
+  assertClosedSweep(
+    'circle_oring',
+    'sketch path_c on xy:\n  circle r=30\nsketch sec on xz:\n  circle r=5\nsweep oring profile=sec path=path_c',
+    { expectedVol: Math.PI * 25 * 2 * Math.PI * 30, volTol: 1e-6 },
+  );
+  assertClosedSweep(
+    'hollow_oring_tube',
+    'sketch path_c on xy:\n  circle r=30\nsketch sec on xz:\n  circle r=8\n  hole circle r=5\nsweep tube profile=sec path=path_c',
+    { expectedVol: Math.PI * (64 - 25) * 2 * Math.PI * 30, volTol: 1e-6 },
+  );
+  const stadiumPerim = 2 * (80 - 32) + 2 * (44 - 32) + 2 * Math.PI * 16;
+  const roundedRectArea = 4 * 6 - (4 - Math.PI) * 1 * 1;
+  assertClosedSweep(
+    'stadium_bezel_rect_r',
+    'sketch bezel_path on xy:\n  rect w=80 h=44 r=16\nsketch prof on xz:\n  rect w=4 h=6 r=1\nsweep bezel profile=prof path=bezel_path',
+    { expectedVol: roundedRectArea * stadiumPerim, volTol: 1e-6 },
+  );
+  const slotPerim = 2 * (80 - 32) + Math.PI * 32;
+  assertClosedSweep(
+    'slot_gasket',
+    'sketch slot_path on xy:\n  slot w=80 h=32\nsketch prof on xz:\n  circle r=4\nsweep gasket profile=prof path=slot_path',
+    { expectedVol: Math.PI * 16 * slotPerim, volTol: 1e-6 },
+  );
+
+  // 3. Ellipse, closed spline, sharp rect, polygon on yz, ngon on plane_at_angle, tilted SE(3) with Bezier & L-shape profiles
+  assertClosedSweep(
+    'ellipse_ring',
+    'sketch ell_path on xy:\n  ellipse rx=40 ry=24\nsketch prof on xz:\n  circle r=5\nsweep ell_ring profile=prof path=ell_path',
+  );
+  assertClosedSweep(
+    'closed_spline_ring',
+    'sketch sp_path on xy:\n  spline [[0, 35], [28, 12], [22, -28], [-22, -28], [-28, 12]] closed=true\nsketch prof on xz:\n  circle r=4\nsweep sp_ring profile=prof path=sp_path',
+  );
+  assertClosedSweep(
+    'sharp_rect_frame',
+    'sketch rect_p on xy:\n  rect w=60 h=40\nsketch prof on xz:\n  circle r=3\nsweep frame profile=prof path=rect_p',
+  );
+  assertClosedSweep(
+    'closed_polygon_yz',
+    'sketch poly_p on yz:\n  polygon [[-25, -20], [25, -20], [35, 15], [0, 30], [-35, 15]]\nsketch prof on xy:\n  rect w=4 h=4\nsweep poly_ring profile=prof path=poly_p',
+  );
+  assertClosedSweep(
+    'plane_at_angle_ngon',
+    'plane_at_angle p_ang axis=x angle=35\nsketch hex_p on p_ang:\n  ngon sides=6 r=30 corner_r=6\nsketch prof on xz:\n  circle r=3.5\nsweep hex_ring profile=prof path=hex_p',
+  );
+  assertClosedSweep(
+    'tilted_se3_bezier_prof',
+    [
+      'sketch p on xy at=[15, -10, 25] rot=[20, -15, 30]:',
+      '  rect w=70 h=40 r=14',
+      'sketch prof on xz:',
+      '  move [-3, -2]',
+      '  line [3, -2]',
+      '  bezier c1=[4, 1] c2=[2, 4] to=[0, 4]',
+      '  bezier c1=[-2, 4] c2=[-4, 1] to=[-3, -2]',
+      '  close',
+      'sweep tilted profile=prof path=p',
+    ].join('\n'),
+  );
+  assertClosedSweep(
+    'nonconvex_L_profile_closed_sweep',
+    [
+      'sketch bp on xy:',
+      '  rect w=80 h=44 r=16',
+      'sketch lprof on xz:',
+      '  polygon [[-4, -4], [4, -4], [4, -1], [-1, -1], [-1, 4], [-4, 4]]',
+      'sweep l_bezel profile=lprof path=bp',
+    ].join('\n'),
+    { expectedVol: (8 * 3 + 3 * 5) * stadiumPerim, volTol: 1e-4 },
+  );
+
+  // 4. Downstream fillet & boolean subtract on closed-loop swept stadium bezel (with exact Pappus fillet volume)
+  const expectedFilletBezelVol = (8 * 10 - 2 * (1 - Math.PI / 4) * 1.5 * 1.5) * stadiumPerim;
+  assertClosedSweep(
+    'downstream_fillet_bezel',
+    'sketch bp on xy:\n  rect w=80 h=44 r=16\nsketch prof on xz:\n  rect w=8 h=10\nsweep rim profile=prof path=bp\nfillet rim r=1.5 edges=top',
+    { expectedVol: expectedFilletBezelVol, volTol: 1e-6 },
+  );
+  assertClosedSweep(
+    'downstream_boolean_bezel',
+    'sketch bp on xy:\n  rect w=80 h=44 r=16\nsketch prof on xz:\n  rect w=6 h=8\nsweep rim profile=prof path=bp\nbox notch size=[10, 20, 20] at=[0, 22, 0]\nsubtract rim notch',
+  );
+
+  // 5. Adversarial refusals: fold-over self-intersection & holed path sketch
+  for (const [label, badSrc, expectedKind] of [
+    [
+      'circle_foldover',
+      'sketch tight on xy:\n  circle r=10\nsketch huge on xz:\n  circle r=15\nsweep bad profile=huge path=tight',
+      'geometry_refused',
+    ],
+    [
+      'bezier_foldover',
+      [
+        'sketch tight_oval on xy:',
+        '  move [0, 15]',
+        '  bezier c1=[6, 15] c2=[10, 9] to=[10, 0]',
+        '  bezier c1=[10, -9] c2=[6, -15] to=[0, -15]',
+        '  bezier c1=[-6, -15] c2=[-10, -9] to=[-10, 0]',
+        '  bezier c1=[-10, 9] c2=[-6, 15] to=[0, 15]',
+        '  close',
+        'sketch huge_sec on xz:',
+        '  circle r=14',
+        'sweep bad profile=huge_sec path=tight_oval',
+      ].join('\n'),
+      'geometry_refused',
+    ],
+    [
+      'holed_path_refusal',
+      'sketch bad_p on xy:\n  circle r=30\n  hole circle r=10\nsketch prof on xz:\n  circle r=3\nsweep bad profile=prof path=bad_p',
+      'geometry_refused',
+    ],
+    [
+      'sharp_rect_miter_foldover',
+      'sketch p on xy:\n  rect w=40 h=30\nsketch s on xz:\n  circle r=16\nsweep bad profile=s path=p',
+      'geometry_refused',
+    ],
+    [
+      'concave_u_channel_self_touch',
+      'sketch p on xy:\n  polygon [[-30,-20],[30,-20],[30,20],[15,20],[15,-5],[-15,-5],[-15,20],[-30,20]]\nsketch s on xz:\n  circle r=10\nsweep bad profile=s path=p',
+      'geometry_refused',
+    ],
+  ] as const) {
+    const r = compileBarocad(badSrc);
+    assert.equal(r.ok, false, `#6097 [${label}] expected refusal`);
+    if (!r.ok) {
+      assert.equal(r.diagnostic?.kind, expectedKind, `#6097 [${label}] diag=${JSON.stringify(r.diagnostic)}`);
+    }
+  }
+
+  // 6. Critic R1 regressions:
+  // (a) Symmetric non-circular conic (rho=0.06 & rho=0.25 elliptic, rho=0.65 & rho=0.8 hyperbolic) closed loop sweeps round-trip losslessly
+  for (const [rho, scale, profR] of [
+    [0.06, 500, 2],
+    [0.25, 30, 2],
+    [0.65, 30, 2],
+    [0.8, 120, 2],
+  ] as const) {
+    const conicSrc = [
+      'sketch c_path on xy:',
+      `  move [0, ${scale}]`,
+      `  conic to=[${scale}, 0] via=[${scale}, ${scale}] rho=${rho}`,
+      `  conic to=[0, -${scale}] via=[${scale}, -${scale}] rho=${rho}`,
+      `  conic to=[-${scale}, 0] via=[-${scale}, -${scale}] rho=${rho}`,
+      `  conic to=[0, ${scale}] via=[-${scale}, ${scale}] rho=${rho}`,
+      '  close',
+      'sketch sec on xz:',
+      `  circle r=${profR}`,
+      'sweep c_ring profile=sec path=c_path',
+    ].join('\n');
+    const cCon = compileBarocad(conicSrc);
+    assert.equal(cCon.ok, true, `#6097 conic rho=${rho} failed: ${cCon.ok ? '' : cCon.errors.join('; ')}`);
+    if (cCon.ok) {
+      const decCon = decompileStudioDocToBarocad(cCon.doc);
+      assert.match(decCon, /\bconic to=/, `conic rho=${rho} must decompile as conic (not circular arc):\n${decCon}`);
+    }
+    assertClosedSweep(`symmetric_conic_rho_${rho}`, conicSrc);
+  }
+  // (b) Rotated rounded-rect closed path (`rect w=60 h=40 r=10 rot=30`) preserves exact 8-face topology & fixed-point RT
+  const rotRectPerim = 2 * (60 - 20) + 2 * (40 - 20) + 2 * Math.PI * 10;
+  assertClosedSweep(
+    'rotated_rounded_rect_30deg',
+    'sketch p on xy:\n  rect w=60 h=40 r=10 rot=30\nsketch s on xz:\n  circle r=3\nsweep rr profile=s path=p',
+    { expectedVol: Math.PI * 9 * rotRectPerim, volTol: 1e-6 },
+  );
+  // (c) Valid sharp rect & concave U-channel with safe profile radius succeed strictly
+  assertClosedSweep(
+    'valid_sharp_rect_40x30_r5',
+    'sketch p on xy:\n  rect w=40 h=30\nsketch s on xz:\n  circle r=5\nsweep ok_rect profile=s path=p',
+  );
+  assertClosedSweep(
+    'valid_concave_u_channel_r4',
+    'sketch p on xy:\n  polygon [[-30,-20],[30,-20],[30,20],[15,20],[15,-5],[-15,-5],[-15,20],[-30,20]]\nsketch s on xz:\n  circle r=4\nsweep ok_u profile=s path=p',
+  );
+});

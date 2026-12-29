@@ -12,7 +12,8 @@ import {
   rotateEulerXYZ,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { ParsedPathSpec } from './types.js';
+import type { ParsedPathSpec, SketchRecord } from './types.js';
+import { assertClosedPolylineSweepClearance2D, buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import { collectSurfaceNodeRefs, remapSurfaceNodeRefs } from './sliceMeshRemap.js';
 
 export function parsePipePathPoints3D(
@@ -168,6 +169,112 @@ export interface FilletedPolylinePathOptions {
  * degree-elevated linear cubic straight legs joined by exact degree-elevated rational quadratic
  * circular corner arcs (split into 2 sub-arcs whenever turn angle `θ > π / 2`).
  */
+export function buildSweepCurvePathFromSketch(
+  pathSk: SketchRecord,
+  pathId: string,
+  getProfileR: () => number,
+  explicitSmooth: boolean,
+): SweepCurvePath {
+  const prof = pathSk.profileNode;
+  const isOpenMixedLoopPath =
+    !pathSk.splineSweepPath
+    && prof.profile === 'loop'
+    && prof.closed === false
+    && prof.segments.length >= 1;
+  if (isOpenMixedLoopPath && prof.profile === 'loop') {
+    if (explicitSmooth) {
+      throw new Error('sweep cannot combine smooth=true with an open curve chain path');
+    }
+    return buildOpenLoopSweepCurvePath(prof, pathSk.plane);
+  }
+  if (pathSk.splineSweepPath) {
+    return pathSk.splineSweepPath;
+  }
+  if (pathSk.isPath && pathSk.pathPoints3D && pathSk.pathPoints3D.length >= 2) {
+    if (pathSk.pathCornerR !== undefined) {
+      if (explicitSmooth) {
+        throw new Error('sweep cannot combine smooth=true with a corner_r path');
+      }
+      const profileR = getProfileR();
+      if (pathSk.pathCornerR <= profileR + 1e-3) {
+        throw new Error(
+          `corner_r (${pathSk.pathCornerR} mm) must exceed profile radius (${profileR.toFixed(2)} mm) to prevent elbow self-intersection`,
+        );
+      }
+      return buildFilletedPolylineSweepCurvePath(pathSk.pathPoints3D, pathSk.pathCornerR);
+    }
+    const useSmoothPath = Boolean(pathSk.pathSmooth) || explicitSmooth;
+    return useSmoothPath
+      ? buildSmoothSweepCurvePath(pathSk.pathPoints3D)
+      : buildPolylineSweepCurvePath(pathSk.pathPoints3D);
+  }
+
+  // #6097: Closed planar sketch paths (move/bezier/arc/line/close, circle, rect, slot, ellipse, spline closed=true, polygon, ngon).
+  if (prof.holes?.length) {
+    throw new Error(`sweep path "${pathId}" cannot contain inner holes; use a single closed or open path loop`);
+  }
+  if (prof.profile === 'loop') {
+    if (prof.regions?.length) {
+      throw new Error(`sweep path "${pathId}" must be a single loop without extra region blocks`);
+    }
+    if (prof.segments.length < 1) {
+      throw new Error(`sweep path "${pathId}" loop must contain at least one segment`);
+    }
+    const allLines = prof.segments.every((s) => s.kind === 'line');
+    if (allLines) {
+      const pts2 = prof.segments.map((s) => [Number(s.start[0]), Number(s.start[1])] as [number, number]);
+      if (pts2.length < 3) {
+        throw new Error(`sweep path "${pathId}" closed line loop requires at least 3 vertices`);
+      }
+      if (!explicitSmooth) assertClosedPolylineSweepClearance2D(pts2, getProfileR(), pathId);
+      const pts3 = pts2.map((p) => projectSketchPointTo3D(p, pathSk.plane));
+      pts3.push([...pts3[0]] as [number, number, number]);
+      return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
+    }
+    if (explicitSmooth) {
+      throw new Error('sweep cannot combine smooth=true with a closed curve loop path');
+    }
+    return buildOpenLoopSweepCurvePath(prof, pathSk.plane);
+  }
+  if (prof.profile === 'circle') {
+    const cx = Number(prof.center[0]);
+    const cy = Number(prof.center[1]);
+    const r = Number(prof.radius);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 1e-6) {
+      throw new Error(`sweep path "${pathId}" circle must have finite center and positive radius`);
+    }
+    const circleLoop: Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }> = {
+      kind: 'sketch',
+      profile: 'loop',
+      segments: [{ kind: 'arc', start: [cx + r, cy], end: [cx + r, cy], center: [cx, cy], direction: 'ccw' }],
+      plane: pathSk.plane,
+    };
+    return buildOpenLoopSweepCurvePath(circleLoop, pathSk.plane);
+  }
+  if (prof.profile === 'rectangle') {
+    const x0 = Number(prof.min[0]), y0 = Number(prof.min[1]), x1 = Number(prof.max[0]), y1 = Number(prof.max[1]);
+    const pts2: [number, number][] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    if (!explicitSmooth) assertClosedPolylineSweepClearance2D(pts2, getProfileR(), pathId);
+    const pts3 = [...pts2, pts2[0]].map((p) => projectSketchPointTo3D(p, pathSk.plane));
+    return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
+  }
+  if (prof.profile === 'polygon') {
+    if (!prof.points || prof.points.length < 3) {
+      throw new Error(`sweep path "${pathId}" polygon requires at least 3 points`);
+    }
+    const pts2 = prof.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
+    if (pts2.length >= 4 && Math.hypot(pts2[pts2.length - 1][0] - pts2[0][0], pts2[pts2.length - 1][1] - pts2[0][1]) <= 1e-6) {
+      pts2.pop();
+    }
+    if (!explicitSmooth) assertClosedPolylineSweepClearance2D(pts2, getProfileR(), pathId);
+    const pts3 = [...pts2, pts2[0]].map((p) => projectSketchPointTo3D(p, pathSk.plane));
+    return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
+  }
+  throw new Error(
+    `sweep path "${pathId}" must be a sketch containing a path [[x1,y1], ...], spline, circle, rect, polygon, or curve chain`,
+  );
+}
+
 export function buildFilletedPolylineSweepCurvePath(
   points3D: readonly (readonly [number, number, number])[],
   cornerR: number,
@@ -401,7 +508,7 @@ export function buildFilletedPolylineSweepCurvePath(
       ];
       const e1: [number, number, number] = [-nIn[0], -nIn[1], -nIn[2]];
       const e2: [number, number, number] = uIn;
-      const subCount = theta > Math.PI / 2 ? 2 : 1;
+      const subCount = theta > Math.PI / 2 + 1e-4 ? 2 : 1;
       const alpha = theta / subCount;
       const wq = Math.cos(alpha / 2);
       const denom = 1 + 2 * wq;

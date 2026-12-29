@@ -28,7 +28,6 @@ import { tryEmitWave7AStatement } from './wave7aSurfacingBuilders.js';
 import { tryEmitSubdSculptStatement } from './subdSculptBuilders.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
-import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import {
   classifyParallelLoftFrame,
   elevateStraightPathForSectionLaw,
@@ -56,9 +55,7 @@ import {
   planeFor,
 } from './parseHelpers.js';
 import {
-  buildFilletedPolylineSweepCurvePath,
-  buildPolylineSweepCurvePath,
-  buildSmoothSweepCurvePath,
+  buildSweepCurvePathFromSketch,
   parsePathSpec,
 } from './pathAndSweepBuilders.js';
 import { tryEmitPrimitiveOrPipeDomeStrut } from './pipeDomeStrutBuilders.js';
@@ -794,38 +791,12 @@ export function emitGeometryLines(
         if (profileSk.isPath) throw new Error(`sweep profile "${profileId}" must be a closed sketch, not an open path`);
         const pathSk = sketches.get(pathId);
         if (!pathSk) throw new Error(`Unknown path sketch "${pathId}" in sweep`);
-        const isOpenMixedLoopPath = !pathSk.splineSweepPath
-          && pathSk.profileNode.profile === 'loop'
-          && pathSk.profileNode.closed === false
-          && pathSk.profileNode.segments.length >= 1;
-        if (!isOpenMixedLoopPath && (!pathSk.isPath || !pathSk.pathPoints3D || pathSk.pathPoints3D.length < 2)) {
-          throw new Error(`sweep path "${pathId}" must be a sketch containing a path [[x1,y1], ...] or an open move/line/arc/bezier curve chain`);
-        }
-        let curvePath: SweepCurvePath;
-        if (isOpenMixedLoopPath && pathSk.profileNode.profile === 'loop') {
-          if (explicitSmooth) {
-            throw new Error('sweep cannot combine smooth=true with an open curve chain path');
-          }
-          curvePath = buildOpenLoopSweepCurvePath(pathSk.profileNode, pathSk.plane);
-        } else if (pathSk.splineSweepPath) {
-          curvePath = pathSk.splineSweepPath;
-        } else if (pathSk.pathCornerR !== undefined) {
-          if (explicitSmooth) {
-            throw new Error('sweep cannot combine smooth=true with a corner_r path');
-          }
-          const profileR = computeProfileRadialExtent(profileSk);
-          if (pathSk.pathCornerR <= profileR + 1e-3) {
-            throw new Error(
-              `corner_r (${pathSk.pathCornerR} mm) must exceed profile radius (${profileR.toFixed(2)} mm) to prevent elbow self-intersection`,
-            );
-          }
-          curvePath = buildFilletedPolylineSweepCurvePath(pathSk.pathPoints3D!, pathSk.pathCornerR);
-        } else {
-          const useSmoothPath = Boolean(pathSk.pathSmooth) || explicitSmooth;
-          curvePath = useSmoothPath
-            ? buildSmoothSweepCurvePath(pathSk.pathPoints3D!)
-            : buildPolylineSweepCurvePath(pathSk.pathPoints3D!);
-        }
+        let curvePath: SweepCurvePath = buildSweepCurvePathFromSketch(
+          pathSk,
+          pathId,
+          () => computeProfileRadialExtent(profileSk),
+          explicitSmooth,
+        );
         if (sectionLaw) {
           curvePath = elevateStraightPathForSectionLaw(curvePath);
           if (curvePath.degree !== 3 && curvePath.degree !== 2) {
