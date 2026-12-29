@@ -11,6 +11,7 @@ import {
   verifyBarocadRoundTripFixedPoint,
   verifyBarocadScript,
 } from '../src/index.ts';
+import { layoutVectorTextStrokes } from '../src/glyphs.ts';
 import { countNonManifoldMeshEdges } from './helpers/barocad-compiler-helpers.ts';
 
 test('compiles sketch slot primitive and extrude into exact analytic B-Rep volume', () => {
@@ -1377,7 +1378,21 @@ test('#5895 Sketch Wave 2 R2 regressions: text counter holes ("O", "O8A"), corne
   const rtO = verifyBarocadScript(textOSrc, { strictBrep: true, checkRoundTrip: true });
   assert.equal(rtO.ok, true, `text "O" failed: ${rtO.errors.join('; ')}`);
   assert.ok(rtO.totalVolumeMm3 < 259.2 - 50, `text "O" vol (${rtO.totalVolumeMm3}) must be strictly less than solid 259.2 mm³`);
-  const expectedOVol = (7.2 * 12 - 4.08 * 8.88) * 3;
+  const oStrokes = layoutVectorTextStrokes('O', 12);
+  const polyArea = (pts: readonly (readonly [number, number])[]): number => {
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, y0] = pts[i];
+      const [x1, y1] = pts[(i + 1) % pts.length];
+      sum += x0 * y1 - x1 * y0;
+    }
+    return 0.5 * sum;
+  };
+  const oPoly = oStrokes[0];
+  assert.equal(oPoly.kind, 'poly');
+  const expectedOArea = polyArea(oPoly.points) + (oPoly.holes ?? []).reduce((acc, h) => acc + polyArea(h), 0);
+  const expectedOVol = expectedOArea * 3;
+  assert.ok(rtO.totalVolumeMm3 < (7.2 * 12 - 4.08 * 8.88) * 3, 'curved stadium "O" must remove sharp 90° corners');
   assert.ok(Math.abs(rtO.totalVolumeMm3 - expectedOVol) < 1e-3, `text "O" vol=${rtO.totalVolumeMm3}, expected=${expectedOVol}`);
   assert.ok((rtO.roundTripVolRelErr ?? 1) <= 1e-6, `text "O" rtErr=${rtO.roundTripVolRelErr}`);
 

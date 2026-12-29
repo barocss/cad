@@ -249,7 +249,10 @@ function buildTextSketchNode(
   const strokes = layoutVectorTextStrokes(label, size, [cx, cy]);
   if (strokes.length === 0) throw new Error(`text "${label}" produced no vector glyph contours`);
   const segs: CurveSegment2[] = [];
-  const strokePolys: (readonly (readonly [number, number])[])[] = [];
+  const strokePolys: {
+    outer: readonly (readonly [number, number])[];
+    holes?: readonly (readonly (readonly [number, number])[])[];
+  }[] = [];
   for (let i = 0; i < strokes.length; i++) {
     const st = strokes[i];
     const pts: readonly (readonly [number, number])[] = st.kind === 'rect'
@@ -260,14 +263,22 @@ function buildTextSketchNode(
           [st.min[0], st.max[1]],
         ]
       : st.points;
-    strokePolys.push(pts);
+    const holes = st.kind === 'poly' ? st.holes : undefined;
+    strokePolys.push({ outer: pts, holes });
     segs.push(...loopSegmentsToCurveSegments(makeClosedLoopFromPoints(pts), `g${i}_`));
+    if (holes) {
+      for (let hi = 0; hi < holes.length; hi++) {
+        segs.push(...loopSegmentsToCurveSegments(makeClosedLoopFromPoints(holes[hi]), `g${i}h${hi}_`));
+      }
+    }
   }
   const allRegions = extractMinimalCurveRegions(segs);
   // Keep only minimal regions covered by at least one glyph stroke so enclosed counter holes (O, 8, A, B, D, P, Q, R, 0, 4, 6, 9, ...) stay open.
   const regions = allRegions.filter((r) => {
     const pt = regionInteriorPoint(r);
-    return pt !== null && strokePolys.some((poly) => pointInSimplePoly2D(pt, poly));
+    return pt !== null && strokePolys.some(
+      (poly) => pointInSimplePoly2D(pt, poly.outer) && !(poly.holes?.some((h) => pointInSimplePoly2D(pt, h))),
+    );
   });
   if (regions.length === 0) throw new Error(`text "${label}" failed to extract closed glyph regions`);
   const merged = mergeCurveRegions(regions);

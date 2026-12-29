@@ -123,12 +123,20 @@ function emitStrokesOnPlane(
             max: [stroke.max[0], stroke.max[1]],
             plane: CANONICAL_XY_PLANE,
           }
-        : {
-            kind: 'sketch',
-            profile: 'polygon',
-            points: stroke.points.map((p) => [p[0], p[1]] as [number, number]),
-            plane: CANONICAL_XY_PLANE,
-          };
+        : stroke.holes && stroke.holes.length > 0
+          ? {
+              kind: 'sketch',
+              profile: 'loop',
+              segments: stroke.points.map((p) => ({ kind: 'line' as const, start: [p[0], p[1]] as [number, number] })),
+              holes: stroke.holes.map((h) => h.map((p) => ({ kind: 'line' as const, start: [p[0], p[1]] as [number, number] }))),
+              plane: CANONICAL_XY_PLANE,
+            }
+          : {
+              kind: 'sketch',
+              profile: 'polygon',
+              points: stroke.points.map((p) => [p[0], p[1]] as [number, number]),
+              plane: CANONICAL_XY_PLANE,
+            };
     const skIdx = ctx.pushNode(skNode);
     localIndices.push(ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: extHeight }));
   }

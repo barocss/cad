@@ -2902,3 +2902,123 @@ test('#6144: small brass diamond knurl collars (count=26 & 72, helix_angle=30/45
   assert.equal(vExp.ok, true, `#6144 explicit failed: ${vExp.errors.join('; ')}`);
   assert.ok((vExp.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6144 explicit rtErr=${vExp.roundTripVolRelErr}`);
 });
+
+test('#6147: geometric curved sans-serif glyphs (0235689°Ø BCDGJOPQRSU) are simple non-self-intersecting contours with hollow ° ring and watertight solid/decal/curved/arc round-trip', () => {
+  const segInter = (
+    a: readonly [number, number],
+    b: readonly [number, number],
+    c: readonly [number, number],
+    d: readonly [number, number],
+  ): boolean => {
+    const cross = (p: readonly [number, number], q: readonly [number, number], r: readonly [number, number]) =>
+      (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    const d1 = cross(a, b, c);
+    const d2 = cross(a, b, d);
+    const d3 = cross(c, d, a);
+    const d4 = cross(c, d, b);
+    return (
+      ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) &&
+      ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9))
+    );
+  };
+  const signedArea2 = (pts: readonly (readonly [number, number])[]): number => {
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, y0] = pts[i];
+      const [x1, y1] = pts[(i + 1) % pts.length];
+      sum += x0 * y1 - x1 * y0;
+    }
+    return sum;
+  };
+  const ptInPoly = (pt: readonly [number, number], poly: readonly (readonly [number, number])[]): boolean => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i];
+      const [xj, yj] = poly[j];
+      if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+  const assertSimpleLoop = (label: string, pts: readonly (readonly [number, number])[]) => {
+    for (let i = 0; i < pts.length; i++) {
+      for (let j = i + 2; j < pts.length; j++) {
+        if (i === 0 && j === pts.length - 1) continue;
+        assert.equal(
+          segInter(pts[i], pts[(i + 1) % pts.length], pts[j], pts[(j + 1) % pts.length]),
+          false,
+          `${label} self-intersects between edge ${i} and edge ${j}`,
+        );
+      }
+    }
+  };
+
+  const expectedHoles: Readonly<Record<string, number>> = {
+    '°': 1, O: 1, '0': 1, 'Ø': 1, D: 1, P: 1, Q: 1, R: 1, '6': 1, '9': 1,
+    B: 2, '8': 2,
+    C: 0, G: 0, J: 0, S: 0, U: 0, '2': 0, '3': 0, '5': 0,
+  };
+  for (const [ch, wantHoles] of Object.entries(expectedHoles)) {
+    const strokes = layoutVectorTextStrokes(ch, 10);
+    const polyStrokes = strokes.filter((s): s is Extract<typeof s, { kind: 'poly' }> => s.kind === 'poly');
+    assert.ok(polyStrokes.length >= 1, `glyph "${ch}" must emit curved poly contour`);
+    const curved = polyStrokes.find((s) => s.points.length >= 8);
+    assert.ok(curved, `glyph "${ch}" must have >= 8 vertices (curved sans-serif, not 4-vertex block)`);
+    assert.ok(signedArea2(curved.points) > 1e-4, `glyph "${ch}" outer contour must be strictly CCW`);
+    assertSimpleLoop(`glyph "${ch}" outer`, curved.points);
+    const holes = curved.holes ?? [];
+    assert.equal(holes.length, wantHoles, `glyph "${ch}" expected ${wantHoles} counter hole(s), got ${holes.length}`);
+    for (let hi = 0; hi < holes.length; hi++) {
+      const h = holes[hi];
+      assert.ok(h.length >= 8, `glyph "${ch}" hole ${hi} must be curved (>= 8 verts)`);
+      assert.ok(signedArea2(h) < -1e-4, `glyph "${ch}" hole ${hi} must be strictly CW`);
+      assertSimpleLoop(`glyph "${ch}" hole ${hi}`, h);
+      for (const p of h) {
+        assert.equal(ptInPoly(p, curved.points), true, `glyph "${ch}" hole ${hi} vertex must lie strictly inside outer contour`);
+      }
+    }
+  }
+
+  // Exact #6147 repro: render edge_bevel + "93°C" OLED decal + rubber_foot
+  const repro6147 = [
+    'material pcb_mat base="#060708" metalness=0.02 roughness=0.90',
+    'material oled_em base="#FFBE63" metalness=0.04 roughness=0.25 emissive="#FFA73B" emissive_strength=3.2',
+    'material rub_mat base="#111214" metalness=0.02 roughness=0.80',
+    'render:',
+    '  edge_bevel 0.24',
+    'box oled_pcb size=[52, 34, 1.5] at=[0, 0, 2] material=pcb_mat',
+    'emboss oled_pcb text="93°C" depth=0.1 size=8.4 face=top mode=decal material=oled_em',
+    'rubber_foot rf od=22 h=2.8 taper_deg=14 recess_d=9 at=[0, -35, 0] material=rub_mat',
+  ].join('\n');
+  const cRepro = compileBarocad(repro6147);
+  assert.equal(cRepro.ok, true, cRepro.ok ? '' : cRepro.errors.join('; '));
+  if (cRepro.ok) assert.equal(cRepro.warnings.length, 0);
+  const vRepro = verifyBarocadScript(repro6147, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRepro.ok, true, `#6147 repro failed: ${vRepro.errors.join('; ')}`);
+  assert.ok((vRepro.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${vRepro.roundTripVolRelErr}`);
+
+  // Solid emboss (positive delta) + solid engrave (negative delta) across all 20 curved glyphs
+  const basePlateVol = 120 * 40 * 8;
+  const solidEmbossSrc = 'box p size=[120, 40, 8] at=[0, 0, 4]\nemboss p text="93°C 0235689 Ø" depth=0.6 size=7 face=top mode=solid';
+  const vEmb = verifyBarocadScript(solidEmbossSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vEmb.ok, true, `solid emboss failed: ${vEmb.errors.join('; ')}`);
+  assert.ok(vEmb.totalVolumeMm3 > basePlateVol + 5, `expected raised volume > ${basePlateVol + 5}, got ${vEmb.totalVolumeMm3}`);
+  assert.ok((vEmb.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  const solidEngraveSrc = 'box p size=[120, 40, 8] at=[0, 0, 4]\nengrave p text="BCDGJOPQRSU" depth=0.6 size=7 face=top mode=solid';
+  const vEng = verifyBarocadScript(solidEngraveSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vEng.ok, true, `solid engrave failed: ${vEng.errors.join('; ')}`);
+  assert.ok(vEng.totalVolumeMm3 < basePlateVol - 5, `expected cut volume < ${basePlateVol - 5}, got ${vEng.totalVolumeMm3}`);
+  assert.ok((vEng.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Curved cylinder & planar circular-arc text decals with hollow ° ring and curved digits
+  const curvedArcSrc = [
+    'cylinder dial r=26 h=14 at=[0, 0, 7]',
+    'emboss dial text="93°C" depth=0.12 size=5 face=top arc_r=18 arc_start=-25 clockwise=true mode=decal',
+    'emboss dial text="BARO 08" depth=0.12 size=4.5 face=curved mode=decal',
+  ].join('\n');
+  const vCurved = verifyBarocadScript(curvedArcSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vCurved.ok, true, `curved/arc decal failed: ${vCurved.errors.join('; ')}`);
+  assert.ok((vCurved.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});

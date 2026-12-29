@@ -1,3 +1,4 @@
+import { GEOMETRIC_GLYPHS, type GlyphContourDef } from './glyphsGeometric.js';
 import { buildHangulGlyphDef, type WeightedGlyphSeg } from './glyphsHangul.js';
 
 /**
@@ -18,7 +19,11 @@ import { buildHangulGlyphDef, type WeightedGlyphSeg } from './glyphsHangul.js';
 
 export type GlyphStroke2D =
   | { readonly kind: 'rect'; readonly min: readonly [number, number]; readonly max: readonly [number, number] }
-  | { readonly kind: 'poly'; readonly points: readonly (readonly [number, number])[] };
+  | {
+      readonly kind: 'poly';
+      readonly points: readonly (readonly [number, number])[];
+      readonly holes?: readonly (readonly (readonly [number, number])[])[];
+    };
 
 interface GlyphDef {
   readonly width: number;
@@ -26,6 +31,8 @@ interface GlyphDef {
   readonly segs: readonly WeightedGlyphSeg[];
   /** Optional solid CCW polygon contours (used for crisp filled hardware/media icons). */
   readonly polys?: readonly (readonly (readonly [number, number])[])[];
+  /** Optional smooth CCW outer contours with CW inner counter holes (geometric sans-serif glyphs). */
+  readonly contours?: readonly GlyphContourDef[];
 }
 
 function buildRegularDiscPoly(cx: number, cy: number, r: number, sides = 12): (readonly [number, number])[] {
@@ -681,8 +688,10 @@ export const MAX_VECTOR_TEXT_STROKES = 1200;
 const CHAR_SPACING = 0.18;
 
 function resolveGlyphDef(rawChar: string): GlyphDef | null {
-  if (rawChar === 'ø') return GLYPHS['Ø'];
+  if (rawChar === 'ø') return GEOMETRIC_GLYPHS['Ø'] ?? GLYPHS['Ø'];
   const upper = rawChar >= 'a' && rawChar <= 'z' ? rawChar.toUpperCase() : rawChar;
+  const geoDef = GEOMETRIC_GLYPHS[upper];
+  if (geoDef) return geoDef;
   const staticDef = GLYPHS[upper];
   if (staticDef) return staticDef;
   return buildHangulGlyphDef(rawChar);
@@ -770,6 +779,21 @@ function appendGlyphDefStrokes(
       });
     }
   }
+  if (def.contours) {
+    for (const c of def.contours) {
+      strokes.push({
+        kind: 'poly',
+        points: c.outer.map(([px, py]) => [xBase + px * size, yOrigin + py * size] as const),
+        ...(c.holes && c.holes.length > 0
+          ? {
+              holes: c.holes.map((h) =>
+                h.map(([px, py]) => [xBase + px * size, yOrigin + py * size] as const),
+              ),
+            }
+          : {}),
+      });
+    }
+  }
 }
 
 function resolveValidatedTextGlyphs(text: string, size: number): { defs: GlyphDef[]; totalNormW: number } {
@@ -795,7 +819,7 @@ function resolveValidatedTextGlyphs(text: string, size: number): { defs: GlyphDe
         `Unsupported character "${ch}" in text "${text}" (supported: A-Z, 0-9, Korean Hangul 가-힣/ㄱ-ㅣ, CAD symbols ° Ø ± × ∞ # ( ) [ ] = + - * / . , : % _ ' " space, control < > | ~ ^ @ & ! ?, and panel symbols ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻)`,
       );
     }
-    totalStrokes += def.segs.length + (def.polys?.length ?? 0);
+    totalStrokes += def.segs.length + (def.polys?.length ?? 0) + (def.contours?.length ?? 0);
     defs.push(def);
   }
   if (totalStrokes > MAX_VECTOR_TEXT_STROKES) {
