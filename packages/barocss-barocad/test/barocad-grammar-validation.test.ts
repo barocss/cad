@@ -4922,6 +4922,11 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
       assert.equal(r.diagnostic?.remediation?.parameter, expectedParam);
     }
   }
+  const orientNoLabels = compileBarocad('cylinder d r=20 h=2\nscale_ticks d face=planar count=12 label_orientation=radial');
+  assert.equal(orientNoLabels.ok, false);
+  if (!orientNoLabels.ok) {
+    assert.equal(orientNoLabels.diagnostic?.kind, 'invalid_params', JSON.stringify(orientNoLabels.diagnostic));
+  }
 
   // 16. #5998: consecutive sketch fillet v= + chamfer v= preserves original polygon vertex indices, rejects double-corner, and updates prompt.ts within <= 30,400 chars
   const cornerPlate = [

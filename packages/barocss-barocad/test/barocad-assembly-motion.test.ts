@@ -2305,4 +2305,42 @@ test('#5932: coplanar_overlap merges 32-facet custom/cylindrical rings (origin a
     assert.ok(custom.length >= 2, `distinct parallel tilted planes must stay separate, got ${custom.length}`);
     for (const c of custom) assert.equal(c.facetCount, undefined);
   }
+
+  // 5. Critic R1 regression: two identical rotated cubes (6 mutually orthogonal/opposing faces all at +10 mm)
+  // MUST keep all 6 flat faces distinct (400 mm^2 each, facetCount === undefined) — zero false cylindrical merging
+  const rotatedCubes = compileBarocad([
+    'box a size=[20, 20, 20] rot=[25, 35, 40]',
+    'box b size=[20, 20, 20] rot=[25, 35, 40]',
+  ].join('\n'));
+  assert.equal(rotatedCubes.ok, true);
+  if (rotatedCubes.ok) {
+    const clr = analyzeBarocadAssemblyClearance(rotatedCubes);
+    const custom = (clr.coplanarOverlaps ?? []).filter((o) => o.plane.axis === 'custom');
+    assert.equal(custom.length, 6, `6 orthogonal faces of rotated cubes must stay separate, got ${custom.length}`);
+    for (const c of custom) {
+      assert.equal(c.facetCount, undefined);
+      assert.ok(Math.abs(c.areaMm2 - 400) < 0.1, `expected 400 mm^2 per cube face, got ${c.areaMm2}`);
+    }
+  }
+
+  // 6. Dual off-origin 32-sided holes on the same body pair collapse cleanly into exactly 2 entries (32 facets each)
+  const dualHoles = compileBarocad([
+    'sketch s1 on xy:',
+    '  rect w=60 h=24',
+    '  hole ngon sides=32 r=6.2 cx=-15 cy=0',
+    '  hole ngon sides=32 r=6.2 cx=15 cy=0',
+    'extrude a from s1 depth=8',
+    'sketch s2 on xy:',
+    '  rect w=56 h=28',
+    '  hole ngon sides=32 r=6.2 cx=-15 cy=0',
+    '  hole ngon sides=32 r=6.2 cx=15 cy=0',
+    'extrude b from s2 depth=8',
+  ].join('\n'));
+  assert.equal(dualHoles.ok, true);
+  if (dualHoles.ok) {
+    const clr = analyzeBarocadAssemblyClearance(dualHoles);
+    const custom = (clr.coplanarOverlaps ?? []).filter((o) => o.plane.axis === 'custom');
+    assert.equal(custom.length, 2, `2 off-origin 32-facet holes must merge into 2 entries, got ${custom.length}`);
+    for (const c of custom) assert.equal(c.facetCount, 32);
+  }
 });

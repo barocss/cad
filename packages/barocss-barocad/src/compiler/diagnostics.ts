@@ -800,7 +800,7 @@ export function classifyBarocadError(
     };
   }
   if (
-    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite)|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
+    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite|labels=deg)|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
   ) {
     const parameter = extractInvalidParamName(msg, loc.statement);
     return {

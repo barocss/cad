@@ -424,9 +424,10 @@ export function detectCoplanarOverlaps(
 
   for (const pairEntries of customByPair.values()) {
     const consumed = new Uint8Array(pairEntries.length);
-    // Pass 1: Detect concentric cylindrical/polygonal facet rings (>= 4 facets tangent to one cylinder,
-    // regardless of whether the cylinder axis passes through the world origin).
-    if (pairEntries.length >= 4) {
+    // Pass 1: Detect concentric cylindrical/polygonal facet rings (>= 6 distinct normals tangent
+    // to one cylinder with >= 5 adjacent azimuth steps < 86.4 deg, so mutually orthogonal faces
+    // of rotated cubes/prisms NEVER trigger false ring merging).
+    if (pairEntries.length >= 6) {
       for (let s0 = 0; s0 < pairEntries.length; s0++) {
         if (consumed[s0]) continue;
         const n0 = pairEntries[s0].plane.normal;
@@ -461,32 +462,54 @@ export function detectCoplanarOverlaps(
             });
           }
         }
-        if (perpPool.length < 4) continue;
-        // Pick a 3rd facet maximizing the 3x3 determinant of [ux, uy, 1] for stable circle-center solve.
+        if (perpPool.length < 6) continue;
         const a = perpPool[0];
-        const b = perpPool.find((p) => p.idx === s1) ?? perpPool[1];
-        let bestC = -1;
-        let bestDet = 0;
-        for (let k = 0; k < perpPool.length; k++) {
-          const c = perpPool[k];
-          if (c.idx === a.idx || c.idx === b.idx) continue;
-          const det = a.ux * (b.uy - c.uy) - a.uy * (b.ux - c.ux) + (b.ux * c.uy - b.uy * c.ux);
-          if (Math.abs(det) > Math.abs(bestDet)) {
-            bestDet = det;
-            bestC = k;
+        let bestMatches: typeof perpPool | null = null;
+        let bestRSigned = 0;
+        const maxPairs = Math.min(perpPool.length, 16);
+        outerTriple:
+        for (let bi = 1; bi < maxPairs; bi++) {
+          const b = perpPool[bi];
+          if (Math.abs(a.ux * b.ux + a.uy * b.uy) >= 0.99) continue;
+          for (let ci = bi + 1; ci < perpPool.length; ci++) {
+            const c = perpPool[ci];
+            const det = a.ux * (b.uy - c.uy) - a.uy * (b.ux - c.ux) + (b.ux * c.uy - b.uy * c.ux);
+            if (Math.abs(det) <= 1e-3) continue;
+            const cx = (a.d * (b.uy - c.uy) - a.uy * (b.d - c.d) + (b.d * c.uy - b.uy * c.d)) / det;
+            const cy = (a.ux * (b.d - c.d) - a.d * (b.ux - c.ux) + (b.ux * c.d - b.d * c.ux)) / det;
+            const rSigned = (a.ux * (b.uy * c.d - b.d * c.uy) - a.uy * (b.ux * c.d - b.d * c.ux) + a.d * (b.ux * c.uy - b.uy * c.ux)) / det;
+            if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(rSigned)) continue;
+            const cand = perpPool.filter((p) => Math.abs((p.ux * cx + p.uy * cy + rSigned) - p.d) <= COPLANAR_OFFSET_TOL_MM);
+            if (cand.length < 6) continue;
+            // Verify >= 6 distinct normal azimuths and >= 5 adjacent angular steps < 86.4 deg (< 0.48 * pi).
+            const angles = cand.map((p) => Math.atan2(p.uy, p.ux)).sort((u, v) => u - v);
+            const uniqueAngles: number[] = [angles[0]];
+            for (let ai = 1; ai < angles.length; ai++) {
+              if (angles[ai] - uniqueAngles[uniqueAngles.length - 1] > 1e-3) uniqueAngles.push(angles[ai]);
+            }
+            if (uniqueAngles.length >= 2 && (2 * Math.PI - (uniqueAngles[uniqueAngles.length - 1] - uniqueAngles[0])) <= 1e-3) {
+              uniqueAngles.pop();
+            }
+            if (uniqueAngles.length < 6) continue;
+            let smoothSteps = 0;
+            for (let ai = 0; ai < uniqueAngles.length; ai++) {
+              const gap = ai + 1 < uniqueAngles.length
+                ? uniqueAngles[ai + 1] - uniqueAngles[ai]
+                : (2 * Math.PI - uniqueAngles[ai] + uniqueAngles[0]);
+              if (gap > 1e-3 && gap < Math.PI * 0.48) smoothSteps++;
+            }
+            if (smoothSteps < 5) continue;
+            if (!bestMatches || cand.length > bestMatches.length) {
+              bestMatches = cand;
+              bestRSigned = rSigned;
+              if (cand.length === perpPool.length) break outerTriple;
+            }
           }
         }
-        if (bestC < 0 || Math.abs(bestDet) <= 1e-3) continue;
-        const c = perpPool[bestC];
-        const cx = (a.d * (b.uy - c.uy) - a.uy * (b.d - c.d) + (b.d * c.uy - b.uy * c.d)) / bestDet;
-        const cy = (a.ux * (b.d - c.d) - a.d * (b.ux - c.ux) + (b.ux * c.d - b.d * c.ux)) / bestDet;
-        const rSigned = (a.ux * (b.uy * c.d - b.d * c.uy) - a.uy * (b.ux * c.d - b.d * c.ux) + a.d * (b.ux * c.uy - b.uy * c.ux)) / bestDet;
-        if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(rSigned)) continue;
-        const ringMatches = perpPool.filter((p) => Math.abs((p.ux * cx + p.uy * cy + rSigned) - p.d) <= COPLANAR_OFFSET_TOL_MM);
-        if (ringMatches.length < 4) continue;
+        if (!bestMatches) continue;
         let areaSum = 0;
-        let dominant = pairEntries[ringMatches[0].idx];
-        for (const m of ringMatches) {
+        let dominant = pairEntries[bestMatches[0].idx];
+        for (const m of bestMatches) {
           consumed[m.idx] = 1;
           const e = pairEntries[m.idx];
           areaSum += e.areaMm2;
@@ -496,22 +519,28 @@ export function detectCoplanarOverlaps(
           bodyA: dominant.bodyA,
           bodyB: dominant.bodyB,
           bodies: dominant.bodies,
-          plane: { axis: 'custom', normal: dominant.plane.normal, offset: cleanZero(Number(rSigned.toFixed(6))) },
+          plane: { axis: 'custom', normal: dominant.plane.normal, offset: cleanZero(Number(bestRSigned.toFixed(6))) },
           areaMm2: Number(areaSum.toFixed(4)),
-          facetCount: ringMatches.length,
+          facetCount: bestMatches.length,
         });
       }
     }
 
-    // Pass 2: Merge any remaining custom-axis facets sharing offset within COPLANAR_OFFSET_TOL_MM.
+    // Pass 2: Merge only genuinely coplanar same-facing custom facets (matching normal AND offset).
     const groups: { entries: CoplanarOverlapEntry[]; areaSum: number; offsetWeightedSum: number; dominant: CoplanarOverlapEntry }[] = [];
     for (let k = 0; k < pairEntries.length; k++) {
       if (consumed[k]) continue;
       const entry = pairEntries[k];
-      let grp = groups.find((g) => Math.abs(g.offsetWeightedSum / g.areaSum - entry.plane.offset) <= COPLANAR_OFFSET_TOL_MM);
+      const en = entry.plane.normal;
+      const grp = groups.find((g) => {
+        const gn = g.dominant.plane.normal;
+        return (
+          gn[0] * en[0] + gn[1] * en[1] + gn[2] * en[2] >= SAME_NORMAL_DOT_MIN &&
+          Math.abs(g.offsetWeightedSum / g.areaSum - entry.plane.offset) <= COPLANAR_OFFSET_TOL_MM
+        );
+      });
       if (!grp) {
-        grp = { entries: [entry], areaSum: entry.areaMm2, offsetWeightedSum: entry.plane.offset * entry.areaMm2, dominant: entry };
-        groups.push(grp);
+        groups.push({ entries: [entry], areaSum: entry.areaMm2, offsetWeightedSum: entry.plane.offset * entry.areaMm2, dominant: entry });
       } else {
         grp.entries.push(entry);
         grp.areaSum += entry.areaMm2;
@@ -520,8 +549,8 @@ export function detectCoplanarOverlaps(
       }
     }
     for (const grp of groups) {
-      if (grp.entries.length < 3) {
-        for (const e of grp.entries) merged.push(e);
+      if (grp.entries.length === 1) {
+        merged.push(grp.entries[0]);
       } else {
         const avgOffset = cleanZero(Number((grp.offsetWeightedSum / grp.areaSum).toFixed(6)));
         merged.push({
