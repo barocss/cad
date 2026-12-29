@@ -56,6 +56,8 @@ export interface AssemblyPairClearance {
   readonly exactVolumeStatus?: ExactInterferenceVolumeStatus;
   /** Exact Boolean volume in mm³, or `null` when deferred/unmeasured on an interfering pair. */
   readonly exactVolumeMm3?: number | null;
+  /** Optional guidance hint when a solid transmissive optical container encloses an inner liquid/core (`#5833`). */
+  readonly opticalContainmentHint?: string;
 }
 
 export interface AssemblyClearanceOptions {
@@ -116,7 +118,9 @@ interface PreparedBody {
   readonly bvh: MeshBvh | null;
   readonly mesh?: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number>; readonly normals?: ArrayLike<number> };
   readonly isClosed: boolean;
+  readonly volumeMm3: number;
   readonly isTransmissive: boolean;
+  readonly transmission: number;
   readonly decalOfKey?: string;
   readonly frameRootIdx?: number;
 }
@@ -130,6 +134,47 @@ function aabbStrictlyEncloses(outer: Aabb3, inner: Aabb3, tol: number): boolean 
     outer.minZ < inner.minZ - tol &&
     outer.maxZ > inner.maxZ + tol
   );
+}
+
+/**
+ * Checks whether `outer` volumetrically encloses `inner` using the already-measured exact Boolean
+ * intersection volume (`vol(outer ∩ inner) >= vol(inner) * (1 - 1e-3)`), avoiding any extra Booleans
+ * while rejecting curved-wall or SE(3)-tilted sidewall piercings whose AABBs happen to nest (`#5833`).
+ */
+function isVolumetricallyContained(
+  outer: PreparedBody,
+  inner: PreparedBody,
+  measured: MeasuredPairResult,
+): boolean {
+  if (measured.volumeDeferred || measured.exactVolumeDeferred || measured.exactVolumeStatus !== 'measured') {
+    return false;
+  }
+  const outerVol = outer.volumeMm3 > 0
+    ? outer.volumeMm3
+    : (() => {
+        const b = outer.getBrep();
+        return b && b.shells.some((s) => s.closed) ? brepMassProperties(b, 1).volume : 0;
+      })();
+  const innerVol = inner.volumeMm3 > 0
+    ? inner.volumeMm3
+    : (() => {
+        const b = inner.getBrep();
+        return b && b.shells.some((s) => s.closed) ? brepMassProperties(b, 1).volume : 0;
+      })();
+  if (!Number.isFinite(outerVol) || !Number.isFinite(innerVol) || outerVol <= 0 || innerVol <= 0) {
+    return false;
+  }
+  return outerVol > innerVol * 1.001 && measured.interferenceVolumeMm3 >= innerVol * (1 - 1e-3);
+}
+
+function getBodyTransmission(
+  doc: StudioDoc,
+  key: string,
+  bodyAppearances?: Readonly<Record<string, { readonly transmission?: number; readonly opacity?: number }>>,
+): number {
+  const app = bodyAppearances?.[key] ?? doc.render?.appearances?.[key];
+  if (!app) return 0;
+  return typeof app.transmission === 'number' && Number.isFinite(app.transmission) ? app.transmission : 0;
 }
 
 function isBodyTransmissive(
@@ -559,7 +604,8 @@ function buildPreparedBodiesFromDoc(
       const aabb = computeBodyAabbFromMesh(evalBody.mesh);
       if (!aabb) return;
       const bvh = buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices);
-      const isClosed = typeof evalBody.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0;
+      const volumeMm3 = typeof evalBody.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0 ? evalBody.volume : 0;
+      const isClosed = volumeMm3 > 0;
       const frameRootIdx = frameRootByKey.get(key);
       const nodeIdx = evalBody.ref?.node;
       const targetSide = evalBody.ref?.side ?? 'solid';
@@ -581,7 +627,7 @@ function buildPreparedBodiesFromDoc(
         return brep;
       };
       const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
-      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, mesh: evalBody.mesh, isClosed, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, mesh: evalBody.mesh, isClosed, volumeMm3, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), transmission: getBodyTransmission(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
     };
     for (const [key, meta] of Object.entries(docBodies)) {
       const evalBody = bodyByKey.get(key);
@@ -611,10 +657,15 @@ function buildPreparedBodiesFromDoc(
     const aabb = resolveConservativeAabb(brep, evalBody);
     if (!aabb) return;
     const bvh = evalBody ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
-    const isClosed = typeof evalBody?.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0;
+    let volumeMm3 = typeof evalBody?.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0 ? evalBody.volume : 0;
+    if (volumeMm3 <= 0 && brep.shells.some((s) => s.closed)) {
+      const mpVol = brepMassProperties(brep, 1).volume;
+      if (Number.isFinite(mpVol) && mpVol > 0) volumeMm3 = mpVol;
+    }
+    const isClosed = volumeMm3 > 0;
     const frameRootIdx = frameRootByKey.get(key);
     const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
-    out.push({ id, key, getBrep: () => brep, aabb, bvh, ...(evalBody ? { mesh: evalBody.mesh } : {}), isClosed, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+    out.push({ id, key, getBrep: () => brep, aabb, bvh, ...(evalBody ? { mesh: evalBody.mesh } : {}), isClosed, volumeMm3, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), transmission: getBodyTransmission(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
   };
   for (const [key, meta] of Object.entries(docBodies)) {
     const brep = brepByKey.get(key);
@@ -709,11 +760,26 @@ export function analyzeBarocadAssemblyClearance(
     const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs, maxDistanceMm, exactBudgetState);
     if (!measured) return;
     let status: BarocadClearanceStatus;
+    let opticalContainmentHint: string | undefined;
     if (measured.interfering) {
-      const opticalContained =
-        (a.isTransmissive && aabbStrictlyEncloses(a.aabb, b.aabb, touchTol)) ||
-        (b.isTransmissive && aabbStrictlyEncloses(b.aabb, a.aabb, touchTol));
-      status = opticalContained ? 'contained' : 'interference';
+      const hasMeasuredExactVol =
+        !measured.volumeDeferred && !measured.exactVolumeDeferred && measured.exactVolumeStatus === 'measured';
+      const aVolEnclosed = isVolumetricallyContained(a, b, measured);
+      const bVolEnclosed = isVolumetricallyContained(b, a, measured);
+      const aStrict = a.isTransmissive && aabbStrictlyEncloses(a.aabb, b.aabb, touchTol) && (!hasMeasuredExactVol || aVolEnclosed);
+      const bStrict = b.isTransmissive && aabbStrictlyEncloses(b.aabb, a.aabb, touchTol) && (!hasMeasuredExactVol || bVolEnclosed);
+      const aOpticalLiquid = a.transmission >= 0.85 && b.transmission > 0.3 && aVolEnclosed;
+      const bOpticalLiquid = b.transmission >= 0.85 && a.transmission > 0.3 && bVolEnclosed;
+      if (aStrict || bStrict || aOpticalLiquid || bOpticalLiquid) {
+        status = 'contained';
+        const outer = (aStrict || aOpticalLiquid) ? a : b;
+        const inner = (aStrict || aOpticalLiquid) ? b : a;
+        if (aOpticalLiquid || bOpticalLiquid) {
+          opticalContainmentHint = `Solid high-transmission optical body "${outer.id}" encloses transmissive liquid "${inner.id}"; consider shell or hollow_fill for an explicit hollow cavity.`;
+        }
+      } else {
+        status = 'interference';
+      }
     } else if (measured.minClearanceMm <= touchTol) {
       status = 'touching';
     } else if (measured.minClearanceMm < tightClearanceMm) {
@@ -729,6 +795,7 @@ export function analyzeBarocadAssemblyClearance(
       minClearanceMm: measured.minClearanceMm,
       interferenceVolumeMm3: measured.interferenceVolumeMm3,
       status,
+      ...(opticalContainmentHint ? { opticalContainmentHint } : {}),
       ...(measured.volumeDeferred ? { volumeDeferred: true } : {}),
       ...(isDeferred ? { exactVolumeDeferred: true } : {}),
       ...(status === 'interference' && measured.exactVolumeStatus ? {

@@ -7,9 +7,11 @@ import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/st
 import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
+  classifyBarocadError,
   compileBarocad,
   decompileStudioDocToBarocad,
   solveFlexPipeCenterline,
+  verifyBarocadRoundTripFixedPoint,
   verifyBarocadScript,
 } from '../src/index.ts';
 import {
@@ -3616,5 +3618,284 @@ test('#6099: COTS standard parts macros (hex_fitting, elbow_fitting, rubber_foot
     }
     const shallowRt = verifyBarocadScript(shallowSrc, { strictBrep: true, checkRoundTrip: true });
     assert.equal(shallowRt.ok, true, shallowRt.errors.join('; '));
+  }
+});
+
+test('#5833, #5842, #5855: tube/annulus, clamp_ring, and panel_socket macros compile strict watertight B-Rep, exact volumes, lossless fixed-point RT, optical-liquid containment, and zero-interference assemblies', () => {
+  // 1. All 3 macros across axis=x|y|z, rot=[...], anchors, and variants: strictBrep + openShells=0 + fixed-point RT + STEP manifold
+  const macroCases: readonly (readonly [string, string])[] = [
+    ['tube plain z', 'tube t1 od=38 id=34 h=5'],
+    ['tube r_out/r_in x rot', 'tube t2 r_out=19 r_in=17 h=5 axis=x anchor=bottom rot=[15, 25, 35] at=[5, -4, 12]'],
+    ['annulus chamfer y rot', 'annulus a1 od=38 id=30 h=8 chamfer=1.0 axis=y anchor=top rot=[10, -20, 30]'],
+    ['tube thin wall chamfer', 'tube t3 od=20.4 id=20.0 h=10 chamfer=0.1'],
+    ['clamp_ring full z', 'clamp_ring cr1 id=24 od=34 h=14'],
+    ['clamp_ring full x ear_mid rot', 'clamp_ring cr2 id=20 od=30 h=12 slit=2.5 ear_len=10 ear_t=4.0 bolt_d=4.2 axis=x anchor=ear_mid rot=[12, 18, -22] at=[4, 8, -2]'],
+    ['clamp_ring stepped ear_h<h y rot', 'clamp_ring cr3 id=24 od=36 h=18 ear_h=10 ear_len=11 ear_t=4.5 bolt_d=4.2 axis=y anchor=top rot=[0, 15, 25]'],
+    ['clamp_ring no bolt', 'clamp_ring cr4 id=16 od=24 h=10 bolt_d=0 anchor=bottom'],
+    ['clamp_ring micro', 'clamp_ring cr5 id=1 od=2 h=4'],
+    ['panel_socket 8-pin octal z', 'panel_socket ps1 od=28 body_d=22 bore_d=10 flange_h=2.5 body_h=5.5 pin_count=8'],
+    ['panel_socket 9-pin noval x rot', 'panel_socket ps2 od=24 body_d=18 bore_d=6 flange_h=2.0 body_h=6.0 pin_count=9 pin_ring_d=12 pin_d=1.4 axis=x anchor=center rot=[15, -10, 20] at=[3, 4, 5]'],
+    ['panel_socket 0-pin blind y rot', 'panel_socket ps3 od=26 body_d=20 bore_d=0 flange_h=3.0 body_h=5.0 pin_count=0 axis=y anchor=top rot=[20, 0, -15]'],
+    ['panel_socket 12-pin', 'panel_socket ps4 od=36 body_d=28 bore_d=10 flange_h=3.0 body_h=6.0 pin_count=12'],
+  ];
+
+  for (const [label, src] of macroCases) {
+    const comp = compileBarocad(src);
+    assert.equal(comp.ok, true, `[${label}] compile failed: ${comp.ok ? '' : comp.errors.join('; ')}`);
+    if (!comp.ok) continue;
+    assert.equal(comp.warnings.length, 0, `[${label}] warnings: ${comp.warnings.join('; ')}`);
+    const breps = partBreps(comp.doc);
+    assert.equal(breps.length, 1, `[${label}] expected 1 B-Rep`);
+    for (const { key, brep } of breps) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `[${label}] strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+      assert.equal(brep.shells.filter((s) => !s.closed).length, 0, `[${label}] openShells must be 0`);
+    }
+    const fp = verifyBarocadRoundTripFixedPoint(src);
+    assert.equal(fp.ok, true, `[${label}] fixed-point RT failed: ${fp.errors.join('; ')}`);
+    assert.ok(fp.volRelErr <= 1e-6, `[${label}] volRelErr=${fp.volRelErr}`);
+    assert.ok(fp.maxAabbDiffMm <= 1e-3, `[${label}] maxAabbDiffMm=${fp.maxAabbDiffMm}`);
+    assert.equal(fp.stepManifold?.valid, true, `[${label}] STEP manifold invalid`);
+  }
+
+  // 2. Closed-form analytic volume checks (Pillar 5)
+  const volOf = (src: string): number => {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+    if (!c.ok) return 0;
+    const ev = evaluateDoc(c.doc, 1);
+    assert.equal(ev.ok, true);
+    return ev.ok ? (ev.bodies[0].volume ?? 0) : 0;
+  };
+
+  // tube plain & chamfered exact Pappus volumes
+  const vTubePlain = volOf('tube t od=38 id=34 h=5');
+  const expTubePlain = Math.PI * (19 * 19 - 17 * 17) * 5;
+  assert.ok(Math.abs(vTubePlain - expTubePlain) / expTubePlain < 1e-6, `tube plain vol=${vTubePlain} vs ${expTubePlain}`);
+  const vTubeCh = volOf('annulus a od=38 id=30 h=8 chamfer=1.0');
+  const expTubeCh = Math.PI * (19 * 19 - 15 * 15) * 8 - 2 * Math.PI * 1.0 * 1.0 * (19 - 1.0 / 3);
+  assert.ok(Math.abs(vTubeCh - expTubeCh) / expTubeCh < 1e-6, `tube chamfer vol=${vTubeCh} vs ${expTubeCh}`);
+
+  // clamp_ring exact closed-form volume (both bolt_d=0 and bolt_d=4.2)
+  const rInC = 12, rOutC = 17, hC = 14, halfSlitC = 1.0, earTC = 4.25, earLenC = 9.24;
+  const halfEarC = halfSlitC + earTC;
+  const xInC = Math.sqrt(rInC * rInC - halfSlitC * halfSlitC);
+  const xAttC = Math.sqrt(rOutC * rOutC - halfEarC * halfEarC);
+  const xEndC = rOutC + earLenC;
+  const areaOutC = rOutC * rOutC * (Math.PI - Math.asin(halfEarC / rOutC)) + xAttC * halfEarC + (xEndC - xAttC) * 2 * halfEarC;
+  const areaInC = rInC * rInC * (Math.PI - Math.asin(halfSlitC / rInC)) + xInC * halfSlitC + (xEndC - xInC) * 2 * halfSlitC;
+  const expClampNoBolt = (areaOutC - areaInC) * hC;
+  const expClampBolt = expClampNoBolt - Math.PI * 2.1 * 2.1 * (2 * earTC);
+  const vClampNoBolt = volOf('clamp_ring c id=24 od=34 h=14 slit=2.0 ear_len=9.24 ear_t=4.25 bolt_d=0');
+  const vClampBolt = volOf('clamp_ring c id=24 od=34 h=14 slit=2.0 ear_len=9.24 ear_t=4.25 bolt_d=4.2');
+  assert.ok(Math.abs(vClampNoBolt - expClampNoBolt) / expClampNoBolt < 1e-5, `clamp no-bolt vol=${vClampNoBolt} vs ${expClampNoBolt}`);
+  assert.ok(Math.abs(vClampBolt - expClampBolt) / expClampBolt < 1e-4, `clamp bolt vol=${vClampBolt} vs ${expClampBolt}`);
+
+  // panel_socket exact closed-form volume (flange + barrel - chamfers - center bore - 8 pin holes)
+  const rFl = 14, rBd = 11, rBo = 5, flH = 2.5, bdH = 5.5, totH = 8.0, rPinS = 0.8;
+  const cFl = 0.5, cBd = 0.55;
+  const expSock =
+    Math.PI * (rFl * rFl * flH + rBd * rBd * bdH - rBo * rBo * totH) -
+    Math.PI * cFl * cFl * (rFl - cFl / 3) -
+    Math.PI * cBd * cBd * (rBd - cBd / 3) -
+    8 * Math.PI * rPinS * rPinS * totH;
+  const vSock = volOf('panel_socket ps od=28 body_d=22 bore_d=10 flange_h=2.5 body_h=5.5 pin_count=8 pin_d=1.6');
+  assert.ok(Math.abs(vSock - expSock) / expSock < 1e-4, `panel_socket vol=${vSock} vs ${expSock}`);
+
+  // 3. Anchors & flange_bottom Z=0 verification
+  const anchorCheck = compileBarocad([
+    'tube t1 od=30 id=20 h=10 at=[0, 0, 5] anchor=bottom',
+    'clamp_ring cr1 id=20 od=30 h=10 slit=2 ear_len=10 ear_t=4 bolt_d=4 at=[40, 0, 10] anchor=ear_mid',
+    'panel_socket ps1 od=28 body_d=22 bore_d=10 flange_h=2.5 body_h=5.5 pin_count=8 at=[-26, -8, 28] anchor=flange_bottom',
+    'part unit:',
+    '  tube ring od=20 id=12 h=6 anchor=bottom',
+    'place unit as u1 at=[100, 0, 10]',
+  ].join('\n'));
+  assert.equal(anchorCheck.ok, true, anchorCheck.ok ? '' : anchorCheck.errors.join('; '));
+  if (anchorCheck.ok && anchorCheck.evalResult?.ok) {
+    assert.ok(Math.abs(anchorCheck.anchors['t1.bottom'].at[2] - 5) < 1e-6);
+    assert.ok(Math.abs(anchorCheck.anchors['t1.top'].at[2] - 15) < 1e-6);
+    // clamp_ring anchored at ear_mid=[40,0,10]: center sits at x = 40 - (15 + 5) = 20
+    assert.ok(Math.abs(anchorCheck.anchors['cr1.ear_mid'].at[0] - 40) < 1e-6);
+    assert.ok(Math.abs(anchorCheck.anchors['cr1.center'].at[0] - 20) < 1e-6);
+    assert.ok(Math.abs(anchorCheck.anchors['ps1.flange_bottom'].at[2] - 28) < 1e-6);
+    assert.ok(Math.abs(anchorCheck.anchors['ps1.top'].at[2] - 36) < 1e-6);
+    assert.ok(Math.abs(anchorCheck.anchors['u1.ring.top'].at[2] - 16) < 1e-6);
+    const psBody = anchorCheck.evalResult.bodies.find((b) => anchorCheck.doc.bodies?.[b.key]?.name === 'ps1');
+    assert.ok(psBody && Math.abs(psBody.mesh.bounds.min[2] - 28) < 1e-4, `panel_socket minZ=${psBody?.mesh.bounds.min[2]} expected 28`);
+  }
+
+  // 4. #5833 part 2: solid high-transmission glass vial (transmission>=0.85) enclosing transmissive liquid (transmission>0.3)
+  const vialExactSrc = [
+    'material glass_vial base="#eef8ff" metalness=0.0 roughness=0.04 transmission=0.90 ior=1.52',
+    'material spirit_liquid base="#b6ef48" metalness=0.0 roughness=0.12 transmission=0.65 ior=1.36',
+    'cylinder vial_glass d=8.4 h=22 at=[13, 0, 34.0] axis=x material=glass_vial',
+    'cylinder vial_liquid d=6.8 h=19.6 at=[14.2, 0, 34.0] axis=x material=spirit_liquid',
+  ].join('\n');
+  const vialReversedSrc = [
+    'material glass_vial base="#eef8ff" metalness=0.0 roughness=0.04 transmission=0.90 ior=1.52',
+    'material spirit_liquid base="#b6ef48" metalness=0.0 roughness=0.12 transmission=0.65 ior=1.36',
+    'cylinder vial_liquid d=6.8 h=19.6 at=[14.2, 0, 34.0] axis=x material=spirit_liquid',
+    'cylinder vial_glass d=8.4 h=22 at=[13, 0, 34.0] axis=x material=glass_vial',
+  ].join('\n');
+  for (const [label, src] of [['vial_exact', vialExactSrc], ['vial_reversed', vialReversedSrc]] as const) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `${label}: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (c.ok) {
+      const clr = analyzeBarocadAssemblyClearance(c);
+      assert.equal(clr.hasInterference, false, `${label}: expected no interference`);
+      assert.equal(clr.volumetricInterferenceCount, 0, `${label}: volumetricInterferenceCount`);
+      assert.equal(clr.unresolvedInterferenceCount, 0, `${label}: unresolvedInterferenceCount`);
+      assert.equal(clr.containedPairs.length, 1, `${label}: containedPairs`);
+      assert.equal(clr.containedPairs[0].status, 'contained');
+      assert.match(clr.containedPairs[0].opticalContainmentHint ?? '', /shell|hollow_fill/i);
+    }
+  }
+  // Adversarial negative checks: opaque glass, opaque flush core, piercing liquid (end-cap, upright curved wall, 45-deg tilted curved wall), and identical glass twins MUST report interference
+  for (const [label, src] of [
+    [
+      'opaque_vial',
+      'material opaque base="#888888" metalness=0.2 roughness=0.5\nmaterial spirit base="#b6ef48" transmission=0.65\ncylinder a d=8.4 h=22 at=[13,0,34] axis=x material=opaque\ncylinder b d=6.8 h=19.6 at=[14.2,0,34] axis=x material=spirit',
+    ],
+    [
+      'opaque_flush_core',
+      'material glass_vial base="#eef8ff" transmission=0.90\nmaterial steel base="#777777" metalness=0.9 roughness=0.2\ncylinder a d=8.4 h=22 at=[13,0,34] axis=x material=glass_vial\ncylinder b d=6.8 h=19.6 at=[14.2,0,34] axis=x material=steel',
+    ],
+    [
+      'piercing_liquid',
+      'material glass_vial base="#eef8ff" transmission=0.90\nmaterial spirit base="#b6ef48" transmission=0.65\ncylinder a d=8.4 h=22 at=[13,0,34] axis=x material=glass_vial\ncylinder b d=6.8 h=26 at=[14.2,0,34] axis=x material=spirit',
+    ],
+    [
+      'upright_curved_sidewall_piercing',
+      'material glass base="#eef6ff" transmission=0.90 roughness=0.05\nmaterial fluid base="#77dd55" transmission=0.65 roughness=0.05\ncylinder vial_glass r=10 h=40 material=glass\ncylinder vial_liquid r=2 h=36 at=[7.5, 7.5, 2] material=fluid',
+    ],
+    [
+      'tilted_45deg_curved_sidewall_piercing',
+      'material glass base="#eef6ff" transmission=0.90 roughness=0.05\nmaterial fluid base="#77dd55" transmission=0.65 roughness=0.05\ncylinder vial_glass r=8 h=60 rot=[0, 45, 0] material=glass\ncylinder vial_liquid r=4 h=12 at=[12, 0, -4] material=fluid',
+    ],
+    [
+      'identical_coincident_glass',
+      'material glass_vial base="#eef8ff" transmission=0.90\ncylinder a d=8.4 h=22 at=[13,0,34] axis=x material=glass_vial\ncylinder b d=8.4 h=22 at=[13,0,34] axis=x material=glass_vial',
+    ],
+  ] as const) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, label);
+    if (c.ok) {
+      const clr = analyzeBarocadAssemblyClearance(c);
+      assert.equal(clr.hasInterference, true, `${label}: must still report structural interference`);
+      assert.equal(clr.volumetricInterferenceCount, 1, `${label}: expected volumetricInterferenceCount=1`);
+      assert.equal(clr.containedPairs.length, 0, `${label}: must not be exempted as contained`);
+    }
+  }
+  // Positive SE(3) check: 45-deg tilted coaxial liquid truly enclosed inside tilted glass IS contained
+  const tiltedEnclosed = compileBarocad([
+    'material glass base="#eef6ff" transmission=0.90 roughness=0.05',
+    'material fluid base="#77dd55" transmission=0.65 roughness=0.05',
+    'cylinder vial_glass r=8 h=60 rot=[0, 45, 0] material=glass',
+    'cylinder vial_liquid r=6 h=50 rot=[0, 45, 0] material=fluid',
+  ].join('\n'));
+  assert.equal(tiltedEnclosed.ok, true);
+  if (tiltedEnclosed.ok) {
+    const clr = analyzeBarocadAssemblyClearance(tiltedEnclosed);
+    assert.equal(clr.hasInterference, false, 'tilted coaxial liquid must be classified as contained');
+    assert.equal(clr.volumetricInterferenceCount, 0);
+    assert.equal(clr.containedPairs.length, 1);
+    assert.equal(clr.containedPairs[0].status, 'contained');
+  }
+
+  // 5. #5842 full repro: chassis_body + flush front_panel + twin panel_socket + VU scale_ticks face=planar -> 0 interference, 0 coplanar
+  const s5842 = [
+    'material chassis_mat base="#1e2229" metalness=0.78 roughness=0.34',
+    'material faceplate_mat base="#262b33" metalness=0.86 roughness=0.26',
+    'material chrome base="#eef2f6" metalness=1.0 roughness=0.03',
+    'material dial_mat base="#f5ebd6" metalness=0.0 roughness=0.65',
+    'box chassis_body size=[100, 72, 24] at=[0, 0, 16] material=chassis_mat',
+    'box front_panel size=[100, 3.2, 24] at=[0, -37.6, 16] material=faceplate_mat',
+    'panel_socket sock_l od=28 body_d=22 bore_d=10 flange_h=2.5 body_h=5.5 pin_count=8 at=[-26, -8, 28] anchor=flange_bottom material=chrome',
+    'panel_socket sock_r od=28 body_d=22 bore_d=10 flange_h=2.5 body_h=5.5 pin_count=8 at=[26, -8, 28] anchor=flange_bottom material=chrome',
+    'cylinder vu_dial d=18 h=1.0 axis=y at=[0, -39.7, 16] material=dial_mat',
+    'scale_ticks vu_dial face=planar side=right r=7.5 count=15 major_every=5 h=1.6 width=0.25 depth=0.10 mode=decal start=30 span=120 color="#1a1a1a"',
+  ].join('\n');
+  const c5842 = compileBarocad(s5842);
+  assert.equal(c5842.ok, true, c5842.ok ? '' : c5842.errors.join('; '));
+  if (c5842.ok) {
+    const clr5842 = analyzeBarocadAssemblyClearance(c5842);
+    assert.equal(clr5842.hasInterference, false, `unexpected #5842 interference: ${JSON.stringify(clr5842.overlappingPairs)}`);
+    assert.equal(clr5842.volumetricInterferenceCount, 0);
+    assert.equal((clr5842.coplanarOverlaps ?? []).length, 0, `unexpected #5842 coplanar overlaps: ${JSON.stringify(clr5842.coplanarOverlaps)}`);
+    assert.equal(clr5842.touchingCount, 4);
+  }
+  const fp5842 = verifyBarocadRoundTripFixedPoint(s5842);
+  assert.equal(fp5842.ok, true, `#5842 FP failed: ${fp5842.errors.join('; ')}`);
+
+  // 6. #5855 full multi-link tilted gimbal (subassembly + place rot=[0,-20,0]) + coaxial tube pan_collar/lock_ring -> 0 interference, 0 Z-fighting
+  const s5855 = [
+    'material arm_mat base="#3a404a" metalness=0.86 roughness=0.28',
+    'material knurl_mat base="#b5bcc5" metalness=0.92 roughness=0.26',
+    'cylinder lower_pylon d=26 h=14 at=[0, 0, 7] material=arm_mat',
+    'tube pan_collar id=26 od=34 h=8.0 at=[0, 0, 14.0] anchor=bottom material=arm_mat',
+    'tube lock_ring id=34 od=38 h=5.0 chamfer=0.5 at=[0, 0, 15.5] anchor=bottom material=knurl_mat',
+    'cylinder upper_mast d=22 h=28 at=[0, 0, 36] material=arm_mat',
+    'part arm_link:',
+    '  box arm_housing size=[58, 16, 18] at=[29, 0, 0] material=arm_mat',
+    'part yoke_link:',
+    '  box yoke_base size=[22, 30, 6] at=[0, 0, 12] material=arm_mat',
+    '  box cam_body size=[20, 20, 16] at=[0, 0, 23] material=knurl_mat',
+    'subassembly arm_chain:',
+    '  place arm_link as arm at=[0, 0, 0]',
+    '  place yoke_link as head at=[58, 0, 0]',
+    'place arm_chain as gimbal at=[0, 0, 59] rot=[0, -20, 0]',
+  ].join('\n');
+  const c5855 = compileBarocad(s5855);
+  assert.equal(c5855.ok, true, c5855.ok ? '' : c5855.errors.join('; '));
+  if (c5855.ok) {
+    const clr5855 = analyzeBarocadAssemblyClearance(c5855);
+    assert.equal(clr5855.hasInterference, false, `unexpected #5855 interference: ${JSON.stringify(clr5855.overlappingPairs)}`);
+    assert.equal(clr5855.volumetricInterferenceCount, 0);
+    assert.equal((clr5855.coplanarOverlaps ?? []).length, 0, `unexpected #5855 coplanar overlaps: ${JSON.stringify(clr5855.coplanarOverlaps)}`);
+    assert.ok(clr5855.touchingCount >= 4);
+  }
+  const fp5855 = verifyBarocadRoundTripFixedPoint(s5855);
+  assert.equal(fp5855.ok, true, `#5855 FP failed: ${fp5855.errors.join('; ')}`);
+
+  // 7. Strict invalid_params refusals across all 3 macros
+  for (const bad of [
+    'tube t od=20 id=20 h=5',
+    'tube t od=20 id=24 h=5',
+    'tube t r_out=10 r_in=10 h=5',
+    'tube t od=-5 id=2 h=5',
+    'tube t od=20 id=0 h=5',
+    'tube t od=20 id=10 h=0',
+    'tube t od=20 id=10 h=5 chamfer=-0.5',
+    'tube t od=20 id=10 h=5 chamfer=5',
+    'tube t od=20 id=10 h=4 chamfer=2',
+    'tube t od=20 h=5',
+    'tube t id=10 h=5',
+    'tube t od=20 r_out=10 id=10 h=5',
+    'tube t od=20 id=10 r_in=5 h=5',
+    'tube t od=20 id=10 h=5 axis=w',
+    'tube t od=20 id=10 h=5 anchor=bogus',
+    'clamp_ring c id=20 od=18 h=10',
+    'clamp_ring c id=10 od=20 h=10 ear_h=12',
+    'clamp_ring c id=10 od=20 h=10 bolt_d=9',
+    'clamp_ring c id=10 od=20 h=10 ear_len=5 bolt_d=4.5',
+    'clamp_ring c id=10 od=20 h=10 slit=9',
+    'clamp_ring c id=10 od=20 h=10 ear_t=9',
+    'clamp_ring c id=10 od=20 h=10 anchor=bogus',
+    'panel_socket p od=20 body_d=22',
+    'panel_socket p od=28 body_d=20 bore_d=19',
+    'panel_socket p od=28 pin_count=13',
+    'panel_socket p od=28 pin_count=-1',
+    'panel_socket p od=28 pin_count=4.5',
+    'panel_socket p od=28 pin_count=8 pin_ring_d=25',
+    'panel_socket p od=28 pin_count=8 pin_d=10',
+    'panel_socket p od=28 anchor=bogus',
+  ]) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for: ${bad}`);
+    if (!r.ok) {
+      const diag = classifyBarocadError(r.errors[0], { source: bad });
+      assert.equal(diag.kind, 'invalid_params', `expected invalid_params for "${bad}", got ${diag.kind} (${r.errors[0]})`);
+    }
   }
 });
