@@ -1,0 +1,313 @@
+{
+  "id": "wf-06-mcad-ecad-verification",
+  "skill": "barocss-mcad-ecad-verification",
+  "domainTopics": [
+    "assemblies",
+    "fea-cae",
+    "tolerances",
+    "checking",
+    "exchange"
+  ],
+  "prompt": "Run end-to-end MCAD-ECAD integrated verification on a 60x40x1.6 mm motor-driver board: import KiCad PCB, check board-to-enclosure fit & mounting/connector alignment (physical connection tracing), run converged thermal analysis with cross-model torque-to-power handoff declarations (U1 datasheet 1.2 W + Q1 estimated 2.0 W + undeclared C1 separated as uninspected), verify connector clearance stack-up, check BOM budget status, and export verified STEP.",
+  "requiredSkillSections": [
+    "## Domain Module References",
+    "## Execution Sequence",
+    "## Common Integration Failure-Mode Checklist",
+    "## Completion Gate & Deliverables",
+    "## Failure Recovery Paths"
+  ],
+  "requiredToolMentions": [
+    "pcb_import",
+    "pcb_fit_check",
+    "pcb_revision_diff",
+    "analyze_thermal",
+    "analyze_tolerance",
+    "check",
+    "check_design_rules",
+    "bom_sourcing",
+    "export_step"
+  ],
+  "requiredSkillKeywords": [
+    "Physical Connection Tracing",
+    "Cross-Model Load Handoff",
+    "Firmware & Control Interface Cross-Check",
+    "uninspected",
+    "estimated"
+  ],
+  "fixtures": {
+    "driver-board.kicad_pcb": "(kicad_pcb (version 20221018) (generator pcbnew)\n  (general (thickness 1.6))\n  (layers\n    (0 \"F.Cu\" signal)\n    (31 \"B.Cu\" signal)\n    (44 \"Edge.Cuts\" user)\n  )\n  (gr_rect (start 0 0) (end 60 40) (layer \"Edge.Cuts\") (width 0.15))\n  (footprint \"MountingHole:MountingHole_3.2mm_M3\" (layer \"F.Cu\")\n    (at 5 5)\n    (property \"Reference\" \"H1\" (at 0 0) (layer \"F.SilkS\"))\n    (pad \"1\" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers \"*.Cu\" \"*.Mask\"))\n  )\n  (footprint \"MountingHole:MountingHole_3.2mm_M3\" (layer \"F.Cu\")\n    (at 55 5)\n    (property \"Reference\" \"H2\" (at 0 0) (layer \"F.SilkS\"))\n    (pad \"1\" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers \"*.Cu\" \"*.Mask\"))\n  )\n  (footprint \"Package_QFP:LQFP-32\" (layer \"F.Cu\")\n    (at 20 20)\n    (property \"Reference\" \"U1\" (at 0 0) (layer \"F.SilkS\"))\n    (fp_text value \"MCU\" (at 0 2) (layer \"F.Fab\"))\n  )\n  (footprint \"Package_TO_SOT_SMD:TO-252-2\" (layer \"F.Cu\")\n    (at 42 20)\n    (property \"Reference\" \"Q1\" (at 0 0) (layer \"F.SilkS\"))\n    (fp_text value \"MOSFET\" (at 0 2) (layer \"F.Fab\"))\n  )\n  (footprint \"Connector_USB:USB_C_Receptacle\" (layer \"F.Cu\")\n    (at 58 20)\n    (property \"Reference\" \"J1\" (at 0 0) (layer \"F.SilkS\"))\n    (fp_text value \"USB_C\" (at 0 2) (layer \"F.Fab\"))\n  )\n)\n",
+    "enclosure-fit-spec.json": {
+      "version": 1,
+      "specimen": {
+        "id": "motor-driver-enclosure",
+        "name": "Motor Driver Enclosure"
+      },
+      "datum": {
+        "name": "board-origin"
+      },
+      "mountingHoles": [
+        {
+          "id": "H1",
+          "enclosureDatumCenterMM": [5, 5],
+          "expectedBoardDiameterMM": 3.2
+        },
+        {
+          "id": "H2",
+          "enclosureDatumCenterMM": [55, 5],
+          "expectedBoardDiameterMM": 3.2
+        }
+      ],
+      "lidClearance": {
+        "minClearanceMM": 1.0,
+        "expectedLidInnerZMM": 14.0
+      },
+      "connectorPorts": [
+        {
+          "id": "J1_PORT",
+          "connectorRefdes": "J1",
+          "insertionAxis": "+X",
+          "wallSpanMM": [58, 62],
+          "expectedOpeningCenterUVMM": [20, 3.2],
+          "expectedOpeningSizeUVMM": [10.0, 4.0]
+        }
+      ]
+    },
+    "driver-thermal.bcad": {
+      "format": "barocss-cad-model",
+      "schema": 3,
+      "units": "mm",
+      "nextId": 2,
+      "parameters": {},
+      "outputs": {},
+      "nodes": [
+        {
+          "kind": "sketch",
+          "profile": "rectangle",
+          "min": [0, 0],
+          "max": [60, 40]
+        },
+        {
+          "kind": "extrude",
+          "sketch": 0,
+          "height": 1.6
+        }
+      ],
+      "pcb": {
+        "version": 1,
+        "fileName": "driver-board.kicad_pcb",
+        "sourceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "originOffsetMM": [0, 0],
+        "thicknessMM": 1.6,
+        "boardBoundsMM": {
+          "min": [0, 0, 0],
+          "max": [60, 40, 1.6]
+        },
+        "titleBlock": {
+          "title": "Motor Driver Board",
+          "comments": {}
+        },
+        "textVariables": {},
+        "drills": {
+          "includeCutouts": true,
+          "includeThruHoles": true,
+          "includeNpThruHoles": true,
+          "includeCastellations": true,
+          "includeVias": false
+        },
+        "holes": [],
+        "layers": [],
+        "boardSketchNodeIndex": 0,
+        "boardEndNodeIndex": 1,
+        "boardBodyKey": "b0",
+        "components": [
+          {
+            "id": "cmp_u1",
+            "instanceId": "inst_u1",
+            "refdes": "U1",
+            "value": "MCU",
+            "footprint": "LQFP-32",
+            "side": "F.Cu",
+            "positionMM": [20, 20, 1.6],
+            "angleDeg": 0,
+            "heightMM": 1.6,
+            "sourceKind": "parametric",
+            "thermal": {
+              "powerW": 1.2,
+              "thetaJaCPerW": 22,
+              "maxJunctionTempC": 105,
+              "source": "datasheet",
+              "sourceNote": "Datasheet Table 9 thermal resistance at 25C ambient"
+            }
+          },
+          {
+            "id": "cmp_q1",
+            "instanceId": "inst_q1",
+            "refdes": "Q1",
+            "value": "MOSFET",
+            "footprint": "TO-252-2",
+            "side": "F.Cu",
+            "positionMM": [42, 20, 1.6],
+            "angleDeg": 0,
+            "heightMM": 2.3,
+            "sourceKind": "parametric",
+            "thermal": {
+              "powerW": 2.0,
+              "thetaJaCPerW": 25,
+              "maxJunctionTempC": 105,
+              "source": "estimated",
+              "sourceNote": "Cross-model load handoff: 1.4 N*m actuator torque -> 2.0 W switching loss (50% duty, 25C ambient)"
+            }
+          },
+          {
+            "id": "cmp_c1",
+            "instanceId": "inst_c1",
+            "refdes": "C1",
+            "value": "10uF",
+            "footprint": "0805",
+            "side": "F.Cu",
+            "positionMM": [12, 10, 1.6],
+            "angleDeg": 0,
+            "heightMM": 1.2,
+            "sourceKind": "parametric"
+          }
+        ]
+      }
+    }
+  },
+  "steps": [
+    {
+      "tool": "pcb_import",
+      "args": {
+        "path": "$WORKSPACE/driver-board.kicad_pcb",
+        "name": "DriverBoard",
+        "out": "$WORKSPACE/imported-board.bcad"
+      }
+    },
+    {
+      "tool": "pcb_fit_check",
+      "args": {
+        "docPath": "$WORKSPACE/imported-board.bcad",
+        "fitSpecPath": "$WORKSPACE/enclosure-fit-spec.json",
+        "evaluateBodies": true,
+        "out": "$WORKSPACE/pcb-fit-report.json"
+      }
+    },
+    {
+      "tool": "doc_open",
+      "args": {
+        "path": "$WORKSPACE/driver-thermal.bcad"
+      }
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "analyze_thermal",
+      "args": {
+        "material": "aluminum-6061",
+        "resolution": [16, 12, 4],
+        "ambientTempC": 25,
+        "includePcbHeatSources": true,
+        "checkConvergence": true,
+        "convergenceThresholdPct": 5,
+        "levels": 2
+      }
+    },
+    {
+      "tool": "analyze_tolerance",
+      "args": {
+        "contributors": [
+          {
+            "id": "cutout_width",
+            "name": "Enclosure USB-C cutout width",
+            "nominal": 10.0,
+            "plusTol": 0.1,
+            "minusTol": 0.1,
+            "sensitivity": 1
+          },
+          {
+            "id": "connector_body",
+            "name": "USB-C shell width + board placement",
+            "nominal": 9.0,
+            "plusTol": 0.1,
+            "minusTol": 0.1,
+            "sensitivity": -1
+          }
+        ],
+        "spec": {
+          "lsl": 0.4,
+          "usl": 1.6,
+          "target": 1.0
+        },
+        "targetCpk": 1.33
+      }
+    },
+    {
+      "tool": "bom_sourcing",
+      "args": {
+        "action": "status",
+        "lines": [
+          {
+            "partId": "U1",
+            "item": "MCU",
+            "qty": 1
+          },
+          {
+            "partId": "Q1",
+            "item": "MOSFET",
+            "qty": 1
+          }
+        ],
+        "budgetLimit": {
+          "amount": 50,
+          "currency": "USD"
+        }
+      }
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "export_step",
+      "args": {
+        "out": "$WORKSPACE/driver-board.step",
+        "name": "DriverBoard"
+      }
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    }
+  ],
+  "expectations": {
+    "checkOk": true,
+    "pcbFitChecked": true,
+    "thermalPassed": true,
+    "thermalConverged": true,
+    "pcbThermalDeclaredMin": 2,
+    "pcbThermalHasUninspected": true,
+    "pcbThermalHasEstimatedProvenance": true,
+    "bomSourcingChecked": true,
+    "volumeRangeMm3": [
+      3800,
+      3900
+    ],
+    "files": [
+      {
+        "path": "$WORKSPACE/imported-board.bcad",
+        "minBytes": 100
+      },
+      {
+        "path": "$WORKSPACE/pcb-fit-report.json",
+        "minBytes": 50
+      },
+      {
+        "path": "$WORKSPACE/driver-board.step",
+        "minBytes": 100,
+        "magicPrefix": "ISO-10303-21;"
+      }
+    ]
+  }
+}
