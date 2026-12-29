@@ -8,21 +8,24 @@ import { join } from 'node:path';
 import { buildSectionClipPlane, expandBodyMaterialGroups } from './barocad-gpu-verify-helpers.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
-/** Clips triangle meshes of evaluated bodies to half-space `dot(normal, p) >= offset` for CPU section rendering. */
+/** Clips triangle meshes of evaluated bodies to half-space `dot(normal, p) >= offset` while preserving `faceOfVertex`. */
 export function clipMeshByPlane(mesh, section) {
   const pos = mesh.positions;
   const idx = mesh.indices;
   const nrm = mesh.normals && mesh.normals.length === pos.length ? mesh.normals : null;
+  const fov = mesh.faceOfVertex && mesh.faceOfVertex.length * 3 >= pos.length ? mesh.faceOfVertex : null;
   if (!pos || !idx || idx.length < 3) return mesh;
   const [nx, ny, nz] = section.normal;
   const off = section.offset;
   const outPos = [];
   const outNrm = nrm ? [] : null;
+  const outFov = [];
   const outIdx = [];
   const distOf = (vi) => pos[vi * 3] * nx + pos[vi * 3 + 1] * ny + pos[vi * 3 + 2] * nz - off;
   const readV = (vi) => ({
     p: [pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]],
     n: nrm ? [nrm[vi * 3], nrm[vi * 3 + 1], nrm[vi * 3 + 2]] : null,
+    f: fov ? Math.round(fov[vi]) : 0,
   });
   const norm3 = (v, fallback) => {
     const len = Math.hypot(v[0], v[1], v[2]);
@@ -33,7 +36,7 @@ export function clipMeshByPlane(mesh, section) {
     }
     return [0, 0, 1];
   };
-  const lerpV = (a, b, t) => ({
+  const lerpV = (a, b, t, triFaceId) => ({
     p: [a.p[0] + (b.p[0] - a.p[0]) * t, a.p[1] + (b.p[1] - a.p[1]) * t, a.p[2] + (b.p[2] - a.p[2]) * t],
     n: a.n && b.n
       ? norm3(
@@ -41,6 +44,7 @@ export function clipMeshByPlane(mesh, section) {
           a.n,
         )
       : null,
+    f: triFaceId,
   });
   const samePos = (u, v) => {
     const dx = u.p[0] - v.p[0];
@@ -52,12 +56,15 @@ export function clipMeshByPlane(mesh, section) {
     const k = outPos.length / 3;
     outPos.push(v.p[0], v.p[1], v.p[2]);
     if (outNrm && v.n) outNrm.push(v.n[0], v.n[1], v.n[2]);
+    outFov.push(v.f);
     return k;
   };
   for (let t = 0; t + 2 < idx.length; t += 3) {
     const i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+    const v0 = readV(i0);
+    const triFaceId = v0.f;
     const verts = [
-      { v: readV(i0), d: distOf(i0) },
+      { v: v0, d: distOf(i0) },
       { v: readV(i1), d: distOf(i1) },
       { v: readV(i2), d: distOf(i2) },
     ];
@@ -74,7 +81,7 @@ export function clipMeshByPlane(mesh, section) {
       if (aIn !== bIn) {
         const denom = a.d - b.d;
         const frac = Math.abs(denom) > 1e-12 ? a.d / denom : 0.5;
-        pushPoly(lerpV(a.v, b.v, Math.max(0, Math.min(1, frac))));
+        pushPoly(lerpV(a.v, b.v, Math.max(0, Math.min(1, frac)), triFaceId));
       }
     }
     while (poly.length > 1 && samePos(poly[0], poly[poly.length - 1])) {
@@ -117,7 +124,7 @@ export function clipMeshByPlane(mesh, section) {
     positions: new Float32Array(outPos),
     indices: new Uint32Array(outIdx),
     ...(outNrm ? { normals: new Float32Array(outNrm) } : {}),
-    faceOfVertex: new Int32Array(outPos.length / 3).fill(0),
+    faceOfVertex: new Int32Array(outFov),
     ...(mesh.edgeLines ? { edgeLines: new Float32Array(clippedLines) } : {}),
   };
 }
@@ -390,6 +397,21 @@ export function viewSpecToStudioAngles(viewSpec) {
   };
 }
 
+function buildStudioSectionOption(compiled, hexToRgb) {
+  const sec = buildSectionClipPlane(compiled?.render, compiled?.doc);
+  if (!sec) return undefined;
+  const rgb = hexToRgb(sec.cap ?? '#f5b938');
+  return {
+    normal: sec.normal,
+    offset: sec.offset,
+    capColor: [
+      srgbToLinearChannel(rgb[0]),
+      srgbToLinearChannel(rgb[1]),
+      srgbToLinearChannel(rgb[2]),
+    ],
+  };
+}
+
 /**
  * Renders requested views + 2x2 contact sheet using the selected CPU mode (`flat` | `shaded` | `studio`).
  */
@@ -407,9 +429,9 @@ export async function renderWithCpuMode({
   mask = false,
   deps,
 }) {
-  const renderBodies = clipBodiesForSection(compiled, bodies);
   if (cpuMode === 'studio') {
-    const meshes = buildStudioPreviewMeshes(compiled, renderBodies, deps.defaultPalette, deps.hexToRgb);
+    const section = buildStudioSectionOption(compiled, deps.hexToRgb);
+    const meshes = buildStudioPreviewMeshes(compiled, bodies, deps.defaultPalette, deps.hexToRgb);
     const { theme, bgRgb } = resolveStudioPreviewTheme(compiled.render, cpuTheme);
     const viewReports = [];
     const decodedTiles = [];
@@ -428,6 +450,7 @@ export async function renderWithCpuMode({
         fovDeg: spec.fovY ?? 34,
         groundShadow: true,
         edges: true,
+        ...(section ? { section } : {}),
         includeMask: Boolean(mask),
       });
       const png = await core.encodePng(rendered.rgba, rendered.width, rendered.height);
@@ -472,6 +495,7 @@ export async function renderWithCpuMode({
     };
   }
 
+  const renderBodies = clipBodiesForSection(compiled, bodies);
   const shading = cpuMode === 'shaded' ? 'shaded' : 'flat';
   const cellW = Math.max(64, Math.min(4096, Math.round(width)));
   const cellH = Math.max(64, Math.min(4096, Math.round(height)));
@@ -563,7 +587,8 @@ export async function renderMotionWithCpuStudio({
       decodedTiles.push(null);
       continue;
     }
-    const meshes = buildStudioPreviewMeshes(entry.compiled, clipBodiesForSection(entry.compiled, entry.bodies), deps.defaultPalette, deps.hexToRgb);
+    const section = buildStudioSectionOption(entry.compiled, deps.hexToRgb);
+    const meshes = buildStudioPreviewMeshes(entry.compiled, entry.bodies, deps.defaultPalette, deps.hexToRgb);
     const style = resolveStudioPreviewTheme(entry.compiled.render, deps.cpuTheme);
     bgRgb = style.bgRgb;
     const rendered = core.renderStudioPreviewRgba(meshes, {
@@ -576,6 +601,7 @@ export async function renderMotionWithCpuStudio({
       fovDeg: viewSpec.fovY ?? 34,
       groundShadow: true,
       edges: true,
+      ...(section ? { section } : {}),
     });
     const png = await core.encodePng(rendered.rgba, rendered.width, rendered.height);
     const outPath = join(outDir, `motion-${i}.png`);

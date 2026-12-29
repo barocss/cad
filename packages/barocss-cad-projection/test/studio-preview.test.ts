@@ -4,11 +4,13 @@ import { booleanAnalytic } from '@barocss/cad';
 import { createBoxBrep, createCylinderBrep } from '@barocss/cad/api';
 import {
   ArenaStudioRenderer,
+  clipMeshWithSectionCap,
   renderStudioPreview,
   renderStudioPreviewRgba,
   renderStudioTurntableStrip,
   studioPreviewMeshesFromBreps,
 } from '../src/index.js';
+import { toneMapHdrRgb } from '../src/studio-preview-materials.js';
 
 const PNG_MAGIC = [137, 80, 78, 71, 13, 10, 26, 10];
 
@@ -386,5 +388,422 @@ test('CPU studio PBR parity: wood_grain all axes, turned concentric butterfly, s
   assert.ok(
     filStats.mean > 195,
     `expected glowing emissive filament through glass to stay luminous (mean luma=${filStats.mean.toFixed(1)} > 195)`,
+  );
+});
+
+test('clipMeshWithSectionCap builds watertight solid & annular-hole caps, preserves faceOfVertex, and renders solid cutaway + painted faces (#5935)', () => {
+  // 1. Solid 60x60x30 box centered on X/Y, z in [0, 30], cut at y = 0 keeping y <= 0 (normal = [0, -1, 0]).
+  const boxBrep = createBoxBrep(60, 60, 30);
+  const [rawBox] = studioPreviewMeshesFromBreps([boxBrep]);
+  const shiftedBoxPos = new Float32Array(rawBox.positions.length);
+  for (let i = 0; i < rawBox.positions.length; i += 3) {
+    shiftedBoxPos[i] = rawBox.positions[i] - 30;
+    shiftedBoxPos[i + 1] = rawBox.positions[i + 1] - 30;
+    shiftedBoxPos[i + 2] = rawBox.positions[i + 2];
+  }
+  const boxMesh = { ...rawBox, positions: shiftedBoxPos };
+
+  // Build explicit per-vertex faceOfVertex from faceRanges so each face has a distinct ID.
+  const vCount = boxMesh.positions.length / 3;
+  const boxFov = new Int32Array(vCount);
+  for (const fr of boxMesh.faceRanges ?? []) {
+    for (let k = fr.indexOffset; k < fr.indexOffset + fr.indexCount; k++) {
+      boxFov[boxMesh.indices[k]] = fr.faceIndex;
+    }
+  }
+  const distinctBefore = new Set(boxFov);
+  assert.ok(distinctBefore.size >= 6, `expected >= 6 distinct face IDs on box, got ${distinctBefore.size}`);
+
+  const secPlane = { normal: [0, -1, 0] as const, offset: 0 };
+  const clippedBox = clipMeshWithSectionCap({ ...boxMesh, faceOfVertex: boxFov }, secPlane);
+
+  // Preserves multiple distinct face IDs (never reset to all-zeros).
+  const distinctAfter = new Set(clippedBox.faceOfVertex);
+  assert.ok(distinctAfter.size >= 5, `expected >= 5 preserved face IDs after clipping, got ${distinctAfter.size}`);
+
+  // Cap geometry is watertight, faces +Y (-section.normal), and matches exact 60x30 = 1800 mm^2 area.
+  assert.ok(clippedBox.cap.triangleCount >= 2, `expected >= 2 cap triangles, got ${clippedBox.cap.triangleCount}`);
+  let capArea = 0;
+  for (let t = 0; t + 2 < clippedBox.cap.indices.length; t += 3) {
+    const a = clippedBox.cap.indices[t] * 3;
+    const b = clippedBox.cap.indices[t + 1] * 3;
+    const c = clippedBox.cap.indices[t + 2] * 3;
+    const e1x = clippedBox.cap.positions[b] - clippedBox.cap.positions[a];
+    const e1y = clippedBox.cap.positions[b + 1] - clippedBox.cap.positions[a + 1];
+    const e1z = clippedBox.cap.positions[b + 2] - clippedBox.cap.positions[a + 2];
+    const e2x = clippedBox.cap.positions[c] - clippedBox.cap.positions[a];
+    const e2y = clippedBox.cap.positions[c + 1] - clippedBox.cap.positions[a + 1];
+    const e2z = clippedBox.cap.positions[c + 2] - clippedBox.cap.positions[a + 2];
+    const cx = e1y * e2z - e1z * e2y;
+    const cy = e1z * e2x - e1x * e2z;
+    const cz = e1x * e2y - e1y * e2x;
+    assert.ok(cy > 0, `expected cap triangle signed normal along +Y > 0, got cy=${cy}`);
+    capArea += 0.5 * Math.hypot(cx, cy, cz);
+  }
+  assert.ok(Math.abs(capArea - 1800) < 1e-2, `expected solid box cap area 1800 mm^2, got ${capArea.toFixed(4)}`);
+
+  // 2. Hollow tube (annulus: outer R=20, inner R=12) cut horizontally at z=10 must preserve inner hole (area ~ pi*(400-144) = 804.25).
+  const outerCyl = createCylinderBrep(20, 20, { center: [0, 0, 0] });
+  const innerCyl = createCylinderBrep(12, 24, { center: [0, 0, -2] });
+  const tubeBrep = booleanAnalytic(outerCyl, innerCyl, 'difference');
+  const [tubeMesh] = studioPreviewMeshesFromBreps([tubeBrep]);
+  const clippedTube = clipMeshWithSectionCap(tubeMesh, { normal: [0, 0, -1], offset: -10 }); // Keeps z <= 10
+  assert.ok(clippedTube.cap.loopCount >= 2, `expected >= 2 cut loops (outer + inner hole), got ${clippedTube.cap.loopCount}`);
+  let tubeCapArea = 0;
+  for (let t = 0; t + 2 < clippedTube.cap.indices.length; t += 3) {
+    const a = clippedTube.cap.indices[t] * 3;
+    const b = clippedTube.cap.indices[t + 1] * 3;
+    const c = clippedTube.cap.indices[t + 2] * 3;
+    const e1x = clippedTube.cap.positions[b] - clippedTube.cap.positions[a];
+    const e1y = clippedTube.cap.positions[b + 1] - clippedTube.cap.positions[a + 1];
+    const e1z = clippedTube.cap.positions[b + 2] - clippedTube.cap.positions[a + 2];
+    const e2x = clippedTube.cap.positions[c] - clippedTube.cap.positions[a];
+    const e2y = clippedTube.cap.positions[c + 1] - clippedTube.cap.positions[a + 1];
+    const e2z = clippedTube.cap.positions[c + 2] - clippedTube.cap.positions[a + 2];
+    const cx = e1y * e2z - e1z * e2y;
+    const cy = e1z * e2x - e1x * e2z;
+    const cz = e1x * e2y - e1y * e2x;
+    assert.ok(cz > 0, `expected horizontal tube cap normal along +Z > 0, got cz=${cz}`);
+    tubeCapArea += 0.5 * Math.hypot(cx, cy, cz);
+  }
+  const exactAnnulus = Math.PI * (20 * 20 - 12 * 12);
+  assert.ok(
+    Math.abs(tubeCapArea - exactAnnulus) / exactAnnulus < 0.04,
+    `expected annular cap area ~${exactAnnulus.toFixed(1)} (hole NOT filled solid), got ${tubeCapArea.toFixed(1)}`,
+  );
+
+  // 3. Multi-material painted body (black sides + brass top sharing bodyId=1) renders BOTH solid gold section cap AND brass top!
+  const topTriIdx: number[] = [];
+  const otherTriIdx: number[] = [];
+  for (let t = 0; t + 2 < boxMesh.indices.length; t += 3) {
+    const i0 = boxMesh.indices[t];
+    const i1 = boxMesh.indices[t + 1];
+    const i2 = boxMesh.indices[t + 2];
+    const avgZ = (boxMesh.positions[i0 * 3 + 2] + boxMesh.positions[i1 * 3 + 2] + boxMesh.positions[i2 * 3 + 2]) / 3;
+    if (avgZ > 29.9) topTriIdx.push(i0, i1, i2);
+    else otherTriIdx.push(i0, i1, i2);
+  }
+  const bodyBlack = {
+    positions: boxMesh.positions,
+    indices: new Uint32Array(otherTriIdx),
+    faceOfVertex: boxFov,
+    color: [0.008, 0.008, 0.009] as const,
+    metallic: 0.7,
+    roughness: 0.32,
+    bodyId: 1,
+  };
+  const topBrass = {
+    positions: boxMesh.positions,
+    indices: new Uint32Array(topTriIdx),
+    faceOfVertex: boxFov,
+    color: [0.42, 0.24, 0.08] as const,
+    metallic: 0.88,
+    roughness: 0.22,
+    bodyId: 1,
+  };
+  const cutRender = renderStudioPreviewRgba([bodyBlack, topBrass], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    theme: 'light',
+    azimuth: Math.PI * 0.25,
+    elevation: 0.45,
+    section: { normal: [0, -1, 0], offset: 0, capColor: [0.916, 0.493, 0.039] },
+  });
+  let goldCapPx = 0;
+  let brassTopPx = 0;
+  for (let i = 0; i < cutRender.rgba.length; i += 4) {
+    const r = cutRender.rgba[i];
+    const g = cutRender.rgba[i + 1];
+    const b = cutRender.rgba[i + 2];
+    if (r > 155 && g > 110 && b < 65 && r - b > 100) goldCapPx++;
+    else if (r > 130 && g > 95 && b >= 65 && r > g && g > b && r - b > 30) brassTopPx++;
+  }
+  assert.ok(goldCapPx > 800, `expected visible watertight gold section cap (> 800 px), got ${goldCapPx}`);
+  assert.ok(brassTopPx > 600, `expected preserved painted brass top (> 600 px), got ${brassTopPx}`);
+
+  // 4. Non-finite / zero-normal plane guard does not throw or produce NaN.
+  const degenerate = clipMeshWithSectionCap(boxMesh, { normal: [0, 0, 0], offset: Number.NaN });
+  assert.equal(degenerate.cap.triangleCount, 0);
+  assert.equal(degenerate.indices.length, boxMesh.indices.length);
+
+  // 5. Inverted-winding hollow box (20x20 outer minus 10x10 inner cavity -> exact annulus area 300, 8 tris)
+  //    and inverted-winding hollow tube (R=20 minus R=14) must orient outer CCW & inner CW via even-odd parity.
+  const flipWinding = (m: typeof boxMesh) => {
+    const flipped = new Uint32Array(m.indices.length);
+    for (let t = 0; t + 2 < m.indices.length; t += 3) {
+      flipped[t] = m.indices[t];
+      flipped[t + 1] = m.indices[t + 2];
+      flipped[t + 2] = m.indices[t + 1];
+    }
+    return { ...m, indices: flipped };
+  };
+  const capAreaAndNormalZ = (cap: ReturnType<typeof clipMeshWithSectionCap>['cap']) => {
+    let area = 0;
+    for (let t = 0; t + 2 < cap.indices.length; t += 3) {
+      const a = cap.indices[t] * 3;
+      const b = cap.indices[t + 1] * 3;
+      const c = cap.indices[t + 2] * 3;
+      const e1x = cap.positions[b] - cap.positions[a];
+      const e1y = cap.positions[b + 1] - cap.positions[a + 1];
+      const e1z = cap.positions[b + 2] - cap.positions[a + 2];
+      const e2x = cap.positions[c] - cap.positions[a];
+      const e2y = cap.positions[c + 1] - cap.positions[a + 1];
+      const e2z = cap.positions[c + 2] - cap.positions[a + 2];
+      const cx = e1y * e2z - e1z * e2y;
+      const cy = e1z * e2x - e1x * e2z;
+      const cz = e1x * e2y - e1y * e2x;
+      assert.ok(cz > 0, `expected +Z cap normal, got cz=${cz}`);
+      area += 0.5 * Math.hypot(cx, cy, cz);
+    }
+    return area;
+  };
+
+  const shiftBrepPos = (m: typeof boxMesh, dx: number, dy: number, dz: number) => {
+    const p = new Float32Array(m.positions.length);
+    for (let i = 0; i < m.positions.length; i += 3) {
+      p[i] = m.positions[i] + dx;
+      p[i + 1] = m.positions[i + 1] + dy;
+      p[i + 2] = m.positions[i + 2] + dz;
+    }
+    return { ...m, positions: p };
+  };
+  const hollowSqBrep = booleanAnalytic(
+    createBoxBrep(20, 20, 20),
+    createBoxBrep(10, 10, 24, { origin: [5, 5, -2] }),
+    'difference',
+  );
+  const [hollowSqMesh] = studioPreviewMeshesFromBreps([hollowSqBrep]);
+  const invHollowSq = clipMeshWithSectionCap(flipWinding(hollowSqMesh), { normal: [0, 0, -1], offset: -10 });
+  assert.equal(invHollowSq.cap.loopCount, 2, `expected 2 loops on inverted hollow box, got ${invHollowSq.cap.loopCount}`);
+  assert.equal(invHollowSq.cap.triangleCount, 8, `expected 8 cap triangles on inverted hollow box, got ${invHollowSq.cap.triangleCount}`);
+  const invSqArea = capAreaAndNormalZ(invHollowSq.cap);
+  assert.ok(Math.abs(invSqArea - 300) < 1e-2, `expected inverted hollow box cap area 300, got ${invSqArea.toFixed(4)}`);
+
+  const tube14Brep = booleanAnalytic(
+    createCylinderBrep(20, 20, { center: [0, 0, 0] }),
+    createCylinderBrep(14, 24, { center: [0, 0, -2] }),
+    'difference',
+  );
+  const [tube14Mesh] = studioPreviewMeshesFromBreps([tube14Brep]);
+  const invTube14 = clipMeshWithSectionCap(flipWinding(tube14Mesh), { normal: [0, 0, -1], offset: -10 });
+  const expectedTube14 = Math.PI * (20 * 20 - 14 * 14);
+  const invTube14Area = capAreaAndNormalZ(invTube14.cap);
+  assert.ok(
+    Math.abs(invTube14Area - expectedTube14) / expectedTube14 < 0.04,
+    `expected inverted hollow tube cap area ~${expectedTube14.toFixed(1)}, got ${invTube14Area.toFixed(1)}`,
+  );
+
+  // 6. Coplanar box top at Z=10 (kept), stepped shelf at Z=10 (shelf top kept + pillar capped cleanly),
+  //    and removed upper box resting on Z=10 (coplanar bottom face dropped with zero ghost triangles).
+  const [boxZ10] = studioPreviewMeshesFromBreps([createBoxBrep(20, 20, 10)]);
+  const cutCoplanarTop = clipMeshWithSectionCap(boxZ10, { normal: [0, 0, -1], offset: -10 });
+  assert.equal(cutCoplanarTop.cap.triangleCount, 0, 'coplanar box top flush with Z=10 needs no cap');
+  let keptTopTris = 0;
+  for (let t = 0; t + 2 < cutCoplanarTop.indices.length; t += 3) {
+    const z0 = cutCoplanarTop.positions[cutCoplanarTop.indices[t] * 3 + 2];
+    const z1 = cutCoplanarTop.positions[cutCoplanarTop.indices[t + 1] * 3 + 2];
+    const z2 = cutCoplanarTop.positions[cutCoplanarTop.indices[t + 2] * 3 + 2];
+    if (Math.abs(z0 - 10) < 1e-4 && Math.abs(z1 - 10) < 1e-4 && Math.abs(z2 - 10) < 1e-4) keptTopTris++;
+  }
+  assert.ok(keptTopTris >= 2, `expected coplanar box top at Z=10 to be preserved (>= 2 tris), got ${keptTopTris}`);
+
+  const removedUpperBox = shiftBrepPos(boxZ10, 0, 0, 10); // z in [10, 20]
+  const cutRemovedUpper = clipMeshWithSectionCap(removedUpperBox, { normal: [0, 0, -1], offset: -10 });
+  assert.equal(cutRemovedUpper.indices.length, 0, 'removed upper box coplanar bottom at Z=10 must be dropped');
+  assert.equal(cutRemovedUpper.cap.triangleCount, 0);
+
+  const steppedShelfBrep = booleanAnalytic(
+    createBoxBrep(20, 20, 10),
+    createBoxBrep(10, 20, 20, { origin: [10, 0, 0] }),
+    'union',
+  );
+  const [steppedShelfMesh] = studioPreviewMeshesFromBreps([steppedShelfBrep]);
+  const cutSteppedShelf = clipMeshWithSectionCap(steppedShelfMesh, { normal: [0, 0, -1], offset: -10 });
+  const steppedCapArea = capAreaAndNormalZ(cutSteppedShelf.cap);
+  assert.ok(
+    Math.abs(steppedCapArea - 200) < 1e-2,
+    `expected stepped-shelf-Z10 pillar cap area 200 mm^2 (no overlap with Z=10 shelf), got ${steppedCapArea.toFixed(4)}`,
+  );
+
+  // 7. toneMapHdrRgb guards Infinity/NaN channels cleanly without NaN or zeroed output.
+  const hdrOut = { r: 0, g: 0, b: 0 };
+  toneMapHdrRgb(Number.POSITIVE_INFINITY, 1, 0, hdrOut);
+  assert.equal(hdrOut.r, 255, `expected Infinity red channel -> 255, got ${hdrOut.r}`);
+  assert.ok(Number.isFinite(hdrOut.g) && hdrOut.g >= 100, `expected finite green channel >= 100, got ${hdrOut.g}`);
+  assert.equal(hdrOut.b, 0, `expected zero blue channel -> 0, got ${hdrOut.b}`);
+  toneMapHdrRgb(Number.NaN, Number.NEGATIVE_INFINITY, 0.5, hdrOut);
+  assert.equal(hdrOut.r, 0);
+  assert.equal(hdrOut.g, 0);
+  assert.ok(hdrOut.b > 120 && hdrOut.b < 255);
+});
+
+test('CPU studio PBR contrast: walnut_oiled grain, chrome_mirror reflections, vivid orange emissive chroma, and glossy black ceramic vs matte rubber (#5933, #5929)', () => {
+  const regionStats = (rgba: Uint8ClampedArray, w: number, x0: number, y0: number, x1: number, y1: number) => {
+    let n = 0;
+    let lSum = 0;
+    let lSq = 0;
+    let lMin = 255;
+    let lMax = 0;
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const o = (y * w + x) * 4;
+        const r = rgba[o];
+        const g = rgba[o + 1];
+        const b = rgba[o + 2];
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        n++;
+        rSum += r;
+        gSum += g;
+        bSum += b;
+        lSum += l;
+        lSq += l * l;
+        if (l < lMin) lMin = l;
+        if (l > lMax) lMax = l;
+      }
+    }
+    const mean = lSum / Math.max(1, n);
+    return {
+      mean,
+      std: Math.sqrt(Math.max(0, lSq / Math.max(1, n) - mean * mean)),
+      min: lMin,
+      max: lMax,
+      range: lMax - lMin,
+      rMean: rSum / Math.max(1, n),
+      gMean: gSum / Math.max(1, n),
+      bMean: bSum / Math.max(1, n),
+    };
+  };
+
+  // 1. #5933 walnut_oiled (#381606 -> linear [0.0395, 0.0080, 0.0018]) on 160x120x44 cabinet without explicit finishAxis
+  //    renders crisp longitudinal grain on top AND readable end-grain on vertical side (not flat monochrome).
+  const cabRaw = studioPreviewMeshesFromBreps([createBoxBrep(160, 120, 44)])[0];
+  const cabPos = new Float32Array(cabRaw.positions.length);
+  for (let i = 0; i < cabRaw.positions.length; i += 3) {
+    cabPos[i] = cabRaw.positions[i] - 80;
+    cabPos[i + 1] = cabRaw.positions[i + 1] - 60;
+    cabPos[i + 2] = cabRaw.positions[i + 2] - 22;
+  }
+  const walnutMesh = {
+    ...cabRaw,
+    positions: cabPos,
+    color: [0.0395, 0.0080, 0.0018] as const,
+    metallic: 0.0,
+    roughness: 0.58,
+    finish: 'wood_grain',
+    finishScale: 1.5,
+    finishStrength: 0.92,
+  };
+  const walnutTop = renderStudioPreviewRgba([walnutMesh], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    azimuth: 0,
+    elevation: Math.PI / 2 - 1e-4,
+    edges: false,
+    theme: 'light',
+  });
+  const walnutSide = renderStudioPreviewRgba([walnutMesh], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    azimuth: 0,
+    elevation: 0.02,
+    edges: false,
+    theme: 'light',
+  });
+  const wTopStats = regionStats(walnutTop.rgba, 240, 75, 55, 165, 125);
+  const wSideStats = regionStats(walnutSide.rgba, 240, 65, 72, 175, 108);
+  assert.ok(wTopStats.std > 14, `expected walnut_oiled top grain std > 14, got ${wTopStats.std.toFixed(2)}`);
+  assert.ok(wSideStats.std > 8, `expected walnut_oiled side grain std > 8, got ${wSideStats.std.toFixed(2)}`);
+
+  // 2. #5933 chrome_mirror on box shows high-contrast reflection gradient (not uniform matte gray).
+  const chromeBox = {
+    ...cabRaw,
+    positions: cabPos,
+    color: [0.78, 0.80, 0.83] as const,
+    metallic: 0.98,
+    roughness: 0.05,
+  };
+  const chromeFront = renderStudioPreviewRgba([chromeBox], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    azimuth: -Math.PI * 0.25,
+    elevation: 0.45,
+    edges: false,
+    theme: 'light',
+  });
+  const chStats = regionStats(chromeFront.rgba, 240, 70, 55, 170, 125);
+  assert.ok(chStats.range > 70, `expected chrome_mirror reflection range > 70, got ${chStats.range.toFixed(1)}`);
+
+  // 3. #5933 emissive "#ff7a14" at emissiveStrength=8.0 preserves vivid orange chroma (not clipped to lemon yellow G~235).
+  const filRaw = studioPreviewMeshesFromBreps([createCylinderBrep(4, 24, { center: [0, 0, -12] })])[0];
+  const emMesh = {
+    ...filRaw,
+    color: [1.0, 0.26, 0.017] as const,
+    emissive: [1.0, 0.194, 0.007] as const,
+    emissiveStrength: 8.0,
+    metallic: 0,
+    roughness: 0.25,
+  };
+  const emRes = renderStudioPreviewRgba([emMesh], {
+    width: 160,
+    height: 160,
+    ssaa: 1,
+    azimuth: 0,
+    elevation: 0.05,
+    edges: false,
+    theme: 'light',
+  });
+  const emCore = regionStats(emRes.rgba, 160, 75, 65, 85, 95);
+  assert.ok(emCore.rMean > 240, `expected vivid orange emissive R > 240, got ${emCore.rMean.toFixed(1)}`);
+  assert.ok(
+    emCore.rMean - emCore.gMean > 45,
+    `expected orange emissive R - G > 45 (not desaturated yellow), got R=${emCore.rMean.toFixed(1)} G=${emCore.gMean.toFixed(1)}`,
+  );
+  assert.ok(emCore.bMean < 75, `expected orange emissive B < 75 (saturated), got ${emCore.bMean.toFixed(1)}`);
+
+  // 4. #5929 glossy black ceramic (clearcoat=0.95, roughness=0.08) vs matte rubber (roughness=0.88, clearcoat=0):
+  //    glossy black ceramic exhibits strong specular peak & luminance contrast vs broad dark matte rubber.
+  const cylRaw = studioPreviewMeshesFromBreps([createCylinderBrep(13, 22, { center: [0, 0, -11] })])[0];
+  const ceramicCyl = {
+    ...cylRaw,
+    color: [0.0056, 0.0068, 0.0085] as const,
+    metallic: 0.0,
+    roughness: 0.08,
+    clearcoat: 0.95,
+  };
+  const rubberCyl = {
+    ...cylRaw,
+    color: [0.0068, 0.0079, 0.0099] as const,
+    metallic: 0.0,
+    roughness: 0.88,
+    clearcoat: 0.0,
+  };
+  const compareView = {
+    width: 240,
+    height: 180,
+    ssaa: 1 as const,
+    azimuth: -Math.PI * 0.25,
+    elevation: 0.32,
+    edges: false,
+    groundShadow: false,
+    theme: 'light' as const,
+  };
+  const cerRes = renderStudioPreviewRgba([ceramicCyl], compareView);
+  const rubRes = renderStudioPreviewRgba([rubberCyl], compareView);
+  const cerStats = regionStats(cerRes.rgba, 240, 88, 72, 152, 128);
+  const rubStats = regionStats(rubRes.rgba, 240, 88, 72, 152, 128);
+  assert.ok(
+    cerStats.max > rubStats.max * 3.0,
+    `expected glossy black ceramic peak (${cerStats.max.toFixed(1)}) > 3x matte rubber (${rubStats.max.toFixed(1)})`,
+  );
+  assert.ok(
+    cerStats.std > rubStats.std * 4.0,
+    `expected glossy black ceramic specular contrast std (${cerStats.std.toFixed(1)}) > 4x matte rubber (${rubStats.std.toFixed(1)})`,
   );
 });

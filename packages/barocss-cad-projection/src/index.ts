@@ -84,11 +84,19 @@ export {
   type StudioPreviewOptions,
   type StudioPreviewPngResult,
   type StudioPreviewRgbaResult,
+  type StudioPreviewSectionPlane,
   type StudioPreviewTheme,
   type StudioTurntableOptions,
   type StudioTurntablePngResult,
   type StudioTurntableRgbaResult,
 } from './studio-preview.js';
+export {
+  clipMeshWithSectionCap,
+  type SectionCapGeometry,
+  type SectionClipPlaneInput,
+  type SectionClippableMesh,
+  type SectionClippedMeshResult,
+} from './section-cap.js';
 export { renderVisualDiff } from './diff.js';
 export type { VisualDiffOptions, VisualDiffResult, VisualDiffViewSummary } from './diff.js';
 export { explodeBreps, explodeProjectionItems, computeExplodeTrails, explodeBrepsWithTrails } from './explode.js';
