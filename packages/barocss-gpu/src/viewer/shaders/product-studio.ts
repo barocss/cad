@@ -62,11 +62,11 @@ fn productStudioEnv(d: vec3f, rough: f32) -> vec3f {
     let keyDir = normalize(-b.fwd * 0.28 - b.right * 0.56 + b.up * 0.78);
     let keyRight = normalize(cross(keyDir, b.up));
     env += vec3f(1.0, 0.985, 0.96) * 4.2 * softboxPanel(d, keyDir, keyRight, 0.30, 0.21, rough);
-    // 2. Overhead broad satin ribbon strip (smooth highlight sweep across barrels, collars, and vials).
-    let stripDir = normalize(-b.fwd * 0.22 + b.right * 0.08 + b.up * 0.97);
+    // 2. Overhead broad satin ribbon strip (smooth highlight sweep across barrels, collars, and +Z panels).
+    let stripDir = normalize(-b.fwd * 0.16 + b.right * 0.08 + b.up * 0.98);
     let stripRight = b.right;
-    env += vec3f(1.0, 0.992, 0.975) * 4.3 * softboxPanel(d, stripDir, stripRight, 0.56, 0.13, rough);
-    // 3. Right warm-neutral side fill & rim softbox (keeps flat +Y brass dials luminous instead of olive).
+    env += vec3f(1.0, 0.992, 0.975) * 4.8 * softboxPanel(d, stripDir, stripRight, 0.58, 0.15, rough);
+    // 3. Right warm-neutral side fill & rim softbox (keeps flat dials luminous & carves 4-quadrant turned sheen).
     let rimDir = normalize(-b.fwd * 0.22 + b.right * 0.88 + b.up * 0.38);
     let rimRight = normalize(cross(rimDir, b.up));
     env += vec3f(1.04, 0.99, 0.92) * 3.9 * softboxPanel(d, rimDir, rimRight, 0.28, 0.40, rough);
@@ -74,18 +74,18 @@ fn productStudioEnv(d: vec3f, rough: f32) -> vec3f {
     let fillDir = normalize(-b.fwd * 0.38 - b.right * 0.86 + b.up * 0.32);
     let fillRight = normalize(cross(fillDir, b.up));
     env += vec3f(1.03, 0.98, 0.92) * 2.4 * softboxPanel(d, fillDir, fillRight, 0.32, 0.36, rough);
-    // 5. Rear overhead kicker strip (top rim and chamfer highlights).
-    let kickDir = normalize(b.fwd * 0.64 - b.right * 0.34 + b.up * 0.69);
+    // 5. Rear overhead kicker strip (illuminates +Z satin aluminum while staying above smooth OLED iso reflection).
+    let kickDir = normalize(b.fwd * 0.56 - b.right * 0.20 + b.up * 0.80);
     let kickRight = normalize(cross(kickDir, b.up));
-    env += vec3f(0.99, 0.985, 0.97) * 3.3 * softboxPanel(d, kickDir, kickRight, 0.36, 0.14, rough);
-    // 6. Front slightly-offset soft studio wrap (lifts dark satin metals in FRONT/SIDE without flattening radial sheen).
+    env += vec3f(0.99, 0.985, 0.97) * 4.2 * softboxPanel(d, kickDir, kickRight, 0.44, 0.16, rough);
+    // 6. Front restrained studio wrap (keeps -Y front aluminum below +Z top while preserving dark butterfly valleys).
     let frontDir = normalize(-b.fwd * 0.88 - b.right * 0.22 + b.up * 0.42);
     let frontRight = normalize(cross(frontDir, b.up));
-    env += vec3f(1.02, 0.99, 0.94) * 2.2 * softboxPanel(d, frontDir, frontRight, 0.34, 0.24, rough);
-    // 7. Subtle warm lower tabletop bounce card illuminating downward-tilted metal reflections & dial faces.
+    env += vec3f(1.02, 0.99, 0.94) * 1.15 * softboxPanel(d, frontDir, frontRight, 0.28, 0.18, rough);
+    // 7. Subtle warm lower tabletop bounce card illuminating downward-tilted metal reflections & turned lobes.
     let bounceDir = normalize(-b.fwd * 0.55 + b.right * 0.68 - b.up * 0.32);
     let bounceRight = normalize(cross(bounceDir, b.up));
-    env += vec3f(1.04, 0.99, 0.92) * 2.0 * softboxPanel(d, bounceDir, bounceRight, 0.44, 0.26, rough);
+    env += vec3f(1.04, 0.99, 0.92) * 1.35 * softboxPanel(d, bounceDir, bounceRight, 0.36, 0.22, rough);
     return env;
   }
   // Cyclorama dome with deeper negative-fill studio bands so curved white holds sculpted gradients and metals gleam.

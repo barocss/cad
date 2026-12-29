@@ -175,6 +175,23 @@ fn isoHatchColor(world: vec3f, n: vec3f, base: vec3f) -> vec3f {
   let stripe = select(1.0, 0.42, phase < 0.16);
   return mix(base * 0.85, vec3f(0.14, 0.17, 0.22), 1.0 - stripe);
 }
+fn safeRawGeoNormal(triIdx: u32, bary: vec3f) -> vec3f {
+  let tr = tris[triIdx];
+  let attr = attrs[tr.id];
+  let e1 = tr.b - tr.a;
+  let e2 = tr.c - tr.a;
+  let c = cross(e1, e2);
+  let c2 = dot(c, c);
+  let sin2 = c2 / max(dot(e1, e1) * dot(e2, e2), 1e-30);
+  let nInterp = attr.n0.xyz * bary.x + attr.n1.xyz * bary.y + attr.n2.xyz * bary.z;
+  let nLen2 = dot(nInterp, nInterp);
+  let hasN = nLen2 > 1e-12;
+  let nUnit = select(vec3f(0.0, 0.0, 1.0), nInterp * inverseSqrt(max(nLen2, 1e-12)), hasN);
+  let planarVerts = hasN && dot(attr.n0.xyz, attr.n1.xyz) > 0.9999 && dot(attr.n0.xyz, attr.n2.xyz) > 0.9999;
+  let useVertN = hasN && (sin2 < 1e-6 || c2 <= 1e-20 || (planarVerts && sin2 < 1e-2));
+  let cUnit = select(vec3f(0.0, 0.0, 1.0), c * inverseSqrt(max(c2, 1e-30)), c2 > 1e-30);
+  return select(cUnit, nUnit, useVertN);
+}
 fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
   var minT = 0.0;
   for (var layer = 0; layer < 128; layer++) {
@@ -184,12 +201,13 @@ fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
       minT = h.t + max(1e-5, abs(h.t) * 4e-6);
       continue;
     }
-    let tr = tris[h.index]; object = materials[u32(attrs[tr.id].n0.w)];
+    let tr = tris[h.index]; let attr = attrs[tr.id]; object = materials[u32(attr.n0.w)];
     if (!allowGhost && object.params.w > 1.5) {
       minT = h.t + max(1e-7, abs(h.t) * 2e-7);
       continue;
     }
-    let base = baseAt(h); let back = dot(cross(tr.b - tr.a, tr.c - tr.a), d) >= 0.0;
+    let base = baseAt(h); let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
+    let back = dot(safeRawGeoNormal(h.index, bary), d) >= 0.0;
     let transmissive = object.normalScale.z > 0.0;
     if (object.params.w > 1.5) {
       if (!back) { return h; }
@@ -226,11 +244,11 @@ fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
       continue;
     }
     let base = baseAt(h);
-    let back = dot(cross(tr.b - tr.a, tr.c - tr.a), d) >= 0.0;
+    let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
+    let back = dot(safeRawGeoNormal(h.index, bary), d) >= 0.0;
     let transmissive = object.normalScale.z > 0.0;
     if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z) {
       if (transmissive) {
-        let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
         let uv = attr.uv01.xy * bary.x + attr.uv01.zw * bary.y + attr.uv2.xy * bary.z;
         let mapFlags = u32(object.pbrMaps.w);
         var rough = object.params.y;
@@ -264,9 +282,10 @@ fn creviceProbe(o: vec3f, d: vec3f, gn: vec3f, maxT: f32) -> f32 {
   let hw = o + d * h.t;
   if (clippedAway(hw)) { return 0.0; }
   let tr = tris[h.index];
-  let m = materials[u32(attrs[tr.id].n0.w)];
+  let attr = attrs[tr.id];
+  let m = materials[u32(attr.n0.w)];
   if (m.params.w > 1.5 || m.normalScale.z > 0.5) { return 0.0; }
-  let rawN = normalize(cross(tr.b - tr.a, tr.c - tr.a));
+  let rawN = safeRawGeoNormal(h.index, vec3f(1.0 - h.uv.x - h.uv.y, h.uv));
   let hitGn = select(-rawN, rawN, dot(rawN, d) < 0.0);
   let wallK = 1.0 - smoothstep(0.35, 0.72, dot(hitGn, gn));
   return wallK * (1.0 - smoothstep(maxT * 0.45, maxT, h.t));
@@ -562,11 +581,12 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       object = materials[u32(gAttr.n0.w)];
       if (object.params.w > 1.5) { minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7); continue; }
       let gbase = baseAt(cand);
-      let gback = dot(cross(gtr.b - gtr.a, gtr.c - gtr.a), cd) >= 0.0;
+      let gb0 = vec3f(1.0 - cand.uv.x - cand.uv.y, cand.uv);
+      let gback = dot(safeRawGeoNormal(cand.index, gb0), cd) >= 0.0;
       let gtrans = object.normalScale.z > 0.0;
       if ((!gback || object.tex.y > 0.5 || gtrans) && gbase.a >= max(object.tex.z, 1e-3)) {
         
-        let gb = vec3f(1.0 - cand.uv.x - cand.uv.y, cand.uv);
+        let gb = gb0;
         let gUv0 = gAttr.uv01.xy * gb.x + gAttr.uv01.zw * gb.y + gAttr.uv2.xy * gb.z;
         let gFlags0 = u32(object.pbrMaps.w);
         var gRough0 = object.params.y;
@@ -596,10 +616,12 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let tr = tris[h.index]; let attr = attrs[tr.id]; object = materials[u32(attr.n0.w)];
       let gbary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
       let gw = co + cd * h.t;
-      let gRawGn = normalize(cross(tr.b - tr.a, tr.c - tr.a));
+      let gRawGn = safeRawGeoNormal(h.index, gbary);
       let gEntering = dot(gRawGn, cd) < 0.0;
       let gGn = select(-gRawGn, gRawGn, gEntering);
-      var gN = normalize(attr.n0.xyz * gbary.x + attr.n1.xyz * gbary.y + attr.n2.xyz * gbary.z);
+      let gNraw = attr.n0.xyz * gbary.x + attr.n1.xyz * gbary.y + attr.n2.xyz * gbary.z;
+      let gNlen2 = dot(gNraw, gNraw);
+      var gN = select(gGn, gNraw * inverseSqrt(max(gNlen2, 1e-12)), gNlen2 > 1e-12);
       if (dot(gN, gGn) < 0.0) { gN = -gN; }
       let gUv = attr.uv01.xy * gbary.x + attr.uv01.zw * gbary.y + attr.uv2.xy * gbary.z;
       gN = mappedNormal(h, gN, gUv);
@@ -618,7 +640,8 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let gIsEm = object.emissive.w > 0.0 && any(gEm > vec3f(0.0));
       guide = vec4f(gLayer.n, h.t);
       let gGuideRgb = select(gRawBase * gLayer.albedoScale, gEm, gIsEm);
-      guideAlb = vec4f(sqrt(clamp(gGuideRgb, vec3f(0.0), vec3f(1.0))), select(0.0, 1.0, object.finish.x > 0.5 || gIsEm));
+      let gTag = select(select(0.0, 0.5, guideGlassSteps > 0), 1.0, object.finish.x > 0.5 || gIsEm);
+      guideAlb = vec4f(sqrt(clamp(gGuideRgb, vec3f(0.0), vec3f(1.0))), gTag);
     }
     guides[index] = guide;
     textureStore(guideAlbedoOut, vec2i(id.xy), guideAlb);
@@ -698,10 +721,12 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let tr = tris[h.index]; let attr = attrs[tr.id]; object = materials[u32(attr.n0.w)];
     let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
     let world = o + d * h.t;
-    let rawGn = normalize(cross(tr.b - tr.a, tr.c - tr.a));
+    let rawGn = safeRawGeoNormal(h.index, bary);
     let entering = dot(rawGn, d) < 0.0;
     var gn = select(-rawGn, rawGn, entering);
-    var n = normalize(attr.n0.xyz * bary.x + attr.n1.xyz * bary.y + attr.n2.xyz * bary.z); if (dot(n, gn) < 0.0) { n = -n; }
+    let nRaw = attr.n0.xyz * bary.x + attr.n1.xyz * bary.y + attr.n2.xyz * bary.z;
+    let nLen2 = dot(nRaw, nRaw);
+    var n = select(gn, nRaw * inverseSqrt(max(nLen2, 1e-12)), nLen2 > 1e-12); if (dot(n, gn) < 0.0) { n = -n; }
     let rawBase = baseAt(h).rgb;
     if (object.params.w > 1.5) {
       if (ghostSteps < 2u) {
@@ -905,21 +930,24 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
     return;
   }
   let guideA = textureLoad(guideAlbedo, vec2i(id.xy), 0);
-  let isFinish = guideA.a > 0.5;
+  let isFinish = guideA.a > 0.75;
+  let isGlassBack = guideA.a > 0.25 && !isFinish;
   let step = i32(atrous.z);
   if (isFinish && step >= 2) {
     dst[index] = center;
     return;
   }
   let samples = max(f32(atrous.w), 1.0);
+  let useDemod = isFinish || isGlassBack;
   let centerAlb = max(guideA.rgb * guideA.rgb, vec3f(0.03));
-  let centerFilt = select(center.rgb, center.rgb / centerAlb, isFinish);
+  let centerFilt = select(center.rgb, center.rgb / centerAlb, useDemod);
   let colorSigma = select(
     (0.38 + 0.85 * length(center.rgb)) / sqrt(max(samples * 0.25, 1.0)),
     (0.12 + 0.55 * length(centerFilt)) / sqrt(max(samples * 0.25, 1.0)),
     isFinish,
   );
   let albedoSigma = select(0.08, 0.025, isFinish);
+  let effAlbSigma = select(albedoSigma, 0.025, isGlassBack);
   let normalPow = select(14.0, 64.0, isFinish);
   let depthSigma = max(guide.w * 0.01 * f32(step), 1e-6);
   var sum = vec3f(0.0);
@@ -934,13 +962,13 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
       let c = src[k];
       if (g.w <= 0.0 || c.a <= 0.99) { continue; }
       let ga = textureLoad(guideAlbedo, p, 0);
-      if (isFinish != (ga.a > 0.5)) { continue; }
+      if (abs(ga.a - guideA.a) > 0.25) { continue; }
       let cAlb = max(ga.rgb * ga.rgb, vec3f(0.03));
-      let cFilt = select(c.rgb, c.rgb / cAlb, isFinish);
+      let cFilt = select(c.rgb, c.rgb / cAlb, useDemod);
       let spatial = K[dx + 2] * ky;
       let normal = pow(max(dot(g.xyz, guide.xyz), 0.0), normalPow);
       let depth = exp(-abs(g.w - guide.w) / depthSigma);
-      let albedo = exp(-length(ga.rgb - guideA.rgb) / albedoSigma);
+      let albedo = exp(-length(ga.rgb - guideA.rgb) / effAlbSigma);
       let color = exp(-length(cFilt - centerFilt) / max(colorSigma, 1e-4));
       let w = spatial * normal * depth * albedo * color;
       sum += cFilt * w;
@@ -948,7 +976,7 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
     }
   }
   let resolved = select(centerFilt, sum / weight, weight > 1e-8);
-  let outRgb = select(resolved, resolved * centerAlb, isFinish);
+  let outRgb = select(resolved, resolved * centerAlb, useDemod);
   dst[index] = vec4f(outRgb, center.a);
 }
 `;

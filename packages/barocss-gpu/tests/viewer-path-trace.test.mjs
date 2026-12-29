@@ -1144,3 +1144,57 @@ test('Rounded-edge micro-bevel normal shader (edgeBevelMm) packing, clamping, PT
     assert.match(outSrc, /if \(output\.contactK\.w > 0\.0 && d > 0\.0\) \{ lin = edgeBevelRim\(p, d, lin\); \}/);
   }
 });
+
+test('WebGPU PT/RT vertical flat-glass negative-fill (#6116), -Y turned brass butterfly & +Z/-Y alu parity (#6117), and PT sliver normal guard (#6115)', () => {
+  // #6116: studio-warm HDR keeps -Y vertical flat glass reflection cones in deep negative fill (< 0.05 linear)
+  // across iso (-135,-27), ny19 rotated (-45,-19), ny19 unrotated (-90,-19), and hero34 (-115,-22),
+  // while keeping +Z OLED iso reflection (135,27) < 0.10.
+  const hdr = studioEnvironmentHdr('studio-warm', 256);
+  const sampleAt = (azDeg, elDeg) => {
+    const u = ((((azDeg + 180) % 360) + 360) % 360) / 360;
+    const v = (90 - elDeg) / 180;
+    const x = Math.min(hdr.width - 1, Math.max(0, Math.floor(u * hdr.width)));
+    const y = Math.min(hdr.height - 1, Math.max(0, Math.floor(v * hdr.height)));
+    return hdr.data[(y * hdr.width + x) * 4];
+  };
+  for (const [az, el, label] of [
+    [-135, -27, 'iso -Y glass'],
+    [-45, -19, 'ny19 rotated -Y glass'],
+    [-90, -19, 'ny19 unrotated -Y glass'],
+    [-115, -22, 'hero34 -Y glass'],
+  ]) {
+    const val = sampleAt(az, el);
+    assert.ok(val < 0.05, `expected dark negative fill < 0.05 for ${label} at (${az}, ${el}), got ${val}`);
+  }
+  assert.ok(sampleAt(135, 27) < 0.10, `expected +Z OLED iso mirror (135, 27) < 0.10, got ${sampleAt(135, 27)}`);
+
+  // #6117: studio-warm HDR places vertical -Y turned-brass butterfly accents (> 5.0 linear) above & below
+  // the dark flat-glass mirror cones, plus the (135, 16.5) low-elevation +Z satin aluminum strip (> 2.0).
+  for (const [az, el] of [[-45, 16], [-45, -41], [-135, 4], [-135, -46]]) {
+    const accent = sampleAt(az, el);
+    assert.ok(accent > 5.0, `expected vertical -Y turned-brass butterfly accent > 5.0 at (${az}, ${el}), got ${accent}`);
+  }
+  assert.ok(sampleAt(135, 16.5) > 2.0, `expected low-elevation +Z satin fill strip > 2.0 at (135, 16.5), got ${sampleAt(135, 16.5)}`);
+
+  // #6117 RT: productStudioWGSL balances overhead strip/kick above restrained front/bounce wrap for +Z >= -Y parity.
+  assert.match(productStudioWGSL, /vec3f\(1\.0, 0\.992, 0\.975\) \* 4\.8 \* softboxPanel/);
+  assert.match(productStudioWGSL, /vec3f\(1\.02, 0\.99, 0\.94\) \* 1\.15 \* softboxPanel/);
+  assert.match(productStudioWGSL, /vec3f\(1\.04, 0\.99, 0\.92\) \* 1\.35 \* softboxPanel/);
+
+  // #6116 PT denoiser: 3-tier guideAlb.a encodes glass-back surfaces at 0.5 for tight albedoSigma + demodulation
+  // while still running multi-step Atrous passes on smooth surfaces behind clear optical glass.
+  assert.match(pathTraceWGSL, /let gTag = select\(select\(0\.0, 0\.5, guideGlassSteps > 0\), 1\.0, object\.finish\.x > 0\.5 \|\| gIsEm\);/);
+  assert.match(pathTraceAtrousWGSL, /let isFinish = guideA\.a > 0\.75;/);
+  assert.match(pathTraceAtrousWGSL, /let isGlassBack = guideA\.a > 0\.25 && !isFinish;/);
+  assert.match(pathTraceAtrousWGSL, /let effAlbSigma = select\(albedoSigma, 0\.025, isGlassBack\);/);
+
+  // #6115 PT sliver-triangle geometric normal guard: Metal-safe non-zero denominators, planar sliver fallback, <= 8 storage bindings.
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(pathTraceWGSL, /fn safeRawGeoNormal\(triIdx: u32, bary: vec3f\) -> vec3f/);
+  assert.match(pathTraceWGSL, /let sin2 = c2 \/ max\(dot\(e1, e1\) \* dot\(e2, e2\), 1e-30\);/);
+  assert.match(pathTraceWGSL, /let useVertN = hasN && \(sin2 < 1e-6 \|\| c2 <= 1e-20 \|\| \(planarVerts && sin2 < 1e-2\)\);/);
+  assert.match(pathTraceWGSL, /let cUnit = select\(vec3f\(0\.0, 0\.0, 1\.0\), c \* inverseSqrt\(max\(c2, 1e-30\)\), c2 > 1e-30\);/);
+  const safeCalls = (pathTraceWGSL.match(/safeRawGeoNormal\(/g) ?? []).length;
+  assert.ok(safeCalls >= 6, `expected safeRawGeoNormal used across hit/shadow/crevice/guide/trace paths (found ${safeCalls})`);
+});
