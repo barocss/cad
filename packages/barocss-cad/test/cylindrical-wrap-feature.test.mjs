@@ -66,7 +66,7 @@ test('cylindrical wrap: document save/load and reevaluation restore owned provid
 test('cylindrical wrap: native face and strict UV bounds refuse atomically without remapping', () => {
   refused({ faces: ['post.top'] }, 'CAPABILITY'); refused({ faces: ['absent'] }, 'REFERENCE');
   for (const faces of [[], ['post.side0#2', 'post.side0#1'], ['post.side0+post.side1']]) refused({ faces }, 'INPUT');
-  for (const rectangle of [{ u: [0, 0.4], v: [0.2, 0.7] }, { u: [0.1, 0.5], v: [0.2, 0.7] }, { u: [0.4, 0.1], v: [0.2, 0.7] }, { u: [0.1, 0.4], v: [0, 0.7] }]) refused({ rectangle }, 'PARAMETER');
+  for (const rectangle of [{ u: [0, 0.4], v: [0.2, 0.7] }, { u: [0.1, 1], v: [0.2, 0.7] }, { u: [0.4, 0.1], v: [0.2, 0.7] }, { u: [0.1, 0.4], v: [0, 0.7] }]) refused({ rectangle }, 'PARAMETER');
   refused({ height: 0 }, 'PARAMETER'); refused({ height: -3 }, 'PARAMETER');
   refused({ height: 1e-9 }, 'CAPABILITY'); refused({ height: 9995 }, 'CAPABILITY');
   refused({ rectangle: { u: [NaN, 0.4], v: [0.2, 0.7] } }, 'INPUT');
@@ -504,4 +504,48 @@ test('cylindrical wrap: thin-walled large-radius shells (R2000 wall 2 mm, R1000 
   // R500, wall 3 mm and R10, wall 0.06 mm
   close(wrapDelta(thinTube(AXES.x, 500, 3, 30), 'tube', 't.side0#2', bounds, 3).dV, sectorVolume(500, 3, bounds, 30), 1e-5);
   close(wrapDelta(thinTube(AXES.x, 10, 0.06, 30), 'tube', 't.side0#2', bounds, 3).dV, sectorVolume(10, 3, bounds, 30), 1e-6);
+});
+
+test('#6049: cylindrical wrap supports wide-angle native UV spans 0 < u0 < u1 < 1 crossing u=0.5 with exact closed-form volume and STEP roundtrip', () => {
+  const halfAngle = u => u <= 0.5 ? angle(u) : Math.PI - angle(1 - u);
+  const wideSectorVolume = (R, h, rect, L) => 0.5 * (halfAngle(rect.u[1]) - halfAngle(rect.u[0])) * h * (2 * R + h) * (rect.v[1] - rect.v[0]) * L;
+  const cases = [
+    { label: 'Z side0#2 u=[0.1,0.9]', plane: AXES.z, face: 'c_ex.side0#2', rect: { u: [0.1, 0.9], v: [0.2, 0.8] }, h: 0.8 },
+    { label: 'Z side0#2 u=[0.05,0.95]', plane: AXES.z, face: 'c_ex.side0#2', rect: { u: [0.05, 0.95], v: [0.1, 0.9] }, h: 1.5 },
+    { label: 'Z side0#2 u=[0.01,0.99]', plane: AXES.z, face: 'c_ex.side0#2', rect: { u: [0.01, 0.99], v: [0.15, 0.85] }, h: 1.0 },
+    { label: 'Z side0#2 u=[0.4,0.6]', plane: AXES.z, face: 'c_ex.side0#2', rect: { u: [0.4, 0.6], v: [0.2, 0.8] }, h: 2.0 },
+    { label: 'Z side0#2 u=[0.55,0.9]', plane: AXES.z, face: 'c_ex.side0#2', rect: { u: [0.55, 0.9], v: [0.2, 0.8] }, h: 1.2 },
+    { label: 'Z side0#2 u=[0.1,0.5]', plane: AXES.z, face: 'c_ex.side0#2', rect: { u: [0.1, 0.5], v: [0.2, 0.8] }, h: 10.0 },
+    { label: 'Z side0#1 u=[0.1,0.9]', plane: AXES.z, face: 'c_ex.side0#1', rect: { u: [0.1, 0.9], v: [0.2, 0.8] }, h: 0.8 },
+    { label: 'X side0#2 u=[0.1,0.9]', plane: AXES.x, face: 'c_ex.side0#2', rect: { u: [0.1, 0.9], v: [0.2, 0.8] }, h: 0.8 },
+    { label: 'SE3 tilted u=[0.1,0.9]', plane: { origin: [15, -20, 30], normal: [0.6, 0, 0.8], xAxis: [0.8, 0, -0.6] }, face: 'c_ex.side0#2', rect: { u: [0.1, 0.9], v: [0.2, 0.8] }, h: 0.8 },
+  ];
+  for (const tc of cases) {
+    const baseFeatures = [
+      { id: 'c_sk', kind: 'sketch', plane: tc.plane, profile: 'circle', center: [0, 0], radius: 25 },
+      { id: 'c_ex', kind: 'extrude', sketch: 'c_sk', height: 20 },
+    ];
+    const baseOut = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: baseFeatures }).outputs[0];
+    const wrapped = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [...baseFeatures, { id: 'wrap', kind: 'cylindrical-wrap', target: 'c_ex', faces: [tc.face], rectangle: tc.rect, height: tc.h }],
+    }).outputs[0];
+    const chk = checkBrep(wrapped.brep, { strict: true });
+    assert.equal(chk.valid, true, `${tc.label}: ${chk.issues.join('; ')}`);
+    assert.equal(wrapped.brep.bodies.length, 1);
+    const dV = brepMassProperties(wrapped.brep, 1).volume - brepMassProperties(baseOut.brep, 1).volume;
+    const expected = wideSectorVolume(25, tc.h, tc.rect, 20);
+    close(dV, expected, 1e-6);
+    const step = exportStep(wrapped.brep);
+    assert.ok(step.includes('END-ISO-10303-21;'));
+  }
+  // Public facade part().cylindricalWrap() accepts u1 > 0.5 and refuses u1 >= 1 or non-finite values
+  const wideFacade = part('wide').cylinder({ r: 25, h: 20 }).cylindricalWrap(b => b.faces().curved().first(), { u0: 0.1, u1: 0.9, v0: 0.2, v1: 0.8, height: 0.8 });
+  close(wideFacade.mass({ density: 1 }).volume - Math.PI * 625 * 20, wideSectorVolume(25, 0.8, { u: [0.1, 0.9], v: [0.2, 0.8] }, 20), 1e-6);
+  for (const bad of [{ u0: 0, u1: 0.9 }, { u0: 0.1, u1: 1 }, { u0: 0.1, u1: 1.2 }, { u0: 0.7, u1: 0.7 }, { u0: NaN, u1: 0.9 }, { u0: 0.1, u1: Infinity }]) {
+    assert.throws(
+      () => part('bad').cylinder({ r: 25, h: 20 }).cylindricalWrap(b => b.faces().curved().first(), { ...bad, v0: 0.2, v1: 0.8, height: 0.8 }),
+      e => e instanceof BarocssError && e.code === 'VALUE',
+    );
+  }
 });

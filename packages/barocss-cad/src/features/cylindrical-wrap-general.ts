@@ -393,19 +393,23 @@ function buildArbitraryAxisCylindricalWrap(
   // The pad's inner face lies exactly on the target cylinder (radius R) so the union never adds material inside R
   // (a bore or void just under the wall must stay empty). booleanAnalytic merges the coincident cylindrical faces.
   const rIn = radius;
-  const pOutA: [number, number] = [outerRadius * Math.cos(alpha), outerRadius * Math.sin(alpha)];
-  const pOutB: [number, number] = [outerRadius * Math.cos(beta), outerRadius * Math.sin(beta)];
-  const pInB: [number, number] = [rIn * Math.cos(beta), rIn * Math.sin(beta)];
-  const pInA: [number, number] = [rIn * Math.cos(alpha), rIn * Math.sin(alpha)];
+  const span = beta - alpha;
+  const nArcs = Math.max(1, Math.ceil(span / (Math.PI * 0.5)));
+  const outerSegs: ({ kind: 'arc'; start: [number, number]; center: [number, number]; direction: 'ccw' | 'cw' } | { kind: 'line'; start: [number, number] })[] = [];
+  for (let i = 0; i < nArcs; i++) {
+    const th = alpha + (span * i) / nArcs;
+    outerSegs.push({ kind: 'arc', start: [outerRadius * Math.cos(th), outerRadius * Math.sin(th)], center: [0, 0], direction: 'ccw' });
+  }
+  outerSegs.push({ kind: 'line', start: [outerRadius * Math.cos(beta), outerRadius * Math.sin(beta)] });
+  for (let i = 0; i < nArcs; i++) {
+    const th = beta - (span * i) / nArcs;
+    outerSegs.push({ kind: 'arc', start: [rIn * Math.cos(th), rIn * Math.sin(th)], center: [0, 0], direction: 'cw' });
+  }
+  outerSegs.push({ kind: 'line', start: [rIn * Math.cos(alpha), rIn * Math.sin(alpha)] });
 
   const localPad = extrudeProfileWithHoles({
     id: `${id}_pad`,
-    outer: [
-      { kind: 'arc', start: pOutA, center: [0, 0], direction: 'ccw' },
-      { kind: 'line', start: pOutB },
-      { kind: 'arc', start: pInB, center: [0, 0], direction: 'cw' },
-      { kind: 'line', start: pInA },
-    ],
+    outer: outerSegs,
     from: zL,
     height: zU - zL,
   });
@@ -473,7 +477,7 @@ export function buildGeneralCylindricalWrap(
   if (typeof height !== 'number' || !Number.isFinite(height) || !(height > 0) || height > CadNumericPolicy.coordinateAbs) {
     fail('INPUT', 'cylindrical wrap: positive height within the native CAD range is required');
   }
-  if (!isCanonicalPositiveYUprightTarget(source, face)) {
+  if (rectangle.u[1] >= 0.5 || !isCanonicalPositiveYUprightTarget(source, face)) {
     return buildArbitraryAxisCylindricalWrap(source, face, rectangle, height, id, fail);
   }
   const src = extractGeneralSource(source, id, fail);

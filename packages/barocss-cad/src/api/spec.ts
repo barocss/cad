@@ -280,7 +280,7 @@ export function chamferSpec(edges: readonly string[], o: Resolved<ChamferOptions
 
 export function cylindricalWrapSpec(face: string, o: Resolved<CylindricalWrapOptions>): FeatureSpec {
   if (![o.u0, o.u1, o.v0, o.v1].every(v => isFiniteNum(v))) throw refuse('VALUE', 'cylindrical wrap bounds must be finite original native UV values');
-  if (!(0 < o.u0 && o.u0 < o.u1 && o.u1 < 0.5 && 0 < o.v0 && o.v0 < o.v1 && o.v1 < 1)) throw refuse('VALUE', 'cylindrical wrap needs 0 < u0 < u1 < 0.5 and 0 < v0 < v1 < 1');
+  if (!(0 < o.u0 && o.u0 < o.u1 && o.u1 < 1 && 0 < o.v0 && o.v0 < o.v1 && o.v1 < 1)) throw refuse('VALUE', 'cylindrical wrap needs 0 < u0 < u1 < 1 and 0 < v0 < v1 < 1');
   return { command: 'cylindrical-wrap', face, values: { u0: o.u0, u1: o.u1, v0: o.v0, v1: o.v1, height: positive('height', o.height) } };
 }
 
