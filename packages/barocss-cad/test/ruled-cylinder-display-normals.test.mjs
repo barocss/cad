@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, importStep, tessellateBrep, transformBrep } from '../dist/index.js';
+import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, finishBrepEdges, importStep, tessellateBrep, transformBrep } from '../dist/index.js';
 
 const a = [20, 20, 0], b = [44, 38, 0], tangent = [0.8, 0.6, 0];
 const disk = { id: 's', kind: 'sketch', profile: 'circle', center: [7, 8], radius: 3 };
@@ -249,4 +249,93 @@ test('#6002: sweep-curve 180-deg arch tightens path tessellation 3x with smooth 
   // Translated sweep-curve preserves source.family === 'sweep-curve' and smooth arch tessellation
   const shiftedArch = transformBrep(archBrep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [50, -25, 10] });
   checkArchSmoothness(shiftedArch, 'translated-cubic-arch', 50, 142);
+});
+
+test('#6053: degree>=3 ruled NURBS extrusions and twisted lofts emit exact outward Su x Sv normals across G1 seams while preserving G0 kinks', () => {
+  const mkCubicExtrude = (segments, plane = undefined, height = 5) => brepOf([
+    { id: 'sk', kind: 'sketch', profile: 'loop', ...(plane ? { plane } : {}), segments },
+    { id: 'e', kind: 'extrude', sketch: 'sk', height },
+  ]);
+  const inspectRuledNormals = (brep) => {
+    const m = tessellateBrep(brep, { segmentsPerQuarter: 8 });
+    const P = m.positions, N = m.normals, I = m.indices;
+    let minSignedTriDot = Infinity, ruledCount = 0;
+    const seamMap = new Map();
+    const seamDots = [];
+    for (const f of m.faces) {
+      if (f.kind !== 'ruled') continue;
+      ruledCount++;
+      for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) {
+        const a = I[t], b = I[t + 1], c = I[t + 2];
+        const g = cross(sub(vector(P, b), vector(P, a)), sub(vector(P, c), vector(P, a)));
+        const gl = Math.hypot(...g);
+        if (gl <= 1e-12) continue;
+        const ug = scale(g, 1 / gl);
+        for (const vi of [a, b, c]) minSignedTriDot = Math.min(minSignedTriDot, dot(vector(N, vi), ug));
+      }
+      for (let vi = f.vertexOffset; vi < f.vertexOffset + f.vertexCount; vi++) {
+        const p = vector(P, vi);
+        const key = `${p[0].toFixed(4)},${p[1].toFixed(4)},${p[2].toFixed(4)}`;
+        const n = vector(N, vi);
+        if (seamMap.has(key)) seamDots.push(dot(n, seamMap.get(key)));
+        else seamMap.set(key, n);
+      }
+    }
+    return { ruledCount, minSignedTriDot, minSeamDot: Math.min(...seamDots), maxSeamDot: Math.max(...seamDots) };
+  };
+
+  // 1. Smooth closed G1 cubic extrusion (normal + mirrored det=-1): outward normals & 0-deg seam continuity
+  const smoothCubic = mkCubicExtrude([
+    { kind: 'nurbs', start: [10, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[10, 0], [10, 8], [-10, 8], [-10, 0]], weights: [1, 1, 1, 1] },
+    { kind: 'nurbs', start: [-10, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-10, 0], [-10, -8], [10, -8], [10, 0]], weights: [1, 1, 1, 1] },
+  ]);
+  for (const [lbl, body] of [
+    ['smooth-cubic', smoothCubic],
+    ['mirrored-cubic', transformBrep(smoothCubic, { matrix: [-1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [5, -3, 2] })],
+  ]) {
+    const s = inspectRuledNormals(body);
+    assert.equal(s.ruledCount, 2, lbl);
+    assert.ok(s.minSignedTriDot > 0.9, `${lbl}: expected outward normals, min dot=${s.minSignedTriDot}`);
+    assert.ok(s.minSeamDot > 1 - 1e-6, `${lbl}: smooth G1 seam must match to 0 deg, got dot=${s.minSeamDot}`);
+  }
+  // Sharp cap edges chamfer cleanly with strict B-rep and lossless STEP round-trip
+  const capEdges = smoothCubic.edges.filter(e => e.name?.includes('.top') || e.name?.includes('.bottom')).map(e => e.name);
+  const chamfered = finishBrepEdges(smoothCubic, capEdges, 0.35, 'chamfer', 'ch_cubic');
+  assert.equal(checkBrep(chamfered, { strict: true }).valid, true);
+  const vCh = brepMassProperties(chamfered, 1).volume;
+  const vChRt = brepMassProperties(importStep(exportStep(chamfered)), 1).volume;
+  assert.ok(Math.abs(vCh - vChRt) / vCh < 1e-9);
+
+  // 2. Teardrop cubic extrusion with 1 smooth G1 seam and 1 sharp G0 kink preserves sharp crease
+  const kinkCubic = mkCubicExtrude([
+    { kind: 'nurbs', start: [10, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[10, 0], [2, 10], [-10, 8], [-10, 0]], weights: [1, 1, 1, 1] },
+    { kind: 'nurbs', start: [-10, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-10, 0], [-10, -8], [2, -10], [10, 0]], weights: [1, 1, 1, 1] },
+  ]);
+  const kinkStats = inspectRuledNormals(kinkCubic);
+  assert.ok(kinkStats.maxSeamDot > 1 - 1e-6, 'smooth seam stays G1 continuous');
+  assert.ok(kinkStats.minSeamDot < 0.5, `sharp G0 kink must remain creased, got dot=${kinkStats.minSeamDot}`);
+
+  // 3. Twisted cubic ruled loft exercises the gridded (gridRows > 0) exact ruled-normal branch
+  const rotPt = (p, deg) => { const r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r); return [p[0] * c - p[1] * s, p[0] * s + p[1] * c]; };
+  const s1a = [[10, 0], [10, 8], [-10, 8], [-10, 0]].map(p => rotPt(p, 45));
+  const s1b = [[-10, 0], [-10, -8], [10, -8], [10, 0]].map(p => rotPt(p, 45));
+  const twisted = brepOf([
+    {
+      id: 's0', kind: 'sketch', profile: 'loop', segments: [
+        { kind: 'nurbs', start: [10, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[10, 0], [10, 8], [-10, 8], [-10, 0]], weights: [1, 1, 1, 1] },
+        { kind: 'nurbs', start: [-10, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-10, 0], [-10, -8], [10, -8], [10, 0]], weights: [1, 1, 1, 1] },
+      ],
+    },
+    {
+      id: 's1', kind: 'sketch', profile: 'loop', plane: { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] }, segments: [
+        { kind: 'nurbs', start: s1a[0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: s1a, weights: [1, 1, 1, 1] },
+        { kind: 'nurbs', start: s1b[0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: s1b, weights: [1, 1, 1, 1] },
+      ],
+    },
+    { id: 'l', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }] },
+  ]);
+  const twStats = inspectRuledNormals(twisted);
+  assert.ok(twStats.ruledCount >= 2);
+  assert.ok(twStats.minSignedTriDot > 0.5, `twisted loft outward normals expected, got ${twStats.minSignedTriDot}`);
+  assert.ok(twStats.minSeamDot > 0.99, `twisted loft smooth seams expected, got ${twStats.minSeamDot}`);
 });

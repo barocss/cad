@@ -694,6 +694,47 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       // iso-lines (so the strip follows its rulings), else by their share of each side.
       let i = 0, j = 0; const n = A.length - 1, m = B.length - 1, b0 = A.length;
       const ruled = ruledFrame(face.surface), across = ruled.across(A, B), fa = (k: number) => across ? across.a[k] : k / n, fb = (k: number) => across ? across.b[k] : k / m;
+      const evalRuledSurfNormal = (u: number, v: number, evD1: ReturnType<typeof surfaceD1Evaluator>, domU: readonly [number, number], domV: readonly [number, number]): Point | null => {
+        let d: ReturnType<typeof evD1>;
+        try {
+          d = evD1(u, v);
+        } catch {
+          const eu = 1e-9 * Math.max(1e-12, domU[1] - domU[0]), ev = 1e-9 * Math.max(1e-12, domV[1] - domV[0]);
+          const nu = u + eu < domU[1] ? u + eu : Math.max(domU[0], u - eu);
+          const nv = v + ev < domV[1] ? v + ev : Math.max(domV[0], v - ev);
+          d = evD1(nu, nv);
+        }
+        const c = cross(d.du, d.dv);
+        return len(c) > 0 ? unit(c) : null;
+      };
+      // Emit exact analytical Su x Sv normals on curved degree>=3 ruled NURBS surfaces (e.g. closed spline/Bezier extrusions)
+      // so smooth G1 seam edges preserve exact 0-degree normal continuity across adjacent faces (#6053).
+      const smoothRuledNormals = (gridRowCount: number): (Point | null)[] | null => {
+        if (cylinder || face.surface.kind !== 'surface' || flat(face.surface) || (face.surface.degreeU < 3 && face.surface.degreeV < 3) || !across) return null;
+        const evD1 = surfaceD1Evaluator(face.surface);
+        const domU: readonly [number, number] = [face.surface.knotsU[face.surface.degreeU], face.surface.knotsU[face.surface.controlPoints.length]];
+        const domV: readonly [number, number] = [face.surface.knotsV[face.surface.degreeV], face.surface.knotsV[face.surface.controlPoints[0].length]];
+        const uvAt = (along: number, fix: number): Point | null =>
+          across.ia < 2 ? evalRuledSurfNormal(along, fix, evD1, domU, domV) : evalRuledSurfNormal(fix, along, evD1, domU, domV);
+        const out: (Point | null)[] = [];
+        for (let k = 0; k < A.length; k++) out.push(uvAt(across.ta[k], across.fixA));
+        for (let k = 0; k < B.length; k++) out.push(uvAt(across.tb[k], across.fixB));
+        const rightLen = right.length ? len(sub(B[m], A[n])) : 0;
+        for (let k = 0; k < right.length; k++) {
+          const frac = rightLen > 1e-12 ? clamp(len(sub(right[k], A[n])) / rightLen, 0, 1) : (k + 1) / (right.length + 1);
+          out.push(uvAt(across.ta[n] + (across.tb[m] - across.ta[n]) * frac, across.fixA + (across.fixB - across.fixA) * frac));
+        }
+        const leftLen = left.length ? len(sub(A[0], B[0])) : 0;
+        for (let k = 0; k < left.length; k++) {
+          const frac = leftLen > 1e-12 ? clamp(len(sub(left[k], B[0])) / leftLen, 0, 1) : (k + 1) / (left.length + 1);
+          out.push(uvAt(across.tb[0] + (across.ta[0] - across.tb[0]) * frac, across.fixB + (across.fixA - across.fixB) * frac));
+        }
+        for (let r = 1; r < gridRowCount; r++) {
+          const fix = across.fixA + (across.fixB - across.fixA) * (r / gridRowCount);
+          for (let k = 1; k < n; k++) out.push(uvAt(across.ta[k], fix));
+        }
+        return out;
+      };
       const gridRows = gridded.get(face.id) ?? 0;
       if (gridRows && across && n === m && right.length === gridRows - 1 && left.length === gridRows - 1 && across.a.every((x: number, k: number) => Math.abs(x - across.b[k]) <= 1e-9)) {
         // A twisted side with its rails paired point for point: rows between them on the surface (its
@@ -705,7 +746,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         for (let r = 1; r < gridRows; r++) for (let k = 1; k < n; k++) inner.push(ruled.between(across, k, r / gridRows));
         const all = [...A, ...B, ...right, ...left, ...inner], cells: [number, number, number][] = [];
         for (let r = 0; r < gridRows; r++) for (let k = 0; k < n; k++) cells.push([index(k, r), index(k + 1, r), index(k, r + 1)], [index(k + 1, r), index(k + 1, r + 1), index(k, r + 1)]);
-        emit(face.id, 'ruled', all, cells, null, ruledNormals(all), sign); continue;
+        emit(face.id, 'ruled', all, cells, null, ruledNormals(all) ?? smoothRuledNormals(gridRows), sign); continue;
       }
       capacity?.check('face-points', face.id, pts.length); capacity?.check('face-triangles', face.id, n + m + right.length + left.length);
       while (i < n || j < m) {
@@ -720,7 +761,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       const r0 = b0 + B.length, l0 = r0 + right.length;
       if (right.length) fan(tris.length - 1, n, b0 + m, right.map((_, k) => r0 + k));
       if (left.length) fan(0, b0, 0, left.map((_, k) => l0 + k));
-      emit(face.id, 'ruled', pts, tris, null, ruledNormals(pts), sign);
+      emit(face.id, 'ruled', pts, tris, null, ruledNormals(pts) ?? smoothRuledNormals(0), sign);
     }
     if (!splits.size) {
       // (For mass quadrature: each segment between an edge's samples with its curve and parameters, so the curved

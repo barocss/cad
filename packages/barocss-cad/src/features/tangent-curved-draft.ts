@@ -611,18 +611,23 @@ export function draftTangentCurvedWallGroup(
     }
   }
 
-  // Locate bottom and top planar caps perpendicular to pull direction `d`.
+  // Locate bottom and top planar caps perpendicular to pull direction `d` (including split coplanar caps such as 360° revolve half-disks, #6070).
   const capCandidates = brep.faces.filter(f => {
     try {
       const g = faceGeometry(f, sizeScale);
       return g.kind === 'plane' && Math.abs(dot(g.n, d)) >= 1 - 1e-6;
     } catch { return false; }
   });
-  const botCap = capCandidates.find(f => Math.abs(dot(faceGeometry(f, sizeScale).kind === 'plane' ? (faceGeometry(f, sizeScale) as { o: Point }).o : [0, 0, 0], d) - sMin) <= Math.max(1e-5 * H, 1e-6));
-  const topCap = capCandidates.find(f => Math.abs(dot(faceGeometry(f, sizeScale).kind === 'plane' ? (faceGeometry(f, sizeScale) as { o: Point }).o : [0, 0, 0], d) - sMax) <= Math.max(1e-5 * H, 1e-6));
-  if (!botCap || !topCap || botCap.id === topCap.id) return undefined;
+  const capTol = Math.max(1e-5 * H, 1e-6);
+  const botCaps = capCandidates.filter(f => Math.abs(dot(faceGeometry(f, sizeScale).kind === 'plane' ? (faceGeometry(f, sizeScale) as { o: Point }).o : [0, 0, 0], d) - sMin) <= capTol);
+  const topCaps = capCandidates.filter(f => Math.abs(dot(faceGeometry(f, sizeScale).kind === 'plane' ? (faceGeometry(f, sizeScale) as { o: Point }).o : [0, 0, 0], d) - sMax) <= capTol);
+  if (!botCaps.length || !topCaps.length) return undefined;
+  const botCapIds = new Set(botCaps.map(f => f.id));
+  const topCapIds = new Set(topCaps.map(f => f.id));
+  if ([...botCapIds].some(cid => topCapIds.has(cid))) return undefined;
+  const botCap = botCaps[0], topCap = topCaps[0];
 
-  if (selectedIds.has(botCap.id) || selectedIds.has(topCap.id)) {
+  if ([...botCapIds].some(cid => selectedIds.has(cid)) || [...topCapIds].some(cid => selectedIds.has(cid))) {
     fail('SELECTION', 'A draft takes side faces square to the pull, not an end cap.', {
       diagnosticCode: 'DRAFT_CAP_SELECTED',
     });
@@ -677,12 +682,12 @@ export function draftTangentCurvedWallGroup(
     }
   }
 
-  // Require all side walls connected to botCap/topCap to run as straight prismatic walls bridging caps.
+  // Require all side walls connected to botCaps/topCaps to run as straight prismatic walls bridging caps.
   for (const f of brep.faces) {
-    if (f.id === botCap.id || f.id === topCap.id) continue;
+    if (botCapIds.has(f.id) || topCapIds.has(f.id)) continue;
     const isSideBound = f.loops.some(lid => loopById.get(lid)!.coedges.some(cid => {
       const fs = facesByEdge.get(coedgeById.get(cid)!.edge) ?? [];
-      return fs.some(x => x.id === botCap.id);
+      return fs.some(x => botCapIds.has(x.id));
     }));
     if (!isSideBound) return undefined; // Body has stepped shoulders or extra fillets outside straight prism scope.
   }
@@ -692,34 +697,112 @@ export function draftTangentCurvedWallGroup(
   const o3: Point = reject3(firstV, d);
   const to3 = (x: number, y: number, s: number): Point => addScaled(add(o3, addScaled(scale(e1, x), e2, y)), d, s);
 
-  // Extract outer & inner loops from `botCap` normalized to CCW (+d view).
+  // Extract outer & inner loops from `botCaps` normalized to CCW (+d view).
   const extractedLoops: { isHole: boolean; outSign: 1 | -1; items: ExtractedLoopSeg[] }[] = [];
-  for (const lid of botCap.loops) {
-    const loop = loopById.get(lid)!;
-    const rawItems: ExtractedLoopSeg[] = [];
-    let areaSum = 0;
-    for (const cid of loop.coedges) {
-      const ce = coedgeById.get(cid)!;
-      const edge = edgeById.get(ce.edge)!;
-      const incident = (facesByEdge.get(edge.id) ?? []).filter(f => f.id !== botCap.id);
-      if (incident.length !== 1) return undefined;
-      const sideFace = incident[0];
-      const seg = curve3DToSegment2D(edge.curve, isForward(ce), e1, e2, o3, sizeScale);
-      areaSum += segEndpointsAndTangents(seg).signedAreaContrib;
-      rawItems.push({
-        seg,
-        sideFace,
-        faceName: sideFace.name ?? sideFace.id,
-        botEdge: edge,
-        selected: selectedIds.has(sideFace.id),
-      });
+  if (botCaps.length === 1) {
+    for (const lid of botCap.loops) {
+      const loop = loopById.get(lid)!;
+      const rawItems: ExtractedLoopSeg[] = [];
+      let areaSum = 0;
+      for (const cid of loop.coedges) {
+        const ce = coedgeById.get(cid)!;
+        const edge = edgeById.get(ce.edge)!;
+        const incident = (facesByEdge.get(edge.id) ?? []).filter(f => !botCapIds.has(f.id));
+        if (incident.length !== 1) return undefined;
+        const sideFace = incident[0];
+        const seg = curve3DToSegment2D(edge.curve, isForward(ce), e1, e2, o3, sizeScale);
+        areaSum += segEndpointsAndTangents(seg).signedAreaContrib;
+        rawItems.push({
+          seg,
+          sideFace,
+          faceName: sideFace.name ?? sideFace.id,
+          botEdge: edge,
+          selected: selectedIds.has(sideFace.id),
+        });
+      }
+      const items = areaSum >= 0
+        ? rawItems
+        : rawItems.slice().reverse().map(item => ({ ...item, seg: reverseProfileSeg(item.seg) }));
+      const isHole = loop.kind === 'inner';
+      const outSign: 1 | -1 = isHole ? -1 : 1;
+      extractedLoops.push({ isHole, outSign, items });
     }
-    const items = areaSum >= 0
-      ? rawItems
-      : rawItems.slice().reverse().map(item => ({ ...item, seg: reverseProfileSeg(item.seg) }));
-    const isHole = loop.kind === 'inner';
-    const outSign: 1 | -1 = isHole ? -1 : 1;
-    extractedLoops.push({ isHole, outSign, items });
+  } else {
+    // Merge coplanar split bottom cap faces (e.g. 360° revolve half-disks separated by pole seam edges, #6070)
+    // by skipping internal cap-to-cap seam edges and chaining directed boundary coedges into closed loops.
+    interface BoundaryPiece {
+      readonly item: ExtractedLoopSeg;
+      readonly startV: string;
+      readonly endV: string;
+      readonly area: number;
+    }
+    const pieces: BoundaryPiece[] = [];
+    for (const cap of botCaps) {
+      for (const lid of cap.loops) {
+        const loop = loopById.get(lid)!;
+        for (const cid of loop.coedges) {
+          const ce = coedgeById.get(cid)!;
+          const edge = edgeById.get(ce.edge)!;
+          const incident = (facesByEdge.get(edge.id) ?? []).filter(f => !botCapIds.has(f.id));
+          if (incident.length === 0) continue; // internal seam between two coplanar bottom cap faces
+          if (incident.length !== 1) return undefined;
+          const sideFace = incident[0];
+          const fwd = isForward(ce);
+          const seg = curve3DToSegment2D(edge.curve, fwd, e1, e2, o3, sizeScale);
+          const startV = fwd ? edge.vertices[0] : edge.vertices[edge.vertices.length - 1];
+          const endV = fwd ? edge.vertices[edge.vertices.length - 1] : edge.vertices[0];
+          pieces.push({
+            item: { seg, sideFace, faceName: sideFace.name ?? sideFace.id, botEdge: edge, selected: selectedIds.has(sideFace.id) },
+            startV,
+            endV,
+            area: segEndpointsAndTangents(seg).signedAreaContrib,
+          });
+        }
+      }
+    }
+    if (!pieces.length) return undefined;
+    const used = new Uint8Array(pieces.length);
+    const chained: { items: ExtractedLoopSeg[]; absArea: number }[] = [];
+    const ptTol = Math.max(1e-5 * sizeScale, 1e-6);
+    for (let i = 0; i < pieces.length; i++) {
+      if (used[i]) continue;
+      used[i] = 1;
+      const ring: BoundaryPiece[] = [pieces[i]];
+      let areaSum = pieces[i].area;
+      let closed = pieces[i].startV === pieces[i].endV;
+      while (!closed) {
+        const tail = ring[ring.length - 1];
+        let nextIdx = -1;
+        for (let j = 0; j < pieces.length; j++) {
+          if (!used[j] && pieces[j].startV === tail.endV) { nextIdx = j; break; }
+        }
+        if (nextIdx < 0) {
+          for (let j = 0; j < pieces.length; j++) {
+            if (!used[j] && dist2(pieces[j].item.seg.start, tail.item.seg.end) <= ptTol) { nextIdx = j; break; }
+          }
+        }
+        if (nextIdx < 0) return undefined;
+        used[nextIdx] = 1;
+        ring.push(pieces[nextIdx]);
+        areaSum += pieces[nextIdx].area;
+        if (pieces[nextIdx].endV === ring[0].startV || dist2(pieces[nextIdx].item.seg.end, ring[0].item.seg.start) <= ptTol) {
+          closed = true;
+        }
+      }
+      const rawItems = ring.map(p => p.item);
+      const items = areaSum >= 0
+        ? rawItems
+        : rawItems.slice().reverse().map(item => ({ ...item, seg: reverseProfileSeg(item.seg) }));
+      chained.push({ items, absArea: Math.abs(areaSum) });
+    }
+    let outerIdx = 0;
+    for (let i = 1; i < chained.length; i++) {
+      if (chained[i].absArea > chained[outerIdx].absArea) outerIdx = i;
+    }
+    for (let i = 0; i < chained.length; i++) {
+      const isHole = i !== outerIdx;
+      extractedLoops.push({ isHole, outSign: isHole ? -1 : 1, items: chained[i].items });
+    }
   }
 
   // Verify ALL selected faces belong to extracted prismatic loops.
@@ -1471,9 +1554,9 @@ export function draftTangentCurvedWallGroup(
 
   const pad = 1;
   const x0 = minX - pad, x1 = maxX + pad, y0 = minY - pad, y1 = maxY + pad;
-  for (const [capFace, sVal, outward, loopsList] of [
-    [botCap, sMin, neg(d), botLoopUses] as const,
-    [topCap, sMax, d, topLoopUses] as const,
+  for (const [capFace, isMultiCap, sVal, outward, loopsList] of [
+    [botCap, botCaps.length > 1, sMin, neg(d), botLoopUses] as const,
+    [topCap, topCaps.length > 1, sMax, d, topLoopUses] as const,
   ]) {
     const capId = `${id}_${sVal === sMin ? 'botCap' : 'topCap'}`;
     const surface: Surface = makeSurface(capId, 1, 1, [0, 0, 1, 1], [0, 0, 1, 1], [
@@ -1482,7 +1565,7 @@ export function draftTangentCurvedWallGroup(
       ], [[1, 1], [1, 1]]);
     faces.push({
       id: capId,
-      name: capFace.name,
+      name: isMultiCap && capFace.name ? capFace.name.replace(/#\d+$/, '') : capFace.name,
       surface,
       sense: senseFor(surface, outward),
       analytic: analyticPlane(to3(x0, y0, sVal), outward),

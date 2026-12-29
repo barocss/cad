@@ -202,7 +202,7 @@ function makeRuledFrame(S: Surface) {
     if (ia < 0 || ib < 0 || (ia >> 1) !== (ib >> 1) || ia === ib) return null;
     const ta = A.map(p => project(ia, p)[0]), tb = B.map(p => project(ib, p)[0]), sa = ta[ta.length - 1] - ta[0], sb = tb[tb.length - 1] - tb[0];
     if (sa === 0 || sb === 0) return null;
-    return { ia, ib, ta, a: ta.map(x => (x - ta[0]) / sa), b: tb.map(x => (x - tb[0]) / sb) };
+    return { ia, ib, ta, tb, fixA: isos[ia].fix, fixB: isos[ib].fix, a: ta.map(x => (x - ta[0]) / sa), b: tb.map(x => (x - tb[0]) / sb) };
   };
   /** The surface a share `f` of the way from rail A's k-th point to rail B's (paired at one parameter). */
   const between = (x: NonNullable<ReturnType<typeof across>>, k: number, f: number): Point => {
@@ -298,8 +298,8 @@ export function railsOf(face: Brep['faces'][number], loops: Map<string, Brep['lo
   const line = sides.map(c => isLine(edges.get(c.edge)!.curve));
   if (inner === 0 && count === 4) { const i = [0, 1].find(i => line[i + 1] && line[(i + 3) % 4]); if (i !== undefined) return [i, i + 2]; }
   else if (inner === 0 && count > 4) { const curved = sides.flatMap((_, i) => line[i] ? [] : [i]); if (curved.length === 2) return [curved[0], curved[1]]; }
-  // Fallback (#6018): recognize collinear degree->1 NURBS straight rulings (e.g. lofted flat sides trimmed by fillet).
-  if (inner === 0 && count >= 4) {
+  // Fallback (#6018): recognize collinear degree->1 NURBS straight rulings on ruled surfaces (degree 1 in U or V).
+  if (inner === 0 && count >= 4 && face.surface.kind === 'surface' && (face.surface.degreeU === 1 || face.surface.degreeV === 1)) {
     const straight = sides.map((c, idx) => line[idx] || isStraightRailSide(edges.get(c.edge)!.curve));
     if (count === 4) {
       const i = [0, 1].find(i => straight[i + 1] && straight[(i + 3) % 4]);

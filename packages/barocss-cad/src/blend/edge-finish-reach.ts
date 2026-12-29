@@ -658,7 +658,7 @@ export function validateCompetingCurvedPlanarFillets(
     if (!best || cl < best[4]) best = [fn, nA, nB, meas, cl, w];
   };
   const checkW = (fn: string, nA: string, bA: number, sA: number, nB: string, bB: number, sB: number, w: number) => {
-    if (bA + bB < w - slack) return;
+    if (bA + bB <= w + slack) return;
     const kSum = (sA > 0 ? bA / sA : 0) + (sB > 0 ? bB / sB : 0);
     rec(fn, nA, nB, Math.max(sA, sB), kSum > 0 && Number.isFinite(kSum) ? w / kSum : 0, w);
   };
@@ -747,7 +747,7 @@ export function validateCompetingCurvedPlanarFillets(
             const r: XY = [ep[0] - a[2][0], ep[1] - a[2][1]], rEp = Math.hypot(r[0], r[1]);
             if (!(rEp < a[3] - mergeTol) || dot2(r, lw) <= 1e-4 * Math.max(1, rEp)) continue;
             const s = addScaled2(r, lw, lsb), effR = a[3] - a[5];
-            if ((effR <= 0 || Math.hypot(s[0], s[1]) >= effR - slack) && inIv(Math.atan2(s[1], s[0]), a)) {
+            if ((effR < -slack || Math.hypot(s[0], s[1]) > effR + slack) && inIv(Math.atan2(s[1], s[0]), a)) {
               let lo = 0, hi = 1;
               for (let it = 0; it < 40; it++) { const m = 0.5 * (lo + hi), p = addScaled2(r, lw, lsb * m); if (Math.hypot(p[0], p[1]) < a[3] - a[5] * m) lo = m; else hi = m; }
               const meas = Math.max(a[6], lsz);

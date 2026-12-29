@@ -1281,7 +1281,24 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
                 return ng.kind === 'plane' && Math.abs(dot(ng.n, g.a)) <= 1e-6;
               });
             };
-            const isFullCircleCylHold = resolvedFaces.every(face => face !== undefined && fullCylHalf(face));
+            // Preserve legacy cardinal-pull refusals on translated/rotated/post-Hole/placed extruded full-circle cylinder halves,
+            // while admitting 360° revolved cylinders/tubes (split coplanar half-disk caps, #6070).
+            const isRevolvedSplitCap = worldBrep.source.family === 'revolve' || (() => {
+              let capPlanesAtMin = 0, capPlanesAtMax = 0;
+              const sVals = worldBrep.vertices.map(v => dot(v.point, pullVec));
+              const sMinW = Math.min(...sVals), sMaxW = Math.max(...sVals), hW = sMaxW - sMinW;
+              if (!(hW > 1e-7)) return false;
+              const cTol = Math.max(1e-5 * hW, 1e-6);
+              for (const fc of worldBrep.faces) {
+                const g = faceGeometry(fc);
+                if (g.kind !== 'plane' || Math.abs(dot(g.n, pullVec)) < 1 - 1e-6) continue;
+                const sO = dot(g.o, pullVec);
+                if (Math.abs(sO - sMinW) <= cTol) capPlanesAtMin++;
+                else if (Math.abs(sO - sMaxW) <= cTol) capPlanesAtMax++;
+              }
+              return capPlanesAtMin >= 2 || capPlanesAtMax >= 2;
+            })();
+            const isFullCircleCylHold = !isRevolvedSplitCap && resolvedFaces.every(face => face !== undefined && fullCylHalf(face));
             if (!isFullCircleCylHold) {
               const drafted = draftTangentCurvedWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
               if (drafted) return one({ kind: 'brep', brep: drafted });

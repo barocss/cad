@@ -836,3 +836,119 @@ test('invalid transitions, C0 knot kinks, cusps, partial tangent selections, fol
   }).outputs[0].brep;
   assertStrictValidAndWatertight(recoveredD, 'd-profile-retry-recovery');
 });
+
+test('#6070: 360-degree full revolve (solid, hollow, rotated, translated) drafts cleanly without periodic seam self-touch', () => {
+  const solidRev = [
+    {
+      id: 'p', kind: 'sketch', profile: 'loop',
+      plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      segments: [
+        { kind: 'line', start: [0, 0] },
+        { kind: 'line', start: [25, 0] },
+        { kind: 'line', start: [25, 40] },
+        { kind: 'line', start: [0, 40] },
+      ],
+    },
+    { id: 'cyl', kind: 'revolve', sketch: 'p', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+  ];
+
+  // 1. Solid 360° revolve across +5°, -5°, -z pull, and interior neutral plane z=20
+  for (const [angle, pull, neutral] of [[5, 'z', undefined], [-5, 'z', undefined], [5, '-z', undefined], [5, 'z', 20]]) {
+    const out = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        ...solidRev,
+        { id: 'd', kind: 'draft', target: 'cyl', faces: ['cyl.side1#1', 'cyl.side1#2'], angle, pull, ...(neutral !== undefined ? { neutral } : {}) },
+      ],
+    }).outputs[0];
+    assertStrictValidAndWatertight(out.brep, `rev360-${angle}-${pull}-${neutral ?? 'default'}`);
+    const zN = neutral ?? (pull === 'z' ? 0 : 40);
+    const k = (pull === 'z' ? 1 : -1) * Math.tan(angle * DEG);
+    const R0 = 25 - k * (0 - zN), R1 = 25 - k * (40 - zN);
+    const expectedVol = (Math.PI * 40 / 3) * (R0 * R0 + R0 * R1 + R1 * R1);
+    const actualVol = massPropertiesOf(out).volume;
+    assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 1e-10, `rev360 vol ${actualVol} vs ${expectedVol}`);
+  }
+
+  // 2. Hollow 360° revolved tube (multi-loop split coplanar caps: outer only, inner only, and both walls)
+  const hollowRev = [
+    {
+      id: 'p', kind: 'sketch', profile: 'loop',
+      plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      segments: [
+        { kind: 'line', start: [10, 0] },
+        { kind: 'line', start: [25, 0] },
+        { kind: 'line', start: [25, 40] },
+        { kind: 'line', start: [10, 40] },
+      ],
+    },
+    { id: 'tube', kind: 'revolve', sketch: 'p', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+  ];
+  const t5 = 40 * Math.tan(5 * DEG);
+  for (const [label, faces, Ro1, Ri1] of [
+    ['outer', ['tube.side1#1', 'tube.side1#2'], 25 - t5, 10],
+    ['inner', ['tube.side3#1', 'tube.side3#2'], 25, 10 + t5],
+    ['both', ['tube.side1#1', 'tube.side1#2', 'tube.side3#1', 'tube.side3#2'], 25 - t5, 10 + t5],
+  ]) {
+    const out = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [...hollowRev, { id: 'd', kind: 'draft', target: 'tube', faces, angle: 5, pull: 'z' }],
+    }).outputs[0];
+    assertStrictValidAndWatertight(out.brep, `rev360-hollow-${label}`);
+    const expectedVol = (Math.PI * 40 / 3) * ((25 * 25 + 25 * Ro1 + Ro1 * Ro1) - (10 * 10 + 10 * Ri1 + Ri1 * Ri1));
+    const actualVol = massPropertiesOf(out).volume;
+    assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 1e-10, `hollow ${label} vol ${actualVol} vs ${expectedVol}`);
+  }
+
+  // 3. Rotated 90° Y (pull='x'), rotated 37° Y (skew vectorPull), and translated off-origin with base face name
+  const refVol5 = (Math.PI * 40 / 3) * (25 * 25 + 25 * (25 - t5) + (25 - t5) * (25 - t5));
+  const rot90 = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      ...solidRev,
+      { id: 'r', kind: 'rotate', target: 'cyl', axis: 'y', angle: 90 },
+      { id: 'd', kind: 'draft', target: 'r', faces: ['cyl.side1#1', 'cyl.side1#2'], angle: 5, pull: 'x' },
+    ],
+  }).outputs[0];
+  assertStrictValidAndWatertight(rot90.brep, 'rev360-rot90-x');
+  assert.ok(Math.abs(massPropertiesOf(rot90).volume - refVol5) / refVol5 < 1e-10);
+
+  const skewRad = 37 * DEG;
+  const rot37 = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      ...solidRev,
+      { id: 'r', kind: 'rotate', target: 'cyl', axis: 'y', angle: 37 },
+      { id: 'd', kind: 'draft', target: 'r', faces: ['cyl.side1#1', 'cyl.side1#2'], angle: 5, pull: [Math.sin(skewRad), 0, Math.cos(skewRad)] },
+    ],
+  }).outputs[0];
+  assertStrictValidAndWatertight(rot37.brep, 'rev360-rot37-vector');
+  assert.ok(Math.abs(massPropertiesOf(rot37).volume - refVol5) / refVol5 < 1e-10);
+
+  const translated = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      ...solidRev,
+      { id: 'tr', kind: 'translate', target: 'cyl', offset: [17, -23, 41] },
+      { id: 'd', kind: 'draft', target: 'tr', faces: ['cyl.side1'], angle: 5, pull: 'z' },
+    ],
+  }).outputs[0];
+  assertStrictValidAndWatertight(translated.brep, 'rev360-translated-base-name');
+  assert.ok(Math.abs(massPropertiesOf(translated).volume - refVol5) / refVol5 < 1e-10);
+
+  // 4. Clean typed refusals (partial single half, over-angle collapse) without self-touch crashes
+  assert.throws(
+    () => evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [...solidRev, { id: 'd', kind: 'draft', target: 'cyl', faces: ['cyl.side1#1'], angle: 5, pull: 'z' }],
+    }),
+    (err) => diagCode(err) === 'DRAFT_INVALID_CHAIN_TRANSITION',
+  );
+  assert.throws(
+    () => evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [...solidRev, { id: 'd', kind: 'draft', target: 'cyl', faces: ['cyl.side1#1', 'cyl.side1#2'], angle: 40, pull: 'z' }],
+    }),
+    (err) => diagCode(err) === 'OFFSET_FOLDS',
+  );
+});
