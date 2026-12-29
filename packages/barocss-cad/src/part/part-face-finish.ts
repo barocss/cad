@@ -684,8 +684,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         fail('PARAMETER', 'knurl helixAngle must be between 15 and 45 degrees');
       }
       const wantLen = f.length === undefined ? null : dim(f.length as CadPartDim, 'length', true);
-      const startOffset = f.startOffset === undefined ? 1.0 : dim(f.startOffset as CadPartDim, 'startOffset');
-      if (!Number.isFinite(startOffset) || startOffset < 0) {
+      const startOffset = f.startOffset === undefined ? undefined : dim(f.startOffset as CadPartDim, 'startOffset');
+      if (startOffset !== undefined && (!Number.isFinite(startOffset) || startOffset < 0)) {
         fail('PARAMETER', 'knurl startOffset must be non-negative');
       }
       const end = (f.end ?? '+') as '+' | '-';
@@ -696,13 +696,21 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         rejectFacetedSolid(source, 'knurling on faceted mesh faces is not supported yet', fail);
         const brep = brepOf(target[0], at);
         const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, 1, '[FACE_KNURL_FACE]', 'knurling', fail);
-        if (!(L > 1.2)) fail('PARAMETER', 'cylindrical face is too short to knurl (minimum 1.2 mm)');
+        if (!(L > 1.2 + tol)) fail('PARAMETER', 'cylindrical face is too short to knurl (minimum 1.2 mm)');
 
         // Leave a clean small axial inset when user leaves full-length default so sleeve caps don't sit coplanar with cylinder ends.
-        const effOffset = startOffset;
+        // Auto-scale default startOffset on thin cylinders (1.2 < L <= 3.05 mm) to match the documented L > 1.2 mm contract (#6091).
+        const targetSpan = wantLen !== null ? Math.max(1.0, wantLen) : 1.05;
+        const effOffset = startOffset !== undefined
+          ? startOffset
+          : Math.min(1.0, Math.max(0.08, (L - targetSpan) * 0.5));
         const maxAvail = L - effOffset;
         if (!(maxAvail >= 1.0)) fail('PARAMETER', `startOffset (${effOffset} mm) leaves less than 1.0 mm on face length ${+L.toFixed(2)} mm`);
-        const span = wantLen !== null ? wantLen : Math.max(1.0, maxAvail - (effOffset > 0 ? Math.min(effOffset, maxAvail * 0.25) : 0.25));
+        const span = wantLen !== null
+          ? wantLen
+          : startOffset === undefined
+            ? Math.max(1.0, L - 2 * effOffset)
+            : Math.max(1.0, maxAvail - (effOffset > 0 ? Math.min(effOffset, maxAvail * 0.25) : Math.min(0.25, Math.max(0.05, (maxAvail - 1.0) * 0.5))));
         if (effOffset + span > L + tol) {
           fail('PARAMETER', `knurl startOffset (${effOffset} mm) + length (${span} mm) exceeds face length (${+L.toFixed(2)} mm)`);
         }
