@@ -1,5 +1,13 @@
 import type { DocPlane, LoopSegment, ModelNode, SketchNode } from '@barocss/cad-model/doc';
-import { offsetShapes, outlineSegments, type SketchShape } from '@barocss/cad-model/sketch';
+import {
+  equationCurveProfileToLoopSegments,
+  evaluateEquationCurveShape,
+  offsetShapes,
+  outlineSegments,
+  resolveEquationCurveInput,
+  type SketchShape,
+} from '@barocss/cad-model/sketch';
+import { validateHolesAgainstOuterLoop2D } from './sketchLoopValidation2d.js';
 import {
   assertAllowedKvKeys,
   evalAngleExpr,
@@ -623,82 +631,24 @@ export function buildHoleLoopFromShape(
   );
 }
 
-function sampleLoopBBoxAndCircle(segs: readonly LoopSegment[]): {
-  minX: number; minY: number; maxX: number; maxY: number;
-  circle?: { cx: number; cy: number; r: number };
-} {
-  if (segs.length === 1 && segs[0].kind === 'arc') {
-    const cx = Number(segs[0].center[0]);
-    const cy = Number(segs[0].center[1]);
-    const r = Math.hypot(Number(segs[0].start[0]) - cx, Number(segs[0].start[1]) - cy);
-    return { minX: cx - r, minY: cy - r, maxX: cx + r, maxY: cy + r, circle: { cx, cy, r } };
-  }
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  const addPt = (x: number, y: number) => {
-    if (x < minX) minX = x; if (x > maxX) maxX = x;
-    if (y < minY) minY = y; if (y > maxY) maxY = y;
-  };
-  for (let i = 0; i < segs.length; i++) {
-    const s = segs[i];
-    const next = segs[(i + 1) % segs.length];
-    const sx = Number(s.start[0]), sy = Number(s.start[1]);
-    addPt(sx, sy);
-    if (s.kind === 'arc') {
-      const endPt = s.end ?? next.start;
-      const ex = Number(endPt[0]), ey = Number(endPt[1]);
-      const cx = Number(s.center[0]), cy = Number(s.center[1]);
-      const r = Math.hypot(sx - cx, sy - cy);
-      const a0 = Math.atan2(sy - cy, sx - cx);
-      const a1 = Math.atan2(ey - cy, ex - cx);
-      const twoPi = Math.PI * 2;
-      const sweep = s.direction === 'cw'
-        ? -(((a0 - a1) % twoPi + twoPi) % twoPi)
-        : (((a1 - a0) % twoPi + twoPi) % twoPi);
-      for (let k = 1; k <= 7; k++) {
-        const a = a0 + (sweep * k) / 8;
-        addPt(cx + r * Math.cos(a), cy + r * Math.sin(a));
-      }
-    } else if (s.kind === 'nurbs') {
-      for (const cp of s.controlPoints) addPt(Number(cp[0]), Number(cp[1]));
-    }
-  }
-  return { minX, minY, maxX, maxY };
-}
-
 export function validateNewHolesAgainstSketch(
   outerNode: Extract<ModelNode, { kind: 'sketch' }>,
   existingHoles: readonly (readonly LoopSegment[])[],
   newHoles: readonly (readonly LoopSegment[])[],
+  paramEnv: Readonly<Record<string, number>> = {},
 ): void {
-  if (outerNode.profile === 'equation-curve' || outerNode.profile === 'curve' || outerNode.profile === 'band' || outerNode.profile === 'text') {
+  if (outerNode.profile === 'curve' || outerNode.profile === 'band' || outerNode.profile === 'text') {
     return;
   }
-  const outerInfo = sampleLoopBBoxAndCircle(sketchNodeToClosedLoopSegments(outerNode));
-  const allPrev = existingHoles.map(sampleLoopBBoxAndCircle);
-  for (const hLoop of newHoles) {
-    const hInfo = sampleLoopBBoxAndCircle(hLoop);
-    if (outerInfo.circle && hInfo.circle) {
-      const d = Math.hypot(hInfo.circle.cx - outerInfo.circle.cx, hInfo.circle.cy - outerInfo.circle.cy);
-      if (d + hInfo.circle.r >= outerInfo.circle.r - 1e-5) {
-        throw new Error('hole must lie strictly inside the outer profile (not touch or cross outer circle)');
-      }
-    } else if (
-      hInfo.minX <= outerInfo.minX + 1e-6 ||
-      hInfo.maxX >= outerInfo.maxX - 1e-6 ||
-      hInfo.minY <= outerInfo.minY + 1e-6 ||
-      hInfo.maxY >= outerInfo.maxY - 1e-6
-    ) {
-      throw new Error('hole must lie strictly inside the outer profile bounds');
-    }
-    if (hInfo.circle) {
-      for (const prev of allPrev) {
-        if (!prev.circle) continue;
-        const d = Math.hypot(hInfo.circle.cx - prev.circle.cx, hInfo.circle.cy - prev.circle.cy);
-        if (d <= hInfo.circle.r + prev.circle.r + 1e-5 && d >= Math.abs(hInfo.circle.r - prev.circle.r) - 1e-5) {
-          throw new Error('hole boundaries must not touch or cross each other');
-        }
-      }
-    }
-    allPrev.push(hInfo);
+  let outerSegs: LoopSegment[];
+  if (outerNode.profile === 'equation-curve') {
+    const resolved = resolveEquationCurveInput(outerNode, paramEnv);
+    if ('error' in resolved) return;
+    const ev = evaluateEquationCurveShape(resolved, paramEnv);
+    if (!ev.ok || !ev.result.closedProfile) return;
+    outerSegs = equationCurveProfileToLoopSegments(ev.result.segments);
+  } else {
+    outerSegs = sketchNodeToClosedLoopSegments(outerNode);
   }
+  validateHolesAgainstOuterLoop2D(outerSegs, existingHoles, newHoles);
 }

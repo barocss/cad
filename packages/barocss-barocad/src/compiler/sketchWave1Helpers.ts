@@ -17,6 +17,7 @@ import {
 } from './parseHelpers.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import { applyCurveChainCommand, flushCurveChainSketch } from './sketchCurveChain.js';
+import { angleInArcSweep, evalNurbs2D } from './sketchLoopValidation2d.js';
 import {
   buildHoleLoopFromShape,
   buildNgonSketchNode,
@@ -130,14 +131,18 @@ function ensureClosedOuterSketch(
   return sk;
 }
 
-function appendHolesToSketch(sk: SketchRecord, newHoles: readonly LoopSegment[][]): void {
+function appendHolesToSketch(
+  sk: SketchRecord,
+  newHoles: readonly LoopSegment[][],
+  paramEnv: Readonly<Record<string, number>> = {},
+): void {
   const existing = sk.profileNode.holes ?? [];
   if (existing.length + newHoles.length > MAX_SKETCH_HOLES) {
     throw new Error(
       `Sketch exceeded maximum limit of ${MAX_SKETCH_HOLES} holes (${existing.length + newHoles.length})`,
     );
   }
-  validateNewHolesAgainstSketch(sk.profileNode, existing, newHoles);
+  validateNewHolesAgainstSketch(sk.profileNode, existing, newHoles, paramEnv);
   sk.profileNode = { ...sk.profileNode, holes: [...existing, ...newHoles] };
   sk.analyticSpec = undefined;
 }
@@ -180,6 +185,37 @@ function reverseAndMirrorSegment(
   };
 }
 
+function refineBracketExtremum(
+  fn: (u: number) => number,
+  uLo: number,
+  uHi: number,
+  findMin: boolean,
+): number {
+  const phi = (Math.sqrt(5) - 1) / 2;
+  let a = uLo;
+  let b = uHi;
+  let c = b - phi * (b - a);
+  let d = a + phi * (b - a);
+  let fc = fn(c);
+  let fd = fn(d);
+  for (let iter = 0; iter < 20; iter++) {
+    if (findMin ? fc < fd : fc > fd) {
+      b = d;
+      d = c;
+      fd = fc;
+      c = b - phi * (b - a);
+      fc = fn(c);
+    } else {
+      a = c;
+      c = d;
+      fc = fd;
+      d = a + phi * (b - a);
+      fd = fn(d);
+    }
+  }
+  return fn(0.5 * (a + b));
+}
+
 function sampleSegmentAxisSignedDists(
   seg: LoopSegment,
   segEnd: readonly [number, number],
@@ -187,7 +223,8 @@ function sampleSegmentAxisSignedDists(
   at: number,
   out: number[],
 ): void {
-  const signed = (p: readonly [number, number]) => (axis === 'y' ? p[0] - at : p[1] - at);
+  const coord = (p: readonly [number, number]) => (axis === 'y' ? p[0] : p[1]);
+  const signed = (p: readonly [number, number]) => coord(p) - at;
   const sx = Number(seg.start[0]);
   const sy = Number(seg.start[1]);
   out.push(signed([sx, sy]), signed(segEnd));
@@ -198,20 +235,85 @@ function sampleSegmentAxisSignedDists(
     const a0 = Math.atan2(sy - cy, sx - cx);
     const a1 = Math.atan2(segEnd[1] - cy, segEnd[0] - cx);
     const twoPi = Math.PI * 2;
-    const sweep = seg.direction === 'cw'
+    let sweep = seg.direction === 'cw'
       ? -(((a0 - a1) % twoPi + twoPi) % twoPi)
       : (((a1 - a0) % twoPi + twoPi) % twoPi);
-    for (const frac of [0.25, 0.5, 0.75]) {
-      const a = a0 + sweep * frac;
-      out.push(signed([cx + r * Math.cos(a), cy + r * Math.sin(a)]));
+    const isFull = Math.abs(sweep) <= 1e-12 && Math.hypot(segEnd[0] - sx, segEnd[1] - sy) <= 1e-7;
+    if (isFull) sweep = seg.direction === 'cw' ? -twoPi : twoPi;
+    // Exact analytical arc extrema occur at cardinal angles 0, pi/2, pi, 3*pi/2.
+    for (const ang of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
+      if (angleInArcSweep(ang, a0, sweep, isFull, 1e-9)) {
+        out.push(signed([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]));
+      }
     }
-  } else if (seg.kind === 'nurbs' && seg.degree === 3 && seg.controlPoints.length === 4) {
-    const [p0, p1, p2, p3] = seg.controlPoints.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
-    for (const t of [0.25, 0.5, 0.75]) {
-      const u = 1 - t;
-      const bx = u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0];
-      const by = u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1];
-      out.push(signed([bx, by]));
+    return;
+  }
+  if (seg.kind === 'nurbs') {
+    const cps: [number, number][] = seg.controlPoints.map(([x, y]) => [Number(x), Number(y)]);
+    const isUnitWeights = !seg.weights || seg.weights.every((w) => Math.abs(w - 1) <= 1e-9);
+    // Exact analytical cubic Bezier extrema: solve B'_coord(t) = 3*(a*t^2 + 2*b*t + c) = 0 for t in (0, 1).
+    if (seg.degree === 3 && cps.length === 4 && isUnitWeights) {
+      const c0 = coord(cps[0]);
+      const c1 = coord(cps[1]);
+      const c2 = coord(cps[2]);
+      const c3 = coord(cps[3]);
+      const a = c3 - 3 * c2 + 3 * c1 - c0;
+      const b = c2 - 2 * c1 + c0;
+      const c = c1 - c0;
+      const evalCubic = (t: number) => {
+        const u = 1 - t;
+        return u * u * u * c0 + 3 * u * u * t * c1 + 3 * u * t * t * c2 + t * t * t * c3 - at;
+      };
+      const scale = Math.max(1, Math.abs(b), Math.abs(c));
+      if (Math.abs(a) <= 1e-12 * scale) {
+        if (Math.abs(b) > 1e-12) {
+          const t = -c / (2 * b);
+          if (t > 0 && t < 1) out.push(evalCubic(t));
+        }
+      } else {
+        const disc = b * b - a * c;
+        if (disc >= 0) {
+          const sq = Math.sqrt(Math.max(0, disc));
+          for (const t of [(-b - sq) / a, (-b + sq) / a]) {
+            if (t > 0 && t < 1) out.push(evalCubic(t));
+          }
+        }
+      }
+      return;
+    }
+    // General NURBS / rational spline: check control-point convex hull first, then densely evaluate + refine extrema.
+    let cpMin = Infinity;
+    let cpMax = -Infinity;
+    for (const cp of cps) {
+      const d = signed(cp);
+      if (d < cpMin) cpMin = d;
+      if (d > cpMax) cpMax = d;
+    }
+    const u0 = seg.knots[seg.degree] ?? 0;
+    const u1 = seg.knots[cps.length] ?? 1;
+    const evalSigned = (u: number) => signed(evalNurbs2D(seg.degree, seg.knots, cps, seg.weights, u));
+    out.push(evalSigned(0.5 * (u0 + u1)));
+    if (cpMin < -1e-4 && cpMax > 1e-4) {
+      const steps = 64;
+      const us = new Array<number>(steps + 1);
+      const vs = new Array<number>(steps + 1);
+      let minIdx = 0;
+      let maxIdx = 0;
+      for (let k = 0; k <= steps; k++) {
+        const u = k === steps ? u1 : u0 + ((u1 - u0) * k) / steps;
+        const v = evalSigned(u);
+        us[k] = u;
+        vs[k] = v;
+        out.push(v);
+        if (v < vs[minIdx]) minIdx = k;
+        if (v > vs[maxIdx]) maxIdx = k;
+      }
+      if (minIdx > 0 && minIdx < steps) {
+        out.push(refineBracketExtremum(evalSigned, us[minIdx - 1], us[minIdx + 1], true));
+      }
+      if (maxIdx > 0 && maxIdx < steps) {
+        out.push(refineBracketExtremum(evalSigned, us[maxIdx - 1], us[maxIdx + 1], false));
+      }
     }
   }
 }
@@ -433,6 +535,7 @@ export function flushPendingHoleChain(
   sketches: Map<string, SketchRecord>,
   failedSketches: Set<string>,
   errors: string[],
+  paramEnv: Readonly<Record<string, number>> = {},
 ): void {
   if (!activeSketch?.holeChain) return;
   const hc = activeSketch.holeChain;
@@ -451,7 +554,7 @@ export function flushPendingHoleChain(
     return;
   }
   const sk = sketches.get(activeSketch.id);
-  if (sk) appendHolesToSketch(sk, [chain.segments]);
+  if (sk) appendHolesToSketch(sk, [chain.segments], paramEnv);
 }
 
 export function tryHandleWave1SketchStatement(
@@ -469,7 +572,7 @@ export function tryHandleWave1SketchStatement(
       applyCurveChainCommand(text, env, activeSketch.holeChain.host, new Map());
       return true;
     }
-    flushPendingHoleChain(activeSketch, sketches, failedSketches, errors);
+    flushPendingHoleChain(activeSketch, sketches, failedSketches, errors, paramEnv);
   }
 
   if (/^ngon\b/i.test(text)) {
@@ -502,6 +605,9 @@ export function tryHandleWave1SketchStatement(
     const offsetShape = buildOffsetShape(sk.profileNode, evalLengthExpr(dRaw, env, 'offset d'), kv.join, 'offset');
     const existingHoles = sk.profileNode.holes;
     const newNode = shapeToSketchNode(offsetShape, activeSketch.plane);
+    if (existingHoles?.length) {
+      validateNewHolesAgainstSketch(newNode, [], existingHoles, paramEnv);
+    }
     sk.profileNode = existingHoles?.length ? { ...newNode, holes: existingHoles } : newNode;
     sk.analyticSpec = undefined;
     return true;
@@ -592,10 +698,10 @@ export function tryHandleWave1SketchStatement(
         throw new Error(`hole offset requires negative d (< 0) to inset inside the outer profile, got "${dRaw}"`);
       }
       const holeNode = shapeToSketchNode(buildOffsetShape(sk.profileNode, d, kv.join, 'hole offset'), activeSketch.plane);
-      appendHolesToSketch(sk, [sketchNodeToClosedLoopSegments(holeNode)]);
+      appendHolesToSketch(sk, [sketchNodeToClosedLoopSegments(holeNode)], paramEnv);
       return true;
     }
-    appendHolesToSketch(sk, [buildHoleLoopFromShape(shapeKind, shapeRest.trim(), env, activeSketch.plane)]);
+    appendHolesToSketch(sk, [buildHoleLoopFromShape(shapeKind, shapeRest.trim(), env, activeSketch.plane)], paramEnv);
     return true;
   }
 
@@ -644,7 +750,7 @@ export function tryHandleWave1SketchStatement(
           ),
         );
       }
-      appendHolesToSketch(sk, loops);
+      appendHolesToSketch(sk, loops, paramEnv);
       return true;
     }
 
@@ -669,7 +775,7 @@ export function tryHandleWave1SketchStatement(
         buildHoleLoopFromShape(shapeKind, shapeRaw, env, activeSketch.plane, [patCx + k * step[0], patCy + k * step[1]], 0),
       );
     }
-    appendHolesToSketch(sk, loops);
+    appendHolesToSketch(sk, loops, paramEnv);
     return true;
   }
 

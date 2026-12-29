@@ -174,6 +174,41 @@ export function tryDetectAnyRoundedRectFromCorners(
   return { w: outW, h: outH, r: cornerR, cx, cy, rotDeg };
 }
 
+function fmtEqBound(v: number): string {
+  if (!Number.isFinite(v) || Math.abs(v) <= 1e-12) return '0';
+  const halfSteps = Math.round((v / Math.PI) * 2);
+  if (halfSteps !== 0 && Math.abs(v - (halfSteps * Math.PI) / 2) <= 1e-11 * Math.max(1, Math.abs(v))) {
+    if (halfSteps % 2 === 0) {
+      const k = halfSteps / 2;
+      if (k === 1) return 'PI';
+      if (k === -1) return '-PI';
+      return `${k}*PI`;
+    }
+    if (halfSteps === 1) return 'PI/2';
+    if (halfSteps === -1) return '-PI/2';
+    return `${halfSteps}*PI/2`;
+  }
+  const rounded = Number(v.toPrecision(12));
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+export function formatExactNurbsCurveSpec(curve: {
+  readonly degree: number;
+  readonly knots: readonly number[];
+  readonly controlPoints: readonly (readonly [number, number, number])[];
+  readonly weights: readonly number[];
+}): string {
+  const fmtExact = (v: number): string => {
+    if (!Number.isFinite(v) || Math.abs(v) < 1e-15 || Object.is(v, -0)) return '0';
+    return String(v);
+  };
+  const ptsStr = `[${curve.controlPoints.map((p) => `[${fmtExact(p[0])}, ${fmtExact(p[1])}, ${fmtExact(p[2])}]`).join(', ')}]`;
+  const knotsStr = `[${curve.knots.map(fmtExact).join(', ')}]`;
+  const hasNonUnitWeights = curve.weights.some((w) => Math.abs(w - 1) > 1e-12);
+  const wArg = hasNonUnitWeights ? `, weights=[${curve.weights.map(fmtExact).join(', ')}]` : '';
+  return `nurbs(pts=${ptsStr}, knots=${knotsStr}, degree=${curve.degree}${wArg})`;
+}
+
 export function emitEquationCurveLine(
   sk: Extract<SketchNode, { profile: 'equation-curve' }>,
   params: Readonly<Record<string, number>>,
@@ -184,11 +219,11 @@ export function emitEquationCurveLine(
   if (sk.mode === 'parametric') {
     const tMin = numDim(sk.tMin, params, 0);
     const tMax = numDim(sk.tMax, params, Math.PI * 2);
-    return `  equation_curve x="${sk.xExpr ?? ''}" y="${sk.yExpr}" t=[${fmtNum(tMin)}, ${fmtNum(tMax)}]${unitArg}${closeArg}${samplesArg}`;
+    return `  equation_curve x="${sk.xExpr ?? ''}" y="${sk.yExpr}" t=[${fmtEqBound(tMin)}, ${fmtEqBound(tMax)}]${unitArg}${closeArg}${samplesArg}`;
   }
   const xMin = numDim(sk.xMin, params, 0);
   const xMax = numDim(sk.xMax, params, 10);
-  return `  equation_curve y="${sk.yExpr}" x=[${fmtNum(xMin)}, ${fmtNum(xMax)}]${unitArg}${closeArg}${samplesArg}`;
+  return `  equation_curve y="${sk.yExpr}" x=[${fmtEqBound(xMin)}, ${fmtEqBound(xMax)}]${unitArg}${closeArg}${samplesArg}`;
 }
 
 function evalBSpline3D(
@@ -278,6 +313,16 @@ export function emitCurveSketchLine(
     c0.weights.every((w) => Math.abs(w - 1) < 1e-6) &&
     c0.knots.length === cps3.length + 4 &&
     c0.knots.slice(4, -4).every((k, idx, arr) => idx % 3 !== 0 || (arr[idx + 1] === k && arr[idx + 2] === k));
+  if (!isPiecewiseCubic && sk.closed !== true) {
+    return [
+      `  path ${formatExactNurbsCurveSpec({
+        degree: c0.degree,
+        knots: c0.knots,
+        controlPoints: cps3,
+        weights: c0.weights,
+      })}`,
+    ];
+  }
   const pts3 = isPiecewiseCubic
     ? cps3.filter((_, idx) => idx % 3 === 0)
     : sampleNurbsCurve3D(

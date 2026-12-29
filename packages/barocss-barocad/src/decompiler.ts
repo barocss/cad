@@ -36,7 +36,7 @@ import {
   tryDecompileOpenPlanarSplinePath,
   tryDetectConcentricHoleRadius,
 } from './decompiler/sketchAndLoopDetectors.js';
-import { sampleNurbsCurve3D } from './decompiler/sketchWave1Emitter.js';
+import { formatExactNurbsCurveSpec } from './decompiler/sketchWave1Emitter.js';
 import {
   SHELL_DIR_NAMES,
   createDecompileTransformContext,
@@ -620,44 +620,47 @@ export function decompileStudioDocToBarocad(
             node.path.knots.slice(4, -4).every((k, idx, arr) => idx % 3 !== 0 || (arr[idx + 1] === k && arr[idx + 2] === k));
           const isSmoothCubic = !filleted && hasPiecewiseCubicKnots;
           const isGeneralBSpline = !filleted && !isSmoothCubic && node.path.degree >= 2 && rawPts3.length >= 4;
-          const pts3 = filleted
-            ? filleted.points
-            : isSmoothCubic
-              ? rawPts3.filter((_, idx) => idx % 3 === 0)
-              : isGeneralBSpline
-                ? sampleNurbsCurve3D(node.path, Math.min(48, Math.max(20, rawPts3.length)))
-                : rawPts3;
-          const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
-          const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
-          const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
-          const pathOptArg = filleted
-            ? ` corner_r=${fmtNum(filleted.cornerR)}`
-            : isSmoothCubic || isGeneralBSpline
-              ? ' smooth=true'
-              : '';
-          if (Math.min(spanX, spanY, spanZ) > 1e-4) {
+          if (isGeneralBSpline) {
             lines.push(`sketch ${pathId} on xy:`);
-            lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${pathOptArg}`);
+            lines.push(`  path ${formatExactNurbsCurveSpec(node.path)}`);
           } else {
-            let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
-            let pathOrigin: [number, number, number] = [0, 0, 0];
-            let pts2: [number, number][];
-            if (spanZ <= spanX && spanZ <= spanY) {
-              pathPlane = 'xy';
-              pathOrigin = [0, 0, pts3[0][2]];
-              pts2 = pts3.map((p) => [p[0], p[1]]);
-            } else if (spanY <= spanX && spanY <= spanZ) {
-              pathPlane = 'xz';
-              pathOrigin = [0, pts3[0][1], 0];
-              pts2 = pts3.map((p) => [p[0], p[2]]);
+            const pts3 = filleted
+              ? filleted.points
+              : isSmoothCubic
+                ? rawPts3.filter((_, idx) => idx % 3 === 0)
+                : rawPts3;
+            const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
+            const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
+            const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
+            const pathOptArg = filleted
+              ? ` corner_r=${fmtNum(filleted.cornerR)}`
+              : isSmoothCubic
+                ? ' smooth=true'
+                : '';
+            if (Math.min(spanX, spanY, spanZ) > 1e-4) {
+              lines.push(`sketch ${pathId} on xy:`);
+              lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${pathOptArg}`);
             } else {
-              pathPlane = 'yz';
-              pathOrigin = [pts3[0][0], 0, 0];
-              pts2 = pts3.map((p) => [p[1], p[2]]);
+              let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
+              let pathOrigin: [number, number, number] = [0, 0, 0];
+              let pts2: [number, number][];
+              if (spanZ <= spanX && spanZ <= spanY) {
+                pathPlane = 'xy';
+                pathOrigin = [0, 0, pts3[0][2]];
+                pts2 = pts3.map((p) => [p[0], p[1]]);
+              } else if (spanY <= spanX && spanY <= spanZ) {
+                pathPlane = 'xz';
+                pathOrigin = [0, pts3[0][1], 0];
+                pts2 = pts3.map((p) => [p[0], p[2]]);
+              } else {
+                pathPlane = 'yz';
+                pathOrigin = [pts3[0][0], 0, 0];
+                pts2 = pts3.map((p) => [p[1], p[2]]);
+              }
+              const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
+              lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
+              lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${pathOptArg}`);
             }
-            const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
-            lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
-            lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${pathOptArg}`);
           }
         }
         const law = node.sectionLaw;

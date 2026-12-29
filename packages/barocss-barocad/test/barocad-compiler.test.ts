@@ -14779,11 +14779,101 @@ test('Sketch Wave 1: multi-loop holes, hole_pattern (circular & linear), offset,
   assert.ok(openEqComp.evalResult!.bodies[1].volume > 600, `wave_tube vol=${openEqComp.evalResult!.bodies[1].volume}`);
   const openEqRt = verifyBarocadRoundTripFixedPoint(openEqSrc, {
     strictBrep: true,
-    maxVolumeRelErr: 1e-2,
-    maxAabbDiffMm: 0.25,
+    maxVolumeRelErr: 1e-6,
+    maxAabbDiffMm: 1e-4,
   });
   assert.equal(openEqRt.ok, true, openEqRt.errors.join('; '));
   assert.equal(openEqRt.meshBoundaryEdges, 0);
   assert.equal(openEqRt.meshNonManifoldEdges, 0);
-  assert.ok(openEqRt.volRelErr < 1e-2, `open equation_curve rtErr=${openEqRt.volRelErr}`);
+  assert.ok(openEqRt.volRelErr <= 1e-6, `open equation_curve rtErr=${openEqRt.volRelErr}`);
+});
+
+test('Sketch Wave 1 R2 regressions: equation_curve param cache isolation, 2*PI precision, open close=none thin_extrude & sweep lossless round-trip, and offset/L-shape hole validation', () => {
+  // 1. In-process param updates in equation_curve must NEVER return stale cached volumes
+  const makeAmpSrc = (amp: number) => [
+    `param amp = ${amp} [2..15]`,
+    'sketch s on xy:',
+    '  equation_curve x="(20 + amp*sin(4*t))*cos(t)" y="(20 + amp*sin(4*t))*sin(t)" t=[0, 2*PI] samples=32',
+    'extrude p from s depth=8',
+  ].join('\n');
+  const expectedAmpVol = (amp: number) => Math.PI * (20 * 20 + (amp * amp) / 2) * 8;
+  const vols: number[] = [];
+  for (const amp of [2, 6, 10, 2]) {
+    const c = compileBarocad(makeAmpSrc(amp));
+    assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+    if (!c.ok) return;
+    const v = c.evalResult!.bodies[0].volume!;
+    vols.push(v);
+    const exp = expectedAmpVol(amp);
+    assert.ok(Math.abs(v - exp) / exp < 2e-3, `amp=${amp}: vol=${v}, expected=${exp}`);
+  }
+  assert.ok(vols[1] > vols[0] + 200, `amp=6 (${vols[1]}) must exceed amp=2 (${vols[0]})`);
+  assert.ok(vols[2] > vols[1] + 400, `amp=10 (${vols[2]}) must exceed amp=6 (${vols[1]})`);
+  assert.ok(Math.abs(vols[3] - vols[0]) < 1e-6, `amp=2 repeat (${vols[3]}) must match first amp=2 (${vols[0]})`);
+
+  // Also test updateBarocadParam path directly in same process
+  const src6 = makeAmpSrc(6);
+  const c6 = compileBarocad(src6);
+  assert.equal(c6.ok, true);
+  const src10Updated = updateBarocadParam(src6, 'amp', 10);
+  const c10 = compileBarocad(src10Updated);
+  assert.equal(c10.ok, true);
+  if (c6.ok && c10.ok) {
+    assert.ok(
+      c10.evalResult!.bodies[0].volume! > c6.evalResult!.bodies[0].volume! + 400,
+      `updateBarocadParam amp 6->10 returned stale volume: ${c6.evalResult!.bodies[0].volume} -> ${c10.evalResult!.bodies[0].volume}`,
+    );
+    // 7. Precision polish: t=[0, 2*PI] must decompile symbolically as t=[0, 2*PI] with rtErr <= 1e-8
+    const dec10 = decompileStudioDocToBarocad(c10.doc);
+    assert.match(dec10, /t=\[0, 2\*PI\]/, `expected exact symbolic 2*PI bound in:\n${dec10}`);
+    const rt10 = verifyBarocadScript(src10Updated, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt10.ok, true, rt10.errors.join('; '));
+    assert.ok((rt10.roundTripVolRelErr ?? 1) <= 1e-8, `2*PI equation_curve rtErr=${rt10.roundTripVolRelErr}`);
+  }
+
+  // 2a. Open equation_curve close=none in thin_extrude: 0 gaps, identical face count, rtErr <= 1e-6
+  const thinOpenEqSrc = [
+    'sketch s on xy:',
+    '  equation_curve y="5*sin(x/5)" x=[0, 30] close=none samples=20',
+    'thin_extrude p from s t=2 depth=10',
+  ].join('\n');
+  const thinRt = verifyBarocadScript(thinOpenEqSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(thinRt.ok, true, `open equation_curve thin_extrude RT failed: ${thinRt.errors.join('; ')}`);
+  assert.ok((thinRt.roundTripVolRelErr ?? 1) <= 1e-6, `thin_extrude rtErr=${thinRt.roundTripVolRelErr}`);
+
+  // 2b. Open equation_curve close=none in sweep: identical topology face count, rtErr <= 1e-6
+  const sweepOpenEqSrc = [
+    'sketch pth on xy:',
+    '  equation_curve y="5*sin(x/5)" x=[0, 30] close=none samples=20',
+    'sketch prof on yz:',
+    '  circle r=1.5',
+    'sweep s profile=prof path=pth',
+  ].join('\n');
+  const sweepRt = verifyBarocadScript(sweepOpenEqSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(sweepRt.ok, true, `open equation_curve sweep RT failed: ${sweepRt.errors.join('; ')}`);
+  assert.ok((sweepRt.roundTripVolRelErr ?? 1) <= 1e-6, `sweep rtErr=${sweepRt.roundTripVolRelErr}`);
+
+  // 3 & 4 positive checks: offset preserving strictly-inside hole + hole inside non-convex L-shape leg
+  const validPosSrc = [
+    'sketch s1 on xy:',
+    '  rect w=60 h=60',
+    '  hole circle r=5 cx=22 cy=0',
+    '  offset d=-2',
+    'extrude b1 from s1 depth=10',
+    'sketch s2 on xy at=[100, 0, 0]:',
+    '  polygon [[0,0],[60,0],[60,20],[20,20],[20,60],[0,60]]',
+    '  hole circle r=5 cx=10 cy=10',
+    'extrude b2 from s2 depth=10',
+  ].join('\n');
+  const validPosRt = verifyBarocadScript(validPosSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(validPosRt.ok, true, validPosRt.errors.join('; '));
+  assert.ok((validPosRt.roundTripVolRelErr ?? 1) <= 1e-6, `valid offset+L-hole rtErr=${validPosRt.roundTripVolRelErr}`);
+  const vpComp = compileBarocad(validPosSrc);
+  assert.equal(vpComp.ok, true);
+  if (vpComp.ok) {
+    const exp1 = (56 * 56 - Math.PI * 25) * 10;
+    const exp2 = (60 * 20 + 20 * 40 - Math.PI * 25) * 10;
+    assert.ok(Math.abs(vpComp.evalResult!.bodies[0].volume! - exp1) < 1e-2);
+    assert.ok(Math.abs(vpComp.evalResult!.bodies[1].volume! - exp2) < 1e-2);
+  }
 });

@@ -3361,6 +3361,21 @@ test('Sketch Wave 1 adversarial validation refusals and prompt coverage', () => 
     ['sketch s on xy:\n  rect w=20 h=10\n  mirror axis=y\nextrude b from s depth=5', /open curve chain/i],
     ['sketch s on xy:\n  move [-5,0]\n  line [10,0]\n  line [10,10]\n  mirror axis=y\nextrude b from s depth=5', /crosses mirror axis/i],
     ['sketch s on xy:\n  move [0,0]\n  line [0,20]\n  mirror axis=y\nextrude b from s depth=5', /entirely on the mirror axis/i],
+    // R2 Defect #5: exact analytical Bezier & arc axis-crossing guards (crossings missed by coarse [0.25,0.5,0.75] sampling)
+    ['sketch s on xy:\n  move [0.2, 0]\n  bezier c1=[-4, 0.5] c2=[20, 4] to=[10, 10]\n  mirror axis=y at=0\nextrude p from s depth=8', /crosses mirror axis/i],
+    ['sketch s on xy:\n  move [0, 5.2]\n  bezier c1=[0.5, 1] c2=[4, 25] to=[10, 15]\n  mirror axis=x at=5\nextrude p from s depth=8', /crosses mirror axis/i],
+    ['sketch s on xy:\n  move [1, 0]\n  arc to=[1, 10] r=6 cw=true\n  mirror axis=y at=0\nextrude p from s depth=8', /crosses mirror axis/i],
+    // R2 Defect #3: offset shrinking outer profile past existing holes must refuse immediately
+    ['sketch s on xy:\n  rect w=60 h=60\n  hole circle r=5 cx=22 cy=0\n  offset d=-12\nextrude p from s depth=10', /outside outer profile|strictly inside/i],
+    // R2 Defect #4: complete 2D multi-loop validation (non-convex L-notch, non-circle overlaps, nested holes)
+    ['sketch s on xy:\n  polygon [[0,0],[60,0],[60,20],[20,20],[20,60],[0,60]]\n  hole circle r=5 cx=45 cy=45\nextrude p from s depth=10', /outside outer profile/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole rect w=20 h=20 cx=-5 cy=0\n  hole rect w=20 h=20 cx=5 cy=0\nextrude p from s depth=10', /holes overlap|touch or cross/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole rect w=20 h=20 cx=0 cy=0\n  hole circle r=6 cx=12 cy=0\nextrude p from s depth=10', /holes overlap|touch or cross/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole slot w=24 h=8 cx=0 cy=0\n  hole polygon [[5, -8], [20, 0], [5, 8]]\nextrude p from s depth=10', /holes overlap|touch or cross/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole circle r=20 cx=0 cy=0\n  hole circle r=8 cx=0 cy=0\nextrude p from s depth=10', /nested holes are not allowed/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole circle r=8 cx=0 cy=0\n  hole circle r=20 cx=0 cy=0\nextrude p from s depth=10', /nested holes are not allowed/i],
+    ['sketch s on xy:\n  rect w=80 h=80\n  hole rect w=30 h=30 cx=0 cy=0\n  hole circle r=5 cx=2 cy=2\nextrude p from s depth=10', /nested holes are not allowed/i],
+    ['sketch s on xy:\n  circle r=20\n  hole rect w=30 h=30\nextrude p from s depth=10', /outside outer profile|touch or cross/i],
     // equation_curve guards
     ['sketch s on xy:\n  equation_curve y="0.02*x*x" x=[0, 20] unit=deg close=y-axis\nextrude b from s depth=5', /Invalid equation_curve unit/i],
     ['sketch s on xy:\n  equation_curve y="0.02*x*x" x=[20, 0] close=y-axis\nextrude b from s depth=5', /upper bound.*greater than lower bound/i],

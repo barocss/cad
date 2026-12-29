@@ -30,6 +30,7 @@ import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
 import {
   elevateStraightPathForSectionLaw,
+  parseCurveSpec3D,
   parseLoftGuideOption,
   parseLoftGuidesOption,
   parseSweepSectionLaw,
@@ -246,19 +247,38 @@ export function emitGeometryLines(
           } else if (/^ellipse\b/i.test(text)) {
             sketches.set(activeSketch.id, buildEllipseSketchRecord(text.replace(/^ellipse\b/i, ''), env, activeSketch));
           } else if (/^path\b/i.test(text)) {
-            const parsedPath = parsePathSpec(text.replace(/^path\b\s*/i, ''), env, plane, activeSketch.rot);
-            sketches.set(activeSketch.id, {
-              planeName: activeSketch.planeName,
-              origin: activeSketch.origin,
-              rot: activeSketch.rot,
-              tilt: activeSketch.tilt,
-              plane,
-              profileNode: { kind: 'sketch', profile: 'polygon', points: parsedPath.points2D, closed: false, plane },
-              isPath: true,
-              pathPoints3D: parsedPath.points3D,
-              pathSmooth: parsedPath.smooth,
-              ...(parsedPath.cornerR !== undefined ? { pathCornerR: parsedPath.cornerR } : {}),
-            });
+            const pathRest = text.replace(/^path\b\s*/i, '');
+            if (/^nurbs\(/i.test(pathRest.trim())) {
+              const nurbsPath = parseCurveSpec3D(pathRest, env, sketches, failedSketches, 'path');
+              if (nurbsPath !== 'skip') {
+                sketches.set(activeSketch.id, {
+                  planeName: activeSketch.planeName,
+                  origin: activeSketch.origin,
+                  rot: activeSketch.rot,
+                  tilt: activeSketch.tilt,
+                  plane,
+                  profileNode: { kind: 'sketch', profile: 'curve', curves: [nurbsPath], closed: false, plane },
+                  isPath: true,
+                  pathPoints3D: nurbsPath.controlPoints.map((p) => [p[0], p[1], p[2]] as [number, number, number]),
+                  pathSmooth: true,
+                  splineSweepPath: nurbsPath,
+                });
+              }
+            } else {
+              const parsedPath = parsePathSpec(pathRest, env, plane, activeSketch.rot);
+              sketches.set(activeSketch.id, {
+                planeName: activeSketch.planeName,
+                origin: activeSketch.origin,
+                rot: activeSketch.rot,
+                tilt: activeSketch.tilt,
+                plane,
+                profileNode: { kind: 'sketch', profile: 'polygon', points: parsedPath.points2D, closed: false, plane },
+                isPath: true,
+                pathPoints3D: parsedPath.points3D,
+                pathSmooth: parsedPath.smooth,
+                ...(parsedPath.cornerR !== undefined ? { pathCornerR: parsedPath.cornerR } : {}),
+              });
+            }
           } else if (/^polygon\b/i.test(text)) {
             const profileNode = buildPolygonSketchNode(text.replace(/^polygon\b\s*/i, ''), env, plane);
             sketches.set(activeSketch.id, {
@@ -298,7 +318,7 @@ export function emitGeometryLines(
         }
         continue;
       }
-      flushPendingHoleChain(activeSketch, sketches, failedSketches, state.errors);
+      flushPendingHoleChain(activeSketch, sketches, failedSketches, state.errors, state.paramEnv);
       flushCurveChainSketch(activeSketch, sketches, failedSketches, state.errors);
       activeSketch = null;
 
