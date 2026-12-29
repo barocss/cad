@@ -635,6 +635,7 @@ export function validateCompetingCurvedPlanarFillets(
   usesOf: ReadonlyMap<string, Use[]>,
   kind: EdgeFinishKind = 'fillet',
   chamfer?: ChamferProfile,
+  normalFallback?: (face: Brep['faces'][number], pt: Point) => Point,
 ): void {
   if (chain.size < 2) return;
   const byFace = new Map<string, [Brep['faces'][number], Extract<FaceGeometry, { kind: 'plane' }>, [Brep['edges'][number], Use[], number][]]>();
@@ -667,13 +668,22 @@ export function validateCompetingCurvedPlanarFillets(
     if (edges.length < 2) continue;
     const n = unit(plane.n), eu = unitCross(Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], n), ev = cross(n, eu), o = plane.o;
     const circles: CircCand[] = [], lines: LineCand[] = [];
+    const curves: [Set<string>, string, [number, XY, XY][], number, number, Curve, number, number, number, Point, 'forward' | 'reversed'][] = [];
+    const evalCurve2 = (c: Curve, t0: number, t1: number, h: number, nf: Point, sense: 'forward' | 'reversed', ts: number): [XY, XY] | null => {
+      const ps = evaluateCurve(c, ts);
+      const tg = dir3(evaluateCurve(c, Math.min(t1, ts + h)), evaluateCurve(c, Math.max(t0, ts - h)));
+      const ws = unitCross(nf, orientSense(tg, sense));
+      const wx = dot(ws, eu), wy = dot(ws, ev), wl = Math.hypot(wx, wy);
+      return wl > 1e-9 ? [proj2(ps, o, eu, ev), [wx / wl, wy / wl]] : null;
+    };
 
     for (const [edge, uses, fi] of edges) {
       const [t0, t1] = curveDomain(edge.curve), tm = 0.5 * (t0 + t1), h = 1e-6 * (t1 - t0);
       if (!(h > 0)) continue;
-      const pMid = evaluateCurve(edge.curve, tm);
-      if (uses.some(u => !normalOf(u.geometry, pMid))) continue;
-      const sides = intoFaces(edge, uses, pMid, dir3(evaluateCurve(edge.curve, tm + h), evaluateCurve(edge.curve, tm - h)));
+      const pMid = evaluateCurve(edge.curve, tm), tangMid = dir3(evaluateCurve(edge.curve, tm + h), evaluateCurve(edge.curve, tm - h));
+      const ns = uses.map(u => normalOf(u.geometry, pMid) ?? normalFallback?.(u.face, pMid) ?? null);
+      if (ns.some(x => !x)) continue;
+      const sides = uses.map((u, k) => ({ n: ns[k]!, w: unitCross(ns[k]!, orientSense(tangMid, u.sense)) }));
       const alpha = Math.acos(clamp(dot(sides[0].w, sides[1].w), -1, 1));
       if (!(alpha > 1e-6 && alpha < Math.PI - 1e-6)) continue;
 
@@ -691,7 +701,17 @@ export function validateCompetingCurvedPlanarFillets(
       }
 
       const circ = circleOf(edge.curve);
-      if (!circ || len(cross(unitCross(circ.e1, circ.e2), n)) > 1e-5) continue;
+      if (!circ || len(cross(unitCross(circ.e1, circ.e2), n)) > 1e-5) {
+        // General non-circular curved loop edge on this planar face (e.g. inner rim of a shelled smooth loft, #5839).
+        const samples: [number, XY, XY][] = [];
+        for (let si = 0; si <= 8; si++) {
+          const ts = t0 + (t1 - t0) * (si / 8);
+          const ev2 = evalCurve2(edge.curve, t0, t1, h, ns[fi]!, uses[fi].sense, ts);
+          if (ev2) samples.push([ts, ev2[0], ev2[1]]);
+        }
+        if (samples.length) curves.push([new Set(edge.vertices), edge.name ?? edge.id, samples, sb, eSz, edge.curve, t0, t1, h, ns[fi]!, uses[fi].sense]);
+        continue;
+      }
       const c2 = proj2(circ.c, o, eu, ev), rm = sub(pMid, circ.c), rp = subScaled(rm, n, dot(rm, n)), rl = len(rp);
       if (!(rl > 1e-9 * scaleMM)) continue;
       const sg = dot(sides[fi].w, div3(rp, rl));
@@ -702,7 +722,9 @@ export function validateCompetingCurvedPlanarFillets(
       const sw = circ.spans.reduce((acc, sp) => acc + sp.phi, 0);
       const a0 = modTau(aM - aS) <= modTau(aS - aM) ? aS : aS - sw;
 
-      const ex = circles.find(cd => dist2(cd[2], c2) <= mergeTol && Math.abs(cd[3] - circ.r) <= mergeTol && cd[4] * sg > 0);
+      // Only merge concentric circle arcs into one bucket when they share the same setback and radius;
+      // multi-patch smooth loft rims have varying wall slopes (and setbacks) by azimuth (#5896).
+      const ex = circles.find(cd => dist2(cd[2], c2) <= mergeTol && Math.abs(cd[3] - circ.r) <= mergeTol && cd[4] * sg > 0 && Math.abs(cd[5] - sb) <= mergeTol && Math.abs(cd[6] - eSz) <= mergeTol);
       if (ex) {
         ex[0].add(edge.vertices[0]).add(edge.vertices[1]);
         pushIv(ex[8], a0, sw);
@@ -715,7 +737,7 @@ export function validateCompetingCurvedPlanarFillets(
       }
     }
 
-    if (!circles.length) continue;
+    if (!circles.length && !curves.length) continue;
     const fn = face.name ?? face.id;
 
     for (let i = 0; i < circles.length; i++) {
@@ -733,6 +755,18 @@ export function validateCompetingCurvedPlanarFillets(
         } else if (d >= a[3] + b[3] - mergeTol && a[4] > 1e-4 && b[4] > 1e-4) {
           const th = Math.atan2(dy, dx);
           if (inIv(th, a) && inIv(th + Math.PI, b)) checkW(fn, a[1], a[5], a[6], b[1], b[5], b[6], Math.max(0, d - a[3] - b[3]));
+        }
+      }
+      for (const [cv, cnm, csamps, csb, csz] of curves) {
+        if (sharesV(a[0], cv)) continue;
+        for (const [, q, qw] of csamps) {
+          const vx = q[0] - a[2][0], vy = q[1] - a[2][1], rq = Math.hypot(vx, vy);
+          if (!(rq > mergeTol)) continue;
+          const th = Math.atan2(vy, vx);
+          if (!inIv(th, a)) continue;
+          const rdot = (vx * qw[0] + vy * qw[1]) / rq;
+          if (rq < a[3] - mergeTol && a[4] < -1e-4 && rdot > 0.85) checkW(fn, a[1], a[5], a[6], cnm, csb, csz, Math.max(0, a[3] - rq));
+          else if (rq > a[3] + mergeTol && a[4] > 1e-4 && rdot < -0.85) checkW(fn, a[1], a[5], a[6], cnm, csb, csz, Math.max(0, rq - a[3]));
         }
       }
       for (const [lv, lnm, la, lb, lw, lsb, lsz] of lines) {
@@ -755,6 +789,42 @@ export function validateCompetingCurvedPlanarFillets(
             }
           }
         }
+      }
+    }
+    const checkPtVsCurve = (na: string, pa: XY, wa: XY, sba: number, sza: number, dst: (typeof curves)[number]) => {
+      const ds = dst[2];
+      let bestK = 0, bestD = Infinity, bestLen = 0;
+      for (let k = 0; k + 1 < ds.length; k++) {
+        const la = ds[k][1], lb = ds[k + 1][1], ab: XY = [lb[0] - la[0], lb[1] - la[1]], ab2 = dot2(ab, ab);
+        const u = ab2 > 1e-24 ? clamp(((pa[0] - la[0]) * ab[0] + (pa[1] - la[1]) * ab[1]) / ab2, 0, 1) : 0;
+        const d = Math.hypot(la[0] + ab[0] * u - pa[0], la[1] + ab[1] * u - pa[1]);
+        if (d < bestD) { bestD = d; bestK = k; bestLen = Math.sqrt(ab2); }
+      }
+      if (bestD > sba + dst[3] + bestLen + slack) return;
+      const lo = ds[Math.max(0, bestK - 1)][0], hi = ds[Math.min(ds.length - 1, bestK + 2)][0];
+      const tStar = goldenMin(lo, hi, t => dist2(pa, proj2(evaluateCurve(dst[5], t), o, eu, ev)));
+      const ev2 = evalCurve2(dst[5], dst[6], dst[7], dst[8], dst[9], dst[10], tStar);
+      if (!ev2) return;
+      const dx = ev2[0][0] - pa[0], dy = ev2[0][1] - pa[1], d = Math.hypot(dx, dy);
+      if (d > mergeTol && (dx * wa[0] + dy * wa[1]) > 0.85 * d && (dx * ev2[1][0] + dy * ev2[1][1]) < -0.85 * d) checkW(fn, na, sba, sza, dst[1], dst[3], dst[4], d);
+    };
+    for (let i = 0; i < curves.length; i++) {
+      const ca = curves[i], [va, na, sa, sba, sza] = ca;
+      for (const [lv, lnm, la, lb, lw, lsb, lsz] of lines) {
+        if (sharesV(va, lv)) continue;
+        const ab: XY = [lb[0] - la[0], lb[1] - la[1]], ab2 = dot2(ab, ab);
+        for (const [, pa, wa] of sa) {
+          const u = ab2 > 1e-24 ? clamp(((pa[0] - la[0]) * ab[0] + (pa[1] - la[1]) * ab[1]) / ab2, 0, 1) : 0;
+          const dx = la[0] + ab[0] * u - pa[0], dy = la[1] + ab[1] * u - pa[1], d = Math.hypot(dx, dy);
+          if (d > mergeTol && (dx * wa[0] + dy * wa[1]) > 0.85 * d && (dx * lw[0] + dy * lw[1]) < -0.85 * d) checkW(fn, na, sba, sza, lnm, lsb, lsz, d);
+        }
+        checkPtVsCurve(lnm, lerp2(la, lb, 0.5), lw, lsb, lsz, ca);
+      }
+      for (let j = i + 1; j < curves.length; j++) {
+        const cb = curves[j];
+        if (sharesV(va, cb[0])) continue;
+        for (const [, pa, wa] of sa) checkPtVsCurve(na, pa, wa, sba, sza, cb);
+        for (const [, pb, wb] of cb[2]) checkPtVsCurve(cb[1], pb, wb, cb[3], cb[4], ca);
       }
     }
   }

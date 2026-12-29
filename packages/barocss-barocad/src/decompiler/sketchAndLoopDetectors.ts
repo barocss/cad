@@ -333,6 +333,13 @@ function extractFilletedPolylineCorners(
     const p1 = cp[s * 3 + 1];
     const p2 = cp[s * 3 + 2];
     const q2 = cp[s * 3 + 3];
+    const denom = 2 * wq;
+    const q1x = ((1 + denom) * p1[0] - q0[0]) / denom;
+    const q1y = ((1 + denom) * p1[1] - q0[1]) / denom;
+    const q1z = ((1 + denom) * p1[2] - q0[2]) / denom;
+    const l1 = Math.hypot(q1x - q0[0], q1y - q0[1], q1z - q0[2]);
+    const l2 = Math.hypot(q2[0] - q1x, q2[1] - q1y, q2[2] - q1z);
+    if (!(l1 > 1e-9 && l2 > 1e-9) || Math.abs(l1 - l2) > 1e-3 * Math.max(l1, l2)) return null;
     const uIn = unitVec(q0, p1);
     const uOut = unitVec(p2, q2);
     if (!uIn || !uOut) return null;

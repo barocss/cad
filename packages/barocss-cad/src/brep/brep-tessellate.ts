@@ -42,8 +42,10 @@ import {
   type NativeMeshPreparationKind,
 } from './tessellate-edges.js';
 import {
-  eliminatePlanarCollinearSlivers,
+  delaunayFlipPlanar,
   flat,
+  flatPlaneNormal,
+  orientFlatNormal,
   planar,
   railsOf,
   ruledFrame,
@@ -539,7 +541,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         }
         if (!tris) brepGeometry('Planar face could not be triangulated');
         const flatAll = [...flatOuter, ...flatHoles.flat()];
-        eliminatePlanarCollinearSlivers(flatAll, tris);
+        delaunayFlipPlanar(flatAll, tris, [flatOuter.length, ...flatHoles.map(h => h.length)], capacity, face.id);
         emit(face.id, 'planar', [...outer, ...holes.flat()], tris, normal);
         continue;
       }
@@ -619,7 +621,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
           const c = cross(d.du, d.dv);
           exact.push(len(c) > 0 ? unit(c) : null);
         }
-        emit(face.id, 'trimmed', pts, tris, null, exact, sign);
+        const flatSurfNrm = flatPlaneNormal(face.surface);
+        emit(face.id, 'trimmed', pts, tris, flatSurfNrm ? orientFlatNormal(flatSurfNrm, pts, tris) : null, flatSurfNrm ? null : exact, sign);
         parameters?.set(face.id, { uv, at: surfaceEvaluator(face.surface), domain, own: true });
         if (curvedRounds >= 2) continue;
         // (Its triangles on a boundary chord, tilted from the surface's normals at their corners by more than one step.)
@@ -761,7 +764,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       const r0 = b0 + B.length, l0 = r0 + right.length;
       if (right.length) fan(tris.length - 1, n, b0 + m, right.map((_, k) => r0 + k));
       if (left.length) fan(0, b0, 0, left.map((_, k) => l0 + k));
-      emit(face.id, 'ruled', pts, tris, null, ruledNormals(pts) ?? smoothRuledNormals(0), sign);
+      const flatRuledNrm = !cylinder ? flatPlaneNormal(face.surface) : null;
+      emit(face.id, 'ruled', pts, tris, flatRuledNrm ? orientFlatNormal(flatRuledNrm, pts, tris) : null, flatRuledNrm ? null : (ruledNormals(pts) ?? smoothRuledNormals(0)), sign);
     }
     if (!splits.size) {
       // (For mass quadrature: each segment between an edge's samples with its curve and parameters, so the curved

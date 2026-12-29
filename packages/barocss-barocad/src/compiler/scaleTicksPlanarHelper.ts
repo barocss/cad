@@ -13,10 +13,11 @@ import {
 import {
   buildPlanarCustomLabelIndices,
   computeCustomLabelAnglesDeg,
+  formatScaleNumericLabel,
+  normalizePlanarSideToken,
   type ScaleTicksLabelsSpec,
 } from './textArcDecalHelper.js';
 import {
-  VALID_FACE_DIRECTIONS,
   type BodyRecord,
   type GeometryScopeSpec,
   type Mat3,
@@ -699,6 +700,7 @@ export function buildPlanarLabelIndices(
   }>>,
   arc: ScaleTicksArcSpec = { startDeg: 0, spanDeg: 360, clockwise: false },
   labelOrientation: 'radial' | 'upright' = 'upright',
+  labelDecimals?: number,
 ): number[] {
   const { center: c, normal: n, uAxis: u, vAxis: v } = host;
   const isFullCircle = Math.abs(arc.spanDeg - 360) <= 1e-6;
@@ -736,10 +738,8 @@ export function buildPlanarLabelIndices(
       normal: [n[0], n[1], n[2]],
       xAxis,
     };
-    const raw = labelMin + ((labelMax - labelMin) * i) / denom;
-    const rounded = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : Number(raw.toFixed(1));
-    const val = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
-    const chars = [...String(val)].filter((ch) => glyphContours[ch]);
+    const text = formatScaleNumericLabel(labelMin + ((labelMax - labelMin) * i) / denom, labelDecimals);
+    const chars = [...text].filter((ch) => glyphContours[ch]);
     if (chars.length === 0) continue;
     const widths = chars.map((ch) => (glyphContours[ch].narrow ? strokeW : digitW));
     const totalW = widths.reduce((a, b) => a + b, 0) + Math.max(0, chars.length - 1) * charGap;
@@ -770,6 +770,7 @@ export function emitPlanarScaleTicks(params: {
   readonly majorEvery: number;
   readonly mode: 'decal' | 'engrave';
   readonly labelsSpec: ScaleTicksLabelsSpec;
+  readonly labelDecimals?: number;
   readonly arc: ScaleTicksArcSpec;
   readonly labelOrientation: 'radial' | 'upright';
   readonly explicitLabelOrientation: boolean;
@@ -783,14 +784,11 @@ export function emitPlanarScaleTicks(params: {
 }): void {
   const {
     targetId, targetRec, brep, kv, env, scope, ctx, localBodies,
-    count, majorEvery, mode, labelsSpec, arc, labelOrientation, explicitLabelOrientation,
+    count, majorEvery, mode, labelsSpec, labelDecimals, arc, labelOrientation, explicitLabelOrientation,
     maxScaleLabels, allocateUniqueTickId, glyphContours,
   } = params;
   const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
-  const sideRaw = (kv.side !== undefined ? unquote(kv.side).toLowerCase() : 'top') as BarocadFaceDirection;
-  if (!VALID_FACE_DIRECTIONS.has(sideRaw)) {
-    throw new Error(`scale_ticks face=planar side must be top | bottom | front | back | left | right (got ${kv.side})`);
-  }
+  const sideRaw = normalizePlanarSideToken(kv.side);
   const hostRot = extractHostRotationMatrix(ctx.nodes, targetRec.nodeIdx);
   const pHost = extractTargetPlanarHost(brep, targetId, sideRaw, hostRot);
   const minR = pHost.minRadius;
@@ -879,7 +877,7 @@ export function emitPlanarScaleTicks(params: {
   }
   const ticksBaseIdx = buildPlanarTickToolIdx(ctx, pHost, outerR, count, majorEvery, h, width, depth, mode, arc);
   const labelIndices = labelsSpec.mode === 'deg'
-    ? buildPlanarLabelIndices(ctx, pHost, outerR, h, count, depth, labelEvery!, labelSize!, labelMin, labelMax, glyphContours, arc, labelOrientation)
+    ? buildPlanarLabelIndices(ctx, pHost, outerR, h, count, depth, labelEvery!, labelSize!, labelMin, labelMax, glyphContours, arc, labelOrientation, labelDecimals)
     : labelsSpec.mode === 'custom'
       ? buildPlanarCustomLabelIndices(
           ctx, pHost, outerR, h,
@@ -924,6 +922,7 @@ export function emitPlanarScaleTicks(params: {
               ...(labelsSpec.mode === 'deg' ? { labels: 'deg' as const } : { customLabels: labelsSpec.customLabels }),
               ...(kv.label_every !== undefined ? { labelEvery } : {}),
               ...(kv.label_size !== undefined ? { labelSize } : {}),
+              ...(labelDecimals !== undefined ? { labelDecimals } : {}),
               ...(explicitLabelOrientation || labelOrientation !== 'upright' ? { labelOrientation } : {}),
             }
           : {}),
@@ -958,6 +957,7 @@ export function emitPlanarScaleTicks(params: {
               labelsJson: JSON.stringify(labelsSpec.customLabels),
               ...(kv.label_every !== undefined ? { labelEvery } : {}),
               ...(kv.label_size !== undefined ? { labelSize } : {}),
+              ...(labelDecimals !== undefined ? { labelDecimals } : {}),
               ...(explicitLabelOrientation || labelOrientation !== 'upright' ? { labelOrientation } : {}),
             }
           : {}),

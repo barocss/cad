@@ -2,15 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { compileCadModel, booleanAnalytic, transformBrep, checkBrep, tessellateBrep, revolveProfile, brepMassProperties, closestPointOnSurface } from '../dist/index.js';
-import { createCylinderBrep } from '../dist/api/primitives.js';
+import { compileCadModel, booleanAnalytic, transformBrep, checkBrep, tessellateBrep, revolveProfile, extrudeProfileWithHoles, buildBrep, brepMassProperties, closestPointOnSurface, triangulatePolygonWithHoles } from '../dist/index.js';
+import { createBoxBrep, createCylinderBrep } from '../dist/api/primitives.js';
 import { brepBounds } from '../dist/brep/brep-bounds.js';
 import { edgeParameters, shallowArcSagittaTol } from '../dist/brep/tessellate-edges.js';
+import { delaunayFlipPlanar, eliminatePlanarCollinearSlivers, flatPlaneNormal, orientFlatNormal, planar } from '../dist/brep/tessellate-planar-ruled.js';
 import { surfaceTriangles } from '../dist/brep/tessellate-surface.js';
 import { weldPositions27 } from '../dist/core/spatial-vertex-welder.js';
 import { tessellateSurface } from '../dist/core/preview.js';
 import { validatePreviewPacket, copyPreviewPacket } from '../dist/core/packet.js';
-import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
+import { makeCwPolygon2D, makeLShapePolygon2D, makeNonFiniteValues, makeThroughHolePlate, makeUShapePolygon2D, signedPolygonArea2D } from './helpers/adversarial-fixtures.mjs';
 
 const cylinder = {
   kind: 'surface', id: 'quarter-cylinder', degreeU: 2, degreeV: 1,
@@ -832,4 +833,296 @@ test('shallow-arc revolved domes & menisci subdivide smoothly without cone colla
   const resT = surfaceTriangles({ ...domeFace, id: 'f_transposed', surface: transposedSurf }, [ringT], Math.PI / 16);
   assert.equal('crossingRings' in resT, false);
   assert.ok(resT.tris.length >= 60, `transposed polar shallow dome must subdivide smoothly, got ${resT.tris.length} tris`);
+});
+
+test('planar multi-hole Constrained Delaunay edge-flip & strict analytic plane normals (#6115)', () => {
+  const auditPlanarMesh = (brep, spq = 8) => {
+    assert.equal(checkBrep(brep, { strict: true }).valid, true);
+    const mesh = tessellateBrep(brep, { segmentsPerQuarter: spq });
+    const pos = mesh.positions, nrm = mesh.normals, idx = mesh.indices;
+    const welded = weldPositions27(pos, 1e-5);
+    const dirEdges = new Map(), undirEdges = new Map();
+    let meshVol = 0;
+    for (let t = 0; t < idx.length / 3; t++) {
+      const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+      const wa = welded.remap[a], wb = welded.remap[b], wc = welded.remap[c];
+      for (const [u, v] of [[wa, wb], [wb, wc], [wc, wa]]) {
+        if (u === v) continue;
+        dirEdges.set(`${u}>${v}`, (dirEdges.get(`${u}>${v}`) ?? 0) + 1);
+        const uk = u < v ? `${u}|${v}` : `${v}|${u}`;
+        undirEdges.set(uk, (undirEdges.get(uk) ?? 0) + 1);
+      }
+      const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+      const bx = pos[b * 3], by = pos[b * 3 + 1], bz = pos[b * 3 + 2];
+      const cx = pos[c * 3], cy = pos[c * 3 + 1], cz = pos[c * 3 + 2];
+      meshVol += (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6;
+    }
+    let boundary = 0, nonManifold = 0, orientMismatch = 0;
+    for (const [uk, cnt] of undirEdges) {
+      if (cnt === 1) boundary++;
+      else if (cnt > 2) nonManifold++;
+      else {
+        const [u, v] = uk.split('|');
+        if ((dirEdges.get(`${u}>${v}`) ?? 0) !== 1 || (dirEdges.get(`${v}>${u}`) ?? 0) !== 1) orientMismatch++;
+      }
+    }
+    assert.equal(boundary, 0, `expected 0 open boundary edges, got ${boundary}`);
+    assert.equal(nonManifold, 0, `expected 0 non-manifold edges, got ${nonManifold}`);
+    assert.equal(orientMismatch, 0, `expected 0 orientation mismatches, got ${orientMismatch}`);
+    const faceById = new Map(brep.faces.map(f => [f.id, f]));
+    const planarStats = [];
+    for (const mf of mesh.faces) {
+      const f = faceById.get(mf.faceId);
+      const pl = f?.surface.kind === 'surface' ? planar(f.surface) : null;
+      if (!pl) continue;
+      const sgn = f.sense === 'reversed' ? -1 : 1;
+      const expN = scale(pl.normal, sgn);
+      const e1 = pl.e1, e2 = cross(expN, e1);
+      let minAng = 180, maxAspect = 0, minArea = Infinity, signedArea = 0, minNDot = 1;
+      const localTris = [];
+      const uvByVert = new Map();
+      for (let t = 0; t < mf.indexCount / 3; t++) {
+        const o = mf.indexOffset + t * 3;
+        const a = idx[o], b = idx[o + 1], c = idx[o + 2];
+        localTris.push([a, b, c]);
+        for (const vi of [a, b, c]) {
+          if (!uvByVert.has(vi)) {
+            const p = pointAt(pos, vi), d = sub(p, pl.origin);
+            uvByVert.set(vi, [dot(d, e1), dot(d, e2)]);
+          }
+          const vn = pointAt(nrm, vi);
+          const nd = dot(vn, expN);
+          if (nd < minNDot) minNDot = nd;
+        }
+        const pa = pointAt(pos, a), pb = pointAt(pos, b), pc = pointAt(pos, c);
+        const ab = sub(pb, pa), bc = sub(pc, pb), ca = sub(pa, pc), ac = sub(pc, pa);
+        const lab = norm(ab), lbc = norm(bc), lca = norm(ca);
+        const g = cross(ab, ac), area2 = norm(g), sArea = 0.5 * dot(g, expN);
+        signedArea += sArea;
+        if (sArea < minArea) minArea = sArea;
+        const maxE = Math.max(lab, lbc, lca);
+        const alt = maxE > 0 ? area2 / maxE : 0;
+        const aspect = alt > 0 ? maxE / alt : Infinity;
+        if (aspect > maxAspect) maxAspect = aspect;
+        const ang = (u, v) => Math.acos(Math.max(-1, Math.min(1, dot(u, v) / (norm(u) * norm(v))))) * 180 / Math.PI;
+        const triMin = Math.min(ang(ab, ac), ang(scale(ab, -1), bc), ang(ca, scale(bc, -1)));
+        if (triMin < minAng) minAng = triMin;
+      }
+      // Verify 0 remaining strictly Delaunay-violating non-constrained interior edges
+      const eMap = new Map();
+      for (let t = 0; t < localTris.length; t++) {
+        const [a, b, c] = localTris[t];
+        for (const [u, v, w] of [[a, b, c], [b, c, a], [c, a, b]]) eMap.set(`${u}>${v}`, w);
+      }
+      let delaunayViolations = 0;
+      for (const [a, b, c] of localTris) {
+        for (const [x, y, opp] of [[a, b, c], [b, c, a], [c, a, b]]) {
+          const d = eMap.get(`${y}>${x}`);
+          if (d === undefined || d === opp) continue;
+          if (eMap.has(`${opp}>${d}`) || eMap.has(`${d}>${opp}`)) continue;
+          const px = uvByVert.get(x), py = uvByVert.get(y), pc = uvByVert.get(opp), pd = uvByVert.get(d);
+          const o2 = (p0, p1, p2) => (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+          if (o2(pc, px, pd) <= 1e-9 || o2(pd, py, pc) <= 1e-9) continue;
+          const r0x = px[0] - pd[0], r0y = px[1] - pd[1], r1x = py[0] - pd[0], r1y = py[1] - pd[1], r2x = pc[0] - pd[0], r2y = pc[1] - pd[1];
+          const r0_2 = r0x * r0x + r0y * r0y, r1_2 = r1x * r1x + r1y * r1y, r2_2 = r2x * r2x + r2y * r2y;
+          const inc = r0_2 * (r1x * r2y - r1y * r2x) + r1_2 * (r2x * r0y - r2y * r0x) + r2_2 * (r0x * r1y - r0y * r1x);
+          if (inc > 1e-8 * (r0_2 * r1_2 + r1_2 * r2_2 + r2_2 * r0_2)) delaunayViolations++;
+        }
+      }
+      assert.ok(minArea > 0, `planar face ${mf.faceId} has non-positive triangle area ${minArea}`);
+      assert.ok(minNDot >= 1 - 1e-12, `planar face ${mf.faceId} vertex normal signed dot ${minNDot} < 1 - 1e-12`);
+      assert.equal(delaunayViolations, 0, `planar face ${mf.faceId} has ${delaunayViolations} Delaunay violations`);
+      planarStats.push({ faceId: mf.faceId, loops: f.loops.length, expN, minAng, maxAspect, signedArea, nTris: localTris.length });
+    }
+    return { mesh, meshVol, exactVol: brepMassProperties(brep, 1).volume, planarStats };
+  };
+
+  // 1) Exact #6115 front_panel_streaks chassis (rounded rect extrude + 5 circular holes on -Y front panel)
+  const w = 150, h = 80, r = 3.4, hw = w / 2, hh = h / 2;
+  const roundedRect = [
+    { kind: 'line', start: [-hw + r, -hh] },
+    { kind: 'arc', start: [hw - r, -hh], center: [hw - r, -hh + r], direction: 'ccw' },
+    { kind: 'line', start: [hw, -hh + r] },
+    { kind: 'arc', start: [hw, hh - r], center: [hw - r, hh - r], direction: 'ccw' },
+    { kind: 'line', start: [hw - r, hh] },
+    { kind: 'arc', start: [-hw + r, hh], center: [-hw + r, hh - r], direction: 'ccw' },
+    { kind: 'line', start: [-hw, hh - r] },
+    { kind: 'arc', start: [-hw, -hh + r], center: [-hw + r, -hh + r], direction: 'ccw' },
+  ];
+  let chassis = transformBrep(
+    extrudeProfileWithHoles({ id: 'chassis_6115', outer: roundedRect, height: 180 }),
+    { matrix: [0, 0, 1, 1, 0, 0, 0, 1, 0], offset: [-90, 0, 45] },
+  );
+  const rotY = [1, 0, 0, 0, 0, -1, 0, 1, 0];
+  for (const [id, cr, ch, cx, cy, cz] of [
+    ['vu_cut', 21, 14, -57, -71, 59],
+    ['h1', 3.3, 14, -70, -71, 23],
+    ['h2', 3.3, 14, -44, -71, 23],
+    ['h3', 3.3, 14, -18, -71, 23],
+    ['vol_cut', 19, 6, 51, -74, 39.5],
+  ]) {
+    const cyl = transformBrep(createCylinderBrep(cr, ch, { center: [0, 0, -ch / 2], id }), { matrix: rotY, offset: [cx, cy, cz] });
+    chassis = booleanAnalytic(chassis, cyl, 'difference', { id: `sub_${id}` });
+  }
+  const res6115 = auditPlanarMesh(chassis);
+  const frontFace = res6115.planarStats.find(s => s.loops === 6);
+  assert.ok(frontFace, 'expected 6-loop -Y front panel face');
+  assert.ok(frontFace.minAng >= 0.05, `front panel minAng=${frontFace.minAng} deg < 0.05 deg`);
+  assert.ok(frontFace.maxAspect <= 1000, `front panel maxAspect=${frontFace.maxAspect} > 1000`);
+  const analyticFrontArea = 180 * (80 - 2 * 3.4) - Math.PI * (21 ** 2 + 3 * 3.3 ** 2 + 19 ** 2);
+  assert.ok(Math.abs(frontFace.signedArea - analyticFrontArea) / analyticFrontArea < 0.005, `front area mismatch: ${frontFace.signedArea} vs ${analyticFrontArea}`);
+  const sideFace = res6115.planarStats.find(s => s.loops === 1 && s.expN[0] > 0.99);
+  assert.ok(sideFace && sideFace.minAng >= 2.0 && sideFace.maxAspect <= 30, `side face quality regression: ${JSON.stringify(sideFace)}`);
+
+  // 2) Non-convex L-shape & U-shape planar faces with multiple holes + makeThroughHolePlate (Pillar 1 & 2)
+  const polyToProfile = (pts) => pts.map(p => ({ kind: 'line', start: p }));
+  const lPlate0 = extrudeProfileWithHoles({ id: 'l_plate', outer: polyToProfile(makeLShapePolygon2D()), height: 10 });
+  const lPlate1 = booleanAnalytic(lPlate0, createCylinderBrep(2.5, 16, { center: [5, 25, -3], id: 'lh1' }), 'difference', { id: 'l_sub1' });
+  const lPlate = booleanAnalytic(lPlate1, createCylinderBrep(2.5, 16, { center: [25, 5, -3], id: 'lh2' }), 'difference', { id: 'l_sub2' });
+  const resL = auditPlanarMesh(lPlate);
+  const lTop = resL.planarStats.find(s => s.loops === 3 && s.expN[2] > 0.99);
+  assert.ok(lTop && Math.abs(lTop.signedArea - (signedPolygonArea2D(makeLShapePolygon2D()) - 2 * Math.PI * 6.25)) < 0.5);
+
+  const uPlate0 = extrudeProfileWithHoles({ id: 'u_plate', outer: polyToProfile(makeUShapePolygon2D()), height: 10 });
+  const uPlate1 = booleanAnalytic(uPlate0, createCylinderBrep(2.5, 16, { center: [5, 25, -3], id: 'uh1' }), 'difference', { id: 'u_sub1' });
+  const uPlate = booleanAnalytic(uPlate1, createCylinderBrep(2.5, 16, { center: [55, 25, -3], id: 'uh2' }), 'difference', { id: 'u_sub2' });
+  const resU = auditPlanarMesh(uPlate);
+  const uTop = resU.planarStats.find(s => s.loops === 3 && s.expN[2] > 0.99);
+  assert.ok(uTop && Math.abs(uTop.signedArea - (signedPolygonArea2D(makeUShapePolygon2D()) - 2 * Math.PI * 6.25)) < 0.5);
+
+  const thPlate = makeThroughHolePlate();
+  const resTH = auditPlanarMesh(thPlate);
+  assert.ok(Math.abs(resTH.meshVol - resTH.exactVol) / resTH.exactVol < 0.005);
+
+  // 3) Tilted SE(3) off-origin multi-hole planar face (rot=[25,-35,15], at=[100,-50,30]) & scale invariance (Pillar 2 & 3)
+  const d2r = Math.PI / 180;
+  const rx = 25 * d2r, ry = -35 * d2r, rz = 15 * d2r;
+  const cx = Math.cos(rx), sx = Math.sin(rx), cy = Math.cos(ry), sy = Math.sin(ry), cz = Math.cos(rz), sz = Math.sin(rz);
+  const R = [
+    cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx,
+    sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx,
+    -sy, cy * sx, cy * cx,
+  ];
+  const tiltedL = transformBrep(lPlate, { matrix: R, offset: [100, -50, 30] });
+  const resTilted = auditPlanarMesh(tiltedL);
+  const expTiltedTopN = [R[2], R[5], R[8]];
+  const tiltedTop = resTilted.planarStats.find(s => s.loops === 3 && dot(s.expN, expTiltedTopN) > 0.999999);
+  assert.ok(tiltedTop, 'tilted SE(3) multi-hole planar face must preserve exact rotated outward normal');
+  close(tiltedTop.signedArea, lTop.signedArea, 0.05);
+  assert.ok(tiltedTop.minAng > 0.05, `tilted multi-hole minAng=${tiltedTop.minAng}`);
+  const scaledL = transformBrep(lPlate, { matrix: [10, 0, 0, 0, 10, 0, 0, 0, 10], offset: [0, 0, 0] });
+  const resScaled = auditPlanarMesh(scaledL);
+  const scaledTop = resScaled.planarStats.find(s => s.loops === 3 && s.expN[2] > 0.99);
+  assert.ok(scaledTop);
+  close(scaledTop.minAng, lTop.minAng, 1e-6);
+  close(scaledTop.maxAspect, lTop.maxAspect, 1e-4);
+
+  // 4) Concentric thin annular ring (r_in=19.8, r_out=20.0) & closely spaced holes (0.3 mm web) (Pillar 1 & 2)
+  const ringTube = booleanAnalytic(
+    createCylinderBrep(20.0, 10, { center: [0, 0, 0], id: 'ann_out' }),
+    createCylinderBrep(19.8, 14, { center: [0, 0, -2], id: 'ann_in' }),
+    'difference',
+    { id: 'ann_thin' },
+  );
+  const resAnn = auditPlanarMesh(ringTube);
+  const annTop = resAnn.planarStats.find(s => s.loops === 2 && s.expN[2] > 0.99);
+  const expAnnArea = Math.PI * (20.0 ** 2 - 19.8 ** 2);
+  assert.ok(annTop && Math.abs(annTop.signedArea - expAnnArea) / expAnnArea < 0.01);
+
+  const webBase = createBoxBrep(40, 24, 6, { origin: [-20, -12, 0], id: 'web_box' });
+  const web1 = booleanAnalytic(webBase, createCylinderBrep(5, 10, { center: [-5.15, 0, -2], id: 'wh1' }), 'difference', { id: 'web_s1' });
+  const web2 = booleanAnalytic(web1, createCylinderBrep(5, 10, { center: [5.15, 0, -2], id: 'wh2' }), 'difference', { id: 'web_s2' });
+  const resWeb = auditPlanarMesh(web2);
+  const webTop = resWeb.planarStats.find(s => s.loops === 3 && s.expN[2] > 0.99);
+  const exact32HoleArea = 16 * 25 * Math.sin(Math.PI / 16);
+  assert.ok(webTop && Math.abs(webTop.signedArea - (40 * 24 - 2 * exact32HoleArea)) < 1e-6, `webTop area ${webTop?.signedArea} vs ${40 * 24 - 2 * exact32HoleArea}`);
+
+  // 5) Direct delaunayFlipPlanar CW winding, touching-ring, collinear slivers, non-finite guards & flat NURBS normals (Pillar 2, 3, 4)
+  const cwOuter = makeCwPolygon2D([[0, 0], [40, 0], [40, 20], [0, 20]]);
+  const ccwHole = [[12, 8], [18, 8], [18, 12], [12, 12]];
+  // Flip both to test CW triangulation preservation (signed area strictly conserved)
+  const ccwOuter = [[0, 0], [40, 0], [40, 20], [0, 20]];
+  const cwHole = [[12, 8], [12, 12], [18, 12], [18, 8]];
+  const trisCCW = triangulatePolygonWithHoles(ccwOuter, [cwHole]);
+  const ptsCCW = [...ccwOuter, ...cwHole];
+  const trisCW = trisCCW.map(([a, b, c]) => [a, c, b]);
+  const areaOf = (pts2, ts) => ts.reduce((s, [a, b, c]) => s + 0.5 * ((pts2[b][0] - pts2[a][0]) * (pts2[c][1] - pts2[a][1]) - (pts2[b][1] - pts2[a][1]) * (pts2[c][0] - pts2[a][0])), 0);
+  const origAreaCCW = areaOf(ptsCCW, trisCCW);
+  delaunayFlipPlanar(ptsCCW, trisCCW, [ccwOuter.length, cwHole.length]);
+  delaunayFlipPlanar(ptsCCW, trisCW, [ccwOuter.length, cwHole.length]);
+  close(areaOf(ptsCCW, trisCCW), origAreaCCW, 1e-9);
+  close(areaOf(ptsCCW, trisCW), -origAreaCCW, 1e-9);
+  assert.equal(cwOuter.length, 4);
+  assert.equal(ccwHole.length, 4);
+
+  // Collinear boundary sliver elimination & non-finite safety
+  const colPts = [[0, 0], [10, 0], [20, 0], [20, 10], [0, 10]];
+  const colTris = [[0, 1, 2], [0, 2, 3], [0, 3, 4]];
+  eliminatePlanarCollinearSlivers(colPts, colTris);
+  assert.ok(colTris.every(([a, b, c]) => (colPts[b][0] - colPts[a][0]) * (colPts[c][1] - colPts[a][1]) - (colPts[b][1] - colPts[a][1]) * (colPts[c][0] - colPts[a][0]) > 1));
+  for (const bad of makeNonFiniteValues()) {
+    const badPts = [[0, 0], [10, 0], [10, bad], [0, 10]];
+    const badTris = [[0, 1, 2], [0, 2, 3]];
+    assert.doesNotThrow(() => delaunayFlipPlanar(badPts, badTris, [4]));
+  }
+
+  // Higher-degree flat NURBS faces routed through BOTH 'ruled' and 'trimmed' (surfaceTriangles) lock strictly to exact unit plane normal
+  const flatDeg2Ruled = {
+    kind: 'surface', id: 'flat_deg2_ruled', degreeU: 2, degreeV: 1,
+    knotsU: [0, 0, 0, 1, 1, 1], knotsV: [0, 0, 1, 1],
+    controlPoints: [[[0, 0, 5], [0, 20, 5]], [[15, 0, 5], [15, 20, 5]], [[30, 0, 5], [30, 20, 5]]],
+    weights: [[1, 1], [1, 1], [1, 1]],
+  };
+  const flatDeg2Trimmed = {
+    kind: 'surface', id: 'flat_deg2_trimmed', degreeU: 2, degreeV: 2,
+    knotsU: [0, 0, 0, 1, 1, 1], knotsV: [0, 0, 0, 1, 1, 1],
+    controlPoints: [
+      [[0, 0, 5], [0, 10, 5], [0, 20, 5]],
+      [[15, 0, 5], [15, 10, 5], [15, 20, 5]],
+      [[30, 0, 5], [30, 10, 5], [30, 20, 5]],
+    ],
+    weights: [[1, 1, 1], [1, 1, 1], [1, 1, 1]],
+  };
+  const unitN = flatPlaneNormal(flatDeg2Ruled);
+  assert.ok(unitN && Math.abs(Math.abs(unitN[2]) - 1) < 1e-12);
+  assert.equal(flatPlaneNormal(cylinder), null);
+  const orientedUp = orientFlatNormal([0, 0, -1], [[0, 0, 5], [10, 0, 5], [0, 10, 5]], [[0, 1, 2]]);
+  pointClose(orientedUp, [0, 0, 1], 1e-12);
+
+  const lineCurve = (id, a, b) => ({ kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [a, b], weights: [1, 1] });
+  const makeFlatFaceBrep = (id, surf, sense, fiveSided) => {
+    const pts5 = fiveSided
+      ? [[0, 0, 5], [30, 0, 5], [30, 12, 5], [20, 20, 5], [0, 20, 5]]
+      : [[0, 0, 5], [30, 0, 5], [30, 20, 5], [0, 20, 5]];
+    const verts = pts5.map((p, i) => ({ id: `${id}_v${i}`, point: p, tolerance: 1e-6 }));
+    const edges = pts5.map((p, i) => {
+      const ni = (i + 1) % pts5.length;
+      return { id: `${id}_e${i}`, curve: lineCurve(`${id}_c${i}`, p, pts5[ni]), vertices: [verts[i].id, verts[ni].id], tolerance: 1e-6 };
+    });
+    const uses = sense === 'forward'
+      ? edges.map(e => ({ edge: e.id, sense: 'forward' }))
+      : [...edges].reverse().map(e => ({ edge: e.id, sense: 'reversed' }));
+    return buildBrep({
+      source: { family: 'test', id },
+      vertices: verts,
+      edges,
+      bodies: [{ id: `${id}_b`, kind: 'sheet', shells: [{ id: `${id}_s`, closed: false, faces: [{ id: `${id}_f`, surface: surf, sense, loops: [{ kind: 'outer', uses }] }] }] }],
+      tolerance: 1e-5,
+    });
+  };
+  for (const [id, surf, fiveSided, expectedKind] of [
+    ['flat_ruled_fwd', flatDeg2Ruled, false, 'ruled'],
+    ['flat_ruled_rev', flatDeg2Ruled, false, 'ruled'],
+    ['flat_trim_fwd', flatDeg2Trimmed, true, 'trimmed'],
+    ['flat_trim_rev', flatDeg2Trimmed, true, 'trimmed'],
+  ]) {
+    const sense = id.endsWith('_rev') ? 'reversed' : 'forward';
+    const b = makeFlatFaceBrep(id, surf, sense, fiveSided);
+    const m = tessellateBrep(b);
+    assert.equal(m.faces[0].kind, expectedKind);
+    const expN = sense === 'forward' ? [0, 0, 1] : [0, 0, -1];
+    for (let v = 0; v < m.normals.length / 3; v++) {
+      assert.ok(dot(pointAt(m.normals, v), expN) >= 1 - 1e-12, `${id}: expected exact normal ${expN}, got ${pointAt(m.normals, v)}`);
+    }
+  }
 });

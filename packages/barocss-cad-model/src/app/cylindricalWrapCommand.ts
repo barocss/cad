@@ -9,7 +9,7 @@ import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
 
 type Wrap = Extract<ModelNode, { kind: 'cylindrical-wrap' }>;
 const KEYS = new Set(['u0', 'u1', 'v0', 'v1', 'height']);
-const HINT = 'One rectangle wrapped onto the selected cylindrical wall (any axis or boss). 0 < U start < U end < 0.5; 0 < V start < V end < 1. Positive height within modeling range.';
+const HINT = 'One rectangle wrapped onto the selected cylindrical wall (any axis or boss). 0 < U start < U end < 1; 0 < V start < V end < 1. Positive height within modeling range.';
 function regionSteps(ctx?: Ctx): { label: string; text: string; done: boolean }[] {
   const pick = ctx?.selection.faces[0];
   const face = pick ? ctx?.bodies[pick.body]?.mesh.faces[pick.face] : undefined;
@@ -19,8 +19,8 @@ function regionSteps(ctx?: Ctx): { label: string; text: string; done: boolean }[
   const sketch = source?.kind === 'extrude' ? ctx?.doc.nodes[source.sketch] : undefined;
   const isUprightCircle = !ctx || (isZAxis && sketch?.kind === 'sketch' && sketch.profile === 'circle');
   return [
-    { label: 'Region', text: isUprightCircle ? 'Original +Y half, first native quarter' : 'Selected cylindrical wall native UV span', done: true },
-    { label: 'Limits', text: '0 < U start < U end < 0.5; 0 < V start < V end < 1. Positive height within modeling range. One rectangle only; no text or holes.', done: true },
+    { label: 'Region', text: isUprightCircle ? 'Original +Y half native UV span' : 'Selected cylindrical wall native UV span', done: true },
+    { label: 'Limits', text: '0 < U start < U end < 1; 0 < V start < V end < 1. Positive height within modeling range. One rectangle only; no text or holes.', done: true },
   ];
 }
 function picked(ctx: Ctx) {
@@ -30,8 +30,8 @@ function picked(ctx: Ctx) {
   try { return { body, face: cylindricalWrapCarrier(face), radius: cylindricalWrapRadius(ctx.doc, body, face) }; } catch { return 'Pick one cylindrical wall face with a unique native surface.'; }
 }
 const CYLINDRICAL_WRAP_FIELDS: readonly Field[] = [
-  { key: 'u0', label: 'U start (native)', kind: 'number', min: 0, max: 0.5, step: 0.01 },
-  { key: 'u1', label: 'U end (native)', kind: 'number', min: 0, max: 0.5, step: 0.01 },
+  { key: 'u0', label: 'U start (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
+  { key: 'u1', label: 'U end (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
   { key: 'v0', label: 'V start (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
   { key: 'v1', label: 'V end (native)', kind: 'number', min: 0, max: 1, step: 0.01 },
   { key: 'height', label: 'Height', kind: 'mm', min: 0, max: 10000 },

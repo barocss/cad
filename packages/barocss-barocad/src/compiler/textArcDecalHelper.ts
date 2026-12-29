@@ -8,6 +8,7 @@ import type { BarocadFaceDirection } from '../types.js';
 import {
   evalAngleExpr,
   evalLengthExpr,
+  evalScalarExpr,
   parseQuotedString,
   parseStrictBool,
 } from './parseHelpers.js';
@@ -164,6 +165,71 @@ function splitQuotedArrayItems(inner: string): string[] {
   }
   items.push(tail);
   return items;
+}
+
+const PLANAR_SIDE_ALIASES: Readonly<Record<string, BarocadFaceDirection>> = {
+  top: 'top',
+  bottom: 'bottom',
+  front: 'front',
+  back: 'back',
+  left: 'left',
+  right: 'right',
+  '+x': 'front',
+  '-x': 'back',
+  '+y': 'left',
+  '-y': 'right',
+  '+z': 'top',
+  '-z': 'bottom',
+};
+
+/**
+ * Normalizes `scale_ticks face=planar side=` accepting both face direction names
+ * (`top|bottom|front|back|left|right`) and axis-sign aliases (`+x|-x|+y|-y|+z|-z`, #6118).
+ */
+export function normalizePlanarSideToken(raw: string | undefined): BarocadFaceDirection {
+  if (raw === undefined) return 'top';
+  const cleaned = (parseQuotedString(raw) ?? raw).trim().toLowerCase();
+  const mapped = PLANAR_SIDE_ALIASES[cleaned];
+  if (!mapped) {
+    throw new Error(
+      `Invalid scale_ticks side "${raw}" (expected top | bottom | front | back | left | right | +x | -x | +y | -y | +z | -z; side must be top | bottom | front | back | left | right or ±x/±y/±z)`,
+    );
+  }
+  return mapped;
+}
+
+/**
+ * Validates optional `scale_ticks label_decimals=<0..3>` integer parameter (#6118).
+ */
+export function parseScaleTicksLabelDecimals(
+  raw: string | undefined,
+  env: Readonly<Record<string, number>>,
+  labelsMode: 'none' | 'deg' | 'custom',
+): 0 | 1 | 2 | 3 | undefined {
+  if (raw === undefined) return undefined;
+  if (labelsMode !== 'deg') {
+    throw new Error('scale_ticks label_decimals requires labels=deg');
+  }
+  const val = evalScalarExpr(raw, env, 'scale_ticks label_decimals');
+  if (!Number.isFinite(val) || !Number.isInteger(val) || val < 0 || val > 3) {
+    throw new Error(`Invalid scale_ticks label_decimals "${raw}" (expected integer 0..3)`);
+  }
+  return val as 0 | 1 | 2 | 3;
+}
+
+/**
+ * Formats a numeric `scale_ticks labels=deg` value with optional fixed decimal precision (`0..3`),
+ * normalizing `-0` to `"0"` (#6118).
+ */
+export function formatScaleNumericLabel(raw: number, labelDecimals?: number): string {
+  if (labelDecimals === undefined) {
+    const rounded = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : Number(raw.toFixed(1));
+    const val = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+    return String(val);
+  }
+  const fixed = Number(raw.toFixed(labelDecimals));
+  const val = Object.is(fixed, -0) || fixed === 0 ? 0 : fixed;
+  return labelDecimals === 0 ? String(Math.round(val)) : val.toFixed(labelDecimals);
 }
 
 /**

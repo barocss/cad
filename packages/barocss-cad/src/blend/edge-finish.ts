@@ -275,7 +275,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   const allowOverflowEarly = options.overflow === 'auto';
   const allowCliffEarly = kind === 'fillet' && !!(options.keepTopEdge || options.rollOver || allowOverflowEarly);
   if (!options.radii && !allowCliffEarly && !(kind === 'chamfer' && allowOverflowEarly)) {
-    validateCompetingCurvedPlanarFillets(body, chain, size, perEdgeRadii, tol, scaleMM, usesOf, kind, options.chamfer);
+    validateCompetingCurvedPlanarFillets(body, chain, size, perEdgeRadii, tol, scaleMM, usesOf, kind, options.chamfer, sheetNormal);
   }
 
   const phasedResult = tryPhasedMixedOrSetbackFillet({

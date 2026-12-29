@@ -163,19 +163,42 @@ export function tryBuildCreasedSeamConvexRing(
     return { axisPt, axis: ax, center, r: geo.r, uvTop: invertOn(sTop.sheet, axisPt) };
   });
   const edgePaths = loop.map(l => chainPath([{ curve: l.e.curve, reversed: l.reversed }], false));
+  // Precompute exact C2 osculating-circle end continuations per edge so tilted-wall stations extending slightly
+  // past sLocal = 0 or eLen never cross a rim tangent kink on an adjacent edge (#5839, #6078).
+  const edgeEndJets = edgePaths.map(ep => {
+    const eLen = ep.length;
+    const h = Math.min(1e-3, eLen * 0.01);
+    const p0 = ep.at(0), p1 = ep.at(eLen);
+    const k0 = h > 1e-9 ? reject3(scale(sub(ep.at(h).t, p0.t), 1 / h), p0.t) : ([0, 0, 0] as Point);
+    const k1 = h > 1e-9 ? reject3(scale(sub(p1.t, ep.at(eLen - h).t), 1 / h), p1.t) : ([0, 0, 0] as Point);
+    return { eLen, p0, p1, k0, k1 };
+  });
+  const evalOsculating = (p: { readonly X: Point; readonly t: Point }, kVec: Point, ds: number): { readonly X: Point; readonly t: Point } => {
+    const kap = len(kVec);
+    if (kap > 1e-9) {
+      const eN = scale(kVec, 1 / kap);
+      const th = kap * ds;
+      const X = add(p.X, add(scale(p.t, Math.sin(th) / kap), scale(eN, (1 - Math.cos(th)) / kap)));
+      const t = unit(add(scale(p.t, Math.cos(th)), scale(eN, Math.sin(th))));
+      return { X, t };
+    }
+    return { X: add(p.X, scale(p.t, ds)), t: p.t };
+  };
   const solveForSide = (k: number, s: number, seedA?: XY, seedB?: XY): Station | null => {
     const sEdgeStart = path.starts[k];
     const ep = edgePaths[k];
-    const eLen = ep.length;
-    // Evaluate X and tangent t strictly on edge k's own single-edge path whenever s lies on edge k
-    // (0 <= sLocal <= eLen) so boundary queries at sStart/sEnd use edge k's exact one-sided tangent without
-    // cross-seam finite-difference bleed (#6078), while preserving smooth past-seam continuation on G1 rims (#5896).
+    const ej = edgeEndJets[k];
+    const eLen = ej.eLen;
+    // Evaluate X and tangent t strictly on edge k's own single-edge path (with C2 osculating continuation
+    // when sLocal extends slightly past 0 or eLen) so boundary queries never experience a cross-seam tangent jump.
     let sLocal = ((s % L) + L) % L - sEdgeStart;
     if (sLocal < -L * 0.5) sLocal += L;
     if (sLocal > L * 0.5) sLocal -= L;
-    const p = sLocal >= -1e-12 && sLocal <= eLen + 1e-12
-      ? ep.at(Math.min(eLen, Math.max(0, sLocal)))
-      : path.at(((s % L) + L) % L);
+    const p = sLocal < 0
+      ? evalOsculating(ej.p0, ej.k0, sLocal)
+      : sLocal > eLen
+        ? evalOsculating(ej.p1, ej.k1, sLocal - eLen)
+        : ep.at(sLocal);
     const pole = eqCylPole[k];
     if (pole) {
       const rad = reject3(sub(p.X, pole.axisPt), pole.axis);
