@@ -799,6 +799,35 @@ function trimSegEnd(seg: Seg2, pt: XY, atEnd: boolean): Seg2 {
     : makeArc2(pt, seg.end, seg.center, seg.direction);
 }
 
+/**
+ * Snap a sub-minimumLengthMM numerical discontinuity (e.g. from G1 bi-arc conversion of cubic Beziers)
+ * onto a shared vertex `pt`, keeping the arc's other endpoint fixed and shifting center minimally onto
+ * the perpendicular bisector of the chord when the radial shift exceeds `makeArc2`'s tolerance.
+ */
+function snapSegEnd(seg: Seg2, pt: XY, atEnd: boolean): Seg2 {
+  if (seg.kind === 'line') return atEnd ? makeLine2(seg.start, pt) : makeLine2(pt, seg.end);
+  const fixed = atEnd ? seg.start : seg.end;
+  const rFixed = dist2(fixed, seg.center);
+  const rPt = dist2(pt, seg.center);
+  const rTol = Math.max(1e-6, rFixed * 1e-6);
+  let center = seg.center;
+  if (Math.abs(rPt - rFixed) > rTol) {
+    const dx = pt[0] - fixed[0], dy = pt[1] - fixed[1];
+    const chord = Math.hypot(dx, dy);
+    if (chord > 1e-12) {
+      const mx = 0.5 * (fixed[0] + pt[0]), my = 0.5 * (fixed[1] + pt[1]);
+      const hSq = rFixed * rFixed - 0.25 * chord * chord;
+      const h = hSq > 0 ? Math.sqrt(hSq) : 0;
+      const nx = -dy / chord, ny = dx / chord;
+      const sgn = ((seg.center[0] - mx) * nx + (seg.center[1] - my) * ny) >= 0 ? 1 : -1;
+      center = [mx + sgn * h * nx, my + sgn * h * ny];
+    }
+  }
+  return atEnd
+    ? makeArc2(seg.start, pt, center, seg.direction)
+    : makeArc2(pt, seg.end, center, seg.direction);
+}
+
 function offsetChainLeft2D(
   segs: readonly Seg2[],
   dLeft: number,
@@ -828,12 +857,13 @@ function offsetChainLeft2D(
     const cr = cross2(tIn, tOut);
     const dt = dot2(tIn, tOut);
 
-    if (dist2(prev.end, next.start) <= 1e-6) {
-      // Tangent/continuous within numerical tolerance: snap shared vertex cleanly.
+    if (dist2(prev.end, next.start) <= 1e-6 || (Math.abs(cr) <= 1e-2 && dist2(prev.end, next.start) < ExtrudedProfileLimits.minimumLengthMM)) {
+      // Tangent/continuous within numerical tolerance (including sub-1e-3 bi-arc offset drift):
+      // snap shared vertex cleanly so no dead-zone gap slips between snap and bridge thresholds.
       const mid: XY = [0.5 * (prev.end[0] + next.start[0]), 0.5 * (prev.end[1] + next.start[1])];
-      if (prev.kind === 'line' && next.kind === 'line') {
-        trimmed[i] = makeLine2(prev.start, mid);
-        trimmed[j] = makeLine2(mid, next.end);
+      if (dist2(prev.end, next.start) > 1e-12) {
+        trimmed[i] = snapSegEnd(prev, mid, true);
+        trimmed[j] = snapSegEnd(next, mid, false);
       }
       continue;
     }
@@ -949,10 +979,12 @@ function segmentsToChain2D(
 
   // Detect closed vs open cleanly: if explicitClosed provided use it, else closed iff last segment lacks explicit end and no chain end is provided (when count > 1).
   const lastSeg = segments[segments.length - 1];
-  const hasExplicitTerminal = explicitEnd !== undefined || ((lastSeg.kind === 'line' || lastSeg.kind === 'arc') && lastSeg.end !== undefined);
+  const hasExplicitTerminal = explicitEnd !== undefined
+    || ((lastSeg.kind === 'line' || lastSeg.kind === 'arc') && lastSeg.end !== undefined)
+    || (lastSeg.kind === 'nurbs' && lastSeg.controlPoints.length > 0);
   const closed = explicitClosed !== undefined ? explicitClosed : !hasExplicitTerminal;
 
-  if (!closed && !hasExplicitTerminal && segments.some(s => s.kind !== 'spline')) {
+  if (!closed && !hasExplicitTerminal && segments.some(s => s.kind !== 'spline' && s.kind !== 'nurbs')) {
     fail('INPUT', 'open chain must provide an end point on its last segment or chain');
   }
 

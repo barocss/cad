@@ -481,7 +481,14 @@ export function marchPast(k: 0 | 1, plane: EndPlane, o: { path: ChainPath; ext: 
     const x = k ? L + step * h : -step * h, prev = k ? first.at(-1)! : first[0], last = ext[k].at(-1) ?? { s: k ? L : 0, ...path.at(k ? L : 0) };
     const sgn = k ? 1 : -1, guess = addScaled(last.X, last.t, sgn * h);
     let j0: Station | null = null;
-    for (const A of As) { for (const B of Bs) { j0 = solveStation(A.sheet, 1, B.sheet, 1, 0, guess, last.t, invertOn(A.sheet, guess), invertOn(B.sheet, guess), scaleMM); if (j0) break; } if (j0) break; }
+    for (let ai = 0; ai < As.length && !j0; ai++) {
+      const A = As[(prev.a + ai) % As.length];
+      for (let bi = 0; bi < Bs.length && !j0; bi++) {
+        const B = Bs[(prev.b + bi) % Bs.length];
+        const cand = solveStation(A.sheet, 1, B.sheet, 1, 0, guess, last.t, invertOn(A.sheet, guess), invertOn(B.sheet, guess), scaleMM);
+        if (cand && dist(cand.c, guess) <= Math.max(h * 4, 1e-3 * scaleMM)) j0 = cand;
+      }
+    }
     const tj = j0 && unitCross(j0.nA, j0.nB), t1 = tj && (dot(tj, last.t) < 0 ? neg(tj) : tj);
     if (j0 && t1) ext[k].push({ s: x, X: j0.c, t: t1 });
     const got = j0 && o.solveAt(x, prev, false), sec = got && (o.sectionOfSt ? o.sectionOfSt(got.st) : sectionOf(got.st, sigma, sigma, r, g));

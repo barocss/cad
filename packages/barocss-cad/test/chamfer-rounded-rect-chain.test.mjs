@@ -73,3 +73,70 @@ test('rounded-rectangle top chamfer promotes tangent straight+arc partial select
     }
   }
 });
+
+test('mixed line/arc/bezier extrusions support planar-cap fillet and reflex-corner chamfer miters (#5878/#5904)', () => {
+  // 1. #5878 curved_grip: G1-chained line + arc + line + cubic bezier meeting flat top cap and straight wall side4
+  const gripSegs = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'arc', start: [40, 0], center: [40, 10], direction: 'ccw' },
+    { kind: 'line', start: [50, 10] },
+    { kind: 'nurbs', start: [50, 30], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[50, 30], [50, 45], [20, 50], [0, 35]], weights: [1, 1, 1, 1] },
+    { kind: 'line', start: [0, 35] },
+  ];
+  const gripBaseDoc = [
+    { id: 'sk', kind: 'sketch', profile: 'loop', segments: gripSegs },
+    { id: 'ex', kind: 'extrude', sketch: 'sk', height: 20 },
+  ];
+  const gripBase = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: gripBaseDoc }).outputs[0].brep;
+  const gripVol0 = brepMassProperties(gripBase, 1).volume;
+  const gripTop = gripBase.edges.filter(e => e.name?.endsWith('|ex.top')).map(e => e.name);
+  assert.equal(gripTop.length, 5);
+  let prevDelta = 0;
+  for (const r of [0.5, 1.0, 2.0]) {
+    const res = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [...gripBaseDoc, { id: 'fl', kind: 'fillet', target: 'ex', edges: gripTop, radius: r }],
+    }).outputs.at(-1).brep;
+    const chk = checkBrep(res, { strict: true });
+    assert.equal(chk.valid, true, `grip fillet r=${r}: ${chk.issues.join('; ')}`);
+    const delta = gripVol0 - brepMassProperties(res, 1).volume;
+    assert.ok(delta > 0, `grip fillet r=${r} must remove material`);
+    if (prevDelta > 0) {
+      const ratio = delta / prevDelta;
+      assert.ok(ratio > 3.7 && ratio < 4.2, `grip fillet r=${r} O(r^2) scaling ratio=${ratio}`);
+    }
+    prevDelta = delta;
+  }
+
+  // 2. #5904 p07_chamfer_mixed: line + non-tangent arc + reflex corner + cubic bezier + convex corner + line
+  const p07Segs = [
+    { kind: 'line', start: [-20, -15] },
+    { kind: 'arc', start: [20, -15], center: [14.432235637169978, 0], direction: 'ccw' },
+    { kind: 'nurbs', start: [20, 15], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[20, 15], [5, 28], [-15, 25], [-20, 15]], weights: [1, 1, 1, 1] },
+    { kind: 'line', start: [-20, 15] },
+  ];
+  const p07BaseDoc = [
+    { id: 'sk', kind: 'sketch', profile: 'loop', segments: p07Segs },
+    { id: 'ex', kind: 'extrude', sketch: 'sk', height: 24 },
+  ];
+  const p07Base = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: p07BaseDoc }).outputs[0].brep;
+  const p07Vol0 = brepMassProperties(p07Base, 1).volume;
+  const p07Top = p07Base.edges.filter(e => e.name?.endsWith('|ex.top')).map(e => e.name);
+  assert.equal(p07Top.length, 4);
+  prevDelta = 0;
+  for (const d of [0.5, 1.0, 2.0]) {
+    const res = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [...p07BaseDoc, { id: 'ch', kind: 'chamfer', target: 'ex', edges: p07Top, distance: d }],
+    }).outputs.at(-1).brep;
+    const chk = checkBrep(res, { strict: true });
+    assert.equal(chk.valid, true, `p07 chamfer d=${d}: ${chk.issues.join('; ')}`);
+    const delta = p07Vol0 - brepMassProperties(res, 1).volume;
+    assert.ok(delta > 0, `p07 chamfer d=${d} must remove material`);
+    if (prevDelta > 0) {
+      const ratio = delta / prevDelta;
+      assert.ok(ratio > 3.7 && ratio < 4.2, `p07 chamfer d=${d} O(d^2) scaling ratio=${ratio}`);
+    }
+    prevDelta = delta;
+  }
+});

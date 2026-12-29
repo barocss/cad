@@ -670,3 +670,32 @@ test('thinExtrude to-object (#1378): diverging outward draft refusals, negative 
   assertObliqueTargetCap(slabOut.brep, [0, 0, 10], [0, -1, 1], 0, expectedSlabMaxZ, 6, 'solid-target-direct');
   assertObliqueTargetCap(importStep(exportStep(slabOut)), [0, 0, 10], [0, -1, 1], 0, expectedSlabMaxZ, 6, 'solid-target-step');
 });
+
+test('open mixed line/arc/nurbs chain thin-extrude handles one-side, other-side, and symmetric offsets without dead-zone gaps (#5879)', () => {
+  const mixedSegs = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'arc', start: [25, 0], center: [25, 20], direction: 'ccw' },
+    { kind: 'nurbs', start: [45, 20], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[45, 20], [45, 35], [30, 50], [10, 45]], weights: [1, 1, 1, 1] },
+  ];
+  for (const [wallSide, endCap, minVol, maxVol] of [
+    ['one-side', 'miter', 4400, 4700],
+    ['other-side', 'miter', 4800, 5150],
+    ['symmetric', 'miter', 4600, 4950],
+    ['symmetric', 'round', 4700, 5050],
+  ]) {
+    const snap = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'loop', closed: false, segments: mixedSegs },
+        { id: 'wall', kind: 'thin-extrude', sketch: 'sk', height: 15, wallThickness: 3, wallSide, endCap },
+      ],
+    });
+    const out = outputOf(snap, 'wall');
+    assertStrictValid(out.brep, `${wallSide}/${endCap}`);
+    const vol = massPropertiesOf(out, 1).volume;
+    assert.ok(vol >= minVol && vol <= maxVol, `${wallSide}/${endCap} volume ${vol} outside [${minVol}, ${maxVol}]`);
+  }
+});

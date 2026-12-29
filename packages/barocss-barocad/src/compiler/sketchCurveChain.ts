@@ -1,7 +1,9 @@
-import type { DocPlane, LoopSegment, ModelNode } from '@barocss/cad-model/doc';
+import type { DocPlane, LoopSegment, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
+  cross3,
   evalLengthExpr,
+  normalize3,
   parseKvArgs,
   parseStrictBool,
   parseVec2,
@@ -292,4 +294,135 @@ export function flushCurveChainSketch(
     ...(activeSketch.planeRef !== undefined ? { planeRef: activeSketch.planeRef } : {}),
     profileNode,
   });
+}
+
+/**
+ * Lift an open 2D mixed analytic curve chain (`line` / `arc` / cubic or quadratic `nurbs`)
+ * on `plane` into a single exact piecewise rational cubic 3D `SweepCurvePath`.
+ */
+export function buildOpenLoopSweepCurvePath(
+  profileNode: Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>,
+  plane: DocPlane,
+): SweepCurvePath {
+  const origin = plane.origin.map(Number) as [number, number, number];
+  const n = normalize3(plane.normal.map(Number) as [number, number, number]);
+  const xRaw = plane.xAxis.map(Number) as [number, number, number];
+  const dotXN = xRaw[0] * n[0] + xRaw[1] * n[1] + xRaw[2] * n[2];
+  const xAxis = normalize3([xRaw[0] - dotXN * n[0], xRaw[1] - dotXN * n[1], xRaw[2] - dotXN * n[2]]);
+  const yAxis = cross3(n, xAxis);
+  const to3D = (x: number, y: number): [number, number, number] => [
+    origin[0] + x * xAxis[0] + y * yAxis[0],
+    origin[1] + x * xAxis[1] + y * yAxis[1],
+    origin[2] + x * xAxis[2] + y * yAxis[2],
+  ];
+
+  type CubicSpan = { pts: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]]; ws: [number, number, number, number] };
+  const spans: CubicSpan[] = [];
+  const segs = profileNode.segments;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    const nextStart = i < segs.length - 1 ? segs[i + 1].start : profileNode.end;
+    if (seg.kind === 'line') {
+      const endPt = seg.end ?? nextStart;
+      if (!endPt) throw new Error(`open curve path segment ${i} is missing an end point`);
+      const p0x = Number(seg.start[0]);
+      const p0y = Number(seg.start[1]);
+      const p1x = Number(endPt[0]);
+      const p1y = Number(endPt[1]);
+      const dx = p1x - p0x;
+      const dy = p1y - p0y;
+      spans.push({
+        pts: [
+          to3D(p0x, p0y),
+          to3D(p0x + dx / 3, p0y + dy / 3),
+          to3D(p0x + (2 * dx) / 3, p0y + (2 * dy) / 3),
+          to3D(p1x, p1y),
+        ],
+        ws: [1, 1, 1, 1],
+      });
+    } else if (seg.kind === 'arc') {
+      const endPt = seg.end ?? nextStart;
+      if (!endPt) throw new Error(`open curve path arc segment ${i} is missing an end point`);
+      const sx = Number(seg.start[0]);
+      const sy = Number(seg.start[1]);
+      const ex = Number(endPt[0]);
+      const ey = Number(endPt[1]);
+      const cx = Number(seg.center[0]);
+      const cy = Number(seg.center[1]);
+      const r = Math.hypot(sx - cx, sy - cy);
+      if (!(r > 1e-6)) throw new Error(`open curve path arc segment ${i} has zero radius`);
+      const a0 = Math.atan2(sy - cy, sx - cx);
+      const a1 = Math.atan2(ey - cy, ex - cx);
+      const twoPi = Math.PI * 2;
+      let sweep = seg.direction === 'cw'
+        ? -(((a0 - a1) % twoPi + twoPi) % twoPi)
+        : (((a1 - a0) % twoPi + twoPi) % twoPi);
+      if (Math.abs(sweep) <= 1e-9) sweep = seg.direction === 'cw' ? -twoPi : twoPi;
+      const nArcs = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-5));
+      const dTheta = sweep / nArcs;
+      const w1 = Math.cos(Math.abs(dTheta) * 0.5);
+      const tanHalf = Math.tan(dTheta * 0.5);
+      for (let k = 0; k < nArcs; k++) {
+        const th0 = a0 + k * dTheta;
+        const th1 = th0 + dTheta;
+        const q0x = cx + r * Math.cos(th0);
+        const q0y = cy + r * Math.sin(th0);
+        const q2x = cx + r * Math.cos(th1);
+        const q2y = cy + r * Math.sin(th1);
+        const q1x = q0x - r * Math.sin(th0) * tanHalf;
+        const q1y = q0y + r * Math.cos(th0) * tanHalf;
+        // Exact degree elevation of rational quadratic [q0(1), q1(w1), q2(1)] to rational cubic.
+        const wMid = (1 + 2 * w1) / 3;
+        const denom = 1 + 2 * w1;
+        const c1x = (q0x + 2 * w1 * q1x) / denom;
+        const c1y = (q0y + 2 * w1 * q1y) / denom;
+        const c2x = (2 * w1 * q1x + q2x) / denom;
+        const c2y = (2 * w1 * q1y + q2y) / denom;
+        spans.push({
+          pts: [to3D(q0x, q0y), to3D(c1x, c1y), to3D(c2x, c2y), to3D(q2x, q2y)],
+          ws: [1, wMid, wMid, 1],
+        });
+      }
+    } else if (seg.kind === 'nurbs') {
+      const cps = seg.controlPoints.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
+      const ws = seg.weights ? seg.weights.map(Number) : cps.map(() => 1);
+      if (seg.degree === 3 && cps.length === 4) {
+        spans.push({
+          pts: [to3D(cps[0][0], cps[0][1]), to3D(cps[1][0], cps[1][1]), to3D(cps[2][0], cps[2][1]), to3D(cps[3][0], cps[3][1])],
+          ws: [ws[0], ws[1], ws[2], ws[3]],
+        });
+      } else if (seg.degree === 2 && cps.length === 3) {
+        const denom0 = ws[0] + 2 * ws[1];
+        const denom1 = 2 * ws[1] + ws[2];
+        const c1x = (ws[0] * cps[0][0] + 2 * ws[1] * cps[1][0]) / denom0;
+        const c1y = (ws[0] * cps[0][1] + 2 * ws[1] * cps[1][1]) / denom0;
+        const c2x = (2 * ws[1] * cps[1][0] + ws[2] * cps[2][0]) / denom1;
+        const c2y = (2 * ws[1] * cps[1][1] + ws[2] * cps[2][1]) / denom1;
+        spans.push({
+          pts: [to3D(cps[0][0], cps[0][1]), to3D(c1x, c1y), to3D(c2x, c2y), to3D(cps[2][0], cps[2][1])],
+          ws: [ws[0], denom0 / 3, denom1 / 3, ws[2]],
+        });
+      } else {
+        throw new Error(`open curve path nurbs segment ${i} must be degree 2 (3 control points) or degree 3 (4 control points)`);
+      }
+    }
+  }
+  if (spans.length === 0) {
+    throw new Error('open curve path must contain at least one segment');
+  }
+  const controlPoints: [number, number, number][] = [spans[0].pts[0]];
+  const weights: number[] = [spans[0].ws[0]];
+  const knots: number[] = [0, 0, 0, 0];
+  for (let s = 0; s < spans.length; s++) {
+    const sp = spans[s];
+    controlPoints.push(sp.pts[1], sp.pts[2], sp.pts[3]);
+    weights.push(sp.ws[1], sp.ws[2], sp.ws[3]);
+    const u = s + 1;
+    if (s < spans.length - 1) {
+      knots.push(u, u, u);
+    } else {
+      knots.push(u, u, u, u);
+    }
+  }
+  return { degree: 3, knots, controlPoints, weights };
 }
