@@ -385,7 +385,6 @@ export function buildPlanarLabelIndices(
   labelSize: number,
   labelMin: number,
   labelMax: number,
-  hasCustomRange: boolean,
   glyphContours: Readonly<Record<string, {
     readonly outer: readonly (readonly [number, number])[];
     readonly holes: readonly (readonly (readonly [number, number])[])[];
@@ -432,7 +431,7 @@ export function buildPlanarLabelIndices(
     const raw = labelMin + ((labelMax - labelMin) * i) / count;
     const rounded = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : Number(raw.toFixed(1));
     const val = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
-    const labelStr = !hasCustomRange && val >= 0 && val < 10 ? String(val).padStart(2, '0') : String(val);
+    const labelStr = String(val);
     const chars = [...labelStr].filter((ch) => glyphContours[ch]);
     if (chars.length === 0) continue;
     const widths = chars.map((ch) => (glyphContours[ch].narrow ? strokeW : digitW));
@@ -546,7 +545,7 @@ export function emitPlanarScaleTicks(params: {
   const ticksIdx = labelsMode === 'deg'
     ? reduceBalancedUnionLocal(ctx, [
         ticksBaseIdx,
-        ...buildPlanarLabelIndices(ctx, pHost, outerR, h, count, depth, labelEvery!, labelSize!, labelMin, labelMax, hasCustomLabelRange, glyphContours),
+        ...buildPlanarLabelIndices(ctx, pHost, outerR, h, count, depth, labelEvery!, labelSize!, labelMin, labelMax, glyphContours),
       ])
     : ticksBaseIdx;
   if (mode === 'decal') {

@@ -426,3 +426,40 @@ test('#4004 edgeRadii descending fallback refuses consumed target edges, isolate
     'conflicting seed radii in one tangent chain must refuse with EDGE_RADII_INVALID',
   );
 });
+
+test('#5971: continuity=g2 combined with corner=g2 never emits self-contradicting "use corner: \\"g2\\"" or TS syntax', () => {
+  const box = makeBox(40, 30, 20);
+  const allEdges = box.edges.map(e => e.name).filter(Boolean);
+
+  // 1. continuity: 'g2' + corner: 'g2' on box all edges -> refuses without contradicting corner=g2 or leaking TS syntax
+  assert.throws(
+    () => finishBrepEdges(box, allEdges, 2, 'fillet', 'fg2_c2', { continuity: 'g2', corner: 'g2' }),
+    err => {
+      const diag = kernelDiagnosticOf(err);
+      const msg = String(err?.message ?? '');
+      return (
+        diag?.diagnosticCode === 'G2_FILLET_UNSUPPORTED_TOPOLOGY' &&
+        !msg.includes('corner: "g2"') &&
+        /continuity=g1 with corner=g2/.test(msg)
+      );
+    },
+  );
+
+  // 2. continuity: 'g2' without corner: 'g2' on 3-edge box corner -> refuses with clean barocad-aligned hint
+  assert.throws(
+    () => finishBrepEdges(box, allEdges, 2, 'fillet', 'fg2_only', { continuity: 'g2' }),
+    err => {
+      const diag = kernelDiagnosticOf(err);
+      const msg = String(err?.message ?? '');
+      return (
+        diag?.diagnosticCode === 'G2_FILLET_UNSUPPORTED_TOPOLOGY' &&
+        !msg.includes('corner: "g2"') &&
+        /continuity=g1 with corner=g2/.test(msg)
+      );
+    },
+  );
+
+  // 3. Suggested remediation continuity: 'g1' + corner: 'g2' succeeds with strict B-Rep
+  const okRes = finishBrepEdges(box, allEdges, 2, 'fillet', 'fg1_c2', { continuity: 'g1', corner: 'g2' });
+  assert.equal(checkBrep(okRes, { strict: true }).valid, true);
+});

@@ -741,7 +741,11 @@ export function shellOf(part: Part, t: number, open: string[], at: string, fail:
     if (!part.history && part.moved) {
       const { from, m, o } = part.moved, k = Math.cbrt(Math.abs(m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])));
       const inner = shellOf(from, t / k, open, at, fail);
-      return { solid: affine(inner.solid, m, o), ...(inner.mass ? { mass: (d: number) => movedMass(inner.mass!(d), m, o) } : {}) };
+      return {
+        solid: affine(inner.solid, m, o),
+        ...(inner.mass ? { mass: (d: number) => movedMass(inner.mass!(d), m, o) } : {}),
+        ...(inner.revolved || inner.moved ? { moved: { from: inner, m, o } } : {}),
+      };
     }
   }
   const made = shellPart(part, t, open, at, fail, expect);

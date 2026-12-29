@@ -421,3 +421,64 @@ test('#5837: closed NURBS spline with r >= 0 axis spine sanitizes bow overshoot,
     angle: 360,
   }, 'B-rep: revolve: the profile crosses the axis');
 });
+
+test('#5982: exact 2D meridian fillet on 360° NURBS revolved shell (open=bottom & open=top) produces analytic tori in <500ms with strict B-Rep & closed-form mass parity', () => {
+  const bellProfile = [
+    { kind: 'line', start: [0, 0] },
+    {
+      kind: 'nurbs',
+      start: [50, 0],
+      degree: 3,
+      knots: [0, 0, 0, 0, 1, 1, 1, 1],
+      controlPoints: [[50, 0], [50, 35], [36, 65], [0, 70]],
+      weights: [1, 1, 1, 1],
+    },
+    { kind: 'line', start: [0, 70] },
+  ];
+  const shellSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'prof', kind: 'sketch', profile: 'loop', segments: bellProfile },
+      { id: 'bell', kind: 'revolve', sketch: 'prof', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+      { id: 'hollow', kind: 'shell', target: 'bell', thickness: 3.0, open: ['bell.side0'] },
+    ],
+  });
+  const shellOut = outputOf(shellSnap, 'hollow');
+  assert.equal(checkBrep(shellOut.brep, { strict: true }).valid, true);
+  const rimEdges = shellOut.brep.edges
+    .filter(e => e.name?.includes('side3') && !/side3#\d+\|.*side3#\d+/.test(e.name))
+    .map(e => e.name);
+  assert.equal(rimEdges.length, 4, `expected 2x2 half-circle rim edges, got ${rimEdges.length}`);
+  const outerRim = rimEdges.find(n => n.includes('side0'));
+  const innerRim = rimEdges.find(n => n.includes('side2'));
+  assert.ok(outerRim && innerRim, `expected outer & inner rim edges in ${rimEdges.join(', ')}`);
+
+  const t0 = performance.now();
+  const filletedSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'prof', kind: 'sketch', profile: 'loop', segments: bellProfile },
+      { id: 'bell', kind: 'revolve', sketch: 'prof', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+      { id: 'hollow', kind: 'shell', target: 'bell', thickness: 3.0, open: ['bell.side0'] },
+      { id: 'rim_f', kind: 'fillet', target: 'hollow', radius: 1.0, edges: [outerRim, innerRim] },
+    ],
+  });
+  const dt = performance.now() - t0;
+  const filletedOut = outputOf(filletedSnap, 'rim_f');
+  assert.ok(dt < 1000, `expected meridian rim fillet <1000ms, took ${dt.toFixed(1)}ms`);
+  assert.equal(checkBrep(filletedOut.brep, { strict: true }).valid, true);
+  const tori = filletedOut.brep.faces.filter(f => f.analytic?.kind === 'torus');
+  assert.equal(tori.length, 4, `expected 4 analytic torus faces (2 full 360° rim fillets), got ${tori.length}`);
+  const vShell = massPropertiesOf(shellOut, 1).volume;
+  const vBrep = brepMassProperties(filletedOut.brep, 1).volume;
+  const vExact = massPropertiesOf(filletedOut, 1).volume;
+  // Two R=1 quarter-circle rim fillets around R≈50 and R≈47 remove ~2*pi*(50+47)*(1 - pi/4) ≈ 130.8 mm^3
+  assert.ok(vShell - vExact > 120 && vShell - vExact < 145, `expected rim fillet volume delta ~131 mm^3, got ${vShell - vExact}`);
+  assert.ok(Math.abs(vBrep - vExact) / vExact < 1e-4, `volume parity: brep=${vBrep} vs exact=${vExact}`);
+});

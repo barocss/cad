@@ -172,7 +172,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       for (const vId of new Set(e.vertices)) {
         const inc = atVertex.get(vId) ?? [], chainHere = [...new Set(inc.filter(x => chain.has(x.id)))];
         if (chainHere.length >= 3)
-          refuseG2(`vertex ${vId} has ${chainHere.length} G2 fillet edges meeting; use corner: "g2" for 3+ edge smooth corner patches.`, chainHere.map(x => x.name ?? x.id), 'Use corner: "g2" on 3+ edge corners, or apply G2 continuity to non-intersecting planar edges.', chainHere.length, 2);
+          refuseG2(`vertex ${vId} has ${chainHere.length} G2 fillet edges meeting; use continuity=g1 with corner=g2 for 3+ edge smooth corner patches, or apply continuity=g2 to non-intersecting straight planar edges.`, chainHere.map(x => x.name ?? x.id), 'Use continuity=g1 with corner=g2 on 3+ edge corners, or apply continuity=g2 to non-intersecting planar edges.', chainHere.length, 2);
         const otherFaces = new Set<string>();
         for (const oe of inc) for (const u of usesOf.get(oe.id) ?? []) if (!edgeFaceIds.has(u.face.id)) otherFaces.add(u.face.id);
         if (chainHere.length === 1 && otherFaces.size > 1)

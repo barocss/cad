@@ -12,6 +12,7 @@ import { faceReach, finishBrepEdges, guardTangentEdges, type ChamferProfile, typ
 import { finishTopology, validateStraightPlanarFillets } from '../blend/edge-finish-rings.js';
 import { chamferLegs, geoOf, isStraightCurve } from '../blend/edge-finish-reach.js';
 import { expectOf } from './part-expect.js';
+import { filletRevolvedMeridian } from './part-revolve-nurbs-shell.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, lerp, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, triCross, unitCross, midpoint3, div3, dot2, cross2, addScaled2 } from '../core/vec3.js';
 import { brepOf, profiling, planarBoolean, planarBrep } from './part-runtime.js';
@@ -118,6 +119,12 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       return () => {
         const t = target[0], kind = f.kind as 'chamfer' | 'fillet', reports: FilletReport[] = [];
         const targetId = typeof f.target === 'string' && f.target.length ? f.target : 'target';
+        if (kind === 'fillet' && !authored && !shape && !cliffOptions && !finishExpect) {
+          const revFillet = filletRevolvedMeridian(t, f.edges as string[], size, at, targetId);
+          if (revFillet) {
+            return { kind: 'solid', parts: [revFillet] };
+          }
+        }
         const radii = authored && atChainEnds(authored, k.brepOf(t, targetId), f.edges as string[], fail, kind, finishExpect);
         const targets = !shape && !continuity && !resolvedEdgeRadii && !corner ? new Set<string>() : undefined;
         const singleConvexEdge = authored?.length === 4 && authored.some(point => point.fraction !== undefined);

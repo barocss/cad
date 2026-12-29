@@ -437,5 +437,58 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     }
     if (match && !out.includes(name)) out.push(name);
   }
+
+  // Fallback for curved/arched tops & bottoms (#5967) and tilted cap faces where no single
+  // horizontal planar face sits entirely at maxZ/minZ: select non-smooth boundary rim edges of
+  // upward/downward-facing extreme faces reaching maxZ/minZ without picking opposite-extreme edges.
+  if (out.length === 0 && (filter === 'top' || filter === 'bottom')) {
+    const isTop = filter === 'top';
+    const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    const dihedralTol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
+    const trisByFace = outerTrisByFace ?? buildFaceTriangles(mesh);
+    const segsByEdge = outerSegsByEdge ?? collectEdgeSegments(mesh);
+    const extremeFaces = new Set<number>();
+    for (const [fIdx, tris] of trisByFace) {
+      let nx = 0, ny = 0, nz = 0;
+      let fMinZ = Infinity;
+      let fMaxZ = -Infinity;
+      for (let i = 0; i < tris.length; i++) {
+        const t = tris[i];
+        nx += t.nx;
+        ny += t.ny;
+        nz += t.nz;
+        if (t.az < fMinZ) fMinZ = t.az;
+        if (t.bz < fMinZ) fMinZ = t.bz;
+        if (t.cz < fMinZ) fMinZ = t.cz;
+        if (t.az > fMaxZ) fMaxZ = t.az;
+        if (t.bz > fMaxZ) fMaxZ = t.bz;
+        if (t.cz > fMaxZ) fMaxZ = t.cz;
+      }
+      const nUnit = unitVec3(nx, ny, nz);
+      if (!nUnit) continue;
+      if (isTop ? (fMaxZ >= maxZ - tol && nUnit[2] > 0.35) : (fMinZ <= minZ + tol && nUnit[2] < -0.35)) {
+        extremeFaces.add(fIdx);
+      }
+    }
+    if (extremeFaces.size > 0) {
+      for (const e of edges) {
+        const name = e.names?.[0];
+        if (!name || !e.faces || !e.faces.some((f) => extremeFaces.has(f))) continue;
+        if (e.faces.length >= 2 && classifyEdgeDihedral(mesh, e, trisByFace, segsByEdge, dihedralTol) === 'smooth') {
+          continue;
+        }
+        let eMinZ = Math.min(e.a[2], e.b[2]);
+        let eMaxZ = Math.max(e.a[2], e.b[2]);
+        if (!e.straight) {
+          for (const p of getCurvedPoints(e.index)) {
+            if (p[2] < eMinZ) eMinZ = p[2];
+            if (p[2] > eMaxZ) eMaxZ = p[2];
+          }
+        }
+        if (isTop ? eMaxZ <= minZ + tol : eMinZ >= maxZ - tol) continue;
+        if (!out.includes(name)) out.push(name);
+      }
+    }
+  }
   return out;
 }

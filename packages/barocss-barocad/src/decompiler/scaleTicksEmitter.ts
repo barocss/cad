@@ -1,5 +1,6 @@
 import { bodyKey, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { getUpstreamNodeRefs } from '../compiler/pathAndSweepBuilders.js';
+import { defaultScaleTicksMajorEvery } from '../compiler/scaleTicksBuilder.js';
 import type { DecompileTransformContext } from './transformFolding.js';
 import { fmtNum } from './transformFolding.js';
 
@@ -84,7 +85,8 @@ function hasRotateTransform(nodes: readonly ModelNode[], rootIdx: number): boole
 function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode: 'decal' | 'engrave'): string {
   const sideArg = spec.side ? ` side=${spec.side}` : '';
   const rArg = spec.r !== undefined ? ` r=${fmtNum(spec.r)}` : '';
-  const majorArg = spec.majorEvery !== 5 ? ` major_every=${spec.majorEvery}` : '';
+  const omitMajor = spec.majorEvery === 5 && defaultScaleTicksMajorEvery(spec.count) === 5;
+  const majorArg = omitMajor ? '' : ` major_every=${spec.majorEvery}`;
   const hArg = ` h=${fmtNum(spec.h)}`;
   const widthArg = ` width=${fmtNum(spec.width)}`;
   const depthArg = ` depth=${fmtNum(spec.depth)}`;

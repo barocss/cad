@@ -3988,3 +3988,42 @@ test('#5897, #5896, #5832 diagnostics: edge-length cap, APPROX_TOLERANCE_NOT_MET
   assert.equal(partialDiag.kind, 'geometry_refused');
   assert.equal(partialDiag.severity, 'warning');
 });
+
+test('#5967/#5971: 0-match edge filter suggests actionable candidates, and continuity=g2 corner=g2 never emits self-contradicting TS guidance', () => {
+  // 1. #5967: 0-match semantic edge filter warning lists available non-empty filter candidates
+  const noTop = compileBarocad('dome d r=20\nfillet d r=1 edges=top');
+  assert.equal(noTop.ok, true);
+  if (noTop.ok) {
+    assert.equal(noTop.warnings.length, 1);
+    assert.match(noTop.warnings[0], /edges=top matched 0 edges; try edges=.*all \(1\).*bottom \(1\)/i);
+  }
+
+  // 2. #5971: continuity=g2 corner=g2 refuses cleanly without self-contradicting `use corner: "g2"` or TS syntax leak
+  const g2c2 = compileBarocad('box b size=[40,30,20] at=[0,0,0] anchor=base\nfillet b r=2 edges=all continuity=g2 corner=g2');
+  assert.equal(g2c2.ok, false);
+  if (!g2c2.ok) {
+    const err = g2c2.errors.join('\n');
+    assert.doesNotMatch(err, /corner:\s*"g2"/, 'must not leak TypeScript object syntax corner: "g2"');
+    assert.match(err, /continuity=g1 with corner=g2/i);
+    assert.equal(g2c2.diagnostic?.kind, 'geometry_refused');
+    assert.equal(g2c2.diagnostic?.remediation?.parameter, 'continuity');
+    assert.deepEqual(g2c2.diagnostic?.remediation?.candidates, ['g1']);
+  }
+
+  // 3. #5971: continuity=g2 alone on 3-edge box corners also uses clean .barocad syntax (no TS leak)
+  const g2Only = compileBarocad('box b size=[40,30,20] at=[0,0,0] anchor=base\nfillet b r=2 edges=all continuity=g2');
+  assert.equal(g2Only.ok, false);
+  if (!g2Only.ok) {
+    assert.doesNotMatch(g2Only.errors.join('\n'), /corner:\s*"g2"/);
+    assert.match(g2Only.errors.join('\n'), /continuity=g1 with corner=g2/i);
+    assert.equal(g2Only.diagnostic?.kind, 'geometry_refused');
+  }
+
+  // 4. Following the remediation (`continuity=g1 corner=g2`) succeeds with lossless round-trip
+  const g1c2 = verifyBarocadScript('box b size=[40,30,20] at=[0,0,0] anchor=base\nfillet b r=2 edges=all continuity=g1 corner=g2', {
+    strictBrep: true,
+    checkRoundTrip: true,
+  });
+  assert.equal(g1c2.ok, true, g1c2.errors.join('; '));
+  assert.ok((g1c2.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});

@@ -20,12 +20,13 @@ import {
   evaluateNurbs2,
   evaluateNurbs2D1,
   nurbs2Domain,
+  restrictNurbs2Interval,
   reverseNurbs2,
 } from '../nurbs/curves/nurbs-subcurve-2d.js';
 import { addToMapSet } from '../core/kernel-ssot-utils.js';
-import type { XY } from '../types.js';
+import type { Point, XY } from '../types.js';
 import type { Part, Tools } from './part-model.js';
-import { brepOf } from './part-runtime.js';
+import { affine, brepOf, movedMass } from './part-runtime.js';
 
 interface OffsetPiece {
   readonly kind: 'line' | 'nurbs';
@@ -775,5 +776,472 @@ export function shellRevolvedNurbs(
   return {
     solid: { kind: 'brep', brep },
     mass: density => revolveMassProperties(shellInput, density),
+    revolved: shellInput,
   };
+}
+
+type Mat3Tuple = readonly [number, number, number, number, number, number, number, number, number];
+
+function mulMat3(a: Mat3Tuple, b: Mat3Tuple): [number, number, number, number, number, number, number, number, number] {
+  return [
+    a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+    a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+    a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+    a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+    a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+    a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+    a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+    a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+    a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+  ];
+}
+
+function unwrapRevolvedNurbsPart(
+  part: Part,
+): { revolved: RevolveInput; m?: Mat3Tuple; o?: Point; scale: number } | null {
+  if (part.revolved) {
+    return part.revolved.profile.some(s => s.kind === 'nurbs')
+      ? { revolved: part.revolved, scale: 1 }
+      : null;
+  }
+  if (!part.moved) return null;
+  let cur: Part = part;
+  let m: Mat3Tuple = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  let o: Point = [0, 0, 0];
+  let depth = 0;
+  while (!cur.revolved && cur.moved && depth < 16) {
+    const stepM = cur.moved.m;
+    const stepO = cur.moved.o;
+    o = [
+      o[0] + m[0] * stepO[0] + m[1] * stepO[1] + m[2] * stepO[2],
+      o[1] + m[3] * stepO[0] + m[4] * stepO[1] + m[5] * stepO[2],
+      o[2] + m[6] * stepO[0] + m[7] * stepO[1] + m[8] * stepO[2],
+    ];
+    m = mulMat3(m, stepM);
+    cur = cur.moved.from;
+    depth++;
+  }
+  if (!cur.revolved || !cur.revolved.profile.some(s => s.kind === 'nurbs')) return null;
+  const det = m[0] * (m[4] * m[8] - m[5] * m[7])
+    - m[1] * (m[3] * m[8] - m[5] * m[6])
+    + m[2] * (m[3] * m[7] - m[4] * m[6]);
+  const scale = Math.cbrt(Math.abs(det));
+  if (!Number.isFinite(scale) || scale <= 1e-9) return null;
+  const k2 = scale * scale;
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      const dotCol = m[i] * m[j] + m[3 + i] * m[3 + j] + m[6 + i] * m[6 + j];
+      const expected = i === j ? k2 : 0;
+      if (Math.abs(dotCol - expected) > 1e-6 * k2) return null;
+    }
+  }
+  return { revolved: cur.revolved, m, o, scale };
+}
+
+function segmentEndTangent2D(seg: ProfileSegment, atEnd: boolean): XY {
+  if (seg.kind === 'line') return unit2D(seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]);
+  if (seg.kind === 'arc') {
+    const sign = Math.sign(seg.sweep) || 1;
+    const ang = atEnd ? seg.startAngle + seg.sweep : seg.startAngle;
+    return unit2D(-Math.sin(ang) * sign, Math.cos(ang) * sign);
+  }
+  const [u0, u1] = nurbs2Domain(seg);
+  const u = atEnd ? u1 : u0;
+  let d1 = evaluateNurbs2D1(seg, u);
+  if (Math.hypot(d1.derivative[0], d1.derivative[1]) <= 1e-12) {
+    const eps = (u1 - u0) * 1e-5;
+    d1 = evaluateNurbs2D1(seg, atEnd ? u1 - eps : u0 + eps);
+  }
+  return unit2D(d1.derivative[0], d1.derivative[1]);
+}
+
+interface MeridianCornerFillet {
+  readonly cornerIdx: number;
+  readonly side: 1 | -1;
+  readonly center: XY;
+  readonly pA: XY;
+  readonly pB: XY;
+  readonly trimAEndLine?: number;
+  readonly trimAEndNurbsU?: number;
+  readonly trimAEndArcAng?: number;
+  readonly trimBStartLine?: number;
+  readonly trimBStartNurbsU?: number;
+  readonly trimBStartArcAng?: number;
+}
+
+function solveMeridianCornerFillet(
+  cornerIdx: number,
+  segA: ProfileSegment,
+  segB: ProfileSegment,
+  r: number,
+  signedRho: (p: XY) => number,
+): MeridianCornerFillet | null {
+  const V = segA.end;
+  const tA = segmentEndTangent2D(segA, true);
+  const tB = segmentEndTangent2D(segB, false);
+  const turn = tA[0] * tB[1] - tA[1] * tB[0];
+  if (Math.abs(turn) <= 1e-6) return null;
+  const side: 1 | -1 = turn > 0 ? 1 : -1;
+
+  const verifyArcValid = (pA: XY, pB: XY, center: XY, tanA: XY, tanB: XY): boolean => {
+    if (Math.abs(dist2D(pA, center) - r) > 1e-6 || Math.abs(dist2D(pB, center) - r) > 1e-6) return false;
+    const a0 = Math.atan2(pA[1] - center[1], pA[0] - center[0]);
+    const a1 = Math.atan2(pB[1] - center[1], pB[0] - center[0]);
+    let sweep = a1 - a0;
+    if (side > 0) {
+      while (sweep <= 0) sweep += 2 * Math.PI;
+    } else {
+      while (sweep >= 0) sweep -= 2 * Math.PI;
+    }
+    if (Math.abs(sweep) <= 1e-4 || Math.abs(sweep) >= Math.PI - 1e-4) return false;
+    const arcTanA: XY = [-Math.sin(a0) * side, Math.cos(a0) * side];
+    const arcTanB: XY = [-Math.sin(a1) * side, Math.cos(a1) * side];
+    if (arcTanA[0] * tanA[0] + arcTanA[1] * tanA[1] < 1 - 1e-6) return false;
+    if (arcTanB[0] * tanB[0] + arcTanB[1] * tanB[1] < 1 - 1e-6) return false;
+    for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+      const ang = a0 + sweep * frac;
+      const pt: XY = [center[0] + r * Math.cos(ang), center[1] + r * Math.sin(ang)];
+      if (signedRho(pt) <= 1e-4) return false;
+    }
+    return true;
+  };
+
+  // Case 1: Line - Line
+  if (segA.kind === 'line' && segB.kind === 'line') {
+    const cosAng = Math.max(-1, Math.min(1, tA[0] * tB[0] + tA[1] * tB[1]));
+    const d = r * Math.tan(Math.acos(cosAng) * 0.5);
+    if (!(d > 1e-6) || d >= segA.length - 1e-5 || d >= segB.length - 1e-5) return null;
+    const pA: XY = [V[0] - d * tA[0], V[1] - d * tA[1]];
+    const pB: XY = [V[0] + d * tB[0], V[1] + d * tB[1]];
+    const nA: XY = [-tA[1], tA[0]];
+    const center: XY = [pA[0] + side * r * nA[0], pA[1] + side * r * nA[1]];
+    if (!verifyArcValid(pA, pB, center, tA, tB)) return null;
+    return { cornerIdx, side, center, pA, pB, trimAEndLine: d, trimBStartLine: d };
+  }
+
+  // Case 2: Line - NURBS or NURBS - Line
+  const aIsNurbs = segA.kind === 'nurbs' && segB.kind === 'line';
+  const bIsNurbs = segA.kind === 'line' && segB.kind === 'nurbs';
+  if (aIsNurbs || bIsNurbs) {
+    const lineSeg = (aIsNurbs ? segB : segA) as Extract<ProfileSegment, { kind: 'line' }>;
+    const nurbsSeg = (aIsNurbs ? segA : segB) as Extract<ProfileSegment, { kind: 'nurbs' }>;
+    const tL = unit2D(lineSeg.end[0] - lineSeg.start[0], lineSeg.end[1] - lineSeg.start[1]);
+    const nL: XY = [-tL[1], tL[0]];
+    const awayL: XY = aIsNurbs ? tL : [-tL[0], -tL[1]];
+    const [u0, u1] = nurbs2Domain(nurbsSeg);
+    const uCorner = aIsNurbs ? u1 : u0;
+    const uFar = aIsNurbs ? u0 : u1;
+
+    const evalAt = (u: number) => {
+      const d1 = evaluateNurbs2D1(nurbsSeg, u);
+      const tc = unit2D(d1.derivative[0], d1.derivative[1]);
+      const nc: XY = [-tc[1], tc[0]];
+      const center: XY = [d1.point[0] + side * r * nc[0], d1.point[1] + side * r * nc[1]];
+      const res = (center[0] - V[0]) * nL[0] + (center[1] - V[1]) * nL[1] - side * r;
+      const sL = (center[0] - V[0]) * awayL[0] + (center[1] - V[1]) * awayL[1];
+      return { u, pt: d1.point as XY, tan: tc, center, res, sL };
+    };
+
+    const samples = 64;
+    let prev = evalAt(uCorner);
+    let bracket: [number, number] | null = null;
+    for (let k = 1; k <= samples; k++) {
+      const u = uCorner + ((uFar - uCorner) * k) / samples;
+      const cur = evalAt(u);
+      if (Math.abs(cur.res) <= 1e-12 && cur.sL > 1e-6) {
+        bracket = [u, u];
+        break;
+      }
+      if ((prev.res <= 0 && cur.res >= 0) || (prev.res >= 0 && cur.res <= 0)) {
+        if (Math.max(prev.sL, cur.sL) > 0) {
+          bracket = [prev.u, cur.u];
+          break;
+        }
+      }
+      prev = cur;
+    }
+    if (!bracket) return null;
+
+    let lo = bracket[0];
+    let hi = bracket[1];
+    let fLo = evalAt(lo).res;
+    for (let iter = 0; iter < 54 && Math.abs(hi - lo) > 1e-14 * Math.max(1, Math.abs(u1 - u0)); iter++) {
+      const mid = 0.5 * (lo + hi);
+      const fMid = evalAt(mid).res;
+      if ((fLo <= 0 && fMid <= 0) || (fLo >= 0 && fMid >= 0)) {
+        lo = mid;
+        fLo = fMid;
+      } else {
+        hi = mid;
+      }
+    }
+    const uStar = 0.5 * (lo + hi);
+    const margin = 1e-5 * Math.abs(u1 - u0);
+    if (uStar <= Math.min(u0, u1) + margin || uStar >= Math.max(u0, u1) - margin) return null;
+    const sol = evalAt(uStar);
+    if (Math.abs(sol.res) > 1e-6) return null;
+    const pL: XY = [sol.center[0] - side * r * nL[0], sol.center[1] - side * r * nL[1]];
+    const sL = (pL[0] - V[0]) * awayL[0] + (pL[1] - V[1]) * awayL[1];
+    if (!(sL > 1e-6) || sL >= lineSeg.length - 1e-5) return null;
+
+    const pA = aIsNurbs ? sol.pt : pL;
+    const pB = aIsNurbs ? pL : sol.pt;
+    const tanA = aIsNurbs ? sol.tan : tL;
+    const tanB = aIsNurbs ? tL : sol.tan;
+    if (!verifyArcValid(pA, pB, sol.center, tanA, tanB)) return null;
+    return aIsNurbs
+      ? { cornerIdx, side, center: sol.center, pA, pB, trimAEndNurbsU: uStar, trimBStartLine: sL }
+      : { cornerIdx, side, center: sol.center, pA, pB, trimAEndLine: sL, trimBStartNurbsU: uStar };
+  }
+
+  // Case 3: Line - Arc or Arc - Line
+  const aIsArc = segA.kind === 'arc' && segB.kind === 'line';
+  const bIsArc = segA.kind === 'line' && segB.kind === 'arc';
+  if (aIsArc || bIsArc) {
+    const lineSeg = (aIsArc ? segB : segA) as Extract<ProfileSegment, { kind: 'line' }>;
+    const arcSeg = (aIsArc ? segA : segB) as Extract<ProfileSegment, { kind: 'arc' }>;
+    const tL = unit2D(lineSeg.end[0] - lineSeg.start[0], lineSeg.end[1] - lineSeg.start[1]);
+    const nL: XY = [-tL[1], tL[0]];
+    const awayL: XY = aIsArc ? tL : [-tL[0], -tL[1]];
+    const signSweep = Math.sign(arcSeg.sweep) || 1;
+    const rOff = arcSeg.radius - side * signSweep * r;
+    if (!(rOff > 1e-6)) return null;
+    const linePt: XY = [V[0] + side * r * nL[0], V[1] + side * r * nL[1]];
+    const relX = linePt[0] - arcSeg.center[0];
+    const relY = linePt[1] - arcSeg.center[1];
+    const bCoef = relX * awayL[0] + relY * awayL[1];
+    const cCoef = relX * relX + relY * relY - rOff * rOff;
+    const disc = bCoef * bCoef - cCoef;
+    if (disc < 0) return null;
+    const sq = Math.sqrt(disc);
+    const roots = [-bCoef - sq, -bCoef + sq].filter(s => s > 1e-6 && s < lineSeg.length - 1e-5).sort((x, y) => x - y);
+    for (const sL of roots) {
+      const center: XY = [linePt[0] + sL * awayL[0], linePt[1] + sL * awayL[1]];
+      const ang = Math.atan2(center[1] - arcSeg.center[1], center[0] - arcSeg.center[0]);
+      let relAng = ang - arcSeg.startAngle;
+      if (signSweep > 0) {
+        while (relAng < -1e-9) relAng += 2 * Math.PI;
+        while (relAng > 2 * Math.PI + 1e-9) relAng -= 2 * Math.PI;
+        if (relAng <= 1e-5 || relAng >= arcSeg.sweep - 1e-5) continue;
+      } else {
+        while (relAng > 1e-9) relAng -= 2 * Math.PI;
+        while (relAng < -2 * Math.PI - 1e-9) relAng += 2 * Math.PI;
+        if (relAng >= -1e-5 || relAng <= arcSeg.sweep + 1e-5) continue;
+      }
+      const pArc: XY = [arcSeg.center[0] + arcSeg.radius * Math.cos(ang), arcSeg.center[1] + arcSeg.radius * Math.sin(ang)];
+      const pL: XY = [center[0] - side * r * nL[0], center[1] - side * r * nL[1]];
+      const tArc: XY = [-Math.sin(ang) * signSweep, Math.cos(ang) * signSweep];
+      const pA = aIsArc ? pArc : pL;
+      const pB = aIsArc ? pL : pArc;
+      const tanA = aIsArc ? tArc : tL;
+      const tanB = aIsArc ? tL : tArc;
+      if (!verifyArcValid(pA, pB, center, tanA, tanB)) continue;
+      const absAng = arcSeg.startAngle + relAng;
+      return aIsArc
+        ? { cornerIdx, side, center, pA, pB, trimAEndArcAng: absAng, trimBStartLine: sL }
+        : { cornerIdx, side, center, pA, pB, trimAEndLine: sL, trimBStartArcAng: absAng };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Exact 2D meridian-plane fillet fast path for full-turn (360 deg) revolved NURBS/bezier solids
+ * and revolved NURBS shells (#5982). Replaces slow 3D rolling-ball + general NURBS Booleans with
+ * exact 2D Line-NURBS/Line-Line/Line-Arc tangent fillet arcs revolved 360 deg into analytic tori.
+ */
+export function filletRevolvedMeridian(
+  part: Part,
+  names: readonly string[],
+  size: number,
+  at: string,
+  targetId = 'target',
+): Part | null {
+  if (!(size > 0) || !names.length) return null;
+  const unwrapped = unwrapRevolvedNurbsPart(part);
+  if (!unwrapped) return null;
+  const { revolved, m, o, scale } = unwrapped;
+  if (revolved.angle !== 360 || revolved.holes?.length) return null;
+
+  const brep = brepOf(part, targetId);
+  const edgeByName = new Map<string, (typeof brep.edges)[number]>();
+  for (const e of brep.edges) {
+    edgeByName.set(e.id, e);
+    if (e.name) edgeByName.set(e.name, e);
+  }
+  const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+  const faceById = new Map(brep.faces.map(f => [f.id, f]));
+
+  const loop0 = buildProfileLoop(revolved.profile, { maximumSegments: 1024 });
+  const built = loop0.segments;
+  const n = built.length;
+  if (n < 3) return null;
+
+  const [dx, dy] = revolved.axis.direction;
+  const dl = Math.hypot(dx, dy);
+  if (!(dl > 0)) return null;
+  const d: XY = [dx / dl, dy / dl];
+  const s0: XY = [-d[1], d[0]];
+  const A: XY = revolved.axis.origin;
+  const rhoOf = (p: XY): number => (p[0] - A[0]) * s0[0] + (p[1] - A[1]) * s0[1];
+  const tolOf = (p: XY): number => 1e-7 * Math.max(1, Math.abs(p[0]), Math.abs(p[1]));
+  const onAxis = (p: XY): boolean => Math.abs(rhoOf(p)) <= tolOf(p);
+  const sideSign = Math.sign(
+    built.reduce((acc, seg) => {
+      const p: XY = seg.kind === 'nurbs'
+        ? evaluateNurbs2(seg, 0.5 * (nurbs2Domain(seg)[0] + nurbs2Domain(seg)[1]))
+        : [0.5 * (seg.start[0] + seg.end[0]), 0.5 * (seg.start[1] + seg.end[1])];
+      return acc + rhoOf(p);
+    }, 0),
+  ) || 1;
+  const signedRho = (p: XY): number => rhoOf(p) * sideSign;
+  const axial = built.map(seg => seg.kind === 'line' && onAxis(seg.start) && onAxis(seg.end));
+
+  const idPrefix = revolved.id ? `${revolved.id}.` : '';
+  const tags = built.map((_, i) =>
+    revolved.sideTags ? `side[${revolved.sideTags[loop0.reversed ? n - 1 - i : i]}]` : `side${i}`,
+  );
+  const tagToSegIdx = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    const arr = tagToSegIdx.get(tags[i]) ?? [];
+    arr.push(i);
+    tagToSegIdx.set(tags[i], arr);
+  }
+  const parseFaceTag = (faceName: string | undefined): string | null => {
+    if (!faceName) return null;
+    const raw = idPrefix && faceName.startsWith(idPrefix) ? faceName.slice(idPrefix.length) : faceName;
+    const stripped = raw.replace(/#\d+$/, '');
+    return stripped.length ? stripped : null;
+  };
+
+  const cornerIndices = new Set<number>();
+  for (const name of names) {
+    const e = edgeByName.get(name);
+    if (!e) return null;
+    const adjFaces = brep.coedges
+      .filter(c => c.edge === e.id)
+      .map(c => faceById.get(loopFace.get(c.loop) ?? '')!)
+      .filter(Boolean);
+    if (adjFaces.length !== 2) return null;
+    const t0 = parseFaceTag(adjFaces[0].name);
+    const t1 = parseFaceTag(adjFaces[1].name);
+    if (!t0 || !t1 || t0 === t1) return null;
+    const idxs0 = tagToSegIdx.get(t0);
+    const idxs1 = tagToSegIdx.get(t1);
+    if (!idxs0 || idxs0.length !== 1 || !idxs1 || idxs1.length !== 1) return null;
+    const i0 = idxs0[0];
+    const i1 = idxs1[0];
+    let cornerIdx = -1;
+    if ((i0 + 1) % n === i1) cornerIdx = i0;
+    else if ((i1 + 1) % n === i0) cornerIdx = i1;
+    else return null;
+    const nextIdx = (cornerIdx + 1) % n;
+    if (axial[cornerIdx] || axial[nextIdx]) return null;
+    if (signedRho(built[cornerIdx].end) <= 1e-4) return null;
+    cornerIndices.add(cornerIdx);
+  }
+  if (cornerIndices.size === 0) return null;
+
+  const localR = size / scale;
+  const cornerSolutions = new Map<number, MeridianCornerFillet>();
+  for (const cIdx of cornerIndices) {
+    const sol = solveMeridianCornerFillet(cIdx, built[cIdx], built[(cIdx + 1) % n], localR, signedRho);
+    if (!sol) return null;
+    cornerSolutions.set(cIdx, sol);
+  }
+
+  // Build trimmed meridian loop + spliced exact circular fillet arcs.
+  const newProfile: ProfileSegmentInput[] = [];
+  for (let i = 0; i < n; i++) {
+    const seg = built[i];
+    const prevCorner = cornerSolutions.get((i - 1 + n) % n);
+    const nextCorner = cornerSolutions.get(i);
+    if (seg.kind === 'line') {
+      const startTrim = prevCorner?.trimBStartLine ?? 0;
+      const endTrim = nextCorner?.trimAEndLine ?? 0;
+      if (startTrim + endTrim >= seg.length - 1e-5) return null;
+      const startPt = prevCorner ? prevCorner.pB : seg.start;
+      newProfile.push({ kind: 'line', start: startPt });
+    } else if (seg.kind === 'arc') {
+      const a0 = prevCorner?.trimBStartArcAng ?? seg.startAngle;
+      const a1 = nextCorner?.trimAEndArcAng ?? (seg.startAngle + seg.sweep);
+      const remSweep = a1 - a0;
+      if (Math.sign(remSweep) !== Math.sign(seg.sweep) || Math.abs(remSweep) <= 1e-4) return null;
+      const startPt = prevCorner ? prevCorner.pB : seg.start;
+      newProfile.push({
+        kind: 'arc',
+        start: startPt,
+        center: seg.center,
+        direction: seg.sweep >= 0 ? 'ccw' : 'cw',
+      });
+    } else {
+      const [u0, u1] = nurbs2Domain(seg);
+      const uStart = prevCorner?.trimBStartNurbsU ?? u0;
+      const uEnd = nextCorner?.trimAEndNurbsU ?? u1;
+      if (uEnd - uStart <= 1e-5 * (u1 - u0)) return null;
+      const pieces = (prevCorner || nextCorner)
+        ? restrictNurbs2Interval(seg, uStart, uEnd)
+        : [{
+            degree: seg.degree,
+            knots: [...seg.knots],
+            controlPoints: seg.controlPoints.map(p => [p[0], p[1]] as [number, number]),
+            weights: seg.weights ? [...seg.weights] : seg.controlPoints.map(() => 1),
+          }];
+      if (pieces.length === 0) return null;
+      for (let pi = 0; pi < pieces.length; pi++) {
+        const piece = pieces[pi];
+        const cps: XY[] = piece.controlPoints.map(p => [p[0], p[1]]);
+        if (pi === 0 && prevCorner) cps[0] = prevCorner.pB;
+        if (pi === pieces.length - 1 && nextCorner) cps[cps.length - 1] = nextCorner.pA;
+        newProfile.push({
+          kind: 'nurbs',
+          start: cps[0],
+          degree: piece.degree,
+          knots: piece.knots,
+          controlPoints: cps,
+          weights: piece.weights,
+        });
+      }
+    }
+    if (nextCorner) {
+      newProfile.push({
+        kind: 'arc',
+        start: nextCorner.pA,
+        center: nextCorner.center,
+        direction: nextCorner.side > 0 ? 'ccw' : 'cw',
+      });
+    }
+  }
+
+  const filletedInput: RevolveInput = {
+    id: at,
+    profile: newProfile,
+    axis: revolved.axis,
+    angle: 360,
+  };
+  let filletedBrep;
+  try {
+    filletedBrep = revolveProfile(filletedInput);
+  } catch {
+    return null;
+  }
+  if (!checkBrepStrict(filletedBrep).valid) return null;
+  const vol = revolveMassProperties(filletedInput, 1).volume;
+  if (!Number.isFinite(vol) || vol <= 1e-9) return null;
+
+  const basePart: Part = {
+    solid: { kind: 'brep', brep: filletedBrep },
+    mass: density => revolveMassProperties(filletedInput, density),
+    revolved: filletedInput,
+  };
+  if (m && o) {
+    return {
+      solid: affine(basePart.solid, m, o),
+      mass: density => movedMass(revolveMassProperties(filletedInput, density), m, o),
+      moved: { from: basePart, m, o },
+    };
+  }
+  return basePart;
 }
