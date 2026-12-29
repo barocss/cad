@@ -412,4 +412,25 @@ test('#5896: 3-section smooth loft + shell outer top rim fillet succeeds waterti
     const mesh = tessellateBrep(out, { segmentsPerQuarter: 32 });
     assert.ok(mesh.positions.length > 0 && mesh.indices.length > 0, `r=${rVal}: spq=32 tessellation must succeed`);
   }
+
+  // Competing curved-planar precheck must keep per-azimuth outer setbacks separate instead of merging
+  // distinct wall slopes across the circular rim (which falsely combined side0 outer with side1 inner).
+  const { finishTopology } = await import('../dist/blend/edge-finish-rings.js');
+  const { validateCompetingCurvedPlanarFillets } = await import('../dist/blend/edge-finish-reach.js');
+  const { sheetNormal } = await import('../dist/blend/edge-finish-diagnostics.js');
+  const { kernelDiagnosticOf } = await import('../dist/index.js');
+  const { scaleMM, usesOf } = finishTopology(baseBrep);
+  const allTopEdges = baseBrep.edges.filter(e => e.name?.includes('sh.open.top'));
+  assert.equal(allTopEdges.length, 16);
+  const topChain = new Map(allTopEdges.map(e => [e.id, e]));
+  assert.doesNotThrow(() => validateCompetingCurvedPlanarFillets(baseBrep, topChain, 1.0, null, 1e-9 * scaleMM, scaleMM, usesOf, 'fillet', undefined, sheetNormal));
+  assert.throws(
+    () => validateCompetingCurvedPlanarFillets(baseBrep, topChain, 1.35, null, 1e-9 * scaleMM, scaleMM, usesOf, 'fillet', undefined, sheetNormal),
+    err => {
+      const diag = kernelDiagnosticOf(err);
+      assert.equal(diag?.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+      assert.ok(diag.limit > 1.0 && diag.limit < 1.25, `expected limit in (1.0, 1.25), got ${diag.limit}`);
+      return true;
+    },
+  );
 });
