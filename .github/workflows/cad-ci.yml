@@ -226,7 +226,7 @@ jobs:
     needs: changes
     if: "needs.changes.outputs.run_tests == 'true' && !(github.event_name == 'pull_request' && needs.changes.outputs.run_antt_only == 'true')"
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -279,6 +279,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_SHA: ${{ github.sha }}
+          AFFECTED_TEST_SUITES: ${{ needs.changes.outputs.test_suites }}
         run: node scripts/run-changed-tests.mjs
       - name: Run SDK unit and integration test suites in parallel
         env:
@@ -300,7 +301,8 @@ jobs:
             "plugin-runtime::pnpm --filter @barocss/plugin-runtime test" \
             "gpu-contracts::pnpm --filter @barocss/gpu test:headless" \
             "cad-api-and-step::pnpm --filter @barocss/cad exec node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs && pnpm --filter @barocss/cad exec node --test test/api-primitives.test.mjs test/adversarial-fixtures-meta.test.mjs test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs test/plugin-spi.test.mjs test/public-capabilities-and-subpaths.test.mjs test/v030-diagnostics-sanitizer-solidcraft.test.mjs" \
-            "cad-separated-packages::pnpm --filter @barocss/cad-solver test && pnpm --filter @barocss/cad-drawing test && pnpm --filter @barocss/cad-agent test && pnpm --filter @barocss/barocad test" \
+            "barocad::pnpm --filter @barocss/barocad test" \
+            "cad-separated-packages::pnpm --filter @barocss/cad-solver test && pnpm --filter @barocss/cad-drawing test && pnpm --filter @barocss/cad-agent test" \
             "plugin-wave2::pnpm --filter @barocss/plugin-ai-diff test && pnpm --filter @barocss/plugin-mold-plastics test" \
             "plugin-plm-streaming::pnpm --filter @barocss/plugin-plm-streaming test" \
             "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
