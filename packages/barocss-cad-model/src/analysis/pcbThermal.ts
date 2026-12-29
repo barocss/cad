@@ -240,11 +240,11 @@ export function analyzePcbComponentsThermal(
   const ambientTempC = options.ambientTempC ?? DEFAULT_AMBIENT_TEMP_C;
   const spreadR = options.caseToAmbientSpreadCPerW ?? DEFAULT_CASE_TO_AMBIENT_SPREAD_C_PER_W;
   const { heatSources, zeroPower, uninspected } = buildPcbThermalHeatSources(pcb, options);
-  const heatSourceById = new Map(heatSources.map(hs => [hs.id, hs]));
 
   const results: PcbComponentThermalResult[] = [];
   let totalPowerW = 0;
   let declaredCount = 0;
+  let heatSourceIndex = 0;
 
   for (const comp of pcb.components) {
     const thermal = comp.thermal;
@@ -253,7 +253,7 @@ export function analyzePcbComponentsThermal(
     totalPowerW += thermal.powerW;
     if (thermal.powerW <= 0) continue;
 
-    const heatSource = heatSourceById.get(comp.id)!;
+    const heatSource = heatSources[heatSourceIndex++];
     const maxJunctionTempC = thermal.maxJunctionTempC ?? DEFAULT_MAX_JUNCTION_TEMP_C;
 
     let rThermalCPerW: number;

@@ -459,6 +459,118 @@ test('#4893 analyze_thermal auto-places PCB component heat sources, reports junc
       () => analyzeThermalForDoc(corruptDoc, { resolution: [6, 4, 4] }),
       /Invalid PCB thermal declaration on "U1"/,
     );
+
+    // Blocker #1 regression: null component entries, null/NaN positionMM, non-positive heightMM refused cleanly
+    const nullEntryDoc: StudioDoc = {
+      ...passDoc,
+      pcb: { ...passDoc.pcb!, components: [null as never] },
+    };
+    assert.throws(
+      () => analyzeThermalForDoc(nullEntryDoc, { resolution: [6, 4, 4] }),
+      /Invalid PCB component entry at index 0/,
+    );
+    const nullCoordDoc: StudioDoc = {
+      ...passDoc,
+      pcb: {
+        ...passDoc.pcb!,
+        components: [{ ...passDoc.pcb!.components[0], positionMM: [null, 30, 1.6] as never }],
+      },
+    };
+    assert.throws(
+      () => analyzeThermalForDoc(nullCoordDoc, { resolution: [6, 4, 4] }),
+      /Invalid positionMM on PCB component "U1"/,
+    );
+    const badHeightDoc: StudioDoc = {
+      ...passDoc,
+      pcb: {
+        ...passDoc.pcb!,
+        components: [{ ...passDoc.pcb!.components[0], heightMM: 0 }],
+      },
+    };
+    assert.throws(
+      () => analyzeThermalForDoc(badHeightDoc, { resolution: [6, 4, 4] }),
+      /Invalid heightMM "0" on PCB component "U1"/,
+    );
+
+    // Blocker #2 regression: duplicate component ids refused cleanly (no heat multiplication)
+    const dupIdDoc: StudioDoc = {
+      ...passDoc,
+      pcb: {
+        ...passDoc.pcb!,
+        components: [
+          passDoc.pcb!.components[0],
+          { ...passDoc.pcb!.components[1], id: passDoc.pcb!.components[0].id },
+        ],
+      },
+    };
+    assert.throws(
+      () => analyzeThermalForDoc(dupIdDoc, { resolution: [6, 4, 4] }),
+      /Duplicate PCB component id "cmp_u1"/,
+    );
+
+    // Blocker #3 regression: insulated convection BC (hWPerM2K === 0) must NOT poison inferred ambientTempC
+    const insulatedConvReport = analyzeThermalForDoc(passDoc, {
+      material: 'fr4',
+      resolution: [8, 6, 4],
+      boundaries: {
+        '+z': { kind: 'convection', hWPerM2K: 0, ambientTempC: -40 },
+        '-z': { kind: 'fixed-temp', tempC: 90 },
+      },
+    });
+    assert.equal(insulatedConvReport.pcbThermal?.ambientTempC, 90);
+    // U1: 90 + 1.5 * 20 = 120C > 105C => must FAIL, never falsely pass at -40C!
+    assert.equal(insulatedConvReport.pcbThermal?.components.find(c => c.refdes === 'U1')?.estimatedJunctionTempC, 120);
+    assert.equal(insulatedConvReport.pcbThermal?.summary.ok, false);
+    assert.equal(insulatedConvReport.passed, false);
+
+    // Blocker #4 regression: all-outside-domain & 0 W declared PCB components must NOT fall back to 5000 W/m^2 wall flux,
+    // and 0 W components with maxJunctionTempC < ambientTempC must fail honestly!
+    const allOutsideDoc: StudioDoc = {
+      ...rectanglePart(100, 60, 1.6),
+      pcb: {
+        ...passDoc.pcb!,
+        components: [
+          {
+            ...passDoc.pcb!.components[0],
+            positionMM: [250, 250, 1.6],
+          },
+        ],
+      },
+    };
+    const allOutsideRes = analyzeThermalForDoc(allOutsideDoc, {
+      material: 'fr4',
+      resolution: [8, 6, 4],
+      ambientTempC: 25,
+    });
+    assert.equal(allOutsideRes.totalHeatGenerationW, 0);
+    assert.ok(Math.abs(allOutsideRes.maxTempC - 25) < 1e-3, `expected ambient 25C with no phantom 5000 W/m^2 flux, got ${allOutsideRes.maxTempC}`);
+
+    const zeroPowerHotAmbientDoc: StudioDoc = {
+      ...rectanglePart(100, 60, 1.6),
+      pcb: {
+        ...passDoc.pcb!,
+        components: [
+          {
+            ...passDoc.pcb!.components[0],
+            thermal: { powerW: 0, maxJunctionTempC: 85, source: 'datasheet' },
+          },
+        ],
+      },
+    };
+    const zeroPowerRes = analyzeThermalForDoc(zeroPowerHotAmbientDoc, {
+      material: 'fr4',
+      resolution: [8, 6, 4],
+      ambientTempC: 95,
+    });
+    assert.equal(zeroPowerRes.totalHeatGenerationW, 0);
+    assert.ok(Math.abs(zeroPowerRes.maxTempC - 95) < 1e-3, `expected uniform 95C without phantom wall flux, got ${zeroPowerRes.maxTempC}`);
+    const u1Zero = zeroPowerRes.pcbThermal?.components.find(c => c.refdes === 'U1');
+    assert.equal(u1Zero?.placementKind, 'zero-power');
+    assert.equal(u1Zero?.estimatedJunctionTempC, 95);
+    assert.equal(u1Zero?.marginC, -10);
+    assert.equal(u1Zero?.pass, false);
+    assert.equal(zeroPowerRes.pcbThermal?.summary.ok, false);
+    assert.equal(zeroPowerRes.passed, false);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

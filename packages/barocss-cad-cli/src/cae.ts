@@ -484,7 +484,7 @@ export interface AnalyzeThermalInput {
 
 export type ThermalCheckStatus = 'pass' | 'fail' | 'unconverged';
 
-export type PcbHeatSourcePlacementKind = 'volume' | 'surface-top' | 'surface-bottom' | 'outside-domain' | 'disabled';
+export type PcbHeatSourcePlacementKind = 'volume' | 'surface-top' | 'surface-bottom' | 'outside-domain' | 'zero-power' | 'disabled';
 
 export interface AnalyzeThermalPcbComponentEntry {
   readonly id: string;
@@ -617,7 +617,8 @@ function inferAmbientTempC(
     const fixedTemps: number[] = [];
     for (const bc of Object.values(explicitBoundaries)) {
       if (!bc) continue;
-      if (bc.kind === 'convection') convTemps.push(bc.ambientTempC);
+      // Ignore hWPerM2K <= 0 convection BCs (physically insulated: zero heat exchange).
+      if (bc.kind === 'convection' && bc.hWPerM2K > 0) convTemps.push(bc.ambientTempC);
       else if (bc.kind === 'fixed-temp') fixedTemps.push(bc.tempC);
     }
     if (convTemps.length > 0) return Math.min(...convTemps);
@@ -887,6 +888,30 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
 
   // Connect PCB component thermal declarations when present in `doc.pcb` (#4893).
   // Documents without any PCB thermal declarations stay 100% unchanged.
+  if (doc.pcb !== undefined && doc.pcb !== null) {
+    if (typeof doc.pcb !== 'object' || Array.isArray(doc.pcb)) {
+      throw new CliRefusalError({
+        code: 'INVALID_PCB_THERMAL_SPEC',
+        message: 'Document pcb state must be an object.',
+      });
+    }
+    if (doc.pcb.components !== undefined && !Array.isArray(doc.pcb.components)) {
+      throw new CliRefusalError({
+        code: 'INVALID_PCB_THERMAL_SPEC',
+        message: 'Document pcb.components must be an array.',
+      });
+    }
+    for (let i = 0; i < (doc.pcb.components ?? []).length; i++) {
+      const comp = doc.pcb.components[i] as unknown;
+      if (!comp || typeof comp !== 'object' || Array.isArray(comp)) {
+        throw new CliRefusalError({
+          code: 'INVALID_PCB_THERMAL_SPEC',
+          message: `Invalid PCB component entry at index ${i}: expected an object.`,
+        });
+      }
+    }
+  }
+
   const hasPcbThermalDeclarations = Boolean(
     doc.pcb && Array.isArray(doc.pcb.components) && doc.pcb.components.some(c => c.thermal !== undefined),
   );
@@ -895,14 +920,70 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
   let pcbThermal: AnalyzeThermalPcbReport | undefined;
 
   if (hasPcbThermalDeclarations && doc.pcb) {
-    for (const comp of doc.pcb.components) {
+    if (typeof doc.pcb.thicknessMM !== 'number' || !Number.isFinite(doc.pcb.thicknessMM) || !(doc.pcb.thicknessMM > 0)) {
+      throw new CliRefusalError({
+        code: 'INVALID_PCB_THERMAL_SPEC',
+        message: `Invalid pcb.thicknessMM "${String(doc.pcb.thicknessMM)}". Expected a finite number > 0.`,
+      });
+    }
+    const seenIds = new Set<string>();
+    for (let i = 0; i < doc.pcb.components.length; i++) {
+      const comp = doc.pcb.components[i];
+      if (typeof comp.id !== 'string' || comp.id.trim().length === 0) {
+        throw new CliRefusalError({
+          code: 'INVALID_PCB_THERMAL_SPEC',
+          message: `PCB component at index ${i} must have a non-empty string id.`,
+        });
+      }
+      if (seenIds.has(comp.id)) {
+        throw new CliRefusalError({
+          code: 'INVALID_PCB_THERMAL_SPEC',
+          message: `Duplicate PCB component id "${comp.id}" at index ${i}. Component ids must be unique for thermal attribution.`,
+        });
+      }
+      seenIds.add(comp.id);
       if (!comp.thermal) continue;
+
+      const label = typeof comp.refdes === 'string' && comp.refdes.trim().length > 0 ? comp.refdes : comp.id;
       const valid = validatePcbComponentThermalSpec(comp.thermal);
       if (!valid.ok) {
         throw new CliRefusalError({
           code: 'INVALID_PCB_THERMAL_SPEC',
-          message: `Invalid PCB thermal declaration on "${comp.refdes}": ${valid.error}`,
+          message: `Invalid PCB thermal declaration on "${label}": ${valid.error}`,
         });
+      }
+      const pos = comp.positionMM as unknown;
+      if (
+        !Array.isArray(pos)
+        || pos.length !== 3
+        || !pos.every(v => typeof v === 'number' && Number.isFinite(v))
+      ) {
+        throw new CliRefusalError({
+          code: 'INVALID_PCB_THERMAL_SPEC',
+          message: `Invalid positionMM on PCB component "${label}". Expected [x, y, z] of 3 finite numbers.`,
+        });
+      }
+      if (typeof comp.heightMM !== 'number' || !Number.isFinite(comp.heightMM) || !(comp.heightMM > 0)) {
+        throw new CliRefusalError({
+          code: 'INVALID_PCB_THERMAL_SPEC',
+          message: `Invalid heightMM "${String(comp.heightMM)}" on PCB component "${label}". Expected a finite number > 0.`,
+        });
+      }
+      if (comp.side !== 'F.Cu' && comp.side !== 'B.Cu') {
+        throw new CliRefusalError({
+          code: 'INVALID_PCB_THERMAL_SPEC',
+          message: `Invalid side "${String(comp.side)}" on PCB component "${label}". Expected "F.Cu" or "B.Cu".`,
+        });
+      }
+      const maybeDims = comp as unknown as { widthMM?: unknown; lengthMM?: unknown };
+      for (const dimKey of ['widthMM', 'lengthMM'] as const) {
+        const dimVal = maybeDims[dimKey];
+        if (dimVal !== undefined && (typeof dimVal !== 'number' || !Number.isFinite(dimVal) || !(dimVal > 0))) {
+          throw new CliRefusalError({
+            code: 'INVALID_PCB_THERMAL_SPEC',
+            message: `Invalid ${dimKey} "${String(dimVal)}" on PCB component "${label}". Expected a finite number > 0.`,
+          });
+        }
       }
     }
 
@@ -973,6 +1054,47 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
       });
     }
 
+    // Also evaluate 0 W declared components against ambientTempC vs maxJunctionTempC (e.g. ambient > maxTj fails honestly).
+    for (const comp of doc.pcb.components) {
+      const thermal = comp.thermal;
+      if (!thermal || thermal.powerW > 0) continue;
+      if (thermal.source === 'datasheet') datasheetCount += 1;
+      else if (thermal.source === 'manual') manualCount += 1;
+      else {
+        estimatedCount += 1;
+        estimatedRefdeses.push(comp.refdes);
+      }
+      const maxJunctionTempC = thermal.maxJunctionTempC ?? 105;
+      const estimatedJunctionTempC = roundNum(ambientTempC, 2);
+      const marginC = roundNum(maxJunctionTempC - estimatedJunctionTempC, 2);
+      const pass = marginC >= 0;
+      const thermalModel: PcbThermalModelKind =
+        thermal.thetaJaCPerW !== undefined
+          ? 'declared-theta-ja'
+          : thermal.thetaJcCPerW !== undefined
+            ? 'declared-theta-jc'
+            : 'via-path';
+      components.push({
+        id: comp.id,
+        refdes: comp.refdes,
+        powerW: 0,
+        rThermalCPerW: roundNum(thermal.thetaJaCPerW ?? thermal.thetaJcCPerW ?? 0, 3),
+        thermalModel,
+        estimatedJunctionTempC,
+        maxJunctionTempC,
+        marginC,
+        pass,
+        status: pass ? 'pass' : 'fail',
+        source: thermal.source,
+        isEstimated: thermal.source === 'estimated',
+        ...(thermal.sourceNote !== undefined ? { sourceNote: thermal.sourceNote } : {}),
+        heatSourcePlaced: false,
+        placementKind: includePcbHeatSources ? 'zero-power' : 'disabled',
+      });
+    }
+
+    const failingCount = components.filter(c => !c.pass).length;
+    const minMarginC = components.length > 0 ? roundNum(Math.min(...components.map(c => c.marginC)), 2) : null;
     const peakJunctionTempC = components.length > 0
       ? roundNum(Math.max(...components.map(c => c.estimatedJunctionTempC)), 2)
       : null;
@@ -1014,18 +1136,21 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
         unplacedHeatSourceCount,
         zeroPowerCount: rawPcb.summary.zeroPowerCount,
         uninspectedCount: rawPcb.summary.uninspectedCount,
-        failingCount: rawPcb.summary.failingCount,
+        failingCount,
         peakJunctionTempC,
-        minMarginC: rawPcb.summary.minMarginC,
-        ok: rawPcb.summary.ok,
+        minMarginC,
+        ok: failingCount === 0,
         complete: rawPcb.summary.complete,
       },
     };
   }
 
+  // When PCB thermal declarations are active (not opted out) and no explicit boundaries were provided,
+  // use passive convective cooling at ambientTempC even if 0 W or all sources lie outside the domain
+  // (never inject the legacy synthetic 5000 W/m^2 wall heat flux).
   const boundaries = explicitBoundaries
-    ?? (autoHeatSources.length > 0
-      ? buildPassivePcbCoolingBoundaries(pcbThermal?.ambientTempC ?? 25)
+    ?? (pcbThermal && includePcbHeatSources
+      ? buildPassivePcbCoolingBoundaries(pcbThermal.ambientTempC)
       : DEFAULT_THERMAL_BOUNDARIES);
 
   const solved = solveThermalConduction3D({
