@@ -568,6 +568,9 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'manufacturing_validate', riskTier: 'read', description: 'Validate printability, wall thickness, and DFM rules' },
   { name: 'proposal_preview', riskTier: 'read', description: 'Inspect diff, checks, reference health, and optional render preview for a staged proposal' },
   { name: 'checkpoint_diff', riskTier: 'read', description: 'Compute structured diff between a named checkpoint and the live document or another checkpoint' },
+  { name: 'ticket_list', riskTier: 'read', description: 'List operator tickets with revision staleness and deadline timeliness summaries' },
+  { name: 'ticket_get', riskTier: 'read', description: 'Inspect an operator ticket with full hash-chained trace reconstruction and integrity check' },
+  { name: 'ticket_verdict', riskTier: 'read', description: 'Evaluate deterministic nominal-vs-measured delta, tolerance verdict, and staleness for an operator ticket' },
 
   // Proposal tools (non-mutating reviewable suggestions)
   { name: 'proposals', riskTier: 'propose', description: 'Create or inspect reviewable modeling proposals' },
@@ -617,6 +620,8 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'manufacturing_generate', riskTier: 'mutate_doc', description: 'Generate manufacturing setup or print bed layout in the document' },
   { name: 'set_pose', riskTier: 'mutate_doc', description: 'Set robot joint configuration in the active simulation document' },
   { name: 'bom_sourcing', riskTier: 'mutate_doc', description: 'Attach BOM vendor sourcing records, compare specs, query substitute approval status, and export purchase CSV' },
+  { name: 'ticket_collect', riskTier: 'mutate_doc', description: 'Record a human operator physical measurement into a pinned operator ticket and evaluate its verdict' },
+  { name: 'ticket_transition', riskTier: 'mutate_doc', description: 'Explicitly transition an operator ticket lifecycle state (start, overdue, expire, cancel)' },
 
   // Consequential actions (manufacturing output, file export, save, delete, plugin exec/install, external transfer)
   { name: 'doc_save', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Persist document file to disk' },
@@ -645,6 +650,7 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'delete_body', riskTier: 'consequential', consequentialKind: 'delete', description: 'Permanently delete a body from the workspace' },
   { name: 'delete_document', riskTier: 'consequential', consequentialKind: 'delete', description: 'Permanently delete a saved CAD document' },
   { name: 'external_transfer', riskTier: 'consequential', consequentialKind: 'external_transfer', description: 'Transmit CAD or manufacturing artifacts to an external endpoint' },
+  { name: 'ticket_issue', riskTier: 'consequential', consequentialKind: 'external_transfer', description: 'Issue a safety-checked physical operator ticket delegating print, measure, assemble, or probe work to a human operator' },
 ]);
 
 export function createDefaultAutonomyToolRegistry(): AutonomyToolRegistry {
