@@ -27,6 +27,7 @@ export * from './robot/parallelInterference';
 export * from './robot/parallelSamples';
 export * from './robot/cooperativeSequence';
 export * from './robot/continuum';
+export * from './robot/cellLibrary';
 export {
   FORWARD_DYNAMICS_REPORT_SCHEMA,
   FORWARD_DYNAMICS_TOOL_SCHEMA,

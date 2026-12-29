@@ -11,7 +11,8 @@
     "skills/barocss-sheet-metal-to-dxf/SKILL.md",
     "skills/barocss-step-import-edit-export/SKILL.md",
     "skills/barocss-mcad-ecad-verification/SKILL.md",
-    "skills/barocss-simulation-signoff/SKILL.md"
+    "skills/barocss-simulation-signoff/SKILL.md",
+    "skills/barocss-robot-cell-layout/SKILL.md"
   ],
   "mcpServers": {
     "barocss-cad": {
