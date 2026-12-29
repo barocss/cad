@@ -157,6 +157,26 @@ export {
   type BomSourcingRollupReport,
 } from './bom/sourcingApproval';
 export {
+  REFERENCE_SURVIVAL_SCHEMA,
+  DEFAULT_REFERENCE_SURVIVAL_CORPUS,
+  REFERENCE_SURVIVAL_BASELINE_V1,
+  measureReferenceSurvivalCorpus,
+  compareReferenceSurvivalBaselines,
+  formatReferenceSurvivalReport,
+  type ReferenceSurvivalKind,
+  type HistoryEditOperation,
+  type ReferenceSurvivalOutcome,
+  type ReferenceFailureMode,
+  type ReferenceSurvivalCaseSpec,
+  type ReferenceSurvivalMeasurement,
+  type SurvivalCounts,
+  type FailureModeRepro,
+  type MinimalReproDescriptor,
+  type ReferenceSurvivalCorpusReport,
+  type ReferenceSurvivalBaseline,
+  type ReferenceSurvivalBaselineComparison,
+} from './api/referenceSurvivalCorpus';
+export {
   REJECTED_CANDIDATE_LEDGER_SCHEMA,
   candidateFingerprintOf,
   computeRejectedCandidateEvidenceHash,

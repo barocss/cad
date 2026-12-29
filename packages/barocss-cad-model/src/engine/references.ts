@@ -155,6 +155,7 @@ function writable(d: StudioDoc): StudioDoc {
   if (d.drawing?.ordinateGroups) out.drawing = { ...(out.drawing ?? d.drawing), ordinateGroups: d.drawing.ordinateGroups.map(og => ({ ...og, origin: writableDimPoint(og.origin), members: og.members.map(m => ({ ...m, point: writableDimPoint(m.point) })) })) };
   if (d.drawing?.baselineGroups) out.drawing = { ...(out.drawing ?? d.drawing), baselineGroups: d.drawing.baselineGroups.map(bg => ({ ...bg, origin: writableDimPoint(bg.origin), members: bg.members.map(m => ({ ...m, point: writableDimPoint(m.point) })) })) };
   if (d.drawing?.holeTables) out.drawing = { ...(out.drawing ?? d.drawing), holeTables: d.drawing.holeTables.map(ht => ({ ...ht, origin: writableDimPoint(ht.origin), members: ht.members.map(m => ({ ...m, rim: { ...m.rim } })) })) };
+  if (d.drawing?.edgeConditions) out.drawing = { ...(out.drawing ?? d.drawing), edgeConditions: d.drawing.edgeConditions.map(ec => ({ ...ec, edge: { ...ec.edge } })) };
   if (d.bodies) { const bodies: NonNullable<StudioDoc['bodies']> = {}; for (const [k, look] of Object.entries(d.bodies)) bodies[k] = { ...look }; out.bodies = bodies; }
   return out;
 }
@@ -374,6 +375,7 @@ function unsigned(doc: StudioDoc): boolean {
     if (unsignedDimPoint(ht.origin)) return true;
     if (ht.members.some(m => !m.rim.sig)) return true;
   }
+  for (const ec of doc.drawing?.edgeConditions ?? []) if (!ec.edge.sig) return true;
   for (const look of Object.values(doc.bodies ?? {})) if (look.faces && Object.keys(look.faces).some(f => !look.faceSigs?.[f])) return true;
   return false;
 }
