@@ -362,8 +362,8 @@ async function renderTourWithWebGpu(plans, width, height, tourDir, renderOpts, d
             const cb = viewer.camera.basis();
             const useCatcher = floorMode !== 'none' && (isWarm || floorMode === 'dots');
             const ptOpts = useCatcher
-              ? { width: opts.width, height: opts.height, bounces: 8, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512) } : {}), shadowCatcher: { height: bounds.min[2] - 0.02, opacity: isWarm ? 0.54 : 0.38, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: studio.isBright ? [0.10, 0.095, 0.088] : [0.02, 0.02, 0.03], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } }
-              : { width: opts.width, height: opts.height, bounces: 8, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512) } : {}) };
+              ? { width: opts.width, height: opts.height, bounces: 12, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512) } : {}), shadowCatcher: { height: bounds.min[2] - 0.02, normal: [0, 0, 1], opacity: isWarm ? 0.54 : 0.38, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: studio.isBright ? [0.10, 0.095, 0.088] : [0.02, 0.02, 0.03], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } }
+              : { width: opts.width, height: opts.height, bounces: 12, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512) } : {}) };
             const session = await viewer.createPathTrace(ptOpts);
             try {
               let rem = opts.ptSamples;

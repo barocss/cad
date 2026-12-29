@@ -49,6 +49,7 @@ struct Params {
   catcherKeyDir: vec4f,
   clipOutline: vec4f,
   floorDots: vec4f,
+  catcherNormal: vec4f,
 }
 @group(0) @binding(2) var<storage, read> attrs: array<Attribute>;
 @group(0) @binding(3) var<storage, read> materials: array<TraceMaterial>;
@@ -206,7 +207,7 @@ fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
   return Hit(INF, 0xffffffffu, vec2f(0.0));
 }
 fn surface(o: vec3f, d: vec3f) -> Hit { return surfaceSkipGhost(o, d, false); }
-// Transmits direct-light and HDRI shadow rays through up to 4 clear smooth dielectric glass interfaces.
+// Transmits direct-light and HDRI shadow rays through up to 10 clear smooth dielectric glass interfaces (#6016).
 // Callers must save and restore the private \`object\` uniform across this traversal.
 fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
   if (maxT <= 0.0) { return vec3f(1.0); }
@@ -244,13 +245,13 @@ fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
         metal = clamp(metal, 0.0, 1.0);
         let clearTrans = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
         if (clearTrans >= 0.5 && rough < 0.25) {
-          if (glassHits >= 4) { return vec3f(0.0); }
+          if (glassHits >= 10 || max(max(trans.r, trans.g), trans.b) < 0.05) { return vec3f(0.0); }
           glassHits++;
           let ior = clamp(object.normalScale.w, 1.0, 2.5);
           let r0 = (ior - 1.0) / (ior + 1.0);
           let f0 = r0 * r0;
           let rawTint = clamp(base.rgb, vec3f(0.0), vec3f(1.0));
-          trans *= clamp(mix(vec3f(1.0), rawTint, 0.15) * (1.0 - f0), vec3f(0.05), vec3f(0.98));
+          trans *= clamp(mix(vec3f(1.0), rawTint, 0.12) * (1.0 - f0), vec3f(0.05), vec3f(0.985));
           minT = h.t + stepEps;
           continue;
         }
@@ -390,7 +391,7 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
 }
 fn floorDotsOverlay(fw: vec3f, distEye: f32) -> f32 {
   if (params.floorDots.w <= 0.0 || params.floorDots.x <= 0.0) { return 0.0; }
-  let upN = normalize(params.upAxis.xyz);
+  let upN = normalize(params.catcherNormal.xyz);
   let e2 = normalize(select(cross(upN, vec3f(1.0, 0.0, 0.0)), cross(upN, vec3f(0.0, 1.0, 0.0)), abs(upN.x) > 0.9));
   let e1 = cross(e2, upN);
   let uv = vec2f(dot(fw, e1), dot(fw, e2));
@@ -412,7 +413,8 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
   let hasCatcher = params.catcher.w >= 0.5;
   let hasDots = params.floorDots.w > 0.0;
   if (!hasCatcher && !hasDots) { return vec4f(0.0); }
-  let upN = normalize(params.upAxis.xyz);
+  // Use explicit world floor normal (default +Z), never tilted camera.up, so elevated views never slice a tilted horizon (#6015).
+  let upN = normalize(params.catcherNormal.xyz);
   let denom = dot(d, upN);
   if (denom >= -1e-6) { return vec4f(0.0); }
   let floorH = select(params.floorDots.z, params.catcher.x, hasCatcher);
@@ -431,10 +433,19 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let aoDir = basis(upN) * vec3f(rAo * cos(phiAo), rAo * sin(phiAo), sqrt(max(0.0, 1.0 - rAo * rAo)));
     let aoHit = surface(fo, aoDir);
     let nearCut = max(select(1.0, radius * 0.55, radius > 0.0), 1e-3);
+    let contactDist = max(params.catcherNormal.w, 1e-3);
     var aoVis = 1.0;
+    var coreAlpha = 0.0;
     if (aoHit.index != 0xffffffffu) {
+      // Respect dielectric glass transmittance so clear glass casts subtle translucent shadow instead of opaque black (#6015).
+      let aoTrans = shadowTransmittance(fo, aoDir, INF);
+      let aoOcc = clamp(1.0 - dot(aoTrans, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
       let closeK = 1.0 - smoothstep(0.015 * nearCut, nearCut, aoHit.t);
-      aoVis = 1.0 - (0.28 + 0.72 * closeK);
+      aoVis = 1.0 - aoOcc * (0.28 + 0.72 * closeK);
+      // 2-tier tight contact core (0..max(4mm, diag*0.03)) grounds feet & base skirts crisply onto the tabletop (#6015).
+      let coreK = (1.0 - smoothstep(0.0, contactDist, aoHit.t)) * aoOcc;
+      let contactOpacity = clamp(params.catcher.y * 1.62, 0.0, 0.92);
+      coreAlpha = coreK * contactOpacity;
     }
     var keyVis = 1.0;
     let keyDir = params.catcherKeyDir.xyz;
@@ -444,10 +455,14 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let rK = sqrt(uK.x) * max(params.catcherCenter.w, 0.0);
       let phiK = uK.y * 2.0 * PI;
       let kDir = normalize(basis(normalize(keyDir)) * vec3f(rK * cos(phiK), rK * sin(phiK), 1.0));
-      if (dot(kDir, upN) > 0.02 && surface(fo, kDir).index != 0xffffffffu) { keyVis = 0.0; }
+      if (dot(kDir, upN) > 0.02) {
+        let keyTrans = shadowTransmittance(fo, kDir, INF);
+        keyVis = clamp(dot(keyTrans, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+      }
     }
     let vis = clamp(mix(aoVis, keyVis, keyW), 0.0, 1.0);
-    sAlpha = clamp((1.0 - vis) * params.catcher.y * edgeFade, 0.0, 1.0);
+    let wideAlpha = (1.0 - vis) * params.catcher.y;
+    sAlpha = clamp(max(wideAlpha, coreAlpha) * edgeFade, 0.0, 0.94);
     sRgb = params.catcherColor.rgb * sAlpha;
   }
   if (hasDots) {
@@ -509,7 +524,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         if (object.pbrMaps.y > 0.0) { gRough0 *= dataTexel(gUv0, i32(object.pbrMaps.y), (gFlags0 >> 2u) & 3u).g; }
         if (object.pbrMaps.z > 0.0) { gMetal0 *= dataTexel(gUv0, i32(object.pbrMaps.z), (gFlags0 >> 4u) & 3u).b; }
         let gClearTrans = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - clamp(gMetal0, 0.0, 1.0));
-        if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 6) {
+        if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 10) {
           guideGlassSteps++;
           h = cand;
           minGuideT = cand.t + max(1e-5, abs(cand.t) * 4e-6);
@@ -556,9 +571,12 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
   var throughput = vec3f(1.0); var radiance = vec3f(0.0); var alpha = 0.0;
   var primaryPass = true;
   var ghostSteps = 0u;
+  var transSteps = 0u;
+  var bounce = 0u;
   var lastBrdfPdf = 0.0;
   var prevWasDelta = true;
-  for (var bounce = 0u; bounce < params.size.w; bounce++) {
+  for (var iter = 0u; iter < 32u; iter++) {
+    if (bounce >= params.size.w) { break; }
     let h = surfaceSkipGhost(o, d, primaryPass);
     let cap = sectionCap(o, d);
     if (cap.hit && cap.t < h.t) {
@@ -717,11 +735,14 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
           else { throughput *= (1.0 - fresnel); }
           o = world - gn * epsilon; d = normalize(refrSplit);
           prevWasDelta = true;
+          // Clear smooth glass transmission uses dedicated transSteps budget (up to 12) so nested glass/water/lens tubes never starve (#6016).
+          if (transSteps < 12u) { transSteps++; } else { bounce++; }
           if (bounce >= 4u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
           continue;
         }
       }
       let meanRefl = clamp((reflRgb.r + reflRgb.g + reflRgb.b) / 3.0, 0.0, 1.0);
+      var didClearRefract = false;
       if (sin2T >= 1.0 || random() < meanRefl) {
         if (sin2T < 1.0 && meanRefl > 1e-5) { throughput *= reflRgb / meanRefl; }
         var refl = reflect(d, hVec);
@@ -734,8 +755,10 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         if (dot(refr, refr) < 1e-12 || dot(gn, refr) >= 0.0) { refr = refract(d, gn, eta); }
         if (dot(refr, refr) < 1e-12) { break; }
         o = world - gn * epsilon; d = normalize(refr);
+        didClearRefract = transmission >= 0.5 && layer.rough < 0.08;
       }
       prevWasDelta = true;
+      if (didClearRefract && transSteps < 12u) { transSteps++; } else { bounce++; }
       if (bounce >= 2u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
       continue;
     }
@@ -796,6 +819,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     throughput *= brdfLayered(v, next, base, metal, layer.rough * layer.rough, layer, tint) / probability;
     if (bounce >= 2u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
     o = origin; d = normalize(next);
+    bounce++;
   }
   // f32 running mean avoids unbounded HDR sums. No radiance clamp or image-changing outlier rejection.
   // Soft luminance guard on unclamped HDR environments removes single-sample caustic fireflies without dulling white highlights.
