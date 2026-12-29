@@ -22,6 +22,10 @@ interface DecalScaleTickEntry {
   readonly labelSize?: number;
   readonly labelMin?: number;
   readonly labelMax?: number;
+  readonly start?: number;
+  readonly span?: number;
+  readonly clockwise?: boolean;
+  readonly labelOrientation?: 'radial' | 'upright';
 }
 
 interface DecalTextEntry {
@@ -91,14 +95,17 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
   const hArg = spec.h !== undefined ? ` h=${fmtNum(spec.h)}` : '';
   const widthArg = spec.width !== undefined ? ` width=${fmtNum(spec.width)}` : '';
   const depthArg = spec.depth !== undefined ? ` depth=${fmtNum(spec.depth)}` : '';
+  const startArg = spec.start !== undefined && Math.abs(spec.start) > 1e-6 ? ` start=${fmtNum(spec.start)}` : '';
+  const spanArg = spec.span !== undefined && Math.abs(spec.span - 360) > 1e-6 ? ` span=${fmtNum(spec.span)}` : '';
+  const cwArg = spec.clockwise ? ' clockwise=true' : '';
   const modeArg = mode === 'engrave' ? ' mode=engrave' : '';
   const axisArg = spec.axis ? ` axis=${spec.axis}` : '';
   const colorArg = mode === 'decal' && spec.color ? ` color="${spec.color}"` : '';
   const matArg = mode === 'decal' && spec.materialName ? ` material=${spec.materialName}` : '';
   const labelsArg = mode === 'decal' && spec.labels === 'deg'
-    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelMin !== undefined ? ` label_min=${fmtNum(spec.labelMin)}` : ''}${spec.labelMax !== undefined ? ` label_max=${fmtNum(spec.labelMax)}` : ''}`
+    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelMin !== undefined ? ` label_min=${fmtNum(spec.labelMin)}` : ''}${spec.labelMax !== undefined ? ` label_max=${fmtNum(spec.labelMax)}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}`
     : '';
-  return `scale_ticks ${targetId} face=${spec.face ?? 'curved'}${sideArg}${rArg} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
+  return `scale_ticks ${targetId} face=${spec.face ?? 'curved'}${sideArg}${rArg} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${startArg}${spanArg}${cwArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
 }
 
 function formatTextDecalLine(targetId: string, spec: DecalTextEntry): string {
@@ -227,6 +234,14 @@ export function prepareDecompiledScaleTicks(
         const labelMin = labels && labelMinRaw !== undefined && Number.isFinite(labelMinRaw) ? labelMinRaw : undefined;
         const labelMaxRaw = parsed.labelMax !== undefined ? Number(parsed.labelMax) : undefined;
         const labelMax = labels && labelMaxRaw !== undefined && Number.isFinite(labelMaxRaw) ? labelMaxRaw : undefined;
+        const startRaw = parsed.start !== undefined ? Number(parsed.start) : undefined;
+        const start = startRaw !== undefined && Number.isFinite(startRaw) ? startRaw : undefined;
+        const spanRaw = parsed.span !== undefined ? Number(parsed.span) : undefined;
+        const span = spanRaw !== undefined && Number.isFinite(spanRaw) ? spanRaw : undefined;
+        const clockwise = parsed.clockwise === true ? true : undefined;
+        const labelOrientation = labels && (parsed.labelOrientation === 'radial' || parsed.labelOrientation === 'upright')
+          ? parsed.labelOrientation
+          : undefined;
         decalEntries.push({
           targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
           ...(face ? { face } : {}),
@@ -237,6 +252,9 @@ export function prepareDecompiledScaleTicks(
           ...(h !== undefined ? { h } : {}),
           ...(width !== undefined ? { width } : {}),
           ...(depth !== undefined ? { depth } : {}),
+          ...(start !== undefined ? { start } : {}),
+          ...(span !== undefined ? { span } : {}),
+          ...(clockwise ? { clockwise } : {}),
           ...(axis ? { axis } : {}),
           ...(color ? { color } : {}),
           ...(materialName ? { materialName } : {}),
@@ -245,6 +263,7 @@ export function prepareDecompiledScaleTicks(
           ...(labelSize !== undefined ? { labelSize } : {}),
           ...(labelMin !== undefined ? { labelMin } : {}),
           ...(labelMax !== undefined ? { labelMax } : {}),
+          ...(labelOrientation ? { labelOrientation } : {}),
         });
         for (const u of collectExclusiveUpstream(nodes, decalIdx, refCounts)) folded.add(u);
       } catch {
@@ -278,6 +297,11 @@ export function prepareDecompiledScaleTicks(
       : undefined;
     const rVal = v.r !== undefined ? Number(v.r) : undefined;
     const r = rVal !== undefined && Number.isFinite(rVal) ? rVal : undefined;
+    const startVal = v.start !== undefined ? Number(v.start) : undefined;
+    const start = startVal !== undefined && Number.isFinite(startVal) ? startVal : undefined;
+    const spanVal = v.span !== undefined ? Number(v.span) : undefined;
+    const span = spanVal !== undefined && Number.isFinite(spanVal) ? spanVal : undefined;
+    const clockwise = v.clockwise === 1 || v.clockwise === 'true' ? true : undefined;
     const axis = v.axis === 'x' || v.axis === 'y' || v.axis === 'z' ? v.axis : undefined;
     engraveOpByNodeIdx.set(i, {
       ...(face ? { face } : {}),
@@ -288,6 +312,9 @@ export function prepareDecompiledScaleTicks(
       ...(h !== undefined ? { h } : {}),
       ...(width !== undefined ? { width } : {}),
       ...(depth !== undefined ? { depth } : {}),
+      ...(start !== undefined ? { start } : {}),
+      ...(span !== undefined ? { span } : {}),
+      ...(clockwise ? { clockwise } : {}),
       ...(axis ? { axis } : {}),
     });
     for (const u of collectExclusiveUpstream(nodes, n.tool.node, refCounts)) folded.add(u);

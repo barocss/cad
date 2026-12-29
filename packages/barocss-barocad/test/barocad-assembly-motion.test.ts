@@ -2227,3 +2227,82 @@ test('#6045: tour step isolate accepts unique short body names, remaps body IDs 
   assert.equal(missing.ok, false);
   if (!missing.ok) assert.match(missing.errors.join('; '), /Unknown isolate target "bogus".*candidates:.*demo\.knob/i);
 });
+
+test('#5932: coplanar_overlap merges 32-facet custom/cylindrical rings (origin and off-origin) while preserving distinct planar overlaps', async () => {
+  const { formatCoplanarOverlapWarning } = await import('../src/coplanarOverlap.js');
+  const { classifyBarocadWarning } = await import('../src/index.js');
+
+  // 1. Origin-centered overlapping 32-sided polygonal bores: 32 custom facets merge into 1 entry (facetCount=32)
+  const origin32 = compileBarocad([
+    'sketch s1 on xy:',
+    '  rect w=24 h=24',
+    '  hole ngon sides=32 r=6.2',
+    'extrude a from s1 depth=8',
+    'sketch s2 on xy:',
+    '  rect w=20 h=28',
+    '  hole ngon sides=32 r=6.2',
+    'extrude b from s2 depth=8',
+  ].join('\n'));
+  assert.equal(origin32.ok, true);
+  if (origin32.ok) {
+    const clr = analyzeBarocadAssemblyClearance(origin32);
+    const custom = (clr.coplanarOverlaps ?? []).filter((o) => o.plane.axis === 'custom');
+    const planarZ = (clr.coplanarOverlaps ?? []).filter((o) => o.plane.axis === 'z');
+    assert.equal(planarZ.length, 2, 'top & bottom planar overlaps must stay distinct');
+    assert.equal(custom.length, 1, `32 custom facets must collapse to 1 entry, got ${custom.length}`);
+    assert.equal(custom[0].facetCount, 32);
+    assert.ok(custom[0].areaMm2 > 300 && custom[0].areaMm2 < 320, `summed area=${custom[0].areaMm2}`);
+    const warnStr = formatCoplanarOverlapWarning(custom[0]);
+    assert.match(warnStr, /, 32 facets\)\.$/);
+    const diag = classifyBarocadWarning(warnStr);
+    assert.equal(diag.kind, 'coplanar_overlap');
+    assert.ok(Math.abs((diag.coplanarOverlap?.areaMm2 ?? 0) - custom[0].areaMm2) < 0.02);
+  }
+
+  // 2. Off-origin overlapping 32-sided polygonal bores at [25, -18, 0] ALSO collapse into 1 concentric ring entry
+  const offOrigin32 = compileBarocad([
+    'sketch s1 on xy:',
+    '  rect w=24 h=24 cx=25 cy=-18',
+    '  hole ngon sides=32 r=6.2 cx=25 cy=-18',
+    'extrude a from s1 depth=8',
+    'sketch s2 on xy:',
+    '  rect w=20 h=28 cx=25 cy=-18',
+    '  hole ngon sides=32 r=6.2 cx=25 cy=-18',
+    'extrude b from s2 depth=8',
+  ].join('\n'));
+  assert.equal(offOrigin32.ok, true);
+  if (offOrigin32.ok) {
+    const clr = analyzeBarocadAssemblyClearance(offOrigin32);
+    const custom = (clr.coplanarOverlaps ?? []).filter((o) => o.plane.axis === 'custom');
+    assert.equal(custom.length, 1, `off-origin 32 facets must collapse to 1 ring entry, got ${custom.length}`);
+    assert.equal(custom[0].facetCount, 32);
+    assert.ok(Math.abs(custom[0].plane.offset + 6.170145) < 0.05, `expected signed bore radius ~-6.17, got ${custom[0].plane.offset}`);
+  }
+
+  // 3. Exact #5932 cylindrical hole repro has 0 custom facet spam (only z=94 and z=102 planar faces)
+  const cylRepro = compileBarocad([
+    'box bridge size=[18,24,8] at=[0,0,98]',
+    'cylinder bridge_boss r=11 h=8 at=[0,0,98]',
+    'hole bridge d=12.4 axis=z at=[0,0,98] through=true',
+    'hole bridge_boss d=12.4 axis=z at=[0,0,98] through=true',
+  ].join('\n'));
+  assert.equal(cylRepro.ok, true);
+  if (cylRepro.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cylRepro);
+    assert.equal((clr.coplanarOverlaps ?? []).filter((o) => o.plane.axis === 'custom').length, 0);
+    assert.equal((clr.coplanarOverlaps ?? []).length, 2);
+  }
+
+  // 4. Two distinct parallel oblique flat planes remain 2 separate entries (no facetCount)
+  const tiltedBoxes = compileBarocad([
+    'box a size=[20, 20, 10] rot=[0, 30, 0]',
+    'box b size=[20, 14, 10] rot=[0, 30, 0] at=[0, 2, 0]',
+  ].join('\n'));
+  assert.equal(tiltedBoxes.ok, true);
+  if (tiltedBoxes.ok) {
+    const clr = analyzeBarocadAssemblyClearance(tiltedBoxes);
+    const custom = (clr.coplanarOverlaps ?? []).filter((o) => o.plane.axis === 'custom');
+    assert.ok(custom.length >= 2, `distinct parallel tilted planes must stay separate, got ${custom.length}`);
+    for (const c of custom) assert.equal(c.facetCount, undefined);
+  }
+});

@@ -2191,3 +2191,76 @@ test('#6089 & #6091: hollow annular bezel scale_ticks face=planar respects inner
     assert.doesNotMatch(knurlBad.errors[0]!, /\[n\d+\]/);
   }
 });
+
+test('#6020: scale_ticks supports start/span/clockwise/label_orientation (270-deg CW upright & radial pressure gauges) with endpoint labels and lossless round-trip', () => {
+  // 1. 0..10 bar pressure gauge on front (+X) face: 270 deg CW, upright numerals, 0 at 225 deg & 10 at -45 deg (315 deg)
+  const gaugeFront = [
+    'material dial_cream base="#efe8da" metalness=0.0 roughness=0.56',
+    'material tick_ink base="#2c2622" metalness=0.0 roughness=0.68',
+    'part gauge_repro:',
+    '  cylinder gauge_dial r=21.0 h=1.2 axis=x at=[0, 0, 0] material=dial_cream',
+    '  scale_ticks gauge_dial face=planar side=front r=17.6 count=26 major_every=5 h=3.0 width=0.55 depth=0.25 start=225 span=270 clockwise=true mode=decal labels=deg label_every=5 label_size=3.0 label_min=0 label_max=10 label_orientation=upright material=tick_ink',
+  ].join('\n');
+  const cFront = compileBarocad(gaugeFront);
+  assert.equal(cFront.ok, true, cFront.ok ? '' : cFront.errors.join('; '));
+  if (!cFront.ok) return;
+  assert.equal(analyzeBarocadAssemblyClearance(cFront).hasInterference, false);
+  // Labels 0, 2, 4, 6, 8, 10 = 7 single-contour digit sketches (0,2,4,6,8 + "1" and "0" for 10), all upright (xAxis=[0,1,0])
+  const labelSketches = cFront.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+  assert.equal(labelSketches.length, 7, `expected 7 digit glyphs for [0,2,4,6,8,10], got ${labelSketches.length}`);
+  for (const sk of labelSketches) {
+    assert.ok(Math.abs(sk.plane!.xAxis[0]) < 1e-6 && Math.abs(sk.plane!.xAxis[1] - 1) < 1e-6 && Math.abs(sk.plane!.xAxis[2]) < 1e-6);
+  }
+  // Endpoint 0 sits in bottom-left (-Y, -Z) and endpoint 10 ("1","0") sits in bottom-right (+Y, -Z)
+  assert.ok(labelSketches[0].plane!.origin[1] < -5 && labelSketches[0].plane!.origin[2] < -5);
+  assert.ok(labelSketches[labelSketches.length - 1].plane!.origin[1] > 5 && labelSketches[labelSketches.length - 1].plane!.origin[2] < -5);
+  const dslFront = decompileStudioDocToBarocad(cFront.doc);
+  assert.match(dslFront, /\bstart=225\b[^\n]*\bspan=270\b[^\n]*\bclockwise=true\b[^\n]*\blabel_orientation=upright\b/);
+  const rtFront = verifyBarocadScript(gaugeFront, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtFront.ok, true, rtFront.errors.join('; '));
+  assert.ok((rtFront.roundTripVolRelErr ?? Infinity) <= 1e-6, `gaugeFront rtErr=${rtFront.roundTripVolRelErr}`);
+
+  // 2. count=25 non-divisor open arc STILL renders both label_min=0 and label_max=10; radial orientation rotates xAxis tangentially
+  const gaugeRadial = [
+    'cylinder gauge_dial r=21.0 h=1.2 at=[0, 0, 0.6]',
+    'scale_ticks gauge_dial face=planar side=top r=17.6 count=25 major_every=5 h=3.0 width=0.55 depth=0.25 start=225 span=270 clockwise=true mode=decal labels=deg label_every=5 label_size=3.0 label_min=0 label_max=10 label_orientation=radial',
+  ].join('\n');
+  const cRad = compileBarocad(gaugeRadial);
+  assert.equal(cRad.ok, true, cRad.ok ? '' : cRad.errors.join('; '));
+  if (cRad.ok) {
+    const radLabels = cRad.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+    assert.ok(radLabels.length >= 7, `expected endpoint label_max=10 included for count=25, got ${radLabels.length} glyph sketches`);
+    const uniqueXAxes = new Set(radLabels.map((s) => s.plane!.xAxis.map((v) => v.toFixed(2)).join(',')));
+    assert.ok(uniqueXAxes.size >= 4, 'radial labels must have distinct tangential xAxes');
+  }
+  const rtRad = verifyBarocadScript(gaugeRadial, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtRad.ok, true, rtRad.errors.join('; '));
+  assert.ok((rtRad.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 3. Rotated vertical dial (rot=[0, 90, 0], side=top) with label_orientation=upright keeps numerals world-upright (+Z up)
+  const rotGauge = [
+    'cylinder dial r=20 h=1.2 rot=[0, 90, 0]',
+    'scale_ticks dial face=planar side=top r=17 count=13 major_every=4 h=2.5 width=0.5 depth=0.2 start=225 span=270 clockwise=true labels=deg label_every=4 label_size=2.6 label_min=0 label_max=12 label_orientation=upright',
+  ].join('\n');
+  const cRot = compileBarocad(rotGauge);
+  assert.equal(cRot.ok, true, cRot.ok ? '' : cRot.errors.join('; '));
+  if (cRot.ok) {
+    const rotLabels = cRot.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+    for (const sk of rotLabels) {
+      assert.ok(Math.abs(sk.plane!.xAxis[2]) < 1e-6, `upright numeral xAxis must be horizontal, got ${JSON.stringify(sk.plane!.xAxis)}`);
+    }
+  }
+  const rtRot = verifyBarocadScript(rotGauge, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtRot.ok, true, rtRot.errors.join('; '));
+  assert.ok((rtRot.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 4. Open-arc mode=engrave (planar) and face=curved open-arc decal also round-trip losslessly
+  for (const src of [
+    'cylinder d r=20 h=3\nscale_ticks d face=planar side=top r=18 count=11 major_every=5 h=2.5 width=0.5 depth=0.25 start=180 span=180 clockwise=true mode=engrave',
+    'cylinder d r=20 h=16\nscale_ticks d face=curved count=11 major_every=5 h=5 width=0.5 depth=0.15 start=30 span=180 clockwise=true labels=deg label_every=5 label_min=0 label_max=100',
+  ]) {
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, rt.errors.join('; '));
+    assert.ok((rt.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  }
+});

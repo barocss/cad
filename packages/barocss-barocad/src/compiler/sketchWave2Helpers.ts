@@ -499,6 +499,7 @@ export function tryHandleWave2SketchStatement(
   }
 
   if (/^region\s*:\s*$/i.test(text)) {
+    activeSketch.cornerVertexMap = undefined;
     if (activeSketch.curveChain || sketches.has(activeSketch.id)) {
       ensureClosedLoopSketch(activeSketch, sketches, failedSketches, errors, 'region:');
     }
@@ -548,6 +549,7 @@ export function tryHandleWave2SketchStatement(
     }
     sk.profileNode = existingHoles?.length ? { ...nextNode, holes: existingHoles } : nextNode;
     sk.analyticSpec = undefined;
+    activeSketch.cornerVertexMap = undefined;
     return true;
   }
 
@@ -561,11 +563,24 @@ export function tryHandleWave2SketchStatement(
     const r = evalLengthExpr(rRaw, env, 'sketch fillet r');
     if (!Number.isFinite(r) || !(r > 0)) throw new Error(`sketch fillet r must be positive, got "${rRaw}"`);
     let poly = toSketchPolygon(sk.profileNode);
-    const idxs = parseVertexIndices(kv.v, env, poly.points.length).sort((a, b) => b - a);
-    for (const vi of idxs) {
-      const res = applyAnalyticCornerFillet(poly, vi, r, { clampToMax: false });
-      if (!res.ok) throw new Error(`sketch fillet v=${vi} failed: ${res.reason}`);
+    const vMap = activeSketch.cornerVertexMap ?? Array.from({ length: poly.points.length }, (_, i) => i);
+    const origIdxs = parseVertexIndices(kv.v, env, vMap.length);
+    const resolved = origIdxs.map((origIdx) => {
+      const curIdx = vMap[origIdx];
+      if (curIdx === null) {
+        throw new Error(`sketch fillet v=${origIdx} failed: vertex ${origIdx} was already filleted or chamfered`);
+      }
+      return { origIdx, curIdx };
+    }).sort((a, b) => b.curIdx - a.curIdx);
+    const nextMap = [...vMap];
+    for (const { origIdx, curIdx } of resolved) {
+      const res = applyAnalyticCornerFillet(poly, curIdx, r, { clampToMax: false });
+      if (!res.ok) throw new Error(`sketch fillet v=${origIdx} failed: ${res.reason}`);
       poly = res.shape;
+      nextMap[origIdx] = null;
+      for (let k = 0; k < nextMap.length; k++) {
+        if (nextMap[k] !== null && nextMap[k]! > curIdx) nextMap[k] = nextMap[k]! + 1;
+      }
     }
     const existingHoles = sk.profileNode.profile === 'loop' || sk.profileNode.profile === 'polygon' || sk.profileNode.profile === 'rectangle'
       ? sk.profileNode.holes
@@ -576,6 +591,7 @@ export function tryHandleWave2SketchStatement(
     }
     sk.profileNode = existingHoles?.length ? { ...nextNode, holes: existingHoles } : nextNode;
     sk.analyticSpec = undefined;
+    activeSketch.cornerVertexMap = nextMap;
     return true;
   }
 
@@ -593,10 +609,21 @@ export function tryHandleWave2SketchStatement(
       throw new Error(`sketch chamfer d2 must be positive, got "${kv.d2}"`);
     }
     const poly = toSketchPolygon(sk.profileNode);
-    const idxs = parseVertexIndices(kv.v, env, poly.points.length);
-    if (idxs.length !== 1) throw new Error('sketch chamfer accepts a single vertex index v=<idx>');
-    const res = chamferCorner(poly, idxs[0], d1, d2);
-    if ('error' in res) throw new Error(`sketch chamfer v=${idxs[0]} failed: ${res.error}`);
+    const vMap = activeSketch.cornerVertexMap ?? Array.from({ length: poly.points.length }, (_, i) => i);
+    const origIdxs = parseVertexIndices(kv.v, env, vMap.length);
+    if (origIdxs.length !== 1) throw new Error('sketch chamfer accepts a single vertex index v=<idx>');
+    const origIdx = origIdxs[0];
+    const curIdx = vMap[origIdx];
+    if (curIdx === null) {
+      throw new Error(`sketch chamfer v=${origIdx} failed: vertex ${origIdx} was already filleted or chamfered`);
+    }
+    const res = chamferCorner(poly, curIdx, d1, d2);
+    if ('error' in res) throw new Error(`sketch chamfer v=${origIdx} failed: ${res.error}`);
+    const nextMap = [...vMap];
+    nextMap[origIdx] = null;
+    for (let k = 0; k < nextMap.length; k++) {
+      if (nextMap[k] !== null && nextMap[k]! > curIdx) nextMap[k] = nextMap[k]! + 1;
+    }
     const existingHoles = sk.profileNode.profile === 'loop' || sk.profileNode.profile === 'polygon' || sk.profileNode.profile === 'rectangle'
       ? sk.profileNode.holes
       : undefined;
@@ -606,6 +633,7 @@ export function tryHandleWave2SketchStatement(
     }
     sk.profileNode = existingHoles?.length ? { ...nextNode, holes: existingHoles } : nextNode;
     sk.analyticSpec = undefined;
+    activeSketch.cornerVertexMap = nextMap;
     return true;
   }
 
@@ -645,6 +673,7 @@ export function tryHandleWave2SketchStatement(
     const segsB = buildHoleLoopFromShape(opM[2], opM[3].trim(), env, activeSketch.plane);
     sk.profileNode = booleanLoopPair(segsA, holesA, segsB, op, activeSketch.plane);
     sk.analyticSpec = undefined;
+    activeSketch.cornerVertexMap = undefined;
     return true;
   }
 

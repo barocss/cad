@@ -272,7 +272,7 @@ export function classifyBarocadWarning(
 
   // 1b. Same-facing coplanar overlap (z-fighting) warnings — check before generic interference/overlap rules.
   const coplanarMatch = msg.match(
-    /^Coplanar overlap(?:\s*\(z-fighting\))?\s+between\s+"([^"]+)"\s+and\s+"([^"]+)"\s+on\s+plane\s+(x|y|z|custom)=([+-]?\d+(?:\.\d+)?)\s*\((\d+(?:\.\d+)?)\s*mm\^?2\)/i,
+    /^Coplanar overlap(?:\s*\(z-fighting\))?\s+between\s+"([^"]+)"\s+and\s+"([^"]+)"\s+on\s+plane\s+(x|y|z|custom)=([+-]?\d+(?:\.\d+)?)\s*\((\d+(?:\.\d+)?)\s*mm\^?2(?:,\s*\d+\s*facets?)?\)/i,
   );
   if (coplanarMatch) {
     const [, bodyA, bodyB, axisRaw, offRaw, areaRaw] = coplanarMatch;
@@ -786,6 +786,18 @@ export function classifyBarocadError(
         },
       };
     }
+    const parameter = invalidEnumMatch[1].toLowerCase();
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter,
+        hint: `Adjust ${parameter} value "${invalidEnumMatch[2]}" to satisfy expected ${expectedRaw.trim()}.`,
+      },
+    };
   }
   if (
     /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite)|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
