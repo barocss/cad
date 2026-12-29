@@ -257,3 +257,78 @@ test('completed open 2D sketches (straight line & general 3-pt circular arc) app
   const flatEval = evaluateDoc(flat, 1);
   assert.ok(flatEval.ok, flatEval.ok ? '' : flatEval.error.detail);
 });
+
+test('#5946: open cubic Bezier and multi-segment open spline sketches execute in curve-feature-pattern without duplicate [VALUE] prefix', () => {
+  const base = part('spline-plate').box({ w: 100, d: 50, h: 6 })
+    .subtract(p => p.box({ w: 4, d: 4, h: 6, x: 8, y: 23 })).doc;
+
+  const splineSketchIdx = base.nodes.length;
+  const splineDoc = {
+    ...base,
+    nodes: [
+      ...base.nodes,
+      {
+        kind: 'sketch' as const,
+        profile: 'loop' as const,
+        closed: false as const,
+        segments: [
+          {
+            kind: 'nurbs' as const,
+            start: [10, 25] as [number, number],
+            degree: 3 as const,
+            knots: [0, 0, 0, 0, 1, 1, 1, 1],
+            controlPoints: [[10, 25], [22, 34], [36, 34], [48, 25]] as [number, number][],
+            weights: [1, 1, 1, 1],
+          },
+          {
+            kind: 'nurbs' as const,
+            start: [48, 25] as [number, number],
+            degree: 3 as const,
+            knots: [0, 0, 0, 0, 1, 1, 1, 1],
+            controlPoints: [[48, 25], [60, 16], [74, 16], [86, 25]] as [number, number][],
+            weights: [1, 1, 1, 1],
+          },
+        ],
+        end: [86, 25] as [number, number],
+      },
+    ],
+  };
+
+  assert.ok(eligibleCurvePatternPaths(splineDoc).some(c => c.value === `sketch:${splineSketchIdx}`));
+  const resolved = resolveCurveFeaturePatternPath(splineDoc, { sketch: splineSketchIdx });
+  assert.equal(resolved.degree, 3);
+  assert.equal(resolved.controlPoints.length, 7);
+
+  const diffNodeIdx = base.nodes.length - 1;
+  const patternedDoc = {
+    ...splineDoc,
+    nodes: [
+      ...splineDoc.nodes,
+      { kind: 'curve-feature-pattern' as const, parent: { node: diffNodeIdx, side: 'solid' as const }, path: { sketch: splineSketchIdx }, spacing: 18, count: 4 },
+    ],
+  };
+  assert.equal(curvePatternDocumentProblem(patternedDoc), null);
+  const ev = evaluateDoc(patternedDoc, 1);
+  assert.ok(ev.ok, ev.ok ? '' : ev.error.detail);
+  const breps = partBreps(patternedDoc);
+  assert.equal(breps.length, 1);
+  assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+  close(part('check', patternedDoc).mass({ density: 1 }).volume, 100 * 50 * 6 - 4 * 4 * 4 * 6);
+
+  // Over-length refusal must emit a single [VALUE] prefix, never [VALUE] [VALUE]
+  const overDoc = {
+    ...splineDoc,
+    nodes: [
+      ...splineDoc.nodes,
+      { kind: 'curve-feature-pattern' as const, parent: { node: diffNodeIdx, side: 'solid' as const }, path: { sketch: splineSketchIdx }, spacing: 40, count: 10 },
+    ],
+  };
+  let caughtMsg = '';
+  try {
+    evaluatedPart(overDoc);
+  } catch (e) {
+    caughtMsg = e instanceof Error ? e.message : String(e);
+  }
+  assert.match(caughtMsg, /^\[VALUE\] Path cut pattern:/);
+  assert.doesNotMatch(caughtMsg, /\[VALUE\]\s*\[VALUE\]/);
+});

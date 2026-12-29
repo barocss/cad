@@ -327,6 +327,7 @@ export function flushCurveChainSketch(
     tilt: activeSketch.tilt,
     plane: activeSketch.plane,
     ...(activeSketch.planeRef !== undefined ? { planeRef: activeSketch.planeRef } : {}),
+    ...(!isClosed ? { isPath: true } : {}),
     profileNode,
   });
 }

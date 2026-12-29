@@ -3786,3 +3786,61 @@ test('#5895 Sketch Wave 2 R2 adversarial refusals: chamfer/fillet/smooth_corners
     }
   }
 });
+
+test('#5956/#5946/#5917: curve_feature_pattern, open-path, and non-parallel loft refusals classify accurately (never syntax_error or reduce_50)', () => {
+  // 1. Over-length spline curve_feature_pattern: single [VALUE] prefix, geometry_refused (not syntax_error)
+  const overPattern = compileBarocad(`
+part plate_over:
+  box plate size=[100, 50, 6] at=[50, 0, 3]
+  hole plate d=4 through=true at=[10, 0, 6] axis=z
+  sketch path_sk on xy at=[0, 0, 6]:
+    spline [[10, 0], [30, 8], [50, 0]] closed=false
+  curve_feature_pattern plate path=path_sk count=10 spacing=20
+`);
+  assert.equal(overPattern.ok, false);
+  if (!overPattern.ok) {
+    assert.doesNotMatch(overPattern.errors.join('\n'), /\[VALUE\]\s*\[VALUE\]/);
+    assert.equal(overPattern.diagnostic?.kind, 'geometry_refused');
+    assert.equal(overPattern.diagnostic?.remediation?.action, 'adjust_value');
+  }
+
+  // 2. Closed sketch passed to curve_feature_pattern -> invalid_params (parameter: 'path')
+  const closedPath = compileBarocad(`
+part plate_closed:
+  box plate size=[100, 50, 6] at=[50, 0, 3]
+  hole plate d=4 through=true at=[10, 0, 6] axis=z
+  sketch path_sk on xy at=[0, 0, 6]:
+    circle r=10
+  curve_feature_pattern plate path=path_sk count=3 spacing=10
+`);
+  assert.equal(closedPath.ok, false);
+  if (!closedPath.ok) {
+    assert.equal(closedPath.diagnostic?.kind, 'invalid_params');
+    assert.equal(closedPath.diagnostic?.remediation?.parameter, 'path');
+  }
+
+  // 3. Crossing adjacent loft planes & fold-back -> geometry_refused + adjust_value (NEVER reduce_50)
+  const crossingLoft = verifyBarocadScript(`
+part bad_crossing:
+  sketch s0 on xz at=[2, 0, 0]:
+    circle r=6
+  sketch s1 on yz at=[0, 2, 0]:
+    circle r=6
+  loft bad from [s0, s1] smooth=true
+`);
+  assert.equal(crossingLoft.ok, false);
+  assert.equal(crossingLoft.diagnostics?.[0]?.kind, 'geometry_refused');
+  assert.equal(crossingLoft.diagnostics?.[0]?.remediation?.action, 'adjust_value');
+
+  for (const msg of [
+    'Line 11: loft sketches must share the same plane (xz)',
+    'Line 9: loft: guide/guides require parallel section planes on the same orientation',
+    'Line 6: Cannot extrude open path sketch "p"',
+    'Line 7: curve_feature_pattern failed on "plate": [VALUE] Path cut pattern: the open sketch must produce one continuous path curve.',
+    'Line 8: rail_revolve failed for "vase": invalid meridian curve',
+  ]) {
+    const d = classifyBarocadError(msg);
+    assert.equal(d.kind, 'geometry_refused', `classify ${msg}`);
+    assert.equal(d.remediation?.action, 'adjust_value', `action ${msg} (must not be reduce_50/check_syntax)`);
+  }
+});

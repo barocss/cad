@@ -1,5 +1,5 @@
 import type { SketchNode, SweepCurvePath } from '@barocss/cad-model/doc';
-import { tryEmitMixedCurveChainLines } from './sketchChainEmitter.js';
+import { matchesCatmullRomCubicLoop, tryEmitMixedCurveChainLines } from './sketchChainEmitter.js';
 import { emitExtraRegionsLines } from './sketchWave2Emitter.js';
 import {
   emitCurveSketchLine,
@@ -877,22 +877,11 @@ function emitOuterSketchPrimitiveLines(
       )
     ) {
       const cubicSegs = sk.segments as Extract<typeof sk.segments[number], { kind: 'nurbs' }>[];
-      if (sk.closed === false) {
-        const waypoints: [number, number][] = cubicSegs.map((s) => [
-          numDim(s.controlPoints[0][0], params),
-          numDim(s.controlPoints[0][1], params),
-        ]);
-        const lastCp = cubicSegs[cubicSegs.length - 1].controlPoints[3];
-        waypoints.push([numDim(lastCp[0], params), numDim(lastCp[1], params)]);
+      const closed = sk.closed !== false;
+      const waypoints = matchesCatmullRomCubicLoop(cubicSegs, closed, params);
+      if (waypoints) {
         const ptsStr = waypoints.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
-        return [`  spline [${ptsStr}] closed=false`];
-      } else if (cubicSegs.length >= 3) {
-        const waypoints: [number, number][] = cubicSegs.map((s) => [
-          numDim(s.controlPoints[0][0], params),
-          numDim(s.controlPoints[0][1], params),
-        ]);
-        const ptsStr = waypoints.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
-        return [`  spline [${ptsStr}]`];
+        return [closed ? `  spline [${ptsStr}]` : `  spline [${ptsStr}] closed=false`];
       }
     }
     if (
