@@ -7,6 +7,7 @@
 //   returning calibrated [0, 1] confidence scores and Top-3 candidate diagnostics whenever a reference breaks.
 
 import type { StudioDoc } from '../doc/types';
+import { toSig, type Sig } from '../doc/refTypes';
 import { solveDoc, type SolveProblem } from './edit';
 import { tablesFor } from './faces';
 import { kindsFor, type FaceTable, type Mate, type MateFace, type MateKind, type MateRef, type Vec3 } from './mates';
@@ -64,6 +65,7 @@ export interface BrokenMateReferenceDiagnostic {
   readonly partId: string;
   readonly brokenFaceKey: string;
   readonly brokenTopoKey?: string;
+  readonly bothSidesBroken?: boolean;
   readonly reason: string;
   /** Up to Top-3 candidate faces ranked by descending confidence score. */
   readonly topCandidates: readonly MateRematchCandidate[];
@@ -675,6 +677,54 @@ export function rematchMateReferenceV2(params: {
   };
 }
 
+function mateFaceToSig(f: MateFace): Sig {
+  if (f.kind === 'plane') return toSig({ kind: 'plane', at: f.point, dir: f.normal, size: 0 });
+  if (f.kind === 'sphere') return toSig({ kind: f.outer ? 'sphere' : 'socket', at: f.point, dir: null, size: 0, radius: f.radius });
+  if (f.kind === 'curve') return toSig({ kind: f.closed ? 'curve-closed' : 'curve', at: f.point, dir: null, size: f.length });
+  const a = f.axis;
+  const k = Math.abs(a[0]) > 1e-12 ? 0 : Math.abs(a[1]) > 1e-12 ? 1 : 2;
+  const s = a[k] < 0 ? -1 : 1;
+  const d: Vec3 = [a[0] * s, a[1] * s, a[2] * s];
+  if (f.kind === 'slot') {
+    return toSig({
+      kind: f.slotKind === 'arc' ? 'slot-arc' : 'slot-straight',
+      at: [(f.point[0] + f.end[0]) / 2, (f.point[1] + f.end[1]) / 2, (f.point[2] + f.end[2]) / 2],
+      dir: d,
+      size: f.length,
+      radius: f.radius,
+    });
+  }
+  if (f.kind === 'cone') return toSig({ kind: f.outer ? 'cone' : 'cone-seat', at: f.point, dir: f.axis, size: 0, radius: f.half });
+  if (f.kind === 'line') {
+    return toSig({
+      kind: 'edge-line',
+      at: [f.point[0] + (a[0] * f.length) / 2, f.point[1] + (a[1] * f.length) / 2, f.point[2] + (a[2] * f.length) / 2],
+      dir: d,
+      size: f.length,
+    });
+  }
+  if (f.kind === 'circle') return toSig({ kind: 'edge-circle', at: f.point, dir: d, size: 0, radius: f.radius });
+  return toSig({ kind: f.outer ? 'cylinder' : 'bore', at: f.point, dir: d, size: 0, radius: f.radius });
+}
+
+function updateMateRefWithSig(
+  ref: MateRef,
+  rep: MateReferenceRematchReport,
+  newTable: FaceTable | undefined,
+): MateRef {
+  if (rep.status === 'broken' || !rep.newFaceKey) return ref;
+  const faceChanged = rep.newFaceKey !== ref.face;
+  const liveFace = newTable?.[rep.newFaceKey];
+  const nextSig = ref.sig !== undefined && liveFace ? mateFaceToSig(liveFace) : ref.sig;
+  const sigChanged = nextSig !== undefined && JSON.stringify(nextSig) !== JSON.stringify(ref.sig);
+  if (!faceChanged && !sigChanged) return ref;
+  return {
+    ...ref,
+    face: rep.newFaceKey,
+    ...(nextSig !== undefined ? { sig: nextSig } : {}),
+  };
+}
+
 /**
  * Rematches all assembly mate references between `beforeDoc` (or `options.priorTopoKeys`) and `afterDoc`
  * using the 3-stage TopoKey v2 pipeline, re-solving valid mates and emitting Top-3 candidate diagnostics
@@ -735,6 +785,7 @@ export function rematchAssemblyMatesV2(
     });
     reports.push(repB);
 
+    const bothSidesBroken = repA.status === 'broken' && repB.status === 'broken';
     for (const rep of [repA, repB]) {
       if (rep.status === 'preserved') preservedCount++;
       else if (rep.status === 'retargeted') retargetedCount++;
@@ -744,6 +795,7 @@ export function rematchAssemblyMatesV2(
         const tk =
           priorMap[`${mate.id}:${rep.end}`]
           ?? priorMap[`${rep.partId}::${rep.oldFaceKey}`];
+        const baseReason = rep.diagnostic ?? `Unable to rematch "${rep.oldFaceKey}" on "${rep.partId}".`;
         brokenDiagnostics.push({
           code: 'ASM_TNP_BROKEN_REFERENCE',
           mateId: mate.id,
@@ -752,21 +804,22 @@ export function rematchAssemblyMatesV2(
           partId: rep.partId,
           brokenFaceKey: rep.oldFaceKey,
           ...(tk ? { brokenTopoKey: tk.topoKey } : {}),
-          reason: rep.diagnostic ?? `Unable to rematch "${rep.oldFaceKey}" on "${rep.partId}".`,
+          ...(bothSidesBroken ? { bothSidesBroken: true } : {}),
+          reason: bothSidesBroken
+            ? `${baseReason} Both mate ends ("${mate.a.part}:${mate.a.face}" and "${mate.b.part}:${mate.b.face}") broke simultaneously without a live peer anchor.`
+            : baseReason,
           topCandidates: rep.topCandidates,
         });
       }
     }
 
     if (repA.status !== 'broken' && repB.status !== 'broken' && repA.newFaceKey && repB.newFaceKey) {
-      const nextA: MateRef = repA.newFaceKey === mate.a.face ? mate.a : { ...mate.a, face: repA.newFaceKey };
-      const nextB: MateRef = repB.newFaceKey === mate.b.face ? mate.b : { ...mate.b, face: repB.newFaceKey };
+      const nextA = updateMateRefWithSig(mate.a, repA, newTableA);
+      const nextB = updateMateRefWithSig(mate.b, repB, newTableB);
       nextMates.push(nextA === mate.a && nextB === mate.b ? mate : { ...mate, a: nextA, b: nextB });
     } else if (keepBroken) {
-      const nextA: MateRef =
-        repA.newFaceKey && repA.newFaceKey !== mate.a.face ? { ...mate.a, face: repA.newFaceKey } : mate.a;
-      const nextB: MateRef =
-        repB.newFaceKey && repB.newFaceKey !== mate.b.face ? { ...mate.b, face: repB.newFaceKey } : mate.b;
+      const nextA = updateMateRefWithSig(mate.a, repA, newTableA);
+      const nextB = updateMateRefWithSig(mate.b, repB, newTableB);
       nextMates.push(nextA === mate.a && nextB === mate.b ? mate : { ...mate, a: nextA, b: nextB });
     }
   }
