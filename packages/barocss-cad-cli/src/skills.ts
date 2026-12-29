@@ -173,7 +173,8 @@ export type WorkflowSkillSlug =
   | 'barocss-step-import-edit-export'
   | 'barocss-mcad-ecad-verification'
   | 'barocss-simulation-signoff'
-  | 'barocss-robot-cell-layout';
+  | 'barocss-robot-cell-layout'
+  | 'barocss-photo-to-parametric';
 
 export interface WorkflowSkillMeta {
   readonly slug: WorkflowSkillSlug;
@@ -258,6 +259,15 @@ export const WORKFLOW_SKILL_CATALOG: readonly WorkflowSkillMeta[] = Object.freez
     domainTopics: Object.freeze(['assemblies', 'tolerances', 'checking', 'exchange'] as const),
     evalCaseId: 'wf-08-robot-cell-layout',
     deliverables: Object.freeze(['.bcad', '.step']),
+  }),
+  Object.freeze({
+    slug: 'barocss-photo-to-parametric',
+    title: 'Workflow: Photo to Parametric B-Rep Part',
+    summary: 'Reference photo + dimensional anchor -> named parameters & ordered sketches/features -> compare_picture silhouette verification -> history-edit propagation -> verified STEP/BCAD.',
+    relativePath: 'skills/barocss-photo-to-parametric/SKILL.md',
+    domainTopics: Object.freeze(['sketching', 'modeling', 'checking', 'exchange'] as const),
+    evalCaseId: 'wf-09-photo-to-parametric',
+    deliverables: Object.freeze(['.bcad', '.step', 'diff.png']),
   }),
 ]);
 
