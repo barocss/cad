@@ -20,8 +20,10 @@ import type { CollisionOverride, PhysicalOverride } from './physicalOverride';
 import type { AssemblyPositionState, DisplayState, ExplodedViewSpec } from './displayStateTypes';
 import type { ManufacturingSetup } from './manufacturingSetupTypes';
 import type { ProcurementDocState } from './procurementTypes';
+import type { OperatorTicket } from './operatorTicketTypes';
 
 export * from './kicadPcbTypes';
+export * from './operatorTicketTypes';
 export * from './configurationTypes';
 export * from './designFormTypes';
 export * from './physicalOverride';
@@ -432,6 +434,8 @@ export interface StudioDoc {
   /** Persisted rejected/refused design candidates, strictly separated from accepted geometry state (#4972). */
   rejectedCandidates?: RejectedCandidateRecord[];
   history?: HistoryEntry[];
+  /** Operator tickets delegating physical human actions with revision-pinned measurements (#4926). */
+  operatorTickets?: OperatorTicket[];
   pcb?: KicadPcbDocState;
   pcbFitBinding?: PcbFitBinding;
   simulation?: SimulationStudyDoc;
@@ -528,7 +532,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterMeta', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'linkedDesigns', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'instanceMirrors', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'checks', 'barocadStudies', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'displayStates', 'activeDisplayStateId', 'assemblyPositions', 'activeAssemblyPositionId', 'explodedViews', 'manufacturingSetups', 'procurement', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'pinnedModuleInterfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'rejectedCandidates', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterMeta', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'linkedDesigns', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'instanceMirrors', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'checks', 'barocadStudies', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'displayStates', 'activeDisplayStateId', 'assemblyPositions', 'activeAssemblyPositionId', 'explodedViews', 'manufacturingSetups', 'procurement', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'pinnedModuleInterfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'rejectedCandidates', 'history', 'operatorTickets', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

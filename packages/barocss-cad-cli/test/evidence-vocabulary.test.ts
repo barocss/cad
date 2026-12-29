@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -26,6 +26,10 @@ import { part } from '@barocss/cad-model/api';
 import { emptyDoc, withNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { encodeStudioFile } from '@barocss/cad-model/engine/container';
 import {
+  CORE_MCP_TOOL_NAMES,
+  OPERATOR_TICKET_MCP_TOOL_NAMES,
+  OPERATOR_TICKET_REFUSAL_CODES,
+  buildCommandsSchemas,
   checkDocument,
   createMcpDispatcher,
   runCli,
@@ -635,6 +639,273 @@ test('CLI readiness command returns unified verdict for closed vs holed STL and 
     assert.equal(earlyErrRep.evidence.checks.find(c => c.id === 'evaluation')?.provenance.kind, 'verified_tool');
     assert.equal(earlyErrRep.evidence.checks.find(c => c.id === 'brep')?.provenance.kind, 'verified_tool');
     assert.deepEqual(earlyErrRep.evidence.provenance.unclassifiedIds, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#4926 Operator Ticket MCP & CLI end-to-end workflow: issue -> template -> human JSON collect -> verdict -> doc evolution staleness + safety refusals', async () => {
+  // 1. Catalog & schema parity without bloating 10-tool core tier
+  assert.equal(CORE_MCP_TOOL_NAMES.size, 10);
+  for (const name of OPERATOR_TICKET_MCP_TOOL_NAMES) {
+    assert.equal(CORE_MCP_TOOL_NAMES.has(name), false, `${name} must stay in full tier`);
+  }
+  const catalog = buildCommandsSchemas();
+  for (const name of OPERATOR_TICKET_MCP_TOOL_NAMES) {
+    const spec = catalog.mcpStructuredTools.find(t => t.name === name);
+    assert.ok(spec, `commands --schemas must expose ${name}`);
+    assert.equal(spec.inputSchema.type, 'object');
+  }
+  assert.ok(catalog.cliCommands.some(c => c.name === 'ticket'), 'cliCommands catalog must list ticket command');
+
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-ticket-4926-')));
+  const runCliJson = async (argv: string[]) => {
+    const chunks: string[] = [];
+    const origOut = process.stdout.write;
+    const origErr = process.stderr.write;
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stdout.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      const code = await runCli(argv);
+      const raw = chunks.join('').trim();
+      return { code, payload: raw ? JSON.parse(raw) : null };
+    } finally {
+      process.stdout.write = origOut;
+      process.stderr.write = origErr;
+    }
+  };
+
+  try {
+    // 2. Full MCP session workflow with strict parameter validation and scoped workspace
+    const mcpDocPath = join(dir, 'bracket-mcp.bcad');
+    const templatePath = join(dir, 'human-measure.json');
+    const dispatcher = await createMcpDispatcher({
+      toolExposure: 'full',
+      paramCheck: 'strict',
+      workspaceDir: dir,
+    });
+    const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
+      const resp = await dispatcher.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.ok(resp && resp.result, `expected result for ${name}`);
+      return resp.result as { isError: boolean; structuredContent: Record<string, unknown> };
+    };
+
+    try {
+      // Create doc and add a 40x30x10 box
+      const created = await callMcp(1, 'doc_create', { path: mcpDocPath });
+      assert.equal(created.isError, false);
+      const added = await callMcp(2, 'feature_add', {
+        command: 'box',
+        values: { w: 40, d: 30, h: 10 },
+      });
+      assert.equal(added.isError, false);
+
+      // Safety refusal via MCP (out-of-bounds nozzle temperature)
+      const refused = await callMcp(3, 'ticket_issue', {
+        action: 'print',
+        measurementPoint: 'mp_width',
+        instruction: 'Print bracket at unsafe temperature.',
+        expected: { value: 40, unit: 'mm', tolerance: 0.2 },
+        operatingParams: { temperatureC: 480 },
+      });
+      assert.equal(refused.isError, true);
+      assert.equal(
+        (refused.structuredContent.refusal as { code: string }).code,
+        OPERATOR_TICKET_REFUSAL_CODES.SAFETY_LIMIT_EXCEEDED,
+      );
+
+      // R2 atomicity guard: escaping templateOut MUST refuse BEFORE mutating session.doc or writing to disk
+      const escaped = await callMcp(31, 'ticket_issue', {
+        action: 'measure',
+        partId: 'base',
+        measurementPoint: 'mp_escape',
+        instruction: 'Measure bracket width.',
+        expected: { value: 40.0, unit: 'mm', tolerance: 0.2 },
+        templateOut: '../escape.json',
+      });
+      assert.equal(escaped.isError, true);
+      assert.equal((escaped.structuredContent.refusal as { code: string }).code, 'FILE_SCOPE_DENIED');
+      const listAfterEscape = await callMcp(32, 'ticket_list', {});
+      assert.equal(listAfterEscape.isError, false);
+      assert.equal(listAfterEscape.structuredContent.total, 0, 'escaping templateOut must not persist any ticket');
+      const listDiskAfterEscape = await callMcp(33, 'ticket_list', { docPath: mcpDocPath });
+      assert.equal(listDiskAfterEscape.isError, false);
+      assert.equal(listDiskAfterEscape.structuredContent.total, 0, 'escaping templateOut must not write ticket to disk');
+
+      // Issue valid measurement ticket and emit human JSON template file
+      const issued = await callMcp(4, 'ticket_issue', {
+        action: 'measure',
+        partId: 'base',
+        measurementPoint: { id: 'mp_width', datum: 'datum-A', axis: 'x' },
+        instruction: 'Measure printed bracket width along X with digital calipers.',
+        expected: { value: 40.0, unit: 'mm', tolerance: 0.2 },
+        issuedAt: '2026-12-20T09:00:00.000Z',
+        dueAt: '2026-12-20T18:00:00.000Z',
+        templateOut: templatePath,
+      });
+      assert.equal(issued.isError, false);
+      const issuedTicket = issued.structuredContent.ticket as {
+        id: string;
+        pin: { designRevision: string; pinDigest: string };
+      };
+      assert.ok(issuedTicket.id.startsWith('ot_'));
+      assert.equal(issued.structuredContent.templatePath, templatePath);
+
+      // Start physical action via ticket_transition
+      const started = await callMcp(5, 'ticket_transition', {
+        ticketId: issuedTicket.id,
+        transition: 'start',
+        actor: { kind: 'human', id: 'op-kim', name: 'Kim' },
+        note: 'Part cooled and deburred.',
+        at: '2026-12-20T10:00:00.000Z',
+      });
+      assert.equal(started.isError, false);
+      assert.equal((started.structuredContent.ticket as { status: string }).status, 'in_progress');
+
+      // Human fills out the JSON template file and submits via ticket_collect inputPath
+      const formJson = JSON.parse(readFileSync(templatePath, 'utf8')) as Record<string, unknown>;
+      formJson.measuredValue = 40.12;
+      formJson.collectedBy = { kind: 'human', id: 'op-kim', name: 'Kim' };
+      formJson.collectedAt = '2026-12-20T10:25:00.000Z';
+      formJson.instrument = 'Mitutoyo CD-6 CSX';
+      formJson.notes = 'Within spec on first print.';
+      writeFileSync(templatePath, JSON.stringify(formJson, null, 2), 'utf8');
+
+      const collected = await callMcp(6, 'ticket_collect', { inputPath: templatePath });
+      assert.equal(collected.isError, false);
+      const verdictBeforeEdit = collected.structuredContent.verdictReport as {
+        verdictStatus: string;
+        delta: number;
+        absDelta: number;
+        withinTolerance: boolean;
+        staleAgainstCurrentRevision: boolean;
+        pinnedDesignRevision: string;
+        integrityValid: boolean;
+      };
+      assert.equal(verdictBeforeEdit.verdictStatus, 'pass');
+      assert.ok(Math.abs(verdictBeforeEdit.delta - 0.12) < 1e-12);
+      assert.ok(Math.abs(verdictBeforeEdit.absDelta - 0.12) < 1e-12);
+      assert.equal(verdictBeforeEdit.withinTolerance, true);
+      assert.equal(verdictBeforeEdit.staleAgainstCurrentRevision, false);
+      assert.equal(verdictBeforeEdit.integrityValid, true);
+
+      // Evolve the CAD document (add a hole or change parameter/feature) -> ticket remains pinned to V1 and reports staleAgainstCurrentRevision: true
+      const modified = await callMcp(7, 'feature_add', {
+        command: 'box',
+        values: { w: 10, d: 10, h: 10 },
+      });
+      assert.equal(modified.isError, false);
+
+      const verdictAfterEdit = await callMcp(8, 'ticket_verdict', { ticketId: issuedTicket.id });
+      assert.equal(verdictAfterEdit.isError, false);
+      const afterReport = verdictAfterEdit.structuredContent.verdictReport as {
+        verdictStatus: string;
+        pinnedDesignRevision: string;
+        currentDesignRevision: string;
+        staleAgainstCurrentRevision: boolean;
+      };
+      assert.equal(afterReport.verdictStatus, 'pass');
+      assert.equal(afterReport.pinnedDesignRevision, issuedTicket.pin.designRevision);
+      assert.notEqual(afterReport.currentDesignRevision, issuedTicket.pin.designRevision);
+      assert.equal(afterReport.staleAgainstCurrentRevision, true);
+
+      // List stale tickets via ticket_list
+      const staleList = await callMcp(9, 'ticket_list', { staleOnly: true });
+      assert.equal(staleList.isError, false);
+      assert.equal(staleList.structuredContent.total, 1);
+
+      // Issue second ticket and cancel it explicitly
+      const t2 = await callMcp(10, 'ticket_issue', {
+        action: 'assemble',
+        measurementPoint: 'mp_fit',
+        instruction: 'Dry-fit cover onto bracket.',
+        expected: { kind: 'boolean', value: true },
+        issuedAt: '2026-12-20T11:00:00.000Z',
+        dueAt: '2026-12-20T12:00:00.000Z',
+      });
+      assert.equal(t2.isError, false);
+      const t2Id = (t2.structuredContent.ticket as { id: string }).id;
+      const t2Cancelled = await callMcp(11, 'ticket_transition', {
+        ticketId: t2Id,
+        transition: 'cancel',
+        reason: 'Design changed before assembly test.',
+        at: '2026-12-20T11:15:00.000Z',
+      });
+      assert.equal(t2Cancelled.isError, false);
+      assert.equal(
+        (t2Cancelled.structuredContent.verdictReport as { verdictStatus: string }).verdictStatus,
+        'cancelled',
+      );
+    } finally {
+      dispatcher.dispose();
+    }
+
+    // 3. CLI ticket subcommand flow (issue -> template -> collect --input -> verdict exit codes)
+    const cliDocPath = join(dir, 'bracket-cli.bcad');
+    const cliTemplatePath = join(dir, 'cli-measure.json');
+    writeFileSync(cliDocPath, encodeStudioFile(validBoxDoc()));
+
+    // Refusal on negative tolerance
+    const badCli = await runCliJson([
+      'ticket', 'issue', cliDocPath,
+      '--action', 'measure',
+      '--point', 'mp_x',
+      '--instruction', 'Measure X width',
+      '--expected', '40',
+      '--tolerance', '-0.1',
+    ]);
+    assert.equal(badCli.code, 1);
+    assert.equal(badCli.payload.ok, false);
+    assert.equal(badCli.payload.refusal.code, OPERATOR_TICKET_REFUSAL_CODES.NEGATIVE_TOLERANCE);
+
+    // Issue valid ticket via CLI
+    const cliIssued = await runCliJson([
+      'ticket', 'issue', cliDocPath,
+      '--action', 'measure',
+      '--point', 'mp_x',
+      '--datum', 'datum-X',
+      '--instruction', 'Measure bracket X width',
+      '--expected', '40',
+      '--unit', 'mm',
+      '--tolerance', '0.1',
+      '--due', '2026-12-20T18:00:00.000Z',
+      '--issued-at', '2026-12-20T09:00:00.000Z',
+      '--template-out', cliTemplatePath,
+    ]);
+    assert.equal(cliIssued.code, 0);
+    const cliTicketId = cliIssued.payload.ticket.id as string;
+
+    // Submit out-of-tolerance measurement via human JSON file
+    const cliForm = JSON.parse(readFileSync(cliTemplatePath, 'utf8')) as Record<string, unknown>;
+    cliForm.measuredValue = 40.35;
+    cliForm.collectedBy = { kind: 'human', id: 'op-park' };
+    cliForm.notes = 'Oversized by +0.35 mm due to over-extrusion.';
+    writeFileSync(cliTemplatePath, JSON.stringify(cliForm, null, 2), 'utf8');
+
+    const cliCollect = await runCliJson([
+      'ticket', 'collect', cliDocPath,
+      '--input', cliTemplatePath,
+    ]);
+    assert.equal(cliCollect.code, 0);
+    assert.equal(cliCollect.payload.verdictReport.verdictStatus, 'out_of_tolerance');
+    assert.equal(cliCollect.payload.trace.failureStage, 'tolerance_verdict');
+
+    // CLI verdict returns exit 1 on out_of_tolerance
+    const cliVerdict = await runCliJson([
+      'ticket', 'verdict', cliDocPath,
+      '--id', cliTicketId,
+    ]);
+    assert.equal(cliVerdict.code, 1);
+    assert.equal(cliVerdict.payload.verdictReport.verdictStatus, 'out_of_tolerance');
+    assert.ok(Math.abs(cliVerdict.payload.verdictReport.exceedance - 0.25) < 1e-12);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
