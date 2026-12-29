@@ -15274,6 +15274,8 @@ part manifold:
     const clr = analyzeBarocadAssemblyClearance(c);
     assert.equal(clr.hasInterference, false, `unexpected flange interference: ${JSON.stringify(clr.overlappingPairs)}`);
     assert.match(decompileStudioDocToBarocad(c.doc), /pipe_flange manifold_sg_flange_bot .*hub_h=0/);
+  }
+});
 
 test('#5821 scale_ticks face=planar (radial ticks + labels + side + engrave) and inward conical bezels compile with 0 interference and lossless round-trip', () => {
   const cases: readonly [string, string, number][] = [
