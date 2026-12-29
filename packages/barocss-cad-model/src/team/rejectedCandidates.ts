@@ -119,7 +119,7 @@ function normalizeGates(
 
 function cloneBody(record: RejectedCandidateRecordBody): RejectedCandidateRecordBody {
   return {
-    schema: REJECTED_CANDIDATE_LEDGER_SCHEMA,
+    schema: record.schema,
     id: record.id,
     candidateId: record.candidateId,
     fingerprint: record.fingerprint,
@@ -291,12 +291,13 @@ export function createRejectedCandidateRecord(
 export function verifyRejectedCandidateRecord(
   record: RejectedCandidateRecord,
 ): RejectedCandidateVerificationResult {
+  const validSchema = record.schema === REJECTED_CANDIDATE_LEDGER_SCHEMA;
   const expectedDigest = digestOf(cloneBody(record));
   const actualDigest = typeof record.digest === 'string' ? record.digest : '';
   const validEvidenceHash = typeof record.evidenceHash === 'string' && SHA256_HEX_RE.test(record.evidenceHash);
   const validFingerprint = typeof record.fingerprint === 'string' && SHA256_HEX_RE.test(record.fingerprint);
   return {
-    valid: expectedDigest === actualDigest && validEvidenceHash && validFingerprint,
+    valid: validSchema && expectedDigest === actualDigest && validEvidenceHash && validFingerprint,
     expectedDigest,
     actualDigest,
     validEvidenceHash,
@@ -341,7 +342,7 @@ export function listRejectedCandidates(
     if (!Number.isInteger(filter.limit) || filter.limit < 0) {
       throw new Error(`rejected candidate ledger: limit must be a non-negative integer (got ${String(filter.limit)})`);
     }
-    matches = matches.slice(-filter.limit);
+    matches = filter.limit === 0 ? [] : matches.slice(-filter.limit);
   }
   return matches.map(cloneRecord);
 }

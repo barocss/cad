@@ -133,6 +133,10 @@ test('user-rejected board candidate and Studio/Chat proposal persist with reason
   const rejOut = board.reject('op-rej1', 'cand_a', 'Hole weakens mounting tab', 'reviewer-1');
   assert.equal(rejOut.ok, true);
   assert.equal(board.statusOf('cand_a'), 'refused');
+  // Calling reject() again on an already-refused candidate is refused and must not duplicate ledger entries.
+  const dupRej = board.reject('op-rej1-dup', 'cand_a', 'Second click', 'reviewer-1');
+  assert.equal(dupRej.ok, false);
+  assert.equal(dupRej.code, 'NOT_BUILT');
 
   const userRejected = board.rejectedCandidates({ rejectionReason: 'user_rejected' });
   assert.equal(userRejected.length, 1);
@@ -141,19 +145,28 @@ test('user-rejected board candidate and Studio/Chat proposal persist with reason
   assert.equal(userRejected[0].note, 'Hole weakens mounting tab');
   assert.equal(verifyRejectedCandidateRecord(userRejected[0]).valid, true);
 
-  // Superseded candidate when replaced before acceptance
+  // Superseded candidate when replaced before acceptance:
+  // 1) Replacing cand_b with a brand-new op must NOT falsely surface the just-superseded record as priorRejection.
+  const FRESH_OP = { tool: 'edit_feature', args: { index: 1, values: { h: 12 } } };
   assert.equal(board.start({ operationId: 'op-s2', candidate: 'cand_b', patch: { ops: [BIG_EXTEND_OP] } }).ok, true);
-  assert.equal(board.start({ operationId: 'op-s3', candidate: 'cand_b', patch: { ops: [HOLE_OP] } }).ok, true);
-  assert.equal(board.rejectedCandidates({ rejectionReason: 'superseded' }).length, 1);
+  const replacedFresh = board.start({ operationId: 'op-s2-fresh', candidate: 'cand_b', patch: { ops: [FRESH_OP] } });
+  assert.equal(replacedFresh.ok, true);
+  assert.equal(replacedFresh.priorRejection, undefined, 'brand-new op replacing a slot must not report its own superseded entry');
+  // 2) Replacing cand_b with previously user_rejected HOLE_OP must surface the user_rejected record (not superseded).
+  const replacedWithPrior = board.start({ operationId: 'op-s3', candidate: 'cand_b', patch: { ops: [HOLE_OP] } });
+  assert.equal(replacedWithPrior.ok, true);
+  assert.equal(replacedWithPrior.priorRejection?.rejectionReason, 'user_rejected');
+  assert.equal(replacedWithPrior.priorRejection?.candidateId, 'cand_a');
+  assert.equal(board.rejectedCandidates({ rejectionReason: 'superseded' }).length, 2);
 
   // Accept a different candidate, then undo & redo: rejected ledger stays intact across all snapshots.
   assert.equal((await board.run('op-r3', 'cand_b')).ok, true);
   assert.equal((await board.accept('op-a3', 'cand_b')).ok, true);
-  assert.equal(board.rejectedCandidates().length, 2);
+  assert.equal(board.rejectedCandidates().length, 3);
   assert.equal(board.undo('op-u1').ok, true);
-  assert.equal(board.rejectedCandidates().length, 2);
+  assert.equal(board.rejectedCandidates().length, 3);
   assert.equal(board.redo('op-rd1').ok, true);
-  assert.equal(board.rejectedCandidates().length, 2);
+  assert.equal(board.rejectedCandidates().length, 3);
 
   // 2. Chat/Studio proposal rejectProposal() + propose() re-proposal reminder + list_proposals(all: true) query
   const initial = await stateOf(rectanglePart(40, 20, 8));
@@ -235,13 +248,17 @@ test('rejected candidate ledger is strictly isolated from active design state an
   assert.equal(requirementEvidenceRevision(nextDoc), evRevBefore);
   assert.equal(proposalIsStale(nextDoc.proposals![0], requirementEvidenceRevision(nextDoc)), false);
 
-  // Hash format parity & tamper detection.
+  // Hash format parity & tamper detection (including schema tampering).
   assert.equal(record.evidenceHash, outcomeEntry.evidenceHash);
   assert.equal(verifyRejectedCandidateRecord(record).valid, true);
   assert.equal(verifyRejectedCandidateRecord({ ...record, note: 'tampered' }).valid, false);
   assert.equal(verifyRejectedCandidateRecord({ ...record, evidenceHash: 'not-a-sha256' }).valid, false);
+  assert.equal(
+    verifyRejectedCandidateRecord({ ...record, schema: 'evil.schema/v99' as unknown as typeof record.schema }).valid,
+    false,
+  );
 
-  // Filtering, cloning immutability, and findPriorRejection / findAllPriorRejections.
+  // Filtering, limit=0 edge case, cloning immutability, and findPriorRejection / findAllPriorRejections.
   const { doc: doc2 } = recordRejectedCandidate(nextDoc, {
     candidateId: 'cand_thin_wall_v2',
     ops: [BIG_EXTEND_OP],
@@ -256,6 +273,7 @@ test('rejected candidate ledger is strictly isolated from active design state an
   assert.equal(latest?.candidateId, 'cand_thin_wall_v2');
   assert.equal(latest?.note, 'Still too thin');
 
+  assert.deepEqual(listRejectedCandidates(doc2, { limit: 0 }), []);
   const limited = listRejectedCandidates(doc2, { limit: 1 });
   assert.equal(limited.length, 1);
   assert.equal(limited[0].candidateId, 'cand_thin_wall_v2');

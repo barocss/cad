@@ -331,6 +331,7 @@ export class CandidateBoard {
       }
       if (missing.length) return refuseAndRecord('MISSING_DEPENDENCY', `it depends on ${missing.join(', ')}, not accepted`);
       if (budget?.ops !== undefined && ops.length > budget.ops) return refuseAndRecord('BUDGET_EXCEEDED', `budget ops: ${ops.length} over ${budget.ops}`);
+      const priorRejection = this.findPriorRejection({ ops, units }) ?? undefined;
       const replaced = this.candidates.get(candidate);
       if (replaced && (replaced.status === 'pending' || replaced.status === 'built')) {
         const gateInfo = this.summarizeGates(replaced.evidence?.gates);
@@ -345,7 +346,6 @@ export class CandidateBoard {
           rejectionReason: 'superseded',
         });
       }
-      const priorRejection = this.findPriorRejection({ candidateId: candidate, ops, units }) ?? undefined;
       const state = copyState(this.accepted.state);
       state.turnBase = clone(state.doc);
       this.candidates.set(candidate, {
@@ -424,6 +424,7 @@ export class CandidateBoard {
     const op = this.begin('reject', operationId, id, { note, by }); if ('ok' in op) return op;
     const c = this.candidates.get(id); if (!c) return this.refuse(op, 'UNKNOWN_CANDIDATE', `no candidate ${id}`);
     if (c.status === 'accepted') return this.refuse(op, 'ALREADY_COMMITTED', `${id} is accepted: undo it instead`);
+    if (c.status !== 'pending' && c.status !== 'built') return this.refuse(op, 'NOT_BUILT', `${id} is already ${c.status}`);
     const gateInfo = this.summarizeGates(c.evidence?.gates);
     c.status = 'refused'; delete c.state;
     this.persistRejection({
