@@ -2895,3 +2895,42 @@ test('#6067, #6043, #6053: planar split gap=, transform pivot=center/[px,py,pz],
   assert.equal(rtLug.ok, true, `#6053 watch_lug RT failed: ${rtLug.errors.join('; ')}`);
   assert.ok((rtLug.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });
+
+test('#5872: rotated body edges=top|bottom|vertical and 180-deg half-revolve shell edges=top apply cleanly with zero warnings and lossless round-trip', () => {
+  // 1. Rotated box: edges=top, bottom, and vertical all resolve in the body local frame with exact closed-form volume
+  const rotCases: readonly (readonly [string, string, number])[] = [
+    ['chamfer top', 'box tilted size=[40, 30, 20] rot=[30, 15, 0] at=[0, 0, 25]\nchamfer tilted d=2.0 edges=top', 24_000 - 2 * (40 + 30) * 2 + 4 * (8 / 3)],
+    ['chamfer bottom', 'box tilted size=[40, 30, 20] rot=[30, 15, 0] at=[0, 0, 25]\nchamfer tilted d=2.0 edges=bottom', 24_000 - 2 * (40 + 30) * 2 + 4 * (8 / 3)],
+    ['chamfer vertical', 'box tilted size=[40, 30, 20] rot=[30, 15, 0] at=[0, 0, 25]\nchamfer tilted d=2.0 edges=vertical', 24_000 - 4 * (0.5 * 2 * 2 * 20)],
+    ['fillet vertical', 'box tilted size=[40, 30, 20] rot=[30, 15, 0] at=[0, 0, 25]\nfillet tilted r=2.0 edges=vertical', 24_000 - 4 * (4 - Math.PI) * 20],
+  ];
+  for (const [label, src, expectedVol] of rotCases) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `#5872 [${label}] failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (c.ok) {
+      assert.deepEqual(c.warnings, [], `#5872 [${label}] unexpected warnings: ${c.warnings.join(' | ')}`);
+    }
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5872 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok(Math.abs((v.totalVolumeMm3 ?? 0) - expectedVol) / expectedVol <= 1e-4, `#5872 [${label}] vol=${v.totalVolumeMm3} expected=${expectedVol}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5872 [${label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+
+  // 2. 180-deg half-revolve dome + shell open=bottom + fillet edges=top selects horizontal top shoulder rim (0 warnings)
+  const halfRevolveSrc = [
+    'sketch prof on xz:',
+    '  polygon [[0, 0], [28, 0], [28, 18], [20, 32], [0, 36]]',
+    'revolve shell_half from prof axis=z angle=180',
+    'shell shell_half t=2.5 open=bottom',
+    'fillet shell_half r=1.2 edges=top',
+  ].join('\n');
+  const cHalf = compileBarocad(halfRevolveSrc);
+  assert.equal(cHalf.ok, true, `#5872 half-revolve failed: ${cHalf.ok ? '' : cHalf.errors.join('; ')}`);
+  if (cHalf.ok) {
+    assert.deepEqual(cHalf.warnings, [], `#5872 half-revolve unexpected warnings: ${cHalf.warnings.join(' | ')}`);
+  }
+  const vHalf = verifyBarocadScript(halfRevolveSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vHalf.ok, true, `#5872 half-revolve verify failed: ${vHalf.errors.join('; ')}`);
+  assert.equal(vHalf.bodyCount, 1);
+  assert.ok((vHalf.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5872 half-revolve rtErr=${vHalf.roundTripVolRelErr}`);
+});

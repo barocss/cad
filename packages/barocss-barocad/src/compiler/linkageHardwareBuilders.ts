@@ -131,11 +131,31 @@ function emitClevisFork(
   const forkHeight = reqLen(kv, 'h', env, 'clevis_fork h');
   const slotWidth = reqLen(kv, 'slot_w', env, 'clevis_fork slot_w');
   const slotDepth = reqLen(kv, 'slot_d', env, 'clevis_fork slot_d');
-  const pinBoreDiameter = optLen(kv, 'pin_d', env, 'clevis_fork pin_d', true);
+  const pinBoreDiameterRaw = optLen(kv, 'pin_d', env, 'clevis_fork pin_d', true);
   const shankDiameter = optLen(kv, 'shank_d', env, 'clevis_fork shank_d', false);
   const shankLength = optLen(kv, 'shank_len', env, 'clevis_fork shank_len', true);
-  const rodBoreDiameter = optLen(kv, 'rod_d', env, 'clevis_fork rod_d', true);
-  const rodBoreDepth = optLen(kv, 'rod_depth', env, 'clevis_fork rod_depth', true);
+  let rodBoreDiameter = optLen(kv, 'rod_d', env, 'clevis_fork rod_d', true);
+  let rodBoreDepth = optLen(kv, 'rod_depth', env, 'clevis_fork rod_depth', true);
+  // Scale omitted optional defaults proportionally to authored dimensions so compact clevis forks compile cleanly (#5867).
+  const earR = forkHeight / 2;
+  const maxPin = Math.min(forkHeight - 3, (slotDepth - earR) * 2 + forkHeight - 4);
+  const pinBoreDiameter = pinBoreDiameterRaw === undefined && 10 > maxPin && maxPin >= 2
+    ? Math.max(2, Math.min(10, Number((maxPin * 0.8).toFixed(4))))
+    : pinBoreDiameterRaw;
+  const effShankD = shankDiameter ?? 18;
+  const effShankLen = shankLength ?? 16;
+  if (rodBoreDiameter === undefined) {
+    if (effShankLen <= 0) {
+      rodBoreDiameter = 0;
+    } else if (10 > effShankD - 2.4 && effShankD - 2.4 >= 2) {
+      rodBoreDiameter = Math.max(2, Math.min(10, Number((effShankD * 0.65).toFixed(4)), Number((effShankD - 2.4).toFixed(4))));
+    }
+  }
+  const effRodD = rodBoreDiameter ?? 10;
+  const maxRodDepth = effShankLen + (forkLength - slotDepth) - 2;
+  if (rodBoreDepth === undefined && effRodD > 0 && 14 > maxRodDepth && maxRodDepth >= 3) {
+    rodBoreDepth = Math.max(3, Math.min(14, Number((maxRodDepth * 0.85).toFixed(4))));
+  }
   const axis = parseAxisOpt(kv.axis, 'clevis_fork');
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'clevis_fork rot');
   const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'clevis_fork at', scope);

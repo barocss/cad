@@ -201,6 +201,16 @@ export function matchSpecificGeometryRefusal(
       'Reduce the bore/rod diameter or increase the outer neck/shank/body dimensions to leave sufficient wall thickness.',
     );
   }
+  // #5867: remaining clevis-fork / pillow-block parameter constraint refusals (never syntax_error).
+  const mechParam = msg.match(
+    /\b(?:clevis-fork|pillow-block)\s+([a-zA-Z_][a-zA-Z0-9_]*)\b.*(?:must be|must exceed|must reach|exceeds|is too tight|requires|leaves insufficient|breaks through)/i,
+  );
+  if (mechParam) {
+    return invalidParam(
+      `Adjust ${mechParam[1]} (or related body dimensions) to satisfy the geometric wall/clearance constraint.`,
+      mechParam[1],
+    );
+  }
   if (/\[INVALID_INPUT\]/i.test(msg)) {
     if (/\bbody\b.*\blarger than its opening\b/i.test(msg)) {
       return geomRefused(

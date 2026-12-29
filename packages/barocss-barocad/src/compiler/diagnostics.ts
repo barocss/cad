@@ -548,6 +548,28 @@ export function classifyBarocadError(
     };
   }
 
+  // 1c. Unsupported option with explicit replacement (e.g. `vent pattern=honeycomb does not support count; use slot_w instead`, #5867).
+  const replaceOptMatch = msg.match(
+    /\bdoes not support\s+([a-z_][a-z0-9_]*)\s*;\s*use\s+([a-z_][a-z0-9_]*)\s+instead\b/i,
+  );
+  if (replaceOptMatch) {
+    const badParam = replaceOptMatch[1];
+    const goodParam = replaceOptMatch[2];
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'replace_parameter',
+        parameter: badParam,
+        suggestedParameter: goodParam,
+        candidates: [goodParam],
+        hint: `Replace "${badParam}" with "${goodParam}".`,
+      },
+    };
+  }
+
   // 2. Unknown reference (anchor, body, sketch, material, part, subassembly, plane, identifier, or missing face/edge).
   const missingFaceOrEdge = parseCouldNotFindRef(msg);
   if (missingFaceOrEdge) {

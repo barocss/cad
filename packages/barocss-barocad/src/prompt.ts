@@ -101,7 +101,7 @@ BaroCAD v10 DSL Grammar:
   ruled_surface <id> {from <bId> edges=[...]|curves=[...]} length=<e> [mode=normal|tangent|direction]
     [draft=<deg>] [dir=[...]] [flip=true] [corner=miter|split]
   extend_surface <targetId> d=<e> [edges=[...]|side=u-min|u-max|v-min|v-max] [mode=linear|natural] [as <id>]
-  replace_face <targetId> face=<sel> sheet=<bId> [as <id>]
+  replace_face <targetId> face=<sel> sheet=<bId> [consume=true|false] [as <id>]
   untrim_surface <targetId> [face=<sel>|faces=[...]] [mode=internal|all] [keep_parent=true] [as <id>]
   unstitch_surface <targetId> [face=<sel>|faces=[...]] [as <id>]
   reverse_surface <targetId> [as <id>]
@@ -222,7 +222,7 @@ BaroCAD v10 DSL Grammar:
   boss <targetId> od=<e> [id=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [draft=<deg>] [ribs=<n>] [as <id>]
   snap_fit <targetId> at=[x,y[,z]] [len=<e>] [w=<e>] [t=<e>] [hook=<e>] [dir=<deg>] [face=...] [as <id>]
   lip_groove <targetId> [kind=lip|groove] h=<e> t=<e> [clearance=<e>] [side=inner|outer] [face=top] [as <id>]
-  vent <targetId> [pattern=slots|grid|honeycomb|radial] w=<e> [h=<e>] [count=<n>] [rib_w=<e>] [at=[x,y[,z]]] [face=...] [as <id>]
+  vent <targetId> [pattern=slots|grid|honeycomb|radial] w=<e> [h=<e>] [count=<n>|slot_w=<e>] [rib_w=<e>] [at=[x,y[,z]]] [face=...] [as <id>]
   cable_grommet <targetId> bore=<e> [style=round|slot|twin] [span=<e>] [at=[x,y]] [face=...] [as <id>]
   connector_opening <targetId> w=<e> h=<e> depth=<e> [shape=stadium|rect|round] [body_w=<e> body_h=<e> body_len=<e>] [as <id>]
   connector_body <id> opening=<opId>
