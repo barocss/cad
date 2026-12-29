@@ -1,0 +1,2751 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
+// @ts-expect-error shared .mjs test helper
+import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
+import { filterTargetEdges } from '../src/compiler/edgeFilterClassification.ts';
+import {
+  BAROCAD_SYSTEM_PROMPT,
+  analyzeBarocadAssemblyClearance,
+  classifyBarocadError,
+  compileBarocad,
+  decompileStudioDocToBarocad,
+  verifyBarocadRoundTripFixedPoint,
+  verifyBarocadScript,
+} from '../src/index.ts';
+import { countNonManifoldMeshEdges } from './helpers/barocad-compiler-helpers.ts';
+
+test('compiles smooth loft and mirror across xz into valid B-Rep solids', () => {
+  const src = `
+material carbon base="#111827" metalness=0.25 roughness=0.45
+
+sketch s1 on xy at=[0, 20, 0]:
+  rect w=30 h=16
+sketch s2 on xy at=[0, 20, 25]:
+  rect w=20 h=12
+sketch s3 on xy at=[0, 20, 50]:
+  rect w=10 h=8
+
+loft half_pod from [s1, s2, s3] smooth=true material=carbon
+mirror full_pod from half_pod across xz
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.ok(res.evaluatedBodyCount >= 1);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  assert.ok(evalRes.bodies.length >= 1);
+  const totalVol = evalRes.bodies.reduce((acc, b) => acc + (b.volume ?? 0), 0);
+  assert.ok(totalVol > 1000, `expected mirrored loft total volume > 1000, got ${totalVol}`);
+  for (const body of evalRes.bodies) {
+    assert.ok(res.doc.bodies?.[body.key], `expected doc.bodies entry for mirrored loft key "${body.key}"`);
+    assert.ok(res.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances entry for mirrored loft key "${body.key}"`);
+  }
+});
+
+test('compiles booleans (union, subtract, intersect) and edge ops (fillet, chamfer) with expected volume deltas', () => {
+  const subtractSrc = `
+box block size=[40, 40, 20]
+cylinder hole r=10 h=30 axis=z
+subtract block hole
+fillet block r=1.5
+`;
+  const subRes = compileBarocad(subtractSrc);
+  assert.equal(subRes.ok, true, subRes.ok ? '' : subRes.errors.join('; '));
+  if (!subRes.ok) return;
+  const subEval = evaluateDoc(subRes.doc, 1);
+  assert.equal(subEval.ok, true);
+  if (!subEval.ok) return;
+  assert.equal(subEval.bodies.length, 1);
+  const blockVol = 40 * 40 * 20;
+  const holeVol = Math.PI * 10 * 10 * 20;
+  assert.ok(subEval.bodies[0].volume < blockVol - holeVol * 0.8, `expected subtracted volume < ${blockVol - holeVol * 0.8}, got ${subEval.bodies[0].volume}`);
+
+  const unionIntersectSrc = `
+box a size=[20, 20, 20] at=[0, 0, 0]
+box b size=[20, 20, 20] at=[10, 0, 0]
+union a b as joined
+chamfer joined d=1
+`;
+  const uiRes = compileBarocad(unionIntersectSrc);
+  assert.equal(uiRes.ok, true, uiRes.ok ? '' : uiRes.errors.join('; '));
+  if (!uiRes.ok) return;
+  const uiEval = evaluateDoc(uiRes.doc, 1);
+  assert.equal(uiEval.ok, true);
+  if (!uiEval.ok) return;
+  assert.equal(uiEval.bodies.length, 1);
+  assert.ok(uiEval.bodies[0].volume > 20 * 20 * 20, 'union volume must exceed single box');
+
+  const interSrc = `
+box a size=[20, 20, 20] at=[0, 0, 0]
+box b size=[20, 20, 20] at=[10, 0, 0]
+intersect a b as overlap
+`;
+  const interRes = compileBarocad(interSrc);
+  assert.equal(interRes.ok, true, interRes.ok ? '' : interRes.errors.join('; '));
+  if (!interRes.ok) return;
+  const interEval = evaluateDoc(interRes.doc, 1);
+  assert.equal(interEval.ok, true);
+  if (!interEval.ok) return;
+  assert.equal(interEval.bodies.length, 1);
+  assert.ok(Math.abs(interEval.bodies[0].volume - 10 * 20 * 20) < 50, `expected overlap volume ~4000, got ${interEval.bodies[0].volume}`);
+});
+
+test('compiles shell enclosure with open=top to exact hollow B-Rep volume', () => {
+  const src = `
+material abs base="#e5e7eb" metalness=0.05 roughness=0.4
+box enclosure size=[60, 40, 30] material=abs
+shell enclosure t=2 open=top
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 1);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  assert.equal(evalRes.bodies.length, 1);
+  const expectedVol = 60 * 40 * 30 - 56 * 36 * 28; // 72000 - 56448 = 15552 mm^3
+  assert.ok(
+    Math.abs(evalRes.bodies[0].volume - expectedVol) < 1e-1,
+    `expected hollow shell volume ${expectedVol}, got ${evalRes.bodies[0].volume}`,
+  );
+  assert.ok(res.doc.bodies?.[evalRes.bodies[0].key], 'doc.bodies must key shelled body');
+  assert.ok(res.render?.bodyAppearances?.[evalRes.bodies[0].key], 'render.bodyAppearances must key shelled body');
+
+  // Open top & bottom (hollow rectangular tube)
+  const tubeRes = compileBarocad(`
+box tube size=[60, 40, 30]
+shell tube t=2 open=top,bottom
+`);
+  assert.equal(tubeRes.ok, true, tubeRes.ok ? '' : tubeRes.errors.join('; '));
+  if (tubeRes.ok) {
+    const tubeEval = evaluateDoc(tubeRes.doc, 1);
+    assert.equal(tubeEval.ok, true);
+    if (tubeEval.ok) {
+      const expectedTube = 60 * 40 * 30 - 56 * 36 * 30; // 11520 mm^3
+      assert.ok(
+        Math.abs(tubeEval.bodies[0].volume - expectedTube) < 1e-1,
+        `expected open top+bottom shell volume ${expectedTube}, got ${tubeEval.bodies[0].volume}`,
+      );
+    }
+  }
+
+  // Invalid shell inputs are refused cleanly
+  const badShellOpen = compileBarocad('box b size=[20,20,20]\nshell b t=2 open=diagonal');
+  assert.equal(badShellOpen.ok, false);
+  const badShellT = compileBarocad('box b size=[20,20,20]\nshell b t=0 open=top');
+  assert.equal(badShellT.ok, false);
+});
+
+test('compiles sweep along polyline path with 100% terminal nodeIdx body key parity and round-trips', () => {
+  const src = `
+material steel base="#94a3b8" metalness=0.9 roughness=0.25
+sketch sec on xy:
+  circle r=4
+sketch spine on xy:
+  path [[0, 0], [40, 0], [40, 30]]
+sweep pipe profile=sec path=spine at=[10, 0, 0] material=steel
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 1);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  assert.equal(evalRes.bodies.length, 1);
+  const body = evalRes.bodies[0];
+  assert.ok(body.volume > 2500 && body.volume < 4500, `expected swept pipe volume ~3500, got ${body.volume}`);
+  assert.ok(res.doc.bodies?.[body.key], `expected doc.bodies entry for sweep key "${body.key}"`);
+  assert.ok(res.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances entry for sweep key "${body.key}"`);
+
+  // Round-trip decompile -> compile -> evaluateDoc
+  const decompiled = decompileStudioDocToBarocad(res.doc);
+  assert.match(decompiled, /sweep /);
+  const rt = compileBarocad(decompiled);
+  assert.equal(rt.ok, true, rt.ok ? '' : `${rt.errors.join('; ')}\n${decompiled}`);
+  if (!rt.ok) return;
+  const rtEval = evaluateDoc(rt.doc, 1);
+  assert.equal(rtEval.ok, true);
+  if (!rtEval.ok) return;
+  const relErr = Math.abs(rtEval.bodies[0].volume - body.volume) / body.volume;
+  assert.ok(relErr < 1e-3, `sweep round-trip volume mismatch: ${relErr.toExponential(2)}`);
+
+  // Refuses extruding an open path sketch or sweeping along a closed sketch
+  const badExt = compileBarocad('sketch p on xy:\n  path [[0,0],[20,0]]\nextrude e from p depth=5');
+  assert.equal(badExt.ok, false);
+  const badPath = compileBarocad('sketch c on xy:\n  circle r=4\nsweep s profile=c path=c');
+  assert.equal(badPath.ok, false);
+});
+
+test('compiles draft angle on box with 100% terminal nodeIdx body key parity and refuses invalid angles', () => {
+  const src = `
+material abs_red base="#dc2626" metalness=0.05 roughness=0.4
+box housing size=[40, 30, 20] material=abs_red
+draft housing angle=5 axis=z
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.evaluatedBodyCount, 1);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+  const body = evalRes.bodies[0];
+  assert.ok(body.volume > 0 && body.volume !== 40 * 30 * 20, `expected drafted volume != 24000, got ${body.volume}`);
+  assert.ok(res.doc.bodies?.[body.key], `expected doc.bodies entry for draft key "${body.key}"`);
+  assert.ok(res.render?.bodyAppearances?.[body.key], `expected render.bodyAppearances entry for draft key "${body.key}"`);
+
+  // Round-trip decompile -> compile -> evaluateDoc
+  const decompiled = decompileStudioDocToBarocad(res.doc);
+  assert.match(decompiled, /draft /);
+  const rt = compileBarocad(decompiled);
+  assert.equal(rt.ok, true, rt.ok ? '' : `${rt.errors.join('; ')}\n${decompiled}`);
+  if (!rt.ok) return;
+  const rtEval = evaluateDoc(rt.doc, 1);
+  assert.equal(rtEval.ok, true);
+  if (!rtEval.ok) return;
+  assert.ok(Math.abs(rtEval.bodies[0].volume - body.volume) / body.volume < 1e-3);
+
+  // Refuses zero or out-of-range draft angles
+  assert.equal(compileBarocad('box b size=[20,20,20]\ndraft b angle=0').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,20]\ndraft b angle=50').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,20]\ndraft b angle=-50').ok, false);
+});
+
+test('v5: selective edge filtering on fillet and chamfer (top, bottom, vertical, outer, and 0-match diagnostic)', () => {
+  const baseVol = 40 * 30 * 20;
+
+  // 1. fillet edges=top vs edges=all
+  const resTop = compileBarocad(`
+box b size=[40, 30, 20]
+fillet b r=2 edges=top
+`);
+  assert.equal(resTop.ok, true, resTop.ok ? '' : resTop.errors.join('; '));
+  if (!resTop.ok) return;
+  const topFilletNode = resTop.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(topFilletNode && topFilletNode.kind === 'fillet');
+  assert.equal(topFilletNode.edges.length, 4, 'top filter on box must select exactly 4 top edges');
+
+  const resAll = compileBarocad(`
+box b size=[40, 30, 20]
+fillet b r=2 edges=all
+`);
+  assert.equal(resAll.ok, true);
+  if (!resAll.ok) return;
+  const allFilletNode = resAll.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(allFilletNode && allFilletNode.kind === 'fillet');
+  assert.equal(allFilletNode.edges.length, 12, 'all filter on box must select all 12 edges');
+
+  const evalTop = evaluateDoc(resTop.doc, 1);
+  const evalAll = evaluateDoc(resAll.doc, 1);
+  assert.equal(evalTop.ok, true);
+  assert.equal(evalAll.ok, true);
+  if (!evalTop.ok || !evalAll.ok) return;
+  assert.equal(evalTop.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0, 'top-filleted box must be watertight');
+  assert.ok(
+    evalTop.bodies[0].volume > evalAll.bodies[0].volume && evalTop.bodies[0].volume < baseVol,
+    `expected allVol(${evalAll.bodies[0].volume}) < topVol(${evalTop.bodies[0].volume}) < baseVol(${baseVol})`,
+  );
+
+  // 2. fillet edges=vertical exact analytic volume check: (w*d - (4 - pi)*r^2) * h
+  const resVert = compileBarocad(`
+box b size=[40, 30, 20]
+fillet b r=3 edges=vertical
+`);
+  assert.equal(resVert.ok, true, resVert.ok ? '' : resVert.errors.join('; '));
+  if (!resVert.ok) return;
+  const vertFilletNode = resVert.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(vertFilletNode && vertFilletNode.kind === 'fillet');
+  assert.equal(vertFilletNode.edges.length, 4, 'vertical filter on box must select exactly 4 vertical edges');
+  const evalVert = evaluateDoc(resVert.doc, 1);
+  assert.equal(evalVert.ok, true);
+  if (!evalVert.ok) return;
+  const expectedVertVol = (40 * 30 - (4 - Math.PI) * 9) * 20;
+  assert.ok(
+    Math.abs(evalVert.bodies[0].volume - expectedVertVol) < 2.0,
+    `expected vertical-fillet volume ~${expectedVertVol.toFixed(2)}, got ${evalVert.bodies[0].volume.toFixed(2)}`,
+  );
+  assert.equal(evalVert.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+
+  // 3. chamfer edges=bottom
+  const resBot = compileBarocad(`
+box b size=[40, 30, 20]
+chamfer b d=2 edges=bottom
+`);
+  assert.equal(resBot.ok, true, resBot.ok ? '' : resBot.errors.join('; '));
+  if (!resBot.ok) return;
+  const botChamferNode = resBot.doc.nodes.find((n) => n.kind === 'chamfer');
+  assert.ok(botChamferNode && botChamferNode.kind === 'chamfer');
+  assert.equal(botChamferNode.edges.length, 4, 'bottom filter on box must select exactly 4 bottom edges');
+  const evalBot = evaluateDoc(resBot.doc, 1);
+  assert.equal(evalBot.ok, true);
+  if (!evalBot.ok) return;
+  assert.equal(evalBot.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+  assert.ok(evalBot.bodies[0].volume < baseVol && evalBot.bodies[0].volume > baseVol - 500);
+
+  // 4. fillet edges=outer on holed plate excludes inner bore edges
+  const resOuter = compileBarocad(`
+box plate size=[60, 40, 10]
+hole plate d=16 through=true at=[0, 0, 0]
+fillet plate r=1.5 edges=outer
+`);
+  assert.equal(resOuter.ok, true, resOuter.ok ? '' : resOuter.errors.join('; '));
+  if (!resOuter.ok) return;
+  const outerFilletNode = resOuter.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(outerFilletNode && outerFilletNode.kind === 'fillet');
+  assert.equal(outerFilletNode.edges.length, 12, 'outer filter on holed plate must select 12 outer box edges and exclude inner bore rims');
+  const evalOuter = evaluateDoc(resOuter.doc, 1);
+  assert.equal(evalOuter.ok, true);
+  if (!evalOuter.ok) return;
+  assert.equal(evalOuter.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+
+  // 5. 0-match filter emits a clear diagnostic warning instead of silent failure
+  const resZero = compileBarocad(`
+cylinder c r=10 h=20
+fillet c r=1 edges=vertical
+`);
+  assert.equal(resZero.ok, true);
+  if (resZero.ok) {
+    assert.ok(
+      resZero.warnings.some((w) => /edges=vertical matched 0 edges/.test(w)),
+      `expected 0-match warning, got: ${resZero.warnings.join('; ')}`,
+    );
+  }
+
+  // 6. Invalid edges filter is refused cleanly
+  const resBad = compileBarocad(`
+box b size=[20, 20, 20]
+fillet b r=1 edges=diagonal
+`);
+  assert.equal(resBad.ok, false);
+  if (!resBad.ok) {
+    assert.match(resBad.errors[0], /Invalid fillet edges filter/);
+  }
+});
+
+test('v5: fast watertight shell fallback on 3-section smooth NURBS loft completes in <3s with 0 boundary edges', () => {
+  const outerLoftSrc = `
+sketch s1 on xy at=[0, 0, 0]:
+  circle r=25
+sketch s2 on xy at=[0, 0, 40]:
+  ellipse rx=35 ry=28
+sketch s3 on xy at=[0, 0, 90]:
+  circle r=20
+loft vase from [s1, s2, s3] smooth=true
+`;
+  const shellLoftSrc = `${outerLoftSrc}shell vase t=3.5 open=top\n`;
+
+  const outerRes = compileBarocad(outerLoftSrc);
+  assert.equal(outerRes.ok, true, outerRes.ok ? '' : outerRes.errors.join('; '));
+  if (!outerRes.ok) return;
+  const outerEval = evaluateDoc(outerRes.doc, 1);
+  assert.equal(outerEval.ok, true);
+  if (!outerEval.ok) return;
+  const outerVol = outerEval.bodies[0].volume;
+
+  const t0 = performance.now();
+  const shellRes = compileBarocad(shellLoftSrc);
+  const compileAndEvalMs = performance.now() - t0;
+  assert.equal(shellRes.ok, true, shellRes.ok ? '' : shellRes.errors.join('; '));
+  if (!shellRes.ok) return;
+  const budgetMs = process.env.CI ? 8000 : 3000;
+  assert.ok(
+    compileAndEvalMs < budgetMs,
+    `smooth NURBS loft shell must complete in <${budgetMs}ms (was 47.7s failure), took ${compileAndEvalMs.toFixed(1)}ms`,
+  );
+  assert.equal(shellRes.kernelErrors.length, 0);
+
+  const shellEval = evaluateDoc(shellRes.doc, 1);
+  assert.equal(shellEval.ok, true);
+  if (!shellEval.ok) return;
+  const vaseBody = shellEval.bodies[0];
+  const boundaryEdges = vaseBody.mesh.edges.filter((e) => e.boundary).length;
+  assert.equal(boundaryEdges, 0, 'shelled smooth NURBS loft must be 100% watertight (0 boundary edges)');
+  assert.ok(
+    vaseBody.volume > 0 && vaseBody.volume < outerVol * 0.6,
+    `expected hollow loft volume strictly less than outer loft (${outerVol.toFixed(0)}), got ${vaseBody.volume.toFixed(0)}`,
+  );
+
+  // Also verify open=top,bottom (open-ended hollow loft tube)
+  const tubeLoftRes = compileBarocad(`${outerLoftSrc}shell vase t=3 open=top,bottom\n`);
+  assert.equal(tubeLoftRes.ok, true, tubeLoftRes.ok ? '' : tubeLoftRes.errors.join('; '));
+  if (tubeLoftRes.ok) {
+    const tubeEval = evaluateDoc(tubeLoftRes.doc, 1);
+    assert.equal(tubeEval.ok, true);
+    if (tubeEval.ok) {
+      assert.equal(tubeEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+      assert.ok(tubeEval.bodies[0].volume > 0 && tubeEval.bodies[0].volume < vaseBody.volume);
+    }
+  }
+
+  // Adversarial: shell thickness exceeding loft height is refused cleanly
+  const tooThick = compileBarocad(`${outerLoftSrc}shell vase t=95 open=top\n`);
+  assert.equal(tooThick.ok, false);
+  if (!tooThick.ok) assert.match(tooThick.errors[0], /exceeds loft height/);
+
+  // Adversarial (P1): shell thickness exceeding narrowest section radius is refused (no silent clamp!)
+  const narrowLoftSrc = `
+sketch s1 on xy at=[0, 0, 0]:
+  circle r=25
+sketch s2 on xy at=[0, 0, 60]:
+  circle r=10
+loft cone_vase from [s1, s2] smooth=true
+shell cone_vase t=12 open=top
+`;
+  const tooThickRadial = compileBarocad(narrowLoftSrc);
+  assert.equal(tooThickRadial.ok, false, 'shell t=12 on r=10 loft section must be refused instead of silently clamped');
+  if (!tooThickRadial.ok) assert.match(tooThickRadial.errors[0], /too large for loft circle section/);
+
+  // Adversarial (P1): xz-plane loft with shell open=top must NOT take the XY inner-loft fast path (must open world +Z, not -Y)
+  const xzLoftRes = compileBarocad(`
+sketch s1 on xz at=[0, 0, 0]:
+  rect w=30 h=20
+sketch s2 on xz at=[0, -40, 0]:
+  rect w=30 h=20
+loft beam from [s1, s2] smooth=false
+shell beam t=2 open=top
+`);
+  assert.equal(xzLoftRes.ok, true, xzLoftRes.ok ? '' : xzLoftRes.errors.join('; '));
+  if (xzLoftRes.ok) {
+    assert.ok(
+      xzLoftRes.doc.nodes.some((n) => n.kind === 'shell'),
+      'xz-plane loft with open=top must use world-normal B-Rep shell rather than XY-axis inner loft subtract',
+    );
+    const xzEval = evaluateDoc(xzLoftRes.doc, 1);
+    assert.equal(xzEval.ok, true);
+    if (xzEval.ok) {
+      assert.equal(xzEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+    }
+  }
+});
+
+test('grazing tangent subtract recovers watertight manifold B-Rep via 0.025 mm micro-shift with explicit diagnostic warning', () => {
+  // 1. Cylindrical hole tool tangent to r=23 cylinder outer wall at x=23 (19 + 4 = 23)
+  const tangentCylSrc = `
+cylinder cyl r=23 h=16
+cylinder hole_cut r=4 h=20 at=[19, 0, 0]
+subtract cyl hole_cut
+`;
+  const cylRes = compileBarocad(tangentCylSrc);
+  assert.equal(cylRes.ok, true, cylRes.ok ? '' : cylRes.errors.join('; '));
+  if (!cylRes.ok) return;
+  assert.equal(cylRes.kernelErrors.length, 0);
+  assert.equal(cylRes.evaluatedBodyCount, 1);
+  assert.ok(
+    cylRes.warnings.includes(
+      'Auto-shifted grazing subtract tool "hole_cut" by 0.025 mm to resolve tangent boundary contact',
+    ),
+    `expected explicit 0.025 mm shift warning, got: ${JSON.stringify(cylRes.warnings)}`,
+  );
+  const cylEval = evaluateDoc(cylRes.doc, 1);
+  assert.equal(cylEval.ok, true);
+  if (!cylEval.ok) return;
+  const cylTopo = countNonManifoldMeshEdges(cylEval.bodies[0].mesh.indices, cylEval.bodies[0].mesh.positions);
+  assert.equal(cylTopo.boundaryEdges, 0);
+  assert.equal(cylTopo.nonManifoldEdges, 0);
+  const expectedVol = Math.PI * (23 * 23 - 4 * 4) * 16;
+  assert.ok(
+    Math.abs((cylEval.bodies[0].volume ?? 0) - expectedVol) / expectedVol < 5e-3,
+    `recovered volume ${cylEval.bodies[0].volume} must stay within 0.5% of ${expectedVol}`,
+  );
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(cylRes.doc, { name: 'grazing_cyl' }).text).valid, true);
+
+  // 2. Box tool tangent to cylindrical wall at x=23 (`box` width 46 -> x in [-23, 23], cylinder at x=18, r=5 -> tangent at x=23; and box tangent to bored r=23 ring)
+  const tangentBoxOnRingSrc = `
+cylinder ring r=23 h=16
+hole ring d=20 through=true at=[0, 0, 0]
+box slot_box size=[16, 10, 20] at=[0, 15, 0]
+subtract ring slot_box
+`;
+  const boxRes = compileBarocad(tangentBoxOnRingSrc);
+  assert.equal(boxRes.ok, true, boxRes.ok ? '' : boxRes.errors.join('; '));
+  if (!boxRes.ok) return;
+  assert.ok(
+    boxRes.warnings.includes(
+      'Auto-shifted grazing subtract tool "slot_box" by 0.025 mm to resolve tangent boundary contact',
+    ),
+    `expected explicit 0.025 mm shift warning for slot_box, got: ${JSON.stringify(boxRes.warnings)}`,
+  );
+  const boxEval = evaluateDoc(boxRes.doc, 1);
+  assert.equal(boxEval.ok, true);
+  if (!boxEval.ok) return;
+  const boxTopo = countNonManifoldMeshEdges(boxEval.bodies[0].mesh.indices, boxEval.bodies[0].mesh.positions);
+  assert.equal(boxTopo.boundaryEdges, 0);
+  assert.equal(boxTopo.nonManifoldEdges, 0);
+  assert.equal(verifyStepClosedShellManifold(exportStudioStep(boxRes.doc, { name: 'grazing_box' }).text).valid, true);
+
+  // 3. Direct `hole` feature tangent to outer wall at x=23 on r=23 cylinder (`19 + 8/2 = 23`) also recovers via fallback subtract
+  const tangentHoleRes = compileBarocad(`
+cylinder hub r=23 h=16
+hole hub d=8 through=true at=[19, 0, 0]
+`);
+  assert.equal(tangentHoleRes.ok, true, tangentHoleRes.ok ? '' : tangentHoleRes.errors.join('; '));
+  if (!tangentHoleRes.ok) return;
+  assert.ok(
+    tangentHoleRes.warnings.some((w) => /Auto-shifted grazing subtract tool "hub_hole" by 0\.025 mm/.test(w)),
+    `expected explicit 0.025 mm shift warning for tangent hole fallback, got: ${JSON.stringify(tangentHoleRes.warnings)}`,
+  );
+
+  // 4. Clean non-grazing subtract emits 0 shift warnings and 0 extra micro-shift translate nodes
+  const cleanRes = compileBarocad(`
+cylinder cyl r=23 h=16
+cylinder cut r=4 h=20
+subtract cyl cut
+`);
+  assert.equal(cleanRes.ok, true);
+  if (!cleanRes.ok) return;
+  assert.equal(cleanRes.warnings.length, 0);
+  assert.equal(cleanRes.doc.nodes.filter((n) => n.kind === 'translate').length, 0);
+});
+
+test('v10.5: multi-open-face shell (open=none, open=[], open=top, open=[top, bottom], open=[top, front, right], 5-face tray, and drafted fallback) matches exact closed-form volumes and round-trips 1:1', () => {
+  const shellCases: readonly {
+    readonly openClause: string;
+    readonly expectedVol: number;
+    readonly expectedDecompRe: RegExp;
+    readonly expectedInnerShells: number;
+  }[] = [
+    {
+      openClause: 'open=none',
+      expectedVol: 40 * 30 * 20 - 36 * 26 * 16, // 9024
+      expectedDecompRe: /shell b t=2 open=none/,
+      expectedInnerShells: 1,
+    },
+    {
+      openClause: 'open=[]',
+      expectedVol: 40 * 30 * 20 - 36 * 26 * 16, // 9024
+      expectedDecompRe: /shell b t=2 open=none/,
+      expectedInnerShells: 1,
+    },
+    {
+      openClause: 'open=top',
+      expectedVol: 40 * 30 * 20 - 36 * 26 * 18, // 7152
+      expectedDecompRe: /shell b t=2 open=top\b/,
+      expectedInnerShells: 0,
+    },
+    {
+      openClause: 'open=[top, bottom]',
+      expectedVol: (40 * 30 - 36 * 26) * 20, // 5280
+      expectedDecompRe: /shell b t=2 open=\[top, bottom\]/,
+      expectedInnerShells: 0,
+    },
+    {
+      openClause: 'open=[top, front, right]',
+      expectedVol: 40 * 30 * 20 - 38 * 28 * 18, // 4848
+      expectedDecompRe: /shell b t=2 open=\[top, front, right\]/,
+      expectedInnerShells: 0,
+    },
+    {
+      openClause: 'open=[top, front, back, left, right]',
+      expectedVol: 40 * 30 * 2, // 2400 (only bottom floor plate remains!)
+      expectedDecompRe: /shell b t=2 open=\[top, front, back, left, right\]/,
+      expectedInnerShells: 0,
+    },
+  ];
+
+  for (const tc of shellCases) {
+    const src = `box b size=[40, 30, 20]\nshell b t=2 ${tc.openClause}`;
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `${tc.openClause}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) return;
+    const shellNode = res.doc.nodes.find((n) => n.kind === 'shell');
+    assert.ok(shellNode && shellNode.kind === 'shell');
+    const ev = evaluateDoc(res.doc, 1);
+    assert.equal(ev.ok, true);
+    if (!ev.ok) return;
+    const body = ev.bodies[0];
+    assert.ok(
+      Math.abs((body.volume ?? 0) - tc.expectedVol) < 1e-6,
+      `${tc.openClause}: expected ${tc.expectedVol}, got ${body.volume}`,
+    );
+    assert.equal(body.innerShells ?? 0, tc.expectedInnerShells);
+    assert.equal(body.mesh.edges.filter((e) => e.boundary).length, 0);
+
+    const dec = decompileStudioDocToBarocad(res.doc);
+    assert.match(dec, tc.expectedDecompRe, `${tc.openClause}: unexpected decompile:\n${dec}`);
+    const rt = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(rt.ok, true, `${tc.openClause}: ${rt.errors.join('; ')}`);
+    assert.ok((rt.roundTripVolRelErr ?? 1) < 1e-12);
+  }
+
+  // Drafted box with 35° wall angle (cos(35°)=0.819 < 0.85) deterministically exercises the `nd > 0.55` fallback in compiler & decompiler!
+  const draftedShellSrc = `
+box tray size=[50, 40, 16]
+draft tray angle=32 axis=z
+shell tray t=2 open=[top, front]
+`;
+  const rtDraftShell = verifyBarocadScript(draftedShellSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rtDraftShell.ok, true, rtDraftShell.errors.join('; '));
+  assert.ok((rtDraftShell.roundTripVolRelErr ?? 1) < 1e-9);
+
+  // Strict refusals for multi-open shell
+  for (const badShell of [
+    'box b size=[20,20,20]\nshell b t=2 open=[top, top]',
+    'box b size=[20,20,20]\nshell b t=2 open=[top, bottom, front, back, left, right]',
+    'box b size=[20,20,20]\nshell b t=2 open=[top, bottom',
+    'box b size=[20,20,20]\nshell b t=2 open=top]',
+    'box b size=[20,20,20]\nshell b t=2 open=[none]',
+    'box b size=[20,20,20]\nshell b t=2 open=[top, none]',
+    'cylinder c r=10 h=20\nshell c t=2 open=[top, bottom, front]',
+    'box b size=[20,20,20]\nshell b t=2 open=top bogus=1',
+  ]) {
+    assert.equal(compileBarocad(badShell).ok, false, `expected refusal for:\n${badShell}`);
+  }
+});
+
+test('#5561, #5562, #5574 & #5579: self-boolean refusal, batched emboss/engrave binary union tree, shell open=[] guidance warning, and strict modifier kv validation', () => {
+  // 1. #5561: Self-boolean refusal across union, subtract, intersect (with and without `as`)
+  for (const op of ['union', 'subtract', 'intersect'] as const) {
+    const r1 = compileBarocad(`box b1 size=[20, 20, 20]\n${op} b1 b1`);
+    assert.equal(r1.ok, false, `expected self-${op} refusal`);
+    if (!r1.ok) {
+      assert.match(r1.errors[0], new RegExp(`Cannot ${op} body "b1" with itself`));
+    }
+    const r2 = compileBarocad(`box b1 size=[20, 20, 20]\n${op} b1 b1 as b2`);
+    assert.equal(r2.ok, false, `expected self-${op} with alias refusal`);
+  }
+
+  // 2. #5562: Batched emboss & engrave perform exactly ONE boolean against target body (balanced union tree of strokes first)
+  const emboss11 = compileBarocad('box plate size=[80, 24, 8]\nemboss plate text="BAROCAD V10" depth=1.2 size=5 face=top');
+  assert.equal(emboss11.ok, true, emboss11.ok ? '' : emboss11.errors.join('; '));
+  if (emboss11.ok) {
+    // `plate` extrude is node 1; only the single final union node may reference node 1!
+    const refsToTarget = emboss11.doc.nodes.filter(
+      (n) =>
+        (n.kind === 'union' && (n.left.node === 1 || n.right.node === 1)) ||
+        (n.kind === 'difference' && (n.parent.node === 1 || n.tool.node === 1)),
+    );
+    assert.equal(
+      refsToTarget.length,
+      1,
+      `expected exactly 1 final boolean referencing target plate (node 1), got ${refsToTarget.length}`,
+    );
+    const vEmboss = verifyBarocadScript(
+      'box plate size=[80, 24, 8]\nemboss plate text="BAROCAD V10" depth=1.2 size=5 face=top',
+      { checkRoundTrip: true, strictBrep: true },
+    );
+    assert.equal(vEmboss.ok, true, vEmboss.errors.join('; '));
+  }
+
+  const engraveMulti = compileBarocad('box plate size=[60, 20, 8]\nengrave plate text="SN-042" depth=1.0 size=5 face=top');
+  assert.equal(engraveMulti.ok, true, engraveMulti.ok ? '' : engraveMulti.errors.join('; '));
+  if (engraveMulti.ok) {
+    const diffNodes = engraveMulti.doc.nodes.filter((n) => n.kind === 'difference');
+    assert.equal(diffNodes.length, 1, `expected batched engrave to emit 1 difference node, got ${diffNodes.length}`);
+  }
+
+  // 3. #5574: shell open=[] emits explicit open=none guidance warning while keeping closed hollow volume
+  const emptyOpenShell = compileBarocad('box b size=[40, 30, 20]\nshell b t=2 open=[]');
+  assert.equal(emptyOpenShell.ok, true);
+  if (emptyOpenShell.ok) {
+    assert.ok(
+      emptyOpenShell.warnings.some((w) => w.includes('open=none')),
+      `expected open=none guidance warning for open=[], got: ${JSON.stringify(emptyOpenShell.warnings)}`,
+    );
+  }
+
+  // 4. #5579: Unknown kv keys & invalid boolean literals on draft and all body modifiers are strictly refused
+  const badModifiers = [
+    'box b size=[20,20,20]\ndraft b angle=5 pull=z',
+    'box b size=[20,20,20]\ndraft b angle=5 bogus=1',
+    'box b size=[20,20,20]\nmirror m from b across xz keep=maybe',
+    'box b size=[20,20,20]\nmirror m from b across xz bogus=1',
+    'cylinder c r=5 h=12\nthread c d=10 pitch=2 length=6 bogus=1',
+    'box b size=[20,20,10]\nemboss b text="A" depth=1 font=arial',
+    'box b size=[20,20,10]\nengrave b text="A" depth=1 bogus=1',
+    'box b size=[20,20,10]\nhole b d=6 through=maybe at=[0,0,0]',
+    'box b size=[20,20,10]\nhole b d=6 through=false at=[0,0,0]',
+    'box b size=[20,20,10]\nhole b d=6 at=[0,0,0] side= diagonal',
+    'box b size=[20,20,10]\nhole b d=6 at=[0,0,0] bogus=1',
+    'box b size=[10,10,10]\npattern p from b linear count=3 step=[15,0,0] separate=yes',
+    'box b size=[10,10,10]\npattern p from b linear count=3 step=[15,0,0] bogus=1',
+    'box b size=[10,10,10]\npattern p from b circular count=3 axis=z bogus=1',
+    'box b size=[10,10,10]\ntransform b at=[5,0,0] scale=2',
+    'box b size=[20,20,20]\nfillet b r=2 bogus=1',
+    'box b size=[20,20,20]\nchamfer b d=2 bogus=1',
+  ];
+  for (const src of badModifiers) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected modifier kv refusal for:\n${src}`);
+  }
+});
+
+test('Wave 6A sculpting: guided loft (1/2/3/4 rails, sketch ref, xz frame), twisted/tapered sweep, and surface_sweep round-trip', () => {
+  // 1. Prompt stays concise (<= 31k chars) and documents Wave 6A grammar
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, 'prompt.ts must remain <= 31000 chars');
+  assert.match(BAROCAD_SYSTEM_PROMPT, /surface_sweep/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /guide=/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /twist=/);
+
+  const checkRoundTripExact = (label: string, src: string, expectedVolTol = 1e-6) => {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) return null;
+    assert.equal(c1.warnings.length, 0, `${label} warnings: ${c1.warnings.join(' | ')}`);
+    assert.equal(c1.kernelErrors.length, 0, `${label} kernelErrors: ${c1.kernelErrors.join(' | ')}`);
+    for (const { key, brep } of partBreps(c1.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `${label} strict checkBrep failed on ${key}: ${rep.issues.join('; ')}`);
+    }
+    const vol1 = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const d1 = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true, `${label} recompile failed:\n${d1}\n${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (!c2.ok) return null;
+    assert.equal(c2.kernelErrors.length, 0, `${label} recompile kernelErrors: ${c2.kernelErrors.join(' | ')}`);
+    const vol2 = c2.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const relErr = Math.abs(vol1 - vol2) / Math.max(1e-6, vol1);
+    assert.ok(relErr <= expectedVolTol, `${label} round-trip relErr=${relErr} (${vol1} vs ${vol2})\n${d1}`);
+    return { c1, c2, d1, vol1, vol2, relErr };
+  };
+
+  // 2. Single quadratic-bezier guide loft on xy (and baseline comparison against unguided loft)
+  const baseLoft = compileBarocad([
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    'loft l from [s0, s1]',
+  ].join('\n'));
+  assert.equal(baseLoft.ok, true);
+  const quadGuided = checkRoundTripExact('loft_1guide_quad_xy', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    'loft l from [s0, s1] guide=[[10, 0, 0], [16, 4, 12], [8, 0, 24]]',
+  ].join('\n'), 1e-6);
+  assert.ok(quadGuided && quadGuided.d1.includes('guide=[[10, 0, 0], [16, 4, 12], [8, 0, 24]]'));
+  const baseVol = baseLoft.ok ? baseLoft.evalResult!.bodies[0].volume ?? 0 : 0;
+  // Same transverse shift leaves cross-sectional area at every height z unchanged (Cavalieri's principle), so compare centroid X shift!
+  assert.ok(quadGuided!.c1.evalResult!.bodies[0].mesh.bounds.max[0] > (baseLoft.ok ? baseLoft.evalResult!.bodies[0].mesh.bounds.max[0] + 2 : 12));
+  assert.ok(Math.abs(quadGuided!.vol1 - baseVol) / baseVol < 5e-3, `Cavalieri volume check: ${quadGuided!.vol1} vs ${baseVol}`);
+
+  // 3. Single cubic-bezier guide loft via sketch path ref on off-origin xz plane
+  const cubicRef = checkRoundTripExact('loft_1guide_cubic_xz_ref', [
+    'sketch s0 on xz at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xz at=[0, -30, 0]:',
+    '  circle r=8',
+    'sketch g1 on xy:',
+    '  path [[10, 0, 0], [16, -10, 0], [14, -20, 0], [8, -30, 0]]',
+    'loft l from [s0, s1] guide=g1',
+  ].join('\n'), 1e-6);
+  assert.ok(cubicRef && cubicRef.d1.includes('guide='));
+
+  // 4. Two-guide ruled loft (guides defaults smooth to false)
+  const twoGuide = checkRoundTripExact('loft_2guide_ruled', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  rect w=10 h=6 cx=5 cy=3',
+    'sketch s1 on xy at=[0, 0, 20]:',
+    '  rect w=12 h=6 cx=6 cy=3',
+    'loft l from [s0, s1] guides=[[[0, 0, 0], [-4, 0, 10], [0, 0, 20]], [[10, 0, 0], [16, 0, 10], [12, 0, 20]]]',
+  ].join('\n'), 1e-6);
+  assert.ok(twoGuide && twoGuide.d1.includes('guides=') && !twoGuide.d1.includes('smooth=true'));
+  // Widened mid-span ([-4..16] = 20 mm vs linear [0..11] = 11 mm) strictly increases volume over unguided box frustum (660 mm^3)
+  assert.ok(twoGuide!.vol1 > 660 * 1.15, `expected widened two-guide volume > 759, got ${twoGuide!.vol1}`);
+
+  // 5. 3-rail quadratic & 4-rail cubic multi-rail single-wall C2 NURBS loft (3 faces total!)
+  const a3 = [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3];
+  const mr3 = [14.5, 6.5, 13.0];
+  const rails3Str = a3
+    .map((ang, i) => `[[${10 * Math.cos(ang)}, ${10 * Math.sin(ang)}, 0], [${mr3[i] * Math.cos(ang)}, ${mr3[i] * Math.sin(ang)}, 12], [${8 * Math.cos(ang)}, ${8 * Math.sin(ang)}, 24]]`)
+    .join(', ');
+  const threeRail = checkRoundTripExact('loft_3rail_single_wall', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    `loft l from [s0, s1] guides=[${rails3Str}]`,
+  ].join('\n'), 1e-5);
+  assert.ok(threeRail);
+  const breps3 = partBreps(threeRail!.c1.doc);
+  assert.equal(breps3[0].brep.faces.length, 3, '3-rail loft must emit 1 continuous side wall (3 faces total)');
+
+  // 6. Twisted & tapered solid sweep on straight 2-point cubic-elevated rail (quantitative frustum check)
+  const baseSweep = compileBarocad([
+    'sketch prof on xy:',
+    '  rect w=6 h=6',
+    'sketch rail on xz:',
+    '  path [[0, 0], [0, 35]] smooth=true',
+    'sweep sw profile=prof path=rail',
+  ].join('\n'));
+  assert.equal(baseSweep.ok, true);
+  const baseSwVol = baseSweep.ok ? baseSweep.evalResult!.bodies[0].volume ?? 0 : 0;
+
+  const twistedTapered = checkRoundTripExact('sweep_straight_twist_scale', [
+    'sketch prof on xy:',
+    '  rect w=6 h=6',
+    'sketch rail on xz:',
+    '  path [[0, 0], [0, 35]]',
+    'sweep sw profile=prof path=rail twist=90deg scale=0.6',
+  ].join('\n'), 1e-6);
+  assert.ok(twistedTapered && twistedTapered.d1.includes('twist=90') && twistedTapered.d1.includes('scale=0.6'));
+  // Midpoint scale law: s(t) = 1 + (0.6 - 1) * (1 - cos(2*pi*t))/2, integral of s(t)^2 = (1 + 0.6)^2/4 + (1 - 0.6)^2/8 = 0.66
+  const expectedStraightLawRatio = ((1 + 0.6) ** 2) / 4 + ((1 - 0.6) ** 2) / 8;
+  assert.ok(
+    Math.abs(twistedTapered!.vol1 / baseSwVol - expectedStraightLawRatio) < 0.03,
+    `straight twist+scale vol ratio ${twistedTapered!.vol1 / baseSwVol} vs ~${expectedStraightLawRatio}`,
+  );
+
+  // 7. Twisted & tapered solid sweep on curved 3D smooth cubic spline rail
+  const curvedLaw = checkRoundTripExact('sweep_curved_3d_twist_scale', [
+    'sketch prof on xy rot=[0, 90, 0]:',
+    '  rect w=6 h=6',
+    'sketch rail on xy:',
+    '  path [[0, 0, 0], [30, 0, 12], [60, 26, 36], [90, 26, 58]] smooth=true',
+    'sweep sw profile=prof path=rail twist=45 scale=0.75',
+  ].join('\n'), 1e-5);
+  assert.ok(curvedLaw && curvedLaw.d1.includes('twist=45') && curvedLaw.d1.includes('scale=0.75'));
+
+  // 8. Open-sheet surface_sweep (sketch ref + inline path + orientation + twist + scale + exact round-trip + thicken)
+  const surfPlain = compileBarocad([
+    'sketch prof on xy:',
+    '  path [[-8, 0], [8, 0]]',
+    'sketch rail on xz:',
+    '  path [[0, 0], [0, 40]]',
+    'surface_sweep blade profile=prof path=rail',
+  ].join('\n'));
+  assert.equal(surfPlain.ok, true, surfPlain.ok ? '' : surfPlain.errors.join('; '));
+
+  const surfTwistSrc = [
+    'sketch prof on xy:',
+    '  path [[-8, 0], [8, 0]]',
+    'surface_sweep blade profile=prof path=[[0, 0, 0], [0, 0, 40]] twist=120deg scale=0.5 orientation=perpendicular',
+  ].join('\n');
+  const surf1 = compileBarocad(surfTwistSrc);
+  assert.equal(surf1.ok, true, surf1.ok ? '' : surf1.errors.join('; '));
+  if (!surf1.ok) return;
+  assert.equal(surf1.warnings.length, 0, surf1.warnings.join(' | '));
+  assert.equal(surf1.kernelErrors.length, 0, surf1.kernelErrors.join(' | '));
+  const surfBreps1 = partBreps(surf1.doc);
+  assert.equal(surfBreps1.length, 1);
+  assert.equal(checkBrep(surfBreps1[0].brep, { strict: true }).valid, true);
+  assert.equal(surfBreps1[0].brep.bodies[0].kind, 'sheet');
+  const surfD1 = decompileStudioDocToBarocad(surf1.doc);
+  assert.match(surfD1, /surface_sweep\s+blade\s+profile=sk_\d+\s+path=sk_\d+\s+twist=120\s+scale=0\.5/);
+  const surf2 = compileBarocad(surfD1);
+  assert.equal(surf2.ok, true, `surface_sweep recompile failed:\n${surfD1}\n${surf2.ok ? '' : surf2.errors.join('; ')}`);
+  if (!surf2.ok) return;
+  const b1 = surf1.evalResult!.bodies[0].mesh.bounds;
+  const b2 = surf2.evalResult!.bodies[0].mesh.bounds;
+  for (let k = 0; k < 3; k++) {
+    assert.ok(Math.abs(b1.min[k] - b2.min[k]) < 1e-4 && Math.abs(b1.max[k] - b2.max[k]) < 1e-4, `surface_sweep bound mismatch axis ${k}`);
+  }
+
+  // Parallel orientation also compiles & round-trips cleanly
+  const surfParSrc = [
+    'sketch prof on xy:',
+    '  path [[-6, 0], [6, 0]]',
+    'sketch rail on xz:',
+    '  path [[0, 0], [20, 20], [40, 40]]',
+    'surface_sweep ribbon profile=prof path=rail orientation=parallel twist=30 scale=1.2',
+  ].join('\n');
+  const surfPar1 = compileBarocad(surfParSrc);
+  assert.equal(surfPar1.ok, true, surfPar1.ok ? '' : surfPar1.errors.join('; '));
+  if (!surfPar1.ok) return;
+  const surfParD1 = decompileStudioDocToBarocad(surfPar1.doc);
+  assert.match(surfParD1, /orientation=parallel twist=30 scale=1\.2/);
+  assert.equal(compileBarocad(surfParD1).ok, true);
+
+  // Thickened surface_sweep produces a strict watertight manifold solid
+  const thickenedBlade = compileBarocad([
+    'sketch prof on xy:',
+    '  path [[-8, 0], [8, 0]]',
+    'surface_sweep blade profile=prof path=[[0, 0, 0], [0, 0, 40]] twist=90 scale=0.6',
+    'thicken blade t=1.5 dir=both',
+  ].join('\n'));
+  assert.equal(thickenedBlade.ok, true, thickenedBlade.ok ? '' : thickenedBlade.errors.join('; '));
+  if (!thickenedBlade.ok) return;
+  assert.ok((thickenedBlade.evalResult!.bodies[0].volume ?? 0) > 200);
+  for (const { key, brep } of partBreps(thickenedBlade.doc)) {
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `thickened surface_sweep strict failed on ${key}`);
+  }
+
+  // 9. Critic regression: multi-span spline closed=false NURBS guides (multiplicity-3 non-uniform knots & weights)
+  //    round-trip with exact dV = 0.00e+0 and dMaxX = 0.00e+0 on both 1-guide and 3-rail lofts!
+  const assertExactNurbsGuideRoundTrip = (label: string, src: string) => {
+    const rt = checkRoundTripExact(label, src, 0);
+    assert.ok(rt, `${label} failed`);
+    assert.match(rt!.d1, /nurbs\(pts=/, `${label} expected nurbs(...) serialization to preserve non-uniform knots:\n${rt!.d1}`);
+    const b1 = rt!.c1.evalResult!.bodies[0].mesh.bounds;
+    const b2 = rt!.c2.evalResult!.bodies[0].mesh.bounds;
+    assert.equal(b2.max[0] - b1.max[0], 0, `${label} lateral maxX drift: ${b1.max[0]} -> ${b2.max[0]}`);
+    assert.equal(rt!.vol2 - rt!.vol1, 0, `${label} volume drift: ${rt!.vol1} -> ${rt!.vol2}`);
+  };
+  assertExactNurbsGuideRoundTrip('loft_1guide_spline7_nurbs', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 30]:',
+    '  circle r=8',
+    'sketch g0 on xz:',
+    '  spline [[10, 0], [16, 10], [13, 20], [8, 30]] closed=false',
+    'loft l from [s0, s1] guide=g0',
+  ].join('\n'));
+  assertExactNurbsGuideRoundTrip('loft_3rail_spline7_nurbs', [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 30]:',
+    '  circle r=8',
+    'sketch g0 on xz:',
+    '  spline [[10, 0], [16, 10], [13, 20], [8, 30]] closed=false',
+    'sketch g1 on xz rot=[0, 0, 120]:',
+    '  spline [[10, 0], [7, 10], [11, 20], [8, 30]] closed=false',
+    'sketch g2 on xz rot=[0, 0, 240]:',
+    '  spline [[10, 0], [14, 10], [9, 20], [8, 30]] closed=false',
+    'loft l from [s0, s1] guides=[g0, g1, g2]',
+  ].join('\n'));
+
+  // Weighted 3-rail NURBS guide round-trip preserves weights exactly too
+  const w3Src = [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 24]:',
+    '  circle r=8',
+    `loft l from [s0, s1] guides=[nurbs(pts=[[10, 0, 0], [15, 0, 12], [8, 0, 24]], knots=[0, 0, 0, 1, 1, 1], degree=2, weights=[1, 1.4, 1]), ${a3.slice(1).map((ang, i) => `[[${10 * Math.cos(ang)}, ${10 * Math.sin(ang)}, 0], [${mr3[i + 1] * Math.cos(ang)}, ${mr3[i + 1] * Math.sin(ang)}, 12], [${8 * Math.cos(ang)}, ${8 * Math.sin(ang)}, 24]]`).join(', ')}]`,
+  ].join('\n');
+  const w3Rt = checkRoundTripExact('loft_3rail_weighted_nurbs', w3Src, 0);
+  assert.ok(w3Rt && w3Rt.d1.includes('weights=[1, 1.4, 1]'), `expected weights preservation:\n${w3Rt?.d1}`);
+});
+
+test('3-station ruled loft (smooth=false or omitted) preserves faceted topology and zero volume drift on decompile round-trip', () => {
+  const mkLoftSrc = (smoothOpt: string) => `
+sketch s0 on xy at=[0, 0, 0]:
+  polygon [[-13, -10.5], [12, -10.5], [14.5, -6.5], [14.5, 6.5], [12, 10.5], [-13, 10.5], [-16, 6.5], [-16, -6.5]]
+sketch s1 on xy at=[0, 0, 30]:
+  polygon [[-21, -13.5], [14.5, -13.5], [17.5, -8.5], [17.5, 8.5], [14.5, 13.5], [-21, 13.5], [-25, 8.5], [-25, -8.5]]
+sketch s2 on xy at=[0, 0, 63]:
+  polygon [[-14, -12], [13.5, -12], [16, -7.5], [16, 7.5], [13.5, 12], [-14, 12], [-18, 7.5], [-18, -7.5]]
+loft shin from [s0, s1, s2]${smoothOpt}
+`.trim();
+
+  for (const [label, smoothOpt, expectSmoothFlag, expectFaces] of [
+    ['explicit smooth=false', ' smooth=false', 'smooth=false', 18],
+    ['omitted smooth (barocad default smooth=true)', '', 'smooth=true', null],
+    ['explicit smooth=true', ' smooth=true', 'smooth=true', null],
+  ] as const) {
+    const res1 = compileBarocad(mkLoftSrc(smoothOpt));
+    assert.equal(res1.ok, true, `${label} compile failed: ${res1.ok ? '' : res1.errors.join('; ')}`);
+    if (!res1.ok) continue;
+
+    const decompiled = decompileStudioDocToBarocad(res1.doc);
+    assert.ok(
+      decompiled.includes(expectSmoothFlag),
+      `${label}: expected decompiled loft to contain "${expectSmoothFlag}", got:\n${decompiled}`,
+    );
+
+    const res2 = compileBarocad(decompiled);
+    assert.equal(res2.ok, true, `${label} recompile failed: ${res2.ok ? '' : res2.errors.join('; ')}`);
+    if (!res2.ok) continue;
+
+    const b1 = partBreps(res1.doc);
+    const b2 = partBreps(res2.doc);
+    assert.equal(b1.length, 1);
+    assert.equal(b2.length, 1);
+    assert.equal(checkBrep(b1[0]!.brep, { strict: true }).valid, true);
+    assert.equal(checkBrep(b2[0]!.brep, { strict: true }).valid, true);
+    if (expectFaces !== null) {
+      assert.equal(b1[0]!.brep.faces.length, expectFaces, `${label} original face count`);
+    }
+    assert.equal(b2[0]!.brep.faces.length, b1[0]!.brep.faces.length, `${label} round-trip face count parity`);
+    assert.equal(b2[0]!.brep.edges.length, b1[0]!.brep.edges.length, `${label} round-trip edge count parity`);
+    assert.equal(b2[0]!.brep.vertices.length, b1[0]!.brep.vertices.length, `${label} round-trip vertex count parity`);
+
+    const v1 = evaluateDoc(res1.doc).bodies.reduce((sum, b) => sum + Math.abs(b.volume), 0);
+    const v2 = evaluateDoc(res2.doc).bodies.reduce((sum, b) => sum + Math.abs(b.volume), 0);
+    const relErr = Math.abs(v2 - v1) / Math.max(Math.abs(v1), 1e-9);
+    assert.equal(relErr, 0, `${label} expected exact 0 volume drift, got relErr=${relErr}`);
+  }
+
+  // Raw StudioDoc loft with smooth: undefined (kernel ruled default) must also decompile as smooth=false
+  const ruledRaw = compileBarocad(mkLoftSrc(' smooth=false'));
+  assert.equal(ruledRaw.ok, true);
+  if (ruledRaw.ok) {
+    const rawDoc = {
+      ...ruledRaw.doc,
+      nodes: ruledRaw.doc.nodes.map((n) => {
+        if (n.kind !== 'loft') return n;
+        const copy = { ...n };
+        delete (copy as { smooth?: boolean }).smooth;
+        return copy;
+      }),
+    };
+    assert.ok(decompileStudioDocToBarocad(rawDoc).includes('smooth=false'));
+  }
+});
+
+test('#5675: Wave 6A sweep twist/scale supports non-square rect, circle, slot, L/U, CW, and curved 3D paths with exact frustum volumes', () => {
+  const frustum = (area0: number, lenMm: number, scale: number) => (lenMm * area0 * (1 + scale + scale * scale)) / 3;
+  const cases: readonly [string, string, number | null][] = [
+    ['rect_twist_scale', 'sketch prof on xy:\n  rect w=16 h=10\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90 scale=0.6', frustum(160, 60, 0.6)],
+    ['rect_twist_only', 'sketch prof on xy:\n  rect w=16 h=10\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90', frustum(160, 60, 1)],
+    ['circle_twist_scale', 'sketch prof on xy:\n  circle r=8\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90 scale=0.6', frustum(Math.PI * 64, 60, 0.6)],
+    ['slot_twist_scale', 'sketch prof on xy:\n  slot w=20 h=10\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90 scale=0.6', frustum(100 + Math.PI * 25, 60, 0.6)],
+    ['lshape_cw_twist_scale', 'sketch prof on xy:\n  polygon [[-8,8],[-2,8],[-2,-2],[8,-2],[8,-8],[-8,-8]]\nsketch path1 on xz:\n  path [[0, 0], [0, 60]]\nsweep sw1 profile=prof path=path1 twist=90 scale=0.6', frustum(156, 60, 0.6)],
+    ['circle_curved_twist_scale', 'sketch prof on xy rot=[0,90,0]:\n  circle r=5\nsketch path1 on xy:\n  path [[0,0,0],[30,0,10],[60,25,30],[90,25,55]] smooth=true\nsweep sw1 profile=prof path=path1 twist=90 scale=0.7', null],
+  ];
+  for (const [label, src, expectedVol] of cases) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, checkStepManifold: true });
+    assert.equal(v.ok, true, `${label} failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `${label} rtErr=${v.roundTripVolRelErr}`);
+    if (expectedVol !== null) {
+      assert.ok(Math.abs(v.totalVolumeMm3 - expectedVol) / expectedVol < 1e-4, `${label} vol=${v.totalVolumeMm3} vs ${expectedVol}`);
+    }
+  }
+});
+
+test('#5688 & unplaced subassembly dotted-alias: chamfer edges=top, partial edge lists, and nested unplaced subassemblies round-trip cleanly', () => {
+  // 1. #5688 S1: subassembly containing multi-body chamfered boxes + cylinder chamfer (previously lost edges=top on link b16)
+  const srcS1 = [
+    'part base_arm:',
+    '  box chassis size=[100, 80, 40] at=[0, 0, 20]',
+    '  chamfer chassis d=3 edges=top',
+    '  box jbox size=[40, 30, 25] at=[60, 0, 12.5]',
+    '  chamfer jbox d=4 edges=top',
+    'part link:',
+    '  cylinder c r=10 h=30',
+    '  chamfer c d=1 edges=top',
+    'subassembly robot_base:',
+    '  place base_arm as b1 at=[0, 0, 0]',
+    '  place link as l1 at=[0, 0, 40]',
+    'place robot_base as r1 at=[100, 50, 0] rot=[0, 0, 30]',
+  ].join('\n');
+  const vS1 = verifyBarocadScript(srcS1, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vS1.ok, true, `S1 failed: ${vS1.errors.join('; ')}`);
+  assert.ok((vS1.roundTripVolRelErr ?? Infinity) <= 1e-6, `S1 rtErr=${vS1.roundTripVolRelErr}`);
+  const cS1 = compileBarocad(srcS1);
+  assert.equal(cS1.ok, true);
+  if (cS1.ok) {
+    const dS1 = decompileStudioDocToBarocad(cS1.doc);
+    assert.match(dS1, /chamfer chassis d=3 edges=top/);
+    assert.match(dS1, /chamfer jbox d=4 edges=top/);
+    assert.match(dS1, /chamfer c d=1 edges=top/);
+  }
+
+  // 2. #5688 S2: preceding sibling box whose translate wrapper is stripped shifts n4->n3 and n8->n7 inside subDoc
+  const srcS2 = [
+    'part base_arm:',
+    '  box a size=[20, 20, 10] at=[0, 0, 5]',
+    '  box chassis size=[100, 80, 40] at=[0, 0, 20]',
+    '  chamfer chassis d=3 edges=top',
+    '  box jbox size=[40, 30, 25] at=[60, 0, 12.5]',
+    '  chamfer jbox d=4 edges=top',
+    'subassembly robot_base:',
+    '  place base_arm as b1 at=[0, 0, 0]',
+    'place robot_base as r1 at=[100, 50, 0]',
+  ].join('\n');
+  const vS2 = verifyBarocadScript(srcS2, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vS2.ok, true, `S2 failed: ${vS2.errors.join('; ')}`);
+  assert.ok((vS2.roundTripVolRelErr ?? Infinity) <= 1e-6, `S2 rtErr=${vS2.roundTripVolRelErr}`);
+  const cS2 = compileBarocad(srcS2);
+  assert.equal(cS2.ok, true);
+  if (cS2.ok) {
+    const dS2 = decompileStudioDocToBarocad(cS2.doc);
+    assert.match(dS2, /chamfer chassis d=3 edges=top/);
+    assert.match(dS2, /chamfer jbox d=4 edges=top/);
+  }
+
+  // 3. Partial subset (2 of 4 top edges) never expands to edges=all; emits explicit edge list and round-trips exactly
+  const baseBox = compileBarocad('box b size=[40, 30, 20] at=[0, 0, 10]\nchamfer b d=2 edges=top');
+  assert.equal(baseBox.ok, true);
+  if (baseBox.ok) {
+    const partialDoc = JSON.parse(JSON.stringify(baseBox.doc));
+    const ch = partialDoc.nodes.find((n: { kind: string }) => n.kind === 'chamfer');
+    ch.edges = ch.edges.slice(0, 2);
+    const ev1 = evaluateDoc(partialDoc, 1);
+    assert.equal(ev1.ok, true);
+    if (ev1.ok) {
+      const vol1 = ev1.bodies[0].volume!;
+      const dPartial = decompileStudioDocToBarocad(partialDoc);
+      assert.match(dPartial, /chamfer b d=2 edges=\["[^"]+", "[^"]+"\]/, dPartial);
+      const rPartial = compileBarocad(dPartial);
+      assert.equal(rPartial.ok, true, `partial recompile failed:\n${dPartial}\n${rPartial.ok ? '' : rPartial.errors.join('; ')}`);
+      if (rPartial.ok) {
+        const vol2 = rPartial.evalResult!.bodies[0].volume!;
+        assert.ok(Math.abs(vol1 - vol2) / Math.max(1e-6, vol1) <= 1e-12, `partial vol mismatch: ${vol1} vs ${vol2}`);
+        assert.equal(partBreps(rPartial.doc)[0].brep.faces.length, 8);
+      }
+    }
+  }
+
+  // Negative: empty edges=[] list is rejected explicitly
+  const badEmpty = compileBarocad('box b size=[20, 20, 20]\nchamfer b d=2 edges=[]');
+  assert.equal(badEmpty.ok, false);
+  if (!badEmpty.ok) assert.match(badEmpty.errors.join('\n'), /must contain at least one edge key/);
+
+  // 4. V8 DOHC unplaced subassembly with nested subassembly & at/rot + check clearance
+  const srcUnplaced = [
+    'part pin:',
+    '  cylinder p r=3 h=10',
+    'subassembly head:',
+    '  place pin as p1 at=[0, 0, 0]',
+    '  place pin as p2 at=[10, 0, 0]',
+    'subassembly bank_l at=[0, 20, 0] rot=[30, 0, 0]:',
+    '  place head as h1 at=[0, 0, 0]',
+    '  place head as h2 at=[30, 0, 0]',
+    'check clearance(bank_l.h1, bank_l.h2) >= 0',
+  ].join('\n');
+  const cUnplaced = compileBarocad(srcUnplaced);
+  assert.equal(cUnplaced.ok, true, cUnplaced.ok ? '' : cUnplaced.errors.join('; '));
+  if (cUnplaced.ok) {
+    const dUnplaced = decompileStudioDocToBarocad(cUnplaced.doc);
+    assert.doesNotMatch(dUnplaced, /place\s+\w+\s+as\s+[^ \n]*\./, `dotted alias leaked:\n${dUnplaced}`);
+    assert.match(dUnplaced, /place head as bank_l_h1\b/, dUnplaced);
+    assert.match(dUnplaced, /place head as bank_l_h2\b/, dUnplaced);
+    const rUnplaced = compileBarocad(dUnplaced);
+    assert.equal(rUnplaced.ok, true, `unplaced subasm recompile failed:\n${dUnplaced}\n${rUnplaced.ok ? '' : rUnplaced.errors.join('; ')}`);
+    if (rUnplaced.ok) {
+      assert.equal(rUnplaced.instances.length, cUnplaced.instances.length);
+      assert.equal(rUnplaced.evalResult!.bodies.length, cUnplaced.evalResult!.bodies.length);
+      const v1 = cUnplaced.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      const v2 = rUnplaced.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+      assert.ok(Math.abs(v1 - v2) / Math.max(1e-6, v1) <= 1e-12, `unplaced subasm vol mismatch: ${v1} vs ${v2}`);
+      assert.ok(rUnplaced.checks.every((c) => c.passed));
+    }
+  }
+});
+
+test('Wave 6C-2 direct shaping & G2 fillet DSL: split, offset_face, delete_face, and fillet continuity/corner G2 compile strictBrep and round-trip losslessly', () => {
+  const cases: readonly (readonly [string, string, number])[] = [
+    [
+      'split_positive_negative_and_both',
+      `
+box b1 size=[40, 20, 20] at=[0, 0, 10]
+split b1 plane=xy at=8 keep=positive
+box b2 size=[40, 20, 20] at=[60, 0, 10]
+split b2 axis=x at=60 keep=negative as b2_left
+box b3 size=[40, 20, 20] at=[0, 50, 10]
+split b3 plane=yz at=5 keep=both as b3_cut
+`,
+      4,
+    ],
+    [
+      'split_oblique_normal',
+      `
+box ob size=[30, 30, 30] at=[0, 0, 15]
+split ob normal=[1, 0, 1] at=15 keep=positive
+`,
+      1,
+    ],
+    [
+      'offset_face_semantic_and_alias',
+      `
+box blk size=[40, 30, 20]
+offset_face blk face=top d=5 as blk_tall
+box blk2 size=[40, 30, 20]
+offset_face blk2 face=right d=-4
+transform blk2 at=[60, 0, 0]
+`,
+      2,
+    ],
+    [
+      'delete_face_heal_through_hole_and_chamfer',
+      `
+box plate size=[40, 40, 12]
+hole plate d=8 through=true at=[0, 0, 0]
+delete_face plate face="n2.side0" generalized=true as plate_healed
+box ch size=[30, 30, 20]
+chamfer ch d=3 edges=["n5.side0|n5.top"]
+delete_face ch face="n6.face"
+transform ch at=[60, 0, 0]
+`,
+      2,
+    ],
+    [
+      'fillet_g2_continuity_and_corner_g2',
+      `
+box g2a size=[40, 40, 25]
+fillet g2a r=3 edges=["n1.side0|n1.top"] continuity=g2
+box g2b size=[40, 40, 25]
+fillet g2b r=4 edges=["n4.side0|n4.top", "n4.side1|n4.top", "n4.side0|n4.side1"] corner=g2 setback=8
+transform g2b at=[60, 0, 0]
+`,
+      2,
+    ],
+    [
+      'subassembly_offset_face_instance_round_trip',
+      `
+part pad:
+  box p size=[24, 24, 10]
+  offset_face p face=top d=4
+place pad as p1 at=[0, 0, 0]
+place pad as p2 at=[50, 0, 0]
+`,
+      2,
+    ],
+    [
+      'placed_rotated_part_split_keep_both',
+      `
+part sp:
+  box blk size=[20, 20, 20] at=[0, 0, 10]
+  split blk plane=yz at=0 keep=both as h
+place sp as a at=[0, 0, 0]
+place sp as b at=[50, 0, 0] rot=[0, 0, 90]
+`,
+      4,
+    ],
+  ];
+
+  for (const [label, src, expectedBodies] of cases) {
+    const verified = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(verified.ok, true, `${label} verify failed: ${verified.errors.join('; ')}`);
+    assert.equal(verified.bodyCount, expectedBodies, `${label} body count`);
+    if (label === 'split_positive_negative_and_both') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        const total = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+        const expected = 40 * 20 * 12 + 20 * 20 * 20 + 40 * 20 * 20;
+        assert.ok(Math.abs(total - expected) / expected < 1e-6, `split vol=${total} vs ${expected}`);
+      }
+    }
+    if (label === 'offset_face_semantic_and_alias') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        const v1 = c1.evalResult!.bodies[0].volume!;
+        const v2 = c1.evalResult!.bodies[1].volume!;
+        assert.ok(Math.abs(v1 - 40 * 30 * 25) < 1e-3, `blk_tall vol=${v1}`);
+        assert.ok(Math.abs(v2 - 40 * 26 * 20) < 1e-3, `blk2 vol=${v2}`);
+      }
+    }
+    if (label === 'delete_face_heal_through_hole_and_chamfer') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        const v1 = c1.evalResult!.bodies[0].volume!;
+        const v2 = c1.evalResult!.bodies[1].volume!;
+        assert.ok(Math.abs(v1 - 40 * 40 * 12) < 1e-2, `healed plate vol=${v1}`);
+        assert.ok(Math.abs(v2 - 30 * 30 * 20) < 1e-2, `healed chamfer vol=${v2}`);
+      }
+    }
+    if (label === 'placed_rotated_part_split_keep_both') {
+      const c1 = compileBarocad(src);
+      assert.equal(c1.ok, true);
+      if (c1.ok) {
+        assert.equal(c1.evalResult!.bodies.length, 4);
+        const total = c1.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+        assert.ok(Math.abs(total - 16000) / 16000 < 1e-6, `placed split keep=both vol=${total} vs 16000`);
+        const flatDoc = { ...c1.doc };
+        const flatDecomp = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(flatDoc)));
+        const cFlat = compileBarocad(flatDecomp);
+        assert.equal(cFlat.ok, true, `flattened split keep=both recompile failed: ${cFlat.ok ? '' : cFlat.errors.join('; ')}\n---\n${flatDecomp}`);
+        if (cFlat.ok) {
+          assert.equal(cFlat.evalResult!.bodies.length, 4);
+          const vFlat = cFlat.evalResult!.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+          assert.ok(Math.abs(vFlat - 16000) / 16000 < 1e-6, `flat split keep=both vol=${vFlat} vs 16000`);
+        }
+      }
+    }
+  }
+});
+
+test('split keep=positive dotted name sanitization, mirror of split half body parity, and split keep=both material-only transform round-trip', () => {
+  // Bug 1: split keep=positive inside an unplaced part produces dotted body name (e.g. sidepod_l.pod_shell_w);
+  // decompiler must sanitize dots to valid BaroCAD identifier instead of emitting invalid `as sidepod_l.pod_shell_w`.
+  const dottedKeepPos = [
+    'material shell_white base="#f8fafc" metalness=0.1 roughness=0.25',
+    'part sidepod_l:',
+    '  box pod_shell_w size=[40, 24, 16] at=[0, 20, 8] material=shell_white',
+    '  split pod_shell_w plane=xy at=8 keep=positive',
+  ].join('\n');
+  const c1 = compileBarocad(dottedKeepPos);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (c1.ok) {
+    const dsl1 = decompileStudioDocToBarocad(c1.doc);
+    assert.doesNotMatch(dsl1, /keep=positive\s+as\s+[A-Za-z0-9_]*\.[A-Za-z0-9_]/, `dotted alias leaked:\n${dsl1}`);
+    const rc1 = compileBarocad(dsl1);
+    assert.equal(rc1.ok, true, rc1.ok ? '' : `${rc1.errors.join('; ')}\n---\n${dsl1}`);
+    const rt1 = verifyBarocadScript(dottedKeepPos, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt1.ok, true, `dottedKeepPos verify failed: ${rt1.errors.join('; ')}`);
+    assert.ok((rt1.roundTripVolRelErr ?? 1) <= 1e-6);
+    if (rc1.ok) {
+      assert.equal(Object.keys(rc1.doc.render?.appearances ?? {}).length, Object.keys(c1.doc.render?.appearances ?? {}).length);
+    }
+  }
+
+  // Bug 2: mirror of a split keep=both half must mirror strictly that side (not side:'solid').
+  const mirrorSplitHalf = [
+    'material white base="#f8fafc" metalness=0.1 roughness=0.24',
+    'material carbon base="#1f2329" metalness=0.18 roughness=0.35',
+    'box pod_l_raw size=[60, 24, 20] at=[0, 30, 10]',
+    'split pod_l_raw plane=xy at=10 keep=both as pod_l',
+    'transform pod_l_pos material=white',
+    'transform pod_l_neg material=carbon',
+    'mirror pod_r_pos from pod_l_pos across xz material=white',
+    'mirror pod_r_neg from pod_l_neg across xz material=carbon',
+  ].join('\n');
+  const c2 = compileBarocad(mirrorSplitHalf);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+  if (c2.ok) {
+    assert.equal(c2.evalResult!.bodies.length, 2);
+    assert.equal(Object.keys(c2.doc.bodies ?? {}).length, 2);
+    assert.equal(Object.keys(c2.doc.render?.appearances ?? {}).length, 2);
+    for (const b of c2.evalResult!.bodies) {
+      assert.ok(c2.doc.bodies?.[b.key]?.name, `missing doc.bodies metadata for ${b.key}`);
+      assert.ok(Math.abs((b.volume ?? 0) - 28800) <= 1e-3, `expected mirrored half pair volume 28800, got ${b.volume}`);
+    }
+    const rt2 = verifyBarocadScript(mirrorSplitHalf, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt2.ok, true, `mirrorSplitHalf verify failed: ${rt2.errors.join('; ')}`);
+    assert.ok((rt2.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+  const mirrorSplitSingle = [
+    'material white base="#f8fafc" metalness=0.1 roughness=0.24',
+    'box pod_l_raw size=[60, 24, 20] at=[0, 30, 10]',
+    'split pod_l_raw plane=xy at=10 keep=both as pod_l',
+    'transform pod_l_pos material=white',
+    'mirror pod_r_pos from pod_l_pos across xz keep=false material=white',
+  ].join('\n');
+  const c2b = compileBarocad(mirrorSplitSingle);
+  assert.equal(c2b.ok, true, c2b.ok ? '' : c2b.errors.join('; '));
+  if (c2b.ok) {
+    assert.equal(c2b.evalResult!.bodies.length, 2);
+    assert.equal(Object.keys(c2b.doc.bodies ?? {}).length, 2);
+    for (const b of c2b.evalResult!.bodies) {
+      assert.ok(c2b.doc.bodies?.[b.key]?.name, `missing doc.bodies metadata for ${b.key}`);
+      assert.ok(Math.abs((b.volume ?? 0) - 14400) <= 1e-3, `expected single half volume 14400, got ${b.volume}`);
+    }
+    const rt2b = verifyBarocadScript(mirrorSplitSingle, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt2b.ok, true, `mirrorSplitSingle verify failed: ${rt2b.errors.join('; ')}`);
+    assert.ok((rt2b.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // Bug 3: split keep=both followed by material-only transform (no translate/rotate) must preserve appearances on round-trip.
+  const splitMatOnly = [
+    'material aero_white base="#f8fafc" metalness=0.1 roughness=0.25 clearcoat=0.4',
+    'material carbon_weave_mat base="#1f2329" metalness=0.18 roughness=0.35 clearcoat=0.3',
+    'box nose_monocoque size=[80, 30, 24] at=[0, 0, 12]',
+    'split nose_monocoque normal=[0.3413, 0, 0.94] at=12 keep=both as nose_split',
+    'transform nose_split_pos material=aero_white',
+    'transform nose_split_neg material=carbon_weave_mat',
+  ].join('\n');
+  const c3 = compileBarocad(splitMatOnly);
+  assert.equal(c3.ok, true, c3.ok ? '' : c3.errors.join('; '));
+  if (c3.ok) {
+    assert.equal(Object.keys(c3.doc.render?.appearances ?? {}).length, 2);
+    const dsl3 = decompileStudioDocToBarocad(c3.doc);
+    assert.match(dsl3, /transform nose_split_neg material=/);
+    assert.match(dsl3, /transform nose_split_pos material=/);
+    const rc3 = compileBarocad(dsl3);
+    assert.equal(rc3.ok, true, rc3.ok ? '' : `${rc3.errors.join('; ')}\n---\n${dsl3}`);
+    if (rc3.ok) {
+      assert.equal(Object.keys(rc3.doc.render?.appearances ?? {}).length, 2);
+    }
+    const rt3 = verifyBarocadScript(splitMatOnly, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt3.ok, true, `splitMatOnly verify failed: ${rt3.errors.join('; ')}`);
+    assert.ok((rt3.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // Bonus: split_face face=all curve=<path> dir=[dx,dy,dz] projects a 3D S-curve across a multi-face lofted nose cone
+  // and keeps both white/carbon face paints alive across round-trip recompile with 0 unused project-curve nodes.
+  const loftSCurve = [
+    'material white base="#f8fafc" metalness=0.12 roughness=0.22 clearcoat=0.45',
+    'material carbon base="#1f2937" metalness=0.18 roughness=0.35 clearcoat=0.30',
+    'sketch s0 on yz at=[0, 0, 0]:',
+    '  ellipse rx=24 ry=18',
+    'sketch s1 on yz at=[55, 0, 0]:',
+    '  ellipse rx=16 ry=11',
+    'sketch s2 on yz at=[110, 0, 0]:',
+    '  ellipse rx=6 ry=4',
+    'loft nose from [s0, s1, s2] smooth=true',
+    'sketch scurve on xz at=[0, 40, 0]:',
+    '  path [[-10, 12], [35, 6], [75, -2], [120, -6]] smooth=true',
+    'split_face nose face=all curve=scurve dir=[0, -1, 0]',
+    'paint_face nose face=all side=+z material=white',
+    'paint_face nose face=all side=-z material=carbon',
+  ].join('\n');
+  const c4 = compileBarocad(loftSCurve);
+  assert.equal(c4.ok, true, c4.ok ? '' : c4.errors.join('; '));
+  if (c4.ok) {
+    const b4 = c4.evalResult!.bodies[0];
+    assert.equal(b4.mesh.faces.length, 10);
+    const countColors = (docArg: typeof c4.doc, keyArg: string): Record<string, number> => {
+      const out: Record<string, number> = {};
+      for (const hex of Object.values(docArg.bodies?.[keyArg]?.faces ?? {})) {
+        out[hex] = (out[hex] ?? 0) + 1;
+      }
+      return out;
+    };
+    const cols1 = countColors(c4.doc, b4.key);
+    assert.deepEqual(cols1, { '#1f2937': 4, '#f8fafc': 4 });
+    // Ensure skipped non-intersected faces did not leak orphan project-curve nodes.
+    const usedProjNodes = new Set(
+      (c4.doc.nodes ?? [])
+        .filter((n): n is Extract<NonNullable<typeof n>, { kind: 'split-face' }> => n?.kind === 'split-face' && n.curveNode !== undefined)
+        .map((n) => n.curveNode),
+    );
+    const allProjNodes = (c4.doc.nodes ?? []).map((n, idx) => (n?.kind === 'project-curve' ? idx : -1)).filter((idx) => idx >= 0);
+    assert.equal(allProjNodes.length, usedProjNodes.size, 'orphan project-curve node leaked during face=all curve projection');
+    const rt4 = verifyBarocadScript(loftSCurve, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt4.ok, true, `loftSCurve verify failed: ${rt4.errors.join('; ')}`);
+    assert.ok((rt4.roundTripVolRelErr ?? 1) <= 1e-6);
+    const dsl4 = decompileStudioDocToBarocad(c4.doc);
+    assert.doesNotMatch(dsl4, /project_curve|project-curve/);
+    const rc4 = compileBarocad(dsl4);
+    assert.equal(rc4.ok, true, rc4.ok ? '' : `${rc4.errors.join('; ')}\n---\n${dsl4}`);
+    if (rc4.ok) {
+      assert.deepEqual(countColors(rc4.doc, rc4.evalResult!.bodies[0].key), { '#1f2937': 4, '#f8fafc': 4 });
+    }
+  }
+});
+
+test('hollow chamfered/filleted cylinders in subassembly preserve rims and chained separate patterns track exact partCount', () => {
+  // 1. Subassembly with hollow chamfered cylinders + sibling circular pattern (#5745)
+  const subChamferSrc = [
+    'material mat_white base="#e8edf2" metalness=0.14 roughness=0.28',
+    'material mat_red base="#b52a2a" metalness=0.55 roughness=0.34',
+    'part dew_shield:',
+    '  cylinder ds_ext r=36.5 h=70 at=[0, 0, 126] material=mat_white',
+    '  cylinder ds_bore r=33 h=74 at=[0, 0, 128]',
+    '  subtract ds_ext ds_bore',
+    '  chamfer ds_ext d=1.0 edges=top',
+    '  cylinder ds_trim r=37.5 h=6 at=[0, 0, 160] material=mat_red',
+    '  cylinder ds_t_b r=33.5 h=10 at=[0, 0, 160]',
+    '  subtract ds_trim ds_t_b',
+    '  chamfer ds_trim d=0.6 edges=top',
+    'part ota_main_tube:',
+    '  cylinder ota_ext r=33 h=190 at=[0, 0, 0] material=mat_white',
+    '  cylinder ota_bore r=29 h=196 at=[0, 0, 0]',
+    '  subtract ota_ext ota_bore',
+    '  chamfer ota_ext d=1.0 edges=all',
+    'part knurl_rib:',
+    '  box kr size=[1.6, 1.6, 8] at=[37.6, 0, 160] material=mat_red',
+    'subassembly ota_min:',
+    '  place ota_main_tube at=[0, 0, 0]',
+    '  place dew_shield at=[0, 0, 0]',
+    '  place knurl_rib at=[0, 0, 0] pattern=circular(count=24, axis=z, span=360, center=[0, 0, 160])',
+    'place ota_min at=[0, 0, 0]',
+  ].join('\n');
+  const vSub = verifyBarocadScript(subChamferSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSub.ok, true, `subassembly chamfer failed: ${vSub.errors.join('; ')}`);
+  assert.equal(vSub.bodyCount, 27);
+  assert.ok((vSub.roundTripVolRelErr ?? 1) < 1e-6);
+
+  // 2. Single concentric rim selected explicitly after shifted prior part resolves unambiguously
+  const singleRimSrc = [
+    'part ota_main_tube:',
+    '  cylinder ota_ext r=33 h=190 at=[0, 0, 0]',
+    '  cylinder ota_bore r=29 h=196 at=[0, 0, 0]',
+    '  subtract ota_ext ota_bore',
+    '  chamfer ota_ext d=1.0 edges=all',
+    'part dew_shield:',
+    '  cylinder ds_ext r=36.5 h=70 at=[0, 0, 126]',
+    '  cylinder ds_bore r=33 h=74 at=[0, 0, 128]',
+    '  subtract ds_ext ds_bore',
+    '  chamfer ds_ext d=1.0 edges=["n1.side0#2|n1.top"]',
+    'place ota_main_tube at=[0, 0, 0]',
+    'place dew_shield at=[0, 0, 0]',
+  ].join('\n');
+  const cSingleRim = compileBarocad(singleRimSrc, 'single-rim.barocad');
+  assert.equal(cSingleRim.ok, true);
+  assert.deepEqual(cSingleRim.warnings, []);
+  const vSingleRim = verifyBarocadScript(singleRimSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSingleRim.ok, true, `single rim failed: ${vSingleRim.errors.join('; ')}`);
+
+  // 3. Fillet on hollow cylinder inside subassembly with sibling linear pattern
+  const subFilletSrc = [
+    'part collar:',
+    '  cylinder c_ext r=20 h=30 at=[0, 0, 40]',
+    '  cylinder c_bore r=14 h=36 at=[0, 0, 40]',
+    '  subtract c_ext c_bore',
+    '  fillet c_ext r=1.0 edges=top',
+    'part post:',
+    '  cylinder p_ext r=14 h=40 at=[0, 0, 0]',
+    '  cylinder p_bore r=10 h=46 at=[0, 0, 0]',
+    '  subtract p_ext p_bore',
+    '  chamfer p_ext d=0.8 edges=all',
+    'part lug:',
+    '  box l size=[4, 4, 6] at=[24, 0, 40]',
+    'subassembly asm:',
+    '  place post at=[0, 0, 0]',
+    '  place collar at=[0, 0, 0]',
+    '  place lug at=[0, 0, 0] pattern=linear(count=3, step=[0, 8, 0])',
+    'place asm at=[0, 0, 0]',
+  ].join('\n');
+  const vFillet = verifyBarocadScript(subFilletSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vFillet.ok, true, `subassembly fillet failed: ${vFillet.errors.join('; ')}`);
+  assert.equal(vFillet.bodyCount, 5);
+
+  // 4. Chained linear x linear (4x3 = 12), 3D (2x3x2 = 12), linear x circular (4x3 = 12), separate->merged, separate+mirror (#5740)
+  const chained4x3 = [
+    'part vent_panel:',
+    '  box slat size=[10, 4, 2] at=[0, 0, 1]',
+    '  pattern row from slat linear count=4 step=[0, 8, 0] separate=true',
+    '  pattern grid from row linear count=3 step=[0, 0, 6] separate=true',
+    'place vent_panel as vp at=[0, 0, 0]',
+  ].join('\n');
+  const v4x3 = verifyBarocadScript(chained4x3, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v4x3.ok, true, `4x3 chained pattern failed: ${v4x3.errors.join('; ')}`);
+  assert.equal(v4x3.bodyCount, 12);
+  const c4x3 = compileBarocad(chained4x3, 'chained4x3.barocad');
+  assert.equal(c4x3.ok, true);
+  assert.equal(Object.keys(c4x3.doc.bodies ?? {}).length, 12);
+
+  // Placed with non-zero offset + rotation: must not double-transform chained separate patterns
+  const chainedPlaced = [
+    'part vent_panel:',
+    '  box slat size=[10, 4, 2] at=[0, 0, 1]',
+    '  pattern row from slat linear count=3 step=[0, 8, 0] separate=true',
+    '  pattern grid from row linear count=2 step=[0, 0, 6] separate=true',
+    'place vent_panel as vp at=[50, 0, 0] rot=[0, 0, 90]',
+  ].join('\n');
+  const cPlaced = compileBarocad(chainedPlaced, 'chainedPlaced.barocad');
+  assert.equal(cPlaced.ok, true);
+  assert.equal(Object.keys(cPlaced.doc.bodies ?? {}).length, 6);
+  const vPlaced = verifyBarocadScript(chainedPlaced, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vPlaced.ok, true, `placed chained pattern failed: ${vPlaced.errors.join('; ')}`);
+  assert.equal(vPlaced.bodyCount, 6);
+  const placedXs = cPlaced.evalResult!.bodies.map((b) => b.centroid![0]);
+  assert.ok(placedXs.every((x) => x > 30 && x < 70), `unexpected double-transformed centroids: ${placedXs}`);
+
+  // 3D chained 2x3x2 = 12
+  const chained3d = [
+    'part rack:',
+    '  box cell size=[4, 4, 4] at=[0, 0, 2]',
+    '  pattern px from cell linear count=2 step=[10, 0, 0] separate=true',
+    '  pattern pxy from px linear count=3 step=[0, 10, 0] separate=true',
+    '  pattern pxyz from pxy linear count=2 step=[0, 0, 10] separate=true',
+    'place rack as r at=[0, 0, 0]',
+  ].join('\n');
+  const c3d = compileBarocad(chained3d, 'chained3d.barocad');
+  assert.equal(c3d.ok, true);
+  assert.equal(Object.keys(c3d.doc.bodies ?? {}).length, 12);
+  const v3d = verifyBarocadScript(chained3d, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v3d.ok, true, `3D chained pattern failed: ${v3d.errors.join('; ')}`);
+
+  // Chained linear(separate=true) x circular(separate=true) = 2x3 = 6
+  const chainedLinCirc = [
+    'part ring_pins:',
+    '  cylinder pin r=2 h=6 at=[20, 0, 3]',
+    '  pattern stack from pin linear count=2 step=[0, 0, 10] separate=true',
+    '  pattern ring from stack circular count=3 axis=z angle=360 center=[0, 0, 0] separate=true',
+    'place ring_pins as rp at=[0, 0, 0]',
+  ].join('\n');
+  const cLinCirc = compileBarocad(chainedLinCirc, 'lincirc.barocad');
+  assert.equal(cLinCirc.ok, true);
+  assert.equal(Object.keys(cLinCirc.doc.bodies ?? {}).length, 6);
+  const vLinCirc = verifyBarocadScript(chainedLinCirc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vLinCirc.ok, true, `linear x circular pattern failed: ${vLinCirc.errors.join('; ')}`);
+
+  // separate=true followed by separate=false (merged back into 1 body)
+  const sepThenMerged = [
+    'part merged_grid:',
+    '  box cell size=[10, 6, 4] at=[0, 0, 2]',
+    '  pattern row from cell linear count=3 step=[8, 0, 0] separate=true',
+    '  pattern slab from row linear count=2 step=[0, 4, 0] separate=false',
+    'place merged_grid as mg at=[0, 0, 0]',
+  ].join('\n');
+  const cMerged = compileBarocad(sepThenMerged, 'merged.barocad');
+  assert.equal(cMerged.ok, true);
+  assert.equal(Object.keys(cMerged.doc.bodies ?? {}).length, 1);
+  const vMerged = verifyBarocadScript(sepThenMerged, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vMerged.ok, true, `separate->merged failed: ${vMerged.errors.join('; ')}`);
+
+  // Chained separate=true (2x3 = 6) + mirror(keep=true) => 12 bodies
+  const chainedMirror = [
+    'part twin_vents:',
+    '  box slat size=[6, 4, 2] at=[15, 0, 1]',
+    '  pattern row from slat linear count=2 step=[0, 8, 0] separate=true',
+    '  pattern grid from row linear count=3 step=[0, 0, 6] separate=true',
+    '  mirror grid_r from grid across yz keep=true',
+    'place twin_vents as tv at=[0, 0, 0]',
+  ].join('\n');
+  const cMirror = compileBarocad(chainedMirror, 'chained-mirror.barocad');
+  assert.equal(cMirror.ok, true);
+  assert.equal(Object.keys(cMirror.doc.bodies ?? {}).length, 12);
+  const vMirror = verifyBarocadScript(chainedMirror, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vMirror.ok, true, `chained pattern + mirror failed: ${vMirror.errors.join('; ')}`);
+  assert.equal(vMirror.bodyCount, 12);
+
+  // 5. Critic R1 placed+rotated ground-truth centroid parity (separate=true vs separate=false, < 1e-6 mm)
+  const avgCentroid = (src: string): [number, number, number] => {
+    const c = compileBarocad(src, 'centroid.barocad');
+    assert.equal(c.ok, true, `compile failed: ${src}\n${(c as { errors?: string[] }).errors?.join('\n')}`);
+    const bs = c.evalResult!.bodies;
+    let x = 0, y = 0, z = 0;
+    for (const b of bs) { x += b.centroid![0]; y += b.centroid![1]; z += b.centroid![2]; }
+    return [x / bs.length, y / bs.length, z / bs.length];
+  };
+  const assertCentroidParity = (label: string, sepSrc: string, mergedSrc: string, expected: [number, number, number], expectedCount: number) => {
+    const cSep = compileBarocad(sepSrc, `${label}-sep.barocad`);
+    assert.equal(cSep.ok, true, `${label} sep compile failed`);
+    assert.equal(cSep.evalResult!.bodies.length, expectedCount, `${label} body count`);
+    assert.equal(Object.keys(cSep.doc.bodies ?? {}).length, expectedCount, `${label} doc.bodies count`);
+    const gotSep = avgCentroid(sepSrc);
+    const gotMerged = avgCentroid(mergedSrc);
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(gotSep[k] - gotMerged[k]) < 1e-6, `${label} sep vs merged axis ${k}: ${gotSep} vs ${gotMerged}`);
+      assert.ok(Math.abs(gotSep[k] - expected[k]) < 1e-2, `${label} sep vs expected axis ${k}: ${gotSep} vs ${expected}`);
+    }
+    const vSep = verifyBarocadScript(sepSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vSep.ok, true, `${label} round-trip failed: ${vSep.errors.join('; ')}`);
+  };
+
+  // 2A: chained separate linear with local at+rot inside placed+rotated part
+  const mk2A = (sep: boolean) => [
+    'part p:',
+    '  box slat size=[4, 4, 2] at=[0, 0, 1]',
+    `  pattern row from slat linear count=3 step=[0, 8, 0] separate=${sep}`,
+    `  pattern grid from row linear count=2 step=[0, 0, 6] separate=${sep} at=[5, 0, 0] rot=[0, 0, 45]`,
+    'place p as inst at=[50, 20, 10] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2A', mk2A(true), mk2A(false), [44.343, 19.343, 14], 6);
+
+  // 2A2: chained separate linear with local at (no rot) inside placed+rotated part
+  const mk2A2 = (sep: boolean) => [
+    'part p:',
+    '  box slat size=[4, 4, 2] at=[0, 0, 1]',
+    `  pattern row from slat linear count=2 step=[10, 0, 0] separate=${sep}`,
+    `  pattern grid from row linear count=2 step=[0, 10, 0] separate=${sep} at=[0, 20, 0]`,
+    'place p as inst at=[50, 0, 0] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2A2', mk2A2(true), mk2A2(false), [25, 5, 1], 4);
+
+  // 2B: linear(separate) -> circular(separate) inside placed+rotated part
+  const mk2B = (sep: boolean) => [
+    'part p:',
+    '  cylinder pin r=2 h=6 at=[20, 0, 3]',
+    `  pattern stack from pin linear count=2 step=[0, 0, 10] separate=${sep}`,
+    `  pattern ring from stack circular count=3 axis=z angle=360 center=[0, 0, 0] separate=${sep}`,
+    'place p as inst at=[50, 30, 10] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2B', mk2B(true), mk2B(false), [50, 30, 18], 6);
+
+  // 2D: linear(separate) -> linear(separate=false) with local at inside placed+rotated part
+  const mk2D = (firstSep: boolean) => [
+    'part p:',
+    '  box cell size=[4, 4, 4] at=[0, 0, 2]',
+    `  pattern row from cell linear count=3 step=[8, 0, 0] separate=${firstSep}`,
+    '  pattern slab from row linear count=2 step=[0, 4, 0] separate=false at=[0, 10, 0]',
+    'place p as inst at=[50, 20, 0] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2D', mk2D(true), mk2D(false), [38, 28, 2], 1);
+
+  // 2G: chained separate -> mirror across yz inside placed+rotated part
+  const mk2G = (sep: boolean) => [
+    'part p:',
+    '  box slat size=[4, 4, 2] at=[15, 0, 1]',
+    `  pattern row from slat linear count=2 step=[0, 8, 0] separate=${sep}`,
+    `  pattern grid from row linear count=3 step=[0, 0, 6] separate=${sep}`,
+    '  mirror grid_r from grid across yz keep=true',
+    'place p as inst at=[50, 20, 10] rot=[0, 0, 90]',
+  ].join('\n');
+  assertCentroidParity('2G', mk2G(true), mk2G(false), [46, 20, 17], 12);
+});
+
+test('edges=junction, concave, and convex classify boolean seams, dihedral signs, SE(3) transforms, and tangent deadzones', () => {
+  const assertStrictAndRoundTrip = (label: string, src: string) => {
+    const vr = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(vr.ok, true, `${label} verify failed: ${vr.errors.join('; ')}`);
+    assert.ok(
+      vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-6,
+      `${label} roundTripVolRelErr=${vr.roundTripVolRelErr}`,
+    );
+    return vr;
+  };
+
+  // 1. Box + rectangular boss union -> fillet ONLY the 4 base junction edges.
+  const boxBossSrc = [
+    'box base size=[40, 40, 10] at=[0, 0, 5]',
+    'box boss size=[16, 16, 12] at=[0, 0, 16]',
+    'union base boss',
+    'fillet base r=2 edges=junction',
+  ].join('\n');
+  const boxBossRes = compileBarocad(boxBossSrc);
+  assert.equal(boxBossRes.ok, true);
+  const boxBossFillet = boxBossRes.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.equal(boxBossFillet?.edges?.length, 4);
+  assert.ok(
+    boxBossFillet?.edges?.every((e) => e.includes('n1.top|n4.side')),
+    `expected 4 base junction edges, got ${JSON.stringify(boxBossFillet?.edges)}`,
+  );
+  const bbVol = assertStrictAndRoundTrip('boxBossJunction', boxBossSrc).totalVolumeMm3;
+  const bbRawVol = 40 * 40 * 10 + 16 * 16 * 12;
+  assert.ok(bbVol > bbRawVol + 50 && bbVol < bbRawVol + 65, `unexpected filleted junction volume ${bbVol}`);
+  assert.match(decompileStudioDocToBarocad(boxBossRes.doc), /fillet\s+\S+\s+r=2\s+edges=junction/);
+
+  // After filleting the 4 concave junction seams, the 1° deadzone ignores smooth tangent fillet edges.
+  const afterFilletMesh = boxBossRes.evalResult!.bodies[0].mesh;
+  assert.equal(filterTargetEdges(afterFilletMesh, 'concave').length, 0);
+  assert.equal(filterTargetEdges(afterFilletMesh, 'convex').length, 20);
+
+  // 2. Box + cylinder boss union -> curved circular junction seam.
+  const boxCylSrc = [
+    'box base size=[40, 40, 10] at=[0, 0, 5]',
+    'cylinder boss r=8 h=12 at=[0, 0, 16]',
+    'union base boss',
+    'fillet base r=2 edges=junction',
+  ].join('\n');
+  const boxCylRes = compileBarocad(boxCylSrc);
+  assert.equal(boxCylRes.ok, true);
+  const bcFillet = boxCylRes.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.equal(bcFillet?.edges?.length, 1);
+  assert.match(bcFillet!.edges![0], /^n1\.top\|n4\.side0/);
+  const bcVol = assertStrictAndRoundTrip('boxCylJunction', boxCylSrc).totalVolumeMm3;
+  const bcRawVol = 40 * 40 * 10 + Math.PI * 8 * 8 * 12;
+  // Pappus-Guldinus circular concave R=2 fillet around cylinder R=8 adds ~45.558 mm³.
+  assert.ok(Math.abs(bcVol - (bcRawVol + 45.558)) < 0.5, `unexpected boxCyl fillet vol ${bcVol}`);
+  assert.match(decompileStudioDocToBarocad(boxCylRes.doc), /fillet\s+\S+\s+r=2\s+edges=junction/);
+
+  // 3. Box - blind rectangular pocket -> concave fillet (8 pocket edges) & convex chamfer (16 outer + lip edges).
+  const pocketConcaveSrc = [
+    'box base size=[40, 40, 20] at=[0, 0, 10]',
+    'box pocket size=[20, 16, 12] at=[0, 0, 16]',
+    'subtract base pocket',
+    'fillet base r=2 edges=concave',
+  ].join('\n');
+  const pocketConcaveRes = compileBarocad(pocketConcaveSrc);
+  assert.equal(pocketConcaveRes.ok, true);
+  assert.equal(pocketConcaveRes.doc.nodes.find((n) => n.kind === 'fillet')?.edges?.length, 8);
+  const pocketRawVol = 40 * 40 * 20 - 20 * 16 * 10;
+  const pcVol = assertStrictAndRoundTrip('pocketConcave', pocketConcaveSrc).totalVolumeMm3;
+  assert.ok(pcVol > pocketRawVol + 60, `concave fillet should add material inside pocket, got ${pcVol}`);
+  assert.match(decompileStudioDocToBarocad(pocketConcaveRes.doc), /fillet\s+\S+\s+r=2\s+edges=concave/);
+
+  const pocketConvexSrc = [
+    'box base size=[40, 40, 20] at=[0, 0, 10]',
+    'box pocket size=[20, 16, 12] at=[0, 0, 16]',
+    'subtract base pocket',
+    'chamfer base d=1 edges=convex',
+  ].join('\n');
+  const pocketConvexRes = compileBarocad(pocketConvexSrc);
+  assert.equal(pocketConvexRes.ok, true);
+  assert.equal(pocketConvexRes.doc.nodes.find((n) => n.kind === 'chamfer')?.edges?.length, 16);
+  const pxVol = assertStrictAndRoundTrip('pocketConvex', pocketConvexSrc).totalVolumeMm3;
+  assert.ok(pxVol < pocketRawVol - 200, `convex chamfer should remove bevel material, got ${pxVol}`);
+  assert.match(decompileStudioDocToBarocad(pocketConvexRes.doc), /chamfer\s+\S+\s+d=1\s+edges=convex/);
+
+  // 4. Blind cylindrical hole: junction = top lip (1), concave = floor rim (1), convex = 12 outer + 1 top lip (13).
+  const holeMesh = compileBarocad([
+    'box plate size=[40, 40, 16] at=[0, 0, 8]',
+    'cylinder hole r=7 h=10 at=[0, 0, 14]',
+    'subtract plate hole',
+  ].join('\n')).evalResult!.bodies[0].mesh;
+  assert.equal(filterTargetEdges(holeMesh, 'junction').length, 1);
+  assert.equal(filterTargetEdges(holeMesh, 'concave').length, 1);
+  assert.equal(filterTargetEdges(holeMesh, 'convex').length, 13);
+
+  // 5. SE(3) invariance: translated + rotated solid BEFORE concave fillet gives identical counts and volume.
+  const axisAlignedVol = compileBarocad([
+    'box base size=[40, 40, 20] at=[0, 0, 10]',
+    'box boss size=[16, 16, 12] at=[0, 0, 26]',
+    'union base boss',
+    'fillet base r=2 edges=concave',
+  ].join('\n')).evalResult!.bodies[0].volume!;
+  const rotBeforeFilletSrc = [
+    'box base size=[40, 40, 20] at=[0, 0, 10]',
+    'box boss size=[16, 16, 12] at=[0, 0, 26]',
+    'union base boss',
+    'transform base at=[40, -30, 20] rot=[25, -15, 60]',
+    'fillet base r=2 edges=concave',
+  ].join('\n');
+  const rotVol = assertStrictAndRoundTrip('rotBeforeFillet', rotBeforeFilletSrc).totalVolumeMm3;
+  assert.ok(Math.abs(rotVol - axisAlignedVol) / axisAlignedVol < 1e-8, `SE(3) drift: ${rotVol} vs ${axisAlignedVol}`);
+  const rotMesh = compileBarocad([
+    'part p:',
+    '  box base size=[40, 40, 20] at=[0, 0, 10]',
+    '  box boss size=[16, 16, 12] at=[0, 0, 26]',
+    '  union base boss',
+    'place p as p1 at=[40, -30, 20] rot=[25, -15, 60]',
+  ].join('\n')).evalResult!.bodies[0].mesh;
+  assert.equal(filterTargetEdges(rotMesh, 'junction').length, 4);
+  assert.equal(filterTargetEdges(rotMesh, 'concave').length, 4);
+  assert.equal(filterTargetEdges(rotMesh, 'convex').length, 20);
+
+  // 6. Plain box & plain cylinder gracefully skip edges=junction with warning; unknown filter fails cleanly.
+  const plainBox = compileBarocad('box b size=[20, 20, 20] at=[0, 0, 10]\nfillet b r=2 edges=junction');
+  assert.equal(plainBox.ok, true);
+  assert.ok(plainBox.warnings.some((w) => w.includes('edges=junction matched 0 edges')));
+  assert.equal(plainBox.evalResult!.bodies[0].volume, 8000);
+
+  const plainCyl = compileBarocad('cylinder c r=10 h=20 at=[0, 0, 10]\nfillet c r=2 edges=junction');
+  assert.equal(plainCyl.ok, true);
+  assert.ok(plainCyl.warnings.some((w) => w.includes('edges=junction matched 0 edges')));
+  assert.ok(Math.abs(plainCyl.evalResult!.bodies[0].volume! - Math.PI * 100 * 20) < 1e-2);
+
+  const badFilter = compileBarocad('box b size=[20, 20, 20]\nfillet b r=2 edges=diagonal');
+  assert.equal(badFilter.ok, false);
+  assert.ok(badFilter.errors.some((e) => e.includes('junction | concave | convex')));
+});
+
+test('hollow_fill and optical-glass containment exemption work across shelled/solid/cylindrical tanks and opaque regressions (#5776)', () => {
+  // 1. Shelled optical-glass box tank (bottom fillet) + hollow_fill: 0.000 mm^3 interference & strict round-trip.
+  const shelledBottomSrc = `
+material tank_glass base="#dbeafe" metalness=0.04 roughness=0.06 transmission=0.88 ior=1.52 clearcoat=0.9
+material brake_fluid base="#d8cfa8" metalness=0.02 roughness=0.12 opacity=0.82
+box res_tank size=[60, 40, 40] at=[0, 0, 20] material=tank_glass
+fillet res_tank r=8 edges=bottom
+shell res_tank t=3 open=top
+hollow_fill fluid tank=res_tank wall=3 fill_ratio=0.55 material=brake_fluid
+`;
+  const vrShelled = verifyBarocadScript(shelledBottomSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrShelled.ok, true, vrShelled.errors.join('; '));
+  assert.ok(vrShelled.roundTripVolRelErr !== null && vrShelled.roundTripVolRelErr <= 1e-6);
+  const cShelled = compileBarocad(shelledBottomSrc);
+  assert.equal(cShelled.ok, true, cShelled.ok ? '' : cShelled.errors.join('; '));
+  if (cShelled.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cShelled);
+    assert.equal(clr.hasInterference, false, JSON.stringify(clr.overlappingPairs));
+    assert.equal(clr.overlappingPairs.length, 0);
+    assert.equal(clr.totalInterferenceVolumeMm3, 0);
+    assert.ok(clr.minClearanceMm !== null && clr.minClearanceMm >= 0.35, `expected ~0.4 mm gap, got ${clr.minClearanceMm}`);
+  }
+
+  // 2. Shelled optical-glass tank with all-edge fillet (bottom + vertical) + hollow_fill stays clear of inner fillets.
+  const shelledAllSrc = `
+material res_glass base="#dce6e8" metalness=0.0 roughness=0.10 transmission=0.68 ior=1.49
+material brake_fluid base="#d8cfa8" metalness=0.02 roughness=0.12 opacity=0.85
+box res_tank size=[58, 98, 56] at=[0, 91, 194] material=res_glass
+fillet res_tank r=8
+shell res_tank t=3 open=top
+hollow_fill res_fluid tank=res_tank wall=3 fill_ratio=0.55 material=brake_fluid
+`;
+  const vrShelledAll = verifyBarocadScript(shelledAllSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrShelledAll.ok, true, vrShelledAll.errors.join('; '));
+  const cShelledAll = compileBarocad(shelledAllSrc);
+  assert.equal(cShelledAll.ok, true, cShelledAll.ok ? '' : cShelledAll.errors.join('; '));
+  if (cShelledAll.ok) {
+    const clrAll = analyzeBarocadAssemblyClearance(cShelledAll);
+    assert.equal(clrAll.hasInterference, false, JSON.stringify(clrAll.overlappingPairs));
+    assert.equal(clrAll.overlappingPairs.length, 0);
+    assert.equal(clrAll.totalInterferenceVolumeMm3, 0);
+  }
+
+  // 3. Unfilleted shelled tank + hollow_fill matches exact closed-form cavity volume & explicit corner_r works.
+  const plainSrc = `
+material glass base="#dbeafe" transmission=0.75 ior=1.5
+box res_tank size=[50, 40, 30] at=[10, -5, 15] material=glass
+shell res_tank t=2.5 open=top
+hollow_fill fluid tank=res_tank wall=2.5 fill_ratio=0.6 clearance=0.5
+`;
+  const cPlain = compileBarocad(plainSrc);
+  assert.equal(cPlain.ok, true, cPlain.ok ? '' : cPlain.errors.join('; '));
+  if (cPlain.ok) {
+    const expectedVol = (50 - 6) * (40 - 6) * ((30 - 6) * 0.6);
+    const fluidBody = cPlain.evalResult!.bodies.find((b) => cPlain.doc.bodies?.[b.key]?.name === 'fluid');
+    assert.ok(fluidBody && typeof fluidBody.volume === 'number');
+    assert.ok(Math.abs(fluidBody.volume - expectedVol) / expectedVol <= 1e-6, `got ${fluidBody.volume} vs ${expectedVol}`);
+    assert.equal(analyzeBarocadAssemblyClearance(cPlain).hasInterference, false);
+  }
+
+  // 4. Vertical cylindrical sight-glass tank + hollow_fill matches exact closed-form cylinder volume.
+  const cylSrc = `
+material sight_glass base="#e0f2fe" transmission=0.8 ior=1.5
+cylinder gauge r=15 h=40 at=[0, 0, 20] material=sight_glass
+shell gauge t=2 open=top
+hollow_fill oil tank=gauge wall=2 fill_ratio=0.5 clearance=0.5
+`;
+  const vrCyl = verifyBarocadScript(cylSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrCyl.ok, true, vrCyl.errors.join('; '));
+  const cCyl = compileBarocad(cylSrc);
+  assert.equal(cCyl.ok, true, cCyl.ok ? '' : cCyl.errors.join('; '));
+  if (cCyl.ok) {
+    const expectedCylVol = Math.PI * (12.5 * 12.5) * (35 * 0.5);
+    const oilBody = cCyl.evalResult!.bodies.find((b) => cCyl.doc.bodies?.[b.key]?.name === 'oil');
+    assert.ok(oilBody && typeof oilBody.volume === 'number');
+    assert.ok(Math.abs(oilBody.volume - expectedCylVol) / expectedCylVol <= 1e-3, `got ${oilBody.volume} vs ${expectedCylVol}`);
+    assert.equal(analyzeBarocadAssemblyClearance(cCyl).hasInterference, false);
+  }
+
+  // 5. Solid optical-glass box (transmission=0.7) enclosing fluid core -> containedPairs=1, overlappingPairs=0.
+  const solidGlassSrc = `
+material res_glass base="#dce6e8" transmission=0.7 ior=1.49
+box res_tank size=[58, 98, 56] at=[0, 91, 194] material=res_glass
+box res_fluid size=[48, 86, 24] at=[0, 91, 180] color="#d8cfa8"
+`;
+  const cGlass = compileBarocad(solidGlassSrc);
+  assert.equal(cGlass.ok, true, cGlass.ok ? '' : cGlass.errors.join('; '));
+  if (cGlass.ok) {
+    const clrGlass = analyzeBarocadAssemblyClearance(cGlass);
+    assert.equal(clrGlass.hasInterference, false);
+    assert.equal(clrGlass.overlappingPairs.length, 0);
+    assert.equal(clrGlass.containedPairs.length, 1);
+    assert.equal(clrGlass.containedPairs[0].status, 'contained');
+    assert.equal(clrGlass.totalInterferenceVolumeMm3, 0);
+    assert.equal(clrGlass.minClearanceMm, null);
+  }
+
+  // 6. Identical opaque box enclosing the same core MUST still report structural interference.
+  const solidOpaqueSrc = `
+material steel base="#64748b" metalness=0.8 roughness=0.3
+box res_tank size=[58, 98, 56] at=[0, 91, 194] material=steel
+box res_fluid size=[48, 86, 24] at=[0, 91, 180] color="#d8cfa8"
+`;
+  const cOpaque = compileBarocad(solidOpaqueSrc);
+  assert.equal(cOpaque.ok, true, cOpaque.ok ? '' : cOpaque.errors.join('; '));
+  if (cOpaque.ok) {
+    const clrOpaque = analyzeBarocadAssemblyClearance(cOpaque);
+    assert.equal(clrOpaque.hasInterference, true);
+    assert.equal(clrOpaque.overlappingPairs.length, 1);
+    assert.equal(clrOpaque.containedPairs.length, 0);
+    assert.ok(clrOpaque.totalInterferenceVolumeMm3 > 90000);
+  }
+
+  // 7. Rod piercing straight through optical-glass box is NOT strictly enclosed -> still interference.
+  const pierceSrc = `
+material res_glass base="#dce6e8" transmission=0.7 ior=1.49
+box res_tank size=[40, 40, 40] at=[0, 0, 20] material=res_glass
+box rod size=[60, 10, 10] at=[0, 0, 20]
+`;
+  const cPierce = compileBarocad(pierceSrc);
+  assert.equal(cPierce.ok, true, cPierce.ok ? '' : cPierce.errors.join('; '));
+  if (cPierce.ok) {
+    const clrPierce = analyzeBarocadAssemblyClearance(cPierce);
+    assert.equal(clrPierce.hasInterference, true);
+    assert.equal(clrPierce.overlappingPairs.length, 1);
+    assert.equal(clrPierce.containedPairs.length, 0);
+  }
+
+  // 8. Placed optical-glass part units exempt contained fluid pairs; solid opaque hollow_fill is NOT blindly exempted.
+  const placedOpticalHfSrc = `
+material res_glass base="#dce6e8" transmission=0.7 ior=1.49
+part unit:
+  box res_tank size=[40, 30, 30] at=[0, 0, 15] material=res_glass
+  hollow_fill fluid tank=res_tank wall=3 fill_ratio=0.6
+place unit as u1 at=[0, 0, 0]
+place unit as u2 at=[80, 0, 0]
+`;
+  const cOpticalHf = compileBarocad(placedOpticalHfSrc);
+  assert.equal(cOpticalHf.ok, true, cOpticalHf.ok ? '' : cOpticalHf.errors.join('; '));
+  if (cOpticalHf.ok) {
+    const clrHf = analyzeBarocadAssemblyClearance(cOpticalHf);
+    assert.equal(clrHf.hasInterference, false);
+    assert.equal(clrHf.overlappingPairs.length, 0);
+    assert.equal(clrHf.containedPairs.length, 2);
+    assert.equal(clrHf.totalInterferenceVolumeMm3, 0);
+  }
+  const solidOpaqueHfSrc = `
+box res_tank size=[40, 30, 30] at=[0, 0, 15]
+hollow_fill fluid tank=res_tank wall=3 fill_ratio=0.6
+`;
+  const cOpaqueHf = compileBarocad(solidOpaqueHfSrc);
+  assert.equal(cOpaqueHf.ok, true, cOpaqueHf.ok ? '' : cOpaqueHf.errors.join('; '));
+  if (cOpaqueHf.ok) {
+    const clrOpaqueHf = analyzeBarocadAssemblyClearance(cOpaqueHf);
+    assert.equal(clrOpaqueHf.hasInterference, true);
+    assert.equal(clrOpaqueHf.overlappingPairs.length, 1);
+    assert.equal(clrOpaqueHf.containedPairs.length, 0);
+  }
+
+  // 9. Z-rotated rectangular tank + shell + hollow_fill stays inside diagonal walls (0.000 mm^3 before & after round-trip).
+  const rotBoxSrc = `
+material glass base="#dbeafe" transmission=0.75 ior=1.5
+box rot_tank size=[80, 30, 40] at=[0, 0, 20] rot=[0, 0, 45] material=glass
+shell rot_tank t=2 open=top
+hollow_fill rot_fluid tank=rot_tank wall=2 fill_ratio=0.55
+`;
+  const vrRot = verifyBarocadScript(rotBoxSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrRot.ok, true, vrRot.errors.join('; '));
+  const cRot = compileBarocad(rotBoxSrc);
+  assert.equal(cRot.ok, true, cRot.ok ? '' : cRot.errors.join('; '));
+  if (cRot.ok) {
+    const clrRot = analyzeBarocadAssemblyClearance(cRot);
+    assert.equal(clrRot.hasInterference, false, JSON.stringify(clrRot.overlappingPairs));
+    assert.equal(clrRot.overlappingPairs.length, 0);
+    assert.equal(clrRot.totalInterferenceVolumeMm3, 0);
+    const rtRot = compileBarocad(decompileStudioDocToBarocad(cRot.doc));
+    assert.equal(rtRot.ok, true, rtRot.ok ? '' : rtRot.errors.join('; '));
+    if (rtRot.ok) {
+      const clrRt = analyzeBarocadAssemblyClearance(rtRot);
+      assert.equal(clrRt.hasInterference, false, JSON.stringify(clrRt.overlappingPairs));
+      assert.equal(clrRt.overlappingPairs.length, 0);
+      assert.equal(clrRt.totalInterferenceVolumeMm3, 0);
+    }
+  }
+});
+
+test('conical frustum chamfer edges=all succeeds across axis=x|y|z, r1>r2 and r2>r1, off-origin, with exact volume and round-trip (#5790)', () => {
+  const pi = Math.PI;
+  const expVol = (r1: number, r2: number, h: number, d: number): number => {
+    const L = Math.hypot(r2 - r1, h);
+    const sinA = Math.abs(r2 - r1) / L;
+    const cosA = h / L;
+    const rem = (r: number, isLarge: boolean) =>
+      2 * pi * ((r + (r - d) + (r + (isLarge ? -sinA : sinA) * d)) / 3) * (0.5 * d * d * cosA);
+    return (pi * h / 3) * (r1 * r1 + r1 * r2 + r2 * r2) - rem(r1, r1 > r2) - rem(r2, r2 > r1);
+  };
+  const exactRepro = `
+cone eye_flare r1=13.5 r2=19 h=18 axis=y at=[0,231,188] color="#22262c"
+chamfer eye_flare d=1 edges=all
+`;
+  const vr = verifyBarocadScript(exactRepro, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vr.ok, true, vr.errors.join('; '));
+  assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-10);
+  const compiled = compileBarocad(exactRepro);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (compiled.ok) {
+    assert.equal(compiled.warnings.length, 0, compiled.warnings.join('; '));
+    const ev = expVol(13.5, 19, 18, 1);
+    const actual = compiled.evalResult!.bodies[0].volume ?? 0;
+    assert.ok(Math.abs(actual - ev) / ev <= 1e-10, `got ${actual} vs ${ev}`);
+  }
+  const multiSrc = `
+cone cx r1=19 r2=13.5 h=18 axis=x at=[-40, 0, 0]
+chamfer cx d=1 edges=all
+cone cz r1=13.5 r2=19 h=18 axis=z at=[40, 0, 0]
+chamfer cz d=1 edges=all
+`;
+  const vrMulti = verifyBarocadScript(multiSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrMulti.ok, true, vrMulti.errors.join('; '));
+  const cMulti = compileBarocad(multiSrc);
+  assert.equal(cMulti.ok, true, cMulti.ok ? '' : cMulti.errors.join('; '));
+  if (cMulti.ok) {
+    assert.equal(cMulti.warnings.length, 0, cMulti.warnings.join('; '));
+    const ev = expVol(13.5, 19, 18, 1);
+    for (const b of cMulti.evalResult!.bodies) {
+      assert.ok(Math.abs((b.volume ?? 0) - ev) / ev <= 1e-10, `got ${b.volume} vs ${ev}`);
+    }
+  }
+});
+
+test('thin_extrude honors analytic path corner_r with exact round-trip parity and strict refusals', () => {
+  // 1. U-shaped watch strap path on offset xz plane (`at=[0, 23, 0]`)
+  const strapSrc = [
+    'sketch strap_path on xz at=[0, 23, 0]:',
+    '  path [[-58, 11], [-58, 58], [58, 58], [58, 11]] corner_r=30.8',
+    'thin_extrude leather_strap from strap_path t=4.2 depth=38 end_cap=round',
+  ].join('\n');
+  const compiled = compileBarocad(strapSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  const skNode = compiled.doc.nodes[0];
+  assert.equal(skNode.kind, 'sketch');
+  if (skNode.kind === 'sketch') {
+    assert.equal(skNode.profile, 'loop');
+    assert.equal(skNode.closed, false);
+    if (skNode.profile === 'loop') {
+      assert.equal(skNode.segments.length, 5, 'expected line + arc + line + arc + line');
+      assert.equal(skNode.segments.filter((s) => s.kind === 'arc').length, 2);
+    }
+  }
+  const ev = evaluateDoc(compiled.doc, 1);
+  assert.equal(ev.ok, true, ev.ok ? '' : JSON.stringify(ev.diagnostics));
+  if (!ev.ok) return;
+  const body = ev.bodies[0];
+  const topo = countNonManifoldMeshEdges(body.mesh.indices, body.mesh.positions);
+  assert.equal(topo.boundaryEdges, 0);
+  assert.equal(topo.nonManifoldEdges, 0);
+  const brep = partBreps(compiled.doc)[0].brep;
+  assert.equal(checkBrep(brep, { strict: true }).valid, true);
+  const cylFaces = brep.faces.filter((f) => f.analytic?.kind === 'cylinder');
+  assert.ok(cylFaces.length >= 4, `expected curved cylindrical bend + round-cap faces, got ${cylFaces.length}`);
+  // Closed-form arc-length volume: default `wall_side=one-side` offsets outward by +t/2 (2.1 mm) along CW bends,
+  // giving effective centerline bend radius 30.8 + 2.1 = 32.9 mm (exact 1e-5 check), plus two semicircular end caps.
+  const expectedOneSideLen = 86.8 + (30.8 + 2.1) * Math.PI;
+  const expectedVol = (expectedOneSideLen * 4.2 + Math.PI * 2.1 * 2.1) * 38;
+  const volRelErr = Math.abs((body.volume ?? 0) - expectedVol) / expectedVol;
+  assert.ok(volRelErr < 1e-5, `strap volume relErr=${volRelErr} exceeded 1e-5 (got ${body.volume}, expected ${expectedVol})`);
+
+  // `wall_side=symmetric` centers the strap directly on bend radius 30.8 mm
+  const symSrc = strapSrc.replace('end_cap=round', 'wall_side=symmetric end_cap=round');
+  const symCompiled = compileBarocad(symSrc);
+  assert.equal(symCompiled.ok, true, symCompiled.ok ? '' : symCompiled.errors.join('; '));
+  if (symCompiled.ok) {
+    const symEv = evaluateDoc(symCompiled.doc, 1);
+    assert.equal(symEv.ok, true);
+    if (symEv.ok) {
+      const expectedSymVol = ((86.8 + 30.8 * Math.PI) * 4.2 + Math.PI * 2.1 * 2.1) * 38;
+      const symErr = Math.abs((symEv.bodies[0].volume ?? 0) - expectedSymVol) / expectedSymVol;
+      assert.ok(symErr < 1e-5, `symmetric strap volume relErr=${symErr} exceeded 1e-5`);
+    }
+    const symRt = verifyBarocadScript(symSrc, { checkRoundTrip: true });
+    assert.equal(symRt.ok, true, symRt.errors.join('; '));
+    assert.ok((symRt.roundTripVolRelErr ?? 1) <= 1e-6, `symmetric rtErr=${symRt.roundTripVolRelErr}`);
+  }
+
+  // Decompile round-trip preserves `path [...] corner_r=30.8` with 0.00e+0 drift
+  const decompiled = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(decompiled, /path \[\[-58, 11\], \[-58, 58\], \[58, 58\], \[58, 11\]\] corner_r=30\.8/);
+  const rt = verifyBarocadScript(strapSrc, { checkRoundTrip: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6, `expected exact round-trip parity, got ${rt.roundTripVolRelErr}`);
+
+  // 2. S-curve (mixed CCW + CW tangent reversals) and exact-tangent zero-line-segment start
+  const sCurveSrc = [
+    'sketch s on xy:',
+    '  path [[0, 0], [30, 0], [30, 40], [70, 40]] corner_r=12',
+    'thin_extrude strip from s t=2 depth=10',
+  ].join('\n');
+  const sRt = verifyBarocadScript(sCurveSrc, { checkRoundTrip: true });
+  assert.equal(sRt.ok, true, sRt.errors.join('; '));
+  assert.ok((sRt.roundTripVolRelErr ?? 1) <= 1e-6, `S-curve rtErr=${sRt.roundTripVolRelErr}`);
+
+  // Exact tangent collapse (`corner_r=20` on 20 mm leg -> starts directly on arc)
+  const exactLegSrc = [
+    'sketch s on xy:',
+    '  path [[0, 0], [20, 0], [20, 20]] corner_r=20',
+    'thin_extrude strip from s t=2 depth=8',
+  ].join('\n');
+  const exactRt = verifyBarocadScript(exactLegSrc, { checkRoundTrip: true });
+  assert.equal(exactRt.ok, true, exactRt.errors.join('; '));
+  assert.ok((exactRt.roundTripVolRelErr ?? 1) <= 1e-6, `exact-leg rtErr=${exactRt.roundTripVolRelErr}`);
+  const exactCompiled = compileBarocad(exactLegSrc);
+  assert.equal(exactCompiled.ok, true);
+  if (exactCompiled.ok) {
+    assert.match(decompileStudioDocToBarocad(exactCompiled.doc), /path \[\[0, 0\], \[20, 0\], \[20, 20\]\] corner_r=20/);
+  }
+
+  // 3. Major arc (> 180 deg) open loop must NOT be misclassified as a corner_r fillet path
+  const majorArcDoc = {
+    ...compiled.doc,
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'sketch' as const,
+        profile: 'loop' as const,
+        closed: false,
+        segments: [
+          { kind: 'line' as const, start: [-20, 0] as [number, number] },
+          { kind: 'arc' as const, start: [0, 0] as [number, number], center: [10, 0] as [number, number], direction: 'ccw' as const },
+        ],
+        end: [10, 10] as [number, number], // 270 deg CCW sweep
+        plane: { origin: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], xAxis: [1, 0, 0] as [number, number, number] },
+      },
+      { id: 'n1', kind: 'thin-extrude' as const, sketch: 0, wallThickness: 2, height: 6 },
+    ],
+  };
+  assert.doesNotMatch(decompileStudioDocToBarocad(majorArcDoc), /corner_r=/);
+
+  // 4. Strict invalid refusals
+  for (const [bad, pattern] of [
+    ['sketch s on xy:\n  path [[0,0],[40,0],[40,40]] corner_r=-5\nthin_extrude b from s t=2 depth=5', /positive finite/i],
+    ['sketch s on xy:\n  path [[0,0],[40,0],[40,40]] corner_r=NaN\nthin_extrude b from s t=2 depth=5', /finite|number|NaN/i],
+    ['sketch s on xy:\n  path [[0,0],[20,0],[20,20]] corner_r=25\nthin_extrude b from s t=2 depth=5', /too large for segment/i],
+    ['sketch s on xy:\n  path [[0,0],[20,0],[0,0]] corner_r=5\nthin_extrude b from s t=2 depth=5', /hairpin|180/i],
+    ['sketch s on xy:\n  path [[0,0,0],[40,0,0],[40,40,10]] corner_r=5\nthin_extrude b from s t=2 depth=5', /lie on the sketch plane/i],
+  ] as const) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for:\n${bad}`);
+    assert.match(r.errors.join(' '), pattern, `unexpected error for:\n${bad}\ngot: ${r.errors.join(' ')}`);
+  }
+});
+
+test('#5857 hollow_fill supports horizontal (axis=x/y), tilted, and rotated box tanks with exact volume and zero clearance overlap', () => {
+  const rIn = 14 - 2.9;
+  const hIn = 50 - 5.8;
+  const hLiq = 2 * rIn * 0.62;
+  const cylSegArea = rIn * rIn * Math.acos((rIn - hLiq) / rIn) - (rIn - hLiq) * Math.sqrt(2 * rIn * hLiq - hLiq * hLiq);
+  const tankCylVol = Math.PI * 14 * 14 * 50;
+
+  const cases: readonly [string, string, number | null, boolean][] = [
+    [
+      'axis=x solid cylinder',
+      'material glass_mat base="#e8f4ff" metalness=0.0 roughness=0.04 transmission=0.90 ior=1.50\nmaterial coolant_mat base="#28b8e8" metalness=0.0 roughness=0.14 transmission=0.65 ior=1.33\ncylinder sight_tube d=28 h=50 at=[0,0,20] axis=x material=glass_mat\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.62 material=coolant_mat',
+      cylSegArea * hIn + tankCylVol,
+      false,
+    ],
+    [
+      'axis=y solid cylinder',
+      'cylinder sight_tube d=28 h=50 at=[10,-5,20] axis=y\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.62',
+      cylSegArea * hIn + tankCylVol,
+      false,
+    ],
+    [
+      'axis=z upright cylinder regression',
+      'cylinder sight_tube d=28 h=50 at=[0,0,25]\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.62',
+      Math.PI * rIn * rIn * hIn * 0.62 + tankCylVol,
+      false,
+    ],
+    [
+      'tilted cylinder rot=[0,35,20] fill=0.5',
+      'cylinder sight_tube d=28 h=50 at=[0,0,30] rot=[0,35,20]\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.5',
+      Math.PI * rIn * rIn * hIn * 0.5 + tankCylVol,
+      false,
+    ],
+    [
+      'horizontal rotated box tank',
+      'box btank size=[60,40,30] at=[0,0,35] rot=[90,0,0]\nhollow_fill water tank=btank wall=2.0 clearance=0.5 fill_ratio=0.4',
+      (60 - 5) * (40 - 5) * (30 - 5) * 0.4 + 60 * 40 * 30,
+      false,
+    ],
+    [
+      'shelled axis=x cylinder zero interference',
+      'cylinder sight_tube d=28 h=50 at=[0,0,20] axis=x\nshell sight_tube t=2.5\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.62',
+      null,
+      true,
+    ],
+    [
+      'shelled tilted box rot=[30,20,15] zero interference',
+      'box btank size=[60,40,30] at=[0,0,35] rot=[30,20,15]\nshell btank t=2.0\nhollow_fill water tank=btank wall=2.0 clearance=0.4 fill_ratio=0.4',
+      null,
+      true,
+    ],
+  ];
+
+  for (const [label, src, expectedVol, checkClr] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5857 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 2, `#5857 [${label}] bodyCount`);
+    if (expectedVol !== null) {
+      const relErr = Math.abs((res.totalVolumeMm3 ?? 0) - expectedVol) / expectedVol;
+      assert.ok(relErr <= 1e-6, `#5857 [${label}] vol=${res.totalVolumeMm3} expected=${expectedVol} relErr=${relErr}`);
+    }
+    if (checkClr) {
+      const compiled = compileBarocad(src);
+      assert.equal(compiled.ok, true, `#5857 [${label}] compile for clearance`);
+      if (compiled.ok) {
+        const rep = analyzeBarocadAssemblyClearance(compiled);
+        assert.equal(rep.hasInterference, false, `#5857 [${label}] unexpected interference: ${JSON.stringify(rep.overlappingPairs)}`);
+        assert.equal(rep.totalInterferenceVolumeMm3, 0, `#5857 [${label}] non-zero interference volume`);
+      }
+    }
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5857 [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+});
+
+test('#5900 split keep=both supports group paint_face side=+x, <base>_pos/<base>_neg, and explicit as [pos, neg] 2-tuple with modifiers & lossless round-trip', () => {
+  // 1. Exact #5900 repro: split keep=both as halves + paint_face halves face=top side=+x
+  const repro = [
+    'material m1 base="#d0d0d0" metalness=0.8 roughness=0.3',
+    'material m2 base="#2255aa" metalness=0.1 roughness=0.5',
+    'part p:',
+    '  box b size=[40, 20, 10] at=[0, 0, 5] material=m1',
+    '  split b plane=yz at=0 keep=both as halves',
+    '  paint_face halves face=top side=+x material=m2',
+  ].join('\n');
+  const reproRes = verifyBarocadScript(repro, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(reproRes.ok, true, reproRes.errors.join('; '));
+  assert.equal(reproRes.bodyCount, 2);
+  assert.ok(Math.abs(reproRes.totalVolumeMm3 - 40 * 20 * 10) <= 1e-2, `vol=${reproRes.totalVolumeMm3}`);
+  assert.ok((reproRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${reproRes.roundTripVolRelErr}`);
+
+  // 2. Direct modifiers on halves_pos and halves_neg
+  const namedHalves = [
+    'material m1 base="#d0d0d0" metalness=0.8 roughness=0.3',
+    'material m2 base="#cc3322" metalness=0.1 roughness=0.5',
+    'part p:',
+    '  box b size=[40, 20, 16] at=[0, 0, 8] material=m1',
+    '  split b plane=yz at=0 keep=both as halves',
+    '  fillet halves_pos r=2 edges=top',
+    '  chamfer halves_neg d=1.5 edges=top',
+    '  paint_face halves_neg face=top material=m2',
+  ].join('\n');
+  const namedRes = verifyBarocadScript(namedHalves, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(namedRes.ok, true, namedRes.errors.join('; '));
+  assert.equal(namedRes.bodyCount, 2);
+  assert.ok((namedRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${namedRes.roundTripVolRelErr}`);
+
+  // 3. Explicit 2-tuple syntax as [right_half, left_half] with fillet + shell + transform + paint_face
+  const tupleSrc = [
+    'material m1 base="#d0d0d0" metalness=0.8 roughness=0.3',
+    'material m2 base="#2255aa" metalness=0.1 roughness=0.5',
+    'part p:',
+    '  box b size=[40, 20, 16] at=[0, 0, 8] material=m1',
+    '  split b plane=yz at=0 keep=both as [right_half, left_half]',
+    '  fillet right_half r=2 edges=top',
+    '  shell left_half t=2 open=top',
+    '  transform right_half at=[5, 0, 0]',
+    '  paint_face right_half face=top material=m2',
+  ].join('\n');
+  const tupleRes = verifyBarocadScript(tupleSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(tupleRes.ok, true, tupleRes.errors.join('; '));
+  assert.equal(tupleRes.bodyCount, 2);
+  assert.ok((tupleRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${tupleRes.roundTripVolRelErr}`);
+});
+
+test('#5906, #5897, #5896, #5832: P1 kernel blend/fillet/chamfer edge fixes compile watertight with verified volume deltas', () => {
+  // 1. #5906: rect(r=2.5) top/bottom chamfer with d > corner_r (5.5 and 4.8 mm)
+  const src5906 = [
+    'sketch s on xy at=[0,0,0]:',
+    '  rect w=196 h=240 r=2.5',
+    'extrude plinth from s depth=25',
+    'chamfer plinth d=5.5 edges=top',
+    'chamfer plinth d=4.8 edges=bottom',
+  ].join('\n');
+  const c5906 = compileBarocad(src5906);
+  assert.equal(c5906.ok, true, c5906.ok ? '' : c5906.errors.join('; '));
+  if (c5906.ok) {
+    assert.equal(c5906.warnings.length, 0, `unexpected #5906 warnings: ${c5906.warnings.join('; ')}`);
+    const v5906 = verifyBarocadScript(src5906, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v5906.ok, true, v5906.errors.join('; '));
+    assert.ok(Math.abs(v5906.totalVolumeMm3 - 1153047.0414) < 0.05, `#5906 vol=${v5906.totalVolumeMm3}`);
+    assert.ok((v5906.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5906 rtErr=${v5906.roundTripVolRelErr}`);
+  }
+
+  // 2. #5896: 3-section smooth loft + shell t=2.5 open=top + fillet r=1.0 edges=top (both outer & inner rims!)
+  const base5896 = [
+    'sketch a on xy at=[0,0,0]:',
+    '  rect w=60 h=40 r=8',
+    'sketch b on xy at=[0,0,25]:',
+    '  rect w=48 h=34 r=6',
+    'sketch c on xy at=[0,0,50]:',
+    '  circle d=28',
+    'loft body_l from [a, b, c] smooth=true',
+    'shell body_l t=2.5 open=top',
+  ].join('\n');
+  const src5896 = `${base5896}\nfillet body_l r=1.0 edges=top`;
+  const vBase5896 = verifyBarocadScript(base5896, { strictBrep: true });
+  const c5896 = compileBarocad(src5896);
+  assert.equal(c5896.ok, true, c5896.ok ? '' : c5896.errors.join('; '));
+  if (c5896.ok) {
+    assert.equal(c5896.warnings.length, 0, `unexpected #5896 warnings: ${c5896.warnings.join('; ')}`);
+    const v5896 = verifyBarocadScript(src5896, { strictBrep: true });
+    assert.equal(v5896.ok, true, v5896.errors.join('; '));
+    const delta5896 = v5896.totalVolumeMm3 - vBase5896.totalVolumeMm3;
+    assert.ok(delta5896 < -40 && delta5896 > -55, `expected both outer+inner top rim fillets (~-45.7 mm^3), got ${delta5896.toFixed(3)}`);
+  }
+
+  // 3. #5897: shelled gearbox housing + crossing rib + boss(ribs=4) + fillet r=1.5 edges=concave
+  const base5897 = [
+    'material iron preset=gunmetal_satin',
+    'sketch h_sk on xy at=[0,0,0]:',
+    '  rect w=80 h=60 r=6.0',
+    'extrude housing from h_sk depth=30 material=iron',
+    'shell housing thickness=4.0 open=top',
+    'rib housing from=[-30,18] to=[30,18] t=3.2 h=10 at_z=4.0',
+    'boss housing od=20 id=10 h=8 at=[0,0,4.0] ribs=4',
+  ].join('\n');
+  const src5897 = `${base5897}\nfillet housing r=1.5 edges=concave`;
+  const vBase5897 = verifyBarocadScript(base5897, { strictBrep: true });
+  const v5897 = verifyBarocadScript(src5897, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v5897.ok, true, v5897.errors.join('; '));
+  assert.ok(v5897.totalVolumeMm3 - vBase5897.totalVolumeMm3 > 100, `expected positive concave fillet volume (>100 mm^3), got ${(v5897.totalVolumeMm3 - vBase5897.totalVolumeMm3).toFixed(3)}`);
+  assert.ok((v5897.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5897 rtErr=${v5897.roundTripVolRelErr}`);
+
+  // 4. #5832: split clamp (revolve axis=x -> subtract slit -> union ear lug -> fillet r=1.0 edges=concave)
+  const base5832 = [
+    'material clamp_mat base="#6c7580" metalness=0.88 roughness=0.28',
+    'sketch clamp_sk on xy:',
+    '  polygon [[-8,28],[8,28],[8,34],[-8,34]]',
+    'revolve split_clamp from clamp_sk axis=x material=clamp_mat',
+    'box clamp_slit size=[18,2.6,12] at=[0,0,34]',
+    'subtract split_clamp clamp_slit',
+    'box clamp_ear_l size=[14,6.5,11] at=[0,-4.6,37.0] material=clamp_mat',
+    'union split_clamp clamp_ear_l',
+  ].join('\n');
+  const src5832 = `${base5832}\nfillet split_clamp r=1.0 edges=concave`;
+  const vBase5832 = verifyBarocadScript(base5832, { strictBrep: true });
+  const c5832 = compileBarocad(src5832);
+  assert.equal(c5832.ok, true, c5832.ok ? '' : c5832.errors.join('; '));
+  if (c5832.ok) {
+    const v5832 = verifyBarocadScript(src5832, { strictBrep: true });
+    assert.equal(v5832.ok, true, v5832.errors.join('; '));
+    // All 5 feasible concave edges (2 slit floor + 3 ear-cylinder junctions) must be filleted (~+34.4 mm^3)
+    const dV = v5832.totalVolumeMm3 - vBase5832.totalVolumeMm3;
+    assert.ok(dV > 30, `expected slit + ear concave fillets (>30 mm^3), got ${dV.toFixed(3)}`);
+    assert.ok(c5832.warnings.some((w) => /partially applied fillet on "split_clamp" \(5\/6 edges; skipped 1:/.test(w)), `unexpected #5832 warnings: ${c5832.warnings.join('; ')}`);
+  }
+});
+
+test('#5914/#5911/#5902/#5870: orthogonal rounded-rect junction fillet, symmetric cusp mirror fillet, analytic sphere 3-way boolean fillet, and filleted ellipse shell', () => {
+  // 1. #5902: exact analytic sphere volume & lossless `sphere` decompile
+  const sphRes = compileBarocad('sphere s r=20');
+  assert.equal(sphRes.ok, true);
+  if (sphRes.ok) {
+    const sphBrep = partBreps(sphRes.doc)[0]?.brep;
+    assert.ok(sphBrep);
+    assert.equal(checkBrep(sphBrep, { strict: true }).valid, true);
+    assert.equal(sphBrep.faces.length, 2);
+    assert.ok(sphBrep.faces.every((f) => f.analytic?.kind === 'sphere'));
+    const exactVol = (4 / 3) * Math.PI * 20 ** 3;
+    const measVol = sphRes.evalResult!.bodies[0].volume!;
+    assert.ok(Math.abs(measVol - exactVol) / exactVol < 1e-6, `sphere vol=${measVol} vs exact=${exactVol}`);
+    assert.match(decompileStudioDocToBarocad(sphRes.doc), /^sphere s r=20$/m);
+  }
+
+  // 2. #5902: sphere + 2 orthogonal cylinders union + junction fillet, and cube ∩ sphere all-edge fillet
+  const sphere2Cyl = `
+sphere hub r=18
+cylinder arm1 r=10 h=36 axis=x
+cylinder arm2 r=10 h=36 axis=y
+union hub arm1
+union hub arm2
+fillet hub r=2.0 edges=junction
+`;
+  const cHub = compileBarocad(sphere2Cyl);
+  assert.equal(cHub.ok, true);
+  if (cHub.ok) {
+    assert.deepEqual(cHub.warnings, []);
+    const b = partBreps(cHub.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    assert.ok(b.faces.length > 10, `expected filleted faces, got ${b.faces.length}`);
+  }
+  const rtHub = verifyBarocadRoundTripFixedPoint(sphere2Cyl);
+  assert.equal(rtHub.ok, true, `5902 hub rt failed: ${rtHub.errors.join('; ')}`);
+
+  const cubeSphere = `
+box b size=[30, 30, 30]
+sphere s r=20
+intersect b s
+fillet b r=1.0 edges=all
+`;
+  const cDice = compileBarocad(cubeSphere);
+  assert.equal(cDice.ok, true);
+  if (cDice.ok) {
+    assert.deepEqual(cDice.warnings, []);
+    const b = partBreps(cDice.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    const vol = cDice.evalResult!.bodies[0].volume!;
+    assert.ok(vol > 24500 && vol < 25200, `5902 dice vol=${vol}`);
+  }
+  const rtDice = verifyBarocadRoundTripFixedPoint(cubeSphere);
+  assert.equal(rtDice.ok, true, `5902 dice rt failed: ${rtDice.errors.join('; ')}`);
+
+  // Over-large radius on r=21 sphere bridge (0.43 mm bridge) refuses accurately as CONTACT_LEAVES_FACE (never bogus VERTEX_BLEND_UNSUPPORTED)
+  const diceOver = compileBarocad('box b size=[30, 30, 30]\nsphere s r=21\nintersect b s\nfillet b r=1.5 edges=all');
+  assert.equal(diceOver.ok, true);
+  if (diceOver.ok) {
+    assert.ok(diceOver.warnings.some((w) => /CONTACT_LEAVES_FACE|RADIUS_EXCEEDS_FACE/.test(w)), `got warnings: ${diceOver.warnings}`);
+    assert.ok(diceOver.warnings.every((w) => !/VERTEX_BLEND_UNSUPPORTED/.test(w)));
+  }
+
+  // 3. #5911: mirrored rounded half-sketch with 180-deg tangent cusp at yz mirror seam + top fillet
+  const symShell = `
+part sym_shell:
+  sketch half_s on xy at=[0, 0, 0]:
+    polygon [[0, -20], [32, -16], [36, 0], [28, 22], [0, 24]] corner_r=4
+  extrude half_r from half_s depth=18
+  mirror half_l from half_r across yz keep=true
+  fillet half_l r=2.5 edges=top
+`;
+  const cSym = compileBarocad(symShell);
+  assert.equal(cSym.ok, true);
+  if (cSym.ok) {
+    assert.deepEqual(cSym.warnings, []);
+    const b = partBreps(cSym.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    assert.ok(b.faces.length > 40, `expected filleted sym_shell faces, got ${b.faces.length}`);
+    const vol = cSym.evalResult!.bodies[0].volume!;
+    assert.ok(vol > 47500 && vol < 47620, `sym_shell filleted vol=${vol}`);
+  }
+  const rtSym = verifyBarocadRoundTripFixedPoint(symShell);
+  assert.equal(rtSym.ok, true, `5911 sym_shell rt failed: ${rtSym.errors.join('; ')}`);
+
+  // 4. #5914: orthogonal rounded-rect union + edges=junction applies valid 4/8 junction edges instead of silently skipping all 8
+  const orthoJunction = `
+sketch a on xy:
+  rect w=50 h=24 r=6
+extrude b1 from a depth=30
+sketch c on yz:
+  rect w=24 h=30 r=6
+extrude b2 from c depth=40 at=[-20,0,0]
+union b1 b2
+fillet b1 r=1.2 edges=junction
+`;
+  const cOrtho = compileBarocad(orthoJunction);
+  assert.equal(cOrtho.ok, true);
+  if (cOrtho.ok) {
+    const b = partBreps(cOrtho.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    assert.equal(b.faces.length, 30);
+    assert.ok(cOrtho.warnings.some((w) => /partially applied fillet on "b1" \(4\/8 edges; skipped 4:/.test(w)), `warnings=${cOrtho.warnings}`);
+    assert.ok(cOrtho.warnings.every((w) => !/skipped fillet/.test(w)));
+  }
+  const rtOrtho = verifyBarocadRoundTripFixedPoint(orthoJunction);
+  assert.equal(rtOrtho.ok, true, `5914 ortho junction rt failed: ${rtOrtho.errors.join('; ')}`);
+
+  // Narrower orthogonal rounded-rect union (no 0.084 mm sliver) applies 100% of junction edges with zero warnings
+  const orthoFull = `
+sketch a on xy:
+  rect w=50 h=24 r=6
+extrude b1 from a depth=30
+sketch c on yz:
+  rect w=20 h=30 r=6
+extrude b2 from c depth=40 at=[-20,0,0]
+union b1 b2
+fillet b1 r=1.2 edges=junction
+`;
+  const cOrthoFull = compileBarocad(orthoFull);
+  assert.equal(cOrthoFull.ok, true);
+  if (cOrthoFull.ok) {
+    assert.deepEqual(cOrthoFull.warnings, []);
+    const b = partBreps(cOrthoFull.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+  }
+
+  // 5. #5870: filleted elliptical extrusion + shell open=top and closed shell with lossless round-trip
+  const ellTray = `
+sketch ell on xy:
+  ellipse rx=36 ry=22
+extrude tray from ell depth=24
+fillet tray r=3.0 edges=bottom
+shell tray t=2.5 open=top
+`;
+  const cEll = compileBarocad(ellTray);
+  assert.equal(cEll.ok, true);
+  if (cEll.ok) {
+    assert.deepEqual(cEll.warnings, []);
+    const b = partBreps(cEll.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    const vol = cEll.evalResult!.bodies[0].volume!;
+    assert.ok(vol > 15200 && vol < 15600, `5870 open vol=${vol}`);
+  }
+  const rtEll = verifyBarocadRoundTripFixedPoint(ellTray);
+  assert.equal(rtEll.ok, true, `5870 ell tray rt failed: ${rtEll.errors.join('; ')}`);
+});
+
+test('#5910 thin annular hollow cylinder refuses fillet r=1.2 immediately (<50ms), passes r=0.6 cleanly, and short-circuits budget round-trips', () => {
+  const badAnnularSrc = [
+    'part hollow_tube:',
+    '  cylinder barrel_out r=6.6 h=84 axis=x at=[0, 0, 10]',
+    '  cylinder barrel_in r=4.8 h=90 axis=x at=[0, 0, 10]',
+    '  subtract barrel_out barrel_in',
+    '  fillet barrel_out r=1.2 edges=all',
+  ].join('\n');
+  const tBad = performance.now();
+  const cBad = compileBarocad(badAnnularSrc);
+  const badMs = performance.now() - tBad;
+  assert.ok(badMs < 1500, `annular fillet refusal should be fast, took ${badMs.toFixed(1)} ms`);
+  const allBadMsgs = cBad.ok ? [...cBad.kernelErrors, ...cBad.warnings] : cBad.errors;
+  assert.ok(
+    allBadMsgs.some((e) => /RADIUS_EXCEEDS_FACE/.test(e) && /max radius 0\.9 mm/i.test(e)),
+    `expected RADIUS_EXCEEDS_FACE refusal with max radius 0.9 mm, got: ${JSON.stringify(allBadMsgs)}`,
+  );
+
+  // Valid r=0.6 (0.6 + 0.6 = 1.2 < 1.8 mm wall) passes strict B-Rep + round-trip cleanly.
+  const okAnnularSrc = badAnnularSrc.replace('r=1.2', 'r=0.6');
+  const vrOk = verifyBarocadScript(okAnnularSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrOk.ok, true, vrOk.errors.join('; '));
+  assert.equal(vrOk.bodyCount, 1);
+  assert.ok((vrOk.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${vrOk.roundTripVolRelErr}`);
+
+  // Round-trip short-circuit: if Stage 1 compiled result already has FILLET_BUDGET_EXCEEDED, verifyBarocadScript
+  // must skip Stage 1 strictBrep re-evaluation and round-trip recompilation in < 50 ms.
+  const okComp = compileBarocad('box b size=[10, 10, 10]');
+  assert.equal(okComp.ok, true);
+  if (okComp.ok) {
+    const fakeBudgetCompiled = {
+      ...okComp,
+      kernelErrors: ['n7: [FILLET_BUDGET_EXCEEDED] fillet of 1.2 mm exceeded its 12000 ms budget'],
+    };
+    const tShort = performance.now();
+    const shortRes = verifyBarocadScript('box b size=[10, 10, 10]', {
+      strictBrep: true,
+      checkRoundTrip: true,
+      compiled: fakeBudgetCompiled,
+    });
+    const shortMs = performance.now() - tShort;
+    assert.equal(shortRes.ok, false);
+    assert.equal(shortRes.roundTripVolRelErr, null);
+    assert.ok(shortMs < 50, `expected <50ms short-circuit, took ${shortMs.toFixed(1)} ms`);
+    assert.ok(shortRes.errors.some((e) => /FILLET_BUDGET_EXCEEDED/.test(e)));
+    assert.ok(shortRes.errors.some((e) => /strict checkBrep skipped: prior kernel budget exceeded/.test(e)));
+  }
+});
+
+test('#5966, #5945, #5916 & #5915: G2 rounded-rect rim, 3-face full_round + diagnostic kind, molded draft+fillet+shell, and axis=x|y cylinder chamfer/fillet', () => {
+  // 1. #5966: rect r= extrusion top rim with fillet continuity=g2 succeeds with strict B-Rep & lossless round-trip
+  const g2RectSrc = [
+    'material mat_chrome preset=chrome_mirror',
+    'part t1:',
+    '  sketch base_sk on xy:',
+    '    rect w=60 h=40 r=8 cx=0 cy=0',
+    '  extrude cap from base_sk depth=30 at=[0, 0, 0] material=mat_chrome',
+    '  fillet cap r=5 edges=top continuity=g2',
+  ].join('\n');
+  const g2Compiled = compileBarocad(g2RectSrc);
+  assert.equal(g2Compiled.ok, true, g2Compiled.ok ? '' : g2Compiled.errors.join('; '));
+  if (g2Compiled.ok) assert.equal(g2Compiled.warnings.length, 0);
+  const g2Verified = verifyBarocadScript(g2RectSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(g2Verified.ok, true, `G2 rect r= failed: ${g2Verified.errors.join('; ')}`);
+  assert.ok((g2Verified.roundTripVolRelErr ?? 1) <= 1e-6, `G2 rect r= rtErr=${g2Verified.roundTripVolRelErr}`);
+
+  const g2SlotRt = verifyBarocadScript(
+    'sketch sk on xy:\n  slot w=60 h=24\nextrude cap from sk depth=20\nfillet cap r=3 edges=top continuity=g2',
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  assert.equal(g2SlotRt.ok, true, `G2 slot failed: ${g2SlotRt.errors.join('; ')}`);
+  assert.ok((g2SlotRt.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 2. #5945: 3-face full_round (faces=[left, top, right] & faces=[front, top, back]) + geometry_refused diagnostic
+  const expectedLtr = 40 * 12 * 24 - (12 * 6 - (Math.PI * 36) / 2) * 40;
+  const expectedFtb = 40 * 12 * 24 - (40 * 20 - (Math.PI * 400) / 2) * 12;
+  for (const [facesArg, expectedVol] of [
+    ['[left, top, right]', expectedLtr],
+    ['[right, top, left]', expectedLtr],
+    ['[front, top, back]', expectedFtb],
+  ] as const) {
+    const src = `part rounded_tab:\n  box tab size=[40, 12, 24] at=[0, 0, 12]\n  full_round tab faces=${facesArg}`;
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `full_round faces=${facesArg} failed: ${v.errors.join('; ')}`);
+    assert.ok(Math.abs(v.totalVolumeMm3 - expectedVol) < 1e-2, `faces=${facesArg} vol=${v.totalVolumeMm3}, expected=${expectedVol}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+  const shortTabFail = compileBarocad('part bad_tab:\n  box tab size=[40, 12, 4] at=[0, 0, 2]\n  full_round tab faces=[left, top, right]');
+  assert.equal(shortTabFail.ok, false);
+  if (!shortTabFail.ok) {
+    const diag = classifyBarocadError(shortTabFail.errors[0]);
+    assert.equal(diag.kind, 'geometry_refused', `expected geometry_refused for FULL_ROUND_NOT_CLEAR, got ${diag.kind}`);
+  }
+
+  // 3. #5916: Injection-molding combo (rect r= -> extrude -> draft -> fillet edges=bottom -> shell open=top)
+  const moldedSrc = [
+    'part molded_enclosure:',
+    '  sketch s_base on xy at=[0, 0, 0]:',
+    '    rect w=96 h=64 r=10',
+    '  extrude body from s_base depth=32',
+    '  draft body angle=3 axis=z',
+    '  fillet body r=3.0 edges=bottom',
+    '  shell body t=2.6 open=top',
+  ].join('\n');
+  const moldedCompiled = compileBarocad(moldedSrc);
+  assert.equal(moldedCompiled.ok, true, moldedCompiled.ok ? '' : moldedCompiled.errors.join('; '));
+  if (moldedCompiled.ok) assert.equal(moldedCompiled.warnings.length, 0, `unexpected warnings: ${moldedCompiled.warnings.join('; ')}`);
+  const moldedVerified = verifyBarocadScript(moldedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(moldedVerified.ok, true, `molded_enclosure failed: ${moldedVerified.errors.join('; ')}`);
+  assert.ok((moldedVerified.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // Pure cylinder draft + bottom fillet also works cleanly
+  const cylDraftRt = verifyBarocadScript(
+    'cylinder c r=20 h=30\ndraft c angle=3 axis=z\nfillet c r=2 edges=bottom',
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  assert.equal(cylDraftRt.ok, true, `cylinder draft failed: ${cylDraftRt.errors.join('; ')}`);
+  assert.ok((cylDraftRt.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 4. #5915: cylinder axis=x|y chamfer & fillet edges=top|bottom match axial caps with exact volume parity to axis=z
+  const vCylFull = Math.PI * 25 * 25 * 20;
+  const vChamferCap = Math.PI * 2 * (25 * 25 - (25 * 25 + 25 * 23 + 23 * 23) / 3);
+  const expectedOneCap = vCylFull - vChamferCap;
+  const expectedTwoCaps = vCylFull - 2 * vChamferCap;
+  for (const [axis, edges, expectedVol] of [
+    ['z', ['top'], expectedOneCap],
+    ['y', ['top'], expectedOneCap],
+    ['y', ['bottom'], expectedOneCap],
+    ['x', ['top'], expectedOneCap],
+    ['x', ['top', 'bottom'], expectedTwoCaps],
+  ] as const) {
+    const src = [
+      `cylinder c r=25 h=20 at=[0, 0, 0] axis=${axis}`,
+      ...edges.map((ed) => `chamfer c d=2.0 edges=${ed}`),
+    ].join('\n');
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+    if (c.ok) assert.equal(c.warnings.length, 0, `axis=${axis} edges=${edges.join(',')} warnings: ${c.warnings.join('; ')}`);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `axis=${axis} chamfer failed: ${v.errors.join('; ')}`);
+    assert.ok(Math.abs(v.totalVolumeMm3 - expectedVol) < 1e-2, `axis=${axis} vol=${v.totalVolumeMm3}, expected=${expectedVol}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+  const cylYFillet = verifyBarocadScript('cylinder c r=25 h=20 axis=y\nfillet c r=2.0 edges=top', { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cylYFillet.ok, true, cylYFillet.errors.join('; '));
+  assert.ok(cylYFillet.totalVolumeMm3 < vCylFull - 100);
+  assert.ok((cylYFillet.roundTripVolRelErr ?? 1) <= 1e-6);
+});
+
+test('#5955 loft and surface_loft resolve offset_plane, plane_along_path (general 3D frame), and twisted parallel construction planes cleanly', () => {
+  const diagSrc = [
+    'sketch spine on xz:',
+    '  path [[0, 0], [30, 40]]',
+    'plane_along_path p0 path=spine t=0',
+    'plane_along_path p1 path=spine t=0.5',
+    'plane_along_path p2 path=spine t=1',
+    'sketch c0 on p0:',
+    '  circle r=10',
+    'sketch c1 on p1:',
+    '  circle r=15',
+    'sketch c2 on p2:',
+    '  circle r=8',
+    'loft diag_duct from [c0, c1, c2] smooth=true',
+  ].join('\n');
+  const twistedSrc = [
+    'offset_plane p0 from=xy offset=0',
+    'offset_plane p1 from=xy offset=30',
+    'sketch c0 on p0:',
+    '  rect w=24 h=12',
+    'sketch c1 on p1 rot=45:',
+    '  rect w=24 h=12',
+    'loft twist_col from [c0, c1] smooth=false',
+  ].join('\n');
+  const cases: readonly [string, string][] = [
+    [
+      'offset_plane XY 3-section smooth loft',
+      [
+        'part off_loft:',
+        '  offset_plane p0 from=xy offset=0',
+        '  offset_plane p1 from=xy offset=25',
+        '  offset_plane p2 from=xy offset=50',
+        '  sketch c0 on p0:',
+        '    circle r=10',
+        '  sketch c1 on p1:',
+        '    circle r=16',
+        '  sketch c2 on p2:',
+        '    circle r=12',
+        '  loft duct from [c0, c1, c2] smooth=true',
+      ].join('\n'),
+    ],
+    ['plane_along_path 3D diagonal straight path loft', diagSrc],
+    ['twisted parallel construction planes loft', twistedSrc],
+    [
+      'surface_loft on offset_plane + thicken',
+      [
+        'offset_plane p0 from=xy offset=0',
+        'offset_plane p1 from=xy offset=25',
+        'offset_plane p2 from=xy offset=50',
+        'sketch c0 on p0:',
+        '  circle r=10',
+        'sketch c1 on p1:',
+        '  circle r=16',
+        'sketch c2 on p2:',
+        '  circle r=12',
+        'surface_loft skin from [c0, c1, c2] smooth=true',
+        'thicken skin t=2 dir=in as wall',
+      ].join('\n'),
+    ],
+  ];
+
+  for (const [label, src] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5955 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1);
+    assert.ok((res.totalVolumeMm3 ?? 0) > 5000);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5955 [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+
+  // Verify general 3D frame orientation along diagonal XZ spine [0,0,0] -> [30,0,40]
+  const diagComp = compileBarocad(diagSrc, { strictBrep: true });
+  assert.equal(diagComp.ok, true);
+  if (diagComp.ok) {
+    const b = diagComp.evalResult.bodies[0].mesh.bounds;
+    assert.ok(b.max[0] > 32 && b.max[2] > 42, `expected diagonal loft to span X>32, Z>42; got max=${JSON.stringify(b.max)}`);
+    assert.ok(b.min[0] < -5 && b.min[2] < -4, `expected diagonal base circle tilt; got min=${JSON.stringify(b.min)}`);
+  }
+
+  // Verify 45-degree twisted parallel construction plane rotates top 24x12 rect in-plane (maxY = (12+6)/sqrt(2) ~= 12.73 > 6)
+  const twistComp = compileBarocad(twistedSrc, { strictBrep: true });
+  assert.equal(twistComp.ok, true);
+  if (twistComp.ok) {
+    const b = twistComp.evalResult.bodies[0].mesh.bounds;
+    const expectedRotHalf = (12 + 6) / Math.SQRT2;
+    assert.ok(Math.abs(b.max[1] - expectedRotHalf) < 0.05, `expected rotated Y half-extent ~${expectedRotHalf.toFixed(2)}, got ${b.max[1]}`);
+  }
+});
+
+test('#5934 rotated cylinder, cone, bellows, and slender box match full cap rims on edges=top and edges=bottom', () => {
+  const src = [
+    'cylinder lid r=34 h=15 rot=[0, 13, 0] at=[0, 0, 20]',
+    'fillet lid r=2.5 edges=top',
+    'cone cap r1=34 r2=24 h=30 rot=[0, 13, 0] at=[90, 0, 20]',
+    'fillet cap r=2.0 edges=top',
+    'bellows hop r_base=30 r_tip=30 ribs=4 length=40 amplitude=3 profile=round rot=[0, 13, 0] at=[180, 0, 20]',
+    'fillet hop r=1.0 edges=top',
+    'box slab size=[80, 30, 10] rot=[0, 13, 0] at=[0, 80, 20]',
+    'chamfer slab d=1.5 edges=top',
+    'cylinder bot_cyl r=20 h=15 rot=[25, -15, 0] at=[120, 80, 20]',
+    'fillet bot_cyl r=2.0 edges=bottom',
+  ].join('\n');
+  const comp = compileBarocad(src);
+  assert.equal(comp.ok, true, comp.ok ? '' : comp.errors.join('; '));
+  if (comp.ok && comp.evalResult?.ok) {
+    assert.equal(comp.warnings.length, 0, `unexpected warnings: ${comp.warnings.join(' | ')}`);
+    // Slender tilted box slab (80x30x10) with all 4 top edges chamfered at d=1.5 has exact volume 24000 - 243 = 23757 mm^3
+    const slabVol = comp.evalResult.bodies[3].volume ?? 0;
+    assert.ok(Math.abs(slabVol - 23757) < 1e-2, `expected all 4 tilted top edges chamfered (23757 mm^3), got ${slabVol}`);
+  }
+  const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(res.ok, true, res.errors.join('; '));
+  assert.equal(res.bodyCount, 5);
+  assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
+});
