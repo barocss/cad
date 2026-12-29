@@ -2369,3 +2369,265 @@ test('CPU studio #5860 & #5856: cohesive volumetric coolant fill + gauge clarity
     `expected bead_blasted with wx=NaN to short-circuit safely, got ${JSON.stringify(beadOut)}`,
   );
 });
+
+test('CPU studio #6130: smooth multi-strip loft walls (convex, concave, SE(3)-rotated) emit zero false grazing creases while preserving sharp cap rims, box corners, and multi-body seams', () => {
+  // Build a watertight 16-strip G2-smooth elliptical loft mesh (face 0..15 side strips + face 16 bottom cap + face 17 top cap)
+  // matching the exact topology and analytical normal continuity of an 8-point closed spline `loft smooth=true` vase.
+  const buildSmoothMultiStripLoft = (
+    scaleProfile: (t: number) => number,
+    scaleDeriv: (t: number) => number,
+    rotDeg?: readonly [number, number, number],
+  ) => {
+    const nStrips = 16;
+    const uSub = 3;
+    const vSteps = 12;
+    const H = 80;
+    const rx0 = 35;
+    const ry0 = 22;
+    const pos: number[] = [];
+    const nrm: number[] = [];
+    const idx: number[] = [];
+    const fov: number[] = [];
+
+    const rx = ((rotDeg?.[0] ?? 0) * Math.PI) / 180;
+    const ry = ((rotDeg?.[1] ?? 0) * Math.PI) / 180;
+    const rz = ((rotDeg?.[2] ?? 0) * Math.PI) / 180;
+    const cx = Math.cos(rx), sx = Math.sin(rx);
+    const cy = Math.cos(ry), sy = Math.sin(ry);
+    const cz = Math.cos(rz), sz = Math.sin(rz);
+    const xform = (x: number, y: number, z: number): [number, number, number] => {
+      const y1 = y * cx - z * sx;
+      const z1 = y * sx + z * cx;
+      const x2 = x * cy + z1 * sy;
+      const z2 = -x * sy + z1 * cy;
+      return [x2 * cz - y1 * sz, x2 * sz + y1 * cz, z2];
+    };
+
+    const pushVert = (x: number, y: number, z: number, nx: number, ny: number, nz: number, faceId: number): number => {
+      const vi = pos.length / 3;
+      const [px, py, pz] = xform(x, y, z);
+      const [qnx, qny, qnz] = xform(nx, ny, nz);
+      const nl = Math.hypot(qnx, qny, qnz) || 1;
+      pos.push(px, py, pz);
+      nrm.push(qnx / nl, qny / nl, qnz / nl);
+      fov.push(faceId);
+      return vi;
+    };
+
+    for (let s = 0; s < nStrips; s++) {
+      const a0 = (s * 2 * Math.PI) / nStrips;
+      const a1 = ((s + 1) * 2 * Math.PI) / nStrips;
+      const grid: number[][] = [];
+      for (let iv = 0; iv <= vSteps; iv++) {
+        const t = iv / vSteps;
+        const z = t * H;
+        const sc = scaleProfile(t);
+        const dsdt = scaleDeriv(t);
+        const row: number[] = [];
+        for (let iu = 0; iu <= uSub; iu++) {
+          const a = a0 + ((a1 - a0) * iu) / uSub;
+          const ca = Math.cos(a);
+          const sa = Math.sin(a);
+          const px = sc * rx0 * ca;
+          const py = sc * ry0 * sa;
+          // Tangents dP/da and dP/dt -> exact analytical outward normal (dP/da x dP/dt)
+          const tx = -sc * rx0 * sa;
+          const ty = sc * ry0 * ca;
+          const ux = dsdt * rx0 * ca;
+          const uy = dsdt * ry0 * sa;
+          const uz = H;
+          const nx = ty * uz;
+          const ny = -tx * uz;
+          const nz = tx * uy - ty * ux;
+          row.push(pushVert(px, py, z, nx, ny, nz, s));
+        }
+        grid.push(row);
+      }
+      for (let iv = 0; iv < vSteps; iv++) {
+        for (let iu = 0; iu < uSub; iu++) {
+          const v00 = grid[iv][iu];
+          const v10 = grid[iv][iu + 1];
+          const v01 = grid[iv + 1][iu];
+          const v11 = grid[iv + 1][iu + 1];
+          idx.push(v00, v10, v11, v00, v11, v01);
+        }
+      }
+    }
+
+    // Bottom cap (face 16) and top cap (face 17)
+    for (const [isTop, z, faceId, nzCap] of [[false, 0, 16, -1], [true, H, 17, 1]] as const) {
+      const sc = scaleProfile(isTop ? 1 : 0);
+      const centerVi = pushVert(0, 0, z, 0, 0, nzCap, faceId);
+      const ringN = nStrips * uSub;
+      const ring: number[] = [];
+      for (let i = 0; i < ringN; i++) {
+        const a = (i * 2 * Math.PI) / ringN;
+        ring.push(pushVert(sc * rx0 * Math.cos(a), sc * ry0 * Math.sin(a), z, 0, 0, nzCap, faceId));
+      }
+      for (let i = 0; i < ringN; i++) {
+        const j = (i + 1) % ringN;
+        if (isTop) idx.push(centerVi, ring[i], ring[j]);
+        else idx.push(centerVi, ring[j], ring[i]);
+      }
+    }
+
+    return {
+      positions: new Float32Array(pos),
+      indices: new Uint32Array(idx),
+      normals: new Float32Array(nrm),
+      faceOfVertex: new Int32Array(fov),
+      color: [0.32, 0.35, 0.39] as readonly [number, number, number],
+      metallic: 0.05,
+      roughness: 0.25,
+      bodyId: 1,
+    };
+  };
+
+  // Closed C-infinity 16-strip triaxial ellipsoid rotated in SE(3) ([28, -19, 37] deg): zero sharp edges anywhere.
+  const buildRotatedSmoothEllipsoid = (rotDeg: readonly [number, number, number]) => {
+    const nStrips = 16;
+    const uSub = 3;
+    const vSteps = 16;
+    const aR = 38, bR = 24, cR = 44;
+    const pos: number[] = [], nrm: number[] = [], idx: number[] = [], fov: number[] = [];
+    const rx = (rotDeg[0] * Math.PI) / 180, ry = (rotDeg[1] * Math.PI) / 180, rz = (rotDeg[2] * Math.PI) / 180;
+    const cx = Math.cos(rx), sx = Math.sin(rx), cy = Math.cos(ry), sy = Math.sin(ry), cz = Math.cos(rz), sz = Math.sin(rz);
+    const xform = (x: number, y: number, z: number): [number, number, number] => {
+      const y1 = y * cx - z * sx, z1 = y * sx + z * cx;
+      const x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy;
+      return [x2 * cz - y1 * sz, x2 * sz + y1 * cz, z2];
+    };
+    for (let s = 0; s < nStrips; s++) {
+      const a0 = (s * 2 * Math.PI) / nStrips;
+      const a1 = ((s + 1) * 2 * Math.PI) / nStrips;
+      const grid: number[][] = [];
+      for (let iv = 0; iv <= vSteps; iv++) {
+        const phi = -Math.PI * 0.5 + (iv / vSteps) * Math.PI;
+        const cp = Math.cos(phi), sp = Math.sin(phi);
+        const row: number[] = [];
+        for (let iu = 0; iu <= uSub; iu++) {
+          const a = a0 + ((a1 - a0) * iu) / uSub;
+          const x = aR * cp * Math.cos(a), y = bR * cp * Math.sin(a), z = cR * sp;
+          const [px, py, pz] = xform(x, y, z);
+          const [qnx, qny, qnz] = xform(x / (aR * aR), y / (bR * bR), z / (cR * cR));
+          const nl = Math.hypot(qnx, qny, qnz) || 1;
+          row.push(pos.length / 3);
+          pos.push(px, py, pz);
+          nrm.push(qnx / nl, qny / nl, qnz / nl);
+          fov.push(s);
+        }
+        grid.push(row);
+      }
+      for (let iv = 0; iv < vSteps; iv++) {
+        for (let iu = 0; iu < uSub; iu++) {
+          const v00 = grid[iv][iu], v10 = grid[iv][iu + 1], v01 = grid[iv + 1][iu], v11 = grid[iv + 1][iu + 1];
+          idx.push(v00, v10, v11, v00, v11, v01);
+        }
+      }
+    }
+    return {
+      positions: new Float32Array(pos),
+      indices: new Uint32Array(idx),
+      normals: new Float32Array(nrm),
+      faceOfVertex: new Int32Array(fov),
+      color: [0.32, 0.35, 0.39] as readonly [number, number, number],
+      metallic: 0.05,
+      roughness: 0.25,
+      bodyId: 1,
+    };
+  };
+
+  // Convex vase (`s(t) = 1.0 + 0.56*t - 0.76*t^2`, matches 35 -> 42 -> 28 mm profile), SE(3)-rotated smooth ellipsoid, plus concave hourglass.
+  const convexUpright = buildSmoothMultiStripLoft((t) => 1.0 + 0.56 * t - 0.76 * t * t, (t) => 0.56 - 1.52 * t);
+  const rotatedSmooth = buildRotatedSmoothEllipsoid([28, -19, 37]);
+  const concaveHourglass = buildSmoothMultiStripLoft((t) => 1.08 - 2.0 * t * (1 - t), (t) => -2.0 + 4.0 * t);
+
+  const W = 360;
+  const H = 280;
+  const renderer = new ArenaStudioRenderer(W, H, 2);
+  const views = [
+    ['front', { azimuth: 0, elevation: 0, projection: 'orthographic' as const }],
+    ['right', { azimuth: -Math.PI / 2, elevation: 0, projection: 'orthographic' as const }],
+    ['iso', { azimuth: -Math.PI / 4, elevation: Math.asin(0.4537), projection: 'perspective' as const }],
+    ['grazing', { azimuth: 0.21, elevation: 0.14, projection: 'perspective' as const }],
+  ] as const;
+
+  for (const [label, mesh, hasCaps] of [
+    ['convex_upright', convexUpright, true],
+    ['rotated_SE3_ellipsoid', rotatedSmooth, false],
+    ['concave_hourglass', concaveHourglass, true],
+  ] as const) {
+    for (const [vName, vOpts] of views) {
+      const withEdges = renderer.render([mesh], { ...vOpts, theme: 'light', edges: true, includeMask: true }, true);
+      const noEdges = renderer.render([mesh], { ...vOpts, theme: 'light', edges: false }, true);
+      const mask = withEdges.mask!;
+      let falseCreasePx = 0;
+      let maxFalseDip = 0;
+      let checkedWallPx = 0;
+      const yLo = hasCaps && (vName === 'iso' || vName === 'grazing')
+        ? Math.round(H * 0.42)
+        : Math.round(H * 0.14);
+      const yHi = hasCaps && (vName === 'iso' || vName === 'grazing')
+        ? Math.round(H * 0.74)
+        : Math.round(H * 0.86);
+      for (let y = yLo; y < yHi; y++) {
+        for (let x = 10; x < W - 10; x++) {
+          // Stay strictly >= 4 px inside silhouette mask on all 4 sides
+          if (
+            mask[(y * W + x) * 4] === 0
+            || mask[(y * W + x - 4) * 4] === 0
+            || mask[(y * W + x + 4) * 4] === 0
+            || mask[((y - 4) * W + x) * 4] === 0
+            || mask[((y + 4) * W + x) * 4] === 0
+          ) {
+            continue;
+          }
+          checkedWallPx++;
+          const idx0 = (y * W + x) * 4;
+          const d = Math.max(
+            Math.abs(withEdges.rgba[idx0] - noEdges.rgba[idx0]),
+            Math.abs(withEdges.rgba[idx0 + 1] - noEdges.rgba[idx0 + 1]),
+            Math.abs(withEdges.rgba[idx0 + 2] - noEdges.rgba[idx0 + 2]),
+          );
+          if (d > 2) {
+            falseCreasePx++;
+            if (d > maxFalseDip) maxFalseDip = d;
+          }
+        }
+      }
+      assert.ok(checkedWallPx > 1500, `expected >1500 interior smooth wall px for ${label}/${vName}, got ${checkedWallPx}`);
+      assert.equal(
+        falseCreasePx,
+        0,
+        `expected 0 false vertical creases on ${label}/${vName} smooth multi-strip wall (#6130), got ${falseCreasePx} px (maxDelta=${maxFalseDip})`,
+      );
+    }
+  }
+
+  // True sharp edges (top cap rim of vase in iso + multi-body boundary between identical-material adjacent boxes) MUST remain crisp!
+  const isoEdges = renderer.render([convexUpright], { azimuth: -Math.PI / 4, elevation: Math.asin(0.4537), projection: 'perspective', theme: 'light', edges: true }, true);
+  const isoNoEdges = renderer.render([convexUpright], { azimuth: -Math.PI / 4, elevation: Math.asin(0.4537), projection: 'perspective', theme: 'light', edges: false }, true);
+  let capRimEdgePx = 0;
+  for (let y = Math.round(H * 0.14); y < Math.round(H * 0.38); y++) {
+    for (let x = 20; x < W - 20; x++) {
+      const o = (y * W + x) * 4;
+      if (isoNoEdges.rgba[o] > 215) continue;
+      if (isoNoEdges.rgba[o] - isoEdges.rgba[o] > 18) capRimEdgePx++;
+    }
+  }
+  assert.ok(capRimEdgePx >= 40, `expected crisp top-cap rim crease on vase iso view (#6130), got ${capRimEdgePx} px`);
+
+  const leftBox = studioPreviewMeshesFromBreps([createBoxBrep(24, 24, 30, { origin: [-24.2, -12, 0] })])[0];
+  const rightBox = studioPreviewMeshesFromBreps([createBoxBrep(24, 24, 30, { origin: [0.2, -12, 0] })])[0];
+  const adjScene = [
+    { ...leftBox, color: [0.35, 0.38, 0.42] as const, metallic: 0.05, roughness: 0.35, bodyId: 1 },
+    { ...rightBox, color: [0.35, 0.38, 0.42] as const, metallic: 0.05, roughness: 0.35, bodyId: 2 },
+  ];
+  const adjEdges = renderer.render(adjScene, { azimuth: -Math.PI / 4, elevation: 0.52, theme: 'light', edges: true }, true);
+  const adjNoEdges = renderer.render(adjScene, { azimuth: -Math.PI / 4, elevation: 0.52, theme: 'light', edges: false }, true);
+  let sharpAndSeamPx = 0;
+  for (let i = 0; i < adjEdges.rgba.length; i += 4) {
+    if (adjNoEdges.rgba[i] < 215 && adjNoEdges.rgba[i] - adjEdges.rgba[i] > 22) sharpAndSeamPx++;
+  }
+  assert.ok(sharpAndSeamPx >= 180, `expected crisp sharp corners and inter-body seam on adjacent boxes (#6130), got ${sharpAndSeamPx} px`);
+});

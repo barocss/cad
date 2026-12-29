@@ -489,6 +489,15 @@ interface FrameCameraContext {
   orthoViewX: number;
   orthoViewY: number;
   orthoViewZ: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  ux: number;
+  uy: number;
+  uz: number;
+  fx: number;
+  fy: number;
+  fz: number;
 }
 
 /**
@@ -543,6 +552,15 @@ export class ArenaStudioRenderer {
     orthoViewX: 0,
     orthoViewY: 0,
     orthoViewZ: 1,
+    rx: 1,
+    ry: 0,
+    rz: 0,
+    ux: 0,
+    uy: 1,
+    uz: 0,
+    fx: 0,
+    fy: 0,
+    fz: -1,
   };
   private readonly finishOut: FinishEvalOutput = {
     nx: 0,
@@ -874,6 +892,15 @@ export class ArenaStudioRenderer {
     fctx.orthoViewX = orthoViewX;
     fctx.orthoViewY = orthoViewY;
     fctx.orthoViewZ = orthoViewZ;
+    fctx.rx = rx;
+    fctx.ry = ry;
+    fctx.rz = rz;
+    fctx.ux = ux;
+    fctx.uy = uy;
+    fctx.uz = uz;
+    fctx.fx = fx;
+    fctx.fy = fy;
+    fctx.fz = fz;
 
     const emissiveSources: EmissiveSourceProxy[] = [];
     let hasEmissive = false;
@@ -2024,7 +2051,10 @@ export class ArenaStudioRenderer {
     const W = this.internalW;
     const H = this.internalH;
     const { depth, faceBuf, nxBuf, nyBuf, nzBuf, linR, linG, linB } = this;
-    const { darkTheme, radius, isOrtho, orthoPixelWorldSize } = this.frameCtx;
+    const { darkTheme, radius, isOrtho, orthoPixelWorldSize, focal, rx, ry, rz, ux, uy, uz, fx, fy, fz } = this.frameCtx;
+    const halfW = W * 0.5;
+    const halfH = H * 0.5;
+    const invFocal = focal > 1e-6 ? 1 / focal : 0;
     const creaseDeg = Math.min(180, Math.max(0, rawCreaseAngleDeg));
     const creaseCos = Math.cos((creaseDeg * Math.PI) / 180);
     const edgeLinR = darkTheme ? 0.008 : 0.015;
@@ -2039,6 +2069,51 @@ export class ArenaStudioRenderer {
     const sOff1 = stride;
     const sOff2 = -stride * W;
     const sOff3 = stride * W;
+    const wallReach = stride * 3;
+
+    // Exact 3D midpoint tangent-plane perpendicular gap: `(PN - P0) · normalize(N0 + NN)`.
+    // Vanishes to O(ds^3) on smooth convex/concave multi-strip lofts even at grazing angles (#6130),
+    // while measuring the exact perpendicular step height on parallel vertical steps/slits (#6042).
+    let stepGap = 0;
+    let stepChord = 0;
+    let stepAbsMF = 0;
+    const evalMidPlaneStep = (
+      x: number,
+      y: number,
+      z0: number,
+      n0x: number,
+      n0y: number,
+      n0z: number,
+      dxPx: number,
+      dyPx: number,
+      ni: number,
+    ): void => {
+      const zN = depth[ni];
+      const dZc = zN - z0;
+      const dXc = isOrtho
+        ? dxPx * orthoPixelWorldSize
+        : ((x + dxPx - halfW) * zN - (x - halfW) * z0) * invFocal;
+      const dYc = isOrtho
+        ? -dyPx * orthoPixelWorldSize
+        : -((y + dyPx - halfH) * zN - (y - halfH) * z0) * invFocal;
+      const mx = n0x + nxBuf[ni];
+      const my = n0y + nyBuf[ni];
+      const mz = n0z + nzBuf[ni];
+      const mLen = Math.hypot(mx, my, mz);
+      if (mLen < 1e-6) {
+        stepGap = 0;
+        stepChord = 0;
+        stepAbsMF = 0;
+        return;
+      }
+      const invM = 1 / mLen;
+      const mR = (mx * rx + my * ry + mz * rz) * invM;
+      const mU = (mx * ux + my * uy + mz * uz) * invM;
+      const mF = (mx * fx + my * fy + mz * fz) * invM;
+      stepGap = dXc * mR + dYc * mU + dZc * mF;
+      stepChord = Math.hypot(dXc, dYc, dZc);
+      stepAbsMF = Math.abs(mF);
+    };
 
     for (let y = stride; y < H - stride; y++) {
       const row = y * W;
@@ -2068,11 +2143,9 @@ export class ArenaStudioRenderer {
             } else if (ndot < creaseCos) {
               isCrease = true;
             } else if (ndot > 0.70) {
-              // Parallel coplanar-normal faces separated by a vertical step/slit wall seen edge-on in ortho top view (#6042).
-              const hasOpp = faceBuf[idx - 1] === f0;
-              const localSlope = hasOpp ? Math.abs(z0 - depth[idx - 1]) : 0;
-              const opp = hasOpp ? (2 * z0 - depth[idx - 1]) : z0;
-              if (Math.abs(opp - depth[idx + 1]) > Math.max(stepCliffMinDz, localSlope * 3.0)) {
+              // Parallel coplanar-normal faces separated by a vertical step/slit wall seen edge-on (#6042, #6130).
+              evalMidPlaneStep(x, y, z0, n0x, n0y, n0z, 1, 0, idx + 1);
+              if (stepAbsMF > 0.22 && Math.abs(stepGap) > Math.max(stepCliffMinDz, stepChord * 0.14)) {
                 isCrease = true;
                 isDepthCliff = true;
               }
@@ -2087,10 +2160,8 @@ export class ArenaStudioRenderer {
             } else if (ndot < creaseCos) {
               isCrease = true;
             } else if (ndot > 0.70) {
-              const hasOpp = faceBuf[idx - W] === f0;
-              const localSlope = hasOpp ? Math.abs(z0 - depth[idx - W]) : 0;
-              const opp = hasOpp ? (2 * z0 - depth[idx - W]) : z0;
-              if (Math.abs(opp - depth[idx + W]) > Math.max(stepCliffMinDz, localSlope * 3.0)) {
+              evalMidPlaneStep(x, y, z0, n0x, n0y, n0z, 0, 1, idx + W);
+              if (stepAbsMF > 0.22 && Math.abs(stepGap) > Math.max(stepCliffMinDz, stepChord * 0.14)) {
                 isCrease = true;
                 isDepthCliff = true;
               }
@@ -2107,32 +2178,27 @@ export class ArenaStudioRenderer {
           const fn = faceBuf[ni];
           if (fn < 0 || fn === f0 || (fn >> 16) !== body0) continue;
           if (n0x * nxBuf[ni] + n0y * nyBuf[ni] + n0z * nzBuf[ni] < 0.70) continue;
-          const oi = idx - dOff;
-          const fo = faceBuf[oi];
-          let stepDz = 0;
-          let localSlope = 0;
-          if (fo === f0) {
-            localSlope = Math.abs(z0 - depth[oi]);
-            const zExtrap = 2 * z0 - depth[oi];
-            stepDz = zExtrap - depth[ni];
-          } else if (fo >= 0 && fo !== f0 && (fo >> 16) === body0) {
-            stepDz = z0 - 0.5 * (depth[ni] + depth[oi]);
-          } else {
-            stepDz = z0 - depth[ni];
-          }
-          if (stepDz > Math.max(cavMinDz, localSlope * 3.0) && stepDz < cavMaxDz) deeperCount++;
-          else if (-stepDz > Math.max(cavMinDz, localSlope * 3.0) && -stepDz < rimMaxDz) shallowerCount++;
-          if (stepDz > Math.max(stepCliffMinDz, localSlope * 3.0)) cliffRecessCount++;
+          const dxPx = k === 0 ? -stride : k === 1 ? stride : 0;
+          const dyPx = k === 2 ? -stride : k === 3 ? stride : 0;
+          evalMidPlaneStep(x, y, z0, n0x, n0y, n0z, dxPx, dyPx, ni);
+          const cavThresh = Math.max(cavMinDz, stepChord * 0.14);
+          if (stepGap > cavThresh && stepGap < cavMaxDz) deeperCount++;
+          else if (-stepGap > cavThresh && -stepGap < rimMaxDz) shallowerCount++;
+          if (stepAbsMF > 0.22 && stepGap > Math.max(stepCliffMinDz, stepChord * 0.14)) cliffRecessCount++;
         }
         // Check wider 3-stride neighborhood so narrow recessed slits/steps read distinctly darker than raised noses (#6042).
-        const wallReach = stride * 3;
         if (cliffRecessCount === 0 && x >= wallReach && x < W - wallReach && y >= wallReach && y < H - wallReach) {
           let tallWalls = 0;
           for (let k = 0; k < 4; k++) {
             const dOff = k === 0 ? -wallReach : k === 1 ? wallReach : k === 2 ? -wallReach * W : wallReach * W;
             const ni = idx + dOff;
             const fn = faceBuf[ni];
-            if (fn >= 0 && fn !== f0 && (fn >> 16) === body0 && z0 - depth[ni] > stepCliffMinDz) {
+            if (fn < 0 || fn === f0 || (fn >> 16) !== body0) continue;
+            if (n0x * nxBuf[ni] + n0y * nyBuf[ni] + n0z * nzBuf[ni] < 0.70) continue;
+            const dxPx = k === 0 ? -wallReach : k === 1 ? wallReach : 0;
+            const dyPx = k === 2 ? -wallReach : k === 3 ? wallReach : 0;
+            evalMidPlaneStep(x, y, z0, n0x, n0y, n0z, dxPx, dyPx, ni);
+            if (stepAbsMF > 0.22 && stepGap > Math.max(stepCliffMinDz, stepChord * 0.18)) {
               tallWalls++;
             }
           }
