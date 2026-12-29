@@ -189,9 +189,116 @@ function tryExactNurbsCircle(
   return { center: [cx, cy, cz], radius: r0 };
 }
 
-function collectFaceExtentInfo(
+function evalNurbsCurve3D(
+  curve: NonNullable<Brep['edges'][number]['curve']>,
+  u: number,
+): [number, number, number] | null {
+  const cps = curve.controlPoints;
+  const knots = curve.knots;
+  const p = curve.degree;
+  const n = cps.length;
+  if (n < p + 1 || !knots || knots.length < n + p + 1) return null;
+  const w = curve.weights;
+  const uMin = knots[p];
+  const uMax = knots[n];
+  if (!Number.isFinite(uMin) || !Number.isFinite(uMax) || uMax <= uMin) return null;
+  const uu = Math.min(uMax, Math.max(uMin, u));
+  let span = p;
+  if (uu >= uMax) {
+    span = n - 1;
+  } else {
+    while (span + 1 < n && knots[span + 1] <= uu) span++;
+  }
+  const N = new Array<number>(p + 1).fill(0);
+  N[0] = 1;
+  const left = new Array<number>(p + 1).fill(0);
+  const right = new Array<number>(p + 1).fill(0);
+  for (let j = 1; j <= p; j++) {
+    left[j] = uu - knots[span + 1 - j];
+    right[j] = knots[span + j] - uu;
+    let saved = 0;
+    for (let r = 0; r < j; r++) {
+      const denom = right[r + 1] + left[j - r];
+      const temp = denom > 1e-15 ? N[r] / denom : 0;
+      N[r] = saved + right[r + 1] * temp;
+      saved = left[j - r] * temp;
+    }
+    N[j] = saved;
+  }
+  let x = 0, y = 0, z = 0, ws = 0;
+  for (let j = 0; j <= p; j++) {
+    const idx = span - p + j;
+    const wi = w ? (w[idx] ?? 1) : 1;
+    const b = N[j] * wi;
+    x += b * cps[idx][0];
+    y += b * cps[idx][1];
+    z += b * cps[idx][2];
+    ws += b;
+  }
+  if (!Number.isFinite(ws) || Math.abs(ws) <= 1e-15) return null;
+  return [x / ws, y / ws, z / ws];
+}
+
+function circumcircle3D(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  c: readonly [number, number, number],
+): { center: [number, number, number]; radius: number } | null {
+  const ab: [number, number, number] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const ac: [number, number, number] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const cr = cross3Arr(ab, ac);
+  const crSq = dot3Arr(cr, cr);
+  if (!Number.isFinite(crSq) || crSq <= 1e-12) return null;
+  const abSq = dot3Arr(ab, ab);
+  const acSq = dot3Arr(ac, ac);
+  const t1 = cross3Arr(cr, ab);
+  const t2 = cross3Arr(ac, cr);
+  const inv = 1 / (2 * crSq);
+  const cx = a[0] + (t1[0] * acSq + t2[0] * abSq) * inv;
+  const cy = a[1] + (t1[1] * acSq + t2[1] * abSq) * inv;
+  const cz = a[2] + (t1[2] * acSq + t2[2] * abSq) * inv;
+  const r = Math.hypot(a[0] - cx, a[1] - cy, a[2] - cz);
+  if (!Number.isFinite(r) || r <= 1e-4) return null;
+  return { center: [cx, cy, cz], radius: r };
+}
+
+function tryFitArcCircleAndSamples(
+  curve: NonNullable<Brep['edges'][number]['curve']>,
+): { circle: { center: [number, number, number]; radius: number } | null; samples: [number, number, number][] } {
+  const exact = tryExactNurbsCircle(curve);
+  const knots = curve.knots;
+  const p = curve.degree;
+  const n = curve.controlPoints.length;
+  const samples: [number, number, number][] = [];
+  if (knots && knots.length >= n + p + 1 && knots[n] > knots[p]) {
+    const u0 = knots[p];
+    const u1 = knots[n];
+    const steps = p >= 2 ? 8 : 2;
+    for (let k = 0; k <= steps; k++) {
+      const pt = evalNurbsCurve3D(curve, u0 + ((u1 - u0) * k) / steps);
+      if (pt) samples.push(pt);
+    }
+  }
+  if (exact) return { circle: exact, samples };
+  if (p < 2 || samples.length < 5) return { circle: null, samples };
+  const p0 = samples[0];
+  const pEnd = samples[samples.length - 1];
+  const closed = Math.hypot(p0[0] - pEnd[0], p0[1] - pEnd[1], p0[2] - pEnd[2]) <= 1e-4;
+  const fit = closed
+    ? circumcircle3D(samples[0], samples[Math.floor(samples.length / 3)], samples[Math.floor((2 * samples.length) / 3)])
+    : circumcircle3D(p0, samples[Math.floor(samples.length / 2)], pEnd);
+  if (!fit) return { circle: null, samples };
+  const tol = Math.max(2e-3, fit.radius * 2e-3);
+  for (const s of samples) {
+    const d = Math.hypot(s[0] - fit.center[0], s[1] - fit.center[1], s[2] - fit.center[2]);
+    if (Math.abs(d - fit.radius) > tol) return { circle: null, samples };
+  }
+  return { circle: fit, samples };
+}
+
+function collectCoplanarFacesExtentInfo(
   brep: Brep,
-  face: Brep['faces'][number],
+  faces: readonly Brep['faces'][number][],
   normal: readonly [number, number, number],
   uAxis: readonly [number, number, number],
   vAxis: readonly [number, number, number],
@@ -201,40 +308,45 @@ function collectFaceExtentInfo(
   const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
   const vertById = new Map(brep.vertices.map((v) => [v.id, v]));
 
-  let bestCircle: { center: [number, number, number]; radius: number } | null = null;
+  const circles: { center: [number, number, number]; radius: number; isFullCircle: boolean }[] = [];
   const pts: [number, number, number][] = [];
+  const visitedEdges = new Set<string>();
 
-  for (const lid of face.loops) {
-    const loop = loopById.get(lid);
-    if (!loop) continue;
-    for (const cid of loop.coedges) {
-      const ce = coedgeById.get(cid);
-      const e = ce ? edgeById.get(ce.edge) : undefined;
-      if (!e) continue;
-      const exactCircle = e.curve ? tryExactNurbsCircle(e.curve) : null;
-      if (exactCircle) {
-        if (!bestCircle || exactCircle.radius > bestCircle.radius) {
-          bestCircle = exactCircle;
+  for (const face of faces) {
+    for (const lid of face.loops) {
+      const loop = loopById.get(lid);
+      if (!loop) continue;
+      for (const cid of loop.coedges) {
+        const ce = coedgeById.get(cid);
+        const e = ce ? edgeById.get(ce.edge) : undefined;
+        if (!e || visitedEdges.has(e.id)) continue;
+        visitedEdges.add(e.id);
+        if (e.curve) {
+          const isFullCircle = tryExactNurbsCircle(e.curve) !== null;
+          const { circle, samples } = tryFitArcCircleAndSamples(e.curve);
+          if (circle) circles.push({ ...circle, isFullCircle });
+          if (samples.length > 0) {
+            for (const sp of samples) pts.push(sp);
+          } else if (e.curve.controlPoints) {
+            for (const cp of e.curve.controlPoints) pts.push([cp[0], cp[1], cp[2]]);
+          }
         }
-      } else if (e.curve?.controlPoints) {
-        for (const cp of e.curve.controlPoints) {
-          pts.push([cp[0], cp[1], cp[2]]);
+        for (const vid of e.vertices) {
+          const vp = vertById.get(vid)?.point;
+          if (vp) pts.push([vp[0], vp[1], vp[2]]);
         }
-      }
-      for (const vid of e.vertices) {
-        const vp = vertById.get(vid)?.point;
-        if (vp) pts.push([vp[0], vp[1], vp[2]]);
       }
     }
   }
 
-  if (bestCircle && pts.length <= 4) {
-    const c = bestCircle.center;
+  const fullCircles = circles.filter((c) => c.isFullCircle).sort((a, b) => b.radius - a.radius);
+  if (fullCircles.length > 0 && pts.length <= 16) {
+    const c = fullCircles[0].center;
     return {
       avgProj: dot3Arr(c, normal),
       centerU: dot3Arr(c, uAxis),
       centerV: dot3Arr(c, vAxis),
-      maxRadius: bestCircle.radius,
+      maxRadius: fullCircles[0].radius,
     };
   }
 
@@ -256,21 +368,74 @@ function collectFaceExtentInfo(
   avgProj /= pts.length;
   const halfU = 0.5 * (maxU - minU);
   const halfV = 0.5 * (maxV - minV);
+  const centerU = 0.5 * (minU + maxU);
+  const centerV = 0.5 * (minV + maxV);
   const polyMaxR = Math.min(halfU, halfV);
-  if (bestCircle && bestCircle.radius > polyMaxR + 1e-3) {
+
+  // Pick the outermost circle/arc whose center matches the merged coplanar group's center
+  // (recovers exact bezel/ring radius across 2x180° / 3x120° / 4x90° revolved split faces, #6032).
+  let bestCenteredCircle: { center: [number, number, number]; radius: number } | null = null;
+  for (const c of circles) {
+    const cu = dot3Arr(c.center, uAxis);
+    const cv = dot3Arr(c.center, vAxis);
+    const withinBox = cu >= minU - 1e-2 && cu <= maxU + 1e-2 && cv >= minV - 1e-2 && cv <= maxV + 1e-2;
+    const centerDist = Math.hypot(cu - centerU, cv - centerV);
+    const nearCenter = centerDist <= Math.max(0.5, c.radius * 0.15);
+    const fitsExtent = c.radius <= Math.max(halfU, halfV) + 0.5;
+    if (withinBox && nearCenter && fitsExtent) {
+      if (!bestCenteredCircle || c.radius > bestCenteredCircle.radius) {
+        bestCenteredCircle = c;
+      }
+    }
+  }
+  if (bestCenteredCircle && bestCenteredCircle.radius >= polyMaxR - 1e-2) {
     return {
-      avgProj: dot3Arr(bestCircle.center, normal),
-      centerU: dot3Arr(bestCircle.center, uAxis),
-      centerV: dot3Arr(bestCircle.center, vAxis),
-      maxRadius: bestCircle.radius,
+      avgProj: dot3Arr(bestCenteredCircle.center, normal),
+      centerU: dot3Arr(bestCenteredCircle.center, uAxis),
+      centerV: dot3Arr(bestCenteredCircle.center, vAxis),
+      maxRadius: bestCenteredCircle.radius,
+    };
+  }
+  if (fullCircles.length > 0 && fullCircles[0].radius > polyMaxR + 1e-3) {
+    return {
+      avgProj: dot3Arr(fullCircles[0].center, normal),
+      centerU: dot3Arr(fullCircles[0].center, uAxis),
+      centerV: dot3Arr(fullCircles[0].center, vAxis),
+      maxRadius: fullCircles[0].radius,
     };
   }
   return {
     avgProj,
-    centerU: 0.5 * (minU + maxU),
-    centerV: 0.5 * (minV + maxV),
+    centerU,
+    centerV,
     maxRadius: polyMaxR,
   };
+}
+
+function facePlaneOffset(brep: Brep, face: Brep['faces'][number], normal: readonly [number, number, number]): number | null {
+  const loopById = new Map(brep.loops.map((l) => [l.id, l]));
+  const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
+  const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
+  const vertById = new Map(brep.vertices.map((v) => [v.id, v]));
+  let sum = 0;
+  let count = 0;
+  for (const lid of face.loops) {
+    const loop = loopById.get(lid);
+    if (!loop) continue;
+    for (const cid of loop.coedges) {
+      const ce = coedgeById.get(cid);
+      const e = ce ? edgeById.get(ce.edge) : undefined;
+      if (!e) continue;
+      for (const vid of e.vertices) {
+        const vp = vertById.get(vid)?.point;
+        if (vp) {
+          sum += dot3Arr(vp, normal);
+          count++;
+        }
+      }
+    }
+  }
+  return count > 0 ? sum / count : null;
 }
 
 export function extractTargetPlanarHost(
@@ -297,16 +462,30 @@ export function extractTargetPlanarHost(
   let bestInfo: { avgProj: number; centerU: number; centerV: number; maxRadius: number } | null = null;
 
   for (const sideVec of candidateSideVecs) {
+    // Group coplanar faces sharing normal (align >= 0.98, mutual dot >= 0.9999) and plane offset (<= 1e-4 mm) (#6032).
+    const groups: { normal: [number, number, number]; align: number; offset: number; faces: Brep['faces'][number][] }[] = [];
     for (const face of brep.faces) {
       const a = face.analytic;
       if (!a || a.kind !== 'plane') continue;
       const n = normalize3Arr([a.normal[0], a.normal[1], a.normal[2]]);
       const align = dot3Arr(n, sideVec);
       if (align < 0.98) continue;
-      const { uAxis, vAxis } = basisForPlanarHost(n, hostRot);
-      const info = collectFaceExtentInfo(brep, face, n, uAxis, vAxis);
+      const offset = facePlaneOffset(brep, face, n);
+      if (offset === null) continue;
+      const existing = groups.find(
+        (g) => dot3Arr(g.normal, n) >= 0.9999 && Math.abs(g.offset - offset) <= 1e-4,
+      );
+      if (existing) {
+        existing.faces.push(face);
+      } else {
+        groups.push({ normal: n, align, offset, faces: [face] });
+      }
+    }
+    for (const grp of groups) {
+      const { uAxis, vAxis } = basisForPlanarHost(grp.normal, hostRot);
+      const info = collectCoplanarFacesExtentInfo(brep, grp.faces, grp.normal, uAxis, vAxis);
       if (!info) continue;
-      const projAlongSide = info.avgProj * align;
+      const projAlongSide = info.avgProj * grp.align;
       if (
         projAlongSide > bestScore + 1e-4 ||
         (Math.abs(projAlongSide - bestScore) <= 1e-4 && info.maxRadius > bestMaxRadius + 1e-4)
@@ -314,7 +493,7 @@ export function extractTargetPlanarHost(
         matchedSideVec = sideVec;
         bestScore = projAlongSide;
         bestMaxRadius = info.maxRadius;
-        bestNormal = n;
+        bestNormal = grp.normal;
         bestUAxis = uAxis;
         bestVAxis = vAxis;
         bestInfo = info;

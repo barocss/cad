@@ -1,37 +1,19 @@
 import { type ModelNode, type Side, type SweepCurvePath } from '@barocss/cad-model/doc';
 import { signaturesOf, toSig, type Sig } from '@barocss/cad-model/engine';
 import {
-  assertAllowedKvKeys,
-  dot3,
-  evalLengthExpr,
-  parseColor,
-  parseIdent,
-  parseKvArgs,
-  parseQuotedString,
-  parseStrictBool,
-  parseVec3,
-  splitTopLevelCommas,
+  assertAllowedKvKeys, dot3, evalLengthExpr, parseColor, parseIdent, parseKvArgs,
+  parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas,
 } from './parseHelpers.js';
 import { formatRefCandidatesSuffix, resolvePersistentFaceToken } from './edgeKeyMatching.js';
 import { resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
-const VALID_SPLIT_KEYS: ReadonlySet<string> = new Set([
-  'plane', 'axis', 'normal', 'at', 'keep', 'as',
-]);
-const VALID_OFFSET_FACE_KEYS: ReadonlySet<string> = new Set([
-  'face', 'd', 'distance', 'as',
-]);
-const VALID_DELETE_FACE_KEYS: ReadonlySet<string> = new Set([
-  'face', 'faces', 'generalized', 'expand_coaxial', 'as',
-]);
-const VALID_SPLIT_FACE_KEYS: ReadonlySet<string> = new Set([
-  'face', 'pull', 'curve', 'curves', 'dir', 'names', 'as',
-]);
-const VALID_PAINT_FACE_KEYS: ReadonlySet<string> = new Set([
-  'face', 'faces', 'side', 'color', 'material',
-]);
+const VALID_SPLIT_KEYS: ReadonlySet<string> = new Set(['plane', 'axis', 'normal', 'at', 'tool', 'gap', 'keep', 'as']);
+const VALID_OFFSET_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'd', 'distance', 'as']);
+const VALID_DELETE_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'faces', 'generalized', 'expand_coaxial', 'as']);
+const VALID_SPLIT_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'pull', 'curve', 'curves', 'dir', 'names', 'as']);
+const VALID_PAINT_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'faces', 'side', 'color', 'material']);
 
 function expandHex6(raw: string, label: string): string {
   const parsed = parseColor(raw);
@@ -604,9 +586,143 @@ function emitSplit(
     }
     throw new Error(`Unknown body "${targetId}" in split`);
   }
+  if (kv.tool !== undefined) {
+    if (kv.plane !== undefined || kv.axis !== undefined || kv.normal !== undefined || kv.at !== undefined) {
+      throw new Error('split cannot combine tool= with plane=/axis=/normal=/at=');
+    }
+    const toolId = parseIdent(kv.tool);
+    if (!toolId) throw new Error(`Invalid split tool "${kv.tool}" (expected cutter body identifier)`);
+    const toolRec = localBodies.get(toolId);
+    if (!toolRec || toolRec.consumed) {
+      throw new Error(`Unknown cutter body "${toolId}" in split tool=`);
+    }
+    if (toolId === targetId || (toolRec.nodeIdx === targetRec.nodeIdx && (toolRec.side ?? 'solid') === (targetRec.side ?? 'solid'))) {
+      throw new Error(`Cannot split body "${targetId}" with itself`);
+    }
+    const keepRaw = kv.keep !== undefined ? unquote(kv.keep).toLowerCase() : 'both';
+    if (keepRaw !== 'both' && keepRaw !== 'inside' && keepRaw !== 'outside') {
+      throw new Error(`Invalid split tool keep "${keepRaw}" (expected both | inside | outside)`);
+    }
+    if (tupleAlias && keepRaw !== 'both') {
+      throw new Error(`split with keep=${keepRaw} expects a single alias "as <id>", not a 2-tuple`);
+    }
+    const gap = kv.gap !== undefined ? evalLengthExpr(kv.gap, env, 'split gap') : 0;
+    if (!Number.isFinite(gap) || gap < 0) {
+      throw new Error(`Invalid split gap "${kv.gap}" (expected finite number >= 0)`);
+    }
+    if (gap > 0 && keepRaw !== 'both') {
+      throw new Error('split gap= requires keep=both');
+    }
+    const outId = tupleAlias ? targetId : resolveAlias(kv, trailingAlias, targetId, 'split', localBodies);
+    const targetRef = { node: targetRec.nodeIdx, side: targetRec.side ?? ('solid' as Side) };
+    const toolRef = { node: toolRec.nodeIdx, side: toolRec.side ?? ('solid' as Side) };
+    let partingDir: [number, number, number] = [0, 0, 1];
+    let inNode: ModelNode = { kind: 'intersect', left: targetRef, right: toolRef };
+    let outNode: ModelNode = { kind: 'difference', parent: targetRef, tool: toolRef };
+    let baseInNode: ModelNode | undefined;
+    let baseOutNode: ModelNode | undefined;
+    if (gap > 1e-6) {
+      const pIn = ctx.tryExtraNodeSlice(inNode);
+      const pOut = ctx.tryExtraNodeSlice(outNode);
+      if (!pIn.ok) throw new Error(`split failed on "${targetId}" (inside): ${pIn.errorMessage}`);
+      if (!pOut.ok) throw new Error(`split failed on "${targetId}" (outside): ${pOut.errorMessage}`);
+      const cOf = (b: SliceBody): [number, number, number] => [
+        0.5 * (b.mesh.bounds.min[0] + b.mesh.bounds.max[0]),
+        0.5 * (b.mesh.bounds.min[1] + b.mesh.bounds.max[1]),
+        0.5 * (b.mesh.bounds.min[2] + b.mesh.bounds.max[2]),
+      ];
+      const cIn = cOf(pIn.body);
+      const cOut = cOf(pOut.body);
+      const dx = cOut[0] - cIn[0], dy = cOut[1] - cIn[1], dz = cOut[2] - cIn[2];
+      const dLen = Math.hypot(dx, dy, dz);
+      if (!(dLen >= 1e-3)) {
+        throw new Error(`split gap=${gap} requires a parting cutter separating inside and outside halves along a distinct direction`);
+      }
+      const ux = dx / dLen, uy = dy / dLen, uz = dz / dLen;
+      partingDir = Math.abs(ux) >= 0.95
+        ? [ux >= 0 ? 1 : -1, 0, 0]
+        : Math.abs(uy) >= 0.95
+          ? [0, uy >= 0 ? 1 : -1, 0]
+          : Math.abs(uz) >= 0.95
+            ? [0, 0, uz >= 0 ? 1 : -1]
+            : [ux, uy, uz];
+      baseInNode = inNode;
+      baseOutNode = outNode;
+    }
+    if (keepRaw === 'both') {
+      const inId = tupleAlias ? tupleAlias[0] : `${outId}_in`;
+      const outHalfId = tupleAlias ? tupleAlias[1] : `${outId}_out`;
+      if (inId === outHalfId) {
+        throw new Error(`split keep=both requires two distinct half identifiers, got duplicate "${inId}"`);
+      }
+      const exIn = localBodies.get(inId);
+      const exOut = localBodies.get(outHalfId);
+      if ((exIn && inId !== targetId && inId !== toolId) || (exOut && outHalfId !== targetId && outHalfId !== toolId)) {
+        throw new Error(`Duplicate body identifier "${exIn && inId !== targetId && inId !== toolId ? inId : outHalfId}" from split keep=both`);
+      }
+      let inIdx: number;
+      let outIdx: number;
+      if (gap > 1e-6 && baseInNode && baseOutNode) {
+        // De Morgan gap kerf: inside = (hull ∩ cutter) ∩ (cutter - h·u), outside = (hull \ cutter) \ (cutter + h·u)
+        // guarantees inside ∩ outside = ∅ with zero ghost slivers at cutter back faces (#6035).
+        const h = gap * 0.5;
+        const baseInIdx = ctx.pushNode(baseInNode);
+        const baseOutIdx = ctx.pushNode(baseOutNode);
+        const inShiftIdx = ctx.pushNode({ kind: 'translate', parent: toolRef, offset: [-partingDir[0] * h || 0, -partingDir[1] * h || 0, -partingDir[2] * h || 0] });
+        const outShiftIdx = ctx.pushNode({ kind: 'translate', parent: toolRef, offset: [partingDir[0] * h || 0, partingDir[1] * h || 0, partingDir[2] * h || 0] });
+        inNode = { kind: 'intersect', left: { node: baseInIdx, side: 'solid' }, right: { node: inShiftIdx, side: 'solid' } };
+        outNode = { kind: 'difference', parent: { node: baseOutIdx, side: 'solid' }, tool: { node: outShiftIdx, side: 'solid' } };
+        const pIn2 = ctx.tryExtraNodeSlice(inNode);
+        if (!pIn2.ok) throw new Error(`split failed on "${targetId}" (inside gap=${gap}): ${pIn2.errorMessage}`);
+        const pOut2 = ctx.tryExtraNodeSlice(outNode);
+        if (!pOut2.ok) throw new Error(`split failed on "${targetId}" (outside gap=${gap}): ${pOut2.errorMessage}`);
+        inIdx = ctx.pushNode(inNode);
+        outIdx = ctx.pushNode(outNode);
+      } else {
+        const pIn = ctx.tryExtraNodeSlice(inNode);
+        if (!pIn.ok) throw new Error(`split failed on "${targetId}" (inside): ${pIn.errorMessage}`);
+        const pOut = ctx.tryExtraNodeSlice(outNode);
+        if (!pOut.ok) throw new Error(`split failed on "${targetId}" (outside): ${pOut.errorMessage}`);
+        inIdx = ctx.pushNode(inNode);
+        outIdx = ctx.pushNode(outNode);
+      }
+      targetRec.consumed = true;
+      toolRec.consumed = true;
+      if (!tupleAlias) {
+        localBodies.set(outId, {
+          nodeIdx: inIdx,
+          rootIdx: targetRec.rootIdx,
+          consumed: true,
+          splitGroup: { posId: inId, negId: outHalfId, normal: partingDir },
+          color: targetRec.color,
+          material: targetRec.material,
+        });
+      }
+      localBodies.set(inId, { nodeIdx: inIdx, rootIdx: targetRec.rootIdx, side: 'solid', consumed: false, color: targetRec.color, material: targetRec.material });
+      localBodies.set(outHalfId, { nodeIdx: outIdx, rootIdx: targetRec.rootIdx, side: 'solid', consumed: false, color: targetRec.color, material: targetRec.material });
+      return;
+    }
+    const keptNode = keepRaw === 'inside' ? inNode : outNode;
+    const probe = ctx.tryExtraNodeSlice(keptNode);
+    if (!probe.ok) throw new Error(`split failed on "${targetId}": ${probe.errorMessage}`);
+    const keptIdx = ctx.pushNode(keptNode);
+    toolRec.consumed = true;
+    if (outId === targetId) {
+      targetRec.nodeIdx = keptIdx;
+      targetRec.side = 'solid';
+      targetRec.loftMeta = undefined;
+    } else {
+      targetRec.consumed = true;
+      localBodies.set(outId, { nodeIdx: keptIdx, rootIdx: targetRec.rootIdx, side: 'solid', consumed: false, color: targetRec.color, material: targetRec.material });
+    }
+    return;
+  }
+  if (kv.gap !== undefined) {
+    throw new Error('split gap= is only supported with tool=<cutterBodyId> and keep=both');
+  }
   const specCount = Number(kv.plane !== undefined) + Number(kv.axis !== undefined) + Number(kv.normal !== undefined);
   if (specCount !== 1) {
-    throw new Error('split requires exactly one of plane=xy|xz|yz, axis=x|y|z, or normal=[nx,ny,nz]');
+    throw new Error('split requires exactly one of plane=xy|xz|yz, axis=x|y|z, normal=[nx,ny,nz], or tool=<cutterBodyId>');
   }
   let axis: 'x' | 'y' | 'z' = 'z';
   let normal: [number, number, number] | undefined;

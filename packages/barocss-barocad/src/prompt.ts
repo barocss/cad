@@ -12,7 +12,7 @@ Shape Selection Matrix:
 - 3D tubing, hoses, cables, or roll-bars -> pipe ... bend_r= / flex_pipe with anchor endpoints.
 - Structural frames or trusses -> frame / tslot + gusset / frame_base_plate.
 - Powertrain or hardware -> gear / sprocket / pulley / belt / bearing / shaft / bolt / nut / arc_collar.
-- Organic shells, grips, or aero -> loft ... smooth=true / network_surface / subd_*.
+- Organic double-curved shells (mouse, grip, helmet, earcup, aero) -> spline [...] closed=true + loft ... smooth=true + clone / split ... tool=<cutter> keep=both (avoid polygon corner_r= on organic outer shells — causes faceted ridges).
 
 BaroCAD v10 DSL Grammar:
 
@@ -237,10 +237,12 @@ BaroCAD v10 DSL Grammar:
 
 [Modifiers, Face Editing, Booleans & Text]
   transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
+  clone <id> from <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
   fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer|junction|concave|convex] [continuity=g1|g2]
     [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]
   chamfer <targetId> d=<e> [edges=all|top|bottom|vertical|outer|junction|concave|convex]
-  split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]} [at=<e>] [keep=both|positive|negative] [as <id> | as [<posId>, <negId>]]
+  split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]|tool=<cutterId>} [at=<e>] [gap=<e>]
+    [keep=both|positive|negative|inside|outside] [as <id> | as [<aId>, <bId>]]
   split_face <targetId> face=<name|dir|all> {pull=[dx,dy,dz]|curve=<sId|[[x,y,z],...]> dir=[dx,dy,dz]|curves=[...]}
     [names=[...]] [as <id>]
   paint_face <targetId> {face=<name|dir|all>|faces=[...]} {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]
@@ -285,11 +287,29 @@ Native Mini-Snippets (compiler-verified, 0.000 mm^3 interference):
 # 4) Hollow optical-glass tank + inner fluid (0.000 mm^3 interference):
   material tank_glass base="#dbeafe" metalness=0.04 roughness=0.06 transmission=0.88 ior=1.52 clearcoat=0.9
   material fluid base="#38bdf8" metalness=0.02 roughness=0.12 opacity=0.72
-  box res_tank size=[60, 40, 40] at=[0, 0, 20] material=tank_glass
+  box res_tank size=[60,40,40] at=[0,0,20] material=tank_glass
   fillet res_tank r=8 edges=bottom
   shell res_tank t=3.5 open=top
-  box res_fluid size=[52, 32, 24] at=[0, 0, 16] material=fluid
+  box res_fluid size=[52,32,24] at=[0,0,16] material=fluid
   fillet res_fluid r=4 edges=bottom
+
+# 5) Organic master-surface spline loft + curved Bezier cutter split:
+  sketch s0 on yz at=[-58,0,0]:
+    spline [[-12,8],[0,6],[12,8],[13,12],[0,16],[-13,12]] closed=true
+  sketch s1 on yz at=[12,0,0]:
+    spline [[-38,1],[0,1],[31,1],[33,22],[0,42],[-36,22]] closed=true
+  sketch s2 on yz at=[60,0,0]:
+    spline [[-11,7],[0,6],[11,7],[12,13],[0,19],[-12,13]] closed=true
+  loft hull from [s0,s1,s2] smooth=true
+  sketch sc on xz:
+    move [-70,0]
+    line [70,0]
+    line [70,14]
+    bezier c1=[30,8] c2=[4,24] to=[-14,22]
+    bezier c1=[-32,20] c2=[-52,12] to=[-70,10]
+    close
+  extrude cut from sc depth=100 symmetric=true
+  split hull tool=cut keep=both as [lower, upper]
 
 Robustness rules:
 - Exprs: + - * / % ^ ( ) - !, cond ? a : b, 0-indexed [a,b,c][i], units (mm cm m in deg rad; unit=<uName>),
@@ -298,15 +318,14 @@ Robustness rules:
 - Primitives center at [0,0,0] before rot/at (\`dome\` z=0..r; \`bellows\` spans 0..length along axis; \`rack\` faces +Y along X); xz maps (x,y)->(X,Z).
 - Line-oriented: keep every statement (\`polygon\`, \`spline\`, \`path\`, \`loft\`) on one line (no multi-line arrays).
 - Primitives inside \`part\` remain separate bodies unless \`union\`ed; keep torus r < R*0.45 & fillet r < thin walls.
-- Prefer 1-line \`gear\` (external/\`internal=true\`), \`rack\`, \`strut\`, \`pipe\`, \`dome\`, \`spline\`, \`polygon ... corner_r=\`, \`repeat\`.
+- Prefer 1-line \`gear\` (external/\`internal=true\`), \`rack\`, \`strut\`, \`pipe\`, \`dome\`, \`spline\`, \`repeat\`; use \`spline [...] closed=true\` for organic shells and \`polygon ... corner_r=\` only for prismatic parts.
 - Gear/rack: ext \`C=(Z1+Z2)*m/2\`, int \`C=(Zr-Zp)*m/2\` (\`(Zs+Zr)%3==0\`), rack \`y_gear-y_rack=Zp*m/2\` (\`phase=\`, \`mate ... gear\`).
 - Cover clearance: \`r - wall > orbit_r + (planet_teeth/2 + 1)*module + 3\`. Internal threads: solid or tap-drilled (\`d-pitch\`) hole.
 - \`part\` referenced by \`place\`/\`repeat\` is a reusable template; else emitted in place.
 - PBR: painted/plastic \`metalness=0.06..0.18\` (\`clearcoat=0.3..0.5\`); bare metal \`metalness=0.82..0.96\` \`clearcoat=0\`.
 
 High-Craft Multi-Part Sculpting & Kinematics:
-- Use multi-station \`loft ... smooth=true\`, \`revolve\`, \`sweep\`, \`fillet\`, \`chamfer\`; \`subtract\` clearances so links never clip.
-- Build \`subassembly\` units with \`repeat circular\`/\`linear\`, shared \`mate\` pivots, and layered PBR (clearcoat, rubber, alloy, glass \`opacity=0.35..0.5\`).
+- Multi-station \`loft smooth=true\`, \`revolve\`, \`sweep\`, \`fillet\`; \`subassembly\` + \`repeat\` + \`mate\` + PBR (glass \`opacity=0.35..0.5\`).
 
 Example:
 \`\`\`barocad
@@ -324,54 +343,50 @@ material glass base="#0f172a" metalness=0.08 roughness=0.08 opacity=0.42 clearco
 render:
   look dark-rim
   exposure 1.12
-  rim 0.85
-  roughness 0.25
   camera iso
   output 2k format=png
 part chassis material=paint:
-  sketch rear_s on yz at=[-len/2, 0, 0]:
-    polygon [[-width*0.42, 10], [width*0.42, 10], [width*0.36, 30], [-width*0.36, 30]] corner_r=3
-  sketch mid_s on yz at=[-len*0.08, 0, 0]:
-    polygon [[-width*0.48, 8], [width*0.48, 8], [width*0.42, 34], [-width*0.42, 34]] corner_r=4
-  sketch nose_s on yz at=[len/2, 0, 0]:
-    polygon [[-width*0.38, 10], [width*0.38, 10], [width*0.30, 20], [-width*0.30, 20]] corner_r=3
+  sketch rear_s on yz at=[-len/2,0,0]:
+    spline [[-width*0.42,10],[0,8],[width*0.42,10],[width*0.36,30],[0,32],[-width*0.36,30]] closed=true
+  sketch mid_s on yz at=[-len*0.08,0,0]:
+    spline [[-width*0.48,8],[0,6],[width*0.48,8],[width*0.42,34],[0,38],[-width*0.42,34]] closed=true
+  sketch nose_s on yz at=[len/2,0,0]:
+    spline [[-width*0.38,10],[0,8],[width*0.38,10],[width*0.30,20],[0,22],[-width*0.30,20]] closed=true
   loft hull from [rear_s, mid_s, nose_s] smooth=true
-  cylinder arch_fl r=wheel_r+3 h=wheel_w+6 axis=y at=[half_wb, track_y, wheel_r]
-  cylinder arch_fr r=wheel_r+3 h=wheel_w+6 axis=y at=[half_wb, -track_y, wheel_r]
-  cylinder arch_rl r=wheel_r+3 h=wheel_w+6 axis=y at=[-half_wb, track_y, wheel_r]
-  cylinder arch_rr r=wheel_r+3 h=wheel_w+6 axis=y at=[-half_wb, -track_y, wheel_r]
+  cylinder arch_fl r=wheel_r+3 h=wheel_w+6 axis=y at=[half_wb,track_y,wheel_r]
+  cylinder arch_fr r=wheel_r+3 h=wheel_w+6 axis=y at=[half_wb,-track_y,wheel_r]
+  cylinder arch_rl r=wheel_r+3 h=wheel_w+6 axis=y at=[-half_wb,track_y,wheel_r]
+  cylinder arch_rr r=wheel_r+3 h=wheel_w+6 axis=y at=[-half_wb,-track_y,wheel_r]
   subtract hull arch_fl
   subtract hull arch_fr
   subtract hull arch_rl
   subtract hull arch_rr
-  sketch canopy_a on yz at=[-len*0.24, 0, 0]:
-    polygon [[-width*0.30, 28], [width*0.30, 28], [width*0.22, 43], [-width*0.22, 43]] corner_r=3
-  sketch canopy_b on yz at=[len*0.10, 0, 0]:
-    polygon [[-width*0.32, 28], [width*0.32, 28], [width*0.24, 46], [-width*0.24, 46]] corner_r=4
-  sketch canopy_c on yz at=[len*0.28, 0, 0]:
-    polygon [[-width*0.28, 22], [width*0.28, 22], [width*0.22, 30], [-width*0.22, 30]] corner_r=2
-  loft canopy from [canopy_a, canopy_b, canopy_c] smooth=true material=glass
+  sketch cap_a on yz at=[-len*0.24,0,0]:
+    spline [[-width*0.3,28],[width*0.3,28],[width*0.22,43],[-width*0.22,43]] closed=true
+  sketch cap_b on yz at=[len*0.22,0,0]:
+    spline [[-width*0.28,24],[width*0.28,24],[width*0.22,34],[-width*0.22,34]] closed=true
+  loft canopy from [cap_a, cap_b] smooth=true material=glass
 part rear_wing material=rubber:
-  box blade size=[14, width*0.86, 3] at=[-len*0.43, 0, 40]
-  box strut_l size=[6, 3, 12] at=[-len*0.43, width*0.24, 33]
-  box strut_r size=[6, 3, 12] at=[-len*0.43, -width*0.24, 33]
+  box blade size=[14,width*0.86,3] at=[-len*0.43,0,40]
+  box strut_l size=[6,3,12] at=[-len*0.43,width*0.24,33]
+  box strut_r size=[6,3,12] at=[-len*0.43,-width*0.24,33]
 part tire_rim:
   cylinder tire r=wheel_r h=wheel_w axis=y material=rubber
   cylinder bore r=wheel_r*0.66 h=wheel_w+2 axis=y
   subtract tire bore
   cylinder hub r=wheel_r*0.24 h=wheel_w*0.85 axis=y material=alloy
-  cylinder rotor r=wheel_r*0.50 h=wheel_w*0.24 axis=y at=[0, -wheel_w*0.18, 0] material=alloy
+  cylinder rotor r=wheel_r*0.5 h=wheel_w*0.24 axis=y at=[0,-wheel_w*0.18,0] material=alloy
 part spoke material=alloy:
-  box arm size=[wheel_r*0.52, wheel_w*0.22, 2.8] at=[wheel_r*0.42, wheel_w*0.16, 0]
+  box arm size=[wheel_r*0.52,wheel_w*0.22,2.8] at=[wheel_r*0.42,wheel_w*0.16,0]
 subassembly wheel:
   place tire_rim
-  repeat 5 circular axis=y center=[0, 0, 0]:
+  repeat 5 circular axis=y:
     place spoke as sp
-place wheel as wheel_fl at=[half_wb, track_y, wheel_r]
-place wheel as wheel_fr at=[half_wb, -track_y, wheel_r] rot=[0, 0, 180]
-place wheel as wheel_rl at=[-half_wb, track_y, wheel_r]
-place wheel as wheel_rr at=[-half_wb, -track_y, wheel_r] rot=[0, 0, 180]
-mate axle_fl revolute chassis wheel_fl axis=y at=[half_wb, track_y, wheel_r] limits=[-180, 180]
-mate wing_lift slider chassis rear_wing axis=z at=[-len*0.43, 0, 34] limits=[0, 12]
+place wheel as wheel_fl at=[half_wb,track_y,wheel_r]
+place wheel as wheel_fr at=[half_wb,-track_y,wheel_r] rot=[0,0,180]
+place wheel as wheel_rl at=[-half_wb,track_y,wheel_r]
+place wheel as wheel_rr at=[-half_wb,-track_y,wheel_r] rot=[0,0,180]
+mate axle_fl revolute chassis wheel_fl axis=y at=[half_wb,track_y,wheel_r] limits=[-180,180]
+mate wing_lift slider chassis rear_wing axis=z at=[-len*0.43,0,34] limits=[0,12]
 check wheel_r * 2 < len * 0.4
 \`\`\``;

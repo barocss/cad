@@ -380,6 +380,8 @@ export interface DecompileTransformContext {
   appearanceSuffixFor(terminalIdx: number, side?: 'solid' | 'negative' | 'positive' | `part${number}`): string;
   lookSuffixFor(terminalIdx: number): { id: string; suffix: string };
   emitTrailingTransformIfNeeded(targetId: string, nodeIdx: number, lines: string[], side?: 'solid' | 'negative' | 'positive'): void;
+  consumeOrCloneRef(ref: { readonly node: number; readonly side?: string }, origId: string, consumerIdx: number, lines: string[]): string;
+  tryEmitSharedTransformClone(nodeIdx: number, node: Extract<ModelNode, { kind: 'translate' | 'rotate' }>, parentId: string, lines: string[]): boolean;
 }
 
 export function createDecompileTransformContext(
@@ -734,6 +736,56 @@ export function createDecompileTransformContext(
     }
   };
 
+  let cloneSeq = 1;
+  const needsPreserveParent = (parentIdx: number, currentIdx: number): boolean => {
+    const cons = consumers.get(parentIdx);
+    return Boolean(cons && cons.some((c) => c > currentIdx && !folded.has(c)));
+  };
+
+  const consumeOrCloneRef = (
+    ref: { readonly node: number; readonly side?: string },
+    origId: string,
+    consumerIdx: number,
+    lines: string[],
+  ): string => {
+    if (ref.side && ref.side !== 'solid') return origId;
+    if (!needsPreserveParent(ref.node, consumerIdx)) return origId;
+    let cloneId = `cl_${cloneSeq++}`;
+    while (usedIds.has(cloneId)) cloneId = `cl_${cloneSeq++}`;
+    usedIds.add(cloneId);
+    lines.push(`clone ${cloneId} from ${origId}`);
+    return cloneId;
+  };
+
+  const tryEmitSharedTransformClone = (
+    nodeIdx: number,
+    node: Extract<ModelNode, { kind: 'translate' | 'rotate' }>,
+    parentId: string,
+    lines: string[],
+  ): boolean => {
+    if (node.parent.side !== 'solid' || !needsPreserveParent(node.parent.node, nodeIdx)) return false;
+    let rot: [number, number, number] = [0, 0, 0];
+    let at: [number, number, number] = [0, 0, 0];
+    if (node.kind === 'translate') {
+      at = [numDim(node.offset[0], params), numDim(node.offset[1], params), numDim(node.offset[2], params)];
+    } else if (!node.axisVector) {
+      rot = [
+        node.axis === 'x' ? node.angle : 0,
+        node.axis === 'y' ? node.angle : 0,
+        node.axis === 'z' ? node.angle : 0,
+      ];
+    } else {
+      return false;
+    }
+    const tail = foldTransformChain(nodeIdx);
+    const combined = composeAffine(tail.rot, tail.at, rot, at);
+    const { id, suffix } = lookSuffixFor(tail.terminalIdx);
+    bodyIdOfNode.set(nodeIdx, id);
+    bodyIdOfNode.set(tail.terminalIdx, id);
+    lines.push(`clone ${id} from ${parentId}${transformSuffix(combined.rot, combined.at)}${suffix}`);
+    return true;
+  };
+
   return {
     folded,
     bodyIdOfNode,
@@ -749,6 +801,8 @@ export function createDecompileTransformContext(
     appearanceSuffixFor,
     lookSuffixFor,
     emitTrailingTransformIfNeeded,
+    consumeOrCloneRef,
+    tryEmitSharedTransformClone,
   };
 }
 

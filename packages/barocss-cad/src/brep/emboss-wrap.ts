@@ -3,7 +3,7 @@
 //
 // Layer 2 (brep/) pure analytic geometry module — zero upward imports from features/ or part/.
 import { curveDomain, curveEvaluator } from '../core/math.js';
-import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, neg, unitCross, div3, lenSq, reject3 } from '../core/vec3.js';
+import { add, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, neg, unitCross, div3, lenSq, reject3 } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { AnalyticConeDescriptor } from './analytic-descriptor.js';
 import { facesOf, regionRings } from './analytic-boolean.js';
@@ -592,8 +592,41 @@ export function buildEmbossWrapChart(
     const vSign = dot(axis, upRef) >= 0 ? 1 : -1;
     const uSign = seedAn.outward * vSign;
 
+    // Choose seed face facing sketchPlane.origin when multiple coaxial half-cones are present (#6023)
+    const coneSkFacing = Boolean(options.sketchPlane && Math.abs(dot(unit(options.sketchPlane.normal), axis)) < 0.9);
+    let coneSeedIdx = 0;
+    if (coneSkFacing && faceIndices.length > 1) {
+      const relSkAll = sub(options.sketchPlane!.origin, apex);
+      const rvSkAll = reject3(relSkAll, axis);
+      if (len(rvSkAll) > 1e-6) {
+        const thSkAll = Math.atan2(dot(rvSkAll, e2), dot(rvSkAll, e1));
+        let bestErr = Infinity;
+        for (let si = 0; si < faceIndices.length; si++) {
+          const gf = allBaseFaces[faceIndices[si]];
+          const pts = sampleRegionWorldPoints(gf, 12);
+          const pin = regionInteriorPoint(gf.region);
+          const pRef = pin ? to3(gf, pin) : pts[0];
+          if (!pRef) continue;
+          const thRef = Math.atan2(dot(reject3(sub(pRef, apex), axis), e2), dot(reject3(sub(pRef, apex), axis), e1));
+          let tLo = Infinity, tHi = -Infinity;
+          for (const p of pts) {
+            const rv = reject3(sub(p, apex), axis);
+            const t = wrapAngleNear(Math.atan2(dot(rv, e2), dot(rv, e1)), thRef);
+            if (t < tLo) tLo = t;
+            if (t > tHi) tHi = t;
+          }
+          const thNear = wrapAngleNear(thSkAll, thRef);
+          const err = thNear < tLo ? tLo - thNear : thNear > tHi ? thNear - tHi : 0;
+          if (err < bestErr) {
+            bestErr = err;
+            coneSeedIdx = si;
+          }
+        }
+      }
+    }
+
     // Anchor (rho0, theta0) at seed face's trimmed midpoint
-    const seedGf = allBaseFaces[faceIndices[0]];
+    const seedGf = allBaseFaces[faceIndices[coneSeedIdx]];
     const seedPin = regionInteriorPoint(seedGf.region);
     const seedPts = sampleRegionWorldPoints(seedGf, 24);
     const anchorPt = seedPin ? to3(seedGf, seedPin) : seedPts[0];
@@ -601,7 +634,7 @@ export function buildEmbossWrapChart(
       return {
         ok: false,
         code: 'EMBOSS_WRAP_UNSUPPORTED_FACE',
-        message: `Conical face "${brep.faces[faceIndices[0]].name ?? brep.faces[faceIndices[0]].id}" has an empty or degenerate trimmed boundary.`,
+        message: `Conical face "${brep.faces[faceIndices[coneSeedIdx]].name ?? brep.faces[faceIndices[coneSeedIdx]].id}" has an empty or degenerate trimmed boundary.`,
       };
     }
     const relAnchor = sub(anchorPt, apex);
@@ -837,8 +870,59 @@ export function buildEmbossWrapChart(
     internalSeamEdgeIds.add(e.edge.id);
   }
 
-  // Reference v = 0 origin: align with an explicit facing 3D sketchPlane (#5409), else seed face's trimmed v-center
-  const seedBi = faceIndices[0];
+  // Reference v = 0 origin: align with an explicit facing 3D sketchPlane (#5409), else seed face's trimmed v-center.
+  // When multiple faces are selected (e.g. a 2-half 360-deg cylinder) and a facing sketchPlane is given, pick the
+  // face closest to / containing sketchPlane.origin as seedBi so s=0 anchors on the sketch's side (#6023).
+  const skFacing = Boolean(options.sketchPlane && Math.abs(dot(unit(options.sketchPlane.normal), vAxis)) < 0.5);
+  let seedBi = faceIndices[0];
+  if (skFacing && faceIndices.length > 1) {
+    const skO = options.sketchPlane!.origin;
+    const { e1: selE1, e2: selE2 } = buildOrthonormalPerp(vAxis);
+    let bestKey = Infinity;
+    for (const bi of faceIndices) {
+      const gf = allBaseFaces[bi];
+      const pts = sampleRegionWorldPoints(gf, 12);
+      if (pts.length === 0) continue;
+      if (gf.surf.kind === 'cylinder') {
+        const cs = gf.surf;
+        const relSk = reject3(sub(skO, cs.c), vAxis);
+        if (len(relSk) <= 1e-6) continue;
+        const thSk = Math.atan2(dot(relSk, selE2), dot(relSk, selE1));
+        const pin = regionInteriorPoint(gf.region);
+        const pInt = pin ? to3(gf, pin) : pts[0];
+        const relInt = reject3(sub(pInt, cs.c), vAxis);
+        const thInt = Math.atan2(dot(relInt, selE2), dot(relInt, selE1));
+        let tLo = Infinity, tHi = -Infinity;
+        for (const p of pts) {
+          const r = reject3(sub(p, cs.c), vAxis);
+          const th = wrapAngleNear(Math.atan2(dot(r, selE2), dot(r, selE1)), thInt);
+          if (th < tLo) tLo = th;
+          if (th > tHi) tHi = th;
+        }
+        const thNear = wrapAngleNear(thSk, thInt);
+        const thClamped = clamp(thNear, tLo, tHi);
+        const rHat = addScaled(scale(selE1, Math.cos(thClamped)), selE2, Math.sin(thClamped));
+        const cAtSk = addScaled(cs.c, vAxis, dotSub(skO, cs.c, vAxis));
+        const closestSurf = addScaled(cAtSk, rHat, cs.r);
+        const angOut = thNear < tLo ? tLo - thNear : thNear > tHi ? thNear - tHi : 0;
+        const d3 = dist(skO, closestSurf) + angOut * cs.r * 2;
+        if (d3 < bestKey) {
+          bestKey = d3;
+          seedBi = bi;
+        }
+      } else if (gf.surf.kind === 'plane') {
+        let minD = Infinity;
+        for (const p of pts) {
+          const d3 = dist(skO, p);
+          if (d3 < minD) minD = d3;
+        }
+        if (minD < bestKey) {
+          bestKey = minD;
+          seedBi = bi;
+        }
+      }
+    }
+  }
   const seedPts = sampleRegionWorldPoints(allBaseFaces[seedBi], 24);
   let seedVMin = Infinity, seedVMax = -Infinity;
   for (const p of seedPts) {
@@ -846,7 +930,6 @@ export function buildEmbossWrapChart(
     if (vp < seedVMin) seedVMin = vp;
     if (vp > seedVMax) seedVMax = vp;
   }
-  const skFacing = Boolean(options.sketchPlane && Math.abs(dot(unit(options.sketchPlane.normal), vAxis)) < 0.5);
   const vOriginDot = skFacing ? dot(options.sketchPlane!.origin, vAxis) : 0.5 * (seedVMin + seedVMax);
   const projectToV0 = (p: Point): Point => addScaled(p, vAxis!, vOriginDot - dot(p, vAxis!));
 

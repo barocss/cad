@@ -571,6 +571,7 @@ export function attachBodiesRenderAndMatesToDoc(
   paramsList: readonly BarocadParam[] = [],
   materialsMap?: ReadonlyMap<string, BarocadMaterialDef>,
   calloutsList: readonly BarocadCalloutSpec[] = [],
+  warningsOut?: string[],
 ): { expectedBodyCount: number; renderSpec: BarocadRenderSpec | undefined } {
   const paramMetaEntries: Record<string, StudioDocParameterMeta> = {};
   for (const p of paramsList) {
@@ -698,6 +699,41 @@ export function attachBodiesRenderAndMatesToDoc(
   if (Object.keys(bodyLooks).length > 0) doc.bodies = bodyLooks;
 
   let renderSpec = initialRenderSpec;
+  if (renderSpec?.isolate && renderSpec.isolate.targets.length > 0) {
+    const allBodyIds = Object.values(bodyLooks).map((b) => b.name);
+    const resolvedTargets: string[] = [];
+    for (const rawTarget of renderSpec.isolate.targets) {
+      const exactOrPrefix = allBodyIds.some(
+        (id) => id === rawTarget || id.startsWith(`${rawTarget}.`) || id.startsWith(`${rawTarget}_`),
+      );
+      if (exactOrPrefix) {
+        if (!resolvedTargets.includes(rawTarget)) resolvedTargets.push(rawTarget);
+        continue;
+      }
+      if (!rawTarget.includes('.')) {
+        const suffixHits = allBodyIds.filter((id) => id.endsWith(`.${rawTarget}`));
+        if (suffixHits.length === 1) {
+          if (!resolvedTargets.includes(suffixHits[0])) resolvedTargets.push(suffixHits[0]);
+          continue;
+        }
+        if (suffixHits.length > 1) {
+          warningsOut?.push(
+            `render: isolate target "${rawTarget}" is ambiguous across multiple parts (candidates: ${suffixHits.slice(0, 8).join(', ')}); use a qualified body ID`,
+          );
+          continue;
+        }
+      }
+      const candStr = allBodyIds.length > 0 ? ` (candidates: ${allBodyIds.slice(0, 8).join(', ')})` : '';
+      warningsOut?.push(`render: isolate target "${rawTarget}" matched no body in scene${candStr}`);
+    }
+    if (resolvedTargets.length > 0) {
+      renderSpec = { ...renderSpec, isolate: { ...renderSpec.isolate, targets: resolvedTargets } };
+    } else {
+      const { isolate: _omitted, ...restRender } = renderSpec;
+      void _omitted;
+      renderSpec = Object.keys(restRender).length > 0 ? restRender : undefined;
+    }
+  }
   if (Object.keys(bodyAppearances).length > 0) {
     renderSpec = { ...(renderSpec ?? {}), bodyAppearances };
   }

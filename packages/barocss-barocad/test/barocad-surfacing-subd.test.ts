@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import {
+  analyzeBarocadAssemblyClearance,
   compileBarocad,
   decompileStudioDocToBarocad,
   verifyBarocadRoundTripFixedPoint,
@@ -792,9 +793,10 @@ test('Wave 6E Class-A 3D curve-network surface, split_face, and paint_face round
     }
   }
 
-  // 3. Intersecting 3x3 Gordon network (quadratic midpoints: P1 = 2*M - 0.5*(P0+P2)) + thicken
+  // 3. Intersecting 3x3 Gordon network via explicit raw control-point nurbs(...) + thicken
+  const qN = (pts: string) => `nurbs(pts=${pts}, knots=[0,0,0,1,1,1], degree=2)`;
   const net3x3 = [
-    'network_surface fender u_curves=[[[0,-30,0],[35,-30,17],[70,-30,3]], [[0,0,6],[35,0,24.5],[70,0,9]], [[0,30,0],[35,30,17],[70,30,3]]] v_curves=[[[0,-30,0],[0,0,12],[0,30,0]], [[35,-30,9.25],[35,0,22.75],[35,30,9.25]], [[70,-30,3],[70,0,15],[70,30,3]]]',
+    `network_surface fender u_curves=[${qN('[[0,-30,0],[35,-30,17],[70,-30,3]]')}, ${qN('[[0,0,6],[35,0,24.5],[70,0,9]]')}, ${qN('[[0,30,0],[35,30,17],[70,30,3]]')}] v_curves=[${qN('[[0,-30,0],[0,0,12],[0,30,0]]')}, ${qN('[[35,-30,9.25],[35,0,22.75],[35,30,9.25]]')}, ${qN('[[70,-30,3],[70,0,15],[70,30,3]]')}]`,
     'thicken fender t=1.5 dir=in as fender_s',
   ].join('\n');
   const net3x3RT = verifyBarocadScript(net3x3, { strictBrep: true, checkRoundTrip: true });
@@ -1814,5 +1816,135 @@ part aero_duct:
     }
     const rt = verifyBarocadRoundTripFixedPoint(tc.src);
     assert.equal(rt.ok, true, `${tc.name} round-trip failed: ${rt.errors.join('; ')}`);
+  }
+});
+
+test('#6029: network_surface inline 3D point grids interpolate exactly through all grid intersections (3x3 dome & asymmetric 4x4) with lossless round-trip', () => {
+  // 1. Exact #6029 3x3 dome grid (0.000 mm shared grid intersections; previously failed with max gap 8.000 mm)
+  const dome3x3 = [
+    'part network_grid_repro:',
+    '  network_surface dome u_curves=[[[-50,-30,0],[-50,0,14],[-50,30,0]],[[0,-34,0],[0,0,28],[0,34,0]],[[50,-26,0],[50,0,16],[50,26,0]]] v_curves=[[[-50,-30,0],[0,-34,0],[50,-26,0]],[[-50,0,14],[0,0,28],[50,0,16]],[[-50,30,0],[0,34,0],[50,26,0]]]',
+    '  thicken dome t=2 dir=in',
+  ].join('\n');
+  const vDome = verifyBarocadScript(dome3x3, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vDome.ok, true, `#6029 3x3 dome failed: ${vDome.errors.join('; ')}`);
+  assert.ok((vDome.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${vDome.roundTripVolRelErr}`);
+  const cDome = compileBarocad(dome3x3);
+  assert.equal(cDome.ok, true);
+  if (cDome.ok) {
+    const b = cDome.evalResult.bodies[0];
+    // Peak of interpolated dome must reach z >= 27.9 mm (passed right through [0, 0, 28], not pulled down to 14-21 mm!)
+    assert.ok(b.mesh.bounds.max[2] >= 27.9, `expected dome peak >= 27.9 mm, got ${b.mesh.bounds.max[2]}`);
+    assert.ok(b.volume > 10_000, `expected solid dome volume > 10000 mm^3, got ${b.volume}`);
+  }
+
+  // 2. Asymmetric 4x4 cubic-interpolated saddle/canopy grid
+  const xs = [-60, -15, 25, 60];
+  const ys = [-40, -10, 15, 40];
+  const zAt = (x: number, y: number) => Number((20 * Math.cos(x / 50) * Math.cos(y / 38) + 0.04 * x).toFixed(4));
+  const uRows = xs.map((x) => `[${ys.map((y) => `[${x},${y},${zAt(x, y)}]`).join(',')}]`).join(',');
+  const vRows = ys.map((y) => `[${xs.map((x) => `[${x},${y},${zAt(x, y)}]`).join(',')}]`).join(',');
+  const grid4x4 = `network_surface canopy u_curves=[${uRows}] v_curves=[${vRows}]\nthicken canopy t=1.8 dir=out`;
+  const v4x4 = verifyBarocadScript(grid4x4, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v4x4.ok, true, `#6029 4x4 canopy failed: ${v4x4.errors.join('; ')}`);
+  assert.ok((v4x4.roundTripVolRelErr ?? Infinity) <= 1e-6, `4x4 rtErr=${v4x4.roundTripVolRelErr}`);
+});
+
+test('#6035: organic master-surface clone and split tool=<cutter> keep=both|inside|outside [gap=] compile watertight with exact volume & lossless round-trip', () => {
+  // 1. clone <newId> from <bodyId> [material=...] [at=...] [rot=...] keeps source untouched and carries independent appearance
+  const cloneSrc = [
+    'material m_frame base="#334155" metalness=0.88 roughness=0.28',
+    'material m_shell base="#0ea5e9" metalness=0.12 roughness=0.20 clearcoat=0.5',
+    'part clone_demo:',
+    '  sketch s0 on yz at=[-40, 0, 0]:',
+    '    spline [[-10, 4], [0, 2], [10, 4], [11, 12], [0, 18], [-11, 12]] closed=true',
+    '  sketch s1 on yz at=[40, 0, 0]:',
+    '    spline [[-14, 4], [0, 2], [14, 4], [15, 16], [0, 24], [-15, 16]] closed=true',
+    '  loft master from [s0, s1] smooth=true material=m_frame',
+    '  clone twin from master at=[0, 50, 0] rot=[0, 0, 180] material=m_shell',
+  ].join('\n');
+  const vClone = verifyBarocadScript(cloneSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vClone.ok, true, `#6035 clone failed: ${vClone.errors.join('; ')}`);
+  assert.equal(vClone.bodyCount, 2);
+  assert.ok((vClone.roundTripVolRelErr ?? Infinity) <= 1e-6, `clone rtErr=${vClone.roundTripVolRelErr}`);
+  const cClone = compileBarocad(cloneSrc);
+  assert.equal(cClone.ok, true);
+  if (cClone.ok) {
+    const [b0, b1] = cClone.evalResult.bodies;
+    assert.ok(Math.abs(b0.volume - b1.volume) / b0.volume < 1e-6, 'cloned loft volume must match master identically');
+    assert.notEqual(cClone.doc.render?.appearances?.[b0.key]?.color, cClone.doc.render?.appearances?.[b1.key]?.color);
+  }
+
+  // 2. Curved Bezier cutter split keep=both (gap=0 exact partition: V_in + V_out === V_master, and gap=0.5 positive clearance)
+  const masterBase = [
+    'part master_surface_pattern:',
+    '  sketch s0 on yz at=[-58, 0, 0]:',
+    '    spline [[-12, 8], [0, 6], [12, 8], [13, 12], [0, 16], [-13, 12]] closed=true',
+    '  sketch s1 on yz at=[12, 0, 0]:',
+    '    spline [[-38, 1], [0, 1], [31, 1], [33, 22], [0, 42], [-36, 22]] closed=true',
+    '  sketch s2 on yz at=[60, 0, 0]:',
+    '    spline [[-11, 7], [0, 6], [11, 7], [12, 13], [0, 19], [-12, 13]] closed=true',
+    '  loft hull from [s0, s1, s2] smooth=true',
+  ].join('\n');
+  const cMaster = compileBarocad(masterBase);
+  assert.equal(cMaster.ok, true);
+  const masterVol = cMaster.ok ? cMaster.evalResult.bodies[0].volume : 0;
+
+  const cutterLines = [
+    '  sketch s_cut on xz at=[0, 0, 0]:',
+    '    move [-70, 0]',
+    '    line [70, 0]',
+    '    line [70, 14]',
+    '    bezier to=[-14, 22] c1=[30, 8] c2=[4, 24]',
+    '    bezier to=[-70, 10] c1=[-32, 20] c2=[-52, 12]',
+    '    close',
+    '  extrude cutter from s_cut depth=100 symmetric=true',
+  ].join('\n');
+
+  const splitExactSrc = `${masterBase}\n${cutterLines}\n  split hull tool=cutter keep=both as [lower_frame, upper_shell]`;
+  const vSplitExact = verifyBarocadScript(splitExactSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSplitExact.ok, true, `#6035 split exact failed: ${vSplitExact.errors.join('; ')}`);
+  assert.equal(vSplitExact.bodyCount, 2);
+  assert.ok((vSplitExact.roundTripVolRelErr ?? Infinity) <= 1e-6, `splitExact rtErr=${vSplitExact.roundTripVolRelErr}`);
+  assert.ok(Math.abs((vSplitExact.totalVolumeMm3 ?? 0) - masterVol) / masterVol < 1e-4, 'V_lower + V_upper must equal V_master');
+
+  const splitGapSrc = `${masterBase}\n${cutterLines.replace('move [-70, 0]\n    line [70, 0]', 'move [-70, -5]\n    line [70, -5]')}\n  split hull tool=cutter keep=both gap=0.5 as [lower_frame, upper_shell]`;
+  const vSplitGap = verifyBarocadScript(splitGapSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSplitGap.ok, true, `#6035 split gap=0.5 failed: ${vSplitGap.errors.join('; ')}`);
+  assert.equal(vSplitGap.bodyCount, 2);
+  assert.ok((vSplitGap.roundTripVolRelErr ?? Infinity) <= 1e-6, `splitGap rtErr=${vSplitGap.roundTripVolRelErr}`);
+  assert.ok((vSplitGap.totalVolumeMm3 ?? Infinity) < masterVol - 500, 'parting gap=0.5 must remove finite kerf volume');
+  const cGap = compileBarocad(splitGapSrc);
+  assert.equal(cGap.ok, true);
+  if (cGap.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cGap);
+    assert.equal(clr.hasInterference, false, 'gap=0.5 split halves must have 0 interference');
+    assert.ok((clr.minClearanceMm ?? 0) >= 0.08, `expected positive curved parting clearance >= 0.08 mm, got ${clr.minClearanceMm}`);
+  }
+
+  // Exact flat-cutter gap=0.5 verification (exact 0.500 mm clearance & kerf volume)
+  const flatGapSrc = [
+    'box blk size=[40, 30, 20] at=[0, 0, 10]',
+    'box cut size=[60, 50, 14] at=[0, 0, 3]',
+    'split blk tool=cut keep=both gap=0.5 as [lo, hi]',
+  ].join('\n');
+  const vFlatGap = verifyBarocadScript(flatGapSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vFlatGap.ok, true, `#6035 flat gap=0.5 failed: ${vFlatGap.errors.join('; ')}`);
+  assert.ok(Math.abs((vFlatGap.totalVolumeMm3 ?? 0) - 40 * 30 * 19.5) < 1e-3, `expected exact kerf volume 23400, got ${vFlatGap.totalVolumeMm3}`);
+  const cFlatGap = compileBarocad(flatGapSrc);
+  assert.equal(cFlatGap.ok, true);
+  if (cFlatGap.ok) {
+    const clrFlat = analyzeBarocadAssemblyClearance(cFlatGap);
+    assert.equal(clrFlat.hasInterference, false);
+    assert.ok(Math.abs((clrFlat.minClearanceMm ?? 0) - 0.5) < 1e-3, `expected exact 0.5 mm clearance, got ${clrFlat.minClearanceMm}`);
+  }
+
+  // 3. Single-side keep=inside and keep=outside
+  for (const side of ['inside', 'outside'] as const) {
+    const singleSrc = `${masterBase}\n${cutterLines}\n  split hull tool=cutter keep=${side} as half`;
+    const vSingle = verifyBarocadScript(singleSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vSingle.ok, true, `#6035 split keep=${side} failed: ${vSingle.errors.join('; ')}`);
+    assert.equal(vSingle.bodyCount, 1);
+    assert.ok((vSingle.roundTripVolRelErr ?? Infinity) <= 1e-6);
   }
 });

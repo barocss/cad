@@ -52,6 +52,46 @@ export function matchesIsolateTarget(bodyId, targets) {
   return targets.some((t) => id === t || id.startsWith(`${t}_`) || id.startsWith(`${t}.`));
 }
 
+/**
+ * Resolves isolate targets against actual scene bodies: supports exact IDs, part prefixes
+ * (`part.*`/`part_*`), and unique short body suffixes (`.<name>`). Returns only targets that
+ * match at least one body plus unmatched target names so 0-match isolate never ghosts the scene (#6000).
+ */
+export function resolveIsolateTargetsAgainstBodies(targets, sceneBodies) {
+  if (!Array.isArray(targets) || targets.length === 0) return { targets: [], unmatched: [] };
+  const baseIds = [];
+  const seenBase = new Set();
+  for (const b of (Array.isArray(sceneBodies) ? sceneBodies : [])) {
+    const raw = typeof b === 'string' ? b : b?.id;
+    if (!raw) continue;
+    const base = String(raw).split('__')[0];
+    if (!seenBase.has(base)) {
+      seenBase.add(base);
+      baseIds.push(base);
+    }
+  }
+  const resolved = [];
+  const unmatched = [];
+  for (const rawTarget of targets) {
+    const t = String(rawTarget ?? '').trim();
+    if (!t) continue;
+    const direct = baseIds.some((id) => id === t || id.startsWith(`${t}_`) || id.startsWith(`${t}.`));
+    if (direct) {
+      if (!resolved.includes(t)) resolved.push(t);
+      continue;
+    }
+    if (!t.includes('.')) {
+      const suffixHits = baseIds.filter((id) => id.endsWith(`.${t}`));
+      if (suffixHits.length === 1) {
+        if (!resolved.includes(suffixHits[0])) resolved.push(suffixHits[0]);
+        continue;
+      }
+    }
+    unmatched.push(t);
+  }
+  return { targets: resolved, unmatched };
+}
+
 function normalize3(v) {
   const len = Math.hypot(v[0], v[1], v[2]) || 1;
   return [v[0] / len, v[1] / len, v[2] / len];
@@ -360,6 +400,10 @@ export function resolveVerifySceneExtras(compiled, overrides = {}) {
       const parsed = JSON.parse(matMeta['barocad:callouts']);
       if (Array.isArray(parsed)) callouts = parsed;
     } catch { /* ignore malformed metadata */ }
+  }
+  if (isolate && isolate.targets.length > 0 && Array.isArray(overrides.sceneBodies) && overrides.sceneBodies.length > 0) {
+    const res = resolveIsolateTargetsAgainstBodies(isolate.targets, overrides.sceneBodies);
+    isolate = res.targets.length > 0 ? { ...isolate, targets: res.targets } : null;
   }
   return {
     ...(isolate && isolate.targets.length > 0 ? { isolate } : {}),

@@ -371,6 +371,29 @@ export function classifyBarocadWarning(
     };
   }
 
+  // 3a. Unknown or ambiguous `render: isolate` body target (#6000).
+  const isolateMissing = msg.match(/^render:\s*isolate target\s+"([^"]+)"\s+(matched no body|is ambiguous)/i);
+  if (isolateMissing) {
+    const missingRef = isolateMissing[1];
+    const candMatch = msg.match(/\(candidates:\s*([^)]+)\)/i);
+    const candidates = candMatch
+      ? candMatch[1].split(',').map((s) => s.trim()).filter(Boolean)
+      : [];
+    return {
+      kind: 'unknown_reference',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'replace_reference',
+        ...(candidates.length > 0 ? { candidates } : {}),
+        hint: candidates.length > 0
+          ? `Replace render: isolate "${missingRef}" with an existing body or part ID (e.g. ${candidates[0]}).`
+          : `Check that render: isolate "${missingRef}" matches an emitted body or part ID.`,
+      },
+    };
+  }
+
   // 3b. Broken or ambiguous face/edge reference warnings from skipped modifiers.
   const skippedRef = parseSkippedBrokenRef(msg);
   if (skippedRef) {

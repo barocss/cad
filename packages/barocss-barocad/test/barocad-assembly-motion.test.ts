@@ -2105,3 +2105,74 @@ test('#5885 smooth loft(rect r=8 -> circle r=14) eval volume matches STEP export
     }
   }
 });
+
+test('#6000: render: isolate resolves unique short body names, part prefixes, and disables ghosting with unknown_reference warning on 0-match/ambiguous', () => {
+  const base = [
+    'material housing_mat preset=aluminum_anodized_black',
+    'material core_mat preset=brass_turned',
+    'part asm_demo:',
+    '  box shell_box size=[60, 40, 30] at=[0, 0, 15] material=housing_mat',
+    '  shell shell_box t=3 open=none',
+    '  cylinder core r=10 h=20 axis=z at=[0, 0, 15] material=core_mat',
+  ].join('\n');
+
+  // 1. Unique short suffix `isolate core` resolves to `asm_demo.core` with 0 warnings and survives round-trip
+  const shortRes = compileBarocad(`render:\n  look studio-white\n  isolate core ghost_opacity=0.22\n${base}`);
+  assert.equal(shortRes.ok, true, shortRes.ok ? '' : shortRes.errors.join('; '));
+  if (shortRes.ok) {
+    assert.deepEqual(shortRes.render?.isolate?.targets, ['asm_demo.core']);
+    assert.equal(shortRes.render?.isolate?.ghostOpacity, 0.22);
+    assert.equal(shortRes.warnings.length, 0);
+    const meta = JSON.parse(shortRes.doc.render?.materials?.['barocad:isolate'] ?? '{}');
+    assert.deepEqual(meta.targets, ['asm_demo.core']);
+  }
+
+  // 2. Part prefix `isolate asm_demo` matches cleanly with 0 warnings
+  const prefixRes = compileBarocad(`render:\n  isolate asm_demo ghost_opacity=0.2\n${base}`);
+  assert.equal(prefixRes.ok, true);
+  if (prefixRes.ok) {
+    assert.deepEqual(prefixRes.render?.isolate?.targets, ['asm_demo']);
+    assert.equal(prefixRes.warnings.length, 0);
+  }
+
+  // 3. Unknown target disables ghosting (never ghosts whole scene) and emits unknown_reference warning with candidates
+  const missRes = compileBarocad(`render:\n  isolate missing_body ghost_opacity=0.22\n${base}`);
+  assert.equal(missRes.ok, true);
+  if (missRes.ok) {
+    assert.equal(missRes.render?.isolate, undefined, '0-match isolate must disable ghosting');
+    assert.equal(missRes.doc.render?.materials?.['barocad:isolate'], undefined);
+    assert.ok(missRes.warnings.some((w) => /missing_body/.test(w) && /asm_demo\.core/.test(w)));
+    assert.equal(missRes.warningDiagnostics?.[0]?.kind, 'unknown_reference');
+    assert.ok((missRes.warningDiagnostics?.[0]?.remediation?.candidates ?? []).includes('asm_demo.core'));
+  }
+
+  // 4. Ambiguous short name across two parts warns with qualified candidates and disables ghosting
+  const ambigRes = compileBarocad([
+    'render:',
+    '  isolate core ghost_opacity=0.2',
+    'part left_asm:',
+    '  cylinder core r=8 h=16 at=[-20, 0, 8]',
+    'part right_asm:',
+    '  cylinder core r=8 h=16 at=[20, 0, 8]',
+  ].join('\n'));
+  assert.equal(ambigRes.ok, true);
+  if (ambigRes.ok) {
+    assert.equal(ambigRes.render?.isolate, undefined);
+    assert.equal(ambigRes.warningDiagnostics?.[0]?.kind, 'unknown_reference');
+    assert.match(ambigRes.warnings[0] ?? '', /ambiguous/i);
+  }
+
+  // 5. Tour step `isolate core` also resolves unique short body name
+  const tourRes = compileBarocad([
+    base,
+    'tour inspect:',
+    '  step "Core":',
+    '    isolate core ghost_opacity=0.2',
+  ].join('\n'));
+  assert.equal(tourRes.ok, true, tourRes.ok ? '' : tourRes.errors.join('; '));
+  if (tourRes.ok) {
+    const iso = tourRes.tours?.[0]?.steps[0]?.isolate;
+    assert.ok(iso && iso !== 'none');
+    if (iso && iso !== 'none') assert.deepEqual(iso.targets, ['asm_demo.core']);
+  }
+});

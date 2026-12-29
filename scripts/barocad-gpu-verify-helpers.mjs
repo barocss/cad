@@ -866,6 +866,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     ghostOpacity: extras.ghostOpacity ?? (extras.isolateTargets ? DEFAULT_GHOST_OPACITY : undefined),
     floor: extras.floor,
     callouts: extras.callouts,
+    sceneBodies,
   });
   return {
     bodies: sceneBodies,

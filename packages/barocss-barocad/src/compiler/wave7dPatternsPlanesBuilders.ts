@@ -18,7 +18,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { evaluateConstructionPlaneNode, partBreps } from '@barocss/cad-model/engine';
 import { buildFaceSigMap, resolveAlias, resolveFaceNameOnBody, splitTargetAndAlias, unquote } from './directShapingBuilders.js';
-import { resolveSingleSemanticEdgeOnBody } from './semanticRefHelpers.js';
+import { resolveSingleSemanticEdgeOnBody, resolveSurfaceEmbossCurvedFaces } from './semanticRefHelpers.js';
 import {
   assertAllowedKvKeys,
   cross3,
@@ -880,42 +880,47 @@ function emitSurfaceEmboss(
   if ((offsetX !== undefined && !Number.isFinite(offsetX)) || (offsetY !== undefined && !Number.isFinite(offsetY)) || (rotationDeg !== undefined && !Number.isFinite(rotationDeg))) {
     throw new Error('surface_emboss offset_x/offset_y/rot must be finite');
   }
-  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
-  if (!slice.ok) throw new Error(`surface_emboss cannot inspect "${targetId}": ${slice.errorMessage}`);
-  const faces: string[] = [];
-  if (kv.face !== undefined) {
-    const fTok = unquote(kv.face);
-    if (fTok.toLowerCase() === 'all') {
-      for (const f of slice.body.mesh.faces) {
-        if (!f.name) continue;
-        for (const piece of f.name.split('+')) {
-          if (piece && !faces.includes(piece)) faces.push(piece);
-        }
-      }
-    } else {
-      const resolved = resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'surface_emboss', false);
-      for (const piece of resolved.split('+')) {
-        if (piece && !faces.includes(piece)) faces.push(piece);
-      }
-    }
-  } else {
-    for (const rawItem of parseStringOrIdentList(kv.faces, 'surface_emboss faces')) {
-      const resolved = resolveCurvedFaceOnBody(slice.body, rawItem, targetId, 'surface_emboss', false);
-      for (const piece of resolved.split('+')) {
-        if (piece && !faces.includes(piece)) faces.push(piece);
-      }
-    }
-  }
-  if (faces.length === 0) throw new Error(`surface_emboss found no faces on "${targetId}"`);
   const sketchNames = kv.sketch !== undefined ? [parseIdent(kv.sketch)] : parseStringOrIdentList(kv.sketches, 'surface_emboss sketches').map((s) => parseIdent(s));
   const sketchIndices: number[] = [];
+  let primarySketchOrigin: readonly [number, number, number] | undefined;
   for (const sName of sketchNames) {
     if (!sName) throw new Error('surface_emboss requires valid sketch identifiers');
     const sk = sketches.get(sName);
     if (!sk) throw new Error(`Unknown sketch "${sName}" in surface_emboss`);
     if (sk.isPath) throw new Error(`surface_emboss sketch "${sName}" must be a closed profile sketch`);
+    if (!primarySketchOrigin) primarySketchOrigin = sk.plane.origin;
     sketchIndices.push(pushSketchNodeForRef(ctx, sk));
   }
+  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
+  if (!slice.ok) throw new Error(`surface_emboss cannot inspect "${targetId}": ${slice.errorMessage}`);
+  const faces: string[] = [];
+  const pushAllBodyFaces = (): void => {
+    for (const f of slice.body.mesh.faces) {
+      if (!f.name) continue;
+      for (const piece of f.name.split('+')) { if (piece && !faces.includes(piece)) faces.push(piece); }
+    }
+  };
+  if (kv.face !== undefined) {
+    const fTok = unquote(kv.face).toLowerCase();
+    if (fTok === 'all') pushAllBodyFaces();
+    else if (fTok === 'curved') {
+      for (const p of resolveSurfaceEmbossCurvedFaces(slice.body, targetId, projection, primarySketchOrigin)) if (!faces.includes(p)) faces.push(p);
+    } else {
+      for (const piece of resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'surface_emboss', false).split('+')) {
+        if (piece && !faces.includes(piece)) faces.push(piece);
+      }
+    }
+  } else if (unquote(kv.faces!).toLowerCase() === 'all') {
+    pushAllBodyFaces();
+  } else {
+    for (const rawItem of parseStringOrIdentList(kv.faces, 'surface_emboss faces')) {
+      const resolved = unquote(rawItem).toLowerCase() === 'curved'
+        ? resolveSurfaceEmbossCurvedFaces(slice.body, targetId, projection, primarySketchOrigin)
+        : resolveCurvedFaceOnBody(slice.body, rawItem, targetId, 'surface_emboss', false).split('+');
+      for (const piece of resolved) if (piece && !faces.includes(piece)) faces.push(piece);
+    }
+  }
+  if (faces.length === 0) throw new Error(`surface_emboss found no faces on "${targetId}"`);
   const name = kv.name !== undefined ? unquote(kv.name) : undefined;
   const sigs = buildFaceSigMap(slice.body, faces);
   const node: ModelNode = {

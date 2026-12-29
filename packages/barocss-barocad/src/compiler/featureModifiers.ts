@@ -137,6 +137,42 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
+  const cloneMatch = text.match(/^clone\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
+  if (cloneMatch) {
+    const [, newId, srcId, rest] = cloneMatch;
+    const src = requireActiveBody(localBodies, srcId, 'clone');
+    if (newId === srcId || localBodies.has(newId)) {
+      throw new Error(`Duplicate body identifier "${newId}" in the same scope`);
+    }
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, new Set(['at', 'rot', 'color', 'material']), 'clone');
+    const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'clone rot');
+    const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'clone at');
+    const look = kv.color || kv.material
+      ? ctx.resolveAppearance(kv, scope)
+      : { color: src.color, material: src.material };
+    const origNodeIdx = src.nodeIdx;
+    const origSide: Side = src.side ?? 'solid';
+    // Branch both the preserved source and the new clone off origNodeIdx so the kernel evaluates
+    // upstream geometry once while keeping both bodies live in evalRes.bodies (#6035).
+    const keepSrcIdx = ctx.pushNode({ kind: 'translate', parent: { node: origNodeIdx, side: origSide }, offset: [0, 0, 0] });
+    src.nodeIdx = keepSrcIdx;
+    src.side = 'solid';
+    const hasRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
+    const finalIdx = hasRot
+      ? ctx.applyTransforms(origNodeIdx, rot, at, origSide)
+      : ctx.pushNode({ kind: 'translate', parent: { node: origNodeIdx, side: origSide }, offset: at });
+    localBodies.set(newId, {
+      nodeIdx: finalIdx,
+      rootIdx: src.rootIdx,
+      side: 'solid',
+      color: look.color,
+      material: look.material,
+      ...(src.loftMeta ? { loftMeta: src.loftMeta } : {}),
+    });
+    return true;
+  }
+
   const mirrorMatch = text.match(/^mirror\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:from\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+(?:across|plane=)\s*(xy|xz|yz)\b(.*)$/i);
   if (mirrorMatch) {
     const [, id, targetId, planeRaw, rest] = mirrorMatch;
