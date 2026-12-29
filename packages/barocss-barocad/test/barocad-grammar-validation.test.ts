@@ -5079,6 +5079,25 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[rot=<deg>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('0°:+Z(x|y),-Y(z)'));
+
+  // 21. #6121: scale_ticks label_up & label_r validation classifies as invalid_params
+  for (const badSrc of [
+    'cylinder d r=22 h=4\nscale_ticks d face=planar count=8 labels=deg label_up=[0, 0, 1]',
+    'cylinder d r=22 h=4\nscale_ticks d face=planar count=8 labels=deg label_up=[0, 0, 0]',
+    'cylinder d r=22 h=4\nscale_ticks d face=planar count=8 labels=deg label_orientation=radial label_up=[1, 0, 0]',
+    'cylinder d r=22 h=4\nscale_ticks d face=planar count=8 label_up=[1, 0, 0]',
+    'cylinder d r=22 h=10\nscale_ticks d face=curved count=8 labels=deg label_up=[1, 0, 0]',
+    'cylinder d r=22 h=4\nscale_ticks d face=planar count=8 labels=deg label_r=0',
+    'cylinder d r=22 h=4\nscale_ticks d face=planar count=8 labels=deg label_r=30',
+    'cylinder d r=22 h=4\nscale_ticks d face=planar count=8 label_r=10',
+    'cylinder d r=22 h=10\nscale_ticks d face=curved count=8 labels=deg label_r=10',
+  ]) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.equal(res.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(res.diagnostic)} for: ${badSrc}`);
+    }
+  }
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });

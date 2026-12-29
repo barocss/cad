@@ -310,6 +310,8 @@ export const VALID_SCALE_TICKS_KEYS: ReadonlySet<string> = new Set([
   'span',
   'clockwise',
   'label_orientation',
+  'label_up',
+  'label_r',
 ]);
 
 export type BarocadEdgeFilter =
@@ -483,6 +485,8 @@ export interface DecalScaleTicksMeta {
   readonly span?: number;
   readonly clockwise?: boolean;
   readonly labelOrientation?: 'radial' | 'upright';
+  readonly labelUp?: readonly [number, number, number];
+  readonly labelR?: number;
 }
 
 export interface DecalTextMeta {

@@ -11,6 +11,7 @@ import {
   evalScalarExpr,
   parseQuotedString,
   parseStrictBool,
+  parseVec3,
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
 
@@ -408,6 +409,114 @@ export function buildCurvedCustomLabelIndices(
 }
 
 /**
+ * Parses optional planar `scale_ticks` `label_up=[x,y,z]` and `label_r=<e>` overrides (#6121).
+ */
+export function parsePlanarLabelOverrides(
+  kv: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, number>>,
+  hasLabels: boolean,
+  labelOrientation: 'radial' | 'upright',
+  normal: readonly [number, number, number],
+  outerR: number,
+): {
+  readonly labelUp?: readonly [number, number, number];
+  readonly labelR?: number;
+} {
+  let labelUp: readonly [number, number, number] | undefined;
+  if (kv.label_up !== undefined) {
+    if (!hasLabels || labelOrientation !== 'upright') {
+      throw new Error(`Invalid scale_ticks label_up "${kv.label_up}" (expected labels=deg or labels=[...] with label_orientation=upright)`);
+    }
+    const raw = parseVec3(kv.label_up, env, [0, 0, 0], 'scalar', 'scale_ticks label_up');
+    const len = Math.hypot(raw[0], raw[1], raw[2]);
+    if (!Number.isFinite(len) || len <= 1e-9) {
+      throw new Error(`Invalid scale_ticks label_up "${kv.label_up}" (expected non-zero [x,y,z] vector)`);
+    }
+    const d = raw[0] * normal[0] + raw[1] * normal[1] + raw[2] * normal[2];
+    const pLen = Math.hypot(raw[0] - d * normal[0], raw[1] - d * normal[1], raw[2] - d * normal[2]);
+    if (!Number.isFinite(pLen) || pLen <= 1e-6) {
+      throw new Error(`Invalid scale_ticks label_up "${kv.label_up}" (expected vector not parallel to planar face normal)`);
+    }
+    labelUp = [raw[0], raw[1], raw[2]];
+  }
+  let labelR: number | undefined;
+  if (kv.label_r !== undefined) {
+    if (!hasLabels) {
+      throw new Error(`Invalid scale_ticks label_r "${kv.label_r}" (expected labels=deg or labels=[...])`);
+    }
+    const val = evalLengthExpr(kv.label_r, env, 'scale_ticks label_r');
+    if (!Number.isFinite(val) || val <= 0 || val > outerR + 1e-4) {
+      throw new Error(`Invalid scale_ticks label_r "${kv.label_r}" (expected length in (0, ${outerR.toFixed(3)}] mm)`);
+    }
+    labelR = val;
+  }
+  return { ...(labelUp ? { labelUp } : {}), ...(labelR !== undefined ? { labelR } : {}) };
+}
+
+/**
+ * Resolves the left-to-right `xAxis` for planar `label_orientation=upright` labels (#6121):
+ * - Explicit `label_up=[ux,uy,uz]`: projects onto face plane -> `xAxis = normalize(cross(upProj, n))`.
+ * - Horizontal faces (`|n.z| > 0.9`, e.g. `top`/`bottom`): aligns text up with `host.uAxis`
+ *   (`+X`, matching `VIEW_SPECS.top` / `VIEW_SPECS.bottom` and rotating rigidly with host `rot=`).
+ * - Vertical/tilted faces (`|n.z| <= 0.9`, e.g. `front`/`right`): aligns text up with world `+Z`.
+ */
+export function resolvePlanarUprightXAxis(
+  host: PlanarTextHostLike,
+  labelUp?: readonly [number, number, number],
+): [number, number, number] {
+  const n = host.normal;
+  if (labelUp) {
+    const d = labelUp[0] * n[0] + labelUp[1] * n[1] + labelUp[2] * n[2];
+    const upProj = norm3Arr([labelUp[0] - d * n[0], labelUp[1] - d * n[1], labelUp[2] - d * n[2]]);
+    return norm3Arr(cross3Arr(upProj, n));
+  }
+  if (Math.abs(n[2]) > 0.9) {
+    return norm3Arr(cross3Arr(host.uAxis, n));
+  }
+  return norm3Arr(cross3Arr([0, 0, 1], n));
+}
+
+/**
+ * Computes exact collision-free radial center `rLabel` so every corner of a `(textW x textH)`
+ * planar label clears the inner tick ring `outerR - h` by at least `margin` (#6121).
+ */
+export function computePlanarLabelRadius(
+  outerR: number,
+  h: number,
+  labelSize: number,
+  textW: number,
+  textH: number,
+  rHat: readonly [number, number, number],
+  xAxis: readonly [number, number, number],
+  normal: readonly [number, number, number],
+  explicitLabelR?: number,
+): number {
+  if (explicitLabelR !== undefined) return explicitLabelR;
+  const yAxis = norm3Arr(cross3Arr(normal, xAxis));
+  const tHat = norm3Arr(cross3Arr(normal, rHat));
+  const rx = rHat[0] * xAxis[0] + rHat[1] * xAxis[1] + rHat[2] * xAxis[2];
+  const ry = rHat[0] * yAxis[0] + rHat[1] * yAxis[1] + rHat[2] * yAxis[2];
+  const tx = tHat[0] * xAxis[0] + tHat[1] * xAxis[1] + tHat[2] * xAxis[2];
+  const ty = tHat[0] * yAxis[0] + tHat[1] * yAxis[1] + tHat[2] * yAxis[2];
+  const margin = Math.max(0.5, labelSize * 0.35);
+  const rLimit = outerR - h - margin;
+  const hw = 0.5 * textW;
+  const hh = 0.5 * textH;
+  let rMax = rLimit;
+  for (const sx of [-1, 1] as const) {
+    for (const sy of [-1, 1] as const) {
+      const rProj = sx * hw * rx + sy * hh * ry;
+      const tProj = sx * hw * tx + sy * hh * ty;
+      const rSafe = rLimit > Math.abs(tProj)
+        ? Math.sqrt(rLimit * rLimit - tProj * tProj) - rProj
+        : rLimit - Math.abs(rProj);
+      if (rSafe < rMax) rMax = rSafe;
+    }
+  }
+  return Math.max(labelSize * 0.75, rMax);
+}
+
+/**
  * Builds extruded custom string label tool bodies placed on a planar circular dial host.
  */
 export function buildPlanarCustomLabelIndices(
@@ -421,10 +530,9 @@ export function buildPlanarCustomLabelIndices(
   labelOrientation: 'radial' | 'upright',
   uprightU: readonly [number, number, number],
   mode: 'decal' | 'engrave',
+  explicitLabelR?: number,
 ): number[] {
   const { center: c, normal: n, uAxis: u, vAxis: v } = host;
-  const gap = Math.max(0.4, labelSize * 0.35);
-  const rLabel = Math.max(labelSize * 0.75, outerR - h - gap - 0.5 * labelSize);
   const margin = Math.min(0.15, Math.max(0.05, depth * 0.5));
   const d0 = mode === 'engrave' ? -depth : 0.02;
   const extHeight = mode === 'engrave' ? depth + margin : depth;
@@ -439,12 +547,33 @@ export function buildPlanarCustomLabelIndices(
     const xAxis: [number, number, number] = labelOrientation === 'radial'
       ? [sn * u[0] - cs * v[0], sn * u[1] - cs * v[1], sn * u[2] - cs * v[2]]
       : [uprightU[0], uprightU[1], uprightU[2]];
+    const strokes = layoutVectorTextStrokes(p.text, labelSize, [0, 0]);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const s of strokes) {
+      if (s.kind === 'rect') {
+        if (s.min[0] < minX) minX = s.min[0];
+        if (s.max[0] > maxX) maxX = s.max[0];
+        if (s.min[1] < minY) minY = s.min[1];
+        if (s.max[1] > maxY) maxY = s.max[1];
+      } else {
+        for (const pt of s.points) {
+          if (pt[0] < minX) minX = pt[0];
+          if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] < minY) minY = pt[1];
+          if (pt[1] > maxY) maxY = pt[1];
+        }
+      }
+    }
+    const textW = Number.isFinite(minX) ? maxX - minX : 0;
+    const textH = Number.isFinite(minY) ? maxY - minY : labelSize;
+    const rLabel = computePlanarLabelRadius(
+      outerR, h, labelSize, textW, textH, [rx, ry, rz], xAxis, n, explicitLabelR,
+    );
     const plane: DocPlane = {
       origin: [c[0] + rx * rLabel + n[0] * d0, c[1] + ry * rLabel + n[1] * d0, c[2] + rz * rLabel + n[2] * d0],
       normal: [n[0], n[1], n[2]],
       xAxis,
     };
-    const strokes = layoutVectorTextStrokes(p.text, labelSize, [0, 0]);
     emitStrokesOnPlane(ctx, strokes, plane, extHeight, out);
   }
   return out;
