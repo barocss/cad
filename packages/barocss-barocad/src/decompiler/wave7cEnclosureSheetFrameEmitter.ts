@@ -1,9 +1,11 @@
 import { bodyKey, frameSegmentEnds, prefixDoc, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { dot3 } from '../compiler/parseHelpers.js';
 import { pickSemanticSheetEdge, SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
+import { comparePlanarFaceCandidates, isSheetSkinFace } from '../compiler/sheetFormingHelpers.js';
 import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
 import type { SliceBody } from '../compiler/types.js';
-import { fmtNum, fmtVec3, numDim, transformSuffix } from './transformFolding.js';
+import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
+import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
 
 interface Wave7cDecompileContext {
   readonly doc: StudioDoc;
@@ -48,7 +50,7 @@ function fmt2D(pair: readonly [unknown, unknown], params: Readonly<Record<string
   return `[${fmtNum(numDim(pair[0] as number, params, 0))}, ${fmtNum(numDim(pair[1] as number, params, 0))}]`;
 }
 
-function fmtSemanticPlanarFace(doc: StudioDoc, parent: BodyRef, rawFace: string): string {
+function fmtSemanticPlanarFace(doc: StudioDoc, parent: BodyRef, rawFace: string, sheetSkinOnly = false): string {
   try {
     const subDoc = prefixDoc(doc, parent.node + 1);
     const ev = evaluateBarocadDocCached(subDoc);
@@ -58,20 +60,26 @@ function fmtSemanticPlanarFace(doc: StudioDoc, parent: BodyRef, rawFace: string)
       if (body) {
         for (const [token, dirVec] of SEMANTIC_DIRS) {
           const preferInner = token === 'floor';
-          let bestName: string | undefined;
-          let bestProj = preferInner ? Infinity : -Infinity;
+          const cands: { name: string; normal: readonly [number, number, number]; centroid: readonly [number, number, number]; proj: number; area: number; isSkin: boolean }[] = [];
           for (let idx = 0; idx < body.mesh.faces.length; idx++) {
             const f = body.mesh.faces[idx];
             if (f.kind !== 'plane' || !f.name || !f.normal) continue;
             if (dot3(f.normal, dirVec) < 0.85) continue;
             const c = f.centroid ?? faceCentroid(body, idx);
-            const proj = dot3(c, dirVec);
-            if (bestName === undefined || (preferInner ? proj < bestProj : proj > bestProj)) {
-              bestName = f.name;
-              bestProj = proj;
-            }
+            cands.push({
+              name: f.name,
+              normal: f.normal,
+              centroid: c,
+              proj: dot3(c, dirVec),
+              area: f.area ?? 0,
+              isSkin: sheetSkinOnly ? isSheetSkinFace(body, idx) : false,
+            });
           }
-          if (bestName === rawFace) return `face=${token}`;
+          const skinCands = sheetSkinOnly ? cands.filter((c) => c.isSkin) : [];
+          const pool = skinCands.length > 0 ? skinCands : cands;
+          if (pool.length === 0) continue;
+          pool.sort((a, b) => comparePlanarFaceCandidates(a, b, preferInner));
+          if (pool[0].name === rawFace) return `face=${token}`;
         }
       }
     }
@@ -107,17 +115,12 @@ function fmtMemberArg(parent: BodyRef): string {
 
 function emitSketchForWave7c(skNode: ModelNode, skId: string, params: Readonly<Record<string, number>>, lines: string[]): boolean {
   if (skNode.kind !== 'sketch') return false;
-  const plane = skNode.plane;
-  let planeName = 'xy';
-  let origin: [number, number, number] = [0, 0, 0];
-  if (plane) {
-    origin = [plane.origin[0], plane.origin[1], plane.origin[2]];
-    const [nx, ny, nz] = plane.normal;
-    if (Math.abs(nx) > 0.9) planeName = 'yz';
-    else if (Math.abs(ny) > 0.9) planeName = 'xz';
-    else if (Math.abs(nz) > 0.9) planeName = 'xy';
-  }
-  const atArg = Math.hypot(origin[0], origin[1], origin[2]) > 1e-6 ? ` at=${fmtVec3(origin)}` : '';
+  const planeSpec = detectPlaneSpec(skNode.plane);
+  const origin: [number, number, number] = skNode.plane
+    ? [skNode.plane.origin[0], skNode.plane.origin[1], skNode.plane.origin[2]]
+    : [0, 0, 0];
+  const atArg = !isZeroVec3(origin) ? ` at=${fmtVec3(origin)}` : '';
+  const rotArg = !isZeroVec3(planeSpec.rot) ? ` rot=${fmtVec3(planeSpec.rot)}` : '';
   const bodyLines: string[] = [];
   if (skNode.profile === 'rectangle') {
     const x0 = numDim(skNode.min[0], params, 0);
@@ -138,10 +141,15 @@ function emitSketchForWave7c(skNode: ModelNode, skId: string, params: Readonly<R
     bodyLines.push(`  circle r=${fmtNum(r)}${cArgs}`);
   } else if (skNode.profile === 'polygon' && skNode.points?.length) {
     const pts = skNode.points.map((p) => fmt2D(p, params));
-    bodyLines.push(`  polygon [${pts.join(', ')}]`);
+    bodyLines.push(`  ${skNode.closed === false ? 'path' : 'polygon'} [${pts.join(', ')}]`);
   } else if (skNode.profile === 'loop' && skNode.segments?.length) {
-    const pts = skNode.segments.map((seg) => fmt2D(seg.start, params));
-    bodyLines.push(`  polygon [${pts.join(', ')}]`);
+    const emitted = emitSketchPrimitiveLines(skNode, params);
+    if (emitted.length > 0) {
+      bodyLines.push(...emitted);
+    } else {
+      const pts = skNode.segments.map((seg) => fmt2D(seg.start, params));
+      bodyLines.push(`  polygon [${pts.join(', ')}]`);
+    }
   } else if ((skNode as { profile?: string; points?: [number, number][] }).profile === 'path') {
     const pNode = skNode as { points?: [number, number][] };
     if (pNode.points?.length) {
@@ -150,7 +158,7 @@ function emitSketchForWave7c(skNode: ModelNode, skId: string, params: Readonly<R
     }
   }
   if (bodyLines.length === 0) return false;
-  lines.push(`sketch ${skId} on ${planeName}${atArg}:`, ...bodyLines);
+  lines.push(`sketch ${skId} on ${planeSpec.planeName}${atArg}${rotArg}:`, ...bodyLines);
   return true;
 }
 
@@ -460,7 +468,7 @@ export function tryDecompileWave7cNode(
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.direction ? `dir=${node.direction}` : '',
       `at=${fmt2D(node.center, params)}`,
-      fmtSemanticPlanarFace(doc, node.parent, node.face),
+      fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
@@ -492,7 +500,7 @@ export function tryDecompileWave7cNode(
       node.filletRadius !== undefined ? `fillet_r=${fmtNum(numDim(node.filletRadius, params))}` : '',
       node.endCondition ? `end=${node.endCondition}` : '',
       node.direction ? `dir=${node.direction}` : '',
-      fmtSemanticPlanarFace(doc, node.parent, node.face),
+      fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
@@ -533,7 +541,7 @@ export function tryDecompileWave7cNode(
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.direction ? `dir=${node.direction}` : '',
       `at=${fmt2D(node.center, params)}`,
-      fmtSemanticPlanarFace(doc, node.parent, node.face),
+      fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
@@ -554,7 +562,7 @@ export function tryDecompileWave7cNode(
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.depth !== undefined ? `depth=${fmtNum(numDim(node.depth, params))}` : '',
       `at=${fmt2D(node.center, params)}`,
-      fmtSemanticPlanarFace(doc, node.parent, node.face),
+      fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
@@ -573,7 +581,7 @@ export function tryDecompileWave7cNode(
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.direction ? `dir=${node.direction}` : '',
       `at=${fmt2D(node.center, params)}`,
-      fmtSemanticPlanarFace(doc, node.parent, node.face),
+      fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
@@ -593,7 +601,7 @@ export function tryDecompileWave7cNode(
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.direction ? `dir=${node.direction}` : '',
       `at=${fmt2D(node.center, params)}`,
-      fmtSemanticPlanarFace(doc, node.parent, node.face),
+      fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
@@ -620,7 +628,7 @@ export function tryDecompileWave7cNode(
       node.bendMargin !== undefined ? `bend_margin=${fmtNum(numDim(node.bendMargin, params))}` : '',
       ang !== undefined ? `angle=${fmtNum(ang)}` : '',
       boundaryArg,
-      fmtSemanticPlanarFace(doc, node.parent, node.face),
+      fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
@@ -657,6 +665,55 @@ export function tryDecompileWave7cNode(
       const skId = nextSketchId();
       if (!emitSketchForWave7c(nodes[node.sketch], skId, params, lines)) return false;
       srcArg = `from=${skId}`;
+    } else if (node.segments?.length) {
+      const toNumPt = (p: readonly [unknown, unknown]): [number, number] => [
+        numDim(p[0] as number, params, 0),
+        numDim(p[1] as number, params, 0),
+      ];
+      const allLines = node.segments.every((s) => s.kind === 'line');
+      if (allLines && !node.closed) {
+        const pts: [number, number][] = [toNumPt(node.segments[0].start)];
+        for (const s of node.segments) {
+          if (s.end) pts.push(toNumPt(s.end));
+        }
+        if (!node.plane) {
+          srcArg = `path=[${pts.map((p) => fmt2D(p, params)).join(', ')}]`;
+        } else {
+          const skId = nextSketchId();
+          const polySk: Extract<ModelNode, { kind: 'sketch'; profile: 'polygon' }> = {
+            kind: 'sketch',
+            profile: 'polygon',
+            closed: false,
+            points: pts,
+            plane: node.plane,
+          };
+          if (!emitSketchForWave7c(polySk, skId, params, lines)) return false;
+          srcArg = `from=${skId}`;
+        }
+      } else {
+        const lastSeg = node.segments[node.segments.length - 1];
+        const synthSk: Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }> = {
+          kind: 'sketch',
+          profile: 'loop',
+          ...(node.closed ? {} : { closed: false as const }),
+          segments: node.segments.map((s) =>
+            s.kind === 'line'
+              ? { kind: 'line' as const, start: toNumPt(s.start), ...(s.end ? { end: toNumPt(s.end) } : {}) }
+              : {
+                  kind: 'arc' as const,
+                  start: toNumPt(s.start),
+                  ...(s.end ? { end: toNumPt(s.end) } : {}),
+                  center: toNumPt(s.center),
+                  direction: s.direction,
+                },
+          ),
+          ...(!node.closed && lastSeg.end ? { end: toNumPt(lastSeg.end) } : {}),
+          ...(node.plane ? { plane: node.plane } : {}),
+        };
+        const skId = nextSketchId();
+        if (!emitSketchForWave7c(synthSk, skId, params, lines)) return false;
+        srcArg = `from=${skId}`;
+      }
     } else if (node.path?.length) {
       srcArg = `path=[${node.path.map((p) => fmt2D(p, params)).join(', ')}]`;
     } else {

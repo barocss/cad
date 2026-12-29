@@ -26,6 +26,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import { pickSemanticSheetEdge } from './sheetEdgeFrame.js';
+import { buildSheetPathFlangeNode, resolveSheetSkinSemanticFace } from './sheetFormingHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 
 function splitTopLevelBrackets(raw: string): string[] {
@@ -237,7 +238,7 @@ const VALID_SHEET_LANCE_TAB_KEYS = new Set(['len', 'w', 'bend_angle', 'hole_d', 
 const VALID_SHEET_BRIDGE_LANCE_KEYS = new Set(['len', 'w', 'h', 'leg_angle', 'count', 'spacing', 'angle', 'dir', 'at', 'face', 'as']);
 const VALID_SHEET_PERFORATE_KEYS = new Set(['pattern', 'hole', 'slot_len', 'pitch', 'pitch_y', 'margin', 'bend_margin', 'angle', 'boundary', 'face', 'as']);
 const VALID_SHEET_LOFTED_KEYS = new Set(['t', 'thickness', 'r', 'bend_r', 'k', 'forming', 'facets', 'side', 'seam_gap', 'at', 'rot', 'color', 'material']);
-const VALID_SHEET_PATH_FLANGE_KEYS = new Set(['from', 'path', 'closed', 'side', 'dir', 'width', 'len', 'length', 'angle', 't', 'thickness', 'r', 'bend_r', 'k', 'measure', 'position', 'at', 'rot', 'color', 'material']);
+const VALID_SHEET_PATH_FLANGE_KEYS = new Set(['from', 'path', 'closed', 'side', 'dir', 'width', 'len', 'length', 'angle', 't', 'thickness', 'r', 'bend_r', 'k', 'corner_r', 'measure', 'position', 'at', 'rot', 'color', 'material']);
 const VALID_FRAME_CLAMP_KEYS = new Set(['member', 'face', 'center', 'at', 'style', 'tube_d', 'band_w', 't', 'ear_len', 'bolt_d', 'standoff', 'angle', 'join', 'color', 'material']);
 const VALID_FRAME_LUG_KEYS = new Set(['member', 'face', 'center', 'at', 'style', 'w', 'h', 't', 'hole_d', 'clevis_gap', 'angle', 'join', 'color', 'material']);
 const VALID_FRAME_SPLICE_KEYS = new Set(['member', 'face', 'center', 'at', 'len', 'w', 't', 'chamfer', 'bolt_d', 'bolts_per_side', 'rows', 'seam_span', 'pitch', 'row_gauge', 'angle', 'join', 'color', 'material']);
@@ -353,10 +354,11 @@ export function tryEmitSheetAndFrameExtStatement(
     const holeDiameter = kv.hole_d !== undefined ? parseNonNegativeLength(kv.hole_d, env, 0, 'sheet_dimple hole_d') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'sheet_dimple angle') : undefined;
     const direction = resolveDirOpt(kv.dir, 'sheet_dimple');
-    const center = parseCenter2D(kv.at, env, [0, 0], 'sheet_dimple at');
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`sheet_dimple failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolvePlanarSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_dimple').name;
+    const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_dimple');
+    const face = resolvedFace.name;
+    const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_dimple at');
     const node: ModelNode = {
       kind: 'sheet-dimple',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -398,7 +400,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const direction = resolveDirOpt(kv.dir, 'sheet_bead');
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`sheet_bead failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolvePlanarSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_bead').name;
+    const face = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_bead').name;
     let sketchIdx: number | undefined;
     let path: [number, number][] | undefined;
     if (kv.from !== undefined) {
@@ -483,10 +485,11 @@ export function tryEmitSheetAndFrameExtStatement(
     const spacing = kv.spacing !== undefined ? parseStrictPositiveLength(kv.spacing, env, 'sheet_extruded_hole spacing') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'sheet_extruded_hole angle') : undefined;
     const direction = resolveDirOpt(kv.dir, 'sheet_extruded_hole');
-    const center = parseCenter2D(kv.at, env, [0, 0], 'sheet_extruded_hole at');
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`sheet_extruded_hole failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolvePlanarSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_extruded_hole').name;
+    const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_extruded_hole');
+    const face = resolvedFace.name;
+    const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_extruded_hole at');
     const node: ModelNode = {
       kind: 'sheet-extruded-hole',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -520,10 +523,11 @@ export function tryEmitSheetAndFrameExtStatement(
     const tabWidth = kv.tab_w !== undefined ? parseStrictPositiveLength(kv.tab_w, env, 'sheet_knockout tab_w') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'sheet_knockout angle') : undefined;
     const depth = kv.depth !== undefined ? parseStrictPositiveLength(kv.depth, env, 'sheet_knockout depth') : undefined;
-    const center = parseCenter2D(kv.at, env, [0, 0], 'sheet_knockout at');
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`sheet_knockout failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolvePlanarSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_knockout').name;
+    const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_knockout');
+    const face = resolvedFace.name;
+    const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_knockout at');
     const node: ModelNode = {
       kind: 'sheet-knockout',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -555,10 +559,11 @@ export function tryEmitSheetAndFrameExtStatement(
     const holeDiameter = kv.hole_d !== undefined ? parseNonNegativeLength(kv.hole_d, env, 0, 'sheet_lance_tab hole_d') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'sheet_lance_tab angle') : undefined;
     const direction = resolveDirOpt(kv.dir, 'sheet_lance_tab');
-    const center = parseCenter2D(kv.at, env, [0, 0], 'sheet_lance_tab at');
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`sheet_lance_tab failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolvePlanarSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_lance_tab').name;
+    const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_lance_tab');
+    const face = resolvedFace.name;
+    const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_lance_tab at');
     const node: ModelNode = {
       kind: 'sheet-lance-tab',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -591,10 +596,11 @@ export function tryEmitSheetAndFrameExtStatement(
     const spacing = kv.spacing !== undefined ? parseStrictPositiveLength(kv.spacing, env, 'sheet_bridge_lance spacing') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'sheet_bridge_lance angle') : undefined;
     const direction = resolveDirOpt(kv.dir, 'sheet_bridge_lance');
-    const center = parseCenter2D(kv.at, env, [0, 0], 'sheet_bridge_lance at');
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`sheet_bridge_lance failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolvePlanarSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_bridge_lance').name;
+    const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_bridge_lance');
+    const face = resolvedFace.name;
+    const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_bridge_lance at');
     const node: ModelNode = {
       kind: 'sheet-bridge-lance',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -641,7 +647,7 @@ export function tryEmitSheetAndFrameExtStatement(
     }
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`sheet_perforate failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolvePlanarSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_perforate').name;
+    const face = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_perforate').name;
     const node: ModelNode = {
       kind: 'sheet-perforate',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -741,32 +747,35 @@ export function tryEmitSheetAndFrameExtStatement(
     if (position !== undefined && position !== 'material-inside' && position !== 'material-outside' && position !== 'bend-outside') {
       throw new Error(`Invalid sheet_path_flange position "${kv.position}" (expected material-inside | material-outside | bend-outside)`);
     }
-    let sketchIdx: number | undefined;
-    let path: [number, number][] | undefined;
+    const explicitCornerR = kv.corner_r !== undefined
+      ? parseStrictPositiveLength(kv.corner_r, env, 'sheet_path_flange corner_r')
+      : undefined;
+    let skRec: SketchRecord | undefined;
+    let inlinePath: [number, number][] | undefined;
     if (kv.from !== undefined) {
       const skId = parseIdent(kv.from);
-      const skRec = skId ? sketches.get(skId) : undefined;
+      skRec = skId ? sketches.get(skId) : undefined;
       if (!skRec) throw new Error(`Unknown sketch "${kv.from}" in sheet_path_flange`);
-      sketchIdx = ctx.pushNode(skRec.profileNode);
     } else {
-      path = parse2DPathPoints(kv.path!, env, 'sheet_path_flange');
+      inlinePath = parse2DPathPoints(kv.path!, env, 'sheet_path_flange');
     }
-    const node: ModelNode = {
-      kind: 'sheet-path-flange',
-      ...(sketchIdx !== undefined ? { sketch: sketchIdx } : {}),
-      ...(path ? { path } : {}),
-      ...(closed !== undefined ? { closed } : {}),
-      ...(side !== undefined ? { side } : {}),
-      ...(direction !== undefined ? { direction } : {}),
-      ...(width !== undefined ? { width } : {}),
-      ...(length !== undefined ? { length } : {}),
-      ...(angle !== undefined ? { angle } : {}),
+    const node = buildSheetPathFlangeNode({
+      skRec,
+      inlinePath,
+      closed,
+      explicitCornerR,
+      width,
+      length,
       thickness,
       bendRadius,
       kFactor,
-      ...(measure !== undefined ? { measure } : {}),
-      ...(position !== undefined ? { position } : {}),
-    };
+      angle,
+      side,
+      direction,
+      measure,
+      position,
+      pushSketchNode: (n) => ctx.pushNode(n),
+    });
     const rootIdx = emitProbeAndPush(ctx, node, 'sheet_path_flange');
     const finalIdx = ctx.applyTransforms(
       rootIdx,

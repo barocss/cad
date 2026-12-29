@@ -120,18 +120,24 @@ export function rankClosestIdentifiers(
   const needle = input.trim().toLowerCase();
   if (!needle || !(maxDist >= 0) || limit <= 0) return [];
   const seen = new Set<string>();
-  const scored: { name: string; dist: number; exactCase: boolean }[] = [];
+  const scored: { name: string; tier: number; dist: number; exactCase: boolean }[] = [];
   for (const raw of allowed) {
     if (typeof raw !== 'string' || raw.length === 0 || seen.has(raw)) continue;
     seen.add(raw);
     const lower = raw.toLowerCase();
     const dist = levenshteinDistance(needle, lower);
-    if (dist <= maxDist) {
-      scored.push({ name: raw, dist, exactCase: raw === input.trim() });
+    const isPrefix = maxDist >= 1 && needle.length >= 3 && lower.startsWith(needle) && lower.length > needle.length;
+    if (dist === 0) {
+      scored.push({ name: raw, tier: 0, dist: 0, exactCase: raw === input.trim() });
+    } else if (isPrefix) {
+      scored.push({ name: raw, tier: 1, dist: lower.length - needle.length, exactCase: raw === input.trim() });
+    } else if (dist <= maxDist) {
+      scored.push({ name: raw, tier: 2, dist, exactCase: raw === input.trim() });
     }
   }
   scored.sort((a, b) =>
-    (a.dist - b.dist)
+    (a.tier - b.tier)
+    || (a.dist - b.dist)
     || (a.exactCase === b.exactCase ? 0 : a.exactCase ? -1 : 1)
     || lexicalCmp(a.name, b.name));
   return scored.slice(0, limit).map((s) => s.name);
@@ -566,7 +572,55 @@ export function classifyBarocadError(
     };
   }
 
-  // 3. Invalid parameter value / range / sign / domain (checked before generic geometry terms so `cylinder c r=-5` classifies accurately).
+  // 3. Invalid parameter enum or value / range / sign / domain (checked before generic geometry terms so `Invalid chamfer edges filter "end"` and `cylinder c r=-5` classify accurately).
+  const invalidEnumMatch = msg.match(
+    /\bInvalid\s+[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+filter)?\s+"([^"]*)"\s*\(expected\s+([^)]+)\)/i,
+  );
+  if (invalidEnumMatch && !/expected\s+\[/i.test(invalidEnumMatch[0])) {
+    const expectedRaw = invalidEnumMatch[3];
+    const hasPipe = expectedRaw.includes('|');
+    const rawTokens = hasPipe
+      ? expectedRaw.split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean)
+      : expectedRaw.includes(',')
+        ? expectedRaw.split(/\s*,\s*/).map((s) => s.trim()).filter(Boolean)
+        : [];
+    const enumTokenRe = /^[A-Za-z0-9_+-]+$/;
+    const candidates = rawTokens.filter((s) => enumTokenRe.test(s));
+    const isCleanEnum = hasPipe
+      ? candidates.length >= 2
+      : rawTokens.length >= 2 && candidates.length === rawTokens.length;
+    if (isCleanEnum) {
+      const parameter = invalidEnumMatch[1].toLowerCase();
+      const badVal = invalidEnumMatch[2];
+      const badLower = badVal.toLowerCase();
+      const enumMaxDist = badVal.length <= 3 ? 1 : 2;
+      const isSingleTransposition = (a: string, b: string): boolean => {
+        if (a.length !== b.length || a.length < 2) return false;
+        const diffs: number[] = [];
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diffs.push(i);
+        return diffs.length === 2 && diffs[1] === diffs[0] + 1 && a[diffs[0]] === b[diffs[1]] && a[diffs[1]] === b[diffs[0]];
+      };
+      const suggested = badVal
+        ? (suggestClosestIdentifier(badVal, candidates, enumMaxDist)
+          ?? candidates.find((c) => isSingleTransposition(badLower, c.toLowerCase())))
+        : undefined;
+      return {
+        kind: 'invalid_params',
+        severity: 'error',
+        message: msg,
+        ...loc,
+        remediation: {
+          action: 'adjust_value',
+          parameter,
+          ...(suggested ? { suggestedParameter: suggested } : {}),
+          candidates,
+          hint: suggested
+            ? `Replace invalid ${parameter} value "${badVal}" with "${suggested}" (allowed: ${candidates.join(' | ')}).`
+            : `Replace invalid ${parameter} value "${badVal}" with one of: ${candidates.join(' | ')}.`,
+        },
+      };
+    }
+  }
   if (
     /\b(must be (?:positive|non-negative|finite|greater|less|between|an? (?:integer|positive))|Expected (?:finite|positive|integer|number|boolean)|out of range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite)|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b/i.test(msg)
   ) {
@@ -612,7 +666,98 @@ export function classifyBarocadError(
     };
   }
 
-  // 4. Geometry refusal (fillet, chamfer, shell, offset, vent, louver, loft, sweep, bend radius, revolve axis, boolean, manifold, slot width, wall thickness).
+  // 4. Geometry refusal (specific topological/sheet/surface refusals first, then generic fillet/chamfer/shell/etc.).
+  if (/\bG2_FILLET_UNSUPPORTED_TOPOLOGY\b|G2 curvature continuity requires|G2 cross-section strips cannot be combined/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'continuity',
+        candidates: ['g1'],
+        hint: 'Switch to continuity=g1 for curved or multi-face edges, or apply continuity=g2 only to straight edges between two planar faces.',
+      },
+    };
+  }
+  if (/\bU\/V curves do not intersect within tolerance\b|\bcurves do not intersect within tolerance\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Align U/V curve endpoints and intersection coordinates so every U curve meets every V curve within tolerance.',
+      },
+    };
+  }
+  if (/\bscale_ticks\s+requires\s+an?\s+external\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'face',
+        hint: 'Target a body with an external curved or conical face (outer surface), or adjust face=curved|conical and axis=.',
+      },
+    };
+  }
+  if (/\[PATH_NOT_TANGENT\]|\bnot G1 tangent\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'corner_r',
+        hint: 'Round sharp path corners with corner_r=<mm> or use tangent arcs so consecutive segments are G1 continuous.',
+      },
+    };
+  }
+  if (/\[BEND_DOES_NOT_FIT\].*\barc radius\b.*\btoo tight\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'width',
+        hint: 'Increase path corner_r or reduce flange width so corner_r clears the swept flange cross-section.',
+      },
+    };
+  }
+  if (/\[NOT_A_SHEET\]|\bcould not find opposing skin face\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'face',
+        hint: 'Target a planar sheet skin face with an opposing parallel skin at thickness T (not a thin edge face or non-sheet solid).',
+      },
+    };
+  }
+  if (/\bfootprint extends outside the selected sheet face\b|\[SHEET_BEND_CLEARANCE\]/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'at',
+        hint: 'Center the feature on the sheet face (omit at= or adjust at=[u,v]) or reduce feature size to clear edges and bends.',
+      },
+    };
+  }
   if (/\b(bends too tightly|path bend radius|minimum bend radius)\b/i.test(msg)) {
     return {
       kind: 'geometry_refused',
@@ -638,7 +783,7 @@ export function classifyBarocadError(
     };
   }
   if (
-    /\b(fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
+    /\[(?:BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
   ) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'error');
   }

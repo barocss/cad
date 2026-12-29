@@ -3202,3 +3202,102 @@ test('bellows profile=round and conical scale_ticks validation guards and prompt
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('#5823, #5850, #5851 diagnostics classification, prefix-aware suggestions, and #5829 prompt finish coverage', () => {
+  // 1. G2 fillet topology refusal must recommend continuity=g1 (never reduce_50)
+  const g2Diag = classifyBarocadError(
+    'Line 7: fillet G2 failed on "cushion_body": [n2] [G2_FILLET_UNSUPPORTED_TOPOLOGY] edge n1.side0|n1.top: G2 curvature continuity requires a straight edge between two planar faces (never falls back to G1).',
+    { source: 'fillet cushion_body r=3.5 continuity=g2 edges=top', line: 1 },
+  );
+  assert.equal(g2Diag.kind, 'geometry_refused');
+  assert.equal(g2Diag.remediation?.action, 'adjust_value');
+  assert.equal(g2Diag.remediation?.parameter, 'continuity');
+  assert.deepEqual(g2Diag.remediation?.candidates, ['g1']);
+  assert.match(g2Diag.remediation?.hint ?? '', /continuity=g1/i);
+
+  // 2. Invalid chamfer edges filter enum must classify as invalid_params (never geometry_refused / reduce_50)
+  const chamferEnumDiag = classifyBarocadError(
+    'Line 70: Invalid chamfer edges filter "end" (expected all | top | bottom | vertical | outer | junction | concave | convex)',
+    { source: 'chamfer body d=0.7 edges=end', line: 1 },
+  );
+  assert.equal(chamferEnumDiag.kind, 'invalid_params');
+  assert.equal(chamferEnumDiag.remediation?.action, 'adjust_value');
+  assert.equal(chamferEnumDiag.remediation?.parameter, 'edges');
+  assert.equal(chamferEnumDiag.remediation?.suggestedParameter, undefined);
+  assert.ok(chamferEnumDiag.remediation?.candidates?.includes('top'));
+  assert.ok(chamferEnumDiag.remediation?.candidates?.includes('convex'));
+
+  // Close enum typo (distance 1) and adjacent transposition still get suggestedParameter
+  const chamferTypoDiag = classifyBarocadError(
+    'Line 70: Invalid chamfer edges filter "topp" (expected all | top | bottom | vertical | outer | junction | concave | convex)',
+  );
+  assert.equal(chamferTypoDiag.kind, 'invalid_params');
+  assert.equal(chamferTypoDiag.remediation?.suggestedParameter, 'top');
+
+  const chamferTransposeDiag = classifyBarocadError(
+    'Line 70: Invalid chamfer edges filter "tpo" (expected all | top | bottom | vertical | outer | junction | concave | convex)',
+  );
+  assert.equal(chamferTransposeDiag.kind, 'invalid_params');
+  assert.equal(chamferTransposeDiag.remediation?.suggestedParameter, 'top');
+
+  // Prose commas inside "(expected ...)" must NOT be misclassified as enum candidates
+  const proseCommaDiag = classifyBarocadError(
+    'Line 3: Invalid cylinder radius "abc" (expected positive number, e.g. 5)',
+  );
+  assert.equal(proseCommaDiag.kind, 'invalid_params');
+  assert.equal(proseCommaDiag.remediation?.candidates, undefined);
+
+  // 3. scale_ticks external conical/curved face refusal must classify as geometry_refused (not syntax_error)
+  const scaleTicksDiag = classifyBarocadError(
+    'Line 55: scale_ticks requires an external conical face on "chapter_ring"',
+  );
+  assert.equal(scaleTicksDiag.kind, 'geometry_refused');
+  assert.equal(scaleTicksDiag.remediation?.action, 'adjust_value');
+
+  // 4. network_surface U/V curve intersection gap must classify as adjust_value (not reduce_50)
+  const netUvDiag = classifyBarocadError(
+    'Line 15: network_surface failed for "skin": [n0] network surface: U/V curves do not intersect within tolerance (max gap 2.652 mm > 1.000 mm)',
+  );
+  assert.equal(netUvDiag.kind, 'geometry_refused');
+  assert.equal(netUvDiag.remediation?.action, 'adjust_value');
+  assert.match(netUvDiag.remediation?.hint ?? '', /U\/V curve/i);
+
+  // 5. Prefix-aware option suggestion: "mat" -> "material" ahead of shorter edit-distance-1 "at"
+  const cylOpts = ['at', 'axis', 'color', 'd', 'depth', 'h', 'height', 'material', 'r', 'radius', 'rot'];
+  assert.equal(suggestClosestIdentifier('mat', cylOpts), 'material');
+  const matCompile = compileBarocad('cylinder c r=10 h=20 mat=steel');
+  assert.equal(matCompile.ok, false);
+  if (!matCompile.ok) {
+    assert.equal(matCompile.diagnostic?.kind, 'unknown_parameter');
+    assert.equal(matCompile.diagnostic?.remediation?.suggestedParameter, 'material');
+    assert.match(matCompile.errors[0] ?? '', /did you mean "material"/);
+  }
+
+  // 6. Sheet kernel refusals (#5850 / #5851) classify as geometry_refused (never syntax_error)
+  const pathTanDiag = classifyBarocadError(
+    'Line 3: sheet_path_flange failed: [n0] [PATH_NOT_TANGENT] segment 0 and segment 1 are not G1 tangent',
+  );
+  assert.equal(pathTanDiag.kind, 'geometry_refused');
+  assert.equal(pathTanDiag.remediation?.action, 'adjust_value');
+
+  const notSheetDiag = classifyBarocadError(
+    'Line 5: sheet_dimple failed: [n4] [NOT_A_SHEET] could not find opposing skin face 2 mm from n2.tip',
+  );
+  assert.equal(notSheetDiag.kind, 'geometry_refused');
+  assert.equal(notSheetDiag.remediation?.action, 'adjust_value');
+
+  const dimpleOutDiag = classifyBarocadError(
+    'Line 5: sheet_dimple failed: [n2] dimple footprint extends outside the selected sheet face or too close to a bend/edge',
+  );
+  assert.equal(dimpleOutDiag.kind, 'geometry_refused');
+  assert.equal(dimpleOutDiag.remediation?.action, 'adjust_value');
+
+  // 7. #5829 BAROCAD_SYSTEM_PROMPT lists turned and legacy machined finishes + finish_axis guidance within budget
+  for (const fin of ['turned', 'machined', 'brushed', 'cast', 'sand-cast', 'blasted']) {
+    assert.ok(BAROCAD_SYSTEM_PROMPT.includes(fin), `BAROCAD_SYSTEM_PROMPT missing finish=${fin}`);
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('finish=turned + finish_axis=x|y|z'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[at=[u,v]]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
