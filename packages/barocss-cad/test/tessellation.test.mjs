@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { compileCadModel, booleanAnalytic, transformBrep, checkBrep, tessellateBrep, revolveProfile } from '../dist/index.js';
+import { compileCadModel, booleanAnalytic, transformBrep, checkBrep, tessellateBrep, revolveProfile, brepMassProperties, closestPointOnSurface } from '../dist/index.js';
 import { createCylinderBrep } from '../dist/api/primitives.js';
 import { brepBounds } from '../dist/brep/brep-bounds.js';
+import { edgeParameters, shallowArcSagittaTol } from '../dist/brep/tessellate-edges.js';
 import { surfaceTriangles } from '../dist/brep/tessellate-surface.js';
+import { weldPositions27 } from '../dist/core/spatial-vertex-welder.js';
 import { tessellateSurface } from '../dist/core/preview.js';
 import { validatePreviewPacket, copyPreviewPacket } from '../dist/core/packet.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 
 const cylinder = {
   kind: 'surface', id: 'quarter-cylinder', degreeU: 2, degreeV: 1,
@@ -579,4 +582,254 @@ test('surfaceTriangles prevents ping-pong bisection from collapsing interior ver
     if (res.uv[a][0] >= 1 - 1e-6 && res.uv[b][0] >= 1 - 1e-6 && res.uv[c][0] >= 1 - 1e-6) flatBoundaryTris++;
   }
   assert.equal(flatBoundaryTris, 0, `expected 0 flat boundary-overlapping triangles on u=1, got ${flatBoundaryTris}`);
+});
+
+test('shallow-arc revolved domes & menisci subdivide smoothly without cone collapse (#6052)', () => {
+  const arcCenterBelow = (r1, z1, r2, z2, R) => {
+    const dx = r2 - r1, dz = z2 - z1, d = Math.hypot(dx, dz);
+    const h = Math.sqrt(R * R - (d / 2) ** 2);
+    const mx = (r1 + r2) / 2, mz = (z1 + z2) / 2;
+    const ux = -dz / d, uz = dx / d;
+    const c1 = [mx + ux * h, mz + uz * h], c2 = [mx - ux * h, mz - uz * h];
+    return c1[1] < c2[1] ? c1 : c2;
+  };
+  const auditManifoldAndSag = (brep, spq, axis = [0, 1, 0], origin = [0, 0, 0], roundScale = 1) => {
+    assert.equal(checkBrep(brep, { strict: true }).valid, true);
+    const mesh = tessellateBrep(brep, { stepsPerQuarter: spq });
+    const pos = mesh.positions, nrm = mesh.normals, idx = mesh.indices;
+    const nVerts = pos.length / 3, nTris = idx.length / 3;
+    const axL = Math.hypot(...axis);
+    const ax = axis.map(v => v / axL);
+    const radii = new Set();
+    for (let i = 0; i < nVerts; i++) {
+      const dx = pos[i * 3] - origin[0], dy = pos[i * 3 + 1] - origin[1], dz = pos[i * 3 + 2] - origin[2];
+      const along = dx * ax[0] + dy * ax[1] + dz * ax[2];
+      const r = Math.hypot(dx - along * ax[0], dy - along * ax[1], dz - along * ax[2]) / roundScale;
+      radii.add(Number(r.toFixed(3)));
+    }
+    // 27-neighbor spatial welding manifold & orientation check (Pillar 3)
+    const welded = weldPositions27(pos, 1e-5);
+    const dirEdges = new Map(), undirEdges = new Map();
+    let minNormalDot = 1, meshVol = 0;
+    for (let t = 0; t < nTris; t++) {
+      const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+      const wa = welded.remap[a], wb = welded.remap[b], wc = welded.remap[c];
+      for (const [u, v] of [[wa, wb], [wb, wc], [wc, wa]]) {
+        if (u === v) continue;
+        dirEdges.set(`${u}>${v}`, (dirEdges.get(`${u}>${v}`) ?? 0) + 1);
+        const uk = u < v ? `${u}|${v}` : `${v}|${u}`;
+        undirEdges.set(uk, (undirEdges.get(uk) ?? 0) + 1);
+      }
+      const ax0 = pos[a * 3], ay0 = pos[a * 3 + 1], az0 = pos[a * 3 + 2];
+      const bx0 = pos[b * 3], by0 = pos[b * 3 + 1], bz0 = pos[b * 3 + 2];
+      const cx0 = pos[c * 3], cy0 = pos[c * 3 + 1], cz0 = pos[c * 3 + 2];
+      meshVol += (ax0 * (by0 * cz0 - bz0 * cy0) - ay0 * (bx0 * cz0 - bz0 * cx0) + az0 * (bx0 * cy0 - by0 * cx0)) / 6;
+      const ux = bx0 - ax0, uy = by0 - ay0, uz = bz0 - az0;
+      const vx = cx0 - ax0, vy = cy0 - ay0, vz = cz0 - az0;
+      const gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+      const gl = Math.hypot(gx, gy, gz);
+      if (gl > 1e-12) {
+        for (const vi of [a, b, c]) {
+          const d = (gx * nrm[vi * 3] + gy * nrm[vi * 3 + 1] + gz * nrm[vi * 3 + 2]) / gl;
+          if (d < minNormalDot) minNormalDot = d;
+        }
+      }
+    }
+    let boundary = 0, nonManifold = 0, orientMismatch = 0;
+    for (const [uk, cnt] of undirEdges) {
+      if (cnt === 1) boundary++;
+      else if (cnt > 2) nonManifold++;
+      else {
+        const [u, v] = uk.split('|');
+        if ((dirEdges.get(`${u}>${v}`) ?? 0) !== 1 || (dirEdges.get(`${v}>${u}`) ?? 0) !== 1) orientMismatch++;
+      }
+    }
+    let maxSag = 0;
+    const faceById = new Map(brep.faces.map(f => [f.id, f]));
+    for (const r of mesh.faces) {
+      const f = faceById.get(r.faceId);
+      if (!f || f.surface.kind !== 'surface' || r.kind === 'planar' || r.kind === 'ruled') continue;
+      const t0 = r.indexOffset / 3, tc = r.indexCount / 3;
+      for (let t = t0; t < t0 + tc; t++) {
+        const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+        const pa = pointAt(pos, a), pb = pointAt(pos, b), pc = pointAt(pos, c);
+        for (const pt of [
+          [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, (pa[2] + pb[2]) / 2],
+          [(pb[0] + pc[0]) / 2, (pb[1] + pc[1]) / 2, (pb[2] + pc[2]) / 2],
+          [(pc[0] + pa[0]) / 2, (pc[1] + pa[1]) / 2, (pc[2] + pa[2]) / 2],
+          [(pa[0] + pb[0] + pc[0]) / 3, (pa[1] + pb[1] + pc[1]) / 3, (pa[2] + pb[2] + pc[2]) / 3],
+        ]) {
+          const hit = closestPointOnSurface(f.surface, pt);
+          if (hit && hit.distance > maxSag) maxSag = hit.distance;
+        }
+      }
+    }
+    return { tris: nTris, distinctRadii: radii.size, boundary, nonManifold, orientMismatch, maxSag, minNormalDot, meshVol, exactVol: brepMassProperties(brep, 1).volume };
+  };
+
+  // 1) Watch sapphire crystal (revolve of R=105/112 mm shallow arcs, r=18.1 mm, angle=9.93° < 11.25°)
+  const cBot = arcCenterBelow(0, 12.1, 18.1, 10.6, 112.0);
+  const cTop = arcCenterBelow(18.1, 11.2, 0, 12.8, 105.0);
+  const sapphire = revolveProfile({
+    id: 'sapphire',
+    profile: [
+      { kind: 'arc', start: [0, 12.1], center: cBot, direction: 'cw' },
+      { kind: 'line', start: [18.1, 10.6] },
+      { kind: 'arc', start: [18.1, 11.2], center: cTop, direction: 'ccw' },
+      { kind: 'line', start: [0, 12.8] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const mSapphire = auditManifoldAndSag(sapphire, 8);
+  assert.ok(mSapphire.distinctRadii >= 6, `sapphire distinctRadii=${mSapphire.distinctRadii} < 6`);
+  assert.ok(mSapphire.maxSag < 0.03, `sapphire maxSag=${mSapphire.maxSag} >= 0.03 mm`);
+  assert.equal(mSapphire.boundary, 0);
+  assert.equal(mSapphire.nonManifold, 0);
+  assert.equal(mSapphire.orientMismatch, 0);
+  assert.ok(mSapphire.minNormalDot > 0.99, `signed normal dot=${mSapphire.minNormalDot}`);
+  assert.ok(Math.abs(mSapphire.meshVol - mSapphire.exactVol) / mSapphire.exactVol < 0.01);
+
+  // 2) Shallow hollow spherical dome (r=18.1, h=2.0, wall=0.7)
+  const rOut = 18.1, hOut = 2.0, wall = 0.7;
+  const Rdom = (rOut * rOut + hOut * hOut) / (2 * hOut);
+  const czDom = hOut - Rdom;
+  const Rin = Rdom - wall;
+  const rIn = Math.sqrt(Rin * Rin - czDom * czDom);
+  const dome = revolveProfile({
+    id: 'shallow_dome',
+    profile: [
+      { kind: 'line', start: [rIn, 0] },
+      { kind: 'arc', start: [rOut, 0], center: [0, czDom], direction: 'ccw' },
+      { kind: 'line', start: [0, hOut] },
+      { kind: 'arc', start: [0, hOut - wall], center: [0, czDom], direction: 'cw' },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const mDome = auditManifoldAndSag(dome, 8);
+  assert.ok(mDome.distinctRadii >= 8, `dome distinctRadii=${mDome.distinctRadii} < 8`);
+  assert.ok(mDome.maxSag < 0.03, `dome maxSag=${mDome.maxSag} >= 0.03 mm`);
+  assert.equal(mDome.boundary, 0);
+  assert.equal(mDome.nonManifold, 0);
+  assert.equal(mDome.orientMismatch, 0);
+  assert.ok(mDome.minNormalDot > 0.99);
+
+  // 3) Hollow annular shallow meniscus (no polar vertex, r=5..18.1 mm)
+  const cBotAnn = arcCenterBelow(5.0, 12.0, 18.1, 10.6, 112.0);
+  const cTopAnn = arcCenterBelow(18.1, 11.2, 5.0, 12.6, 105.0);
+  const annular = revolveProfile({
+    id: 'annular_meniscus',
+    profile: [
+      { kind: 'arc', start: [5.0, 12.0], center: cBotAnn, direction: 'cw' },
+      { kind: 'line', start: [18.1, 10.6] },
+      { kind: 'arc', start: [18.1, 11.2], center: cTopAnn, direction: 'ccw' },
+      { kind: 'line', start: [5.0, 12.6] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const mAnn = auditManifoldAndSag(annular, 8);
+  assert.ok(mAnn.distinctRadii >= 6, `annular distinctRadii=${mAnn.distinctRadii} < 6`);
+  assert.ok(mAnn.maxSag < 0.03, `annular maxSag=${mAnn.maxSag} >= 0.03 mm`);
+  assert.equal(mAnn.boundary, 0);
+  assert.equal(mAnn.nonManifold, 0);
+  assert.equal(mAnn.orientMismatch, 0);
+
+  // 4) Scale invariance (10x) & tilted off-origin affine frame (Pillar 2 & 3)
+  const sapphire10x = transformBrep(sapphire, { matrix: [10, 0, 0, 0, 10, 0, 0, 0, 10], offset: [0, 0, 0] });
+  const m10x = auditManifoldAndSag(sapphire10x, 8, [0, 1, 0], [0, 0, 0], 10);
+  assert.equal(m10x.tris, mSapphire.tris);
+  assert.equal(m10x.distinctRadii, mSapphire.distinctRadii);
+  assert.ok(Math.abs(m10x.maxSag - mSapphire.maxSag * 10) < 1e-4);
+
+  // Rotate +Y axis into [-0.8, 0.6, 0] (tilted off-origin frame)
+  const tilted = transformBrep(sapphire, { matrix: [0.6, -0.8, 0, 0.8, 0.6, 0, 0, 0, 1], offset: [50, -30, 20] });
+  const mTilted = auditManifoldAndSag(tilted, 8, [-0.8, 0.6, 0], [50, -30, 20]);
+  assert.ok(mTilted.distinctRadii >= 6);
+  assert.ok(mTilted.maxSag < 0.03);
+  assert.equal(mTilted.boundary, 0);
+  assert.equal(mTilted.nonManifold, 0);
+
+  // 5) Regular 90° hemisphere, cylinder, and torus must NOT bloat from shallow-arc refinement
+  const hemi = revolveProfile({
+    id: 'hemi90',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'arc', start: [20, 0], center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: [0, 20] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  let refinedOnRegular = 0;
+  for (const e of hemi.edges) edgeParameters(e.curve, 8, undefined, e.id, 40, () => { refinedOnRegular++; });
+  assert.equal(refinedOnRegular, 0, '90° hemisphere arcs must not trigger shallow-arc refinement');
+  const cyl = createCylinderBrep(20, 40, { id: 'cyl_nobloat' });
+  for (const e of cyl.edges) edgeParameters(e.curve, 8, undefined, e.id, 56, () => { refinedOnRegular++; });
+  assert.equal(refinedOnRegular, 0, 'cylinder arcs must not trigger shallow-arc refinement');
+
+  // 6) Direct helper coverage: non-finite guards + transposed u-shallow & direct polar surfaceTriangles (Pillar 4)
+  for (const bad of makeNonFiniteValues()) {
+    assert.ok(shallowArcSagittaTol(bad, 8) > 0 && Number.isFinite(shallowArcSagittaTol(bad, 8)));
+    assert.ok(shallowArcSagittaTol(40, bad) > 0 && Number.isFinite(shallowArcSagittaTol(40, bad)));
+  }
+  assert.ok(shallowArcSagittaTol(-10, 0) > 0);
+  let refinedFlag = 0;
+  for (const e of sapphire.edges) edgeParameters(e.curve, 8, undefined, e.id, 36.3, () => { refinedFlag++; });
+  assert.ok(refinedFlag >= 4, `expected >= 4 refined meridian arcs on sapphire crystal, got ${refinedFlag}`);
+  // Exercise direct surfaceTriangles(face, rings, step) with default shallowSagittaTol=0 on a polar face
+  // AND on a transposed u-shallow surface (degreeU >= 2, turnU < pi/2).
+  const domeFace = sapphire.faces.find(f => f.surface.kind === 'surface' && f.surface.degreeV >= 2);
+  assert.ok(domeFace);
+  const S0 = domeFace.surface;
+  const transposedSurf = {
+    ...S0,
+    id: 'transposed_shallow',
+    degreeU: S0.degreeV,
+    degreeV: S0.degreeU,
+    knotsU: [...S0.knotsV],
+    knotsV: [...S0.knotsU],
+    controlPoints: S0.controlPoints[0].map((_, j) => S0.controlPoints.map(row => row[j])),
+    weights: S0.weights[0].map((_, j) => S0.weights.map(row => row[j])),
+  };
+  const evalS = (surf, u, v) => {
+    const findSpan = (n, p, t, U) => {
+      if (t >= U[n + 1]) return n;
+      let lo = p, hi = n + 1, mid = (lo + hi) >> 1;
+      while (t < U[mid] || t >= U[mid + 1]) { if (t < U[mid]) hi = mid; else lo = mid; mid = (lo + hi) >> 1; }
+      return mid;
+    };
+    const basis = (i, t, p, U) => {
+      const N = new Array(p + 1).fill(0); N[0] = 1;
+      const left = new Array(p + 1).fill(0), right = new Array(p + 1).fill(0);
+      for (let j = 1; j <= p; j++) {
+        left[j] = t - U[i + 1 - j]; right[j] = U[i + j] - t;
+        let saved = 0;
+        for (let r = 0; r < j; r++) {
+          const tmp = N[r] / (right[r + 1] + left[j - r]);
+          N[r] = saved + right[r + 1] * tmp; saved = left[j - r] * tmp;
+        }
+        N[j] = saved;
+      }
+      return N;
+    };
+    const nu = surf.controlPoints.length - 1, nv = surf.controlPoints[0].length - 1;
+    const su = findSpan(nu, surf.degreeU, u, surf.knotsU), sv = findSpan(nv, surf.degreeV, v, surf.knotsV);
+    const Nu = basis(su, u, surf.degreeU, surf.knotsU), Nv = basis(sv, v, surf.degreeV, surf.knotsV);
+    let x = 0, y = 0, z = 0, w = 0;
+    for (let a = 0; a <= surf.degreeU; a++) for (let b = 0; b <= surf.degreeV; b++) {
+      const cp = surf.controlPoints[su - surf.degreeU + a][sv - surf.degreeV + b];
+      const wt = surf.weights[su - surf.degreeU + a][sv - surf.degreeV + b] * Nu[a] * Nv[b];
+      x += cp[0] * wt; y += cp[1] * wt; z += cp[2] * wt; w += wt;
+    }
+    return [x / w, y / w, z / w];
+  };
+  const ringT = [];
+  for (let i = 0; i < 8; i++) ringT.push(evalS(transposedSurf, i / 8, 0));
+  for (let j = 0; j < 12; j++) ringT.push(evalS(transposedSurf, 1, j / 12));
+  for (let i = 8; i > 0; i--) ringT.push(evalS(transposedSurf, i / 8, 1));
+  const resT = surfaceTriangles({ ...domeFace, id: 'f_transposed', surface: transposedSurf }, [ringT], Math.PI / 16);
+  assert.equal('crossingRings' in resT, false);
+  assert.ok(resT.tris.length >= 60, `transposed polar shallow dome must subdivide smoothly, got ${resT.tris.length} tris`);
 });

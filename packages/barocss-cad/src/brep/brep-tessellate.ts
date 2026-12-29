@@ -29,6 +29,7 @@ import {
   isLine,
   joined,
   segmentKey,
+  shallowArcSagittaTol,
   splitTakenDiagonals,
   withoutSpurs,
   type BrepMesh,
@@ -280,6 +281,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   }
   const brepScale = bMinX <= bMaxX ? Math.hypot(bMaxX - bMinX, bMaxY - bMinY, bMaxZ - bMinZ) : 0;
   const params = new Map<string, number[]>();
+  const sagittaRefinedEdges = new Set<string>();
   const facetEdges = new Set<string>();
   for (const f of brep.faces) if (f.surface.kind === 'facets') for (const eid of edgesOf.get(f.id)!) facetEdges.add(eid);
   const vertPairEdgeCounts = new Map<string, number>(), multiPtPairs = new Set<string>();
@@ -291,7 +293,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
     // swept path arcs) so 180-deg arches (e.g. headbands/yokes) tessellate smoothly without polygonal faceting (#6002).
     const isSweepPathEdge = sweepCurve && !isLine(e.curve)
       && (e.curve.degree >= 3 || (brepScale > 0 && (circleOf(e.curve)?.r ?? 0) >= 0.25 * brepScale));
-    const ts = edgeParameters(e.curve, isSweepPathEdge ? sweepPathPerQuarter : perQuarter, capacity, e.id, brepScale);
+    const ts = edgeParameters(e.curve, isSweepPathEdge ? sweepPathPerQuarter : perQuarter, capacity, e.id, brepScale, () => sagittaRefinedEdges.add(e.id));
     params.set(e.id, ts);
     if (e.vertices.length >= 2 && e.vertices[0] !== e.vertices[1]) {
       const va = e.vertices[0], vb = e.vertices[1], pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
@@ -573,7 +575,14 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const surfPerQuarter = sweepCurve && (face.surface.degreeU >= 3 || face.surface.degreeV >= 3)
           ? Math.min(64, perQuarter * 2)
           : perQuarter;
-        const surfRes = surfaceTriangles(face, rings, Math.PI / 2 / surfPerQuarter, near, capacity);
+        let hasShallowSagEdge = false;
+        for (const eid of edgesOf.get(face.id)!) {
+          if (sagittaRefinedEdges.has(eid)) { hasShallowSagEdge = true; break; }
+        }
+        const faceShallowSagTol = hasShallowSagEdge || (brepScale > 0 && polesOf(face.surface).length > 0)
+          ? shallowArcSagittaTol(brepScale, surfPerQuarter)
+          : 0;
+        const surfRes = surfaceTriangles(face, rings, Math.PI / 2 / surfPerQuarter, near, capacity, faceShallowSagTol);
         if ('crossingRings' in surfRes) {
           const boundaries = [outerId, ...innerIds].map(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!));
           const retry = innerIds.length > 0

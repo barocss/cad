@@ -4,7 +4,7 @@ import type { Point, Surface, XY } from '../types.js';
 import { sub, dist, dist2, clamp, clone3 } from '../core/vec3.js';
 import { matchesMultiRingPolygonBoundary, matchesPolygonBoundary } from './brep-planar-boundary.js';
 import { hasDisjointSimpleRings, triangulatePolygon } from './polygon-triangulate.js';
-import { createEdgeAdjacency, type NativeMeshPreparationGuard } from './tessellate-edges.js';
+import { createEdgeAdjacency, shallowArcSagittaTol, type NativeMeshPreparationGuard } from './tessellate-edges.js';
 
 // Reusable module-private scratch buffers for non-reentrant hot loops (newtonUV, invert, normalAt).
 const _p0 = new Float64Array(3);
@@ -271,7 +271,7 @@ function localNormalSurface(S: Surface): Surface | null {
   }
   return { ...S, controlPoints };
 }
-export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[]; boundaryCount: number } | { crossingRings: XY[][] } {
+export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: number, near = 0, capacity?: NativeMeshPreparationGuard, shallowSagittaTol = 0): { pts: Point[]; tris: [number, number, number][]; uv: XY[]; domain: [number, number, number][]; normals: (Point | null)[]; boundaryCount: number } | { crossingRings: XY[][] } {
   if (capacity) { let count = 0; for (const r of rings) count += r.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
   const S = face.surface as Surface, { u: U, v: V } = surfaceDomain(S), atInto = surfaceEvaluatorInto(S);
   let worldD1Into: ReturnType<typeof surfaceD1Into> | null = null;
@@ -382,7 +382,57 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   };
   const turnU = turning(0), turnV = turning(1);
   const maxTurnAxis = clamp(Math.round(Math.PI / 2 / step) * 8, 64, 256);
-  const nu = Math.min(maxTurnAxis, Math.ceil(turnU / step)), nv = Math.min(maxTurnAxis, Math.ceil(turnV / step));
+  let nu = Math.min(maxTurnAxis, Math.ceil(turnU / step)), nv = Math.min(maxTurnAxis, Math.ceil(turnV / step));
+  // Adapt UV seed density per direction: exact linear directions (degree 1, 2 poles) converge from 4 intervals,
+  // while curved/multi-span directions retain full 24-interval seed density for twisted/helical faces.
+  const dirSeeds = (degree: number, poleCount: number): number => (degree <= 1 && poleCount <= 2 ? 4 : 24);
+  const Nu = dirSeeds(S.degreeU, S.controlPoints.length);
+  const Nv = dirSeeds(S.degreeV, S.controlPoints[0].length);
+  const maxSeeds = (Nu + 1) * (Nv + 1), poles = polesOf(S);
+  // Shallow curved dome/arc interior ring subdivision (#6052): when a face has a pole (revolved dome/lens)
+  // or a boundary circular arc that needed sagitta refinement, ensure interior UV rings along shallow curved
+  // directions (< 90° turning) also meet the geometric perpendicular chord sagitta tolerance.
+  const effShallowSagTol = shallowSagittaTol > 0
+    ? shallowSagittaTol
+    : (poles.length > 0 ? shallowArcSagittaTol(faceScale, Math.PI / (2 * step)) : 0);
+  if (effShallowSagTol > 0) {
+    const isoPerpSagitta = (along: 0 | 1): number => {
+      let worst = 0;
+      for (let j = 1; j <= 3; j++) {
+        const fixed = along === 0 ? spaced(V, j, 4) : spaced(U, j, 4);
+        if (along === 0) {
+          atInto(U[0], fixed, _pa);
+          atInto(U[1], fixed, _pb);
+          atInto(0.5 * (U[0] + U[1]), fixed, _p0);
+        } else {
+          atInto(fixed, V[0], _pa);
+          atInto(fixed, V[1], _pb);
+          atInto(fixed, 0.5 * (V[0] + V[1]), _p0);
+        }
+        const cx = _pb[0] - _pa[0], cy = _pb[1] - _pa[1], cz = _pb[2] - _pa[2];
+        const c2 = cx * cx + cy * cy + cz * cz;
+        if (!(c2 > 1e-24)) continue;
+        const rx = _p0[0] - _pa[0], ry = _p0[1] - _pa[1], rz = _p0[2] - _pa[2];
+        const f = clamp((rx * cx + ry * cy + rz * cz) / c2, 0, 1);
+        const s = Math.hypot(rx - f * cx, ry - f * cy, rz - f * cz);
+        if (s > worst) worst = s;
+      }
+      return worst;
+    };
+    const sagCap = Math.min(maxTurnAxis, Math.max(16, Math.round(Math.PI / 2 / step) * 4));
+    if (S.degreeU >= 2 && turnU < Math.PI / 2 - 1e-6) {
+      const sagU = isoPerpSagitta(0);
+      if (sagU > effShallowSagTol * Math.max(1, nu) * Math.max(1, nu)) {
+        nu = Math.min(sagCap, Math.max(nu, Math.ceil(Math.sqrt(sagU / effShallowSagTol))));
+      }
+    }
+    if (S.degreeV >= 2 && turnV < Math.PI / 2 - 1e-6) {
+      const sagV = isoPerpSagitta(1);
+      if (sagV > effShallowSagTol * Math.max(1, nv) * Math.max(1, nv)) {
+        nv = Math.min(sagCap, Math.max(nv, Math.ceil(Math.sqrt(sagV / effShallowSagTol))));
+      }
+    }
+  }
   // Induced surface + Gauss-map metric (#4208): balance physical arc length with normal-turning scale
   // R_ref * d(theta) so high-aspect narrow blends/fillets (R >> r) maintain ~1:1 angular step cells
   // during Delaunay flips and longest-edge bisection instead of subdividing the long rail O(R/r) times.
@@ -391,12 +441,6 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   const effLu = rCurvRef > 0 ? Math.hypot(Lu || 1, rCurvRef * turnU) : (Lu || 1);
   const effLv = rCurvRef > 0 ? Math.hypot(Lv || 1, rCurvRef * turnV) : (Lv || 1);
   const ku = effLu / (U[1] - U[0]), kv = effLv / (V[1] - V[0]);
-  // Adapt UV seed density per direction: exact linear directions (degree 1, 2 poles) converge from 4 intervals,
-  // while curved/multi-span directions retain full 24-interval seed density for twisted/helical faces.
-  const dirSeeds = (degree: number, poleCount: number): number => (degree <= 1 && poleCount <= 2 ? 4 : 24);
-  const Nu = dirSeeds(S.degreeU, S.controlPoints.length);
-  const Nv = dirSeeds(S.degreeV, S.controlPoints[0].length);
-  const maxSeeds = (Nu + 1) * (Nv + 1), poles = polesOf(S);
   capacity?.check('seed-records', face.id, maxSeeds);
   // Compute exact Sterbenz-safe local frame before building the seed grid so off-origin faces evaluate seeds once.
   const localOrigin = localOriginOf(S, rings);
