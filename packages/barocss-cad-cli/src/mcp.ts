@@ -47,6 +47,19 @@ import {
 import type { CollisionOverride, PhysicalOverride } from '@barocss/cad-model/doc/physicalOverride';
 import { applyInlineParamDefinition, parseInlineParamDefinition } from '@barocss/cad-model/engine/inlineParameter';
 import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
+import {
+  auditContinuumExportHonesty,
+  checkContinuumInterference,
+  CONTINUUM_REFUSAL_CODES,
+  CONTINUUM_REPORT_SCHEMA,
+  evaluateContinuumFk,
+  exportContinuumMjcf,
+  solveContinuumIk,
+  type ContinuumIkTarget,
+  type ContinuumMechanismSpec,
+  type ContinuumObstacle,
+  type ContinuumPoseInput,
+} from '@barocss/cad-model/robot';
 import { dispatchTool, type ChatState } from '@barocss/cad-agent/tools';
 import {
   acceptProposal,
@@ -4479,6 +4492,81 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(typeof args.maxDihedralDeg === 'number' ? { maxDihedralDeg: args.maxDihedralDeg } : {}),
         });
         return toolOk({ ok: true, ...report });
+      }
+      case 'robot_continuum_query': {
+        const action = typeof args.action === 'string' ? args.action.trim() : '';
+        if (!['fk', 'ik', 'interference', 'export_audit', 'export_mjcf'].includes(action)) {
+          return toolRefusal({
+            code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT,
+            message: '`action` must be one of fk | ik | interference | export_audit | export_mjcf.',
+          });
+        }
+        let continuumSpec: ContinuumMechanismSpec | undefined;
+        if (isRecord(args.continuum)) {
+          continuumSpec = args.continuum as unknown as ContinuumMechanismSpec;
+        } else if (typeof args.docPath === 'string' && args.docPath.trim()) {
+          const safeDoc = scopePath(session, args.docPath.trim());
+          if (!existsSync(safeDoc)) {
+            return toolRefusal({ code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: `Document not found: ${args.docPath}` });
+          }
+          const parsed = JSON.parse(readFileSync(safeDoc, 'utf8')) as StudioDoc & { continuum?: ContinuumMechanismSpec };
+          continuumSpec = parsed.robot?.continuum ?? parsed.continuum;
+        } else {
+          continuumSpec = session.doc.robot?.continuum;
+        }
+        if (!continuumSpec) {
+          return toolRefusal({
+            code: CONTINUUM_REFUSAL_CODES.INVALID_SPEC,
+            message: 'No continuum mechanism found (pass `continuum`, `docPath`, or load a document with `robot.continuum`).',
+          });
+        }
+        const poseInput: ContinuumPoseInput = {
+          ...(isRecord(args.tensionsN) ? { tensionsN: args.tensionsN as Record<string, number> } : {}),
+          ...(isRecord(args.displacementsMm) ? { displacementsMm: args.displacementsMm as Record<string, number> } : {}),
+          ...(isRecord(args.spoolAnglesDeg) ? { spoolAnglesDeg: args.spoolAnglesDeg as Record<string, number> } : {}),
+        };
+        if (action === 'fk') {
+          const fk = evaluateContinuumFk(continuumSpec, poseInput);
+          if (!fk.ok) return toolRefusal({ code: fk.code, message: fk.message, details: { violations: fk.violations } });
+          return toolOk({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: fk });
+        }
+        if (action === 'ik') {
+          if (!isRecord(args.target)) {
+            return toolRefusal({ code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: '`target` with `positionMm` is required for action="ik".' });
+          }
+          const ik = solveContinuumIk(continuumSpec, args.target as unknown as ContinuumIkTarget);
+          if (!ik.ok) {
+            return toolRefusal({
+              code: ik.code,
+              message: ik.message,
+              details: {
+                reached: false,
+                bestPositionErrorMm: ik.bestPositionErrorMm,
+                bestAngleErrorDeg: ik.bestAngleErrorDeg,
+                violations: ik.violations,
+              },
+            });
+          }
+          return toolOk({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: ik });
+        }
+        if (action === 'interference') {
+          const obstacles = Array.isArray(args.obstacles) ? (args.obstacles as ContinuumObstacle[]) : [];
+          const rep = checkContinuumInterference(continuumSpec, poseInput, obstacles);
+          if (!rep.ok) return toolRefusal({ code: rep.code, message: rep.message, details: { violations: rep.violations } });
+          return toolOk({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: rep });
+        }
+        if (action === 'export_audit') {
+          const fmtRaw = typeof args.format === 'string' ? args.format.trim().toLowerCase() : 'urdf';
+          if (fmtRaw !== 'urdf' && fmtRaw !== 'mjcf' && fmtRaw !== 'sdf' && fmtRaw !== 'usd') {
+            return toolRefusal({ code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: '`format` must be urdf | mjcf | sdf | usd.' });
+          }
+          const audit = auditContinuumExportHonesty(continuumSpec, fmtRaw);
+          return toolOk({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: audit });
+        }
+        const modelName = typeof args.modelName === 'string' && args.modelName.trim() ? args.modelName.trim() : 'continuum_robot';
+        const mjcf = exportContinuumMjcf(continuumSpec, modelName);
+        if (!mjcf.ok) return toolRefusal({ code: mjcf.code, message: mjcf.message, details: { violations: mjcf.violations } });
+        return toolOk({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: mjcf });
       }
       case 'pcb_import': {
         let sourceText = typeof args.source === 'string' ? args.source : '';

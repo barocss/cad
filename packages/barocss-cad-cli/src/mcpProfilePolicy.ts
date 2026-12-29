@@ -93,6 +93,13 @@ export const MCP_UNIFIED_TOOL_POLICIES: readonly McpToolExposurePolicy[] = [
     sideEffect: 'read_only',
     remoteAllowed: true,
   },
+  {
+    name: 'robot_continuum_query',
+    domain: 'robot',
+    profiles: ['core', 'verification', 'agent', 'full'],
+    sideEffect: 'read_only',
+    remoteAllowed: true,
+  },
 ];
 
 const POLICY_BY_NAME: ReadonlyMap<string, McpToolExposurePolicy> = new Map(

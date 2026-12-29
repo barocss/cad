@@ -245,6 +245,74 @@ export interface CooperativeTaskSequence {
   readonly steps: readonly CooperativeTaskStep[];
 }
 
+// --- Tendon-driven & flexure continuum mechanism (#4909) ---
+export interface FlexureStiffnessSpec {
+  /** Number of serial flexure hinges distributed along the section (`>= 1`, integer). */
+  hingeCount: number;
+  /** Minimum flexure web thickness `t` in mm (`> 0`). */
+  thicknessMm: number;
+  /** Flexure width `b` perpendicular to bending plane in mm (`> 0`). */
+  widthMm: number;
+  /** Effective elastic modulus `E` in MPa (= N/mm², `> 0`). */
+  modulusMPa: number;
+  /** Optional individual hinge active length `l_h` in mm (`> 0`; defaults to `lengthMm / hingeCount`). */
+  hingeLengthMm?: number;
+}
+
+export interface ContinuumSectionSpec {
+  id: string;
+  /** Section arc length `L` in mm (`> 0`). */
+  lengthMm: number;
+  /** Local bending deflection directions supported (`'x'` bends toward ±X about Y; `'y'` bends toward ±Y about X). */
+  bendingAxes: readonly ('x' | 'y')[];
+  /** Maximum allowed curvature magnitude `κ_max` in rad/mm (`> 0`). */
+  maxCurvaturePerMm: number;
+  /** Direct effective bending stiffness `EI` in N·mm² (`> 0`), or derived from `flexure`. */
+  stiffnessNmm2?: number;
+  /** Optional flexure-hinge geometry from which section bending stiffness `EI` is derived. */
+  flexure?: FlexureStiffnessSpec;
+  /** Outer backbone cross-section radius in mm (`> 0`, default `5`) for bent-pose interference checks. */
+  outerRadiusMm?: number;
+  /** Number of centerline samples along this section (integer `>= 3`, default `16`). */
+  sampleCount?: number;
+}
+
+export interface TendonWaypointSpec {
+  /** Continuum section id this routing guide belongs to. */
+  sectionId: string;
+  /** Radial guide offset `[rx, ry]` in mm in the section's local cross-section frame. */
+  offsetMm: readonly [number, number];
+  /** Optional normalized arc-length station `s ∈ [0, 1]` along the section (default `1`). */
+  arcFraction?: number;
+}
+
+export interface TendonSpec {
+  id: string;
+  /** Ordered routing waypoints from base toward distal termination (at least 1). */
+  waypoints: readonly TendonWaypointSpec[];
+  /** Actuator spool radius in mm (`> 0`, mapping spool angle rad <-> tendon pull mm). */
+  spoolRadiusMm: number;
+  /** Maximum allowable tendon tension in N (`> 0`). */
+  maxTensionN: number;
+  /** Optional minimum pretension in N (`>= 0` and `<= maxTensionN`, default `0`). */
+  minTensionN?: number;
+  /** Optional actuator / motor identifier. */
+  driveId?: string;
+}
+
+export interface ContinuumMechanismSpec {
+  version: 1;
+  /** Optional base placement in world coordinates (`position` mm, `rotation` Euler XYZ deg). */
+  baseFrame?: {
+    position: readonly [number, number, number];
+    rotation: readonly [number, number, number];
+  };
+  /** Ordered serial continuum sections from base to tip. */
+  sections: readonly ContinuumSectionSpec[];
+  /** Tendons driving the continuum sections. */
+  tendons: readonly TendonSpec[];
+}
+
 export interface RobotSettings {
   version: 1;
   base?: string;
@@ -253,6 +321,7 @@ export interface RobotSettings {
   motions?: Motion[];
   parallel?: ParallelMechanismSpec;
   cooperativeSequences?: CooperativeTaskSequence[];
+  continuum?: ContinuumMechanismSpec;
 }
 
 // --- References & keep-outs ---

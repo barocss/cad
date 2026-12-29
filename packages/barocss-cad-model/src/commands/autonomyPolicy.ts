@@ -558,6 +558,7 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'query', riskTier: 'read', description: 'Query geometry, mass, clearance, or entity properties' },
   { name: 'assembly_list_mates', riskTier: 'read', description: 'List assembly mates and DOF status' },
   { name: 'robot_list_joints', riskTier: 'read', description: 'List robot kinematic joints and limits' },
+  { name: 'robot_continuum_query', riskTier: 'read', description: 'Query tendon-driven or flexure continuum FK, IK, bent-pose interference, and export honesty' },
   { name: 'get_joints', riskTier: 'read', description: 'Read articulated robot joint definitions and limits' },
   { name: 'forward_kinematics', riskTier: 'read', description: 'Evaluate robot forward kinematics at a joint configuration' },
   { name: 'link_inertia', riskTier: 'read', description: 'Compute robot link mass and inertia properties' },

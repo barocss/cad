@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { getMcpToolRiskTier, verifyCatalogPolicyAlignment } from '../src/mcpProfilePolicy.ts';
 import {
   CORE_MCP_TOOL_NAMES,
   STRUCTURED_MCP_TOOLS,
@@ -260,5 +261,127 @@ test('structured MCP and CLI expose robot_sequence_declare & robot_sequence_veri
   } finally {
     mcp.dispose();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('robot_continuum_query MCP tool and barocss-cad continuum CLI support FK, IK, interference, export honesty, and risk classification (#4909)', async () => {
+  // 1. Risk tier & unified policy alignment
+  assert.equal(getMcpToolRiskTier('robot_continuum_query'), 'read');
+  const catalogNames = STRUCTURED_MCP_TOOLS.map((s) => s.name);
+  assert.ok(catalogNames.includes('robot_continuum_query'));
+  const align = verifyCatalogPolicyAlignment(catalogNames);
+  assert.deepEqual(align.unmappedPolicyCandidates, []);
+  assert.equal(align.missingInCatalog.includes('robot_continuum_query'), false);
+
+  const continuumSpec = {
+    version: 1 as const,
+    sections: [
+      { id: 'sec1', lengthMm: 60, bendingAxes: ['x'] as const, maxCurvaturePerMm: 0.015, stiffnessNmm2: 5000, outerRadiusMm: 5 },
+      { id: 'sec2', lengthMm: 50, bendingAxes: ['x'] as const, maxCurvaturePerMm: 0.015, flexure: { hingeCount: 5, thicknessMm: 1.2, widthMm: 12, modulusMPa: 2400, hingeLengthMm: 4 }, outerRadiusMm: 5 },
+    ],
+    tendons: [
+      { id: 't1_pos', waypoints: [{ sectionId: 'sec1', offsetMm: [8, 0] as const }], spoolRadiusMm: 5, maxTensionN: 20 },
+      { id: 't1_neg', waypoints: [{ sectionId: 'sec1', offsetMm: [-8, 0] as const }], spoolRadiusMm: 5, maxTensionN: 20 },
+      { id: 't2_pos', waypoints: [{ sectionId: 'sec2', offsetMm: [8, 0] as const }], spoolRadiusMm: 5, maxTensionN: 20 },
+      { id: 't2_neg', waypoints: [{ sectionId: 'sec2', offsetMm: [-8, 0] as const }], spoolRadiusMm: 5, maxTensionN: 20 },
+    ],
+  };
+
+  const workDir = mkdtempSync(join(tmpdir(), 'barocss-continuum-cli-'));
+  try {
+    const docFile = join(workDir, 'arm.bcad');
+    writeFileSync(docFile, JSON.stringify({ version: 1, name: 'arm', nodes: [], robot: { version: 1, continuum: continuumSpec } }, null, 2));
+
+    const dispatcher = await createMcpDispatcher({ workspaceDir: workDir, toolExposure: 'full', paramCheck: 'strict' });
+    const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
+      const resp = await dispatcher.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      assert.ok(resp && 'result' in resp);
+      const r = resp.result as { isError?: boolean; content: { text: string }[] };
+      return { isError: Boolean(r.isError), body: JSON.parse(r.content[0].text) as Record<string, unknown> };
+    };
+
+    try {
+      // MCP FK -> IK round-trip
+      const fkRes = await callTool(1, 'robot_continuum_query', {
+        action: 'fk',
+        docPath: 'arm.bcad',
+        tensionsN: { t1_pos: 4, t2_pos: 3 },
+      });
+      assert.equal(fkRes.isError, false);
+      const fkPayload = fkRes.body.result as { tipPose: { positionMm: [number, number, number]; rotationDeg: [number, number, number] } };
+      assert.ok(fkPayload.tipPose.positionMm[0] > 10);
+
+      const ikRes = await callTool(2, 'robot_continuum_query', {
+        action: 'ik',
+        continuum: continuumSpec,
+        target: { positionMm: fkPayload.tipPose.positionMm, rotationDeg: fkPayload.tipPose.rotationDeg, mode: 'pose' },
+      });
+      assert.equal(ikRes.isError, false);
+      const ikPayload = ikRes.body.result as { reached: boolean; positionErrorMm: number };
+      assert.equal(ikPayload.reached, true);
+      assert.ok(ikPayload.positionErrorMm < 0.05);
+
+      // MCP limit refusal (no silent clamp)
+      const overRes = await callTool(3, 'robot_continuum_query', {
+        action: 'fk',
+        continuum: continuumSpec,
+        tensionsN: { t1_pos: 50 },
+      });
+      assert.equal(overRes.isError, true);
+      assert.equal((overRes.body.refusal as { code: string }).code, 'CONTINUUM_TENSION_LIMIT');
+
+      // MCP bent-pose interference
+      const intRes = await callTool(4, 'robot_continuum_query', {
+        action: 'interference',
+        continuum: continuumSpec,
+        tensionsN: { t1_pos: 4, t2_pos: 3 },
+        obstacles: [{ id: 'probe_sphere', kind: 'sphere', centerMm: fkPayload.tipPose.positionMm, radiusMm: 5 }],
+      });
+      assert.equal(intRes.isError, false);
+      assert.equal((intRes.body.result as { clear: boolean }).clear, false);
+
+      // MCP export honesty (URDF omission + MJCF native)
+      const auditRes = await callTool(5, 'robot_continuum_query', { action: 'export_audit', continuum: continuumSpec, format: 'urdf' });
+      assert.equal(auditRes.isError, false);
+      assert.equal((auditRes.body.result as { supported: boolean; omittedElements: unknown[] }).supported, false);
+      assert.equal((auditRes.body.result as { omittedElements: unknown[] }).omittedElements.length, 6);
+
+      const mjcfRes = await callTool(6, 'robot_continuum_query', { action: 'export_mjcf', continuum: continuumSpec, modelName: 'arm2s' });
+      assert.equal(mjcfRes.isError, false);
+      assert.match((mjcfRes.body.result as { xml: string }).xml, /<spatial name="tendon_t1_pos"/);
+    } finally {
+      dispatcher.dispose();
+    }
+
+    // CLI subcommand smoke (fk + limit refusal)
+    const runCaptured = async (argv: string[]) => {
+      let stdout = '';
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        stdout += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+        return true;
+      }) as typeof process.stdout.write;
+      try {
+        const code = await runCli(argv);
+        return { code, body: JSON.parse(stdout) as Record<string, unknown> };
+      } finally {
+        process.stdout.write = origWrite;
+      }
+    };
+
+    const cliFk = await runCaptured(['continuum', 'fk', docFile, '--tensions', '{"t1_pos":4,"t2_pos":3}']);
+    assert.equal(cliFk.code, 0);
+    assert.equal(cliFk.body.ok, true);
+
+    const cliOver = await runCaptured(['continuum', 'fk', docFile, '--tensions', '{"t1_pos":99}']);
+    assert.equal(cliOver.code, 1);
+    assert.equal((cliOver.body.refusal as { code: string }).code, 'CONTINUUM_TENSION_LIMIT');
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
   }
 });

@@ -3,10 +3,29 @@
 // the v2 `assembly` actions' names (api-conventions §12): joints, set_joints, pose, sweep, inertia, gravity, urdf, mjcf;
 // each reply uses the agent's core tools (./robotCore). A path is RS2's motion: poseAt plays it in time. Pose joint
 // values use the facade's units (§2), in and out: degrees for a turning joint, mm for a slide.
-import { refuse } from '@barocss/cad/api';
+import { BarocssError, refuse } from '@barocss/cad/api';
 import type { StudioDoc } from '../doc/types';
 import { refusal } from '../engine/refusal';
+import type { ContinuumMechanismSpec } from '../doc/domainTypes';
 import type { JointSettings } from '../robot/joints';
+import {
+  auditContinuumExportHonesty,
+  checkContinuumInterference,
+  evaluateContinuumFk,
+  exportContinuumMjcf,
+  solveContinuumIk,
+  validateContinuumMechanism,
+  type ContinuumExportAudit,
+  type ContinuumFkResult,
+  type ContinuumIkOptions,
+  type ContinuumIkResult,
+  type ContinuumIkTarget,
+  type ContinuumInterferenceReport,
+  type ContinuumMjcfExportResult,
+  type ContinuumObstacle,
+  type ContinuumPoseInput,
+} from '../robot/continuum';
+import { readRobot } from '../robot/settings';
 import { coreValues, durationOf, refuseLoop, gravityOf, inertiaOf, jointsOf, mjcfOf, motionOf, poseAtOf, poseOf, problemsOf, sdfOf, sweepOf, treeOf, urdfOf, usdOf, viewOf, withJoints, withMotion } from './robotCore';
 import { verifyForwardDynamics, type ForwardDynamicsReport, type ForwardDynamicsVerificationOptions } from '../analysis/forwardDynamics';
 import type { MotionLimits, MotionPath } from '../robot/motion';
@@ -14,7 +33,6 @@ import { GravityExperiment } from './experiment';
 import type { GravityExperimentOptions } from './experimentInput';
 import type { MjcfActuatorKind, MjcfExportOptions, MjcfJointExportControl } from '../robot/mjcf';
 import type { RobotActuatorKind, UrdfExportOptions, UrdfJointExportControl } from '../robot/urdf';
-import { readRobot } from '../robot/settings';
 import {
   analyzeParallelSingularity,
   solveParallelFk,
@@ -159,6 +177,71 @@ export class Robot {
   /** Move the parallel mechanism's moving platform to a validated target pose — returns a new immutable Robot. */
   withParallelPose(pose: ParallelPose, options?: { enforceLimits?: boolean; enforceBranch?: boolean }): Robot {
     return new Robot(poseParallelDoc(this.#doc, pose, options).doc);
+  }
+
+  /** Declared tendon-driven / flexure continuum mechanism on `doc.robot.continuum`, if any (#4909). */
+  continuum(): ContinuumMechanismSpec | null {
+    return readRobot(this.#doc.robot).continuum ?? null;
+  }
+
+  /** Store a validated tendon-driven / flexure continuum mechanism on `doc.robot.continuum` — returns a new immutable Robot. */
+  setContinuum(spec: ContinuumMechanismSpec | null): Robot {
+    const nextDoc = structuredClone(this.#doc);
+    const robot = readRobot(nextDoc.robot);
+    if (spec === null) {
+      delete robot.continuum;
+      nextDoc.robot = robot;
+      return new Robot(nextDoc);
+    }
+    const check = validateContinuumMechanism(spec);
+    if (!check.ok) throw new BarocssError(check.code, check.message, 'facade');
+    nextDoc.robot = { ...robot, continuum: structuredClone(spec) };
+    return new Robot(nextDoc);
+  }
+
+  /** Forward kinematics for the declared continuum mechanism (tensions, displacements, or spool angles -> centerline & tip pose). */
+  continuumFk(input: ContinuumPoseInput = {}): ContinuumFkResult {
+    const spec = this.continuum();
+    if (!spec) throw new BarocssError('CONTINUUM_INVALID_SPEC', '[CONTINUUM_INVALID_SPEC] document has no declared robot.continuum mechanism', 'facade');
+    return evaluateContinuumFk(spec, input);
+  }
+
+  /** Inverse kinematics for the declared continuum mechanism (target tip pose -> feasible tendon inputs within limits). */
+  continuumIk(target: ContinuumIkTarget, options?: ContinuumIkOptions): ContinuumIkResult {
+    const spec = this.continuum();
+    if (!spec) throw new BarocssError('CONTINUUM_INVALID_SPEC', '[CONTINUUM_INVALID_SPEC] document has no declared robot.continuum mechanism', 'facade');
+    return solveContinuumIk(spec, target, options);
+  }
+
+  /** Bent-pose self- and environment-interference check returning the rigid-body SweepResult + interference report shape. */
+  continuumInterference(
+    input: ContinuumPoseInput = {},
+    obstacles: readonly ContinuumObstacle[] = [],
+  ): ContinuumInterferenceReport | Extract<ContinuumFkResult, { ok: false }> {
+    const spec = this.continuum();
+    if (!spec) throw new BarocssError('CONTINUUM_INVALID_SPEC', '[CONTINUUM_INVALID_SPEC] document has no declared robot.continuum mechanism', 'facade');
+    const view = viewOf(this.#doc);
+    const docObstacles: ContinuumObstacle[] = [
+      ...view.bodies.map(body => ({ id: body.key, kind: 'body' as const, body })),
+      ...obstacles,
+    ];
+    return checkContinuumInterference(spec, input, docObstacles);
+  }
+
+  /** Honest external simulation export audit (lists omitted sections/flexures/tendons for URDF/SDF/USD). */
+  continuumExportAudit(format: 'urdf' | 'mjcf' | 'sdf' | 'usd'): ContinuumExportAudit {
+    const spec = this.continuum();
+    if (!spec) throw new BarocssError('CONTINUUM_INVALID_SPEC', '[CONTINUUM_INVALID_SPEC] document has no declared robot.continuum mechanism', 'facade');
+    return auditContinuumExportHonesty(spec, format);
+  }
+
+  /** Export standalone continuum mechanism as MuJoCo MJCF with native `<tendon><spatial>` and `<actuator><motor>`. */
+  continuumMjcf(name = 'continuum_robot'): ContinuumMjcfExportResult {
+    const spec = this.continuum();
+    if (!spec) throw new BarocssError('CONTINUUM_INVALID_SPEC', '[CONTINUUM_INVALID_SPEC] document has no declared robot.continuum mechanism', 'facade');
+    const res = exportContinuumMjcf(spec, name);
+    if ('code' in res) throw new BarocssError(res.code, res.message, 'facade');
+    return res;
   }
 }
 

@@ -20,6 +20,7 @@ import { linkFrames, type LinkInertia, type Mat3, type V3 } from './inertia';
 import { nativeLinkInertia, type NativeInertiaBasis } from './nativeInertia';
 import { buildLinkVisualAndCollision, type LinkCollisionGeometry } from './collisionProxy';
 import { namer, type FrameCode } from './frames';
+import { auditContinuumExportHonesty } from './continuum';
 import { matTranspose as tr, cross as crossV } from '../engine/vec3';
 
 export const URDF_EXPORT_VERSION = 'barocss-urdf-v1';
@@ -291,6 +292,9 @@ export function exportUrdf(
   for (const f of parts.frames) {
     const n = frameNames.get(f.name)!;
     out.push(`  <link name="${n.link}"/>`, `  <joint name="${n.joint}" type="fixed">`, `    <parent link="${names.links[f.link]}"/>`, `    <child link="${n.link}"/>`, `    <origin xyz="${nums(f.t.map(v => v / 1000))}" rpy="${nums(rpyOf(f.R))}"/>`, `  </joint>`);
+  }
+  if (tree.continuum) {
+    notes.push(...auditContinuumExportHonesty(tree.continuum, 'urdf').notes);
   }
   out.push('</robot>', '');
   return { ok: true, urdf: out.join('\n'), files, names, notes, frames: world };

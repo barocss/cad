@@ -2939,6 +2939,44 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     annotations: { title: 'Quad Conversion Quality Gate', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: 'robot_continuum_query',
+    title: 'Query Tendon/Flexure Continuum Mechanism',
+    description: 'Evaluate tendon-driven or flexure continuum forward kinematics (FK), inverse kinematics (IK), bent-pose self/environment interference, or external simulation export honesty (MJCF/URDF/SDF/USD). Read-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['fk', 'ik', 'interference', 'export_audit', 'export_mjcf'], description: 'Continuum query operation to execute.' },
+        continuum: { type: 'object', description: 'Optional inline ContinuumMechanismSpec (defaults to active session document robot.continuum or docPath).' },
+        docPath: { type: 'string', minLength: 1, description: 'Optional workspace path to a .bcad / .json document containing robot.continuum.' },
+        tensionsN: { type: 'object', additionalProperties: { type: 'number' }, description: 'Tendon tensions in Newtons (for fk / interference).' },
+        displacementsMm: { type: 'object', additionalProperties: { type: 'number' }, description: 'Tendon pull displacements in mm (for fk / interference).' },
+        spoolAnglesDeg: { type: 'object', additionalProperties: { type: 'number' }, description: 'Actuator spool rotations in degrees (for fk / interference).' },
+        target: {
+          type: 'object',
+          properties: {
+            positionMm: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+            rotationDeg: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+            mode: { type: 'string', enum: ['position', 'pose'] },
+          },
+          required: ['positionMm'],
+          additionalProperties: false,
+          description: 'Target tip pose in world mm / Euler XYZ deg (for ik).',
+        },
+        obstacles: { type: 'array', items: { type: 'object' }, description: 'Optional environment obstacles (sphere or box) for bent-pose interference.' },
+        format: { type: 'string', enum: ['urdf', 'mjcf', 'sdf', 'usd'], description: 'Target simulation format for export_audit (default: "urdf").' },
+        modelName: { type: 'string', description: 'Optional model name for export_mjcf.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      schema: { type: 'string' },
+      action: { type: 'string' },
+      result: { type: 'object' },
+    }, ['schema', 'action', 'result']),
+    annotations: { title: 'Query Tendon/Flexure Continuum Mechanism', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'pcb_import',
     title: 'Import KiCad PCB',
     description: 'Import a KiCad .kicad_pcb file text or disk path into a StudioDoc PCB state with standardized refusal codes.',
@@ -3941,6 +3979,12 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
       usage: 'barocss-cad robot-sequence <declare|verify> <doc.bcad> [--sequence <seq.json>] [--sequence-id <id>] [--workcell <workcell.json>] [--samples <n>] [--out <path>]',
       description: 'Declare and kinematically verify multi-robot cooperative task sequences with rigid grasp tracking, sync checks, and swept mesh interference verdicts.',
       exitCodes: { 0: 'Sequence declared or verified PASS', 1: 'Sequence verification FAIL or refusal', 2: 'Usage error' },
+    },
+    {
+      name: 'continuum',
+      usage: 'barocss-cad continuum <fk|ik|interference|export> <doc.bcad|json> [--tensions <json>] [--displacements <json>] [--spool-angles <json>] [--target <x,y,z>] [--rotation <rx,ry,rz>] [--obstacles <json>] [--format urdf|mjcf|sdf|usd]',
+      description: 'Query tendon-driven or flexure continuum mechanism FK, IK, bent-pose self/environment interference, or honest simulation export (MJCF/URDF/SDF/USD).',
+      exitCodes: { 0: 'Continuum query succeeded within limits (or clear)', 1: 'Limit violation, interference detected, unreachable IK, or invalid spec', 2: 'Usage error' },
     },
     {
       name: 'export',

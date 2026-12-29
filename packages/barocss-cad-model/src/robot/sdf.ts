@@ -14,6 +14,7 @@ import { mimicInSI, type JointTree } from './joints';
 import type { Mat3, V3 } from './inertia';
 import { esc, frameExportNames, namer, num, nums, robotParts, rpyOf, type UrdfFile, type UrdfPart, type UrdfRefusal } from './urdf';
 import type { MjcfClosure } from './mjcf';
+import { auditContinuumExportHonesty } from './continuum';
 import { matTranspose as tr } from '../engine/vec3';
 
 export const SDF_EXPORT_VERSION = 'barocss-sdf-v1';
@@ -85,6 +86,9 @@ export function exportSdf(tree: JointTree, partOf: (part: string) => UrdfPart | 
     out.push(`    <link name="${n.link}">`, `      <pose relative_to="__model__">${nums(f.world.o.map(v => v / 1000))} ${nums(rpyOf(f.world.R))}</pose>`,
       '      <inertial>', '        <mass>1e-9</mass>', '        <inertia><ixx>1e-15</ixx><ixy>0</ixy><ixz>0</ixz><iyy>1e-15</iyy><iyz>0</iyz><izz>1e-15</izz></inertia>', '      </inertial>', '    </link>',
       `    <joint name="${n.joint}" type="fixed">`, `      <parent>${names.links[f.link]}</parent>`, `      <child>${n.link}</child>`, '      <pose>0 0 0 0 0 0</pose>', '    </joint>');
+  }
+  if (tree.continuum) {
+    notes.push(...auditContinuumExportHonesty(tree.continuum, 'sdf').notes);
   }
   out.push('  </model>', '</sdf>', '');
   return { ok: true, sdf: out.join('\n'), files, names, notes, frames: world };
