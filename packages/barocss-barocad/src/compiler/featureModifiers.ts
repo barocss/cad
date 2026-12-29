@@ -326,7 +326,11 @@ export function tryEmitBodyModifierStatement(
           }
         }
         if (!bestFaceName) {
-          throw new Error(`Could not find "${tok}" face on "${targetId}" for shell`);
+          const availDirs = (Object.entries(SHELL_OPEN_DIRS) as [string, readonly [number, number, number]][])
+            .filter(([, d]) => targetBody.mesh.faces.some((f) => f.name && f.normal && dot3(f.normal, d) > 0.55))
+            .map(([name]) => name);
+          const candSuffix = availDirs.length > 0 ? ` (candidates: ${availDirs.join(', ')})` : '';
+          throw new Error(`shell could not find face "${tok}" on "${targetId}"${candSuffix}`);
         }
         if (openFaces.includes(bestFaceName)) {
           throw new Error(

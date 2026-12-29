@@ -20,6 +20,7 @@ import {
   analyzeBarocadAssemblyClearance,
   buildBarocadDownloadFilename,
   buildBarocadVisualCriticPrompt,
+  classifyBarocadError,
   compileBarocad,
   decompileStudioDocToBarocad,
   evaluateBarocadExpr,
@@ -16372,5 +16373,105 @@ part aero_duct:
     }
     const rt = verifyBarocadRoundTripFixedPoint(tc.src);
     assert.equal(rt.ok, true, `${tc.name} round-trip failed: ${rt.errors.join('; ')}`);
+  }
+});
+
+test('batch polish: centered sheet_bead, inline pulley row hash, sheet_lofted_flange rounded rect & loft axis (#5918, #5865, #5864, #5943)', () => {
+  // #5918: centered 120x80 sheet_bead (flat & flanged) succeeds and round-trips cleanly.
+  for (const [label, extra] of [['flat', ''], ['flanged', '  flange plate edge=front len=20 angle=90\n']] as const) {
+    const beadSrc = `part sheet_feats:\n  sketch lb on xy:\n    rect w=120 h=80\n  sheet plate from lb t=2.0 r=2.0 k=0.5\n${extra}  sheet_bead plate path=[[-20, 15], [20, 15]] w=6 depth=2.5 draft=15 face=top`;
+    const rep = verifyBarocadScript(beadSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rep.ok, true, `#5918 ${label} failed: ${rep.errors.join('; ')}`);
+    assert.ok((rep.roundTripVolRelErr ?? 1) <= 1e-6, `#5918 ${label} rtErr=${rep.roundTripVolRelErr}`);
+  }
+  // Adversarial: genuinely out-of-face, corner-anchored, & shifted (cx=61 cy=41) negative-coord beads still refuse [BEAD_OUT_OF_FACE].
+  for (const badSrc of [
+    'sketch lb on xy:\n  rect w=120 h=80\nsheet plate from lb t=2.0 r=2.0 k=0.5\nsheet_bead plate path=[[-200, 0], [200, 0]] w=6 depth=2.5 draft=15 face=top',
+    'sketch lb on xy:\n  rect w=120 h=80 cx=60 cy=40\nsheet plate from lb t=2.0 r=2.0 k=0.5\nsheet_bead plate path=[[-10, 40], [20, 40]] w=6 depth=2.5 draft=15 face=top',
+    'sketch lb on xy:\n  rect w=120 h=80 cx=61 cy=41\nsheet plate from lb t=2.0 r=2.0 k=0.5\nsheet_bead plate path=[[-10, 0], [20, 0]] w=6 depth=2.5 draft=15 face=top',
+  ]) {
+    const bad = compileBarocad(badSrc);
+    assert.equal(bad.ok, false);
+    if (!bad.ok) {
+      assert.match(bad.errors.join('; '), /BEAD_OUT_OF_FACE/);
+      const diag = classifyBarocadError(bad.errors[0], { source: badSrc });
+      assert.equal(diag.kind, 'geometry_refused');
+      assert.equal(diag.remediation?.action, 'adjust_value');
+      assert.equal(diag.remediation?.parameter, 'path');
+    }
+  }
+  // #5918: shell missing face reports unknown_reference with surviving candidate directions.
+  const shellBadSrc = 'part non_z_rev:\n  sketch px on xy:\n    polygon [[0, 16], [0, 26], [30, 28], [44, 18], [44, 0], [0, 0]]\n  revolve bell_x from px axis=x angle=360\n  shell bell_x t=2.5 open=left';
+  const shellBad = compileBarocad(shellBadSrc);
+  assert.equal(shellBad.ok, false);
+  if (!shellBad.ok) {
+    const diag = classifyBarocadError(shellBad.errors[0], { source: shellBadSrc });
+    assert.equal(diag.kind, 'unknown_reference');
+    assert.equal(diag.brokenRef?.refKind, 'face');
+    assert.equal(diag.brokenRef?.missingRef, 'left');
+    assert.ok(diag.brokenRef?.candidates.includes('front') && diag.brokenRef?.candidates.includes('back'), `expected front/back candidates, got ${diag.brokenRef?.candidates}`);
+  }
+
+  // #5865: inline matching pulleys share deterministic section-spec row IDs without manual row="...".
+  for (const [label, src] of [
+    ['flat', 'part drive:\n  pulley p1 type=flat belt_w=14 thickness=2 d=36 w=18 crown=0.5 bore=8 at=[0, 0, 0]\n  pulley p2 type=flat belt_w=14 thickness=2 d=54 w=18 crown=0.5 bore=8 at=[80, 0, 0]\n  belt b1 wheels=[p1, p2]'],
+    ['timing', 'part tdrive:\n  pulley t1 type=timing pitch=5 offset=0.57 groove=[[-1.5, 0], [-0.8, 1.8], [0.8, 1.8], [1.5, 0]] teeth=20 w=14 bore=6 at=[0, 0, 0]\n  pulley t2 type=timing pitch=5 offset=0.57 groove=[[-1.5, 0], [-0.8, 1.8], [0.8, 1.8], [1.5, 0]] teeth=30 w=14 bore=6 at=[90, 0, 0]\n  belt tb wheels=[t1, t2]'],
+    ['v', 'part vdrive:\n  pulley v1 type=v angle=38 datum_w=11 above=2.5 below=5.5 spacing=15 edge=8 d=50 bore=10 at=[0, 0, 0]\n  pulley v2 type=v angle=38 datum_w=11 above=2.5 below=5.5 spacing=15 edge=8 d=80 bore=10 at=[120, 0, 0]\n  belt vb wheels=[v1, v2]'],
+  ] as const) {
+    const rep = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rep.ok, true, `#5865 ${label} failed: ${rep.errors.join('; ')}`);
+    assert.ok((rep.roundTripVolRelErr ?? 1) <= 1e-6, `#5865 ${label} rtErr=${rep.roundTripVolRelErr}`);
+  }
+  const mismatchPulley = compileBarocad('pulley p1 type=flat belt_w=14 thickness=2 d=36 w=18 bore=8 at=[0, 0, 0]\npulley p2 type=flat belt_w=20 thickness=2 d=54 w=18 bore=8 at=[80, 0, 0]\nbelt b1 wheels=[p1, p2]');
+  assert.equal(mismatchPulley.ok, false);
+  if (!mismatchPulley.ok) {
+    const diag = classifyBarocadError(mismatchPulley.errors[0]);
+    assert.equal(diag.kind, 'invalid_params');
+    assert.equal(diag.remediation?.parameter, 'row');
+  }
+  const diffSrcPulley = compileBarocad('pulley p1 type=flat belt_w=14 thickness=2 d=36 w=18 bore=8 source="cat-A" at=[0, 0, 0]\npulley p2 type=flat belt_w=14 thickness=2 d=54 w=18 bore=8 source="cat-B" at=[80, 0, 0]');
+  assert.equal(diffSrcPulley.ok, true, 'distinct source= strings must not collide on synthetic rowId');
+  const microDiffPulley = compileBarocad('pulley p1 type=flat belt_w=14.00001 thickness=2 d=36 w=18 bore=8 at=[0, 0, 0]\npulley p2 type=flat belt_w=14.00002 thickness=2 d=54 w=18 bore=8 at=[80, 0, 0]');
+  assert.equal(microDiffPulley.ok, true, 'high-precision fmtRowNum must not collide for 14.00001 vs 14.00002');
+  const dupRowConflict = compileBarocad('pulley p1 row="r1" type=flat belt_w=14 thickness=2 d=36 w=18 bore=8 at=[0, 0, 0]\npulley p2 row="r1" type=flat belt_w=16 thickness=2 d=54 w=18 bore=8 at=[80, 0, 0]');
+  assert.equal(dupRowConflict.ok, false);
+  if (!dupRowConflict.ok) {
+    const diag = classifyBarocadError(dupRowConflict.errors[0]);
+    assert.equal(diag.kind, 'invalid_params');
+    assert.equal(diag.remediation?.parameter, 'row');
+  }
+
+  // #5864: sheet_lofted_flange preserves analytic rect w= h= r= (never faceted polygon).
+  for (const [label, src, expectRe] of [
+    ['centered', 'part hopper:\n  sketch s1 on xy at=[0, 0, 0]:\n    rect w=60 h=60 r=6\n  sketch s2 on xy at=[0, 0, 50]:\n    circle r=18\n  sheet_lofted_flange duct from [s1, s2] t=2.0 r=3.0 k=0.5', /rect w=60 h=60 r=6\b/],
+    ['offset_formed', 'part hopper:\n  sketch s1 on xy at=[0, 0, 0]:\n    rect w=60 h=60 r=6 cx=5 cy=-4\n  sketch s2 on xy at=[0, 0, 50]:\n    circle r=18 cx=5 cy=-4\n  sheet_lofted_flange duct from [s1, s2] t=2.0 r=3.0 k=0.5 forming=formed', /rect w=60 h=60 r=6 cx=5 cy=-4\b/],
+    ['rotated', 'part hopper:\n  sketch s1 on xy at=[0, 0, 0]:\n    rect w=60 h=40 r=6 rot=30\n  sketch s2 on xy at=[0, 0, 50]:\n    circle r=18\n  sheet_lofted_flange duct from [s1, s2] t=2.0 r=3.0 k=0.5', /rect w=60 h=40 r=6 rot=30\b/],
+  ] as const) {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `#5864 ${label}: ${!c1.ok ? c1.errors.join('; ') : ''}`);
+    if (!c1.ok) continue;
+    const dec = decompileStudioDocToBarocad(c1.doc);
+    assert.match(dec, expectRe, `#5864 ${label} lost analytic rounded rect:\n${dec}`);
+    assert.doesNotMatch(dec, /polygon \[/, `#5864 ${label} must not emit polygon`);
+    const rep = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rep.ok, true, `#5864 ${label} verify failed: ${rep.errors.join('; ')}`);
+    assert.ok((rep.roundTripVolRelErr ?? 1) <= 1e-6, `#5864 ${label} rtErr=${rep.roundTripVolRelErr}`);
+  }
+
+  // #5943: yz/xz/xy loft reversed sections report exact plane normal axis and classify as invalid_params.
+  for (const [plane, a, b, axis] of [
+    ['yz', '[-18, 0, 86]', '[-106, 0, 86]', 'x'],
+    ['xz', '[0, -10, 0]', '[0, 50, 0]', 'y'],
+    ['xy', '[0, 0, 40]', '[0, 0, 10]', 'z'],
+  ] as const) {
+    const loftSrc = `sketch s1 on ${plane} at=${a}:\n  circle r=26\nsketch s2 on ${plane} at=${b}:\n  circle r=22\nloft body from [s1, s2] smooth=true`;
+    const r = compileBarocad(loftSrc);
+    assert.equal(r.ok, false, `#5943 ${plane} should refuse descending order`);
+    if (!r.ok) {
+      assert.match(r.errors[0], new RegExp(`\\(${axis} [^)]*≤`), `#5943 ${plane} wrong axis label: ${r.errors[0]}`);
+      const diag = classifyBarocadError(r.errors[0], { source: loftSrc });
+      assert.equal(diag.kind, 'invalid_params');
+      assert.equal(diag.remediation?.action, 'adjust_value');
+    }
   }
 });

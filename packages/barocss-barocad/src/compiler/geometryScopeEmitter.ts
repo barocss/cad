@@ -666,6 +666,16 @@ export function emitGeometryLines(
             allAnalytic = false;
           }
         }
+        for (let si = 1; si < seenZ.length; si++) {
+          if (!(seenZ[si] > seenZ[si - 1])) {
+            const axisLabel = isTilted ? 'offset' : planeName === 'yz' ? 'x' : planeName === 'xz' ? 'y' : 'z';
+            const detail = planeName === 'xz' && !isTilted
+              ? `y ${seenZ[si]} ≤ ${seenZ[si - 1]} along -Y normal (y ${records[si].origin[1]} ≥ ${records[si - 1].origin[1]})`
+              : `${axisLabel} ${seenZ[si]} ≤ ${seenZ[si - 1]}`;
+            const orderNote = planeName === 'xz' && !isTilted ? 'descending y (along -Y normal)' : `ascending ${axisLabel}`;
+            throw new Error(`sections[${si}] must lie above sections[${si - 1}] (${detail}); reorder loft sections in ${orderNote} order`);
+          }
+        }
         let loftGuide: Exclude<ReturnType<typeof parseLoftGuideOption>, 'skip'> | undefined;
         let loftGuides: Exclude<ReturnType<typeof parseLoftGuidesOption>, 'skip'> | undefined;
         if (kv.guide !== undefined) {
