@@ -1,8 +1,17 @@
 // Pure robot settings and saved-motion readers extracted from robot/joints.ts and robot/motion.ts.
-import type { JointSettings, Motion, MotionLimits, RobotSettings } from '../doc/domainTypes';
+import type { JointSettings, Motion, MotionLimits, ParallelMechanismSpec, RobotSettings } from '../doc/domainTypes';
 import { readFrames } from './frames';
 
-export type { JointSettings, Motion, MotionLimits, RobotSettings };
+export type { JointSettings, Motion, MotionLimits, ParallelMechanismSpec, RobotSettings };
+
+function readParallel(raw: unknown): ParallelMechanismSpec | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const p = raw as Partial<ParallelMechanismSpec>;
+  if (typeof p.id !== 'string' || !p.id.trim()) return undefined;
+  if (p.kind !== 'stewart-6dof' && p.kind !== 'delta-3dof' && p.kind !== 'five-bar-2dof') return undefined;
+  if (!Array.isArray(p.legs)) return undefined;
+  return structuredClone(p as ParallelMechanismSpec);
+}
 
 /** The motions as read from a document's robot settings (anything malformed dropped, the rest kept). */
 export function readMotions(raw: unknown): Motion[] | undefined {
@@ -29,6 +38,13 @@ export function readRobot(raw: unknown): RobotSettings {
     for (const f of ['lower', 'upper', 'effort', 'velocity'] as const) if (num((s as JointSettings)[f])) j[f] = (s as JointSettings)[f];
     if (Object.keys(j).length) joints[k] = j;
   }
-  const frames = readFrames(r.frames), motions = readMotions(r.motions);
-  return { version: 1, ...(typeof r.base === 'string' && r.base ? { base: r.base } : {}), ...(Object.keys(joints).length ? { joints } : {}), ...(frames ? { frames } : {}), ...(motions ? { motions } : {}) };
+  const frames = readFrames(r.frames), motions = readMotions(r.motions), parallel = readParallel(r.parallel);
+  return {
+    version: 1,
+    ...(typeof r.base === 'string' && r.base ? { base: r.base } : {}),
+    ...(Object.keys(joints).length ? { joints } : {}),
+    ...(frames ? { frames } : {}),
+    ...(motions ? { motions } : {}),
+    ...(parallel ? { parallel } : {}),
+  };
 }

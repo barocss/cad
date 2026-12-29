@@ -18,7 +18,7 @@ import { buildRoboticsArmStudioDoc, ROBOT_POSE_PRESETS } from '../src/app/roboti
 import type { StudioDoc } from '../src/engine/doc';
 
 const DIR = resolve(resolve(import.meta.dirname, '..'), 'samples/robots');
-const index = (): { id: string; title: string; file: string }[] =>
+const index = (): { id: string; title: string; file: string; kind?: 'serial' | 'parallel' }[] =>
   JSON.parse(readFileSync(join(DIR, 'index.json'), 'utf8'));
 
 function boundsOfBrep(brep: Brep) {
@@ -70,13 +70,17 @@ function checkSolvedAssemblyZeroInterference(id: string, doc: StudioDoc) {
 test('#4409 (ASM-02): all 9 official robot assemblies solve cleanly with 0 initial interference and valid URDF/MJCF', async () => {
   const evaluate = async (d: StudioDoc) => evaluatePart(d, 1);
 
-  // 1..8: All 8 official robot sample assemblies (samples/robots/*.bcad)
+  // 1..10: All 10 official robot sample assemblies (8 serial/planar + 2 parallel in samples/robots/*.bcad)
   const list = index();
-  assert.equal(list.length, 8, '8 official sample robots in index.json');
+  assert.equal(list.length, 10, '10 official sample robots in index.json (8 serial/planar + 2 parallel)');
   for (const entry of list) {
     const read = readStudioDoc(readFileSync(join(DIR, entry.file), 'utf8'));
     assert.ok('doc' in read, `${entry.id}: readStudioDoc`);
     const { solvedDoc, baseEval } = checkSolvedAssemblyZeroInterference(entry.id, read.doc);
+    if (entry.kind === 'parallel') {
+      assert.ok(readRobot(solvedDoc.robot).parallel, `${entry.id}: parallel mechanism spec present`);
+      continue;
+    }
     const tree = await treeOfDoc(solvedDoc, baseEval.bodies, evaluate);
     assert.deepEqual(tree.problems, [], `${entry.id}: joint tree problems`);
 

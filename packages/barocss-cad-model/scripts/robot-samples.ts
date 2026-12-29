@@ -12,6 +12,7 @@ import type { Mate } from '../src/assembly/mates';
 import type { Motion } from '../src/robot/motion';
 import type { RobotSettings } from '../src/robot/joints';
 import type { FrameSettings } from '../src/robot/frames';
+import { createDeltaRobotSampleDoc, createStewartPlatformSampleDoc } from '../src/robot/parallelSamples';
 
 type Axis = 'x' | 'y' | 'z';
 interface Hole { axis: Axis; center: [number, number]; radius: number }
@@ -51,7 +52,7 @@ const conformance = (name: string, file = 'robot.bcad'): StudioDoc => {
 const DEG_LIMITS = { default: { velocity: 90, acceleration: 180 } };
 const MM_LIMITS = { default: { velocity: 100, acceleration: 200 } };
 
-export interface Sample { id: string; title: string; about: string; doc: StudioDoc }
+export interface Sample { id: string; title: string; about: string; kind?: 'serial' | 'parallel'; doc: StudioDoc }
 
 export function samples(): Sample[] {
   const out: Sample[] = [];
@@ -124,6 +125,26 @@ export function samples(): Sample[] {
     const phased: StudioDoc = { ...d, instances: d.instances?.map(i => i.id === 'g2' ? { ...i, rotation: [0, 0, 6] } : i) };
     out.push({ id: 'gear-joint', title: 'Gear-driven joint', about: 'A 20-tooth gear driving a 30-tooth one: the driven joint turns two thirds as far, the other way.', doc: { ...phased, robot: robot({ turning: ['base~g1', 'base~g2'] }, {}, [motion('turn', [{}, { 'base~g1': 180 }, {}], DEG_LIMITS)]) } });
   }
+  // 6-DOF Stewart / Gough platform: spatial closed-loop 6-UPS parallel manipulator (#4912).
+  {
+    out.push({
+      id: 'stewart-6dof',
+      title: '6-DOF Stewart platform',
+      about: 'Six variable-length struts joining base and moving platform: full 6-DOF pose IK/FK, singularity, workspace, and leg interference.',
+      kind: 'parallel',
+      doc: createStewartPlatformSampleDoc(),
+    });
+  }
+  // 3-DOF Delta robot: spatial closed-loop 3-RUU parallel translational manipulator (#4912).
+  {
+    out.push({
+      id: 'delta-3dof',
+      title: '3-DOF Delta robot',
+      about: 'Three revolute arms with parallel forearms keeping the end-effector level: analytical 3-DOF IK/FK, workspace, and leg/obstacle clearance.',
+      kind: 'parallel',
+      doc: createDeltaRobotSampleDoc(),
+    });
+  }
   return out;
 }
 
@@ -132,6 +153,6 @@ if (process.argv[2] === 'write') {
   const dir = resolve(import.meta.dirname, '../samples/robots'), list = samples();
   mkdirSync(dir, { recursive: true });
   for (const s of list) writeFileSync(join(dir, `${s.id}.bcad`), JSON.stringify(s.doc) + '\n');
-  writeFileSync(join(dir, 'index.json'), JSON.stringify(list.map(s => ({ id: s.id, title: s.title, about: s.about, file: `${s.id}.bcad` })), null, 1) + '\n');
+  writeFileSync(join(dir, 'index.json'), JSON.stringify(list.map(s => ({ id: s.id, title: s.title, about: s.about, file: `${s.id}.bcad`, ...(s.kind ? { kind: s.kind } : {}) })), null, 1) + '\n');
   console.log(`${list.length} samples written to ${dir}`);
 }
