@@ -12,6 +12,7 @@ import {
   sampleEnvImportanceCdf,
 } from '../dist/viewer/path-trace-env.js';
 import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
+import { surfaceWGSL } from '../dist/viewer/shaders/surface.js';
 import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
 import { outputColorWGSL } from '../dist/viewer/shaders/output-color.js';
 import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgba16Float, floatToHalf } from '../dist/viewer/studio-env.js';
@@ -393,7 +394,7 @@ test('path trace uses transparent glass shadow rays, glass pass-through denoiser
   assert.ok(pathTraceWGSL.includes('let envTrans = shadowTransmittance(origin, es.dir, INF);'));
 
   // Fix 2: central denoiser guide ray passes through up to 4 clear smooth glass interfaces so underlying surface drives guides/isFinish.
-  assert.ok(pathTraceWGSL.includes('if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 4)'));
+  assert.ok(pathTraceWGSL.includes('if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 6)'));
   assert.ok(pathTraceWGSL.includes('object.finish.x > 0.5 || gIsEm'));
 
   // Fix 3: multiscattering GGX compensation wired into shared brdfLayered with bounded, energy-safe white furnace (<= 1.02).
@@ -608,4 +609,18 @@ test('agx preserves vivid HDR emissive chroma (#5827) and studio-warm HDR caps u
   }
   const eOverPiZ = irrZ / Math.PI;
   assert.ok(eOverPiZ > 1.2 && eOverPiZ <= 2.6, `expected controlled studio-warm E/PI on +Z in (1.2, 2.6], got ${eOverPiZ}`);
+});
+
+test('curved sapphire dome AR film reflection attenuation, deterministic smooth-glass Fresnel split, and RT glass Fresnel alpha (#5826)', () => {
+  const rtWgsl = surfaceWGSL();
+  assert.match(rtWgsl, /if \(trans > 0\.3 && metallic < 0\.5\)/);
+  assert.match(rtWgsl, /let arScale = 1\.0 - 0\.80 \* clamp\(layer\.film, 0\.0, 1\.0\);/);
+  assert.match(rtWgsl, /let glassAlpha = clamp\(mix\(0\.025, 0\.44, glassF\)/);
+
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(pathTraceWGSL, /guideGlassSteps < 6/);
+  assert.match(pathTraceWGSL, /if \(layer\.film > 0\.0\)/);
+  assert.match(pathTraceWGSL, /if \(sin2T < 1\.0 && transmission >= 0\.5 && layer\.rough < 0\.08\)/);
+  assert.match(pathTraceWGSL, /throughput \*= \(1\.0 - fresnel\);/);
 });

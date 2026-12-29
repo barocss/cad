@@ -188,6 +188,8 @@ function selectInsertionAxis(
   installedIndices: readonly number[],
   nodes: readonly SequencerBodyNode[],
   standoff: number,
+  parentIndices: readonly number[] = [],
+  contactTol = 2.0,
 ): Vec3Tuple {
   const candidates: { dir: Vec3Tuple; pref: number }[] = [];
   if (node.explicitMateAxis) {
@@ -195,7 +197,33 @@ function selectInsertionAxis(
     pushUniqueAxis(candidates, a, 0.55);
     pushUniqueAxis(candidates, [-a[0] || 0, -a[1] || 0, -a[2] || 0], 0.50);
   }
-  // Principal geometric axis: longest axis for elongated parts, shortest normal for flat discs/plates.
+  // Parent contact-normal priority: side-mounted/coaxial children approach outward along their mounting face normal (e.g. ±X / ±Y).
+  for (const pIdx of parentIndices) {
+    const parent = nodes[pIdx];
+    if (!parent) continue;
+    const axisSpecs: readonly { k: 0 | 1 | 2; pos: Vec3Tuple; neg: Vec3Tuple }[] = [
+      { k: 0, pos: [1, 0, 0], neg: [-1, 0, 0] },
+      { k: 1, pos: [0, 1, 0], neg: [0, -1, 0] },
+      { k: 2, pos: [0, 0, 1], neg: [0, 0, -1] },
+    ];
+    for (const sp of axisSpecs) {
+      const k = sp.k;
+      const o1 = (k + 1) % 3;
+      const o2 = (k + 2) % 3;
+      const ov1 = Math.min(node.boundsMax[o1], parent.boundsMax[o1]) - Math.max(node.boundsMin[o1], parent.boundsMin[o1]);
+      const ov2 = Math.min(node.boundsMax[o2], parent.boundsMax[o2]) - Math.max(node.boundsMin[o2], parent.boundsMin[o2]);
+      if (ov1 <= -contactTol || ov2 <= -contactTol) continue;
+      const posGap = node.boundsMin[k] - parent.boundsMax[k];
+      const negGap = parent.boundsMin[k] - node.boundsMax[k];
+      const sidePref = k === 2 ? 0.36 : 0.44;
+      if (posGap >= -contactTol && posGap <= contactTol * 2.5 && node.center[k] > parent.center[k]) {
+        pushUniqueAxis(candidates, sp.pos, sidePref);
+      } else if (negGap >= -contactTol && negGap <= contactTol * 2.5 && node.center[k] < parent.center[k]) {
+        pushUniqueAxis(candidates, sp.neg, k === 2 ? 0.14 : sidePref);
+      }
+    }
+  }
+  // Principal geometric axis: longest axis for elongated parts, shortest normal for flat discs/cylindrical knobs.
   const [sx, sy, sz] = node.size;
   const dims = [
     { ext: sx, axis: [1, 0, 0] as Vec3Tuple, neg: [-1, 0, 0] as Vec3Tuple },
@@ -205,12 +233,13 @@ function selectInsertionAxis(
   const minD = dims[0];
   const midD = dims[1];
   const maxD = dims[2];
+  const isCircularCrossSection = maxD.ext > 1e-6 && Math.abs(maxD.ext - midD.ext) <= 0.08 * maxD.ext;
   if (maxD.ext >= 1.5 * Math.max(1e-6, midD.ext)) {
     const posPref = maxD.axis[2] === 1 ? 0.32 : 0.26;
     const negPref = maxD.neg[2] === -1 ? 0.08 : 0.24;
     pushUniqueAxis(candidates, maxD.axis, posPref);
     pushUniqueAxis(candidates, maxD.neg, negPref);
-  } else if (minD.ext <= 0.55 * Math.max(1e-6, midD.ext)) {
+  } else if (minD.ext <= (isCircularCrossSection ? 0.85 : 0.55) * Math.max(1e-6, midD.ext)) {
     const posPref = minD.axis[2] === 1 ? 0.32 : 0.25;
     const negPref = minD.neg[2] === -1 ? 0.06 : 0.22;
     pushUniqueAxis(candidates, minD.axis, posPref);
@@ -436,14 +465,29 @@ export function buildStructuralAssemblyPlan(
     if (waveDepth[i] === -1) waveDepth[i] = maxWave + 1;
   }
 
-  // Sort structural bodies: waveDepth -> stageIndex -> subassembly -> minZ -> descending volume -> key.
-  const orderedStructural = [...bfsPool].sort((a, b) =>
-    (waveDepth[a] - waveDepth[b])
-    || (nodes[a].stageIndex - nodes[b].stageIndex)
-    || (nodes[a].subassemblyId < nodes[b].subassemblyId ? -1 : nodes[a].subassemblyId > nodes[b].subassemblyId ? 1 : 0)
-    || (nodes[a].boundsMin[2] - nodes[b].boundsMin[2])
-    || (nodes[b].volume - nodes[a].volume)
-    || (nodes[a].key < nodes[b].key ? -1 : nodes[a].key > nodes[b].key ? 1 : 0));
+  // Sort structural bodies: waveDepth -> (for grounded seeds: lowest minZ, largest ground footprint/volume first!)
+  // -> stageIndex -> subassembly -> minZ -> descending volume -> key.
+  const orderedStructural = [...bfsPool].sort((a, b) => {
+    if (waveDepth[a] !== waveDepth[b]) return waveDepth[a] - waveDepth[b];
+    if (waveDepth[a] === 0) {
+      const zDiff = nodes[a].boundsMin[2] - nodes[b].boundsMin[2];
+      if (Math.abs(zDiff) > baseTol) return zDiff;
+      const fpDiff = (nodes[b].size[0] * nodes[b].size[1]) - (nodes[a].size[0] * nodes[a].size[1]);
+      if (Math.abs(fpDiff) > 1e-6) return fpDiff;
+      const volDiff = nodes[b].volume - nodes[a].volume;
+      if (Math.abs(volDiff) > 1e-6) return volDiff;
+    } else if (waveDepth[a] > maxWave) {
+      const zDiff = nodes[a].boundsMin[2] - nodes[b].boundsMin[2];
+      if (Math.abs(zDiff) > 1e-6) return zDiff;
+      const volDiff = nodes[b].volume - nodes[a].volume;
+      if (Math.abs(volDiff) > 1e-6) return volDiff;
+    }
+    return (nodes[a].stageIndex - nodes[b].stageIndex)
+      || (nodes[a].subassemblyId < nodes[b].subassemblyId ? -1 : nodes[a].subassemblyId > nodes[b].subassemblyId ? 1 : 0)
+      || (nodes[a].boundsMin[2] - nodes[b].boundsMin[2])
+      || (nodes[b].volume - nodes[a].volume)
+      || (nodes[a].key < nodes[b].key ? -1 : nodes[a].key > nodes[b].key ? 1 : 0);
+  });
 
   const structuralRank = new Map<number, number>();
   for (let r = 0; r < orderedStructural.length; r++) structuralRank.set(orderedStructural[r], r);
@@ -520,7 +564,7 @@ export function buildStructuralAssemblyPlan(
     const standoffDistance = nd.isFastener
       ? clamp(Math.max(maxDim * 2.2, 22), 18, Math.max(18, asmDiag * 0.28))
       : clamp(Math.max(maxDim * 1.15, asmDiag * 0.14), 16, Math.max(16, asmDiag * 0.34));
-    const insertionAxis = selectInsertionAxis(nd, installed, nodes, standoffDistance);
+    const insertionAxis = selectInsertionAxis(nd, installed, nodes, standoffDistance, parentIndices[idx], contactTol);
     const screwTurns = nd.isThreadedFastener ? 1.5 : 0;
     plan.push({
       index: idx,

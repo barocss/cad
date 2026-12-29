@@ -172,6 +172,10 @@ export function buildAssemblyTimelinePayload(core, compiled, bodies, opts = {}) 
   const knollingBodies = bodies.map((body, idx) => {
     const name = docBodies[body.key]?.name ?? body.key;
     const subassemblyId = inferSubassemblyPrefix(name);
+    const app = appearances[body.key];
+    const transmission = typeof app?.transmission === 'number' && Number.isFinite(app.transmission)
+      ? app.transmission
+      : undefined;
     return {
       key: body.key,
       name,
@@ -181,7 +185,8 @@ export function buildAssemblyTimelinePayload(core, compiled, bodies, opts = {}) 
         max: [body.mesh.bounds.max[0], body.mesh.bounds.max[1], body.mesh.bounds.max[2]],
       },
       ...(typeof body.volume === 'number' && Number.isFinite(body.volume) && body.volume > 0 ? { volumeMm3: body.volume } : {}),
-      materialKey: appearances[body.key]?.color ?? docBodies[body.key]?.color ?? `mat_${idx}`,
+      ...(transmission !== undefined ? { transmission } : {}),
+      materialKey: app?.color ?? docBodies[body.key]?.color ?? `mat_${idx}`,
     };
   });
 
