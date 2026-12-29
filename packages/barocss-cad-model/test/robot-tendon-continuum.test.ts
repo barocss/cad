@@ -447,4 +447,66 @@ test('fail-closed input guards reject NaN, Infinity, non-positive limits/lengths
   const unkFk = evaluateContinuumFk(base, { tensionsN: { nonexistent: 1 } });
   assert.equal(unkFk.ok, false);
   if (!unkFk.ok) assert.equal(unkFk.code, CONTINUUM_REFUSAL_CODES.UNKNOWN_TENDON);
+
+  // R2 regression #1: MJCF export preserves spec.baseFrame.rotation via exact unit quaternion
+  const tiltedArm = makeSpatialThreeTendonArm();
+  const tiltedMjcf = exportContinuumMjcf(tiltedArm, 'tilted_arm');
+  assert.equal(tiltedMjcf.ok, true);
+  if (tiltedMjcf.ok) {
+    const qMatch = /<body name="continuum_base" pos="0\.01 -0\.02 0\.03" quat="([^"]+)"/.exec(tiltedMjcf.xml);
+    assert.ok(qMatch, `expected quat attribute on rotated continuum_base, got:\n${tiltedMjcf.xml}`);
+    const qVals = qMatch![1].split(' ').map(Number);
+    assert.equal(qVals.length, 4);
+    assert.ok(Math.abs(Math.hypot(...qVals) - 1) < 1e-4, `expected unit quaternion, got ${qVals}`);
+    // Non-identity rotation must not collapse to identity [1, 0, 0, 0]
+    assert.ok(qVals[0] < 0.99, `expected non-identity rotation quaternion, got ${qVals}`);
+  }
+
+  // R2 regression #2: checkContinuumInterference strictly refuses malformed, unknown, inverted, and proto obstacles (never fails open)
+  const badObstacles: readonly [string, unknown[], string][] = [
+    ['null obstacle', [null], CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['unknown kind cylinder', [{ id: 'cyl', kind: 'cylinder', radiusMm: 5 }], CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['NaN sphere center', [{ id: 'sp', kind: 'sphere', centerMm: [Number.NaN, 0, 0], radiusMm: 5 }], CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['negative sphere radius', [{ id: 'sp', kind: 'sphere', centerMm: [0, 0, 50], radiusMm: -2 }], CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['inverted box bounds', [{ id: 'bx', kind: 'box', minMm: [10, 0, 0], maxMm: [5, 10, 10] }], CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['prototype obstacle id', [{ id: '__proto__', kind: 'sphere', centerMm: [0, 0, 50], radiusMm: 5 }], CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY],
+    ['malformed body obstacle', [{ id: 'b', kind: 'body', body: null }], CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+  ];
+  for (const [label, obsList, wantCode] of badObstacles) {
+    const r = checkContinuumInterference(base, {}, obsList as never);
+    assert.equal(r.ok, false, `expected refusal for obstacle "${label}", got ok: true`);
+    if (!r.ok) assert.equal(r.code, wantCode, `obstacle "${label}" expected ${wantCode}, got ${r.code}`);
+  }
+
+  // R2 regression #3: solveContinuumIk validates options & target.mode and nested prototype keys fail-closed
+  const badIkCases: readonly [string, unknown, unknown, string][] = [
+    ['invalid target.mode', { positionMm: [10, 0, 90], mode: 'bogus' }, {}, CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['NaN maxIterations', { positionMm: [10, 0, 90] }, { maxIterations: Number.NaN }, CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['negative restarts', { positionMm: [10, 0, 90] }, { restarts: -3 }, CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['fractional maxIterations', { positionMm: [10, 0, 90] }, { maxIterations: 12.5 }, CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['zero positionTolMm', { positionMm: [10, 0, 90] }, { positionTolMm: 0 }, CONTINUUM_REFUSAL_CODES.INVALID_INPUT],
+    ['prototype key on target', Object.defineProperty({ positionMm: [10, 0, 90] }, '__proto__', { value: 1, enumerable: true }), {}, CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY],
+    ['prototype key on options', { positionMm: [10, 0, 90] }, Object.defineProperty({}, 'constructor', { value: 1, enumerable: true }), CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY],
+  ];
+  for (const [label, tgt, opts, wantCode] of badIkCases) {
+    const r = solveContinuumIk(base, tgt as never, opts as never);
+    assert.equal(r.ok, false, `expected IK refusal for ${label}`);
+    if (!r.ok) assert.equal(r.code, wantCode, `IK ${label}: expected ${wantCode}, got ${r.code}`);
+  }
+
+  // Nested prototype keys inside baseFrame, flexure, waypoints, and driveId
+  const protoBaseFrame = { ...base, baseFrame: Object.defineProperty({ position: [0, 0, 0], rotation: [0, 0, 0] }, '__proto__', { value: 1, enumerable: true }) };
+  const protoFlexure = { ...base, sections: [{ ...base.sections[1], flexure: Object.defineProperty({ ...base.sections[1].flexure! }, 'prototype', { value: 1, enumerable: true }) }] };
+  const protoWaypoint = { ...base, tendons: [{ ...base.tendons[0], waypoints: [Object.defineProperty({ sectionId: 'sec1', offsetMm: [8, 0] }, 'constructor', { value: 1, enumerable: true })] }] };
+  const protoDriveId = { ...base, tendons: [{ ...base.tendons[0], driveId: '__proto__' }] };
+  for (const [label, badSpec] of [
+    ['baseFrame.__proto__', protoBaseFrame],
+    ['flexure.prototype', protoFlexure],
+    ['waypoint.constructor', protoWaypoint],
+    ['tendon.driveId=__proto__', protoDriveId],
+  ] as const) {
+    const r = validateContinuumMechanism(badSpec);
+    assert.equal(r.ok, false, `expected refusal for ${label}`);
+    if (!r.ok) assert.equal(r.code, CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, `${label}: got ${r.code}`);
+  }
 });

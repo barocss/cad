@@ -227,11 +227,46 @@ function isSafeKey(k: unknown): k is string {
   return typeof k === 'string' && k.trim().length > 0 && !FORBIDDEN_KEYS.has(k);
 }
 
-function hasForbiddenOwnKey(obj: object): string | null {
-  for (const key of Object.keys(obj)) {
-    if (FORBIDDEN_KEYS.has(key)) return key;
+function findForbiddenKeyPath(value: unknown, prefix = '', depth = 0): string | null {
+  if (depth > 12 || value === null || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const hit = findForbiddenKeyPath(value[i], `${prefix}[${i}]`, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (FORBIDDEN_KEYS.has(key)) return prefix ? `${prefix}.${key}` : key;
+    const child = (value as Record<string, unknown>)[key];
+    // Skip typed arrays / heavy mesh buffers
+    if (child && typeof child === 'object' && !ArrayBuffer.isView(child)) {
+      const hit = findForbiddenKeyPath(child, prefix ? `${prefix}.${key}` : key, depth + 1);
+      if (hit) return hit;
+    }
   }
   return null;
+}
+
+function mat3ToQuatWxyz(R: Mat3): readonly [number, number, number, number] {
+  const t = R[0] + R[4] + R[8];
+  let q: [number, number, number, number];
+  if (t > 0) {
+    const s = Math.sqrt(t + 1) * 2;
+    q = [s / 4, (R[7] - R[5]) / s, (R[2] - R[6]) / s, (R[3] - R[1]) / s];
+  } else if (R[0] > R[4] && R[0] > R[8]) {
+    const s = Math.sqrt(1 + R[0] - R[4] - R[8]) * 2;
+    q = [(R[7] - R[5]) / s, s / 4, (R[1] + R[3]) / s, (R[2] + R[6]) / s];
+  } else if (R[4] > R[8]) {
+    const s = Math.sqrt(1 + R[4] - R[0] - R[8]) * 2;
+    q = [(R[2] - R[6]) / s, (R[1] + R[3]) / s, s / 4, (R[5] + R[7]) / s];
+  } else {
+    const s = Math.sqrt(1 + R[8] - R[0] - R[4]) * 2;
+    q = [(R[3] - R[1]) / s, (R[2] + R[6]) / s, (R[5] + R[7]) / s, s / 4];
+  }
+  const norm = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  const sign = q[0] < 0 ? -1 : 1;
+  return [(sign * q[0]) / norm, (sign * q[1]) / norm, (sign * q[2]) / norm, (sign * q[3]) / norm];
 }
 
 function isFinitePositive(v: unknown): v is number {
@@ -329,7 +364,7 @@ export function validateContinuumMechanism(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return fail(CONTINUUM_REFUSAL_CODES.INVALID_SPEC, 'continuum specification must be an object');
   }
-  const badRoot = hasForbiddenOwnKey(raw);
+  const badRoot = findForbiddenKeyPath(raw);
   if (badRoot) {
     return fail(CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, `forbidden prototype key "${badRoot}" in continuum spec`, { field: badRoot });
   }
@@ -365,10 +400,6 @@ export function validateContinuumMechanism(
     const s = spec.sections[i] as ContinuumSectionSpec;
     if (!s || typeof s !== 'object' || Array.isArray(s)) {
       return fail(CONTINUUM_REFUSAL_CODES.INVALID_SPEC, `sections[${i}] must be an object`, { field: `sections[${i}]` });
-    }
-    const badSecKey = hasForbiddenOwnKey(s);
-    if (badSecKey) {
-      return fail(CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, `forbidden key "${badSecKey}" in sections[${i}]`, { field: `sections[${i}].${badSecKey}` });
     }
     if (!isSafeKey(s.id)) {
       const code = FORBIDDEN_KEYS.has(String(s.id)) ? CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY : CONTINUUM_REFUSAL_CODES.INVALID_SPEC;
@@ -444,13 +475,13 @@ export function validateContinuumMechanism(
     if (!t || typeof t !== 'object' || Array.isArray(t)) {
       return fail(CONTINUUM_REFUSAL_CODES.INVALID_SPEC, `tendons[${j}] must be an object`, { field: `tendons[${j}]` });
     }
-    const badTKey = hasForbiddenOwnKey(t);
-    if (badTKey) {
-      return fail(CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, `forbidden key "${badTKey}" in tendons[${j}]`, { field: `tendons[${j}].${badTKey}` });
-    }
     if (!isSafeKey(t.id)) {
       const code = FORBIDDEN_KEYS.has(String(t.id)) ? CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY : CONTINUUM_REFUSAL_CODES.INVALID_SPEC;
       return fail(code, `tendons[${j}].id must be a non-empty safe identifier`, { field: `tendons[${j}].id` });
+    }
+    if (t.driveId !== undefined && !isSafeKey(t.driveId)) {
+      const code = FORBIDDEN_KEYS.has(String(t.driveId)) ? CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY : CONTINUUM_REFUSAL_CODES.INVALID_SPEC;
+      return fail(code, `tendons[${j}].driveId must be a non-empty safe identifier`, { field: `tendons[${j}].driveId`, tendonId: t.id });
     }
     if (tendonIds.has(t.id)) {
       return fail(CONTINUUM_REFUSAL_CODES.INVALID_SPEC, `duplicate tendon id "${t.id}"`, { field: `tendons[${j}].id`, tendonId: t.id });
@@ -875,9 +906,9 @@ function validateInputRecord(
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     return { code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: `${fieldName} must be an object`, field: fieldName };
   }
-  const badKey = hasForbiddenOwnKey(record);
+  const badKey = findForbiddenKeyPath(record, fieldName);
   if (badKey) {
-    return { code: CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, message: `forbidden prototype key "${badKey}" in ${fieldName}`, field: `${fieldName}.${badKey}` };
+    return { code: CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, message: `forbidden prototype key "${badKey}"`, field: badKey };
   }
   const known = new Set(model.tendons.map(t => t.id));
   for (const [k, v] of Object.entries(record)) {
@@ -916,6 +947,11 @@ export function evaluateContinuumFk(
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     const msg = 'FK input must be an object';
     return { ok: false, code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: `[${CONTINUUM_REFUSAL_CODES.INVALID_INPUT}] ${msg}`, violations: [{ code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: msg }] };
+  }
+  const badInputKey = findForbiddenKeyPath(input, 'input');
+  if (badInputKey) {
+    const msg = `forbidden prototype key "${badInputKey}"`;
+    return { ok: false, code: CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, message: `[${CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY}] ${msg}`, violations: [{ code: CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, message: msg, field: badInputKey }] };
   }
   const modes = [
     input.tensionsN !== undefined ? 'tensionsN' : null,
@@ -1162,50 +1198,58 @@ export function solveContinuumIk(
   }
   const { model } = compiled;
 
-  if (!target || typeof target !== 'object' || !isFiniteVec3(target.positionMm)) {
-    const msg = 'IK target.positionMm must be a finite [x, y, z] tuple in mm';
-    return {
-      ok: false,
-      reached: false,
-      code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT,
-      message: `[${CONTINUUM_REFUSAL_CODES.INVALID_INPUT}] ${msg}`,
-      iterations: 0,
-      bestPositionErrorMm: Infinity,
-      bestAngleErrorDeg: Infinity,
-      violations: [{ code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: msg, field: 'target.positionMm' }],
-    };
+  const ikFail = (code: ContinuumRefusalCode, msg: string, field?: string): ContinuumIkResult => ({
+    ok: false,
+    reached: false,
+    code,
+    message: `[${code}] ${msg}`,
+    iterations: 0,
+    bestPositionErrorMm: Infinity,
+    bestAngleErrorDeg: Infinity,
+    violations: [{ code, message: msg, ...(field ? { field } : {}) }],
+  });
+
+  if (!target || typeof target !== 'object' || Array.isArray(target)) {
+    return ikFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, 'IK target must be an object with positionMm', 'target');
+  }
+  const badTargetKey = findForbiddenKeyPath(target, 'target');
+  if (badTargetKey) {
+    return ikFail(CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, `forbidden prototype key "${badTargetKey}"`, badTargetKey);
+  }
+  if (!isFiniteVec3(target.positionMm)) {
+    return ikFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, 'IK target.positionMm must be a finite [x, y, z] tuple in mm', 'target.positionMm');
+  }
+  if (target.mode !== undefined && target.mode !== 'position' && target.mode !== 'pose') {
+    return ikFail(
+      CONTINUUM_REFUSAL_CODES.INVALID_INPUT,
+      `invalid IK target.mode "${String(target.mode)}" (expected "position" or "pose")`,
+      'target.mode',
+    );
   }
   const mode = target.mode ?? (target.rotationDeg !== undefined ? 'pose' : 'position');
   if (mode === 'pose' && !isFiniteVec3(target.rotationDeg)) {
-    const msg = 'IK mode="pose" requires a finite target.rotationDeg [rx, ry, rz] tuple';
-    return {
-      ok: false,
-      reached: false,
-      code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT,
-      message: `[${CONTINUUM_REFUSAL_CODES.INVALID_INPUT}] ${msg}`,
-      iterations: 0,
-      bestPositionErrorMm: Infinity,
-      bestAngleErrorDeg: Infinity,
-      violations: [{ code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: msg, field: 'target.rotationDeg' }],
-    };
+    return ikFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, 'IK mode="pose" requires a finite target.rotationDeg [rx, ry, rz] tuple', 'target.rotationDeg');
   }
 
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    return ikFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, 'IK options must be an object', 'options');
+  }
+  const badOptsKey = findForbiddenKeyPath(options, 'options');
+  if (badOptsKey) {
+    return ikFail(CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, `forbidden prototype key "${badOptsKey}"`, badOptsKey);
+  }
   const posTolMm = options.positionTolMm ?? 0.25;
   const angTolDeg = options.angleTolDeg ?? 1.0;
   const maxIter = options.maxIterations ?? 120;
   const restarts = options.restarts ?? 7;
   if (!isFinitePositive(posTolMm) || !isFinitePositive(angTolDeg)) {
-    const msg = 'IK tolerances must be positive finite numbers';
-    return {
-      ok: false,
-      reached: false,
-      code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT,
-      message: `[${CONTINUUM_REFUSAL_CODES.INVALID_INPUT}] ${msg}`,
-      iterations: 0,
-      bestPositionErrorMm: Infinity,
-      bestAngleErrorDeg: Infinity,
-      violations: [{ code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: msg }],
-    };
+    return ikFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, 'IK tolerances (positionTolMm, angleTolDeg) must be positive finite numbers', 'options');
+  }
+  if (!Number.isInteger(maxIter) || maxIter < 1 || maxIter > 10_000) {
+    return ikFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, `IK options.maxIterations must be an integer in [1, 10000] (got ${String(maxIter)})`, 'options.maxIterations');
+  }
+  if (!Number.isInteger(restarts) || restarts < 1 || restarts > 100) {
+    return ikFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, `IK options.restarts must be an integer in [1, 100] (got ${String(restarts)})`, 'options.restarts');
   }
 
   const targetP: V3 = [target.positionMm[0], target.positionMm[1], target.positionMm[2]];
@@ -1608,9 +1652,70 @@ export function checkContinuumInterference(
     }
   }
 
+  // Validate obstacles fail-closed before geometric checks (never skip or fail open on malformed obstacles)
+  const obsFail = (code: ContinuumRefusalCode, msg: string, field: string): Extract<ContinuumFkResult, { ok: false }> => ({
+    ok: false,
+    code,
+    message: `[${code}] ${msg}`,
+    violations: [{ code, message: msg, field }],
+  });
+  if (!Array.isArray(obstacles)) {
+    return obsFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, 'obstacles must be an array', 'obstacles');
+  }
+  for (let oi = 0; oi < obstacles.length; oi++) {
+    const obs = obstacles[oi] as unknown;
+    const field = `obstacles[${oi}]`;
+    if (!obs || typeof obs !== 'object' || Array.isArray(obs)) {
+      return obsFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, `${field} must be a non-null obstacle object`, field);
+    }
+    const badObsKey = findForbiddenKeyPath(obs, field);
+    if (badObsKey) {
+      return obsFail(CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY, `forbidden prototype key "${badObsKey}"`, badObsKey);
+    }
+    const rec = obs as Record<string, unknown>;
+    if (!isSafeKey(rec.id)) {
+      const code = FORBIDDEN_KEYS.has(String(rec.id)) ? CONTINUUM_REFUSAL_CODES.PROTOTYPE_KEY : CONTINUUM_REFUSAL_CODES.INVALID_INPUT;
+      return obsFail(code, `${field}.id must be a non-empty safe identifier`, `${field}.id`);
+    }
+    if (rec.kind === 'sphere') {
+      if (!isFiniteVec3(rec.centerMm)) {
+        return obsFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, `${field}.centerMm must be a finite [x, y, z] tuple`, `${field}.centerMm`);
+      }
+      if (!isFinitePositive(rec.radiusMm)) {
+        return obsFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, `${field}.radiusMm must be a positive finite number`, `${field}.radiusMm`);
+      }
+    } else if (rec.kind === 'box') {
+      if (!isFiniteVec3(rec.minMm) || !isFiniteVec3(rec.maxMm)) {
+        return obsFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, `${field}.minMm and maxMm must be finite [x, y, z] tuples`, field);
+      }
+      if (rec.minMm[0] > rec.maxMm[0] || rec.minMm[1] > rec.maxMm[1] || rec.minMm[2] > rec.maxMm[2]) {
+        return obsFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, `${field} box minMm must be <= maxMm on all axes`, field);
+      }
+    } else if (rec.kind === 'body') {
+      const body = rec.body as BodyResult | undefined;
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        !body.mesh ||
+        !body.mesh.positions ||
+        !body.mesh.indices ||
+        !body.mesh.bounds ||
+        !isFiniteVec3(body.mesh.bounds.min) ||
+        !isFiniteVec3(body.mesh.bounds.max)
+      ) {
+        return obsFail(CONTINUUM_REFUSAL_CODES.INVALID_INPUT, `${field}.body must be an evaluated BodyResult with mesh positions, indices, and finite bounds`, `${field}.body`);
+      }
+    } else {
+      return obsFail(
+        CONTINUUM_REFUSAL_CODES.INVALID_INPUT,
+        `${field}.kind "${String(rec.kind)}" is unsupported (expected "sphere", "box", or "body")`,
+        `${field}.kind`,
+      );
+    }
+  }
+
   // 2. Environment interference (obstacles: sphere, box, or evaluated BodyResult mesh)
   for (const obs of obstacles) {
-    if (!obs || typeof obs !== 'object') continue;
     let bestClr = Infinity;
     let bestNear: V3 = [0, 0, 0];
     let bestSec = fk.sections[0]?.id ?? 'continuum';
@@ -1747,7 +1852,9 @@ export function buildContinuumMjcfFragments(
   for (const t of model.tendons) tendonSiteOrder.set(t.id, []);
 
   const basePosM = model.basePos.map(v => r6(v / 1000)).join(' ');
-  bodyXml.push(`    <body name="continuum_base" pos="${basePosM}">`);
+  const baseQuat = mat3ToQuatWxyz(model.baseR);
+  const quatAttr = spec.baseFrame !== undefined ? ` quat="${baseQuat.map(r6).join(' ')}"` : '';
+  bodyXml.push(`    <body name="continuum_base" pos="${basePosM}"${quatAttr}>`);
   for (const t of model.tendons) {
     const firstWp = t.waypoints[0];
     const baseSite = `site_${xmlEsc(t.id)}_base`;
