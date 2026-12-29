@@ -4,7 +4,7 @@ import type { Point, Surface, XY } from '../types.js';
 import { cross, sub, unit, dist, dotSub, clamp, len, triCross, add, clone3 } from '../core/vec3.js';
 import { type Triangle } from './brep-planar-boundary.js';
 import { triangulatePolygon, type EarCost } from './polygon-triangulate.js';
-import { isLine, type NativeMeshPreparationGuard } from './tessellate-edges.js';
+import { createEdgeAdjacency, isLine, type NativeMeshPreparationGuard } from './tessellate-edges.js';
 
 /**
  * Triangulates a polygon with holes (outer counter-clockwise, holes clockwise); returns index triples.
@@ -29,13 +29,27 @@ export function planar(surface: Surface): { origin: Point; normal: Point; e1: Po
 }
 
 
-/** All control points in one plane. */
-export function flat(S: Surface): boolean {
+/** Unit plane normal of a flat NURBS surface (all control points coplanar), or null if non-planar. */
+export function flatPlaneNormal(S: Surface): Point | null {
   const P = S.controlPoints.flat(), o = P[0], size = Math.max(1, ...P.map(p => Math.hypot(...sub(p, o))));
   let n: Point = [0, 0, 0];
-  for (let i = 1; i < P.length && Math.hypot(...n) < 1e-9 * size * size; i++) for (let j = i + 1; j < P.length; j++) { const c = triCross(o, P[i], P[j]); if (Math.hypot(...c) > Math.hypot(...n)) n = c; }
+  for (let i = 1; i < P.length && Math.hypot(...n) < 1e-9 * size * size; i++)
+    for (let j = i + 1; j < P.length; j++) { const c = triCross(o, P[i], P[j]); if (Math.hypot(...c) > Math.hypot(...n)) n = c; }
   const l = Math.hypot(...n);
-  return l > 0 && P.every(p => Math.abs(dotSub(p, o, n)) / l <= 1e-9 * size);
+  return l > 0 && P.every(p => Math.abs(dotSub(p, o, n)) / l <= 1e-9 * size) ? [n[0] / l, n[1] / l, n[2] / l] : null;
+}
+
+/** All control points in one plane. */
+export const flat = (S: Surface): boolean => flatPlaneNormal(S) !== null;
+
+/** Orients a unit plane normal to match the dominant outward winding of a planar triangle mesh. */
+export function orientFlatNormal(n: Point, pts: readonly Point[], tris: readonly [number, number, number][]): Point {
+  let s = 0;
+  for (let t = 0; t < tris.length; t++) {
+    const [a, b, c] = tris[t], g = triCross(pts[a], pts[b], pts[c]);
+    s += g[0] * n[0] + g[1] * n[1] + g[2] * n[2];
+  }
+  return s < 0 ? [-n[0], -n[1], -n[2]] : n;
 }
 
 
@@ -316,101 +330,100 @@ export function railsOf(face: Brep['faces'][number], loops: Map<string, Brep['lo
 
 
 /**
- * Eliminates near-zero-area collinear boundary sliver triangles `(u, mid, v)` produced by ear clipping
- * on subdivided straight edges (e.g. at large coordinate offsets like `[9900, 9900, 9900]`) by flipping
- * the shared interior diagonal `(v -> u)` with the adjacent triangle `(u, v, d)` into `(u, mid, d)` and
- * `(mid, v, d)`, preserving exact CCW winding and every boundary edge (#4432).
+ * Eliminates near-zero-area collinear boundary sliver triangles by flipping shared interior diagonals (#4432).
  */
 export function eliminatePlanarCollinearSlivers(pts: readonly XY[], tris: [number, number, number][]): void {
-  if (tris.length < 2) return;
-  const orient = (a: number, b: number, c: number): number => {
-    const pa = pts[a], pb = pts[b], pc = pts[c];
-    return (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
-  };
-  const dist2 = (a: number, b: number): number => {
-    const dx = pts[b][0] - pts[a][0], dy = pts[b][1] - pts[a][1];
-    return dx * dx + dy * dy;
-  };
+  delaunayFlipPlanar(pts, tris, undefined, undefined, '', true);
+}
 
-  const stride = Math.max(1, pts.length);
-  let dirEdgeToTri: Map<number, number> | null = null;
-  const ensureEdgeMap = (): Map<number, number> => {
-    if (dirEdgeToTri) return dirEdgeToTri;
-    const m = new Map<number, number>();
-    for (let t = 0; t < tris.length; t++) {
-      const [a, b, c] = tris[t];
-      m.set(a * stride + b, t);
-      m.set(b * stride + c, t);
-      m.set(c * stride + a, t);
+/**
+ * Constrained Delaunay Lawson edge-flip pass on a 2D planar triangulation (maximizing the minimum
+ * interior angle without adding vertices or changing triangle count, #6115). Only strictly interior
+ * non-constrained shared edges between oppositely wound triangles are flipped; outer and hole
+ * boundary edges (`ringLengths`) are strictly preserved, existing edges are never duplicated, and
+ * every flip requires strict quadrilateral convexity so signed area and winding stay exact.
+ */
+export function delaunayFlipPlanar(
+  pts: readonly XY[],
+  tris: [number, number, number][],
+  ringLengths?: readonly number[],
+  capacity?: NativeMeshPreparationGuard,
+  faceId = '',
+  collinearOnly = false,
+): void {
+  const nTris = tris.length;
+  if (nTris < 2) return;
+  const orient = (a: number, b: number, c: number) => (pts[b][0] - pts[a][0]) * (pts[c][1] - pts[a][1]) - (pts[b][1] - pts[a][1]) * (pts[c][0] - pts[a][0]);
+  const dist2 = (a: number, b: number) => { const dx = pts[b][0] - pts[a][0], dy = pts[b][1] - pts[a][1]; return dx * dx + dy * dy; };
+  const adj = createEdgeAdjacency(nTris * 3, faceId, capacity);
+  let areaSum = 0;
+  for (let t = 0; t < nTris; t++) { const [a, b, c] = tris[t]; adj.link(a, b, c, t); areaSum += orient(a, b, c); }
+  const sgn = areaSum >= 0 ? 1 : -1, stride = Math.max(1, pts.length);
+  let constrained: Set<number> | null = null;
+  if (ringLengths?.length) {
+    constrained = new Set<number>();
+    let off = 0;
+    for (const rLen of ringLengths) {
+      for (let i = 0; i < rLen; i++) {
+        const a = off + i, b = off + (i + 1 < rLen ? i + 1 : 0);
+        if (a !== b) constrained.add(a < b ? a * stride + b : b * stride + a);
+      }
+      off += rLen;
     }
-    dirEdgeToTri = m;
-    return m;
+  }
+  const { across, isInterior } = adj;
+  let dirtyCur = new Uint8Array(nTris), dirtyNext = new Uint8Array(nTris);
+  dirtyCur.fill(1);
+  const mark = (u: number | undefined, afterT: number) => {
+    if (u === undefined) return;
+    dirtyNext[u] = 1;
+    if (u > afterT) dirtyCur[u] = 1;
   };
-  const applyFlip = (m: Map<number, number>, t: number, adjIdx: number, u: number, mid: number, v: number, d: number): void => {
-    const [a0, b0, c0] = tris[t];
-    const [a1, b1, c1] = tris[adjIdx];
-    if (m.get(a0 * stride + b0) === t) m.delete(a0 * stride + b0);
-    if (m.get(b0 * stride + c0) === t) m.delete(b0 * stride + c0);
-    if (m.get(c0 * stride + a0) === t) m.delete(c0 * stride + a0);
-    if (m.get(a1 * stride + b1) === adjIdx) m.delete(a1 * stride + b1);
-    if (m.get(b1 * stride + c1) === adjIdx) m.delete(b1 * stride + c1);
-    if (m.get(c1 * stride + a1) === adjIdx) m.delete(c1 * stride + a1);
-    tris[t] = [u, mid, d];
-    tris[adjIdx] = [mid, v, d];
-    m.set(u * stride + mid, t);
-    m.set(mid * stride + d, t);
-    m.set(d * stride + u, t);
-    m.set(mid * stride + v, adjIdx);
-    m.set(v * stride + d, adjIdx);
-    m.set(d * stride + mid, adjIdx);
-  };
-
-  const maxPasses = Math.min(tris.length, 64);
-  for (let pass = 0; pass < maxPasses; pass++) {
-    let flipped = false;
-    for (let t = 0; t < tris.length; t++) {
-      const tri = tris[t];
-      const [a, b, c] = tri;
-      const dAB = dist2(a, b), dBC = dist2(b, c), dCA = dist2(c, a);
-      const maxD2 = Math.max(dAB, dBC, dCA);
-      if (!(maxD2 > 1e-24)) continue;
-      const a2 = Math.abs(orient(a, b, c));
-      // Altitude / base < 1e-5 => collinear boundary sliver
-      if (a2 > 1e-5 * maxD2) continue;
-
-      const edgeMap = ensureEdgeMap();
-
-      // Rotate so the longest edge is `v -> u` and `mid` is the collinear vertex between `u` and `v`.
-      let u: number, mid: number, v: number;
-      if (dCA >= dAB && dCA >= dBC) { u = a; mid = b; v = c; }
-      else if (dAB >= dBC) { u = b; mid = c; v = a; }
-      else { u = c; mid = a; v = b; }
-
-      // Look for adjacent triangle sharing opposite directed edge `u -> v` (i.e. `[u, v, d]`).
-      const adjIdx = edgeMap.get(u * stride + v);
-      if (adjIdx === undefined || adjIdx === t) continue;
-      const adj = tris[adjIdx];
-      let d = -1;
-      if (adj[0] === u && adj[1] === v) d = adj[2];
-      else if (adj[1] === u && adj[2] === v) d = adj[0];
-      else if (adj[2] === u && adj[0] === v) d = adj[1];
-      if (d < 0 || d === mid) continue;
-
-      const o1 = orient(u, mid, d);
-      const o2 = orient(mid, v, d);
-      const oAdj = orient(u, v, d);
-      // Preserve sign of the non-degenerate neighbor and ensure both new triangles are strictly non-degenerate.
-      if (oAdj > 0 && o1 > a2 && o2 > a2 && o1 > 1e-5 * Math.max(dist2(u, mid), dist2(mid, d), dist2(d, u)) * 0.01 && o2 > 1e-5 * Math.max(dist2(mid, v), dist2(v, d), dist2(d, mid)) * 0.01) {
-        applyFlip(edgeMap, t, adjIdx, u, mid, v, d);
-        flipped = true;
+  const maxPass = collinearOnly ? Math.min(nTris, 64) : Math.min(256, 32 + nTris);
+  for (let pass = 0; pass < maxPass; pass++) {
+    let changed = false;
+    dirtyNext.fill(0);
+    for (let t = 0; t < nTris; t++) {
+      if (!dirtyCur[t]) continue;
+      dirtyCur[t] = 0;
+      const tr = tris[t], [t0, t1, t2] = tr;
+      for (let e = 0; e < 3; e++) {
+        const x = e === 0 ? t0 : e === 1 ? t1 : t2, y = e === 0 ? t1 : e === 1 ? t2 : t0, c = e === 0 ? t2 : e === 1 ? t0 : t1;
+        if (constrained?.has(x < y ? x * stride + y : y * stride + x) || !isInterior(x, y)) continue;
+        const o = across(t, x, y);
+        if (o === undefined || o === t) continue;
+        const or = tris[o], [o0, o1, o2] = or;
+        const d = o0 === y && o1 === x ? o2 : o1 === y && o2 === x ? o0 : o2 === y && o0 === x ? o1 : -1;
+        if (d < 0 || d === c || across(-1, c, d) !== undefined) continue;
+        const dXY = dist2(x, y), dCD = dist2(c, d);
+        if (!(dXY > 1e-24 && dCD > 1e-24)) continue;
+        const dCX = dist2(c, x), dXD = dist2(x, d), dDY = dist2(d, y), dYC = dist2(y, c);
+        const oNewT = sgn * orient(c, x, d), oNewO = sgn * orient(d, y, c);
+        const maxT = Math.max(dCX, dXD, dCD), maxO = Math.max(dDY, dYC, dCD);
+        if (!(oNewT > 1e-12 * maxT && oNewO > 1e-12 * maxO)) continue;
+        const oOldT = sgn * orient(x, y, c), oOldO = sgn * orient(y, x, d);
+        const maxOldT = Math.max(dXY, dYC, dCX), maxOldO = Math.max(dXY, dXD, dDY);
+        const minOld = Math.min(Math.abs(oOldT), Math.abs(oOldO));
+        const flipSliver = (oOldT <= 1e-5 * maxOldT || oOldO <= 1e-5 * maxOldO) && oNewT > minOld && oNewO > minOld && oNewT > 1e-7 * maxT && oNewO > 1e-7 * maxO;
+        if (!flipSliver) {
+          if (collinearOnly || oOldT <= 1e-9 * maxOldT || oOldO <= 1e-9 * maxOldO) continue;
+          const pd = pts[d], px = pts[x], py = pts[y], pc = pts[c];
+          const r0x = px[0] - pd[0], r0y = px[1] - pd[1], r1x = py[0] - pd[0], r1y = py[1] - pd[1], r2x = pc[0] - pd[0], r2y = pc[1] - pd[1];
+          const r0_2 = r0x * r0x + r0y * r0y, r1_2 = r1x * r1x + r1y * r1y, r2_2 = r2x * r2x + r2y * r2y;
+          const inc = sgn * (r0_2 * (r1x * r2y - r1y * r2x) + r1_2 * (r2x * r0y - r2y * r0x) + r2_2 * (r0x * r1y - r0y * r1x));
+          if (!(inc > 1e-9 * (r0_2 * r1_2 + r1_2 * r2_2 + r2_2 * r0_2))) continue;
+        }
+        tr[0] = c; tr[1] = x; tr[2] = d;
+        or[0] = d; or[1] = y; or[2] = c;
+        adj.flipQuad(t, o, x, y, c, d);
+        changed = true;
+        mark(t, t); mark(o, t);
+        mark(across(t, c, x), t); mark(across(t, x, d), t);
+        mark(across(o, d, y), t); mark(across(o, y, c), t);
         break;
       }
-      if (oAdj < 0 && -o1 > a2 && -o2 > a2 && -o1 > 1e-7 * maxD2 && -o2 > 1e-7 * maxD2) {
-        applyFlip(edgeMap, t, adjIdx, u, mid, v, d);
-        flipped = true;
-        break;
-      }
     }
-    if (!flipped) break;
+    if (!changed) break;
+    const tmp = dirtyCur; dirtyCur = dirtyNext; dirtyNext = tmp;
   }
 }

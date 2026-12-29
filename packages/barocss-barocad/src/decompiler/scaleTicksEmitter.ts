@@ -23,6 +23,7 @@ interface DecalScaleTickEntry {
   readonly labelSize?: number;
   readonly labelMin?: number;
   readonly labelMax?: number;
+  readonly labelDecimals?: number;
   readonly start?: number;
   readonly span?: number;
   readonly clockwise?: boolean;
@@ -108,7 +109,7 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
   const colorArg = mode === 'decal' && spec.color ? ` color="${spec.color}"` : '';
   const matArg = mode === 'decal' && spec.materialName ? ` material=${spec.materialName}` : '';
   const labelsArg = mode === 'decal' && spec.labels === 'deg'
-    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelMin !== undefined ? ` label_min=${fmtNum(spec.labelMin)}` : ''}${spec.labelMax !== undefined ? ` label_max=${fmtNum(spec.labelMax)}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}`
+    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelMin !== undefined ? ` label_min=${fmtNum(spec.labelMin)}` : ''}${spec.labelMax !== undefined ? ` label_max=${fmtNum(spec.labelMax)}` : ''}${spec.labelDecimals !== undefined ? ` label_decimals=${spec.labelDecimals}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}`
     : spec.customLabels && spec.customLabels.length > 0
       ? ` labels=[${spec.customLabels.map((s) => JSON.stringify(s)).join(', ')}]${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}`
       : '';
@@ -260,6 +261,8 @@ export function prepareDecompiledScaleTicks(
         const labelMin = labels && labelMinRaw !== undefined && Number.isFinite(labelMinRaw) ? labelMinRaw : undefined;
         const labelMaxRaw = parsed.labelMax !== undefined ? Number(parsed.labelMax) : undefined;
         const labelMax = labels && labelMaxRaw !== undefined && Number.isFinite(labelMaxRaw) ? labelMaxRaw : undefined;
+        const labelDecRaw = parsed.labelDecimals !== undefined ? Number(parsed.labelDecimals) : undefined;
+        const labelDecimals = labels && labelDecRaw !== undefined && Number.isInteger(labelDecRaw) && labelDecRaw >= 0 && labelDecRaw <= 3 ? labelDecRaw : undefined;
         const startRaw = parsed.start !== undefined ? Number(parsed.start) : undefined;
         const start = startRaw !== undefined && Number.isFinite(startRaw) ? startRaw : undefined;
         const spanRaw = parsed.span !== undefined ? Number(parsed.span) : undefined;
@@ -290,6 +293,7 @@ export function prepareDecompiledScaleTicks(
           ...(labelSize !== undefined ? { labelSize } : {}),
           ...(labelMin !== undefined ? { labelMin } : {}),
           ...(labelMax !== undefined ? { labelMax } : {}),
+          ...(labelDecimals !== undefined ? { labelDecimals } : {}),
           ...(labelOrientation ? { labelOrientation } : {}),
         });
         for (const u of collectExclusiveUpstream(nodes, decalIdx, refCounts)) folded.add(u);

@@ -11,7 +11,7 @@ Shape Selection Matrix:
 - 3D tubing/hoses/cables/roll-bars -> pipe ... bend_r= / flex_pipe with anchor endpoints.
 - Structural frames/trusses -> frame / tslot + gusset / frame_base_plate.
 - Powertrain/hardware -> gear / sprocket / pulley / belt / bearing / shaft / bolt / nut / arc_collar.
-- Organic double-curved shells -> spline [...] closed=true + loft ... smooth=true + clone / split ... tool=<cutter> keep=both (avoid polygon corner_r= on organic shells).
+- Organic double-curved shells -> spline [...] closed=true + loft ... smooth=true + clone / split ... tool=<cutter> keep=both.
 
 BaroCAD v10 DSL Grammar:
 
@@ -76,9 +76,9 @@ BaroCAD v10 DSL Grammar:
   rail_revolve <id> profile=<sId> rail=<sId> [axis=x|y|z] [scale_mode=radial-proportional|rigid-offset] [cap_ends=true|false] [solid=true|false]
   sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>]
   loft <id> from [<s1>, <s2>, ...] [smooth=true] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]
-  box <id> size=[w,d,h] [anchor=center|base]  # origin=center|base
+  box <id> size=[w,d,h] [anchor=center|base]
   cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
-  sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360]  # dome origin=base
+  sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360]
   arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z]
   bellows <id> r_base=<e> r_tip=<e> ribs=<N> {length=<e> [axis=x|y|z] | path=<skId>} [wall=<e>] [amplitude=<e>] [profile=sharp|round]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [anchor=center|base] | torus <id> R=<e> r=<e> [axis=x|y|z]
@@ -238,9 +238,9 @@ BaroCAD v10 DSL Grammar:
 [Modifiers, Face Editing, Booleans & Text]
   transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]] [color=...] [material=...]
   clone <id> from <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
-  fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer|junction|concave|convex] [continuity=g1|g2]
+  fillet <targetId> r=<e> [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex] [continuity=g1|g2]
     [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]
-  chamfer <targetId> d=<e> [edges=all|top|bottom|vertical|outer|junction|concave|convex]
+  chamfer <targetId> d=<e> [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex]
   split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]|tool=<cutterId>} [at=<e>] [gap=<e>]
     [keep=both|positive|negative|inside|outside] [as <id> | as [<aId>, <bId>]]
   split_face <targetId> face=<name|dir|all> {pull=[dx,dy,dz]|curve=<sId|[[x,y,z],...]> dir=[dx,dy,dz]|curves=[...]}
@@ -258,9 +258,9 @@ BaroCAD v10 DSL Grammar:
     [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [as <id>]
   face_thread <targetId> face=<name|curved> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
     [hand=left|right] [as <id>]
-  scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|inward|outward>] [r=<e>] count=<4..360> [major_every=<M>]
+  scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [r=<e>] count=<4..360> [major_every=<M>]
     [h=<e>] [width=<e>] [depth=<e>] [start=<deg>] [span=<deg>] [clockwise=true] [mode=decal|engrave] [axis=x|y|z]
-    [labels=none|deg|[...]] [label_every=<N>] [label_size=<e>] [label_min=<e> label_max=<e>] [label_orientation=upright|radial] [color=...] [material=...]  # labels=deg requires mode=decal
+    [labels=none|deg|[...]] [label_every=<N>] [label_size=<e>] [label_min=<e> label_max=<e>] [label_decimals=<0..3>] [label_orientation=upright|radial] [color=...] [material=...]  # labels=deg requires mode=decal
   surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face
     [depth=<e>] [projection=along-direction|closest-point|wrap] [as <id>]
   emboss <targetId> text="<str>" [depth=<mm>] [size=<mm>] [face=top|...|curved] [arc_r=<e> arc_start=<deg>] [at=[u,v]] [mode=solid|decal] [color=...] [material=...]

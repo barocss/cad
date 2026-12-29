@@ -18,6 +18,8 @@ import {
 import {
   buildCurvedCustomLabelIndices,
   computeCustomLabelAnglesDeg,
+  formatScaleNumericLabel,
+  parseScaleTicksLabelDecimals,
   parseScaleTicksLabelsSpec,
 } from './textArcDecalHelper.js';
 import {
@@ -138,18 +140,6 @@ export function defaultScaleTicksMajorEvery(count: number): number {
   return Math.min(5, count);
 }
 
-function formatScaleLabelValue(
-  i: number,
-  count: number,
-  labelMin: number,
-  labelMax: number,
-): string {
-  const raw = labelMin + ((labelMax - labelMin) * i) / count;
-  const rounded = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : Number(raw.toFixed(1));
-  const val = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
-  return String(val);
-}
-
 function buildLabelDecalIndices(
   ctx: SliceEvaluatorContext,
   host: CurvedHostSpec,
@@ -161,6 +151,7 @@ function buildLabelDecalIndices(
   labelMin: number,
   labelMax: number,
   arc: ScaleTicksArcSpec = { startDeg: 0, spanDeg: 360, clockwise: false },
+  labelDecimals?: number,
 ): number[] {
   const { e1, e2 } = host;
   const u = host.axis;
@@ -225,7 +216,7 @@ function buildLabelDecalIndices(
       normal: [nx, ny, nz],
       xAxis: [rightVec.x, rightVec.y, rightVec.z],
     };
-    const text = formatScaleLabelValue(i, denom, labelMin, labelMax);
+    const text = formatScaleNumericLabel(labelMin + ((labelMax - labelMin) * i) / denom, labelDecimals);
     const widths: number[] = [];
     let totalW = 0;
     for (let ci = 0; ci < text.length; ci++) {
@@ -749,6 +740,7 @@ export function tryEmitScaleTicksStatement(
     if (kv.label_min !== undefined || kv.label_max !== undefined) throw new Error('scale_ticks label_min/label_max requires labels=deg');
     if (kv.label_orientation !== undefined) throw new Error('scale_ticks label_orientation requires labels=deg or labels=[...]');
   }
+  const labelDecimals = parseScaleTicksLabelDecimals(kv.label_decimals, env, labelsSpec.mode);
   const startDeg = kv.start !== undefined ? evalAngleExpr(kv.start, env, 'scale_ticks start') : 0;
   if (!Number.isFinite(startDeg)) throw new Error(`scale_ticks start must be finite (got ${kv.start})`);
   const spanDeg = kv.span !== undefined ? evalAngleExpr(kv.span, env, 'scale_ticks span') : 360;
@@ -775,7 +767,7 @@ export function tryEmitScaleTicksStatement(
     if (!brep) throw new Error(`scale_ticks could not evaluate target "${targetId}"`);
     emitPlanarScaleTicks({
       targetId, targetRec, brep, kv, env, scope, ctx, localBodies,
-      count, majorEvery, mode, labelsSpec, arc, labelOrientation, explicitLabelOrientation,
+      count, majorEvery, mode, labelsSpec, labelDecimals, arc, labelOrientation, explicitLabelOrientation,
       maxScaleLabels: MAX_SCALE_LABELS, allocateUniqueTickId, glyphContours: GLYPH_CONTOURS,
     });
     return true;
@@ -785,7 +777,7 @@ export function tryEmitScaleTicksStatement(
   if (kv.side !== undefined) {
     const sr = unquote(kv.side).toLowerCase();
     if (sr !== 'auto' && sr !== 'outward' && sr !== 'inward') {
-      throw new Error(`scale_ticks side must be auto | outward | inward for face=${faceMode} (got ${kv.side})`);
+      throw new Error(`Invalid scale_ticks side "${kv.side}" (expected auto | outward | inward for face=${faceMode})`);
     }
     coneSide = sr;
   }
@@ -894,7 +886,7 @@ export function tryEmitScaleTicksStatement(
 
   const ticksBaseIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, tStart, explicitAxis, arc);
   const labelIndices = labelsSpec.mode === 'deg'
-    ? buildLabelDecalIndices(ctx, host, count, depth, labelEvery!, bandLayout.tLabel!, bandLayout.effLabelSize!, labelMin, labelMax, arc)
+    ? buildLabelDecalIndices(ctx, host, count, depth, labelEvery!, bandLayout.tLabel!, bandLayout.effLabelSize!, labelMin, labelMax, arc, labelDecimals)
     : labelsSpec.mode === 'custom'
       ? buildCurvedCustomLabelIndices(
           ctx, host,
@@ -933,7 +925,7 @@ export function tryEmitScaleTicksStatement(
         ...(explicitAxis ? { axis: explicitAxis } : {}),
         ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
         ...(rawMatName ? { materialName: rawMatName } : {}),
-        ...(labelsSpec.mode === 'deg' ? { labels: 'deg' as const, labelEvery, labelSize } : {}),
+        ...(labelsSpec.mode === 'deg' ? { labels: 'deg' as const, labelEvery, labelSize, ...(labelDecimals !== undefined ? { labelDecimals } : {}) } : {}),
         ...(labelsSpec.mode === 'custom' ? { customLabels: labelsSpec.customLabels, ...(kv.label_every !== undefined ? { labelEvery } : {}), labelSize } : {}),
         ...(labelsSpec.mode === 'deg' && hasCustomLabelRange ? { labelMin, labelMax } : {}),
       },

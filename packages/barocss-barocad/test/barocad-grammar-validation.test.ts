@@ -5046,6 +5046,24 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[labels=none|deg|[...]]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[arc_r=<e> arc_start=<deg>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('∞'));
+
+  // 19. #6118: scale_ticks label_decimals & side validation classifies as invalid_params, prompt covers label_decimals & directional edges
+  for (const badSrc of [
+    'cylinder d r=20 h=4\nscale_ticks d face=planar side=diagonal count=12',
+    'cylinder d r=20 h=10\nscale_ticks d face=curved side=-y count=12',
+    'cylinder d r=20 h=4\nscale_ticks d face=planar count=12 labels=deg label_decimals=-1',
+    'cylinder d r=20 h=4\nscale_ticks d face=planar count=12 labels=deg label_decimals=4',
+    'cylinder d r=20 h=4\nscale_ticks d face=planar count=12 labels=deg label_decimals=1.5',
+    'cylinder d r=20 h=4\nscale_ticks d face=planar count=12 label_decimals=0',
+  ]) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.equal(res.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(res.diagnostic)} for: ${badSrc}`);
+    }
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[label_decimals=<0..3>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('front|back|left|right'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });

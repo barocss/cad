@@ -722,7 +722,9 @@ export function validateCompetingCurvedPlanarFillets(
       const sw = circ.spans.reduce((acc, sp) => acc + sp.phi, 0);
       const a0 = modTau(aM - aS) <= modTau(aS - aM) ? aS : aS - sw;
 
-      const ex = circles.find(cd => dist2(cd[2], c2) <= mergeTol && Math.abs(cd[3] - circ.r) <= mergeTol && cd[4] * sg > 0);
+      // Only merge concentric circle arcs into one bucket when they share the same setback and radius;
+      // multi-patch smooth loft rims have varying wall slopes (and setbacks) by azimuth (#5896).
+      const ex = circles.find(cd => dist2(cd[2], c2) <= mergeTol && Math.abs(cd[3] - circ.r) <= mergeTol && cd[4] * sg > 0 && Math.abs(cd[5] - sb) <= mergeTol && Math.abs(cd[6] - eSz) <= mergeTol);
       if (ex) {
         ex[0].add(edge.vertices[0]).add(edge.vertices[1]);
         pushIv(ex[8], a0, sw);

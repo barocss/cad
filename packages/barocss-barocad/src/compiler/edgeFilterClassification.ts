@@ -15,10 +15,23 @@ export const EDGE_FILTER_CANDIDATES: readonly BarocadEdgeFilter[] = [
   'bottom',
   'vertical',
   'outer',
+  'front',
+  'back',
+  'left',
+  'right',
   'junction',
   'concave',
   'convex',
 ];
+
+const DIR_FILTER_AXIS: Readonly<Partial<Record<BarocadEdgeFilter, readonly [0 | 1 | 2, 1 | -1]>>> = {
+  top: [2, 1],
+  bottom: [2, -1],
+  front: [0, 1],
+  back: [0, -1],
+  left: [1, 1],
+  right: [1, -1],
+};
 
 export type EdgeDihedralClass = 'convex' | 'concave' | 'smooth';
 
@@ -390,14 +403,16 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
 
   const collectPlanarCapFaces = (
     trisByFace: ReadonlyMap<number, TriData[]>,
+    axisIdx: 0 | 1 | 2,
     sign: 1 | -1,
     planarityTol: number,
   ): {
-    readonly planarFaces: { readonly faceIdx: number; readonly normal: Vec3; readonly centroid: Vec3; readonly alignZ: number }[];
-    readonly hasHorizontalExtremeFace: boolean;
+    readonly planarFaces: { readonly faceIdx: number; readonly normal: Vec3; readonly centroid: Vec3; readonly align: number }[];
+    readonly hasAlignedExtremeFace: boolean;
   } => {
-    const planarFaces: { readonly faceIdx: number; readonly normal: Vec3; readonly centroid: Vec3; readonly alignZ: number }[] = [];
-    let hasHorizontalExtremeFace = false;
+    const planarFaces: { readonly faceIdx: number; readonly normal: Vec3; readonly centroid: Vec3; readonly align: number }[] = [];
+    let hasAlignedExtremeFace = false;
+    const extremeCoord = sign > 0 ? max[axisIdx] : min[axisIdx];
     for (const [faceIdx, tris] of trisByFace) {
       let snx = 0, sny = 0, snz = 0;
       let areaSum = 0;
@@ -431,33 +446,34 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
         }
       }
       if (!isPlanar) continue;
-      const alignZ = sign * n[2];
-      if (alignZ >= 0.999 && ((sign > 0 && c[2] >= maxZ - tol) || (sign < 0 && c[2] <= minZ + tol))) {
-        hasHorizontalExtremeFace = true;
+      const align = sign * n[axisIdx];
+      if (align >= 0.999 && (sign > 0 ? c[axisIdx] >= extremeCoord - tol : c[axisIdx] <= extremeCoord + tol)) {
+        hasAlignedExtremeFace = true;
       }
-      if (alignZ > 0.35) {
-        planarFaces.push({ faceIdx, normal: n, centroid: c, alignZ });
+      if (align > 0.35) {
+        planarFaces.push({ faceIdx, normal: n, centroid: c, align });
       }
     }
-    return { planarFaces, hasHorizontalExtremeFace };
+    return { planarFaces, hasAlignedExtremeFace };
   };
 
-  if (filter === 'top' || filter === 'bottom') {
-    const sign: 1 | -1 = filter === 'top' ? 1 : -1;
+  const dirAxis = DIR_FILTER_AXIS[filter];
+  if (dirAxis) {
+    const [axisIdx, sign] = dirAxis;
     const trisByFace = buildFaceTriangles(mesh);
     const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
     const planarityTol = Math.max(1e-3, diag * 1e-4);
-    const { planarFaces, hasHorizontalExtremeFace } = collectPlanarCapFaces(trisByFace, sign, planarityTol);
+    const { planarFaces, hasAlignedExtremeFace } = collectPlanarCapFaces(trisByFace, axisIdx, sign, planarityTol);
 
-    if (!hasHorizontalExtremeFace && planarFaces.length > 0) {
-      // Rotated/tilted body: pick the planar cap face most aligned with +Z/-Z (breaking ties within 0.02 by extreme centroid Z)
-      // plus any coplanar sibling faces, so rotated cylinders/cones/bellows/boxes select their full cap rim (#5934).
+    if (!hasAlignedExtremeFace && planarFaces.length > 0) {
+      // Rotated/tilted body: pick the planar cap face most aligned with the target axis direction
+      // (breaking ties within 0.02 by extreme centroid coordinate) plus coplanar sibling faces (#5934, #6118).
       let best = planarFaces[0];
       for (let i = 1; i < planarFaces.length; i++) {
         const cand = planarFaces[i];
-        if (cand.alignZ > best.alignZ + 0.02) {
+        if (cand.align > best.align + 0.02) {
           best = cand;
-        } else if (Math.abs(cand.alignZ - best.alignZ) <= 0.02 && sign * cand.centroid[2] > sign * best.centroid[2]) {
+        } else if (Math.abs(cand.align - best.align) <= 0.02 && sign * cand.centroid[axisIdx] > sign * best.centroid[axisIdx]) {
           best = cand;
         }
       }
@@ -495,22 +511,17 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     const a = e.a;
     const b = e.b;
     let match = false;
-    if (filter === 'top') {
-      if (a[2] >= maxZ - tol && b[2] >= maxZ - tol) {
+    if (dirAxis) {
+      const [axisIdx, sign] = dirAxis;
+      const onExt = sign > 0
+        ? (v: number) => v >= max[axisIdx] - tol
+        : (v: number) => v <= min[axisIdx] + tol;
+      if (onExt(a[axisIdx]) && onExt(b[axisIdx])) {
         if (e.straight) {
           match = true;
         } else {
           const pts = getCurvedPoints(e.index);
-          match = pts.length === 0 || pts.every((p) => p[2] >= maxZ - tol);
-        }
-      }
-    } else if (filter === 'bottom') {
-      if (a[2] <= minZ + tol && b[2] <= minZ + tol) {
-        if (e.straight) {
-          match = true;
-        } else {
-          const pts = getCurvedPoints(e.index);
-          match = pts.length === 0 || pts.every((p) => p[2] <= minZ + tol);
+          match = pts.length === 0 || pts.every((p) => onExt(p[axisIdx]));
         }
       }
     } else if (filter === 'vertical') {
@@ -563,12 +574,12 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     const planarityTol = Math.max(1e-3, diag * 1e-4);
     const dihedralTol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
     const trisByFace = outerTrisByFace ?? buildFaceTriangles(mesh);
-    const { planarFaces } = collectPlanarCapFaces(trisByFace, 1, planarityTol);
+    const { planarFaces } = collectPlanarCapFaces(trisByFace, 2, 1, planarityTol);
     if (planarFaces.length > 0) {
       let best = planarFaces[0];
       for (let i = 1; i < planarFaces.length; i++) {
         const cand = planarFaces[i];
-        if (cand.alignZ > best.alignZ + 0.02 || (Math.abs(cand.alignZ - best.alignZ) <= 0.02 && cand.centroid[2] > best.centroid[2])) {
+        if (cand.align > best.align + 0.02 || (Math.abs(cand.align - best.align) <= 0.02 && cand.centroid[2] > best.centroid[2])) {
           best = cand;
         }
       }
@@ -593,8 +604,9 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
   // Fallback for curved/arched tops & bottoms (#5967, #5872) and tilted cap faces where no single
   // horizontal planar face sits entirely at maxZ/minZ: select non-smooth boundary rim edges of
   // upward/downward-facing extreme faces reaching maxZ/minZ without picking opposite-extreme edges.
-  if (out.length === 0 && (filter === 'top' || filter === 'bottom')) {
-    const isTop = filter === 'top';
+  if (out.length === 0 && dirAxis) {
+    const [axisIdx, sign] = dirAxis;
+    const isPos = sign > 0;
     const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
     const dihedralTol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
     const trisByFace = outerTrisByFace ?? buildFaceTriangles(mesh);
@@ -602,23 +614,26 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     const extremeFaces = new Set<number>();
     for (const [fIdx, tris] of trisByFace) {
       let nx = 0, ny = 0, nz = 0;
-      let fMinZ = Infinity;
-      let fMaxZ = -Infinity;
+      let fMinC = Infinity;
+      let fMaxC = -Infinity;
       for (let i = 0; i < tris.length; i++) {
         const t = tris[i];
         nx += t.nx;
         ny += t.ny;
         nz += t.nz;
-        if (t.az < fMinZ) fMinZ = t.az;
-        if (t.bz < fMinZ) fMinZ = t.bz;
-        if (t.cz < fMinZ) fMinZ = t.cz;
-        if (t.az > fMaxZ) fMaxZ = t.az;
-        if (t.bz > fMaxZ) fMaxZ = t.bz;
-        if (t.cz > fMaxZ) fMaxZ = t.cz;
+        const ca = axisIdx === 0 ? t.ax : axisIdx === 1 ? t.ay : t.az;
+        const cb = axisIdx === 0 ? t.bx : axisIdx === 1 ? t.by : t.bz;
+        const cc = axisIdx === 0 ? t.cx : axisIdx === 1 ? t.cy : t.cz;
+        if (ca < fMinC) fMinC = ca;
+        if (cb < fMinC) fMinC = cb;
+        if (cc < fMinC) fMinC = cc;
+        if (ca > fMaxC) fMaxC = ca;
+        if (cb > fMaxC) fMaxC = cb;
+        if (cc > fMaxC) fMaxC = cc;
       }
       const nUnit = unitVec3(nx, ny, nz);
       if (!nUnit) continue;
-      if (isTop ? (fMaxZ >= maxZ - tol && nUnit[2] > 0.35) : (fMinZ <= minZ + tol && nUnit[2] < -0.35)) {
+      if (isPos ? (fMaxC >= max[axisIdx] - tol && nUnit[axisIdx] > 0.35) : (fMinC <= min[axisIdx] + tol && nUnit[axisIdx] < -0.35)) {
         extremeFaces.add(fIdx);
       }
     }
@@ -630,19 +645,19 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
         if (e.faces.length >= 2 && classifyEdgeDihedral(mesh, e, trisByFace, segsByEdge, dihedralTol) === 'smooth') {
           continue;
         }
-        let eMinZ = Math.min(e.a[2], e.b[2]);
-        let eMaxZ = Math.max(e.a[2], e.b[2]);
+        let eMinC = Math.min(e.a[axisIdx], e.b[axisIdx]);
+        let eMaxC = Math.max(e.a[axisIdx], e.b[axisIdx]);
         if (!e.straight) {
           for (const p of getCurvedPoints(e.index)) {
-            if (p[2] < eMinZ) eMinZ = p[2];
-            if (p[2] > eMaxZ) eMaxZ = p[2];
+            if (p[axisIdx] < eMinC) eMinC = p[axisIdx];
+            if (p[axisIdx] > eMaxC) eMaxC = p[axisIdx];
           }
         }
-        if (isTop ? eMaxZ <= minZ + tol : eMinZ >= maxZ - tol) continue;
-        const horiz = eMaxZ - eMinZ <= tol;
-        rimCandidates.push({ name, horizCurved: !e.straight && horiz, sloped: !horiz });
+        if (isPos ? eMaxC <= min[axisIdx] + tol : eMinC >= max[axisIdx] - tol) continue;
+        const flat = eMaxC - eMinC <= tol;
+        rimCandidates.push({ name, horizCurved: !e.straight && flat, sloped: !flat });
       }
-      // On partial-revolve domes/cones (#5872), prefer horizontal curved shoulder/rim edges over sloped meridian cut edges
+      // On partial-revolve domes/cones (#5872), prefer flat curved shoulder/rim edges over sloped meridian cut edges
       // terminating at the revolution apex while preserving arched extrusion rims (#5967, which have no horizCurved rim).
       const hasHorizCurved = rimCandidates.some((c) => c.horizCurved);
       const hasSloped = rimCandidates.some((c) => c.sloped);
