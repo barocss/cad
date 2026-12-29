@@ -578,6 +578,15 @@ export function splitMixedBrep(a: Brep, normal: Point, offset: number, at: strin
  */
 export function facetedCopy(a: Brep, segmentsPerQuarter = 32): Brep {
   const sources: Source[] = [], mesh = soupOf(a, sources, segmentsPerQuarter), id = a.bodies[0]?.id ?? a.source.id;
-  const out = materialBody(mesh.P, mesh.I, { id, groups: mesh.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(mesh) });
-  return restore(out, sources.map(x => ({ name: x.name, surface: null })));
+  const body = materialBody(mesh.P, mesh.I, { id, groups: mesh.G, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(mesh) });
+  const count = new Map<string, number>();
+  const faces = body.faces.map(f => {
+    const src = sources[Number(/^t(\d+)/.exec(f.name ?? '')![1])], k = count.get(src.name) ?? 0;
+    count.set(src.name, k + 1);
+    return Object.assign({}, f, { name: k ? `${src.name}#${k + 1}` : src.name });
+  });
+  const out: Brep = { ...body, faces };
+  const report = checkBrepStrict(out);
+  if (report.issues.length > 0) throw facetBooleanError('GEOMETRY', `the result is not valid: ${report.issues[0]}`);
+  return out;
 }

@@ -23,6 +23,16 @@ import {
 } from './step-pmi.js';
 import type { CadPartCosmeticThread } from '../features/thread-standards.js';
 import {
+  DEFAULT_BAROCSS_STEP_UUID_NAMESPACE,
+  deriveStepFacePersistentKey,
+  isValidUuid,
+  uuidv5,
+  writeStepPersistentUuids,
+  type StepFaceUuidTarget,
+  type StepPersistentUuidEntry,
+  type StepPersistentUuidReport,
+} from './step-uuid.js';
+import {
   writeNamedCoordinateSystems,
   type StepNamedCoordinateSystemSpec,
 } from './step-ucs.js';
@@ -81,6 +91,12 @@ export interface StepExportOptions {
    * written by default, so a reader can check what it imported; false leaves them out (no mass computed).
    */
   readonly validationProperties?: boolean;
+  /** Optional STEP schema override (`'AP242'` forces AP242 + deterministic UUIDv5 IDs by default). */
+  readonly schema?: 'AP214' | 'AP242';
+  /** Custom RFC 4122 namespace UUID for deterministic AP242 feature/face UUIDv5 IDs. */
+  readonly uuidNamespace?: string;
+  /** Emit deterministic RFC 4122 UUIDv5 IDs on exported AP242 faces (default `true` for AP242, `false` for AP214). */
+  readonly emitUuids?: boolean;
   /**
    * How a mesh body (facet faces) is written (R3.5, D48). 'tessellated': AP242 triangulated faces — compact, read by
    * current systems; 'planar': its triangles as planar B-rep faces (merged where flat) — read by any STEP reader,
@@ -88,6 +104,46 @@ export interface StepExportOptions {
    * mesh (a sheet) is always tessellated: it has no planar solid.
    */
   readonly meshes?: 'auto' | 'tessellated' | 'planar';
+}
+
+function initStepContext(
+  add_: (e: string) => string,
+  schema: typeof AP214 | typeof AP242,
+  name: string,
+  given: readonly Brep[],
+) {
+  const appContext = writeStepApplicationContext(add_, schema);
+  const productContext = add_(`PRODUCT_CONTEXT('',${appContext},'mechanical')`);
+  const productLabel = unicodeNameText(name);
+  const product = add_(`PRODUCT(${productLabel},${productLabel},'',(${productContext}))`);
+  add_(`PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(${product}))`);
+  const formation = add_(`PRODUCT_DEFINITION_FORMATION('','',${product})`);
+  const definitionContext = add_(`PRODUCT_DEFINITION_CONTEXT('part definition',${appContext},'design')`);
+  const definition = add_(`PRODUCT_DEFINITION('design','',${formation},${definitionContext})`);
+  const shape = add_(`PRODUCT_DEFINITION_SHAPE('','',${definition})`);
+  const mm = add_(`(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))`);
+  const radian = add_(`(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))`);
+  const steradian = add_(`(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())`);
+  let accuracy = STEP_BASE_ACCURACY_MM;
+  for (const br of given) for (const x of [...br.edges, ...br.vertices]) if (x.tolerance > accuracy) accuracy = x.tolerance;
+  const uncertainty = add_(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(${accuracy === STEP_BASE_ACCURACY_MM ? '1.E-06' : real(accuracy)}),${mm},'distance_accuracy_value','confusion accuracy')`);
+  const context = add_(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${uncertainty}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${mm},${radian},${steradian}))REPRESENTATION_CONTEXT('Context3D','3D Context with UNIT and UNCERTAINTY'))`);
+  return { productLabel, definition, shape, mm, context };
+}
+
+function formatStepPart21(
+  lines: readonly string[],
+  schema: typeof AP214 | typeof AP242,
+  name: string,
+  stamp: string,
+  descBase: readonly string[],
+): string {
+  const description = descBase.map(text).join(',');
+  return [
+    'ISO-10303-21;', 'HEADER;', `FILE_DESCRIPTION((${description}),'2;1');`,
+    `FILE_NAME(${unicodeNameText(name + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,
+    `FILE_SCHEMA(('${schema}'));`, 'ENDSEC;', 'DATA;', ...lines, 'ENDSEC;', 'END-ISO-10303-21;', '',
+  ].join('\n');
 }
 /** Tree-shakeable STEP exporter for `part().step(name)` (B-rep solids/sheets + cosmeticThreads PMI, without full GD&T/UCS/colour writers). */
 export function exportPartStep(
@@ -111,22 +167,7 @@ export function exportPartStep(
   const { lines, add_, placement } = b;
   const hasThreads = (autoThreads?.length ?? 0) > 0;
   const schema = meshes.some(mesh => mesh.bodies.length > 0) || hasThreads ? AP242 : AP214;
-  const appContext = writeStepApplicationContext(add_, schema);
-  const productContext = add_(`PRODUCT_CONTEXT('',${appContext},'mechanical')`);
-  const productLabel = unicodeNameText(name);
-  const product = add_(`PRODUCT(${productLabel},${productLabel},'',(${productContext}))`);
-  add_(`PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(${product}))`);
-  const formation = add_(`PRODUCT_DEFINITION_FORMATION('','',${product})`);
-  const definitionContext = add_(`PRODUCT_DEFINITION_CONTEXT('part definition',${appContext},'design')`);
-  const definition = add_(`PRODUCT_DEFINITION('design','',${formation},${definitionContext})`);
-  const shape = add_(`PRODUCT_DEFINITION_SHAPE('','',${definition})`);
-  const mm = add_(`(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))`);
-  const radian = add_(`(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))`);
-  const steradian = add_(`(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())`);
-  let accuracy = STEP_BASE_ACCURACY_MM;
-  for (const br of given) for (const x of [...br.edges, ...br.vertices]) if (x.tolerance > accuracy) accuracy = x.tolerance;
-  const uncertainty = add_(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(${accuracy === STEP_BASE_ACCURACY_MM ? '1.E-06' : real(accuracy)}),${mm},'distance_accuracy_value','confusion accuracy')`);
-  const context = add_(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${uncertainty}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${mm},${radian},${steradian}))REPRESENTATION_CONTEXT('Context3D','3D Context with UNIT and UNCERTAINTY'))`);
+  const { productLabel, shape, mm, context } = initStepContext(add_, schema, name, given);
 
   const solids: string[] = [];
   const surfaces: string[] = [];
@@ -188,12 +229,8 @@ export function exportPartStep(
     writeCosmeticThreadPmi(add_, shape, context, threadTargets);
   }
 
-  const stamp = new Date().toISOString().slice(0, 19);
-  const descBase = ['BaroCSS CAD part'];
-  if (generalLossNotes.length) descBase.push(...generalLossNotes);
-  const description = descBase.map(text).join(',');
-  return ['ISO-10303-21;', 'HEADER;', `FILE_DESCRIPTION((${description}),'2;1');`, `FILE_NAME(${unicodeNameText(name + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,
-    `FILE_SCHEMA(('${schema}'));`, 'ENDSEC;', 'DATA;', ...lines, 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
+  const descBase = ['BaroCSS CAD part', ...generalLossNotes];
+  return formatStepPart21(lines, schema, name, new Date().toISOString().slice(0, 19), descBase);
 }
 
 /**
@@ -240,47 +277,42 @@ export function exportStep(
     (options.semanticPmi?.manufacturingCallouts?.length ?? 0) > 0 ||
     semanticMaterial !== undefined;
   const needsFaceLookup = hasFlatnessPmi || hasSemanticPmi;
+  if (options.schema === 'AP214' && options.emitUuids === true) {
+    brepInput('STEP: emitUuids requires AP242 schema');
+  }
   const schema =
+    options.schema === 'AP242' ||
+    options.emitUuids === true ||
     meshes.some(mesh => mesh.bodies.length > 0) ||
     hasFlatnessPmi ||
     hasSemanticPmi ||
     options.surfaceColour !== undefined
       ? AP242
       : AP214;
-  const appContext = writeStepApplicationContext(add_, schema);
-  const productContext = add_(`PRODUCT_CONTEXT('',${appContext},'mechanical')`);
-  const productLabel = unicodeNameText(name);
-  const product = add_(`PRODUCT(${productLabel},${productLabel},'',(${productContext}))`);
-  add_(`PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(${product}))`);
-  const formation = add_(`PRODUCT_DEFINITION_FORMATION('','',${product})`);
-  const definitionContext = add_(`PRODUCT_DEFINITION_CONTEXT('part definition',${appContext},'design')`);
-  const definition = add_(`PRODUCT_DEFINITION('design','',${formation},${definitionContext})`);
-  const shape = add_(`PRODUCT_DEFINITION_SHAPE('','',${definition})`);
-  const mm = add_(`(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))`);
-  const radian = add_(`(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))`);
-  const steradian = add_(`(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())`);
-  // (The distance accuracy: 1e-6 mm, or the bodies' largest entity tolerance where that is larger — a cavity of fitted
-  // offsets has tolerant edges, which a reader takes back from it, D110.)
-  let accuracy = STEP_BASE_ACCURACY_MM;
-  for (const br of given) for (const x of [...br.edges, ...br.vertices]) if (x.tolerance > accuracy) accuracy = x.tolerance;
-  const uncertainty = add_(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(${accuracy === STEP_BASE_ACCURACY_MM ? '1.E-06' : real(accuracy)}),${mm},'distance_accuracy_value','confusion accuracy')`);
-  const context = add_(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${uncertainty}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${mm},${radian},${steradian}))REPRESENTATION_CONTEXT('Context3D','3D Context with UNIT and UNCERTAINTY'))`);
+  const emitUuids = schema === AP242 ? (options.emitUuids ?? true) : false;
+  if (options.uuidNamespace !== undefined && !isValidUuid(options.uuidNamespace)) {
+    brepInput(`STEP UUID: invalid uuidNamespace "${options.uuidNamespace}"`);
+  }
+  const { productLabel, definition, shape, mm, context } = initStepContext(add_, schema, name, given);
 
   const solids: string[] = [];
   const surfaces: string[] = [];
   const generalLossNotes: string[] = [];
   const colours = new Map<string, string>();
   const exportedFaces: { readonly brepIndex: number; readonly faceId: string; readonly faceName?: string; readonly stepRef: string; readonly isSurface: boolean }[] = [];
+  const uuidTargets: StepFaceUuidTarget[] = [];
   for (let bi = 0; bi < breps.length; bi++) {
     const brep = breps[bi];
     const shapes = b.shapesOf(brep);
     if (shapes.lossNotes?.length) generalLossNotes.push(...shapes.lossNotes);
     const isSurfaceBody = shapes.solids.length === 0 && shapes.surfaces.length > 0;
-    if (needsFaceLookup) {
+    const bodyId = brep.bodies[0]?.id ?? brep.source.id;
+    if (needsFaceLookup || emitUuids) {
       for (const face of brep.faces) {
         const stepRef = shapes.faceIds.get(face.id);
         if (stepRef) {
-          exportedFaces.push({ brepIndex: bi, faceId: face.id, ...(face.name ? { faceName: face.name } : {}), stepRef, isSurface: isSurfaceBody });
+          if (needsFaceLookup) exportedFaces.push({ brepIndex: bi, faceId: face.id, ...(face.name ? { faceName: face.name } : {}), stepRef, isSurface: isSurfaceBody });
+          if (emitUuids) uuidTargets.push({ brepIndex: bi, bodyId, faceId: face.id, ...(face.name ? { faceName: face.name } : {}), stepRef });
         }
       }
     }
@@ -315,46 +347,32 @@ export function exportStep(
   if (options.namedCoordinateSystems?.length) {
     writeNamedCoordinateSystems(add_, primaryRep, context, options.namedCoordinateSystems);
   }
-  const requireTargetFaceId = (targetFaceId: string, contextLabel: string) => {
+  const matchFaces = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string, allowBase: boolean) => {
     if (typeof targetFaceId !== 'string' || !targetFaceId.trim()) {
       brepInput(`STEP PMI: ${contextLabel} targetFaceId must be a non-empty string`);
     }
-  };
-  const resolveExportedFaceTarget = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
-    requireTargetFaceId(targetFaceId, contextLabel);
-    const matched = exportedFaces.filter(
-      f => (brepIndex === undefined || f.brepIndex === brepIndex)
-        && (f.faceName === targetFaceId || f.faceId === targetFaceId),
-    );
-    if (matched.length === 0) {
+    const inBrep = (f: (typeof exportedFaces)[number]) => brepIndex === undefined || f.brepIndex === brepIndex;
+    let matched = exportedFaces.filter(f => inBrep(f) && (f.faceName === targetFaceId || f.faceId === targetFaceId));
+    if (allowBase && !matched.length) {
+      const targetBase = targetFaceId.split('#')[0];
+      if (targetBase) matched = exportedFaces.filter(f => inBrep(f) && (f.faceName ?? '').split('#')[0] === targetBase);
+    }
+    if (!matched.length) {
       brepInput(`STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
     }
+    return matched;
+  };
+  const repOf = (f: (typeof exportedFaces)[number]) => (f.isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep));
+  const resolveExportedFaceTarget = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
+    const matched = matchFaces(targetFaceId, brepIndex, contextLabel, false);
     if (matched.length > 1) {
       brepInput(`STEP PMI: ${contextLabel} target face "${targetFaceId}" matched ${matched.length} faces; specify brepIndex or a unique face name`);
     }
-    const target = matched[0];
-    const repRef = target.isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
-    return { faceRef: target.stepRef, representationRef: repRef };
+    return { faceRef: matched[0].stepRef, representationRef: repOf(matched[0]) };
   };
   const resolveExportedFaceTargetsForThread = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
-    requireTargetFaceId(targetFaceId, contextLabel);
-    const targetBase = targetFaceId.split('#')[0];
-    const exact = exportedFaces.filter(
-      f => (brepIndex === undefined || f.brepIndex === brepIndex)
-        && (f.faceName === targetFaceId || f.faceId === targetFaceId),
-    );
-    const matched = exact.length > 0
-      ? exact
-      : exportedFaces.filter(
-          f => (brepIndex === undefined || f.brepIndex === brepIndex)
-            && Boolean(targetBase)
-            && (f.faceName ?? '').split('#')[0] === targetBase,
-        );
-    if (matched.length === 0) {
-      brepInput(`STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
-    }
-    const repRef = matched[0].isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
-    return { faceRefs: matched.map(m => m.stepRef), representationRef: repRef };
+    const matched = matchFaces(targetFaceId, brepIndex, contextLabel, true);
+    return { faceRefs: matched.map(m => m.stepRef), representationRef: repOf(matched[0]) };
   };
   if (hasFlatnessPmi && options.flatnessPmi) {
     const pmiTargets: StepFlatnessPmiTarget[] = [];
@@ -394,23 +412,36 @@ export function exportStep(
       ...(semanticMaterial ? { material: semanticMaterial } : {}),
     });
   }
+  if (emitUuids && uuidTargets.length > 0) {
+    writeStepPersistentUuids(add_, shape, uuidTargets, name, breps.length, options.uuidNamespace ?? DEFAULT_BAROCSS_STEP_UUID_NAMESPACE);
+  }
   const stamp = options.timestamp ?? new Date().toISOString().slice(0, 19);
   const descBase = options.description?.length ? [...options.description] : ['BaroCSS CAD part'];
   if (generalLossNotes.length) descBase.push(...generalLossNotes);
-  const description = descBase.map(text).join(',');
-  return ['ISO-10303-21;', 'HEADER;', `FILE_DESCRIPTION((${description}),'2;1');`, `FILE_NAME(${unicodeNameText(name + '.step')},${text(stamp)},(''),(''),'BaroCSS CAD','BaroCSS CAD','');`,
-    `FILE_SCHEMA(('${schema}'));`, 'ENDSEC;', 'DATA;', ...lines, 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
+  return formatStepPart21(lines, schema, name, stamp, descBase);
 }
+
+export {
+  DEFAULT_BAROCSS_STEP_UUID_NAMESPACE,
+  deriveStepFacePersistentKey,
+  isValidUuid,
+  uuidv5,
+  type StepFaceUuidTarget,
+  type StepPersistentUuidEntry,
+  type StepPersistentUuidReport,
+};
 
 export {
   importStep,
   importStepWithReport,
   inspectStepFlatnessPmi,
   inspectStepSemanticPmi,
+  inspectStepPersistentUuids,
   inspectStepNamedCoordinateSystems,
   inspectStepPresentationLosses,
   verifyAp242FlatnessPmi,
   verifyAp242SemanticPmi,
+  verifyAp242PersistentUuids,
   stepMeshes,
   stepTessellatedChars,
   stepValidationProperties,

@@ -2369,3 +2369,37 @@ export type {
   SplitByToolMethod,
   SplitByToolResult,
 } from './features/split-by-tool.js';
+
+export {
+  DEFAULT_BAROCSS_STEP_UUID_NAMESPACE,
+  deriveStepFacePersistentKey,
+  isValidUuid,
+  uuidv5,
+  inspectStepPersistentUuids,
+  verifyAp242PersistentUuids,
+} from './io/step.js';
+export type {
+  StepFaceUuidTarget,
+  StepPersistentUuidEntry,
+  StepPersistentUuidReport,
+} from './io/step.js';
+
+export {
+  exactDistance,
+  analyzeBrepTopology,
+} from './analysis/index.js';
+export type {
+  ExactDistanceTargets,
+  ExactDistanceOptions,
+  ExactDistanceCandidate,
+  ExactDistanceResult,
+  SolidTopologyBreakdown,
+  HoleClassification,
+  HoleFeatureSummary,
+  HoleSummary,
+  CoaxialStackSummary,
+  BlendChainSummary,
+  CavityPairingKind,
+  CavityPairingSummary,
+  BrepTopologySummary,
+} from './analysis/index.js';

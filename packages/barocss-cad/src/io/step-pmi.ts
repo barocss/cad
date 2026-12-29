@@ -715,6 +715,20 @@ export function cosmeticThreadsToStepPmi(
   }));
 }
 
+const descItem = (add: (e: string) => string, k: string, v: string): string =>
+  add(`DESCRIPTIVE_REPRESENTATION_ITEM('${k}',${unicodeNameText(v)})`);
+const valItem = (add: (e: string) => string, k: string, v: number): string =>
+  add(`VALUE_REPRESENTATION_ITEM('${k}',REAL_MEASURE(${real(v)}))`);
+const lenMeasure = (add: (e: string) => string, v: number, mmUnit: string): string =>
+  add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(v)}),${mmUnit})`);
+const bindAspect = (add: (e: string) => string, aspect: string, rep: string, face: string): string =>
+  add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${aspect},${rep},${face})`);
+const writePropRep = (add: (e: string) => string, propName: string, propDesc: string, target: string, repName: string, items: readonly string[], context: string): void => {
+  const pd = add(`PROPERTY_DEFINITION('${propName}',${propDesc},${target})`);
+  const rep = add(`REPRESENTATION('${repName}',(${items.join(',')}),${context})`);
+  add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
+};
+
 /** Writes ISO 10303-242 cosmetic thread specifications linked to exact ADVANCED_FACE entities. */
 export function writeCosmeticThreadPmi(
   add: (entity: string) => string,
@@ -725,47 +739,29 @@ export function writeCosmeticThreadPmi(
   for (const { spec, faceRefs, representationRef } of threads) {
     const desig = spec.designation.trim();
     if (!desig) brepInput('STEP PMI: cosmetic thread designation must be non-empty');
-    if (!Number.isFinite(spec.majorDiameterMM) || spec.majorDiameterMM <= 0) {
-      brepInput(`STEP PMI: cosmetic thread "${desig}" majorDiameterMM must be positive finite`);
+    for (const [field, val] of [['majorDiameterMM', spec.majorDiameterMM], ['pitchMM', spec.pitchMM], ['effectiveDepthMM', spec.effectiveDepthMM]] as const) {
+      if (!Number.isFinite(val) || val <= 0) brepInput(`STEP PMI: cosmetic thread "${desig}" ${field} must be positive finite`);
     }
-    if (!Number.isFinite(spec.pitchMM) || spec.pitchMM <= 0) {
-      brepInput(`STEP PMI: cosmetic thread "${desig}" pitchMM must be positive finite`);
-    }
-    if (!Number.isFinite(spec.effectiveDepthMM) || spec.effectiveDepthMM <= 0) {
-      brepInput(`STEP PMI: cosmetic thread "${desig}" effectiveDepthMM must be positive finite`);
-    }
-    const aspectLabel = unicodeNameText(spec.id ?? desig);
-    const desigText = unicodeNameText(desig);
-    const sa = add(`SHAPE_ASPECT(${aspectLabel},'cosmetic thread target face',${productDefShape},.T.)`);
-    for (const faceRef of faceRefs) {
-      add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
-    }
+    const sa = add(`SHAPE_ASPECT(${unicodeNameText(spec.id ?? desig)},'cosmetic thread target face',${productDefShape},.T.)`);
+    for (const faceRef of faceRefs) bindAspect(add, sa, representationRef, faceRef);
     const items: string[] = [
-      add(`DESCRIPTIVE_REPRESENTATION_ITEM('designation',${desigText})`),
-      add(`DESCRIPTIVE_REPRESENTATION_ITEM('thread_side',${unicodeNameText(spec.internal ? 'internal' : 'external')})`),
-      add(`DESCRIPTIVE_REPRESENTATION_ITEM('hand',${unicodeNameText(spec.hand ?? 'right')})`),
-      add(`VALUE_REPRESENTATION_ITEM('major_diameter_mm',REAL_MEASURE(${real(spec.majorDiameterMM)}))`),
-      add(`VALUE_REPRESENTATION_ITEM('pitch_mm',REAL_MEASURE(${real(spec.pitchMM)}))`),
-      add(`VALUE_REPRESENTATION_ITEM('effective_depth_mm',REAL_MEASURE(${real(spec.effectiveDepthMM)}))`),
+      descItem(add, 'designation', desig),
+      descItem(add, 'thread_side', spec.internal ? 'internal' : 'external'),
+      descItem(add, 'hand', spec.hand ?? 'right'),
+      valItem(add, 'major_diameter_mm', spec.majorDiameterMM),
+      valItem(add, 'pitch_mm', spec.pitchMM),
+      valItem(add, 'effective_depth_mm', spec.effectiveDepthMM),
     ];
-    if (spec.standard) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('standard',${unicodeNameText(spec.standard)})`));
-    }
-    if (spec.toleranceClass) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('tolerance_class',${unicodeNameText(spec.toleranceClass)})`));
-    }
-    if (spec.fullLength !== undefined) {
-      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('full_length',${unicodeNameText(spec.fullLength ? 'true' : 'false')})`));
-    }
+    if (spec.standard) items.push(descItem(add, 'standard', spec.standard));
+    if (spec.toleranceClass) items.push(descItem(add, 'tolerance_class', spec.toleranceClass));
+    if (spec.fullLength !== undefined) items.push(descItem(add, 'full_length', spec.fullLength ? 'true' : 'false'));
     if (spec.minorDiameterMM !== undefined && Number.isFinite(spec.minorDiameterMM) && spec.minorDiameterMM > 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('minor_diameter_mm',REAL_MEASURE(${real(spec.minorDiameterMM)}))`));
+      items.push(valItem(add, 'minor_diameter_mm', spec.minorDiameterMM));
     }
     if (spec.startOffsetMM !== undefined && Number.isFinite(spec.startOffsetMM) && spec.startOffsetMM >= 0) {
-      items.push(add(`VALUE_REPRESENTATION_ITEM('start_offset_mm',REAL_MEASURE(${real(spec.startOffsetMM)}))`));
+      items.push(valItem(add, 'start_offset_mm', spec.startOffsetMM));
     }
-    const pd = add(`PROPERTY_DEFINITION('cosmetic_thread',${desigText},${sa})`);
-    const rep = add(`REPRESENTATION('cosmetic thread specification',(${items.join(',')}),${context})`);
-    add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
+    writePropRep(add, 'cosmetic_thread', unicodeNameText(desig), sa, 'cosmetic thread specification', items, context);
   }
 }
 
@@ -789,20 +785,17 @@ export function writeSemanticPmi(
     readonly material?: StepMaterialSpec;
   },
 ): void {
-  // 1. Datums (DATUM_FEATURE + GEOMETRIC_ITEM_SPECIFIC_USAGE + DATUM + SHAPE_ASPECT_RELATIONSHIP)
+  // 1. Datums
   const datumRefByLabel = new Map<string, string>();
   for (const { spec, faceRef, representationRef } of targets.datums ?? []) {
     const label = spec.label.trim().toUpperCase();
     if (!label) brepInput('STEP PMI: datum label must be non-empty');
-    if (datumRefByLabel.has(label)) {
-      brepInput(`STEP PMI: duplicate datum label "${label}"`);
-    }
+    if (datumRefByLabel.has(label)) brepInput(`STEP PMI: duplicate datum label "${label}"`);
     const labelText = unicodeNameText(label);
-    const nameText = unicodeNameText(spec.name ?? `Datum ${label}`);
     const descText = unicodeNameText(spec.description ?? 'datum feature');
     const df = add(`DATUM_FEATURE(${labelText},${descText},${productDefShape},.T.)`);
-    add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${df},${representationRef},${faceRef})`);
-    const datum = add(`DATUM(${nameText},${descText},${productDefShape},.F.,${labelText})`);
+    bindAspect(add, df, representationRef, faceRef);
+    const datum = add(`DATUM(${unicodeNameText(spec.name ?? `Datum ${label}`)},${descText},${productDefShape},.F.,${labelText})`);
     add(`SHAPE_ASPECT_RELATIONSHIP('datum feature','',${df},${datum})`);
     datumRefByLabel.set(label, datum);
   }
@@ -813,72 +806,48 @@ export function writeSemanticPmi(
       brepInput(`STEP PMI: ${spec.kind} tolerance "${spec.name}" must be a finite positive number (got ${spec.toleranceMM})`);
     }
     const entityType = STEP_SEMANTIC_GDT_ENTITY_BY_KIND[spec.kind];
-    const aspectLabel = unicodeNameText(spec.id ?? spec.name);
-    const aspectDesc = unicodeNameText(`${spec.kind} target face`);
     const tolName = unicodeNameText(spec.name);
     const tolDesc = unicodeNameText(spec.description ?? '');
-    const sa = add(`SHAPE_ASPECT(${aspectLabel},${aspectDesc},${productDefShape},.T.)`);
-    add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
-    const mag = add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(spec.toleranceMM)}),${mmUnit})`);
+    const sa = add(`SHAPE_ASPECT(${unicodeNameText(spec.id ?? spec.name)},${unicodeNameText(`${spec.kind} target face`)},${productDefShape},.T.)`);
+    bindAspect(add, sa, representationRef, faceRef);
+    const mag = lenMeasure(add, spec.toleranceMM, mmUnit);
 
     const datumRefs = (spec.datumRefs ?? []).map(d => d.trim().toUpperCase()).filter(Boolean);
-    const datumRefEntities: string[] = [];
-    for (let i = 0; i < datumRefs.length; i++) {
-      const label = datumRefs[i];
+    const datumRefEntities = datumRefs.map((label, i) => {
       const datumEntity = datumRefByLabel.get(label);
-      if (!datumEntity) {
-        brepInput(`STEP PMI: tolerance "${spec.name}" references undefined datum "${label}"`);
-      }
-      datumRefEntities.push(add(`DATUM_REFERENCE(${i + 1},${datumEntity})`));
-    }
+      if (!datumEntity) brepInput(`STEP PMI: tolerance "${spec.name}" references undefined datum "${label}"`);
+      return add(`DATUM_REFERENCE(${i + 1},${datumEntity})`);
+    });
 
     const mc = spec.materialCondition ?? 'RFS';
-    const needsComplex =
-      datumRefEntities.length > 0 ||
-      spec.diameterZone === true ||
-      mc === 'MMC' ||
-      mc === 'LMC';
-
-    if (!needsComplex) {
+    if (!datumRefEntities.length && spec.diameterZone !== true && mc !== 'MMC' && mc !== 'LMC') {
       add(`${entityType}(${tolName},${tolDesc},${mag},${sa})`);
     } else {
-      const parts: string[] = [
-        `GEOMETRIC_TOLERANCE(${tolName},${tolDesc},${mag},${sa})`,
-      ];
-      if (datumRefEntities.length > 0) {
-        parts.push(`GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((${datumRefEntities.join(',')}))`);
-      }
-      if (spec.diameterZone) {
-        parts.push('GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.DIAMETER.))');
-      }
-      if (mc === 'MMC') {
-        parts.push('MODIFIED_GEOMETRIC_TOLERANCE(.MAXIMUM_MATERIAL_CONDITION.)');
-      } else if (mc === 'LMC') {
-        parts.push('MODIFIED_GEOMETRIC_TOLERANCE(.LEAST_MATERIAL_CONDITION.)');
+      const parts = [`GEOMETRIC_TOLERANCE(${tolName},${tolDesc},${mag},${sa})`];
+      if (datumRefEntities.length) parts.push(`GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((${datumRefEntities.join(',')}))`);
+      if (spec.diameterZone) parts.push('GEOMETRIC_TOLERANCE_WITH_MODIFIERS((.DIAMETER.))');
+      if (mc === 'MMC' || mc === 'LMC') {
+        parts.push(`MODIFIED_GEOMETRIC_TOLERANCE(.${mc === 'MMC' ? 'MAXIMUM' : 'LEAST'}_MATERIAL_CONDITION.)`);
       }
       parts.push(`${entityType}()`);
       add(`(${parts.join('')})`);
     }
   }
 
-  // 3. Semantic Dimensions (DIMENSIONAL_SIZE + SHAPE_DIMENSION_REPRESENTATION + PLUS_MINUS_TOLERANCE)
+  // 3. Semantic Dimensions
   for (const { spec, faceRef, representationRef } of targets.dimensions ?? []) {
     if (!Number.isFinite(spec.nominalMM) || spec.nominalMM <= 0) {
       brepInput(`STEP PMI: dimension "${spec.name}" nominalMM must be finite and > 0 (got ${spec.nominalMM})`);
     }
-    const aspectLabel = unicodeNameText(spec.id ?? spec.name);
     const kindDesc = unicodeNameText(spec.kind);
     const dimName = unicodeNameText(spec.name);
-    const sa = add(`SHAPE_ASPECT(${aspectLabel},${kindDesc},${productDefShape},.T.)`);
-    add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
+    const sa = add(`SHAPE_ASPECT(${unicodeNameText(spec.id ?? spec.name)},${kindDesc},${productDefShape},.T.)`);
+    bindAspect(add, sa, representationRef, faceRef);
     const ds = add(`DIMENSIONAL_SIZE(${sa},${dimName})`);
-    const mri = add(
-      `(LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(spec.nominalMM)}),${mmUnit})MEASURE_REPRESENTATION_ITEM()REPRESENTATION_ITEM(${kindDesc}))`,
-    );
-    const repItems: string[] = [mri];
-    if (spec.description) {
-      repItems.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('description',${unicodeNameText(spec.description)})`));
-    }
+    const repItems = [
+      add(`(LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(spec.nominalMM)}),${mmUnit})MEASURE_REPRESENTATION_ITEM()REPRESENTATION_ITEM(${kindDesc}))`),
+    ];
+    if (spec.description) repItems.push(descItem(add, 'description', spec.description));
     const sdr = add(`SHAPE_DIMENSION_REPRESENTATION(${dimName},(${repItems.join(',')}),${context})`);
     add(`DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(${ds},${sdr})`);
 
@@ -888,87 +857,54 @@ export function writeSemanticPmi(
       if (!Number.isFinite(plus) || !Number.isFinite(minus)) {
         brepInput(`STEP PMI: dimension "${spec.name}" tolerances must be finite`);
       }
-      const lower = add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(minus)}),${mmUnit})`);
-      const upper = add(`LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(${real(plus)}),${mmUnit})`);
-      const tv = add(`TOLERANCE_VALUE(${lower},${upper})`);
+      const tv = add(`TOLERANCE_VALUE(${lenMeasure(add, minus, mmUnit)},${lenMeasure(add, plus, mmUnit)})`);
       add(`PLUS_MINUS_TOLERANCE(${tv},${ds})`);
     }
   }
 
-  // 4. Material Metadata (MATERIAL_DESIGNATION + PROPERTY_DEFINITION_REPRESENTATION)
+  // 4. Material Metadata
   if (targets.material) {
     const mat = targets.material;
-    if (!mat.name.trim()) {
-      brepInput('STEP PMI: material name must be non-empty');
-    }
-    const matNameText = unicodeNameText(mat.name);
+    if (!mat.name.trim()) brepInput('STEP PMI: material name must be non-empty');
     const matSpecText = unicodeNameText(mat.specification ?? '');
-    add(`MATERIAL_DESIGNATION(${matNameText},(${productDef}))`);
+    add(`MATERIAL_DESIGNATION(${unicodeNameText(mat.name)},(${productDef}))`);
     const propItems: string[] = [];
-    if (mat.specification) {
-      propItems.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('specification',${matSpecText})`));
+    if (mat.specification) propItems.push(descItem(add, 'specification', mat.specification));
+    for (const [k, v] of [['density_kg_m3', mat.densityKgPerM3], ['yield_strength_mpa', mat.yieldStrengthMPa], ['youngs_modulus_mpa', mat.youngsModulusMPa]] as const) {
+      if (v !== undefined && Number.isFinite(v) && v > 0) propItems.push(valItem(add, k, v));
     }
-    if (mat.densityKgPerM3 !== undefined && Number.isFinite(mat.densityKgPerM3) && mat.densityKgPerM3 > 0) {
-      propItems.push(add(`VALUE_REPRESENTATION_ITEM('density_kg_m3',REAL_MEASURE(${real(mat.densityKgPerM3)}))`));
-    }
-    if (mat.yieldStrengthMPa !== undefined && Number.isFinite(mat.yieldStrengthMPa) && mat.yieldStrengthMPa > 0) {
-      propItems.push(add(`VALUE_REPRESENTATION_ITEM('yield_strength_mpa',REAL_MEASURE(${real(mat.yieldStrengthMPa)}))`));
-    }
-    if (mat.youngsModulusMPa !== undefined && Number.isFinite(mat.youngsModulusMPa) && mat.youngsModulusMPa > 0) {
-      propItems.push(add(`VALUE_REPRESENTATION_ITEM('youngs_modulus_mpa',REAL_MEASURE(${real(mat.youngsModulusMPa)}))`));
-    }
-    if (propItems.length > 0) {
-      const pd = add(`PROPERTY_DEFINITION('material property',${matSpecText},${productDef})`);
-      const rep = add(`REPRESENTATION('material properties',(${propItems.join(',')}),${context})`);
-      add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
-    }
+    if (propItems.length) writePropRep(add, 'material property', matSpecText, productDef, 'material properties', propItems, context);
   }
 
-  // 5. Cosmetic Thread PMI (SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE + PROPERTY_DEFINITION_REPRESENTATION)
-  if (targets.threads?.length) {
-    writeCosmeticThreadPmi(add, productDefShape, context, targets.threads);
-  }
+  // 5. Cosmetic Thread PMI
+  if (targets.threads?.length) writeCosmeticThreadPmi(add, productDefShape, context, targets.threads);
 
-  // 6. Manufacturing Process Callout PMI (SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE + PROPERTY_DEFINITION_REPRESENTATION, #3901)
+  // 6. Manufacturing Process Callout PMI (#3901)
   for (const { spec, faceRefs, representationRef } of targets.manufacturingCallouts ?? []) {
     const label = spec.label.trim();
     if (!label) brepInput('STEP PMI: manufacturing callout label must be non-empty');
-    const aspectLabel = unicodeNameText(spec.id ?? `${spec.kind}:${spec.targetFaceId}`);
-    const labelText = unicodeNameText(label);
-    const sa = add(`SHAPE_ASPECT(${aspectLabel},'manufacturing callout target face',${productDefShape},.T.)`);
-    for (const faceRef of faceRefs) {
-      add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
-    }
-    const addDesc = (k: string, v: string) => items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('${k}',${unicodeNameText(v)})`));
-    const addVal = (k: string, v: number | undefined, allowZero = false) => {
-      if (v !== undefined && Number.isFinite(v) && (allowZero ? v >= 0 : v > 0)) {
-        items.push(add(`VALUE_REPRESENTATION_ITEM('${k}',REAL_MEASURE(${real(v)}))`));
+    const sa = add(`SHAPE_ASPECT(${unicodeNameText(spec.id ?? `${spec.kind}:${spec.targetFaceId}`)},'manufacturing callout target face',${productDefShape},.T.)`);
+    for (const faceRef of faceRefs) bindAspect(add, sa, representationRef, faceRef);
+    const items: string[] = [descItem(add, 'callout_kind', spec.kind), descItem(add, 'label', label)];
+    const pushOptVal = (k: string, v: number | undefined, mode: 'pos' | 'nonneg' | 'any' = 'pos') => {
+      if (v !== undefined && Number.isFinite(v) && (mode === 'any' || (mode === 'nonneg' ? v >= 0 : v > 0))) {
+        items.push(valItem(add, k, v));
       }
     };
-    const addAnyVal = (k: string, v: number | undefined) => {
-      if (v !== undefined && Number.isFinite(v)) {
-        items.push(add(`VALUE_REPRESENTATION_ITEM('${k}',REAL_MEASURE(${real(v)}))`));
-      }
-    };
-    const items: string[] = [];
-    addDesc('callout_kind', spec.kind);
-    addDesc('label', label);
-    if (spec.setupMode) addDesc('setup_mode', spec.setupMode);
-    if (spec.note) addDesc('note', spec.note);
-    addVal('ra_um', spec.raUm);
-    addVal('rz_um', spec.rzUm);
-    if (spec.machiningRequired !== undefined) addDesc('machining_required', spec.machiningRequired ? 'true' : 'false');
-    addVal('kerf_mm', spec.kerfMM, true);
-    if (spec.kerfSide) addDesc('kerf_side', spec.kerfSide);
-    if (spec.fitClass) addDesc('fit_class', spec.fitClass);
-    addVal('nominal_mm', spec.nominalMM);
-    addAnyVal('plus_tolerance_mm', spec.plusToleranceMM);
-    addAnyVal('minus_tolerance_mm', spec.minusToleranceMM);
-    if (spec.threadDesignation) addDesc('thread_designation', spec.threadDesignation);
-    addVal('draft_angle_deg', spec.draftAngleDeg);
-    const pd = add(`PROPERTY_DEFINITION('manufacturing_callout',${labelText},${sa})`);
-    const rep = add(`REPRESENTATION('manufacturing callout specification',(${items.join(',')}),${context})`);
-    add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
+    if (spec.setupMode) items.push(descItem(add, 'setup_mode', spec.setupMode));
+    if (spec.note) items.push(descItem(add, 'note', spec.note));
+    pushOptVal('ra_um', spec.raUm);
+    pushOptVal('rz_um', spec.rzUm);
+    if (spec.machiningRequired !== undefined) items.push(descItem(add, 'machining_required', spec.machiningRequired ? 'true' : 'false'));
+    pushOptVal('kerf_mm', spec.kerfMM, 'nonneg');
+    if (spec.kerfSide) items.push(descItem(add, 'kerf_side', spec.kerfSide));
+    if (spec.fitClass) items.push(descItem(add, 'fit_class', spec.fitClass));
+    pushOptVal('nominal_mm', spec.nominalMM);
+    pushOptVal('plus_tolerance_mm', spec.plusToleranceMM, 'any');
+    pushOptVal('minus_tolerance_mm', spec.minusToleranceMM, 'any');
+    if (spec.threadDesignation) items.push(descItem(add, 'thread_designation', spec.threadDesignation));
+    pushOptVal('draft_angle_deg', spec.draftAngleDeg);
+    writePropRep(add, 'manufacturing_callout', unicodeNameText(label), sa, 'manufacturing callout specification', items, context);
   }
 }
 

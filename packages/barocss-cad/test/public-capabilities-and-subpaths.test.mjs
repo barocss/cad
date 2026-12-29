@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { evaluateCadPart, outputOf } from '../dist/index.js';
+import * as analysisSubpath from '../dist/analysis/index.js';
 import * as apiSubpath from '../dist/api/index.js';
 import * as assemblySubpath from '../dist/assembly/index.js';
 import * as brepSubpath from '../dist/brep/index.js';
@@ -13,9 +14,11 @@ import * as workerSubpath from '../dist/worker/index.js';
 
 test('layered public subpaths expose expected runtime symbols and stable exports', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './assembly', './brep', './io', './mesh', './plugin', './spi', './worker']);
-  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './assembly', './brep', './io', './mesh', './plugin', './spi', './worker']);
+  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './analysis', './api', './assembly', './brep', './io', './mesh', './plugin', './spi', './worker']);
+  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './analysis', './api', './assembly', './brep', './io', './mesh', './plugin', './spi', './worker']);
 
+  assert.equal(typeof analysisSubpath.exactDistance, 'function');
+  assert.equal(typeof analysisSubpath.analyzeBrepTopology, 'function');
   assert.equal(typeof apiSubpath.part, 'function');
   assert.equal(typeof assemblySubpath.createAssembly, 'function');
   assert.equal(typeof assemblySubpath.solveAssembly, 'function');

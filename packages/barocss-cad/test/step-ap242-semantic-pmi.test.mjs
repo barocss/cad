@@ -2,14 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BrepError,
+  DEFAULT_BAROCSS_STEP_UUID_NAMESPACE,
   brepFromPrismatic,
   checkBrep,
   evaluateCadPart,
   exportStep,
   faceGeometry,
   importStepWithReport,
+  inspectStepPersistentUuids,
   inspectStepSemanticPmi,
+  isValidUuid,
   prismaticFromProfile,
+  uuidv5,
+  verifyAp242PersistentUuids,
   verifyAp242SemanticPmi,
 } from '../dist/index.js';
 
@@ -279,4 +284,86 @@ test('#5203 exportStep refuses missing, empty, or whitespace PMI targetFaceId wi
   assert.equal(report.threads?.[0].designation, 'M20x2.5');
   assert.equal(report.manufacturingCallouts?.length, 1);
   assert.equal(report.manufacturingCallouts?.[0].label, 'WN1');
+});
+
+test('AP242 deterministic RFC 4122 UUIDv5 generation, namespace isolation, AP214 backward compatibility, and tamper detection', () => {
+  // 1. Official RFC 4122 Section 4.3 / Appendix B SHA-1 UUIDv5 vectors (DNS namespace)
+  const DNS_NS = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+  assert.equal(uuidv5(DNS_NS, 'www.widgets.com'), '21f7f8de-8051-5b89-8680-0195ef798b6a');
+  assert.equal(uuidv5(DNS_NS, 'python.org'), '886313e1-3b8a-5372-9b90-0c9aee199e5d');
+  assert.equal(isValidUuid(DEFAULT_BAROCSS_STEP_UUID_NAMESPACE), true);
+  assert.equal(isValidUuid('not-a-uuid'), false);
+  assert.throws(() => uuidv5('bad-namespace', 'face'), err => err instanceof BrepError && err.code === 'INPUT');
+
+  // 2. AP214 default export omits persistent UUIDs for 100% backward compatibility
+  const { brep } = buildMachinedFlangePlate();
+  const ap214 = exportStep(brep, { name: 'flange', timestamp: STAMP });
+  assert.match(ap214, /FILE_SCHEMA\(\('AUTOMOTIVE_DESIGN/);
+  assert.doesNotMatch(ap214, /ID_ATTRIBUTE\(/);
+  assert.doesNotMatch(ap214, /persistent_id_namespace/);
+  const ap214Uuids = inspectStepPersistentUuids(ap214);
+  assert.equal(ap214Uuids.isAp242, false);
+  assert.equal(ap214Uuids.entries.length, 0);
+  assert.equal(ap214Uuids.valid, true);
+  assert.equal(verifyAp242PersistentUuids(ap214).verified, false);
+
+  // Explicit AP214 + emitUuids: true or invalid uuidNamespace must be refused
+  assert.throws(
+    () => exportStep(brep, { name: 'flange', schema: 'AP214', emitUuids: true, timestamp: STAMP }),
+    err => err instanceof BrepError && err.code === 'INPUT',
+  );
+  assert.throws(
+    () => exportStep(brep, { name: 'flange', schema: 'AP242', uuidNamespace: 'invalid-uuid', timestamp: STAMP }),
+    err => err instanceof BrepError && err.code === 'INPUT',
+  );
+
+  // 3. AP242 default emits deterministic UUIDv5 IDs identical across independent rebuilds
+  const rebuild = buildMachinedFlangePlate().brep;
+  const ap242A = exportStep(brep, { name: 'flange Ω', schema: 'AP242', timestamp: STAMP });
+  const ap242B = exportStep(rebuild, { name: 'flange Ω', schema: 'AP242', timestamp: STAMP });
+  assert.equal(ap242A, ap242B, 'AP242 STEP with deterministic UUIDv5 must be byte-identical across rebuilds');
+  assert.match(ap242A, /FILE_SCHEMA\(\('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF/);
+
+  const verified = verifyAp242PersistentUuids(ap242A, {
+    uuidNamespace: DEFAULT_BAROCSS_STEP_UUID_NAMESPACE,
+    minEntries: brep.faces.length,
+  });
+  assert.equal(verified.verified, true, verified.mismatches.join('\n'));
+  assert.equal(verified.report.entries.length, brep.faces.length);
+  assert.equal(verified.report.duplicates.length, 0);
+  assert.ok(verified.report.entries.every(e => e.validUuidFormat && e.matchesDeterministic === true));
+
+  // 4. importStepWithReport preserves UUIDv5 metadata and binds each UUID to the imported B-rep face ID
+  const imported = importStepWithReport(ap242A);
+  assert.equal(imported.persistentUuids.valid, true);
+  assert.equal(imported.persistentUuids.entries.length, brep.faces.length);
+  const importedFaceSet = new Set(imported.brep.faces.map(f => f.id));
+  for (const entry of imported.persistentUuids.entries) {
+    assert.ok(entry.importedFaceId && importedFaceSet.has(entry.importedFaceId), `expected importedFaceId for ${entry.faceName}`);
+  }
+
+  // 5. Custom uuidNamespace produces completely disjoint UUIDs for identical keys
+  const customNs = '12345678-1234-5234-8234-123456789abc';
+  const ap242Custom = exportStep(brep, { name: 'flange Ω', schema: 'AP242', uuidNamespace: customNs, timestamp: STAMP });
+  const verifiedCustom = verifyAp242PersistentUuids(ap242Custom, { uuidNamespace: customNs });
+  assert.equal(verifiedCustom.verified, true, verifiedCustom.mismatches.join('\n'));
+  assert.equal(verifyAp242PersistentUuids(ap242Custom, { uuidNamespace: DEFAULT_BAROCSS_STEP_UUID_NAMESPACE }).verified, false);
+  const defaultUuids = new Set(verified.report.entries.map(e => e.uuid));
+  for (const entry of verifiedCustom.report.entries) {
+    assert.equal(defaultUuids.has(entry.uuid), false, 'custom namespace must isolate UUIDs');
+  }
+
+  // 6. Opt-out emitUuids: false under AP242 omits ID_ATTRIBUTE cleanly
+  const ap242OptOut = exportStep(brep, { name: 'flange', schema: 'AP242', emitUuids: false, timestamp: STAMP });
+  assert.match(ap242OptOut, /AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF/);
+  assert.doesNotMatch(ap242OptOut, /ID_ATTRIBUTE\(/);
+  assert.equal(inspectStepPersistentUuids(ap242OptOut).entries.length, 0);
+
+  // 7. Negative tamper control: altering one hex digit in a UUID must fail deterministic verification
+  const firstUuid = verified.report.entries[0].uuid;
+  const tamperedUuid = firstUuid.slice(0, -1) + (firstUuid.endsWith('0') ? '1' : '0');
+  const tamperedStep = ap242A.replace(firstUuid, tamperedUuid);
+  const tamperedCheck = verifyAp242PersistentUuids(tamperedStep);
+  assert.equal(tamperedCheck.verified, false);
+  assert.ok(tamperedCheck.mismatches.some(m => /UUID mismatch/i.test(m)), tamperedCheck.mismatches.join('\n'));
 });
