@@ -3523,4 +3523,68 @@ test('#5838/#5889/#5859 ergonomics validation refusals and prompt coverage', () 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('hub=false|hub_h=0'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+
+test('#5905 mixed curve chain geometric refusals classify as geometry_refused (not syntax_error)', () => {
+  const scriptCases: readonly [string, string, string | undefined][] = [
+    [
+      'arc r smaller than half chord',
+      'sketch s on xy:\n  move [0, 0]\n  arc to=[20, 0] r=5\n  close\nextrude b from s depth=10',
+      'r',
+    ],
+    [
+      'collinear arc via',
+      'sketch s on xy:\n  move [0, 0]\n  arc to=[20, 0] via=[10, 0]\n  close\nextrude b from s depth=10',
+      undefined,
+    ],
+    [
+      'coincident arc endpoints',
+      'sketch s on xy:\n  move [0, 0]\n  arc to=[0, 0] r=5\n  close\nextrude b from s depth=10',
+      undefined,
+    ],
+    [
+      'degenerate zero-length bezier',
+      'sketch s on xy:\n  move [0, 0]\n  bezier c1=[0, 0] c2=[0, 0] to=[0, 0]\n  close\nextrude b from s depth=10',
+      undefined,
+    ],
+    [
+      'open mixed curve extrude',
+      'sketch s on xy:\n  move [0, 0]\n  line [20, 0]\n  arc to=[30, 10] r=10\nextrude b from s depth=10',
+      undefined,
+    ],
+    [
+      'closed revolve+shell with cubic bezier',
+      'sketch prof on xz:\n  move [0, 0]\n  line [24, 0]\n  bezier c1=[32, 18] c2=[28, 42] to=[14, 58]\n  arc to=[16, 72] via=[13, 65]\n  line [0, 72]\n  close\nrevolve bottle from prof axis=z angle=360\nshell bottle t=2.5',
+      undefined,
+    ],
+  ];
+  for (const [label, src, expectedParam] of scriptCases) {
+    const res = compileBarocad(src, { strictBrep: true });
+    assert.equal(res.ok, false, `${label} should fail`);
+    if (!res.ok) {
+      assert.equal(res.diagnostic?.kind, 'geometry_refused', `${label} kind`);
+      assert.equal(res.diagnostic?.remediation?.action, 'adjust_value', `${label} action`);
+      if (expectedParam) {
+        assert.equal(res.diagnostic?.remediation?.parameter, expectedParam, `${label} parameter`);
+      }
+    }
+  }
+
+  for (const msg of [
+    'Line 4: line segment length must be > 1e-6 mm',
+    'Line 5: close requires at least one segment',
+    'Line 6: [n1] Extruded profile: The loop crosses itself',
+    'Line 6: [n1] Extruded profile: A loop needs 1..64 segments',
+  ]) {
+    const d = classifyBarocadError(msg);
+    assert.equal(d.kind, 'geometry_refused', `classify ${msg}`);
+    assert.equal(d.remediation?.action, 'adjust_value', `action ${msg}`);
+  }
+  for (const msg of [
+    'Line 7: sweep path "p" must be a sketch containing a path or open curve chain',
+    'Line 7: [n1] segment 0 must be a line or an arc with direction',
+  ]) {
+    const d = classifyBarocadError(msg);
+    assert.equal(d.kind, 'invalid_params', `classify ${msg}`);
+    assert.equal(d.remediation?.action, 'adjust_value', `action ${msg}`);
+  }
 });

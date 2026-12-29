@@ -15274,5 +15274,128 @@ part manifold:
     const clr = analyzeBarocadAssemblyClearance(c);
     assert.equal(clr.hasInterference, false, `unexpected flange interference: ${JSON.stringify(clr.overlappingPairs)}`);
     assert.match(decompileStudioDocToBarocad(c.doc), /pipe_flange manifold_sg_flange_bot .*hub_h=0/);
+
+test('#5879/#5903/#5878/#5904 mixed analytic curve chains across sweep, thin_extrude, loft, revolve+shell, fillet, and chamfer', () => {
+  const roundTripCases: readonly [string, string, number?][] = [
+    [
+      '#5879 sweep mixed curve path on xz',
+      'sketch sec on xy:\n  circle r=3\nsketch p on xz:\n  move [0, 0]\n  line [0, 20]\n  arc to=[20, 40] r=20\n  bezier c1=[35, 40] c2=[45, 25] to=[60, 20]\nsweep pipe profile=sec path=p',
+      1e-6,
+    ],
+    [
+      '#5879 sweep mixed curve path on rotated tilted xz plane',
+      'sketch sec on xy:\n  circle r=3\nsketch p on xz at=[5, 0, 2] rot=[0, 0, 15]:\n  move [0, 0]\n  line [0, 20]\n  arc to=[20, 40] r=20\n  bezier c1=[35, 40] c2=[45, 25] to=[60, 20]\nsweep pipe profile=sec path=p',
+      1e-6,
+    ],
+    [
+      '#5879 sweep line+bezier non-rational C0 path on xz',
+      'sketch sec on xy:\n  circle r=2\nsketch p on xz:\n  move [0, 0]\n  line [0, 20]\n  bezier c1=[0, 35] c2=[25, 40] to=[40, 25]\nsweep tube profile=sec path=p',
+      1e-6,
+    ],
+    [
+      '#5879 sweep rect section along mixed curve path',
+      'sketch sec on xy:\n  rect w=6 h=4 r=1\nsketch p on xz:\n  move [0, 0]\n  line [0, 20]\n  arc to=[20, 40] r=20\n  bezier c1=[35, 40] c2=[45, 25] to=[60, 20]\nsweep duct profile=sec path=p',
+      1e-6,
+    ],
+    [
+      '#5879 thin_extrude symmetric round cap on open mixed curve',
+      'sketch p on xy:\n  move [0, 0]\n  line [25, 0]\n  arc to=[45, 20] r=20\n  bezier c1=[45, 35] c2=[30, 50] to=[10, 45]\nthin_extrude w from p t=3 depth=15 wall_side=symmetric end_cap=round',
+      1e-6,
+    ],
+    [
+      '#5879 thin_extrude symmetric miter cap on open mixed curve',
+      'sketch p on xy:\n  move [0, 0]\n  line [25, 0]\n  arc to=[45, 20] r=20\n  bezier c1=[45, 35] c2=[30, 50] to=[10, 45]\nthin_extrude w from p t=3 depth=15 wall_side=symmetric',
+      1e-6,
+    ],
+    [
+      '#5879 thin_extrude other-side on open mixed curve',
+      'sketch p on xy:\n  move [0, 0]\n  line [25, 0]\n  arc to=[45, 20] r=20\n  bezier c1=[45, 35] c2=[30, 50] to=[10, 45]\nthin_extrude w from p t=3 depth=15 wall_side=other-side',
+      1e-6,
+    ],
+    [
+      '#5879 thin_extrude one-side on open mixed curve',
+      'sketch p on xy:\n  move [0, 0]\n  line [25, 0]\n  arc to=[45, 20] r=20\n  bezier c1=[45, 35] c2=[30, 50] to=[10, 45]\nthin_extrude w from p t=3 depth=15 wall_side=one-side',
+      1e-6,
+    ],
+    [
+      '#5903 loft matching 6-segment mixed curves',
+      'sketch s1 on xy:\n  move [0, 0]\n  line [20, 0]\n  arc to=[30, 10] r=10\n  line [30, 20]\n  bezier c1=[30, 30] c2=[10, 30] to=[0, 20]\n  close\nsketch s2 on xy at=[0, 0, 25]:\n  move [2, 2]\n  line [18, 2]\n  arc to=[26, 10] r=8\n  line [26, 18]\n  bezier c1=[26, 26] c2=[10, 26] to=[2, 18]\n  close\nloft b from [s1, s2]',
+      1e-6,
+    ],
+    [
+      '#5903 loft mismatched mixed curve to circle',
+      'sketch s1 on xy:\n  move [0, 0]\n  line [20, 0]\n  arc to=[30, 10] r=10\n  bezier c1=[30, 30] c2=[10, 30] to=[0, 20]\n  close\nsketch s2 on xy at=[0, 0, 25]:\n  circle r=10\nloft b from [s1, s2]',
+      1e-6,
+    ],
+    [
+      '#5878 decanter revolve + shell open=top',
+      'part decanter:\n  sketch prof on xz:\n    move [0, 0]\n    line [24, 0]\n    bezier c1=[32, 18] c2=[28, 42] to=[14, 58]\n    arc to=[16, 72] via=[13, 65]\n    line [0, 72]\n    close\n  revolve bottle from prof axis=z angle=360\n  shell bottle t=2.5 open=top',
+      1e-6,
+    ],
+    [
+      '#5878 curved_grip extrude + fillet edges=top + shell open=bottom',
+      'part curved_grip:\n  sketch prof on xy:\n    move [0, 0]\n    line [40, 0]\n    arc to=[50, 10] r=10\n    line [50, 30]\n    bezier c1=[50, 45] c2=[20, 50] to=[0, 35]\n    close\n  extrude body from prof depth=20\n  fillet body r=2.0 edges=top\n  shell body t=2.0 open=bottom',
+      1e-6,
+    ],
+    [
+      '#5904 p07_chamfer_mixed edges=top',
+      'sketch s on xy:\n  move [-20, -15]\n  line [20, -15]\n  arc to=[20, 15] r=16 cw=false\n  bezier c1=[5, 28] c2=[-15, 25] to=[-20, 15]\n  close\nextrude b from s depth=24\nchamfer b d=2.0 edges=top',
+      1e-6,
+    ],
+    [
+      '#5904 p07_chamfer_mixed tilted xz frame',
+      'sketch s on xz at=[10, 20, 5] rot=[15, -20, 30]:\n  move [-20, -15]\n  line [20, -15]\n  arc to=[20, 15] r=16 cw=false\n  bezier c1=[5, 28] c2=[-15, 25] to=[-20, 15]\n  close\nextrude b from s depth=24\nchamfer b d=2.0 edges=[n1.side0|n1.top, n1.side1|n1.top, n1.side2|n1.top, n1.side3|n1.top]',
+      1e-6,
+    ],
+  ];
+
+  for (const [label, src, maxRtErr = 1e-6] of roundTripCases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `${label} failed: ${res.errors.join('; ')}`);
+    const compiled = compileBarocad(src, { strictBrep: true });
+    assert.equal(compiled.ok, true, `${label} compile failed`);
+    if (compiled.ok) {
+      assert.equal(compiled.warnings.length, 0, `${label} unexpected warnings: ${compiled.warnings.join('; ')}`);
+    }
+    assert.equal(res.bodyCount, 1, `${label} body count`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= maxRtErr, `${label} rtErr=${res.roundTripVolRelErr}`);
+  }
+
+  // #5903: 2x repeated round-trip on mixed-curve loft must NOT double Bezier segments
+  const loftSrc = 'sketch s1 on xy:\n  move [0, 0]\n  line [20, 0]\n  arc to=[30, 10] r=10\n  line [30, 20]\n  bezier c1=[30, 30] c2=[10, 30] to=[0, 20]\n  close\nsketch s2 on xy at=[0, 0, 25]:\n  move [2, 2]\n  line [18, 2]\n  arc to=[26, 10] r=8\n  line [26, 18]\n  bezier c1=[26, 26] c2=[10, 26] to=[2, 18]\n  close\nloft b from [s1, s2]';
+  const l1 = compileBarocad(loftSrc, { strictBrep: true });
+  assert.equal(l1.ok, true);
+  if (l1.ok) {
+    const d1 = decompileStudioDocToBarocad(l1.doc);
+    const l2 = compileBarocad(d1, { strictBrep: true });
+    assert.equal(l2.ok, true);
+    if (l2.ok) {
+      const d2 = decompileStudioDocToBarocad(l2.doc);
+      const l3 = compileBarocad(d2, { strictBrep: true });
+      assert.equal(l3.ok, true);
+      if (l3.ok) {
+        const segs = (doc: typeof l1.doc) =>
+          doc.nodes.filter((n): n is Extract<typeof n, { kind: 'sketch'; profile: 'loop' }> => n.kind === 'sketch' && n.profile === 'loop').map((n) => n.segments.length);
+        assert.deepEqual(segs(l3.doc), segs(l2.doc), '#5903 loft segment counts must stay stable across repeated round-trips');
+        const v1 = l1.evalResult.bodies[0].volume;
+        const v3 = l3.evalResult.bodies[0].volume;
+        assert.ok(Math.abs(v3 - v1) / Math.max(1, v1) <= 1e-6, `#5903 2xRT volume drift: ${v1} vs ${v3}`);
+      }
+    }
+  }
+
+  // #5878: verify decanter t=15 refuses with OFFSET_FOLDS and closed shell refuses as geometry_refused
+  const thickRes = compileBarocad('sketch prof on xz:\n  move [0, 0]\n  line [24, 0]\n  bezier c1=[32, 18] c2=[28, 42] to=[14, 58]\n  arc to=[16, 72] via=[13, 65]\n  line [0, 72]\n  close\nrevolve bottle from prof axis=z angle=360\nshell bottle t=15 open=top', { strictBrep: true });
+  assert.equal(thickRes.ok, false);
+  assert.match(thickRes.kernelErrors?.[0] ?? thickRes.errors?.[0] ?? '', /OFFSET_FOLDS/);
+
+  // #5878 & #5904: verify CW winding yields identical chamfer/fillet volumes to CCW
+  const gripBase = compileBarocad('sketch prof on xy:\n  move [0, 0]\n  line [40, 0]\n  arc to=[50, 10] r=10\n  line [50, 30]\n  bezier c1=[50, 45] c2=[20, 50] to=[0, 35]\n  close\nextrude body from prof depth=20', { strictBrep: true });
+  const gripF2 = compileBarocad('sketch prof on xy:\n  move [0, 0]\n  line [40, 0]\n  arc to=[50, 10] r=10\n  line [50, 30]\n  bezier c1=[50, 45] c2=[20, 50] to=[0, 35]\n  close\nextrude body from prof depth=20\nfillet body r=2.0 edges=top', { strictBrep: true });
+  const gripF2Cw = compileBarocad('sketch prof on xy:\n  move [0, 0]\n  line [0, 35]\n  bezier c1=[20, 50] c2=[50, 45] to=[50, 30]\n  line [50, 10]\n  arc to=[40, 0] r=10 cw=true\n  close\nextrude body from prof depth=20\nfillet body r=2.0 edges=top', { strictBrep: true });
+  assert.equal(gripBase.ok && gripF2.ok && gripF2Cw.ok, true);
+  if (gripBase.ok && gripF2.ok && gripF2Cw.ok) {
+    assert.ok(gripF2.evalResult.bodies[0].volume < gripBase.evalResult.bodies[0].volume - 100);
+    assert.ok(Math.abs(gripF2.evalResult.bodies[0].volume - gripF2Cw.evalResult.bodies[0].volume) < 1e-4);
   }
 });

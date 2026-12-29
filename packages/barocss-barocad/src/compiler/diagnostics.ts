@@ -919,6 +919,94 @@ export function classifyBarocadError(
       },
     };
   }
+  if (/\barc\s+r\s*\([^)]*\)\s*must be\s*>=/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'r',
+        hint: 'Increase arc radius r to at least half the chord length between start and end points.',
+      },
+    };
+  }
+  if (/\barc\s+(?:via=\s*(?:points are collinear|requires three distinct|circumcenter overflowed)|requires distinct start and end points|requires either r=|specify either r=)|\b(?:bezier segment is degenerate|line segment length must be|close requires at least one segment)\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Adjust curve chain coordinates or arc parameters (distinct endpoints, non-collinear via= point, non-degenerate segment).',
+      },
+    };
+  }
+  if (/\bExtruded profile:\s*(?:The loop crosses itself|A loop needs 1\.\.64 segments)\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: /crosses itself/i.test(msg)
+          ? 'Reorder or adjust sketch curve control points so the closed loop does not self-intersect.'
+          : 'Simplify the sketch loop to between 1 and 64 analytic curve segments.',
+      },
+    };
+  }
+  if (/\bextrude requires a closed sketch loop\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Add close at the end of the sketch curve chain for extrude, or use thin_extrude / sweep for open paths.',
+      },
+    };
+  }
+  if (/\ba section with curves other than lines and arcs\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Shell this curved revolved profile with an open face (e.g. open=top) or replace non-circular curves with tangent lines/arcs.',
+      },
+    };
+  }
+  if (/\bsweep path "[^"]+" must be a sketch containing\b/i.test(msg)) {
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'path',
+        hint: 'Provide a sketch containing a path [[x1,y1], ...] or an open move/line/arc/bezier curve chain.',
+      },
+    };
+  }
+  if (/\bsegment \d+ must be a line or an arc with direction\b/i.test(msg)) {
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Ensure each open loop segment is a valid line, arc (with direction ccw/cw), or cubic/quadratic nurbs curve.',
+      },
+    };
+  }
   if (
     /\[(?:BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
   ) {

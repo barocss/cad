@@ -1723,6 +1723,14 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   const capsule = openRevolvedCapsuleShell(input, t, open, at, fail);
   if (capsule) return capsule;
   const canonicalCapsule = isCanonicalCapsuleRevolve(input);
+  const hasNonLineArc = input.profile.some(seg => seg.kind !== 'line' && seg.kind !== 'arc')
+    || (input.holes ?? []).some(h => h.some(seg => seg.kind !== 'line' && seg.kind !== 'arc'));
+  if (hasNonLineArc) {
+    if (open.length) {
+      return tryOpenSheetFallback(() => fail('CAPABILITY', 'a section with curves other than lines and arcs'));
+    }
+    fail('CAPABILITY', 'a section with curves other than lines and arcs');
+  }
   const id = input.id!, ring = sectionRing(input.profile, input.sideTags), tags = new Set(ring.map(g => g.tag!)), tol = curveTolerance([ring]);
   const chartHalves = new Map<string, Set<string>>();
   const openTags = new Set(open.map(n => {

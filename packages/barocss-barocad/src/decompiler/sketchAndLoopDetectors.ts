@@ -355,12 +355,32 @@ function extractFilletedPolylineCorners(
     return { alpha, radius, center, uIn, uOut };
   };
 
+  const isStraightSpan = (s: number): boolean => {
+    const w0 = w[s * 3], w1 = w[s * 3 + 1], w2 = w[s * 3 + 2], w3 = w[s * 3 + 3];
+    if (Math.abs(w0 - 1) > 1e-5 || Math.abs(w1 - 1) > 1e-5 || Math.abs(w2 - 1) > 1e-5 || Math.abs(w3 - 1) > 1e-5) {
+      return false;
+    }
+    const q0 = cp[s * 3], p1 = cp[s * 3 + 1], p2 = cp[s * 3 + 2], q2 = cp[s * 3 + 3];
+    const uLine = unitVec(q0, q2);
+    if (!uLine) return false;
+    const spanLen = Math.hypot(q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]);
+    const tolLine = Math.max(1e-4, spanLen * 1e-4);
+    for (const pm of [p1, p2]) {
+      const vx = pm[0] - q0[0], vy = pm[1] - q0[1], vz = pm[2] - q0[2];
+      const proj = vx * uLine[0] + vy * uLine[1] + vz * uLine[2];
+      const perp = Math.hypot(vx - proj * uLine[0], vy - proj * uLine[1], vz - proj * uLine[2]);
+      if (perp > tolLine) return false;
+    }
+    return true;
+  };
+
   const cornerVertices: [number, number, number][] = [];
   const radii: number[] = [];
   let s = 0;
   while (s < spanCount) {
     const firstArc = inspectArcSpan(s);
     if (!firstArc) {
+      if (!isStraightSpan(s)) return null;
       s++;
       continue;
     }

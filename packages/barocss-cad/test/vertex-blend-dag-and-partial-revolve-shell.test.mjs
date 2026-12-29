@@ -432,3 +432,32 @@ test('continues keeps G1 subdivided curved SSI saddle loops intact under spline-
   const akEnd0 = akTopo.ends(a0).find(x => x.v === akV);
   assert.equal(akTopo.continues(a0, akEnd0).some(x => x.id === a1.id), false, '0.5 deg curved-arc kink must not continue');
 });
+
+test('revolve + open shell supports cubic bezier profiles and refuses folding thickness (#5878)', () => {
+  const decanterProfile = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'nurbs', start: [24, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[24, 0], [32, 18], [28, 42], [14, 58]], weights: [1, 1, 1, 1] },
+    { kind: 'arc', start: [14, 58], center: [26.5, 63.357142857142854], direction: 'cw' },
+    { kind: 'line', start: [16, 72] },
+    { kind: 'line', start: [0, 72] },
+  ];
+  const makeDecanter = (t, open = ['rv.side3']) => doc([
+    { id: 'sk', kind: 'sketch', profile: 'loop', segments: decanterProfile },
+    { id: 'rv', kind: 'revolve', sketch: 'sk', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+    { id: 'sh', kind: 'shell', target: 'rv', thickness: t, open },
+  ]);
+  const s1 = evaluateCadPart(makeDecanter(1.0));
+  const s25 = evaluateCadPart(makeDecanter(2.5));
+  const o1 = outputOf(s1, 'sh');
+  const o25 = outputOf(s25, 'sh');
+  assert.equal(checkBrep(o1.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(o25.brep, { strict: true }).valid, true);
+  const v1 = brepMassProperties(o1.brep, 1).volume;
+  const v25 = brepMassProperties(o25.brep, 1).volume;
+  assert.ok(v1 > 10000 && v25 > 2.2 * v1, `expected shell volume to grow with thickness (${v1} vs ${v25})`);
+  // Excessive thickness must refuse with OFFSET_FOLDS instead of corrupting the shell
+  assert.throws(
+    () => evaluateCadPart(makeDecanter(15)),
+    err => err instanceof CadPartError && /OFFSET_FOLDS/.test(err.message),
+  );
+});

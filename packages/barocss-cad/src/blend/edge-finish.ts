@@ -375,6 +375,26 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const c = cornerJoin(e, o, end.v, usesOf, atVertex, ends, chain);
     if (c) { cornerOf.set(`${e.id}|${o.id}`, c); cornerOf.set(`${o.id}|${e.id}`, c); }
   }
+  const chamferPlaneOf = (ed: Brep['edges'][number], ul: Use[], atX: Point, atV: string) => {
+    const [a0, a1] = ends(ed), d = isStraightCurve(ed.curve) ? dir3(a1.x, a0.x) : (a0.v === atV ? a0.out : neg(a1.out));
+    const sd = ul.map(u => { const n = normalOf(u.geometry, atX) ?? sheetNormal(u.face, atX); return { n, w: unitCross(n, orientSense(d, u.sense)) }; });
+    const [t0, t1] = chamferLegs(ul[0].face.name, ul[1].face.name, Math.acos(clamp(dot(sd[0].w, sd[1].w), -1, 1)), size, options.chamfer, ed.name ?? ed.id);
+    const a = addScaled(atX, sd[0].w, t0), raw = cross(sub(addScaled(atX, sd[1].w, t1), a), d);
+    if (len(raw) <= 1e-12) return null;
+    let n = unit(raw), fv = dotSub(atX, a, n);
+    if (fv < 0) { n = neg(n); fv = -fv; }
+    return { a, n, fv, convex: convexAt(sd) };
+  };
+  const okChamferPair = (ul: Use[]) => ul.every(u => u.geometry.kind === 'plane')
+    || (ul.length === 2 && ul.some(u => u.geometry.kind === 'plane') && ul.some(u => u.geometry.kind === 'cylinder'));
+  const isPlanarCapChamferPair = (ed: Brep['edges'][number], ul: Use[], sharedId: string, atX: Point) => {
+    if (ul.length !== 2 || geom(sharedId).kind !== 'plane') return false;
+    const other = ul.find(u => u.face.id !== sharedId);
+    if (!other) return false;
+    const nS = unit((geom(sharedId) as Extract<FaceGeometry, { kind: 'plane' }>).n);
+    const nO = normalOf(other.geometry, atX) ?? sheetNormal(other.face, atX);
+    return Math.abs(dot(nO, nS)) < 1e-3;
+  };
   // R10.2a (D89): a closed loop of the chain with an edge no closed form finishes gets one rolling-ball tool.
   for (const comp of components([...chain.values()].filter(e => !skip.has(e.id)), (e, o) => ends(e).some(end => continues(e, end).some(x => x.id === o.id)) || cornerOf.has(`${e.id}|${o.id}`))) {
     for (const e of comp) if ((usesOf.get(e.id) ?? []).length !== 2) refuse('SELECTION', `edge ${e.name} does not join exactly two faces`);
@@ -476,10 +496,35 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
             const ex = ends(x), xe = ex.find(q => q.v === end.v)!, sw = into.find(q => q.f === shared[0]), xOwn = xe === ex[0] ? xe.out : neg(xe.out);
             const xs = usesOf.get(x.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { n: nn, w: unitCross(nn, orientSense(xOwn, u.sense)) }; });
             const across = facesOf(x).find(f => f !== shared[0]);
-            // (Planes only for now: the end edge's faces and the other's own face — a rolling-ball tool mitred with a curved
-            // face's tool, an oblique groove's rim meeting the plate's end, leaves the analytic Boolean a sliver.)
+            // Allow planar-cap 2.5D extrusion corners where a shared flat face (e.g. top/bottom cap) meets two
+            // perpendicular vertical walls (planes, cylinders, or extruded NURBS/Bezier faces).
             const planar = facesOf(o.e).every(f => geom(f).kind === 'plane') && (!across || geom(across).kind === 'plane');
-            if (meet.length > 1 || shared.length !== 1 || !sw || !(dot(xe.out, sw.w) > 1e-6) || convexAt(xs) !== convex0 || !across || !planar) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edge ${o.e.name}: it meets another finished edge at its end; blending multiple curved or non-planar edges at a shared vertex is not supported yet`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [o.e.name ?? o.e.id], 'Finish meeting curved edges in separate fillet features, or leave one edge out of this corner.'));
+            const planarCapCorner = !planar && shared.length === 1 && geom(shared[0]).kind === 'plane' && (() => {
+              const nS = unit((geom(shared[0]) as Extract<FaceGeometry, { kind: 'plane' }>).n);
+              const otherOfO = facesOf(o.e).find(f => f !== shared[0]);
+              if (!otherOfO || !across) return false;
+              const nO = normalOf(geom(otherOfO), end.x) ?? sheetNormal(faces.get(otherOfO)!, end.x);
+              const nA = normalOf(geom(across), end.x) ?? sheetNormal(faces.get(across)!, end.x);
+              return Math.abs(dot(nO, nS)) < 1e-3 && Math.abs(dot(nA, nS)) < 1e-3;
+            })();
+            const isReflex = !(dot(xe.out, sw?.w ?? [0, 0, 0]) > 1e-6);
+            if (isReflex && kind === 'chamfer' && meet.length === 1 && shared.length === 1 && sw && planarCapCorner && convexAt(xs) === convex0 && across) {
+              const pe = chamferPlaneOf(o.e, usesOf.get(o.e.id)!, end.x, end.v);
+              const po = pe ? chamferPlaneOf(x, usesOf.get(x.id)!, end.x, end.v) : null;
+              const nM = po && pe!.convex === po.convex ? sub(scale(pe!.n, po.fv), scale(po.n, pe!.fv)) : null;
+              if (nM && len(nM) > 1e-12) {
+                const uM = unit(nM);
+                clips.push({ clip: { kind: 'plane', o: end.x, n: uM }, kept: addScaled(end.x, end.out, 1e-3 * Math.max(chainChord, 1e-3 * scaleMM)) });
+                clipped[i] = true;
+                computedPast[i] = { o: end.x, n: uM };
+                continue;
+              }
+            }
+            if (meet.length > 1 || shared.length !== 1 || !sw || isReflex || convexAt(xs) !== convex0 || !across || (!planar && !planarCapCorner)) refuse('CAPABILITY', `[VERTEX_BLEND_UNSUPPORTED] edge ${o.e.name}: it meets another finished edge at its end; blending multiple curved or non-planar edges at a shared vertex is not supported yet`, makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [o.e.name ?? o.e.id], 'Finish meeting curved edges in separate fillet features, or leave one edge out of this corner.'));
+            if (kind === 'chamfer' && planarCapCorner) {
+              const po = chamferPlaneOf(x, usesOf.get(x.id)!, end.x, end.v);
+              if (po) { computedPast[i] = { o: po.a, n: po.n }; continue; }
+            }
             const ga = geom(across!);
             computedPast[i] = ga.kind === 'plane' ? { o: ga.o, n: ga.n } : { o: end.x, n: normalOf(ga, end.x) ?? sheetNormal(faces.get(across!)!, end.x) };
             continue;
@@ -747,19 +792,11 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           const shared = uses.findIndex(u => facesOf(o).includes(u.face.id)), oe = ends(o).find(x => x.v === end.v)!;
           if (dot(oe.out, sides[shared].w) < 1e-9) {
             const oUses = usesOf.get(o.id) ?? [];
-            const planeOf = (ed: Brep['edges'][number], ul: Use[]) => {
-              const [a0, a1] = ends(ed), d = isStraightCurve(ed.curve) ? dir3(a1.x, a0.x) : (a0.v === end.v ? a0.out : neg(a1.out)), sd = intoFaces(ed, ul, end.x, d);
-              const [t0, t1] = chamferLegs(ul[0].face.name, ul[1].face.name, Math.acos(clamp(dot(sd[0].w, sd[1].w), -1, 1)), size, options.chamfer, ed.name ?? ed.id);
-              const a = addScaled(end.x, sd[0].w, t0), raw = cross(sub(addScaled(end.x, sd[1].w, t1), a), d);
-              if (len(raw) <= 1e-12) return null;
-              let n = unit(raw), fv = dotSub(end.x, a, n);
-              if (fv < 0) { n = neg(n); fv = -fv; }
-              return { n, fv, convex: convexAt(sd) };
-            };
-            const okChamferPair = (ul: Use[]) => ul.every(u => u.geometry.kind === 'plane')
-              || (ul.length === 2 && ul.some(u => u.geometry.kind === 'plane') && ul.some(u => u.geometry.kind === 'cylinder'));
-            const pe = kind === 'chamfer' && meeting.length === 1 && uses[shared].geometry.kind === 'plane' && okChamferPair(uses) && okChamferPair(oUses) ? planeOf(e, uses) : null;
-            const po = pe ? planeOf(o, oUses) : null;
+            const canMiter = kind === 'chamfer' && meeting.length === 1 && uses[shared].geometry.kind === 'plane'
+              && ((okChamferPair(uses) && okChamferPair(oUses))
+                || (isPlanarCapChamferPair(e, uses, uses[shared].face.id, end.x) && isPlanarCapChamferPair(o, oUses, uses[shared].face.id, end.x)));
+            const pe = canMiter ? chamferPlaneOf(e, uses, end.x, end.v) : null;
+            const po = pe ? chamferPlaneOf(o, oUses, end.x, end.v) : null;
             const nM = po && pe!.convex === po.convex ? sub(scale(pe!.n, po.fv), scale(po.n, pe!.fv)) : null;
             if (nM && len(nM) > 1e-12) {
               const uM = unit(nM);

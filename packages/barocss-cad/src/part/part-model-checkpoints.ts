@@ -779,8 +779,22 @@ export function resolveSketchResult(
       const endPt = f.end === undefined ? undefined : xyTrack(f.end as CadPartPoint2, 'end');
       const rawSegs = f.segments as CadPartLoopSegment[];
       openChain = rawSegs.map((s, i): ThinChainSegmentInput => {
+        if (isRecord(s) && s.kind === 'nurbs') {
+          if (typeof s.degree !== 'number' || !Number.isInteger(s.degree) || s.degree < 1
+            || !Array.isArray(s.controlPoints) || s.controlPoints.length < s.degree + 1
+            || !Array.isArray(s.knots) || s.knots.length !== s.controlPoints.length + s.degree + 1) {
+            return fail('INPUT', `segment ${i} must be a valid nurbs curve`);
+          }
+          const controlPoints = (s.controlPoints as CadPartPoint2[]).map((p, k) => xyTrack(p, `segment ${i} controlPoints[${k}]`));
+          const knots = (s.knots as unknown[]).map((v, k) => typeof v === 'number' && Number.isFinite(v) ? v : fail('INPUT', `segment ${i} knots[${k}] must be finite`));
+          const weights = s.weights === undefined ? undefined : Array.isArray(s.weights) && s.weights.length === controlPoints.length
+            ? (s.weights as unknown[]).map((v, k) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fail('INPUT', `segment ${i} weights[${k}] must be positive finite`))
+            : fail('INPUT', `segment ${i} weights must match controlPoints length`);
+          const start = s.start !== undefined ? xyTrack(s.start as CadPartPoint2, `segment ${i} start`) : controlPoints[0];
+          return { kind: 'nurbs', start, degree: s.degree, knots, controlPoints, ...(weights ? { weights } : {}) };
+        }
         if (!isRecord(s) || (s.kind !== 'line' && s.kind !== 'arc')) {
-          return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
+          return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a valid nurbs curve`);
         }
         const segEnd = s.end !== undefined ? xyTrack(s.end, `segment ${i} end`)
           : i < rawSegs.length - 1 ? xyTrack(rawSegs[i + 1].start, `segment ${i + 1} start`)
@@ -789,7 +803,7 @@ export function resolveSketchResult(
         if (s.direction === 'ccw' || s.direction === 'cw') {
           return { kind: 'arc', start: xyTrack(s.start, `segment ${i} start`), end: segEnd, center: xyTrack(s.center, `segment ${i} center`), direction: s.direction };
         }
-        return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
+        return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a valid nurbs curve`);
       });
     }
     const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, { outer: openChain }, fail);
