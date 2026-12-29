@@ -57,11 +57,14 @@ BaroCAD v10 DSL Grammar:
   three_point_plane <id> p1=[x,y,z] p2=[x,y,z] p3=[x,y,z] [flip=true]
   tangent_plane <id> on=<bId> face=<name|curved> [angle=<deg>|parallel=<p>] [flip=true]
   sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
-    rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>] | circle r=<e> [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
-    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] | polygon [[x1,y1], ...] [corner_r=<e>]
-    spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
+    rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>] [rot=<deg>] | circle r=<e> [d=<e>] [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>] [rot=<deg>]
+    ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] [rot=<deg>] | ngon sides=<3..64> r=<e> [d=<e>] [flat=true] [corner_r=<e>] [cx=<e> cy=<e>] [rot=<deg>]
+    polygon [[x1,y1], ...] [corner_r=<e>] | spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
+    equation_curve {x="<f(t)>" y="<g(t)>" t=[t0,t1] | y="<f(x)>" x=[x0,x1]} [unit=rad|deg|mm] [close=none|chord|x-axis|y-axis] [samples=<4..64>]
+    move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | close | mirror axis=x|y [at=<e>]
+    offset d=<e> [join=round|miter|bevel] | hole <circle|rect|slot|ellipse|ngon|polygon|offset> ... | hole: <indented move/line/arc/bezier/close>
+    hole_pattern {circular count=<2..512> r=<e> [start=<deg>] [span=360] [align=true|false] | linear count=<2..512> step=[dx,dy]} [cx=<e> cy=<e>] <shape> ...
     # use rect ... r=<e> (analytic 4-line+4-arc) for rounded boxes/bezels instead of faceted polygons
-    move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | close
 
 [Solids, Primitives & Sweeps]
   extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=...] [rot=...] [color=...] [material=...]

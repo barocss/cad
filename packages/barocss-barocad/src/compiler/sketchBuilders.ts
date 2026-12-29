@@ -71,7 +71,14 @@ export function buildPolygonSketchNode(
   if (!Number.isFinite(cornerR) || cornerR <= 0) {
     throw new Error(`polygon corner_r must be a positive finite number, got "${kv.corner_r}"`);
   }
+  return buildRoundedPolygonFromPoints(points, cornerR, plane);
+}
 
+export function buildRoundedPolygonFromPoints(
+  points: readonly [number, number][],
+  cornerR: number,
+  plane: DocPlane,
+): Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }> {
   const n = points.length;
   const segLens: number[] = new Array(n);
   const segDirs: [number, number][] = new Array(n);
@@ -686,9 +693,38 @@ export function offsetSketchToXYPlane(
   forLoft = false,
 ): Extract<ModelNode, { kind: 'sketch' }> {
   const xyPlane: DocPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+  const shiftedHoles = profileNode.holes?.length
+    ? profileNode.holes.map((hole) =>
+        hole.map((seg): LoopSegment => {
+          if (seg.kind === 'line') {
+            return {
+              kind: 'line',
+              start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
+              ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
+            };
+          }
+          if (seg.kind === 'arc') {
+            return {
+              kind: 'arc',
+              start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
+              ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
+              center: [Number(seg.center[0]) + dx, Number(seg.center[1]) + dy],
+              direction: seg.direction,
+            };
+          }
+          return {
+            ...seg,
+            start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
+            controlPoints: seg.controlPoints.map(([x, y]) => [Number(x) + dx, Number(y) + dy] as [number, number]),
+          };
+        }),
+      )
+    : undefined;
+  const holesPatch = shiftedHoles ? { holes: shiftedHoles } : {};
   if (profileNode.profile === 'rectangle' && profileNode.min && profileNode.max) {
     return {
       ...profileNode,
+      ...holesPatch,
       plane: xyPlane,
       min: [Number(profileNode.min[0]) + dx, Number(profileNode.min[1]) + dy],
       max: [Number(profileNode.max[0]) + dx, Number(profileNode.max[1]) + dy],
@@ -697,6 +733,7 @@ export function offsetSketchToXYPlane(
   if (profileNode.profile === 'circle' && profileNode.center) {
     return {
       ...profileNode,
+      ...holesPatch,
       plane: xyPlane,
       center: [Number(profileNode.center[0]) + dx, Number(profileNode.center[1]) + dy],
     };
@@ -704,6 +741,7 @@ export function offsetSketchToXYPlane(
   if (profileNode.profile === 'polygon' && profileNode.points) {
     return {
       ...profileNode,
+      ...holesPatch,
       plane: xyPlane,
       points: profileNode.points.map(([x, y]) => [Number(x) + dx, Number(y) + dy]),
     };
@@ -764,6 +802,7 @@ export function offsetSketchToXYPlane(
     });
     return {
       ...profileNode,
+      ...holesPatch,
       plane: xyPlane,
       segments,
       ...(profileNode.end ? { end: [Number(profileNode.end[0]) + dx, Number(profileNode.end[1]) + dy] as [number, number] } : {}),

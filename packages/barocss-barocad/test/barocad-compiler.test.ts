@@ -14543,3 +14543,247 @@ test('#5829 material finish=turned and legacy machined finishes compile and roun
   assert.equal(res.bodyCount, 1);
   assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
 });
+
+test('Sketch Wave 1: multi-loop holes, hole_pattern (circular & linear), offset, hole offset, ngon, rotated primitives, mirror, and equation_curve round-trip losslessly', () => {
+  // 1. Multi-hole flange: circle + center bore + 6-bolt circular hole_pattern + symmetric extrude
+  const flangeSrc = [
+    'sketch fl on xy:',
+    '  circle r=35',
+    '  hole circle r=10',
+    '  hole_pattern circular count=6 r=22 circle d=5',
+    'extrude flange from fl depth=8 symmetric=true',
+  ].join('\n');
+  const flComp = compileBarocad(flangeSrc);
+  assert.equal(flComp.ok, true, flComp.ok ? '' : flComp.errors.join('; '));
+  if (!flComp.ok) return;
+  const flBody = flComp.evalResult!.bodies[0];
+  const flExpectedVol = (Math.PI * 35 * 35 - Math.PI * 10 * 10 - 6 * Math.PI * 2.5 * 2.5) * 8;
+  assert.ok(Math.abs(flBody.volume - flExpectedVol) < 1e-2, `flange vol=${flBody.volume}, expected=${flExpectedVol}`);
+  assert.ok(Math.abs(flBody.nativeBounds.min[2] - -4) < 1e-4 && Math.abs(flBody.nativeBounds.max[2] - 4) < 1e-4);
+  const flDec = decompileStudioDocToBarocad(flComp.doc);
+  assert.match(flDec, /hole circle r=10/);
+  assert.match(flDec, /hole circle r=2\.5 cx=22/);
+  const flRt = verifyBarocadScript(flangeSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(flRt.ok, true, flRt.errors.join('; '));
+  assert.ok((flRt.roundTripVolRelErr ?? 1) <= 1e-6, `flange rtErr=${flRt.roundTripVolRelErr}`);
+
+  // 2. Linear hole_pattern + diverse hole shapes (slot, rect, ellipse, ngon, polygon) + tilted plane + holed sheet
+  const plateSrc = [
+    'sketch p on xy rot=[20, -15, 10]:',
+    '  rect w=140 h=60 r=6',
+    '  hole_pattern linear count=3 step=[20, 0] cx=-45 cy=15 slot w=10 h=5 rot=90',
+    '  hole rect w=14 h=8 r=2 cx=25 cy=15 rot=25',
+    '  hole ellipse rx=8 ry=4 cx=-30 cy=-15 rot=15',
+    '  hole ngon sides=6 r=6 flat=true cx=10 cy=-15',
+    '  hole polygon [[35, -20], [50, -20], [45, -8]]',
+    'extrude plate from p depth=5',
+  ].join('\n');
+  const plateRt = verifyBarocadScript(plateSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(plateRt.ok, true, plateRt.errors.join('; '));
+  assert.ok((plateRt.roundTripVolRelErr ?? 1) <= 1e-6, `plate rtErr=${plateRt.roundTripVolRelErr}`);
+  const plateComp = compileBarocad(plateSrc);
+  assert.equal(plateComp.ok, true);
+  if (plateComp.ok) {
+    const outerArea = 140 * 60 - (4 - Math.PI) * 36;
+    const slotArea = 5 * 5 + Math.PI * 2.5 * 2.5;
+    const rectHoleArea = 14 * 8 - (4 - Math.PI) * 4;
+    const ellArea = Math.PI * 8 * 4;
+    const hexArea = 6 * 6 * 6 * Math.tan(Math.PI / 6);
+    const triArea = 0.5 * 15 * 12;
+    const expectedVol = (outerArea - 3 * slotArea - rectHoleArea - ellArea - hexArea - triArea) * 5;
+    assert.ok(Math.abs(plateComp.evalResult!.bodies[0].volume - expectedVol) < 0.05, `plate vol=${plateComp.evalResult!.bodies[0].volume}, expected=${expectedVol}`);
+  }
+
+  // Holed sheet + holed revolve
+  const holedSheetRevSrc = [
+    'sketch sh on xy:',
+    '  rect w=80 h=50',
+    '  hole circle r=8 cx=-15 cy=0',
+    '  hole circle r=8 cx=15 cy=0',
+    'sheet brk from sh t=2 r=2 k=0.5',
+    'sketch rv on xz:',
+    '  rect w=20 h=30 cx=30 cy=15',
+    '  hole circle r=4 cx=30 cy=15',
+    'revolve ring from rv axis=z angle=360',
+  ].join('\n');
+  const hsrRt = verifyBarocadScript(holedSheetRevSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(hsrRt.ok, true, hsrRt.errors.join('; '));
+  assert.ok((hsrRt.roundTripVolRelErr ?? 1) <= 1e-6, `hsr rtErr=${hsrRt.roundTripVolRelErr}`);
+
+  // 3. Rounded gasket (hole offset) + outer offset (round & miter on non-convex L-shape) + curved hole: chain
+  const gasketSrc = [
+    'sketch g on xy:',
+    '  rect w=80 h=50 r=8',
+    '  hole offset d=-4',
+    'extrude gasket from g depth=5',
+    'sketch o1 on xy at=[110, 0, 0]:',
+    '  rect w=60 h=40',
+    '  offset d=4 join=round',
+    'extrude expanded from o1 depth=5',
+    'sketch lshape on xy at=[0, 90, 0]:',
+    '  polygon [[0, 0], [40, 0], [40, 14], [14, 14], [14, 40], [0, 40]]',
+    '  offset d=-2 join=miter',
+    'extrude l_inset from lshape depth=4',
+    'sketch curved_g on xy at=[110, 90, 0]:',
+    '  move [0, 0]',
+    '  line [30, 0]',
+    '  arc to=[30, 20] r=10',
+    '  line [0, 20]',
+    '  close',
+    '  hole offset d=-3',
+    'extrude d_frame from curved_g depth=4',
+  ].join('\n');
+  const gComp = compileBarocad(gasketSrc);
+  assert.equal(gComp.ok, true, gComp.ok ? '' : gComp.errors.join('; '));
+  if (!gComp.ok) return;
+  const gasketExpected = ((80 * 50 - (4 - Math.PI) * 64) - (72 * 42 - (4 - Math.PI) * 16)) * 5;
+  const expandedExpected = (68 * 48 - (4 - Math.PI) * 16) * 5;
+  const dFrameExpected = ((30 * 20 + 0.5 * Math.PI * 100) - (27 * 14 + 0.5 * Math.PI * 49)) * 4;
+  assert.ok(Math.abs(gComp.evalResult!.bodies[0].volume - gasketExpected) < 1e-2, `gasket vol=${gComp.evalResult!.bodies[0].volume}, expected=${gasketExpected}`);
+  assert.ok(Math.abs(gComp.evalResult!.bodies[1].volume - expandedExpected) < 1e-2, `expanded vol=${gComp.evalResult!.bodies[1].volume}, expected=${expandedExpected}`);
+  assert.ok(Math.abs(gComp.evalResult!.bodies[2].volume - (36 * 10 + 10 * 26) * 4) < 1e-2, `l_inset vol=${gComp.evalResult!.bodies[2].volume}`);
+  assert.ok(Math.abs(gComp.evalResult!.bodies[3].volume - dFrameExpected) < 1e-2, `d_frame vol=${gComp.evalResult!.bodies[3].volume}, expected=${dFrameExpected}`);
+  const gDec = decompileStudioDocToBarocad(gComp.doc);
+  assert.match(gDec, /hole:/, `expected analytic hole: curve chain in decompiled d_frame:\n${gDec}`);
+  const gRt = verifyBarocadScript(gasketSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(gRt.ok, true, gRt.errors.join('; '));
+  assert.ok((gRt.roundTripVolRelErr ?? 1) <= 1e-6, `gasket/offset rtErr=${gRt.roundTripVolRelErr}`);
+
+  // 4. ngon (flat=true + corner_r) + rotated rect / slot / ellipse
+  const rotSrc = [
+    'sketch hx on xy:',
+    '  ngon sides=6 r=15 flat=true corner_r=2',
+    'extrude hex_nut from hx depth=10',
+    'sketch rr on xy at=[60, 0, 0]:',
+    '  rect w=40 h=20 r=4 rot=30',
+    'extrude rot_rect from rr depth=6',
+    'sketch rs on xy at=[120, 0, 0]:',
+    '  slot w=30 h=10 rot=45',
+    'extrude rot_slot from rs depth=6',
+    'sketch re on xy at=[180, 0, 0]:',
+    '  ellipse rx=25 ry=12 rot=20',
+    'extrude rot_ell from re depth=6',
+  ].join('\n');
+  const rotComp = compileBarocad(rotSrc);
+  assert.equal(rotComp.ok, true, rotComp.ok ? '' : rotComp.errors.join('; '));
+  if (!rotComp.ok) return;
+  const hexB = rotComp.evalResult!.bodies[0];
+  assert.ok(Math.abs((hexB.nativeBounds.max[0] - hexB.nativeBounds.min[0]) - 30) < 1e-4, `hex across-flats=${hexB.nativeBounds.max[0] - hexB.nativeBounds.min[0]}`);
+  const hexExpectedArea = 6 * 15 * 15 * Math.tan(Math.PI / 6) - (6 * Math.tan(Math.PI / 6) - Math.PI) * 4;
+  assert.ok(Math.abs(hexB.volume - hexExpectedArea * 10) < 1e-2, `hex vol=${hexB.volume}, expected=${hexExpectedArea * 10}`);
+  assert.ok(Math.abs(rotComp.evalResult!.bodies[1].volume - (40 * 20 - (4 - Math.PI) * 16) * 6) < 1e-2);
+  assert.ok(Math.abs(rotComp.evalResult!.bodies[2].volume - (20 * 10 + Math.PI * 25) * 6) < 1e-2);
+  assert.ok(Math.abs(rotComp.evalResult!.bodies[3].volume - Math.PI * 25 * 12 * 6) < 0.05);
+  const rotDec = decompileStudioDocToBarocad(rotComp.doc);
+  assert.match(rotDec, /rect w=40 h=20 r=4 rot=30/);
+  assert.match(rotDec, /slot w=30 h=10 rot=45/);
+  assert.match(rotDec, /ellipse rx=25 ry=12 rot=20/);
+  const rotRt = verifyBarocadScript(rotSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(rotRt.ok, true, rotRt.errors.join('; '));
+  assert.ok((rotRt.roundTripVolRelErr ?? 1) <= 1e-6, `rot/ngon rtErr=${rotRt.roundTripVolRelErr}`);
+
+  // 5. In-sketch 2D mirror (arc cw/ccw + bezier + auto-bridged endpoints + hole after mirror)
+  const mirrorSrc = [
+    'sketch m1 on xy:',
+    '  move [0, 0]',
+    '  line [20, 0]',
+    '  arc to=[20, 30] r=15 cw=true',
+    '  line [0, 30]',
+    '  mirror axis=y',
+    'extrude yoke_in from m1 depth=10',
+    'sketch m2 on xy at=[90, 0, 0]:',
+    '  move [0, 0]',
+    '  line [20, 0]',
+    '  arc to=[20, 30] r=15',
+    '  line [0, 30]',
+    '  mirror axis=y',
+    'extrude yoke_out from m2 depth=10',
+    'sketch m3 on xy at=[0, 70, 0]:',
+    '  move [0, 5]',
+    '  bezier c1=[10, 22] c2=[25, 22] to=[35, 5]',
+    '  mirror axis=x at=5',
+    '  hole circle r=4 cx=17.5 cy=5',
+    'extrude lens_blade from m3 depth=6',
+    'sketch m4 on xy at=[90, 70, 0]:',
+    '  move [5, 0]',
+    '  line [20, 0]',
+    '  line [20, 15]',
+    '  line [5, 15]',
+    '  mirror axis=y',
+    'extrude bridged from m4 depth=10',
+  ].join('\n');
+  const mComp = compileBarocad(mirrorSrc);
+  assert.equal(mComp.ok, true, mComp.ok ? '' : mComp.errors.join('; '));
+  if (!mComp.ok) return;
+  const yokeIn = mComp.evalResult!.bodies[0];
+  assert.ok(Math.abs(yokeIn.nativeBounds.min[0] - -20) < 1e-4 && Math.abs(yokeIn.nativeBounds.max[0] - 20) < 1e-4, `yokeIn X=[${yokeIn.nativeBounds.min[0]}, ${yokeIn.nativeBounds.max[0]}]`);
+  assert.ok(Math.abs(yokeIn.volume - (40 * 30 - Math.PI * 15 * 15) * 10) < 1e-2);
+  const yokeOut = mComp.evalResult!.bodies[1];
+  assert.ok(Math.abs(yokeOut.nativeBounds.min[0] - (90 - 35)) < 1e-4 && Math.abs(yokeOut.nativeBounds.max[0] - (90 + 35)) < 1e-4);
+  assert.ok(Math.abs(yokeOut.volume - (40 * 30 + Math.PI * 15 * 15) * 10) < 1e-2);
+  const lensBlade = mComp.evalResult!.bodies[2];
+  assert.ok(Math.abs((lensBlade.nativeBounds.min[1] + lensBlade.nativeBounds.max[1]) / 2 - 75) < 1e-3, 'bezier mirror must be symmetric around y=70+5');
+  assert.ok(Math.abs(mComp.evalResult!.bodies[3].volume - 40 * 15 * 10) < 1e-2);
+  const mRt = verifyBarocadScript(mirrorSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(mRt.ok, true, mRt.errors.join('; '));
+  assert.ok((mRt.roundTripVolRelErr ?? 1) <= 1e-6, `mirror rtErr=${mRt.roundTripVolRelErr}`);
+
+  // 6. equation_curve: parametric (closed + param/let + hole) + explicit (revolve + extrude) + open (thin_extrude + sweep)
+  const eqSrc = [
+    'param cam_r = 22',
+    'let cam_amp = 2.5',
+    'sketch cam_sk on xy:',
+    '  equation_curve x="(cam_r + cam_amp*cos(3*t))*cos(t)" y="(cam_r + cam_amp*cos(3*t))*sin(t)" t=[0, 360] unit=deg',
+    '  hole circle r=6',
+    'extrude tri_cam from cam_sk depth=8',
+    'sketch para_sk on xz at=[80, 0, 0]:',
+    '  equation_curve y="0.02*x*x" x=[0, 20] close=y-axis',
+    'revolve parabolic_dish from para_sk axis=z angle=360',
+    'sketch para_ext_sk on xy at=[140, 0, 0]:',
+    '  equation_curve y="0.02*x*x" x=[0, 20] close=y-axis',
+    'extrude para_wedge from para_ext_sk depth=6',
+  ].join('\n');
+  const eqComp = compileBarocad(eqSrc);
+  assert.equal(eqComp.ok, true, eqComp.ok ? '' : eqComp.errors.join('; '));
+  if (!eqComp.ok) return;
+  const dishVol = eqComp.evalResult!.bodies[1].volume;
+  const dishExpected = Math.PI * 1600; // pi * int_0^8 (y/0.02) dy = 1600*pi
+  assert.ok(Math.abs(dishVol - dishExpected) / dishExpected < 1e-3, `parabolic dish vol=${dishVol}, expected=${dishExpected}`);
+  const wedgeVol = eqComp.evalResult!.bodies[2].volume;
+  // Area between y=0.02*x^2 and y=8 over x=[0,20] is 20*8 - 0.02*(20^3)/3 = 160 - 53.3333 = 106.6667
+  const wedgeExpected = (160 - (0.02 * 8000) / 3) * 6;
+  assert.ok(Math.abs(wedgeVol - wedgeExpected) / wedgeExpected < 1e-3, `parabolic wedge vol=${wedgeVol}, expected=${wedgeExpected}`);
+  const eqDec = decompileStudioDocToBarocad(eqComp.doc);
+  assert.match(eqDec, /equation_curve x="/);
+  assert.match(eqDec, /equation_curve y="0\.02\*x\*x" x=\[0, 20\] close=y-axis/);
+  const eqRt = verifyBarocadScript(eqSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(eqRt.ok, true, eqRt.errors.join('; '));
+  assert.ok((eqRt.roundTripVolRelErr ?? 1) <= 1e-6, `equation_curve rtErr=${eqRt.roundTripVolRelErr}`);
+
+  // Open equation_curve in thin_extrude AND sweep
+  const openEqSrc = [
+    'sketch wave_sk on xy:',
+    '  equation_curve y="5*sin(x*PI/20)" x=[0, 40] close=none',
+    'thin_extrude wave_wall from wave_sk t=2 depth=12',
+    'sketch prof_c on xz at=[0, 50, 0]:',
+    '  circle r=2',
+    'sketch rail_eq on xy at=[0, 50, 0]:',
+    '  equation_curve y="6*sin(x*PI/30)" x=[0, 60] close=none',
+    'sweep wave_tube profile=prof_c path=rail_eq',
+  ].join('\n');
+  const openEqComp = compileBarocad(openEqSrc);
+  assert.equal(openEqComp.ok, true, openEqComp.ok ? '' : openEqComp.errors.join('; '));
+  if (!openEqComp.ok) return;
+  assert.equal(openEqComp.evalResult!.bodies.length, 2);
+  assert.ok(openEqComp.evalResult!.bodies[0].volume > 800, `wave_wall vol=${openEqComp.evalResult!.bodies[0].volume}`);
+  assert.ok(openEqComp.evalResult!.bodies[1].volume > 600, `wave_tube vol=${openEqComp.evalResult!.bodies[1].volume}`);
+  const openEqRt = verifyBarocadRoundTripFixedPoint(openEqSrc, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-2,
+    maxAabbDiffMm: 0.25,
+  });
+  assert.equal(openEqRt.ok, true, openEqRt.errors.join('; '));
+  assert.equal(openEqRt.meshBoundaryEdges, 0);
+  assert.equal(openEqRt.meshNonManifoldEdges, 0);
+  assert.ok(openEqRt.volRelErr < 1e-2, `open equation_curve rtErr=${openEqRt.volRelErr}`);
+});

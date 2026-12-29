@@ -59,15 +59,20 @@ import {
 import { tryEmitPrimitiveOrPipeDomeStrut } from './pipeDomeStrutBuilders.js';
 import { tryEmitScaleTicksStatement } from './scaleTicksBuilder.js';
 import {
-  buildEllipseSketchNode,
   buildPolygonSketchNode,
-  buildSlotSketchNode,
   buildSplineSketchSpec,
   computeProfileRadialExtent,
   offsetSketchToXYPlane,
-  validateAndBuildRectSketch,
 } from './sketchBuilders.js';
-import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand, type SketchCurveChainState } from './sketchCurveChain.js';
+import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
+import {
+  buildEllipseSketchRecord,
+  buildRectSketchRecord,
+  buildSlotSketchRecord,
+  flushPendingHoleChain,
+  tryHandleWave1SketchStatement,
+  type Wave1SketchHost,
+} from './sketchWave1Helpers.js';
 import type {
   AnalyticSectionSpec,
   BodyRecord,
@@ -84,10 +89,7 @@ import type {
 export const MAX_TOTAL_DOC_NODES = 16384;
 
 const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
-const VALID_RECT_KEYS: ReadonlySet<string> = new Set(['w', 'width', 'h', 'height', 'cx', 'cy', 'r']);
-const VALID_RECT_SLOT_KEYS: ReadonlySet<string> = new Set(['w', 'width', 'h', 'height', 'cx', 'cy']);
 const VALID_CIRCLE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'cx', 'cy']);
-const VALID_ELLIPSE_KEYS: ReadonlySet<string> = new Set(['rx', 'a', 'ry', 'b', 'cx', 'cy']);
 const VALID_EXTRUDE_KEYS: ReadonlySet<string> = new Set([
   'depth', 'h', 'height', 'symmetric', 'at', 'rot', 'color', 'material',
 ]);
@@ -185,18 +187,7 @@ export function emitGeometryLines(
     anchors: state.anchorsMap,
     localAnchors,
   };
-  let activeSketch: {
-    id: string;
-    planeName: 'xy' | 'xz' | 'yz';
-    origin: [number, number, number];
-    rot: [number, number, number];
-    tilt: number;
-    plane: DocPlane;
-    planeRef?: number;
-    indent: number;
-    failed?: boolean;
-    curveChain?: SketchCurveChainState;
-  } | null = null;
+  let activeSketch: Wave1SketchHost | null = null;
 
   for (const { lineNo, indent, text } of lines) {
     try {
@@ -211,30 +202,25 @@ export function emitGeometryLines(
         }
         const plane = activeSketch.plane;
         try {
-          if (isCurveChainSketchCommand(text)) {
+          if (
+            tryHandleWave1SketchStatement(
+              text,
+              indent,
+              env,
+              state.paramEnv,
+              activeSketch,
+              sketches,
+              failedSketches,
+              state.errors,
+            )
+          ) {
+            // handled by Wave 1 sketch helper (ngon, equation_curve, offset, mirror, hole, hole_pattern)
+          } else if (isCurveChainSketchCommand(text)) {
             applyCurveChainCommand(text, env, activeSketch, sketches);
           } else if (activeSketch.curveChain) {
             throw new Error('Cannot mix single-primitive sketch statements with curve chain commands');
           } else if (/^rect\b/i.test(text)) {
-            const kv = parseKvArgs(text.replace(/^rect\b/i, ''));
-            assertAllowedKvKeys(kv, VALID_RECT_KEYS, 'rect');
-            const wRaw = kv.w ?? kv.width;
-            const hRaw = kv.h ?? kv.height;
-            if (wRaw === undefined || hRaw === undefined) throw new Error('rect requires w=<mm> and h=<mm>');
-            const w = evalLengthExpr(wRaw, env, 'rect w');
-            const h = evalLengthExpr(hRaw, env, 'rect h');
-            const r = kv.r !== undefined ? evalLengthExpr(kv.r, env, 'rect r') : 0;
-            const cx = kv.cx ? evalLengthExpr(kv.cx, env, 'rect cx') : 0;
-            const cy = kv.cy ? evalLengthExpr(kv.cy, env, 'rect cy') : 0;
-            const built = validateAndBuildRectSketch(w, h, r, cx, cy, plane);
-            sketches.set(activeSketch.id, {
-              planeName: activeSketch.planeName,
-              origin: activeSketch.origin,
-              rot: activeSketch.rot,
-              tilt: activeSketch.tilt,
-              plane,
-              ...built,
-            });
+            sketches.set(activeSketch.id, buildRectSketchRecord(text.replace(/^rect\b/i, ''), env, activeSketch));
           } else if (/^circle\b/i.test(text)) {
             const kv = parseKvArgs(text.replace(/^circle\b/i, ''));
             assertAllowedKvKeys(kv, VALID_CIRCLE_KEYS, 'circle');
@@ -256,49 +242,9 @@ export function emitGeometryLines(
               profileNode: { kind: 'sketch', profile: 'circle', center: [cx, cy], radius: r, plane },
             });
           } else if (/^slot\b/i.test(text)) {
-            const kv = parseKvArgs(text.replace(/^slot\b/i, ''));
-            assertAllowedKvKeys(kv, VALID_RECT_SLOT_KEYS, 'slot');
-            const wRaw = kv.w ?? kv.width;
-            const hRaw = kv.h ?? kv.height;
-            if (wRaw === undefined || hRaw === undefined) throw new Error('slot requires w=<mm> and h=<mm>');
-            const w = evalLengthExpr(wRaw, env, 'slot w');
-            const h = evalLengthExpr(hRaw, env, 'slot h');
-            const cx = kv.cx ? evalLengthExpr(kv.cx, env, 'slot cx') : 0;
-            const cy = kv.cy ? evalLengthExpr(kv.cy, env, 'slot cy') : 0;
-            if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
-              throw new Error('slot requires positive w and h');
-            }
-            sketches.set(activeSketch.id, {
-              planeName: activeSketch.planeName,
-              origin: activeSketch.origin,
-              rot: activeSketch.rot,
-              tilt: activeSketch.tilt,
-              plane,
-              analyticSpec: { kind: 'slot', w, h, cx, cy },
-              profileNode: buildSlotSketchNode(w, h, cx, cy, plane),
-            });
+            sketches.set(activeSketch.id, buildSlotSketchRecord(text.replace(/^slot\b/i, ''), env, activeSketch));
           } else if (/^ellipse\b/i.test(text)) {
-            const kv = parseKvArgs(text.replace(/^ellipse\b/i, ''));
-            assertAllowedKvKeys(kv, VALID_ELLIPSE_KEYS, 'ellipse');
-            const rxRaw = kv.rx ?? kv.a;
-            const ryRaw = kv.ry ?? kv.b;
-            if (rxRaw === undefined || ryRaw === undefined) throw new Error('ellipse requires rx=<mm> and ry=<mm>');
-            const rx = evalLengthExpr(rxRaw, env, 'ellipse rx');
-            const ry = evalLengthExpr(ryRaw, env, 'ellipse ry');
-            const cx = kv.cx ? evalLengthExpr(kv.cx, env, 'ellipse cx') : 0;
-            const cy = kv.cy ? evalLengthExpr(kv.cy, env, 'ellipse cy') : 0;
-            if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 0 || ry <= 0) {
-              throw new Error('ellipse requires positive rx and ry');
-            }
-            sketches.set(activeSketch.id, {
-              planeName: activeSketch.planeName,
-              origin: activeSketch.origin,
-              rot: activeSketch.rot,
-              tilt: activeSketch.tilt,
-              plane,
-              analyticSpec: { kind: 'ellipse', rx, ry, cx, cy },
-              profileNode: buildEllipseSketchNode(rx, ry, cx, cy, plane),
-            });
+            sketches.set(activeSketch.id, buildEllipseSketchRecord(text.replace(/^ellipse\b/i, ''), env, activeSketch));
           } else if (/^path\b/i.test(text)) {
             const parsedPath = parsePathSpec(text.replace(/^path\b\s*/i, ''), env, plane, activeSketch.rot);
             sketches.set(activeSketch.id, {
@@ -352,6 +298,7 @@ export function emitGeometryLines(
         }
         continue;
       }
+      flushPendingHoleChain(activeSketch, sketches, failedSketches, state.errors);
       flushCurveChainSketch(activeSketch, sketches, failedSketches, state.errors);
       activeSketch = null;
 
@@ -872,6 +819,7 @@ export function emitGeometryLines(
     }
   }
 
+  flushPendingHoleChain(activeSketch, sketches, failedSketches, state.errors);
   flushCurveChainSketch(activeSketch, sketches, failedSketches, state.errors);
   const tailLineNo = lines.length > 0 ? lines[lines.length - 1].lineNo : undefined;
   for (const [childId, rec] of localBodies) {

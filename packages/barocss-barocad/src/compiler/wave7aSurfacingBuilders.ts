@@ -658,6 +658,8 @@ function emitThinExtrude(
     }
     const pts2 = sk.profileNode.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
     thinProfileNode = buildFilletedOpenPathLoopNode(pts2, sk.pathCornerR, sk.plane);
+  } else if (sk.profileNode.profile !== 'curve' && sk.splineSweepPath && sk.isPath) {
+    thinProfileNode = { kind: 'sketch', profile: 'curve', curves: [sk.splineSweepPath], closed: false, plane: sk.plane };
   }
   const skIdx = ctx.pushNode(thinProfileNode);
   const node: Extract<ModelNode, { kind: 'thin-extrude' }> = {
