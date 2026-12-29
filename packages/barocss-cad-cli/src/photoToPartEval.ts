@@ -629,9 +629,11 @@ export async function renderCorpusReferencePhotoPng(
   spec: PhotoToPartCorpusCaseSpec,
   size = 256,
 ): Promise<RenderedReferencePhoto> {
-  if (!spec || typeof spec !== 'object') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('spec must be a valid PhotoToPartCorpusCaseSpec');
   }
+  assertNoForbiddenKeysDeep(spec, 'spec');
+  assertSafeCaseId(spec.id, 'spec.id');
   const safeSize = validateRenderSize(size);
   const gtDoc = spec.buildGroundTruthDoc();
   const ev = evaluateDoc(gtDoc, 0, 8, false);
@@ -678,14 +680,18 @@ export async function runPhotoToPartCase(
   spec: PhotoToPartCorpusCaseSpec,
   options: RunPhotoToPartCaseOptions = {},
 ): Promise<PhotoToPartCaseExecution> {
-  if (!spec || typeof spec !== 'object') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('spec must be a valid PhotoToPartCorpusCaseSpec');
   }
+  assertNoForbiddenKeysDeep(spec, 'spec');
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new RangeError('options must be a plain object');
   }
   assertNoForbiddenKeysDeep(options, 'options');
   assertSafeCaseId(spec.id, 'spec.id');
+  if (options.reconstructCase !== undefined && typeof options.reconstructCase !== 'function') {
+    throw new RangeError('reconstructCase must be a function when provided');
+  }
 
   const renderSize = validateRenderSize(options.renderSize);
   const alignMode = validateAlignMode(options.alignMode);
@@ -702,6 +708,9 @@ export async function runPhotoToPartCase(
 
   if (options.reconstructCase) {
     const out = await options.reconstructCase(spec, refPhoto);
+    if (out && typeof out === 'object') {
+      assertNoForbiddenKeysDeep(out, 'reconstructCase()');
+    }
     if (isStudioDocLike(out)) {
       candidateDoc = out;
     } else if (out && typeof out === 'object' && isStudioDocLike(out.doc)) {
@@ -884,6 +893,9 @@ export async function runPhotoToPartCorpus(
     throw new RangeError('runPhotoToPartCorpus options must be a plain object');
   }
   assertNoForbiddenKeysDeep(options, 'options');
+  if (options.reconstructCase !== undefined && typeof options.reconstructCase !== 'function') {
+    throw new RangeError('reconstructCase must be a function when provided');
+  }
 
   const renderSize = validateRenderSize(options.renderSize);
   const alignMode = validateAlignMode(options.alignMode);

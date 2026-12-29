@@ -252,5 +252,52 @@ describe('evaluatePhotoToPartCorpus (#4824)', () => {
     );
     await assert.rejects(() => runPhotoToPartCorpus({ difficulties: ['impossible' as never] }), /difficulties\[0\]/);
     await assert.rejects(() => renderCorpusReferencePhotoPng(spec0, Number.NaN), /renderSize/);
+
+    // R2 hardening: non-function reconstructCase fails upfront with RangeError (never raw TypeError)
+    await assert.rejects(
+      () => runPhotoToPartCorpus({ caseIds: ['simple-mounting-plate'], reconstructCase: 'not-a-fn' as never }),
+      (err: unknown) => err instanceof RangeError && /reconstructCase must be a function/.test(err.message),
+    );
+    await assert.rejects(
+      () => runPhotoToPartCase(spec0, { reconstructCase: 123 as never }),
+      (err: unknown) => err instanceof RangeError && /reconstructCase must be a function/.test(err.message),
+    );
+
+    // R2 hardening: prototype-polluting keys in reconstructCase return value / doc.parameters and spec objects
+    for (const key of forbiddenKeys) {
+      await assert.rejects(
+        () =>
+          runPhotoToPartCase(spec0, {
+            renderSize: 64,
+            reconstructCase: () => {
+              const poisoned = spec0.buildReferenceParametricDoc();
+              Object.defineProperty(poisoned.parameters, key, { value: 99, enumerable: true, configurable: true });
+              return poisoned;
+            },
+          }),
+        (err: unknown) => err instanceof RangeError && /forbidden prototype-polluting key/.test(err.message),
+      );
+      await assert.rejects(
+        () =>
+          runPhotoToPartCase(spec0, {
+            renderSize: 64,
+            reconstructCase: () => {
+              const wrapper: Record<string, unknown> = { doc: spec0.buildReferenceParametricDoc() };
+              Object.defineProperty(wrapper, key, { value: 1, enumerable: true, configurable: true });
+              return wrapper as never;
+            },
+          }),
+        (err: unknown) => err instanceof RangeError && /forbidden prototype-polluting key/.test(err.message),
+      );
+      const poisonedSpec = { ...spec0, anchorsMm: JSON.parse(`{"plate_len":80,"${key}":1}`) };
+      await assert.rejects(
+        () => runPhotoToPartCase(poisonedSpec as never, { renderSize: 64 }),
+        (err: unknown) => err instanceof RangeError && /forbidden prototype-polluting key/.test(err.message),
+      );
+      await assert.rejects(
+        () => renderCorpusReferencePhotoPng(poisonedSpec as never, 64),
+        (err: unknown) => err instanceof RangeError && /forbidden prototype-polluting key/.test(err.message),
+      );
+    }
   });
 });
