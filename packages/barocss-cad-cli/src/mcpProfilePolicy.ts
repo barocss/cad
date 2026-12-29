@@ -2,6 +2,13 @@
 // Pure TypeScript, zero heavy runtime imports (matches mcpProfiles.ts).
 
 import type { McpProfileName, McpToolSideEffect } from './mcpProfiles.js';
+import {
+  BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS,
+  createDefaultAutonomyToolRegistry,
+  type AutonomyToolRegistry,
+  type ToolRiskDescriptor,
+  type ToolRiskTier,
+} from '@barocss/cad-model/commands/autonomyPolicy';
 
 export type McpPolicyDomain = 'assembly' | 'robot' | 'optimization';
 
@@ -129,4 +136,18 @@ export function verifyCatalogPolicyAlignment(catalogToolNames: readonly string[]
     missingInCatalog,
     unmappedPolicyCandidates,
   };
+}
+
+const MCP_RISK_BY_NAME: ReadonlyMap<string, ToolRiskDescriptor> = new Map(
+  BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS.map((entry) => [entry.name, entry]),
+);
+
+/** Returns the classified autonomy risk tier for a known MCP tool, or `undefined` if unclassified. */
+export function getMcpToolRiskTier(toolName: string): ToolRiskTier | undefined {
+  return MCP_RISK_BY_NAME.get(toolName)?.riskTier;
+}
+
+/** Builds a strict `AutonomyToolRegistry` preloaded with classified MCP & manufacturing tool risk tiers (#4973). */
+export function createMcpAutonomyToolRegistry(): AutonomyToolRegistry {
+  return createDefaultAutonomyToolRegistry();
 }
