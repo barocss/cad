@@ -10,6 +10,7 @@ import { resolvePointRefOrVec3, tryEmitAnchorStatement, tryEmitCalloutStatement 
 import { containsAssemblyQuery, type DeferredAssemblyCheckSpec } from '../assemblyClearance.js';
 import { emitScopedBodyWithMirror } from './placeTransforms.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
+import { tryEmitEdgeSetLetDeclaration, type EdgeSetBinding } from './precisionEdgeSelectors.js';
 import { tryEmitFlexPipeStatement } from './flexPipeBuilders.js';
 import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
@@ -112,6 +113,7 @@ export interface GeometryEmitterState {
   readonly topEnv: Record<string, number>;
   readonly paramEnv: Record<string, number>;
   readonly declaredTopVars: Set<string>;
+  readonly topEdgeSets?: Map<string, EdgeSetBinding>;
   readonly params: BarocadParam[];
   readonly checks: BarocadCheckResult[];
   readonly deferredAssemblyChecks?: DeferredAssemblyCheckSpec[];
@@ -183,6 +185,8 @@ export function emitGeometryLines(
     ? cloneEnvWithSymbols(state.topEnv)
     : state.topEnv;
   const declaredVars: Set<string> = scope.isPartScope ? new Set(state.declaredTopVars) : state.declaredTopVars;
+  const topEdgeSets = state.topEdgeSets ?? new Map<string, EdgeSetBinding>();
+  const edgeSetBindings: Map<string, EdgeSetBinding> = scope.isPartScope ? new Map(topEdgeSets) : topEdgeSets;
   const sketches = new Map<string, SketchRecord>();
   const planes = new Map<string, PlaneRecord>();
   const failedSketches = new Set<string>();
@@ -355,6 +359,18 @@ export function emitGeometryLines(
       flushGcsSketch(activeSketch, sketches, failedSketches, state.errors);
       activeSketch = null;
 
+      if (
+        tryEmitEdgeSetLetDeclaration(
+          text,
+          lineNo,
+          indent,
+          env,
+          declaredVars,
+          edgeSetBindings,
+        )
+      ) {
+        continue;
+      }
       if (
         tryEmitParamLetOrFnDeclaration(
           text,
@@ -890,7 +906,7 @@ export function emitGeometryLines(
       if (tryEmitFrameStatement(text, env, anchorScope, sliceCtx, localBodies)) {
         continue;
       }
-      if (tryEmitBodyModifierStatement(lineNo, text, env, scope, sliceCtx, localBodies)) {
+      if (tryEmitBodyModifierStatement(lineNo, text, env, scope, sliceCtx, localBodies, indent, edgeSetBindings)) {
         if (/^shell\s+[A-Za-z_][A-Za-z0-9_]*\b/i.test(text) && /\bopen\s*=\s*(?:["']?\s*\[\s*\]\s*["']?)/i.test(text)) {
           const warnMsg = `Line ${lineNo}: Empty shell open list [] treated as open=none (use open=none for a closed hollow shell)`;
           if (!sliceCtx.warnings.some((w) => w.includes('Empty shell open list []'))) {

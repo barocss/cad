@@ -216,6 +216,11 @@ export const VALID_FILLET_KEYS: ReadonlySet<string> = new Set([
 export const VALID_CHAMFER_KEYS: ReadonlySet<string> = new Set([
   'd',
   'distance',
+  'd1',
+  'd2',
+  'angle',
+  'along',
+  'flip',
   'edges',
 ]);
 
@@ -321,6 +326,7 @@ export type BarocadEdgeFilter =
   | 'left'
   | 'right'
   | 'vertical'
+  | 'horizontal'
   | 'outer'
   | 'junction'
   | 'concave'
@@ -334,6 +340,7 @@ export const VALID_EDGE_FILTERS: ReadonlySet<BarocadEdgeFilter> = new Set([
   'left',
   'right',
   'vertical',
+  'horizontal',
   'outer',
   'junction',
   'concave',

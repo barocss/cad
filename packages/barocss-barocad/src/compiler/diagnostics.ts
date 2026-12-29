@@ -356,6 +356,22 @@ export function classifyBarocadWarning(
       },
     };
   }
+  if (/\brecovered straight edge\s+"[^"]+"\s+via linear overrun\b/i.test(msg)) {
+    const midMatch = msg.match(/recommended midpoint\s+\[([^\]]+)\]/i);
+    return {
+      kind: 'geometry_clamped',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'edges',
+        hint: midMatch
+          ? `Update edges=near(...) coordinate to the recommended edge midpoint [${midMatch[1]}].`
+          : 'Update edges=near(...) coordinate to lie directly on the target edge.',
+      },
+    };
+  }
   if (/\b(?:clamped to|exceeds segment limit)\b/i.test(msg)) {
     const clampedParam = msg.match(/\b(bend_r|corner_r)\b/i)?.[1]?.toLowerCase();
     return {

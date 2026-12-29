@@ -18,6 +18,7 @@ import {
   type DeferredAssemblyCheckSpec,
 } from './assemblyClearance.js';
 import { emitGeometryLines, type GeometryEmitterState } from './compiler/geometryScopeEmitter.js';
+import type { EdgeSetBinding } from './compiler/precisionEdgeSelectors.js';
 import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js';
 import type { BarocadDriveRow } from './compiler/driveHardwareBuilders.js';
 import type { BarocadOringRow } from './compiler/linkageHardwareBuilders.js';
@@ -90,6 +91,7 @@ export function compileBarocad(
   const topEnv: Record<string, number> = {};
   const paramEnv: Record<string, number> = {};
   const declaredTopVars = new Set<string>();
+  const topEdgeSets = new Map<string, EdgeSetBinding>();
   const nodes: ModelNode[] = [];
   const emittedBodies = new Map<string, BodyRecord>();
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
@@ -114,6 +116,7 @@ export function compileBarocad(
     topEnv,
     paramEnv,
     declaredTopVars,
+    topEdgeSets,
     params,
     checks,
     deferredAssemblyChecks,
