@@ -48,8 +48,10 @@ export interface AssemblyPairClearance {
   readonly minClearanceMm: number;
   readonly interferenceVolumeMm3: number;
   readonly status: BarocadClearanceStatus;
-  /** True when BVH narrowphase proved interference but exact Boolean volume was deferred due to budget exhaustion. */
+  /** True when BVH narrowphase proved interference but exact Boolean volume was deferred due to budget or complexity cap. */
   readonly volumeDeferred?: boolean;
+  /** True when the pair interferes but exact Boolean intersection volume was deferred (complexity cap or budget). */
+  readonly exactVolumeDeferred?: boolean;
   /** Provenance of `interferenceVolumeMm3` on interfering pairs. */
   readonly exactVolumeStatus?: ExactInterferenceVolumeStatus;
   /** Exact Boolean volume in mm³, or `null` when deferred/unmeasured on an interfering pair. */
@@ -97,6 +99,7 @@ export interface AssemblyClearanceReport {
   readonly hasInterference: boolean;
   readonly exactBudgetExceeded?: boolean;
   readonly exactVolumeDeferredCount?: number;
+  readonly warnings?: readonly string[];
   readonly coplanarOverlaps?: readonly CoplanarOverlapEntry[];
 }
 
@@ -229,7 +232,18 @@ interface MeasuredPairResult {
   readonly interferenceVolumeMm3: number;
   readonly interfering: boolean;
   readonly volumeDeferred?: boolean;
+  readonly exactVolumeDeferred?: boolean;
   readonly exactVolumeStatus?: ExactInterferenceVolumeStatus;
+}
+
+function brepHasCurvedFace(brep: Brep): boolean {
+  for (let i = 0; i < brep.faces.length; i++) {
+    const f = brep.faces[i];
+    if (f.analytic?.kind === 'plane') continue;
+    if (f.surface.kind === 'surface' && f.surface.degreeU === 1 && f.surface.degreeV === 1) continue;
+    return true;
+  }
+  return false;
 }
 
 interface ExactBudgetState {
@@ -290,6 +304,7 @@ function measurePreparedPair(
           interferenceVolumeMm3: 0,
           interfering: true,
           volumeDeferred: true,
+          exactVolumeDeferred: true,
           exactVolumeStatus: 'deferred_budget',
         };
       }
@@ -316,10 +331,25 @@ function measurePreparedPair(
   // Fast Stage-2 path: when display-mesh BVH already proved overlap/containment, run deadline-bounded
   // exact B-Rep intersection directly without re-tessellating high-poly bodies inside measureMinClearance.
   if (bvhProvedOverlap) {
+    const facePairProduct = brepA.faces.length * brepB.faces.length;
+    if (facePairProduct > 4096 && (brepHasCurvedFace(brepA) || brepHasCurvedFace(brepB))) {
+      if (exactBudgetState) {
+        exactBudgetState.deferredCount++;
+        exactBudgetState.budgetExceeded = true;
+      }
+      return {
+        minClearanceMm: 0,
+        interferenceVolumeMm3: 0,
+        interfering: true,
+        volumeDeferred: true,
+        exactVolumeDeferred: true,
+        exactVolumeStatus: 'deferred_budget',
+      };
+    }
     try {
       const inter = booleanAnalytic(brepA, brepB, 'intersection', {
         id: 'asm_inter',
-        ...(effectiveBooleanBudgetMs !== undefined ? { budgetMs: effectiveBooleanBudgetMs } : {}),
+        budgetMs: effectiveBooleanBudgetMs ?? 1500,
       });
       const vol = inter.bodies.length > 0 && inter.faces.length > 0 ? brepMassProperties(inter, 1).volume : 0;
       if (Number.isFinite(vol) && vol > interferenceVolTol) {
@@ -340,6 +370,7 @@ function measurePreparedPair(
           interferenceVolumeMm3: 0,
           interfering: true,
           volumeDeferred: true,
+          exactVolumeDeferred: true,
           exactVolumeStatus: 'deferred_budget',
         };
       }
@@ -355,44 +386,23 @@ function measurePreparedPair(
   const res = measureMinClearance(brepA, brepB, {
     touchToleranceMm: touchTol,
     exactCurvedBoolean: runExactBoolean,
+    computeExactVolume: true,
     ...(segmentsPerQuarter !== undefined ? { segmentsPerQuarter } : {}),
-    ...(effectiveBooleanBudgetMs !== undefined ? { pairBudgetMs: effectiveBooleanBudgetMs } : {}),
+    pairBudgetMs: effectiveBooleanBudgetMs ?? 1500,
   });
-  let rawVol = 0;
-  let exactKnown = Boolean(res.exactBooleanChecked);
-  let volumeDeferred = false;
-  if (res.exactBooleanChecked) {
-    rawVol = res.exactIntersectionVolumeMm3 ?? 0;
-  } else if (res.interfering) {
-    try {
-      const inter = booleanAnalytic(brepA, brepB, 'intersection', {
-        id: 'asm_inter',
-        ...(effectiveBooleanBudgetMs !== undefined ? { budgetMs: effectiveBooleanBudgetMs } : {}),
-      });
-      exactKnown = true;
-      if (inter.bodies.length > 0 && inter.faces.length > 0) {
-        const vol = brepMassProperties(inter, 1).volume;
-        rawVol = Number.isFinite(vol) && vol > 0 ? vol : 0;
-      } else {
-        rawVol = 0;
-      }
-    } catch (err) {
-      exactKnown = false;
-      rawVol = 0;
-      if (isBooleanBudgetError(err)) {
-        volumeDeferred = true;
-        if (exactBudgetState) {
-          exactBudgetState.deferredCount++;
-          exactBudgetState.budgetExceeded = true;
-        }
-      }
-    }
-  }
+  const exactKnown = Boolean(res.exactBooleanChecked);
+  const rawVol = res.exactBooleanChecked ? (res.exactIntersectionVolumeMm3 ?? 0) : 0;
   if (exactBudgetState) {
     exactBudgetState.spentMs += nowMs() - stage2T0;
   }
   const interferenceVolumeMm3 = Number.isFinite(rawVol) && rawVol > interferenceVolTol ? rawVol : 0;
   const interfering = interferenceVolumeMm3 > 0 || (res.interfering && !exactKnown);
+  const volumeDeferred = interfering && Boolean(res.exactVolumeDeferred);
+  const exactVolumeDeferred = interfering && (!exactKnown || Boolean(res.exactVolumeDeferred));
+  if (volumeDeferred && exactBudgetState) {
+    exactBudgetState.deferredCount++;
+    exactBudgetState.budgetExceeded = true;
+  }
   const rawDist = res.minClearanceMm;
   const minClearanceMm = interfering
     ? 0
@@ -413,6 +423,7 @@ function measurePreparedPair(
     interferenceVolumeMm3,
     interfering,
     ...(volumeDeferred ? { volumeDeferred: true } : {}),
+    ...(exactVolumeDeferred ? { exactVolumeDeferred: true } : {}),
     ...(exactVolumeStatus ? { exactVolumeStatus } : {}),
   };
 }
@@ -702,7 +713,8 @@ export function analyzeBarocadAssemblyClearance(
     } else {
       status = 'clear';
     }
-    const isUnmeasured = Boolean(measured.volumeDeferred || measured.exactVolumeStatus === 'unavailable');
+    const isDeferred = Boolean(measured.volumeDeferred || measured.exactVolumeDeferred);
+    const isUnmeasured = Boolean(isDeferred || measured.exactVolumeStatus === 'unavailable');
     const entry: AssemblyPairClearance = {
       bodyA: a.id,
       bodyB: b.id,
@@ -710,6 +722,7 @@ export function analyzeBarocadAssemblyClearance(
       interferenceVolumeMm3: measured.interferenceVolumeMm3,
       status,
       ...(measured.volumeDeferred ? { volumeDeferred: true } : {}),
+      ...(isDeferred ? { exactVolumeDeferred: true } : {}),
       ...(status === 'interference' && measured.exactVolumeStatus ? {
         exactVolumeStatus: measured.exactVolumeStatus,
         exactVolumeMm3: isUnmeasured ? null : measured.interferenceVolumeMm3,
@@ -742,9 +755,21 @@ export function analyzeBarocadAssemblyClearance(
   }
 
   const coplanarOverlaps = detectCoplanarOverlaps(bodies, coplanarPairs);
-  const deferredPairCount = overlappingPairs.filter((p) => p.volumeDeferred || p.exactVolumeStatus === 'deferred_budget').length;
-  const exactVolumeDeferredCount = Math.max(deferredPairCount, exactBudgetState?.deferredCount ?? 0);
+  const deferredPairs = overlappingPairs.filter(
+    (p) => p.volumeDeferred || p.exactVolumeDeferred || p.exactVolumeStatus === 'deferred_budget',
+  );
+  const exactVolumeDeferredCount = Math.max(deferredPairs.length, exactBudgetState?.deferredCount ?? 0);
   const exactBudgetExceeded = Boolean(exactVolumeDeferredCount > 0 || exactBudgetState?.budgetExceeded);
+  const warnings: string[] = [];
+  if (exactVolumeDeferredCount > 0) {
+    const deferredList = deferredPairs
+      .slice(0, 5)
+      .map((p) => `${p.bodyA} <-> ${p.bodyB}`)
+      .join(', ');
+    warnings.push(
+      `Exact interference volume deferred on ${exactVolumeDeferredCount} colliding pair(s) (complexity cap or budget): ${deferredList}. Reported interferenceVolumeMm3=0 does not imply zero collision.`,
+    );
+  }
   return {
     pairs,
     overlappingPairs,
@@ -754,7 +779,7 @@ export function analyzeBarocadAssemblyClearance(
     totalInterferenceVolumeMm3,
     hasInterference,
     ...(exactBudgetExceeded ? { exactBudgetExceeded: true } : {}),
-    ...(exactVolumeDeferredCount > 0 ? { exactVolumeDeferredCount } : {}),
+    ...(exactVolumeDeferredCount > 0 ? { exactVolumeDeferredCount, warnings } : {}),
     ...(coplanarOverlaps.length > 0 ? { coplanarOverlaps } : {}),
   };
 }
@@ -770,6 +795,7 @@ export function evaluateDeferredAssemblyChecks(
   evalRes: EvalResult,
   checksOut: BarocadCheckResult[],
   errorsOut: string[],
+  warningsOut?: string[],
 ): void {
   evaluateDeferredAssemblyChecksImpl(deferredChecks, doc, emittedBodies, evalRes, checksOut, errorsOut, {
     buildPreparedBodies: buildPreparedBodiesFromDoc,
@@ -777,5 +803,5 @@ export function evaluateDeferredAssemblyChecks(
     pairKey: pairSetKey,
     touchTolMm: DEFAULT_TOUCH_TOL_MM,
     interferenceVolTolMm3: DEFAULT_INTERFERENCE_VOL_TOL_MM3,
-  });
+  }, warningsOut);
 }

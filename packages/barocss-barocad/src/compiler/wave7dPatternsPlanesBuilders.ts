@@ -18,6 +18,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { evaluateConstructionPlaneNode, partBreps } from '@barocss/cad-model/engine';
 import { buildFaceSigMap, resolveAlias, resolveFaceNameOnBody, splitTargetAndAlias, unquote } from './directShapingBuilders.js';
+import { resolveSingleSemanticEdgeOnBody } from './semanticRefHelpers.js';
 import {
   assertAllowedKvKeys,
   cross3,
@@ -219,21 +220,7 @@ function resolveOptionalSource(
 }
 
 function resolveEdgeNameOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string): string {
-  const cleaned = unquote(rawToken);
-  if (!cleaned) throw new Error(`${construct} requires a non-empty edge name`);
-  for (const e of body.mesh.edges) {
-    if (e.names.includes(cleaned)) return cleaned;
-  }
-  const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
-  const matches = new Set<string>();
-  for (const e of body.mesh.edges) {
-    for (const nm of e.names) {
-      if (nm.replace(/\bn\d+\./g, '') === reqSuffix) matches.add(nm);
-    }
-  }
-  if (matches.size === 1) return [...matches][0];
-  if (matches.size > 1) throw new Error(`${construct} edge "${cleaned}" on "${targetId}" is ambiguous`);
-  throw new Error(`${construct} could not find edge "${cleaned}" on "${targetId}"`);
+  return resolveSingleSemanticEdgeOnBody(body, rawToken, targetId, construct);
 }
 
 function resolveCurvedFaceOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string, requireCurved = true): string {

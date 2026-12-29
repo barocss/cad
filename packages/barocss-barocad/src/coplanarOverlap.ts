@@ -30,6 +30,8 @@ export interface CoplanarBodyInput {
     readonly positions: ArrayLike<number>;
     readonly indices: ArrayLike<number>;
     readonly normals?: ArrayLike<number>;
+    readonly faceOfVertex?: ArrayLike<number>;
+    readonly faces?: ReadonlyArray<{ readonly kind?: string }>;
   };
 }
 
@@ -208,13 +210,20 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
   const pos = mesh.positions;
   const ind = mesh.indices;
   const vNorms = mesh.normals;
+  const fov = mesh.faceOfVertex;
+  const meshFaces = mesh.faces;
   const clusters: PlaneCluster[] = [];
   const normalGrid = new Map<number, PlaneCluster[]>();
 
   for (let t = 0; t + 2 < ind.length; t += 3) {
-    const i0 = ind[t] * 3;
-    const i1 = ind[t + 1] * 3;
-    const i2 = ind[t + 2] * 3;
+    const v0 = ind[t], v1 = ind[t + 1], v2 = ind[t + 2];
+    if (fov && meshFaces) {
+      const fIdx = fov[v0];
+      if (fIdx >= 0 && fIdx < meshFaces.length && meshFaces[fIdx]?.kind === 'curved') continue;
+    }
+    const i0 = v0 * 3;
+    const i1 = v1 * 3;
+    const i2 = v2 * 3;
     if (i0 < 0 || i1 < 0 || i2 < 0 || i0 + 2 >= pos.length || i1 + 2 >= pos.length || i2 + 2 >= pos.length) continue;
     const p0x = pos[i0], p0y = pos[i0 + 1], p0z = pos[i0 + 2];
     const p1x = pos[i1], p1y = pos[i1 + 1], p1z = pos[i1 + 2];

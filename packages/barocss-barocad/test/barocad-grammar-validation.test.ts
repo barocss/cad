@@ -23,6 +23,7 @@ import {
 } from '../src/glyphs.js';
 import { solveFlexPipeCenterline } from '../src/flexPipeSolver.js';
 import { evaluateBarocadExprDetailed } from '../src/expr.js';
+import { resolveAssemblyQueryAggregate } from '../src/assemblyClearance.js';
 import {
   resolvePersistentEdgeToken,
   resolvePersistentFaceToken,
@@ -4112,4 +4113,49 @@ test('#5894 tour: storyboard strict validation refusals and prompt budget covera
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('tour [<name>]:'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_500, `BAROCAD_SYSTEM_PROMPT exceeded 30500 chars: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
+
+test('#5957/#5951/#5947 semantic edge/anchor failure diagnostics populate surviving candidates and suggestions', () => {
+  // 1. #5957: plane_at_angle missing edge populates brokenRef.candidates (up to 5 real edge names, never []).
+  const badPlane = compileBarocad('box b size=[50, 40, 20] at=[0, 0, 10]\nplane_at_angle p1 target=b edge=nonexistent_edge angle=45');
+  assert.equal(badPlane.ok, false);
+  if (!badPlane.ok) {
+    assert.equal(badPlane.diagnostic?.kind, 'unknown_reference');
+    assert.equal(badPlane.diagnostic?.brokenRef?.refKind, 'edge');
+    assert.equal(badPlane.diagnostic?.brokenRef?.targetBody, 'b');
+    assert.ok((badPlane.diagnostic?.brokenRef?.candidates.length ?? 0) >= 3, `expected surviving edge candidates, got ${JSON.stringify(badPlane.diagnostic)}`);
+  }
+
+  // 2. #5951: dogbone edges=vertical on a purely convex box (zero concave corners) refuses cleanly.
+  const convexDogbone = compileBarocad('box blk size=[40, 40, 10]\ndogbone blk bit_d=6 edges=vertical');
+  assert.equal(convexDogbone.ok, false);
+  if (!convexDogbone.ok) {
+    assert.match(convexDogbone.errors.join('; '), /matched no concave vertical edges/i);
+  }
+
+  // 3. #5947: place at=<alias.bad_anchor> gives unknown anchor + suggestion (never Unexpected character ".").
+  const badPlaceAnchor = compileBarocad([
+    'part base_blk:',
+    '  box body size=[40, 40, 12] at=[0, 0, 6]',
+    '  anchor pivot at=[0, 0, 12] dir=[0, 0, 1]',
+    'part arm_link:',
+    '  box arm size=[60, 12, 8] at=[24, 0, 4]',
+    'place base_blk as b at=[0, 0, 0]',
+    'place arm_link as a at=b.pivt',
+  ].join('\n'));
+  assert.equal(badPlaceAnchor.ok, false);
+  if (!badPlaceAnchor.ok) {
+    assert.doesNotMatch(badPlaceAnchor.errors.join('; '), /Unexpected character "\."/);
+    assert.equal(badPlaceAnchor.diagnostic?.kind, 'unknown_reference');
+    assert.equal(badPlaceAnchor.diagnostic?.remediation?.suggestedReference, 'b.pivot');
+  }
+
+  // 4. #5963 R2: resolveAssemblyQueryAggregate refuses deferred colliding interference pairs instead of silently returning 0.
+  assert.throws(
+    () =>
+      resolveAssemblyQueryAggregate('interference', 'ww, wm', [
+        { minClearanceMm: 0, interferenceVolumeMm3: 0, interfering: true, exactVolumeDeferred: true },
+      ]),
+    /Exact interference volume deferred for interference\(ww, wm\)/,
+  );
 });

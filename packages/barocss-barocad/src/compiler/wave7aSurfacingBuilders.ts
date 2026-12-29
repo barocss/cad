@@ -19,6 +19,7 @@ import {
   resolvePersistentEdgeToken,
   resolvePersistentFaceToken,
 } from './edgeKeyMatching.js';
+import { resolveBrepCylinderFaceName, resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import { emitSketchCylindricalWrap } from './cylindricalWrapSketchHelper.js';
@@ -119,6 +120,8 @@ function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: stri
     if (!bestName) throw new Error(`${construct} could not find a "${cleaned.toLowerCase()}" face on "${targetId}"`);
     return bestName;
   }
+  const semanticCurved = resolveSemanticCurvedOrFilletFaces(body, cleaned, targetId, construct);
+  if (semanticCurved.matched) return semanticCurved.names[0];
   const availableFaces = body.mesh.faces.map((f) => f.name).filter((n): n is string => Boolean(n));
   const faceRes = resolvePersistentFaceToken(cleaned, availableFaces);
   if (faceRes.match) return faceRes.match;
@@ -241,18 +244,22 @@ function applyModifierOutput(
 
 function parseOptionalFaceList(kv: Record<string, string>, sliceBody: SliceBody, targetId: string, construct: string): string[] | undefined {
   if (kv.face !== undefined && kv.faces !== undefined) throw new Error(`${construct}: specify face= or faces=[...], not both`);
-  if (kv.face !== undefined) return [resolveFaceNameOnBody(sliceBody, kv.face, targetId, construct)];
-  if (kv.faces !== undefined) {
-    const items = parseBracketList(kv.faces, `${construct} faces`);
-    if (items.length === 0) throw new Error(`${construct} faces list must not be empty`);
-    const out: string[] = [];
-    for (const item of items) {
-      const nm = resolveFaceNameOnBody(sliceBody, item, targetId, construct);
+  const rawItems = kv.face !== undefined
+    ? [kv.face]
+    : kv.faces !== undefined
+      ? parseBracketList(kv.faces, `${construct} faces`)
+      : undefined;
+  if (!rawItems) return undefined;
+  if (rawItems.length === 0) throw new Error(`${construct} faces list must not be empty`);
+  const out: string[] = [];
+  for (const item of rawItems) {
+    const sem = resolveSemanticCurvedOrFilletFaces(sliceBody, item, targetId, construct, { allowMultiple: true });
+    const names = sem.matched ? sem.names : [resolveFaceNameOnBody(sliceBody, item, targetId, construct)];
+    for (const nm of names) {
       if (!out.includes(nm)) out.push(nm);
     }
-    return out;
   }
-  return undefined;
+  return out;
 }
 
 function requireBody(localBodies: ReadonlyMap<string, BodyRecord>, id: string, construct: string): BodyRecord {
@@ -813,7 +820,10 @@ function emitCylindricalWrap(
   const outId = resolveAlias(kv, trailingAlias, targetId, 'cylindrical_wrap', localBodies);
   const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
   if (!slice.ok) throw new Error(`cylindrical_wrap cannot inspect "${targetId}": ${slice.errorMessage}`);
-  const faceName = resolveIndividualFaceName(slice.body, kv.face, targetId, 'cylindrical_wrap');
+  const brep = getBrepForBody(ctx, targetRec, targetId, 'cylindrical_wrap');
+  const faceName =
+    resolveBrepCylinderFaceName(brep, kv.face, targetId, 'cylindrical_wrap', { preferInner: false }) ??
+    resolveIndividualFaceName(slice.body, kv.face, targetId, 'cylindrical_wrap');
   const sigs = buildFaceSigMap(slice.body, [faceName]);
   const node: ModelNode = {
     kind: 'cylindrical-wrap', parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },

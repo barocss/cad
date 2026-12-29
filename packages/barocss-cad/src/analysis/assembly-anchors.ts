@@ -146,6 +146,8 @@ export interface ClearanceResult3D {
   readonly exactIntersectionDepthMm?: number;
   /** True when exact B-Rep Boolean intersection already ran for this pair. */
   readonly exactBooleanChecked?: boolean;
+  /** True when bodies interfere but exact Boolean intersection volume was deferred (complexity cap or deadline budget). */
+  readonly exactVolumeDeferred?: boolean;
 }
 
 export interface AssemblyInterferencePair {
@@ -186,6 +188,12 @@ export interface ClearanceOptions {
   readonly exactCurvedBoolean?: boolean;
   /** Maximum wall-clock budget (ms) per pair for exact B-Rep Boolean intersection before bounded fallback (default: `5000`). */
   readonly pairBudgetMs?: number;
+  /**
+   * When `true` and interference is confirmed without having already run an exact Boolean,
+   * compute exact intersection volume inside `withOperationDeadline(pairBudgetMs)` (skipping
+   * high-complexity curved NURBS pairs whose face-pair product exceeds 4096 so clearance never hangs).
+   */
+  readonly computeExactVolume?: boolean;
 }
 
 type Mat3 = readonly [number, number, number, number, number, number, number, number, number];
@@ -1830,12 +1838,24 @@ function hasDeepInteriorWitnessBeyondSagitta(
   return false;
 }
 
+function countNonPlanarFaces(brep: Brep): number {
+  let n = 0;
+  for (let i = 0; i < brep.faces.length; i++) {
+    const f = brep.faces[i];
+    if (f.analytic?.kind === 'plane') continue;
+    if (f.surface.kind === 'surface' && f.surface.degreeU === 1 && f.surface.degreeV === 1) continue;
+    n++;
+  }
+  return n;
+}
+
 function measurePreparedClearance(
   prepA: PreparedMesh,
   prepB: PreparedMesh,
   touchTol: number,
   exactCurvedBoolean = true,
   pairBudgetMs = 5000,
+  computeExactVolume = false,
 ): ClearanceResult3D {
   const PA = prepA.mesh.positions;
   const IA = prepA.mesh.indices;
@@ -1952,7 +1972,7 @@ function measurePreparedClearance(
     }
     if (booleanConfirmed === null && interfering && hasDeepInteriorWitnessBeyondSagitta(prepA, prepB, bestA, touchTol)) {
       booleanConfirmed = true;
-    } else if (booleanConfirmed === null) {
+    } else if (booleanConfirmed === null && prepA.brep.faces.length * prepB.brep.faces.length <= 4096) {
       let outerCancelled = false;
       try {
         const budget = Number.isFinite(pairBudgetMs) && pairBudgetMs > 0 ? pairBudgetMs : 5000;
@@ -2145,6 +2165,40 @@ function measurePreparedClearance(
     }
   }
 
+  let exactVolumeDeferred = false;
+  if (interfering && !exactBooleanChecked && computeExactVolume) {
+    const hasCurved = countNonPlanarFaces(prepA.brep) > 0 || countNonPlanarFaces(prepB.brep) > 0;
+    const facePairProduct = prepA.brep.faces.length * prepB.brep.faces.length;
+    // Skip expensive exact 3D NURBS CSG volume on high-face-count curved pairs (e.g. worm + worm_wheel)
+    // and always enforce a wall-clock deadline so interference volume queries can never hang (#5963).
+    if (!hasCurved || facePairProduct <= 4096) {
+      let outerCancelled = false;
+      try {
+        const budget = Number.isFinite(pairBudgetMs) && pairBudgetMs > 0 ? pairBudgetMs : 1500;
+        const inter = withOperationDeadline(budget, deadline => {
+          try {
+            return booleanAnalytic(prepA.brep, prepB.brep, 'intersection', { id: 'clearance_exact_vol' });
+          } catch (err) {
+            if (deadline.outerAborted()) outerCancelled = true;
+            throw err;
+          }
+        });
+        exactBooleanChecked = true;
+        if (inter.bodies.length > 0 && inter.faces.length > 0) {
+          const vol = brepMassProperties(inter, 1).volume;
+          exactIntersectionVolumeMm3 = Number.isFinite(vol) && vol > 0 ? vol : 0;
+        } else {
+          exactIntersectionVolumeMm3 = 0;
+        }
+      } catch (err) {
+        if (outerCancelled) throw err;
+        exactVolumeDeferred = true;
+      }
+    } else {
+      exactVolumeDeferred = true;
+    }
+  }
+
   return {
     interfering,
     minClearanceMm: interfering ? 0 : finalDist,
@@ -2156,6 +2210,7 @@ function measurePreparedClearance(
       ...(exactIntersectionAreaMm2 !== undefined ? { exactIntersectionAreaMm2 } : {}),
       ...(exactIntersectionDepthMm !== undefined ? { exactIntersectionDepthMm } : {}),
     } : {}),
+    ...(exactVolumeDeferred ? { exactVolumeDeferred: true } : {}),
   };
 }
 
@@ -2338,6 +2393,7 @@ export function measureMinClearance(
     touchTol,
     options.exactCurvedBoolean !== false,
     options.pairBudgetMs,
+    options.computeExactVolume === true,
   );
 }
 

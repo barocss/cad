@@ -34,6 +34,7 @@ export interface BarocadCheckResult {
   readonly passed: boolean;
   readonly lhs: number;
   readonly rhs: number;
+  readonly note?: string;
 }
 
 /** Compatibility alias for `BarocadCheckResult`. */

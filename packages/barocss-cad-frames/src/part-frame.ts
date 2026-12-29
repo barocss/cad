@@ -66,6 +66,128 @@ function centerFrameOnFaces(brep: Brep, frame: EnclosureFaceFrame): EnclosureFac
   };
 }
 
+const FRAME_RADIAL_DIR_HINTS: Readonly<Record<string, Point>> = Object.freeze({
+  top: [0, 0, 1],
+  bottom: [0, 0, -1],
+  front: [0, -1, 0],
+  back: [0, 1, 0],
+  right: [1, 0, 0],
+  left: [-1, 0, 0],
+});
+
+/**
+ * Resolves either a planar face frame (delegating to `resolveEnclosureFaceFrame` + `centerFrameOnFaces`)
+ * or an analytic tangent plane frame on a cylindrical round-tube frame member (`frame profile=round`, #5952).
+ * Accepts optional directional suffix `<cylFaceName>@top|bottom|front|back|left|right`.
+ */
+function resolveFrameAttachmentFaceFrame(
+  brep: Brep,
+  rawFaceName: string,
+  mode: 'clamp' | 'lug',
+  fail: (code: 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'CAPABILITY', message: string) => never,
+): { readonly frame: EnclosureFaceFrame; readonly cylinderRadius?: number } {
+  const atIdx = rawFaceName.lastIndexOf('@');
+  const dirToken = atIdx > 0 ? rawFaceName.slice(atIdx + 1).trim().toLowerCase() : '';
+  const hasDirHint = atIdx > 0 && Object.prototype.hasOwnProperty.call(FRAME_RADIAL_DIR_HINTS, dirToken);
+  const baseFaceName = hasDirHint ? rawFaceName.slice(0, atIdx) : rawFaceName;
+
+  const exact = brep.faces.filter(f => f.name === baseFaceName);
+  const matched = exact.length ? exact : brep.faces.filter(f => (f.name ?? '').split('#')[0] === baseFaceName);
+  if (!matched.length || !matched.every(f => f.analytic?.kind === 'cylinder')) {
+    return { frame: centerFrameOnFaces(brep, resolveEnclosureFaceFrame(brep, baseFaceName, fail)) };
+  }
+
+  const c0 = matched[0].analytic;
+  if (c0?.kind !== 'cylinder') {
+    return { frame: centerFrameOnFaces(brep, resolveEnclosureFaceFrame(brep, baseFaceName, fail)) };
+  }
+  const axLen = len(c0.axis);
+  if (
+    !c0.origin.every(Number.isFinite) ||
+    !c0.axis.every(Number.isFinite) ||
+    !(axLen > 1e-9) ||
+    !Number.isFinite(c0.radius) ||
+    !(c0.radius > 1e-6)
+  ) {
+    fail('SELECTION', `cylindrical face "${baseFaceName}" has invalid axis or radius`);
+  }
+  const axis: Point = [c0.axis[0] / axLen, c0.axis[1] / axLen, c0.axis[2] / axLen];
+  for (let i = 1; i < matched.length; i++) {
+    const ci = matched[i].analytic;
+    if (ci?.kind !== 'cylinder') fail('SELECTION', `face "${baseFaceName}" mixes cylindrical and non-cylindrical faces`);
+    const li = len(ci.axis);
+    if (!(li > 1e-9)) fail('SELECTION', `cylindrical face "${baseFaceName}" has degenerate axis`);
+    const ai: Point = [ci.axis[0] / li, ci.axis[1] / li, ci.axis[2] / li];
+    if (Math.abs(dot(axis, ai)) < 1 - 1e-4 || Math.abs(ci.radius - c0.radius) > 1e-3) {
+      fail('SELECTION', `face "${baseFaceName}" matches non-coaxial cylindrical faces`);
+    }
+  }
+
+  const loops = new Map(brep.loops.map(l => [l.id, l]));
+  const coedges = new Map(brep.coedges.map(c => [c.id, c]));
+  const edges = new Map(brep.edges.map(e => [e.id, e]));
+  const verts = new Map(brep.vertices.map(v => [v.id, v.point]));
+  let tMin = Infinity;
+  let tMax = -Infinity;
+  for (const face of matched) {
+    for (const lid of face.loops) {
+      const l = loops.get(lid);
+      if (!l) continue;
+      for (const cid of l.coedges) {
+        const c = coedges.get(cid);
+        const e = c ? edges.get(c.edge) : undefined;
+        if (!e) continue;
+        for (const vid of e.vertices) {
+          const p = verts.get(vid);
+          if (!p) continue;
+          const t = dot(sub(p, c0.origin), axis);
+          if (t < tMin) tMin = t;
+          if (t > tMax) tMax = t;
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) {
+    fail('SELECTION', `cylindrical face "${baseFaceName}" has no finite boundary vertices`);
+  }
+  const axialCenter = add(c0.origin, scale(axis, 0.5 * (tMin + tMax)));
+
+  const candidates: Point[] = [];
+  if (hasDirHint) candidates.push(FRAME_RADIAL_DIR_HINTS[dirToken]);
+  candidates.push([0, 0, 1], [0, 1, 0], [1, 0, 0]);
+  let normal: Point | null = null;
+  for (const cand of candidates) {
+    const proj = sub(cand, scale(axis, dot(cand, axis)));
+    const pLen = len(proj);
+    if (pLen > 1e-5) {
+      normal = [proj[0] / pLen, proj[1] / pLen, proj[2] / pLen];
+      break;
+    }
+  }
+  if (!normal) fail('SELECTION', `could not construct radial tangent normal on "${baseFaceName}"`);
+
+  // Right-handed tangent basis: vAxis runs along the tube axis so U-strap clamps wrap coaxially around it.
+  const vAxis: Point = axis;
+  const uAxis = unit(cross(vAxis, normal));
+  const radialShift = mode === 'clamp' ? -c0.radius : c0.radius;
+  const origin = add(axialCenter, scale(normal, radialShift));
+  return {
+    frame: {
+      origin,
+      normal,
+      uAxis,
+      vAxis,
+      basisX: uAxis,
+      basisY: vAxis,
+      vSign: 1,
+      cardinalAxis: null,
+      cardinalSign: 0,
+      faces: matched,
+    },
+    cylinderRadius: c0.radius,
+  };
+}
+
 /** A frame or weldment feature's evaluation (part-model.ts's operation() for these kinds). */
 export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { dim, xy, xyz, integer, ref, solids, fail, at } = t;
@@ -417,8 +539,17 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
           fail('REFERENCE', 'frame-lug target must be one closed solid');
         }
-        const frame = centerFrameOnFaces(brep, resolveEnclosureFaceFrame(brep, faceName, fail));
-        const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
+        const { frame, cylinderRadius } = resolveFrameAttachmentFaceFrame(brep, faceName, 'lug', fail);
+        const baseEmbed = join ? Math.min(0.4, thickness * 0.25) : 0;
+        const cylSag = cylinderRadius !== undefined && join
+          ? (() => {
+              const halfSpan = Math.min(cylinderRadius * 0.85, (style === 'clevis' ? width + 5 : width) * 0.5);
+              return cylinderRadius - Math.sqrt(Math.max(0, cylinderRadius * cylinderRadius - halfSpan * halfSpan));
+            })()
+          : 0;
+        const embed = cylinderRadius !== undefined && join
+          ? Math.min(cylinderRadius * 0.45, Math.max(baseEmbed, cylSag + 0.4))
+          : baseEmbed;
         const built = buildFrameLugSolids(
           frame,
           { center, style, width, height, thickness, holeDiameter, clevisGap, angleDeg, embed },
@@ -489,11 +620,27 @@ export function frameOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') {
           fail('REFERENCE', 'frame-clamp target must be one closed solid');
         }
-        const frame = centerFrameOnFaces(brep, resolveEnclosureFaceFrame(brep, faceName, fail));
+        const { frame, cylinderRadius } = resolveFrameAttachmentFaceFrame(brep, faceName, 'clamp', fail);
         const embed = join ? Math.min(0.4, thickness * 0.25) : 0;
+        let clampFrame = frame;
+        let effectiveTubeDiameter = tubeDiameter;
+        if (join && cylinderRadius !== undefined && standoff === 0) {
+          const rIn = tubeDiameter / 2;
+          if (rIn >= cylinderRadius - 0.05 && rIn <= cylinderRadius + 0.5) {
+            // Embed the inner clamp arch radially into the round tube outer wall while keeping the
+            // arch strictly coaxial with the tube axis so u-strap and p-clip union cleanly without
+            // zero-thickness cylindrical tangency (#5952).
+            const maxSafeShrink = Math.max(0, rIn - Math.max(3.01, thickness + 0.55));
+            const radialEmbed = Math.min(0.35, thickness * 0.25, cylinderRadius * 0.04, maxSafeShrink);
+            if (radialEmbed > 1e-4) {
+              effectiveTubeDiameter = tubeDiameter - 2 * radialEmbed;
+              clampFrame = { ...frame, origin: add(frame.origin, scale(frame.normal, radialEmbed)) };
+            }
+          }
+        }
         const clampBrep = buildFrameClampSolid(
-          frame,
-          { center, style, tubeDiameter, bandWidth, thickness, earLength, boltHoleDiameter, standoff, angleDeg, embed },
+          clampFrame,
+          { center, style, tubeDiameter: effectiveTubeDiameter, bandWidth, thickness, earLength, boltHoleDiameter, standoff, angleDeg, embed },
           at,
           fail,
         );

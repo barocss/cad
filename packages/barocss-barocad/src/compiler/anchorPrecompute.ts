@@ -19,12 +19,26 @@ export function precomputePlacedAnchors(
   anchorsOut: Map<string, BarocadAnchorSpec>,
   maxTotalInstances: number = MAX_TOTAL_INSTANCES,
 ): void {
+  const hasTopAnchor = partitioned.topLevelLines.some((l) => /^anchor\b/i.test(l.text));
   const hasTemplateAnchor =
     partitioned.partOrder.some((p) => p.bodyLines.some((l) => /^anchor\b/i.test(l.text))) ||
     partitioned.subassemblyOrder.some((s) => s.anchors.length > 0);
-  if (!hasTemplateAnchor) return;
+  if (!hasTemplateAnchor && !hasTopAnchor) return;
 
   const previewEnv = buildPreviewEnvWithDecls(baseTopEnv, partitioned.topLevelLines, false);
+  if (hasTopAnchor) {
+    const localTop = new Map<string, BarocadAnchorSpec>();
+    for (const line of partitioned.topLevelLines) {
+      if (!/^anchor\b/i.test(line.text)) continue;
+      try {
+        const { name, def } = parseAnchorLine(line.text, previewEnv, localTop, { anchors: anchorsOut });
+        localTop.set(name, def);
+        anchorsOut.set(name, def);
+      } catch {
+        // Authoritative diagnostics are emitted at exact source lines during the main pass.
+      }
+    }
+  }
   const partRawAnchors = new Map<string, Map<string, BarocadAnchorSpec>>();
   for (const part of partitioned.partOrder) {
     const partEnv = cloneEnvWithSymbols(previewEnv);

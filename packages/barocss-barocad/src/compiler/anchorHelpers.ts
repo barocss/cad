@@ -245,6 +245,45 @@ export function resolvePointRefOrVec3(
   return parseVec3(trimmed, env, fallback, expectedDim, label);
 }
 
+export interface SubPlaceAnchorFrame {
+  readonly prefix: string;
+  readonly rot: readonly [number, number, number];
+  readonly at: readonly [number, number, number];
+  readonly mirror?: MirrorPlane;
+}
+
+/**
+ * Resolves `place ... at=<vec3|alias.anchor>` into the placement's local coordinate frame.
+ * Inside a `subassembly`, sibling anchors (`<sibling>.<anchor>`) stored in world space under
+ * `${subFrame.prefix}.${ref}` are mapped cleanly back to subassembly-local coordinates so
+ * `composeReflectedAffine` yields exact world alignment (#5947).
+ */
+export function resolvePlaceAtPoint(
+  atRaw: string | undefined,
+  env: Readonly<Record<string, number>>,
+  anchors?: ReadonlyMap<string, BarocadAnchorSpec>,
+  subFrame?: SubPlaceAnchorFrame,
+): [number, number, number] {
+  if (!atRaw) return [0, 0, 0];
+  const trimmed = atRaw.trim();
+  if (subFrame && anchors && ANCHOR_REF_RE.test(trimmed)) {
+    const localWorld = anchors.get(`${subFrame.prefix}.${trimmed}`);
+    if (localWorld) {
+      const dx = localWorld.at[0] - subFrame.at[0];
+      const dy = localWorld.at[1] - subFrame.at[1];
+      const dz = localWorld.at[2] - subFrame.at[2];
+      const r = eulerXYZToMat3(subFrame.rot);
+      const unrot: [number, number, number] = [
+        cleanZero(r[0] * dx + r[3] * dy + r[6] * dz),
+        cleanZero(r[1] * dx + r[4] * dy + r[7] * dz),
+        cleanZero(r[2] * dx + r[5] * dy + r[8] * dz),
+      ];
+      return subFrame.mirror ? reflectVec3(unrot, subFrame.mirror) : unrot;
+    }
+  }
+  return resolvePointRefOrVec3(atRaw, env, [0, 0, 0], 'length', 'place at', anchors ? { anchors } : undefined);
+}
+
 /**
  * Resolves a `flex_pipe` `dir_from=` / `dir_to=` value supporting `anchor_dir(<ref>)`,
  * bare/dotted `<ref>` (requiring `dir=` on that anchor), or standard `[dx,dy,dz]` vectors.
