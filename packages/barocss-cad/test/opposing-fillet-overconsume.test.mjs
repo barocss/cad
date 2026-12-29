@@ -372,3 +372,70 @@ test('Issue #5910: competing curved/annular fillets & chamfers on shared planar 
   const heOk = finishBrepEdges(edgePlate, holeAndEdge, 0.7, 'fillet', 'f_he_ok');
   assert.equal(checkBrep(heOk, { strict: true }).valid, true);
 });
+
+test('#5938: diverging sides of a polygonal inner hole do not false-fail with max radius 0 mm, while thin webs between holes still refuse accurately', () => {
+  const hexAt = (cx, cy, r) => Array.from({ length: 6 }, (_, i) => {
+    const a = (Math.PI * 2 * i) / 6;
+    return { kind: 'line', start: [cx + r * Math.cos(a), cy + r * Math.sin(a)] };
+  });
+
+  // 1. Plate with a small hexagonal hole (r=1.5 mm) well inside a 20x20 top face: filleting ALL top edges at r=0.5 succeeds strictly
+  const singleHexDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'loop', segments: rect(-10, -10, 10, 10), holes: [hexAt(0, 0, 1.5)] },
+      { id: 'b', kind: 'extrude', sketch: 's', height: 5 },
+      {
+        id: 'f',
+        kind: 'fillet',
+        target: 'b',
+        edges: [
+          'b.side0|b.top', 'b.side1|b.top', 'b.side2|b.top', 'b.side3|b.top',
+          'b.hole0.side0|b.top', 'b.hole0.side1|b.top', 'b.hole0.side2|b.top',
+          'b.hole0.side3|b.top', 'b.hole0.side4|b.top', 'b.hole0.side5|b.top',
+        ],
+        radius: 0.5,
+      },
+    ],
+  };
+  const okBrep = evaluateCadPart(singleHexDoc).outputs[0].brep;
+  assert.equal(checkBrep(okBrep, { strict: true }).valid, true);
+  assert.equal(isWatertight(okBrep), true);
+  const volOk = brepMassProperties(okBrep, 1).volume;
+  const unfilletedVol = (20 * 20 - (3 * Math.sqrt(3) / 2) * 1.5 * 1.5) * 5;
+  assert.ok(volOk < unfilletedVol - 2 && volOk > unfilletedVol - 20, `unexpected filleted vol ${volOk} vs ${unfilletedVol}`);
+
+  // 2. Two square holes facing each other across a genuinely thin 0.6 mm web MUST still refuse with exact limit 0.3 mm
+  const thinWebDoc = {
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 's',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: rect(-15, -15, 15, 15),
+        holes: [rect(-5.3, -3, -0.3, 3), rect(0.3, -3, 5.3, 3)],
+      },
+      { id: 'b', kind: 'extrude', sketch: 's', height: 5 },
+      {
+        id: 'f',
+        kind: 'fillet',
+        target: 'b',
+        edges: ['b.hole0.side1|b.top', 'b.hole1.side3|b.top'],
+        radius: 0.5,
+      },
+    ],
+  };
+  assertRefusedExceedsFace(
+    () => evaluateCadPart(thinWebDoc),
+    0.5,
+    0.3,
+    ['b.hole0.side1|b.top', 'b.hole1.side3|b.top', 'b.top'],
+  );
+});

@@ -400,6 +400,7 @@ type PlaneItem2D = {
   readonly e: Brep['edges'][number];
   readonly a: XY;
   readonly t: XY;
+  readonly L: number;
   readonly w: XY;
   readonly k: number;
   readonly s0: number;
@@ -549,7 +550,7 @@ export function findCompetingFilletOnPlane(
     if (!(wl > 1e-12) || !(k > 0) || !Number.isFinite(k)) continue;
     const w: XY = [wx / wl, wy / wl], back = size * k, ext = (back + Math.max(back, size)) * 2;
     const s0 = -cand.run[0] * ext, s1 = L + cand.run[1] * ext, wa = dot2(w, a), ta = dot2(t, a);
-    items.push({ e: cand.edge, a, t, w, k, s0, s1, hp: [[w[0], w[1], wa], [t[0], t[1], ta + s0], [-t[0], -t[1], -(ta + s1)]] });
+    items.push({ e: cand.edge, a, t, L, w, k, s0, s1, hp: [[w[0], w[1], wa], [t[0], t[1], ta + s0], [-t[0], -t[1], -(ta + s1)]] });
   }
   if (items.length < 2) return null;
 
@@ -561,6 +562,16 @@ export function findCompetingFilletOnPlane(
     for (let j = i + 1; j < items.length; j++) {
       const ej = items[j];
       if (ei.e.id === ej.e.id || ei.e.vertices.some(v => ej.e.vertices.includes(v)) || dot2(ei.w, ej.w) >= -1e-9) continue;
+      // Opposing inward normals only compete across the planar face when each edge has at least one
+      // endpoint strictly in front of the other's inward half-plane. Non-adjacent sides of a convex
+      // hole (e.g. hexagonal hole edges) point away from each other behind each other's lines (#5938).
+      const ejB0 = ej.a[0] + ej.t[0] * ej.L, ejB1 = ej.a[1] + ej.t[1] * ej.L;
+      const eiB0 = ei.a[0] + ei.t[0] * ei.L, eiB1 = ei.a[1] + ei.t[1] * ei.L;
+      const di0 = ei.w[0] * (ej.a[0] - ei.a[0]) + ei.w[1] * (ej.a[1] - ei.a[1]);
+      const di1 = ei.w[0] * (ejB0 - ei.a[0]) + ei.w[1] * (ejB1 - ei.a[1]);
+      const dj0 = ej.w[0] * (ei.a[0] - ej.a[0]) + ej.w[1] * (ei.a[1] - ej.a[1]);
+      const dj1 = ej.w[0] * (eiB0 - ej.a[0]) + ej.w[1] * (eiB1 - ej.a[1]);
+      if (Math.max(di0, di1) <= tol || Math.max(dj0, dj1) <= tol) continue;
       const q = clipRings2D(outers, holes, [...ei.hp, ...ej.hp]);
       if (!(ringsArea2D(q.outers, q.holes) > 1e-10 * scaleMM * scaleMM)) continue;
 

@@ -1,9 +1,13 @@
 import type { DocPlane, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import {
+  buildSketchPlane,
+  cross3,
   dot3,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
+  normalize3,
+  planeFor,
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import type { SketchRecord } from './types.js';
@@ -489,4 +493,114 @@ export function elevateStraightPathForSectionLaw(path: SweepCurvePath): SweepCur
     controlPoints: [[p0[0], p0[1], p0[2]], q1, q2, [p1[0], p1[1], p1[2]]],
     weights: [1, 1, 1, 1],
   };
+}
+
+export interface ParallelLoftFrameInfo {
+  readonly refPlane: DocPlane;
+  readonly refN: [number, number, number];
+  readonly refX: [number, number, number];
+  readonly refYAxis: [number, number, number];
+  readonly isTilted: boolean;
+  readonly useGeneralCPlaneFrame: boolean;
+  readonly canUseParallelLoft: boolean;
+}
+
+/**
+ * Classifies loft section planes so parallel construction-plane lofts (`offset_plane`,
+ * `plane_along_path`, twisted parallel cplanes #5955) project into a shared reference frame
+ * while non-parallel 3D lofts (#5917/#5989) route to direct 3D-sketch lofting.
+ */
+export function classifyParallelLoftFrame(records: readonly SketchRecord[]): ParallelLoftFrameInfo {
+  const planeName = records[0].planeName;
+  const baseRot = records[0].rot;
+  const baseTilt = records[0].tilt;
+  const refPlane = records[0].plane;
+  const refN = normalize3(refPlane.normal);
+  const refX = normalize3(refPlane.xAxis);
+  const refYAxis = cross3(refN, refX);
+  const isTilted =
+    Math.abs(baseTilt) > 1e-6 ||
+    Math.abs(baseRot[0]) > 1e-6 ||
+    Math.abs(baseRot[1]) > 1e-6 ||
+    Math.abs(baseRot[2]) > 1e-6;
+  const hasCPlane = records.some((r) => {
+    if (r.planeRef !== undefined) return true;
+    const expected = buildSketchPlane(r.planeName, r.origin, r.rot, r.tilt);
+    return (
+      Math.abs(dot3(normalize3(r.plane.normal), normalize3(expected.normal)) - 1) > 1e-4 ||
+      Math.abs(dot3(normalize3(r.plane.xAxis), normalize3(expected.xAxis)) - 1) > 1e-4
+    );
+  });
+  if (hasCPlane) {
+    const allParallel = records.every((r) => Math.abs(dot3(normalize3(r.plane.normal), refN)) >= 1 - 1e-4);
+    const datumPlane = planeFor(planeName);
+    const isStandardDatumCPlane =
+      Math.abs(dot3(refN, datumPlane.normal) - 1) <= 1e-4 &&
+      Math.abs(dot3(refX, datumPlane.xAxis) - 1) <= 1e-4 &&
+      records.every((r) => {
+        const rn = normalize3(r.plane.normal);
+        const rx = normalize3(r.plane.xAxis);
+        return Math.abs(dot3(rn, refN) - 1) <= 1e-4 && Math.abs(dot3(rx, refX) - 1) <= 1e-4;
+      });
+    return {
+      refPlane,
+      refN,
+      refX,
+      refYAxis,
+      isTilted,
+      useGeneralCPlaneFrame: !isStandardDatumCPlane,
+      canUseParallelLoft: allParallel,
+    };
+  }
+  const sameDatumOrientation = records.every((rec) =>
+    rec.planeName === planeName &&
+    Math.abs(rec.tilt - baseTilt) <= 1e-5 &&
+    Math.abs(rec.rot[0] - baseRot[0]) <= 1e-5 &&
+    Math.abs(rec.rot[1] - baseRot[1]) <= 1e-5 &&
+    Math.abs(rec.rot[2] - baseRot[2]) <= 1e-5 &&
+    dot3(rec.plane.normal, refPlane.normal) >= 1 - 1e-5 &&
+    dot3(rec.plane.xAxis, refPlane.xAxis) >= 1 - 1e-5,
+  );
+  return {
+    refPlane,
+    refN,
+    refX,
+    refYAxis,
+    isTilted,
+    useGeneralCPlaneFrame: false,
+    canUseParallelLoft: sameDatumOrientation,
+  };
+}
+
+export function projectParallelLoftSection(
+  rec: SketchRecord,
+  planeName: 'xy' | 'xz' | 'yz',
+  frame: ParallelLoftFrameInfo,
+): { dx: number; dy: number; zHeight: number; basis2D?: readonly [number, number, number, number] } {
+  const orig = rec.plane.origin;
+  if (frame.useGeneralCPlaneFrame) {
+    const rel: [number, number, number] = [
+      orig[0] - frame.refPlane.origin[0],
+      orig[1] - frame.refPlane.origin[1],
+      orig[2] - frame.refPlane.origin[2],
+    ];
+    const secN = normalize3(rec.plane.normal);
+    const secX = normalize3(rec.plane.xAxis);
+    const secY = cross3(secN, secX);
+    const m00 = dot3(secX, frame.refX);
+    const m01 = dot3(secY, frame.refX);
+    const m10 = dot3(secX, frame.refYAxis);
+    const m11 = dot3(secY, frame.refYAxis);
+    const basis2D: readonly [number, number, number, number] | undefined =
+      Math.abs(m00 - 1) > 1e-6 || Math.abs(m01) > 1e-6 || Math.abs(m10) > 1e-6 || Math.abs(m11 - 1) > 1e-6
+        ? [m00, m01, m10, m11]
+        : undefined;
+    return { dx: dot3(rel, frame.refX), dy: dot3(rel, frame.refYAxis), zHeight: dot3(rel, frame.refN), basis2D };
+  }
+  if (frame.isTilted) {
+    return { dx: dot3(orig, frame.refX), dy: dot3(orig, frame.refYAxis), zHeight: dot3(orig, frame.refN) };
+  }
+  if (planeName === 'xy') return { dx: orig[0], dy: orig[1], zHeight: orig[2] };
+  if (planeName === 'xz') return { dx: orig[0], dy: orig[2], zHeight: -orig[1] };
+  return { dx: orig[1], dy: orig[2], zHeight: orig[0] };
 }

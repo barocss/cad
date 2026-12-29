@@ -377,6 +377,98 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     Math.abs(p[1] - minY) <= tol ||
     Math.abs(p[1] - maxY) <= tol;
 
+  if (filter === 'top' || filter === 'bottom') {
+    const sign = filter === 'top' ? 1 : -1;
+    const trisByFace = buildFaceTriangles(mesh);
+    const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    const planarityTol = Math.max(1e-3, diag * 1e-4);
+
+    // Inspect planar faces to distinguish horizontal axis-aligned caps from tilted/rotated caps (#5934).
+    const planarFaces: {
+      readonly faceIdx: number;
+      readonly normal: Vec3;
+      readonly centroid: Vec3;
+      readonly alignZ: number;
+    }[] = [];
+    let hasHorizontalExtremeFace = false;
+    for (const [faceIdx, tris] of trisByFace) {
+      let snx = 0, sny = 0, snz = 0;
+      let areaSum = 0;
+      let cx = 0, cy = 0, cz = 0;
+      for (const t of tris) {
+        const a2 = Math.hypot(t.nx, t.ny, t.nz);
+        if (a2 <= 1e-12) continue;
+        snx += t.nx; sny += t.ny; snz += t.nz;
+        areaSum += a2;
+        cx += a2 * (t.ax + t.bx + t.cx) / 3;
+        cy += a2 * (t.ay + t.by + t.cy) / 3;
+        cz += a2 * (t.az + t.bz + t.cz) / 3;
+      }
+      if (!(areaSum > 1e-12)) continue;
+      const n = unitVec3(snx, sny, snz);
+      if (!n) continue;
+      const c: Vec3 = [cx / areaSum, cy / areaSum, cz / areaSum];
+      let isPlanar = true;
+      for (const t of tris) {
+        const tn = unitVec3(t.nx, t.ny, t.nz);
+        if (!tn || tn[0] * n[0] + tn[1] * n[1] + tn[2] * n[2] < 0.998) {
+          isPlanar = false;
+          break;
+        }
+        const da = Math.abs((t.ax - c[0]) * n[0] + (t.ay - c[1]) * n[1] + (t.az - c[2]) * n[2]);
+        const db = Math.abs((t.bx - c[0]) * n[0] + (t.by - c[1]) * n[1] + (t.bz - c[2]) * n[2]);
+        const dc = Math.abs((t.cx - c[0]) * n[0] + (t.cy - c[1]) * n[1] + (t.cz - c[2]) * n[2]);
+        if (da > planarityTol || db > planarityTol || dc > planarityTol) {
+          isPlanar = false;
+          break;
+        }
+      }
+      if (!isPlanar) continue;
+      const alignZ = sign * n[2];
+      if (alignZ >= 0.999 && ((filter === 'top' && c[2] >= maxZ - tol) || (filter === 'bottom' && c[2] <= minZ + tol))) {
+        hasHorizontalExtremeFace = true;
+      }
+      if (alignZ > 0.35) {
+        planarFaces.push({ faceIdx, normal: n, centroid: c, alignZ });
+      }
+    }
+
+    if (!hasHorizontalExtremeFace && planarFaces.length > 0) {
+      // Rotated/tilted body: pick the planar cap face most aligned with +Z/-Z (breaking ties within 0.02 by extreme centroid Z)
+      // plus any coplanar sibling faces, so rotated cylinders/cones/bellows/boxes select their full cap rim (#5934).
+      let best = planarFaces[0];
+      for (let i = 1; i < planarFaces.length; i++) {
+        const cand = planarFaces[i];
+        if (cand.alignZ > best.alignZ + 0.02) {
+          best = cand;
+        } else if (Math.abs(cand.alignZ - best.alignZ) <= 0.02 && sign * cand.centroid[2] > sign * best.centroid[2]) {
+          best = cand;
+        }
+      }
+      const chosenFaces = new Set<number>();
+      for (const pf of planarFaces) {
+        const nDot = pf.normal[0] * best.normal[0] + pf.normal[1] * best.normal[1] + pf.normal[2] * best.normal[2];
+        const planeDelta = Math.abs(
+          (pf.centroid[0] - best.centroid[0]) * best.normal[0]
+          + (pf.centroid[1] - best.centroid[1]) * best.normal[1]
+          + (pf.centroid[2] - best.centroid[2]) * best.normal[2],
+        );
+        if (nDot >= 1 - 1e-3 && planeDelta <= Math.max(1e-2, planarityTol)) {
+          chosenFaces.add(pf.faceIdx);
+        }
+      }
+      const outTilted: string[] = [];
+      for (const e of edges) {
+        const name = e.names?.[0];
+        if (!name || !e.faces?.length) continue;
+        if (e.faces.some((fi) => chosenFaces.has(fi)) && !outTilted.includes(name)) {
+          outTilted.push(name);
+        }
+      }
+      if (outTilted.length > 0) return outTilted;
+    }
+  }
+
   const out: string[] = [];
   let outerTrisByFace: Map<number, TriData[]> | null = null;
   let outerSegsByEdge: Map<number, [Vec3, Vec3][]> | null = null;

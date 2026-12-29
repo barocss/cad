@@ -699,129 +699,131 @@ export function offsetSketchToXYPlane(
   dx: number,
   dy: number,
   forLoft = false,
+  basis2D?: readonly [number, number, number, number],
 ): Extract<ModelNode, { kind: 'sketch' }> {
   const xyPlane: DocPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
-  const shiftedHoles = profileNode.holes?.length
-    ? profileNode.holes.map((hole) =>
-        hole.map((seg): LoopSegment => {
-          if (seg.kind === 'line') {
-            return {
-              kind: 'line',
-              start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
-              ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
-            };
-          }
-          if (seg.kind === 'arc') {
-            return {
-              kind: 'arc',
-              start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
-              ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
-              center: [Number(seg.center[0]) + dx, Number(seg.center[1]) + dy],
-              direction: seg.direction,
-            };
-          }
-          return {
-            ...seg,
-            start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
-            controlPoints: seg.controlPoints.map(([x, y]) => [Number(x) + dx, Number(y) + dy] as [number, number]),
-          };
-        }),
-      )
-    : undefined;
-  const holesPatch = shiftedHoles ? { holes: shiftedHoles } : {};
-  if (profileNode.profile === 'rectangle' && profileNode.min && profileNode.max) {
-    return {
-      ...profileNode,
-      ...holesPatch,
-      plane: xyPlane,
-      min: [Number(profileNode.min[0]) + dx, Number(profileNode.min[1]) + dy],
-      max: [Number(profileNode.max[0]) + dx, Number(profileNode.max[1]) + dy],
-    };
-  }
-  if (profileNode.profile === 'circle' && profileNode.center) {
-    return {
-      ...profileNode,
-      ...holesPatch,
-      plane: xyPlane,
-      center: [Number(profileNode.center[0]) + dx, Number(profileNode.center[1]) + dy],
-    };
-  }
-  if (profileNode.profile === 'polygon' && profileNode.points) {
-    return {
-      ...profileNode,
-      ...holesPatch,
-      plane: xyPlane,
-      points: profileNode.points.map(([x, y]) => [Number(x) + dx, Number(y) + dy]),
-    };
-  }
-  if (profileNode.profile === 'loop' && profileNode.segments) {
-    const segments: LoopSegment[] = profileNode.segments.flatMap((seg): LoopSegment[] => {
+  const [m00, m01, m10, m11] = basis2D ?? [1, 0, 0, 1];
+  const det = m00 * m11 - m01 * m10;
+  const isLinear =
+    Math.abs(m00 - 1) > 1e-6 || Math.abs(m01) > 1e-6 || Math.abs(m10) > 1e-6 || Math.abs(m11 - 1) > 1e-6;
+  const mapPt = (p: readonly [unknown, unknown]): [number, number] => [
+    m00 * Number(p[0]) + m01 * Number(p[1]) + dx,
+    m10 * Number(p[0]) + m11 * Number(p[1]) + dy,
+  ];
+  const emitNurbs = (
+    seg: Extract<LoopSegment, { kind: 'nurbs' }>,
+    cps: [number, number][],
+    splitCubic: boolean,
+    weights?: readonly number[],
+    knots?: readonly number[],
+  ): LoopSegment[] => {
+    const w = weights ?? seg.weights;
+    if (splitCubic && seg.degree === 3 && cps.length === 4 && (!w || w.every((v) => Math.abs(v - 1) <= 1e-6))) {
+      const [p0, c1, c2, p1] = cps;
+      const q0: [number, number] = [(p0[0] + 3 * c1[0]) / 4, (p0[1] + 3 * c1[1]) / 4];
+      const q1: [number, number] = [(3 * c2[0] + p1[0]) / 4, (3 * c2[1] + p1[1]) / 4];
+      const mid: [number, number] = [(q0[0] + q1[0]) / 2, (q0[1] + q1[1]) / 2];
+      return [
+        { kind: 'nurbs', start: p0, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, q0, mid], weights: [1, 1, 1] },
+        { kind: 'nurbs', start: mid, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [mid, q1, p1], weights: [1, 1, 1] },
+      ];
+    }
+    return [{
+      ...seg,
+      start: cps[0] ?? mapPt(seg.start),
+      controlPoints: cps,
+      ...(w ? { weights: [...w] } : {}),
+      ...(knots ? { knots: [...knots] } : {}),
+    }];
+  };
+  const mapSegs = (segs: readonly LoopSegment[], splitCubic: boolean): LoopSegment[] => {
+    if (det < 0) {
+      const out: LoopSegment[] = [];
+      for (let i = segs.length - 1; i >= 0; i--) {
+        const seg = segs[i];
+        const pEnd = seg.kind !== 'nurbs' && seg.end ? seg.end : segs[(i + 1) % segs.length].start;
+        if (seg.kind === 'line') {
+          out.push({ kind: 'line', start: mapPt(pEnd), ...(seg.end ? { end: mapPt(seg.start) } : {}) });
+        } else if (seg.kind === 'arc') {
+          out.push({
+            kind: 'arc',
+            start: mapPt(pEnd),
+            ...(seg.end ? { end: mapPt(seg.start) } : {}),
+            center: mapPt(seg.center),
+            direction: seg.direction,
+          });
+        } else {
+          const cps = seg.controlPoints.map(mapPt).reverse();
+          const weights = seg.weights ? [...seg.weights].reverse() : undefined;
+          const knots = seg.knots
+            ? (() => {
+                const kSum = seg.knots[0] + seg.knots[seg.knots.length - 1];
+                return seg.knots.map((k) => kSum - k).reverse();
+              })()
+            : undefined;
+          out.push(...emitNurbs(seg, cps, splitCubic, weights, knots));
+        }
+      }
+      return out;
+    }
+    return segs.flatMap((seg): LoopSegment[] => {
       if (seg.kind === 'line') {
-        return [{
-          kind: 'line',
-          start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
-          ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
-        }];
+        return [{ kind: 'line', start: mapPt(seg.start), ...(seg.end ? { end: mapPt(seg.end) } : {}) }];
       }
       if (seg.kind === 'arc') {
         return [{
           kind: 'arc',
-          start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
-          ...(seg.end ? { end: [Number(seg.end[0]) + dx, Number(seg.end[1]) + dy] as [number, number] } : {}),
-          center: [Number(seg.center[0]) + dx, Number(seg.center[1]) + dy],
+          start: mapPt(seg.start),
+          ...(seg.end ? { end: mapPt(seg.end) } : {}),
+          center: mapPt(seg.center),
           direction: seg.direction,
         }];
       }
-      const shiftedCps = seg.controlPoints.map(([x, y]) => [Number(x) + dx, Number(y) + dy] as [number, number]);
-      if (
-        forLoft &&
-        seg.degree === 3 &&
-        shiftedCps.length === 4 &&
-        (!seg.weights || seg.weights.every((w) => Math.abs(w - 1) <= 1e-6))
-      ) {
-        const [p0, c1, c2, p1] = shiftedCps;
-        const q0: [number, number] = [(p0[0] + 3 * c1[0]) / 4, (p0[1] + 3 * c1[1]) / 4];
-        const q1: [number, number] = [(3 * c2[0] + p1[0]) / 4, (3 * c2[1] + p1[1]) / 4];
-        const mid: [number, number] = [(q0[0] + q1[0]) / 2, (q0[1] + q1[1]) / 2];
-        return [
-          {
-            kind: 'nurbs',
-            start: p0,
-            degree: 2,
-            knots: [0, 0, 0, 1, 1, 1],
-            controlPoints: [p0, q0, mid],
-            weights: [1, 1, 1],
-          },
-          {
-            kind: 'nurbs',
-            start: mid,
-            degree: 2,
-            knots: [0, 0, 0, 1, 1, 1],
-            controlPoints: [mid, q1, p1],
-            weights: [1, 1, 1],
-          },
-        ];
-      }
-      return [{
-        ...seg,
-        start: [Number(seg.start[0]) + dx, Number(seg.start[1]) + dy],
-        controlPoints: shiftedCps,
-      }];
+      return emitNurbs(seg, seg.controlPoints.map(mapPt), splitCubic);
     });
+  };
+  const holesPatch = profileNode.holes?.length
+    ? { holes: profileNode.holes.map((hole) => mapSegs(hole, false)) }
+    : {};
+  if (profileNode.profile === 'rectangle' && profileNode.min && profileNode.max) {
+    if (isLinear) {
+      const [x0, y0] = profileNode.min;
+      const [x1, y1] = profileNode.max;
+      const pts: [number, number][] = [mapPt([x0, y0]), mapPt([x1, y0]), mapPt([x1, y1]), mapPt([x0, y1])];
+      if (det < 0) pts.reverse();
+      return {
+        kind: 'sketch',
+        plane: xyPlane,
+        profile: 'polygon',
+        points: pts,
+        ...holesPatch,
+      };
+    }
     return {
       ...profileNode,
       ...holesPatch,
       plane: xyPlane,
-      segments,
-      ...(profileNode.end ? { end: [Number(profileNode.end[0]) + dx, Number(profileNode.end[1]) + dy] as [number, number] } : {}),
+      min: mapPt(profileNode.min),
+      max: mapPt(profileNode.max),
+    };
+  }
+  if (profileNode.profile === 'circle' && profileNode.center) {
+    return { ...profileNode, ...holesPatch, plane: xyPlane, center: mapPt(profileNode.center) };
+  }
+  if (profileNode.profile === 'polygon' && profileNode.points) {
+    const pts = profileNode.points.map(mapPt);
+    if (det < 0) pts.reverse();
+    return { ...profileNode, ...holesPatch, plane: xyPlane, points: pts };
+  }
+  if (profileNode.profile === 'loop' && profileNode.segments) {
+    return {
+      ...profileNode,
+      ...holesPatch,
+      plane: xyPlane,
+      segments: mapSegs(profileNode.segments, forLoft),
+      ...(profileNode.end ? { end: mapPt(profileNode.end) } : {}),
       ...(profileNode.slot
-        ? {
-            slot: {
-              ...profileNode.slot,
-              a: [profileNode.slot.a[0] + dx, profileNode.slot.a[1] + dy],
-              b: [profileNode.slot.b[0] + dx, profileNode.slot.b[1] + dy],
-            },
-          }
+        ? { slot: { ...profileNode.slot, a: mapPt(profileNode.slot.a), b: mapPt(profileNode.slot.b) } }
         : {}),
     };
   }
