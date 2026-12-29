@@ -185,7 +185,7 @@ export type BarocadMaterialPresetId = keyof typeof BAROCAD_MATERIAL_PRESETS;
 const PRESET_LIST = Object.keys(BAROCAD_MATERIAL_PRESETS).join(', ');
 
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
-  'preset', 'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat',
+  'preset', 'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'clearcoat_roughness',
   'emissive', 'emissive_strength', 'finish', 'finish_scale', 'finish_strength', 'finish_axis',
   'transmission', 'ior', 'film',
 ]);
@@ -232,6 +232,7 @@ export function parseBarocadMaterialDef(
   const roughness = readOptRange(kv.roughness, 'roughness', 0.02, 1) ?? preset?.roughness;
   const opacity = readOptRange(kv.opacity, 'opacity', 0.05, 1) ?? preset?.opacity;
   const clearcoat = readOptRange(kv.clearcoat, 'clearcoat', 0, 1) ?? preset?.clearcoat;
+  const clearcoatRoughness = readOptRange(kv.clearcoat_roughness, 'clearcoat_roughness', 0.02, 1) ?? preset?.clearcoatRoughness;
   const transmission = readOptRange(kv.transmission, 'transmission', 0, 1) ?? preset?.transmission;
   const ior = readOptRange(kv.ior, 'ior', 1.0, 3.0) ?? preset?.ior;
   const film = readOptRange(kv.film, 'film', 0, 1) ?? preset?.film;
@@ -287,6 +288,7 @@ export function parseBarocadMaterialDef(
     ...(roughness !== undefined ? { roughness } : {}),
     ...(opacity !== undefined ? { opacity } : {}),
     ...(clearcoat !== undefined ? { clearcoat } : {}),
+    ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
     ...(transmission !== undefined ? { transmission } : {}),
     ...(ior !== undefined ? { ior } : {}),
     ...(film !== undefined ? { film } : {}),

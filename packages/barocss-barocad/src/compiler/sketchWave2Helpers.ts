@@ -441,11 +441,22 @@ export function flushPendingRegionChain(
     return;
   }
   const sk = sketches.get(activeSketch.id);
-  if (!sk) return;
   const isClosed = chain.closed || Math.hypot(chain.cursor[0] - chain.start[0], chain.cursor[1] - chain.start[1]) <= 1e-5;
   if (!isClosed) {
     errors.push(`Sketch "${activeSketch.id}" region: block must be closed`);
     failedSketches.add(activeSketch.id);
+    return;
+  }
+  if (!sk) {
+    sketches.set(activeSketch.id, {
+      planeName: activeSketch.planeName,
+      origin: activeSketch.origin,
+      rot: activeSketch.rot,
+      tilt: activeSketch.tilt,
+      plane: activeSketch.plane,
+      ...(activeSketch.planeRef !== undefined ? { planeRef: activeSketch.planeRef } : {}),
+      profileNode: { kind: 'sketch', profile: 'loop', segments: chain.segments, plane: activeSketch.plane },
+    });
     return;
   }
   const existingSegs = sketchNodeToClosedLoopSegments(sk.profileNode);
@@ -488,7 +499,9 @@ export function tryHandleWave2SketchStatement(
   }
 
   if (/^region\s*:\s*$/i.test(text)) {
-    ensureClosedLoopSketch(activeSketch, sketches, failedSketches, errors, 'region:');
+    if (activeSketch.curveChain || sketches.has(activeSketch.id)) {
+      ensureClosedLoopSketch(activeSketch, sketches, failedSketches, errors, 'region:');
+    }
     activeSketch.regionChain = {
       indent,
       host: {

@@ -19,12 +19,12 @@ BaroCAD v10 DSL Grammar:
 [Parameters, Materials & Render]
   param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"]
   let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
-  material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"] [emissive_strength=0..20]
+  material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [clearcoat_roughness=0.02..1] [emissive="#hex"] [emissive_strength=0..20]
     presets: titanium_satin stainless_brushed aluminum_champagne aluminum_anodized_black gunmetal_satin chrome_mirror brass_turned brass_knurl copper_turned wire_mesh_steel cast_iron cast_aluminum
       walnut_oiled oak_natural carbon_twill_gloss leather_cognac rubber_matte ceramic_ivory borosilicate_glass sapphire_crystal acrylic_frosted
     [transmission=0..1] [ior=1..3] [film=0..1]
     [finish=none|carbon_weave|brushed_metal|cast_grain|knurled|leather_grain|bead_blasted|straight_knurl|wire_mesh|wood_grain|turned|machined|brushed|cast|sand-cast|blasted]
-    [finish_scale=<num>] [finish_strength=0..1] [finish_axis=x|y|z]  # finish=turned + finish_axis=x|y|z for radial diamond-turned anisotropic sheen
+    [finish_scale=<num>] [finish_strength=0..1] [finish_axis=x|y|z]  # finish=turned + finish_axis=x|y|z for turned sheen
   render:
     look dark-rim | studio-white | matte-black | warm-hero | cad-clay
     exposure <0.3..2.5> | rim <0..3> | roughness <0.02..1> | background "#hex" | fov <10..120> | ground_shadow true|false

@@ -1968,3 +1968,18 @@ test('#6023: surface_emboss projection=wrap preserves -Y/+Y cylinder orientation
     }
   }
 });
+
+test('#6040: cylindrical engrave/emboss mode=decal warning guides to flat face or surface_emboss projection=wrap (never text-less cylindrical_wrap)', () => {
+  const decalCyl = [
+    'cylinder c r=20 h=30 axis=z at=[0, 0, 15]',
+    'engrave c text="BARO" face=front size=8 depth=0.3 mode=decal color="#111111" at=[0, 0]',
+  ].join('\n');
+  const comp = compileBarocad(decalCyl);
+  assert.equal(comp.ok, true, comp.ok ? '' : comp.errors.join('; '));
+  if (comp.ok) {
+    const warn = comp.warnings.find((w) => /non-planar surface/i.test(w));
+    assert.ok(warn, 'expected non-planar surface warning on cylindrical front decal');
+    assert.equal(/cylindrical_wrap/i.test(warn ?? ''), false, `warning must not misguide to cylindrical_wrap: ${warn}`);
+    assert.match(warn ?? '', /surface_emboss projection=wrap/i);
+  }
+});

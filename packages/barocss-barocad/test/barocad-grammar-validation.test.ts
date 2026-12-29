@@ -2495,7 +2495,8 @@ test('structured machine-readable refusal diagnostics & remediation hints', () =
     assert.equal(anchorRes.diagnostic?.remediation?.suggestedReference, 'a.tip');
   }
 
-  // 4. Oversized fillet warningDiagnostic -> geometry_refused + reduce_50 (r=8 -> 4)
+  // 4. Oversized fillet warningDiagnostic -> geometry_refused + exact max-radius adjust_value (#6041: 5 mm span -> 4.5 mm),
+  //    and generic fillet refusal without max-radius hint -> reduce_50 (r=8 -> 4)
   const filletSrc = 'box b size=[10,10,10]\nfillet b r=8';
   const filletRes = compileBarocad(filletSrc);
   assert.equal(filletRes.ok, true);
@@ -2504,10 +2505,15 @@ test('structured machine-readable refusal diagnostics & remediation hints', () =
     const wd = filletRes.warningDiagnostics!.find((d) => d.kind === 'geometry_refused');
     assert.ok(wd, `expected geometry_refused warning diagnostic, got ${JSON.stringify(filletRes.warningDiagnostics)}`);
     assert.equal(wd!.severity, 'warning');
-    assert.equal(wd!.remediation?.action, 'reduce_50');
+    assert.equal(wd!.remediation?.action, 'adjust_value');
     assert.equal(wd!.remediation?.parameter, 'r');
-    assert.equal(wd!.remediation?.suggestedValue, 4);
+    assert.equal(wd!.remediation?.suggestedValue, 4.5);
   }
+  const genericFilletDiag = classifyBarocadError('Line 2: fillet failed', { source: filletSrc });
+  assert.equal(genericFilletDiag.kind, 'geometry_refused');
+  assert.equal(genericFilletDiag.remediation?.action, 'reduce_50');
+  assert.equal(genericFilletDiag.remediation?.parameter, 'r');
+  assert.equal(genericFilletDiag.remediation?.suggestedValue, 4);
 
   // 5. Fatal vent slot-width error -> geometry_refused + reduce_50 (count=5 -> 2)
   const ventDiag = classifyBarocadError(
@@ -3842,12 +3848,18 @@ part bad_crossing:
     '[n1] [OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.',
     '[n1] [OPEN_SWEEP_CLEARANCE] The rational rail cannot certify curvature clearance and separated sections.',
     '[n1] [APPROX_TOLERANCE_NOT_MET] The sampled fit error is 0.01746 mm with at most 16 control points per wall. The target is 0.01000 mm.',
-    'Round-trip volume parity mismatch: relErr=3.37e-1',
-    'Round-trip topology edge count mismatch on "b1": 26 !== 20',
   ]) {
     const d = classifyBarocadError(msg);
     assert.equal(d.kind, 'geometry_refused', `classify ${msg}`);
     assert.equal(d.remediation?.action, 'adjust_value', `action ${msg} (must not be reduce_50/check_syntax)`);
+  }
+  for (const rtMsg of [
+    'Round-trip volume parity mismatch: relErr=3.37e-1',
+    'Round-trip topology edge count mismatch on "b1": 26 !== 20',
+  ]) {
+    const d = classifyBarocadError(rtMsg);
+    assert.equal(d.kind, 'roundtrip_mismatch', `classify ${rtMsg}`);
+    assert.equal(d.remediation?.action, 'adjust_value', `action ${rtMsg}`);
   }
 
   // 4. #5914 & #5870: cliff-to-end [CONTACT_LEAVES_FACE] and [SHELL_FACE_KIND] classify as adjust_value (NEVER reduce_50)
@@ -4537,4 +4549,148 @@ test('#6035/#6029/#6023/#6000: clone/split tool validation, duplicate inline cur
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('spline [...] closed=true'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
+
+test('#6024/#6002/#6033/#6006/#6001: roundtrip_mismatch, clearcoat_roughness, dome/tour/GCS/hole-shape diagnostics, and no bogus reduce_50', () => {
+  // 1. #6024: Round-trip topology/volume/BBox mismatches classify as roundtrip_mismatch (never syntax_error)
+  for (const msg of [
+    'Round-trip topology face count mismatch on "b2": 13 !== 16',
+    'Round-trip topology edge count mismatch on "b2": 15 !== 21',
+    'Round-trip topology vertex count mismatch on "b2": 21 !== 28',
+    'Round-trip BBox mismatch on "b0": diff=0.5000 mm > 0.0100 mm',
+    'Round-trip body count mismatch: 1 !== 2',
+  ]) {
+    const d = classifyBarocadError(msg);
+    assert.equal(d.kind, 'roundtrip_mismatch', `expected roundtrip_mismatch for ${msg}`);
+    assert.equal(d.remediation?.action, 'adjust_value');
+  }
+
+  // 2. #6002: material clearcoat_roughness=<0.02..1> compiles, round-trips (body + paint_face), rejects out-of-range, and is in prompt
+  const ccrSrc = [
+    'material leather_sat base="#7c4222" metalness=0.0 roughness=0.62 clearcoat=0.35 clearcoat_roughness=0.38',
+    'material accent_sat base="#1f2937" metalness=0.0 roughness=0.50 clearcoat=0.40 clearcoat_roughness=0.42',
+    'box b size=[20, 20, 10] material=leather_sat',
+    'paint_face b face=top material=accent_sat',
+  ].join('\n');
+  const cCcr = compileBarocad(ccrSrc);
+  assert.equal(cCcr.ok, true, cCcr.ok ? '' : cCcr.errors.join('; '));
+  if (cCcr.ok) {
+    const bKey = Object.keys(cCcr.render?.bodyAppearances ?? {})[0];
+    assert.equal(cCcr.render?.bodyAppearances?.[bKey]?.clearcoatRoughness, 0.38);
+    assert.equal(cCcr.doc.render?.materials?.[`barocad:clearcoatRoughness:${bKey}`], '0.38');
+    const faceDef = JSON.parse(cCcr.doc.render?.materials?.['barocad:faceMatDef:accent_sat'] ?? '{}');
+    assert.equal(faceDef.clearcoat_roughness, 0.42);
+    const dec = decompileStudioDocToBarocad(cCcr.doc);
+    assert.match(dec, /clearcoat_roughness=0\.38/);
+    assert.match(dec, /clearcoat_roughness=0\.42/);
+    const vCcr = verifyBarocadScript(ccrSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vCcr.ok, true, vCcr.errors.join('; '));
+  }
+  for (const badCcr of [
+    'material m base="#ffffff" clearcoat=0.5 clearcoat_roughness=0.01\nbox b size=[10,10,10] material=m',
+    'material m base="#ffffff" clearcoat=0.5 clearcoat_roughness=1.2\nbox b size=[10,10,10] material=m',
+  ]) {
+    const r = compileBarocad(badCcr);
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.diagnostic?.kind, 'invalid_params');
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('clearcoat_roughness=0.02..1'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+
+  // 3. #6033: dome h=/wall= range errors and tour step view/directive errors classify accurately (never syntax_error)
+  const domeH = compileBarocad('dome d1 r=40 h=55');
+  assert.equal(domeH.ok, false);
+  if (!domeH.ok) {
+    assert.equal(domeH.diagnostic?.kind, 'invalid_params');
+    assert.equal(domeH.diagnostic?.remediation?.parameter, 'h');
+  }
+  const domeWall = compileBarocad('dome d2 r=40 h=5 wall=6');
+  assert.equal(domeWall.ok, false);
+  if (!domeWall.ok) {
+    assert.equal(domeWall.diagnostic?.kind, 'invalid_params');
+    assert.equal(domeWall.diagnostic?.remediation?.parameter, 'wall');
+  }
+  const tourBadView = compileBarocad('cylinder base r=25 h=15 axis=z anchor=base\ntour:\n  step "Bad":\n    view diagonal_99');
+  assert.equal(tourBadView.ok, false);
+  if (!tourBadView.ok) {
+    assert.equal(tourBadView.diagnostic?.kind, 'invalid_params');
+    assert.equal(tourBadView.diagnostic?.remediation?.parameter, 'view');
+    assert.ok(tourBadView.diagnostic?.remediation?.candidates?.includes('hero-low'));
+  }
+  const tourBadDir = compileBarocad('cylinder base r=25 h=15 axis=z anchor=base\ntour:\n  step "Bad":\n    ghost base');
+  assert.equal(tourBadDir.ok, false);
+  if (!tourBadDir.ok) {
+    assert.equal(tourBadDir.diagnostic?.kind, 'unknown_parameter');
+    assert.equal(tourBadDir.diagnostic?.remediation?.parameter, 'ghost');
+    assert.ok(tourBadDir.diagnostic?.remediation?.candidates?.includes('isolate'));
+  }
+
+  // 4. #6006: Topology / vertex-blend / budget / non-manifold refusals NEVER suggest reduce_50
+  const closedRing = compileBarocad([
+    'part closed_ring:',
+    '  sketch s0 on xz at=[25, 0, 0]:',
+    '    circle r=7',
+    '  sketch s1 on yz at=[0, 25, 0]:',
+    '    ellipse rx=9 ry=5',
+    '  sketch s2 on xz at=[-25, 0, 0]:',
+    '    circle r=7',
+    '  sketch s3 on yz at=[0, -25, 0]:',
+    '    ellipse rx=9 ry=5',
+    '  loft ring from [s0, s1, s2, s3] smooth=true closed=true',
+    '  fillet ring r=1.0 edges=all',
+  ].join('\n'));
+  assert.equal(closedRing.ok, true);
+  if (closedRing.ok && closedRing.warningDiagnostics && closedRing.warningDiagnostics.length > 0) {
+    for (const wd of closedRing.warningDiagnostics) {
+      assert.notEqual(wd.remediation?.action, 'reduce_50', `closed_ring must not emit reduce_50: ${JSON.stringify(wd)}`);
+    }
+  }
+  for (const noReduceMsg of [
+    'Line 11: skipped fillet on "ring" ([n5] edge n4.face0_2|n4.face1_2: its end meets more than one face; ending a general fillet there is not supported yet)',
+    'Line 4: skipped fillet on "b" ([n5] [VERTEX_BLEND_UNSUPPORTED] 4-edge vertex blend not supported)',
+    'Line 4: skipped fillet on "b" ([n5] [FILLET_BUDGET_EXCEEDED] exceeded 12000 ms budget)',
+    'Line 4: skipped fillet on "b" (result is not a manifold solid)',
+  ]) {
+    const dw = classifyBarocadWarning(noReduceMsg);
+    assert.equal(dw.remediation?.action, 'adjust_value', `warning must not emit reduce_50 for ${noReduceMsg}`);
+    assert.equal(dw.remediation?.suggestedValue, undefined);
+    const de = classifyBarocadError(noReduceMsg);
+    assert.equal(de.remediation?.action, 'adjust_value', `error must not emit reduce_50 for ${noReduceMsg}`);
+    assert.equal(de.remediation?.suggestedValue, undefined);
+  }
+  const nonManifoldErr = classifyBarocadError('Line 4: boolean failed: result is not a manifold solid');
+  assert.equal(nonManifoldErr.kind, 'geometry_refused');
+  assert.equal(nonManifoldErr.remediation?.action, 'adjust_value');
+  assert.equal(nonManifoldErr.remediation?.suggestedValue, undefined);
+
+  // 5. #6001: Sketch Wave 2 GCS conflicting -> geometry_refused (not syntax_error); hole text -> invalid_params (not reduce_50)
+  const gcsConflict = compileBarocad([
+    'part gcs_conflict:',
+    '  sketch sk on xy:',
+    '    pt p0 [0, 0] fixed=true',
+    '    pt p1 [10, 0]',
+    '    pt p2 [10, 10]',
+    '    pt p3 [0, 10]',
+    '    seg l0 p0 p1',
+    '    seg l1 p1 p2',
+    '    seg l2 p2 p3',
+    '    seg l3 p3 p0',
+    '    constrain length(l0, 20)',
+    '    constrain length(l0, 45)',
+    '  extrude b from sk depth=6',
+  ].join('\n'));
+  assert.equal(gcsConflict.ok, false);
+  if (!gcsConflict.ok) {
+    assert.equal(gcsConflict.diagnostic?.kind, 'geometry_refused');
+    assert.equal(gcsConflict.diagnostic?.remediation?.action, 'adjust_value');
+    assert.equal(gcsConflict.diagnostic?.remediation?.parameter, 'constrain');
+    assert.match(gcsConflict.diagnostic?.remediation?.hint ?? '', /c1.*c2|conflicting/i);
+  }
+  const holeText = compileBarocad('part stencil:\n  sketch sk on xy:\n    rect w=70 h=24 r=4\n    hole text "CAD" size=10\n  extrude plate from sk depth=4');
+  assert.equal(holeText.ok, false);
+  if (!holeText.ok) {
+    assert.equal(holeText.diagnostic?.kind, 'invalid_params');
+    assert.notEqual(holeText.diagnostic?.remediation?.action, 'reduce_50');
+    assert.equal(holeText.diagnostic?.remediation?.parameter, 'hole');
+  }
 });

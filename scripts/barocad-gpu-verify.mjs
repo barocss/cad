@@ -282,7 +282,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
                     metallic: body.metallic,
                     roughness: body.roughness,
                     opacity: body.opacity,
-                    ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: 0.08 } : {}),
+                    ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: body.clearcoatRoughness ?? 0.08 } : {}),
                     ...(body.emissive > 0 ? { emissive: body.emissive } : {}),
                     ...(body.emissiveColor ? { emissiveColor: body.emissiveColor } : {}),
                     ...(body.transmission > 0 ? { transmission: body.transmission } : {}),
@@ -835,14 +835,11 @@ async function main() {
       console.log(
         `[${report.ok ? 'PASS' : 'FAIL'}] backend=${report.backend} bodies=${report.bodyCount} manifold=${report.manifoldOk} `
         + `rtErr=${report.roundTripVolRelErr ?? 'n/a'} interference=${report.interferenceCount}(${report.totalInterferenceVolumeMm3}mm^3) `
-        + `compile=${report.compileMs}ms eval=${report.evalMs ?? 0}ms rt=${report.roundTripMs ?? 0}ms clear=${report.clearanceMs ?? 0}ms render=${report.renderMs}ms views=[${viewsSummary}]`,
+        + `warnings=${report.warnings.length} compile=${report.compileMs}ms eval=${report.evalMs ?? 0}ms rt=${report.roundTripMs ?? 0}ms clear=${report.clearanceMs ?? 0}ms render=${report.renderMs}ms views=[${viewsSummary}]`,
       );
-      if (report.contactSheetPath) {
-        console.log(`contact-sheet: ${report.contactSheetPath}`);
-      }
-      if (report.errors.length > 0) {
-        console.error(`errors: ${report.errors.join(' | ')}`);
-      }
+      if (report.contactSheetPath) console.log(`contact-sheet: ${report.contactSheetPath}`);
+      if (report.warnings.length > 0) console.log(`warnings: ${report.warnings.join(' | ')}`);
+      if (report.errors.length > 0) console.error(`errors: ${report.errors.join(' | ')}`);
     }
     if (!report.ok) {
       process.exitCode = 1;

@@ -65,6 +65,7 @@ export interface BarocadMaterialDef {
   readonly roughness?: number;
   readonly opacity?: number;
   readonly clearcoat?: number;
+  readonly clearcoatRoughness?: number;
   readonly emissive?: string;
   readonly emissiveStrength?: number;
   readonly finish?: BarocadMaterialFinish;
@@ -165,6 +166,7 @@ export interface BarocadBodyAppearanceSpec {
   readonly roughness?: number;
   readonly opacity?: number;
   readonly clearcoat?: number;
+  readonly clearcoatRoughness?: number;
   readonly emissive?: string;
   readonly emissiveStrength?: number;
   readonly finish?: Exclude<BarocadMaterialFinish, 'none'>;

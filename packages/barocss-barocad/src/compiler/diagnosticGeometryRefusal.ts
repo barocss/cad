@@ -76,8 +76,9 @@ export function buildGeometryRefusedDiagnostic(
     };
   }
 
-  // Cliff-to-end [CONTACT_LEAVES_FACE] (#5914) and [SHELL_FACE_KIND] (#5870): reducing radius/wall by 50% does not resolve topology/face-kind limits.
-  if (/rolls along a sharp edge to the end of its run/i.test(msg)) {
+  // Cliff-to-end [CONTACT_LEAVES_FACE] (#5914), multi-face end / vertex-blend / budget / non-manifold (#6006),
+  // and [SHELL_FACE_KIND] (#5870): reducing radius/wall by 50% does not resolve topology/budget limits.
+  if (/rolls along a sharp edge to the end of its run|its end meets more than one face|ending a general fillet there is not supported/i.test(msg)) {
     return {
       kind: 'geometry_refused',
       severity,
@@ -85,7 +86,43 @@ export function buildGeometryRefusedDiagnostic(
       ...loc,
       remediation: {
         action: 'adjust_value',
-        hint: 'Exclude narrow/cliff junction edges with explicit edges=[...] or increase face offset/clearance.',
+        hint: 'Unsupported fillet edge/vertex termination topology (edge ends at a multi-face junction or cliff); exclude those edges with explicit edges=[...] or simplify adjacent faces.',
+      },
+    };
+  }
+  if (/\[VERTEX_BLEND_UNSUPPORTED\]/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity,
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Unsupported multi-edge vertex blend topology; select specific edges=[...] that avoid the unsupported vertex or adjust corner=.',
+      },
+    };
+  }
+  if (/\[FILLET_BUDGET_EXCEEDED\]/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity,
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Fillet edge batch exceeded the kernel evaluation time budget; split into smaller explicit edges=[...] batches or target top/bottom/vertical edges only.',
+      },
+    };
+  }
+  if (/\b(?:not a manifold solid|non-manifold)\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity,
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Resulting solid is non-manifold; eliminate zero-thickness tangencies, overlapping coplanar cuts, or unsupported edge combinations.',
       },
     };
   }

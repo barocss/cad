@@ -120,6 +120,31 @@ export function matchSpecificGeometryRefusal(
     );
   }
 
+  // #6033: dome h=/wall= domain & range violations (never syntax_error).
+  const domeRange = msg.match(/\bdome\s+(h|wall)\s*\([^)]*\)\s*(?:must satisfy|leaves degenerate)/i);
+  if (domeRange) {
+    const param = domeRange[1].toLowerCase();
+    return invalidParam(
+      param === 'h'
+        ? 'Adjust dome h so 0 < h <= r.'
+        : 'Adjust dome wall so 0 < wall < min(h, r) with a valid inner opening.',
+      param,
+    );
+  }
+
+  // #6001: Sketch Wave 2 GCS solver conflicts / divergence (never syntax_error).
+  const gcsMatch = msg.match(/\bGCS solver failed on sketch "([^"]+)"\s*\[status=([a-z_]+)/i);
+  if (gcsMatch) {
+    const [, skName, status] = gcsMatch;
+    const conflictIds = msg.match(/\(conflicting:\s*([^)]+)\)/i)?.[1]?.trim();
+    return geomRefused(
+      conflictIds
+        ? `Remove or reconcile conflicting constraints (${conflictIds}) on sketch "${skName}" (status=${status}).`
+        : `Resolve ${status} geometric constraints on sketch "${skName}" (check fixed anchors and redundant/contradictory distances).`,
+      'constrain',
+    );
+  }
+
   // #5940: Sketch Wave 1 open-curve extrude, hole containment/overlap, and spline+mirror refusals.
   if (/\bCannot extrude open path sketch\b/i.test(msg)) {
     return geomRefused(
@@ -310,9 +335,6 @@ export function matchSpecificGeometryRefusal(
   }
   if (/\[(?:OPEN_SWEEP_(?:RAIL|CLEARANCE|PROFILE|BREP)|SWEEP_(?:SECTION_LAW|SELF_INTERSECTS|GUIDE|FRENET|BINORMAL|FIXED_FRAME)|APPROX_TOLERANCE_NOT_MET)\]/i.test(msg)) {
     return geomRefused('Ensure the sweep rail is C1-continuous with bend radius greater than the scaled profile radius, or adjust arc/bezier control points, scale=, or twist=.');
-  }
-  if (/\bRound-trip\b.*\bmismatch\b/i.test(msg)) {
-    return geomRefused('Round-trip decompile/recompile parity mismatch detected; inspect curve chain segments, plane orientation, or feature parameters.');
   }
   if (/\b(?:sweep|curve_feature_pattern)\s+path\s+"[^"]+"\s+must be\b/i.test(msg)) {
     return invalidParam('Provide an open path sketch (path [...], spline [...] closed=false, or open move/line/arc/bezier chain).', 'path');

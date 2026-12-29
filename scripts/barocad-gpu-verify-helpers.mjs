@@ -585,6 +585,12 @@ function buildFaceMaterialAppearance(baseMat, matDef, hexOverride, renderStyle) 
   const clearcoat = typeof matDef.clearcoat === 'number' && Number.isFinite(matDef.clearcoat)
     ? matDef.clearcoat
     : 0;
+  const rawCcr = typeof matDef.clearcoat_roughness === 'number'
+    ? matDef.clearcoat_roughness
+    : (typeof matDef.clearcoatRoughness === 'number' ? matDef.clearcoatRoughness : undefined);
+  const clearcoatRoughness = typeof rawCcr === 'number' && Number.isFinite(rawCcr) && rawCcr >= 0.02 && rawCcr <= 1
+    ? rawCcr
+    : undefined;
   const transmission = typeof matDef.transmission === 'number' && Number.isFinite(matDef.transmission)
     ? matDef.transmission
     : undefined;
@@ -631,6 +637,7 @@ function buildFaceMaterialAppearance(baseMat, matDef, hexOverride, renderStyle) 
     roughness,
     opacity,
     clearcoat,
+    ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
     ...(emissiveColor ? { emissiveColor, emissive } : {}),
     ...(transmission !== undefined ? { transmission } : {}),
     ...(ior !== undefined ? { ior } : {}),
@@ -796,6 +803,11 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     const roughness = app?.roughness ?? compiled.render?.roughness ?? 0.34;
     const opacity = app?.opacity ?? 1;
     const clearcoat = app?.clearcoat ?? 0;
+    const rawCcrMeta = docMatMeta[`barocad:clearcoatRoughness:${body.key}`];
+    const rawCcr = rawCcrMeta !== undefined ? Number(rawCcrMeta) : (app?.clearcoatRoughness ?? docApp?.clearcoatRoughness);
+    const clearcoatRoughness = typeof rawCcr === 'number' && Number.isFinite(rawCcr) && rawCcr >= 0.02 && rawCcr <= 1
+      ? rawCcr
+      : undefined;
     const transmission = docApp?.transmission ?? app?.transmission;
     const ior = docApp?.ior ?? app?.ior;
     const film = docApp?.film ?? app?.film;
@@ -829,6 +841,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       roughness,
       opacity,
       clearcoat,
+      ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
       ...(emissiveColor ? { emissiveColor, emissive } : {}),
       ...(typeof transmission === 'number' && Number.isFinite(transmission) ? { transmission } : {}),
       ...(typeof ior === 'number' && Number.isFinite(ior) ? { ior } : {}),

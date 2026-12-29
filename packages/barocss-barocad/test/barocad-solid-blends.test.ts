@@ -2749,3 +2749,35 @@ test('#5934 rotated cylinder, cone, bellows, and slender box match full cap rims
   assert.equal(res.bodyCount, 5);
   assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
 });
+
+test('#6024 & #6041: arc via= extrude + fillet r=4 edges=all round-trips with exact topology and box(20x20x10) fillet r=8 refuses symmetrically', () => {
+  // 1. #6024 exact cradle pad repro: arc via= extrusion + fillet r=4 edges=all preserves exact face/edge/vertex topology & 0 vol drift
+  const cradleSrc = [
+    'sketch cradle_prof on yz:',
+    '  move [-61, 167]',
+    '  arc to=[61, 167] via=[0, 182.5]',
+    '  line [61, 176]',
+    '  arc to=[-61, 176] via=[0, 195]',
+    '  close',
+    'extrude hps_cradle from cradle_prof depth=32 symmetric=true',
+    'fillet hps_cradle r=4 edges=all',
+  ].join('\n');
+  const rt = verifyBarocadRoundTripFixedPoint(cradleSrc);
+  assert.equal(rt.ok, true, `#6024 fixed-point RT failed: ${rt.errors.join('; ')}`);
+  const v = verifyBarocadScript(cradleSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v.ok, true, `#6024 verify failed: ${v.errors.join('; ')}`);
+  assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtVolErr=${v.roundTripVolRelErr}`);
+
+  // 2. #6041 whole-body fillet exceeding half box height (r=8 > h/2=5) skips symmetrically (never greedily fillets 3/12 edges)
+  const overFillet = compileBarocad('box b2 size=[20, 20, 10] at=[0, 0, 5]\nfillet b2 r=8');
+  assert.equal(overFillet.ok, true);
+  if (overFillet.ok) {
+    assert.equal(overFillet.evalResult.bodies[0].volume, 4000, 'whole-body RADIUS_EXCEEDS_FACE must keep symmetrical un-carved box');
+    assert.ok(overFillet.warnings.some((w) => /skipped fillet on "b2".*\[RADIUS_EXCEEDS_FACE\].*max radius 5 mm/i.test(w)));
+    assert.equal(overFillet.warnings.some((w) => /partially applied/i.test(w)), false);
+    const diag = overFillet.warningDiagnostics?.[0];
+    assert.equal(diag?.kind, 'geometry_refused');
+    assert.equal(diag?.remediation?.action, 'adjust_value');
+    assert.equal(diag?.remediation?.suggestedValue, 4.5);
+  }
+});
