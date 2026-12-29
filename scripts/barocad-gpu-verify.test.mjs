@@ -3251,5 +3251,46 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
     );
     assert.ok(Math.abs(payload.bodies[0].finish.axis[0] - c22) < 1e-6 && Math.abs(payload.bodies[0].finish.axis[2] - s22) < 1e-6);
     assert.deepEqual(payload.bodies[0].finish.origin, [54, 0, 68]);
+
+    // #6098 R2: paint_face color-only override (col:) inherits baseMat.finish without double-rotating/double-translating,
+    // while material override (mat:) with its own finish transforms exactly once.
+    const paintedDoc = {
+      ...doc,
+      bodies: {
+        ...doc.bodies,
+        b3: { name: 'handle', faces: { f_col: '#ff0000' } },
+      },
+      render: {
+        materials: {
+          'barocad:faceMaterial:b3:f_mat': 'brushed_x',
+          'barocad:faceMatDef:brushed_x': JSON.stringify({
+            base: '#c0c4cc', metalness: 0.9, roughness: 0.25, finish: 'brushed_metal', finish_axis: 'x',
+          }),
+        },
+      },
+    };
+    const paintedPayload = buildScenePayload(
+      { doc: paintedDoc, render: { bodyAppearances: { b3: { color: '#381606', metallic: 0, roughness: 0.58, finish: 'wood_grain', finishScale: 1.5, finishStrength: 0.92, finishAxis: [1, 0, 0] } } } },
+      [{
+        key: 'b3',
+        mesh: {
+          positions: [
+            10, -8, 50, 98, 8, 86, 10, 8, 50,
+            10, -8, 50, 98, -8, 86, 98, 8, 86,
+            10, 8, 50, 98, 8, 86, 54, 0, 68,
+          ],
+          indices: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+          faceOfVertex: [0, 0, 0, 1, 1, 1, 2, 2, 2],
+          faces: [{ index: 0, name: 'f_base' }, { index: 1, name: 'f_col' }, { index: 2, name: 'f_mat' }],
+        },
+      }],
+      'studio-warm',
+    );
+    const colGrp = paintedPayload.bodies.find((b) => b.id.includes('col_'));
+    const matGrp = paintedPayload.bodies.find((b) => b.id.includes('mat_'));
+    assert.ok(colGrp && matGrp, 'expected both col: and mat: paint_face groups');
+    assert.ok(Math.abs(colGrp.finish.axis[0] - c22) < 1e-6 && Math.abs(colGrp.finish.axis[2] - s22) < 1e-6, `col: override must NOT double-rotate finishAxis (${colGrp.finish.axis})`);
+    assert.deepEqual(colGrp.finish.origin, [54, 0, 68], 'col: override must NOT double-translate finishOrigin');
+    assert.ok(Math.abs(matGrp.finish.axis[0] - c22) < 1e-6 && Math.abs(matGrp.finish.axis[2] - s22) < 1e-6, `mat: override must rotate its own finishAxis once (${matGrp.finish.axis})`);
   });
 });

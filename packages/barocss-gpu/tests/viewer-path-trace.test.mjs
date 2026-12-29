@@ -1044,6 +1044,18 @@ test('WebGPU PT/RT micro-crevice engrave visibility (#5875) and studio-warm chro
   const hdrNan = studioEnvironmentHdr('studio-warm', 64, Number.NaN);
   assert.ok(hdrNan.data.every(Number.isFinite), 'non-finite azimuthOffsetDeg falls back cleanly to 0');
 
+  // #6098 R2: periodic azimuth wrapping across >= 360 and <= -360 degrees produces exact bit-identical HDR buffers.
+  const hdrBase64 = studioEnvironmentHdr('studio-warm', 64, 0);
+  for (const off of [360, 720, -360, -720]) {
+    const hdrWrapped = studioEnvironmentHdr('studio-warm', 64, off);
+    let maxDiff = 0;
+    for (let i = 0; i < hdrBase64.data.length; i++) {
+      const d = Math.abs(hdrBase64.data[i] - hdrWrapped.data[i]);
+      if (d > maxDiff) maxDiff = d;
+    }
+    assert.equal(maxDiff, 0, `expected azimuthOffsetDeg=${off} to wrap identically to 0 (maxDiff=${maxDiff})`);
+  }
+
   // #6098: wood_grain centers evaluation on per-body finishOrigin (p - o / local - o).
   assert.match(materialLayerWGSL, /woodGrainEval\(p - o, nl, a, s, fp\)/);
   assert.match(materialLayerWGSL, /woodGrainEval\(local - o, nl, a, s, fp\)/);

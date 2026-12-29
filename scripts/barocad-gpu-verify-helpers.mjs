@@ -1050,7 +1050,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     for (let gi = 0; gi < groups.length; gi++) {
       const grp = groups[gi];
       const subMesh = grp.mesh;
-      const grpMat = grp.groupKey === 'base' || !grp.mat?.finish
+      const grpMat = grp.groupKey === 'base' || !grp.mat?.finish || grp.mat.finish === baseMat.finish
         ? grp.mat
         : { ...grp.mat, finish: bindFinishToBodyTransform(grp.mat.finish, bodyTransform, bodyCenter) };
       sceneBodies.push({

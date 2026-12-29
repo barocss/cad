@@ -52,7 +52,7 @@ const STUDIOS: Record<StudioEnvironment, Studio> = {
 const encode = (x: number) => Math.round(255 * Math.min(1, Math.max(0, x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055)));
 const soft = (d: number, edge: number) => { const t = Math.min(1, Math.max(0, d / edge)); return 1 - t * t * (3 - 2 * t); };
 /** The angle between two azimuths (degrees, −180 – 180). */
-const turn = (a: number) => ((a + 540) % 360) - 180;
+const turn = (a: number) => ((((a + 180) % 360) + 360) % 360) - 180;
 
 export interface StudioHdrEnvironment {
   readonly width: number;
