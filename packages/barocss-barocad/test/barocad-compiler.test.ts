@@ -2517,3 +2517,103 @@ extrude dome_slice from semi depth=6
     assert.ok(relErr < 1e-4, `center arc semicircle vol relErr=${relErr}`);
   }
 });
+
+test('#5841 shelled thin-wall oversized fillet reports structured skippedBlends with t/2 limit while r=0.8 succeeds cleanly', () => {
+  const oversizedSrc = [
+    'material walnut base="#4a2f1d" metalness=0.0 roughness=0.48 finish=wood_grain finish_axis=x',
+    'sketch cheek_sk on xy:',
+    '  rect w=76 h=28 r=3.0',
+    'extrude walnut_cheek from cheek_sk depth=8 material=walnut',
+    'shell walnut_cheek thickness=2.0 open=top',
+    'fillet walnut_cheek r=2.0 edges=top',
+  ].join('\n');
+  const compOver = compileBarocad(oversizedSrc);
+  assert.equal(compOver.ok, true, compOver.ok ? '' : compOver.errors.join('; '));
+  if (compOver.ok) {
+    assert.equal(compOver.skippedBlendCount, 1);
+    assert.equal(compOver.skippedBlends?.length, 1);
+    const sb = compOver.skippedBlends![0];
+    assert.equal(sb.op, 'fillet');
+    assert.equal(sb.bodyId, 'walnut_cheek');
+    assert.equal(sb.requestedValue, 2);
+    assert.equal(sb.edgeFilter, 'top');
+    assert.equal(sb.status, 'partial');
+    assert.equal(sb.code, 'RADIUS_EXCEEDS_FACE');
+    assert.equal(sb.shellThickness, 2);
+    assert.equal(sb.maxSafeRadius, 1);
+    assert.equal(sb.suggestedRadius, 0.9);
+    assert.ok(sb.skippedCount > 0 && sb.appliedCount > 0 && sb.appliedCount + sb.skippedCount === sb.totalCount);
+    assert.ok(compOver.warnings.some((w) => /shell wall thickness t=2 mm limits max radius < 1 mm \(try r <= 0\.9 mm\)/i.test(w)));
+  }
+
+  // Safe radius r=0.8 < t/2=1.0 succeeds with 0 warnings, 0 skippedBlends, and lossless round-trip
+  const safeSrc = oversizedSrc.replace('fillet walnut_cheek r=2.0 edges=top', 'fillet walnut_cheek r=0.8 edges=top');
+  const compSafe = compileBarocad(safeSrc);
+  assert.equal(compSafe.ok, true, compSafe.ok ? '' : compSafe.errors.join('; '));
+  if (compSafe.ok) {
+    assert.equal(compSafe.skippedBlendCount, undefined);
+    assert.equal(compSafe.skippedBlends, undefined);
+    assert.equal(compSafe.warnings.length, 0);
+  }
+  const verifySafe = verifyBarocadScript(safeSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(verifySafe.ok, true, verifySafe.errors.join('; '));
+  assert.ok((verifySafe.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${verifySafe.roundTripVolRelErr}`);
+
+  // Cloned shelled body preserves shellThickness metadata and full skip (edges=all) reports status='skipped'
+  const clonedSrc = [
+    'sketch sk on xy:',
+    '  rect w=40 h=24 r=2.0',
+    'extrude tray from sk depth=8',
+    'shell tray thickness=2.0 open=top',
+    'clone tray2 from tray at=[60, 0, 0]',
+    'fillet tray2 r=1.5 edges=all',
+  ].join('\n');
+  const compCloned = compileBarocad(clonedSrc);
+  assert.equal(compCloned.ok, true, compCloned.ok ? '' : compCloned.errors.join('; '));
+  if (compCloned.ok) {
+    assert.equal(compCloned.skippedBlendCount, 1);
+    assert.equal(compCloned.skippedBlends?.[0]?.bodyId, 'tray2');
+    assert.equal(compCloned.skippedBlends?.[0]?.status, 'skipped');
+    assert.equal(compCloned.skippedBlends?.[0]?.appliedCount, 0);
+    assert.equal(compCloned.skippedBlends?.[0]?.shellThickness, 2);
+    assert.equal(compCloned.skippedBlends?.[0]?.maxSafeRadius, 1);
+    assert.equal(compCloned.skippedBlends?.[0]?.suggestedRadius, 0.9);
+  }
+
+  // Ultra-thin shell (t=0.06 -> maxSafeRadius=0.03): suggestedRadius strictly < maxSafeRadius (never floored to 0.05!)
+  const ultraThinSrc = [
+    'box cap size=[20, 20, 10]',
+    'shell cap thickness=0.06 open=top',
+    'fillet cap r=0.5 edges=all',
+  ].join('\n');
+  const compThin = compileBarocad(ultraThinSrc);
+  assert.equal(compThin.ok, true, compThin.ok ? '' : compThin.errors.join('; '));
+  if (compThin.ok) {
+    const sbThin = compThin.skippedBlends?.[0];
+    assert.ok(sbThin, 'expected skippedBlend on ultra-thin shell');
+    assert.equal(sbThin!.shellThickness, 0.06);
+    assert.equal(sbThin!.maxSafeRadius, 0.03);
+    assert.ok(
+      sbThin!.suggestedRadius !== undefined && sbThin!.suggestedRadius > 0 && sbThin!.suggestedRadius < sbThin!.maxSafeRadius!,
+      `expected 0 < suggestedRadius < 0.03, got ${sbThin!.suggestedRadius}`,
+    );
+    assert.equal(sbThin!.suggestedRadius, 0.027);
+  }
+
+  // Edge-selection-only skip (ZERO_MATCHING_EDGES on shelled cylinder edges=front) must NOT emit bogus maxSafeRadius/suggestedRadius
+  const zeroMatchSrc = [
+    'cylinder cup r=12 h=24 axis=z at=[0, 0, 12]',
+    'shell cup thickness=2.0 open=top',
+    'fillet cup r=5.0 edges=front',
+  ].join('\n');
+  const compZero = compileBarocad(zeroMatchSrc);
+  assert.equal(compZero.ok, true, compZero.ok ? '' : compZero.errors.join('; '));
+  if (compZero.ok) {
+    const sbZero = compZero.skippedBlends?.[0];
+    assert.ok(sbZero, 'expected skippedBlend on zero-match edges=front');
+    assert.equal(sbZero!.code, 'ZERO_MATCHING_EDGES');
+    assert.equal(sbZero!.maxSafeRadius, undefined);
+    assert.equal(sbZero!.suggestedRadius, undefined);
+    assert.ok(!compZero.warnings.some((w) => /shell wall thickness/i.test(w)));
+  }
+});

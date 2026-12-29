@@ -15,6 +15,7 @@ import {
 } from './parseHelpers.js';
 import { formatRefCandidatesSuffix } from './edgeKeyMatching.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './edgeFilterClassification.js';
+import { recordSkippedBlend } from './blendReporting.js';
 import {
   buildChamferNode,
   parseChamferProfileOptions,
@@ -208,6 +209,7 @@ export function tryEmitBodyModifierStatement(
       color: look.color,
       material: look.material,
       ...(src.loftMeta ? { loftMeta: src.loftMeta } : {}),
+      ...(src.shellThickness !== undefined ? { shellThickness: src.shellThickness } : {}),
     });
     return true;
   }
@@ -269,7 +271,13 @@ export function tryEmitBodyModifierStatement(
     });
     target.consumed = true;
     const finalIdx = ctx.applyTransforms(mirrorIdx, rot, at);
-    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: target.rootIdx, color: look.color, material: look.material });
+    localBodies.set(id, {
+      nodeIdx: finalIdx,
+      rootIdx: target.rootIdx,
+      color: look.color,
+      material: look.material,
+      ...(target.shellThickness !== undefined ? { shellThickness: target.shellThickness } : {}),
+    });
     transferDecalHost(localBodies, scope, [targetId], id, finalIdx, true);
     return true;
   }
@@ -382,7 +390,7 @@ export function tryEmitBodyModifierStatement(
         parent: { node: target.nodeIdx, side: 'solid' },
         tool: { node: innerFinalIdx, side: 'solid' },
       });
-      localBodies.set(targetId, { ...target, nodeIdx: diffIdx, loftMeta: undefined });
+      localBodies.set(targetId, { ...target, nodeIdx: diffIdx, loftMeta: undefined, shellThickness: thickness });
       return true;
     }
 
@@ -451,7 +459,7 @@ export function tryEmitBodyModifierStatement(
       thickness,
       open: openFaces,
     });
-    localBodies.set(targetId, { ...target, nodeIdx: shellIdx, side: 'solid', loftMeta: undefined });
+    localBodies.set(targetId, { ...target, nodeIdx: shellIdx, side: 'solid', loftMeta: undefined, shellThickness: thickness });
     return true;
   }
 
@@ -773,7 +781,9 @@ export function tryEmitBodyModifierStatement(
     const colNo = indent + (edgesColIdx >= 0 ? edgesColIdx + 1 : 1);
     const slice = ctx.evaluateTargetSlice(target.nodeIdx, target.side);
     if (!slice.ok) {
-      ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${slice.errorMessage})`);
+      const rawFilter = kv.edges?.trim().replace(/^["']|["']$/g, '') || 'all';
+      const shHint = recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter: rawFilter, status: 'skipped', appliedCount: 0, skippedCount: 0, totalCount: 0, reason: slice.errorMessage, shellThickness: target.shellThickness });
+      ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${slice.errorMessage}${shHint})`);
       return true;
     }
     const resolved = resolveFilletChamferEdges(
@@ -833,10 +843,11 @@ export function tryEmitBodyModifierStatement(
         throw new Error(`fillet continuity/corner G2 on "${targetId}" matched 0 edges`);
       }
       if (!explicitEdgeKeys || unresolvedEdges.length === 0) {
+        let zeroMsg: string;
         if (explicitEdgeKeys) {
-          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (explicit edges list matched 0 edges)`);
+          zeroMsg = 'explicit edges list matched 0 edges';
         } else if (edgeFilter === 'all') {
-          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (no edges found)`);
+          zeroMsg = 'no edges found';
         } else {
           const suggestions: string[] = [];
           for (const cand of EDGE_FILTER_CANDIDATES) {
@@ -844,11 +855,10 @@ export function tryEmitBodyModifierStatement(
             const n = filterTargetEdges(slice.body.mesh, cand).length;
             if (n > 0) suggestions.push(`${cand} (${n})`);
           }
-          const hint = suggestions.length > 0
-            ? `; try edges=${suggestions.slice(0, 5).join(' | ')}`
-            : '';
-          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched 0 edges${hint})`);
+          zeroMsg = `edges=${edgeFilter} matched 0 edges${suggestions.length > 0 ? `; try edges=${suggestions.slice(0, 5).join(' | ')}` : ''}`;
         }
+        recordSkippedBlend(ctx, { line: lineNo, op: op as 'fillet' | 'chamfer', bodyId: targetId, requestedValue: val, edgeFilter: explicitEdgeKeys ? 'explicit' : edgeFilter, status: 'skipped', appliedCount: 0, skippedCount: 0, totalCount: 0, reason: zeroMsg, shellThickness: target.shellThickness });
+        ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${zeroMsg})`);
       }
     } else {
       const batches = op === 'chamfer' && chamferProfile?.along
@@ -890,8 +900,11 @@ export function tryEmitBodyModifierStatement(
             tryRes = ctx.tryExtraNodeSlice(edgeNode);
           }
         }
+        const efLabel = explicitEdgeKeys ? 'explicit' : edgeFilter;
         if (activeEdges.length === 0) {
-          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched only tangent seam edges)`);
+          const msg = `edges=${edgeFilter} matched only tangent seam edges`;
+          recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter: efLabel, status: 'skipped', appliedCount: 0, skippedCount: batch.edges.length, totalCount: batch.edges.length, reason: msg, shellThickness: target.shellThickness });
+          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${msg})`);
         } else if (tryRes.ok) {
           curNodeIdx = ctx.pushNode(edgeNode);
           curSide = 'solid';
@@ -918,15 +931,16 @@ export function tryEmitBodyModifierStatement(
             anyCommitted = true;
             if (fallback.skippedCount > 0) {
               const detail = fallback.firstSkipError ?? tryRes.errorMessage;
-              ctx.warnings.push(
-                `Line ${lineNo}: partially applied ${op} on "${targetId}" (${fallback.appliedCount}/${activeEdges.length} edges; skipped ${fallback.skippedCount}: ${detail})`,
-              );
+              const shHint = recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter, status: 'partial', appliedCount: fallback.appliedCount, skippedCount: fallback.skippedCount, totalCount: activeEdges.length, reason: detail, shellThickness: target.shellThickness });
+              ctx.warnings.push(`Line ${lineNo}: partially applied ${op} on "${targetId}" (${fallback.appliedCount}/${activeEdges.length} edges; skipped ${fallback.skippedCount}: ${detail}${shHint})`);
             }
           } else {
-            ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage})`);
+            const shHint = recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter, status: 'skipped', appliedCount: 0, skippedCount: activeEdges.length, totalCount: activeEdges.length, reason: tryRes.errorMessage, shellThickness: target.shellThickness });
+            ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage}${shHint})`);
           }
         } else {
-          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage})`);
+          const shHint = recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter: efLabel, status: 'skipped', appliedCount: 0, skippedCount: activeEdges.length, totalCount: activeEdges.length, reason: tryRes.errorMessage, shellThickness: target.shellThickness });
+          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage}${shHint})`);
         }
       }
       if (anyCommitted) {

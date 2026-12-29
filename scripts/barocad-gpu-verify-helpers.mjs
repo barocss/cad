@@ -714,6 +714,50 @@ function compactSubMesh(mesh, triOffsets) {
  * Splits a body's triangle mesh into per-material sub-meshes when `paint_face` recorded
  * per-face colors (`doc.bodies[k].faces`) or material overrides (`barocad:faceMaterial:*` + `barocad:faceMatDef:*`).
  */
+/**
+ * Returns the finest owner-preserving display mesh buffer attached to a body (`smoothDetail`,
+ * `loftDetail`, `arcSweepDetail`, or finest `cylinderDetail` tier), falling back to the
+ * canonical `body.mesh` buffers (#5841).
+ */
+export function selectRenderMeshBuffers(mesh) {
+  if (!mesh || typeof mesh !== 'object') return mesh;
+  const cylTiers = Array.isArray(mesh.cylinderDetail?.tiers) ? mesh.cylinderDetail.tiers : null;
+  const detail = mesh.smoothDetail
+    ?? mesh.loftDetail
+    ?? mesh.arcSweepDetail
+    ?? (cylTiers && cylTiers.length > 0 ? cylTiers[cylTiers.length - 1] : null);
+  if (detail && detail.positions?.length >= 9 && detail.indices?.length >= 3) {
+    return detail;
+  }
+  return mesh;
+}
+
+/**
+ * Attaches high-resolution display buffers (`smoothDetail`) to curved/revolved bodies via
+ * `@barocss/cad-model` `evaluateDoc(..., { smoothDisplay: true })` (reusing the cached B-Rep
+ * snapshot) so WebGPU RT/PT and CPU studio render smooth circular silhouettes (#5841).
+ */
+export function attachSmoothRenderBodies(core, compiled, bodies, enabled = true) {
+  if (!enabled || !Array.isArray(bodies) || bodies.length === 0 || bodies.length > 64) return bodies;
+  if (bodies.every((b) => Boolean(b?.mesh?.smoothDetail))) return bodies;
+  const hasCurved = bodies.some((b) =>
+    Array.isArray(b?.mesh?.faces) && b.mesh.faces.some((f) => f?.kind === 'curved'),
+  );
+  if (!hasCurved || typeof core?.evaluateDoc !== 'function' || !compiled?.doc) return bodies;
+  try {
+    const smoothEval = core.evaluateDoc(compiled.doc, 1, 8, true, undefined, { smoothDisplay: true });
+    if (smoothEval?.ok && Array.isArray(smoothEval.bodies) && smoothEval.bodies.length === bodies.length) {
+      return smoothEval.bodies;
+    }
+  } catch { /* Keep canonical bodies if smooth display refinement is unavailable. */ }
+  return bodies;
+}
+
+export function summarizeSkippedBlends(compiled) {
+  const list = Array.isArray(compiled?.skippedBlends) ? compiled.skippedBlends : [];
+  return list.length > 0 ? { skippedBlendCount: list.length, skippedBlends: list } : {};
+}
+
 export function expandBodyMaterialGroups(body, baseMat, docBodies, docMatMeta, renderStyle = DEFAULT_RENDER_STYLE) {
   const docFaceColors = docBodies?.[body.key]?.faces ?? null;
   const fmPrefix = `barocad:faceMaterial:${body.key}:`;
@@ -726,8 +770,10 @@ export function expandBodyMaterialGroups(body, baseMat, docBodies, docMatMeta, r
     }
   }
   const hasColors = Boolean(docFaceColors && Object.keys(docFaceColors).length > 0);
-  const mesh = body.mesh;
-  const meshFaces = Array.isArray(mesh?.faces) ? mesh.faces : [];
+  const rawMesh = body.mesh;
+  const renderBuf = selectRenderMeshBuffers(rawMesh);
+  const mesh = renderBuf && renderBuf.faceOfVertex?.length === renderBuf.positions?.length / 3 ? renderBuf : rawMesh;
+  const meshFaces = Array.isArray(rawMesh?.faces) ? rawMesh.faces : [];
   const fov = mesh?.faceOfVertex;
   const idx = mesh?.indices;
   if ((!hasColors && faceMatOverrides.size === 0) || !fov || !idx || idx.length < 3 || meshFaces.length === 0) {
@@ -1065,9 +1111,10 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       ...(edgeBevelMm !== undefined ? { edgeBevelMm } : {}),
       ...(finish ? { finish } : {}),
     };
-    const edgeLines = body.mesh.edgeLines && body.mesh.edgeLines.length >= 6
-      ? Array.from(body.mesh.edgeLines)
-      : [];
+    const renderBuf = selectRenderMeshBuffers(body.mesh);
+    const edgeLines = renderBuf?.edgeLines && renderBuf.edgeLines.length >= 6
+      ? Array.from(renderBuf.edgeLines)
+      : (body.mesh.edgeLines && body.mesh.edgeLines.length >= 6 ? Array.from(body.mesh.edgeLines) : []);
     const baseId = docBodies[body.key]?.name ?? body.key;
     const groups = expandBodyMaterialGroups(body, baseMat, docBodies, docMatMeta, renderStyle);
     for (let gi = 0; gi < groups.length; gi++) {
@@ -1078,11 +1125,11 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
         : { ...grp.mat, finish: bindFinishToBodyTransform(grp.mat.finish, bodyTransform, bodyCenter) };
       sceneBodies.push({
         id: groups.length === 1 ? baseId : `${baseId}__${grp.groupKey.replace(/[^A-Za-z0-9_#-]/g, '_')}`,
-        positions: subMesh ? subMesh.positions : Array.from(body.mesh.positions),
+        positions: subMesh ? subMesh.positions : Array.from(renderBuf.positions),
         normals: subMesh
           ? subMesh.normals
-          : (body.mesh.normals ? Array.from(body.mesh.normals) : undefined),
-        indices: subMesh ? subMesh.indices : Array.from(body.mesh.indices),
+          : (renderBuf.normals ? Array.from(renderBuf.normals) : undefined),
+        indices: subMesh ? subMesh.indices : Array.from(renderBuf.indices),
         edgeSegments: gi === 0 ? edgeLines : [],
         ...grpMat,
       });

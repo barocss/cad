@@ -5,17 +5,18 @@
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildSectionClipPlane, expandBodyMaterialGroups } from './barocad-gpu-verify-helpers.mjs';
+import { buildSectionClipPlane, expandBodyMaterialGroups, selectRenderMeshBuffers } from './barocad-gpu-verify-helpers.mjs';
 import { matchesIsolateTarget, resolveIsolateTargetsAgainstBodies, resolveVerifySceneExtras } from './barocad-callout-overlay.mjs';
 import { resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
 /** Clips triangle meshes of evaluated bodies to half-space `dot(normal, p) >= offset` while preserving `faceOfVertex`. */
 export function clipMeshByPlane(mesh, section) {
-  const pos = mesh.positions;
-  const idx = mesh.indices;
-  const nrm = mesh.normals && mesh.normals.length === pos.length ? mesh.normals : null;
-  const fov = mesh.faceOfVertex && mesh.faceOfVertex.length * 3 >= pos.length ? mesh.faceOfVertex : null;
+  const srcBuf = selectRenderMeshBuffers(mesh);
+  const pos = srcBuf?.positions ?? mesh.positions;
+  const idx = srcBuf?.indices ?? mesh.indices;
+  const nrm = srcBuf?.normals && srcBuf.normals.length === pos.length ? srcBuf.normals : null;
+  const fov = srcBuf?.faceOfVertex && srcBuf.faceOfVertex.length * 3 >= pos.length ? srcBuf.faceOfVertex : null;
   if (!pos || !idx || idx.length < 3) return mesh;
   const [nx, ny, nz] = section.normal;
   const off = section.offset;
@@ -107,10 +108,11 @@ export function clipMeshByPlane(mesh, section) {
     }
   }
   const clippedLines = [];
-  if (mesh.edgeLines && mesh.edgeLines.length >= 6) {
-    for (let e = 0; e + 5 < mesh.edgeLines.length; e += 6) {
-      const ax = mesh.edgeLines[e], ay = mesh.edgeLines[e + 1], az = mesh.edgeLines[e + 2];
-      const bx = mesh.edgeLines[e + 3], by = mesh.edgeLines[e + 4], bz = mesh.edgeLines[e + 5];
+  const srcEdgeLines = srcBuf?.edgeLines ?? mesh.edgeLines;
+  if (srcEdgeLines && srcEdgeLines.length >= 6) {
+    for (let e = 0; e + 5 < srcEdgeLines.length; e += 6) {
+      const ax = srcEdgeLines[e], ay = srcEdgeLines[e + 1], az = srcEdgeLines[e + 2];
+      const bx = srcEdgeLines[e + 3], by = srcEdgeLines[e + 4], bz = srcEdgeLines[e + 5];
       const da = ax * nx + ay * ny + az * nz - off;
       const db = bx * nx + by * ny + bz * nz - off;
       if (da < -1e-6 && db < -1e-6) continue;
@@ -123,11 +125,16 @@ export function clipMeshByPlane(mesh, section) {
   }
   return {
     ...mesh,
+    smoothDetail: undefined,
+    loftDetail: undefined,
+    arcSweepDetail: undefined,
+    arcSweepExteriorDetail: undefined,
+    cylinderDetail: undefined,
     positions: new Float32Array(outPos),
     indices: new Uint32Array(outIdx),
     ...(outNrm ? { normals: new Float32Array(outNrm) } : {}),
     faceOfVertex: new Int32Array(outFov),
-    ...(mesh.edgeLines ? { edgeLines: new Float32Array(clippedLines) } : {}),
+    ...(srcEdgeLines ? { edgeLines: new Float32Array(clippedLines) } : {}),
   };
 }
 
@@ -271,12 +278,13 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
     const body = bodies[idx];
     const bodyId = docBodies[body.key]?.name ?? body.key;
     const isGhost = Boolean(isolateTargets && !matchesIsolateTarget(bodyId, isolateTargets) && !matchesIsolateTarget(body.key, isolateTargets));
+    const renderBuf = selectRenderMeshBuffers(body.mesh);
     if (isGhost) {
       out.push({
-        positions: body.mesh.positions,
-        indices: body.mesh.indices,
-        normals: body.mesh.normals && body.mesh.normals.length === body.mesh.positions.length ? body.mesh.normals : null,
-        faceOfVertex: body.mesh.faceOfVertex,
+        positions: renderBuf.positions,
+        indices: renderBuf.indices,
+        normals: renderBuf.normals && renderBuf.normals.length === renderBuf.positions.length ? renderBuf.normals : null,
+        faceOfVertex: renderBuf.faceOfVertex,
         color: ghostColor,
         metallic: 0,
         roughness: 0.4,
@@ -373,14 +381,14 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
       const finishStrength = finiteClamp(finObj?.strength, 0, 1);
       const finishAxis = sanitizeFinishAxis(finObj?.axis);
       const subMesh = grp.mesh;
-      const positions = subMesh ? new Float32Array(subMesh.positions) : body.mesh.positions;
-      const indices = subMesh ? new Uint32Array(subMesh.indices) : body.mesh.indices;
+      const positions = subMesh ? new Float32Array(subMesh.positions) : renderBuf.positions;
+      const indices = subMesh ? new Uint32Array(subMesh.indices) : renderBuf.indices;
       const normals = subMesh
         ? (subMesh.normals ? new Float32Array(subMesh.normals) : null)
-        : (body.mesh.normals && body.mesh.normals.length === body.mesh.positions.length ? body.mesh.normals : null);
+        : (renderBuf.normals && renderBuf.normals.length === renderBuf.positions.length ? renderBuf.normals : null);
       const faceOfVertex = subMesh
         ? (subMesh.faceOfVertex ? new Float32Array(subMesh.faceOfVertex) : new Float32Array(positions.length / 3))
-        : body.mesh.faceOfVertex;
+        : renderBuf.faceOfVertex;
       out.push({
         positions,
         indices,

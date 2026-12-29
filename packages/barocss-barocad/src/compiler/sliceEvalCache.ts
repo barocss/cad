@@ -1,6 +1,6 @@
 import { bodyKey, emptyDoc, prefixDoc, type ModelNode, type Side, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc, partBreps, type EvalResult } from '@barocss/cad-model/engine';
-import type { BarocadMaterialDef } from '../types.js';
+import type { BarocadMaterialDef, BarocadSkippedBlend } from '../types.js';
 import { formatKernelEvalError, parseColor, parseIdent } from './parseHelpers.js';
 import { collectBearingsForNodes, collectDrivesForNodes, collectOringsForNodes, getUpstreamNodeRefs, remapNodeRefs } from './pathAndSweepBuilders.js';
 import { collectRingsForNodes } from './wave7bMechanicalBuilders.js';
@@ -538,6 +538,7 @@ export function createSliceEvaluatorContext(
   oringRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['orings']>['rows'][number]>,
   ringRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['rings']>['rows'][number]>,
   connectorRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['connectors']>['rows'][number]>,
+  skippedBlends: BarocadSkippedBlend[] = [],
 ): SliceEvaluatorContext {
   const nodeOrigins = new Map<number, NodeOriginRecord>();
   let currentOrigin: NodeOriginRecord | undefined;
@@ -758,6 +759,7 @@ export function createSliceEvaluatorContext(
     nodes,
     paramEnv,
     warnings,
+    skippedBlends,
     materialsMap,
     nodeOrigins,
     setCurrentOrigin,
