@@ -567,6 +567,64 @@ test('Fail-closed input guards: NaN/Infinity, negative lengths, degenerate ancho
     (e: unknown) => isRefusal(e, 'PARALLEL_NON_FINITE'),
   );
 
+  // Prototype-polluting IDs (__proto__, constructor, prototype) refused across spec, legs, obstacles, and actuator records.
+  for (const badId of ['__proto__', 'constructor', 'prototype'] as const) {
+    assert.throws(
+      () => validateParallelMechanism({ ...stewart, id: badId }),
+      (e: unknown) => isRefusal(e, 'PARALLEL_INVALID_SPEC'),
+    );
+    assert.throws(
+      () => validateParallelMechanism({
+        ...stewart,
+        legs: stewart.legs.map((l, i) => (i === 0 ? { ...l, id: badId } : l)),
+      }),
+      (e: unknown) => isRefusal(e, 'PARALLEL_INVALID_SPEC'),
+    );
+    assert.throws(
+      () => checkParallelInterference(stewart, stewart.nominalPose, {
+        obstacles: [{ id: badId, kind: 'box', min: [0, 0, 0], max: [10, 10, 10] }],
+      }),
+      (e: unknown) => isRefusal(e, 'PARALLEL_INVALID_SPEC'),
+    );
+  }
+  // Missing actuator key on a Record uses own-property lookup (never walks Object.prototype).
+  const missingRec = Object.fromEntries(stewart.legs.slice(1).map((l) => [l.id, 170]));
+  assert.throws(
+    () => solveParallelFk(stewart, missingRec),
+    (e: unknown) => isRefusal(e, 'PARALLEL_INVALID_SPEC'),
+  );
+  // Explicit forbidden prototype key on actuator record refused.
+  const protoRec = Object.fromEntries(stewart.legs.map((l) => [l.id, 170]));
+  Object.defineProperty(protoRec, 'constructor', { value: 170, enumerable: true });
+  assert.throws(
+    () => solveParallelFk(stewart, protoRec),
+    (e: unknown) => isRefusal(e, 'PARALLEL_INVALID_SPEC'),
+  );
+
+  // Unvalidated jointTrimMm (NaN, Infinity, negative, or oversized trimming away a full leg) refused fail-closed.
+  assert.throws(
+    () => checkParallelInterference(delta, delta.nominalPose, { jointTrimMm: Number.NaN }),
+    (e: unknown) => isRefusal(e, 'PARALLEL_NON_FINITE'),
+  );
+  assert.throws(
+    () => checkParallelInterference(delta, delta.nominalPose, { jointTrimMm: Number.POSITIVE_INFINITY }),
+    (e: unknown) => isRefusal(e, 'PARALLEL_NON_FINITE'),
+  );
+  assert.throws(
+    () => checkParallelInterference(delta, delta.nominalPose, { jointTrimMm: -20 }),
+    (e: unknown) => isRefusal(e, 'PARALLEL_INVALID_SPEC'),
+  );
+  assert.throws(
+    () => checkParallelInterference(delta, delta.nominalPose, { jointTrimMm: 200 }),
+    (e: unknown) => isRefusal(e, 'PARALLEL_INVALID_SPEC'),
+  );
+
+  // Invalid workspace mode refused instead of silently falling through to 'pose'.
+  assert.throws(
+    () => parallelWorkspaceMap(stewart, { samples: 8, h: 20, mode: 'bogus' as 'pose' }),
+    (e: unknown) => isRefusal(e, 'PARALLEL_INVALID_SPEC'),
+  );
+
   // Wall-mounted (non-Z-up, baseNormal=[1, 0, 0]) Delta robot preserves exact IK -> FK frame invariance.
   const wallDelta: ParallelMechanismSpec = {
     id: 'wall-delta',

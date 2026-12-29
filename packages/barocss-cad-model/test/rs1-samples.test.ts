@@ -124,9 +124,10 @@ test('RS1: FK at 20 poses each against the closed form (the chain\'s product of 
 
 test('RS1: the demo motions\' durations in degrees (arm-2r\'s wave against the trapezoid\'s closed form); the arms carry real joint limits', async () => {
   const o = await opened('arm-2r'), wave = readRobot(o.doc.robot).motions![0];
-  // (Three segments at 90°/s, 180°/s², each on its tightest joint: 90°, 180° and 90°, each past v²/a = 45°, so d/v + v/a.)
+  // (Three segments at 90°/s, 180°/s²: 0→(60,-90) [90° => d/v+v/a=1.5s], (60,-90)→(-45,90) [180° => 2.5s],
+  // and trailing {} holds previous joint values per sparse-waypoint hold semantics (#5251) => 0s; total 4.0s.)
   const T = duration(timedPathOf(o.tree, wave.path));
-  assert.ok(Math.abs(T - ((90 / 90 + 0.5) + (180 / 90 + 0.5) + (90 / 90 + 0.5))) <= 1e-12, `${T}`);
+  assert.ok(Math.abs(T - ((90 / 90 + 0.5) + (180 / 90 + 0.5))) <= 1e-12, `${T}`);
   // (Every moving joint has lower and upper limits, effort and velocity, but a gear follower and the joints that turn round: a crank, a gear, the loop's passive pins.)
   const unbounded: string[] = [];
   for (const s of serialIndex()) for (const j of (await opened(s.id)).tree.joints) if (j.type !== 'fixed' && !j.mimic) {

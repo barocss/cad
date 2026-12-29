@@ -96,6 +96,7 @@ interface CollisionMesh {
   max: Vec3;
 }
 
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isFiniteVec3 = (v: unknown): v is Vec3 =>
   Array.isArray(v) && v.length === 3 && isFiniteNum(v[0]) && isFiniteNum(v[1]) && isFiniteNum(v[2]);
@@ -265,6 +266,9 @@ function obstacleToMesh(obs: ParallelObstacle, segments: number): CollisionMesh 
   if (!obs || typeof obs !== 'object' || typeof obs.id !== 'string' || !obs.id.trim()) {
     throw refusal('PARALLEL_INVALID_SPEC', 'Each parallel obstacle must have a non-empty string id');
   }
+  if (FORBIDDEN_RECORD_KEYS.has(obs.id) || FORBIDDEN_RECORD_KEYS.has(obs.id.trim())) {
+    throw refusal('PARALLEL_INVALID_SPEC', `Parallel obstacle id '${obs.id}' is a forbidden prototype key`);
+  }
   if (obs.kind === 'box') {
     if (!isFiniteVec3(obs.min) || !isFiniteVec3(obs.max)) {
       throw refusal('PARALLEL_NON_FINITE', `Obstacle ${obs.id}: box min and max must be finite [x, y, z] vectors`);
@@ -384,6 +388,14 @@ export function checkParallelInterference(
   if (!isFiniteNum(minClearanceMm) || minClearanceMm < 0) {
     throw refusal(isFiniteNum(minClearanceMm) ? 'PARALLEL_INVALID_SPEC' : 'PARALLEL_NON_FINITE', 'minClearanceMm must be a non-negative finite number');
   }
+  if (options.jointTrimMm !== undefined) {
+    if (!isFiniteNum(options.jointTrimMm)) {
+      throw refusal('PARALLEL_NON_FINITE', `jointTrimMm must be a finite non-negative number (got ${String(options.jointTrimMm)})`);
+    }
+    if (options.jointTrimMm < 0) {
+      throw refusal('PARALLEL_INVALID_SPEC', `jointTrimMm must be >= 0 (got ${options.jointTrimMm})`);
+    }
+  }
   const segments = options.cylinderSegments ?? 12;
   if (!Number.isSafeInteger(segments) || segments < 6) {
     throw refusal('PARALLEL_INVALID_SPEC', 'cylinderSegments must be an integer >= 6');
@@ -395,28 +407,37 @@ export function checkParallelInterference(
     const leg = solved.legs[i];
     const radius = legSpec.radiusMm ?? 6;
     const forearmRadius = legSpec.forearmRadiusMm ?? radius;
-    const trim = options.jointTrimMm ?? 0;
+    const hasExplicitTrim = options.jointTrimMm !== undefined;
     if (leg.elbowPoint) {
       const upperTrim = options.jointTrimMm ?? Math.min(radius * 1.2, (legSpec.upperArmLengthMm ?? 20) * 0.12);
       const upperSeg = trimSegment(leg.baseAnchor, leg.elbowPoint, upperTrim, upperTrim);
-      if (upperSeg) {
+      if (!upperSeg) {
+        if (hasExplicitTrim) {
+          throw refusal('PARALLEL_INVALID_SPEC', `jointTrimMm (${options.jointTrimMm} mm) trims away entire upper arm of leg '${leg.id}'`);
+        }
+      } else {
         const m = buildCylinderMesh(`${leg.id}:upper`, i, 'leg', upperSeg[0], upperSeg[1], radius, segments);
         if (m) legMeshes.push(m);
       }
       const foreTrim = options.jointTrimMm ?? Math.min(forearmRadius * 1.2, (legSpec.forearmLengthMm ?? 20) * 0.08);
       const foreSeg = trimSegment(leg.elbowPoint, leg.platformPoint, foreTrim, foreTrim);
-      if (foreSeg) {
+      if (!foreSeg) {
+        if (hasExplicitTrim) {
+          throw refusal('PARALLEL_INVALID_SPEC', `jointTrimMm (${options.jointTrimMm} mm) trims away entire forearm of leg '${leg.id}'`);
+        }
+      } else {
         const m = buildCylinderMesh(`${leg.id}:forearm`, i, 'leg', foreSeg[0], foreSeg[1], forearmRadius, segments);
         if (m) legMeshes.push(m);
       }
     } else {
       const segTrim = options.jointTrimMm ?? Math.min(radius * 1.2, leg.lengthMm * 0.08);
       const seg = trimSegment(leg.baseAnchor, leg.platformPoint, segTrim, segTrim);
-      if (seg) {
+      if (!seg) {
+        if (hasExplicitTrim) {
+          throw refusal('PARALLEL_INVALID_SPEC', `jointTrimMm (${options.jointTrimMm} mm) trims away entire strut of leg '${leg.id}'`);
+        }
+      } else {
         const m = buildCylinderMesh(leg.id, i, 'leg', seg[0], seg[1], radius, segments);
-        if (m) legMeshes.push(m);
-      } else if (trim === 0) {
-        const m = buildCylinderMesh(leg.id, i, 'leg', leg.baseAnchor, leg.platformPoint, radius, segments);
         if (m) legMeshes.push(m);
       }
     }
@@ -577,6 +598,9 @@ export function parallelWorkspaceMap(
   const maxCond = options.maxConditionNumber ?? 100;
   if (!isFiniteNum(maxCond) || !(maxCond > 1)) {
     throw refusal('BAD_VALUES', `maxConditionNumber must be finite and > 1 (got ${maxCond})`);
+  }
+  if (options.mode !== undefined && options.mode !== 'actuator' && options.mode !== 'pose') {
+    throw refusal('PARALLEL_INVALID_SPEC', `Unsupported parallel workspace mode '${String(options.mode)}'; expected 'actuator' or 'pose'`);
   }
   const mode = options.mode ?? (spec.kind === 'stewart-6dof' ? 'pose' : 'actuator');
   const shouldCheckInterference = options.checkInterference === true || (options.obstacles !== undefined && options.obstacles.length > 0);

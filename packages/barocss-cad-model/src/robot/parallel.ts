@@ -129,6 +129,7 @@ export type ParallelActuatorInput = readonly number[] | Readonly<Record<string, 
 const EPS = 1e-12;
 const DEFAULT_SINGULARITY_COND = 100;
 const MIN_SINGULAR_EPS = 1e-12;
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isFiniteVec3 = (v: unknown): v is Vec3 =>
@@ -401,6 +402,9 @@ function normalizeSpec(spec: ParallelMechanismSpec): ValidatedParallelMechanism 
   if (typeof spec.id !== 'string' || !spec.id.trim()) {
     throw refusal('PARALLEL_INVALID_SPEC', 'Parallel mechanism spec.id must be a non-empty string');
   }
+  if (FORBIDDEN_RECORD_KEYS.has(spec.id) || FORBIDDEN_RECORD_KEYS.has(spec.id.trim())) {
+    throw refusal('PARALLEL_INVALID_SPEC', `Parallel mechanism spec.id '${spec.id}' is a forbidden prototype key`);
+  }
   if (spec.kind !== 'stewart-6dof' && spec.kind !== 'delta-3dof' && spec.kind !== 'five-bar-2dof') {
     throw refusal('PARALLEL_INVALID_SPEC', `Unsupported parallel mechanism kind: ${String((spec as { kind?: unknown }).kind)}`);
   }
@@ -466,6 +470,9 @@ function normalizeSpec(spec: ParallelMechanismSpec): ValidatedParallelMechanism 
     }
     if (typeof leg.id !== 'string' || !leg.id.trim()) {
       throw refusal('PARALLEL_INVALID_SPEC', `spec.legs[${i}].id must be a non-empty string`);
+    }
+    if (FORBIDDEN_RECORD_KEYS.has(leg.id) || FORBIDDEN_RECORD_KEYS.has(leg.id.trim())) {
+      throw refusal('PARALLEL_INVALID_SPEC', `spec.legs[${i}].id '${leg.id}' is a forbidden prototype key`);
     }
     if (seenIds.has(leg.id)) {
       throw refusal('PARALLEL_INVALID_SPEC', `Duplicate parallel leg id: ${leg.id}`);
@@ -997,13 +1004,16 @@ function normalizeActuatorInput(v: ValidatedParallelMechanism, input: ParallelAc
   const rec = input as Readonly<Record<string, number>>;
   const known = new Set(v.legs.map((l) => l.spec.id));
   for (const key of Object.keys(rec)) {
+    if (FORBIDDEN_RECORD_KEYS.has(key)) {
+      throw refusal('PARALLEL_INVALID_SPEC', `Actuator key '${key}' is a forbidden prototype key`);
+    }
     if (!known.has(key)) {
       throw refusal('PARALLEL_INVALID_SPEC', `Unknown parallel leg id '${key}'; expected ${[...known].join(', ')}`);
     }
   }
   const out: number[] = [];
   for (const leg of v.legs) {
-    if (!(leg.spec.id in rec)) {
+    if (!Object.prototype.hasOwnProperty.call(rec, leg.spec.id)) {
       throw refusal('PARALLEL_INVALID_SPEC', `Missing actuator value for leg '${leg.spec.id}'`);
     }
     const val = rec[leg.spec.id];
