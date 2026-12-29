@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  booleanAnalytic,
+  BrepError,
   brepEnclosingBounds,
+  brepFromPrismatic,
   CadAssemblyError,
   checkAssemblyInterference,
   checkBrep,
@@ -10,14 +13,18 @@ import {
   deriveBboxAnchor,
   deriveFaceAnchor,
   evaluateCadPart,
+  isAbortError,
+  kernelDiagnosticOf,
   mat3ToQuat,
   mateFromAnchors,
   measureMinClearance,
   outputOf,
   placeByAnchor,
+  prismaticFromProfile,
   quatToMat3,
   solveAnchoredAssembly,
 } from '../dist/index.js';
+import { withOperationCancel } from '../dist/core/cancel.js';
 
 function near(actual, expected, tol = 1e-6, label = '') {
   assert.ok(
@@ -348,4 +355,66 @@ test('#5324: coplanar-contact housing + meshing toothed gears (m=1.5, z20+z40) t
   const boundedMs = performance.now() - t1;
   assert.ok(boundedMs < 2000, `bounded deadline check must finish quickly, took ${boundedMs.toFixed(1)} ms`);
   assert.equal(bounded.pairs.length, 3);
+});
+
+test('#5877: booleanAnalytic enforces budgetMs with typed BOOLEAN_BUDGET_EXCEEDED, guards non-finite budgets, and preserves caller aborts', () => {
+  const createCylinderBrep = (r, h, id, ox = 0) => outputOf(evaluateCadPart(doc([
+    { id: `${id}_s`, kind: 'sketch', profile: 'circle', center: [ox, 0], radius: r },
+    { id, kind: 'extrude', sketch: `${id}_s`, height: h },
+  ])), id).brep;
+  const cylA = createCylinderBrep(12, 30, 'ca', 0);
+  const cylB = createCylinderBrep(12, 30, 'cb', 8);
+
+  // 1. Invalid non-finite / non-positive budgets refuse with typed INPUT BrepError.
+  for (const bad of [0, -10, Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => booleanAnalytic(cylA, cylB, 'intersection', { id: 'bad_b', budgetMs: bad }),
+      (err) => err instanceof BrepError && err.code === 'INPUT' && /budgetMs/.test(err.message),
+      `expected INPUT refusal for budgetMs=${bad}`,
+    );
+  }
+
+  // 2. Generous finite budget completes exact Boolean intersection cleanly.
+  const exact = booleanAnalytic(cylA, cylB, 'intersection', { id: 'ok_b', budgetMs: 5000 });
+  assert.equal(checkBrep(exact, { strict: true }).valid, true);
+  assert.ok(exact.faces.length >= 4);
+
+  // 3. Ultra-tight budget triggers typed [BOOLEAN_BUDGET_EXCEEDED] without hanging.
+  const makeStarGear = (teeth, cx, id) => {
+    const outer = [];
+    for (let i = 0; i < teeth; i++) {
+      const a0 = (i * 2 * Math.PI) / teeth;
+      const a1 = ((i + 0.5) * 2 * Math.PI) / teeth;
+      outer.push({ kind: 'line', start: [cx + 18 * Math.cos(a0), 18 * Math.sin(a0)] });
+      outer.push({ kind: 'line', start: [cx + 22 * Math.cos(a1), 22 * Math.sin(a1)] });
+    }
+    return brepFromPrismatic(prismaticFromProfile({ outer, height: 10, tag: id }), { id });
+  };
+  const gA = makeStarGear(32, 0, 'ga');
+  const gB = makeStarGear(32, 10, 'gb');
+  let caughtBudget = null;
+  try {
+    booleanAnalytic(gA, gB, 'intersection', { id: 'tight_b', budgetMs: 0.001 });
+  } catch (err) {
+    caughtBudget = err;
+  }
+  assert.ok(caughtBudget instanceof BrepError, `expected BrepError, got ${caughtBudget}`);
+  assert.equal(caughtBudget.code, 'GEOMETRY');
+  assert.match(caughtBudget.message, /\[BOOLEAN_BUDGET_EXCEEDED\]/);
+  assert.equal(kernelDiagnosticOf(caughtBudget)?.diagnosticCode, 'BOOLEAN_BUDGET_EXCEEDED');
+
+  // 4. Caller AbortSignal remains an abort error (never misclassified as BOOLEAN_BUDGET_EXCEEDED).
+  const ac = new AbortController();
+  ac.abort();
+  assert.throws(
+    () => withOperationCancel({ signal: ac.signal }, () => booleanAnalytic(gA, gB, 'intersection', { id: 'ab_b', budgetMs: 5000 })),
+    (err) => isAbortError(err),
+  );
+
+  // 5. Repeated measureMinClearance calls reuse WeakMap prepared mesh cache with identical exact results.
+  const c1 = measureMinClearance(cylA, cylB);
+  const c2 = measureMinClearance(cylA, cylB);
+  assert.equal(c1.interfering, true);
+  assert.equal(c2.interfering, true);
+  assert.equal(c1.minClearanceMm, c2.minClearanceMm);
 });

@@ -836,8 +836,54 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
 
 export function isManifoldOk(verify) {
   if (!verify) return false;
-  const manifoldErrRe = /strict\s*brep|strict\s*checkbrep|non-watertight|open\s+display\s+boundary|empty\s+mesh|invalid\s+volume|0\s+solid\s+bodies/i;
+  const manifoldErrRe = /strict\s*brep|strict\s*checkbrep|non-watertight|open\s+display\s+boundary|empty\s+mesh|invalid\s+volume|0\s+solid\s+bodies|FILLET_BUDGET_EXCEEDED|BOOLEAN_BUDGET_EXCEEDED/i;
   return verify.errors.every((msg) => !manifoldErrRe.test(msg));
+}
+
+export function formatInterferencePairLabel(pair) {
+  if (pair.volumeDeferred || pair.exactVolumeStatus === 'deferred_budget') {
+    return `${pair.bodyA} <-> ${pair.bodyB} (deferred: budget exceeded)`;
+  }
+  if (pair.exactVolumeStatus === 'unavailable') {
+    return `${pair.bodyA} <-> ${pair.bodyB} (unmeasured)`;
+  }
+  return `${pair.bodyA} <-> ${pair.bodyB} (${pair.interferenceVolumeMm3.toFixed(2)} mm^3)`;
+}
+
+export function formatClearanceInterferenceWarning(clearance, totalInterferenceVolumeMm3) {
+  const overlapping = Array.isArray(clearance?.overlappingPairs) ? clearance.overlappingPairs : [];
+  if (overlapping.length === 0) return null;
+  const deferredPairs = overlapping.filter((p) => p.volumeDeferred || p.exactVolumeStatus === 'deferred_budget');
+  const deferredCount = Math.max(deferredPairs.length, Number(clearance?.exactVolumeDeferredCount ?? 0));
+  const sorted = [...overlapping].sort((a, b) => {
+    const aDef = (a.volumeDeferred || a.exactVolumeStatus === 'deferred_budget') ? 1 : 0;
+    const bDef = (b.volumeDeferred || b.exactVolumeStatus === 'deferred_budget') ? 1 : 0;
+    if (aDef !== bDef) return aDef - bDef;
+    return b.interferenceVolumeMm3 - a.interferenceVolumeMm3;
+  });
+  const topPairs = sorted.slice(0, 5).map(formatInterferencePairLabel).join(', ');
+  if (deferredCount > 0) {
+    return `Assembly clearance detected ${overlapping.length} overlapping pair(s), measured interference ${totalInterferenceVolumeMm3} mm^3 (${deferredCount} pair(s) deferred due to exact Boolean budget): ${topPairs}.`;
+  }
+  return `Assembly clearance detected ${overlapping.length} overlapping pair(s), total interference ${totalInterferenceVolumeMm3} mm^3: ${topPairs}.`;
+}
+
+export function summarizeDeferredClearance(clearance) {
+  const deferredPairs = (clearance?.overlappingPairs ?? []).filter(
+    (p) => p.volumeDeferred || p.exactVolumeStatus === 'deferred_budget',
+  );
+  const deferredInterferencePairCount = Math.max(
+    deferredPairs.length,
+    Number(clearance?.exactVolumeDeferredCount ?? 0),
+  );
+  const exactBudgetExceeded = Boolean(clearance?.exactBudgetExceeded || deferredInterferencePairCount > 0);
+  return exactBudgetExceeded
+    ? {
+        exactBudgetExceeded: true,
+        deferredInterferencePairCount,
+        deferredInterferencePairs: deferredPairs.map((p) => ({ bodyA: p.bodyA, bodyB: p.bodyB })),
+      }
+    : {};
 }
 
 export function formatErrorMessage(err) {

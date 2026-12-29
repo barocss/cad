@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  booleanAnalytic,
   brepFromPrismatic,
   brepMassProperties,
   checkBrep,
@@ -9,6 +10,7 @@ import {
   kernelDiagnosticOf,
   prismaticFromProfile,
   tessellateBrep,
+  transformBrep,
 } from '../dist/index.js';
 import { part } from '../dist/api/index.js';
 
@@ -252,4 +254,121 @@ test('Issue #1199: direct finishBrepEdges and @barocss/cad/api surface typed RAD
       .box({ w: 20, d: 20, h: 20 })
       .fillet((body) => body.edges().on('extrude1.top').along('x'), { radius: 12 });
   }, 12, 10, ['extrude1.top']);
+});
+
+test('Issue #5910: competing curved/annular fillets & chamfers on shared planar faces refuse in <50ms with exact safeMax while valid radii pass', () => {
+  const mkCyl = (r, h, id, cx = 0, cy = 0, z0 = 0) => brepFromPrismatic(
+    prismaticFromProfile({
+      outer: [
+        { kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' },
+        { kind: 'arc', start: [cx - r, cy], center: [cx, cy], direction: 'ccw' },
+      ],
+      from: z0,
+      height: h,
+      tag: id,
+    }),
+    { id },
+  );
+
+  // 1. Concentric thin-walled annular hollow tube (R_out=6.6, R_in=4.8, wall W=1.8 mm, H=84 mm).
+  const tube = booleanAnalytic(mkCyl(6.6, 84, 'out', 0, 0, -42), mkCyl(4.8, 90, 'in', 0, 0, -45), 'difference', { id: 'tube' });
+  const rimEdges = tube.edges.filter((e) => e.curve.degree > 1).map((e) => e.name);
+  assert.ok(rimEdges.length >= 4);
+
+  // Over-radius r=1.2 (2.4 > 1.8) and exact-collapse r=0.9 (1.8 >= 1.8) refuse immediately with safeMax=0.9.
+  for (const badR of [1.2, 0.9]) {
+    const t0 = performance.now();
+    assertRefusedExceedsFace(
+      () => finishBrepEdges(tube, rimEdges, badR, 'fillet', 'f_bad'),
+      badR,
+      0.9,
+      [],
+    );
+    const dt = performance.now() - t0;
+    assert.ok(dt < 50, `expected <50ms analytic pre-check refusal for r=${badR}, took ${dt.toFixed(2)} ms`);
+  }
+
+  // Valid r=0.6 (0.6 + 0.6 = 1.2 < 1.8 mm) succeeds with strict manifold B-Rep, preserved 84 mm height, and exact closed-form volume.
+  const okTube = finishBrepEdges(tube, rimEdges, 0.6, 'fillet', 'f_ok');
+  assert.equal(checkBrep(okTube, { strict: true }).valid, true);
+  let minZ = Infinity, maxZVal = -Infinity;
+  for (const v of okTube.vertices) {
+    if (v.point[2] < minZ) minZ = v.point[2];
+    if (v.point[2] > maxZVal) maxZVal = v.point[2];
+  }
+  assert.ok(Math.abs((maxZVal - minZ) - 84) < 1e-6, `tube length must remain 84 mm, got ${maxZVal - minZ}`);
+  // Exact closed-form volume of hollow cylinder with 4 torus fillets (r=0.6 on R_out=6.6 and R_in=4.8, both ends):
+  // Corner cut area per rim: A_c = r^2 * (1 - pi/4); centroid of corner cut from rim: d_c = r * (10 - 3*pi) / (3 * (4 - pi)).
+  // Pappus centroid theorem: V_cut_outer = 2*pi*(R_out - d_c)*A_c, V_cut_inner = 2*pi*(R_in + d_c)*A_c.
+  const rOk = 0.6;
+  const aCorner = rOk * rOk * (1 - Math.PI / 4);
+  const dCentroid = rOk * (10 - 3 * Math.PI) / (3 * (4 - Math.PI));
+  const vRaw = Math.PI * (6.6 * 6.6 - 4.8 * 4.8) * 84;
+  const vExpected = vRaw - 2 * (2 * Math.PI * (6.6 - dCentroid) * aCorner + 2 * Math.PI * (4.8 + dCentroid) * aCorner);
+  const vActual = brepMassProperties(okTube, 1).volume;
+  assert.ok(Math.abs(vActual - vExpected) / vExpected < 1e-4, `volume ${vActual} vs exact ${vExpected}`);
+
+  // Single-rim fillet (outer-only at r=1.2 < 1.8 mm) remains allowed.
+  const outerOnly = rimEdges.filter((n) => n.includes('out.side'));
+  const okSingle = finishBrepEdges(tube, outerOnly, 1.2, 'fillet', 'f_outer');
+  assert.equal(checkBrep(okSingle, { strict: true }).valid, true);
+
+  // Chamfer on thin annular wall: d=1.2 refused (safeMax=0.9), d=0.6 succeeds.
+  assertRefusedExceedsFace(() => finishBrepEdges(tube, rimEdges, 1.2, 'chamfer', 'c_bad'), 1.2, 0.9, []);
+  const okChamfer = finishBrepEdges(tube, rimEdges, 0.6, 'chamfer', 'c_ok');
+  assert.equal(checkBrep(okChamfer, { strict: true }).valid, true);
+
+  // Unequal per-edge radii: r_out=1.0 + r_in=0.9 = 1.9 >= 1.8 refused; r_out=1.0 + r_in=0.5 = 1.5 < 1.8 succeeds.
+  const unequalBad = {};
+  const unequalGood = {};
+  for (const name of rimEdges) {
+    unequalBad[name] = name.includes('out.side') ? 1.0 : 0.9;
+    unequalGood[name] = name.includes('out.side') ? 1.0 : 0.5;
+  }
+  assertRefusedExceedsFace(() => finishBrepEdges(tube, rimEdges, 1.0, 'fillet', 'f_uneq_bad', { edgeRadii: unequalBad }), 1.0, 0.9, []);
+  const okUnequal = finishBrepEdges(tube, rimEdges, 1.0, 'fillet', 'f_uneq_ok', { edgeRadii: unequalGood });
+  assert.equal(checkBrep(okUnequal, { strict: true }).valid, true);
+
+  // 2. Tilted & off-origin affine frame (rotation around arbitrary skew axis + offset [17, -23, 41]).
+  const cT = Math.cos(0.67), sT = Math.sin(0.67);
+  const ux = 0.6, uy = -0.8, uz = 0;
+  const k = 1 - cT;
+  const rotMat = [
+    cT + ux * ux * k, ux * uy * k - uz * sT, ux * uz * k + uy * sT,
+    uy * ux * k + uz * sT, cT + uy * uy * k, uy * uz * k - ux * sT,
+    uz * ux * k - uy * sT, uz * uy * k + ux * sT, cT + uz * uz * k,
+  ];
+  const tiltedTube = transformBrep(tube, { matrix: rotMat, offset: [17, -23, 41] });
+  const tiltedRims = tiltedTube.edges.filter((e) => e.curve.degree > 1).map((e) => e.name);
+  assertRefusedExceedsFace(() => finishBrepEdges(tiltedTube, tiltedRims, 1.2, 'fillet', 'f_tilt_bad'), 1.2, 0.9, []);
+  const tiltedOk = finishBrepEdges(tiltedTube, tiltedRims, 0.6, 'fillet', 'f_tilt_ok');
+  assert.equal(checkBrep(tiltedOk, { strict: true }).valid, true);
+
+  // 3. Eccentric bore (R_out=10, R_in=4, offset d=3 -> W_min = 10 - 4 - 3 = 3.0 mm -> safeMax=1.5 mm).
+  const eccTube = booleanAnalytic(mkCyl(10, 20, 'eout', 0, 0, 0), mkCyl(4, 24, 'ein', 3, 0, -2), 'difference', { id: 'ecc' });
+  const eccTopRims = eccTube.edges.filter((e) => e.curve.degree > 1 && e.name.includes('eout.top')).map((e) => e.name);
+  assertRefusedExceedsFace(() => finishBrepEdges(eccTube, eccTopRims, 1.6, 'fillet', 'f_ecc_bad'), 1.6, 1.5, []);
+  const eccOk = finishBrepEdges(eccTube, eccTopRims, 1.2, 'fillet', 'f_ecc_ok');
+  assert.equal(checkBrep(eccOk, { strict: true }).valid, true);
+
+  // 4. Two closely spaced holes in a plate (R=4, centers at [-5,0] and [5,0] -> web W=2.0 mm -> safeMax=1.0 mm).
+  const plate = brepFromPrismatic(prismaticFromProfile({ outer: rect(-20, -15, 20, 15), height: 12, tag: 'pl' }), { id: 'pl' });
+  const plateH1 = booleanAnalytic(plate, mkCyl(4, 16, 'h1', -5, 0, -2), 'difference', { id: 'pl1' });
+  const plate2H = booleanAnalytic(plateH1, mkCyl(4, 16, 'h2', 5, 0, -2), 'difference', { id: 'pl2' });
+  const twoHoleTop = plate2H.edges.filter((e) => e.curve.degree > 1 && e.name.includes('pl.top')).map((e) => e.name);
+  assertRefusedExceedsFace(() => finishBrepEdges(plate2H, twoHoleTop, 1.1, 'fillet', 'f_2h_bad'), 1.1, 1.0, []);
+  const twoHoleOk = finishBrepEdges(plate2H, twoHoleTop, 0.7, 'fillet', 'f_2h_ok');
+  assert.equal(checkBrep(twoHoleOk, { strict: true }).valid, true);
+
+  // 5. Hole beside a straight plate edge (plate x in [0, 20], hole R=4 at [6, 10] -> wall to x=0 is 2.0 mm -> safeMax=1.0 mm).
+  const edgePlate0 = brepFromPrismatic(prismaticFromProfile({ outer: rect(0, 0, 20, 20), height: 12, tag: 'ep' }), { id: 'ep' });
+  const edgePlate = booleanAnalytic(edgePlate0, mkCyl(4, 16, 'eh', 6, 10, -2), 'difference', { id: 'eph' });
+  const holeAndEdge = [
+    ...edgePlate.edges.filter((e) => e.curve.degree > 1 && e.name.includes('ep.top')).map((e) => e.name),
+    ...edgePlate.edges.filter((e) => e.name === 'ep.side3|ep.top').map((e) => e.name),
+  ];
+  assert.ok(holeAndEdge.length >= 2);
+  assertRefusedExceedsFace(() => finishBrepEdges(edgePlate, holeAndEdge, 1.2, 'fillet', 'f_he_bad'), 1.2, 1.0, []);
+  const heOk = finishBrepEdges(edgePlate, holeAndEdge, 0.7, 'fillet', 'f_he_ok');
+  assert.equal(checkBrep(heOk, { strict: true }).valid, true);
 });

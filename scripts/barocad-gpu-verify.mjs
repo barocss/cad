@@ -47,7 +47,9 @@ import {
   buildSectionClipPlane,
   createWorkspaceSourcePlugin,
   findChromeBinary,
+  formatClearanceInterferenceWarning,
   formatErrorMessage,
+  summarizeDeferredClearance,
   isManifoldOk,
   loadPlaywrightChromium,
   loadWorkspaceSourceMap,
@@ -580,7 +582,7 @@ export async function verifyAndRenderBarocad(options) {
   const rtT0 = performance.now();
   let verify;
   try {
-    verify = core.verifyBarocadScript(source, { strictBrep: true, checkRoundTrip: true });
+    verify = core.verifyBarocadScript(source, { strictBrep: true, checkRoundTrip: true, compiled });
   } catch (err) {
     verify = { ok: false, roundTripVolRelErr: null, errors: [formatErrorMessage(err)] };
   }
@@ -623,10 +625,8 @@ export async function verifyAndRenderBarocad(options) {
   let interferenceCount = clearance.overlappingPairs.length;
   let totalInterferenceVolumeMm3 = Number(clearance.totalInterferenceVolumeMm3.toFixed(6));
   let minClearanceMm = clearance.minClearanceMm === null ? null : Number(clearance.minClearanceMm.toFixed(6));
-  if (interferenceCount > 0) {
-    const topPairs = [...clearance.overlappingPairs].sort((a, b) => b.interferenceVolumeMm3 - a.interferenceVolumeMm3).slice(0, 5).map((p) => `${p.bodyA} <-> ${p.bodyB} (${p.interferenceVolumeMm3.toFixed(2)} mm^3)`).join(', ');
-    warnings.push(`Assembly clearance detected ${interferenceCount} overlapping pair(s), total interference ${totalInterferenceVolumeMm3} mm^3: ${topPairs}.`);
-  }
+  const clearanceWarning = formatClearanceInterferenceWarning(clearance, totalInterferenceVolumeMm3);
+  if (clearanceWarning) warnings.push(clearanceWarning);
   for (const ov of (clearance.coplanarOverlaps ?? [])) {
     warnings.push(`Coplanar overlap (z-fighting) between "${ov.bodyA}" and "${ov.bodyB}" on plane ${ov.plane.axis}=${Number(ov.plane.offset.toFixed(3))} (${ov.areaMm2.toFixed(2)} mm^2).`);
   }
@@ -778,6 +778,7 @@ export async function verifyAndRenderBarocad(options) {
     interferenceCount,
     totalInterferenceVolumeMm3,
     minClearanceMm,
+    ...summarizeDeferredClearance(clearance),
     ...(Array.isArray(clearance.coplanarOverlaps) && clearance.coplanarOverlaps.length > 0 ? { coplanarOverlaps: clearance.coplanarOverlaps } : {}),
     views: renderResult?.views ?? [],
     contactSheetPath: assemblyVideo?.contactSheetPath ?? renderResult?.contactSheetPath ?? null,

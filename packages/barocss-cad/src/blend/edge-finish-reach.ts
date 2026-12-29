@@ -2,9 +2,10 @@ import { BrepError, type Brep, isLineCurve, brepEdgeMaps, brepInput, senseSign, 
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { booleanCurveRegions, regionArea, type CurveRegion2, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
+import { circleOf } from '../brep/brep-tessellate.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { acrossOf, refuseFillet, type SectionSide } from './fillet-section.js';
-import { cross, dot, len, scale, signedArea2D, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, triCross, lerp, unitCross, add2, dot2, div3, addScaled2, lerp2, lineSeg2 } from '../core/vec3.js';
+import { cross, dot, len, scale, signedArea2D, sub, unit, addScaled, subScaled, dotSub, dist2, clamp, dir3, triCross, lerp, unitCross, add2, dot2, div3, addScaled2, lerp2, lineSeg2 } from '../core/vec3.js';
 import type { Curve, Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
@@ -76,22 +77,14 @@ export function isStraightCurve(curve: Curve): boolean {
   const p = curve.controlPoints;
   if (curve.degree === 1 && p.length === 2) return true;
   if (p.length < 2) return false;
-  const a = p[0], b = p[p.length - 1];
-  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
-  const len2 = dx * dx + dy * dy + dz * dz;
-  if (!(len2 > 1e-24)) return false;
-  const L = Math.sqrt(len2), invLen = 1 / L;
-  const ux = dx * invLen, uy = dy * invLen, uz = dz * invLen;
-  const maxPerp = 1e-7 * L, maxPerpSq = maxPerp * maxPerp;
+  const a = p[0], d = sub(p[p.length - 1], a), L = len(d);
+  if (!(L > 1e-12)) return false;
+  const u = div3(d, L), maxP = 1e-7 * L;
   let prevS = 0;
   for (let i = 1; i < p.length; i++) {
-    const q = p[i];
-    const qx = q[0] - a[0], qy = q[1] - a[1], qz = q[2] - a[2];
-    const s = qx * ux + qy * uy + qz * uz;
-    if (s < -maxPerp || s > L + maxPerp || s < prevS - maxPerp) return false;
+    const q = sub(p[i], a), s = dot(q, u);
+    if (s < -maxP || s > L + maxP || s < prevS - maxP || len(cross(q, u)) > maxP) return false;
     prevS = s;
-    const cx = qy * uz - qz * uy, cy = qz * ux - qx * uz, cz = qx * uy - qy * ux;
-    if (cx * cx + cy * cy + cz * cz > maxPerpSq) return false;
   }
   return true;
 }
@@ -133,10 +126,12 @@ export function intoFaces(e: Brep['edges'][number], uses: Use[], x: Point, tange
 /** A chart beside an edge: a straight edge's (along its direction from P, the section across it) or a circle's (angle, meridian). */
 export type Chart = { kind: 'straight'; P: Point; d: Point; u: Point; v: Point; L: number } | { kind: 'circle'; c: Point; a: Point; er0: Point; et0: Point; sweep: number };
 const TAU = 2 * Math.PI;
+const modTau = (t: number) => ((t % TAU) + TAU) % TAU;
+const proj2 = (p: Point, o: Point, u: Point, v: Point): XY => { const d = sub(p, o); return [dot(d, u), dot(d, v)]; };
 function alongOf(ch: Chart, q: Point): number {
   if (ch.kind === 'straight') return dotSub(q, ch.P, ch.d);
   const d = sub(q, ch.c);
-  return ((Math.atan2(dot(d, ch.et0), dot(d, ch.er0)) % TAU) + TAU) % TAU;
+  return modTau(Math.atan2(dot(d, ch.et0), dot(d, ch.er0)));
 }
 function sectionOf(ch: Chart, q: Point): XY {
   const d = sub(q, ch.kind === 'straight' ? ch.P : ch.c);
@@ -151,51 +146,39 @@ function besideAt(ch: Chart, q: Point, tolAlong: number): boolean {
 }
 function acrossAt(curve: Curve, t: number, ch: Chart, side: SectionSide, X: XY): number { return acrossOf(side, X, sectionOf(ch, evaluateCurve(curve, t))); }
 /** Least `across` (above eps) of the curve's points beside the edge. */
+const goldenMin = (lo: number, hi: number, f: (t: number) => number): number => {
+  for (let k = 0; k < 80; k++) { const m1 = lo + (hi - lo) * 0.38196601125, m2 = lo + (hi - lo) * 0.61803398875; if (f(m1) <= f(m2)) hi = m2; else lo = m1; }
+  return (lo + hi) / 2;
+};
 function reachOnCurve(curve: Curve, ch: Chart, side: SectionSide, X: XY, eps: number, tolAlong: number): number {
-  // Exact O(1) closed form for a straight line segment measured linearly against a straight edge:
-  // both `along` and `across` are affine in t, so the minimum over the clipped interval occurs at its endpoints.
   if (ch.kind === 'straight' && side.curve.kind === 'line' && isLineCurve(curve)) {
-    const a = curve.controlPoints[0], b = curve.controlPoints[1];
-    const a0 = alongOf(ch, a), a1 = alongOf(ch, b), da = a1 - a0;
-    const loLim = -tolAlong, hiLim = ch.L + tolAlong;
+    const [a, b] = curve.controlPoints, a0 = alongOf(ch, a), da = alongOf(ch, b) - a0, lo = -tolAlong, hi = ch.L + tolAlong;
     let u0 = 0, u1 = 1;
-    if (Math.abs(da) <= 1e-15) {
-      if (a0 < loLim || a0 > hiLim) return Infinity;
-    } else {
-      const tLo = (loLim - a0) / da, tHi = (hiLim - a0) / da;
-      u0 = clamp(tHi, 0, tLo);
-      u1 = Math.min(1, Math.max(tLo, tHi));
+    if (Math.abs(da) <= 1e-15) { if (a0 < lo || a0 > hi) return Infinity; }
+    else {
+      const tLo = (lo - a0) / da, tHi = (hi - a0) / da;
+      u0 = clamp(tHi, 0, tLo); u1 = Math.min(1, Math.max(tLo, tHi));
       if (u0 > u1) return Infinity;
     }
-    const p0: Point = lerp(a, b, u0);
-    const p1: Point = lerp(a, b, u1);
-    const v0 = acrossOf(side, X, sectionOf(ch, p0)), v1 = acrossOf(side, X, sectionOf(ch, p1));
     let best = Infinity;
-    if (v0 > eps) best = Math.min(best, v0);
-    if (v1 > eps) best = Math.min(best, v1);
+    for (const u of [u0, u1]) { const v = acrossOf(side, X, sectionOf(ch, lerp(a, b, u))); if (v > eps) best = Math.min(best, v); }
     return best;
   }
   const [t0, t1] = curveDomain(curve), N = 64, ts: number[] = [], inside: boolean[] = [], vals: number[] = [];
-  for (let i = 0; i <= N; i++) { const t = t0 + (t1 - t0) * i / N, q = evaluateCurve(curve, t); ts.push(t); inside.push(besideAt(ch, q, tolAlong)); vals.push(acrossOf(side, X, sectionOf(ch, q))); }
   let best = Infinity;
-  for (let i = 0; i <= N; i++) if (inside[i] && vals[i] > eps) best = Math.min(best, vals[i]);
-  // Where the curve comes beside the edge (or leaves it): the crossing by bisection.
+  for (let i = 0; i <= N; i++) {
+    const t = t0 + (t1 - t0) * i / N, q = evaluateCurve(curve, t), ins = besideAt(ch, q, tolAlong), v = acrossOf(side, X, sectionOf(ch, q));
+    ts.push(t); inside.push(ins); vals.push(v);
+    if (ins && v > eps) best = Math.min(best, v);
+  }
   for (let i = 0; i < N; i++) if (inside[i] !== inside[i + 1]) {
     let lo = ts[i], hi = ts[i + 1];
     for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; if (besideAt(ch, evaluateCurve(curve, m), tolAlong) === inside[i]) lo = m; else hi = m; }
-    const t = inside[i] ? lo : hi, v = acrossAt(curve, t, ch, side, X);
+    const v = acrossAt(curve, inside[i] ? lo : hi, ch, side, X);
     if (v > eps) best = Math.min(best, v);
   }
-  // A dip between samples: golden section about each sampled local minimum (skip strictly flat plateaus).
   for (let i = 1; i < N; i++) if (inside[i] && vals[i] <= vals[i - 1] && vals[i] <= vals[i + 1] && (vals[i] < vals[i - 1] || vals[i] < vals[i + 1])) {
-    let lo = ts[i - 1], hi = ts[i + 1];
-    const phi = (Math.sqrt(5) - 1) / 2;
-    let x1 = hi - phi * (hi - lo), x2 = lo + phi * (hi - lo), f1 = acrossAt(curve, x1, ch, side, X), f2 = acrossAt(curve, x2, ch, side, X);
-    for (let k = 0; k < 80; k++) {
-      if (f1 <= f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - phi * (hi - lo); f1 = acrossAt(curve, x1, ch, side, X); }
-      else { lo = x1; x1 = x2; f1 = f2; x2 = lo + phi * (hi - lo); f2 = acrossAt(curve, x2, ch, side, X); }
-    }
-    const t = (lo + hi) / 2, q = evaluateCurve(curve, t), v = acrossOf(side, X, sectionOf(ch, q));
+    const q = evaluateCurve(curve, goldenMin(ts[i - 1], ts[i + 1], t => acrossAt(curve, t, ch, side, X))), v = acrossOf(side, X, sectionOf(ch, q));
     if (besideAt(ch, q, tolAlong) && v > eps) best = Math.min(best, v);
   }
   return best;
@@ -217,9 +200,7 @@ export function onCurve(c: Curve, x: Point, eps: number): boolean {
   const [t0, t1] = curveDomain(c), d = (t: number) => len(sub(evaluateCurve(c, t), x));
   let best = t0, bd = Infinity;
   for (let i = 0; i <= 256; i++) { const t = t0 + (t1 - t0) * i / 256, e = d(t); if (e < bd) { bd = e; best = t; } }
-  let lo = Math.max(t0, best - (t1 - t0) / 256), hi = Math.min(t1, best + (t1 - t0) / 256);
-  for (let k = 0; k < 80; k++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (d(m1) < d(m2)) hi = m2; else lo = m1; }
-  return Math.min(bd, d((lo + hi) / 2)) <= eps;
+  return Math.min(bd, d(goldenMin(Math.max(t0, best - (t1 - t0) / 256), Math.min(t1, best + (t1 - t0) / 256), d))) <= eps;
 }
 /** A general fillet ending square on a face whose Boolean fails: refused as before R10.B (D90, D94, D99). */
 export function squareRefusal(cause: unknown, edge: string): unknown {
@@ -256,31 +237,27 @@ function atAnEnd(curve: Curve, ch: Chart, tolAlong: number): boolean {
  */
 export function trueReach(body: Brep, faceId: string, e: Brep['edges'][number], ch: Chart, side: SectionSide, X: XY, scaleMM: number, removes: boolean, out?: { smooth: number }): number {
   const own = new Set(e.vertices), eps = side.curve.kind === 'line' ? 1e-7 * scaleMM : 1e-9, tolAlong = ch.kind === 'straight' ? 1e-9 * scaleMM : 1e-12;
-  const loopFace = indexFieldById(body.loops, 'face'), edgesOf = new Map<string, { edge: string; loop: string }[]>();
-  for (const c of body.coedges) { const f = loopFace.get(c.loop)!; let list = edgesOf.get(f); if (!list) { list = []; edgesOf.set(f, list); } list.push({ edge: c.edge, loop: c.loop }); }
-  const byId = indexById(body.edges), faceOfLoop = (l: string) => loopFace.get(l)!;
-  const mine = new Set((edgesOf.get(faceId) ?? []).filter(u => u.edge === e.id).map(u => u.loop)), seen = new Set([faceId]), walked = new Set<string>();
+  const loopFace = indexFieldById(body.loops, 'face'), edgesOf = new Map<string, [string, string][]>(), byId = indexById(body.edges);
+  for (const c of body.coedges) { const f = loopFace.get(c.loop)!; let list = edgesOf.get(f); if (!list) edgesOf.set(f, list = []); list.push([c.edge, c.loop]); }
+  const mine = new Set((edgesOf.get(faceId) ?? []).filter(u => u[0] === e.id).map(u => u[1])), seen = new Set([faceId]), walked = new Set<string>();
   let reach = Infinity;
   for (const queue = [faceId]; queue.length;) {
-    const f = queue.shift()!;
-    for (const { edge, loop } of edgesOf.get(f) ?? []) {
+    for (const [edge, loop] of edgesOf.get(queue.shift()!) ?? []) {
       const o = byId.get(edge)!;
       if (o.id === e.id || walked.has(o.id) || o.vertices.some(v => own.has(v)) || atAnEnd(o.curve, ch, tolAlong)) continue;
       const kind = edgeKind(body, o, scaleMM);
-      // (Smooth onto another surface — a round already made, tangent to the face: the face ends there, and a closed-form
-      // section reaching past it would lie on the face's own surface carried on, not on the round; recorded in `out`,
-      // R10.4a, D95.)
-      if (kind === 'smooth' && !sameSurfaceAcross(body, o, scaleMM)) {
-        walked.add(o.id);
-        const at = reachOnCurve(o.curve, ch, side, X, eps, tolAlong);
-        if (out) out.smooth = Math.min(out.smooth, at);
-        reach = Math.min(reach, at);
-        continue;
-      }
       if (kind === 'smooth') {
-        // On into the neighbour, its loop through this seam counting as the face's own.
         walked.add(o.id);
-        for (const c of body.coedges) if (c.edge === o.id && !seen.has(faceOfLoop(c.loop)) && seen.size < 16) { seen.add(faceOfLoop(c.loop)); mine.add(c.loop); queue.push(faceOfLoop(c.loop)); }
+        if (!sameSurfaceAcross(body, o, scaleMM)) {
+          const at = reachOnCurve(o.curve, ch, side, X, eps, tolAlong);
+          if (out) out.smooth = Math.min(out.smooth, at);
+          reach = Math.min(reach, at);
+        } else {
+          for (const c of body.coedges) {
+            const nf = loopFace.get(c.loop)!;
+            if (c.edge === o.id && !seen.has(nf) && seen.size < 16) { seen.add(nf); mine.add(c.loop); queue.push(nf); }
+          }
+        }
         continue;
       }
       if (removes && !mine.has(loop) && kind === 'convex') continue;
@@ -291,34 +268,25 @@ export function trueReach(body: Brep, faceId: string, e: Brep['edges'][number], 
 }
 /** A plane face's true reach across the straight edge P → Q along w (into the face). */
 export function planeReach(body: Brep, faceId: string, e: Brep['edges'][number], P: Point, Q: Point, w: Point, scaleMM: number, removes: boolean, out?: { smooth: number }): number {
-  const d = dir3(Q, P), v = cross(d, w), ch: Chart = { kind: 'straight', P, d, u: w, v, L: len(sub(Q, P)) };
-  return trueReach(body, faceId, e, ch, { curve: { kind: 'line', p: [0, 0], d: [1, 0] }, w: [1, 0], n: [0, 1] }, [0, 0], scaleMM, removes, out);
+  const d = dir3(Q, P);
+  return trueReach(body, faceId, e, { kind: 'straight', P, d, u: w, v: cross(d, w), L: len(sub(Q, P)) }, { curve: { kind: 'line', p: [0, 0], d: [1, 0] }, w: [1, 0], n: [0, 1] }, [0, 0], scaleMM, removes, out);
 }
 /** A plane face's true reach across a straight edge, from it along w, for a finish that removes material or adds it (the wedge chamfer's). */
 export function faceReach(body: Brep, faceId: string, edge: Brep['edges'][number], w: Point, removes = true): number {
-  const p = edge.curve.controlPoints, P = p[0], Q = p[p.length - 1];
+  const p = edge.curve.controlPoints;
   let s = 1; for (const x of body.vertices) for (const c of x.point) s = Math.max(s, Math.abs(c));
-  return planeReach(body, faceId, edge, P, Q, w, s, removes);
+  return planeReach(body, faceId, edge, p[0], p[p.length - 1], w, s, removes);
 }
 /** Refuses a fillet whose contact on a face lies past the face's true reach. */
 export function fitsFaces(body: Brep, e: Brep['edges'][number], uses: Use[], ch: Chart, sides: SectionSide[], X: XY, contacts: XY[], what: string, scaleMM: number, removes: boolean, inputSize?: number): void {
   sides.forEach((side, k) => {
-    const lim = { smooth: Infinity }, need = acrossOf(side, X, contacts[k]), reach = trueReach(body, uses[k].face.id, e, ch, side, X, scaleMM, removes, lim);
-    const slack = side.curve.kind === 'line' ? 1e-7 * scaleMM : 1e-9;
-    // (Past a smooth edge onto another surface: no closed form — the rolling ball rolls on over it, R10.4a.)
+    const isLine = side.curve.kind === 'line', lim = { smooth: Infinity }, need = acrossOf(side, X, contacts[k]), reach = trueReach(body, uses[k].face.id, e, ch, side, X, scaleMM, removes, lim), slack = isLine ? 1e-7 * scaleMM : 1e-9;
     if (need > reach + slack && lim.smooth <= reach + slack) throw new Overflow(e.id);
     if (need > reach + slack) {
-      const unitOf = (x: number) => side.curve.kind === 'line' ? `${+x.toFixed(6)} mm` : `${+(x * 180 / Math.PI).toFixed(6)}°`;
-      const faceName = uses[k].face.name ?? uses[k].face.id;
-      const safeMax = inputSize !== undefined && need > 0 && Number.isFinite(reach)
-        ? +(inputSize * (reach / need)).toFixed(6)
-        : (side.curve.kind === 'line' && Number.isFinite(reach) ? +reach.toFixed(6) : undefined);
-      refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: ${what} reaches ${unitOf(need)} into face ${faceName}, which reaches only ${unitOf(reach)} across the edge`, {
-        diagnosticCode: 'RADIUS_EXCEEDS_FACE',
-        entityIds: [e.name ?? e.id, faceName],
-        measured: side.curve.kind === 'line' ? +need.toFixed(6) : +(need * 180 / Math.PI).toFixed(6),
-        limit: side.curve.kind === 'line' ? +reach.toFixed(6) : +(reach * 180 / Math.PI).toFixed(6),
-        unit: side.curve.kind === 'line' ? 'mm' : 'deg',
+      const mul = isLine ? 1 : 180 / Math.PI, fmt = (x: number) => `${+(x * mul).toFixed(6)}${isLine ? ' mm' : '°'}`, faceName = uses[k].face.name ?? uses[k].face.id;
+      const safeMax = Number.isFinite(reach) ? (inputSize !== undefined && need > 0 ? +(inputSize * (reach / need)).toFixed(6) : (isLine ? +reach.toFixed(6) : undefined)) : undefined;
+      refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: ${what} reaches ${fmt(need)} into face ${faceName}, which reaches only ${fmt(reach)} across the edge`, {
+        diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: [e.name ?? e.id, faceName], measured: +(need * mul).toFixed(6), limit: +(reach * mul).toFixed(6), unit: isLine ? 'mm' : 'deg',
         recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.',
         ...(safeMax !== undefined && safeMax > 0 ? { context: { safeMax } } : {}),
       });
@@ -343,64 +311,37 @@ export function concaveSupportTurnAwayIndex(
   scaleMM: number,
 ): number {
   if (ch.kind !== 'circle' || ch.sweep < TAU - 1e-12 || uses.length !== 2) return -1;
-  const g0 = uses[0].geometry.kind;
-  const g1 = uses[1].geometry.kind;
-  const flatIdx = g0 === 'plane' && (g1 === 'cylinder' || g1 === 'revolution')
-    ? 0
-    : g1 === 'plane' && (g0 === 'cylinder' || g0 === 'revolution')
-      ? 1
-      : -1;
+  const isRev = (k: Geo['kind']) => k === 'cylinder' || k === 'revolution';
+  const g0 = uses[0].geometry.kind, g1 = uses[1].geometry.kind;
+  const flatIdx = g0 === 'plane' && isRev(g1) ? 0 : g1 === 'plane' && isRev(g0) ? 1 : -1;
   if (flatIdx < 0) return -1;
-  const wallIdx = 1 - flatIdx;
+  const sideStat = (idx: number) => {
+    const s = sides[idx], lim = { smooth: Infinity };
+    return [acrossOf(s, X, contacts[idx]), trueReach(body, uses[idx].face.id, e, ch, s, X, scaleMM, false, lim), s.curve.kind === 'line' ? 1e-6 * scaleMM : 1e-9, lim.smooth] as const;
+  };
+  const [wNeed, wReach, wSlack] = sideStat(1 - flatIdx);
+  if (wNeed > wReach + wSlack) return -1;
+  const [fNeed, fReach, fSlack, fSmooth] = sideStat(flatIdx);
+  if (fNeed <= fReach + fSlack || fSmooth <= fNeed + fSlack) return -1;
 
-  // Boss wall face MUST still fit strictly within its own reach (preserve short-boss refusals).
-  const wallSide = sides[wallIdx];
-  const wallNeed = acrossOf(wallSide, X, contacts[wallIdx]);
-  const wallLim = { smooth: Infinity };
-  const wallReach = trueReach(body, uses[wallIdx].face.id, e, ch, wallSide, X, scaleMM, false, wallLim);
-  const wallSlack = wallSide.curve.kind === 'line' ? 1e-6 * scaleMM : 1e-9;
-  if (wallNeed > wallReach + wallSlack) return -1;
-
-  // Supporting planar face must actually exceed its normal reach across an outer convex turn-away edge.
-  const flatSide = sides[flatIdx];
-  const flatNeed = acrossOf(flatSide, X, contacts[flatIdx]);
-  const flatLim = { smooth: Infinity };
-  const flatReach = trueReach(body, uses[flatIdx].face.id, e, ch, flatSide, X, scaleMM, false, flatLim);
-  const flatSlack = flatSide.curve.kind === 'line' ? 1e-6 * scaleMM : 1e-9;
-  if (flatNeed <= flatReach + flatSlack) return -1;
-  if (flatLim.smooth <= flatNeed + flatSlack) return -1;
-
-  // Verify every boundary edge of the supporting planar face within `flatNeed` is an outer-loop convex turn-away edge.
-  const flatFace = uses[flatIdx].face;
-  const loopById = new Map<string, Brep['loops'][number]>();
-  for (let i = 0; i < body.loops.length; i++) loopById.set(body.loops[i].id, body.loops[i]);
-  const edgeById = new Map<string, Brep['edges'][number]>();
-  for (let i = 0; i < body.edges.length; i++) edgeById.set(body.edges[i].id, body.edges[i]);
-
-  const ownLoops = new Set<string>();
-  const flatEdges: { edge: Brep['edges'][number]; loopKind: 'outer' | 'inner'; loopId: string }[] = [];
-  for (let i = 0; i < body.coedges.length; i++) {
-    const c = body.coedges[i];
+  const flatFaceId = uses[flatIdx].face.id, loopById = indexById(body.loops), edgeById = indexById(body.edges);
+  const ownLoops = new Set<string>(), flatEdges: [Brep['edges'][number], 'outer' | 'inner', string][] = [];
+  for (const c of body.coedges) {
     const lp = loopById.get(c.loop);
-    if (!lp || lp.face !== flatFace.id) continue;
+    if (!lp || lp.face !== flatFaceId) continue;
     if (c.edge === e.id) ownLoops.add(lp.id);
     const ed = edgeById.get(c.edge);
-    if (ed) flatEdges.push({ edge: ed, loopKind: lp.kind, loopId: lp.id });
+    if (ed) flatEdges.push([ed, lp.kind, lp.id]);
   }
 
-  const eps = 1e-7 * scaleMM;
-  const tolAlong = 1e-12;
-  let sawOuterConvexCrossing = false;
-  for (let i = 0; i < flatEdges.length; i++) {
-    const item = flatEdges[i];
-    if (item.edge.id === e.id || ownLoops.has(item.loopId)) continue;
-    const dist = reachOnCurve(item.edge.curve, ch, flatSide, X, eps, tolAlong);
-    if (dist > flatNeed + flatSlack) continue;
-    const k = edgeKind(body, item.edge, scaleMM);
-    if (item.loopKind !== 'outer' || k !== 'convex') return -1;
-    sawOuterConvexCrossing = true;
+  let sawOuter = false;
+  for (const [ed, kind, lid] of flatEdges) {
+    if (ed.id === e.id || ownLoops.has(lid)) continue;
+    if (reachOnCurve(ed.curve, ch, sides[flatIdx], X, 1e-7 * scaleMM, 1e-12) > fNeed + fSlack) continue;
+    if (kind !== 'outer' || edgeKind(body, ed, scaleMM) !== 'convex') return -1;
+    sawOuter = true;
   }
-  return sawOuterConvexCrossing ? flatIdx : -1;
+  return sawOuter ? flatIdx : -1;
 }
 
 /**
@@ -424,8 +365,8 @@ export function cornerProfile(X: XY, w1: XY, w2: XY, size: number, kind: EdgeFin
   if (kind === 'chamfer') return [...segs, { kind: 'line', start: T2 }];
   // The arc from T2 back to T1 about the centre, on the side of X.
   const bis = ((): XY => { const v: XY = add2(w1, w2), l = Math.hypot(v[0], v[1]); return [v[0] / l, v[1] / l]; })();
-  const C = at(X, bis, size / Math.sin(alpha / 2)), ang = (p: XY) => Math.atan2(p[1] - C[1], p[0] - C[0]), TAU = 2 * Math.PI;
-  const sweep = ((ang(T1) - ang(T2)) % TAU + TAU) % TAU, mid = ((ang(X) - ang(T2)) % TAU + TAU) % TAU;
+  const C = at(X, bis, size / Math.sin(alpha / 2)), ang = (p: XY) => Math.atan2(p[1] - C[1], p[0] - C[0]);
+  const sweep = modTau(ang(T1) - ang(T2)), mid = modTau(ang(X) - ang(T2));
   return [...segs, { kind: 'arc', start: T2, center: C, direction: mid < sweep ? 'ccw' : 'cw' }];
 }
 export const convexAt = (sides: { n: Point; w: Point }[]) => dot(sides[1].w, sides[0].n) < 0;
@@ -454,47 +395,28 @@ export interface CompetingFilletConflict {
   readonly message: string;
 }
 
-interface HalfPlane2 {
-  readonly nx: number;
-  readonly ny: number;
-  readonly c: number;
-}
-
-interface PlaneItem2D {
-  readonly edge: Brep['edges'][number];
+type HalfPlane2 = readonly [number, number, number];
+type PlaneItem2D = {
+  readonly e: Brep['edges'][number];
   readonly a: XY;
-  readonly L: number;
   readonly t: XY;
   readonly w: XY;
   readonly k: number;
-  readonly sMin: number;
-  readonly sMax: number;
-  readonly corridor: readonly HalfPlane2[];
-}
+  readonly s0: number;
+  readonly s1: number;
+  readonly hp: readonly HalfPlane2[];
+};
 
-function clipPolygonHalfPlane(poly: readonly XY[], hp: HalfPlane2): XY[] {
+function clipPolygonHalfPlane(poly: readonly XY[], [nx, ny, c]: HalfPlane2): XY[] {
   const n = poly.length;
   if (n < 3) return [];
   const out: XY[] = [];
   for (let i = 0; i < n; i++) {
-    const a = poly[i];
-    const b = poly[(i + 1) % n];
-    const da = hp.nx * a[0] + hp.ny * a[1] - hp.c;
-    const db = hp.nx * b[0] + hp.ny * b[1] - hp.c;
-    const inA = da >= 0;
-    const inB = db >= 0;
-    if (inA && inB) {
-      out.push(b);
-    } else if (inA && !inB) {
-      const denom = da - db;
-      const t = denom === 0 ? 0 : da / denom;
-      out.push(lerp2(a, b, t));
-    } else if (!inA && inB) {
-      const denom = da - db;
-      const t = denom === 0 ? 0 : da / denom;
-      out.push(lerp2(a, b, t));
-      out.push(b);
-    }
+    const a = poly[i], b = poly[(i + 1) % n];
+    const da = nx * a[0] + ny * a[1] - c, db = nx * b[0] + ny * b[1] - c;
+    const inA = da >= 0, inB = db >= 0;
+    if (inA !== inB) out.push(lerp2(a, b, da === db ? 0 : da / (da - db)));
+    if (inB) out.push(b);
   }
   return out;
 }
@@ -504,160 +426,90 @@ function clipRings2D(
   holes: readonly (readonly XY[])[],
   hps: readonly HalfPlane2[],
 ): { outers: XY[][]; holes: XY[][] } {
-  const nextOuters: XY[][] = [];
-  for (const ring of outers) {
-    let cur: readonly XY[] = ring;
-    for (const hp of hps) {
-      cur = clipPolygonHalfPlane(cur, hp);
-      if (cur.length < 3) break;
+  const clip = (rings: readonly (readonly XY[])[]) => {
+    const res: XY[][] = [];
+    for (let cur of rings) {
+      for (const hp of hps) { cur = clipPolygonHalfPlane(cur, hp); if (cur.length < 3) break; }
+      if (cur.length >= 3) res.push(cur as XY[]);
     }
-    if (cur.length >= 3) nextOuters.push(cur as XY[]);
-  }
-  const nextHoles: XY[][] = [];
-  for (const ring of holes) {
-    let cur: readonly XY[] = ring;
-    for (const hp of hps) {
-      cur = clipPolygonHalfPlane(cur, hp);
-      if (cur.length < 3) break;
-    }
-    if (cur.length >= 3) nextHoles.push(cur as XY[]);
-  }
-  return { outers: nextOuters, holes: nextHoles };
+    return res;
+  };
+  return { outers: clip(outers), holes: clip(holes) };
 }
 
 function ringsArea2D(outers: readonly (readonly XY[])[], holes: readonly (readonly XY[])[]): number {
   let area = 0;
-  for (const ring of outers) area += Math.abs(signedArea2D(ring));
-  for (const ring of holes) area -= Math.abs(signedArea2D(ring));
+  for (const r of outers) area += Math.abs(signedArea2D(r));
+  for (const r of holes) area -= Math.abs(signedArea2D(r));
   return Math.max(0, area);
 }
 
-function faceRings2D(
-  body: Brep,
-  face: Brep['faces'][number],
-  origin: Point,
-  eu: Point,
-  ev: Point,
-): { outers: XY[][]; holes: XY[][] } {
+function faceRings2D(body: Brep, face: Brep['faces'][number], origin: Point, eu: Point, ev: Point): { outers: XY[][]; holes: XY[][] } {
   const { loops: loopById, coedges: coedgeById, edges: edgeById } = brepEdgeMaps(body);
-  const to2 = (p: Point): XY => {
-    const d = sub(p, origin);
-    return [dot(d, eu), dot(d, ev)];
-  };
-  const outers: XY[][] = [];
-  const holes: XY[][] = [];
+  const outers: XY[][] = [], holes: XY[][] = [];
   for (const loopId of face.loops) {
     const loop = loopById.get(loopId);
     if (!loop) continue;
     const pts: XY[] = [];
     for (const cid of loop.coedges) {
-      const c = coedgeById.get(cid);
-      const e = c ? edgeById.get(c.edge) : undefined;
+      const c = coedgeById.get(cid), e = c ? edgeById.get(c.edge) : undefined;
       if (!c || !e) continue;
       if (isStraightCurve(e.curve)) {
         const pts3 = e.curve.controlPoints;
-        const pt = isForward(c) ? pts3[0] : pts3[pts3.length - 1];
-        pts.push(to2(pt));
+        pts.push(proj2(isForward(c) ? pts3[0] : pts3[pts3.length - 1], origin, eu, ev));
       } else {
         const [t0, t1] = curveDomain(e.curve);
-        const samples = 32;
-        for (let i = 0; i < samples; i++) {
-          const t = isForward(c) ? t0 + (t1 - t0) * i / samples : t1 - (t1 - t0) * i / samples;
-          pts.push(to2(evaluateCurve(e.curve, t)));
+        for (let i = 0; i < 32; i++) {
+          const t = isForward(c) ? t0 + (t1 - t0) * i / 32 : t1 - (t1 - t0) * i / 32;
+          pts.push(proj2(evaluateCurve(e.curve, t), origin, eu, ev));
         }
       }
     }
-    if (pts.length >= 3) {
-      if (loop.kind === 'inner') holes.push(pts);
-      else outers.push(pts);
-    }
+    if (pts.length >= 3) (loop.kind === 'inner' ? holes : outers).push(pts);
   }
   return { outers, holes };
 }
 
-function ringToSegments(pts: readonly XY[], reverse = false): CurveSegment2[] {
-  const segs: CurveSegment2[] = [];
-  const n = pts.length;
+function orientRingCCW(pts: readonly XY[], wantCCW: boolean): CurveSegment2[] {
+  const rev = wantCCW ? signedArea2D(pts) < 0 : signedArea2D(pts) > 0, segs: CurveSegment2[] = [], n = pts.length;
   for (let i = 0; i < n; i++) {
-    const a = reverse ? pts[(n - i) % n] : pts[i];
-    const b = reverse ? pts[n - 1 - i] : pts[(i + 1) % n];
+    const a = rev ? pts[(n - i) % n] : pts[i], b = rev ? pts[n - 1 - i] : pts[(i + 1) % n];
     if (dist2(b, a) > 0) segs.push(lineSeg2(a, b));
   }
   return segs;
 }
 
-function orientRingCCW(pts: readonly XY[], wantCCW: boolean): CurveSegment2[] {
-  const area = signedArea2D(pts);
-  const reverse = wantCCW ? area < 0 : area > 0;
-  return ringToSegments(pts, reverse);
-}
-
-function stripPolygonSegments(item: PlaneItem2D, radius: number): CurveSegment2[] | null {
-  const depth = item.k * radius;
+function stripPolygonSegments(it: PlaneItem2D, radius: number): CurveSegment2[] | null {
+  const depth = it.k * radius;
   if (!(depth > 0)) return null;
-  const x0 = item.a[0] + item.t[0] * item.sMin;
-  const y0 = item.a[1] + item.t[1] * item.sMin;
-  const x1 = item.a[0] + item.t[0] * item.sMax;
-  const y1 = item.a[1] + item.t[1] * item.sMax;
-  const wx = item.w[0] * depth;
-  const wy = item.w[1] * depth;
-  const quad: XY[] = [[x0, y0], [x1, y1], [x1 + wx, y1 + wy], [x0 + wx, y0 + wy]];
-  return orientRingCCW(quad, true);
+  const p0 = addScaled2(it.a, it.t, it.s0), p1 = addScaled2(it.a, it.t, it.s1);
+  return orientRingCCW([p0, p1, addScaled2(p1, it.w, depth), addScaled2(p0, it.w, depth)], true);
 }
 
-function remainingFaceArea(
-  baseRings: readonly (readonly CurveSegment2[])[],
-  items: readonly PlaneItem2D[],
-  radius: number,
-  arrangeTol: number,
-): number {
+function remainingFaceArea(baseRings: readonly (readonly CurveSegment2[])[], items: readonly PlaneItem2D[], radius: number, arrangeTol: number): number {
   let regions: CurveRegion2[] = [{ outer: baseRings[0] ?? [], holes: baseRings.slice(1) }];
   if (!regions[0].outer.length) return 0;
   for (const item of items) {
     const strip = stripPolygonSegments(item, radius);
     if (!strip || strip.length < 3) continue;
     const next: CurveRegion2[] = [];
-    for (const reg of regions) {
-      const regRings: (readonly CurveSegment2[])[] = [reg.outer];
-      for (const hole of reg.holes) regRings.push(hole);
-      const diff = booleanCurveRegions(regRings, [strip], 'difference', arrangeTol);
-      for (const out of diff) next.push(out);
-    }
+    for (const reg of regions) next.push(...booleanCurveRegions([reg.outer, ...reg.holes], [strip], 'difference', arrangeTol));
     regions = next;
     if (!regions.length) return 0;
   }
-  let area = 0;
-  for (const reg of regions) area += regionArea(reg);
-  return area;
+  return regions.reduce((s, r) => s + regionArea(r), 0);
 }
 
-function pairLimitOnRing(
-  ring: readonly XY[],
-  ei: PlaneItem2D,
-  ej: PlaneItem2D,
-  wia: number,
-  wja: number,
-  curLimit: number,
-): number {
+function pairLimitOnRing(ring: readonly XY[], ei: PlaneItem2D, ej: PlaneItem2D, wia: number, wja: number, curLimit: number): number {
   let rLimit = curLimit;
+  const evalR = (pt: XY): [number, number] => [(dot2(ei.w, pt) - wia) / ei.k, (dot2(ej.w, pt) - wja) / ej.k];
   for (let m = 0; m < ring.length; m++) {
-    const p = ring[m];
-    const qPt = ring[(m + 1) % ring.length];
-    const rpi = Math.max(0, ei.w[0] * p[0] + ei.w[1] * p[1] - wia) / ei.k;
-    const rpj = Math.max(0, ej.w[0] * p[0] + ej.w[1] * p[1] - wja) / ej.k;
-    const vp = rpi > rpj ? rpi : rpj;
-    if (vp < rLimit) rLimit = vp;
-
-    const gp = (ei.w[0] * p[0] + ei.w[1] * p[1] - wia) / ei.k - (ej.w[0] * p[0] + ej.w[1] * p[1] - wja) / ej.k;
-    const gq = (ei.w[0] * qPt[0] + ei.w[1] * qPt[1] - wia) / ei.k - (ej.w[0] * qPt[0] + ej.w[1] * qPt[1] - wja) / ej.k;
+    const p = ring[m], q = ring[(m + 1) % ring.length], [ri, rj] = evalR(p), [qi, qj] = evalR(q);
+    rLimit = Math.min(rLimit, Math.max(0, ri, rj));
+    const gp = ri - rj, gq = qi - qj;
     if ((gp < 0 && gq > 0) || (gp > 0 && gq < 0)) {
-      const u = gp / (gp - gq);
-      const mx = p[0] + (qPt[0] - p[0]) * u;
-      const my = p[1] + (qPt[1] - p[1]) * u;
-      const rmi = Math.max(0, ei.w[0] * mx + ei.w[1] * my - wia) / ei.k;
-      const rmj = Math.max(0, ej.w[0] * mx + ej.w[1] * my - wja) / ej.k;
-      const vm = rmi > rmj ? rmi : rmj;
-      if (vm < rLimit) rLimit = vm;
+      const [mi, mj] = evalR(lerp2(p, q, gp / (gp - gq)));
+      rLimit = Math.min(rLimit, Math.max(0, mi, mj));
     }
   }
   return rLimit;
@@ -667,6 +519,9 @@ function pairLimitOnRing(
  * Detect competing or opposing straight planar fillets sharing `face` that consume the available
  * face span and would produce a G0 ridge or silently drop solid height.
  */
+const spanMsg = (head: string, kind: EdgeFinishKind, sz: number, lim: number, w?: number) =>
+  `${head}: ${kind} ${+sz.toFixed(6)} mm exceeds available ${w !== undefined ? `${+w.toFixed(6)} mm ` : ''}face span (max ${kind === 'chamfer' ? 'distance' : 'radius'} ${+lim.toFixed(6)} mm)`;
+
 export function findCompetingFilletOnPlane(
   body: Brep,
   face: Brep['faces'][number],
@@ -677,139 +532,228 @@ export function findCompetingFilletOnPlane(
   kind: EdgeFinishKind = 'fillet',
 ): CompetingFilletConflict | null {
   if (candidates.length < 2) return null;
-  const faceGeo = geoOf(face, scaleMM);
-  const faceNormal = outwardNormal(faceGeo, candidates[0].p0);
+  const faceGeo = geoOf(face, scaleMM), faceNormal = outwardNormal(faceGeo, candidates[0].p0);
   if (faceGeo.kind !== 'plane' || !faceNormal) return null;
 
-  const origin = candidates[0].p0;
-  const eu = unit(candidates[0].w);
-  const ev = cross(faceNormal, eu);
+  const origin = candidates[0].p0, eu = unit(candidates[0].w), ev = cross(faceNormal, eu);
   const { outers, holes } = faceRings2D(body, face, origin, eu, ev);
-  const faceArea = ringsArea2D(outers, holes);
-  if (!(faceArea > 1e-12 * scaleMM * scaleMM)) return null;
+  if (!(ringsArea2D(outers, holes) > 1e-12 * scaleMM * scaleMM)) return null;
 
   const items: PlaneItem2D[] = [];
   for (const cand of candidates) {
-    const d0 = sub(cand.p0, origin);
-    const d1 = sub(cand.p1, origin);
-    const a: XY = [dot(d0, eu), dot(d0, ev)];
-    const b: XY = [dot(d1, eu), dot(d1, ev)];
-    const dx = b[0] - a[0];
-    const dy = b[1] - a[1];
-    const L = Math.hypot(dx, dy);
+    const a = proj2(cand.p0, origin, eu, ev), b = proj2(cand.p1, origin, eu, ev);
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
     if (!(L > 1e-12 * scaleMM)) continue;
-    const t: XY = [dx / L, dy / L];
-    const wx = dot(cand.w, eu);
-    const wy = dot(cand.w, ev);
-    const wl = Math.hypot(wx, wy);
-    if (!(wl > 1e-12)) continue;
-    const w: XY = [wx / wl, wy / wl];
+    const t: XY = [dx / L, dy / L], wx = dot(cand.w, eu), wy = dot(cand.w, ev), wl = Math.hypot(wx, wy);
     const k = cand.setbackFactor;
-    if (!(k > 0) || !Number.isFinite(k)) continue;
-    const back = size * k;
-    const g = Math.max(back, size) * 0.5;
-    const extent = (back + 2 * g) * 2;
-    const sMin = -cand.run[0] * extent;
-    const sMax = L + cand.run[1] * extent;
-    const wa = dot2(w, a);
-    const ta = dot2(t, a);
-    const corridor: HalfPlane2[] = [
-      { nx: w[0], ny: w[1], c: wa },
-      { nx: t[0], ny: t[1], c: ta + sMin },
-      { nx: -t[0], ny: -t[1], c: -(ta + sMax) },
-    ];
-    items.push({ edge: cand.edge, a, L, t, w, k, sMin, sMax, corridor });
+    if (!(wl > 1e-12) || !(k > 0) || !Number.isFinite(k)) continue;
+    const w: XY = [wx / wl, wy / wl], back = size * k, ext = (back + Math.max(back, size)) * 2;
+    const s0 = -cand.run[0] * ext, s1 = L + cand.run[1] * ext, wa = dot2(w, a), ta = dot2(t, a);
+    items.push({ e: cand.edge, a, t, w, k, s0, s1, hp: [[w[0], w[1], wa], [t[0], t[1], ta + s0], [-t[0], -t[1], -(ta + s1)]] });
   }
   if (items.length < 2) return null;
 
-  const slack = 100 * tol;
-  const paramNoun = kind === 'chamfer' ? 'distance' : 'radius';
-  const faceName = face.name ?? face.id;
+  const slack = 100 * tol, faceName = face.name ?? face.id;
   let best: CompetingFilletConflict | null = null;
 
   for (let i = 0; i < items.length; i++) {
-    const ei = items[i];
-    const wia = ei.w[0] * ei.a[0] + ei.w[1] * ei.a[1];
-    const depthI = size * ei.k;
-    const capI: HalfPlane2 = { nx: -ei.w[0], ny: -ei.w[1], c: -(wia + depthI) };
+    const ei = items[i], wia = dot2(ei.w, ei.a), capI: HalfPlane2 = [-ei.w[0], -ei.w[1], -(wia + size * ei.k)];
     for (let j = i + 1; j < items.length; j++) {
       const ej = items[j];
-      if (ei.edge.id === ej.edge.id) continue;
-      if (
-        ei.edge.vertices[0] === ej.edge.vertices[0] ||
-        ei.edge.vertices[0] === ej.edge.vertices[1] ||
-        ei.edge.vertices[1] === ej.edge.vertices[0] ||
-        ei.edge.vertices[1] === ej.edge.vertices[1]
-      ) {
-        continue;
-      }
-      if (ei.w[0] * ej.w[0] + ei.w[1] * ej.w[1] >= -1e-9) continue;
+      if (ei.e.id === ej.e.id || ei.e.vertices.some(v => ej.e.vertices.includes(v)) || dot2(ei.w, ej.w) >= -1e-9) continue;
+      const q = clipRings2D(outers, holes, [...ei.hp, ...ej.hp]);
+      if (!(ringsArea2D(q.outers, q.holes) > 1e-10 * scaleMM * scaleMM)) continue;
 
-      const corridorHPs: HalfPlane2[] = [];
-      for (const hp of ei.corridor) corridorHPs.push(hp);
-      for (const hp of ej.corridor) corridorHPs.push(hp);
-      const q = clipRings2D(outers, holes, corridorHPs);
-      const qArea = ringsArea2D(q.outers, q.holes);
-      if (!(qArea > 1e-10 * scaleMM * scaleMM)) continue;
-
-      const wja = ej.w[0] * ej.a[0] + ej.w[1] * ej.a[1];
+      const wja = dot2(ej.w, ej.a);
       let rLimit = Infinity;
-      for (const ring of q.outers) rLimit = pairLimitOnRing(ring, ei, ej, wia, wja, rLimit);
-      for (const ring of q.holes) rLimit = pairLimitOnRing(ring, ei, ej, wia, wja, rLimit);
+      for (const r of [...q.outers, ...q.holes]) rLimit = pairLimitOnRing(r, ei, ej, wia, wja, rLimit);
 
       if (!(size > rLimit + slack)) continue;
-      const depthJ = size * ej.k;
-      const capJ: HalfPlane2 = { nx: -ej.w[0], ny: -ej.w[1], c: -(wja + depthJ) };
-      const overlap = clipRings2D(q.outers, q.holes, [capI, capJ]);
+      const overlap = clipRings2D(q.outers, q.holes, [capI, [-ej.w[0], -ej.w[1], -(wja + size * ej.k)]]);
       if (!(ringsArea2D(overlap.outers, overlap.holes) > 0)) continue;
 
-      const limit = Math.max(0, rLimit);
-      const e1Name = ei.edge.name ?? ei.edge.id;
-      const e2Name = ej.edge.name ?? ej.edge.id;
-      if (!best || limit < best.limit) {
-        best = {
-          faceId: face.id,
-          faceName,
-          entityIds: [e1Name, e2Name, faceName],
-          limit,
-          message: `edges ${e1Name} and ${e2Name} on face ${faceName}: ${kind} ${+size.toFixed(6)} mm exceeds available face span (max ${paramNoun} ${+limit.toFixed(6)} mm)`,
-        };
-      }
+      const limit = Math.max(0, rLimit), e1 = ei.e.name ?? ei.e.id, e2 = ej.e.name ?? ej.e.id;
+      if (!best || limit < best.limit) best = { faceId: face.id, faceName, entityIds: [e1, e2, faceName], limit, message: spanMsg(`edges ${e1} and ${e2} on face ${faceName}`, kind, size, limit) };
     }
   }
   if (best) return best;
 
-  // Whole-face consumption check (covers corner-sharing multi-edge triangles/polygons).
   if (outers.length === 1) {
-    const baseRings: CurveSegment2[][] = [orientRingCCW(outers[0], true)];
-    for (const h of holes) baseRings.push(orientRingCCW(h, false));
-    const arrangeTol = Math.min(1e-8 * scaleMM, slack * 0.05);
-    const rTest = Math.max(0, size - slack);
-    if (rTest > 0) {
-      const rem = remainingFaceArea(baseRings, items, rTest, arrangeTol);
-      if (!(rem > 0)) {
-        let lo = 0;
-        let hi = size;
-        for (let iter = 0; iter < 48; iter++) {
-          const mid = (lo + hi) * 0.5;
-          if (remainingFaceArea(baseRings, items, mid, arrangeTol) > 1e-12 * scaleMM * scaleMM) lo = mid;
-          else hi = mid;
-        }
-        const limit = Math.max(0, lo);
-        const edgeNames: string[] = [];
-        for (const item of items) edgeNames.push(item.edge.name ?? item.edge.id);
-        const entities: string[] = [];
-        for (const name of edgeNames) entities.push(name);
-        entities.push(faceName);
-        return {
-          faceId: face.id,
-          faceName,
-          entityIds: entities,
-          limit,
-          message: `edges ${edgeNames.join(', ')} consume face ${faceName}: ${kind} ${+size.toFixed(6)} mm exceeds available face span (max ${paramNoun} ${+limit.toFixed(6)} mm)`,
-        };
+    const baseRings: CurveSegment2[][] = [orientRingCCW(outers[0], true), ...holes.map(h => orientRingCCW(h, false))];
+    const arrangeTol = Math.min(1e-8 * scaleMM, slack * 0.05), rTest = Math.max(0, size - slack);
+    if (rTest > 0 && !(remainingFaceArea(baseRings, items, rTest, arrangeTol) > 0)) {
+      let lo = 0, hi = size;
+      for (let iter = 0; iter < 48; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (remainingFaceArea(baseRings, items, mid, arrangeTol) > 1e-12 * scaleMM * scaleMM) lo = mid; else hi = mid;
       }
+      const limit = Math.max(0, lo), edgeNames = items.map(it => it.e.name ?? it.e.id);
+      return { faceId: face.id, faceName, entityIds: [...edgeNames, faceName], limit, message: spanMsg(`edges ${edgeNames.join(', ')} consume face ${faceName}`, kind, size, limit) };
     }
   }
   return null;
+}
+
+type CircCand = [Set<string>, string, XY, number, number, number, number, boolean, [number, number][]];
+type LineCand = [readonly [string, string], string, XY, XY, XY, number, number];
+
+const pushIv = (out: [number, number][], start: number, sweep: number) => {
+  if (sweep >= TAU - 1e-6) { out.push([0, TAU]); return; }
+  const s = modTau(start), e = s + sweep;
+  if (e <= TAU) out.push([s, e]); else out.push([s, TAU], [0, e - TAU]);
+};
+const inIv = (th: number, c: CircCand) => c[7] || (() => {
+  const a = modTau(th);
+  return c[8].some(([lo, hi]) => (a >= lo - 1e-6 && a <= hi + 1e-6) || (a + TAU >= lo - 1e-6 && a + TAU <= hi + 1e-6));
+})();
+const ovIv = (a: CircCand, b: CircCand) => a[7] || b[7] || a[8].some(([a0, a1]) => b[8].some(([b0, b1]) => Math.min(a1, b1) - Math.max(a0, b0) > -1e-6));
+const sharesV = (a: ReadonlySet<string>, b: Iterable<string>) => { for (const x of b) if (a.has(x)) return true; return false; };
+
+/**
+ * Fast `< 1 ms` analytic pre-check for competing curved/circular fillets or chamfers sharing a
+ * planar face (concentric/eccentric annular rings, adjacent holes, or holes beside straight edges).
+ */
+export function validateCompetingCurvedPlanarFillets(
+  _body: Brep,
+  chain: ReadonlyMap<string, Brep['edges'][number]>,
+  size: number,
+  perEdgeRadii: ReadonlyMap<string, number> | null,
+  tol: number,
+  scaleMM: number,
+  usesOf: ReadonlyMap<string, Use[]>,
+  kind: EdgeFinishKind = 'fillet',
+  chamfer?: ChamferProfile,
+): void {
+  if (chain.size < 2) return;
+  const byFace = new Map<string, [Brep['faces'][number], Extract<FaceGeometry, { kind: 'plane' }>, [Brep['edges'][number], Use[], number][]]>();
+  for (const e of chain.values()) {
+    const uses = usesOf.get(e.id);
+    if (!uses || uses.length !== 2) continue;
+    for (let k = 0; k < 2; k++) {
+      const u = uses[k];
+      if (u.geometry.kind !== 'plane') continue;
+      let bucket = byFace.get(u.face.id);
+      if (!bucket) { bucket = [u.face, u.geometry, []]; byFace.set(u.face.id, bucket); }
+      bucket[2].push([e, uses, k]);
+    }
+  }
+  if (!byFace.size) return;
+
+  const slack = 100 * tol, mergeTol = Math.max(1e-5 * scaleMM, 1e3 * tol);
+  let best: [string, string, string, number, number, number] | null = null;
+  const rec = (fn: string, nA: string, nB: string, meas: number, lim: number, w: number) => {
+    const cl = Math.max(0, lim);
+    if (!best || cl < best[4]) best = [fn, nA, nB, meas, cl, w];
+  };
+  const checkW = (fn: string, nA: string, bA: number, sA: number, nB: string, bB: number, sB: number, w: number) => {
+    if (bA + bB < w - slack) return;
+    const kSum = (sA > 0 ? bA / sA : 0) + (sB > 0 ? bB / sB : 0);
+    rec(fn, nA, nB, Math.max(sA, sB), kSum > 0 && Number.isFinite(kSum) ? w / kSum : 0, w);
+  };
+
+  for (const [face, plane, edges] of byFace.values()) {
+    if (edges.length < 2) continue;
+    const n = unit(plane.n), eu = unitCross(Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], n), ev = cross(n, eu), o = plane.o;
+    const circles: CircCand[] = [], lines: LineCand[] = [];
+
+    for (const [edge, uses, fi] of edges) {
+      const [t0, t1] = curveDomain(edge.curve), tm = 0.5 * (t0 + t1), h = 1e-6 * (t1 - t0);
+      if (!(h > 0)) continue;
+      const pMid = evaluateCurve(edge.curve, tm);
+      if (uses.some(u => !normalOf(u.geometry, pMid))) continue;
+      const sides = intoFaces(edge, uses, pMid, dir3(evaluateCurve(edge.curve, tm + h), evaluateCurve(edge.curve, tm - h)));
+      const alpha = Math.acos(clamp(dot(sides[0].w, sides[1].w), -1, 1));
+      if (!(alpha > 1e-6 && alpha < Math.PI - 1e-6)) continue;
+
+      const eSz = kind === 'fillet' ? (perEdgeRadii?.get(edge.id) ?? size) : size;
+      if (!(Number.isFinite(eSz) && eSz > 0)) continue;
+      const sb = kind === 'chamfer'
+        ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, edge.name ?? edge.id)[fi]
+        : eSz / Math.tan(alpha * 0.5);
+      if (!(Number.isFinite(sb) && sb > 0)) continue;
+
+      if (isStraightCurve(edge.curve)) {
+        const pts = edge.curve.controlPoints, wx = dot(sides[fi].w, eu), wy = dot(sides[fi].w, ev), wl = Math.hypot(wx, wy);
+        if (wl > 1e-9) lines.push([[edge.vertices[0], edge.vertices[1]], edge.name ?? edge.id, proj2(pts[0], o, eu, ev), proj2(pts[pts.length - 1], o, eu, ev), [wx / wl, wy / wl], sb, eSz]);
+        continue;
+      }
+
+      const circ = circleOf(edge.curve);
+      if (!circ || len(cross(unitCross(circ.e1, circ.e2), n)) > 1e-5) continue;
+      const c2 = proj2(circ.c, o, eu, ev), rm = sub(pMid, circ.c), rp = subScaled(rm, n, dot(rm, n)), rl = len(rp);
+      if (!(rl > 1e-9 * scaleMM)) continue;
+      const sg = dot(sides[fi].w, div3(rp, rl));
+      if (Math.abs(sg) < 1e-4) continue;
+
+      const pS = proj2(evaluateCurve(edge.curve, t0), o, eu, ev), pM = proj2(pMid, o, eu, ev);
+      const aS = Math.atan2(pS[1] - c2[1], pS[0] - c2[0]), aM = Math.atan2(pM[1] - c2[1], pM[0] - c2[0]);
+      const sw = circ.spans.reduce((acc, sp) => acc + sp.phi, 0);
+      const a0 = modTau(aM - aS) <= modTau(aS - aM) ? aS : aS - sw;
+
+      const ex = circles.find(cd => dist2(cd[2], c2) <= mergeTol && Math.abs(cd[3] - circ.r) <= mergeTol && cd[4] * sg > 0);
+      if (ex) {
+        ex[0].add(edge.vertices[0]).add(edge.vertices[1]);
+        pushIv(ex[8], a0, sw);
+        if (ex[8].reduce((acc, [lo, hi]) => acc + hi - lo, 0) >= TAU - 1e-5) ex[7] = true;
+        if (sb > ex[5]) { ex[5] = sb; ex[6] = eSz; }
+      } else {
+        const iv: [number, number][] = [];
+        pushIv(iv, a0, sw);
+        circles.push([new Set(edge.vertices), edge.name ?? edge.id, c2, circ.r, sg, sb, eSz, sw >= TAU - 1e-5, iv]);
+      }
+    }
+
+    if (!circles.length) continue;
+    const fn = face.name ?? face.id;
+
+    for (let i = 0; i < circles.length; i++) {
+      const a = circles[i];
+      for (let j = i + 1; j < circles.length; j++) {
+        const b = circles[j];
+        if (sharesV(a[0], b[0])) continue;
+        const dx = b[2][0] - a[2][0], dy = b[2][1] - a[2][1], d = Math.hypot(dx, dy);
+        const [outer, inner] = a[3] >= b[3] ? [a, b] : [b, a];
+        if (d + inner[3] <= outer[3] + mergeTol && outer[3] > inner[3] + mergeTol) {
+          if (outer[4] < -1e-4 && inner[4] > 1e-4) {
+            const ov = d <= mergeTol ? ovIv(outer, inner) : (() => { const th = Math.atan2(inner[2][1] - outer[2][1], inner[2][0] - outer[2][0]); return inIv(th, outer) && inIv(th, inner); })();
+            if (ov) checkW(fn, outer[1], outer[5], outer[6], inner[1], inner[5], inner[6], Math.max(0, outer[3] - inner[3] - d));
+          }
+        } else if (d >= a[3] + b[3] - mergeTol && a[4] > 1e-4 && b[4] > 1e-4) {
+          const th = Math.atan2(dy, dx);
+          if (inIv(th, a) && inIv(th + Math.PI, b)) checkW(fn, a[1], a[5], a[6], b[1], b[5], b[6], Math.max(0, d - a[3] - b[3]));
+        }
+      }
+      for (const [lv, lnm, la, lb, lw, lsb, lsz] of lines) {
+        if (sharesV(a[0], lv)) continue;
+        const ab: XY = [lb[0] - la[0], lb[1] - la[1]], ab2 = dot2(ab, ab), ca: XY = [a[2][0] - la[0], a[2][1] - la[1]];
+        const q = addScaled2(la, ab, ab2 > 1e-24 ? clamp(dot2(ca, ab) / ab2, 0, 1) : 0), dSeg = dist2(a[2], q);
+        if (a[4] > 1e-4 && dot2(ca, lw) > a[3] - mergeTol && dSeg > 1e-9) {
+          if (dot2([q[0] - a[2][0], q[1] - a[2][1]], lw) / dSeg < -1e-4 && inIv(Math.atan2(q[1] - a[2][1], q[0] - a[2][0]), a))
+            checkW(fn, a[1], a[5], a[6], lnm, lsb, lsz, Math.max(0, dSeg - a[3]));
+        } else if (a[4] < -1e-4 && dSeg < a[3] + mergeTol) {
+          for (const ep of [la, lb]) {
+            const r: XY = [ep[0] - a[2][0], ep[1] - a[2][1]], rEp = Math.hypot(r[0], r[1]);
+            if (!(rEp < a[3] - mergeTol) || dot2(r, lw) <= 1e-4 * Math.max(1, rEp)) continue;
+            const s = addScaled2(r, lw, lsb), effR = a[3] - a[5];
+            if ((effR <= 0 || Math.hypot(s[0], s[1]) >= effR - slack) && inIv(Math.atan2(s[1], s[0]), a)) {
+              let lo = 0, hi = 1;
+              for (let it = 0; it < 40; it++) { const m = 0.5 * (lo + hi), p = addScaled2(r, lw, lsb * m); if (Math.hypot(p[0], p[1]) < a[3] - a[5] * m) lo = m; else hi = m; }
+              const meas = Math.max(a[6], lsz);
+              rec(fn, a[1], lnm, meas, meas * lo, Math.max(0, a[3] - rEp));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const hit = best as [string, string, string, number, number, number] | null;
+  if (hit) {
+    const [fn, nA, nB, meas, lim, w] = hit, safeMax = +lim.toFixed(6), pn = kind === 'chamfer' ? 'distance' : 'radius';
+    refuseFillet('RADIUS_EXCEEDS_FACE', spanMsg(`edges ${nA} and ${nB} on face ${fn}`, kind, meas, safeMax, w), {
+      diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: [nA, nB, fn], measured: +meas.toFixed(6), limit: safeMax, unit: 'mm',
+      recoveryHint: `Use a ${kind} ${pn} of at most ${safeMax} mm so competing ${kind}s do not exceed face ${fn}.`,
+      ...(safeMax > 0 ? { context: { safeMax } } : {}),
+    });
+  }
 }

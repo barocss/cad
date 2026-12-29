@@ -81,6 +81,7 @@ export {
   type CoplanarOverlapEntry,
   type CoplanarOverlapPlane,
   type CoplanarPlaneAxis,
+  type ExactInterferenceVolumeStatus,
 } from './assemblyClearance.js';
 export {
   BAROCAD_MATERIAL_PRESETS,

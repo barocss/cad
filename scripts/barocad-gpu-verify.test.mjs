@@ -21,6 +21,12 @@ import {
 } from './barocad-gpu-verify.mjs';
 import { dirFromAzEl, orthonormalizeUp } from './barocad-gpu-view-specs.mjs';
 import {
+  formatClearanceInterferenceWarning,
+  formatInterferencePairLabel,
+  isManifoldOk,
+  summarizeDeferredClearance,
+} from './barocad-gpu-verify-helpers.mjs';
+import {
   detectMotionSweepParams,
   evaluateMotionFrames,
   parseMotionFrames,
@@ -2283,5 +2289,40 @@ part dark_housing:
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('#5890 & #5910: formats budget-deferred interference pairs honestly (never 0.00 mm^3), exposes JSON flags, and fails manifoldOk on budget errors', () => {
+    const clearance = {
+      overlappingPairs: [
+        { bodyA: 'tube_l.base.cup', bodyB: 'tube_l.scr_0.head', interferenceVolumeMm3: 0.39, minClearanceMm: 0, exactVolumeStatus: 'measured', exactVolumeMm3: 0.39 },
+        { bodyA: 'tube_l.base.cup', bodyB: 'tube_l.scr_1.head', interferenceVolumeMm3: 0, minClearanceMm: 0, volumeDeferred: true, exactVolumeStatus: 'deferred_budget', exactVolumeMm3: null },
+        { bodyA: 'tube_l.base.cup', bodyB: 'tube_l.scr_2.head', interferenceVolumeMm3: 0, minClearanceMm: 0, volumeDeferred: true, exactVolumeStatus: 'deferred_budget', exactVolumeMm3: null },
+      ],
+      exactBudgetExceeded: true,
+      exactVolumeDeferredCount: 2,
+    };
+    assert.equal(formatInterferencePairLabel(clearance.overlappingPairs[0]), 'tube_l.base.cup <-> tube_l.scr_0.head (0.39 mm^3)');
+    assert.equal(formatInterferencePairLabel(clearance.overlappingPairs[1]), 'tube_l.base.cup <-> tube_l.scr_1.head (deferred: budget exceeded)');
+
+    const warn = formatClearanceInterferenceWarning(clearance, 0.39);
+    assert.ok(warn && !warn.includes('(0.00 mm^3)'), `warning must never report deferred pairs as (0.00 mm^3): ${warn}`);
+    assert.match(warn, /2 pair\(s\) deferred due to exact Boolean budget/);
+    assert.match(warn, /tube_l\.scr_1\.head \(deferred: budget exceeded\)/);
+
+    const summary = summarizeDeferredClearance(clearance);
+    assert.equal(summary.exactBudgetExceeded, true);
+    assert.equal(summary.deferredInterferencePairCount, 2);
+    assert.deepEqual(summary.deferredInterferencePairs, [
+      { bodyA: 'tube_l.base.cup', bodyB: 'tube_l.scr_1.head' },
+      { bodyA: 'tube_l.base.cup', bodyB: 'tube_l.scr_2.head' },
+    ]);
+
+    // Non-budget clearance summary omits exactBudgetExceeded noise.
+    assert.deepEqual(summarizeDeferredClearance({ overlappingPairs: [clearance.overlappingPairs[0]] }), {});
+
+    // #5910: FILLET_BUDGET_EXCEEDED and BOOLEAN_BUDGET_EXCEEDED mark manifoldOk=false.
+    assert.equal(isManifoldOk({ errors: ['n14: [FILLET_BUDGET_EXCEEDED] fillet exceeded its 12000 ms budget'] }), false);
+    assert.equal(isManifoldOk({ errors: ['[BOOLEAN_BUDGET_EXCEEDED] analytic intersection exceeded budget'] }), false);
+    assert.equal(isManifoldOk({ errors: [] }), true);
   });
 });

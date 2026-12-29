@@ -1,0 +1,291 @@
+import { bodyKey, type StudioDoc } from '@barocss/cad-model/doc';
+import type { EvalResult } from '@barocss/cad-model/engine';
+import {
+  cloneEnvWithSymbols,
+  combineAdditiveDim,
+  evaluateBarocadExprDetailed,
+  getOrAttachEnvSymbols,
+} from './expr.js';
+import type { BodyRecord } from './compiler/types.js';
+import type { BarocadCheckResult } from './types.js';
+
+export interface DeferredAssemblyCheckSpec {
+  readonly lineNo: number;
+  readonly expr: string;
+  readonly lhsRaw: string;
+  readonly op: string;
+  readonly rhsRaw: string;
+  readonly scopePrefix?: string;
+  readonly env: Record<string, number>;
+}
+
+export interface PreparedAssemblyBodyRef {
+  readonly id: string;
+  readonly key: string;
+}
+
+export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
+  readonly buildPreparedBodies: (doc: StudioDoc, evalRes: EvalResult) => TBody[];
+  readonly measurePair: (
+    a: TBody,
+    b: TBody,
+    touchTol: number,
+    interferenceVolTol: number,
+  ) => { minClearanceMm: number; interferenceVolumeMm3: number; interfering: boolean } | null;
+  readonly pairKey: (a: string, b: string) => string;
+  readonly touchTolMm: number;
+  readonly interferenceVolTolMm3: number;
+}
+
+const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+const VOLUME_DIM = 'compound:3:0' as const;
+
+interface ParsedAssemblyQuery {
+  readonly fn: 'clearance' | 'interference';
+  readonly argA: string;
+  readonly argB: string;
+  readonly placeholder: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+function rewriteAssemblyQueries(
+  raw: string,
+  nextIdx: { value: number },
+): { rewritten: string; queries: ParsedAssemblyQuery[] } {
+  const queries: ParsedAssemblyQuery[] = [];
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    const isWordStart = (i === 0 || !/[A-Za-z0-9_.]/.test(raw[i - 1])) && /[A-Za-z]/.test(ch);
+    if (isWordStart) {
+      const m = raw.slice(i).match(/^(clearance|interference)\s*\(/i);
+      if (m) {
+        const fn = m[1].toLowerCase() as 'clearance' | 'interference';
+        const openIdx = i + m[0].length - 1;
+        let depth = 1;
+        let closeIdx = -1;
+        for (let k = openIdx + 1; k < raw.length; k++) {
+          if (raw[k] === '(') depth++;
+          else if (raw[k] === ')') {
+            depth--;
+            if (depth === 0) { closeIdx = k; break; }
+          }
+        }
+        if (closeIdx < 0) {
+          throw new Error(`Unterminated ${fn}(...) call in check expression "${raw}"`);
+        }
+        const inside = raw.slice(openIdx + 1, closeIdx);
+        const args = inside.split(',').map((s) => s.trim());
+        if (args.length !== 2 || !args[0] || !args[1]) {
+          throw new Error(`${fn}(...) requires exactly 2 body/part identifiers (got "${inside.trim()}")`);
+        }
+        if (!IDENT_RE.test(args[0]) || !IDENT_RE.test(args[1])) {
+          throw new Error(`${fn}(...) arguments must be body/part identifiers (got "${args[0]}", "${args[1]}")`);
+        }
+        const placeholder = `__barocad_asm_q_${nextIdx.value++}`;
+        queries.push({ fn, argA: args[0], argB: args[1], placeholder, start: i, end: closeIdx + 1 });
+        out += placeholder;
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return { rewritten: out, queries };
+}
+
+function qualifyExprWithResolvedQueries(
+  raw: string,
+  queries: readonly ParsedAssemblyQuery[],
+  resolvedPairs: readonly (readonly [string, string])[],
+): string {
+  if (queries.length === 0) return raw;
+  let out = '';
+  let cursor = 0;
+  for (let i = 0; i < queries.length; i++) {
+    const q = queries[i];
+    const [rA, rB] = resolvedPairs[i];
+    out += raw.slice(cursor, q.start) + `${q.fn}(${rA}, ${rB})`;
+    cursor = q.end;
+  }
+  out += raw.slice(cursor);
+  return out;
+}
+
+function resolveGroupBodies<TBody extends PreparedAssemblyBodyRef>(
+  rawId: string,
+  scopePrefix: string | undefined,
+  emittedBodies: ReadonlyMap<string, BodyRecord>,
+  doc: StudioDoc,
+  preparedByKey: ReadonlyMap<string, TBody>,
+  fnName: string,
+  displayPair: string,
+): { resolvedName: string; bodies: TBody[] } {
+  const candidates = scopePrefix && !rawId.includes('.')
+    ? [`${scopePrefix}.${rawId}`, rawId]
+    : [rawId];
+
+  for (const name of candidates) {
+    const exact = emittedBodies.get(name);
+    if (exact) {
+      const sides: readonly ('solid' | `part${number}`)[] = exact.partCount && exact.partCount > 1
+        ? Array.from({ length: exact.partCount }, (_, k) => `part${k}` as const)
+        : ['solid'];
+      const bodies: TBody[] = [];
+      for (const side of sides) {
+        const key = bodyKey({ node: exact.nodeIdx, side }, doc.nodes);
+        const prep = preparedByKey.get(key);
+        if (prep) bodies.push(prep);
+      }
+      if (bodies.length > 0) return { resolvedName: name, bodies };
+    }
+    const prefix = `${name}.`;
+    const matched: TBody[] = [];
+    for (const [emittedId, rec] of emittedBodies) {
+      if (!emittedId.startsWith(prefix)) continue;
+      const sides: readonly ('solid' | `part${number}`)[] = rec.partCount && rec.partCount > 1
+        ? Array.from({ length: rec.partCount }, (_, k) => `part${k}` as const)
+        : ['solid'];
+      for (const side of sides) {
+        const key = bodyKey({ node: rec.nodeIdx, side }, doc.nodes);
+        const prep = preparedByKey.get(key);
+        if (prep) matched.push(prep);
+      }
+    }
+    if (matched.length > 0) return { resolvedName: name, bodies: matched };
+  }
+  throw new Error(`Unknown body or part "${rawId}" in ${fnName}(${displayPair})`);
+}
+
+/**
+ * Aggregates pairwise clearance/interference measurements for a deferred `check` query.
+ * Throws instead of silently clamping to `0` when any measurement or aggregate is non-finite.
+ */
+export function resolveAssemblyQueryAggregate(
+  fn: 'clearance' | 'interference',
+  pairLabel: string,
+  measurements: readonly { readonly minClearanceMm: number; readonly interferenceVolumeMm3: number }[],
+): number {
+  let minDist = Infinity;
+  let totalVol = 0;
+  for (const m of measurements) {
+    if (fn === 'clearance') {
+      if (!Number.isFinite(m.minClearanceMm)) {
+        throw new Error(`Non-finite clearance distance for clearance(${pairLabel}); check for empty or degenerate geometry`);
+      }
+      if (m.minClearanceMm < minDist) minDist = m.minClearanceMm;
+    } else {
+      if (!Number.isFinite(m.interferenceVolumeMm3)) {
+        throw new Error(`Non-finite interference volume for interference(${pairLabel}); check for empty or degenerate geometry`);
+      }
+      totalVol += m.interferenceVolumeMm3;
+    }
+  }
+  if (fn === 'clearance') {
+    if (!Number.isFinite(minDist)) {
+      throw new Error(`Non-finite clearance distance for clearance(${pairLabel}); check for empty or degenerate geometry`);
+    }
+    return minDist;
+  }
+  if (!Number.isFinite(totalVol)) {
+    throw new Error(`Non-finite interference volume for interference(${pairLabel}); check for empty or degenerate geometry`);
+  }
+  return totalVol;
+}
+
+/**
+ * Evaluates deferred `check` statements referencing `clearance(a, b)` or `interference(a, b)`
+ * after all parts/subassemblies are instantiated and evaluated into world B-Reps.
+ */
+export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssemblyBodyRef>(
+  deferredChecks: readonly DeferredAssemblyCheckSpec[],
+  doc: StudioDoc,
+  emittedBodies: ReadonlyMap<string, BodyRecord>,
+  evalRes: EvalResult,
+  checksOut: BarocadCheckResult[],
+  errorsOut: string[],
+  deps: AssemblyQueryDeps<TBody>,
+): void {
+  if (deferredChecks.length === 0) return;
+  const preparedList = deps.buildPreparedBodies(doc, evalRes);
+  const preparedByKey = new Map<string, TBody>();
+  for (const p of preparedList) preparedByKey.set(p.key, p);
+
+  const pairCache = new Map<string, { minClearanceMm: number; interferenceVolumeMm3: number; interfering: boolean }>();
+  const measureCached = (a: TBody, b: TBody) => {
+    const key = deps.pairKey(a.key, b.key);
+    const hit = pairCache.get(key);
+    if (hit) return hit;
+    const measured = deps.measurePair(a, b, deps.touchTolMm, deps.interferenceVolTolMm3)!;
+    pairCache.set(key, measured);
+    return measured;
+  };
+
+  for (const dc of deferredChecks) {
+    try {
+      const nextIdx = { value: 0 };
+      const lhsRw = rewriteAssemblyQueries(dc.lhsRaw, nextIdx);
+      const rhsRw = rewriteAssemblyQueries(dc.rhsRaw, nextIdx);
+      const allQueries = [...lhsRw.queries, ...rhsRw.queries];
+      const evalEnv = cloneEnvWithSymbols(dc.env);
+      const syms = getOrAttachEnvSymbols(evalEnv);
+
+      const lhsResolvedPairs: [string, string][] = [];
+      const rhsResolvedPairs: [string, string][] = [];
+      for (let qi = 0; qi < allQueries.length; qi++) {
+        const q = allQueries[qi];
+        if (q.argA === q.argB) {
+          throw new Error(`Cannot evaluate ${q.fn}(${q.argA}, ${q.argB}) on the same body/part`);
+        }
+        const pairLabel = `${q.argA}, ${q.argB}`;
+        const resA = resolveGroupBodies(q.argA, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
+        const resB = resolveGroupBodies(q.argB, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
+        const keysA = new Set(resA.bodies.map((b) => b.key));
+        if (resB.bodies.some((b) => keysA.has(b.key))) {
+          throw new Error(`Overlapping body references in ${q.fn}(${q.argA}, ${q.argB})`);
+        }
+        if (qi < lhsRw.queries.length) lhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
+        else rhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
+        const pairMeasurements: { readonly minClearanceMm: number; readonly interferenceVolumeMm3: number }[] = [];
+        for (const ba of resA.bodies) {
+          for (const bb of resB.bodies) {
+            pairMeasurements.push(measureCached(ba, bb));
+          }
+        }
+        const value = resolveAssemblyQueryAggregate(q.fn, pairLabel, pairMeasurements);
+        evalEnv[q.placeholder] = value;
+        syms.varDims.set(q.placeholder, q.fn === 'clearance' ? 'length' : VOLUME_DIM);
+      }
+
+      const lhsDet = evaluateBarocadExprDetailed(lhsRw.rewritten, evalEnv);
+      const rhsDet = evaluateBarocadExprDetailed(rhsRw.rewritten, evalEnv);
+      const volumeVsScalar =
+        (lhsDet.dim === VOLUME_DIM && rhsDet.dim === 'scalar') ||
+        (rhsDet.dim === VOLUME_DIM && lhsDet.dim === 'scalar');
+      if (!volumeVsScalar) {
+        combineAdditiveDim(lhsDet.dim, rhsDet.dim, `check ${dc.op}`);
+      }
+      const lhs = lhsDet.value;
+      const rhs = rhsDet.value;
+      const passed = dc.op === '<'
+        ? lhs < rhs
+        : dc.op === '<='
+          ? lhs <= rhs
+          : dc.op === '>'
+            ? lhs > rhs
+            : dc.op === '>='
+              ? lhs >= rhs
+              : dc.op === '=='
+                ? Math.abs(lhs - rhs) < 1e-6
+                : Math.abs(lhs - rhs) >= 1e-6;
+      const qualifiedLhs = qualifyExprWithResolvedQueries(dc.lhsRaw, lhsRw.queries, lhsResolvedPairs);
+      const qualifiedRhs = qualifyExprWithResolvedQueries(dc.rhsRaw, rhsRw.queries, rhsResolvedPairs);
+      checksOut.push({ expr: `${qualifiedLhs} ${dc.op} ${qualifiedRhs}`, passed, lhs, rhs });
+    } catch (err) {
+      errorsOut.push(`Line ${dc.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
