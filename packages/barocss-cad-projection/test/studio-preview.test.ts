@@ -266,3 +266,125 @@ test('ArenaStudioRenderer procedural surface finishes modulate pixel variance an
   }
   assert.ok(diffYZ > 5000, `expected straight_knurl finishAxis Y vs Z to differ visibly (diff=${diffYZ})`);
 });
+
+test('CPU studio PBR parity: wood_grain all axes, turned concentric butterfly, seam-free brushed_metal, mirror chrome contrast, emissive through glass, AR sapphire, and frosted LED glow (#5891, #5843, #5834, #5824)', () => {
+  const plateRaw = studioPreviewMeshesFromBreps([createBoxBrep(80, 80, 12)])[0];
+  const centeredPlate = (() => {
+    const pos = new Float32Array(plateRaw.positions.length);
+    for (let i = 0; i < plateRaw.positions.length; i += 3) {
+      pos[i] = plateRaw.positions[i] - 40;
+      pos[i + 1] = plateRaw.positions[i + 1] - 40;
+      pos[i + 2] = plateRaw.positions[i + 2] - 6;
+    }
+    return { ...plateRaw, positions: pos };
+  })();
+
+  const lumaStdRegion = (rgba: Uint8ClampedArray, w: number, x0: number, y0: number, x1: number, y1: number) => {
+    const vals: number[] = [];
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const o = (y * w + x) * 4;
+        vals.push(0.2126 * rgba[o] + 0.7152 * rgba[o + 1] + 0.0722 * rgba[o + 2]);
+      }
+    }
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const variance = vals.reduce((a, b) => a + (b - mean) * (b - mean), 0) / vals.length;
+    return { mean, std: Math.sqrt(variance) };
+  };
+
+  // 1. #5891/#5843 wood_grain renders real 3D growth-ring grain along X, Y, and Z axes (not flat monochrome).
+  const topView = { width: 200, height: 200, ssaa: 1 as const, azimuth: 0, elevation: Math.PI / 2 - 1e-4, edges: false, theme: 'light' as const };
+  const plainWalnut = { ...centeredPlate, color: [0.11, 0.042, 0.015] as const, metallic: 0.02, roughness: 0.50, clearcoat: 0.25 };
+  const plainWoodStats = lumaStdRegion(renderStudioPreviewRgba([plainWalnut], topView).rgba, 200, 60, 60, 140, 140);
+  for (const axis of [[1, 0, 0], [0, 1, 0], [0, 0, 1]] as const) {
+    const grained = renderStudioPreviewRgba(
+      [{ ...plainWalnut, finish: 'wood_grain', finishScale: 1.5, finishStrength: 0.85, finishAxis: axis }],
+      topView,
+    );
+    const stats = lumaStdRegion(grained.rgba, 200, 60, 60, 140, 140);
+    assert.ok(
+      stats.std > plainWoodStats.std + 4.0,
+      `expected wood_grain axis=${axis.join(',')} std (${stats.std.toFixed(2)}) > plain (${plainWoodStats.std.toFixed(2)}) + 4.0`,
+    );
+  }
+
+  // 2. #5891 brushed_metal flat top face has zero diagonal brightness step between its two triangles.
+  const isoView = { width: 240, height: 180, ssaa: 1 as const, azimuth: -Math.PI * 0.25, elevation: 0.55, edges: false, theme: 'light' as const };
+  const brushedFlat = renderStudioPreviewRgba(
+    [{ ...centeredPlate, color: [0.026, 0.031, 0.038] as const, metallic: 0.84, roughness: 0.34, finish: 'brushed_metal', finishScale: 1.2, finishStrength: 0.72, finishAxis: [0, 1, 0] }],
+    isoView,
+  );
+  // Compare two symmetric patches across the top-face diagonal (top-left vs bottom-right of center).
+  const upperTri = lumaStdRegion(brushedFlat.rgba, 240, 108, 72, 118, 82);
+  const lowerTri = lumaStdRegion(brushedFlat.rgba, 240, 122, 84, 132, 94);
+  assert.ok(
+    Math.abs(upperTri.mean - lowerTri.mean) < 6.0,
+    `expected seam-free flat brushed_metal top face (upper=${upperTri.mean.toFixed(2)}, lower=${lowerTri.mean.toFixed(2)})`,
+  );
+
+  // 3. #5834 finish=turned produces concentric lathe groove + anisotropic sheen contrast on circular brass face.
+  const knobCyl = studioPreviewMeshesFromBreps([createCylinderBrep(14, 12, { center: [0, 0, -6] })])[0];
+  const plainBrass = { ...knobCyl, color: [0.66, 0.43, 0.08] as const, metallic: 0.94, roughness: 0.20 };
+  const plainBrassStats = lumaStdRegion(renderStudioPreviewRgba([plainBrass], topView).rgba, 200, 65, 65, 135, 135);
+  const turnedBrass = renderStudioPreviewRgba(
+    [{ ...plainBrass, finish: 'turned', finishScale: 0.4, finishStrength: 0.85, finishAxis: [0, 0, 1] }],
+    topView,
+  );
+  const turnedStats = lumaStdRegion(turnedBrass.rgba, 200, 65, 65, 135, 135);
+  assert.ok(
+    turnedStats.std > plainBrassStats.std + 4.0,
+    `expected finish=turned std (${turnedStats.std.toFixed(2)}) > plain (${plainBrassStats.std.toFixed(2)}) + 4.0`,
+  );
+
+  // 4. #5843 mirror chrome (metalness=1, roughness=0.03) exhibits high-contrast studio reflection bands vs matte ceramic.
+  const sideView = { width: 200, height: 160, ssaa: 1 as const, azimuth: 0, elevation: 0.05, edges: false, theme: 'light' as const };
+  const ceramicCyl = { ...knobCyl, color: [0.85, 0.88, 0.92] as const, metallic: 0.0, roughness: 0.55 };
+  const chromeCyl = { ...knobCyl, color: [0.85, 0.88, 0.92] as const, metallic: 1.0, roughness: 0.03 };
+  const ceramicStats = lumaStdRegion(renderStudioPreviewRgba([ceramicCyl], sideView).rgba, 200, 62, 62, 138, 98);
+  const chromeStats = lumaStdRegion(renderStudioPreviewRgba([chromeCyl], sideView).rgba, 200, 62, 62, 138, 98);
+  assert.ok(
+    chromeStats.std > ceramicStats.std + 12.0,
+    `expected mirror chrome reflection contrast std (${chromeStats.std.toFixed(2)}) > ceramic (${ceramicStats.std.toFixed(2)}) + 12.0`,
+  );
+
+  // 5. #5891 & #5824: emissive filament stays brightly luminous behind glass, and AR sapphire preserves dark dial contrast.
+  const darkDial = { ...centeredPlate, color: [0.008, 0.010, 0.015] as const, metallic: 0.35, roughness: 0.38 };
+  const sapphireLens = {
+    ...studioPreviewMeshesFromBreps([createCylinderBrep(26, 2, { center: [0, 0, 7] })])[0],
+    color: [0.85, 0.91, 1.0] as const,
+    metallic: 0.0,
+    roughness: 0.03,
+    transmission: 0.88,
+    ior: 1.77,
+  };
+  const dialUnderSapphire = renderStudioPreviewRgba([darkDial, sapphireLens], topView);
+  const dialCenter = lumaStdRegion(dialUnderSapphire.rgba, 200, 88, 88, 112, 112);
+  assert.ok(
+    dialCenter.mean < 95,
+    `expected dark dial under AR sapphire to avoid chalky gray washout (mean luma=${dialCenter.mean.toFixed(1)} < 95)`,
+  );
+
+  const glowingCore = {
+    ...studioPreviewMeshesFromBreps([createCylinderBrep(4, 10, { center: [0, 0, -5] })])[0],
+    color: [1.0, 0.20, 0.01] as const,
+    emissive: [1.0, 0.20, 0.01] as const,
+    emissiveStrength: 10,
+    metallic: 0,
+    roughness: 0.2,
+  };
+  const glassTube = {
+    ...studioPreviewMeshesFromBreps([createCylinderBrep(12, 18, { center: [0, 0, -9] })])[0],
+    color: [0.72, 0.88, 1.0] as const,
+    metallic: 0.02,
+    roughness: 0.04,
+    transmission: 0.88,
+    ior: 1.52,
+    clearcoat: 0.9,
+  };
+  const litTube = renderStudioPreviewRgba([glowingCore, glassTube], sideView);
+  const filStats = lumaStdRegion(litTube.rgba, 200, 94, 72, 106, 88);
+  assert.ok(
+    filStats.mean > 195,
+    `expected glowing emissive filament through glass to stay luminous (mean luma=${filStats.mean.toFixed(1)} > 195)`,
+  );
+});

@@ -251,6 +251,7 @@ function sanitizeFinishAxis(axis) {
 export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexToRgb) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
+  const docMaterials = compiled.doc?.render?.materials ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
   return bodies.map((body, idx) => {
     const app = appearances[body.key];
@@ -267,7 +268,23 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
     ];
     const metallic = finiteClamp(app?.metallic ?? docApp?.metallic, 0, 1) ?? 0.18;
     const rawRoughness = app?.roughness ?? docApp?.roughness ?? compiled.render?.roughness;
-    const roughness = finiteClamp(rawRoughness, 0.08, 1) ?? 0.34;
+    const roughness = finiteClamp(rawRoughness, 0.02, 1) ?? 0.34;
+    const clearcoat = finiteClamp(app?.clearcoat ?? docApp?.clearcoat, 0, 1);
+    const rawEmHex = app?.emissive ?? docApp?.emissive ?? docMaterials[`barocad:emissive:${body.key}`];
+    let emissive;
+    if (typeof rawEmHex === 'string' && /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawEmHex.trim())) {
+      const emRgb = hexToRgb(rawEmHex.trim());
+      emissive = [
+        srgbToLinearChannel(emRgb[0]),
+        srgbToLinearChannel(emRgb[1]),
+        srgbToLinearChannel(emRgb[2]),
+      ];
+    }
+    const rawEmStrMeta = docMaterials[`barocad:emissiveStrength:${body.key}`];
+    const rawEmStr = app?.emissiveStrength ?? docApp?.emissiveStrength ?? (rawEmStrMeta !== undefined ? Number(rawEmStrMeta) : undefined);
+    const emissiveStrength = emissive
+      ? (finiteClamp(rawEmStr, 0, 20) ?? 1)
+      : undefined;
     const opacity = finiteClamp(app?.opacity ?? docApp?.opacity, 0, 1);
     const transmission = finiteClamp(app?.transmission ?? docApp?.transmission, 0, 1);
     const ior = finiteClamp(app?.ior ?? docApp?.ior, 1, 3);
@@ -297,6 +314,8 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
       color,
       metallic,
       roughness,
+      ...(clearcoat !== undefined ? { clearcoat } : {}),
+      ...(emissive !== undefined ? { emissive, emissiveStrength } : {}),
       ...(opacity !== undefined ? { opacity } : {}),
       ...(transmission !== undefined ? { transmission } : {}),
       ...(ior !== undefined ? { ior } : {}),
