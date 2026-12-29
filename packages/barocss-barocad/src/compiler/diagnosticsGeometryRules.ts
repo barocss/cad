@@ -188,6 +188,9 @@ export function matchSpecificGeometryRefusal(
       },
     };
   }
+  if (/\[FULL_ROUND_(?:NOT_CLEAR|FACE|PICK)\]/i.test(msg)) {
+    return geomRefused('Ensure the rounded face is clear above and both opposing side faces drop at least width/2 below it.');
+  }
   if (/\bU\/V curves do not intersect within tolerance\b|\bcurves do not intersect within tolerance\b/i.test(msg)) {
     return geomRefused('Align U/V curve endpoints and intersection coordinates so every U curve meets every V curve within tolerance.');
   }

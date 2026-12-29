@@ -437,7 +437,6 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     }
     if (match && !out.includes(name)) out.push(name);
   }
-
   // Fallback for curved/arched tops & bottoms (#5967) and tilted cap faces where no single
   // horizontal planar face sits entirely at maxZ/minZ: select non-smooth boundary rim edges of
   // upward/downward-facing extreme faces reaching maxZ/minZ without picking opposite-extreme edges.
@@ -487,6 +486,44 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
         }
         if (isTop ? eMaxZ <= minZ + tol : eMinZ >= maxZ - tol) continue;
         if (!out.includes(name)) out.push(name);
+      }
+    }
+  }
+  // #5915 Fallback for axial primitives (e.g. `cylinder axis=x|y`, `cone axis=x|y`, XZ/YZ extrusions):
+  // when world-Z `top`/`bottom` matches 0 edges, match semantic `.top`/`.bottom` B-Rep cap edges (and if
+  // caps were renamed, fall back to closed non-straight cap loops lying strictly on Y or X extrema).
+  if (out.length === 0 && (filter === 'top' || filter === 'bottom')) {
+    const capRe = filter === 'top'
+      ? /(?:^|\|)[^|]*\.top(?:#\d+)?(?:\||$)/
+      : /(?:^|\|)[^|]*\.bottom(?:#\d+)?(?:\||$)/;
+    for (const e of edges) {
+      const name = e.names?.[0];
+      if (!name) continue;
+      if (e.names.some((nm) => capRe.test(nm)) && !out.includes(name)) {
+        out.push(name);
+      }
+    }
+    if (out.length === 0) {
+      const tryAxisCap = (axisIdx: 0 | 1, targetCoord: number): boolean => {
+        const matched: string[] = [];
+        for (const e of edges) {
+          const name = e.names?.[0];
+          if (!name || e.straight) continue;
+          if (Math.abs(e.a[axisIdx] - targetCoord) <= tol && Math.abs(e.b[axisIdx] - targetCoord) <= tol) {
+            const pts = getCurvedPoints(e.index);
+            if (pts.length === 0 || pts.every((p) => Math.abs(p[axisIdx] - targetCoord) <= tol)) {
+              if (!matched.includes(name)) matched.push(name);
+            }
+          }
+        }
+        if (matched.length > 0) {
+          for (const m of matched) out.push(m);
+          return true;
+        }
+        return false;
+      };
+      if (!tryAxisCap(1, filter === 'top' ? maxY : minY)) {
+        tryAxisCap(0, filter === 'top' ? maxX : minX);
       }
     }
   }

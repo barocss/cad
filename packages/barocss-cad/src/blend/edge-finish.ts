@@ -161,12 +161,56 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     if (uses.length !== 2) refuse('SELECTION', `edge ${e.name} does not join exactly two faces`);
     refuseIfTangentEdge(e, uses);
   }
+  // #3865 / #5966 Strict G2 gate: when continuity === 'curvature' | 'g2', admit straight planar-planar edges
+  // AND closed G1 tangent-continuous line+arc rims mixing straight plane|plane edges with orthogonal plane|cylinder
+  // corner arcs (|dot(plane.n, cyl.a)| >= 1 - 1e-6, where axial curvature is identically zero so G2 quartics are
+  // exact across both rails). Refuse pure curved rims, non-orthogonal curved faces, multi-face terminations, and
+  // 3+ edge corners explicitly with G2_FILLET_UNSUPPORTED_TOPOLOGY (never falls back to G1).
   if (options.strictG2Planar) {
     const refuseG2 = (msg: string, ids: string[], hint: string, m?: number, l?: number) =>
       refuseFillet('G2_FILLET_UNSUPPORTED_TOPOLOGY', msg, makeDiagnostic('G2_FILLET_UNSUPPORTED_TOPOLOGY', ids, hint, m, l, m !== undefined ? 'count' : undefined));
+    const isOrthogonalPlaneCyl = (e: Brep['edges'][number], uses: readonly Use[]): boolean => {
+      if (uses.length !== 2) return false;
+      const g0 = uses[0].geometry, g1 = uses[1].geometry;
+      const pl = g0.kind === 'plane' ? g0 : g1.kind === 'plane' ? g1 : null;
+      const cy = g0.kind === 'cylinder' ? g0 : g1.kind === 'cylinder' ? g1 : null;
+      if (!pl || !cy) return false;
+      return Math.abs(dot(unit(pl.n), unit(cy.a))) >= 1 - 1e-6;
+    };
+    const g2Comps = components([...chain.values()], (a, b) =>
+      a.vertices.some(v => b.vertices.includes(v)),
+    );
+    const edgeToG2Comp = new Map<string, readonly Brep['edges'][number][]>();
+    const validMixedRimComps = new Set<readonly Brep['edges'][number][]>();
+    for (const comp of g2Comps) {
+      for (const e of comp) edgeToG2Comp.set(e.id, comp);
+      const hasStraightPlane = comp.some(e => {
+        const u = usesOf.get(e.id) ?? [];
+        return isStraightCurve(e.curve) && u.every(x => x.geometry.kind === 'plane');
+      });
+      const allStraightOrOrthoCyl = comp.every(e => {
+        const u = usesOf.get(e.id) ?? [];
+        return (isStraightCurve(e.curve) && u.every(x => x.geometry.kind === 'plane')) || isOrthogonalPlaneCyl(e, u);
+      });
+      if (hasStraightPlane && allStraightOrOrthoCyl && closedLoop(comp)) {
+        const tangentOk = comp.every(e => {
+          const u = usesOf.get(e.id) ?? [];
+          if (isStraightCurve(e.curve) && u.every(x => x.geometry.kind === 'plane')) return true;
+          return ends(e).every(end => {
+            const chainHere = [...new Set((atVertex.get(end.v) ?? []).filter(x => chain.has(x.id)))];
+            if (chainHere.length !== 2) return false;
+            return continues(e, end).some(o => chain.has(o.id) && o.id !== e.id);
+          });
+        });
+        if (tangentOk) validMixedRimComps.add(comp);
+      }
+    }
+
     for (const e of chain.values()) {
       const uses = usesOf.get(e.id) ?? [], en = e.name ?? e.id;
-      if (!isStraightCurve(e.curve) || uses.some(u => u.geometry.kind !== 'plane'))
+      const isStraightPlanar = isStraightCurve(e.curve) && uses.every(u => u.geometry.kind === 'plane');
+      const isAdmittedMixedCorner = !isStraightPlanar && isOrthogonalPlaneCyl(e, uses) && validMixedRimComps.has(edgeToG2Comp.get(e.id)!);
+      if (!isStraightPlanar && !isAdmittedMixedCorner)
         refuseG2(`edge ${en}: G2 curvature continuity requires a straight edge between two planar faces (never falls back to G1).`, [en], 'Use tangent/G1 continuity for curved edges or non-planar adjacent faces.');
       const edgeFaceIds = new Set(uses.map(u => u.face.id));
       for (const vId of new Set(e.vertices)) {

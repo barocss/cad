@@ -97,21 +97,39 @@ export function tryEmitBodyModifierStatement(
       throw new Error(`Could not evaluate "${targetId}" for draft face selection: ${slice.errorMessage}`);
     }
     const targetBody = slice.body;
-    const sideFaces: string[] = [];
+    const planarSideFaces: string[] = [];
+    const allSideFaces: string[] = [];
     for (const face of targetBody.mesh.faces) {
       if (!face.name || !face.normal) continue;
-      if (face.kind !== 'plane') continue;
+      if (face.kind !== 'plane' && face.kind !== 'curved') continue;
       if (Math.abs(dot3(face.normal, pullVec)) < 0.15) {
-        if (!sideFaces.includes(face.name)) sideFaces.push(face.name);
+        const nativeNames = face.kind === 'curved' && Array.isArray(face.nativeFaces) && face.nativeFaces.length >= 2
+          ? face.nativeFaces.map((nf) => nf.name).filter((nm): nm is string => typeof nm === 'string' && nm.length > 0).sort()
+          : [face.name];
+        for (const nm of nativeNames) {
+          if (!allSideFaces.includes(nm)) allSideFaces.push(nm);
+        }
+        if (face.kind === 'plane' && !planarSideFaces.includes(face.name)) planarSideFaces.push(face.name);
       }
     }
-    if (sideFaces.length === 0) {
+    if (allSideFaces.length === 0) {
       throw new Error(`Could not find side faces on "${targetId}" for draft along ${axisRaw}`);
+    }
+    let chosenSideFaces = allSideFaces;
+    if (allSideFaces.length > planarSideFaces.length && planarSideFaces.length > 0) {
+      const probe = ctx.tryExtraNodeSlice({
+        kind: 'draft',
+        parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
+        faces: allSideFaces,
+        angle,
+        pull: axisRaw,
+      });
+      if (!probe.ok) chosenSideFaces = planarSideFaces;
     }
     const draftIdx = ctx.pushNode({
       kind: 'draft',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
-      faces: sideFaces,
+      faces: chosenSideFaces,
       angle,
       pull: axisRaw,
     });

@@ -17260,3 +17260,103 @@ extrude cushion from c_sk depth=42.6 symmetric=true`;
   assert.equal(rt5978.stepManifold?.edgeCurveCount, 30);
   assert.equal(rt5978.stepManifold?.openBoundaryEdgeCount, 0);
 });
+
+test('#5966, #5945, #5916 & #5915: G2 rounded-rect rim, 3-face full_round + diagnostic kind, molded draft+fillet+shell, and axis=x|y cylinder chamfer/fillet', () => {
+  // 1. #5966: rect r= extrusion top rim with fillet continuity=g2 succeeds with strict B-Rep & lossless round-trip
+  const g2RectSrc = [
+    'material mat_chrome preset=chrome_mirror',
+    'part t1:',
+    '  sketch base_sk on xy:',
+    '    rect w=60 h=40 r=8 cx=0 cy=0',
+    '  extrude cap from base_sk depth=30 at=[0, 0, 0] material=mat_chrome',
+    '  fillet cap r=5 edges=top continuity=g2',
+  ].join('\n');
+  const g2Compiled = compileBarocad(g2RectSrc);
+  assert.equal(g2Compiled.ok, true, g2Compiled.ok ? '' : g2Compiled.errors.join('; '));
+  if (g2Compiled.ok) assert.equal(g2Compiled.warnings.length, 0);
+  const g2Verified = verifyBarocadScript(g2RectSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(g2Verified.ok, true, `G2 rect r= failed: ${g2Verified.errors.join('; ')}`);
+  assert.ok((g2Verified.roundTripVolRelErr ?? 1) <= 1e-6, `G2 rect r= rtErr=${g2Verified.roundTripVolRelErr}`);
+
+  const g2SlotRt = verifyBarocadScript(
+    'sketch sk on xy:\n  slot w=60 h=24\nextrude cap from sk depth=20\nfillet cap r=3 edges=top continuity=g2',
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  assert.equal(g2SlotRt.ok, true, `G2 slot failed: ${g2SlotRt.errors.join('; ')}`);
+  assert.ok((g2SlotRt.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 2. #5945: 3-face full_round (faces=[left, top, right] & faces=[front, top, back]) + geometry_refused diagnostic
+  const expectedLtr = 40 * 12 * 24 - (12 * 6 - (Math.PI * 36) / 2) * 40;
+  const expectedFtb = 40 * 12 * 24 - (40 * 20 - (Math.PI * 400) / 2) * 12;
+  for (const [facesArg, expectedVol] of [
+    ['[left, top, right]', expectedLtr],
+    ['[right, top, left]', expectedLtr],
+    ['[front, top, back]', expectedFtb],
+  ] as const) {
+    const src = `part rounded_tab:\n  box tab size=[40, 12, 24] at=[0, 0, 12]\n  full_round tab faces=${facesArg}`;
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `full_round faces=${facesArg} failed: ${v.errors.join('; ')}`);
+    assert.ok(Math.abs(v.totalVolumeMm3 - expectedVol) < 1e-2, `faces=${facesArg} vol=${v.totalVolumeMm3}, expected=${expectedVol}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+  const shortTabFail = compileBarocad('part bad_tab:\n  box tab size=[40, 12, 4] at=[0, 0, 2]\n  full_round tab faces=[left, top, right]');
+  assert.equal(shortTabFail.ok, false);
+  if (!shortTabFail.ok) {
+    const diag = classifyBarocadError(shortTabFail.errors[0]);
+    assert.equal(diag.kind, 'geometry_refused', `expected geometry_refused for FULL_ROUND_NOT_CLEAR, got ${diag.kind}`);
+  }
+
+  // 3. #5916: Injection-molding combo (rect r= -> extrude -> draft -> fillet edges=bottom -> shell open=top)
+  const moldedSrc = [
+    'part molded_enclosure:',
+    '  sketch s_base on xy at=[0, 0, 0]:',
+    '    rect w=96 h=64 r=10',
+    '  extrude body from s_base depth=32',
+    '  draft body angle=3 axis=z',
+    '  fillet body r=3.0 edges=bottom',
+    '  shell body t=2.6 open=top',
+  ].join('\n');
+  const moldedCompiled = compileBarocad(moldedSrc);
+  assert.equal(moldedCompiled.ok, true, moldedCompiled.ok ? '' : moldedCompiled.errors.join('; '));
+  if (moldedCompiled.ok) assert.equal(moldedCompiled.warnings.length, 0, `unexpected warnings: ${moldedCompiled.warnings.join('; ')}`);
+  const moldedVerified = verifyBarocadScript(moldedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(moldedVerified.ok, true, `molded_enclosure failed: ${moldedVerified.errors.join('; ')}`);
+  assert.ok((moldedVerified.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // Pure cylinder draft + bottom fillet also works cleanly
+  const cylDraftRt = verifyBarocadScript(
+    'cylinder c r=20 h=30\ndraft c angle=3 axis=z\nfillet c r=2 edges=bottom',
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  assert.equal(cylDraftRt.ok, true, `cylinder draft failed: ${cylDraftRt.errors.join('; ')}`);
+  assert.ok((cylDraftRt.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 4. #5915: cylinder axis=x|y chamfer & fillet edges=top|bottom match axial caps with exact volume parity to axis=z
+  const vCylFull = Math.PI * 25 * 25 * 20;
+  const vChamferCap = Math.PI * 2 * (25 * 25 - (25 * 25 + 25 * 23 + 23 * 23) / 3);
+  const expectedOneCap = vCylFull - vChamferCap;
+  const expectedTwoCaps = vCylFull - 2 * vChamferCap;
+  for (const [axis, edges, expectedVol] of [
+    ['z', ['top'], expectedOneCap],
+    ['y', ['top'], expectedOneCap],
+    ['y', ['bottom'], expectedOneCap],
+    ['x', ['top'], expectedOneCap],
+    ['x', ['top', 'bottom'], expectedTwoCaps],
+  ] as const) {
+    const src = [
+      `cylinder c r=25 h=20 at=[0, 0, 0] axis=${axis}`,
+      ...edges.map((ed) => `chamfer c d=2.0 edges=${ed}`),
+    ].join('\n');
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+    if (c.ok) assert.equal(c.warnings.length, 0, `axis=${axis} edges=${edges.join(',')} warnings: ${c.warnings.join('; ')}`);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `axis=${axis} chamfer failed: ${v.errors.join('; ')}`);
+    assert.ok(Math.abs(v.totalVolumeMm3 - expectedVol) < 1e-2, `axis=${axis} vol=${v.totalVolumeMm3}, expected=${expectedVol}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+  const cylYFillet = verifyBarocadScript('cylinder c r=25 h=20 axis=y\nfillet c r=2.0 edges=top', { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cylYFillet.ok, true, cylYFillet.errors.join('; '));
+  assert.ok(cylYFillet.totalVolumeMm3 < vCylFull - 100);
+  assert.ok((cylYFillet.roundTripVolRelErr ?? 1) <= 1e-6);
+});

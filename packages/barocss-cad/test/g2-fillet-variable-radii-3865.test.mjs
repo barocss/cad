@@ -10,6 +10,8 @@ import {
   evaluateSurface,
   surfaceDomain,
   kernelDiagnosticOf,
+  brepMassProperties,
+  transformBrep,
 } from '../dist/index.js';
 
 function evalSingleBrep(features, parameters = {}) {
@@ -462,4 +464,86 @@ test('#5971: continuity=g2 combined with corner=g2 never emits self-contradictin
   // 3. Suggested remediation continuity: 'g1' + corner: 'g2' succeeds with strict B-Rep
   const okRes = finishBrepEdges(box, allEdges, 2, 'fillet', 'fg1_c2', { continuity: 'g1', corner: 'g2' });
   assert.equal(checkBrep(okRes, { strict: true }).valid, true);
+});
+
+test('#5966 & #5945: G2 continuity on closed tangent line+arc rims (exact quartic zero curvature + SE(3) invariance) and 3-face full-round [sideA, center, sideB]', () => {
+  // 1. Rounded-rect (60x40x30, r=8) closed top rim with continuity: 'g2' -> strict B-Rep + exact degree-4 quartics (k0,k1 < 1e-5)
+  const rrLoop = [
+    { kind: 'line', start: [-22, -20] },
+    { kind: 'arc', start: [22, -20], center: [22, -12], direction: 'ccw' },
+    { kind: 'line', start: [30, -12] },
+    { kind: 'arc', start: [30, 12], center: [22, 12], direction: 'ccw' },
+    { kind: 'line', start: [22, 20] },
+    { kind: 'arc', start: [-22, 20], center: [-22, 12], direction: 'ccw' },
+    { kind: 'line', start: [-30, 12] },
+    { kind: 'arc', start: [-30, -12], center: [-22, -12], direction: 'ccw' },
+  ];
+  const rrBrep = evalSingleBrep([
+    { id: 'sk', kind: 'sketch', profile: 'loop', segments: rrLoop },
+    { id: 'cap', kind: 'extrude', sketch: 'sk', height: 30 },
+  ]);
+  const topEdges = rrBrep.edges.filter(e => e.name?.includes('top')).map(e => e.name);
+  assert.equal(topEdges.length, 8);
+  const g2Res = finishBrepEdges(rrBrep, topEdges, 5, 'fillet', 'fg2_rr', { continuity: 'g2' });
+  assert.equal(checkBrep(g2Res, { strict: true }).valid, true);
+  const g2Faces = g2Res.faces.filter(f => f.name?.startsWith('fg2_rr'));
+  assert.ok(g2Faces.length >= 8, `expected >= 8 G2 fillet faces, got ${g2Faces.length}`);
+  for (const f of g2Faces) {
+    assert.equal(f.surface.degreeU, 4, `G2 face ${f.name} must be degree-4 quartic`);
+    const { k0, k1 } = surfaceRailEndCurvatures(f.surface);
+    assert.ok(k0 < 1e-5, `G2 face ${f.name} rail-0 curvature ${k0} must be < 1e-5`);
+    assert.ok(k1 < 1e-5, `G2 face ${f.name} rail-1 curvature ${k1} must be < 1e-5`);
+  }
+  const unfilletedVol = (60 * 40 - (4 - Math.PI) * 64) * 30;
+  const g2Vol = brepMassProperties(g2Res, 1).volume;
+  assert.ok(g2Vol > unfilletedVol - 700 && g2Vol < unfilletedVol - 250, `unexpected G2 rounded-rect volume ${g2Vol}`);
+
+  // 1b. SE(3) rotation invariance: tilted rounded-rect produces identical G2 volume
+  const c = Math.cos(0.42), s = Math.sin(0.42);
+  const tiltedRr = transformBrep(rrBrep, {
+    matrix: [1, 0, 0, 0, c, -s, 0, s, c],
+    translation: [12, -7, 5],
+  });
+  const tiltedTopEdges = tiltedRr.edges.filter(e => e.name?.includes('top')).map(e => e.name);
+  const tiltedG2 = finishBrepEdges(tiltedRr, tiltedTopEdges, 5, 'fillet', 'fg2_rr_tilt', { continuity: 'g2' });
+  assert.equal(checkBrep(tiltedG2, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(tiltedG2, 1).volume - g2Vol) < 1e-2, 'G2 volume must be SE(3) invariant');
+
+  // 1c. Drafted (conical non-orthogonal) rounded-rect rim MUST still refuse continuity: 'g2' (never falls back to G1!)
+  const draftedRr = evalSingleBrep([
+    { id: 'sk', kind: 'sketch', profile: 'loop', segments: rrLoop },
+    { id: 'cap', kind: 'extrude', sketch: 'sk', height: 30 },
+    { id: 'd1', kind: 'draft', target: 'cap', faces: ['cap.side0', 'cap.side1', 'cap.side2', 'cap.side3', 'cap.side4', 'cap.side5', 'cap.side6', 'cap.side7'], angle: 3, pull: 'z' },
+  ]);
+  const draftedTopEdges = draftedRr.edges.filter(e => e.name?.includes('top')).map(e => e.name);
+  assert.throws(
+    () => finishBrepEdges(draftedRr, draftedTopEdges, 3, 'fillet', 'fg2_draft_refuse', { continuity: 'g2' }),
+    err => kernelDiagnosticOf(err)?.diagnosticCode === 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+  );
+
+  // 2. #5945: 3-face full-round [sideA, center, sideB] in any order matches exact analytical volumes & refuses conflicting along
+  const tabBase = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [-20, -6], max: [20, 6] },
+    { id: 'tab', kind: 'extrude', sketch: 's', height: 24 },
+  ];
+  const expectedAcrossY = 40 * 12 * 24 - (12 * 6 - (Math.PI * 36) / 2) * 40;
+  const expectedAcrossX = 40 * 12 * 24 - (40 * 20 - (Math.PI * 400) / 2) * 12;
+  for (const triplet of [
+    ['tab.side0', 'tab.top', 'tab.side2'],
+    ['tab.side2', 'tab.top', 'tab.side0'],
+    ['tab.top', 'tab.side0', 'tab.side2'],
+  ]) {
+    const fr = evalSingleBrep([...tabBase, { id: 'fr', kind: 'full-round', target: 'tab', faces: triplet }]);
+    assert.equal(checkBrep(fr, { strict: true }).valid, true);
+    const v = brepMassProperties(fr, 1).volume;
+    assert.ok(Math.abs(v - expectedAcrossY) < 1e-2, `triplet ${triplet.join(',')} vol=${v}, expected=${expectedAcrossY}`);
+  }
+  const frAcrossX = evalSingleBrep([...tabBase, { id: 'fr', kind: 'full-round', target: 'tab', faces: ['tab.side1', 'tab.top', 'tab.side3'] }]);
+  assert.equal(checkBrep(frAcrossX, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(frAcrossX, 1).volume - expectedAcrossX) < 1e-2);
+
+  assert.throws(
+    () => evalSingleBrep([...tabBase, { id: 'fr', kind: 'full-round', target: 'tab', faces: ['tab.side0', 'tab.top', 'tab.side2'], along: 'y' }]),
+    /\[FULL_ROUND_FACE\]/,
+  );
 });
