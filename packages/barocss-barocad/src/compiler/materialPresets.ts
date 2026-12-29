@@ -187,7 +187,7 @@ const PRESET_LIST = Object.keys(BAROCAD_MATERIAL_PRESETS).join(', ');
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
   'preset', 'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'clearcoat_roughness',
   'emissive', 'emissive_strength', 'finish', 'finish_scale', 'finish_strength', 'finish_axis',
-  'transmission', 'ior', 'film',
+  'transmission', 'ior', 'film', 'alpha_cutout', 'open_area',
 ]);
 
 const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
@@ -281,6 +281,24 @@ export function parseBarocadMaterialDef(
   const finishStrength = explicitFinishStrength ?? (keepPresetFinishParams ? preset?.finishStrength : undefined);
   const finishAxis = explicitFinishAxis ?? (keepPresetFinishParams ? preset?.finishAxis : undefined);
 
+  let alphaCutoff: number | undefined;
+  if (kv.alpha_cutout !== undefined) {
+    const rawCut = kv.alpha_cutout.replace(/^["']|["']$/g, '').trim().toLowerCase();
+    if (rawCut === 'true') {
+      alphaCutoff = 0.48;
+    } else if (rawCut === 'false') {
+      alphaCutoff = 0;
+    } else {
+      alphaCutoff = readOptRange(kv.alpha_cutout, 'alpha_cutout', 0, 0.85);
+    }
+  }
+  if (kv.open_area !== undefined) {
+    alphaCutoff = readOptRange(kv.open_area, 'open_area', 0, 0.85);
+  }
+  if (alphaCutoff !== undefined && alphaCutoff > 0 && finish !== 'wire_mesh') {
+    throw new Error(`material "${name}": open_area/alpha_cutout > 0 requires finish=wire_mesh`);
+  }
+
   return {
     name,
     base,
@@ -298,5 +316,6 @@ export function parseBarocadMaterialDef(
     ...(finishScale !== undefined ? { finishScale } : {}),
     ...(finishStrength !== undefined ? { finishStrength } : {}),
     ...(finishAxis !== undefined ? { finishAxis } : {}),
+    ...(alphaCutoff !== undefined && alphaCutoff > 0 ? { alphaCutoff } : {}),
   };
 }

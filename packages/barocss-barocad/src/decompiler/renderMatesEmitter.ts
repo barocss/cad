@@ -100,7 +100,10 @@ export function emitDecompiledMaterialsAndRender(
       const rawEmStr = matMeta[`barocad:emissiveStrength:${bKey}`];
       const emStrNum = emissive && rawEmStr !== undefined ? Number(rawEmStr) : NaN;
       const emissiveStrength = Number.isFinite(emStrNum) && emStrNum >= 0 && emStrNum <= 20 ? emStrNum : undefined;
-      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${ccr !== undefined ? fmtNum(ccr) : ''}|${tr !== undefined ? fmtNum(tr) : ''}|${ior !== undefined ? fmtNum(ior) : ''}|${film !== undefined ? fmtNum(film) : ''}|${emissive ?? ''}|${emissiveStrength !== undefined ? fmtNum(emissiveStrength) : ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}|${fAxis ?? ''}`;
+      const rawCut = matMeta[`barocad:alphaCutoff:${bKey}`];
+      const cutNum = rawCut !== undefined ? Number(rawCut) : NaN;
+      const openArea = Number.isFinite(cutNum) && cutNum > 0 && cutNum <= 0.85 ? cutNum : undefined;
+      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${ccr !== undefined ? fmtNum(ccr) : ''}|${tr !== undefined ? fmtNum(tr) : ''}|${ior !== undefined ? fmtNum(ior) : ''}|${film !== undefined ? fmtNum(film) : ''}|${emissive ?? ''}|${emissiveStrength !== undefined ? fmtNum(emissiveStrength) : ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}|${fAxis ?? ''}|${openArea !== undefined ? fmtNum(openArea) : ''}`;
       let matName = matDedupe.get(sig);
       if (!matName) {
         while (reservedMatNames.has(`mat_${matSeq}`) || emittedMatNames.has(`mat_${matSeq}`)) matSeq++;
@@ -116,8 +119,9 @@ export function emitDecompiledMaterialsAndRender(
         const finishArg = finish
           ? ` finish=${finish}${fScale !== undefined ? ` finish_scale=${fmtNum(fScale)}` : ''}${fStrength !== undefined ? ` finish_strength=${fmtNum(fStrength)}` : ''}${fAxis ? ` finish_axis=${fAxis}` : ''}`
           : '';
+        const openAreaArg = openArea !== undefined ? ` open_area=${fmtNum(openArea)}` : '';
         lines.push(
-          `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}${clearcoatArg}${trArg}${iorArg}${filmArg}${emissiveArg}${finishArg}`,
+          `material ${matName} base="${app.color}" metalness=${fmtNum(app.metallic)} roughness=${fmtNum(app.roughness)}${opacityArg}${clearcoatArg}${trArg}${iorArg}${filmArg}${emissiveArg}${finishArg}${openAreaArg}`,
         );
       }
       materialByKey.set(bKey, matName);
@@ -145,6 +149,7 @@ export function emitDecompiledMaterialsAndRender(
         finish_scale?: unknown;
         finish_strength?: unknown;
         finish_axis?: unknown;
+        open_area?: unknown;
       };
       if (typeof def.base !== 'string') continue;
       const parts = [`material ${matName} base="${def.base}"`];
@@ -169,6 +174,9 @@ export function emitDecompiledMaterialsAndRender(
         if (typeof def.finish_scale === 'number' && Number.isFinite(def.finish_scale) && def.finish_scale > 0) parts.push(`finish_scale=${fmtNum(def.finish_scale)}`);
         if (typeof def.finish_strength === 'number' && Number.isFinite(def.finish_strength)) parts.push(`finish_strength=${fmtNum(def.finish_strength)}`);
         if (def.finish_axis === 'x' || def.finish_axis === 'y' || def.finish_axis === 'z') parts.push(`finish_axis=${def.finish_axis}`);
+      }
+      if (typeof def.open_area === 'number' && Number.isFinite(def.open_area) && def.open_area > 0 && def.open_area <= 0.85) {
+        parts.push(`open_area=${fmtNum(def.open_area)}`);
       }
       lines.push(parts.join(' '));
       emittedMatNames.add(matName);

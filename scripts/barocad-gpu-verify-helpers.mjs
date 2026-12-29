@@ -662,6 +662,12 @@ function buildFaceMaterialAppearance(baseMat, matDef, hexOverride, renderStyle) 
           }
         : finishKind)
     : null;
+  const rawCut = typeof matDef.open_area === 'number'
+    ? matDef.open_area
+    : (typeof matDef.alphaCutoff === 'number' ? matDef.alphaCutoff : undefined);
+  const alphaCutoff = finishKind === 'wire_mesh' && typeof rawCut === 'number' && Number.isFinite(rawCut) && rawCut > 0 && rawCut <= 0.85
+    ? rawCut
+    : undefined;
   return {
     color,
     metallic,
@@ -669,6 +675,7 @@ function buildFaceMaterialAppearance(baseMat, matDef, hexOverride, renderStyle) 
     opacity,
     clearcoat,
     ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
+    ...(alphaCutoff !== undefined ? { alphaCutoff } : {}),
     ...(emissiveColor ? { emissiveColor, emissive } : {}),
     ...(transmission !== undefined ? { transmission } : {}),
     ...(ior !== undefined ? { ior } : {}),
@@ -1063,6 +1070,11 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     const clearcoatRoughness = typeof rawCcr === 'number' && Number.isFinite(rawCcr) && rawCcr >= 0.02 && rawCcr <= 1
       ? rawCcr
       : undefined;
+    const rawCutMeta = docMatMeta[`barocad:alphaCutoff:${body.key}`];
+    const rawCut = rawCutMeta !== undefined ? Number(rawCutMeta) : app?.alphaCutoff;
+    const alphaCutoff = typeof rawCut === 'number' && Number.isFinite(rawCut) && rawCut > 0 && rawCut <= 0.85
+      ? rawCut
+      : undefined;
     const transmission = docApp?.transmission ?? app?.transmission;
     const ior = docApp?.ior ?? app?.ior;
     const film = docApp?.film ?? app?.film;
@@ -1104,6 +1116,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       opacity,
       clearcoat,
       ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
+      ...(alphaCutoff !== undefined ? { alphaCutoff } : {}),
       ...(emissiveColor ? { emissiveColor, emissive } : {}),
       ...(typeof transmission === 'number' && Number.isFinite(transmission) ? { transmission } : {}),
       ...(typeof ior === 'number' && Number.isFinite(ior) ? { ior } : {}),

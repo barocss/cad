@@ -679,6 +679,7 @@ export function attachBodiesRenderAndMatesToDoc(
                 ...(matDef.finishStrength !== undefined ? { finish_strength: matDef.finishStrength } : {}),
                 ...(matDef.finishAxis !== undefined ? { finish_axis: matDef.finishAxis[0] > 0.5 ? 'x' : matDef.finishAxis[1] > 0.5 ? 'y' : 'z' } : {}),
               } : {}),
+              ...(matDef.alphaCutoff !== undefined && matDef.alphaCutoff > 0 ? { open_area: matDef.alphaCutoff } : {}),
             });
           }
         }
@@ -702,6 +703,7 @@ export function attachBodiesRenderAndMatesToDoc(
             ...(rec.material.finishStrength !== undefined ? { finishStrength: rec.material.finishStrength } : {}),
             ...(rec.material.finishAxis !== undefined ? { finishAxis: rec.material.finishAxis } : {}),
           } : {}),
+          ...(rec.material.alphaCutoff !== undefined && rec.material.alphaCutoff > 0 ? { alphaCutoff: rec.material.alphaCutoff } : {}),
         };
       }
     }
@@ -783,6 +785,9 @@ export function attachBodiesRenderAndMatesToDoc(
         };
         if (app.clearcoatRoughness !== undefined) {
           renderMaterialsMeta[`barocad:clearcoatRoughness:${bKey}`] = String(app.clearcoatRoughness);
+        }
+        if (app.alphaCutoff !== undefined && app.alphaCutoff > 0) {
+          renderMaterialsMeta[`barocad:alphaCutoff:${bKey}`] = String(app.alphaCutoff);
         }
         if (app.emissive) {
           renderMaterialsMeta[`barocad:emissive:${bKey}`] = app.emissive;

@@ -79,6 +79,7 @@ export interface BarocadMaterialDef {
   readonly transmission?: number;
   readonly ior?: number;
   readonly film?: number;
+  readonly alphaCutoff?: number;
 }
 
 /** Compatibility alias for `BarocadMaterialDef`. */
@@ -180,6 +181,7 @@ export interface BarocadBodyAppearanceSpec {
   readonly transmission?: number;
   readonly ior?: number;
   readonly film?: number;
+  readonly alphaCutoff?: number;
 }
 
 export interface BarocadRenderSpec {

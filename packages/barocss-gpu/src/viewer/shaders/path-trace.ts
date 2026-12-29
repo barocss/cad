@@ -192,6 +192,13 @@ fn safeRawGeoNormal(triIdx: u32, bary: vec3f) -> vec3f {
   let cUnit = select(vec3f(0.0, 0.0, 1.0), c * inverseSqrt(max(c2, 1e-30)), c2 > 1e-30);
   return select(cUnit, nUnit, useVertN);
 }
+fn wireMeshApertureHit(world: vec3f, rawGn: vec3f) -> bool {
+  if (u32(object.finish.x + 0.5) != 14u || object.tex.z <= 0.0) { return true; }
+  let rM = meshAxes();
+  let nlM = normalize(transpose(rM) * rawGn);
+  let wm = triplanarWireMeshOpen(meshPoint(world), nlM, max(object.finish.y, 1e-6), 0.0, object.tex.z);
+  return wm.y >= 0.5;
+}
 fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
   var minT = 0.0;
   for (var layer = 0; layer < 128; layer++) {
@@ -207,7 +214,8 @@ fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
       continue;
     }
     let base = baseAt(h); let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
-    let back = dot(safeRawGeoNormal(h.index, bary), d) >= 0.0;
+    let rawGeoN = safeRawGeoNormal(h.index, bary);
+    let back = dot(rawGeoN, d) >= 0.0;
     let transmissive = object.normalScale.z > 0.0;
     if (object.params.w > 1.5) {
       if (!back) { return h; }
@@ -215,7 +223,7 @@ fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
       continue;
     }
     let hitProb = select(base.a, 1.0, transmissive);
-    if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && random() < hitProb) { return h; }
+    if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && wireMeshApertureHit(world, rawGeoN) && random() < hitProb) { return h; }
     minT = h.t + max(1e-5, abs(h.t) * 4e-6);
   }
   return Hit(INF, 0xffffffffu, vec2f(0.0));
@@ -245,9 +253,10 @@ fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
     }
     let base = baseAt(h);
     let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
-    let back = dot(safeRawGeoNormal(h.index, bary), d) >= 0.0;
+    let rawGeoN = safeRawGeoNormal(h.index, bary);
+    let back = dot(rawGeoN, d) >= 0.0;
     let transmissive = object.normalScale.z > 0.0;
-    if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z) {
+    if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && wireMeshApertureHit(world, rawGeoN)) {
       if (transmissive) {
         let uv = attr.uv01.xy * bary.x + attr.uv01.zw * bary.y + attr.uv2.xy * bary.z;
         let mapFlags = u32(object.pbrMaps.w);
@@ -291,6 +300,7 @@ fn creviceProbe(o: vec3f, d: vec3f, gn: vec3f, maxT: f32) -> f32 {
   let attr = attrs[tr.id];
   let m = materials[u32(attr.n0.w)];
   if (m.params.w > 1.5 || m.normalScale.z > 0.5) { return 0.0; }
+  if (u32(m.finish.x + 0.5) == 14u && m.tex.z > 0.0) { return 0.0; }
   let rawN = safeRawGeoNormal(h.index, vec3f(1.0 - h.uv.x - h.uv.y, h.uv));
   let hitGn = select(-rawN, rawN, dot(rawN, d) < 0.0);
   let wallK = 1.0 - smoothstep(0.35, 0.72, dot(hitGn, gn));
@@ -770,7 +780,17 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     if (object.pbrMaps.y > 0.0) { rough *= dataTexel(uv, i32(object.pbrMaps.y), (mapFlags >> 2u) & 3u).g; }
     if (object.pbrMaps.z > 0.0) { metal *= dataTexel(uv, i32(object.pbrMaps.z), (mapFlags >> 4u) & 3u).b; }
     let footprint = 2.0 * params.up.w / f32(params.size.y) * select(1.0, h.t, params.eye.w > 0.0);
-    let layer = finishLayer(meshPoint(world), n, clamp(rough, 0.04, 1.0), footprint);
+    let localPt = meshPoint(world);
+    var layer = finishLayer(localPt, n, clamp(rough, 0.04, 1.0), footprint);
+    if (u32(object.finish.x + 0.5) == 14u && object.tex.z > 0.0) {
+      let rW = meshAxes();
+      let nlW = normalize(transpose(rW) * n);
+      let sW = max(object.finish.y, 1e-6);
+      let wmStrand = triplanarWireMeshOpen(localPt, nlW, sW, (footprint * 0.42) / sW, object.tex.z);
+      let kW = object.finish.z;
+      layer.albedoScale = mix(1.0, mix(1.06, 1.55, wmStrand.x), kW);
+      layer.rough = clamp(clamp(rough, 0.04, 1.0) + mix(0.04, -0.08, wmStrand.x) * kW, 0.04, 1.0);
+    }
     let base = rawBase * layer.albedoScale;
     metal = clamp(metal, 0.0, 1.0); let v = -d;
     let epsilon = max(1e-4, max(max(max(abs(world.x), abs(world.y)), abs(world.z)), abs(h.t)) * 4e-6);

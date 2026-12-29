@@ -51,8 +51,45 @@ override nearer: f32 = 1.0;
   o.z = clamp(z + select(lead * nearer, 0.0, front), 0.0, 1.0);
   return o;
 }
-// The shadow map: depth only, less what the clip plane cuts away.
-@fragment fn fsDepth(in: POut) { if (clippedAway(in.world)) { discard; } }
+// The shadow map: depth only, less what the clip plane or open-back wire_mesh apertures cut away.
+fn wireMeshDepthCutout(world: vec3f, geoN: vec3f) -> bool {
+  let r = mat3x3f(object.model[0].xyz, object.model[1].xyz, object.model[2].xyz);
+  let invScale = 1.0 / max(dot(r[0], r[0]), 1e-30);
+  var local = transpose(r) * (world - object.model[3].xyz) * invScale;
+  if (frame.origin.w != 0.0) { local += transpose(r) * (r * object.meshOrigin.xyz) * invScale; }
+  let nlRaw = transpose(r) * geoN;
+  let nlLen2 = dot(nlRaw, nlRaw);
+  let nl = select(vec3f(0.0, 0.0, 1.0), nlRaw * inverseSqrt(max(nlLen2, 1e-12)), nlLen2 > 1e-12);
+  let nl2 = nl * nl;
+  let w = nl2 * nl2 * nl2;
+  let s = max(object.finish.y, 1e-6);
+  let openArea = f32(object.pick.w) / 1000.0;
+  let hw = clamp((1.0 - sqrt(clamp(openArea, 0.10, 0.85))) * 0.5, 0.08, 0.25);
+  let q = (local * 1.8) / s;
+  var acc = 0.0;
+  var ws = 0.0;
+  if (w.x > 1e-3) {
+    let f = fract(q.yz);
+    let m = max(1.0 - smoothstep(hw - 0.02, hw + 0.02, abs(f.y - 0.5)), 1.0 - smoothstep(hw - 0.02, hw + 0.02, abs(f.x - 0.5)));
+    acc += m * w.x; ws += w.x;
+  }
+  if (w.y > 1e-3) {
+    let f = fract(q.xz);
+    let m = max(1.0 - smoothstep(hw - 0.02, hw + 0.02, abs(f.y - 0.5)), 1.0 - smoothstep(hw - 0.02, hw + 0.02, abs(f.x - 0.5)));
+    acc += m * w.y; ws += w.y;
+  }
+  if (w.z > 1e-3) {
+    let f = fract(q.xy);
+    let m = max(1.0 - smoothstep(hw - 0.02, hw + 0.02, abs(f.y - 0.5)), 1.0 - smoothstep(hw - 0.02, hw + 0.02, abs(f.x - 0.5)));
+    acc += m * w.z; ws += w.z;
+  }
+  return (acc / max(ws, 1e-6)) < 0.5;
+}
+@fragment fn fsDepth(in: POut) {
+  let geoN = cross(dpdx(in.world), dpdy(in.world));
+  let wireCut = (u32(object.finish.x + 0.5) == 14u && object.pick.w > 0u) && wireMeshDepthCutout(in.world, geoN);
+  if (clippedAway(in.world) || wireCut) { discard; }
+}
 // The cap in the pick and the outline mask (G2): at the plane's depth, as fsCap draws it.
 struct CapIds { @location(0) id: u32, @location(1) depth: f32, @location(2) instance: u32, @builtin(frag_depth) z: f32 }
 @fragment fn fsCapPick(in: POut) -> CapIds {

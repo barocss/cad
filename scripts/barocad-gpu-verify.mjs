@@ -299,6 +299,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
                     ...(body.ior !== undefined ? { ior: body.ior } : {}),
                     ...(body.film > 0 ? { film: body.film } : {}),
                     ...(body.edgeBevelMm > 0 ? { edgeBevelMm: body.edgeBevelMm } : {}),
+                    ...(body.alphaCutoff > 0 ? { alphaCutoff: body.alphaCutoff } : {}),
                     ...(body.finish && body.finish !== 'none'
                       ? typeof body.finish === 'object' && typeof body.finish.kind === 'string'
                         ? { finish: body.finish }
