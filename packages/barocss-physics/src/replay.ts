@@ -126,3 +126,5 @@ export function serializePhysicsRecording(recording: Recording): Uint8Array {
 export function deserializePhysicsRecording(bytes: Uint8Array): Recording {
   return recordingOperation('record', () => deserializeRecording(bytes));
 }
+export { recordGeneralClothReplay, verifyGeneralClothReplay } from './cloth/general.js';
+export type { GeneralClothReplayRecording, GeneralClothReplayVerification } from './cloth/general.js';
