@@ -2253,4 +2253,119 @@ test('CPU studio #5860 & #5856: cohesive volumetric coolant fill + gauge clarity
     maxSeamPeak >= 12,
     `expected dark desk_base / rubber_pad contact seam catchlight >= 12 in dark theme iso, got ${maxSeamPeak.toFixed(1)} (#5856)`,
   );
+
+  // 3. R2 adversarial counterexamples:
+  // (a) Tall thin hollow glass tube (r=7, h=100) enclosing cyan coolant (r=5.2, h=88): zero vertical fluted striping!
+  const tallTube = studioPreviewMeshesFromBreps([
+    booleanAnalytic(
+      createCylinderBrep(7, 100, { center: [0, 0, 0] }),
+      createCylinderBrep(5.5, 104, { center: [0, 0, -2] }),
+      'difference',
+    ),
+  ])[0];
+  const tallCoolant = studioPreviewMeshesFromBreps([createCylinderBrep(5.2, 88, { center: [0, 0, 2] })])[0];
+  const tallRes = renderStudioPreviewRgba(
+    [
+      { ...tallTube, ...glassProps, bodyId: 1 },
+      { ...tallCoolant, ...coolantProps, bodyId: 2 },
+    ],
+    { width: 240, height: 320, ssaa: 2, theme: 'light', azimuth: -Math.PI * 0.25, elevation: 0.42, edges: false, groundShadow: false },
+  );
+  // Check horizontal scanline smoothness across the mid-section of the tall tube (no sharp alternating vertical stripes).
+  let maxTallHorizStep = 0;
+  let tallCyanSum = 0;
+  let tallCnt = 0;
+  for (let x = 114; x <= 126; x++) {
+    const o0 = (160 * 240 + x) * 4;
+    const o1 = (160 * 240 + x + 1) * 4;
+    const l0 = 0.2126 * tallRes.rgba[o0] + 0.7152 * tallRes.rgba[o0 + 1] + 0.0722 * tallRes.rgba[o0 + 2];
+    const l1 = 0.2126 * tallRes.rgba[o1] + 0.7152 * tallRes.rgba[o1 + 1] + 0.0722 * tallRes.rgba[o1 + 2];
+    if (Math.abs(l1 - l0) > maxTallHorizStep) maxTallHorizStep = Math.abs(l1 - l0);
+    tallCyanSum += tallRes.rgba[o0 + 2] - tallRes.rgba[o0];
+    tallCnt++;
+  }
+  assert.ok(
+    tallCyanSum / Math.max(1, tallCnt) >= 75 && maxTallHorizStep < 8.0,
+    `expected tall hollow tube r=7 h=100 coolant smooth without vertical striping (cyan=${(tallCyanSum / Math.max(1, tallCnt)).toFixed(1)}, maxStep=${maxTallHorizStep.toFixed(2)})`,
+  );
+
+  // (b) 3-layer horizontal spirit level (glass_vial -> green_liquid -> air_bubble): zero zebra striping!
+  const rotZtoX = (m: typeof sightGlass) => {
+    const p = new Float32Array(m.positions.length);
+    for (let i = 0; i < m.positions.length; i += 3) {
+      p[i] = m.positions[i + 2];
+      p[i + 1] = m.positions[i + 1];
+      p[i + 2] = -m.positions[i];
+    }
+    return { ...m, positions: p };
+  };
+  const vialOuter = rotZtoX(studioPreviewMeshesFromBreps([
+    booleanAnalytic(
+      createCylinderBrep(8, 90, { center: [0, 0, -45] }),
+      createCylinderBrep(6.5, 94, { center: [0, 0, -47] }),
+      'difference',
+    ),
+  ])[0]);
+  const greenLiquid = rotZtoX(studioPreviewMeshesFromBreps([createCylinderBrep(6.2, 84, { center: [0, 0, -42] })])[0]);
+  const airBubble = rotZtoX(studioPreviewMeshesFromBreps([createCylinderBrep(4.2, 12, { center: [0, 0, -6] })])[0]);
+  const spiritRes = renderStudioPreviewRgba(
+    [
+      { ...vialOuter, ...glassProps, bodyId: 1 },
+      { ...greenLiquid, color: [0.06, 0.72, 0.14], metallic: 0, roughness: 0.12, transmission: 0.72, ior: 1.35, bodyId: 2 },
+      { ...airBubble, color: [0.95, 0.98, 1.0], metallic: 0, roughness: 0.04, transmission: 0.92, ior: 1.0, opacity: 0.45, bodyId: 3 },
+    ],
+    { width: 320, height: 180, ssaa: 2, theme: 'light', azimuth: -Math.PI * 0.5, elevation: 0.28, edges: false, groundShadow: false },
+  );
+  // Sample green liquid interior strictly between left end-cap (x~86) and center bubble (x~150): must stay smooth without zebra striping.
+  let maxZebraJump = 0;
+  let greenDominanceSum = 0;
+  let greenCnt = 0;
+  for (let x = 100; x <= 142; x++) {
+    const o0 = (90 * 320 + x) * 4;
+    const o1 = (90 * 320 + x + 1) * 4;
+    const l0 = 0.2126 * spiritRes.rgba[o0] + 0.7152 * spiritRes.rgba[o0 + 1] + 0.0722 * spiritRes.rgba[o0 + 2];
+    const l1 = 0.2126 * spiritRes.rgba[o1] + 0.7152 * spiritRes.rgba[o1 + 1] + 0.0722 * spiritRes.rgba[o1 + 2];
+    if (Math.abs(l1 - l0) > maxZebraJump) maxZebraJump = Math.abs(l1 - l0);
+    greenDominanceSum += spiritRes.rgba[o0 + 1] - spiritRes.rgba[o0];
+    greenCnt++;
+  }
+  assert.ok(
+    greenDominanceSum / Math.max(1, greenCnt) >= 35 && maxZebraJump < 6.0,
+    `expected 3-layer horizontal spirit level smooth green liquid without zebra striping (gMinusR=${(greenDominanceSum / Math.max(1, greenCnt)).toFixed(1)}, maxJump=${maxZebraJump.toFixed(2)})`,
+  );
+
+  // (c) Saturated amber_tea (transmission=0.85, #6095) inside clear_glass (transmission=0.96) retains vivid warm amber chroma.
+  const amberRes = renderStudioPreviewRgba(
+    [
+      { ...sightGlass, color: [0.94, 0.97, 1.0], metallic: 0, roughness: 0.03, transmission: 0.96, ior: 1.50, bodyId: 1 },
+      { ...coolantCyl, color: [0.59, 0.145, 0.005], metallic: 0, roughness: 0.08, transmission: 0.85, ior: 1.33, bodyId: 2 },
+    ],
+    { width: 240, height: 240, ssaa: 1, theme: 'light', azimuth: -Math.PI * 0.25, elevation: 0.40, edges: false, groundShadow: false },
+  );
+  let amberWarmSum = 0;
+  let amberCnt = 0;
+  for (let y = 130; y <= 170; y++) {
+    const o = (y * 240 + 120) * 4;
+    amberWarmSum += amberRes.rgba[o] - amberRes.rgba[o + 2];
+    amberCnt++;
+  }
+  const meanAmberWarm = amberWarmSum / Math.max(1, amberCnt);
+  assert.ok(
+    meanAmberWarm >= 75,
+    `expected saturated amber_tea (transmission=0.85) inside clear_glass to retain rich warm amber R-B >= 75, got ${meanAmberWarm.toFixed(1)}`,
+  );
+
+  // (d) bead_blasted non-finite baseLuma / wx guards produce finite albedoScale & roughness without NaN.
+  const beadCfg = resolveCpuFinish('bead_blasted', 0.22, 0.62)!;
+  const beadOut = { nx: 0, ny: 0, nz: 1, albedoScale: 1, roughness: 0.5, aniso: 0, alongX: 1, alongY: 0, alongZ: 0 };
+  evaluateProceduralFinish(beadCfg, 4, 5, 6, 0, 0, 1, 0, 0, 1, 0.5, 0.05, beadOut, 1, Number.NaN);
+  assert.ok(
+    Number.isFinite(beadOut.albedoScale) && Number.isFinite(beadOut.roughness) && Number.isFinite(beadOut.nz),
+    `expected bead_blasted with baseLuma=NaN to stay finite, got ${JSON.stringify(beadOut)}`,
+  );
+  evaluateProceduralFinish(beadCfg, Number.NaN, 5, 6, 0, 0, 1, 0, 0, 1, 0.5, 0.05, beadOut, 1, 0.02);
+  assert.ok(
+    beadOut.albedoScale === 1 && beadOut.roughness === 0.5 && Number.isFinite(beadOut.nz),
+    `expected bead_blasted with wx=NaN to short-circuit safely, got ${JSON.stringify(beadOut)}`,
+  );
 });

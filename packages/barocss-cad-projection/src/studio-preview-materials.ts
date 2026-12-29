@@ -1476,6 +1476,8 @@ export function evaluateProceduralFinish(
     case 'bead_blasted': {
       // Fine isotropic 2-octave rotated micro-bead grain with dark-anodized micro-facet contrast (#5856)
       // while keeping light bead-blasted aluminum smooth and noise-free.
+      if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) return;
+      const safeBaseLuma = Number.isFinite(baseLuma) ? baseLuma : 0.25;
       const sFine = Math.max(cfg.scale * 0.92, pixelWorldSize * 1.15);
       const invB = 1 / sFine;
       const bx = wx * invB;
@@ -1488,7 +1490,7 @@ export function evaluateProceduralFinish(
       const g2 = vnoise3(rx, ry, rz);
       const h0 = g1 * 0.56 + g2 * 0.44;
       const sparkle = Math.pow(clamp01(g2), 2.6);
-      const darkBoost = 1 - smoothstep(0.04, 0.24, baseLuma);
+      const darkBoost = 1 - smoothstep(0.04, 0.24, safeBaseLuma);
 
       const e = 0.22;
       const g1x = (vnoise3(bx + e, by, bz) - g1) / e;

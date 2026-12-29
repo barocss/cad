@@ -463,11 +463,10 @@ interface TransparentMeshData {
   readonly maxX: number;
   readonly maxY: number;
   readonly maxZ: number;
-  readonly centerZ: number;
-  readonly boundRadius: number;
   readonly ghost: boolean;
   nestDepth: number;
   hasNestedChild: boolean;
+  isColoredLiquid: boolean;
 }
 
 interface TransparentTriRef {
@@ -475,6 +474,7 @@ interface TransparentTriRef {
   readonly triIndex: number;
   readonly avgZ: number;
   readonly isFront: boolean;
+  readonly isInwardFace: boolean;
 }
 
 interface FrameCameraContext {
@@ -1172,10 +1172,6 @@ export class ArenaStudioRenderer {
 
       if (isTransparent) {
         if (opacity <= 1e-3 && transmission <= 0.01) continue;
-        const centerZ = (meshCenter[0] - eyeX) * fx + (meshCenter[1] - eyeY) * fy + (meshCenter[2] - eyeZ) * fz;
-        const boundRadius = Number.isFinite(mMinX)
-          ? 0.5 * Math.hypot(mMaxX - mMinX, mMaxY - mMinY, mMaxZ - mMinZ)
-          : 1;
         const meshData: TransparentMeshData = {
           order: mi,
           pos,
@@ -1207,11 +1203,10 @@ export class ArenaStudioRenderer {
           maxX: mMaxX,
           maxY: mMaxY,
           maxZ: mMaxZ,
-          centerZ,
-          boundRadius,
           ghost: isGhost,
           nestDepth: 0,
           hasNestedChild: false,
+          isColoredLiquid: false,
         };
         transMeshes.push(meshData);
         for (let t = 0; t < triCount; t++) {
@@ -1235,13 +1230,17 @@ export class ArenaStudioRenderer {
           const fnX = e1y * e2z - e1z * e2y;
           const fnY = e1z * e2x - e1x * e2z;
           const fnZ = e1x * e2y - e1y * e2x;
+          const fnLen = Math.hypot(fnX, fnY, fnZ);
           const mX = (p0x + pos[i1 * 3] + pos[i2 * 3]) / 3;
           const mY = (p0y + pos[i1 * 3 + 1] + pos[i2 * 3 + 1]) / 3;
           const mZ = (p0z + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) / 3;
           const isFront = isOrtho
             ? (fnX * orthoViewX + fnY * orthoViewY + fnZ * orthoViewZ >= 0)
             : (fnX * (eyeX - mX) + fnY * (eyeY - mY) + fnZ * (eyeZ - mZ) >= 0);
-          transTris.push({ meshData, triIndex: t, avgZ: (z0 + z1 + z2) / 3, isFront });
+          // Aspect-ratio & view-angle invariant geometric inward-bore test: inner cavity walls point toward meshCenter.
+          const isInwardFace = fnLen > 1e-12 &&
+            ((mX - meshCenter[0]) * fnX + (mY - meshCenter[1]) * fnY + (mZ - meshCenter[2]) * fnZ) < -1e-4 * fnLen;
+          transTris.push({ meshData, triIndex: t, avgZ: (z0 + z1 + z2) / 3, isFront, isInwardFace });
         }
         continue;
       }
@@ -2321,14 +2320,21 @@ export class ArenaStudioRenderer {
         }
       }
       a.nestDepth = depthNest;
+      const baseChroma = Math.max(a.baseR, a.baseG, a.baseB) - Math.min(a.baseR, a.baseG, a.baseB);
+      const isFrostedMesh = a.transmission > 0.01 && a.roughness >= 0.20;
+      const isBubbleMesh = a.ior <= 1.02 && a.transmission > 0.3 && a.opacity > 0.05 && depthNest > 0;
+      // Saturated low-roughness transmissive liquids (including amber_tea at transmission=0.85, #6095, and cyan coolant
+      // at transmission=0.68, #5860) use single-hit volumetric front shading with zero hollow double-ring artifact.
+      a.isColoredLiquid = a.transmission > 0.01 && !isFrostedMesh && !isBubbleMesh && a.transmission <= 0.88 && baseChroma > 0.16;
     }
 
     const triLayerRank = (ref: TransparentTriRef): number => {
       const m = ref.meshData;
       if (!ref.isFront) return -200 + m.nestDepth * 10;
-      // On hollow enclosing shells (e.g. hollow sight-glass tube around coolant), inner-bore back triangles
-      // face the camera (isFront=true) yet lie physically behind the nested child; rank them behind the child (#5860).
-      if (m.hasNestedChild && ref.avgZ > m.centerZ + m.boundRadius * 0.08) {
+      // On hollow enclosing shells (e.g. tall hollow sight-glass tube around coolant), inner-bore triangles point
+      // inward toward meshCenter and face the camera on the far bore wall; rank them behind the nested child (#5860).
+      // Never demote isColoredLiquid triangles so nested 3-layer liquids (e.g. spirit level) stay contiguous.
+      if (m.hasNestedChild && !m.isColoredLiquid && ref.isInwardFace) {
         return -195 + m.nestDepth * 10;
       }
       return 100 - m.nestDepth * 10;
@@ -2351,22 +2357,22 @@ export class ArenaStudioRenderer {
       const isFront = ref.isFront;
       const isGlass = m.transmission > 0.01;
       const isFrosted = isGlass && m.roughness >= 0.20;
-      const isBubbleMesh = m.ior <= 1.02 && m.transmission > 0.3 && m.opacity > 0.05 && m.nestDepth > 0;
-      const baseChroma = Math.max(m.baseR, m.baseG, m.baseB) - Math.min(m.baseR, m.baseG, m.baseB);
-      // Colored transmissive liquid columns (e.g. cyan coolant inside a sight glass) use single-hit nearest-front-Z
-      // volumetric shading so elevated iso views never show hollow double-ring bottom/back-wall sorting artifacts (#5860).
-      const isColoredLiquid = isGlass && !isFrosted && !isBubbleMesh && m.transmission < 0.82 && baseChroma > 0.12;
+      const isColoredLiquid = m.isColoredLiquid;
       if ((isFrosted && !isFront && m.emStr > 0.05) || (isColoredLiquid && !isFront)) continue;
       const useFrontZPrepass = (isFrosted || isColoredLiquid) && isFront;
-      if (useFrontZPrepass && m !== activeFrontZMesh) {
-        this.frostedTagSeq = (this.frostedTagSeq + 1) & 0x3fffffff;
-        if (this.frostedTagSeq === 0) {
-          frostedFrontTag.fill(0);
-          this.frostedTagSeq = 1;
+      if (useFrontZPrepass) {
+        if (m !== activeFrontZMesh) {
+          this.frostedTagSeq = (this.frostedTagSeq + 1) & 0x3fffffff;
+          if (this.frostedTagSeq === 0) {
+            frostedFrontTag.fill(0);
+            this.frostedTagSeq = 1;
+          }
+          activeFrontZMesh = m;
+          activeFrontZTag = this.frostedTagSeq;
+          this.rasterizeFrostedZPrepass(transTris, ti, m, activeFrontZTag);
         }
-        activeFrontZMesh = m;
-        activeFrontZTag = this.frostedTagSeq;
-        this.rasterizeFrostedZPrepass(transTris, ti, m, activeFrontZTag);
+      } else {
+        activeFrontZMesh = null;
       }
       const pos = m.pos;
       const ind = m.ind;
@@ -2622,14 +2628,14 @@ export class ArenaStudioRenderer {
                 }
                 faceBuf[idx] = faceId;
               } else if (isColoredLiquid) {
-                // Cohesive solid volumetric liquid shading (Beer-Lambert chord depth + subtle top meniscus rim, #5860).
-                const chordDepth = 0.58 + 0.42 * ndotv;
-                const absorb = clamp01(((1 - m.transmission) * 1.70 + 0.38) * chordDepth);
-                const transR = clamp01(1 - absorb * (1 - effBaseR));
-                const transG = clamp01(1 - absorb * (1 - effBaseG));
-                const transB = clamp01(1 - absorb * (1 - effBaseB));
+                // Cohesive solid volumetric liquid shading (exponential Beer-Lambert chord depth + subtle top meniscus rim, #5860).
+                const chordDepth = 0.62 + 0.38 * ndotv;
+                const sigma = ((1 - m.transmission) * 2.2 + 1.85) * chordDepth;
+                const transR = Math.exp(-sigma * (1 - effBaseR));
+                const transG = Math.exp(-sigma * (1 - effBaseG));
+                const transB = Math.exp(-sigma * (1 - effBaseB));
                 const isTopMeniscus = wnZ > 0.72;
-                const volScatter = clamp01((1 - m.transmission) * (isTopMeniscus ? 0.88 : 0.74) + (isTopMeniscus ? 0.16 : 0.20 * chordDepth));
+                const volScatter = clamp01((1 - m.transmission) * (isTopMeniscus ? 0.78 : 0.62) + (isTopMeniscus ? 0.14 : 0.16 * chordDepth));
                 const hemi = 0.30 + 0.18 * (wnZ * 0.5 + 0.5);
                 const diff = hemi + kDiff * 0.62 + (fDot > 0 ? fDot : 0) * 0.24 + (rDot > 0 ? rDot : 0) * 0.18;
                 const reflWeight = clamp01((fresnel * 0.30 + schlick * 0.32) * (isTopMeniscus ? 1.15 : 0.85));
@@ -2641,7 +2647,7 @@ export class ArenaStudioRenderer {
                 faceBuf[idx] = faceId;
               } else if (isGlass) {
                 const chroma = Math.max(effBaseR, effBaseG, effBaseB) - Math.min(effBaseR, effBaseG, effBaseB);
-                const isClearOptical = (m.transmission >= 0.80 || (m.transmission >= 0.72 && chroma <= 0.12)) && effRough <= 0.15;
+                const isClearOptical = (m.transmission > 0.88 || (m.transmission >= 0.72 && chroma <= 0.16)) && effRough <= 0.15;
                 const wallScale = isFront ? 1.0 : (isFrosted ? 0.16 * ndotv : isClearOptical ? 0.10 : 0.20);
                 const absStrength = isClearOptical
                   ? ((1 - m.transmission) * 0.42 + 0.025) * wallScale
