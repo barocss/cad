@@ -37,7 +37,7 @@ const OPTIMIZATION_TOOL_POLICIES: readonly McpToolExposurePolicy[] = OPTIMIZATIO
     name,
     domain: 'optimization' as const,
     profiles: MCP_DOMAIN_DEFAULT_PROFILES.optimization,
-    sideEffect: name === 'optimize_pareto_sweep' ? 'read_only' : 'write_scoped_path',
+    sideEffect: 'write_scoped_path',
     remoteAllowed: true,
   }),
 );
