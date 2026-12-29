@@ -32,6 +32,7 @@ import {
   DEFAULT_VIDEO_FPS,
   renderAssemblyVideo,
 } from './barocad-assemble-video.mjs';
+import { serializeCalloutOverlaySource } from './barocad-callout-overlay.mjs';
 import {
   ALLOWED_VIEWS,
   DEFAULT_PALETTE,
@@ -154,6 +155,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
   }
 
   const viewerBundle = await loadGpuViewerBundle();
+  const overlayBundle = Buffer.from(serializeCalloutOverlaySource(), 'utf8');
   const html = buildHarnessHtml(width, height, scenePayload.studio.background);
   const rigConfig = buildViewerRigConfig(scenePayload.studio, {
     ...(renderOpts.aoStrength !== undefined ? { aoStrength: renderOpts.aoStrength } : {}),
@@ -170,6 +172,11 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
     if (req.url === '/gpu-viewer.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
       res.end(viewerBundle);
+      return;
+    }
+    if (req.url === '/overlay.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      res.end(overlayBundle);
       return;
     }
     if (req.url === '/scene.json') {
@@ -224,6 +231,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         : {};
 
       const { createViewer, productGroundShadow, studioEnvironment, studioEnvironmentHdr, PROCEDURAL_SURFACE_FINISHES } = await import('/gpu-viewer.js');
+      const { matchesIsolateTarget, fitBoxToCamera, drawCalloutOverlay } = await import('/overlay.js');
       const sceneData = await (await fetch('/scene.json')).json();
       const studio = sceneData.studio;
       const isProduct = Boolean(studio.isStudio || studio.renderStyle === 'product' || studio.renderStyle === 'studio-warm');
@@ -250,38 +258,46 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
 
       const solidHandles = [];
       const overlayHandles = [];
+      const isolateTargets = sceneData.isolate?.targets ?? null;
+      const ghostOpacity = sceneData.isolate?.ghostOpacity ?? 0.14;
       for (const body of sceneData.bodies) {
+        const isGhost = Boolean(isolateTargets && !matchesIsolateTarget(body.id, isolateTargets));
         const positions = new Float64Array(body.positions);
         const normals = body.normals ? new Float32Array(body.normals) : undefined;
         const indices = new Uint32Array(body.indices);
         solidHandles.push(viewer.add(
           { positions, ...(normals ? { normals } : {}), indices },
           {
-            ...(sceneData.section ? { cap: true } : {}),
-            material: studio.clayOverride ? { color: '#9ea4ad', metallic: 0, roughness: 0.88, opacity: 1 } : {
-              color: body.color,
-              metallic: body.metallic,
-              roughness: body.roughness,
-              opacity: body.opacity,
-              ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: 0.08 } : {}),
-              ...(body.emissive > 0 ? { emissive: body.emissive } : {}),
-              ...(body.emissiveColor ? { emissiveColor: body.emissiveColor } : {}),
-              ...(body.transmission > 0 ? { transmission: body.transmission } : {}),
-              ...(body.ior !== undefined ? { ior: body.ior } : {}),
-              ...(body.film > 0 ? { film: body.film } : {}),
-              ...(body.finish && body.finish !== 'none'
-                ? typeof body.finish === 'object' && typeof body.finish.kind === 'string'
-                  ? { finish: body.finish }
-                  : typeof body.finish === 'string' && PROCEDURAL_SURFACE_FINISHES.includes(body.finish)
-                    ? { surfaceFinish: body.finish }
-                    : typeof body.finish === 'string'
-                      ? { finish: { kind: body.finish } }
-                      : {}
-                : {}),
-            },
+            ...(!isGhost && sceneData.section ? { cap: true } : {}),
+            ...(isGhost ? { castShadow: false } : {}),
+            material: isGhost
+              ? { color: '#cbd5e1', metallic: 0, roughness: 0.4, opacity: ghostOpacity, ghost: true }
+              : studio.clayOverride
+                ? { color: '#9ea4ad', metallic: 0, roughness: 0.88, opacity: 1 }
+                : {
+                    color: body.color,
+                    metallic: body.metallic,
+                    roughness: body.roughness,
+                    opacity: body.opacity,
+                    ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: 0.08 } : {}),
+                    ...(body.emissive > 0 ? { emissive: body.emissive } : {}),
+                    ...(body.emissiveColor ? { emissiveColor: body.emissiveColor } : {}),
+                    ...(body.transmission > 0 ? { transmission: body.transmission } : {}),
+                    ...(body.ior !== undefined ? { ior: body.ior } : {}),
+                    ...(body.film > 0 ? { film: body.film } : {}),
+                    ...(body.finish && body.finish !== 'none'
+                      ? typeof body.finish === 'object' && typeof body.finish.kind === 'string'
+                        ? { finish: body.finish }
+                        : typeof body.finish === 'string' && PROCEDURAL_SURFACE_FINISHES.includes(body.finish)
+                          ? { surfaceFinish: body.finish }
+                          : typeof body.finish === 'string'
+                            ? { finish: { kind: body.finish } }
+                            : {}
+                      : {}),
+                  },
           },
         ));
-        if (studio.edgeOverlay && body.edgeSegments && body.edgeSegments.length >= 6) {
+        if (!isGhost && studio.edgeOverlay && body.edgeSegments && body.edgeSegments.length >= 6) {
           overlayHandles.push(viewer.add(
             { topology: 'lines', positions: new Float64Array(body.edgeSegments) },
             { material: { color: studio.edgeColor, unlit: true, lineWidth: studio.isBright ? 1.2 : 0.9, opacity: studio.isBright ? 0.85 : 0.45 } },
@@ -301,63 +317,22 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         const aoRadius = Math.max(0.5, Math.min(24, diag * 0.045));
         viewer.environment = { ...viewer.environment, ambientOcclusion: { ...viewer.environment.ambientOcclusion, radius: aoRadius } };
       }
-      if (usePathTrace && isProduct && !isWarm) {
+      const floorMode = sceneData.floor ?? (isProduct ? 'solid' : 'none');
+      if (floorMode === 'dots') {
+        const dotCell = Math.max(2, Math.pow(10, Math.floor(Math.log10(Math.max(10, diag * 0.08)))));
+        viewer.grid = { visible: true, style: 'dots', height: bounds.min[2] - 0.02, color: studio.isBright ? '#64748b' : '#94a3b8', opacity: studio.isBright ? 0.55 : 0.4, cell: dotCell, major: 5, fade: diag * 4.5 };
+      }
+      if (usePathTrace && isProduct && !isWarm && floorMode === 'solid') {
         const cx = 0.5 * (bounds.min[0] + bounds.max[0]), cy = 0.5 * (bounds.min[1] + bounds.max[1]);
         const span = diag * 18, z = bounds.min[2] - 0.02;
         overlayHandles.push(viewer.add(
           { positions: new Float64Array([cx - span, cy - span, z, cx + span, cy - span, z, cx + span, cy + span, z, cx - span, cy + span, z]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) },
           { material: { color: '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false, clipped: false },
         ));
-      } else if (!usePathTrace && sceneData.rig.shadowCatcher) {
+      } else if (!usePathTrace && sceneData.rig.shadowCatcher && floorMode !== 'none') {
         const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);
         overlayHandles.push(viewer.add(catcher.geometry, catcher.options));
       }
-
-      const fitBoxToCamera = (camera, box, unitDir, up, aspect, fill = 0.8) => {
-        const cx = 0.5 * (box.min[0] + box.max[0]);
-        const cy = 0.5 * (box.min[1] + box.max[1]);
-        const cz = 0.5 * (box.min[2] + box.max[2]);
-        const dx = Math.max(1e-3, box.max[0] - box.min[0]);
-        const dy = Math.max(1e-3, box.max[1] - box.min[1]);
-        const dz = Math.max(1e-3, box.max[2] - box.min[2]);
-        const diag = Math.hypot(dx, dy, dz);
-        const ux = unitDir[0];
-        const uy = unitDir[1];
-        const uz = unitDir[2];
-        camera.up = up;
-        camera.target = [cx, cy, cz];
-        camera.position = [cx + ux * diag * 2, cy + uy * diag * 2, cz + uz * diag * 2];
-        const b = camera.basis();
-        let halfW = 1e-3;
-        let halfH = 1e-3;
-        let halfD = 1e-3;
-        for (const sx of [-0.5, 0.5]) {
-          for (const sy of [-0.5, 0.5]) {
-            for (const sz of [-0.5, 0.5]) {
-              const px = sx * dx;
-              const py = sy * dy;
-              const pz = sz * dz;
-              halfW = Math.max(halfW, Math.abs(px * b.right[0] + py * b.right[1] + pz * b.right[2]));
-              halfH = Math.max(halfH, Math.abs(px * b.up[0] + py * b.up[1] + pz * b.up[2]));
-              halfD = Math.max(halfD, Math.abs(px * b.forward[0] + py * b.forward[1] + pz * b.forward[2]));
-            }
-          }
-        }
-        if (camera.projection === 'orthographic') {
-          const reqHalfH = Math.max(halfH, halfW / Math.max(1e-3, aspect)) / fill;
-          const dist = Math.max(diag * 2.5, halfD + 10);
-          camera.position = [cx + ux * dist, cy + uy * dist, cz + uz * dist];
-          camera.orthoHalfHeight = reqHalfH;
-        } else {
-          const tanY = Math.tan((camera.fovY * Math.PI) / 360);
-          const tanX = tanY * Math.max(1e-3, aspect);
-          const distY = halfH / (tanY * fill);
-          const distX = halfW / (tanX * fill);
-          const dist = Math.max(distX, distY) + halfD * 0.55;
-          camera.position = [cx + ux * dist, cy + uy * dist, cz + uz * dist];
-          camera.orthoHalfHeight = undefined;
-        }
-      };
 
       const scratch = document.createElement('canvas');
       scratch.width = opts.width;
@@ -386,7 +361,10 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         let img;
         if (usePathTrace) {
           const cb = viewer.camera.basis();
-          const ptOpts = isWarm ? { width: opts.width, height: opts.height, bounces: 8, hdrEnvironment: studioEnvironmentHdr('studio-warm', 512), shadowCatcher: { height: bounds.min[2] - 0.02, opacity: 0.54, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: [0.10, 0.095, 0.088], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } } : { width: opts.width, height: opts.height, bounces: 8 };
+          const useCatcher = floorMode !== 'none' && (isWarm || floorMode === 'dots');
+          const ptOpts = useCatcher
+            ? { width: opts.width, height: opts.height, bounces: 8, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512) } : {}), shadowCatcher: { height: bounds.min[2] - 0.02, opacity: isWarm ? 0.54 : 0.38, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: studio.isBright ? [0.10, 0.095, 0.088] : [0.02, 0.02, 0.03], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } }
+            : { width: opts.width, height: opts.height, bounces: 8, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512) } : {}) };
           const session = await viewer.createPathTrace(ptOpts);
           try {
             let rem = opts.ptSamples;
@@ -418,6 +396,9 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
           }
         }
         const ratio = nonBg / Math.max(1, totalPx);
+        if (Array.isArray(sceneData.callouts) && sceneData.callouts.length > 0) {
+          drawCalloutOverlay(sctx, sceneData.callouts, { projection: viewer.camera.projection, position: viewer.camera.position, target: viewer.camera.target, up: viewer.camera.up, fovY: viewer.camera.fovY, orthoHalfHeight: viewer.camera.orthoHalfHeight }, opts.width, opts.height, Boolean(studio.isBright));
+        }
         const dataUrl = scratch.toDataURL('image/png');
         viewOutputs.push({ name: view.name, label: view.label, dataUrl, nonBackgroundRatio: ratio, projection: view.projection, dir: unitDir, up: view.up, fovY: view.fovY, ...(typeof view.fill === 'number' ? { fill: view.fill } : {}) });
       }
@@ -687,7 +668,9 @@ export async function verifyAndRenderBarocad(options) {
     } else if (options.backend === 'cpu') {
       renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, 'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs);
     } else {
-      const scenePayload = buildScenePayload(compiled, bodies, renderStyle, options.bg);
+      const scenePayload = buildScenePayload(compiled, bodies, renderStyle, options.bg, {
+        isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity, floor: options.floor, sectionOutline: options.sectionOutline,
+      });
       try {
         renderResult = await renderWithWebGpu(scenePayload, viewNames, options.width, options.height, outDir, {
           mask: Boolean(options.mask), pathTrace: Boolean(options.pathTrace), ptSamples: options.ptSamples, aoStrength: options.aoStrength, dofAperture: options.dofAperture ?? DEFAULT_DOF_APERTURE, viewSpecs: activeViewSpecs,

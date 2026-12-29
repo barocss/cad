@@ -31,6 +31,14 @@ import {
   parseVideoDuration,
   parseVideoFps,
 } from './barocad-assemble-video.mjs';
+import {
+  DEFAULT_GHOST_OPACITY,
+  parseFloorMode,
+  parseGhostOpacity,
+  parseIsolateTargets,
+  parseSectionOutline,
+  resolveVerifySceneExtras,
+} from './barocad-callout-overlay.mjs';
 
 import {
   ALLOWED_VIEWS,
@@ -110,6 +118,10 @@ export const USAGE = [
   '  --pt-samples <N>               Path-trace sample count, 1..512 (default: 32)',
   '  --ao-strength <n>              GTAO crevice shadow strength, 0..2 (default: 0.55 in product)',
   '  --no-ao                        Disable GTAO ambient occlusion',
+  '  --isolate <id[,id2]>           Render non-target bodies as translucent Fresnel ghost shells',
+  '  --ghost-opacity <0.02..0.6>    Opacity for ghosted bodies (default: 0.14)',
+  '  --floor <solid|dots|none>      Studio floor style override',
+  '  --section-outline <#hex>       Colored cut-edge contour outline on section cap',
   '  --skip-clearance               Skip static pairwise assembly clearance checks',
   '  --json                         Emit only structured JSON report to stdout',
   '  -h, --help                     Show this help message',
@@ -152,6 +164,10 @@ export function parseCliArgs(argv) {
     pathTrace: false,
     ptSamples: DEFAULT_PT_SAMPLES,
     aoStrength: undefined,
+    isolateTargets: null,
+    ghostOpacity: undefined,
+    floor: undefined,
+    sectionOutline: undefined,
     skipClearance: false,
     json: false,
     help: false,
@@ -178,6 +194,30 @@ export function parseCliArgs(argv) {
       const val = argv[++i];
       if (val === undefined || val === '' || /^-[a-z-]/i.test(val)) throw new Error('Missing value for --ao-strength.');
       args.aoStrength = parseAoStrength(val);
+      continue;
+    }
+    if (token === '--isolate') {
+      const val = argv[++i];
+      if (val === undefined || val === '' || val.startsWith('-')) throw new Error('Missing value for --isolate.');
+      args.isolateTargets = parseIsolateTargets(val);
+      continue;
+    }
+    if (token === '--ghost-opacity') {
+      const val = argv[++i];
+      if (val === undefined || val === '' || /^-[a-z-]/i.test(val)) throw new Error('Missing value for --ghost-opacity.');
+      args.ghostOpacity = parseGhostOpacity(val);
+      continue;
+    }
+    if (token === '--floor') {
+      const val = argv[++i];
+      if (val === undefined || val === '' || val.startsWith('-')) throw new Error('Missing value for --floor.');
+      args.floor = parseFloorMode(val);
+      continue;
+    }
+    if (token === '--section-outline') {
+      const val = argv[++i];
+      if (val === undefined || val === '' || val.startsWith('-')) throw new Error('Missing value for --section-outline.');
+      args.sectionOutline = parseSectionOutline(val);
       continue;
     }
     if (token === '--motion-frames') {
@@ -453,21 +493,32 @@ export function materialFinishOption(finish, proceduralFinishes = []) {
   return {};
 }
 
-export function buildSectionClipPlane(renderSpec, doc) {
+export function buildSectionClipPlane(renderSpec, doc, outlineOverride) {
+  const matMeta = doc?.render?.materials ?? {};
   const raw = renderSpec?.section ?? doc?.sectionViews?.find((s) => s?.active)?.planes?.[0];
   if (!raw || typeof raw !== 'object') return null;
   const axis = typeof raw.axis === 'string' ? raw.axis.toLowerCase() : null;
   const offset = Number(raw.offset);
   if ((axis !== 'x' && axis !== 'y' && axis !== 'z') || !Number.isFinite(offset)) return null;
-  const sign = raw.flip === true ? 1 : -1;
+  const flip = raw.flip === true || matMeta['barocad:sectionFlip'] === 'true';
+  const sign = flip ? 1 : -1;
   const normal = axis === 'x' ? [sign, 0, 0] : axis === 'y' ? [0, sign, 0] : [0, 0, sign];
+  const rawOutline = outlineOverride
+    ?? (typeof raw.outline === 'string' && raw.outline.trim() ? raw.outline.trim() : undefined)
+    ?? (typeof matMeta['barocad:sectionOutline'] === 'string' && matMeta['barocad:sectionOutline'].trim() ? matMeta['barocad:sectionOutline'].trim() : undefined);
+  const metaOw = matMeta['barocad:sectionOutlineWidth'] !== undefined ? Number(matMeta['barocad:sectionOutlineWidth']) : NaN;
+  const rawOw = typeof raw.outlineWidth === 'number' && Number.isFinite(raw.outlineWidth)
+    ? raw.outlineWidth
+    : (Number.isFinite(metaOw) ? metaOw : undefined);
+  const outlineWidth = rawOutline ? Math.min(8, Math.max(0.5, rawOw ?? 2.2)) : undefined;
   return {
     axis,
     rawOffset: offset || 0,
-    flip: raw.flip === true,
+    flip,
     normal,
     offset: offset * sign || 0,
     cap: typeof raw.cap === 'string' && raw.cap.trim() ? raw.cap.trim() : '#f5b938',
+    ...(rawOutline ? { outline: rawOutline, outlineWidth } : {}),
   };
 }
 
@@ -695,7 +746,7 @@ export function expandBodyMaterialGroups(body, baseMat, docBodies, docMatMeta, r
   return out;
 }
 
-export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE, bg) {
+export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE, bg, extras = {}) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
   const docMatMeta = compiled.doc?.render?.materials ?? {};
@@ -769,11 +820,17 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       });
     }
   }
-  const section = buildSectionClipPlane(compiled.render, compiled.doc);
+  const section = buildSectionClipPlane(compiled.render, compiled.doc, extras.sectionOutline);
+  const resolvedExtras = resolveVerifySceneExtras(compiled, {
+    isolateTargets: extras.isolateTargets,
+    ghostOpacity: extras.ghostOpacity ?? (extras.isolateTargets ? DEFAULT_GHOST_OPACITY : undefined),
+    floor: extras.floor,
+  });
   return {
     bodies: sceneBodies,
     studio: resolveStudioStyle(compiled.render, renderStyle, bg),
     ...(section ? { section } : {}),
+    ...resolvedExtras,
   };
 }
 

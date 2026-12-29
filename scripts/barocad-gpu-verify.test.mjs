@@ -2113,6 +2113,89 @@ part dark_housing:
       assert.equal(orange.metallic, 0.8);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+
+  it('#5892 #5893: parses --isolate/--ghost-opacity/--floor/--section-outline, matches target prefixes, projects callouts, and avoids label overlap', async () => {
+    const {
+      matchesIsolateTarget,
+      projectPointToScreen,
+      layoutCalloutLabels,
+      parseGhostOpacity,
+      parseFloorMode,
+      parseSectionOutline,
+      parseIsolateTargets,
+    } = await import('./barocad-callout-overlay.mjs');
+
+    const parsed = parseCliArgs([
+      'chamber.barocad',
+      '--isolate', 'heater,coil',
+      '--ghost-opacity', '0.18',
+      '--floor', 'dots',
+      '--section-outline', '#3b82f6',
+    ]);
+    assert.deepEqual(parsed.isolateTargets, ['heater', 'coil']);
+    assert.equal(parsed.ghostOpacity, 0.18);
+    assert.equal(parsed.floor, 'dots');
+    assert.equal(parsed.sectionOutline, '#3b82f6');
+
+    assert.throws(() => parseGhostOpacity('0.01'));
+    assert.throws(() => parseGhostOpacity('0.9'));
+    assert.throws(() => parseGhostOpacity(''));
+    assert.throws(() => parseFloorMode('grid'));
+    assert.throws(() => parseSectionOutline('blue'));
+    assert.throws(() => parseIsolateTargets(''));
+
+    assert.equal(matchesIsolateTarget('heater', ['heater']), true);
+    assert.equal(matchesIsolateTarget('heater_1', ['heater']), true);
+    assert.equal(matchesIsolateTarget('heater.coil', ['heater']), true);
+    assert.equal(matchesIsolateTarget('heater_shell', ['heater2']), false);
+    assert.equal(matchesIsolateTarget('chamber', ['heater']), false);
+
+    const sec = buildSectionClipPlane(
+      { section: { axis: 'y', offset: 2, flip: true, outline: '#3b82f6', outlineWidth: 3 } },
+      {},
+      '#ff0000',
+    );
+    assert.equal(sec.flip, true);
+    assert.deepEqual(sec.normal, [0, 1, 0]);
+    assert.equal(sec.offset, 2);
+    assert.equal(sec.outline, '#ff0000');
+    assert.equal(sec.outlineWidth, 3);
+
+    const payload = buildScenePayload({
+      render: { isolate: { targets: ['h1'], ghostOpacity: 0.12 }, floor: 'dots', bodyAppearances: {} },
+      callouts: [{ label: 'Heater', at: [0, 0, 10] }],
+      doc: { bodies: { b1: { name: 'h1' } }, render: { materials: {} } },
+    }, [{ key: 'b1', mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] } }], 'studio-warm', undefined, { floor: 'none' });
+    assert.deepEqual(payload.isolate, { targets: ['h1'], ghostOpacity: 0.12 });
+    assert.equal(payload.floor, 'none');
+    assert.deepEqual(payload.callouts, [{ label: 'Heater', at: [0, 0, 10] }]);
+
+    // Perspective projection centers target at (width/2, height/2) and rejects points behind camera.
+    const camPersp = { projection: 'perspective', position: [0, -100, 0], target: [0, 0, 0], up: [0, 0, 1], fovY: 45 };
+    const centerPx = projectPointToScreen([0, 0, 0], camPersp, 800, 600);
+    assert.ok(Math.abs(centerPx.x - 400) < 1e-6 && Math.abs(centerPx.y - 300) < 1e-6);
+    assert.equal(projectPointToScreen([0, -200, 0], camPersp, 800, 600), null);
+
+    // Orthographic projection maps exact halfHeight bounds.
+    const camOrtho = { projection: 'orthographic', position: [0, -100, 0], target: [0, 0, 0], up: [0, 0, 1], orthoHalfHeight: 50 };
+    const topPx = projectPointToScreen([0, 0, 25], camOrtho, 800, 600);
+    assert.ok(Math.abs(topPx.y - 150) < 1e-6);
+
+    // Bounding-box overlap nudge separates stacked callouts cleanly inside canvas bounds.
+    const laid = layoutCalloutLabels([
+      { label: 'Alpha', anchor: { x: 400, y: 300 }, preferred: { x: 400, y: 300 } },
+      { label: 'Beta', anchor: { x: 400, y: 300 }, preferred: { x: 400, y: 300 } },
+      { label: 'Gamma', anchor: { x: 400, y: 300 }, preferred: { x: 400, y: 300 } },
+    ], 800, 600);
+    assert.equal(laid.length, 3);
+    for (let i = 0; i < laid.length; i++) {
+      assert.ok(laid[i].x >= 14 && laid[i].x + laid[i].w <= 786);
+      assert.ok(laid[i].y >= 14 && laid[i].y + laid[i].h <= 586);
+      for (let j = i + 1; j < laid.length; j++) {
+        const a = laid[i], b = laid[j];
+        const overlaps = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        assert.equal(overlaps, false, `callout ${a.label} overlaps ${b.label}`);
+      }
     }
   });
 

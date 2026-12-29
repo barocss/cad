@@ -22,7 +22,7 @@ const pack = (lights, frames, into = null) => packFrame(identity(), new Camera()
 const paramsStart = 2240 / 4, legacyEnd = 2320 / 4;
 
 test('omitted or zero spot disk radius preserves PCF matrices, legacy frame bytes and zero PCSS metadata', () => {
-  assert.equal(FRAME_BYTES, 2368); assert.equal(MAX_SHADOWS, 14);
+  assert.equal(FRAME_BYTES, 2384); assert.equal(MAX_SHADOWS, 14);
   const omitted = spot(), zero = spot({ shadowRadius: 0 });
   const before = spotShadowFrame(omitted, scene, null, 1024), after = spotShadowFrame(zero, scene, null, 1024);
   assert.deepEqual(after.viewProjection, before.viewProjection); assert.equal(after.softness, 0);

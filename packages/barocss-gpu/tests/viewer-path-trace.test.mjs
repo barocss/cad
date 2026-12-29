@@ -16,8 +16,8 @@ import { surfaceWGSL } from '../dist/viewer/shaders/surface.js';
 import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
 import { outputColorWGSL } from '../dist/viewer/shaders/output-color.js';
 import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgba16Float, floatToHalf } from '../dist/viewer/studio-env.js';
-import { packFrame, packOutput } from '../dist/viewer/lights.js';
-import { MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT } from '../dist/viewer/shaders.js';
+import { linear, packFrame, packOutput } from '../dist/viewer/lights.js';
+import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT, OBJECT_BYTES } from '../dist/viewer/shaders.js';
 import { renderStyleOf } from '../dist/viewer/viewer-types.js';
 import { Geometry, Mesh, localBboxCenter, resolveFinishAxis, hasExplicitFinishAxis } from '../dist/viewer/scene.js';
 import { Scene } from '../dist/api/scene.js';
@@ -696,6 +696,36 @@ test('fine bead_blasted satin anodizing (#5874), energy-conserving Airy thin-fil
   assert.match(pathTraceWGSL, /minGuideT = cand\.t \+ max\(1e-5, abs\(cand\.t\) \* 4e-6\);/);
   assert.match(pathTraceWGSL, /if \(dot\(refrSplit, refrSplit\) < 1e-12 \|\| dot\(gn, refrSplit\) >= 0\.0\) \{ refrSplit = refract\(d, gn, eta\); \}/);
   assert.match(pathTraceWGSL, /if \(dot\(refr, refr\) < 1e-12 \|\| dot\(gn, refr\) >= 0\.0\) \{ refr = refract\(d, gn, eta\); \}/);
+
+test('#5892 #5893: FRAME_BYTES clipOutline, dot-grid packing, ghost material packing, and PT shader bindings', () => {
+  assert.equal(FRAME_BYTES, 2384);
+  const cam = new Camera({ position: [0, -100, 60], target: [0, 0, 0], up: [0, 0, 1] });
+  const vp = cam.viewProjection(1);
+  const gf = packFrame(vp, cam, [], {}, null, [640, 480, 1], { cell: 10, major: 5, fade: 200, height: -2, color: '#64748b', opacity: 0.45, style: 'dots' }, { normal: [0, 1, 0], offset: 0, cap: [0.2, 0.2, 0.2], planes: [{ normal: [0, 1, 0], offset: 0 }], outline: [0.23, 0.51, 0.96], outlineWidth: 3 });
+  assert.equal(gf.length, 596);
+  assert.equal(gf[241], -5, 'dot grid packs negative major in grid.y');
+  assert.ok(Math.abs(gf[592] - linear([0.23, 0.51, 0.96])[0]) < 1e-5 && Math.abs(gf[595] - 3) < 1e-5, 'clipOutline packs linear RGB + width at end of Frame');
+
+  // Ghost material packing in TraceMaterial (params.w = 2, stride 52 floats) and RT pick.z bit 2 (4).
+  const ghostMesh = mesh({ material: { color: '#cbd5e1', opacity: 0.14, ghost: true } });
+  const solidMesh = mesh({ material: { color: '#ef4444', roughness: 0.3 } });
+  const packed = traceScene([ghostMesh, solidMesh]);
+  assert.equal(packed.materials.length, 104, 'TraceMaterial stride must stay 52 floats');
+  assert.equal(packed.materials[23], 2, 'ghost material packs params.w = 2');
+  assert.equal(packed.materials[52 + 23], 0, 'opaque material keeps params.w = 0');
+  const rtBuf = new Float32Array(OBJECT_BYTES / 4);
+  ghostMesh.pack(rtBuf, 0, 1);
+  assert.equal(new Uint32Array(rtBuf.buffer)[42] & 4, 4, 'ghost mesh sets pick.z bit 2');
+  solidMesh.pack(rtBuf, 0, 2);
+  assert.equal(new Uint32Array(rtBuf.buffer)[42] & 4, 0, 'non-ghost mesh leaves pick.z bit 2 clear');
+
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(pathTraceWGSL, /surfaceSkipGhost\(o, d, primaryPass\)/);
+  assert.match(pathTraceWGSL, /fn floorDotsOverlay/);
+  assert.match(pathTraceWGSL, /params\.clipOutline\.w > 0\.0/);
+  assert.match(surfaceWGSL(), /\(object\.pick\.z & 4u\) != 0u/);
+  assert.match(surfaceWGSL(undefined, true), /frame\.clipOutline\.w > 0\.0/);
 });
 
 test('PathTraceSession HDR emissive bloom strictly zero below L=2.0 and studio-warm -Y front metal fill (#5965)', () => {

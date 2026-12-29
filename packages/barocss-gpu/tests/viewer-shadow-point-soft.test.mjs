@@ -35,7 +35,7 @@ function faceOf(ray) {
 }
 
 test('zero or omitted point emitter radius preserves the complete prior PCF prefix and zero new metadata', () => {
-  assert.equal(FRAME_BYTES, 2368); assert.equal(MAX_SHADOWS, 14);
+  assert.equal(FRAME_BYTES, 2384); assert.equal(MAX_SHADOWS, 14);
   const omitted = point(), zero = point({ shadowRadius: 0 }), a = pointShadowFrames(omitted, scene, null, 1024), b = pointShadowFrames(zero, scene, null, 1024);
   a.forEach((frame, i) => assert.deepEqual(frame.viewProjection, b[i].viewProjection));
   const pa = pack([omitted], slots(a)), pb = pack([zero], slots(b));

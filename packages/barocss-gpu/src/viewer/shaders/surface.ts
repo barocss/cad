@@ -526,6 +526,14 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   if (clippedAway(in.world)) { discard; }
   // Alpha cutout (pick.w: the cutoff × 1000; 0 off).
   if (object.pick.w > 0u && alpha < f32(object.pick.w) / 1000.0) { discard; }
+  // Ghost isolate silhouette override (pick.z bit 2): soft translucent Fresnel rim shell.
+  if ((object.pick.z & 4u) != 0u) {
+    let vGhost = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
+    let rimGhost = pow(1.0 - clamp(dot(n, vGhost), 0.0, 1.0), 2.2);
+    let gCol = mix(vec3f(0.76, 0.80, 0.86), vec3f(0.97, 0.98, 1.0), rimGhost);
+    let gAlpha = clamp(alpha * (0.45 + 1.45 * rimGhost), 0.0, 0.82) * select(0.35, 1.0, front);
+    return vec4f(gCol * gAlpha, gAlpha);
+  }
   let base = in.color.rgb * texel.rgb * shaderColor(in.uv, in.world, n);
   var layer = plainLayer(n, roughness);
   if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, footprint); }
@@ -748,6 +756,24 @@ fn capShade(in: VOut, sample: u32) -> vec4f {
       cov = 1.0 - (1.0 - cov) * (1.0 - cov2);
     }
     c = c * (1.0 - 0.55 * cov);
+  }
+  // Colored cut-edge contour outline along outer & inner cap boundaries (zero triangulation seams).
+  if (frame.clipOutline.w > 0.0) {
+    let stepPx = max(1, i32(round(frame.clipOutline.w)));
+    let px = vec2i(in.clip.xy);
+    let dim = vec2i(textureDimensions(${capSamples ? 'capFrontSamples' : 'capFront'}));
+    var isEdge = false;
+    let offs = array<vec2i, 8>(
+      vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1),
+      vec2i(1, 1), vec2i(-1, 1), vec2i(1, -1), vec2i(-1, -1)
+    );
+    for (var k = 0; k < 8; k++) {
+      let np = clamp(px + offs[k] * stepPx, vec2i(0), dim - vec2i(1));
+      ${capSamples
+        ? 'if (textureLoad(capFrontSamples, np, i32(sample)).x == 0u) { isEdge = true; break; }'
+        : 'if (textureLoad(capFront, np, 0).y <= 0.5) { isEdge = true; break; }'}
+    }
+    if (isEdge) { c = frame.clipOutline.rgb; }
   }
   return vec4f(c, z);
 }

@@ -13,6 +13,7 @@ import {
 import type {
   BarocadAnchorSpec,
   BarocadBodyAppearanceSpec,
+  BarocadCalloutSpec,
   BarocadCheckResult,
   BarocadFaceDirection,
   BarocadMaterialDef,
@@ -20,7 +21,9 @@ import type {
   BarocadMateSpec,
   BarocadParam,
   BarocadRenderCamera,
+  BarocadRenderFloorMode,
   BarocadRenderFormat,
+  BarocadRenderIsolateSpec,
   BarocadRenderLook,
   BarocadRenderOutputSpec,
   BarocadRenderResolution,
@@ -65,7 +68,9 @@ import {
 } from './types.js';
 
 const VALID_RENDER_CAMERA_KEYS: ReadonlySet<string> = new Set(['pos', 'target']);
-const VALID_RENDER_SECTION_KEYS: ReadonlySet<string> = new Set(['offset']);
+const VALID_RENDER_SECTION_KEYS: ReadonlySet<string> = new Set(['offset', 'flip', 'outline', 'outline_width']);
+const VALID_RENDER_ISOLATE_KEYS: ReadonlySet<string> = new Set(['ghost_opacity']);
+const VALID_RENDER_FLOORS: ReadonlySet<BarocadRenderFloorMode> = new Set(['solid', 'dots', 'none']);
 const VALID_RENDER_TURNTABLE_KEYS: ReadonlySet<string> = new Set(['seconds']);
 const FINISH_PRESET_DEFAULTS: Readonly<Record<string, { scale: number; strength: number }>> = {
   carbon_weave: { scale: 2.0, strength: 0.85 },
@@ -104,6 +109,8 @@ export function parseRenderSpec(
   let fov: number | undefined;
   let groundShadow: boolean | undefined;
   let section: BarocadRenderSectionSpec | undefined;
+  let isolate: BarocadRenderIsolateSpec | undefined;
+  let floor: BarocadRenderFloorMode | undefined;
   let turntable: BarocadRenderTurntableSpec | undefined;
   let output: BarocadRenderOutputSpec | undefined;
 
@@ -178,7 +185,61 @@ export function parseRenderSpec(
         if (!Number.isFinite(offset)) {
           throw new Error(`Invalid render section offset "${secKv.offset}"`);
         }
-        section = { axis, offset };
+        const flip = secKv.flip !== undefined ? parseStrictBool(secKv.flip, 'render section flip', false) : undefined;
+        let outline: string | undefined;
+        if (secKv.outline !== undefined) {
+          outline = parseColor(secKv.outline.replace(/^["']|["']$/g, '').trim());
+          if (!outline) throw new Error(`Invalid render section outline "${secKv.outline}" (expected #hex)`);
+        }
+        let outlineWidth: number | undefined;
+        if (secKv.outline_width !== undefined) {
+          const ow = evalScalarExpr(secKv.outline_width, env, 'render section outline_width');
+          if (!Number.isFinite(ow) || ow < 0.5 || ow > 8) {
+            throw new Error(`Invalid render section outline_width "${secKv.outline_width}" (expected 0.5..8)`);
+          }
+          outlineWidth = ow;
+        }
+        section = {
+          axis,
+          offset,
+          ...(flip ? { flip: true } : {}),
+          ...(outline ? { outline } : {}),
+          ...(outlineWidth !== undefined ? { outlineWidth } : {}),
+        };
+      } else if (key === 'isolate') {
+        let targets: string[] = [];
+        let tail = '';
+        const listMatch = rawRest.match(/^\[([^\]]*)\](.*)$/);
+        if (listMatch) {
+          targets = listMatch[1].split(',').map((s) => s.replace(/^["']|["']$/g, '').trim()).filter(Boolean);
+          tail = listMatch[2];
+        } else {
+          const singleMatch = rawRest.match(/^([^\s]+)(.*)$/);
+          if (singleMatch) {
+            targets = [singleMatch[1].replace(/^["']|["']$/g, '').trim()].filter(Boolean);
+            tail = singleMatch[2];
+          }
+        }
+        if (targets.length === 0 || targets.some((t) => !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(t))) {
+          throw new Error(`Invalid render isolate target "${rawRest}" (expected isolate <id | [a, b]> [ghost_opacity=<0.02..0.6>])`);
+        }
+        const isoKv = parseKvArgs(tail);
+        assertAllowedKvKeys(isoKv, VALID_RENDER_ISOLATE_KEYS, 'render isolate');
+        let ghostOpacity: number | undefined;
+        if (isoKv.ghost_opacity !== undefined) {
+          const go = evalScalarExpr(isoKv.ghost_opacity, env, 'render isolate ghost_opacity');
+          if (!Number.isFinite(go) || go < 0.02 || go > 0.6) {
+            throw new Error(`Invalid render isolate ghost_opacity "${isoKv.ghost_opacity}" (expected 0.02..0.6)`);
+          }
+          ghostOpacity = go;
+        }
+        isolate = { targets, ...(ghostOpacity !== undefined ? { ghostOpacity } : {}) };
+      } else if (key === 'floor' || key === 'grid') {
+        const cand = rawVal.toLowerCase() as BarocadRenderFloorMode;
+        if (!VALID_RENDER_FLOORS.has(cand)) {
+          throw new Error(`Invalid render ${key} "${rawVal}" (expected solid | dots | none)`);
+        }
+        floor = cand;
       } else if (key === 'turntable') {
         const ttMatch = rawRest.match(/^([^\s]+)(.*)$/);
         if (!ttMatch) throw new Error(`Invalid render turntable "${rawRest}" (expected true | false [seconds=<1..60>])`);
@@ -232,6 +293,8 @@ export function parseRenderSpec(
     ...(fov !== undefined ? { fov } : {}),
     ...(groundShadow !== undefined ? { groundShadow } : {}),
     ...(section ? { section } : {}),
+    ...(isolate ? { isolate } : {}),
+    ...(floor ? { floor } : {}),
     ...(turntable ? { turntable } : {}),
     ...(output ? { output } : {}),
   };
@@ -507,6 +570,7 @@ export function attachBodiesRenderAndMatesToDoc(
   checksList: readonly BarocadCheckResult[] = [],
   paramsList: readonly BarocadParam[] = [],
   materialsMap?: ReadonlyMap<string, BarocadMaterialDef>,
+  calloutsList: readonly BarocadCalloutSpec[] = [],
 ): { expectedBodyCount: number; renderSpec: BarocadRenderSpec | undefined } {
   const paramMetaEntries: Record<string, StudioDocParameterMeta> = {};
   for (const p of paramsList) {
@@ -638,7 +702,7 @@ export function attachBodiesRenderAndMatesToDoc(
     renderSpec = { ...(renderSpec ?? {}), bodyAppearances };
   }
 
-  const hasFaceMatMeta = Object.keys(faceMaterialMeta).length > 0 || Object.keys(faceMatDefMeta).length > 0;
+  const hasFaceMatMeta = Object.keys(faceMaterialMeta).length > 0 || Object.keys(faceMatDefMeta).length > 0 || calloutsList.length > 0;
   if (renderSpec || hasFaceMatMeta) {
     const effRenderSpec = renderSpec ?? {};
     const renderMaterialsMeta: Record<string, string> = {
@@ -646,6 +710,9 @@ export function attachBodiesRenderAndMatesToDoc(
       ...faceMaterialMeta,
       ...(!renderSpec ? { 'barocad:syntheticRender': 'true' } : {}),
     };
+    if (calloutsList.length > 0) {
+      renderMaterialsMeta['barocad:callouts'] = JSON.stringify(calloutsList);
+    }
     const appearances: RenderSettings['appearances'] = {};
     if (effRenderSpec.bodyAppearances) {
       for (const [bKey, app] of Object.entries(effRenderSpec.bodyAppearances)) {
@@ -681,6 +748,11 @@ export function attachBodiesRenderAndMatesToDoc(
     if (effRenderSpec.camera) renderMaterialsMeta['barocad:camera'] = effRenderSpec.camera;
     if (effRenderSpec.cameraPos) renderMaterialsMeta['barocad:cameraPos'] = effRenderSpec.cameraPos.join(',');
     if (effRenderSpec.cameraTarget) renderMaterialsMeta['barocad:cameraTarget'] = effRenderSpec.cameraTarget.join(',');
+    if (effRenderSpec.isolate) renderMaterialsMeta['barocad:isolate'] = JSON.stringify(effRenderSpec.isolate);
+    if (effRenderSpec.floor) renderMaterialsMeta['barocad:floor'] = effRenderSpec.floor;
+    if (effRenderSpec.section?.flip) renderMaterialsMeta['barocad:sectionFlip'] = 'true';
+    if (effRenderSpec.section?.outline) renderMaterialsMeta['barocad:sectionOutline'] = effRenderSpec.section.outline;
+    if (effRenderSpec.section?.outlineWidth !== undefined) renderMaterialsMeta['barocad:sectionOutlineWidth'] = String(effRenderSpec.section.outlineWidth);
     if (effRenderSpec.turntable) {
       renderMaterialsMeta['barocad:turntable'] = effRenderSpec.turntable.enabled ? 'true' : 'false';
       if (effRenderSpec.turntable.seconds !== undefined) {
@@ -737,7 +809,8 @@ export function attachBodiesRenderAndMatesToDoc(
     };
     if (effRenderSpec.section) {
       const secAxis = effRenderSpec.section.axis;
-      const normal: [number, number, number] = secAxis === 'x' ? [1, 0, 0] : secAxis === 'y' ? [0, 1, 0] : [0, 0, 1];
+      const nSign = effRenderSpec.section.flip ? -1 : 1;
+      const normal: [number, number, number] = secAxis === 'x' ? [nSign, 0, 0] : secAxis === 'y' ? [0, nSign, 0] : [0, 0, nSign];
       const sectionView: SectionView = {
         id: 'barocad-section',
         name: `Section ${secAxis.toUpperCase()}`,

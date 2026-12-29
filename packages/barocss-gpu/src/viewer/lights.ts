@@ -170,14 +170,14 @@ export const spotLights = (lights: readonly Light[]): SpotLight[] => lights.filt
 export const pointLights = (lights: readonly Light[]): PointLight[] => lights.filter((l): l is PointLight => l.kind === 'point').slice(0, MAX_POINT);
 
 /** The ground grid as drawn this frame: cell size, cells per major line, fade distance, height; colour (sRGB) and opacity. */
-export interface GridFrame { cell: number; major: number; fade: number; height: number; color: Vec3; opacity: number }
+export interface GridFrame { cell: number; major: number; fade: number; height: number; color: Vec3; opacity: number; style?: 'lines' | 'dots' }
 
 /**
  * The clip planes (G2, G19): drawn where dot(normal, p) ≥ offset for every plane (normals of unit length) — the
  * intersection of their kept sides — or, `cutout` (G20), for any plane: a corner cut out, the intersection of their
  * cut-away sides. The caps in a colour (sRGB). `normal` and `offset`: the first plane's.
  */
-export interface ClipFrame { normal: Vec3; offset: number; cap: Vec3; planes: readonly { normal: Vec3; offset: number }[]; cutout?: boolean }
+export interface ClipFrame { normal: Vec3; offset: number; cap: Vec3; planes: readonly { normal: Vec3; offset: number }[]; cutout?: boolean; outline?: Vec3; outlineWidth?: number }
 export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly Light[], env: Environment, shadow: ShadowFrame | null = null, viewport: readonly number[] = [1, 1, 1, 0], grid: GridFrame | null = null, clip: ClipFrame | null = null, into: Float32Array | null = null, shadows?: readonly (ShadowFrame | null)[], surfaceAnalysis?: Readonly<Required<SurfaceAnalysisOptions>> | null): Float32Array {
   // (`into`: a block kept for it, cleared and written again — G13.)
   const f = into ? (into.fill(0), into) : new Float32Array(FRAME_BYTES / 4), u = new Uint32Array(f.buffer);
@@ -229,12 +229,17 @@ export function packFrame(viewProjection: Mat4, camera: Camera, lights: readonly
   if (grid) {
     f.set(invert(viewProjection), o + 24);
     const c = linear(grid.color);
-    put4(f, o + 40, grid.cell, grid.major, grid.fade, grid.height); put4(f, o + 44, c[0], c[1], c[2], grid.opacity);
+    const majorVal = grid.style === 'dots' ? -Math.max(1, Math.abs(grid.major)) : Math.max(1, Math.abs(grid.major));
+    put4(f, o + 40, grid.cell, majorVal, grid.fade, grid.height); put4(f, o + 44, c[0], c[1], c[2], grid.opacity);
   }
   if (clip) {
     const c = linear(clip.cap), n = Math.min(MAX_CLIP_PLANES, clip.planes.length);
     put4(f, o + 48, c[0], c[1], c[2], clip.cutout ? -n : n);
     for (let i = 0; i < n; i++) { const p = clip.planes[i]; put4(f, o + 52 + 4 * i, p.normal[0], p.normal[1], p.normal[2], p.offset); }
+    if (clip.outline && (clip.outlineWidth ?? 0) > 0) {
+      const oc = linear(clip.outline);
+      put4(f, FRAME_BYTES / 4 - 4, oc[0], oc[1], oc[2], Math.min(8, Math.max(0.5, clip.outlineWidth!)));
+    }
   }
   const shadowStart = o + 52 + MAX_CLIP_PLANES * 4;
   let shadowMask = 0;

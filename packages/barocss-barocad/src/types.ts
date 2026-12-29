@@ -96,6 +96,23 @@ export type BarocadRenderFormat = 'png' | 'webp' | 'mp4';
 export interface BarocadRenderSectionSpec {
   readonly axis: 'x' | 'y' | 'z';
   readonly offset: number;
+  readonly flip?: boolean;
+  readonly outline?: string;
+  readonly outlineWidth?: number;
+}
+
+export interface BarocadRenderIsolateSpec {
+  readonly targets: readonly string[];
+  readonly ghostOpacity?: number;
+}
+
+export type BarocadRenderFloorMode = 'solid' | 'dots' | 'none';
+
+export interface BarocadCalloutSpec {
+  readonly label: string;
+  readonly at: readonly [number, number, number];
+  readonly offset?: readonly [number, number, number];
+  readonly color?: string;
 }
 
 export interface BarocadRenderTurntableSpec {
@@ -137,6 +154,8 @@ export interface BarocadRenderSpec {
   readonly fov?: number;
   readonly groundShadow?: boolean;
   readonly section?: BarocadRenderSectionSpec;
+  readonly isolate?: BarocadRenderIsolateSpec;
+  readonly floor?: BarocadRenderFloorMode;
   readonly turntable?: BarocadRenderTurntableSpec;
   readonly output?: BarocadRenderOutputSpec;
   readonly bodyAppearances?: Readonly<Record<string, BarocadBodyAppearanceSpec>>;
@@ -309,6 +328,7 @@ export interface BarocadCompileSuccess {
   readonly parts: readonly string[];
   readonly instances: readonly BarocadInstanceSpec[];
   readonly anchors?: Readonly<Record<string, BarocadAnchorSpec>>;
+  readonly callouts?: readonly BarocadCalloutSpec[];
   readonly checks: readonly BarocadCheckResult[];
   readonly materials: readonly BarocadMaterialDef[];
   readonly mates: readonly BarocadMateSpec[];

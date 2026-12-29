@@ -47,6 +47,8 @@ struct Params {
   catcherCenter: vec4f,
   catcherColor: vec4f,
   catcherKeyDir: vec4f,
+  clipOutline: vec4f,
+  floorDots: vec4f,
 }
 @group(0) @binding(2) var<storage, read> attrs: array<Attribute>;
 @group(0) @binding(3) var<storage, read> materials: array<TraceMaterial>;
@@ -154,10 +156,13 @@ fn sectionCap(o: vec3f, d: vec3f) -> CapHit {
   let probe = closest(o, d, tEnter + 1e-5);
   if (probe.index != 0xffffffffu) {
     let tr = tris[probe.index];
-    let rawGn = cross(tr.b - tr.a, tr.c - tr.a);
-    if (dot(rawGn, d) > 0.0) {
-      let pl = params.clipPlanes[u32(enterIdx)];
-      out = CapHit(true, tEnter, -normalize(pl.xyz), u32(attrs[tr.id].n0.w));
+    let matIdx = u32(attrs[tr.id].n0.w);
+    if (materials[matIdx].params.w <= 1.5) {
+      let rawGn = cross(tr.b - tr.a, tr.c - tr.a);
+      if (dot(rawGn, d) > 0.0) {
+        let pl = params.clipPlanes[u32(enterIdx)];
+        out = CapHit(true, tEnter, -normalize(pl.xyz), matIdx);
+      }
     }
   }
   return out;
@@ -172,7 +177,7 @@ fn isoHatchColor(world: vec3f, n: vec3f, base: vec3f) -> vec3f {
   return mix(base * 0.85, vec3f(0.14, 0.17, 0.22), 1.0 - stripe);
 }
 // Alpha is coverage (stochastic straight-through); transmissive dielectrics also intersect back faces for exit refraction.
-fn surface(o: vec3f, d: vec3f) -> Hit {
+fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
   var minT = 0.0;
   for (var layer = 0; layer < 128; layer++) {
     let h = closest(o, d, minT); if (h.index == 0xffffffffu) { return h; }
@@ -182,8 +187,17 @@ fn surface(o: vec3f, d: vec3f) -> Hit {
       continue;
     }
     let tr = tris[h.index]; object = materials[u32(attrs[tr.id].n0.w)];
+    if (!allowGhost && object.params.w > 1.5) {
+      minT = h.t + max(1e-7, abs(h.t) * 2e-7);
+      continue;
+    }
     let base = baseAt(h); let back = dot(cross(tr.b - tr.a, tr.c - tr.a), d) >= 0.0;
     let transmissive = object.normalScale.z > 0.0;
+    if (object.params.w > 1.5) {
+      if (!back) { return h; }
+      minT = h.t + max(1e-7, abs(h.t) * 2e-7);
+      continue;
+    }
     // Transmissive dielectrics resolve transparency via Fresnel/refraction; skipping by opacity drops glass streaks.
     let hitProb = select(base.a, 1.0, transmissive);
     if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && random() < hitProb) { return h; }
@@ -191,6 +205,7 @@ fn surface(o: vec3f, d: vec3f) -> Hit {
   }
   return Hit(INF, 0xffffffffu, vec2f(0.0));
 }
+fn surface(o: vec3f, d: vec3f) -> Hit { return surfaceSkipGhost(o, d, false); }
 // Transmits direct-light and HDRI shadow rays through up to 4 clear smooth dielectric glass interfaces.
 // Callers must save and restore the private \`object\` uniform across this traversal.
 fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
@@ -210,6 +225,10 @@ fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
     let tr = tris[h.index];
     let attr = attrs[tr.id];
     object = materials[u32(attr.n0.w)];
+    if (object.params.w > 1.5) {
+      minT = h.t + stepEps;
+      continue;
+    }
     let base = baseAt(h);
     let back = dot(cross(tr.b - tr.a, tr.c - tr.a), d) >= 0.0;
     let transmissive = object.normalScale.z > 0.0;
@@ -369,42 +388,78 @@ fn r2Jitter(pixel: vec2u, sampleIdx: u32) -> vec2f {
   let n = f32(sampleIdx + 1u);
   return fract(shift + vec2f(0.7548776662 * n, 0.5698402910 * n));
 }
+fn floorDotsOverlay(fw: vec3f, distEye: f32) -> f32 {
+  if (params.floorDots.w <= 0.0 || params.floorDots.x <= 0.0) { return 0.0; }
+  let upN = normalize(params.upAxis.xyz);
+  let e2 = normalize(select(cross(upN, vec3f(1.0, 0.0, 0.0)), cross(upN, vec3f(0.0, 1.0, 0.0)), abs(upN.x) > 0.9));
+  let e1 = cross(e2, upN);
+  let uv = vec2f(dot(fw, e1), dot(fw, e2));
+  let cell = max(params.floorDots.x, 1e-4);
+  let major = max(1.0, params.floorDots.y);
+  let pxWorld = 2.0 * params.up.w / f32(params.size.y) * select(1.0, distEye, params.eye.w > 0.0);
+  let cMin = uv / cell;
+  let dMin = length(fract(cMin + 0.5) - 0.5) * cell;
+  let rMin = max(cell * 0.045, pxWorld * 0.9);
+  let minor = 1.0 - smoothstep(rMin - pxWorld * 0.65, rMin + pxWorld * 0.65, dMin);
+  let majCell = cell * major;
+  let cMaj = uv / majCell;
+  let dMaj = length(fract(cMaj + 0.5) - 0.5) * majCell;
+  let rMaj = max(majCell * 0.018, pxWorld * 1.45);
+  let maj = 1.0 - smoothstep(rMaj - pxWorld * 0.65, rMaj + pxWorld * 0.65, dMaj);
+  return max(minor * 0.55, maj * 0.95) * params.floorDots.w;
+}
 fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f {
-  if (params.catcher.w < 0.5) { return vec4f(0.0); }
+  let hasCatcher = params.catcher.w >= 0.5;
+  let hasDots = params.floorDots.w > 0.0;
+  if (!hasCatcher && !hasDots) { return vec4f(0.0); }
   let upN = normalize(params.upAxis.xyz);
   let denom = dot(d, upN);
   if (denom >= -1e-6) { return vec4f(0.0); }
-  let tFloor = (params.catcher.x - dot(o, upN)) / denom;
+  let floorH = select(params.floorDots.z, params.catcher.x, hasCatcher);
+  let tFloor = (floorH - dot(o, upN)) / denom;
   if (tFloor <= 1e-4) { return vec4f(0.0); }
   let fw = o + d * tFloor;
-  let radius = params.catcher.z;
-  let edgeFade = select(1.0, smoothstep(radius, radius * 0.25, length(fw - params.catcherCenter.xyz)), radius > 0.0);
-  if (edgeFade <= 1e-4) { return vec4f(0.0); }
-  let fo = fw + upN * max(1e-4, length(fw) * 1e-5);
-  let uAo = r2Jitter(pixel, sampleIdx * 2u);
-  let rAo = sqrt(uAo.x);
-  let phiAo = uAo.y * 2.0 * PI;
-  let aoDir = basis(upN) * vec3f(rAo * cos(phiAo), rAo * sin(phiAo), sqrt(max(0.0, 1.0 - rAo * rAo)));
-  let aoHit = surface(fo, aoDir);
-  let nearCut = max(select(1.0, radius * 0.55, radius > 0.0), 1e-3);
-  var aoVis = 1.0;
-  if (aoHit.index != 0xffffffffu) {
-    let closeK = 1.0 - smoothstep(0.015 * nearCut, nearCut, aoHit.t);
-    aoVis = 1.0 - (0.28 + 0.72 * closeK);
+  let radius = select(max(1.0, params.floorDots.x * params.floorDots.y * 5.0), params.catcher.z, hasCatcher && params.catcher.z > 0.0);
+  let edgeFade = select(1.0, smoothstep(radius, radius * 0.25, length(fw - params.catcherCenter.xyz)), radius > 0.0 && hasCatcher);
+  var sAlpha = 0.0;
+  var sRgb = vec3f(0.0);
+  if (hasCatcher && edgeFade > 1e-4) {
+    let fo = fw + upN * max(1e-4, length(fw) * 1e-5);
+    let uAo = r2Jitter(pixel, sampleIdx * 2u);
+    let rAo = sqrt(uAo.x);
+    let phiAo = uAo.y * 2.0 * PI;
+    let aoDir = basis(upN) * vec3f(rAo * cos(phiAo), rAo * sin(phiAo), sqrt(max(0.0, 1.0 - rAo * rAo)));
+    let aoHit = surface(fo, aoDir);
+    let nearCut = max(select(1.0, radius * 0.55, radius > 0.0), 1e-3);
+    var aoVis = 1.0;
+    if (aoHit.index != 0xffffffffu) {
+      let closeK = 1.0 - smoothstep(0.015 * nearCut, nearCut, aoHit.t);
+      aoVis = 1.0 - (0.28 + 0.72 * closeK);
+    }
+    var keyVis = 1.0;
+    let keyDir = params.catcherKeyDir.xyz;
+    let keyW = clamp(params.catcherColor.w, 0.0, 1.0);
+    if (dot(keyDir, keyDir) > 1e-6 && keyW > 0.0) {
+      let uK = r2Jitter(pixel + vec2u(37u, 19u), sampleIdx * 2u + 1u);
+      let rK = sqrt(uK.x) * max(params.catcherCenter.w, 0.0);
+      let phiK = uK.y * 2.0 * PI;
+      let kDir = normalize(basis(normalize(keyDir)) * vec3f(rK * cos(phiK), rK * sin(phiK), 1.0));
+      if (dot(kDir, upN) > 0.02 && surface(fo, kDir).index != 0xffffffffu) { keyVis = 0.0; }
+    }
+    let vis = clamp(mix(aoVis, keyVis, keyW), 0.0, 1.0);
+    sAlpha = clamp((1.0 - vis) * params.catcher.y * edgeFade, 0.0, 1.0);
+    sRgb = params.catcherColor.rgb * sAlpha;
   }
-  var keyVis = 1.0;
-  let keyDir = params.catcherKeyDir.xyz;
-  let keyW = clamp(params.catcherColor.w, 0.0, 1.0);
-  if (dot(keyDir, keyDir) > 1e-6 && keyW > 0.0) {
-    let uK = r2Jitter(pixel + vec2u(37u, 19u), sampleIdx * 2u + 1u);
-    let rK = sqrt(uK.x) * max(params.catcherCenter.w, 0.0);
-    let phiK = uK.y * 2.0 * PI;
-    let kDir = normalize(basis(normalize(keyDir)) * vec3f(rK * cos(phiK), rK * sin(phiK), 1.0));
-    if (dot(kDir, upN) > 0.02 && surface(fo, kDir).index != 0xffffffffu) { keyVis = 0.0; }
+  if (hasDots) {
+    let dotFade = smoothstep(radius * 1.4, radius * 0.25, length(fw - params.catcherCenter.xyz)) * smoothstep(0.04, 0.22, abs(denom));
+    let dAlpha = clamp(floorDotsOverlay(fw, tFloor) * dotFade, 0.0, 0.9);
+    let dCol = vec3f(0.18, 0.22, 0.28);
+    // Porter-Duff over: shadow over dots (or dots softly visible outside shadow).
+    let outA = sAlpha + dAlpha * (1.0 - sAlpha);
+    let outRgb = sRgb + dCol * dAlpha * (1.0 - sAlpha);
+    return vec4f(outRgb, outA);
   }
-  let vis = clamp(mix(aoVis, keyVis, keyW), 0.0, 1.0);
-  let sAlpha = clamp((1.0 - vis) * params.catcher.y * edgeFade, 0.0, 1.0);
-  return vec4f(params.catcherColor.rgb * sAlpha, sAlpha);
+  return vec4f(sRgb, sAlpha);
 }
 @compute @workgroup_size(8, 8) fn trace(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= params.size.xy)) { return; }
@@ -439,6 +494,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let gtr = tris[cand.index];
       let gAttr = attrs[gtr.id];
       object = materials[u32(gAttr.n0.w)];
+      if (object.params.w > 1.5) { minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7); continue; }
       let gbase = baseAt(cand);
       let gback = dot(cross(gtr.b - gtr.a, gtr.c - gtr.a), cd) >= 0.0;
       let gtrans = object.normalScale.z > 0.0;
@@ -498,16 +554,18 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     textureStore(guideAlbedoOut, vec2i(id.xy), guideAlb);
   }
   var throughput = vec3f(1.0); var radiance = vec3f(0.0); var alpha = 0.0;
+  var primaryPass = true;
+  var ghostSteps = 0u;
   var lastBrdfPdf = 0.0;
   var prevWasDelta = true;
   for (var bounce = 0u; bounce < params.size.w; bounce++) {
-    let h = surface(o, d);
+    let h = surfaceSkipGhost(o, d, primaryPass);
     let cap = sectionCap(o, d);
     if (cap.hit && cap.t < h.t) {
-      if (bounce == 0u) { alpha = 1.0; }
+      if (primaryPass) { alpha = 1.0; }
       let capWorld = o + d * cap.t;
       let capMat = materials[cap.materialIdx];
-      let capColor = isoHatchColor(capWorld, cap.normal, capMat.color.rgb);
+      var capColor = isoHatchColor(capWorld, cap.normal, capMat.color.rgb);
       let capOrigin = capWorld + cap.normal * max(1e-5, length(capWorld) * 1e-6);
       var capLit = capColor * 0.25 * environment(cap.normal);
       for (var li = 0u; li < u32(params.env.z); li++) {
@@ -521,13 +579,38 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
           capLit += capColor * light.color.rgb * light.color.w * fall * nol;
         }
       }
+      if (primaryPass && params.clipOutline.w > 0.0) {
+        let pxWorld = 2.0 * params.up.w / f32(params.size.y) * select(1.0, cap.t, params.eye.w > 0.0);
+        let epsEdge = max(pxWorld * params.clipOutline.w, max(1e-4, length(capWorld) * 1e-4));
+        let cb = basis(cap.normal);
+        let probeBack = max(epsEdge * 2.5, 1e-3);
+        var isEdge = false;
+        let offs = array<vec2f, 4>(vec2f(1.0, 0.0), vec2f(-1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, -1.0));
+        for (var k = 0; k < 4; k++) {
+          let pw = capWorld + (cb[0] * offs[k].x + cb[1] * offs[k].y) * epsEdge;
+          let probeOrigin = pw + cap.normal * probeBack;
+          var pMinT = probeBack + 1e-5;
+          var pr = Hit(INF, 0xffffffffu, vec2f(0.0));
+          for (var gs = 0; gs < 4; gs++) {
+            let candP = closest(probeOrigin, -cap.normal, pMinT);
+            if (candP.index == 0xffffffffu) { pr = candP; break; }
+            let cpMat = u32(attrs[tris[candP.index].id].n0.w);
+            if (materials[cpMat].params.w > 1.5) { pMinT = candP.t + max(1e-6, abs(candP.t) * 2e-7); continue; }
+            pr = candP; break;
+          }
+          if (pr.index == 0xffffffffu) { isEdge = true; break; }
+          let ptr = tris[pr.index];
+          if (dot(cross(ptr.b - ptr.a, ptr.c - ptr.a), -cap.normal) <= 0.0) { isEdge = true; break; }
+        }
+        if (isEdge) { capLit = params.clipOutline.rgb * 1.15; }
+      }
       radiance += throughput * capLit;
       break;
     }
     if (h.index == 0xffffffffu) {
-      if (bounce == 0u) {
+      if (primaryPass) {
         let sc = traceShadowCatcher(o, d, id.xy, params.size.z);
-        if (sc.a > 0.0) { radiance = sc.rgb; alpha = sc.a; }
+        if (sc.a > 0.0) { radiance += throughput * sc.rgb; alpha += (1.0 - alpha) * sc.a; }
       } else {
         var envMis = 1.0;
         if (!prevWasDelta && params.clipMeta.z > 0u && abs(params.env.x) > 0.5) {
@@ -539,7 +622,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       }
       break;
     }
-    if (bounce == 0u) { alpha = 1.0; }
     let tr = tris[h.index]; let attr = attrs[tr.id]; object = materials[u32(attr.n0.w)];
     let bary = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
     let world = o + d * h.t;
@@ -548,6 +630,24 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     var gn = select(-rawGn, rawGn, entering);
     var n = normalize(attr.n0.xyz * bary.x + attr.n1.xyz * bary.y + attr.n2.xyz * bary.z); if (dot(n, gn) < 0.0) { n = -n; }
     let rawBase = baseAt(h).rgb;
+    if (object.params.w > 1.5) {
+      // Ghost silhouette override: blend translucent Fresnel rim (up to 2 crossings) while keeping primaryPass true.
+      if (ghostSteps < 2u) {
+        let rimG = pow(1.0 - clamp(dot(n, -d), 0.0, 1.0), 2.2);
+        let gCol = mix(vec3f(0.84, 0.87, 0.91), vec3f(0.98, 0.99, 1.0), rimG);
+        let gA = clamp(object.color.a * (0.40 + 1.10 * rimG), 0.0, 0.65);
+        radiance += throughput * gCol * gA;
+        alpha += (1.0 - alpha) * gA;
+        throughput *= (1.0 - gA);
+        ghostSteps++;
+      }
+      let epsG = max(1e-6, max(max(abs(world.x), abs(world.y)), abs(world.z)) * 4e-7);
+      o = world + d * epsG;
+      if (max(max(throughput.x, throughput.y), throughput.z) < 0.01) { break; }
+      continue;
+    }
+    if (primaryPass) { alpha = 1.0; }
+    primaryPass = false;
     if (object.params.w > 0.5) { radiance += throughput * rawBase; break; }
     // Physical HDR emissive radiance accumulates on primary, reflected, and refracted hits (e.g. filaments inside glass).
     let emRgb = clamp(max(object.emissive.rgb, vec3f(0.0)), vec3f(0.0), vec3f(64.0));

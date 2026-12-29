@@ -24,6 +24,8 @@ export interface Material {
   emissiveColor?: Color | null;
   /** Flat colour, no lighting. */
   unlit?: boolean;
+  /** Translucent Fresnel silhouette ghost mode for subassembly isolate views (casts no shadow, skips section caps). */
+  ghost?: boolean;
   /** Draw back faces too (lit from their own side). */
   doubleSided?: boolean;
   /** Width of lines in CSS pixels (default 1). */
@@ -198,7 +200,7 @@ export interface AddMeshOptions {
   cap?: boolean;
 }
 /** A clip plane: what is drawn of the meshes it clips is where dot(normal, p) ≥ offset; their caps in a colour (sRGB). */
-export interface ClipPlane { normal: ArrayLike<number>; offset: number; cap?: Color }
+export interface ClipPlane { normal: ArrayLike<number>; offset: number; cap?: Color; outline?: Color; outlineWidth?: number }
 /**
  * A colour map for a mesh's scalar field (G6): colours (sRGB) at values, at least two, rising; between them interpolated in
  * linear light, across the first's and the last's values (a 256-texel ramp). Below and above them the end colours, or
@@ -563,7 +565,7 @@ export class Mesh {
     else if (this.geometry.topology === 'labels') { f[o + 36] = 0; f[o + 37] = 0; f[o + 38] = 0; f[o + 39] = m.lineHidden; }
     else if (this.geometry.topology === 'points') { f[o + 36] = m.pointSize * pixelRatio; f[o + 37] = (m.pointBorder?.width ?? 0) * pixelRatio; f[o + 38] = m.pointShape === 'square' ? 0 : 1; f[o + 39] = m.lineHidden; }
     else { f[o + 36] = m.metallic; f[o + 37] = m.roughness; f[o + 38] = m.emissive; f[o + 39] = m.unlit ? 1 : 0; }
-    const u = packWords(f); u[o + 40] = this.id; u[o + 41] = this.outlineSlot; u[o + 42] = (this._receiveShadow ? 1 : 0) | (this._clipped ? 2 : 0) | (((this.slot % 65535) + 1) << 16); u[o + 43] = Math.round(m.alphaCutoff * 1000);
+    const u = packWords(f); u[o + 40] = this.id; u[o + 41] = this.outlineSlot; u[o + 42] = (this._receiveShadow ? 1 : 0) | (this._clipped ? 2 : 0) | (m.ghost ? 4 : 0) | (((this.slot % 65535) + 1) << 16); u[o + 43] = Math.round(m.alphaCutoff * 1000);
     // (A point's border colour where a surface's cap colour goes.)
     const capOrBorder = this.geometry.topology === 'points' ? m.pointBorder?.color ?? null : this._capColor;
     if (capOrBorder) { const c = linear(capOrBorder); f[o + 44] = c[0]; f[o + 45] = c[1]; f[o + 46] = c[2]; f[o + 47] = 1; } else f.fill(0, o + 44, o + 48);
@@ -624,7 +626,7 @@ export function materialOf(m: Material = {}): Required<Omit<Material, 'color' | 
     normalMap, roughnessMap, metallicMap, normalScale: [scale[0], scale[1]],
     color: parseColor(m.color, m.shadowOnly ? [0, 0, 0] : [0.8, 0.8, 0.8]), emissiveColor: m.emissiveColor != null ? parseColor(m.emissiveColor, [1, 1, 1]) : null, opacity: Math.min(1, Math.max(0, m.opacity ?? 1)),
     colorWrite: m.colorWrite ?? true, lineHiddenDash: hiddenDash === undefined ? undefined : hiddenDash && hiddenDash[0] > 0 && hiddenDash[1] > 0 ? [hiddenDash[0], hiddenDash[1]] : null,
-    metallic: m.metallic ?? 0, roughness: m.roughness ?? 0.55, emissive: m.emissive ?? 0, unlit: m.unlit ?? false, doubleSided: m.doubleSided ?? false, lineWidth: m.lineWidth ?? 1, lineDash: m.lineDash && m.lineDash[0] > 0 && m.lineDash[1] > 0 ? [m.lineDash[0], m.lineDash[1]] : null, lineOver: m.lineOver ?? false, lineHidden: Math.min(1, Math.max(0, m.lineHidden ?? 0)), decal: m.decal ?? false,
+    metallic: m.metallic ?? 0, roughness: m.roughness ?? 0.55, emissive: m.emissive ?? 0, unlit: m.unlit ?? false, ghost: m.ghost ?? false, doubleSided: m.doubleSided ?? false, lineWidth: m.lineWidth ?? 1, lineDash: m.lineDash && m.lineDash[0] > 0 && m.lineDash[1] > 0 ? [m.lineDash[0], m.lineDash[1]] : null, lineOver: m.lineOver ?? false, lineHidden: Math.min(1, Math.max(0, m.lineHidden ?? 0)), decal: m.decal ?? false,
     pointSize: Math.max(0, m.pointSize ?? 4), pointShape: m.pointShape ?? 'circle', pointBorder: m.pointBorder && m.pointBorder.width > 0 ? { width: m.pointBorder.width, color: parseColor(m.pointBorder.color, [1, 1, 1]) } : null, shadowOnly: m.shadowOnly ?? false, map: m.map ?? null, shader: m.shader ?? null, alphaCutoff: Math.min(1, Math.max(0, m.alphaCutoff ?? 0)),
     finish: resolvedFinish, surfaceFinish: resolvedSurfaceFinish, clearcoat: unit(m.clearcoat), clearcoatRoughness: Math.min(1, Math.max(0.02, m.clearcoatRoughness ?? 0.04)), film: unit(m.film),
     transmission: unit(m.transmission), ior: Number.isFinite(m.ior) ? Math.min(2.5, Math.max(1.0, m.ior!)) : 1.5,

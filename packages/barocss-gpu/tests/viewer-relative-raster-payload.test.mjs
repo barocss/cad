@@ -56,5 +56,5 @@ for (const topology of ['lines', 'points']) test(`relative ${topology} update ke
 });
 
 test('private appended ABI sizes are explicit, not mistaken for unchanged legacy packet lengths', () => {
-  assert.equal(FRAME_BYTES, 2368); assert.equal(OBJECT_BYTES, 288); assert.equal(OBJECT_STRIDE, 512);
+  assert.equal(FRAME_BYTES, 2384); assert.equal(OBJECT_BYTES, 288); assert.equal(OBJECT_STRIDE, 512);
 });
