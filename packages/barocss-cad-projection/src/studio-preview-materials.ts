@@ -124,6 +124,7 @@ export interface ResolvedCpuFinish {
   readonly ox: number;
   readonly oy: number;
   readonly oz: number;
+  readonly wrapRadius: number;
 }
 
 export interface FinishEvalOutput {
@@ -547,12 +548,196 @@ export function inferWoodGrainAxis(
   return fallback;
 }
 
+/**
+ * Infers a principal cylindrical/perimeter wrap axis and mean lateral radius for `carbon_weave`
+ * on curved rotational or extruded-perimeter bodies (cylinders, tubes, watch cases, bezier cushions) (#6090).
+ * Returns `undefined` on flat boxes, spheres, or asymmetric/non-coherent meshes so they use smooth C5 triplanar blending.
+ */
+export function inferCarbonWrapGeometry(
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number>,
+  normals: ArrayLike<number>,
+  triFace: Int32Array,
+  hasExplicitNormals: boolean,
+  hasFaceIds: boolean,
+  origin: readonly [number, number, number],
+  explicitAxis?: readonly [number, number, number],
+): { readonly axis: readonly [number, number, number]; readonly wrapRadius: number } | undefined {
+  const triCount = Math.floor(indices.length / 3);
+  if (triCount <= 0) return undefined;
+
+  let axis: readonly [number, number, number] | undefined;
+  if (explicitAxis && explicitAxis.length === 3) {
+    const ex = explicitAxis[0];
+    const ey = explicitAxis[1];
+    const ez = explicitAxis[2];
+    if (Number.isFinite(ex) && Number.isFinite(ey) && Number.isFinite(ez)) {
+      const len = Math.hypot(ex, ey, ez);
+      if (len > 1e-9) axis = canonicalizeAxisHemisphere(ex / len, ey / len, ez / len);
+    }
+  }
+  if (!axis) {
+    axis = inferRotationalFinishAxis(positions, indices, normals, triFace, hasExplicitNormals, hasFaceIds);
+  }
+  if (!axis) return undefined;
+
+  const [ax, ay, az] = axis;
+  const [ox, oy, oz] = origin;
+
+  // Orthonormal (u, v) basis in the plane perpendicular to axis for 2D angular coverage covariance.
+  const refX = Math.abs(ax) > 0.7 ? 0 : 1;
+  const refY = Math.abs(ax) > 0.7 ? 1 : 0;
+  let ux = ay * 0 - az * refY;
+  let uy = az * refX - ax * 0;
+  let uz = ax * refY - ay * refX;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen;
+  uy /= uLen;
+  uz /= uLen;
+  const vx = ay * uz - az * uy;
+  const vy = az * ux - ax * uz;
+  const vz = ax * uy - ay * ux;
+
+  // When explicit vertex normals are absent but B-Rep face IDs exist, identify planar faces directly.
+  const facePlanar = !hasExplicitNormals && hasFaceIds
+    ? new Map<number, { nx: number; ny: number; nz: number; planar: boolean }>()
+    : null;
+  if (facePlanar) {
+    for (let t = 0; t < triCount; t++) {
+      const i0 = indices[t * 3] * 3;
+      const i1 = indices[t * 3 + 1] * 3;
+      const i2 = indices[t * 3 + 2] * 3;
+      if (i0 + 2 >= positions.length || i1 + 2 >= positions.length || i2 + 2 >= positions.length) continue;
+      const e1x = positions[i1] - positions[i0];
+      const e1y = positions[i1 + 1] - positions[i0 + 1];
+      const e1z = positions[i1 + 2] - positions[i0 + 2];
+      const e2x = positions[i2] - positions[i0];
+      const e2y = positions[i2 + 1] - positions[i0 + 1];
+      const e2z = positions[i2 + 2] - positions[i0 + 2];
+      const cx = e1y * e2z - e1z * e2y;
+      const cy = e1z * e2x - e1x * e2z;
+      const cz = e1x * e2y - e1y * e2x;
+      const area2 = Math.hypot(cx, cy, cz);
+      if (!(area2 > 1e-12) || !Number.isFinite(area2)) continue;
+      const nx = cx / area2;
+      const ny = cy / area2;
+      const nz = cz / area2;
+      const fid = triFace[t];
+      const ex = facePlanar.get(fid);
+      if (!ex) {
+        facePlanar.set(fid, { nx, ny, nz, planar: true });
+      } else if (ex.planar && Math.abs(ex.nx * nx + ex.ny * ny + ex.nz * nz) < 0.998) {
+        ex.planar = false;
+      }
+    }
+  }
+
+  let totalArea = 0;
+  let curvedSideArea = 0;
+  let radialCoherenceSum = 0;
+  let radWeightedSum = 0;
+  let covU2 = 0;
+  let covV2 = 0;
+  let covUV = 0;
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indices[t * 3] * 3;
+    const i1 = indices[t * 3 + 1] * 3;
+    const i2 = indices[t * 3 + 2] * 3;
+    if (i0 + 2 >= positions.length || i1 + 2 >= positions.length || i2 + 2 >= positions.length) continue;
+    const p0x = positions[i0];
+    const p0y = positions[i0 + 1];
+    const p0z = positions[i0 + 2];
+    const e1x = positions[i1] - p0x;
+    const e1y = positions[i1 + 1] - p0y;
+    const e1z = positions[i1 + 2] - p0z;
+    const e2x = positions[i2] - p0x;
+    const e2y = positions[i2 + 1] - p0y;
+    const e2z = positions[i2 + 2] - p0z;
+    const cx = e1y * e2z - e1z * e2y;
+    const cy = e1z * e2x - e1x * e2z;
+    const cz = e1x * e2y - e1y * e2x;
+    const area2 = Math.hypot(cx, cy, cz);
+    if (!(area2 > 1e-12) || !Number.isFinite(area2)) continue;
+    totalArea += area2;
+
+    const nx = cx / area2;
+    const ny = cy / area2;
+    const nz = cz / area2;
+    const dotA = Math.abs(nx * ax + ny * ay + nz * az);
+    if (dotA >= 0.72) continue;
+
+    let isCurved = false;
+    if (facePlanar) {
+      const f = facePlanar.get(triFace[t]);
+      isCurved = Boolean(f && !f.planar);
+    } else if (i0 + 2 < normals.length && i1 + 2 < normals.length && i2 + 2 < normals.length) {
+      const n0x = normals[i0];
+      const n0y = normals[i0 + 1];
+      const n0z = normals[i0 + 2];
+      const n1x = normals[i1];
+      const n1y = normals[i1 + 1];
+      const n1z = normals[i1 + 2];
+      const n2x = normals[i2];
+      const n2y = normals[i2 + 1];
+      const n2z = normals[i2 + 2];
+      const d01 = n0x * n1x + n0y * n1y + n0z * n1z;
+      const d02 = n0x * n2x + n0y * n2y + n0z * n2z;
+      const d0f = Math.abs(n0x * nx + n0y * ny + n0z * nz);
+      isCurved = d01 < 0.999 || d02 < 0.999 || d0f < 0.998;
+    }
+    if (!isCurved) continue;
+
+    const mx = (p0x + positions[i1] + positions[i2]) / 3 - ox;
+    const my = (p0y + positions[i1 + 1] + positions[i2 + 1]) / 3 - oy;
+    const mz = (p0z + positions[i1 + 2] + positions[i2 + 2]) / 3 - oz;
+    const along = mx * ax + my * ay + mz * az;
+    const rx = mx - along * ax;
+    const ry = my - along * ay;
+    const rz = mz - along * az;
+    const rDist = Math.hypot(rx, ry, rz);
+    if (!(rDist > 1e-4)) continue;
+
+    const nAlong = nx * ax + ny * ay + nz * az;
+    const npx = nx - nAlong * ax;
+    const npy = ny - nAlong * ay;
+    const npz = nz - nAlong * az;
+    const npLen = Math.hypot(npx, npy, npz);
+    if (!(npLen > 1e-4)) continue;
+
+    const radDot = Math.abs((npx * rx + npy * ry + npz * rz) / (npLen * rDist));
+    const nu = (npx * ux + npy * uy + npz * uz) / npLen;
+    const nv = (npx * vx + npy * vy + npz * vz) / npLen;
+    curvedSideArea += area2;
+    radialCoherenceSum += area2 * radDot;
+    radWeightedSum += area2 * rDist;
+    covU2 += area2 * nu * nu;
+    covV2 += area2 * nv * nv;
+    covUV += area2 * nu * nv;
+  }
+
+  if (!(totalArea > 1e-12) || curvedSideArea < totalArea * 0.08) return undefined;
+  const coherence = radialCoherenceSum / curvedSideArea;
+  if (coherence < 0.80) return undefined;
+  // Require genuine 2D angular coverage around the wrap axis (rejects mismatched explicitAxis like finish_axis=x
+  // on a Z-cylinder where projected curved normals collapse onto a single 1D line with lamMin ≈ 0).
+  const tr = covU2 + covV2;
+  const disc = Math.sqrt(Math.max(0, (covU2 - covV2) * (covU2 - covV2) + 4 * covUV * covUV));
+  const lamMax = 0.5 * (tr + disc);
+  const lamMin = 0.5 * (tr - disc);
+  if (lamMax <= 1e-12 || lamMin < 0.20 * lamMax) return undefined;
+  const wrapRadius = radWeightedSum / curvedSideArea;
+  if (!(wrapRadius > 1e-4) || !Number.isFinite(wrapRadius)) return undefined;
+  return { axis, wrapRadius };
+}
+
 export function resolveCpuFinish(
   rawKind?: string | null,
   rawScale?: number,
   rawStrength?: number,
   rawAxis?: readonly [number, number, number],
   rawOrigin?: readonly [number, number, number],
+  rawWrapRadius = 0,
 ): ResolvedCpuFinish | null {
   const kind = normalizeFinishKind(rawKind);
   if (!kind) return null;
@@ -608,7 +793,8 @@ export function resolveCpuFinish(
   const vy = az * ux - ax * uz;
   const vz = ax * uy - ay * ux;
 
-  return { kind, scale, strength, hasExplicitAxis, ax, ay, az, ux, uy, uz, vx, vy, vz, ox, oy, oz };
+  const wrapRadius = Number.isFinite(rawWrapRadius) && rawWrapRadius > 1e-4 ? rawWrapRadius : 0;
+  return { kind, scale, strength, hasExplicitAxis, ax, ay, az, ux, uy, uz, vx, vy, vz, ox, oy, oz, wrapRadius };
 }
 
 export function resolveOpacity(raw?: number): number {
@@ -1303,12 +1489,11 @@ export function evaluateProceduralFinish(
       return;
     }
     case 'carbon_weave': {
-      // Fine 3K 2x2 twill carbon fiber with foreshortening-aware AA & dark-centered tow modulation (#6013).
+      // Fine 3K 2x2 twill carbon fiber with seamless curved cylindrical wrap or smooth C5 triplanar blending (#6090)
+      // and foreshortening-aware AA + dark-centered tow modulation (#6013).
       const towScale = Math.max(0.20, cfg.scale * 0.56);
       const invTow = 1 / towScale;
-      const cu = plane === 0 ? wy * invTow : wx * invTow;
-      const cv = plane === 2 ? wy * invTow : wz * invTow;
-      const surfaceStep = pixelWorldSize / Math.max(0.18, Math.abs(viewDotN));
+      const surfaceStep = pixelWorldSize / Math.max(0.12, Math.abs(viewDotN));
       const aa = 1 - smoothstep(0.45, 1.15, surfaceStep / towScale);
       const effK = k * aa;
       if (effK <= 1e-4) {
@@ -1317,15 +1502,151 @@ export function evaluateProceduralFinish(
         return;
       }
       const e = 0.12;
-      const c0 = twillHeight2D(cu, cv);
-      const h0 = c0.h;
-      const alb0 = c0.albedo;
-      const warp0 = c0.isWarp;
-      const du = (twillHeight2D(cu + e, cv).h - h0) / e;
-      const dv = (twillHeight2D(cu, cv + e).h - h0) / e;
-      addPlaneBump(du, dv, 0.14 * aa);
-      out.albedoScale = 1 + (alb0 - 1) * effK - 0.14 * k * (1 - aa);
-      out.roughness = Math.min(1, Math.max(0.08, rough0 + (warp0 ? -0.03 : 0.12) * effK + 0.04 * k * (1 - aa)));
+      let albBlend = 0;
+      let warpBlend = 0;
+      let gx = 0;
+      let gy = 0;
+      let gz = 0;
+
+      if (cfg.wrapRadius > 1e-4) {
+        // Principal-axis cylindrical arc-length wrap on curved side walls + smooth blend to planar end-caps.
+        const relX = wx - cfg.ox;
+        const relY = wy - cfg.oy;
+        const relZ = wz - cfg.oz;
+        const along = relX * cfg.ax + relY * cfg.ay + relZ * cfg.az;
+        const radX = relX - along * cfg.ax;
+        const radY = relY - along * cfg.ay;
+        const radZ = relZ - along * cfg.az;
+        const ru = radX * cfg.ux + radY * cfg.uy + radZ * cfg.uz;
+        const rv = radX * cfg.vx + radY * cfg.vy + radZ * cfg.vz;
+        const rDist = Math.hypot(ru, rv);
+        const dotA = Math.abs(wnX * cfg.ax + wnY * cfg.ay + wnZ * cfg.az);
+        const capW = rDist > 1e-4 ? smoothstep(0.55, 0.85, dotA) : 1;
+        const sideW = 1 - capW;
+
+        if (sideW > 1e-4) {
+          const circTows = 4 * Math.max(4, Math.round((2 * Math.PI * cfg.wrapRadius) / (4 * towScale)));
+          const theta = Math.atan2(rv, ru);
+          const uCyl = (theta / (2 * Math.PI)) * circTows;
+          const vCyl = along * invTow;
+          const c0 = twillHeight2D(uCyl, vCyl);
+          const h0 = c0.h;
+          const alb0 = c0.albedo;
+          const warp0 = c0.isWarp;
+          const du = (twillHeight2D(uCyl + e, vCyl).h - h0) / e;
+          const dv = (twillHeight2D(uCyl, vCyl + e).h - h0) / e;
+          albBlend += alb0 * sideW;
+          warpBlend += warp0 * sideW;
+
+          const rawTx = cfg.ay * radZ - cfg.az * radY;
+          const rawTy = cfg.az * radX - cfg.ax * radZ;
+          const rawTz = cfg.ax * radY - cfg.ay * radX;
+          const tDotN = rawTx * wnX + rawTy * wnY + rawTz * wnZ;
+          const tx = rawTx - tDotN * wnX;
+          const ty = rawTy - tDotN * wnY;
+          const tz = rawTz - tDotN * wnZ;
+          const tLen = Math.hypot(tx, ty, tz);
+          if (tLen > 1e-5) {
+            const invT = (du * sideW) / tLen;
+            gx += tx * invT;
+            gy += ty * invT;
+            gz += tz * invT;
+          }
+
+          const aDotN = cfg.ax * wnX + cfg.ay * wnY + cfg.az * wnZ;
+          const axT = cfg.ax - aDotN * wnX;
+          const ayT = cfg.ay - aDotN * wnY;
+          const azT = cfg.az - aDotN * wnZ;
+          const aLen = Math.hypot(axT, ayT, azT);
+          if (aLen > 1e-5) {
+            const invA = (dv * sideW) / aLen;
+            gx += axT * invA;
+            gy += ayT * invA;
+            gz += azT * invA;
+          }
+        }
+        if (capW > 1e-4) {
+          const uCap = ru * invTow;
+          const vCap = rv * invTow;
+          const c0 = twillHeight2D(uCap, vCap);
+          const h0 = c0.h;
+          const alb0 = c0.albedo;
+          const warp0 = c0.isWarp;
+          const du = (twillHeight2D(uCap + e, vCap).h - h0) / e;
+          const dv = (twillHeight2D(uCap, vCap + e).h - h0) / e;
+          albBlend += alb0 * capW;
+          warpBlend += warp0 * capW;
+          gx += (cfg.ux * du + cfg.vx * dv) * capW;
+          gy += (cfg.uy * du + cfg.vy * dv) * capW;
+          gz += (cfg.uz * du + cfg.vz * dv) * capW;
+        }
+      } else {
+        // Smooth C5 triplanar (nx^2, ny^2, nz^2)^3 weighted blend using smooth vertex normals (zero +/-45 deg hard seam).
+        const nx2 = wnX * wnX;
+        const ny2 = wnY * wnY;
+        const nz2 = wnZ * wnZ;
+        let wxW = nx2 * nx2 * nx2;
+        let wyW = ny2 * ny2 * ny2;
+        let wzW = nz2 * nz2 * nz2;
+        const wSum = wxW + wyW + wzW;
+        if (!(wSum > 1e-12)) return;
+        const invW = 1 / wSum;
+        wxW *= invW;
+        wyW *= invW;
+        wzW *= invW;
+
+        if (wxW > 1e-3) {
+          const sgnX = wnX >= 0 ? 1 : -1;
+          const cu = sgnX * wy * invTow;
+          const cv = wz * invTow;
+          const c0 = twillHeight2D(cu, cv);
+          const h0 = c0.h;
+          const alb0 = c0.albedo;
+          const warp0 = c0.isWarp;
+          const du = (twillHeight2D(cu + e, cv).h - h0) / e;
+          const dv = (twillHeight2D(cu, cv + e).h - h0) / e;
+          albBlend += alb0 * wxW;
+          warpBlend += warp0 * wxW;
+          gy += sgnX * du * wxW;
+          gz += dv * wxW;
+        }
+        if (wyW > 1e-3) {
+          const sgnY = wnY >= 0 ? 1 : -1;
+          const cu = -sgnY * wx * invTow;
+          const cv = wz * invTow;
+          const c0 = twillHeight2D(cu, cv);
+          const h0 = c0.h;
+          const alb0 = c0.albedo;
+          const warp0 = c0.isWarp;
+          const du = (twillHeight2D(cu + e, cv).h - h0) / e;
+          const dv = (twillHeight2D(cu, cv + e).h - h0) / e;
+          albBlend += alb0 * wyW;
+          warpBlend += warp0 * wyW;
+          gx += -sgnY * du * wyW;
+          gz += dv * wyW;
+        }
+        if (wzW > 1e-3) {
+          const sgnZ = wnZ >= 0 ? 1 : -1;
+          const cu = wx * invTow;
+          const cv = sgnZ * wy * invTow;
+          const c0 = twillHeight2D(cu, cv);
+          const h0 = c0.h;
+          const alb0 = c0.albedo;
+          const warp0 = c0.isWarp;
+          const du = (twillHeight2D(cu + e, cv).h - h0) / e;
+          const dv = (twillHeight2D(cu, cv + e).h - h0) / e;
+          albBlend += alb0 * wzW;
+          warpBlend += warp0 * wzW;
+          gx += du * wzW;
+          gy += sgnZ * dv * wzW;
+        }
+      }
+
+      const gDotN = gx * wnX + gy * wnY + gz * wnZ;
+      const bf = -0.14 * aa * k;
+      writePerturbedNormal(wnX, wnY, wnZ, (gx - gDotN * wnX) * bf, (gy - gDotN * wnY) * bf, (gz - gDotN * wnZ) * bf, out);
+      out.albedoScale = 1 + (albBlend - 1) * effK - 0.14 * k * (1 - aa);
+      out.roughness = Math.min(1, Math.max(0.08, rough0 + (-0.03 * warpBlend + 0.12 * (1 - warpBlend)) * effK + 0.04 * k * (1 - aa)));
       return;
     }
     case 'cast_grain': {
