@@ -1,9 +1,9 @@
 import {
+  CHECK_PROVENANCE_REGISTRY,
   brepMassProperties,
   booleanAnalytic,
   buildEvidenceReport,
   checkOutput,
-  resolveRegisteredCheckProvenance,
   transformBrep,
   type Brep,
   type BrepBodyTopology,
@@ -231,6 +231,15 @@ export async function checkDocument(
   const evaluated = evaluateDoc(doc, 0, 8, false);
   const refusals: CliRefusal[] = [];
 
+  const stampRegisteredProvenance = (list: readonly EvidenceCheckInput[]): EvidenceCheckInput[] =>
+    list.map(c =>
+      c.provenance !== undefined
+        ? c
+        : Object.prototype.hasOwnProperty.call(CHECK_PROVENANCE_REGISTRY, c.id)
+          ? { ...c, provenance: CHECK_PROVENANCE_REGISTRY[c.id].provenance }
+          : c,
+    );
+
   if (!evaluated.ok) {
     const errRefusal = toCliRefusal(evaluated.error, 'EVALUATION_FAILED');
     refusals.push(errRefusal);
@@ -241,7 +250,7 @@ export async function checkDocument(
       surface,
       strict,
       inputs: evidenceInputs,
-      checks: [
+      checks: stampRegisteredProvenance([
         { id: 'evaluation', name: 'Document Evaluation', status: 'ERROR', gap: 'cannot_build', reason: errRefusal.message },
         { id: 'brep', name: 'Strict B-rep Topology', status: 'NOT_RUN', gap: 'cannot_build', reason: 'Skipped because document evaluation failed.' },
         doc.drawing
@@ -253,7 +262,7 @@ export async function checkDocument(
         hasReqsEarly
           ? { id: 'requirements', name: 'Specification Requirements', status: 'NOT_RUN', gap: 'cannot_build', reason: 'Skipped because document evaluation failed.' }
           : { id: 'requirements', name: 'Specification Requirements', status: 'SKIP', reason: 'Document has no specification requirements.' },
-      ],
+      ]),
     });
     return {
       schema: 'barocss-cad-check',
@@ -819,7 +828,7 @@ export async function checkDocument(
     surface,
     strict,
     inputs: evidenceInputs,
-    checks: evidenceChecks.map(c => (c.provenance !== undefined ? c : { ...c, provenance: resolveRegisteredCheckProvenance(c.id) })),
+    checks: stampRegisteredProvenance(evidenceChecks),
   });
 
   const strictGrounding = options.strictGrounding === true;

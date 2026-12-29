@@ -98,107 +98,158 @@ export async function evaluateFileManufacturingReadiness(
     const doc = loaded.doc;
     const evalRes = evaluateDoc(doc, 1);
     const bodies = evalRes.ok ? evalRes.bodies : [];
-    const primaryBody = options.body
-      ? bodies.find(b => b.key === options.body)
-      : bodies[0];
-    if (options.body && !primaryBody) {
+    const targetBodies = options.body
+      ? bodies.filter(b => b.key === options.body)
+      : bodies;
+    if (options.body && targetBodies.length === 0) {
       throw new CliRefusalError({
         code: 'UNKNOWN_BODY',
         message: `Body "${options.body}" was not found in document (available: ${bodies.map(b => b.key).join(', ') || 'none'}).`,
         details: { body: options.body, available: bodies.map(b => b.key) },
       });
     }
-    const bodyTargetId = primaryBody ? `body:${primaryBody.key}` : `doc:${realPath}`;
+    const multiBody = targetBodies.length > 1;
+    const scopeCheckId = (baseId: string, bodyKey: string): string =>
+      multiBody ? `${baseId}:${bodyKey}` : baseId;
+    const scopeCheckName = (baseName: string, bodyKey: string): string =>
+      multiBody ? `${baseName} (${bodyKey})` : baseName;
+    const defaultTargetId = targetBodies.length > 0 ? `body:${targetBodies[0].key}` : `doc:${realPath}`;
 
     if (runBrep) {
       const docCheck = await checkDocument(doc, realPath, { strict });
+      const filteredOutputs = options.body
+        ? docCheck.brep.outputs.filter(o => o.key === options.body)
+        : docCheck.brep.outputs;
       checks.push(...buildBrepReadinessChecks(
-        docCheck.brep.outputs.map(o => ({
+        filteredOutputs.map(o => ({
           key: o.key,
           valid: o.valid,
           issueCount: o.issues.length,
           maximumVertexGap: o.maximumVertexGap,
           issueCodes: o.issues,
         })),
-        { enabled: true, targetId: bodyTargetId },
+        { enabled: true, targetId: defaultTargetId },
       ));
     } else {
-      checks.push(...buildBrepReadinessChecks(null, { enabled: false, targetId: bodyTargetId }));
+      checks.push(...buildBrepReadinessChecks(null, { enabled: false, targetId: defaultTargetId }));
     }
 
     if (runMesh) {
-      if (primaryBody && primaryBody.mesh.positions.length > 0 && primaryBody.mesh.indices.length > 0) {
-        const diag = diagnoseMesh(primaryBody.mesh.positions, primaryBody.mesh.indices);
-        checks.push(...buildMeshReadinessChecks(diag, { enabled: true, targetId: bodyTargetId, strict }));
+      if (targetBodies.length === 0) {
+        checks.push(...buildMeshReadinessChecks(null, { enabled: true, targetId: defaultTargetId, strict }));
       } else {
-        checks.push(...buildMeshReadinessChecks(null, { enabled: true, targetId: bodyTargetId, strict }));
+        for (const body of targetBodies) {
+          const bodyTargetId = `body:${body.key}`;
+          const bodyMeshChecks = body.mesh.positions.length > 0 && body.mesh.indices.length > 0
+            ? buildMeshReadinessChecks(diagnoseMesh(body.mesh.positions, body.mesh.indices), {
+                enabled: true,
+                targetId: bodyTargetId,
+                strict,
+              })
+            : buildMeshReadinessChecks(null, { enabled: true, targetId: bodyTargetId, strict });
+          for (const mc of bodyMeshChecks) {
+            checks.push({
+              ...mc,
+              id: scopeCheckId(mc.id, body.key),
+              name: scopeCheckName(mc.name, body.key),
+            });
+          }
+        }
       }
     } else {
-      checks.push(...buildMeshReadinessChecks(null, { enabled: false, targetId: bodyTargetId, strict }));
+      checks.push(...buildMeshReadinessChecks(null, { enabled: false, targetId: defaultTargetId, strict }));
     }
 
     if (runDfm) {
-      if (primaryBody) {
-        const dfm = analyzeDfmForDoc(doc, {
-          body: primaryBody.key,
-          ...(options.minWallMM !== undefined ? { minWallMM: options.minWallMM } : {}),
-        });
-        const criticalCncIssueCount = dfm.cncMachinability.issues.filter(i => i.severity === 'error').length;
-        checks.push(...buildDfmReadinessChecks(
-          {
-            bodyKey: dfm.bodyKey,
-            minWallThresholdMM: dfm.wallThickness.minWallThresholdMM,
-            globalMinThicknessMM: dfm.wallThickness.globalMinThicknessMM,
-            passedMinWall: dfm.wallThickness.passedMinWall,
-            passedMaxWall: dfm.wallThickness.passedMaxWall,
-            globalMaxThicknessMM: dfm.wallThickness.globalMaxThicknessMM,
-            unreachableFeatureCount: dfm.cncMachinability.unreachableFeatureCount,
-            criticalCncIssueCount,
-            undercutRegionCount: dfm.moldDraftAndUndercut.undercutRegionCount,
-          },
-          {
-            enabled: true,
-            targetId: bodyTargetId,
-            ...(options.wallCitation ? { wallCitation: options.wallCitation } : {}),
-            ...(options.wallApplicabilityRange ? { wallApplicabilityRange: options.wallApplicabilityRange } : {}),
-          },
-        ));
+      if (targetBodies.length === 0) {
+        checks.push(...buildDfmReadinessChecks(null, { enabled: true, targetId: defaultTargetId }));
       } else {
-        checks.push(...buildDfmReadinessChecks(null, { enabled: true, targetId: bodyTargetId }));
+        for (const body of targetBodies) {
+          const bodyTargetId = `body:${body.key}`;
+          const dfm = analyzeDfmForDoc(doc, {
+            body: body.key,
+            ...(options.minWallMM !== undefined ? { minWallMM: options.minWallMM } : {}),
+          });
+          const criticalCncIssueCount = dfm.cncMachinability.issues.filter(i => i.severity === 'error').length;
+          const bodyDfmChecks = buildDfmReadinessChecks(
+            {
+              bodyKey: dfm.bodyKey,
+              minWallThresholdMM: dfm.wallThickness.minWallThresholdMM,
+              globalMinThicknessMM: dfm.wallThickness.globalMinThicknessMM,
+              passedMinWall: dfm.wallThickness.passedMinWall,
+              passedMaxWall: dfm.wallThickness.passedMaxWall,
+              globalMaxThicknessMM: dfm.wallThickness.globalMaxThicknessMM,
+              unreachableFeatureCount: dfm.cncMachinability.unreachableFeatureCount,
+              criticalCncIssueCount,
+              undercutRegionCount: dfm.moldDraftAndUndercut.undercutRegionCount,
+            },
+            {
+              enabled: true,
+              targetId: bodyTargetId,
+              ...(options.wallCitation ? { wallCitation: options.wallCitation } : {}),
+              ...(options.wallApplicabilityRange ? { wallApplicabilityRange: options.wallApplicabilityRange } : {}),
+            },
+          );
+          for (const dc of bodyDfmChecks) {
+            checks.push({
+              ...dc,
+              id: scopeCheckId(dc.id, body.key),
+              name: scopeCheckName(dc.name, body.key),
+            });
+          }
+        }
       }
     } else {
-      checks.push(...buildDfmReadinessChecks(null, { enabled: false, targetId: bodyTargetId }));
+      checks.push(...buildDfmReadinessChecks(null, { enabled: false, targetId: defaultTargetId }));
     }
 
     if (runExport) {
-      if (primaryBody && primaryBody.mesh.positions.length > 0 && primaryBody.mesh.indices.length > 0) {
-        try {
-          const stlBytes = encodeBinaryStl(primaryBody.mesh.positions, primaryBody.mesh.indices, primaryBody.key);
-          checks.push(buildExportReadinessCheck({
-            format: 'stl',
-            valid: stlBytes.byteLength >= 84,
-            targetId: bodyTargetId,
-            bytes: stlBytes.byteLength,
-            triangleCount: Math.floor(primaryBody.mesh.indices.length / 3),
-          }));
-        } catch (err) {
-          checks.push(buildExportReadinessCheck({
-            format: 'stl',
-            valid: false,
-            targetId: bodyTargetId,
-            error: err instanceof Error ? err.message : String(err),
-          }));
-        }
-      } else {
+      if (targetBodies.length === 0) {
         checks.push(buildExportReadinessCheck({
           format: 'stl',
           valid: false,
-          targetId: bodyTargetId,
+          targetId: defaultTargetId,
           error: 'No tessellated solid mesh available for STL export validation.',
         }));
+      } else {
+        for (const body of targetBodies) {
+          const bodyTargetId = `body:${body.key}`;
+          let expCheck: ReadinessCheckInput;
+          if (body.mesh.positions.length > 0 && body.mesh.indices.length > 0) {
+            try {
+              const stlBytes = encodeBinaryStl(body.mesh.positions, body.mesh.indices, body.key);
+              expCheck = buildExportReadinessCheck({
+                format: 'stl',
+                valid: stlBytes.byteLength >= 84,
+                targetId: bodyTargetId,
+                bytes: stlBytes.byteLength,
+                triangleCount: Math.floor(body.mesh.indices.length / 3),
+              });
+            } catch (err) {
+              expCheck = buildExportReadinessCheck({
+                format: 'stl',
+                valid: false,
+                targetId: bodyTargetId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          } else {
+            expCheck = buildExportReadinessCheck({
+              format: 'stl',
+              valid: false,
+              targetId: bodyTargetId,
+              error: `Body "${body.key}" produced no tessellated mesh for STL export validation.`,
+            });
+          }
+          checks.push({
+            ...expCheck,
+            id: scopeCheckId(expCheck.id, body.key),
+            name: scopeCheckName(expCheck.name, body.key),
+          });
+        }
       }
     } else {
-      checks.push(buildExportReadinessCheck(null, { enabled: false, targetId: bodyTargetId }));
+      checks.push(buildExportReadinessCheck(null, { enabled: false, targetId: defaultTargetId }));
     }
   }
 

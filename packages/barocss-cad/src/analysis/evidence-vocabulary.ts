@@ -611,7 +611,10 @@ export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceRe
       unclassifiedIds.push(c.id);
     }
     const sem = EVIDENCE_STATUS_SEMANTICS[c.status];
-    if (sem.gateBlocking === 'always' || (strict && sem.gateBlocking === 'strict-only')) {
+    if (
+      sem.gateBlocking === 'always' ||
+      (strict && (sem.gateBlocking === 'strict-only' || c.outOfScope === true))
+    ) {
       blockingChecks.push(c.id);
     }
     if (c.gap !== undefined) {
@@ -801,13 +804,20 @@ export function classifyMcpEvidenceEnvelope(report: EvidenceReport): McpEvidence
       reason: `Measured check failure in: ${failIds.join(', ')}.`,
     });
   }
-  if (report.strict && (report.gate.counts.NOT_RUN > 0 || report.checks.length === 0)) {
+  if (
+    report.strict &&
+    (report.gate.counts.NOT_RUN > 0 || report.provenance.outOfScopeIds.length > 0 || report.checks.length === 0)
+  ) {
     const notRunIds = report.checks.filter(c => c.status === 'NOT_RUN').map(c => c.id);
+    const oosIds = report.provenance.outOfScopeIds;
+    const parts: string[] = [];
+    if (notRunIds.length > 0) parts.push(`unrun check(s): ${notRunIds.join(', ')}`);
+    if (oosIds.length > 0) parts.push(`out-of-scope check(s): ${oosIds.join(', ')}`);
     return Object.freeze({
       isError: false,
       outcome: 'strict_not_run' as const,
-      reason: notRunIds.length > 0
-        ? `Strict gate rejected unrun check(s): ${notRunIds.join(', ')}.`
+      reason: parts.length > 0
+        ? `Strict gate rejected ${parts.join('; ')}.`
         : 'Strict gate rejected empty check suite.',
     });
   }

@@ -180,6 +180,9 @@ export function evaluateManufacturingReadiness(
   if (!input || typeof input !== 'object') {
     throw evidenceError('INVALID_INPUT', 'Readiness input must be an object.', undefined, 'INVALID_INPUT');
   }
+  if (!Array.isArray(input.checks)) {
+    throw evidenceError('INVALID_INPUT', 'Readiness input requires a checks array.', undefined, 'INVALID_INPUT');
+  }
   const target = typeof input.target === 'string' && input.target.trim() ? input.target.trim() : 'unnamed';
   const seenIds = new Set<string>();
   const checks: ReadinessCheckResult[] = [];
@@ -229,6 +232,19 @@ export function evaluateManufacturingReadiness(
     }
     if (!raw.evidence || typeof raw.evidence !== 'object' || typeof raw.evidence.targetId !== 'string' || !raw.evidence.targetId.trim()) {
       throw evidenceError('INVALID_INPUT', `Readiness check "${id}" requires evidence with a non-empty targetId.`, undefined, 'INVALID_INPUT');
+    }
+    if (!raw.evidence.metrics || typeof raw.evidence.metrics !== 'object' || Array.isArray(raw.evidence.metrics)) {
+      throw evidenceError('INVALID_INPUT', `Readiness check "${id}" requires evidence.metrics to be an object.`, undefined, 'INVALID_INPUT');
+    }
+    for (const [metricKey, metricVal] of Object.entries(raw.evidence.metrics)) {
+      if (typeof metricVal === 'number' && !Number.isFinite(metricVal)) {
+        throw evidenceError(
+          'INVALID_INPUT',
+          `Readiness check "${id}" metric "${metricKey}" must be a finite number (got ${String(metricVal)}).`,
+          undefined,
+          'INVALID_INPUT',
+        );
+      }
     }
 
     const normProv = normalizeCheckProvenance(raw.provenance, id);
@@ -335,12 +351,13 @@ export function evaluateManufacturingReadiness(
   if (requiredFailed.length > 0) {
     verdict = 'not_ready';
     summary = `Not ready: ${requiredFailed.length} required check(s) failed (${requiredFailed.map(c => c.id).join(', ')}).`;
-  } else if (checks.length === 0 || requiredNotRun.length > 0 || requiredOutOfScope.length > 0) {
+  } else if (checks.length === 0 || requiredNotRun.length > 0 || requiredOutOfScope.length > 0 || counts.pass === 0) {
     verdict = 'incomplete';
     const parts: string[] = [];
     if (checks.length === 0) parts.push('no checks provided');
     if (requiredNotRun.length > 0) parts.push(`${requiredNotRun.length} not_run (${requiredNotRun.map(c => c.id).join(', ')})`);
     if (requiredOutOfScope.length > 0) parts.push(`${requiredOutOfScope.length} out_of_scope (${requiredOutOfScope.map(c => c.id).join(', ')})`);
+    if (parts.length === 0 && counts.pass === 0) parts.push('0 checks passed (no applicable checks executed)');
     summary = `Incomplete readiness verification: ${parts.join('; ')}.`;
   } else if (authoritativePassCount === 0) {
     verdict = 'unverified_heuristics_only';
@@ -515,14 +532,21 @@ export function buildBrepReadinessChecks(
       reason: 'Document produced 0 solid B-Rep outputs.',
     }];
   }
-  const failing = outputs.filter(o => !o.valid);
-  const totalIssues = outputs.reduce((acc, o) => acc + o.issueCount, 0);
-  const maxGap = Math.max(0, ...outputs.map(o => o.maximumVertexGap ?? 0));
-  const defectIds = failing.flatMap(f =>
-    f.issueCodes && f.issueCodes.length > 0
+  const hasNonFiniteGap = (o: { readonly maximumVertexGap?: number }): boolean =>
+    o.maximumVertexGap !== undefined && !Number.isFinite(o.maximumVertexGap);
+  const failing = outputs.filter(o => !o.valid || hasNonFiniteGap(o));
+  const totalIssues = outputs.reduce((acc, o) => acc + o.issueCount + (hasNonFiniteGap(o) ? 1 : 0), 0);
+  const finiteGaps = outputs
+    .map(o => o.maximumVertexGap)
+    .filter((g): g is number => g !== undefined && Number.isFinite(g));
+  const nonFiniteGapCount = outputs.filter(hasNonFiniteGap).length;
+  const maxGap = finiteGaps.length > 0 ? Math.max(0, ...finiteGaps) : 0;
+  const defectIds = failing.flatMap(f => {
+    const base = f.issueCodes && f.issueCodes.length > 0
       ? f.issueCodes.map((code, idx) => `body:${f.key}#${code}:${idx}`)
-      : [`body:${f.key}#brep_invalid`],
-  );
+      : (!f.valid ? [`body:${f.key}#brep_invalid`] : []);
+    return hasNonFiniteGap(f) ? [...base, `body:${f.key}#non_finite_vertex_gap`] : base;
+  });
   return [{
     id: 'brep_manifold',
     name: 'Strict B-Rep Manifold Validity',
@@ -535,12 +559,17 @@ export function buildBrepReadinessChecks(
         validBodies: outputs.length - failing.length,
         issueCount: totalIssues,
         maximumVertexGapMM: Math.round(maxGap * 1e6) / 1e6,
+        ...(nonFiniteGapCount > 0 ? { nonFiniteGapCount } : {}),
       },
       targetId: failing.length > 0 ? `body:${failing[0].key}` : `body:${outputs[0].key}`,
       ...(defectIds.length > 0 ? { defectIds } : {}),
     },
     ...(failing.length > 0
-      ? { reason: `${failing.length} B-Rep solid(s) failed strict validity (${totalIssues} total issue(s)).` }
+      ? {
+          reason: nonFiniteGapCount > 0 && failing.every(f => f.valid)
+            ? `${nonFiniteGapCount} B-Rep solid(s) reported a non-finite vertex gap.`
+            : `${failing.length} B-Rep solid(s) failed strict validity (${totalIssues} total issue(s)).`,
+        }
       : {}),
   }];
 }
@@ -593,13 +622,18 @@ export function buildDfmReadinessChecks(
     ];
   }
 
-  const wallPassed = dfm.passedMinWall && (dfm.passedMaxWall !== false);
+  const minWallFinite = Number.isFinite(dfm.globalMinThicknessMM) && Number.isFinite(dfm.minWallThresholdMM);
+  const maxWallFinite = dfm.globalMaxThicknessMM === undefined || Number.isFinite(dfm.globalMaxThicknessMM);
+  const wallPassed = minWallFinite && maxWallFinite && dfm.passedMinWall && (dfm.passedMaxWall !== false);
   const wallDefects: string[] = [];
-  if (!dfm.passedMinWall) wallDefects.push(`${targetId}#thin_wall:${dfm.globalMinThicknessMM}mm`);
-  if (dfm.passedMaxWall === false) wallDefects.push(`${targetId}#thick_wall:${dfm.globalMaxThicknessMM ?? 0}mm`);
+  if (!minWallFinite || !maxWallFinite) wallDefects.push(`${targetId}#non_finite_wall_measurement`);
+  else {
+    if (!dfm.passedMinWall) wallDefects.push(`${targetId}#thin_wall:${dfm.globalMinThicknessMM}mm`);
+    if (dfm.passedMaxWall === false) wallDefects.push(`${targetId}#thick_wall:${dfm.globalMaxThicknessMM ?? 0}mm`);
+  }
 
-  const unreachable = dfm.unreachableFeatureCount ?? 0;
-  const criticalCnc = dfm.criticalCncIssueCount ?? 0;
+  const unreachable = Number.isFinite(dfm.unreachableFeatureCount ?? 0) ? (dfm.unreachableFeatureCount ?? 0) : 1;
+  const criticalCnc = Number.isFinite(dfm.criticalCncIssueCount ?? 0) ? (dfm.criticalCncIssueCount ?? 0) : 1;
   const cncPassed = unreachable === 0 && criticalCnc === 0;
   const cncDefects: string[] = [];
   if (unreachable > 0) cncDefects.push(`${targetId}#unreachable_features:${unreachable}`);
@@ -614,15 +648,22 @@ export function buildDfmReadinessChecks(
       provenance: wallProvenance,
       evidence: {
         metrics: {
-          minWallThresholdMM: dfm.minWallThresholdMM,
-          globalMinThicknessMM: dfm.globalMinThicknessMM,
-          ...(dfm.globalMaxThicknessMM !== undefined ? { globalMaxThicknessMM: dfm.globalMaxThicknessMM } : {}),
+          ...(Number.isFinite(dfm.minWallThresholdMM) ? { minWallThresholdMM: dfm.minWallThresholdMM } : {}),
+          ...(Number.isFinite(dfm.globalMinThicknessMM) ? { globalMinThicknessMM: dfm.globalMinThicknessMM } : {}),
+          ...(dfm.globalMaxThicknessMM !== undefined && Number.isFinite(dfm.globalMaxThicknessMM)
+            ? { globalMaxThicknessMM: dfm.globalMaxThicknessMM }
+            : {}),
+          ...(!minWallFinite || !maxWallFinite ? { validMeasurement: false } : {}),
         },
         targetId,
         ...(wallDefects.length > 0 ? { defectIds: wallDefects } : {}),
       },
       ...(!wallPassed
-        ? { reason: `Measured minimum wall thickness ${dfm.globalMinThicknessMM} mm violates threshold ${dfm.minWallThresholdMM} mm.` }
+        ? {
+            reason: !minWallFinite || !maxWallFinite
+              ? 'DFM wall thickness solver produced a non-finite measurement.'
+              : `Measured minimum wall thickness ${dfm.globalMinThicknessMM} mm violates threshold ${dfm.minWallThresholdMM} mm.`,
+          }
         : {}),
     },
     {
@@ -703,18 +744,19 @@ export function readinessReportToEvidenceReport(
   },
 ): EvidenceReport {
   const checks: EvidenceCheckInput[] = report.checks.map(c => {
+    const isCitedOos = c.status === 'out_of_scope' && c.provenance.kind === 'cited_standard' && Boolean(c.provenance.applicabilityRange);
     const status =
       c.status === 'pass'
         ? 'PASS'
         : c.status === 'fail'
           ? 'FAIL'
-          : c.status === 'not_run'
+          : c.status === 'not_run' || (c.status === 'out_of_scope' && !isCitedOos)
             ? 'NOT_RUN'
             : 'SKIP';
     const metricKey = Object.keys(c.evidence.metrics)[0] ?? 'status';
     const metricVal = Object.keys(c.evidence.metrics).length > 0 ? c.evidence.metrics[metricKey] : c.status;
     const provenance =
-      c.status === 'out_of_scope' && c.provenance.kind === 'cited_standard' && c.provenance.applicabilityRange
+      isCitedOos
         ? {
             ...c.provenance,
             applicabilityRange: Array.isArray(c.provenance.applicabilityRange)
@@ -727,6 +769,7 @@ export function readinessReportToEvidenceReport(
       name: c.name,
       status,
       ...(c.provenanceDeclared ? { provenance } : {}),
+      ...(c.status === 'out_of_scope' && !isCitedOos ? { gap: 'cannot_measure' as const } : {}),
       ...(status === 'PASS' || status === 'FAIL'
         ? {
             observation: {

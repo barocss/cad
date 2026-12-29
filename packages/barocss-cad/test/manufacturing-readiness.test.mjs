@@ -272,15 +272,81 @@ test('cited_standard checks enforce citation + applicabilityRange and return out
   assert.equal(inRangeReport.ready, true);
   assert.equal(inRangeReport.byProvenance.cited_standard.pass, 1);
 
-  // Bridge to EvidenceReport + freshness verification preserves provenance & outOfScopeIds
+  // Bridge to EvidenceReport + strict gate alignment + freshness verification
   const bridged = readinessReportToEvidenceReport(outReport, {
     checkerVersion: 'readiness@1',
     surface: 'validator',
     inputs: { docRevision: 'rev-micro' },
+    strict: true,
   });
   assert.deepEqual(bridged.provenance.outOfScopeIds, ['dfm_wall_thickness']);
+  assert.equal(bridged.gate.passed, false, 'strict EvidenceReport gate MUST fail when a cited_standard check is out_of_scope');
+  assert.ok(bridged.gate.blockingChecks.includes('dfm_wall_thickness'));
   assert.equal(verifyEvidenceReportFreshness(bridged, { inputs: { docRevision: 'rev-micro' } }).fresh, true);
   assert.equal(verifyEvidenceReportFreshness(bridged, { inputs: { docRevision: 'rev-changed' } }).fresh, false);
+});
+
+test('input validation, non-finite metric guards, NaN B-Rep gap, and all-not_applicable suite verdict', () => {
+  // Missing / non-array checks throws structured KernelError('INVALID_INPUT'), never raw TypeError
+  assert.throws(
+    () => evaluateManufacturingReadiness({ target: 'bad', checks: null }),
+    err => isEvidenceError(err) && err.code === 'INVALID_INPUT',
+  );
+  assert.throws(
+    () => evaluateManufacturingReadiness({ target: 'bad', checks: undefined }),
+    err => isEvidenceError(err) && err.code === 'INVALID_INPUT',
+  );
+
+  // Non-finite numeric metric (NaN / Infinity) is rejected with structured KernelError('INVALID_INPUT')
+  assert.throws(
+    () => evaluateManufacturingReadiness({
+      target: 'nan_metric',
+      checks: [{
+        id: 'wall_nan',
+        name: 'Wall Check',
+        category: 'dfm',
+        status: 'pass',
+        provenance: { kind: 'verified_tool', tool: 'solver' },
+        evidence: { metrics: { minWallMM: Number.NaN }, targetId: 'body:p1' },
+      }],
+    }),
+    err => isEvidenceError(err) && err.code === 'INVALID_INPUT',
+  );
+  assert.throws(
+    () => evaluateManufacturingReadiness({
+      target: 'inf_metric',
+      checks: [{
+        id: 'wall_inf',
+        name: 'Wall Check',
+        category: 'dfm',
+        status: 'pass',
+        provenance: { kind: 'verified_tool', tool: 'solver' },
+        evidence: { metrics: { minWallMM: Number.POSITIVE_INFINITY }, targetId: 'body:p1' },
+      }],
+    }),
+    err => isEvidenceError(err) && err.code === 'INVALID_INPUT',
+  );
+
+  // buildBrepReadinessChecks guards NaN maximumVertexGap -> fails cleanly instead of passing or crashing
+  const nanGapChecks = buildBrepReadinessChecks([
+    { key: 'broken_gap', valid: true, issueCount: 0, maximumVertexGap: Number.NaN },
+  ]);
+  const nanGapReport = evaluateManufacturingReadiness({ target: 'nan_gap.bcad', checks: nanGapChecks });
+  assert.equal(nanGapReport.verdict, 'not_ready');
+  assert.equal(nanGapReport.failedChecks[0].checkId, 'brep_manifold');
+  assert.ok(nanGapReport.failedChecks[0].defectIds?.includes('body:broken_gap#non_finite_vertex_gap'));
+
+  // All-not_applicable suite returns verdict: 'incomplete' (not 'unverified_heuristics_only')
+  const allNaReport = evaluateManufacturingReadiness({
+    target: 'all_na.stl',
+    checks: [
+      ...buildBrepReadinessChecks(null, { applicable: false, targetId: 'mesh:all_na' }),
+      ...buildDfmReadinessChecks(null, { applicable: false, targetId: 'mesh:all_na' }),
+    ],
+  });
+  assert.equal(allNaReport.verdict, 'incomplete');
+  assert.equal(allNaReport.ready, false);
+  assert.match(allNaReport.summary, /0 checks passed/);
 });
 
 test('retroactive provenance registry classifies existing checks and defaults unknown checks to heuristic', () => {

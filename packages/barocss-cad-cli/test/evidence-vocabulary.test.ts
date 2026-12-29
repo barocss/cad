@@ -23,7 +23,7 @@ import {
 } from '@barocss/cad';
 import { createBoxBrep } from '@barocss/cad/api';
 import { part } from '@barocss/cad-model/api';
-import { emptyDoc, type StudioDoc } from '@barocss/cad-model/doc';
+import { emptyDoc, withNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { encodeStudioFile } from '@barocss/cad-model/engine/container';
 import {
   checkDocument,
@@ -588,11 +588,53 @@ test('CLI readiness command returns unified verdict for closed vs holed STL and 
       ['dfm_wall_thickness', 'dfm_cnc_machinability'],
     );
 
-    // 6. checkDocument stamps retroactive provenance onto built-in evidence checks
+    // 6. Multi-body .bcad checks ALL bodies (never certifies ready when body #2 violates --min-wall)
+    let multiBodyDoc: StudioDoc = emptyDoc();
+    multiBodyDoc = withNode(multiBodyDoc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] });
+    multiBodyDoc = withNode(multiBodyDoc, { kind: 'extrude', sketch: 0, height: 20 });
+    multiBodyDoc = withNode(multiBodyDoc, { kind: 'sketch', profile: 'rectangle', min: [40, 0], max: [60, 20] });
+    multiBodyDoc = withNode(multiBodyDoc, { kind: 'extrude', sketch: 2, height: 1.0, op: 'new' });
+    const multiPath = join(dir, 'multi-body-thin.bcad');
+    writeFileSync(multiPath, encodeStudioFile(multiBodyDoc));
+
+    const multiRes = await runReadiness(['readiness', multiPath, '--min-wall', '2.0']);
+    assert.equal(multiRes.code, 1, `multi-body with 1mm thin plate MUST fail --min-wall 2.0: ${JSON.stringify(multiRes.payload)}`);
+    assert.equal(multiRes.payload.verdict, 'not_ready');
+    assert.equal(multiRes.payload.ready, false);
+    const thinFail = multiRes.payload.failedChecks.find((c: { checkId: string }) => c.checkId.startsWith('dfm_wall_thickness:'));
+    assert.ok(thinFail, `expected per-body dfm_wall_thickness failure, got: ${JSON.stringify(multiRes.payload.failedChecks)}`);
+    assert.ok(thinFail.targetId.startsWith('body:'));
+    // Body #1 (20x20x20) passed its own dfm_wall_thickness check while body #2 (20x20x1) failed
+    const passedWallChecks = multiRes.payload.checks.filter(
+      (c: { id: string; status: string }) => c.id.startsWith('dfm_wall_thickness:') && c.status === 'pass',
+    );
+    assert.equal(passedWallChecks.length, 1);
+
+    // 7. checkDocument stamps registered provenance on BOTH normal and early eval-error paths,
+    //    while leaving unregistered dynamic IDs (e.g. analysis:fea) unclassified (provenanceDeclared: false)
     const checkRep = await checkDocument(validBoxDoc(), bcadPath, { strict: true });
     assert.equal(checkRep.evidence.provenance.byClass.verified_tool.passed, 2);
     assert.equal(checkRep.evidence.provenance.hasAuthoritativePass, true);
     assert.deepEqual(checkRep.evidence.provenance.unclassifiedIds, []);
+
+    const checkWithAnalysis = await checkDocument(validBoxDoc(), bcadPath, {
+      strict: false,
+      analysis: { kinds: ['fea'], reports: {} },
+    });
+    assert.ok(
+      checkWithAnalysis.evidence.provenance.unclassifiedIds.includes('analysis:fea'),
+      `expected unregistered analysis:fea in unclassifiedIds, got ${JSON.stringify(checkWithAnalysis.evidence.provenance.unclassifiedIds)}`,
+    );
+
+    const brokenDoc: StudioDoc = {
+      ...emptyDoc(),
+      nodes: [{ kind: 'extrude', sketch: 99, height: 10 }],
+    };
+    const earlyErrRep = await checkDocument(brokenDoc, join(dir, 'broken.bcad'), { strict: true });
+    assert.equal(earlyErrRep.ok, false);
+    assert.equal(earlyErrRep.evidence.checks.find(c => c.id === 'evaluation')?.provenance.kind, 'verified_tool');
+    assert.equal(earlyErrRep.evidence.checks.find(c => c.id === 'brep')?.provenance.kind, 'verified_tool');
+    assert.deepEqual(earlyErrRep.evidence.provenance.unclassifiedIds, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
