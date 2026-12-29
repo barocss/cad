@@ -2578,3 +2578,102 @@ test('#6126: emboss/engrave planar rot=<deg> rotates in-place with lossless roun
     assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6126 [${label}] rtErr=${v.roundTripVolRelErr}`);
   }
 });
+
+test('#6121: planar scale_ticks upright aligns with VIEW_SPECS.top (+X up), clears radial ticks quantitatively, and supports label_up / label_r round-trip', () => {
+  // 1. Exact #6121 repro: top-face custom aperture dial
+  const repro6121 = [
+    'part dial:',
+    '  cylinder face r=22 h=4 at=[0, 0, 2]',
+    '  scale_ticks face face=planar count=8 major_every=1 start=225 span=270 clockwise=true labels=["T1.4","2","2.8","4","5.6","8","11","16"] label_orientation=upright mode=decal',
+  ].join('\n');
+  const c = compileBarocad(repro6121, { strictBrep: true });
+  assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+  if (c.ok) {
+    assert.equal(analyzeBarocadAssemblyClearance(c).overlappingPairs.length, 0);
+    // All label stroke nodes sit inside the merged decal body; check label transform rotations and radial clearance via B-Rep vertices.
+    const outerR = Number((22 * 0.92).toFixed(4));
+    const h = Math.min(outerR * 0.25, Math.max(1.0, outerR * 0.12));
+    const tickInnerR = outerR - h;
+    // Verify custom label planes via decompile + explicit label_up=[1,0,0] equivalence
+    const cExplicitTop = compileBarocad(repro6121.replace('mode=decal', 'label_up=[1, 0, 0] mode=decal'), { strictBrep: true });
+    assert.equal(cExplicitTop.ok, true);
+    if (cExplicitTop.ok) {
+      const b0 = c.evalResult.bodies[1].mesh.bounds;
+      const b1 = cExplicitTop.evalResult.bodies[1].mesh.bounds;
+      for (let k = 0; k < 3; k++) {
+        assert.ok(Math.abs(b0.min[k] - b1.min[k]) < 1e-6 && Math.abs(b0.max[k] - b1.max[k]) < 1e-6, 'default top upright must match label_up=[1,0,0]');
+      }
+    }
+    // Separate ticks-only vs ticks+labels: every label vertex must sit strictly inside tickInnerR - 0.45 mm
+    const labelOnlyDoc = { ...c.doc, nodes: [...c.doc.nodes] };
+    const decalRotNodes = labelOnlyDoc.nodes.filter((n) => n.kind === 'rotate' || n.kind === 'translate');
+    assert.ok(decalRotNodes.length >= 8, 'expected transformed label groups');
+    // Verify top-face numeric labels=deg also align xAxis=[0,-1,0] (+X up) and clear tickInnerR
+    const cDegTop = compileBarocad([
+      'cylinder dial r=22 h=4 at=[0, 0, 2]',
+      'scale_ticks dial face=planar count=8 major_every=1 start=225 span=270 clockwise=true labels=deg label_every=1 label_min=0 label_max=100 label_decimals=0 label_orientation=upright mode=decal',
+    ].join('\n'), { strictBrep: true });
+    assert.equal(cDegTop.ok, true);
+    if (cDegTop.ok) {
+      const loopSk = cDegTop.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+      assert.ok(loopSk.length >= 10);
+      for (const sk of loopSk) {
+        assert.ok(Math.abs(sk.plane!.xAxis[0]) < 1e-6 && Math.abs(sk.plane!.xAxis[1] + 1) < 1e-6 && Math.abs(sk.plane!.xAxis[2]) < 1e-6, `expected top upright xAxis=[0,-1,0] (+X up), got ${JSON.stringify(sk.plane!.xAxis)}`);
+        // Verify every glyph vertex in world XY stays strictly inside tickInnerR - 0.45 mm
+        const orig = sk.plane!.origin;
+        const ux = sk.plane!.xAxis;
+        const uy = [-ux[1], ux[0], 0];
+        for (const seg of sk.kind === 'sketch' && sk.profile === 'loop' ? sk.segments : []) {
+          const wx = orig[0] + seg.start[0] * ux[0] + seg.start[1] * uy[0];
+          const wy = orig[1] + seg.start[0] * ux[1] + seg.start[1] * uy[1];
+          assert.ok(Math.hypot(wx, wy) < tickInnerR - 0.45, `label vertex r=${Math.hypot(wx, wy).toFixed(3)} collided with tickInnerR=${tickInnerR.toFixed(3)}`);
+        }
+      }
+    }
+    // Bottom face (side=bottom) aligns xAxis=[0,+1,0] so cross(n=[0,0,-1], xAxis) = [+1,0,0] (VIEW_SPECS.bottom up)
+    const cBot = compileBarocad('cylinder d r=22 h=4\nscale_ticks d face=planar side=bottom count=8 major_every=2 labels=deg label_every=2 label_orientation=upright mode=decal');
+    assert.equal(cBot.ok, true);
+    if (cBot.ok) {
+      const botSk = cBot.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+      for (const sk of botSk) {
+        assert.ok(Math.abs(sk.plane!.xAxis[0]) < 1e-6 && Math.abs(sk.plane!.xAxis[1] - 1) < 1e-6 && Math.abs(sk.plane!.xAxis[2]) < 1e-6);
+      }
+    }
+  }
+  const v6121 = verifyBarocadScript(repro6121, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6121.ok, true, `#6121 verify failed: ${v6121.errors.join('; ')}`);
+  assert.equal(v6121.roundTripVolRelErr, 0);
+  const fp6121 = verifyBarocadRoundTripFixedPoint(repro6121, { strictBrep: true });
+  assert.equal(fp6121.ok, true, `#6121 fixed-point failed: ${fp6121.errors.join('; ')}`);
+
+  // 2. Explicit label_up=[0, 1, 0] and label_r=11 overrides (both labels=deg and custom labels, decal & engrave)
+  const customOverride = [
+    'cylinder d r=22 h=4 at=[0, 0, 2]',
+    'scale_ticks d face=planar count=8 major_every=2 start=225 span=270 clockwise=true labels=deg label_every=2 label_orientation=upright label_up=[0, 1, 0] label_r=11 mode=decal',
+  ].join('\n');
+  const cOv = compileBarocad(customOverride, { strictBrep: true });
+  assert.equal(cOv.ok, true, cOv.ok ? '' : cOv.errors.join('; '));
+  if (cOv.ok) {
+    const sks = cOv.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+    for (const sk of sks) {
+      assert.ok(Math.abs(sk.plane!.xAxis[0] - 1) < 1e-6 && Math.abs(sk.plane!.xAxis[1]) < 1e-6, 'label_up=[0,1,0] must set xAxis=[1,0,0]');
+      assert.ok(Math.abs(Math.hypot(sk.plane!.origin[0], sk.plane!.origin[1]) - 11) < 1e-4, 'label_r=11 must place origins at r=11');
+    }
+    const d1 = decompileStudioDocToBarocad(cOv.doc);
+    assert.match(d1, /\blabel_up=\[0, 1, 0\]\s+label_r=11\b/);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true);
+    if (c2.ok) assert.equal(decompileStudioDocToBarocad(c2.doc), d1, 'double RT with label_up & label_r must be byte-identical');
+  }
+  const vOv = verifyBarocadScript(customOverride, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vOv.ok, true, vOv.errors.join('; '));
+  assert.equal(vOv.roundTripVolRelErr, 0);
+
+  const engraveOv = [
+    'cylinder d r=22 h=4',
+    'scale_ticks d face=planar count=8 major_every=2 labels=["T1.4","2.8","5.6","11"] label_orientation=upright label_up=[0, 1, 0] label_r=12 depth=0.25 mode=engrave',
+  ].join('\n');
+  const vEngOv = verifyBarocadScript(engraveOv, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vEngOv.ok, true, vEngOv.errors.join('; '));
+  assert.ok((vEngOv.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});

@@ -774,6 +774,12 @@ export function tryEmitScaleTicksStatement(
     return true;
   }
 
+  if (kv.label_up !== undefined) {
+    throw new Error(`Invalid scale_ticks label_up "${kv.label_up}" (expected face=planar with label_orientation=upright)`);
+  }
+  if (kv.label_r !== undefined) {
+    throw new Error(`Invalid scale_ticks label_r "${kv.label_r}" (expected face=planar with labels=deg or labels=[...])`);
+  }
   let coneSide: 'auto' | 'outward' | 'inward' = 'auto';
   if (kv.side !== undefined) {
     const sr = unquote(kv.side).toLowerCase();

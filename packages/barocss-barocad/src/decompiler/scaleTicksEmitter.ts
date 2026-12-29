@@ -28,6 +28,8 @@ interface DecalScaleTickEntry {
   readonly span?: number;
   readonly clockwise?: boolean;
   readonly labelOrientation?: 'radial' | 'upright';
+  readonly labelUp?: readonly [number, number, number];
+  readonly labelR?: number;
 }
 
 interface DecalTextEntry {
@@ -109,10 +111,12 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
   const axisArg = spec.axis ? ` axis=${spec.axis}` : '';
   const colorArg = mode === 'decal' && spec.color ? ` color="${spec.color}"` : '';
   const matArg = mode === 'decal' && spec.materialName ? ` material=${spec.materialName}` : '';
+  const labelUpArg = spec.labelUp ? ` label_up=[${fmtNum(spec.labelUp[0])}, ${fmtNum(spec.labelUp[1])}, ${fmtNum(spec.labelUp[2])}]` : '';
+  const labelRArg = spec.labelR !== undefined ? ` label_r=${fmtNum(spec.labelR)}` : '';
   const labelsArg = mode === 'decal' && spec.labels === 'deg'
-    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelMin !== undefined ? ` label_min=${fmtNum(spec.labelMin)}` : ''}${spec.labelMax !== undefined ? ` label_max=${fmtNum(spec.labelMax)}` : ''}${spec.labelDecimals !== undefined ? ` label_decimals=${spec.labelDecimals}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}`
+    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelMin !== undefined ? ` label_min=${fmtNum(spec.labelMin)}` : ''}${spec.labelMax !== undefined ? ` label_max=${fmtNum(spec.labelMax)}` : ''}${spec.labelDecimals !== undefined ? ` label_decimals=${spec.labelDecimals}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}${labelUpArg}${labelRArg}`
     : spec.customLabels && spec.customLabels.length > 0
-      ? ` labels=[${spec.customLabels.map((s) => JSON.stringify(s)).join(', ')}]${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}`
+      ? ` labels=[${spec.customLabels.map((s) => JSON.stringify(s)).join(', ')}]${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}${labelUpArg}${labelRArg}`
       : '';
   return `scale_ticks ${targetId} face=${spec.face ?? 'curved'}${sideArg}${rArg} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${startArg}${spanArg}${cwArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
 }
@@ -276,6 +280,12 @@ export function prepareDecompiledScaleTicks(
         const labelOrientation = hasAnyLabels && (parsed.labelOrientation === 'radial' || parsed.labelOrientation === 'upright')
           ? parsed.labelOrientation
           : undefined;
+        const rawLabelUp = hasAnyLabels && Array.isArray(parsed.labelUp) && parsed.labelUp.length === 3
+          ? [Number(parsed.labelUp[0]), Number(parsed.labelUp[1]), Number(parsed.labelUp[2])] as const
+          : undefined;
+        const labelUp = rawLabelUp && rawLabelUp.every(Number.isFinite) ? rawLabelUp : undefined;
+        const labelRRaw = hasAnyLabels && parsed.labelR !== undefined ? Number(parsed.labelR) : undefined;
+        const labelR = labelRRaw !== undefined && Number.isFinite(labelRRaw) && labelRRaw > 0 ? labelRRaw : undefined;
         decalEntries.push({
           targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
           ...(face ? { face } : {}),
@@ -300,6 +310,8 @@ export function prepareDecompiledScaleTicks(
           ...(labelMax !== undefined ? { labelMax } : {}),
           ...(labelDecimals !== undefined ? { labelDecimals } : {}),
           ...(labelOrientation ? { labelOrientation } : {}),
+          ...(labelUp ? { labelUp } : {}),
+          ...(labelR !== undefined ? { labelR } : {}),
         });
         for (const u of collectExclusiveUpstream(nodes, decalIdx, refCounts)) folded.add(u);
       } catch {
@@ -351,6 +363,17 @@ export function prepareDecompiledScaleTicks(
     const labelSizeVal = v.labelSize !== undefined ? Number(v.labelSize) : undefined;
     const labelSize = customLabels && labelSizeVal !== undefined && Number.isFinite(labelSizeVal) ? labelSizeVal : undefined;
     const labelOrientation = customLabels && (v.labelOrientation === 'radial' || v.labelOrientation === 'upright') ? v.labelOrientation : undefined;
+    let labelUp: readonly [number, number, number] | undefined;
+    if (customLabels && typeof v.labelUpJson === 'string') {
+      try {
+        const arr = JSON.parse(v.labelUpJson) as unknown;
+        if (Array.isArray(arr) && arr.length === 3 && arr.every((x) => typeof x === 'number' && Number.isFinite(x))) {
+          labelUp = [arr[0], arr[1], arr[2]];
+        }
+      } catch { /* ignore malformed */ }
+    }
+    const labelRVal = customLabels && v.labelR !== undefined ? Number(v.labelR) : undefined;
+    const labelR = labelRVal !== undefined && Number.isFinite(labelRVal) && labelRVal > 0 ? labelRVal : undefined;
     engraveOpByNodeIdx.set(i, {
       ...(face ? { face } : {}),
       ...(side ? { side } : {}),
@@ -368,6 +391,8 @@ export function prepareDecompiledScaleTicks(
       ...(labelEvery !== undefined ? { labelEvery } : {}),
       ...(labelSize !== undefined ? { labelSize } : {}),
       ...(labelOrientation ? { labelOrientation } : {}),
+      ...(labelUp ? { labelUp } : {}),
+      ...(labelR !== undefined ? { labelR } : {}),
     });
     for (const u of collectExclusiveUpstream(nodes, n.tool.node, refCounts)) folded.add(u);
     // Alias the engraved body's terminal name/color/material onto the host parent node so decompile preserves its ID.
