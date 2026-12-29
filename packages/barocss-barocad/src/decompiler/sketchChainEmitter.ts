@@ -175,7 +175,7 @@ export function tryEmitMixedCurveChainLines(
 ): string[] | null {
   if (sk.segments.length < 1) return null;
   const hasCurve = sk.segments.some((s) => s.kind === 'arc' || s.kind === 'nurbs');
-  if (!hasCurve) return null;
+  if (!hasCurve && sk.closed !== false) return null;
   for (const s of sk.segments) {
     if (s.kind === 'line' || s.kind === 'arc' || isUnitWeightNurbs(s)) continue;
     if (
@@ -579,8 +579,11 @@ export function tryDecompileMixedCurveSweepPath(
     const r = chord / (2 * sinHalf);
     if (!Number.isFinite(r) || r <= 0) return null;
     const cw = cross < 0;
-    const large = alpha > Math.PI + 1e-5;
-    lines.push(`  arc to=[${fmtNum(p3[0])}, ${fmtNum(p3[1])}] r=${fmtNum(r)}${cw ? ' cw=true' : ''}${large ? ' large=true' : ''}`);
+    const uInX = vx1 / l1;
+    const uInY = vy1 / l1;
+    const cx = p0[0] + r * (cw ? uInY : -uInY);
+    const cy = p0[1] + r * (cw ? -uInX : uInX);
+    lines.push(formatArcChainLine(p0[0], p0[1], p3[0], p3[1], cx, cy, cw, alpha, r));
   }
   return { planeName, origin, rot, lines };
 }

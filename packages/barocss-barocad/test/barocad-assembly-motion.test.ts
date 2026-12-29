@@ -2176,3 +2176,52 @@ test('#6000: render: isolate resolves unique short body names, part prefixes, an
     if (iso && iso !== 'none') assert.deepEqual(iso.targets, ['asm_demo.core']);
   }
 });
+
+test('#6045: tour step isolate accepts unique short body names, remaps body IDs on decompile round-trip, and lists candidates on unknown/ambiguous targets', () => {
+  const baseTourSrc = (isoTarget: string) => [
+    'material metal base="#cfd4da" metalness=0.92 roughness=0.22',
+    'material brass base="#d4b260" metalness=0.96 roughness=0.18',
+    'part demo:',
+    '  box housing size=[60, 40, 24] at=[0, 0, 12] material=metal',
+    '  fillet housing r=3 edges=all',
+    '  cylinder knob r=10 h=10 at=[12, 0, 29] material=brass',
+    'tour:',
+    '  step "Overview":',
+    '    camera iso',
+    '  step "Top Control":',
+    '    camera az=-60 el=45',
+    `    isolate ${isoTarget}`,
+  ].join('\n');
+
+  // 1. Full ID (demo.knob), unique short name (knob), and part prefix (demo) all compile and round-trip losslessly
+  for (const tgt of ['demo.knob', 'knob', 'demo'] as const) {
+    const src = baseTourSrc(tgt);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6045 isolate ${tgt} failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6045 isolate ${tgt} rtErr=${v.roundTripVolRelErr}`);
+  }
+
+  // 2. Multi-instance placed parts preserve qualified instance.body targets across round-trip
+  const instTourSrc = [
+    'part unit:',
+    '  cylinder knob r=8 h=10 at=[0, 0, 5]',
+    'place unit as left_u at=[-25, 0, 0]',
+    'place unit as right_u at=[25, 0, 0]',
+    'tour:',
+    '  step "Left":',
+    '    camera iso',
+    '    isolate left_u.knob',
+  ].join('\n');
+  const vInst = verifyBarocadScript(instTourSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vInst.ok, true, `#6045 multi-instance tour failed: ${vInst.errors.join('; ')}`);
+  assert.ok((vInst.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 3. Ambiguous short name and unknown target fail clearly with candidate lists
+  const ambig = compileBarocad(instTourSrc.replace('isolate left_u.knob', 'isolate knob'));
+  assert.equal(ambig.ok, false);
+  if (!ambig.ok) assert.match(ambig.errors.join('; '), /ambiguous.*candidates:.*left_u\.knob.*right_u\.knob/i);
+
+  const missing = compileBarocad(baseTourSrc('bogus'));
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.match(missing.errors.join('; '), /Unknown isolate target "bogus".*candidates:.*demo\.knob/i);
+});

@@ -406,6 +406,14 @@ function extractFilletedPolylineCorners(
     const tEnd = cp[endSpan * 3 + 3];
     const uIn = firstArc.uIn;
     const uOut = prevArc.uOut;
+    if (startSpan > 0 && isStraightSpan(startSpan - 1)) {
+      const uPrev = unitVec(cp[(startSpan - 1) * 3], cp[startSpan * 3]);
+      if (!uPrev || dot3(uPrev, uIn) < 1 - 1e-10) return null;
+    }
+    if (endSpan + 1 < spanCount && isStraightSpan(endSpan + 1)) {
+      const uNext = unitVec(cp[(endSpan + 1) * 3], cp[(endSpan + 1) * 3 + 3]);
+      if (!uNext || dot3(uOut, uNext) < 1 - 1e-10) return null;
+    }
     const cosTheta = Math.max(-1, Math.min(1, dot3(uIn, uOut)));
     const theta = Math.acos(cosTheta);
     if (!(theta > 1e-4 && theta < Math.PI - 1e-3)) return null;
@@ -452,7 +460,7 @@ export function tryDecompileFilletedPolylinePath(
   if (!extracted) return null;
   const inferredR = extracted.radii[0];
   for (let i = 1; i < extracted.radii.length; i++) {
-    if (Math.abs(extracted.radii[i] - inferredR) > 1e-2 * Math.max(1, inferredR)) {
+    if (Math.abs(extracted.radii[i] - inferredR) > 1e-5 * Math.max(1, inferredR)) {
       return null;
     }
   }
@@ -509,7 +517,7 @@ export function tryDetectRoundedPolygonLoop(
       const rEnd = Math.hypot(r1x, r1y);
       if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-3 * Math.max(1, r)) return null;
       if (inferredR === null) inferredR = r;
-      else if (Math.abs(r - inferredR) > 1e-3 * Math.max(1, inferredR)) return null;
+      else if (Math.abs(r - inferredR) > 1e-5 * Math.max(1, inferredR)) return null;
       const sgn = seg.direction === 'ccw' ? 1 : -1;
       const uIn: [number, number] = [(-sgn * r0y) / r, (sgn * r0x) / r];
       const uOut: [number, number] = [(-sgn * r1y) / r, (sgn * r1x) / r];
@@ -613,7 +621,7 @@ export function tryDetectFilletedOpenPathLoop(
       const rEnd = Math.hypot(r1x, r1y);
       if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-3 * Math.max(1, r)) return null;
       if (inferredR === null) inferredR = r;
-      else if (Math.abs(r - inferredR) > 1e-3 * Math.max(1, inferredR)) return null;
+      else if (Math.abs(r - inferredR) > 1e-5 * Math.max(1, inferredR)) return null;
       const sgn = seg.direction === 'ccw' ? 1 : -1;
       const uIn: [number, number] = [(-sgn * r0y) / r, (sgn * r0x) / r];
       const uOut: [number, number] = [(-sgn * r1y) / r, (sgn * r1x) / r];
@@ -648,7 +656,7 @@ export function tryDetectFilletedOpenPathLoop(
     if (i + 1 < segs.length) {
       const nxt = infos[i + 1];
       const dotTangents = cur.uOut[0] * nxt.uIn[0] + cur.uOut[1] * nxt.uIn[1];
-      if (dotTangents < 1 - 1e-4) return null;
+      if (dotTangents < 1 - 1e-10) return null;
     }
     if (cur.cornerPt) {
       points.push(cur.cornerPt);

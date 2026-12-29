@@ -168,7 +168,6 @@ export function emitDecompiledMaterialsAndRender(
 
   if (matMeta['barocad:syntheticRender'] === 'true') {
     emitCalloutsFromMeta(matMeta, lines);
-    emitDecompiledTours(matMeta, lines, doc.parameterMeta);
     return materialByKey;
   }
 
@@ -264,9 +263,64 @@ export function emitDecompiledMaterialsAndRender(
     lines.push('');
   }
   emitCalloutsFromMeta(matMeta, lines);
-  emitDecompiledTours(matMeta, lines, doc.parameterMeta);
 
   return materialByKey;
+}
+
+export function emitDecompiledToursSection(
+  doc: StudioDoc,
+  bodyIdOfNode: ReadonlyMap<number, string>,
+  usedIds: ReadonlySet<string>,
+  partPrefixToBodyId: ReadonlyMap<string, string>,
+  partPrefixToBodyIds: ReadonlyMap<string, readonly string[]>,
+  lines: string[],
+): void {
+  const matMeta = doc.render?.materials;
+  if (!matMeta || typeof matMeta['barocad:tours'] !== 'string') return;
+  const origNameToEmitted = new Map<string, string>();
+  if (doc.bodies && doc.nodes) {
+    const sides = ['solid', 'negative', 'positive'] as const;
+    for (const [nodeIdx, emittedId] of bodyIdOfNode) {
+      if (nodeIdx < 0 || nodeIdx >= doc.nodes.length) continue;
+      for (const side of sides) {
+        const bKey = bodyKey({ node: nodeIdx, side }, doc.nodes);
+        const origName = doc.bodies[bKey]?.name;
+        if (origName && !origNameToEmitted.has(origName)) {
+          origNameToEmitted.set(origName, emittedId);
+        }
+      }
+    }
+  }
+  const remapIsolateTarget = (raw: string): readonly string[] => {
+    const trimmed = raw.trim();
+    const direct = origNameToEmitted.get(trimmed);
+    if (direct) return [direct];
+    if (usedIds.has(trimmed)) return [trimmed];
+    const multi = partPrefixToBodyIds.get(trimmed);
+    if (multi && multi.length > 0) {
+      return multi.every((id) => id.startsWith(`${trimmed}_`) || id.startsWith(`${trimmed}.`))
+        ? [trimmed]
+        : multi;
+    }
+    const single = partPrefixToBodyId.get(trimmed);
+    if (single) return [single];
+    const sanitized = trimmed.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+    if (sanitized && usedIds.has(sanitized)) return [sanitized];
+    if (!trimmed.includes('.')) {
+      const suffixHits: string[] = [];
+      for (const [origName, emittedId] of origNameToEmitted) {
+        if (origName.endsWith(`.${trimmed}`)) suffixHits.push(emittedId);
+      }
+      if (suffixHits.length === 1) return [suffixHits[0]];
+    }
+    return [trimmed];
+  };
+  const tourLines: string[] = [];
+  emitDecompiledTours(matMeta, tourLines, doc.parameterMeta, remapIsolateTarget);
+  if (tourLines.length > 0) {
+    lines.push('');
+    lines.push(...tourLines);
+  }
 }
 
 function emitCalloutsFromMeta(matMeta: Readonly<Record<string, string>>, lines: string[]): void {
