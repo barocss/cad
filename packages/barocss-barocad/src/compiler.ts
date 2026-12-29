@@ -239,6 +239,12 @@ export function compileBarocad(
     }
   }
 
+  for (const chk of checks) {
+    if (!chk.passed) {
+      warnings.push(`Check failed: ${chk.expr} (actual lhs=${chk.lhs}, rhs=${chk.rhs})`);
+    }
+  }
+
   attachSimulationStudiesToDoc(doc, studiesList, evalRes.bodies[0].key);
 
   for (const body of evalRes.bodies) {

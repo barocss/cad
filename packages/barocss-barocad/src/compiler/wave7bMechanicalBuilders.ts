@@ -46,7 +46,7 @@ const PLACE_KEYS = ['axis', 'at', 'rot', 'color', 'material'] as const;
 const ks = (fields: readonly string[]): ReadonlySet<string> => new Set([...fields, ...PLACE_KEYS]);
 
 const VALID_KEYS = {
-  internal_gear: ks(['teeth', 'n', 'module', 'm', 'face', 'rim', 'helix_angle', 'hand', 'pressure_angle', 'profile_shift', 'reduction', 'cutter_teeth', 'cutter_shift', 'cutter_tip_r']),
+  internal_gear: ks(['teeth', 'n', 'module', 'm', 'face', 'rim', 'od', 'rim_t', 'helix_angle', 'hand', 'pressure_angle', 'profile_shift', 'reduction', 'cutter_teeth', 'cutter_shift', 'cutter_tip_r']),
   pipe_flange: ks(['style', 'od', 't', 'bore', 'bcd', 'bolt_count', 'bolt_d', 'rf_d', 'rf_h', 'hub', 'hub_d', 'hub_h', 'neck_d']),
   lobed_knob: ks(['od', 'grip_h', 'lobes', 'scallop_r', 'scallop_d', 'hub_d', 'hub_h', 'bore', 'bore_depth', 'pocket_side', 'hex_af', 'hex_depth', 'top_chamfer']),
   ratchet_wheel: ks(['od', 'teeth', 'tooth_d', 't', 'tip_land', 'rake', 'hand', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d']),
@@ -243,7 +243,9 @@ function buildInternalGear(kv: Kv, env: Env): (u: { from?: number; rotation?: nu
     throw new Error(`internal_gear module must be in (0, 100] mm (got ${modRaw})`);
   }
   const faceWidth = reqLen(kv, 'face', env, 'internal_gear');
-  const rim = reqLen(kv, 'rim', env, 'internal_gear');
+  const rimKeys = ['rim', 'od', 'rim_t'].filter((k) => kv[k] !== undefined);
+  if (rimKeys.length === 0) throw new Error('internal_gear requires rim=<od> (or od=<od> or rim_t=<wall>)');
+  if (rimKeys.length > 1) throw new Error(`internal_gear cannot combine ${rimKeys.join(' and ')}`);
   const helixAngle = kv.helix_angle !== undefined ? evalAngleExpr(kv.helix_angle, env, 'internal_gear helix_angle') : 0;
   if (!Number.isFinite(helixAngle) || Math.abs(helixAngle) >= 60) {
     throw new Error(`internal_gear helix_angle must be in (-60, 60) degrees (got ${kv.helix_angle})`);
@@ -258,6 +260,16 @@ function buildInternalGear(kv: Kv, env: Env): (u: { from?: number; rotation?: nu
   const profileShift = kv.profile_shift !== undefined ? evalScalarExpr(kv.profile_shift, env, 'internal_gear profile_shift') : undefined;
   if (profileShift !== undefined && (!Number.isFinite(profileShift) || profileShift < -0.5 || profileShift > 0.75)) {
     throw new Error(`internal_gear profile_shift must be in [-0.5, 0.75] (got ${kv.profile_shift})`);
+  }
+  let rim: number;
+  if (kv.rim_t !== undefined) {
+    const rimT = reqLen(kv, 'rim_t', env, 'internal_gear');
+    if (rimT < mod) throw new Error(`internal_gear rim_t (${rimT} mm) must be at least module (${mod} mm) beyond the root circle`);
+    const mt = helical ? mod / Math.cos((helixAngle * Math.PI) / 180) : mod;
+    const rf = (mt * teeth) / 2 + (1.25 + (profileShift ?? 0)) * mod;
+    rim = Math.ceil(2 * (rf + rimT) * 1e6) / 1e6;
+  } else {
+    rim = reqLen(kv, kv.od !== undefined ? 'od' : 'rim', env, 'internal_gear');
   }
   const thicknessReduction = optLen(kv, 'reduction', env, 'internal_gear', true);
   let cutter: { teeth: number; shift?: number; tipRadius?: number } | undefined;

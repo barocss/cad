@@ -479,10 +479,12 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       const rimDiameter = f.rimDiameter === undefined ? 14 : dim(f.rimDiameter as CadPartDim, 'rimDiameter', true);
       const spokeCount = f.spokeCount === undefined ? 3 : Number(f.spokeCount);
       if (!Number.isInteger(spokeCount)) fail('PARAMETER', 'handwheel spokeCount must be an integer');
-      const spokeWidth = f.spokeWidth === undefined ? 10 : dim(f.spokeWidth as CadPartDim, 'spokeWidth', true);
-      const spokeThickness = f.spokeThickness === undefined ? 8 : dim(f.spokeThickness as CadPartDim, 'spokeThickness', true);
       const hubDiameter = f.hubDiameter === undefined ? 28 : dim(f.hubDiameter as CadPartDim, 'hubDiameter', true);
       const hubHeight = f.hubHeight === undefined ? 24 : dim(f.hubHeight as CadPartDim, 'hubHeight', true);
+      const spokeWidth = f.spokeWidth === undefined ? Math.min(10, Math.max(4, hubDiameter - 2)) : dim(f.spokeWidth as CadPartDim, 'spokeWidth', true);
+      const spokeThickness = f.spokeThickness === undefined
+        ? Math.min(8, Number((rimDiameter * 0.65).toFixed(4)), Number((hubHeight - 1.5).toFixed(4)))
+        : dim(f.spokeThickness as CadPartDim, 'spokeThickness', true);
       const boreDiameter = f.boreDiameter === undefined ? 12 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
       const keywayWidth = f.keywayWidth === undefined ? 0 : dim(f.keywayWidth as CadPartDim, 'keywayWidth');
       const keywayDepth = f.keywayDepth === undefined ? 0 : dim(f.keywayDepth as CadPartDim, 'keywayDepth');

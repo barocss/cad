@@ -460,6 +460,7 @@ export interface DecalScaleTicksMeta {
 }
 
 export interface DecalTextMeta {
+  readonly op?: 'emboss' | 'engrave';
   readonly text: string;
   readonly depth: number;
   readonly size: number;

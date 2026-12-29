@@ -4331,3 +4331,52 @@ test('#5920 emboss mode=decal validates actual planar face bounds, rounded corne
     assert.equal(boxHoleClear.warnings.length, 0);
   }
 });
+
+test('#5924, #5922, #5930, #5964, #5948 diagnostics classification and validation bounds', () => {
+  // #5924: Round-trip metadata mismatches classify as roundtrip_mismatch (never syntax_error)
+  assert.equal(classifyBarocadError('Round-trip mates metadata mismatch: 0 !== 1').kind, 'roundtrip_mismatch');
+  assert.equal(classifyBarocadError('Round-trip checks metadata mismatch: 0 !== 2').kind, 'roundtrip_mismatch');
+
+  // #5922: Failed check constraints classify as check_failed in both warning & error channels
+  const chkWarn = classifyBarocadWarning('Check failed: clearance(a, b) > 20 (actual lhs=5, rhs=20)');
+  assert.equal(chkWarn.kind, 'check_failed');
+  assert.equal(chkWarn.severity, 'warning');
+  const chkErr = classifyBarocadError('Check failed: clearance(a, b) > 20 (actual lhs=5, rhs=20)');
+  assert.equal(chkErr.kind, 'check_failed');
+  assert.equal(chkErr.severity, 'error');
+
+  // #5930: engrave/emboss color/material without mode=decal -> invalid_params; "does not support" -> unsupported
+  const engColorBad = compileBarocad('box b size=[40,40,10]\nengrave b text="X" depth=0.5 color="#ffffff"');
+  assert.equal(engColorBad.ok, false);
+  if (!engColorBad.ok) assert.equal(engColorBad.diagnostic?.kind, 'invalid_params');
+  assert.equal(classifyBarocadError('Line 5: feature does not support option foo').kind, 'unsupported');
+
+  // #5964: keyway missing face -> unknown_reference; keyway geometric refusals -> geometry_refused
+  assert.equal(classifyBarocadError('Line 4: keyway could not find bore face "curved" on "sh"').kind, 'unknown_reference');
+  assert.equal(classifyBarocadError('Line 4: keyway could not find cylindrical bore or shaft face "nope" on "sh"').kind, 'unknown_reference');
+  const kwBox = compileBarocad('box b size=[20,20,20]\nkeyway b w=4 depth=2');
+  assert.equal(kwBox.ok, false);
+  if (!kwBox.ok) assert.equal(kwBox.diagnostic?.kind, 'geometry_refused');
+  const kwHollowBreak = compileBarocad('cylinder h r=10 h=30 axis=z\nhole h d=14 through=true at=[0,0,15] axis=z\nkeyway h w=4 depth=3.5 face=outer');
+  assert.equal(kwHollowBreak.ok, false);
+  if (!kwHollowBreak.ok) assert.equal(kwHollowBreak.diagnostic?.kind, 'geometry_refused');
+
+  // #5948: internal_gear [RIM_INTERSECTION] -> geometry_refused; rim+rim_t conflict -> unsupported; handwheel explicit spoke_t -> invalid_params
+  const igRimSmall = compileBarocad('internal_gear ring teeth=36 module=2.0 face=10 rim=6');
+  assert.equal(igRimSmall.ok, false);
+  if (!igRimSmall.ok) {
+    assert.equal(igRimSmall.diagnostic?.kind, 'geometry_refused');
+    assert.match(igRimSmall.diagnostic?.remediation?.hint ?? '', /rim_t=/);
+  }
+  const igConflict = compileBarocad('internal_gear ring teeth=36 module=2.0 face=10 rim=90 rim_t=6');
+  assert.equal(igConflict.ok, false);
+  const igThinWall = compileBarocad('internal_gear ring teeth=36 module=2.0 face=10 rim_t=1');
+  assert.equal(igThinWall.ok, false);
+  const hwBadSpoke = compileBarocad('handwheel hw od=80 rim_d=10 spoke_t=9');
+  assert.equal(hwBadSpoke.ok, false);
+  if (!hwBadSpoke.ok) assert.equal(hwBadSpoke.diagnostic?.kind, 'invalid_params');
+
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('{rim=<outer_diam>|rim_t=<wall>}'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

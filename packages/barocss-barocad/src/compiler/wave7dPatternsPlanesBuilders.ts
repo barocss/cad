@@ -425,10 +425,17 @@ function emitFillFeaturePattern(raw: string, env: Readonly<Record<string, number
   }
   const anchor = parsePoint2(kv.anchor, env, 'fill_feature_pattern anchor');
   const spacing = parsePosLen(kv.spacing, env, 'fill_feature_pattern spacing');
-  const count = parseIntInRange(kv.count, env, 'fill_feature_pattern count', 1, 64);
-  const spacing2 = parsePosLen(kv.spacing2, env, 'fill_feature_pattern spacing2');
-  const count2 = parseIntInRange(kv.count2, env, 'fill_feature_pattern count2', 1, 64);
+  const spacing2 = kv.spacing2 !== undefined ? parsePosLen(kv.spacing2, env, 'fill_feature_pattern spacing2') : spacing;
   const margin = parseOptNonNegLen(kv.margin, env, 'fill_feature_pattern margin');
+  const m = margin ?? 0;
+  const maxX = Math.max(...points.map((p) => p[0])), maxY = Math.max(...points.map((p) => p[1]));
+  let count = kv.count !== undefined ? parseIntInRange(kv.count, env, 'fill_feature_pattern count', 1, 64) : Math.max(1, Math.min(64, Math.floor(Math.max(0, maxX - anchor[0] - m) / spacing) + 1));
+  let count2 = kv.count2 !== undefined ? parseIntInRange(kv.count2, env, 'fill_feature_pattern count2', 1, 64) : Math.max(1, Math.min(64, Math.floor(Math.max(0, maxY - anchor[1] - m) / spacing2) + 1));
+  if (count * count2 > 64 && (kv.count === undefined || kv.count2 === undefined)) {
+    if (kv.count !== undefined) count2 = Math.max(1, Math.floor(64 / count));
+    else if (kv.count2 !== undefined) count = Math.max(1, Math.floor(64 / count2));
+    else { count = Math.max(1, Math.min(64, Math.floor(count * Math.sqrt(64 / (count * count2))))); count2 = Math.max(1, Math.min(64, Math.floor(64 / count))); }
+  }
   const source = resolveOptionalSource(kv, localBodies, 'fill_feature_pattern');
   const node: ModelNode = {
     kind: 'fill-feature-pattern',

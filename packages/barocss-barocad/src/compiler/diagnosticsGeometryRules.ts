@@ -21,6 +21,7 @@ export interface GeometryRefusalResult {
   readonly remediation: {
     readonly action: 'adjust_value' | 'replace_reference';
     readonly parameter?: string;
+    readonly suggestedParameter?: string;
     readonly suggestedValue?: number;
     readonly candidates?: readonly string[];
     readonly hint: string;
@@ -312,7 +313,16 @@ export function matchSpecificGeometryRefusal(
   if (/\[RIM_INTERSECTION\]/i.test(msg)) {
     const mRim = msg.match(/at least\s*Ø\s*(\d+(?:\.\d+)?)/i);
     const sv = mRim ? Number(mRim[1]) : undefined;
-    return geomRefused(sv !== undefined ? `Increase rim (outer diameter, not wall thickness) to at least ${sv} mm.` : 'Increase rim (outer diameter >= root_d + 4 mm).', 'rim', Number.isFinite(sv) ? sv : undefined);
+    return geomRefused(sv !== undefined ? `Increase rim (outer diameter, not wall thickness) to at least ${sv} mm (or use rim_t=<wall>).` : 'Increase rim (outer diameter >= root_d + 4 mm, or use rim_t=<wall>).', 'rim', Number.isFinite(sv) ? sv : undefined);
+  }
+  if (/\b(?:emboss|engrave)\s+color\/material requires mode=decal\b/i.test(msg)) {
+    return { kind: 'invalid_params', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', parameter: 'mode', suggestedParameter: 'decal', candidates: ['decal'], hint: 'Add mode=decal when specifying color= or material= on emboss/engrave.' } };
+  }
+  if (/\[KEY_FIT\]|\bkeyway target "[^"]+" has (?:no cylindrical|\d+ bores)\b/i.test(msg)) {
+    return geomRefused('Target a body with a valid cylindrical bore or external shaft face, and ensure keyway w= and depth= stay within the wall/chord limits.', 'depth');
+  }
+  if (/\bhandwheel\s+\w+\s+(?:must|leaves less than)\b/i.test(msg)) {
+    return invalidParam('Adjust handwheel dimensions (od, rim_d, spoke_w, spoke_t, hub_d, hub_h, bore, handle_h) so all proportions fit.');
   }
   if (/\bcould not determine local wall thickness\b.*\bspecify an explicit cut depth\b/i.test(msg)) {
     return geomRefused('Specify an explicit depth=<mm> option because local wall thickness could not be probed automatically.', 'depth');

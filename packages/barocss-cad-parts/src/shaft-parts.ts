@@ -40,7 +40,7 @@ const mm = (x: number) => +x.toFixed(6);
 /** The shaft as placed: its report and the map from its own frame (axis +Z) into the part. */
 export interface PlacedShaft { readonly report: ShaftReport; readonly place: BrepAffine }
 /** A hub keyway as cut: its sizes, the bore's axis and the keyway's direction from it. */
-export interface KeywayReport { readonly face: string; readonly width: number; readonly depth: number; readonly boreRadius: number; readonly floorRadius: number; readonly openSlot?: boolean; readonly axisPoint: Point; readonly axis: Point; readonly direction: Point; readonly angle: number; readonly from: number; readonly to: number }
+export interface KeywayReport { readonly face: string; readonly width: number; readonly depth: number; readonly boreRadius: number; readonly floorRadius: number; readonly external?: boolean; readonly openSlot?: boolean; readonly axisPoint: Point; readonly axis: Point; readonly direction: Point; readonly angle: number; readonly from: number; readonly to: number }
 export interface KeyFitClasses { readonly tables: readonly FitTable[]; readonly key: string; readonly seat?: string; readonly hub?: string }
 export interface KeyReport {
   readonly keyseat: number; readonly width: number; readonly height: number; readonly length: number; readonly ends: 'round' | 'square';
@@ -69,20 +69,28 @@ const unit = (a: Point): Point => { const n = Math.hypot(...a); return [a[0] / n
 /** A bore's reference direction square to its axis: +X projected, else +Y. */
 function reference(a: Point): Point { const x: Point = [1, 0, 0], y: Point = [0, 1, 0], r = Math.abs(dot(a, x)) < 0.9 ? x : y; return unit(sub(r, scl(a, dot(r, a)))); }
 
-/** The hub's keyway cut into `target` at its bore face. */
+/** The hub's or external shaft's keyway cut into `target` at its cylindrical bore or shaft face. */
 export function keywayCut(target: Brep, spec: { readonly face: string; readonly width: number; readonly depth: number; readonly angle?: number; readonly allowOpenSlot?: boolean }, id: string): { readonly brep: Brep; readonly report: KeywayReport } {
   const face = target.faces.find(f => f.name === spec.face) ?? target.faces.find(f => f.name?.replace(/#\d+$/, '') === spec.face) ?? target.faces.find(f => f.id === spec.face);
-  if (!face) return fail('INVALID_INPUT', `no face ${spec.face} on the hub`);
+  if (!face) return fail('INVALID_INPUT', `no face ${spec.face} on the target body`);
   const g = faceGeometry(face);
-  if (g.kind !== 'cylinder' || g.out !== -1) fail('KEY_FIT', `${spec.face} is not a bore (a cylindrical hole's face): a keyway is cut into a hub's bore`);
-  const cyl = g as Extract<typeof g, { kind: 'cylinder' }>, b = pos(spec.width, 'the keyway\'s width'), t2 = pos(spec.depth, 'the keyway\'s depth'), r = cyl.r, a = unit([...cyl.a] as Point);
-  if (!(b < 2 * r)) fail('KEY_FIT', `a keyway ${b} mm wide is no narrower than its Ø${mm(2 * r)} bore`);
+  if (g.kind !== 'cylinder' || (g.out !== -1 && g.out !== 1)) fail('KEY_FIT', `${spec.face} is not a cylindrical bore or shaft face: a keyway requires a cylindrical face`);
+  const cyl = g as Extract<typeof g, { kind: 'cylinder' }>, isExternal = cyl.out === 1;
+  const b = pos(spec.width, 'the keyway\'s width'), t2 = pos(spec.depth, 'the keyway\'s depth'), r = cyl.r, a = unit([...cyl.a] as Point);
+  if (isExternal) {
+    if (!(t2 < r)) fail('KEY_FIT', `keyway depth ${mm(t2)} mm reaches or exceeds the Ø${mm(2 * r)} shaft's radius ${mm(r)} mm`);
+    const floorHalf = Math.sqrt(r * r - (r - t2) ** 2);
+    if (!(b < 2 * floorHalf)) fail('KEY_FIT', `a keyway ${b} mm wide is no narrower than the Ø${mm(2 * r)} shaft's chord ${mm(2 * floorHalf)} mm at depth ${mm(t2)} mm`);
+  } else if (!(b < 2 * r)) {
+    fail('KEY_FIT', `a keyway ${b} mm wide is no narrower than its Ø${mm(2 * r)} bore`);
+  }
   // The face's extent along its axis (its loops' vertices).
   const loops = new Set(face.loops), edges = new Map(target.edges.map(e => [e.id, e])), verts = new Map(target.vertices.map(v => [v.id, v.point]));
   let lo = Infinity, hi = -Infinity;
   for (const c of target.coedges) if (loops.has(c.loop)) for (const v of edges.get(c.edge)!.vertices) { const s = dot(sub(verts.get(v)!, cyl.c as Point), a); lo = Math.min(lo, s); hi = Math.max(hi, s); }
   const deg = spec.angle ?? 0, u0 = reference(a), u = unit(add(scl(u0, Math.cos(deg * Math.PI / 180)), scl(cross(a, u0), Math.sin(deg * Math.PI / 180)))), v = cross(a, u);
-  // Check adjacent cylindrical holes for cavity breakthrough before cutting.
+  const floorR = isExternal ? r - t2 : r + t2;
+  // Check adjacent (or coaxial, for hollow external shafts) cylindrical holes for cavity breakthrough before cutting.
   if (!spec.allowOpenSlot) {
     for (const other of target.faces) {
       if (other.id === face.id) continue;
@@ -92,8 +100,8 @@ export function keywayCut(target: Brep, spec: { readonly face: string; readonly 
       const parallel = Math.abs(dot(oa, a)) > 1 - 1e-6;
       const diff = sub(og.c as Point, cyl.c as Point);
       const du = dot(diff, u), dv = dot(diff, v);
-      // Skip coaxial segments of the same bore.
-      if (parallel && Math.hypot(du, dv) <= 1e-4) continue;
+      // Skip coaxial segments of the same internal bore; never skip coaxial bores inside a hollow external shaft.
+      if (!isExternal && parallel && Math.hypot(du, dv) <= 1e-4) continue;
       // Check axial span of `other` along `a`.
       const oLoops = new Set(other.loops);
       let oLo = Infinity, oHi = -Infinity;
@@ -103,32 +111,47 @@ export function keywayCut(target: Brep, spec: { readonly face: string; readonly 
       }
       if (oHi <= lo + 1e-6 || oLo >= hi - 1e-6) continue;
       if (parallel) {
-        // Closest point in the keyway slot rectangle u in [r, r + t2], v in [-b/2, b/2] to (du, dv).
-        const cu = Math.max(r, Math.min(r + t2, du));
+        // Closest point in the keyway slot rectangle u in [uLo, uHi], v in [-b/2, b/2] to (du, dv).
+        const uLo = isExternal ? r - t2 : r, uHi = isExternal ? r : r + t2;
+        const cu = Math.max(uLo, Math.min(uHi, du));
         const cv = Math.max(-b / 2, Math.min(b / 2, dv));
         const dist = Math.hypot(du - cu, dv - cv);
         if (dist < og.r + 1e-4) {
-          fail('KEY_FIT', `keyway depth ${mm(t2)} mm (floor radius ${mm(r + t2)} mm) breaks into adjacent hole "${other.name ?? other.id}" (Ø${mm(2 * og.r)} mm); reduce depth`);
+          fail('KEY_FIT', `keyway depth ${mm(t2)} mm (floor radius ${mm(floorR)} mm) breaks into adjacent hole "${other.name ?? other.id}" (Ø${mm(2 * og.r)} mm); reduce depth`);
         }
       }
     }
   }
-  // (The box starts inside the bore's air, short of its chord at the keyway's sides, and ends at the floor r + t2.)
-  const inner = Math.sqrt(r * r - b * b / 4) - Math.min(0.5, r / 4), origin = add(cyl.c as Point, add(scl(u, inner), scl(a, lo - 1)));
-  const tool = prism(`${id}__kw`, { profile: 'rectangle', min: [-b / 2, 0], max: [b / 2, hi - lo + 2], plane: { origin, normal: u, xAxis: v } }, r + t2 - inner);
+  let tool: Brep;
+  if (isExternal) {
+    let hasBefore = false, hasAfter = false;
+    for (const vp of target.vertices) {
+      const s = dot(sub(vp.point, cyl.c as Point), a);
+      if (s < lo - 1e-4) hasBefore = true;
+      if (s > hi + 1e-4) hasAfter = true;
+    }
+    const loExt = hasBefore ? lo : lo - 1, hiExt = hasAfter ? hi : hi + 1;
+    const origin = add(cyl.c as Point, add(scl(u, floorR), scl(a, loExt)));
+    tool = prism(`${id}__kw`, { profile: 'rectangle', min: [-b / 2, 0], max: [b / 2, hiExt - loExt], plane: { origin, normal: u, xAxis: v } }, t2 + 1);
+  } else {
+    // (The box starts inside the bore's air, short of its chord at the keyway's sides, and ends at the floor r + t2.)
+    const inner = Math.sqrt(r * r - b * b / 4) - Math.min(0.5, r / 4), origin = add(cyl.c as Point, add(scl(u, inner), scl(a, lo - 1)));
+    tool = prism(`${id}__kw`, { profile: 'rectangle', min: [-b / 2, 0], max: [b / 2, hi - lo + 2], plane: { origin, normal: u, xAxis: v } }, r + t2 - inner);
+  }
   const brep = booleanAnalytic(target, named(tool, `${id}.keyway`), 'difference');
   if (brep.bodies.length !== target.bodies.length) {
-    fail('KEY_FIT', `keyway depth ${mm(t2)} mm (floor radius ${mm(r + t2)} mm) splits the hub into ${brep.bodies.length} bodies (expected ${target.bodies.length}); reduce depth`);
+    fail('KEY_FIT', `keyway depth ${mm(t2)} mm (floor radius ${mm(floorR)} mm) splits the target into ${brep.bodies.length} bodies (expected ${target.bodies.length}); reduce depth`);
   }
   // A through-wall slot has no surviving planar floor at the requested tool depth.
+  const floorSign = isExternal ? 1 : -1;
   const floorFaces = brep.faces.filter(f => {
     if (!f.name?.startsWith(`${id}.keyway`)) return false;
     const fg = faceGeometry(f);
-    return fg.kind === 'plane' && dot(fg.n, u) < -1 + 1e-8 && Math.abs(dot(sub(fg.o, cyl.c as Point), u) - (r + t2)) < 1e-6;
+    return fg.kind === 'plane' && dot(fg.n, u) * floorSign > 1 - 1e-8 && Math.abs(dot(sub(fg.o, cyl.c as Point), u) - floorR) < 1e-6;
   });
   const hasFloor = floorFaces.length > 0;
   if (!hasFloor && !spec.allowOpenSlot) {
-    fail('KEY_FIT', `keyway depth ${mm(t2)} mm (floor radius ${mm(r + t2)} mm) breaks through the hub wall leaving no floor; reduce depth`);
+    fail('KEY_FIT', `keyway depth ${mm(t2)} mm (floor radius ${mm(floorR)} mm) breaks through the wall leaving no floor; reduce depth`);
   }
   if (hasFloor && !spec.allowOpenSlot) {
     // Verify the floor's transverse span covers the full keyway width [-b/2, b/2] (catches outer-wall corner breakthrough).
@@ -140,10 +163,10 @@ export function keywayCut(target: Brep, spec: { readonly face: string; readonly 
       vMin = Math.min(vMin, sv); vMax = Math.max(vMax, sv);
     }
     if (!(vMin <= -b / 2 + 1e-3 && vMax >= b / 2 - 1e-3)) {
-      fail('KEY_FIT', `keyway depth ${mm(t2)} mm (floor radius ${mm(r + t2)} mm) breaks through the outer hub wall at the keyway corners (surviving floor width ${mm(Math.max(0, vMax - vMin))} mm < ${mm(b)} mm); reduce depth`);
+      fail('KEY_FIT', `keyway depth ${mm(t2)} mm (floor radius ${mm(floorR)} mm) breaks through the wall at the keyway corners (surviving floor width ${mm(Math.max(0, vMax - vMin))} mm < ${mm(b)} mm); reduce depth`);
     }
   }
-  return { brep, report: { face: spec.face, width: b, depth: t2, ...(!hasFloor ? { openSlot: true } : {}), boreRadius: r, floorRadius: r + t2, axisPoint: [...cyl.c] as Point, axis: a, direction: u, angle: deg, from: lo, to: hi } };
+  return { brep, report: { face: spec.face, width: b, depth: t2, ...(isExternal ? { external: true } : {}), ...(!hasFloor ? { openSlot: true } : {}), boreRadius: r, floorRadius: floorR, axisPoint: [...cyl.c] as Point, axis: a, direction: u, angle: deg, from: lo, to: hi } };
 }
 
 /** A parallel key in keyseat `spec.keyseat` of a placed shaft; with a hub keyway, checked against it. */
