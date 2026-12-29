@@ -188,6 +188,21 @@ describe('octree-adaptive-meshing (#4865)', () => {
     assert.ok(fluidRes.stats.refinementTriggers.thinGapCells > 0);
     assertConformingPositiveTetMesh(fluidRes.mesh);
     assert.equal(fluidRes.surfaceQuality.boundaryEdgeCount, 0);
+
+    // High-aspect thin sheet-metal plates (100x100x1.0 mm, 100x100x1.5 mm, 100x100x0.5 mm) under zero-manual-parameter auto settings
+    for (const thicknessMM of [1.5, 1.0, 0.5]) {
+      const sheet = createBoxBrep(100, 100, thicknessMM);
+      const sheetRes = generateOctreeAdaptiveMesh({ brep: sheet });
+      assert.equal(sheetRes.status, 'ok', `thin sheet ${thicknessMM} mm must pass quality gate`);
+      assert.equal(sheetRes.qualityGate.passed, true);
+      assert.equal(sheetRes.stats.is2To1Balanced, true);
+      assert.equal(sheetRes.stats.qualityDistribution.invertedElementCount, 0);
+      assert.ok(sheetRes.stats.occupiedLeafCount >= 16, `thin sheet ${thicknessMM} mm must produce non-empty domain`);
+      assert.ok(sheetRes.stats.detectedFeatures.minGapOrThicknessMM !== null);
+      assert.ok(sheetRes.stats.detectedFeatures.minGapOrThicknessMM <= thicknessMM + 0.05);
+      assertConformingPositiveTetMesh(sheetRes.mesh);
+      assert.equal(sheetRes.surfaceQuality.boundaryEdgeCount, 0);
+    }
   });
 
   it('normalizes CW-inverted input surfaces, handles off-origin frames, and guarantees bit-exact determinism', () => {

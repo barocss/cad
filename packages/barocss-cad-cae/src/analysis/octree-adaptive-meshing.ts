@@ -585,11 +585,12 @@ function rayTriangleIntersectDist(
   return t > 1e-6 ? t : Infinity;
 }
 
-function pointToTriangleDistSq(
+function closestPointOnTriangle(
   px: number, py: number, pz: number,
   ax: number, ay: number, az: number,
   bx: number, by: number, bz: number,
   cx: number, cy: number, cz: number,
+  out: [number, number, number],
 ): number {
   // Ericson (2004) Real-Time Collision Detection exact closest-point-on-triangle
   const abx = bx - ax, aby = by - ay, abz = bz - az;
@@ -597,46 +598,70 @@ function pointToTriangleDistSq(
   const apx = px - ax, apy = py - ay, apz = pz - az;
   const d1 = abx * apx + aby * apy + abz * apz;
   const d2 = acx * apx + acy * apy + acz * apz;
-  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+  if (d1 <= 0 && d2 <= 0) {
+    out[0] = ax; out[1] = ay; out[2] = az;
+    return apx * apx + apy * apy + apz * apz;
+  }
 
   const bpx = px - bx, bpy = py - by, bpz = pz - bz;
   const d3 = abx * bpx + aby * bpy + abz * bpz;
   const d4 = acx * bpx + acy * bpy + acz * bpz;
-  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+  if (d3 >= 0 && d4 <= d3) {
+    out[0] = bx; out[1] = by; out[2] = bz;
+    return bpx * bpx + bpy * bpy + bpz * bpz;
+  }
 
   const vc = d1 * d4 - d3 * d2;
   if (vc <= 0 && d1 >= 0 && d3 <= 0) {
     const v = d1 / (d1 - d3);
-    const dx = px - (ax + v * abx), dy = py - (ay + v * aby), dz = pz - (az + v * abz);
+    out[0] = ax + v * abx; out[1] = ay + v * aby; out[2] = az + v * abz;
+    const dx = px - out[0], dy = py - out[1], dz = pz - out[2];
     return dx * dx + dy * dy + dz * dz;
   }
 
   const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
   const d5 = abx * cpx + aby * cpy + abz * cpz;
   const d6 = acx * cpx + acy * cpy + acz * cpz;
-  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+  if (d6 >= 0 && d5 <= d6) {
+    out[0] = cx; out[1] = cy; out[2] = cz;
+    return cpx * cpx + cpy * cpy + cpz * cpz;
+  }
 
   const vb = d5 * d2 - d1 * d6;
   if (vb <= 0 && d2 >= 0 && d6 <= 0) {
     const w = d2 / (d2 - d6);
-    const dx = px - (ax + w * acx), dy = py - (ay + w * acy), dz = pz - (az + w * acz);
+    out[0] = ax + w * acx; out[1] = ay + w * acy; out[2] = az + w * acz;
+    const dx = px - out[0], dy = py - out[1], dz = pz - out[2];
     return dx * dx + dy * dy + dz * dz;
   }
 
   const va = d3 * d6 - d5 * d4;
   if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
     const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-    const dx = px - (bx + w * (cx - bx)), dy = py - (by + w * (cy - by)), dz = pz - (bz + w * (cz - bz));
+    out[0] = bx + w * (cx - bx); out[1] = by + w * (cy - by); out[2] = bz + w * (cz - bz);
+    const dx = px - out[0], dy = py - out[1], dz = pz - out[2];
     return dx * dx + dy * dy + dz * dz;
   }
 
   const denom = 1 / (va + vb + vc);
   const v = vb * denom;
   const w = vc * denom;
-  const dx = px - (ax + abx * v + acx * w);
-  const dy = py - (ay + aby * v + acy * w);
-  const dz = pz - (az + abz * v + acz * w);
+  out[0] = ax + abx * v + acx * w;
+  out[1] = ay + aby * v + acy * w;
+  out[2] = az + abz * v + acz * w;
+  const dx = px - out[0], dy = py - out[1], dz = pz - out[2];
   return dx * dx + dy * dy + dz * dz;
+}
+
+const _closestScratch: [number, number, number] = [0, 0, 0];
+
+function pointToTriangleDistSq(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): number {
+  return closestPointOnTriangle(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz, _closestScratch);
 }
 
 function buildSurfaceMeshData(input: OctreeAdaptiveMeshInput): SurfaceMeshData {
@@ -1362,6 +1387,55 @@ function cellOverlapsAnyTriangleAabb(
   return false;
 }
 
+function cellContainsThinSolidWitness(
+  surf: SurfaceMeshData,
+  cx: number, cy: number, cz: number,
+  h: number,
+  cMinX: number, cMaxX: number,
+  cMinY: number, cMaxY: number,
+  cMinZ: number, cMaxZ: number,
+): boolean {
+  const pos = surf.positions;
+  const idx = surf.indices;
+  const q: [number, number, number] = [0, 0, 0];
+  const thinCutoff = 1.25 * h;
+
+  for (let t = 0; t < surf.triCount; t++) {
+    if (
+      surf.triMaxX[t] < cMinX || surf.triMinX[t] > cMaxX
+      || surf.triMaxY[t] < cMinY || surf.triMinY[t] > cMaxY
+      || surf.triMaxZ[t] < cMinZ || surf.triMinZ[t] > cMaxZ
+    ) {
+      continue;
+    }
+    const lfs = surf.triLfs[t];
+    if (!(lfs < thinCutoff)) continue;
+
+    const i0 = idx[t * 3] * 3, i1 = idx[t * 3 + 1] * 3, i2 = idx[t * 3 + 2] * 3;
+    closestPointOnTriangle(
+      cx, cy, cz,
+      pos[i0], pos[i0 + 1], pos[i0 + 2],
+      pos[i1], pos[i1 + 1], pos[i1 + 2],
+      pos[i2], pos[i2 + 1], pos[i2 + 2],
+      q,
+    );
+    const nx = surf.triNormals[t * 3], ny = surf.triNormals[t * 3 + 1], nz = surf.triNormals[t * 3 + 2];
+    const eps = Math.max(1e-5, Math.min(1e-2, 0.2 * lfs, 0.05 * h));
+    const wx = q[0] - eps * nx;
+    const wy = q[1] - eps * ny;
+    const wz = q[2] - eps * nz;
+    if (
+      wx >= cMinX && wx <= cMaxX
+      && wy >= cMinY && wy <= cMaxY
+      && wz >= cMinZ && wz <= cMaxZ
+      && isPointInsideSurface(surf, wx, wy, wz)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function classifyOccupiedLeaves(
   tree: AdaptiveOctree,
   leaves: readonly OctreeNode[],
@@ -1369,6 +1443,8 @@ function classifyOccupiedLeaves(
   cfg: ResolvedConfig,
 ): OctreeNode[] {
   const occupied: OctreeNode[] = [];
+  const hasThinFeature = surf.minGapOrThicknessMM !== null;
+
   for (const leaf of leaves) {
     const h = tree.cellSize(leaf.level);
     const halfH = 0.5 * h;
@@ -1394,7 +1470,7 @@ function classifyOccupiedLeaves(
       if (centerInside) {
         occupied.push(leaf);
       } else if (cellOverlapsAnyTriangleAabb(surf, cMinX, cMaxX, cMinY, cMaxY, cMinZ, cMaxZ)) {
-        // Sub-sample 8 octant centers only on cells actually straddling the boundary surface
+        // Sub-sample 8 octant centers on cells straddling the boundary surface
         let subInside = 0;
         const q = 0.25 * h;
         for (let dz = -1; dz <= 1; dz += 2) {
@@ -1404,7 +1480,16 @@ function classifyOccupiedLeaves(
             }
           }
         }
-        if (subInside >= 4) occupied.push(leaf);
+        if (subInside >= 4) {
+          occupied.push(leaf);
+        } else if (
+          hasThinFeature
+          && surf.minGapOrThicknessMM! < 1.25 * h
+          && cellContainsThinSolidWitness(surf, cx, cy, cz, h, cMinX, cMaxX, cMinY, cMaxY, cMinZ, cMaxZ)
+        ) {
+          // Thin sheet / slender wall witness strictly inside this cell and strictly inside the solid
+          occupied.push(leaf);
+        }
       }
     } else {
       // 'fluid_enclosure': keep cells outside solid bodies
@@ -2054,6 +2139,7 @@ export function generateOctreeAdaptiveMesh(
 
   const remediationHistory: OctreeQualityRemediationPass[] = [];
   let remediationPassesRun = 0;
+  let tryLocalRefinement = true;
 
   while (qualityEval.failures.length > 0 && remediationPassesRun < cfg.maxQualityPasses) {
     remediationPassesRun++;
@@ -2063,14 +2149,16 @@ export function generateOctreeAdaptiveMesh(
 
     // Try local refinement of violating leaf cells first if octree depth & budget permit
     let refinedAny = false;
-    const targetLeafIndices = new Set<number>();
-    for (const eIdx of qualityEval.violatingElementIndices) {
-      targetLeafIndices.add(extracted.elementOwnerLeaf[eIdx]);
-    }
-    for (const leafIdx of [...targetLeafIndices].sort((a, b) => a - b)) {
-      const leaf = extracted.occupiedLeaves[leafIdx];
-      if (leaf && leaf.level < cfg.maxLevel && tree.leafCount + 7 <= cfg.maxCells) {
-        if (tree.split(leaf)) refinedAny = true;
+    if (tryLocalRefinement) {
+      const targetLeafIndices = new Set<number>();
+      for (const eIdx of qualityEval.violatingElementIndices) {
+        targetLeafIndices.add(extracted.elementOwnerLeaf[eIdx]);
+      }
+      for (const leafIdx of [...targetLeafIndices].sort((a, b) => a - b)) {
+        const leaf = extracted.occupiedLeaves[leafIdx];
+        if (leaf && leaf.level < cfg.maxLevel && tree.leafCount + 7 <= cfg.maxCells) {
+          if (tree.split(leaf)) refinedAny = true;
+        }
       }
     }
 
@@ -2104,6 +2192,11 @@ export function generateOctreeAdaptiveMesh(
     const improved = qualityEval.metrics.skewness.max < skewBefore - 1e-6
       || qualityEval.metrics.aspectRatio.max < arBefore - 1e-6
       || qualityEval.metrics.volumeChangeRatio.max < vrBefore - 1e-6;
+
+    if (action === 'local_refinement' && !improved) {
+      // Switch subsequent pass to Laplacian relaxation instead of repeating ineffective refinement
+      tryLocalRefinement = false;
+    }
 
     remediationHistory.push({
       pass: remediationPassesRun,
