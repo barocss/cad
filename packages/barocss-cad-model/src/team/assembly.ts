@@ -28,7 +28,7 @@ import { materialOf } from '../library/materials';
 import { briefMaterial } from '../chat/brief';
 import { r3 } from '../util/round';
 
-export type AssemblyCode = 'NOT_EVALUATED' | 'PARTS_MEET' | 'PARTS_TOUCH' | 'EXPECTED_CONTACT' | 'PATTERN_MISALIGNED' | 'OVER_TOTAL_BUDGET' | 'BEAD_ACCOUNTING_INCOMPLETE' | 'CUT_REMOVES_NOTHING' | 'CUT_CONSUMES_BODY' | 'CUT_NOT_MADE' | 'CUT_PARTIAL' | 'CUT_LEAVES_BOUGHT';
+export type AssemblyCode = 'NOT_EVALUATED' | 'PARTS_MEET' | 'PARTS_TOUCH' | 'EXPECTED_CONTACT' | 'PATTERN_MISALIGNED' | 'OUT_OF_ENVELOPE' | 'OVER_TOTAL_BUDGET' | 'BEAD_ACCOUNTING_INCOMPLETE' | 'CUT_REMOVES_NOTHING' | 'CUT_CONSUMES_BODY' | 'CUT_NOT_MADE' | 'CUT_PARTIAL' | 'CUT_LEAVES_BOUGHT';
 export interface AssemblyFinding { code: AssemblyCode; message: string; entities?: string[] }
 export interface AssemblyCheck { verdict: 'pass' | 'fail' | 'undecided'; findings: AssemblyFinding[]; /** Valid body subtotal when beadAccounting is incomplete. */ mass: number; beadAccounting?: BeadAccounting }
 
@@ -87,6 +87,23 @@ export async function checkAssembly(doc: StudioDoc, evaluate: Evaluate, options:
   }
   const ifc = readInterfaces(doc.interfaces);
   for (const p of ifc.holePatterns) for (const part of p.parts) { const b = parts.get(part); if (!b) continue; const off = holesOff(b, p); if (off.length) findings.push({ code: 'PATTERN_MISALIGNED', message: `${part} is off ${p.id} at ${off.map(o => `(${o.join(', ')})`).join(', ')}`, entities: [part] }); }
+  // (#4920: check envelopes at the whole-assembly gate too so parts moved without a feature patch are still caught.)
+  for (const env of ifc.envelopes) {
+    const bList = parts.get(env.part);
+    if (!bList) continue;
+    for (const b of bList) {
+      const { min, max } = b.mesh.bounds;
+      let maxExcess = 0;
+      for (let k = 0; k < 3; k++) maxExcess = Math.max(maxExcess, env.min[k] - min[k], max[k] - env.max[k]);
+      if (maxExcess > 1e-6) {
+        findings.push({
+          code: 'OUT_OF_ENVELOPE',
+          message: `${env.part}'s ${b.key} reaches [${min.map(v => +v.toFixed(3))}]–[${max.map(v => +v.toFixed(3))}], outside ${env.id} [${env.min}]–[${env.max}] (excess ${maxExcess.toFixed(3)} mm)`,
+          entities: [env.part],
+        });
+      }
+    }
+  }
   // (Roadmap 10 ⑤: a cut that removes nothing, takes a whole body or cannot be made is a finding naming the cut and the part.)
   const cutCode = { 'removes-nothing': 'CUT_REMOVES_NOTHING', 'consumes-body': 'CUT_CONSUMES_BODY', 'not-made': 'CUT_NOT_MADE', 'partial-through': 'CUT_PARTIAL', 'leaves-bought': 'CUT_LEAVES_BOUGHT' } as const;
   for (const p of await assemblyCutProblems(doc, evaluate)) findings.push({ code: cutCode[p.kind], message: p.message, entities: [p.part] });
