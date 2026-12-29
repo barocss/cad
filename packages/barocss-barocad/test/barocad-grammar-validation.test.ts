@@ -3523,6 +3523,7 @@ test('#5838/#5889/#5859 ergonomics validation refusals and prompt coverage', () 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('hub=false|hub_h=0'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
 
 test('#5905 mixed curve chain geometric refusals classify as geometry_refused (not syntax_error)', () => {
   const scriptCases: readonly [string, string, string | undefined][] = [

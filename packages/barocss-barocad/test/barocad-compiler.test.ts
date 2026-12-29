@@ -15274,6 +15274,8 @@ part manifold:
     const clr = analyzeBarocadAssemblyClearance(c);
     assert.equal(clr.hasInterference, false, `unexpected flange interference: ${JSON.stringify(clr.overlappingPairs)}`);
     assert.match(decompileStudioDocToBarocad(c.doc), /pipe_flange manifold_sg_flange_bot .*hub_h=0/);
+  }
+});
 
 test('#5879/#5903/#5878/#5904 mixed analytic curve chains across sweep, thin_extrude, loft, revolve+shell, fillet, and chamfer', () => {
   const roundTripCases: readonly [string, string, number?][] = [

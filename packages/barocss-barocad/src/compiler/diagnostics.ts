@@ -788,92 +788,40 @@ export function classifyBarocadError(
       },
     };
   }
+  const geomRefused = (hint: string, parameter?: string): BarocadDiagnostic => ({
+    kind: 'geometry_refused',
+    severity: 'error',
+    message: msg,
+    ...loc,
+    remediation: parameter ? { action: 'adjust_value', parameter, hint } : { action: 'adjust_value', hint },
+  });
+  const invalidParam = (hint: string, parameter?: string): BarocadDiagnostic => ({
+    kind: 'invalid_params',
+    severity: 'error',
+    message: msg,
+    ...loc,
+    remediation: parameter ? { action: 'adjust_value', parameter, hint } : { action: 'adjust_value', hint },
+  });
   if (/\[NOT_A_SHEET\]|\bcould not find opposing skin face\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: 'face',
-        hint: 'Target a planar sheet skin face with an opposing parallel skin at thickness T (not a thin edge face or non-sheet solid).',
-      },
-    };
+    return geomRefused('Target a planar sheet skin face with an opposing parallel skin at thickness T (not a thin edge face or non-sheet solid).', 'face');
   }
   if (/\bfootprint extends outside the selected sheet face\b|\[SHEET_BEND_CLEARANCE\]/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: 'at',
-        hint: 'Center the feature on the sheet face (omit at= or adjust at=[u,v]) or reduce feature size to clear edges and bends.',
-      },
-    };
+    return geomRefused('Center the feature on the sheet face (omit at= or adjust at=[u,v]) or reduce feature size to clear edges and bends.', 'at');
   }
   if (/\[PLATES_DO_NOT_MATE\]|\[TABS_DO_NOT_FIT\]|\[TABS_OVERLAP\]|\[SLOTS_OVERLAP\]|\[SLOT_OUTSIDE_FACE\]|\[SLOT_TOO_DEEP\]|\[TAB_EXCEEDS_SLOT\]|\b(?:tab_and_slot|finger_joint)\s+failed\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Verify plate A edge faces plate B mating face with matching overlap, or adjust edge=/face=, offset=, len=, count=, or clearance=.',
-      },
-    };
+    return geomRefused('Verify plate A edge faces plate B mating face with matching overlap, or adjust edge=/face=, offset=, len=, count=, or clearance=.');
   }
   if (/\b(?:untrim_surface|unstitch_surface)\s+failed\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: 'face',
-        hint: 'Target a valid surface sheet or face with a trimmed loop, or adjust face=/mode=internal|all.',
-      },
-    };
+    return geomRefused('Target a valid surface sheet or face with a trimmed loop, or adjust face=/mode=internal|all.', 'face');
   }
   if (/\b(bends too tightly|path bend radius|minimum bend radius)\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Reduce the profile radius or increase corner_r/bend_r (or lengthen adjacent path segments).',
-      },
-    };
+    return geomRefused('Reduce the profile radius or increase corner_r/bend_r (or lengthen adjacent path segments).');
   }
   if (/\brevolve:\s*the profile crosses the axis\b|\bcrosses the spin axis\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Keep all profile radial coordinates >= 0 so the sketch does not cross the revolve axis.',
-      },
-    };
+    return geomRefused('Keep all profile radial coordinates >= 0 so the sketch does not cross the revolve axis.');
   }
   if (/\bOffset face:\s*the parent must be\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Apply offset_face to a supported solid parent (box, drafted extrusion, straight polygon extrusion, through-hole plate, split/shell/boolean derived solid, or a previous offset_face).',
-      },
-    };
+    return geomRefused('Apply offset_face to a supported solid parent (box, drafted extrusion, straight polygon extrusion, through-hole plate, split/shell/boolean derived solid, or a previous offset_face).');
   }
   const missingOffsetSurfFace = msg.match(/\boffset surface:\s*face\s+"([^"]+)"\s+does not exist on source body\b/i);
   if (missingOffsetSurfFace) {
@@ -882,130 +830,38 @@ export function classifyBarocadError(
       severity: 'error',
       message: msg,
       ...loc,
-      brokenRef: {
-        refKind: 'face',
-        missingRef: missingOffsetSurfFace[1],
-        featureKind: 'offset_surface',
-        candidates: [],
-      },
-      remediation: {
-        action: 'replace_reference',
-        hint: 'Select an existing native face name on the source surface body (or omit face=/faces= to offset all faces).',
-      },
+      brokenRef: { refKind: 'face', missingRef: missingOffsetSurfFace[1], featureKind: 'offset_surface', candidates: [] },
+      remediation: { action: 'replace_reference', hint: 'Select an existing native face name on the source surface body (or omit face=/faces= to offset all faces).' },
     };
   }
   if (/\bpath\s+[^:]+:\s*segment adjacent to vertex\s+\d+\s+is too short\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: 'bend_r',
-        hint: 'Reduce bend_r/corner_r or lengthen the adjacent path segments so the bend fits without self-intersection.',
-      },
-    };
+    return geomRefused('Reduce bend_r/corner_r or lengthen the adjacent path segments so the bend fits without self-intersection.', 'bend_r');
   }
   if (/\bhollow_fill\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Adjust hollow_fill tank geometry, wall/clearance inset, corner_r, or fill_ratio so a valid fluid cavity remains inside the tank.',
-      },
-    };
+    return geomRefused('Adjust hollow_fill tank geometry, wall/clearance inset, corner_r, or fill_ratio so a valid fluid cavity remains inside the tank.');
   }
   if (/\barc\s+r\s*\([^)]*\)\s*must be\s*>=/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: 'r',
-        hint: 'Increase arc radius r to at least half the chord length between start and end points.',
-      },
-    };
+    return geomRefused('Increase arc radius r to at least half the chord length between start and end points.', 'r');
   }
   if (/\barc\s+(?:via=\s*(?:points are collinear|requires three distinct|circumcenter overflowed)|requires distinct start and end points|requires either r=|specify either r=)|\b(?:bezier segment is degenerate|line segment length must be|close requires at least one segment)\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Adjust curve chain coordinates or arc parameters (distinct endpoints, non-collinear via= point, non-degenerate segment).',
-      },
-    };
+    return geomRefused('Adjust curve chain coordinates or arc parameters (distinct endpoints, non-collinear via= point, non-degenerate segment).');
   }
   if (/\bExtruded profile:\s*(?:The loop crosses itself|A loop needs 1\.\.64 segments)\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: /crosses itself/i.test(msg)
-          ? 'Reorder or adjust sketch curve control points so the closed loop does not self-intersect.'
-          : 'Simplify the sketch loop to between 1 and 64 analytic curve segments.',
-      },
-    };
+    return geomRefused(/crosses itself/i.test(msg)
+      ? 'Reorder or adjust sketch curve control points so the closed loop does not self-intersect.'
+      : 'Simplify the sketch loop to between 1 and 64 analytic curve segments.');
   }
   if (/\bextrude requires a closed sketch loop\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Add close at the end of the sketch curve chain for extrude, or use thin_extrude / sweep for open paths.',
-      },
-    };
+    return geomRefused('Add close at the end of the sketch curve chain for extrude, or use thin_extrude / sweep for open paths.');
   }
   if (/\ba section with curves other than lines and arcs\b/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Shell this curved revolved profile with an open face (e.g. open=top) or replace non-circular curves with tangent lines/arcs.',
-      },
-    };
+    return geomRefused('Shell this curved revolved profile with an open face (e.g. open=top) or replace non-circular curves with tangent lines/arcs.');
   }
   if (/\bsweep path "[^"]+" must be a sketch containing\b/i.test(msg)) {
-    return {
-      kind: 'invalid_params',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: 'path',
-        hint: 'Provide a sketch containing a path [[x1,y1], ...] or an open move/line/arc/bezier curve chain.',
-      },
-    };
+    return invalidParam('Provide a sketch containing a path [[x1,y1], ...] or an open move/line/arc/bezier curve chain.', 'path');
   }
   if (/\bsegment \d+ must be a line or an arc with direction\b/i.test(msg)) {
-    return {
-      kind: 'invalid_params',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Ensure each open loop segment is a valid line, arc (with direction ccw/cw), or cubic/quadratic nurbs curve.',
-      },
-    };
+    return invalidParam('Ensure each open loop segment is a valid line, arc (with direction ccw/cw), or cubic/quadratic nurbs curve.');
   }
   if (
     /\[(?:BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
