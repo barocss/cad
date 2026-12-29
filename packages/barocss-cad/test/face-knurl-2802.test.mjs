@@ -5,7 +5,10 @@ import {
   buildKnurlSleeveBrep,
   checkBrep,
   evaluateCadPart,
+  exportStep,
+  importStep,
 } from '../dist/index.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 
 test('buildKnurlSleeveBrep produces strict watertight B-reps for all 4 DIN 82 patterns (#2802)', () => {
   for (const pattern of ['diamond', 'straight', 'diagonal-right', 'diagonal-left']) {
@@ -131,4 +134,134 @@ test('face-knurl diamond 24T avoids chord-cylinder slivers and completes well wi
   const maxR = Math.max(...out.brep.vertices.map(v => Math.hypot(v.point[0], v.point[1])));
   assert.ok(Math.abs(maxR - 8.4) < 0.05, `expected crest R=8.4, got ${maxR}`);
   assert.ok(elapsedMs < 2500, `expected diamond 24T knurl < 2500ms, took ${elapsedMs.toFixed(0)}ms`);
+});
+
+test('#6091: thin watch-crown cylinders (1.2 < h <= 2.5 mm) auto-scale symmetric startOffset cleanly across patterns, ends, hollow ring, SE(3), and refusals', () => {
+  const xPlane = { origin: [19.5, 0, 6.2], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+
+  // 1. Exact #6091 thin crown sweep: h = 1.21, 1.3, 1.5, 1.8, 2.0, 2.5 mm with r=3.35, count=24, depth=0.16
+  for (const h of [1.21, 1.3, 1.5, 1.8, 2.0, 2.5]) {
+    for (const pattern of ['straight', 'diamond']) {
+      const res = evaluateCadPart({
+        format: 'barocss-cad-part',
+        version: 1,
+        units: 'mm',
+        parameters: {},
+        features: [
+          { id: 'sk', kind: 'sketch', profile: 'circle', plane: xPlane, center: [0, 0], radius: 3.35 },
+          { id: 'c', kind: 'extrude', sketch: 'sk', height: h },
+          { id: 'kn', kind: 'face-knurl', target: 'c', face: 'c.side0', pattern, mode: 'raised', count: 24, depth: 0.16 },
+        ],
+      });
+      const out = res.outputs.find(o => o.id === 'kn');
+      assert.ok(out, `h=${h} ${pattern}: missing kn output`);
+      const chk = checkBrep(out.brep, { strict: true });
+      assert.equal(chk.valid, true, `h=${h} ${pattern}: strict failed: ${chk.issues.join('; ')}`);
+      assert.equal(out.brep.shells.length, 1);
+      assert.equal(out.brep.shells[0].closed, true);
+
+      const expectedOffset = Math.min(1.0, Math.max(0.08, (h - 1.05) * 0.5));
+      const expectedLen = Math.max(1.0, h - 2 * expectedOffset);
+      assert.ok(Math.abs(out.knurl.startOffset - expectedOffset) < 1e-6, `h=${h} ${pattern}: startOffset=${out.knurl.startOffset} vs ${expectedOffset}`);
+      assert.ok(Math.abs(out.knurl.length - expectedLen) < 1e-4, `h=${h} ${pattern}: length=${out.knurl.length} vs ${expectedLen}`);
+
+      const baseVol = Math.PI * 3.35 * 3.35 * h;
+      const vol = brepMassProperties(out.brep, 1).volume;
+      assert.ok(vol > baseVol, `h=${h} ${pattern}: raised knurl vol ${vol} must exceed base cylinder ${baseVol}`);
+
+      // STEP round-trip parity on key thin heights
+      if (h === 1.3 || h === 2.0) {
+        const rtVol = brepMassProperties(importStep(exportStep(out.brep)), 1).volume;
+        assert.ok(Math.abs(rtVol - vol) / vol < 1e-6, `h=${h} ${pattern}: STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+      }
+    }
+  }
+
+  // 2. end='+' vs end='-' symmetry & SE(3) tilted off-origin frame invariance at h=2.0
+  const runAt = (plane, end) => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'circle', plane, center: [0, 0], radius: 3.35 },
+      { id: 'c', kind: 'extrude', sketch: 'sk', height: 2.0 },
+      { id: 'kn', kind: 'face-knurl', target: 'c', face: 'c.side0', pattern: 'straight', mode: 'raised', count: 24, depth: 0.16, end },
+    ],
+  }).outputs.find(o => o.id === 'kn');
+  const outPlus = runAt(xPlane, '+');
+  const outMinus = runAt(xPlane, '-');
+  const tiltedPlane = { origin: [-14.2, 27.8, -9.5], normal: [0.6, -0.48, 0.64], xAxis: [0.8, 0.36, -0.48] };
+  const outTilted = runAt(tiltedPlane, '+');
+  const volPlus = brepMassProperties(outPlus.brep, 1).volume;
+  const volMinus = brepMassProperties(outMinus.brep, 1).volume;
+  const volTilted = brepMassProperties(outTilted.brep, 1).volume;
+  assert.equal(checkBrep(outMinus.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(outTilted.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(volPlus - volMinus) / volPlus < 1e-6, `end='+' vs '-' asymmetry: ${volPlus} vs ${volMinus}`);
+  assert.ok(Math.abs(volTilted - volPlus) / volPlus < 1e-6, `SE(3) tilted mismatch: ${volTilted} vs ${volPlus}`);
+
+  // 3. Pillar 1: hollow thin ring crown (OD=6.7, ID=3.0, h=1.8) + explicit startOffset=0 on h=1.25 + explicit length=1.6 on h=2.0
+  const hollowOut = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3.35,
+        holes: [[{ kind: 'arc', start: [1.5, 0], center: [0, 0], direction: 'ccw' }]],
+      },
+      { id: 'c', kind: 'extrude', sketch: 'sk', height: 1.8 },
+      { id: 'kn', kind: 'face-knurl', target: 'c', face: 'c.side0', pattern: 'straight', mode: 'cut', count: 24, depth: 0.16 },
+    ],
+  }).outputs.find(o => o.id === 'kn');
+  assert.equal(checkBrep(hollowOut.brep, { strict: true }).valid, true);
+  const hollowBaseVol = Math.PI * (3.35 * 3.35 - 1.5 * 1.5) * 1.8;
+  assert.ok(brepMassProperties(hollowOut.brep, 1).volume < hollowBaseVol, 'cut knurl must remove material on thin hollow ring');
+
+  const zeroOffOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3.35 },
+      { id: 'c', kind: 'extrude', sketch: 'sk', height: 1.25 },
+      { id: 'kn', kind: 'face-knurl', target: 'c', face: 'c.side0', pattern: 'straight', count: 24, depth: 0.16, startOffset: 0 },
+    ],
+  }).outputs.find(o => o.id === 'kn');
+  assert.equal(checkBrep(zeroOffOut.brep, { strict: true }).valid, true);
+  assert.ok(zeroOffOut.knurl.length >= 1.0);
+
+  const customLenOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3.35 },
+      { id: 'c', kind: 'extrude', sketch: 'sk', height: 2.0 },
+      { id: 'kn', kind: 'face-knurl', target: 'c', face: 'c.side0', pattern: 'straight', count: 24, depth: 0.16, length: 1.6 },
+    ],
+  }).outputs.find(o => o.id === 'kn');
+  assert.equal(checkBrep(customLenOut.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(customLenOut.knurl.startOffset - 0.2) < 1e-6);
+  assert.ok(Math.abs(customLenOut.knurl.length - 1.6) < 1e-4);
+
+  // 4. Pillar 3: h <= 1.2 mm (both origin and off-origin translated frame) and invalid/non-finite startOffset refuse cleanly
+  for (const [shortH, plane] of [[1.0, undefined], [1.2, undefined], [1.2, xPlane]]) {
+    assert.throws(() => evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'circle', ...(plane ? { plane } : {}), center: [0, 0], radius: 3.35 },
+        { id: 'c', kind: 'extrude', sketch: 'sk', height: shortH },
+        { id: 'kn', kind: 'face-knurl', target: 'c', face: 'c.side0', pattern: 'straight', count: 24, depth: 0.16 },
+      ],
+    }), /minimum 1\.2 mm/);
+  }
+  for (const badOff of [...makeNonFiniteValues().filter(v => v !== 0), -0.5]) {
+    assert.throws(() => evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3.35 },
+        { id: 'c', kind: 'extrude', sketch: 'sk', height: 2.0 },
+        { id: 'kn', kind: 'face-knurl', target: 'c', face: 'c.side0', pattern: 'straight', count: 24, depth: 0.16, startOffset: badOff },
+      ],
+    }));
+  }
 });
