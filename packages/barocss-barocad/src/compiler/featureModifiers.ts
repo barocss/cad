@@ -640,7 +640,7 @@ export function tryEmitBodyModifierStatement(
       if (pivotLower === 'origin') {
         pivot = [0, 0, 0];
       } else if (pivotLower === 'center') {
-        const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+        const slice = ctx.evaluateTargetSlice(target.nodeIdx, target.side);
         if (!slice.ok) {
           throw new Error(`transform pivot=center cannot inspect "${targetId}": ${slice.errorMessage}`);
         }

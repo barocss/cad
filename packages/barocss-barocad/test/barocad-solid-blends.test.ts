@@ -2856,6 +2856,26 @@ test('#6067, #6043, #6053: planar split gap=, transform pivot=center/[px,py,pz],
     assert.ok(Math.hypot(c2[0] - 0, c2[1] - 20, c2[2] - 0) < 1e-4, `default origin centroid=${JSON.stringify(c2)}`);
   }
 
+  // Critic R1 regression: transform pivot=center on split keep=both halves passes target.side so hp/hn rotate in place
+  const splitPivotSrc = [
+    'box blk size=[40, 20, 10] at=[0, 0, 5]',
+    'split blk plane=yz at=0 keep=both as [hp, hn]',
+    'transform hp rot=[0, 0, 90] pivot=center',
+    'transform hn rot=[0, 0, -90] pivot=center',
+  ].join('\n');
+  const cSplitPivot = compileBarocad(splitPivotSrc);
+  assert.equal(cSplitPivot.ok, true, `#6043 split-half pivot=center failed: ${cSplitPivot.ok ? '' : cSplitPivot.errors.join('; ')}`);
+  if (cSplitPivot.ok) {
+    const byName = new Map(cSplitPivot.evalResult.bodies.map((b) => [cSplitPivot.doc.bodies?.[b.key]?.name, b]));
+    const hpC = byName.get('hp')!.centroid!;
+    const hnC = byName.get('hn')!.centroid!;
+    assert.ok(Math.hypot(hpC[0] - 10, hpC[1] - 0, hpC[2] - 5) < 1e-4, `hp pivot=center drifted: ${JSON.stringify(hpC)}`);
+    assert.ok(Math.hypot(hnC[0] - -10, hnC[1] - 0, hnC[2] - 5) < 1e-4, `hn pivot=center drifted: ${JSON.stringify(hnC)}`);
+  }
+  const rtSplitPivot = verifyBarocadScript(splitPivotSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtSplitPivot.ok, true, `#6043 split-half pivot=center RT failed: ${rtSplitPivot.errors.join('; ')}`);
+  assert.ok((rtSplitPivot.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
   // 3. #6053: Closed-spline extrusion chamfer edges=all filters smooth (< 2 deg) tangent seam edge cleanly
   const watchLugSrc = [
     'sketch lug_sk on xy:',

@@ -254,6 +254,12 @@ export function matchSpecificGeometryRefusal(
   if (/\[PLATES_DO_NOT_MATE\]|\[TABS_DO_NOT_FIT\]|\[TABS_OVERLAP\]|\[SLOTS_OVERLAP\]|\[SLOT_OUTSIDE_FACE\]|\[SLOT_TOO_DEEP\]|\[TAB_EXCEEDS_SLOT\]|\b(?:tab_and_slot|finger_joint)\s+failed\b/i.test(msg)) {
     return geomRefused('Verify plate A edge faces plate B mating face with matching overlap, or adjust edge=/face=, offset=, len=, count=, or clearance=.');
   }
+  if (/\bthe split plane\b.*\bdoes not cross the target\b/i.test(msg)) {
+    return geomRefused(
+      'Adjust split at= or reduce gap= so both split planes intersect the target solid.',
+      /\bgap\s*=/i.test(loc.statement ?? '') ? 'gap' : 'at',
+    );
+  }
   if (/\b(?:untrim_surface|unstitch_surface)\s+failed\b/i.test(msg)) {
     return geomRefused('Target a valid surface sheet or face with a trimmed loop, or adjust face=/mode=internal|all.', 'face');
   }

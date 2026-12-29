@@ -531,7 +531,7 @@ export function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetI
       }
     }
     if (!bestName) {
-      const hint = formatFaceNotFoundHint(body);
+      const hint = formatFaceNotFoundHint(body, undefined, lower);
       if (hint) throw new Error(`${construct} could not find face "${lower}" on "${targetId}"${hint}`);
       throw new Error(`${construct} could not find a "${lower}" face on "${targetId}"`);
     }
@@ -549,7 +549,7 @@ export function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetI
   const availableFaces = body.mesh.faces.map((f) => f.name).filter((n): n is string => Boolean(n));
   const faceRes = resolvePersistentFaceToken(cleaned, availableFaces);
   if (faceRes.match) return faceRes.match;
-  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatFaceNotFoundHint(body, faceRes)}`);
+  throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatFaceNotFoundHint(body, faceRes, cleaned)}`);
 }
 
 export function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): Record<string, Sig> {

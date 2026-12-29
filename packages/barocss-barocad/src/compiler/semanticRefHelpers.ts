@@ -120,20 +120,68 @@ export function resolveSemanticCurvedOrFilletFaces(
 
 /**
  * Formats semantic face hint suffixes when a face lookup fails on a body,
- * prioritizing semantic curved selectors (`outer`, `cyl`, `side`, `curved`) over
- * raw internal face IDs like `n1.side0` on cylindrical/revolved solids (#6071).
+ * prioritizing semantic curved selectors (`outer`, `cyl`, `side`, `curved`) on
+ * curved-dominant solids (cylinder/revolve/sphere) while preserving planar
+ * directional candidates on planar/filleted/hybrid solids (#6071).
  */
 export function formatFaceNotFoundHint(
   body: SliceBody,
   faceRes?: PersistentRefMatchResult,
+  requestedToken?: string,
 ): string {
-  const curvedFaces = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
-  if (curvedFaces.length > 0) {
+  const nonBevelCurved = body.mesh.faces.filter(
+    (f) => f.kind === 'curved' && Boolean(f.name) && !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!),
+  );
+  const planarDirs: string[] = [];
+  for (const [dirName, dirVec] of Object.entries(SHELL_OPEN_DIRS)) {
+    if (body.mesh.faces.some((f) => f.kind === 'plane' && Boolean(f.name) && f.normal && dot3(f.normal, dirVec) > 0.85)) {
+      planarDirs.push(dirName);
+    }
+  }
+  const hasSidePlanar = planarDirs.some((d) => d === 'front' || d === 'back' || d === 'left' || d === 'right');
+  if (nonBevelCurved.length > 0 && !hasSidePlanar) {
     const semantic: string[] = ['outer', 'cyl', 'side', 'curved'];
-    if (curvedFaces.some((f) => /(?:^|\.)(?:hole|inner|bore)/i.test(f.name!))) {
+    if (nonBevelCurved.some((f) => /(?:^|\.)(?:hole|inner|bore)/i.test(f.name!))) {
       semantic.push('inner');
     }
+    for (const d of planarDirs) {
+      if (!semantic.includes(d)) semantic.push(d);
+    }
     return ` (did you mean "outer"?; candidates: ${semantic.join(', ')})`;
+  }
+  if (planarDirs.length > 0) {
+    const combined: string[] = [...planarDirs];
+    if (nonBevelCurved.length > 0) {
+      combined.push('outer', 'cyl', 'curved');
+      if (nonBevelCurved.some((f) => /(?:^|\.)(?:hole|inner|bore)/i.test(f.name!))) combined.push('inner');
+    }
+    if (faceRes?.candidates) {
+      for (const c of faceRes.candidates) {
+        if (!combined.includes(c)) combined.push(c);
+      }
+    }
+    const req = requestedToken?.trim().toLowerCase();
+    const closestDir = req
+      ? planarDirs.find((d) => {
+          if (d === req) return true;
+          if (Math.abs(d.length - req.length) > 2) return false;
+          let i = 0, j = 0, diffs = 0;
+          while (i < d.length && j < req.length) {
+            if (d[i] === req[j]) { i++; j++; continue; }
+            diffs++;
+            if (diffs > 2) return false;
+            if (d.length > req.length) i++;
+            else if (req.length > d.length) j++;
+            else { i++; j++; }
+          }
+          return diffs + (d.length - i) + (req.length - j) <= 2;
+        })
+      : undefined;
+    const suggested = closestDir ?? faceRes?.suggested;
+    const parts: string[] = [];
+    if (suggested) parts.push(`did you mean "${suggested}"?`);
+    parts.push(`candidates: ${combined.slice(0, 8).join(', ')}`);
+    return ` (${parts.join('; ')})`;
   }
   return faceRes ? formatRefCandidatesSuffix(faceRes) : '';
 }

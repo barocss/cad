@@ -4806,4 +4806,27 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
     assert.ok(badFaceCyl.diagnostic?.remediation?.candidates?.includes('side'));
     assert.ok(!badFaceCyl.errors.join(' ').includes('n0.side'), `must not leak raw face ID: ${badFaceCyl.errors.join(' ')}`);
   }
+
+  // 10. Critic R1 regressions:
+  // (a) Filleted box face typo (`face=frnt`) must NOT hijack to "outer" or hide planar face candidates
+  const filletedBoxTypo = compileBarocad([
+    'box b size=[30, 20, 12] at=[0, 0, 6]',
+    'fillet b r=2 edges=top',
+    'paint_face b face=frnt color="#ff0000"',
+  ].join('\n'));
+  assert.equal(filletedBoxTypo.ok, false);
+  if (!filletedBoxTypo.ok) {
+    assert.equal(filletedBoxTypo.diagnostic?.kind, 'unknown_reference');
+    assert.equal(filletedBoxTypo.diagnostic?.remediation?.suggestedReference, 'front');
+    assert.notEqual(filletedBoxTypo.diagnostic?.remediation?.suggestedReference, 'outer');
+    assert.ok(filletedBoxTypo.diagnostic?.remediation?.candidates?.includes('front'));
+    assert.ok(filletedBoxTypo.diagnostic?.remediation?.candidates?.includes('top'));
+  }
+  // (b) Over-wide split gap (> solid thickness) classifies as geometry_refused (not syntax_error)
+  const wideGapSplit = compileBarocad('box blk size=[20, 20, 10] at=[0, 0, 5]\nsplit blk plane=xz at=0 keep=both gap=100');
+  assert.equal(wideGapSplit.ok, false);
+  if (!wideGapSplit.ok) {
+    assert.equal(wideGapSplit.diagnostic?.kind, 'geometry_refused', JSON.stringify(wideGapSplit.diagnostic));
+    assert.equal(wideGapSplit.diagnostic?.remediation?.parameter, 'gap');
+  }
 });
