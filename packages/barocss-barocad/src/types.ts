@@ -115,6 +115,39 @@ export interface BarocadCalloutSpec {
   readonly color?: string;
 }
 
+export type BarocadCalloutSide = 'left' | 'right' | 'top' | 'bottom';
+
+export interface BarocadTourCalloutSpec extends BarocadCalloutSpec {
+  readonly side?: BarocadCalloutSide;
+}
+
+export interface BarocadTourCameraSpec {
+  readonly view?: BarocadRenderCamera;
+  readonly az?: number;
+  readonly el?: number;
+  readonly pos?: readonly [number, number, number];
+  readonly target?: readonly [number, number, number];
+  readonly fov?: number;
+  readonly zoom?: number;
+}
+
+export interface BarocadTourStepSpec {
+  readonly title: string;
+  readonly caption?: string;
+  readonly duration?: number;
+  readonly camera?: BarocadTourCameraSpec;
+  readonly section?: BarocadRenderSectionSpec | 'none';
+  readonly isolate?: BarocadRenderIsolateSpec | 'none';
+  readonly floor?: BarocadRenderFloorMode;
+  readonly callouts?: readonly BarocadTourCalloutSpec[];
+  readonly params?: Readonly<Record<string, number>>;
+}
+
+export interface BarocadTourSpec {
+  readonly name: string;
+  readonly steps: readonly BarocadTourStepSpec[];
+}
+
 export interface BarocadRenderTurntableSpec {
   readonly enabled: boolean;
   readonly seconds?: number;
@@ -337,6 +370,7 @@ export interface BarocadCompileSuccess {
   readonly gears: readonly BarocadGearInstanceSpec[];
   readonly flexPipes: readonly BarocadFlexPipeSpec[];
   readonly studies: readonly BarocadStudySpec[];
+  readonly tours?: readonly BarocadTourSpec[];
   readonly render?: BarocadRenderSpec;
   readonly nodeCount: number;
   readonly evaluatedBodyCount: number;

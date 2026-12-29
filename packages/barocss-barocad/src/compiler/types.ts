@@ -521,6 +521,12 @@ export interface StudyBlock {
   readonly bodyLines: SourceLine[];
 }
 
+export interface TourBlock {
+  readonly name: string;
+  readonly lineNo: number;
+  readonly bodyLines: SourceLine[];
+}
+
 export interface PendingGearPrim {
   readonly localGearId: string;
   readonly partPrefix?: string;

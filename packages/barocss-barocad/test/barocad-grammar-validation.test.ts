@@ -4074,3 +4074,42 @@ test('#5967/#5971: 0-match edge filter suggests actionable candidates, and conti
   assert.equal(g1c2.ok, true, g1c2.errors.join('; '));
   assert.ok((g1c2.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });
+
+test('#5894 tour: storyboard strict validation refusals and prompt budget coverage', () => {
+  const base = 'param lift = 0 [0..10]\nbox b size=[20, 20, 20]\n';
+  const badCases: readonly [string, RegExp][] = [
+    [`${base}tour:\n  step "A":\n    camera iso\ntour:\n  step "B":\n    camera front`, /Duplicate tour "default"/],
+    [`${base}tour demo:\n  step "A":\n    camera iso\ntour demo:\n  step "B":\n    camera front`, /Duplicate tour "demo"/],
+    [`${base}tour empty:`, /requires at least one step/],
+    [`${base}tour:\n  step "":\n    camera iso`, /non-empty quoted title/],
+    [`${base}tour:\n  step unquoted:\n    camera iso`, /non-empty quoted title/],
+    [`${base}tour:\n  step "Same":\n    camera iso\n  step "Same":\n    camera front`, /Duplicate step title "Same"/],
+    [`${base}tour:\n  camera iso`, /Unexpected statement.*inside tour/],
+    [`${base}tour:\n  step "BadCam":\n    camera warp`, /Unknown tour step camera preset/],
+    [`${base}tour:\n  step "BadEl":\n    camera az=30 el=95`, /Invalid tour camera el/],
+    [`${base}tour:\n  step "BadZoom":\n    camera iso zoom=10`, /Invalid tour camera zoom/],
+    [`${base}tour:\n  step "BadSec":\n    section w offset=0`, /Invalid tour step section axis/],
+    [`${base}tour:\n  step "NoOff":\n    section y`, /requires offset=/],
+    [`${base}tour:\n  step "BadOut":\n    section y offset=0 outline="red"`, /Invalid color|Invalid tour step section outline/],
+    [`${base}tour:\n  step "BadIso":\n    isolate ghost_part`, /Unknown isolate target "ghost_part"/],
+    [`${base}tour:\n  step "BadOp":\n    isolate b ghost_opacity=0.9`, /Invalid tour step isolate ghost_opacity/],
+    [`${base}tour:\n  step "BadCallout":\n    callout "" at=[0, 0, 0]`, /non-empty quoted label/],
+    [`${base}tour:\n  step "BadSide":\n    callout "Tip" at=[0, 0, 0] side=diag`, /Invalid tour callout side/],
+    [`${base}tour:\n  step "BadAnchor":\n    callout "Tip" at=missing.pt`, /Unknown anchor/],
+    [`${base}tour:\n  step "BadParam":\n    param unknown_p=5`, /Unknown param "unknown_p"/],
+    [`${base}tour:\n  step "NanParam":\n    param lift=1/0`, /Division by zero|Non-finite/],
+    [`${base}tour:\n  step "BadDur":\n    duration=99`, /Invalid tour step duration/],
+    [`${base}tour:\n  step "BadDir":\n    bogus_key 123`, /Unknown tour step directive "bogus_key"/],
+  ];
+  for (const [src, pattern] of badCases) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected refusal for:\n${src}`);
+    if (!r.ok) {
+      assert.match(r.errors.join('; '), pattern, `unexpected error for:\n${src}\ngot: ${r.errors.join('; ')}`);
+    }
+  }
+
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('tour [<name>]:'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_500, `BAROCAD_SYSTEM_PROMPT exceeded 30500 chars: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

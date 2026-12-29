@@ -122,9 +122,27 @@ export function layoutCalloutLabels(items, width, height, opts = {}) {
       const textW = typeof opts.measureWidth === 'function' ? opts.measureWidth(text) : text.length * 7.5;
       const w = Math.max(44, Math.ceil(textW) + padX * 2);
       const h = pillH;
-      let lx = it.preferred ? it.preferred.x : it.anchor.x + (it.anchor.x >= cx ? 44 : -(44 + w));
-      let ly = it.preferred ? it.preferred.y : it.anchor.y + (it.anchor.y >= cy ? 28 : -(28 + h));
-      if (it.preferred) lx -= w * 0.5;
+      let lx;
+      let ly;
+      if (it.preferred) {
+        lx = it.preferred.x - w * 0.5;
+        ly = it.preferred.y;
+      } else if (it.side === 'left') {
+        lx = it.anchor.x - (44 + w);
+        ly = it.anchor.y - h * 0.5;
+      } else if (it.side === 'right') {
+        lx = it.anchor.x + 44;
+        ly = it.anchor.y - h * 0.5;
+      } else if (it.side === 'top') {
+        lx = it.anchor.x - w * 0.5;
+        ly = it.anchor.y - (32 + h);
+      } else if (it.side === 'bottom') {
+        lx = it.anchor.x - w * 0.5;
+        ly = it.anchor.y + 32;
+      } else {
+        lx = it.anchor.x + (it.anchor.x >= cx ? 44 : -(44 + w));
+        ly = it.anchor.y + (it.anchor.y >= cy ? 28 : -(28 + h));
+      }
       lx = Math.min(Math.max(margin, lx), Math.max(margin, width - margin - w));
       ly = Math.min(Math.max(margin, ly), Math.max(margin, height - margin - h));
       return { idx, label: text, color: it.color ?? '#3b82f6', anchor: it.anchor, x: lx, y: ly, w, h };
@@ -245,7 +263,7 @@ export function drawCalloutOverlay(ctx, callouts, cameraState, width, height, is
       const tip = projectPointToScreen([c.at[0] + c.offset[0], c.at[1] + c.offset[1], c.at[2] + c.offset[2]], cameraState, width, height);
       if (tip) preferred = { x: tip.x, y: tip.y - 12 };
     }
-    items.push({ label: c.label, color: c.color || (isBright ? '#2563eb' : '#60a5fa'), anchor, preferred });
+    items.push({ label: c.label, color: c.color || (isBright ? '#2563eb' : '#60a5fa'), anchor, preferred, side: c.side });
   }
   const placed = layoutCalloutLabels(items, width, height, { measureWidth: (t) => ctx.measureText(t).width });
   for (const p of placed) {
@@ -306,7 +324,14 @@ export function drawCalloutOverlay(ctx, callouts, cameraState, width, height, is
 export function resolveVerifySceneExtras(compiled, overrides = {}) {
   const matMeta = compiled.doc?.render?.materials ?? {};
   let isolate = null;
-  if (overrides.isolateTargets && overrides.isolateTargets.length > 0) {
+  if (overrides.isolate === 'none') {
+    isolate = null;
+  } else if (overrides.isolate && typeof overrides.isolate === 'object' && Array.isArray(overrides.isolate.targets) && overrides.isolate.targets.length > 0) {
+    isolate = {
+      targets: [...overrides.isolate.targets],
+      ghostOpacity: overrides.ghostOpacity ?? overrides.isolate.ghostOpacity ?? DEFAULT_GHOST_OPACITY,
+    };
+  } else if (overrides.isolateTargets && overrides.isolateTargets.length > 0) {
     isolate = { targets: overrides.isolateTargets, ghostOpacity: overrides.ghostOpacity ?? DEFAULT_GHOST_OPACITY };
   } else if (compiled.render?.isolate?.targets?.length > 0) {
     isolate = {
@@ -327,8 +352,10 @@ export function resolveVerifySceneExtras(compiled, overrides = {}) {
   const floor = overrides.floor
     ?? compiled.render?.floor
     ?? (ALLOWED_FLOOR_MODES.includes(matMeta['barocad:floor']) ? matMeta['barocad:floor'] : undefined);
-  let callouts = Array.isArray(compiled.callouts) && compiled.callouts.length > 0 ? [...compiled.callouts] : [];
-  if (callouts.length === 0 && typeof matMeta['barocad:callouts'] === 'string') {
+  let callouts = Array.isArray(overrides.callouts)
+    ? [...overrides.callouts]
+    : (Array.isArray(compiled.callouts) && compiled.callouts.length > 0 ? [...compiled.callouts] : []);
+  if (!Array.isArray(overrides.callouts) && callouts.length === 0 && typeof matMeta['barocad:callouts'] === 'string') {
     try {
       const parsed = JSON.parse(matMeta['barocad:callouts']);
       if (Array.isArray(parsed)) callouts = parsed;

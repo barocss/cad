@@ -37,6 +37,7 @@ import {
   parseRenderSpec,
   parseStudySpecs,
 } from './compiler/renderMatesStudies.js';
+import { attachToursToDoc, parseTourSpecs } from './compiler/tourBuilder.js';
 import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/types.js';
 import type {
   BarocadAnchorSpec,
@@ -169,9 +170,10 @@ export function compileBarocad(
     warnings,
   );
 
-  // Validate assembly mates and simulation study blocks.
+  // Validate assembly mates, simulation study blocks, and guided tour storyboards.
   const matesList = parseMateSpecs(partitioned.rawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors, warnings, anchorsMap);
   const studiesList = parseStudySpecs(partitioned.studyBlocks, topEnv, errors);
+  const toursList = parseTourSpecs(partitioned.tourBlocks, topEnv, params, emittedBodies, partsList, anchorsMap, errors);
 
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   if (nodes.length === 0) {
@@ -209,6 +211,7 @@ export function compileBarocad(
     materialsMap,
     calloutsList,
   );
+  attachToursToDoc(doc, toursList);
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
   const resolvedFlexPipes = resolveCompiledFlexPipes(flexPipesList, emittedBodies, doc.nodes);
   registerCompiledFlexPipes(doc, resolvedFlexPipes);
@@ -285,6 +288,7 @@ export function compileBarocad(
     gears: gearsList,
     flexPipes: resolvedFlexPipes,
     studies: studiesList,
+    ...(toursList.length > 0 ? { tours: toursList } : {}),
     ...(renderSpec ? { render: renderSpec } : {}),
     nodeCount: doc.nodes.length,
     evaluatedBodyCount: evalRes.bodies.length,

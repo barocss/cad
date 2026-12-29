@@ -38,6 +38,7 @@ import type {
   SourceLine,
   StudyBlock,
   SubassemblyTemplate,
+  TourBlock,
 } from './types.js';
 
 export const MAX_TOTAL_INSTANCES = 4096;
@@ -62,6 +63,7 @@ export interface PartitionedBarocadSource {
   readonly placementEntries: PlacementEntry[];
   readonly rawMateLines: ScopedMateLine[];
   readonly studyBlocks: StudyBlock[];
+  readonly tourBlocks: TourBlock[];
   readonly renderLines: SourceLine[];
   readonly topLevelLines: SourceLine[];
 }
@@ -77,6 +79,7 @@ export function partitionBarocadSourceLines(
   const placementEntries: PlacementEntry[] = [];
   const rawMateLines: ScopedMateLine[] = [];
   const studyBlocks: StudyBlock[] = [];
+  const tourBlocks: TourBlock[] = [];
   const renderLines: SourceLine[] = [];
   const topLevelLines: SourceLine[] = [];
 
@@ -95,6 +98,7 @@ export function partitionBarocadSourceLines(
       placementEntries,
       rawMateLines,
       studyBlocks,
+      tourBlocks,
       renderLines,
       topLevelLines,
     };
@@ -108,6 +112,7 @@ export function partitionBarocadSourceLines(
   let skipRejectedSubRepeatIndent: number | null = null;
   let skipRejectedTopRepeatIndent: number | null = null;
   let currentStudy: StudyBlock | null = null;
+  let currentTour: TourBlock | null = null;
   let inRenderBlock = false;
   let seenRenderBlock = false;
   let skipRejectedBlock = false;
@@ -167,6 +172,12 @@ export function partitionBarocadSourceLines(
         continue;
       }
       currentStudy = null;
+
+      if (currentTour && indent > 0) {
+        currentTour.bodyLines.push({ lineNo, indent, text });
+        continue;
+      }
+      currentTour = null;
 
       if (currentPart && indent > 0) {
         currentPart.bodyLines.push({ lineNo, indent, text });
@@ -312,6 +323,19 @@ export function partitionBarocadSourceLines(
         continue;
       }
 
+      if (/^tour\b/i.test(text)) {
+        const tourMatch = text.match(/^tour(?:\s+([A-Za-z_][A-Za-z0-9_-]*))?\s*:$/i);
+        if (!tourMatch) {
+          const idErr = diagnoseStatementIdentifierError(text);
+          errors.push(`Line ${lineNo}: ${idErr ?? `Invalid tour header "${text}" (expected tour: or tour <name>:)`}`);
+          skipRejectedBlock = true;
+          continue;
+        }
+        currentTour = { name: tourMatch[1] ?? 'default', lineNo, bodyLines: [] };
+        tourBlocks.push(currentTour);
+        continue;
+      }
+
       if (/^mate\s+/i.test(text)) {
         rawMateLines.push({ lineNo, text });
         continue;
@@ -422,6 +446,7 @@ export function partitionBarocadSourceLines(
     placementEntries,
     rawMateLines,
     studyBlocks,
+    tourBlocks,
     renderLines,
     topLevelLines,
   };

@@ -29,7 +29,11 @@ BaroCAD v10 DSL Grammar:
     look dark-rim | studio-white | matte-black | warm-hero | cad-clay
     exposure <0.3..2.5> | rim <0..3> | roughness <0.02..1> | background "#hex" | fov <10..120> | ground_shadow true|false
     camera iso|front|back|left|right|top|bottom|hero-low [pos=[x,y,z]] [target=[x,y,z]]
-    section <x|y|z> offset=<mm> | turntable true|false [seconds=<1..60>] | output 1k|2k|4k [format=png|webp|mp4]
+    section <x|y|z> offset=<mm> [flip=true] [outline="#hex"] | isolate <id|[...]> [ghost_opacity=<0.02..0.6>] | floor solid|dots|none
+    turntable true|false [seconds=<1..60>] | output 1k|2k|4k [format=png|webp|mp4]
+  callout "<text>" at=<anchor|[x,y,z]> [offset=[dx,dy,dz]] [color="#hex"]
+  tour [<name>]:
+    step "<title>": camera <view|az= el=> [zoom=] | section <x|y|z> offset=<e>|none | isolate <id|[...]|none> | callout "<t>" at=<pt> [side=] | param <k>=<v> | caption "<t>" | duration=<s|3>
 
 [Assembly, Placement, Mates & Studies]
   part <name> [color="#hex"] [material=<matName>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
