@@ -1200,3 +1200,31 @@ test('WebGPU PT/RT vertical flat-glass negative-fill (#6116), -Y turned brass bu
   const safeCalls = (pathTraceWGSL.match(/safeRawGeoNormal\(/g) ?? []).length;
   assert.ok(safeCalls >= 6, `expected safeRawGeoNormal used across hit/shadow/crevice/guide/trace paths (found ${safeCalls})`);
 });
+
+test('3D Voronoi leather_grain with crevice specOcc/coat attenuation (#6125) and RT multi-layer AR thin-film chroma (#6127)', () => {
+  // #6125: leather_grain uses true 3D Voronoi cellular hashing with analytic 3D dome/crevice gradient (zero triplanar seam banding),
+  // attenuating dielectric specular F0 & clearcoat inside crevices and perturbing coatN across pebble crowns.
+  assert.match(materialLayerWGSL, /struct Layer \{[^}]*specOcc: f32 \}/);
+  assert.match(materialLayerWGSL, /fn hash3v\(p: vec3i\) -> vec3f/);
+  assert.match(materialLayerWGSL, /struct Leather3d \{ h: f32, crevice: f32, grad: vec3f \}/);
+  assert.match(materialLayerWGSL, /fn leather3d\(p: vec3f, s: f32, fp: f32\) -> Leather3d/);
+  assert.ok(!materialLayerWGSL.includes('fn triplanarLeather('), '2D triplanarLeather must be replaced by continuous 3D Voronoi leather3d');
+  assert.ok(!materialLayerWGSL.includes('fn leatherPlane('), '2D leatherPlane must be removed in favor of leather3d');
+  assert.match(materialLayerWGSL, /layer\.specOcc = mix\(1\.0, mix\(0\.08, 0\.56, cav\), cavEff\);/);
+  assert.match(materialLayerWGSL, /layer\.coat \*= mix\(1\.0, mix\(0\.05, 0\.48, cav\), cavEff\);/);
+  assert.match(materialLayerWGSL, /let f0 = mix\(vec3f\(0\.04\) \* layer\.specOcc, base, metallic\) \* tint;/);
+  assert.match(pathTraceWGSL, /let gGuideRgb = select\(gRawBase \* gLayer\.albedoScale \* mix\(0\.45, 1\.0, gLayer\.specOcc\), gEm, gIsEm\);/);
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+
+  // #6127: WebGPU RT glassReflectance & fsLitRefract preserve thinFilmAiry chromatic interference for film=0.45..0.74
+  // while keeping uncoated glass (film=0) and low-film watch AR (film<=0.35) restrained.
+  const rtWgsl = surfaceWGSL();
+  const rtRefract = surfaceWGSL(undefined, false, true);
+  assert.match(rtWgsl, /let f0 = mix\(vec3f\(0\.04\) \* layer\.specOcc, base, metallic\) \* tint;/);
+  assert.match(rtWgsl, /let arHue = mix\(vec3f\(0\.78, 0\.88, 1\.0\), airyNorm, smoothstep\(0\.20, 0\.42, fc\)\);/);
+  assert.match(rtWgsl, /let chromaBlend = smoothstep\(0\.36, 0\.72, fc\);/);
+  assert.match(rtRefract, /let arScale = mix\(0\.24, 1\.05, smoothstep\(0\.35, 0\.68, layer\.film\)\);/);
+  assert.match(rtRefract, /if \(layer\.film > 0\.35\)/);
+  assert.match(rtRefract, /let outRgb = bodyCol \* \(vec3f\(1\.0\) - glassRefl\) \+ \(crGlass \+ arDirect\) \* arRefl \+ object\.emissive\.rgb;/);
+});
