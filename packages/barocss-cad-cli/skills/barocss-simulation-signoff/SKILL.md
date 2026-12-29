@@ -20,7 +20,7 @@ Load core domain rules on demand via `skill_reference`:
 ## Execution Sequence
 1. **Stage 1 — Baseline Geometry & Interference Gate**:
    - Open or create the model (`doc_open` or `doc_create` + `feature_add`), call `export_snapshot` to record `document.revision` and `snapshotSha256`, then run `check` (`ok: true`, `assembly.interferences: []`).
-   - For multi-part assemblies, also run `check_design_rules` (`toleranceStackMM`). Stop immediately if B-rep validity or interference fails.
+   - For multi-part assemblies, also run `check_design_rules` (`defaultToleranceStackMm`). Stop immediately if B-rep validity or interference fails.
 2. **Stage 2 — Structural Stress / Safety Factor Gate (Mandatory Convergence)**:
    - Call `analyze_fea` (`material`, `voxelSizeMM`, `fixedFace`, `loadFace`, `loadForceN`, `targetSafetyFactor`, `checkConvergence: true`, `convergenceThresholdPct: 5`, `levels: 2` or `3`).
    - Require `converged === true`, `meshConverged === true`, `safetyStatus === "pass"`, and `minSafetyFactor >= targetSafetyFactor`. Never sign off when `meshConverged === false` or `safetyStatus === "unconverged"`.

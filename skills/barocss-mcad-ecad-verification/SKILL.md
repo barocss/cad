@@ -34,7 +34,7 @@ Load core domain rules on demand via `skill_reference`:
    - Inspect `pcbThermal.uninspected`: undeclared PCB components MUST remain explicitly separated as `uninspected` (never silently omitted or reported as `pass`).
    - Pass `includePcbHeatSources: false` only when intentionally isolating bare-body conduction from PCB dissipation.
 6. **Enclosure Clearance, Tolerance & Firmware/Control Boundary Cross-Check**:
-   - Call `check_design_rules` (`path`, `toleranceStackMM`) and `analyze_tolerance` to confirm enclosure clearance and assembly retention.
+   - Call `check_design_rules` (`path`, `defaultToleranceStackMm`) and `analyze_tolerance` to confirm enclosure clearance and assembly retention.
    - **Firmware & Control Interface Cross-Check**: Confirm declared sensor input ranges, actuator torque/travel limits, and safety-stop conditions match mechanical joint/stop declarations in the CAD assembly. *(Scope boundary: firmware source-code verification itself is out of scope; only the mechanical-to-control boundary contract is verified.)*
 7. **BOM Budget Check & Deliverables**:
    - Call `bom_sourcing` (`action: "status"`, `lines`, optional `budgetLimit`, `targetCurrency`) to compare approved committed BOM totals against budget. Unpriced or unapproved items MUST be reported separately as `uninspected` / unpriced (never assumed zero cost).
