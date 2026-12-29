@@ -1902,7 +1902,11 @@ export function attachOperationLineage(
   inputs: readonly Brep[],
   opId: string,
   opKind: string,
-  extra: { readonly generatedSourceEdges?: readonly string[]; readonly pattern?: boolean } = {},
+  extra: {
+    readonly generatedSourceEdges?: readonly string[];
+    readonly pattern?: boolean;
+    readonly pieceFaceOrigins?: ReadonlyMap<string, readonly string[]>;
+  } = {},
 ): Brep {
   const priors: (BrepLineageTable | undefined)[] = [];
   for (let i = 0; i < inputs.length; i++) priors.push(inputs[i].lineage);
@@ -1924,6 +1928,7 @@ export function attachOperationLineage(
     opKind,
     inputs,
     output,
+    pieceFaceOrigins: extra.pieceFaceOrigins,
     generatedSourceEdges: extra.generatedSourceEdges,
     pattern: extra.pattern,
   });

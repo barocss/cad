@@ -1022,5 +1022,12 @@ function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (
   const faceNames = [...brep.faces.filter((_, i) => i !== index).map(x => x.name), ...pieces.flatMap(p => p.faces)];
   const inputTol = maxInputTolerance(brep);
   const opId = options.id ?? 'split';
-  return { brep: attachOperationLineage(stitch(all, opId, tols, true, inputTol, faceNames, undefined, undefined, undefined, isSheet ? 'sheet' : 'refuse'), [brep], opId, 'split-face'), pieces };
+  const stitched = stitch(all, opId, tols, true, inputTol, faceNames, undefined, undefined, undefined, isSheet ? 'sheet' : 'refuse');
+  const targetKey = target.name ?? target.id;
+  const splitNames = new Set(pieces.flatMap(p => p.faces));
+  const pieceFaceOrigins = new Map<string, readonly string[]>();
+  for (const sf of stitched.faces) {
+    if (sf.name !== undefined && splitNames.has(sf.name)) pieceFaceOrigins.set(sf.id, [targetKey]);
+  }
+  return { brep: attachOperationLineage(stitched, [brep], opId, 'split-face', { pieceFaceOrigins }), pieces };
 }

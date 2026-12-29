@@ -3,16 +3,22 @@
 // spherical or elliptical dome solid fitted to any planar circular, rectangular, or
 // polygonal face loop, ready for clean non-tangent Boolean union or difference.
 import { KernelError } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { dot, sub, dist, dist2, clamp, dot2, lerp2 } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
+import { dot, sub, dist, dist2, clamp, dot2, lerp2, lineSeg2 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, type Brep, type BrepBuildInput, isLineCurve, brepEdgeMaps, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
+import {
+  buildBrep, bilinearSurface, brepOuterLoop, brepSolidBody, brepUse, checkBrepStrict,
+  isLineCurve, brepEdgeMaps, coedgeStartVertex, coedgeEndVertex, isForward,
+  type Brep, type BrepBuildInput, type BrepFaceInput,
+} from '../brep/brep-core.js';
+import { analyticCylinder, analyticPlane } from '../brep/analytic-descriptor.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
+import { segEnd, segStart } from '../brep/curved-arrangement.js';
+import { offsetMixedLoopInward1to1, sampleMixedLoop2D, type LineOrArcSeg2 } from './cell-grid-custom.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import type { Point } from '../types.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
 
 export type FaceDomeShape = 'elliptical' | 'spherical';
 export type FaceDomeDirection = 'convex' | 'concave';
@@ -21,6 +27,8 @@ export interface FaceDomeOptions {
   readonly id?: string;
   /** Ordered 2D CCW boundary polygon points [u, v] in the face plane frame (mm). */
   readonly boundary2D: readonly (readonly [number, number])[];
+  /** Optional exact 2D CCW Line+Arc outer boundary segments in the face plane frame (mm). */
+  readonly boundarySegments2D?: readonly LineOrArcSeg2[];
   /** Dome rise (convex) or dish depth (concave) in mm. */
   readonly height: number;
   /** Dome meridian curvature law. */
@@ -640,6 +648,36 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
     return { brep, faceArea };
   }
 
+  // Smooth non-circular dome (continuous=true): emit an exact rational NURBS tensor-product dome
+  // from exact analytic Line+Arc rim segments (or collapsed polygon edges) with G1/C∞ smooth patches
+  // instead of a faceted polyhedral strip fan (#6031).
+  if (continuous) {
+    let smoothRim: LineOrArcSeg2[] | null = null;
+    let smoothCenter: Vec2 = c2;
+    if (opts.boundarySegments2D && opts.boundarySegments2D.length >= 2) {
+      const offsetSegs = offsetMixedLoopInward1to1(opts.boundarySegments2D, effInset, 0.05);
+      if (offsetSegs && offsetSegs.length >= 2) {
+        const sampled = sampleMixedLoop2D(offsetSegs, 6);
+        let centerOk = isStrictlyStarCenter2D(sampled, smoothCenter);
+        if (!centerOk) {
+          const kc = computeStarKernelCenter2D(sampled);
+          if (kc && isStrictlyStarCenter2D(sampled, kc)) {
+            smoothCenter = kc;
+            centerOk = true;
+          }
+        }
+        if (centerOk) smoothRim = splitWideArcsForNurbs(offsetSegs);
+      }
+    }
+    if (!smoothRim) {
+      smoothRim = offsetCorners.map((a, i) => lineSeg2(a, offsetCorners[(i + 1) % offsetCorners.length]));
+      smoothCenter = c2;
+    }
+    const tolSmooth = linearToleranceMM(Math.max(rRef * 2, h, 20));
+    const brep = buildSmoothNurbsDomeSolid(id, smoothRim, smoothCenter, h, shape, sgn, embed, rRef, tolSmooth);
+    return { brep, faceArea };
+  }
+
   // Dome height law z(t) for radial fraction t in [0, 1] (t=1 at rim -> z=0, t=0 at apex -> z=h)
   const zOfT = (t: number): number => {
     if (t >= 1) return 0;
@@ -726,4 +764,237 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
     );
   }
   return { brep, faceArea };
+}
+
+interface MeridianQuadratic {
+  readonly a: readonly [number, number, number];
+  readonly z: readonly [number, number, number];
+  readonly w: readonly [number, number, number];
+}
+
+function splitWideArcsForNurbs(segs: readonly LineOrArcSeg2[]): LineOrArcSeg2[] {
+  const out: LineOrArcSeg2[] = [];
+  for (const s of segs) {
+    if (s.kind === 'arc' && Math.abs(s.sweep) > Math.PI * 0.75) {
+      const half = s.sweep * 0.5;
+      out.push(
+        { kind: 'arc', c: s.c, r: s.r, t0: s.t0, sweep: half },
+        { kind: 'arc', c: s.c, r: s.r, t0: s.t0 + half, sweep: half },
+      );
+    } else {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function splitMeridianQuadratic(m: MeridianQuadratic, t: number): readonly [MeridianQuadratic, MeridianQuadratic] {
+  const u = 1 - t;
+  const hw = (i: number): [number, number, number] => [m.w[i] * m.a[i], m.w[i] * m.z[i], m.w[i]];
+  const mix = (p: readonly [number, number, number], q: readonly [number, number, number]): [number, number, number] => [
+    u * p[0] + t * q[0], u * p[1] + t * q[1], u * p[2] + t * q[2],
+  ];
+  const h0 = hw(0), h1 = hw(1), h2 = hw(2);
+  const q0 = mix(h0, h1), q1 = mix(h1, h2), r0 = mix(q0, q1);
+  const unproj = (a: readonly [number, number, number], b: readonly [number, number, number], c: readonly [number, number, number]): MeridianQuadratic => ({
+    a: [a[0] / a[2], b[0] / b[2], c[0] / c[2]],
+    z: [a[1] / a[2], b[1] / b[2], c[1] / c[2]],
+    w: [a[2], b[2], c[2]],
+  });
+  return [unproj(h0, q0, r0), unproj(r0, q1, h2)];
+}
+
+function rimSegRational2D(seg: LineOrArcSeg2): { degU: number; knotsU: number[]; pts2: Vec2[]; wU: number[] } {
+  if (seg.kind === 'line') {
+    return { degU: 1, knotsU: [0, 0, 1, 1], pts2: [[seg.a[0], seg.a[1]], [seg.b[0], seg.b[1]]], wU: [1, 1] };
+  }
+  const p0 = segStart(seg);
+  const p2 = segEnd(seg);
+  const half = seg.sweep * 0.5;
+  const cosH = Math.cos(half);
+  const midA = seg.t0 + half;
+  const p1: Vec2 = [seg.c[0] + (seg.r / cosH) * Math.cos(midA), seg.c[1] + (seg.r / cosH) * Math.sin(midA)];
+  return { degU: 2, knotsU: [0, 0, 0, 1, 1, 1], pts2: [[p0[0], p0[1]], p1, [p2[0], p2[1]]], wU: [1, cosH, 1] };
+}
+
+function buildSmoothNurbsDomeSolid(
+  id: string,
+  rimSegs: readonly LineOrArcSeg2[],
+  c2: Vec2,
+  h: number,
+  shape: FaceDomeShape,
+  sgn: 1 | -1,
+  embed: number,
+  rRef: number,
+  tol: number,
+): Brep {
+  const N = rimSegs.length;
+  const zBase = -sgn * embed;
+  const q = Math.min(h, rRef * 0.995) / rRef;
+  const fullMerid: MeridianQuadratic = shape === 'elliptical'
+    ? { a: [1, 1, 0], z: [0, h, h], w: [1, Math.SQRT1_2, 1] }
+    : { a: [1, 0.5 * (1 + q * q), 0], z: [0, h, h], w: [1, 1 / Math.sqrt(1 + q * q), 1] };
+  // Pure straight-edge polygons split the exact analytic meridian at t=0.2 (C∞ continuous, 0° normal jump)
+  // so perimeter elevation vertices remain available near the rim; curved Line+Arc loops use 1 single tier.
+  const twoTier = rimSegs.every(s => s.kind === 'line');
+  const [lowMerid, highMerid] = twoTier ? splitMeridianQuadratic(fullMerid, 0.2) : [fullMerid, fullMerid];
+  const aSplit = lowMerid.a[2];
+  const zSplit = sgn * lowMerid.z[2];
+
+  const vertices: BrepBuildInput['vertices'][number][] = [];
+  const edges: BrepBuildInput['edges'][number][] = [];
+  const faces: BrepFaceInput[] = [];
+
+  const scalePt = (p: Vec2, a: number, z: number): Point => [
+    c2[0] + a * (p[0] - c2[0]),
+    c2[1] + a * (p[1] - c2[1]),
+    z,
+  ];
+  const rimStart = rimSegs.map(s => segStart(s));
+  const rimData = rimSegs.map(rimSegRational2D);
+
+  for (let k = 0; k < N; k++) {
+    vertices.push({ id: `${id}_vb${k}`, point: [rimStart[k][0], rimStart[k][1], zBase] });
+    vertices.push({ id: `${id}_vr${k}`, point: [rimStart[k][0], rimStart[k][1], 0] });
+    if (twoTier) vertices.push({ id: `${id}_vm${k}`, point: scalePt(rimStart[k], aSplit, zSplit) });
+  }
+  const vApex = `${id}_vapex`;
+  vertices.push({ id: vApex, point: [c2[0], c2[1], sgn * h] });
+
+  const makeRingCurve = (eid: string, k: number, a: number, z: number) => {
+    const rd = rimData[k];
+    return makeCurve(eid, rd.degU, rd.knotsU, rd.pts2.map(p => scalePt(p, a, z)), rd.wU);
+  };
+  const makeMeridCurve = (eid: string, p: Vec2, m: MeridianQuadratic) =>
+    makeCurve(eid, 2, [0, 0, 0, 1, 1, 1], [0, 1, 2].map(j => scalePt(p, m.a[j], sgn * m.z[j])), [...m.w]);
+
+  const eb = (k: number) => `${id}_eb${k}`;
+  const er = (k: number) => `${id}_er${k}`;
+  const ev = (k: number) => `${id}_ev${k}`;
+  const em = (k: number) => `${id}_em${k}`;
+  const emL = (k: number) => `${id}_eml${k}`;
+  const emH = (k: number) => `${id}_emh${k}`;
+  const emR = (k: number) => `${id}_emr${k}`;
+
+  for (let k = 0; k < N; k++) {
+    const kn = (k + 1) % N;
+    edges.push(
+      { id: eb(k), curve: makeRingCurve(eb(k), k, 1, zBase), vertices: [`${id}_vb${k}`, `${id}_vb${kn}`] },
+      { id: er(k), curve: makeRingCurve(er(k), k, 1, 0), vertices: [`${id}_vr${k}`, `${id}_vr${kn}`] },
+      { id: ev(k), curve: makeCurve(ev(k), 1, [0, 0, 1, 1], [[rimStart[k][0], rimStart[k][1], zBase], [rimStart[k][0], rimStart[k][1], 0]], [1, 1]), vertices: [`${id}_vb${k}`, `${id}_vr${k}`] },
+    );
+    if (twoTier) {
+      edges.push(
+        { id: emR(k), curve: makeRingCurve(emR(k), k, aSplit, zSplit), vertices: [`${id}_vm${k}`, `${id}_vm${kn}`] },
+        { id: emL(k), curve: makeMeridCurve(emL(k), rimStart[k], lowMerid), vertices: [`${id}_vr${k}`, `${id}_vm${k}`] },
+        { id: emH(k), curve: makeMeridCurve(emH(k), rimStart[k], highMerid), vertices: [`${id}_vm${k}`, vApex] },
+      );
+    } else {
+      edges.push({ id: em(k), curve: makeMeridCurve(em(k), rimStart[k], fullMerid), vertices: [`${id}_vr${k}`, vApex] });
+    }
+  }
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const rd of rimData) for (const [x, y] of rd.pts2) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  const pad = 1;
+  // Base plane oriented outward (-sgn * Z): dS/du x dS/dv = [0, 0, -sgn]
+  const baseSurface = sgn > 0
+    ? bilinearSurface(`${id}_sbase`, [minX - pad, maxY + pad, zBase], [minX - pad, minY - pad, zBase], [maxX + pad, maxY + pad, zBase], [maxX + pad, minY - pad, zBase])
+    : bilinearSurface(`${id}_sbase`, [minX - pad, minY - pad, zBase], [minX - pad, maxY + pad, zBase], [maxX + pad, minY - pad, zBase], [maxX + pad, maxY + pad, zBase]);
+  const baseLoop = sgn > 0
+    ? Array.from({ length: N }, (_, i) => brepUse(eb(N - 1 - i), 'reversed'))
+    : Array.from({ length: N }, (_, i) => brepUse(eb(i), 'forward'));
+  faces.push({
+    id: `${id}.base`,
+    name: `${id}.base`,
+    surface: baseSurface,
+    sense: 'forward',
+    analytic: analyticPlane([c2[0], c2[1], zBase], [0, 0, -sgn]),
+    loops: [brepOuterLoop(baseLoop)],
+  });
+
+  const makeDomeSurface = (sid: string, k: number, m: MeridianQuadratic) => {
+    const rd = rimData[k];
+    const grid: Point[][] = rd.pts2.map(p => [0, 1, 2].map(j => scalePt(p, m.a[j], sgn * m.z[j])));
+    const weights: number[][] = rd.wU.map(wu => m.w.map(wv => wu * wv));
+    return makeSurface(sid, rd.degU, 2, rd.knotsU, [0, 0, 0, 1, 1, 1], grid, weights);
+  };
+  const orientLoop = (uses: readonly { readonly edge: string; readonly sense: 'forward' | 'reversed' }[]) =>
+    sgn > 0 ? [...uses] : [...uses].reverse().map(u => brepUse(u.edge, u.sense === 'forward' ? 'reversed' : 'forward'));
+  const surfSense: 'forward' | 'reversed' = sgn > 0 ? 'forward' : 'reversed';
+
+  for (let k = 0; k < N; k++) {
+    const kn = (k + 1) % N;
+    const seg = rimSegs[k];
+    const rd = rimData[k];
+    const skirtSurf = makeSurface(
+      `${id}_sskirt${k}`,
+      rd.degU,
+      1,
+      rd.knotsU,
+      [0, 0, 1, 1],
+      rd.pts2.map(p => [[p[0], p[1], zBase] as Point, [p[0], p[1], 0] as Point]),
+      rd.wU.map(wu => [wu, wu]),
+    );
+    const skirtAnalytic = seg.kind === 'line'
+      ? (() => {
+          const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1], l = Math.hypot(dx, dy);
+          return l > 1e-12 ? analyticPlane([seg.a[0], seg.a[1], 0], [dy / l, -dx / l, 0]) : undefined;
+        })()
+      : analyticCylinder([seg.c[0], seg.c[1], 0], [0, 0, 1], seg.r, seg.sweep >= 0 ? 1 : -1);
+    faces.push({
+      id: `${id}.skirt_${k}`,
+      name: `${id}.skirt_${k}`,
+      surface: skirtSurf,
+      sense: surfSense,
+      ...(skirtAnalytic ? { analytic: skirtAnalytic } : {}),
+      loops: [brepOuterLoop(orientLoop([brepUse(eb(k), 'forward'), brepUse(ev(kn), 'forward'), brepUse(er(k), 'reversed'), brepUse(ev(k), 'reversed')]))],
+    });
+    if (twoTier) {
+      faces.push(
+        {
+          id: `${id}.dome_low_${k}`,
+          name: `${id}.dome_low_${k}`,
+          surface: makeDomeSurface(`${id}_sdl${k}`, k, lowMerid),
+          sense: surfSense,
+          loops: [brepOuterLoop(orientLoop([brepUse(er(k), 'forward'), brepUse(emL(kn), 'forward'), brepUse(emR(k), 'reversed'), brepUse(emL(k), 'reversed')]))],
+        },
+        {
+          id: `${id}.dome_cap_${k}`,
+          name: `${id}.dome_cap_${k}`,
+          surface: makeDomeSurface(`${id}_sdc${k}`, k, highMerid),
+          sense: surfSense,
+          loops: [brepOuterLoop(orientLoop([brepUse(emR(k), 'forward'), brepUse(emH(kn), 'forward'), brepUse(emH(k), 'reversed')]))],
+        },
+      );
+    } else {
+      faces.push({
+        id: `${id}.dome_${k}`,
+        name: `${id}.dome_${k}`,
+        surface: makeDomeSurface(`${id}_sd${k}`, k, fullMerid),
+        sense: surfSense,
+        loops: [brepOuterLoop(orientLoop([brepUse(er(k), 'forward'), brepUse(em(kn), 'forward'), brepUse(em(k), 'reversed')]))],
+      });
+    }
+  }
+
+  const brep = buildBrep({
+    source: { family: 'face-dome', id },
+    vertices,
+    edges,
+    bodies: [brepSolidBody(`${id}_body`, [{ id: `${id}_shell`, closed: true, faces }])],
+    tolerance: tol,
+  });
+  normalizeBrepEdgeNames(brep);
+  const check = checkBrepStrict(brep);
+  if (!check.valid) {
+    throw new FaceDomeError(
+      'GEOMETRY',
+      `smooth NURBS dome produced invalid B-rep (${check.issues.slice(0, 3).join('; ')})`,
+    );
+  }
+  return brep;
 }
