@@ -20,7 +20,7 @@ import { cylinderPart, rectanglePart } from '@barocss/cad-model/engine/doc';
 const PKG_ROOT = resolve(import.meta.dirname, '..');
 const REPO_ROOT = resolve(PKG_ROOT, '../..');
 
-test('#4684, #4687 & #4892: plugin manifests, root skills/ mirror, and 7 outcome workflow skills align cleanly across 3 agents with zero phantom MCP tools', () => {
+test('#4684, #4687, #4892 & #4933: plugin manifests, root skills/ mirror, and 8 outcome workflow skills align cleanly across 3 agents with zero phantom MCP tools', () => {
   const rootPluginPath = join(REPO_ROOT, 'plugin.json');
   const claudePluginPath = join(REPO_ROOT, '.claude-plugin/plugin.json');
   const claudeMarketPath = join(REPO_ROOT, '.claude-plugin/marketplace.json');
@@ -38,14 +38,14 @@ test('#4684, #4687 & #4892: plugin manifests, root skills/ mirror, and 7 outcome
     mcpServers: Record<string, unknown>;
   };
   assert.equal(rootPlugin.name, 'barocss-cad');
-  assert.equal(rootPlugin.skills.length, 8);
+  assert.equal(rootPlugin.skills.length, 9);
   assert.ok(rootPlugin.plannedSkills.length >= 3);
   assert.ok(rootPlugin.mcpServers['barocss-cad']);
 
   for (const manifestPath of [claudePluginPath, codexPluginPath, copilotPluginPath]) {
     const mf = JSON.parse(readFileSync(manifestPath, 'utf8')) as { skills: string[] };
-    assert.equal(mf.skills.length, 8, `${manifestPath} must list all 8 skills (core + 7 workflows)`);
-    for (const slug of ['barocss-mcad-ecad-verification', 'barocss-simulation-signoff']) {
+    assert.equal(mf.skills.length, 9, `${manifestPath} must list all 9 skills (core + 8 workflows)`);
+    for (const slug of ['barocss-mcad-ecad-verification', 'barocss-simulation-signoff', 'barocss-robot-cell-layout']) {
       assert.ok(mf.skills.some(s => s.includes(slug)), `${manifestPath} missing ${slug}`);
     }
   }
@@ -53,9 +53,9 @@ test('#4684, #4687 & #4892: plugin manifests, root skills/ mirror, and 7 outcome
   const market = JSON.parse(readFileSync(claudeMarketPath, 'utf8')) as { plugins: Array<{ name: string; source: string }> };
   assert.equal(market.plugins[0]?.name, 'barocss-cad');
 
-  // Verify all 7 workflow skills exist in both root skills/ (for npx skills / plugin marketplaces) and packages/barocss-cad-cli/skills/ (for npm tarball)
+  // Verify all 8 workflow skills exist in both root skills/ (for npx skills / plugin marketplaces) and packages/barocss-cad-cli/skills/ (for npm tarball)
   const liveToolNames = new Set(STRUCTURED_MCP_TOOLS.map(t => t.name));
-  assert.equal(WORKFLOW_SKILL_CATALOG.length, 7);
+  assert.equal(WORKFLOW_SKILL_CATALOG.length, 8);
   for (const wf of listWorkflowSkills()) {
     const rootMdPath = join(REPO_ROOT, wf.relativePath);
     const pkgMdPath = join(PKG_ROOT, wf.relativePath);
@@ -111,8 +111,8 @@ test('#4684: clean-environment multi-agent installation works for Claude Code, C
       includeWorkflows: true,
     });
     assert.equal(report.ok, true);
-    // 3 agents * (8 skills + 1 mcp-config) = 27 installed files
-    assert.equal(report.files.length, 27);
+    // 3 agents * (9 skills + 1 mcp-config) = 30 installed files
+    assert.equal(report.files.length, 30);
 
     for (const slug of ['barocss-cad', ...WORKFLOW_SKILL_SLUGS]) {
       assert.ok(existsSync(join(projDir, '.claude/skills', slug, 'SKILL.md')), `Claude missing ${slug}`);
@@ -124,7 +124,7 @@ test('#4684: clean-environment multi-agent installation works for Claude Code, C
     assert.ok(existsSync(join(projDir, '.vscode/mcp.json')));
 
     // Verify programmatic workflow skill catalog and loader
-    assert.equal(listWorkflowSkills().length, 7);
+    assert.equal(listWorkflowSkills().length, 8);
     const wfLoaded = readWorkflowSkill('barocss-sheet-metal-to-dxf');
     assert.equal(wfLoaded.ok, true);
     if (wfLoaded.ok) {
@@ -136,7 +136,7 @@ test('#4684: clean-environment multi-agent installation works for Claude Code, C
   }
 });
 
-test('#4685, #4687 & #4892: skill evals harness executes all 7 workflow cases (100% pass) and detects before/after skill regressions', async () => {
+test('#4685, #4687, #4892 & #4933: skill evals harness executes all 8 workflow cases (100% pass) and detects before/after skill regressions', async () => {
   const evalModUrl = pathToFileURL(join(REPO_ROOT, 'evals/run-evals.mjs'));
   const { compareEvalReports, evaluateSingleCase, loadEvalCases } = await import(evalModUrl.href) as {
     loadEvalCases: (f?: string) => Array<{ id: string; skill: string; requiredSkillSections: string[]; requiredToolMentions: string[]; domainTopics: string[]; steps: Array<{ tool: string; args: Record<string, unknown> }>; expectations: Record<string, unknown> }>;
@@ -145,7 +145,7 @@ test('#4685, #4687 & #4892: skill evals harness executes all 7 workflow cases (1
   };
 
   const cases = loadEvalCases();
-  assert.equal(cases.length, 7);
+  assert.equal(cases.length, 8);
   assert.deepEqual(
     cases.map(c => c.skill).sort(),
     [...WORKFLOW_SKILL_SLUGS].sort(),

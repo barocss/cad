@@ -36,7 +36,8 @@
     "./skills/barocss-sheet-metal-to-dxf",
     "./skills/barocss-step-import-edit-export",
     "./skills/barocss-mcad-ecad-verification",
-    "./skills/barocss-simulation-signoff"
+    "./skills/barocss-simulation-signoff",
+    "./skills/barocss-robot-cell-layout"
   ],
   "plannedSkills": [
     {

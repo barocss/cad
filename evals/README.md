@@ -18,6 +18,7 @@ Regression evaluation suite for BaroCSS CAD core domain skills (`skills/barocss-
 | `wf-05-step-import-edit-export` | `barocss-step-import-edit-export` | `exchange`, `modeling`, `checking` | `.bcad`, `.step` (`compare_bodies` verified) |
 | `wf-06-mcad-ecad-verification` | `barocss-mcad-ecad-verification` | `assemblies`, `fea-cae`, `tolerances`, `checking`, `exchange` | `.bcad`, `pcb-fit-report.json`, `.step` (connection tracing, load handoff, PCB thermal margins & provenance, uninspected separation) |
 | `wf-07-simulation-signoff` | `barocss-simulation-signoff` | `assemblies`, `fea-cae`, `dfm-printing`, `checking`, `mechanical-verification` | `.bcad`, `.step` (fail-fast `check` -> converged `analyze_fea` -> converged `analyze_thermal` -> `analyze_dfm` -> `analyze_tolerance`) |
+| `wf-08-robot-cell-layout` | `barocss-robot-cell-layout` | `assemblies`, `tolerances`, `checking`, `exchange` | `.bcad`, `.step` (robot + conveyor + work_table + safety_fence placement, `robot_list_joints`, `forward_kinematics` reach, `check` zero interference & snapshot BOM) |
 
 ## Running Skill Evals on Skill PRs & Releases
 

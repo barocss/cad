@@ -172,7 +172,8 @@ export type WorkflowSkillSlug =
   | 'barocss-sheet-metal-to-dxf'
   | 'barocss-step-import-edit-export'
   | 'barocss-mcad-ecad-verification'
-  | 'barocss-simulation-signoff';
+  | 'barocss-simulation-signoff'
+  | 'barocss-robot-cell-layout';
 
 export interface WorkflowSkillMeta {
   readonly slug: WorkflowSkillSlug;
@@ -247,6 +248,15 @@ export const WORKFLOW_SKILL_CATALOG: readonly WorkflowSkillMeta[] = Object.freez
     relativePath: 'skills/barocss-simulation-signoff/SKILL.md',
     domainTopics: Object.freeze(['assemblies', 'fea-cae', 'dfm-printing', 'checking', 'mechanical-verification'] as const),
     evalCaseId: 'wf-07-simulation-signoff',
+    deliverables: Object.freeze(['.bcad', '.step']),
+  }),
+  Object.freeze({
+    slug: 'barocss-robot-cell-layout',
+    title: 'Workflow: Parametric Robot Cell Layout & Reach Verification',
+    summary: 'Parametric cell equipment (conveyor, safety fence, work table, turntable, linear rail) -> grounded/mated placement -> FK reach -> zero interference & BOM -> STEP.',
+    relativePath: 'skills/barocss-robot-cell-layout/SKILL.md',
+    domainTopics: Object.freeze(['assemblies', 'tolerances', 'checking', 'exchange'] as const),
+    evalCaseId: 'wf-08-robot-cell-layout',
     deliverables: Object.freeze(['.bcad', '.step']),
   }),
 ]);
