@@ -880,3 +880,21 @@ test('#5917: non-parallel & rotated-plane 3D sketch-plane loft (open, closed gen
   }), e => e instanceof CadPartError && /folds back/.test(e.message));
   assert.throws(() => skinLoftSolid({ id: 'bad', sections: [], closed: false }), e => e instanceof BrepError && e.code === 'INPUT');
 });
+
+test('non-Z plane loft sections report exact normal axis when out of order (#5943)', () => {
+  const yzPlane = { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+  assert.throws(
+    () => evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'a', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: yzPlane },
+        { id: 'b', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 3, plane: yzPlane },
+        { id: 'L', kind: 'loft', sections: [{ sketch: 'a', z: -18 }, { sketch: 'b', z: -106 }] },
+      ],
+    }),
+    e => e instanceof CadPartError && e.code === 'PARAMETER' && /must lie above.*\(x -106 ≤ -18\)/.test(e.message),
+  );
+});

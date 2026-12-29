@@ -636,7 +636,7 @@ export function tryHandleWave1SketchStatement(
     } else {
       const existing = sketches.get(activeSketch.id);
       if (!existing || !existing.isPath) {
-        throw new Error('mirror inside sketch requires an open curve chain (move/line/arc/bezier), open path, or open spline first');
+        throw new Error('mirror inside sketch requires an open curve chain (move/line/arc/bezier), open path, or open spline first (add closed=false to spline)');
       }
       if (existing.profileNode.profile === 'loop' && existing.profileNode.closed === false && existing.profileNode.end) {
         openSegs = existing.profileNode.segments;
@@ -650,7 +650,7 @@ export function tryHandleWave1SketchStatement(
         startPt = pts[0];
         endPt = pts[pts.length - 1];
       } else {
-        throw new Error('mirror inside sketch requires an open curve chain, open path, or open spline');
+        throw new Error('mirror inside sketch requires an open curve chain, open path, or open spline (add closed=false to spline)');
       }
     }
 

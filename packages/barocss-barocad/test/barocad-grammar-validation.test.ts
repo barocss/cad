@@ -3844,3 +3844,91 @@ part bad_crossing:
     assert.equal(d.remediation?.action, 'adjust_value', `action ${msg} (must not be reduce_50/check_syntax)`);
   }
 });
+
+test('batch diagnostics & prompt accuracy (#5918, #5940, #5954, #5953, #5960)', () => {
+  // #5918: legacy shell missing-face, unknown open face, and duplicate open face classify cleanly (never reduce_50 on t).
+  const legShell = classifyBarocadError('Line 5: Could not find "left" face on "bell_x" for shell');
+  assert.equal(legShell.kind, 'unknown_reference');
+  assert.equal(legShell.brokenRef?.refKind, 'face');
+  assert.equal(legShell.brokenRef?.missingRef, 'left');
+  const unkShell = classifyBarocadError('Line 2: Unknown shell open face "bogus"');
+  assert.equal(unkShell.kind, 'unknown_reference');
+  assert.equal(unkShell.brokenRef?.refKind, 'face');
+  assert.equal(unkShell.brokenRef?.missingRef, 'bogus');
+  assert.equal(unkShell.remediation?.action, 'replace_reference');
+  assert.ok(unkShell.brokenRef?.candidates.includes('top'));
+  const dupShell = classifyBarocadError('Line 2: Duplicate shell open face "top"');
+  assert.equal(dupShell.kind, 'invalid_params');
+  assert.equal(dupShell.remediation?.action, 'adjust_value');
+  assert.equal(dupShell.remediation?.parameter, 'open');
+  const rowConflict = classifyBarocadError('Drive row "shared_belt" is already defined with different dimensions');
+  assert.equal(rowConflict.kind, 'invalid_params');
+  assert.equal(rowConflict.remediation?.action, 'adjust_value');
+  assert.equal(rowConflict.remediation?.parameter, 'row');
+
+  // #5940: Sketch Wave 1 refusals classify accurately and spline+mirror hints closed=false.
+  const openEqSrc = 'sketch sk on xy:\n  equation_curve y="5*sin(x*0.2)" x=[0, 30] samples=24 close=none\nextrude b from sk depth=10';
+  const openEq = compileBarocad(openEqSrc);
+  assert.equal(openEq.ok, false);
+  if (!openEq.ok) {
+    const diag = classifyBarocadError(openEq.errors[0], { source: openEqSrc });
+    assert.equal(diag.kind, 'geometry_refused');
+    assert.equal(diag.remediation?.action, 'adjust_value');
+  }
+  const badHoleSrc = 'sketch sk on xy:\n  rect w=40 h=40\n  hole circle r=15 cx=15 cy=0\nextrude b from sk depth=10';
+  const badHole = compileBarocad(badHoleSrc);
+  assert.equal(badHole.ok, false);
+  if (!badHole.ok) {
+    const diag = classifyBarocadError(badHole.errors[0], { source: badHoleSrc });
+    assert.equal(diag.kind, 'geometry_refused');
+    assert.equal(diag.remediation?.parameter, 'hole');
+  }
+  const mirSplineSrc = 'sketch sk on xy:\n  spline [[0, -20], [16, -16], [24, 0], [14, 18], [0, 22]]\n  mirror axis=y\nextrude b from sk depth=8';
+  const mirSpline = compileBarocad(mirSplineSrc);
+  assert.equal(mirSpline.ok, false);
+  if (!mirSpline.ok) {
+    assert.match(mirSpline.errors[0], /closed=false/);
+    const diag = classifyBarocadError(mirSpline.errors[0], { source: mirSplineSrc });
+    assert.equal(diag.kind, 'invalid_params');
+    assert.equal(diag.remediation?.parameter, 'closed');
+  }
+
+  // #5954: reverse reduce_50 guards on hem & sheet_perforate + Wave 7B/7C refusals.
+  const hemDiag = classifyBarocadError(
+    'Line 5: [n2] [BEND_DOES_NOT_FIT] teardrop hem return leg (10 mm at 220°) reaches the plate skin; reduce length or increase radius',
+    { source: '\n\n\n\nhem p edge=back type=teardrop len=10 r=3.0 angle=220 dir=up' },
+  );
+  assert.equal(hemDiag.kind, 'geometry_refused');
+  assert.equal(hemDiag.remediation?.action, 'adjust_value');
+  assert.equal(hemDiag.remediation?.parameter, 'len');
+  assert.doesNotMatch(hemDiag.remediation?.hint ?? '', /from 3 to 1\.5/i);
+
+  const perfDiag = classifyBarocadError(
+    'Line 5: sheet_perforate failed: [n2] [PERFORATE_PITCH_TOO_SMALL] pitch (10 × 10 mm) must exceed slotted dimensions (12 × 4 mm)',
+  );
+  assert.equal(perfDiag.kind, 'geometry_refused');
+  assert.equal(perfDiag.remediation?.action, 'adjust_value');
+  assert.equal(perfDiag.remediation?.parameter, 'pitch');
+
+  for (const msg of [
+    '[n3] [THICKNESS_MISMATCH] requested thickness 2 mm does not match the detected plate thickness of 24 mm',
+    '[n0] t-slot-nut boreDiameter (5 mm) leaves insufficient wall inside neckWidth/length (max 4.6 mm)',
+    '[n0] clevis-fork rodBoreDiameter (10 mm) leaves insufficient shank wall (max 9.6 mm)',
+    '[n4] [BEAD_KIND] member 0\'s start lands on no member\'s flat face of n0: nothing to weld it to',
+    '[n3] [GLAND_DIMENSIONS] the ring fills 377.391 % of the groove (4.2 × 2.3): it cannot fit',
+    '[n4] [INVALID_INPUT] connector row conn_stadium_1: the body 14 × 8 is larger than its opening 12 × 6',
+  ]) {
+    const d = classifyBarocadError(msg);
+    assert.equal(d.kind, 'geometry_refused', `expected geometry_refused for: ${msg}, got ${d.kind}`);
+  }
+  const glandDiag = classifyBarocadError('[n3] [GLAND_DIMENSIONS] the ring fills 377.391 % of the groove');
+  assert.match(glandDiag.remediation?.hint ?? '', /diameter.*Ø|groove bottom/i);
+
+  // #5953 & #5960: BAROCAD_SYSTEM_PROMPT unit/meaning & coordinate-view accuracy.
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('flare=<mm>'));
+  assert.ok(!BAROCAD_SYSTEM_PROMPT.includes('flare=<deg>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('d=<grooveDia>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('from front +X view looking at origin: screen left=-Y, screen right=+Y'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} exceeds 30400`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

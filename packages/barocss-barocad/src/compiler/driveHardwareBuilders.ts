@@ -151,6 +151,14 @@ function parseIdentList2(raw: string | undefined, label: string): [string, strin
   return [parts[0], parts[1]];
 }
 
+const fmtRowNum = (n: number) => String(Number(n.toPrecision(12))).replace(/-/g, 'm').replace(/\./g, 'p').replace(/\+/g, 'P');
+const hashRowSrc = (s?: string) => {
+  if (!s) return '';
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return `_s${(h >>> 0).toString(16)}`;
+};
+
 function registerOrVerifyDriveRow<T extends BarocadDriveRow>(
   driveRowsMap: Map<string, BarocadDriveRow>,
   row: T,
@@ -359,7 +367,8 @@ function emitPulley(
   } else {
     const typeRaw = kv.type !== undefined ? unquote(kv.type).toLowerCase() : undefined;
     const source = kv.source !== undefined ? unquote(kv.source) : undefined;
-    const rowId = kv.row !== undefined ? unquote(kv.row) : `belt_${id}`;
+    const explicitRowId = kv.row !== undefined ? unquote(kv.row) : undefined;
+    const srcSuffix = hashRowSrc(source);
     if (typeRaw === 'timing' || typeRaw === 'timing-belt') {
       if (kv.pitch === undefined || kv.offset === undefined || kv.groove === undefined) {
         throw new Error('timing pulley requires pitch=<mm>, offset=<mm>, and groove=[[x,depth],...]');
@@ -374,6 +383,7 @@ function emitPulley(
       if (thickness !== undefined && (!Number.isFinite(thickness) || thickness <= 0)) {
         throw new Error('pulley thickness must be positive');
       }
+      const rowId = explicitRowId ?? `timing_p${fmtRowNum(pitch)}_o${fmtRowNum(pitchLineOffset)}${thickness !== undefined ? `_t${fmtRowNum(thickness)}` : ''}_g${groove.map(([x, d]) => `${fmtRowNum(x)}x${fmtRowNum(d)}`).join('_')}${srcSuffix}`;
       row = registerOrVerifyDriveRow(driveRowsMap, {
         kind: 'timing-belt',
         id: rowId,
@@ -403,6 +413,7 @@ function emitPulley(
       if (thickness !== undefined && (!Number.isFinite(thickness) || thickness <= 0)) {
         throw new Error('pulley thickness must be positive');
       }
+      const rowId = explicitRowId ?? `v_a${fmtRowNum(angle)}_dw${fmtRowNum(datumWidth)}_ab${fmtRowNum(aboveDatum)}_bl${fmtRowNum(belowDatum)}_sp${fmtRowNum(spacing)}_e${fmtRowNum(edge)}${thickness !== undefined ? `_t${fmtRowNum(thickness)}` : ''}${srcSuffix}`;
       row = registerOrVerifyDriveRow(driveRowsMap, {
         kind: 'v-belt',
         id: rowId,
@@ -424,6 +435,7 @@ function emitPulley(
       if (!Number.isFinite(beltWidth) || beltWidth <= 0 || !Number.isFinite(thickness) || thickness <= 0) {
         throw new Error('flat pulley requires positive belt_w and thickness');
       }
+      const rowId = explicitRowId ?? `flat_w${fmtRowNum(beltWidth)}_t${fmtRowNum(thickness)}${srcSuffix}`;
       row = registerOrVerifyDriveRow(driveRowsMap, {
         kind: 'flat-belt',
         id: rowId,

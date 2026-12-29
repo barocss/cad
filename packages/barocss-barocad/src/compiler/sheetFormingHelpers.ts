@@ -265,6 +265,14 @@ export function sheetFaceCenterUV(body: SliceBody, faceIdx: number): [number, nu
   return [dot3(rel, uAxis), dot3(rel, vAxis)];
 }
 
+/** Projects the sheet face's local plane origin `face.exact.o` into its own `(uAxis, vAxis)` coordinates. */
+export function sheetFaceOriginUV(body: SliceBody, faceIdx: number): [number, number] {
+  const n = planeNormalOfFace(body, faceIdx) ?? [0, 0, 1];
+  const o = planeOriginOfFace(body, faceIdx);
+  const { uAxis, vAxis } = faceBasis2D(n);
+  return [dot3(o, uAxis), dot3(o, vAxis)];
+}
+
 /**
  * Resolves a planar semantic face (`top`, `bottom`, `front`, ...) on a sheet body,
  * preferring verified opposing-skin sheet faces over thin flange tip/edge thickness faces.
@@ -280,6 +288,7 @@ export function resolveSheetSkinSemanticFace(
   readonly centroid: [number, number, number];
   readonly normal?: [number, number, number];
   readonly centerUV: [number, number];
+  readonly originUV: [number, number];
 } {
   const cleaned = unquoteStr(rawFace);
   const lower = cleaned.toLowerCase();
@@ -326,6 +335,7 @@ export function resolveSheetSkinSemanticFace(
       centroid: best.centroid,
       normal: best.normal,
       centerUV: sheetFaceCenterUV(body, best.idx),
+      originUV: sheetFaceOriginUV(body, best.idx),
     };
   }
 
@@ -335,6 +345,7 @@ export function resolveSheetSkinSemanticFace(
     ...resolved,
     faceIdx: idx >= 0 ? idx : 0,
     centerUV: idx >= 0 ? sheetFaceCenterUV(body, idx) : [0, 0],
+    originUV: idx >= 0 ? sheetFaceOriginUV(body, idx) : [0, 0],
   };
 }
 

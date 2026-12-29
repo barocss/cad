@@ -666,11 +666,18 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       const frame = sections[0].frame;
       if (sections.some(x => JSON.stringify(x.frame) !== JSON.stringify(frame))) fail('INPUT', 'loft sections must be sketched on the same plane (share one base sketch plane when using section z-offsets, or provide oriented section frames)');
       const holeCount = sections[0].holes?.length ?? 0;
+      const fn: readonly [number, number, number] = frame ? [frame.m[2], frame.m[5], frame.m[8]] : [0, 0, 1];
+      const axisLabel = Math.abs(fn[0]) > 1 - 1e-6 && Math.abs(fn[1]) < 1e-6 && Math.abs(fn[2]) < 1e-6 ? 'x'
+        : Math.abs(fn[1]) > 1 - 1e-6 && Math.abs(fn[0]) < 1e-6 && Math.abs(fn[2]) < 1e-6 ? 'y'
+          : Math.abs(fn[2]) > 1 - 1e-6 && Math.abs(fn[0]) < 1e-6 && Math.abs(fn[1]) < 1e-6 ? 'z'
+            : 'offset';
       sections.forEach((s, i) => {
         if ((s.holes?.length ?? 0) !== holeCount) {
           fail('INPUT', `sections[${i}] has ${s.holes?.length ?? 0} hole(s), expected ${holeCount} to match sections[0]`);
         }
-        if (i && !(s.z > sections[i - 1].z)) fail('PARAMETER', `sections[${i}] must lie above sections[${i - 1}] (z ${s.z} ≤ ${sections[i - 1].z})`);
+        if (i && !(s.z > sections[i - 1].z)) {
+          fail('PARAMETER', `sections[${i}] must lie above sections[${i - 1}] (${axisLabel} ${s.z} ≤ ${sections[i - 1].z}); reorder sections in ascending ${axisLabel} order`);
+        }
       });
       if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
       if (holeCount > 0 && nurbsGuide) fail('CAPABILITY', 'loft sections with holes do not support guide curves yet');

@@ -400,7 +400,8 @@ export function tryEmitSheetAndFrameExtStatement(
     const direction = resolveDirOpt(kv.dir, 'sheet_bead');
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`sheet_bead failed on "${targetId}": ${slice.errorMessage}`);
-    const face = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_bead').name;
+    const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_bead');
+    const face = resolvedFace.name;
     let sketchIdx: number | undefined;
     let path: [number, number][] | undefined;
     if (kv.from !== undefined) {
@@ -411,12 +412,12 @@ export function tryEmitSheetAndFrameExtStatement(
     } else {
       path = parse2DPathPoints(kv.path!, env, 'sheet_bead');
     }
-    const node: ModelNode = {
+    const makeBeadNode = (beadPath?: [number, number][]): ModelNode => ({
       kind: 'sheet-bead',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
       face,
       ...(sketchIdx !== undefined ? { sketch: sketchIdx } : {}),
-      ...(path ? { path } : {}),
+      ...(beadPath ? { path: beadPath } : {}),
       ...(closed !== undefined ? { closed } : {}),
       width,
       depth,
@@ -424,8 +425,33 @@ export function tryEmitSheetAndFrameExtStatement(
       ...(filletRadius !== undefined ? { filletRadius } : {}),
       ...(endCondition !== undefined ? { endCondition } : {}),
       ...(direction !== undefined ? { direction } : {}),
-    };
-    const idx = emitProbeAndPush(ctx, node, 'sheet_bead');
+    });
+    let node = makeBeadNode(path);
+    const probe = ctx.tryExtraNodeSlice(node);
+    if (!probe.ok) {
+      // Retry once ONLY on true origin-centered faces (`originUV == -centerUV`) or horizontal `xy` sheets
+      // whose face contains `(0,0)` (`originUV < 0`), when every raw path point fits `[-centerUV, +centerUV]`.
+      const isOriginCentered = Math.hypot(resolvedFace.originUV[0] + resolvedFace.centerUV[0], resolvedFace.originUV[1] + resolvedFace.centerUV[1]) <= 1e-3;
+      const isHorizontalContainingOrigin =
+        resolvedFace.originUV[0] < -1e-3 &&
+        resolvedFace.originUV[1] < -1e-3 &&
+        resolvedFace.normal !== undefined &&
+        Math.abs(resolvedFace.normal[2]) > 1 - 1e-6;
+      const rawInCenteredBounds =
+        path !== undefined &&
+        path.every(([u, v]) => Math.abs(u) <= resolvedFace.centerUV[0] && Math.abs(v) <= resolvedFace.centerUV[1]);
+      if (path && /\[BEAD_OUT_OF_FACE\]/.test(probe.errorMessage) && rawInCenteredBounds && (isOriginCentered || isHorizontalContainingOrigin)) {
+        const shift: [number, number] = isOriginCentered
+          ? resolvedFace.centerUV
+          : [-resolvedFace.originUV[0], -resolvedFace.originUV[1]];
+        const shiftedNode = makeBeadNode(path.map(([u, v]): [number, number] => [u + shift[0], v + shift[1]]));
+        if (ctx.tryExtraNodeSlice(shiftedNode).ok) node = shiftedNode;
+        else throw new Error(`sheet_bead failed: ${probe.errorMessage}`);
+      } else {
+        throw new Error(`sheet_bead failed: ${probe.errorMessage}`);
+      }
+    }
+    const idx = ctx.pushNode(node);
     finalizeTargetModifier(localBodies, targetId, outId, target, idx);
     return true;
   }
