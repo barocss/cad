@@ -27,7 +27,7 @@ import {
 import { validateCurve, makeCurve } from '../core/math.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { loftSolid, type LoftInput, type LoftSectionFrame, type LoftSectionInput } from '../features/loft.js';
-import { skinLoftSolid } from '../features/skin-loft-solid.js';
+import { loftGuidesFromFeature, skinLoftSolid } from '../features/skin-loft-solid.js';
 import { sketchToWorldCurves } from '../features/surface-extrude.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
@@ -561,9 +561,12 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         isRecord(sec) && typeof sec.sketch === 'string' && sec.z === undefined && sec.frame === undefined && !Object.hasOwn(sec, 'profile'),
       );
       if (closedLoft || sketchPlaneSections) {
-        if (f.guide !== undefined || twoGuides) fail('INPUT', 'loft: non-parallel or closed 3D skin loft cannot be combined with guide curves');
+        if (closedLoft && (f.guide !== undefined || twoGuides)) {
+          fail('INPUT', 'loft: closed 3D skin loft cannot be combined with guide curves');
+        }
         if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
         if (closedLoft && (list as unknown[]).length < 3) fail('PARAMETER', 'loft: closed loft requires at least 3 sections');
+        const guideCurves = loftGuidesFromFeature(f, fail);
         const resolvedSketches = (list as unknown[]).map((sec, i) => {
           if (!isRecord(sec) || typeof sec.sketch !== 'string') return fail('INPUT', `sections[${i}] must name a sketch`);
           const sketch = ref(sec.sketch, 'sketch').result;
@@ -579,11 +582,79 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
             id: at,
             name: at,
             sections: worldSections,
+            ...(guideCurves ? { guides: guideCurves } : {}),
             smooth: f.smooth === true,
             closed: closedLoft,
           });
           return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass }] };
         };
+      }
+      // Smooth + guide(s) or closed-spline + guide(s) on z-stacked or framed sketch sections (#6038):
+      // convert sections and guides directly to world 3D curves and use Gordon-blended skinLoftSolid.
+      const hasAnyGuide = f.guide !== undefined || twoGuides;
+      const allSketchRefs = (list as unknown[]).every(
+        sec => isRecord(sec) && typeof sec.sketch === 'string' && !Object.hasOwn(sec, 'profile'),
+      );
+      if (hasAnyGuide && allSketchRefs) {
+        const resolvedSketches = (list as unknown[]).map((sec) => {
+          const sObj = sec as Record<string, unknown>;
+          const sketch = ref(sObj.sketch as string, 'sketch').result;
+          if (sketch.kind !== 'sketch') return fail('REFERENCE', `${String(sObj.sketch)} is not a sketch`);
+          return sketch as Extract<Result, { kind: 'sketch' }>;
+        });
+        const hasSplineProfile = resolvedSketches.some(sk => sk.outer.some(seg => seg.kind === 'nurbs'));
+        if (f.smooth === true || hasSplineProfile) {
+          if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
+          const guideCurves = loftGuidesFromFeature(f, fail);
+          const placedSketches = resolvedSketches.map((sk, i) => {
+            assertClosedSketch(sk, 'loft', fail);
+            if (sk.regions?.length || sk.holes?.length) {
+              fail('CAPABILITY', 'loft: smooth or spline guided loft sections need one closed loop without holes');
+            }
+            const secObj = (list as Record<string, unknown>[])[i];
+            if (secObj.frame !== undefined) {
+              if (!isRecord(secObj.frame) || !Array.isArray(secObj.frame.origin) || !Array.isArray(secObj.frame.xAxis) || !Array.isArray(secObj.frame.yAxis)) {
+                return fail('INPUT', `sections[${i}].frame must specify origin, xAxis, and yAxis`);
+              }
+              const o = secObj.frame.origin as [number, number, number];
+              const ux = secObj.frame.xAxis as [number, number, number];
+              const vy = secObj.frame.yAxis as [number, number, number];
+              if (![...o, ...ux, ...vy].every(isFiniteNum)) {
+                return fail('INPUT', `sections[${i}].frame coordinates must be finite`);
+              }
+              const nz: [number, number, number] = [
+                ux[1] * vy[2] - ux[2] * vy[1],
+                ux[2] * vy[0] - ux[0] * vy[2],
+                ux[0] * vy[1] - ux[1] * vy[0],
+              ];
+              const m: [number, number, number, number, number, number, number, number, number] = [
+                ux[0], vy[0], nz[0],
+                ux[1], vy[1], nz[1],
+                ux[2], vy[2], nz[2],
+              ];
+              return { ...sk, frame: { m, o: [o[0], o[1], o[2]] as [number, number, number] } };
+            }
+            const zVal = secObj.z !== undefined ? dim(secObj.z as CadPartDim, `sections[${i}].z`) : 0;
+            const base = sk.frame;
+            const fn: readonly [number, number, number] = base ? [base.m[2], base.m[5], base.m[8]] : [0, 0, 1];
+            const shiftedFrame: Frame = base
+              ? { m: base.m, o: [base.o[0] + fn[0] * zVal, base.o[1] + fn[1] * zVal, base.o[2] + fn[2] * zVal] }
+              : { m: [1, 0, 0, 0, 1, 0, 0, 0, 1], o: [0, 0, zVal] };
+            return { ...sk, frame: shiftedFrame };
+          });
+          return () => {
+            const worldSections = placedSketches.map((sk, idx) => sketchToWorldCurves(`${at}_s${idx}`, sk));
+            const { brep, mass } = skinLoftSolid({
+              id: at,
+              name: at,
+              sections: worldSections,
+              ...(guideCurves ? { guides: guideCurves } : {}),
+              smooth: f.smooth === true,
+              closed: false,
+            });
+            return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass }] };
+          };
+        }
       }
       if (twoGuides && !multiGuides) {
         if (Object.hasOwn(f, 'guide')) fail('INPUT', 'loft: two guides cannot be combined with the single guide');

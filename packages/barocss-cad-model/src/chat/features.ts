@@ -174,14 +174,26 @@ export function checkNode(node: unknown, nodes: readonly ModelNode[], parameters
     if (why) return `${kind}.${key}: ${why}`;
   }
   if (kind === 'loft' && Object.hasOwn(node, 'guides')) {
-    if (node.guides === undefined) return 'loft.guides: give two quadratic Bézier guides or omit the field';
-    if (Object.hasOwn(node, 'guide')) return 'loft.guides: use either guide or guides';
-    if (node.smooth === true) return 'loft.guides: use ruled sections';
-    if (!Array.isArray(node.sections) || (node.sections.length !== 2 && node.sections.length !== 3))
-      return 'loft.sections: two guides need two or three sections';
-    const position = Object.hasOwn(node.sections[0], 'frame') ? 'frame' : 'z';
-    if (node.sections.some(section => !Object.hasOwn(section, position) || Object.keys(section).some(key => key !== 'sketch' && key !== position)))
-      return 'loft.sections: use either heights or explicit frames for every section';
+    if (node.guides === undefined) return 'loft.guides: give at least two guides or omit the field';
+    if (Object.hasOwn(node, 'guide') && node.guide !== undefined) return 'loft.guides: use either guide or guides';
+    if (node.closed === true) return 'loft.guides: closed loft cannot be combined with guide curves';
+    if (!Array.isArray(node.sections) || node.sections.length < 2) {
+      return 'loft.sections: guides need at least two sections';
+    }
+    const modeOf = (sec: Record<string, unknown>): 'frame' | 'z' | 'sketch-plane' =>
+      Object.hasOwn(sec, 'frame') ? 'frame' : Object.hasOwn(sec, 'z') ? 'z' : 'sketch-plane';
+    const firstMode = modeOf(node.sections[0] as Record<string, unknown>);
+    if (node.sections.some((section) => {
+      const s = section as Record<string, unknown>;
+      const m = modeOf(s);
+      if (m !== firstMode) return true;
+      return Object.keys(s).some(key => key !== 'sketch' && (m === 'sketch-plane' || key !== m));
+    })) {
+      return 'loft.sections: use either heights or explicit frames (or sketch planes) consistently for every section';
+    }
+  }
+  if (kind === 'loft' && node.closed === true && node.guide !== undefined) {
+    return 'loft.guide: closed loft cannot be combined with guide curves';
   }
   if (kind === 'extrude' && node.height === undefined && node.to === undefined) return 'extrude: "height" or "to" is required.';
   if (kind === 'revolve' && node.angle === undefined && node.to === undefined) return 'revolve: "angle" or "to" is required.';
@@ -468,22 +480,25 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
     }
     case 'frame-node': return typeof v === 'number' && Number.isInteger(v) && nodes[v]?.kind === 'frame' ? null : 'an existing frame node index';
     case 'loft-guide-pair': {
-      if (!Array.isArray(v) || v.length !== 2) return 'two ordered quadratic Bézier guides';
+      if (!Array.isArray(v) || v.length < 2) return 'at least two ordered guide curves';
       for (const [i, guide] of v.entries()) {
-        if (!isObj(guide) || guide.kind !== 'quadratic-bezier') return `guide ${i + 1} must be quadratic-bezier`;
         const why = checkValue(guide, 'loft-guide', nodes, parameters, leaves);
         if (why) return `guide ${i + 1}: ${why}`;
       }
       return null;
     }
     case 'loft-guide': {
-      // (CG1.3: a general guide, a polynomial B-spline on sections stacked by z; its knots and shape are the kernel's to admit.)
+      // (CG1.3 / #6038: a general B-spline guide, polynomial or rational with optional positive weights.)
       if (isObj(v) && v.kind === 'nurbs') {
-        if (Object.keys(v).sort().join(',') !== 'controlPoints,degree,kind,knots') return 'a nurbs guide is {kind, degree, knots, controlPoints}';
+        const keys = Object.keys(v).sort().join(',');
+        if (keys !== 'controlPoints,degree,kind,knots' && keys !== 'controlPoints,degree,kind,knots,weights') {
+          return 'a nurbs guide is {kind, degree, knots, controlPoints} (with optional weights)';
+        }
         const p = v.degree;
         if (typeof p !== 'number' || !Number.isInteger(p) || p < 1 || p > 5) return 'a nurbs guide degree from 1 to 5';
         if (!Array.isArray(v.controlPoints) || v.controlPoints.length < p + 1 || v.controlPoints.length > 64 || !Array.from(v.controlPoints).every(q => Array.isArray(q) && q.length === 3 && [0, 1, 2].every(i => typeof q[i] === 'number' && Number.isFinite(q[i])))) return `${p + 1} to 64 finite world-mm control points`;
         if (!Array.isArray(v.knots) || v.knots.length !== v.controlPoints.length + p + 1 || !Array.from(v.knots).every(x => typeof x === 'number' && Number.isFinite(x))) return 'finite knots, as many as the control points plus the degree plus one';
+        if (v.weights !== undefined && (!Array.isArray(v.weights) || v.weights.length !== v.controlPoints.length || !Array.from(v.weights).every(w => typeof w === 'number' && Number.isFinite(w) && w > 0))) return 'positive finite weights matching controlPoints length';
         return null;
       }
       if (!isObj(v) || Object.keys(v).length !== 2 || !Object.hasOwn(v, 'kind') || !Object.hasOwn(v, 'controlPoints') || (v.kind !== 'quadratic-bezier' && v.kind !== 'cubic-bezier')) return 'an explicit quadratic-bezier, cubic-bezier or nurbs guide';
@@ -501,7 +516,11 @@ function checkValue(v: unknown, type: string, nodes: readonly ModelNode[], param
             const p = frame[key];
             return Object.hasOwn(frame, key) && Array.isArray(p) && p.length === 3 && [0, 1, 2].every(i => typeof p[i] === 'number' && Number.isFinite(p[i]));
           })) return 'each framed section is {sketch, frame:{origin,xAxis,yAxis}} with finite 3D points and no z';
-        } else if (!dim(s.z)) return 'each section is {sketch, z}';
+        } else if (Object.hasOwn(s, 'z')) {
+          if (!dim(s.z)) return 'each section is {sketch, z}';
+        } else if (Object.keys(s).some(key => key !== 'sketch')) {
+          return 'each section is {sketch}, {sketch, z}, or {sketch, frame}';
+        }
         const w = checkValue(s.sketch, 'sketch', nodes, parameters, leaves); if (w) return w;
       }
       return null;

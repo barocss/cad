@@ -126,7 +126,7 @@ export const SPECS: Record<string, Spec> = {
   'surface-extrude': { version: 'any', 'sketch?': 'sketch', 'edgeIndices?': 'any', 'parent?': 'ref', 'edges?': 'any', 'directionAxis?': 'any', 'referenceFace?': 'text', distance: 'dim', 'direction?': 'enum:one|symmetric|two', 'distance2?': 'dim', 'draftAngle?': 'num', 'flip?': 'bool' },
   'surface-revolve': { version: 'any', sketch: 'sketch', 'axis?': 'any', 'angle?': 'num', 'direction?': 'enum:one|symmetric|two', 'angle2?': 'num', 'flip?': 'bool' },
   'rail-revolve': { 'version?': 'any', profile: 'sketch', rail: 'sketch', 'axis?': 'any', 'scaleMode?': 'enum:radial-proportional|rigid-offset', 'referenceRadius?': 'dim', 'capEnds?': 'bool', 'solid?': 'bool' },
-  'surface-loft': { version: 'any', sections: 'any', 'smooth?': 'bool', 'closed?': 'bool' },
+  'surface-loft': { version: 'any', sections: 'any', 'smooth?': 'bool', 'closed?': 'bool', 'guide?': 'loft-guide', 'guides?': 'loft-guide-pair' },
   'surface-sweep': { version: 'any', profile: 'sketch', path: 'sketch', 'orientation?': 'enum:perpendicular|parallel', 'twistAngle?': 'num', 'endScale?': 'num' },
   'offset-surface': { version: 'any', parent: 'ref', faces: 'names', distance: 'dim', 'flip?': 'bool' },
   'ruled-surface': { version: 'any', 'parent?': 'ref', 'edges?': 'any', 'referenceFace?': 'text', 'curves?': 'any', 'referenceNormal?': 'vec3', 'directionMode?': 'enum:normal|tangent|direction', length: 'dim', 'draftAngle?': 'num', 'direction?': 'vec3', 'flip?': 'bool', 'cornerMode?': 'enum:miter|split' },

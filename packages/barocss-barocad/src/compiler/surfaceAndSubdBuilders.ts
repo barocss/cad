@@ -14,6 +14,7 @@ import {
   parseVec3,
 } from './parseHelpers.js';
 import { parsePipePathPoints3D } from './pathAndSweepBuilders.js';
+import { parseLoftGuideOption, parseLoftGuidesOption } from './sculptingHelpers.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
 
@@ -26,7 +27,7 @@ const VALID_SURFACE_REVOLVE_KEYS: ReadonlySet<string> = new Set([
   'axis', 'angle', 'symmetric', 'flip', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_SURFACE_LOFT_KEYS: ReadonlySet<string> = new Set([
-  'smooth', 'closed', 'at', 'rot', 'color', 'material',
+  'smooth', 'closed', 'guide', 'guides', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_SURFACE_SWEEP_KEYS: ReadonlySet<string> = new Set([
   'profile', 'path', 'orientation', 'twist', 'scale', 'at', 'rot', 'color', 'material',
@@ -265,8 +266,14 @@ export function tryEmitSurfaceOrSubdStatement(
     }
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SURFACE_LOFT_KEYS, 'surface_loft');
+    if (kv.guide !== undefined && kv.guides !== undefined) {
+      throw new Error('surface_loft: specify either guide or guides, not both');
+    }
     const smooth = parseStrictBool(kv.smooth, 'smooth', false);
     const closed = parseStrictBool(kv.closed, 'closed', false);
+    if (closed && (kv.guide !== undefined || kv.guides !== undefined)) {
+      throw new Error('surface_loft: closed=true cannot be combined with guide/guides');
+    }
     const sketchIds = listRaw
       .split(/[,\s]+/)
       .map((s) => s.trim())
@@ -295,6 +302,19 @@ export function tryEmitSurfaceOrSubdStatement(
       if (!rec) throw new Error(`Unknown sketch "${sid}" in surface_loft`);
       return rec;
     });
+    const worldPlane: DocPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+    const worldY: readonly [number, number, number] = [0, 1, 0];
+    let surfGuide: Exclude<ReturnType<typeof parseLoftGuideOption>, 'skip'> | undefined;
+    let surfGuides: Exclude<ReturnType<typeof parseLoftGuidesOption>, 'skip'> | undefined;
+    if (kv.guide !== undefined) {
+      const parsed = parseLoftGuideOption(kv.guide, env, sketches, failedSketches, worldPlane, worldY, records.length, true);
+      if (parsed === 'skip') return true;
+      surfGuide = parsed;
+    } else if (kv.guides !== undefined) {
+      const parsed = parseLoftGuidesOption(kv.guides, env, sketches, failedSketches, worldPlane, worldY, true, true);
+      if (parsed === 'skip') return true;
+      surfGuides = parsed;
+    }
     const skIndices = records.map((rec) => ctx.pushNode(rec.profileNode));
     const loftNode: Extract<ModelNode, { kind: 'surface-loft' }> = {
       kind: 'surface-loft',
@@ -302,6 +322,8 @@ export function tryEmitSurfaceOrSubdStatement(
       sections: skIndices,
       ...(smooth ? { smooth: true } : {}),
       ...(closed ? { closed: true } : {}),
+      ...(surfGuide !== undefined ? { guide: surfGuide } : {}),
+      ...(surfGuides !== undefined ? { guides: surfGuides } : {}),
     };
     const loftIdx = ctx.pushNode(loftNode);
     const finalIdx = ctx.applyTransforms(

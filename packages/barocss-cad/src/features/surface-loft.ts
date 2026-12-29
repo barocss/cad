@@ -1432,12 +1432,19 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     const blended: Point[][] = [];
     for (let j = 0; j < vGrid.length; j++) {
       const v = vGrid[j];
+      const atBoundary = j === 0 || j === vGrid.length - 1;
       const deltas: Point[] = [];
       for (let r = 0; r < K; r++) {
-        const sMapped = guideParamMaps[r](v);
-        const pGuide = normalizedGuideSamplers[r].evalAt(sMapped);
-        const pBase = evaluateCurve(baseRailCurves[r], v);
-        deltas.push(sub(pGuide, pBase));
+        if (atBoundary) {
+          // Endpoints are already certified within contactTol of sections 0 and nOrig-1;
+          // zeroing boundary delta keeps both end rings exactly planar for watertight solid capping.
+          deltas.push([0, 0, 0]);
+        } else {
+          const sMapped = guideParamMaps[r](v);
+          const pGuide = normalizedGuideSamplers[r].evalAt(sMapped);
+          const pBase = evaluateCurve(baseRailCurves[r], v);
+          deltas.push(sub(pGuide, pBase));
+        }
       }
       const row: Point[] = [];
       for (let i = 0; i < totalUSamples; i++) {

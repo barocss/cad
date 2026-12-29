@@ -400,21 +400,22 @@ function resolveGuideCurveData(
   refPlane: DocPlane,
   refYAxis: readonly [number, number, number],
   label: string,
+  worldCoords = false,
 ): ParsedGuideCurveData | 'skip' {
+  const mapPt = (p: readonly [number, number, number]): Point3 => {
+    const pt: Point3 = [p[0], p[1], p[2]];
+    return worldCoords ? pt : projectWorldPointToLoftLocal(pt, refPlane, refYAxis);
+  };
   const trimmed = raw.trim();
   if (/^nurbs\(/i.test(trimmed)) {
     const parsed = parseInlineNurbsGuide(trimmed, env, label);
     return {
       ...parsed,
-      controlPoints: parsed.controlPoints.map((p) =>
-        projectWorldPointToLoftLocal(p, refPlane, refYAxis),
-      ),
+      controlPoints: parsed.controlPoints.map(mapPt),
     };
   }
   if (trimmed.startsWith('[')) {
-    const pts = parseInlinePointList3D(trimmed, env, label).map((p) =>
-      projectWorldPointToLoftLocal(p, refPlane, refYAxis),
-    );
+    const pts = parseInlinePointList3D(trimmed, env, label).map(mapPt);
     return { controlPoints: pts };
   }
   if (!IDENT_RE.test(trimmed)) {
@@ -431,17 +432,13 @@ function resolveGuideCurveData(
   if (sk.splineSweepPath) {
     const sp = sk.splineSweepPath;
     return {
-      controlPoints: sp.controlPoints.map((p) =>
-        projectWorldPointToLoftLocal([p[0], p[1], p[2]], refPlane, refYAxis),
-      ),
+      controlPoints: sp.controlPoints.map((p) => mapPt([p[0], p[1], p[2]])),
       degree: sp.degree,
       knots: [...sp.knots],
       weights: [...sp.weights],
     };
   }
-  const pts = sk.pathPoints3D!.map((p) =>
-    projectWorldPointToLoftLocal([p[0], p[1], p[2]], refPlane, refYAxis),
-  );
+  const pts = sk.pathPoints3D!.map((p) => mapPt([p[0], p[1], p[2]]));
   return { controlPoints: pts };
 }
 
@@ -475,18 +472,20 @@ export function parseLoftGuideOption(
   refPlane: DocPlane,
   refYAxis: readonly [number, number, number],
   sectionCount: number,
+  worldCoords = false,
 ): LoftNodeGuide | 'skip' {
-  const data = resolveGuideCurveData(raw, env, sketches, failedSketches, refPlane, refYAxis, 'loft guide');
+  const data = resolveGuideCurveData(raw, env, sketches, failedSketches, refPlane, refYAxis, 'loft guide', worldCoords);
   if (data === 'skip') return 'skip';
   const pts = data.controlPoints;
   validateDistinctEndpoints(pts, 'loft guide');
-  ensurePolynomialWeights(data.weights, 'loft guide');
+  if (!worldCoords) ensurePolynomialWeights(data.weights, 'loft guide');
 
   if (data.degree !== undefined && data.knots !== undefined) {
-    if (sectionCount === 2 && pts.length === 3 && data.degree === 2 && isStandardBezierKnots(data.knots, 2)) {
+    const hasNonUnitWeights = data.weights?.some((w) => Math.abs(w - 1) > 1e-9) ?? false;
+    if (!hasNonUnitWeights && sectionCount === 2 && pts.length === 3 && data.degree === 2 && isStandardBezierKnots(data.knots, 2)) {
       return { kind: 'quadratic-bezier', controlPoints: [pts[0], pts[1], pts[2]] };
     }
-    if (sectionCount === 2 && pts.length === 4 && data.degree === 3 && isStandardBezierKnots(data.knots, 3)) {
+    if (!hasNonUnitWeights && sectionCount === 2 && pts.length === 4 && data.degree === 3 && isStandardBezierKnots(data.knots, 3)) {
       return { kind: 'cubic-bezier', controlPoints: [pts[0], pts[1], pts[2], pts[3]] };
     }
     return {
@@ -494,7 +493,8 @@ export function parseLoftGuideOption(
       degree: data.degree,
       knots: data.knots,
       controlPoints: pts,
-    };
+      ...(hasNonUnitWeights && data.weights ? { weights: data.weights } : {}),
+    } as LoftNodeGuide;
   }
 
   if (sectionCount === 2 && pts.length === 3) {
@@ -523,6 +523,8 @@ export function parseLoftGuidesOption(
   failedSketches: ReadonlySet<string>,
   refPlane: DocPlane,
   refYAxis: readonly [number, number, number],
+  worldCoords = false,
+  allowGeneralTwoGuides = false,
 ): LoftNodeGuides | 'skip' {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
@@ -532,11 +534,11 @@ export function parseLoftGuidesOption(
   if (entries.length < 2) {
     throw new Error(`loft guides requires at least 2 guide curves (got ${entries.length})`);
   }
-  const twoGuideMode = entries.length === 2;
+  const twoGuideMode = entries.length === 2 && !allowGeneralTwoGuides;
   const curves: LoftNodeGuides[number][] = [];
   for (let i = 0; i < entries.length; i++) {
     const label = `loft guide ${i + 1}`;
-    const data = resolveGuideCurveData(entries[i], env, sketches, failedSketches, refPlane, refYAxis, label);
+    const data = resolveGuideCurveData(entries[i], env, sketches, failedSketches, refPlane, refYAxis, label, worldCoords);
     if (data === 'skip') return 'skip';
     const pts = data.controlPoints;
     validateDistinctEndpoints(pts, label);

@@ -564,8 +564,8 @@ export function emitGeometryLines(
         const hasGuide = kv.guide !== undefined || kv.guides !== undefined;
         const smooth = parseStrictBool(kv.smooth, 'smooth', !hasGuide);
         const closed = parseStrictBool(kv.closed, 'closed', false);
-        if (kv.guides !== undefined && smooth) {
-          throw new Error('loft: guides cannot be combined with smooth=true');
+        if (closed && hasGuide) {
+          throw new Error('loft: closed=true cannot be combined with guide/guides');
         }
         const sketchIds = listRaw
           .split(/[,\s]+/)
@@ -592,12 +592,30 @@ export function emitGeometryLines(
         const baseTilt = records[0].tilt;
         const loftFrame = classifyParallelLoftFrame(records);
         const { refPlane, refN, refX, refYAxis, isTilted, useGeneralCPlaneFrame } = loftFrame;
-        if (!loftFrame.canUseParallelLoft || closed) {
-          if (hasGuide) {
-            throw new Error('loft: guide/guides require parallel section planes on the same orientation');
-          }
+        if (!loftFrame.canUseParallelLoft && hasGuide) {
+          throw new Error('loft: guide/guides require parallel section planes on the same orientation');
+        }
+        const hasNurbsSection = records.some(
+          (rec) => rec.profileNode.profile === 'loop' && rec.profileNode.segments.some((s) => s.kind === 'nurbs'),
+        );
+        const useWorldSkinLoft =
+          !loftFrame.canUseParallelLoft ||
+          closed ||
+          (hasGuide && (smooth || hasNurbsSection));
+        if (useWorldSkinLoft) {
           if (records.some((rec) => Array.isArray(rec.profileNode.holes) && rec.profileNode.holes.length > 0)) {
-            throw new Error('loft: sections with holes require parallel section planes on the same orientation');
+            throw new Error('loft: sections with holes require parallel section planes on the same orientation without guide curves');
+          }
+          let worldGuide: Exclude<ReturnType<typeof parseLoftGuideOption>, 'skip'> | undefined;
+          let worldGuides: Exclude<ReturnType<typeof parseLoftGuidesOption>, 'skip'> | undefined;
+          if (kv.guide !== undefined) {
+            const parsed = parseLoftGuideOption(kv.guide, env, sketches, failedSketches, refPlane, refYAxis, records.length, true);
+            if (parsed === 'skip') continue;
+            worldGuide = parsed;
+          } else if (kv.guides !== undefined) {
+            const parsed = parseLoftGuidesOption(kv.guides, env, sketches, failedSketches, refPlane, refYAxis, true, true);
+            if (parsed === 'skip') continue;
+            worldGuides = parsed;
           }
           const loftSections: LoftSection[] = records.map((rec) => ({
             sketch: pushSketchNodeForRef(sliceCtx, rec),
@@ -605,8 +623,10 @@ export function emitGeometryLines(
           const loftIdx = sliceCtx.pushNode({
             kind: 'loft',
             sections: loftSections,
-            ...(smooth ? { smooth: true } : {}),
+            ...(hasGuide ? (kv.smooth !== undefined ? { smooth } : {}) : (smooth ? { smooth: true } : {})),
             ...(closed ? { closed: true } : {}),
+            ...(worldGuide !== undefined ? { guide: worldGuide } : {}),
+            ...(worldGuides !== undefined ? { guides: worldGuides } : {}),
           });
           const loftRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'loft rot');
           const loftAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'loft at', anchorScope);

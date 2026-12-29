@@ -7,6 +7,7 @@ import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { editFields } from '../src/app/editFields';
 import { confirmDimension } from '../src/chat/drafts';
 import { checkNode } from '../src/chat/features';
+import { surfaceLoftNodeProblem } from '../src/doc/validateFreeformSurface';
 import { isRefusal } from '../src/engine/refusal';
 
 // Reuse the fixed Kernel CG1 oracles. Coordinates are mm; no observed result defines an expectation.
@@ -353,4 +354,39 @@ test('public loft: three exact tilted sections keep lateral frame shifts after O
   assert.ok(feature?.kind === 'loft');
   assert.deepEqual(feature.sections, sections.map(({ frame }, sketch) => ({ sketch, frame })));
   await reopened(accepted, 42020 / 21, world([95490 / 14707, 2100579 / 514745, 10]));
+});
+
+test('#6038: checkNode and surfaceLoftNodeProblem admit smooth+guide, multi-guide, rational NURBS weights, and sketch-plane loft nodes while refusing invalid fields', () => {
+  const sk0 = { kind: 'sketch' as const, profile: 'circle' as const, center: [0, 0] as [number, number], radius: 15, plane: { origin: [-50, 0, 0] as Point, normal: [1, 0, 0] as Point, xAxis: [0, 1, 0] as Point } };
+  const sk1 = { kind: 'sketch' as const, profile: 'circle' as const, center: [0, 0] as [number, number], radius: 12, plane: { origin: [50, 0, 0] as Point, normal: [1, 0, 0] as Point, xAxis: [0, 1, 0] as Point } };
+  const baseNodes = [sk0, sk1];
+
+  const quadGuide = { kind: 'quadratic-bezier' as const, controlPoints: [[-50, 0, 15], [0, 0, 30], [50, 0, 12]] as Point[] };
+  const ratNurbsGuide = {
+    kind: 'nurbs' as const,
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[-50, 15, 0], [0, 24, 0], [50, 12, 0]] as Point[],
+    weights: [1, Math.SQRT1_2, 1],
+  };
+
+  // 1. Sketch-plane loft with smooth=true + single guide and smooth=true + 2 rational/mixed guides.
+  assert.equal(checkNode({ kind: 'loft', sections: [{ sketch: 0 }, { sketch: 1 }], smooth: true, guide: quadGuide }, baseNodes, {}), null);
+  assert.equal(checkNode({ kind: 'loft', sections: [{ sketch: 0 }, { sketch: 1 }], smooth: true, guides: [quadGuide, ratNurbsGuide] }, baseNodes, {}), null);
+
+  // 2. surface-loft with guide and guides (including rational NURBS weights).
+  const surfWithGuide = { kind: 'surface-loft' as const, version: 1 as const, sections: [0, 1], smooth: true, guide: quadGuide };
+  const surfWithGuides = { kind: 'surface-loft' as const, version: 1 as const, sections: [0, 1], smooth: true, guides: [quadGuide, ratNurbsGuide] };
+  assert.equal(surfaceLoftNodeProblem(surfWithGuide, baseNodes), null);
+  assert.equal(surfaceLoftNodeProblem(surfWithGuides, baseNodes), null);
+  assert.equal(checkNode(surfWithGuide, baseNodes, {}), null);
+  assert.equal(checkNode(surfWithGuides, baseNodes, {}), null);
+
+  // 3. Invalid refusals: non-positive weights, closed+guide, guide+guides together, and unknown fields.
+  const badWeights = { ...ratNurbsGuide, weights: [1, 0, 1] };
+  assert.ok(checkNode({ kind: 'loft', sections: [{ sketch: 0 }, { sketch: 1 }], smooth: true, guide: badWeights }, baseNodes, {}));
+  assert.ok(checkNode({ kind: 'loft', sections: [{ sketch: 0 }, { sketch: 1 }], smooth: true, closed: true, guide: quadGuide }, baseNodes, {}));
+  assert.ok(surfaceLoftNodeProblem({ ...surfWithGuide, guides: [quadGuide, ratNurbsGuide] }, baseNodes));
+  assert.ok(surfaceLoftNodeProblem({ ...surfWithGuide, guide: badWeights }, baseNodes));
+  assert.ok(surfaceLoftNodeProblem({ ...surfWithGuide, bogus: 1 }, baseNodes));
 });

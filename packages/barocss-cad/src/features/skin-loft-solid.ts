@@ -5,8 +5,9 @@
 // open curved-axis lofts and closed torus-like ring lofts (`closed: true`, >= 3 sections).
 import { brepGeometry, brepInput, checkBrepStrict, type Brep } from '../brep/brep-core.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { cross, dist, div3, dot, len, lenSq, sub } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, makeCurve, validateCurve } from '../core/math.js';
+import { isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
+import { clone3, cross, dist, div3, dot, len, lenSq, sub } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
 import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
 import { capSurfaceSheet, CapSurfaceError } from './cap-surface.js';
@@ -16,8 +17,96 @@ export interface SkinLoftInput {
   readonly id: string;
   readonly name?: string;
   readonly sections: readonly (readonly Curve[])[];
+  readonly guides?: readonly Curve[];
   readonly smooth?: boolean;
   readonly closed?: boolean;
+}
+
+const GUIDE_COORD_LIMIT = ExtrudedProfileLimits.coordinateMM;
+const GUIDE_QUAD_KNOTS = Object.freeze([0, 0, 0, 1, 1, 1] as const);
+const GUIDE_CUBIC_KNOTS = Object.freeze([0, 0, 0, 0, 1, 1, 1, 1] as const);
+
+const isFiniteGuidePoint3 = (value: unknown): value is Point =>
+  Array.isArray(value)
+  && value.length === 3
+  && value.every(x => isFiniteNum(x) && Math.abs(x) <= GUIDE_COORD_LIMIT);
+
+/** Validate and convert a PartModel loft guide spec (`quadratic-bezier`, `cubic-bezier`, or `nurbs`) into a 3D `Curve`. */
+export function loftGuideSpecToCurve(
+  raw: unknown,
+  index: number,
+  fail: (code: 'INPUT' | 'PARAMETER', detail: string) => never,
+): Curve {
+  if (!isPlainRecord(raw)) {
+    return fail('INPUT', `loft: guide ${index + 1} must be a quadratic-bezier, cubic-bezier, or nurbs curve`);
+  }
+  const g = raw as Record<string, unknown>;
+  if (g.kind === 'quadratic-bezier') {
+    const pts = g.controlPoints;
+    if (!Array.isArray(pts) || pts.length !== 3 || !pts.every(isFiniteGuidePoint3)) {
+      return fail('INPUT', `loft: guide ${index + 1} quadratic-bezier needs 3 finite control points within ±${GUIDE_COORD_LIMIT} mm`);
+    }
+    const c = makeCurve(`guide_${index}`, 2, [...GUIDE_QUAD_KNOTS], pts.map(p => clone3(p) as Point), [1, 1, 1]);
+    try { validateCurve(c); } catch (e) { return fail('INPUT', `loft: guide ${index + 1} invalid curve: ${(e as Error).message}`); }
+    return c;
+  }
+  if (g.kind === 'cubic-bezier') {
+    const pts = g.controlPoints;
+    if (!Array.isArray(pts) || pts.length !== 4 || !pts.every(isFiniteGuidePoint3)) {
+      return fail('INPUT', `loft: guide ${index + 1} cubic-bezier needs 4 finite control points within ±${GUIDE_COORD_LIMIT} mm`);
+    }
+    const c = makeCurve(`guide_${index}`, 3, [...GUIDE_CUBIC_KNOTS], pts.map(p => clone3(p) as Point), [1, 1, 1, 1]);
+    try { validateCurve(c); } catch (e) { return fail('INPUT', `loft: guide ${index + 1} invalid curve: ${(e as Error).message}`); }
+    return c;
+  }
+  if (g.kind === 'nurbs') {
+    const p = g.degree;
+    const pts = g.controlPoints;
+    const knots = g.knots;
+    if (typeof p !== 'number' || !Number.isInteger(p) || p < 1 || p > 5) {
+      return fail('INPUT', `loft: guide ${index + 1} degree must be an integer 1..5`);
+    }
+    if (!Array.isArray(pts) || pts.length < p + 1 || pts.length > 64 || !pts.every(isFiniteGuidePoint3)) {
+      return fail('INPUT', `loft: guide ${index + 1} needs ${p + 1}..64 finite control points within ±${GUIDE_COORD_LIMIT} mm`);
+    }
+    if (!Array.isArray(knots) || knots.length !== pts.length + p + 1 || !knots.every(x => isFiniteNum(x))) {
+      return fail('INPUT', `loft: guide ${index + 1} needs ${pts.length + p + 1} finite knots`);
+    }
+    let weights: number[];
+    if (g.weights !== undefined) {
+      const rawW = g.weights;
+      if (!Array.isArray(rawW) || rawW.length !== pts.length || !rawW.every(w => isFiniteNum(w) && w > 0)) {
+        return fail('INPUT', `loft: guide ${index + 1} weights must be ${pts.length} finite positive numbers`);
+      }
+      weights = [...(rawW as number[])];
+    } else {
+      weights = new Array<number>(pts.length).fill(1);
+    }
+    const c = makeCurve(`guide_${index}`, p, [...(knots as number[])], pts.map(pt => clone3(pt) as Point), weights);
+    try { validateCurve(c); } catch (e) { return fail('INPUT', `loft: guide ${index + 1} invalid curve: ${(e as Error).message}`); }
+    return c;
+  }
+  return fail('INPUT', `loft: guide ${index + 1} kind "${String(g.kind)}" is not supported`);
+}
+
+/** Extract and validate 1..N guide curves from a `loft` or `surface-loft` feature object. */
+export function loftGuidesFromFeature(
+  f: Record<string, unknown>,
+  fail: (code: 'INPUT' | 'PARAMETER', detail: string) => never,
+): Curve[] | undefined {
+  const hasGuide = f.guide !== undefined;
+  const hasGuides = Object.hasOwn(f, 'guides') && f.guides !== undefined;
+  if (!hasGuide && !hasGuides) return undefined;
+  if (hasGuide && hasGuides) {
+    return fail('INPUT', 'loft: specify either guide or guides, not both');
+  }
+  if (hasGuide) {
+    return [loftGuideSpecToCurve(f.guide, 0, fail)];
+  }
+  if (!Array.isArray(f.guides) || f.guides.length === 0) {
+    return fail('INPUT', 'loft: guides must be a non-empty array of guide curves');
+  }
+  return f.guides.map((g, idx) => loftGuideSpecToCurve(g, idx, fail));
 }
 
 interface SectionPlaneSummary {
@@ -105,9 +194,11 @@ function assertSectionsDoNotCross(
 export function skinLoftSolid(input: SkinLoftInput): { brep: Brep; mass: (density: number) => MassProperties } {
   const closed = input.closed === true;
   const smooth = input.smooth === true;
+  const guides = input.guides && input.guides.length > 0 ? input.guides : undefined;
   const count = input.sections.length;
   if (count < 2) brepInput('loft: needs at least two sections');
   if (closed && count < 3) brepInput('loft: closed loft requires at least three sections');
+  if (closed && guides) brepInput('loft: guide rails are not supported on closed lofts');
 
   const summaries = input.sections.map((sec, i) => summarizeClosedPlanarSection(sec, i));
   const pairCount = closed ? count : count - 1;
@@ -132,6 +223,7 @@ export function skinLoftSolid(input: SkinLoftInput): { brep: Brep; mass: (densit
     const res = loftSurfaceSheet({
       id: input.id,
       sections: input.sections,
+      ...(guides ? { guides } : {}),
       smooth,
       closed,
     });

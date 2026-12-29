@@ -252,8 +252,42 @@ export function surfaceRevolveNodeProblem(
 }
 
 const SURFACE_LOFT_ALLOWED = new Set([
-  'kind', 'version', 'sections', 'smooth', 'closed', ...NODE_EXTRA_FIELDS,
+  'kind', 'version', 'sections', 'smooth', 'closed', 'guide', 'guides', ...NODE_EXTRA_FIELDS,
 ]);
+
+function loftGuideValueProblem(v: unknown, label: string): string | null {
+  if (!textRecord(v)) return `${label}: must be a quadratic-bezier, cubic-bezier, or nurbs guide object.`;
+  const isPt3 = (q: unknown): boolean =>
+    Array.isArray(q) && q.length === 3 && [0, 1, 2].every(i => typeof q[i] === 'number' && Number.isFinite(q[i]));
+  if (v.kind === 'nurbs') {
+    const keys = Object.keys(v).sort().join(',');
+    if (keys !== 'controlPoints,degree,kind,knots' && keys !== 'controlPoints,degree,kind,knots,weights') {
+      return `${label}: a nurbs guide must have kind, degree, knots, controlPoints (and optional weights).`;
+    }
+    const p = v.degree;
+    if (typeof p !== 'number' || !Number.isInteger(p) || p < 1 || p > 5) {
+      return `${label}: nurbs degree must be an integer 1..5.`;
+    }
+    if (!Array.isArray(v.controlPoints) || v.controlPoints.length < p + 1 || v.controlPoints.length > 64 || !v.controlPoints.every(isPt3)) {
+      return `${label}: nurbs guide needs ${p + 1}..64 finite 3D control points.`;
+    }
+    if (!Array.isArray(v.knots) || v.knots.length !== v.controlPoints.length + p + 1 || !v.knots.every(k => typeof k === 'number' && Number.isFinite(k))) {
+      return `${label}: nurbs guide needs ${v.controlPoints.length + p + 1} finite knots.`;
+    }
+    if (v.weights !== undefined && (!Array.isArray(v.weights) || v.weights.length !== v.controlPoints.length || !v.weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0))) {
+      return `${label}: nurbs guide weights must be ${v.controlPoints.length} positive finite numbers.`;
+    }
+    return null;
+  }
+  if ((v.kind === 'quadratic-bezier' || v.kind === 'cubic-bezier') && Object.keys(v).length === 2 && Object.hasOwn(v, 'controlPoints')) {
+    const count = v.kind === 'quadratic-bezier' ? 3 : 4;
+    if (!Array.isArray(v.controlPoints) || v.controlPoints.length !== count || !v.controlPoints.every(isPt3)) {
+      return `${label}: ${v.kind} guide needs exactly ${count} finite 3D control points.`;
+    }
+    return null;
+  }
+  return `${label}: must be a quadratic-bezier, cubic-bezier, or nurbs guide.`;
+}
 
 export function surfaceLoftNodeProblem(
   input: unknown,
@@ -286,6 +320,25 @@ export function surfaceLoftNodeProblem(
   }
   if (input.closed === true && input.sections.length < 3) {
     return 'Surface loft: closed loop requires at least 3 sections.';
+  }
+  if (input.guide !== undefined && input.guides !== undefined) {
+    return 'Surface loft: specify either guide or guides, not both.';
+  }
+  if (input.closed === true && (input.guide !== undefined || input.guides !== undefined)) {
+    return 'Surface loft: closed loop cannot be combined with guide curves.';
+  }
+  if (input.guide !== undefined) {
+    const gWhy = loftGuideValueProblem(input.guide, 'Surface loft guide');
+    if (gWhy) return gWhy;
+  }
+  if (input.guides !== undefined) {
+    if (!Array.isArray(input.guides) || input.guides.length < 2) {
+      return 'Surface loft: guides must be an array of at least 2 guide curves.';
+    }
+    for (let gi = 0; gi < input.guides.length; gi++) {
+      const gWhy = loftGuideValueProblem(input.guides[gi], `Surface loft guide ${gi + 1}`);
+      if (gWhy) return gWhy;
+    }
   }
   return null;
 }

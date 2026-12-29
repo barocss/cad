@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
+import { checkNode } from '../../barocss-cad-model/src/chat/features.ts';
+import { surfaceLoftNodeProblem } from '../../barocss-cad-model/src/doc/validateFreeformSurface.ts';
 import {
   analyzeBarocadAssemblyClearance,
   compileBarocad,
@@ -1946,5 +1948,113 @@ test('#6035: organic master-surface clone and split tool=<cutter> keep=both|insi
     assert.equal(vSingle.ok, true, `#6035 split keep=${side} failed: ${vSingle.errors.join('; ')}`);
     assert.equal(vSingle.bodyCount, 1);
     assert.ok((vSingle.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  }
+});
+
+test('#6038: YZ/XZ/rotated smooth+guide loft (single & 2-guide, closed spline & open surface_loft) compiles watertight and round-trips losslessly', () => {
+  const assertWatertightAndRT = (label: string, src: string) => {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `${label} failed: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, 1, `${label} bodyCount`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `${label} rtErr=${v.roundTripVolRelErr}`);
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true);
+    if (c.ok) {
+      const breps = partBreps(c.doc);
+      assert.equal(breps.length, 1);
+      assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true, `${label} strict check`);
+      assert.equal(breps[0].brep.shells.filter((s) => !s.closed).length, 0, `${label} openShells === 0`);
+    }
+    return v;
+  };
+
+  // 1. Exact #6038 repro: YZ closed-spline loft smooth=true + spine guide
+  const yzRepro = [
+    'part yz_smooth_guide_loft:',
+    '  sketch s0 on yz at=[-50, 0, 0]:',
+    '    spline [[-14, 5], [0, 3], [14, 5], [16, 12], [0, 18], [-16, 12]] closed=true',
+    '  sketch s1 on yz at=[50, 0, 0]:',
+    '    spline [[-16, 5], [0, 3], [14, 5], [16, 14], [0, 22], [-16, 14]] closed=true',
+    '  loft hull from [s0, s1] smooth=true guide=[[-50, 0, 18], [0, 0, 40], [50, 0, 22]]',
+  ].join('\n');
+  assertWatertightAndRT('#6038 YZ repro', yzRepro);
+  const fpYz = verifyBarocadRoundTripFixedPoint(yzRepro);
+  assert.equal(fpYz.ok, true, `YZ fixed-point RT failed: ${fpYz.errors.join('; ')}`);
+
+  // 2. XZ oriented closed-spline loft smooth=true + spine guide
+  const xzSrc = [
+    'part xz_smooth_guide_loft:',
+    '  sketch s0 on xz at=[0, -40, 0]:',
+    '    spline [[-14, 5], [0, 3], [14, 5], [16, 12], [0, 18], [-16, 12]] closed=true',
+    '  sketch s1 on xz at=[0, 40, 0]:',
+    '    spline [[-16, 5], [0, 3], [14, 5], [16, 14], [0, 22], [-16, 14]] closed=true',
+    '  loft hull from [s0, s1] smooth=true guide=[[0, -40, 18], [0, 0, 38], [0, 40, 22]]',
+  ].join('\n');
+  assertWatertightAndRT('#6038 XZ', xzSrc);
+
+  // 3. 3-station + 2-guide (top spine + side silhouette) YZ smooth loft
+  const mouse3x2 = [
+    'part mouse_3st_2guide:',
+    '  sketch s0 on yz at=[-50, 0, 0]:',
+    '    spline [[-14, 4], [0, 2], [14, 4], [16, 10], [0, 16], [-16, 10]] closed=true',
+    '  sketch s1 on yz at=[0, 0, 0]:',
+    '    spline [[-20, 4], [0, 2], [20, 4], [24, 16], [0, 32], [-24, 16]] closed=true',
+    '  sketch s2 on yz at=[50, 0, 0]:',
+    '    spline [[-12, 4], [0, 2], [12, 4], [14, 12], [0, 20], [-14, 12]] closed=true',
+    '  loft hull from [s0, s1, s2] smooth=true guides=[[[-50, 0, 16], [-25, 0, 30], [0, 0, 35], [25, 0, 28], [50, 0, 20]], [[-50, 16, 10], [-25, 22, 14], [0, 27, 18], [25, 20, 14], [50, 14, 12]]]',
+  ].join('\n');
+  assertWatertightAndRT('#6038 3-station 2-guide', mouse3x2);
+
+  // 4. Rotated construction plane (plane_at_angle + offset_plane) smooth+guide loft
+  const rotPlaneSrc = [
+    'plane_at_angle p0 axis=y angle=60',
+    'offset_plane p1 from=p0 offset=40',
+    'sketch c0 on p0:',
+    '  circle r=15',
+    'sketch c1 on p1:',
+    '  circle r=12',
+    'loft hull from [c0, c1] smooth=true guide=[[0, 15, 0], [17.320508, 24, 10], [34.641016, 12, 20]]',
+  ].join('\n');
+  assertWatertightAndRT('#6038 rotated plane', rotPlaneSrc);
+
+  // 5. Open spline YZ surface_loft smooth=true + guide -> thicken round-trip
+  const openSurfSrc = [
+    'sketch a0 on yz at=[-40, 0, 0]:',
+    '  spline [[-15, 0], [0, 10], [15, 0]] closed=false',
+    'sketch a1 on yz at=[40, 0, 0]:',
+    '  spline [[-15, 0], [0, 14], [15, 0]] closed=false',
+    'surface_loft canopy from [a0, a1] smooth=true guide=[[-40, 0, 10], [0, 0, 28], [40, 0, 14]]',
+    'thicken canopy t=2 dir=both as canopy_solid',
+  ].join('\n');
+  assertWatertightAndRT('#6038 open surface_loft+guide', openSurfSrc);
+
+  // 6. @barocss/cad-model admission validators (checkNode + surfaceLoftNodeProblem) accept every compiled #6038 node shape, including rational NURBS weights.
+  const ratGuideSrc = [
+    'sketch c0 on yz at=[-40, 0, 0]:',
+    '  circle r=15',
+    'sketch c1 on yz at=[40, 0, 0]:',
+    '  circle r=12',
+    'loft hull from [c0, c1] smooth=true guides=[nurbs(pts=[[-40, 0, 15], [0, 0, 28], [40, 0, 12]], knots=[0,0,0,1,1,1], degree=2, weights=[1, 0.7071067811865476, 1]), [[-40, 15, 0], [0, 22, 0], [40, 12, 0]]]',
+  ].join('\n');
+  assertWatertightAndRT('#6038 rational NURBS weights 2-guide loft', ratGuideSrc);
+  for (const [label, src] of [
+    ['yzRepro', yzRepro],
+    ['mouse3x2', mouse3x2],
+    ['openSurfSrc', openSurfSrc],
+    ['ratGuideSrc', ratGuideSrc],
+  ] as const) {
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true, `${label} compile`);
+    if (!compiled.ok) continue;
+    const nodes = compiled.doc.nodes;
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const n = nodes[ni];
+      if (n.kind === 'loft' || n.kind === 'surface-loft') {
+        assert.equal(checkNode(n, nodes.slice(0, ni), compiled.doc.parameters), null, `${label} checkNode(${n.kind})`);
+        if (n.kind === 'surface-loft') {
+          assert.equal(surfaceLoftNodeProblem(n, nodes.slice(0, ni)), null, `${label} surfaceLoftNodeProblem`);
+        }
+      }
+    }
   }
 });

@@ -1778,7 +1778,7 @@ test('Wave 6A validation refuses invalid guided loft, twisted/tapered sweep, and
   const sweepBase = 'sketch p on xy:\n  rect w=8 h=6\nsketch r on xz:\n  path [[0,0],[0,30]]\n';
   const rejectedCases: readonly [string, RegExp][] = [
     [loftBase + 'loft l from [s0, s1] guide=[[10,0,0],[14,0,10],[8,0,20]] guides=[[[10,0,0],[14,0,10],[8,0,20]],[[-10,0,0],[-14,0,10],[-8,0,20]]]', /either guide or guides, not both/],
-    [loftBase + 'loft l from [s0, s1] smooth=true guides=[[[10,0,0],[14,0,10],[8,0,20]],[[-10,0,0],[-14,0,10],[-8,0,20]]]', /cannot be combined with smooth=true/],
+    [loftBase + 'sketch s2 on xy at=[0,0,40]:\n  circle r=10\nloft l from [s0, s1, s2] closed=true guide=[[10,0,0],[14,0,20],[10,0,40]]', /closed=true cannot be combined with guide/],
     [loftBase + 'loft l from [s0, s1] guide=[[10,0,0],[8,0,20]]', /at least 3 finite 3D control points/],
     [loftBase + 'loft l from [s0, s1] guide=[[10,0,0]]', /at least 2 finite 3D points/],
     [loftBase + 'loft l from [s0, s1] guide=[[10,0],[12,10],[8,20]]', /exactly 3 coordinates/],
