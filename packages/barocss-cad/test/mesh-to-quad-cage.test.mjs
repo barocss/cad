@@ -130,7 +130,7 @@ test('sharp-edged mechanical meshes (box & non-convex L-bracket) hit targetQuadC
   const smooth = convertMeshToQuadCage(P, I, { targetQuadCount: 24, hardEdgeAngleDeg: 100 });
   assert.equal(smooth.report.creaseEdgeCount, 0);
 
-  // Non-convex L-bracket (Pillar 2 adversarial profile) extruded to a mechanical mesh
+  // Non-convex L-bracket (Pillar 2 adversarial profile) extruded to a mechanical mesh across targets 10, 24, 60, 120
   const lPoly = makeLShapePolygon2D();
   const snap = evaluateCadPart({
     format: 'barocss-cad-part',
@@ -143,13 +143,37 @@ test('sharp-edged mechanical meshes (box & non-convex L-bracket) hit targetQuadC
     ],
   });
   const lMesh = tessellateBrep(outputOf(snap, 'ext').brep);
-  const lRes = convertMeshToQuadCage(lMesh.positions, lMesh.indices, { targetQuadCount: 120, hardEdgeAngleDeg: 30 });
-  assert.equal(lRes.report.triangleResidueCount, 0);
-  assert.equal(lRes.report.nonManifoldEdgeCount, 0);
-  assert.ok(lRes.report.quadCount >= 96 && lRes.report.quadCount <= 144, `L-bracket quadCount=${lRes.report.quadCount}`);
-  assert.ok(lRes.report.creaseEdgeCount >= 18, `L-bracket creases=${lRes.report.creaseEdgeCount}`);
-  assert.ok(lRes.report.maxDeviationMm < 1e-4, `L-bracket maxDev=${lRes.report.maxDeviationMm}`);
-  assert.equal(validateCage(lRes.cage).valid, true);
+  for (const target of [10, 24, 60, 120]) {
+    const lRes = convertMeshToQuadCage(lMesh.positions, lMesh.indices, { targetQuadCount: target, hardEdgeAngleDeg: 30 });
+    assert.equal(lRes.report.triangleResidueCount, 0);
+    assert.equal(lRes.report.nonManifoldEdgeCount, 0);
+    assert.ok(
+      lRes.report.quadCount >= target * 0.8 && lRes.report.quadCount <= target * 1.2,
+      `L-bracket target=${target}: quadCount=${lRes.report.quadCount}`,
+    );
+    assert.ok(lRes.report.creaseEdgeCount >= 18, `L-bracket target=${target}: creases=${lRes.report.creaseEdgeCount}`);
+    assert.ok(lRes.report.maxDeviationMm < 1e-4, `L-bracket target=${target}: maxDev=${lRes.report.maxDeviationMm}`);
+    assert.equal(validateCage(lRes.cage).valid, true);
+    const lBrep = subdBrep(lRes.cage, { steps: 1 });
+    assert.equal(checkBrep(lBrep).issues.length, 0, `L-bracket target=${target} subdBrep failed`);
+  }
+});
+
+test('smooth UV sphere sweep (target=12, 24, 48, 60, 120, 240) never stalls decimation and emits zero spurious creases', () => {
+  const { P, I } = organicSphere(15, 24, 12, 0); // pure smooth sphere (528 tris, 0 input hard edges)
+  for (const target of [12, 24, 48, 60, 120, 240]) {
+    const { cage, report } = convertMeshToQuadCage(P, I, { targetQuadCount: target, hardEdgeAngleDeg: 30 });
+    assert.equal(report.triangleResidueCount, 0);
+    assert.equal(report.nonManifoldEdgeCount, 0);
+    assert.equal(report.creaseEdgeCount, 0, `smooth sphere target=${target} must emit 0 spurious creases, got ${report.creaseEdgeCount}`);
+    assert.ok(
+      report.quadCount >= target * 0.8 && report.quadCount <= target * 1.2,
+      `smooth sphere target=${target}: got quadCount=${report.quadCount}`,
+    );
+    assert.equal(validateCage(cage).valid, true);
+    const brep = subdBrep(cage, { steps: 1 });
+    assert.equal(checkBrep(brep).issues.length, 0);
+  }
 });
 
 test('symmetry enforcement (auto & explicit axis) maintains exact bilateral vertex correspondence (ratio = 1.0)', () => {
@@ -280,6 +304,12 @@ test('strict Pillar-3 input admission guards reject NaN/Infinity/<=0 targetQuadC
     () => convertMeshToQuadCage(P, I, { symmetry: { origin: [0, 0, 0], normal: [0, 0, 0] } }),
     e => isMeshBrepError(e) && /symmetry/.test(e.message),
   );
+  for (const badSym of ['bogus', '', 'xy', 123, null]) {
+    assert.throws(
+      () => convertMeshToQuadCage(P, I, { symmetry: badSym }),
+      e => isMeshBrepError(e) && /symmetry/.test(e.message),
+    );
+  }
   assert.throws(
     () => convertMeshToQuadCage([], []),
     e => isMeshBrepError(e),

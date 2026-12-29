@@ -385,14 +385,15 @@ function bisectTrianglesToTarget(
   I0: Uint32Array,
   targetTris: number,
   cosHard: number,
+  hasInputHardEdges: boolean,
   adaptiveDensity: boolean,
   origBvh: TriangleBvh,
   lockPlane: Plane3 | null,
-): TriMeshBuf {
+): { P: Float64Array; I: Uint32Array; hard: Set<string> } {
   const pos = Array.from(P0);
   const tris: [number, number, number][] = [];
   for (let t = 0; t < I0.length; t += 3) tris.push([I0[t], I0[t + 1], I0[t + 2]]);
-  const hard = detectHardTriEdges(P0, I0, cosHard);
+  const hard = hasInputHardEdges ? detectHardTriEdges(P0, I0, cosHard) : new Set<string>();
   const maxIters = Math.max(0, targetTris - tris.length) + 16;
 
   for (let iter = 0; iter < maxIters && tris.length < targetTris; iter++) {
@@ -499,7 +500,7 @@ function bisectTrianglesToTarget(
     outI[3 * t + 1] = tris[t][1];
     outI[3 * t + 2] = tris[t][2];
   }
-  return { P: Float64Array.from(pos), I: outI };
+  return { P: Float64Array.from(pos), I: outI, hard };
 }
 
 /** Find all valid non-crease convex quad pairs sorted by quality score descending. */
@@ -508,6 +509,7 @@ function findNonCreaseQuadPairs(
   I: Uint32Array,
   cosHard: number,
   hardEdges: ReadonlySet<string>,
+  hasInputHardEdges = true,
 ): Array<{ t1: number; t2: number; q0: number; q1: number; q2: number; q3: number; score: number }> {
   const nt = I.length / 3;
   const nv = P.length / 3;
@@ -516,7 +518,7 @@ function findNonCreaseQuadPairs(
     const n = triNormalOf(P, I[3 * t], I[3 * t + 1], I[3 * t + 2]);
     normals[3 * t] = n[0]; normals[3 * t + 1] = n[1]; normals[3 * t + 2] = n[2];
   }
-  const minDot = Math.max(Math.SQRT1_2, cosHard + 1e-6);
+  const minDot = hasInputHardEdges ? Math.max(Math.SQRT1_2, cosHard + 1e-6) : 0.5;
   const dirEdge = new Map<number, { t: number; opp: number }>();
   const cands: Array<{ t1: number; t2: number; q0: number; q1: number; q2: number; q3: number; score: number }> = [];
   for (let t = 0; t < nt; t++) {
@@ -683,15 +685,18 @@ function relaxSmoothQuadVertices(
   }
 }
 
-/** Extract all crease edge pairs from both tracked hard edges and final quad dihedral angles >= hardAngleDeg. */
-function extractCreases(
-  positions: readonly number[],
+/**
+ * Add coplanar interior edges directly connecting two sharp corners (>= 3 incident hard edges,
+ * e.g. outer corner to reflex corner of an L-prism) to `hardEdges` so Catmull-Clark G1 corner caps stay flat.
+ */
+function addCoplanarCornerConnectors(
+  positions: ArrayLike<number>,
   faces: readonly (readonly number[])[],
-  trackedHard: ReadonlySet<string>,
-  cosHard: number,
-): [number, number][] {
+  hardEdges: Set<string>,
+): void {
+  if (hardEdges.size === 0) return;
   const edgeFaces = new Map<string, { a: number; b: number; faces: number[] }>();
-  const fNormals = faces.map(f => faceNormal(positions, f));
+  const incidentHard = new Map<number, number>();
   for (let fi = 0; fi < faces.length; fi++) {
     const f = faces[fi];
     for (let k = 0; k < f.length; k++) {
@@ -702,13 +707,56 @@ function extractCreases(
       else edgeFaces.set(key, { a: Math.min(a, b), b: Math.max(a, b), faces: [fi] });
     }
   }
+  for (const [key, rec] of edgeFaces) {
+    if (!hardEdges.has(key)) continue;
+    incidentHard.set(rec.a, (incidentHard.get(rec.a) ?? 0) + 1);
+    incidentHard.set(rec.b, (incidentHard.get(rec.b) ?? 0) + 1);
+  }
+  const fNormals = faces.map(f => faceNormal(positions, f));
+  for (const [key, rec] of edgeFaces) {
+    if (hardEdges.has(key) || rec.faces.length !== 2) continue;
+    if ((incidentHard.get(rec.a) ?? 0) >= 3 && (incidentHard.get(rec.b) ?? 0) >= 3) {
+      const n0 = fNormals[rec.faces[0]], n1 = fNormals[rec.faces[1]];
+      if (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] > 0.999) {
+        hardEdges.add(key);
+      }
+    }
+  }
+}
+
+/** Extract crease edge pairs strictly from tracked input hard-edge provenance (plus optional seam dihedral check). */
+function extractCreases(
+  positions: readonly number[],
+  faces: readonly (readonly number[])[],
+  trackedHard: ReadonlySet<string>,
+  cosHard: number,
+  checkSeamPlane: Plane3 | null = null,
+): [number, number][] {
+  if (trackedHard.size === 0 && !checkSeamPlane) return [];
+  const hardSet = new Set(trackedHard);
+  addCoplanarCornerConnectors(positions, faces, hardSet);
+  const edgeFaces = new Map<string, { a: number; b: number; faces: number[] }>();
+  for (let fi = 0; fi < faces.length; fi++) {
+    const f = faces[fi];
+    for (let k = 0; k < f.length; k++) {
+      const a = f[k], b = f[(k + 1) % f.length];
+      const key = edgeKeyStr(a, b);
+      const rec = edgeFaces.get(key);
+      if (rec) rec.faces.push(fi);
+      else edgeFaces.set(key, { a: Math.min(a, b), b: Math.max(a, b), faces: [fi] });
+    }
+  }
+  const fNormals = checkSeamPlane ? faces.map(f => faceNormal(positions, f)) : null;
   const creases: [number, number][] = [];
   for (const [key, rec] of edgeFaces) {
-    let isCrease = trackedHard.has(key);
-    if (!isCrease && rec.faces.length === 2) {
-      const n0 = fNormals[rec.faces[0]], n1 = fNormals[rec.faces[1]];
-      const d = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2];
-      if (d <= cosHard) isCrease = true;
+    let isCrease = hardSet.has(key);
+    if (!isCrease && checkSeamPlane && fNormals && rec.faces.length === 2) {
+      const onSeam = Math.abs(signedPlaneDist(positions[3 * rec.a], positions[3 * rec.a + 1], positions[3 * rec.a + 2], checkSeamPlane)) <= checkSeamPlane.seamSnap
+        && Math.abs(signedPlaneDist(positions[3 * rec.b], positions[3 * rec.b + 1], positions[3 * rec.b + 2], checkSeamPlane)) <= checkSeamPlane.seamSnap;
+      if (onSeam) {
+        const n0 = fNormals[rec.faces[0]], n1 = fNormals[rec.faces[1]];
+        if (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] <= cosHard) isCrease = true;
+      }
     }
     if (isCrease) creases.push([rec.a, rec.b]);
   }
@@ -871,6 +919,7 @@ function buildAllQuadCageFromTriangles(
   triI: Uint32Array,
   targetQuads: number,
   hardAngleDeg: number,
+  hasInputHardEdges: boolean,
   adaptiveDensity: boolean,
   origBvh: TriangleBvh,
   lockPlane: Plane3 | null,
@@ -880,12 +929,13 @@ function buildAllQuadCageFromTriangles(
   const hiTarget = Math.max(targetQuads, Math.ceil(targetQuads * 1.2));
 
   // Fast path: check if clean pairing of the current mesh (0, 1, or 2 Catmull-Clark splits) already hits target directly.
-  const initHard = detectHardTriEdges(triP, triI, cosHard);
-  const initPairs = findNonCreaseQuadPairs(triP, triI, cosHard, initHard);
+  const initHard = hasInputHardEdges ? detectHardTriEdges(triP, triI, cosHard) : new Set<string>();
+  const initPairs = findNonCreaseQuadPairs(triP, triI, cosHard, initHard, hasInputHardEdges);
   const initT = triI.length / 3;
   if (initPairs.length * 2 === initT && initT > 0) {
     const q0 = initPairs.length;
     const baseFaces = initPairs.map(c => [c.q0, c.q1, c.q2, c.q3]);
+    if (hasInputHardEdges) addCoplanarCornerConnectors(triP, baseFaces, initHard);
     for (let splits = 0; splits <= 2; splits++) {
       const qAfter = q0 * (4 ** splits);
       if (qAfter >= loTarget && qAfter <= hiTarget) {
@@ -917,12 +967,14 @@ function buildAllQuadCageFromTriangles(
   let curP = triP;
   let curI = triI;
   let curT = curI.length / 3;
+  let trackedHard: Set<string> | null = null;
   const idealTris = Math.max(4, Math.round(targetQuads / 2.35));
 
   if (curT > Math.ceil(targetQuads / 2)) {
     const dec = decimateMesh(curP, curI, {
       targetTriangles: idealTris,
-      feature: hardAngleDeg,
+      // When input has zero hard edges (smooth/organic mesh), disable feature-angle locking so QEM does not stall.
+      feature: hasInputHardEdges ? hardAngleDeg : 180,
       measure: false,
     });
     curP = dec.positions;
@@ -937,32 +989,35 @@ function buildAllQuadCageFromTriangles(
       }
     }
     // Check if decimated mesh already pairs cleanly with 0 residual triangles inside target window!
-    const decHard = detectHardTriEdges(curP, curI, cosHard);
-    const decPairs = findNonCreaseQuadPairs(curP, curI, cosHard, decHard);
+    const decHard = hasInputHardEdges ? detectHardTriEdges(curP, curI, cosHard) : new Set<string>();
+    const decPairs = findNonCreaseQuadPairs(curP, curI, cosHard, decHard, hasInputHardEdges);
     if (decPairs.length * 2 === curT && decPairs.length >= loTarget && decPairs.length <= hiTarget) {
       const faces = decPairs.map(c => [c.q0, c.q1, c.q2, c.q3]);
       const posArr = Array.from(curP);
+      if (hasInputHardEdges) addCoplanarCornerConnectors(posArr, faces, decHard);
       return { positions: posArr, faces, creases: extractCreases(posArr, faces, decHard, cosHard) };
     }
   }
 
   // If too coarse (e.g. 12-triangle box with targetQuadCount = 60 or 120), bisect edges to reach idealTris.
   if (curT * 3 < loTarget) {
-    const upsampled = bisectTrianglesToTarget(curP, curI, idealTris, cosHard, adaptiveDensity, origBvh, lockPlane);
+    const upsampled = bisectTrianglesToTarget(curP, curI, idealTris, cosHard, hasInputHardEdges, adaptiveDensity, origBvh, lockPlane);
     curP = upsampled.P;
     curI = upsampled.I;
     curT = curI.length / 3;
+    trackedHard = upsampled.hard;
   }
 
   // Step 2: Controlled greedy pairing: Q(p) = 3 * curT - 2 * p (exact step-2 control!).
-  const hard = detectHardTriEdges(curP, curI, cosHard);
-  const allPairs = findNonCreaseQuadPairs(curP, curI, cosHard, hard);
+  const hard = trackedHard ?? (hasInputHardEdges ? detectHardTriEdges(curP, curI, cosHard) : new Set<string>());
+  const allPairs = findNonCreaseQuadPairs(curP, curI, cosHard, hard, hasInputHardEdges);
 
   // If curT pairs cleanly into an all-quad cage below loTarget (e.g. decimated 5-quad half-box targeting 12), refine by edge rings.
   if (allPairs.length * 2 === curT && allPairs.length > 0 && allPairs.length < loTarget) {
     const ringP = Array.from(curP);
     const ringFaces = allPairs.map(c => [c.q0, c.q1, c.q2, c.q3]);
     const ringHard = new Set(hard);
+    if (hasInputHardEdges) addCoplanarCornerConnectors(ringP, ringFaces, ringHard);
     refineAllQuadByEdgeRings(ringP, ringFaces, ringHard, targetQuads, origBvh, lockPlane);
     if (ringFaces.length >= loTarget && ringFaces.length <= hiTarget) {
       return { positions: ringP, faces: ringFaces, creases: extractCreases(ringP, ringFaces, ringHard, cosHard) };
@@ -973,11 +1028,13 @@ function buildAllQuadCageFromTriangles(
   if (allPairs.length * 2 === curT && allPairs.length >= loTarget && allPairs.length <= hiTarget) {
     const faces = allPairs.map(c => [c.q0, c.q1, c.q2, c.q3]);
     const posArr = Array.from(curP);
+    if (hasInputHardEdges) addCoplanarCornerConnectors(posArr, faces, hard);
     return { positions: posArr, faces, creases: extractCreases(posArr, faces, hard, cosHard) };
   }
   if (allPairs.length * 2 === curT && curT * 2 > hiTarget && Math.abs(allPairs.length - targetQuads) < Math.abs(curT * 2 - targetQuads)) {
     const faces = allPairs.map(c => [c.q0, c.q1, c.q2, c.q3]);
     const posArr = Array.from(curP);
+    if (hasInputHardEdges) addCoplanarCornerConnectors(posArr, faces, hard);
     return { positions: posArr, faces, creases: extractCreases(posArr, faces, hard, cosHard) };
   }
 
@@ -993,6 +1050,7 @@ function buildAllQuadCageFromTriangles(
   for (let t = 0; t < curT; t++) {
     if (!used[t]) mixedFaces.push([curI[3 * t], curI[3 * t + 1], curI[3 * t + 2]]);
   }
+  if (hasInputHardEdges) addCoplanarCornerConnectors(curP, mixedFaces, hard);
 
   // Step 3: 1-step topological all-quad split -> 0 residual triangles, exact Q = 3 * curT - 2 * pairCount.
   const split = quadSplitAllFaces(Array.from(curP), mixedFaces, hard, origBvh, lockPlane);
@@ -1016,7 +1074,7 @@ function buildAllQuadCageFromTriangles(
 }
 
 /** Mirror a positive-half all-quad cage across `plane`, welding seam vertices directly and reversing mirrored winding. */
-function mirrorHalfQuadCage(half: QuadCageBuf, plane: Plane3, cosHard: number): QuadCageBuf {
+function mirrorHalfQuadCage(half: QuadCageBuf, plane: Plane3, cosHard: number, hasInputHardEdges: boolean): QuadCageBuf {
   const nv = half.positions.length / 3;
   const outP = half.positions.slice();
   const mirrorOf = new Int32Array(nv);
@@ -1052,7 +1110,7 @@ function mirrorHalfQuadCage(half: QuadCageBuf, plane: Plane3, cosHard: number): 
   return {
     positions: outP,
     faces: outFaces,
-    creases: extractCreases(outP, outFaces, trackedHard, cosHard),
+    creases: extractCreases(outP, outFaces, trackedHard, cosHard, hasInputHardEdges ? plane : null),
   };
 }
 
@@ -1208,16 +1266,22 @@ export function convertMeshToQuadCage(
   if (options.weldDistance !== undefined && !(Number.isFinite(options.weldDistance) && options.weldDistance > 0)) {
     throw meshBrepError('weldDistance must be a positive finite number');
   }
-  const symmetry: MeshQuadSymmetryOption = options.symmetry ?? 'none';
-  if (typeof symmetry === 'object') {
+  const symmetry: MeshQuadSymmetryOption = options.symmetry === undefined ? 'none' : options.symmetry;
+  if (typeof symmetry === 'string') {
+    if (symmetry !== 'none' && symmetry !== 'auto' && symmetry !== 'x' && symmetry !== 'y' && symmetry !== 'z') {
+      throw meshBrepError(`symmetry must be "none", "auto", "x", "y", "z", or a plane { origin, normal } (got "${symmetry}")`);
+    }
+  } else if (typeof symmetry === 'object' && symmetry !== null) {
     if (
-      !symmetry || !Array.isArray(symmetry.origin) || !Array.isArray(symmetry.normal)
+      !Array.isArray(symmetry.origin) || !Array.isArray(symmetry.normal)
       || symmetry.origin.length !== 3 || symmetry.normal.length !== 3
       || !symmetry.origin.every(Number.isFinite) || !symmetry.normal.every(Number.isFinite)
       || !(Math.hypot(symmetry.normal[0], symmetry.normal[1], symmetry.normal[2]) > 1e-12)
     ) {
       throw meshBrepError('symmetry plane must have finite 3D origin and non-zero finite 3D normal');
     }
+  } else {
+    throw meshBrepError('symmetry must be "none", "auto", "x", "y", "z", or a plane { origin, normal }');
   }
   const adaptiveDensity = options.adaptiveDensity === true;
   const autoRepair = options.autoRepair !== false;
@@ -1277,6 +1341,7 @@ export function convertMeshToQuadCage(
   const { center, diag } = computeBounds(workP);
   const symPlane = resolveSymmetryPlane(symmetry, workP, origBvh, center, diag);
   const cosHard = Math.cos((hardEdgeAngleDeg * Math.PI) / 180);
+  const hasInputHardEdges = detectHardTriEdges(workP, workI, cosHard).size > 0;
 
   // 3. Build all-quad cage (half-mesh + exact mirror when symmetry plane cuts the mesh).
   let cage: QuadCageBuf | null = null;
@@ -1289,11 +1354,12 @@ export function convertMeshToQuadCage(
         halfMesh.I,
         halfTarget,
         hardEdgeAngleDeg,
+        hasInputHardEdges,
         adaptiveDensity,
         origBvh,
         symPlane,
       );
-      const mirrored = mirrorHalfQuadCage(halfCage, symPlane, cosHard);
+      const mirrored = mirrorHalfQuadCage(halfCage, symPlane, cosHard, hasInputHardEdges);
       const topoCheck = auditQuadCageTopology(mirrored);
       if (topoCheck.nonManifoldEdgeCount === 0 && topoCheck.triangleResidueCount === 0 && topoCheck.quadCount > 0) {
         cage = mirrored;
@@ -1306,6 +1372,7 @@ export function convertMeshToQuadCage(
       workI,
       targetQuadCount,
       hardEdgeAngleDeg,
+      hasInputHardEdges,
       adaptiveDensity,
       origBvh,
       null,
