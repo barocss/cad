@@ -651,9 +651,11 @@ export class ArenaStudioRenderer {
           ? halfH - (sdx * ux + sdy * uy + sdz * uz) * orthoScale
           : halfH - ((dx * ux + dy * uy + dz * uz) / vz) * focal;
         const srX = isOrtho
-          ? Math.max(8, radius * 0.92 * orthoScale)
+          ? Math.max(8, halfProjX * 1.15 * orthoScale)
           : Math.max(8, ((radius * 0.92) / vz) * focal);
-        const srY = Math.max(5, srX * Math.max(0.28, Math.abs(Math.sin(elevation))));
+        const srY = isOrtho
+          ? Math.max(5, Math.min(halfProjY * 1.15 * orthoScale, srX * Math.max(0.28, Math.abs(Math.sin(elevation)))))
+          : Math.max(5, srX * Math.max(0.28, Math.abs(Math.sin(elevation))));
         const x0 = Math.max(0, Math.floor(sx - srX));
         const x1 = Math.min(W - 1, Math.ceil(sx + srX));
         const y0 = Math.max(0, Math.floor(sy - srY));
@@ -2060,16 +2062,12 @@ export class ArenaStudioRenderer {
                 linB[idx] += gb * 0.48;
               }
             } else if (darkTheme) {
-              // Smooth linear addition + chroma-preserving HDR tone-map onto dark backdrop (zero hard edge).
-              toneMapHdrRgb(
-                SRGB_TO_LINEAR_LUT[rBuf[idx]] + gr * 0.46,
-                SRGB_TO_LINEAR_LUT[gBuf[idx]] + gg * 0.46,
-                SRGB_TO_LINEAR_LUT[bBuf[idx]] + gb * 0.46,
-                hdrOut,
-              );
-              rBuf[idx] = hdrOut.r;
-              gBuf[idx] = hdrOut.g;
-              bBuf[idx] = hdrOut.b;
+              // Tonemap ONLY the emissive bloom contribution and add linearly onto the already-display-encoded
+              // dark backdrop (guarantees exact 0-byte continuity at gPeak -> 0+ and strictly monotonic brightening).
+              toneMapHdrRgb(gr * 0.46, gg * 0.46, gb * 0.46, hdrOut);
+              rBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[rBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.r]);
+              gBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[gBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.g]);
+              bBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[bBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.b]);
             } else {
               // Smooth exponential chromatic halo onto light backdrop (finite slope at 0, zero #FFFFFF box-clipping, #5974).
               const halo = (1 - Math.exp(-gPeak * 0.65)) * 0.34;

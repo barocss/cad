@@ -1103,4 +1103,59 @@ test('CPU studio wave-3 regressions: smooth curved revolve shading (#5980), orth
   const oB = orangeRes.rgba[cOff + 2];
   const oHue = 60 * ((oG - oB) / Math.max(1, oR - oB));
   assert.ok(oR >= 245 && oHue < 34, `expected #ff7a18 emissiveStrength=10 to preserve warm orange hue < 34 deg (got RGB=[${oR},${oG},${oB}] hue=${oHue.toFixed(1)} deg)`);
+
+  // 6. Dark-theme emissive bloom must brighten backdrop monotonically with zero dark rectangular moat at bloom tail.
+  const darkEmRes = renderStudioPreviewRgba([orangeFil], {
+    width: 180, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'dark', edges: false, groundShadow: false, includeMask: true,
+  });
+  const darkPlainRes = renderStudioPreviewRgba(
+    [{ ...orangeFil, emissive: undefined, emissiveStrength: 0 }],
+    { width: 180, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'dark', edges: false, groundShadow: false, includeMask: true },
+  );
+  let maxBgDarken = 0;
+  let maxBgBrighten = 0;
+  for (let y = 0; y < 180; y++) {
+    for (let x = 0; x < 180; x++) {
+      const idx = (y * 180 + x) * 4;
+      if (darkEmRes.mask![idx] > 127) continue; // background pixels only
+      const lEm = 0.2126 * darkEmRes.rgba[idx] + 0.7152 * darkEmRes.rgba[idx + 1] + 0.0722 * darkEmRes.rgba[idx + 2];
+      const lBg = 0.2126 * darkPlainRes.rgba[idx] + 0.7152 * darkPlainRes.rgba[idx + 1] + 0.0722 * darkPlainRes.rgba[idx + 2];
+      if (lBg - lEm > maxBgDarken) maxBgDarken = lBg - lEm;
+      if (lEm - lBg > maxBgBrighten) maxBgBrighten = lEm - lBg;
+    }
+  }
+  assert.ok(maxBgDarken <= 0.01, `expected dark-theme emissive bloom to never darken backdrop (maxBgDarken=${maxBgDarken.toFixed(2)})`);
+  assert.ok(maxBgBrighten >= 15, `expected dark-theme emissive bloom to produce visible warm halo onto dark backdrop (maxBgBrighten=${maxBgBrighten.toFixed(2)})`);
+
+  // 7. Orthographic ground contact shadow on slender 200x6x6 rod in front view must hug projected footprint (not blow up from 3D radius).
+  const slenderRodRaw = studioPreviewMeshesFromBreps([createBoxBrep(200, 6, 6)])[0];
+  const slenderRod = {
+    ...slenderRodRaw,
+    positions: new Float32Array(slenderRodRaw.positions.map((v, i) => (i % 3 === 0 ? v - 100 : i % 3 === 1 ? v - 3 : v - 3))),
+    color: [0.7, 0.72, 0.76] as const,
+    bodyId: 1,
+  };
+  const rodShadowOn = renderStudioPreviewRgba([slenderRod], {
+    width: 240, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'light', groundShadow: true, includeMask: true,
+  });
+  const rodShadowOff = renderStudioPreviewRgba([slenderRod], {
+    width: 240, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'light', groundShadow: false, includeMask: true,
+  });
+  let shadowedBgPx = 0;
+  let totalBgPx = 0;
+  for (let i = 0; i < rodShadowOn.rgba.length; i += 4) {
+    if (rodShadowOn.mask![i] > 127) continue;
+    totalBgPx++;
+    if (Math.abs(rodShadowOn.rgba[i] - rodShadowOff.rgba[i]) > 1) shadowedBgPx++;
+  }
+  const shadowRatio = shadowedBgPx / Math.max(1, totalBgPx);
+  assert.ok(
+    shadowRatio < 0.25,
+    `expected slender rod ortho front view ground shadow to stay localized (<25% of bg), got ${(shadowRatio * 100).toFixed(1)}%`,
+  );
+  // Far-left/far-right viewport corners must be completely untouched by the rod shadow.
+  for (const [cxP, cyP] of [[5, 160], [234, 160], [5, 90], [234, 90]] as const) {
+    const o = (cyP * 240 + cxP) * 4;
+    assert.equal(rodShadowOn.rgba[o], rodShadowOff.rgba[o], `expected far corner (${cxP},${cyP}) untouched by ortho shadow`);
+  }
 });
