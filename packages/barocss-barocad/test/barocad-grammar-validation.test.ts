@@ -361,15 +361,27 @@ test('Korean Hangul syllables, Compatibility Jamo, and CAD engineering symbols c
     if (st.kind === 'rect') {
       assert.ok(st.max[0] > st.min[0] + 1e-4 && st.max[1] > st.min[1] + 1e-4);
     } else {
-      assert.equal(st.points.length, 4);
-      // Verify positive CCW shoelace area
+      assert.ok(st.points.length >= 3);
+      // Verify positive CCW shoelace area on outer loop
       let twiceArea = 0;
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < st.points.length; i++) {
         const p0 = st.points[i];
-        const p1 = st.points[(i + 1) % 4];
+        const p1 = st.points[(i + 1) % st.points.length];
         twiceArea += p0[0] * p1[1] - p1[0] * p0[1];
       }
-      assert.ok(twiceArea > 1e-4, `expected positive CCW bar polygon area, got ${twiceArea}`);
+      assert.ok(twiceArea > 1e-4, `expected positive CCW polygon area, got ${twiceArea}`);
+      if (st.holes) {
+        for (const hole of st.holes) {
+          assert.ok(hole.length >= 3);
+          let holeArea2 = 0;
+          for (let i = 0; i < hole.length; i++) {
+            const p0 = hole[i];
+            const p1 = hole[(i + 1) % hole.length];
+            holeArea2 += p0[0] * p1[1] - p1[0] * p0[1];
+          }
+          assert.ok(holeArea2 < -1e-4, `expected negative CW hole area, got ${holeArea2}`);
+        }
+      }
     }
   }
 
@@ -5391,4 +5403,30 @@ test('#5997 & #6144: face_knurl count bounds (1, 7, 181, 256), curved/outer/inne
       assert.equal(r.diagnostic?.remediation?.parameter, expectedParam);
     }
   }
+});
+
+test('#6147: BAROCAD_SYSTEM_PROMPT syncs #6120 COTS 5 macros + anchors and render edge_bevel within <= 30,340 char budget', () => {
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_340, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} exceeded 30340`);
+  assert.ok(
+    Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240,
+    'prompt line exceeded 240 chars',
+  );
+  for (const token of [
+    'edge_bevel <0..1.5>',
+    'hex_fitting <id>',
+    'chamfer=true|false',
+    'collar_top',
+    'elbow_fitting <id>',
+    'port1|port2',
+    'rubber_foot <id>',
+    'taper_deg=<deg>',
+    'toggle_switch <id>',
+    'anchor=panel|base|center|top',
+    'control_knob <id>',
+    'style=knurled|fluted|skirted',
+  ]) {
+    assert.ok(BAROCAD_SYSTEM_PROMPT.includes(token), `BAROCAD_SYSTEM_PROMPT missing "${token}"`);
+  }
+  const hexBoolOk = compileBarocad('hex_fitting hf af=19 h=10 bore=8 chamfer=true');
+  assert.equal(hexBoolOk.ok, true, hexBoolOk.ok ? '' : hexBoolOk.errors.join('; '));
 });

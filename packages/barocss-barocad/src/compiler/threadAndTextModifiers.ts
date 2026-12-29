@@ -911,7 +911,15 @@ export function tryEmitThreadOrTextModifier(
             const skNode: Extract<ModelNode, { kind: 'sketch' }> =
               stroke.kind === 'rect'
                 ? { kind: 'sketch', profile: 'rectangle', min: [stroke.min[0], stroke.min[1]], max: [stroke.max[0], stroke.max[1]], plane }
-                : { kind: 'sketch', profile: 'polygon', points: stroke.points.map((p) => [p[0], p[1]] as [number, number]), plane };
+                : stroke.holes && stroke.holes.length > 0
+                  ? {
+                      kind: 'sketch',
+                      profile: 'loop',
+                      segments: stroke.points.map((p) => ({ kind: 'line' as const, start: [p[0], p[1]] as [number, number] })),
+                      holes: stroke.holes.map((h) => h.map((p) => ({ kind: 'line' as const, start: [p[0], p[1]] as [number, number] }))),
+                      plane,
+                    }
+                  : { kind: 'sketch', profile: 'polygon', points: stroke.points.map((p) => [p[0], p[1]] as [number, number]), plane };
             indices.push(ctx.pushNode({ kind: 'extrude', sketch: ctx.pushNode(skNode), height: extHeight }));
           }
           return indices;
