@@ -2954,4 +2954,52 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('threads --isolate/--ghost-opacity into CPU studio ghost shells and warns explicitly on CPU flat/shaded (#6063)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-cpu-isolate-6063-'));
+    try {
+      const srcPath = join(tmp, 'isolate.barocad');
+      writeFileSync(srcPath, [
+        'material m_slate preset=gunmetal_satin',
+        'material m_brass preset=brass_turned finish=turned finish_axis=x',
+        'part net_cap material=m_slate:',
+        '  box cap size=[36, 28, 12] anchor=base',
+        'part knob_side material=m_brass:',
+        '  cylinder k1 r=9 h=14 axis=x at=[26, 0, 8]',
+      ].join('\n'), 'utf8');
+      const unisoDir = join(tmp, 'studio-uniso');
+      const isoDir = join(tmp, 'studio-iso');
+      const flatDir = join(tmp, 'flat-iso');
+      const repUniso = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, srcPath, '--out', unisoDir, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light',
+        '--views', 'iso', '--size', '320x240', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+      const repIso = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, srcPath, '--out', isoDir, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light',
+        '--isolate', 'net_cap.cap', '--ghost-opacity', '0.18', '--views', 'iso', '--size', '320x240', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+      const repFlat = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, srcPath, '--out', flatDir, '--backend', 'cpu', '--cpu-mode', 'flat',
+        '--isolate', 'net_cap.cap', '--ghost-opacity', '0.18', '--views', 'iso', '--size', '320x240', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+
+      assert.equal(repUniso.ok, true);
+      assert.equal(repIso.ok, true);
+      assert.equal(repIso.warnings.length, 0, `expected zero warnings on CPU studio --isolate, got ${JSON.stringify(repIso.warnings)}`);
+      const a = decodePngToRgba(readFileSync(join(unisoDir, 'iso.png'))).rgba;
+      const b = decodePngToRgba(readFileSync(join(isoDir, 'iso.png'))).rgba;
+      let diffPx = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) diffPx++;
+      }
+      assert.ok(diffPx > 800, `expected CPU studio --isolate to ghost non-target body (diffPx=${diffPx})`);
+      assert.equal(repFlat.ok, true);
+      assert.ok(
+        repFlat.warnings.some((w) => /--isolate ignored on cpu flat backend/i.test(w)),
+        `expected explicit --isolate warning on CPU flat mode, got ${JSON.stringify(repFlat.warnings)}`,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

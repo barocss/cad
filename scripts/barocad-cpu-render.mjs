@@ -6,6 +6,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildSectionClipPlane, expandBodyMaterialGroups } from './barocad-gpu-verify-helpers.mjs';
+import { matchesIsolateTarget, resolveVerifySceneExtras } from './barocad-callout-overlay.mjs';
 import { resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
@@ -256,14 +257,34 @@ function sanitizeFinishAxis(axis) {
  * sRGB -> linear RGB), metallic, roughness, optical glass (`opacity`/`transmission`/`ior`/`film`),
  * and procedural surface finish (`finish`/`finishScale`/`finishStrength`/`finishAxis`) metadata.
  */
-export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexToRgb) {
+export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexToRgb, isolate = null) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
   const docMaterials = compiled.doc?.render?.materials ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
+  const isolateTargets = isolate?.targets?.length > 0 ? isolate.targets : null;
+  const ghostOpacity = finiteClamp(isolate?.ghostOpacity, 0.02, 0.6) ?? 0.14;
+  const ghostColor = [srgbToLinearChannel(0xcb), srgbToLinearChannel(0xd5), srgbToLinearChannel(0xe1)];
   const out = [];
   for (let idx = 0; idx < bodies.length; idx++) {
     const body = bodies[idx];
+    const bodyId = docBodies[body.key]?.name ?? body.key;
+    const isGhost = Boolean(isolateTargets && !matchesIsolateTarget(bodyId, isolateTargets) && !matchesIsolateTarget(body.key, isolateTargets));
+    if (isGhost) {
+      out.push({
+        positions: body.mesh.positions,
+        indices: body.mesh.indices,
+        normals: body.mesh.normals && body.mesh.normals.length === body.mesh.positions.length ? body.mesh.normals : null,
+        faceOfVertex: body.mesh.faceOfVertex,
+        color: ghostColor,
+        metallic: 0,
+        roughness: 0.4,
+        opacity: ghostOpacity,
+        ghost: true,
+        bodyId: idx + 1,
+      });
+      continue;
+    }
     const app = appearances[body.key];
     const docApp = docAppearances[body.key];
     const rawHex = app?.color ?? docBodies[body.key]?.color;
@@ -428,11 +449,22 @@ export async function renderWithCpuMode({
   cpuMode = DEFAULT_CPU_MODE,
   cpuTheme,
   mask = false,
+  isolateTargets,
+  ghostOpacity,
   deps,
 }) {
+  const docBodies = compiled.doc?.bodies ?? {};
+  const sceneBodies = bodies.map((b) => ({ id: docBodies[b.key]?.name ?? b.key }));
+  const extras = resolveVerifySceneExtras(compiled, { isolateTargets, ghostOpacity, sceneBodies });
+  const rawExtras = resolveVerifySceneExtras(compiled, { isolateTargets, ghostOpacity });
+  const isolate = extras.isolate ?? null;
+  const cpuWarnings = [];
+  if (rawExtras.isolate && !isolate) {
+    cpuWarnings.push(`--isolate target(s) "${rawExtras.isolate.targets.join(', ')}" matched 0 bodies; ghosting disabled.`);
+  }
   if (cpuMode === 'studio') {
     const section = buildStudioSectionOption(compiled, deps.hexToRgb);
-    const meshes = buildStudioPreviewMeshes(compiled, bodies, deps.defaultPalette, deps.hexToRgb);
+    const meshes = buildStudioPreviewMeshes(compiled, bodies, deps.defaultPalette, deps.hexToRgb, isolate);
     const { theme, bgRgb } = resolveStudioPreviewTheme(compiled.render, cpuTheme);
     const viewReports = [];
     const decodedTiles = [];
@@ -495,9 +527,13 @@ export async function renderWithCpuMode({
       adapterInfo: null,
       views: viewReports,
       contactSheetPath,
+      ...(cpuWarnings.length > 0 ? { warnings: cpuWarnings } : {}),
     };
   }
 
+  if (isolate) {
+    cpuWarnings.push(`--isolate ignored on cpu ${cpuMode} backend (use --cpu-mode studio or --backend webgpu for ghost isolation).`);
+  }
   const renderBodies = clipBodiesForSection(compiled, bodies);
   const shading = cpuMode === 'shaded' ? 'shaded' : 'flat';
   const cellW = Math.max(64, Math.min(4096, Math.round(width)));
@@ -561,6 +597,7 @@ export async function renderWithCpuMode({
     adapterInfo: null,
     views: viewReports,
     contactSheetPath,
+    ...(cpuWarnings.length > 0 ? { warnings: cpuWarnings } : {}),
   };
 }
 

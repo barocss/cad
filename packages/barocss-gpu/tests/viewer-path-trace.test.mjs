@@ -988,4 +988,11 @@ test('WebGPU PT & RT PBR Wave 5 contracts (#6015, #6016, #6017, #6021, #6022, #6
   assert.match(materialLayerWGSL, /let rawRibs = select\(64\.0 \/ max\(s, 0\.2\), circ \/ max\(s \* 2\.5, 0\.2\), R > 1e-3\);/);
   assert.match(materialLayerWGSL, /let ribCount = floor\(clamp\(rawRibs, 16\.0, 240\.0\) \+ 0\.5\);/);
   assert.match(materialLayerWGSL, /let actualPitch = select\(max\(s \* 2\.5, 0\.2\), circ \/ ribCount, R > 1e-3\);/);
+
+  // #6054: WebGPU RT turned (kind 4u) uses max screen derivative + pre-Nyquist fade (0.18..0.44) & restrains warm-studio AR sapphire glare.
+  assert.match(materialLayerWGSL, /let b1 = select\(band\(1\.0, fp\), 1\.0 - smoothstep\(0\.18, 0\.44, fp\), kind == 4u\);/);
+  assert.match(materialLayerWGSL, /1\.0 - smoothstep\(0\.18, 0\.44, fp\), kind == 4u\);/);
+  assert.match(rtWgsl, /let maxFp = max\(length\(dpx\), length\(dpy\)\);/);
+  assert.match(rtWgsl, /let finishFp = select\(footprint, maxFp, u32\(object\.finish\.x \+ 0\.5\) == 4u\);/);
+  assert.match(rtWgsl, /if \(warmStudioStyle\(\)\) \{ crGlass \*= mix\(0\.24, 1\.0, frost\); \}/);
 });

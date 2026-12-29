@@ -505,9 +505,10 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
   }
 }
 
-async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask, viewSpecs = VIEW_SPECS) {
+async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask, viewSpecs = VIEW_SPECS, extras = {}) {
   return renderWithCpuMode({
     core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask,
+    isolateTargets: extras.isolateTargets, ghostOpacity: extras.ghostOpacity,
     deps: { viewSpecs, defaultPalette: DEFAULT_PALETTE, hexToRgb, decodePngToRgba, computeNonBackgroundRatio },
   });
 }
@@ -672,7 +673,7 @@ export async function verifyAndRenderBarocad(options) {
         }
       }
     } else if (options.backend === 'cpu') {
-      renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, 'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs);
+      renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, 'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs, { isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity });
     } else {
       const scenePayload = buildScenePayload(compiled, bodies, renderStyle, options.bg, {
         isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity, floor: options.floor, sectionOutline: options.sectionOutline,
@@ -684,10 +685,11 @@ export async function verifyAndRenderBarocad(options) {
       } catch (err) {
         if (err instanceof ExplicitOverrideError || options.backend === 'webgpu' || options.pathTrace) throw err;
         const reason = err instanceof Error ? err.message : String(err);
-        renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, reason, cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs);
+        renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, reason, cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs, { isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity });
       }
     }
     if (renderResult) {
+      if (Array.isArray(renderResult.warnings) && renderResult.warnings.length > 0) warnings.push(...renderResult.warnings);
       for (const view of renderResult.views) {
         if (!(view.nonBackgroundRatio > MIN_NON_BACKGROUND_RATIO)) {
           errors.push(`View "${view.name}" appears blank (nonBackgroundRatio=${view.nonBackgroundRatio} <= ${MIN_NON_BACKGROUND_RATIO}).`);

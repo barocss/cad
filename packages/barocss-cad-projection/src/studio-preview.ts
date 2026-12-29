@@ -86,6 +86,8 @@ export interface StudioPreviewMesh {
   readonly finishOrigin?: readonly [number, number, number];
   /** Optional stable integer body identifier for multi-body silhouette/crease isolation. */
   readonly bodyId?: number;
+  /** Render as translucent Fresnel ghost isolate shell without casting ground shadows (#6063). */
+  readonly ghost?: boolean;
 }
 
 export interface StudioPreviewOptions {
@@ -458,6 +460,7 @@ interface TransparentMeshData {
   readonly maxX: number;
   readonly maxY: number;
   readonly maxZ: number;
+  readonly ghost: boolean;
   nestDepth: number;
 }
 
@@ -977,7 +980,8 @@ export class ArenaStudioRenderer {
         });
       }
 
-      const isTransparent = isTransparentParams(opacity, transmission);
+      const isGhost = Boolean(mesh.ghost);
+      const isTransparent = isGhost || isTransparentParams(opacity, transmission);
 
       this.ensureScratch(vCount, triCount);
       const scr = isTransparent ? new Float32Array(vCount * 4) : this.projScratch;
@@ -1169,6 +1173,7 @@ export class ArenaStudioRenderer {
           maxX: mMaxX,
           maxY: mMaxY,
           maxZ: mMaxZ,
+          ghost: isGhost,
           nestDepth: 0,
         };
         transMeshes.push(meshData);
@@ -1242,7 +1247,10 @@ export class ArenaStudioRenderer {
       }
     }
 
-    // Screen-space B-Rep feature crease, silhouette, and shallow engraved-pocket cavity pass (in linear space before Pass 2 glass!)
+    // Seal 1px subpixel interior seam cracks between adjacent NURBS/loft patches before edge crease detection (#6065).
+    this.sealInteriorSeamCracks();
+
+    // Screen-space B-Rep feature crease, silhouette, and stepped-cliff / pocket cavity pass (in linear space before Pass 2 glass!)
     if (options.edges !== false) {
       this.applyEdgeCreasePass(options.creaseAngleDeg ?? 18);
     }
@@ -1381,6 +1389,7 @@ export class ArenaStudioRenderer {
       const dw2 = -e01y * sign;
       const dw0 = -e12y * sign;
       const dw1 = -e20y * sign;
+      const edgeEps = -1e-6 * Math.abs(area);
 
       for (let py = yMin; py <= yMax; py++) {
         const sampleY = py + 0.5;
@@ -1392,7 +1401,7 @@ export class ArenaStudioRenderer {
         let entered = false;
 
         for (let px = xMin; px <= xMax; px++) {
-          if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+          if (w0 >= edgeEps && w1 >= edgeEps && w2 >= edgeEps) {
             entered = true;
             const b0 = w0 * signedInvArea;
             const b1 = w1 * signedInvArea;
@@ -1573,6 +1582,7 @@ export class ArenaStudioRenderer {
       const dw2 = -e01y * sign;
       const dw0 = -e12y * sign;
       const dw1 = -e20y * sign;
+      const edgeEps = -1e-6 * Math.abs(area);
 
       for (let py = yMin; py <= yMax; py++) {
         const sampleY = py + 0.5;
@@ -1584,7 +1594,7 @@ export class ArenaStudioRenderer {
         let entered = false;
 
         for (let px = xMin; px <= xMax; px++) {
-          if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+          if (w0 >= edgeEps && w1 >= edgeEps && w2 >= edgeEps) {
             entered = true;
             const idx = rowOff + px;
             if (frostedFrontTag[idx] === opaqueTag) {
@@ -1882,11 +1892,82 @@ export class ArenaStudioRenderer {
     }
   }
 
+  /**
+   * Seals 1px subpixel interior seam cracks between adjacent curved NURBS/loft patches where an
+   * uncovered pixel (`faceBuf < 0`) is tightly bracketed on opposite sides by the same opaque body
+   * at continuous depth (#6065). Never fills real holes, slits, or exterior silhouettes.
+   */
+  private sealInteriorSeamCracks(): void {
+    const W = this.internalW;
+    const H = this.internalH;
+    const { depth, faceBuf, nxBuf, nyBuf, nzBuf, linR, linG, linB } = this;
+    const { radius, isOrtho, orthoPixelWorldSize } = this.frameCtx;
+    const maxSpan = this.ssaa === 2 ? 2 : 1;
+    const depthTol = Math.max(radius * 0.04, isOrtho ? orthoPixelWorldSize * 6 : radius * 0.04);
+    const fillIdx: number[] = [];
+    const fillA: number[] = [];
+    const fillB: number[] = [];
+
+    for (let y = maxSpan; y < H - maxSpan; y++) {
+      const row = y * W;
+      for (let x = maxSpan; x < W - maxSpan; x++) {
+        const idx = row + x;
+        if (faceBuf[idx] >= 0) continue;
+        let pairA = -1;
+        let pairB = -1;
+        for (let d = 1; d <= maxSpan && pairA < 0; d++) {
+          const iL = idx - d;
+          const iR = idx + d;
+          const fL = faceBuf[iL];
+          const fR = faceBuf[iR];
+          if (fL >= 0 && fR >= 0 && (fL >> 16) === (fR >> 16) && Math.abs(depth[iL] - depth[iR]) <= depthTol) {
+            pairA = iL;
+            pairB = iR;
+            break;
+          }
+          const iU = idx - d * W;
+          const iD = idx + d * W;
+          const fU = faceBuf[iU];
+          const fD = faceBuf[iD];
+          if (fU >= 0 && fD >= 0 && (fU >> 16) === (fD >> 16) && Math.abs(depth[iU] - depth[iD]) <= depthTol) {
+            pairA = iU;
+            pairB = iD;
+            break;
+          }
+        }
+        if (pairA >= 0) {
+          fillIdx.push(idx);
+          fillA.push(pairA);
+          fillB.push(pairB);
+        }
+      }
+    }
+
+    for (let k = 0; k < fillIdx.length; k++) {
+      const idx = fillIdx[k];
+      const a = fillA[k];
+      const b = fillB[k];
+      depth[idx] = 0.5 * (depth[a] + depth[b]);
+      faceBuf[idx] = faceBuf[a];
+      let nx = nxBuf[a] + nxBuf[b];
+      let ny = nyBuf[a] + nyBuf[b];
+      let nz = nzBuf[a] + nzBuf[b];
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen > 1e-6) { nx /= nLen; ny /= nLen; nz /= nLen; }
+      nxBuf[idx] = nx;
+      nyBuf[idx] = ny;
+      nzBuf[idx] = nz;
+      linR[idx] = 0.5 * (linR[a] + linR[b]);
+      linG[idx] = 0.5 * (linG[a] + linG[b]);
+      linB[idx] = 0.5 * (linB[a] + linB[b]);
+    }
+  }
+
   private applyEdgeCreasePass(rawCreaseAngleDeg: number): void {
     const W = this.internalW;
     const H = this.internalH;
     const { depth, faceBuf, nxBuf, nyBuf, nzBuf, linR, linG, linB } = this;
-    const { darkTheme, radius } = this.frameCtx;
+    const { darkTheme, radius, isOrtho, orthoPixelWorldSize } = this.frameCtx;
     const creaseDeg = Math.min(180, Math.max(0, rawCreaseAngleDeg));
     const creaseCos = Math.cos((creaseDeg * Math.PI) / 180);
     const edgeLinR = darkTheme ? 0.008 : 0.015;
@@ -1895,6 +1976,7 @@ export class ArenaStudioRenderer {
     const cavMinDz = radius * 0.0012;
     const cavMaxDz = radius * 0.08;
     const rimMaxDz = radius * 0.025;
+    const stepCliffMinDz = Math.max(radius * 0.004, isOrtho ? orthoPixelWorldSize * 1.5 : radius * 0.006);
     const stride = this.ssaa === 2 ? 2 : 1;
     const sOff0 = -stride;
     const sOff1 = stride;
@@ -1914,23 +1996,44 @@ export class ArenaStudioRenderer {
         const n0x = nxBuf[idx];
         const n0y = nyBuf[idx];
         const n0z = nzBuf[idx];
+        const z0 = depth[idx];
         let isCrease = false;
+        let isDepthCliff = false;
         if (!isSilhouette && (fR !== f0 || fD !== f0)) {
           if (fR !== f0 && fR >= 0) {
-            if ((fR >> 16) !== body0 || n0x * nxBuf[idx + 1] + n0y * nyBuf[idx + 1] + n0z * nzBuf[idx + 1] < creaseCos) {
+            const ndot = n0x * nxBuf[idx + 1] + n0y * nyBuf[idx + 1] + n0z * nzBuf[idx + 1];
+            if ((fR >> 16) !== body0 || ndot < creaseCos) {
               isCrease = true;
+            } else if (ndot > 0.70) {
+              // Parallel coplanar-normal faces separated by a vertical step/slit wall seen edge-on in ortho top view (#6042).
+              const hasOpp = faceBuf[idx - 1] === f0;
+              const localSlope = hasOpp ? Math.abs(z0 - depth[idx - 1]) : 0;
+              const opp = hasOpp ? (2 * z0 - depth[idx - 1]) : z0;
+              if (Math.abs(opp - depth[idx + 1]) > Math.max(stepCliffMinDz, localSlope * 3.0)) {
+                isCrease = true;
+                isDepthCliff = true;
+              }
             }
           }
           if (!isCrease && fD !== f0 && fD >= 0) {
-            if ((fD >> 16) !== body0 || n0x * nxBuf[idx + W] + n0y * nyBuf[idx + W] + n0z * nzBuf[idx + W] < creaseCos) {
+            const ndot = n0x * nxBuf[idx + W] + n0y * nyBuf[idx + W] + n0z * nzBuf[idx + W];
+            if ((fD >> 16) !== body0 || ndot < creaseCos) {
               isCrease = true;
+            } else if (ndot > 0.70) {
+              const hasOpp = faceBuf[idx - W] === f0;
+              const localSlope = hasOpp ? Math.abs(z0 - depth[idx - W]) : 0;
+              const opp = hasOpp ? (2 * z0 - depth[idx - W]) : z0;
+              if (Math.abs(opp - depth[idx + W]) > Math.max(stepCliffMinDz, localSlope * 3.0)) {
+                isCrease = true;
+                isDepthCliff = true;
+              }
             }
           }
         }
 
-        const z0 = depth[idx];
         let deeperCount = 0;
         let shallowerCount = 0;
+        let cliffRecessCount = 0;
         for (let k = 0; k < 4; k++) {
           const dOff = k === 0 ? sOff0 : k === 1 ? sOff1 : k === 2 ? sOff2 : sOff3;
           const ni = idx + dOff;
@@ -1940,26 +2043,45 @@ export class ArenaStudioRenderer {
           const oi = idx - dOff;
           const fo = faceBuf[oi];
           let stepDz = 0;
+          let localSlope = 0;
           if (fo === f0) {
+            localSlope = Math.abs(z0 - depth[oi]);
             const zExtrap = 2 * z0 - depth[oi];
             stepDz = zExtrap - depth[ni];
           } else if (fo >= 0 && fo !== f0 && (fo >> 16) === body0) {
             stepDz = z0 - 0.5 * (depth[ni] + depth[oi]);
           } else {
-            continue;
+            stepDz = z0 - depth[ni];
           }
-          if (stepDz > cavMinDz && stepDz < cavMaxDz) deeperCount++;
-          else if (-stepDz > cavMinDz && -stepDz < rimMaxDz) shallowerCount++;
+          if (stepDz > Math.max(cavMinDz, localSlope * 3.0) && stepDz < cavMaxDz) deeperCount++;
+          else if (-stepDz > Math.max(cavMinDz, localSlope * 3.0) && -stepDz < rimMaxDz) shallowerCount++;
+          if (stepDz > Math.max(stepCliffMinDz, localSlope * 3.0)) cliffRecessCount++;
         }
-        if (deeperCount > 0) {
+        // Check wider 3-stride neighborhood so narrow recessed slits/steps read distinctly darker than raised noses (#6042).
+        const wallReach = stride * 3;
+        if (cliffRecessCount === 0 && x >= wallReach && x < W - wallReach && y >= wallReach && y < H - wallReach) {
+          let tallWalls = 0;
+          for (let k = 0; k < 4; k++) {
+            const dOff = k === 0 ? -wallReach : k === 1 ? wallReach : k === 2 ? -wallReach * W : wallReach * W;
+            const ni = idx + dOff;
+            const fn = faceBuf[ni];
+            if (fn >= 0 && fn !== f0 && (fn >> 16) === body0 && z0 - depth[ni] > stepCliffMinDz) {
+              tallWalls++;
+            }
+          }
+          if (tallWalls >= 2) cliffRecessCount = tallWalls;
+        }
+        if (cliffRecessCount > 0) {
+          const cliffKeep = Math.max(0.42, 1 - cliffRecessCount * 0.20);
+          linR[idx] *= cliffKeep;
+          linG[idx] *= cliffKeep;
+          linB[idx] *= cliffKeep;
+        } else if (deeperCount > 0) {
           const cavKeep = 1 - deeperCount * 0.14;
           linR[idx] *= cavKeep;
           linG[idx] *= cavKeep;
           linB[idx] *= cavKeep;
-        } else if (
-          shallowerCount > 0 &&
-          (isCrease || fR !== f0 || fD !== f0 || faceBuf[idx - 1] !== f0 || faceBuf[idx - W] !== f0)
-        ) {
+        } else if (shallowerCount > 0 && isCrease) {
           const luma = 0.2126 * linR[idx] + 0.7152 * linG[idx] + 0.0722 * linB[idx];
           if (luma < 0.045) {
             const rimLift = 0.085 + shallowerCount * 0.025;
@@ -1972,8 +2094,8 @@ export class ArenaStudioRenderer {
 
         if (isSilhouette || isCrease) {
           const luma = 0.2126 * linR[idx] + 0.7152 * linG[idx] + 0.0722 * linB[idx];
-          if (luma > 1.25) continue;
-          const k = isSilhouette ? 0.74 : 0.46;
+          if (luma > 1.25 && !isDepthCliff) continue;
+          const k = isSilhouette ? 0.74 : isDepthCliff ? 0.62 : 0.46;
           const keep = 1 - k;
           linR[idx] = linR[idx] * keep + edgeLinR * k;
           linG[idx] = linG[idx] * keep + edgeLinG * k;
@@ -2474,6 +2596,17 @@ export class ArenaStudioRenderer {
                 linB[idx] = outLinB;
                 if (scatterEmR + scatterEmG + scatterEmB > 0.12) emMask[idx] = 1;
                 faceBuf[idx] = faceId;
+              } else if (m.ghost) {
+                const rimGhost = Math.pow(oneMinusV, 2.0);
+                const gAlpha = clamp01(m.opacity * (0.45 + 1.45 * rimGhost)) * (isFront ? 1.0 : 0.35);
+                if (gAlpha > 1e-4) {
+                  const gBase = darkTheme ? (0.52 + 0.36 * rimGhost) : (0.42 - 0.16 * rimGhost);
+                  const keep = 1 - gAlpha;
+                  linR[idx] = dstR * keep + gBase * 0.92 * gAlpha;
+                  linG[idx] = dstG * keep + gBase * 0.96 * gAlpha;
+                  linB[idx] = dstB * keep + gBase * 1.04 * gAlpha;
+                  faceBuf[idx] = faceId;
+                }
               } else {
                 const effAlpha = clamp01(m.opacity + fresnel * 0.22);
                 if (effAlpha > 1e-4 || spec > 1e-4) {
