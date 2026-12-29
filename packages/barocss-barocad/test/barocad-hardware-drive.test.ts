@@ -3751,7 +3751,7 @@ test('#5833, #5842, #5855: tube/annulus, clamp_ring, and panel_socket macros com
       assert.match(clr.containedPairs[0].opticalContainmentHint ?? '', /shell|hollow_fill/i);
     }
   }
-  // Adversarial negative checks: opaque glass, opaque flush core, piercing liquid, and identical glass twins MUST report interference
+  // Adversarial negative checks: opaque glass, opaque flush core, piercing liquid (end-cap, upright curved wall, 45-deg tilted curved wall), and identical glass twins MUST report interference
   for (const [label, src] of [
     [
       'opaque_vial',
@@ -3766,6 +3766,14 @@ test('#5833, #5842, #5855: tube/annulus, clamp_ring, and panel_socket macros com
       'material glass_vial base="#eef8ff" transmission=0.90\nmaterial spirit base="#b6ef48" transmission=0.65\ncylinder a d=8.4 h=22 at=[13,0,34] axis=x material=glass_vial\ncylinder b d=6.8 h=26 at=[14.2,0,34] axis=x material=spirit',
     ],
     [
+      'upright_curved_sidewall_piercing',
+      'material glass base="#eef6ff" transmission=0.90 roughness=0.05\nmaterial fluid base="#77dd55" transmission=0.65 roughness=0.05\ncylinder vial_glass r=10 h=40 material=glass\ncylinder vial_liquid r=2 h=36 at=[7.5, 7.5, 2] material=fluid',
+    ],
+    [
+      'tilted_45deg_curved_sidewall_piercing',
+      'material glass base="#eef6ff" transmission=0.90 roughness=0.05\nmaterial fluid base="#77dd55" transmission=0.65 roughness=0.05\ncylinder vial_glass r=8 h=60 rot=[0, 45, 0] material=glass\ncylinder vial_liquid r=4 h=12 at=[12, 0, -4] material=fluid',
+    ],
+    [
       'identical_coincident_glass',
       'material glass_vial base="#eef8ff" transmission=0.90\ncylinder a d=8.4 h=22 at=[13,0,34] axis=x material=glass_vial\ncylinder b d=8.4 h=22 at=[13,0,34] axis=x material=glass_vial',
     ],
@@ -3775,8 +3783,24 @@ test('#5833, #5842, #5855: tube/annulus, clamp_ring, and panel_socket macros com
     if (c.ok) {
       const clr = analyzeBarocadAssemblyClearance(c);
       assert.equal(clr.hasInterference, true, `${label}: must still report structural interference`);
+      assert.equal(clr.volumetricInterferenceCount, 1, `${label}: expected volumetricInterferenceCount=1`);
       assert.equal(clr.containedPairs.length, 0, `${label}: must not be exempted as contained`);
     }
+  }
+  // Positive SE(3) check: 45-deg tilted coaxial liquid truly enclosed inside tilted glass IS contained
+  const tiltedEnclosed = compileBarocad([
+    'material glass base="#eef6ff" transmission=0.90 roughness=0.05',
+    'material fluid base="#77dd55" transmission=0.65 roughness=0.05',
+    'cylinder vial_glass r=8 h=60 rot=[0, 45, 0] material=glass',
+    'cylinder vial_liquid r=6 h=50 rot=[0, 45, 0] material=fluid',
+  ].join('\n'));
+  assert.equal(tiltedEnclosed.ok, true);
+  if (tiltedEnclosed.ok) {
+    const clr = analyzeBarocadAssemblyClearance(tiltedEnclosed);
+    assert.equal(clr.hasInterference, false, 'tilted coaxial liquid must be classified as contained');
+    assert.equal(clr.volumetricInterferenceCount, 0);
+    assert.equal(clr.containedPairs.length, 1);
+    assert.equal(clr.containedPairs[0].status, 'contained');
   }
 
   // 5. #5842 full repro: chassis_body + flush front_panel + twin panel_socket + VU scale_ticks face=planar -> 0 interference, 0 coplanar
