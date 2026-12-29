@@ -4221,3 +4221,113 @@ test('#5852 gear, frame, sheet, captive_nut_slot, and dogbone kernel refusals cl
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('#5920 emboss mode=decal validates actual planar face bounds, rounded corners, concave notches, and curved faces', () => {
+  const roundedDeck = 'sketch body_s on xy:\n  rect w=138 h=36 r=14\nextrude top_deck from body_s depth=18\n';
+
+  // 1. Exact #5920 repro: floating far outside +X front planar face (8.0x18.0 mm vs 36 mm AABB)
+  const farOut = compileBarocad(
+    `${roundedDeck}emboss top_deck text="RANGEFINDER" face=front size=4.2 depth=0.35 mode=decal at=[-40, 0] color="#d8dde4"`,
+  );
+  assert.equal(farOut.ok, true);
+  if (farOut.ok) {
+    assert.equal(farOut.warnings.length, 1);
+    assert.match(farOut.warnings[0], /front planar face \(8\.0×18\.0 mm, u∈\[-4\.0, 4\.0\]/);
+    assert.equal(farOut.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+
+  // 2. Inside global 36 mm AABB ([-18..18]) but outside the actual 8.0 mm flat planar face ([-4..4])
+  const flatEdgeOut = compileBarocad(
+    `${roundedDeck}emboss top_deck text="OK" face=front size=4.2 depth=0.35 mode=decal at=[-6, 0]`,
+  );
+  assert.equal(flatEdgeOut.ok, true);
+  if (flatEdgeOut.ok) {
+    assert.equal(flatEdgeOut.warnings.length, 1);
+    assert.match(flatEdgeOut.warnings[0], /extends past "top_deck" front planar face bounds \(u∈\[-4\.0, 4\.0\]/);
+    assert.equal(flatEdgeOut.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+
+  // 3. Fitting decals on front (8x18 flat) and left (110x18 flat) emit ZERO warnings
+  const fitsFront = compileBarocad(
+    `${roundedDeck}emboss top_deck text="5" face=front size=4.2 depth=0.35 mode=decal at=[0, 0]`,
+  );
+  assert.equal(fitsFront.ok, true);
+  if (fitsFront.ok) assert.equal(fitsFront.warnings.length, 0);
+
+  const fitsLeft = compileBarocad(
+    `${roundedDeck}emboss top_deck text="RANGEFINDER" face=left size=4.2 depth=0.35 mode=decal at=[0, 0]`,
+  );
+  assert.equal(fitsLeft.ok, true);
+  if (fitsLeft.ok) assert.equal(fitsLeft.warnings.length, 0);
+
+  // 4. Top-face rounded-corner overhang (inside top AABB [-69..69]x[-18..18], outside r=14 corner arc)
+  const topCorner = compileBarocad(
+    `${roundedDeck}emboss top_deck text="HI" face=top size=4.2 depth=0.35 mode=decal at=[65, 14]`,
+  );
+  assert.equal(topCorner.ok, true);
+  if (topCorner.ok) {
+    assert.equal(topCorner.warnings.length, 1);
+    assert.match(topCorner.warnings[0], /extends past "top_deck" top planar face boundary/);
+    assert.equal(topCorner.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+
+  // 5. Concave L-shape empty notch at AABB center [0, 0] (centroid strictly outside L polygon)
+  const lNotch = compileBarocad([
+    'sketch l_sk on xy:',
+    '  polygon [[0, 0], [40, 0], [40, 12], [12, 12], [12, 40], [0, 40]]',
+    'extrude l_body from l_sk depth=10',
+    'emboss l_body text="X" face=top size=4 depth=0.3 mode=decal at=[0, 0]',
+  ].join('\n'));
+  assert.equal(lNotch.ok, true);
+  if (lNotch.ok) {
+    assert.equal(lNotch.warnings.length, 1);
+    assert.match(lNotch.warnings[0], /extends past "l_body" top planar face boundary/);
+    assert.equal(lNotch.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+
+  // 6. Non-planar curved face (cylinder front = +X curved wall) emits geometry_clamped non-planar warning
+  const cylFront = compileBarocad('cylinder c r=20 h=30\nemboss c text="A" face=front size=4 depth=0.3 mode=decal');
+  assert.equal(cylFront.ok, true);
+  if (cylFront.ok) {
+    assert.equal(cylFront.warnings.length, 1);
+    assert.match(cylFront.warnings[0], /targets a non-planar surface/);
+    assert.equal(cylFront.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+
+  // 7. Inner-loop through-hole containment (both sketch hole and box+hole modifier, Pillar 1.2)
+  const sketchHoleOver = compileBarocad([
+    'sketch s on xy:',
+    '  rect w=60 h=60',
+    '  hole circle r=12 cx=0 cy=0',
+    'extrude plate from s depth=10',
+    'emboss plate text="A" face=top size=4 depth=0.3 mode=decal at=[0, 0]',
+  ].join('\n'));
+  assert.equal(sketchHoleOver.ok, true);
+  if (sketchHoleOver.ok) {
+    assert.equal(sketchHoleOver.warnings.length, 1);
+    assert.match(sketchHoleOver.warnings[0], /extends past "plate" top planar face boundary/);
+    assert.equal(sketchHoleOver.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+
+  const boxHoleOver = compileBarocad([
+    'box plate size=[60, 60, 10]',
+    'hole plate d=24 through=true at=[0, 0, 0]',
+    'emboss plate text="A" face=top size=4 depth=0.3 mode=decal at=[0, 0]',
+  ].join('\n'));
+  assert.equal(boxHoleOver.ok, true);
+  if (boxHoleOver.ok) {
+    assert.equal(boxHoleOver.warnings.length, 1);
+    assert.match(boxHoleOver.warnings[0], /extends past "plate" top planar face boundary/);
+    assert.equal(boxHoleOver.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+
+  const boxHoleClear = compileBarocad([
+    'box plate size=[60, 60, 10]',
+    'hole plate d=24 through=true at=[0, 0, 0]',
+    'emboss plate text="A" face=top size=4 depth=0.3 mode=decal at=[20, 0]',
+  ].join('\n'));
+  assert.equal(boxHoleClear.ok, true);
+  if (boxHoleClear.ok) {
+    assert.equal(boxHoleClear.warnings.length, 0);
+  }
+});

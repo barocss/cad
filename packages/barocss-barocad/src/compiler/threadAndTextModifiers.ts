@@ -1,4 +1,5 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
+import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import { layoutVectorTextStrokes } from '../glyphs.js';
 import type { BarocadFaceDirection } from '../types.js';
 import {
@@ -346,6 +347,242 @@ export function buildAnnularThreadProfilePoints(
   return pts;
 }
 
+function evalRationalNurbsPoint3D(
+  curve: NonNullable<Brep['edges'][number]['curve']>,
+  t: number,
+): [number, number, number] {
+  const p = curve.degree;
+  const knots = curve.knots;
+  const cps = curve.controlPoints;
+  const weights = curve.weights;
+  const n = cps.length - 1;
+  if (n < 0) return [0, 0, 0];
+  if (p <= 0 || knots.length < n + p + 2) {
+    const pt = cps[0];
+    return [pt[0], pt[1], pt[2]];
+  }
+  const tMin = knots[p];
+  const tMax = knots[n + 1];
+  const u = Math.max(tMin, Math.min(tMax, t));
+  let span = n;
+  if (u < tMax) {
+    let lo = p;
+    let hi = n + 1;
+    let mid = (lo + hi) >> 1;
+    while (u < knots[mid] || u >= knots[mid + 1]) {
+      if (u < knots[mid]) hi = mid;
+      else lo = mid;
+      mid = (lo + hi) >> 1;
+      if (hi - lo <= 1) {
+        mid = lo;
+        break;
+      }
+    }
+    span = Math.max(p, Math.min(n, mid));
+  }
+  const N = new Array<number>(p + 1).fill(0);
+  const left = new Array<number>(p + 1).fill(0);
+  const right = new Array<number>(p + 1).fill(0);
+  N[0] = 1;
+  for (let j = 1; j <= p; j++) {
+    left[j] = u - knots[span + 1 - j];
+    right[j] = knots[span + j] - u;
+    let saved = 0;
+    for (let r = 0; r < j; r++) {
+      const denom = right[r + 1] + left[j - r];
+      const temp = denom > 1e-12 ? N[r] / denom : 0;
+      N[r] = saved + right[r + 1] * temp;
+      saved = left[j - r] * temp;
+    }
+    N[j] = saved;
+  }
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  let wSum = 0;
+  for (let i = 0; i <= p; i++) {
+    const idx = span - p + i;
+    const cp = cps[idx];
+    const wi = weights ? (weights[idx] ?? 1) : 1;
+    const nw = N[i] * wi;
+    x += nw * cp[0];
+    y += nw * cp[1];
+    z += nw * cp[2];
+    wSum += nw;
+  }
+  if (Math.abs(wSum) <= 1e-12) {
+    const pt = cps[Math.min(n, Math.max(0, span))];
+    return [pt[0], pt[1], pt[2]];
+  }
+  return [x / wSum, y / wSum, z / wSum];
+}
+
+function pointInPolygon2D(
+  pu: number,
+  pv: number,
+  poly: readonly (readonly [number, number])[],
+  edgeTol: number,
+  includeBoundary: boolean,
+): boolean {
+  const m = poly.length;
+  if (m < 3) return false;
+  let inside = false;
+  const tolSq = edgeTol * edgeTol;
+  for (let i = 0, j = m - 1; i < m; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    const dx = xi - xj;
+    const dy = yi - yj;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((pu - xj) * dx + (pv - yj) * dy) / lenSq)) : 0;
+    const px = xj + t * dx;
+    const py = yj + t * dy;
+    if ((pu - px) * (pu - px) + (pv - py) * (pv - py) <= tolSq) return includeBoundary;
+    const intersects = (yi > pv) !== (yj > pv) && pu < ((xj - xi) * (pv - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+interface PlanarFaceLoops2D {
+  readonly outer: readonly [number, number][];
+  readonly inners: readonly (readonly [number, number][])[];
+}
+
+interface ExtremalPlanarFaceInfo {
+  readonly hasPlanarFace: boolean;
+  readonly minU: number;
+  readonly maxU: number;
+  readonly minV: number;
+  readonly maxV: number;
+  readonly faces: readonly PlanarFaceLoops2D[];
+}
+
+/**
+ * Inspects the evaluated B-Rep for actual planar face(s) at the requested `faceRaw`
+ * extremum so rounded/curved/filleted non-box hosts validate text against the true flat
+ * face geometry rather than the global body AABB (#5920).
+ */
+function inspectExtremalPlanarFaceBounds(
+  ctx: SliceEvaluatorContext,
+  targetNodeIdx: number,
+  bounds: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] },
+  faceRaw: BarocadFaceDirection,
+): ExtremalPlanarFaceInfo | null {
+  if (targetNodeIdx < 0 || targetNodeIdx >= ctx.nodes.length) return null;
+  let brep: Brep | undefined;
+  try {
+    const { subDoc, targetKey } = ctx.buildNodeSliceDoc([targetNodeIdx]);
+    const breps = partBreps(subDoc);
+    brep = breps.find((b) => b.key === targetKey)?.brep ?? breps[0]?.brep;
+  } catch {
+    return null;
+  }
+  if (!brep || brep.faces.length === 0) return null;
+
+  const facePlane = buildFacePlane(bounds, faceRaw, 0);
+  const n = facePlane.normal;
+  const uAxis = facePlane.xAxis;
+  const vAxis = cross3(n, uAxis);
+  const origin = facePlane.origin;
+
+  const loopById = new Map(brep.loops.map((l) => [l.id, l]));
+  const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
+  const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
+  const vertById = new Map(brep.vertices.map((v) => [v.id, v]));
+
+  const faces: PlanarFaceLoops2D[] = [];
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+
+  const projectUV = (p: readonly [number, number, number]): [number, number] => {
+    const dx = p[0] - origin[0];
+    const dy = p[1] - origin[1];
+    const dz = p[2] - origin[2];
+    return [
+      dx * uAxis[0] + dy * uAxis[1] + dz * uAxis[2],
+      dx * vAxis[0] + dy * vAxis[1] + dz * vAxis[2],
+    ];
+  };
+
+  const sampleLoopPoly = (loop: Brep['loops'][number]): [number, number][] => {
+    const poly: [number, number][] = [];
+    for (const cid of loop.coedges) {
+      const ce = coedgeById.get(cid);
+      if (!ce) continue;
+      const edge = edgeById.get(ce.edge);
+      if (!edge) continue;
+      const pts3D: [number, number, number][] = [];
+      if (edge.curve && edge.curve.degree >= 2 && edge.curve.controlPoints.length >= 2) {
+        const deg = edge.curve.degree;
+        const knots = edge.curve.knots;
+        const t0 = knots[deg];
+        const t1 = knots[edge.curve.controlPoints.length];
+        const steps = Math.max(16, edge.curve.controlPoints.length * 4);
+        for (let k = 0; k < steps; k++) {
+          const frac = ce.sense === 'reversed' ? 1 - k / steps : k / steps;
+          pts3D.push(evalRationalNurbsPoint3D(edge.curve, t0 + frac * (t1 - t0)));
+        }
+      } else {
+        const vid = ce.sense === 'reversed' ? edge.vertices[1] : edge.vertices[0];
+        const vp = vertById.get(vid)?.point;
+        if (vp) pts3D.push([vp[0], vp[1], vp[2]]);
+      }
+      for (const p3 of pts3D) {
+        const uv = projectUV(p3);
+        if (!Number.isFinite(uv[0]) || !Number.isFinite(uv[1])) continue;
+        const prev = poly[poly.length - 1];
+        if (!prev || Math.hypot(uv[0] - prev[0], uv[1] - prev[1]) > 1e-5) {
+          poly.push(uv);
+        }
+      }
+    }
+    return poly;
+  };
+
+  for (const face of brep.faces) {
+    const a = face.analytic;
+    if (!a || a.kind !== 'plane') continue;
+    const aLen = Math.hypot(a.normal[0], a.normal[1], a.normal[2]) || 1;
+    const fn: [number, number, number] = [a.normal[0] / aLen, a.normal[1] / aLen, a.normal[2] / aLen];
+    if (dot3(fn, n) < 0.98) continue;
+    const planeDist = Math.abs(
+      (a.origin[0] - origin[0]) * n[0] +
+      (a.origin[1] - origin[1]) * n[1] +
+      (a.origin[2] - origin[2]) * n[2],
+    );
+    if (planeDist > 0.05) continue;
+
+    let outer: [number, number][] | null = null;
+    const inners: [number, number][][] = [];
+    for (const lid of face.loops) {
+      const loop = loopById.get(lid);
+      if (!loop) continue;
+      const poly = sampleLoopPoly(loop);
+      if (poly.length < 3) continue;
+      if (loop.kind === 'outer') {
+        outer = poly;
+        for (const uv of poly) {
+          if (uv[0] < minU) minU = uv[0];
+          if (uv[0] > maxU) maxU = uv[0];
+          if (uv[1] < minV) minV = uv[1];
+          if (uv[1] > maxV) maxV = uv[1];
+        }
+      } else {
+        inners.push(poly);
+      }
+    }
+    if (outer) faces.push({ outer, inners });
+  }
+
+  if (faces.length === 0 || !Number.isFinite(minU)) {
+    return { hasPlanarFace: false, minU: 0, maxU: 0, minV: 0, maxV: 0, faces: [] };
+  }
+  return { hasPlanarFace: true, minU, maxU, minV, maxV, faces };
+}
+
 function reduceBalancedUnion(ctx: SliceEvaluatorContext, bodyIndices: readonly number[]): number {
   let layer = [...bodyIndices];
   while (layer.length > 1) {
@@ -576,27 +813,73 @@ export function tryEmitThreadOrTextModifier(
     const textH = Math.max(0, maxV - minV);
     const halfFaceW = faceW * 0.5;
     const halfFaceH = faceH * 0.5;
-    if (
-      minU < -halfFaceW - 1e-3 ||
-      maxU > halfFaceW + 1e-3 ||
-      minV < -halfFaceH - 1e-3 ||
-      maxV > halfFaceH + 1e-3
-    ) {
-      const scaleW = textW > 1e-6 ? (faceW * 0.9) / textW : 1;
-      const scaleH = textH > 1e-6 ? (faceH * 0.9) / textH : 1;
-      const rawSuggested = Math.floor(size * Math.min(scaleW, scaleH) * 10) / 10;
-      const suggestedSize = Math.max(0.1, rawSuggested);
-      const canReduceSize = rawSuggested > 0 && suggestedSize < size - 1e-6;
-      if (textW > faceW + 1e-3 || textH > faceH + 1e-3) {
-        const sizeHint = canReduceSize ? `reduce size<=${suggestedSize.toFixed(1)} or ` : '';
-        ctx.warnings.push(
-          `${op} text "${label}" (${textW.toFixed(1)}×${textH.toFixed(1)} mm at size=${size}) overflows "${targetId}" ${faceRaw} face (${faceW.toFixed(1)}×${faceH.toFixed(1)} mm); ${sizeHint}choose a wider face (front/back=+X/-X, left/right=+Y/-Y, top/bottom=+Z/-Z)`,
+    const planarInfo = !fastAabb?.isAxisAlignedBox || fastAabb.prevHoles.length > 0
+      ? inspectExtremalPlanarFaceBounds(ctx, target.nodeIdx, bounds, faceRaw)
+      : null;
+
+    if (planarInfo && !planarInfo.hasPlanarFace) {
+      ctx.warnings.push(
+        `${op} text "${label}" on "${targetId}" ${faceRaw} face targets a non-planar surface (no flat "${faceRaw}" face at body extremum); planar text may float off the curved surface — target a flat face or use cylindrical_wrap`,
+      );
+    } else {
+      const fMinU = planarInfo ? planarInfo.minU : -halfFaceW;
+      const fMaxU = planarInfo ? planarInfo.maxU : halfFaceW;
+      const fMinV = planarInfo ? planarInfo.minV : -halfFaceH;
+      const fMaxV = planarInfo ? planarInfo.maxV : halfFaceH;
+      const effFaceW = Math.max(0, fMaxU - fMinU);
+      const effFaceH = Math.max(0, fMaxV - fMinV);
+      const outOfFaceBox =
+        minU < fMinU - 1e-3 ||
+        maxU > fMaxU + 1e-3 ||
+        minV < fMinV - 1e-3 ||
+        maxV > fMaxV + 1e-3;
+      let outsidePlanarLoop = false;
+      if (!outOfFaceBox && planarInfo && planarInfo.faces.length > 0) {
+        const eps = Math.min(0.01, textW * 0.05, textH * 0.05);
+        const u0 = minU + eps;
+        const u1 = maxU - eps;
+        const v0 = minV + eps;
+        const v1 = maxV - eps;
+        const uMid = 0.5 * (minU + maxU);
+        const vMid = 0.5 * (minV + maxV);
+        const samplePts: readonly (readonly [number, number])[] = [
+          [u0, v0], [u1, v0], [u1, v1], [u0, v1],
+          [uMid, v0], [uMid, v1], [u0, vMid], [u1, vMid], [uMid, vMid],
+        ];
+        outsidePlanarLoop = samplePts.some(
+          ([pu, pv]) => !planarInfo.faces.some(
+            (f) => pointInPolygon2D(pu, pv, f.outer, 0.06, true) &&
+              !f.inners.some((hole) => pointInPolygon2D(pu, pv, hole, 0.06, false)),
+          ),
         );
-      } else {
-        const sizeHint = canReduceSize ? ` or reduce size<=${suggestedSize.toFixed(1)}` : '';
-        ctx.warnings.push(
-          `${op} text "${label}" at=[${offset2D[0]}, ${offset2D[1]}] (${textW.toFixed(1)}×${textH.toFixed(1)} mm) extends past "${targetId}" ${faceRaw} face bounds (±${halfFaceW.toFixed(1)}×±${halfFaceH.toFixed(1)} mm); shift at=[u,v] toward face center${sizeHint}`,
-        );
+      }
+      if (outOfFaceBox || outsidePlanarLoop) {
+        const scaleW = textW > 1e-6 ? (effFaceW * 0.9) / textW : 1;
+        const scaleH = textH > 1e-6 ? (effFaceH * 0.9) / textH : 1;
+        const rawSuggested = Math.floor(size * Math.min(scaleW, scaleH) * 10) / 10;
+        const suggestedSize = Math.max(0.1, rawSuggested);
+        const canReduceSize = rawSuggested > 0 && suggestedSize < size - 1e-6;
+        const isPlanarTrimmed =
+          planarInfo !== null && (Math.abs(effFaceW - faceW) > 0.05 || Math.abs(effFaceH - faceH) > 0.05);
+        const faceDesc = isPlanarTrimmed
+          ? `${faceRaw} planar face (${effFaceW.toFixed(1)}×${effFaceH.toFixed(1)} mm, u∈[${fMinU.toFixed(1)}, ${fMaxU.toFixed(1)}], v∈[${fMinV.toFixed(1)}, ${fMaxV.toFixed(1)}])`
+          : `${faceRaw} face (${effFaceW.toFixed(1)}×${effFaceH.toFixed(1)} mm)`;
+        if (textW > effFaceW + 1e-3 || textH > effFaceH + 1e-3) {
+          const sizeHint = canReduceSize ? `reduce size<=${suggestedSize.toFixed(1)} or ` : '';
+          ctx.warnings.push(
+            `${op} text "${label}" (${textW.toFixed(1)}×${textH.toFixed(1)} mm at size=${size}) overflows "${targetId}" ${faceDesc}; ${sizeHint}choose a wider face (front/back=+X/-X, left/right=+Y/-Y, top/bottom=+Z/-Z)`,
+          );
+        } else {
+          const sizeHint = canReduceSize ? ` or reduce size<=${suggestedSize.toFixed(1)}` : '';
+          const boundsDesc = isPlanarTrimmed
+            ? `planar face bounds (u∈[${fMinU.toFixed(1)}, ${fMaxU.toFixed(1)}], v∈[${fMinV.toFixed(1)}, ${fMaxV.toFixed(1)}])`
+            : outsidePlanarLoop
+              ? `planar face boundary (corner fillet / cutout)`
+              : `face bounds (±${(effFaceW * 0.5).toFixed(1)}×±${(effFaceH * 0.5).toFixed(1)} mm)`;
+          ctx.warnings.push(
+            `${op} text "${label}" at=[${offset2D[0]}, ${offset2D[1]}] (${textW.toFixed(1)}×${textH.toFixed(1)} mm) extends past "${targetId}" ${faceRaw} ${boundsDesc}; shift at=[u,v] toward face center${sizeHint}`,
+          );
+        }
       }
     }
     const normalAxisIdx: 0 | 1 | 2 =

@@ -767,7 +767,7 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
     const rendered = await page.evaluate(async (opts) => {
       const adapter = await navigator.gpu?.requestAdapter();
       if (!adapter) throw new Error('WebGPU adapter unavailable in headless Chromium.');
-      const { createViewer, productGroundShadow, studioEnvironment } = await import('/gpu-viewer.js');
+      const { createViewer, productGroundShadow, studioEnvironment, PROCEDURAL_SURFACE_FINISHES } = await import('/gpu-viewer.js');
       const canvas = document.getElementById('viewport');
       canvas.width = opts.width;
       canvas.height = opts.height;
@@ -828,9 +828,10 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
         }
         const sceneData = await (await fetch(`/motion-scene/${idx}.json`)).json();
         const st = sceneData.studio;
-        const isProduct = st.renderStyle === 'product';
+        const isProduct = Boolean(st.isStudio || st.renderStyle === 'product' || st.renderStyle === 'studio-warm');
+        const isWarm = st.renderStyle === 'studio-warm';
         const viewer = await createViewer(canvas, { antialias: true, pixelRatio: 1, background: st.background, renderStyle: st.renderStyle ?? 'cad' });
-        const envTex = isProduct ? null : viewer.createTexture(studioEnvironment(st.envPreset, 512), { srgb: true, mipmaps: true });
+        const envTex = (isWarm || isProduct) ? null : viewer.createTexture(studioEnvironment(st.envPreset, 512), { srgb: true, mipmaps: true });
         viewer.environment = envTex ? { ...sceneData.rig.environment, map: envTex } : sceneData.rig.environment;
         viewer.lights = sceneData.rig.lights;
         viewer.grid = { visible: false };
@@ -849,6 +850,20 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
                 roughness: body.roughness,
                 opacity: body.opacity,
                 ...(body.clearcoat > 0 ? { clearcoat: body.clearcoat, clearcoatRoughness: 0.08 } : {}),
+                ...(body.emissive > 0 ? { emissive: body.emissive } : {}),
+                ...(body.emissiveColor ? { emissiveColor: body.emissiveColor } : {}),
+                ...(body.transmission > 0 ? { transmission: body.transmission } : {}),
+                ...(body.ior !== undefined ? { ior: body.ior } : {}),
+                ...(body.film > 0 ? { film: body.film } : {}),
+                ...(body.finish && body.finish !== 'none'
+                  ? typeof body.finish === 'object' && typeof body.finish.kind === 'string'
+                    ? { finish: body.finish }
+                    : typeof body.finish === 'string' && PROCEDURAL_SURFACE_FINISHES.includes(body.finish)
+                      ? { surfaceFinish: body.finish }
+                      : typeof body.finish === 'string'
+                        ? { finish: { kind: body.finish } }
+                        : {}
+                  : {}),
               },
             },
           );
@@ -865,6 +880,11 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
           viewer.dispose();
           frameOutputs.push(null);
           continue;
+        }
+        if (isProduct && viewer.environment.ambientOcclusion) {
+          const diag = Math.max(1e-3, Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2]));
+          const aoRadius = Math.max(0.5, Math.min(24, diag * 0.045));
+          viewer.environment = { ...viewer.environment, ambientOcclusion: { ...viewer.environment.ambientOcclusion, radius: aoRadius } };
         }
         if (sceneData.rig.shadowCatcher) {
           const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);

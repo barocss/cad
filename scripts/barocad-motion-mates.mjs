@@ -131,10 +131,15 @@ export function extractLimitedMates(source, compiled) {
     if (typeof dm?.id === 'string') docById.set(dm.id, dm);
     if (typeof dm?.name === 'string') docById.set(dm.name, dm);
   }
+  const compiledMates = Array.isArray(compiled?.mates) ? compiled.mates : [];
+  const compiledById = new Map();
+  for (const cm of compiledMates) {
+    if (typeof cm?.id === 'string') compiledById.set(cm.id, cm);
+  }
   const mates = [];
   for (const rawLine of source.split(/\r?\n/)) {
     const code = splitCommentOutsideQuotes(rawLine)[0].trim();
-    const m = /^mate\s+([A-Za-z_][A-Za-z0-9_]*)\s+(revolute|slider|cylindrical)\s+([A-Za-z_][A-Za-z0-9_.]*)\s+([A-Za-z_][A-Za-z0-9_.]*)(.*)$/i.exec(code);
+    const m = /^mate\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+(revolute|slider|cylindrical)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)(.*)$/i.exec(code);
     if (!m) continue;
     const id = m[1];
     const kind = m[2].toLowerCase();
@@ -142,25 +147,232 @@ export function extractLimitedMates(source, compiled) {
     const partB = m[4];
     const rest = m[5] ?? '';
     const axisMatch = /\baxis\s*=\s*([xyz])\b/i.exec(rest);
-    const axis = axisMatch ? axisMatch[1].toLowerCase() : 'z';
+    const cm = compiledById.get(id);
+    const axis = axisMatch ? axisMatch[1].toLowerCase() : (cm?.axis ?? 'z');
+    const anchorRefMatch = /\bat\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*/i.exec(rest);
+    const anchorOwner = anchorRefMatch && (anchorRefMatch[1] === partA || anchorRefMatch[1] === partB)
+      ? anchorRefMatch[1]
+      : null;
+    const cmAt = Array.isArray(cm?.at) && cm.at.length === 3 && cm.at.every((v) => typeof v === 'number' && Number.isFinite(v))
+      ? [cm.at[0], cm.at[1], cm.at[2]]
+      : null;
     const atRaw = extractBracketValue(rest, 'at');
-    const at = parseNumericTuple(atRaw, 3) ?? [0, 0, 0];
+    const at = cmAt ?? parseNumericTuple(atRaw, 3) ?? [0, 0, 0];
 
     const dm = docById.get(id);
     let min = dm?.expressions?.limitsMin !== undefined ? Number(dm.expressions.limitsMin) : null;
     let max = dm?.expressions?.limitsMax !== undefined ? Number(dm.expressions.limitsMax) : null;
     if (min === null || max === null || !Number.isFinite(min) || !Number.isFinite(max)) {
-      const limTuple = parseNumericTuple(extractBracketValue(rest, 'limits'), 2);
-      if (limTuple) {
-        min = limTuple[0];
-        max = limTuple[1];
+      if (Array.isArray(cm?.limits) && cm.limits.length === 2 && cm.limits.every((v) => Number.isFinite(Number(v)))) {
+        min = Number(cm.limits[0]);
+        max = Number(cm.limits[1]);
+      } else {
+        const limTuple = parseNumericTuple(extractBracketValue(rest, 'limits'), 2);
+        if (limTuple) {
+          min = limTuple[0];
+          max = limTuple[1];
+        }
       }
     }
     if (min !== null && max !== null && Number.isFinite(min) && Number.isFinite(max) && max > min) {
-      mates.push({ id, kind, partA, partB, axis, at, min, max });
+      mates.push({ id, kind, partA, partB, axis, at, anchorOwner, min, max });
     }
   }
   return mates;
+}
+
+const GROUND_NAME_RE = /(?:^|[._-])(base|chassis|frame|housing|body|ground|rail|stand|bed|stator|mount|deck|plate)(?:$|[._-])/i;
+
+/**
+ * Identifies the grounded/hub parent vs moving child for every limited mate (#5944).
+ * Signals (strongest first):
+ *  1. `at=<part>.<anchor>` owner on the mate (e.g. `at=base.pivot` => `base` is parent).
+ *  2. Mate graph hub degree >= 2 (shared base connected to multiple joints).
+ *  3. Membership in `fastened`/`fixed` mates (propagated across fastened components).
+ *  4. Ground/base naming heuristic (`base|chassis|frame|housing|body|rail|...`).
+ *  5. First `place ... at=[0,0,0]` (or omitted `at=`), falling back to `partA` as parent / `partB` as child.
+ */
+export function resolveMateKinematics(source, compiled, limitedMates) {
+  const allEdges = [];
+  const fastenedEdges = [];
+  const seenEdgeKey = new Set();
+  const pushEdge = (kind, a, b) => {
+    if (!a || !b || a === b) return;
+    const key = `${kind}:${a}:${b}`;
+    if (seenEdgeKey.has(key)) return;
+    seenEdgeKey.add(key);
+    allEdges.push({ kind, a, b });
+    if (kind === 'fastened' || kind === 'fixed') fastenedEdges.push([a, b]);
+  };
+  for (const m of limitedMates) pushEdge(m.kind, m.partA, m.partB);
+  for (const cm of (compiled?.mates ?? [])) {
+    if (typeof cm?.partA === 'string' && typeof cm?.partB === 'string') {
+      pushEdge(String(cm.kind ?? '').toLowerCase(), cm.partA, cm.partB);
+    }
+  }
+  for (const rawLine of source.split(/\r?\n/)) {
+    const code = splitCommentOutsideQuotes(rawLine)[0].trim();
+    const mm = /^mate\s+\S+\s+(fastened|fixed|revolute|slider|cylindrical|gear)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)/i.exec(code);
+    if (mm) pushEdge(mm[1].toLowerCase(), mm[2], mm[3]);
+  }
+
+  const adj = new Map();
+  const degree = new Map();
+  const asPartA = new Map();
+  const asPartB = new Map();
+  const ensureNode = (p) => { if (!adj.has(p)) adj.set(p, new Set()); };
+  for (const e of allEdges) {
+    ensureNode(e.a);
+    ensureNode(e.b);
+    adj.get(e.a).add(e.b);
+    adj.get(e.b).add(e.a);
+    degree.set(e.a, (degree.get(e.a) ?? 0) + 1);
+    degree.set(e.b, (degree.get(e.b) ?? 0) + 1);
+    asPartA.set(e.a, (asPartA.get(e.a) ?? 0) + 1);
+    asPartB.set(e.b, (asPartB.get(e.b) ?? 0) + 1);
+  }
+
+  const placeInfo = new Map();
+  let placeOrder = 0;
+  for (const rawLine of source.split(/\r?\n/)) {
+    const code = splitCommentOutsideQuotes(rawLine)[0].trim();
+    const pm = /^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\b(.*)$/i.exec(code);
+    if (!pm) continue;
+    const alias = pm[2] || pm[1];
+    if (placeInfo.has(alias)) continue;
+    const rest = pm[3] ?? '';
+    const atRaw = extractBracketValue(rest, 'at');
+    const atNum = parseNumericTuple(atRaw, 3);
+    const isOriginAt = !atRaw || (atNum !== null && atNum.every((c) => Math.abs(c) < 1e-6));
+    placeInfo.set(alias, { order: placeOrder++, isOriginAt });
+  }
+
+  const anchorOwnerCount = new Map();
+  for (const m of limitedMates) {
+    if (m.anchorOwner) {
+      anchorOwnerCount.set(m.anchorOwner, (anchorOwnerCount.get(m.anchorOwner) ?? 0) + 1);
+    }
+  }
+  const fastenedParts = new Set();
+  for (const [a, b] of fastenedEdges) {
+    fastenedParts.add(a);
+    fastenedParts.add(b);
+  }
+
+  const scoreOf = new Map();
+  for (const p of adj.keys()) {
+    const deg = degree.get(p) ?? 0;
+    const cntA = asPartA.get(p) ?? 0;
+    const cntB = asPartB.get(p) ?? 0;
+    const pi = placeInfo.get(p);
+    let score = 0;
+    score += (anchorOwnerCount.get(p) ?? 0) * 100;
+    if (deg >= 2) {
+      // Pure hubs (same role across >= 2 mates, or degree >= 3) strongly indicate a fixed base;
+      // degree-2 pass-through links (both partA and partB) are typically serial chain links.
+      score += (cntA === 0 || cntB === 0 || deg >= 3) ? 50 * (deg - 1) : 10;
+    } else if (deg === 1 && cntA > 0 && cntB === 0) {
+      score += 15;
+    }
+    if (fastenedParts.has(p)) score += 25;
+    if (GROUND_NAME_RE.test(p)) score += 60;
+    if (pi?.isOriginAt) score += 8;
+    if (pi?.order === 0) score += 3;
+    scoreOf.set(p, score);
+  }
+
+  // BFS from the highest-grounded root in each connected component to orient every mate edge parent -> child.
+  const visited = new Set();
+  const depth = new Map();
+  const childrenMap = new Map();
+  for (const start of adj.keys()) {
+    if (visited.has(start)) continue;
+    const comp = [];
+    const q = [start];
+    visited.add(start);
+    while (q.length > 0) {
+      const cur = q.shift();
+      comp.push(cur);
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          q.push(nxt);
+        }
+      }
+    }
+    comp.sort((a, b) => {
+      const sd = (scoreOf.get(b) ?? 0) - (scoreOf.get(a) ?? 0);
+      if (sd !== 0) return sd;
+      const oa = placeInfo.get(a)?.order ?? Number.MAX_SAFE_INTEGER;
+      const ob = placeInfo.get(b)?.order ?? Number.MAX_SAFE_INTEGER;
+      return oa - ob;
+    });
+    const root = comp[0];
+    const bfsVisited = new Set([root]);
+    depth.set(root, 0);
+    const bq = [root];
+    while (bq.length > 0) {
+      const cur = bq.shift();
+      const d = depth.get(cur);
+      for (const nxt of adj.get(cur) ?? []) {
+        if (bfsVisited.has(nxt)) continue;
+        bfsVisited.add(nxt);
+        depth.set(nxt, d + 1);
+        if (!childrenMap.has(cur)) childrenMap.set(cur, []);
+        childrenMap.get(cur).push(nxt);
+        bq.push(nxt);
+      }
+    }
+  }
+
+  const collectSubtree = (root) => {
+    const out = [root];
+    const seen = new Set([root]);
+    const stack = [root];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      for (const ch of childrenMap.get(cur) ?? []) {
+        if (!seen.has(ch)) {
+          seen.add(ch);
+          out.push(ch);
+          stack.push(ch);
+        }
+      }
+    }
+    return out;
+  };
+
+  const result = new Map();
+  for (const m of limitedMates) {
+    let fixedPart;
+    let movingPart;
+    const dA = depth.get(m.partA) ?? 0;
+    const dB = depth.get(m.partB) ?? 0;
+    if (dA !== dB) {
+      fixedPart = dA < dB ? m.partA : m.partB;
+      movingPart = dA < dB ? m.partB : m.partA;
+    } else if (m.anchorOwner && (m.anchorOwner === m.partA || m.anchorOwner === m.partB)) {
+      fixedPart = m.anchorOwner;
+      movingPart = m.anchorOwner === m.partA ? m.partB : m.partA;
+    } else {
+      const sA = scoreOf.get(m.partA) ?? 0;
+      const sB = scoreOf.get(m.partB) ?? 0;
+      if (sB > sA) {
+        fixedPart = m.partB;
+        movingPart = m.partA;
+      } else {
+        fixedPart = m.partA;
+        movingPart = m.partB;
+      }
+    }
+    result.set(m.id, {
+      fixedPart,
+      movingPart,
+      movingTargets: collectSubtree(movingPart),
+      kinematicDepth: depth.get(movingPart) ?? 1,
+    });
+  }
+  return result;
 }
 
 function buildLetParamDeps(source, paramNames) {
@@ -271,6 +483,7 @@ export function resolveMateDrivenSweepSpecs(source, compiled, allParamDefs) {
   const limitedMates = extractLimitedMates(source, compiled);
   if (limitedMates.length === 0) return [];
 
+  const kinematics = resolveMateKinematics(source, compiled, limitedMates);
   const paramByName = new Map(allParamDefs.map((d) => [d.name, d]));
   const allParamSet = new Set(paramByName.keys());
   const letDeps = buildLetParamDeps(source, allParamSet);
@@ -281,13 +494,14 @@ export function resolveMateDrivenSweepSpecs(source, compiled, allParamDefs) {
   const usedParams = new Set();
 
   for (const mate of limitedMates) {
+    const kin = kinematics.get(mate.id) ?? { fixedPart: mate.partA, movingPart: mate.partB, movingTargets: [mate.partB] };
     const axisIdx = mate.axis === 'x' ? 0 : mate.axis === 'y' ? 1 : 2;
     const keysToCheck = mate.kind === 'revolute'
       ? ['rot']
       : mate.kind === 'slider'
         ? ['at']
         : ['rot', 'at'];
-    const targetOrder = [mate.partB, mate.partA];
+    const targetOrder = [kin.movingPart, kin.fixedPart];
 
     let boundParam = null;
     let drivenByRangedParam = false;
@@ -342,6 +556,10 @@ export function resolveMateDrivenSweepSpecs(source, compiled, allParamDefs) {
         mateKind: mate.kind,
         partA: mate.partA,
         partB: mate.partB,
+        fixedPart: kin.fixedPart,
+        movingPart: kin.movingPart,
+        movingTargets: kin.movingTargets,
+        kinematicDepth: kin.kinematicDepth ?? 1,
         axis: mate.axis,
         at: mate.at,
         min: mate.min,
@@ -379,6 +597,61 @@ function rotatePointAroundAxis(pt, pivot, axis, deg) {
 function fmtNum(v) {
   const n = Math.abs(v) < 1e-9 ? 0 : Number(v.toFixed(6));
   return String(n);
+}
+
+function eulerXYZToMat3(rotDeg) {
+  const rx = (rotDeg[0] * Math.PI) / 180;
+  const ry = (rotDeg[1] * Math.PI) / 180;
+  const rz = (rotDeg[2] * Math.PI) / 180;
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const cz = Math.cos(rz), sz = Math.sin(rz);
+  return [
+    cy * cz, sx * sy * cz - cx * sz, cx * sy * cz + sx * sz,
+    cy * sz, sx * sy * sz + cx * cz, cx * sy * sz - sx * cz,
+    -sy, sx * cy, cx * cy,
+  ];
+}
+
+function mulMat3(a, b) {
+  return [
+    a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+    a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+    a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+    a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+    a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+    a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+    a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+    a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+    a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+  ];
+}
+
+function mat3ToEulerXYZ(m) {
+  const sinY = Math.max(-1, Math.min(1, -m[6]));
+  const ry = Math.asin(sinY);
+  let rx;
+  let rz;
+  if (Math.abs(Math.cos(ry)) > 1e-6) {
+    rx = Math.atan2(m[7], m[8]);
+    rz = Math.atan2(m[3], m[0]);
+  } else {
+    rz = 0;
+    rx = sinY > 0 ? Math.atan2(m[1], m[4]) : Math.atan2(-m[1], m[4]);
+  }
+  const toDeg = 180 / Math.PI;
+  const clean = (d) => (Math.abs(d) < 1e-9 ? 0 : d);
+  return [clean(rx * toDeg), clean(ry * toDeg), clean(rz * toDeg)];
+}
+
+/**
+ * Exact SO(3) left-composition R_new = R_axis(axis, deg) · R_z(rz) · R_y(ry) · R_x(rx)
+ * so multi-joint cross-axis serial chains preserve exact forward kinematics (#5944).
+ */
+function composeWorldAxisRotationOntoEulerXYZ(prevRotDeg, axis, deg) {
+  const rAxis = eulerXYZToMat3(axis === 'x' ? [deg, 0, 0] : axis === 'y' ? [0, deg, 0] : [0, 0, deg]);
+  const rPrev = eulerXYZToMat3(prevRotDeg);
+  return mat3ToEulerXYZ(mulMat3(rAxis, rPrev));
 }
 
 function fmtVec3(v) {
@@ -422,7 +695,7 @@ function rewriteHeaderTransformOpts(optsText, spec, axisIdx, val) {
   const numRot = parseNumericTuple(rotSpan?.raw, 3);
   if (rotSpan) {
     const rep = numRot
-      ? (() => { const r = [...numRot]; r[axisIdx] += val; return fmtVec3(r); })()
+      ? fmtVec3(composeWorldAxisRotationOntoEulerXYZ(numRot, spec.axis, val))
       : updateSymbolicVec3Component(rotSpan.raw, axisIdx, val);
     if (rep) out = replaceBracketValue(out, 'rot', rep);
   } else {
@@ -455,7 +728,9 @@ function buildRigidTransformLines(targetId, spec, axisIdx, val, indent = '') {
  * for keyframes where a limited `mate revolute|slider` has no explicit driving `param`.
  */
 export function applyRigidMateSweepsToSource(source, sweepParams, paramValues) {
-  const rigidSpecs = sweepParams.filter((p) => p?.kind === 'mate-rigid' && Object.prototype.hasOwnProperty.call(paramValues, p.name));
+  const rigidSpecs = sweepParams
+    .filter((p) => p?.kind === 'mate-rigid' && Object.prototype.hasOwnProperty.call(paramValues, p.name))
+    .sort((a, b) => (b.kinematicDepth ?? 1) - (a.kinematicDepth ?? 1));
   if (rigidSpecs.length === 0) return source;
 
   const lines = source.split(/\r?\n/);
@@ -465,46 +740,50 @@ export function applyRigidMateSweepsToSource(source, sweepParams, paramValues) {
     const val = paramValues[spec.name];
     if (!Number.isFinite(val) || Math.abs(val) < 1e-9) continue;
     const axisIdx = spec.axis === 'x' ? 0 : spec.axis === 'y' ? 1 : 2;
-    const target = spec.partB;
-    const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const placeRe = new RegExp(`^(\\s*place\\s+(?:${escaped}(?=\\s|$)(?!\\s+as\\b)|\\S+\\s+as\\s+${escaped}(?=\\s|$)))(.*)$`);
+    const targets = Array.isArray(spec.movingTargets) && spec.movingTargets.length > 0
+      ? spec.movingTargets
+      : [spec.movingPart ?? spec.partB];
+    for (const target of targets) {
+      const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const placeRe = new RegExp(`^(\\s*place\\s+(?:${escaped}(?=\\s|$)(?!\\s+as\\b)|\\S+\\s+as\\s+${escaped}(?=\\s|$)))(.*)$`);
 
-    let handledPlace = false;
-    for (let i = 0; i < lines.length; i++) {
-      const [code, comment] = splitCommentOutsideQuotes(lines[i]);
-      const pm = placeRe.exec(code);
-      if (!pm) continue;
-      lines[i] = `${pm[1]}${rewriteHeaderTransformOpts(pm[2] ?? '', spec, axisIdx, val)}${comment}`;
-      handledPlace = true;
-      break;
-    }
-
-    if (!handledPlace) {
-      const partRe = new RegExp(`^(\\s*part\\s+${escaped})([^:]*):(.*)$`);
-      let handledPart = false;
+      let handledPlace = false;
       for (let i = 0; i < lines.length; i++) {
         const [code, comment] = splitCommentOutsideQuotes(lines[i]);
-        const ptm = partRe.exec(code);
-        if (!ptm) continue;
-        lines[i] = `${ptm[1]}${rewriteHeaderTransformOpts(ptm[2] ?? '', spec, axisIdx, val)}:${ptm[3] ?? ''}${comment}`;
-        handledPart = true;
+        const pm = placeRe.exec(code);
+        if (!pm) continue;
+        lines[i] = `${pm[1]}${rewriteHeaderTransformOpts(pm[2] ?? '', spec, axisIdx, val)}${comment}`;
+        handledPlace = true;
         break;
       }
-      if (!handledPart) {
-        let handledQualified = false;
-        const dotIdx = target.indexOf('.');
-        if (dotIdx > 0 && dotIdx < target.length - 1) {
-          const partName = target.slice(0, dotIdx);
-          const bodyName = target.slice(dotIdx + 1);
-          const block = findPartBlock(lines, partName);
-          if (block) {
-            const tfLines = buildRigidTransformLines(bodyName, spec, axisIdx, val, block.bodyIndent);
-            lines.splice(block.lastBodyLineIdx + 1, 0, ...tfLines);
-            handledQualified = true;
-          }
+
+      if (!handledPlace) {
+        const partRe = new RegExp(`^(\\s*part\\s+${escaped})([^:]*):(.*)$`);
+        let handledPart = false;
+        for (let i = 0; i < lines.length; i++) {
+          const [code, comment] = splitCommentOutsideQuotes(lines[i]);
+          const ptm = partRe.exec(code);
+          if (!ptm) continue;
+          lines[i] = `${ptm[1]}${rewriteHeaderTransformOpts(ptm[2] ?? '', spec, axisIdx, val)}:${ptm[3] ?? ''}${comment}`;
+          handledPart = true;
+          break;
         }
-        if (!handledQualified) {
-          trailingTransforms.push(...buildRigidTransformLines(target, spec, axisIdx, val));
+        if (!handledPart) {
+          let handledQualified = false;
+          const dotIdx = target.indexOf('.');
+          if (dotIdx > 0 && dotIdx < target.length - 1) {
+            const partName = target.slice(0, dotIdx);
+            const bodyName = target.slice(dotIdx + 1);
+            const block = findPartBlock(lines, partName);
+            if (block) {
+              const tfLines = buildRigidTransformLines(bodyName, spec, axisIdx, val, block.bodyIndent);
+              lines.splice(block.lastBodyLineIdx + 1, 0, ...tfLines);
+              handledQualified = true;
+            }
+          }
+          if (!handledQualified) {
+            trailingTransforms.push(...buildRigidTransformLines(target, spec, axisIdx, val));
+          }
         }
       }
     }

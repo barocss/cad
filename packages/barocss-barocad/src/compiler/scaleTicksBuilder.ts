@@ -4,9 +4,14 @@ import {
   assertAllowedKvKeys,
   evalLengthExpr,
   evalScalarExpr,
+  mulMat3Vec3,
   parseKvArgs,
 } from './parseHelpers.js';
-import { emitPlanarScaleTicks } from './scaleTicksPlanarHelper.js';
+import {
+  emitPlanarScaleTicks,
+  extractHostRotationMatrix,
+  mulMat3TransposeVec3,
+} from './scaleTicksPlanarHelper.js';
 import {
   VALID_SCALE_TICKS_KEYS,
   type BodyRecord,
@@ -148,7 +153,7 @@ function buildLabelDecalIndices(
   labelMin: number,
   labelMax: number,
 ): number[] {
-  const { e1, e2 } = buildOrthonormalBasis(host.axis);
+  const { e1, e2 } = host;
   const u = host.axis;
   const c = host.center;
   const cosA = Math.cos(host.halfAngle);
@@ -244,6 +249,8 @@ interface CurvedHostSpec {
   readonly kind: 'cylinder' | 'cone';
   readonly center: readonly [number, number, number];
   readonly axis: readonly [number, number, number];
+  readonly e1: Vec3;
+  readonly e2: Vec3;
   readonly outerRadius: number;
   readonly halfAngle: number;
   readonly normalSign: 1 | -1;
@@ -486,10 +493,38 @@ function extractTargetCurvedHost(
       }
     }
   }
+  const axisArr: [number, number, number] = [chosen.axis.x, chosen.axis.y, chosen.axis.z];
+  let { e1, e2 } = buildOrthonormalBasis(axisArr);
+  const hostRot = extractHostRotationMatrix(ctx.nodes, targetNodeIdx);
+  if (hostRot) {
+    const localAxisRaw = mulMat3TransposeVec3(hostRot, axisArr);
+    const localAxisLen = Math.hypot(localAxisRaw[0], localAxisRaw[1], localAxisRaw[2]);
+    if (localAxisLen > 1e-6) {
+      const localAxis: [number, number, number] = [
+        localAxisRaw[0] / localAxisLen,
+        localAxisRaw[1] / localAxisLen,
+        localAxisRaw[2] / localAxisLen,
+      ];
+      const { e1: e1Local } = buildOrthonormalBasis(localAxis);
+      const e1Rot = mulMat3Vec3(hostRot, [e1Local.x, e1Local.y, e1Local.z]);
+      const alongAxis = e1Rot[0] * chosen.axis.x + e1Rot[1] * chosen.axis.y + e1Rot[2] * chosen.axis.z;
+      const e1Perp: Vec3 = {
+        x: e1Rot[0] - alongAxis * chosen.axis.x,
+        y: e1Rot[1] - alongAxis * chosen.axis.y,
+        z: e1Rot[2] - alongAxis * chosen.axis.z,
+      };
+      if (Math.hypot(e1Perp.x, e1Perp.y, e1Perp.z) > 1e-6) {
+        e1 = normalize3(e1Perp);
+        e2 = normalize3(cross3(chosen.axis, e1));
+      }
+    }
+  }
   return {
     kind: chosen.kind,
     center: [chosen.origin.x, chosen.origin.y, chosen.origin.z],
-    axis: [chosen.axis.x, chosen.axis.y, chosen.axis.z],
+    axis: axisArr,
+    e1,
+    e2,
     outerRadius: chosen.radius,
     halfAngle: chosen.halfAngle,
     normalSign: chosen.outward,
@@ -533,7 +568,7 @@ function buildTickToolIdx(
   tStart: number,
   explicitAxis?: 'x' | 'y' | 'z',
 ): number {
-  const { e1, e2 } = buildOrthonormalBasis(host.axis);
+  const { e1, e2 } = host;
   const u = host.axis;
   const c = host.center;
   const cosA = Math.cos(host.halfAngle);

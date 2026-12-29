@@ -32,7 +32,11 @@ import {
   parseMotionFrames,
   rewriteBarocadParamValues,
 } from './barocad-motion-verify.mjs';
-import { applyRigidMateSweepsToSource } from './barocad-motion-mates.mjs';
+import {
+  applyRigidMateSweepsToSource,
+  extractLimitedMates,
+  resolveMateKinematics,
+} from './barocad-motion-mates.mjs';
 import { resolveTourStepViewSpec, selectTourSpec } from './barocad-tour-verify.mjs';
 import { layoutCalloutLabels } from './barocad-callout-overlay.mjs';
 import { clipMeshByPlane } from './barocad-cpu-render.mjs';
@@ -2615,6 +2619,174 @@ part dark_housing:
         assert.equal(f.interferenceVolumeMm3, report.totalInterferenceVolumeMm3);
         assert.deepEqual(f.newInterferencePairs, []);
       }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('grounds hub/anchored base in multi-mate --motion sweeps and preserves serial chain FK (#5944)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-5944-'));
+    try {
+      const makeHubSrc = (order) => `
+part base:
+  box b size=[100, 30, 12] at=[0, 0, 6]
+  box pillar size=[12, 16, 24] at=[-36, 0, 20]
+  anchor pivot at=[-36, 0, 26] dir=[0, 1, 0]
+  anchor track at=[10, 0, 16] dir=[1, 0, 0]
+
+part arm:
+  box link size=[40, 10, 8] at=[-16, 0, 36]
+
+part carriage:
+  box sled size=[16, 14, 8] at=[10, 0, 16]
+
+place base as base at=[0, 0, 0]
+place arm as arm at=[0, 0, 0]
+place carriage as carriage at=[0, 0, 0]
+mate m_hinge revolute ${order === 'child-first' ? 'arm base' : 'base arm'} axis=y at=base.pivot limits=[0, 90]
+mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage'} axis=x at=base.track limits=[-20, 32]
+`.trim();
+
+      for (const order of ['child-first', 'base-first']) {
+        const src = makeHubSrc(order);
+        const compiledMock = {
+          mates: [
+            { id: 'm_hinge', kind: 'revolute', partA: order === 'child-first' ? 'arm' : 'base', partB: order === 'child-first' ? 'base' : 'arm', axis: 'y', at: [-36, 0, 26], limits: [0, 90] },
+            { id: 'm_slide', kind: 'slider', partA: order === 'child-first' ? 'carriage' : 'base', partB: order === 'child-first' ? 'base' : 'carriage', axis: 'x', at: [10, 0, 16], limits: [-20, 32] },
+          ],
+        };
+        const limited = extractLimitedMates(src, compiledMock);
+        assert.deepEqual(limited[0].at, [-36, 0, 26], `${order}: anchor pivot must resolve from compiled.mates`);
+        assert.equal(limited[0].anchorOwner, 'base');
+        const kin = resolveMateKinematics(src, compiledMock, limited);
+        assert.equal(kin.get('m_hinge').fixedPart, 'base', `${order}: base must stay fixed for m_hinge`);
+        assert.equal(kin.get('m_hinge').movingPart, 'arm', `${order}: arm must move for m_hinge`);
+        assert.deepEqual(kin.get('m_hinge').movingTargets, ['arm']);
+        assert.equal(kin.get('m_slide').fixedPart, 'base', `${order}: base must stay fixed for m_slide`);
+        assert.equal(kin.get('m_slide').movingPart, 'carriage', `${order}: carriage must move for m_slide`);
+        assert.deepEqual(kin.get('m_slide').movingTargets, ['carriage']);
+
+        const specs = detectMotionSweepParams(src, compiledMock);
+        const swept = applyRigidMateSweepsToSource(src, specs, { 'mate:m_hinge': 90, 'mate:m_slide': 32 });
+        assert.match(swept, /place base as base at=\[0, 0, 0\]/, `${order}: grounded base must remain untouched`);
+        assert.doesNotMatch(swept, /place base as base[^\n]*rot=/, `${order}: grounded base must never be rotated`);
+        assert.match(swept, /place arm as arm at=\[-62, 0, -10\] rot=\[0, 90, 0\]/, `${order}: arm must rotate 90 deg about [-36,0,26]`);
+        assert.match(swept, /place carriage as carriage at=\[32, 0, 0\]/, `${order}: carriage must slide +32 mm along +X`);
+      }
+
+      // Serial 3-link chain: base -> upper -> lower (root stays fixed; j1 moves [upper, lower], j2 moves [lower] first)
+      const chainSrc = [
+        'part base:',
+        '  box b size=[20,20,10]',
+        'part upper:',
+        '  box u size=[30,8,8] at=[15,0,10]',
+        'part lower:',
+        '  box l size=[24,6,6] at=[42,0,10]',
+        'place base as base at=[0, 0, 0]',
+        'place upper as upper at=[0, 0, 0]',
+        'place lower as lower at=[0, 0, 0]',
+        'mate j1 revolute base upper axis=y at=[0, 0, 10] limits=[0, 45]',
+        'mate j2 revolute upper lower axis=y at=[30, 0, 10] limits=[0, 30]',
+      ].join('\n');
+      const chainLimited = extractLimitedMates(chainSrc, null);
+      const chainKin = resolveMateKinematics(chainSrc, null, chainLimited);
+      assert.equal(chainKin.get('j1').fixedPart, 'base');
+      assert.deepEqual(chainKin.get('j1').movingTargets.sort(), ['lower', 'upper']);
+      assert.equal(chainKin.get('j2').fixedPart, 'upper');
+      assert.deepEqual(chainKin.get('j2').movingTargets, ['lower']);
+      assert.ok(chainKin.get('j2').kinematicDepth > chainKin.get('j1').kinematicDepth);
+
+      // Cross-axis 3-link serial chain (axis=x then axis=z): exact SO(3) composition R_x(90) * R_z(90)
+      const crossAxisSrc = [
+        'part base:',
+        '  box b size=[20, 20, 10]',
+        'part link1:',
+        '  box l1 size=[30, 8, 8] at=[15, 0, 10]',
+        'part link2:',
+        '  box l2 size=[24, 6, 6] at=[42, 0, 10]',
+        'place base as base at=[0, 0, 0]',
+        'place link1 as link1 at=[0, 0, 0]',
+        'place link2 as link2 at=[0, 0, 0]',
+        'mate j1 revolute base link1 axis=x at=[0, 0, 10] limits=[0, 90]',
+        'mate j2 revolute link1 link2 axis=z at=[30, 0, 10] limits=[0, 90]',
+      ].join('\n');
+      const crossSpecs = detectMotionSweepParams(crossAxisSrc, null);
+      const crossSwept = applyRigidMateSweepsToSource(crossAxisSrc, crossSpecs, { 'mate:j1': 90, 'mate:j2': 90 });
+      const l2Match = /place link2 as link2 at=\[([^\]]+)\] rot=\[([^\]]+)\]/.exec(crossSwept);
+      assert.ok(l2Match, `expected exact SO(3) place transform on link2, got:\n${crossSwept}`);
+      const l2At = l2Match[1].split(',').map(Number);
+      const l2Rot = l2Match[2].split(',').map(Number);
+      // Verify rigid transform of link2 local centroid p=[42, 0, 10]:
+      // 1) j2 (+90 deg about z at [30, 0, 10]) -> [30, 12, 10]
+      // 2) j1 (+90 deg about x at [0, 0, 10])  -> [30, 0, 22]
+      const applyEulerXYZ = (p, rotDeg, at) => {
+        const [rx, ry, rz] = rotDeg.map((d) => (d * Math.PI) / 180);
+        const cx = Math.cos(rx), sx = Math.sin(rx);
+        const cy = Math.cos(ry), sy = Math.sin(ry);
+        const cz = Math.cos(rz), sz = Math.sin(rz);
+        const [x0, y0, z0] = p;
+        const x1 = x0, y1 = y0 * cx - z0 * sx, z1 = y0 * sx + z0 * cx;
+        const x2 = x1 * cy + z1 * sy, y2 = y1, z2 = -x1 * sy + z1 * cy;
+        return [x2 * cz - y2 * sz + at[0], x2 * sz + y2 * cz + at[1], z2 + at[2]];
+      };
+      const gotCentroid = applyEulerXYZ([42, 0, 10], l2Rot, l2At);
+      const gotTip = applyEulerXYZ([54, 0, 10], l2Rot, l2At);
+      const errCentroid = Math.hypot(gotCentroid[0] - 30, gotCentroid[1] - 0, gotCentroid[2] - 22);
+      const errTip = Math.hypot(gotTip[0] - 30, gotTip[1] - 0, gotTip[2] - 34);
+      assert.ok(errCentroid < 1e-3, `cross-axis FK centroid error ${errCentroid} mm (got ${gotCentroid})`);
+      assert.ok(errTip < 1e-3, `cross-axis FK tip error ${errTip} mm (got ${gotTip})`);
+
+      // Live CLI --motion verification on #5944 child-first hub model
+      const file = join(tmp, 'hub-5944.barocad');
+      writeFileSync(file, makeHubSrc('child-first'), 'utf8');
+      const outDir = join(tmp, 'out');
+      const raw = execFileSync(process.execPath, [
+        SCRIPT_PATH, file, '--out', outDir, '--backend', 'cpu', '--size', '128x128',
+        '--motion', '--motion-frames', '3', '--json',
+      ], { encoding: 'utf8' });
+      const report = JSON.parse(raw);
+      assert.equal(report.ok, true);
+      assert.deepEqual(report.motion.noOpParams, []);
+      assert.equal(report.motion.frames.length, 3);
+      assert.ok(report.motion.frames.every((f) => f.manifoldOk));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards PBR finishes in WebGPU --motion renderer and rotates scale_ticks with host rot= (#5921)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-5921-'));
+    try {
+      // Static guard: WebGPU motion renderer preserves PROCEDURAL_SURFACE_FINISHES + full PBR/optical/warm-studio payload
+      const motionSrc = readFileSync(resolve(fileURLToPath(new URL('./barocad-motion-verify.mjs', import.meta.url))), 'utf8');
+      assert.match(motionSrc, /PROCEDURAL_SURFACE_FINISHES/);
+      assert.match(motionSrc, /surfaceFinish:\s*body\.finish/);
+      assert.match(motionSrc, /emissive:\s*body\.emissive/);
+      assert.match(motionSrc, /transmission:\s*body\.transmission/);
+      assert.match(motionSrc, /renderStyle === 'studio-warm'/);
+
+      // Live CLI --motion --cpu-mode studio on rotated dial with leather_grain + brushed_metal + scale_ticks
+      const file = join(tmp, 'dial-5921.barocad');
+      writeFileSync(file, [
+        'param dial_rot = 0 deg [0..90]',
+        'material body_leather base="#1a1a1c" roughness=0.78 finish=leather_grain finish_scale=1.2 finish_strength=0.9',
+        'material dial_alu base="#d4d8de" metalness=0.92 roughness=0.28 finish=brushed_metal finish_strength=0.8',
+        'box housing size=[60, 30, 40] at=[0, 0, 20] material=body_leather',
+        'cylinder dial r=11 h=7 axis=z at=[16, 0, 43.7] rot=[0, 0, dial_rot] material=dial_alu',
+        'scale_ticks dial count=24 major_every=6 h=1.8 width=0.25 depth=0.14 mode=decal labels=deg color="#ffffff"',
+      ].join('\n'), 'utf8');
+      const outDir = join(tmp, 'out');
+      const raw = execFileSync(process.execPath, [
+        SCRIPT_PATH, file, '--out', outDir, '--backend', 'cpu', '--cpu-mode', 'studio',
+        '--size', '160x160', '--motion', '--motion-frames', '3', '--json',
+      ], { encoding: 'utf8' });
+      const report = JSON.parse(raw);
+      assert.equal(report.ok, true);
+      assert.deepEqual(report.motion.sweptParams, ['dial_rot']);
+      assert.deepEqual(report.motion.noOpParams, [], 'rotated scale_ticks must prevent false motion_no_op');
+      assert.equal(report.motion.frames.length, 3);
+      assert.ok(report.motion.frames.every((f) => f.manifoldOk && f.interferenceCount === 0));
+      assert.ok(existsSync(report.motion.contactSheetPath));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
