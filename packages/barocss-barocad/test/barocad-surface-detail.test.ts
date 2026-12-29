@@ -2873,3 +2873,32 @@ test('#6142: planar upright scale_ticks multi-digit labels clear inner tick ring
   assert.equal(vCustom.ok, true, `#6142 custom labels verify failed: ${vCustom.errors.join('; ')}`);
   assert.equal(vCustom.roundTripVolRelErr, 0);
 });
+
+test('#6144: small brass diamond knurl collars (count=26 & 72, helix_angle=30/45, explicit len/start_offset/end) compile watertight with 0 interference and lossless round-trip', () => {
+  const repro6144 = [
+    'material brass base="#CFB06B" metalness=0.93 roughness=0.17 finish=turned',
+    'cylinder col_a r=10.45 h=6.95 at=[0, 0, 0] anchor=base material=brass',
+    'face_knurl col_a face=curved pattern=diamond mode=cut count=26 depth=0.25',
+    'cylinder col_b r=10.45 h=6.95 at=[30, 0, 0] anchor=base material=brass',
+    'face_knurl col_b face=curved pattern=diamond mode=cut count=72 depth=0.20',
+  ].join('\n');
+  const vRepro = verifyBarocadScript(repro6144, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRepro.ok, true, `#6144 repro failed: ${vRepro.errors.join('; ')}`);
+  assert.ok((vRepro.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6144 repro rtErr=${vRepro.roundTripVolRelErr}`);
+
+  // Explicit len/start_offset/end & helix_angle=45 (odd M=15) round-trip cleanly with 0 interference
+  const explicitSrc = [
+    'cylinder col_c r=10.45 h=6.95 at=[0, 0, 0] anchor=base',
+    'face_knurl col_c face=curved pattern=diamond mode=cut count=48 depth=0.20 helix_angle=45 len=4.0 start_offset=1.0 end=-',
+  ].join('\n');
+  const cExp = compileBarocad(explicitSrc, { strictBrep: true });
+  assert.equal(cExp.ok, true, cExp.ok ? '' : cExp.errors.join('; '));
+  if (cExp.ok) {
+    assert.equal(analyzeBarocadAssemblyClearance(cExp).overlappingPairs.length, 0);
+    const dsl = decompileStudioDocToBarocad(cExp.doc);
+    assert.match(dsl, /\bface_knurl\b[^\n]*\blen=4\b[^\n]*\bstart_offset=1\b[^\n]*\bend=-(?:\s|$)/);
+  }
+  const vExp = verifyBarocadScript(explicitSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vExp.ok, true, `#6144 explicit failed: ${vExp.errors.join('; ')}`);
+  assert.ok((vExp.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6144 explicit rtErr=${vExp.roundTripVolRelErr}`);
+});

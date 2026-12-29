@@ -160,7 +160,7 @@ test('#6091: thin watch-crown cylinders (1.2 < h <= 2.5 mm) auto-scale symmetric
       assert.equal(out.brep.shells.length, 1);
       assert.equal(out.brep.shells[0].closed, true);
 
-      const expectedOffset = Math.min(1.0, Math.max(0.08, (h - 1.05) * 0.5));
+      const expectedOffset = Math.min(0.20, h * 0.04);
       const expectedLen = Math.max(1.0, h - 2 * expectedOffset);
       assert.ok(Math.abs(out.knurl.startOffset - expectedOffset) < 1e-6, `h=${h} ${pattern}: startOffset=${out.knurl.startOffset} vs ${expectedOffset}`);
       assert.ok(Math.abs(out.knurl.length - expectedLen) < 1e-4, `h=${h} ${pattern}: length=${out.knurl.length} vs ${expectedLen}`);

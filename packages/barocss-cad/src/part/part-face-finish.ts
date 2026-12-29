@@ -699,12 +699,13 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const { R, t0, t1, L, tol, m, o } = resolveCylinderFinishFace(brep, name, 1, '[FACE_KNURL_FACE]', 'knurling', fail);
         if (!(L > 1.2 + tol)) fail('PARAMETER', 'cylindrical face is too short to knurl (minimum 1.2 mm)');
 
-        // Leave a clean small axial inset when user leaves full-length default so sleeve caps don't sit coplanar with cylinder ends.
-        // Auto-scale default startOffset on thin cylinders (1.2 < L <= 3.05 mm) to match the documented L > 1.2 mm contract (#6091).
-        const targetSpan = wantLen !== null ? Math.max(1.0, wantLen) : 1.05;
+        // Leave a narrow proportional axial margin when startOffset is omitted so sleeve caps stay non-coplanar
+        // with cylinder ends without creating deep 1.0 mm spool undercut steps on small collars (#6091, #6144).
         const effOffset = startOffset !== undefined
           ? startOffset
-          : Math.min(1.0, Math.max(0.08, (L - targetSpan) * 0.5));
+          : wantLen !== null
+            ? Math.min(1.0, Math.max(0.05, (L - wantLen) * 0.5))
+            : Math.min(0.20, L * 0.04);
         const maxAvail = L - effOffset;
         if (!(maxAvail >= 1.0)) fail('PARAMETER', `startOffset (${effOffset} mm) leaves less than 1.0 mm on face length ${+L.toFixed(2)} mm`);
         const span = wantLen !== null
