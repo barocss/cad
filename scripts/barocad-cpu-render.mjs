@@ -305,12 +305,15 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
     const baseEmColor = app?.emissive ?? docApp?.emissive ?? docMaterials[`barocad:emissive:${body.key}`];
     const baseEmStrMeta = docMaterials[`barocad:emissiveStrength:${body.key}`];
     const baseEmStr = app?.emissiveStrength ?? docApp?.emissiveStrength ?? (baseEmStrMeta !== undefined ? Number(baseEmStrMeta) : undefined);
+    const baseCcrMeta = docMaterials[`barocad:clearcoatRoughness:${body.key}`];
+    const baseCcr = baseCcrMeta !== undefined ? Number(baseCcrMeta) : (app?.clearcoatRoughness ?? docApp?.clearcoatRoughness);
     const baseMat = {
       color: baseHex,
       metallic: finiteClamp(app?.metallic ?? docApp?.metallic, 0, 1) ?? 0.18,
       roughness: finiteClamp(app?.roughness ?? docApp?.roughness ?? compiled.render?.roughness, 0.02, 1) ?? 0.34,
       opacity: finiteClamp(app?.opacity ?? docApp?.opacity, 0, 1),
       clearcoat: finiteClamp(app?.clearcoat ?? docApp?.clearcoat, 0, 1),
+      clearcoatRoughness: finiteClamp(baseCcr, 0.02, 1),
       transmission: finiteClamp(app?.transmission ?? docApp?.transmission, 0, 1),
       ior: finiteClamp(app?.ior ?? docApp?.ior, 1, 3),
       film: finiteClamp(app?.film ?? docApp?.film, 0, 1),
@@ -342,6 +345,7 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
       const metallic = finiteClamp(m.metallic, 0, 1) ?? 0.18;
       const roughness = finiteClamp(m.roughness, 0.02, 1) ?? 0.34;
       const clearcoat = finiteClamp(m.clearcoat, 0, 1);
+      const clearcoatRoughness = finiteClamp(m.clearcoatRoughness, 0.02, 1);
       const rawEmHex = m.emissiveColor;
       let emissive;
       if (typeof rawEmHex === 'string' && /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawEmHex.trim())) {
@@ -385,6 +389,7 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
         metallic,
         roughness,
         ...(clearcoat !== undefined ? { clearcoat } : {}),
+        ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
         ...(emissive !== undefined ? { emissive, emissiveStrength } : {}),
         ...(opacity !== undefined ? { opacity } : {}),
         ...(transmission !== undefined ? { transmission } : {}),

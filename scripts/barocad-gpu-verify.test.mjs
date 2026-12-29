@@ -39,7 +39,7 @@ import {
 } from './barocad-motion-mates.mjs';
 import { resolveTourStepViewSpec, selectTourSpec } from './barocad-tour-verify.mjs';
 import { layoutCalloutLabels } from './barocad-callout-overlay.mjs';
-import { clipMeshByPlane } from './barocad-cpu-render.mjs';
+import { buildStudioPreviewMeshes, clipMeshByPlane } from './barocad-cpu-render.mjs';
 import {
   KEYFRAME_FRACTIONS,
   buildAssemblyTimelinePayload,
@@ -2879,7 +2879,7 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
         SCRIPT_PATH, file, '--out', outDir, '--backend', 'cpu', '--cpu-mode', 'flat', '--size', '120x90', '--views', 'iso',
       ], { encoding: 'utf8' });
       assert.match(stdout, /\[PASS\].*warnings=1/);
-      assert.match(stdout, /warnings:.*surface_emboss projection=wrap/i);
+      assert.match(stdout, /warnings:.*surface_emboss(?:\s+face=\w+)?\s+projection=wrap/i);
       assert.equal(/cylindrical_wrap/i.test(stdout), false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -3029,6 +3029,127 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
       assert.ok(
         Array.isArray(repAmb.diagnostics) && repAmb.diagnostics.some((d) => d.kind === 'unknown_reference'),
         `expected unknown_reference diagnostic on ambiguous CPU --isolate, got ${JSON.stringify(repAmb.diagnostics)}`,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards clearcoat_roughness into CPU studio meshes (incl. paint_face) and eliminates multi-view stale bloom leak (#6076, #6085)', () => {
+    const meshes = buildStudioPreviewMeshes(
+      {
+        render: {
+          bodyAppearances: {
+            b1: { color: '#9a1414', metallic: 0.1, roughness: 0.35, clearcoat: 1.0, clearcoatRoughness: 0.35 },
+            b2: { color: '#9a1414', metallic: 0.1, roughness: 0.35, clearcoat: 1.0 },
+          },
+        },
+        doc: {
+          bodies: { b1: { name: 'satin' }, b2: { name: 'gloss' } },
+          render: {
+            materials: {
+              'barocad:clearcoatRoughness:b1': '0.35',
+              'barocad:faceMaterial:b2:top': 'mirror_top',
+              'barocad:faceMatDef:mirror_top': JSON.stringify({ base: '#9a1414', metalness: 0.1, roughness: 0.35, clearcoat: 1.0, clearcoat_roughness: 0.04 }),
+            },
+          },
+        },
+      },
+      [
+        { key: 'b1', mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2], faces: [] } },
+        {
+          key: 'b2',
+          mesh: {
+            positions: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1],
+            indices: [0, 1, 2, 3, 4, 5],
+            faceOfVertex: [0, 0, 0, 1, 1, 1],
+            faces: [{ index: 0, name: 'top' }, { index: 1, name: 'side' }],
+          },
+        },
+      ],
+      ['#888888'],
+      hexToRgb,
+    );
+    assert.equal(meshes[0]?.clearcoatRoughness, 0.35, 'body clearcoat_roughness must forward into StudioPreviewMesh');
+    assert.ok(meshes.some((m) => m.bodyId === 2 && m.clearcoatRoughness === 0.04), 'paint_face clearcoat_roughness must forward into StudioPreviewMesh');
+    assert.ok(meshes.some((m) => m.bodyId === 2 && m.clearcoatRoughness === undefined), 'omitted clearcoat_roughness must remain undefined');
+
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-cpu-6076-6085-'));
+    try {
+      // #6076 end-to-end: clearcoat_roughness=0.35 vs 0.04 side-by-side spheres must render distinct gloss vs satin contrast.
+      const src6076 = join(tmp, 'ccr.barocad');
+      writeFileSync(src6076, [
+        'material coat_satin base="#9a1414" metalness=0.1 roughness=0.35 clearcoat=1.0 clearcoat_roughness=0.35',
+        'material coat_gloss base="#9a1414" metalness=0.1 roughness=0.35 clearcoat=1.0 clearcoat_roughness=0.04',
+        'part p_satin material=coat_satin:',
+        '  sphere s1 r=20 at=[-24, 0, 0]',
+        'part p_gloss material=coat_gloss:',
+        '  sphere s2 r=20 at=[24, 0, 0]',
+      ].join('\n'), 'utf8');
+      const out6076 = join(tmp, 'out6076');
+      execFileSync(process.execPath, [
+        SCRIPT_PATH, src6076, '--out', out6076, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light',
+        '--render-style', 'studio-warm', '--size', '320x240', '--views', 'iso',
+      ], { encoding: 'utf8', timeout: 120_000 });
+      const img = decodePngToRgba(readFileSync(join(out6076, 'iso.png')));
+      const meanGradBox = (x0, x1, y0, y1) => {
+        let sum = 0;
+        let n = 0;
+        const isRedBody = (x, y) => {
+          const o = (y * img.width + x) * 4;
+          const l = 0.2126 * img.rgba[o] + 0.7152 * img.rgba[o + 1] + 0.0722 * img.rgba[o + 2];
+          const sat = Math.max(img.rgba[o], img.rgba[o + 1], img.rgba[o + 2]) - Math.min(img.rgba[o], img.rgba[o + 1], img.rgba[o + 2]);
+          return !(l > 218 && sat < 14);
+        };
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            if (!isRedBody(x, y) || !isRedBody(x + 1, y) || !isRedBody(x, y + 1)) continue;
+            const o = (y * img.width + x) * 4;
+            const ox = o + 4;
+            const oy = o + img.width * 4;
+            const l = 0.2126 * img.rgba[o] + 0.7152 * img.rgba[o + 1] + 0.0722 * img.rgba[o + 2];
+            const lx = 0.2126 * img.rgba[ox] + 0.7152 * img.rgba[ox + 1] + 0.0722 * img.rgba[ox + 2];
+            const ly = 0.2126 * img.rgba[oy] + 0.7152 * img.rgba[oy + 1] + 0.0722 * img.rgba[oy + 2];
+            sum += Math.hypot(lx - l, ly - l);
+            n++;
+          }
+        }
+        return sum / Math.max(1, n);
+      };
+      const leftGrad = meanGradBox(60, 165, 45, 165);
+      const rightGrad = meanGradBox(155, 265, 80, 200);
+      assert.ok(
+        rightGrad > leftGrad * 1.3,
+        `expected clearcoat_roughness=0.04 right sphere gradient (${rightGrad.toFixed(2)}) > 1.3x satin left (${leftGrad.toFixed(2)}) (#6076)`,
+      );
+
+      // #6085 end-to-end: multi-view iso,front must produce byte-identical front.png to single-view front.
+      const src6085 = join(tmp, 'bloom.barocad');
+      writeFileSync(src6085, [
+        'material m_ivory base="#ede7d6" metalness=0.0 roughness=0.58',
+        'material m_glow base="#ff9f2e" emissive="#ff9f2e" emissive_strength=3.8 roughness=0.2',
+        'material m_dome preset=sapphire_crystal',
+        'part p_dial material=m_ivory:',
+        '  cylinder dial r=44 h=4 axis=x at=[0, 0, 40]',
+        'part p_glow material=m_glow:',
+        '  cylinder glow r=12 h=2 axis=x at=[3.5, 0, 40]',
+        'part p_dome material=m_dome:',
+        '  cylinder dome r=45 h=8 axis=x at=[4.5, 0, 40]',
+      ].join('\n'), 'utf8');
+      const multiDir = join(tmp, 'multi');
+      const singleDir = join(tmp, 'single');
+      execFileSync(process.execPath, [
+        SCRIPT_PATH, src6085, '--out', multiDir, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light',
+        '--render-style', 'studio-warm', '--size', '240x180', '--views', 'iso,front',
+      ], { encoding: 'utf8', timeout: 120_000 });
+      execFileSync(process.execPath, [
+        SCRIPT_PATH, src6085, '--out', singleDir, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light',
+        '--render-style', 'studio-warm', '--size', '240x180', '--views', 'front',
+      ], { encoding: 'utf8', timeout: 120_000 });
+      assert.deepEqual(
+        readFileSync(join(multiDir, 'front.png')),
+        readFileSync(join(singleDir, 'front.png')),
+        'expected multi-view iso,front front.png to match single-view front.png byte-for-byte (#6085)',
       );
     } finally {
       rmSync(tmp, { recursive: true, force: true });

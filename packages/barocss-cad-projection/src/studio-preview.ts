@@ -62,6 +62,8 @@ export interface StudioPreviewMesh {
   readonly roughness?: number;
   /** Optional clearcoat intensity in `[0, 1]` (default `0`). */
   readonly clearcoat?: number;
+  /** Optional clearcoat roughness in `[0.02, 1]` (default `0.08`). */
+  readonly clearcoatRoughness?: number;
   /** Optional linear RGB emissive color in `[0, 1]`. */
   readonly emissive?: readonly [number, number, number];
   /** Optional emissive intensity multiplier (`>= 0`, default `0`). */
@@ -520,6 +522,8 @@ export class ArenaStudioRenderer {
   private bloomTmpR: Float32Array | null = null;
   private bloomTmpG: Float32Array | null = null;
   private bloomTmpB: Float32Array | null = null;
+  private bloomEmZ: Float32Array | null = null;
+  private bloomEmZTmp: Float32Array | null = null;
   private projScratch: Float32Array;
   private smoothNormalScratch: Float32Array;
   private triFaceScratch: Int32Array;
@@ -944,6 +948,9 @@ export class ArenaStudioRenderer {
       const ior = resolveIor(mesh.ior);
       const film = resolveFilm(mesh.film);
       const clearcoat = Number.isFinite(mesh.clearcoat) ? clamp01(mesh.clearcoat!) : 0;
+      const clearcoatRoughness = Number.isFinite(mesh.clearcoatRoughness)
+        ? Math.min(1, Math.max(0.02, mesh.clearcoatRoughness!))
+        : 0.08;
       const emStr = mesh.emissive && Number.isFinite(mesh.emissiveStrength) && mesh.emissiveStrength! > 0
         ? Math.min(20, mesh.emissiveStrength!)
         : 0;
@@ -1237,6 +1244,7 @@ export class ArenaStudioRenderer {
           alpha,
           diffuseScale,
           clearcoat,
+          clearcoatRoughness,
           film,
           emR,
           emG,
@@ -1450,6 +1458,7 @@ export class ArenaStudioRenderer {
     alpha: number,
     diffuseScale: number,
     clearcoat: number,
+    clearcoatRoughness: number,
     film: number,
     emR: number,
     emG: number,
@@ -1827,7 +1836,10 @@ export class ArenaStudioRenderer {
                 const ccKdiff = useSmoothCoat ? Math.max(0, ccNx * keyX + ccNy * keyY + ccNz * keyZ) : kDiff;
                 const ccFdiff = useSmoothCoat ? Math.max(0, ccNx * fillX + ccNy * fillY + ccNz * fillZ) : fDiff;
                 const ccRdiff = useSmoothCoat ? Math.max(0, ccNx * rimX + ccNy * rimY + ccNz * rimZ) : rDiff;
-                const ccAlpha2 = 0.0009;
+                const ccAlpha = clearcoatRoughness <= 0.08
+                  ? Math.max(0.012, 0.030 * (clearcoatRoughness / 0.08))
+                  : Math.min(1.0, 0.030 + (clearcoatRoughness - 0.08) * (clearcoatRoughness - 0.08) * 1.15 + (clearcoatRoughness - 0.08) * 0.12);
+                const ccAlpha2 = ccAlpha * ccAlpha;
                 const ccFr = 0.04 + 0.96 * ccSchlick;
                 const ndothK = ccNx * hx + ccNy * hy + ccNz * hz;
                 const ndothF = ccNx * hfx + ccNy * hfy + ccNz * hfz;
@@ -1849,14 +1861,20 @@ export class ArenaStudioRenderer {
                 const ccRefX = useSmoothCoat ? 2 * ccVdot * ccNx - pvX : refX;
                 const ccRefY = useSmoothCoat ? 2 * ccVdot * ccNy - pvY : refY;
                 const ccRefZ = useSmoothCoat ? 2 * ccVdot * ccNz - pvZ : refZ;
-                sampleStudioEnv(ccRefX, ccRefY, ccRefZ, 0.05, darkTheme, ccEnvOut);
+                const ccEnvRough = clearcoatRoughness <= 0.08
+                  ? Math.max(0.02, clearcoatRoughness * 0.625)
+                  : Math.min(0.95, 0.05 + (clearcoatRoughness - 0.08) * (0.90 / 0.92));
+                sampleStudioEnv(ccRefX, ccRefY, ccRefZ, ccEnvRough, darkTheme, ccEnvOut);
                 const ccEnvLuma = 0.2126 * ccEnvOut.r + 0.7152 * ccEnvOut.g + 0.0722 * ccEnvOut.b;
                 const softboxMask = ccEnvLuma > 1.05 ? Math.min(1, (ccEnvLuma - 1.05) * 1.15) : 0;
                 const ccSoftboxR = Math.max(0, ccEnvOut.r - 0.95) * softboxMask;
                 const ccSoftboxG = Math.max(0, ccEnvOut.g - 0.95) * softboxMask;
                 const ccSoftboxB = Math.max(0, ccEnvOut.b - 0.95) * softboxMask;
+                const ccCardAtten = clearcoatRoughness <= 0.08
+                  ? 1
+                  : Math.pow(clamp01(1 - (clearcoatRoughness - 0.08) / 0.55), 1.6);
                 const ccBaseGain = (0.018 + 0.34 * ccSchlick) * clearcoat;
-                const ccCardGain = (0.14 + 0.42 * ccSchlick) * clearcoat;
+                const ccCardGain = (0.14 + 0.42 * ccSchlick) * clearcoat * ccCardAtten;
                 outR += ccSpec * clearcoat + ccEnvOut.r * ccBaseGain + ccSoftboxR * ccCardGain;
                 outG += ccSpec * clearcoat + ccEnvOut.g * ccBaseGain + ccSoftboxG * ccCardGain;
                 outB += ccSpec * clearcoat + (ccEnvOut.b * ccBaseGain + ccSoftboxB * ccCardGain) * 1.04;
@@ -2634,8 +2652,9 @@ export class ArenaStudioRenderer {
   private applyEmissiveBloomPass(): void {
     const W = this.internalW;
     const H = this.internalH;
-    const { faceBuf, linR, linG, linB, emMask, rBuf, gBuf, bBuf, hdrOut } = this;
+    const { depth, faceBuf, linR, linG, linB, emMask, rBuf, gBuf, bBuf, hdrOut } = this;
     const darkTheme = this.frameCtx.darkTheme;
+    const sceneRadius = this.frameCtx.radius;
     const bw = Math.max(1, W >> 1);
     const bh = Math.max(1, H >> 1);
     const bLen = bw * bh;
@@ -2646,6 +2665,8 @@ export class ArenaStudioRenderer {
       this.bloomTmpR = new Float32Array(bLen);
       this.bloomTmpG = new Float32Array(bLen);
       this.bloomTmpB = new Float32Array(bLen);
+      this.bloomEmZ = new Float32Array(bLen);
+      this.bloomEmZTmp = new Float32Array(bLen);
     }
     const bR = this.bloomR;
     const bG = this.bloomG!;
@@ -2653,9 +2674,16 @@ export class ArenaStudioRenderer {
     const tR = this.bloomTmpR!;
     const tG = this.bloomTmpG!;
     const tB = this.bloomTmpB!;
+    const emZ = this.bloomEmZ!;
+    const emZTmp = this.bloomEmZTmp!;
     bR.fill(0, 0, bLen);
     bG.fill(0, 0, bLen);
     bB.fill(0, 0, bLen);
+    tR.fill(0, 0, bLen);
+    tG.fill(0, 0, bLen);
+    tB.fill(0, 0, bLen);
+    emZ.fill(1e30, 0, bLen);
+    emZTmp.fill(1e30, 0, bLen);
 
     const thresh = 0.65;
     let minBx = bw;
@@ -2688,6 +2716,12 @@ export class ArenaStudioRenderer {
           bR[dstRow + bx] = ar * gain;
           bG[dstRow + bx] = ag * gain;
           bB[dstRow + bx] = ab * gain;
+          let minZ = 1e30;
+          if (m00 !== 0 && depth[i00] < minZ) minZ = depth[i00];
+          if (m01 !== 0 && depth[i01] < minZ) minZ = depth[i01];
+          if (m10 !== 0 && depth[i10] < minZ) minZ = depth[i10];
+          if (m11 !== 0 && depth[i11] < minZ) minZ = depth[i11];
+          emZ[dstRow + bx] = minZ;
           if (bx < minBx) minBx = bx;
           if (bx > maxBx) maxBx = bx;
           if (by < minBy) minBy = by;
@@ -2712,10 +2746,12 @@ export class ArenaStudioRenderer {
         let sb = 0;
         for (let k = -rad; k <= rad; k++) {
           const cx = x0 + k;
-          const idxK = row + (cx < 0 ? 0 : cx >= bw ? bw - 1 : cx);
-          sr += bR[idxK];
-          sg += bG[idxK];
-          sb += bB[idxK];
+          if (cx >= x0 && cx <= x1) {
+            const idxK = row + cx;
+            sr += bR[idxK];
+            sg += bG[idxK];
+            sb += bB[idxK];
+          }
         }
         tR[row + x0] = sr > 0 ? sr * invSpan : 0;
         tG[row + x0] = sg > 0 ? sg * invSpan : 0;
@@ -2723,11 +2759,18 @@ export class ArenaStudioRenderer {
         for (let bx = x0 + 1; bx <= x1; bx++) {
           const subX = bx - rad - 1;
           const addX = bx + rad;
-          const subI = row + (subX < 0 ? 0 : subX);
-          const addI = row + (addX >= bw ? bw - 1 : addX);
-          sr += bR[addI] - bR[subI];
-          sg += bG[addI] - bG[subI];
-          sb += bB[addI] - bB[subI];
+          if (subX >= x0 && subX <= x1) {
+            const subI = row + subX;
+            sr -= bR[subI];
+            sg -= bG[subI];
+            sb -= bB[subI];
+          }
+          if (addX >= x0 && addX <= x1) {
+            const addI = row + addX;
+            sr += bR[addI];
+            sg += bG[addI];
+            sb += bB[addI];
+          }
           tR[row + bx] = sr > 0 ? sr * invSpan : 0;
           tG[row + bx] = sg > 0 ? sg * invSpan : 0;
           tB[row + bx] = sb > 0 ? sb * invSpan : 0;
@@ -2739,10 +2782,12 @@ export class ArenaStudioRenderer {
         let sb = 0;
         for (let k = -rad; k <= rad; k++) {
           const cy = y0 + k;
-          const oK = (cy < 0 ? 0 : cy >= bh ? bh - 1 : cy) * bw + bx;
-          sr += tR[oK];
-          sg += tG[oK];
-          sb += tB[oK];
+          if (cy >= y0 && cy <= y1) {
+            const oK = cy * bw + bx;
+            sr += tR[oK];
+            sg += tG[oK];
+            sb += tB[oK];
+          }
         }
         bR[y0 * bw + bx] = sr > 0 ? sr * invSpan : 0;
         bG[y0 * bw + bx] = sg > 0 ? sg * invSpan : 0;
@@ -2750,18 +2795,54 @@ export class ArenaStudioRenderer {
         for (let by = y0 + 1; by <= y1; by++) {
           const subY = by - rad - 1;
           const addY = by + rad;
-          const subO = (subY < 0 ? 0 : subY) * bw + bx;
-          const addO = (addY >= bh ? bh - 1 : addY) * bw + bx;
-          sr += tR[addO] - tR[subO];
-          sg += tG[addO] - tG[subO];
-          sb += tB[addO] - tB[subO];
+          if (subY >= y0 && subY <= y1) {
+            const subO = subY * bw + bx;
+            sr -= tR[subO];
+            sg -= tG[subO];
+            sb -= tB[subO];
+          }
+          if (addY >= y0 && addY <= y1) {
+            const addO = addY * bw + bx;
+            sr += tR[addO];
+            sg += tG[addO];
+            sb += tB[addO];
+          }
           const dstO = by * bw + bx;
           bR[dstO] = sr > 0 ? sr * invSpan : 0;
           bG[dstO] = sg > 0 ? sg * invSpan : 0;
           bB[dstO] = sb > 0 ? sb * invSpan : 0;
         }
       }
+      // Separable min-filter on emissive emitter depth so foreground opaque occluders (e.g. needle
+      // passing in front of an emissive ring) are cleanly distinguished from surfaces at/behind the emitter (#6085).
+      for (let by = y0; by <= y1; by++) {
+        const row = by * bw;
+        for (let bx = x0; bx <= x1; bx++) {
+          const kx0 = Math.max(x0, bx - rad);
+          const kx1 = Math.min(x1, bx + rad);
+          let mz = 1e30;
+          for (let kx = kx0; kx <= kx1; kx++) {
+            const zVal = emZ[row + kx];
+            if (zVal < mz) mz = zVal;
+          }
+          emZTmp[row + bx] = mz;
+        }
+      }
+      for (let bx = x0; bx <= x1; bx++) {
+        for (let by = y0; by <= y1; by++) {
+          const ky0 = Math.max(y0, by - rad);
+          const ky1 = Math.min(y1, by + rad);
+          let mz = 1e30;
+          for (let ky = ky0; ky <= ky1; ky++) {
+            const zVal = emZTmp[ky * bw + bx];
+            if (zVal < mz) mz = zVal;
+          }
+          emZ[by * bw + bx] = mz;
+        }
+      }
     }
+    const occludeBias = Math.max(0.15, sceneRadius * 0.0025);
+    const occludeSpan = occludeBias * 1.5;
     const hy0 = Math.max(0, y0 << 1);
     const hy1 = Math.min(H - 1, (y1 << 1) + 1);
     const hx0 = Math.max(0, x0 << 1);
@@ -2772,20 +2853,34 @@ export class ArenaStudioRenderer {
       const row = y * W;
       for (let x = hx0; x <= hx1; x++) {
         const bo = bRow + Math.min(bw - 1, x >> 1);
-        const gr = bR[bo];
-        const gg = bG[bo];
-        const gb = bB[bo];
-        const gPeak = gr > gg ? (gr > gb ? gr : gb) : (gg > gb ? gg : gb);
-        if (gPeak > 1e-4) {
+        const gr0 = bR[bo];
+        const gg0 = bG[bo];
+        const gb0 = bB[bo];
+        const gPeak0 = gr0 > gg0 ? (gr0 > gb0 ? gr0 : gb0) : (gg0 > gb0 ? gg0 : gb0);
+        if (gPeak0 > 1e-4) {
           const idx = row + x;
           if (faceBuf[idx] >= 0) {
-            if (gPeak > 0.12 && emMask[idx] === 0) emMask[idx] = 2;
-            if (!darkTheme && emMask[idx] === 0) {
+            const wasEmissive = emMask[idx] !== 0;
+            let fgScale = 1;
+            if (!wasEmissive) {
+              const pixZ = depth[idx];
+              const srcZ = emZ[bo];
+              if (srcZ < 1e29 && pixZ < srcZ - occludeBias) {
+                const occl = clamp01((srcZ - occludeBias - pixZ) / occludeSpan);
+                fgScale = 1 - occl * 0.97;
+              }
+            }
+            const gr = gr0 * fgScale;
+            const gg = gg0 * fgScale;
+            const gb = gb0 * fgScale;
+            const gPeak = gPeak0 * fgScale;
+            if (!wasEmissive && gPeak > 0.12) emMask[idx] = 2;
+            if (!darkTheme && !wasEmissive) {
               const bgLuma = 0.2126 * linR[idx] + 0.7152 * linG[idx] + 0.0722 * linB[idx];
               const tintBlend = clamp01(gPeak * 0.42) * clamp01((bgLuma - 0.30) * 1.4);
-              const nr = gr / gPeak;
-              const ng = gg / gPeak;
-              const nb = gb / gPeak;
+              const nr = gr0 / gPeak0;
+              const ng = gg0 / gPeak0;
+              const nb = gb0 / gPeak0;
               linR[idx] = linR[idx] * (1 - tintBlend * 0.45) + nr * tintBlend * 1.25 + gr * 0.36;
               linG[idx] = linG[idx] * (1 - tintBlend * 0.45) + ng * tintBlend * 1.25 + gg * 0.36;
               linB[idx] = linB[idx] * (1 - tintBlend * 0.45) + nb * tintBlend * 1.25 + gb * 0.36;
@@ -2795,15 +2890,15 @@ export class ArenaStudioRenderer {
               linB[idx] += gb * 0.48;
             }
           } else if (darkTheme) {
-            toneMapHdrRgb(gr * 0.46, gg * 0.46, gb * 0.46, hdrOut);
+            toneMapHdrRgb(gr0 * 0.46, gg0 * 0.46, gb0 * 0.46, hdrOut);
             rBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[rBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.r]);
             gBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[gBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.g]);
             bBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[bBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.b]);
           } else {
-            const halo = (1 - Math.exp(-gPeak * 0.65)) * 0.34;
-            const nr = linearToSrgbByte(gr / gPeak);
-            const ng = linearToSrgbByte(gg / gPeak);
-            const nb = linearToSrgbByte(gb / gPeak);
+            const halo = (1 - Math.exp(-gPeak0 * 0.65)) * 0.34;
+            const nr = linearToSrgbByte(gr0 / gPeak0);
+            const ng = linearToSrgbByte(gg0 / gPeak0);
+            const nb = linearToSrgbByte(gb0 / gPeak0);
             rBuf[idx] = Math.round(rBuf[idx] * (1 - halo) + nr * halo);
             gBuf[idx] = Math.round(gBuf[idx] * (1 - halo) + ng * halo);
             bBuf[idx] = Math.round(bBuf[idx] * (1 - halo) + nb * halo);

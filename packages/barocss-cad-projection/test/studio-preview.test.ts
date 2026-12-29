@@ -1728,3 +1728,148 @@ test('CPU studio wave-6 regressions: ortho top depth-cliff steps/slits (#6042), 
   }
   assert.ok(ghostDiffPx > 400, `expected ghost=true body to differ visually from opaque brass (#6063), got ${ghostDiffPx} px`);
 });
+
+test('CPU studio #6085 & #6076: zero multi-view stale bloom leak, depth-aware foreground occlusion, and clearcoatRoughness gloss vs satin separation', () => {
+  // 1. #6085: Reusing ArenaStudioRenderer across iso -> front views must produce byte-identical front output
+  // with zero stale horizontal bloom streak, and foreground opaque occluders (needle) must stay crisp dark.
+  const dialBrep = createCylinderBrep(44, 4, { center: [0, 0, 0] });
+  const ringBrep = createCylinderBrep(12, 2, { center: [0, 0, 4.5] });
+  const needleBrep = createBoxBrep(2.8, 36, 1.4, { origin: [-1.4, -4, 7.2] });
+  const domeBrep = createCylinderBrep(45, 8, { center: [0, 0, 4.2] });
+  const [dialM, ringM, needleM, domeM] = studioPreviewMeshesFromBreps([dialBrep, ringBrep, needleBrep, domeBrep]);
+  const scene6085 = [
+    { ...dialM, color: [0.76, 0.74, 0.68] as const, metallic: 0.02, roughness: 0.62, bodyId: 1 },
+    { ...ringM, color: [1.0, 0.36, 0.03] as const, emissive: [1.0, 0.36, 0.03] as const, emissiveStrength: 4.0, metallic: 0, roughness: 0.2, bodyId: 2 },
+    { ...needleM, color: [0.025, 0.028, 0.034] as const, metallic: 0.45, roughness: 0.32, bodyId: 3 },
+    { ...domeM, color: [0.96, 0.98, 1.0] as const, metallic: 0, roughness: 0.02, transmission: 0.95, ior: 1.77, bodyId: 4 },
+  ];
+  const isoOpts = { width: 320, height: 240, ssaa: 2 as const, theme: 'light' as const, azimuth: -Math.PI * 0.25, elevation: 0.42, edges: false };
+  const topOpts = { width: 320, height: 240, ssaa: 2 as const, theme: 'light' as const, azimuth: 0, elevation: Math.PI / 2 - 1e-4, up: [0, 1, 0] as const, projection: 'orthographic' as const, fill: 0.78, edges: false };
+
+  const reused = new ArenaStudioRenderer(320, 240, 2);
+  reused.render(scene6085, isoOpts);
+  const reusedTop = reused.render(scene6085, topOpts);
+  const freshTop = new ArenaStudioRenderer(320, 240, 2).render(scene6085, topOpts);
+
+  let staleDiffBytes = 0;
+  for (let i = 0; i < reusedTop.rgba.length; i++) {
+    if (reusedTop.rgba[i] !== freshTop.rgba[i]) staleDiffBytes++;
+  }
+  assert.equal(staleDiffBytes, 0, `expected reused ArenaStudioRenderer iso->top to match fresh render byte-for-byte (#6085), got ${staleDiffBytes} diff bytes`);
+
+  // Foreground opaque needle in front of the emissive ring must resist bloom washout compared to no-glow baseline.
+  const noGlowScene = scene6085.map((m, idx) => (idx === 1 ? { ...m, emissive: undefined, emissiveStrength: 0 } : m));
+  const noGlowTop = new ArenaStudioRenderer(320, 240, 2).render(noGlowScene, topOpts);
+  let needleDeltaSum = 0;
+  let needleWarmMax = 0;
+  let needlePx = 0;
+  for (let y = 114; y <= 126; y++) {
+    for (let x = 159; x <= 161; x++) {
+      const o = (y * 320 + x) * 4;
+      const lGlow = 0.2126 * freshTop.rgba[o] + 0.7152 * freshTop.rgba[o + 1] + 0.0722 * freshTop.rgba[o + 2];
+      const lBase = 0.2126 * noGlowTop.rgba[o] + 0.7152 * noGlowTop.rgba[o + 1] + 0.0722 * noGlowTop.rgba[o + 2];
+      needleDeltaSum += Math.max(0, lGlow - lBase);
+      const warm = freshTop.rgba[o] - freshTop.rgba[o + 2];
+      if (warm > needleWarmMax) needleWarmMax = warm;
+      needlePx++;
+    }
+  }
+  const needleMeanDelta = needleDeltaSum / Math.max(1, needlePx);
+  assert.ok(
+    needleMeanDelta < 28 && needleWarmMax < 45,
+    `expected foreground needle over emissive ring to resist bloom washout (delta=${needleMeanDelta.toFixed(1)}, maxWarm=${needleWarmMax})`,
+  );
+
+  // 2. #6076: clearcoatRoughness modulates specular highlight sharpness & reflection contrast (0.04 mirror vs 0.35 satin).
+  const makeUvSphere = (r: number, segU = 40, segV = 24) => {
+    const pos: number[] = [];
+    const norm: number[] = [];
+    const ind: number[] = [];
+    for (let v = 0; v <= segV; v++) {
+      const phi = (v / segV) * Math.PI;
+      const sinP = Math.sin(phi);
+      const cosP = Math.cos(phi);
+      for (let u = 0; u <= segU; u++) {
+        const theta = (u / segU) * Math.PI * 2;
+        const nx = sinP * Math.cos(theta);
+        const ny = sinP * Math.sin(theta);
+        const nz = cosP;
+        pos.push(nx * r, ny * r, nz * r);
+        norm.push(nx, ny, nz);
+      }
+    }
+    const stride = segU + 1;
+    for (let v = 0; v < segV; v++) {
+      for (let u = 0; u < segU; u++) {
+        const a = v * stride + u;
+        const b = a + stride;
+        ind.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+    return {
+      positions: new Float32Array(pos),
+      normals: new Float32Array(norm),
+      indices: new Uint32Array(ind),
+      faceOfVertex: new Int32Array(pos.length / 3),
+    };
+  };
+  const sphereGeo = makeUvSphere(20);
+  const measureSphereHighlight = (clearcoatRoughness?: number) => {
+    const res = renderStudioPreviewRgba(
+      [{
+        ...sphereGeo,
+        color: [0.42, 0.025, 0.025],
+        metallic: 0.1,
+        roughness: 0.35,
+        clearcoat: 1.0,
+        ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
+        bodyId: 1,
+      }],
+      { width: 200, height: 200, ssaa: 1, theme: 'light', edges: false, groundShadow: false, includeMask: true },
+    );
+    let gradSum = 0;
+    let gradN = 0;
+    let brightPx = 0;
+    for (let y = 1; y < 199; y++) {
+      for (let x = 1; x < 199; x++) {
+        const i = (y * 200 + x) * 4;
+        if (res.mask![i] < 128) continue;
+        const l = 0.2126 * res.rgba[i] + 0.7152 * res.rgba[i + 1] + 0.0722 * res.rgba[i + 2];
+        if (l > 175) brightPx++;
+        const ir = i + 4;
+        const id = i + 200 * 4;
+        if (res.mask![ir] > 127 && res.mask![id] > 127) {
+          const lr = 0.2126 * res.rgba[ir] + 0.7152 * res.rgba[ir + 1] + 0.0722 * res.rgba[ir + 2];
+          const ld = 0.2126 * res.rgba[id] + 0.7152 * res.rgba[id + 1] + 0.0722 * res.rgba[id + 2];
+          gradSum += Math.hypot(lr - l, ld - l);
+          gradN++;
+        }
+      }
+    }
+    return { meanGrad: gradSum / Math.max(1, gradN), brightPx };
+  };
+
+  const glossy04 = measureSphereHighlight(0.04);
+  const default08 = measureSphereHighlight(undefined);
+  const satin35 = measureSphereHighlight(0.35);
+  assert.ok(
+    glossy04.meanGrad > satin35.meanGrad * 1.4,
+    `expected clearcoatRoughness=0.04 reflection gradient (${glossy04.meanGrad.toFixed(2)}) > 1.4x satin 0.35 (${satin35.meanGrad.toFixed(2)}) (#6076)`,
+  );
+  assert.ok(
+    glossy04.brightPx > satin35.brightPx * 1.4,
+    `expected clearcoatRoughness=0.04 bright highlight coverage (${glossy04.brightPx}) > 1.4x satin 0.35 (${satin35.brightPx}) (#6076)`,
+  );
+  assert.ok(
+    default08.meanGrad >= satin35.meanGrad && default08.meanGrad <= glossy04.meanGrad + 0.5,
+    `expected default clearcoatRoughness=0.08 gradient (${default08.meanGrad.toFixed(2)}) between satin (${satin35.meanGrad.toFixed(2)}) and glossy (${glossy04.meanGrad.toFixed(2)})`,
+  );
+  // Non-finite and out-of-range clearcoatRoughness values must clamp safely without NaN/crash.
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 5]) {
+    const safe = renderStudioPreviewRgba(
+      [{ ...sphereGeo, color: [0.42, 0.025, 0.025], clearcoat: 1.0, clearcoatRoughness: bad, bodyId: 1 }],
+      { width: 64, height: 64, ssaa: 1, theme: 'light', edges: false, groundShadow: false },
+    );
+    assert.ok(safe.visiblePixels > 200, `expected finite render for clearcoatRoughness=${bad}`);
+  }
+});
