@@ -3095,9 +3095,7 @@ test('hollow_fill rejects missing/unknown/consumed tank, invalid bounds, non-fin
     ['box t size=[40,40,40]\nhollow_fill f tank=t wall=5 fill_ratio=0.5 corner_r=20', /exceeds fluid solid bounds/i],
     ['box t size=[40,40,40]\nhollow_fill f tank=t wall=NaN', /wall|finite|NaN/i],
     ['box t size=[40,40,40]\nhollow_fill f tank=t bogus=1', /unknown|bogus|unsupported/i],
-    ['cylinder hcyl r=20 h=60 axis=x\nhollow_fill f tank=hcyl wall=2 fill_ratio=0.5', /upright Z-aligned/i],
-    ['cylinder hcyl r=20 h=60 axis=y\nhollow_fill f tank=hcyl wall=2 fill_ratio=0.5', /upright Z-aligned/i],
-    ['box t size=[40,40,40] rot=[30,0,0]\nhollow_fill f tank=t wall=2 fill_ratio=0.5', /non-Z rotation/i],
+    ['sketch p on xz:\n  polygon [[0,0],[20,0],[15,15],[0,10]]\nextrude t from p depth=30\nhollow_fill f tank=t wall=2 fill_ratio=0.5', /circle \(cylinder\) and rectangle \(box\)/i],
   ] as const;
   for (const [script, pattern] of badScripts) {
     const res = compileBarocad(script);
@@ -3401,4 +3399,44 @@ test('Sketch Wave 1 adversarial validation refusals and prompt coverage', () => 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('hole_pattern '));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
+
+test('#5862/#5863/#5857 diagnostics classify parent, missing surface face, hollow_fill, and path bend_r accurately', () => {
+  const d5862 = classifyBarocadError(
+    'Line 4: offset_face failed on "b1": [BAD_VALUE] Offset face: the parent must be Draft, a drafted extrusion, a box, a supported straight polygon extrusion, a supported through-hole plate, or a previous face offset.',
+    { statement: 'offset_face b1 face=top d=6' },
+  );
+  assert.equal(d5862.kind, 'geometry_refused');
+  assert.equal(d5862.remediation?.action, 'adjust_value');
+  assert.notEqual(d5862.remediation?.action, 'reduce_50');
+
+  const d5863 = classifyBarocadError(
+    'Line 7: offset_surface failed on "sk1": [n3] offset surface: face "n1.face1+n2.ext0" does not exist on source body',
+    { statement: 'offset_surface sk1 d=3 as sk1_off' },
+  );
+  assert.equal(d5863.kind, 'unknown_reference');
+  assert.equal(d5863.brokenRef?.refKind, 'face');
+  assert.equal(d5863.brokenRef?.missingRef, 'n1.face1+n2.ext0');
+  assert.equal(d5863.remediation?.action, 'replace_reference');
+
+  const d5857Orient = classifyBarocadError(
+    'Line 5: hollow_fill requires an upright Z-aligned tank; "sight_tube" is extruded along [1.00, 0.00, 0.00]',
+  );
+  assert.equal(d5857Orient.kind, 'geometry_refused');
+  assert.equal(d5857Orient.remediation?.action, 'adjust_value');
+
+  const d5857Bend = classifyBarocadError(
+    'Line 49: path bend_r: segment adjacent to vertex 1 is too short for a non-self-intersecting bend (effective radius 3.60 mm <= minimum 4.00 mm)',
+  );
+  assert.equal(d5857Bend.kind, 'geometry_refused');
+  assert.equal(d5857Bend.remediation?.parameter, 'bend_r');
+
+  assert.equal(classifyBarocadError('Unknown tank body "nope" in hollow_fill').kind, 'unknown_reference');
+  assert.equal(classifyBarocadError('hollow_fill wall must be a finite number > 0 (got -2)').kind, 'invalid_params');
+
+  const thickWallRes = compileBarocad('cylinder sight_tube d=28 h=50 at=[0,0,20] axis=x\nhollow_fill coolant tank=sight_tube wall=15 fill_ratio=0.5');
+  assert.equal(thickWallRes.ok, false);
+  if (!thickWallRes.ok) {
+    assert.equal(thickWallRes.diagnostic?.kind, 'geometry_refused');
+  }
 });

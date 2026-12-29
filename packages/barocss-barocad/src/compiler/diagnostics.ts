@@ -552,7 +552,7 @@ export function classifyBarocadError(
     };
   }
   const unkRefMatch = msg.match(
-    /\bUnknown\s+(anchor|body|sketch|material|part|subassembly|plane|identifier)\s+"([^"]+)"/i,
+    /\bUnknown\s+(?:tank\s+)?(anchor|body|sketch|material|part|subassembly|plane|identifier)\s+"([^"]+)"/i,
   );
   if (unkRefMatch) {
     const refKind = unkRefMatch[1].toLowerCase() as BarocadBrokenRefKind;
@@ -634,7 +634,7 @@ export function classifyBarocadError(
     }
   }
   if (
-    /\b(must be (?:positive|non-negative|finite|greater|less|between|an? (?:integer|positive))|Expected (?:finite|positive|integer|number|boolean)|out of range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite)|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b/i.test(msg)
+    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite)|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b/i.test(msg)
   ) {
     const parameter = extractInvalidParamName(msg, loc.statement);
     return {
@@ -791,6 +791,62 @@ export function classifyBarocadError(
       remediation: {
         action: 'adjust_value',
         hint: 'Keep all profile radial coordinates >= 0 so the sketch does not cross the revolve axis.',
+      },
+    };
+  }
+  if (/\bOffset face:\s*the parent must be\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Apply offset_face to a supported solid parent (box, drafted extrusion, straight polygon extrusion, through-hole plate, split/shell/boolean derived solid, or a previous offset_face).',
+      },
+    };
+  }
+  const missingOffsetSurfFace = msg.match(/\boffset surface:\s*face\s+"([^"]+)"\s+does not exist on source body\b/i);
+  if (missingOffsetSurfFace) {
+    return {
+      kind: 'unknown_reference',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      brokenRef: {
+        refKind: 'face',
+        missingRef: missingOffsetSurfFace[1],
+        featureKind: 'offset_surface',
+        candidates: [],
+      },
+      remediation: {
+        action: 'replace_reference',
+        hint: 'Select an existing native face name on the source surface body (or omit face=/faces= to offset all faces).',
+      },
+    };
+  }
+  if (/\bpath\s+[^:]+:\s*segment adjacent to vertex\s+\d+\s+is too short\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'bend_r',
+        hint: 'Reduce bend_r/corner_r or lengthen the adjacent path segments so the bend fits without self-intersection.',
+      },
+    };
+  }
+  if (/\bhollow_fill\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Adjust hollow_fill tank geometry, wall/clearance inset, corner_r, or fill_ratio so a valid fluid cavity remains inside the tank.',
       },
     };
   }

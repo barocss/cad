@@ -14877,3 +14877,171 @@ test('Sketch Wave 1 R2 regressions: equation_curve param cache isolation, 2*PI p
     assert.ok(Math.abs(vpComp.evalResult!.bodies[1].volume! - exp2) < 1e-2);
   }
 });
+
+test('#5862 offset_face works on translated, rotated, and chained rigid-wrapped solids with exact volume and round-trip', () => {
+  const cases: readonly [string, string, number][] = [
+    [
+      'translated box top +6',
+      'part direct_ops:\n  box b1 size=[40, 30, 20] at=[0, 0, 10]\n  offset_face b1 face=top d=6',
+      40 * 30 * 26,
+    ],
+    [
+      'translated + rotZ(30) box top +6',
+      'part direct_ops:\n  box b1 size=[40, 30, 20] at=[10, -5, 20] rot=[0, 0, 30]\n  offset_face b1 face=top d=6',
+      40 * 30 * 26,
+    ],
+    [
+      'translated + rotX(90) box world top +6',
+      'part direct_ops:\n  box b1 size=[40, 30, 20] at=[10, -5, 20] rot=[90, 0, 0]\n  offset_face b1 face=top d=6',
+      40 * 36 * 20,
+    ],
+    [
+      'chained same-wall front +5 then -2 on rotated+translated box',
+      'part direct_ops:\n  box b1 size=[40, 30, 20] at=[10, -5, 20] rot=[0, 0, 30]\n  offset_face b1 face=front d=5\n  offset_face b1 face=front d=-2',
+      43 * 30 * 20,
+    ],
+    [
+      'interleaved offset_face -> transform -> offset_face',
+      'part direct_ops:\n  box b1 size=[40, 30, 20]\n  offset_face b1 face=top d=6\n  transform b1 rot=[0, 0, 30] at=[10, -5, 20]\n  offset_face b1 face=front d=4',
+      44 * 30 * 26,
+    ],
+    [
+      'translated straight polygon extrusion wall offset',
+      'part direct_ops:\n  sketch p on xy:\n    polygon [[0,0],[30,0],[30,20],[10,20],[0,10]]\n  extrude b1 from p depth=10 at=[5,5,10]\n  offset_face b1 face=right d=4',
+      6700,
+    ],
+  ];
+  for (const [label, src, expectedVol] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5862 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1, `#5862 [${label}] bodyCount`);
+    const relErr = Math.abs((res.totalVolumeMm3 ?? 0) - expectedVol) / expectedVol;
+    assert.ok(relErr <= 1e-6, `#5862 [${label}] vol=${res.totalVolumeMm3} expected=${expectedVol} relErr=${relErr}`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5862 [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+});
+
+test('#5863 extend_surface -> offset_surface -> thicken handles G1-merged composite face tags and round-trips', () => {
+  const allFacesSrc = [
+    'part surf_ops:',
+    '  sketch sp on xz:',
+    '    path [[-30, 0], [0, 18], [30, 0]] corner_r=10',
+    '  surface_extrude sk1 from sp depth=40 symmetric=true',
+    '  extend_surface sk1 d=8 side=u-max mode=natural',
+    '  offset_surface sk1 d=3 as sk1_off',
+    '  thicken sk1_off t=2.0 dir=out as solid_shell',
+  ].join('\n');
+  const mergedExplicitSrc = [
+    'part surf_ops:',
+    '  sketch sp on xz:',
+    '    path [[-30, 0], [0, 18], [30, 0]] corner_r=10',
+    '  surface_extrude sk1 from sp depth=40 symmetric=true',
+    '  extend_surface sk1 d=8 side=u-max mode=natural',
+    '  offset_surface sk1 d=3 face="n1.face1+n2.ext0" as sk1_off',
+    '  thicken sk1_off t=2.0 dir=out as solid_shell',
+  ].join('\n');
+  const singleSubfaceSrc = [
+    'part surf_ops:',
+    '  sketch sp on xz:',
+    '    path [[-30, 0], [0, 18], [30, 0]] corner_r=10',
+    '  surface_extrude sk1 from sp depth=40 symmetric=true',
+    '  extend_surface sk1 d=8 side=u-max mode=natural',
+    '  offset_surface sk1 d=3 face="n1.face1" as sk1_off',
+    '  thicken sk1_off t=2.0 dir=out as solid_shell',
+  ].join('\n');
+  const doubleExtendSrc = [
+    'part surf_ops:',
+    '  sketch sp on xz:',
+    '    path [[-30, 0], [0, 18], [30, 0]] corner_r=10',
+    '  surface_extrude sk1 from sp depth=40 symmetric=true',
+    '  extend_surface sk1 d=8 side=u-max mode=natural',
+    '  extend_surface sk1 d=5 side=u-max mode=linear',
+    '  offset_surface sk1 d=3 as sk1_off',
+    '  thicken sk1_off t=2.0 dir=out as solid_shell',
+  ].join('\n');
+
+  const rAll = verifyBarocadScript(allFacesSrc, { strictBrep: true, checkRoundTrip: true });
+  const rMerged = verifyBarocadScript(mergedExplicitSrc, { strictBrep: true, checkRoundTrip: true });
+  const rSingle = verifyBarocadScript(singleSubfaceSrc, { strictBrep: true, checkRoundTrip: true });
+  const rDouble = verifyBarocadScript(doubleExtendSrc, { strictBrep: true, checkRoundTrip: true });
+  for (const [label, r] of [['all', rAll], ['merged', rMerged], ['single', rSingle], ['double', rDouble]] as const) {
+    assert.equal(r.ok, true, `#5863 [${label}] failed: ${r.errors.join('; ')}`);
+    assert.ok((r.totalVolumeMm3 ?? 0) > 1000, `#5863 [${label}] positive solid volume`);
+    assert.ok((r.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5863 [${label}] rtErr=${r.roundTripVolRelErr}`);
+  }
+  // Extending by 8 mm over depth=40 and thickening t=2 adds exactly 40 * 8 * 2 = 640 mm^3.
+  assert.ok(Math.abs(((rMerged.totalVolumeMm3 ?? 0) - (rSingle.totalVolumeMm3 ?? 0)) - 640) <= 1e-3);
+});
+
+test('#5857 hollow_fill supports horizontal (axis=x/y), tilted, and rotated box tanks with exact volume and zero clearance overlap', () => {
+  const rIn = 14 - 2.9;
+  const hIn = 50 - 5.8;
+  const hLiq = 2 * rIn * 0.62;
+  const cylSegArea = rIn * rIn * Math.acos((rIn - hLiq) / rIn) - (rIn - hLiq) * Math.sqrt(2 * rIn * hLiq - hLiq * hLiq);
+  const tankCylVol = Math.PI * 14 * 14 * 50;
+
+  const cases: readonly [string, string, number | null, boolean][] = [
+    [
+      'axis=x solid cylinder',
+      'material glass_mat base="#e8f4ff" metalness=0.0 roughness=0.04 transmission=0.90 ior=1.50\nmaterial coolant_mat base="#28b8e8" metalness=0.0 roughness=0.14 transmission=0.65 ior=1.33\ncylinder sight_tube d=28 h=50 at=[0,0,20] axis=x material=glass_mat\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.62 material=coolant_mat',
+      cylSegArea * hIn + tankCylVol,
+      false,
+    ],
+    [
+      'axis=y solid cylinder',
+      'cylinder sight_tube d=28 h=50 at=[10,-5,20] axis=y\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.62',
+      cylSegArea * hIn + tankCylVol,
+      false,
+    ],
+    [
+      'axis=z upright cylinder regression',
+      'cylinder sight_tube d=28 h=50 at=[0,0,25]\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.62',
+      Math.PI * rIn * rIn * hIn * 0.62 + tankCylVol,
+      false,
+    ],
+    [
+      'tilted cylinder rot=[0,35,20] fill=0.5',
+      'cylinder sight_tube d=28 h=50 at=[0,0,30] rot=[0,35,20]\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.5',
+      Math.PI * rIn * rIn * hIn * 0.5 + tankCylVol,
+      false,
+    ],
+    [
+      'horizontal rotated box tank',
+      'box btank size=[60,40,30] at=[0,0,35] rot=[90,0,0]\nhollow_fill water tank=btank wall=2.0 clearance=0.5 fill_ratio=0.4',
+      (60 - 5) * (40 - 5) * (30 - 5) * 0.4 + 60 * 40 * 30,
+      false,
+    ],
+    [
+      'shelled axis=x cylinder zero interference',
+      'cylinder sight_tube d=28 h=50 at=[0,0,20] axis=x\nshell sight_tube t=2.5\nhollow_fill coolant tank=sight_tube wall=2.5 fill_ratio=0.62',
+      null,
+      true,
+    ],
+    [
+      'shelled tilted box rot=[30,20,15] zero interference',
+      'box btank size=[60,40,30] at=[0,0,35] rot=[30,20,15]\nshell btank t=2.0\nhollow_fill water tank=btank wall=2.0 clearance=0.4 fill_ratio=0.4',
+      null,
+      true,
+    ],
+  ];
+
+  for (const [label, src, expectedVol, checkClr] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5857 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 2, `#5857 [${label}] bodyCount`);
+    if (expectedVol !== null) {
+      const relErr = Math.abs((res.totalVolumeMm3 ?? 0) - expectedVol) / expectedVol;
+      assert.ok(relErr <= 1e-6, `#5857 [${label}] vol=${res.totalVolumeMm3} expected=${expectedVol} relErr=${relErr}`);
+    }
+    if (checkClr) {
+      const compiled = compileBarocad(src);
+      assert.equal(compiled.ok, true, `#5857 [${label}] compile for clearance`);
+      if (compiled.ok) {
+        const rep = analyzeBarocadAssemblyClearance(compiled);
+        assert.equal(rep.hasInterference, false, `#5857 [${label}] unexpected interference: ${JSON.stringify(rep.overlappingPairs)}`);
+        assert.equal(rep.totalInterferenceVolumeMm3, 0, `#5857 [${label}] non-zero interference volume`);
+      }
+    }
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5857 [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+});

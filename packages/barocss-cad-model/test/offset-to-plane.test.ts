@@ -168,3 +168,40 @@ test('an original triangular wall binds to a donor through the same revision-pin
   assert.equal(moved.nodes[5], feature);
   assert.equal(evaluated(moved).find(body => body.key === 'b5')?.volume, 1470);
 });
+
+test('#5862 directFaceDocumentProblem admits distance offset-face on translated/rotated boxes and refuses to-plane', () => {
+  let base = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] });
+  base = withNode(base, { kind: 'extrude', sketch: 0, height: 20 });
+  base = withNode(base, { kind: 'rotate', parent: { node: 1, side: 'solid' }, axis: 'z', angle: 30, pivot: [0, 0, 0] });
+  base = withNode(base, { kind: 'translate', parent: { node: 2, side: 'solid' }, offset: [10, -5, 20] });
+  const distDoc = withNode(base, {
+    kind: 'offset-face',
+    parent: { node: 3, side: 'solid' },
+    faces: ['n1.top'],
+    distance: 6,
+    sigs: { 'n1.top': { k: 'plane', p: [10, -5, 40], d: [0, 0, 1], s: 1200 } },
+  });
+  assert.equal(offsetFaceDocumentProblem(distDoc), null);
+  const built = evaluated(distDoc);
+  const vol = built.find(body => body.key === 'b4')?.volume ?? NaN;
+  assert.ok(Math.abs(vol - 40 * 30 * 26) < 1e-6, `expected 31200, got ${vol}`);
+
+  // To-plane offset on a transformed parent must still be refused cleanly.
+  let refDoc = withNode(base, { kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] });
+  refDoc = withNode(refDoc, { kind: 'extrude', sketch: 4, from: 40, height: 5 });
+  const toPlaneDoc = withNode(refDoc, {
+    kind: 'offset-face',
+    parent: { node: 3, side: 'solid' },
+    faces: ['n1.top'],
+    sigs: { 'n1.top': { k: 'plane', p: [10, -5, 40], d: [0, 0, 1], s: 1200 } },
+    target: {
+      body: { node: 5, side: 'solid' },
+      feature: 'n5',
+      face: 'n5.bottom',
+      normal: [0, 0, -1],
+      localAnchor: [0, 0, 40],
+      localSupport: -40,
+    },
+  });
+  assert.match(offsetFaceDocumentProblem(toPlaneDoc) ?? '', /transformed parent needs a signed distance/i);
+});

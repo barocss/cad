@@ -107,9 +107,33 @@ test('the native API restricts this wall route to the original rectangular Extru
   for (const change of [
     { id: 'change', kind: 'translate', target: 'box', offset: [5, 0, 0] },
     { id: 'change', kind: 'rotate', target: 'box', axis: 'z', angle: 90 },
-    { id: 'change', kind: 'offset-face', target: 'box', face: 'box.top', distance: 2 },
   ]) {
     const d = document(); d.features.splice(2, 0, change); d.features.at(-1).target = 'change';
+    const moved = evaluateCadPart(d).outputs.at(-1).brep;
+    assert.equal(checkBrep(moved, { strict: true }).valid, true);
+    close(brepMassProperties(moved, 1).volume, 40 * 32 * 20, `${change.kind}-wrapped box wall offset volume`, 1e-7);
+    if (change.kind === 'translate') {
+      close(Math.min(...moved.vertices.map(v => v.point[0])), 5, 'translated box x_min', 1e-9);
+      close(Math.min(...moved.vertices.map(v => v.point[1])), -2, 'translated box offset side0 y_min', 1e-9);
+    } else {
+      close(Math.max(...moved.vertices.map(v => v.point[0])), 2, 'rotated 90deg box offset side0 x_max', 1e-9);
+    }
+  }
+  const chained = document();
+  chained.features.splice(2, 0,
+    { id: 'rot', kind: 'rotate', target: 'box', axis: 'z', angle: 30 },
+    { id: 'tr', kind: 'translate', target: 'rot', offset: [10, -5, 20] },
+    { id: 'off1', kind: 'offset-face', target: 'tr', face: 'box.side0', distance: 5 },
+  );
+  chained.features.at(-1).target = 'off1';
+  chained.features.at(-1).distance = -2;
+  const chainedBrep = evaluateCadPart(chained).outputs.at(-1).brep;
+  assert.equal(checkBrep(chainedBrep, { strict: true }).valid, true);
+  close(brepMassProperties(chainedBrep, 1).volume, 40 * 33 * 20, 'chained rotated+translated same-wall box offset', 1e-7);
+  {
+    const d = document();
+    d.features.splice(2, 0, { id: 'change', kind: 'offset-face', target: 'box', face: 'box.top', distance: 2 });
+    d.features.at(-1).target = 'change';
     assert.doesNotThrow(() => evaluateCadPart({ ...d, features: d.features.slice(0, -1) }));
     assert.throws(() => evaluateCadPart(d), error => ['GEOMETRY', 'CAPABILITY'].includes(error.code));
   }
