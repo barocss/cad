@@ -33,6 +33,7 @@ import {
   buildFaceDomeSolid, extractPlanarFacesLoop2D, FaceDomeError,
   type FaceDomeDirection, type FaceDomeShape,
 } from '../features/face-dome.js';
+import { extractPlanarFaceRegion2D } from '../features/cell-grid-custom.js';
 import {
   buildSingleCrushRibBrep, CrushRibError,
   type CrushRibProfile,
@@ -885,9 +886,17 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         let built: { brep: Brep; faceArea: number };
         try {
           const loop2D = extractPlanarFacesLoop2D(brep, domeFaces.map(fc => fc.id), o, e1, e2);
+          const exactRegion = domeFaces.length === 1
+            ? extractPlanarFaceRegion2D(brep, domeFaces[0], { origin: o, e1, e2, n })
+            : null;
+          const exactLineArcs = exactRegion && exactRegion.holes.length === 0
+            && exactRegion.outer.every(s => s.kind === 'line' || s.kind === 'arc')
+            ? exactRegion.outer as readonly Extract<typeof exactRegion.outer[number], { kind: 'line' | 'arc' }>[]
+            : undefined;
           built = buildFaceDomeSolid({
             id: at,
             boundary2D: loop2D,
+            ...(exactLineArcs ? { boundarySegments2D: exactLineArcs } : {}),
             height,
             shape,
             direction,

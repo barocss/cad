@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { evaluateCadPart, splitFaceAlongCurve, splitFaceAlongIsocline, brepFromPrismatic, prismaticFromProfile, revolveProfile, sewSolid, checkBrep, brepMassProperties, brepSurfaceArea, evaluateSurface, curveEvaluator, curveDomain, surfaceDomain, surfaceIsoclines } from '../dist/index.js';
+import { evaluateCadPart, splitFaceAlongCurve, splitFaceAlongIsocline, projectCurvesOntoFaces, ProjectCurveError, exportStep, importStep, brepFromPrismatic, prismaticFromProfile, revolveProfile, sewSolid, checkBrep, brepMassProperties, brepSurfaceArea, evaluateSurface, curveEvaluator, curveDomain, surfaceDomain, surfaceIsoclines } from '../dist/index.js';
+import { projectBrepHiddenLines } from '../dist/brep/brep-hidden-line.js';
 import { surfaceD1Near } from '../dist/nurbs/surfaces/surface-closest.js';
 import { traceSurfaceScalarZero } from '../dist/nurbs/surfaces/surface-isocline.js';
 import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
@@ -454,4 +455,189 @@ test('#5209: doubly-closed full torus (4 corners at one seam point), anti-aliase
       }
     }
   }
+});
+
+test('#6031: splitFaceAlongCurve with custom names preserves relation=split lineage and visible parting seams on SubD hulls (plus nested re-split, SE(3) rotation, and miss refusal)', () => {
+  const makeSubdBoxCage = (w, d, h) => {
+    const x = w / 2, y = d / 2, z = h / 2;
+    return {
+      positions: [
+        -x, -y, -z, x, -y, -z, x, y, -z, -x, y, -z,
+        -x, -y, z, x, -y, z, x, y, z, -x, y, z,
+      ],
+      faces: [
+        [0, 3, 2, 1], [4, 5, 6, 7],
+        [0, 1, 5, 4], [2, 3, 7, 6],
+        [0, 4, 7, 3], [1, 2, 6, 5],
+      ],
+    };
+  };
+
+  // 1. Exact #6031 Case 1 SubD hull (110x64x34 at [0,0,17], level=2) + projected S-curve split with custom names
+  const baseEval = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'n0', kind: 'subd', cage: makeSubdBoxCage(110, 64, 34), steps: 2 },
+      { id: 'n1', kind: 'translate', target: 'n0', offset: [0, 0, 17] },
+    ],
+  });
+  const baseBrep = baseEval.outputs[0].brep;
+  assert.equal(checkBrep(baseBrep, { strict: true }).valid, true);
+  const baseFaceCount = baseBrep.faces.length;
+  const baseVol = volume(baseBrep);
+  const sCurve = {
+    kind: 'curve',
+    id: 's0',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[-60, 0, 16], [0, -20, 28], [60, 0, 16]],
+    weights: [1, 1, 1],
+  };
+
+  // Unsplit SubD hull has 0 non-silhouette visible interior edge curves in top hidden-line view
+  const baseHlr = projectBrepHiddenLines([baseBrep], { toward: [0, 0, 1], up: [1, 0, 0] });
+  const baseEdgeCount = baseHlr.edges.filter(e => e.kind !== 'silhouette' && !e.tangent && e.pieces.some(p => p.visible)).length;
+  assert.equal(baseEdgeCount, 0, `unsplit smooth SubD hull should have 0 visible interior edge lines, got ${baseEdgeCount}`);
+
+  let cur = baseBrep;
+  let splitCount = 0;
+  for (let fi = 0; fi < baseBrep.faces.length; fi++) {
+    const f = baseBrep.faces[fi];
+    let proj;
+    try {
+      proj = projectCurvesOntoFaces({
+        id: `p_${fi}`,
+        brep: cur,
+        faces: [f.name],
+        curves: [sCurve],
+        mode: 'along-direction',
+        direction: [0, 0, 1],
+      });
+    } catch (err) {
+      assert.ok(err instanceof ProjectCurveError);
+      continue;
+    }
+    const res = splitFaceAlongCurve(cur, f.name, proj.curves, {
+      id: `sp_${splitCount}`,
+      names: [`${f.name}_a`, `${f.name}_b`],
+    });
+    cur = res.brep;
+    splitCount++;
+  }
+  assert.ok(splitCount >= 8, `expected >= 8 intersected SubD faces to split, got ${splitCount}`);
+  assert.equal(cur.faces.length, baseFaceCount + splitCount);
+  assert.equal(checkBrep(cur, { strict: true }).valid, true);
+  near(volume(cur), baseVol, 1e-6, 'SubD split-face preserves volume');
+
+  // Lineage must record relation='split' for every custom-named split face (never deleted+generated)
+  const splitEntries = (cur.lineage?.entries ?? []).filter(
+    e => e.entityKind === 'face' && e.opKind === 'split-face' && e.relation === 'split',
+  );
+  assert.equal(splitEntries.length, splitCount, `expected ${splitCount} split-face relation='split' lineage entries, got ${splitEntries.length}`);
+  assert.ok(splitEntries.every(e => e.sourceEntityIds.length === 1 && e.targetEntityIds.length === 2));
+
+  // Hidden-line projection must emit visible split-seam edges along the S-curve (while keeping unsplit SubD seams hidden)
+  const splitHlr = projectBrepHiddenLines([cur], { toward: [0, 0, 1], up: [1, 0, 0] });
+  const visibleSplitEdges = splitHlr.edges.filter(e => e.kind !== 'silhouette' && !e.tangent && e.pieces.some(p => p.visible));
+  assert.ok(visibleSplitEdges.length >= 4, `expected visible top split-seam edges along S-curve, got ${visibleSplitEdges.length}`);
+
+  // STEP roundtrip preserves volume within <= 1e-6
+  const rtSubd = importStep(exportStep(cur, { name: 'subd_split' }));
+  assert.equal(checkBrep(rtSubd, { strict: true }).valid, true);
+  near(volume(rtSubd), baseVol, 1e-6, 'SubD split-face STEP RT volume');
+
+  // 2. Nested re-split on a planar face with custom names: both split seams remain visible via splitRoot inheritance
+  const box = prism(rect(-20, -20, 20, 20), 0, 10, 'bx');
+  const sp1 = splitFaceAlongCurve(box, 'bx.top', line([0, -20, 10], [0, 20, 10]), {
+    id: 'sp1',
+    names: ['top_left', 'top_right'],
+  });
+  const sp2 = splitFaceAlongCurve(sp1.brep, 'top_right', line([0, 0, 10], [20, 0, 10]), {
+    id: 'sp2',
+    names: ['top_tr', 'top_br'],
+  });
+  assert.equal(checkBrep(sp2.brep, { strict: true }).valid, true);
+  const nestedSplits = (sp2.brep.lineage?.entries ?? []).filter(
+    e => e.entityKind === 'face' && e.opKind === 'split-face' && e.relation === 'split',
+  );
+  assert.equal(nestedSplits.length, 2, 'nested re-split must preserve both split-face lineage entries');
+  const boxHlr = projectBrepHiddenLines([sp2.brep], { toward: [0, 0, 1], up: [0, 1, 0] });
+  const topVisibleEdges = boxHlr.edges.filter(e => e.kind !== 'silhouette' && !e.tangent && e.pieces.some(p => p.visible));
+  // 7 split outer top edges + 3 interior nested split-seam edges (top_left|top_tr, top_left|top_br, top_tr|top_br) = 10
+  assert.equal(topVisibleEdges.length, 10, `expected 7 outer + 3 nested split-seam visible edges, got ${topVisibleEdges.length}`);
+  const visNames = new Set(topVisibleEdges.map(e => e.name));
+  for (const seam of ['top_left|top_tr', 'top_br|top_left', 'top_br|top_tr']) {
+    assert.ok(visNames.has(seam), `expected nested split seam ${seam} to be visible in HLR`);
+  }
+
+  // 3. SE(3) rotated & translated SubD hull + miss-all-faces refusal (zero silent no-op)
+  const rotEval = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'r0', kind: 'subd', cage: makeSubdBoxCage(80, 50, 30), steps: 1 },
+      { id: 'r1x', kind: 'rotate', target: 'r0', axis: 'x', angle: 20 },
+      { id: 'r1', kind: 'rotate', target: 'r1x', axis: 'z', angle: 35 },
+      { id: 'r2', kind: 'translate', target: 'r1', offset: [15, -12, 20] },
+    ],
+  });
+  const rotBrep = rotEval.outputs[0].brep;
+  const missCurve = {
+    kind: 'curve',
+    id: 'miss',
+    degree: 1,
+    knots: [0, 0, 1, 1],
+    controlPoints: [[-50, 200, 20], [50, 200, 20]],
+    weights: [1, 1],
+  };
+  assert.throws(
+    () => projectCurvesOntoFaces({
+      id: 'pmiss',
+      brep: rotBrep,
+      faces: rotBrep.faces.map(f => f.name),
+      curves: [missCurve],
+      mode: 'along-direction',
+      direction: [0, 0, 1],
+    }),
+    err => err instanceof ProjectCurveError && /\[PROJECT_CURVE_MISS\]/.test(err.message),
+  );
+  const hitCurve = {
+    kind: 'curve',
+    id: 'hit',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[-45, -12, 20], [15, -22, 28], [75, -12, 20]],
+    weights: [1, 1, 1],
+  };
+  let rotCur = rotBrep;
+  let rotSplits = 0;
+  for (let fi = 0; fi < rotBrep.faces.length; fi++) {
+    const f = rotBrep.faces[fi];
+    let proj;
+    try {
+      proj = projectCurvesOntoFaces({
+        id: `rp_${fi}`,
+        brep: rotCur,
+        faces: [f.name],
+        curves: [hitCurve],
+        mode: 'along-direction',
+        direction: [0, 0, 1],
+      });
+    } catch {
+      continue;
+    }
+    rotCur = splitFaceAlongCurve(rotCur, f.name, proj.curves, {
+      id: `rsp_${rotSplits}`,
+      names: [`${f.name}_a`, `${f.name}_b`],
+    }).brep;
+    rotSplits++;
+  }
+  assert.ok(rotSplits >= 4, `expected >= 4 rotated SubD faces split, got ${rotSplits}`);
+  assert.equal(checkBrep(rotCur, { strict: true }).valid, true);
+  near(volume(rotCur), volume(rotBrep), 1e-6, 'rotated SubD split-face preserves volume');
 });

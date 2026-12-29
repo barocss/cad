@@ -569,6 +569,22 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       }
     }
 
+    const splitRoot = new Map<string, string>();
+    for (const entry of brep.lineage?.entries ?? []) {
+      if ((entry.opKind === 'split-face' || entry.opKind === 'split-line') && entry.relation === 'split' && entry.targetEntityIds.length >= 2) {
+        const src = entry.sourceEntityIds[0];
+        const root = (src ? splitRoot.get(src) ?? src : entry.opId);
+        for (const tid of entry.targetEntityIds) splitRoot.set(tid, root);
+      }
+    }
+    const isSplitSeam = (fa: string, fb: string): boolean => {
+      if (!splitRoot.size) return false;
+      const na = faceById.get(fa)?.name ?? fa, nb = faceById.get(fb)?.name ?? fb;
+      if (na === nb) return false;
+      const ra = splitRoot.get(na);
+      return ra !== undefined && ra === splitRoot.get(nb);
+    };
+
     for (const edge of brep.edges) {
       const fs = facesOf.get(edge.id) ?? [];
       if (fs.length === 2 && fs[0] === fs[1]) continue; // a seam
@@ -603,8 +619,9 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
       let axialRim: ReturnType<typeof proveAxialRim>;
       let sphereRim: ReturnType<typeof sphereSeams.axialRim>;
       if (fs.length === 2) {
+        const splitSeam = isSplitSeam(fs[0], fs[1]);
         const ga = geomOf(fs[0]), gb = geomOf(fs[1]);
-        if (ga.kind === 'plane' && gb.kind === 'plane' && Math.abs(dot(ga.n, gb.n)) > 1 - 1e-9 && Math.abs(dotSub(ga.o, gb.o, ga.n)) < 1e-6 * size) continue;
+        if (!splitSeam && ga.kind === 'plane' && gb.kind === 'plane' && Math.abs(dot(ga.n, gb.n)) > 1 - 1e-9 && Math.abs(dotSub(ga.o, gb.o, ga.n)) < 1e-6 * size) continue;
         const coneNormal = pts.length === 6 && ga.kind === 'other' && gb.kind === 'other'
           ? sharedConeMeridianNormal(edge.curve, faceById.get(fs[0])!, faceById.get(fs[1])!, size) : undefined;
         axialRim = ga.kind === 'other' && gb.kind === 'other' ? proveAxialRim(brep, edge, faceById.get(fs[0])!, faceById.get(fs[1])!) : undefined;
@@ -637,7 +654,7 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           // on this mixed joint make a sharp fold. The analytic cylinder normal above is unsigned.
           const planeToSampled = (ga.kind === 'plane' && gb.kind === 'other') || (ga.kind === 'other' && gb.kind === 'plane');
           const alignment = na && nb ? dot(unit(na), unit(nb)) : 0;
-          if (kind === 'edge' && !sharpCreaseEdges.has(edge.id) && na && nb && (planeToSampled ? alignment : Math.abs(alignment)) > Math.cos(within)) {
+          if (kind === 'edge' && !splitSeam && !sharpCreaseEdges.has(edge.id) && na && nb && (planeToSampled ? alignment : Math.abs(alignment)) > Math.cos(within)) {
             if (!facets && alignment > Math.cos(within) && ga.kind === 'other' && gb.kind === 'other') {
               const meridian = sphereSeams.meridian(edge, faceById.get(fs[0])!, faceById.get(fs[1])!);
               if (meridian) for (const faceId of fs) {

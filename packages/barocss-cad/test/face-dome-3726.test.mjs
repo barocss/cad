@@ -10,10 +10,15 @@ import {
   buildFaceDomeSolid,
   checkBrep,
   evaluateCadPart,
+  evaluateSurfaceD1,
+  exportStep,
   extractPlanarFaceLoop2D,
+  importStep,
   prismaticFromProfile,
   revolveProfile,
+  surfaceDomain,
 } from '../dist/index.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 
 function isInsideLShape2D(x, y, eps = 1e-4) {
   const inBottomLeg = x >= -eps && x <= 40 + eps && y >= -eps && y <= 10 + eps;
@@ -477,4 +482,168 @@ test('face-dome (#5372): circular planar cap produces smooth rational NURBS / an
   });
   assert.equal(checkBrep(faceted.brep, { strict: true }).valid, true);
   assert.ok(faceted.brep.faces.some(f => f.name?.includes('crown_')), 'continuous:false must keep polyhedral architectural dome');
+});
+
+test('face-dome (#6031): rounded-rect & stadium planar loops produce smooth G1 Class-A NURBS domes with exact volume, STEP RT, SE(3) invariance, and non-finite guards', () => {
+  const roundedRectSegs = (w, hh, r) => {
+    const hw = w / 2, h2 = hh / 2;
+    if (Math.abs(hw - r) < 1e-6) {
+      const cy = h2 - r;
+      return [
+        { kind: 'line', start: [hw, -cy] },
+        { kind: 'arc', start: [hw, cy], center: [0, cy], direction: 'ccw' },
+        { kind: 'line', start: [-hw, cy] },
+        { kind: 'arc', start: [-hw, -cy], center: [0, -cy], direction: 'ccw' },
+      ];
+    }
+    const cx = hw - r, cy = h2 - r;
+    return [
+      { kind: 'line', start: [-cx, -h2] },
+      { kind: 'arc', start: [cx, -h2], center: [cx, -cy], direction: 'ccw' },
+      { kind: 'line', start: [hw, -cy] },
+      { kind: 'arc', start: [hw, cy], center: [cx, cy], direction: 'ccw' },
+      { kind: 'line', start: [cx, h2] },
+      { kind: 'arc', start: [-cx, h2], center: [-cx, cy], direction: 'ccw' },
+      { kind: 'line', start: [-hw, cy] },
+      { kind: 'arc', start: [-hw, -cy], center: [-cx, -cy], direction: 'ccw' },
+    ];
+  };
+
+  const runDome = (segs, height, shape, direction, inset = 0, plane = undefined) => {
+    const out = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'loop', segments: segs, ...(plane ? { plane } : {}) },
+        { id: 'ext', kind: 'extrude', sketch: 'sk', height: 22 },
+        { id: 'dm', kind: 'face-dome', target: 'ext', face: 'ext.top', height, shape, direction, inset },
+      ],
+    }).outputs.find(o => o.id === 'dm');
+    assert.ok(out, 'expected dm output');
+    return out.brep;
+  };
+
+  const evalSignedNormal = (f, u, v) => {
+    const d = evaluateSurfaceD1(f.surface, u, v);
+    const cx = d.du[1] * d.dv[2] - d.du[2] * d.dv[1];
+    const cy = d.du[2] * d.dv[0] - d.du[0] * d.dv[2];
+    const cz = d.du[0] * d.dv[1] - d.du[1] * d.dv[0];
+    const l = Math.hypot(cx, cy, cz);
+    const s = f.sense === 'reversed' ? -1 : 1;
+    return [s * cx / l, s * cy / l, s * cz / l];
+  };
+
+  // 1. Exact #6031 Case 2 repro: rect w=66 h=116 r=28, extrude h=22, face_dome height=18
+  const w = 66, hh = 116, r = 28, h = 18;
+  const segs66 = roundedRectSegs(w, hh, r);
+  const baseArea = w * hh - (4 - Math.PI) * r * r;
+  const baseVol = baseArea * 22;
+  const bezel = 0.4; // clamp(33 * 0.025, 0.25, 0.4)
+  const rimArea = (w - 2 * bezel) * (hh - 2 * bezel) - (4 - Math.PI) * (r - bezel) * (r - bezel);
+  const exactEllDelta = (2 / 3) * rimArea * h;
+
+  const ellCx = runDome(segs66, h, 'elliptical', 'convex', 0);
+  assert.equal(checkBrep(ellCx, { strict: true }).valid, true);
+  assert.equal(ellCx.faces.length, 18, `expected 18 total faces (10 extrude + 8 smooth NURBS dome), got ${ellCx.faces.length}`);
+  assert.equal(ellCx.faces.filter(f => f.name?.includes('bandA_') || f.name?.includes('crown_')).length, 0);
+  const ellVol = brepMassProperties(ellCx, 1).volume;
+  assert.ok(
+    Math.abs((ellVol - baseVol) - exactEllDelta) / exactEllDelta < 1e-6,
+    `elliptical dome delta ${(ellVol - baseVol).toFixed(4)} must match exact (2/3)*A_rim*h = ${exactEllDelta.toFixed(4)}`,
+  );
+
+  // Verify STEP roundtrip exactness (<= 1e-6)
+  const rtEll = importStep(exportStep(ellCx, { name: 'dome_r28' }));
+  assert.equal(checkBrep(rtEll, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(rtEll, 1).volume - ellVol) / ellVol <= 1e-6);
+
+  // Verify signed G1 normal continuity across every shared dome-to-dome meridian seam & outward dome normals
+  const loopFace = new Map(ellCx.loops.map(l => [l.id, l.face]));
+  const faceById = new Map(ellCx.faces.map(f => [f.id, f]));
+  const edgeFaces = new Map();
+  for (const ce of ellCx.coedges) {
+    const fid = loopFace.get(ce.loop);
+    edgeFaces.set(ce.edge, [...(edgeFaces.get(ce.edge) ?? []), fid]);
+  }
+  let checkedSeams = 0;
+  for (const e of ellCx.edges) {
+    const fs = edgeFaces.get(e.id) ?? [];
+    if (fs.length !== 2) continue;
+    const f0 = faceById.get(fs[0]), f1 = faceById.get(fs[1]);
+    if (!f0.name?.includes('dm.dome_') || !f1.name?.includes('dm.dome_')) continue;
+    const dom0 = surfaceDomain(f0.surface), dom1 = surfaceDomain(f1.surface);
+    const v0 = dom0.v[0] + 0.37 * (dom0.v[1] - dom0.v[0]);
+    const v1 = dom1.v[0] + 0.37 * (dom1.v[1] - dom1.v[0]);
+    let bestD = Infinity, bestSignedDot = -2;
+    for (const u0 of [dom0.u[0] + 1e-4, dom0.u[1] - 1e-4]) {
+      for (const u1 of [dom1.u[0] + 1e-4, dom1.u[1] - 1e-4]) {
+        const p0 = evaluateSurfaceD1(f0.surface, u0, v0).point;
+        const p1 = evaluateSurfaceD1(f1.surface, u1, v1).point;
+        const d = Math.hypot(p0[0] - p1[0], p0[1] - p1[1], p0[2] - p1[2]);
+        if (d < bestD) {
+          bestD = d;
+          const n0 = evalSignedNormal(f0, u0, v0), n1 = evalSignedNormal(f1, u1, v1);
+          bestSignedDot = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2];
+        }
+      }
+    }
+    assert.ok(bestSignedDot >= Math.cos((0.1 * Math.PI) / 180), `G1 seam crease too large: signed dot=${bestSignedDot}`);
+    checkedSeams++;
+  }
+  assert.equal(checkedSeams, 8, 'expected 8 shared G1 meridian seams around the rounded-rect dome');
+  for (const f of ellCx.faces.filter(fc => fc.name?.includes('dm.dome_'))) {
+    const dom = surfaceDomain(f.surface);
+    const n = evalSignedNormal(f, dom.u[0] + 0.41 * (dom.u[1] - dom.u[0]), dom.v[0] + 0.37 * (dom.v[1] - dom.v[0]));
+    assert.ok(n[2] > 0, `convex dome outward normal must have positive +Z component, got ${n[2]}`);
+  }
+
+  // 2. Spherical convex, elliptical concave, spherical concave on rounded rect
+  for (const [shape, dir, ht, ins] of [
+    ['spherical', 'convex', 18, 0],
+    ['elliptical', 'concave', 12, 2],
+    ['spherical', 'concave', 10, 3],
+  ]) {
+    const b = runDome(segs66, ht, shape, dir, ins);
+    assert.equal(checkBrep(b, { strict: true }).valid, true, `${shape} ${dir} must be strict valid`);
+    assert.equal(b.faces.length, 18);
+    const vol = brepMassProperties(b, 1).volume;
+    assert.ok(dir === 'convex' ? vol > baseVol : vol < baseVol);
+    const rt = importStep(exportStep(b, { name: `dome_${shape}_${dir}` }));
+    assert.ok(Math.abs(brepMassProperties(rt, 1).volume - vol) / vol <= 1e-6);
+  }
+
+  // 3. Stadium / pill (180-deg arcs -> splitWideArcsForNurbs) & slender 100x12 r=4
+  const stadium = runDome(roundedRectSegs(66, 116, 33), 16, 'elliptical', 'convex', 0);
+  assert.equal(checkBrep(stadium, { strict: true }).valid, true);
+  assert.equal(stadium.faces.length, 12);
+  const slender = runDome(roundedRectSegs(100, 12, 4), 5, 'elliptical', 'convex', 0.5);
+  assert.equal(checkBrep(slender, { strict: true }).valid, true);
+  assert.equal(slender.faces.length, 18);
+
+  // 4. SE(3) translated + tilted plane invariance (convex & concave)
+  const tilted = { origin: [25, -18, 12], normal: [-0.6, 0.48, 0.64], xAxis: [0.8, 0.36, 0.48] };
+  const tiltedCx = runDome(segs66, h, 'elliptical', 'convex', 0, tilted);
+  assert.equal(checkBrep(tiltedCx, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(tiltedCx, 1).volume - ellVol) / ellVol <= 1e-9);
+  const tiltedCv = runDome(segs66, 12, 'elliptical', 'concave', 2, tilted);
+  assert.equal(checkBrep(tiltedCv, { strict: true }).valid, true);
+  const exactCvDelta = -(2 / 3) * ((w - 4) * (hh - 4) - (4 - Math.PI) * (r - 2) * (r - 2)) * 12;
+  assert.ok(Math.abs((brepMassProperties(tiltedCv, 1).volume - baseVol) - exactCvDelta) / Math.abs(exactCvDelta) <= 1e-6);
+
+  // 5. Non-finite height / inset admission guards
+  const rect4 = [[-15, -10], [15, -10], [15, 10], [-15, 10]];
+  for (const bad of [...makeNonFiniteValues(), 0, -5]) {
+    assert.throws(
+      () => buildFaceDomeSolid({ id: 'bad_h', boundary2D: rect4, height: bad, shape: 'elliptical', direction: 'convex' }),
+      err => err instanceof FaceDomeError && err.refusal === 'PARAMETER',
+    );
+  }
+  for (const bad of [...makeNonFiniteValues().filter(v => v !== 0), -1]) {
+    assert.throws(
+      () => buildFaceDomeSolid({ id: 'bad_i', boundary2D: rect4, height: 5, inset: bad, shape: 'elliptical', direction: 'convex' }),
+      err => err instanceof FaceDomeError && err.refusal === 'PARAMETER',
+    );
+  }
 });
