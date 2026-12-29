@@ -921,3 +921,70 @@ test('Spring/damper mates: solveAssembly and solveUnifiedAssembly gracefully pas
     });
   assert.throws(() => solveAssembly(badTorsional), /non-negative/);
 });
+
+test('Distance mate accepts backward-compatible distance alias and rejects conflicts or non-finite values', () => {
+  const base = createBoxBrep(20, 20, 10);
+  const cap = createBoxBrep(20, 20, 10);
+
+  const asmCanonical = createAssembly('DistCanonical')
+    .addPart('base', base, { fixed: true })
+    .addPart('cap', cap)
+    .addMate({
+      id: 'd1',
+      kind: 'distance',
+      distanceMm: 15,
+      targetA: { part: 'base', side: 'top' },
+      targetB: { part: 'cap', side: 'bottom' },
+      orientation: 'opposed',
+    });
+  const asmAlias = createAssembly('DistAlias')
+    .addPart('base', base, { fixed: true })
+    .addPart('cap', cap)
+    .addMate({
+      id: 'd1',
+      kind: 'distance',
+      distance: 15,
+      targetA: { part: 'base', side: 'top' },
+      targetB: { part: 'cap', side: 'bottom' },
+      orientation: 'opposed',
+    });
+
+  const sCanonical = solveAssembly(asmCanonical);
+  const sAlias = solveAssembly(asmAlias);
+  assert.equal(sCanonical.ok, true);
+  assert.equal(sAlias.ok, true);
+  approx(
+    sAlias.poses.cap.position[2],
+    sCanonical.poses.cap.position[2],
+    1e-6,
+    'distance alias matches canonical distanceMm',
+  );
+
+  assert.throws(
+    () => createAssembly('DistConflict')
+      .addPart('base', base, { fixed: true })
+      .addPart('cap', cap)
+      .addMate({
+        id: 'd_bad',
+        kind: 'distance',
+        distanceMm: 15,
+        distance: 20,
+        targetA: { part: 'base', side: 'top' },
+        targetB: { part: 'cap', side: 'bottom' },
+      }),
+    /conflicting distanceMm/,
+  );
+
+  assert.throws(
+    () => createAssembly('DistMissing')
+      .addPart('base', base, { fixed: true })
+      .addPart('cap', cap)
+      .addMate({
+        id: 'd_missing',
+        kind: 'distance',
+        targetA: { part: 'base', side: 'top' },
+        targetB: { part: 'cap', side: 'bottom' },
+      }),
+    /requires a finite distanceMm/,
+  );
+});

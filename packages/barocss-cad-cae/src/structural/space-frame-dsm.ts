@@ -4,6 +4,7 @@
 import type { Point } from '@barocss/cad/plugin';
 import { cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 import { assertAllFiniteFields, assertPositive } from '../internal/validation.js';
+import { resolveOptionalPoissonsRatio } from '../analysis/material-input.js';
 
 export interface BeamSectionProperties {
   /** Cross-sectional area A (mm^2). */
@@ -30,6 +31,8 @@ export interface FrameMaterialSpec {
   readonly youngsModulusMPa: number;
   /** Poisson's ratio nu (default 0.3; used to derive G = E / (2*(1+nu)) if shearModulusMPa omitted). */
   readonly poissonRatio?: number;
+  /** Backward-compatible plural alias for `poissonRatio` (matching `FeaMaterialSpec`). */
+  readonly poissonsRatio?: number;
   readonly shearModulusMPa?: number;
   /** Yield strength in MPa (e.g., A36 Steel = 250, Al-6061-T6 = 276). */
   readonly yieldStrengthMPa?: number;
@@ -445,9 +448,8 @@ export function solveSpaceFrame3D(input: SpaceFrameInput): SpaceFrameSolution {
     if (!(L > 1e-6)) throw new Error(`member "${m.id}" has zero length`);
 
     const E = m.material.youngsModulusMPa;
-    const nu = m.material.poissonRatio ?? 0.3;
+    const nu = resolveOptionalPoissonsRatio(m.material, 0.3);
     if (!(E > 0)) throw new RangeError(`member "${m.id}": youngsModulusMPa must be positive (got ${E})`);
-    if (!(nu > -1 && nu < 0.5)) throw new RangeError(`member "${m.id}": poissonRatio must be in (-1, 0.5) (got ${nu})`);
     if (!(m.section.areaMM2 > 0)) throw new RangeError(`member "${m.id}": section.areaMM2 must be positive (got ${m.section.areaMM2})`);
     if (m.elementType !== 'truss') {
       if (!(m.section.iyMM4 > 0) || !(m.section.izMM4 > 0) || !(m.section.torsionJMM4 > 0)) {

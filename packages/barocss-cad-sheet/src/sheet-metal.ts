@@ -64,17 +64,69 @@ export function classifyBendDin6935(
   return innerRadius / thickness >= threshold - 1e-9 ? 'roll' : 'bend';
 }
 
-/** Resolve effective K-factor and DIN 6935 classification (rolls with R/T >= threshold use neutral-axis K = 0.5). */
+/**
+ * Options-object overload input for `din6935EffectiveKFactor(options)`.
+ */
+export interface Din6935KFactorOptions {
+  /** Base K-factor in [0, 1] used for standard press-brake bends (`R/T < threshold`). */
+  readonly baseKFactor: number;
+  /** Inner bend radius R in mm (>= 0). */
+  readonly innerRadius: number;
+  /** Sheet metal thickness T in mm (> 0). */
+  readonly thickness: number;
+  /** Optional DIN 6935 roll-ratio threshold R/T (default: `DIN_6935_ROLL_RATIO_THRESHOLD = 5`). */
+  readonly threshold?: number;
+}
+
+/**
+ * Resolve effective K-factor and DIN 6935 classification (rolls with `R/T >= threshold` use neutral-axis `K = 0.5`).
+ * Accepts either positional `(baseKFactor, innerRadius, thickness, threshold?)` or an options object
+ * `({ baseKFactor, innerRadius, thickness, threshold? })`.
+ * Returns `{ kFactor, classification }`.
+ */
 export function din6935EffectiveKFactor(
   baseKFactor: number,
   innerRadius: number,
   thickness: number,
-  threshold: number = DIN_6935_ROLL_RATIO_THRESHOLD,
+  threshold?: number,
+): { readonly kFactor: number; readonly classification: SheetBendClassification };
+export function din6935EffectiveKFactor(
+  options: Din6935KFactorOptions,
+): { readonly kFactor: number; readonly classification: SheetBendClassification };
+export function din6935EffectiveKFactor(
+  baseKFactorOrOptions: number | Din6935KFactorOptions,
+  innerRadius?: number,
+  thickness?: number,
+  threshold?: number,
 ): { readonly kFactor: number; readonly classification: SheetBendClassification } {
+  let baseKFactor: number;
+  let r: number;
+  let t: number;
+  let th: number;
+  if (typeof baseKFactorOrOptions === 'object') {
+    if (baseKFactorOrOptions === null || Array.isArray(baseKFactorOrOptions)) {
+      throw sheetMetalError('PARAMETER', 'din6935EffectiveKFactor options must be a plain object');
+    }
+    if (innerRadius !== undefined || thickness !== undefined || threshold !== undefined) {
+      throw sheetMetalError(
+        'PARAMETER',
+        'din6935EffectiveKFactor: pass either positional (baseKFactor, innerRadius, thickness, threshold?) or an options object, not both',
+      );
+    }
+    baseKFactor = baseKFactorOrOptions.baseKFactor;
+    r = baseKFactorOrOptions.innerRadius;
+    t = baseKFactorOrOptions.thickness;
+    th = baseKFactorOrOptions.threshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  } else {
+    baseKFactor = baseKFactorOrOptions;
+    r = innerRadius as number;
+    t = thickness as number;
+    th = threshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  }
   if (typeof baseKFactor !== 'number' || !Number.isFinite(baseKFactor) || baseKFactor < 0 || baseKFactor > 1) {
     throw sheetMetalError('PARAMETER', `din6935EffectiveKFactor requires finite baseKFactor in [0, 1] (got ${String(baseKFactor)})`);
   }
-  const classification = classifyBendDin6935(innerRadius, thickness, threshold);
+  const classification = classifyBendDin6935(r, t, th);
   return classification === 'roll'
     ? { kFactor: 0.5, classification }
     : { kFactor: baseKFactor, classification };

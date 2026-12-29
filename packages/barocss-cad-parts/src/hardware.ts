@@ -86,6 +86,15 @@ export {
   type HexStandoffResult,
 } from './hex-standoff.js';
 export {
+  NUT_FACTORS,
+  computeTighteningTorqueNm,
+  computeBoltPreloadN,
+  computeTensileStressAreaMm2,
+  computeBoltAxialStressMPa,
+  type TighteningTorqueOptions,
+  type BoltPreloadOptions,
+} from './bolt-torque.js';
+export {
   isoThreadRadius,
   parseThreadToleranceClass,
   threadFundamentalHeight,

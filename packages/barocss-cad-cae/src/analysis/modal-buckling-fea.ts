@@ -10,17 +10,22 @@ import {
   type FeaFixedConstraint,
   type FeaMaterialId,
   type FeaMaterialSpec,
+  type FeaMaterialSpecInput,
   type FeaMesh3D,
   type FeaNodalLoad,
 } from './structural-fea.js';
+import { normalizeFeaBoundaryInput, resolvePoissonsRatio } from './material-input.js';
 import { assertOwnKey } from '../internal/validation.js';
 
 export type ModalMassFormulation = 'consistent' | 'lumped';
 
 export interface StructuralModalInput {
   readonly mesh: FeaMesh3D;
-  readonly material: FeaMaterialId | FeaMaterialSpec;
-  readonly fixedConstraints: readonly FeaFixedConstraint[];
+  readonly material: FeaMaterialId | FeaMaterialSpecInput;
+  /** Fixed nodal supports (alias: `constraints`). */
+  readonly fixedConstraints?: readonly FeaFixedConstraint[];
+  /** Backward-compatible alias for `fixedConstraints` (matching `solveStructuralFea3D`). */
+  readonly constraints?: readonly FeaFixedConstraint[];
   /** Number of lowest natural frequency modes to extract (default: 6). */
   readonly modeCount?: number;
   /** Consistent (default, highest accuracy) or diagonal lumped mass matrix. */
@@ -57,10 +62,15 @@ export interface StructuralModalResult {
 
 export interface LinearBucklingInput {
   readonly mesh: FeaMesh3D;
-  readonly material: FeaMaterialId | FeaMaterialSpec;
-  readonly fixedConstraints: readonly FeaFixedConstraint[];
-  /** Reference load vector applied to compute the initial Cauchy stress field sigma_0. */
-  readonly referenceLoads: readonly FeaNodalLoad[];
+  readonly material: FeaMaterialId | FeaMaterialSpecInput;
+  /** Fixed nodal supports (alias: `constraints`). */
+  readonly fixedConstraints?: readonly FeaFixedConstraint[];
+  /** Backward-compatible alias for `fixedConstraints` (matching `solveStructuralFea3D`). */
+  readonly constraints?: readonly FeaFixedConstraint[];
+  /** Reference load vector applied to compute the initial Cauchy stress field sigma_0 (alias: `loads`). */
+  readonly referenceLoads?: readonly FeaNodalLoad[];
+  /** Backward-compatible alias for `referenceLoads` (matching `solveStructuralFea3D`). */
+  readonly loads?: readonly FeaNodalLoad[];
   /** Number of lowest positive critical buckling modes to extract (default: 4). */
   readonly modeCount?: number;
   /** Hex8 stiffness formulation ('sri' default eliminates shear locking in column bending). */
@@ -106,11 +116,22 @@ const HEX8_XI = Object.freeze([-1, 1, 1, -1, -1, 1, 1, -1] as const);
 const HEX8_ETA = Object.freeze([-1, -1, 1, 1, -1, -1, 1, 1] as const);
 const HEX8_ZET = Object.freeze([-1, -1, -1, -1, 1, 1, 1, 1] as const);
 
-function resolveMaterial(material: FeaMaterialId | FeaMaterialSpec): FeaMaterialSpec {
+function resolveMaterial(material: FeaMaterialId | FeaMaterialSpecInput): FeaMaterialSpec {
   if (typeof material === 'string') {
     return assertOwnKey(FEA_MATERIALS, material, 'material');
   }
-  return material;
+  if (!material || typeof material !== 'object' || Array.isArray(material)) {
+    throw new RangeError('modal-buckling-fea: material must be a known material ID or object');
+  }
+  const nu = resolvePoissonsRatio(material);
+  return {
+    id: material.id ?? 'custom',
+    name: material.name ?? 'Custom Material',
+    youngsModulusMPa: material.youngsModulusMPa,
+    poissonsRatio: nu,
+    yieldStrengthMPa: material.yieldStrengthMPa,
+    densityKgPerM3: material.densityKgPerM3,
+  };
 }
 
 function isotropicD(E: number, nu: number): Float64Array {
@@ -882,15 +903,19 @@ export function solveStructuralModal(input: StructuralModalInput): StructuralMod
     throw new RangeError(`solveStructuralModal: maxIterations must be finite and >= 1 (got ${String(input.maxIterations)})`);
   }
   const { mesh } = input;
-  if (!Array.isArray(input.fixedConstraints) || input.fixedConstraints.length === 0) {
-    throw new RangeError('solveStructuralModal: fixedConstraints must not be empty');
+  const { constraints: fixedConstraints } = normalizeFeaBoundaryInput({
+    constraints: input.constraints,
+    fixedConstraints: input.fixedConstraints,
+  });
+  if (fixedConstraints.length === 0) {
+    throw new RangeError('solveStructuralModal: fixedConstraints/constraints must not be empty');
   }
   const hexFormulation = input.hexFormulation ?? 'sri';
   const massFormulation = input.massFormulation ?? 'consistent';
   const tol = input.tolerance ?? 1e-7;
   const maxIter = Math.max(5, Math.floor(input.maxIterations ?? 60));
 
-  const { fullToFree, freeToFull, nFree } = buildDofMaps(mesh, input.fixedConstraints);
+  const { fullToFree, freeToFull, nFree } = buildDofMaps(mesh, fixedConstraints);
   if (nFree === 0) {
     throw new Error('solveStructuralModal: all DOFs are constrained (nFree = 0)');
   }
@@ -1124,18 +1149,24 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
     throw new RangeError(`solveLinearBuckling: maxIterations must be finite and >= 1 (got ${String(input.maxIterations)})`);
   }
   const { mesh } = input;
-  if (!Array.isArray(input.fixedConstraints) || input.fixedConstraints.length === 0) {
-    throw new RangeError('solveLinearBuckling: fixedConstraints must not be empty');
+  const { constraints: fixedConstraints, loads: referenceLoads } = normalizeFeaBoundaryInput({
+    constraints: input.constraints,
+    fixedConstraints: input.fixedConstraints,
+    loads: input.loads,
+    referenceLoads: input.referenceLoads,
+  });
+  if (fixedConstraints.length === 0) {
+    throw new RangeError('solveLinearBuckling: fixedConstraints/constraints must not be empty');
   }
   const hexFormulation = input.hexFormulation ?? 'sri';
   const tol = input.tolerance ?? 1e-6;
   const maxIter = Math.max(5, Math.floor(input.maxIterations ?? 60));
 
-  if (input.referenceLoads.length === 0) {
-    throw new Error('solveLinearBuckling: referenceLoads must not be empty');
+  if (referenceLoads.length === 0) {
+    throw new Error('solveLinearBuckling: referenceLoads/loads must not be empty');
   }
 
-  const { fullToFree, freeToFull, nFree } = buildDofMaps(mesh, input.fixedConstraints);
+  const { fullToFree, freeToFull, nFree } = buildDofMaps(mesh, fixedConstraints);
   if (nFree === 0) {
     throw new Error('solveLinearBuckling: all DOFs are constrained (nFree = 0)');
   }
@@ -1146,7 +1177,7 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
 
   // Step 1: Assemble reference load vector and solve static K * u0 = f_ref
   const fFree = new Float64Array(nFree);
-  for (const load of input.referenceLoads) {
+  for (const load of referenceLoads) {
     if (load.nodeIndex < 0 || load.nodeIndex >= mesh.nodeCount) {
       throw new Error(`solveLinearBuckling: load nodeIndex ${load.nodeIndex} out of bounds`);
     }

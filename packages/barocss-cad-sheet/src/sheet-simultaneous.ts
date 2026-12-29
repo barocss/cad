@@ -541,7 +541,11 @@ function faceLoopPolys(
   return result;
 }
 
-/** Map a 2D point in normalized flat-pattern coordinates back onto the folded 3D sheet skin. */
+/**
+ * Map a 2D point in normalized flat-pattern coordinates back onto the folded 3D sheet skin.
+ * Returns a `FoldedSheetLocation` (`{ faceId, faceName, kind, point3, normal3, uAxis3, vAxis3, thetaRad? }`)
+ * or `null` if the 2D point lies outside the unfolded sheet footprint.
+ */
 export function mapFlatPointToFolded(tree: SheetBendTree, pt2d: XY): FoldedSheetLocation | null {
   if (!Number.isFinite(pt2d[0]) || !Number.isFinite(pt2d[1])) return null;
   // Prefer planar face matches first, then cylindrical bend strips
@@ -600,7 +604,10 @@ export function mapFlatPointToFolded(tree: SheetBendTree, pt2d: XY): FoldedSheet
   return null;
 }
 
-/** Map a 3D point lying on a named face of the folded sheet into normalized flat-pattern 2D coordinates. */
+/**
+ * Map a 3D point lying on a named face of the folded sheet into normalized flat-pattern 2D coordinates.
+ * Returns a 2D `XY` tuple `[x, y]` in mm, or `null` if `faceName` is not present in `tree` or `pt3d` is non-finite.
+ */
 export function mapFoldedPointToFlat(tree: SheetBendTree, faceName: string, pt3d: Point): XY | null {
   if (!Number.isFinite(pt3d[0]) || !Number.isFinite(pt3d[1]) || !Number.isFinite(pt3d[2])) return null;
   const targetBase = baseName(faceName);

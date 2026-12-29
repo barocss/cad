@@ -15,6 +15,7 @@ export {
   din6935EffectiveKFactor,
   resolvePressBrakeUnfoldRule,
   sheetBendTable,
+  type Din6935KFactorOptions,
   type CornerOverlapMode,
   type SheetPerforationPattern,
   type SheetUnfoldMethod,

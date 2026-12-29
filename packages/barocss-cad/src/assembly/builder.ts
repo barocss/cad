@@ -9,11 +9,13 @@ import type { Point } from '../types.js';
 import type {
   AssemblyLike,
   AssemblyMate,
+  AssemblyMateInput,
   AssemblyMateTarget,
   AssemblyPartOptions,
   AssemblyPartRecord,
   AssemblySubassemblyOptions,
   AssemblySubassemblyRecord,
+  DistanceMateInput,
   Matrix4,
   RigidTransformInput,
 } from './types.js';
@@ -722,17 +724,52 @@ export class Assembly implements AssemblyLike {
     return this;
   }
 
-  /** Add a mechanical mate constraint (`rigid`, `coincident`, `concentric`, `distance`, `revolute`, `slider`). */
-  addMate(mate: AssemblyMate): this {
-    const cleanId = mate.id.trim();
+  /** Add a mechanical mate constraint (`rigid`, `coincident`, `concentric`, `distance`, `revolute`, `slider`, ...). */
+  addMate(mate: AssemblyMateInput): this {
+    if (!mate || typeof mate !== 'object' || Array.isArray(mate)) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, 'mate must be an object');
+    }
+    const cleanId = typeof mate.id === 'string' ? mate.id.trim() : '';
     if (!cleanId) {
       throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, 'mate id must be non-empty');
     }
     if (this._mateIds.has(cleanId)) {
       throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate mate id "${cleanId}" in "${this.name}"`);
     }
+    let normalized: AssemblyMate;
+    if (mate.kind === 'distance') {
+      const m = mate as DistanceMateInput & { readonly distance?: number; readonly distanceMm?: number };
+      const hasMm = m.distanceMm !== undefined;
+      const hasAlias = m.distance !== undefined;
+      if (hasMm && hasAlias) {
+        if (
+          typeof m.distanceMm !== 'number'
+          || typeof m.distance !== 'number'
+          || !Number.isFinite(m.distanceMm)
+          || !Number.isFinite(m.distance)
+          || Math.abs(m.distanceMm - m.distance) > 1e-12
+        ) {
+          throw new CadAssemblyError(
+            CadAssemblyDiagnosticCode.INPUT,
+            `distance mate "${cleanId}" received conflicting distanceMm (${String(m.distanceMm)}) and distance (${String(m.distance)})`,
+          );
+        }
+      }
+      const resolvedDist = m.distanceMm ?? m.distance;
+      if (typeof resolvedDist !== 'number' || !Number.isFinite(resolvedDist)) {
+        throw new CadAssemblyError(
+          CadAssemblyDiagnosticCode.INPUT,
+          `distance mate "${cleanId}" requires a finite distanceMm (or distance) value in mm (got ${String(resolvedDist)})`,
+        );
+      }
+      const rest = { ...m };
+      delete (rest as { distance?: number }).distance;
+      normalized = { ...rest, id: cleanId, distanceMm: resolvedDist };
+    } else {
+      normalized = { ...mate, id: cleanId };
+    }
     this._mateIds.add(cleanId);
-    this._mates.push({ ...mate, id: cleanId });
+    this._mates.push(normalized);
     return this;
   }
 

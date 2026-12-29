@@ -39,7 +39,7 @@ const RATIO_TOLERANCE = 1e-12;
 export function resolvePoissonsRatio(
   input: Pick<FeaMaterialInputLike, 'poissonsRatio' | 'poissonRatio'>,
 ): number {
-  if (!input || typeof input !== 'object') {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('material input must be an object');
   }
   const plural = input.poissonsRatio;
@@ -67,11 +67,33 @@ export function resolvePoissonsRatio(
 }
 
 /**
+ * Resolves an optional Poisson's ratio from either `poissonsRatio` or `poissonRatio`,
+ * falling back to `defaultValue` when neither field is provided and rejecting conflicting
+ * or out-of-range values.
+ */
+export function resolveOptionalPoissonsRatio(
+  input: Pick<FeaMaterialInputLike, 'poissonsRatio' | 'poissonRatio'> | undefined,
+  defaultValue: number,
+): number {
+  if (!Number.isFinite(defaultValue) || !(defaultValue > -1 && defaultValue < 0.5)) {
+    throw new RangeError(`default poissonsRatio must be finite in (-1, 0.5) (got ${String(defaultValue)})`);
+  }
+  if (input === undefined) return defaultValue;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new RangeError('material input must be an object');
+  }
+  if (input.poissonsRatio === undefined && input.poissonRatio === undefined) {
+    return defaultValue;
+  }
+  return resolvePoissonsRatio(input);
+}
+
+/**
  * Normalizes an FEA material object so both `poissonsRatio` and `poissonRatio`
  * aliases are validated and exposed consistently.
  */
 export function normalizeFeaMaterialInput(input: FeaMaterialInputLike): NormalizedFeaMaterialInput {
-  if (!input || typeof input !== 'object') {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('material input must be an object');
   }
   if (typeof input.youngsModulusMPa !== 'number' || !Number.isFinite(input.youngsModulusMPa) || !(input.youngsModulusMPa > 0)) {
@@ -103,7 +125,7 @@ export function normalizeFeaMaterialInput(input: FeaMaterialInputLike): Normaliz
 export function normalizeFeaBoundaryInput<TConstraint, TLoad>(
   input: FeaBoundaryInputLike<TConstraint, TLoad>,
 ): NormalizedFeaBoundaryInput<TConstraint, TLoad> {
-  if (!input || typeof input !== 'object') {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('boundary input must be an object');
   }
   if (input.constraints !== undefined && input.fixedConstraints !== undefined) {

@@ -8,6 +8,7 @@ import { tessellateBrep } from '@barocss/cad/brep';
 
 import type { Vec3 } from '@barocss/cad';
 import { assertIntegerRange, assertOwnKey, assertPositive } from '../internal/validation.js';
+import { normalizeFeaBoundaryInput, resolvePoissonsRatio } from './material-input.js';
 
 const MAX_FEA_ITERATIONS = 100_000;
 
@@ -25,13 +26,28 @@ export interface FeaMaterialSpec {
   readonly name: string;
   /** Young's modulus E in MPa (N/mm^2). */
   readonly youngsModulusMPa: number;
-  /** Poisson's ratio nu in (0, 0.5). */
+  /** Poisson's ratio nu in (-1, 0.5). */
   readonly poissonsRatio: number;
+  /** Optional backward-compatible singular alias for `poissonsRatio`. */
+  readonly poissonRatio?: number;
   /** Yield strength sigma_y in MPa. */
   readonly yieldStrengthMPa: number;
   /** Mass density in kg/m^3. */
   readonly densityKgPerM3: number;
 }
+
+/**
+ * Custom FEA material input accepting either `poissonsRatio` or `poissonRatio`
+ * (matching `FrameMaterialSpec` and `evaluateWorkholdingElasticDeflection`).
+ */
+export type FeaMaterialSpecInput =
+  | FeaMaterialSpec
+  | (Omit<FeaMaterialSpec, 'id' | 'name' | 'poissonsRatio' | 'poissonRatio'> & {
+      readonly id?: string;
+      readonly name?: string;
+      readonly poissonsRatio?: number;
+      readonly poissonRatio?: number;
+    });
 
 export const FEA_MATERIALS: Readonly<Record<FeaMaterialId, FeaMaterialSpec>> = {
   'aluminum-6061': {
@@ -129,15 +145,21 @@ export interface FeaNodalLoad {
 
 export interface FeaSolveInput {
   readonly mesh: FeaMesh3D;
-  readonly material: FeaMaterialId | FeaMaterialSpec;
-  readonly constraints: readonly FeaFixedConstraint[];
+  readonly material: FeaMaterialId | FeaMaterialSpecInput;
+  /** Cartesian nodal supports (alias: `fixedConstraints`). */
+  readonly constraints?: readonly FeaFixedConstraint[];
+  /** Backward-compatible alias for `constraints` (matching `solveStructuralModal` / `solveLinearBuckling`). */
+  readonly fixedConstraints?: readonly FeaFixedConstraint[];
   /**
    * Optional cylindrical pin constraints locking radial (and optionally axial) translation in each
    * node's local cylindrical frame `(r, theta, a)` while leaving circumferential rotation (`u_theta`)
    * about the pin axis completely free (#5459).
    */
   readonly pinConstraints?: readonly FeaCylindricalPinConstraint[];
+  /** Applied nodal loads in Newtons (alias: `referenceLoads`). */
   readonly loads?: readonly FeaNodalLoad[];
+  /** Backward-compatible alias for `loads` (matching `solveLinearBuckling`). */
+  readonly referenceLoads?: readonly FeaNodalLoad[];
   /** Optional gravity acceleration vector in m/s^2 (e.g. [0, 0, -9.80665]). */
   readonly gravityMPerS2?: FeaVec3;
   /** PCG relative residual tolerance (default: 1e-8). */
@@ -892,10 +914,25 @@ function buildStructuralBoundaryConstraints(
       throw new RangeError(`FEA ${location} needs three finite components`);
     }
   };
-  if (input.loads !== undefined && !Array.isArray(input.loads)) {
+  if (input.loads !== undefined && input.referenceLoads !== undefined) {
+    throw new RangeError('FEA loads: provide either loads or referenceLoads, not both');
+  }
+  if (input.constraints !== undefined && input.fixedConstraints !== undefined) {
+    throw new RangeError('FEA constraints: provide either constraints or fixedConstraints, not both');
+  }
+  const rawLoads = input.loads ?? input.referenceLoads;
+  if (rawLoads !== undefined && !Array.isArray(rawLoads)) {
     throw new RangeError('FEA loads must be an array of { nodeIndex, forceN } entries');
   }
-  for (const [i, load] of (input.loads ?? []).entries()) {
+  const rawConstraints = input.constraints ?? input.fixedConstraints;
+  if (!Array.isArray(rawConstraints)) {
+    throw new RangeError('FEA constraints must be an array of { nodeIndex, fixX?, fixY?, fixZ? } entries');
+  }
+  const { constraints: resolvedConstraints, loads: resolvedLoads } = normalizeFeaBoundaryInput({
+    constraints: rawConstraints,
+    loads: rawLoads,
+  });
+  for (const [i, load] of resolvedLoads.entries()) {
     if (!load || typeof load !== 'object') {
       throw new RangeError(`FEA loads[${i}] must be an object with nodeIndex and forceN`);
     }
@@ -903,15 +940,12 @@ function buildStructuralBoundaryConstraints(
     finiteVec(load.forceN, `loads[${i}].forceN`);
   }
   if (input.gravityMPerS2) finiteVec(input.gravityMPerS2, 'gravityMPerS2');
-  if (!Array.isArray(input.constraints)) {
-    throw new RangeError('FEA constraints must be an array of { nodeIndex, fixX?, fixY?, fixZ? } entries');
-  }
   if (input.pinConstraints !== undefined && !Array.isArray(input.pinConstraints)) {
     throw new RangeError('FEA pinConstraints must be an array of cylindrical pin constraint objects');
   }
 
   const mask = new Uint8Array(n * 3);
-  for (const [i, support] of input.constraints.entries()) {
+  for (const [i, support] of resolvedConstraints.entries()) {
     if (!support || typeof support !== 'object') {
       throw new RangeError(`FEA constraints[${i}] must be an object with nodeIndex`);
     }
@@ -1170,21 +1204,32 @@ export interface PreparedStructuralFeaSystem {
  * and external load vector for both CPU and WebGPU matrix-free Jacobi-PCG solvers.
  */
 export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStructuralFeaSystem {
-  const mat =
-    typeof input.material === 'string'
-      ? assertOwnKey(FEA_MATERIALS, input.material, 'material')
-      : input.material;
-  if (!Number.isFinite(mat.youngsModulusMPa) || !(mat.youngsModulusMPa > 0)) {
-    throw new RangeError(`solveStructuralFea3D: youngsModulusMPa must be finite and positive (got ${String(mat.youngsModulusMPa)})`);
-  }
-  if (!Number.isFinite(mat.poissonsRatio) || !(mat.poissonsRatio > -1 && mat.poissonsRatio < 0.5)) {
-    throw new RangeError(`solveStructuralFea3D: poissonsRatio must be finite in (-1, 0.5) (got ${String(mat.poissonsRatio)})`);
-  }
-  if (mat.yieldStrengthMPa !== undefined && (!Number.isFinite(mat.yieldStrengthMPa) || !(mat.yieldStrengthMPa > 0))) {
-    throw new RangeError(`solveStructuralFea3D: yieldStrengthMPa must be finite and positive (got ${String(mat.yieldStrengthMPa)})`);
-  }
-  if (mat.densityKgPerM3 !== undefined && (!Number.isFinite(mat.densityKgPerM3) || !(mat.densityKgPerM3 > 0))) {
-    throw new RangeError(`solveStructuralFea3D: densityKgPerM3 must be finite and positive (got ${String(mat.densityKgPerM3)})`);
+  let mat: FeaMaterialSpec;
+  if (typeof input.material === 'string') {
+    mat = assertOwnKey(FEA_MATERIALS, input.material, 'material');
+  } else {
+    if (!input.material || typeof input.material !== 'object' || Array.isArray(input.material)) {
+      throw new RangeError('solveStructuralFea3D: material must be a known material ID or object');
+    }
+    const rawMat = input.material;
+    if (!Number.isFinite(rawMat.youngsModulusMPa) || !(rawMat.youngsModulusMPa > 0)) {
+      throw new RangeError(`solveStructuralFea3D: youngsModulusMPa must be finite and positive (got ${String(rawMat.youngsModulusMPa)})`);
+    }
+    const nu = resolvePoissonsRatio(rawMat);
+    if (rawMat.yieldStrengthMPa !== undefined && (!Number.isFinite(rawMat.yieldStrengthMPa) || !(rawMat.yieldStrengthMPa > 0))) {
+      throw new RangeError(`solveStructuralFea3D: yieldStrengthMPa must be finite and positive (got ${String(rawMat.yieldStrengthMPa)})`);
+    }
+    if (rawMat.densityKgPerM3 !== undefined && (!Number.isFinite(rawMat.densityKgPerM3) || !(rawMat.densityKgPerM3 > 0))) {
+      throw new RangeError(`solveStructuralFea3D: densityKgPerM3 must be finite and positive (got ${String(rawMat.densityKgPerM3)})`);
+    }
+    mat = {
+      id: rawMat.id ?? 'custom',
+      name: rawMat.name ?? 'Custom Material',
+      youngsModulusMPa: rawMat.youngsModulusMPa,
+      poissonsRatio: nu,
+      yieldStrengthMPa: rawMat.yieldStrengthMPa,
+      densityKgPerM3: rawMat.densityKgPerM3,
+    };
   }
   const { mesh } = input;
   const nNodes = mesh.nodeCount;
@@ -1262,7 +1307,8 @@ export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStruct
     }
   }
 
-  for (const ld of input.loads ?? []) {
+  const activeLoads = input.loads ?? input.referenceLoads ?? [];
+  for (const ld of activeLoads) {
     const g = ld.nodeIndex * 3;
     fExt[g]     += ld.forceN[0];
     fExt[g + 1] += ld.forceN[1];
@@ -1816,32 +1862,68 @@ export interface BrepVoxelFeaOptions {
 }
 
 /**
+ * Options-object overload input for `voxelizeBrepToHexFeaMesh(brep, options)`.
+ */
+export interface BrepVoxelFeaMeshInput extends BrepVoxelFeaOptions {
+  /** Target uniform voxel edge length in mm (finite, > 0.1 mm). */
+  readonly targetVoxelSizeMM: number;
+}
+
+/**
  * Generates a face-connected conforming 3D H8 voxel-hexahedral FEA mesh directly from any
  * watertight B-Rep solid (e.g., L-brackets, gusseted mounts, pocketed housings).
+ * Accepts either `(brep, targetVoxelSizeMM, options?)` or `(brep, { targetVoxelSizeMM, ...options })`.
  * Applies thin-wall minimum through-thickness divisions and concave cylindrical hole preservation
  * by default so thin plates and Ø10 mm through-holes are never starved or silently dropped (#5459).
  */
 export function voxelizeBrepToHexFeaMesh(
   brep: Brep,
   targetVoxelSizeMM: number,
-  options: BrepVoxelFeaOptions = {},
+  options?: BrepVoxelFeaOptions,
+): BrepVoxelFeaMeshResult;
+export function voxelizeBrepToHexFeaMesh(
+  brep: Brep,
+  options: BrepVoxelFeaMeshInput,
+): BrepVoxelFeaMeshResult;
+export function voxelizeBrepToHexFeaMesh(
+  brep: Brep,
+  targetVoxelSizeMMOrOptions: number | BrepVoxelFeaMeshInput,
+  options?: BrepVoxelFeaOptions,
 ): BrepVoxelFeaMeshResult {
-  if (!(Number.isFinite(targetVoxelSizeMM) && targetVoxelSizeMM > 0.1)) {
-    throw new RangeError(`targetVoxelSizeMM must be > 0.1 mm (got ${targetVoxelSizeMM})`);
+  let targetVoxelSizeMM: number;
+  let resolvedOptions: BrepVoxelFeaOptions;
+  if (typeof targetVoxelSizeMMOrOptions === 'object') {
+    if (targetVoxelSizeMMOrOptions === null || Array.isArray(targetVoxelSizeMMOrOptions)) {
+      throw new RangeError('voxelizeBrepToHexFeaMesh: options must be a plain object with targetVoxelSizeMM');
+    }
+    if (options !== undefined) {
+      throw new RangeError('voxelizeBrepToHexFeaMesh: pass either (brep, targetVoxelSizeMM, options?) or (brep, { targetVoxelSizeMM, ... }), not both');
+    }
+    targetVoxelSizeMM = targetVoxelSizeMMOrOptions.targetVoxelSizeMM;
+    resolvedOptions = targetVoxelSizeMMOrOptions;
+  } else {
+    targetVoxelSizeMM = targetVoxelSizeMMOrOptions;
+    if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {
+      throw new RangeError('voxelizeBrepToHexFeaMesh: options must be an object when provided');
+    }
+    resolvedOptions = options ?? {};
   }
-  const minAxisDivisions = options.minAxisDivisions ?? DEFAULT_VOXEL_MIN_AXIS_DIVISIONS;
+  if (typeof targetVoxelSizeMM !== 'number' || !(Number.isFinite(targetVoxelSizeMM) && targetVoxelSizeMM > 0.1)) {
+    throw new RangeError(`targetVoxelSizeMM must be > 0.1 mm (got ${String(targetVoxelSizeMM)})`);
+  }
+  const minAxisDivisions = resolvedOptions.minAxisDivisions ?? DEFAULT_VOXEL_MIN_AXIS_DIVISIONS;
   if (!Number.isInteger(minAxisDivisions) || minAxisDivisions < 1 || minAxisDivisions > MAX_VOXEL_FEA_AXIS) {
     throw new RangeError(`minAxisDivisions must be an integer in [1, ${MAX_VOXEL_FEA_AXIS}] (got ${String(minAxisDivisions)})`);
   }
-  const preserveHoles = options.preserveHoles ?? true;
+  const preserveHoles = resolvedOptions.preserveHoles ?? true;
   if (typeof preserveHoles !== 'boolean') {
     throw new RangeError(`preserveHoles must be a boolean (got ${String(preserveHoles)})`);
   }
-  const minHoleDivisions = options.minHoleDivisions ?? DEFAULT_VOXEL_MIN_HOLE_DIVISIONS;
+  const minHoleDivisions = resolvedOptions.minHoleDivisions ?? DEFAULT_VOXEL_MIN_HOLE_DIVISIONS;
   if (!Number.isFinite(minHoleDivisions) || minHoleDivisions < 1 || minHoleDivisions > 16) {
     throw new RangeError(`minHoleDivisions must be a finite number in [1, 16] (got ${String(minHoleDivisions)})`);
   }
-  const maxAutoRefinedCells = options.maxAutoRefinedCells ?? DEFAULT_VOXEL_MAX_AUTO_CELLS;
+  const maxAutoRefinedCells = resolvedOptions.maxAutoRefinedCells ?? DEFAULT_VOXEL_MAX_AUTO_CELLS;
   if (!Number.isInteger(maxAutoRefinedCells) || maxAutoRefinedCells < 1 || maxAutoRefinedCells > MAX_VOXEL_FEA_CELLS) {
     throw new RangeError(`maxAutoRefinedCells must be an integer in [1, ${MAX_VOXEL_FEA_CELLS}] (got ${String(maxAutoRefinedCells)})`);
   }
