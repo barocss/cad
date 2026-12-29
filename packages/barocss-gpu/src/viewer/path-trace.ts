@@ -159,29 +159,35 @@ export class PathTraceSession {
       const radius = sc.radius ?? 0;
       const spread = sc.keySpread ?? 0.62;
       const keyWeight = sc.keyWeight ?? 0.36;
-      const ctr = sc.center ?? [0, 0, sc.height];
+      const rawFloorNormal = sc.normal ?? [0, 0, 1];
+      const fnLen = rawFloorNormal.length === 3 && rawFloorNormal.every(Number.isFinite)
+        ? Math.hypot(rawFloorNormal[0], rawFloorNormal[1], rawFloorNormal[2])
+        : 0;
+      if (!Number.isFinite(sc.height) || !(fnLen > 1e-6)) {
+        throw new ViewerError('MATERIAL_INVALID', 'Invalid path trace shadowCatcher parameters');
+      }
+      catcherFloorNormal = [rawFloorNormal[0] / fnLen, rawFloorNormal[1] / fnLen, rawFloorNormal[2] / fnLen];
+      const ctr = sc.center ?? [
+        catcherFloorNormal[0] * sc.height,
+        catcherFloorNormal[1] * sc.height,
+        catcherFloorNormal[2] * sc.height,
+      ];
       const rawCol = sc.color ?? [0.10, 0.095, 0.088];
       const rawKey = sc.keyDir ?? [-0.36, -0.42, 0.83];
-      const rawFloorNormal = sc.normal ?? [0, 0, 1];
       if (
-        !Number.isFinite(sc.height)
-        || !Number.isFinite(opacity) || opacity < 0 || opacity > 1
+        !Number.isFinite(opacity) || opacity < 0 || opacity > 1
         || !Number.isFinite(radius) || radius < 0
         || !Number.isFinite(spread) || spread < 0
         || !Number.isFinite(keyWeight) || keyWeight < 0 || keyWeight > 1
         || ctr.length !== 3 || !ctr.every(Number.isFinite)
         || rawCol.length !== 3 || !rawCol.every(v => Number.isFinite(v) && v >= 0)
         || rawKey.length !== 3 || !rawKey.every(Number.isFinite)
-        || rawFloorNormal.length !== 3 || !rawFloorNormal.every(Number.isFinite)
-        || Math.hypot(rawFloorNormal[0], rawFloorNormal[1], rawFloorNormal[2]) <= 1e-6
       ) {
         throw new ViewerError('MATERIAL_INVALID', 'Invalid path trace shadowCatcher parameters');
       }
-      const fnLen = Math.hypot(rawFloorNormal[0], rawFloorNormal[1], rawFloorNormal[2]);
-      catcherFloorNormal = [rawFloorNormal[0] / fnLen, rawFloorNormal[1] / fnLen, rawFloorNormal[2] / fnLen];
       const col = linear([rawCol[0], rawCol[1], rawCol[2]]);
       const kLen = Math.hypot(rawKey[0], rawKey[1], rawKey[2]);
-      const keyDir = kLen > 1e-6 ? [rawKey[0] / kLen, rawKey[1] / kLen, rawKey[2] / kLen] : [0, 0, 1];
+      const keyDir = kLen > 1e-6 ? [rawKey[0] / kLen, rawKey[1] / kLen, rawKey[2] / kLen] : catcherFloorNormal;
       packedCatcher = new Float32Array([
         sc.height, opacity, radius, 1,
         ctr[0], ctr[1], ctr[2], spread,

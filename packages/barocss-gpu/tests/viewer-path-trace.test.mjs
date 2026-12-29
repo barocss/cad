@@ -918,6 +918,15 @@ test('WebGPU PT & RT PBR Wave 5 contracts (#6015, #6016, #6017, #6021, #6022, #6
   // catcherNormal at floats [88..90] must be world [0, 0, 1] despite tilted camera.up = [0, 0.719, 0.695]!
   assert.ok(Math.abs(pf[88]) < 1e-6 && Math.abs(pf[89]) < 1e-6 && Math.abs(pf[90] - 1) < 1e-6, `expected world +Z catcherNormal, got [${pf[88]}, ${pf[89]}, ${pf[90]}]`);
   assert.ok(pf[91] >= 4.0, `expected contactCoreDist >= 4.0 mm, got ${pf[91]}`);
+  // Custom non-Z floor normal (Y-up, unnormalized) derives default center along normal * height and keyDir fallback along normal (#6015 R2).
+  createdBuffers.length = 0;
+  const sessionY = await PathTraceSession.create(fakeDevice, snapshot, { shadowCatcher: { height: -5, opacity: 0, normal: [0, 2, 0], keyDir: [0, 0, 0] } }, () => {});
+  t.after(() => sessionY.dispose());
+  const pfY = new Float32Array(createdBuffers.find((b) => b.label === 'trace camera').data);
+  assert.ok(Math.abs(pfY[88]) < 1e-6 && Math.abs(pfY[89] - 1) < 1e-6 && Math.abs(pfY[90]) < 1e-6, `expected normalized Y-up catcherNormal [0,1,0], got [${pfY[88]}, ${pfY[89]}, ${pfY[90]}]`);
+  assert.ok(Math.abs(pfY[68]) < 1e-6 && Math.abs(pfY[69] + 5) < 1e-6 && Math.abs(pfY[70]) < 1e-6, `expected Y-up default catcherCenter [0,-5,0], got [${pfY[68]}, ${pfY[69]}, ${pfY[70]}]`);
+  assert.ok(Math.abs(pfY[76]) < 1e-6 && Math.abs(pfY[77] - 1) < 1e-6 && Math.abs(pfY[78]) < 1e-6, `expected Y-up zero-keyDir fallback [0,1,0], got [${pfY[76]}, ${pfY[77]}, ${pfY[78]}]`);
+  assert.equal(pfY[65], 0, 'expected opacity=0 packed cleanly');
   // Reject invalid shadowCatcher.normal (zero vector or non-finite).
   await assert.rejects(
     PathTraceSession.create(fakeDevice, snapshot, { shadowCatcher: { height: 0, normal: [0, 0, 0] } }, () => {}),
@@ -931,6 +940,7 @@ test('WebGPU PT & RT PBR Wave 5 contracts (#6015, #6016, #6017, #6021, #6022, #6
   assert.match(pathTraceWGSL, /catcherNormal: vec4f/);
   assert.match(pathTraceWGSL, /let upN = normalize\(params\.catcherNormal\.xyz\);/);
   assert.match(pathTraceWGSL, /let contactDist = max\(params\.catcherNormal\.w, 1e-3\);/);
+  assert.match(pathTraceWGSL, /let contactOpacity = clamp\(params\.catcher\.y \* 1\.62, 0\.0, 0\.92\);/);
   assert.match(pathTraceWGSL, /let aoTrans = shadowTransmittance\(fo, aoDir, INF\);/);
   assert.match(pathTraceWGSL, /let keyTrans = shadowTransmittance\(fo, kDir, INF\);/);
 

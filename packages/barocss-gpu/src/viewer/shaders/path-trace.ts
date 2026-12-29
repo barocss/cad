@@ -444,7 +444,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       aoVis = 1.0 - aoOcc * (0.28 + 0.72 * closeK);
       // 2-tier tight contact core (0..max(4mm, diag*0.03)) grounds feet & base skirts crisply onto the tabletop (#6015).
       let coreK = (1.0 - smoothstep(0.0, contactDist, aoHit.t)) * aoOcc;
-      let contactOpacity = clamp(max(params.catcher.y * 1.62, 0.86), 0.0, 0.92);
+      let contactOpacity = clamp(params.catcher.y * 1.62, 0.0, 0.92);
       coreAlpha = coreK * contactOpacity;
     }
     var keyVis = 1.0;
