@@ -260,7 +260,8 @@ BaroCAD v10 DSL Grammar:
   face_thread <targetId> face=<name|curved> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
     [hand=left|right] [as <id>]
   scale_ticks <targetId> [face=curved|conical] count=<4..360> [major_every=<M>] [h=<e>] [width=<e>] [depth=<e>]
-    [mode=decal|engrave] [axis=x|y|z] [labels=none|deg] [label_every=<N>] [label_size=<e>] [color=...] [material=...]  # h <= host curved face height
+    [mode=decal|engrave] [axis=x|y|z] [labels=none|deg] [label_every=<N>] [label_size=<e>]
+    [label_min=<e> label_max=<e>] [color=...] [material=...]  # labels=deg requires mode=decal; h <= host curved face height
   surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face
     [depth=<e>] [projection=along-direction|closest-point|wrap] [as <id>]
   emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] [mode=solid|decal] [color=...] [material=...]

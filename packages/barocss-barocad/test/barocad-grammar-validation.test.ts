@@ -3190,6 +3190,18 @@ test('bellows profile=round and conical scale_ticks validation guards and prompt
       'sketch p on xz:\n  polygon [[18, 0], [20, 0], [14, 12], [12, 12]]\nrevolve hc from p axis=z angle=360\nscale_ticks hc face=conical count=12 h=8 depth=3 mode=engrave',
       /wall thickness/i,
     ],
+    [
+      'cone cn r1=20 r2=14 h=12\nscale_ticks cn face=conical count=12 label_min=-90',
+      /requires labels=deg/i,
+    ],
+    [
+      'cone cn r1=20 r2=14 h=12\nscale_ticks cn face=conical count=12 labels=deg label_min=10 label_max=10',
+      /must differ/i,
+    ],
+    [
+      'cone cn r1=20 r2=14 h=12\nscale_ticks cn face=conical count=12 labels=deg label_min=0 label_max=1/0',
+      /finite|division by zero/i,
+    ],
   ] as const;
   for (const [script, pattern] of badCases) {
     const res = compileBarocad(script);
@@ -3198,6 +3210,10 @@ test('bellows profile=round and conical scale_ticks validation guards and prompt
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[profile=sharp|round]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[face=curved|conical]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[mode=decal|engrave]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[labels=none|deg] [label_every=<N>] [label_size=<e>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[label_min=<e> label_max=<e>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('labels=deg requires mode=decal'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('h <= host curved face height'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);

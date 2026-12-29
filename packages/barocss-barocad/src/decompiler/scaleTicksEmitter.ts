@@ -17,6 +17,8 @@ interface DecalScaleTickEntry {
   readonly labels?: 'deg';
   readonly labelEvery?: number;
   readonly labelSize?: number;
+  readonly labelMin?: number;
+  readonly labelMax?: number;
 }
 
 interface DecalTextEntry {
@@ -87,7 +89,7 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
   const colorArg = mode === 'decal' && spec.color ? ` color="${spec.color}"` : '';
   const matArg = mode === 'decal' && spec.materialName ? ` material=${spec.materialName}` : '';
   const labelsArg = mode === 'decal' && spec.labels === 'deg'
-    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}`
+    ? ` labels=deg${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelMin !== undefined ? ` label_min=${fmtNum(spec.labelMin)}` : ''}${spec.labelMax !== undefined ? ` label_max=${fmtNum(spec.labelMax)}` : ''}`
     : '';
   return `scale_ticks ${targetId} face=${spec.face ?? 'curved'} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
 }
@@ -199,6 +201,10 @@ export function prepareDecompiledScaleTicks(
         const labelEvery = labels && labelEveryRaw !== undefined && Number.isFinite(labelEveryRaw) ? labelEveryRaw : undefined;
         const labelSizeRaw = parsed.labelSize !== undefined ? Number(parsed.labelSize) : undefined;
         const labelSize = labels && labelSizeRaw !== undefined && Number.isFinite(labelSizeRaw) ? labelSizeRaw : undefined;
+        const labelMinRaw = parsed.labelMin !== undefined ? Number(parsed.labelMin) : undefined;
+        const labelMin = labels && labelMinRaw !== undefined && Number.isFinite(labelMinRaw) ? labelMinRaw : undefined;
+        const labelMaxRaw = parsed.labelMax !== undefined ? Number(parsed.labelMax) : undefined;
+        const labelMax = labels && labelMaxRaw !== undefined && Number.isFinite(labelMaxRaw) ? labelMaxRaw : undefined;
         decalEntries.push({
           targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
           ...(face ? { face } : {}),
@@ -213,6 +219,8 @@ export function prepareDecompiledScaleTicks(
           ...(labels ? { labels } : {}),
           ...(labelEvery !== undefined ? { labelEvery } : {}),
           ...(labelSize !== undefined ? { labelSize } : {}),
+          ...(labelMin !== undefined ? { labelMin } : {}),
+          ...(labelMax !== undefined ? { labelMax } : {}),
         });
         for (const u of collectExclusiveUpstream(nodes, decalIdx, refCounts)) folded.add(u);
       } catch {

@@ -32,28 +32,114 @@ const MIN_TICK_COUNT = 4;
 const MAX_TICK_COUNT = 360;
 const MAX_SCALE_LABELS = 120;
 
-type SegId = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g';
-const DIGIT_SEGMENTS: Readonly<Record<string, readonly SegId[]>> = {
-  '0': ['a', 'b', 'c', 'd', 'e', 'f'],
-  '1': ['b', 'c'],
-  '2': ['a', 'b', 'g', 'e', 'd'],
-  '3': ['a', 'b', 'c', 'd', 'g'],
-  '4': ['f', 'g', 'b', 'c'],
-  '5': ['a', 'f', 'g', 'c', 'd'],
-  '6': ['a', 'f', 'e', 'd', 'c', 'g'],
-  '7': ['a', 'b', 'c'],
-  '8': ['a', 'b', 'c', 'd', 'e', 'f', 'g'],
-  '9': ['a', 'b', 'c', 'd', 'f', 'g'],
+type GlyphGridPt = readonly [number, number];
+interface GlyphContour {
+  readonly outer: readonly GlyphGridPt[];
+  readonly holes: readonly (readonly GlyphGridPt[])[];
+  readonly narrow?: boolean;
+}
+
+// Single-contour orthogonal 7-segment glyphs on normalized 4x6 grid (x: 0..3, y: 0..5).
+// Outer loops are CCW and holes are CW so each digit emits 1 sketch + 1 extrude + 1 union (instead of 3-7 bar unions).
+const GLYPH_CONTOURS: Readonly<Record<string, GlyphContour>> = {
+  '0': { outer: [[0, 0], [3, 0], [3, 5], [0, 5]], holes: [[[1, 1], [1, 4], [2, 4], [2, 1]]] },
+  '1': { outer: [[2, 0], [3, 0], [3, 5], [2, 5]], holes: [] },
+  '2': { outer: [[0, 0], [3, 0], [3, 1], [1, 1], [1, 2], [3, 2], [3, 5], [0, 5], [0, 4], [2, 4], [2, 3], [0, 3]], holes: [] },
+  '3': { outer: [[0, 0], [3, 0], [3, 5], [0, 5], [0, 4], [2, 4], [2, 3], [0, 3], [0, 2], [2, 2], [2, 1], [0, 1]], holes: [] },
+  '4': { outer: [[2, 0], [3, 0], [3, 5], [2, 5], [2, 3], [1, 3], [1, 5], [0, 5], [0, 2], [2, 2]], holes: [] },
+  '5': { outer: [[0, 0], [3, 0], [3, 3], [1, 3], [1, 4], [3, 4], [3, 5], [0, 5], [0, 2], [2, 2], [2, 1], [0, 1]], holes: [] },
+  '6': { outer: [[0, 0], [3, 0], [3, 3], [1, 3], [1, 4], [3, 4], [3, 5], [0, 5]], holes: [[[1, 1], [1, 2], [2, 2], [2, 1]]] },
+  '7': { outer: [[2, 0], [3, 0], [3, 5], [0, 5], [0, 4], [2, 4]], holes: [] },
+  '8': { outer: [[0, 0], [3, 0], [3, 5], [0, 5]], holes: [[[1, 1], [1, 2], [2, 2], [2, 1]], [[1, 3], [1, 4], [2, 4], [2, 3]]] },
+  '9': { outer: [[0, 0], [3, 0], [3, 5], [0, 5], [0, 2], [2, 2], [2, 1], [0, 1]], holes: [[[1, 3], [1, 4], [2, 4], [2, 3]]] },
+  '-': { outer: [[0, 2], [3, 2], [3, 3], [0, 3]], holes: [] },
+  '.': { outer: [[0, 0], [1, 0], [1, 1], [0, 1]], holes: [], narrow: true },
 };
+
+function computeTickAndLabelLayout(
+  host: CurvedHostSpec,
+  h: number,
+  labelSize: number | undefined,
+): { tTickStart: number; tLabel?: number; effLabelSize?: number } {
+  const cosA = Math.cos(host.halfAngle);
+  const slantLen = (host.tMax - host.tMin) / cosA;
+  const centeredTickStart = host.tMin + 0.5 * (slantLen - h) * cosA;
+  if (labelSize === undefined) {
+    return { tTickStart: centeredTickStart };
+  }
+  const preferredGap = Math.max(0.45, labelSize * 0.30);
+  const minGap = 0.20;
+  const centeredStartS = 0.5 * (slantLen - h);
+  // Keep ticks centered when there is already room for a clean non-overlapping label band on the preferred side.
+  if (centeredStartS >= labelSize + preferredGap) {
+    return host.kind === 'cone'
+      ? {
+          tTickStart: centeredTickStart,
+          tLabel: host.tMin + (centeredStartS - preferredGap - 0.5 * labelSize) * cosA,
+          effLabelSize: labelSize,
+        }
+      : {
+          tTickStart: centeredTickStart,
+          tLabel: host.tMin + (centeredStartS + h + preferredGap + 0.5 * labelSize) * cosA,
+          effLabelSize: labelSize,
+        };
+  }
+  const avail = slantLen - h;
+  // Backward-compatibility fallback for ultra-short full-slant dials (e.g. h=5.2 on slant=5.37).
+  if (avail < minGap + 0.6) {
+    const sFallback = host.kind === 'cone'
+      ? Math.min(slantLen * 0.30, Math.max(0.5 * labelSize, 0.5 * slantLen))
+      : slantLen - Math.min(slantLen * 0.30, Math.max(0.5 * labelSize, 0.5 * slantLen));
+    const sClamped = Math.max(0.5 * labelSize, Math.min(slantLen - 0.5 * labelSize, sFallback));
+    return {
+      tTickStart: centeredTickStart,
+      tLabel: host.tMin + sClamped * cosA,
+      effLabelSize: labelSize,
+    };
+  }
+  const gap = avail >= preferredGap + labelSize ? preferredGap : avail >= minGap + labelSize ? avail - labelSize : minGap;
+  const effLabelSize = Math.min(labelSize, Math.max(0.6, avail - gap));
+  // Center the combined (tick + gap + label) block inside [tMin, tMax] with strictly disjoint axial spans.
+  const margin = Math.max(0, 0.5 * (slantLen - (h + gap + effLabelSize)));
+  if (host.kind === 'cone') {
+    // Cone: tMin is the smaller-radius upper end (labels), tMax is the wider end (ticks).
+    return {
+      tTickStart: host.tMin + (margin + effLabelSize + gap) * cosA,
+      tLabel: host.tMin + (margin + 0.5 * effLabelSize) * cosA,
+      effLabelSize,
+    };
+  }
+  return {
+    tTickStart: host.tMin + margin * cosA,
+    tLabel: host.tMin + (margin + h + gap + 0.5 * effLabelSize) * cosA,
+    effLabelSize,
+  };
+}
+
+function formatScaleLabelValue(
+  i: number,
+  count: number,
+  labelMin: number,
+  labelMax: number,
+  hasCustomRange: boolean,
+): string {
+  const raw = labelMin + ((labelMax - labelMin) * i) / count;
+  const rounded = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : Number(raw.toFixed(1));
+  const val = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+  return !hasCustomRange && val >= 0 && val < 10 ? String(val).padStart(2, '0') : String(val);
+}
 
 function buildLabelDecalIndices(
   ctx: SliceEvaluatorContext,
   host: CurvedHostSpec,
   count: number,
-  h: number,
   depth: number,
   labelEvery: number,
+  tLabel: number,
   labelSize: number,
+  labelMin: number,
+  labelMax: number,
+  hasCustomRange: boolean,
 ): number[] {
   const { e1, e2 } = buildOrthonormalBasis(host.axis);
   const u = host.axis;
@@ -61,44 +147,22 @@ function buildLabelDecalIndices(
   const cosA = Math.cos(host.halfAngle);
   const sinA = Math.sin(host.halfAngle);
   const tanA = Math.tan(host.halfAngle);
-  const slantLen = (host.tMax - host.tMin) / cosA;
   const isCone = host.kind === 'cone';
-  // For cones, u points from smaller radius (tMin) toward larger radius (tMax), so upper end is tMin.
-  // For cylinders, canonicalized u points upward (+Z/+Y/+X), so upper end is tMax.
-  const tTickStart = host.tMin + 0.5 * (slantLen - h) * cosA;
-  const tTickEnd = tTickStart + h * cosA;
-  const gap = Math.max(0.12, labelSize * 0.10);
-  let tLabel: number;
-  if (isCone) {
-    const availAbove = (tTickStart - host.tMin) / cosA;
-    tLabel = availAbove >= labelSize + gap
-      ? tTickStart - (0.5 * labelSize + gap) * cosA
-      : host.tMin + Math.min(slantLen * 0.30, Math.max(0.5 * labelSize, 0.5 * slantLen)) * cosA;
-  } else {
-    const availAbove = (host.tMax - tTickEnd) / cosA;
-    tLabel = availAbove >= labelSize + gap
-      ? tTickEnd + (0.5 * labelSize + gap) * cosA
-      : host.tMax - Math.min(slantLen * 0.30, Math.max(0.5 * labelSize, 0.5 * slantLen)) * cosA;
-  }
-  tLabel = Math.max(host.tMin + 0.5 * labelSize * cosA, Math.min(host.tMax - 0.5 * labelSize * cosA, tLabel));
   const rLabel = isCone ? host.outerRadius + tLabel * tanA : host.outerRadius;
   const digitW = labelSize * 0.56;
   const charGap = labelSize * 0.22;
-  const strokeW = Math.max(0.08, labelSize * 0.14);
+  const strokeW = Math.min(Math.max(0.06, labelSize * 0.14), digitW * 0.38, labelSize * 0.24);
   const halfH = 0.5 * labelSize;
   const halfW = 0.5 * digitW;
   const halfS = 0.5 * strokeW;
-  const segRect = (seg: SegId, cx: number): readonly [number, number, number, number] => {
-    switch (seg) {
-      case 'a': return [cx - halfW, halfH - strokeW, cx + halfW, halfH];
-      case 'd': return [cx - halfW, -halfH, cx + halfW, -halfH + strokeW];
-      case 'g': return [cx - halfW, -halfS, cx + halfW, halfS];
-      case 'b': return [cx + halfW - strokeW, -halfS, cx + halfW, halfH];
-      case 'c': return [cx + halfW - strokeW, -halfH, cx + halfW, halfS];
-      case 'f': return [cx - halfW, -halfS, cx - halfW + strokeW, halfH];
-      case 'e': return [cx - halfW, -halfH, cx - halfW + strokeW, halfS];
-    }
-  };
+  const xs = [-halfW, -halfW + strokeW, halfW - strokeW, halfW] as const;
+  const ys = [-halfH, -halfH + strokeW, -halfS, halfS, halfH - strokeW, halfH] as const;
+  const toLoop = (pts: readonly GlyphGridPt[], xLeft: number, isNarrow: boolean) =>
+    pts.map(([gx, gy]) => ({
+      kind: 'line' as const,
+      start: [xLeft + (isNarrow ? gx * strokeW : xs[gx] + halfW), ys[gy]] as [number, number],
+    }));
+
   const indices: number[] = [];
   const d0 = 0.02;
   for (let i = 0; i < count; i += labelEvery) {
@@ -108,7 +172,6 @@ function buildLabelDecalIndices(
     const rx = cs * e1.x + sn * e2.x;
     const ry = cs * e1.y + sn * e2.y;
     const rz = cs * e1.z + sn * e2.z;
-    // Generatrix tangent pointing toward wider end (cone) or +u (cylinder), and outward normal.
     const gx = cosA * u[0] + sinA * rx;
     const gy = cosA * u[1] + sinA * ry;
     const gz = cosA * u[2] + sinA * rz;
@@ -129,19 +192,33 @@ function buildLabelDecalIndices(
       normal: [nx, ny, nz],
       xAxis: [rightVec.x, rightVec.y, rightVec.z],
     };
-    const deg = Math.round((i * 360) / count) % 360;
-    const text = deg < 10 ? String(deg).padStart(2, '0') : String(deg);
-    const totalW = text.length * digitW + Math.max(0, text.length - 1) * charGap;
-    const xStart = -0.5 * totalW + 0.5 * digitW;
+    const text = formatScaleLabelValue(i, count, labelMin, labelMax, hasCustomRange);
+    const widths: number[] = [];
+    let totalW = 0;
     for (let ci = 0; ci < text.length; ci++) {
-      const segs = DIGIT_SEGMENTS[text[ci]];
-      if (!segs) continue;
-      const cx = xStart + ci * (digitW + charGap);
-      for (const seg of segs) {
-        const [x0, y0, x1, y1] = segRect(seg, cx);
-        const skIdx = ctx.pushNode({ kind: 'sketch', profile: 'rectangle', min: [x0, y0], max: [x1, y1], plane });
-        indices.push(ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth }));
-      }
+      const glyph = GLYPH_CONTOURS[text[ci]];
+      if (!glyph) continue;
+      const w = glyph.narrow ? strokeW : digitW;
+      widths.push(w);
+      totalW += w + (widths.length > 1 ? charGap : 0);
+    }
+    let cursor = -0.5 * totalW;
+    let wi = 0;
+    for (let ci = 0; ci < text.length; ci++) {
+      const glyph = GLYPH_CONTOURS[text[ci]];
+      if (!glyph) continue;
+      const w = widths[wi++];
+      const segments = toLoop(glyph.outer, cursor, Boolean(glyph.narrow));
+      const holes = glyph.holes.map((hl) => toLoop(hl, cursor, Boolean(glyph.narrow)));
+      const skIdx = ctx.pushNode({
+        kind: 'sketch',
+        profile: 'loop',
+        segments,
+        ...(holes.length > 0 ? { holes } : {}),
+        plane,
+      });
+      indices.push(ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth }));
+      cursor += w + charGap;
     }
   }
   return indices;
@@ -433,6 +510,7 @@ function buildTickToolIdx(
   width: number,
   depth: number,
   mode: 'decal' | 'engrave',
+  tStart: number,
   explicitAxis?: 'x' | 'y' | 'z',
 ): number {
   const { e1, e2 } = buildOrthonormalBasis(host.axis);
@@ -441,8 +519,6 @@ function buildTickToolIdx(
   const cosA = Math.cos(host.halfAngle);
   const sinA = Math.sin(host.halfAngle);
   const tanA = Math.tan(host.halfAngle);
-  const slantLen = (host.tMax - host.tMin) / cosA;
-  const tStart = host.tMin + 0.5 * (slantLen - h) * cosA;
   const rStart = host.kind === 'cone' ? host.outerRadius + tStart * tanA : host.outerRadius;
   const d0 = mode === 'decal' ? 0.02 : -depth;
   const d1 = mode === 'decal' ? 0.02 + depth : Math.max(0.05, depth * 0.5);
@@ -605,6 +681,9 @@ export function tryEmitScaleTicksStatement(
   if (labelsMode === 'none') {
     if (kv.label_every !== undefined) throw new Error('scale_ticks label_every requires labels=deg');
     if (kv.label_size !== undefined) throw new Error('scale_ticks label_size requires labels=deg');
+    if (kv.label_min !== undefined || kv.label_max !== undefined) {
+      throw new Error('scale_ticks label_min/label_max requires labels=deg');
+    }
   }
 
   const explicitAxis = kv.axis !== undefined ? parsePrincipalAxisOpt(kv.axis, 'scale_ticks') : undefined;
@@ -617,6 +696,9 @@ export function tryEmitScaleTicksStatement(
 
   let labelEvery: number | undefined;
   let labelSize: number | undefined;
+  let labelMin = 0;
+  let labelMax = 360;
+  const hasCustomLabelRange = kv.label_min !== undefined || kv.label_max !== undefined;
   if (labelsMode === 'deg') {
     if (kv.label_every !== undefined) {
       const leRaw = evalScalarExpr(kv.label_every, env, 'scale_ticks label_every');
@@ -640,6 +722,21 @@ export function tryEmitScaleTicksStatement(
     } else {
       labelSize = Math.min(2.6, Math.max(1.2, slantLen * 0.28));
     }
+    if (hasCustomLabelRange) {
+      if (kv.label_min !== undefined) {
+        const minRaw = evalScalarExpr(kv.label_min, env, 'scale_ticks label_min');
+        if (!Number.isFinite(minRaw)) throw new Error(`scale_ticks label_min must be finite (got ${kv.label_min})`);
+        labelMin = minRaw;
+      }
+      if (kv.label_max !== undefined) {
+        const maxRaw = evalScalarExpr(kv.label_max, env, 'scale_ticks label_max');
+        if (!Number.isFinite(maxRaw)) throw new Error(`scale_ticks label_max must be finite (got ${kv.label_max})`);
+        labelMax = maxRaw;
+      }
+      if (Math.abs(labelMax - labelMin) <= 1e-9) {
+        throw new Error(`scale_ticks label_min (${labelMin}) and label_max (${labelMax}) must differ`);
+      }
+    }
   }
 
   let h: number;
@@ -653,7 +750,8 @@ export function tryEmitScaleTicksStatement(
     h = Math.min(slantLen * 0.85, Math.max(1.0, 0.45 * slantLen));
   }
 
-  const tStart = host.tMin + 0.5 * (slantLen - h) * cosA;
+  const bandLayout = computeTickAndLabelLayout(host, h, labelSize);
+  const tStart = bandLayout.tTickStart;
   const minTickR = host.kind === 'cone' ? host.outerRadius + tStart * Math.tan(host.halfAngle) : host.outerRadius;
   const circumference = 2 * Math.PI * minTickR;
   let width: number;
@@ -691,11 +789,22 @@ export function tryEmitScaleTicksStatement(
     }
   }
 
-  const ticksBaseIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, explicitAxis);
+  const ticksBaseIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, tStart, explicitAxis);
   const ticksIdx = labelsMode === 'deg'
     ? reduceBalancedUnion(ctx, [
         ticksBaseIdx,
-        ...buildLabelDecalIndices(ctx, host, count, h, depth, labelEvery!, labelSize!),
+        ...buildLabelDecalIndices(
+          ctx,
+          host,
+          count,
+          depth,
+          labelEvery!,
+          bandLayout.tLabel!,
+          bandLayout.effLabelSize!,
+          labelMin,
+          labelMax,
+          hasCustomLabelRange,
+        ),
       ])
     : ticksBaseIdx;
 
@@ -722,6 +831,7 @@ export function tryEmitScaleTicksStatement(
         ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
         ...(rawMatName ? { materialName: rawMatName } : {}),
         ...(labelsMode === 'deg' ? { labels: 'deg' as const, labelEvery, labelSize } : {}),
+        ...(labelsMode === 'deg' && hasCustomLabelRange ? { labelMin, labelMax } : {}),
       },
     });
     return true;
