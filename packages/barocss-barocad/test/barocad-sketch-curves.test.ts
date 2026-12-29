@@ -5,6 +5,7 @@ import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/ca
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import {
   BAROCAD_SYSTEM_PROMPT,
+  analyzeBarocadAssemblyClearance,
   compileBarocad,
   decompileStudioDocToBarocad,
   updateBarocadParam,
@@ -2600,5 +2601,119 @@ test('#6198: sweep/guide spline paths without explicit closed=true default to op
     assert.equal(badRes.diagnostic?.kind, 'geometry_refused');
     assert.equal(badRes.diagnostic?.remediation?.parameter, 'path');
     assert.match(badRes.diagnostic?.remediation?.hint ?? '', /closed=false/);
+  }
+});
+
+test('#6212: sweep preserves explicit 2D and 3D profile sketch offsets with zero interference, exact 1.5 mm clearance, and lossless round-trip', () => {
+  // 1. Exact #6212 minimal repro: headphone cup housing + offset earpad swept along closed YZ ellipse
+  const repro6212 = [
+    'sketch sk_cup on yz at=[-9.5, 0, 0]:',
+    '  ellipse rx=42 ry=54',
+    'extrude cup_housing from sk_cup depth=18 color="#653D24"',
+    '',
+    'sketch sk_pad_path on yz at=[0, 0, 0]:',
+    '  ellipse rx=38 ry=50',
+    'sketch sk_pad_prof on xy at=[0, 38, 0]:',
+    '  polygon [[-11, -11], [-11, 11], [-35, 9], [-35, -9]]',
+    'sweep earpad profile=sk_pad_prof path=sk_pad_path color="#1A1C20"',
+  ].join('\n');
+
+  const assertClearEarpad = (label: string, src: string) => {
+    const comp = compileBarocad(src);
+    assert.equal(comp.ok, true, `#6212 [${label}] compile failed: ${comp.ok ? '' : comp.errors.join('; ')}`);
+    if (!comp.ok) return;
+    assert.equal(comp.warnings.length, 0, `#6212 [${label}] unexpected warnings: ${comp.warnings.join(' | ')}`);
+    const ev = evaluateDoc(comp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (!ev.ok) return;
+    const earpadBody = ev.bodies.find((b) => b.name === 'earpad' || b.id === 'earpad') ?? ev.bodies[1];
+    assert.ok(earpadBody, `#6212 [${label}] missing earpad body`);
+    const bb = earpadBody.mesh.bounds;
+    assert.ok(
+      Math.abs(bb.min[0] - (-35)) <= 1e-3 && Math.abs(bb.max[0] - (-11)) <= 1e-3,
+      `#6212 [${label}] expected earpad X in [-35,-11], got [${bb.min[0]}, ${bb.max[0]}]`,
+    );
+
+    const breps = partBreps(comp.doc);
+    for (const entry of breps) {
+      const rep = checkBrep(entry.brep, { strict: true });
+      assert.equal(rep.valid, true, `#6212 [${label}] strict B-Rep failed: ${rep.issues.join('; ')}`);
+    }
+
+    const clearance = analyzeBarocadAssemblyClearance(comp, ev);
+    assert.equal(clearance.hasInterference, false, `#6212 [${label}] unexpected interference: ${JSON.stringify(clearance.overlappingPairs)}`);
+    assert.equal(clearance.totalInterferenceVolumeMm3, 0);
+    assert.ok(
+      Math.abs((clearance.minClearanceMm ?? 0) - 1.5) <= 1e-3,
+      `#6212 [${label}] expected 1.5 mm clearance, got ${clearance.minClearanceMm}`,
+    );
+
+    const rt = verifyBarocadRoundTripFixedPoint(src, { checkStepManifold: true });
+    assert.equal(rt.ok, true, `#6212 [${label}] round-trip failed: ${rt.errors.join('; ')}`);
+    assert.ok(rt.volRelErr <= 1e-6, `#6212 [${label}] rtVolRelErr=${rt.volRelErr}`);
+    assert.equal(rt.stepManifold?.openBoundaryEdgeCount, 0, `#6212 [${label}] STEP open edges`);
+
+    // Recompiled decompiled script must ALSO preserve exact 1.5 mm clearance and 0 interference
+    const decomp = decompileStudioDocToBarocad(comp.doc);
+    const recomp = compileBarocad(decomp);
+    assert.equal(recomp.ok, true);
+    if (recomp.ok) {
+      const rev = evaluateDoc(recomp.doc, 1);
+      assert.equal(rev.ok, true);
+      if (rev.ok) {
+        const rClr = analyzeBarocadAssemblyClearance(recomp, rev);
+        assert.equal(rClr.hasInterference, false, `#6212 [${label}] round-trip clearance regressed`);
+        assert.ok(Math.abs((rClr.minClearanceMm ?? 0) - 1.5) <= 1e-3, `#6212 [${label}] round-trip clearance=${rClr.minClearanceMm}`);
+      }
+    }
+  };
+
+  assertClearEarpad('exact_2d_offset_at_path_start', repro6212);
+
+  // 2. Explicit 3D sketch-plane offset (at=[-23, 38, 0] with centered polygon)
+  const offset3dSrc = repro6212.replace(
+    'sketch sk_pad_prof on xy at=[0, 38, 0]:\n  polygon [[-11, -11], [-11, 11], [-35, 9], [-35, -9]]',
+    'sketch sk_pad_prof on xy at=[-23, 38, 0]:\n  polygon [[12, -11], [12, 11], [-12, 9], [-12, -9]]',
+  );
+  assertClearEarpad('explicit_3d_plane_origin_offset', offset3dSrc);
+
+  // 3. Explicit 2D offset on default xy plane (without at=[0, 38, 0])
+  const offset2dNoAtSrc = repro6212.replace(
+    'sketch sk_pad_prof on xy at=[0, 38, 0]:',
+    'sketch sk_pad_prof on xy:',
+  );
+  assertClearEarpad('explicit_2d_offset_without_at', offset2dNoAtSrc);
+
+  // 4. Open 3D smooth path with explicit offset profile preserves offset and round-trips cleanly
+  const open3dOffsetSrc = [
+    'sketch p3 on xy:',
+    '  path [[0, 0, 0], [0, 18, 28], [12, 34, 56]] smooth=true',
+    'sketch prof on xy at=[0, 0, 0]:',
+    '  polygon [[6, -2], [14, -2], [14, 2], [6, 2]]',
+    'sweep bracket_arm profile=prof path=p3',
+  ].join('\n');
+  const openRt = verifyBarocadRoundTripFixedPoint(open3dOffsetSrc, { checkStepManifold: true });
+  assert.equal(openRt.ok, true, `#6212 open 3D offset RT failed: ${openRt.errors.join('; ')}`);
+  assert.ok(openRt.volRelErr <= 1e-6, `#6212 open 3D rtVolRelErr=${openRt.volRelErr}`);
+  assert.equal(openRt.stepManifold?.openBoundaryEdgeCount, 0);
+  const openComp = compileBarocad(open3dOffsetSrc);
+  const centeredOpenComp = compileBarocad(open3dOffsetSrc.replace(
+    'polygon [[6, -2], [14, -2], [14, 2], [6, 2]]',
+    'polygon [[-4, -2], [4, -2], [4, 2], [-4, 2]]',
+  ));
+  assert.equal(openComp.ok, true);
+  assert.equal(centeredOpenComp.ok, true);
+  if (openComp.ok && centeredOpenComp.ok) {
+    const openEv = evaluateDoc(openComp.doc, 1);
+    const cenEv = evaluateDoc(centeredOpenComp.doc, 1);
+    assert.equal(openEv.ok, true);
+    assert.equal(cenEv.ok, true);
+    if (openEv.ok && cenEv.ok) {
+      const bb = openEv.bodies[0].mesh.bounds;
+      const bbCen = cenEv.bodies[0].mesh.bounds;
+      assert.ok(bb.min[0] > 4.5, `#6212 open 3D offset must stay shifted +X, got minX=${bb.min[0]}`);
+      assert.ok(bbCen.min[0] < -3.0, `#6212 centered open 3D reference expected minX < -3, got ${bbCen.min[0]}`);
+      assert.ok(bb.min[0] - bbCen.min[0] > 8.0, `#6212 open 3D offset shift=${bb.min[0] - bbCen.min[0]} mm`);
+    }
   }
 });

@@ -525,6 +525,7 @@ export interface ExactClosedPlanarSweepRequest {
   readonly holeLoops?: readonly ExactClosedSweepLoop[];
   readonly xAxis: Point;
   readonly yAxis: Point;
+  readonly origin2d?: XY2;
   readonly sideTags?: { readonly outer?: readonly string[]; readonly holes?: readonly (readonly string[])[] };
 }
 
@@ -554,11 +555,12 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
   }
   const mapProfilePt = (px: number, py: number): XY2 => [xU * px + yU * py, xV * px + yV * py];
 
-  const outerSides = splitProfileToExactSides(outerLoop.segments, outerLoop.centroid, mapProfilePt, true, req.sideTags?.outer);
+  const origin2d = req.origin2d ?? outerLoop.centroid;
+  const outerSides = splitProfileToExactSides(outerLoop.segments, origin2d, mapProfilePt, true, req.sideTags?.outer);
   if (!outerSides || outerSides.length < 2) return null;
   const holeSideLists: SectionEdgeSpec[][] = [];
   for (let hi = 0; hi < holeLoops.length; hi++) {
-    const hs = splitProfileToExactSides(holeLoops[hi].segments, outerLoop.centroid, mapProfilePt, false, req.sideTags?.holes?.[hi]);
+    const hs = splitProfileToExactSides(holeLoops[hi].segments, origin2d, mapProfilePt, false, req.sideTags?.holes?.[hi]);
     if (!hs || hs.length < 2) return null;
     holeSideLists.push(hs);
   }

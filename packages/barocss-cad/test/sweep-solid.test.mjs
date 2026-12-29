@@ -282,3 +282,55 @@ test('#5689: multi-90° G1 rational line+arc hollow sweep stays watertight with 
     assert.ok(signedVol > expectedVol * 0.98 && signedVol < expectedVol * 1.01, `bend_r=${bendR} signed mesh vol=${signedVol}`);
   }
 });
+
+test('#6212: sweepSolid preserves explicit 2D/3D profileOrigin offsets on smooth and C0-mitered paths while keeping omitted profileOrigin centered', () => {
+  const boxOf = (brep) => brep.vertices.reduce(
+    (b, v) => ({ min: b.min.map((m, k) => Math.min(m, v.point[k])), max: b.max.map((m, k) => Math.max(m, v.point[k])) }),
+    { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] },
+  );
+  const offSq = [[10, -2], [14, -2], [14, 2], [10, 2]];
+  const zLine = { kind: 'curve', id: 'z', degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 0], [0, 0, 30]], weights: [1, 1] };
+  const lCorner = { kind: 'curve', id: 'lc', degree: 1, knots: [0, 0, 0.5, 1, 1], controlPoints: [[0, 0, 0], [0, 0, 30], [0, 30, 30]], weights: [1, 1, 1] };
+
+  // 1. Omitted profileOrigin stays backward-compatibly centered at X in [-2, +2]
+  const centered = sweepSolid({ id: 'c', outer: offSq, xAxis: [1, 0, 0], yAxis: [0, 1, 0], path: zLine, samples: 8 });
+  const cBox = boxOf(centered);
+  assert.ok(Math.abs(cBox.min[0] - (-2)) < 1e-6 && Math.abs(cBox.max[0] - 2) < 1e-6, JSON.stringify(cBox));
+
+  // 2. Explicit profileOrigin preserves 2D offset X in [10, 14] on both smooth and C0-cornered mitered paths
+  for (const [label, path] of [['straight', zLine], ['mitered_L', lCorner]]) {
+    const sw = sweepSolid({
+      id: `off_${label}`, outer: offSq, xAxis: [1, 0, 0], yAxis: [0, 1, 0], profileOrigin: [0, 0, 0], path, samples: 12,
+    });
+    assert.equal(checkBrep(sw).valid, true, `${label} must be valid B-Rep`);
+    const b = boxOf(sw);
+    assert.ok(Math.abs(b.min[0] - 10) < 1e-5 && Math.abs(b.max[0] - 14) < 1e-5, `${label} X=[${b.min[0]},${b.max[0]}]`);
+  }
+
+  // 3. Explicit 3D profileOrigin=[12, 0, 0] with centered 4x4 square shifts to X in [10, 14]
+  const centeredSq = [[-2, -2], [2, -2], [2, 2], [-2, 2]];
+  const sw3d = sweepSolid({
+    id: 'off_3d', outer: centeredSq, xAxis: [1, 0, 0], yAxis: [0, 1, 0], profileOrigin: [12, 0, 0], path: zLine, samples: 8,
+  });
+  assert.equal(checkBrep(sw3d).valid, true);
+  const b3d = boxOf(sw3d);
+  assert.ok(Math.abs(b3d.min[0] - 10) < 1e-5 && Math.abs(b3d.max[0] - 14) < 1e-5, JSON.stringify(b3d));
+
+  // 4. Reversed tangent T0=[0,0,-1] (flipY=true) keeps asymmetric Y offset [+5..+9] unmirrored
+  const zNeg = { kind: 'curve', id: 'zn', degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 30], [0, 0, 0]], weights: [1, 1] };
+  const asymY = [[10, 5], [14, 5], [14, 9], [10, 9]];
+  const swFlip = sweepSolid({
+    id: 'off_flip', outer: asymY, xAxis: [1, 0, 0], yAxis: [0, 1, 0], profileOrigin: [0, 0, 30], path: zNeg, samples: 8,
+  });
+  assert.equal(checkBrep(swFlip).valid, true);
+  const bFlip = boxOf(swFlip);
+  assert.ok(Math.abs(bFlip.min[1] - 5) < 1e-5 && Math.abs(bFlip.max[1] - 9) < 1e-5, `expected Y in [5,9], got ${JSON.stringify(bFlip)}`);
+
+  // 5. Non-finite profileOrigin throws coded BrepError('INPUT')
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.throws(
+      () => sweepSolid({ outer: centeredSq, xAxis: [1, 0, 0], yAxis: [0, 1, 0], profileOrigin: [0, bad, 0], path: zLine }),
+      err => err instanceof BrepError && err.code === 'INPUT',
+    );
+  }
+});
