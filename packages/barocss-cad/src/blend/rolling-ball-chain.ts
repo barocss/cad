@@ -1,5 +1,5 @@
 // Rolling-ball chain path, side/sheet preparation, radius profiles, past-end marching, and contact measurement.
-import { BrepError, type Brep, brepInput, isForward } from '../brep/brep-core.js';
+import { type Brep, brepInput, isForward } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { curveD1Into, curveDomain, curveEvaluator, surfaceDomain, makeSurface } from '../core/math.js';
@@ -9,7 +9,7 @@ import type { Curve, Point, Surface, XY } from '../types.js';
 import { polynomialRunSurface } from './polynomial-run.js';
 import type { QuarterSweepContactProof } from './rolling-contact-fit.js';
 import {
-  chamferSectionOf, clampU, clampV, invertOn, norm, normalOn, pointOn, sectionOf, sheetOf, solveChamferStation, solveStation,
+  invertOn, normalOn, pointOn, sectionOf, sheetOf, solveStation,
   type Section, type SectionShape, type Sheet, type Station,
 } from './rolling-ball-sheet.js';
 import type { EndPlane, EndSurface } from './rolling-ball-loft.js';
@@ -516,15 +516,26 @@ export function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: read
     const sheet = sheetOf(f.surface as Surface, 'forward'), spans = (f.surface as Surface).controlPoints[0].length - 3;
     const owners = patchSheets?.[index];
     const supports = owners ? [[owners[1]], [owners[0]]] : [allB, allA];
+    const hints: (XY | undefined)[][] = supports.map(sides => sides.map(() => undefined));
     for (let k = 0; k < spans; k++) for (const [u, sides] of supports.entries()) {
-      const v = (k + 0.5) / spans, x = pointOn(sheet, u, v), near = sides.map(side => {
-        const q = invertOn(side, x);
-        return { d: dist(pointOn(side, ...q), x), n: normalOn(side, ...q) };
-      }).sort((a, b) => a.d - b.d)[0];
-      contact = Math.max(contact, near.d);
-      if (near.d > patchContacts[index]) patchContacts[index] = near.d;
+      const v = (k + 0.5) / spans, x = pointOn(sheet, u, v);
+      let bestD = Infinity, bestN: Point = [0, 0, 1];
+      for (let si = 0; si < sides.length; si++) {
+        const side = sides[si];
+        let q = invertOn(side, x, hints[u][si]);
+        let d = dist(pointOn(side, ...q), x);
+        if (hints[u][si] !== undefined && d > 1e-4) {
+          const qCold = invertOn(side, x);
+          const dCold = dist(pointOn(side, ...qCold), x);
+          if (dCold < d) { q = qCold; d = dCold; }
+        }
+        hints[u][si] = q;
+        if (d < bestD) { bestD = d; bestN = normalOn(side, ...q); }
+      }
+      contact = Math.max(contact, bestD);
+      if (bestD > patchContacts[index]) patchContacts[index] = bestD;
       if (edges.some(c => curveDistance(c, x) <= 1e-6)) continue;
-      turn = Math.max(turn, Math.acos(Math.min(1, Math.abs(dot(normalOn(sheet, u, v), near.n)))));
+      turn = Math.max(turn, Math.acos(Math.min(1, Math.abs(dot(normalOn(sheet, u, v), bestN)))));
     }
   }
   return { contact, turn, patchContacts };
