@@ -128,12 +128,14 @@ export async function evaluateSingleCase(evalCase, harness, options = {}) {
   const wsDir = mkdtempSync(join(tmpdir(), `barocss-eval-${evalCase.id}-`));
   let lastCheck = null;
   let lastSnapshot = null;
+  const snapshotVolumes = [];
   let lastDfm = null;
   let lastFea = null;
   let lastThermal = null;
   let lastPcbFit = null;
   let lastDesignRules = null;
   let lastBomSourcing = null;
+  let lastComparePicture = null;
   const toolTrace = [];
 
   try {
@@ -145,8 +147,18 @@ export async function evaluateSingleCase(evalCase, harness, options = {}) {
       }
       const absFixture = resolve(wsDir, relPath);
       mkdirSync(dirname(absFixture), { recursive: true });
-      const text = typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`;
-      writeFileSync(absFixture, text, 'utf8');
+      if (
+        content &&
+        typeof content === 'object' &&
+        !Array.isArray(content) &&
+        content.encoding === 'base64' &&
+        typeof content.data === 'string'
+      ) {
+        writeFileSync(absFixture, Buffer.from(content.data, 'base64'));
+      } else {
+        const text = typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`;
+        writeFileSync(absFixture, text, 'utf8');
+      }
     }
 
     const dispatcher = await harness.mcpMod.createMcpDispatcher({ workspaceDir: wsDir, toolExposure: 'full' });
@@ -176,13 +188,18 @@ export async function evaluateSingleCase(evalCase, harness, options = {}) {
         break;
       }
       if (step.tool === 'check') lastCheck = sc;
-      if (step.tool === 'export_snapshot') lastSnapshot = sc;
+      if (step.tool === 'export_snapshot') {
+        lastSnapshot = sc;
+        const vol = Number(sc?.totals?.volumeMm3 ?? NaN);
+        if (Number.isFinite(vol)) snapshotVolumes.push(vol);
+      }
       if (step.tool === 'analyze_dfm') lastDfm = sc;
       if (step.tool === 'analyze_fea') lastFea = sc;
       if (step.tool === 'analyze_thermal') lastThermal = sc;
       if (step.tool === 'pcb_fit_check') lastPcbFit = sc;
       if (step.tool === 'check_design_rules') lastDesignRules = sc;
       if (step.tool === 'bom_sourcing') lastBomSourcing = sc;
+      if (step.tool === 'compare_picture') lastComparePicture = sc;
     }
 
     // 3. Verify expected outcomes (check ok, CAE/DFM gates, volume range, output deliverables)
@@ -265,6 +282,22 @@ export async function evaluateSingleCase(evalCase, harness, options = {}) {
       const ic = Number(lastSnapshot?.document?.instanceCount ?? 0);
       if (ic < exp.minInstanceCount) {
         failures.push(`Expected >= ${exp.minInstanceCount} assembly instances in snapshot, got ${ic}`);
+      }
+    }
+    if (typeof exp.minSilhouetteIoU === 'number') {
+      const iou = Number(lastComparePicture?.metrics?.silhouetteIoU ?? NaN);
+      if (!lastComparePicture || lastComparePicture.ok !== true || !Number.isFinite(iou) || iou < exp.minSilhouetteIoU) {
+        failures.push(`Expected compare_picture silhouetteIoU >= ${exp.minSilhouetteIoU}, got ${JSON.stringify(iou)}`);
+      }
+    }
+    if (typeof exp.minSnapshotVolumeDeltaMm3 === 'number') {
+      const delta = snapshotVolumes.length >= 2
+        ? Math.abs(snapshotVolumes[snapshotVolumes.length - 1] - snapshotVolumes[0])
+        : NaN;
+      if (!Number.isFinite(delta) || delta < exp.minSnapshotVolumeDeltaMm3) {
+        failures.push(
+          `Expected history-edit volume propagation delta >= ${exp.minSnapshotVolumeDeltaMm3} mm^3 across snapshots, got ${JSON.stringify(delta)} (volumes=${JSON.stringify(snapshotVolumes)})`,
+        );
       }
     }
     if (Array.isArray(exp.volumeRangeMm3)) {

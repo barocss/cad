@@ -1,0 +1,201 @@
+{
+  "id": "wf-09-photo-to-parametric",
+  "skill": "barocss-photo-to-parametric",
+  "domainTopics": [
+    "sketching",
+    "modeling",
+    "checking",
+    "exchange"
+  ],
+  "prompt": "Reconstruct the 80x40x10 mm two-hole mounting plate from the reference photo (reference-plate.png) with dimensional anchors (length=80 mm, width=40 mm, thickness=10 mm, hole diameter=8 mm) as a history-editable parametric B-rep part, verify silhouette overlap via compare_picture, prove history-edit propagation by changing plate_thk from 10 mm to 16 mm, verify strict check, and export verified STEP + BCAD.",
+  "requiredSkillSections": [
+    "## Domain Module References",
+    "## Execution Sequence",
+    "## Bottleneck Telemetry & Honest Escalation",
+    "## Completion Gate & Deliverables",
+    "## Failure Recovery Paths"
+  ],
+  "requiredToolMentions": [
+    "doc_create",
+    "parameter_set",
+    "feature_add",
+    "feature_modify",
+    "edit_upstream_feature",
+    "inspect_entity_provenance",
+    "check",
+    "export_snapshot",
+    "render_preview",
+    "compare_picture",
+    "export_step",
+    "doc_save"
+  ],
+  "requiredSkillKeywords": [
+    "notDimensionalProof",
+    "dimension_estimation",
+    "curved_surface_sketch",
+    "reference_selection",
+    "history_propagation",
+    "visual_mismatch"
+  ],
+  "fixtures": {
+    "reference-plate.png": {
+      "encoding": "base64",
+      "data": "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"
+    }
+  },
+  "steps": [
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/photo-plate.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "parameter_set",
+      "args": {
+        "add": {
+          "plate_len": 80,
+          "plate_wid": 40,
+          "plate_thk": 10,
+          "hole_r": 4
+        }
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "features": [
+          {
+            "kind": "sketch",
+            "profile": "rectangle",
+            "min": [
+              0,
+              0
+            ],
+            "max": [
+              80,
+              40
+            ]
+          },
+          {
+            "kind": "extrude",
+            "sketch": 0,
+            "height": 10
+          },
+          {
+            "kind": "hole",
+            "parent": {
+              "node": 1,
+              "side": "solid"
+            },
+            "center": [
+              14,
+              20
+            ],
+            "radius": 4
+          },
+          {
+            "kind": "hole",
+            "parent": {
+              "node": 2,
+              "side": "solid"
+            },
+            "center": [
+              66,
+              20
+            ],
+            "radius": 4
+          }
+        ]
+      }
+    },
+    {
+      "tool": "parameter_set",
+      "args": {
+        "bind": [
+          {
+            "feature": 1,
+            "value": "h",
+            "parameter": "plate_thk"
+          }
+        ]
+      }
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "render_preview",
+      "args": {
+        "out": "$WORKSPACE/photo-plate-preview.png"
+      }
+    },
+    {
+      "tool": "compare_picture",
+      "args": {
+        "referencePath": "$WORKSPACE/reference-plate.png",
+        "view": "isometric",
+        "size": 160,
+        "padding": 12,
+        "alignMode": "bbox-fit",
+        "diffOut": "$WORKSPACE/photo-plate-diff.png"
+      }
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "parameter_set",
+      "args": {
+        "name": "plate_thk",
+        "value": 16
+      }
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "export_step",
+      "args": {
+        "out": "$WORKSPACE/photo-plate.step",
+        "name": "PhotoMountingPlate"
+      }
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    }
+  ],
+  "expectations": {
+    "checkOk": true,
+    "minSilhouetteIoU": 0.9,
+    "minSnapshotVolumeDeltaMm3": 15000,
+    "volumeRangeMm3": [
+      48500,
+      50500
+    ],
+    "files": [
+      {
+        "path": "$WORKSPACE/photo-plate.bcad",
+        "minBytes": 50
+      },
+      {
+        "path": "$WORKSPACE/photo-plate.step",
+        "minBytes": 100,
+        "magicPrefix": "ISO-10303-21;"
+      },
+      {
+        "path": "$WORKSPACE/photo-plate-diff.png",
+        "minBytes": 100
+      }
+    ]
+  }
+}
