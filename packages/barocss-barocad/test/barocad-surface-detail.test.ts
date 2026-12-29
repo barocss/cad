@@ -2464,3 +2464,117 @@ test('#6118: scale_ticks label_decimals=<0..3> (planar & curved, no -0) and side
     }
   }
 });
+
+test('#6124: rotated place/transform with curved/conical/planar/engrave scale_ticks preserves SE(3) frame and round-trips with 0 BBox drift', () => {
+  const repro6124 = [
+    'material blk base="#1f2125" metalness=0.1 roughness=0.45',
+    'material wht base="#f4f6f8" metalness=0.05 roughness=0.4',
+    'part lens_barrel:',
+    '  cylinder ring r=24.55 h=5.0 axis=y at=[0, -12.6, 0] material=blk',
+    '  cylinder bore r=18.20 h=5.5 axis=y at=[0, -12.6, 0]',
+    '  subtract ring bore',
+    '  scale_ticks ring face=curved r=24.55 count=7 major_every=1 h=1.4 width=0.25 start=60 span=100 mode=decal axis=y labels=["16","11","8","5.6","4","2.8","2"] label_every=1 label_size=1.2 material=wht',
+    'place lens_barrel as tilted_lens at=[75, -8, 28] rot=[-35, 0, 0]',
+  ].join('\n');
+
+  const cases: readonly (readonly [string, string])[] = [
+    ['exact #6124 tilted_lens rot=[-35,0,0]', repro6124],
+    ['general 3D rot=[35,-20,45]', repro6124.replace('rot=[-35, 0, 0]', 'rot=[35, -20, 45]')],
+    ['180-deg X flip rot=[180,0,0]', repro6124.replace('rot=[-35, 0, 0]', 'rot=[180, 0, 0]')],
+    ['180-deg Y flip rot=[0,180,0]', repro6124.replace('rot=[-35, 0, 0]', 'rot=[0, 180, 0]')],
+    ['axis=x rot=[25,-40,15]', 'part px:\n  cylinder ring r=24 h=6 axis=x\n  scale_ticks ring face=curved count=7 major_every=1 h=1.4 width=0.25 start=30 span=120 mode=decal axis=x labels=["1","2","3","4","5","6","7"] label_every=1 label_size=1.2\nplace px as p1 at=[10, 20, 30] rot=[25, -40, 15]'],
+    ['axis=z rot=[-45,30,15]', 'part pz:\n  cylinder ring r=24 h=6 axis=z\n  scale_ticks ring face=curved count=7 major_every=1 h=1.4 width=0.25 start=30 span=120 mode=decal axis=z labels=["1","2","3","4","5","6","7"] label_every=1 label_size=1.2\nplace pz as p1 at=[10, 20, 30] rot=[-45, 30, 15]'],
+    ['conical rot=[120,25,0] labels=deg', 'part pc:\n  cone dial r1=22 r2=14 h=10\n  scale_ticks dial face=conical count=12 major_every=3 start=0 span=180 mode=decal labels=deg label_every=3 label_size=2.0\nplace pc as p1 at=[10, 0, 20] rot=[120, 25, 0]'],
+    ['conical rot=[120,25,0] custom labels', 'part pc2:\n  cone dial r1=22 r2=14 h=10\n  scale_ticks dial face=conical count=12 major_every=3 start=0 span=180 mode=decal labels=["A","B","C","D"] label_size=2.0\nplace pc2 as p1 at=[10, 0, 20] rot=[120, 25, 0]'],
+    ['planar rot=[-35,20,15]', 'part pp:\n  cylinder dial r=20 h=4\n  scale_ticks dial face=planar count=12 major_every=3 start=0 span=180 mode=decal labels=deg label_every=3\nplace pp as p1 at=[15, -10, 5] rot=[-35, 20, 15]'],
+    ['engrave rot=[-35,0,0]', 'part pe:\n  cylinder ring r=24 h=6 axis=y\n  scale_ticks ring face=curved count=7 major_every=1 h=1.4 width=0.3 depth=0.3 start=60 span=100 mode=engrave axis=y\nplace pe as p1 at=[75, -8, 28] rot=[-35, 0, 0]'],
+    ['post-decal transform rot=[-35,0,0]', 'cylinder ring r=24.55 h=5.0 axis=y at=[0, -12.6, 0]\nscale_ticks ring face=curved count=7 major_every=1 h=1.4 width=0.25 start=60 span=100 mode=decal axis=y labels=["16","11","8","5.6","4","2.8","2"] label_every=1 label_size=1.2\ntransform ring rot=[-35, 0, 0] at=[75, -8, 28]'],
+  ];
+
+  for (const [label, src] of cases) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `#6124 [${label}] compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (c.ok) {
+      assert.equal(analyzeBarocadAssemblyClearance(c).overlappingPairs.length, 0, `#6124 [${label}] unexpected interference`);
+    }
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6124 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6124 [${label}] rtErr=${v.roundTripVolRelErr}`);
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true });
+    assert.equal(fp.ok, true, `#6124 [${label}] fixed-point failed: ${fp.errors.join('; ')}`);
+    assert.ok(fp.volRelErr <= 1e-6, `#6124 [${label}] fp.volRelErr=${fp.volRelErr}`);
+  }
+});
+
+test('#6126: emboss/engrave planar rot=<deg> rotates in-place with lossless round-trip and curved 0-deg reference aligns with scale_ticks on all axes', () => {
+  // 1. Horizontal (axis=x, axis=y, revolve->rotX(-90)) and vertical (axis=z) cylinders align emboss arc_start=0 with scale_ticks start=0
+  for (const [label, head, expectTopZ] of [
+    ['axis=x', 'cylinder barrel r=24 h=12 axis=x', true],
+    ['axis=y', 'cylinder barrel r=24 h=12 axis=y', true],
+    ['axis=z', 'cylinder barrel r=24 h=12 axis=z', false],
+    ['revolve->rotX(-90)', 'sketch p on xz:\n  polygon [[18, -6], [24, -6], [24, 6], [18, 6]]\nrevolve barrel from p axis=z\ntransform barrel rot=[-90, 0, 0]', true],
+  ] as const) {
+    const src = [
+      head,
+      'emboss barrel text="I" face=curved arc_start=0 mode=decal size=2.4 depth=0.15 color="#ffffff"',
+      'scale_ticks barrel face=curved count=5 major_every=1 h=2.0 width=0.3 depth=0.15 start=-20 span=40 mode=decal color="#ff0000"',
+    ].join('\n');
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `#6126 align [${label}] failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (c.ok) {
+      const emb = c.evalResult.bodies[1].centroid!;
+      const tks = c.evalResult.bodies[2].centroid!;
+      if (expectTopZ) {
+        assert.ok(emb[2] > 23 && tks[2] > 22, `#6126 align [${label}] expected +Z 12 o'clock, got emb=${JSON.stringify(emb)}, tks=${JSON.stringify(tks)}`);
+        assert.ok(Math.abs(emb[0]) < 0.2 && Math.abs(tks[0]) < 0.2 && Math.abs(emb[1]) < 0.2 && Math.abs(tks[1]) < 0.2);
+      } else {
+        assert.ok(emb[1] < -23 && tks[1] < -22, `#6126 align [${label}] expected -Y front, got emb=${JSON.stringify(emb)}, tks=${JSON.stringify(tks)}`);
+        assert.ok(Math.abs(emb[0]) < 0.2 && Math.abs(tks[0]) < 0.2);
+      }
+    }
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6126 align [${label}] RT failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  }
+
+  // 2. Planar rot=180 on face=top rotates in-place around at=[10, 5] with xAxis=[-1, 0, 0] and byte-identical double RT
+  const topRot180 = [
+    'box top_plate size=[120, 34, 8]',
+    'emboss top_plate text="BARO M1" face=top at=[10, 5] size=4.0 depth=0.15 rot=180 mode=decal color="#ffffff"',
+  ].join('\n');
+  const cTop = compileBarocad(topRot180);
+  assert.equal(cTop.ok, true, cTop.ok ? '' : cTop.errors.join('; '));
+  if (cTop.ok) {
+    assert.deepEqual(cTop.warnings, []);
+    const decal = cTop.evalResult.bodies[1];
+    assert.ok(Math.abs(decal.centroid![0] - 10) < 1.5 && Math.abs(decal.centroid![1] - 5) < 1.0, `in-place centroid drift: ${JSON.stringify(decal.centroid)}`);
+    const sk = cTop.doc.nodes.find((n) => n.kind === 'sketch' && n.plane && n.plane.origin[2] > 4);
+    assert.ok(sk && sk.kind === 'sketch' && sk.plane && Math.abs(sk.plane.xAxis[0] + 1) < 1e-6 && Math.abs(sk.plane.xAxis[1]) < 1e-6);
+    const d1 = decompileStudioDocToBarocad(cTop.doc);
+    assert.match(d1, /\bemboss top_plate text="BARO M1"[^\n]*\bat=\[10, 5\][^\n]*\brot=180 mode=decal\b/);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true);
+    if (c2.ok) assert.equal(decompileStudioDocToBarocad(c2.doc), d1, 'double RT must be byte-identical');
+  }
+
+  // 3. Rotated footprint overflow check: fits tall 15x45 plate with rot=90 (0 warnings), warns on wide 45x15 plate with rot=90
+  const tallFit = compileBarocad('box p size=[15, 45, 8]\nemboss p text="BARO M1" face=top size=4.0 depth=0.15 rot=90 mode=decal color="#ffffff"');
+  const wideOverflow = compileBarocad('box p size=[45, 15, 8]\nemboss p text="BARO M1" face=top size=4.0 depth=0.15 rot=90 mode=decal color="#ffffff"');
+  assert.equal(tallFit.ok && wideOverflow.ok, true);
+  if (tallFit.ok && wideOverflow.ok) {
+    assert.equal(tallFit.warnings.length, 0, `expected 0 warnings on tall plate rot=90, got ${tallFit.warnings.join('; ')}`);
+    assert.equal(wideOverflow.warnings.length, 1, 'expected overflow warning on wide plate rot=90');
+  }
+
+  // 4. Engrave decal rot=-45 on front face + solid emboss rot=180 & solid engrave rot=90 round-trip cleanly
+  for (const [label, src] of [
+    ['decal top rot=180', topRot180],
+    ['decal front engrave rot=-45', 'box plate size=[10, 50, 50]\nengrave plate text="CAL" face=front at=[4, -3] size=5.0 depth=0.2 rot=-45 mode=decal color="#222222"'],
+    ['solid top emboss rot=180', 'box top_plate size=[120, 34, 8]\nemboss top_plate text="M1" face=top at=[10, 5] size=4.0 depth=0.4 rot=180 mode=solid'],
+    ['solid top engrave rot=90', 'box top_plate size=[40, 40, 8]\nengrave top_plate text="M1" face=top at=[0, 0] size=4.0 depth=0.4 rot=90 mode=solid'],
+  ] as const) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6126 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6126 [${label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+});

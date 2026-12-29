@@ -18,8 +18,10 @@ import { extractTargetCurvedHost } from './scaleTicksBuilder.js';
 import {
   buildCylindricalTextDecalIndices,
   buildPlanarArcTextStrokeIndices,
+  computePlanarTextFootprint2D,
   parseTextArcAndCurvedOpts,
   registerTextDecalBody,
+  rotatePlanarTextPlane,
 } from './textArcDecalHelper.js';
 import {
   VALID_FACE_DIRECTIONS,
@@ -785,7 +787,10 @@ export function tryEmitThreadOrTextModifier(
       });
       return true;
     }
-    const strokes = extraOpts.arcR === undefined ? layoutVectorTextStrokes(label, size, offset2D) : [];
+    const hasPlanarRot = Math.abs(extraOpts.rotDeg) > 1e-6;
+    const strokes = extraOpts.arcR === undefined
+      ? layoutVectorTextStrokes(label, size, hasPlanarRot ? [0, 0] : offset2D)
+      : [];
     if (extraOpts.arcR === undefined && strokes.length === 0) {
       throw new Error(`${op} text "${label}" produced no drawable strokes`);
     }
@@ -808,25 +813,10 @@ export function tryEmitThreadOrTextModifier(
       faceRaw === 'top' || faceRaw === 'bottom'
         ? bounds.max[1] - bounds.min[1]
         : bounds.max[2] - bounds.min[2];
-    let minU = Infinity;
-    let maxU = -Infinity;
-    let minV = Infinity;
-    let maxV = -Infinity;
-    for (const stroke of strokes) {
-      if (stroke.kind === 'rect') {
-        if (stroke.min[0] < minU) minU = stroke.min[0];
-        if (stroke.max[0] > maxU) maxU = stroke.max[0];
-        if (stroke.min[1] < minV) minV = stroke.min[1];
-        if (stroke.max[1] > maxV) maxV = stroke.max[1];
-      } else {
-        for (const p of stroke.points) {
-          if (p[0] < minU) minU = p[0];
-          if (p[0] > maxU) maxU = p[0];
-          if (p[1] < minV) minV = p[1];
-          if (p[1] > maxV) maxV = p[1];
-        }
-      }
-    }
+    const fp = extraOpts.arcR === undefined
+      ? computePlanarTextFootprint2D(strokes, offset2D, extraOpts.rotDeg)
+      : { minU: 0, maxU: 0, minV: 0, maxV: 0, samplePts: [] as readonly (readonly [number, number])[] };
+    const { minU, maxU, minV, maxV } = fp;
     const textW = Math.max(0, maxU - minU);
     const textH = Math.max(0, maxV - minV);
     const halfFaceW = faceW * 0.5;
@@ -853,18 +843,7 @@ export function tryEmitThreadOrTextModifier(
         maxV > fMaxV + 1e-3;
       let outsidePlanarLoop = false;
       if (!outOfFaceBox && planarInfo && planarInfo.faces.length > 0) {
-        const eps = Math.min(0.01, textW * 0.05, textH * 0.05);
-        const u0 = minU + eps;
-        const u1 = maxU - eps;
-        const v0 = minV + eps;
-        const v1 = maxV - eps;
-        const uMid = 0.5 * (minU + maxU);
-        const vMid = 0.5 * (minV + maxV);
-        const samplePts: readonly (readonly [number, number])[] = [
-          [u0, v0], [u1, v0], [u1, v1], [u0, v1],
-          [uMid, v0], [uMid, v1], [u0, vMid], [u1, vMid], [uMid, vMid],
-        ];
-        outsidePlanarLoop = samplePts.some(
+        outsidePlanarLoop = fp.samplePts.some(
           ([pu, pv]) => !planarInfo.faces.some(
             (f) => pointInPolygon2D(pu, pv, f.outer, 0.06, true) &&
               !f.inners.some((hole) => pointInPolygon2D(pu, pv, hole, 0.06, false)),
@@ -916,15 +895,16 @@ export function tryEmitThreadOrTextModifier(
     }
     const baseMargin = Math.min(0.2, Math.max(0.05, depth * 0.5));
     const margin = op === 'emboss' ? Math.min(baseMargin, faceSpan * 0.45) : baseMargin;
-    const plane = isDecal
+    const basePlane = isDecal
       ? buildFacePlane(bounds, faceRaw, 0.02)
       : op === 'emboss'
         ? buildFacePlane(bounds, faceRaw, -margin)
         : buildFacePlane(bounds, faceRaw, -depth);
+    const plane = hasPlanarRot ? rotatePlanarTextPlane(basePlane, offset2D, extraOpts.rotDeg) : basePlane;
     const extHeight = isDecal ? (op === 'engrave' ? Math.min(depth, 0.05) : depth) : depth + margin;
 
     const strokeBodyIndices = extraOpts.arcR !== undefined
-      ? buildPlanarArcTextStrokeIndices(ctx, plane, offset2D, label, size, extraOpts.arcR, extraOpts.arcStartDeg, extraOpts.clockwise, extHeight)
+      ? buildPlanarArcTextStrokeIndices(ctx, plane, hasPlanarRot ? [0, 0] : offset2D, label, size, extraOpts.arcR, extraOpts.arcStartDeg, extraOpts.clockwise, extHeight)
       : (() => {
           const indices: number[] = [];
           for (const stroke of strokes) {

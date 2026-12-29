@@ -42,6 +42,7 @@ interface DecalTextEntry {
   readonly arcStart?: number;
   readonly clockwise?: boolean;
   readonly axis?: 'x' | 'y' | 'z';
+  readonly rot?: number;
   readonly color?: string;
   readonly materialName?: string;
 }
@@ -126,10 +127,11 @@ function formatTextDecalLine(targetId: string, spec: DecalTextEntry): string {
   const arcStartArg = spec.arcStart !== undefined && Math.abs(spec.arcStart) > 1e-6 ? ` arc_start=${fmtNum(spec.arcStart)}` : '';
   const cwArg = spec.arcR !== undefined && spec.clockwise === false ? ' clockwise=false' : '';
   const axisArg = spec.axis ? ` axis=${spec.axis}` : '';
+  const rotArg = spec.rot !== undefined && Math.abs(spec.rot) > 1e-6 ? ` rot=${fmtNum(spec.rot)}` : '';
   const colorArg = spec.color ? ` color="${spec.color}"` : '';
   const matArg = spec.materialName ? ` material=${spec.materialName}` : '';
   const op = spec.op === 'engrave' ? 'engrave' : 'emboss';
-  return `${op} ${targetId} text=${JSON.stringify(spec.text)} depth=${fmtNum(spec.depth)}${sizeArg}${faceArg}${atArg}${arcRArg}${arcStartArg}${cwArg}${axisArg} mode=decal${colorArg}${matArg}`;
+  return `${op} ${targetId} text=${JSON.stringify(spec.text)} depth=${fmtNum(spec.depth)}${sizeArg}${faceArg}${atArg}${arcRArg}${arcStartArg}${cwArg}${axisArg}${rotArg} mode=decal${colorArg}${matArg}`;
 }
 
 export function prepareDecompiledScaleTicks(
@@ -193,6 +195,8 @@ export function prepareDecompiledScaleTicks(
           const arcStart = arcStartRaw !== undefined && Number.isFinite(arcStartRaw) ? arcStartRaw : undefined;
           const clockwise = parsed.clockwise === false ? false : undefined;
           const axis = parsed.axis === 'x' || parsed.axis === 'y' || parsed.axis === 'z' ? parsed.axis : undefined;
+          const rotRaw = parsed.rot !== undefined ? Number(parsed.rot) : undefined;
+          const rot = rotRaw !== undefined && Number.isFinite(rotRaw) ? rotRaw : undefined;
           const op = parsed.op === 'engrave' ? 'engrave' : undefined;
           textDecalEntries.push({
             targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
@@ -206,6 +210,7 @@ export function prepareDecompiledScaleTicks(
             ...(arcStart !== undefined ? { arcStart } : {}),
             ...(clockwise === false ? { clockwise: false } : {}),
             ...(axis ? { axis } : {}),
+            ...(rot !== undefined ? { rot } : {}),
             ...(color ? { color } : {}),
             ...(mappedMat ? { materialName: mappedMat } : {}),
           });
@@ -409,9 +414,9 @@ export function tryEmitEngraveScaleTicks(
   if (!spec) return false;
   const parentId = bodyIdOfNode.get(node.parent.node);
   if (!parentId) return false;
-  tf.emitTrailingTransformIfNeeded(parentId, nodeIdx, lines);
   lines.push(formatScaleTicksLine(parentId, spec, 'engrave'));
   bodyIdOfNode.set(nodeIdx, parentId);
+  tf.emitTrailingTransformIfNeeded(parentId, nodeIdx, lines);
   return true;
 }
 
