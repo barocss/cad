@@ -478,7 +478,10 @@ export function resolvePlanarUprightXAxis(
 
 /**
  * Computes exact collision-free radial center `rLabel` so every corner of a `(textW x textH)`
- * planar label clears the inner tick ring `outerR - h` by at least `margin` (#6121).
+ * planar label clears the inner tick ring `outerR - h` by at least `margin` (#6121, #6142).
+ * When `explicitLabelR` is provided, keeps `explicitLabelR` whenever all 4 corners already clear
+ * `outerR - h - margin`, and pulls inward to `rSafeMax` when wide/multi-digit upright labels on
+ * side arcs would otherwise collide with the ticks.
  */
 export function computePlanarLabelRadius(
   outerR: number,
@@ -491,7 +494,6 @@ export function computePlanarLabelRadius(
   normal: readonly [number, number, number],
   explicitLabelR?: number,
 ): number {
-  if (explicitLabelR !== undefined) return explicitLabelR;
   const yAxis = norm3Arr(cross3Arr(normal, xAxis));
   const tHat = norm3Arr(cross3Arr(normal, rHat));
   const rx = rHat[0] * xAxis[0] + rHat[1] * xAxis[1] + rHat[2] * xAxis[2];
@@ -513,7 +515,8 @@ export function computePlanarLabelRadius(
       if (rSafe < rMax) rMax = rSafe;
     }
   }
-  return Math.max(labelSize * 0.75, rMax);
+  const rSafeMax = Math.max(labelSize * 0.75, rMax);
+  return explicitLabelR !== undefined ? Math.min(explicitLabelR, rSafeMax) : rSafeMax;
 }
 
 /**
@@ -564,8 +567,8 @@ export function buildPlanarCustomLabelIndices(
         }
       }
     }
-    const textW = Number.isFinite(minX) ? maxX - minX : 0;
-    const textH = Number.isFinite(minY) ? maxY - minY : labelSize;
+    const textW = Number.isFinite(minX) ? 2 * Math.max(Math.abs(minX), Math.abs(maxX)) : 0;
+    const textH = Number.isFinite(minY) ? 2 * Math.max(Math.abs(minY), Math.abs(maxY)) : labelSize;
     const rLabel = computePlanarLabelRadius(
       outerR, h, labelSize, textW, textH, [rx, ry, rz], xAxis, n, explicitLabelR,
     );

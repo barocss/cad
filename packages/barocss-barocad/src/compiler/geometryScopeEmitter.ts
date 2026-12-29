@@ -75,6 +75,7 @@ import {
   buildEllipseSketchRecord,
   buildRectSketchRecord,
   buildSlotSketchRecord,
+  coalesceMultilineSketchLines,
   flushPendingHoleChain,
   tryHandleWave1SketchStatement,
   type Wave1SketchHost,
@@ -201,7 +202,7 @@ export function emitGeometryLines(
   };
   let activeSketch: Wave1SketchHost | null = null;
 
-  for (const { lineNo, indent, text } of lines) {
+  for (const { lineNo, indent, text } of coalesceMultilineSketchLines(lines)) {
     const stmtMatch = text.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+([A-Za-z_][A-Za-z0-9_]*))?/);
     const stmtCmd = stmtMatch?.[1]?.toLowerCase();
     const stmtBodyId = stmtMatch?.[2] && !stmtMatch[2].includes('=')

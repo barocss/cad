@@ -28,7 +28,7 @@ import {
   validateNewHolesAgainstSketch,
   type Wave1SketchHost,
 } from './sketchWave1Shapes.js';
-import type { SketchRecord } from './types.js';
+import type { SketchRecord, SourceLine } from './types.js';
 
 export {
   buildEllipseSketchRecord,
@@ -781,4 +781,68 @@ export function tryHandleWave1SketchStatement(
   }
 
   return false;
+}
+
+const SKETCH_BLOCK_HEADER_RE = /^sketch\s+[A-Za-z_][A-Za-z0-9_]*\s+on\s+[A-Za-z_][A-Za-z0-9_]*\b/i;
+
+function computeBracketDepthDelta(text: string): number {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote !== null) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '[') {
+      depth++;
+    } else if (ch === ']') {
+      depth--;
+    }
+  }
+  return depth;
+}
+
+/**
+ * Coalesces multi-line bracketed coordinate arrays (e.g. `spline [...]`, `polygon [...]`, `path [...]`)
+ * inside `sketch` blocks into a single logical `SourceLine` anchored at the opening statement's
+ * `lineNo` and `indent` (#6155). Stops when bracket depth reaches `<= 0`, on dedent out of the
+ * `sketch` block (`indent <= sketchIndent`), or at EOF so unterminated arrays report one clear
+ * diagnostic without cascading `Unknown sketch primitive` errors.
+ */
+export function coalesceMultilineSketchLines(lines: readonly SourceLine[]): SourceLine[] {
+  const out: SourceLine[] = [];
+  let sketchIndent: number | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i];
+    if (sketchIndent !== null && cur.indent <= sketchIndent) {
+      sketchIndent = null;
+    }
+    if (sketchIndent === null) {
+      out.push(cur);
+      if (SKETCH_BLOCK_HEADER_RE.test(cur.text)) {
+        sketchIndent = cur.indent;
+      }
+      continue;
+    }
+    let depth = computeBracketDepthDelta(cur.text);
+    if (depth <= 0) {
+      out.push(cur);
+      continue;
+    }
+    const parts = [cur.text];
+    let j = i + 1;
+    while (j < lines.length && lines[j].indent > sketchIndent && depth > 0) {
+      parts.push(lines[j].text);
+      depth += computeBracketDepthDelta(lines[j].text);
+      j++;
+    }
+    out.push({ lineNo: cur.lineNo, indent: cur.indent, text: parts.join(' ') });
+    i = j - 1;
+  }
+  return out;
 }
