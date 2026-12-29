@@ -236,6 +236,10 @@ export const VALID_PIPE_KEYS: ReadonlySet<string> = new Set([
 export const VALID_DOME_KEYS: ReadonlySet<string> = new Set([
   'r',
   'radius',
+  'h',
+  'height',
+  'cap_height',
+  'rise',
   'wall',
   't',
   'thickness',
@@ -277,6 +281,9 @@ export const VALID_BELLOWS_KEYS: ReadonlySet<string> = new Set([
 
 export const VALID_SCALE_TICKS_KEYS: ReadonlySet<string> = new Set([
   'face',
+  'side',
+  'r',
+  'radius',
   'count',
   'major_every',
   'h',
@@ -433,7 +440,9 @@ export interface ScopedMateLine {
 }
 
 export interface DecalScaleTicksMeta {
-  readonly face?: 'curved' | 'conical';
+  readonly face?: 'curved' | 'conical' | 'planar';
+  readonly side?: BarocadFaceDirection | 'inward' | 'outward';
+  readonly r?: number;
   readonly count: number;
   readonly majorEvery: number;
   readonly h: number;

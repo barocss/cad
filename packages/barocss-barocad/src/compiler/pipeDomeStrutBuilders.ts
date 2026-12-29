@@ -468,14 +468,31 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (!Number.isFinite(r) || r <= 0) {
       throw new Error('dome requires positive finite radius r');
     }
+    const hRaw = kv.h ?? kv.height ?? kv.cap_height ?? kv.rise;
+    let h = r;
+    if (hRaw !== undefined) {
+      h = evalLengthExpr(hRaw, env, 'dome cap height h');
+      if (!Number.isFinite(h) || h <= 0 || h > r + 1e-6) {
+        throw new Error(`dome h (${h} mm) must satisfy 0 < h <= r (${r.toFixed(2)} mm)`);
+      }
+      h = Math.min(h, r);
+    }
+    const isShallowCap = Math.abs(h - r) > 1e-6;
+    const sphereR = isShallowCap ? (r * r + h * h) / (2 * h) : r;
+    const centerZ = isShallowCap ? h - sphereR : 0;
     const wallRaw = kv.wall ?? kv.t ?? kv.thickness;
     let wall: number | undefined;
     if (wallRaw !== undefined) {
       wall = evalLengthExpr(wallRaw, env, 'dome wall');
-      if (!Number.isFinite(wall) || wall <= 0 || wall >= r - 0.2) {
+      if (!Number.isFinite(wall) || wall <= 0 || wall >= h - 0.1 || wall >= r - 0.2) {
+        const limit = Math.min(h - 0.1, r - 0.2);
         throw new Error(
-          `dome wall (${wall} mm) must satisfy 0 < wall < r - 0.2 (${(r - 0.2).toFixed(2)} mm)`,
+          `dome wall (${wall} mm) must satisfy 0 < wall < ${limit.toFixed(2)} mm`,
         );
+      }
+      const rInSq = (sphereR - wall) * (sphereR - wall) - centerZ * centerZ;
+      if (!(rInSq > 0.04)) {
+        throw new Error(`dome wall (${wall} mm) leaves degenerate inner opening at base`);
       }
     }
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'dome angle') : 360;
@@ -483,17 +500,20 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       throw new Error('dome angle must be in (0, 360] degrees');
     }
     const domePlane = revolvePlaneForAxis('z');
+    const rInBase = wall !== undefined
+      ? (isShallowCap ? Math.sqrt((sphereR - wall) * (sphereR - wall) - centerZ * centerZ) : r - wall)
+      : 0;
     const segments: LoopSegment[] = wall !== undefined
       ? [
-          { kind: 'line', start: [r - wall, 0] },
-          { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
-          { kind: 'line', start: [0, r] },
-          { kind: 'arc', start: [0, r - wall], center: [0, 0], direction: 'cw' },
+          { kind: 'line', start: [rInBase, 0] },
+          { kind: 'arc', start: [r, 0], center: [0, centerZ], direction: 'ccw' },
+          { kind: 'line', start: [0, h] },
+          { kind: 'arc', start: [0, h - wall], center: [0, centerZ], direction: 'cw' },
         ]
       : [
           { kind: 'line', start: [0, 0] },
-          { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
-          { kind: 'line', start: [0, r] },
+          { kind: 'arc', start: [r, 0], center: [0, centerZ], direction: 'ccw' },
+          { kind: 'line', start: [0, h] },
         ];
     const skIdx = ctx.pushNode({
       kind: 'sketch',

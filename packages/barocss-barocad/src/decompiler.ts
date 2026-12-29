@@ -412,9 +412,10 @@ export function decompileStudioDocToBarocad(
       if (node.axis !== 'x') {
         const dome = tryDetectDomeLoop(skNode, params);
         if (dome) {
+          const hArg = dome.h !== undefined ? ` h=${fmtNum(dome.h)}` : '';
           const wallArg = dome.wall !== undefined ? ` wall=${fmtNum(dome.wall)}` : '';
           const angleArg = Math.abs(angle - 360) > 1e-4 ? ` angle=${fmtNum(angle)}` : '';
-          lines.push(`dome ${id} r=${fmtNum(dome.r)}${wallArg}${angleArg}${transformSuffix(rot, at)}${suffix}`);
+          lines.push(`dome ${id} r=${fmtNum(dome.r)}${hArg}${wallArg}${angleArg}${transformSuffix(rot, at)}${suffix}`);
           continue;
         }
       }

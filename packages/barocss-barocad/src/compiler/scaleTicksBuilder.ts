@@ -6,6 +6,7 @@ import {
   evalScalarExpr,
   parseKvArgs,
 } from './parseHelpers.js';
+import { emitPlanarScaleTicks } from './scaleTicksPlanarHelper.js';
 import {
   VALID_SCALE_TICKS_KEYS,
   type BodyRecord,
@@ -172,13 +173,14 @@ function buildLabelDecalIndices(
     const rx = cs * e1.x + sn * e2.x;
     const ry = cs * e1.y + sn * e2.y;
     const rz = cs * e1.z + sn * e2.z;
+    const ns = host.normalSign;
     const gx = cosA * u[0] + sinA * rx;
     const gy = cosA * u[1] + sinA * ry;
     const gz = cosA * u[2] + sinA * rz;
-    const nx = cosA * rx - sinA * u[0];
-    const ny = cosA * ry - sinA * u[1];
-    const nz = cosA * rz - sinA * u[2];
-    const upSign = isCone ? -1 : 1;
+    const nx = ns * (cosA * rx - sinA * u[0]);
+    const ny = ns * (cosA * ry - sinA * u[1]);
+    const nz = ns * (cosA * rz - sinA * u[2]);
+    const upSign = isCone ? (ns === -1 ? (u[2] >= 0 ? 1 : -1) : -1) : 1;
     const upVec: Vec3 = { x: gx * upSign, y: gy * upSign, z: gz * upSign };
     const nVec: Vec3 = { x: nx, y: ny, z: nz };
     // Right-reading horizontal axis facing outward normal: cross(upVec, nVec), so yAxis = cross(nVec, xAxis) = upVec.
@@ -236,6 +238,7 @@ interface CurvedHostSpec {
   readonly axis: readonly [number, number, number];
   readonly outerRadius: number;
   readonly halfAngle: number;
+  readonly normalSign: 1 | -1;
   readonly minWallThickness?: number;
   readonly tMin: number;
   readonly tMax: number;
@@ -356,6 +359,7 @@ function extractTargetCurvedHost(
   targetId: string,
   faceMode: 'curved' | 'conical',
   explicitAxis?: 'x' | 'y' | 'z',
+  coneSide: 'auto' | 'outward' | 'inward' = 'auto',
 ): CurvedHostSpec {
   const brep = extractTargetBrep(ctx, targetNodeIdx);
   if (!brep) {
@@ -430,38 +434,45 @@ function extractTargetCurvedHost(
     }
   }
 
-  // Prefer external cylinders when face="curved" so chamfered cylinders stay unchanged; fall back to cones.
+  // Prefer external cylinders when face="curved"; for face="conical", allow outward and inward cones (beveled bezels).
+  const innerCones = innerGroups.filter((g) => g.kind === 'cone');
   const candidates = faceMode === 'conical'
-    ? outerCones
+    ? (coneSide === 'inward'
+        ? innerCones
+        : coneSide === 'outward'
+          ? outerCones
+          : (outerCones.length > 0 ? outerCones : innerCones))
     : (outerCylinders.length > 0 ? outerCylinders : outerCones);
   if (candidates.length === 0) {
-    const kindLabel = faceMode === 'conical' ? 'conical' : 'cylindrical or conical';
+    const kindLabel = faceMode === 'conical' ? (coneSide === 'inward' ? 'inward conical' : 'conical') : 'cylindrical or conical';
     throw new Error(
       explicitAxis
-        ? `scale_ticks found no external ${kindLabel} face aligned with axis=${explicitAxis} on "${targetId}"`
-        : `scale_ticks requires an external ${kindLabel} face on "${targetId}"`,
+        ? `scale_ticks found no ${coneSide === 'inward' ? '' : 'external '}${kindLabel} face aligned with axis=${explicitAxis} on "${targetId}"`
+        : `scale_ticks requires an ${coneSide === 'inward' ? '' : 'external '}${kindLabel} face on "${targetId}"`,
     );
   }
   candidates.sort((x, y) => y.approxArea - x.approxArea || radiusAlongGroup(y, y.tMax) - radiusAlongGroup(x, x.tMax));
   const chosen = candidates[0];
   let minWallThickness: number | undefined;
   const cosA = Math.cos(chosen.halfAngle);
-  for (const inner of innerGroups) {
-    if (!areAxesCoaxial(chosen.origin, chosen.axis, inner.origin, inner.axis)) continue;
-    const dt = (inner.origin.x - chosen.origin.x) * chosen.axis.x
-      + (inner.origin.y - chosen.origin.y) * chosen.axis.y
-      + (inner.origin.z - chosen.origin.z) * chosen.axis.z;
-    const inAlign = dot3(inner.axis, chosen.axis) >= 0 ? 1 : -1;
-    const iMin = Math.min(dt + inAlign * inner.tMin, dt + inAlign * inner.tMax);
-    const iMax = Math.max(dt + inAlign * inner.tMin, dt + inAlign * inner.tMax);
+  const opposingGroups = chosen.outward === -1 ? [...outerCylinders, ...outerCones] : innerGroups;
+  for (const opp of opposingGroups) {
+    if (!areAxesCoaxial(chosen.origin, chosen.axis, opp.origin, opp.axis)) continue;
+    const dt = (opp.origin.x - chosen.origin.x) * chosen.axis.x
+      + (opp.origin.y - chosen.origin.y) * chosen.axis.y
+      + (opp.origin.z - chosen.origin.z) * chosen.axis.z;
+    const inAlign = dot3(opp.axis, chosen.axis) >= 0 ? 1 : -1;
+    const iMin = Math.min(dt + inAlign * opp.tMin, dt + inAlign * opp.tMax);
+    const iMax = Math.max(dt + inAlign * opp.tMin, dt + inAlign * opp.tMax);
     const oLo = Math.max(chosen.tMin, iMin);
     const oHi = Math.min(chosen.tMax, iMax);
     if (oHi <= oLo + 1e-4) continue;
     for (const t of [oLo, oHi]) {
-      const rOut = radiusAlongGroup(chosen, t);
-      const rIn = radiusAlongGroup(inner, inAlign * (t - dt));
-      if (rIn >= rOut - 1e-4) continue;
-      const wallT = (rOut - rIn) * cosA;
+      const rChosen = radiusAlongGroup(chosen, t);
+      const rOpp = radiusAlongGroup(opp, inAlign * (t - dt));
+      const radialGap = chosen.outward === -1 ? rOpp - rChosen : rChosen - rOpp;
+      if (radialGap <= 1e-4) continue;
+      const wallT = radialGap * cosA;
       if (minWallThickness === undefined || wallT < minWallThickness) {
         minWallThickness = wallT;
       }
@@ -473,6 +484,7 @@ function extractTargetCurvedHost(
     axis: [chosen.axis.x, chosen.axis.y, chosen.axis.z],
     outerRadius: chosen.radius,
     halfAngle: chosen.halfAngle,
+    normalSign: chosen.outward,
     ...(minWallThickness !== undefined ? { minWallThickness } : {}),
     tMin: chosen.tMin,
     tMax: chosen.tMax,
@@ -535,13 +547,13 @@ function buildTickToolIdx(
     const tx = -sn * e1.x + cs * e2.x;
     const ty = -sn * e1.y + cs * e2.y;
     const tz = -sn * e1.z + cs * e2.z;
-    // Generatrix tangent (extrusion axis) and outward surface normal collapse to (u, rad) for cylinders (halfAngle=0).
+    const ns = host.normalSign;
     const gx = cosA * u[0] + sinA * rx;
     const gy = cosA * u[1] + sinA * ry;
     const gz = cosA * u[2] + sinA * rz;
-    const nx = cosA * rx - sinA * u[0];
-    const ny = cosA * ry - sinA * u[1];
-    const nz = cosA * rz - sinA * u[2];
+    const nx = ns * (cosA * rx - sinA * u[0]);
+    const ny = ns * (cosA * ry - sinA * u[1]);
+    const nz = ns * (cosA * rz - sinA * u[2]);
     const isMajor = majorEvery === 0 || i % majorEvery === 0;
     const tickH = isMajor ? h : 0.55 * h;
     const plane: DocPlane = {
@@ -639,10 +651,10 @@ export function tryEmitScaleTicksStatement(
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_SCALE_TICKS_KEYS, 'scale_ticks');
   const faceRaw = kv.face !== undefined ? unquote(kv.face).toLowerCase() : 'curved';
-  if (faceRaw !== 'curved' && faceRaw !== 'conical') {
-    throw new Error(`scale_ticks face must be "curved" or "conical" (got ${kv.face})`);
+  if (faceRaw !== 'curved' && faceRaw !== 'conical' && faceRaw !== 'planar') {
+    throw new Error(`scale_ticks face must be "curved", "conical", or "planar" (got ${kv.face})`);
   }
-  const faceMode: 'curved' | 'conical' = faceRaw;
+  const faceMode: 'curved' | 'conical' | 'planar' = faceRaw;
   if (kv.count === undefined) {
     throw new Error('scale_ticks requires count=<4..360>');
   }
@@ -686,8 +698,39 @@ export function tryEmitScaleTicksStatement(
     }
   }
 
+  if (faceMode === 'planar') {
+    const brep = extractTargetBrep(ctx, targetRec.nodeIdx);
+    if (!brep) throw new Error(`scale_ticks could not evaluate target "${targetId}"`);
+    emitPlanarScaleTicks({
+      targetId,
+      targetRec,
+      brep,
+      kv,
+      env,
+      scope,
+      ctx,
+      localBodies,
+      count,
+      majorEvery,
+      mode,
+      labelsMode,
+      maxScaleLabels: MAX_SCALE_LABELS,
+      allocateUniqueTickId,
+      glyphContours: GLYPH_CONTOURS,
+    });
+    return true;
+  }
+
+  let coneSide: 'auto' | 'outward' | 'inward' = 'auto';
+  if (kv.side !== undefined) {
+    const sr = unquote(kv.side).toLowerCase();
+    if (sr !== 'auto' && sr !== 'outward' && sr !== 'inward') {
+      throw new Error(`scale_ticks side must be auto | outward | inward for face=${faceMode} (got ${kv.side})`);
+    }
+    coneSide = sr;
+  }
   const explicitAxis = kv.axis !== undefined ? parsePrincipalAxisOpt(kv.axis, 'scale_ticks') : undefined;
-  const host = extractTargetCurvedHost(ctx, targetRec.nodeIdx, targetId, faceMode, explicitAxis);
+  const host = extractTargetCurvedHost(ctx, targetRec.nodeIdx, targetId, faceMode, explicitAxis, coneSide);
   const cosA = Math.cos(host.halfAngle);
   const slantLen = (host.tMax - host.tMin) / cosA;
   if (!Number.isFinite(slantLen) || slantLen <= 1e-4) {
@@ -822,6 +865,7 @@ export function tryEmitScaleTicksStatement(
       decalTargetNodeIdx: targetRec.nodeIdx,
       decalScaleTicks: {
         ...(faceMode === 'conical' ? { face: 'conical' as const } : {}),
+        ...(coneSide !== 'auto' ? { side: coneSide } : {}),
         count,
         majorEvery,
         h,
@@ -848,6 +892,7 @@ export function tryEmitScaleTicksStatement(
       command: 'scale_ticks',
       values: {
         ...(faceMode === 'conical' ? { face: 'conical' } : {}),
+        ...(coneSide !== 'auto' ? { side: coneSide } : {}),
         count,
         majorEvery,
         h,

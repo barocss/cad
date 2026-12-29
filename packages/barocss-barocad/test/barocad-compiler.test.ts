@@ -15291,6 +15291,245 @@ part manifold:
   }
 });
 
+test('#5821 scale_ticks face=planar (radial ticks + labels + side + engrave) and inward conical bezels compile with 0 interference and lossless round-trip', () => {
+  const cases: readonly [string, string, number][] = [
+    [
+      'watch dial planar decal + deg labels',
+      `part watch_dial:
+  cylinder dial r=16 h=1.2 axis=z color="#111827"
+  scale_ticks dial face=planar r=15 count=60 major_every=5 h=2.0 width=0.35 depth=0.12 mode=decal labels=deg label_every=5 label_size=1.8 label_min=0 label_max=60 color="#f5e6c8"`,
+      2,
+    ],
+    [
+      'planar engrave on bottom side',
+      `part dial_eng:
+  cylinder dial r=16 h=2.0 axis=z
+  scale_ticks dial face=planar side=bottom r=14 count=12 major_every=3 h=2.0 width=0.4 depth=0.25 mode=engrave`,
+      1,
+    ],
+    [
+      'planar decal on front (+X) face of gauge box',
+      `part gauge:
+  box housing size=[10, 40, 40] at=[5, 0, 0]
+  scale_ticks housing face=planar side=front r=16 count=24 major_every=6 h=2.5 width=0.4 depth=0.15 mode=decal labels=deg label_every=6 label_size=2.0 color="#e2e8f0"`,
+      2,
+    ],
+    [
+      'planar decal on annular ring bezel + translated & post-moved dial',
+      `part bezel_part:
+  cylinder bezel r=24 h=3 axis=z at=[15, -10, 5]
+  hole bezel d=36 through=true at=[15, -10, 5]
+  scale_ticks bezel face=planar r=23 count=24 major_every=6 h=2.5 width=0.35 depth=0.12 mode=decal color="#ffffff"
+  transform bezel at=[5, 5, 0]`,
+      2,
+    ],
+    [
+      'planar decal followed by 90 deg rotation still round-trips cleanly',
+      `part rotated_dial:
+  cylinder dial r=16 h=1.2 axis=z
+  scale_ticks dial face=planar r=14 count=12 major_every=3 h=2.0 width=0.4 depth=0.12 mode=decal color="#ffffff"
+  transform dial rot=[0, 90, 0]`,
+      2,
+    ],
+    [
+      'inward conical chapter ring with deg labels',
+      `part chapter_ring_part:
+  sketch cr_sk on xz:
+    polygon [[26.5,37.5],[28.2,37.5],[28.2,41.5],[24.8,41.5]]
+  revolve chapter_ring from cr_sk axis=z
+  scale_ticks chapter_ring face=conical count=60 major_every=5 h=1.2 width=0.25 depth=0.1 mode=decal labels=deg label_every=15 label_size=1.4 color="#ffffff"`,
+      2,
+    ],
+    [
+      'dual-cone bezel with explicit side=inward and side=outward',
+      `part dual_bezel:
+  sketch db_sk on xz:
+    polygon [[20,0],[26,0],[24,6],[22,6]]
+  revolve ring from db_sk axis=z
+  scale_ticks ring face=conical side=inward count=24 major_every=6 h=2.0 width=0.3 depth=0.1 mode=decal color="#ffffff"
+  scale_ticks ring face=conical side=outward count=24 major_every=6 h=2.0 width=0.3 depth=0.1 mode=decal color="#ff0000"`,
+      3,
+    ],
+  ];
+
+  for (const [label, src, expectedBodies] of cases) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5821 [${label}] failed: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, expectedBodies, `#5821 [${label}] bodyCount`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5821 [${label}] rtErr=${v.roundTripVolRelErr}`);
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true);
+    if (c.ok && expectedBodies > 1) {
+      const clr = analyzeBarocadAssemblyClearance(c);
+      const interferers = clr.pairs.filter((p) => p.interferenceVolumeMm3 > 1e-4);
+      assert.equal(interferers.length, 0, `#5821 [${label}] unexpected interference: ${JSON.stringify(interferers)}`);
+    }
+  }
+});
+
+test('#5822 dome h=<capHeight> builds exact analytic solid & hollow spherical caps and round-trips natively', () => {
+  const r = 28.5;
+  const h = 8.5;
+  const wall = 1.8;
+  const Rs = (r * r + h * h) / (2 * h);
+  const expectedSolidVol = (Math.PI * h * h * (3 * Rs - h)) / 3;
+  const Rin = Rs - wall;
+  const hin = h - wall;
+  const expectedHollowVol = expectedSolidVol - (Math.PI * hin * hin * (3 * Rin - hin)) / 3;
+
+  const vSolid = verifyBarocadScript('dome solid_cap r=28.5 h=8.5', { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSolid.ok, true, vSolid.errors.join('; '));
+  assert.ok(
+    Math.abs(vSolid.totalVolumeMm3 - expectedSolidVol) / expectedSolidVol < 1e-9,
+    `solid cap vol=${vSolid.totalVolumeMm3} expected=${expectedSolidVol}`,
+  );
+  assert.ok((vSolid.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  const vHollow = verifyBarocadScript('dome hollow_cap r=28.5 h=8.5 wall=1.8', { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vHollow.ok, true, vHollow.errors.join('; '));
+  assert.ok(
+    Math.abs(vHollow.totalVolumeMm3 - expectedHollowVol) / expectedHollowVol < 1e-9,
+    `hollow cap vol=${vHollow.totalVolumeMm3} expected=${expectedHollowVol}`,
+  );
+  assert.ok((vHollow.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Decompiler emits native `dome ... h=...` for caps, and omits redundant `h=` for full hemispheres
+  const cPair = compileBarocad(`
+dome cap_s r=28.5 h=8.5
+dome cap_h r=28.5 h=8.5 wall=1.8 at=[70, 0, 0]
+dome hemi r=20 h=20 at=[0, 70, 0]
+dome partial_rot r=20 h=6 wall=1.5 angle=180 at=[70, 70, 0] rot=[15, 25, 35]
+`);
+  assert.equal(cPair.ok, true, cPair.ok ? '' : cPair.errors.join('; '));
+  if (cPair.ok) {
+    const dec = decompileStudioDocToBarocad(cPair.doc);
+    assert.match(dec, /dome cap_s r=28\.5 h=8\.5/);
+    assert.match(dec, /dome cap_h r=28\.5 h=8\.5 wall=1\.8/);
+    assert.match(dec, /dome hemi r=20 at=\[0, 70, 0\]/);
+  }
+  const vAll = verifyBarocadScript(`
+dome cap_s r=28.5 h=8.5
+dome cap_h r=28.5 h=8.5 wall=1.8 at=[70, 0, 0]
+dome hemi r=20 h=20 at=[0, 70, 0]
+dome partial_rot r=20 h=6 wall=1.5 angle=180 at=[70, 70, 0] rot=[15, 25, 35]
+`, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vAll.ok, true, vAll.errors.join('; '));
+  assert.ok((vAll.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});
+
+test('#5825 cylindrical_wrap sketch= depth= material= wraps rounded-rect, rect, and circle sketches across z/x/y axes with 0 interference and lossless round-trip', () => {
+  const src = `
+material leather base="#5c3a21" roughness=0.75
+part watch:
+  cylinder case_z r=22 h=12 axis=z at=[10, -5, 3]
+  sketch strap_sk on xy:
+    rect w=48 h=18 r=3
+  cylindrical_wrap case_z sketch=strap_sk r=22.4 depth=2.2 axis=z material=leather as strap_z
+
+  cylinder case_x r=15 h=20 axis=x at=[80, 0, 0]
+  sketch grip_sk on xy:
+    rect w=30 h=14
+  cylindrical_wrap case_x sketch=grip_sk offset=0.4 depth=1.8 axis=x angle=45 material=leather as grip_x
+
+  cylinder case_y r=15 h=20 axis=y at=[0, 80, 0]
+  sketch pad_sk on xy:
+    circle r=6
+  cylindrical_wrap case_y sketch=pad_sk offset=0.4 depth=1.5 axis=y material=leather as pad_y
+`;
+  const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v.ok, true, `#5825 failed: ${v.errors.join('; ')}`);
+  assert.equal(v.bodyCount, 6);
+  assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v.roundTripVolRelErr}`);
+  const c = compileBarocad(src);
+  assert.equal(c.ok, true);
+  if (c.ok) {
+    const clr = analyzeBarocadAssemblyClearance(c);
+    const interferers = clr.pairs.filter((p) => p.interferenceVolumeMm3 > 1e-4);
+    assert.equal(interferers.length, 0, `unexpected interference: ${JSON.stringify(interferers)}`);
+  }
+});
+
+test('#5825 cylindrical_wrap sketch= wraps true 2D shapes (circle, triangle, slot, ellipse, rounded rect, L/U/CW/holed) and tilted cylinders with exact closed-form volume and 0 interference', () => {
+  const shapeCases: readonly [string, string, number, number, number][] = [
+    ['circle r=8', 'circle r=8', 20.02, 2, Math.PI * 64],
+    ['triangle', 'polygon [[-8,-6],[8,-6],[0,6]]', 20.02, 2, 0.5 * 16 * 12],
+    ['slot 30x10', 'slot w=30 h=10', 20.02, 2, 20 * 10 + Math.PI * 25],
+    ['rect 20x60 r=4', 'rect w=20 h=60 r=4', 22, 2.5, 20 * 60 - (4 - Math.PI) * 16],
+    ['ellipse 12x6', 'ellipse rx=12 ry=6', 22, 2, Math.PI * 12 * 6],
+    ['L-shape', 'polygon [[0,0],[12,0],[12,4],[4,4],[4,12],[0,12]]', 22, 2, 12 * 4 + 4 * 8],
+    ['U-shape', 'polygon [[-10,-8],[10,-8],[10,8],[6,8],[6,-4],[-6,-4],[-6,8],[-10,8]]', 22, 2, 20 * 16 - 12 * 12],
+    ['CW triangle', 'polygon [[-8,-6],[0,6],[8,-6]]', 22, 2, 96],
+    ['holed rect', 'rect w=20 h=16\n  hole circle r=3', 22, 2, 20 * 16 - Math.PI * 9],
+    ['full 360 band', `rect w=${(2 * Math.PI * 22).toFixed(6)} h=10`, 22, 2, 2 * Math.PI * 22 * 10],
+  ];
+  for (const [label, skBody, rIn, depth, area2d] of shapeCases) {
+    const hostR = rIn - 0.02;
+    const hostVol = Math.PI * hostR * hostR * 80;
+    const expectedWrapVol = area2d * depth * (rIn + depth * 0.5) / rIn;
+    const src = `
+cylinder core r=${hostR} h=80 axis=z
+sketch s on xy:
+  ${skBody}
+cylindrical_wrap core sketch=s r=${rIn} depth=${depth} as w
+`;
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5825 [${label}] failed: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, 2, `#5825 [${label}] bodyCount`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5825 [${label}] rtErr=${v.roundTripVolRelErr}`);
+    const actualWrapVol = v.totalVolumeMm3 - hostVol;
+    const relErr = Math.abs(actualWrapVol - expectedWrapVol) / expectedWrapVol;
+    assert.ok(
+      relErr < 0.005,
+      `#5825 [${label}] vol=${actualWrapVol.toFixed(4)} expected=${expectedWrapVol.toFixed(4)} relErr=${(relErr * 100).toFixed(4)}%`,
+    );
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true);
+    if (c.ok) {
+      const breps = partBreps(c.doc);
+      const wb = breps[breps.length - 1].brep;
+      assert.equal(checkBrep(wb, { strict: true }).valid, true, `#5825 [${label}] strict B-Rep`);
+      assert.equal(wb.shells.filter((s) => !s.closed).length, 0, `#5825 [${label}] openShells`);
+      const clr = analyzeBarocadAssemblyClearance(c);
+      const interferers = clr.pairs.filter((p) => p.interferenceVolumeMm3 > 1e-4);
+      assert.equal(interferers.length, 0, `#5825 [${label}] unexpected interference: ${JSON.stringify(interferers)}`);
+    }
+  }
+
+  // Tilted/rotated host cylinders extract exact analytic (origin, axis, radius) with 0 interference
+  for (const [label, cylLine, skBody, area2d] of [
+    ['tilted rot=[35,0,0] rect', 'cylinder core r=20 h=30 axis=z rot=[35,0,0]', 'rect w=10 h=10', 100],
+    ['tilted rot=[25,-40,15] at=[10,-20,30] triangle', 'cylinder core r=20 h=30 axis=z rot=[25,-40,15] at=[10,-20,30]', 'polygon [[-6,-5],[6,-5],[0,5]]', 60],
+  ] as const) {
+    const src = `
+${cylLine}
+sketch s on xy:
+  ${skBody}
+cylindrical_wrap core sketch=s depth=2 offset=0.02 as tilted_w
+`;
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5825 [${label}] failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5825 [${label}] rtErr=${v.roundTripVolRelErr}`);
+    const hostVol = Math.PI * 20 * 20 * 30;
+    const expectedWrapVol = area2d * 2 * (20.02 + 1) / 20.02;
+    const actualWrapVol = v.totalVolumeMm3 - hostVol;
+    assert.ok(
+      Math.abs(actualWrapVol - expectedWrapVol) / expectedWrapVol < 0.005,
+      `#5825 [${label}] vol=${actualWrapVol.toFixed(4)} expected=${expectedWrapVol.toFixed(4)}`,
+    );
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true);
+    if (c.ok) {
+      const breps = partBreps(c.doc);
+      const wb = breps[breps.length - 1].brep;
+      assert.equal(checkBrep(wb, { strict: true }).valid, true, `#5825 [${label}] strict B-Rep`);
+      assert.equal(wb.shells.filter((s) => !s.closed).length, 0, `#5825 [${label}] openShells`);
+      const clr = analyzeBarocadAssemblyClearance(c);
+      const interferers = clr.pairs.filter((p) => p.interferenceVolumeMm3 > 1e-4);
+      assert.equal(interferers.length, 0, `#5825 [${label}] unexpected interference: ${JSON.stringify(interferers)}`);
+    }
+  }
+});
+
 test('#5879/#5903/#5878/#5904 mixed analytic curve chains across sweep, thin_extrude, loft, revolve+shell, fillet, and chamfer', () => {
   const roundTripCases: readonly [string, string, number?][] = [
     [

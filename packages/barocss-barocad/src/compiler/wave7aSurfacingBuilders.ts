@@ -21,6 +21,7 @@ import {
 } from './edgeKeyMatching.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
+import { emitSketchCylindricalWrap } from './cylindricalWrapSketchHelper.js';
 import {
   SHELL_OPEN_DIRS,
   type BodyRecord,
@@ -46,7 +47,10 @@ const VALID_FULL_ROUND_KEYS = new Set(['face', 'faces', 'along', 'as']);
 const VALID_TRANSFORM_FACE_KEYS = new Set(['face', 'faces', 'mode', 'd', 'distance', 'offset', 'pivot', 'axis', 'angle', 'r', 'radius', 'as']);
 const VALID_THIN_EXTRUDE_KEYS = new Set(['from', 't', 'wall', 'depth', 'height', 'wall_side', 'end_cap', 'extent', 'depth2', 'offset', 'draft', 'draft2', 'at', 'rot', 'color', 'material']);
 const VALID_RAIL_REVOLVE_KEYS = new Set(['profile', 'rail', 'axis', 'origin', 'scale_mode', 'ref_r', 'cap_ends', 'solid', 'at', 'rot', 'color', 'material']);
-const VALID_CYL_WRAP_KEYS = new Set(['face', 'u', 'v', 'h', 'height', 'as']);
+const VALID_CYL_WRAP_KEYS = new Set([
+  'face', 'u', 'v', 'h', 'height', 'as',
+  'sketch', 'r', 'radius', 'offset', 'depth', 't', 'axis', 'angle', 'material', 'color',
+]);
 
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
 
@@ -778,12 +782,25 @@ function emitRailRevolve(
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx, consumed: false, color: look.color, material: look.material });
 }
 
-function emitCylindricalWrap(rawHeader: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
+function emitCylindricalWrap(
+  rawHeader: string,
+  env: Readonly<Record<string, number>>,
+  scope: GeometryScopeSpec,
+  ctx: SliceEvaluatorContext,
+  localBodies: Map<string, BodyRecord>,
+  sketches: ReadonlyMap<string, SketchRecord>,
+  failedSketches: ReadonlySet<string>,
+): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'cylindrical_wrap');
+  const explicitTrailingAs = /\bas\s+[A-Za-z_][A-Za-z0-9_]*\s*$/i.test(rawHeader) ? trailingAlias : undefined;
   const targetRec = requireBody(localBodies, targetId, 'cylindrical_wrap');
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_CYL_WRAP_KEYS, 'cylindrical_wrap');
-  if (!kv.face) throw new Error('cylindrical_wrap requires face=<name>');
+  if (kv.sketch !== undefined) {
+    emitSketchCylindricalWrap(targetId, targetRec, explicitTrailingAs, kv, env, scope, ctx, localBodies, sketches, failedSketches);
+    return;
+  }
+  if (!kv.face) throw new Error('cylindrical_wrap requires face=<name> or sketch=<sketchId>');
   if (!kv.u || !kv.v) throw new Error('cylindrical_wrap requires u=[u0,u1] and v=[v0,v1]');
   const hRaw = kv.h ?? kv.height;
   if (hRaw === undefined) throw new Error('cylindrical_wrap requires h=<mm>');
@@ -830,6 +847,6 @@ export function tryEmitWave7AStatement(
   if ((m = text.match(/^transform_face\s+(.+)$/i))) { emitTransformFace(m[1], env, ctx, localBodies); return true; }
   if ((m = text.match(/^thin_extrude\s+(.+)$/i))) { emitThinExtrude(m[1], env, scope, ctx, localBodies, sketches, failedSketches); return true; }
   if ((m = text.match(/^rail_revolve\s+(.+)$/i))) { emitRailRevolve(m[1], env, scope, ctx, localBodies, sketches, failedSketches); return true; }
-  if ((m = text.match(/^cylindrical_wrap\s+(.+)$/i))) { emitCylindricalWrap(m[1], env, ctx, localBodies); return true; }
+  if ((m = text.match(/^cylindrical_wrap\s+(.+)$/i))) { emitCylindricalWrap(m[1], env, scope, ctx, localBodies, sketches, failedSketches); return true; }
   return false;
 }
