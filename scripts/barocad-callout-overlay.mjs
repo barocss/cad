@@ -3,6 +3,12 @@
  * avoidance, and canvas leader-line callout drawing for `scripts/barocad-gpu-verify.mjs`.
  */
 
+import {
+  computeAdaptiveNonBackgroundRatio,
+  computeNonBackgroundRatio,
+  estimateCornerBackgroundRgb,
+} from './barocad-png-decode.mjs';
+
 export const DEFAULT_GHOST_OPACITY = 0.14;
 export const ALLOWED_FLOOR_MODES = Object.freeze(['solid', 'dots', 'none']);
 
@@ -285,6 +291,9 @@ function fitBoxToCamera(camera, box, unitDir, up, aspect, fill = 0.8) {
 export function serializeCalloutOverlaySource() {
   return `export ${matchesIsolateTarget.toString()}
 export ${fitBoxToCamera.toString()}
+${computeNonBackgroundRatio.toString()}
+${estimateCornerBackgroundRgb.toString()}
+export ${computeAdaptiveNonBackgroundRatio.toString()}
 ${normalize3.toString()}
 ${cross3.toString()}
 ${dot3.toString()}

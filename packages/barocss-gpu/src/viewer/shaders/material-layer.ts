@@ -275,7 +275,7 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     case 13u: { return straightKnurlEval(p, nl, a, o, s, fp * s).x; }
     case 14u: { return triplanarWireMesh(p, nl, s, fp).x; }
     case 15u: {
-      let wd = woodGrainEval(p, nl, a, s, fp);
+      let wd = woodGrainEval(p - o, nl, a, s, fp);
       return wd.x * 0.55 - wd.y * 0.65;
     }
     default: { return 0.0; }
@@ -392,7 +392,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     let cavityRough = 0.76;
     layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.10 * k, 0.04, 1.0);
   } else if (kind == 15u) {
-    let wd = woodGrainEval(local, nl, a, s, fp);
+    let wd = woodGrainEval(local - o, nl, a, s, fp);
     let woodAlb = mix(0.54, 1.18, wd.x) * (1.0 - wd.y * 0.30);
     layer.albedoScale = mix(1.0, woodAlb, fade * k);
     layer.rough = clamp(rough0 + (mix(0.14, -0.05, wd.x) + wd.y * 0.16) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);

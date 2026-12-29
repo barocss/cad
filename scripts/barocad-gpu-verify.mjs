@@ -240,7 +240,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         : {};
 
       const { createViewer, productGroundShadow, studioEnvironment, studioEnvironmentHdr, PROCEDURAL_SURFACE_FINISHES } = await import('/gpu-viewer.js');
-      const { matchesIsolateTarget, fitBoxToCamera, drawCalloutOverlay } = await import('/overlay.js');
+      const { matchesIsolateTarget, fitBoxToCamera, computeAdaptiveNonBackgroundRatio, drawCalloutOverlay } = await import('/overlay.js');
       const sceneData = await (await fetch('/scene.json')).json();
       const studio = sceneData.studio;
       const isProduct = Boolean(studio.isStudio || studio.renderStyle === 'product' || studio.renderStyle === 'studio-warm');
@@ -369,10 +369,12 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         let img;
         if (usePathTrace) {
           const cb = viewer.camera.basis();
+          const hLen = Math.hypot(unitDir[0], unitDir[1]);
+          const envAzOffset = hLen > 0.15 ? (Math.atan2(unitDir[1], unitDir[0]) * 180) / Math.PI + 45 : 0;
           const useCatcher = floorMode !== 'none' && (isWarm || floorMode === 'dots');
           const ptOpts = useCatcher
-            ? { width: opts.width, height: opts.height, bounces: 12, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512) } : {}), shadowCatcher: { height: bounds.min[2] - 0.02, normal: [0, 0, 1], opacity: isWarm ? 0.54 : 0.38, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: studio.isBright ? [0.10, 0.095, 0.088] : [0.02, 0.02, 0.03], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } }
-            : { width: opts.width, height: opts.height, bounces: 12, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512) } : {}) };
+            ? { width: opts.width, height: opts.height, bounces: 12, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512, envAzOffset) } : {}), shadowCatcher: { height: bounds.min[2] - 0.02, normal: [0, 0, 1], opacity: isWarm ? 0.54 : 0.38, radius: diag * 1.45, center: [0.5 * (bounds.min[0] + bounds.max[0]), 0.5 * (bounds.min[1] + bounds.max[1]), bounds.min[2]], color: studio.isBright ? [0.10, 0.095, 0.088] : [0.02, 0.02, 0.03], keyDir: [-cb.right[0] * 0.42 - cb.forward[0] * 0.28 + cb.up[0] * 0.86, -cb.right[1] * 0.42 - cb.forward[1] * 0.28 + cb.up[1] * 0.86, -cb.right[2] * 0.42 - cb.forward[2] * 0.28 + cb.up[2] * 0.86], keySpread: 0.62, keyWeight: 0.30 } }
+            : { width: opts.width, height: opts.height, bounces: 12, ...(isWarm ? { hdrEnvironment: studioEnvironmentHdr('studio-warm', 512, envAzOffset) } : {}) };
           const session = await viewer.createPathTrace(ptOpts);
           try {
             let rem = opts.ptSamples;
@@ -392,18 +394,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
           sctx.drawImage(canvas, 0, 0, opts.width, opts.height);
           img = sctx.getImageData(0, 0, opts.width, opts.height).data;
         }
-        let nonBg = 0;
-        const totalPx = opts.width * opts.height;
-        for (let i = 0; i < totalPx * 4; i += 4) {
-          if (
-            Math.abs(img[i] - bgRgb[0]) > 8
-            || Math.abs(img[i + 1] - bgRgb[1]) > 8
-            || Math.abs(img[i + 2] - bgRgb[2]) > 8
-          ) {
-            nonBg++;
-          }
-        }
-        const ratio = nonBg / Math.max(1, totalPx);
+        const ratio = computeAdaptiveNonBackgroundRatio(img, opts.width, opts.height, bgRgb, 8);
         if (Array.isArray(sceneData.callouts) && sceneData.callouts.length > 0) {
           drawCalloutOverlay(sctx, sceneData.callouts, { projection: viewer.camera.projection, position: viewer.camera.position, target: viewer.camera.target, up: viewer.camera.up, fovY: viewer.camera.fovY, orthoHalfHeight: viewer.camera.orthoHalfHeight }, opts.width, opts.height, Boolean(studio.isBright));
         }

@@ -21,6 +21,59 @@ export function hexToRgb(hex) {
   return [14, 21, 34];
 }
 
+export function estimateCornerBackgroundRgb(rgba, width, height, fallbackRgb = [255, 255, 255]) {
+  const w = Math.floor(width);
+  const h = Math.floor(height);
+  if (w <= 0 || h <= 0 || rgba.length < w * h * 4) {
+    return { rgb: [...fallbackRgb], consistent: false };
+  }
+  const m = Math.min(4, Math.floor(Math.min(w, h) / 8));
+  const coords = [
+    [m, m],
+    [w - 1 - m, m],
+    [m, h - 1 - m],
+    [w - 1 - m, h - 1 - m],
+  ];
+  const samples = coords.map(([x, y]) => {
+    const i = (y * w + x) * 4;
+    return [rgba[i], rgba[i + 1], rgba[i + 2]];
+  });
+  const med = [0, 1, 2].map((c) => {
+    const vals = samples.map((s) => s[c]).sort((a, b) => a - b);
+    return Math.round((vals[1] + vals[2]) * 0.5);
+  });
+  let agree = 0;
+  for (const s of samples) {
+    if (Math.abs(s[0] - med[0]) <= 16 && Math.abs(s[1] - med[1]) <= 16 && Math.abs(s[2] - med[2]) <= 16) {
+      agree++;
+    }
+  }
+  return agree >= 3
+    ? { rgb: med, consistent: true }
+    : { rgb: [...fallbackRgb], consistent: false };
+}
+
+export function computeAdaptiveNonBackgroundRatio(rgba, width, height, fallbackBgRgb, tolerance = 8) {
+  const pixelCount = Math.floor(rgba.length / 4);
+  if (pixelCount <= 0) return 0;
+  const { rgb: cornerRgb, consistent } = estimateCornerBackgroundRgb(rgba, width, height, fallbackBgRgb);
+  if (!consistent) return computeNonBackgroundRatio(rgba, fallbackBgRgb, tolerance);
+  const bgDiff = Math.max(
+    Math.abs(cornerRgb[0] - fallbackBgRgb[0]),
+    Math.abs(cornerRgb[1] - fallbackBgRgb[1]),
+    Math.abs(cornerRgb[2] - fallbackBgRgb[2]),
+  );
+  if (bgDiff > 16) return computeNonBackgroundRatio(rgba, cornerRgb, tolerance);
+  let nonBg = 0;
+  for (let i = 0; i < pixelCount * 4; i += 4) {
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+    const matchCorner = Math.abs(r - cornerRgb[0]) <= tolerance && Math.abs(g - cornerRgb[1]) <= tolerance && Math.abs(b - cornerRgb[2]) <= tolerance;
+    const matchFallback = Math.abs(r - fallbackBgRgb[0]) <= tolerance && Math.abs(g - fallbackBgRgb[1]) <= tolerance && Math.abs(b - fallbackBgRgb[2]) <= tolerance;
+    if (!matchCorner && !matchFallback) nonBg++;
+  }
+  return nonBg / pixelCount;
+}
+
 export function computeNonBackgroundRatio(rgba, bgRgb, tolerance = 8) {
   const pixelCount = Math.floor(rgba.length / 4);
   if (pixelCount <= 0) return 0;

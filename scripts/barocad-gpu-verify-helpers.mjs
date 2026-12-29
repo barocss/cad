@@ -801,6 +801,184 @@ export function expandBodyMaterialGroups(body, baseMat, docBodies, docMatMeta, r
   return out;
 }
 
+const ORIENTED_LOCAL_FINISH_KINDS = new Set(['wood_grain', 'brushed_metal', 'brushed', 'machined']);
+
+function resolveDocParamMap(doc) {
+  const out = {};
+  const raw = doc?.parameters;
+  if (Array.isArray(raw)) {
+    for (const p of raw) {
+      if (p && typeof p.name === 'string' && typeof p.value === 'number' && Number.isFinite(p.value)) {
+        out[p.name] = p.value;
+      }
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    }
+  }
+  return out;
+}
+
+function evalDocDim(dim, params, fallback = 0) {
+  if (typeof dim === 'number') return Number.isFinite(dim) ? dim : fallback;
+  if (dim && typeof dim === 'object' && typeof dim.parameter === 'string') {
+    const v = params[dim.parameter];
+    return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  }
+  return fallback;
+}
+
+function mat3Mul(a, b) {
+  return [
+    a[0] * b[0] + a[1] * b[3] + a[2] * b[6], a[0] * b[1] + a[1] * b[4] + a[2] * b[7], a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+    a[3] * b[0] + a[4] * b[3] + a[5] * b[6], a[3] * b[1] + a[4] * b[4] + a[5] * b[7], a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+    a[6] * b[0] + a[7] * b[3] + a[8] * b[6], a[6] * b[1] + a[7] * b[4] + a[8] * b[7], a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+  ];
+}
+
+function mat3Vec(m, v) {
+  return [
+    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+    m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+  ];
+}
+
+function axisAngleMat3(axis, angleDeg) {
+  const len = Math.hypot(axis[0], axis[1], axis[2]);
+  if (!(len > 1e-12) || !Number.isFinite(angleDeg)) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const ux = axis[0] / len, uy = axis[1] / len, uz = axis[2] / len;
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad), s = Math.sin(rad), t = 1 - c;
+  return [
+    t * ux * ux + c, t * ux * uy - s * uz, t * ux * uz + s * uy,
+    t * ux * uy + s * uz, t * uy * uy + c, t * uy * uz - s * ux,
+    t * ux * uz - s * uy, t * uy * uz + s * ux, t * uz * uz + c,
+  ];
+}
+
+function mirrorPlaneMat3(plane) {
+  const n = plane === 'yz' ? [1, 0, 0] : plane === 'xz' ? [0, 1, 0] : plane === 'xy' ? [0, 0, 1] : null;
+  if (!n) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  return [
+    1 - 2 * n[0] * n[0], -2 * n[0] * n[1], -2 * n[0] * n[2],
+    -2 * n[1] * n[0], 1 - 2 * n[1] * n[1], -2 * n[1] * n[2],
+    -2 * n[2] * n[0], -2 * n[2] * n[1], 1 - 2 * n[2] * n[2],
+  ];
+}
+
+/**
+ * Walks a body's primary solid lineage in `doc.nodes` to recover its accumulated rigid
+ * transform (`rotate` / `translate` / `mirror`) so procedural finishes (`wood_grain`,
+ * `brushed_metal`, etc.) follow the rotated part's local axis instead of world axes (#6098).
+ */
+export function resolveBodyAccumulatedTransform(doc, bodyKey) {
+  const identityR = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const nodes = Array.isArray(doc?.nodes) ? doc.nodes : null;
+  const match = /^b(\d+)/.exec(String(bodyKey ?? ''));
+  if (!nodes || !match) return { hasRotation: false, R: identityR, origin: [0, 0, 0] };
+  let idx = Number(match[1]);
+  const chain = [];
+  const visited = new Set();
+  while (Number.isInteger(idx) && idx >= 0 && idx < nodes.length && !visited.has(idx)) {
+    visited.add(idx);
+    const node = nodes[idx];
+    if (!node || typeof node !== 'object') break;
+    if (node.kind === 'rotate' || node.kind === 'translate' || node.kind === 'mirror') {
+      chain.push(node);
+    }
+    const next = node.parent?.node ?? node.left?.node ?? node.target?.node;
+    if (!Number.isInteger(next)) break;
+    idx = next;
+  }
+  if (chain.length === 0) return { hasRotation: false, R: identityR, origin: [0, 0, 0] };
+  const params = resolveDocParamMap(doc);
+  let R = identityR;
+  let origin = [0, 0, 0];
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const node = chain[i];
+    if (node.kind === 'translate') {
+      const off = Array.isArray(node.offset) ? node.offset : [0, 0, 0];
+      origin = [
+        origin[0] + evalDocDim(off[0], params),
+        origin[1] + evalDocDim(off[1], params),
+        origin[2] + evalDocDim(off[2], params),
+      ];
+    } else if (node.kind === 'rotate') {
+      const angle = evalDocDim(node.angle, params);
+      const axisVec = Array.isArray(node.axisVector) && node.axisVector.length === 3
+        ? node.axisVector.map((v) => evalDocDim(v, params))
+        : node.axis === 'x' ? [1, 0, 0] : node.axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+      const M = axisAngleMat3(axisVec, angle);
+      const piv = Array.isArray(node.pivot) && node.pivot.length === 3
+        ? node.pivot.map((v) => evalDocDim(v, params))
+        : [0, 0, 0];
+      R = mat3Mul(M, R);
+      const rel = [origin[0] - piv[0], origin[1] - piv[1], origin[2] - piv[2]];
+      const rotRel = mat3Vec(M, rel);
+      origin = [piv[0] + rotRel[0], piv[1] + rotRel[1], piv[2] + rotRel[2]];
+    } else if (node.kind === 'mirror' && typeof node.plane === 'string') {
+      const M = mirrorPlaneMat3(node.plane);
+      R = mat3Mul(M, R);
+      origin = mat3Vec(M, origin);
+    }
+  }
+  const hasRotation = Math.abs(R[0] - 1) > 1e-6 || Math.abs(R[4] - 1) > 1e-6 || Math.abs(R[8] - 1) > 1e-6
+    || Math.abs(R[1]) > 1e-6 || Math.abs(R[2]) > 1e-6 || Math.abs(R[3]) > 1e-6
+    || Math.abs(R[5]) > 1e-6 || Math.abs(R[6]) > 1e-6 || Math.abs(R[7]) > 1e-6;
+  return { hasRotation, R, origin };
+}
+
+function meshPositionsCenter(positions) {
+  if (!positions || positions.length < 3) return null;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  return Number.isFinite(minX) ? [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)] : null;
+}
+
+/** Transforms a body's procedural finish axis & origin by its accumulated world transform (#6098). */
+export function bindFinishToBodyTransform(finish, bodyTransform, bodyCenter = null) {
+  if (!finish || finish === 'none') return finish;
+  const isObj = typeof finish === 'object' && typeof finish.kind === 'string';
+  const kind = isObj ? finish.kind : (typeof finish === 'string' ? finish : '');
+  if (!kind || kind === 'none') return finish;
+  const hasRot = Boolean(bodyTransform?.hasRotation);
+  const R = bodyTransform?.R ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const tOrigin = bodyTransform?.origin ?? [0, 0, 0];
+  const explicitAxis = isObj && Array.isArray(finish.axis) && finish.axis.length === 3 && finish.axis.every(Number.isFinite)
+    ? finish.axis
+    : null;
+  const explicitOrigin = isObj && Array.isArray(finish.origin) && finish.origin.length === 3 && finish.origin.every(Number.isFinite)
+    ? finish.origin
+    : null;
+  let nextAxis = explicitAxis;
+  if (hasRot && (explicitAxis || ORIENTED_LOCAL_FINISH_KINDS.has(kind))) {
+    const raw = mat3Vec(R, explicitAxis ?? [0, 0, 1]);
+    const len = Math.hypot(raw[0], raw[1], raw[2]);
+    if (len > 1e-12) nextAxis = [raw[0] / len, raw[1] / len, raw[2] / len];
+  }
+  let nextOrigin = explicitOrigin;
+  if (explicitOrigin) {
+    const r = mat3Vec(R, explicitOrigin);
+    nextOrigin = [r[0] + tOrigin[0], r[1] + tOrigin[1], r[2] + tOrigin[2]];
+  } else if (kind === 'wood_grain' && bodyCenter) {
+    nextOrigin = [...bodyCenter];
+  }
+  if (!isObj && !nextAxis && !nextOrigin) return finish;
+  const baseObj = isObj ? { ...finish } : { kind };
+  if (nextAxis) baseObj.axis = nextAxis;
+  if (nextOrigin) baseObj.origin = nextOrigin;
+  return baseObj;
+}
+
 export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE, bg, extras = {}) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
@@ -836,7 +1014,9 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
           ? rawEmStr
           : (renderStyle === 'studio-warm' ? 4.5 : 2.5))
       : undefined;
-    const finish = docApp?.finish ?? (
+    const bodyTransform = resolveBodyAccumulatedTransform(compiled.doc, body.key);
+    const bodyCenter = meshPositionsCenter(body.mesh?.positions);
+    const rawFinish = docApp?.finish ?? (
       app?.finish && app.finish !== 'none'
         ? (app.finishScale !== undefined || app.finishStrength !== undefined || app.finishAxis !== undefined
             ? {
@@ -848,6 +1028,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
             : app.finish)
         : null
     );
+    const finish = bindFinishToBodyTransform(rawFinish, bodyTransform, bodyCenter);
     const baseMat = {
       color,
       metallic,
@@ -869,6 +1050,9 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     for (let gi = 0; gi < groups.length; gi++) {
       const grp = groups[gi];
       const subMesh = grp.mesh;
+      const grpMat = grp.groupKey === 'base' || !grp.mat?.finish || grp.mat.finish === baseMat.finish
+        ? grp.mat
+        : { ...grp.mat, finish: bindFinishToBodyTransform(grp.mat.finish, bodyTransform, bodyCenter) };
       sceneBodies.push({
         id: groups.length === 1 ? baseId : `${baseId}__${grp.groupKey.replace(/[^A-Za-z0-9_#-]/g, '_')}`,
         positions: subMesh ? subMesh.positions : Array.from(body.mesh.positions),
@@ -877,7 +1061,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
           : (body.mesh.normals ? Array.from(body.mesh.normals) : undefined),
         indices: subMesh ? subMesh.indices : Array.from(body.mesh.indices),
         edgeSegments: gi === 0 ? edgeLines : [],
-        ...grp.mat,
+        ...grpMat,
       });
     }
   }
