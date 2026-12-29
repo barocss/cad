@@ -349,7 +349,7 @@ function emitSew(
   const sewNode: Extract<ModelNode, { kind: 'sew' }> = {
     kind: 'sew',
     names: targetRecs.map((t) => t.id),
-    targets: targetRecs.map((t) => ({ node: t.rec.nodeIdx, side: t.rec.side ?? 'solid' })),
+    targets: targetRecs.map((t) => ({ node: t.rec.nodeIdx, side: t.rec.detachedSide ?? t.rec.side ?? 'solid' })),
     ...(tolerance !== undefined ? { tolerance } : {}),
     ...(allowOpenShell ? { allowOpenShell: true } : {}),
   };
@@ -400,7 +400,8 @@ function emitOffsetSurface(
     throw new Error('offset_surface: specify face or faces, not both');
   }
   const flip = parseStrictBool(kv.flip, 'flip', false);
-  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
+  const parentSide = targetRec.detachedSide ?? targetRec.side ?? 'solid';
+  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx, parentSide);
   if (!slice.ok) throw new Error(`offset_surface cannot inspect "${targetId}": ${slice.errorMessage}`);
 
   let faceNames: string[];
@@ -429,7 +430,7 @@ function emitOffsetSurface(
   const node: ModelNode = {
     kind: 'offset-surface',
     version: 1,
-    parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
+    parent: { node: targetRec.nodeIdx, side: parentSide },
     faces: faceNames,
     distance,
     ...(flip ? { flip: true } : {}),
@@ -523,7 +524,7 @@ function emitTrimSurface(
   const node: Extract<ModelNode, { kind: 'trim-surface' }> = {
     kind: 'trim-surface',
     version: 1,
-    parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
+    parent: { node: targetRec.nodeIdx, side: targetRec.detachedSide ?? targetRec.side ?? 'solid' },
     tool,
     ...(keepRaw !== 'positive' ? { keep: keepRaw } : {}),
   };
@@ -531,9 +532,21 @@ function emitTrimSurface(
   if (!probe.ok) throw new Error(`trim_surface failed on "${targetId}": ${probe.errorMessage}`);
   const nodeIdx = ctx.pushNode(node);
   const look = resolveModifierAppearance(kv, scope, ctx, targetRec);
+  if (targetRec.detachedSide && targetRec.partCount && targetRec.partCount > 1) {
+    for (let k = 0; k < targetRec.partCount; k++) {
+      const s = `part${k}` as const;
+      if (s === targetRec.detachedSide) continue;
+      let remId = targetRec.partCount > 2 ? `${targetId}_rem_${k}` : `${targetId}_rem`;
+      let suffix = 2;
+      while (localBodies.has(remId)) remId = `${targetId}_rem_${suffix++}`;
+      localBodies.set(remId, { nodeIdx: targetRec.nodeIdx, rootIdx: targetRec.nodeIdx, side: s, consumed: false, color: targetRec.color, material: targetRec.material });
+    }
+  }
   if (outId === targetId) {
     targetRec.nodeIdx = nodeIdx;
     targetRec.side = 'solid';
+    targetRec.detachedSide = undefined;
+    targetRec.partCount = undefined;
     targetRec.loftMeta = undefined;
     if (look.color !== undefined) targetRec.color = look.color;
     if (look.material !== undefined) targetRec.material = look.material;

@@ -1,4 +1,4 @@
-import type { DocPlane, ModelNode, StudioDoc, SweepCurvePath } from '@barocss/cad-model/doc';
+import type { DocPlane, ModelNode, Side, StudioDoc, SweepCurvePath } from '@barocss/cad-model/doc';
 import type { evaluateDoc } from '@barocss/cad-model/engine';
 import type {
   BarocadAnchorSpec,
@@ -462,7 +462,13 @@ export interface DecalTextMeta {
 export interface BodyRecord {
   nodeIdx: number;
   rootIdx: number;
-  side?: 'solid' | 'negative' | 'positive';
+  side?: Side;
+  detachedSide?: Side;
+  splitGroup?: {
+    readonly posId: string;
+    readonly negId: string;
+    readonly normal: readonly [number, number, number];
+  };
   color?: string;
   material?: BarocadMaterialDef;
   faceColors?: Record<string, string>;
@@ -558,7 +564,7 @@ export interface SliceEvaluatorContext {
   readonly materialsMap: Map<string, BarocadMaterialDef>;
   pushNode(node: ModelNode): number;
   buildNodeSliceDoc(rootIndices: readonly number[], extraNode?: ModelNode): { subDoc: StudioDoc; targetIdx: number; targetKey: string };
-  evaluateTargetSlice(targetNodeIdx: number): SliceResult;
+  evaluateTargetSlice(targetNodeIdx: number, side?: Side): SliceResult;
   invalidateSliceCache?(targetNodeIdx: number): void;
   tryExtraNodeSlice(extraNode: ModelNode): SliceResult;
   pushRobustDifferenceNode(parentNodeIdx: number, toolNodeIdx: number, toolId: string): number;
@@ -566,7 +572,7 @@ export interface SliceEvaluatorContext {
     startIdx: number,
     rot: [number, number, number],
     at: [number, number, number],
-    startSide?: 'solid' | 'negative' | 'positive',
+    startSide?: Side,
   ): number;
   resolveAppearance(
     kv: Record<string, string>,

@@ -850,8 +850,6 @@ export function tryEmitEnclosureJoineryStatement(
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_TAB_AND_SLOT_KEYS, 'tab_and_slot');
     const outId = parseOptionalAsId(kv, aliasId, aId, localBodies);
-    if (!kv.edge) throw new Error('tab_and_slot requires edge=<edgeName>');
-    if (!kv.face) throw new Error('tab_and_slot requires face=<faceName>');
     const length = parseStrictPositiveLength(kv.len, env, 'tab_and_slot len');
     const height = parseStrictPositiveLength(kv.h, env, 'tab_and_slot h');
     const count = kv.count !== undefined ? parseStrictIntInRange(kv.count, env, undefined, 1, 64, 'tab_and_slot count') : undefined;
@@ -860,23 +858,90 @@ export function tryEmitEnclosureJoineryStatement(
     const clearance = kv.clearance !== undefined ? parseNonNegativeLength(kv.clearance, env, 0, 'tab_and_slot clearance') : undefined;
     const through = parseBoolOpt(kv.through, undefined, 'tab_and_slot through');
     const slotDepth = kv.depth !== undefined ? parseStrictPositiveLength(kv.depth, env, 'tab_and_slot depth') : undefined;
-    const sliceA = ctx.evaluateTargetSlice(plateA.nodeIdx);
+    const sliceA = ctx.evaluateTargetSlice(plateA.nodeIdx, plateA.side);
     if (!sliceA.ok) throw new Error(`tab_and_slot failed inspecting plateA "${aId}": ${sliceA.errorMessage}`);
-    const sliceB = ctx.evaluateTargetSlice(plateB.nodeIdx);
+    const sliceB = ctx.evaluateTargetSlice(plateB.nodeIdx, plateB.side);
     if (!sliceB.ok) throw new Error(`tab_and_slot failed inspecting plateB "${bId}": ${sliceB.errorMessage}`);
-    const face = resolvePlanarSemanticFace(sliceB.body, kv.face, bId, 'tab_and_slot').name;
-    const rawEdge = unquoteStr(kv.edge);
-    const reqNorm = rawEdge.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
-    const reqBase = reqNorm.replace(/#\d+$/, '');
-    const exactEdge = sliceA.body.mesh.edges.find((e) => e.names?.includes(rawEdge));
-    const matchedEdges = exactEdge
-      ? [rawEdge]
-      : sliceA.body.mesh.edges.flatMap((e) => (e.names ?? []).filter((nm) => {
-          const nrm = nm.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
-          return nrm === reqNorm || nrm.replace(/#\d+$/, '') === reqBase;
-        }));
-    const uniqueEdgeBases = new Set(matchedEdges.map((nm) => nm.replace(/#\d+$/, '')));
-    const edge = uniqueEdgeBases.size === 1 ? matchedEdges[0] : rawEdge;
+    const pickLongEdgeOnDir = (dirVec: readonly [number, number, number], targetCenter?: readonly [number, number, number]): string | undefined => {
+      let bestWallIdx = -1;
+      let bestWallProj = -Infinity;
+      for (let fi = 0; fi < sliceA.body.mesh.faces.length; fi++) {
+        const f = sliceA.body.mesh.faces[fi];
+        if (f.kind !== 'plane' || !f.normal || !f.centroid) continue;
+        if (dot3(f.normal, dirVec) <= 0.85) continue;
+        const proj = dot3(f.centroid, dirVec);
+        if (proj > bestWallProj) { bestWallProj = proj; bestWallIdx = fi; }
+      }
+      if (bestWallIdx < 0) return undefined;
+      let bestName: string | undefined;
+      let bestScore = -Infinity;
+      for (const e of sliceA.body.mesh.edges) {
+        if (!e.straight || !e.names?.length || !e.faces.includes(bestWallIdx)) continue;
+        const eLen = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]);
+        if (eLen < 1e-4) continue;
+        const fitBonus = eLen >= length - 1e-4 ? 1e5 : 0;
+        const mid: [number, number, number] = [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2, (e.a[2] + e.b[2]) / 2];
+        const proxBonus = targetCenter ? -Math.hypot(mid[0] - targetCenter[0], mid[1] - targetCenter[1], mid[2] - targetCenter[2]) * 0.01 : 0;
+        const score = fitBonus + eLen * 10 + proxBonus;
+        if (score > bestScore) { bestScore = score; bestName = e.names[0]; }
+      }
+      return bestName;
+    };
+    const inferBestMatingPair = (): { edge: string; face: string } | undefined => {
+      let best: { edge: string; face: string } | undefined;
+      let bestDist = Infinity;
+      for (const fb of sliceB.body.mesh.faces) {
+        if (fb.kind !== 'plane' || !fb.name || !fb.normal || !fb.centroid) continue;
+        const oppDir: readonly [number, number, number] = [-fb.normal[0], -fb.normal[1], -fb.normal[2]];
+        const candEdge = pickLongEdgeOnDir(oppDir, fb.centroid);
+        if (!candEdge) continue;
+        const eObj = sliceA.body.mesh.edges.find((e) => e.names?.includes(candEdge));
+        if (!eObj) continue;
+        const mid: [number, number, number] = [(eObj.a[0] + eObj.b[0]) / 2, (eObj.a[1] + eObj.b[1]) / 2, (eObj.a[2] + eObj.b[2]) / 2];
+        const planeDist = Math.abs(dot3([mid[0] - fb.centroid[0], mid[1] - fb.centroid[1], mid[2] - fb.centroid[2]], fb.normal));
+        if (planeDist < bestDist) { bestDist = planeDist; best = { edge: candEdge, face: fb.name }; }
+      }
+      return best;
+    };
+    let resolvedFace = kv.face ? resolvePlanarSemanticFace(sliceB.body, kv.face, bId, 'tab_and_slot') : undefined;
+    let edge: string | undefined;
+    if (kv.edge) {
+      const rawEdge = unquoteStr(kv.edge);
+      const lowerEdge = rawEdge.toLowerCase();
+      const reqNorm = rawEdge.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+      const reqBase = reqNorm.replace(/#\d+$/, '');
+      const exactEdge = sliceA.body.mesh.edges.find((e) => e.names?.includes(rawEdge));
+      const matchedEdges = exactEdge
+        ? [rawEdge]
+        : sliceA.body.mesh.edges.flatMap((e) => (e.names ?? []).filter((nm) => {
+            const nrm = nm.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+            return nrm === reqNorm || nrm.replace(/#\d+$/, '') === reqBase;
+          }));
+      const uniqueEdgeBases = new Set(matchedEdges.map((nm) => nm.replace(/#\d+$/, '')));
+      if (uniqueEdgeBases.size === 1) {
+        edge = matchedEdges[0];
+      } else if (SHEET_DIR_VECTORS[lowerEdge]) {
+        edge = pickLongEdgeOnDir(SHEET_DIR_VECTORS[lowerEdge], resolvedFace?.centroid);
+        if (!edge) throw new Error(`tab_and_slot could not find a "${lowerEdge}" edge on "${aId}"`);
+      } else {
+        edge = rawEdge;
+      }
+    }
+    if (!resolvedFace || !edge) {
+      const inferred = inferBestMatingPair();
+      const rf = resolvedFace;
+      if (!edge) {
+        if (rf?.normal) edge = pickLongEdgeOnDir([-rf.normal[0], -rf.normal[1], -rf.normal[2]], rf.centroid);
+        edge = edge ?? inferred?.edge;
+      }
+      if (!rf && inferred) {
+        const fb = sliceB.body.mesh.faces.find((f) => f.name === inferred.face);
+        if (fb?.name && fb.normal && fb.centroid) resolvedFace = { name: fb.name, normal: fb.normal, centroid: fb.centroid };
+      }
+    }
+    if (!edge) throw new Error('tab_and_slot requires edge=front|back|left|right|top|bottom|<edgeName>');
+    if (!resolvedFace) throw new Error('tab_and_slot requires face=front|back|left|right|top|bottom|<faceName>');
+    const face = resolvedFace.name;
     const node: ModelNode = {
       kind: 'tab-and-slot',
       plateA: { node: plateA.nodeIdx, side: plateA.side ?? 'solid' },

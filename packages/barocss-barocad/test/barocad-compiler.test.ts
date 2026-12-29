@@ -14340,9 +14340,9 @@ extrude disc from maj depth=10
   }
 });
 
-test('BAROCAD_MATERIAL_PRESETS: all 19 presets compile, allow overrides, clear stale finish params on finish override, round-trip, and refuse invalid inputs', () => {
+test('BAROCAD_MATERIAL_PRESETS: all 21 presets compile, allow overrides, clear stale finish params on finish override, round-trip, and refuse invalid inputs', () => {
   const presetIds = Object.keys(BAROCAD_MATERIAL_PRESETS);
-  assert.equal(presetIds.length, 19);
+  assert.equal(presetIds.length, 21);
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
   for (const pid of presetIds) {
@@ -14357,7 +14357,7 @@ test('BAROCAD_MATERIAL_PRESETS: all 19 presets compile, allow overrides, clear s
   const allCompiled = compileBarocad(allSrc);
   assert.equal(allCompiled.ok, true, allCompiled.ok ? '' : allCompiled.errors.join('; '));
   if (!allCompiled.ok) return;
-  assert.equal(allCompiled.materials.length, 19);
+  assert.equal(allCompiled.materials.length, 21);
   for (let i = 0; i < presetIds.length; i++) {
     const pid = presetIds[i] as keyof typeof BAROCAD_MATERIAL_PRESETS;
     const expected = BAROCAD_MATERIAL_PRESETS[pid];
@@ -15044,4 +15044,138 @@ test('#5857 hollow_fill supports horizontal (axis=x/y), tilted, and rotated box 
     }
     assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5857 [${label}] rtErr=${res.roundTripVolRelErr}`);
   }
+});
+
+test('#5898, #5899 cast_iron and cast_aluminum presets compile, round-trip, and appear in BAROCAD_SYSTEM_PROMPT', () => {
+  assert.equal(BAROCAD_MATERIAL_PRESETS.cast_iron.finish, 'cast_grain');
+  assert.equal(BAROCAD_MATERIAL_PRESETS.cast_aluminum.finish, 'cast_grain');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('cast_iron'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('cast_aluminum'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+
+  const src = [
+    'material iron preset=cast_iron',
+    'material alum preset=cast_aluminum',
+    'box base size=[40, 30, 12] at=[0, 0, 6] material=iron',
+    'box cover size=[40, 30, 6] at=[50, 0, 3] material=alum',
+  ].join('\n');
+  const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(res.ok, true, res.errors.join('; '));
+  assert.equal(res.bodyCount, 2);
+  assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
+});
+
+test('#5900 split keep=both supports group paint_face side=+x, <base>_pos/<base>_neg, and explicit as [pos, neg] 2-tuple with modifiers & lossless round-trip', () => {
+  // 1. Exact #5900 repro: split keep=both as halves + paint_face halves face=top side=+x
+  const repro = [
+    'material m1 base="#d0d0d0" metalness=0.8 roughness=0.3',
+    'material m2 base="#2255aa" metalness=0.1 roughness=0.5',
+    'part p:',
+    '  box b size=[40, 20, 10] at=[0, 0, 5] material=m1',
+    '  split b plane=yz at=0 keep=both as halves',
+    '  paint_face halves face=top side=+x material=m2',
+  ].join('\n');
+  const reproRes = verifyBarocadScript(repro, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(reproRes.ok, true, reproRes.errors.join('; '));
+  assert.equal(reproRes.bodyCount, 2);
+  assert.ok(Math.abs(reproRes.totalVolumeMm3 - 40 * 20 * 10) <= 1e-2, `vol=${reproRes.totalVolumeMm3}`);
+  assert.ok((reproRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${reproRes.roundTripVolRelErr}`);
+
+  // 2. Direct modifiers on halves_pos and halves_neg
+  const namedHalves = [
+    'material m1 base="#d0d0d0" metalness=0.8 roughness=0.3',
+    'material m2 base="#cc3322" metalness=0.1 roughness=0.5',
+    'part p:',
+    '  box b size=[40, 20, 16] at=[0, 0, 8] material=m1',
+    '  split b plane=yz at=0 keep=both as halves',
+    '  fillet halves_pos r=2 edges=top',
+    '  chamfer halves_neg d=1.5 edges=top',
+    '  paint_face halves_neg face=top material=m2',
+  ].join('\n');
+  const namedRes = verifyBarocadScript(namedHalves, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(namedRes.ok, true, namedRes.errors.join('; '));
+  assert.equal(namedRes.bodyCount, 2);
+  assert.ok((namedRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${namedRes.roundTripVolRelErr}`);
+
+  // 3. Explicit 2-tuple syntax as [right_half, left_half] with fillet + shell + transform + paint_face
+  const tupleSrc = [
+    'material m1 base="#d0d0d0" metalness=0.8 roughness=0.3',
+    'material m2 base="#2255aa" metalness=0.1 roughness=0.5',
+    'part p:',
+    '  box b size=[40, 20, 16] at=[0, 0, 8] material=m1',
+    '  split b plane=yz at=0 keep=both as [right_half, left_half]',
+    '  fillet right_half r=2 edges=top',
+    '  shell left_half t=2 open=top',
+    '  transform right_half at=[5, 0, 0]',
+    '  paint_face right_half face=top material=m2',
+  ].join('\n');
+  const tupleRes = verifyBarocadScript(tupleSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(tupleRes.ok, true, tupleRes.errors.join('; '));
+  assert.equal(tupleRes.bodyCount, 2);
+  assert.ok((tupleRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${tupleRes.roundTripVolRelErr}`);
+});
+
+test('#5881 tab_and_slot resolves semantic edge=front/back/left/right and auto-infers mating edge/face with exact volume & round-trip', () => {
+  // Base volumes: pa = 60*40*4 = 9600, pb = 4*40*30 = 4800.
+  // 2 tabs of len=10, h=4, thickness=4 add 2*10*4*4 = +320 to pa.
+  // 2 slots of (10+0.3)*(4+0.3)*4 = 177.16 each subtract -354.32 from pb.
+  const expectedTotalVol = 9600 + 4800 + 2 * 10 * 4 * 4 - 2 * 10.3 * 4.3 * 4;
+  for (const [label, line] of [
+    ['semantic edge=front face=back', 'tab_and_slot pa pb edge=front face=back len=10 h=4 count=2 offset=5 clearance=0.15'],
+    ['auto-inferred edge and face', 'tab_and_slot pa pb len=10 h=4 count=2 offset=5 clearance=0.15'],
+  ] as const) {
+    const src = [
+      'part tab_join:',
+      '  box pa size=[60, 40, 4] at=[0, 0, 15]',
+      '  box pb size=[4, 40, 30] at=[32, 0, 15]',
+      `  ${line}`,
+    ].join('\n');
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5881 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 2, `#5881 [${label}] body count`);
+    assert.ok(Math.abs(res.totalVolumeMm3 - expectedTotalVol) <= 1.0, `#5881 [${label}] vol=${res.totalVolumeMm3} expected=${expectedTotalVol}`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5881 [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+});
+
+test('#5880 unstitch_surface -> untrim_surface chains cleanly on detached sheet with healed hole and lossless round-trip', () => {
+  const src = [
+    'part unstitch_test:',
+    '  box b1 size=[40, 30, 20] at=[0, 0, 10]',
+    '  hole b1 d=10 through=true at=[0, 0, 20] axis=z',
+    '  unstitch_surface b1 face=top as top_sheet',
+    '  untrim_surface top_sheet mode=internal as healed_top',
+  ].join('\n');
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  const healedEntry = Object.entries(compiled.doc.bodies ?? {}).find(([, meta]) => meta.name === 'unstitch_test.healed_top');
+  assert.ok(healedEntry, 'expected doc.bodies entry for unstitch_test.healed_top');
+  const healedBody = compiled.evalResult.bodies.find((b) => b.key === healedEntry[0]);
+  assert.ok(healedBody, 'expected evaluated body for healed_top');
+  assert.equal(healedBody.mesh.faces.length, 1, 'healed_top should be a single untrimmed planar sheet face');
+  // Quantitative area check: healed 40x30 face without d=10 hole has area 1200 mm^2 (not 1200 - 25*pi ~= 1121.46)
+  const pos = healedBody.mesh.positions;
+  const idx = healedBody.mesh.indices;
+  let area = 0;
+  for (let t = 0; t < idx.length; t += 3) {
+    const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
+    const ax = pos[i1] - pos[i0], ay = pos[i1 + 1] - pos[i0 + 1], az = pos[i1 + 2] - pos[i0 + 2];
+    const bx = pos[i2] - pos[i0], by = pos[i2 + 1] - pos[i0 + 1], bz = pos[i2 + 2] - pos[i0 + 2];
+    area += 0.5 * Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+  }
+  assert.ok(Math.abs(area - 1200) <= 1e-2, `expected healed_top area=1200 mm^2, got ${area}`);
+
+  const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(res.ok, true, res.errors.join('; '));
+  assert.equal(res.bodyCount, 2);
+  assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
+
+  // Chaining thicken after untrim_surface produces a solid lid of exact volume 40*30*2 = 2400 mm^3
+  const thickSrc = `${src}\n  thicken healed_top t=2 as lid`;
+  const thickRes = verifyBarocadScript(thickSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(thickRes.ok, true, thickRes.errors.join('; '));
+  assert.equal(thickRes.bodyCount, 2);
+  assert.ok(Math.abs(thickRes.totalVolumeMm3 - 40 * 30 * 2) <= 1e-2, `lid vol=${thickRes.totalVolumeMm3}`);
+  assert.ok((thickRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${thickRes.roundTripVolRelErr}`);
 });

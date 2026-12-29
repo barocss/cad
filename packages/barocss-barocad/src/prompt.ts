@@ -20,7 +20,7 @@ BaroCAD v10 DSL Grammar:
   param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"]
   let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
   material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [emissive="#hex"] [emissive_strength=0..20]
-    presets: titanium_satin stainless_brushed aluminum_champagne aluminum_anodized_black gunmetal_satin chrome_mirror brass_turned brass_knurl copper_turned wire_mesh_steel
+    presets: titanium_satin stainless_brushed aluminum_champagne aluminum_anodized_black gunmetal_satin chrome_mirror brass_turned brass_knurl copper_turned wire_mesh_steel cast_iron cast_aluminum
       walnut_oiled oak_natural carbon_twill_gloss leather_cognac rubber_matte ceramic_ivory borosilicate_glass sapphire_crystal acrylic_frosted
     [transmission=0..1] [ior=1..3] [film=0..1]
     [finish=none|carbon_weave|brushed_metal|cast_grain|knurled|leather_grain|bead_blasted|straight_knurl|wire_mesh|wood_grain|turned|machined|brushed|cast|sand-cast|blasted]
@@ -237,7 +237,7 @@ BaroCAD v10 DSL Grammar:
   captive_nut_slot <targetId> af=<e> nut_d=<e> [seat=<e> len=<e>] [face=...] [as <id>]
   dogbone <targetId> bit_d=<e> [style=classic-dogbone|t-bone|minimal] [edges=...|edge=...] [as <id>]
   finger_joint <aId> <bId> [count=<n>|w=<e>] [clearance=<e>] [as <id>]
-  tab_and_slot <aId> <bId> edge=<e> face=<f> len=<e> h=<e> [count=<n> clearance=<e>] [as <id>]
+  tab_and_slot <aId> <bId> [edge=front|back|left|right|top|bottom|<key>] [face=front|back|left|right|top|bottom|<f>] len=<e> h=<e> [count=<n> clearance=<e>] [as <id>]
   living_hinge <targetId> len=<e> w=<e> slit_w=<e> pitch=<e> bridge=<e> [pattern=staggered|straight|lattice] [face=...] [as <id>]
   crush_rib <targetId> h=<e> w=<e> len=<e> [count=<n>] [face=...] [as <id>]
 
@@ -246,7 +246,7 @@ BaroCAD v10 DSL Grammar:
   fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer|junction|concave|convex] [continuity=g1|g2]
     [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]
   chamfer <targetId> d=<e> [edges=all|top|bottom|vertical|outer|junction|concave|convex]
-  split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]} [at=<e>] [keep=both|positive|negative] [as <id>]
+  split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]} [at=<e>] [keep=both|positive|negative] [as <id> | as [<posId>, <negId>]]
   split_face <targetId> face=<name|dir|all> {pull=[dx,dy,dz]|curve=<sId|[[x,y,z],...]> dir=[dx,dy,dz]|curves=[...]}
     [names=[...]] [as <id>]
   paint_face <targetId> {face=<name|dir|all>|faces=[...]} {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]

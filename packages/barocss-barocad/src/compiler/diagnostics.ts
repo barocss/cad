@@ -558,12 +558,15 @@ export function classifyBarocadError(
     const refKind = unkRefMatch[1].toLowerCase() as BarocadBrokenRefKind;
     const badRef = unkRefMatch[2];
     const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
-    const pool = context?.candidates ?? [];
+    const inlineCands = parseInlineCandidates(msg);
+    const pool = inlineCands.length > 0 ? inlineCands : (context?.candidates ?? []);
     const ranked = pool.length > 0 ? rankClosestIdentifiers(badRef, pool, 3, 3) : [];
-    const suggestedReference = dymMatch?.[1] ?? ranked[0];
-    const candidates = ranked.length > 0 ? ranked : (suggestedReference ? [suggestedReference] : []);
+    const suggestedReference = dymMatch?.[1] ?? ranked[0] ?? inlineCands[0];
+    const candidates = inlineCands.length > 0
+      ? inlineCands
+      : (ranked.length > 0 ? ranked : (suggestedReference ? [suggestedReference] : []));
     const hint = suggestedReference
-      ? `Replace unknown ${refKind} "${badRef}" with "${suggestedReference}".`
+      ? `Replace unknown ${refKind} "${badRef}" with "${suggestedReference}"${inlineCands.length > 1 ? ` (available: ${inlineCands.join(', ')})` : ''}.`
       : `Define or correct the referenced ${refKind} "${badRef}" before using it.`;
     return {
       kind: 'unknown_reference',
@@ -585,6 +588,47 @@ export function classifyBarocadError(
   }
 
   // 3. Invalid parameter enum or value / range / sign / domain (checked before generic geometry terms so `Invalid chamfer edges filter "end"` and `cylinder c r=-5` classify accurately).
+  const unkPresetMatch = msg.match(
+    /\bUnknown\s+material\s+preset\s+"([^"]*)"\s*\(expected\s+one\s+of:\s*([^)]+)\)/i,
+  );
+  if (unkPresetMatch) {
+    const badPreset = unkPresetMatch[1];
+    const candidates = unkPresetMatch[2].split(',').map((s) => s.trim()).filter(Boolean);
+    let suggested = badPreset ? suggestClosestIdentifier(badPreset, candidates, 3) : undefined;
+    if (!suggested && badPreset) {
+      const badLower = badPreset.toLowerCase();
+      const badToks = new Set(badLower.split(/[_\s-]+/).filter((t) => t.length >= 2));
+      let bestScore = 0;
+      let bestDist = Infinity;
+      for (const cand of candidates) {
+        const cToks = cand.toLowerCase().split('_');
+        let score = 0;
+        for (const t of cToks) if (badToks.has(t)) score += t.length;
+        if (score <= 0) continue;
+        const dist = levenshteinDistance(badLower, cand.toLowerCase());
+        if (score > bestScore || (score === bestScore && dist < bestDist)) {
+          bestScore = score;
+          bestDist = dist;
+          suggested = cand;
+        }
+      }
+    }
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'preset',
+        ...(suggested ? { suggestedParameter: suggested } : {}),
+        candidates,
+        hint: suggested
+          ? `Replace unknown material preset "${badPreset}" with "${suggested}" (allowed: ${candidates.join(', ')}).`
+          : `Replace unknown material preset "${badPreset}" with one of: ${candidates.join(', ')}.`,
+      },
+    };
+  }
   const invalidEnumMatch = msg.match(
     /\bInvalid\s+[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+filter)?\s+"([^"]*)"\s*\(expected\s+([^)]+)\)/i,
   );
@@ -770,6 +814,31 @@ export function classifyBarocadError(
       },
     };
   }
+  if (/\[PLATES_DO_NOT_MATE\]|\[TABS_DO_NOT_FIT\]|\[TABS_OVERLAP\]|\[SLOTS_OVERLAP\]|\[SLOT_OUTSIDE_FACE\]|\[SLOT_TOO_DEEP\]|\[TAB_EXCEEDS_SLOT\]|\b(?:tab_and_slot|finger_joint)\s+failed\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Verify plate A edge faces plate B mating face with matching overlap, or adjust edge=/face=, offset=, len=, count=, or clearance=.',
+      },
+    };
+  }
+  if (/\b(?:untrim_surface|unstitch_surface)\s+failed\b/i.test(msg)) {
+    return {
+      kind: 'geometry_refused',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'face',
+        hint: 'Target a valid surface sheet or face with a trimmed loop, or adjust face=/mode=internal|all.',
+      },
+    };
+  }
   if (/\b(bends too tightly|path bend radius|minimum bend radius)\b/i.test(msg)) {
     return {
       kind: 'geometry_refused',
@@ -851,7 +920,7 @@ export function classifyBarocadError(
     };
   }
   if (
-    /\[(?:BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
+    /\[(?:BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
   ) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'error');
   }

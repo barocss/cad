@@ -3,6 +3,7 @@ import {
   type Hex,
   type RenderSettings,
   type SectionView,
+  type Side,
   type SimulationForceLoad,
   type SimulationLoadDirection,
   type SimulationMaterialId,
@@ -543,7 +544,7 @@ export function attachBodiesRenderAndMatesToDoc(
   let expectedBodyCount = 0;
 
   for (const [id, rec] of emittedBodies) {
-    const sides: readonly ('solid' | 'negative' | 'positive' | `part${number}`)[] = rec.side && rec.side !== 'solid'
+    const sides: readonly Side[] = rec.side && rec.side !== 'solid'
       ? [rec.side]
       : rec.partCount && rec.partCount > 1
         ? Array.from({ length: rec.partCount }, (_, k) => `part${k}` as const)
