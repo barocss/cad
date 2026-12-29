@@ -104,6 +104,8 @@ import {
 import { buildEvidenceReport, classifyMcpEvidenceEnvelope, type EvidenceCheckInput } from '@barocss/cad';
 import { checkDocument } from './check.ts';
 import { evaluateDocDesignRules, type DocDesignRulesOptions } from './designRules.ts';
+import { executeBomSourcingAction, type BomSourcingAction, type BomSourcingRequest } from './bomSourcing.ts';
+import { SourcingApprovalError } from '@barocss/cad-model/api';
 import {
   loadBodyFromFile,
   resolveBodyFromDoc,
@@ -1112,6 +1114,39 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           structuredContent: payload,
           isError: mcpEnvelope.isError,
         };
+      }
+
+      case 'bom_sourcing': {
+        const action = typeof args.action === 'string' ? args.action.trim() as BomSourcingAction : ('' as BomSourcingAction);
+        const scopedLedgerPath = typeof args.ledgerPath === 'string' && args.ledgerPath.trim()
+          ? scopePath(session, args.ledgerPath)
+          : undefined;
+        const scopedOutCsvPath = typeof args.outCsvPath === 'string' && args.outCsvPath.trim()
+          ? scopePath(session, args.outCsvPath)
+          : undefined;
+        try {
+          const result = executeBomSourcingAction({
+            action,
+            surface: 'mcp',
+            ...(scopedLedgerPath ? { ledgerPath: scopedLedgerPath } : {}),
+            ...(isRecord(args.record) ? { record: args.record as unknown as BomSourcingRequest['record'] } : {}),
+            ...(typeof args.partId === 'string' ? { partId: args.partId } : {}),
+            ...(isRecord(args.requiredSpecs) ? { requiredSpecs: args.requiredSpecs as BomSourcingRequest['requiredSpecs'] } : {}),
+            ...(isRecord(args.statedSpecs) ? { statedSpecs: args.statedSpecs as BomSourcingRequest['statedSpecs'] } : {}),
+            ...(Array.isArray(args.lines) ? { lines: args.lines as unknown as BomSourcingRequest['lines'] } : {}),
+            ...(typeof args.targetCurrency === 'string' ? { targetCurrency: args.targetCurrency } : {}),
+            ...(isRecord(args.budgetLimit) ? { budgetLimit: args.budgetLimit as unknown as BomSourcingRequest['budgetLimit'] } : {}),
+            ...(typeof args.now === 'string' ? { now: args.now } : {}),
+            ...(typeof args.staleAfterDays === 'number' ? { staleAfterDays: args.staleAfterDays } : {}),
+            ...(scopedOutCsvPath ? { outCsvPath: scopedOutCsvPath } : {}),
+          });
+          return toolOk(result as unknown as Record<string, unknown>);
+        } catch (err) {
+          if (err instanceof SourcingApprovalError) {
+            return toolRefusal({ code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) });
+          }
+          return toolRefusal(toCliRefusal(err, 'BOM_SOURCING_INVALID'));
+        }
       }
 
       case 'export_snapshot': {

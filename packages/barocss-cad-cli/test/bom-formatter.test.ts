@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   aggregateBomItems,
   formatBomCsv,
   formatBomMarkdown,
 } from '../src/bomFormatter.ts';
+import {
+  BOM_SOURCING_USER_APPROVAL_NOTICE,
+  executeBomSourcingAction,
+  STRUCTURED_MCP_TOOLS,
+} from '../src/index.ts';
+import { SourcingApprovalError } from '@barocss/cad-model/api';
 
 test('aggregateBomItems merges duplicate part numbers and sorts deterministically', () => {
   const rows = aggregateBomItems([
@@ -72,4 +81,125 @@ test('aggregateBomItems rejects empty keys, non-integer quantities, and negative
     () => aggregateBomItems([{ partNumber: 'P1', name: 'Bad', quantity: 1, unitCost: Number.NaN }]),
     RangeError,
   );
+});
+
+test('#4913: bom_sourcing CLI/MCP surface exposes add/compare/status/export_csv, enforces user-only approval, and matches CSV export', () => {
+  const schema = STRUCTURED_MCP_TOOLS.find(t => t.name === 'bom_sourcing');
+  assert.ok(schema, 'bom_sourcing must be registered in STRUCTURED_MCP_TOOLS');
+  assert.ok(schema.description.toLowerCase().includes('user-only'));
+
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-bom-sourcing-4913-'));
+  try {
+    const ledgerPath = join(dir, 'sourcing-ledger.json');
+    const outCsvPath = join(dir, 'purchase.csv');
+    const now = '2026-04-15T12:00:00Z';
+    const requiredSpecs = { thread: 'M5x16', grade: 'A4-80' };
+    const lines = [{ partId: 'screw-m5', item: 'M5x16 Bolt', qty: 6, currency: 'USD', requiredSpecs }];
+
+    // 1. Agent adds a cheaper substitute listing via MCP surface
+    const added = executeBomSourcingAction({
+      action: 'add_record',
+      surface: 'mcp',
+      ledgerPath,
+      now,
+      record: {
+        id: 'sub-m5-1',
+        partId: 'screw-m5',
+        vendor: 'HardwareDirect',
+        listingUrl: 'https://hardware.example/m5-a2',
+        packSize: 25,
+        packPrice: 8.5,
+        currency: 'USD',
+        statedSpecs: { thread: 'M5x16', grade: 'A2-70' },
+        requiredSpecs,
+        capturedAt: '2026-04-14',
+        recordedBy: 'agent',
+      },
+    });
+    assert.equal(added.ok, true);
+    assert.equal(added.approvalPolicy, 'user_only');
+    assert.equal(added.approvalNotice, BOM_SOURCING_USER_APPROVAL_NOTICE);
+    assert.equal(added.record?.approvalStatus, 'pending_approval');
+
+    // 2. Agent compares specs and queries status + CSV export -> both show pending_approval exclusion
+    const cmp = executeBomSourcingAction({
+      action: 'compare_specs',
+      surface: 'mcp',
+      ledgerPath,
+      partId: 'screw-m5',
+      requiredSpecs,
+    });
+    assert.equal(cmp.recordComparisons?.length, 1);
+    assert.deepEqual(cmp.recordComparisons?.[0].specComparison.mismatchedKeys, ['grade']);
+
+    const statusBefore = executeBomSourcingAction({
+      action: 'status',
+      surface: 'mcp',
+      ledgerPath,
+      lines,
+      targetCurrency: 'USD',
+      now,
+    });
+    const csvBefore = executeBomSourcingAction({
+      action: 'export_csv',
+      surface: 'mcp',
+      ledgerPath,
+      lines,
+      targetCurrency: 'USD',
+      now,
+      outCsvPath,
+    });
+    assert.equal(statusBefore.rollup?.committedLineCount, 0);
+    assert.equal(statusBefore.rollup?.pendingApprovalLineCount, 1);
+    assert.equal(statusBefore.rollup?.excludedPendingCount, 1);
+    assert.equal(csvBefore.rollup?.digest, statusBefore.rollup?.digest);
+    assert.ok(csvBefore.csv?.includes('screw-m5,M5x16 Bolt,6,pending_approval,pending_approval,true,'));
+
+    // 3. MCP surface MUST refuse agent self-approval
+    assert.throws(
+      () =>
+        executeBomSourcingAction({
+          action: 'approve',
+          surface: 'mcp',
+          ledgerPath,
+          recordId: 'sub-m5-1',
+          actor: 'agent',
+          actorRole: 'agent',
+          reason: 'Auto approve attempt',
+          decidedAt: now,
+          now,
+        }),
+      (err: unknown) => err instanceof SourcingApprovalError && err.code === 'AGENT_APPROVAL_FORBIDDEN',
+    );
+
+    // 4. User approves via CLI surface -> status & CSV export now include pack cost ($8.50, surplus 19)
+    const approved = executeBomSourcingAction({
+      action: 'approve',
+      surface: 'cli',
+      ledgerPath,
+      recordId: 'sub-m5-1',
+      actor: 'jinho',
+      actorRole: 'user',
+      reason: 'A2-70 approved for prototype enclosure',
+      decidedAt: now,
+      now,
+    });
+    assert.equal(approved.record?.approvalStatus, 'approved');
+
+    const csvAfter = executeBomSourcingAction({
+      action: 'export_csv',
+      surface: 'mcp',
+      ledgerPath,
+      lines,
+      targetCurrency: 'USD',
+      now,
+      outCsvPath,
+    });
+    assert.equal(csvAfter.rollup?.committedLineCount, 1);
+    assert.equal(csvAfter.rollup?.totalsByCurrency.USD.actualPurchaseTotal, 8.5);
+    assert.equal(csvAfter.rollup?.totalsByCurrency.USD.totalSurplusUnits, 19);
+    assert.ok(csvAfter.csv?.includes('screw-m5,M5x16 Bolt,6,priced_substitute_approved,approved,false,HardwareDirect'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

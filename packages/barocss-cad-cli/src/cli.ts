@@ -38,6 +38,8 @@ import type { DocDesignRulesOptions } from './designRules.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
 import { checkMeshFile, quadGateMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
 import { evaluateFileManufacturingReadiness } from './readiness.ts';
+import { executeBomSourcingAction, type BomSourcingRequest } from './bomSourcing.ts';
+import { SourcingApprovalError } from '@barocss/cad-model/api';
 import type { MeshRepairSteps } from '@barocss/cad';
 import {
   EXPORT_FORMATS,
@@ -114,6 +116,9 @@ Usage:
   barocss-cad readiness <file.bcad|stl|obj> [--unit mm|cm|m|in] [--body <key>] [--min-wall <mm>] [--strict] [--no-brep] [--no-mesh] [--no-dfm] [--no-export] [--out <report.json>]
       Unified manufacturing / print readiness verdict aggregating B-Rep, mesh diagnosis, DFM, and export checks with provenance accounting and itemized score breakdown (JSON).
       Disabling any required check marks it not_run and prevents a ready verdict. Exit codes: 0 ready, 1 not_ready/incomplete/error, 2 usage.
+
+  barocss-cad bom-sourcing <add|compare|status|export-csv|approve|reject> --ledger <ledger.json> [--record <record.json>] [--lines <lines.json>] [--required-specs <specs.json>] [--part <partId>] [--currency <ISO>] [--record-id <id>] [--actor <user>] [--reason <text>] [--now <iso>] [--out <path>]
+      BOM vendor sourcing provenance records, structured spec diff, pack-unit cost rollup (excluding unapproved substitutes), consistent purchase CSV export, and user-only substitute approval/rejection (JSON).
 
   barocss-cad mesh-repair <file.stl|obj> --out <repaired.stl|obj> [--unit mm|cm|m|in] [--strict] [--no-weld] [--no-degenerate] [--no-fins] [--no-orient] [--no-fill] [--no-floaters] [--floater-min-fraction <f>] [--weld-distance <mm>]
       Repair a triangle mesh file into a separate output file (never overwrites source) and emit post-repair re-diagnosis JSON.
@@ -1911,6 +1916,66 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return 0;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, 'COMPARE_BODIES_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'bom-sourcing') {
+    const actionRaw = rest[0];
+    const actionMap: Record<string, BomSourcingRequest['action']> = {
+      add: 'add_record',
+      compare: 'compare_specs',
+      status: 'status',
+      'export-csv': 'export_csv',
+      approve: 'approve',
+      reject: 'reject',
+    };
+    const action = actionRaw ? actionMap[actionRaw] : undefined;
+    if (!action) {
+      writeErr('Usage: barocss-cad bom-sourcing <add|compare|status|export-csv|approve|reject> --ledger <ledger.json> [--record <record.json>] [--lines <lines.json>] [--required-specs <specs.json>] [--part <partId>] [--currency <ISO>] [--record-id <id>] [--actor <user>] [--reason <text>] [--now <iso>] [--out <path>]');
+      return 2;
+    }
+    const ledgerPath = getFlagValue(rest, ['--ledger']);
+    const recordPath = getFlagValue(rest, ['--record']);
+    const linesPath = getFlagValue(rest, ['--lines']);
+    const requiredSpecsPath = getFlagValue(rest, ['--required-specs']);
+    const statedSpecsPath = getFlagValue(rest, ['--stated-specs']);
+    const partId = getFlagValue(rest, ['--part']);
+    const targetCurrency = getFlagValue(rest, ['--currency']);
+    const recordId = getFlagValue(rest, ['--record-id']);
+    const actor = getFlagValue(rest, ['--actor']);
+    const reason = getFlagValue(rest, ['--reason']);
+    const now = getFlagValue(rest, ['--now']);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    try {
+      const readJsonFlag = (p: string | undefined): unknown => (p ? JSON.parse(readFileSync(resolve(p), 'utf8')) : undefined);
+      const result = executeBomSourcingAction({
+        action,
+        surface: 'cli',
+        ...(ledgerPath ? { ledgerPath } : {}),
+        ...(recordPath ? { record: readJsonFlag(recordPath) as BomSourcingRequest['record'] } : {}),
+        ...(linesPath ? { lines: readJsonFlag(linesPath) as BomSourcingRequest['lines'] } : {}),
+        ...(requiredSpecsPath ? { requiredSpecs: readJsonFlag(requiredSpecsPath) as BomSourcingRequest['requiredSpecs'] } : {}),
+        ...(statedSpecsPath ? { statedSpecs: readJsonFlag(statedSpecsPath) as BomSourcingRequest['statedSpecs'] } : {}),
+        ...(partId ? { partId } : {}),
+        ...(targetCurrency ? { targetCurrency } : {}),
+        ...(recordId ? { recordId } : {}),
+        ...(actor ? { actor, actorRole: 'user' } : {}),
+        ...(reason ? { reason } : {}),
+        ...(now ? { now, decidedAt: now } : {}),
+        ...(outPath && action === 'export_csv' ? { outCsvPath: outPath } : {}),
+      });
+      if (outPath && action !== 'export_csv') {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(result, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(result);
+      return 0;
+    } catch (err) {
+      if (err instanceof SourcingApprovalError) {
+        writeOut({ ok: false, refusal: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+        return 1;
+      }
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'BOM_SOURCING_FAILED') });
       return 1;
     }
   }
