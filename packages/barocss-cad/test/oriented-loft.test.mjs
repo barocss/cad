@@ -1,7 +1,7 @@
 // CG1 loft analytic fixtures. One bounded conic guide only; no general/multiple rails or smooth claim.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loftSolid, skinLoftSolid, BrepError, checkBrep, evaluateCurve, evaluateSurface, evaluateCadPart, outputOf, massPropertiesOf, CadPartError, saveCadPart, loadCadPart } from '../dist/index.js';
+import { loftSolid, skinLoftSolid, BrepError, brepMassProperties, checkBrep, evaluateCurve, evaluateSurface, evaluateCadPart, exportStep, faceGeometry, importStep, outputOf, massPropertiesOf, CadPartError, saveCadPart, loadCadPart } from '../dist/index.js';
 
 const polygon = points => points.map(start => ({ kind: 'line', start }));
 const square = polygon([[0, 0], [2, 0], [2, 2], [0, 2]]);
@@ -897,4 +897,167 @@ test('non-Z plane loft sections report exact normal axis when out of order (#594
     }),
     e => e instanceof CadPartError && e.code === 'PARAMETER' && /must lie above.*\(x -106 ≤ -18\)/.test(e.message),
   );
+});
+
+test('#6038: oriented YZ/XZ/rotated parallel smooth+guide solid and open surface lofts stay watertight, signed, STEP-exact, and refuse invalid guides', () => {
+  const closedCatmullSpline = (pts) => {
+    const n = pts.length;
+    const segs = [];
+    for (let i = 0; i < n; i++) {
+      const pm = pts[(i - 1 + n) % n], p0 = pts[i], p1 = pts[(i + 1) % n], p2 = pts[(i + 2) % n];
+      const c1 = [p0[0] + (p1[0] - pm[0]) / 6, p0[1] + (p1[1] - pm[1]) / 6];
+      const c2 = [p1[0] - (p2[0] - p0[0]) / 6, p1[1] - (p2[1] - p0[1]) / 6];
+      segs.push({ kind: 'nurbs', start: p0, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [p0, c1, c2, p1] });
+    }
+    return segs;
+  };
+  const evalPart = (features) => evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+  const yzAt = (x) => ({ origin: [x, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] });
+  const xzAt = (y) => ({ origin: [0, y, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] });
+
+  // 1. Exact #6038 YZ closed-spline smooth=true + top spine guide (vs unguided baseline -> strictly larger volume + arches to z=30).
+  const s0Pts = [[-14, 5], [0, 3], [14, 5], [16, 12], [0, 18], [-16, 12]];
+  const s1Pts = [[-16, 5], [0, 3], [14, 5], [16, 14], [0, 22], [-16, 14]];
+  const guideYz = { kind: 'quadratic-bezier', controlPoints: [[-50, 0, 18], [0, 0, 40], [50, 0, 22]] };
+  const guidedYz = outputOf(evalPart([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(s0Pts), plane: yzAt(-50) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(s1Pts), plane: yzAt(50) },
+    { id: 'hull', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }], smooth: true, guide: guideYz },
+  ]), 'hull').brep;
+  const unguidedYz = outputOf(evalPart([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(s0Pts), plane: yzAt(-50) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(s1Pts), plane: yzAt(50) },
+    { id: 'hull', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }], smooth: true },
+  ]), 'hull').brep;
+
+  assert.equal(checkBrep(guidedYz, { strict: true }).valid, true);
+  assert.equal(guidedYz.shells.filter(s => !s.closed).length, 0);
+  const mGuided = brepMassProperties(guidedYz, 1);
+  const mUnguided = brepMassProperties(unguidedYz, 1);
+  assert.equal(mGuided.method, 'quadrature');
+  assert.ok(mGuided.volume > mUnguided.volume * 1.12, `guided spine arch must increase volume (${mGuided.volume} vs ${mUnguided.volume})`);
+
+  // Verify signed outward normals on both planar YZ caps (-X at x=-50, +X at x=+50).
+  const capPlanes = guidedYz.faces
+    .map(f => faceGeometry(f))
+    .filter(g => g.kind === 'plane')
+    .sort((a, b) => a.o[0] - b.o[0]);
+  assert.equal(capPlanes.length, 2);
+  assert.ok(capPlanes[0].n[0] <= -1 + 1e-6, `left cap outward normal must be -X, got ${capPlanes[0].n}`);
+  assert.ok(capPlanes[1].n[0] >= 1 - 1e-6, `right cap outward normal must be +X, got ${capPlanes[1].n}`);
+
+  // Verify spine arch reaches exact quadratic mid-height z = 0.25*18 + 0.5*40 + 0.25*22 = 30.0 mm at x=0.
+  const wallFaces = guidedYz.faces.filter(f => faceGeometry(f).kind !== 'plane');
+  assert.ok(wallFaces.length >= 1);
+  let maxZAtMidX = -Infinity;
+  for (const wf of wallFaces) {
+    for (let i = 0; i <= 64; i++) {
+      const p = evaluateSurface(wf.surface, i / 64, 0.5);
+      if (Math.abs(p[0]) < 2.0 && p[2] > maxZAtMidX) maxZAtMidX = p[2];
+    }
+  }
+  assert.ok(Math.abs(maxZAtMidX - 30.0) < 0.25, `expected top spine arch ~30.0 mm at x=0, got ${maxZAtMidX}`);
+
+  // CW-reversed closed spline profiles must produce identical positive volume (Pillar 2 winding invariance).
+  const guidedYzCw = outputOf(evalPart([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline([...s0Pts].reverse()), plane: yzAt(-50) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline([...s1Pts].reverse()), plane: yzAt(50) },
+    { id: 'hull', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }], smooth: true, guide: guideYz },
+  ]), 'hull').brep;
+  assert.equal(checkBrep(guidedYzCw, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(guidedYzCw, 1).volume - mGuided.volume) / mGuided.volume < 1e-3);
+
+  // STEP round-trip exactness (< 1e-6 relative error).
+  const stepRt = importStep(exportStep(guidedYz));
+  assert.equal(checkBrep(stepRt, { strict: true }).valid, true);
+  const stepVol = brepMassProperties(stepRt, 1).volume;
+  assert.ok(Math.abs(stepVol - mGuided.volume) / mGuided.volume < 1e-6, `STEP RT err=${Math.abs(stepVol - mGuided.volume) / mGuided.volume}`);
+
+  // 2. XZ parallel smooth+guide loft & z-stacked framed smooth+guide dispatch in PartModel.
+  const guidedXz = outputOf(evalPart([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(s0Pts), plane: xzAt(-40) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(s1Pts), plane: xzAt(40) },
+    { id: 'hull', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }], smooth: true, guide: { kind: 'quadratic-bezier', controlPoints: [[0, -40, 18], [0, 0, 38], [0, 40, 22]] } },
+  ]), 'hull').brep;
+  assert.equal(checkBrep(guidedXz, { strict: true }).valid, true);
+  assert.equal(guidedXz.shells.filter(s => !s.closed).length, 0);
+  assert.ok(brepMassProperties(guidedXz, 1).volume > 15000);
+
+  // 3. 3-station + 2-guide (top spine + side silhouette) YZ smooth loft via z-stacked framed PartModel path.
+  const st0 = [[-14, 4], [0, 2], [14, 4], [16, 10], [0, 16], [-16, 10]];
+  const st1 = [[-20, 4], [0, 2], [20, 4], [24, 16], [0, 32], [-24, 16]];
+  const st2 = [[-12, 4], [0, 2], [12, 4], [14, 12], [0, 20], [-14, 12]];
+  const k5 = [0, 0, 0, 0, 0.5, 1, 1, 1, 1];
+  const guided3x2 = outputOf(evalPart([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(st0), plane: yzAt(-50) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(st1), plane: yzAt(0) },
+    { id: 's2', kind: 'sketch', profile: 'loop', segments: closedCatmullSpline(st2), plane: yzAt(50) },
+    {
+      id: 'hull',
+      kind: 'loft',
+      sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 0 }, { sketch: 's2', z: 0 }],
+      smooth: true,
+      guides: [
+        { kind: 'nurbs', degree: 3, knots: k5, controlPoints: [[-50, 0, 16], [-25, 0, 30], [0, 0, 35], [25, 0, 28], [50, 0, 20]] },
+        { kind: 'nurbs', degree: 3, knots: k5, controlPoints: [[-50, 16, 10], [-25, 22, 14], [0, 27, 18], [25, 20, 14], [50, 14, 12]] },
+      ],
+    },
+  ]), 'hull').brep;
+  assert.equal(checkBrep(guided3x2, { strict: true }).valid, true);
+  assert.equal(guided3x2.shells.filter(s => !s.closed).length, 0);
+  const v3x2 = brepMassProperties(guided3x2, 1).volume;
+  assert.ok(v3x2 > 30000);
+  const step3x2 = importStep(exportStep(guided3x2));
+  assert.ok(Math.abs(brepMassProperties(step3x2, 1).volume - v3x2) / v3x2 < 1e-6);
+
+  // 4. Rotated/tilted off-origin construction planes + smooth guide loft (SE(3) affine check).
+  const nRot = [0.6, 0, 0.8]; // 36.87 deg tilted in XZ
+  const xRot = [0, 1, 0];
+  const p0 = { origin: [10, -5, 20], normal: nRot, xAxis: xRot };
+  const p1 = { origin: [10 + 40 * nRot[0], -5, 20 + 40 * nRot[2]], normal: nRot, xAxis: xRot };
+  const tiltedGuide = {
+    kind: 'quadratic-bezier',
+    controlPoints: [
+      [10, -5 + 15, 20],
+      [10 + 20 * nRot[0], -5 + 24, 20 + 20 * nRot[2]],
+      [10 + 40 * nRot[0], -5 + 12, 20 + 40 * nRot[2]],
+    ],
+  };
+  const tiltedRes = outputOf(evalPart([
+    { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 15, plane: p0 },
+    { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12, plane: p1 },
+    { id: 'hull', kind: 'loft', sections: [{ sketch: 'c0' }, { sketch: 'c1' }], smooth: true, guide: tiltedGuide },
+  ]), 'hull').brep;
+  assert.equal(checkBrep(tiltedRes, { strict: true }).valid, true);
+  assert.equal(tiltedRes.shells.filter(s => !s.closed).length, 0);
+  assert.ok(brepMassProperties(tiltedRes, 1).volume > Math.PI * 12 * 12 * 40);
+
+  // 5. Open spline YZ surface-loft + guide produces strict sheet B-Rep.
+  const openSurf = outputOf(evalPart([
+    { id: 'a0', kind: 'sketch', profile: 'loop', closed: false, end: [15, 0], segments: [{ kind: 'line', start: [-15, 0] }, { kind: 'line', start: [0, 10] }], plane: yzAt(-40) },
+    { id: 'a1', kind: 'sketch', profile: 'loop', closed: false, end: [15, 0], segments: [{ kind: 'line', start: [-15, 0] }, { kind: 'line', start: [0, 14] }], plane: yzAt(40) },
+    { id: 'canopy', kind: 'surface-loft', sections: ['a0', 'a1'], smooth: true, guide: { kind: 'quadratic-bezier', controlPoints: [[-40, 0, 10], [0, 0, 28], [40, 0, 14]] } },
+  ]), 'canopy').brep;
+  assert.equal(checkBrep(openSurf, { strict: true }).valid, true);
+  assert.equal(openSurf.bodies[0].kind, 'sheet');
+
+  // 6. Adversarial refusals: non-finite guide coords, closed+guide, and guide missing section 0.
+  for (const badVal of [NaN, Infinity, -Infinity]) {
+    assert.throws(() => evalPart([
+      { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(-20) },
+      { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(20) },
+      { id: 'L', kind: 'loft', sections: [{ sketch: 'c0' }, { sketch: 'c1' }], smooth: true, guide: { kind: 'quadratic-bezier', controlPoints: [[-20, 10, 0], [0, badVal, 0], [20, 10, 0]] } },
+    ]), e => e instanceof CadPartError && e.code === 'INPUT');
+  }
+  assert.throws(() => evalPart([
+    { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(-20) },
+    { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(0) },
+    { id: 'c2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(20) },
+    { id: 'L', kind: 'loft', sections: [{ sketch: 'c0' }, { sketch: 'c1' }, { sketch: 'c2' }], smooth: true, closed: true, guide: { kind: 'quadratic-bezier', controlPoints: [[-20, 10, 0], [0, 15, 0], [20, 10, 0]] } },
+  ]), e => e instanceof CadPartError && /closed.*guide/i.test(e.message));
+  assert.throws(() => evalPart([
+    { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(-20) },
+    { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: yzAt(20) },
+    { id: 'L', kind: 'loft', sections: [{ sketch: 'c0' }, { sketch: 'c1' }], smooth: true, guide: { kind: 'quadratic-bezier', controlPoints: [[-20, 25, 0], [0, 30, 0], [20, 10, 0]] } },
+  ]), e => e instanceof CadPartError && /does not contact section 0/i.test(e.message));
 });

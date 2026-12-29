@@ -1697,7 +1697,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
     }
   | { kind: 'surface-revolve'; version: 1; sketch: number; axis?: { origin: [Dim, Dim]; direction: 'x' | 'y' | [number, number] }; angle?: number; direction?: 'one' | 'symmetric' | 'two'; angle2?: number; flip?: boolean }
   | { kind: 'rail-revolve'; version?: 1; profile: number; rail: number; axis?: { origin: [Dim, Dim]; direction: 'x' | 'y' | [number, number] } | { origin: [Dim, Dim, Dim]; direction: [number, number, number] }; scaleMode?: 'radial-proportional' | 'rigid-offset'; referenceRadius?: Dim; capEnds?: boolean; solid?: boolean }
-  | { kind: 'surface-loft'; version: 1; sections: number[]; smooth?: boolean; closed?: boolean }
+  | { kind: 'surface-loft'; version: 1; sections: number[]; smooth?: boolean; closed?: boolean; guide?: LoftInput['guide']; guides?: LoftInput['guides'] }
   | { kind: 'surface-sweep'; version: 1; profile: number; path: number; orientation?: 'perpendicular' | 'parallel'; twistAngle?: number; endScale?: number }
   | { kind: 'offset-surface'; version: 1; parent: BodyRef; faces: string[]; distance: Dim; flip?: boolean }
   | { kind: 'ruled-surface'; version: 1; parent?: BodyRef; edges?: string[]; referenceFace?: string; curves?: Curve[]; referenceNormal?: [number, number, number]; directionMode?: 'normal' | 'tangent' | 'direction'; length: Dim; draftAngle?: number; direction?: [number, number, number]; flip?: boolean; cornerMode?: 'miter' | 'split' }

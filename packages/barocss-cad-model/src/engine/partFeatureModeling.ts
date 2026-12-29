@@ -410,6 +410,8 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       sections: node.sections.map(s => id(s)),
       ...(node.smooth ? { smooth: true } : {}),
       ...(node.closed ? { closed: true } : {}),
+      ...(Object.hasOwn(node, 'guide') ? { guide: structuredClone(node.guide) } : {}),
+      ...(Object.hasOwn(node, 'guides') ? { guides: structuredClone(node.guides) } : {}),
     };
     case 'surface-sweep': return {
       ...at,

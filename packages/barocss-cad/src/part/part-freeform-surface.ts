@@ -37,6 +37,7 @@ import {
   loftSurfaceSheet, SurfaceLoftError,
   type LoftSurfaceSheetReport,
 } from '../features/surface-loft.js';
+import { loftGuidesFromFeature } from '../features/skin-loft-solid.js';
 import {
   sweepSurfaceSheet, SurfaceSweepError,
   type SurfaceSweepOrientation, type SweepSurfaceSheetReport,
@@ -621,7 +622,7 @@ export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>
   }, true);
 }
 
-const SURFACE_LOFT_KEYS = keySet('sections smooth closed');
+const SURFACE_LOFT_KEYS = keySet('sections smooth closed guide guides');
 
 export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at } = t;
@@ -635,6 +636,10 @@ export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>
   if (closed && sectionIds.length < 3) {
     fail('PARAMETER', 'closed surface-loft requires at least 3 sections');
   }
+  const guideCurves = loftGuidesFromFeature(f, fail);
+  if (closed && guideCurves) {
+    fail('PARAMETER', 'closed surface-loft cannot be combined with guide curves');
+  }
   const sketchResults = sectionIds.map((sid, idx) =>
     requireSketchRef(t, sid, `sections[${idx}]`, `sections[${idx}] (${sid}) is not a sketch`),
   );
@@ -642,6 +647,7 @@ export function surfaceLoftOperation(f: CadPartFeature & Record<string, unknown>
   return () => runSurfaceOp(SurfaceLoftError, 'surfaceLoft', fail, () => loftSurfaceSheet({
     id: at,
     sections: sketchResults.map((sk, idx) => sketchToWorldCurves(`${at}_s${idx}`, sk)),
+    ...(guideCurves ? { guides: guideCurves } : {}),
     smooth,
     closed,
   }));

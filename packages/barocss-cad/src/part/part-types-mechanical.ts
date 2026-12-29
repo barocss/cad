@@ -227,7 +227,7 @@ export type CadPartMechanicalFeature = Base & (
   | { readonly kind: 'surface-extrude'; readonly sketch: string; readonly distance: CadPartDim; readonly direction?: 'one' | 'symmetric' | 'two'; readonly distance2?: CadPartDim; readonly draftAngle?: number; readonly flip?: boolean }
   | { readonly kind: 'surface-revolve'; readonly sketch: string; readonly axis?: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number; readonly direction?: 'one' | 'symmetric' | 'two'; readonly angle2?: number; readonly flip?: boolean }
   | { readonly kind: 'rail-revolve'; readonly profile: string; readonly rail: string; readonly axis?: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] } | { readonly origin: readonly [CadPartDim, CadPartDim, CadPartDim]; readonly direction: readonly [number, number, number] }; readonly scaleMode?: RailRevolveScaleMode; readonly referenceRadius?: CadPartDim; readonly angle?: number; readonly capEnds?: boolean; readonly solid?: boolean }
-  | { readonly kind: 'surface-loft'; readonly sections: readonly string[]; readonly smooth?: boolean; readonly closed?: boolean }
+  | { readonly kind: 'surface-loft'; readonly sections: readonly string[]; readonly smooth?: boolean; readonly closed?: boolean; readonly guide?: LoftInput['guide']; readonly guides?: LoftInput['guides'] }
   | { readonly kind: 'surface-sweep'; readonly profile: string; readonly path: string; readonly orientation?: SurfaceSweepOrientation; readonly twistAngle?: number; readonly endScale?: number }
   | { readonly kind: 'cap-surface'; readonly target: string; readonly mode?: CapSurfaceMode }
   | { readonly kind: 'reverse-surface'; readonly target: string }
