@@ -534,22 +534,46 @@ test('exact knot-span Green area fast paths (tabulated, planar B-spline, cylindr
   const segMono = curve2(planeFace, { kind: 'param', at: curveEvaluator(monoCurve), t0: 0, t1: 1, src: monoCurve }, 1e-6);
   assert.ok(Math.abs(segArea(segMono) - 0.25) < 1e-14, `exact cubic Green area=${segArea(segMono)} vs 0.25`);
 
-  // 2. Cylindrical B-spline fast path (forward, reversed, and seam-crossing fallback).
+  // 2. Cylindrical B-spline fast path (forward, reversed, polynomial w=1, and steep rational w=[1,20,0.5,1] to < 1e-9).
   const cylFace = {
     surf: { kind: 'cylinder', c: [0, 0, 0], a: [0, 0, 1], e1: [1, 0, 0], e2: [0, 1, 0], r: 10, s: 1, ref: 0 },
   };
-  // Helix-like cubic on cylinder r=10 from theta=0..pi/2, z=0..10 (staying away from ±pi seam).
-  const cylCurve = makeCurve('cyl_c', 3, [0, 0, 0, 0, 1, 1, 1, 1], [
-    [10, 0, 0], [10, 5.5228, 3.3333], [5.5228, 10, 6.6667], [0, 10, 10],
-  ]);
-  const segCyl = curve2(cylFace, { kind: 'param', at: curveEvaluator(cylCurve), t0: 0, t1: 1, src: cylCurve }, 1e-6);
-  const cylAreaFwd = segArea(segCyl);
-  const cylAreaRev = segArea(segReverse(segCyl));
-  assert.ok(Math.abs(cylAreaFwd + cylAreaRev) < 1e-12, `cylinder reversal anti-symmetry: ${cylAreaFwd} vs ${cylAreaRev}`);
-  const refCyl = refArea(segCyl.f, 0, 1);
-  assert.ok(Math.abs(cylAreaFwd - refCyl) < 1e-4, `cylinder Green area ${cylAreaFwd} vs ref ${refCyl}`);
+  const { curveD1Evaluator } = await import('../dist/core/derivatives.js');
+  const cylRefExact = (srcCurve) => {
+    // Independent 2048-subpanel 4-point Gauss-Legendre reference using analytic d1 (converged to ~1e-15 even for w=20).
+    const d1 = curveD1Evaluator(srcCurve);
+    const gx = [0.06943184420297371, 0.33000947820757187, 0.6699905217924281, 0.9305681557970263];
+    const gw = [0.17392742256872692, 0.3260725774312731, 0.3260725774312731, 0.17392742256872692];
+    const N = 2048, h = 1 / N;
+    let sum = 0;
+    for (let i = 0; i < N; i++) {
+      const a = i * h;
+      for (let g = 0; g < 4; g++) {
+        const { point: p, derivative: d } = d1(a + h * gx[g]);
+        const rho2 = p[0] * p[0] + p[1] * p[1];
+        const u = 10 * Math.atan2(p[1], p[0]);
+        const du = 10 * (p[0] * d[1] - p[1] * d[0]) / rho2;
+        sum += 0.5 * (u * d[2] - p[2] * du) * h * gw[g];
+      }
+    }
+    return sum;
+  };
+  for (const [label, weights] of [
+    ['polynomial w=1', [1, 1, 1, 1]],
+    ['steep rational w=[1,20,0.5,1]', [1, 20, 0.5, 1]],
+  ]) {
+    const cylCurve = makeCurve(`cyl_${weights[1]}`, 3, [0, 0, 0, 0, 1, 1, 1, 1], [
+      [10, 0, 0], [10, 5.5228, 3.3333], [5.5228, 10, 6.6667], [0, 10, 10],
+    ], weights);
+    const segCyl = curve2(cylFace, { kind: 'param', at: curveEvaluator(cylCurve), t0: 0, t1: 1, src: cylCurve }, 1e-6);
+    const cylAreaFwd = segArea(segCyl);
+    const cylAreaRev = segArea(segReverse(segCyl));
+    assert.ok(Math.abs(cylAreaFwd + cylAreaRev) < 1e-12, `${label} reversal anti-symmetry: ${cylAreaFwd} vs ${cylAreaRev}`);
+    const refExact = cylRefExact(cylCurve);
+    assert.ok(Math.abs(cylAreaFwd - refExact) < 1e-12, `${label}: cylinder Green area ${cylAreaFwd} vs exact ${refExact} (err=${Math.abs(cylAreaFwd - refExact)})`);
+  }
 
-  // 3. Direct NurbsCurve2 (s.nurbs) polynomial & rational fast paths.
+  // 3. Direct NurbsCurve2 (s.nurbs) polynomial & steep rational fast paths.
   const polyNurbsSeg = {
     kind: 'curve',
     f: (t) => [t, t * t * t],
@@ -567,4 +591,28 @@ test('exact knot-span Green area fast paths (tabulated, planar B-spline, cylindr
     nurbs: { degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[1, 0], [1, 1], [0, 1]], weights: [1, w45, 1] },
   };
   assert.ok(Math.abs(segArea(ratQuarterCircle) - Math.PI / 4) < 1e-10, `NurbsCurve2 rational quarter circle=${segArea(ratQuarterCircle)} vs ${Math.PI / 4}`);
+
+  // Steep rational 2D NURBS w=[1, 20, 0.5, 1] must converge to < 1e-10 via adaptive GL8 (not single-panel).
+  const steepRatCurve = makeCurve('steep_2d', 3, [0, 0, 0, 0, 1, 1, 1, 1], [
+    [10, 0, 0], [10, 6, 0], [4, 10, 0], [0, 10, 0],
+  ], [1, 20, 0.5, 1]);
+  const steepEv = curveEvaluator(steepRatCurve);
+  const steepD1 = curveD1Evaluator(steepRatCurve);
+  const steepSeg = {
+    kind: 'curve',
+    f: (t) => { const p = steepEv(t); return [p[0], p[1]]; },
+    t0: 0,
+    t1: 1,
+    nurbs: { degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[10, 0], [10, 6], [4, 10], [0, 10]], weights: [1, 20, 0.5, 1] },
+  };
+  let steepRef = 0;
+  for (let i = 0; i < 2048; i++) {
+    const a = i / 2048, h = 1 / 2048;
+    for (const [gx, gw] of [[0.06943184420297371, 0.17392742256872692], [0.33000947820757187, 0.3260725774312731], [0.6699905217924281, 0.3260725774312731], [0.9305681557970263, 0.17392742256872692]]) {
+      const { point: p, derivative: d } = steepD1(a + h * gx);
+      steepRef += 0.5 * (p[0] * d[1] - p[1] * d[0]) * h * gw;
+    }
+  }
+  const steepGot = segArea(steepSeg);
+  assert.ok(Math.abs(steepGot - steepRef) < 1e-12, `steep rational NurbsCurve2 area=${steepGot} vs ${steepRef} (err=${Math.abs(steepGot - steepRef)})`);
 });

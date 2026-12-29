@@ -44,7 +44,7 @@ const _GL3_X = [0.11270166537925831, 0.5, 0.8872983346207417];
 const _GL3_W = [0.2777777777777778, 0.4444444444444444, 0.2777777777777778];
 const _GL8_X = [0.019855071751231884, 0.10166676129318664, 0.2372337950418355, 0.4082826787521751, 0.591717321247825, 0.7627662049581645, 0.8983332387068134, 0.9801449282487681];
 const _GL8_W = [0.05061426814518813, 0.11119051722668723, 0.15685332293894363, 0.18134189168918097, 0.18134189168918097, 0.15685332293894363, 0.11119051722668723, 0.05061426814518813];
-/** Exact knot-span Green's area ½∮(u v' − v u') dt for a 3D B-spline curve mapped onto a cylinder domain (away from ±π seam). */
+/** Exact adaptive knot-span Green's area ½∮(u v' − v u') dt for a 3D B-spline curve mapped onto a cylinder domain (away from ±π seam). */
 function makeCylinderCurveArea(cyl: Extract<Surf, { kind: 'cylinder' }>, src: Curve): ((tA: number, tB: number) => number | undefined) {
   const [dom0, dom1] = curveDomain(src);
   const K = src.knots;
@@ -55,40 +55,76 @@ function makeCylinderCurveArea(cyl: Extract<Surf, { kind: 'cylinder' }>, src: Cu
   const sr = cyl.s * cyl.r, r = cyl.r, ref = cyl.ref;
   const maxStepU = Math.PI * r * 0.5;
   let d1: ReturnType<typeof curveD1Evaluator> | null = null;
+  let evPos: ((t: number) => P3) | null = null;
+  const uAt = (t: number): number => {
+    const point = evPos!(t);
+    const rx = point[0] - cx, ry = point[1] - cy, rz = point[2] - cz;
+    const px = rx * e1x + ry * e1y + rz * e1z;
+    const py = rx * e2x + ry * e2y + rz * e2z;
+    if (!(px * px + py * py > 1e-24)) return NaN;
+    let th = Math.atan2(py, px) - ref;
+    th -= Math.round(th / TWO_PI) * TWO_PI;
+    return sr * (ref + th);
+  };
+  const panelGL8 = (a: number, b: number): number => {
+    const dt = b - a;
+    if (!(dt > 0)) return 0;
+    let acc = 0, prevU = uAt(a);
+    if (!Number.isFinite(prevU)) return NaN;
+    for (let gi = 0; gi < 8; gi++) {
+      const { point, derivative } = d1!(a + dt * _GL8_X[gi]);
+      const rx = point[0] - cx, ry = point[1] - cy, rz = point[2] - cz;
+      const px = rx * e1x + ry * e1y + rz * e1z;
+      const py = rx * e2x + ry * e2y + rz * e2z;
+      const rho2 = px * px + py * py;
+      if (!(rho2 > 1e-24)) return NaN;
+      let th = Math.atan2(py, px) - ref;
+      th -= Math.round(th / TWO_PI) * TWO_PI;
+      const u = sr * (ref + th);
+      if (Math.abs(u - prevU) > maxStepU) return NaN;
+      prevU = u;
+      const v = rx * ax + ry * ay + rz * az;
+      const dpx = derivative[0] * e1x + derivative[1] * e1y + derivative[2] * e1z;
+      const dpy = derivative[0] * e2x + derivative[1] * e2y + derivative[2] * e2z;
+      const du = sr * (px * dpy - py * dpx) / rho2;
+      const dv = derivative[0] * ax + derivative[1] * ay + derivative[2] * az;
+      acc += 0.5 * (u * dv - v * du) * dt * _GL8_W[gi];
+    }
+    const endU = uAt(b);
+    if (!Number.isFinite(endU) || Math.abs(endU - prevU) > maxStepU) return NaN;
+    return acc;
+  };
+  const adaptPanel = (a: number, b: number, whole: number, depth: number): number => {
+    if (!Number.isFinite(whole)) return NaN;
+    const mid = 0.5 * (a + b);
+    const left = panelGL8(a, mid);
+    if (!Number.isFinite(left)) return NaN;
+    const right = panelGL8(mid, b);
+    if (!Number.isFinite(right)) return NaN;
+    const combined = left + right;
+    if (Math.abs(combined - whole) <= 1e-11 * (1 + Math.abs(combined))) return combined;
+    if (depth >= 8) return NaN;
+    const lRes = adaptPanel(a, mid, left, depth + 1);
+    if (!Number.isFinite(lRes)) return NaN;
+    const rRes = adaptPanel(mid, b, right, depth + 1);
+    return Number.isFinite(rRes) ? lRes + rRes : NaN;
+  };
   return (tA: number, tB: number): number | undefined => {
     if (tA === tB) return 0;
     const sign = tB > tA ? 1 : -1;
     const lo = Math.min(tA, tB), hi = Math.max(tA, tB);
     if (lo < dom0 - 1e-12 || hi > dom1 + 1e-12) return undefined;
-    if (!d1) d1 = curveD1Evaluator(src);
+    if (!d1) { d1 = curveD1Evaluator(src); evPos = curveEvaluator(src); }
     let sum = 0;
     let prev = lo;
-    let prevU = NaN;
     for (let i = 0; i <= K.length; i++) {
       const next = i < K.length ? K[i] : hi;
       if (next <= prev + 1e-14) continue;
       const b = next < hi ? next : hi;
-      const dt = b - prev;
-      if (dt > 0) {
-        for (let gi = 0; gi < 8; gi++) {
-          const { point, derivative } = d1(prev + dt * _GL8_X[gi]);
-          const rx = point[0] - cx, ry = point[1] - cy, rz = point[2] - cz;
-          const px = rx * e1x + ry * e1y + rz * e1z;
-          const py = rx * e2x + ry * e2y + rz * e2z;
-          const rho2 = px * px + py * py;
-          if (!(rho2 > 1e-24)) return undefined;
-          let th = Math.atan2(py, px) - ref;
-          th -= Math.round(th / TWO_PI) * TWO_PI;
-          const u = sr * (ref + th);
-          if (prevU === prevU && Math.abs(u - prevU) > maxStepU) return undefined;
-          prevU = u;
-          const v = rx * ax + ry * ay + rz * az;
-          const dpx = derivative[0] * e1x + derivative[1] * e1y + derivative[2] * e1z;
-          const dpy = derivative[0] * e2x + derivative[1] * e2y + derivative[2] * e2z;
-          const du = sr * (px * dpy - py * dpx) / rho2;
-          const dv = derivative[0] * ax + derivative[1] * ay + derivative[2] * az;
-          sum += 0.5 * (u * dv - v * du) * dt * _GL8_W[gi];
-        }
+      if (b > prev) {
+        const spanVal = adaptPanel(prev, b, panelGL8(prev, b), 0);
+        if (!Number.isFinite(spanVal)) return undefined;
+        sum += spanVal;
       }
       prev = b;
       if (prev >= hi - 1e-14) break;

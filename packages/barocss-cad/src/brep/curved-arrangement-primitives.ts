@@ -342,14 +342,35 @@ function nurbsSegArea(s: ParamCurve): number | undefined {
     }
     return sign * sum;
   }
-  for (let bi = 0; bi + 1 < breaks.length; bi++) {
-    const a = breaks[bi], b = breaks[bi + 1], dt = b - a;
-    if (!(dt > 0)) continue;
+  const panelGL8 = (a: number, b: number): number => {
+    const dt = b - a;
+    if (!(dt > 0)) return 0;
+    let acc = 0;
     for (let gi = 0; gi < GL8.length; gi++) {
       const [u, w] = GL8[gi];
       const { point, derivative } = evaluateNurbs2D1(nurbs, a + dt * u);
-      sum += 0.5 * (point[0] * derivative[1] - point[1] * derivative[0]) * dt * w;
+      acc += 0.5 * (point[0] * derivative[1] - point[1] * derivative[0]) * dt * w;
     }
+    return acc;
+  };
+  const adaptPanel = (a: number, b: number, whole: number, depth: number): number => {
+    if (!Number.isFinite(whole)) return NaN;
+    const mid = 0.5 * (a + b);
+    const left = panelGL8(a, mid), right = panelGL8(mid, b);
+    const combined = left + right;
+    if (Math.abs(combined - whole) <= 1e-11 * (1 + Math.abs(combined))) return combined;
+    if (depth >= 8) return NaN;
+    const lRes = adaptPanel(a, mid, left, depth + 1);
+    if (!Number.isFinite(lRes)) return NaN;
+    const rRes = adaptPanel(mid, b, right, depth + 1);
+    return Number.isFinite(rRes) ? lRes + rRes : NaN;
+  };
+  for (let bi = 0; bi + 1 < breaks.length; bi++) {
+    const a = breaks[bi], b = breaks[bi + 1];
+    if (!(b > a)) continue;
+    const spanVal = adaptPanel(a, b, panelGL8(a, b), 0);
+    if (!Number.isFinite(spanVal)) return undefined;
+    sum += spanVal;
   }
   return sign * sum;
 }
