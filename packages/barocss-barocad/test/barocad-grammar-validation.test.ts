@@ -5430,3 +5430,101 @@ test('#6147: BAROCAD_SYSTEM_PROMPT syncs #6120 COTS 5 macros + anchors and rende
   const hexBoolOk = compileBarocad('hex_fitting hf af=19 h=10 bore=8 chamfer=true');
   assert.equal(hexBoolOk.ok, true, hexBoolOk.ok ? '' : hexBoolOk.errors.join('; '));
 });
+
+test('#6179: non-origin sketch extrude/revolve rot=[...] defaults to sketch origin pivot with explicit pivot overrides and lossless round-trip', () => {
+  // 1. Exact 12-line #6179 repro: slot cut at [8, -13, 31] rotated -22 deg about Y must NOT swing around [0,0,0]
+  const repro6179 = [
+    'box flank size=[50, 8, 40] at=[8, -18, 31] color="#C4C8CE"',
+    'sketch sk_slot on xz at=[8, -13, 31]:',
+    '  rect w=28 h=5.5 r=2.7',
+    'extrude slot_cut from sk_slot depth=10 rot=[0, -22, 0]',
+    'subtract flank slot_cut',
+    'box ref_pin size=[12, 3, 4.5] at=[8, -21, 31] rot=[0, -22, 0] color="#38BDF8"',
+  ].join('\n');
+  const compiled = compileBarocad(repro6179);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  const clr = analyzeBarocadAssemblyClearance(compiled);
+  assert.equal(clr.hasInterference, false, `expected 0 interference, got ${JSON.stringify(clr.overlappingPairs)}`);
+  assert.equal(clr.overlappingPairs.length, 0);
+  assert.equal(clr.totalInterferenceVolumeMm3, 0);
+  assert.ok(
+    clr.minClearanceMm !== null && Math.abs(clr.minClearanceMm - 0.5) < 0.02,
+    `expected ~0.50 mm slot clearance around ref_pin, got ${clr.minClearanceMm}`,
+  );
+  const ver = verifyBarocadScript(repro6179, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(ver.ok, true, ver.errors.join('; '));
+  assert.ok((ver.roundTripVolRelErr ?? 1) <= 1e-6, `rtErr=${ver.roundTripVolRelErr}`);
+  const dsl = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(dsl, /extrude\s+\w+\s+from\s+sk_\d+\s+depth=10\s+rot=\[0,\s*-22,\s*0\]/);
+  const recompiled = compileBarocad(dsl);
+  assert.equal(recompiled.ok, true);
+  if (recompiled.ok) {
+    const clrRt = analyzeBarocadAssemblyClearance(recompiled);
+    assert.equal(clrRt.hasInterference, false);
+    assert.equal(clrRt.overlappingPairs.length, 0);
+  }
+
+  // 2. Explicit pivot=origin reproduces legacy world-origin orbit AND round-trips losslessly
+  const originPivotSrc = repro6179.replace(
+    'extrude slot_cut from sk_slot depth=10 rot=[0, -22, 0]',
+    'extrude slot_cut from sk_slot depth=10 rot=[0, -22, 0] pivot=origin',
+  );
+  const cOrigin = compileBarocad(originPivotSrc);
+  assert.equal(cOrigin.ok, true);
+  if (cOrigin.ok) {
+    const clrOrigin = analyzeBarocadAssemblyClearance(cOrigin);
+    assert.equal(clrOrigin.hasInterference, true, 'explicit pivot=origin should preserve world-origin orbit');
+    assert.ok(Math.abs(clrOrigin.totalInterferenceVolumeMm3 - 135) < 1.0);
+    const dslOrigin = decompileStudioDocToBarocad(cOrigin.doc);
+    assert.match(dslOrigin, /pivot=origin/);
+    const verOrigin = verifyBarocadScript(originPivotSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(verOrigin.ok, true, verOrigin.errors.join('; '));
+    assert.ok((verOrigin.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // 3. Non-origin symmetric extrude + 3-axis rotation + at= shift, pivot=center, and explicit pivot=[px,py,pz]
+  for (const variant of [
+    'sketch sk on xz at=[8, -18, 31]:\n  rect w=20 h=6 r=2\nextrude b from sk depth=10 symmetric=true rot=[15, -22, 10]',
+    'sketch sk on xz at=[8, -13, 31]:\n  rect w=20 h=6 r=2\nextrude b from sk depth=10 rot=[10, -22, 15] at=[5, -3, 2]',
+    'sketch sk on xz at=[8, -13, 31]:\n  rect w=20 h=6 r=2\nextrude b from sk depth=10 rot=[15, -22, 30] pivot=center',
+    'sketch sk on xz at=[8, -13, 31]:\n  rect w=20 h=6 r=2\nextrude b from sk depth=10 rot=[0, -22, 0] pivot=[20, 0, 10]',
+    'offset_plane cp from=xz offset=13\nsketch sk on cp:\n  rect w=20 h=6 r=2\nextrude b from sk depth=10 rot=[0, -22, 0]',
+  ]) {
+    const v = verifyBarocadScript(variant, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `variant failed: ${v.errors.join('; ')}\n${variant}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6, `rtErr=${v.roundTripVolRelErr} for:\n${variant}`);
+  }
+
+  // 4. Non-origin revolve rot=[...] pivots about sketch origin [25, -10, 15] with zero world-origin swing
+  const revSrc = [
+    'sketch sk_ring on xz at=[25, -10, 15]:',
+    '  rect w=4 h=8 cx=8 cy=0',
+    'revolve ring from sk_ring axis=y rot=[15, 0, -25]',
+  ].join('\n');
+  const cRev = compileBarocad(revSrc);
+  assert.equal(cRev.ok, true, cRev.ok ? '' : cRev.errors.join('; '));
+  if (cRev.ok) {
+    const b = cRev.evalResult!.bodies[0];
+    const center = [
+      (b.mesh.bounds.min[0] + b.mesh.bounds.max[0]) * 0.5,
+      (b.mesh.bounds.min[1] + b.mesh.bounds.max[1]) * 0.5,
+      (b.mesh.bounds.min[2] + b.mesh.bounds.max[2]) * 0.5,
+    ];
+    assert.ok(Math.hypot(center[0] - 25, center[1] + 10, center[2] - 15) < 0.2, `revolve center drifted: ${center}`);
+    const vRev = verifyBarocadScript(revSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vRev.ok, true, vRev.errors.join('; '));
+    assert.ok((vRev.roundTripVolRelErr ?? 1) <= 1e-6);
+  }
+
+  // 5. Invalid pivot classifies cleanly as invalid_params (never syntax_error) and prompt stays within budget
+  const badPivot = compileBarocad('sketch s on xy:\n  rect w=10 h=10\nextrude b from s depth=5 rot=[0,0,15] pivot=bogus');
+  assert.equal(badPivot.ok, false);
+  if (!badPivot.ok) {
+    assert.equal(badPivot.diagnostic?.kind, 'invalid_params');
+    assert.equal(badPivot.diagnostic?.remediation?.parameter, 'pivot');
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[pivot=sketch|origin|center|[px,py,pz]]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

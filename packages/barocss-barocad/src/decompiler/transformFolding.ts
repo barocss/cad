@@ -334,6 +334,51 @@ export function transformSuffix(rot: [number, number, number], at: [number, numb
   return parts.length > 0 ? ` ${parts.join(' ')}` : '';
 }
 
+/**
+ * Emits the transform suffix for `extrude` / `revolve` taking the default `pivot=sketch`
+ * behavior into account so non-origin rotated sketches round-trip with zero drift (#6179).
+ */
+export function formatSketchOpTransformSuffix(
+  rot: [number, number, number],
+  atWorld: [number, number, number],
+  skOrigin: readonly [number, number, number],
+  hasPlaneRef: boolean,
+): string {
+  if (isZeroVec3(rot)) {
+    return transformSuffix(rot, atWorld);
+  }
+  if (hasPlaneRef) {
+    return `${transformSuffix(rot, atWorld)} pivot=origin`;
+  }
+  if (isZeroVec3(skOrigin)) {
+    return transformSuffix(rot, atWorld);
+  }
+  if (isZeroVec3(atWorld)) {
+    return `${transformSuffix(rot, [0, 0, 0])} pivot=origin`;
+  }
+  const rp = applyEulerRot3(skOrigin, rot);
+  const atSketch: [number, number, number] = [
+    atWorld[0] + rp[0] - skOrigin[0],
+    atWorld[1] + rp[1] - skOrigin[1],
+    atWorld[2] + rp[2] - skOrigin[2],
+  ];
+  if (isZeroVec3(atSketch)) {
+    return transformSuffix(rot, [0, 0, 0]);
+  }
+  const round6Err = (v: readonly [number, number, number]): number =>
+    Math.max(
+      Math.abs(v[0] - Math.round(v[0] * 1e6) / 1e6),
+      Math.abs(v[1] - Math.round(v[1] * 1e6) / 1e6),
+      Math.abs(v[2] - Math.round(v[2] * 1e6) / 1e6),
+    );
+  // Preserve bit-exact world-origin translations (e.g. rotated boxes whose internal sketch sits at z=-h/2)
+  // when converting to sketch-pivot coordinates would introduce 6-decimal rounding noise.
+  if (round6Err(atWorld) <= 1e-11 && round6Err(atSketch) > 1e-11) {
+    return `${transformSuffix(rot, atWorld)} pivot=origin`;
+  }
+  return transformSuffix(rot, atSketch);
+}
+
 export function composePlacementSuffix(
   parentRot: readonly [number, number, number],
   parentAt: readonly [number, number, number],
