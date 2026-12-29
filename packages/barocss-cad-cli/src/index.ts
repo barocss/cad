@@ -40,6 +40,11 @@ export {
   type MeshRepairFileReport,
 } from './meshCheckRepair.ts';
 export {
+  evaluateFileManufacturingReadiness,
+  type FileReadinessOptions,
+  type FileReadinessReport,
+} from './readiness.ts';
+export {
   comparePictureAgainstModel,
   decodePreAlignmentMask,
   extractForegroundSilhouette,
