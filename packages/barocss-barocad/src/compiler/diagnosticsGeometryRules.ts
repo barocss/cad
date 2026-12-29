@@ -259,7 +259,7 @@ export function matchSpecificGeometryRefusal(
           : 'Target a body with an outward cylindrical face or specify explicit r=<mm> and compatible sketch dimensions.',
     );
   }
-  if (/\brevolve:\s*the profile crosses the axis\b|\bcrosses the spin axis\b/i.test(msg)) {
+  if (/\brevolve:\s*the profile crosses the axis\b|\bcross(?:es)? the (?:spin )?axis\b/i.test(msg)) {
     return geomRefused('Keep all profile radial coordinates >= 0 so the sketch does not cross the revolve axis.');
   }
   if (/\bOffset face:\s*the parent must be\b/i.test(msg)) {

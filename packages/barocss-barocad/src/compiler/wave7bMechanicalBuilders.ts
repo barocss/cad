@@ -382,29 +382,38 @@ export function tryEmitWave7bMechanicalStatement(
       const effBore = boreDiameter ?? 35;
       const effHubD = hubDiameter ?? effBore + 18;
       const effHubH = hubHeight ?? 14;
+      const isFlatSlipOn = style === 'slip-on' && effHubH >= 0 && effHubH <= 1e-4;
       if (effBore < 4) throw new Error(`pipe_flange "${id}": bore (${effBore} mm) must be at least 4 mm`);
       if (hasRF && !(raisedFaceDiameter! >= effBore + 3)) {
         throw new Error(`pipe_flange "${id}": rf_d (${raisedFaceDiameter} mm) must exceed bore (${effBore} mm) by at least 3 mm`);
       }
-      if (!(effHubD >= effBore + 4)) {
-        throw new Error(`pipe_flange "${id}": hubDiameter (${effHubD} mm) must exceed bore (${effBore} mm) by at least 4 mm`);
-      }
-      if (!(effHubD / 2 <= rPCD - rBolt - 1.0)) {
-        const minBcd = Number((effHubD + boltHoleDiameter + 2.0).toFixed(3));
-        const maxHubD = Number((boltCircleDiameter - boltHoleDiameter - 2.0).toFixed(3));
-        const hubNote = hubDiameter === undefined ? ` (default bore + 18 mm)` : '';
-        const hubHint = maxHubD >= effBore + 4
-          ? ` or set hub_d in [${Number((effBore + 4).toFixed(3))}, ${maxHubD}] mm`
-          : ' or reduce bore/bolt_d';
-        throw new Error(
-          `pipe_flange "${id}": hubDiameter=${effHubD} mm${hubNote} must clear inner edge of bolt holes by at least 1 mm (bcd=${boltCircleDiameter} mm, bolt_d=${boltHoleDiameter} mm); minimum recommended bcd >= ${minBcd} mm${hubHint}`,
-        );
-      }
-      if (effHubH < 2) throw new Error(`pipe_flange "${id}": hub_h (${effHubH} mm) must be at least 2 mm`);
-      if (style === 'weld-neck' && neckDiameter !== undefined && (neckDiameter < effBore + 3 || neckDiameter > effHubD)) {
-        throw new Error(
-          `pipe_flange "${id}": weld-neck neck_d (${neckDiameter} mm) must lie between bore + 3 mm (${effBore + 3} mm) and hubDiameter (${effHubD} mm)`,
-        );
+      if (!isFlatSlipOn) {
+        if (!(effHubD >= effBore + 4)) {
+          throw new Error(`pipe_flange "${id}": hubDiameter (${effHubD} mm) must exceed bore (${effBore} mm) by at least 4 mm`);
+        }
+        if (!(effHubD / 2 <= rPCD - rBolt - 1.0)) {
+          const minBcd = Number((effHubD + boltHoleDiameter + 2.0).toFixed(3));
+          const maxHubD = Number((boltCircleDiameter - boltHoleDiameter - 2.0).toFixed(3));
+          const hubNote = hubDiameter === undefined ? ` (default bore + 18 mm)` : '';
+          const hubHint = maxHubD >= effBore + 4
+            ? ` or set hub_d in [${Number((effBore + 4).toFixed(3))}, ${maxHubD}] mm`
+            : ' or reduce bore/bolt_d';
+          throw new Error(
+            `pipe_flange "${id}": hubDiameter=${effHubD} mm${hubNote} must clear inner edge of bolt holes by at least 1 mm (bcd=${boltCircleDiameter} mm, bolt_d=${boltHoleDiameter} mm); minimum recommended bcd >= ${minBcd} mm${hubHint}`,
+          );
+        }
+        if (effHubH < 2) {
+          throw new Error(
+            style === 'slip-on'
+              ? `pipe_flange "${id}": hubHeight must be 0 (flat) or at least 2 mm (got ${effHubH} mm)`
+              : `pipe_flange "${id}": hubHeight must be at least 2 mm (got ${effHubH} mm)`,
+          );
+        }
+        if (style === 'weld-neck' && neckDiameter !== undefined && (neckDiameter < effBore + 3 || neckDiameter > effHubD)) {
+          throw new Error(
+            `pipe_flange "${id}": weld-neck neck_d (${neckDiameter} mm) must lie between bore + 3 mm (${effBore + 3} mm) and hubDiameter (${effHubD} mm)`,
+          );
+        }
       }
     }
     emitPlacedNode(id, cmd, kv, env, scope, ctx, localBodies, (u) => ({

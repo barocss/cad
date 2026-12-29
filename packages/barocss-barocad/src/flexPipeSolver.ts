@@ -133,6 +133,18 @@ export function splitCubicBezierMid(b: FlexPipeCubicBezier): [FlexPipeCubicBezie
  * Pure framework-free math exported directly for both `@barocss/barocad` compilation and
  * 60 fps live kinematic flexing inside CAD Studio motion tests (#4937).
  */
+export function mirrorFlexDirAcrossChord(
+  dirFrom: readonly [number, number, number],
+  chordUnit: readonly [number, number, number],
+): [number, number, number] {
+  const proj = dirFrom[0] * chordUnit[0] + dirFrom[1] * chordUnit[1] + dirFrom[2] * chordUnit[2];
+  const mx = 2 * proj * chordUnit[0] - dirFrom[0];
+  const my = 2 * proj * chordUnit[1] - dirFrom[1];
+  const mz = 2 * proj * chordUnit[2] - dirFrom[2];
+  const ml = Math.hypot(mx, my, mz);
+  return ml > 1e-9 ? [mx / ml, my / ml, mz / ml] : [-dirFrom[0], -dirFrom[1], -dirFrom[2]];
+}
+
 export function solveFlexPipeCenterline(input: FlexPipeSolverInput): FlexPipeCenterlineResult {
   const { from, to } = input;
   if (!from.every(Number.isFinite) || !to.every(Number.isFinite)) {
@@ -177,9 +189,11 @@ export function solveFlexPipeCenterline(input: FlexPipeSolverInput): FlexPipeCen
   const t0 = input.dirFrom ? norm3(input.dirFrom, 'flex_pipe dir_from') : defaultFrom;
   const t1 = input.dirTo
     ? norm3(input.dirTo, 'flex_pipe dir_to')
-    : !input.dirFrom && useChordDefault
-      ? chordUnit
-      : ([-t0[0], -t0[1], -t0[2]] as const);
+    : input.dirFrom
+      ? mirrorFlexDirAcrossChord(t0, chordUnit)
+      : useChordDefault
+        ? chordUnit
+        : ([-t0[0], -t0[1], -t0[2]] as const);
 
   let handleScaleMm = !input.dirFrom && !input.dirTo && useChordDefault
     ? chordLengthMm

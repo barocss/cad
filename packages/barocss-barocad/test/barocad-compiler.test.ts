@@ -18312,6 +18312,14 @@ test('#5854 flex_pipe natural gravity drape (sag=4..20, vertical, explicit dir_f
       'explicit upward dir_from/dir_to with sag=12 without length avoids cusp',
       'flex_pipe arch from=[0,0,0] to=[80,0,0] r=2.0 sag=12 dir_from=[0,0,1] dir_to=[0,0,-1]',
     ],
+    [
+      'forward dir_from without dir_to mirrors across chord midplane (sag=8, no hairpin cusp)',
+      'flex_pipe c from=[0, 0, 20] to=[100, 20, 25] r=3 sag=8 dir_from=[1, 0, 0.5]',
+    ],
+    [
+      'forward dir_from without dir_to mirrors across chord midplane (sag=0, no hairpin cusp)',
+      'flex_pipe c from=[0, 0, 20] to=[100, 20, 25] r=3 sag=0 dir_from=[1, 0, 0.5]',
+    ],
   ] as const;
 
   for (const [label, src] of cases) {
@@ -18319,6 +18327,12 @@ test('#5854 flex_pipe natural gravity drape (sag=4..20, vertical, explicit dir_f
     assert.equal(res.ok, true, `#5854 [${label}] failed: ${res.errors.join('; ')}`);
     assert.equal(res.bodyCount, 1, `#5854 [${label}] body count`);
     assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5854 [${label}] rtErr=${res.roundTripVolRelErr}`);
+    const comp = compileBarocad(src);
+    assert.equal(comp.ok, true);
+    if (comp.ok) {
+      const breps = partBreps(comp.doc);
+      assert.equal(breps[0].brep.shells.filter((s) => !s.closed).length, 0, `#5854 [${label}] openShells`);
+    }
   }
 
   // Quantitative curvature & exact Pappus volume on the exact #5854 repro

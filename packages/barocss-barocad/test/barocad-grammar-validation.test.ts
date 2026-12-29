@@ -4467,6 +4467,17 @@ test('#5854 & #5858: flex_pipe tight-bend mapping/remediation, pipe_flange hub/b
   assert.equal(axisConflict.ok, false);
   if (!axisConflict.ok) assert.match(axisConflict.errors[0] ?? '', /cannot combine path=.*axis=/i);
 
+  const lengthConflict = compileBarocad('sketch p on xz:\n  path [[0,0],[40,0]]\nbellows b1 r_base=10 r_tip=10 ribs=4 path=p length=50');
+  assert.equal(lengthConflict.ok, false);
+  if (!lengthConflict.ok) assert.match(lengthConflict.errors[0] ?? '', /cannot combine path=.*length=/i);
+
+  const spinAxisCross = compileBarocad('bellows b1 r_base=10 r_tip=10 ribs=4 length=40 wall=6 amplitude=5');
+  assert.equal(spinAxisCross.ok, false);
+  if (!spinAxisCross.ok) {
+    assert.match(spinAxisCross.errors[0] ?? '', /cross(?:es)? the spin axis/i);
+    assert.equal(spinAxisCross.diagnostic?.kind, 'geometry_refused');
+  }
+
   const closedSketchPath = compileBarocad('sketch c on xy:\n  circle r=10\nbellows b1 r_base=10 r_tip=10 ribs=4 path=c');
   assert.equal(closedSketchPath.ok, false);
   if (!closedSketchPath.ok) assert.match(closedSketchPath.errors[0] ?? '', /must be a sketch containing a path or open spline/i);

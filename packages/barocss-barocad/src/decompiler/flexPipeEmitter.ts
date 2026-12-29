@@ -1,4 +1,5 @@
 import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
+import { mirrorFlexDirAcrossChord } from '../flexPipeSolver.js';
 import type { BarocadFlexPipeSpec } from '../types.js';
 import { fmtNum, fmtVec3, isZeroVec3, transformSuffix } from './transformFolding.js';
 
@@ -84,12 +85,17 @@ export function tryDecompileFlexPipeNode(
   const wallArg = fp.wall !== undefined ? ` wall=${fmtNum(fp.wall)}` : '';
   const lenArg = fp.length !== undefined ? ` length=${fmtNum(fp.length)}` : '';
   const sagArg = fp.sag > 0 ? ` sag=${fmtNum(fp.sag)}` : '';
+  const dx = anchorB[0] - anchorA[0];
+  const dy = anchorB[1] - anchorA[1];
+  const dz = anchorB[2] - anchorA[2];
+  const chordLen = Math.hypot(dx, dy, dz) || 1;
+  const chordUnit: readonly [number, number, number] = [dx / chordLen, dy / chordLen, dz / chordLen];
   const defs = defaultFlexDirs(anchorA, anchorB, fp.length, fp.sag);
   const dirFromArg = !vec3NearDir(dirFrom, defs.dirFrom) && !isZeroVec3(dirFrom)
     ? ` dir_from=${fmtVec3(dirFrom)}`
     : '';
   const expectedDirTo = dirFromArg
-    ? ([-dirFrom[0], -dirFrom[1], -dirFrom[2]] as const)
+    ? mirrorFlexDirAcrossChord(dirFrom, chordUnit)
     : defs.dirTo;
   const dirToArg = !vec3NearDir(dirTo, expectedDirTo) && !isZeroVec3(dirTo)
     ? ` dir_to=${fmtVec3(dirTo)}`

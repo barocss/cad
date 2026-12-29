@@ -621,6 +621,9 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (kv.ribs === undefined) throw new Error('bellows requires integer ribs in [1, 32]');
     const hasPath = kv.path !== undefined;
     if (!hasPath && kv.length === undefined) throw new Error('bellows requires length=<mm> or path=<sketchId>');
+    if (hasPath && kv.length !== undefined) {
+      throw new Error('bellows cannot combine path=<sketchId> with length= (length follows the path)');
+    }
     if (hasPath && kv.axis !== undefined) {
       throw new Error('bellows cannot combine path=<sketchId> with axis= (orientation follows the path)');
     }
