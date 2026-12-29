@@ -2784,10 +2784,10 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
             ...(submission.instrument ? { instrument: submission.instrument } : {}),
             ...(submission.notes ? { notes: submission.notes } : {}),
             attachments: submission.attachments,
-            ...(submission.pinnedDesignRevision
+            ...(submission.pinnedDesignRevision !== undefined
               ? { pinnedDesignRevision: submission.pinnedDesignRevision }
               : {}),
-            ...(submission.pinDigest ? { pinDigest: submission.pinDigest } : {}),
+            ...(submission.pinDigest !== undefined ? { pinDigest: submission.pinDigest } : {}),
           };
         } else {
           const measuredRaw = getFlagValue(tRest, ['--measured']);

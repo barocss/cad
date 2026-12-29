@@ -722,6 +722,24 @@ test('#4926 Operator Ticket MCP & CLI end-to-end workflow: issue -> template -> 
         OPERATOR_TICKET_REFUSAL_CODES.SAFETY_LIMIT_EXCEEDED,
       );
 
+      // R2 atomicity guard: escaping templateOut MUST refuse BEFORE mutating session.doc or writing to disk
+      const escaped = await callMcp(31, 'ticket_issue', {
+        action: 'measure',
+        partId: 'base',
+        measurementPoint: 'mp_escape',
+        instruction: 'Measure bracket width.',
+        expected: { value: 40.0, unit: 'mm', tolerance: 0.2 },
+        templateOut: '../escape.json',
+      });
+      assert.equal(escaped.isError, true);
+      assert.equal((escaped.structuredContent.refusal as { code: string }).code, 'FILE_SCOPE_DENIED');
+      const listAfterEscape = await callMcp(32, 'ticket_list', {});
+      assert.equal(listAfterEscape.isError, false);
+      assert.equal(listAfterEscape.structuredContent.total, 0, 'escaping templateOut must not persist any ticket');
+      const listDiskAfterEscape = await callMcp(33, 'ticket_list', { docPath: mcpDocPath });
+      assert.equal(listDiskAfterEscape.isError, false);
+      assert.equal(listDiskAfterEscape.structuredContent.total, 0, 'escaping templateOut must not write ticket to disk');
+
       // Issue valid measurement ticket and emit human JSON template file
       const issued = await callMcp(4, 'ticket_issue', {
         action: 'measure',

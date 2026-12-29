@@ -27,7 +27,7 @@ import {
   verifyOperatorTicketIntegrity,
   type OperatorTicket,
 } from '../src/api';
-import { documentRevision, partDigests, requirementEvidenceRevision } from '../src/util/digest';
+import { digestOf, documentRevision, partDigests, requirementEvidenceRevision } from '../src/util/digest';
 import { revisionOf } from '../src/util/revision';
 import { carryOver, withNode } from '../src/doc/graph';
 import { decodeStudioFile, encodeStudioFile } from '../src/engine/container';
@@ -649,4 +649,101 @@ test('#4926 tamper detection catches modified measurements, broken hash chains, 
   const roundTripped = readStudioDoc(decoded.text);
   assert.ok('doc' in roundTripped, 'readStudioDoc must succeed for doc with operatorTickets');
   assert.deepEqual(roundTripped.doc.operatorTickets, docWithTicket.operatorTickets);
+});
+
+test('#4926 R2 adversarial guards: forged schema/empty trace, blank pinDigest bypass, and metadata prototype keys', () => {
+  const doc = makeBracketDoc();
+  const ticket = issueOperatorTicket({
+    action: 'measure',
+    doc,
+    measurementPoint: 'mp_r2',
+    instruction: 'Measure overall width.',
+    expected: { value: 40, unit: 'mm', tolerance: 0.2 },
+    issuedAt: '2026-12-20T09:00:00.000Z',
+    dueAt: '2026-12-20T18:00:00.000Z',
+  });
+
+  // 1. Forged schema (even with recomputed digest) MUST fail verifyOperatorTicketIntegrity
+  const forgedSchemaBody = {
+    ...ticket,
+    schema: 'evil/v99' as unknown as typeof OPERATOR_TICKET_SCHEMA,
+  };
+  delete (forgedSchemaBody as Record<string, unknown>).digest;
+  const forgedSchemaTicket: OperatorTicket = {
+    ...forgedSchemaBody,
+    digest: digestOf(forgedSchemaBody),
+  };
+  const schemaCheck = verifyOperatorTicketIntegrity(forgedSchemaTicket);
+  assert.equal(schemaCheck.valid, false);
+  assert.ok(schemaCheck.errors.some(e => e.includes('schema mismatch')));
+
+  // 2. Stripped empty trace: [] (even with recomputed digest) MUST fail verifyOperatorTicketIntegrity
+  const strippedTraceBody = {
+    ...ticket,
+    trace: [],
+  };
+  delete (strippedTraceBody as Record<string, unknown>).digest;
+  const strippedTraceTicket: OperatorTicket = {
+    ...strippedTraceBody,
+    digest: digestOf(strippedTraceBody),
+  };
+  const emptyTraceCheck = verifyOperatorTicketIntegrity(strippedTraceTicket);
+  assert.equal(emptyTraceCheck.valid, false);
+  assert.ok(emptyTraceCheck.errors.some(e => e.includes('ticket_issued')));
+
+  // 3. Blank / whitespace pinDigest or pinnedDesignRevision in human submission MUST throw PIN_MISMATCH (never silently stripped)
+  const template = createOperatorCollectionTemplate(ticket);
+  for (const badPin of ['', '   ']) {
+    assert.throws(
+      () =>
+        parseOperatorCollectionSubmission({
+          ...template,
+          pinDigest: badPin,
+          measuredValue: 40.0,
+        }),
+      (err: unknown) => err instanceof OperatorTicketError && err.code === OPERATOR_TICKET_ERROR_CODES.PIN_MISMATCH,
+      `blank pinDigest "${badPin}" must be refused with PIN_MISMATCH`,
+    );
+    assert.throws(
+      () =>
+        parseOperatorCollectionSubmission({
+          ...template,
+          pinnedDesignRevision: badPin,
+          measuredValue: 40.0,
+        }),
+      (err: unknown) => err instanceof OperatorTicketError && err.code === OPERATOR_TICKET_ERROR_CODES.PIN_MISMATCH,
+      `blank pinnedDesignRevision "${badPin}" must be refused with PIN_MISMATCH`,
+    );
+    assert.throws(
+      () =>
+        collectOperatorTicketResult(ticket, {
+          collectedBy: { kind: 'human', id: 'op-1' },
+          measuredValue: 40.0,
+          pinDigest: badPin,
+        }),
+      (err: unknown) => err instanceof OperatorTicketError && err.code === OPERATOR_TICKET_ERROR_CODES.PIN_MISMATCH,
+    );
+  }
+
+  // 4. Prototype-pollution metadata keys (__proto__, constructor, prototype) MUST be rejected
+  const protoPayloads = [
+    JSON.parse('{"__proto__":"polluted"}') as Record<string, string>,
+    { constructor: 'polluted' },
+    { prototype: 'polluted' },
+  ];
+  for (const metadata of protoPayloads) {
+    assert.throws(
+      () =>
+        issueOperatorTicket({
+          action: 'measure',
+          doc,
+          measurementPoint: 'mp_meta',
+          instruction: 'Measure width.',
+          expected: { value: 40, unit: 'mm', tolerance: 0.2 },
+          metadata,
+        }),
+      (err: unknown) => err instanceof OperatorTicketError && err.code === OPERATOR_TICKET_ERROR_CODES.INVALID_INPUT,
+      `metadata with forbidden key ${Object.getOwnPropertyNames(metadata).join(',')} must be refused`,
+    );
+  }
 });

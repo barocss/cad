@@ -4486,6 +4486,10 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             typeof args.storePath === 'string' && args.storePath.trim().length > 0
               ? scopePath(session, args.storePath.trim())
               : null;
+          const safeTemplate =
+            typeof args.templateOut === 'string' && args.templateOut.trim().length > 0
+              ? scopePath(session, args.templateOut.trim())
+              : null;
           const existingTickets = safeStore
             ? loadOperatorTicketStore(safeStore)
             : targetDoc.operatorTickets ?? [];
@@ -4521,6 +4525,10 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           let savedStorePath: string | null = null;
           let templatePath: string | null = null;
 
+          if (safeTemplate) {
+            templatePath = writeOperatorCollectionTemplate(safeTemplate, issued.ticket).path;
+          }
+
           if (safeStore) {
             savedStorePath = saveOperatorTicketStore(safeStore, issued.nextTickets);
           } else if (issued.nextDoc) {
@@ -4528,17 +4536,12 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               await saveBcadDocumentSafe(targetDocPath, issued.nextDoc);
               savedPath = targetDocPath;
             } else {
-              session.doc = issued.nextDoc;
               if (session.docPath) {
-                await saveBcadDocumentSafe(session.docPath, session.doc);
+                await saveBcadDocumentSafe(session.docPath, issued.nextDoc);
                 savedPath = session.docPath;
               }
+              session.doc = issued.nextDoc;
             }
-          }
-
-          if (typeof args.templateOut === 'string' && args.templateOut.trim().length > 0) {
-            const safeTemplate = scopePath(session, args.templateOut.trim());
-            templatePath = writeOperatorCollectionTemplate(safeTemplate, issued.ticket).path;
           }
 
           return toolOk({
@@ -4656,10 +4659,10 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               ...(submission.instrument ? { instrument: submission.instrument } : {}),
               ...(submission.notes ? { notes: submission.notes } : {}),
               attachments: submission.attachments,
-              ...(submission.pinnedDesignRevision
+              ...(submission.pinnedDesignRevision !== undefined
                 ? { pinnedDesignRevision: submission.pinnedDesignRevision }
                 : {}),
-              ...(submission.pinDigest ? { pinDigest: submission.pinDigest } : {}),
+              ...(submission.pinDigest !== undefined ? { pinDigest: submission.pinDigest } : {}),
             };
           } else {
             if (!ticketId) {
@@ -4708,11 +4711,11 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               await saveBcadDocumentSafe(targetDocPath, res.nextDoc);
               savedPath = targetDocPath;
             } else {
-              session.doc = res.nextDoc;
               if (session.docPath) {
-                await saveBcadDocumentSafe(session.docPath, session.doc);
+                await saveBcadDocumentSafe(session.docPath, res.nextDoc);
                 savedPath = session.docPath;
               }
+              session.doc = res.nextDoc;
             }
           }
 
@@ -4794,11 +4797,11 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               await saveBcadDocumentSafe(targetDocPath, res.nextDoc);
               savedPath = targetDocPath;
             } else {
-              session.doc = res.nextDoc;
               if (session.docPath) {
-                await saveBcadDocumentSafe(session.docPath, session.doc);
+                await saveBcadDocumentSafe(session.docPath, res.nextDoc);
                 savedPath = session.docPath;
               }
+              session.doc = res.nextDoc;
             }
           }
           return toolOk({

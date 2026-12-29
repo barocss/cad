@@ -379,6 +379,7 @@ export interface OperatorTicketListFilter {
 }
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const FORBIDDEN_METADATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const HAZARDOUS_PATTERNS: readonly { readonly re: RegExp; readonly reason: string }[] = [
   {
     re: /\b(bypass|disable|override|defeat|remove|disconnect)\b.{0,36}\b(interlock|safety\s*guard|safety\s*switch|thermal\s*runaway|e-?stop|emergency\s*stop|limit\s*switch|enclosure\s*door)\b/i,
@@ -1354,7 +1355,15 @@ export function issueOperatorTicket(input: IssueOperatorTicketInput): OperatorTi
       );
     }
     const clean: Record<string, string | number | boolean> = {};
-    for (const [k, v] of Object.entries(input.metadata)) {
+    for (const k of Object.getOwnPropertyNames(input.metadata)) {
+      if (FORBIDDEN_METADATA_KEYS.has(k)) {
+        throw new OperatorTicketError(
+          OPERATOR_TICKET_ERROR_CODES.INVALID_INPUT,
+          `metadata key "${k}" is forbidden.`,
+          { details: { key: k } },
+        );
+      }
+      const v = input.metadata[k];
       if (typeof v === 'number' && !Number.isFinite(v)) {
         throw new OperatorTicketError(
           OPERATOR_TICKET_ERROR_CODES.NON_FINITE_VALUE,
@@ -1679,11 +1688,12 @@ export function collectOperatorTicketResult(
   // Verify optional pin assertions from human submission forms
   if (
     input.pinnedDesignRevision !== undefined &&
-    input.pinnedDesignRevision.trim() !== ticket.pin.designRevision
+    (typeof input.pinnedDesignRevision !== 'string' ||
+      input.pinnedDesignRevision.trim() !== ticket.pin.designRevision)
   ) {
     throw new OperatorTicketError(
       OPERATOR_TICKET_ERROR_CODES.PIN_MISMATCH,
-      `Collection pinnedDesignRevision ("${input.pinnedDesignRevision}") does not match ticket pin ("${ticket.pin.designRevision}").`,
+      `Collection pinnedDesignRevision ("${String(input.pinnedDesignRevision)}") does not match ticket pin ("${ticket.pin.designRevision}").`,
       {
         details: {
           expected: ticket.pin.designRevision,
@@ -1692,10 +1702,13 @@ export function collectOperatorTicketResult(
       },
     );
   }
-  if (input.pinDigest !== undefined && input.pinDigest.trim() !== ticket.pin.pinDigest) {
+  if (
+    input.pinDigest !== undefined &&
+    (typeof input.pinDigest !== 'string' || input.pinDigest.trim() !== ticket.pin.pinDigest)
+  ) {
     throw new OperatorTicketError(
       OPERATOR_TICKET_ERROR_CODES.PIN_MISMATCH,
-      `Collection pinDigest ("${input.pinDigest}") does not match ticket pinDigest ("${ticket.pin.pinDigest}").`,
+      `Collection pinDigest ("${String(input.pinDigest)}") does not match ticket pinDigest ("${ticket.pin.pinDigest}").`,
       {
         details: {
           expected: ticket.pin.pinDigest,
@@ -2048,6 +2061,9 @@ export function evaluateTicketTimeliness(
  */
 export function verifyOperatorTicketIntegrity(ticket: OperatorTicket): OperatorTicketIntegrityResult {
   const errors: string[] = [];
+  if (ticket.schema !== OPERATOR_TICKET_SCHEMA) {
+    errors.push(`schema mismatch: expected ${OPERATOR_TICKET_SCHEMA}, got ${String(ticket.schema)}`);
+  }
   const { pin } = ticket;
   const expectedPinDigest = computePinDigest({
     designRevision: pin.designRevision,
@@ -2082,9 +2098,16 @@ export function verifyOperatorTicketIntegrity(ticket: OperatorTicket): OperatorT
     }
   }
 
+  const trace = Array.isArray(ticket.trace) ? ticket.trace : [];
+  if (trace.length === 0) {
+    errors.push('trace must contain at least one event starting with "ticket_issued"');
+  } else if (trace[0]?.kind !== 'ticket_issued') {
+    errors.push(`trace[0].kind expected "ticket_issued", got "${String(trace[0]?.kind)}"`);
+  }
+
   let prevHash: string | null = null;
-  for (let i = 0; i < ticket.trace.length; i++) {
-    const ev = ticket.trace[i];
+  for (let i = 0; i < trace.length; i++) {
+    const ev = trace[i];
     if (ev.seq !== i + 1) {
       errors.push(`trace[${i}].seq expected ${i + 1}, got ${ev.seq}`);
     }
@@ -2118,7 +2141,7 @@ export function verifyOperatorTicketIntegrity(ticket: OperatorTicket): OperatorT
     errors,
     expectedDigest,
     actualDigest,
-    traceEventCount: ticket.trace.length,
+    traceEventCount: trace.length,
   };
 }
 
@@ -2377,13 +2400,35 @@ export function parseOperatorCollectionSubmission(raw: unknown): OperatorCollect
       ? undefined
       : (raw.measuredValue as number | boolean);
 
+  let pinnedDesignRevision: string | undefined;
+  if ('pinnedDesignRevision' in raw && raw.pinnedDesignRevision !== undefined) {
+    if (typeof raw.pinnedDesignRevision !== 'string' || raw.pinnedDesignRevision.trim().length === 0) {
+      throw new OperatorTicketError(
+        OPERATOR_TICKET_ERROR_CODES.PIN_MISMATCH,
+        'Collection pinnedDesignRevision must be a non-empty string when provided.',
+        { details: { pinnedDesignRevision: raw.pinnedDesignRevision } },
+      );
+    }
+    pinnedDesignRevision = raw.pinnedDesignRevision.trim();
+  }
+
+  let pinDigest: string | undefined;
+  if ('pinDigest' in raw && raw.pinDigest !== undefined) {
+    if (typeof raw.pinDigest !== 'string' || raw.pinDigest.trim().length === 0) {
+      throw new OperatorTicketError(
+        OPERATOR_TICKET_ERROR_CODES.PIN_MISMATCH,
+        'Collection pinDigest must be a non-empty string when provided.',
+        { details: { pinDigest: raw.pinDigest } },
+      );
+    }
+    pinDigest = raw.pinDigest.trim();
+  }
+
   return {
     schema: OPERATOR_TICKET_COLLECTION_SCHEMA,
     ticketId,
-    ...(typeof raw.pinnedDesignRevision === 'string' && raw.pinnedDesignRevision.trim()
-      ? { pinnedDesignRevision: raw.pinnedDesignRevision.trim() }
-      : {}),
-    ...(typeof raw.pinDigest === 'string' && raw.pinDigest.trim() ? { pinDigest: raw.pinDigest.trim() } : {}),
+    ...(pinnedDesignRevision !== undefined ? { pinnedDesignRevision } : {}),
+    ...(pinDigest !== undefined ? { pinDigest } : {}),
     collectedBy,
     ...(typeof raw.collectedAt === 'string' && raw.collectedAt.trim() ? { collectedAt: raw.collectedAt.trim() } : {}),
     executionOutcome,
