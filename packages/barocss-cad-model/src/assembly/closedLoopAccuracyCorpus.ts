@@ -141,6 +141,7 @@ export type ClosedLoopLimitationKind =
   | 'near_singular'
   | 'rank_drop_singularity'
   | 'non_converged'
+  | 'non_finite_output'
   | 'residual_exceeded'
   | 'trajectory_exceeded'
   | 'iteration_limit';
@@ -184,7 +185,8 @@ export interface ClosedLoopThresholdBreach {
     | 'maxRmsResidualMm'
     | 'maxTrajectoryErrorMm'
     | 'maxIterationsPerStep'
-    | 'minConvergenceRate';
+    | 'minConvergenceRate'
+    | 'nonFiniteOutput';
   readonly actual: number;
   readonly limit: number;
   readonly worstStepIndex: number | null;
@@ -315,6 +317,72 @@ function cleanZero(v: number): number {
   return Object.is(v, -0) || v === 0 ? 0 : v;
 }
 
+function formatMetric(v: number): string {
+  return Number.isFinite(v) ? v.toExponential(3) : String(v);
+}
+
+function assertSafeIdentifier(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ClosedLoopCorpusError(
+      CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+      `${field} must be a non-empty string.`,
+      { field, value },
+    );
+  }
+  if (FORBIDDEN_KEYS.has(value)) {
+    throw new ClosedLoopCorpusError(
+      CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
+      `${field} value "${value}" is forbidden.`,
+      { field, key: value },
+    );
+  }
+  return value;
+}
+
+function assertNoForbiddenKeysDeep(
+  value: unknown,
+  path: string,
+  seen: WeakSet<object> = new WeakSet<object>(),
+): void {
+  if (typeof value !== 'object' || value === null) return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (FORBIDDEN_KEYS.has(key)) {
+      throw new ClosedLoopCorpusError(
+        CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
+        `${path}.${key} is forbidden.`,
+        { path, key },
+      );
+    }
+    const child = (value as Record<string, unknown>)[key];
+    if (typeof child === 'object' && child !== null) {
+      assertNoForbiddenKeysDeep(child, `${path}.${key}`, seen);
+    }
+  }
+}
+
+function isFiniteVec3(v: unknown): v is Vec3 {
+  return (
+    Array.isArray(v) &&
+    v.length === 3 &&
+    typeof v[0] === 'number' &&
+    typeof v[1] === 'number' &&
+    typeof v[2] === 'number' &&
+    Number.isFinite(v[0]) &&
+    Number.isFinite(v[1]) &&
+    Number.isFinite(v[2])
+  );
+}
+
+function isFiniteMat3(m: unknown): m is Mat3 {
+  if (!Array.isArray(m) || m.length !== 9) return false;
+  for (let i = 0; i < 9; i++) {
+    if (typeof m[i] !== 'number' || !Number.isFinite(m[i])) return false;
+  }
+  return true;
+}
+
 function applyMat3(M: Mat3, v: Vec3): Vec3 {
   return [
     M[0] * v[0] + M[1] * v[1] + M[2] * v[2],
@@ -339,6 +407,14 @@ function assertValidThresholds(
   caseId: string,
   thresholds: ClosedLoopCaseThresholds,
 ): ClosedLoopCaseThresholds {
+  if (!thresholds || typeof thresholds !== 'object' || Array.isArray(thresholds)) {
+    throw new ClosedLoopCorpusError(
+      CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+      `Case "${caseId}": thresholds must be a plain object.`,
+      { caseId },
+    );
+  }
+  assertNoForbiddenKeysDeep(thresholds, `thresholds["${caseId}"]`);
   const checkNonNegFinite = (val: unknown, field: string): number => {
     if (typeof val !== 'number' || !Number.isFinite(val)) {
       throw new ClosedLoopCorpusError(
@@ -956,15 +1032,7 @@ function resolveThresholdOverrides(
         { caseId: key },
       );
     }
-    for (const subKey of Object.getOwnPropertyNames(val)) {
-      if (FORBIDDEN_KEYS.has(subKey)) {
-        throw new ClosedLoopCorpusError(
-          CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
-          `thresholdOverrides["${key}"].${subKey} is forbidden.`,
-          { caseId: key, field: subKey },
-        );
-      }
-    }
+    assertNoForbiddenKeysDeep(val, `thresholdOverrides["${key}"]`);
     out.set(key, val);
   }
   return out;
@@ -985,11 +1053,39 @@ export function runClosedLoopAccuracyCase(
       'ClosedLoopCorpusCaseSpec must be an object.',
     );
   }
-  if (typeof spec.id !== 'string' || spec.id.trim().length === 0) {
-    throw new ClosedLoopCorpusError(
-      CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
-      'ClosedLoopCorpusCaseSpec.id must be a non-empty string.',
-    );
+  assertSafeIdentifier(spec.id, 'ClosedLoopCorpusCaseSpec.id');
+  if (options !== undefined) {
+    assertNoForbiddenKeysDeep(options, 'options');
+  }
+  if (options?.thresholdOverride !== undefined) {
+    if (
+      typeof options.thresholdOverride !== 'object' ||
+      options.thresholdOverride === null ||
+      Array.isArray(options.thresholdOverride)
+    ) {
+      throw new ClosedLoopCorpusError(
+        CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+        `Case "${spec.id}": thresholdOverride must be a plain object.`,
+        { caseId: spec.id },
+      );
+    }
+    assertNoForbiddenKeysDeep(options.thresholdOverride, 'thresholdOverride');
+  }
+  if (Array.isArray(spec.bodies)) {
+    for (let i = 0; i < spec.bodies.length; i++) {
+      assertSafeIdentifier(spec.bodies[i]?.id, `bodies[${i}].id`);
+    }
+  }
+  if (Array.isArray(spec.joints)) {
+    for (let i = 0; i < spec.joints.length; i++) {
+      assertSafeIdentifier(spec.joints[i]?.id, `joints[${i}].id`);
+    }
+  }
+  if (Array.isArray(spec.tracePoints)) {
+    for (let i = 0; i < spec.tracePoints.length; i++) {
+      assertSafeIdentifier(spec.tracePoints[i]?.id, `tracePoints[${i}].id`);
+      assertSafeIdentifier(spec.tracePoints[i]?.bodyId, `tracePoints[${i}].bodyId`);
+    }
   }
   if (!Array.isArray(spec.drivers) || spec.drivers.length === 0) {
     throw new ClosedLoopCorpusError(
@@ -1007,6 +1103,7 @@ export function runClosedLoopAccuracyCase(
     );
   }
   for (const drv of spec.drivers) {
+    assertSafeIdentifier(drv.jointId, `drivers.jointId`);
     if (drv.values.length !== stepCount) {
       throw new ClosedLoopCorpusError(
         CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_STEP_COUNT,
@@ -1046,16 +1143,23 @@ export function runClosedLoopAccuracyCase(
   let convergedStepCount = 0;
   let maxClosureResidualMm = 0;
   let maxClosureStepIndex = 0;
+  let hasNonFiniteClosureResidual = false;
   let maxRmsResidualMm = 0;
   let maxRmsStepIndex = 0;
+  let hasNonFiniteRmsResidual = false;
   let maxTrajectoryErrorMm: number | null = null;
   let maxTrajStepIndex: number | null = null;
+  let hasNonFiniteTrajectoryError = false;
   let trajErrSqSum = 0;
   let trajErrCount = 0;
   let maxIterations = 0;
   let maxIterStepIndex = 0;
+  let hasNonFiniteIterations = false;
   let totalIterations = 0;
   let minConditioningRatio = Infinity;
+  let hasNonFiniteConditioning = false;
+  let firstNonFiniteStepIndex: number | null = null;
+  const firstNonFiniteReasons: string[] = [];
   let nearSingularStepCount = 0;
   let rankDropStepCount = 0;
   let loopCount = 0;
@@ -1078,16 +1182,94 @@ export function runClosedLoopAccuracyCase(
 
     const solved = solver(currentBodies, stepJoints, spec.solveOptions);
     const poseMap = new Map(solved.poses.map(p => [p.id, p]));
+    const stepNonFiniteReasons: string[] = [];
+
+    const validMaxResidual =
+      typeof solved.maxResidual === 'number' && Number.isFinite(solved.maxResidual) && solved.maxResidual >= 0;
+    if (!validMaxResidual) {
+      stepNonFiniteReasons.push(`maxResidual=${String(solved.maxResidual)}`);
+      if (!hasNonFiniteClosureResidual) {
+        hasNonFiniteClosureResidual = true;
+        maxClosureStepIndex = i;
+      }
+      maxClosureResidualMm = Number.NaN;
+    }
+
+    const validRmsResidual =
+      typeof solved.rmsResidual === 'number' && Number.isFinite(solved.rmsResidual) && solved.rmsResidual >= 0;
+    if (!validRmsResidual) {
+      stepNonFiniteReasons.push(`rmsResidual=${String(solved.rmsResidual)}`);
+      if (!hasNonFiniteRmsResidual) {
+        hasNonFiniteRmsResidual = true;
+        maxRmsStepIndex = i;
+      }
+      maxRmsResidualMm = Number.NaN;
+    }
+
+    const validIterations =
+      typeof solved.iterations === 'number' &&
+      Number.isFinite(solved.iterations) &&
+      Number.isInteger(solved.iterations) &&
+      solved.iterations >= 0;
+    if (!validIterations) {
+      stepNonFiniteReasons.push(`iterations=${String(solved.iterations)}`);
+      if (!hasNonFiniteIterations) {
+        hasNonFiniteIterations = true;
+        maxIterStepIndex = i;
+      }
+      maxIterations = Number.NaN;
+    }
+
+    let maxJointResidualMm = 0;
+    for (const jRes of solved.joints) {
+      if (typeof jRes.maxResidual !== 'number' || !Number.isFinite(jRes.maxResidual) || jRes.maxResidual < 0) {
+        stepNonFiniteReasons.push(`joint[${jRes.id}].maxResidual=${String(jRes.maxResidual)}`);
+        maxJointResidualMm = Number.NaN;
+      } else if (!Number.isNaN(maxJointResidualMm) && jRes.maxResidual > maxJointResidualMm) {
+        maxJointResidualMm = jRes.maxResidual;
+      }
+    }
+
+    let allPosesFinite = true;
     const solvedBodies: MechanismBody[] = currentBodies.map(b => {
       const p = poseMap.get(b.id);
-      return p
-        ? { ...b, position: [p.position[0], p.position[1], p.position[2]], rotation: [p.rotation[0], p.rotation[1], p.rotation[2]] }
-        : b;
+      if (!p) return b;
+      if (!isFiniteVec3(p.position) || !isFiniteVec3(p.rotation) || !isFiniteMat3(p.matrix)) {
+        allPosesFinite = false;
+        stepNonFiniteReasons.push(`pose[${b.id}] non-finite`);
+        return b;
+      }
+      return {
+        ...b,
+        position: [p.position[0], p.position[1], p.position[2]],
+        rotation: [p.rotation[0], p.rotation[1], p.rotation[2]],
+      };
     });
 
     const diag = diagnoser(solvedBodies, stepJoints, {
       ...(spec.solveOptions.angularScaleMm !== undefined ? { angularScaleMm: spec.solveOptions.angularScaleMm } : {}),
     });
+    const validCond =
+      typeof diag.conditioningRatio === 'number' &&
+      Number.isFinite(diag.conditioningRatio) &&
+      diag.conditioningRatio >= 0;
+    if (!validCond) {
+      stepNonFiniteReasons.push(`conditioningRatio=${String(diag.conditioningRatio)}`);
+      hasNonFiniteConditioning = true;
+      minConditioningRatio = Number.NaN;
+    }
+    if (
+      typeof diag.jacobianRank !== 'number' ||
+      !Number.isFinite(diag.jacobianRank) ||
+      !Number.isInteger(diag.jacobianRank) ||
+      diag.jacobianRank < 0
+    ) {
+      stepNonFiniteReasons.push(`jacobianRank=${String(diag.jacobianRank)}`);
+    }
+    if (typeof diag.actualDof !== 'number' || !Number.isFinite(diag.actualDof) || !Number.isInteger(diag.actualDof)) {
+      stepNonFiniteReasons.push(`actualDof=${String(diag.actualDof)}`);
+    }
+
     if (i === 0) {
       loopCount = diag.closedLoops.length;
       freeBodyCount = diag.freeBodyCount;
@@ -1101,8 +1283,16 @@ export function runClosedLoopAccuracyCase(
     const tracedPoints: Record<string, Vec3> = {};
     for (const tp of spec.tracePoints) {
       const pose = poseMap.get(tp.bodyId);
-      if (pose) {
-        const w = add(pose.position, applyMat3(pose.matrix, tp.localPoint));
+      if (!pose) {
+        stepNonFiniteReasons.push(`tracePoint[${tp.id}] missing body "${tp.bodyId}"`);
+        tracedPoints[tp.id] = [Number.NaN, Number.NaN, Number.NaN];
+        continue;
+      }
+      const w = add(pose.position, applyMat3(pose.matrix, tp.localPoint));
+      if (!isFiniteVec3(w)) {
+        stepNonFiniteReasons.push(`tracePoint[${tp.id}] non-finite`);
+        tracedPoints[tp.id] = [Number.NaN, Number.NaN, Number.NaN];
+      } else {
         tracedPoints[tp.id] = [cleanZero(w[0]), cleanZero(w[1]), cleanZero(w[2])];
       }
     }
@@ -1113,126 +1303,171 @@ export function runClosedLoopAccuracyCase(
     if (refPts) {
       perPointErrorsMm = {};
       let stepMaxErr = 0;
+      let stepTrajNonFinite = false;
       for (const [ptId, expected] of Object.entries(refPts)) {
         const actual = tracedPoints[ptId];
-        if (!actual) continue;
+        if (!actual || !isFiniteVec3(actual) || !isFiniteVec3(expected)) {
+          perPointErrorsMm[ptId] = Number.NaN;
+          stepTrajNonFinite = true;
+          stepNonFiniteReasons.push(`trajectoryError[${ptId}] non-finite`);
+          continue;
+        }
         const err = cleanZero(len(sub(actual, expected)));
-        perPointErrorsMm[ptId] = err;
-        if (err > stepMaxErr) stepMaxErr = err;
+        if (!Number.isFinite(err) || err < 0) {
+          perPointErrorsMm[ptId] = Number.NaN;
+          stepTrajNonFinite = true;
+          stepNonFiniteReasons.push(`trajectoryError[${ptId}]=${String(err)}`);
+        } else {
+          perPointErrorsMm[ptId] = err;
+          if (err > stepMaxErr) stepMaxErr = err;
+        }
       }
-      trajectoryErrorMm = stepMaxErr;
-      trajErrSqSum += stepMaxErr * stepMaxErr;
-      trajErrCount += 1;
-      if (maxTrajectoryErrorMm === null || stepMaxErr > maxTrajectoryErrorMm) {
-        maxTrajectoryErrorMm = stepMaxErr;
-        maxTrajStepIndex = i;
+      if (stepTrajNonFinite) {
+        trajectoryErrorMm = Number.NaN;
+        if (!hasNonFiniteTrajectoryError) {
+          hasNonFiniteTrajectoryError = true;
+          maxTrajStepIndex = i;
+        }
+        maxTrajectoryErrorMm = Number.NaN;
+      } else {
+        trajectoryErrorMm = stepMaxErr;
+        trajErrSqSum += stepMaxErr * stepMaxErr;
+        trajErrCount += 1;
+        if (!hasNonFiniteTrajectoryError && (maxTrajectoryErrorMm === null || stepMaxErr > maxTrajectoryErrorMm)) {
+          maxTrajectoryErrorMm = stepMaxErr;
+          maxTrajStepIndex = i;
+        }
       }
     }
 
-    const maxJointResidualMm = solved.joints.reduce((acc, j) => Math.max(acc, j.maxResidual), 0);
-    if (solved.converged) convergedStepCount += 1;
-    if (solved.maxResidual > maxClosureResidualMm) {
+    const stepHasNonFinite = stepNonFiniteReasons.length > 0;
+    if (stepHasNonFinite && firstNonFiniteStepIndex === null) {
+      firstNonFiniteStepIndex = i;
+      firstNonFiniteReasons.push(...stepNonFiniteReasons);
+    }
+
+    const stepConverged = Boolean(solved.converged) && !stepHasNonFinite;
+    if (stepConverged) convergedStepCount += 1;
+    if (!hasNonFiniteClosureResidual && validMaxResidual && solved.maxResidual > maxClosureResidualMm) {
       maxClosureResidualMm = solved.maxResidual;
       maxClosureStepIndex = i;
     }
-    if (solved.rmsResidual > maxRmsResidualMm) {
+    if (!hasNonFiniteRmsResidual && validRmsResidual && solved.rmsResidual > maxRmsResidualMm) {
       maxRmsResidualMm = solved.rmsResidual;
       maxRmsStepIndex = i;
     }
-    if (solved.iterations > maxIterations) {
+    if (!hasNonFiniteIterations && validIterations && solved.iterations > maxIterations) {
       maxIterations = solved.iterations;
       maxIterStepIndex = i;
     }
-    totalIterations += solved.iterations;
-    if (diag.conditioningRatio < minConditioningRatio) {
+    totalIterations = validIterations && !hasNonFiniteIterations ? totalIterations + solved.iterations : Number.NaN;
+    if (!hasNonFiniteConditioning && validCond && diag.conditioningRatio < minConditioningRatio) {
       minConditioningRatio = diag.conditioningRatio;
     }
     if (diag.nearSingularity) {
       nearSingularStepCount += 1;
     }
 
-    // Honest limitation disclosure (NEVER hide non-convergence, rank drop, near-singularity, or degraded accuracy)
+    const stepResidualOut = validMaxResidual ? cleanZero(solved.maxResidual) : Number.NaN;
+    const stepRmsOut = validRmsResidual ? cleanZero(solved.rmsResidual) : Number.NaN;
+    const stepIterOut = validIterations ? solved.iterations : Number.NaN;
+    const stepCondOut = validCond ? cleanZero(diag.conditioningRatio) : Number.NaN;
+
+    // Honest limitation disclosure (NEVER hide non-finite outputs, non-convergence, rank drop, near-singularity, or degraded accuracy)
     const strictTarget = spec.strictAccuracyTarget;
-    if (!solved.converged) {
+    if (stepHasNonFinite) {
+      limitations.push({
+        stepIndex: i,
+        driverValues,
+        kind: 'non_finite_output',
+        closureResidualMm: stepResidualOut,
+        trajectoryErrorMm,
+        iterations: stepIterOut,
+        conditioningRatio: stepCondOut,
+        jacobianRank: diag.jacobianRank,
+        actualDof: diag.actualDof,
+        summary: `Step ${i} (${JSON.stringify(driverValues)}) produced non-finite/invalid solver output: ${stepNonFiniteReasons.join(', ')}.`,
+      });
+    } else if (!stepConverged) {
       limitations.push({
         stepIndex: i,
         driverValues,
         kind: 'non_converged',
-        closureResidualMm: solved.maxResidual,
+        closureResidualMm: stepResidualOut,
         trajectoryErrorMm,
-        iterations: solved.iterations,
-        conditioningRatio: diag.conditioningRatio,
+        iterations: stepIterOut,
+        conditioningRatio: stepCondOut,
         jacobianRank: diag.jacobianRank,
         actualDof: diag.actualDof,
-        summary: `Step ${i} (${JSON.stringify(driverValues)}) did not converge within ${solved.iterations} iterations (residual=${solved.maxResidual.toExponential(3)} mm, cond=${diag.conditioningRatio.toExponential(2)}).`,
+        summary: `Step ${i} (${JSON.stringify(driverValues)}) did not converge within ${stepIterOut} iterations (residual=${formatMetric(stepResidualOut)} mm, cond=${formatMetric(stepCondOut)}).`,
       });
     } else if (rankDropped) {
       limitations.push({
         stepIndex: i,
         driverValues,
         kind: 'rank_drop_singularity',
-        closureResidualMm: solved.maxResidual,
+        closureResidualMm: stepResidualOut,
         trajectoryErrorMm,
-        iterations: solved.iterations,
-        conditioningRatio: diag.conditioningRatio,
+        iterations: stepIterOut,
+        conditioningRatio: stepCondOut,
         jacobianRank: diag.jacobianRank,
         actualDof: diag.actualDof,
-        summary: `Step ${i} (${JSON.stringify(driverValues)}) hit rank-drop singularity (rank ${baselineRank} -> ${diag.jacobianRank}, dof=${diag.actualDof}, residual=${solved.maxResidual.toExponential(3)} mm${trajectoryErrorMm !== null ? `, trajErr=${trajectoryErrorMm.toExponential(3)} mm` : ''}).`,
+        summary: `Step ${i} (${JSON.stringify(driverValues)}) hit rank-drop singularity (rank ${baselineRank} -> ${diag.jacobianRank}, dof=${diag.actualDof}, residual=${formatMetric(stepResidualOut)} mm${trajectoryErrorMm !== null ? `, trajErr=${formatMetric(trajectoryErrorMm)} mm` : ''}).`,
       });
     } else if (diag.nearSingularity) {
       limitations.push({
         stepIndex: i,
         driverValues,
         kind: 'near_singular',
-        closureResidualMm: solved.maxResidual,
+        closureResidualMm: stepResidualOut,
         trajectoryErrorMm,
-        iterations: solved.iterations,
-        conditioningRatio: diag.conditioningRatio,
+        iterations: stepIterOut,
+        conditioningRatio: stepCondOut,
         jacobianRank: diag.jacobianRank,
         actualDof: diag.actualDof,
-        summary: `Step ${i} (${JSON.stringify(driverValues)}) entered near-singular regime (cond=${diag.conditioningRatio.toExponential(2)}, rank=${diag.jacobianRank}, residual=${solved.maxResidual.toExponential(3)} mm${trajectoryErrorMm !== null ? `, trajErr=${trajectoryErrorMm.toExponential(3)} mm` : ''}).`,
+        summary: `Step ${i} (${JSON.stringify(driverValues)}) entered near-singular regime (cond=${formatMetric(stepCondOut)}, rank=${diag.jacobianRank}, residual=${formatMetric(stepResidualOut)} mm${trajectoryErrorMm !== null ? `, trajErr=${formatMetric(trajectoryErrorMm)} mm` : ''}).`,
       });
-    } else if (strictTarget && solved.maxResidual > strictTarget.closureResidualMm) {
+    } else if (strictTarget && stepResidualOut > strictTarget.closureResidualMm) {
       limitations.push({
         stepIndex: i,
         driverValues,
         kind: 'residual_exceeded',
-        closureResidualMm: solved.maxResidual,
+        closureResidualMm: stepResidualOut,
         trajectoryErrorMm,
-        iterations: solved.iterations,
-        conditioningRatio: diag.conditioningRatio,
+        iterations: stepIterOut,
+        conditioningRatio: stepCondOut,
         jacobianRank: diag.jacobianRank,
         actualDof: diag.actualDof,
-        summary: `Step ${i} (${JSON.stringify(driverValues)}) exceeded strict closure target ${strictTarget.closureResidualMm} mm (actual=${solved.maxResidual.toExponential(3)} mm).`,
+        summary: `Step ${i} (${JSON.stringify(driverValues)}) exceeded strict closure target ${strictTarget.closureResidualMm} mm (actual=${formatMetric(stepResidualOut)} mm).`,
       });
     } else if (strictTarget && trajectoryErrorMm !== null && trajectoryErrorMm > strictTarget.trajectoryErrorMm) {
       limitations.push({
         stepIndex: i,
         driverValues,
         kind: 'trajectory_exceeded',
-        closureResidualMm: solved.maxResidual,
+        closureResidualMm: stepResidualOut,
         trajectoryErrorMm,
-        iterations: solved.iterations,
-        conditioningRatio: diag.conditioningRatio,
+        iterations: stepIterOut,
+        conditioningRatio: stepCondOut,
         jacobianRank: diag.jacobianRank,
         actualDof: diag.actualDof,
-        summary: `Step ${i} (${JSON.stringify(driverValues)}) exceeded strict trajectory target ${strictTarget.trajectoryErrorMm} mm (actual=${trajectoryErrorMm.toExponential(3)} mm).`,
+        summary: `Step ${i} (${JSON.stringify(driverValues)}) exceeded strict trajectory target ${strictTarget.trajectoryErrorMm} mm (actual=${formatMetric(trajectoryErrorMm)} mm).`,
       });
     }
 
     steps.push({
       stepIndex: i,
       driverValues,
-      converged: solved.converged,
-      iterations: solved.iterations,
-      maxResidualMm: cleanZero(solved.maxResidual),
-      rmsResidualMm: cleanZero(solved.rmsResidual),
-      maxJointResidualMm: cleanZero(maxJointResidualMm),
+      converged: stepConverged,
+      iterations: stepIterOut,
+      maxResidualMm: stepResidualOut,
+      rmsResidualMm: stepRmsOut,
+      maxJointResidualMm: Number.isFinite(maxJointResidualMm) ? cleanZero(maxJointResidualMm) : Number.NaN,
       tracedPoints,
       referencePoints: refPts,
       trajectoryErrorMm,
       perPointErrorsMm,
-      conditioningRatio: cleanZero(diag.conditioningRatio),
+      conditioningRatio: stepCondOut,
       jacobianRank: diag.jacobianRank,
       actualDof: diag.actualDof,
       nearSingularity: diag.nearSingularity,
@@ -1240,65 +1475,86 @@ export function runClosedLoopAccuracyCase(
       limitViolations: solved.limitViolations,
     });
 
-    // Warm-start next step when converged to preserve branch continuity
-    if (solved.converged) {
+    // Warm-start next step only when converged with finite poses to preserve branch continuity
+    if (stepConverged && allPosesFinite) {
       currentBodies = solvedBodies;
     }
   }
 
   const convergenceRate = stepCount > 0 ? convergedStepCount / stepCount : 0;
   const meanIterations = stepCount > 0 ? totalIterations / stepCount : 0;
-  const rmsTrajectoryErrorMm = trajErrCount > 0 ? Math.sqrt(trajErrSqSum / trajErrCount) : null;
-  const finalMinCond = Number.isFinite(minConditioningRatio) ? cleanZero(minConditioningRatio) : 0;
+  const rmsTrajectoryErrorMm = hasNonFiniteTrajectoryError
+    ? Number.NaN
+    : trajErrCount > 0
+      ? Math.sqrt(trajErrSqSum / trajErrCount)
+      : null;
+  const finalMinCond = hasNonFiniteConditioning
+    ? Number.NaN
+    : Number.isFinite(minConditioningRatio)
+      ? cleanZero(minConditioningRatio)
+      : 0;
 
   const thresholdBreaches: ClosedLoopThresholdBreach[] = [];
-  if (maxClosureResidualMm > thresholds.maxClosureResidualMm) {
+  if (firstNonFiniteStepIndex !== null) {
+    thresholdBreaches.push({
+      metric: 'nonFiniteOutput',
+      actual: Number.NaN,
+      limit: 0,
+      worstStepIndex: firstNonFiniteStepIndex,
+      message: `Case "${spec.id}" produced non-finite/invalid solver output at step ${firstNonFiniteStepIndex}: ${firstNonFiniteReasons.join(', ')}.`,
+    });
+  }
+  if (!Number.isFinite(maxClosureResidualMm) || maxClosureResidualMm > thresholds.maxClosureResidualMm) {
     thresholdBreaches.push({
       metric: 'maxClosureResidualMm',
       actual: maxClosureResidualMm,
       limit: thresholds.maxClosureResidualMm,
       worstStepIndex: maxClosureStepIndex,
-      message: `Case "${spec.id}" maxClosureResidualMm (${maxClosureResidualMm.toExponential(3)}) exceeded threshold (${thresholds.maxClosureResidualMm.toExponential(3)}) at step ${maxClosureStepIndex}.`,
+      message: `Case "${spec.id}" maxClosureResidualMm (${formatMetric(maxClosureResidualMm)}) exceeded threshold (${thresholds.maxClosureResidualMm.toExponential(3)}) at step ${maxClosureStepIndex}.`,
     });
   }
-  if (maxRmsResidualMm > thresholds.maxRmsResidualMm) {
+  if (!Number.isFinite(maxRmsResidualMm) || maxRmsResidualMm > thresholds.maxRmsResidualMm) {
     thresholdBreaches.push({
       metric: 'maxRmsResidualMm',
       actual: maxRmsResidualMm,
       limit: thresholds.maxRmsResidualMm,
       worstStepIndex: maxRmsStepIndex,
-      message: `Case "${spec.id}" maxRmsResidualMm (${maxRmsResidualMm.toExponential(3)}) exceeded threshold (${thresholds.maxRmsResidualMm.toExponential(3)}) at step ${maxRmsStepIndex}.`,
+      message: `Case "${spec.id}" maxRmsResidualMm (${formatMetric(maxRmsResidualMm)}) exceeded threshold (${thresholds.maxRmsResidualMm.toExponential(3)}) at step ${maxRmsStepIndex}.`,
     });
   }
   if (
     thresholds.maxTrajectoryErrorMm !== null &&
-    maxTrajectoryErrorMm !== null &&
-    maxTrajectoryErrorMm > thresholds.maxTrajectoryErrorMm
+    ((maxTrajectoryErrorMm !== null &&
+      (!Number.isFinite(maxTrajectoryErrorMm) || maxTrajectoryErrorMm > thresholds.maxTrajectoryErrorMm)) ||
+      (Boolean(spec.analyticReference) && maxTrajectoryErrorMm === null))
   ) {
     thresholdBreaches.push({
       metric: 'maxTrajectoryErrorMm',
-      actual: maxTrajectoryErrorMm,
+      actual: maxTrajectoryErrorMm ?? Number.NaN,
       limit: thresholds.maxTrajectoryErrorMm,
       worstStepIndex: maxTrajStepIndex,
-      message: `Case "${spec.id}" maxTrajectoryErrorMm (${maxTrajectoryErrorMm.toExponential(3)}) exceeded threshold (${thresholds.maxTrajectoryErrorMm.toExponential(3)}) at step ${maxTrajStepIndex}.`,
+      message:
+        maxTrajectoryErrorMm === null
+          ? `Case "${spec.id}" declared analyticReference with maxTrajectoryErrorMm threshold (${thresholds.maxTrajectoryErrorMm.toExponential(3)}) but produced no reference trajectory evaluations.`
+          : `Case "${spec.id}" maxTrajectoryErrorMm (${formatMetric(maxTrajectoryErrorMm)}) exceeded threshold (${thresholds.maxTrajectoryErrorMm.toExponential(3)}) at step ${maxTrajStepIndex}.`,
     });
   }
-  if (maxIterations > thresholds.maxIterationsPerStep) {
+  if (!Number.isFinite(maxIterations) || maxIterations > thresholds.maxIterationsPerStep) {
     thresholdBreaches.push({
       metric: 'maxIterationsPerStep',
       actual: maxIterations,
       limit: thresholds.maxIterationsPerStep,
       worstStepIndex: maxIterStepIndex,
-      message: `Case "${spec.id}" maxIterations (${maxIterations}) exceeded threshold (${thresholds.maxIterationsPerStep}) at step ${maxIterStepIndex}.`,
+      message: `Case "${spec.id}" maxIterations (${String(maxIterations)}) exceeded threshold (${thresholds.maxIterationsPerStep}) at step ${maxIterStepIndex}.`,
     });
   }
-  if (convergenceRate < thresholds.minConvergenceRate) {
+  if (!Number.isFinite(convergenceRate) || convergenceRate < thresholds.minConvergenceRate) {
     thresholdBreaches.push({
       metric: 'minConvergenceRate',
       actual: convergenceRate,
       limit: thresholds.minConvergenceRate,
       worstStepIndex: null,
-      message: `Case "${spec.id}" convergenceRate (${convergenceRate.toFixed(4)}) fell below minimum (${thresholds.minConvergenceRate.toFixed(4)}).`,
+      message: `Case "${spec.id}" convergenceRate (${Number.isFinite(convergenceRate) ? convergenceRate.toFixed(4) : String(convergenceRate)}) fell below minimum (${thresholds.minConvergenceRate.toFixed(4)}).`,
     });
   }
 
@@ -1314,8 +1570,8 @@ export function runClosedLoopAccuracyCase(
     stepCount,
     convergedStepCount,
     convergenceRate,
-    maxClosureResidualMm: cleanZero(maxClosureResidualMm),
-    maxRmsResidualMm: cleanZero(maxRmsResidualMm),
+    maxClosureResidualMm: Number.isFinite(maxClosureResidualMm) ? cleanZero(maxClosureResidualMm) : Number.NaN,
+    maxRmsResidualMm: Number.isFinite(maxRmsResidualMm) ? cleanZero(maxRmsResidualMm) : Number.NaN,
     maxTrajectoryErrorMm,
     rmsTrajectoryErrorMm,
     maxIterations,
@@ -1357,6 +1613,7 @@ export function runClosedLoopAccuracyCorpus(
       );
     }
     for (const id of options.caseIds) {
+      assertSafeIdentifier(id, 'caseIds[]');
       const spec = builtInById.get(id);
       if (!spec) {
         throw new ClosedLoopCorpusError(
@@ -1390,12 +1647,13 @@ export function runClosedLoopAccuracyCorpus(
       );
     }
     for (const custom of options.customCases) {
-      if (!custom || typeof custom.id !== 'string' || custom.id.trim().length === 0) {
+      if (!custom || typeof custom !== 'object') {
         throw new ClosedLoopCorpusError(
           CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
-          'Every custom corpus case must have a non-empty string id.',
+          'Every custom corpus case must be an object with a non-empty string id.',
         );
       }
+      assertSafeIdentifier(custom.id, 'customCases[].id');
       if (seenIds.has(custom.id)) {
         throw new ClosedLoopCorpusError(
           CLOSED_LOOP_CORPUS_ERROR_CODES.DUPLICATE_CASE_ID,
@@ -1453,6 +1711,68 @@ export function runClosedLoopAccuracyCorpus(
   };
 }
 
+function assertValidCaseReportMetrics(
+  c: ClosedLoopCaseReport,
+  source: 'report' | 'baseline',
+): ClosedLoopCaseThresholds {
+  if (!c || typeof c !== 'object') {
+    throw new ClosedLoopCorpusError(
+      CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+      `${source} contains a non-object case entry.`,
+      { source },
+    );
+  }
+  const caseId = assertSafeIdentifier(c.caseId, `${source}.caseId`);
+  const thresholds = assertValidThresholds(caseId, c.thresholds);
+
+  const checkMetric = (val: unknown, field: string): number => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      throw new ClosedLoopCorpusError(
+        CLOSED_LOOP_CORPUS_ERROR_CODES.NON_FINITE_THRESHOLD,
+        `${source} case "${caseId}": metric "${field}" must be a finite number (got ${String(val)}).`,
+        { source, caseId, field, value: val },
+      );
+    }
+    if (val < 0) {
+      throw new ClosedLoopCorpusError(
+        CLOSED_LOOP_CORPUS_ERROR_CODES.NEGATIVE_THRESHOLD,
+        `${source} case "${caseId}": metric "${field}" must be >= 0 (got ${val}).`,
+        { source, caseId, field, value: val },
+      );
+    }
+    return val;
+  };
+
+  checkMetric(c.maxClosureResidualMm, 'maxClosureResidualMm');
+  checkMetric(c.maxRmsResidualMm, 'maxRmsResidualMm');
+  if (c.maxTrajectoryErrorMm !== null) {
+    checkMetric(c.maxTrajectoryErrorMm, 'maxTrajectoryErrorMm');
+  }
+  if (c.rmsTrajectoryErrorMm !== null && c.rmsTrajectoryErrorMm !== undefined) {
+    checkMetric(c.rmsTrajectoryErrorMm, 'rmsTrajectoryErrorMm');
+  }
+  const convRate = checkMetric(c.convergenceRate, 'convergenceRate');
+  if (convRate > 1) {
+    throw new ClosedLoopCorpusError(
+      CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+      `${source} case "${caseId}": metric "convergenceRate" must be in [0, 1] (got ${convRate}).`,
+      { source, caseId, field: 'convergenceRate', value: convRate },
+    );
+  }
+  const maxIter = checkMetric(c.maxIterations, 'maxIterations');
+  if (!Number.isInteger(maxIter)) {
+    throw new ClosedLoopCorpusError(
+      CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+      `${source} case "${caseId}": metric "maxIterations" must be a non-negative integer (got ${maxIter}).`,
+      { source, caseId, field: 'maxIterations', value: maxIter },
+    );
+  }
+  if (c.minConditioningRatio !== undefined) {
+    checkMetric(c.minConditioningRatio, 'minConditioningRatio');
+  }
+  return thresholds;
+}
+
 /**
  * Evaluate the closed-loop accuracy regression gate against per-case thresholds and an optional
  * baseline corpus report. Fails explicitly when any threshold is exceeded, any baseline case is
@@ -1470,6 +1790,15 @@ export function evaluateClosedLoopRegressionGate(
       CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
       `report must be a valid "${CLOSED_LOOP_ACCURACY_CORPUS_SCHEMA}" object.`,
     );
+  }
+  if (options?.tolerance !== undefined) {
+    if (typeof options.tolerance !== 'object' || options.tolerance === null || Array.isArray(options.tolerance)) {
+      throw new ClosedLoopCorpusError(
+        CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+        'tolerance must be a plain object when provided.',
+      );
+    }
+    assertNoForbiddenKeysDeep(options.tolerance, 'tolerance');
   }
 
   const residualFactor = options?.tolerance?.residualFactor ?? 1.5;
@@ -1503,6 +1832,7 @@ export function evaluateClosedLoopRegressionGate(
 
   const currentById = new Map<string, ClosedLoopCaseReport>();
   for (const c of report.cases) {
+    const thresholds = assertValidCaseReportMetrics(c, 'report');
     if (currentById.has(c.caseId)) {
       throw new ClosedLoopCorpusError(
         CLOSED_LOOP_CORPUS_ERROR_CODES.DUPLICATE_CASE_ID,
@@ -1511,7 +1841,11 @@ export function evaluateClosedLoopRegressionGate(
       );
     }
     currentById.set(c.caseId, c);
-    for (const breach of c.thresholdBreaches) {
+
+    const recordedBreachMetrics = new Set<string>();
+    const preBreaches = Array.isArray(c.thresholdBreaches) ? c.thresholdBreaches : [];
+    for (const breach of preBreaches) {
+      recordedBreachMetrics.add(breach.metric);
       thresholdFailureCount += 1;
       failures.push({
         caseId: c.caseId,
@@ -1522,7 +1856,98 @@ export function evaluateClosedLoopRegressionGate(
         message: breach.message,
       });
     }
-    for (const lim of c.limitations) {
+
+    // Independently verify metrics against thresholds (never trust a tampered/empty thresholdBreaches array)
+    if (c.maxClosureResidualMm > thresholds.maxClosureResidualMm && !recordedBreachMetrics.has('maxClosureResidualMm')) {
+      thresholdFailureCount += 1;
+      failures.push({
+        caseId: c.caseId,
+        kind: 'threshold_breach',
+        metric: 'maxClosureResidualMm',
+        actual: c.maxClosureResidualMm,
+        limit: thresholds.maxClosureResidualMm,
+        message: `Case "${c.caseId}" maxClosureResidualMm (${c.maxClosureResidualMm.toExponential(3)}) exceeded threshold (${thresholds.maxClosureResidualMm.toExponential(3)}).`,
+      });
+    }
+    if (c.maxRmsResidualMm > thresholds.maxRmsResidualMm && !recordedBreachMetrics.has('maxRmsResidualMm')) {
+      thresholdFailureCount += 1;
+      failures.push({
+        caseId: c.caseId,
+        kind: 'threshold_breach',
+        metric: 'maxRmsResidualMm',
+        actual: c.maxRmsResidualMm,
+        limit: thresholds.maxRmsResidualMm,
+        message: `Case "${c.caseId}" maxRmsResidualMm (${c.maxRmsResidualMm.toExponential(3)}) exceeded threshold (${thresholds.maxRmsResidualMm.toExponential(3)}).`,
+      });
+    }
+    if (
+      thresholds.maxTrajectoryErrorMm !== null &&
+      c.maxTrajectoryErrorMm !== null &&
+      c.maxTrajectoryErrorMm > thresholds.maxTrajectoryErrorMm &&
+      !recordedBreachMetrics.has('maxTrajectoryErrorMm')
+    ) {
+      thresholdFailureCount += 1;
+      failures.push({
+        caseId: c.caseId,
+        kind: 'threshold_breach',
+        metric: 'maxTrajectoryErrorMm',
+        actual: c.maxTrajectoryErrorMm,
+        limit: thresholds.maxTrajectoryErrorMm,
+        message: `Case "${c.caseId}" maxTrajectoryErrorMm (${c.maxTrajectoryErrorMm.toExponential(3)}) exceeded threshold (${thresholds.maxTrajectoryErrorMm.toExponential(3)}).`,
+      });
+    }
+    if (
+      c.hasAnalyticReference &&
+      thresholds.maxTrajectoryErrorMm !== null &&
+      c.maxTrajectoryErrorMm === null &&
+      !recordedBreachMetrics.has('maxTrajectoryErrorMm')
+    ) {
+      thresholdFailureCount += 1;
+      failures.push({
+        caseId: c.caseId,
+        kind: 'threshold_breach',
+        metric: 'maxTrajectoryErrorMm',
+        actual: null,
+        limit: thresholds.maxTrajectoryErrorMm,
+        message: `Case "${c.caseId}" claims hasAnalyticReference=true with threshold ${thresholds.maxTrajectoryErrorMm.toExponential(3)} but maxTrajectoryErrorMm is null.`,
+      });
+    }
+    if (c.maxIterations > thresholds.maxIterationsPerStep && !recordedBreachMetrics.has('maxIterationsPerStep')) {
+      thresholdFailureCount += 1;
+      failures.push({
+        caseId: c.caseId,
+        kind: 'threshold_breach',
+        metric: 'maxIterationsPerStep',
+        actual: c.maxIterations,
+        limit: thresholds.maxIterationsPerStep,
+        message: `Case "${c.caseId}" maxIterations (${c.maxIterations}) exceeded threshold (${thresholds.maxIterationsPerStep}).`,
+      });
+    }
+    if (c.convergenceRate < thresholds.minConvergenceRate && !recordedBreachMetrics.has('minConvergenceRate')) {
+      thresholdFailureCount += 1;
+      failures.push({
+        caseId: c.caseId,
+        kind: 'threshold_breach',
+        metric: 'minConvergenceRate',
+        actual: c.convergenceRate,
+        limit: thresholds.minConvergenceRate,
+        message: `Case "${c.caseId}" convergenceRate (${c.convergenceRate.toFixed(4)}) fell below minimum (${thresholds.minConvergenceRate.toFixed(4)}).`,
+      });
+    }
+    if (c.passed === false && !failures.some(f => f.caseId === c.caseId && f.kind === 'threshold_breach')) {
+      thresholdFailureCount += 1;
+      failures.push({
+        caseId: c.caseId,
+        kind: 'threshold_breach',
+        metric: 'passed',
+        actual: 0,
+        limit: 1,
+        message: `Case "${c.caseId}" reported passed=false without itemized threshold breaches.`,
+      });
+    }
+
+    const caseLims = Array.isArray(c.limitations) ? c.limitations : [];
+    for (const lim of caseLims) {
       limitations.push({ caseId: c.caseId, limitation: lim });
     }
   }
@@ -1535,7 +1960,18 @@ export function evaluateClosedLoopRegressionGate(
         `baseline must be a valid "${CLOSED_LOOP_ACCURACY_CORPUS_SCHEMA}" object.`,
       );
     }
+    const seenBaselineIds = new Set<string>();
     for (const baseCase of base.cases) {
+      assertValidCaseReportMetrics(baseCase, 'baseline');
+      if (seenBaselineIds.has(baseCase.caseId)) {
+        throw new ClosedLoopCorpusError(
+          CLOSED_LOOP_CORPUS_ERROR_CODES.DUPLICATE_CASE_ID,
+          `Duplicate caseId "${baseCase.caseId}" in baseline corpus report.`,
+          { caseId: baseCase.caseId },
+        );
+      }
+      seenBaselineIds.add(baseCase.caseId);
+
       const cur = currentById.get(baseCase.caseId);
       if (!cur) {
         regressionFailureCount += 1;
@@ -1575,18 +2011,30 @@ export function evaluateClosedLoopRegressionGate(
         });
       }
 
-      if (baseCase.maxTrajectoryErrorMm !== null && cur.maxTrajectoryErrorMm !== null) {
-        const maxAllowedTraj = Math.max(baseCase.maxTrajectoryErrorMm * trajectoryFactor, 1e-6);
-        if (cur.maxTrajectoryErrorMm > maxAllowedTraj) {
+      if (baseCase.maxTrajectoryErrorMm !== null) {
+        if (cur.maxTrajectoryErrorMm === null) {
           regressionFailureCount += 1;
           failures.push({
             caseId: cur.caseId,
             kind: 'baseline_regression',
             metric: 'maxTrajectoryErrorMm',
-            actual: cur.maxTrajectoryErrorMm,
-            limit: maxAllowedTraj,
-            message: `Case "${cur.caseId}" maxTrajectoryErrorMm regressed from ${baseCase.maxTrajectoryErrorMm.toExponential(3)} to ${cur.maxTrajectoryErrorMm.toExponential(3)} (limit ${maxAllowedTraj.toExponential(3)}).`,
+            actual: null,
+            limit: baseCase.maxTrajectoryErrorMm,
+            message: `Case "${cur.caseId}" dropped analytic trajectory reference (baseline maxTrajectoryErrorMm=${baseCase.maxTrajectoryErrorMm.toExponential(3)}, current=null).`,
           });
+        } else {
+          const maxAllowedTraj = Math.max(baseCase.maxTrajectoryErrorMm * trajectoryFactor, 1e-6);
+          if (cur.maxTrajectoryErrorMm > maxAllowedTraj) {
+            regressionFailureCount += 1;
+            failures.push({
+              caseId: cur.caseId,
+              kind: 'baseline_regression',
+              metric: 'maxTrajectoryErrorMm',
+              actual: cur.maxTrajectoryErrorMm,
+              limit: maxAllowedTraj,
+              message: `Case "${cur.caseId}" maxTrajectoryErrorMm regressed from ${baseCase.maxTrajectoryErrorMm.toExponential(3)} to ${cur.maxTrajectoryErrorMm.toExponential(3)} (limit ${maxAllowedTraj.toExponential(3)}).`,
+            });
+          }
         }
       }
 

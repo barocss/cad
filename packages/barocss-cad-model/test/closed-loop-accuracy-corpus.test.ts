@@ -8,7 +8,10 @@ import {
   ClosedLoopCorpusError,
   evaluateClosedLoopRegressionGate,
   getBuiltInClosedLoopCorpusCases,
+  runClosedLoopAccuracyCase,
   runClosedLoopAccuracyCorpus,
+  type ClosedLoopCaseReport,
+  type ClosedLoopCorpusReport,
   type ClosedLoopMechanismSolverFn,
 } from '../src/api';
 import { solveClosedLoopMechanism } from '../src/assembly/mechanismSolver';
@@ -330,4 +333,215 @@ test('#4846 fail-closed guards refuse non-finite/negative thresholds, unknown/du
       }),
     (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_STEP_COUNT,
   );
+});
+
+test('#4846 R2 adversarial: NaN/non-finite solver outputs and report/baseline metrics NEVER silently pass', () => {
+  const okReport = runClosedLoopAccuracyCorpus({ caseIds: ['four-bar-grashof'] });
+  assert.equal(okReport.allPassed, true);
+
+  // 1a. Buggy solver returning NaN maxResidual / rmsResidual must fail (never clamp NaN to 0)
+  const nanResidualSolver: ClosedLoopMechanismSolverFn = (bodies, joints, opts) => {
+    const res = solveClosedLoopMechanism(bodies, joints, opts);
+    return { ...res, maxResidual: Number.NaN, rmsResidual: Number.NaN };
+  };
+  const nanResReport = runClosedLoopAccuracyCorpus({
+    caseIds: ['four-bar-grashof'],
+    solver: nanResidualSolver,
+  });
+  assert.equal(nanResReport.allPassed, false);
+  assert.equal(nanResReport.cases[0]!.passed, false);
+  assert.ok(Number.isNaN(nanResReport.cases[0]!.maxClosureResidualMm), 'NaN maxResidual must not be coerced to 0');
+  assert.ok(Number.isNaN(nanResReport.cases[0]!.maxRmsResidualMm), 'NaN rmsResidual must not be coerced to 0');
+  assert.equal(nanResReport.cases[0]!.convergenceRate, 0);
+  assert.ok(nanResReport.cases[0]!.thresholdBreaches.some(b => b.metric === 'nonFiniteOutput'));
+  assert.ok(nanResReport.cases[0]!.thresholdBreaches.some(b => b.metric === 'maxClosureResidualMm'));
+  assert.ok(nanResReport.cases[0]!.limitations.some(l => l.kind === 'non_finite_output'));
+  assert.throws(
+    () => evaluateClosedLoopRegressionGate(nanResReport, { baseline: okReport }),
+    (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.NON_FINITE_THRESHOLD,
+  );
+
+  // 1b. Buggy solver returning [NaN, NaN, NaN] pose must fail (never coerce trajectory error to 0)
+  const nanPoseSolver: ClosedLoopMechanismSolverFn = (bodies, joints, opts) => {
+    const res = solveClosedLoopMechanism(bodies, joints, opts);
+    return {
+      ...res,
+      poses: res.poses.map(p =>
+        p.id === 'coupler'
+          ? { ...p, position: [Number.NaN, Number.NaN, Number.NaN] as [number, number, number] }
+          : p,
+      ),
+    };
+  };
+  const nanPoseReport = runClosedLoopAccuracyCorpus({
+    caseIds: ['four-bar-grashof'],
+    solver: nanPoseSolver,
+  });
+  assert.equal(nanPoseReport.allPassed, false);
+  assert.equal(nanPoseReport.cases[0]!.passed, false);
+  assert.ok(Number.isNaN(nanPoseReport.cases[0]!.maxTrajectoryErrorMm!), 'NaN pose trajectory error must not be coerced to 0');
+  assert.ok(nanPoseReport.cases[0]!.thresholdBreaches.some(b => b.metric === 'maxTrajectoryErrorMm'));
+  assert.ok(nanPoseReport.cases[0]!.thresholdBreaches.some(b => b.metric === 'nonFiniteOutput'));
+
+  // 1c. NaN / Infinity / negative metrics in CURRENT report must throw in evaluateClosedLoopRegressionGate
+  const patchCase = (base: ClosedLoopCorpusReport, patch: Partial<ClosedLoopCaseReport>): ClosedLoopCorpusReport => ({
+    ...base,
+    cases: [{ ...base.cases[0]!, ...patch }],
+  });
+
+  const nonFiniteFields: Array<Partial<ClosedLoopCaseReport>> = [
+    { maxClosureResidualMm: Number.NaN },
+    { maxRmsResidualMm: Number.NaN },
+    { maxTrajectoryErrorMm: Number.NaN },
+    { rmsTrajectoryErrorMm: Number.POSITIVE_INFINITY },
+    { convergenceRate: Number.NaN },
+    { maxIterations: Number.NaN },
+    { minConditioningRatio: Number.NaN },
+  ];
+  for (const patch of nonFiniteFields) {
+    assert.throws(
+      () => evaluateClosedLoopRegressionGate(patchCase(okReport, patch), { baseline: okReport }),
+      (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.NON_FINITE_THRESHOLD,
+      `current patch ${JSON.stringify(patch)} must throw NON_FINITE_THRESHOLD`,
+    );
+    assert.throws(
+      () => evaluateClosedLoopRegressionGate(okReport, { baseline: patchCase(okReport, patch) }),
+      (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.NON_FINITE_THRESHOLD,
+      `baseline patch ${JSON.stringify(patch)} must throw NON_FINITE_THRESHOLD`,
+    );
+  }
+
+  // Negative metric or out-of-range convergenceRate / fractional maxIterations
+  assert.throws(
+    () => evaluateClosedLoopRegressionGate(patchCase(okReport, { maxClosureResidualMm: -1e-6 })),
+    (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.NEGATIVE_THRESHOLD,
+  );
+  assert.throws(
+    () => evaluateClosedLoopRegressionGate(patchCase(okReport, { convergenceRate: 1.2 })),
+    (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+  );
+  assert.throws(
+    () => evaluateClosedLoopRegressionGate(okReport, { baseline: patchCase(okReport, { maxIterations: 2.5 }) }),
+    (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.INVALID_INPUT,
+  );
+});
+
+test('#4846 R2 adversarial: regression gate catches dropped analytic reference, tampered thresholdBreaches, and duplicate baseline caseIds', () => {
+  const baseline = runClosedLoopAccuracyCorpus({ caseIds: ['four-bar-grashof'] });
+
+  // 2a. Dropped analytic reference (baseline has numeric maxTrajectoryErrorMm, current has null)
+  const droppedRefReport: ClosedLoopCorpusReport = {
+    ...baseline,
+    cases: [
+      {
+        ...baseline.cases[0]!,
+        hasAnalyticReference: false,
+        maxTrajectoryErrorMm: null,
+        rmsTrajectoryErrorMm: null,
+        thresholds: { ...baseline.cases[0]!.thresholds, maxTrajectoryErrorMm: null },
+        thresholdBreaches: [],
+        passed: true,
+      },
+    ],
+  };
+  const droppedRefGate = evaluateClosedLoopRegressionGate(droppedRefReport, { baseline });
+  assert.equal(droppedRefGate.passed, false);
+  assert.ok(
+    droppedRefGate.failures.some(
+      f => f.kind === 'baseline_regression' && f.metric === 'maxTrajectoryErrorMm' && f.actual === null,
+    ),
+    'must flag baseline_regression when analytic trajectory reference is dropped to null',
+  );
+
+  // 2b. Tampered report with huge residual (999 mm) but empty thresholdBreaches: []
+  const tamperedBreachesReport: ClosedLoopCorpusReport = {
+    ...baseline,
+    cases: [
+      {
+        ...baseline.cases[0]!,
+        maxClosureResidualMm: 999,
+        maxRmsResidualMm: 500,
+        maxTrajectoryErrorMm: 123,
+        maxIterations: 999,
+        convergenceRate: 0.25,
+        passed: true,
+        thresholdBreaches: [],
+      },
+    ],
+  };
+  const tamperedGate = evaluateClosedLoopRegressionGate(tamperedBreachesReport);
+  assert.equal(tamperedGate.passed, false);
+  assert.equal(tamperedGate.thresholdFailureCount, 5);
+  assert.ok(tamperedGate.failures.some(f => f.kind === 'threshold_breach' && f.metric === 'maxClosureResidualMm'));
+  assert.ok(tamperedGate.failures.some(f => f.kind === 'threshold_breach' && f.metric === 'maxRmsResidualMm'));
+  assert.ok(tamperedGate.failures.some(f => f.kind === 'threshold_breach' && f.metric === 'maxTrajectoryErrorMm'));
+  assert.ok(tamperedGate.failures.some(f => f.kind === 'threshold_breach' && f.metric === 'maxIterationsPerStep'));
+  assert.ok(tamperedGate.failures.some(f => f.kind === 'threshold_breach' && f.metric === 'minConvergenceRate'));
+
+  // 2c. Duplicate caseId in baseline.cases must throw DUPLICATE_CASE_ID
+  const dupBaseline: ClosedLoopCorpusReport = {
+    ...baseline,
+    cases: [baseline.cases[0]!, baseline.cases[0]!],
+  };
+  assert.throws(
+    () => evaluateClosedLoopRegressionGate(baseline, { baseline: dupBaseline }),
+    (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.DUPLICATE_CASE_ID,
+  );
+});
+
+test('#4846 R2 adversarial: forbidden prototype keys rejected across thresholdOverride, tolerance, and customCases (9/9 + nested)', () => {
+  const builtInFourBar = getBuiltInClosedLoopCorpusCases()[0]!;
+  const okReport = runClosedLoopAccuracyCorpus({ caseIds: ['four-bar-grashof'] });
+  const forbiddenKeys = ['__proto__', 'constructor', 'prototype'] as const;
+
+  for (const key of forbiddenKeys) {
+    // 1. runClosedLoopAccuracyCase thresholdOverride (top-level & nested)
+    const badOverride = JSON.parse(`{"${key}": 1}`) as Record<string, unknown>;
+    assert.throws(
+      () => runClosedLoopAccuracyCase(builtInFourBar, { thresholdOverride: badOverride as never }),
+      (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
+      `thresholdOverride.${key} must throw FORBIDDEN_KEY`,
+    );
+
+    // 2. evaluateClosedLoopRegressionGate tolerance (top-level & nested)
+    const badTol = JSON.parse(`{"${key}": 2}`) as Record<string, unknown>;
+    assert.throws(
+      () => evaluateClosedLoopRegressionGate(okReport, { tolerance: badTol as never }),
+      (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
+      `tolerance.${key} must throw FORBIDDEN_KEY`,
+    );
+    const badNestedTol = JSON.parse(`{"extra": {"${key}": 2}}`) as Record<string, unknown>;
+    assert.throws(
+      () => evaluateClosedLoopRegressionGate(okReport, { tolerance: badNestedTol as never }),
+      (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
+      `nested tolerance.${key} must throw FORBIDDEN_KEY`,
+    );
+
+    // 3. customCases[i].id (via runClosedLoopAccuracyCorpus and direct runClosedLoopAccuracyCase)
+    assert.throws(
+      () =>
+        runClosedLoopAccuracyCorpus({
+          caseIds: ['four-bar-grashof'],
+          customCases: [{ ...builtInFourBar, id: key as never }],
+        }),
+      (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
+      `customCases[0].id="${key}" must throw FORBIDDEN_KEY`,
+    );
+    assert.throws(
+      () => runClosedLoopAccuracyCase({ ...builtInFourBar, id: key as never }),
+      (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
+      `direct spec.id="${key}" must throw FORBIDDEN_KEY`,
+    );
+
+    // 4. report / baseline caseId
+    const badCaseIdReport: ClosedLoopCorpusReport = {
+      ...okReport,
+      cases: [{ ...okReport.cases[0]!, caseId: key }],
+    };
+    assert.throws(
+      () => evaluateClosedLoopRegressionGate(badCaseIdReport),
+      (err: unknown) => err instanceof ClosedLoopCorpusError && err.code === CLOSED_LOOP_CORPUS_ERROR_CODES.FORBIDDEN_KEY,
+      `report caseId="${key}" must throw FORBIDDEN_KEY`,
+    );
+  }
 });
