@@ -517,9 +517,12 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   var metallic = object.params.x;
   if ((pbrMaps.flags & 2u) != 0u) { roughness *= textureSample(pbrRoughnessMap, pbrRoughnessSampler, in.uv).g; }
   if ((pbrMaps.flags & 4u) != 0u) { metallic *= textureSample(pbrMetallicMap, pbrMetallicSampler, in.uv).b; }
-  // (G15a: the point in the mesh's own frame and its change per pixel, before any fragment is discarded.)
+  // (G15a: the point in the mesh's own frame and its area-equivalent isotropic pixel footprint sqrt(|dpdx x dpdy|) = sqrt(sigmaMin * sigmaMax), preserving grain on oblique faces without grazing sparkle.)
   let local = meshPoint(in.world);
-  let footprint = max(length(dpdx(local)), length(dpdy(local)));
+  let dpx = dpdx(local);
+  let dpy = dpdy(local);
+  let areaFp = sqrt(length(cross(dpx, dpy)));
+  let footprint = select(max(length(dpx), length(dpy)), areaFp, areaFp > 1e-9);
   if (clippedAway(in.world)) { discard; }
   // Alpha cutout (pick.w: the cutoff × 1000; 0 off).
   if (object.pick.w > 0u && alpha < f32(object.pick.w) / 1000.0) { discard; }

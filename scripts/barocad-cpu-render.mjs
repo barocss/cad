@@ -411,7 +411,8 @@ export async function renderWithCpuMode({
   }
 
   const shading = cpuMode === 'shaded' ? 'shaded' : 'flat';
-  const cellSize = Math.max(64, Math.min(1000, Math.min(width, height)));
+  const cellW = Math.max(64, Math.min(4096, Math.round(width)));
+  const cellH = Math.max(64, Math.min(4096, Math.round(height)));
   const anchor = computeBodiesCameraAnchor(renderBodies);
   const viewReports = [];
   const decodedTiles = [];
@@ -421,7 +422,8 @@ export async function renderWithCpuMode({
     const camera = buildUnifiedCameraForViewSpec(spec, anchor);
     const res = await core.renderPictureView(compiled.doc, renderBodies, {
       camera,
-      size: cellSize,
+      width: cellW,
+      height: cellH,
       hiddenLines: false,
       shading,
     });

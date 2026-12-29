@@ -433,6 +433,8 @@ export interface RenderPictureOptions {
   readonly view?: PictureViewId;
   readonly camera?: PictureCamera;
   readonly size?: number;
+  readonly width?: number;
+  readonly height?: number;
   readonly padding?: number;
   readonly hiddenLines?: boolean;
   readonly shading?: InspectionShading;
@@ -461,6 +463,8 @@ export async function renderPictureView(
   if (!breps.length) return 'there is no B-rep body to render';
 
   const cellSize = options.size ?? CELL;
+  const cellWidth = options.width ?? cellSize;
+  const cellHeight = options.height ?? cellSize;
   const padding = options.padding ?? MARGIN;
   const hiddenLines = options.hiddenLines ?? false;
   const inspectionMeshes: InspectionMesh[] = bodies.map(b => ({
@@ -485,6 +489,8 @@ export async function renderPictureView(
         up: options.camera.up ?? [0, 0, 1],
       },
       cellSize,
+      cellWidth,
+      cellHeight,
       padding,
       hiddenLines,
       shading,
@@ -499,6 +505,8 @@ export async function renderPictureView(
         projection: projectionOf(breps, id, false),
       })),
       cellSize,
+      cellWidth,
+      cellHeight,
       padding,
       hiddenLines,
       shading,
@@ -515,6 +523,8 @@ export async function renderPictureView(
         projection: projectionOf(breps, spec.id, spec.opposite),
       }],
       cellSize,
+      cellWidth,
+      cellHeight,
       padding,
       hiddenLines,
       shading,

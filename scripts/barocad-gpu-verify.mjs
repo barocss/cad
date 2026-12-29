@@ -16,22 +16,9 @@ import { basename, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { build } from 'esbuild';
-import {
-  computeNonBackgroundRatio,
-  decodePngToRgba as decodePngBytesToRgba,
-  hexToRgb,
-} from './barocad-png-decode.mjs';
-import {
-  DEFAULT_MOTION_FRAMES,
-  DEFAULT_MOTION_VIEW,
-  runMotionVerification,
-} from './barocad-motion-verify.mjs';
-import {
-  ALLOWED_CPU_MODES,
-  DEFAULT_CPU_MODE,
-  renderMotionWithCpuStudio,
-  renderWithCpuMode,
-} from './barocad-cpu-render.mjs';
+import { computeNonBackgroundRatio, decodePngToRgba as decodePngBytesToRgba, hexToRgb } from './barocad-png-decode.mjs';
+import { DEFAULT_MOTION_FRAMES, DEFAULT_MOTION_VIEW, runMotionVerification } from './barocad-motion-verify.mjs';
+import { ALLOWED_CPU_MODES, DEFAULT_CPU_MODE, renderMotionWithCpuStudio, renderWithCpuMode } from './barocad-cpu-render.mjs';
 import {
   DEFAULT_RENDER_STYLE,
   buildHarnessHtml,
@@ -379,6 +366,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       const bgRgb = opts.bgRgb;
       const aspect = opts.width / Math.max(1, opts.height);
 
+      const baseRenderEnv = viewer.environment;
       const viewOutputs = [];
       for (const view of opts.views) {
         const len = Math.hypot(view.dir[0], view.dir[1], view.dir[2]) || 1;
@@ -387,6 +375,13 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         viewer.camera.fovY = view.fovY;
         const fill = typeof view.fill === 'number' ? view.fill : (view.projection === 'perspective' ? 0.84 : 0.78);
         fitBoxToCamera(viewer.camera, bounds, unitDir, view.up, aspect, fill);
+        if (opts.dofAperture > 0 && view.projection === 'perspective') {
+          const pos = viewer.camera.position, tgt = viewer.camera.target;
+          const focusDistance = Math.max(1e-2, Math.hypot(pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2]));
+          viewer.environment = { ...baseRenderEnv, depthOfField: { focusDistance, aperture: opts.dofAperture * 24, maxBlurPx: Math.min(24, Math.max(8, opts.dofAperture * 12)) } };
+        } else if (viewer.environment.depthOfField) {
+          viewer.environment = { ...baseRenderEnv, depthOfField: false };
+        }
 
         let img;
         if (usePathTrace) {
@@ -429,18 +424,16 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
 
       if (opts.mask) {
         for (const h of overlayHandles) h.visible = false;
-        for (const h of solidHandles) h.material = { color: '#ffffff', unlit: true, opacity: 1 };
+        for (const h of solidHandles) h.material = { color: '#ffffff', unlit: true, opacity: 1, metallic: 0, roughness: 1, emissive: 0, clearcoat: 0, transmission: 0, film: 0, finish: null, surfaceFinish: null, map: null, doubleSided: true };
         viewer.setBackground('#000000');
-        viewer.environment = { exposure: 1, ambientOcclusion: false, contactShadows: false, vignette: false };
+        viewer.environment = { exposure: 1, toneMapping: 'none', ambientOcclusion: false, contactShadows: false, vignette: false, bloom: false, depthOfField: false };
         for (let vi = 0; vi < opts.views.length; vi++) {
           const view = opts.views[vi], len = Math.hypot(view.dir[0], view.dir[1], view.dir[2]) || 1;
           viewer.camera.projection = view.projection; viewer.camera.fovY = view.fovY;
           fitBoxToCamera(viewer.camera, bounds, [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len], view.up, aspect, typeof view.fill === 'number' ? view.fill : (view.projection === 'perspective' ? 0.84 : 0.78));
-          for (let f = 0; f < 2; f++) { viewer.render(); await new Promise((r) => requestAnimationFrame(r)); }
-          viewer.render(); sctx.clearRect(0, 0, opts.width, opts.height); sctx.drawImage(canvas, 0, 0, opts.width, opts.height);
-          const id = sctx.getImageData(0, 0, opts.width, opts.height), d = id.data;
+          const cap = await viewer.capture(), d = new Uint8ClampedArray(cap.data.buffer, cap.data.byteOffset, cap.data.byteLength);
           for (let i = 0; i < d.length; i += 4) { const v = d[i] >= 64 || d[i + 1] >= 64 || d[i + 2] >= 64 ? 255 : 0; d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255; }
-          sctx.putImageData(id, 0, 0); viewOutputs[vi].maskDataUrl = scratch.toDataURL('image/png');
+          sctx.putImageData(new ImageData(d, cap.width, cap.height), 0, 0); viewOutputs[vi].maskDataUrl = scratch.toDataURL('image/png');
         }
       }
       // Composite contact sheet grid (2x2 for 4 views, otherwise ceil(sqrt(n)) columns).
@@ -486,6 +479,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       mask: Boolean(renderOpts.mask),
       pathTrace: Boolean(renderOpts.pathTrace),
       ptSamples: renderOpts.ptSamples ?? 32,
+      dofAperture: renderOpts.dofAperture ?? DEFAULT_DOF_APERTURE,
       views: views.map((name) => ({ name, ...(renderOpts.viewSpecs ?? VIEW_SPECS)[name] })),
     });
 
@@ -696,7 +690,7 @@ export async function verifyAndRenderBarocad(options) {
       const scenePayload = buildScenePayload(compiled, bodies, renderStyle, options.bg);
       try {
         renderResult = await renderWithWebGpu(scenePayload, viewNames, options.width, options.height, outDir, {
-          mask: Boolean(options.mask), pathTrace: Boolean(options.pathTrace), ptSamples: options.ptSamples, aoStrength: options.aoStrength, viewSpecs: activeViewSpecs,
+          mask: Boolean(options.mask), pathTrace: Boolean(options.pathTrace), ptSamples: options.ptSamples, aoStrength: options.aoStrength, dofAperture: options.dofAperture ?? DEFAULT_DOF_APERTURE, viewSpecs: activeViewSpecs,
         });
       } catch (err) {
         if (err instanceof ExplicitOverrideError || options.backend === 'webgpu' || options.pathTrace) throw err;

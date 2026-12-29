@@ -362,8 +362,8 @@ test('path trace packs physical HDR emissive vec4f, guards negative/NaN, and sup
   assert.ok(pathTraceWGSL.includes('radiance += throughput * emRgb;'));
   assert.ok(pathTraceWGSL.includes('let gIsEm = object.emissive.w > 0.0 && any(gEm > vec3f(0.0));'));
   assert.ok(materialLayerWGSL.includes('fn woodGrainEval(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec2f'));
-  assert.ok(materialLayerWGSL.includes('case 15u: { return vec3f(0.24, 0.04, 0.0); }'));
-  assert.ok(materialLayerWGSL.includes('mix(0.62, 1.15, wd.x)'));
+  assert.ok(materialLayerWGSL.includes('case 15u: { return vec3f(0.032, 0.04, 0.0); }'));
+  assert.ok(materialLayerWGSL.includes('mix(0.54, 1.18, wd.x)'));
   assert.ok(materialLayerWGSL.includes('mix(0.14, -0.05, wd.x)'));
   assert.ok((pathTraceWGSL.match(/var<storage,/g) ?? []).length <= 8);
 
@@ -623,4 +623,16 @@ test('curved sapphire dome AR film reflection attenuation, deterministic smooth-
   assert.match(pathTraceWGSL, /if \(layer\.film > 0\.0\)/);
   assert.match(pathTraceWGSL, /if \(sin2T < 1\.0 && transmission >= 0\.5 && layer\.rough < 0\.08\)/);
   assert.match(pathTraceWGSL, /throughput \*= \(1\.0 - fresnel\);/);
+});
+
+test('surfaceWGSL preserves oblique wood_grain via area-equivalent footprint (#5901) and pathTraceWGSL supports thin-lens aperture DoF within <= 8 storage bindings (#5884)', () => {
+  const rtWgsl = surfaceWGSL();
+  assert.match(rtWgsl, /let areaFp = sqrt\(length\(cross\(dpx, dpy\)\)\);/);
+  assert.match(rtWgsl, /let footprint = select\(max\(length\(dpx\), length\(dpy\)\), areaFp, areaFp > 1e-9\);/);
+  assert.match(materialLayerWGSL, /case 15u: \{ return vec3f\(0\.032, 0\.04, 0\.0\); \}/);
+
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(pathTraceWGSL, /else if \(params\.ground\.w > 0\.0 && params\.forward\.w > 0\.0\)/);
+  assert.match(pathTraceWGSL, /let focusPt = o \+ \(params\.forward\.xyz \+ offset\) \* params\.forward\.w;/);
 });

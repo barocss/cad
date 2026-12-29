@@ -284,7 +284,7 @@ fn finishLook(kind: u32) -> vec3f {
     case 12u: { return vec3f(0.14, 0.025, 0.0); }
     case 13u: { return vec3f(0.72, 0.03, 0.48); }
     case 14u: { return vec3f(1.10, 0.06, 0.0); }
-    case 15u: { return vec3f(0.24, 0.04, 0.0); }
+    case 15u: { return vec3f(0.032, 0.04, 0.0); }
     default: { return vec3f(0.0); }
   }
 }
@@ -326,7 +326,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   }
   let h0 = relief(kind, local, nl, a, o, s, fp);
   if (fade > 0.0) {
-    let e = select(select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u), 0.10 * s, kind == 9u);
+    let e = select(select(select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u), 0.10 * s, kind == 9u), 0.22 * s, kind == 15u);
     let g = vec3f(relief(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp) - h0) / (e / s);
     let gt = g - dot(g, nl) * nl;
     layer.n = normalize(r * normalize(nl - look.x * k * fade * gt));
@@ -373,7 +373,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.10 * k, 0.04, 1.0);
   } else if (kind == 15u) {
     let wd = woodGrainEval(local, nl, a, s, fp);
-    let woodAlb = mix(0.62, 1.15, wd.x) * (1.0 - wd.y * 0.28);
+    let woodAlb = mix(0.54, 1.18, wd.x) * (1.0 - wd.y * 0.30);
     layer.albedoScale = mix(1.0, woodAlb, fade * k);
     layer.rough = clamp(rough0 + (mix(0.14, -0.05, wd.x) + wd.y * 0.16) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
   } else if (kind == 6u) {

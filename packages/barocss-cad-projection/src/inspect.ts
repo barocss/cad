@@ -62,6 +62,10 @@ export interface InspectionOptions {
   readonly viewLabels?: Readonly<Record<string, string>>;
   /** Pixel size of each cell. Default: 500 (so 2x2 sheet = 1000x1000). */
   readonly cellSize?: number;
+  /** Optional explicit per-cell width in pixels (overrides cellSize horizontally for rectangular views). */
+  readonly cellWidth?: number;
+  /** Optional explicit per-cell height in pixels (overrides cellSize vertically for rectangular views). */
+  readonly cellHeight?: number;
   /** Margin inside each cell in pixels. Default: 28. */
   readonly padding?: number;
   /** Draw thin dashed hidden lines beneath visible outlines. Default: true. */
@@ -141,6 +145,8 @@ export async function renderInspectionSheet(
   options: InspectionOptions = {},
 ): Promise<InspectionResult> {
   const cellSize = options.cellSize ?? 500;
+  const cellW = options.cellWidth ?? cellSize;
+  const cellH = options.cellHeight ?? cellSize;
   const padding = options.padding ?? 28;
   const hiddenLines = options.hiddenLines ?? true;
   const shading: InspectionShading = options.shading ?? 'flat';
@@ -150,10 +156,10 @@ export async function renderInspectionSheet(
   const segmentsPerQuarter = options.segmentsPerQuarter ?? 12;
   const frameCells = options.frameCells ?? true;
 
-  if (!Number.isInteger(cellSize) || cellSize < 64 || cellSize > 4096) {
-    throw new Error('cellSize must be an integer between 64 and 4096.');
+  if (!Number.isInteger(cellW) || cellW < 64 || cellW > 4096 || !Number.isInteger(cellH) || cellH < 64 || cellH > 4096) {
+    throw new Error('cellSize/cellWidth/cellHeight must be integers between 64 and 4096.');
   }
-  if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= cellSize) {
+  if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= Math.min(cellW, cellH)) {
     throw new Error('padding must leave a positive drawing area inside each cell.');
   }
   if (!Number.isInteger(segmentsPerQuarter) || segmentsPerQuarter < 1 || segmentsPerQuarter > 256) {
@@ -184,8 +190,8 @@ export async function renderInspectionSheet(
 
   const cols = viewSpecs.length === 1 ? 1 : viewSpecs.length <= 4 ? 2 : 3;
   const rows = Math.ceil(viewSpecs.length / cols);
-  const W = cols * cellSize;
-  const H = rows * cellSize;
+  const W = cols * cellW;
+  const H = rows * cellH;
 
   const hotFaces = new Set(options.highlightFaces ?? []);
   const hotEdges = new Set(options.highlightEdges ?? []);
@@ -220,10 +226,10 @@ export async function renderInspectionSheet(
 
   // Per-call buffers (strictly re-entrant).
   const img = new Uint8ClampedArray(W * H * 4).fill(255);
-  const ids = new Int32Array(cellSize * cellSize);
-  const depth = new Float32Array(cellSize * cellSize);
-  const shadeBuf = shading === 'shaded' ? new Uint8Array(cellSize * cellSize) : null;
-  const dist = new Float32Array(cellSize * cellSize);
+  const ids = new Int32Array(cellW * cellH);
+  const depth = new Float32Array(cellW * cellH);
+  const shadeBuf = shading === 'shaded' ? new Uint8Array(cellW * cellH) : null;
+  const dist = new Float32Array(cellW * cellH);
 
   const faceNumbers = new Map<string, number>();
   const edgeNumbers = new Map<string, number>();
@@ -239,16 +245,16 @@ export async function renderInspectionSheet(
         segmentsPerQuarter,
         ...(options.prefixes ? { prefixes: options.prefixes } : {}),
       });
-    const ox = (vi % cols) * cellSize;
-    const oy = Math.floor(vi / cols) * cellSize;
+    const ox = (vi % cols) * cellW;
+    const oy = Math.floor(vi / cols) * cellH;
 
     const spanX = Math.max(1e-9, pr.max[0] - pr.min[0]);
     const spanY = Math.max(1e-9, pr.max[1] - pr.min[1]);
-    const scale = Math.min((cellSize - 2 * padding) / spanX, (cellSize - 2 * padding) / spanY);
-    const cx = padding + (cellSize - 2 * padding - spanX * scale) / 2;
-    const cy = padding + (cellSize - 2 * padding - spanY * scale) / 2;
+    const scale = Math.min((cellW - 2 * padding) / spanX, (cellH - 2 * padding) / spanY);
+    const cx = padding + (cellW - 2 * padding - spanX * scale) / 2;
+    const cy = padding + (cellH - 2 * padding - spanY * scale) / 2;
     const X = (u: number) => cx + (u - pr.min[0]) * scale;
-    const Y = (v: number) => cellSize - cy - (v - pr.min[1]) * scale;
+    const Y = (v: number) => cellH - cy - (v - pr.min[1]) * scale;
     const mmPerPx = Math.round(1e4 / scale) / 1e4;
 
     const R = pr.right, U = pr.up, T = pr.toward;
@@ -289,7 +295,7 @@ export async function renderInspectionSheet(
       const cxp = X(p2[0] * R[0] + p2[1] * R[1] + p2[2] * R[2]);
       const cyp = Y(p2[0] * U[0] + p2[1] * U[1] + p2[2] * U[2]);
       const cz = p2[0] * T[0] + p2[1] * T[1] + p2[2] * T[2];
-      rasterShadedDepthTriangle(ids, depth, shadeBuf, cellSize, cellSize, ax, ay, az, bx, by, bz, cxp, cyp, cz, faceId, sVal);
+      rasterShadedDepthTriangle(ids, depth, shadeBuf, cellW, cellH, ax, ay, az, bx, by, bz, cxp, cyp, cz, faceId, sVal);
     };
 
     const cutSegments: [[number, number, number], [number, number, number]][] = [];
@@ -307,7 +313,7 @@ export async function renderInspectionSheet(
           for (let v = 0, o = 0; v < vCount; v++, o += 3) {
             const x = P[o], y = P[o + 1], z = P[o + 2];
             proj[o] = cx + ((x * r0 + y * r1 + z * r2) - minX) * scale;
-            proj[o + 1] = cellSize - cy - ((x * u0 + y * u1 + z * u2) - minY) * scale;
+            proj[o + 1] = cellH - cy - ((x * u0 + y * u1 + z * u2) - minY) * scale;
             proj[o + 2] = x * t0 + y * t1 + z * t2;
           }
           const drawProjectedRange = (start: number, end: number, fixedFace?: number) => {
@@ -327,7 +333,7 @@ export async function renderInspectionSheet(
                 sVal = Math.round((0.68 + 0.32 * ndotl) * 255);
               }
               rasterShadedDepthTriangle(
-                ids, depth, shadeBuf, cellSize, cellSize,
+                ids, depth, shadeBuf, cellW, cellH,
                 proj[ia], proj[ia + 1], proj[ia + 2],
                 proj[ib], proj[ib + 1], proj[ib + 2],
                 proj[ic], proj[ic + 1], proj[ic + 2],
@@ -371,10 +377,10 @@ export async function renderInspectionSheet(
         if (f >= 0) count[f]++;
       }
     } else if (shadeBuf) {
-      for (let y = 0; y < cellSize; y++) {
-        const srcRow = y * cellSize;
+      for (let y = 0; y < cellH; y++) {
+        const srcRow = y * cellW;
         const dstRow = (oy + y) * W + ox;
-        for (let x = 0; x < cellSize; x++) {
+        for (let x = 0; x < cellW; x++) {
           const k = srcRow + x;
           const f = ids[k];
           if (f < 0) continue;
@@ -393,10 +399,10 @@ export async function renderInspectionSheet(
         }
       }
     } else {
-      for (let y = 0; y < cellSize; y++) {
-        const srcRow = y * cellSize;
+      for (let y = 0; y < cellH; y++) {
+        const srcRow = y * cellW;
         const dstRow = (oy + y) * W + ox;
-        for (let x = 0; x < cellSize; x++) {
+        for (let x = 0; x < cellW; x++) {
           const f = ids[srcRow + x];
           if (f < 0) continue;
           count[f]++;
@@ -460,15 +466,15 @@ export async function renderInspectionSheet(
               }
               phase = pass
                 ? rasterDepthTestedSegment(
-                  img, W, H, depth, cellSize, ox, oy,
+                  img, W, H, depth, cellW, ox, oy,
                   a[0], a[1], a[2], b[0], b[1], b[2],
                   isHotEdge ? 2.4 : 1.5, isHotEdge ? 210 : 30, 32, isHotEdge ? 32 : 38,
-                  0, phase, depthBias, true,
+                  0, phase, depthBias, true, cellH,
                 )
                 : rasterDepthTestedSegment(
-                  img, W, H, depth, cellSize, ox, oy,
+                  img, W, H, depth, cellW, ox, oy,
                   a[0], a[1], a[2], b[0], b[1], b[2],
-                  0.9, 150, 155, 165, 4, phase, depthBias, false,
+                  0.9, 150, 155, 165, 4, phase, depthBias, false, cellH,
                 );
             }
             if (pass && hasKept) {
@@ -485,9 +491,9 @@ export async function renderInspectionSheet(
         const a = project3(c0);
         const b = project3(c1);
         rasterDepthTestedSegment(
-          img, W, H, depth, cellSize, ox, oy,
+          img, W, H, depth, cellW, ox, oy,
           a[0], a[1], a[2], b[0], b[1], b[2],
-          1.7, 30, 32, 38, 0, 0, depthBias, true,
+          1.7, 30, 32, 38, 0, 0, depthBias, true, cellH,
         );
       }
     } else {
@@ -545,15 +551,15 @@ export async function renderInspectionSheet(
     // Face Set-of-Mark labels placed at deepest visible interior pixel.
     const visibleFaces: string[] = [];
     if (nFaces > 0) {
-      if (labelFaces) computeDistanceTransform(ids, dist, cellSize, cellSize);
+      if (labelFaces) computeDistanceTransform(ids, dist, cellW, cellH);
       const deepest = new Float64Array(nFaces).fill(-1);
       const at = new Int32Array(nFaces).fill(-1);
       const mx = new Float64Array(nFaces), my = new Float64Array(nFaces);
       const near = new Float64Array(nFaces).fill(Infinity);
       if (labelFaces) {
-        for (let y = 0; y < cellSize; y++) {
-          const row = y * cellSize;
-          for (let x = 0; x < cellSize; x++) {
+        for (let y = 0; y < cellH; y++) {
+          const row = y * cellW;
+          for (let x = 0; x < cellW; x++) {
             const k = row + x;
             const f = ids[k];
             if (f < 0) continue;
@@ -572,9 +578,9 @@ export async function renderInspectionSheet(
             minDist[f] = 0.85 * deepest[f];
           }
         }
-        for (let y = 0; y < cellSize; y++) {
-          const row = y * cellSize;
-          for (let x = 0; x < cellSize; x++) {
+        for (let y = 0; y < cellH; y++) {
+          const row = y * cellW;
+          for (let x = 0; x < cellW; x++) {
             const k = row + x;
             const f = ids[k];
             if (f < 0 || dist[k] < minDist[f]) continue;
@@ -597,8 +603,8 @@ export async function renderInspectionSheet(
         const hot = hotFaces.has(name);
         drawBadge(
           img, W, H,
-          ox + (at[f] % cellSize),
-          oy + Math.floor(at[f] / cellSize),
+          ox + (at[f] % cellW),
+          oy + Math.floor(at[f] / cellW),
           String(faceNumbers.get(name)!),
           hot ? 200 : 40, hot ? 30 : 40, hot ? 30 : 40,
         );
@@ -622,8 +628,8 @@ export async function renderInspectionSheet(
     }
 
     if (frameCells && viewSpecs.length > 1) {
-      rasterSegment(img, W, H, ox + 0.5, oy + cellSize - 0.5, ox + cellSize - 0.5, oy + cellSize - 0.5, 1, 200, 200, 205, 0, 0);
-      rasterSegment(img, W, H, ox + cellSize - 0.5, oy + 0.5, ox + cellSize - 0.5, oy + cellSize - 0.5, 1, 200, 200, 205, 0, 0);
+      rasterSegment(img, W, H, ox + 0.5, oy + cellH - 0.5, ox + cellW - 0.5, oy + cellH - 0.5, 1, 200, 200, 205, 0, 0);
+      rasterSegment(img, W, H, ox + cellW - 0.5, oy + 0.5, ox + cellW - 0.5, oy + cellH - 0.5, 1, 200, 200, 205, 0, 0);
     }
 
     const viewKey = options.viewLabels?.[spec.id] ?? spec.id;

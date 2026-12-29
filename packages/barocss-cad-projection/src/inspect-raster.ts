@@ -365,7 +365,7 @@ export function rasterDepthTestedSegment(
   W: number,
   H: number,
   depth: Float32Array,
-  cellSize: number,
+  cellW: number,
   ox: number,
   oy: number,
   x0: number, y0: number, z0: number,
@@ -376,12 +376,13 @@ export function rasterDepthTestedSegment(
   phase: number,
   depthBias: number,
   visiblePass: boolean,
+  cellH: number = cellW,
 ): number {
   const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy, l = Math.sqrt(l2), h = width / 2 + 1;
   const xa = Math.max(0, Math.floor(Math.min(x0, x1) - h));
-  const xb = Math.min(cellSize - 1, Math.ceil(Math.max(x0, x1) + h));
+  const xb = Math.min(cellW - 1, Math.ceil(Math.max(x0, x1) + h));
   const ya = Math.max(0, Math.floor(Math.min(y0, y1) - h));
-  const yb = Math.min(cellSize - 1, Math.ceil(Math.max(y0, y1) + h));
+  const yb = Math.min(cellH - 1, Math.ceil(Math.max(y0, y1) + h));
   if (xa > xb || ya > yb) return phase + l;
 
   const invL2 = l2 > 0 ? 1 / l2 : 0;
@@ -407,11 +408,11 @@ export function rasterDepthTestedSegment(
       // 3x3 minimum surface depth: if any neighbor is at or behind the edge, the edge is visible.
       let minSurf = Infinity;
       const ny0 = ly > 0 ? ly - 1 : 0;
-      const ny1 = ly + 1 < cellSize ? ly + 1 : cellSize - 1;
+      const ny1 = ly + 1 < cellH ? ly + 1 : cellH - 1;
       const nx0 = lx > 0 ? lx - 1 : 0;
-      const nx1 = lx + 1 < cellSize ? lx + 1 : cellSize - 1;
+      const nx1 = lx + 1 < cellW ? lx + 1 : cellW - 1;
       for (let ny = ny0; ny <= ny1; ny++) {
-        const row = ny * cellSize;
+        const row = ny * cellW;
         for (let nx = nx0; nx <= nx1; nx++) {
           const dVal = depth[row + nx];
           if (dVal < minSurf) minSurf = dVal;

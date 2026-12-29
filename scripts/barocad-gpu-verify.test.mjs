@@ -1896,4 +1896,51 @@ part cut_motion:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('honors rectangular --size on --cpu-mode flat/shaded + --mask (#5907), wires static --dof-aperture (#5884), and hardens WebGPU --mask (#5883)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-rect-mask-dof-'));
+    try {
+      const darkSrc = `
+material dark_iron base="#1f242c" metalness=0.68 roughness=0.52
+part dark_housing:
+  box base_plate size=[80, 40, 20] at=[0, 0, 10] material=dark_iron
+`.trim();
+      const inputPath = join(tmp, 'rect.barocad');
+      writeFileSync(inputPath, darkSrc, 'utf8');
+
+      for (const mode of ['flat', 'shaded']) {
+        const outDir = join(tmp, `out-${mode}`);
+        const report = JSON.parse(execFileSync(
+          process.execPath,
+          [SCRIPT_PATH, inputPath, '--backend', 'cpu', '--cpu-mode', mode, '--mask', '--views', 'iso', '--size', '400x300', '--out', outDir, '--json'],
+          { encoding: 'utf8', timeout: 120_000 },
+        ).trim());
+        assert.equal(report.ok, true, JSON.stringify(report.errors));
+        assert.equal(report.views[0].width, 400);
+        assert.equal(report.views[0].height, 300);
+        const viewImg = decodePngToRgba(readFileSync(join(outDir, 'iso.png')));
+        const maskImg = decodePngToRgba(readFileSync(join(outDir, 'iso-mask.png')));
+        assert.equal(viewImg.width, 400);
+        assert.equal(viewImg.height, 300);
+        assert.equal(maskImg.width, 400);
+        assert.equal(maskImg.height, 300);
+        let fg = 0;
+        for (let i = 0; i < maskImg.rgba.length; i += 4) {
+          const r = maskImg.rgba[i], g = maskImg.rgba[i + 1], b = maskImg.rgba[i + 2];
+          assert.ok((r === 0 || r === 255) && r === g && g === b, 'mask must be strictly binary');
+          if (r === 255) fg++;
+        }
+        assert.ok(fg / (400 * 300) > 0.15, `expected solid rectangular ${mode} mask, got ${(fg / (400 * 300)).toFixed(4)}`);
+      }
+
+      // Verify static WebGPU pipeline wires --dof-aperture into depthOfField and resets all material flags + uses viewer.capture() for --mask.
+      const scriptSrc = readFileSync(SCRIPT_PATH, 'utf8');
+      assert.match(scriptSrc, /dofAperture:\s*options\.dofAperture\s*\?\?\s*DEFAULT_DOF_APERTURE/);
+      assert.match(scriptSrc, /depthOfField:\s*\{\s*focusDistance,\s*aperture:\s*opts\.dofAperture \* 24/);
+      assert.match(scriptSrc, /transmission:\s*0,\s*film:\s*0,\s*finish:\s*null,\s*surfaceFinish:\s*null/);
+      assert.match(scriptSrc, /const cap = await viewer\.capture\(\)/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

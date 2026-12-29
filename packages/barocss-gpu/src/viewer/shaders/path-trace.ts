@@ -413,6 +413,16 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
   let offset = primary(vec2f(id.xy) + r2Jitter(id.xy, params.size.z));
   var o = params.eye.xyz; var d = normalize(params.forward.xyz + offset);
   if (params.eye.w == 0.0) { o += offset; d = params.forward.xyz; }
+  else if (params.ground.w > 0.0 && params.forward.w > 0.0) {
+    // Thin-lens aperture sampling: rays intersect the focal plane at axial depth focusDist = params.forward.w.
+    let focusPt = o + (params.forward.xyz + offset) * params.forward.w;
+    let uLens = r2Jitter(id.xy + vec2u(73u, 151u), params.size.z);
+    let rLens = sqrt(uLens.x) * params.ground.w;
+    let phiLens = uLens.y * 2.0 * PI;
+    let lensOff = params.right.xyz * (rLens * cos(phiLens)) + params.up.xyz * (rLens * sin(phiLens));
+    o += lensOff;
+    d = normalize(focusPt - o);
+  }
   // Stable central geometry guides: no temporal mixing across moving silhouettes.
   if (params.size.z == 0u) {
     let center = primary(vec2f(id.xy) + 0.5);
