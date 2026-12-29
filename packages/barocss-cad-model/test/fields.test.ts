@@ -87,6 +87,7 @@ function full(): StudioDoc {
       xRaySubstrate: false,
     },
     brief: { version: 1, process: { value: 'fdm', basis: 'stated', source: 'printed' } },
+    procurement: { version: 1, defaultCurrency: 'USD', items: [{ partId: 'part:pin', status: 'ordered', quantityFulfilled: 1, unitPrice: 2.5, currency: 'USD', notes: 'PO-1', updatedAt: '2026-12-29' }] },
     ecrs: { version: 1, ecrs: [] },
     baselines: { version: 1, baselines: [] },
     interfaces: { version: 1, datums: [], keepouts: [], holePatterns: [], envelopes: [], budgets: { mass: 100 } },

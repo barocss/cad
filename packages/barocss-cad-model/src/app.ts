@@ -129,6 +129,7 @@ export {
   type BudgetEvaluation,
   type BomSourcingRollupReport,
 } from './bom/sourcingApproval';
+export * from './bom/procurementManifest';
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';
 export * from './analysis/forwardDynamics';

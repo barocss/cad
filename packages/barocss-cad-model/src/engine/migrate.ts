@@ -33,7 +33,7 @@ import { documentConnectorError } from '../assembly/connectors';
 import { directFaceDocumentProblem } from '../doc/validateFaceEdits';
 import { profileReliefAndWeldBeadDocumentProblem, rectangularPatternDocumentProblem, sketchOffsetsDocumentProblem, textDocumentProblem } from '../doc/validate';
 import { prefixDoc } from '../doc/graph';
-import { NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type StudioDoc } from '../doc/types';
+import { NODE_EXTRA_FIELDS, frameSegmentEnds, procurementStateProblem, type ModelFrameSegment, type StudioDoc } from '../doc/types';
 import { isPluginNodeKind } from '../doc/pluginNodeResolve';
 import { withConfigurationRowIdsOnDoc, withIds } from '../doc/ids';
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
@@ -107,6 +107,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (sectionProblem) return { error: sectionProblem };
   const simulationProblem = firstProblem(checkDocumentSimulation(o));
   if (simulationProblem) return { error: simulationProblem };
+  const procurementProblem = procurementStateProblem(o.procurement);
+  if (procurementProblem) return { error: procurementProblem };
   if (o.pcbFitBinding !== undefined) {
     try { o.pcbFitBinding = parsePcbFitBinding(o.pcbFitBinding); }
     catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }

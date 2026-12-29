@@ -33,6 +33,13 @@ import {
   type AuditAllowlistEntry,
   type AuditSeverity,
 } from '@barocss/cad-model/analysis/assemblyStructureAudit';
+import { bomPanelDataOf } from '@barocss/cad-model/bom/bom';
+import {
+  exportProcurementManifest,
+  summarizeProcurement,
+  syncProcurementManifest,
+  type ProcurementManifestFormat,
+} from '@barocss/cad-model/bom/procurementManifest';
 import { checkDocument } from './check.ts';
 import type { DocDesignRulesOptions } from './designRules.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
@@ -133,6 +140,9 @@ Usage:
 
   barocss-cad assembly <list|check-interference|joint-reach|bom|explode|export> <doc.bcad> [--min-clearance <mm>] [--target <x,y,z>] [--format <step-ap242|urdf|mjcf|sdf|usd>] [--factor <f>] [--summary] [--dof-free-only] [--out <path>]
       Evaluate B-Rep assembly occurrences, pairwise interference/clearance (3-state PASS/FAIL/NOT_RUN), kinematic reach, BOM, and multi-format export.
+
+  barocss-cad procurement <export|summary|sync> <doc.bcad> [manifest.json|csv|md] [--format json|csv|markdown] [--currency <ISO>] [--no-made] [--verify-digest] [--prune-orphaned] [--overwrite-newer] [--fail-on-conflict] [-o|--out <path>] [--dry-run]
+      Export, summarize, and round-trip synchronize BOM procurement progress manifests (JSON / CSV / Markdown) with SHA-256 receipts and conflict detection.
 
   barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf|png|turntable --out <path> [--body <key>] [--sheet <n>] [--name <title>]
                      [--no-verify] [--verify-mode refuse|warn] [--mesh-validation refuse|warn|off]
@@ -560,6 +570,158 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const report = auditAssemblyStructure(loaded.doc, parsed.options);
     writeOut({ ...report, file: loaded.path });
     return report.exitCode;
+  }
+
+  if (sub === 'procurement') {
+    const action = rest[0];
+    const actionArgs = rest.slice(1);
+    const valueFlags = new Set(['--format', '-f', '--currency', '--out', '-o']);
+    const positionals: string[] = [];
+    for (let i = 0; i < actionArgs.length; i++) {
+      const tok = actionArgs[i];
+      if (valueFlags.has(tok)) {
+        i++;
+        continue;
+      }
+      if (tok.startsWith('-')) continue;
+      positionals.push(tok);
+    }
+
+    const formatRaw = getFlagValue(actionArgs, ['--format', '-f'])?.toLowerCase();
+    let format: ProcurementManifestFormat | undefined;
+    if (formatRaw !== undefined) {
+      if (formatRaw !== 'json' && formatRaw !== 'csv' && formatRaw !== 'markdown') {
+        writeErr(`Invalid --format "${formatRaw}" (expected json | csv | markdown).`);
+        return 2;
+      }
+      format = formatRaw;
+    }
+    const currency = getFlagValue(actionArgs, ['--currency']);
+    const outPath = getFlagValue(actionArgs, ['--out', '-o']);
+    const includeMade = !actionArgs.includes('--no-made');
+
+    if (action !== 'export' && action !== 'summary' && action !== 'sync') {
+      writeErr('usage: barocss-cad procurement <export|summary|sync> <doc.bcad> [manifest.json|csv|md] [--format json|csv|markdown] [--currency <ISO>] [-o|--out <path>]');
+      return 2;
+    }
+
+    const docFile = positionals[0];
+    if (!docFile) {
+      writeErr(`usage: barocss-cad procurement ${action} <doc.bcad>${action === 'sync' ? ' <manifest.json|csv|md>' : ''}`);
+      return 2;
+    }
+    const loaded = await loadBcadDocument(docFile);
+    if (!loaded.ok) {
+      writeOut({ schema: 'barocss-procurement-cli', version: 1, command: action, ok: false, file: docFile, refusals: [loaded.refusal] });
+      return 1;
+    }
+
+    try {
+      const panel = bomPanelDataOf(loaded.doc, (d) => evaluateDoc(d, 0, 8, false), 'part');
+      if (action === 'summary') {
+        const summary = summarizeProcurement(
+          { doc: loaded.doc, bom: panel.bom, made: includeMade ? panel.made : undefined },
+          { ...(currency ? { defaultCurrency: currency } : {}) },
+        );
+        writeOut({
+          schema: 'barocss-procurement-cli',
+          version: 1,
+          command: 'summary',
+          ok: true,
+          file: loaded.path,
+          summary,
+        });
+        return 0;
+      }
+
+      if (action === 'export') {
+        const exported = exportProcurementManifest(
+          { doc: loaded.doc, bom: panel.bom, made: includeMade ? panel.made : undefined },
+          {
+            format: format ?? 'json',
+            includeMade,
+            ...(currency ? { defaultCurrency: currency } : {}),
+          },
+        );
+        let wrote: string | undefined;
+        if (outPath) {
+          wrote = writeAtomicBytes(outPath, new TextEncoder().encode(exported.text)).path;
+        }
+        writeOut({
+          schema: 'barocss-procurement-cli',
+          version: 1,
+          command: 'export',
+          ok: true,
+          file: loaded.path,
+          format: exported.format,
+          filename: exported.filename,
+          sha256: exported.sha256,
+          textSha256: exported.textSha256,
+          summary: exported.manifest.summary,
+          ...(wrote ? { wrote } : { text: exported.text }),
+        });
+        return 0;
+      }
+
+      // action === 'sync'
+      const manifestPath = positionals[1];
+      if (!manifestPath) {
+        writeErr('usage: barocss-cad procurement sync <doc.bcad> <manifest.json|csv|md> [--format json|csv|markdown] [-o|--out <out.bcad>] [--dry-run]');
+        return 2;
+      }
+      const absManifest = resolve(manifestPath);
+      if (!existsSync(absManifest)) {
+        writeOut({
+          schema: 'barocss-procurement-cli',
+          version: 1,
+          command: 'sync',
+          ok: false,
+          file: loaded.path,
+          refusals: [{ code: 'FILE_NOT_FOUND', message: `Manifest file not found: ${manifestPath}` }],
+        });
+        return 1;
+      }
+      const manifestRaw = readFileSync(absManifest, 'utf8');
+      const dryRun = actionArgs.includes('--dry-run');
+      const failOnConflict = actionArgs.includes('--fail-on-conflict');
+      const synced = syncProcurementManifest(loaded.doc, panel, manifestRaw, {
+        ...(format ? { format } : {}),
+        includeMade,
+        ...(currency ? { defaultCurrency: currency } : {}),
+        verifyDigest: actionArgs.includes('--verify-digest'),
+        pruneOrphaned: actionArgs.includes('--prune-orphaned'),
+        overwriteNewer: actionArgs.includes('--overwrite-newer'),
+      });
+      let wrote: string | undefined;
+      if (outPath && !dryRun && !(failOnConflict && synced.receipt.hasConflicts)) {
+        const saved = await saveBcadDocumentSafe(outPath, synced.doc);
+        wrote = saved.path;
+      }
+      const ok = !(failOnConflict && synced.receipt.hasConflicts);
+      writeOut({
+        schema: 'barocss-procurement-cli',
+        version: 1,
+        command: 'sync',
+        ok,
+        file: loaded.path,
+        manifestFile: absManifest,
+        ...(dryRun ? { dryRun: true } : {}),
+        ...(wrote ? { wrote } : {}),
+        receipt: synced.receipt,
+        summary: synced.summary,
+      });
+      return ok ? 0 : 1;
+    } catch (error) {
+      writeOut({
+        schema: 'barocss-procurement-cli',
+        version: 1,
+        command: action,
+        ok: false,
+        file: loaded.path,
+        refusals: [toCliRefusal(error, 'PROCUREMENT_ERROR')],
+      });
+      return 1;
+    }
   }
 
   if (sub === 'export') {
