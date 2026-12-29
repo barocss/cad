@@ -108,7 +108,7 @@ import {
   resolveBodyFromDoc,
   runBodyComparison,
 } from './compareBodies.ts';
-import { checkMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
+import { checkMeshFile, quadGateMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
 import type { MeshRepairSteps } from '@barocss/cad';
 import {
   comparePictureAgainstModel,
@@ -3497,6 +3497,23 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(typeof args.unit === 'string' ? { unit: args.unit } : {}),
           strict: args.strict === true,
           ...(steps ? { steps } : {}),
+        });
+        return toolOk({ ok: true, ...report });
+      }
+      case 'mesh_quad_gate': {
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+          return toolRefusal({ code: 'VALUE', message: '`path` is required and must point to an .stl or .obj file.' });
+        }
+        const safeIn = scopePath(session, args.path.trim());
+        const safeOut = typeof args.out === 'string' && args.out.trim()
+          ? scopePath(session, args.out.trim())
+          : undefined;
+        const report = quadGateMeshFile(safeIn, {
+          ...(typeof args.unit === 'string' ? { unit: args.unit } : {}),
+          autoRepair: args.autoRepair === true,
+          ...(safeOut ? { out: safeOut } : {}),
+          ...(typeof args.weldDistance === 'number' ? { weldDistance: args.weldDistance } : {}),
+          ...(typeof args.maxDihedralDeg === 'number' ? { maxDihedralDeg: args.maxDihedralDeg } : {}),
         });
         return toolOk({ ok: true, ...report });
       }

@@ -500,6 +500,13 @@ export {
   type MeshDefectKind, type MeshDefectSummary, type MeshDiagnosis, type MeshHole,
   type MeshRepairReport, type MeshRepairResult, type MeshRepairStageName, type MeshRepairSteps,
 } from './mesh/mesh-repair.js';
+export {
+  QUAD_GATE_BLOCKING_DEFECTS, QUAD_GATE_WARNING_DEFECTS,
+  evaluateQuadQualityGate, pairTrianglesToQuads, measureQuadConversionQuality, runQuadConversionWithGate,
+  type QuadFaceMesh, type QuadConversionQuality, type QuadRepairProposal, type QuadQualityGateEvaluation,
+  type QuadGateOptions, type QuadGateBlockedResult, type QuadGateBlockedAfterRepairResult,
+  type QuadGateConvertedResult, type QuadGateResult,
+} from './mesh/quad-quality-gate.js';
 export { isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, threadSolid, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './features/thread-solid.js';
 export {
   THREAD_CATALOG, listThreadCatalog, lookupThreadCatalog, parseThreadDesignation, checkCosmeticThreadDiameter, formatThreadCallout,

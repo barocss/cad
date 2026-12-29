@@ -6,9 +6,14 @@ import {
   diagnoseMesh,
   encodeBinaryStl,
   repairMesh,
+  runQuadConversionWithGate,
+  type MeshDefectSummary,
   type MeshDiagnosis,
   type MeshRepairReport,
   type MeshRepairSteps,
+  type QuadConversionQuality,
+  type QuadFaceMesh,
+  type QuadRepairProposal,
 } from '@barocss/cad';
 import {
   MESH_UNITS,
@@ -63,6 +68,31 @@ export interface MeshRepairFileReport {
   readonly repairableDefectsRemaining: number;
   readonly unrepairableDefectsRemaining: number;
   readonly unrepairableDefects: readonly string[];
+  readonly needsHumanReview: boolean;
+  readonly passed: boolean;
+}
+
+export interface MeshQuadGateFileReport {
+  readonly schema: 'barocss-cad-mesh-quad-gate';
+  readonly version: 1;
+  readonly path: string;
+  readonly format: 'stl' | 'obj';
+  readonly unit: MeshUnit;
+  readonly sizeMM: readonly [number, number, number];
+  readonly autoRepair: boolean;
+  readonly status: 'blocked' | 'converted' | 'blocked_after_repair';
+  readonly repaired: boolean;
+  readonly preDiagnosis: MeshDiagnosis;
+  readonly postDiagnosis: MeshDiagnosis | null;
+  readonly blockingDefects: readonly MeshDefectSummary[];
+  readonly remainingBlockingDefects: readonly MeshDefectSummary[];
+  readonly warningDefects: readonly MeshDefectSummary[];
+  readonly repairProposal: QuadRepairProposal | null;
+  readonly repairReport: MeshRepairReport | null;
+  readonly conversionQuality: QuadConversionQuality | null;
+  readonly out: string | null;
+  readonly bytes: number | null;
+  readonly sha256: string | null;
   readonly needsHumanReview: boolean;
   readonly passed: boolean;
 }
@@ -279,5 +309,133 @@ export function repairMeshFileToPath(
     unrepairableDefects: after.unrepairableDefects,
     needsHumanReview: after.needsHumanReview || after.repairableDefectCount > 0 || !after.diagnosis.closed,
     passed: after.passed,
+  };
+}
+
+function encodeQuadFaceObj(mesh: QuadFaceMesh): Uint8Array {
+  const lines: string[] = ['# BaroCSS CAD quad-gated mesh'];
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    lines.push(`v ${mesh.positions[i]} ${mesh.positions[i + 1]} ${mesh.positions[i + 2]}`);
+  }
+  for (let f = 0; f < mesh.faces.length; f++) {
+    const face = mesh.faces[f];
+    lines.push(`f ${face.map(v => v + 1).join(' ')}`);
+  }
+  return Buffer.from(lines.join('\n') + '\n', 'utf8');
+}
+
+export function quadGateMeshFile(
+  filePath: string,
+  options: { unit?: string; autoRepair?: boolean; out?: string; weldDistance?: number; maxDihedralDeg?: number } = {},
+): MeshQuadGateFileReport {
+  const unit = parseMeshUnit(options.unit);
+  const autoRepair = options.autoRepair === true;
+  const loaded = loadMeshTrianglesInMM(filePath, unit);
+
+  let resolvedOut: string | null = null;
+  if (options.out !== undefined) {
+    resolvedOut = resolve(options.out);
+    if ((existsSync(resolvedOut) && realpathSync(resolvedOut) === loaded.absPath) || resolvedOut === loaded.absPath) {
+      throw new CliRefusalError({
+        code: 'OVERWRITE_FORBIDDEN',
+        message: 'mesh-quad-gate refuses to overwrite the source mesh file in place; pass a distinct --out path.',
+        details: { inputPath: loaded.absPath, outPath: resolvedOut },
+      });
+    }
+  }
+
+  const gated = runQuadConversionWithGate(loaded.positions, loaded.indices, {
+    autoRepair,
+    ...(options.weldDistance !== undefined ? { weldDistance: options.weldDistance } : {}),
+    ...(options.maxDihedralDeg !== undefined ? { maxDihedralDeg: options.maxDihedralDeg } : {}),
+  });
+
+  if (gated.status === 'converted') {
+    let savedOut: string | null = null;
+    let bytes: number | null = null;
+    let sha256: string | null = null;
+    if (resolvedOut !== null) {
+      const objBytes = encodeQuadFaceObj(gated.result);
+      const saved = writeAtomicBytes(resolvedOut, objBytes);
+      savedOut = saved.path;
+      bytes = objBytes.byteLength;
+      sha256 = createHash('sha256').update(objBytes).digest('hex');
+    }
+    return {
+      schema: 'barocss-cad-mesh-quad-gate',
+      version: 1,
+      path: loaded.absPath,
+      format: loaded.format,
+      unit,
+      sizeMM: loaded.sizeMM,
+      autoRepair,
+      status: 'converted',
+      repaired: gated.repaired,
+      preDiagnosis: gated.preDiagnosis,
+      postDiagnosis: gated.postDiagnosis,
+      blockingDefects: [],
+      remainingBlockingDefects: [],
+      warningDefects: gated.warningDefects,
+      repairProposal: null,
+      repairReport: gated.repairReport,
+      conversionQuality: gated.conversionQuality,
+      out: savedOut,
+      bytes,
+      sha256,
+      needsHumanReview: false,
+      passed: true,
+    };
+  }
+
+  if (gated.status === 'blocked_after_repair') {
+    return {
+      schema: 'barocss-cad-mesh-quad-gate',
+      version: 1,
+      path: loaded.absPath,
+      format: loaded.format,
+      unit,
+      sizeMM: loaded.sizeMM,
+      autoRepair,
+      status: 'blocked_after_repair',
+      repaired: true,
+      preDiagnosis: gated.preDiagnosis,
+      postDiagnosis: gated.postDiagnosis,
+      blockingDefects: gated.blockingDefects,
+      remainingBlockingDefects: gated.remainingBlockingDefects,
+      warningDefects: gated.warningDefects,
+      repairProposal: gated.repairProposal,
+      repairReport: gated.repairReport,
+      conversionQuality: null,
+      out: null,
+      bytes: null,
+      sha256: null,
+      needsHumanReview: true,
+      passed: false,
+    };
+  }
+
+  return {
+    schema: 'barocss-cad-mesh-quad-gate',
+    version: 1,
+    path: loaded.absPath,
+    format: loaded.format,
+    unit,
+    sizeMM: loaded.sizeMM,
+    autoRepair,
+    status: 'blocked',
+    repaired: false,
+    preDiagnosis: gated.preDiagnosis,
+    postDiagnosis: null,
+    blockingDefects: gated.blockingDefects,
+    remainingBlockingDefects: gated.blockingDefects,
+    warningDefects: gated.warningDefects,
+    repairProposal: gated.repairProposal,
+    repairReport: null,
+    conversionQuality: null,
+    out: null,
+    bytes: null,
+    sha256: null,
+    needsHumanReview: !gated.repairProposal.canAutoRepair,
+    passed: false,
   };
 }

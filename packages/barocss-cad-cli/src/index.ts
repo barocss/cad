@@ -34,9 +34,11 @@ export {
 } from './compareBodies.ts';
 export {
   checkMeshFile,
+  quadGateMeshFile,
   repairMeshFileToPath,
   type MeshCheckFileReport,
   type MeshDefectCounts,
+  type MeshQuadGateFileReport,
   type MeshRepairFileReport,
 } from './meshCheckRepair.ts';
 export {
