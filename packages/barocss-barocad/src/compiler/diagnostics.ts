@@ -338,7 +338,7 @@ export function classifyBarocadWarning(
   }
 
   // 3. Auto-clamped geometry warnings (e.g. `pipe ... bend_r ... clamped to ...`).
-  if (/\b(?:emboss|engrave)\s+text\s+"[^"]+".*(?:overflows|extends past)\b/i.test(msg)) {
+  if (/\b(?:emboss|engrave)\s+text\s+"[^"]+".*(?:overflows|extends past|targets a non-planar surface)\b/i.test(msg)) {
     const sizeMatch = msg.match(/\bsize<=([0-9.]+)/i);
     return {
       kind: 'geometry_clamped',

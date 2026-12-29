@@ -712,7 +712,7 @@ export async function verifyAndRenderBarocad(options) {
         loadPlaywrightChromium,
         loadGpuViewerBundle,
         buildHarnessHtml,
-        buildScenePayload: (c, b) => buildScenePayload(c, b, renderStyle),
+        buildScenePayload: (c, b) => buildScenePayload(c, b, renderStyle, options.bg),
         defaultPalette: DEFAULT_PALETTE,
         renderMotionWithCpuStudio,
         hexToRgb,

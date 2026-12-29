@@ -17899,3 +17899,94 @@ test('#5807 deterministic multi-interference assembly clearance on >=32 bodies h
   assert.equal(r1.overlappingPairs.length, r2.overlappingPairs.length);
   assert.equal(r1.totalInterferenceVolumeMm3, r2.totalInterferenceVolumeMm3);
 });
+
+test('#5921 scale_ticks inherits host rot= on curved, chamfered, and planar dials with exact rigid rotation and lossless round-trip', () => {
+  const rotateZ = (p: readonly [number, number, number], c: readonly [number, number, number], deg: number): [number, number, number] => {
+    const r = (deg * Math.PI) / 180;
+    const dx = p[0] - c[0];
+    const dy = p[1] - c[1];
+    return [c[0] + dx * Math.cos(r) - dy * Math.sin(r), c[1] + dx * Math.sin(r) + dy * Math.cos(r), p[2]];
+  };
+
+  // 1. Curved dial with labels=deg rotates by exact +45 deg around host center [24, 0, 43.7]
+  const curved0 = compileBarocad([
+    'cylinder dial r=11 h=7 axis=z at=[24, 0, 43.7] rot=[0, 0, 0]',
+    'scale_ticks dial count=24 major_every=6 h=1.8 width=0.25 depth=0.14 mode=decal labels=deg color="#ffffff"',
+  ].join('\n'), { strictBrep: true });
+  const curved45Src = [
+    'cylinder dial r=11 h=7 axis=z at=[24, 0, 43.7] rot=[0, 0, 45]',
+    'scale_ticks dial count=24 major_every=6 h=1.8 width=0.25 depth=0.14 mode=decal labels=deg color="#ffffff"',
+  ].join('\n');
+  const curved45 = compileBarocad(curved45Src, { strictBrep: true });
+  assert.equal(curved0.ok && curved45.ok, true);
+  if (curved0.ok && curved45.ok) {
+    const t0 = curved0.evalResult.bodies.find((b) => curved0.doc.bodies?.[b.key]?.name === 'dial_ticks')!;
+    const t45 = curved45.evalResult.bodies.find((b) => curved45.doc.bodies?.[b.key]?.name === 'dial_ticks')!;
+    const expected = rotateZ(t0.centroid, [24, 0, 43.7], 45);
+    assert.ok(Math.hypot(t45.centroid[0] - expected[0], t45.centroid[1] - expected[1], t45.centroid[2] - expected[2]) < 1e-3);
+  }
+  const rtCurved45 = verifyBarocadScript(curved45Src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtCurved45.ok, true, `curved45 RT failed: ${rtCurved45.errors.join('; ')}`);
+  assert.ok((rtCurved45.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 2. Curved dial after chamfer preserves host rot=[0, 0, 30] through modifier chain
+  const ch0 = compileBarocad([
+    'cylinder dial r=12 h=8 axis=z at=[10, -5, 20] rot=[0, 0, 0]',
+    'chamfer dial d=0.6 edges=top',
+    'scale_ticks dial count=24 major_every=6 h=1.6 width=0.25 depth=0.14 mode=decal labels=deg',
+  ].join('\n'), { strictBrep: true });
+  const ch30 = compileBarocad([
+    'cylinder dial r=12 h=8 axis=z at=[10, -5, 20] rot=[0, 0, 30]',
+    'chamfer dial d=0.6 edges=top',
+    'scale_ticks dial count=24 major_every=6 h=1.6 width=0.25 depth=0.14 mode=decal labels=deg',
+  ].join('\n'), { strictBrep: true });
+  assert.equal(ch0.ok && ch30.ok, true);
+  if (ch0.ok && ch30.ok) {
+    const t0 = ch0.evalResult.bodies.find((b) => ch0.doc.bodies?.[b.key]?.name === 'dial_ticks')!;
+    const t30 = ch30.evalResult.bodies.find((b) => ch30.doc.bodies?.[b.key]?.name === 'dial_ticks')!;
+    const expected = rotateZ(t0.centroid, [10, -5, 20], 30);
+    assert.ok(Math.hypot(t30.centroid[0] - expected[0], t30.centroid[1] - expected[1], t30.centroid[2] - expected[2]) < 1e-3);
+  }
+
+  // 3. Planar dial (face=planar side=top) inherits host rot=[0, 0, 45] AND supports tilted host rot=[25, 0, 40]
+  const pl0 = compileBarocad([
+    'cylinder dial r=14 h=5 axis=z at=[5, 10, 0] rot=[0, 0, 0]',
+    'scale_ticks dial face=planar side=top count=24 major_every=6 h=2.0 width=0.28 depth=0.14 mode=decal labels=deg',
+  ].join('\n'), { strictBrep: true });
+  const pl45Src = [
+    'cylinder dial r=14 h=5 axis=z at=[5, 10, 0] rot=[0, 0, 45]',
+    'scale_ticks dial face=planar side=top count=24 major_every=6 h=2.0 width=0.28 depth=0.14 mode=decal labels=deg',
+  ].join('\n');
+  const pl45 = compileBarocad(pl45Src, { strictBrep: true });
+  assert.equal(pl0.ok && pl45.ok, true);
+  if (pl0.ok && pl45.ok) {
+    const t0 = pl0.evalResult.bodies.find((b) => pl0.doc.bodies?.[b.key]?.name === 'dial_ticks')!;
+    const t45 = pl45.evalResult.bodies.find((b) => pl45.doc.bodies?.[b.key]?.name === 'dial_ticks')!;
+    const expected = rotateZ(t0.centroid, [5, 10, 0], 45);
+    assert.ok(Math.hypot(t45.centroid[0] - expected[0], t45.centroid[1] - expected[1], t45.centroid[2] - expected[2]) < 1e-3);
+  }
+  const rtPl45 = verifyBarocadScript(pl45Src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtPl45.ok, true, `planar45 RT failed: ${rtPl45.errors.join('; ')}`);
+  assert.ok((rtPl45.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  const tiltedPlanar = verifyBarocadScript([
+    'cylinder dial r=14 h=5 axis=z at=[0, 0, 10] rot=[25, 0, 40]',
+    'scale_ticks dial face=planar side=top count=12 major_every=3 h=2.0 width=0.3 depth=0.14 mode=decal',
+  ].join('\n'), { strictBrep: true, checkRoundTrip: true });
+  assert.equal(tiltedPlanar.ok, true, `tiltedPlanar failed: ${tiltedPlanar.errors.join('; ')}`);
+  assert.ok((tiltedPlanar.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 4. Curved dial WITHOUT labels still shifts AABB quantitatively under non-symmetry rotation (prevents motion_no_op)
+  const noLbl0 = compileBarocad('cylinder dial r=11 h=7 axis=z rot=[0, 0, 0]\nscale_ticks dial count=24 major_every=6 h=1.8 width=0.25 depth=0.14 mode=decal', { strictBrep: true });
+  const noLbl33 = compileBarocad('cylinder dial r=11 h=7 axis=z rot=[0, 0, 33.3]\nscale_ticks dial count=24 major_every=6 h=1.8 width=0.25 depth=0.14 mode=decal', { strictBrep: true });
+  assert.equal(noLbl0.ok && noLbl33.ok, true);
+  if (noLbl0.ok && noLbl33.ok) {
+    const b0 = noLbl0.evalResult.bodies.find((b) => noLbl0.doc.bodies?.[b.key]?.name === 'dial_ticks')!.mesh.bounds;
+    const b33 = noLbl33.evalResult.bodies.find((b) => noLbl33.doc.bodies?.[b.key]?.name === 'dial_ticks')!.mesh.bounds;
+    const maxAabbDelta = Math.max(
+      Math.abs(b0.min[0] - b33.min[0]), Math.abs(b0.max[0] - b33.max[0]),
+      Math.abs(b0.min[1] - b33.min[1]), Math.abs(b0.max[1] - b33.max[1]),
+    );
+    assert.ok(maxAabbDelta > 1e-3, `expected AABB delta > 1e-3 mm, got ${maxAabbDelta}`);
+  }
+});

@@ -1,11 +1,20 @@
-import { type DocPlane } from '@barocss/cad-model/doc';
+import { type DocPlane, type ModelNode } from '@barocss/cad-model/doc';
 import { type Brep } from '@barocss/cad-model/engine';
 import type { BarocadFaceDirection } from '../types.js';
-import { evalLengthExpr, evalScalarExpr, parseQuotedString } from './parseHelpers.js';
+import {
+  axisAngleToMat3,
+  eulerXYZToMat3,
+  evalLengthExpr,
+  evalScalarExpr,
+  mulMat3,
+  mulMat3Vec3,
+  parseQuotedString,
+} from './parseHelpers.js';
 import {
   VALID_FACE_DIRECTIONS,
   type BodyRecord,
   type GeometryScopeSpec,
+  type Mat3,
   type SliceEvaluatorContext,
 } from './types.js';
 
@@ -44,6 +53,80 @@ function normalize3Arr(v: readonly [number, number, number]): [number, number, n
   return [v[0] / len, v[1] / len, v[2] / len];
 }
 
+export function mulMat3TransposeVec3(
+  m: Mat3,
+  v: readonly [number, number, number],
+): [number, number, number] {
+  return [
+    m[0] * v[0] + m[3] * v[1] + m[6] * v[2],
+    m[1] * v[0] + m[4] * v[1] + m[7] * v[2],
+    m[2] * v[0] + m[5] * v[1] + m[8] * v[2],
+  ];
+}
+
+/**
+ * Composes all ancestor `rotate` nodes affecting a target body into its world-space
+ * 3x3 orientation matrix `R_host` so `scale_ticks` inherits host `rot=` rotations (#5921).
+ */
+export function extractHostRotationMatrix(
+  nodes: readonly ModelNode[],
+  startIdx: number,
+): Mat3 | null {
+  let cur = startIdx;
+  let acc: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  let hasRot = false;
+  const seen = new Set<number>();
+
+  while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+    seen.add(cur);
+    const node = nodes[cur];
+    if (!node) break;
+    if (node.kind === 'rotate') {
+      const ang = typeof node.angle === 'number' && Number.isFinite(node.angle) ? node.angle : 0;
+      if (Math.abs(ang) > 1e-9) {
+        let rMat: Mat3;
+        if (
+          node.axisVector &&
+          typeof node.axisVector[0] === 'number' &&
+          typeof node.axisVector[1] === 'number' &&
+          typeof node.axisVector[2] === 'number' &&
+          Math.hypot(node.axisVector[0], node.axisVector[1], node.axisVector[2]) > 1e-9
+        ) {
+          rMat = axisAngleToMat3(normalize3Arr([node.axisVector[0], node.axisVector[1], node.axisVector[2]]), ang);
+        } else {
+          const rotDeg: [number, number, number] =
+            node.axis === 'x' ? [ang, 0, 0] : node.axis === 'y' ? [0, ang, 0] : [0, 0, ang];
+          rMat = eulerXYZToMat3(rotDeg);
+        }
+        // Outer-to-inner traversal: R_world = R_outer * ... * R_inner.
+        acc = mulMat3(acc, rMat);
+        hasRot = true;
+      }
+      cur = node.parent.node;
+      continue;
+    }
+    if (
+      node.kind === 'translate' ||
+      node.kind === 'fillet' ||
+      node.kind === 'chamfer' ||
+      node.kind === 'hole' ||
+      node.kind === 'shell' ||
+      node.kind === 'draft' ||
+      node.kind === 'offset-face' ||
+      node.kind === 'difference'
+    ) {
+      cur = node.parent.node;
+      continue;
+    }
+    if (node.kind === 'union' || node.kind === 'intersect') {
+      cur = node.left.node;
+      continue;
+    }
+    break;
+  }
+  return hasRot ? acc : null;
+}
+
 function basisForPlanarNormal(n: readonly [number, number, number]): {
   uAxis: [number, number, number];
   vAxis: [number, number, number];
@@ -55,6 +138,28 @@ function basisForPlanarNormal(n: readonly [number, number, number]): {
   }
   const vAxis: [number, number, number] = [0, 0, 1];
   const uAxis = normalize3Arr(cross3Arr(vAxis, n));
+  return { uAxis, vAxis };
+}
+
+function basisForPlanarHost(
+  n: readonly [number, number, number],
+  hostRot: Mat3 | null,
+): { uAxis: [number, number, number]; vAxis: [number, number, number] } {
+  if (!hostRot) return basisForPlanarNormal(n);
+  const nLocal = normalize3Arr(mulMat3TransposeVec3(hostRot, n));
+  const { uAxis: uLocal } = basisForPlanarNormal(nLocal);
+  const uRot = mulMat3Vec3(hostRot, uLocal);
+  const alongN = dot3Arr(uRot, n);
+  const uProj: [number, number, number] = [
+    uRot[0] - alongN * n[0],
+    uRot[1] - alongN * n[1],
+    uRot[2] - alongN * n[2],
+  ];
+  if (Math.hypot(uProj[0], uProj[1], uProj[2]) <= 1e-6) {
+    return basisForPlanarNormal(n);
+  }
+  const uAxis = normalize3Arr(uProj);
+  const vAxis = normalize3Arr(cross3Arr(n, uAxis));
   return { uAxis, vAxis };
 }
 
@@ -172,46 +277,60 @@ export function extractTargetPlanarHost(
   brep: Brep,
   targetId: string,
   side: BarocadFaceDirection,
+  hostRot: Mat3 | null = null,
 ): PlanarHostSpec {
-  const sideVec = SIDE_VECTORS[side];
+  const worldSideVec = SIDE_VECTORS[side];
+  const candidateSideVecs: (readonly [number, number, number])[] = [worldSideVec];
+  if (hostRot) {
+    const rotated = normalize3Arr(mulMat3Vec3(hostRot, worldSideVec));
+    if (dot3Arr(rotated, worldSideVec) < 0.999) {
+      candidateSideVecs.push(rotated);
+    }
+  }
+
+  let matchedSideVec: readonly [number, number, number] = worldSideVec;
   let bestScore = -Infinity;
   let bestMaxRadius = -Infinity;
-  let bestNormal: [number, number, number] = [sideVec[0], sideVec[1], sideVec[2]];
+  let bestNormal: [number, number, number] = [worldSideVec[0], worldSideVec[1], worldSideVec[2]];
   let bestUAxis: [number, number, number] = [1, 0, 0];
   let bestVAxis: [number, number, number] = [0, 1, 0];
   let bestInfo: { avgProj: number; centerU: number; centerV: number; maxRadius: number } | null = null;
 
-  // Compute total body extent along sideVec for engrave depth safety guard.
+  for (const sideVec of candidateSideVecs) {
+    for (const face of brep.faces) {
+      const a = face.analytic;
+      if (!a || a.kind !== 'plane') continue;
+      const n = normalize3Arr([a.normal[0], a.normal[1], a.normal[2]]);
+      const align = dot3Arr(n, sideVec);
+      if (align < 0.98) continue;
+      const { uAxis, vAxis } = basisForPlanarHost(n, hostRot);
+      const info = collectFaceExtentInfo(brep, face, n, uAxis, vAxis);
+      if (!info) continue;
+      const projAlongSide = info.avgProj * align;
+      if (
+        projAlongSide > bestScore + 1e-4 ||
+        (Math.abs(projAlongSide - bestScore) <= 1e-4 && info.maxRadius > bestMaxRadius + 1e-4)
+      ) {
+        matchedSideVec = sideVec;
+        bestScore = projAlongSide;
+        bestMaxRadius = info.maxRadius;
+        bestNormal = n;
+        bestUAxis = uAxis;
+        bestVAxis = vAxis;
+        bestInfo = info;
+      }
+    }
+    if (bestInfo) break;
+  }
+
+  // Compute total body extent along matchedSideVec for engrave depth safety guard.
   let minAlong = Infinity;
   let maxAlong = -Infinity;
   for (const v of brep.vertices) {
     const p = v.point;
-    const d = p[0] * sideVec[0] + p[1] * sideVec[1] + p[2] * sideVec[2];
+    const d = p[0] * matchedSideVec[0] + p[1] * matchedSideVec[1] + p[2] * matchedSideVec[2];
     if (d < minAlong) minAlong = d;
     if (d > maxAlong) maxAlong = d;
-  }
-
-  for (const face of brep.faces) {
-    const a = face.analytic;
-    if (!a || a.kind !== 'plane') continue;
-    const n = normalize3Arr([a.normal[0], a.normal[1], a.normal[2]]);
-    const align = dot3Arr(n, sideVec);
-    if (align < 0.98) continue;
-    const { uAxis, vAxis } = basisForPlanarNormal(n);
-    const info = collectFaceExtentInfo(brep, face, n, uAxis, vAxis);
-    if (!info) continue;
-    const projAlongSide = info.avgProj * align;
-    if (
-      projAlongSide > bestScore + 1e-4 ||
-      (Math.abs(projAlongSide - bestScore) <= 1e-4 && info.maxRadius > bestMaxRadius + 1e-4)
-    ) {
-      bestScore = projAlongSide;
-      bestMaxRadius = info.maxRadius;
-      bestNormal = n;
-      bestUAxis = uAxis;
-      bestVAxis = vAxis;
-      bestInfo = info;
-    }
   }
 
   if (!bestInfo) {
@@ -486,7 +605,8 @@ export function emitPlanarScaleTicks(params: {
   if (!VALID_FACE_DIRECTIONS.has(sideRaw)) {
     throw new Error(`scale_ticks face=planar side must be top | bottom | front | back | left | right (got ${kv.side})`);
   }
-  const pHost = extractTargetPlanarHost(brep, targetId, sideRaw);
+  const hostRot = extractHostRotationMatrix(ctx.nodes, targetRec.nodeIdx);
+  const pHost = extractTargetPlanarHost(brep, targetId, sideRaw, hostRot);
   const rRaw = kv.r ?? kv.radius;
   const outerR = rRaw !== undefined
     ? evalLengthExpr(rRaw, env, 'scale_ticks r')
