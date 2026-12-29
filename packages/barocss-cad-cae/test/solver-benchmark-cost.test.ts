@@ -253,4 +253,48 @@ test('fail-closed guards: reject NaN/negative inputs, duplicate/empty case IDs, 
     () => runSolverBenchmarkSuite({ customCases: [{ ...dummyCustom, id: 'ok-id', relativeTolerancePct: -1 }] }),
     err => isSolverBenchmarkError(err, 'SOLVER_BENCHMARK_INVALID_INPUT'),
   );
+
+  // R2 regression #1: tiny/fast calibrated profile must still guarantee min <= median <= max on BOTH runtimeMs and costUsd.
+  const tinyEst = estimateSolverExecutionCost({
+    solverKind: 'thermal-conduction-3d',
+    cellCount: 1,
+    dofCount: 1,
+    iterations: 1,
+    uncertaintyFactor: 5.0,
+    calibration: {
+      'thermal-conduction-3d': {
+        baseOverheadMs: 0,
+        usPerMeshCell: 0,
+        usPerCellIter: 0.001,
+        usPerDofPow15: 0,
+        baseSlackMs: 0,
+      },
+    },
+  });
+  assert.ok(tinyEst.runtimeMs.min <= tinyEst.runtimeMs.median, `Expected min (${tinyEst.runtimeMs.min}) <= median (${tinyEst.runtimeMs.median})`);
+  assert.ok(tinyEst.runtimeMs.median <= tinyEst.runtimeMs.max, `Expected median (${tinyEst.runtimeMs.median}) <= max (${tinyEst.runtimeMs.max})`);
+  assert.ok(tinyEst.costUsd.min <= tinyEst.costUsd.expected);
+  assert.ok(tinyEst.costUsd.expected <= tinyEst.costUsd.max);
+
+  // R2 regression #2: malformed public-entrypoint inputs throw typed SolverBenchmarkError (never raw TypeError).
+  const validRep = runSolverBenchmarkSuite({ caseIds: ['thermal-1d-conduction-wall-v1'], trials: 1, warmupTrials: 0 });
+  for (const badReport of [
+    null,
+    { ...validRep, results: [null] },
+    { ...validRep, results: [{ ...validRep.results[0], solverKind: 'bogus' }] },
+    { ...validRep, hardware: undefined },
+  ]) {
+    assert.throws(
+      () => calibrateSolverCostModel(badReport as never),
+      err => err instanceof SolverBenchmarkError && isSolverBenchmarkError(err, 'SOLVER_BENCHMARK_INVALID_INPUT'),
+    );
+  }
+  assert.throws(
+    () => formatSolverBenchmarkReport(null as never),
+    err => err instanceof SolverBenchmarkError && isSolverBenchmarkError(err, 'SOLVER_BENCHMARK_INVALID_INPUT'),
+  );
+  assert.throws(
+    () => runSolverBenchmarkSuite({ clock: 'not-a-fn' as never }),
+    err => err instanceof SolverBenchmarkError && isSolverBenchmarkError(err, 'SOLVER_BENCHMARK_INVALID_INPUT'),
+  );
 });

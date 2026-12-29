@@ -640,7 +640,7 @@ export function estimateSolverExecutionCost(
   const estimatedSolveMs = loadSteps * (iterSolveMs + dofSolveMs);
   const medianMs = profile.baseOverheadMs + estimatedMeshMs + estimatedSolveMs;
 
-  const minMs = Math.max(0.005, medianMs / uncertaintyFactor);
+  const minMs = Math.min(medianMs, Math.max(0.005, medianMs / uncertaintyFactor));
   const maxMs = medianMs * uncertaintyFactor + profile.baseSlackMs;
 
   const toCost = (ms: number) => pricing.fixedRequestFeeUsd + (ms / 1000) * pricing.usdPerCpuSecond;
@@ -679,18 +679,39 @@ export function calibrateSolverCostModel(
   report: SolverBenchmarkReport,
   options?: { readonly baseSlackMs?: number },
 ): Readonly<Partial<Record<BenchmarkSolverKind, SolverCostCalibrationProfile>>> {
-  if (!report || !Array.isArray(report.results)) {
-    throw new SolverBenchmarkError('SOLVER_BENCHMARK_INVALID_INPUT', 'calibrateSolverCostModel requires a valid SolverBenchmarkReport.');
+  assertPlainObject(report, 'SOLVER_BENCHMARK_INVALID_INPUT', 'calibrateSolverCostModel requires a valid SolverBenchmarkReport.');
+  if (!Array.isArray(report.results)) {
+    throw new SolverBenchmarkError('SOLVER_BENCHMARK_INVALID_INPUT', 'calibrateSolverCostModel requires report.results array.');
+  }
+  if (!isPlainObject(report.hardware) || typeof report.hardware.runtime !== 'string' || !report.hardware.runtime.trim()) {
+    throw new SolverBenchmarkError('SOLVER_BENCHMARK_INVALID_INPUT', 'calibrateSolverCostModel requires report.hardware with a non-empty runtime.');
+  }
+  if (typeof report.suiteVersion !== 'string' || !report.suiteVersion.trim()) {
+    throw new SolverBenchmarkError('SOLVER_BENCHMARK_INVALID_INPUT', 'calibrateSolverCostModel requires report.suiteVersion.');
+  }
+  if (options !== undefined) {
+    assertPlainObject(options, 'SOLVER_BENCHMARK_INVALID_INPUT', 'calibrateSolverCostModel options must be an object.');
+    assertSafeKeys(options, 'calibrateSolverCostModel.options');
   }
   const slackOverride = options?.baseSlackMs !== undefined
     ? requireNonNegativeFinite(options.baseSlackMs, 'options.baseSlackMs')
     : undefined;
 
   const byKind = new Map<BenchmarkSolverKind, SolverBenchmarkCaseResult[]>();
-  for (const res of report.results) {
-    const list = byKind.get(res.solverKind) ?? [];
+  for (let i = 0; i < report.results.length; i++) {
+    const res = report.results[i];
+    assertPlainObject(res, 'SOLVER_BENCHMARK_INVALID_INPUT', `report.results[${i}] must be an object.`);
+    const kind = assertValidSolverKind(res.solverKind, `report.results[${i}].solverKind`);
+    if (!isPlainObject(res.timing)) {
+      throw new SolverBenchmarkError('SOLVER_BENCHMARK_INVALID_INPUT', `report.results[${i}].timing must be an object.`);
+    }
+    requireNonNegativeFinite(res.timing.medianMeshGenerationMs, `report.results[${i}].timing.medianMeshGenerationMs`);
+    requireNonNegativeFinite(res.timing.medianSolveOnlyMs, `report.results[${i}].timing.medianSolveOnlyMs`);
+    requirePositiveInt(res.cellCount, `report.results[${i}].cellCount`);
+    requireNonNegativeFinite(res.actualIterations, `report.results[${i}].actualIterations`);
+    const list = byKind.get(kind) ?? [];
     list.push(res);
-    byKind.set(res.solverKind, list);
+    byKind.set(kind, list);
   }
 
   const out: Partial<Record<BenchmarkSolverKind, SolverCostCalibrationProfile>> = {};
@@ -1031,6 +1052,9 @@ export function runSolverBenchmarkSuite(
     assertSafeKeys(options.hardware, 'hardware');
   }
   const hardware: SolverBenchmarkHardwareInfo = options.hardware ?? detectHardwareInfo();
+  if (options.clock !== undefined && typeof options.clock !== 'function') {
+    throw new SolverBenchmarkError('SOLVER_BENCHMARK_INVALID_INPUT', 'clock must be a function returning milliseconds.');
+  }
   const nowMs = options.clock ?? (() => performance.now());
 
   // Validate excludeCaseReasons upfront (prevent silent dropping without rationale & prototype keys).
@@ -1344,6 +1368,19 @@ function mdCell(text: string): string {
 }
 
 export function formatSolverBenchmarkReport(report: SolverBenchmarkReport): string {
+  assertPlainObject(report, 'SOLVER_BENCHMARK_INVALID_INPUT', 'formatSolverBenchmarkReport requires a valid SolverBenchmarkReport object.');
+  if (
+    !isPlainObject(report.hardware)
+    || !isPlainObject(report.pricing)
+    || !isPlainObject(report.summary)
+    || !Array.isArray(report.results)
+    || !Array.isArray(report.excludedCases)
+  ) {
+    throw new SolverBenchmarkError(
+      'SOLVER_BENCHMARK_INVALID_INPUT',
+      'formatSolverBenchmarkReport requires hardware, pricing, summary, results[], and excludedCases[].',
+    );
+  }
   const lines: string[] = [];
   lines.push(`# BaroCSS CAE Solver Benchmark & Cost Transparency Report (${report.releaseTag})`);
   lines.push('');
