@@ -73,6 +73,7 @@ import { filletOpenSheetEdges } from './open-sheet-fillet.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
+import { tryBuildCreasedSeamConvexRing } from './creased-seam-ring.js';
 import { makeDiagnostic } from '../core/barocss-error.js';
 
 export { guardTangentEdges, supportsQuarterRimFillet, type FilletContinuity, type FilletCornerMode, type FinishOptions };
@@ -706,6 +707,21 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       item => isStraightCurve(item.e.curve) && usesOf.get(item.e.id)!.every(u => u.geometry.kind === 'plane'),
     );
     const noCliffs = options.overflow === 'none' || (!allowCliff && !!radiiHere && isAllStraightPlanar);
+    // Fast-path: closed multi-patch convex loops meeting a single shared planar cap with a subtle
+    // sub-rim crease along vertical seams would otherwise spend seconds refining to 4096 stations
+    // in `generalRing` before failing `[APPROX_TOLERANCE_NOT_MET]`.
+    if (
+      loop && kind === 'fillet' && !radiiHere && !options.shape && clips.length === 0 && !rolls && loop.length >= 3
+      && loop.some(l => (usesOf.get(l.e.id) ?? []).some(u => u.geometry.kind === 'other'))
+    ) {
+      const bridged = tryBuildCreasedSeamConvexRing(body, loop, usesOf, size, id, scaleMM);
+      if (bridged) {
+        rings.unshift(bridged);
+        reports?.push(bridged.report);
+        for (const e of comp) handled.add(e.id);
+        continue;
+      }
+    }
     const ring = generalRing(body, (loop ?? open)!, usesOf, ends, size, id, scaleMM, {
       closed: !!loop, past, cornerOf, radii: radiiHere, clipped, shape: options.shape, endTangents, quarterSweepContact: quarterRim,
       ...(noCliffs ? { noCliffs: true } : {}),

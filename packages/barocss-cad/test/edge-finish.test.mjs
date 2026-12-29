@@ -375,3 +375,41 @@ test('cone top chamfer: the existing plane-cylinder and box chamfer paths retain
   assert.ok(near(volume(flat), 1000 - 20 / 2, 1e-9));
   assert.deepEqual(box, boxBefore);
 });
+
+test('#5896: 3-section smooth loft + shell outer top rim fillet succeeds watertight across creased vertical seams', async () => {
+  const { evaluateCadPart, tessellateBrep } = await import('../dist/index.js');
+  const makeRoundedRect = (w, h, r) => [
+    { kind: 'line', start: [-w / 2 + r, -h / 2] },
+    { kind: 'arc', start: [w / 2 - r, -h / 2], center: [w / 2 - r, -h / 2 + r], direction: 'ccw' },
+    { kind: 'line', start: [w / 2, -h / 2 + r] },
+    { kind: 'arc', start: [w / 2, h / 2 - r], center: [w / 2 - r, h / 2 - r], direction: 'ccw' },
+    { kind: 'line', start: [w / 2 - r, h / 2] },
+    { kind: 'arc', start: [-w / 2 + r, h / 2], center: [-w / 2 + r, h / 2 - r], direction: 'ccw' },
+    { kind: 'line', start: [-w / 2, h / 2 - r] },
+    { kind: 'arc', start: [-w / 2, -h / 2 + r], center: [-w / 2 + r, -h / 2 + r], direction: 'ccw' },
+  ];
+  const baseFeatures = [
+    { id: 'a', kind: 'sketch', profile: 'loop', segments: makeRoundedRect(60, 40, 8) },
+    { id: 'b', kind: 'sketch', profile: 'loop', segments: makeRoundedRect(48, 34, 6) },
+    { id: 'c', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 14 },
+    { id: 'lf', kind: 'loft', sections: [{ sketch: 'a', z: 0 }, { sketch: 'b', z: 25 }, { sketch: 'c', z: 50 }], smooth: true },
+    { id: 'sh', kind: 'shell', target: 'lf', open: ['lf.top'], thickness: 2.5 },
+  ];
+  const baseBrep = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: baseFeatures }).outputs.at(-1).brep;
+  const baseVol = volume(baseBrep);
+  const outerTopEdges = baseBrep.edges
+    .filter(e => e.name?.startsWith('lf.side') && e.name?.includes('sh.open.top'))
+    .map(e => e.name);
+  assert.equal(outerTopEdges.length, 8, `expected 8 outer top rim edges, got ${outerTopEdges.length}`);
+
+  for (const [rVal, minCut, maxCut] of [[0.85, 4.5, 6.5], [1.0, 6.5, 9.0]]) {
+    const out = finishBrepEdges(baseBrep, outerTopEdges, rVal, 'fillet', `f_${String(rVal).replace('.', '_')}`);
+    const chk = checkBrep(out, { strict: true });
+    assert.equal(chk.valid, true, `r=${rVal}: strict B-Rep failed: ${chk.issues.join('; ')}`);
+    assert.ok(watertight(out), `r=${rVal}: result must be watertight`);
+    const cut = baseVol - volume(out);
+    assert.ok(cut > minCut && cut < maxCut, `r=${rVal}: unexpected filleted rim cut ${cut.toFixed(3)} mm^3`);
+    const mesh = tessellateBrep(out, { segmentsPerQuarter: 32 });
+    assert.ok(mesh.positions.length > 0 && mesh.indices.length > 0, `r=${rVal}: spq=32 tessellation must succeed`);
+  }
+});

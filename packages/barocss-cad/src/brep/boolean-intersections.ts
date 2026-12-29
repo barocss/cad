@@ -817,6 +817,130 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
   };
   const same = (g: GFace, into: GFace) => { for (const ring of regionRings(g.region)) for (const seg of ring) into.cuts.push(curve2(into, curve3Of(g, seg, tol), tol)); };
   const A = fa.surf, B = fb.surf;
+  // Exact convex-hull plane-slab vs trimmed planar region cull: for a rational NURBS surface of
+  // degree (p, q) with strictly positive weights, every surface point lies inside the convex hull
+  // of one of its local (p+1) x (q+1) active control-point blocks. If every block's plane-slab
+  // 2D bounding box contains no vertex of `planeFace.region`, crosses none of its boundary
+  // segments, and its center lies outside `planeFace.region`, then by the Jordan curve theorem
+  // the two trimmed faces are strictly disjoint and marching can be skipped without approximation.
+  const planeSlabClearOfRegion = (planeFace: GFace, nurbs: Nurbs): boolean => {
+    if (planeFace.surf.kind !== 'plane') return false;
+    const pl = planeFace.surf;
+    const S = nurbs.S;
+    const cps = S.controlPoints, ws = S.weights;
+    const nU = cps.length, nV = cps[0]?.length ?? 0;
+    const pDeg = S.degreeU, qDeg = S.degreeV;
+    if (nU <= pDeg || nV <= qDeg) return false;
+    const slabTol = Math.max(broadPhasePadTol, tol);
+    const ds = new Float64Array(nU * nV);
+    for (let i = 0; i < nU; i++) {
+      const row = cps[i], wRow = ws?.[i];
+      for (let j = 0; j < nV; j++) {
+        if (wRow && (!Number.isFinite(wRow[j]) || !(wRow[j] > 0))) return false;
+        const pt = row[j];
+        const d = (pt[0] - pl.o[0]) * pl.n[0] + (pt[1] - pl.o[1]) * pl.n[1] + (pt[2] - pl.o[2]) * pl.n[2];
+        if (!Number.isFinite(d)) return false;
+        ds[i * nV + j] = d;
+      }
+    }
+    const pad = Math.max(curveSnapTol, tol) * 2;
+    const rings = regionRings(planeFace.region);
+    const segList: CurveSegment2[] = [];
+    for (let ri = 0; ri < rings.length; ri++) {
+      const ring = rings[ri];
+      for (let si = 0; si < ring.length; si++) segList.push(ring[si]);
+    }
+    const nSegs = segList.length;
+    const segBoxes = new Float64Array(nSegs * 4);
+    const segP0 = new Float64Array(nSegs * 2);
+    const sb = new Float64Array(4);
+    let rMinU = Infinity, rMaxU = -Infinity, rMinV = Infinity, rMaxV = -Infinity;
+    for (let si = 0; si < nSegs; si++) {
+      const seg = segList[si];
+      boxInto(seg, sb);
+      const b4 = si * 4;
+      segBoxes[b4] = sb[0]; segBoxes[b4 + 1] = sb[1]; segBoxes[b4 + 2] = sb[2]; segBoxes[b4 + 3] = sb[3];
+      if (sb[0] < rMinU) rMinU = sb[0]; if (sb[1] < rMinV) rMinV = sb[1];
+      if (sb[2] > rMaxU) rMaxU = sb[2]; if (sb[3] > rMaxV) rMaxV = sb[3];
+      const p0 = segAtAny(seg, 0);
+      segP0[si * 2] = p0[0]; segP0[si * 2 + 1] = p0[1];
+    }
+    const negPts: P3[] = [], negD: number[] = [], inPts: P3[] = [], inD: number[] = [], posPts: P3[] = [], posD: number[] = [];
+    for (let i0 = 0; i0 <= nU - 1 - pDeg; i0++) {
+      for (let j0 = 0; j0 <= nV - 1 - qDeg; j0++) {
+        negPts.length = 0; negD.length = 0; inPts.length = 0; inD.length = 0; posPts.length = 0; posD.length = 0;
+        let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+        let nonFinite = false;
+        const addPt = (x: number, y: number, z: number) => {
+          const dx = x - pl.o[0], dy = y - pl.o[1], dz = z - pl.o[2];
+          const u = dx * pl.e1[0] + dy * pl.e1[1] + dz * pl.e1[2];
+          const v = dx * pl.e2[0] + dy * pl.e2[1] + dz * pl.e2[2];
+          if (!Number.isFinite(u) || !Number.isFinite(v)) { nonFinite = true; return; }
+          if (u < u0) u0 = u; if (u > u1) u1 = u;
+          if (v < v0) v0 = v; if (v > v1) v1 = v;
+        };
+        for (let i = i0; i <= i0 + pDeg; i++) {
+          const row = cps[i];
+          for (let j = j0; j <= j0 + qDeg; j++) {
+            const d = ds[i * nV + j], pt = row[j];
+            if (d < -slabTol) { negPts.push(pt); negD.push(d); }
+            else if (d > slabTol) { posPts.push(pt); posD.push(d); }
+            else { inPts.push(pt); inD.push(d); addPt(pt[0], pt[1], pt[2]); }
+          }
+        }
+        if (negPts.length * posPts.length + negPts.length * inPts.length + inPts.length * posPts.length > 256) return false;
+        // Exact vertices of conv(V_- ∪ V_0 ∪ V_+) ∩ {|d| <= slabTol}:
+        // V_0 (already added above), V_- × V_+ at d = ±slabTol, V_- × V_0 at d = -slabTol, V_0 × V_+ at d = +slabTol.
+        for (let aIdx = 0; aIdx < negPts.length; aIdx++) {
+          const a = negPts[aIdx], da = negD[aIdx];
+          for (let bIdx = 0; bIdx < posPts.length; bIdx++) {
+            const b = posPts[bIdx], db = posD[bIdx], denom = db - da;
+            if (!(denom > 0)) continue;
+            const tLo = (-slabTol - da) / denom, tHi = (slabTol - da) / denom;
+            addPt(a[0] + tLo * (b[0] - a[0]), a[1] + tLo * (b[1] - a[1]), a[2] + tLo * (b[2] - a[2]));
+            addPt(a[0] + tHi * (b[0] - a[0]), a[1] + tHi * (b[1] - a[1]), a[2] + tHi * (b[2] - a[2]));
+          }
+          for (let cIdx = 0; cIdx < inPts.length; cIdx++) {
+            const c = inPts[cIdx], dc = inD[cIdx], denom = dc - da;
+            if (!(denom > 0)) continue;
+            const tLo = (-slabTol - da) / denom;
+            addPt(a[0] + tLo * (c[0] - a[0]), a[1] + tLo * (c[1] - a[1]), a[2] + tLo * (c[2] - a[2]));
+          }
+        }
+        for (let cIdx = 0; cIdx < inPts.length; cIdx++) {
+          const c = inPts[cIdx], dc = inD[cIdx];
+          for (let bIdx = 0; bIdx < posPts.length; bIdx++) {
+            const b = posPts[bIdx], db = posD[bIdx], denom = db - dc;
+            if (!(denom > 0)) continue;
+            const tHi = (slabTol - dc) / denom;
+            addPt(c[0] + tHi * (b[0] - c[0]), c[1] + tHi * (b[1] - c[1]), c[2] + tHi * (b[2] - c[2]));
+          }
+        }
+        if (nonFinite) return false;
+        if (!Number.isFinite(u0)) continue;
+        u0 -= pad; u1 += pad; v0 -= pad; v1 += pad;
+        if (u1 < rMinU || u0 > rMaxU || v1 < rMinV || v0 > rMaxV) continue;
+        const edges: CurveSegment2[] = [
+          lineSeg2([u0, v0], [u1, v0]),
+          lineSeg2([u1, v0], [u1, v1]),
+          lineSeg2([u1, v1], [u0, v1]),
+          lineSeg2([u0, v1], [u0, v0]),
+        ];
+        for (let si = 0; si < nSegs; si++) {
+          const b4 = si * 4;
+          if (segBoxes[b4 + 2] < u0 || segBoxes[b4] > u1 || segBoxes[b4 + 3] < v0 || segBoxes[b4 + 1] > v1) continue;
+          const p0x = segP0[si * 2], p0y = segP0[si * 2 + 1];
+          if (p0x >= u0 && p0x <= u1 && p0y >= v0 && p0y <= v1) return false;
+          const seg = segList[si];
+          for (let ei = 0; ei < 4; ei++) {
+            if (intersectSegments(edges[ei], seg, curveSnapTol).length > 0) return false;
+          }
+        }
+        if (locateInRegion([(u0 + u1) * 0.5, (v0 + v1) * 0.5], planeFace.region, curveSnapTol) !== 'out') return false;
+      }
+    }
+    return true;
+  };
   // General surfaces (and degenerate cylinder pairs): march the intersection over both faces' domain
   // boxes, then clip as any curve.
   const march = (): void => {
@@ -825,6 +949,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     // by broadPhasePadTol lies clear of it (the patch lies in their hull), so nothing here can find a point on both: no
     // edge on the other surface, no seed, no traced chain. The march is skipped.)
     if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol)) || (A.kind === 'nurbs' && B.kind === 'nurbs' && nurbsHullsSeparated(A, B, broadPhasePadTol))) return;
+    if ((A.kind === 'plane' && B.kind === 'nurbs' && planeSlabClearOfRegion(fa, B)) || (B.kind === 'plane' && A.kind === 'nurbs' && planeSlabClearOfRegion(fb, A))) return;
     const box = (f: GFace): [XY, XY] => { const kept = marchBoxes.get(f); if (kept) return kept; const xs: number[] = [], ys: number[] = [];
       for (const ring of regionRings(f.region)) for (const g of ring) for (let i = 0; i <= 8; i++) { const q = segAtAny(g, i / 8); xs.push(q[0]); ys.push(q[1]); }
       const minX = minOf(xs), maxX = maxOf(xs), minY = minOf(ys), maxY = maxOf(ys);
@@ -927,7 +1052,14 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
             const rawK = curve3Of(f, seg, tol);
             let hasNear = false;
             for (let si = 0; si <= nGrazeSamples; si++) {
-              const d = offSurface(g, pointOf(rawK, si / nGrazeSamples), grazeSearchTol);
+              const pt = pointOf(rawK, si / nGrazeSamples);
+              if (pt[0] < g.min[0] - grazeSearchTol || pt[0] > g.max[0] + grazeSearchTol
+                || pt[1] < g.min[1] - grazeSearchTol || pt[1] > g.max[1] + grazeSearchTol
+                || pt[2] < g.min[2] - grazeSearchTol || pt[2] > g.max[2] + grazeSearchTol) {
+                ds[si] = Infinity;
+                continue;
+              }
+              const d = offSurface(g, pt, grazeSearchTol);
               ds[si] = d;
               if (d <= grazeSearchTol) hasNear = true;
             }

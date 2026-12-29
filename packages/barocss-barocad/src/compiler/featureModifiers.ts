@@ -1,4 +1,4 @@
-import type { LoftSection, ModelNode } from '@barocss/cad-model/doc';
+import type { LoftSection, ModelNode, Side } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
   axisPlane,
@@ -19,6 +19,7 @@ import {
   type PersistentRefMatchResult,
 } from './edgeKeyMatching.js';
 import { filterTargetEdges } from './pathAndSweepBuilders.js';
+import { applySelectiveEdgeFinishFallback } from './selectiveEdgeFinish.js';
 import { buildOffsetAnalyticSectionSketch } from './sketchBuilders.js';
 import {
   isGuaranteedSafeInteriorBoxHole,
@@ -753,23 +754,47 @@ export function tryEmitBodyModifierStatement(
         );
       }
     } else {
-      const edgeNode: ModelNode = op === 'fillet'
-        ? {
-            kind: 'fillet',
-            parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
-            edges: edgeNames,
-            radius: val,
-            ...(continuity ? { continuity } : {}),
-            ...(corner ? { corner } : {}),
-            ...(cornerSolution ? { cornerSolution } : {}),
-            ...(setback !== undefined ? { setback } : {}),
-          }
-        : { kind: 'chamfer', parent: { node: target.nodeIdx, side: target.side ?? 'solid' }, edges: edgeNames, distance: val };
+      const makeEdgeNode = (parentNodeIdx: number, parentSide: Side, edges: string[]): ModelNode => (
+        op === 'fillet'
+          ? {
+              kind: 'fillet',
+              parent: { node: parentNodeIdx, side: parentSide },
+              edges,
+              radius: val,
+              ...(continuity ? { continuity } : {}),
+              ...(corner ? { corner } : {}),
+              ...(cornerSolution ? { cornerSolution } : {}),
+              ...(setback !== undefined ? { setback } : {}),
+            }
+          : { kind: 'chamfer', parent: { node: parentNodeIdx, side: parentSide }, edges, distance: val }
+      );
+      const edgeNode = makeEdgeNode(target.nodeIdx, target.side ?? 'solid', edgeNames);
       const tryRes = ctx.tryExtraNodeSlice(edgeNode);
       if (tryRes.ok) {
         localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(edgeNode), side: 'solid', loftMeta: undefined });
       } else if (isStrictG2) {
         throw new Error(`fillet G2 failed on "${targetId}": ${tryRes.errorMessage}`);
+      } else if (!explicitEdgeKeys && edgeNames.length > 1) {
+        const fallback = applySelectiveEdgeFinishFallback(
+          ctx,
+          target.nodeIdx,
+          target.side ?? 'solid',
+          slice.body.mesh,
+          edgeNames,
+          edgeFilter,
+          makeEdgeNode,
+        );
+        if (fallback.committed) {
+          localBodies.set(targetId, { ...target, nodeIdx: fallback.nodeIdx, side: 'solid', loftMeta: undefined });
+          if (fallback.skippedCount > 0) {
+            const detail = fallback.firstSkipError ?? tryRes.errorMessage;
+            ctx.warnings.push(
+              `Line ${lineNo}: partially applied ${op} on "${targetId}" (${fallback.appliedCount}/${edgeNames.length} edges; skipped ${fallback.skippedCount}: ${detail})`,
+            );
+          }
+        } else {
+          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage})`);
+        }
       } else {
         ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage})`);
       }

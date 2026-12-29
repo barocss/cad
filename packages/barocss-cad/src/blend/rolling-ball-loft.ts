@@ -81,7 +81,7 @@ export interface LoftReport { readonly stations: number; readonly patches: numbe
  * planes): five faces a patch, `${id}.face` the fillet's, `${id}.tool` the rest. `breaks`: lofted indices where the
  * patches break (where the contacts cross seams; an open loft's start is one).
  */
-export function loftTool(sections: readonly Section[], id: string, breaks: readonly number[] = [0], closed = true): { brep: Brep; report: LoftReport; contactFaces: string[]; contactStations: number[]; patchDeviations: number[] } {
+export function loftTool(sections: readonly Section[], id: string, breaks: readonly number[] = [0], closed = true, maxSpansPerPatch?: number): { brep: Brep; report: LoftReport; contactFaces: string[]; contactStations: number[]; patchDeviations: number[] } {
   const N = sections.length;
   if (closed ? N % 2 || N < 8 : N % 2 === 0 || N < 5) brepInput(`rolling ball: ${closed ? 'an even' : 'an odd'} count of at least ${closed ? 8 : 5} stations`);
   const used = sections.filter((_, i) => i % 2 === 0), between = sections.filter((_, i) => i % 2 === 1), n = used.length;
@@ -93,7 +93,7 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   // Patches: between the breaks, each cut into pieces of at most `per` spans; an open loft ends at its last station.
   // Linear-section (chamfer) strips use wider multi-span patches (up to 48 spans) to keep multi-patch Boolean face
   // counts compact without relaxing contact/section tolerance (#5438).
-  const per = used[0].linear ? 96 : 13, cuts = [...new Set(closed ? breaks : [0, ...breaks])].filter(c => closed || (c >= 0 && c < n - 1)).sort((x, y) => x - y), bounds: number[] = [];
+  const per = maxSpansPerPatch ?? (used[0].linear ? 96 : 13), cuts = [...new Set(closed ? breaks : [0, ...breaks])].filter(c => closed || (c >= 0 && c < n - 1)).sort((x, y) => x - y), bounds: number[] = [];
   const end = closed ? cuts[0] + n : n - 1;
   for (let k = 0; k < cuts.length; k++) {
     const x = cuts[k], y = k + 1 < cuts.length ? cuts[k + 1] : end, pieces = Math.ceil((y - x) / per);

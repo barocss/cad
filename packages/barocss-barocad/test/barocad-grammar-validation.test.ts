@@ -3932,3 +3932,44 @@ test('batch diagnostics & prompt accuracy (#5918, #5940, #5954, #5953, #5960)', 
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} exceeds 30400`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('#5897, #5896, #5832 diagnostics: edge-length cap, APPROX_TOLERANCE_NOT_MET, max radius span, and partial fillet warning', () => {
+  // 1. #5897: "of a 0.4 mm edge" must suggest <= 0.16 mm (<= 40% of 0.4 mm), NEVER reduce_50 (0.75 mm > 0.4 mm)
+  const shortEdgeDiag = classifyBarocadWarning(
+    'Line 8: skipped fillet on "housing" ([n5] edge n2.floor#1|n4.rib1.r1.side0: a fillet of 1.5 mm does not fit (the corner needs 1.5 mm of a 0.4 mm edge))',
+    { statement: 'fillet housing r=1.5 edges=concave' },
+  );
+  assert.equal(shortEdgeDiag.kind, 'geometry_refused');
+  assert.equal(shortEdgeDiag.severity, 'warning');
+  assert.equal(shortEdgeDiag.remediation?.action, 'adjust_value');
+  assert.equal(shortEdgeDiag.remediation?.parameter, 'r');
+  assert.ok((shortEdgeDiag.remediation?.suggestedValue ?? Infinity) <= 0.16, `expected <= 0.16, got ${shortEdgeDiag.remediation?.suggestedValue}`);
+  assert.match(shortEdgeDiag.remediation?.hint ?? '', /0\.4 mm/);
+
+  // 2. #5896: [APPROX_TOLERANCE_NOT_MET] must classify as adjust_value with surface/seam hint (never blind reduce_50)
+  const approxDiag = classifyBarocadWarning(
+    'Line 10: skipped fillet on "body_l" ([n9] [APPROX_TOLERANCE_NOT_MET] edge n3.side0|n3.top: the fillet\'s lofted contacts stay over 2.5e-7 mm off their faces (or its sections over 0.00001 mm off the true ones) at 4096 stations)',
+    { statement: 'fillet body_l r=1.0 edges=top' },
+  );
+  assert.equal(approxDiag.kind, 'geometry_refused');
+  assert.equal(approxDiag.severity, 'warning');
+  assert.equal(approxDiag.remediation?.action, 'adjust_value');
+  assert.match(approxDiag.remediation?.hint ?? '', /multi-patch|seam|surface/i);
+
+  // 3. #5832: "max radius 1.3 mm" face-span refusal suggests <= 1.17 mm (90% of 1.3 mm)
+  const maxSpanDiag = classifyBarocadWarning(
+    'Line 12: skipped fillet on "split_clamp" ([n11] [RADIUS_EXCEEDS_FACE] edges n3.bottom|n3.side0 and n3.bottom|n3.side2 on face n3.bottom: fillet 1.5 mm exceeds available face span (max radius 1.3 mm))',
+    { statement: 'fillet split_clamp r=1.5 edges=concave' },
+  );
+  assert.equal(maxSpanDiag.kind, 'geometry_refused');
+  assert.equal(maxSpanDiag.remediation?.action, 'adjust_value');
+  assert.ok((maxSpanDiag.remediation?.suggestedValue ?? Infinity) <= 1.2, `expected <= 1.2, got ${maxSpanDiag.remediation?.suggestedValue}`);
+
+  // 4. Partial application warning classifies cleanly as geometry_refused warning (never info or syntax_error)
+  const partialDiag = classifyBarocadWarning(
+    'Line 9: partially applied fillet on "split_clamp" (5/6 edges; skipped 1: [n13] [RADIUS_EXCEEDS_FACE] edge n1.side2#1|n8.side2#3: a fillet of 1 mm reaches 1.70261° into face n1.side2#1, which reaches only 0.084323° across the edge)',
+    { statement: 'fillet split_clamp r=1.0 edges=concave' },
+  );
+  assert.equal(partialDiag.kind, 'geometry_refused');
+  assert.equal(partialDiag.severity, 'warning');
+});

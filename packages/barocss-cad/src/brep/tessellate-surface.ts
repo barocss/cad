@@ -122,17 +122,41 @@ function newtonUV(x: Inversion, startA: number, startB: number, px: number, py: 
     const det = g11 * g22 - g12 * g12;
     if (Math.abs(det) < 1e-300) break;
     const rx = px - qx, ry = py - qy, rz = pz - qz;
+    const curD2 = rx * rx + ry * ry + rz * rz;
     const r1 = rx * sux + ry * suy + rz * suz;
     const r2 = rx * svx + ry * svy + rz * svz;
     const stepA = (r1 * g22 - r2 * g12) / det, stepB = (g11 * r2 - g12 * r1) / det;
-    a = Math.min(u1, Math.max(u0, a + stepA)); b = Math.min(v1, Math.max(v0, b + stepB));
-    if (Math.abs(stepA) < tolU && Math.abs(stepB) < tolV) break;
+    let na = Math.min(u1, Math.max(u0, a + stepA)), nb = Math.min(v1, Math.max(v0, b + stepB));
+    atInto(na, nb, _p0);
+    let nD2 = (px - _p0[0]) ** 2 + (py - _p0[1]) ** 2 + (pz - _p0[2]) ** 2;
+    if (nD2 > curD2) {
+      let lam = 0.5;
+      for (let ls = 0; ls < 12 && nD2 > curD2; ls++, lam *= 0.5) {
+        na = Math.min(u1, Math.max(u0, a + lam * stepA));
+        nb = Math.min(v1, Math.max(v0, b + lam * stepB));
+        atInto(na, nb, _p0);
+        nD2 = (px - _p0[0]) ** 2 + (py - _p0[1]) ** 2 + (pz - _p0[2]) ** 2;
+      }
+      if (nD2 > curD2) break;
+    }
+    const daStep = na - a, dbStep = nb - b;
+    a = na; b = nb;
+    if (Math.abs(daStep) < tolU && Math.abs(dbStep) < tolV) break;
   }
   outUV[0] = a; outUV[1] = b;
 }
 /** A boundary point's (u, v): Newton from the four nearest seeds (nearest first, ties in grid order). */
-function invert(x: Inversion, px: number, py: number, pz: number): XY {
+function invert(x: Inversion, px: number, py: number, pz: number, hint?: XY): XY {
   const { seedCount, seedU, seedV, seedP, atInto, done } = x;
+  let bestU = 0, bestV = 0, bd = Infinity;
+  if (hint) {
+    newtonUV(x, hint[0], hint[1], px, py, pz, _uvTmp);
+    const qu = _uvTmp[0], qv = _uvTmp[1];
+    atInto(qu, qv, _p0);
+    const d = Math.hypot(_p0[0] - px, _p0[1] - py, _p0[2] - pz);
+    if (d < bd) { bd = d; bestU = qu; bestV = qv; }
+    if (d <= done) return [bestU, bestV];
+  }
   let i0 = -1, i1 = -1, i2 = -1, i3 = -1;
   let d0 = Infinity, d1 = Infinity, d2 = Infinity, d3 = Infinity;
   for (let i = 0, o = 0; i < seedCount; i++, o += 3) {
@@ -144,7 +168,7 @@ function invert(x: Inversion, px: number, py: number, pz: number): XY {
     else if (d < d2) { d3 = d2; i3 = i2; d2 = d; i2 = i; }
     else { d3 = d; i3 = i; }
   }
-  let bestU = seedU[i0], bestV = seedV[i0], bd = Infinity;
+  if (bd === Infinity && i0 >= 0) { bestU = seedU[i0]; bestV = seedV[i0]; }
   for (let k = 0; k < 4; k++) {
     const idx = k === 0 ? i0 : k === 1 ? i1 : k === 2 ? i2 : i3;
     if (idx < 0) break;
@@ -419,7 +443,11 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   const pts: Point[] = [], uv: XY[] = [], ringSizes: number[] = [], inverted: (XY | null)[] = [], polar3 = new Set<Point>();
   const ox = localOrigin ? localOrigin[0] : 0, oy = localOrigin ? localOrigin[1] : 0, oz = localOrigin ? localOrigin[2] : 0;
   for (const r of rings) {
-    const rawExact = r.map(p => invert(inv, p[0] - ox, p[1] - oy, p[2] - oz));
+    let prevUv: XY | undefined;
+    const rawExact = r.map(p => {
+      prevUv = invert(inv, p[0] - ox, p[1] - oy, p[2] - oz, prevUv);
+      return prevUv;
+    });
     const exact = closedU || closedV ? unwrapPeriodicSeamRuns(rawExact, U, V, closedU, closedV) : rawExact;
     const base = snapIsoRuns(exact, U, V), before = pts.length;
     r.forEach((p, i) => {

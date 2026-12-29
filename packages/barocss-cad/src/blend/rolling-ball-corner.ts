@@ -68,10 +68,29 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     for (let j = 1; j <= 8 && b1; j++) b1 = at(j / 8, b1);
     if (!b0 || !b1) throw unsupported(`the ball does not roll round the edge at the corner near (${V.map(x => +x.toFixed(3)).join(', ')})`, V);
     // The span before ends where its station plane passes through b0's centre; the span after starts at b1's.
-    const hh = 1e-6 * L, reachMM = back + 2 * g + 2 * rk, f0 = dotSub(b0.c, V, spanAt(P, hh, sV, lo, sV).t), f1 = dotSub(b1.c, V, spanAt(P, hh, sV, sV, hi).t), eps = 1e-9 * scaleMM;
-    if (f0 > eps || f1 < -eps) throw unsupported(`the ball meets the edge past the corner near (${V.map(x => +x.toFixed(3)).join(', ')}); a setback there is not supported yet`, V);
-    const s1 = f0 >= -eps ? sV : planeThrough(P, hh, b0.c, Math.max(lo, sV - reachMM), sV, lo, sV);
-    const s2 = f1 <= eps ? sV : planeThrough(P, hh, b1.c, sV, Math.min(hi, sV + reachMM), sV, hi);
+    const hh = 1e-6 * L, reachMM = back + 2 * g + 2 * rk;
+    const tBefore = spanAt(P, hh, sV, lo, sV).t, tAfter = spanAt(P, hh, sV, sV, hi).t;
+    const f0 = dotSub(b0.c, V, tBefore), f1 = dotSub(b1.c, V, tAfter), eps = 1e-9 * scaleMM;
+    const smoothSpine = dot(tBefore, tAfter) > 0.99;
+    let s1: number, s2: number;
+    if (f0 <= eps && f1 >= -eps) {
+      s1 = f0 >= -eps ? sV : planeThrough(P, hh, b0.c, Math.max(lo, sV - reachMM), sV, lo, sV);
+      s2 = f1 <= eps ? sV : planeThrough(P, hh, b1.c, sV, Math.min(hi, sV + reachMM), sV, hi);
+    } else if (smoothSpine && f0 > eps && f1 > f0 + eps) {
+      // Tilted corner edge leaning forward along a smooth rim: extrapolate smoothly along tBefore past sV for s1,
+      // and project b1 along edge after sV for s2 so neither span straddles the spine tangent jump at sV.
+      s1 = sV + f0;
+      const hiLim = Math.min(hi, sV + reachMM);
+      s2 = planeThrough(P, hh, b1.c, sV, hiLim, sV, hi);
+    } else if (smoothSpine && f1 < -eps && f0 < f1 - eps) {
+      // Tilted corner edge leaning backward along a smooth rim: project b0 on edge before sV for s1,
+      // and extrapolate smoothly backward along tAfter before sV for s2.
+      const loLim = Math.max(lo, sV - reachMM);
+      s1 = planeThrough(P, hh, b0.c, loLim, sV, lo, sV);
+      s2 = sV + f1;
+    } else {
+      throw unsupported(`the ball meets the edge past the corner near (${V.map(x => +x.toFixed(3)).join(', ')}); a setback there is not supported yet`, V);
+    }
     const om = Math.acos(clamp(dotSub(b0.c, b0.foot, sub(b1.c, b1.foot)) / (rk * rk), -1, 1));
     // (The tool grows from the edge into the wedge between its faces, along their bisector — away from both, so none of
     // its faces lies along one; σ as for the ball: into the material behind a concave fillet's contact, out of it for a
@@ -109,7 +128,9 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     const prev = j > 0 ? rolls[j - 1] : closed ? rolls[R - 1] : null, next = j < R ? rolls[j] : null;
     const x0 = prev ? (j === 0 ? prev.s2 - L : prev.s2) : 0, x1 = next ? next.s1 : L;
     if (!(x1 - x0 > 1e-6 * L)) throw unsupported('the corners at the ends of an edge leave none of it between them');
-    spans.push({ kind: 'edge', x0, x1, lo: prev ? (j === 0 ? prev.sV - L : prev.sV) : -Infinity, hi: next ? next.sV : Infinity, rho: 0, length: x1 - x0 });
+    const rawLo = prev ? (j === 0 ? prev.sV - L : prev.sV) : -Infinity;
+    const rawHi = next ? next.sV : Infinity;
+    spans.push({ kind: 'edge', x0, x1, lo: rawLo, hi: rawHi, rho: 0, length: x1 - x0 });
     if (next) spans.push({ kind: 'corner', k: j, rho: 0, length: next.length });
   }
   const leaves = (X: Point) => new BrepError('INPUT', `PARAMETER: [CONTACT_LEAVES_FACE] edge ${name}: a fillet of ${r} mm runs off its faces near (${X.map(q => +q.toFixed(3)).join(', ')}); rolling over the next face arrives with R10.4`, undefined, undefined, makeDiagnostic('CONTACT_LEAVES_FACE', [name], 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', r, undefined, 'mm', [+X[0].toFixed(3), +X[1].toFixed(3), +X[2].toFixed(3)]));
@@ -350,7 +371,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
   //    face's contact stays on that face.
   const breaks: { rho: number; a: number; b: number; span: number }[] = [], firsts: { rho: number; st: Station }[] = [];
   const state = (f: { st: Station; a: number; b: number }) => `${f.a},${f.b},${strictlyInside(As[f.a], f.st.uvA)},${strictlyInside(Bs[f.b], f.st.uvB)}`;
-  const key = (f: { st: Station; a: number; b: number }, x: number) => x < 0 || x > L ? state(f) : `${f.a},${f.b}`;
+  const key = (f: { st: Station; a: number; b: number }, x: number) => (!closed && (x < 0 || x > L)) ? state(f) : `${f.a},${f.b}`;
   for (const [si, sp] of spans.entries()) {
     if (sp.kind === 'corner') {
       const roll = rolls[sp.k];
@@ -386,7 +407,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       const p = first[j], q = first[j + 1];
       if (key(p, p.x) === key(q, q.x)) continue;
       // (Past an end — either station beyond it — the state with where each contact lies (as R10.2b); else the faces.)
-      const past = p.x < 0 || p.x > L || q.x < 0 || q.x > L, sp0 = state(p);
+      const past = !closed && (p.x < 0 || p.x > L || q.x < 0 || q.x > L), sp0 = state(p);
       let lo = p.x, hi = q.x;
       for (let k = 0; k < 60; k++) {
         const mid = (lo + hi) / 2, { X, t } = spanAt(P, hd, mid, sp.lo, sp.hi), st = solveStation(As[p.a].sheet, sigma, Bs[p.b].sheet, sigma, rAt(mid), X, t, p.st.uvA, p.st.uvB, scaleMM);
@@ -406,6 +427,21 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       for (const x of knots) if (x > sp.x0 + 2 * h && x < sp.x1 - 2 * h && !inner.some(b => Math.abs(b.rho - (sp.rho + x - sp.x0)) < 2 * h)) {
         const f = first.reduce((best, c) => Math.abs(c.x - x) < Math.abs(best.x - x) ? c : best);
         pushInnerBreak(x, f);
+      }
+    }
+    // When a tilted corner edge shifts s1/s2 past a spine vertex sV, split the span at sV only when
+    // the spine tangent actually kinks or transitions between extrapolated tangent line and curve
+    // (skip smooth G1 interior edge-split midpoints on the same face pair).
+    const spineVerts = closed ? path.starts.flatMap(k0 => [k0 - L, k0, k0 + L]) : path.starts.slice(1);
+    for (const x of spineVerts) {
+      if (x > sp.x0 + 1e-5 * total && x < sp.x1 - 1e-5 * total && !inner.some(b => Math.abs(b.rho - (sp.rho + x - sp.x0)) < 1e-5 * total)) {
+        const atExtrapBoundary = Math.abs(x - sp.lo) < 1e-6 * total || Math.abs(x - sp.hi) < 1e-6 * total;
+        const tB = spanAt(P, hd, x, Math.min(sp.lo, x - 2 * hd), x).t;
+        const tA = spanAt(P, hd, x, x, Math.max(sp.hi, x + 2 * hd)).t;
+        if (atExtrapBoundary || dot(tB, tA) < 1 - 1e-6) {
+          const f = first.reduce((best, c) => Math.abs(c.x - x) < Math.abs(best.x - x) ? c : best);
+          pushInnerBreak(x, f);
+        }
       }
     }
     inner.sort((a, b) => a.rho - b.rho);
@@ -441,17 +477,21 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
         ? Math.max(curvedCount * 16, 2 * Math.ceil(curvedTotal / (rMin / 4) / 2))
         : breaks.length * 6)
       : N0);
-  for (let N = initialN, tries = 0; ; tries++) {
+  const stretchCounts = breaks.map((br, k) => {
+    if (straightStretch[k]) return 6;
+    const a0 = br.rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total;
+    return hasStraightStretch
+      ? Math.max(4, 2 * Math.round(initialN * (a1 - a0) / Math.max(curvedTotal, 1e-12) / 2))
+      : Math.max(4, 2 * Math.round(initialN * (a1 - a0) / total / 2));
+  });
+  for (let tries = 0; ; tries++) {
     throwIfCancelled();
-    if (N > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${secTolMM} mm off the true ones) at 4096 stations`);
+    const totalStations = stretchCounts.reduce((acc, c) => acc + c, 0);
+    if (totalStations > 4096) brepGeometry(`CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the fillet's lofted contacts stay over ${+tolMM.toPrecision(6)} mm off their faces (or its sections over ${+secTolMM.toPrecision(6)} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], grows: [Point | undefined, Point | undefined][] = [], radiiOf: number[] = [], sheetsOf: [Sheet | null, Sheet | null][] = [];
     for (let k = 0; k < breaks.length; k++) {
       const br = breaks[k], a0 = br.rho, a1 = k + 1 < breaks.length ? breaks[k + 1].rho : total;
-      const cnt = straightStretch[k]
-        ? 6
-        : hasStraightStretch
-          ? Math.max(4, 2 * Math.round(N * (a1 - a0) / Math.max(curvedTotal, 1e-12) / 2))
-          : Math.max(4, 2 * Math.round(N * (a1 - a0) / total / 2));
+      const cnt = stretchCounts[k];
       const sp = spans[br.span], last = !closed && k === breaks.length - 1;
       cuts.push(sols.length / 2);
       if (sp.kind === 'corner') {
@@ -515,15 +555,40 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     const sections = sols.map((st, i) => sectionOf(st, sigma, sigma, radiiOf[i], g, grows[i][0], grows[i][1], shaped ? shapeAt(shaped, st, sheetsOf[i][0], sheetsOf[i][1], radiiOf[i]) : undefined));
     if (sections.some(x => !x)) brepGeometry(`SELECTION: [TANGENT_FACES] edge ${name}: the fillet's section degenerates (its faces nearly tangent)`);
     cornerTrace?.({ sols, cuts, spans, breaks });
-    const { brep, report, contactFaces } = loftTool(sections as Section[], id, cuts, closed);
-    const { contact, turn } = contactsOf(brep, id, As, Bs, edgesRolled);
+    const { brep, report, contactFaces, contactStations, patchDeviations } = loftTool(sections as Section[], id, cuts, closed, breaks.length >= 16 ? 24 : undefined);
+    const { contact, turn, patchContacts } = contactsOf(brep, id, As, Bs, edgesRolled);
     ringTrace?.({ stations: sols.length, patches: report.patches, contactMM: contact, sectionMM: report.maxDeviationMM });
     let ball = 0; sols.forEach((st, i) => { ball = Math.max(ball, Math.abs(dist(st.c, st.pA) - radiiOf[i]), Math.abs(dist(st.c, st.pB) - radiiOf[i])); });
     // (Done when the contacts lie within tolMM of their faces and the fillet within 4 tolMM of the true sections — on
     // planes the contacts are exact at any count, and the sections round a corner, R10.3a, then set it.)
     const worst = Math.max(contact / tolMM, report.maxDeviationMM / secTolMM);
     if (worst <= 1 || getFixedStations()) return { brep, contactFaces, sides: As.concat(Bs).map(sd => sd.face.name ?? sd.face.id), report: { edges: input.names, stations: sols.length, patches: report.patches, contact: contact, section: report.maxDeviationMM, ball: ball, normal: turn * 180 / Math.PI } };
-    if (tries >= 6) N = 8192;
-    else N = 2 * Math.ceil(N * Math.max(tries ? 1.25 : 2, 1.15 * worst ** 0.25) / 2);
+    if (tries >= 8) {
+      stretchCounts[0] = 8192;
+      continue;
+    }
+    const stretchWorst = new Array<number>(breaks.length).fill(0);
+    for (let p = 0; p < contactStations.length; p++) {
+      const halfIdx = contactStations[p] / 2;
+      let sk = breaks.length - 1;
+      for (let k = 0; k + 1 < cuts.length; k++) {
+        if (halfIdx >= cuts[k] && halfIdx < cuts[k + 1]) { sk = k; break; }
+      }
+      const pw = Math.max((patchContacts[p] ?? 0) / tolMM, (patchDeviations[p] ?? 0) / secTolMM);
+      if (pw > stretchWorst[sk]) stretchWorst[sk] = pw;
+    }
+    if (stretchWorst.some(w => w > 1) && breaks.length >= 16) {
+      for (let k = 0; k < breaks.length; k++) {
+        if (stretchWorst[k] > 1) {
+          const factor = Math.max(1.25, 1.15 * stretchWorst[k] ** 0.25);
+          stretchCounts[k] = Math.max(stretchCounts[k] + 2, 2 * Math.ceil(stretchCounts[k] * factor / 2));
+        }
+      }
+    } else {
+      const factor = Math.max(tries ? 1.25 : 2, 1.15 * worst ** 0.25);
+      for (let k = 0; k < breaks.length; k++) {
+        if (!straightStretch[k]) stretchCounts[k] = Math.max(stretchCounts[k] + 2, 2 * Math.ceil(stretchCounts[k] * factor / 2));
+      }
+    }
   }
 }

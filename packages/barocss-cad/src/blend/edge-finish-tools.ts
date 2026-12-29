@@ -581,15 +581,55 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
   }
 
   let supportTurnAwayIdx = -1;
+  let clippedApexChamfer = false;
   if (!cliffTags) {
-    if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
-    if (minRho(profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the ${kind} reaches the axis`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
-    supportTurnAwayIdx = kind === 'fillet' && closed && !convex
-      ? concaveSupportTurnAwayIndex(body, e, uses, ch, sec, [R, 0], contacts, scaleMM)
-      : -1;
-    // It must fit on both faces (D88): its contacts, leg along each face from the edge, within their true reach.
-    if (supportTurnAwayIdx < 0) {
+    const planeIdx = uses.findIndex(u => u.geometry.kind === 'plane');
+    const cylIdx = uses.findIndex(u => u.geometry.kind === 'cylinder');
+    const wP = planeIdx >= 0 ? (planeIdx === 0 ? w1 : w2) : null;
+    const wC = cylIdx >= 0 ? (cylIdx === 0 ? w1 : w2) : null;
+    const legP = planeIdx === 0 ? leg1 : leg2;
+    const legC = cylIdx === 0 ? leg1 : leg2;
+    if (
+      kind === 'chamfer'
+      && !closed
+      && convex
+      && sweep <= Math.PI + 1e-6
+      && tip < 1e-9 * R
+      && wP && wC
+      && wP[0] < -1 + 1e-6
+      && Math.abs(wC[0]) < 1e-6
+      && Math.abs(wC[1]) > 1 - 1e-6
+      && legP >= R - 1e-9 * R
+    ) {
+      // Open convex corner arc where chamfer leg exceeds arc radius R (e.g. rounded rect corner):
+      // the chamfer cone terminates at an exact apex on the revolution axis at zApex, and the adjacent
+      // straight chamfer prisms form the exact miter ridge from the apex up to the planar cap (#5906).
       fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex, size);
+      const sZ = Math.sign(wC[1]);
+      const zApex = sZ * legC * (1 - R / legP);
+      const zCyl = sZ * legC;
+      const gClip = Math.max(t, size) * 0.5;
+      const zOut = -sZ * gClip;
+      // Build exact CCW 2D revolve profile in (rho, z) with side[f] marking the chamfer cone face.
+      const pts: XY[] = sZ < 0
+        ? [[0, zApex], [R, zCyl], [R + gClip, zCyl], [R + gClip, zOut], [0, zOut]]
+        : [[0, zOut], [R + gClip, zOut], [R + gClip, zCyl], [R, zCyl], [0, zApex]];
+      profile = pts.map(start => ({ kind: 'line' as const, start }));
+      cliffTags = sZ < 0
+        ? ['side[f]', 'side[t0]', 'side[t1]', 'side[t2]', 'side[t3]']
+        : ['side[t0]', 'side[t1]', 'side[t2]', 'side[f]', 'side[t3]'];
+      g = gClip;
+      clippedApexChamfer = true;
+    } else {
+      if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
+      if (minRho(profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the ${kind} reaches the axis`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
+      supportTurnAwayIdx = kind === 'fillet' && closed && !convex
+        ? concaveSupportTurnAwayIndex(body, e, uses, ch, sec, [R, 0], contacts, scaleMM)
+        : -1;
+      // It must fit on both faces (D88): its contacts, leg along each face from the edge, within their true reach.
+      if (supportTurnAwayIdx < 0) {
+        fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex, size);
+      }
     }
   }
   // Snap points within rounding of the axis onto it (a fillet as large as the boss: a sphere zone).
@@ -601,8 +641,9 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
     }
     return Object.assign({}, s, { start });
   }) as ProfileSegmentInput[];
-  // Past the ends: by angle, as for a straight edge.
-  const extent = (t + 2 * g) * 2 / R, back = closed ? 0 : reach[0] * extent, on = closed ? 0 : reach[1] * extent;
+  // Past the ends: by angle, as for a straight edge (except clipped-apex corner cones, which must stop at [0, sweep]
+  // to stay tangent to adjacent straight chamfer planes without gouging past the radial end planes).
+  const extent = (t + 2 * g) * 2 / R, back = closed || clippedApexChamfer ? 0 : reach[0] * extent, on = closed || clippedApexChamfer ? 0 : reach[1] * extent;
   const total = Math.min(2 * Math.PI, sweep + back + on), start = total >= 2 * Math.PI ? 0 : back;
   const c0 = Math.cos(-start), s0 = Math.sin(-start), erS = addScaled(scale(er0, c0), et0, s0), etS = cross(erS, axis);
   const turned = revolveProfile({ id: `${id}_t`, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: total * 180 / Math.PI, ...(cliffTags ? { sideTags: cliffTags } : {}) });
