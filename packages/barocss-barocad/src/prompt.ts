@@ -173,7 +173,7 @@ BaroCAD v10 DSL Grammar:
   bellcrank <id> arm1=<e> arm2=<e> t=<e> [angle=90 pivot_od=<e> pivot_id=<e> end_od=<e> end_id=<e> hub_h=<e>]
     [slot_len=<e> slot_w=<e> kw_w=<e> kw_d=<e>]
   turnbuckle <id> [style=open-body|hex-body] len=<e> w=<e> [h=<e> win_len=<e> win_w=<e> boss_d=<e> boss_len=<e> bore=<e>]
-  hex_fitting <id> af=<e> h=<e> [bore=<e> collar_d=<e> collar_h=<e> chamfer=<e> anchor=base|center|top|collar_top]
+  hex_fitting <id> af=<e> h=<e> [bore=<e> collar_d=<e> collar_h=<e> chamfer=true|false anchor=base|center|top|collar_top]
   elbow_fitting <id> bore=<e> od=<e> [hex_af=<e> leg1=<e> leg2=<e> angle=90|45|135 anchor=corner|center|port1|port2]
   rubber_foot <id> od=<e> h=<e> [taper_deg=<deg> recess_d=<e> bolt_d=<e>]
   toggle_switch <id> [bushing_d=<e> bushing_h=<e> lever_len=<e> lever_angle=<deg> nut=true|false anchor=panel|base|center|top]

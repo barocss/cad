@@ -5414,6 +5414,7 @@ test('#6147: BAROCAD_SYSTEM_PROMPT syncs #6120 COTS 5 macros + anchors and rende
   for (const token of [
     'edge_bevel <0..1.5>',
     'hex_fitting <id>',
+    'chamfer=true|false',
     'collar_top',
     'elbow_fitting <id>',
     'port1|port2',
@@ -5426,4 +5427,6 @@ test('#6147: BAROCAD_SYSTEM_PROMPT syncs #6120 COTS 5 macros + anchors and rende
   ]) {
     assert.ok(BAROCAD_SYSTEM_PROMPT.includes(token), `BAROCAD_SYSTEM_PROMPT missing "${token}"`);
   }
+  const hexBoolOk = compileBarocad('hex_fitting hf af=19 h=10 bore=8 chamfer=true');
+  assert.equal(hexBoolOk.ok, true, hexBoolOk.ok ? '' : hexBoolOk.errors.join('; '));
 });
