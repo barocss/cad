@@ -9,6 +9,7 @@ import type {
   BarocadRenderFormat,
   BarocadRenderLook,
   BarocadRenderResolution,
+  BarocadSkippedBlend,
   BarocadStudyMaterial,
 } from '../types.js';
 
@@ -534,6 +535,7 @@ export interface BodyRecord {
   partCount?: number;
   instanceTransformed?: boolean;
   loftMeta?: LoftShellMeta;
+  shellThickness?: number;
   decalOf?: string;
   decalTargetNodeIdx?: number;
   decalScaleTicks?: DecalScaleTicksMeta;
@@ -631,6 +633,7 @@ export interface SliceEvaluatorContext {
   readonly nodes: ModelNode[];
   readonly paramEnv: Record<string, number>;
   readonly warnings: string[];
+  readonly skippedBlends?: BarocadSkippedBlend[];
   readonly materialsMap: Map<string, BarocadMaterialDef>;
   readonly nodeOrigins?: ReadonlyMap<number, NodeOriginRecord>;
   setCurrentOrigin?(origin: NodeOriginRecord | undefined): void;

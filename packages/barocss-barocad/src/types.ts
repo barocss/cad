@@ -364,6 +364,23 @@ export interface BarocadInstanceSpec {
   readonly bodyIds: readonly string[];
 }
 
+export interface BarocadSkippedBlend {
+  readonly line: number;
+  readonly op: 'fillet' | 'chamfer';
+  readonly bodyId: string;
+  readonly requestedValue: number;
+  readonly edgeFilter?: string;
+  readonly status: 'skipped' | 'partial';
+  readonly appliedCount: number;
+  readonly skippedCount: number;
+  readonly totalCount: number;
+  readonly reason: string;
+  readonly code?: string;
+  readonly shellThickness?: number;
+  readonly maxSafeRadius?: number;
+  readonly suggestedRadius?: number;
+}
+
 export interface BarocadCompileSuccess {
   readonly ok: true;
   /** Optional semantic version declared via `version <major>.<minor>` header (#6080). */
@@ -388,6 +405,8 @@ export interface BarocadCompileSuccess {
   readonly evalResult?: EvalResult;
   readonly warnings: readonly string[];
   readonly warningDiagnostics?: readonly BarocadDiagnostic[];
+  readonly skippedBlends?: readonly BarocadSkippedBlend[];
+  readonly skippedBlendCount?: number;
   readonly kernelErrors: readonly string[];
 }
 

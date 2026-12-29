@@ -32,6 +32,7 @@ export type {
   BarocadRenderSpec,
   BarocadRenderTurntableSpec,
   BarocadRoundTripReport,
+  BarocadSkippedBlend,
   BarocadStepManifoldSummary,
   BarocadStudyLoadSpec,
   BarocadStudyMaterial,

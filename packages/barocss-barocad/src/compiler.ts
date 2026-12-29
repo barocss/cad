@@ -51,6 +51,7 @@ import type {
   BarocadInstanceSpec,
   BarocadMaterialDef,
   BarocadParam,
+  BarocadSkippedBlend,
 } from './types.js';
 
 export {
@@ -83,6 +84,7 @@ export function compileBarocad(
     return { ok: false, errors: [msg], kernelErrors: [msg], diagnostic: classifyBarocadError(msg, { source }) };
   }
   const warnings: string[] = [];
+  const skippedBlends: BarocadSkippedBlend[] = [];
   const params: BarocadParam[] = [];
   const checks: BarocadCheckResult[] = [];
   const deferredAssemblyChecks: DeferredAssemblyCheckSpec[] = [];
@@ -108,7 +110,7 @@ export function compileBarocad(
   const rawInstances: BarocadInstanceSpec[] = [];
   const partsList: string[] = [];
 
-  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap, driveRowsMap, oringRowsMap, ringRowsMap, connectorRowsMap);
+  const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap, driveRowsMap, oringRowsMap, ringRowsMap, connectorRowsMap, skippedBlends);
 
   // Pass 1: Partition top-level statements, render/study blocks, parts, subassemblies, repeats, mates, and places.
   const partitioned = partitionBarocadSourceLines(source, errors);
@@ -328,6 +330,7 @@ export function compileBarocad(
     ...(warnings.length > 0
       ? { warningDiagnostics: warnings.map((w) => classifyBarocadWarning(w, { source })) }
       : {}),
+    ...(skippedBlends.length > 0 ? { skippedBlends, skippedBlendCount: skippedBlends.length } : {}),
     kernelErrors,
   };
 }

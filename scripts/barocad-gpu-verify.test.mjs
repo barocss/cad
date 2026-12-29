@@ -21,14 +21,17 @@ import {
 } from './barocad-gpu-verify.mjs';
 import { DEFAULT_ORTHO_FILL, DEFAULT_PERSP_FILL, dirFromAzEl, orthonormalizeUp, resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import {
+  attachSmoothRenderBodies,
   bindFinishToBodyTransform,
   formatClearanceInterferenceWarning,
   formatInterferencePairLabel,
   isManifoldOk,
   parseEdgeBevel,
   resolveBodyAccumulatedTransform,
+  selectRenderMeshBuffers,
   summarizeClearanceMetrics,
   summarizeDeferredClearance,
+  summarizeSkippedBlends,
 } from './barocad-gpu-verify-helpers.mjs';
 import {
   computeAdaptiveNonBackgroundRatio,
@@ -3404,6 +3407,88 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
       assert.equal(report.touchingCount, 1);
       assert.equal(report.contactPairs.length, 1);
       assert.equal(report.contactPairs[0].minClearanceMm, 0);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it('#5841: selectRenderMeshBuffers prefers smoothDetail, attachSmoothRenderBodies respects enabled flag, and --json reports skippedBlends with t/2 limit', () => {
+    const smoothBuf = {
+      positions: new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2, 1, 3, 2]),
+      faceOfVertex: new Float32Array([0, 0, 0, 0]),
+    };
+    const baseMesh = {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+      faceOfVertex: new Float32Array([0, 0, 0]),
+      faces: [{ index: 0, kind: 'curved', name: 'f0' }],
+      smoothDetail: smoothBuf,
+    };
+    assert.equal(selectRenderMeshBuffers(baseMesh), smoothBuf);
+    const payload = buildScenePayload(
+      { doc: { bodies: { b0: { name: 'tube' } } } },
+      [{ key: 'b0', mesh: baseMesh }],
+      'studio-warm',
+    );
+    assert.equal(payload.bodies[0].indices.length, 6);
+
+    // clipMeshByPlane clips smoothDetail and clears stale detail buffers so selectRenderMeshBuffers stays consistent
+    const clipped = clipMeshByPlane(baseMesh, { normal: [1, 0, 0], offset: 1.0 });
+    assert.equal(clipped.smoothDetail, undefined);
+    assert.equal(selectRenderMeshBuffers(clipped), clipped);
+    for (let i = 0; i < clipped.positions.length; i += 3) {
+      assert.ok(clipped.positions[i] >= 1.0 - 1e-5, `expected clipped x >= 1.0, got ${clipped.positions[i]}`);
+    }
+
+    // attachSmoothRenderBodies skips when disabled (CPU mode) and invokes smoothDisplay when enabled
+    let smoothCalls = 0;
+    const curvedBodies = [{ key: 'b0', mesh: { ...baseMesh, smoothDetail: undefined } }];
+    const mockCore = {
+      evaluateDoc: (_doc, _rev, _q, _ref, _sw, opts) => {
+        smoothCalls++;
+        assert.equal(opts?.smoothDisplay, true);
+        return { ok: true, bodies: [{ key: 'b0', mesh: baseMesh }] };
+      },
+    };
+    assert.equal(attachSmoothRenderBodies(mockCore, { doc: {} }, curvedBodies, false), curvedBodies);
+    assert.equal(smoothCalls, 0);
+    const refined = attachSmoothRenderBodies(mockCore, { doc: {} }, curvedBodies, true);
+    assert.equal(smoothCalls, 1);
+    assert.equal(refined[0].mesh.smoothDetail, smoothBuf);
+
+    // summarizeSkippedBlends omits keys when empty and emits structured entries when non-empty
+    assert.deepEqual(summarizeSkippedBlends({}), {});
+    assert.deepEqual(
+      summarizeSkippedBlends({ skippedBlends: [{ line: 6, op: 'fillet', bodyId: 'walnut_cheek', shellThickness: 2, maxSafeRadius: 1, suggestedRadius: 0.9 }] }),
+      { skippedBlendCount: 1, skippedBlends: [{ line: 6, op: 'fillet', bodyId: 'walnut_cheek', shellThickness: 2, maxSafeRadius: 1, suggestedRadius: 0.9 }] },
+    );
+
+    // Live CLI --json on #5841 walnut_cheek repro surfaces skippedBlendCount & shellThickness
+    const work = mkdtempSync(join(tmpdir(), 'barocad-5841-'));
+    try {
+      const inp = join(work, 'walnut.barocad');
+      writeFileSync(inp, [
+        'sketch cheek_sk on xy:',
+        '  rect w=76 h=28 r=3.0',
+        'extrude walnut_cheek from cheek_sk depth=8',
+        'shell walnut_cheek thickness=2.0 open=top',
+        'fillet walnut_cheek r=2.0 edges=top',
+      ].join('\n'), 'utf8');
+      const outDir = join(work, 'out');
+      const raw = execFileSync(
+        process.execPath,
+        [resolve(fileURLToPath(new URL('./barocad-gpu-verify.mjs', import.meta.url))), inp, '--backend', 'cpu', '--views', 'iso', '--size', '160x120', '--out', outDir, '--json'],
+        { encoding: 'utf8' },
+      );
+      const report = JSON.parse(raw.trim());
+      assert.equal(report.ok, true);
+      assert.equal(report.skippedBlendCount, 1);
+      assert.equal(report.skippedBlends[0].shellThickness, 2);
+      assert.equal(report.skippedBlends[0].maxSafeRadius, 1);
+      assert.equal(report.skippedBlends[0].suggestedRadius, 0.9);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

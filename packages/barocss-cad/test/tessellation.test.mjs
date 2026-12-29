@@ -1126,3 +1126,94 @@ test('planar multi-hole Constrained Delaunay edge-flip & strict analytic plane n
     }
   }
 });
+
+test('curved-meridian revolved glass silhouettes refine to >= 64 circumferential segments without affecting low-q or polygon revolves (#5841)', () => {
+  const tube = revolveProfile({
+    id: 'glass_tube_5841',
+    profile: [
+      { kind: 'line', start: [0, 0], end: [11, 0] },
+      { kind: 'line', start: [11, 0], end: [11, 30] },
+      { kind: 'nurbs', start: [11, 30], end: [0, 46], degree: 3, controlPoints: [[11, 30], [11, 41], [4.5, 45.5], [0, 46]], knots: [0, 0, 0, 0, 1, 1, 1, 1], weights: [1, 1, 1, 1] },
+      { kind: 'line', start: [0, 46], end: [0, 0] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+
+  const measureRing = (mesh, axisDir, origin) => {
+    const a = axisDir;
+    const up = Math.abs(a[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const ux = a[1] * up[2] - a[2] * up[1], uy = a[2] * up[0] - a[0] * up[2], uz = a[0] * up[1] - a[1] * up[0];
+    const uLen = Math.hypot(ux, uy, uz);
+    const e1 = [ux / uLen, uy / uLen, uz / uLen];
+    const e2 = [a[1] * e1[2] - a[2] * e1[1], a[2] * e1[0] - a[0] * e1[2], a[0] * e1[1] - a[1] * e1[0]];
+    const anglesSet = new Set();
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const dx = mesh.positions[i] - origin[0], dy = mesh.positions[i + 1] - origin[1], dz = mesh.positions[i + 2] - origin[2];
+      const h = dx * a[0] + dy * a[1] + dz * a[2];
+      const c1 = dx * e1[0] + dy * e1[1] + dz * e1[2];
+      const c2 = dx * e2[0] + dy * e2[1] + dz * e2[2];
+      if (h >= -0.1 && h <= 30.1 && Math.hypot(c1, c2) > 10.5) {
+        anglesSet.add(Math.round(Math.atan2(c2, c1) * 1e4) / 1e4);
+      }
+    }
+    const angles = [...anglesSet].sort((p, q) => p - q);
+    let maxGap = 0;
+    for (let i = 0; i < angles.length; i++) {
+      const gap = i + 1 < angles.length ? angles[i + 1] - angles[i] : (angles[0] + 2 * Math.PI) - angles[i];
+      if (gap > maxGap) maxGap = gap;
+    }
+    const edgeCounts = new Map();
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const tri = [mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]];
+      for (let e = 0; e < 3; e++) {
+        const pa = pointAt(mesh.positions, tri[e]), pb = pointAt(mesh.positions, tri[(e + 1) % 3]);
+        const ka = `${Math.round(pa[0] * 1e5)},${Math.round(pa[1] * 1e5)},${Math.round(pa[2] * 1e5)}`;
+        const kb = `${Math.round(pb[0] * 1e5)},${Math.round(pb[1] * 1e5)},${Math.round(pb[2] * 1e5)}`;
+        const k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+        edgeCounts.set(k, (edgeCounts.get(k) ?? 0) + 1);
+      }
+    }
+    let boundary = 0, nonManifold = 0;
+    for (const c of edgeCounts.values()) {
+      if (c === 1) boundary++;
+      else if (c > 2) nonManifold++;
+    }
+    return { count: angles.length, maxGapDeg: (maxGap * 180) / Math.PI, chordSagMm: 11 * (1 - Math.cos(maxGap / 2)), boundary, nonManifold };
+  };
+
+  // Default q=8 upgrades curved-meridian revolve to >= 64 circumferential segments (<= 0.015 mm chordal sagitta)
+  const mDef = tessellateBrep(tube);
+  const sDef = measureRing(mDef, [0, 1, 0], [0, 0, 0]);
+  assert.ok(sDef.count >= 64, `expected >= 64 circumferential angles, got ${sDef.count}`);
+  assert.ok(sDef.maxGapDeg <= 5.7, `expected angular gap <= 5.7 deg, got ${sDef.maxGapDeg}`);
+  assert.ok(sDef.chordSagMm <= 0.015, `expected chordal sagitta <= 0.015 mm, got ${sDef.chordSagMm}`);
+  assert.equal(sDef.boundary, 0);
+  assert.equal(sDef.nonManifold, 0);
+
+  // Tilted off-origin affine frame preserves smooth refinement & watertightness (Pillar 2)
+  const tilted = transformBrep(tube, { matrix: [0.6, -0.8, 0, 0.8, 0.6, 0, 0, 0, 1], offset: [25, -15, 40] });
+  const sTilted = measureRing(tessellateBrep(tilted), [-0.8, 0.6, 0], [25, -15, 40]);
+  assert.ok(sTilted.count >= 64);
+  assert.equal(sTilted.boundary, 0);
+  assert.equal(sTilted.nonManifold, 0);
+
+  // Explicit coarse q=4 (used by section/healing) stays coarse (16 segments), NOT auto-upgraded
+  const sLow = measureRing(tessellateBrep(tube, { segmentsPerQuarter: 4 }), [0, 1, 0], [0, 0, 0]);
+  assert.equal(sLow.count, 16);
+
+  // Polygon-only hourglass revolve (no degree>=3 curved meridian) stays at 32 segments for canonical q=8
+  const hourglass = revolveProfile({
+    id: 'poly_hourglass_5841',
+    profile: [
+      { kind: 'line', start: [4, 0], end: [11, 0] },
+      { kind: 'line', start: [11, 0], end: [11, 30] },
+      { kind: 'line', start: [11, 30], end: [4, 30] },
+      { kind: 'line', start: [4, 30], end: [4, 0] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const sPoly = measureRing(tessellateBrep(hourglass), [0, 1, 0], [0, 0, 0]);
+  assert.equal(sPoly.count, 32);
+});

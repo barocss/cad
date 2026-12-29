@@ -46,6 +46,7 @@ import {
   REPO_ROOT,
   USAGE,
   VIEW_SPECS,
+  attachSmoothRenderBodies,
   buildScenePayload,
   buildSectionClipPlane,
   createWorkspaceSourcePlugin,
@@ -54,6 +55,7 @@ import {
   formatErrorMessage,
   summarizeClearanceMetrics,
   summarizeDeferredClearance,
+  summarizeSkippedBlends,
   isManifoldOk,
   loadPlaywrightChromium,
   loadWorkspaceSourceMap,
@@ -636,13 +638,14 @@ export async function verifyAndRenderBarocad(options) {
   let renderResult = null;
   let assemblyVideo = null;
   const cpuMode = options.cpuMode ?? DEFAULT_CPU_MODE;
-  if (bodies.length > 0) {
+  const renderBodies = attachSmoothRenderBodies(core, compiled, bodies, options.backend !== 'cpu');
+  if (renderBodies.length > 0) {
     if (options.assembleVideo) {
-      const scenePayload = buildScenePayload(compiled, bodies, renderStyle);
+      const scenePayload = buildScenePayload(compiled, renderBodies, renderStyle);
       assemblyVideo = await renderAssemblyVideo({
         core,
         compiled,
-        bodies,
+        bodies: renderBodies,
         scenePayload,
         width: options.width,
         height: options.height,
@@ -667,9 +670,9 @@ export async function verifyAndRenderBarocad(options) {
         }
       }
     } else if (options.backend === 'cpu') {
-      renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, 'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs, { isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity });
+      renderResult = await renderWithCpuFallback(core, compiled, renderBodies, viewNames, options.width, options.height, outDir, 'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs, { isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity });
     } else {
-      const scenePayload = buildScenePayload(compiled, bodies, renderStyle, options.bg, {
+      const scenePayload = buildScenePayload(compiled, renderBodies, renderStyle, options.bg, {
         isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity, floor: options.floor, sectionOutline: options.sectionOutline, edgeBevelMm: options.edgeBevelMm,
       });
       try {
@@ -679,7 +682,7 @@ export async function verifyAndRenderBarocad(options) {
       } catch (err) {
         if (err instanceof ExplicitOverrideError || options.backend === 'webgpu' || options.pathTrace) throw err;
         const reason = err instanceof Error ? err.message : String(err);
-        renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, reason, cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs, { isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity });
+        renderResult = await renderWithCpuFallback(core, compiled, renderBodies, viewNames, options.width, options.height, outDir, reason, cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs, { isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity });
       }
     }
     if (renderResult) {
@@ -739,9 +742,9 @@ export async function verifyAndRenderBarocad(options) {
     }
   }
   let tour = null;
-  if (options.tour && bodies.length > 0) {
+  if (options.tour && renderBodies.length > 0) {
     tour = await runTourVerification({
-      core, source, filename: basename(absInput), compiled, bodies, outDir,
+      core, source, filename: basename(absInput), compiled, bodies: renderBodies, outDir,
       tourName: options.tourName ?? '', tourVideo: options.tourVideo ?? '',
       width: options.width, height: options.height, backend: options.backend,
       cpuMode, cpuTheme: options.cpuTheme, renderStyle, bg: options.bg,
@@ -799,6 +802,7 @@ export async function verifyAndRenderBarocad(options) {
     minClearanceMm,
     ...summarizeClearanceMetrics(clearance),
     ...summarizeDeferredClearance(clearance),
+    ...summarizeSkippedBlends(compiled),
     ...(Array.isArray(clearance.coplanarOverlaps) && clearance.coplanarOverlaps.length > 0 ? { coplanarOverlaps: clearance.coplanarOverlaps } : {}),
     views: renderResult?.views ?? [],
     contactSheetPath: assemblyVideo?.contactSheetPath ?? renderResult?.contactSheetPath ?? null,

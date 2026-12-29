@@ -245,7 +245,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   assertValidBrepForTessellation(brep);
   capacity?.check('source-records', '', brep.bodies.length + brep.shells.length + brep.faces.length + brep.loops.length + brep.coedges.length + brep.edges.length + brep.vertices.length);
   assertBoundaryBindings(brep);
-  const perQuarter = clampPerQuarter(options);
+  let perQuarter = clampPerQuarter(options);
   const { loops, coedges, edges } = brepEdgeMaps(brep);
   for (const l of brep.loops) for (const id of l.coedges) { const c = coedges.get(id); if (!c || !edges.has(c.edge)) throw new BrepError('TOPOLOGY', `loop ${l.id}: coedge ${id} or its edge is missing`); }
   const edgesOf = new Map(brep.faces.map(f => [f.id, new Set(f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge)))]));
@@ -286,6 +286,13 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   const sagittaRefinedEdges = new Set<string>();
   const facetEdges = new Set<string>();
   for (const f of brep.faces) if (f.surface.kind === 'facets') for (const eid of edgesOf.get(f.id)!) facetEdges.add(eid);
+  // Refine curved-meridian smooth revolved/shelled NURBS bodies (e.g. spline/bezier glass tubes,
+  // vases, bottles) at default display quality so silhouettes stay smooth without polygonal faceting (#5841).
+  if (perQuarter >= 8 && perQuarter < 16 && facetEdges.size === 0 && brep.faces.length <= 64
+    && (brep.source.family === 'revolve' || brep.source.family === 'shell')
+    && brep.faces.some(f => f.surface.kind === 'surface' && f.surface.degreeU >= 2 && f.surface.degreeV >= 2 && (f.surface.degreeU >= 3 || f.surface.degreeV >= 3))) {
+    perQuarter = Math.min(16, perQuarter * 2);
+  }
   const vertPairEdgeCounts = new Map<string, number>(), multiPtPairs = new Set<string>();
   const sweepCurve = brep.source.family === 'sweep-curve';
   const sweepPathPerQuarter = Math.min(64, perQuarter * 3);
