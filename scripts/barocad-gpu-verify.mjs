@@ -36,7 +36,9 @@ import {
 import { serializeCalloutOverlaySource } from './barocad-callout-overlay.mjs';
 import {
   ALLOWED_VIEWS,
+  DEFAULT_ORTHO_FILL,
   DEFAULT_PALETTE,
+  DEFAULT_PERSP_FILL,
   DEFAULT_SIZE,
   DEFAULT_VIEWS,
   ExplicitOverrideError,
@@ -58,6 +60,7 @@ import {
   parseCliArgs,
   parseViewSpecs,
   parseViewsJson,
+  resolveViewFill,
   resolveViewsAndSpecs,
   resolveWorkspaceSourceSpec,
 } from './barocad-gpu-verify-helpers.mjs';
@@ -66,6 +69,8 @@ export {
   ALLOWED_CPU_MODES,
   ALLOWED_VIEWS,
   DEFAULT_CPU_MODE,
+  DEFAULT_ORTHO_FILL,
+  DEFAULT_PERSP_FILL,
   DEFAULT_SIZE,
   DEFAULT_VIEWS,
   MIN_NON_BACKGROUND_RATIO,
@@ -81,6 +86,7 @@ export {
   parseViewSpecs,
   parseViewsJson,
   resolveStudioStyle,
+  resolveViewFill,
   resolveViewsAndSpecs,
   resolveWorkspaceSourceSpec,
 };
@@ -351,8 +357,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         const unitDir = [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len];
         viewer.camera.projection = view.projection;
         viewer.camera.fovY = view.fovY;
-        const fill = typeof view.fill === 'number' ? view.fill : (view.projection === 'perspective' ? 0.84 : 0.78);
-        fitBoxToCamera(viewer.camera, bounds, unitDir, view.up, aspect, fill);
+        fitBoxToCamera(viewer.camera, bounds, unitDir, view.up, aspect, view.fill);
         if (opts.dofAperture > 0 && view.projection === 'perspective') {
           const pos = viewer.camera.position, tgt = viewer.camera.target;
           const focusDistance = Math.max(1e-2, Math.hypot(pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2]));
@@ -403,7 +408,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
           drawCalloutOverlay(sctx, sceneData.callouts, { projection: viewer.camera.projection, position: viewer.camera.position, target: viewer.camera.target, up: viewer.camera.up, fovY: viewer.camera.fovY, orthoHalfHeight: viewer.camera.orthoHalfHeight }, opts.width, opts.height, Boolean(studio.isBright));
         }
         const dataUrl = scratch.toDataURL('image/png');
-        viewOutputs.push({ name: view.name, label: view.label, dataUrl, nonBackgroundRatio: ratio, projection: view.projection, dir: unitDir, up: view.up, fovY: view.fovY, ...(typeof view.fill === 'number' ? { fill: view.fill } : {}) });
+        viewOutputs.push({ name: view.name, label: view.label, dataUrl, nonBackgroundRatio: ratio, projection: view.projection, dir: unitDir, up: view.up, fovY: view.fovY, ...(typeof view.explicitFill === 'number' ? { fill: view.explicitFill } : {}) });
       }
 
       if (opts.mask) {
@@ -414,7 +419,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         for (let vi = 0; vi < opts.views.length; vi++) {
           const view = opts.views[vi], len = Math.hypot(view.dir[0], view.dir[1], view.dir[2]) || 1;
           viewer.camera.projection = view.projection; viewer.camera.fovY = view.fovY;
-          fitBoxToCamera(viewer.camera, bounds, [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len], view.up, aspect, typeof view.fill === 'number' ? view.fill : (view.projection === 'perspective' ? 0.84 : 0.78));
+          fitBoxToCamera(viewer.camera, bounds, [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len], view.up, aspect, view.fill);
           const cap = await viewer.capture(), d = new Uint8ClampedArray(cap.data.buffer, cap.data.byteOffset, cap.data.byteLength);
           for (let i = 0; i < d.length; i += 4) { const v = d[i] >= 64 || d[i + 1] >= 64 || d[i + 2] >= 64 ? 255 : 0; d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255; }
           sctx.putImageData(new ImageData(d, cap.width, cap.height), 0, 0); viewOutputs[vi].maskDataUrl = scratch.toDataURL('image/png');
@@ -464,7 +469,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
       pathTrace: Boolean(renderOpts.pathTrace),
       ptSamples: renderOpts.ptSamples ?? 32,
       dofAperture: renderOpts.dofAperture ?? DEFAULT_DOF_APERTURE,
-      views: views.map((name) => ({ name, ...(renderOpts.viewSpecs ?? VIEW_SPECS)[name] })),
+      views: views.map((name) => { const s = (renderOpts.viewSpecs ?? VIEW_SPECS)[name]; return { name, ...s, fill: resolveViewFill(s), explicitFill: s.fill }; }),
     });
 
     if (consoleErrors.length > 0) {

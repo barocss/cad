@@ -436,6 +436,7 @@ export interface RenderPictureOptions {
   readonly width?: number;
   readonly height?: number;
   readonly padding?: number;
+  readonly fill?: number;
   readonly hiddenLines?: boolean;
   readonly shading?: InspectionShading;
 }
@@ -466,6 +467,7 @@ export async function renderPictureView(
   const cellWidth = options.width ?? cellSize;
   const cellHeight = options.height ?? cellSize;
   const padding = options.padding ?? MARGIN;
+  const fillOpt = options.fill !== undefined ? { fill: options.fill } : {};
   const hiddenLines = options.hiddenLines ?? false;
   const inspectionMeshes: InspectionMesh[] = bodies.map(b => ({
     positions: b.mesh.positions,
@@ -492,6 +494,7 @@ export async function renderPictureView(
       cellWidth,
       cellHeight,
       padding,
+      ...fillOpt,
       hiddenLines,
       shading,
       labels: 'none',
@@ -508,6 +511,7 @@ export async function renderPictureView(
       cellWidth,
       cellHeight,
       padding,
+      ...fillOpt,
       hiddenLines,
       shading,
       labels: 'none',
@@ -526,6 +530,7 @@ export async function renderPictureView(
       cellWidth,
       cellHeight,
       padding,
+      ...fillOpt,
       hiddenLines,
       shading,
       labels: 'none',

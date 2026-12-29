@@ -6,6 +6,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildSectionClipPlane, expandBodyMaterialGroups } from './barocad-gpu-verify-helpers.mjs';
+import { resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
 /** Clips triangle meshes of evaluated bodies to half-space `dot(normal, p) >= offset` while preserving `faceOfVertex`. */
@@ -449,6 +450,7 @@ export async function renderWithCpuMode({
         up: spec.up,
         projection: spec.projection === 'orthographic' ? 'orthographic' : 'perspective',
         fovDeg: spec.fovY ?? 34,
+        fill: resolveViewFill(spec),
         groundShadow: true,
         edges: true,
         ...(section ? { section } : {}),
@@ -511,6 +513,7 @@ export async function renderWithCpuMode({
       camera,
       width: cellW,
       height: cellH,
+      fill: resolveViewFill(spec),
       hiddenLines: false,
       shading,
     });
@@ -602,6 +605,7 @@ export async function renderMotionWithCpuStudio({
       up: viewSpec.up,
       projection: viewSpec.projection === 'orthographic' ? 'orthographic' : 'perspective',
       fovDeg: viewSpec.fovY ?? 34,
+      fill: resolveViewFill(viewSpec),
       groundShadow: true,
       edges: true,
       ...(section ? { section } : {}),

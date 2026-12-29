@@ -19,7 +19,7 @@ import {
   resolveStudioStyle,
   resolveWorkspaceSourceSpec,
 } from './barocad-gpu-verify.mjs';
-import { dirFromAzEl, orthonormalizeUp } from './barocad-gpu-view-specs.mjs';
+import { DEFAULT_ORTHO_FILL, DEFAULT_PERSP_FILL, dirFromAzEl, orthonormalizeUp, resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import {
   formatClearanceInterferenceWarning,
   formatInterferencePairLabel,
@@ -2881,6 +2881,75 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
       assert.match(stdout, /\[PASS\].*warnings=1/);
       assert.match(stdout, /warnings:.*surface_emboss projection=wrap/i);
       assert.equal(/cylindrical_wrap/i.test(stdout), false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('aligns CPU flat/studio --mask and WebGPU default ortho fill (0.78) + explicit fill=0.85 within <= 1% (#6059)', () => {
+    assert.equal(DEFAULT_ORTHO_FILL, 0.78);
+    assert.equal(DEFAULT_PERSP_FILL, 0.84);
+    assert.equal(resolveViewFill({ projection: 'orthographic' }), DEFAULT_ORTHO_FILL);
+    assert.equal(resolveViewFill({ projection: 'perspective' }), DEFAULT_PERSP_FILL);
+    assert.equal(resolveViewFill({ projection: 'orthographic', fill: 0.85 }), 0.85);
+    for (const badFill of [0, -0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.equal(resolveViewFill({ projection: 'orthographic', fill: badFill }), DEFAULT_ORTHO_FILL, `ortho bad fill=${badFill}`);
+      assert.equal(resolveViewFill({ projection: 'perspective', fill: badFill }), DEFAULT_PERSP_FILL, `persp bad fill=${badFill}`);
+    }
+
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-ortho-fill-6059-'));
+    try {
+      const srcPath = join(tmp, 'repro-6059.barocad');
+      writeFileSync(srcPath, 'part p:\n  box b size=[100, 180, 260] anchor=base\n', 'utf8');
+      const bboxAndMask = (maskPngPath) => {
+        const img = decodePngToRgba(readFileSync(maskPngPath));
+        const m = new Uint8Array(img.width * img.height);
+        let x0 = img.width, y0 = img.height, x1 = -1, y1 = -1;
+        for (let y = 0; y < img.height; y++) {
+          for (let x = 0; x < img.width; x++) {
+            const on = img.rgba[(y * img.width + x) * 4] >= 128 ? 1 : 0;
+            m[y * img.width + x] = on;
+            if (on) {
+              if (x < x0) x0 = x; if (x > x1) x1 = x;
+              if (y < y0) y0 = y; if (y > y1) y1 = y;
+            }
+          }
+        }
+        return { m, wFrac: (x1 - x0 + 1) / img.width, hFrac: (y1 - y0 + 1) / img.height };
+      };
+      const maskIoU = (a, b) => {
+        let inter = 0, uni = 0;
+        for (let i = 0; i < a.length; i++) {
+          if (a[i] && b[i]) inter++;
+          if (a[i] || b[i]) uni++;
+        }
+        return inter / Math.max(1, uni);
+      };
+
+      for (const [tag, viewArg, expectedFill] of [
+        ['default', 'front_v:dir=0/-1/0:up=0/0/1:ortho', DEFAULT_ORTHO_FILL],
+        ['fill85', 'front_v:dir=0/-1/0:up=0/0/1:ortho:fill=0.85', 0.85],
+      ]) {
+        const flatDir = join(tmp, `${tag}-flat`);
+        const studioDir = join(tmp, `${tag}-studio`);
+        execFileSync(process.execPath, [
+          SCRIPT_PATH, srcPath, '--out', flatDir, '--backend', 'cpu', '--cpu-mode', 'flat', '--mask',
+          '--views', viewArg, '--size', '800x600',
+        ], { encoding: 'utf8', timeout: 120_000 });
+        execFileSync(process.execPath, [
+          SCRIPT_PATH, srcPath, '--out', studioDir, '--backend', 'cpu', '--cpu-mode', 'studio', '--mask',
+          '--views', viewArg, '--size', '800x600',
+        ], { encoding: 'utf8', timeout: 120_000 });
+        const flat = bboxAndMask(join(flatDir, 'front_v-mask.png'));
+        const studio = bboxAndMask(join(studioDir, 'front_v-mask.png'));
+        const expectedWFrac = (expectedFill * 600 * (100 / 260)) / 800;
+        assert.ok(Math.abs(flat.hFrac - expectedFill) <= 0.01, `${tag} flat hFrac=${flat.hFrac} vs ${expectedFill}`);
+        assert.ok(Math.abs(studio.hFrac - expectedFill) <= 0.01, `${tag} studio hFrac=${studio.hFrac} vs ${expectedFill}`);
+        assert.ok(Math.abs(flat.wFrac - expectedWFrac) <= 0.01, `${tag} flat wFrac=${flat.wFrac} vs ${expectedWFrac}`);
+        assert.ok(Math.abs(studio.wFrac - expectedWFrac) <= 0.01, `${tag} studio wFrac=${studio.wFrac} vs ${expectedWFrac}`);
+        const iou = maskIoU(flat.m, studio.m);
+        assert.ok(iou >= 0.98, `${tag} flat vs studio mask IoU=${iou.toFixed(4)} expected >= 0.98`);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

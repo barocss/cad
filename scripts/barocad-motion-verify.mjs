@@ -9,6 +9,7 @@ import { writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { buildViewerRigConfig } from './barocad-gpu-style.mjs';
 import { clipBodiesForSection } from './barocad-cpu-render.mjs';
+import { resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import {
   EMPTY_MOTION_SWEEP_WARNING,
   applyRigidMateSweepsToSource,
@@ -892,7 +893,7 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
         }
         viewer.camera.projection = opts.view.projection;
         viewer.camera.fovY = opts.view.fovY;
-        fitBoxToCamera(viewer.camera, bounds, unitDir, opts.view.up, aspect, opts.view.projection === 'perspective' ? 0.84 : 0.78);
+        fitBoxToCamera(viewer.camera, bounds, unitDir, opts.view.up, aspect, opts.viewFill);
         for (let f = 0; f < 3; f++) {
           viewer.render();
           await new Promise((r) => requestAnimationFrame(r));
@@ -963,6 +964,7 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
       isBright: studio.isBright,
       unionBounds,
       view: viewSpec,
+      viewFill: resolveViewFill(viewSpec),
       labels,
     });
 
@@ -1017,6 +1019,7 @@ async function renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec,
     const res = await core.renderPictureView(entry.compiled.doc, renderBodies, {
       ...(viewSpec.camera ? { camera: viewSpec.camera } : { view: viewSpec.pictureView }),
       size: cellSize,
+      fill: resolveViewFill(viewSpec),
       hiddenLines: false,
       shading,
     });
