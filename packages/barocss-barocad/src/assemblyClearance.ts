@@ -685,7 +685,7 @@ export function analyzeBarocadAssemblyClearance(
   const effectivePairBudgetMs = pairBudgetMs ?? (bodies.length >= 32 ? 150 : undefined);
   const maxExactBooleanMs = validatePositiveFiniteOption(options.maxExactBooleanMs, 'maxExactBooleanMs');
   const exactBudgetState: ExactBudgetState | undefined = (maxExactBooleanMs !== undefined || (maxDistanceMm !== undefined && bodies.length >= 32))
-    ? { limitMs: maxExactBooleanMs ?? 1500, spentMs: 0, deferredCount: 0, budgetExceeded: false }
+    ? { limitMs: maxExactBooleanMs ?? 15_000, spentMs: 0, deferredCount: 0, budgetExceeded: false }
     : undefined;
   const candidatePairs: [number, number][] = maxDistanceMm !== undefined
     ? collectBodyBroadphasePairs(bodies.map((b) => b.aabb), Math.max(maxDistanceMm, touchTol))

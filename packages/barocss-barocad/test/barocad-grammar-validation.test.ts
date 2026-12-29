@@ -4159,3 +4159,65 @@ test('#5957/#5951/#5947 semantic edge/anchor failure diagnostics populate surviv
     /Exact interference volume deferred for interference\(ww, wm\)/,
   );
 });
+
+test('#5852 gear, frame, sheet, captive_nut_slot, and dogbone kernel refusals classify as geometry_refused (never syntax_error) and prompt covers rim/depth/at', () => {
+  // 1. Live internal_gear [UNSUPPORTED_PROFILE_SHIFT] & [RIM_INTERSECTION]
+  const shiftRes = compileBarocad('internal_gear g teeth=32 module=2 face=10 rim=80');
+  assert.equal(shiftRes.ok, false);
+  if (!shiftRes.ok) {
+    assert.equal(shiftRes.diagnostic?.kind, 'geometry_refused');
+    assert.equal(shiftRes.diagnostic?.remediation?.action, 'adjust_value');
+    assert.equal(shiftRes.diagnostic?.remediation?.parameter, 'profile_shift');
+    assert.equal(shiftRes.diagnostic?.remediation?.suggestedValue, 0.035);
+  }
+  const rimRes = compileBarocad('internal_gear g teeth=32 module=2 face=10 rim=6 profile_shift=0.1');
+  assert.equal(rimRes.ok, false);
+  if (!rimRes.ok) {
+    assert.equal(rimRes.diagnostic?.kind, 'geometry_refused');
+    assert.equal(rimRes.diagnostic?.remediation?.action, 'adjust_value');
+    assert.equal(rimRes.diagnostic?.remediation?.parameter, 'rim');
+    assert.ok((rimRes.diagnostic?.remediation?.suggestedValue ?? 0) >= 73);
+  }
+
+  // 2. Live frame_corner_bracket boltDiameter pocket width refusal
+  const bracketRes = compileBarocad('frame_corner_bracket cb leg_len=28 leg_h=28 w=20 t=4 style=twin-side');
+  assert.equal(bracketRes.ok, false);
+  if (!bracketRes.ok) {
+    assert.equal(bracketRes.diagnostic?.kind, 'geometry_refused');
+    assert.equal(bracketRes.diagnostic?.remediation?.action, 'adjust_value');
+    assert.equal(bracketRes.diagnostic?.remediation?.parameter, 'bolt_d');
+  }
+
+  // 3. captive_nut_slot local wall thickness refusal recommends explicit depth= (never reduce_50)
+  const nutDiag = classifyBarocadError(
+    'Line 5: captive_nut_slot failed: [n4] could not determine local wall thickness; specify an explicit cut depth',
+  );
+  assert.equal(nutDiag.kind, 'geometry_refused');
+  assert.equal(nutDiag.remediation?.action, 'adjust_value');
+  assert.equal(nutDiag.remediation?.parameter, 'depth');
+
+  // 4. dogbone, [NOT_A_SHEET], [PATH_NOT_TANGENT], and generic [KERNEL_CODE] refusals never fall back to syntax_error
+  for (const msg of [
+    'Line 4: dogbone failed: [n3] dogbone requires concave 90-degree interior corners',
+    'Line 4: [n3] [NOT_A_SHEET] the target is not sheet metal',
+    'Line 4: [n3] [PATH_NOT_TANGENT] consecutive segments are not tangent',
+    '[n0] [TROCHOID_INTERFERENCE] gear tip interferes with mating trochoid',
+  ]) {
+    const d = classifyBarocadError(msg);
+    assert.equal(d.kind, 'geometry_refused', `expected geometry_refused for: ${msg}`);
+  }
+
+  // 5. Lexer/parser syntax errors containing [UPPER_CASE] tokens remain syntax_error (never hijacked by kernel bracket fallback)
+  const synRes = compileBarocad('box b size=[10, 10, 10] [FOO_BAR]]');
+  assert.equal(synRes.ok, false);
+  if (!synRes.ok) {
+    assert.equal(synRes.diagnostic?.kind, 'syntax_error');
+  }
+
+  // 6. BAROCAD_SYSTEM_PROMPT documents internal_gear rim=<outer_diam>, captive_nut_slot depth=, and sheet_knockout at=
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('rim=<outer_diam>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('captive_nut_slot <targetId> af=<e> nut_d=<e> [seat=<e> len=<e> depth=<e>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('sheet_knockout <targetId> d=<e> [od=<e> kerf=<e> tabs=<n>] [at=[u,v]]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

@@ -17799,3 +17799,103 @@ part wrapped_fillet:
     assert.ok(brepMassProperties(wrapB, 1).volume > baseV + 100);
   }
 });
+
+test('#5852 sheet_perforate + sheet_knockout (centered, explicit at=[u,v], shifted, flanged) produces strict 1-body manifold with lossless round-trip and refuses structural splits', () => {
+  // 1. Exact #5852 repro: centered knockout at [0,0] on perforated 120x80 plate drops detached scrap slugs cleanly
+  const exactRepro = [
+    'part sheet_feats:',
+    '  sketch lb on xy:',
+    '    rect w=120 h=80',
+    '  sheet plate from lb t=2.0 r=2.0 k=0.5',
+    '  sheet_perforate plate hole=4 pitch=10 pattern=hex face=top',
+    '  sheet_knockout plate d=16 od=20 kerf=1.0 tabs=3 face=top',
+  ].join('\n');
+  const v1 = verifyBarocadScript(exactRepro, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v1.ok, true, `#5852 exact repro failed: ${v1.errors.join('; ')}`);
+  assert.equal(v1.bodyCount, 1);
+  assert.ok((v1.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v1.roundTripVolRelErr}`);
+  const c1 = compileBarocad(exactRepro);
+  assert.equal(c1.ok, true);
+  if (c1.ok) {
+    assert.match(decompileStudioDocToBarocad(c1.doc), /sheet_knockout .*at=\[0, 0\]/);
+  }
+
+  // 2. Explicit at=[25, 10] retains attached knockout disc and drops tiny 12.8 mm^3 scrap sliver
+  const offsetRepro = exactRepro.replace(
+    'sheet_knockout plate d=16 od=20 kerf=1.0 tabs=3 face=top',
+    'sheet_knockout plate d=16 od=20 kerf=1.0 tabs=3 at=[25, 10] face=top',
+  );
+  const v2 = verifyBarocadScript(offsetRepro, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v2.ok, true, `#5852 at=[25, 10] failed: ${v2.errors.join('; ')}`);
+  assert.equal(v2.bodyCount, 1);
+  assert.ok(v2.totalVolumeMm3 > v1.totalVolumeMm3 + 300, 'offset knockout retains inner disc');
+  assert.ok((v2.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v2.roundTripVolRelErr}`);
+
+  // 3. Shifted plate (cx=30, cy=-15) uses exact resolveEnclosureFaceFrame centerUV=[30,-15] -> identical volume to centered plate
+  const shiftedRepro = exactRepro.replace('rect w=120 h=80', 'rect w=120 h=80 cx=30 cy=-15');
+  const v3 = verifyBarocadScript(shiftedRepro, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v3.ok, true, `#5852 shifted failed: ${v3.errors.join('; ')}`);
+  assert.equal(v3.bodyCount, 1);
+  assert.ok(Math.abs(v3.totalVolumeMm3 - v1.totalVolumeMm3) <= 1e-2, `shifted vol=${v3.totalVolumeMm3} vs ${v1.totalVolumeMm3}`);
+  assert.ok((v3.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v3.roundTripVolRelErr}`);
+
+  // 4. Flanged sheet (general B-Rep path) + sheet_perforate + sheet_knockout
+  const flangedRepro = [
+    'part sheet_feats:',
+    '  sketch lb on xy:',
+    '    rect w=120 h=80',
+    '  sheet plate from lb t=2.0 r=2.0 k=0.5',
+    '  flange plate edge=front len=20',
+    '  sheet_perforate plate hole=4 pitch=10 pattern=hex face=top',
+    '  sheet_knockout plate d=16 od=20 kerf=1.0 tabs=3 face=top',
+  ].join('\n');
+  const v4 = verifyBarocadScript(flangedRepro, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v4.ok, true, `#5852 flanged failed: ${v4.errors.join('; ')}`);
+  assert.equal(v4.bodyCount, 1);
+  assert.ok((v4.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v4.roundTripVolRelErr}`);
+
+  // 5. Structural split on narrow strip AND off-center end-severing (120x16 + d=18 at=[-42, 0]) refuse cleanly with [SHEET_IN_PIECES]
+  for (const splitSrc of [
+    [
+      'part narrow:',
+      '  sketch lb on xy:',
+      '    rect w=16 h=40',
+      '  sheet plate from lb t=2 r=2 k=0.5',
+      '  sheet_knockout plate d=18 kerf=1.0 tabs=2 angle=0 face=top',
+    ].join('\n'),
+    [
+      'part end_sever:',
+      '  sketch lb on xy:',
+      '    rect w=120 h=16',
+      '  sheet plate from lb t=2 r=2 k=0.5',
+      '  sheet_knockout plate d=18 kerf=1.0 tabs=2 angle=90 at=[-42, 0] face=top',
+    ].join('\n'),
+  ]) {
+    const splitRes = compileBarocad(splitSrc);
+    assert.equal(splitRes.ok, false, `expected [SHEET_IN_PIECES] refusal for:\n${splitSrc}`);
+    if (!splitRes.ok) {
+      assert.match(splitRes.errors[0] ?? '', /\[SHEET_IN_PIECES\]/);
+      assert.equal(splitRes.diagnostic?.kind, 'geometry_refused');
+    }
+  }
+});
+
+test('#5807 deterministic multi-interference assembly clearance on >=32 bodies has 0 deferred pairs and bit-exact repeat parity', () => {
+  const lines: string[] = [];
+  for (let i = 0; i < 36; i++) {
+    const col = i % 6;
+    const row = Math.floor(i / 6);
+    // Deliberately overlap adjacent boxes along X by 2 mm (2*10*10 = 200 mm^3 per overlapping pair -> 30 overlapping pairs)
+    lines.push(`box b${i} size=[12, 10, 10] at=[${col * 10}, ${row * 18}, 5]`);
+  }
+  const c = compileBarocad(lines.join('\n'));
+  assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+  if (!c.ok) return;
+  const r1 = analyzeBarocadAssemblyClearance(c, { maxDistanceMm: 2.0 });
+  const r2 = analyzeBarocadAssemblyClearance(c, { maxDistanceMm: 2.0 });
+  assert.equal(r1.exactVolumeDeferredCount, undefined, 'expected 0 deferred exact-Boolean pairs on 36-body assembly');
+  assert.equal(r1.overlappingPairs.length, 30);
+  assert.ok(Math.abs(r1.totalInterferenceVolumeMm3 - 30 * 200) <= 1e-2, `vol=${r1.totalInterferenceVolumeMm3}`);
+  assert.equal(r1.overlappingPairs.length, r2.overlappingPairs.length);
+  assert.equal(r1.totalInterferenceVolumeMm3, r2.totalInterferenceVolumeMm3);
+});

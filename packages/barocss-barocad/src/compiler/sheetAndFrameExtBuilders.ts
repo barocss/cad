@@ -554,7 +554,7 @@ export function tryEmitSheetAndFrameExtStatement(
     if (!slice.ok) throw new Error(`sheet_knockout failed on "${targetId}": ${slice.errorMessage}`);
     const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_knockout');
     const face = resolvedFace.name;
-    const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_knockout at');
+    const center = parseCenter2D(kv.at, env, resolvedFace.enclosureCenterUV, 'sheet_knockout at');
     const node: ModelNode = {
       kind: 'sheet-knockout',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -590,7 +590,7 @@ export function tryEmitSheetAndFrameExtStatement(
     if (!slice.ok) throw new Error(`sheet_lance_tab failed on "${targetId}": ${slice.errorMessage}`);
     const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_lance_tab');
     const face = resolvedFace.name;
-    const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_lance_tab at');
+    const center = parseCenter2D(kv.at, env, resolvedFace.enclosureCenterUV, 'sheet_lance_tab at');
     const node: ModelNode = {
       kind: 'sheet-lance-tab',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },

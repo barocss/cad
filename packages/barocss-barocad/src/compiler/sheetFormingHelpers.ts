@@ -274,6 +274,37 @@ export function sheetFaceOriginUV(body: SliceBody, faceIdx: number): [number, nu
 }
 
 /**
+ * Computes the face centroid in the kernel's `resolveEnclosureFaceFrame` `(u, v)` frame
+ * (used by `sheet-knockout`, `sheet-lance-tab`, `sheet-card-guide`, `sheet-half-shear`).
+ */
+export function enclosureFaceCenterUV(body: SliceBody, faceIdx: number): [number, number] {
+  const f = body.mesh.faces[faceIdx];
+  const n = planeNormalOfFace(body, faceIdx) ?? [0, 0, 1];
+  const c: [number, number, number] = f.centroid
+    ? [f.centroid[0], f.centroid[1], f.centroid[2]]
+    : faceCentroidOfMesh(body, faceIdx);
+  const o = planeOriginOfFace(body, faceIdx);
+  const k = [0, 1, 2].find((i) => Math.abs(Math.abs(n[i]) - 1) <= 1e-9);
+  if (k !== undefined) {
+    const origin: [number, number, number] = [k === 0 ? o[0] : 0, k === 1 ? o[1] : 0, k === 2 ? o[2] : 0];
+    const uAxis: [number, number, number] = k === 0 ? [0, 1, 0] : [1, 0, 0];
+    const vAxis: [number, number, number] = k === 2 ? [0, 1, 0] : [0, 0, 1];
+    const rel: [number, number, number] = [c[0] - origin[0], c[1] - origin[1], c[2] - origin[2]];
+    return [dot3(rel, uAxis), dot3(rel, vAxis)];
+  }
+  const h = Math.hypot(n[0], n[1]);
+  const uAxis: [number, number, number] = h > 1e-9 ? unitVec3([-n[1] / h, n[0] / h, 0]) : [1, 0, 0];
+  const vAxis: [number, number, number] = [
+    n[1] * uAxis[2] - n[2] * uAxis[1],
+    n[2] * uAxis[0] - n[0] * uAxis[2],
+    n[0] * uAxis[1] - n[1] * uAxis[0],
+  ];
+  const d = dot3(o, n);
+  const rel: [number, number, number] = [c[0] - n[0] * d, c[1] - n[1] * d, c[2] - n[2] * d];
+  return [dot3(rel, uAxis), dot3(rel, vAxis)];
+}
+
+/**
  * Resolves a planar semantic face (`top`, `bottom`, `front`, ...) on a sheet body,
  * preferring verified opposing-skin sheet faces over thin flange tip/edge thickness faces.
  */
@@ -289,6 +320,7 @@ export function resolveSheetSkinSemanticFace(
   readonly normal?: [number, number, number];
   readonly centerUV: [number, number];
   readonly originUV: [number, number];
+  readonly enclosureCenterUV: [number, number];
 } {
   const cleaned = unquoteStr(rawFace);
   const lower = cleaned.toLowerCase();
@@ -336,6 +368,7 @@ export function resolveSheetSkinSemanticFace(
       normal: best.normal,
       centerUV: sheetFaceCenterUV(body, best.idx),
       originUV: sheetFaceOriginUV(body, best.idx),
+      enclosureCenterUV: enclosureFaceCenterUV(body, best.idx),
     };
   }
 
@@ -346,6 +379,7 @@ export function resolveSheetSkinSemanticFace(
     faceIdx: idx >= 0 ? idx : 0,
     centerUV: idx >= 0 ? sheetFaceCenterUV(body, idx) : [0, 0],
     originUV: idx >= 0 ? sheetFaceOriginUV(body, idx) : [0, 0],
+    enclosureCenterUV: idx >= 0 ? enclosureFaceCenterUV(body, idx) : [0, 0],
   };
 }
 
