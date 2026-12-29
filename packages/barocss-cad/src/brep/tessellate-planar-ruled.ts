@@ -295,12 +295,20 @@ function isCollinearSideChain(
 export function railsOf(face: Brep['faces'][number], loops: Map<string, Brep['loops'][number]>, coedges: Map<string, BrepCoedge>, edges: Map<string, Brep['edges'][number]>): [number, number] | undefined {
   const outerId = face.loops.find(l => loops.get(l)!.kind === 'outer')!, inner = face.loops.length - 1;
   const sides = loops.get(outerId)!.coedges.map(id => coedges.get(id)!), count = sides.length;
-  const straight = sides.map(c => isStraightRailSide(edges.get(c.edge)!.curve));
-  if (inner === 0 && count === 4) { const i = [0, 1].find(i => straight[i + 1] && straight[(i + 3) % 4]); if (i !== undefined) return [i, i + 2]; }
-  else if (inner === 0 && count > 4) {
-    const curved = sides.flatMap((_, i) => straight[i] ? [] : [i]);
-    if (curved.length === 2 && isCollinearSideChain(sides, edges, curved[0], curved[1]) && isCollinearSideChain(sides, edges, curved[1], curved[0])) {
-      return [curved[0], curved[1]];
+  const line = sides.map(c => isLine(edges.get(c.edge)!.curve));
+  if (inner === 0 && count === 4) { const i = [0, 1].find(i => line[i + 1] && line[(i + 3) % 4]); if (i !== undefined) return [i, i + 2]; }
+  else if (inner === 0 && count > 4) { const curved = sides.flatMap((_, i) => line[i] ? [] : [i]); if (curved.length === 2) return [curved[0], curved[1]]; }
+  // Fallback (#6018): recognize collinear degree->1 NURBS straight rulings (e.g. lofted flat sides trimmed by fillet).
+  if (inner === 0 && count >= 4) {
+    const straight = sides.map((c, idx) => line[idx] || isStraightRailSide(edges.get(c.edge)!.curve));
+    if (count === 4) {
+      const i = [0, 1].find(i => straight[i + 1] && straight[(i + 3) % 4]);
+      if (i !== undefined) return [i, i + 2];
+    } else {
+      const curved = sides.flatMap((_, i) => straight[i] ? [] : [i]);
+      if (curved.length === 2 && isCollinearSideChain(sides, edges, curved[0], curved[1]) && isCollinearSideChain(sides, edges, curved[1], curved[0])) {
+        return [curved[0], curved[1]];
+      }
     }
   }
   return undefined;

@@ -825,34 +825,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
       bisects++;
     }
   };
-  // Singly-curved trimmed surfaces (e.g. loft sides flat in U, curved in V, #6018) have nu <= 1 and
-  // nv > 1 (or vice versa). Previously `for (let i = 1; i < nu; i++)` skipped ALL interior grid rows,
-  // leaving giant sawtooth triangles spanning the full curved height. Populate an aspect-matched grid
-  // along the flat direction and include distinct interior knots so triangles never bridge C1/C0 bends.
-  const gridU = nu > 1 ? nu : nv > 1 ? clamp(Math.round(effLu / Math.max(effLv / nv, 1e-9)), 2, Math.min(maxTurnAxis, 32)) : 0;
-  const gridV = nv > 1 ? nv : nu > 1 ? clamp(Math.round(effLv / Math.max(effLu / nu, 1e-9)), 2, Math.min(maxTurnAxis, 32)) : 0;
-  const buildInteriorAxis = (D: readonly [number, number], count: number, knots: readonly number[], includeKnots: boolean): number[] => {
-    if (count <= 1) return [];
-    const span = D[1] - D[0];
-    const ptsAxis: number[] = [];
-    for (let i = 1; i < count; i++) ptsAxis.push(spaced(D, i, count));
-    if (includeKnots && span > 0) {
-      const mergeTol = 0.2 * span / count;
-      for (const k of knots) {
-        if (!(k > D[0] + mergeTol && k < D[1] - mergeTol)) continue;
-        let snapped = false;
-        for (let i = 0; i < ptsAxis.length; i++) {
-          if (Math.abs(ptsAxis[i] - k) <= mergeTol) { ptsAxis[i] = k; snapped = true; break; }
-        }
-        if (!snapped) ptsAxis.push(k);
-      }
-      ptsAxis.sort((a, b) => a - b);
-    }
-    return ptsAxis;
-  };
-  const interiorU = buildInteriorAxis(U, gridU, S.knotsU, nu > 1);
-  const interiorV = buildInteriorAxis(V, gridV, S.knotsV, nv > 1);
-  capacity?.check('turning-axis', face.id, Math.max(nu, gridU)); capacity?.check('turning-axis', face.id, Math.max(nv, gridV)); capacity?.check('turning-pairs', face.id, interiorU.length * interiorV.length);
+  capacity?.check('turning-axis', face.id, nu); capacity?.check('turning-axis', face.id, nv); capacity?.check('turning-pairs', face.id, Math.max(0, nu - 1) * Math.max(0, nv - 1));
   let boundaryEdges = 0;
   for (const r of ringsUV) boundaryEdges += r.length;
   const bSeg = new Float64Array(boundaryEdges * 7);
@@ -869,7 +842,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
       }
     }
   }
-  const cell = Math.min(Math.abs((U[1] - U[0]) * ku) / Math.max(gridU, 1), Math.abs((V[1] - V[0]) * kv) / Math.max(gridV, 1));
+  const cell = Math.min(Math.abs((U[1] - U[0]) * ku) / Math.max(nu, 1), Math.abs((V[1] - V[0]) * kv) / Math.max(nv, 1));
   const halfCell = 0.5 * cell;
   const minCell2 = halfCell * halfCell;
   const orientP = (a: number, b: number, px: number, py: number) => { const ax = sx[a], ay = sy[a]; return (sx[b] - ax) * (py - ay) - (sy[b] - ay) * (px - ax); };
@@ -917,10 +890,10 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     for (let k = 0; k < nTris; k++) { const r = test(k); if (r !== -2) { locT = k; locEdge = r; return true; } }
     return false;
   };
-  if (interiorU.length > 0 && interiorV.length > 0) for (let i = 0; i < interiorU.length; i++) {
-    const qu = interiorU[i], px = flip ? -(qu * ku) : qu * ku;
-    for (let j = 0; j < interiorV.length; j++) {
-      const qv = interiorV[j], py = qv * kv;
+  if (nu > 1 || nv > 1) for (let i = 1; i < nu; i++) {
+    const qu = spaced(U, i, nu), px = flip ? -(qu * ku) : qu * ku;
+    for (let j = 1; j < nv; j++) {
+      const qv = spaced(V, j, nv), py = qv * kv;
       let inside = false, tooClose = false;
       for (let o = 0; o < bSeg.length; o += 7) {
         const ax = bSeg[o], ay = bSeg[o + 1], bx = bSeg[o + 2], by = bSeg[o + 3], dx = bSeg[o + 4], dy = bSeg[o + 5];
