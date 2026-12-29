@@ -3,7 +3,7 @@ import type { BearingRow, CadLibraryManifest, ConnectorRow, DriveRow, ORingRow }
 import type { Axis, BodyLook, BodyRef, ConstructionPlaneNode, DocPlane, DrivenSketchNode, FrameSectionRow, FrameStockRow, InstanceLook, ModelNode, NodeExtras, RoundedRectangleInsetNode, SketchNode, StockRow } from './nodeTypes';
 import type { DirectGeometry, RenderCamera, RenderSettings } from './renderTypes';
 import type { DrawingSettings } from './drawingTypes';
-import type { Brief, DraftSet, HistoryEntry, Proposal, QuestionLog, Variability } from './workflowTypes';
+import type { Brief, DraftSet, HistoryEntry, Proposal, QuestionLog, RejectedCandidateRecord, Variability } from './workflowTypes';
 import type { BaselineLog, EcrLog, Interfaces, Mate, ReferenceSet, Requirement, RobotSettings } from './domainTypes';
 import type { BeadOwnership, RowSupply, StudioCastingRuleRow, StudioFastenerRow, StudioFastenerSizeRow, StudioFits, StudioMountRow, StudioRingRow } from './rowTypes';
 import type { DocCanvas } from './canvasTypes';
@@ -425,6 +425,8 @@ export interface StudioDoc {
   baselines?: BaselineLog;
   requirements?: Requirement[];
   proposals?: Proposal[];
+  /** Persisted rejected/refused design candidates, strictly separated from accepted geometry state (#4972). */
+  rejectedCandidates?: RejectedCandidateRecord[];
   history?: HistoryEntry[];
   pcb?: KicadPcbDocState;
   pcbFitBinding?: PcbFitBinding;
@@ -520,7 +522,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterMeta', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'linkedDesigns', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'instanceMirrors', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'checks', 'barocadStudies', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'displayStates', 'activeDisplayStateId', 'assemblyPositions', 'activeAssemblyPositionId', 'explodedViews', 'manufacturingSetups', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterMeta', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'linkedDesigns', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'instanceMirrors', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'checks', 'barocadStudies', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'displayStates', 'activeDisplayStateId', 'assemblyPositions', 'activeAssemblyPositionId', 'explodedViews', 'manufacturingSetups', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'rejectedCandidates', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

@@ -12,6 +12,7 @@ import type { StudioDoc } from '../doc/types';
 import type { TreeDiff } from './transactions';
 import { digestOf } from '../util/digest';
 import type { Risk, HistoryEntry, Proposal } from '../engine/schema/proposals';
+import { recordRejectedCandidate } from '../team/rejectedCandidates';
 
 export const DIRECT_GEOMETRY_APPROVAL = 'Direct geometry';
 
@@ -95,13 +96,29 @@ export function riskOf(a: StudioDoc, b: StudioDoc, diff: TreeDiff, broken: numbe
 /** The next proposal id (`P1`, `P2`, …: never reused, rejected ones staying). */
 export const nextProposalId = (doc: StudioDoc) => `P${(doc.proposals ?? []).reduce((m, p) => Math.max(m, Number(/^P(\d+)$/.exec(p.id)?.[1] ?? 0)), 0) + 1}`;
 
-/** A proposal rejected by a person: kept, marked, with the reason, and the decision in the history. */
+/** A proposal rejected by a person: kept, marked, with the reason, persisted to the rejected candidate ledger (#4972), and the decision in the history. */
 export function rejectProposal(doc: StudioDoc, id: string, note?: string, by = 'user'): StudioDoc | { error: string } {
   const p = doc.proposals?.find(q => q.id === id);
   if (!p || p.status !== 'open') return { error: p ? `${id} is ${p.status} already.` : `No proposal ${id}.` };
   const decided = { by, at: new Date().toISOString(), ...(note ? { note: note.slice(0, 240) } : {}) };
-  const next = { ...doc, proposals: doc.proposals!.map(q => q.id === id ? { ...q, status: 'rejected' as const, decided } : q) };
-  return withHistory(next, { kind: 'reject', by: { agent: by }, proposal: id, summary: `${id} ${p.title}${note ? `: ${note}` : ''}` });
+  const withProposalStatus: StudioDoc = { ...doc, proposals: doc.proposals!.map(q => q.id === id ? { ...q, status: 'rejected' as const, decided } : q) };
+  const failingReqs = p.checks?.newly_failing ?? [];
+  const { doc: withLedger } = recordRejectedCandidate(withProposalStatus, {
+    candidateId: p.id,
+    ops: p.ops,
+    baseRevision: p.base_evidence_revision ?? p.base,
+    gateVerdict: failingReqs.length > 0 ? 'fail' : 'none',
+    findings: failingReqs.map(reqId => ({
+      code: 'HARD_FAILED',
+      message: `Requirement ${reqId} failed during proposal evaluation`,
+      entities: [reqId],
+    })),
+    rejectionReason: 'user_rejected',
+    rejectedBy: by,
+    ...(note ? { note } : {}),
+    rejectedAt: decided.at,
+  });
+  return withHistory(withLedger, { kind: 'reject', by: { agent: by }, proposal: id, summary: `${id} ${p.title}${note ? `: ${note}` : ''}` });
 }
 /** A diff in a few words: "1 added, 2 changed, parameters w" ('' when nothing changed). */
 export function diffLine(diff: TreeDiff): string {

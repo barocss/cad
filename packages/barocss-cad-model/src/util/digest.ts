@@ -8,8 +8,9 @@ export { sha256Hex, sha256Text };
 export const digestOf = (v: unknown) => sha256Text(canonical(v));
 /** A document's revision digest: the SHA-256 of its revision fields (what A7's revision reads). */
 export const documentRevision = <T extends RevisionDocLike>(doc: T) => digestOf(revisionContent(doc));
-/** The complete authored inputs of a requirement report. Root proposal and history logs do not affect the report. */
-export const requirementEvidenceRevision = <T extends RevisionDocLike>(doc: T) => digestOf({ ...doc, proposals: undefined, history: undefined });
+/** The complete authored inputs of a requirement report. Root proposal, rejected-candidate ledger, and history logs do not affect the report. */
+export const requirementEvidenceRevision = <T extends RevisionDocLike>(doc: T) =>
+  digestOf({ ...doc, proposals: undefined, rejectedCandidates: undefined, history: undefined });
 /** A part's revision digest: what it is (its document's revision fields) and where it is placed. */
 export const partDigest = <T extends RevisionInstanceLike>(inst: T) => digestOf({ doc: revisionContent(inst.doc), position: inst.position, rotation: inst.rotation, hidden: !!inst.hidden });
 /** Every part's revision digest, the base part's (its own features, when it has any) as `base`. */

@@ -112,3 +112,40 @@ export interface Input {
 }
 export interface Variant { name: string; values: Record<string, InputValue> }
 export interface Variability { version: 1; inputs: Input[]; variants?: Variant[]; active?: string }
+
+export const REJECTED_CANDIDATE_LEDGER_SCHEMA = 'barocss.rejected-candidate-ledger/v1' as const;
+export type RejectedCandidateReason = 'gate_failed' | 'user_rejected' | 'superseded';
+export type RejectedCandidateGateVerdict = 'pass' | 'fail' | 'undecided' | 'skipped' | 'none';
+
+export interface RejectedCandidateFinding {
+  readonly code: string;
+  readonly message: string;
+  readonly gate?: string;
+  readonly entities?: readonly string[];
+}
+
+export interface RejectedCandidateGateSummary {
+  readonly gate: string;
+  readonly verdict: string;
+  readonly findings: readonly RejectedCandidateFinding[];
+}
+
+export interface RejectedCandidateRecordBody {
+  readonly schema: typeof REJECTED_CANDIDATE_LEDGER_SCHEMA;
+  readonly id: string;
+  readonly candidateId: string;
+  readonly fingerprint: string;
+  readonly baseRevision: string;
+  readonly gateVerdict: RejectedCandidateGateVerdict;
+  readonly findings: readonly RejectedCandidateFinding[];
+  readonly gates?: readonly RejectedCandidateGateSummary[];
+  readonly rejectionReason: RejectedCandidateReason;
+  readonly rejectedBy?: string;
+  readonly note?: string;
+  readonly rejectedAt: string;
+  readonly evidenceHash: string;
+}
+
+export interface RejectedCandidateRecord extends RejectedCandidateRecordBody {
+  readonly digest: string;
+}

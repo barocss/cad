@@ -38,3 +38,12 @@ export * from './doc/contactSets';
 export type * from './doc/manufacturingSetupTypes';
 export * from './doc/pluginNamespace';
 export * from './doc/customSolverFeature';
+export {
+  REJECTED_CANDIDATE_LEDGER_SCHEMA,
+  type RejectedCandidateFinding,
+  type RejectedCandidateGateSummary,
+  type RejectedCandidateGateVerdict,
+  type RejectedCandidateReason,
+  type RejectedCandidateRecord,
+  type RejectedCandidateRecordBody,
+} from './doc/workflowTypes';
