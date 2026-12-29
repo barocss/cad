@@ -287,6 +287,21 @@ export {
 } from './studioBridge.ts';
 export { buildCommandsSchemas, STRUCTURED_MCP_TOOLS, type CommandSchemasCatalog, type StructuredMcpToolSpec } from './schemas.ts';
 export {
+  DEFAULT_RUN_SCRIPT_LIMITS,
+  RUN_SCRIPT_READONLY_QUERIES,
+  checkRunScriptBudget,
+  isReadOnlyScriptQuery,
+  isRunScriptExposed,
+  validateRunScriptRequest,
+  type RunScriptLimits,
+  type RunScriptProfile,
+  type RunScriptQueryName,
+  type RunScriptRejection,
+  type RunScriptRejectionCode,
+  type RunScriptRequest,
+  type RunScriptValidationResult,
+} from './runScriptContract.ts';
+export {
   DOMAIN_SKILL_CATALOG,
   WORKFLOW_SKILL_CATALOG,
   WORKFLOW_SKILL_SLUGS,

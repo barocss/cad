@@ -1,16 +1,22 @@
 // The v2 `model` and `history` groups' handlers and the ops runner they share (R3, moved from chat/tools.ts): a
 // batch of ops or a script run on a copy, all or nothing, and the session's checkpoints. The tools' runner comes in as
 // `run` (no module imports chat/tools); otherwise verbatim.
-import type { ModelNode } from '../../doc/types';
+import { dimNumber } from '../../doc/dim';
+import type { Dim, ModelNode } from '../../doc/types';
 import { bodyKeyFor, featureId, nodeIndexOf } from '../../doc/ids';
+import { massProperties } from '../../analysis/analysis';
+import { measureBetween, type MeasurePick } from '../../app/measure';
+import { boundsOf } from '../../engine/bounds';
 import { v1Call } from '../groups';
-import { parse, runScript, SCRIPT_CODES, SCRIPT_VERSION, type ScriptHost, type ScriptRun } from '../script';
+import { resolveEdge, resolveFace, resolveNames } from '../names';
+import { parse, runScript, SCRIPT_CODES, SCRIPT_VERSION, type ScriptHost, type ScriptQueryName, type ScriptRun, type Value } from '../script';
 import { changeOf, factsOf } from '../observe';
 import { newTransactions, OP_IDS, treeDiff, type TreeDiff } from '../transactions';
 import { canonical } from '../../util/revision';
+import { r6 } from '../../util/round';
 import { moveOp } from '../remap';
 import type { Op } from '../../engine/schema/proposals';
-import { modelHash, sameRecoveryInputs, sameRequirementSuite } from '../spec';
+import { checkSpec, modelHash, sameRecoveryInputs, sameRequirementSuite } from '../spec';
 import { verifyReferences } from '../../engine/references';
 import { rememberedEvaluate } from '../../engine/evalMemo';
 import { BATCHABLE, takesArgument } from '../toolDefinitions';
@@ -66,7 +72,16 @@ const scriptCommands = CHAT_COMMANDS.filter(command => command !== 'ruled-turn' 
 /** The studio side of a script (A5.2): each call through the dispatcher on the working part, a concise result. */
 class ScriptOn implements ScriptHost {
   readonly commands = scriptCommands;
-  constructor(private readonly dispatch: PartRun, public cur: ChatState, private readonly evaluate: Evaluate, private readonly because: string) {}
+  readonly allowAssembly: boolean;
+  constructor(
+    private readonly dispatch: PartRun,
+    public cur: ChatState,
+    private readonly evaluate: Evaluate,
+    private readonly because: string,
+    allowAssembly = true,
+  ) {
+    this.allowAssembly = allowAssembly;
+  }
   indexOf(id: string): number { return nodeIndexOf(this.cur.doc.nodes, id); }
   idAt(index: number): string | null { return Number.isInteger(index) && this.cur.doc.nodes[index] ? featureId(this.cur.doc.nodes, index) : null; }
   /**
@@ -77,6 +92,180 @@ class ScriptOn implements ScriptHost {
     const i = this.indexOf(id), made = i >= 0 ? bodyKeyFor(this.cur.doc.nodes, i) : id, prefix = `${id}.`;
     const holding = this.cur.bodies.filter(b => b.mesh.faces.some(f => f.name.split('+').some(n => n.startsWith(prefix))));
     return holding.length === 1 ? holding[0].key : holding.find(b => b.key === made)?.key ?? holding[0]?.key ?? made;
+  }
+  private resolveMeasurePick(sel: unknown): { ok: true; body: number; pick: MeasurePick } | { ok: false; why: string } {
+    const isEdgeSel = (isObj(sel) && 'between' in sel) || (typeof sel === 'string' && sel.includes('|'));
+    const r = isEdgeSel
+      ? resolveEdge(this.cur.doc.nodes, this.cur.bodies, sel)
+      : resolveFace(this.cur.doc.nodes, this.cur.bodies, typeof sel === 'string' || isObj(sel) ? sel : String(sel));
+    if (typeof r === 'string') return { ok: false, why: r };
+    if (r.length !== 1) return { ok: false, why: `${JSON.stringify(sel)} matched ${r.length} entities; measurement requires exactly one.` };
+    const name = r[0];
+    const faceHit = resolveNames(this.cur.bodies, { faces: [name] }).selection.faces[0];
+    if (faceHit) return { ok: true, body: faceHit.body, pick: { body: faceHit.body, face: faceHit.face } };
+    const edgeHit = resolveNames(this.cur.bodies, { edges: [name] }).selection.edges[0];
+    if (edgeHit) return { ok: true, body: edgeHit.body, pick: { body: edgeHit.body, edge: edgeHit.edge } };
+    return { ok: false, why: `No face or edge named "${name}" on the part.` };
+  }
+  private selectBodies(targetKey: unknown): { ok: true; bodies: ChatState['bodies'] } | { ok: false; why: string } {
+    if (targetKey === null || targetKey === undefined) return { ok: true, bodies: this.cur.bodies };
+    const key = String(targetKey);
+    const matched = this.cur.bodies.filter(b => b.key === key);
+    if (!matched.length) {
+      return { ok: false, why: `No body "${key}" (bodies: ${this.cur.bodies.map(b => b.key).join(', ') || 'none'}).` };
+    }
+    return { ok: true, bodies: matched };
+  }
+  async query(name: ScriptQueryName, args: readonly unknown[]): Promise<{ ok: true; value: Value } | { ok: false; why: string }> {
+    switch (name) {
+      case 'measure_distance':
+      case 'measure_angle': {
+        const a = this.resolveMeasurePick(args[0]);
+        if (!a.ok) return a;
+        const b = this.resolveMeasurePick(args[1]);
+        if (!b.ok) return b;
+        const m = measureBetween(this.cur.bodies[a.body].mesh, a.pick, this.cur.bodies[b.body].mesh, b.pick);
+        if (name === 'measure_distance') {
+          const d = m.normalDistance ?? m.distance;
+          if (!Number.isFinite(d)) return { ok: false, why: 'Distance measurement is not finite.' };
+          return { ok: true, value: r6(d) };
+        }
+        if (m.angle === undefined || !Number.isFinite(m.angle)) {
+          return { ok: false, why: 'Angle is not defined between the selected entities.' };
+        }
+        return { ok: true, value: r6(m.angle) };
+      }
+      case 'volume': {
+        const sel = this.selectBodies(args[0]);
+        if (!sel.ok) return sel;
+        if (!sel.bodies.length) return { ok: true, value: 0 };
+        let sum = 0;
+        for (const b of sel.bodies) {
+          if (typeof b.volume !== 'number' || !Number.isFinite(b.volume)) {
+            return { ok: false, why: `Solid volume is unavailable for body "${b.key}".` };
+          }
+          sum += b.volume;
+        }
+        return { ok: true, value: r6(sum) };
+      }
+      case 'mass': {
+        const sel = this.selectBodies(args[0]);
+        if (!sel.ok) return sel;
+        if (!sel.bodies.length) return { ok: true, value: 0 };
+        const rows = massProperties(this.cur.doc, sel.bodies) as Array<{ mass?: unknown }>;
+        let sum = 0;
+        for (const row of rows) {
+          if (typeof row.mass !== 'number' || !Number.isFinite(row.mass)) {
+            return { ok: false, why: 'Mass measurement is unavailable for the selected body.' };
+          }
+          sum += row.mass;
+        }
+        return { ok: true, value: r6(sum) };
+      }
+      case 'bbox': {
+        const sel = this.selectBodies(args[0]);
+        if (!sel.ok) return sel;
+        if (!sel.bodies.length) return { ok: false, why: 'There is no solid body to compute bbox.' };
+        const { min, max } = boundsOf(sel.bodies);
+        if (!min.every(Number.isFinite) || !max.every(Number.isFinite)) {
+          return { ok: false, why: 'Bounding box coordinates are not finite.' };
+        }
+        const width = r6(max[0] - min[0]);
+        const depth = r6(max[1] - min[1]);
+        const height = r6(max[2] - min[2]);
+        return {
+          ok: true,
+          value: {
+            min: [r6(min[0]), r6(min[1]), r6(min[2])],
+            max: [r6(max[0]), r6(max[1]), r6(max[2])],
+            width,
+            depth,
+            height,
+            size: [width, depth, height],
+          },
+        };
+      }
+      case 'requirements_check': {
+        if (!this.cur.doc.requirements?.length) {
+          return {
+            ok: true,
+            value: { ok: true, pass: 0, fail: 0, unknown: 0, hard_failing: 0, failures: [] },
+          };
+        }
+        const report = await checkSpec(this.cur.doc, this.cur.bodies, this.evaluate);
+        return {
+          ok: true,
+          value: {
+            ok: report.summary.fail === 0 && report.summary.unknown === 0,
+            pass: report.summary.pass,
+            fail: report.summary.fail,
+            unknown: report.summary.unknown,
+            hard_failing: report.summary.hard_failing,
+            failures: report.failures.map(f => ({
+              req_id: f.req_id,
+              check: f.check,
+              measured: typeof f.measured === 'number' && Number.isFinite(f.measured) ? f.measured : null,
+              expected: f.expected,
+              delta: typeof f.delta === 'number' && Number.isFinite(f.delta) ? f.delta : null,
+            })),
+          },
+        };
+      }
+      case 'feature_props': {
+        const id = String(args[0] ?? '');
+        const idx = this.indexOf(id);
+        if (idx < 0 || !this.cur.doc.nodes[idx]) return { ok: false, why: `No feature "${id}" in the part.` };
+        const node = this.cur.doc.nodes[idx] as ModelNode & Record<string, unknown>;
+        const bKey = this.bodyOf(id);
+        const body = this.cur.bodies.find(b => b.key === bKey);
+        const params: Record<string, Value> = {};
+        for (const [k, raw] of Object.entries(node)) {
+          if (k === 'id' || k === 'kind' || k === 'suppressed' || k === 'sigs' || k === 'rematched' || k === 'held' || k === 'made') continue;
+          if (typeof raw === 'number' && Number.isFinite(raw)) params[k] = r6(raw);
+          else if (typeof raw === 'boolean' || typeof raw === 'string') params[k] = raw;
+          else if (isObj(raw) && typeof raw.param === 'string') {
+            const resolved = dimNumber(raw as unknown as Dim, this.cur.doc.parameters);
+            params[k] = Number.isFinite(resolved) ? r6(resolved) : raw.param;
+          }
+        }
+        return {
+          ok: true,
+          value: {
+            id,
+            index: idx,
+            kind: node.kind,
+            suppressed: Boolean(node.suppressed),
+            body: body ? body.key : null,
+            volume: body && typeof body.volume === 'number' && Number.isFinite(body.volume) ? r6(body.volume) : null,
+            faceCount: body ? body.mesh.faces.length : 0,
+            edgeCount: body ? body.mesh.edges.length : 0,
+            params,
+          },
+        };
+      }
+      case 'face_props': {
+        const sel = args[0];
+        const r = resolveFace(this.cur.doc.nodes, this.cur.bodies, typeof sel === 'string' || isObj(sel) ? sel : String(sel));
+        if (typeof r === 'string') return { ok: false, why: r };
+        if (r.length !== 1) return { ok: false, why: `face_props requires a single face, matched ${r.length}.` };
+        const hit = resolveNames(this.cur.bodies, { faces: [r[0]] }).selection.faces[0];
+        if (!hit) return { ok: false, why: `No face "${r[0]}" on the part.` };
+        const b = this.cur.bodies[hit.body];
+        const f = b.mesh.faces[hit.face];
+        return {
+          ok: true,
+          value: {
+            name: f.name,
+            kind: f.kind,
+            area: Number.isFinite(f.area) ? r6(f.area) : 0,
+            normal: f.normal.every(Number.isFinite) ? [r6(f.normal[0]), r6(f.normal[1]), r6(f.normal[2])] : null,
+            center: f.centroid.every(Number.isFinite) ? [r6(f.centroid[0]), r6(f.centroid[1]), r6(f.centroid[2])] : null,
+            radius: typeof f.radius === 'number' && Number.isFinite(f.radius) ? r6(f.radius) : null,
+            body: b.key,
+          },
+        };
+      }
+    }
   }
   async call(tool: string, args: Record<string, unknown>): Promise<{ ok: true; added: string[]; did: string; part?: string } | { ok: false; why: string }> {
     const scopePart = typeof args.part === 'string' && args.part !== 'base' ? args.part : null;
@@ -100,9 +289,16 @@ class ScriptOn implements ScriptHost {
   }
 }
 /** A script run on a copy (A5.2): the part it leaves, its calls by line, the names it set; or the first problem, typed with its line (nothing applied). */
-async function runScriptOn(dispatch: PartRun, state: ChatState, source: unknown, evaluate: Evaluate, because: string): Promise<{ fail: ToolOutcome } | { cur: ChatState; calls: ScriptRun['calls']; names: Record<string, string>; diff: TreeDiff; change: Record<string, unknown>; broken: Record<string, unknown>[] }> {
+async function runScriptOn(
+  dispatch: PartRun,
+  state: ChatState,
+  source: unknown,
+  evaluate: Evaluate,
+  because: string,
+  allowAssembly = true,
+): Promise<{ fail: ToolOutcome } | { cur: ChatState; calls: ScriptRun['calls']; names: Record<string, string>; queriesUsed: ScriptRun['queriesUsed']; diff: TreeDiff; change: Record<string, unknown>; broken: Record<string, unknown>[] }> {
   if (typeof source !== 'string' || !source.trim()) return { fail: fail(state, 'Pass "source": the script (its language is in the tool description).') };
-  const host = new ScriptOn(dispatch, state, rememberedEvaluate(evaluate), because);
+  const host = new ScriptOn(dispatch, state, rememberedEvaluate(evaluate), because, allowAssembly);
   let run: ScriptRun;
   try { run = await runScript(parse(source), host); } catch (e) {
     if (!isRefusal(e, ...SCRIPT_CODES)) throw e;
@@ -110,7 +306,89 @@ async function runScriptOn(dispatch: PartRun, state: ChatState, source: unknown,
   }
   const cur = host.cur, diff = treeDiff(state.doc, cur.doc), change = changeOf(factsOf(state.doc, state.bodies), factsOf(cur.doc, cur.bodies));
   const refs = await verifyReferences(cur.doc, cur.bodies, evaluate), broken = [...refs.problems.map(p => ({ where: p.where, name: p.name, ...(p.candidates.length ? { could_be: p.candidates } : { gone: true }) })), ...refs.changes.map(c => ({ where: c.where, name: c.was, now: c.now }))];
-  return { cur, calls: run.calls, names: run.names, diff, change, broken };
+  return { cur, calls: run.calls, names: run.names, queriesUsed: run.queriesUsed, diff, change, broken };
+}
+
+export interface ExecuteModelScriptOptions {
+  readonly dryRun?: boolean;
+  readonly allowAssembly?: boolean;
+  readonly because?: string;
+}
+
+export type ExecuteModelScriptResult =
+  | {
+      readonly ok: true;
+      readonly dryRun: boolean;
+      readonly script: typeof SCRIPT_VERSION;
+      readonly state: ChatState;
+      readonly bodyCount: number;
+      readonly volumeMm3: number | null;
+      readonly calls: ScriptRun['calls'];
+      readonly names: Record<string, string>;
+      readonly queriesUsed: readonly ScriptQueryName[];
+      readonly diff: TreeDiff;
+      readonly change: Record<string, unknown>;
+      readonly broken: Record<string, unknown>[];
+      readonly facts: ReturnType<typeof factsOf>;
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly line: number | null;
+      readonly col: number | null;
+      readonly state: ChatState;
+    };
+
+/**
+ * Programmatic entry point for executing a `barocss-cad-script-v1` script atomically
+ * with full read-only query support and explicit assembly-scope boundary (#4792).
+ */
+export async function executeModelScript(
+  dispatch: PartRun,
+  state: ChatState,
+  source: string,
+  evaluate: Evaluate,
+  options: ExecuteModelScriptOptions = {},
+): Promise<ExecuteModelScriptResult> {
+  const dryRun = options.dryRun === true;
+  const allowAssembly = options.allowAssembly ?? false;
+  const run = await runScriptOn(dispatch, state, source, evaluate, options.because ?? '', allowAssembly);
+  if ('fail' in run) {
+    let parsed: Record<string, unknown> = {};
+    try { parsed = JSON.parse(run.fail.content) as Record<string, unknown>; } catch { /* plain text */ }
+    return {
+      ok: false,
+      code: typeof parsed.code === 'string' ? parsed.code : 'script_refused',
+      message: formatRefusalReason(parsed, run.fail.content),
+      line: typeof parsed.line === 'number' ? parsed.line : null,
+      col: typeof parsed.col === 'number' ? parsed.col : null,
+      state,
+    };
+  }
+  let volSum = 0;
+  let hasVol = false;
+  for (const b of run.cur.bodies) {
+    if (typeof b.volume === 'number' && Number.isFinite(b.volume)) {
+      volSum += b.volume;
+      hasVol = true;
+    }
+  }
+  return {
+    ok: true,
+    dryRun,
+    script: SCRIPT_VERSION,
+    state: dryRun ? state : run.cur,
+    bodyCount: run.cur.bodies.length,
+    volumeMm3: hasVol ? r6(volSum) : null,
+    calls: run.calls,
+    names: run.names,
+    queriesUsed: run.queriesUsed,
+    diff: run.diff,
+    change: run.change,
+    broken: run.broken,
+    facts: factsOf(run.cur.doc, run.cur.bodies),
+  };
 }
 
 /**
@@ -163,8 +441,8 @@ async function runScriptTool(state: ChatState, args: Record<string, unknown>, ev
   // (A5.2, O10: a script's commands and features as one change, all or nothing, as apply_ops.)
   const dry = args.dryRun === true, run = await runScriptOn(dispatch, state, args.source, evaluate, options.because);
   if ('fail' in run) return run.fail;
-  const { cur, calls, names, diff, change, broken } = run;
-  const body = { ...(dry ? { dryRun: true } : { ok: true }), script: SCRIPT_VERSION, calls, names, diff, change, ...(broken.length ? { broken_references: broken } : {}) };
+  const { cur, calls, names, queriesUsed, diff, change, broken } = run;
+  const body = { ...(dry ? { dryRun: true } : { ok: true }), script: SCRIPT_VERSION, calls, names, ...(queriesUsed.length ? { queries_used: queriesUsed } : {}), diff, change, ...(broken.length ? { broken_references: broken } : {}) };
   if (dry) return { state, content: json(body), isError: false, changed: false, summary: `dry run: a script of ${calls.length} calls` };
   return { state: cur, content: json({ ...body, facts: factsOf(cur.doc, cur.bodies) }), isError: false, changed: canonical(state.doc) !== canonical(cur.doc), summary: `a script of ${calls.length} calls` };
 }

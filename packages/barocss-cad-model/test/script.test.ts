@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { evaluatePart } from '../src/engine/evaluate';
 import { emptyDoc, starterDoc, type StudioDoc } from '../src/engine/doc';
 import { acceptProposal, dispatchTool, runTool, type ChatState } from '../src/chat/tools';
+import { executeModelScript } from '../src/chat/part/history';
 import { lex, parse, runScript, SCRIPT_LIMITS, type ScriptHost } from '../src/chat/script';
 import { isRefusal } from '../src/engine/refusal';
 
@@ -160,4 +161,77 @@ test('fuzz: random scripts end in a result or a typed error, never a crash or a 
     }
   }
   assert.ok(['ran', 'SYNTAX', 'UNKNOWN_NAME', 'TYPE', 'REFUSED'].every(c => seen.has(c)), [...seen].join());
+});
+
+test('#4792 read-only geometry queries return live values usable in variables, branches, loops, and modeling calls', async () => {
+  const source = [
+    'const body = box({ w: 80, d: 60, h: 40 })',
+    'const dist = measure_distance(body.top, body.bottom)',
+    'const ang = measure_angle(body.top, body.side0)',
+    'const bb = bbox(body)',
+    'const fp = feature_props(body)',
+    'const topFace = face_props(body.top)',
+    'const m0 = mass(body)',
+    'const sh = shell(body.top, { t: 1.5 })',
+    'requirements([{ id: "vol-min", source: "volume >= 30000", hard: true, check: { op: ">=", query: { fn: "volume" }, value: 30000 } }])',
+    'for (const step of range(6)) {',
+    '  const chk = requirements_check()',
+    '  const v = volume(sh)',
+    '  if (!chk.ok && v < 30000) {',
+    '    edit(sh, { t: 2 + step * 0.5 })',
+    '  }',
+    '}',
+    'const finalChk = requirements_check()',
+    'if (finalChk.ok && dist == 40 && ang == 90 && bb.width == 80 && fp.kind == "extrude" && topFace.area > 4000 && m0 > 0) {',
+    '  hole(body.bottom, { d: 6, x: bb.width / 2, y: bb.depth / 2 })',
+    '}',
+  ].join('\n');
+
+  const res = await executeModelScript(dispatchTool, empty(), source, evaluate, { allowAssembly: false });
+  assert.equal(res.ok, true, !res.ok ? res.message : '');
+  if (!res.ok) return;
+  assert.deepEqual(res.queriesUsed, [
+    'measure_distance',
+    'measure_angle',
+    'bbox',
+    'feature_props',
+    'face_props',
+    'mass',
+    'requirements_check',
+    'volume',
+  ]);
+  assert.ok(res.volumeMm3 !== null && res.volumeMm3 >= 30000, `expected volume >= 30000, got ${res.volumeMm3}`);
+  // The conditional hole after all query assertions executed
+  assert.ok(res.calls.some(c => c.did.toLowerCase().includes('hole') || c.tool === 'run_command' && c.line === 19));
+});
+
+test('#4792 guards non-finite math, missing query refs, and assembly-scope restriction with line numbers and rollback', async () => {
+  const s0: ChatState = { doc: starterDoc(), bodies: (await evaluate(starterDoc()) as { bodies: ChatState['bodies'] }).bodies };
+
+  for (const [source, expectedCode, expectedLine] of [
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst bad = sqrt(-1)', 'script_type', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst big = 1e308 * 10', 'script_type', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst v = volume("no_such_body")', 'script_refused', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst p = feature_props("n999")', 'script_refused', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst f = face_props(b.face("nonexistent"))', 'script_refused', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nadd_part({ name: "Sub" })', 'script_refused', 2],
+    // CE1: sandbox prototype-chain escape & native JS function leak vectors
+    ['const x = { a: 1 }\nconst p = x.__proto__', 'script_type', 2],
+    ['const x = { a: 1 }\nconst p = x["__proto__"]', 'script_type', 2],
+    ['const x = { a: 1 }\nconst p = x["__pro" + "to__"]', 'script_type', 2],
+    ['const x = { a: 1 }\nconst c = x.constructor', 'script_type', 2],
+    ['const x = { "__proto__": { polluted: 1 } }\nconst p = x.polluted', 'script_type', 1],
+    ['const x = { a: 1 }\nconst fn = x["toString"]', 'script_type', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst c = bbox(b).constructor', 'script_type', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst s = bbox(b)["toString"]', 'script_type', 2],
+    ['const f = constructor', 'script_unknown_name', 1],
+    ['const f = toString', 'script_unknown_name', 1],
+  ] as const) {
+    const res = await executeModelScript(dispatchTool, s0, source, evaluate, { allowAssembly: false });
+    assert.equal(res.ok, false, source);
+    if (res.ok) continue;
+    assert.equal(res.code, expectedCode, `${source}: ${res.message}`);
+    assert.equal(res.line, expectedLine, `${source}: ${res.message}`);
+    assert.equal(res.state, s0, 'state must remain untouched on rollback');
+  }
 });

@@ -48,6 +48,7 @@ import type { CollisionOverride, PhysicalOverride } from '@barocss/cad-model/doc
 import { applyInlineParamDefinition, parseInlineParamDefinition } from '@barocss/cad-model/engine/inlineParameter';
 import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
 import { dispatchTool, type ChatState } from '@barocss/cad-agent/tools';
+import { executeModelScript } from '@barocss/cad-model/chat';
 import {
   exportTimelineScript,
   replayTimelineScript,
@@ -135,6 +136,7 @@ import {
 } from './exportVariants.ts';
 import { normalizeMcpFeatures } from './mcpNormalize.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
+import { isRunScriptExposed, validateRunScriptRequest } from './runScriptContract.ts';
 import { listDomainSkills, readDomainSkill, readMasterSkillIndex } from './skills.ts';
 import { buildDocSnapshot } from './snapshot.ts';
 import {
@@ -2206,6 +2208,136 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ok: true,
           commandCount: commands.length,
           commands,
+        });
+      }
+
+      case 'run_script': {
+        if (!isRunScriptExposed(session.toolExposure)) {
+          return toolRefusal({
+            code: 'PROFILE_RESTRICTED',
+            message: `run_script is not exposed in profile "${session.toolExposure}". Start MCP with --tools full.`,
+            details: {
+              tool: 'run_script',
+              profile: session.toolExposure,
+              line: null,
+              atomic: true,
+              applied: false,
+              rolledBack: true,
+            },
+          });
+        }
+
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const allowAssembly = args.allowAssembly === true;
+        if (allowAssembly && scope.part !== 'base') {
+          return toolRefusal({
+            code: 'ASSEMBLY_SCOPE_DISABLED',
+            message: 'allowAssembly: true is only permitted on the root document (omit `part` or pass part: "base").',
+            details: { part: scope.part, line: null, atomic: true, applied: false, rolledBack: true },
+          });
+        }
+
+        const revBefore = revisionOf(scope.doc);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+        if (revRefusal) {
+          return toolRefusal({
+            ...revRefusal,
+            details: {
+              ...(revRefusal.details ?? {}),
+              line: null,
+              atomic: true,
+              applied: false,
+              rolledBack: true,
+            },
+          });
+        }
+
+        const source = typeof args.source === 'string' ? args.source : '';
+        const dryRun = args.dryRun === true;
+        const validation = validateRunScriptRequest(
+          {
+            source,
+            dryRun,
+            profile: session.toolExposure,
+            allowAssembly,
+          },
+          revBefore,
+        );
+        if (!validation.ok && validation.rejection) {
+          return toolRefusal({
+            code: validation.rejection.code.toUpperCase(),
+            message: validation.rejection.message,
+            details: {
+              line: validation.rejection.line,
+              atomic: validation.rejection.atomic,
+              applied: validation.rejection.applied,
+              rolledBack: true,
+            },
+          });
+        }
+
+        const initEval = evaluateDoc(scope.doc, 0, 8, false);
+        const initBodies = initEval.ok ? initEval.bodies : [];
+        const chatState: ChatState = { doc: scope.doc, bodies: initBodies };
+        const result = await executeModelScript(dispatchTool, chatState, source, evaluate, {
+          dryRun,
+          allowAssembly,
+        });
+        if (!result.ok) {
+          return toolRefusal({
+            code: result.code.toUpperCase(),
+            message: result.message,
+            details: {
+              line: result.line,
+              col: result.col,
+              atomic: true,
+              applied: false,
+              rolledBack: true,
+            },
+          });
+        }
+
+        if (!dryRun) {
+          const nextRoot = applyScopedPartDoc(session.doc, scope.part, result.state.doc);
+          const finalized = commitSessionDoc(session, nextRoot);
+          return toolOk({
+            ok: true,
+            dryRun: false,
+            rolledBack: false,
+            script: result.script,
+            revisionBefore: revBefore,
+            revisionAfter: finalized.revision,
+            digest: finalized.digest,
+            bodyCount: result.bodyCount,
+            volumeMm3: result.volumeMm3,
+            calls: result.calls,
+            names: result.names,
+            queriesUsed: result.queriesUsed,
+            diff: result.diff,
+            change: result.change,
+            brokenReferences: result.broken,
+            savedPath: finalized.path,
+          });
+        }
+
+        return toolOk({
+          ok: true,
+          dryRun: true,
+          rolledBack: false,
+          script: result.script,
+          revisionBefore: revBefore,
+          revisionAfter: revBefore,
+          digest: digestOf(session.doc),
+          bodyCount: result.bodyCount,
+          volumeMm3: result.volumeMm3,
+          calls: result.calls,
+          names: result.names,
+          queriesUsed: result.queriesUsed,
+          diff: result.diff,
+          change: result.change,
+          brokenReferences: result.broken,
+          savedPath: session.docPath,
         });
       }
 

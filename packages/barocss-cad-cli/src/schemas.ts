@@ -1579,6 +1579,57 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     annotations: { title: 'List Unified CAD Command Registry', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: 'run_script',
+    title: 'Execute Parametric CAD Script',
+    description:
+      'Execute a sandboxed barocss-cad-script-v1 modeling script (const, for..of range, if/else, arithmetic, handles, modeling commands, and read-only geometry queries: measure_distance, measure_angle, volume, mass, bbox, requirements_check, feature_props, face_props) atomically in one call. Permission boundary: executes strictly through registered CAD commands and read-only evaluators (zero raw eval/Function, zero direct filesystem or network access). Exposed in `--tools full` profile only (restricted in `--tools core`). Assembly scope is disabled by default (part-scoped); pass allowAssembly: true on the root document to permit assembly calls, or use dedicated assembly MCP tools. Enforces 20,000-char, 200-call, and 2,000-iteration limits with line-numbered refusals and all-or-nothing rollback.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: {
+          type: 'string',
+          description: 'Parametric CAD script source (barocss-cad-script-v1, max 20,000 chars).',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'Execute and return receipts/diff/queriesUsed without mutating the active session document.',
+        },
+        expectedRevision: {
+          type: 'string',
+          description: 'Optional 16-hex revision pin.',
+        },
+        part: {
+          type: 'string',
+          description: 'Optional assembly instance id (default "base").',
+        },
+        allowAssembly: {
+          type: 'boolean',
+          description: 'Opt-in to permit assembly-scope script calls on the root document (default false; part-scoped).',
+        },
+      },
+      required: ['source'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      dryRun: { type: 'boolean' },
+      rolledBack: { type: 'boolean' },
+      script: { type: 'string' },
+      revisionBefore: { type: 'string' },
+      revisionAfter: { type: 'string' },
+      digest: { type: 'string' },
+      bodyCount: { type: 'integer' },
+      volumeMm3: { type: ['number', 'null'] },
+      calls: { type: 'array', items: { type: 'object' } },
+      names: { type: 'object' },
+      queriesUsed: { type: 'array', items: { type: 'string' } },
+      diff: { type: 'object' },
+      change: { type: 'object' },
+      brokenReferences: { type: 'array', items: { type: 'object' } },
+      savedPath: { type: ['string', 'null'] },
+    }, ['dryRun', 'rolledBack', 'script', 'revisionBefore', 'revisionAfter', 'calls', 'names', 'queriesUsed']),
+    annotations: { title: 'Execute Parametric CAD Script', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: 'run_command_script',
     title: 'Execute JSON Command Script via Unified Registry',
     description:

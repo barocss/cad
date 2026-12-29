@@ -29,7 +29,7 @@ export interface RunScriptLimits {
 export interface RunScriptRequest {
   readonly source: string;
   readonly dryRun?: boolean;
-  readonly expectedRevision?: number;
+  readonly expectedRevision?: number | string;
   readonly profile?: RunScriptProfile;
   readonly allowAssembly?: boolean;
 }
@@ -78,7 +78,8 @@ const FORBIDDEN_PATTERNS: readonly { readonly pattern: RegExp; readonly label: s
   { pattern: /\b(?:fs|child_process|process)\s*\./, label: 'host runtime/filesystem access' },
 ];
 
-const ASSEMBLY_CALL_PATTERN = /\bassembly\s*\./;
+const ASSEMBLY_CALL_PATTERN =
+  /(?:\bassembly\s*\.|\b(?:add_part|place_part|add_mate|lock_part|pattern_part|cut_parts|add_assembly_step)\s*\()/;
 
 function reject(
   code: RunScriptRejectionCode,
@@ -88,9 +89,27 @@ function reject(
   return { code, message, line, atomic: true, applied: false };
 }
 
+function stripLineComment(line: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '\\' && (inSingle || inDouble)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (ch === '/' && line[i + 1] === '/' && !inSingle && !inDouble) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
 function findPatternLine(lines: readonly string[], pattern: RegExp): number | null {
   for (let i = 0; i < lines.length; i += 1) {
-    if (pattern.test(lines[i])) return i + 1;
+    if (pattern.test(stripLineComment(lines[i]))) return i + 1;
   }
   return null;
 }
@@ -118,7 +137,7 @@ export function isReadOnlyScriptQuery(name: string): name is RunScriptQueryName 
  */
 export function validateRunScriptRequest(
   request: RunScriptRequest,
-  currentRevision: number,
+  currentRevision: number | string,
   limits: RunScriptLimits = DEFAULT_RUN_SCRIPT_LIMITS,
 ): RunScriptValidationResult {
   const dryRun = request.dryRun ?? false;

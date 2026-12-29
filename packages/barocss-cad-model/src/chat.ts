@@ -43,3 +43,22 @@ export {
   runWorkflowOpsWithContract,
   type WorkflowOpsContractResult,
 } from './chat/effectContractWorkflow';
+export {
+  executeModelScript,
+  type ExecuteModelScriptOptions,
+  type ExecuteModelScriptResult,
+} from './chat/part/history';
+export {
+  ASSEMBLY_SCRIPT_CALLS,
+  SCRIPT_CODES,
+  SCRIPT_LIMITS,
+  SCRIPT_QUERY_NAMES,
+  SCRIPT_VERSION,
+  lex as lexModelScript,
+  parse as parseModelScript,
+  runScript as runModelScriptAst,
+  type ScriptErrorCode,
+  type ScriptHost,
+  type ScriptQueryName,
+  type ScriptRun,
+} from './chat/script';
