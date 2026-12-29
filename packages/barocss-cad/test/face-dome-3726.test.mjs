@@ -9,7 +9,9 @@ import {
   buildDomeOnFace,
   buildFaceDomeSolid,
   checkBrep,
+  curveDomain,
   evaluateCadPart,
+  evaluateCurve,
   evaluateSurfaceD1,
   exportStep,
   extractPlanarFaceLoop2D,
@@ -535,23 +537,21 @@ test('face-dome (#6031): rounded-rect & stadium planar loops produce smooth G1 C
     return [s * cx / l, s * cy / l, s * cz / l];
   };
 
-  // 1. Exact #6031 Case 2 repro: rect w=66 h=116 r=28, extrude h=22, face_dome height=18
+  // 1. Exact #6031 Case 2 repro: rect w=66 h=116 r=28, extrude h=22, face_dome height=18 (zero minBezel for continuous=true, inset=0, #6177)
   const w = 66, hh = 116, r = 28, h = 18;
   const segs66 = roundedRectSegs(w, hh, r);
   const baseArea = w * hh - (4 - Math.PI) * r * r;
   const baseVol = baseArea * 22;
-  const bezel = 0.4; // clamp(33 * 0.025, 0.25, 0.4)
-  const rimArea = (w - 2 * bezel) * (hh - 2 * bezel) - (4 - Math.PI) * (r - bezel) * (r - bezel);
-  const exactEllDelta = (2 / 3) * rimArea * h;
+  const exactEllDelta = (2 / 3) * baseArea * h;
 
   const ellCx = runDome(segs66, h, 'elliptical', 'convex', 0);
   assert.equal(checkBrep(ellCx, { strict: true }).valid, true);
-  assert.equal(ellCx.faces.length, 18, `expected 18 total faces (10 extrude + 8 smooth NURBS dome), got ${ellCx.faces.length}`);
+  assert.equal(ellCx.faces.length, 17, `expected 17 total faces (9 extrude + 8 zero-bezel smooth NURBS dome), got ${ellCx.faces.length}`);
   assert.equal(ellCx.faces.filter(f => f.name?.includes('bandA_') || f.name?.includes('crown_')).length, 0);
   const ellVol = brepMassProperties(ellCx, 1).volume;
   assert.ok(
     Math.abs((ellVol - baseVol) - exactEllDelta) / exactEllDelta < 1e-6,
-    `elliptical dome delta ${(ellVol - baseVol).toFixed(4)} must match exact (2/3)*A_rim*h = ${exactEllDelta.toFixed(4)}`,
+    `elliptical dome delta ${(ellVol - baseVol).toFixed(4)} must match exact (2/3)*A_cap*h = ${exactEllDelta.toFixed(4)}`,
   );
 
   // Verify STEP roundtrip exactness (<= 1e-6)
@@ -599,25 +599,25 @@ test('face-dome (#6031): rounded-rect & stadium planar loops produce smooth G1 C
     assert.ok(n[2] > 0, `convex dome outward normal must have positive +Z component, got ${n[2]}`);
   }
 
-  // 2. Spherical convex, elliptical concave, spherical concave on rounded rect
-  for (const [shape, dir, ht, ins] of [
-    ['spherical', 'convex', 18, 0],
-    ['elliptical', 'concave', 12, 2],
-    ['spherical', 'concave', 10, 3],
+  // 2. Spherical convex (inset=0 -> zero bezel, 17 faces), elliptical/spherical concave with explicit inset (>0 -> retains rim, 18 faces)
+  for (const [shape, dir, ht, ins, expFaces] of [
+    ['spherical', 'convex', 18, 0, 17],
+    ['elliptical', 'concave', 12, 2, 18],
+    ['spherical', 'concave', 10, 3, 18],
   ]) {
     const b = runDome(segs66, ht, shape, dir, ins);
     assert.equal(checkBrep(b, { strict: true }).valid, true, `${shape} ${dir} must be strict valid`);
-    assert.equal(b.faces.length, 18);
+    assert.equal(b.faces.length, expFaces);
     const vol = brepMassProperties(b, 1).volume;
     assert.ok(dir === 'convex' ? vol > baseVol : vol < baseVol);
     const rt = importStep(exportStep(b, { name: `dome_${shape}_${dir}` }));
     assert.ok(Math.abs(brepMassProperties(rt, 1).volume - vol) / vol <= 1e-6);
   }
 
-  // 3. Stadium / pill (180-deg arcs -> splitWideArcsForNurbs) & slender 100x12 r=4
+  // 3. Stadium / pill (zero bezel keeps native 2 lines + 2 semicircles -> 9 faces) & slender 100x12 r=4 (inset=0.5 -> 18 faces)
   const stadium = runDome(roundedRectSegs(66, 116, 33), 16, 'elliptical', 'convex', 0);
   assert.equal(checkBrep(stadium, { strict: true }).valid, true);
-  assert.equal(stadium.faces.length, 12);
+  assert.equal(stadium.faces.length, 9);
   const slender = runDome(roundedRectSegs(100, 12, 4), 5, 'elliptical', 'convex', 0.5);
   assert.equal(checkBrep(slender, { strict: true }).valid, true);
   assert.equal(slender.faces.length, 18);
@@ -707,11 +707,12 @@ test('face-dome (#6129): closed-spline loft & freeform NURBS caps build fast 2-p
   assert.equal(checkBrep(domeBrep, { strict: true }).valid, true);
   const domeFaces = domeBrep.faces.filter(f => f.name?.includes('dm.dome_'));
   assert.equal(domeFaces.length, 2, `expected 2 merged Class-A dome patches, got ${domeFaces.length}`);
-  assert.equal(domeBrep.faces.length, 12, `expected 12 total faces (not 394), got ${domeBrep.faces.length}`);
+  assert.equal(domeBrep.faces.length, 11, `expected 11 total zero-bezel faces (not 394), got ${domeBrep.faces.length}`);
+  assert.equal(domeBrep.faces.some(f => f.name === 'lf.top'), false, 'zero-bezel dome must replace planar lf.top');
   const domeVol = brepMassProperties(domeBrep, 1).volume;
-  // Exact elliptical dome cap volume: (2/3) * pi * (a_in * b_in) * h (a_in = 16*s, b_in = 11*s, s = (11-0.275)/11 = 0.975)
-  const expectedAdd = (2 / 3) * Math.PI * (16 * 0.975) * (11 * 0.975) * 6;
-  assert.ok(Math.abs((domeVol - baseVol) - expectedAdd) / expectedAdd < 5e-3, `addedVol=${domeVol - baseVol} vs expected ${expectedAdd}`);
+  // Wall-tangent tapered elliptical dome on 16x11 cap (tapered from 20x14 over 30 mm) adds slightly less volume than a vertical-rim dome
+  const verticalCapRef = (2 / 3) * Math.PI * 16 * 11 * 6;
+  assert.ok(domeVol - baseVol > 0.75 * verticalCapRef && domeVol - baseVol < verticalCapRef, `tapered dome addedVol=${domeVol - baseVol} vs vertical ref ${verticalCapRef}`);
   const rtVol = brepMassProperties(importStep(exportStep(domeBrep)), 1).volume;
   assert.ok(Math.abs(rtVol - domeVol) / domeVol < 1e-6);
   // Signed G1 continuity across the 2 dome seams & smooth pole normal (+Z)
@@ -731,13 +732,13 @@ test('face-dome (#6129): closed-spline loft & freeform NURBS caps build fast 2-p
     }
   }
 
-  // 2. Concave dish, spherical + inset=2, and continuous=false on spline loft cap
+  // 2. Concave dish (zero bezel -> 11 faces), spherical + inset=2 (explicit rim -> 12 faces), and continuous=false on spline loft cap
   const dishBrep = evaluateCadPart({
     format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
     features: [...loftBase, { id: 'dm', kind: 'face-dome', target: 'lf', face: 'lf.top', height: 5, shape: 'elliptical', direction: 'concave', continuous: true }],
   }).outputs.at(-1).brep;
   assert.equal(checkBrep(dishBrep, { strict: true }).valid, true);
-  assert.equal(dishBrep.faces.length, 12);
+  assert.equal(dishBrep.faces.length, 11);
   assert.ok(brepMassProperties(dishBrep, 1).volume < baseVol - 1000);
 
   const sphIns = evaluateCadPart({
@@ -790,7 +791,7 @@ test('face-dome (#6129): closed-spline loft & freeform NURBS caps build fast 2-p
     ],
   }).outputs.at(-1).brep;
   assert.equal(checkBrep(mixedOut, { strict: true }).valid, true);
-  assert.equal(mixedOut.faces.length, 10);
+  assert.equal(mixedOut.faces.length, 9);
 
   const teardropSegs = [
     mkBez([0, 18], [-14, 10], [-16, -6], [-8, -14]),
@@ -806,7 +807,7 @@ test('face-dome (#6129): closed-spline loft & freeform NURBS caps build fast 2-p
     ],
   }).outputs.at(-1).brep;
   assert.equal(checkBrep(tearOut, { strict: true }).valid, true);
-  assert.equal(tearOut.faces.length, 8);
+  assert.equal(tearOut.faces.length, 7);
 
   // 5. Pillar 3: Invalid / non-finite boundaryCurves2D refused with FaceDomeError(PARAMETER)
   const rect4 = [[-15, -10], [15, -10], [15, 10], [-15, 10]];
@@ -838,4 +839,228 @@ test('face-dome (#6129): closed-spline loft & freeform NURBS caps build fast 2-p
     }),
     err => err instanceof FaceDomeError && err.refusal === 'PARAMETER',
   );
+});
+
+test('face-dome (#6177): zero-bezel G1 wall-tangent domes on tapered frustums/cones, h_eff auto-clamp, sharp-corner ridges, SE(3), overhang fallback & multi-shell preservation', () => {
+  const evalSignedNormal = (face, u, v) => {
+    const dom = surfaceDomain(face.surface);
+    let d;
+    try { d = evaluateSurfaceD1(face.surface, u, v); } catch {
+      const epsU = 1.3e-5 * (dom.u[1] - dom.u[0]), epsV = 1.3e-5 * (dom.v[1] - dom.v[0]);
+      d = evaluateSurfaceD1(face.surface, Math.min(dom.u[1] - epsU, u + epsU), Math.min(dom.v[1] - epsV, v + epsV));
+    }
+    const { du, dv } = d;
+    const nx = du[1] * dv[2] - du[2] * dv[1], ny = du[2] * dv[0] - du[0] * dv[2], nz = du[0] * dv[1] - du[1] * dv[0];
+    const l = Math.hypot(nx, ny, nz), s = face.sense === 'reversed' ? -1 : 1;
+    return [s * nx / l, s * ny / l, s * nz / l];
+  };
+  const closestBoundaryNormal = (face, targetPt) => {
+    const dom = surfaceDomain(face.surface);
+    let bestD = Infinity, bestUV = [dom.u[0], dom.v[0]];
+    const check = (u, v) => {
+      let p;
+      try { p = evaluateSurfaceD1(face.surface, u, v).point; } catch { return; }
+      const d = Math.hypot(p[0] - targetPt[0], p[1] - targetPt[1], p[2] - targetPt[2]);
+      if (d < bestD) { bestD = d; bestUV = [u, v]; }
+    };
+    const N = 47;
+    for (let i = 0; i <= N; i++) {
+      const f = i / N;
+      const u = dom.u[0] + f * (dom.u[1] - dom.u[0]);
+      const v = dom.v[0] + f * (dom.v[1] - dom.v[0]);
+      check(u, dom.v[0] + 1e-4 * (dom.v[1] - dom.v[0]));
+      check(u, dom.v[1] - 1e-4 * (dom.v[1] - dom.v[0]));
+      check(dom.u[0] + 1e-4 * (dom.u[1] - dom.u[0]), v);
+      check(dom.u[1] - 1e-4 * (dom.u[1] - dom.u[0]), v);
+    }
+    let stepU = (dom.u[1] - dom.u[0]) / N, stepV = (dom.v[1] - dom.v[0]) / N;
+    for (let it = 0; it < 12; it++) {
+      const [bu, bv] = bestUV;
+      for (const du of [-stepU, 0, stepU]) {
+        for (const dv of [-stepV, 0, stepV]) {
+          const nu = Math.min(dom.u[1] - 1e-5 * (dom.u[1] - dom.u[0]), Math.max(dom.u[0] + 1e-5 * (dom.u[1] - dom.u[0]), bu + du));
+          const nv = Math.min(dom.v[1] - 1e-5 * (dom.v[1] - dom.v[0]), Math.max(dom.v[0] + 1e-5 * (dom.v[1] - dom.v[0]), bv + dv));
+          check(nu, nv);
+        }
+      }
+      stepU *= 0.5; stepV *= 0.5;
+    }
+    assert.ok(bestD <= 1e-2, `closest boundary point distance too large on ${face.name}: ${bestD}`);
+    return evalSignedNormal(face, bestUV[0], bestUV[1]);
+  };
+  const maxWallDomeJumpDeg = (brep, domePrefix) => {
+    const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+    const faceById = new Map(brep.faces.map(f => [f.id, f]));
+    const edgeFaces = new Map();
+    for (const ce of brep.coedges) {
+      const fid = loopFace.get(ce.loop);
+      edgeFaces.set(ce.edge, [...(edgeFaces.get(ce.edge) ?? []), fid]);
+    }
+    let maxDeg = 0, checked = 0;
+    for (const e of brep.edges) {
+      const fs = edgeFaces.get(e.id) ?? [];
+      if (fs.length !== 2) continue;
+      const f0 = faceById.get(fs[0]), f1 = faceById.get(fs[1]);
+      const isD0 = f0.name?.startsWith(domePrefix), isD1 = f1.name?.startsWith(domePrefix);
+      if (isD0 === isD1) continue;
+      const [t0, t1] = curveDomain(e.curve);
+      for (const f of [0.25, 0.5, 0.75]) {
+        const pt = evaluateCurve(e.curve, t0 + f * (t1 - t0));
+        const n0 = closestBoundaryNormal(f0, pt), n1 = closestBoundaryNormal(f1, pt);
+        const dotVal = Math.max(-1, Math.min(1, n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]));
+        const deg = (Math.acos(dotVal) * 180) / Math.PI;
+        if (deg > maxDeg) maxDeg = deg;
+        checked++;
+      }
+    }
+    assert.ok(checked > 0, `expected wall-dome shared edges for ${domePrefix}`);
+    return maxDeg;
+  };
+
+  // 1. 2-arc tapered circular cone frustum (r=20 -> r=10 over h=15, wall taper 33.7°, apex at h_cone=15 mm)
+  const mkCircle = r => [
+    { kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' },
+    { kind: 'arc', start: [-r, 0], center: [0, 0], direction: 'ccw' },
+  ];
+  const coneBase = [
+    { id: 'c0', kind: 'sketch', profile: 'loop', segments: mkCircle(20) },
+    { id: 'c1', kind: 'sketch', profile: 'loop', segments: mkCircle(10) },
+    { id: 'fr', kind: 'loft', sections: [{ sketch: 'c0', z: 0 }, { sketch: 'c1', z: 15 }] },
+  ];
+  // 1a. Normal height (5 < h_cone=15): zero planar bezel, exact G1 wall-tangent continuation
+  const coneDome = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...coneBase, { id: 'dm', kind: 'face-dome', target: 'fr', face: 'fr.top', height: 5, shape: 'elliptical', direction: 'convex', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(coneDome, { strict: true }).valid, true);
+  assert.equal(coneDome.faces.some(f => f.name === 'fr.top'), false, 'cone frustum top must be replaced with zero bezel');
+  assert.ok(maxWallDomeJumpDeg(coneDome, 'dm.dome_') <= 0.1, `cone frustum G1 jump > 0.1 deg`);
+  const coneRt = importStep(exportStep(coneDome, { name: 'cone_dome' }));
+  assert.ok(Math.abs(brepMassProperties(coneRt, 1).volume - brepMassProperties(coneDome, 1).volume) / brepMassProperties(coneDome, 1).volume <= 1e-6);
+
+  // 1b. Steep height > h_cone (height=30 > 15): Pillar 4 automatic h_eff binary-search clamping preserves G1 & strict B-Rep
+  const steepRes = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...coneBase, { id: 'dm', kind: 'face-dome', target: 'fr', face: 'fr.top', height: 30, shape: 'elliptical', direction: 'convex', continuous: true }],
+  }).outputs.at(-1);
+  assert.equal(checkBrep(steepRes.brep, { strict: true }).valid, true);
+  assert.ok(steepRes.dome.height < 15 && steepRes.dome.height > 8, `expected clamped effH in (8, 15), got ${steepRes.dome.height}`);
+  assert.ok(maxWallDomeJumpDeg(steepRes.brep, 'dm.dome_') <= 0.1, `clamped cone frustum G1 jump > 0.1 deg`);
+
+  // 2. Tapered square prism frustum (sharp-corner N_prev x N_next ridge tangent) + SE(3) tilted frame + explicit inset=1.5 rim retention
+  const sq = s => [{ kind: 'line', start: [-s, -s] }, { kind: 'line', start: [s, -s] }, { kind: 'line', start: [s, s] }, { kind: 'line', start: [-s, s] }];
+  const sqBase = plane => [
+    { id: 'q0', kind: 'sketch', ...(plane ? { plane } : {}), profile: 'loop', segments: sq(20) },
+    { id: 'q1', kind: 'sketch', ...(plane ? { plane } : {}), profile: 'loop', segments: sq(12) },
+    { id: 'fr', kind: 'loft', sections: [{ sketch: 'q0', z: 0 }, { sketch: 'q1', z: 20 }] },
+  ];
+  const sqDome = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...sqBase(null), { id: 'dm', kind: 'face-dome', target: 'fr', face: 'fr.top', height: 6, shape: 'elliptical', direction: 'convex', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(sqDome, { strict: true }).valid, true);
+  assert.equal(sqDome.faces.length, 9, `tapered square frustum zero-bezel dome must have 9 faces (1 bottom + 4 sides + 4 dome), got ${sqDome.faces.length}`);
+  assert.ok(maxWallDomeJumpDeg(sqDome, 'dm.dome_') <= 0.1, `square frustum G1 jump > 0.1 deg`);
+
+  const tiltedPlane = { origin: [30, -25, 18], normal: [-0.6, 0.48, 0.64], xAxis: [0.8, 0.36, 0.48] };
+  const sqTilt = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...sqBase(tiltedPlane), { id: 'dm', kind: 'face-dome', target: 'fr', face: 'fr.top', height: 6, shape: 'elliptical', direction: 'convex', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(sqTilt, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(sqTilt, 1).volume - brepMassProperties(sqDome, 1).volume) / brepMassProperties(sqDome, 1).volume <= 1e-6);
+
+  const sqInset = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...sqBase(null), { id: 'dm', kind: 'face-dome', target: 'fr', face: 'fr.top', height: 6, inset: 1.5, shape: 'elliptical', direction: 'convex', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(sqInset, { strict: true }).valid, true);
+  assert.equal(sqInset.faces.some(f => f.name === 'fr.top'), true, 'explicit inset > 0 must retain planar seating rim');
+
+  // 3. Pillar 4 overhang fallback: dome on stepped L-bracket lower shelf must fall back cleanly to Boolean without crashing
+  const stepped = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 20] },
+      { id: 'b0', kind: 'extrude', sketch: 's0', height: 10 },
+      { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [12, 20] },
+      { id: 'b1', kind: 'extrude', sketch: 's1', from: 10, height: 15 },
+      { id: 'u', kind: 'union', target: 'b0', tool: 'b1' },
+      { id: 'dm', kind: 'face-dome', target: 'u', face: 'b0.top', height: 4, shape: 'elliptical', direction: 'convex', continuous: true },
+    ],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(stepped, { strict: true }).valid, true);
+
+  // 4. Pillar 1 multi-shell preservation: convex zero-bezel dome on a closed hollow box preserves both outer & cavity shells
+  const hollowDome = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+      { id: 'b0', kind: 'extrude', sketch: 's0', height: 20 },
+      { id: 'sh', kind: 'shell', target: 'b0', thickness: 2, open: [] },
+      { id: 'dm', kind: 'face-dome', target: 'sh', face: 'b0.top', height: 6, shape: 'elliptical', direction: 'convex', continuous: true },
+    ],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(hollowDome, { strict: true }).valid, true);
+  assert.equal(hollowDome.shells.length, 2, 'multi-shell cavity must be preserved by zero-bezel dome replacement');
+  assert.equal(hollowDome.faces.some(f => f.name === 'b0.top'), false);
+
+  // 5. Pillar 4 R2 counterexample: overhanging bridge beam with ZERO vertices inside pedestal [0..20]^2 must fall back
+  //    to Boolean union (never pierce unsplit through beam.bottom!), and spanning concave tunnel must fall back to Boolean difference.
+  const bridgeBase = [
+    { id: 's_floor', kind: 'sketch', profile: 'rectangle', min: [-40, 0], max: [60, 20] },
+    { id: 'floor', kind: 'extrude', sketch: 's_floor', from: -5, height: 5 },
+    { id: 's_ped', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+    { id: 'ped', kind: 'extrude', sketch: 's_ped', from: 0, height: 10 },
+    { id: 's_pL', kind: 'sketch', profile: 'rectangle', min: [-40, 2], max: [-30, 18] },
+    { id: 'pL', kind: 'extrude', sketch: 's_pL', from: 0, height: 13 },
+    { id: 's_pR', kind: 'sketch', profile: 'rectangle', min: [50, 2], max: [60, 18] },
+    { id: 'pR', kind: 'extrude', sketch: 's_pR', from: 0, height: 13 },
+    { id: 's_beam', kind: 'sketch', profile: 'rectangle', min: [-40, 2], max: [60, 18] },
+    { id: 'beam', kind: 'extrude', sketch: 's_beam', from: 13, height: 5 },
+    { id: 'u1', kind: 'union', target: 'floor', tool: 'ped' },
+    { id: 'u2', kind: 'union', target: 'u1', tool: 'pL' },
+    { id: 'u3', kind: 'union', target: 'u2', tool: 'pR' },
+    { id: 'u4', kind: 'union', target: 'u3', tool: 'beam' },
+  ];
+  const bridgeVolBefore = brepMassProperties(
+    evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: bridgeBase }).outputs.at(-1).brep,
+    1,
+  ).volume;
+  const bridgeDome = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...bridgeBase, { id: 'dm', kind: 'face-dome', target: 'u4', face: 'ped.top', height: 8, shape: 'elliptical', direction: 'convex', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(bridgeDome, { strict: true }).valid, true);
+  const bridgeVolAfter = brepMassProperties(bridgeDome, 1).volume;
+  // Unclipped dome volume would add (2/3)*400*8 = 2133.33 mm³ (26,293.33 total), over-counting the overlap inside the beam;
+  // Boolean union cleanly trims the upper dome intersecting beam [z=13..18], adding ~1118.3 mm³ (<< 1800 mm³).
+  const bridgeDelta = bridgeVolAfter - bridgeVolBefore;
+  assert.ok(bridgeDelta > 900 && bridgeDelta < 1400, `bridge dome must clip against overhead beam via Boolean fallback (got delta=${bridgeDelta.toFixed(2)} mm³)`);
+  const bridgeRt = importStep(exportStep(bridgeDome, { name: 'bridge_dome' }));
+  assert.ok(Math.abs(brepMassProperties(bridgeRt, 1).volume - bridgeVolAfter) / bridgeVolAfter <= 1e-6);
+
+  // Spanning undercut tunnel below top face (vertices at x=-40,+60, outside cap [0..20]): concave dome h=8 must fall back to Boolean
+  const tunnelBase = [
+    { id: 's_blk', kind: 'sketch', profile: 'rectangle', min: [-40, 0], max: [60, 20] },
+    { id: 'blk', kind: 'extrude', sketch: 's_blk', from: 0, height: 15 },
+    { id: 's_cap', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+    { id: 'cap', kind: 'extrude', sketch: 's_cap', from: 15, height: 3 },
+    { id: 'u', kind: 'union', target: 'blk', tool: 'cap' },
+    { id: 's_tun', kind: 'sketch', profile: 'rectangle', min: [-42, 4], max: [62, 16] },
+    { id: 'tun', kind: 'extrude', sketch: 's_tun', from: 8, height: 5 },
+    { id: 'd_tun', kind: 'difference', target: 'u', tool: 'tun' },
+  ];
+  const tunVolBefore = brepMassProperties(
+    evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: tunnelBase }).outputs.at(-1).brep,
+    1,
+  ).volume;
+  const tunDome = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...tunnelBase, { id: 'dm', kind: 'face-dome', target: 'd_tun', face: 'cap.top', height: 8, shape: 'elliptical', direction: 'concave', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(tunDome, { strict: true }).valid, true);
+  const tunDelta = tunVolBefore - brepMassProperties(tunDome, 1).volume;
+  // Unclipped concave dome would subtract ~2133 mm³; intersecting the hollow tunnel [z=8..13] subtracts strictly less!
+  assert.ok(tunDelta > 1100 && tunDelta < 1950, `concave tunnel dome must fall back to Boolean difference (got removed=${tunDelta.toFixed(2)} mm³)`);
 });

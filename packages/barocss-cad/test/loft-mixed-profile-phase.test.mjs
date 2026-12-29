@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkBrep, evaluateCadPart, loftSolid } from '../dist/index.js';
+import { brepMassProperties, checkBrep, evaluateCadPart, evaluateSurfaceD1, exportStep, importStep, loftSolid, surfaceDomain } from '../dist/index.js';
 
 const circleProfile = (r, cx = 0, cy = 0) => [
   { kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' },
@@ -159,4 +159,76 @@ test('Non-override invariants: pure Circle->Circle, explicit sideTags, and expli
     ],
   });
   assert.equal(checkBrep(guided.outputs[0].brep, { strict: true }).valid, true);
+});
+
+test('#6177: mixed control-point-count closed spline smooth loft (8pt->10pt->8pt) preserves C1 longitudinal seams without sliver bloat or Zebra ripple', () => {
+  const closedQuadBSpline = pts => {
+    const n = pts.length;
+    return Array.from({ length: n }, (_, i) => {
+      const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n];
+      const p0 = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+      const p2 = [0.5 * (b[0] + c[0]), 0.5 * (b[1] + c[1])];
+      return { kind: 'nurbs', start: p0, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, b, p2], weights: [1, 1, 1] };
+    });
+  };
+  const s8a = closedQuadBSpline([[0, 0], [14, 0.4], [22, 6], [18, 16], [0, 21], [-18, 16], [-22, 6], [-14, 0.4]]);
+  const s10 = closedQuadBSpline([[0, 0], [14, 0.3], [27, 4], [32, 12], [24, 29], [0, 36], [-24, 29], [-32, 12], [-27, 4], [-14, 0.3]]);
+  const s8b = closedQuadBSpline([[0, 0], [20, 0.3], [28, 7], [22, 22], [0, 28], [-22, 22], [-28, 7], [-20, 0.3]]);
+  const s8c = closedQuadBSpline([[0, 0], [13, 0.3], [19, 4], [14, 11], [0, 15], [-14, 11], [-19, 4], [-13, 0.3]]);
+
+  const res = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'k0', kind: 'sketch', profile: 'loop', segments: s8a },
+      { id: 'k1', kind: 'sketch', profile: 'loop', segments: s10 },
+      { id: 'k2', kind: 'sketch', profile: 'loop', segments: s8b },
+      { id: 'k3', kind: 'sketch', profile: 'loop', segments: s8c },
+      { id: 'lf', kind: 'loft', sections: [{ sketch: 'k0', z: 0 }, { sketch: 'k1', z: 30 }, { sketch: 'k2', z: 76 }, { sketch: 'k3', z: 116 }], smooth: true },
+    ],
+  }).outputs.at(-1).brep;
+
+  assert.equal(checkBrep(res, { strict: true }).valid, true);
+  assert.equal(res.faces.length, 12, `expected 10 side + 2 cap faces (zero sliver bloat), got ${res.faces.length}`);
+
+  // Signed G1 continuity across all 10 longitudinal side-to-side seams
+  const evalSignedN = (face, u, v) => {
+    const { du, dv } = evaluateSurfaceD1(face.surface, u, v);
+    const nx = du[1] * dv[2] - du[2] * dv[1], ny = du[2] * dv[0] - du[0] * dv[2], nz = du[0] * dv[1] - du[1] * dv[0];
+    const l = Math.hypot(nx, ny, nz), s = face.sense === 'reversed' ? -1 : 1;
+    return [s * nx / l, s * ny / l, s * nz / l];
+  };
+  const sides = res.faces.filter(f => f.name?.includes('.side')).sort((a, b) => Number(a.name.split('side')[1]) - Number(b.name.split('side')[1]));
+  assert.equal(sides.length, 10);
+  let maxSeamJumpDeg = 0;
+  for (let i = 0; i < 10; i++) {
+    const fA = sides[i], fB = sides[(i + 1) % 10];
+    const dA = surfaceDomain(fA.surface), dB = surfaceDomain(fB.surface);
+    for (const vf of [0.15, 0.35, 0.5, 0.65, 0.85]) {
+      const nA = evalSignedN(fA, dA.u[1] - 1e-5, dA.v[0] + vf * (dA.v[1] - dA.v[0]));
+      const nB = evalSignedN(fB, dB.u[0] + 1e-5, dB.v[0] + vf * (dB.v[1] - dB.v[0]));
+      const deg = (Math.acos(Math.max(-1, Math.min(1, nA[0] * nB[0] + nA[1] * nB[1] + nA[2] * nB[2]))) * 180) / Math.PI;
+      if (deg > maxSeamJumpDeg) maxSeamJumpDeg = deg;
+    }
+  }
+  assert.ok(maxSeamJumpDeg <= 0.1, `expected smooth C1 longitudinal seams <= 0.1 deg, got ${maxSeamJumpDeg.toFixed(4)} deg`);
+
+  // STEP round-trip exactness + chained zero-bezel G1 face-dome on both ends
+  const vol = brepMassProperties(res, 1).volume;
+  const rtVol = brepMassProperties(importStep(exportStep(res, { name: 'mixed_spline_loft' })), 1).volume;
+  assert.ok(Math.abs(rtVol - vol) / vol <= 1e-6);
+
+  const domed = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'k0', kind: 'sketch', profile: 'loop', segments: s8a },
+      { id: 'k1', kind: 'sketch', profile: 'loop', segments: s10 },
+      { id: 'k2', kind: 'sketch', profile: 'loop', segments: s8b },
+      { id: 'k3', kind: 'sketch', profile: 'loop', segments: s8c },
+      { id: 'lf', kind: 'loft', sections: [{ sketch: 'k0', z: 0 }, { sketch: 'k1', z: 30 }, { sketch: 'k2', z: 76 }, { sketch: 'k3', z: 116 }], smooth: true },
+      { id: 'd0', kind: 'face-dome', target: 'lf', face: 'lf.bottom', height: 5, shape: 'elliptical', direction: 'convex', continuous: true },
+      { id: 'd1', kind: 'face-dome', target: 'd0', face: 'lf.top', height: 5, shape: 'elliptical', direction: 'convex', continuous: true },
+    ],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(domed, { strict: true }).valid, true);
+  assert.equal(domed.faces.length, 14, `expected 10 sides + 2 back dome + 2 front dome = 14 faces, got ${domed.faces.length}`);
 });

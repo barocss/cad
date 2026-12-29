@@ -30,7 +30,8 @@ import {
   type KnurlMode, type KnurlPattern,
 } from '../features/face-knurl.js';
 import {
-  buildFaceDomeSolid, extractPlanarFaceNurbsRim2D, extractPlanarFacesLoop2D, FaceDomeError,
+  buildFaceDomeSolid, collectCoplanarSiblingFaces, extractPlanarFaceNurbsRim2D, extractPlanarFacesLoop2D, FaceDomeError,
+  replacePlanarCapWithG1Dome,
   type FaceDomeDirection, type FaceDomeShape,
 } from '../features/face-dome.js';
 import { extractPlanarFaceRegion2D } from '../features/cell-grid-custom.js';
@@ -56,7 +57,7 @@ import { draftRotatedBoxHinge } from './part-rotated-box-draft.js';
 import { draftRotatedPolygonHinge, type RotatedPivotStock } from './part-rotated-polygon-draft.js';
 import { pivotPrismWall } from '../features/prism-wall-offset.js';
 import { draftAnnularBoreWallIfAdmitted, draftAnnularOuterWallIfAdmitted, draftAnnularWallsIfAdmitted, draftCircularWallIfAdmitted } from '../features/bored-cap-offset.js';
-import { indexById, indexFieldById, isFiniteNum, incMapCount } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, isFiniteNum, incMapCount, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 // Private structural contract. Original functions retain their caches, profiling and closure state.
 interface FaceFinishHelpers {
@@ -84,20 +85,42 @@ const parseOptionalThreadToleranceClass = (raw: unknown, fail: Tools['fail']): s
   return raw.trim();
 };
 const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
+const matchFaceName = (fc: { readonly name?: string }, nm: string) => fc.name === nm || (fc.name ?? '').split('#')[0] === nm;
+const cardinalPullVec = (p: string): Point =>
+  p === 'x' ? [1, 0, 0] : p === '-x' ? [-1, 0, 0] : p === 'y' ? [0, 1, 0] : p === '-y' ? [0, -1, 0] : p === '-z' ? [0, 0, -1] : [0, 0, 1];
+const basisMatrix = (x: Point, y: Point, n: Point): BrepAffine['matrix'] => [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]];
+const transpose3 = (m: BrepAffine['matrix']): BrepAffine['matrix'] => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+const faceEdgeSet = (fc: Brep['faces'][number], loops: ReadonlyMap<string, Brep['loops'][number]>, coedges: ReadonlyMap<string, Brep['coedges'][number]>) =>
+  new Set(fc.loops.flatMap(lid => (loops.get(lid)?.coedges ?? []).map(cid => coedges.get(cid)?.edge).filter((e): e is string => Boolean(e))));
+const axisFrame = (n: Point): { e1: Point; e2: Point; m: BrepAffine['matrix'] } => {
+  const e1 = Math.abs(n[2] - 1) <= 1e-12 ? [1, 0, 0] as Point : unitCross(Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], n);
+  const e2 = unitCross(n, e1);
+  return { e1, e2, m: basisMatrix(e1, e2, n) };
+};
+const makeAnnularRing = (
+  localFn: (s: Solid) => Solid, outer: number, inner: number | null, lo: number, hi: number, tag: string,
+): Solid => localFn({
+  kind: 'upright',
+  solid: prismaticFromProfile({
+    outer: [{ kind: 'arc', start: [outer, 0], center: [0, 0], direction: 'ccw' }],
+    ...(inner !== null ? { holes: [[{ kind: 'arc', start: [inner, 0], center: [0, 0], direction: 'ccw' }]] } : {}),
+    height: hi - lo, from: lo, tag,
+  }),
+});
 
 function resolveCylinderFinishFace(
   brep: Brep,
   name: string,
-  expectedOut: 1 | -1,
-  codePrefix: '[FACE_KNURL_FACE]' | '[CRUSH_RIB_FACE]',
+  expectedOut: 1 | -1 | null,
+  codePrefix: '[FACE_KNURL_FACE]' | '[CRUSH_RIB_FACE]' | '[FACE_THREAD_FACE]',
   kindLabel: string,
   fail: Tools['fail'],
 ) {
-  const group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
+  const group = brep.faces.filter(x => matchFaceName(x, name));
   if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
   const g = faceGeometry(group[0]);
   if (g.kind !== 'cylinder') return fail('CAPABILITY', `${codePrefix} ${name} is not a cylindrical face`);
-  if (g.out !== expectedOut) {
+  if (expectedOut !== null && g.out !== expectedOut) {
     return fail(
       'CAPABILITY',
       expectedOut === 1
@@ -122,13 +145,8 @@ function resolveCylinderFinishFace(
   const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!)));
   const t0 = Math.min(...ts), t1 = Math.max(...ts), L = t1 - t0;
   const tol = 1e-7 * Math.max(1, R, L);
-  const e1 = Math.abs(a[2] - 1) <= 1e-15
-    ? [1, 0, 0] as Point
-    : unitCross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a);
-  const e2 = cross(a, e1);
-  const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]];
-  const o: Point = [g.c[0], g.c[1], g.c[2]];
-  return { g, a, R, t0, t1, L, tol, m, o };
+  const { m } = axisFrame(a), o: Point = [g.c[0], g.c[1], g.c[2]];
+  return { group, g, a, R, t0, t1, L, tol, m, o, points, edges, own, tOf };
 }
 
 function buildFacesByEdgeMap(
@@ -139,17 +157,18 @@ function buildFacesByEdgeMap(
   const facesByEdge = new Map<string, Brep['faces'][number][]>();
   for (const face of worldBrep.faces) {
     for (const lid of face.loops) {
-      for (const cid of worldLoops.get(lid)!.coedges) {
-        const eid = worldCoedges.get(cid)!.edge;
-        const arr = facesByEdge.get(eid) ?? [];
-        arr.push(face);
-        facesByEdge.set(eid, arr);
-      }
+      for (const cid of worldLoops.get(lid)!.coedges) appendToMapArray(facesByEdge, worldCoedges.get(cid)!.edge, face);
     }
   }
   return facesByEdge;
 }
+function hasSharedEdge(sets: readonly ReadonlySet<string>[]): boolean {
+  for (let i = 0; i < sets.length; i++) for (let j = i + 1; j < sets.length; j++) if ([...sets[i]].some(e => sets[j].has(e))) return true;
+  return false;
+}
 
+const singleSlab = (slabs: readonly { readonly regions: readonly { readonly holes: readonly unknown[] }[] }[], holes: number) =>
+  slabs.length === 1 && slabs[0].regions.length === 1 && slabs[0].regions[0].holes.length === holes;
 function originalExtrudeDraftAuthor(reference: unknown, part: Part, t: Tools, label: string) {
   const owner = t.ref(reference, label), author = owner.author;
   if (author?.kind !== 'extrude' || owner.result.kind !== 'solid' || owner.result.parts.length !== 1 || owner.result.parts[0] !== part
@@ -163,25 +182,22 @@ function originalCircularDraftStock(reference: unknown, part: Part, t: Tools): b
   const sketch = t.ref(author.sketch, 'Circular Draft sketch'), source = sketch.author;
   if (source?.kind !== 'sketch' || source.profile !== 'circle' || source.plane !== undefined || source.holes?.length || source.regions?.length
     || sketch.result.kind !== 'sketch' || sketch.result.frame || sketch.result.holes?.length || sketch.result.regions?.length) return false;
-  const slabs = part.solid.solid.slabs;
-  return slabs.length === 1 && slabs[0].regions.length === 1 && slabs[0].regions[0].holes.length === 0;
+  return singleSlab(part.solid.solid.slabs, 0);
 }
 
 /** The literal original recipe shared by unplaced and explicitly proved XY annular Draft. */
 function originalAnnularDraftSource(reference: unknown, part: Part, t: Tools) {
   const author = originalExtrudeDraftAuthor(reference, part, t, 'Inner circular Draft stock');
-  if (!author
-    || typeof author.height !== 'number' || !Number.isFinite(author.height) || author.height <= 0
-    || (author.from !== undefined && (typeof author.from !== 'number' || !Number.isFinite(author.from)))) return undefined;
+  if (!author || !isFiniteNum(author.height) || author.height <= 0 || (author.from !== undefined && !isFiniteNum(author.from))) return undefined;
   const sketch = t.ref(author.sketch, 'Inner circular Draft sketch'), source = sketch.author;
   if (source?.kind !== 'sketch' || source.profile !== 'circle' || source.regions?.length
-    || typeof source.radius !== 'number' || !Number.isFinite(source.radius) || !(source.radius > 0)
-    || !Array.isArray(source.center) || source.center.length !== 2 || source.center.some(value => typeof value !== 'number' || !Number.isFinite(value))
+    || !isFiniteNum(source.radius) || !(source.radius > 0)
+    || !Array.isArray(source.center) || source.center.length !== 2 || !source.center.every(isFiniteNum)
     || source.holes?.length !== 1 || source.holes[0].length !== 1 || sketch.result.kind !== 'sketch'
     || sketch.result.regions?.length || sketch.result.holes?.length !== 1) return undefined;
   const hole = source.holes[0][0];
   if (hole.kind !== 'arc' || !hole.center.every((value, axis) => isFiniteNum(value) && value === source.center[axis])
-    || !hole.start.every(value => isFiniteNum(value))) return undefined;
+    || !hole.start.every(isFiniteNum)) return undefined;
   return { height: author.height, from: author.from ?? 0, source, sketch: sketch.result };
 }
 
@@ -190,9 +206,8 @@ function originalAnnularDraftStock(reference: unknown, part: Part, t: Tools): bo
   if (part.solid.kind !== 'upright') return false;
   const original = originalAnnularDraftSource(reference, part, t);
   if (!original || original.source.plane !== undefined || original.sketch.frame) return false;
-  const { height, from } = original, slabs = part.solid.solid.slabs, slab = slabs[0];
-  return slabs.length === 1 && slab.z0 === from && slab.z1 === from + height
-    && slab.regions.length === 1 && slab.regions[0].holes.length === 1;
+  const { height, from } = original, slabs = part.solid.solid.slabs;
+  return singleSlab(slabs, 1) && slabs[0].z0 === from && slabs[0].z1 === from + height;
 }
 
 /** Both walls only: fresh world-upright charts under one exact authored unit XY frame, never a moved derivative. */
@@ -206,16 +221,14 @@ function originalPlacedXYAnnularDraftStock(reference: unknown, part: Part, t: To
   if (!n || !x || Math.abs(n[2]) !== 1 || x[2] !== 0 || !plane.normal.every((value, axis) => value === n[axis])
     || !plane.xAxis.every((value, axis) => value === x[axis])
     || !plane.origin.every(value => isFiniteNum(value))) return reject();
-  const y = cross(n, x), expected = [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]];
+  const expected = basisMatrix(x, cross(n, x), n);
   if (part.solid.kind !== 'upright' || !frame || !placement || placement.from.solid.kind !== 'upright' || placement.from.history || placement.from.moved
     || !frame.m.every((value, axis) => value === expected[axis] && value === placement.m[axis])
     || !frame.o.every((value, axis) => value === plane.origin[axis] && value === placement.o[axis])) return reject();
   const local = placement.from.solid.solid.slabs, world = part.solid.solid.slabs;
   const a = frame.o[2] + n[2] * from, b = frame.o[2] + n[2] * (from + height);
-  if (local.length !== 1 || local[0].z0 !== from || local[0].z1 !== from + height
-    || local[0].regions.length !== 1 || local[0].regions[0].holes.length !== 1
-    || world.length !== 1 || world[0].z0 !== Math.min(a, b) || world[0].z1 !== Math.max(a, b)
-    || world[0].regions.length !== 1 || world[0].regions[0].holes.length !== 1) return reject();
+  if (!singleSlab(local, 1) || local[0].z0 !== from || local[0].z1 !== from + height
+    || !singleSlab(world, 1) || world[0].z0 !== Math.min(a, b) || world[0].z1 !== Math.max(a, b)) return reject();
   return true;
 }
 
@@ -242,12 +255,11 @@ function cardinalCircularDraftStock(reference: unknown, part: Part, t: Tools): C
   const reject = (): never => t.fail('CAPABILITY', `Circular wall Draft needs an original exact cardinal ${xy ? 'XY' : 'non-XY'} sketch frame.`);
   const n = cardinalDirection(source.plane.normal), x = cardinalDirection(source.plane.xAxis);
   if (!n || !x || dot(n, x) !== 0) return reject();
-  const y = cross(n, x), expected = [x[0], y[0], n[0], x[1], y[1], n[1], x[2], y[2], n[2]];
+  const expected = basisMatrix(x, cross(n, x), n);
   const placement = part.moved;
   if (part.solid.kind !== (xy ? 'upright' : 'brep') || !placement || placement.from.solid.kind !== 'upright' || placement.from.history || placement.from.moved
     || !frame.m.every((v, i) => v === expected[i] && v === placement.m[i]) || !frame.o.every((v, i) => v === placement.o[i])) return reject();
-  const slabs = placement.from.solid.solid.slabs;
-  if (slabs.length !== 1 || slabs[0].regions.length !== 1 || slabs[0].regions[0].holes.length) return reject();
+  if (!singleSlab(placement.from.solid.solid.slabs, 0)) return reject();
   // XY placements remain upright and materialize native charts in world Z, independently of the
   // authored in-plane basis or normal sign. Their fresh trims keep the incumbent exact comparison.
   if (xy) return { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], axis: 2, sign: 1, retainedCardinalTrims: false };
@@ -258,8 +270,7 @@ function cardinalCircularDraftStock(reference: unknown, part: Part, t: Tools): C
 /** Permute the actual world stock without subtracting origin; transfer changed geometry by the original IDs. */
 function draftCardinalCircularWalls(world: Brep, stock: CardinalCircularStock, names: readonly string[], angle: number,
   positivePull: boolean, neutral: number, fail: Tools['fail']): Brep {
-  const m = stock.matrix, transpose: BrepAffine['matrix'] = [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
-  const local = transformBrep(world, { matrix: transpose });
+  const m = stock.matrix, local = transformBrep(world, { matrix: transpose3(m) });
   const pull = (positivePull ? 1 : -1) * stock.sign === 1 ? 'z' : '-z';
   const made = draftCircularWallIfAdmitted(local, names, angle, pull, stock.sign * neutral, stock.retainedCardinalTrims);
   if (!made) return fail('CAPABILITY', 'Circular wall Draft needs both distinct original native halves with their complete cardinal-plane trims.');
@@ -298,15 +309,12 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         let targetNames: string[] = names as string[];
         let tripletSideNormal: Point | null = null;
         if (targetNames.length === 3) {
-          const tripletFaces = targetNames.map(nm => brep.faces.find(x => x.name === nm || (x.name ?? '').split('#')[0] === nm));
+          const tripletFaces = targetNames.map(nm => brep.faces.find(x => matchFaceName(x, nm)));
           if (tripletFaces.every(fc => fc !== undefined) && new Set(tripletFaces.map(fc => fc!.id)).size === 3) {
             const tripletGeoms = tripletFaces.map(fc => faceGeometry(fc!));
             if (tripletGeoms.every(g => g.kind === 'plane')) {
               const loopById = indexById(brep.loops);
-              const edgeSetOf = (fc: typeof brep.faces[number]) => new Set(
-                fc.loops.flatMap(lid => (loopById.get(lid)?.coedges ?? []).map(cid => coedges.get(cid)!.edge)),
-              );
-              const eSets = tripletFaces.map(fc => edgeSetOf(fc!));
+              const eSets = tripletFaces.map(fc => faceEdgeSet(fc!, loopById, coedges));
               const sharesEdge = (i: number, j: number) => [...eSets[i]].some(eid => eSets[j].has(eid));
               const normals = tripletGeoms.map(g => unit((g as { n: Point }).n));
               for (let ci = 0; ci < 3; ci++) {
@@ -329,7 +337,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         // Each face's rectangle, read from the body as it was (before any round) in its own right-handed
         // orthonormal frame (ex, ey, n) where n is the face's outward unit normal.
         const rounds = targetNames.map(name => {
-          const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name);
+          const face = brep.faces.find(x => matchFaceName(x, name));
           if (!face) return fail('REFERENCE', `no face ${name} on the target`);
           const g = faceGeometry(face);
           if (g.kind !== 'plane') return fail('CAPABILITY', `[FULL_ROUND_FACE] ${name} is not a planar face`);
@@ -392,11 +400,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             { kind: 'line', start: [q.W, q.r] },
             { kind: 'arc', start: [q.W, -q.r], center: [q.r, -q.r], direction: 'ccw' },
           ];
-          const m: BrepAffine['matrix'] = [
-            q.acrossAxis[0], q.n[0], q.alongAxis[0],
-            q.acrossAxis[1], q.n[1], q.alongAxis[1],
-            q.acrossAxis[2], q.n[2], q.alongAxis[2],
-          ];
+          const m = basisMatrix(q.acrossAxis, q.n, q.alongAxis);
           const tool = affine(
             { kind: 'upright', solid: prismaticFromProfile({ outer, height: q.L, from: 0, tag: `${at}.round${k}` }) },
             m,
@@ -461,23 +465,12 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       return () => {
         const source = target[0].solid;
         rejectFacetedSolid(source, 'a thread on mesh faces is not supported yet', fail);
-        // The face by its name: a whole cylinder is often kept as its halves (`#1`, `#2`), one surface between them.
-        const brep = brepOf(target[0], at), group = brep.faces.filter(x => x.name === name || (x.name ?? '').split('#')[0] === name);
-        if (!group.length) return fail('REFERENCE', `no face ${name} on the target`);
-        const g = faceGeometry(group[0]);
-        if (g.kind !== 'cylinder') return fail('CAPABILITY', `[FACE_THREAD_FACE] ${name} is not a cylindrical face`);
-        for (const x of group.slice(1)) {
-          const h = faceGeometry(x);
-          if (h.kind !== 'cylinder' || Math.abs(h.r - g.r) > 1e-9 * Math.max(1, g.r) || Math.abs(Math.abs(dot(unit(h.a), unit(g.a))) - 1) > 1e-12 || len(cross(sub(h.c, g.c), unit(g.a))) > 1e-9 * Math.max(1, g.r) || h.out !== g.out) fail('CAPABILITY', `[FACE_THREAD_FACE] the faces named ${name} are not one cylinder`);
-        }
-        const inGroup = new Set(group.map(x => x.id)), loops = new Set(group.flatMap(x => x.loops));
-        // The axis, its largest component positive; t: the distance along it from the face's axis point.
-        const k0 = [0, 1, 2].reduce((m, k) => Math.abs(g.a[k]) > Math.abs(g.a[m]) ? k : m, 0), a = unit(g.a[k0] < 0 ? neg(g.a) : g.a), R = g.r;
-        const points = indexFieldById(brep.vertices, 'point'), edges = indexById(brep.edges), loopFace = indexFieldById(brep.loops, 'face');
-        const own = brep.coedges.filter(c => loops.has(c.loop)), uses = new Map<string, number>();
+        const brep = brepOf(target[0], at);
+        const { group, g, a, R, t0, t1, L, tol, m, o, points, edges, own, tOf } = resolveCylinderFinishFace(brep, name, null, '[FACE_THREAD_FACE]', 'threading', fail);
+        const inGroup = new Set(group.map(x => x.id)), loopFace = indexFieldById(brep.loops, 'face');
+        const uses = new Map<string, number>();
         for (const c of own) incMapCount(uses, c.edge);
-        const tOf = (q: Point) => dotSub(q, g.c, a), radial = (q: Point) => dist(sub(q, g.c), scale(a, tOf(q)));
-        const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!))), t0 = Math.min(...ts), t1 = Math.max(...ts), L = t1 - t0, tol = 1e-7 * Math.max(1, R, L);
+        const radial = (q: Point) => dist(sub(q, g.c), scale(a, tOf(q)));
         // Whole round: every edge it does not share with itself (a seam) is a circle in one of its end planes.
         const boundary = [...uses].filter(([, n]) => n === 1).map(([id]) => edges.get(id)!);
         const atEnd = (t: number) => Math.abs(t - t0) <= tol ? 0 : Math.abs(t - t1) <= tol ? 1 : -1;
@@ -524,32 +517,16 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             fromCatalog: false,
           };
           const warnings = checkCosmeticThreadDiameter(effectiveSpec, measuredDiam, !external);
+          const { majorDiameterMM, pitchDiameterMM, minorDiameterMM, externalMinorDiameterMM, tapDrillMM, tapered } = effectiveSpec;
+          const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
           const cosmeticEntry: CadPartCosmeticThread = Object.freeze({
-            featureId: at,
-            face: name,
-            designation: effectiveSpec.designation,
-            standard: effectiveSpec.series,
-            majorDiameterMM: effectiveSpec.majorDiameterMM,
-            pitchMM: p,
-            pitchDiameterMM: effectiveSpec.pitchDiameterMM,
-            minorDiameterMM: effectiveSpec.minorDiameterMM,
-            externalMinorDiameterMM: effectiveSpec.externalMinorDiameterMM,
-            tapDrillMM: effectiveSpec.tapDrillMM,
-            flankAngleDeg: flankAngle,
-            internal: !external,
-            hand,
-            tapered: effectiveSpec.tapered,
+            featureId: at, face: name, designation: effectiveSpec.designation, standard: effectiveSpec.series,
+            majorDiameterMM, pitchMM: p, pitchDiameterMM, minorDiameterMM, externalMinorDiameterMM, tapDrillMM,
+            flankAngleDeg: flankAngle, internal: !external, hand, tapered,
             ...(toleranceClass !== undefined ? { toleranceClass } : {}),
-            effectiveDepthMM: Math.round(span * 1e6) / 1e6,
-            startOffsetMM: Math.round(startOffset * 1e6) / 1e6,
-            end,
-            fullLength: want === null && startOffset <= tol,
-            axisOrigin: [g.c[0], g.c[1], g.c[2]] as Point,
-            axisDirection: clone3(a) as Point,
-            measuredDiameterMM: Math.round(measuredDiam * 1e6) / 1e6,
-            tStart: r0,
-            tEnd: r1,
-            warnings,
+            effectiveDepthMM: r6(span), startOffsetMM: r6(startOffset), end, fullLength: want === null && startOffset <= tol,
+            axisOrigin: [g.c[0], g.c[1], g.c[2]] as Point, axisDirection: clone3(a) as Point,
+            measuredDiameterMM: r6(measuredDiam), tStart: r0, tEnd: r1, warnings,
           });
           const inherited = (target[0].cosmeticThreads ?? []).filter(ct => ct.face !== name);
           const mergedCosmetic = Object.freeze([...inherited, cosmeticEntry]);
@@ -582,8 +559,6 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const kindAt = (t: number) => { const side = atEnd(t); return side < 0 ? { outward: false, flat: false } : beyond[side]; };
         const ends = [kindAt(r0), kindAt(r1)];
         // Local frame: Z along the axis from its point g.c (identity for +Z, to keep upright tools upright).
-        const e1 = Math.abs(a[2] - 1) <= 1e-15 ? [1, 0, 0] as Point : unitCross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a), e2 = cross(a, e1);
-        const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]], o = [g.c[0], g.c[1], g.c[2]];
         const local = (s: Solid) => affine(s, m, o);
         const rod = (d: number, lo: number, hi: number, clear = 0, internalRod = false) => {
           if (!(hi - lo >= p - tol)) fail('PARAMETER', `[FACE_THREAD_SIZE] the thread would be ${+(hi - lo).toPrecision(9)} mm long: at least a pitch (${p}) is needed`);
@@ -596,7 +571,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         };
         const close = (got: number, expected: number, scaleOf: number) => Math.abs(got - expected) <= 1e-7 * Math.max(expected, scaleOf);
         const before = exactVolume(source);
-        const ring = (outer: number, inner: number | null, lo: number, hi: number, tag: string) => local({ kind: 'upright', solid: prismaticFromProfile({ outer: [{ kind: 'arc', start: [outer, 0], center: [0, 0], direction: 'ccw' }], ...(inner !== null ? { holes: [[{ kind: 'arc', start: [inner, 0], center: [0, 0], direction: 'ccw' }]] } : {}), height: hi - lo, from: lo, tag }) });
+        const ring = (outer: number, inner: number | null, lo: number, hi: number, tag: string) => makeAnnularRing(local, outer, inner, lo, hi, tag);
         const keptCosmetic = (target[0].cosmeticThreads ?? []).filter(ct => ct.face !== name);
         const cosmeticProp = keptCosmetic.length ? { cosmeticThreads: Object.freeze(keptCosmetic) } : {};
         const findOpposingCylinderR = (outDir: 1 | -1, findMin: boolean): number => {
@@ -726,16 +701,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         if (!(r1 - r0 >= 1.0)) fail('PARAMETER', 'knurled span must be at least 1.0 mm');
 
         const local = (s: Solid) => affine(s, m, o);
-        const ring = (outer: number, inner: number, lo: number, hi: number, tag: string) => local({
-          kind: 'upright',
-          solid: prismaticFromProfile({
-            outer: [{ kind: 'arc', start: [outer, 0], center: [0, 0], direction: 'ccw' }],
-            holes: [[{ kind: 'arc', start: [inner, 0], center: [0, 0], direction: 'ccw' }]],
-            height: hi - lo,
-            from: lo,
-            tag,
-          }),
-        });
+        const ring = (outer: number, inner: number, lo: number, hi: number, tag: string) => makeAnnularRing(local, outer, inner, lo, hi, tag);
 
         const embed = Math.min(0.45, Math.max(0.18, depth * 0.45, R * 0.04));
         // For raised knurls, inset valleyR by a tiny clearance (adding the same inset to tooth height so crestR = R + depth
@@ -842,108 +808,36 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
 
         const n = unit(g.n);
         // Merge topologically adjacent coplanar sibling halves (e.g. 360° Revolve circular cap #1/#2 sharing radial seam edges)
-        const domeFaces = [seed];
-        if (siblings.length > 1) {
-          const loopMap = indexById(brep.loops);
-          const coMap = indexById(brep.coedges);
-          const faceEdges = (fc: typeof seed) => {
-            const set = new Set<string>();
-            for (const lid of fc.loops) {
-              const lp = loopMap.get(lid);
-              if (!lp) continue;
-              for (const cid of lp.coedges) {
-                const ce = coMap.get(cid);
-                if (ce) set.add(ce.edge);
-              }
-            }
-            return set;
-          };
-          const coplanarSiblings = siblings.filter(fc => {
-            const fg = faceGeometry(fc);
-            if (fg.kind !== 'plane') return false;
-            const fn = unit(fg.n);
-            return dot(fn, n) >= 1 - 1e-6 && Math.abs(dotSub(fg.o, g.o, n)) <= 1e-4;
-          });
-          const edgeSets = new Map(coplanarSiblings.map(fc => [fc.id, faceEdges(fc)]));
-          const visited = new Set<string>([seed.id]);
-          const queue = [seed];
-          while (queue.length > 0) {
-            const cur = queue.shift()!;
-            const curEdges = edgeSets.get(cur.id);
-            if (!curEdges) continue;
-            for (const cand of coplanarSiblings) {
-              if (visited.has(cand.id)) continue;
-              const candEdges = edgeSets.get(cand.id);
-              if (!candEdges) continue;
-              let sharesEdge = false;
-              for (const eid of curEdges) {
-                if (candEdges.has(eid)) {
-                  sharesEdge = true;
-                  break;
-                }
-              }
-              if (sharesEdge) {
-                visited.add(cand.id);
-                domeFaces.push(cand);
-                queue.push(cand);
-              }
-            }
-          }
-        }
-        const e1 = Math.abs(n[2] - 1) <= 1e-12
-          ? [1, 0, 0] as Point
-          : unitCross(Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], n);
-        const e2 = unitCross(n, e1);
-        const o: Point = [g.o[0], g.o[1], g.o[2]];
-        const m: BrepAffine['matrix'] = [e1[0], e2[0], n[0], e1[1], e2[1], n[1], e1[2], e2[2], n[2]];
+        const domeFaces = siblings.length > 1
+          ? collectCoplanarSiblingFaces(brep, seed, siblings.filter(fc => { const fg = faceGeometry(fc); return fg.kind === 'plane' && dot(unit(fg.n), n) >= 1 - 1e-6 && Math.abs(dotSub(fg.o, g.o, n)) <= 1e-4; }))
+          : [seed];
+        const { e1, e2, m } = axisFrame(n), o: Point = [g.o[0], g.o[1], g.o[2]];
+        const doneDome = (solid: Solid, effH: number, area: number): Result => ({
+          kind: 'solid',
+          parts: [{ solid, dome: { shape, direction, height: Number(effH.toFixed(4)), inset, continuous, faceArea: Number(area.toFixed(3)) } }],
+        });
 
-        let built: { brep: Brep; faceArea: number };
         try {
+          if (continuous && inset === 0) {
+            const replaced = replacePlanarCapWithG1Dome({ brep, faceIds: domeFaces.map(fc => fc.id), origin: o, e1, e2, n, id: at, height, shape, direction });
+            if (replaced) return doneDome({ kind: 'brep', brep: replaced.brep }, replaced.effectiveHeight, replaced.faceArea);
+          }
           const loop2D = extractPlanarFacesLoop2D(brep, domeFaces.map(fc => fc.id), o, e1, e2);
-          const exactNurbsRim = domeFaces.length === 1
-            ? extractPlanarFaceNurbsRim2D(brep, domeFaces[0].id, o, e1, e2)
-            : null;
-          // Only use extractPlanarFaceRegion2D when the face is pure Line+Arc (not spline/NURBS edges
-          // which extractPlanarFaceRegion2D would polygonize into 24 segments per edge, #6129).
-          const exactRegion = domeFaces.length === 1 && !exactNurbsRim
-            ? extractPlanarFaceRegion2D(brep, domeFaces[0], { origin: o, e1, e2, n })
-            : null;
-          const exactLineArcs = exactRegion && exactRegion.holes.length === 0
-            && exactRegion.outer.every(s => s.kind === 'line' || s.kind === 'arc')
-            ? exactRegion.outer as readonly Extract<typeof exactRegion.outer[number], { kind: 'line' | 'arc' }>[]
-            : undefined;
-          built = buildFaceDomeSolid({
-            id: at,
-            boundary2D: loop2D,
+          const exactNurbsRim = domeFaces.length === 1 ? extractPlanarFaceNurbsRim2D(brep, domeFaces[0].id, o, e1, e2) : null;
+          const exactRegion = domeFaces.length === 1 && !exactNurbsRim ? extractPlanarFaceRegion2D(brep, domeFaces[0], { origin: o, e1, e2, n }) : null;
+          const exactLineArcs = exactRegion && exactRegion.holes.length === 0 && exactRegion.outer.every(s => s.kind === 'line' || s.kind === 'arc')
+            ? exactRegion.outer as readonly Extract<typeof exactRegion.outer[number], { kind: 'line' | 'arc' }>[] : undefined;
+          const built = buildFaceDomeSolid({
+            id: at, boundary2D: loop2D,
             ...(exactLineArcs ? { boundarySegments2D: exactLineArcs } : {}),
             ...(exactNurbsRim ? { boundaryCurves2D: exactNurbsRim } : {}),
-            height,
-            shape,
-            direction,
-            continuous,
-            inset,
+            height, shape, direction, continuous, inset,
           });
+          return doneDome(boolean(source, affine({ kind: 'brep', brep: built.brep }, m, o), direction === 'convex' ? 'union' : 'difference', at), height, built.faceArea);
         } catch (cause) {
           if (cause instanceof FaceDomeError) return fail(cause.refusal, cause.message);
           throw cause;
         }
-
-        const domeSolid = affine({ kind: 'brep', brep: built.brep }, m, o);
-        const out = boolean(source, domeSolid, direction === 'convex' ? 'union' : 'difference', at);
-        return {
-          kind: 'solid',
-          parts: [{
-            solid: out,
-            dome: {
-              shape,
-              direction,
-              height,
-              inset,
-              continuous,
-              faceArea: Number(built.faceArea.toFixed(3)),
-            },
-          }],
-        };
       };
     }
     case 'crush-rib': {
@@ -1119,70 +1013,56 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       const cardinalCircle = !vectorPull && hinge === undefined && !circularStock && !annularStock && !placedAnnularStock ? cardinalCircularDraftStock(f.target, target[0], t) : undefined;
       return () => {
         rejectFacetedSolid(target[0].solid, 'draft on mesh faces is not supported yet (general draft and offset arrive with R11)', fail);
+        const aRad = (angle as number) * Math.PI / 180;
+        const origBrep = () => k.namedFaceTargetBrep(t, f.target, target[0]);
+        const oneBrep = (brep: Brep) => one({ kind: 'brep', brep });
         if (angle2 !== undefined) {
-          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
-          const pullVec: Point = vectorPull ?? (
-            pull === 'x' ? [1, 0, 0] : pull === '-x' ? [-1, 0, 0]
-              : pull === 'y' ? [0, 1, 0] : pull === '-y' ? [0, -1, 0]
-                : pull === '-z' ? [0, 0, -1] : [0, 0, 1]
-          );
           const partingCoord = neutral === undefined ? undefined : (
             !vectorPull && (pull === '-x' || pull === '-y' || pull === '-z') ? -neutral : neutral
           );
-          const drafted = draftTwoSidedPartingPlane(
-            original,
-            names,
-            pullVec,
-            partingCoord,
-            (angle as number) * Math.PI / 180,
-            (angle2 as number) * Math.PI / 180,
-            at,
-            fail,
-          );
+          const drafted = draftTwoSidedPartingPlane(origBrep(), names, vectorPull ?? cardinalPullVec(pull), partingCoord, aRad, (angle2 as number) * Math.PI / 180, at, fail);
           if (!drafted) return fail('CAPABILITY', 'Two-sided parting draft requires side faces perpendicular to the pull on a straight prism or cylinder.');
-          return one({ kind: 'brep', brep: drafted });
+          return oneBrep(drafted);
         }
         if (vectorPull) {
-          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
-          const origCoedges = indexById(original.coedges);
-          const origLoops = indexById(original.loops);
+          const original = origBrep(), origCoedges = indexById(original.coedges), origLoops = indexById(original.loops);
           const facesByEdge = buildFacesByEdgeMap(original, origLoops, origCoedges);
-          const selFaces = names.flatMap(nm => original.faces.filter(fc => fc.name === nm || (fc.name ?? '').split('#')[0] === nm));
+          const selFaces = names.flatMap(nm => original.faces.filter(fc => matchFaceName(fc, nm)));
           const selSet = new Set(selFaces.map(fc => fc.id));
           const hasCurved = selFaces.some(fc => faceGeometry(fc).kind !== 'plane') || selFaces.some(fc =>
             fc.loops.some(lid => origLoops.get(lid)!.coedges.some(cid =>
               (facesByEdge.get(origCoedges.get(cid)!.edge) ?? []).some(nbr => !selSet.has(nbr.id) && faceGeometry(nbr).kind !== 'plane'))));
           const drafted = (hasCurved
-            ? draftTangentCurvedWallGroup(original, names, vectorPull, neutral, (angle as number) * Math.PI / 180, at, fail)
-            : draftPlanarWallGroup(original, names, vectorPull, neutral, (angle as number) * Math.PI / 180, at, fail))
-            ?? draftTangentCurvedWallGroup(original, names, vectorPull, neutral, (angle as number) * Math.PI / 180, at, fail);
-          if (drafted) return one({ kind: 'brep', brep: drafted });
+            ? draftTangentCurvedWallGroup(original, names, vectorPull, neutral, aRad, at, fail)
+            : draftPlanarWallGroup(original, names, vectorPull, neutral, aRad, at, fail))
+            ?? draftTangentCurvedWallGroup(original, names, vectorPull, neutral, aRad, at, fail);
+          if (drafted) return oneBrep(drafted);
           return fail('CAPABILITY', 'Arbitrary-pull Draft requires side faces square to the pull on a straight prism.');
         }
+        const zNeutralFor = (label: string): number => {
+          if (pull !== 'z' && pull !== '-z') fail('SELECTION', `${label} needs a signed world Z pull.`);
+          const box = bounds(target[0].solid), zN = neutral ?? (pull === 'z' ? box.min[2] : box.max[2]);
+          if (zN < box.min[2] || zN > box.max[2]) fail('SELECTION', `${label} neutral must lie within the original caps.`);
+          return zN;
+        };
         if (annularStock || placedAnnularStock) {
-          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
+          const original = origBrep();
           const both = names.length === 4, outer = !both && names.every(name => original.faces.some(face => {
             if (face.name !== name) return false;
             const support = faceGeometry(face); return support.kind === 'cylinder' && support.out === 1;
           }));
           const role = both ? 'Both' : outer ? 'Outer' : 'Inner';
-          if (pull !== 'z' && pull !== '-z') return fail('SELECTION', `${role} circular wall Draft needs a signed world Z pull.`);
-          const box = bounds(target[0].solid), zN = neutral ?? (pull === 'z' ? box.min[2] : box.max[2]);
-          if (zN < box.min[2] || zN > box.max[2]) fail('SELECTION', `${role} circular wall Draft neutral must lie within the original caps.`);
+          const zN = zNeutralFor(`${role} circular wall Draft`);
           const producer = both ? draftAnnularWallsIfAdmitted : outer ? draftAnnularOuterWallIfAdmitted : draftAnnularBoreWallIfAdmitted;
-          const brep = producer(original, names, (angle as number) * Math.PI / 180, pull, zN);
-          if (!brep) return fail('CAPABILITY', both
-            ? 'Both circular wall Draft needs all four distinct original native halves of one original coaxial annular extrusion.'
-            : `${role} circular wall Draft needs both distinct original native halves of one original coaxial annular extrusion.`);
-          return one({ kind: 'brep', brep });
+          const brep = producer(original, names, aRad, pull as 'z' | '-z', zN);
+          if (!brep) return fail('CAPABILITY', `${role} circular wall Draft needs ${both ? 'all four' : 'both'} distinct original native halves of one original coaxial annular extrusion.`);
+          return oneBrep(brep);
         }
         if (circularStock) {
-          if (pull !== 'z' && pull !== '-z') return fail('SELECTION', 'Circular wall Draft needs a signed world Z pull.');
-          const box = bounds(target[0].solid), zN = neutral ?? (pull === 'z' ? box.min[2] : box.max[2]);
-          if (zN < box.min[2] || zN > box.max[2]) fail('SELECTION', 'Circular wall Draft neutral must lie within the original caps.');
-          const brep = draftCircularWallIfAdmitted(k.namedFaceTargetBrep(t, f.target, target[0]), names, (angle as number) * Math.PI / 180, pull, zN);
+          const zN = zNeutralFor('Circular wall Draft');
+          const brep = draftCircularWallIfAdmitted(origBrep(), names, aRad, pull as 'z' | '-z', zN);
           if (!brep) return fail('CAPABILITY', 'Circular wall Draft needs both distinct original native halves of one circular extrusion.');
-          return one({ kind: 'brep', brep });
+          return oneBrep(brep);
         }
         if (cardinalCircle) {
           const axisName = cardinalCircle.axis === 0 ? 'x' : cardinalCircle.axis === 1 ? 'y' : 'z';
@@ -1190,19 +1070,17 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const box = bounds(target[0].solid), positive = pull === axisName;
           const station = neutral ?? (positive ? box.min[cardinalCircle.axis] : box.max[cardinalCircle.axis]);
           if (station < box.min[cardinalCircle.axis] || station > box.max[cardinalCircle.axis]) return fail('SELECTION', 'Circular wall Draft neutral must lie within the original caps.');
-          return one({ kind: 'brep', brep: draftCardinalCircularWalls(k.namedFaceTargetBrep(t, f.target, target[0]), cardinalCircle,
-            names, (angle as number) * Math.PI / 180, positive, station, fail) });
+          return oneBrep(draftCardinalCircularWalls(origBrep(), cardinalCircle, names, aRad, positive, station, fail));
         }
         if (typeof hinge === 'string' && rotatedStock) {
-          const original = k.namedFaceTargetBrep(t, f.target, target[0]), a = (angle as number) * Math.PI / 180;
-          return one({ kind: 'brep', brep: rotatedStock.kind === 'box'
-            ? draftRotatedBoxHinge(original, rotatedStock, names[0], hinge, a, at, fail)
-            : draftRotatedPolygonHinge(original, rotatedStock, names[0], hinge, a, fail) });
+          const original = origBrep();
+          return oneBrep(rotatedStock.kind === 'box'
+            ? draftRotatedBoxHinge(original, rotatedStock, names[0], hinge, aRad, at, fail)
+            : draftRotatedPolygonHinge(original, rotatedStock, names[0], hinge, aRad, fail));
         }
         if (typeof hinge === 'string' && polygonStock) {
           if (pull !== 'z' && pull !== '-z') return fail('SELECTION', 'Pivot face on a polygon extrusion needs a signed world Z pull.');
-          return one({ kind: 'brep', brep: pivotPrismWall(k.namedFaceTargetBrep(t, f.target, target[0]), names[0], hinge,
-            (angle as number) * Math.PI / 180, pull, fail) });
+          return oneBrep(pivotPrismWall(origBrep(), names[0], hinge, aRad, pull, fail));
         }
         if (hinge === undefined && neutral !== undefined && names.length >= 2 && names.length <= 6 && (pull === 'z' || pull === '-z')) {
           const stock = k.originalPolygonPrism(f.target, target[0], t, 'Draft hexagon stock');
@@ -1210,46 +1088,38 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const remainsUpright = placed?.kind === 'polygon' && placed.placements.every(({ matrix: m }) =>
             m[2] === 0 && m[5] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1);
           if (stock || remainsUpright) {
-            const original = k.namedFaceTargetBrep(t, f.target, target[0]);
-            const drafted = draftOriginalHexagonWalls(original, names, neutral, (angle as number) * Math.PI / 180, pull, at, fail);
-            if (drafted) return one({ kind: 'brep', brep: drafted });
+            const drafted = draftOriginalHexagonWalls(origBrep(), names, neutral, aRad, pull, at, fail);
+            if (drafted) return oneBrep(drafted);
           }
         }
         // Signed permutations put the pull on local Z with determinant +1 and no trigonometric rotation.
         const negativePull = pull === '-x' || pull === '-y' || pull === '-z';
         const toZ: BrepAffine['matrix'] | null = pull === 'x' ? [0, 1, 0, 0, 0, 1, 1, 0, 0] : pull === 'y' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : pull === '-x' ? [0, 1, 0, 0, 0, -1, -1, 0, 0] : pull === '-y' ? [0, 0, 1, -1, 0, 0, 0, -1, 0] : pull === '-z' ? [1, 0, 0, 0, -1, 0, 0, 0, -1] : null;
-        const fromZ: BrepAffine['matrix'] | null = toZ ? [toZ[0], toZ[3], toZ[6], toZ[1], toZ[4], toZ[7], toZ[2], toZ[5], toZ[8]] : null;
-        const a = (angle as number) * Math.PI / 180;
+        const fromZ: BrepAffine['matrix'] | null = toZ ? transpose3(toZ) : null;
+        const toWorld = (s: Solid) => one(fromZ ? affine(s, fromZ, [0, 0, 0]) : s);
+        const a = aRad;
         if (typeof hinge === 'string') {
-          // Convert the original output first. Converting a local prismatic solid would assign new IDs.
-          const original = k.namedFaceTargetBrep(t, f.target, target[0]);
-          const local = toZ ? transformBrep(original, { matrix: toZ }) : original;
+          const original = origBrep(), local = toZ ? transformBrep(original, { matrix: toZ }) : original;
           const result = draftBoxHinge(local, names[0], hinge, a, at, fail);
-          return one({ kind: 'brep', brep: fromZ ? transformBrep(result, { matrix: fromZ }) : result });
+          return oneBrep(fromZ ? transformBrep(result, { matrix: fromZ }) : result);
         }
         const localSolid = toZ ? affine(target[0].solid, toZ, [0, 0, 0]) : target[0].solid;
         const box = bounds(localSolid), zN = negativePull && neutral !== undefined ? -neutral : neutral ?? box.min[2];
         if (names.length === 2 || names.length === 3 || names.length === 4) {
-          // Materialize upright input under this feature's id regardless of the source Part's cached B-rep.
           const corner = draftBoxCorner(brepOf({ solid: localSolid }, at), names, zN, a, at, fail);
-          if (corner) {
-            const result: Solid = { kind: 'brep', brep: corner };
-            return one(fromZ ? affine(result, fromZ, [0, 0, 0]) : result);
-          }
+          if (corner) return toWorld({ kind: 'brep', brep: corner });
         }
         // Surface-turning planar wall group solver for adjacent planar walls, holed prisms,
         // N-sided/rotated upright polygons and interior neutral planes beyond box/hexagon fast paths,
         // plus tangent-chain and curved-face Draft solver (#803).
         if (new Set(names).size === names.length && zN >= box.min[2] - 1e-6 && zN <= box.max[2] + 1e-6) {
-          const worldBrep = k.namedFaceTargetBrep(t, f.target, target[0]);
+          const worldBrep = origBrep();
           const worldCoedges = indexById(worldBrep.coedges);
           const worldLoops = indexById(worldBrep.loops);
-          const resolvedFaces = names.map(name => worldBrep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name));
+          const resolvedFaces = names.map(name => worldBrep.faces.find(x => matchFaceName(x, name)));
           const allResolved = resolvedFaces.every(face => face !== undefined);
           const allPlanar = allResolved && resolvedFaces.every(face => face !== undefined && faceGeometry(face).kind === 'plane');
-          const pullVec: Point = pull === 'x' ? [1, 0, 0] : pull === '-x' ? [-1, 0, 0]
-            : pull === 'y' ? [0, 1, 0] : pull === '-y' ? [0, -1, 0]
-              : pull === '-z' ? [0, 0, -1] : [0, 0, 1];
+          const pullVec = cardinalPullVec(pull);
           if (allPlanar && zN < box.max[2] - 1e-6) {
             const selectedIds = new Set(resolvedFaces.filter((x): x is NonNullable<typeof x> => x !== undefined).map(x => x.id));
             const facesByEdge = buildFacesByEdgeMap(worldBrep, worldLoops, worldCoedges);
@@ -1265,16 +1135,9 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
                 }
               }
             }
-            const edgeSets = resolvedFaces.map(face => new Set(face!.loops.flatMap(lid => worldLoops.get(lid)!.coedges.map(cid => worldCoedges.get(cid)!.edge))));
-            let hasAdjacent = false;
-            for (let i = 0; i < edgeSets.length && !hasAdjacent; i++) {
-              for (let j = i + 1; j < edgeSets.length && !hasAdjacent; j++) {
-                if ([...edgeSets[i]].some(eid => edgeSets[j].has(eid))) hasAdjacent = true;
-              }
-            }
-            if (hasAdjacent) {
+            if (hasSharedEdge(resolvedFaces.map(face => faceEdgeSet(face!, worldLoops, worldCoedges)))) {
               const drafted = draftPlanarWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
-              if (drafted) return one({ kind: 'brep', brep: drafted });
+              if (drafted) return oneBrep(drafted);
             } else if (a < 0 && names.length === 1) {
               // Outward (a < 0) single-wall draft via surface-turning preserves clean unfragmented neighbor faces
               // and exact TNP edge identity across +angle <-> -angle sign flips (#5347).
@@ -1297,7 +1160,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
                   const mapped = parts.map(p => (p === srcName || p.split('#')[0] === srcName ? dstName : p)).sort();
                   return { ...ed, name: mapped.join('|') };
                 });
-                return one({ kind: 'brep', brep: { ...drafted, faces, edges } });
+                return oneBrep({ ...drafted, faces, edges });
               }
             }
           } else if (allResolved && !allPlanar) {
@@ -1338,29 +1201,17 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             const isFullCircleCylHold = !isRevolvedSplitCap && resolvedFaces.every(face => face !== undefined && fullCylHalf(face));
             if (!isFullCircleCylHold) {
               const drafted = draftTangentCurvedWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
-              if (drafted) return one({ kind: 'brep', brep: drafted });
+              if (drafted) return oneBrep(drafted);
             }
           }
         }
         const brep = brepOf(toZ ? { solid: localSolid } : target[0], at), R = dist(box.max, box.min) + 2;
         // Extend tool coverage beyond the face; keep the turn on the authored neutral plane.
         const lift = 1e-6 * R;
-        const coedges = indexById(brep.coedges), edges = indexById(brep.edges), points = indexFieldById(brep.vertices, 'point');
-        const facesByEdge = new Map<string, typeof brep.faces[number][]>();
-        for (const fc of brep.faces) {
-          for (const lid of fc.loops) {
-            const lp = brep.loops.find(l => l.id === lid);
-            if (!lp) continue;
-            for (const cid of lp.coedges) {
-              const eid = coedges.get(cid)!.edge;
-              const arr = facesByEdge.get(eid) ?? [];
-              arr.push(fc);
-              facesByEdge.set(eid, arr);
-            }
-          }
-        }
+        const coedges = indexById(brep.coedges), loops = indexById(brep.loops), edges = indexById(brep.edges), points = indexFieldById(brep.vertices, 'point');
+        const facesByEdge = buildFacesByEdgeMap(brep, loops, coedges);
         const resolvedWedgeFaces = names.map(name => {
-          const face = brep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name);
+          const face = brep.faces.find(x => matchFaceName(x, name));
           if (!face) return fail('REFERENCE', `no face ${name} on the target`);
           return face;
         });
@@ -1370,17 +1221,17 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         // its top, met with the half-space beyond its turned plane (through its line on the neutral plane).
         const wedges = names.map((name, idx) => {
           const face = resolvedWedgeFaces[idx];
-          const loop = brep.loops.find(l => l.id === face.loops[0])!;
+          const loop = loops.get(face.loops[0])!;
           const ring = loop.coedges.map(id => { const c = coedges.get(id)!, e = edges.get(c.edge)!; return points.get(coedgeStartVertex(c, e))!; });
           let nrm: Point = [0, 0, 0];
           ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length]; nrm = add(nrm, [(p[1] - q[1]) * (p[2] + q[2]), (p[2] - q[2]) * (p[0] + q[0]), (p[0] - q[0]) * (p[1] + q[1])]); });
           const n = unit(nrm);
-          if (Math.abs(n[2]) > 1e-9 || face.loops.length > 1) fail('CAPABILITY', `${name}: a draft takes side faces square to the pull (${pull === 'x' ? 'X' : pull === 'y' ? 'Y' : pull === '-x' ? '-X' : pull === '-y' ? '-Y' : pull === '-z' ? '-Z' : 'Z'}) without holes`);
+          if (Math.abs(n[2]) > 1e-9 || face.loops.length > 1) fail('CAPABILITY', `${name}: a draft takes side faces square to the pull (${pull.toUpperCase()}) without holes`);
           const zs = ring.map(p => p[2]), top = Math.max(...zs), height = top - zN;
           if (!(height > 0) || Math.min(...zs) < zN - 1e-6) fail('SELECTION', negativePull ? `${name}: the neutral plane ${pull.slice(1)} = ${-zN} must be at or above the face for pull ${pull}` : `${name}: the neutral plane ${pull} = ${zN} must be at or below the face`);
           // A frame on the face: X along it (level), Y up, Z into the body (draft in) or out of it (draft out).
           const along: Point = a > 0 ? neg(n) : n, x = unitCross([0, 0, 1], along), y = cross(along, x);
-          const m: BrepAffine['matrix'] = [x[0], y[0], along[0], x[1], y[1], along[1], x[2], y[2], along[2]], o = ring[0];
+          const m = basisMatrix(x, y, along), o = ring[0];
           const uv = ring.map(p => { const d = sub(p, o); return [dot(d, x), dot(d, y)]; });
           // (A little wider and taller than the face on convex boundaries, so the wedge's ends do not lie on its
           // neighbours' planes; clamp to 0 on concave step-ledge boundaries with undrafted neighbours so the wedge
@@ -1462,7 +1313,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         });
         // Adjacent distinct planar walls under inward draft (a > 0) miter via sequential wedge subtraction (#5396);
         // duplicate faces, non-planar touching faces, and outward touching wedges stay refused.
-        const sets = resolvedWedgeFaces.map(fc => new Set(fc.loops.flatMap(l => brep.loops.find(x => x.id === l)!.coedges.map(c => coedges.get(c)!.edge))));
+        const sets = resolvedWedgeFaces.map(fc => faceEdgeSet(fc, loops, coedges));
         let hasAdjacentWedges = false;
         sets.forEach((x, i) => sets.forEach((y, j) => {
           if (j > i && [...x].some(e => y.has(e))) {
@@ -1475,10 +1326,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const nonEmptyWedges = wedges.filter(w => !empty(w));
         if (hasAdjacentWedges && a > 0 && allWedgePlanar) {
           const shelled = draftOpenShelledPrism(brep, resolvedWedgeFaces, zN, a, at);
-          if (shelled) {
-            const result: Solid = { kind: 'brep', brep: shelled };
-            return one(fromZ ? affine(result, fromZ, [0, 0, 0]) : result);
-          }
+          if (shelled) return toWorld({ kind: 'brep', brep: shelled });
         }
         const result = hasAdjacentWedges
           ? nonEmptyWedges.reduce<Solid>((cur, w) => boolean(cur, w, 'difference', at), localSolid)
@@ -1486,7 +1334,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             const all = nonEmptyWedges.reduce<Solid | null>((u, w) => u ? boolean(u, w, 'union', at) : w, null);
             return all ? boolean(localSolid, all, a > 0 ? 'difference' : 'union', at) : localSolid;
           })();
-        return one(fromZ ? affine(result, fromZ, [0, 0, 0]) : result);
+        return toWorld(result);
       };
     }
     case 'thread': {

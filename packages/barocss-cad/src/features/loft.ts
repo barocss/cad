@@ -29,7 +29,7 @@ import { multiGuideLoftSolid, type LoftMultiGuideCurve } from './loft-multi-guid
 import { fitCircularScrew, fitConvexPolygonScrew, fitLineArcScrew, fitLineArcTurn, fitRectangularScrew, fitRectangularTurn, fitTriangularScrew, fitTriangularTurn } from './loft-rectangular-turn.js';
 import { len2, dist2, cross2, lineSeg2 } from '../core/vec3.js';
 
-import { incMapCount } from '../core/kernel-ssot-utils.js';
+import { incMapCount, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 import { makeCurve, makeSurface } from '../core/math.js';
 
@@ -140,15 +140,11 @@ const lengthOf = (q: Piece): number => {
 const half = (q: Piece): [Piece, Piece] => {
   if (q.kind === 'line') { const m: XY = [(q.a[0] + q.b[0]) / 2, (q.a[1] + q.b[1]) / 2]; return [lineSeg2(q.a, m), lineSeg2(m, q.b)]; }
   if (q.kind === 'arc') return [{ ...q, dt: q.dt / 2 }, { ...q, t0: q.t0 + q.dt / 2, dt: q.dt / 2 }];
-  const [p0, p1, p2] = q.p, w = q.w[1], denom = 1 + w;
-  const p01: XY = [(p0[0] + w * p1[0]) / denom, (p0[1] + w * p1[1]) / denom];
-  const p12: XY = [(w * p1[0] + p2[0]) / denom, (w * p1[1] + p2[1]) / denom];
-  const pm: XY = [(p01[0] + p12[0]) / 2, (p01[1] + p12[1]) / 2];
-  const wHalf = Math.sqrt(denom / 2);
-  return [
-    { kind: 'conic', p: [p0, p01, pm], w: [1, wHalf, 1] },
-    { kind: 'conic', p: [pm, p12, p2], w: [1, wHalf, 1] },
-  ];
+  const [p0, p1, p2] = q.p, w = q.w[1], d = 1 + w;
+  const p01: XY = [(p0[0] + w * p1[0]) / d, (p0[1] + w * p1[1]) / d];
+  const p12: XY = [(w * p1[0] + p2[0]) / d, (w * p1[1] + p2[1]) / d];
+  const pm: XY = [(p01[0] + p12[0]) / 2, (p01[1] + p12[1]) / 2], wh = Math.sqrt(d / 2);
+  return [{ kind: 'conic', p: [p0, p01, pm], w: [1, wh, 1] }, { kind: 'conic', p: [pm, p12, p2], w: [1, wh, 1] }];
 };
 const bezier = (q: Piece): Bezier => {
   if (q.kind === 'line') return { p: [q.a, q.b], w: [1, 1] };
@@ -223,6 +219,59 @@ function alignLoopSections(
   const n = Math.max(...sections.map(p => p.length));
   const circles = autoAlign ? loops.map((loop, si) => (si === 0 && hasSection0Tags) ? null : fullCircleOf(loop)) : loops.map(() => null);
   const hasMixedCircleAnchor = circles.some(c => c !== null) && circles.some(c => c === null);
+
+  const normPts = (pts: readonly XY[]): XY[] => {
+    const m = pts.length, c = pts.reduce<XY>((a, q) => [a[0] + q[0] / m, a[1] + q[1] / m], [0, 0]);
+    const rms = Math.sqrt(pts.reduce((a, q) => a + (q[0] - c[0]) ** 2 + (q[1] - c[1]) ** 2, 0) / m) || 1;
+    return pts.map(q => [(q[0] - c[0]) / rms, (q[1] - c[1]) / rms]);
+  };
+  const bestCyclicShift = (a: readonly XY[], b: readonly XY[]): number => {
+    const m = a.length;
+    let best = 0, cost = Infinity;
+    for (let sh = 0; sh < m; sh++) {
+      let c = 0;
+      for (let i = 0; i < m; i++) { const p = a[i], q = b[(i + sh) % m]; c += (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2; }
+      if (c < cost - 1e-12) { cost = c; best = sh; }
+    }
+    return best;
+  };
+  const isSmoothLoop = (p: readonly Piece[]): boolean => p.length >= 4 && p.every((q, i) => {
+    if (q.kind === 'line') return false;
+    const [, dA] = at(bezier(q), 1), [, dB] = at(bezier(p[(i + 1) % p.length]), 0), lA = len2(dA), lB = len2(dB);
+    return lA > 1e-9 && lB > 1e-9 && (dA[0] * dB[0] + dA[1] * dB[1]) / (lA * lB) >= 1 - 1e-3;
+  });
+  if (autoAlign && !hasMixedCircleAnchor && !hasSection0Tags && sections.some(p => p.length !== n) && sections.every(isSmoothLoop)) {
+    const evalArc = (p: readonly Piece[], cum: readonly number[], u01: number): XY => {
+      const u = u01 - Math.floor(u01);
+      let j = 0;
+      while (j + 1 < p.length && cum[j + 1] <= u) j++;
+      return at(bezier(p[j]), Math.max(0, Math.min(1, (u - cum[j]) / (cum[j + 1] - cum[j] || 1))))[0];
+    };
+    const cums = sections.map(p => {
+      const lens = p.map(lengthOf), tot = lens.reduce((a, b) => a + b, 0) || 1, cum = [0];
+      for (const l of lens) cum.push(cum[cum.length - 1] + l / tot);
+      cum[cum.length - 1] = 1;
+      return cum;
+    });
+    const S = 64, refIdx = sections.findIndex(p => p.length === n);
+    const sigOf = (si: number) => normPts(Array.from({ length: S }, (_, k) => evalArc(sections[si], cums[si], k / S)));
+    const refSig = sigOf(refIdx);
+    for (let si = 0; si < sections.length; si++) {
+      const shift = si === refIdx ? 0 : bestCyclicShift(refSig, sigOf(si)) / S;
+      const P = Array.from({ length: n }, (_, j) => evalArc(sections[si], cums[si], (j + 0.5) / n + shift));
+      const Q: [number, number][] = P.map(pt => [pt[0], pt[1]]);
+      for (let it = 0; it < 16; it++) {
+        for (let j = 0; j < n; j++) {
+          const prev = Q[(j + n - 1) % n], next = Q[(j + 1) % n];
+          Q[j] = [(8 * P[j][0] - prev[0] - next[0]) / 6, (8 * P[j][1] - prev[1] - next[1]) / 6];
+        }
+      }
+      sections[si] = Array.from({ length: n }, (_, j): Piece => {
+        const a = Q[(j + n - 1) % n], b = Q[j], c = Q[(j + 1) % n];
+        return { kind: 'conic', p: [[0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])], b, [0.5 * (b[0] + c[0]), 0.5 * (b[1] + c[1])]], w: [1, 1, 1] };
+      });
+    }
+  }
   for (let si = 0; si < sections.length; si++) {
     if (hasMixedCircleAnchor && circles[si] !== null) continue;
     const p = sections[si];
@@ -233,19 +282,9 @@ function alignLoopSections(
       if (si === 0) src0.splice(i, 1, src0[i], src0[i]);
     }
   }
-  const shape = (p: Piece[]): XY[] => {
-    const pts = p.map(startOf);
-    const c = pts.reduce((m, q) => [m[0] + q[0] / n, m[1] + q[1] / n], [0, 0]);
-    const rms = Math.sqrt(pts.reduce((m, q) => m + (q[0] - c[0]) ** 2 + (q[1] - c[1]) ** 2, 0) / n) || 1;
-    return pts.map(q => [(q[0] - c[0]) / rms, (q[1] - c[1]) / rms]);
-  };
+  const shape = (p: Piece[]): XY[] => normPts(p.map(startOf));
   const alignCyclic = (prev: Piece[], cur: Piece[]): Piece[] => {
-    const a = shape(prev), b = shape(cur);
-    let best = 0, cost = Infinity;
-    for (let sh = 0; sh < n; sh++) {
-      const c = a.reduce((m, q, i) => m + (q[0] - b[(i + sh) % n][0]) ** 2 + (q[1] - b[(i + sh) % n][1]) ** 2, 0);
-      if (c < cost - 1e-12) { cost = c; best = sh; }
-    }
+    const best = bestCyclicShift(shape(prev), shape(cur));
     return [...cur.slice(best), ...cur.slice(0, best)];
   };
   if (hasMixedCircleAnchor) {
@@ -331,41 +370,17 @@ function trySampleGuideRail(raw: unknown, curveId: string): Point[] | null {
   const g = raw as { readonly controlPoints?: unknown; readonly degree?: unknown; readonly knots?: unknown; readonly weights?: unknown };
   if (!Array.isArray(g.controlPoints) || g.controlPoints.length < 2 || g.controlPoints.length > 64) return null;
   const cps: Point[] = [];
-  for (let i = 0; i < g.controlPoints.length; i++) {
-    const p = g.controlPoints[i];
-    if (!Array.isArray(p) || p.length !== 3) return null;
-    const x = p[0], y = p[1], z = p[2];
-    if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') return null;
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
-    if (Math.abs(x) > 10000 || Math.abs(y) > 10000 || Math.abs(z) > 10000) return null;
-    cps.push([x, y, z]);
+  for (const p of g.controlPoints) {
+    if (!Array.isArray(p) || p.length !== 3 || !p.every(v => isFiniteNum(v) && Math.abs(v) <= 10000)) return null;
+    cps.push([p[0], p[1], p[2]]);
   }
   if (typeof g.degree === 'number' && Array.isArray(g.knots)) {
-    if (!Number.isInteger(g.degree) || g.degree < 1 || g.knots.length !== cps.length + g.degree + 1) return null;
-    const knots: number[] = [];
-    for (let i = 0; i < g.knots.length; i++) {
-      const kv = g.knots[i];
-      if (typeof kv !== 'number' || !Number.isFinite(kv) || (i > 0 && kv < knots[i - 1])) return null;
-      knots.push(kv);
-    }
-    if (!(knots[knots.length - 1] > knots[0])) return null;
-    let weights: number[];
-    if (g.weights !== undefined) {
-      if (!Array.isArray(g.weights) || g.weights.length !== cps.length) return null;
-      weights = [];
-      for (let i = 0; i < g.weights.length; i++) {
-        const w = g.weights[i];
-        if (typeof w !== 'number' || !Number.isFinite(w) || !(w > 0)) return null;
-        weights.push(w);
-      }
-    } else {
-      weights = cps.map(() => 1);
-    }
-    try {
-      return sampleNurbsCurve(makeCurve(curveId, g.degree, knots, cps, weights), 48);
-    } catch {
-      return null;
-    }
+    const knots = g.knots as number[];
+    if (!Number.isInteger(g.degree) || g.degree < 1 || knots.length !== cps.length + g.degree + 1
+      || !knots.every((k, i) => isFiniteNum(k) && (i === 0 || k >= knots[i - 1])) || !(knots[knots.length - 1] > knots[0])) return null;
+    const weights = g.weights !== undefined ? (Array.isArray(g.weights) && g.weights.length === cps.length && g.weights.every(w => isFiniteNum(w) && w > 0) ? g.weights as number[] : null) : cps.map(() => 1);
+    if (!weights) return null;
+    try { return sampleNurbsCurve(makeCurve(curveId, g.degree, [...knots], cps, [...weights]), 48); } catch { return null; }
   }
   return sampleGuideControlPoints(cps, 48);
 }
@@ -439,36 +454,19 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
           ...(subHoleTags ? { holeTags: subHoleTags } : {}),
         });
       });
-      const prefixBrepIds = (b: Brep, pfx: string): Brep => ({
-        ...b,
-        bodies: b.bodies.map(body => ({ ...body, id: `${pfx}${body.id}`, shells: body.shells.map(s => `${pfx}${s}`) })),
-        shells: b.shells.map(sh => ({ ...sh, id: `${pfx}${sh.id}`, body: `${pfx}${sh.body}`, faces: sh.faces.map(f => `${pfx}${f}`) })),
-        faces: b.faces.map(f => ({
-          ...f,
-          id: `${pfx}${f.id}`,
-          shell: `${pfx}${f.shell}`,
-          loops: f.loops.map(l => `${pfx}${l}`),
-          surface: isNurbsFace(f) ? { ...f.surface, id: `${pfx}${f.surface.id}` } : f.surface,
-        })),
-        loops: b.loops.map(l => ({ ...l, id: `${pfx}${l.id}`, face: `${pfx}${l.face}`, coedges: l.coedges.map(c => `${pfx}${c}`) })),
-        coedges: b.coedges.map(c => ({
-          ...c,
-          id: `${pfx}${c.id}`,
-          edge: `${pfx}${c.edge}`,
-          loop: `${pfx}${c.loop}`,
-          next: `${pfx}${c.next}`,
-          prev: `${pfx}${c.prev}`,
-          twin: c.twin === null ? null : `${pfx}${c.twin}`,
-          pcurve: c.pcurve ? { ...c.pcurve, id: `${pfx}${c.pcurve.id}` } : null,
-        })),
-        edges: b.edges.map(e => ({
-          ...e,
-          id: `${pfx}${e.id}`,
-          vertices: [`${pfx}${e.vertices[0]}`, `${pfx}${e.vertices[1]}`] as [string, string],
-          curve: { ...e.curve, id: `${pfx}${e.curve.id}` },
-        })),
-        vertices: b.vertices.map(v => ({ ...v, id: `${pfx}${v.id}` })),
-      });
+      const prefixBrepIds = (b: Brep, pfx: string): Brep => {
+        const P = (s: string) => pfx + s;
+        return {
+          ...b,
+          bodies: b.bodies.map(body => ({ ...body, id: P(body.id), shells: body.shells.map(P) })),
+          shells: b.shells.map(sh => ({ ...sh, id: P(sh.id), body: P(sh.body), faces: sh.faces.map(P) })),
+          faces: b.faces.map(f => ({ ...f, id: P(f.id), shell: P(f.shell), loops: f.loops.map(P), surface: isNurbsFace(f) ? { ...f.surface, id: P(f.surface.id) } : f.surface })),
+          loops: b.loops.map(l => ({ ...l, id: P(l.id), face: P(l.face), coedges: l.coedges.map(P) })),
+          coedges: b.coedges.map(c => ({ ...c, id: P(c.id), edge: P(c.edge), loop: P(c.loop), next: P(c.next), prev: P(c.prev), twin: c.twin === null ? null : P(c.twin), pcurve: c.pcurve ? { ...c.pcurve, id: P(c.pcurve.id) } : null })),
+          edges: b.edges.map(e => ({ ...e, id: P(e.id), vertices: [P(e.vertices[0]), P(e.vertices[1])] as [string, string], curve: { ...e.curve, id: P(e.curve.id) } })),
+          vertices: b.vertices.map(v => ({ ...v, id: P(v.id) })),
+        };
+      };
       const idAxes: [Point, Point, Point] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
       const zeroOffset: Point = [0, 0, 0];
       return {
@@ -760,9 +758,7 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
     }
   }
 
-  const bounds = (row: Bezier[]) => { const pts = row.flatMap(b => b.p); return { min: [Math.min(...pts.map(q => q[0])) - 1, Math.min(...pts.map(q => q[1])) - 1] as XY, max: [Math.max(...pts.map(q => q[0])) + 1, Math.max(...pts.map(q => q[1])) + 1] as XY }; };
-  faces.push({ id: 'bottom', surface: capSurface(bounds(outerRows[0]), z[0], 'bottom', false), sense: 'forward', name: `${nm}.bottom`, loops: bottomLoops });
-  faces.push({ id: 'top', surface: capSurface(bounds(outerRows[K]), z[K], 'top', true), sense: 'forward', name: `${nm}.top`, loops: topLoops });
+  pushLoftCaps(faces, outerRows[0], outerRows[K], z[0], z[K], nm, bottomLoops, topLoops);
   if (nurbsSpans) patchLoftGuideSides(vertices, edges, faces);
   const brep = buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
   if (holeCount > 0) {
@@ -780,44 +776,50 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
   const I = Array(10).fill(0) as number[];
   for (const { lo, hi, z0, z1, nurbs } of spans) {
     if (nurbs) { guidedSpanMoments(I, lo, hi, nurbs); continue; }
-    const h = z1 - z0;
-    const G = guide1Outer ? (guide1Outer.degree === 3 ? G6 : G4) : G3;
-    G.x.forEach((l, a) => {
-      const zz = z0 + l * h, wl = G.w[a] * h, offset = guide1Outer?.offset(l);
-      let A = 0, Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0;
-      G24.x.forEach((s, b) => {
-        const ws = G24.w[b];
-        const [p0, d0] = at(lo, s), [p1, d1] = at(hi, s);
-        const baseX = (1 - l) * p0[0] + l * p1[0], baseY = (1 - l) * p0[1] + l * p1[1];
-        const dx = (1 - l) * d0[0] + l * d1[0], dy = (1 - l) * d0[1] + l * d1[1];
-        const x = offset ? baseX + offset[0] : baseX, y = offset ? baseY + offset[1] : baseY;
-        A += ws * x * dy; Sx += ws * x * x / 2 * dy; Sy -= ws * y * y / 2 * dx; Sxx += ws * x ** 3 / 3 * dy; Syy -= ws * y ** 3 / 3 * dx; Sxy += ws * x * x * y / 2 * dy;
-      });
-      I[0] += wl * A; I[1] += wl * Sx; I[2] += wl * Sy; I[3] += wl * zz * A; I[4] += wl * Sxx; I[5] += wl * Syy; I[6] += wl * zz * zz * A; I[7] += wl * Sxy; I[8] += wl * zz * Sx; I[9] += wl * zz * Sy;
-    });
+    const h = z1 - z0, G = guide1Outer ? (guide1Outer.degree === 3 ? G6 : G4) : G3;
+    G.x.forEach((l, a) => accumSpanSliceMoments(I, lo, hi, l, z0 + l * h, G.w[a] * h, guide1Outer?.offset(l)));
   }
   return { brep, mass: density => solidMassFromIntegrals(I, density, 'quadrature') };
 }
 
+function pushLoftCaps(
+  faces: BrepFaceInput[], botRow: readonly Bezier[], topRow: readonly Bezier[], z0: number, z1: number, nm: string,
+  bottomLoops: BrepLoopInput[], topLoops: BrepLoopInput[],
+): void {
+  const bounds = (row: readonly Bezier[]) => {
+    const pts = row.flatMap(b => b.p);
+    return { min: [Math.min(...pts.map(q => q[0])) - 1, Math.min(...pts.map(q => q[1])) - 1] as XY, max: [Math.max(...pts.map(q => q[0])) + 1, Math.max(...pts.map(q => q[1])) + 1] as XY };
+  };
+  faces.push({ id: 'bottom', surface: capSurface(bounds(botRow), z0, 'bottom', false), sense: 'forward', name: `${nm}.bottom`, loops: bottomLoops });
+  faces.push({ id: 'top', surface: capSurface(bounds(topRow), z1, 'top', true), sense: 'forward', name: `${nm}.top`, loops: topLoops });
+}
+
+function accumGreen6(m: number[], x: number, y: number, dx: number, dy: number, w: number): void {
+  m[0] += w * x * dy; m[1] += w * x * x / 2 * dy; m[2] -= w * y * y / 2 * dx;
+  m[3] += w * x ** 3 / 3 * dy; m[4] -= w * y ** 3 / 3 * dx; m[5] += w * x * x * y / 2 * dy;
+}
+
+function accumSpanSliceMoments(I: number[], lo: Bezier, hi: Bezier, f: number, zz: number, wl: number, offset?: readonly number[]): void {
+  const m = [0, 0, 0, 0, 0, 0], ox = offset ? offset[0] : 0, oy = offset ? offset[1] : 0;
+  for (let b = 0; b < G24.x.length; b++) {
+    const [p0, d0] = at(lo, G24.x[b]), [p1, d1] = at(hi, G24.x[b]);
+    accumGreen6(m, (1 - f) * p0[0] + f * p1[0] + ox, (1 - f) * p0[1] + f * p1[1] + oy, (1 - f) * d0[0] + f * d1[0], (1 - f) * d0[1] + f * d1[1], G24.w[b]);
+  }
+  const [A, Sx, Sy, Sxx, Syy, Sxy] = m;
+  I[0] += wl * A; I[1] += wl * Sx; I[2] += wl * Sy; I[3] += wl * zz * A; I[4] += wl * Sxx; I[5] += wl * Syy; I[6] += wl * zz * zz * A; I[7] += wl * Sxy; I[8] += wl * zz * Sx; I[9] += wl * zz * Sy;
+}
+
 /**
  * A span under a general guide (CG1.3) into the volume integrals: the slice at λ is the ruled one moved by the guide's
- * departure from its chord, at the guide's height, so dz = rise(λ) dλ. Between the guide's knots each moment is a
- * polynomial in λ of degree at most 5p - 1, including dz (p is the guide degree). The Gauss rule
- * therefore needs at least ceil(5p / 2) points; retain the previous rule where it already suffices.
+ * departure from its chord, at the guide's height, so dz = rise(λ) dλ.
  */
 function guidedSpanMoments(I: number[], lo: Bezier, hi: Bezier, g: LoftNurbsGuideSpan): void {
   const G = gaussFor(Math.max(2 * g.degree + 2, Math.ceil(5 * g.degree / 2)));
   for (let c = 0; c + 1 < g.breaks.length; c++) {
-    const c0 = g.breaks[c], c1 = g.breaks[c + 1], d = c1 - c0;
+    const c0 = g.breaks[c], d = g.breaks[c + 1] - c0;
     for (let a = 0; a < G.x.length; a++) {
-      const l = c0 + G.x[a] * d, zz = g.height(l), wl = G.w[a] * d * g.rise(l), offset = g.offset(l), fraction = (zz - g.start[2]) / (g.end[2] - g.start[2]);
-      let A = 0, Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0;
-      for (let b = 0; b < G24.x.length; b++) {
-        const s = G24.x[b], [p0, d0] = at(lo, s), [p1, d1] = at(hi, s), ws = G24.w[b];
-        const x = (1 - fraction) * p0[0] + fraction * p1[0] + offset[0], y = (1 - fraction) * p0[1] + fraction * p1[1] + offset[1], dx = (1 - fraction) * d0[0] + fraction * d1[0], dy = (1 - fraction) * d0[1] + fraction * d1[1];
-        A += ws * x * dy; Sx += ws * x * x / 2 * dy; Sy -= ws * y * y / 2 * dx; Sxx += ws * x ** 3 / 3 * dy; Syy -= ws * y ** 3 / 3 * dx; Sxy += ws * x * x * y / 2 * dy;
-      }
-      I[0] += wl * A; I[1] += wl * Sx; I[2] += wl * Sy; I[3] += wl * zz * A; I[4] += wl * Sxx; I[5] += wl * Syy; I[6] += wl * zz * zz * A; I[7] += wl * Sxy; I[8] += wl * zz * Sx; I[9] += wl * zz * Sy;
+      const l = c0 + G.x[a] * d, zz = g.height(l);
+      accumSpanSliceMoments(I, lo, hi, (zz - g.start[2]) / (g.end[2] - g.start[2]), zz, G.w[a] * d * g.rise(l), g.offset(l));
     }
   }
 }
@@ -915,11 +917,10 @@ function smoothLoft(loopBuilds: readonly LoftLoopBuild[], z: number[], id: strin
   }
   // The caps: down at the bottom, up at the top (section moments by Green's theorem; outer CCW adds, holes CW subtract).
   for (const [k, sign] of [[0, -1], [K, 1]] as const) {
-    let A = 0, Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0;
-    for (const lb of loopBuilds) {
-      for (const b of lb.rows[k]) G24.x.forEach((t, j) => { const [p, d] = at(b, t), w = G24.w[j], [x, y] = p; A += w * x * d[1]; Sx += w * x * x / 2 * d[1]; Sy -= w * y * y / 2 * d[0]; Sxx += w * x ** 3 / 3 * d[1]; Syy -= w * y ** 3 / 3 * d[0]; Sxy += w * x * x * y / 2 * d[1]; });
-    }
-    const zc = z[k], m = [zc * A, zc * Sx, zc * Sy, zc * zc / 2 * A, zc * Sxx, zc * Syy, zc ** 3 / 3 * A, zc * Sxy, zc * zc / 2 * Sx, zc * zc / 2 * Sy];
+    const mm = [0, 0, 0, 0, 0, 0];
+    for (const lb of loopBuilds) for (const b of lb.rows[k]) G24.x.forEach((t, j) => { const [p, d] = at(b, t); accumGreen6(mm, p[0], p[1], d[0], d[1], G24.w[j]); });
+    const [A, Sx, Sy, Sxx, Syy, Sxy] = mm, zc = z[k];
+    const m = [zc * A, zc * Sx, zc * Sy, zc * zc / 2 * A, zc * Sxx, zc * Syy, zc ** 3 / 3 * A, zc * Sxy, zc * zc / 2 * Sx, zc * zc / 2 * Sy];
     for (let q = 0; q < 10; q++) I[q] += sign * m[q];
   }
   return { brep, mass: density => solidMassFromIntegrals(I, density, 'quadrature') };
@@ -972,8 +973,6 @@ function smoothLoftBoundary(loopBuilds: readonly LoftLoopBuild[], z: number[], i
     topLoops.push({ kind, uses: Array.from({ length: ln }, (_, j) => (brepUse(rid(K, j), 'forward'))) });
   });
 
-  const bounds = (r: Bezier[]) => { const pts = r.flatMap(b => b.p); return { min: [Math.min(...pts.map(q => q[0])) - 1, Math.min(...pts.map(q => q[1])) - 1] as XY, max: [Math.max(...pts.map(q => q[0])) + 1, Math.max(...pts.map(q => q[1])) + 1] as XY }; };
-  faces.push({ id: 'bottom', surface: capSurface(bounds(outerRows[0]), z[0], 'bottom', false), sense: 'forward', name: `${nm}.bottom`, loops: bottomLoops });
-  faces.push({ id: 'top', surface: capSurface(bounds(outerRows[K]), z[K], 'top', true), sense: 'forward', name: `${nm}.top`, loops: topLoops });
+  pushLoftCaps(faces, outerRows[0], outerRows[K], z[0], z[K], nm, bottomLoops, topLoops);
   return buildBrep({ source: { family: 'loft', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}.shell`, faces, closed: true }] }] });
 }
