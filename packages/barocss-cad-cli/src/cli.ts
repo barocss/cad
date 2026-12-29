@@ -27,6 +27,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 import { checkDocument } from './check.ts';
+import type { DocDesignRulesOptions } from './designRules.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
 import { checkMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
 import type { MeshRepairSteps } from '@barocss/cad';
@@ -87,8 +88,8 @@ import { createStudioDocAssemblyRobotSession } from './assemblyRobotEvaluator.ts
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
 Usage:
-  barocss-cad check <file.bcad> [--strict]
-      Strict B-rep validity, drawing, assembly, specification, and 5-state evidence check (JSON).
+  barocss-cad check <file.bcad> [--strict] [--design-rules] [--design-rules-config <rules.json>] [--tolerance-stack <mm>]
+      Strict B-rep validity, drawing, assembly, specification, optional assembly design-rules (disassembly/interlock, DOF/over-constraint, tolerance interference, fastener access, state carryover), and 5-state evidence check (JSON).
       --strict fails non-zero (exit 1) if any check has status NOT_RUN.
       Exit codes: 0 passed, 1 refused/invalid/error/strict-not-run, 2 usage, 3 hard requirement fail.
 
@@ -373,18 +374,70 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 
   if (sub === 'check') {
-    const file = firstPositional(rest, new Set<string>());
+    const valueFlags = new Set<string>(['--design-rules-config', '--tolerance-stack']);
+    const file = firstPositional(rest, valueFlags);
     const strict = rest.includes('--strict');
+    const enableDesignRulesFlag = rest.includes('--design-rules');
+    const designRulesConfigPath = getFlagValue(rest, ['--design-rules-config']);
+    const toleranceStackRaw = getFlagValue(rest, ['--tolerance-stack']);
     if (!file) {
-      writeErr('usage: barocss-cad check <file.bcad> [--strict]');
+      writeErr('usage: barocss-cad check <file.bcad> [--strict] [--design-rules] [--design-rules-config <rules.json>] [--tolerance-stack <mm>]');
       return 2;
+    }
+    let designRules: boolean | DocDesignRulesOptions | undefined;
+    if (enableDesignRulesFlag || designRulesConfigPath !== undefined || toleranceStackRaw !== undefined) {
+      let configObj: Record<string, unknown> = {};
+      if (designRulesConfigPath !== undefined) {
+        const absCfg = resolve(designRulesConfigPath);
+        if (!existsSync(absCfg)) {
+          writeOut({
+            schema: 'barocss-cad-check',
+            version: 1,
+            ok: false,
+            exitCode: 1,
+            file,
+            refusals: [{ code: 'FILE_NOT_FOUND', message: `Design rules config not found: ${absCfg}` }],
+          });
+          return 1;
+        }
+        try {
+          const parsedCfg = JSON.parse(readFileSync(absCfg, 'utf8'));
+          if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) {
+            throw new Error('Design rules config JSON must be an object.');
+          }
+          configObj = parsedCfg as Record<string, unknown>;
+        } catch (err) {
+          writeOut({
+            schema: 'barocss-cad-check',
+            version: 1,
+            ok: false,
+            exitCode: 1,
+            file,
+            refusals: [toCliRefusal(err, 'INVALID_JSON')],
+          });
+          return 1;
+        }
+      }
+      if (toleranceStackRaw !== undefined) {
+        const stackMm = Number(toleranceStackRaw);
+        if (!Number.isFinite(stackMm) || stackMm < 0) {
+          writeErr(`Invalid --tolerance-stack "${toleranceStackRaw}": expected non-negative finite number (mm).`);
+          return 2;
+        }
+        configObj = { ...configObj, defaultToleranceStackMm: stackMm };
+      }
+      designRules = Object.keys(configObj).length > 0 ? (configObj as unknown as DocDesignRulesOptions) : true;
     }
     const loaded = await loadBcadDocument(file);
     if (!loaded.ok) {
       writeOut({ schema: 'barocss-cad-check', version: 1, ok: false, exitCode: 1, file, refusals: [loaded.refusal] });
       return 1;
     }
-    const report = await checkDocument(loaded.doc, loaded.path, { strict, surface: 'cli' });
+    const report = await checkDocument(loaded.doc, loaded.path, {
+      strict,
+      surface: 'cli',
+      ...(designRules !== undefined ? { designRules } : {}),
+    });
     writeOut(report);
     return report.exitCode;
   }

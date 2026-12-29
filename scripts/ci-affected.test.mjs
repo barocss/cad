@@ -481,7 +481,7 @@ test('ALL_TEST_SUITES stays 100% consistent with cad-ci.yml parallel runner ci-p
   assert.match(workflow, /test-barocad:[\s\S]*?matrix:\n {8}shard: \[1, 2\][\s\S]*?TEST_CONCURRENCY: "2"[\s\S]*?--shard=\$\{\{ matrix\.shard \}\}\/2/);
 });
 
-test('cad-cli test runner --shard=1/4..4/4 partitions all 76 tests LPT-balanced, disjointly, and completely', () => {
+test('cad-cli test runner --shard=1/4..4/4 partitions all 77 tests LPT-balanced, disjointly, and completely', () => {
   const repoRoot = resolve(import.meta.dirname, '..');
   const cliScript = resolve(repoRoot, 'packages/barocss-cad-cli/scripts/test.mjs');
   const list = args => {
@@ -494,7 +494,7 @@ test('cad-cli test runner --shard=1/4..4/4 partitions all 76 tests LPT-balanced,
   };
 
   const all = list([]);
-  assert.equal(all.length, 76, `expected 76 cad-cli tests, got ${all.length}`);
+  assert.equal(all.length, 77, `expected 77 cad-cli tests, got ${all.length}`);
 
   const shards4 = [
     list(['--shard=1/4']),
@@ -514,7 +514,7 @@ test('cad-cli test runner --shard=1/4..4/4 partitions all 76 tests LPT-balanced,
     }
   }
 
-  // Union === all 76 tests (0 dropped, 0 duplicated)
+  // Union === all 77 tests (0 dropped, 0 duplicated)
   const union4 = shards4.flat().sort();
   assert.equal(union4.length, all.length);
   assert.deepEqual(union4, [...all].sort());

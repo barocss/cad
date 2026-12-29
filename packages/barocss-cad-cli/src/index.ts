@@ -20,6 +20,12 @@ export {
 } from './cae.ts';
 export { checkDocument, type BrepOutputCheck, type CheckDocumentOptions, type CheckReport } from './check.ts';
 export {
+  evaluateDocDesignRules,
+  type DocDesignRulesAssemblySummary,
+  type DocDesignRulesOptions,
+  type DocDesignRulesReport,
+} from './designRules.ts';
+export {
   loadBodyFromFile,
   resolveBodyFromDoc,
   runBodyComparison,
