@@ -5064,6 +5064,21 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[label_decimals=<0..3>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('front|back|left|right'));
+
+  // 20. #6126: emboss/engrave invalid rot= validation classifies as invalid_params, prompt covers [rot=<deg>] and 0-deg reference within budget
+  for (const badSrc of [
+    'cylinder c r=20 h=10\nemboss c text="A" face=curved rot=90 mode=decal',
+    'cylinder c r=20 h=10\nengrave c text="A" face=curved rot=45 mode=decal',
+    'box b size=[40, 40, 10]\nemboss b text="A" face=top rot=1/0 mode=decal',
+  ]) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.equal(res.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(res.diagnostic)} for: ${badSrc}`);
+    }
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[rot=<deg>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('0°:+Z(x|y),-Y(z)'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });

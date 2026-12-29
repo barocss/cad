@@ -29,6 +29,7 @@ export interface CurvedTextHostLike {
   readonly kind: 'cylinder' | 'cone';
   readonly center: readonly [number, number, number];
   readonly axis: readonly [number, number, number];
+  readonly localAxis?: readonly [number, number, number];
   readonly e1: { readonly x: number; readonly y: number; readonly z: number };
   readonly e2: { readonly x: number; readonly y: number; readonly z: number };
   readonly outerRadius: number;
@@ -338,7 +339,8 @@ function emitWrappedTextOnCurvedHost(
   const tanA = Math.tan(host.halfAngle);
   const isCone = host.kind === 'cone';
   const rSurf = Math.max(1e-3, isCone ? host.outerRadius + tAxial * tanA : host.outerRadius);
-  const upSign = isCone ? (Math.abs(u[2]) > 0.5 ? (u[2] >= 0 ? 1 : -1) : 1) : 1;
+  const uRef = host.localAxis ?? u;
+  const upSign = isCone ? (Math.abs(uRef[2]) > 0.5 ? (uRef[2] >= 0 ? 1 : -1) : 1) : 1;
   const ns = host.normalSign;
 
   const frameAt = (theta: number) => {
@@ -515,13 +517,113 @@ export function buildCylindricalTextDecalIndices(
 ): number[] {
   const tMid = 0.5 * (host.tMin + host.tMax) + offset2D[1];
   const rSurf = Math.max(1e-3, host.kind === 'cone' ? host.outerRadius + tMid * Math.tan(host.halfAngle) : host.outerRadius);
-  // Vertical cylinder (axis ~ Z): e1 is -Y (#6023 camera-front), so theta=0 faces -Y and +theta reads left->right (+X).
-  // Horizontal cylinder (axis ~ X or Y): e2 is +Z (top of barrel), so theta=PI/2 faces +Z.
-  const baseTheta = Math.abs(host.axis[2]) > 0.5 ? 0 : Math.PI / 2;
-  const thetaCenter = baseTheta + (arcStartDeg * Math.PI) / 180 + offset2D[0] / rSurf;
+  // host.e1 is already anchored to 0° (+Z 12 o'clock on axis=x|y, -Y front on axis=z), matching scale_ticks start=0 (#6126).
+  const thetaCenter = (arcStartDeg * Math.PI) / 180 + offset2D[0] / rSurf;
   const out: number[] = [];
   emitWrappedTextOnCurvedHost(ctx, host, text, size, tMid, thetaCenter, 0.02, extHeight, out);
   return out;
+}
+
+/**
+ * Rotates a planar text plane in-place by `rotDeg` (CCW around `plane.normal`)
+ * pivoted at `offset2D` in the unrotated face frame (#6126).
+ */
+export function rotatePlanarTextPlane(
+  plane: DocPlane,
+  offset2D: readonly [number, number],
+  rotDeg: number,
+): DocPlane {
+  const n = norm3Arr(plane.normal);
+  const u = norm3Arr(plane.xAxis);
+  const v = norm3Arr(cross3Arr(n, u));
+  const rad = (rotDeg * Math.PI) / 180;
+  const cs = Math.cos(rad);
+  const sn = Math.sin(rad);
+  return {
+    origin: [
+      plane.origin[0] + u[0] * offset2D[0] + v[0] * offset2D[1],
+      plane.origin[1] + u[1] * offset2D[0] + v[1] * offset2D[1],
+      plane.origin[2] + u[2] * offset2D[0] + v[2] * offset2D[1],
+    ],
+    normal: n,
+    xAxis: norm3Arr([cs * u[0] + sn * v[0], cs * u[1] + sn * v[1], cs * u[2] + sn * v[2]]),
+  };
+}
+
+/**
+ * Computes the unrotated face-space AABB and 9 rotated footprint sample points for planar text (#6126).
+ */
+export function computePlanarTextFootprint2D(
+  strokes: readonly GlyphStroke2D[],
+  offset2D: readonly [number, number],
+  rotDeg: number,
+): {
+  readonly minU: number;
+  readonly maxU: number;
+  readonly minV: number;
+  readonly maxV: number;
+  readonly samplePts: readonly (readonly [number, number])[];
+} {
+  let lMinX = Infinity;
+  let lMaxX = -Infinity;
+  let lMinY = Infinity;
+  let lMaxY = -Infinity;
+  for (const stroke of strokes) {
+    if (stroke.kind === 'rect') {
+      if (stroke.min[0] < lMinX) lMinX = stroke.min[0];
+      if (stroke.max[0] > lMaxX) lMaxX = stroke.max[0];
+      if (stroke.min[1] < lMinY) lMinY = stroke.min[1];
+      if (stroke.max[1] > lMaxY) lMaxY = stroke.max[1];
+    } else {
+      for (const p of stroke.points) {
+        if (p[0] < lMinX) lMinX = p[0];
+        if (p[0] > lMaxX) lMaxX = p[0];
+        if (p[1] < lMinY) lMinY = p[1];
+        if (p[1] > lMaxY) lMaxY = p[1];
+      }
+    }
+  }
+  const hasRot = Math.abs(rotDeg) > 1e-6;
+  const rad = hasRot ? (rotDeg * Math.PI) / 180 : 0;
+  const cs = Math.cos(rad);
+  const sn = Math.sin(rad);
+  const toFace = (x: number, y: number): readonly [number, number] =>
+    hasRot ? [offset2D[0] + cs * x - sn * y, offset2D[1] + sn * x + cs * y] : [x, y];
+  const corners = [
+    toFace(lMinX, lMinY),
+    toFace(lMaxX, lMinY),
+    toFace(lMaxX, lMaxY),
+    toFace(lMinX, lMaxY),
+  ];
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  for (const [cu, cv] of corners) {
+    if (cu < minU) minU = cu;
+    if (cu > maxU) maxU = cu;
+    if (cv < minV) minV = cv;
+    if (cv > maxV) maxV = cv;
+  }
+  const localW = Math.max(0, lMaxX - lMinX);
+  const localH = Math.max(0, lMaxY - lMinY);
+  const eps = Math.min(0.01, localW * 0.05, localH * 0.05);
+  const x0 = lMinX + eps;
+  const x1 = lMaxX - eps;
+  const y0 = lMinY + eps;
+  const y1 = lMaxY - eps;
+  const xm = 0.5 * (lMinX + lMaxX);
+  const ym = 0.5 * (lMinY + lMaxY);
+  return {
+    minU,
+    maxU,
+    minV,
+    maxV,
+    samplePts: [
+      toFace(x0, y0), toFace(x1, y0), toFace(x1, y1), toFace(x0, y1),
+      toFace(xm, y0), toFace(xm, y1), toFace(x0, ym), toFace(x1, ym), toFace(xm, ym),
+    ],
+  };
 }
 
 export interface ParsedTextArcCurvedOpts {
@@ -529,6 +631,7 @@ export interface ParsedTextArcCurvedOpts {
   readonly arcStartDeg: number;
   readonly clockwise: boolean;
   readonly axis?: 'x' | 'y' | 'z';
+  readonly rotDeg: number;
 }
 
 export function parseTextArcAndCurvedOpts(
@@ -573,7 +676,14 @@ export function parseTextArcAndCurvedOpts(
   if (faceRaw === 'curved' && modeRaw !== 'decal') {
     throw new Error(`Invalid ${op} mode "${modeRaw}" (expected decal with face=curved, or use surface_emboss projection=wrap)`);
   }
-  return { arcR, arcStartDeg, clockwise, axis };
+  const rotDeg = kv.rot !== undefined ? evalAngleExpr(kv.rot, env, `${op} rot`) : 0;
+  if (!Number.isFinite(rotDeg)) {
+    throw new Error(`Invalid ${op} rot "${kv.rot}" (expected finite angle in degrees)`);
+  }
+  if (kv.rot !== undefined && faceRaw === 'curved') {
+    throw new Error(`Invalid ${op} rot "${kv.rot}" (expected planar face; use arc_start=<deg> for face=curved)`);
+  }
+  return { arcR, arcStartDeg, clockwise, axis, rotDeg };
 }
 
 export function registerTextDecalBody(params: {
@@ -620,6 +730,7 @@ export function registerTextDecalBody(params: {
       ...(Math.abs(opts.arcStartDeg) > 1e-6 ? { arcStart: opts.arcStartDeg } : {}),
       ...(opts.arcR !== undefined && !opts.clockwise ? { clockwise: false } : {}),
       ...(opts.axis ? { axis: opts.axis } : {}),
+      ...(Math.abs(opts.rotDeg) > 1e-6 ? { rot: opts.rotDeg } : {}),
       ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
       ...(rawMatName ? { materialName: rawMatName } : {}),
     },

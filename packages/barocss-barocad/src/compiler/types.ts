@@ -156,6 +156,7 @@ export const VALID_TEXT_OP_KEYS: ReadonlySet<string> = new Set([
   'arc_start',
   'clockwise',
   'axis',
+  'rot',
 ]);
 
 export const VALID_HOLE_KEYS: ReadonlySet<string> = new Set([
@@ -495,6 +496,7 @@ export interface DecalTextMeta {
   readonly arcStart?: number;
   readonly clockwise?: boolean;
   readonly axis?: 'x' | 'y' | 'z';
+  readonly rot?: number;
   readonly color?: string;
   readonly materialName?: string;
 }

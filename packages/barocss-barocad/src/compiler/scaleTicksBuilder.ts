@@ -202,7 +202,8 @@ function buildLabelDecalIndices(
     const nz = ns * (cosA * rz - sinA * u[2]);
     // Vertical cones orient labels upright toward +Z (handling both r1>r2 and reverse-taper r1<r2);
     // horizontal cones (axis=x|y) orient labels radially outward toward the wider rim (+g, upward at 12 o'clock).
-    const upSign = isCone ? (Math.abs(u[2]) > 0.5 ? (u[2] >= 0 ? 1 : -1) : 1) : 1;
+    const uRef = host.localAxis ?? u;
+    const upSign = isCone ? (Math.abs(uRef[2]) > 0.5 ? (uRef[2] >= 0 ? 1 : -1) : 1) : 1;
     const upVec: Vec3 = { x: gx * upSign, y: gy * upSign, z: gz * upSign };
     const nVec: Vec3 = { x: nx, y: ny, z: nz };
     // Right-reading horizontal axis facing outward normal: cross(upVec, nVec), so yAxis = cross(nVec, xAxis) = upVec.
@@ -258,6 +259,7 @@ export interface CurvedHostSpec {
   readonly kind: 'cylinder' | 'cone';
   readonly center: readonly [number, number, number];
   readonly axis: readonly [number, number, number];
+  readonly localAxis?: readonly [number, number, number];
   readonly e1: Vec3;
   readonly e2: Vec3;
   readonly outerRadius: number;
@@ -288,10 +290,13 @@ function normalize3(v: Vec3): Vec3 {
 
 function buildOrthonormalBasis(u: readonly [number, number, number]): { e1: Vec3; e2: Vec3 } {
   const axis: Vec3 = { x: u[0], y: u[1], z: u[2] };
-  const ref: Vec3 = Math.abs(axis.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
-  const e1 = normalize3(cross3(ref, axis));
-  const e2 = normalize3(cross3(axis, e1));
-  return { e1, e2 };
+  if (Math.abs(axis.z) < 0.9) {
+    // Horizontal/tilted cylinders & cones: anchor 0° (e1) at 12 o'clock (+Z orthogonal to axis), matching emboss face=curved (#6126).
+    const e1 = normalize3({ x: -axis.z * axis.x, y: -axis.z * axis.y, z: 1 - axis.z * axis.z });
+    return { e1, e2: normalize3(cross3(axis, e1)) };
+  }
+  const e1 = normalize3(cross3({ x: 1, y: 0, z: 0 }, axis));
+  return { e1, e2: normalize3(cross3(axis, e1)) };
 }
 
 function factorCopiesWithinLimit(n: number, maxFactor = MAX_CIRCULAR_COPIES): number[] | null {
@@ -394,6 +399,7 @@ export function extractTargetCurvedHost(
   const outerCones: RevolutionGroup[] = [];
   const innerGroups: RevolutionGroup[] = [];
   const wantedVec = explicitAxis ? principalAxisVec(explicitAxis) : undefined;
+  const hostRot = extractHostRotationMatrix(ctx.nodes, targetNodeIdx);
 
   for (const face of brep.faces) {
     const a = face.analytic;
@@ -401,19 +407,17 @@ export function extractTargetCurvedHost(
     if (a.kind === 'cylinder' && (!Number.isFinite(a.radius) || a.radius <= 0)) continue;
     if (a.kind === 'cone' && (!Number.isFinite(a.radius) || a.radius < 0 || !Number.isFinite(a.halfAngle) || a.halfAngle <= 0 || a.halfAngle >= Math.PI / 2)) continue;
     const rawAxis = normalize3({ x: a.axis[0], y: a.axis[1], z: a.axis[2] });
-    // Keep cone axis pointing toward increasing radius; canonicalize cylinder axis sign deterministically.
+    // Keep cone axis pointing toward increasing radius; canonicalize cylinder axis sign in host-local frame (#6124).
     let sign = 1;
     if (wantedVec) {
       const dp = dot3(rawAxis, wantedVec);
       if (Math.abs(dp) < 0.999) continue;
       if (a.kind === 'cylinder' && dp < 0) sign = -1;
-    } else if (
-      a.kind === 'cylinder'
-      && (rawAxis.z < -1e-6
-        || (Math.abs(rawAxis.z) <= 1e-6 && rawAxis.y < -1e-6)
-        || (Math.abs(rawAxis.z) <= 1e-6 && Math.abs(rawAxis.y) <= 1e-6 && rawAxis.x < 0))
-    ) {
-      sign = -1;
+    } else if (a.kind === 'cylinder') {
+      const loc = hostRot ? mulMat3TransposeVec3(hostRot, [rawAxis.x, rawAxis.y, rawAxis.z]) : [rawAxis.x, rawAxis.y, rawAxis.z];
+      if (loc[2] < -1e-6 || (Math.abs(loc[2]) <= 1e-6 && loc[1] < -1e-6) || (Math.abs(loc[2]) <= 1e-6 && Math.abs(loc[1]) <= 1e-6 && loc[0] < 0)) {
+        sign = -1;
+      }
     }
     const axis: Vec3 = { x: rawAxis.x * sign, y: rawAxis.y * sign, z: rawAxis.z * sign };
     const origin: Vec3 = { x: a.origin[0], y: a.origin[1], z: a.origin[2] };
@@ -504,17 +508,13 @@ export function extractTargetCurvedHost(
     }
   }
   const axisArr: [number, number, number] = [chosen.axis.x, chosen.axis.y, chosen.axis.z];
+  let localAxis: [number, number, number] = axisArr;
   let { e1, e2 } = buildOrthonormalBasis(axisArr);
-  const hostRot = extractHostRotationMatrix(ctx.nodes, targetNodeIdx);
   if (hostRot) {
     const localAxisRaw = mulMat3TransposeVec3(hostRot, axisArr);
     const localAxisLen = Math.hypot(localAxisRaw[0], localAxisRaw[1], localAxisRaw[2]);
     if (localAxisLen > 1e-6) {
-      const localAxis: [number, number, number] = [
-        localAxisRaw[0] / localAxisLen,
-        localAxisRaw[1] / localAxisLen,
-        localAxisRaw[2] / localAxisLen,
-      ];
+      localAxis = [localAxisRaw[0] / localAxisLen, localAxisRaw[1] / localAxisLen, localAxisRaw[2] / localAxisLen];
       const { e1: e1Local } = buildOrthonormalBasis(localAxis);
       const e1Rot = mulMat3Vec3(hostRot, [e1Local.x, e1Local.y, e1Local.z]);
       const alongAxis = e1Rot[0] * chosen.axis.x + e1Rot[1] * chosen.axis.y + e1Rot[2] * chosen.axis.z;
@@ -533,6 +533,7 @@ export function extractTargetCurvedHost(
     kind: chosen.kind,
     center: [chosen.origin.x, chosen.origin.y, chosen.origin.z],
     axis: axisArr,
+    localAxis,
     e1,
     e2,
     outerRadius: chosen.radius,
