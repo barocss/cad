@@ -17,13 +17,39 @@ function readParallel(raw: unknown): ParallelMechanismSpec | undefined {
 export function readMotions(raw: unknown): Motion[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v), out: Motion[] = [];
+  const readLimitsRecord = (src: unknown): Record<string, MotionLimits> => {
+    const rec: Record<string, MotionLimits> = {};
+    for (const [k, l] of Object.entries(src && typeof src === 'object' && !Array.isArray(src) ? src : {})) {
+      if (l && finite((l as MotionLimits).velocity) && finite((l as MotionLimits).acceleration)) {
+        rec[k] = {
+          velocity: (l as MotionLimits).velocity,
+          acceleration: (l as MotionLimits).acceleration,
+          ...(finite((l as MotionLimits).jerk) ? { jerk: (l as MotionLimits).jerk } : {}),
+        };
+      }
+    }
+    return rec;
+  };
   for (const m of raw) {
     if (!m || typeof m !== 'object' || typeof (m as Motion).name !== 'string' || !(m as Motion).name.trim()) continue;
     const p = (m as Motion).path; if (!p || typeof p !== 'object' || !Array.isArray(p.waypoints)) continue;
     const waypoints = p.waypoints.filter(w => w && typeof w === 'object' && Object.values(w).every(finite)).map(w => ({ ...w }));
-    const limits: Record<string, MotionLimits> = {};
-    for (const [k, l] of Object.entries(p.limits && typeof p.limits === 'object' ? p.limits : {})) if (l && finite(l.velocity) && finite(l.acceleration)) limits[k] = { velocity: l.velocity, acceleration: l.acceleration, ...(finite(l.jerk) ? { jerk: l.jerk } : {}) };
-    out.push({ name: (m as Motion).name, path: { waypoints, ...(p.profile === 's-curve' || p.profile === 'trapezoid' ? { profile: p.profile } : {}), ...(Object.keys(limits).length ? { limits } : {}) } });
+    const limits = readLimitsRecord(p.limits);
+    const segmentLimits = Array.isArray(p.segmentLimits)
+      ? p.segmentLimits.map(seg => {
+          if (!seg || typeof seg !== 'object' || Array.isArray(seg)) return {};
+          return readLimitsRecord(seg);
+        })
+      : undefined;
+    out.push({
+      name: (m as Motion).name,
+      path: {
+        waypoints,
+        ...(p.profile === 's-curve' || p.profile === 'trapezoid' ? { profile: p.profile } : {}),
+        ...(Object.keys(limits).length ? { limits } : {}),
+        ...(segmentLimits && segmentLimits.some(seg => Object.keys(seg).length > 0) ? { segmentLimits } : {}),
+      },
+    });
   }
   return out.length ? out : undefined;
 }

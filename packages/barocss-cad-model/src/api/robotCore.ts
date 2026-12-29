@@ -174,6 +174,28 @@ function motionInputs(tree: JointTree, path: MotionPath): void {
       }
     }
   }
+  if (path.segmentLimits !== undefined) {
+    if (!Array.isArray(path.segmentLimits)) {
+      throw new BarocssError('LIMITS_BAD', '[LIMITS_BAD] segmentLimits must be an array', 'facade');
+    }
+    for (const [segIdx, segLim] of path.segmentLimits.entries()) {
+      if (segLim === undefined || segLim === null) continue;
+      if (typeof segLim !== 'object' || Array.isArray(segLim)) {
+        throw new BarocssError('LIMITS_BAD', `[LIMITS_BAD] segment ${segIdx}: motion rates are a record`, 'facade');
+      }
+      for (const [key, limits] of Object.entries(segLim)) {
+        if (!limits || typeof limits !== 'object' || Array.isArray(limits)) {
+          throw new BarocssError('LIMITS_BAD', `[LIMITS_BAD] segment ${segIdx} ${key}: motion rates are an object`, 'facade');
+        }
+        for (const field of ['velocity', 'acceleration', 'jerk'] as const) {
+          const value = limits[field];
+          if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) {
+            throw new BarocssError('LIMITS_BAD', `[LIMITS_BAD] segment ${segIdx} ${key}.${field}: a motion limit is a finite number`, 'facade');
+          }
+        }
+      }
+    }
+  }
 }
 
 /** A saved motion's joint values at time t (s), in the facade's units — degrees for a turning joint, mm for a slide (RS2's poseAt). */

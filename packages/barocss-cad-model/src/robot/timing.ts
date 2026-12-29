@@ -10,6 +10,8 @@ export interface TimedPath {
   profile: ProfileKind;
   /** Each joint's limits (rad/s, rad/s², rad/s³ or mm/s… for a slide); `default` for the rest. */
   limits: Readonly<Record<string, JointLimits>> & { default?: JointLimits };
+  /** Optional per-segment joint rate limits (index k applies to segment waypoints[k] -> waypoints[k + 1]). */
+  segmentLimits?: readonly ((Readonly<Record<string, JointLimits>> & { default?: JointLimits }) | null | undefined)[];
 }
 export interface TimedSegment { from: Readonly<Record<string, number>>; to: Readonly<Record<string, number>>; t0: number; duration: number; profile: Profile | null }
 
@@ -25,10 +27,11 @@ export function timeSegments(keys: readonly string[], path: TimedPath): TimedSeg
   let t = 0;
   for (let k = 0; k + 1 < path.waypoints.length; k++) {
     const from = path.waypoints[k], to = path.waypoints[k + 1];
+    const segLim = path.segmentLimits?.[k];
     let v = Infinity, a = Infinity, j = Infinity;
     for (const key of keys) {
       const d = Math.abs((to[key] ?? 0) - (from[key] ?? 0)); if (!(d > 0)) continue;
-      const l = path.limits[key] ?? path.limits.default;
+      const l = segLim?.[key] ?? segLim?.default ?? path.limits[key] ?? path.limits.default;
       if (!l || !(l.v > 0 && l.a > 0) || (path.profile === 's-curve' && !((l.j ?? 0) > 0))) throw refusal('LIMITS_MISSING', `joint ${key} has no ${path.profile === 's-curve' ? 'velocity, acceleration and jerk' : 'velocity and acceleration'} limits above 0`);
       v = Math.min(v, l.v / d); a = Math.min(a, l.a / d); if (l.j !== undefined) j = Math.min(j, l.j / d);
     }

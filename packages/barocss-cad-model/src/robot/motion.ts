@@ -38,6 +38,22 @@ function inputProblem(path: TimedPath): Problem | undefined {
       if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) return problem('LIMITS_BAD', `${key}.${field}: a motion limit is a finite number`);
     }
   }
+  if (path.segmentLimits !== undefined) {
+    if (!Array.isArray(path.segmentLimits)) return problem('LIMITS_BAD', 'segmentLimits must be an array');
+    for (const [segIdx, segLim] of path.segmentLimits.entries()) {
+      if (segLim === undefined || segLim === null) continue;
+      if (typeof segLim !== 'object' || Array.isArray(segLim)) return problem('LIMITS_BAD', `segment ${segIdx}: motion rates are a record`);
+      for (const [key, limits] of Object.entries(segLim)) {
+        if (limits === undefined) continue;
+        if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return problem('LIMITS_BAD', `segment ${segIdx} ${key}: motion rates are an object`);
+        const lim = limits as JointLimits;
+        for (const field of ['v', 'a', 'j'] as const) {
+          const value = lim[field];
+          if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) return problem('LIMITS_BAD', `segment ${segIdx} ${key}.${field}: a motion limit is a finite number`);
+        }
+      }
+    }
+  }
   return undefined;
 }
 
@@ -167,10 +183,27 @@ const moving = (j: Joint) => j.type !== 'fixed' && !j.mimic;
 export function timedPathOf(tree: JointTree, m: MotionPath): TimedPath {
   const byKey = new Map(tree.joints.map(j => [j.key, j]));
   const value = (key: string, v: number) => turns(byKey.get(key)) ? v * DEG : v;
-  const limits: Record<string, JointLimits> = {}, given = m.limits ?? {}, d = given.default;
-  for (const [key, l] of Object.entries(given)) if (key !== 'default') limits[key] = limitsIn(l, value(key, 1));
-  if (d) for (const j of tree.joints) if (moving(j) && !limits[j.key]) limits[j.key] = limitsIn(d, value(j.key, 1));
-  return { waypoints: m.waypoints.map(w => Object.fromEntries(Object.entries(w).map(([key, v]) => [key, value(key, v)]))), profile: m.profile ?? 'trapezoid', limits };
+  const convertLimits = (given: Readonly<Record<string, MotionLimits>>): Record<string, JointLimits> => {
+    const out: Record<string, JointLimits> = {}, d = given.default;
+    for (const [key, l] of Object.entries(given)) {
+      if (key === 'default' || l === undefined) continue;
+      if (!l || typeof l !== 'object' || Array.isArray(l)) throw refusal('LIMITS_BAD', `${key}: motion rates are an object`);
+      out[key] = limitsIn(l, value(key, 1));
+    }
+    if (d !== undefined) {
+      if (!d || typeof d !== 'object' || Array.isArray(d)) throw refusal('LIMITS_BAD', 'default: motion rates are an object');
+      for (const j of tree.joints) if (moving(j) && !out[j.key]) out[j.key] = limitsIn(d, value(j.key, 1));
+    }
+    return out;
+  };
+  const limits = convertLimits(m.limits ?? {});
+  const segmentLimits = m.segmentLimits?.map(s => (s ? convertLimits(s) : {}));
+  return {
+    waypoints: m.waypoints.map(w => Object.fromEntries(Object.entries(w).map(([key, v]) => [key, value(key, v)]))),
+    profile: m.profile ?? 'trapezoid',
+    limits,
+    ...(segmentLimits ? { segmentLimits } : {}),
+  };
 }
 /**
  * A timed path (the studio's draft, in radians) as a saved motion, in degrees: "Save as motion". Its `default` (one
@@ -179,10 +212,20 @@ export function timedPathOf(tree: JointTree, m: MotionPath): TimedPath {
 export function motionOf(tree: JointTree, p: TimedPath): MotionPath {
   const byKey = new Map(tree.joints.map(j => [j.key, j]));
   const value = (key: string, v: number) => turns(byKey.get(key)) ? v / DEG : v;
-  const limits: Record<string, MotionLimits> = {}, d = p.limits.default;
-  for (const [key, l] of Object.entries(p.limits)) if (l && key !== 'default') limits[key] = limitsOut(l, value(key, 1));
-  if (d) for (const j of tree.joints) if (moving(j) && !limits[j.key]) limits[j.key] = limitsOut(d, value(j.key, 1));
-  return { waypoints: p.waypoints.map(w => Object.fromEntries(Object.entries(w).map(([key, v]) => [key, value(key, v)]))), profile: p.profile, ...(Object.keys(limits).length ? { limits } : {}) };
+  const convertLimits = (given: Readonly<Record<string, JointLimits>> & { default?: JointLimits }): Record<string, MotionLimits> => {
+    const out: Record<string, MotionLimits> = {}, d = given.default;
+    for (const [key, l] of Object.entries(given)) if (l && key !== 'default') out[key] = limitsOut(l, value(key, 1));
+    if (d) for (const j of tree.joints) if (moving(j) && !out[j.key]) out[j.key] = limitsOut(d, value(j.key, 1));
+    return out;
+  };
+  const limits = convertLimits(p.limits);
+  const segmentLimits = p.segmentLimits?.map(s => (s ? convertLimits(s) : {}));
+  return {
+    waypoints: p.waypoints.map(w => Object.fromEntries(Object.entries(w).map(([key, v]) => [key, value(key, v)]))),
+    profile: p.profile,
+    ...(Object.keys(limits).length ? { limits } : {}),
+    ...(segmentLimits ? { segmentLimits } : {}),
+  };
 }
 
 /** A robot's motion by name, or a refusal naming the ones there (MOTION_UNKNOWN). */
