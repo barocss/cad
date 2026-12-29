@@ -3387,3 +3387,172 @@ test('#5867: clevis_fork and pillow_block scale omitted optional defaults propor
     assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5867 [${label}] rtErr=${res.roundTripVolRelErr}`);
   }
 });
+
+test('#6099: COTS standard parts macros (hex_fitting, elbow_fitting, rubber_foot, toggle_switch, control_knob) produce watertight manifold B-Rep, exact volumes, named anchors, and lossless round-trips + render edge_bevel', () => {
+  // 1. All 5 COTS macros across variants: strictBrep + round-trip + STEP closed-shell manifold
+  const coreCases: readonly (readonly [string, string])[] = [
+    ['hex_fitting full', 'hex_fitting hf af=22 h=14 bore=10 collar_d=16 collar_h=6 chamfer=true'],
+    ['hex_fitting plain unchamfered', 'hex_fitting hf af=18 h=10 chamfer=false axis=x'],
+    ['elbow_fitting 90deg hex', 'elbow_fitting ef bore=10 od=16 hex_af=20 leg1=24 leg2=24 angle=90'],
+    ['elbow_fitting 45deg plain', 'elbow_fitting ef bore=8 od=14 leg1=20 leg2=18 angle=45 axis=y'],
+    ['elbow_fitting 60deg hex', 'elbow_fitting ef bore=8 od=14 hex_af=20 angle=60 axis=y'],
+    ['elbow_fitting 120deg hex', 'elbow_fitting ef bore=8 od=14 hex_af=20 angle=120 axis=x'],
+    ['elbow_fitting 135deg', 'elbow_fitting ef bore=8 od=14 angle=135 anchor=port1'],
+    ['rubber_foot full', 'rubber_foot rf od=26 h=14 taper_deg=10 recess_d=11 bolt_d=5'],
+    ['rubber_foot solid zero-taper', 'rubber_foot rf od=20 h=10 taper_deg=0 axis=x anchor=top'],
+    ['toggle_switch default', 'toggle_switch ts'],
+    ['toggle_switch tilted neg no-nut', 'toggle_switch ts bushing_d=12 bushing_h=9 lever_len=19 lever_angle=-30 nut=false axis=y'],
+    ['control_knob skirted', 'control_knob ck od=22 h=18 style=skirted skirt_d=28 skirt_h=4 bore=6 pointer=true'],
+    ['control_knob fluted', 'control_knob ck od=22 h=18 style=fluted bore=6 pointer=true axis=x'],
+    ['control_knob knurled', 'control_knob ck od=22 h=18 style=knurled bore=6 pointer=true axis=y'],
+    ['control_knob knurled micro high-bore', 'control_knob ck od=4 h=6 style=knurled bore=2.75 pointer=false'],
+  ];
+
+  for (const [label, src] of coreCases) {
+    const rt = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rt.ok, true, `#6099 [${label}] verify failed: ${rt.errors.join('; ')}`);
+    assert.equal(rt.bodyCount, 1);
+    assert.ok((rt.totalVolumeMm3 ?? 0) > 10, `#6099 [${label}] expected positive volume, got ${rt.totalVolumeMm3}`);
+    assert.ok((rt.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6099 [${label}] rtErr=${rt.roundTripVolRelErr}`);
+    const comp = compileBarocad(src);
+    assert.equal(comp.ok, true);
+    if (comp.ok) {
+      assert.equal(comp.warnings.length, 0, `#6099 [${label}] unexpected warnings: ${comp.warnings.join('; ')}`);
+      const step = exportStudioStep(comp.doc, { name: 'cots_test' }).text;
+      const m = verifyStepClosedShellManifold(step);
+      assert.equal(m.valid, true, `#6099 [${label}] STEP manifold invalid: ${JSON.stringify(m)}`);
+    }
+  }
+
+  // 2. Quantitative closed-form / monotonic volume checks
+  const volOf = (src: string): number => {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, c.ok ? '' : c.errors.join('; '));
+    if (!c.ok) return 0;
+    const ev = evaluateDoc(c.doc, 1);
+    assert.equal(ev.ok, true);
+    return ev.ok ? (ev.bodies[0].volume ?? 0) : 0;
+  };
+
+  // hex_fitting: exact unchamfered hex prism volume (sqrt(3)/2 * af^2 * h), chamfer removes corners, bore removes cylinder, collar adds mass
+  const vHexRaw = volOf('hex_fitting h1 af=20 h=12 chamfer=false');
+  const expectedHexRaw = (Math.sqrt(3) / 2) * 20 * 20 * 12;
+  assert.ok(Math.abs(vHexRaw - expectedHexRaw) / expectedHexRaw < 1e-6, `raw hex vol=${vHexRaw} vs ${expectedHexRaw}`);
+  const vHexCh = volOf('hex_fitting h1 af=20 h=12 chamfer=true');
+  assert.ok(vHexCh < vHexRaw && vHexCh > vHexRaw * 0.88, `chamfered hex vol=${vHexCh} vs raw=${vHexRaw}`);
+  const vHexBore = volOf('hex_fitting h1 af=20 h=12 chamfer=false bore=10');
+  const expectedBoreVol = expectedHexRaw - Math.PI * 25 * 12;
+  assert.ok(Math.abs(vHexBore - expectedBoreVol) / expectedBoreVol < 1e-4, `bored hex vol=${vHexBore} vs ${expectedBoreVol}`);
+  const vHexCollar = volOf('hex_fitting h1 af=20 h=12 chamfer=true bore=10 collar_d=16 collar_h=6');
+  assert.ok(vHexCollar > volOf('hex_fitting h1 af=20 h=12 chamfer=true bore=10') + 400);
+
+  // elbow_fitting: hex_af adds mass, larger bore removes mass
+  const vElbowPlain = volOf('elbow_fitting e1 bore=10 od=16 leg1=26 leg2=26');
+  const vElbowHex = volOf('elbow_fitting e1 bore=10 od=16 hex_af=20 leg1=26 leg2=26');
+  const vElbowSmallBore = volOf('elbow_fitting e1 bore=6 od=16 leg1=26 leg2=26');
+  assert.ok(vElbowHex > vElbowPlain + 1200, `hex elbow ${vElbowHex} should exceed plain ${vElbowPlain}`);
+  assert.ok(vElbowSmallBore > vElbowPlain + 1500, `smaller bore ${vElbowSmallBore} should exceed ${vElbowPlain}`);
+
+  // rubber_foot: zero-taper solid cylinder close to pi*r^2*h (minus subtle bottom chamfer), recess & bolt reduce volume
+  const vFootSolid = volOf('rubber_foot f1 od=24 h=12 taper_deg=0');
+  const vFootTaper = volOf('rubber_foot f1 od=24 h=12 taper_deg=10');
+  const vFootRecess = volOf('rubber_foot f1 od=24 h=12 taper_deg=10 recess_d=10 bolt_d=5');
+  assert.ok(vFootSolid > Math.PI * 144 * 12 * 0.96 && vFootSolid < Math.PI * 144 * 12);
+  assert.ok(vFootTaper < vFootSolid - 400);
+  assert.ok(vFootRecess < vFootTaper - 300);
+
+  // toggle_switch & control_knob feature deltas
+  assert.ok(volOf('toggle_switch t1 nut=true') > volOf('toggle_switch t1 nut=false') + 50);
+  assert.ok(volOf('control_knob k1 od=22 h=18 style=skirted pointer=true') > volOf('control_knob k1 od=22 h=18 style=skirted pointer=false'));
+  assert.ok(volOf('control_knob k1 od=22 h=18 style=fluted bore=0') > volOf('control_knob k1 od=22 h=18 style=fluted bore=6') + 250);
+
+  // 3. Named anchor positions, part/place scoping, and anchor chaining (`at=ef1.port2`)
+  const anchorSrc = [
+    'material brass preset=brass_turned',
+    'material rubber preset=rubber_matte',
+    'material chrome preset=chrome_mirror',
+    'elbow_fitting ef1 bore=10 od=16 hex_af=20 leg1=24 leg2=28 angle=90 at=[10, 20, 30] anchor=corner material=brass',
+    'hex_fitting hf_chained af=20 h=10 bore=10 collar_d=14 collar_h=5 axis=x at=ef1.port2 anchor=base material=brass',
+    'rubber_foot rf1 od=24 h=12 at=[0, 40, 0] anchor=base material=rubber',
+    'toggle_switch ts1 bushing_d=10 bushing_h=8 lever_len=16 lever_angle=30 at=[40, 40, 0] anchor=base material=chrome',
+    'control_knob ck1 od=20 h=16 style=skirted at=[80, 40, 0] anchor=base material=chrome',
+    'part p_sub:',
+    '  hex_fitting sub_hf af=16 h=8',
+    'place p_sub as inst1 at=[100, 0, 5]',
+  ].join('\n');
+  const anchorComp = compileBarocad(anchorSrc);
+  assert.equal(anchorComp.ok, true, anchorComp.ok ? '' : anchorComp.errors.join('; '));
+  if (anchorComp.ok) {
+    const a = anchorComp.anchors;
+    assert.ok(a['ef1.corner'] && a['ef1.port1'] && a['ef1.port2'] && a['ef1.center']);
+    assert.ok(Math.abs(a['ef1.port1'].at[0] - 10) < 1e-6 && Math.abs(a['ef1.port1'].at[2] - 6) < 1e-6);
+    assert.ok(Math.abs(a['ef1.port2'].at[0] - 38) < 1e-6 && Math.abs(a['ef1.port2'].at[2] - 30) < 1e-6);
+    // Chained hex_fitting along +X starting at ef1.port2 [38, 20, 30] with totalH = 15 -> top & collar_top at [53, 20, 30]
+    assert.ok(a['hf_chained.collar_top']);
+    assert.ok(Math.abs(a['hf_chained.collar_top'].at[0] - 53) < 1e-6 && Math.abs(a['hf_chained.collar_top'].at[1] - 20) < 1e-6);
+    assert.ok(a['rf1.base'] && a['rf1.top'] && a['rf1.center']);
+    assert.ok(Math.abs(a['rf1.top'].at[2] - 12) < 1e-6);
+    assert.ok(a['ts1.panel'] && a['ts1.base'] && a['ts1.tip'] && a['ts1.center']);
+    assert.ok(Math.abs(a['ts1.tip'].at[0] - (40 + 16 * Math.sin(Math.PI / 6))) < 1e-5);
+    assert.ok(a['ck1.base'] && a['ck1.top'] && a['ck1.center']);
+    assert.ok(Math.abs(a['ck1.top'].at[2] - 16) < 1e-6);
+    assert.ok(a['inst1.sub_hf.top'] && Math.abs(a['inst1.sub_hf.top'].at[2] - 13) < 1e-6);
+  }
+
+  // 4. Strict invalid parameter refusals
+  for (const bad of [
+    'hex_fitting h af=10 h=8 bore=9.5',
+    'hex_fitting h af=10 h=8 collar_d=8',
+    'hex_fitting h af=10 h=8 collar_h=4',
+    'hex_fitting h af=10 h=8 bore=6 collar_d=6 collar_h=4',
+    'hex_fitting h af=10 h=8 bogus=1',
+    'elbow_fitting e bore=10 od=10',
+    'elbow_fitting e bore=10 od=16 angle=30',
+    'elbow_fitting e bore=10 od=16 angle=150',
+    'elbow_fitting e bore=10 od=16 hex_af=15',
+    'elbow_fitting e bore=10 od=16 leg1=4',
+    'elbow_fitting e bore=10 od=16 anchor=bogus',
+    'rubber_foot r od=20 h=10 taper_deg=-1',
+    'rubber_foot r od=20 h=10 taper_deg=45',
+    'rubber_foot r od=20 h=10 recess_d=19',
+    'rubber_foot r od=20 h=10 recess_d=10 bolt_d=10',
+    'toggle_switch t lever_angle=50',
+    'toggle_switch t lever_angle=-50',
+    'toggle_switch t axis=w',
+    'control_knob k od=20 h=16 style=bogus',
+    'control_knob k od=20 h=16 bore=15',
+    'control_knob k od=20 h=16 style=fluted skirt_d=24',
+    'control_knob k od=20 h=16 skirt_d=24 skirt_h=0',
+    'control_knob k od=20 h=16 skirt_d=18 skirt_h=4',
+    'control_knob k od=20 h=16 skirt_d=26 skirt_h=12',
+    'hex_fitting dup af=16 h=8\nhex_fitting dup af=16 h=8',
+  ]) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for: ${bad}`);
+  }
+
+  // 5. #6098 Part 1: render: edge_bevel=<0..1.5> parsing, persistence in doc.render.materials, round-trip, and bounds refusal
+  for (const [src, expected] of [
+    ['box b size=[20, 20, 20]\nrender:\n  edge_bevel=0.35', 0.35],
+    ['box b size=[20, 20, 20]\nrender:\n  edge_bevel 0', 0],
+    ['box b size=[20, 20, 20]\nrender:\n  edge_bevel=1.5', 1.5],
+  ] as const) {
+    const comp = compileBarocad(src);
+    assert.equal(comp.ok, true, comp.ok ? '' : comp.errors.join('; '));
+    if (comp.ok) {
+      assert.equal(comp.render?.edgeBevelMm, expected);
+      assert.equal(comp.doc.render?.materials?.['barocad:edgeBevelMm'], String(expected));
+      const dec = decompileStudioDocToBarocad(comp.doc);
+      assert.match(dec, new RegExp(`edge_bevel ${String(expected).replace('.', '\\.')}`));
+      const rt = verifyBarocadScript(src, { checkRoundTrip: true });
+      assert.equal(rt.ok, true, rt.errors.join('; '));
+    }
+  }
+  for (const badEb of [
+    'box b size=[20, 20, 20]\nrender:\n  edge_bevel=-0.1',
+    'box b size=[20, 20, 20]\nrender:\n  edge_bevel=1.6',
+    'box b size=[20, 20, 20]\nrender:\n  edge_bevel=1/0',
+  ]) {
+    assert.equal(compileBarocad(badEb).ok, false, `expected edge_bevel refusal for: ${badEb}`);
+  }
+});

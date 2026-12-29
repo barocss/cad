@@ -257,6 +257,12 @@ export function emitDecompiledMaterialsAndRender(
       renderBlock.push(`  output ${res}${fmt ? ` format=${fmt}` : ''}`);
     }
   }
+  if (typeof matMeta['barocad:edgeBevelMm'] === 'string') {
+    const eb = Number(matMeta['barocad:edgeBevelMm']);
+    if (Number.isFinite(eb) && eb >= 0 && eb <= 1.5) {
+      renderBlock.push(`  edge_bevel ${fmtNum(eb)}`);
+    }
+  }
   if (renderBlock.length > 0) {
     lines.push('render:');
     lines.push(...renderBlock);
