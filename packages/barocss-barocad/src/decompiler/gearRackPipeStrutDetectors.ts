@@ -1,11 +1,17 @@
 import type { ModelNode, SketchNode } from '@barocss/cad-model/doc';
 import { eulerXYZToMat3, mat3ToEulerXYZ, mulMat3 } from '../compiler/parseHelpers.js';
-import { tryDetectConcentricHoleRadius } from './sketchAndLoopDetectors.js';
+import {
+  emitSketchPrimitiveLines,
+  tryDecompileFilletedPolylinePath,
+  tryDecompileOpenPlanarSplinePath,
+  tryDetectConcentricHoleRadius,
+} from './sketchAndLoopDetectors.js';
 import {
   applyEulerRot3,
   cross3,
   detectRevolveAxis,
   fmtNum,
+  fmtVec3,
   isAxisAlignedNormal,
   isZeroVec3,
   numDim,
@@ -92,6 +98,81 @@ export function tryFormatBellows(
   const profileArg = profile === 'round' ? ' profile=round' : '';
   const axisArg = axis !== 'z' ? ` axis=${axis}` : '';
   return `bellows ${id} r_base=${fmtNum(rBase)} r_tip=${fmtNum(rTip)} ribs=${ribs} length=${fmtNum(length)}${wallArg}${ampArg}${profileArg}${axisArg}${transformSuffix(userRot, [at[0], at[1], at[2]])}${suffix}`;
+}
+
+export function tryDecompileCurvedBellowsNode(
+  node: Extract<ModelNode, { kind: 'sweep-curve' }>,
+  id: string,
+  pathId: string,
+  rot: readonly [number, number, number],
+  at: readonly [number, number, number],
+  suffix: string,
+  params: Readonly<Record<string, number>>,
+  lines: string[],
+): boolean {
+  const corr = node.corrugation;
+  if (!corr) return false;
+  const rawPts3 = node.path.controlPoints;
+  if (rawPts3.length < 2) return false;
+  const filleted = tryDecompileFilletedPolylinePath(node.path);
+  const openSpline = !filleted ? tryDecompileOpenPlanarSplinePath(node.path) : null;
+  if (openSpline) {
+    const pathAtArg = !isZeroVec3(openSpline.origin) ? ` at=${fmtVec3(openSpline.origin)}` : '';
+    const pathRotArg = !isZeroVec3(openSpline.rot) ? ` rot=${fmtVec3(openSpline.rot)}` : '';
+    lines.push(`sketch ${pathId} on ${openSpline.planeName}${pathAtArg}${pathRotArg}:`);
+    lines.push(...emitSketchPrimitiveLines(openSpline.sketchNode, params));
+  } else {
+    const isSmoothCubic =
+      !filleted &&
+      node.path.degree === 3 &&
+      (rawPts3.length - 1) % 3 === 0 &&
+      rawPts3.length >= 4 &&
+      node.path.weights.every((w) => Math.abs(w - 1) < 1e-6);
+    const pts3 = filleted
+      ? filleted.points
+      : isSmoothCubic
+        ? rawPts3.filter((_, idx) => idx % 3 === 0)
+        : rawPts3;
+    const spanX = Math.max(...pts3.map((p) => p[0])) - Math.min(...pts3.map((p) => p[0]));
+    const spanY = Math.max(...pts3.map((p) => p[1])) - Math.min(...pts3.map((p) => p[1]));
+    const spanZ = Math.max(...pts3.map((p) => p[2])) - Math.min(...pts3.map((p) => p[2]));
+    const pathOptArg = filleted
+      ? ` corner_r=${fmtNum(filleted.cornerR)}`
+      : isSmoothCubic
+        ? ' smooth=true'
+        : '';
+    if (Math.min(spanX, spanY, spanZ) > 1e-4) {
+      lines.push(`sketch ${pathId} on xy:`);
+      lines.push(`  path [${pts3.map(([x, y, z]) => `[${fmtNum(x)}, ${fmtNum(y)}, ${fmtNum(z)}]`).join(', ')}]${pathOptArg}`);
+    } else {
+      let pathPlane: 'xy' | 'xz' | 'yz' = 'xy';
+      let pathOrigin: [number, number, number] = [0, 0, 0];
+      let pts2: [number, number][];
+      if (spanZ <= spanX && spanZ <= spanY) {
+        pathPlane = 'xy';
+        pathOrigin = [0, 0, pts3[0][2]];
+        pts2 = pts3.map((p) => [p[0], p[1]]);
+      } else if (spanY <= spanX && spanY <= spanZ) {
+        pathPlane = 'xz';
+        pathOrigin = [0, pts3[0][1], 0];
+        pts2 = pts3.map((p) => [p[0], p[2]]);
+      } else {
+        pathPlane = 'yz';
+        pathOrigin = [pts3[0][0], 0, 0];
+        pts2 = pts3.map((p) => [p[1], p[2]]);
+      }
+      const pathAtArg = !isZeroVec3(pathOrigin) ? ` at=${fmtVec3(pathOrigin)}` : '';
+      lines.push(`sketch ${pathId} on ${pathPlane}${pathAtArg}:`);
+      lines.push(`  path [${pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]${pathOptArg}`);
+    }
+  }
+  const wallArg = corr.wall !== undefined ? ` wall=${fmtNum(corr.wall)}` : '';
+  const ampArg = ` amplitude=${fmtNum(corr.amplitude)}`;
+  const profileArg = corr.profile === 'round' ? ' profile=round' : '';
+  lines.push(
+    `bellows ${id} r_base=${fmtNum(corr.rBase)} r_tip=${fmtNum(corr.rTip)} ribs=${corr.ribs} path=${pathId}${wallArg}${ampArg}${profileArg}${transformSuffix([rot[0], rot[1], rot[2]], [at[0], at[1], at[2]])}${suffix}`,
+  );
+  return true;
 }
 
 export function tryDetectDomeLoop(

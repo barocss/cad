@@ -771,30 +771,25 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
   }
 
   // Volume integrals [V, ∫x, ∫y, ∫z, ∫x², ∫y², ∫z², ∫xy, ∫xz, ∫yz] by sections (Green's theorem along them).
-  if (spans.some(s => s.differW && (s.nurbs !== undefined || guideFactory !== undefined))) {
+  // When rational weights differ across a span (e.g. straight line lofted to circular arc), homogeneous
+  // interpolation warps z(u, v) out of constant-z planes, so integrate directly over the exact 3D B-rep.
+  if (spans.some(s => s.differW)) {
     return { brep, mass: density => brepMassProperties(brep, density) };
   }
   const guide1Outer = guideFactory?.(vertices[0].point, vertices[n].point);
   const I = Array(10).fill(0) as number[];
-  for (const { lo, hi, z0, z1, nurbs, differW } of spans) {
+  for (const { lo, hi, z0, z1, nurbs } of spans) {
     if (nurbs) { guidedSpanMoments(I, lo, hi, nurbs); continue; }
     const h = z1 - z0;
-    const G = guide1Outer ? (guide1Outer.degree === 3 ? G6 : G4) : differW ? G6 : G3;
+    const G = guide1Outer ? (guide1Outer.degree === 3 ? G6 : G4) : G3;
     G.x.forEach((l, a) => {
       const zz = z0 + l * h, wl = G.w[a] * h, offset = guide1Outer?.offset(l);
       let A = 0, Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0;
-      const slice = differW ? sliceBezierRuled(lo, hi, l) : null;
       G24.x.forEach((s, b) => {
         const ws = G24.w[b];
-        let baseX: number, baseY: number, dx: number, dy: number;
-        if (slice) {
-          const [p, d] = at(slice, s);
-          baseX = p[0]; baseY = p[1]; dx = d[0]; dy = d[1];
-        } else {
-          const [p0, d0] = at(lo, s), [p1, d1] = at(hi, s);
-          baseX = (1 - l) * p0[0] + l * p1[0]; baseY = (1 - l) * p0[1] + l * p1[1];
-          dx = (1 - l) * d0[0] + l * d1[0]; dy = (1 - l) * d0[1] + l * d1[1];
-        }
+        const [p0, d0] = at(lo, s), [p1, d1] = at(hi, s);
+        const baseX = (1 - l) * p0[0] + l * p1[0], baseY = (1 - l) * p0[1] + l * p1[1];
+        const dx = (1 - l) * d0[0] + l * d1[0], dy = (1 - l) * d0[1] + l * d1[1];
         const x = offset ? baseX + offset[0] : baseX, y = offset ? baseY + offset[1] : baseY;
         A += ws * x * dy; Sx += ws * x * x / 2 * dy; Sy -= ws * y * y / 2 * dx; Sxx += ws * x ** 3 / 3 * dy; Syy -= ws * y ** 3 / 3 * dx; Sxy += ws * x * x * y / 2 * dy;
       });

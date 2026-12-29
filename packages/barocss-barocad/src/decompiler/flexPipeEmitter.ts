@@ -30,31 +30,35 @@ export function buildFlexPipeIndexMap(
   return map;
 }
 
-function isDefaultDirFrom(
+function defaultFlexDirs(
   anchorA: readonly [number, number, number],
   anchorB: readonly [number, number, number],
-  dirFrom: readonly [number, number, number],
-): boolean {
+  length: number | undefined,
+  sag: number,
+): { readonly dirFrom: readonly [number, number, number]; readonly dirTo: readonly [number, number, number] } {
   const dx = anchorB[0] - anchorA[0];
   const dy = anchorB[1] - anchorA[1];
   const dz = anchorB[2] - anchorA[2];
   const chord = Math.hypot(dx, dy, dz) || 1;
-  const def: readonly [number, number, number] = Math.abs(dz / chord) > 0.99 ? [1, 0, 0] : [0, 0, 1];
-  return (
-    Math.abs(dirFrom[0] - def[0]) < 1e-5
-    && Math.abs(dirFrom[1] - def[1]) < 1e-5
-    && Math.abs(dirFrom[2] - def[2]) < 1e-5
-  );
+  const isNearVertical = Math.abs(dz / chord) > 0.99;
+  const hasExcessLength = length !== undefined && Number.isFinite(length) && length > chord + 1e-3;
+  const needsSlackArch = hasExcessLength || (sag > 0 && isNearVertical);
+  if (!needsSlackArch) {
+    const chordUnit: readonly [number, number, number] = [dx / chord, dy / chord, dz / chord];
+    return { dirFrom: chordUnit, dirTo: chordUnit };
+  }
+  const d0: readonly [number, number, number] = isNearVertical ? [1, 0, 0] : [0, 0, 1];
+  return { dirFrom: d0, dirTo: [-d0[0], -d0[1], -d0[2]] };
 }
 
-function isDefaultDirTo(
-  dirFrom: readonly [number, number, number],
-  dirTo: readonly [number, number, number],
+function vec3NearDir(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
 ): boolean {
   return (
-    Math.abs(dirTo[0] + dirFrom[0]) < 1e-5
-    && Math.abs(dirTo[1] + dirFrom[1]) < 1e-5
-    && Math.abs(dirTo[2] + dirFrom[2]) < 1e-5
+    Math.abs(a[0] - b[0]) < 1e-5
+    && Math.abs(a[1] - b[1]) < 1e-5
+    && Math.abs(a[2] - b[2]) < 1e-5
   );
 }
 
@@ -80,10 +84,14 @@ export function tryDecompileFlexPipeNode(
   const wallArg = fp.wall !== undefined ? ` wall=${fmtNum(fp.wall)}` : '';
   const lenArg = fp.length !== undefined ? ` length=${fmtNum(fp.length)}` : '';
   const sagArg = fp.sag > 0 ? ` sag=${fmtNum(fp.sag)}` : '';
-  const dirFromArg = !isDefaultDirFrom(anchorA, anchorB, dirFrom) && !isZeroVec3(dirFrom)
+  const defs = defaultFlexDirs(anchorA, anchorB, fp.length, fp.sag);
+  const dirFromArg = !vec3NearDir(dirFrom, defs.dirFrom) && !isZeroVec3(dirFrom)
     ? ` dir_from=${fmtVec3(dirFrom)}`
     : '';
-  const dirToArg = !isDefaultDirTo(dirFrom, dirTo) && !isZeroVec3(dirTo)
+  const expectedDirTo = dirFromArg
+    ? ([-dirFrom[0], -dirFrom[1], -dirFrom[2]] as const)
+    : defs.dirTo;
+  const dirToArg = !vec3NearDir(dirTo, expectedDirTo) && !isZeroVec3(dirTo)
     ? ` dir_to=${fmtVec3(dirTo)}`
     : '';
   const minBendArg = fp.minBendR !== undefined ? ` min_bend_r=${fmtNum(fp.minBendR)}` : '';

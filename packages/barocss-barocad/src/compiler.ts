@@ -218,9 +218,24 @@ export function compileBarocad(
 
   const evalRes = evaluateBarocadDocCached(doc);
   if (!evalRes.ok || evalRes.bodies.length === 0) {
-    const evalErr = !evalRes.ok
-      ? formatKernelEvalError(evalRes.error)
-      : 'Script evaluated to 0 solid bodies';
+    let evalErr: string;
+    if (!evalRes.ok) {
+      const rawMsg = formatKernelEvalError(evalRes.error);
+      const featRaw = typeof (evalRes.error as { feature?: unknown })?.feature === 'string'
+        ? (evalRes.error as { feature: string }).feature.trim()
+        : undefined;
+      const featMatch = featRaw?.match(/^n(\d+)$/) ?? rawMsg.match(/^\[n(\d+)\]\s*/);
+      const origin = featMatch ? sliceCtx.nodeOrigins?.get(Number(featMatch[1])) : undefined;
+      if (origin) {
+        const stripped = rawMsg.replace(/^\[n\d+\]\s*/, '');
+        const target = origin.bodyId ? `${origin.command} "${origin.bodyId}"` : origin.command;
+        evalErr = `Line ${origin.lineNo}: ${target}: ${stripped}`;
+      } else {
+        evalErr = rawMsg;
+      }
+    } else {
+      evalErr = 'Script evaluated to 0 solid bodies';
+    }
     kernelErrors.push(evalErr);
     return { ok: false, errors: [evalErr], kernelErrors, diagnostic: classifyBarocadError(evalErr, { source }) };
   }

@@ -51,7 +51,7 @@ export const SPECS: Record<string, Spec> = {
   },
   revolve: { sketch: 'sketch', 'region?': 'num', 'regions?': 'any', axis: 'enum:x|y', 'origin?': 'dim2', 'angle?': 'num', 'direction?': 'enum:one-side|symmetric|two-sided|1|-1', 'angle2?': 'num', 'dir?': 'dim2', 'axisRef?': 'any', 'fromObject?': 'any', 'to?': 'any', 'op?': 'enum:new|join|cut|intersect', 'target?': 'ref', 'made?': 'any' },
   sweep: { sketch: 'sketch', path: 'path', 'spec?': 'any', 'parentBranch?': 'any' },
-  'sweep-curve': { sketch: 'sketch', name: 'text', 'mode?': 'enum:exact|exact-straight', path: 'any', 'pathNode?': 'num', 'pathPiece?': 'num', 'guide?': 'any', 'sectionLaw?': 'any', 'frameLaw?': 'any', 'routeBundleMember?': 'any' },
+  'sweep-curve': { sketch: 'sketch', name: 'text', 'mode?': 'enum:exact|exact-straight', path: 'any', 'pathNode?': 'num', 'pathPiece?': 'num', 'guide?': 'any', 'sectionLaw?': 'any', 'frameLaw?': 'any', 'corrugation?': 'any', 'routeBundleMember?': 'any', 'made?': 'any' },
   loft: { sections: 'sections', 'smooth?': 'bool', 'closed?': 'bool', 'from?': 'any', 'guide?': 'loft-guide', 'guides?': 'loft-guide-pair' },
   'carve-views': { views: 'sketches1', 'autoAlignCenters?': 'bool', 'extrusionMarginMM?': 'dim', 'softFilletRadius?': 'dim' },
   gear: { module: 'dim', 'helixAngle?': 'num', 'hand?': 'enum:right|left', teeth: 'positive-index', faceWidth: 'dim', 'pressureAngle?': 'num', 'profileShift?': 'num', 'bore?': 'dim', 'thicknessReduction?': 'dim', center: 'dim2', 'from?': 'num', 'rotation?': 'num', 'mesh?': 'any', generator: 'enum:spur-gear@0|spur-gear@1', 'toolTipRadius?': 'dim' },

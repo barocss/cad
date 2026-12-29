@@ -8,7 +8,7 @@ import { collectConnectorsForNodes } from './sheetAndFrameExtBuilders.js';
 import { remapSliceBody, renameFaceAtom, renameNodePersistentRefs } from './sliceMeshRemap.js';
 import {
   GRAZING_MICRO_SHIFTS_MM, GRAZING_SUBTRACT_ERROR_RE,
-  type SliceBody, type SliceEvaluatorContext, type SliceResult,
+  type NodeOriginRecord, type SliceBody, type SliceEvaluatorContext, type SliceResult,
 } from './types.js';
 
 const MAX_STRUCTURAL_CACHE_ENTRIES = 512;
@@ -468,7 +468,14 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
       sp.canonNodes.length,
     );
     const missRes = evaluateDoc(canonSubDoc, 1);
-    if (!missRes.ok) return missRes;
+    if (!missRes.ok) {
+      const feat = (missRes.error as { feature?: unknown })?.feature;
+      const mapped = typeof feat === 'string' ? sp.canonToActualId.get(feat) : undefined;
+      if (mapped) {
+        return { ...missRes, error: { ...missRes.error, feature: mapped } };
+      }
+      return missRes;
+    }
     const canonicalFaceNames = collectAllBrepFaceNames(canonSubDoc);
     const entry: CachedCanonicalComponent = {
       bodies: missRes.bodies,
@@ -515,9 +522,16 @@ export function createSliceEvaluatorContext(
   ringRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['rings']>['rows'][number]>,
   connectorRowsMap?: ReadonlyMap<string, NonNullable<StudioDoc['connectors']>['rows'][number]>,
 ): SliceEvaluatorContext {
+  const nodeOrigins = new Map<number, NodeOriginRecord>();
+  let currentOrigin: NodeOriginRecord | undefined;
+  const setCurrentOrigin = (origin: NodeOriginRecord | undefined): void => {
+    currentOrigin = origin;
+  };
   const pushNode = (node: ModelNode): number => {
     nodes.push(node);
-    return nodes.length - 1;
+    const idx = nodes.length - 1;
+    if (currentOrigin) nodeOrigins.set(idx, currentOrigin);
+    return idx;
   };
 
   const sliceCache = new Map<string, SliceResult>();
@@ -728,6 +742,8 @@ export function createSliceEvaluatorContext(
     paramEnv,
     warnings,
     materialsMap,
+    nodeOrigins,
+    setCurrentOrigin,
     pushNode,
     buildNodeSliceDoc,
     evaluateTargetSlice,

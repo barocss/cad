@@ -132,7 +132,11 @@ export function buildPipeFlange(
         fail('PARAMETER', 'pipe-flange hubDiameter must exceed boreDiameter by at least 4 mm');
       }
       if (!(rHub <= rPCD - rBolt - 1.0)) {
-        fail('PARAMETER', 'pipe-flange hubDiameter must clear the inner edge of the bolt holes by at least 1 mm');
+        const minBcd = Number((hubDiameter + boltHoleDiameter + 2.0).toFixed(3));
+        fail(
+          'PARAMETER',
+          `pipe-flange hubDiameter must clear the inner edge of the bolt holes by at least 1 mm (hubDiameter=${hubDiameter} mm, min recommended bcd >= ${minBcd} mm for bolt_d=${boltHoleDiameter} mm)`,
+        );
       }
       if (!(hubHeight >= 2)) {
         fail(

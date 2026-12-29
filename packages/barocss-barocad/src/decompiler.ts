@@ -3,7 +3,7 @@ import { tryDecompileMixedCurveSweepPath } from './decompiler/sketchChainEmitter
 import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './compiler/edgeFilterClassification.js';
 import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
-import { tryDetectDomeLoop, tryDetectSphereLoop, tryFormatArcCollar, tryFormatBellows, tryDetectGearLoop, tryDetectInternalGearSketch, tryDetectRackPolygon, tryDetectStrutExtrude } from './decompiler/gearRackPipeStrutDetectors.js';
+import { tryDetectDomeLoop, tryDetectSphereLoop, tryFormatArcCollar, tryFormatBellows, tryDecompileCurvedBellowsNode, tryDetectGearLoop, tryDetectInternalGearSketch, tryDetectRackPolygon, tryDetectStrutExtrude } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './decompiler/driveHardwareEmitter.js';
 import { createLinkageDecompileState, tryDecompileLinkageOrSealNode } from './decompiler/linkageHardwareEmitter.js';
@@ -523,6 +523,11 @@ export function decompileStudioDocToBarocad(
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       if (tryDecompileFlexPipeNode(node, i, terminalIdx, flexPipeByNode, id, suffix, lines)) {
+        bodyIdOfNode.set(i, id);
+        bodyIdOfNode.set(terminalIdx, id);
+        continue;
+      }
+      if (node.corrugation && tryDecompileCurvedBellowsNode(node, id, `sk_${sketchSeq++}`, rot, at, suffix, params, lines)) {
         bodyIdOfNode.set(i, id);
         bodyIdOfNode.set(terminalIdx, id);
         continue;

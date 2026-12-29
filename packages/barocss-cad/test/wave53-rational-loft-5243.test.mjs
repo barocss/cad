@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  brepMassProperties,
   buildPiecewiseRationalLoftSurface,
   checkBrep,
+  evaluateCadPart,
   evaluateCurve,
   evaluateSurface,
   evaluateSurfaceD1,
+  exportStep,
+  importStep,
   loftSurfaceSheet,
+  massPropertiesOf,
   tessellateBrep,
 } from '../dist/index.js';
 
@@ -196,4 +201,94 @@ test('#5243 (3/3): multi-span C0 rational sections split into C1-smooth faces an
     assert.ok(face.surface.weights.every(row => row.every(w => Number.isFinite(w) && w >= 1e-6)));
   }
   assert.ok(tessellateBrep(smooth4.brep).indices.length > 0);
+});
+
+test('#5885: differing-weight rational loft (rounded rect -> circle, solid & holed) matches brepMassProperties and STEP round-trip volume to < 1e-12', () => {
+  const roundedRectLoop = (w, h, r) => {
+    const hw = w / 2;
+    const hh = h / 2;
+    return [
+      { kind: 'line', start: [-hw + r, -hh] },
+      { kind: 'arc', start: [hw - r, -hh], center: [hw - r, -hh + r], direction: 'ccw' },
+      { kind: 'line', start: [hw, -hh + r] },
+      { kind: 'arc', start: [hw, hh - r], center: [hw - r, hh - r], direction: 'ccw' },
+      { kind: 'line', start: [hw - r, hh] },
+      { kind: 'arc', start: [-hw + r, hh], center: [-hw + r, hh - r], direction: 'ccw' },
+      { kind: 'line', start: [-hw, hh - r] },
+      { kind: 'arc', start: [-hw, -hh + r], center: [-hw + r, -hh + r], direction: 'ccw' },
+    ];
+  };
+  const circleHole = r => [{ kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' }];
+
+  const cases = [
+    {
+      label: 'solid rect(50x30,r=8) -> circle(r=14) smooth=true',
+      smooth: true,
+      holes0: undefined,
+      holes1: undefined,
+    },
+    {
+      label: 'solid rect(50x30,r=8) -> circle(r=14) ruled',
+      smooth: false,
+      holes0: undefined,
+      holes1: undefined,
+    },
+    {
+      label: 'holed rect(50x30,r=8,hole=6) -> circle(r=14,hole=5)',
+      smooth: true,
+      holes0: [circleHole(6)],
+      holes1: [circleHole(5)],
+    },
+  ];
+
+  for (const tc of cases) {
+    const part = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        {
+          id: 's0',
+          kind: 'sketch',
+          profile: 'loop',
+          segments: roundedRectLoop(50, 30, 8),
+          ...(tc.holes0 ? { holes: tc.holes0 } : {}),
+        },
+        {
+          id: 's1',
+          kind: 'sketch',
+          profile: 'circle',
+          center: [0, 0],
+          radius: 14,
+          ...(tc.holes1 ? { holes: tc.holes1 } : {}),
+        },
+        {
+          id: 'b',
+          kind: 'loft',
+          sections: [
+            { sketch: 's0', z: 0 },
+            { sketch: 's1', z: 50 },
+          ],
+          smooth: tc.smooth,
+        },
+      ],
+    });
+    const out = part.outputs[0];
+    const strictOrig = checkBrep(out.brep, { strict: true });
+    assert.equal(strictOrig.valid, true, `${tc.label}: ${strictOrig.issues.join('; ')}`);
+
+    const evalVol = massPropertiesOf(out).volume;
+    const brepVol = brepMassProperties(out.brep, 1).volume;
+    const stepImp = importStep(exportStep(out.brep));
+    const strictStep = checkBrep(stepImp, { strict: true });
+    assert.equal(strictStep.valid, true, `${tc.label} STEP import: ${strictStep.issues.join('; ')}`);
+    const stepVol = brepMassProperties(stepImp, 1).volume;
+
+    assert.ok(evalVol > 40_000, `${tc.label}: unexpected volume ${evalVol}`);
+    const evalVsBrep = Math.abs(evalVol - brepVol) / brepVol;
+    const evalVsStep = Math.abs(evalVol - stepVol) / stepVol;
+    assert.ok(evalVsBrep < 1e-12, `${tc.label}: evalVol (${evalVol}) vs brepVol (${brepVol}) relErr=${evalVsBrep}`);
+    assert.ok(evalVsStep < 1e-12, `${tc.label}: evalVol (${evalVol}) vs stepVol (${stepVol}) relErr=${evalVsStep}`);
+  }
 });
