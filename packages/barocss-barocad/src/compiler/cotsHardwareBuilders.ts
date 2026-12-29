@@ -52,6 +52,20 @@ function parseStdAnchor(raw: string | undefined, dflt: StandardAnchor, construct
   throw new Error(`Invalid ${construct} anchor "${raw}" (expected base | center | top)`);
 }
 
+function parseHexFittingAnchor(raw: string | undefined): StandardAnchor | 'collar_top' {
+  if (raw === undefined) return 'base';
+  const c = unquote(raw).toLowerCase();
+  if (c === 'base' || c === 'center' || c === 'top' || c === 'collar_top') return c;
+  throw new Error(`Invalid hex_fitting anchor "${raw}" (expected base | center | top | collar_top)`);
+}
+
+function parseToggleSwitchAnchor(raw: string | undefined): StandardAnchor | 'panel' {
+  if (raw === undefined) return 'base';
+  const c = unquote(raw).toLowerCase();
+  if (c === 'base' || c === 'center' || c === 'top' || c === 'panel') return c;
+  throw new Error(`Invalid toggle_switch anchor "${raw}" (expected base | center | top | panel)`);
+}
+
 function parseElbowAnchor(raw: string | undefined): ElbowAnchor {
   if (raw === undefined) return 'corner';
   const c = unquote(raw).toLowerCase();
@@ -293,13 +307,13 @@ function emitHexFitting(
     }
   }
 
-  const anchor = parseStdAnchor(kv.anchor, 'base', 'hex_fitting');
+  const anchor = parseHexFittingAnchor(kv.anchor);
   const axis = parseAxisOpt(kv.axis, 'hex_fitting');
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'hex_fitting rot');
   const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'hex_fitting at', scope);
 
   const totalH = h + collarH;
-  const z0 = anchor === 'base' ? 0 : anchor === 'top' ? -totalH : -totalH / 2;
+  const z0 = anchor === 'base' ? 0 : anchor === 'top' || anchor === 'collar_top' ? -totalH : -totalH / 2;
 
   let rootIdx = buildChamferedHexSolid(ctx, af, h, z0, chamfer);
 
@@ -374,8 +388,9 @@ function emitElbowFitting(
   const minStraight = hexAf > 0 ? Math.max(1.8, od * 0.14) : 0.6;
   const minLeg = Math.max(od * 0.65, minLegForBend + minStraight);
   const defaultLeg = Math.max(od * 1.45, minLeg + od * 0.45, 12);
-  const leg1 = optLen(kv, 'leg1', env, 'elbow_fitting', false) ?? defaultLeg;
-  const leg2 = optLen(kv, 'leg2', env, 'elbow_fitting', false) ?? (kv.leg1 !== undefined ? leg1 : defaultLeg);
+  const q6 = (v: number): number => Number(v.toFixed(6));
+  const leg1 = q6(optLen(kv, 'leg1', env, 'elbow_fitting', false) ?? defaultLeg);
+  const leg2 = q6(optLen(kv, 'leg2', env, 'elbow_fitting', false) ?? (kv.leg1 !== undefined ? leg1 : defaultLeg));
   if (leg1 < minLeg || leg2 < minLeg) {
     throw new Error(`elbow_fitting leg1/leg2 must be >= ${minLeg.toFixed(2)} mm for angle=${angle} deg and od=${od} mm`);
   }
@@ -385,7 +400,6 @@ function emitElbowFitting(
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'elbow_fitting rot');
   const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'elbow_fitting at', scope);
 
-  const q6 = (v: number): number => Number(v.toFixed(6));
   const d2x = Math.sin(angRad);
   const d2z = Math.cos(angRad);
   // Port 1 extends along -Z from corner [0,0,0] to [0,0,-leg1].
@@ -405,11 +419,11 @@ function emitElbowFitting(
   const maxBendRFromClamp = (minLegs * 0.44) / tanHalf;
   const maxStraightReserve = hexAf > 0 ? Math.min(minLegs * 0.42, hexAf * 0.55) : 0.6;
   const maxBendRFromReserve = (minLegs - maxStraightReserve) / tanHalf;
-  const bendR = Math.max(minBendR, Math.min(rOd * 1.38, maxBendRFromClamp, maxBendRFromReserve));
+  const bendR = q6(Math.max(minBendR, Math.min(rOd * 1.38, maxBendRFromClamp, maxBendRFromReserve)));
   const tangentLen = Math.min(bendR * tanHalf, minLegs * 0.45);
   const curvePath = buildFilletedPolylineSweepCurvePath(
     [port1Local, [0, 0, 0], port2Local],
-    Number(bendR.toPrecision(12)),
+    bendR,
     { clampToSegments: true, minBendRadius: rOd + 1e-3, label: 'elbow_fitting bend' },
   );
   const pipeSkIdx = ctx.pushNode({
@@ -434,16 +448,16 @@ function emitElbowFitting(
   if (hexAf > 0) {
     const straight1 = Math.max(1.2, leg1 - tangentLen);
     const straight2 = Math.max(1.2, leg2 - tangentLen);
-    const lip1 = Math.min(straight1 * 0.16, 1.5);
-    const lip2 = Math.min(straight2 * 0.16, 1.5);
-    const hNut = Math.min(straight1 - lip1 - 0.3, straight2 - lip2 - 0.3, hexAf * 0.52);
+    const lip1 = q6(Math.min(straight1 * 0.16, 1.5));
+    const lip2 = q6(Math.min(straight2 * 0.16, 1.5));
+    const hNut = q6(Math.min(straight1 - lip1 - 0.3, straight2 - lip2 - 0.3, hexAf * 0.52));
     if (hNut > 0.8) {
-      const rMid = (rBore + rOd) * 0.5;
-      const nut1Idx = buildChamferedHexSolid(ctx, hexAf, hNut, -leg1 + lip1, true, rMid);
+      const rMid = q6((rBore + rOd) * 0.5);
+      const nut1Idx = buildChamferedHexSolid(ctx, hexAf, hNut, q6(-leg1 + lip1), true, rMid);
       rootIdx = pushUnion(ctx, rootIdx, nut1Idx);
 
       const alignedForLeg2 = ctx.applyTransforms(rootIdx, [0, -angle, 0], [0, 0, 0]);
-      const nut2Idx = buildChamferedHexSolid(ctx, hexAf, hNut, leg2 - lip2 - hNut, true, rMid);
+      const nut2Idx = buildChamferedHexSolid(ctx, hexAf, hNut, q6(leg2 - lip2 - hNut), true, rMid);
       const unionedLeg2 = pushUnion(ctx, alignedForLeg2, nut2Idx);
       rootIdx = ctx.applyTransforms(unionedLeg2, [0, angle, 0], [0, 0, 0]);
     }
@@ -584,15 +598,26 @@ function emitToggleSwitch(
   }
   const hasNut = kv.nut !== undefined ? parseStrictBool(kv.nut, 'toggle_switch nut', true) : true;
 
-  const anchor = parseStdAnchor(kv.anchor, 'base', 'toggle_switch');
+  const anchor = parseToggleSwitchAnchor(kv.anchor);
   const axis = parseAxisOpt(kv.axis, 'toggle_switch');
   const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'toggle_switch rot');
   const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'toggle_switch at', scope);
 
   const angRad = (leverAngle * Math.PI) / 180;
-  const pivotZ0 = bushingH * 0.72;
+  const sinAbs = Math.sin(Math.abs(angRad));
+  const cosAbs = Math.cos(Math.abs(angRad));
+  const rNeckRaw = Math.max(0.75, bushingD * 0.19);
+  const pivotZ0 = rNeckRaw * sinAbs + 0.45 > bushingH * 0.72
+    ? Math.min(bushingH * 0.88, rNeckRaw * sinAbs + 0.45)
+    : bushingH * 0.72;
+  const rNeck = sinAbs > 1e-6
+    ? Math.min(rNeckRaw, Math.max(0.35, (pivotZ0 * 0.82) / sinAbs))
+    : rNeckRaw;
+  const minClearAboveBase = Math.min(0.18, bushingH * 0.08);
+  const maxEmbedForBase = Math.max(0.05, (pivotZ0 - rNeck * sinAbs - minClearAboveBase) / cosAbs);
+  const embedDepth = Math.min(bushingH * 0.45, 2.5, maxEmbedForBase);
   const tipZ0 = pivotZ0 + leverLen * Math.cos(angRad);
-  const zOff = anchor === 'base' ? 0 : anchor === 'top' ? -tipZ0 : -tipZ0 / 2;
+  const zOff = anchor === 'base' || anchor === 'panel' ? 0 : anchor === 'top' ? -tipZ0 : -tipZ0 / 2;
 
   // 1. Cylindrical threaded bushing with subtle top chamfer
   const rBush = bushingD / 2;
@@ -614,9 +639,7 @@ function emitToggleSwitch(
   }
 
   // 3. Tapered bat-handle toggle lever with analytic spherical dome tip
-  const rNeck = Math.max(0.75, bushingD * 0.19);
   const rTip = Math.max(rNeck * 1.25, Math.min(bushingD * 0.34, leverLen * 0.22));
-  const embedDepth = Math.min(bushingH * 0.45, 2.5);
   const shaftTopZ = Math.max(rTip + 0.5, leverLen - rTip);
   // Compute tangent transition from cone neck to spherical tip dome of radius rTip centered at [0, shaftTopZ]
   const leverSegs: LoopSegment[] = [
@@ -727,8 +750,10 @@ function emitControlKnob(
   const boreDepth = h * 0.70;
   const rTopBarrel = style === 'skirted' ? Math.max(rBody * 0.88, rBody - (h - skirtH) * 0.05) : rBody;
 
-  const gripZ0 = z0 + (skirtH > 0 ? skirtH + Math.min(0.6, h * 0.04) : Math.max(0.6, h * 0.08));
-  const gripH = Math.max(1.0, (z1 - cTop * 1.2) - gripZ0);
+  const gripMarginBot = skirtH > 0 ? Math.min(0.6, (h - skirtH) * 0.06) : Math.min(0.6, h * 0.08);
+  const gripZ0 = z0 + skirtH + gripMarginBot;
+  const gripZ1 = z1 - cTop * 1.15;
+  const gripH = Math.max(0, gripZ1 - gripZ0);
   const knurlRibDepth = style === 'knurled' ? Math.min(0.65, rBody * 0.055) : 0;
   const knurlROuter = rBody;
   const knurlRValley = rBody - knurlRibDepth;
@@ -763,8 +788,8 @@ function emitControlKnob(
   );
   let rootIdx = buildRevolvedPolygon(ctx, pts);
 
-  // 2. Style-specific grip geometry
-  if (style === 'knurled') {
+  // 2. Style-specific grip geometry (strictly bounded within [z0 + skirtH, z1 - cTop])
+  if (style === 'knurled' && gripH > 0.12) {
     const ribs = Math.max(18, Math.min(36, Math.round(od * 1.15)));
     const bandSkIdx = ctx.pushNode({
       kind: 'sketch',
@@ -774,12 +799,12 @@ function emitControlKnob(
     });
     const bandIdx = ctx.pushNode({ kind: 'extrude', sketch: bandSkIdx, height: gripH });
     rootIdx = pushUnion(ctx, rootIdx, bandIdx);
-  } else if (style === 'fluted') {
+  } else if (style === 'fluted' && gripH > 0.14) {
     const nFlutes = Math.max(8, Math.min(16, Math.round(od * 0.42)));
     const rFlute = Math.max(0.65, Math.min((Math.PI * od) / (nFlutes * 3.6), rBody * 0.14));
     const fluteOrbit = rBody + rFlute * 0.38;
     const fluteZ0 = gripZ0 + gripH * 0.06;
-    const fluteH = Math.max(1.0, gripH * 0.88);
+    const fluteH = gripH * 0.88;
     for (let i = 0; i < nFlutes; i++) {
       const a = (i * 2 * Math.PI) / nFlutes;
       const fIdx = buildCylinderZ(ctx, rFlute, fluteZ0, fluteH, fluteOrbit * Math.cos(a), fluteOrbit * Math.sin(a));
@@ -787,13 +812,15 @@ function emitControlKnob(
     }
   }
 
-  // 3. Optional raised pointer indicator bar on top face (cleanly embedded into top cap)
+  // 3. Optional raised pointer indicator bar on top face (strictly seated within flat top cap disk)
   if (pointer) {
-    const ptrW = Math.max(1.1, Math.min(rBody * 0.18, 2.4));
-    const ptrLen = Math.max(2.0, (rTopKnob - cTop) * 0.72);
-    const ptrH = Math.max(0.6, Math.min(h * 0.09, 1.3));
+    const rFlatCap = Math.max(0.2, rTopKnob - cTop);
+    const ptrW = Math.min(Math.max(0.35, Math.min(rBody * 0.18, 2.4)), rFlatCap * 0.45);
+    const maxPtrX1 = Math.sqrt(Math.max(0, (rFlatCap * 0.94) ** 2 - (ptrW / 2) ** 2));
+    const ptrX0 = Math.min(rFlatCap * 0.22, maxPtrX1 * 0.30);
+    const ptrLen = Math.max(0.2, Math.min(rFlatCap * 0.72, maxPtrX1 - ptrX0));
+    const ptrH = Math.min(Math.max(0.25, h * 0.09), 1.3);
     const embed = Math.min(h * 0.18, 1.2);
-    const ptrX0 = (rTopKnob - cTop) * 0.22;
     const ptrIdx = buildBoxZ(ctx, ptrX0, -ptrW / 2, ptrX0 + ptrLen, ptrW / 2, z1 - embed, ptrH + embed);
     rootIdx = pushUnion(ctx, rootIdx, ptrIdx);
   }

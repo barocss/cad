@@ -3555,4 +3555,66 @@ test('#6099: COTS standard parts macros (hex_fitting, elbow_fitting, rubber_foot
   ]) {
     assert.equal(compileBarocad(badEb).ok, false, `expected edge_bevel refusal for: ${badEb}`);
   }
+
+  // 6. Adversarial R2 edge cases: 135-deg hex elbow round-trip, collar_top/panel anchors, thin knob & micro pointer clamps, shallow switch angled lever
+  for (const axis of ['z', 'x', 'y'] as const) {
+    const rt135 = verifyBarocadScript(
+      `elbow_fitting ef bore=8 od=14 hex_af=20 angle=135 axis=${axis}`,
+      { strictBrep: true, checkRoundTrip: true },
+    );
+    assert.equal(rt135.ok, true, `elbow 135 hex_af=20 axis=${axis}: ${rt135.errors.join('; ')}`);
+    assert.ok((rt135.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  }
+
+  const hfCollarTop = compileBarocad('hex_fitting hf af=20 h=10 collar_d=14 collar_h=5 anchor=collar_top at=[0, 0, 15]');
+  assert.equal(hfCollarTop.ok, true, hfCollarTop.ok ? '' : hfCollarTop.errors.join('; '));
+  if (hfCollarTop.ok && hfCollarTop.evalResult?.ok) {
+    const b = hfCollarTop.evalResult.bodies[0].mesh.bounds;
+    assert.ok(Math.abs(b.min[2] - 0) < 1e-4 && Math.abs(b.max[2] - 15) < 1e-4, `collar_top boundsZ=[${b.min[2]}, ${b.max[2]}]`);
+    assert.ok(Math.abs(hfCollarTop.anchors['hf.collar_top'].at[2] - 15) < 1e-6);
+  }
+
+  const tsPanel = compileBarocad('toggle_switch ts bushing_d=12 bushing_h=9 lever_len=19 lever_angle=22 anchor=panel at=[0, 0, 10]');
+  assert.equal(tsPanel.ok, true, tsPanel.ok ? '' : tsPanel.errors.join('; '));
+  if (tsPanel.ok && tsPanel.evalResult?.ok) {
+    const b = tsPanel.evalResult.bodies[0].mesh.bounds;
+    assert.ok(Math.abs(b.min[2] - 10) < 1e-4, `panel anchor minZ=${b.min[2]} expected 10`);
+    assert.ok(Math.abs(tsPanel.anchors['ts.panel'].at[2] - 10) < 1e-6);
+  }
+
+  const thinKnob = compileBarocad('control_knob ck od=20 h=1.5 style=knurled pointer=false');
+  assert.equal(thinKnob.ok, true, thinKnob.ok ? '' : thinKnob.errors.join('; '));
+  if (thinKnob.ok && thinKnob.evalResult?.ok) {
+    const b = thinKnob.evalResult.bodies[0].mesh.bounds;
+    assert.ok(b.min[2] >= -1e-4 && b.max[2] <= 1.5 + 1e-4, `thin knurled knob boundsZ=[${b.min[2]}, ${b.max[2]}]`);
+  }
+
+  const microKnob = compileBarocad('control_knob ck od=5 h=6 style=skirted pointer=true');
+  assert.equal(microKnob.ok, true, microKnob.ok ? '' : microKnob.errors.join('; '));
+  if (microKnob.ok && microKnob.evalResult?.ok) {
+    // Every vertex above the top cap (z > 6.02) belongs to the pointer bar and must lie strictly inside rFlatCap (1.80 mm)
+    const pos = microKnob.evalResult.bodies[0].mesh.positions;
+    let maxPtrR = 0;
+    let ptrVerts = 0;
+    for (let i = 0; i < pos.length; i += 3) {
+      if (pos[i + 2] > 6.02) {
+        ptrVerts++;
+        maxPtrR = Math.max(maxPtrR, Math.hypot(pos[i], pos[i + 1]));
+      }
+    }
+    assert.ok(ptrVerts > 0, 'expected pointer vertices above z=6');
+    assert.ok(maxPtrR < 1.80, `micro knob pointer radius ${maxPtrR.toFixed(4)} must stay strictly inside flat cap r=1.80 mm`);
+  }
+
+  for (const ang of [45, -45] as const) {
+    const shallowSrc = `toggle_switch ts bushing_d=12 bushing_h=3 lever_len=14 lever_angle=${ang}`;
+    const shallowComp = compileBarocad(shallowSrc);
+    assert.equal(shallowComp.ok, true, shallowComp.ok ? '' : shallowComp.errors.join('; '));
+    if (shallowComp.ok && shallowComp.evalResult?.ok) {
+      const b = shallowComp.evalResult.bodies[0].mesh.bounds;
+      assert.ok(b.min[2] >= -1e-4, `shallow toggle_switch angle=${ang} minZ=${b.min[2]} must be >= 0`);
+    }
+    const shallowRt = verifyBarocadScript(shallowSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(shallowRt.ok, true, shallowRt.errors.join('; '));
+  }
 });
