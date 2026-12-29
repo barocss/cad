@@ -19,6 +19,49 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const PACKAGE_TEST_FILE_RE = /^packages\/([^/]+)\/(tests?)\/([^/]+\.test\.(?:ts|mjs))$/;
+
+/**
+ * CI parallel suites whose Step-10 command already runs 100% of the listed package's
+ * test files. Skipping them here avoids running heavy suites (notably `@barocss/barocad`)
+ * twice back-to-back inside the same `CAD CI/test` job.
+ */
+export const FULL_SUITE_COVERED_PACKAGES = Object.freeze({
+  barocad: ['barocss-barocad'],
+  'cad-separated-packages': ['barocss-cad-solver', 'barocss-cad-drawing', 'barocss-cad-agent'],
+  viewer: ['barocss-viewer'],
+  'cad-react': ['barocss-cad-react'],
+  physics: ['barocss-physics'],
+  'plugin-convergent-mesh': ['barocss-plugin-convergent-mesh'],
+  'plugin-lattice-3mf': ['barocss-plugin-lattice-3mf'],
+  'plugin-vcarve-text': ['barocss-plugin-vcarve-text'],
+  'plugin-runtime': ['barocss-plugin-runtime'],
+  'plugin-plm-streaming': ['barocss-plugin-plm-streaming'],
+  'plugin-wave2': ['barocss-plugin-ai-diff', 'barocss-plugin-mold-plastics'],
+});
+
+/**
+ * Resolves package directory names that will already be tested in full by the
+ * subsequent `ci-parallel.mjs` step, given `AFFECTED_TEST_SUITES` and `EVENT_NAME`.
+ */
+export function resolveCoveredPackagesFromEnv(env = process.env) {
+  const eventName = env.EVENT_NAME ?? '';
+  const rawSuites = (env.AFFECTED_TEST_SUITES ?? '').trim();
+  const covered = new Set();
+  if (eventName === 'pull_request' && rawSuites) {
+    for (const suite of rawSuites.split(',').map(s => s.trim()).filter(Boolean)) {
+      for (const pkg of FULL_SUITE_COVERED_PACKAGES[suite] ?? []) {
+        covered.add(pkg);
+      }
+    }
+    return covered;
+  }
+  if (eventName && eventName !== 'pull_request') {
+    for (const pkgs of Object.values(FULL_SUITE_COVERED_PACKAGES)) {
+      for (const pkg of pkgs) covered.add(pkg);
+    }
+  }
+  return covered;
+}
 const REVERSE_DEP_TEST_MAP = [
   {
     prefix: 'packages/barocss-cad-cae/',
@@ -109,9 +152,10 @@ export function detectChangedFilesFromGitEnv(env = process.env, { cwd = REPO_ROO
  */
 export function planChangedTestRuns(
   files,
-  { repoRoot = REPO_ROOT, exists = p => existsSync(p), nodeBin = process.execPath } = {},
+  { repoRoot = REPO_ROOT, exists = p => existsSync(p), nodeBin = process.execPath, skipPackages = null } = {},
 ) {
   if (!Array.isArray(files) || files.length === 0) return [];
+  const skipSet = skipPackages ? new Set(skipPackages) : null;
 
   /** @type {Map<string, { pkgDir: string; testDir: string; files: Set<string> }>} */
   const groups = new Map();
@@ -120,6 +164,7 @@ export function planChangedTestRuns(
     if (!m) return;
 
     const [, pkgDir, testDir, basename] = m;
+    if (skipSet && skipSet.has(pkgDir)) return;
     const absPath = resolve(repoRoot, file);
     if (!exists(absPath)) return;
 
@@ -247,9 +292,11 @@ function main() {
     return;
   }
 
-  const plans = planChangedTestRuns(detected.files);
+  const skipPackages = resolveCoveredPackagesFromEnv();
+  const plans = planChangedTestRuns(detected.files, { skipPackages });
   if (plans.length === 0) {
-    console.log(`[run-changed-tests] No existing changed package test files (${detected.files.length} changed file(s) inspected); skipping.`);
+    const note = skipPackages.size > 0 ? ` (covered in full by parallel suites: ${[...skipPackages].sort().join(', ')})` : '';
+    console.log(`[run-changed-tests] No un-covered changed package test files (${detected.files.length} changed file(s) inspected)${note}; skipping.`);
     return;
   }
 

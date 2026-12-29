@@ -407,6 +407,13 @@ test('build-library normalizePackageJsonForHash strips version field and resolve
   assert.throws(() => resolveTargetLibraries(['nonexistent-pkg']), /unknown library id/);
 });
 
+test('barocad edits select dedicated barocad suite without dragging unrelated separated packages', () => {
+  assert.deepEqual(
+    selectAffectedTestSuites(['packages/barocss-barocad/src/compiler.ts']),
+    ['barocad', 'ci-scripts'],
+  );
+});
+
 test('ALL_TEST_SUITES stays 100% consistent with cad-ci.yml ci-parallel labels', () => {
   const repoRoot = resolve(import.meta.dirname, '..');
   const workflow = readFileSync(resolve(repoRoot, '.github/workflows/cad-ci.yml'), 'utf8');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolve } from 'node:path';
-import { detectChangedFilesFromGitEnv, planChangedTestRuns } from './run-changed-tests.mjs';
+import { detectChangedFilesFromGitEnv, planChangedTestRuns, resolveCoveredPackagesFromEnv } from './run-changed-tests.mjs';
 
 const FAKE_ROOT = '/repo';
 
@@ -142,4 +142,30 @@ test('planChangedTestRuns always includes sketch-operation-matrix.test.ts when b
     'scripts/test.mjs',
     'sketch-operation-matrix.test.ts',
   ]);
+});
+
+test('planChangedTestRuns skips packages already covered in full by AFFECTED_TEST_SUITES while keeping subset packages', () => {
+  const existing = [
+    'packages/barocss-barocad/scripts/test.mjs',
+    'packages/barocss-barocad/test/barocad-compiler.test.ts',
+    'packages/barocss-cad/scripts/test.mjs',
+    'packages/barocss-cad/test/oriented-loft.test.mjs',
+  ];
+  const skipPackages = resolveCoveredPackagesFromEnv({
+    EVENT_NAME: 'pull_request',
+    AFFECTED_TEST_SUITES: 'cad-api-and-step,barocad,ci-scripts',
+  });
+  assert.equal(skipPackages.has('barocss-barocad'), true);
+  assert.equal(skipPackages.has('barocss-cad'), false);
+
+  const plans = planChangedTestRuns(
+    [
+      'packages/barocss-barocad/test/barocad-compiler.test.ts',
+      'packages/barocss-cad/test/oriented-loft.test.mjs',
+    ],
+    { repoRoot: FAKE_ROOT, exists: makeExists(existing), nodeBin: 'node', skipPackages },
+  );
+  assert.equal(plans.length, 1);
+  assert.equal(plans[0].pkgDir, 'barocss-cad');
+  assert.deepEqual(plans[0].args, ['scripts/test.mjs', 'oriented-loft.test.mjs']);
 });
