@@ -2395,3 +2395,72 @@ test('#5999: scale_ticks custom label arrays (curved/conical/planar, decal & eng
     assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5999 R2 [${label}] rtErr=${v.roundTripVolRelErr}`);
   }
 });
+
+test('#6118: scale_ticks label_decimals=<0..3> (planar & curved, no -0) and side=+x|-x|+y|-y|+z|-z aliases round-trip byte-identically', () => {
+  // 1. Exact #6118 small_vu repro with side=-y & label_decimals=0: rounds -20/-13/-7/0 (9 glyphs vs 13 default)
+  const smallVuDec0 = [
+    'material dial base="#F2E2BE" metalness=0.02 roughness=0.55',
+    'material ink base="#22201E" metalness=0.05 roughness=0.5',
+    'part small_vu:',
+    '  cylinder plate r=17.8 h=1.4 axis=y at=[0, 0, 0] material=dial',
+    '  scale_ticks plate face=planar side=-y r=14.4 count=16 major_every=5 h=2.5 width=0.32 start=144 span=72 clockwise=true mode=decal axis=y labels=deg label_every=5 label_size=1.8 label_min=-20 label_max=0 label_decimals=0 label_orientation=upright material=ink',
+  ].join('\n');
+  const smallVuDefault = smallVuDec0.replace('label_decimals=0 ', '');
+  const c0 = compileBarocad(smallVuDec0);
+  const cDef = compileBarocad(smallVuDefault);
+  assert.equal(c0.ok, true, c0.ok ? '' : c0.errors.join('; '));
+  assert.equal(cDef.ok, true, cDef.ok ? '' : cDef.errors.join('; '));
+  if (c0.ok && cDef.ok) {
+    const glyphs0 = c0.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop').length;
+    const glyphsDef = cDef.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop').length;
+    assert.equal(glyphs0, 9, `expected 9 glyphs (-20,-13,-7,0), got ${glyphs0}`);
+    assert.equal(glyphsDef, 13, `expected 13 glyphs (-20,-13.3,-6.7,0), got ${glyphsDef}`);
+    const d1 = decompileStudioDocToBarocad(c0.doc);
+    assert.match(d1, /\bside=right\b[^\n]*\blabel_decimals=0\b/);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true);
+    if (c2.ok) assert.equal(decompileStudioDocToBarocad(c2.doc), d1, 'double round-trip must be byte-identical');
+  }
+  const vVu = verifyBarocadScript(smallVuDec0, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vVu.ok, true, `#6118 small_vu verify failed: ${vVu.errors.join('; ')}`);
+  assert.equal(vVu.roundTripVolRelErr, 0);
+
+  // 2. Curved face label_decimals=0, planar label_decimals=2, and negative-zero normalization (-0.04 -> "0")
+  for (const [label, src, expectDec] of [
+    ['curved label_decimals=0', 'cylinder drum r=24 h=16\nscale_ticks drum face=curved count=16 major_every=5 start=0 span=180 labels=deg label_every=5 label_size=2.2 label_min=-20 label_max=0 label_decimals=0', /\blabel_decimals=0\b/],
+    ['planar label_decimals=2', 'cylinder d r=24 h=3\nscale_ticks d face=planar side=+z r=20 count=10 major_every=3 start=0 span=180 labels=deg label_every=3 label_size=1.8 label_min=-1 label_max=1 label_decimals=2', /\blabel_decimals=2\b/],
+  ] as const) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `#6118 [${label}] failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) continue;
+    const d1 = decompileStudioDocToBarocad(c.doc);
+    assert.match(d1, expectDec);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true);
+    if (c2.ok) assert.equal(decompileStudioDocToBarocad(c2.doc), d1);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6118 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  }
+  const negZeroCheck = compileBarocad('cylinder d r=24 h=3\nscale_ticks d face=planar r=20 count=5 major_every=4 start=0 span=180 labels=deg label_every=4 label_size=2.0 label_min=-0.04 label_max=5 label_decimals=0');
+  assert.equal(negZeroCheck.ok, true);
+  if (negZeroCheck.ok) {
+    // Labels are "0" (1 glyph) and "5" (1 glyph) -> 2 glyph sketches total (never "-0" = 2+1 = 3)
+    assert.equal(negZeroCheck.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop').length, 2);
+  }
+
+  // 3. All 6 axis-sign aliases (+x/-x/+y/-y/+z/-z) match canonical face directions identically
+  for (const [alias, canon] of [
+    ['+x', 'front'], ['-x', 'back'], ['+y', 'left'], ['-y', 'right'], ['+z', 'top'], ['-z', 'bottom'],
+  ] as const) {
+    const cA = compileBarocad(`box b size=[40, 40, 40]\nscale_ticks b face=planar side=${alias} r=15 count=12`);
+    const cC = compileBarocad(`box b size=[40, 40, 40]\nscale_ticks b face=planar side=${canon} r=15 count=12`);
+    assert.equal(cA.ok, true);
+    assert.equal(cC.ok, true);
+    if (cA.ok && cC.ok) {
+      const aC = cA.evalResult.bodies[1].centroid!;
+      const bC = cC.evalResult.bodies[1].centroid!;
+      assert.ok(Math.hypot(aC[0] - bC[0], aC[1] - bC[1], aC[2] - bC[2]) < 1e-9, `${alias} vs ${canon} centroid mismatch`);
+    }
+  }
+});

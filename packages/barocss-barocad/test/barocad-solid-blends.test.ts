@@ -2934,3 +2934,34 @@ test('#5872: rotated body edges=top|bottom|vertical and 180-deg half-revolve she
   assert.equal(vHalf.bodyCount, 1);
   assert.ok((vHalf.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5872 half-revolve rtErr=${vHalf.roundTripVolRelErr}`);
 });
+
+test('#6118: fillet and chamfer edges=front|back|left|right resolve directional planar loops on axis-aligned and rotated bodies with byte-identical round-trip', () => {
+  const chamferVol = (w: number, d: number, h: number, c: number, perim: number) => w * d * h - 0.5 * c * c * perim + 4 * ((c * c * c) / 3);
+  const cases: readonly (readonly [string, string, number, RegExp])[] = [
+    ['fillet front (+X cheek outer face)', 'box cheek size=[18, 40, 30] at=[50, 0, 15]\nfillet cheek r=2 edges=front', 21482.89, /\bfillet cheek r=2 edges=front\b/],
+    ['fillet back (-X)', 'box cheek size=[18, 40, 30] at=[50, 0, 15]\nfillet cheek r=2 edges=back', 21482.89, /\bfillet cheek r=2 edges=back\b/],
+    ['fillet left (+Y)', 'box cheek size=[18, 40, 30] at=[50, 0, 15]\nfillet cheek r=2 edges=left', 21520.66, /\bfillet cheek r=2 edges=left\b/],
+    ['fillet right (-Y)', 'box cheek size=[18, 40, 30] at=[50, 0, 15]\nfillet cheek r=2 edges=right', 21520.66, /\bfillet cheek r=2 edges=right\b/],
+    ['chamfer front (+X)', 'box cheek size=[18, 40, 30] at=[50, 0, 15]\nchamfer cheek d=2 edges=front', chamferVol(18, 40, 30, 2, 2 * (40 + 30)), /\bchamfer cheek d=2 edges=front\b/],
+    ['chamfer back (-X)', 'box cheek size=[18, 40, 30] at=[50, 0, 15]\nchamfer cheek d=2 edges=back', chamferVol(18, 40, 30, 2, 2 * (40 + 30)), /\bchamfer cheek d=2 edges=back\b/],
+    ['chamfer left (+Y)', 'box cheek size=[18, 40, 30] at=[50, 0, 15]\nchamfer cheek d=2 edges=left', chamferVol(18, 40, 30, 2, 2 * (18 + 30)), /\bchamfer cheek d=2 edges=left\b/],
+    ['chamfer right (-Y)', 'box cheek size=[18, 40, 30] at=[50, 0, 15]\nchamfer cheek d=2 edges=right', chamferVol(18, 40, 30, 2, 2 * (18 + 30)), /\bchamfer cheek d=2 edges=right\b/],
+    ['rotated fillet front', 'box cheek size=[18, 40, 30] rot=[0, 0, 25] at=[50, 0, 15]\nfillet cheek r=2 edges=front', 21482.89, /\bfillet cheek r=2 edges=front\b/],
+    ['rotated chamfer left', 'box cheek size=[18, 40, 30] rot=[15, 10, 0] at=[0, 0, 20]\nchamfer cheek d=2 edges=left', chamferVol(18, 40, 30, 2, 2 * (18 + 30)), /\bchamfer cheek d=2 edges=left\b/],
+  ];
+  for (const [label, src, expectedVol, decRe] of cases) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `#6118 [${label}] compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) continue;
+    assert.deepEqual(c.warnings, [], `#6118 [${label}] unexpected warnings: ${c.warnings.join(' | ')}`);
+    const d1 = decompileStudioDocToBarocad(c.doc);
+    assert.match(d1, decRe, `#6118 [${label}] decompiled text:\n${d1}`);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true);
+    if (c2.ok) assert.equal(decompileStudioDocToBarocad(c2.doc), d1, `#6118 [${label}] double RT must be byte-identical`);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6118 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok(Math.abs((v.totalVolumeMm3 ?? 0) - expectedVol) / expectedVol <= 1e-4, `#6118 [${label}] vol=${v.totalVolumeMm3} expected=${expectedVol}`);
+    assert.equal(v.roundTripVolRelErr, 0, `#6118 [${label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+});
