@@ -647,10 +647,10 @@ export function tryDecompileMixedCurveSweepPath(
       }
       continue;
     }
-    // Rational degree-elevated circular arc span: invert quadratic [q0(1), q1(wq), q2(1)].
+    // Rational degree-elevated circular arc or conic span: invert quadratic [q0(1), q1(wq), q2(1)].
     if (Math.abs(w0 - 1) > 1e-5 || Math.abs(w3 - 1) > 1e-5 || Math.abs(w1 - w2) > 1e-5) return null;
     const wq = (3 * w1 - 1) / 2;
-    if (!(wq > 1e-6 && wq < 1 - 1e-7)) return null;
+    if (!(wq > 1e-6 && wq < 100)) return null;
     const denom = 2 * wq;
     const q1x = ((1 + denom) * p1[0] - p0[0]) / denom;
     const q1y = ((1 + denom) * p1[1] - p0[1]) / denom;
@@ -661,16 +661,18 @@ export function tryDecompileMixedCurveSweepPath(
     const l1 = Math.hypot(vx1, vy1);
     const l2 = Math.hypot(vx2, vy2);
     if (!(l1 > 1e-6 && l2 > 1e-6)) return null;
-    if (Math.abs(l1 - l2) > 1e-3 * Math.max(l1, l2)) {
+    const cross = vx1 * vy2 - vy1 * vx2;
+    const cosA = Math.max(-1, Math.min(1, (vx1 * vx2 + vy1 * vy2) / (l1 * l2)));
+    const alpha = Math.acos(cosA);
+    const isCircularWeight = wq < 1 - 1e-7;
+    const alphaFromWeight = isCircularWeight ? 2 * Math.acos(Math.max(-1, Math.min(1, wq))) : NaN;
+    if (!isCircularWeight || Math.abs(l1 - l2) > 1e-3 * Math.max(l1, l2) || Math.abs(alpha - alphaFromWeight) > 1e-2) {
       const rho = wq / (1 + wq);
       if (!(rho >= 0.05 && rho <= 0.95)) return null;
       const rhoStr = String(Number(rho.toFixed(8)));
       lines.push(`  conic to=[${fmtNum(p3[0])}, ${fmtNum(p3[1])}] via=[${fmtNum(q1x)}, ${fmtNum(q1y)}] rho=${rhoStr}`);
       continue;
     }
-    const cross = vx1 * vy2 - vy1 * vx2;
-    const cosA = Math.max(-1, Math.min(1, (vx1 * vx2 + vy1 * vy2) / (l1 * l2)));
-    const alpha = Math.acos(cosA);
     const sinHalf = Math.sin(alpha * 0.5);
     const chord = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]);
     if (!(sinHalf > 1e-6 && chord > 1e-6)) return null;

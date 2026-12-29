@@ -13,7 +13,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import type { ParsedPathSpec, SketchRecord } from './types.js';
-import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
+import { assertClosedPolylineSweepClearance2D, buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import { collectSurfaceNodeRefs, remapSurfaceNodeRefs } from './sliceMeshRemap.js';
 
 export function parsePipePathPoints3D(
@@ -222,12 +222,12 @@ export function buildSweepCurvePathFromSketch(
     }
     const allLines = prof.segments.every((s) => s.kind === 'line');
     if (allLines) {
-      const pts3 = prof.segments.map((s) =>
-        projectSketchPointTo3D([Number(s.start[0]), Number(s.start[1])], pathSk.plane),
-      );
-      if (pts3.length < 3) {
+      const pts2 = prof.segments.map((s) => [Number(s.start[0]), Number(s.start[1])] as [number, number]);
+      if (pts2.length < 3) {
         throw new Error(`sweep path "${pathId}" closed line loop requires at least 3 vertices`);
       }
+      if (!explicitSmooth) assertClosedPolylineSweepClearance2D(pts2, getProfileR(), pathId);
+      const pts3 = pts2.map((p) => projectSketchPointTo3D(p, pathSk.plane));
       pts3.push([...pts3[0]] as [number, number, number]);
       return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
     }
@@ -252,29 +252,22 @@ export function buildSweepCurvePathFromSketch(
     return buildOpenLoopSweepCurvePath(circleLoop, pathSk.plane);
   }
   if (prof.profile === 'rectangle') {
-    const x0 = Number(prof.min[0]);
-    const y0 = Number(prof.min[1]);
-    const x1 = Number(prof.max[0]);
-    const y1 = Number(prof.max[1]);
-    const pts3: [number, number, number][] = [
-      projectSketchPointTo3D([x0, y0], pathSk.plane),
-      projectSketchPointTo3D([x1, y0], pathSk.plane),
-      projectSketchPointTo3D([x1, y1], pathSk.plane),
-      projectSketchPointTo3D([x0, y1], pathSk.plane),
-      projectSketchPointTo3D([x0, y0], pathSk.plane),
-    ];
+    const x0 = Number(prof.min[0]), y0 = Number(prof.min[1]), x1 = Number(prof.max[0]), y1 = Number(prof.max[1]);
+    const pts2: [number, number][] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    if (!explicitSmooth) assertClosedPolylineSweepClearance2D(pts2, getProfileR(), pathId);
+    const pts3 = [...pts2, pts2[0]].map((p) => projectSketchPointTo3D(p, pathSk.plane));
     return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
   }
   if (prof.profile === 'polygon') {
     if (!prof.points || prof.points.length < 3) {
       throw new Error(`sweep path "${pathId}" polygon requires at least 3 points`);
     }
-    const pts3 = prof.points.map(([x, y]) => projectSketchPointTo3D([Number(x), Number(y)], pathSk.plane));
-    const first = pts3[0];
-    const last = pts3[pts3.length - 1];
-    if (Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]) > 1e-6) {
-      pts3.push([first[0], first[1], first[2]]);
+    const pts2 = prof.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
+    if (pts2.length >= 4 && Math.hypot(pts2[pts2.length - 1][0] - pts2[0][0], pts2[pts2.length - 1][1] - pts2[0][1]) <= 1e-6) {
+      pts2.pop();
     }
+    if (!explicitSmooth) assertClosedPolylineSweepClearance2D(pts2, getProfileR(), pathId);
+    const pts3 = [...pts2, pts2[0]].map((p) => projectSketchPointTo3D(p, pathSk.plane));
     return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
   }
   throw new Error(
@@ -515,7 +508,7 @@ export function buildFilletedPolylineSweepCurvePath(
       ];
       const e1: [number, number, number] = [-nIn[0], -nIn[1], -nIn[2]];
       const e2: [number, number, number] = uIn;
-      const subCount = theta > Math.PI / 2 ? 2 : 1;
+      const subCount = theta > Math.PI / 2 + 1e-4 ? 2 : 1;
       const alpha = theta / subCount;
       const wq = Math.cos(alpha / 2);
       const denom = 1 + 2 * wq;

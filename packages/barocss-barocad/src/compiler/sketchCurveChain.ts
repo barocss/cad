@@ -1,6 +1,7 @@
 import type { DocPlane, LoopSegment, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
+  clamp,
   cross3,
   evalLengthExpr,
   evalScalarExpr,
@@ -527,4 +528,59 @@ export function buildOpenLoopSweepCurvePath(
     }
   }
   return { degree: 3, knots, controlPoints, weights };
+}
+
+function distPointSeg2D(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  const t = l2 > 1e-18 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/** Rejects sharp closed-polyline sweep paths whose miter setback or non-adjacent segment clearance folds over. */
+export function assertClosedPolylineSweepClearance2D(
+  pts: readonly (readonly [number, number])[],
+  profileR: number,
+  pathId: string,
+): void {
+  const n = pts.length;
+  if (n < 3 || !(profileR > 0)) return;
+  const lens: number[] = new Array(n);
+  const dirs: [number, number][] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (!(l > 1e-6)) throw new Error(`sweep path "${pathId}" has degenerate zero-length segment ${i}`);
+    lens[i] = l;
+    dirs[i] = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+  }
+  const setbacks: number[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const uIn = dirs[(i - 1 + n) % n], uOut = dirs[i];
+    const cosA = clamp(uIn[0] * uOut[0] + uIn[1] * uOut[1], -1, 1);
+    if (cosA <= -0.95) throw new Error(`sweep path "${pathId}": the path bends too tightly at corner ${i} (near-180° reversal)`);
+    setbacks[i] = profileR * Math.tan(Math.acos(cosA) * 0.5);
+  }
+  for (let i = 0; i < n; i++) {
+    const sumSetback = setbacks[i] + setbacks[(i + 1) % n];
+    if (sumSetback >= lens[i] - 1e-3) {
+      throw new Error(`sweep path "${pathId}": the path bends too tightly for this profile (miter setback ${sumSetback.toFixed(2)} mm >= segment ${i} length ${lens[i].toFixed(2)} mm)`);
+    }
+  }
+  const minClr = 2 * profileR - 1e-3;
+  for (let i = 0; i < n; i++) {
+    const a0 = pts[i], a1 = pts[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const b0 = pts[j], b1 = pts[(j + 1) % n];
+      const d = Math.min(
+        distPointSeg2D(a0[0], a0[1], b0[0], b0[1], b1[0], b1[1]),
+        distPointSeg2D(a1[0], a1[1], b0[0], b0[1], b1[0], b1[1]),
+        distPointSeg2D(b0[0], b0[1], a0[0], a0[1], a1[0], a1[1]),
+        distPointSeg2D(b1[0], b1[1], a0[0], a0[1], a1[0], a1[1]),
+      );
+      if (d <= minClr) {
+        throw new Error(`sweep path "${pathId}": the path bends too tightly for this profile (non-adjacent segments ${i} and ${j} are ${d.toFixed(2)} mm apart < 2 * profile radius ${(2 * profileR).toFixed(2)} mm)`);
+      }
+    }
+  }
 }

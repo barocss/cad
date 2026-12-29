@@ -2252,6 +2252,16 @@ test('#6097: sweep supports closed-loop paths (move/bezier/close, circle, rect r
       'sketch bad_p on xy:\n  circle r=30\n  hole circle r=10\nsketch prof on xz:\n  circle r=3\nsweep bad profile=prof path=bad_p',
       'geometry_refused',
     ],
+    [
+      'sharp_rect_miter_foldover',
+      'sketch p on xy:\n  rect w=40 h=30\nsketch s on xz:\n  circle r=16\nsweep bad profile=s path=p',
+      'geometry_refused',
+    ],
+    [
+      'concave_u_channel_self_touch',
+      'sketch p on xy:\n  polygon [[-30,-20],[30,-20],[30,20],[15,20],[15,-5],[-15,-5],[-15,20],[-30,20]]\nsketch s on xz:\n  circle r=10\nsweep bad profile=s path=p',
+      'geometry_refused',
+    ],
   ] as const) {
     const r = compileBarocad(badSrc);
     assert.equal(r.ok, false, `#6097 [${label}] expected refusal`);
@@ -2259,4 +2269,49 @@ test('#6097: sweep supports closed-loop paths (move/bezier/close, circle, rect r
       assert.equal(r.diagnostic?.kind, expectedKind, `#6097 [${label}] diag=${JSON.stringify(r.diagnostic)}`);
     }
   }
+
+  // 6. Critic R1 regressions:
+  // (a) Symmetric non-circular conic (rho=0.06 & rho=0.25 elliptic, rho=0.65 & rho=0.8 hyperbolic) closed loop sweeps round-trip losslessly
+  for (const [rho, scale, profR] of [
+    [0.06, 500, 2],
+    [0.25, 30, 2],
+    [0.65, 30, 2],
+    [0.8, 120, 2],
+  ] as const) {
+    const conicSrc = [
+      'sketch c_path on xy:',
+      `  move [0, ${scale}]`,
+      `  conic to=[${scale}, 0] via=[${scale}, ${scale}] rho=${rho}`,
+      `  conic to=[0, -${scale}] via=[${scale}, -${scale}] rho=${rho}`,
+      `  conic to=[-${scale}, 0] via=[-${scale}, -${scale}] rho=${rho}`,
+      `  conic to=[0, ${scale}] via=[-${scale}, ${scale}] rho=${rho}`,
+      '  close',
+      'sketch sec on xz:',
+      `  circle r=${profR}`,
+      'sweep c_ring profile=sec path=c_path',
+    ].join('\n');
+    const cCon = compileBarocad(conicSrc);
+    assert.equal(cCon.ok, true, `#6097 conic rho=${rho} failed: ${cCon.ok ? '' : cCon.errors.join('; ')}`);
+    if (cCon.ok) {
+      const decCon = decompileStudioDocToBarocad(cCon.doc);
+      assert.match(decCon, /\bconic to=/, `conic rho=${rho} must decompile as conic (not circular arc):\n${decCon}`);
+    }
+    assertClosedSweep(`symmetric_conic_rho_${rho}`, conicSrc);
+  }
+  // (b) Rotated rounded-rect closed path (`rect w=60 h=40 r=10 rot=30`) preserves exact 8-face topology & fixed-point RT
+  const rotRectPerim = 2 * (60 - 20) + 2 * (40 - 20) + 2 * Math.PI * 10;
+  assertClosedSweep(
+    'rotated_rounded_rect_30deg',
+    'sketch p on xy:\n  rect w=60 h=40 r=10 rot=30\nsketch s on xz:\n  circle r=3\nsweep rr profile=s path=p',
+    { expectedVol: Math.PI * 9 * rotRectPerim, volTol: 1e-6 },
+  );
+  // (c) Valid sharp rect & concave U-channel with safe profile radius succeed strictly
+  assertClosedSweep(
+    'valid_sharp_rect_40x30_r5',
+    'sketch p on xy:\n  rect w=40 h=30\nsketch s on xz:\n  circle r=5\nsweep ok_rect profile=s path=p',
+  );
+  assertClosedSweep(
+    'valid_concave_u_channel_r4',
+    'sketch p on xy:\n  polygon [[-30,-20],[30,-20],[30,20],[15,20],[15,-5],[-15,-5],[-15,20],[-30,20]]\nsketch s on xz:\n  circle r=4\nsweep ok_u profile=s path=p',
+  );
 });
