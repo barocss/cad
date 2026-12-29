@@ -706,6 +706,7 @@ export async function verifyAndRenderBarocad(options) {
       backend: options.backend,
       cpuMode,
       skipClearance: Boolean(options.skipClearance),
+      staticBaseline: { compiled, bodies, manifoldOk, clearance: skipStaticBaseClearance ? null : clearance },
       deps: {
         findChromeBinary,
         loadPlaywrightChromium,

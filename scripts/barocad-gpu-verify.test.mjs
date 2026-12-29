@@ -718,7 +718,8 @@ part upper_block material=cobalt:
     assert.ok(explicitSkip.warnings.some((w) => w.includes('--skip-clearance')));
 
     const mediumRuns = evaluateMotionFrames(makeCore(120), SIMPLE_MODEL, 'medium.barocad', [], 2);
-    assert.equal(clearanceCalls, 2);
+    // Identical static frames memoize clearance once (#5807) rather than recomputing per frame.
+    assert.equal(clearanceCalls, 1);
     assert.equal(mediumRuns.warnings.length, 0);
 
     clearanceCalls = 0;
@@ -727,7 +728,7 @@ part upper_block material=cobalt:
     assert.ok(largeAutoSkip.warnings.some((w) => w.includes('405 bodies > 400')));
 
     const smallNormal = evaluateMotionFrames(makeCore(2), SIMPLE_MODEL, 'small.barocad', [], 2);
-    assert.equal(clearanceCalls, 2);
+    assert.equal(clearanceCalls, 1);
     assert.equal(smallNormal.warnings.length, 0);
   });
 
@@ -2486,6 +2487,134 @@ part dark_housing:
       assert.ok(Math.abs(stepOver.callouts[1].at[1] - Math.sin(1.5) * 10) < 1e-3, 'rad param sin(1.5 rad) must not corrupt by 57.3x');
       assert.equal(stepOver.section.offset, 35, 'step section offset= must re-evaluate with overridden expr_lift=35');
       assert.deepEqual(stepOver.camera.target, [0, 0, 42], 'step camera target= must re-evaluate with overridden h=42');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('#5807 static vs --motion frame 0 interferenceVolumeMm3 exact parity and zero cross-frame drift when sweptParams is empty', async () => {
+    // 1. Unit proof: jittering clearance mock + staticBaseline reuse guarantees exact 1:1 parity across all unchanged frames
+    let clearanceCalls = 0;
+    const mockCompiled = {
+      ok: true,
+      doc: { bodies: { b0: { name: 'collar' }, b1: { name: 'column' } } },
+      evalResult: {
+        ok: true,
+        bodies: [
+          { key: 'b0', centroid: [0, 0, 5], volume: 1000, mesh: { positions: new Float32Array([0, 0, 0, 10, 10, 10]), indices: new Uint32Array([0, 1, 0]) } },
+          { key: 'b1', centroid: [2, 0, 5], volume: 1000, mesh: { positions: new Float32Array([2, 0, 0, 12, 10, 10]), indices: new Uint32Array([0, 1, 0]) } },
+        ],
+      },
+      checks: [],
+      kernelErrors: [],
+    };
+    const staticClearance = {
+      overlappingPairs: [{ bodyA: 'collar', bodyB: 'column', interferenceVolumeMm3: 206.486626, minClearanceMm: 0 }],
+      totalInterferenceVolumeMm3: 206.486626,
+      minClearanceMm: 0,
+    };
+    const jitterCore = {
+      compileBarocad: () => mockCompiled,
+      analyzeBarocadAssemblyClearance: () => {
+        clearanceCalls++;
+        const v = 300 + clearanceCalls * 25.5;
+        return {
+          overlappingPairs: [{ bodyA: 'collar', bodyB: 'column', interferenceVolumeMm3: v, minClearanceMm: 0 }],
+          totalInterferenceVolumeMm3: v,
+          minClearanceMm: 0,
+        };
+      },
+      evaluateDoc: () => mockCompiled.evalResult,
+    };
+    const src = 'param quill_drop = 0  # [0..35]\nbox collar size=[10,10,10] at=[0,0,5]\nbox column size=[10,10,10] at=[2,0,5]\n';
+    const withBase = evaluateMotionFrames(jitterCore, src, 'drill.barocad', [], 4, {
+      staticBaseline: { compiled: mockCompiled, bodies: mockCompiled.evalResult.bodies, manifoldOk: true, clearance: staticClearance },
+    });
+    assert.equal(clearanceCalls, 0, 'staticBaseline clearance should be reused with 0 redundant calls');
+    for (const f of withBase.frames) {
+      assert.equal(f.interferenceCount, 1);
+      assert.equal(f.interferenceVolumeMm3, 206.486626);
+      assert.deepEqual(f.newInterferencePairs, []);
+    }
+    // Without staticBaseline, identical frames memoize clearance once (never drifting across frames 0..3)
+    const withoutBase = evaluateMotionFrames(jitterCore, src, 'drill.barocad', [], 4);
+    assert.equal(clearanceCalls, 1, 'identical frames must compute clearance once');
+    for (const f of withoutBase.frames) {
+      assert.equal(f.interferenceVolumeMm3, withoutBase.frames[0].interferenceVolumeMm3);
+      assert.deepEqual(f.newInterferencePairs, []);
+    }
+
+    // 1b. staticBaseline reuse MUST still preserve failed `check` assertions, `kernelErrors`, and `strict checkBrep` failures when manifoldOk=false
+    const failingCheckCompiled = {
+      ...mockCompiled,
+      checks: [{ expr: 'p > 5', lhs: 0, rhs: 5, passed: false }],
+      kernelErrors: ['synthetic kernel error'],
+    };
+    const checkRes = evaluateMotionFrames(
+      { ...jitterCore, compileBarocad: () => failingCheckCompiled },
+      'param p = 0 [0..10]\ncheck p > 5\nbox a size=[10,10,10] at=[p,0,5]\n',
+      'chk.barocad',
+      [{ name: 'p', defaultVal: 0, min: 0, max: 10 }],
+      2,
+      {
+        staticBaseline: {
+          compiled: failingCheckCompiled,
+          bodies: failingCheckCompiled.evalResult.bodies,
+          manifoldOk: true,
+          clearance: { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null },
+        },
+      },
+    );
+    assert.equal(checkRes.frames[0].strokeClean, false);
+    assert.ok(checkRes.frames[0].errors.some((e) => e.includes('Check failed: p > 5')));
+    assert.ok(checkRes.frames[0].errors.some((e) => e.includes('synthetic kernel error')));
+
+    let brepChecksCalled = 0;
+    const nonManifoldRes = evaluateMotionFrames(
+      {
+        ...jitterCore,
+        partBreps: () => [{ key: 'b0', brep: {} }],
+        checkBrep: () => { brepChecksCalled++; return { valid: false, issues: ['open shell'] }; },
+      },
+      src,
+      'bad.barocad',
+      [],
+      2,
+      {
+        staticBaseline: { compiled: mockCompiled, bodies: mockCompiled.evalResult.bodies, manifoldOk: false, clearance: staticClearance },
+      },
+    );
+    assert.equal(brepChecksCalled, 1, 'strict checkBrep must run when staticBaseline.manifoldOk is false');
+    assert.equal(nonManifoldRes.frames[0].manifoldOk, false);
+    assert.equal(nonManifoldRes.frames[0].strokeClean, false);
+    assert.ok(nonManifoldRes.frames[0].errors.some((e) => e.includes('open shell')));
+
+    // 2. End-to-end CLI proof on real compiler + clearance + --motion (param without range + overlapping bodies)
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-motion-5807-'));
+    try {
+      const drillPath = join(tmp, 'drillpress_mini.barocad');
+      writeFileSync(drillPath, [
+        'param quill_drop = 0  # [0..35]',
+        'box tbl_collar size=[20, 20, 12] at=[0, 0, 6]',
+        'box main_col size=[16, 16, 40] at=[6, 0, 20]',
+        'box tbl_arm size=[30, 10, 8] at=[18, 0, 10]',
+      ].join('\n'));
+      const outDir = join(tmp, 'out');
+      const report = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, drillPath, '--backend', 'cpu', '--cpu-mode', 'flat', '--size', '200x150', '--views', 'iso', '--motion', '--motion-frames', '4', '--out', outDir, '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(report.ok, true, JSON.stringify(report.errors));
+      assert.deepEqual(report.motion.sweptParams, []);
+      assert.equal(report.motion.frames.length, 4);
+      assert.ok(report.interferenceCount >= 1);
+      assert.ok(report.totalInterferenceVolumeMm3 > 0);
+      for (const f of report.motion.frames) {
+        assert.equal(f.interferenceCount, report.interferenceCount);
+        assert.equal(f.interferenceVolumeMm3, report.totalInterferenceVolumeMm3);
+        assert.deepEqual(f.newInterferencePairs, []);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

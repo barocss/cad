@@ -21,10 +21,14 @@ export interface GeometryRefusalResult {
   readonly remediation: {
     readonly action: 'adjust_value' | 'replace_reference';
     readonly parameter?: string;
+    readonly suggestedValue?: number;
     readonly candidates?: readonly string[];
     readonly hint: string;
   };
 }
+
+const REDUCE_50_KERNEL_CODE_RE = /\[(?:SHELL_NO_HOLLOW|OFFSET_FOLDS|BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT)\]/;
+const LEXER_PARSER_SYNTAX_RE = /^(?:Line\s+\d+(?:,\s*Col\s+\d+)?:\s*)?(?:Unrecognized statement\b|Syntax error:|Unexpected\s+(?:extra|token|character|end)\b|Unterminated\s+)/i;
 
 /**
  * Matches known specific geometry/semantic refusal messages before falling back
@@ -35,12 +39,18 @@ export function matchSpecificGeometryRefusal(
   msg: string,
   loc: DiagnosticLoc,
 ): GeometryRefusalResult | null {
-  const geomRefused = (hint: string, parameter?: string): GeometryRefusalResult => ({
+  if (LEXER_PARSER_SYNTAX_RE.test(msg)) return null;
+  const geomRefused = (hint: string, parameter?: string, suggestedValue?: number): GeometryRefusalResult => ({
     kind: 'geometry_refused',
     severity: 'error',
     message: msg,
     ...loc,
-    remediation: parameter ? { action: 'adjust_value', parameter, hint } : { action: 'adjust_value', hint },
+    remediation: {
+      action: 'adjust_value',
+      ...(parameter ? { parameter } : {}),
+      ...(suggestedValue !== undefined ? { suggestedValue } : {}),
+      hint,
+    },
   });
   const invalidParam = (hint: string, parameter?: string): GeometryRefusalResult => ({
     kind: 'invalid_params',
@@ -293,6 +303,28 @@ export function matchSpecificGeometryRefusal(
   }
   if (/\bloft\b.*(?:must share the same (?:plane|orientation)|distinct offsets along the loft axis|require parallel section planes|sections with holes|cross or fold|folds back|coincident centroids|coplanar with zero separation|closed=true requires at least 3)/i.test(msg)) {
     return geomRefused('Place loft sections on separated non-crossing planes in progressive order along the loft path (or align planes when using guides/holes).');
+  }
+  if (/\[UNSUPPORTED_PROFILE_SHIFT\]/i.test(msg)) {
+    const mShift = msg.match(/\bx\s*=\s*([+-]?\d+(?:\.\d+)?)/i);
+    const sv = mShift ? Number(mShift[1]) : undefined;
+    return geomRefused(sv !== undefined ? `Set profile_shift=${sv} (or higher) so the ring tip circle clears the base circle.` : 'Increase profile_shift so the gear tip circle clears the base circle.', 'profile_shift', Number.isFinite(sv) ? sv : undefined);
+  }
+  if (/\[RIM_INTERSECTION\]/i.test(msg)) {
+    const mRim = msg.match(/at least\s*Ø\s*(\d+(?:\.\d+)?)/i);
+    const sv = mRim ? Number(mRim[1]) : undefined;
+    return geomRefused(sv !== undefined ? `Increase rim (outer diameter, not wall thickness) to at least ${sv} mm.` : 'Increase rim (outer diameter >= root_d + 4 mm).', 'rim', Number.isFinite(sv) ? sv : undefined);
+  }
+  if (/\bcould not determine local wall thickness\b.*\bspecify an explicit cut depth\b/i.test(msg)) {
+    return geomRefused('Specify an explicit depth=<mm> option because local wall thickness could not be probed automatically.', 'depth');
+  }
+  if (/\bframe-corner-bracket\b.*\bboltDiameter\b|\bexceeds clear pocket width\b/i.test(msg)) {
+    return geomRefused('Reduce bolt_d, widen the bracket w=, or switch style=center|none so the bolt fits between gussets.', 'bolt_d');
+  }
+  if (/\bdogbone\s+(?:requires|failed)\b|\[(?:DOGBONE_DOES_NOT_FIT|CORNER_NOT_CONCAVE|CORNER_NOT_SQUARE|CORNER_NOT_CLEAR|CORNER_NOT_A_JOINT)\]/i.test(msg)) {
+    return geomRefused('Target concave 90-degree interior pocket edges/faces or reduce bit_d so the dogbone relief fits.', 'bit_d');
+  }
+  if (/\[[A-Z][A-Z0-9_]{3,}\]/.test(msg) && !REDUCE_50_KERNEL_CODE_RE.test(msg)) {
+    return geomRefused('Adjust geometric parameters or target faces/edges to satisfy the kernel constraint reported above.');
   }
   return null;
 }

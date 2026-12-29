@@ -65,7 +65,7 @@ import { type BrepAffine } from '@barocss/cad/plugin';
 import { type ProfileSegmentInput } from '@barocss/cad/plugin';
 import { add, cross, dot, len, scale, sub } from '@barocss/cad/plugin';
 import type { CadPartDim, CadPartPathSegment, CadPartPoint2, CadPartSketchPlane, Result, Solid, CadPartFeature, Tools, PartHelpers, Part, Frame } from '@barocss/cad/plugin';
-import { affine, boolean, brepOf, exactVolume, faceVertices } from '@barocss/cad/plugin';
+import { affine, boolean, brepOf, exactVolume, faceVertices, splitBodies } from '@barocss/cad/plugin';
 
 const noSheet = '[NOT_A_SHEET] the target is not sheet metal. Select a body with a retained sheet report.';
 
@@ -1380,8 +1380,44 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         }
         const outBrep = brepOf({ solid: result }, at);
         const check = checkBrep(outBrep, { strict: true });
-        if (!check.valid || outBrep.bodies.length !== 1) {
+        if (!check.valid) {
           fail('GEOMETRY', `sheet-knockout did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
+        }
+        if (outBrep.bodies.length > 1) {
+          const pieces = splitBodies(outBrep);
+          const outerR = (outerDiameter > 0 ? outerDiameter : diameter) / 2;
+          const footprintR = outerR + kerfWidth / 2 + 0.25;
+          const isConfinedToKnockout = (piece: Brep): boolean => {
+            if (piece.vertices.length === 0) return false;
+            for (const v of piece.vertices) {
+              const rel = sub(v.point, frame.origin);
+              const du = dot(rel, frame.uAxis) - center[0];
+              const dv = dot(rel, frame.vAxis) - center[1];
+              if (Math.hypot(du, dv) > footprintR) return false;
+            }
+            return true;
+          };
+          let bestIdx = -1;
+          let bestPiece: Brep | null = null;
+          let bestVol = 0;
+          for (let pi = 0; pi < pieces.length; pi++) {
+            const piece = pieces[pi];
+            const pc = checkBrep(piece, { strict: true });
+            if (!pc.valid || piece.bodies.length !== 1) continue;
+            const v = exactVolume({ kind: 'brep', brep: piece });
+            if (Number.isFinite(v) && v > bestVol) {
+              bestVol = v;
+              bestPiece = piece;
+              bestIdx = pi;
+            }
+          }
+          const allDetachedConfined = bestIdx >= 0
+            && pieces.every((piece, idx) => idx === bestIdx || isConfinedToKnockout(piece));
+          if (bestPiece && allDetachedConfined && bestVol >= 0.75 * afterVol && bestVol >= 0.5 * beforeVol) {
+            result = { kind: 'brep', brep: bestPiece };
+          } else {
+            fail('GEOMETRY', `[SHEET_IN_PIECES] sheet-knockout split the sheet into ${outBrep.bodies.length} disconnected pieces (reposition at=[u,v] or reduce diameter/outerDiameter)`);
+          }
         }
         return { kind: 'solid', parts: [{ solid: result, sheet }] };
       };

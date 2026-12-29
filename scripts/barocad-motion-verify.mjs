@@ -294,7 +294,6 @@ export function rewriteBarocadParamValues(source, paramValues, options = {}) {
     if (!Object.prototype.hasOwnProperty.call(paramValues, name)) return rawLine;
     const val = paramValues[name];
     if (!Number.isFinite(val)) return rawLine;
-
     const [rhsRaw, metaTail] = splitParamRhsAndMeta(match[3]);
     const simpleMatch = SIMPLE_NUM_UNIT_RE.exec(rhsRaw.trim());
     const inlineUnitSuffix = simpleMatch ? simpleMatch[2] : '';
@@ -308,6 +307,7 @@ export function rewriteBarocadParamValues(source, paramValues, options = {}) {
       const scale = declaredUnit ? (PARAM_UNIT_SCALE[declaredUnit] ?? 1) : 1;
       outVal = val / scale;
     }
+    if (simpleMatch && Math.abs(Number(simpleMatch[1]) - outVal) <= 1e-12) return rawLine;
     const formatted = Number(outVal.toFixed(6));
     const unitOut = metaUnit ? '' : inlineUnitSuffix;
     return `${prefix}${formatted}${unitOut}${metaTail}${comment}`;
@@ -347,7 +347,7 @@ function getBodyAabb(body) {
   return Number.isFinite(minX) ? [minX, minY, minZ, maxX, maxY, maxZ] : null;
 }
 
-function checkCompiledStrictBrep(core, compiled, bodies) {
+function checkCompiledStrictBrep(core, compiled, bodies, skipStrictBrepLoop = false) {
   const frameErrors = [];
   for (const chk of compiled.checks ?? []) {
     if (!chk.passed) frameErrors.push(`Check failed: ${chk.expr} (${chk.lhs} vs ${chk.rhs})`);
@@ -360,7 +360,7 @@ function checkCompiledStrictBrep(core, compiled, bodies) {
     return { manifoldOk: false, frameErrors };
   }
   let manifoldOk = true;
-  if (typeof core.partBreps === 'function' && typeof core.checkBrep === 'function') {
+  if (!skipStrictBrepLoop && typeof core.partBreps === 'function' && typeof core.checkBrep === 'function') {
     const brepEntries = core.partBreps(compiled.doc);
     if (brepEntries.length === 0) {
       manifoldOk = false;
@@ -464,8 +464,22 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
   const count = parseMotionFrames(frameCount);
   const preparedFrames = [];
   const warnings = [];
+  const staticBaseline = options?.staticBaseline ?? null;
+  const compileCache = new Map();
 
-  // Pass 1: compile every keyframe once (no redundant re-compile) & collect semantic body bounds/centroids.
+  const buildByName = (compiled, bodies) => {
+    const byName = new Map();
+    const docBodies = compiled.doc?.bodies ?? {};
+    for (const b of bodies) {
+      const name = docBodies[b.key]?.name || b.key;
+      const c = Array.isArray(b.centroid) ? b.centroid : [0, 0, 0];
+      const vol = typeof b.volume === 'number' && Number.isFinite(b.volume) ? b.volume : 0;
+      byName.set(name, { key: b.key, name, centroid: c, vol, aabb: getBodyAabb(b) });
+    }
+    return byName;
+  };
+
+  // Pass 1: compile each unique keyframe source once & collect semantic body bounds/centroids.
   for (let index = 0; index < count; index++) {
     const t = count === 1 ? 0 : Number((index / (count - 1)).toFixed(6));
     const params = {};
@@ -475,22 +489,29 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     const frameSource = sweepParams.length > 0
       ? applyRigidMateSweepsToSource(rewriteBarocadParamValues(source, params), sweepParams, params)
       : source;
-    const compiled = core.compileBarocad(frameSource, filename);
-    if (!compiled.ok) {
-      preparedFrames.push({ index, t, params, compiled: null, bodies: [], byName: new Map(), errors: [...compiled.errors] });
-      continue;
+    let cached = compileCache.get(frameSource);
+    if (!cached) {
+      if (frameSource === source && staticBaseline?.compiled?.ok && Array.isArray(staticBaseline.bodies)) {
+        cached = {
+          compiled: staticBaseline.compiled,
+          bodies: staticBaseline.bodies,
+          byName: buildByName(staticBaseline.compiled, staticBaseline.bodies),
+          errors: [],
+          fromStaticBaseline: true,
+        };
+      } else {
+        const compiled = core.compileBarocad(frameSource, filename);
+        if (!compiled.ok) {
+          cached = { compiled: null, bodies: [], byName: new Map(), errors: [...compiled.errors], fromStaticBaseline: false };
+        } else {
+          const evalResult = compiled.evalResult ?? core.evaluateDoc(compiled.doc, 1);
+          const bodies = evalResult.ok ? evalResult.bodies : [];
+          cached = { compiled, bodies, byName: buildByName(compiled, bodies), errors: [], fromStaticBaseline: false };
+        }
+      }
+      compileCache.set(frameSource, cached);
     }
-    const evalResult = compiled.evalResult ?? core.evaluateDoc(compiled.doc, 1);
-    const bodies = evalResult.ok ? evalResult.bodies : [];
-    const byName = new Map();
-    const docBodies = compiled.doc?.bodies ?? {};
-    for (const b of bodies) {
-      const name = docBodies[b.key]?.name || b.key;
-      const c = Array.isArray(b.centroid) ? b.centroid : [0, 0, 0];
-      const vol = typeof b.volume === 'number' && Number.isFinite(b.volume) ? b.volume : 0;
-      byName.set(name, { key: b.key, name, centroid: c, vol, aabb: getBodyAabb(b) });
-    }
-    preparedFrames.push({ index, t, params, compiled, bodies, byName, errors: [] });
+    preparedFrames.push({ index, t, params, frameSource, ...cached });
   }
 
   const isLargeAssembly = preparedFrames.some((pf) => pf.bodies.length > 400);
@@ -508,6 +529,8 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
   const frames = [];
   const sceneEntries = [];
   let baselineKeys = null;
+  const evalCache = new Map();
+  let deferredWarned = false;
 
   for (const pf of preparedFrames) {
     if (!pf.compiled) {
@@ -533,15 +556,37 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
       continue;
     }
 
-    const { manifoldOk, frameErrors } = checkCompiledStrictBrep(core, pf.compiled, pf.bodies);
     const frameSkipped = skipClearance && pf.bodies.length >= 2;
-    const clearance = !frameSkipped && pf.bodies.length >= 2
-      ? core.analyzeBarocadAssemblyClearance(pf.compiled, { maxDistanceMm: 2.0 })
-      : { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null };
+    let evaluated = evalCache.get(pf.frameSource);
+    if (!evaluated) {
+      const brepCheck = checkCompiledStrictBrep(
+        core,
+        pf.compiled,
+        pf.bodies,
+        Boolean(pf.fromStaticBaseline && staticBaseline?.manifoldOk === true),
+      );
+      const clearance = frameSkipped || pf.bodies.length < 2
+        ? { overlappingPairs: [], totalInterferenceVolumeMm3: 0, minClearanceMm: null }
+        : (pf.fromStaticBaseline && staticBaseline?.clearance)
+          ? staticBaseline.clearance
+          : core.analyzeBarocadAssemblyClearance(pf.compiled, { maxDistanceMm: 2.0 });
+      if (!deferredWarned && clearance.exactVolumeDeferredCount > 0) {
+        deferredWarned = true;
+        warnings.push(`Motion clearance deferred exact Boolean volume on ${clearance.exactVolumeDeferredCount} pair(s) due to exact-boolean time budget.`);
+      }
+      const sortedPairs = [...clearance.overlappingPairs].sort(
+        (a, b) => b.interferenceVolumeMm3 - a.interferenceVolumeMm3,
+      );
+      evaluated = {
+        manifoldOk: brepCheck.manifoldOk,
+        frameErrors: brepCheck.frameErrors,
+        clearance,
+        sortedPairs,
+      };
+      evalCache.set(pf.frameSource, evaluated);
+    }
 
-    const sortedPairs = [...clearance.overlappingPairs].sort(
-      (a, b) => b.interferenceVolumeMm3 - a.interferenceVolumeMm3,
-    );
+    const { manifoldOk, frameErrors, clearance, sortedPairs } = evaluated;
     const currentKeys = new Set(sortedPairs.map(canonicalPairKey));
     if (pf.index === 0) {
       baselineKeys = currentKeys;
@@ -987,6 +1032,7 @@ export async function runMotionVerification({
   backend,
   cpuMode = 'flat',
   skipClearance = false,
+  staticBaseline = null,
   deps,
 }) {
   const sweepParams = detectMotionSweepParams(source, compiled);
@@ -996,7 +1042,7 @@ export async function runMotionVerification({
     filename,
     sweepParams,
     frameCount,
-    { skipClearance },
+    { skipClearance, staticBaseline },
   );
   if (sweepParams.length === 0) {
     warnings.push(EMPTY_MOTION_SWEEP_WARNING);
